@@ -22,7 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest     # x86_64 · headless 라 smoke 는 xvfb 아래에서 돈다
+          # x86_64 · headless 라 smoke 는 xvfb 아래에서 돈다. 판을 고정한다 — 번들에 싣는 PyGObject 는
+          # 그 판의 시스템 python 용으로 빌드된 apt 패키지이고, 24.04 의 시스템 python 이 빌드 python 과
+          # 같은 3.12 다(`ubuntu-latest` 가 26.04 로 넘어가자 그 확장 모듈이 열리지 않아 smoke 가 멈췄다).
+          - os: ubuntu-24.04
             launcher: xvfb-run -a
           - os: windows-latest    # x86_64 · 데스크톱 세션 있음
             launcher: ""
@@ -41,7 +44,8 @@ jobs:
 
       # Linux 웹뷰는 시스템 패키지다(번들하지 않는다 · deps.py 가 안내하는 그 두 줄과 같은 목록).
       # PyInstaller 가 그 PyGObject 를 실어야 하므로 apt 설치 자리를 검색 경로에 넣는다 —
-      # 러너의 시스템 python 과 setup-python 이 같은 3.12 계열이라 그 확장 모듈이 그대로 열린다.
+      # 고정한 러너(ubuntu-24.04)의 시스템 python 과 setup-python 이 같은 3.12 계열이라 그 확장 모듈이
+      # 그대로 열린다. 러너 판을 올릴 때는 setup-python 판을 그 시스템 python 에 맞춘다.
       - name: linux webview packages
         if: runner.os == 'Linux'
         run: |

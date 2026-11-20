@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 릴리즈에 붙는 Linux 용 관리자 실행 파일(`pm-manager-linux-x86_64`)의 빌드가 실패하던 것을 고쳤다. GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀌면서, 실행 파일에 싣는 시스템 PyGObject 가 빌드에 쓰는 Python 3.12 에서 열리지 않았다. 빌드 러너를 `ubuntu-24.04` 로 고정했다. v1.9.0 릴리즈에는 이 때문에 Linux 용 실행 파일이 빠져 있다.
+
 ## [1.9.0] - 2026-11-19
 
 ### Changed

@@ -33,7 +33,8 @@ MANAGER_ENTRY_MARK = "**프로젝트 관리자 앱 `pm-manager`**"
 SECTION_HEADING = "### 3. CHANGELOG → main push → tag → GitHub Release"
 NEXT_SECTION_HEADING = "### 4. adopter#0 받아 반영"
 MANAGER_STEP_NUMBER = 4
-RELEASE_RUNNERS = ("ubuntu-latest", "windows-latest", "macos-latest")
+# Linux 러너는 판을 고정한다 — 번들에 싣는 시스템 PyGObject 가 그 판의 시스템 python(3.12)용이다.
+RELEASE_RUNNERS = ("ubuntu-24.04", "windows-latest", "macos-latest")
 ASSET_NAMES = ("pm-manager-linux-x86_64", "pm-manager-windows-x86_64.exe",
                "pm-manager-macos-arm64")
 STEP_HEAD = re.compile(r"^(\d+)\. \*\*(.+?)\*\*")
@@ -176,7 +177,7 @@ def test_only_linux_runs_the_smoke_under_a_virtual_display():
     matrix = _workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
 
     launchers = {entry["os"]: entry["launcher"] for entry in matrix}
-    assert launchers["ubuntu-latest"] == "xvfb-run -a"
+    assert launchers["ubuntu-24.04"] == "xvfb-run -a"
     assert launchers["windows-latest"] == "" and launchers["macos-latest"] == ""
 
 
