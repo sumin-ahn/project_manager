@@ -291,10 +291,6 @@ def _retarget_exec_root_preamble(
     git_status_cmd = delegate_env.render_shell_command(["git", "-C", str(cwd), "status", "--short"])
     git_diff_cmd = delegate_env.render_shell_command(["git", "-C", str(cwd), "diff", "--cached"])
     git_head_cmd = delegate_env.render_shell_command(["git", "-C", str(cwd), "rev-parse", "HEAD"])
-    pytest_cmd = delegate_env.render_shell_command([
-        delegate_env._prescribed_interpreter(), "-m", "pytest", str(cwd),
-        "-p", "no:cacheprovider", "--basetemp", str(writable_path / "pytest"),
-    ])
     return (
         "[격리 실행 좌표 — 엔진 값]\n"
         f"검토 대상(diff·git 상태·회귀 소스) 절대경로: {cwd}\n"
@@ -307,7 +303,6 @@ def _retarget_exec_root_preamble(
         f"  {git_status_cmd}\n"
         f"  {git_diff_cmd}\n"
         f"  {git_head_cmd}\n"
-        f"  {pytest_cmd} ...\n"
     )
 
 
@@ -330,12 +325,9 @@ def _predict_read_tmp_paths(home, harness: str) -> tuple[Path, Path]:
 def _read_tmp_prompt_note(
     harness: str, cwd: Path, read_tmp: delegate_temp._ReadRoleTemp | None,
 ) -> str:
-    """실 경로·회귀 실행법·worktree 금지를 read role이 놓치지 않게 한다."""
+    """실 경로·쓰기 자리·worktree 금지를 read role이 놓치지 않게 한다(프로젝트 언어를 가정하지 않는다)."""
     if read_tmp is None:
         return delegate_run_rules.READ_REGRESSION_UNAVAILABLE_NOTE
-    pytest_temp = (
-        f'"{delegate_env._temp_env_reference()}/{delegate_run_rules._READ_TMP_PYTEST_REL_BY_HARNESS[harness]}"'
-    )
     env_note = (
         f"TMPDIR은 권한 glob 기준인 {read_tmp.path}, TMP/TEMP는 실제 쓰기 가능한 "
         f"{read_tmp.writable_path}를 가리킨다"
@@ -355,11 +347,9 @@ def _read_tmp_prompt_note(
     )
     return (
         f"read 역할 실행용 격리 임시 디렉터리: {read_tmp.writable_path}. "
-        f"실행 환경의 {env_note}. 회귀 산출물은 이 경로에만 "
-        f"쓰고 worktree({cwd})에는 어떤 파일도 만들거나 수정하지 마라. pytest는 예를 들어 "
-        f"`{delegate_env._prescribed_interpreter()} -m pytest -p no:cacheprovider "
-        f"--basetemp {pytest_temp} ...`처럼 "
-        "cacheprovider를 끄고 basetemp를 지정하라. PYTHONDONTWRITEBYTECODE=1도 설정되어 있다. "
+        f"실행 환경의 {env_note}. 시험·빌드가 만드는 산출물은 이 경로에만 "
+        f"쓰고 worktree({cwd})에는 어떤 파일도 만들거나 수정하지 마라. "
+        "PYTHONDONTWRITEBYTECODE=1도 설정되어 있다. "
         f"하네스 권한 근거: {harness}.{codex_note}"
         f"{retarget_preamble}"
     )

@@ -14,7 +14,6 @@ from pm_engine.domain import delegate_rounds
 from pm_engine.infra import fs
 from pm_engine.domain import markdown_text
 from pm_engine.infra import pm_paths
-from pm_engine.app import regression
 from pm_engine.infra import review_command
 from pm_engine.domain import review_contract
 from pm_engine.app import review_evidence
@@ -27,6 +26,7 @@ from pm_engine.infra import round_store
 import stat
 import sys
 from pm_engine.infra import ticket_store
+from pm_engine.app import repo_protection
 
 
 
@@ -94,7 +94,9 @@ def collect_ticket_copy(
         return delegate_rounds.TicketCollectResult(False, True)
     if row["role"] == "architect":
         try:
-            review_contract.parse_architect_tests(text)
+            # 계약이 없을 때만 적용 검증 값을 본다 — 명령 실행이면 설계 계약이 필요하다.
+            if review_contract.parse_architect_tests(text) is None:
+                _require_contract_for_command_verification(home, cwd)
         except delegate_errors.DelegateError as exc:
             raise delegate_errors.DelegateError(
                 f"architect 라운드 돌려받기 거부 — {exc}. board 라운드 파일과 slot run-dir 은 "
@@ -118,6 +120,20 @@ def collect_ticket_copy(
         # 커밋 대상 트리 판정도 같은 자리다 — 이 돌려받기가 만들 티켓 제목 커밋의 트리를 board
         # 교체 앞에서 확정한다.
         delegate_copy_git._assert_developer_commit_tree(cwd)
+        # 적용 검증 값은 돌려받기 시점 값이다. 정하지 않음은 마지막 fix 에서도 종결 멈춤이 아니다 —
+        # 값을 정하면 같은 경로로 다시 돌려받는다(board·기록·run-dir 은 아직 그대로다).
+        delegate_verification = review_evidence.delegate_verification(
+            home, pm_paths._repo_root_for_cwd(cwd),
+        )
+        if delegate_verification is not None and delegate_verification.unset:
+            repo = delegate_verification.repo
+            prog = repo_protection._FACADE_PROG
+            raise delegate_errors.DelegateError(
+                f"developer 라운드 돌려받기 멈춤: 검증 방법이 정해지지 않았습니다(저장소 {repo}). "
+                f"`{prog} verify {repo} none` 또는 `{prog} verify {repo} \"command: <명령>\"` 로 정한 뒤 "
+                "같은 경로로 다시 돌려받으세요. board 라운드 파일과 slot run-dir 은 그대로 보존했습니다: "
+                f"round={board_path.name} · copy={expected}"
+            )
         # 검증 통과 조건은 리뷰 통과 조건과 **같은 자리**(교체 앞)다 — 교체 뒤로 밀면 낡은 기대값이
         # 이미 board 에 착지한 뒤라 되돌릴 정식 수단이 없다(라운드 파일은 돌려받기 후 불변).
         terminal_fix = _terminal_developer_round(
@@ -127,6 +143,9 @@ def collect_ticket_copy(
         problem = _developer_round_collect_problem(
             text, reserved, ticket=row["ticket"], ordinal=int(row["ordinal"]),
             home=home, cwd=cwd,
+            regression_command=(
+                delegate_verification.command if delegate_verification is not None else None
+            ),
             base_rev=str(row.get("base_rev") or "HEAD"),
         )
         if problem is not None:
@@ -261,14 +280,17 @@ def _review_round_collect_problem(
     )
 
 
-def _full_regression_command(cwd: Path) -> str:
-    """developer 단계 종료의 프로젝트 test_cmd(areas/slot/local/default 해소 전부)."""
-    repo = Path(cwd).resolve()
-    config_root = Path(pm_paths.resolve_pm_home_for_repo(repo)).resolve()
-    command = str(regression._test_cmd(pm_paths.home_at(config_root), None, session=None)).strip()
-    if not command:
-        raise delegate_errors.DelegateError("developer 단계 종료 전체 회귀 test_cmd를 해소하지 못했습니다")
-    return command
+def _require_contract_for_command_verification(home, cwd: Path) -> None:
+    """계약 없는 architect 산출의 돌려받기 판정 — 적용 검증 값이 명령 실행이면 거부한다."""
+    delegate_verification = review_evidence.delegate_verification(
+        home, pm_paths._repo_root_for_cwd(cwd),
+    )
+    if delegate_verification is None or delegate_verification.command is None:
+        return
+    raise delegate_errors.DelegateError(
+        f"검증 방법이 명령 실행이라(저장소 {delegate_verification.repo}) 설계 계약이 필요합니다. "
+        "붙일 시험이 없으면 tests 를 빈 배열로 두고 no_tests_reason 에 사유를 적습니다"
+    )
 
 
 def _fix_round(rounds: Sequence, ordinal: int) -> bool:
@@ -302,7 +324,7 @@ def _terminal_developer_round(
 
 def _developer_round_collect_problem(
     text: str, reserved: str, *, ticket: str, ordinal: int, home,
-    cwd: Path, base_rev: str = "HEAD",
+    cwd: Path, regression_command: str | None, base_rev: str = "HEAD",
 ) -> str | None:
     """developer 라운드 돌려받기 직전 verify 판정 — 위반 사유 또는 None(리뷰 통과 조건과 같은 자리).
 
@@ -321,11 +343,12 @@ def _developer_round_collect_problem(
     라운드에 착지시키면 PM 의 기계 확인이 그 값으로 막히고, 라운드 파일은 돌려받기 뒤 불변이라
     되돌릴 정식 수단이 없다.
 
-    (3) **stage-exit 전체 회귀 기록**: developer가 local.conf `test.cmd`를 직접 실행한 정확한
-    커맨드와 ``rc=0`` 결과가 `## 회귀` 절에 있는가. 돌려받기가 full을 다시 실행하면 inner-loop
-    탐색에 전체 회귀를 반복하는 경로가 되므로 최초 developer와 final fix 모두 기록을 엄격 검증하고
-    이 경계에서는 targeted architect/reviewer 계약만 재실행한다. final fix developer가 terminal
-    전체 회귀를 직접 실행하며, 기록 누락·명령 불일치·nonzero 또는 계약 red는 terminal stop이다.
+    (3) **단계 종료 검증 기록**: 적용 검증 값이 명령 실행이면(`regression_command`) developer가 그
+    명령을 직접 실행한 커맨드와 ``rc=0`` 결과가 `## 회귀` 절에 있는가. 없음·검증 대상 아님이면
+    (`regression_command` 가 None) `## 회귀` 를 보지 않는다. 돌려받기가 검증 명령을 다시 실행하면
+    inner-loop 탐색에 전체 회귀를 반복하는 경로가 되므로 최초 developer와 final fix 모두 기록만
+    엄격 검증하고 이 경계에서는 targeted architect/reviewer 계약만 재실행한다. 기록 누락·명령
+    불일치·nonzero 또는 계약 red는 final fix 에서 terminal stop이다.
 
     이 관측은 **확인 증거가 아니다**. 돌려받기는 슬롯 트리(개발자가 고친 브랜치)에서 재고, PM 의 기계
     확인은 묶음 통합 브랜치를 강제한다 — 측정 트리가 다르므로 두 관측을 섞지 않는다.
@@ -349,7 +372,9 @@ def _developer_round_collect_problem(
 
     repo_root = pm_paths._repo_root_for_cwd(cwd)
     try:
-        architect_tests = review_evidence.architect_tests_from_rounds(rounds)
+        architect_tests = review_evidence.architect_tests_from_rounds(
+            rounds, required=regression_command is not None,
+        )
     except delegate_errors.DelegateError as exc:
         return str(exc)
     is_fix = _fix_round(rounds, ordinal)
@@ -389,16 +414,15 @@ def _developer_round_collect_problem(
     if not is_fix:
         for case in architect_tests:
             try:
-                targets = review_contract._contract_test_targets(
-                    case.target, f"architect 필수 테스트 {case.id}.target",
+                target = review_contract._contract_target(
+                    case.target, f"architect 필수 테스트 {case.id}.target", required=True,
                 )
             except delegate_errors.DelegateError as exc:
                 return str(exc)
-            missing = [target for target in targets if target not in changed_paths]
-            if missing:
+            if target.in_tree and target.path not in changed_paths:
                 return (
                     f"architect 필수 테스트 {case.id} 대상이 이 developer diff에 "
-                    f"추가·수정되지 않았습니다: {', '.join(missing)}"
+                    f"추가·수정되지 않았습니다: {target.path}"
                 )
     for case in architect_tests:
         problem = review_command._run_required_test(case.command, case.expected, cwd=repo_root)
@@ -424,20 +448,20 @@ def _developer_round_collect_problem(
             if finding.id in pm_owned_ids:
                 continue
             try:
-                test_kind, targets = review_contract._reviewer_fix_test_requirement(
+                test_kind, target = review_contract._reviewer_fix_test_requirement(
                     finding.fix_contract["test"],
                     f"reviewer 추가 회귀 {finding.id}.test",
                 )
             except delegate_errors.DelegateError as exc:
                 return str(exc)
-            # 시험 변경 계약은 시험 파일의 변경을 요구한다. 기존 시험 재실행과 시험
-            # 대상이 없는 지적은 location 이 적은 파일 중 하나가 이번 diff에 있어야 한다.
+            # 시험 변경 계약은 트리 안 시험 파일의 변경을 요구한다. 기존 시험 재실행과 시험
+            # 대상이 없는 지적은 location 이 적은 파일 중 하나가 이번 diff에 있어야 한다. 트리 밖
+            # 대상(절대 경로·`..`)은 파일을 보지 않고 command 결과만 본다.
             if test_kind == "changed":
-                missing = [target for target in targets if target not in changed_paths]
-                if missing:
+                if target.in_tree and target.path not in changed_paths:
                     return (
                         f"reviewer 추가 회귀 {finding.id} 대상이 이 fix diff에 "
-                        f"추가·수정되지 않았습니다: {', '.join(missing)}"
+                        f"추가·수정되지 않았습니다: {target.path}"
                     )
             elif not review_contract._contract_changed_paths(
                 finding.fix_contract["location"], changed_paths,
@@ -446,30 +470,29 @@ def _developer_round_collect_problem(
                     f"reviewer 수정 계약 {finding.id}의 location 에 적힌 파일 중 "
                     f"이 fix diff에 바뀐 것이 없습니다: {finding.fix_contract['location']}"
                 )
-            if test_kind == "existing":
-                for target in targets:
-                    try:
-                        observed = (repo_root / target).stat()
-                    except FileNotFoundError:
-                        return f"reviewer 기존 시험 {finding.id} 파일이 없습니다: {target}"
-                    if not stat.S_ISREG(observed.st_mode):
-                        return f"reviewer 기존 시험 {finding.id} 정규 파일이 아닙니다: {target}"
+            if test_kind == "existing" and target.in_tree:
+                try:
+                    observed = (repo_root / target.path).stat()
+                except FileNotFoundError:
+                    return f"reviewer 기존 시험 {finding.id} 파일이 없습니다: {target.path}"
+                if not stat.S_ISREG(observed.st_mode):
+                    return f"reviewer 기존 시험 {finding.id} 정규 파일이 아닙니다: {target.path}"
             problem = review_command._run_required_test(
                 finding.fix_contract["command"], finding.fix_contract["expected"],
                 cwd=repo_root,
             )
             if problem is not None:
                 return f"reviewer 추가 회귀 {finding.id} {problem}"
-    full_command = _full_regression_command(repo_root)
-    try:
-        regression = delegate_rounds.parse_developer_regression_record(text)
-    except delegate_errors.DelegateError as exc:
-        return str(exc)
-    if regression.command != full_command:
-        return (
-            "developer 전체 회귀 커맨드가 stage-exit 명령과 다릅니다: "
-            f"기록={regression.command!r} · 기대={full_command!r}"
-        )
+    if regression_command is not None:
+        try:
+            regression = delegate_rounds.parse_developer_regression_record(text)
+        except delegate_errors.DelegateError as exc:
+            return str(exc)
+        if regression.command != regression_command:
+            return (
+                "developer 전체 회귀 커맨드가 적용 검증 명령과 다릅니다: "
+                f"기록={regression.command!r} · 기대={regression_command!r}"
+            )
     if not form_rows:
         return None
     declared_rows = [row for row in filled.values() if row.machine_verifiable]

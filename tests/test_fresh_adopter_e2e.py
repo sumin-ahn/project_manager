@@ -999,23 +999,28 @@ def test_fresh_adopter_runs_one_round_prepare_collect_cycle(pm_import, tmp_path,
         "def test_round_cycle():\n    assert True\n",
         encoding="utf-8", newline="\n",
     )
-    configured_test_cmds = [
-        line.partition("=")[2]
-        for line in (dest / ".project_manager" / "local.conf")
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if line.startswith("test.cmd=")
-    ]
-    assert configured_test_cmds, f"{harness}: local.conf 에 test.cmd 가 없다"
-    configured_test_cmd = configured_test_cmds[-1]
+    # 새 설치는 검증 방법이 정해지지 않았다 — 준비는 되고 빈 양식에 `## 회귀` 가 없으며, 돌려받기는
+    # board·run-dir 을 그대로 두고 정하는 명령을 안내하며 멈춘다.
+    developer_text = round_file.read_text(encoding="utf-8")
+    assert "## 회귀" not in developer_text, f"{harness}: 정하지 않음인데 빈 양식에 `## 회귀` 가 있다"
+    round_file.write_text(developer_text + f"\n{sentinel}\n", encoding="utf-8", newline="")
+    stopped = _delegate_cli(
+        dest, "ticket", "collect", "--copy", str(round_file), "--cwd", str(dest),
+    )
+    assert stopped.returncode == 1, (
+        f"{harness} 정하지 않음 돌려받기가 멈추지 않았다(rc={stopped.returncode})\n{stopped.stdout}"
+    )
+    assert "검증 방법이 정해지지 않았습니다" in stopped.stderr
+    assert f"pm-config verify {dest.name} none" in stopped.stderr, stopped.stderr
+    assert run_dir.is_dir() and round_file.is_file()
+
+    # 검증 명령을 정한 뒤 같은 경로로 다시 돌려받는다 — 돌려받기는 그 시점의 적용 명령과 기록을 대조한다.
+    verify_command = python_argv_command("-m", "pytest", "tests/", "-q")
+    configured = _tool(dest, "pm_config.py", "verify", dest.name, f"command: {verify_command}")
+    assert configured.returncode == 0, f"{harness} `pm_config.py verify` 실패: {configured.stderr}"
     round_file.write_text(
-        round_file.read_text(encoding="utf-8").replace(
-            "- 커맨드: `<실행 커맨드>`",
-            f"- 커맨드: `{configured_test_cmd}`",
-        ).replace(
-            "- 결과: <rc=0 · A passed / 0 failed>",
-            "- 결과: rc=0 · 1 passed / 0 failed",
-        ) + f"\n{sentinel}\n",
+        round_file.read_text(encoding="utf-8")
+        + f"\n## 회귀\n- 커맨드: `{verify_command}`\n- 결과: rc=0 · 1 passed\n",
         encoding="utf-8", newline="",
     )
     collected = _delegate_cli(

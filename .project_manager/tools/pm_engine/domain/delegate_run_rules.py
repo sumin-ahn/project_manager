@@ -18,10 +18,13 @@ TIER_CHOICES: tuple[str, ...] = ("normal", "hard")
 
 
 _ARCHITECT_TEST_ID_RE = re.compile(r"AT-[0-9]{3,}")
-_CONTRACT_TEST_TARGET_RE = re.compile(
-    r"(?<![A-Za-z0-9_./-])(?P<path>tests/[A-Za-z0-9_./-]+\.py)"
+# 계약 대상(설계 계약 `target`·리뷰 `fix_contract.test`)의 첫 토큰에서 경로 글자를 자른다. 경로 글자는
+# 영문·숫자·`_` `.` `-` `/` `\` 와 맨 앞 드라이브 문자다. 뒤 경계는 `::`, 조사 하나, 문장 부호다(끝의
+# 마침표는 호출부가 뗀다). 형식 제한(`tests/`·`.py`)은 없다 — 경로인지는 구분자 유무가 정한다.
+_CONTRACT_TARGET_RE = re.compile(
+    r"(?P<path>(?:[A-Za-z]:)?[A-Za-z0-9_./\\-]+)"
     r"(?=::|(?:(?:에서|에는|에도|에게|으로|에|은|는|이|가|을|를|와|과|의|로))?"
-    r"(?:$|[\s,.;:!?…·，。)\]}>'\"`]))",
+    r"(?:$|[\s,;:!?…·，。)\]}>'\"`]))",
 )
 # 같은 경계 규칙으로 계약 산문을 경로 모양 낱말로 자른다(슬래시 없는 최상위 파일 이름 포함).
 # 낱말이 경로인지는 모양이 아니라 이번 diff 의 바뀐 경로와의 대조가 정한다.
@@ -93,11 +96,6 @@ _READ_TMP_TMP_TEMP_USE_WRITABLE_PATH_BY_HARNESS: dict[str, bool] = {
     "claude": False,
     "opencode": True,
 }
-_READ_TMP_PYTEST_REL_BY_HARNESS: dict[str, str] = {
-    "codex": "pytest",
-    "claude": "pytest",
-    "opencode": "opencode/pytest",
-}
 _READ_TMP_RETARGET_EXEC_ROOT_BY_HARNESS: dict[str, bool] = {
     "codex": True,
     "claude": False,
@@ -112,8 +110,8 @@ _READ_TMP_STRATEGY_FD = "fd"
 _READ_TMP_STRATEGY_OWNER_ACL = "owner-acl"
 
 READ_REGRESSION_UNAVAILABLE_NOTE = (
-    "이 read 역할 실행은 격리된 쓰기 가능 임시 디렉터리를 안전하게 만들 수 없어 회귀를 "
-    "직접 돌릴 수 없다. 회귀 숫자는 developer 보고값을 인용하고, 직접 실행하지 못했다는 "
+    "이 read 역할 실행은 격리된 쓰기 가능 임시 디렉터리를 안전하게 만들 수 없어 검증 명령을 "
+    "직접 돌릴 수 없다. 검증 결과는 developer 보고를 인용하고, 직접 실행하지 못했다는 "
     "사실과 이유를 최종 보고서에 명시하라. 침묵하거나 직접 실행한 것처럼 쓰지 마라."
 )
 
@@ -220,11 +218,6 @@ _REQUIRED_CHILD_ENV_KEYS_WINDOWS: tuple[str, ...] = ("PATH", "SystemRoot", "ComS
 # 부모 env 에 하나도 없으면 실측 temp 디렉터리(`_gettempdir`)로 선두 키를 채운다.
 _TEMP_ENV_KEYS_POSIX: tuple[str, ...] = ("TMPDIR",)
 _TEMP_ENV_KEYS_WINDOWS: tuple[str, ...] = ("TEMP", "TMP")
-# read 역할 preamble 이 부르는 임시 디렉터리 **변수 표기** — 셸마다 전개 문법이 다르다.
-# PowerShell 5.x 에서 `$TMPDIR` 은 env 가 아니라 빈 PowerShell 변수라, 그대로 두면 안내된
-# `--basetemp` 가 드라이브 루트로 튄다.
-_TEMP_ENV_REFERENCE_POSIX = "$TMPDIR"
-_TEMP_ENV_REFERENCE_WINDOWS = "$env:TMPDIR"
 # 하네스별 인증/설정 위치 env(부모 env 에 있을 때만 넘긴다). 실 API key 는 각 하네스
 # config/auth 파일(HOME 기준 격리 홈)로 흐르므로 여기엔 경로/토글 키 위주로 최소 둔다.
 # 세 하네스 모두 **HOME 기반 파일 auth**(~/.codex·~/.claude·opencode

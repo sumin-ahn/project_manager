@@ -120,6 +120,47 @@ def test_root_conftest_declares_temp_root_without_resetting_basetemp():
     )
 
 
+def _declared_temp_root(temp_dir: Path) -> Path:
+    """임시 폴더 환경값을 `temp_dir` 로 준 새 프로세스에서 루트 conftest 를 적재해 선언값을 읽는다."""
+    import subprocess
+    import sys
+
+    env = {**os.environ, "TMPDIR": str(temp_dir), "TMP": str(temp_dir), "TEMP": str(temp_dir)}
+    env.pop("PYTEST_DEBUG_TEMPROOT", None)
+    done = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import os, runpy, sys; runpy.run_path(sys.argv[1]); print(os.environ['PYTEST_DEBUG_TEMPROOT'])",
+         str(ROOT_CONFTEST)],
+        capture_output=True, text=True, encoding="utf-8", env=env, check=True,
+    )
+    return Path(done.stdout.strip())
+
+
+def test_root_conftest_follows_a_temp_dir_under_a_project_temp_root(tmp_path):
+    """임시 폴더 환경값이 어떤 PM 홈의 `.project_manager/.local/tmp` 아래면 그 경로가 임시 루트다.
+
+    위임 읽기 역할은 작업 트리를 쓰지 못하고 쓰기 자리를 그 환경값으로만 받는다."""
+    read_role_temp = tmp_path / "pm-home" / ".project_manager" / ".local" / "tmp" / "pm_delegate_read_x"
+    read_role_temp.mkdir(parents=True)
+    assert _declared_temp_root(read_role_temp) == read_role_temp.resolve()
+
+
+def test_root_conftest_keeps_the_repo_temp_root_for_other_temp_dirs(harness_tmp_path):
+    """임시 폴더 환경값이 프로젝트 임시 루트 밖(OS 임시 폴더 등)이면 저장소 임시 루트를 쓴다."""
+    outside = harness_tmp_path / "plain-temp"
+    outside.mkdir()
+    assert _declared_temp_root(outside) == EXPECTED_TEMP_ROOT.resolve()
+
+
+def test_pytest_ini_turns_off_the_cache_plugin():
+    """시험 캐시 폴더(.pytest_cache)를 만들지 않는다 — 읽기 역할은 작업 트리에 쓰지 못한다."""
+    import configparser
+
+    parser = configparser.ConfigParser()
+    parser.read(ROOT / "pytest.ini", encoding="utf-8")
+    assert parser["pytest"]["addopts"].split() == ["-p", "no:cacheprovider"]
+
+
 def test_engine_copies_have_no_out_of_project_temp_path_literals():
     """canonical + 템플릿 3벌의 엔진 코드가 값으로 쓰는 프로젝트 밖 임시 경로는 0건이다."""
     offenders: list[str] = []

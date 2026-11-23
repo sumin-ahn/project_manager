@@ -50,7 +50,8 @@ import pytest
 from _git_fixture import remove_git_tree
 from conftest import write_cluster_records
 from pm_engine.infra import raw_output
-from pm_engine.domain import delegate_errors, review_form
+from pm_engine.domain import delegate_errors, review_form, verify_rules
+from pm_engine.app import review_evidence
 from pm_engine.infra import delegate_records
 from pm_engine.app import round_form
 
@@ -178,7 +179,15 @@ def env(tmp_path, pd, monkeypatch) -> Env:
     assert _git(slot, "commit", "-qm", "seed").returncode == 0
     prepared = Env(pm_home, slot, tickets, [], {})
     _fixture_board(pd, prepared)
+    # 슬롯은 대여 행이 없는 폴더다 — 검증 값 해소는 이 파일의 관심사(포기 처분) 밖이라 명령 실행으로 고정한다.
+    monkeypatch.setattr(review_evidence, "delegate_verification", _command_verification)
     return prepared
+
+
+def _command_verification(_home, _tree):
+    return review_evidence.DelegateVerification("app", verify_rules.Resolved(
+        verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, "make check"), verify_rules.LAYER_REPO,
+    ))
 
 
 _FIXED_ROUNDS = ("architect", "developer", "code-reviewer", "developer")

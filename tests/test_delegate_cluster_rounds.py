@@ -41,7 +41,8 @@ from pm_engine.infra import repo_files
 
 import pytest
 from pm_engine.infra import pm_paths, ticket_store
-from pm_engine.domain import delegate_errors, round_rules
+from pm_engine.domain import delegate_errors, round_rules, verify_rules
+from pm_engine.app import review_evidence
 from pm_engine.infra import delegate_records, round_store
 from pm_engine.app import round_form
 
@@ -152,6 +153,13 @@ def cluster_env(tmp_path, pd, monkeypatch):
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "cluster@test.invalid")
     assert _git(slot, "commit", "-qm", "seed").returncode == 0
     _fixture_board(pd, pm_home)
+    # 슬롯은 대여 행이 없는 폴더다 — 검증 값 해소는 이 파일의 관심사(묶음 준비·돌려받기) 밖이라
+    # 명령 실행으로 고정한다(설계 계약이 필요한 조건).
+    monkeypatch.setattr(review_evidence, "delegate_verification", lambda _home, _tree: (
+        review_evidence.DelegateVerification("app", verify_rules.Resolved(
+            verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, "make check"), verify_rules.LAYER_REPO,
+        ))
+    ))
     return pm_home, slot, tickets
 
 
@@ -266,7 +274,8 @@ def _t0928_prior_roles(pd, pm_home, tickets, members, role):
                 (0 if role == "architect" else 1 if role == "developer" else 2)]:
             previous = round_form.load_rounds(tickets.parent, ticket, ticket_text=spec)
             seed = delegate_prepare._ticket_round_form(previous_role, spec, None,
-                                        today="2026-10-02", rounds=previous)
+                                        today="2026-10-02", rounds=previous,
+                                        regression_command=None)
             path = round_store.reserve_round(tickets.parent, ticket, previous_role, content=seed,
                                         lock=fs.board_lock(pm_paths.home_at(_fixture_board(pd, pm_home).REPO)))
             _fill(path, "## 실측\n- 이전 단계 완료")

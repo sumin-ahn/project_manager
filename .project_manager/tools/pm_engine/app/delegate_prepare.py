@@ -29,16 +29,18 @@ from pm_engine.infra import round_store
 import sys
 from pm_engine.infra import ticket_store
 import uuid
+from pm_engine.domain import verify_rules
 
 
 
 def _ticket_round_form(
     role: str, ticket_text: str, previous_round, *,
-    today: str, rounds: Sequence = (),
+    today: str, rounds: Sequence = (), regression_command: str | None,
 ) -> str:
     """이 라운드 파일의 빈 양식 bytes — 렌더 규약은 공용 함수가 소유한다."""
     return round_form.render_round_form(
         role, ticket_text, today=today, previous_round=previous_round, rounds=rounds,
+        regression_command=regression_command,
     )
 
 
@@ -197,12 +199,23 @@ def prepare_cluster_copy(
 
     # developer 준비의 입력 계약은 실제 prepare 경계에서 검증한다. 순수 빈 양식 renderer는
     # 리뷰/verify 빈 양식 단위 테스트에서도 쓰이므로 architect 라운드에 결합하지 않는다. 고정
-    # 수열 판정을 먼저 낸 뒤, 아직 run-dir/board 예약 전인 여기서 누락·미완성
-    # architect 계약을 빠짐없이 거부한다.
+    # 수열 판정을 먼저 낸 뒤, 아직 run-dir/board 예약 전인 여기서 적용 검증 값을 한 번 해소하고
+    # 누락·미완성 architect 계약을 빠짐없이 거부한다. 해소 결과는 계약 요구·빈 양식 `## 회귀`
+    # 커맨드 줄·사본 안내(`TicketCopyPlan.verification`)가 같은 값으로 쓴다. 다른 역할은 해소하지 않는다.
+    verification: verify_rules.Resolved | None = None
+    regression_command: str | None = None
     if role == "developer":
+        delegate_verification = review_evidence.delegate_verification(
+            home, pm_paths._repo_root_for_cwd(cwd),
+        )
+        if delegate_verification is not None:
+            verification = delegate_verification.resolved
+            regression_command = delegate_verification.command
         for ticket in members:
             try:
-                review_evidence.architect_tests_from_rounds(existing_rounds[ticket])
+                review_evidence.architect_tests_from_rounds(
+                    existing_rounds[ticket], required=regression_command is not None,
+                )
             except delegate_errors.DelegateError as exc:
                 raise delegate_errors.DelegateError(f"{ticket}: {exc}") from exc
 
@@ -253,6 +266,7 @@ def prepare_cluster_copy(
                             # developer 빈 양식의 verify 프리필 입력 — 이미 손에 든 라운드를
                             # 그대로 넘긴다(신규 로드 0).
                             rounds=existing_rounds[ticket],
+                            regression_command=regression_command,
                         )
                     # 사본 프리앰블이 실을 값 — 빈 양식이 방금 쓴 것과 같은 함수·같은 입력이다
                     # (리뷰 채널이 아닌 역할은 실을 값 자체가 없다).
@@ -391,7 +405,7 @@ def prepare_cluster_copy(
                     ) from exc
                 plans.append(delegate_rounds.TicketCopyPlan(
                     copy_path.resolve(), ticket_dir, ticket, role, ordinal, board_path,
-                    run_id, next_finding_ids[ticket], cluster, run_dir,
+                    run_id, next_finding_ids[ticket], verification, cluster, run_dir,
                 ))
         finally:
             for _ticket_dir, ticket_fd, _rounds_dir, rounds_fd in ticket_dirs.values():

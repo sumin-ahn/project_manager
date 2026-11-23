@@ -123,6 +123,9 @@ PM_REVIEW_MACHINE_CONFIRMATION_VERSION = 1
 ARCHITECT_TEST_BLOCK = "pm-architect-tests-v1"
 ARCHITECT_TEST_VERSION = 1
 ARCHITECT_TEST_PAYLOAD_KEYS: tuple[str, ...] = ("version", "tests")
+# 붙일 시험이 없는 설계의 사유 칸 — `tests` 가 빈 배열일 때만 쓰고 그때는 구체값이 필수다.
+# 빈 양식(`render_architect_test_skeleton`)은 이 키를 싣지 않는다(architect 빈 양식 불변).
+ARCHITECT_TEST_NO_TESTS_REASON_KEY = "no_tests_reason"
 ARCHITECT_TEST_ROW_KEYS: tuple[str, ...] = (
     "id", "target", "command", "expected", "negative",
 )
@@ -144,10 +147,12 @@ _PM_REVIEW_CONCRETE_FIX_VALUE_RULE = (
 
 PM_REVIEW_EXISTING_TEST_PREFIX = "existing:"
 PM_REVIEW_FIX_TEST_RULE = (
-    "fix_contract.test는 새 시험 추가·수정이면 tests/파일.py로 시작한다. "
-    f"기존 시험 재실행은 {PM_REVIEW_EXISTING_TEST_PREFIX} 다음 공백 뒤에 tests/파일.py를 적는다. "
-    "경로 뒤 설명의 다른 파일은 결속하지 않는다. 새 시험은 시험 파일 변경을, 기존 시험은 "
-    "실재 시험 파일과 location 수정 경로 변경을 요구하며 command를 실제 실행한다. "
+    "fix_contract.test는 새 시험 추가·수정이면 그 시험 파일 경로로 시작한다(구분자 / 가 든 경로, "
+    "최상위 파일은 ./이름). "
+    f"기존 시험 재실행은 {PM_REVIEW_EXISTING_TEST_PREFIX} 다음 공백 뒤에 그 경로를 적는다. "
+    "경로 뒤 설명의 다른 파일은 결속하지 않는다. 트리 안 경로는 새 시험이면 그 파일의 변경을, "
+    "기존 시험이면 실재 파일과 location 수정 경로 변경을 요구한다. 절대 경로와 트리 밖 경로는 "
+    "파일을 보지 않는다. command는 실제 실행한다. "
     "시험 경로가 없는 지적은 location 수정 경로 변경을 요구한다."
 )
 PM_REVIEW_CONCRETE_FIX_CONTRACT_RULE = (

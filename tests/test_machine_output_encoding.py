@@ -268,7 +268,7 @@ def test_pm_delegate_ticket_cli_json_is_utf8(capture_console, monkeypatch, tmp_p
     monkeypatch.setattr(delegate_execute, "_ticket_cli_owner", lambda _home, _cwd: tmp_path / "pm")
     plan = delegate_rounds.TicketCopyPlan(
         slot / "01-developer.md", slot, "T-2000", "developer", 1,
-        tmp_path / "pm" / "01-developer.md", "a" * 32, "",
+        tmp_path / "pm" / "01-developer.md", "a" * 32, "", None,
     )
     monkeypatch.setattr(delegate_prepare, "prepare_ticket_copy", lambda _home, **_kwargs: plan)
     stream = capture_console()

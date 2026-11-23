@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from typing import NamedTuple
-from pathlib import PurePosixPath
+import posixpath
+import re
 from collections.abc import Sequence
 from pm_engine.domain import delegate_errors
 from pm_engine.domain import delegate_prompt_rules
@@ -302,36 +303,53 @@ class ArchitectTest(NamedTuple):
     negative: str
 
 
-def _contract_test_targets(
-    value: str, field: str, *, required: bool = True,
-) -> tuple[str, ...]:
-    """계약이 지목한 repo-relative Python 테스트 대상 — 값의 **첫 토큰** 하나뿐이다.
+class ContractTarget(NamedTuple):
+    """계약 대상 첫 토큰의 경로. `in_tree` 면 `path` 는 트리 안 정규화 경로이고 바뀜·실재 검사 대상이다."""
+
+    path: str
+    in_tree: bool
+
+
+# `\` 를 `/` 로 바꾼 뒤의 드라이브 절대 경로(`C:/…`).
+_CONTRACT_DRIVE_ABSOLUTE_RE = re.compile(r"[A-Za-z]:/")
+
+
+def _contract_target(value: str, field: str, *, required: bool) -> ContractTarget | None:
+    """계약이 지목한 대상 — 값의 **첫 토큰** 하나의 경로다(형식 제한 없음).
 
     산문 전역을 훑으면 "옛 경로 대신 새 경로" 같은 서술의 옛 경로까지 diff 연결 대상이 된다 —
     이번 라운드가 손댈 자리가 아닌 파일을 돌려받기가 요구하게 되므로, 대상은 값이 맨 앞에 적은
     하나로 고정한다. 여러 파일을 연결하려면 계약 행을 여러 개 쓴다.
 
-    ``required`` 는 architect 기준(설계 라운드가 확정하는 필수 테스트)의 규칙이다 —
-    거기서는 테스트 대상이 계약이라 하나도 없으면 거부한다. reviewer fix 기준은
-    붙일 테스트가 없는 지적(죽은 코드 삭제)을 표현할 수 있어야 하므로 끈다.
+    경로는 구분자(`/` 또는 `\\`)가 하나 이상 든 토큰이다(최상위 파일은 `./이름`). 구분자 없는 첫
+    토큰은 경로가 아니다 — ``required``(설계 계약)면 거부하고, 아니면(리뷰 계약) None 이라 호출부가
+    location 검사로 간다. 절대 경로와 `..` 로 트리를 나가는 경로는 `in_tree=False` 라 바뀜·실재 검사를
+    받지 않고 행 명령 결과만 본다.
     """
     head = value.split(maxsplit=1)
-    match = delegate_run_rules._CONTRACT_TEST_TARGET_RE.match(head[0]) if head else None
-    if match is not None:
-        target = match.group("path")
-        path = PurePosixPath(target)
-        if path.is_absolute() or ".." in path.parts or path.parts[0] != "tests":
-            raise delegate_errors.DelegateError(f"{field} 테스트 대상은 repo-relative tests/*.py여야 합니다: {target}")
-        return (target,)
-    if required:
-        raise delegate_errors.DelegateError(
-            f"{field}에 repo-relative 테스트 대상(tests/*.py)이 없습니다"
-        )
-    return ()
+    match = delegate_run_rules._CONTRACT_TARGET_RE.match(head[0]) if head else None
+    raw = match.group("path").rstrip(".") if match is not None else ""
+    if "/" not in raw and "\\" not in raw:
+        if required:
+            raise delegate_errors.DelegateError(
+                f"{field}의 첫 토큰이 경로가 아닙니다(구분자 / 가 든 경로, 최상위 파일은 ./이름): {value!r}"
+            )
+        return None
+    posix = raw.replace("\\", "/")
+    if posix.startswith("/") or _CONTRACT_DRIVE_ABSOLUTE_RE.match(posix):
+        return ContractTarget(raw, False)
+    normalized = posixpath.normpath(posix)
+    if normalized == ".." or normalized.startswith("../"):
+        return ContractTarget(raw, False)
+    return ContractTarget(normalized, True)
 
 
-def _reviewer_fix_test_requirement(value: str, field: str) -> tuple[str, tuple[str, ...]]:
-    """reviewer의 기존 시험 재실행 선언과 파일 변경 계약을 구분한다."""
+def _reviewer_fix_test_requirement(value: str, field: str) -> tuple[str, ContractTarget | None]:
+    """reviewer의 기존 시험 재실행 선언과 파일 변경 계약을 구분한다.
+
+    `existing:` 선언은 경로가 필수다. 그 밖에서 첫 토큰이 경로면 시험 파일 변경 계약(`changed`),
+    아니면 location 검사(`location`)다.
+    """
     parts = value.split(maxsplit=1)
     prefix = review_form.PM_REVIEW_EXISTING_TEST_PREFIX
     if parts and parts[0].startswith(prefix):
@@ -339,9 +357,9 @@ def _reviewer_fix_test_requirement(value: str, field: str) -> tuple[str, tuple[s
             raise delegate_errors.DelegateError(
                 f"{field}는 {prefix} 다음에 공백과 테스트 경로가 필요합니다"
             )
-        return "existing", _contract_test_targets(parts[1], field)
-    targets = _contract_test_targets(value, field, required=False)
-    return ("changed" if targets else "location"), targets
+        return "existing", _contract_target(parts[1], field, required=True)
+    target = _contract_target(value, field, required=False)
+    return ("changed" if target is not None else "location"), target
 
 
 def _contract_changed_paths(value: str, changed_paths: frozenset[str]) -> tuple[str, ...]:
@@ -359,14 +377,22 @@ def _contract_changed_paths(value: str, changed_paths: frozenset[str]) -> tuple[
     return tuple(paths)
 
 
-def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...]:
-    """architect 라운드의 유일한 테스트 계약을 엄격 파싱한다."""
+def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...] | None:
+    """architect 라운드의 테스트 계약을 엄격 파싱한다 — 계약이 없으면 None.
+
+    계약 없음은 블록이 없거나 블록이 빈 양식(`render_architect_test_skeleton`) 그대로인 경우다. 계약이
+    필요한지는 호출부가 적용 검증 값으로 정한다. `tests` 가 빈 배열이면 구체값 `no_tests_reason` 이
+    있어야 하고(빈 tuple), `tests` 가 있으면 그 키를 쓸 수 없다.
+    """
     lines = text.splitlines()
-    openings = [index for index, line in enumerate(lines) if line == f"```{review_form.ARCHITECT_TEST_BLOCK}"]
+    opening = f"```{review_form.ARCHITECT_TEST_BLOCK}"
+    openings = [index for index, line in enumerate(lines) if line == opening]
     malformed = [
         line for line in lines
-        if review_form.ARCHITECT_TEST_BLOCK in line and line != f"```{review_form.ARCHITECT_TEST_BLOCK}"
+        if review_form.ARCHITECT_TEST_BLOCK in line and line != opening
     ]
+    if not openings and not malformed:
+        return None
     if malformed or len(openings) != 1:
         raise delegate_errors.DelegateError(
             f"architect 테스트 계약은 `{review_form.ARCHITECT_TEST_BLOCK}` block 정확히 1개여야 합니다"
@@ -376,6 +402,8 @@ def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...]:
         end = lines.index("```", start + 1)
     except ValueError as exc:
         raise delegate_errors.DelegateError("architect 테스트 계약 종료 fence가 없습니다") from exc
+    if "\n".join(lines[start:end + 1]) + "\n" == review_form.render_architect_test_skeleton():
+        return None
     if any(line.startswith("```") for line in lines[start + 1:end]):
         raise delegate_errors.DelegateError("architect 테스트 계약 안에 중첩 fence가 있습니다")
     try:
@@ -386,8 +414,10 @@ def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...]:
         raise delegate_errors.DelegateError(f"architect 테스트 계약 JSON 파싱 실패: {exc}") from exc
     if not isinstance(payload, dict):
         raise delegate_errors.DelegateError("architect 테스트 계약 payload는 JSON object여야 합니다")
+    reason_key = review_form.ARCHITECT_TEST_NO_TESTS_REASON_KEY
+    payload_keys = review_form.ARCHITECT_TEST_PAYLOAD_KEYS + ((reason_key,) if reason_key in payload else ())
     try:
-        review_form._pm_review_exact_keys(payload, review_form.ARCHITECT_TEST_PAYLOAD_KEYS, review_form.ARCHITECT_TEST_BLOCK)
+        review_form._pm_review_exact_keys(payload, payload_keys, review_form.ARCHITECT_TEST_BLOCK)
     except review_form.PMReviewError as exc:
         raise delegate_errors.DelegateError(str(exc)) from exc
     if payload.get("version") != review_form.ARCHITECT_TEST_VERSION:
@@ -395,8 +425,23 @@ def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...]:
             f"architect 테스트 계약 version은 {review_form.ARCHITECT_TEST_VERSION}이어야 합니다"
         )
     raw_tests = payload.get("tests")
-    if not isinstance(raw_tests, list) or not raw_tests:
-        raise delegate_errors.DelegateError("architect 테스트 계약에는 필수 테스트가 1건 이상 필요합니다")
+    if not isinstance(raw_tests, list):
+        raise delegate_errors.DelegateError("architect 테스트 계약 tests는 JSON 배열이어야 합니다")
+    if raw_tests and reason_key in payload:
+        raise delegate_errors.DelegateError(
+            f"architect 테스트 계약에 필수 테스트가 있으면 {reason_key} 를 쓸 수 없습니다"
+        )
+    if not raw_tests:
+        if reason_key not in payload:
+            raise delegate_errors.DelegateError(
+                "architect 테스트 계약에는 필수 테스트가 1건 이상 필요합니다. 붙일 시험이 없으면 tests 를 "
+                f"빈 배열로 두고 {reason_key} 에 사유를 적습니다"
+            )
+        try:
+            review_form._pm_review_contract_string(payload[reason_key], f"architect {reason_key}")
+        except review_form.PMReviewError as exc:
+            raise delegate_errors.DelegateError(str(exc)) from exc
+        return ()
     tests: list[ArchitectTest] = []
     seen: set[str] = set()
     for raw in raw_tests:
@@ -425,8 +470,8 @@ def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...]:
             )
         except review_form.PMReviewError as exc:
             raise delegate_errors.DelegateError(str(exc)) from exc
-        _contract_test_targets(
-            values["target"], f"architect test {values['id']}.target",
+        _contract_target(
+            values["target"], f"architect test {values['id']}.target", required=True,
         )
         tests.append(ArchitectTest(**values))
     return tuple(tests)

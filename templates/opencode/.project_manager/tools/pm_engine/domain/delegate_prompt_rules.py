@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from collections.abc import Sequence
 import re
 from pm_engine.domain import review_form
+from pm_engine.domain import verify_rules
 
 # fix 라운드 수락한 지적 꼬리에 부착하는 수정 범위 제약 문구 단일 진실 — 스킬·카드·playbook은
 # 이 상수를 복제하지 않고 "출력을 그대로 전달"만 지시한다(no-hand-retyping 원칙). 빈틈 보고
@@ -61,17 +62,30 @@ _ROLE_IDENTITIES: dict[str, str] = {
         "(코드를 수정하지 않는다).",
 }
 
-# 라운드 중 회귀 범위는 호출 프롬프트가 소유한다. stage-exit 전체 회귀를 직접 기록할 책임이
-# 있는 developer 역할에만 기계 주입한다. code-reviewer는 계약을 설계하지만 구현 단계를 종료하지 않는다.
-REGRESSION_SCOPE_PREAMBLE = (
-    "구현 중 inner-loop는 프롬프트가 지정한 targeted tests만 실행하라. "
-    "developer 단계 종료 직전에 해소된 프로젝트 `test_cmd`의 전체 회귀를 직접 정확히 1회 실행하고 "
-    "라운드 파일 `## 회귀`에 정확한 커맨드와 `rc=0` 결과를 기록하라. 전체 회귀가 red면 이미 "
-    "수집한 실패를 공통 원인으로 batch 수정하고 targeted tests를 확인한 뒤 terminal 확인용 전체 "
-    "회귀를 정확히 1회만 다시 실행하라. `-x` full 반복이나 serial fallback은 금지다. 규범은 "
-    "`.project_manager/wiki/pm_principles.md` §티켓과 위임을 따른다."
-)
-REGRESSION_SCOPE_ROLES: frozenset[str] = frozenset({"developer"})
+# developer 라운드의 검증 지시는 준비가 해소한 적용 값에서 만든다(`TicketCopyPlan.verification`).
+# 빈 양식 `## 회귀` 커맨드 줄과 같은 문자열이다 — 두 자리가 다른 명령을 말하지 않는다.
+def developer_verification_note(resolved: verify_rules.Resolved | None) -> str | None:
+    """cross developer 사본 안내의 검증 문단 — 명령 실행과 정하지 않음만 문단이 있다.
+
+    `resolved` 가 None(검증 대상 아님)이거나 없음이면 문단이 없다(회귀 지시 없음).
+    """
+    if resolved is None:
+        return None
+    value = resolved.value
+    if value is None:
+        return (
+            "검증: 이 저장소의 검증 방법이 정해지지 않아 이 라운드는 돌려받기에서 멈춘다. "
+            "검증 명령을 짐작해 실행하거나 `## 회귀` 절을 만들지 마라."
+        )
+    if value.method != verify_rules.METHOD_COMMAND:
+        return None
+    return (
+        f"검증: 이 저장소의 검증 명령은 `{value.command}` 이다. 구현 중에는 프롬프트가 지정한 대상 시험만 "
+        "실행하라. developer 단계를 마치기 직전에 이 명령을 작업 트리에서 그대로 정확히 1회 실행하고 "
+        "라운드 파일 `## 회귀` 의 결과 줄에 `rc=0` 과 결과 요약을 적어라(커맨드 줄은 빈 양식 그대로 둔다). "
+        "실패하면 모은 실패를 원인별로 함께 고치고 대상 시험을 확인한 뒤 같은 명령을 1회만 다시 실행하라. "
+        "규범은 `.project_manager/wiki/pm_principles.md` §티켓과 위임을 따른다."
+    )
 
 
 # ── 쓰기 대상 기준 대상 저장소 다시 잡기 ─────────────────────────────────────────────

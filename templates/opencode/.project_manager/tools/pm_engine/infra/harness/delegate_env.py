@@ -152,13 +152,6 @@ def _prescribed_interpreter() -> str:
     return interpreter
 
 
-def _temp_env_reference(windows: bool | None = None) -> str:
-    """안내 문구가 임시 디렉터리를 가리킬 때 쓰는 셸 변수 표기."""
-    if windows is None:
-        windows = contract.running_on_windows()
-    return delegate_run_rules._TEMP_ENV_REFERENCE_WINDOWS if windows else delegate_run_rules._TEMP_ENV_REFERENCE_POSIX
-
-
 def _temp_env_keys(windows: bool) -> tuple[str, ...]:
     """이 플랫폼에서 임시 디렉터리를 해소하는 env 키 이름들(우선순위 순)."""
     return delegate_run_rules._TEMP_ENV_KEYS_WINDOWS if windows else delegate_run_rules._TEMP_ENV_KEYS_POSIX
