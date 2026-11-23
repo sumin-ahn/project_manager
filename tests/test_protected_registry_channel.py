@@ -207,9 +207,9 @@ def _protected_args(name, value=None):
     return argparse.Namespace(name=name, value=value)
 
 
-def _add_args(name="svc", git="git@h:me/svc.git", test=None, owner="me",
+def _add_args(name="svc", git="git@h:me/svc.git", owner="me",
               base=None, protected=None, user="alice"):
-    return argparse.Namespace(name=name, git=git, test=test, owner=owner,
+    return argparse.Namespace(name=name, git=git, owner=owner,
                               base=base, protected=protected, user=user)
 
 

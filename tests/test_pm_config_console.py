@@ -20,6 +20,7 @@ from pm_engine.cli import config_repo
 from pm_engine.cli import config_slots
 from pm_engine.infra import lease_store
 from pm_engine.infra import pm_paths
+from pm_engine.domain import verify_rules
 
 from _pool_overrides import bind_pool
 
@@ -236,6 +237,20 @@ def test_console_renders_slots_from_leases(pc, monkeypatch, capsys):
     assert "검증 방법 보기·정하기: pm-config verify <repo 또는 work/<repo>_<N>> [<값>]" in out
     assert "build=" not in out
     assert wp.calls.count(("list_leases",)) >= 1
+
+
+def test_console_bad_value_location_names_the_slot_and_the_fix(pc, monkeypatch):
+    """손편집한 틀린 슬롯 값은 위치(슬롯 경로)와 고치는 명령을 붙인 오류로 멈춘다(잡지 않는다)."""
+    _set_areas(monkeypatch, FakeBoardAreas(rows=[{"repo": "app", "verify": "command: make check"}]))
+    bind_pool(monkeypatch, FakeWorktreePool(leases=[
+        FakeLease("work/app_1", "app", verify="pytest -q", state="idle", session=""),
+    ]))
+    bind_board(monkeypatch, FakeBoardAreas(rows=[]))
+    with pytest.raises(verify_rules.VerifyNotationError) as excinfo:
+        config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=_inputs("q"))
+    message = str(excinfo.value)
+    assert message.startswith("work/app_1 의 슬롯 값 'pytest -q'")
+    assert "`pm-config verify work/app_1 <값>`" in message
 
 
 def test_console_empty_state_does_not_crash(pc, monkeypatch, capsys):

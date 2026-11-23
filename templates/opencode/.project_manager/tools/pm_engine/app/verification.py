@@ -30,17 +30,28 @@ def resolve(home, repo: str, slot: str | None) -> verify_rules.Resolved:
     `repo` 행(first-match)의 `verify` 다. 읽은 층의 표기가 틀리면 다음 층으로 넘어가지 않고 위치를 붙인
     `VerifyNotationError` 로 멈춘다.
     """
-    slot_text = None
+    repo_text = areas_store._repo_verify(home, repo)
     if slot is not None:
         lease = pool_store.read_lease_strict(home, slot)
         if lease is None:
             raise KeyError(slot)
-        slot_text = lease.verify
-    repo_text = areas_store._repo_verify(home, repo)
+        return effective_for(lease, repo_text)
     try:
-        return verify_rules.effective(slot_text, repo_text)
+        return verify_rules.effective(None, repo_text)
     except verify_rules.VerifyNotationError as exc:
-        target = slot if exc.layer == verify_rules.LAYER_SLOT else repo
+        raise exc.with_target(repo) from exc
+
+
+def effective_for(lease, repo_text: str | None) -> verify_rules.Resolved:
+    """대여 행 하나와 그 저장소 글의 적용 값 — 틀린 값에는 위치를 붙여 다시 올린다.
+
+    위치는 층이 슬롯이면 `lease.slot`, 저장소면 `lease.repo` 다. 슬롯 행의 적용 값을 계산하는
+    소비자(`resolve`·현황 JSON·`pm-config verify` 보기·콘솔 슬롯 화면)가 모두 이 함수를 부른다.
+    """
+    try:
+        return verify_rules.effective(lease.verify, repo_text)
+    except verify_rules.VerifyNotationError as exc:
+        target = lease.slot if exc.layer == verify_rules.LAYER_SLOT else lease.repo
         raise exc.with_target(target) from exc
 
 

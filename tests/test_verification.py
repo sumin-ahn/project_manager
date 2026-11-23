@@ -243,6 +243,16 @@ def test_other_folders_are_errors(tmp_path, relative):
         verification.tree_target(pm_paths.home_at(home), home / relative)
 
 
+def test_corrupt_lease_records_stop_tree_target_with_the_original_error(tmp_path):
+    """손상된 대여 기록은 "대상 아님"(VerifyTargetError)으로 바꾸지 않고 원래 예외로 멈춘다."""
+    home = _home(tmp_path / "home")
+    (home / "work" / "app_1").mkdir(parents=True)
+    pm_paths.leases_file(pm_paths.home_at(home)).write_text('{"leases": "broken"}\n', encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        verification.tree_target(pm_paths.home_at(home), home / "work" / "app_1")
+    assert not isinstance(excinfo.value, verification.VerifyTargetError)
+
+
 # ── run — 대상 트리에서 셸 실행, rc 만 ────────────────────────────────────────
 
 

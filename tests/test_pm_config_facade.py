@@ -1570,7 +1570,7 @@ def test_worktree_add_calls_create_slot(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
     assert rc == 0
@@ -1589,7 +1589,7 @@ def test_worktree_add_readonly_flag_forwards_readonly(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=True, user_ack="svc"),
+        argparse.Namespace(repo="svc", readonly=True, user_ack="svc"),
 
     )
     assert rc == 0
@@ -1606,7 +1606,7 @@ def test_worktree_add_default_not_readonly(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
     assert rc == 0
@@ -1625,7 +1625,7 @@ def test_worktree_add_success_output_shows_task_entry_next_step(pc, monkeypatch,
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
     assert rc == 0
@@ -1669,7 +1669,7 @@ def test_worktree_add_passes_areas_base_to_create_slot(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     assert ("create_slot", "svc", None, "develop") in wp.calls
@@ -1685,7 +1685,7 @@ def test_worktree_add_without_registered_base_refuses_before_create_slot(pc, mon
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 1
     err = capsys.readouterr().err
@@ -1724,7 +1724,7 @@ def test_worktree_add_installs_protected_hook(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     call = _install_hook_call(wp)
@@ -1739,7 +1739,7 @@ def test_worktree_add_installs_the_ticket_copy_exclude(pc, monkeypatch, tmp_path
     """
     wp = bind_pool(monkeypatch, FakeWorktreePool())
     board = bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE, repo_protecteds={"svc": ["main"]}))
-    args = argparse.Namespace(repo="svc", test=None, user_ack="svc")
+    args = argparse.Namespace(repo="svc", user_ack="svc")
 
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
@@ -1768,7 +1768,7 @@ def test_worktree_add_stays_green_when_the_exclude_install_fails(pc, monkeypatch
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
 
@@ -1799,7 +1799,7 @@ def test_t0956_worktree_add_hydrates_missing_bare(pc, tmp_path, monkeypatch, cap
     """
     url = "/srv/adopter"
     monkeypatch.setattr(lease_store, 'user_name', lambda _home: "me")
-    args = argparse.Namespace(repo="svc", test=None, user_ack="svc")
+    args = argparse.Namespace(repo="svc", user_ack="svc")
 
     def scenario(ls_remote_rc, *, monkeypatch):
         events: list = []
@@ -1840,7 +1840,7 @@ def test_worktree_add_install_hook_uses_default_protected(pc, monkeypatch, capsy
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     assert _install_hook_call(wp) == (
@@ -1939,7 +1939,7 @@ def test_ordinary_hook_install_error_does_not_abort_repo_or_worktree_add(
         bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
         with pytest.raises(RuntimeError, match="ordinary install failure"):
             config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-                argparse.Namespace(repo="svc", test=None, readonly=False, task=None, user_ack="svc"),
+                argparse.Namespace(repo="svc", readonly=False, task=None, user_ack="svc"),
 
             )
 
@@ -2300,7 +2300,7 @@ def test_worktree_add_create_failure_errors(pc, monkeypatch, capsys):
     wp.create_slot = boom
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", test=None, user_ack="svc"))
+    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 1
     assert "슬롯 생성 실패" in capsys.readouterr().err
 
@@ -2324,7 +2324,7 @@ def test_worktree_add_bare_missing_caught_as_runtime_error(pc, monkeypatch, caps
     wp.create_slot = bare_missing
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", test=None, user_ack="svc"))
+    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 1
     assert "슬롯 생성 실패" in capsys.readouterr().err
 
@@ -3076,7 +3076,7 @@ def test_repo_add_without_test_registers_empty_test_cmd(monkeypatch, pc, tmp_pat
     gitr = FakeGitRecorder(rc=0)
     bind_board(monkeypatch, board)
     rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(name="svc", git="git@h:me/svc.git", test=None, owner="me"),
+        argparse.Namespace(name="svc", git="git@h:me/svc.git", owner="me"),
          clone_runner=gitr, repos_dir=tmp_path / ".repos",
     )
     assert rc == 0
@@ -3332,7 +3332,7 @@ def test_worktree_add_task_creates_and_leases_and_reenumerates(pc, monkeypatch, 
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="job", user_ack="svc")
     )
     assert rc == 0
     assert wp.last_create_owner_task == "job"   # 생성 직후 그 슬롯 task 명의 대여(ⓓB)
@@ -3347,7 +3347,7 @@ def test_worktree_add_task_and_readonly_mutually_exclusive(pc, monkeypatch, caps
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=True, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=True, task="job", user_ack="svc")
     )
     assert rc == 1
     assert "함께 쓸 수 없다" in capsys.readouterr().err
@@ -3360,7 +3360,7 @@ def test_worktree_add_task_validates_name(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="../evil", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="../evil", user_ack="svc")
     )
     assert rc == 1
     assert "부적합 task 명" in capsys.readouterr().err   # base 거부가 아니라 이름 검증에서 멈췄다
@@ -3373,7 +3373,7 @@ def test_worktree_add_task_requires_prebound(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="job", user_ack="svc")
     )
     assert rc == 1
     assert "pm-bootstrap" in capsys.readouterr().err
@@ -3391,7 +3391,7 @@ def test_worktree_add_task_reserved_name_rejected_via_resolved_board(pc, capsys,
     board = bind_board(monkeypatch, FakeBoard(registered=("svc",), repo_bases=_SVC_BASE))
     bind_pool(monkeypatch, wp)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="svc_1", user_ack="svc")   # board 미주입 — 내부 해소가 예약 검증을 활성화해야 거부된다
+        argparse.Namespace(repo="svc", readonly=False, task="svc_1", user_ack="svc")   # board 미주입 — 내부 해소가 예약 검증을 활성화해야 거부된다
     )
     assert rc == 1
     assert not wp.did("create_slot")   # 예약명 거부 → 슬롯 생성 안 함
@@ -3408,7 +3408,7 @@ def test_worktree_add_task_forwards_registered_repos_when_injected(pc, monkeypat
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="job", user_ack="svc")
     )
     val = [c for c in wp.calls if c[0] == "_validate_task_name"]
     assert val and set(val[0][2]) == {"svc", "acc"}
@@ -3420,7 +3420,7 @@ def test_worktree_add_without_task_no_reenumerate(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     assert wp.last_create_owner_task is None

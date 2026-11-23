@@ -11,7 +11,7 @@ from pm_engine.cli import config_slots
 from pm_engine.cli import config_install
 from pm_engine.cli import config_models
 from pm_engine.cli import config_verify
-from pm_engine.domain import verify_rules
+from pm_engine.app import verification
 
 
 # ── 대화형 콘솔 ──────────────────────────────────────────────────────
@@ -44,7 +44,8 @@ def _render_slots(home) -> None:
     """worktree 풀 대여 기록을 slot·repo·검증 적용 값과 출처·state·session 으로 surface.
 
     pool_store.list_leases(home) 재사용. 빈 기록이면 안내를 표시한다. 적용 값은 대여 행 `verify`
-    와 areas.md 저장소 행 `verify`(first-match)로 `verify_rules.effective` 가 정한다. 저장된 값의
+    와 areas.md 저장소 행 `verify`(first-match)로 `verification.effective_for` 가 정한다(틀린 값에는 위치와
+    고치는 명령이 붙는다). 저장된 값의
     표기 오류는 잡지 않는다(콘솔은 핸들러 예외를 잡지 않는다). 목록 끝에 정하는 명령을 안내한다.
     """
     print("## slots (worktree 풀 대여):")
@@ -57,7 +58,7 @@ def _render_slots(home) -> None:
     for row in rows:
         repo_verify.setdefault(row.get("repo", ""), row.get("verify", ""))
     for l in leases:
-        resolved = verify_rules.effective(l.verify, repo_verify.get(l.repo))
+        resolved = verification.effective_for(l, repo_verify.get(l.repo))
         print(
             f"  - {l.slot} · repo={l.repo} · verify={config_verify.describe(resolved)} · "
             f"state={l.state} · session={l.session or '-'}"

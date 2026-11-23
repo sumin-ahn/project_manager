@@ -173,6 +173,8 @@ def test_inherit_on_a_slot_without_a_value_is_fine(env):
 @pytest.mark.parametrize("argv, words", [
     (("ghost",), "areas.md 에 repo 'ghost' 행이 없다"),
     (("ghost", "none"), "areas.md 에 repo 'ghost' 행이 없다"),
+    (("app_1",), "슬롯이면 work/app_1 처럼 work/ 를 붙여 적는다"),
+    (("app_1", "none"), "슬롯이면 work/app_1 처럼 work/ 를 붙여 적는다"),
     (("../x", "none"), "슬롯 '../x' 의 대여 기록이 없다"),
     (("bad name",), "형식 위반"),
     (("x.y",), "형식 위반"),

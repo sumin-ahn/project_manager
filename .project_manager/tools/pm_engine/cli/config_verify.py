@@ -52,7 +52,8 @@ def _repo_row_count(home, repo: str) -> int:
 def _repo_missing(repo: str) -> int:
     return _refuse(
         f"areas.md 에 repo {repo!r} 행이 없다 — 검증 값은 등록된 저장소에만 정한다. 먼저 "
-        f"`{repo_protection._FACADE_PROG} repo add {repo} --git <url>` 로 등록하라.")
+        f"`{repo_protection._FACADE_PROG} repo add {repo} --git <url>` 로 등록하라. "
+        f"슬롯이면 work/{repo} 처럼 work/ 를 붙여 적는다.")
 
 
 def _slot_missing(slot: str) -> int:
@@ -79,9 +80,9 @@ def _show_repo(home, repo: str) -> int:
         if lease.repo != repo:
             continue
         try:
-            resolved = verify_rules.effective(lease.verify, repo_text)
+            resolved = verification.effective_for(lease, repo_text)
         except verify_rules.VerifyNotationError as exc:
-            return _refuse(str(exc.with_target(lease.slot)))
+            return _refuse(str(exc))
         print(f"  {lease.slot}: {describe(resolved)}")
     if repo_value is None:
         print(f"정하는 명령: {_set_commands(repo)}")

@@ -6,7 +6,7 @@ rem forwards all arguments verbatim. No own arg parsing/validation -
 rem pm_config is the single source of truth for the CLI contract.
 rem (Callable as .\pm-config.cmd from both cmd and PowerShell.)
 rem
-rem Usage:  <manager>\pm-config.cmd repo add <name> --git <url> --test "<cmd>"
+rem Usage:  <manager>\pm-config.cmd repo add <name> --git <url>
 rem         <manager>\pm-config.cmd worktree add <repo>
 rem         <manager>\pm-config.cmd status ^| whoami
 rem         <manager>\pm-config.cmd release <slot> [--force]

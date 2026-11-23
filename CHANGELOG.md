@@ -11,7 +11,7 @@
 
 - 검증 방법을 정하는 명령 `pm-config verify <대상> [<값>]` 을 더했다. 대상은 저장소(`<repo>`, `areas.md` 의 새 열 `verify`)나 슬롯(`work/<repo>_<N>`, 대여 기록의 새 필드 `verify`)이고, 값은 `none`(검증 없음) 또는 `command: <명령>` 이다. 슬롯의 `inherit` 는 슬롯 값을 지워 저장소 값을 물려받게 한다. 값을 생략하면 저장소 값, 슬롯 값, 적용 값과 출처(슬롯 또는 저장소)를 보인다. 저장소 값은 board git 에 반영된다. 틀린 표기, 빈 값, 등록되지 않은 저장소, 대여 기록이 없는 슬롯은 아무 파일도 바꾸지 않고 거부한다. 이 판에서는 회귀 기록·묶음 종결·핸드오프·push 훅·위임 돌려받기가 아직 옛 값(`test_cmd`, `test.cmd`)을 쓴다.
 - 옛 검증 명령 정하는 길을 지웠다. `pm-config repo add --test`·`pm-config worktree add --test` 는 알 수 없는 인자로 거부되고, `worktree add` 는 빌드 명령을 묻지 않으며, 콘솔 메뉴 `[b]`(슬롯 빌드명령 설정/변경)가 없어졌다. 콘솔 슬롯 화면은 적용 검증 값과 출처를 보이고 `pm-config verify` 를 안내한다. `pm-config repo list` 의 `test_cmd` 열은 `verify` 열(빈 값은 `(정하지 않음)`)이 됐다.
-- 현황 JSON(`pm-config status --json`)의 스키마가 2 가 됐다. 저장소 행의 `test_cmd` 가 `verify` 로 바뀌고, 슬롯 행에 `verify`(대여 기록 값)와 `verify_effective`(`{value, source}`)가 붙었다. 저장된 검증 값의 표기가 틀리면 부분 출력 없이 `[중단]` 과 rc 1 이다.
+- 현황 JSON(`pm-config status --json`)의 스키마가 2 가 됐다. 저장소 행의 `test_cmd` 가 `verify` 로 바뀌고, 슬롯 행에 `verify`(대여 기록 값)와 `verify_effective`(`{value, source}`)가 붙었다. 슬롯 행의 적용 값을 계산하며 읽은 검증 값의 표기가 틀리면 부분 출력 없이 `[중단]` 과 rc 1 이다. 저장소 행 `verify` 는 칸 원문 그대로다.
 - `areas.md` 의 새 머리 줄은 끝에 `verify` 를 더한 9열이다. 기존 8열 파일은 그대로 읽히고, 처음 `pm-config verify <repo> <값>` 을 쓸 때 머리 줄이 9열로 바뀐다.
 - developer·developer-hard 역할 카드(Claude Code·Codex·OpenCode)에 전체 회귀를 기다리는 방법을 한 줄 넣었다. 한 호출에서 끝까지 기다리고, 백그라운드로 띄웠다면 끝났는지는 결과 파일로만 판정하며, 대기 반복문 조건에 프로세스 이름 검색(`pgrep -f` 등)을 쓰지 않는다. 그런 반복문은 자신의 명령줄이 검색에 걸려 끝나지 않아, 일이 끝난 서브에이전트가 실행 중으로 남았다. 이미 설치한 곳은 갱신으로 반영된다.
 

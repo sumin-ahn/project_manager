@@ -12,6 +12,7 @@ from pm_engine.app import adapter_report
 from pm_engine.app import adapter_templates
 from pm_engine.app import board_dashboard
 from pm_engine.app import harness_ctx
+from pm_engine.app import verification
 from pm_engine.app import worktree_status
 from pm_engine.cli import config_repo
 from pm_engine.domain import conf_schema
@@ -233,7 +234,7 @@ def _status_json_slots(home, leases, task_names: set,
     표시용이 아니라 판정용이라 빈 값을 남기지 않는다.
 
     `verify` 는 대여 행 원문(없으면 null), `verify_effective` 는 그 값과 areas.md 저장소 행 `verify`
-    (first-match·한 번 읽음)로 `verify_rules.effective` 가 정한 `{value, source}` 다. 읽은 층의 표기가
+    (first-match·한 번 읽음)로 `verification.effective_for` 가 정한 `{value, source}` 다. 읽은 층의 표기가
     틀리면 위치를 붙인 `VerifyNotationError` 로 멈춘다(부분 산출 없음).
     """
     repo_verify: dict[str, str | None] = {}
@@ -267,11 +268,7 @@ def _status_json_slots(home, leases, task_names: set,
 
 def _verify_effective(lease, repo_text: str | None) -> dict:
     """슬롯 하나의 적용 검증 값 `{value: render 결과|null, source: slot|repo|null}`."""
-    try:
-        resolved = verify_rules.effective(lease.verify, repo_text)
-    except verify_rules.VerifyNotationError as exc:
-        target = lease.slot if exc.layer == verify_rules.LAYER_SLOT else lease.repo
-        raise exc.with_target(target) from exc
+    resolved = verification.effective_for(lease, repo_text)
     return {
         "value": None if resolved.value is None else verify_rules.render(resolved.value),
         "source": resolved.source,
