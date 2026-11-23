@@ -19,7 +19,7 @@ audience: pm-internal
 1. 같은 HEAD·명령·작업공간의 완료된 전체 core green이 있으면 재사용한다. 기존 회귀 결과를 확인한다.
 
    ```bash
-   python3 .project_manager/tools/board.py regression check
+   python3 .project_manager/tools/board.py regression check --task <task>
    ```
 
 2. 결과가 없거나 오래됐으면 기존 하네스 백그라운드 기능으로 전체 core를 실행한다. 검증 트리의 코드와 HEAD를 고정하고, 다른 작업 트리의 독립 개발은 계속한다.

@@ -68,7 +68,7 @@ def _active_slot_path(home, session: str | None = None) -> str | None:
 
     분리된 PM 홈(코드 없음)+worktree 모델에서 **PM 홈이 실행하는 코드 트리 작업**(leased ≥2 회귀
     순회·릴리즈 라이브 시험)은 활성 repo 의 worktree cwd 에서 돌아야 한다 — 이 함수가 그 경로를
-    슬롯 대여 기록에서 해소한다. (push 통과 조건 회귀는 push 되는 트리 자신이 돈다 — `_regression_cwd`.)
+    슬롯 대여 기록에서 해소한다. (회귀 기록의 대상 트리는 `regression_cmd._single_tree` 가 정한다.)
 
     `_active_slot_test_cmd` 와 *같은 방식*의 데이터-결합: **worktree_pool 을 import 하지 않고**
     슬롯 대여 기록 파일(`pm_paths.leases_file(home)`)을 stdlib json 으로 직접 read 한다.
@@ -185,11 +185,6 @@ def _test_cmd(home, override: str | None, session: str | None = None, *,
         if row and row.get("test_cmd"):
             return row["test_cmd"]
     return conf_store.local_config(home).get("test.cmd") or python_env.default_pytest_cmd()
-
-
-def _regression_cwd(home, override: str | None = None) -> str:
-    """회귀 대상 트리 — 명시 `--cwd` 가 있으면 그것, 없으면 이 사본의 PM 홈(`home.root`)."""
-    return override or str(home.root)
 
 
 PM_QA_RESULT_PREFIX = "PM_QA_RESULT_V1="

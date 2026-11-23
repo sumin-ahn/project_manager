@@ -165,4 +165,5 @@ def test_t0936_background_other_tree_and_completion_boundary():
         assert "pending" in text and "완료된 전체 core green" in text, path
         assert "새 플랫폼 선택 옵션이나 별도 작업 큐를 만들지 않는다" in text, path
         assert "regression run --task <task>" in text and "regression check" in text, path
+        assert "board.py regression check --task <task>" in text, path
         assert "regression run --final" not in text, path

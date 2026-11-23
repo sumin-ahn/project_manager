@@ -58,7 +58,7 @@ def _run_and_record(home, tree: str, command: str, flag: Path, label: str, *,
             flag, _record("", "fail", "head-drift", tree, command, session=session))
         print(f"{label}: 시작 HEAD 해소 실패({tree})", file=sys.stderr)
         return 1
-    print(f"{label}: $ {command}  (cwd={tree})")
+    print(f"{label}: $ {command}  (cwd={tree})", flush=True)   # 자식 출력보다 먼저(파이프·파일 출력)
     rc = verification.run(home, tree, command)
     status, recorded_rc = ("pass" if rc == 0 else "fail"), rc
     if git._git_head_at(tree) != expected_head:
@@ -253,7 +253,7 @@ def cmd_regression(home, args: argparse.Namespace) -> int:
 def _live_test_cwd(home, override: str | None = None, session: str | None = None) -> str:
     """라이브 시험(`pytest -m release`)을 돌릴 작업 디렉토리를 해소한다.
 
-    회귀 cwd(`_regression_cwd`)와 갈리는 이유는 실행 주체가 다르기 때문이다 — 회귀는 push 되는
+    회귀 대상 트리(`_single_tree`)와 갈리는 이유는 실행 주체가 다르기 때문이다 — 회귀는 push 되는
     트리 자신이 자기 스위트를 돌지만, 릴리즈 라이브 시험은 **PM 홈에서 실행돼 코드가 사는 슬롯
     트리를 겨냥**한다. 그래서 슬롯 해소는 여기 남는다.
 

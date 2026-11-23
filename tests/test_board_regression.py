@@ -1782,37 +1782,6 @@ def test_a_previous_generation_hook_is_refused_with_the_init_prescription(
     assert "구버전" in err and "board.py init" in err
 
 
-# ── 회귀 cwd = push 되는 트리(REPO) · 슬롯 우회 없음 ────────────────────────
-
-def test_the_regression_cwd_is_this_tree_even_with_a_leased_slot(board):
-    """슬롯 대여 기록에 활성 슬롯이 있어도 회귀 cwd 는 이 트리다 — 슬롯 우회가 삭제됐다.
-
-    우회는 "PM 홈엔 tests/ 가 없다"를 cwd 로 땜질한 것이었고, 그 판정은 이제 훅이 직접 한다.
-    """
-    _write_records(board, "solo_1")
-    # 슬롯 자체는 해소된다(슬롯 대여 기록·경로 조립은 살아 있다) — 회귀가 그리로 가지 않을 뿐이다.
-    assert regression._active_slot_path(pm_paths.home_at(board.REPO), "solo_1") == _slot_cwd(board, "solo_1")
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO)) == str(board.REPO)
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO), None) == str(board.REPO)
-
-
-def test_an_explicit_cwd_still_pins_the_regression_tree(board):
-    """명시 `--cwd` 는 그대로다 — 다른 트리를 겨냥하는 유일한 채널(솔로/핀 실행 무변경)."""
-    _write_records(board, "solo_1")
-    pinned = str(board.REPO / "elsewhere")
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO), pinned) == pinned
-
-
-def test_two_leases_no_longer_refuse_the_regression_cwd(board):
-    """leased ≥2 여도 회귀 cwd 는 모호하지 않다 — 이 트리 하나뿐이라 거부(fail-loud)가 사라졌다.
-
-    모호가 성립하던 것은 '슬롯 중 어느 것을 도느냐'였다. 그 선택 자체가 없어졌으므로 거부도 없다
-    (슬롯 순회는 `_regression_multi_run` 이 슬롯 경로를 자기 손으로 해소한다).
-    """
-    _write_records(board, "A_1", "B_1")
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO)) == str(board.REPO)
-
-
 # ── 버전 판정은 항상 도는 통과 조건 줄에도 붙는다 (T-0733 R2 · F-010) ──────────
 # rev3 부터 `tests/` 없는 트리의 훅은 회귀를 부르지 않는다. 버전 판정의 호출자가 회귀뿐이면
 # 그 트리는 다음 버전 교체 안내를 받을 자리가 없다 — lint 줄은 두 구성 모두 항상 돈다.

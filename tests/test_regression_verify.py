@@ -23,6 +23,7 @@ from pm_engine.infra import pm_paths, pool_store
 _AREAS_HEADER = (
     "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
     "|---|---|---|---|---|---|---|---|---|\n")
+TOOLS = Path(__file__).resolve().parents[1] / ".project_manager" / "tools"
 _RECORD_KEYS = {"head", "status", "rc", "conf_anchor", "command", "ts"}
 _OLD_KEYS = {"scope", "collected", "previous_collected"}
 
@@ -351,9 +352,44 @@ def test_walk_skips_none_slots_and_reports_red(two_slots, capsys):
     assert _board(two_slots, "regression", "run") == 1
     captured = capsys.readouterr()
     assert "검증 없음 [t1@work/app_1]" in captured.err and "RED [t2@work/lib_1]" in captured.err
+    assert "regression(M=2): skip 0 · run 1 · 검증 없음 [t1@work/app_1]" in captured.err
     assert [r["session"] for r in _workspace_records(two_slots)] == ["t2"]
     assert _board(two_slots, "regression", "check") == 1
     assert "t2@work/lib_1=red(rc=3)" in capsys.readouterr().err
+
+
+def test_walk_check_lists_no_verify_slots_outside_green(two_slots, capsys):
+    """검증 없음 슬롯은 green 목록에 들지 않고 따로 적힌다."""
+    _verify(two_slots, "app", "none")
+    _verify(two_slots, "lib", f"command: {_exit(0)}")
+    assert _board(two_slots, "regression", "run") == 0
+    assert "skip 0 · run 1 · 검증 없음 [t1@work/app_1]" in capsys.readouterr().out
+    assert _board(two_slots, "regression", "check") == 0
+    assert "regression(M=2): green [t2@work/lib_1] · 검증 없음 [t1@work/app_1]" in capsys.readouterr().out
+
+
+def test_piped_walk_prints_each_label_before_its_child_output(two_slots, tmp_path, monkeypatch):
+    """표준 출력이 파이프여도 슬롯마다 실행 안내 줄이 그 슬롯 자식 출력보다 먼저 나온다."""
+    _verify(two_slots, "app", f"command: {_command('print(1000 + 1)')}")
+    _verify(two_slots, "lib", f"command: {_command('print(2000 + 2)')}")
+    script = tmp_path / "run_walk.py"
+    script.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(TOOLS)!r})\n"
+        "from pathlib import Path\n"
+        "from pm_engine.cli import board_cmd\n"
+        "from pm_engine.infra import pm_paths\n"
+        f"sys.exit(board_cmd.main(pm_paths.home_at(Path({str(two_slots.root)!r})), ['regression', 'run']))\n",
+        encoding="utf-8")
+    env = {key: value for key, value in commit_env().items()
+           if key not in ("PM_SESSION_NAME", "CLAUDE_SESSION_NAME")}
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                          encoding="utf-8", env=env, cwd=str(tmp_path))
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    label_app = next(i for i, line in enumerate(lines) if line.startswith("regression[t1@work/app_1]: $ "))
+    label_lib = next(i for i, line in enumerate(lines) if line.startswith("regression[t2@work/lib_1]: $ "))
+    assert label_app < lines.index("1001") < label_lib < lines.index("2002"), lines
 
 
 def test_cwd_turns_off_the_walk(two_slots, capsys):
