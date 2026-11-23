@@ -215,8 +215,8 @@ def _complete_check(home, tid: str, args: argparse.Namespace,
     Returns a list of *blocking* problems (empty = check passes). Non-blocking
     concerns are printed to stderr as warnings from here.
 
-    The regression check trusts the caller's `--tests-pass` assertion rather
-    than re-running the (slow) suite.
+    The verification check trusts the caller's `--tests-pass` (the cluster
+    verify step passed) rather than re-running it.
 
     `body` = 완료 대상 티켓 본문(§3 DoD 체크 입력). None 이면 DoD·라운드·남은 리뷰 지적 검사를 건너뛴다 —
     본문 없이 기록 기준만 묻는 호출자(단위 테스트 등)를 위한 것이고, 실 complete 경로
@@ -236,12 +236,12 @@ def _complete_check(home, tid: str, args: argparse.Namespace,
                 f"no log/current.md entry mentions {tid} — append one to "
                 f"{pm_paths._rel_to_repo(home, (pm_paths.wiki_dir(home) / "log/current.md"))} (or pass --allow-missing-log)")
 
-    # 2. regression must be confirmed by the implementing session.
+    # 2. the cluster verify step must have passed (--tests-pass).
     if not (args.tests_pass or args.allow_untested):
         problems.append(
-            "regression not confirmed — run the project test_cmd, then pass "
-            "--tests-pass (or --allow-untested for a regression-irrelevant "
-            "ticket)")
+            "verification not confirmed — close the ticket through "
+            "ticket_finish.py --cluster (its verify step passes --tests-pass), "
+            "or pass --allow-untested for a verification-irrelevant ticket")
 
     # 3. DoD 전항이 체크(`- [x]`)되었거나 사유와 함께 이월(`- [>] … (이월: …)`)되어야 한다.
     #    미체크 항목이 남은 채 done 이 되면 그 항목은 보드에서 증발한다.

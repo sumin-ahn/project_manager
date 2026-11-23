@@ -5038,7 +5038,7 @@ _VERIFY_REPO = "app"
 _VERIFY_SLOT_COMMAND = "make slot-check"
 _VERIFY_REPO_COMMAND = "make repo-check"
 _VERIFY_AREAS_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
     f"| {_VERIFY_REPO} |  | git@h:me/app.git |  | me | main |  | me |\n"
 )

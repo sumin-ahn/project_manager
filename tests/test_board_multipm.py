@@ -387,14 +387,14 @@ def test_registered_prefixes_empty_registry_body(board):
 def test_areas_append_creates_with_header(board):
     """areas.md 부재 시 헤더를 만들고 행을 append 한다 (ADR-0014 신 스키마).
 
-    레거시 positional 호출(prefix, area, owner)은 repo=prefix·git/test_cmd 빈 값으로
+    레거시 positional 호출(prefix, area, owner)은 repo=prefix·git/verify 빈 값으로
     신 스키마 행을 쓴다 (per-repo 레지스트리·하위호환). area 칼럼은 신 스키마에 없어 무시.
     """
     assert not pm_paths.areas_file(pm_paths.home_at(board.REPO)).exists()
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "결제", "alice")
     assert pm_paths.areas_file(pm_paths.home_at(board.REPO)).exists()
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner |" in text  # 신 스키마 헤더
+    assert "| repo | prefix | git | verify | owner |" in text  # 신 스키마 헤더
     assert "| PAY | PAY |  |  | alice |" in text                  # repo=prefix 기본
     assert areas_store.registered_prefixes(pm_paths.home_at(board.REPO)) == {"PAY"}
 
@@ -405,7 +405,7 @@ def test_areas_append_appends_to_existing(board):
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "ACC", "정산", "bob")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
     # 헤더는 한 번만.
-    assert text.count("| repo | prefix | git | test_cmd | owner |") == 1
+    assert text.count("| repo | prefix | git | verify | owner |") == 1
     assert areas_store.registered_prefixes(pm_paths.home_at(board.REPO)) == {"PAY", "ACC"}
 
 
@@ -1273,7 +1273,7 @@ def test_real_root_areas_md_untouched(board):
 # (단일-lease 유도) > None. local.conf `session=` 층은 T-0779 가 폐지했다(slot 종속 값이
 # 프로젝트 공용 conf 에 있던 범위 오류). 미해소 시 귀속 쓰기(required=True)는
 # fail-loud, surface(required=False)는 None(호출부 "(비바인딩)"). 세 모듈이 어긋나면
-# per-slot test_cmd·claim 소유권이 미스된다(T-0066 함정).
+# 슬롯 대여 행·claim 소유권이 미스된다(T-0066 함정).
 # ════════════════════════════════════════════════════════════════════════
 
 def _write_conf(board, text):
@@ -1486,7 +1486,7 @@ def test_cmd_list_mine_unbound_surfaces_unbind_note(board, monkeypatch, capsys):
 
 # ════════════════════════════════════════════════════════════════════════
 # regression run: 검증 값 적용 (T-1070) — pass = rc0 한정. 대상 트리의 적용 검증 값이 명령 실행일
-# 때만 그 명령을 돈다(pytest 기본값·test_cmd 로 대신 돌지 않는다).
+# 때만 그 명령을 돈다(pytest 기본값이나 다른 명령으로 대신 돌지 않는다).
 # ════════════════════════════════════════════════════════════════════════
 
 _CORE_CMD = "core-full"
@@ -1523,9 +1523,9 @@ def reg_board(board, monkeypatch):
     `command: core-full` 이다. git 좌표 판정은 홈 절대경로로 고정하고 명령 실행은 각 테스트가 대역으로 준다.
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-        "|---|---|---|---|---|---|---|---|---|\n"
-        f"| proj |  | {board._proj} |  | me | main |  | me | command: {_CORE_CMD} |\n",
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        f"| proj |  | {board._proj} | command: {_CORE_CMD} | me | main |  | me |\n",
         encoding="utf-8")
     monkeypatch.setattr(areas_registry, "self_repo_git", lambda home: str(home.root))
     monkeypatch.setattr(git, "_git_head", lambda _home: "deadbeef01234567")
@@ -1650,17 +1650,15 @@ def test_active_slot_none_session_ignores_corrupt_null_row(board, monkeypatch):
     """sess None(모호 M>1·미바인딩) + 손상 행(session:null·state:leased) → false-match 안 함.
 
     reviewer 방어가드(`and sess`): `row.get('session')==None==sess` 로 손상 행에 오매칭해
-    엉뚱한 test_cmd/cwd 를 뽑던 클래스를 차단한다. session_name None 을 강제(env·conf·유효
+    엉뚱한 cwd 를 뽑던 클래스를 차단한다. session_name None 을 강제(env·conf·유효
     lease 없음)한다.
     """
     _clear_env(monkeypatch)
     pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
     pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps(
-        {"leases": [{"session": None, "state": "leased", "slot": "work/x",
-                     "test_cmd": "SHOULD_NOT_MATCH"}]}), encoding="utf-8")
+        {"leases": [{"session": None, "state": "leased", "slot": "work/x"}]}), encoding="utf-8")
     assert lease_store.session_name(pm_paths.home_at(board.REPO)) is None           # 손상 행은 count 대상 아님 → 미바인딩.
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) is None   # 가드 없으면 SHOULD_NOT_MATCH 오매칭.
-    assert regression._active_slot_path(pm_paths.home_at(board.REPO)) is None
+    assert regression._active_slot_path(pm_paths.home_at(board.REPO)) is None      # 가드 없으면 work/x 오매칭.
 
 
 # ── M2+ run: 전 green 통과 · 1 red 차단 · stale만 run (check-first) ─────────────
@@ -1890,10 +1888,10 @@ def test_validate_prefix_rejects_leading_underscore(board):
 # 후 querying identity 는 이걸로 유도하지 않고 항상 현재 사용자(local.conf user=)다.
 _TWO_USER_AREAS = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| alpha | AL | g:a | pytest -q | reg | develop | main | alice |\n"
-    "| beta | BE | g:b | pytest -q | reg | develop | main | bob |\n"
+    "| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n"
+    "| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n"
 )
 
 
@@ -2378,18 +2376,16 @@ def test_t0962_init_owner_has_no_session_derivation(init_board, monkeypatch, cap
 
 
 def test_t0962_session_token_is_not_parsed_as_slot(board, monkeypatch):
-    """AT-009 — 세션 `alpha_1` 에서 repo 를 떼어 prefix·test_cmd 를 유도하지 않는다."""
+    """AT-009 — 세션 `alpha_1` 에서 repo 를 떼어 prefix 를 유도하지 않는다."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| alpha | al | g:a | go test | reg |\n"
+        "| alpha | al | g:a | command: go test | reg |\n"
         "| beta | be | g:b |  | reg |\n",
         encoding="utf-8")
-    _write_conf(board, "test.cmd=pytest -q\n")
     monkeypatch.setenv("PM_SESSION_NAME", "alpha_1")
     assert areas_store.registered_prefixes(pm_paths.home_at(board.REPO)) == {"al", "be"}
     assert areas_store.id_prefix(pm_paths.home_at(board.REPO), None) is None
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q"
     assert ticket_rules._created_by_session("alpha_1") is None
 

@@ -508,30 +508,28 @@ class Workspace:
     `resolve_task_workspace` 가 반환한다. `slot` = "work/<repo>_<N>"(pm_paths.slot_path 와
     같은 상대형 — caller 가 `REPO / slot` 으로 **절대경로 surface**). `repo` = 그 repo. `session` =
     그 슬롯 lease.session(task-mode 는 task 이름·readonly 공유 슬롯은 무소유라 None 일 수 있음).
-    `test_cmd` = 슬롯 바인딩 회귀명령(None=미바인딩·caller 가 다음 단계에서 대신 정함). `readonly` =
-    role="readonly" 공유 자산이라 소유검사를 우회했는지.
+    `readonly` = role="readonly" 공유 자산이라 소유검사를 우회했는지.
 
     (dataclass 미사용 — `Identity`·`worktree_records.Lease` 와 동일: `spec_from_file_location` 로드 시
     `from __future__ import annotations` 결합으로 forward-ref 해소가 깨진다. 평범한 클래스로 회피.)
     """
 
     def __init__(self, slot: str, repo: str | None, session: str | None,
-                 test_cmd: str | None = None, readonly: bool = False):
+                 readonly: bool = False):
         self.slot = slot
         self.repo = repo
         self.session = session
-        self.test_cmd = test_cmd
         self.readonly = readonly
 
     def __repr__(self) -> str:
         return (f"Workspace(slot={self.slot!r}, repo={self.repo!r}, session={self.session!r}, "
-                f"test_cmd={self.test_cmd!r}, readonly={self.readonly!r})")
+                f"readonly={self.readonly!r})")
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Workspace):
             return NotImplemented
-        return (self.slot, self.repo, self.session, self.test_cmd, self.readonly) == (
-            other.slot, other.repo, other.session, other.test_cmd, other.readonly)
+        return (self.slot, self.repo, self.session, self.readonly) == (
+            other.slot, other.repo, other.session, other.readonly)
 
 
 class WorkspaceResolutionError(Exception):

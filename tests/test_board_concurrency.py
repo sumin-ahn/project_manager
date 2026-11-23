@@ -1170,8 +1170,8 @@ def test_areas_append_uses_atomic_append(board):
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "결제", "alice")
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "ACC", "정산", "bob")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert text.count("| repo | prefix | git | test_cmd | owner |") == 1   # 헤더 한 번만 (ADR-0014 per-repo 스키마)
-    assert "| PAY | PAY |  |  | alice |" in text   # repo 미지정 → prefix·git/test_cmd 빈칸
+    assert text.count("| repo | prefix | git | verify | owner |") == 1   # 헤더 한 번만 (ADR-0014 per-repo 스키마)
+    assert "| PAY | PAY |  |  | alice |" in text   # repo 미지정 → prefix·git/verify 빈칸
     assert "| ACC | ACC |  |  | bob |" in text
     assert areas_store.registered_prefixes(pm_paths.home_at(board.REPO)) == {"PAY", "ACC"}
 
@@ -1265,7 +1265,7 @@ def test_concurrent_areas_append_from_empty_header_once_all_rows(proj):
 
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
     # 헤더는 정확히 한 번(동시 최초 등록에도 중복 생성 0).
-    assert text.count("| repo | prefix | git | test_cmd | owner |") == 1, (
+    assert text.count("| repo | prefix | git | verify | owner |") == 1, (
         f"헤더가 1회가 아님(최초 생성 race — 헤더 중복):\n{text}")
     assert text.count("# Area Registry") == 1, f"헤더 블록 중복:\n{text}"
     # 모든 워커 row 보존(클로버 0).

@@ -233,8 +233,7 @@ class SlotFoldersRefused(RuntimeError):
 #     재생긴다(테스트 `test_from_dict_ignores_legacy_branch_key` 가 이 무시를 못박음). git 필드
 #     안의 `branch` 서브키(작업 브랜치 git 상태 기록)와는 다른 것 — 그건 git blob 의 일부로 보존된다.
 _LEASE_CANONICAL_KEYS = frozenset(
-    {"slot", "repo", "session", "started", "state", "test_cmd", "git", "role", "bound",
-     "verify"}
+    {"slot", "repo", "session", "started", "state", "git", "role", "bound", "verify"}
 )
 
 # DROP 에 legacy `pid` 를 더한다 — 세션 살아있음을 프로세스 번호로 판정하던 기준은 폐기됐고
@@ -272,7 +271,7 @@ class Lease:
     """
 
     def __init__(self, slot: str, repo: str, session: str,
-                 started: str, state: str, test_cmd: str | None = None,
+                 started: str, state: str,
                  git: "dict | None" = None, role: str = "work",
                  bound: bool = False, verify: str | None = None,
                  extra: "dict | None" = None):
@@ -281,7 +280,6 @@ class Lease:
         self.session = session    # 점유 세션 식별자 (빈 문자열 = 무소유)
         self.started = started    # 대여 시작 시각 (UTC ISO)
         self.state = state        # "leased" | "idle" | "creating"(provisional)
-        self.test_cmd = test_cmd  # 슬롯 바인딩 회귀/빌드명령 (None=미지정)
         self.git = git            # 슬롯 git 상태 기록 dict(base/branch/head/submodules/recorded_at)·None=미기록
         # 슬롯 role (additive): "work"(기본·배타 대여 작업 슬롯) | "readonly"
         # (research 전용 공유 슬롯·detached·session 없음·alloc/release 대상 제외). role 이
@@ -301,7 +299,7 @@ class Lease:
     def __repr__(self) -> str:
         return (f"Lease(slot={self.slot!r}, repo={self.repo!r}, "
                 f"session={self.session!r}, state={self.state!r}, "
-                f"test_cmd={self.test_cmd!r}, git={self.git!r}, role={self.role!r}, "
+                f"git={self.git!r}, role={self.role!r}, "
                 f"bound={self.bound!r}, verify={self.verify!r})")
 
     def __eq__(self, other: object) -> bool:
@@ -316,10 +314,9 @@ class Lease:
             "session": self.session,
             "started": self.started,
             "state": self.state,
-            "test_cmd": self.test_cmd,
         }
         # git 은 *있을 때만* 방출한다 — 구 기록(git 필드 부재)을 로드·재기록해도 `git: null` 을
-        # 덧붙이지 않아 왕복이 무손실(하위호환·DoD). test_cmd 는 항상 방출.
+        # 덧붙이지 않아 왕복이 무손실(하위호환·DoD).
         if self.git is not None:
             d["git"] = self.git
         # role 은 *기본("work")이 아닐 때만* 방출한다 (git 필드 조건방출과 같은 방식·하위호환).
@@ -342,7 +339,7 @@ class Lease:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Lease":
-        # 하위호환 read: test_cmd 부재(구 기록)는 None·git 부재는 None. 구 기록의 legacy 최상위
+        # 하위호환 read: git 부재(구 기록)는 None. 구 기록의 legacy 최상위
         # `branch` 키는 관용적으로 *무시*한다(branch 는 권위 필드가
         # 아니다·표시는 git 에서만 온다). canonical/legacy-branch 를 뺀 나머지 미지 키는 `extra`
         # 로 보존해 to_dict 가 재방출한다(구·신 엔진 왕복 무손실·additive 스키마 클래스 폐쇄).
@@ -356,7 +353,6 @@ class Lease:
             session=d.get("session", ""),
             started=d.get("started", ""),
             state=d.get("state", "leased"),
-            test_cmd=d.get("test_cmd"),
             git=d.get("git"),
             role=d.get("role", "work"),   # 하위호환 read: 구 기록(role 부재) = "work"(작업 슬롯).
             bound=bool(d.get("bound", False)),  # 하위호환 read: 구 기록(bound 부재) = False(pool 슬롯).

@@ -262,7 +262,6 @@ def _areas_append_locked(
     *,
     repo: str | None = None,
     git: str | None = None,
-    test_cmd: str | None = None,
     base: str | None = None,
     protected: str | None = None,
     area_owner: str | None = None,
@@ -273,7 +272,6 @@ def _areas_append_locked(
     """
     _repo = repo if repo is not None else prefix
     _git = git or ""
-    _test = test_cmd or ""
     _base = base or ""
     _protected = protected or ""
     _area_owner = area_owner or ""
@@ -282,8 +280,8 @@ def _areas_append_locked(
         af.write_text(
             "# Area Registry\n\n"
             "> per-repo 레지스트리: repo → prefix → git → "
-            "test_cmd → owner → base → protected → area_owner → verify. 멀티-PM ID 네임스페이스 + "
-            "per-repo 테스트 경로 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
+            "verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + "
+            "worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
             "append-only (`merge=union`).\n"
             "> `board.py init` / `pm-config repo add` 가 등록. "
             "prefix 유일성 = race-free ID 의 전제.\n\n"
@@ -294,8 +292,8 @@ def _areas_append_locked(
     # read-modify-write 가 아니라 OS 가 보장하는 원자 추가로 동시 등록 충돌을 없앤다.
     fs.append_atomic(
         af,
-        f"| {_repo} | {prefix} | {_git} | {_test} | {owner} | {_base} "
-        f"| {_protected} | {_area_owner} |  |\n")
+        f"| {_repo} | {prefix} | {_git} |  | {owner} | {_base} "
+        f"| {_protected} | {_area_owner} |\n")
 
 
 def _areas_set_cell_text(text: str, repo: str, column: str,
@@ -312,7 +310,8 @@ def _areas_set_cell_text(text: str, repo: str, column: str,
       - 셀이 모자라면 빈 칸으로 패딩해 인덱스를 확보한다(비파괴 append).
 
     매칭 행이 0개면 `AreasRepoNotFound`, 2개 이상이면 `AreasDuplicateRepo` — **호출자가 쓰기
-    전에** 터지므로 부작용 0이다.
+    전에** 터지므로 부작용 0이다. 머리 끝에 열을 붙이는 계획에서 대상 칸 말고 어느 행의 읽힘이라도
+    바뀌면(옛 머리 아래 머리보다 칸이 많은 행) `AreasHeaderRemap` 이다(같은 이유로 부작용 0).
     """
     lines = text.splitlines(keepends=True)
     header_cells: list[str] | None = None
@@ -322,6 +321,8 @@ def _areas_set_cell_text(text: str, repo: str, column: str,
     sep_replaced = False
     matches = 0
     old_value = ""
+    appended_header: list[str] | None = None
+    remapped = False
     out: list[str] = []
     for line in lines:
         nl = ""
@@ -345,11 +346,17 @@ def _areas_set_cell_text(text: str, repo: str, column: str,
                 out.append(line)
             else:
                 upgrade = True
+                if new_header != _areas_header_line():
+                    appended_header = header_cells + [column]
                 out.append(new_header + nl)
             continue
         if areas_rules._areas_row_dict(header_cells, cells).get("repo") != repo:
+            if appended_header is not None and _areas_reading_changes(
+                    header_cells, cells, appended_header, cells, skip=None):
+                remapped = True
             out.append(line)
             continue
+        before = list(cells)
         matches += 1
         idx = _areas_row_cell_index(header_cells, cells, col_idx or 0, column)
         if matches == 1:
@@ -357,12 +364,30 @@ def _areas_set_cell_text(text: str, repo: str, column: str,
         while len(cells) <= idx:
             cells.append("")
         cells[idx] = value
+        if appended_header is not None and _areas_reading_changes(
+                header_cells, before, appended_header, cells, skip=column):
+            remapped = True
         out.append("| " + " | ".join(cells) + " |" + nl)
     if matches == 0:
         raise areas_rules.AreasRepoNotFound(repo)
     if matches > 1:
         raise areas_rules.AreasDuplicateRepo(repo, matches)
+    if remapped:
+        raise areas_rules.AreasHeaderRemap(repo, column)
     return "".join(out), old_value
+
+
+def _areas_reading_changes(old_header: list[str], old_cells: list[str],
+                           new_header: list[str], new_cells: list[str],
+                           *, skip: str | None) -> bool:
+    """한 데이터 행을 쓰기 전(옛 머리)과 쓴 뒤(넓힌 머리)로 읽은 값이 `skip` 칸 말고 다른가.
+
+    둘 다 `areas_rules._areas_row_dict` 로 읽고 없는 키는 빈 문자열로 본다.
+    """
+    before = areas_rules._areas_row_dict(old_header, old_cells)
+    after = areas_rules._areas_row_dict(new_header, new_cells)
+    return any(before.get(key, "") != after.get(key, "")
+               for key in set(before) | set(after) if key != skip)
 
 
 def _areas_set_cell_locked(home, repo: str, column: str, value: str) -> tuple[str, str]:

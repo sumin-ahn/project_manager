@@ -122,10 +122,10 @@ def board(tmp_path, monkeypatch):
 # prefix 는 소문자(`_validate_prefix` 검사) — repo 명(alpha/beta)과 ID prefix(al/be)는 별개 기준.
 _COMPOSITE_AREAS = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| alpha | al | g:a | pytest -q | reg | develop | main | alice |\n"
-    "| beta | be | g:b | pytest -q | reg | develop | main | bob |\n"
+    "| alpha | al | g:a | command: pytest -q | reg | develop | main | alice |\n"
+    "| beta | be | g:b | command: pytest -q | reg | develop | main | bob |\n"
 )
 
 _CREATED_RE = re.compile(r"created (T-\S+)")

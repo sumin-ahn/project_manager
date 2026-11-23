@@ -292,7 +292,6 @@ def resolve_actor_workspace(repo: str, leases_file: Path) -> "identity_args.Work
         slot=str(row.get("slot")),
         repo=row.get("repo") or repo,
         session=(row.get("session") or None),
-        test_cmd=row.get("test_cmd"),
         readonly=row.get("role") == identity_args._LEASE_ROLE_READONLY,
     )
 
@@ -435,7 +434,7 @@ def resolve_task_workspace(identity: identity_args.Identity, leases_file: Path) 
     if not readonly and row.get("session") != task:
         raise identity_args.WorkspaceResolutionError(f"작업공간 {slot}은 task {task!r} 보유가 아니다, 소유검사 거부")
     return identity_args.Workspace(slot=slot, repo=repo, session=row.get("session") or None,
-                     test_cmd=row.get("test_cmd"), readonly=readonly)
+                     readonly=readonly)
 
 
 def session_name(home, override: str | None = None) -> str | None:
@@ -461,7 +460,7 @@ def session_name(home, override: str | None = None) -> str | None:
     `--task` 가 없으면 `TASK_REQUIRED` 로 멈춘다. 여기 미해소(None)는 surface(whoami/status/
     list --mine)의 "(비바인딩)" 표시와 소유 대조 거부로 이어진다.
 
-    저장측(_default_session)과 매칭측(여기)이 어긋나면 per-slot test_cmd·claim
+    저장측(_default_session)과 매칭측(여기)이 어긋나면 claim
     소유권이 미스되므로 세 모듈(session_name·worktree_pool._default_
     session·pm-config 조회)가 같은 우선순위를 공유한다(tail 만 용처별 상이).
 

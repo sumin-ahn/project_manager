@@ -56,10 +56,10 @@ REAL_AREAS = REPO / ".project_manager" / "areas.md"
 
 _CANONICAL_AREAS = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | pytest -q | alice | develop | main | alice |\n"
-    "| service-b | ACC | git@x:b.git | go test | bob | main |  | bob |\n"
+    "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main | alice |\n"
+    "| service-b | ACC | git@x:b.git | command: go test | bob | main |  | bob |\n"
 )
 
 
@@ -687,11 +687,11 @@ def test_protected_set_is_idempotent(pc, monkeypatch, board, tmp_path):
 
 
 def test_protected_set_upgrades_old_header(pc, monkeypatch, board, tmp_path):
-    """구 헤더(칼럼 부재) 레지스트리는 첫 설정에서 canonical 8칼럼으로 업그레이드된다(비파괴)."""
+    """좁은 `verify` 머리(칼럼 부재) 레지스트리는 첫 설정에서 canonical 8칼럼으로 업그레이드된다(비파괴)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| service-a | PAY | g | pytest -q | alice |\n",
+        "| service-a | PAY | g | command: pytest -q | alice |\n",
         encoding="utf-8")
     bind_pool(monkeypatch, FakePool(tmp_path / "home" / ".project_manager/.local/repo-hooks"))
     bind_board(monkeypatch, board)
@@ -755,10 +755,10 @@ def test_protected_set_sidecar_failure_is_loud_but_areas_kept(pc, monkeypatch, b
 def test_protected_set_duplicate_rows_fail_loud_no_sidecar(pc, monkeypatch, board, tmp_path, capsys):
     """중복 repo 행 → rc 1 · areas 미변경 · sidecar 미호출(추측해서 한쪽만 고치지 않는다)."""
     dup = (
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | main | alice |\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | develop | alice |\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | main | alice |\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | develop | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(dup, encoding="utf-8")
     pool = bind_pool(monkeypatch, FakePool(tmp_path / "home" / ".project_manager/.local/repo-hooks"))
@@ -829,13 +829,13 @@ def test_protected_bad_repo_name_rejected(pc, monkeypatch, board, tmp_path, caps
 def test_repo_list_renders_registry_columns(pc, board, capsys):
     """등록 repo 표에 repo·prefix·base·protected·verify·area_owner 가 나온다(T-1069).
 
-    `test_cmd` 열은 보이지 않고, 빈 `verify` 는 `(정하지 않음)` 으로 밝힌다.
+    빈 `verify` 는 `(정하지 않음)` 으로 밝힌다.
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-        "|---|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | git@x:a.git | old-a | alice | develop | main | alice | command: make check |\n"
-        "| service-b | ACC | git@x:b.git | old-b | bob | main |  | bob |  |\n",
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        "| service-a | PAY | git@x:a.git | command: make check | alice | develop | main | alice |\n"
+        "| service-b | ACC | git@x:b.git |  | bob | main |  | bob |\n",
         encoding="utf-8")
     rc = config_repo.cmd_repo_list(pm_paths.home_at(pc.REPO), argparse.Namespace())
     out = capsys.readouterr().out
@@ -846,7 +846,6 @@ def test_repo_list_renders_registry_columns(pc, board, capsys):
     assert "develop" in out and "command: make check" in out
     row_b = next(line for line in out.splitlines() if line.startswith("service-b"))
     assert "(정하지 않음)" in row_b
-    assert "old-a" not in out and "old-b" not in out
 
 
 def test_repo_list_marks_empty_protected_as_default(pc, board, capsys):
@@ -863,10 +862,10 @@ def test_repo_list_aligns_columns_by_display_width(pc, board, capsys):
     이 프로젝트 출력은 사실상 전부 한국어라 실사용에서 계속 보이는 문제다(reviewer 실측).
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| aa | P | g | 테스트 명령 | o | main | main | 한글이름 |\n"
-        "| bb | Q | g | pytest -q | o | main | main | ascii |\n",
+        "| aa | P | g |  | o | main | main | 한글이름 |\n"
+        "| bb | Q | g |  | o | main | main | ascii |\n",
         encoding="utf-8")
     config_repo.cmd_repo_list(pm_paths.home_at(pc.REPO), argparse.Namespace())
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(("aa", "bb"))]

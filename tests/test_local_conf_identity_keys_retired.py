@@ -356,7 +356,7 @@ def test_static_scan_actually_catches_the_retired_idioms():
 def test_the_three_self_parsing_modules_dropped_their_copies():
     """board 를 import 하지 않는 3모듈의 conf `session=` 자체 파서가 전부 사라졌다.
 
-    한 모듈만 남으면 저장측/매칭측 세션 해소가 조용히 갈린다(per-slot test_cmd·claim 소유권 미스).
+    한 모듈만 남으면 저장측/매칭측 세션 해소가 조용히 갈린다(claim 소유권 미스).
     """
     for name, filename in (("pm_config", "pm_config.py"),
                            ("worktree_pool", "worktree_pool.py"),

@@ -912,9 +912,9 @@ def test_lint_scopes_advice_on_unregistered_repo_when_areas_exists(
     wiki = _wire_scope_repo(board, monkeypatch, tmp_path)
     # areas.md 에 PAY 만 등록 — `ghost` scope 는 미등록.
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| pay | PAY | | pytest | pay-pm |\n", encoding="utf-8")
+        "| pay | PAY | | command: pytest | pay-pm |\n", encoding="utf-8")
     _adr_with_scope(wiki, "0001", "alpha", "family_scope: ghost\n")
     issues = wiki_lint.lint_scopes(pm_paths.home_at(board.REPO))
     assert any(kind == "scope-advice" and "등록된 repo prefix 아님" in detail
@@ -2794,10 +2794,10 @@ def test_blocking_zero_on_areas_duplicate_repo_only(board, monkeypatch, tmp_path
     _wire_repo(board, monkeypatch, tmp_path)
     (tmp_path / ".project_manager" / ".local").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".project_manager" / "areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| svc | P | g | t | o | main | main | u |\n"
-        "| svc | P | g | t | o | main | develop | u |\n",
+        "| svc | P | g | command: t | o | main | main | u |\n"
+        "| svc | P | g | command: t | o | main | develop | u |\n",
         encoding="utf-8")
     # inline 구성의 union 배포는 정상으로 둔다 — 이 tmp 홈에 루트 선언이 없으면
     # `areas-merge-union`(T-0418) advisory 가 같이 잡혀 이 테스트의 kind 단언이 흐려진다.

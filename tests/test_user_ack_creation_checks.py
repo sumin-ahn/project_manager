@@ -662,16 +662,16 @@ class _SlotPool:
     def find_task(self, name):
         return SimpleNamespace(name=name, prefix=None)
 
-    def create_slot(self, repo, *, base, test_cmd=None, readonly=False, owner_task=None, folders=None):
+    def create_slot(self, repo, *, base, readonly=False, owner_task=None, folders=None):
         role = "readonly" if readonly else "work"
         # 확정 상태는 엔진과 같은 세 갈래 — task 명의 leased · readonly 무소유 leased · 그 밖 무소유 idle.
         state = "leased" if (readonly or owner_task is not None) else "idle"
         lease = SimpleNamespace(
             slot=f"work/{repo}_1", repo=repo, state=state, role=role,
             session=owner_task if owner_task is not None else "",
-            pid=None if readonly else 123, test_cmd=test_cmd,
+            pid=None if readonly else 123,
         )
-        self.created.append((repo, base, test_cmd, readonly, owner_task, lease))
+        self.created.append((repo, base, readonly, owner_task, lease))
         return lease
 
     def slot_path(self, slot):
@@ -733,9 +733,9 @@ def test_worktree_add_bound_ack_preserves_create_slot_semantics(pm_config, monke
     ) == 0
 
     assert len(pool.created) == 1
-    repo, base, test_cmd, got_readonly, owner_task, lease = pool.created[0]
-    assert (repo, base, test_cmd, got_readonly, owner_task) == (
-        "svc", "main", None, readonly, task,
+    repo, base, got_readonly, owner_task, lease = pool.created[0]
+    assert (repo, base, got_readonly, owner_task) == (
+        "svc", "main", readonly, task,
     )
     assert lease.state == expected_state and lease.role == expected_role
     assert "[승인 감사]" in capsys.readouterr().out

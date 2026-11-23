@@ -453,7 +453,7 @@ def local_conf_divergence(
     """두 repo가 다르고 대상 conf가 있으며 선택된 실제 값이 다를 때만 차이를 반환한다.
 
     값 동일·대상 conf 부재·cwd repo 미해소는 None(경고 인플레 금지). 비교는 selector가 허용한
-    호출 프로필 키만 하므로 test_cmd 같은 무관 per-clone 차이는 loud 조건이 아니다.
+    호출 프로필 키만 하므로 `runtime.py` 같은 무관 per-clone 차이는 loud 조건이 아니다.
     """
     loaded = _cross_repo_target_conf(engine_repo, target_repo)
     if loaded is None:

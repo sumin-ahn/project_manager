@@ -19,7 +19,7 @@ from pm_engine.domain import verify_rules, worktree_records
 from pm_engine.infra import pm_paths, pool_store
 
 _EIGHT_COLUMN_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n")
 
 
@@ -82,7 +82,7 @@ def test_resolve_two_layers(tmp_path, slot_value, repo_value, rendered, source):
     if repo_value is not None:
         areas_registry.areas_set_cell(h, "app", "verify", repo_value)
         assert (home / ".project_manager" / "areas.md").read_text(encoding="utf-8").splitlines()[0] \
-            .endswith("| area_owner | verify |")
+            == "| repo | prefix | git | verify | owner | base | protected | area_owner |"
     _leases(home, _lease("work/app_1", "app", slot_value))
 
     resolved = verification.resolve(h, "app", "work/app_1")
@@ -127,10 +127,12 @@ def test_resolve_does_not_read_the_old_names(tmp_path):
     """옛 저장 이름(`test_cmd` 칸·대여 행 `test_cmd`·local.conf `test.cmd`)은 읽지 않는다."""
     home = _home(tmp_path)
     (home / ".project_manager" / "areas.md").write_text(
-        _EIGHT_COLUMN_HEADER + "| app |  | g | make old | me | main |  | me |\n", encoding="utf-8")
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        "| app |  | g | make old | me | main |  | me |\n", encoding="utf-8")
     (home / ".project_manager" / "local.conf").write_text("test.cmd=make conf\n", encoding="utf-8")
     old = worktree_records.Lease(slot="work/app_1", repo="app", session="", started="t",
-                                 state="idle", test_cmd="make lease")
+                                 state="idle", extra={"test_cmd": "make lease"})
     _leases(home, old)
     assert verification.resolve(pm_paths.home_at(home), "app", "work/app_1") == \
         verify_rules.Resolved(None, None)

@@ -2859,9 +2859,9 @@ def _set_slot_verify(env: _CloseEnv, value: str | None) -> None:
 def _set_repo_verify(env: _CloseEnv, value: str) -> None:
     """PM 홈 areas.md 에 저장소 `code` 행과 그 검증 값을 둔다(저장소 층)."""
     (env.board_dir / "areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-        "|---|---|---|---|---|---|---|---|---|\n"
-        f"| code |  |  |  |  |  |  |  | {value} |\n",
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        f"| code |  |  | {value} |  |  |  |  |\n",
         encoding="utf-8")
 
 

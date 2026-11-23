@@ -42,9 +42,9 @@ def _write_areas(path: Path, repo: str = "project_manager") -> None:
     """areas.md 레지스트리(repo 1개)를 쓴다 — _auto_slot 단일 self-host 전제."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        f"| {repo} | PM | g | pytest | me |\n",
+        f"| {repo} | PM | g | command: pytest | me |\n",
         encoding="utf-8")
 
 

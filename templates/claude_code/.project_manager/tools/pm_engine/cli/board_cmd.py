@@ -73,13 +73,13 @@ def build_parser(*, prog: str = "board.py") -> argparse.ArgumentParser:
     p = sub.add_parser("complete", help="mv claimed → done (sync check enforced · 소유자만)")
     p.add_argument("id", metavar="T-NNNN")
     p.add_argument("--tests-pass", action="store_true",
-                   help="assert the regression suite passes "
-                        "(required unless --allow-untested)")
+                   help="assert the cluster verify step passed "
+                        "(ticket_finish.py passes it; required unless --allow-untested)")
     p.add_argument("--allow-missing-log", action="store_true",
                    help="bypass the log/current.md entry check")
     p.add_argument("--allow-untested", action="store_true",
-                   help="bypass the regression check "
-                        "(regression-irrelevant ticket)")
+                   help="bypass the verification check "
+                        "(verification-irrelevant ticket)")
     # 보안 capability가 아니라 ClusterCloser의 사고 방지용 exact path-binding이다.
     # 사용자 완료 명령을 하나로 유지하려 help에서는 감춘다.
     p.add_argument("--cluster-close", default=None, help=argparse.SUPPRESS)

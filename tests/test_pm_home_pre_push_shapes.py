@@ -30,8 +30,8 @@ pytestmark = pytest.mark.skipif(
     reason="git 또는 sh 부재(PM 홈 훅 실제 push 불가)")
 
 _AREAS_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-    "|---|---|---|---|---|---|---|---|---|\n")
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+    "|---|---|---|---|---|---|---|---|\n")
 _GREEN = f'command: "{sys.executable}" -c "raise SystemExit(0)"'
 _RED = f'command: "{sys.executable}" -c "raise SystemExit(1)"'
 _NOT_A_TARGET = "regression: 검증 대상 아님(PM 홈이 담은 등록 저장소가 없다)"
@@ -96,8 +96,8 @@ def _home(root: Path, env: dict, *, folder: str = "home", origin: str = "home.gi
 
 
 def _areas(home: Path, rows: list[tuple[str, str, str]]) -> None:
-    """`(행 이름, git 칸, verify 칸)` 행으로 9열 areas.md 를 쓴다."""
-    body = "".join(f"| {name} |  | {git} |  | me | main |  | me | {verify} |\n"
+    """`(행 이름, git 칸, verify 칸)` 행으로 8열 areas.md 를 쓴다."""
+    body = "".join(f"| {name} |  | {git} | {verify} | me | main |  | me |\n"
                    for name, git, verify in rows)
     (home / ".project_manager" / "areas.md").write_text(_AREAS_HEADER + body, encoding="utf-8")
 

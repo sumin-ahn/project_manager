@@ -99,13 +99,12 @@ class FakeLease:
     """worktree_pool.Lease 의 최소 대역 — 연결 검증에 필요한 필드만."""
 
     def __init__(self, slot, repo, branch=None, session="s1", state="leased",
-                 test_cmd=None, role="work"):
+                 role="work"):
         self.slot = slot
         self.repo = repo
         self.branch = branch
         self.session = session
         self.state = state
-        self.test_cmd = test_cmd  # T-0066 — 슬롯 바인딩 회귀명령(파사드 print surface)
         self.role = role          # ⑬·T-0358 — work | readonly (cmd_status role surface)
 
 
@@ -249,11 +248,11 @@ class FakeWorktreePool:
         # 최소 dict(부모 기록 없음)로 합성해 git 요약 연결을 친다.
         self._slot_git = slot_git or {}
 
-    def create_slot(self, repo, *, base, test_cmd=None, readonly=False, owner_task=None, folders=None):
+    def create_slot(self, repo, *, base, readonly=False, owner_task=None, folders=None):
         # base (T-0075) — areas 의 그 repo base 를 cmd_worktree_add 가 전달한다(슬롯 브랜치의
-        # 부모). 엔진처럼 필수 키워드다. 호출 인자에 base 를 함께 기록해 연결 검증(4-tuple).
-        self.calls.append(("create_slot", repo, test_cmd, base))
-        # readonly (⑬·T-0358) — --readonly 플래그 전달 연결을 별도 속성으로 기록(4-tuple 불변).
+        # 부모). 엔진처럼 필수 키워드다. 호출 인자에 base 를 함께 기록해 연결 검증(3-tuple).
+        self.calls.append(("create_slot", repo, base))
+        # readonly (⑬·T-0358) — --readonly 플래그 전달 연결을 별도 속성으로 기록(3-tuple 불변).
         self.last_folders = folders
         self.last_readonly = readonly
         # owner_task (ⓓB·ADR-0068) — --task 명의 생성 직결 연결을 별도 속성으로 기록(tuple 불변).
@@ -266,7 +265,7 @@ class FakeWorktreePool:
             state, session = "leased", owner_task
         else:
             state, session = "idle", ""
-        return FakeLease(slot=f"work/{repo}_1", repo=repo, test_cmd=None if readonly else test_cmd,
+        return FakeLease(slot=f"work/{repo}_1", repo=repo,
                          role=role, session=session, state=state)
 
     def _normalize_slot(self, slot_arg):
@@ -489,10 +488,10 @@ class FakeBoard:
         return fresh if fresh == expected else None
 
     def areas_append(self, prefix, area, owner, *, repo=None, git=None,
-                     test_cmd=None, base=None, protected=None, area_owner=None):
+                     base=None, protected=None, area_owner=None):
         self.append_calls.append(
             {"prefix": prefix, "area": area, "owner": owner,
-             "repo": repo, "git": git, "test_cmd": test_cmd, "base": base,
+             "repo": repo, "git": git, "base": base,
              "protected": protected, "area_owner": area_owner}
         )
 
@@ -983,7 +982,6 @@ def test_repo_add_registers_areas_and_clones(monkeypatch, pc, tmp_path):
     assert call["prefix"] == ""     # repo명 자동 채움 폐지 — prefix 는 빈 값(ADR-0042·T-0237)
     assert call["repo"] == "svc"
     assert call["git"] == "git@h:me/svc.git"
-    assert call["test_cmd"] is None
     assert call["owner"] == "me"
     assert call["base"] == ""   # base 미지정 + symbolic-ref (0,"") → 빈 base(미해소·현행 대체)
     # git clone --bare <url> .repos/svc.git (base 해소 git 호출과 섞여 있을 수 있음).
@@ -1576,7 +1574,7 @@ def test_worktree_add_calls_create_slot(pc, monkeypatch, capsys):
     assert rc == 0
     assert wp.did("create_slot")
     # 검증 값 미전달 → None · base 는 areas 등록값(main).
-    assert ("create_slot", "svc", None, "main") in wp.calls
+    assert ("create_slot", "svc", "main") in wp.calls
     assert "work/svc_1" in capsys.readouterr().out
 
 
@@ -1672,7 +1670,7 @@ def test_worktree_add_passes_areas_base_to_create_slot(pc, monkeypatch, capsys):
         argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
-    assert ("create_slot", "svc", None, "develop") in wp.calls
+    assert ("create_slot", "svc", "develop") in wp.calls
 
 
 def test_worktree_add_without_registered_base_refuses_before_create_slot(pc, monkeypatch, capsys):
@@ -1703,7 +1701,7 @@ def test_worktree_add_missing_test_attr_defaults_none(pc, monkeypatch, capsys):
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls
+    assert ("create_slot", "svc", "main") in wp.calls
 
 
 # ── 보호 브랜치 훅 (재)설치 연결 (T-0076) ─────────────────────────────────────
@@ -1901,8 +1899,6 @@ def test_repo_add_registers_protected_column_empty(pc, monkeypatch, tmp_path):
     assert board.append_calls[0]["protected"] == ""   # 빈 protected → _repo_protected default
 
 
-
-
 def test_install_protected_hook_helper_fail_soft_on_exception(pc, monkeypatch):
     """_install_protected_hook — install 예외는 전파한다(False 로 낮추지 않는다)."""
     class _BoomWp:
@@ -1942,8 +1938,6 @@ def test_ordinary_hook_install_error_does_not_abort_repo_or_worktree_add(
                 argparse.Namespace(repo="svc", readonly=False, task=None, user_ack="svc"),
 
             )
-
-
 
 
 @pytest.mark.parametrize("upstream", ["~pm_user_that_cannot_exist_0524/repo", "bad\0path"])
@@ -2275,13 +2269,11 @@ def test_protected_push_check_trailing_empty_upstream_downgrades_like_upstream_s
     assert "upstream.path 값을 해소하지 못함" in capsys.readouterr().err
 
 
-
-
 def test_worktree_add_create_failure_errors(pc, monkeypatch, capsys):
     """create_slot 이 RuntimeError(예: worktree add 실패)면 rc 1 + 명시 에러."""
     wp = bind_pool(monkeypatch, FakeWorktreePool())
 
-    def boom(repo, *, base, test_cmd=None, readonly=False, owner_task=None, folders=None):
+    def boom(repo, *, base, readonly=False, owner_task=None, folders=None):
         raise RuntimeError("git worktree add failed")
     wp.create_slot = boom
     bind_pool(monkeypatch, wp)
@@ -2305,7 +2297,7 @@ def test_worktree_add_bare_missing_caught_as_runtime_error(pc, monkeypatch, caps
 
     wp = bind_pool(monkeypatch, FakeWorktreePool())
 
-    def bare_missing(repo, *, base, test_cmd=None, readonly=False, owner_task=None, folders=None):
+    def bare_missing(repo, *, base, readonly=False, owner_task=None, folders=None):
         raise worktree_records.BareRepoMissing(repo, TOOLS.parent / ".repos" / f"{repo}.git")
     wp.create_slot = bare_missing
     bind_pool(monkeypatch, wp)
@@ -2313,8 +2305,6 @@ def test_worktree_add_bare_missing_caught_as_runtime_error(pc, monkeypatch, caps
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 1
     assert "슬롯 생성 실패" in capsys.readouterr().err
-
-
 
 
 # ── status | whoami 연결 — list_leases + 이 세션 surface ──────────────────────
@@ -2441,8 +2431,6 @@ def test_status_detached_branch_shows_placeholder(pc, monkeypatch, capsys):
     rc = config_status.cmd_status(pm_paths.home_at(pc.REPO), argparse.Namespace(command="status"), engine_rev=pm_engine.ENGINE_REV)
     assert rc == 0
     assert "(detached/조회불가)" in capsys.readouterr().out
-
-
 
 
 # ── status 두 구획 cockpit — task 상황 + slot 풀·슬롯당 git 요약 (T-0361·§F8·결정 ⑥⑪) ──
@@ -2730,8 +2718,6 @@ def test_worktree_prune_stale_empty_is_harmless(pc, monkeypatch, capsys):
     assert "없음" in capsys.readouterr().out
 
 
-
-
 # ── release 연결 — release / --force=force_release ───────────────────────────
 
 
@@ -2819,8 +2805,6 @@ def test_release_unknown_slot_errors(pc, monkeypatch, capsys):
     assert "대여가 없다" in capsys.readouterr().err
 
 
-
-
 # ── main 디스패치 라우팅 (서브커맨드 → 핸들러) ───────────────────────────────
 
 
@@ -2860,14 +2844,12 @@ def test_main_routes_repo_add_to_engine(pc, monkeypatch, tmp_path):
 
 
 def test_main_routes_worktree_add_to_engine(pc, monkeypatch):
-    """main(["worktree","add","svc"]) 가 cmd_worktree_add → create_slot(test_cmd=None) 로 라우팅."""
+    """main(["worktree","add","svc"]) 가 cmd_worktree_add → create_slot(repo, base=) 로 라우팅."""
     wp = bind_pool(monkeypatch, FakeWorktreePool())
     board = bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = pc.main(["worktree", "add", "svc", "--user-ack", "svc"])
     assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls   # --test 없음 → None · base 는 로드된 board 등록값
-
-
+    assert ("create_slot", "svc", "main") in wp.calls   # base 는 로드된 board 등록값
 
 
 def test_main_repo_without_add_shows_group_help(pc):
@@ -3056,29 +3038,15 @@ def test_worktree_add_parser_rejects_test_flag(pc):
     assert excinfo.value.code == 2
 
 
-def test_repo_add_without_test_registers_empty_test_cmd(monkeypatch, pc, tmp_path):
-    """--test 미지정 → areas_append(test_cmd=None) (해소 체인이 슬롯/local.conf 로 대체·T-0066)."""
-    board = FakeBoard(registered=())
-    gitr = FakeGitRecorder(rc=0)
-    bind_board(monkeypatch, board)
-    rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(name="svc", git="git@h:me/svc.git", owner="me"),
-         clone_runner=gitr, repos_dir=tmp_path / ".repos",
-    )
-    assert rc == 0
-    assert len(board.append_calls) == 1
-    assert board.append_calls[0]["test_cmd"] is None  # 빈 값 — board 가 "" 로 떨군다(대체)
-
-
 def test_main_repo_add_without_test_routes_and_registers(pc, monkeypatch, tmp_path):
-    """main(["repo","add","svc","--git",...]) (--test 없이) → board.areas_append(test_cmd=None) 라우팅."""
+    """main(["repo","add","svc","--git",...]) → board.areas_append 라우팅."""
     board = bind_board(monkeypatch, FakeBoard(registered=()))
     gitr = FakeGitRecorder(rc=0)
     monkeypatch.setattr(git, "_real_clone_runner", lambda: gitr)
     # --owner me — 라우팅 검증(owner 해소 대상 아님)·미바인딩 fail-loud(ADR-0040) 회피.
     rc = pc.main(["repo", "add", "svc", "--git", "git@h:me/svc.git", "--owner", "me"])
     assert rc == 0
-    assert board.append_calls[0]["test_cmd"] is None
+    assert board.append_calls[0]["repo"] == "svc"
 
 
 def test_worktree_add_on_tty_does_not_ask_for_a_build_command(pc, monkeypatch):
@@ -3094,7 +3062,7 @@ def test_worktree_add_on_tty_does_not_ask_for_a_build_command(pc, monkeypatch):
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
         argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls
+    assert ("create_slot", "svc", "main") in wp.calls
 
 
 def test_old_test_cmd_setters_are_gone(pc):
@@ -3999,7 +3967,7 @@ def test_s8c_two_homes_repo_list_reads_each_registry(tmp_path, capsys):
         (board / "tickets").mkdir(parents=True)
         home = pm_paths.home_at(root, pm_home=data, board_root=board)
         registry = pm_paths.areas_file(home)
-        content = ("| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        content = ("| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
                    "|---|---|---|---|---|---|---|---|\n"
                    f"| {name} | | | | | main | | |\n").encode("utf-8")
         registry.write_bytes(content)

@@ -1,8 +1,7 @@
 """검증 방법 해소·대상 트리 판정·실행 (층: app).
 
 검증 값은 두 층에 적는다: 슬롯(대여 행 `verify`)과 저장소(`areas.md` 열 `verify`). 읽는 차례는
-슬롯 다음 저장소이고, 판정 규칙은 `domain.verify_rules` 하나다. 옛 저장 이름(`test_cmd`·`test.cmd`)과
-pytest 기본값은 읽지 않는다.
+슬롯 다음 저장소이고, 판정 규칙은 `domain.verify_rules` 하나다. 기본값은 없다.
 """
 from __future__ import annotations
 

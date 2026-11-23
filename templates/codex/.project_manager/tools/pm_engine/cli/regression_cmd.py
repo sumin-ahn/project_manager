@@ -346,7 +346,7 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
         if requested_cwd == "":
             sys.exit("[중단] live-test record의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.")
     # task-mode(`--task`) 실행 위치 — 특정 슬롯 worktree 절대경로를 cwd 로
-    # 고정하고 드러낸다(cwd 비참여·live-test 는 고정 release cmd 라 test_cmd 는 불요).
+    # 고정하고 드러낸다(cwd 비참여·live-test 는 고정 release cmd 라 검증 값은 불요).
     if getattr(args, "task", None):
         task_cwd = task_args._resolve_task_workspace_cwd(home, args)
         if getattr(args, "cwd", None) is None:

@@ -1518,81 +1518,51 @@ def test_create_slot_base_picks_next_free_number_in_slot_path(wp):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# Lease.test_cmd — 슬롯 바인딩 회귀명령 (T-0066 · ADR-0014 amend)
+# 대여 행의 옛 `test_cmd` 필드 — 읽지 않고 그대로 남긴다 (T-1077)
+# 새 행에는 쓰지 않는다. 옛 행의 값은 모르는 키(`extra`)로 들고 다시 쓸 때 그대로 남는다.
 # ════════════════════════════════════════════════════════════════════════
 
 
-def test_lease_test_cmd_serialization_round_trip(wp):
-    """Lease.test_cmd 가 to_dict/from_dict round-trip 으로 보존된다(기록 직렬화 포함)."""
+def test_new_lease_row_has_no_test_cmd(wp):
+    """새 대여 행(`Lease(...)`·`create_slot`)의 `to_dict()` 에 `test_cmd` 키가 없다."""
     lease = worktree_records.Lease(slot="work/A_1", repo="A", session="me",
-                     started="t", state="leased", test_cmd="ctest -R hil1")
-    d = lease.to_dict()
-    assert d["test_cmd"] == "ctest -R hil1"
-    assert "branch" not in d  # branch 는 기록 직렬화 안 함(ADR-0013 amend T-0072·git=진실)
-    restored = worktree_records.Lease.from_dict(d)
-    assert restored.test_cmd == "ctest -R hil1"
-    assert restored == lease  # __eq__ = to_dict 동등 → test_cmd 포함
+                                   started="t", state="leased")
+    assert "test_cmd" not in lease.to_dict()
+    _mk_bare_placeholder(wp, "A")
+    created = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=FakeGit())
+    assert "test_cmd" not in created.to_dict()
+    with pool_store._lease_lock(pm_paths.home_at(wp.REPO)):
+        rows = [lease.to_dict() for lease in pool_store._read_records(pm_paths.home_at(wp.REPO))]
+    assert rows and all("test_cmd" not in row for row in rows)
 
 
-def test_lease_test_cmd_default_none(wp):
-    """test_cmd 미지정 시 None(기존 호출 무영향) · to_dict 에 None 으로 직렬화."""
-    lease = worktree_records.Lease(slot="work/A_1", repo="A", session="me",
-                     started="t", state="leased")
-    assert lease.test_cmd is None
-    assert lease.to_dict()["test_cmd"] is None
+def test_old_test_cmd_field_is_kept_as_extra(wp):
+    """옛 행의 `test_cmd` 는 정식 필드가 아니라 `extra` 로 들고, `to_dict()` 가 그 키와 값을 그대로 낸다."""
+    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased",
+           "test_cmd": "make slot-a"}
+    lease = worktree_records.Lease.from_dict(old)
+    assert lease.extra == {"test_cmd": "make slot-a"}
+    assert not hasattr(lease, "test_cmd")
+    assert lease.to_dict() == old
 
 
-def test_lease_from_dict_legacy_record_test_cmd_none(wp):
-    """**하위호환** — test_cmd 필드 없는 구 기록 dict 로드 시 None(스키마 진화 graceful)."""
-    legacy = {"slot": "work/A_1", "repo": "A", "branch": "a1", "session": "me",
-              "started": "t", "state": "leased"}  # test_cmd 키 없음
-    lease = worktree_records.Lease.from_dict(legacy)
-    assert lease.test_cmd is None
-
-
-def test_read_records_legacy_file_without_test_cmd_loads_none(wp):
-    """**하위호환**(파일 레벨) — test_cmd 없는 기존 기록 *파일* 을 _read_records → None."""
+def test_old_test_cmd_field_survives_records_rewrite(wp):
+    """옛 행의 `test_cmd` 값은 대여 기록 파일 왕복(`_write_records` → `_read_records`)에서 남는다."""
     import json
-    legacy = {"leases": [
-        {"slot": "work/A_1", "repo": "A", "branch": "a1", "session": "me",
-         "started": "t", "state": "leased"},  # test_cmd 필드 부재(구 기록)
+    records = {"leases": [
+        {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased",
+         "test_cmd": "make slot-a"},
+        {"slot": "work/A_2", "repo": "A", "session": "", "started": "t", "state": "idle"},
     ]}
     wp.LEASES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    wp.LEASES_FILE.write_text(json.dumps(legacy), encoding="utf-8")
+    wp.LEASES_FILE.write_text(json.dumps(records), encoding="utf-8")
     with pool_store._lease_lock(pm_paths.home_at(wp.REPO)):
-        leases = pool_store._read_records(pm_paths.home_at(wp.REPO))
-    assert len(leases) == 1
-    assert leases[0].test_cmd is None
-
-
-def test_create_slot_binds_test_cmd_to_lease(wp):
-    """create_slot(test_cmd=) → 생성 Lease 에 저장되고 기록에 직렬화된다(T-0066)."""
-    _mk_bare_placeholder(wp, "A")
-    git = FakeGit()
-    lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git, test_cmd="make hil2")
-    assert lease.test_cmd == "make hil2"
-    # 기록에 영속화 — list_leases 가 같은 슬롯의 test_cmd 를 돌려준다.
-    persisted = next(l for l in pool_store.list_leases(pm_paths.home_at(wp.REPO)) if l.slot == lease.slot)
-    assert persisted.test_cmd == "make hil2"
-
-
-def test_create_slot_test_cmd_default_none(wp):
-    """create_slot 기본 호출(test_cmd 미지정) → None(기존 호출 무영향·하위호환)."""
-    _mk_bare_placeholder(wp, "A")
-    git = FakeGit()
-    lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git)
-    assert lease.test_cmd is None
-
-
-def test_create_slot_round_trips_test_cmd_through_records(wp):
-    """create_slot(test_cmd=) 후 기록 파일을 다시 read → 같은 test_cmd(직렬화 왕복·하위호환)."""
-    _mk_bare_placeholder(wp, "A")
-    git = FakeGit()
-    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git, test_cmd="ninja test")
-    # 새 _read_records 로 파일에서 재로드 — to_dict→파일→from_dict 전 경로 검증.
-    with pool_store._lease_lock(pm_paths.home_at(wp.REPO)):
+        pool_store._write_records(pm_paths.home_at(wp.REPO), pool_store._read_records(pm_paths.home_at(wp.REPO)))
+        rewritten = json.loads(wp.LEASES_FILE.read_text(encoding="utf-8"))
         reloaded = pool_store._read_records(pm_paths.home_at(wp.REPO))
-    assert reloaded[0].test_cmd == "ninja test"
+    assert rewritten["leases"][0]["test_cmd"] == "make slot-a"
+    assert "test_cmd" not in rewritten["leases"][1]
+    assert reloaded[0].extra == {"test_cmd": "make slot-a"}
 
 
 def test_create_slot_worktree_add_runs_in_bare_context(wp, monkeypatch):
@@ -1708,7 +1678,7 @@ def test_set_verify_empty_records_raises_keyerror(wp):
 def test_lease_reads_verify_as_attribute_not_extra():
     """from_dict 는 verify 를 속성으로 읽고 extra 에 넣지 않는다. 값이 없으면 to_dict 에 키가 없다."""
     row = {"slot": "work/A_1", "repo": "A", "session": "", "started": "t", "state": "idle",
-           "test_cmd": None, "verify": "command: make"}
+           "verify": "command: make"}
     lease = worktree_records.Lease.from_dict(row)
     assert lease.verify == "command: make"
     assert "verify" not in lease.extra
@@ -1725,7 +1695,7 @@ def test_lease_reads_verify_as_attribute_not_extra():
 # local.conf `session=` 층은 T-0779 가 폐지했다. board 와 tail 만
 # 다르다 — 여기는 lease *취득*의 국소 임시 명명이라 미해소를 <host>-<pid> 로 대체한다
 # (host-pid 는 세션-귀속 아닌 국소 용처에만 잔존·ADR-0040). 저장측(이 모듈)과 매칭측
-# (lease_store.session_name)이 어긋나면 per-slot test_cmd 가 미스된다(T-0066 must-fix).
+# (lease_store.session_name)이 어긋나면 슬롯 대여 행 매칭이 미스된다(T-0066 must-fix).
 # ════════════════════════════════════════════════════════════════════════
 
 def _write_local_conf(proj, text):
@@ -3951,7 +3921,7 @@ def test_read_records_legacy_file_with_branch_key_loads_clean(wp):
     import json
     legacy = {"leases": [
         {"slot": "work/A_1", "repo": "A", "branch": "stale-copy", "session": "me",
-         "started": "t", "state": "leased", "test_cmd": None},
+         "started": "t", "state": "leased"},
     ]}
     wp.LEASES_FILE.parent.mkdir(parents=True, exist_ok=True)
     wp.LEASES_FILE.write_text(json.dumps(legacy), encoding="utf-8")
@@ -4151,7 +4121,6 @@ def test_install_protected_hook_check_contract_is_keyword_required_and_centraliz
     kw_defaults = dict(zip(
         (arg.arg for arg in install_def.args.kwonlyargs), install_def.args.kw_defaults))
     assert kw_defaults["check_mode"] is None
-    assert "test_cmd" not in kw_defaults
 
     pc_tree = ast.parse(Path(repo_protection.__file__).read_text(encoding="utf-8"))
     funnel = next(
@@ -4164,7 +4133,7 @@ def test_install_protected_hook_check_contract_is_keyword_required_and_centraliz
     ]
     assert len(install_calls) == 1
     keywords = {kw.arg for kw in install_calls[0].keywords}
-    assert "check_mode" in keywords and "test_cmd" not in keywords
+    assert "check_mode" in keywords
 
     # behavior 테스트가 본체다. 이 AST 가드는 정적 direct attribute 호출과 과거 실제 회귀였던
     # getattr 문자열 DI 두 형태의 resolver 우회만 빠르게 잡는다(동적 문자열/alias까지 증명하진 않음).
@@ -5745,8 +5714,8 @@ def test_real_git_protected_push_pm_allow_with_skip_allowed(proj, tmp_path):
 # 슬롯 → bare `core.hooksPath` 보호 훅 → PM 홈(proj) 실제 엔진 사본의 `regression check`·`run`.
 # 저장소 값은 proj `areas.md` 의 `verify` 칸, 슬롯 값은 대여 행 `verify`(set_verify)다.
 _VERIFY_AREAS_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-    "|---|---|---|---|---|---|---|---|---|\n")
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+    "|---|---|---|---|---|---|---|---|\n")
 _GREEN_COMMAND = f'command: "{sys.executable}" -c "raise SystemExit(0)"'
 _RED_COMMAND = f'command: "{sys.executable}" -c "raise SystemExit(1)"'
 
@@ -5769,7 +5738,7 @@ def _real_self_test_slot(proj: Path, tmp_path: Path, *, repo_verify: str | None)
     bare = _mk_real_bare(wp, "A", tmp_path)
     (proj / ".project_manager" / "areas.md").write_text(
         _VERIFY_AREAS_HEADER
-        + f"| A |  | {tmp_path / 'A-origin'} |  | me | main | main | me | {repo_verify or ''} |\n",
+        + f"| A |  | {tmp_path / 'A-origin'} | {repo_verify or ''} | me | main | main | me |\n",
         encoding="utf-8")
     server = tmp_path / "A-self-test-server.git"
     _git(tmp_path, "clone", "--bare", "-q", str(bare), str(server))
@@ -6392,7 +6361,8 @@ def test_from_dict_preserves_unknown_keys_round_trip(wp):
     그 왕복을 무손실로 닫는다(additive 스키마 클래스 폐쇄).
     """
     payload = {
-        "slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None,
+        "slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased",
+        "test_cmd": "make slot-a",          # 옛 필드 — 엔진이 읽지 않는 모르는 키
         "git": {"base": {"branch": "main", "commit": "abc"}, "branch": "A_1",
                 "head": "def", "submodules": [{"path": "v", "pin": "p"}],
                 "recorded_at": "2026-07-17T14:27:00+09:00"},
@@ -6402,7 +6372,7 @@ def test_from_dict_preserves_unknown_keys_round_trip(wp):
     lease = worktree_records.Lease.from_dict(payload)
     # 구 키(canonical)+신규 키(git)+미지 키(task/future) 전부 무손실 재방출.
     assert lease.to_dict() == payload
-    assert lease.extra == {"task": "myjob", "future_key": {"nested": [1, 2]}}
+    assert lease.extra == {"test_cmd": "make slot-a", "task": "myjob", "future_key": {"nested": [1, 2]}}
     assert lease.git == payload["git"]
 
 
@@ -6413,7 +6383,7 @@ def test_read_records_preserves_unknown_keys_through_rewrite(wp):
     다룸), 이 왕복이 무손실이어야 버전 skew(adopter#0 import 사본 lag)에서 신규 키가 안 날아간다.
     """
     records = {"leases": [{
-        "slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None,
+        "slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased",
         "git": {"branch": "A_1", "head": "def", "submodules": [], "recorded_at": "t"},
         "task": "myjob",
     }]}
@@ -6430,7 +6400,7 @@ def test_read_records_preserves_unknown_keys_through_rewrite(wp):
 
 def test_from_dict_old_records_without_git_round_trips_lossless(wp):
     """하위호환 — git 필드 없는 구 기록(T-0072 이후·7 canonical) 로드·재기록 무손실(`git: null` 미삽입·T-0350)."""
-    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}
+    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}
     lease = worktree_records.Lease.from_dict(old)
     assert lease.git is None
     d = lease.to_dict()
@@ -6440,7 +6410,7 @@ def test_from_dict_old_records_without_git_round_trips_lossless(wp):
 
 def test_read_records_old_file_without_git_rewrite_lossless(wp):
     """파일 레벨 하위호환 — git 없는 구 기록 *파일* 을 read→write 왕복해도 git 키가 안 생긴다(T-0350)."""
-    records = {"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}]}
+    records = {"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}
     wp.LEASES_FILE.parent.mkdir(parents=True, exist_ok=True)
     wp.LEASES_FILE.write_text(json.dumps(records), encoding="utf-8")
     with pool_store._lease_lock(pm_paths.home_at(wp.REPO)):
@@ -7570,7 +7540,7 @@ def test_write_records_preserves_sibling_tasks_collection(wp):
     옛 `{"leases": [...]}` 통짜 쓰기는 tasks 를 조용히 드롭했다(silent drop) — top-level round-trip
     (T-0353)이 이를 닫는다. alloc/release/reclaim 등 어떤 leases op 도 tasks 를 안 날려야 한다."""
     records = {
-        "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}],
+        "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}],
         "tasks": [{"name": "job1", "prefix": "PAY", "started": "t"}],
         "future_top_level": {"x": 1},   # 미지 최상위 키도 보존돼야 한다.
     }
@@ -7805,7 +7775,7 @@ def test_task_todo_write_leaves_the_lease_records_untouched(wp):
     """할 일 쓰기는 기록을 건드리지 않는다 — 잦은 쓰기가 대여 기록 락을 잡지 않는다."""
     records = {
         "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t",
-                    "state": "leased", "test_cmd": None}],
+                    "state": "leased"}],
         "tasks": [{"name": "job1", "prefix": None, "started": "t"},
                   {"name": "job2", "prefix": "acc", "started": "t"}],
         "future_top_level": {"x": 1},
@@ -7900,7 +7870,7 @@ def test_set_task_prefix_validates_task_name_before_write(wp):
 def test_set_task_prefix_preserves_sibling_leases_and_tasks(wp):
     """prefix 변경이 형제 `leases`·다른 task·미지 최상위 키를 보존(top-level round-trip·flock 단일 소유)."""
     records = {
-        "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}],
+        "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}],
         "tasks": [{"name": "job1", "prefix": None, "started": "t"},
                   {"name": "job2", "prefix": "acc", "started": "t"}],
         "future_top_level": {"x": 1},
@@ -7975,7 +7945,7 @@ def test_close_task_session_validates_task_name_before_write(wp):
 def test_close_task_session_preserves_sibling_leases_and_tasks(wp):
     """닫기가 형제 `leases`·다른 task·미지 최상위 키를 보존(top-level round-trip·flock 단일 소유)."""
     records = {
-        "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}],
+        "leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}],
         "tasks": [{"name": "job1", "prefix": "PAY", "pid": 111, "started": "t"},
                   {"name": "job2", "prefix": "acc", "pid": 222, "started": "t"}],
         "future_top_level": {"x": 1},
@@ -8342,7 +8312,6 @@ def test_slots_for_task_strict_rejects_noncanonical_slot(wp, slot, repo):
                 "session": "job",
                 "started": "t",
                 "state": "leased",
-                "test_cmd": None,
             }
         ],
         "tasks": [{"name": "job", "prefix": None, "started": "t"}],
@@ -8383,7 +8352,7 @@ def test_task_archive_candidates_only_exact_real_directories(wp):
 def test_reopen_task_single_archive_preserves_tree_and_record_siblings(wp, monkeypatch):
     archive = _archive_task(wp)
     payload = {
-        "leases": [{"slot": "work/A_1", "repo": "A", "session": "", "started": "t", "state": "idle", "test_cmd": None}],
+        "leases": [{"slot": "work/A_1", "repo": "A", "session": "", "started": "t", "state": "idle"}],
         "tasks": [{"name": "other", "prefix": "PAY", "started": "old"}],
         "future": {"keep": True},
     }
@@ -8715,7 +8684,7 @@ def test_lease_role_readonly_round_trips(wp):
 
 def test_from_dict_missing_role_defaults_work_backcompat(wp):
     """구 기록(role 부재) 로드 → role="work"(하위호환 read)·재기록해도 role 키 안 생김(T-0358·회귀 유지)."""
-    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}
+    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}
     lease = worktree_records.Lease.from_dict(old)
     assert lease.role == "work"
     d = lease.to_dict()
@@ -8790,7 +8759,7 @@ def test_bound_true_round_trips(wp):
 
 def test_from_dict_missing_bound_defaults_false_backcompat(wp):
     """구 기록(bound 부재) 로드 → bound=False(하위호환 read)·재기록해도 bound 키 안 생김(T-0389)."""
-    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": None}
+    old = {"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}
     lease = worktree_records.Lease.from_dict(old)
     assert lease.bound is False
     d = lease.to_dict()

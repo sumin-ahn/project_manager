@@ -767,9 +767,9 @@ def test_slot_folders_round_trips_git_quoted_names(wp, tmp_path):
     (wp.REPO / ".project_manager/local.conf").write_text(
         f"project.name=quoted\nruntime.py={sys.executable}\ntest.cmd=pytest -q\n", encoding="utf-8")
     (wp.REPO / ".project_manager/areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        f"| A | A | {origin} | pytest -q | me | main | main | me |\n", encoding="utf-8")
+        f"| A | A | {origin} | command: pytest -q | me | main | main | me |\n", encoding="utf-8")
     created = _run_cli(wp.REPO, "worktree", "add", "A", "--folders", ",".join(names), "--user-ack", "A")
     assert created.returncode == 0, created.stderr
     assert 'a"b' in created.stdout

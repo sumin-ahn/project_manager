@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from pm_engine.infra import areas_store
 from pm_engine.infra import console
 from pm_engine.infra import install_conf
 from pm_engine.infra import install_files
@@ -29,12 +30,6 @@ _BOARD_SUBMODULE_PATH = ".project_manager/board"  # 표준 `git submodule add` �
 
 
 _BOARD_SETUP_GIT_TIMEOUT_SECONDS = 600  # remote clone/submodule add (네트워크·큰 board 여유).
-
-
-# board submodule areas.md 스캐폴드 canonical 칼럼 — areas_rules._AREAS_COLUMNS 를 미러한다(pm_import 는
-# stdlib-only·board import 회피). drift 는 test 가 board 를 로드해 대조한다(가드).
-_BOARD_AREAS_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base",
-                        "protected", "area_owner", "verify")
 
 
 # board submodule 의 `.gitattributes` 스캐폴드 — areas.md 동시 등록 안전(양쪽 행 보존)의 배포처.
@@ -79,12 +74,12 @@ def _board_setup_git(argv: list[str], cwd: Path | None) -> tuple[int, str]:
 def _board_areas_scaffold() -> str:
     """신규 공유 board 의 초기 areas.md (canonical 8칼럼 헤더만·데이터 행 0).
 
-    board.py `_areas_header_line()`/`_areas_separator_line()` 와 같은 형식이다. 등록 repo 0 →
+    머리·구분선은 `areas_store._areas_header_line()`/`_areas_separator_line()` 이 만든다. 등록 repo 0 →
     `registered_prefixes()` 빈 set → 무prefix `T-NNNN`(합류/멀티-repo 등록 전). 이후 `board.py init
     --prefix` / `pm-config repo add` 가 데이터 행을 append 한다(append-only 레지스트리).
     """
-    header = "| " + " | ".join(_BOARD_AREAS_COLUMNS) + " |"
-    separator = "|" + "|".join("---" for _ in _BOARD_AREAS_COLUMNS) + "|"
+    header = areas_store._areas_header_line()
+    separator = areas_store._areas_separator_line()
     return (
         "# Area Registry\n\n"
         "> per-repo 레지스트리. `board.py init --prefix` / "

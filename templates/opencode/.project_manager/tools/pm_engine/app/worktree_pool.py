@@ -304,7 +304,6 @@ def create_slot(home,
     owner_task: str | None = None,
     init_submodules: bool = True,
     git_runner: worktree_records.GitRunner | None = None,
-    test_cmd: str | None = None,
     readonly: bool = False,
     folders: list[str] | None = None,
 ) -> worktree_records.Lease:
@@ -319,10 +318,6 @@ def create_slot(home,
     오슬롯 리스크 없이 생성분 직결). lease.session=owner_task. owner_task 는 기바인딩 task 요구(cmd 층 `find_task`)라 항상 tasks
     기록에 있다. readonly 와는 상호배타(readonly=무소유 공유 슬롯). owner_task 미지정은 무소유
     idle pool 슬롯이다(provisional 마커도 무소유).
-
-    `test_cmd` 가 주어지면 그 슬롯 대여에 회귀/빌드명령을 바인딩한다(
-    amend) — 같은 repo 의 슬롯들이 서로 다른 빌드 타깃(HIL config 등)을 가질 수 있게.
-    regression._test_cmd 가 활성 슬롯의 이 필드를 areas 위 레이어로 읽는다(미지정=None·현행).
 
     `git worktree add` 는 fs 행위라 사용자 승인(NeedsCreate) 뒤에만 불린다 —
     pm-config worktree add 사용자 승인이 호출부. 다음을 한다:
@@ -411,7 +406,7 @@ def create_slot(home,
         # 예약된다(`_existing_slot_numbers` 가 세므로 후속 create_slot 이 재사용 안 함).
         provisional = worktree_records.Lease(
             slot=slot, repo=repo, session=sess,
-            started=clock.now_utc(), state="creating", test_cmd=test_cmd,
+            started=clock.now_utc(), state="creating",
         )
         # 폴더 검사는 creating 기록 쓰기보다 먼저 완료한다. 전체 생성의 기존 순서는 유지한다.
         provisional_recorded = folders is None

@@ -295,14 +295,12 @@ def test_f6_none_unique_holding_auto_resolves(ia, tmp_path):
     """행(c): 위치 인자 없음 + task 보유가 통틀어 유일 → 그 슬롯 자동 해소."""
     leases = tmp_path / "worktree-leases.json"
     _write_leases(leases, [
-        {"slot": "work/A_1", "repo": "A", "session": "job1", "state": "leased",
-         "test_cmd": "pytest -q"},
+        {"slot": "work/A_1", "repo": "A", "session": "job1", "state": "leased"},
     ])
     ws = _tw(ia, ["--task", "job1"], leases)
     assert ws.slot == "work/A_1"
     assert ws.repo == "A"
     assert ws.session == "job1"
-    assert ws.test_cmd == "pytest -q"
     assert ws.readonly is False
 
 

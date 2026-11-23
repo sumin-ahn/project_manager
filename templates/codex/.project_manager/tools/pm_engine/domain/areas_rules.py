@@ -9,13 +9,12 @@ import re
 
 # areas.md 신/구 스키마.
 #   - 구 스키마: `| prefix | area | owner |`                      (멀티-CLONE)
-#   - per-repo: `| repo | prefix | git | test_cmd | owner |`      (per-repo 레지스트리)
-#   - base 스키마: `| repo | prefix | git | test_cmd | owner | base |`  (base 브랜치)
-#   - protected 스키마: `| repo | prefix | git | test_cmd | owner | base | protected |`  (보호브랜치)
+#   - per-repo: `| repo | prefix | git | verify | owner |`      (per-repo 레지스트리·verify=저장소 층 검증 값)
+#   - base 스키마: `| repo | prefix | git | verify | owner | base |`  (base 브랜치)
+#   - protected 스키마: `| repo | prefix | git | verify | owner | base | protected |`  (보호브랜치)
 #   - 신 스키마: `| … | protected | area_owner |`                 (user 소유)
 #     area_owner = `--mine` 기본 풀 입력의 *user* 소유. 기존 `owner`
 #     (per-repo registry registrant)를 overload 하지 않는 *별도* 칼럼이다(codex sug — 의미 충돌 회피).
-#   - 검증 스키마: `| … | area_owner | verify |`                    (저장소 층 검증 값·`verify_rules` 표기)
 # 파싱은 **헤더 행을 읽어 칼럼명→인덱스**로 매핑한다(위치-비의존) — 모든 스키마를 같은
 # 코드로 읽고, 누락 칼럼은 빈 값으로 떨어뜨려 하위호환을 보장한다(`base`/`protected` 칼럼
 # 없는 구 레지스트리 → 행 dict 에 그 키 없음 → `_repo_base`/`_repo_protected` 가 기본값으로 대체).
@@ -36,13 +35,13 @@ def _split_areas_row(line: str) -> list[str] | None:
 
 
 # areas.md canonical 칼럼 순서 (신 스키마). 구 헤더(`base`/
-# `protected`/`area_owner` 없음)는 이 순서의 *prefix* 다(`repo|prefix|git|test_cmd|owner` 또는
+# `protected`/`area_owner` 없음)는 이 순서의 *prefix* 다(`repo|prefix|git|verify|owner` 또는
 # …`|base`/…`|protected`). 그래서 헤더보다 셀이 많은 행(구 헤더에 신 칼럼 row 가 append 된
 # *업그레이드* 프로젝트 — `repo add` 가 완전 canonical row 를 더 짧은 헤더에 붙인 경우)을 이
 # canonical 순서로 이어 매핑해 `base`/`protected`/`area_owner` 유실을 막는다(검사가
 # base 에 대해 건 가드를 protected[7칸]→area_owner[8칸]까지 확장).
-_AREAS_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base", "protected",
-                  "area_owner", "verify")
+_AREAS_COLUMNS = ("repo", "prefix", "git", "verify", "owner", "base", "protected",
+                  "area_owner")
 
 
 def _areas_row_dict(header_cells: list[str], cells: list[str]) -> dict[str, str]:
@@ -139,6 +138,21 @@ class AreasDuplicateRepo(Exception):
         self.repo = repo
         self.count = count
         super().__init__(f"areas.md 에 repo {repo!r} 행이 {count}개 있다(중복)")
+
+
+class AreasHeaderRemap(Exception):
+    """머리 끝에 열을 붙이면 대상 칸 말고 다른 칸이 달리 읽힌다 — 셀 변경 fail-loud (부작용 0).
+
+    옛 머리 아래 머리보다 칸이 많은 행은 canonical 순서로 읽힌다. 머리가 한 칸 넓어져 그 행의 칸 수와
+    같아지면 머리 이름으로 읽히게 되어 값이 다른 열 이름에 붙는다. 쓰기 전에 멈춰 아무것도 쓰지 않는다.
+    """
+
+    def __init__(self, repo: str, column: str):
+        self.repo = repo
+        self.column = column
+        super().__init__(
+            f"areas.md 의 옛 머리 아래 머리보다 칸이 많은 행이 있어 {column!r} 열을 붙이면 다른 칸이 "
+            f"달리 읽힌다 — repo {repo!r} 의 {column!r} 를 쓰지 않았고 areas.md 를 바꾸지 않았다")
 
 
 # areas.md 셀에 그대로 들어가면 표 자체가 깨지는 문자 — repo 이름은 폴더명에서 유도되므로

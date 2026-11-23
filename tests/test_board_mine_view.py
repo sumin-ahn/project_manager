@@ -87,10 +87,10 @@ def _write_conf(board, **kv) -> None:
 # 두 area(PAY→alice·ACC→bob) 의 신 스키마 레지스트리 — `--mine` (a) area_owner 풀 입력.
 _AREAS = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | g:a | pytest -q | reg | develop | main | alice |\n"
-    "| service-b | ACC | g:b | pytest -q | reg | develop | main | bob |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n"
+    "| service-b | ACC | g:b | command: pytest -q | reg | develop | main | bob |\n"
 )
 
 
@@ -240,9 +240,9 @@ def test_ticket_area_owner_legacy_id_multi_area_is_none(board):
 # 솔로 보드의 티켓은 no-prefix(`T-NNNN`)다. area 가 정확히 1개이므로 그 area = 그 티켓의 area.
 _SOLO_AREAS = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| project_manager | project_manager | g:pm | pytest -q | reg | main | main | sumin |\n"
+    "| project_manager | project_manager | g:pm | command: pytest -q | reg | main | main | sumin |\n"
 )
 
 
@@ -276,10 +276,10 @@ def test_ticket_area_owner_prefix_ticket_not_intercepted_by_sole_area(board):
 # 재스캔해 *그 repo 의 첫 행*(PAY/alice) area_owner 를 돌려줘 ACC 도 alice 로 오인했다.
 _SHARED_REPO_AREAS = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| monorepo | PAY | g:m | pytest -q | reg | develop | main | alice |\n"
-    "| monorepo | ACC | g:m | pytest -q | reg | develop | main | bob |\n"
+    "| monorepo | PAY | g:m | command: pytest -q | reg | develop | main | alice |\n"
+    "| monorepo | ACC | g:m | command: pytest -q | reg | develop | main | bob |\n"
 )
 
 
@@ -358,9 +358,9 @@ def test_mine_includes_numeric_prefix_area_open(board, capsys):
     area_owner None → alice 의 --mine 에서 누락된다(이 단언이 수정 전 fail)."""
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| platform0 | P0 | g:p0 | pytest -q | reg | develop | main | alice |\n"
+        "| platform0 | P0 | g:p0 | command: pytest -q | reg | develop | main | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     _write_conf(board, user="alice", session="pm-1")
@@ -382,9 +382,9 @@ def test_mine_includes_numeric_only_prefix_area_open(board, capsys):
     숫자 *prefix* 해소만 단언한다(prefix 티켓이 sole-area 대체 미경유로 정확히 잡힘)."""
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| svc123 | 123 | g:123 | pytest -q | reg | develop | main | alice |\n"
+        "| svc123 | 123 | g:123 | command: pytest -q | reg | develop | main | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     _write_conf(board, user="alice", session="pm-1")
@@ -526,10 +526,10 @@ def test_mine_solo_user_none_not_empty(board, capsys, monkeypatch):
 # 단일-소유자 2-area 레지스트리 — genuinely solo(내 repo 2개·distinct area_owner 1·codex R3).
 _SOLO_TWO_AREA = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | g:a | pytest -q | reg | develop | main | alice |\n"
-    "| service-b | ACC | g:b | pytest -q | reg | develop | main | alice |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n"
+    "| service-b | ACC | g:b | command: pytest -q | reg | develop | main | alice |\n"
 )
 
 
@@ -610,10 +610,10 @@ def test_area_owner_in_use_all_empty(board):
     """area_owner 칼럼이 전부 빈 값(미마이그레이션 채택자) → False — (a) 가 전체 open 으로 degrade."""
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g:a | pytest -q | reg | develop | main |  |\n"
-        "| service-b | ACC | g:b | pytest -q | reg | develop | main |  |\n"
+        "| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n"
+        "| service-b | ACC | g:b | command: pytest -q | reg | develop | main |  |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     assert ticket_access._area_owner_in_use(pm_paths.home_at(board.REPO)) is False
@@ -703,10 +703,10 @@ def test_mine_all_area_owner_empty_degrades_to_all_open(monkeypatch, board, caps
     """
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g:a | pytest -q | reg | develop | main |  |\n"
-        "| service-b | ACC | g:b | pytest -q | reg | develop | main |  |\n"
+        "| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n"
+        "| service-b | ACC | g:b | command: pytest -q | reg | develop | main |  |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     monkeypatch.setattr(lease_store, '_git_config_email', lambda _home: "alice")  # type: ignore[assignment]

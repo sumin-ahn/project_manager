@@ -15,6 +15,7 @@ from pm_engine.app import harness_ctx
 from pm_engine.app import verification
 from pm_engine.app import worktree_status
 from pm_engine.cli import config_repo
+from pm_engine.domain import areas_rules
 from pm_engine.domain import conf_schema
 from pm_engine.domain import install_rules
 from pm_engine.domain import verify_rules
@@ -36,17 +37,10 @@ import pm_engine
 import pm_engine.app.worktree_pool
 
 
-# areas.md canonical 칼럼 순서 (`areas_rules._AREAS_COLUMNS` 와 같은 순서). 구 헤더는 이 순서의
-# *prefix* 라, 헤더보다 넓은 행(구 헤더에 신 canonical row 가 append 된 업그레이드 행)은 이
-# 순서로 이어 매핑해 `base`/`protected`/`area_owner` 유실을 막는다(`areas_rules._areas_row_dict` 와 같은 방식).
-_AREAS_CANONICAL_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base",
-                            "protected", "area_owner", "verify")
-
-
 def _areas_rows(home) -> list[dict[str, str]]:
     """areas.md 데이터 행 → `{칼럼명: 값}` 목록 — pm_config 자체 파싱(board.py 미로드).
 
-    `areas_store._parse_areas` 와 **같은 매핑 규칙**이다. `cmd_status`
+    행 매핑은 `areas_rules._areas_row_dict`(헤더 매핑·넓은 행은 canonical 순서)다. `cmd_status`
     (정체성 posture)와 기계 조회(`status --json` 의 `repos`)가 이 파서 하나를 공유한다 — 같은
     파일을 두 번 파싱하지 않는다. 구분선(`|---|`)은 건너뛰고 첫 table row 를 헤더로 본다.
     파일 부재·읽기 실패·손상 UTF-8 은 빈 목록(fail-soft — 조회가 크래시하지 않는다).
@@ -72,15 +66,7 @@ def _areas_rows(home) -> list[dict[str, str]]:
         if not header:
             header = [c.lower() for c in cells]
             continue
-        if len(cells) > len(header):
-            rows.append({
-                (_AREAS_CANONICAL_COLUMNS[i] if i < len(_AREAS_CANONICAL_COLUMNS)
-                 else f"col{i}"): cells[i]
-                for i in range(len(cells))
-            })
-        else:
-            rows.append({header[i]: (cells[i] if i < len(cells) else "")
-                         for i in range(len(header))})
+        rows.append(areas_rules._areas_row_dict(header, cells))
     return rows
 
 
@@ -127,7 +113,7 @@ def _slot_git_summary(status: dict, *, readonly: bool = False) -> str:
 # 절은 비용으로 갈린다: 기본은 가벼운 절(슬롯·슬롯 없는 보존 브랜치·task·git·repo·하네스·설정)이고,
 # `--with-board`(티켓·lint·통과 조건 기록)와 `--with-adapters`(어댑터 판정·diff·기능 표)가 무거운
 # 절을 붙인다. 기본 호출은 board 집계(`app.board_dashboard.status_snapshot`)를 실행하지 않는다(티켓 파일을 읽지 않는다).
-# 스키마 2: `repos[]` 의 `test_cmd` 가 `verify` 로 바뀌고 `slots[]` 에 `verify`·`verify_effective` 가 붙었다.
+# 스키마 2: `repos[]` 에 저장소 검증 값 `verify` 가 실리고 `slots[]` 에 `verify`·`verify_effective` 가 붙었다.
 # 번호의 단일 진실은 `pm_engine.STATUS_JSON_SCHEMA` 다(관리자가 읽는다).
 
 
