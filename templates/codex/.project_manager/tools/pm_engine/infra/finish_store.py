@@ -39,15 +39,6 @@ def _ticket_frontmatter_snapshot(home, ticket_id: str) -> dict:
     return fm if isinstance(fm, dict) else {}
 
 
-def get_ticket_claimed_rev(home, ticket_id: str) -> str | None:
-    """ticket_id 의 frontmatter `claimed_rev` (없으면 None) — 자기 점검 회귀 baseline 입력.
-
-    `board.py claim` 이 claim 시점 코드 트리 HEAD 를 적어 둔 값이다. 옛 티켓(이 기록 이전)엔
-    없으므로 None 이 정상 경우이고, 그때 그 기준을 끄는 판정은 소비자가 소유한다."""
-    claimed_rev = _ticket_frontmatter_snapshot(home, ticket_id).get("claimed_rev")
-    return claimed_rev.strip() or None if isinstance(claimed_rev, str) else None
-
-
 def get_ticket_claimed_at(home, ticket_id: str) -> str | None:
     """ticket_id 의 frontmatter `claimed_at` (없으면 None) — 귀속 **창**의 시작점.
 

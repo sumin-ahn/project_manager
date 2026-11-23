@@ -1,7 +1,6 @@
 """ticket_finish.py 직접 단위테스트 (T-0042·T-0103).
 
-PM 세션 라이프사이클 자동화 — pytest 출력 파서(`parse_pytest_output`·`is_pytest_green`)·
-per-repo 회귀 명령 해소(ADR-0014)·domain soft 알림(ADR-0018 #2)·전체 run() 흐름을 직접
+PM 세션 라이프사이클 자동화 — `is_pytest_green`·domain soft 알림(ADR-0018 #2)·전체 run() 흐름을 직접
 검증한다. (T-0103/ADR-0023 a안: status.md 가 judgment-only 로 바뀌어 ticket_finish 는 더
 이상 status.md 스칼라를 갱신하지 않는다 — `update_status`/`_replace_once`/앵커 정규식 제거.
 대신 *완료 흐름이 status.md 를 전혀 안 건드림* 을 단언한다.)
@@ -44,7 +43,7 @@ from pm_engine.app import finish_context, finish_private_refs
 from pm_engine.cli import cluster_close, finish_record
 from pm_engine.cli import ticket_finish as ticket_finish_cli
 from pm_engine.domain import finish_rules, handoff_text
-from pm_engine.infra import finish_baseline, finish_git, finish_store
+from pm_engine.infra import finish_git, finish_store
 
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
@@ -104,24 +103,7 @@ def _declare_the_integration_basis(tf, monkeypatch):
         finish_store, "_cluster_integration_branch", lambda _home, _ticket_id: "HEAD")
 
 
-# ── parse_pytest_output / is_pytest_green: 조합·rc 가드 ───────────────────────
-
-def test_parse_pytest_output_passed_only(tf):
-    assert finish_rules.parse_pytest_output("402 passed in 8.74s") == (402, 0)
-
-
-def test_parse_pytest_output_passed_and_deselected(tf):
-    assert finish_rules.parse_pytest_output("1472 passed, 24 deselected in 12.34s") == (1472, 24)
-
-
-def test_parse_pytest_output_failed_and_passed(tf):
-    """failed 가 있어도 passed/deselected 만 파싱 (red 판정은 호출 측)."""
-    assert finish_rules.parse_pytest_output("5 failed, 1467 passed, 24 deselected in 10s") == (1467, 24)
-
-
-def test_parse_pytest_output_no_passed_returns_none(tf):
-    assert finish_rules.parse_pytest_output("collected 0 items / errored") is None
-
+# ── is_pytest_green: 조합·rc 가드 ───────────────────────
 
 def test_is_pytest_green_passed_no_failed(tf):
     assert handoff_text.is_pytest_green("402 passed in 8.74s", returncode=0) is True
@@ -257,74 +239,12 @@ def test_resolve_per_repo_cmd_reads_local_conf_without_areas(tf, tmp_path, monke
     assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == "go test ./..."
 
 
-def test_default_run_pytest_solo_uses_venv_pytest_argv(tf, tmp_path, monkeypatch):
-    """솔로 기본도 xdist 병렬 argv를 쓴다.
-
-    이게 깨지면 도그푸딩(현 repo·areas.md 없음) 자체가 깨진다 — must-fix 1 핵심 보존.
-    """
-    captured = {}
-
-    def fake_run(cmd, **kw):
-        captured["cmd"] = cmd
-        captured["shell"] = kw.get("shell", False)
-        class R:
-            returncode = 0
-            stdout = "1 passed in 0.1s"
-            stderr = ""
-        return R()
-
-    monkeypatch.setattr(regression, "_resolve_check_cmd", lambda _home: None)
-    monkeypatch.setattr(finish_record.subprocess, "run", fake_run)
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO), venv_python="/venv/bin/python", regression_cwd="/repo")
-    rc, out = finisher._default_run_pytest()
-    assert rc == 0
-    # 솔로 = venv pytest argv(리스트)·shell 미사용·tests/ 경로 보존.
-    assert captured["cmd"] == [
-        "/venv/bin/python", "-m", "pytest", "tests/", "-q", "-n", "auto",
-    ]
-    assert captured["shell"] is False
-
-
-def test_default_run_pytest_multipm_uses_per_repo_shell_cmd(tf, tmp_path, monkeypatch):
-    """multi-PM 회귀 — per-repo cmd(예: go test)면 그 문자열을 shell 로 실행(활성 repo cwd).
-
-    sensitivity: per-repo 해소를 무력화(None)하면 위 솔로 argv 로 떨어진다 → 해소가 살아있어야
-    이 케이스가 성립(아래 assert 가 fail 재현).
-    """
-    captured = {}
-
-    def fake_run(cmd, **kw):
-        captured["cmd"] = cmd
-        captured["shell"] = kw.get("shell", False)
-        captured["cwd"] = kw.get("cwd")
-        class R:
-            returncode = 0
-            stdout = "ok"
-            stderr = ""
-        return R()
-
-    monkeypatch.setattr(regression, "_resolve_check_cmd", lambda _home: "go test ./...")
-    monkeypatch.setattr(finish_record.subprocess, "run", fake_run)
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO), venv_python="/venv/bin/python", regression_cwd="/wt/A_1")
-    rc, out = finisher._default_run_pytest()
-    assert rc == 0
-    # multi-PM = per-repo 문자열 cmd·shell 실행·활성 repo cwd.
-    assert captured["cmd"] == "go test ./..."
-    assert captured["shell"] is True
-    assert captured["cwd"] == "/wt/A_1"
-
-
 # ── domain soft 알림 step (ADR-0018 #2·U2·비차단) ─────────────────────────────
 #
 # 완료 흐름에 *정보·비차단* step 을 더한다 — 영향받는 domain 페이지를 알리되 완료를
 # 절대 막지 않는다(rc 불변). subprocess(pytest/board/git) 전부 DI 로 격리해 실 파일·
 # board·git 미접촉으로 run() 전체 흐름을 hermetic 하게 돌린다. (T-0103/ADR-0023: status.md
 # 는 더 이상 안 건드리므로 status_file 주입이 불요 — log_file 만 tmp 로 격리한다.)
-
-
-def _green_pytest(passed: int = 100):
-    """green pytest 대역 — (returncode 0, '<passed> passed …' 출력)."""
-    return lambda: (0, f"{passed} passed, 12 deselected in 0.1s")
 
 
 def _make_finisher(tf, tmp_path, *, affected):
@@ -337,7 +257,6 @@ def _make_finisher(tf, tmp_path, *, affected):
     return finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
         dod_block_fn=lambda tid: None,
-        run_pytest_fn=_green_pytest(100),
         run_board_fn=lambda args: (0, "board ok"),
         run_git_fn=lambda args: (0, ""),
         board_count_fn=lambda: 10,
@@ -388,7 +307,6 @@ def test_soft_step_exception_propagates_before_completion(tf, tmp_path, capsys):
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
         dod_block_fn=lambda tid: None,
-        run_pytest_fn=_green_pytest(100),
         run_board_fn=lambda args: (0, "ok"),
         run_git_fn=lambda args: (0, ""),
         board_count_fn=lambda: 10,
@@ -399,36 +317,6 @@ def test_soft_step_exception_propagates_before_completion(tf, tmp_path, capsys):
     with pytest.raises(RuntimeError, match="domain 조회 폭발"):
         finisher.run("T-1234", section=None, dry_run=False)
     assert "[완료] T-1234 기록 완료." not in capsys.readouterr().out
-
-
-def test_dry_run_label_shows_resolved_check(tf, tmp_path, monkeypatch, capsys):
-    """dry-run 안내는 **실제로 돌 명령**을 보여준다 — 해소된 회귀 명령이 있으면 그 문자열 (T-0730)."""
-    monkeypatch.setattr(regression, "_resolve_check_cmd", lambda _home: "go test ./...")
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(REPO),
-        dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (0, "ok\n"),
-        run_board_fn=lambda args: (0, "board ok"),
-        run_git_fn=lambda args: (0, ""),
-        board_count_fn=lambda: 10,
-        ticket_title_fn=lambda tid: "t",
-        affected_domain_fn=lambda tid: [],
-        log_file=tmp_path / "log.md",
-    )
-    rc = finisher.run("T-1234", section=None, dry_run=True)
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "[dry-run] go test ./... 실행 중" in out
-    assert "[dry-run] pytest tests/ -q 실행 중" not in out
-
-
-def test_dry_run_label_shows_solo_argv_when_unresolved(tf, tmp_path, monkeypatch, capsys):
-    """해소 실패(솔로) dry-run 안내도 병렬 기본을 보여준다."""
-    monkeypatch.setattr(regression, "_resolve_check_cmd", lambda _home: None)
-    finisher = _make_finisher(tf, tmp_path, affected=[])
-    rc = finisher.run("T-1234", section=None, dry_run=True)
-    assert rc == 0
-    assert "[dry-run] pytest tests/ -q -n auto 실행 중" in capsys.readouterr().out
 
 
 def test_soft_step_runs_in_dry_run_too(tf, tmp_path, capsys):
@@ -451,7 +339,7 @@ def test_status_update_machinery_removed(tf):
     평면 진입 파일과 완료 코드의 실제 소유 모듈 전부에서 부재를 단언한다.
     """
     owners = (tf, finish_record, cluster_close, ticket_finish_cli, finish_rules,
-              finish_store, finish_context, finish_private_refs, finish_baseline, finish_git)
+              finish_store, finish_context, finish_private_refs, finish_git)
     for module in owners:
         for sym in ("update_status", "status_total_style", "_replace_once",
                     "_RE_HEADER", "_RE_REGRESSION", "_RE_TOTAL_ROW",
@@ -476,8 +364,7 @@ def test_run_does_not_touch_status_md(tf, tmp_path, capsys):
     assert status_file.read_text(encoding="utf-8") == original
     out = capsys.readouterr().out
     assert "[완료] T-1234 기록 완료." in out
-    # 단계 카운트가 5/5 로 줄었다 (status 단계 제거).
-    assert "[1/5]" in out and "[5/5]" in out and "[6/6]" not in out
+    assert "[1/4]" in out and "[4/4]" in out and "[1/5]" not in out
 
 
 def test_run_ignores_section_arg(tf, tmp_path, capsys):
@@ -488,19 +375,19 @@ def test_run_ignores_section_arg(tf, tmp_path, capsys):
     assert "[완료] T-1234 기록 완료." in capsys.readouterr().out
 
 
-def test_log_skeleton_reports_measured_total_no_old_total(tf):
-    """log 스켈레톤은 실측 new_total 1줄만 — old_total/차이 기록 없음(ADR-0023·ADR-0008)."""
+def test_log_skeleton_has_no_test_line(tf):
+    """log 스켈레톤에 테스트 줄이 없다 — 완료 기록은 검증을 실행하지 않아 적을 건수가 없다."""
     skeleton = finish_record.build_log_skeleton(
-        ticket_id="T-0001", title="t", new_total=42, board_before=1, board_after=2,
+        ticket_id="T-0001", title="t", board_before=1, board_after=2,
     )
-    assert "회귀 42 / 42" in skeleton
+    assert "회귀" not in skeleton and "테스트:" not in skeleton
     assert "board: done 1→2" in skeleton
 
 
 def test_log_skeleton_adds_task_tag_when_task_is_resolved(tf):
     """task 완료 entry는 handoff와 같은 sentinel 태그를 헤더 말미에 생산한다."""
     skeleton = finish_record.build_log_skeleton(
-        ticket_id="T-0547", title="기록", new_total=42, board_before=1, board_after=2,
+        ticket_id="T-0547", title="기록", board_before=1, board_after=2,
         entry_type="feat", date="2026-08-06", task="orch-dev-T0547",
     )
     assert skeleton.splitlines()[0] == (
@@ -511,7 +398,7 @@ def test_log_skeleton_adds_task_tag_when_task_is_resolved(tf):
 def test_log_skeleton_without_task_uses_canonical_ticket_wikilink(tf):
     """정체성 태그와 무관하게 새 완료 entry의 ticket 참조는 canonical wikilink다."""
     skeleton = finish_record.build_log_skeleton(
-        ticket_id="T-0547", title="기록", new_total=42, board_before=1, board_after=2,
+        ticket_id="T-0547", title="기록", board_before=1, board_after=2,
         entry_type="feat", date="2026-08-06",
     )
     assert skeleton.splitlines()[0] == "## [2026-08-06] feat | [[T-0547]] — 기록"
@@ -902,11 +789,11 @@ def test_affected_domain_titles_unresolved_owner_skips_stale_soft_warning(
     assert "⚠ 미해소 외부" not in capsys.readouterr().out
 
 
-# ── self-host 회귀 cwd 런타임 해소 (T-0149 — ② 홈서 worktree 회귀) ─────────────
+# ── self-host 코드 트리 런타임 해소 (T-0149 — ② 홈서 worktree 코드 트리) ─────────────
 #
-# 분리된 PM 홈(②·ADR-0027)엔 tests/ 가 없으므로, ② 홈 cwd 에서 ticket_finish 를 돌리면
-# 회귀가 활성 worktree 슬롯(①·tests/)에서 돌아야 한다. `__init__` 즉시-REPO-고정 버그를
-# 제거하고 `_default_run_pytest` 가 런타임에 `slot_resolution._regression_cwd`(T-0124·`_auto_slot`
+# 분리된 PM 홈(②·ADR-0027)엔 코드가 없으므로, ② 홈 cwd 에서 ticket_finish 를 돌리면
+# 코드 트리가 활성 worktree 슬롯(①)이어야 한다. `__init__` 즉시-REPO-고정 버그를
+# 제거하고 `_code_tree()` 가 런타임에 `slot_resolution._regression_cwd`(T-0124·`_auto_slot`
 # 재사용)로 해소한다.
 #
 # 교체 지점 주입: `slot_resolution._regression_cwd` 를 areas/leases 를 *명시 인자로* 넘기는 lambda 로
@@ -1007,31 +894,6 @@ def test_regression_cwd_solo_falls_back_to_repo(tf, tmp_path, monkeypatch):
     assert slot_resolution._regression_cwd(pm_paths.home_at(REPO)) == str(REPO)
 
 
-def test_default_run_pytest_resolves_cwd_at_runtime_when_not_injected(tf, monkeypatch):
-    """regression_cwd 미주입 → _default_run_pytest 가 런타임 _regression_cwd() 로 해소.
-
-    __init__ 즉시-고정 버그(REPO 고정) 제거 회귀 가드 — 미주입 시 self-host 슬롯이
-    cwd 로 들어가야 한다(② 홈서 worktree 회귀). 명시 주입은 다음 두 테스트가 보존 검증.
-    """
-    captured = {}
-
-    def fake_run(cmd, **kw):
-        captured["cwd"] = kw.get("cwd")
-        class R:
-            returncode = 0
-            stdout = "1 passed in 0.1s"
-            stderr = ""
-        return R()
-
-    monkeypatch.setattr(regression, "_resolve_check_cmd", lambda _home: None)
-    monkeypatch.setattr(slot_resolution, "_regression_cwd", lambda _home: "/wt/project_manager_1")
-    monkeypatch.setattr(finish_record.subprocess, "run", fake_run)
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO), venv_python="/venv/bin/python")  # regression_cwd 미주입
-    rc, _out = finisher._default_run_pytest()
-    assert rc == 0
-    assert captured["cwd"] == "/wt/project_manager_1"  # __init__ 고정이 아니라 런타임 해소
-
-
 # ── REPO 설치 위치 상향 탐색 (T-0242·finance_dev 제보 D2·board_root 와 같은 방식) ──────────────
 #
 # 도구는 언제나 `<root>/.project_manager/tools/` 에 설치된다 — `pm_import` 가 그 깊이를 못 박으
@@ -1068,13 +930,12 @@ def test_default_python_venv_absent_falls_back_to_sys_executable(tf, tmp_path, m
     assert python_env._default_python(pm_paths.home_at(tmp_path)) == sys.executable
 
 
-# ── 두-git 다중슬롯 교체 지점 — --repo/--slot/--no-pytest disambiguation (T-0285·ADR-0027·ADR-0057) ──
+# ── 두-git 다중슬롯 교체 지점 — --repo/--slot disambiguation (T-0285·ADR-0027·ADR-0057) ──
 #
 # ADR-0027 다중슬롯 구성(PM 홈 ② + worktree 슬롯 여럿)에선 `_regression_cwd(None)` 자동해소가
 # 모호해져 ② 홈(tests/ 부재)으로 대체 → 회귀 red("no tests ran") → finish 가 *조용히* 차단됐다
-# (라이브 발견·PM 59차). `--repo`/`--slot`(ADR-0057 decomposed) 은 그 슬롯을 disambiguate 하고,
-# `--no-pytest` 는 **회귀 실행만** skip 한다(코드 트리 해소는 그대로 — 사설 참조 측정·stage 가
-# 같은 트리를 쓴다). 다중슬롯인데 미지정+진짜 모호면 조용한 false-red 대신 fail-loud 로 중단한다.
+# (라이브 발견·PM 59차). `--repo`/`--slot`(ADR-0057 decomposed) 은 그 슬롯을 disambiguate 한다
+# (사설 참조 측정·stage 가 같은 코드 트리를 쓴다). 다중슬롯인데 미지정+진짜 모호면 조용한 false-red 대신 fail-loud 로 중단한다.
 # `slot_resolution._resolve_explicit_identity_slot`(M3 조인검증) 재사용(DRY).
 
 
@@ -1124,45 +985,10 @@ def test_resolve_finish_slot_m3_rejects_repo_join_mismatch(tf, tmp_path, monkeyp
     assert err is not None and "M3" in err and "조인" in err
 
 
-def test_run_skip_pytest_bypasses_regression_keeps_tests_pass(tf, tmp_path, capsys):
-    """(b) --no-pytest → [1/5] 회귀 skip(pytest 미호출)·board complete 는 --tests-pass 유지·rc 0.
-
-    log 스켈레톤 측정 total 은 "?" 로 렌더(PM 이 /pm-qa 별도 측정치로 채움). 회귀 fn 이 호출되면
-    AssertionError 로 실패해 skip 을 결정론적으로 단언한다.
-    """
-    board_calls: list[list[str]] = []
-
-    def boom_pytest():
-        raise AssertionError("skip_pytest=True 인데 회귀가 실행됨")
-
-    def spy_board(args):
-        board_calls.append(args)
-        return 0, "board ok"
-
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(REPO),
-        dod_block_fn=lambda tid: None,
-        run_pytest_fn=boom_pytest,
-        run_board_fn=spy_board,
-        run_git_fn=lambda args: (0, ""),
-        board_count_fn=lambda: 10,
-        ticket_title_fn=lambda tid: "테스트 티켓",
-        affected_domain_fn=lambda tid: [],
-        log_file=tmp_path / "log.md",
-    )
-    rc = finisher.run("T-1234", section=None, dry_run=False, skip_pytest=True)
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "회귀 측정 skip" in out
-    assert board_calls == [["complete", "T-1234", "--tests-pass"]]  # skip 이어도 --tests-pass 유지
-    assert "[완료] T-1234 기록 완료." in out
-    assert "회귀 ? / ?" in (tmp_path / "log.md").read_text(encoding="utf-8")  # 측정 total 없이 "?"
-
-
 def test_main_unresolved_identity_fails_loud_before_regression(tf, monkeypatch, capsys):
     """(c) 무인자 진입(`--task` 없음) → usage error(rc 2)·`--task` 해결 방법·회귀 미시작.
 
-    fail-loud 는 run() 진입 *전*이라 회귀가 시작조차 안 된다([1/5] 미출력). 정상 종결의 정체성은
+    fail-loud 는 run() 진입 *전*이라 완료 기록이 시작조차 안 된다([1/4] 미출력). 정상 종결의 정체성은
     `--task` 하나이고 cwd·단일 활성 task 에서 유도하지 않는다(T-0962 F-008).
     """
     with pytest.raises(SystemExit) as exc:
@@ -1170,7 +996,7 @@ def test_main_unresolved_identity_fails_loud_before_regression(tf, monkeypatch, 
     captured = capsys.readouterr()
     assert exc.value.code == 2
     assert "--task" in captured.err
-    assert "[1/5]" not in captured.out  # run()/회귀 진입 전 중단
+    assert "[1/4]" not in captured.out  # run() 진입 전 중단
 
 
 def _capture_main_forward(tf, monkeypatch) -> dict:
@@ -1209,14 +1035,11 @@ def _capture_main_forward(tf, monkeypatch) -> dict:
 # 채택자의 `/pm-cluster-finish` 주 경로가 "남의 티켓" 으로 전부 거부된다.
 
 
-def test_main_no_pytest_still_checks_unresolved_identity(tf, monkeypatch, capsys):
-    """--no-pytest + `--task` 없음 → usage error(rc 2) + `--task` 해결 방법(회귀 skip 으로 풀리지 않는다).
+def test_main_unresolved_identity_skips_slot_resolution_and_finisher(tf, monkeypatch, capsys):
+    """`--task` 없음 → usage error(rc 2) + `--task` 해결 방법 — 슬롯 자동해소와 완료 기록 생성 전.
 
-    옛 규칙은 `--no-pytest` 면 슬롯 해소 자체를 건너뛰었다 — 회귀 cwd 가 pytest 전용 값이던
-    시점의 결정이다. 그 뒤 같은 해소 결과(코드 트리)를 사설 참조 측정·[4/5] stage·PM-direct
-    재검이 소비하게 됐으므로, 회귀 skip 이 해소를 우회하면 그 소비자들이 PM 홈(분리 구성에선
-    엔진 import 사본)을 잰다. 그래서 회귀 skip 과 트리 해소를 분리했고, 모호를 푸는 수단은
-    `--repo/--slot`·`--task` 명시뿐이다.
+    코드 트리 해소 결과를 사설 참조 측정·[3/4] stage·PM-direct 재검이 소비하므로 모호를 푸는
+    수단은 `--repo/--slot`·`--task` 명시뿐이다.
     """
     resolve_calls: list = []
 
@@ -1233,35 +1056,50 @@ def test_main_no_pytest_still_checks_unresolved_identity(tf, monkeypatch, capsys
             super().__init__(home, **kw)
 
         def run(self, **kw):
-            captured["skip_pytest"] = kw.get("skip_pytest")
+            captured["run"] = True
             return 0
 
     monkeypatch.setattr(finish_record, "TicketFinisher", _SpyFinisher)
     with pytest.raises(SystemExit) as exc:
-        tf.main(["T-1234", "--no-pytest"])
+        tf.main(["T-1234"])
     err = capsys.readouterr().err
-    assert exc.value.code == 2              # `--task` 없음은 회귀 skip 으로 풀리지 않는다
+    assert exc.value.code == 2
     assert resolve_calls == []              # 슬롯 자동해소 갈래 자체가 없다
     assert captured == {}                   # TicketFinisher 생성 전에 중단(부작용 0)
     assert "--task" in err
 
 
-def test_main_no_pytest_forwards_the_skip_but_no_code_tree(tf, monkeypatch):
-    """--no-pytest + task 정체성 → 회귀 skip 만 넘기고 트리 인자는 없다(정체성은 task 그대로).
+def test_main_rejects_no_pytest(tf, capsys):
+    """`--no-pytest` 는 없어졌다 — argparse 가 rc 2 로 거부한다(검증은 종결의 묶음 검증 단계 하나)."""
+    with pytest.raises(SystemExit) as exc:
+        tf.main(["--cluster", "C-grp", "--task", "alpha", "--no-pytest"])
+    assert exc.value.code == 2
+    assert "--no-pytest" in capsys.readouterr().err
 
-    코드 트리는 종결이 묶음 기록의 브랜치로 찾아 넘기므로 회귀 skip 여부와 무관하게 같은 트리다.
-    정상 종결의 정체성은 `--task` 다 — 슬롯 세션·슬롯 키를 넘기지 않는다(T-0962).
-    """
-    captured = _capture_main_forward(tf, monkeypatch)
 
-    rc = tf.main(["T-1234", "--no-pytest", "--task", "alpha"])
-    assert rc == 0
-    assert captured["finisher_kwargs"] == {}
-    assert captured["skip_pytest"] is True   # [1/5] 회귀만 skip
-    assert captured["task"] == "alpha"
-    assert captured["board_identity_args"] == ["--task", "alpha"]
-    assert captured["slot"] is None
-    assert "session" not in captured
+def test_finish_regression_and_self_check_machinery_removed(tf):
+    """완료 기록의 회귀 실행·종결 자기 점검·pytest 요약 파서가 없다(검증은 묶음 검증 단계 하나)."""
+    assert importlib.util.find_spec("pm_engine.infra.finish_baseline") is None
+    for name in ("_SELF_CHECK_SHRINK_ONLY_GUARD_FILES", "_SELF_CHECK_FAILED_NODE_RE",
+                 "_self_check_target_paths", "_self_check_failed_node_ids", "_self_check_block",
+                 "parse_pytest_output"):
+        assert not hasattr(finish_rules, name), name
+    for name in ("_default_run_pytest", "_default_self_check_block"):
+        assert not hasattr(finish_record.TicketFinisher, name), name
+    finisher_parameters = inspect.signature(finish_record.TicketFinisher).parameters
+    assert "run_pytest_fn" not in finisher_parameters
+    assert "self_check_block_fn" not in finisher_parameters
+    assert "skip_pytest" not in inspect.signature(finish_record.TicketFinisher.run).parameters
+    assert "skip_pytest" not in inspect.signature(cluster_close.ClusterCloser).parameters
+    assert "new_total" not in inspect.signature(finish_record.build_log_skeleton).parameters
+    assert "/5]" not in inspect.getsource(finish_record)   # 완료 기록은 [1/4]~[4/4] 다
+
+
+def test_dry_run_help_says_the_verify_command_runs(tf):
+    """`--dry-run` help 가 묶음 검증 명령을 실제로 실행한다고 알린다(미리보기도 검증 명령은 돈다)."""
+    (dry_run,) = [action for action in ticket_finish_cli.build_parser()._actions
+                  if "--dry-run" in action.option_strings]
+    assert "묶음 검증 명령은 실제로 실행한다" in dry_run.help
 
 
 def test_main_slot_without_repo_rejected(tf, capsys):
@@ -1464,7 +1302,6 @@ def test_task_stage_plan_separates_pm_outputs_and_worktree_touches(tf, tmp_path,
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(home),
         dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("--no-pytest must skip")),
         run_board_fn=lambda args: (0, "board ok"),
         run_git_fn=lambda args: (home_git.append(args) or (0, "")),
         run_git_at_fn=lambda cwd, args: (worktree_git.append((cwd, args)) or (0, "")),
@@ -1475,13 +1312,13 @@ def test_task_stage_plan_separates_pm_outputs_and_worktree_touches(tf, tmp_path,
                                    (("M ", ".project_manager/wiki/log/current.md"),)),
         status_entries_at_fn=lambda cwd: (status_calls.append(("task", cwd)) or
                                           (("M ", "others.py"), (" M", "missed.py"))),
-        # 남은 변경 preflight 는 별도 관심사 — 이 테스트의 초점은 두-repo stage 분리·[4/5]
+        # 남은 변경 preflight 는 별도 관심사 — 이 테스트의 초점은 두-repo stage 분리·[3/4]
         # 사후 loud 보고이지 새 preflight 판정이 아니다. off로 그 초점만 남긴다.
         residual_block_fn=lambda ticket_id: None,
         log_file=home / ".project_manager/wiki/log/current.md",
         task_workspace=worktree,
     )
-    assert finisher.run("T-0437", section=None, dry_run=False, skip_pytest=True) == 0
+    assert finisher.run("T-0437", section=None, dry_run=False) == 0
     assert calls == [
         (home, False, True),
         (worktree, True, False),
@@ -1520,7 +1357,6 @@ def test_task_stage_plan_dry_run_matches_actual_repo_pathspec(tf, tmp_path, monk
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(home),
         dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (0, "1 passed in 0.1s"),
         run_board_fn=lambda args: (0, ""),
         run_git_fn=lambda args: (mutations.append(args) or (0, "")),
         run_git_at_fn=lambda cwd, args: (mutations.append((cwd, args)) or (0, "")),
@@ -1528,7 +1364,7 @@ def test_task_stage_plan_dry_run_matches_actual_repo_pathspec(tf, tmp_path, monk
         affected_domain_fn=lambda tid: [], log_file=home / "log.md",
         task_workspace=worktree,
     )
-    assert finisher.run("T-0437", section=None, dry_run=True, skip_pytest=True) == 0
+    assert finisher.run("T-0437", section=None, dry_run=True) == 0
     assert mutations == []
     out = capsys.readouterr().out
     assert f"cwd={home} git add -A -- home.md" in out
@@ -1563,7 +1399,6 @@ def test_single_ticket_completion_never_deletes_a_branch(tf, tmp_path, monkeypat
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(home),
         dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (0, "1 passed in 0.1s"),
         run_board_fn=lambda args: (0, "board ok"),
         run_git_fn=lambda args: (mutations.append(list(args)) or (0, "")),
         run_git_at_fn=lambda cwd, args: (mutations.append(list(args)) or (0, "")),
@@ -1577,7 +1412,7 @@ def test_single_ticket_completion_never_deletes_a_branch(tf, tmp_path, monkeypat
         task_workspace=worktree,
     )
 
-    assert finisher.run("T-0902", section=None, dry_run=False, skip_pytest=True) == 0
+    assert finisher.run("T-0902", section=None, dry_run=False) == 0
     assert mutations, "git 교체 지점이 한 번도 안 불렸다(공허한 단언)"
     assert not any(args[:1] == ["branch"] for args in mutations), \
         f"완료 기록이 브랜치를 건드렸다: {mutations!r}"
@@ -1812,7 +1647,7 @@ def test_measured_touches_slot_mismatch_is_unresolved(tf, tmp_path, monkeypatch)
 
 # ── DoD 기록 통과 조건 preflight (T-0601 ②) ─────────────────────────────────────
 #
-# DoD 판정이 [3/5] `board.py complete` 안에만 있던 동안에는, 차단될 때마다 [2/5] 가 이미 append 한
+# DoD 판정이 [2/4] `board.py complete` 안에만 있던 동안에는, 차단될 때마다 [1/4] 가 이미 append 한
 # stray log 스켈레톤이 남고 재실행이 그것을 중복 append 했다(실측). 판정을 append **앞**으로 당겨
 # 순서 결함 자체를 없앤다 — 권위 있는 차단은 여전히 board 가 소유한다(여기는 같은 판정의 조기 호출).
 
@@ -1821,7 +1656,6 @@ def _dod_finisher(tf, tmp_path, *, dod_block, log_file: Path | None = None):
     """DoD preflight 만 살아 있는 finisher — 나머지 부작용 교체 지점은 전부 폭발 대역."""
     return finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
-        run_pytest_fn=_boom_pytest,
         run_board_fn=lambda args: (_ for _ in ()).throw(AssertionError("board 미호출")),
         run_git_fn=lambda args: (_ for _ in ()).throw(AssertionError("git 미호출")),
         board_count_fn=lambda: 10,
@@ -1857,7 +1691,6 @@ def test_dod_preflight_runs_after_the_private_ref(tf, tmp_path, capsys):
     """진입 통과 조건 순서 = 사설 참조 → DoD (앞선 거절이 먼저·안내 1개만 뜬다)."""
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
-        run_pytest_fn=_boom_pytest,
         board_count_fn=lambda: 10,
         ticket_title_fn=lambda tid: "t",
         affected_domain_fn=lambda tid: [],
@@ -1878,7 +1711,7 @@ def test_dry_run_is_also_refused_by_the_dod_preflight(tf, tmp_path):
 
 # ── 남은 변경(코드 트리 dirty ⊄ 선언 스코프) preflight ──────────────────
 #
-# 경고→차단: DoD preflight 와 같은 순서 결함(차단이 [4/5] 안에만 있으면 board complete 가 이미
+# 경고→차단: DoD preflight 와 같은 순서 결함(차단이 [3/4] 안에만 있으면 board complete 가 이미
 # 기록된 뒤에야 막혀 되돌릴 수 없다)을 같은 방식(진입 통과 조건으로 승격)으로 닫는다.
 
 
@@ -1886,7 +1719,6 @@ def _residual_finisher(tf, tmp_path, *, residual_block, log_file: Path | None = 
     """남은 변경 preflight 만 살아 있는 finisher — `_dod_finisher` 와 같은 방식(나머지 부작용 교체 지점 폭발 대역)."""
     return finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
-        run_pytest_fn=_boom_pytest,
         run_board_fn=lambda args: (_ for _ in ()).throw(AssertionError("board 미호출")),
         run_git_fn=lambda args: (_ for _ in ()).throw(AssertionError("git 미호출")),
         board_count_fn=lambda: 10,
@@ -1914,7 +1746,6 @@ def test_residual_preflight_runs_after_the_dod_block(tf, tmp_path, capsys):
     """진입 통과 조건 순서 = 사설 참조 → DoD → 남은 변경(더 넓은/앞선 거절이 먼저·안내 1개만 뜬다)."""
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
-        run_pytest_fn=_boom_pytest,
         board_count_fn=lambda: 10,
         ticket_title_fn=lambda tid: "t",
         affected_domain_fn=lambda tid: [],
@@ -1927,25 +1758,23 @@ def test_residual_preflight_runs_after_the_dod_block(tf, tmp_path, capsys):
     assert "DoD 미마감" in capsys.readouterr().err
 
 
-def test_preflight_override_order_is_private_ref_dod_residual_self_check(tf, tmp_path):
-    """네 진입 통과 조건 교체 지점의 호출 배열을 값으로 고정한다 — private_ref → dod → residual →
-    self_check. residual 이 차단하면 self_check(poison)는 **불리지 않는다**(순서가 값으로
-    확인되지 않으면 이후 통과 조건 삽입이 뒤로 밀려도 코드 리뷰로만 잡힌다)."""
+def test_preflight_override_order_is_private_ref_dod_residual(tf, tmp_path):
+    """세 진입 통과 조건 교체 지점의 호출 배열을 값으로 고정한다 — private_ref → dod → residual.
+    residual 이 차단하면 board·git(poison)은 **불리지 않는다**(순서가 값으로 확인되지 않으면 이후
+    통과 조건 삽입이 뒤로 밀려도 코드 리뷰로만 잡힌다)."""
     calls: list[str] = []
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("회귀 미호출이어야 한다")),
         run_board_fn=lambda args: (_ for _ in ()).throw(AssertionError("board 미호출")),
         run_git_fn=lambda args: (_ for _ in ()).throw(AssertionError("git 미호출")),
         private_ref_block_fn=lambda tid: calls.append("private_ref") or None,
         dod_block_fn=lambda tid: calls.append("dod") or None,
         residual_block_fn=lambda tid: calls.append("residual") or "남은 변경 1건 — T-1234",
-        self_check_block_fn=lambda tid: calls.append("self_check") or None,
         log_file=tmp_path / "log.md",
     )
     assert finisher.run("T-1234", section=None, dry_run=False) == 1
     assert calls == ["private_ref", "dod", "residual"], (
-        "residual 차단인데 self_check 가 불렸다"
+        "진입 통과 조건 호출 순서가 private_ref → dod → residual 이 아니다"
     )
 
 
@@ -2004,7 +1833,6 @@ def test_residual_preflight_ignores_the_pm_home_plan_in_separated_configuration(
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(home),
         dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("--no-pytest must skip")),
         run_board_fn=lambda args: (0, "board ok"),
         run_git_fn=lambda args: (0, ""),
         run_git_at_fn=lambda cwd, args: (0, ""),
@@ -2017,7 +1845,7 @@ def test_residual_preflight_ignores_the_pm_home_plan_in_separated_configuration(
         log_file=home / ".project_manager/wiki/log/current.md",
         task_workspace=worktree,
     )
-    assert finisher.run("T-0437", section=None, dry_run=False, skip_pytest=True) == 0
+    assert finisher.run("T-0437", section=None, dry_run=False) == 0
 
 
 def _write_dod_board(tmp_path, body: str) -> Path:
@@ -2106,7 +1934,6 @@ def test_pm_direct_warning_is_never_block_and_preserves_finish_rc(
     )
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
-        run_pytest_fn=_green_pytest(7),
         run_board_fn=lambda _args: (0, "board ok"),
         run_git_fn=lambda _args: (0, ""),
         board_count_fn=lambda: 3,
@@ -2277,7 +2104,6 @@ def test_completion_has_no_change_size_cap(tmp_path, monkeypatch, capsys):
     completed: list[list[str]] = []
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(root),
-        run_pytest_fn=_green_pytest(100),
         run_board_fn=lambda args: (completed.append(args), (0, "board ok"))[1],
         run_git_fn=lambda args: (0, ""),
         board_count_fn=lambda: 10,
@@ -2285,7 +2111,6 @@ def test_completion_has_no_change_size_cap(tmp_path, monkeypatch, capsys):
         affected_domain_fn=lambda tid: [],
         dod_block_fn=lambda tid: None,
         residual_block_fn=lambda tid: None,
-        self_check_block_fn=lambda tid: None,
         board_py=root / ".project_manager" / "tools" / "board.py",
         regression_cwd=root,
         log_file=tmp_path / "log.md",
@@ -2298,640 +2123,6 @@ def test_completion_has_no_change_size_cap(tmp_path, monkeypatch, capsys):
     assert "diff_cap_block_fn" not in inspect.signature(finish_record.TicketFinisher).parameters
     for name in ("get_ticket_estimate", "DiffAttribution", "_default_diff_cap_block"):
         assert not hasattr(finish_record, name) and not hasattr(finish_record.TicketFinisher, name), name
-
-
-# ── 완료 대상 작업 트리 자기 점검 회귀 ─────────────────────────────────────────
-#
-# 판정 트리는 완료 대상 작업 트리 자체다 — 합성 병합 트리를 만들지 않는다. 대상 파일 집합은
-# 실 git 명령(순수 읽기) 파생이고, baseline 은 claim 시점 커밋을 alternates 로 원 object DB 에
-# 연결해 materialize 한다. 아래는 전부 실 git + 실 pytest 서브프로세스로 검증한다(fake
-# runner·mock 트리 0).
-
-def _self_check_git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], check=True,
-                          capture_output=True, text=True, encoding="utf-8")
-
-
-def _self_check_repo(tmp_path: Path) -> Path:
-    """자기 점검 회귀용 최소 git 저장소 — `tests/test_self_check_a.py` 하나를 가진 base 커밋 1개."""
-    root = tmp_path / "self_check"
-    root.mkdir()
-    _self_check_git(root, "init", "-q")
-    _self_check_git(root, "config", "user.email", "self-check@test")
-    _self_check_git(root, "config", "user.name", "self-check")
-    (root / "tests").mkdir()
-    (root / "tests" / "test_self_check_a.py").write_text(
-        "def test_a():\n    assert 1 == 1  # base\n", encoding="utf-8")
-    _self_check_git(root, "add", "-A")
-    _self_check_git(root, "commit", "-q", "-m", "base")
-    return root
-
-
-def _self_check_head(root: Path) -> str:
-    return _self_check_git(root, "rev-parse", "HEAD").stdout.strip()
-
-
-def _self_check_write_a(root: Path, body: str) -> None:
-    (root / "tests" / "test_self_check_a.py").write_text(body, encoding="utf-8")
-
-
-def _self_check_commit(root: Path, message: str) -> str:
-    _self_check_git(root, "add", "-A")
-    _self_check_git(root, "commit", "-q", "-m", message)
-    return _self_check_head(root)
-
-
-def _self_check_board_ticket(root: Path, ticket_id: str, claimed_rev: str) -> Path:
-    """`root` 에 엔진 사본 board.py + `claimed_rev` 를 가진 최소 티켓 파일을 만든다.
-
-    자기 점검 판정의 claim 기준 커밋 대조가 board.py 를 통해 이 티켓의 frontmatter 를 읽는다 —
-    실 프로젝트 board 를 건드리지 않는 hermetic 사본(`_cluster_repo` 와 같은 패턴)."""
-    tools_dir = root / ".project_manager" / "tools"
-    if not tools_dir.exists():
-        shutil.copytree(TOOLS, tools_dir)
-    for status in ("open", "claimed", "blocked", "done"):
-        (root / ".project_manager" / "board" / "tickets" / status).mkdir(
-            parents=True, exist_ok=True)
-    path = (root / ".project_manager" / "board" / "tickets" / "claimed"
-            / f"{ticket_id}-self-check.md")
-    path.write_text(
-        f"---\nid: {ticket_id}\ntitle: self-check\nstatus: claimed\n"
-        "claimed_by: me\nclaimed_at: '2026-08-23T00:00:00+00:00'\n"
-        f"claimed_rev: {claimed_rev}\ncompleted_at: null\n"
-        "depends_on: []\nblocks: []\ntouches:\n- tests/\nestimate: small\n"
-        "tags: []\n---\n\n# ticket\n\n## 목표\nx\n",
-        encoding="utf-8")
-    return tools_dir / "board.py"
-
-
-def _self_check_finisher(tf, root: Path, board_py: Path):
-    return finish_record.TicketFinisher(pm_paths.home_at(root), task_workspace=root, board_py=board_py)
-
-
-# ── 순수 파싱 helper (git/pytest 출력 파싱만 — 서브프로세스 0) ────────────────
-
-def test_self_check_target_paths_keeps_only_flat_tests_py(tf):
-    listing = "\n".join([
-        "tests/test_a.py",
-        "tests/fixtures/data.py",
-        "src/app.py",
-        "tests/test_b.py",
-        "README.md",
-    ])
-    assert finish_rules._self_check_target_paths(listing) == {"tests/test_a.py", "tests/test_b.py"}
-
-
-def test_self_check_failed_node_ids_parses_function_level_ids(tf):
-    """실패 파싱은 파일이 아니라 **함수 단위 노드 ID** 전체를 남긴다."""
-    output = (
-        "FAILED tests/test_a.py::test_x - AssertionError\n"
-        "ERROR tests/test_b.py::test_y - ImportError\n"
-        "ERROR tests/test_c.py - collection error\n"
-        "2 failed, 1 error in 0.1s\n"
-    )
-    assert finish_rules._self_check_failed_node_ids(output) == {
-        "tests/test_a.py::test_x", "tests/test_b.py::test_y", "tests/test_c.py",
-    }
-
-
-def test_self_check_failed_node_ids_normalizes_the_path_to_posix(tf):
-    """자식이 `os.sep` 표기로 낸 노드 ID 도 경로 부분은 POSIX 표기로 돌려준다(Windows 자식이
-    상위 `pytest.ini` 를 rootdir 로 잡으면 역슬래시로 낸다) — `::` 뒤 파라미터 ID 는 경로가
-    아니므로 손대지 않는다."""
-    output = (
-        "FAILED tests\\test_a.py::test_x - AssertionError\n"
-        "ERROR tests\\test_c.py - collection error\n"
-        "FAILED tests/test_d.py::test_p[a\\b] - AssertionError\n"
-        "2 failed, 1 error in 0.1s\n"
-    )
-    assert finish_rules._self_check_failed_node_ids(output) == {
-        "tests/test_a.py::test_x", "tests/test_c.py", "tests/test_d.py::test_p[a\\b]",
-    }
-
-
-# ── `_self_check_target_files` — 대상 집합 산출 ────────────────────────────────
-
-def test_self_check_target_files_unions_tracked_untracked_and_shrink_only_list(tf, tmp_path):
-    root = _self_check_repo(tmp_path)
-    (root / "tests" / "test_self_check_a.py").write_text(
-        "def test_a():\n    assert 2 == 2  # unstaged change\n", encoding="utf-8")
-    (root / "tests" / "test_self_check_untracked.py").write_text(
-        "def test_new():\n    assert True\n", encoding="utf-8")
-
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO))
-    target = finish_baseline._self_check_target_files(
-        root, run_git_stdout_at=finisher._run_git_stdout_at_fn)
-
-    assert "tests/test_self_check_a.py" in target       # tracked(unstaged) 변경
-    assert "tests/test_self_check_untracked.py" in target  # untracked 신규
-    assert set(finish_rules._SELF_CHECK_SHRINK_ONLY_GUARD_FILES) <= target  # 전-트리 가드 항상 포함
-
-
-# ── `_default_self_check_block` 시나리오(T1~T3·T9) ────────────────────────────
-
-def test_default_self_check_block_does_not_block_on_inherited_red_only(
-        tf, tmp_path, monkeypatch, capsys):
-    """T1 — base 에서 이미 red 인 실패뿐이면 rc 0 · loud 경고 1줄 · 차단 없음."""
-    root = _self_check_repo(tmp_path)
-    _self_check_write_a(root, "def test_a():\n    assert False  # already red at claim time\n")
-    base = _self_check_commit(root, "base is red")
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-    monkeypatch.setattr(finish_rules, "_SELF_CHECK_SHRINK_ONLY_GUARD_FILES", ("tests/test_self_check_a.py",))
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is None
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1
-    assert "경고" in err and "tests/test_self_check_a.py::test_a" in err
-
-
-def test_default_self_check_block_blocks_on_new_failure_in_a_file_with_inherited_red(
-        tf, tmp_path, monkeypatch):
-    """T2 — base·dev 양쪽에 실패가 있는 같은 파일에서도 신규분이 함수 단위로 살아남는다
-    (파일 단위 비교였다면 이 신규 실패가 사라졌을 경우)."""
-    root = _self_check_repo(tmp_path)
-    (root / "tests" / "test_self_check_a.py").write_text(
-        "def test_a():\n    assert False  # already red at claim time\n"
-        "def test_b():\n    assert True\n",
-        encoding="utf-8")
-    base = _self_check_commit(root, "base has test_a red")
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-    monkeypatch.setattr(finish_rules, "_SELF_CHECK_SHRINK_ONLY_GUARD_FILES", ("tests/test_self_check_a.py",))
-
-    (root / "tests" / "test_self_check_a.py").write_text(
-        "def test_a():\n    assert False  # still red — inherited\n"
-        "def test_b():\n    assert False  # dev broke it — new\n",
-        encoding="utf-8")
-    _self_check_commit(root, "dev breaks test_b")
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is not None
-    assert "✗ tests/test_self_check_a.py::test_b" in block  # 신규분만 ✗ 로 나열된다
-    assert "✗ tests/test_self_check_a.py::test_a" not in block  # 상속 red — 신규분에서 빠져야 한다
-
-
-def test_default_self_check_block_costs_nothing_when_the_work_tree_is_green(
-        tf, tmp_path, monkeypatch, capsys):
-    """T3(역방향 확인 a) — 작업 트리가 green 이면 baseline 은 돌리지 않는다(materialize 0회 ·
-    출력 0줄 · 차단 없음)."""
-    root = _self_check_repo(tmp_path)
-    base = _self_check_head(root)
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-    monkeypatch.setattr(finish_rules, "_SELF_CHECK_SHRINK_ONLY_GUARD_FILES", ("tests/test_self_check_a.py",))
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    monkeypatch.setattr(
-        finish_baseline, "_materialize_tree",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("materialize 미호출이어야 한다")))
-
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is None
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == ""
-
-
-def test_default_self_check_block_is_silent_when_claimed_rev_is_absent(
-        tf, tmp_path, monkeypatch, capsys):
-    """T9 — 채택자 구성(claimed_rev 미기록). 출력 0줄 · rc 0 상당 · pytest 실행 0회."""
-    root = _self_check_repo(tmp_path)
-    _self_check_write_a(root, "def test_a():\n    assert False\n")  # red 라도 비교 기준이 없다
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev="")
-    finisher = _self_check_finisher(tf, root, board_py)
-    monkeypatch.setattr(
-        finish_baseline, "_run_pytest_subset",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("pytest 미호출이어야 한다")))
-
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is None
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == ""
-
-
-# ── 노드 ID 표기 정규화 — 비교 기준·진단문 기준 ────────────────────────────────
-#
-# 자식 pytest 는 rootdir 해소에 따라 같은 실패를 `os.sep` 표기로 낸다(Windows 실측 — 상위
-# `pytest.ini` 를 rootdir 로 잡는 트리에서 `tests\test_self_check_a.py::test_a`). 그 표기를 Linux
-# 에서도 값으로 재려면 자식 출력 자체를 주입한다. 정규화가 비교 **전에** 걸리지 않으면 표기만
-# 다른 같은 실패가 신규 실패로 둔갑하므로 비교 기준과 진단문 기준을 따로 본다.
-
-_SELF_CHECK_BACKSLASH_NODE_A = "tests\\test_self_check_a.py::test_a"
-_SELF_CHECK_BACKSLASH_NODE_B = "tests\\test_self_check_a.py::test_b"
-
-
-def _self_check_child_output_runner(code_tree: Path, work_out: str, base_out: str):
-    """`_run_pytest_subset` 대역 — 작업 트리에는 `work_out`, baseline 트리에는 `base_out`."""
-    def _run(cwd: Path, files, *, venv_python) -> tuple[int, str]:
-        return 1, (work_out if Path(cwd) == code_tree else base_out)
-    return _run
-
-
-def test_default_self_check_block_does_not_invent_a_new_failure_from_separator_notation(
-        tf, tmp_path, monkeypatch, capsys):
-    """비교 기준 — 작업 트리 자식이 역슬래시 표기로, baseline 자식이 POSIX 표기로 같은 실패를
-    내면 상속 red 다. 정규화가 비교 전에 걸리지 않으면 없는 신규 실패로 차단한다."""
-    root = _self_check_repo(tmp_path)
-    base = _self_check_head(root)
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    monkeypatch.setattr(
-        finish_baseline, "_run_pytest_subset",
-        _self_check_child_output_runner(
-            finisher._code_tree(),
-            f"FAILED {_SELF_CHECK_BACKSLASH_NODE_A} - AssertionError\n1 failed in 0.1s\n",
-            "FAILED tests/test_self_check_a.py::test_a - AssertionError\n1 failed in 0.1s\n"))
-
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is None
-    err = capsys.readouterr().err
-    assert "경고" in err and "tests/test_self_check_a.py::test_a" in err
-    assert _SELF_CHECK_BACKSLASH_NODE_A not in err
-
-
-def test_default_self_check_block_lists_new_failures_in_posix_notation(
-        tf, tmp_path, monkeypatch):
-    """진단문 기준 — 자식이 역슬래시 표기로 낸 신규 실패도 POSIX 표기로 나열하고, 표기만 다른
-    상속 red 는 신규분에서 빠진다."""
-    root = _self_check_repo(tmp_path)
-    base = _self_check_head(root)
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    monkeypatch.setattr(
-        finish_baseline, "_run_pytest_subset",
-        _self_check_child_output_runner(
-            finisher._code_tree(),
-            f"FAILED {_SELF_CHECK_BACKSLASH_NODE_A} - AssertionError\n"
-            f"FAILED {_SELF_CHECK_BACKSLASH_NODE_B} - AssertionError\n2 failed in 0.1s\n",
-            "FAILED tests/test_self_check_a.py::test_a - AssertionError\n1 failed in 0.1s\n"))
-
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is not None
-    assert "✗ tests/test_self_check_a.py::test_b" in block          # 신규분 — POSIX 표기
-    assert f"✗ {_SELF_CHECK_BACKSLASH_NODE_B}" not in block         # 자식 표기 그대로 새지 않는다
-    assert "✗ tests/test_self_check_a.py::test_a" not in block      # 표기만 다른 상속 red 는 제외
-    assert f"✗ {_SELF_CHECK_BACKSLASH_NODE_A}" not in block
-
-
-# ── T4 — untracked 민감도 ─────────────────────────────────────────────────
-
-def test_default_self_check_block_catches_an_untracked_new_red_test_file(tf, tmp_path):
-    root = _self_check_repo(tmp_path)
-    base = _self_check_head(root)
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-    (root / "tests" / "test_self_check_untracked.py").write_text(
-        "def test_new():\n    assert False  # untracked new red\n", encoding="utf-8")
-    # 커밋하지 않는다 — untracked 로 남긴다.
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is not None
-    assert "tests/test_self_check_untracked.py::test_new" in block
-
-
-def test_untracked_scan_omission_would_have_missed_the_new_red(tf, tmp_path):
-    """민감도(반대 방향) — tracked diff 만 쓰면(`ls-files -o` 산출을 빼면) 같은 untracked red
-    가 대상 집합에서 사라진다."""
-    root = _self_check_repo(tmp_path)
-    (root / "tests" / "test_self_check_untracked.py").write_text(
-        "def test_new():\n    assert False\n", encoding="utf-8")
-
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO))
-    _rc, tracked_out = finisher._run_git_stdout_at_fn(root, ["diff", "--name-only", "HEAD"])
-    tracked_only = finish_rules._self_check_target_paths(tracked_out)
-    assert "tests/test_self_check_untracked.py" not in tracked_only
-
-    full = finish_baseline._self_check_target_files(
-        root, run_git_stdout_at=finisher._run_git_stdout_at_fn)
-    assert "tests/test_self_check_untracked.py" in full  # ls-files -o 를 더하면 잡힌다
-
-
-# ── T5 — staged 민감도 ───────────────────────────────────────────────────
-
-def test_default_self_check_block_catches_a_staged_uncommitted_red(tf, tmp_path):
-    root = _self_check_repo(tmp_path)
-    base = _self_check_head(root)
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-    _self_check_write_a(root, "def test_a():\n    assert False  # staged, not committed\n")
-    _self_check_git(root, "add", "-A")
-
-    finisher = _self_check_finisher(tf, root, board_py)
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is not None
-    assert "tests/test_self_check_a.py::test_a" in block
-
-
-def test_head_tree_alone_would_have_missed_the_staged_red(tf, tmp_path):
-    """민감도(반대 방향) — HEAD 트리 자체(커밋된 내용)만 보면 이 staged 변경이 안 보인다.
-    작업 트리 diff(`git diff --name-only HEAD`)라야 값으로 잡는다."""
-    root = _self_check_repo(tmp_path)
-    _self_check_write_a(root, "def test_a():\n    assert False  # staged, not committed\n")
-    _self_check_git(root, "add", "-A")
-
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO))
-    rc, out = finisher._run_git_stdout_at_fn(root, ["show", "HEAD:tests/test_self_check_a.py"])
-    assert rc == 0 and "assert 1 == 1" in out  # HEAD 트리 자체는 여전히 base 내용
-
-    _rc2, diff_out = finisher._run_git_stdout_at_fn(root, ["diff", "--name-only", "HEAD"])
-    assert "tests/test_self_check_a.py" in finish_rules._self_check_target_paths(diff_out)
-
-
-# ── T-0851 — 정리 실패 드러내기(호출 형태 검사가 아니라 실제 삭제 실패 주입) ─────
-#
-# `test_engine_cleanup_never_swallows_delete_failures`(test_file_lock.py)는 `ignore_errors=True`
-# 호출 형태가 0건임을 AST로만 본다 — "삭제가 실제로 실패했을 때 그 실패가 눈에 보이는가"는
-# 별개 값이다. 아래 둘은 `file_lock.force_rmtree`를 실패하도록 몽키패치해(실제 삭제 실패 주입)
-# 두 정리 지점(`_materialize_tree`의 except 경로·`_default_self_check_block`의 finally 경로)이
-# 각각의 형제 불변식을 지키는지 값으로 본다.
-
-
-def _failing_force_rmtree(recorded: list, error: OSError):
-    """삭제를 실패시키되 **어느 경로였는지 기록**하는 주입 대역.
-
-    임시 루트가 저장소 안(`.project_manager/.local/tmp`)이라 실패를 일부러 만든 케이스가
-    남긴 트리는 그대로 쌓인다. 그 케이스가 뒷정리를 소유하되, 대상은 **자기가 요청받은
-    경로**여야 한다 — 디렉터리 차집합으로 지우면 같은 루트를 쓰는 병렬 케이스의 트리를
-    실행 중에 지운다(xdist 실측).
-    """
-    def _fail(path, **_kwargs):
-        recorded.append(Path(path))
-        raise error
-    return _fail
-
-
-def test_materialize_tree_exception_cleanup_failure_does_not_mask_the_original_error(
-        tf, tmp_path, monkeypatch, capsys):
-    """except 경로 — 정리(force_rmtree) 실패가 원래 예외(git archive 실패)를 덮지 않고, 정리
-    실패 자체는 loud 경고로 드러난다(삼키지 않는다)."""
-    root = _self_check_repo(tmp_path)
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO))
-
-    file_lock = fs
-    real_force_rmtree = file_lock.force_rmtree
-    attempted: list[Path] = []
-    injected = OSError("디렉터리 정리 실패 — 시뮬레이션(권한 거부)")
-    monkeypatch.setattr(
-        file_lock, "force_rmtree", _failing_force_rmtree(attempted, injected))
-
-    with pytest.raises(RuntimeError, match="git archive"):
-        finish_baseline._materialize_tree(
-            pm_paths.home_at(REPO), root, "no-such-ref-at-all",
-            run_git_stdout_at=finisher._run_git_stdout_at_fn)
-
-    captured = capsys.readouterr()
-    assert "baseline scratch 정리 실패" in captured.err
-    assert str(injected) in captured.err
-    for path in attempted:
-        real_force_rmtree(path)
-
-
-def test_default_self_check_block_returns_correctly_despite_a_baseline_cleanup_failure(
-        tf, tmp_path, monkeypatch, capsys):
-    """finally 경로 — baseline 정리 실패가 정상 판정 결과(반환값)를 깨지 않고, 정리 실패
-    자체는 loud 경고로 드러난다(삼키지 않는다)."""
-    root = _self_check_repo(tmp_path)
-    base = _self_check_head(root)
-    board_py = _self_check_board_ticket(root, "T-SELFCHECK", claimed_rev=base)
-    # staged, not committed — `_self_check_target_files`의 `git diff --name-only HEAD`가 직접
-    # 잡는다(줄이기만 하는 목록 몽키패치 불필요 · T5 관용구와 같은 방식).
-    _self_check_write_a(root, "def test_a():\n    assert False  # new red at finish time\n")
-    _self_check_git(root, "add", "-A")
-
-    finisher = _self_check_finisher(tf, root, board_py)
-
-    file_lock = fs
-    real_force_rmtree = file_lock.force_rmtree
-    attempted: list[Path] = []
-    injected = OSError("디렉터리 정리 실패 — 시뮬레이션(잠긴 핸들)")
-    monkeypatch.setattr(
-        file_lock, "force_rmtree", _failing_force_rmtree(attempted, injected))
-
-    block = finisher._default_self_check_block("T-SELFCHECK")
-
-    assert block is not None
-    assert "✗ tests/test_self_check_a.py::test_a" in block  # 정리 실패에도 정상 판정 결과가 나온다
-
-    captured = capsys.readouterr()
-    assert "baseline 트리 정리 실패" in captured.err
-    assert str(injected) in captured.err
-    for path in attempted:
-        real_force_rmtree(path)
-
-
-# ── T6 — alternates 민감도(baseline materialize 의 원 이력 해소) ─────────────
-#
-# F-002 fix — 존재-판정(`git cat-file -e` 직접 확인)이 아니라 값-대조다: alternates 있는/없는
-# 두 baseline 에서 같은 canary 테스트 파일을 **실 pytest** 로 돌려 실패 노드 ID 집합의 차이를
-# 값으로 비교한다(자기 점검 판정 본체의 `work_failed - base_failed` 와 같은 형태). canary 의
-# 어서션 자체는 `git cat-file -e` 를 쓰지만, 이 테스트가 대조하는 대상은 그 결과를 감싼
-# **pytest 실패 집합**이지 outer 테스트가 git 명령을 직접 확인하는 게 아니다. 옛
-# `test_accident_one_reproduces_on_the_real_merge_preview_tree` 는 병합 미리보기(merge-tree
-# oid materialize) 를 전제로 한 3단계 테스트였고 그 개념 자체가 재설계로 없어졌다 — 지금은
-# canary 파일을 materialize 된 scratch 에 직접 써 넣어(커밋 불필요) 같은 "고립되면 원 이력
-# SHA 를 못 본다" 성질만 남긴다. 같은 테스트에서 직렬 실측 소요도 기록한다(F-001 rejected —
-# `-n` 은 붙이지 않는다: 권고 집합 직렬도 수 초 수준이라 불필요하고 xdist 미설치 채택자에서
-# `-n` 은 인자 오류로 loud 하게 죽는다).
-
-_ALTERNATES_CANARY_FILE = "tests/test_alternates_canary.py"
-_ALTERNATES_CANARY_NODE = f"{_ALTERNATES_CANARY_FILE}::test_resolves_a_real_historical_object"
-
-
-def _write_alternates_canary(scratch: Path, target_sha: str) -> None:
-    """`scratch` 에 원 이력 SHA 를 `git cat-file -e` 로 참조하는 canary 테스트를 써 넣는다.
-
-    materialize 는 committed 이력만 archive 하므로(작업 트리 미커밋 변경은 못 담는다) canary
-    는 archive 가 아니라 파일시스템에 직접 쓴다 — 커밋이 전혀 필요 없다."""
-    (scratch / "tests").mkdir(parents=True, exist_ok=True)
-    (scratch / _ALTERNATES_CANARY_FILE).write_text(
-        "import subprocess\n\n\n"
-        "def test_resolves_a_real_historical_object():\n"
-        f"    result = subprocess.run(['git', 'cat-file', '-e', {target_sha!r}],\n"
-        "                            capture_output=True)\n"
-        "    assert result.returncode == 0\n",
-        encoding="utf-8",
-    )
-
-
-def test_alternates_presence_flips_a_real_pytest_failure_set_by_exactly_one_node(
-        tf, tmp_path):
-    """alternates 있는/없는 baseline 양쪽에서 같은 canary 를 실 pytest 로 돌려 실패 노드 ID
-    집합 차이를 값으로 대조한다 — 차집합은 정확히 canary 노드 1건이어야 한다. 같은 실행에서
-    직렬 소요를 기록한다."""
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO), venv_python=sys.executable)
-    rc_old, old_out = finisher._run_git_stdout_at_fn(REPO, ["rev-parse", "HEAD~3"])
-    assert rc_old == 0
-    target_sha = old_out.strip()
-
-    t0 = time.time()
-    on_tree = finish_baseline._materialize_tree(
-        pm_paths.home_at(REPO), REPO, "HEAD", run_git_stdout_at=finisher._run_git_stdout_at_fn)
-    try:
-        assert (on_tree / ".git" / "objects" / "info" / "alternates").is_file()
-        _write_alternates_canary(on_tree, target_sha)
-        on_rc, on_out = finish_baseline._run_pytest_subset(
-            on_tree, [_ALTERNATES_CANARY_FILE], venv_python=finisher._venv_python)
-    finally:
-        fs.force_rmtree(on_tree)
-    t1 = time.time()
-
-    off_tree = finish_baseline._materialize_tree(
-        pm_paths.home_at(REPO), REPO, "HEAD", run_git_stdout_at=finisher._run_git_stdout_at_fn)
-    try:
-        (off_tree / ".git" / "objects" / "info" / "alternates").unlink()
-        _write_alternates_canary(off_tree, target_sha)
-        off_rc, off_out = finish_baseline._run_pytest_subset(
-            off_tree, [_ALTERNATES_CANARY_FILE], venv_python=finisher._venv_python)
-    finally:
-        fs.force_rmtree(off_tree)
-    t2 = time.time()
-
-    on_failed = finish_rules._self_check_failed_node_ids(on_out)
-    off_failed = finish_rules._self_check_failed_node_ids(off_out)
-
-    assert on_rc == 0 and on_failed == set(), on_out
-    assert off_rc != 0 and off_failed == {_ALTERNATES_CANARY_NODE}, off_out
-    assert off_failed - on_failed == {_ALTERNATES_CANARY_NODE}  # 차집합 = 정확히 1건
-
-    on_wall, off_wall = t1 - t0, t2 - t1
-    print(
-        f"  [실측·직렬] alternates on={on_wall:.2f}s off={off_wall:.2f}s "
-        f"합계={on_wall + off_wall:.2f}s (-n 미부착 — F-001 rejected)"
-    )
-
-
-# ── T7 — 원 저장소 무오염(지문 4종) ────────────────────────────────────────
-
-def _repo_fingerprint(finisher, root: Path) -> tuple[int, str, str, int]:
-    """refs 수 · refs 해시 · status 해시 · loose object 수."""
-    _rc1, refs_out = finisher._run_git_stdout_at_fn(root, ["show-ref"])
-    refs_lines = sorted(line for line in refs_out.splitlines() if line.strip())
-    refs_hash = hashlib.sha256("\n".join(refs_lines).encode()).hexdigest()[:16]
-    _rc2, status_out = finisher._run_git_stdout_at_fn(root, ["status", "--porcelain"])
-    status_hash = hashlib.sha256(status_out.encode()).hexdigest()[:16]
-    _rc3, common_out = finisher._run_git_stdout_at_fn(root, ["rev-parse", "--git-common-dir"])
-    common_dir = Path(common_out.strip())
-    if not common_dir.is_absolute():
-        common_dir = (root / common_dir).resolve()
-    loose_count = sum(
-        1 for shard in (common_dir / "objects").glob("*")
-        if shard.is_dir() and shard.name not in ("info", "pack")
-        for _obj in shard.glob("*")
-    )
-    return len(refs_lines), refs_hash, status_hash, loose_count
-
-
-def test_check_execution_does_not_mutate_the_original_repository(tf):
-    """T7 — 회귀 실행 전후 원 저장소 지문 4종(refs 수·refs 해시·status 해시·loose object
-    수) 동일. materialize·alternates 가 원 저장소에 아무 것도 쓰지 않음을 값으로 확인한다."""
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO), venv_python=sys.executable)
-    before = _repo_fingerprint(finisher, REPO)
-
-    scratch = finish_baseline._materialize_tree(
-        pm_paths.home_at(REPO), REPO, "HEAD", run_git_stdout_at=finisher._run_git_stdout_at_fn)
-    # `ignore_errors=True` 는 read-only git object 를 남긴다 — baseline scratch 는 이제
-    # 저장소 안 임시 루트에 서므로 남으면 그대로 쌓인다. 엔진과 같은 삭제 공용 함수를 쓴다.
-    fs.force_rmtree(scratch)
-
-    after = _repo_fingerprint(finisher, REPO)
-    assert before == after
-
-
-# ── T10 — 전-트리 줄이기만 하는 가드 목록 일치 + 신규 가드 커버리지 ─────────────────
-
-def test_self_check_shrink_only_guard_files_are_real_existing_files(tf):
-    for rel in finish_rules._SELF_CHECK_SHRINK_ONLY_GUARD_FILES:
-        assert (REPO / rel).is_file(), f"{rel} 가 실재하지 않는다"
-    assert len(finish_rules._SELF_CHECK_SHRINK_ONLY_GUARD_FILES) == len(set(finish_rules._SELF_CHECK_SHRINK_ONLY_GUARD_FILES))
-
-
-def test_self_check_shrink_only_guard_list_is_a_subset_of_the_full_test_suite(tf):
-    """목록의 각 항목이 `tests/` 안의 실 파일이라는 T10 최소 보증 — 이름만으로 "새 전-트리
-    가드" 를 일반적으로 자동판별하는 수단은 이 라운드에서 찾지 못했다(메모 참조). `_guard.py`/
-    `_lint.py`/`_e2e.py` 접미사로 시도했더니 이 목록과 무관한 기존 파일 22개가 걸려
-    (`test_git_check_guard.py` 류의 좁은 범위 가드) 오탐이었다 — 그 시도는 기각하고 최소
-    보증만 남긴다."""
-    all_test_files = {f"tests/{p.name}" for p in (REPO / "tests").glob("test_*.py")}
-    assert set(finish_rules._SELF_CHECK_SHRINK_ONLY_GUARD_FILES) <= all_test_files
-
-
-# ── I7 소스 단언 — 통과 시 문구 0줄(pass-phrase 재발 방지) ────────────────────
-
-def test_self_check_source_never_spells_out_a_pass_phrase(tf):
-    source = Path(finish_record.__file__).read_text(encoding="utf-8")
-    start = source.index("_default_self_check_block")
-    end = source.index("def _default_run_board")
-    # 판정 본체(finish_record)와 추출된 baseline 실행(finish_baseline)을 함께 본다.
-    section = source[start:end] + Path(finish_baseline.__file__).read_text(encoding="utf-8")
-    for banned in ("자기 점검 통과", "green 이다", "판정 green", "교체 지점 green"):
-        assert banned not in section
-
-
-def test_source_never_calls_merge_tree_for_self_check_judgment(tf):
-    """I1 — 판정 트리는 완료 대상 작업 트리 자체다. 소스에 `merge-tree` 호출이 없다(합성
-    병합 트리를 만들지 않는다는 불변식의 소스 단언)."""
-    source = "".join(Path(module.__file__).read_text(encoding="utf-8")
-                     for module in (tf, finish_record, finish_baseline))
-    assert "merge-tree" not in source
-
-
-# ── preflight 튜플 연결 (순서·`--no-pytest`·DI 기본값) ────────────────────────
-
-def test_self_check_preflight_runs_last_after_private_ref_and_dod_pass(tf, tmp_path):
-    # 앞선 preflight(남은 변경 판정)는 git 을 읽는다 — 막혀야 하는 것은 git 쓰기(add·commit)다.
-    git_calls: list[list[str]] = []
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(REPO),
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("회귀 미호출이어야 한다")),
-        run_board_fn=lambda args: (_ for _ in ()).throw(AssertionError("board 미호출")),
-        run_git_fn=lambda args: (git_calls.append(list(args)) or (0, "")),
-        dod_block_fn=lambda tid: None,
-        self_check_block_fn=lambda tid: f"자기 점검 회귀 신규 실패 — {tid}",
-        log_file=tmp_path / "log.md",
-    )
-    assert finisher.run("T-1234", section=None, dry_run=False) == 1
-    assert not [args for args in git_calls if args and args[0] in ("add", "commit")], git_calls
-
-
-def test_self_check_preflight_is_never_called_when_dod_blocks(tf, tmp_path):
-    calls: list[str] = []
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(REPO),
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("회귀 미호출이어야 한다")),
-        dod_block_fn=lambda tid: "DoD 미마감",
-        self_check_block_fn=lambda tid: calls.append(tid) or None,
-        log_file=tmp_path / "log.md",
-    )
-    assert finisher.run("T-1234", section=None, dry_run=False) == 1
-    assert calls == []
-
-
-def test_self_check_preflight_still_fires_with_no_pytest(tf, tmp_path):
-    """T8 — `--no-pytest` 로 [1/5] 회귀를 건너뛰어도 자기 점검 preflight 는 그대로 실행된다."""
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(REPO),
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("skip_pytest 라 미호출")),
-        dod_block_fn=lambda tid: None,
-        self_check_block_fn=lambda tid: f"자기 점검 회귀 신규 실패 — {tid}",
-        log_file=tmp_path / "log.md",
-    )
-    assert finisher.run(
-        "T-1234", section=None, dry_run=False, skip_pytest=True) == 1
-
-
-def test_self_check_block_fn_defaults_to_the_real_implementation(tf):
-    """DI 인자 1개 — 미주입이면 `_default_self_check_block` 이 기본값이다."""
-    finisher = finish_record.TicketFinisher(pm_paths.home_at(REPO))
-    assert finisher._self_check_block_fn == finisher._default_self_check_block
 
 
 def test_t0930_rebound_finish(tmp_path, monkeypatch, capsys):
@@ -2988,16 +2179,16 @@ def test_t0930_rebound_finish(tmp_path, monkeypatch, capsys):
 
 def test_t0962_finish_takes_repo_slot_only_for_reconcile(tf, capsys):
     """AT-005 — 정상 종결(티켓·묶음)의 `--repo --slot` 은 rc 2, 세션 인자는 어디에도 없다."""
-    for argv in (["T-0001", "--repo", "proj", "--slot", "1", "--dry-run", "--no-pytest"],
+    for argv in (["T-0001", "--repo", "proj", "--slot", "1", "--dry-run"],
                  ["--cluster", "C-x", "--repo", "proj", "--slot", "1", "--dry-run"]):
         with pytest.raises(SystemExit) as exc:
             tf.main(argv)
         assert exc.value.code == 2
         assert "--reconcile-integrated" in capsys.readouterr().err
-    skeleton = finish_record.build_log_skeleton("T-0001", "제목", 1, 1, 1, date="2026-10-18", task="alpha")
+    skeleton = finish_record.build_log_skeleton("T-0001", "제목", 1, 1, date="2026-10-18", task="alpha")
     assert "(task:alpha)" in skeleton.splitlines()[0]
     with pytest.raises(TypeError):
-        finish_record.build_log_skeleton("T-0001", "제목", 1, 1, 1, session="proj_1")
+        finish_record.build_log_skeleton("T-0001", "제목", 1, 1, session="proj_1")
     assert "session" not in inspect.signature(finish_record.TicketFinisher.run).parameters
     assert "session" not in inspect.signature(cluster_close.ClusterCloser).parameters
 
@@ -3028,7 +2219,7 @@ def test_t0962_finish_without_task_stops_before_writes(tf, tmp_path, monkeypatch
 
     monkeypatch.setattr(finish_record, "TicketFinisher", _no_pipeline)
     monkeypatch.setattr(cluster_close, "ClusterCloser", _no_pipeline)
-    for argv in (["--cluster", "C-grp"], ["--cluster", "C-grp", "--no-pytest"], ["T-0001"]):
+    for argv in (["--cluster", "C-grp"], ["T-0001"]):
         with pytest.raises(SystemExit) as exc:
             tf.main(argv)
         assert exc.value.code == 2, argv

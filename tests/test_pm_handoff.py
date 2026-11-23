@@ -821,7 +821,7 @@ def test_collect_session_entries_round_trip_prefixed_id_from_real_producers(hf):
     pm_log = _load_tool("pm_log")
     task = "orch-dev-T0549-r3"
     finish = pm_engine.cli.finish_record.build_log_skeleton(
-        "T-service-a-001", "수집기 실 round-trip", 42, 1, 2,
+        "T-service-a-001", "수집기 실 round-trip", 1, 2,
         entry_type="feat", date="2026-08-06", task=task,
     )
     checkpoint = pm_engine.domain.ctx_recovery.build_checkpoint_entry(
@@ -855,7 +855,7 @@ def test_session_entries_collect_canonical_wikilink_ticket_headings(
         boundary = "## [2026-08-05] handoff | PM 2차 → 다음 PM 세션"
 
     finish = pm_engine.cli.finish_record.build_log_skeleton(
-        ticket, "완료 entry", 42, 1, 2,
+        ticket, "완료 entry", 1, 2,
         entry_type="fix", date="2026-08-06", **finish_kwargs,
     )
     if legacy_raw:

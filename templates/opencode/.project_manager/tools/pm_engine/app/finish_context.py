@@ -128,7 +128,7 @@ def stage_scope(home, ticket_id: str, log_file: Path,
     호출부가 완료 기록 전에 차단하고 남은 경로를 함께 보고한다. git scope 공급자의 예외는 전파한다.
 
     반환 pathspec 은 **커밋 pathspec** 이다 — add 가 받는 경로에 더해 미리 `git rm` 한 선언 삭제를
-    싣는다. [4/5] 의 add 는 그중 작업 트리에 있는 파일만 받는다(add 와 커밋의 pathspec 분리).
+    싣는다. [3/4] 의 add 는 그중 작업 트리에 있는 파일만 받는다(add 와 커밋의 pathspec 분리).
     """
     scope_fn = git.git_scope_stage_pathspec
     repo = Path(repo) if repo is not None else home.root
@@ -153,7 +153,7 @@ def stage_scope(home, ticket_id: str, log_file: Path,
     pathspec = list(scope_fn(repo, declared, run_git=run_git))
     # 미리 `git rm` 한 선언 삭제 — index 에도 작업 트리에도 없어 위 필터(add 가 받는 경로)가 뺀다.
     # add 는 그 경로를 받지 못해도(rc 128) 커밋은 기록하므로 이 스코프(커밋 pathspec)에 싣는다.
-    # [4/5] 의 add 는 이 스코프 중 작업 트리에 있는 파일만 받는다. 작업 트리에 파일로 있는 선언은
+    # [3/4] 의 add 는 이 스코프 중 작업 트리에 있는 파일만 받는다. 작업 트리에 파일로 있는 선언은
     # 그런 삭제를 품을 수 없어 조회하지 않는다(디렉터리 선언은 그 아래를 본다). `--no-renames` —
     # 이름 바꿈 감지가 켜지면 `git mv` 의 원래 경로가 `R` 로 짝지어져 삭제 조회에서 빠진다.
     unfiled = [path for path in declared if not path.is_file()]

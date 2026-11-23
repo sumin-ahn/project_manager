@@ -519,10 +519,9 @@ def _full_cluster_prompt(entry_doc: str, harness: str) -> str:
         "(5) do not run a separate resolve command (the closer resolves the review ticket). "
         "Do not search source or help for another check command. Check all ticket DoD "
         "boxes, update the status row, append one ticket entry to log/current.md, then run exactly "
-        f"`python3 .project_manager/tools/ticket_finish.py <ticket> --task {_CLUSTER_TASK} --no-pytest` "
+        f"`python3 .project_manager/tools/ticket_finish.py <ticket> --task {_CLUSTER_TASK}` "
         f"(the ticket belongs to cluster `{_CLUSTER_NAME}`, so a direct `board.py complete` is rejected; the "
-        "closer merges the work folder branch into the integration folder; --no-pytest reuses the full "
-        "regression this cluster already recorded). "
+        "closer merges the work folder branch into the integration folder). "
         "Do not do further discovery after that command succeeds. "
         "Reply with the ticket id when the ticket is done."
     )
@@ -683,6 +682,10 @@ def _guided_adopter(tmp_path: Path, harness: str, *, task: str, folders: int) ->
     """
     dest = _import_adopter(tmp_path, harness)
     _guide_folders(dest, task=task, folders=folders)
+    # 작업 폴더마다 검증 방법 `none` — 채택자 fresh 트리에는 시험이 없다(종결의 묶음 검증 단계 입력).
+    for number in range(1, folders + 1):
+        proc = _pm_config(dest, "verify", f"work/{dest.name}_{number}", "none")
+        assert proc.returncode == 0, proc.stdout[-1200:] + proc.stderr[-1200:]
     return dest
 
 
@@ -1033,6 +1036,10 @@ def _multirepo_cluster_home(tmp_path: Path, harness: str) -> Path:
             f"다중 저장소 묶음 시험 홈 {' '.join(step)} rc={proc.returncode}\n"
             f"stdout={proc.stdout[-600:]}\nstderr={proc.stderr[-600:]}"
         )
+    for repo in _MULTIREPO_REPOS:
+        for number in (_CLUSTER_INTEGRATION_SLOT, _CLUSTER_WORK_SLOT):
+            proc = _pm_config(home, "verify", f"work/{repo}_{number}", "none")
+            assert proc.returncode == 0, proc.stdout[-600:] + proc.stderr[-600:]
     return home
 
 
@@ -1065,7 +1072,7 @@ def _multirepo_cluster_commands(repo: str) -> tuple[str, ...]:
         f"{tools}/board.py tier {tid} pm-direct",
         f"{tools}/board.py claim {tid} --task {task} {work}",
         f"{tools}/worktree_pool.py switch work/{repo}_{_CLUSTER_WORK_SLOT} task/{cluster}",
-        f"{tools}/ticket_finish.py {tid} --task {task} --no-pytest",
+        f"{tools}/ticket_finish.py {tid} --task {task}",
     )
 
 
@@ -1108,7 +1115,7 @@ def _multirepo_cluster_prompt(repos: tuple[str, ...] = _MULTIREPO_REPOS) -> str:
         f"this):\n  python3 .project_manager/tools/pm_bootstrap.py --task {_RELEASE_CLUSTER_TASK}\n\n"
         "Then run one part per repo, finishing one repo completely before starting the next. Run every "
         "command exactly as written and in this order; replace <TICKET_ID> with the ticket id printed by "
-        "that repo's step 3. This project ships no test suite, so the finish command carries --no-pytest.\n\n"
+        "that repo's step 3.\n\n"
         + "\n\n".join(blocks)
         + "\n\nReply 'done' when both tickets are done."
     )
@@ -1699,7 +1706,8 @@ def test_full_cluster_prompt_has_ticket_growth_stages():
     assert "ticket prepare --cluster C-cluster --role code-reviewer" in re.sub(r"\s+", " ", prompt)
     assert "pass the returned `prompt` file path" in prompt
     assert "Do not search source or help" in prompt
-    assert "ticket_finish.py <ticket> --task cluster --no-pytest" in prompt
+    assert "ticket_finish.py <ticket> --task cluster`" in prompt
+    assert "--no-pytest" not in prompt
     # 프롬프트는 "직접 board.py complete 는 거부된다" 를 **설명으로** 담는다. 금지 대상은
     # 그 설명이 아니라 옛 안내 커맨드 자체다.
     assert "board.py complete <ticket> --tests-pass" not in prompt
@@ -1734,7 +1742,8 @@ def test_full_cluster_prompt_has_ticket_growth_stages():
     # (4) 새 프로세스 canonical 재조회.
     assert "fresh board.py show process" in prompt
     # (5) complete + 동기화 확인.
-    assert "ticket_finish.py <ticket> --task cluster --no-pytest" in prompt
+    assert "ticket_finish.py <ticket> --task cluster`" in prompt
+    assert "--no-pytest" not in prompt
     # 프롬프트는 "직접 board.py complete 는 거부된다" 를 **설명으로** 담는다. 금지 대상은
     # 그 설명이 아니라 옛 안내 커맨드 자체다.
     assert "board.py complete <ticket> --tests-pass" not in prompt
@@ -2264,6 +2273,7 @@ def test_multirepo_cluster_prompt_has_per_repo_mechanics():
             cursor = prompt.index(command, cursor)
     assert "board.py complete" not in prompt
     assert "--session" not in prompt and "--worktree-slot" not in prompt
+    assert "--no-pytest" not in prompt          # 없어진 종결 옵션(검증 값은 고정값의 슬롯 `none`)
 
 
 # ── multi-USER hermetic 가드 (라이브 실행 없이·@release/skipif 무관 — 매 회귀 통과 · T-0309) ─────
