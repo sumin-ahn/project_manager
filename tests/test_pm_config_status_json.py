@@ -997,6 +997,16 @@ def test_status_json_schema_constant_is_single_source(pc):
 _SLOT_LIFECYCLE_SOURCE = 'import importlib.util, sys\n\nspec = importlib.util.spec_from_file_location("worktree_pool_preserved", sys.argv[1])\nworktree_pool = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(worktree_pool)\nfrom pm_engine.infra import pm_paths\nimport pm_engine.app.worktree_pool\nif sys.argv[2] == "create":\n    print(pm_engine.app.worktree_pool.create_slot(pm_paths.home_at(worktree_pool.REPO), "app", base="trunk", init_submodules=False).slot)\nelse:\n    print(pm_engine.app.worktree_pool.remove_slot(pm_paths.home_at(worktree_pool.REPO), sys.argv[3]).branch_deletion.reason)\n'
 
 
+def _seat_slot(home: Path, slot: str, parent: str = "trunk") -> str:
+    """시험 준비 — 엔진이 브랜치 없이 만든 슬롯(T-1065)을 슬롯 이름과 같은 작업 브랜치에 앉히고 부모를 기록한다."""
+    branch = slot.removeprefix("work/")
+    _git(home / slot, "checkout", "-q", "-b", branch)
+    fork = _git(home / slot, "rev-parse", "HEAD").stdout.strip()
+    _git(home / slot, "config", f"branch.{branch}.pm-parent", parent)
+    _git(home / slot, "config", f"branch.{branch}.pm-fork", fork)
+    return slot
+
+
 def _slot_lifecycle(home: Path, script: Path, *argv: str) -> str:
     """`_SLOT_LIFECYCLE_SOURCE` 를 홈에서 돌리고 stdout 마지막 줄(슬롯 또는 판정 사유)을 돌려준다."""
     done = subprocess.run(
@@ -1009,13 +1019,13 @@ def _slot_lifecycle(home: Path, script: Path, *argv: str) -> str:
 
 @pytest.fixture
 def preserved_home(home, tmp_path):
-    """홈 엔진으로 슬롯 둘을 만들고 지운 홈 — app_1 은 커밋 2개(합쳐지지 않음)·app_2 는 부모 기록 없음."""
+    """홈 엔진으로 슬롯 둘을 만들어 작업 브랜치에 앉히고 지운 홈 — app_1 은 커밋 2개(합쳐지지 않음)·app_2 는 부모 기록 없음."""
     bare = _origin_bare(home, "app")
     _records(home, [])
     script = tmp_path / "slot_lifecycle.py"
     script.write_text(_SLOT_LIFECYCLE_SOURCE, encoding="utf-8")
-    kept = _slot_lifecycle(home, script, "create")
-    loose = _slot_lifecycle(home, script, "create")
+    kept = _seat_slot(home, _slot_lifecycle(home, script, "create"))
+    loose = _seat_slot(home, _slot_lifecycle(home, script, "create"))
     for name in ("one.txt", "two.txt"):
         _write(home / kept / name, f"{name}\n")
         _git(home / kept, "add", name)
@@ -1122,10 +1132,10 @@ def test_status_git_calls_per_slot_are_bounded(home, tmp_path, mode, per_slot):
     _records(home, [])
     script = tmp_path / "slot_lifecycle.py"
     script.write_text(_SLOT_LIFECYCLE_SOURCE, encoding="utf-8")
-    _slot_lifecycle(home, script, "create")
+    _seat_slot(home, _slot_lifecycle(home, script, "create"))
     one_slot = _status_git_calls(home, tmp_path, mode, "1")
-    _slot_lifecycle(home, script, "create")
-    _slot_lifecycle(home, script, "create")
+    _seat_slot(home, _slot_lifecycle(home, script, "create"))
+    _seat_slot(home, _slot_lifecycle(home, script, "create"))
     three_slots = _status_git_calls(home, tmp_path, mode, "3")
 
     assert len(three_slots) - len(one_slot) <= 2 * per_slot, three_slots
@@ -1148,7 +1158,7 @@ def test_status_repo_reads_stay_per_repo(home, tmp_path):
     _records(home, [])
     script = tmp_path / "create_repo_slot.py"
     script.write_text(_CREATE_REPO_SLOT_SOURCE, encoding="utf-8")
-    app_slot, lib_slot = (_slot_lifecycle(home, script, repo) for repo in ("app", "lib"))
+    app_slot, lib_slot = (_seat_slot(home, _slot_lifecycle(home, script, repo)) for repo in ("app", "lib"))
     for slot, count in ((app_slot, 1), (lib_slot, 2)):
         for index in range(count):
             _write(home / slot / "README.md", f"stash {index}\n")

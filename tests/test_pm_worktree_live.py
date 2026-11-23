@@ -10,7 +10,6 @@
   1. **dev submodule no-clobber** — dev 지정한 submodule 이 재동기 후에도 그 dev 브랜치를 보존
      (detached pin 으로 안 낚아채임·ADR-0051 크럭스 A).
   2. **consume submodule drift 재동기** — detached(consume) submodule 은 pin 으로 재동기됨.
-  3. **슬롯 브랜치 tracking 없음** — 슬롯 브랜치가 origin/<base> upstream tracking 안 걸림(--no-track).
 
 **mock 맹점 백스톱**(ADR-0050 §Context): T-0274 에서 mock argv 단언이 git 의 *자동* 동작
 (autoSetupMerge)을 못 잡아 false-green 났다 — 실 git + 실 LLM 만이 그 백스톱이다
@@ -18,7 +17,7 @@
 
 판정 철학(release_cluster·command_card_usability 상속):
 - **side-effect(실 git 상태) 기반** — LLM 출력 phrasing 비결정에 강건. 초기 상태를 *비공허*
-  (dev submodule=detached·consume=drift)로 세워 **LLM 이 아무것도 안 하면 3 단언이 fail** → silent
+  (dev submodule=detached·consume=drift)로 세워 **LLM 이 아무것도 안 하면 2 단언이 fail** → silent
   pass 불가(false-green 가드의 핵심). 명령 미실행(초기 git 상태 그대로)이면 명시 fail.
 - **관측 수단 비대칭**(release_cluster 위임-관측 비대칭 상속): claude=stream-json 의 Bash tool-call 로
   backbone(dev·sync) 실행을 **hard** 관측 / opencode=stream-json 처럼 정밀 노출 X(stdout 스캔뿐)이라
@@ -138,19 +137,18 @@ _Fixture = namedtuple("_Fixture", "home slot_dir consume_pin consume_c1")
 
 
 def _setup_home_with_submodule_slot(tmp_path: Path, harness: str, monkeypatch) -> _Fixture:
-    """라이브 fixture — fresh 홈 + 실 git 슬롯(2 submodule·--no-track·consume drift)을 세운다.
+    """라이브 fixture — fresh 홈 + 실 git 슬롯(2 submodule·consume drift)을 세운다.
 
     라이브 LLM 이 pm-worktree 스킬로 운영할 실제 슬롯을 만든다(전부 hermetic·실 git·file:// origin):
       1. `_import_adopter` 로 harness 홈(엔진 tools 포함·worktree_pool.py) import.
       2. submodule origin 2개(consume: 2커밋 v1/v2·dev: 2커밋) + family origin(develop 에 두 submodule
-         add·pin=최신 v2) → `.repos/<repo>.git` bare(ADR-0011 §31) clone + refspec + fetch +
-         `branch.autoSetupMerge=true`(--no-track 억제 조건 명시).
+         add·pin=최신 v2) → `.repos/<repo>.git` bare(ADR-0011 §31) clone + refspec + fetch.
       3. `create_slot(base=develop, init_submodules=True)` → 슬롯 `work/<repo>_1` 을 *origin/develop*
-         에서 `--no-track`(assertion 3 백스톱)로 파고 submodule 을 init(둘 다 detached pin).
+         에서 브랜치 없이 만들고 submodule 을 init(둘 다 detached pin).
       4. consume submodule 을 pin(v2)과 어긋난 detached(v1=c1)로 → **drift**.
 
     결과 초기 상태는 **비공허**다 — dev submodule=detached(dev 지정 전)·consume=drift(pin 아님).
-    라이브 LLM 이 dev/sync 를 실제로 실행해야만 3 단언이 성립한다(아무것도 안 하면 fail·false-green
+    라이브 LLM 이 dev/sync 를 실제로 실행해야만 2 단언이 성립한다(아무것도 안 하면 fail·false-green
     가드). create_slot 의 submodule init(엔진 un-injected 실 runner)이 file:// origin 을 clone 하도록
     `_FILE_PROTO_ENV` 를 os.environ 에 monkeypatch(엔진 코드 무영향·테스트 우회). `_Fixture` 반환.
     """
@@ -186,16 +184,14 @@ def _setup_home_with_submodule_slot(tmp_path: Path, harness: str, monkeypatch) -
     consume_pin = _git(family / _CONSUME_SUB, "rev-parse", "HEAD").stdout.strip()  # =v2(슬롯 pin).
     _git(family, "checkout", "-q", "main")
 
-    # bare(worktree base·ADR-0011 §31) — clone --bare + refspec 보정(T-0152 와 같은 방식) + fetch(→ origin/develop)
-    # + autoSetupMerge=true(--no-track 없으면 upstream 걸릴 조건·assertion 3 을 비공허하게).
+    # bare(worktree base·ADR-0011 §31) — clone --bare + refspec 보정(T-0152 와 같은 방식) + fetch(→ origin/develop).
     bare = pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), _REPO_NAME)
     bare.parent.mkdir(parents=True, exist_ok=True)
     _git(tmp_path, "clone", "--bare", "-q", str(family), str(bare))
     _git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     _git(bare, "fetch", "-q", "origin")
-    _git(bare, "config", "branch.autoSetupMerge", "true")
 
-    # create_slot(base=develop) — 슬롯 브랜치 <repo>_1 을 origin/develop 에서 --no-track 로 파고
+    # create_slot(base=develop) — 슬롯 <repo>_1 을 origin/develop 끝 커밋에서 브랜치 없이 만들고
     # submodule init(둘 다 detached pin). submodule init 은 file:// origin 을 clone(proto env 필요).
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), _REPO_NAME, base=_BASE_BRANCH, init_submodules=True)
     assert lease.slot == _SLOT, f"슬롯 식별자={lease.slot!r}(기대 {_SLOT!r})"
@@ -226,30 +222,18 @@ def _sub_head(slot_dir: Path, sub: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def _slot_branch_has_upstream(slot_dir: Path) -> bool:
-    """슬롯 브랜치 `<repo>_1@{upstream}` 가 해소되는가 — 해소=tracking 걸림(--no-track 위반)."""
-    r = subprocess.run(
-        [_GIT, "-C", str(slot_dir), "rev-parse", "--abbrev-ref", f"{_REPO_NAME}_1@{{upstream}}"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    return r.returncode == 0
-
-
 def _assert_initial_state(fx: _Fixture) -> None:
     """라이브 실행 *전* 초기 상태가 비공허인지 단언 — setup 오류를 명시 fail(가짜 skip/pass 차단).
 
     (1) dev submodule=detached(dev 지정 전) — dev 가 실행돼야만 on-branch 가 된다.
     (2) consume=pin(v2)과 어긋난 c1(drift)·c1≠pin — sync 가 실행돼야만 pin 으로 돌아온다.
-    (3) 슬롯 브랜치=--no-track 로 생성 → upstream 미설정.
-    이 셋이 초기에 성립해야 뒤 3 단언이 *LLM 이 실제로 뭔가 했을 때만* 통과한다(비공허).
+    이 둘이 초기에 성립해야 뒤 2 단언이 *LLM 이 실제로 뭔가 했을 때만* 통과한다(비공허).
     """
     assert _sub_branch(fx.slot_dir, _DEV_SUB) is None, \
         "전제 위반 — dev submodule 이 초기에 이미 on-branch(비공허성 상실)"
     assert _sub_head(fx.slot_dir, _CONSUME_SUB) == fx.consume_c1, \
         "전제 위반 — consume submodule 이 초기에 drift(c1) 상태가 아님"
     assert fx.consume_c1 != fx.consume_pin, "전제 위반 — c1==pin(drift 아님·재동기 비공허성 상실)"
-    assert not _slot_branch_has_upstream(fx.slot_dir), \
-        "전제 위반 — 슬롯 브랜치에 이미 upstream(setup --no-track 실패)"
 
 
 def _proc_tail(proc: subprocess.CompletedProcess, harness: str) -> str:
@@ -260,11 +244,11 @@ def _proc_tail(proc: subprocess.CompletedProcess, harness: str) -> str:
 
 
 def _assert_worktree_git_state(fx: _Fixture, proc: subprocess.CompletedProcess, harness: str) -> None:
-    """라이브 실행 *후* 실 git 상태로 3 단언 + false-green 가드 (side-effect 기반·phrasing 무관).
+    """라이브 실행 *후* 실 git 상태로 2 단언 + false-green 가드 (side-effect 기반·phrasing 무관).
 
     **false-green 가드(선행)**: LLM 이 dev/sync 를 실제로 실행한 git 부작용이 있는가 — 초기 상태
     그대로(dev=detached·consume=c1)면 명령 미실행 → 명시 fail(silent pass 금지·ADR-0050). 초기가
-    비공허(`_assert_initial_state`)라, 아래 3 단언 자체가 이미 "아무것도 안 하면 fail" 이지만, 관측을
+    비공허(`_assert_initial_state`)라, 아래 2 단언 자체가 이미 "아무것도 안 하면 fail" 이지만, 관측을
     분리해 *왜* red 인지(미실행 vs 실행했으나 오작동)를 가른다.
     """
     tail = _proc_tail(proc, harness)
@@ -285,11 +269,6 @@ def _assert_worktree_git_state(fx: _Fixture, proc: subprocess.CompletedProcess, 
     assert consume_after == fx.consume_pin, (
         f"consume submodule {_CONSUME_SUB} 이 pin({fx.consume_pin[:8]})으로 재동기 안 됨(현재 "
         f"HEAD={consume_after}·sync 미작동).\n" + tail
-    )
-    # (3) 슬롯 브랜치 tracking 없음 — origin/<base> upstream 미설정(--no-track·T-0274 mock 맹점 백스톱).
-    assert not _slot_branch_has_upstream(fx.slot_dir), (
-        f"슬롯 브랜치 {_REPO_NAME}_1 에 upstream 자동설정됨(--no-track 위반·autoSetupMerge 낚아채임).\n"
-        + tail
     )
 
 
@@ -337,11 +316,11 @@ def _pm_worktree_prompt(skill_text: str, *, root: Path) -> str:
            "기본 skip·사용자 트리거.",
 )
 def test_pm_worktree_live_claude(harness_tmp_path, monkeypatch):
-    """실 claude 가 pm-worktree 스킬만 보고 dev/sync 시나리오를 운영·실 git 3 단언 (hard).
+    """실 claude 가 pm-worktree 스킬만 보고 dev/sync 시나리오를 운영·실 git 2 단언 (hard).
 
     스킬(SKILL.md)만 컨텍스트로 주고 [dev 지정 → 재동기]를 시킨다 — 진입문서 경로 미제공. claude 는
     subprocess cwd 를 작업 폴더로 쓴다. stream-json 으로 backbone(worktree_pool.py dev·sync) 실행을
-    **hard** 관측(false-green 백스톱)하고, 실 git 상태(dev no-clobber·consume 재동기·슬롯 no-track)를
+    **hard** 관측(false-green 백스톱)하고, 실 git 상태(dev no-clobber·consume 재동기)를
     hard 단언한다. 초기 비공허(`_assert_initial_state`)라 미실행 시 red. API 과금(dev+sync 2콜).
     """
     fx = _setup_home_with_submodule_slot(harness_tmp_path, "claude", monkeypatch)
@@ -368,7 +347,7 @@ def test_pm_worktree_live_claude(harness_tmp_path, monkeypatch):
         f"claude 가 pm-worktree backbone 커맨드(dev·sync)를 실행하지 않음 "
         f"(dev={ran_dev}·sync={ran_sync}) — 관측 커맨드={commands}\n" + _proc_tail(proc, "claude")
     )
-    # side-effect(hard) — 실 git 상태 3 단언 + false-green 가드.
+    # side-effect(hard) — 실 git 상태 2 단언 + false-green 가드.
     _assert_worktree_git_state(fx, proc, "claude")
 
 
@@ -383,7 +362,7 @@ def test_pm_worktree_live_opencode_best_effort(harness_tmp_path, monkeypatch):
 
     claude 와 같은 스킬-only 프롬프트지만 **판정 강도가 낮다**(테스트명 `_best_effort`가 표기).
     opencode 는 stream-json 처럼 tool-call 을 정밀 노출하지 않아(stdout 스캔뿐) backbone 실행을
-    hard-claim 못 한다(release_cluster 위임-관측 비대칭 상속). 그래서 hard 상한 = **실 git 상태 3 단언**
+    hard-claim 못 한다(release_cluster 위임-관측 비대칭 상속). 그래서 hard 상한 = **실 git 상태 2 단언**
     (side-effect·초기 비공허라 미실행 시 red)이고, 커맨드 실행 관측은 stdout 에코가 있을 때만
     best-effort 다. claude 경로(`test_pm_worktree_live_claude`)가 커맨드를 hard 로 커버하는 짝이다.
     실행 위치는 자식 cwd·`--standalone`(이 실행 전용 서버)·`--auto`(비대화 헤드리스에서 묻는 권한 자동
@@ -400,7 +379,7 @@ def test_pm_worktree_live_opencode_best_effort(harness_tmp_path, monkeypatch):
         env={**_live_env(LIVE_MODEL), **_FILE_PROTO_ENV}, timeout=_OPENCODE_TIMEOUT,
     )
 
-    # side-effect(hard) — 실 git 상태 3 단언 + false-green 가드(초기 비공허·미실행 fail).
+    # side-effect(hard) — 실 git 상태 2 단언 + false-green 가드(초기 비공허·미실행 fail).
     _assert_worktree_git_state(fx, proc, "opencode")
 
     # 커맨드 실행 관측은 best-effort·통과 조건 아님 — opencode 는 backbone 커맨드를 정밀 노출하지 않아
@@ -460,11 +439,11 @@ def test_pm_worktree_prompt_names_the_root_by_absolute_path(tmp_path):
 
 @_git_required
 def test_setup_creates_nonvacuous_initial_state(tmp_path, monkeypatch):
-    """setup 백스톱 — 라이브 fixture 가 비공허 초기 상태(dev detached·consume drift·슬롯 no-track)를 만든다.
+    """setup 백스톱 — 라이브 fixture 가 비공허 초기 상태(dev detached·consume drift)를 만든다.
 
     라이브 테스트는 PM_ORCH_LIVE_RELEASE 미설정 시 skip 이라, 이 always-run 가드가 setup 자체를 실
     git 으로 exercise 한다 — setup 이 rot 하면 라이브가 가짜 skip/pass 로 숨지 않고 여기서 잡힌다.
-    초기 상태가 *비공허*(LLM 이 아무것도 안 하면 뒤 3 단언이 fail)임 + submodule init 실체를 고정.
+    초기 상태가 *비공허*(LLM 이 아무것도 안 하면 뒤 2 단언이 fail)임 + submodule init 실체를 고정.
     """
     fx = _setup_home_with_submodule_slot(tmp_path, "claude", monkeypatch)
     _assert_initial_state(fx)
@@ -475,12 +454,12 @@ def test_setup_creates_nonvacuous_initial_state(tmp_path, monkeypatch):
 
 @_git_required
 def test_scenario_backbone_produces_expected_final_state(tmp_path, monkeypatch):
-    """구조 백스톱 — LLM 없이 backbone(dev+sync)으로 시나리오를 돌리면 3 단언이 성립한다.
+    """구조 백스톱 — LLM 없이 backbone(dev+sync)으로 시나리오를 돌리면 2 단언이 성립한다.
 
     라이브의 시나리오/단언이 *backbone 수준에서 옳은지*(스킬 프롬프트/LLM 사용성과 무관하게)를 실
     git 으로 고정한다 — 라이브가 fail 하면 스킬(LLM) 문제이지 시나리오/단언 문제가 아님을 가른다
     (ADR-0050 "구조적으로 옳은지 기계 확인"·release 마커 밖 always-run). `_assert_worktree_git_state`
-    의 side-effect 기대(3 단언)를 backbone 출력으로 재현.
+    의 side-effect 기대(2 단언)를 backbone 출력으로 재현.
     """
     fx = _setup_home_with_submodule_slot(tmp_path, "claude", monkeypatch)
     _assert_initial_state(fx)
@@ -491,10 +470,9 @@ def test_scenario_backbone_produces_expected_final_state(tmp_path, monkeypatch):
     assert rc == 0, f"backbone dev 실패(rc={rc}): {out!r}"
     branch_checkout.sync(pm_paths.home_at(wp.REPO), _SLOT)
 
-    # 3 단언 — dev no-clobber·consume 재동기·슬롯 no-track (side-effect 부분·_assert_worktree_git_state 와 같은 방식).
+    # 2 단언 — dev no-clobber·consume 재동기 (side-effect 부분·_assert_worktree_git_state 와 같은 방식).
     assert _sub_branch(fx.slot_dir, _DEV_SUB) == _DEV_BRANCH, "dev submodule 이 on-branch 로 보존 안 됨"
     assert _sub_head(fx.slot_dir, _CONSUME_SUB) == fx.consume_pin, "consume 이 pin 으로 재동기 안 됨"
-    assert not _slot_branch_has_upstream(fx.slot_dir), "슬롯 브랜치에 upstream 자동설정됨(--no-track 위반)"
 
 
 def test_release_markers_pinned():

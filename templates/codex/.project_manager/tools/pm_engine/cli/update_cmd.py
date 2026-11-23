@@ -516,6 +516,7 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
             update_finish.idle_legacy_slot_session_rows(effective_dest, write=not args.dry_run)
             update_finish.rename_delegate_round_collected_key(effective_dest, write=not args.dry_run)
             update_finish.fill_self_repo_row(effective_dest, write=not args.dry_run)
+            update_finish.drop_slot_name_branches(effective_dest, write=not args.dry_run)
         if do_reinstall:
             # **업그레이드 배달 다음 실행이 여기로 온다**(dest 는 신 엔진·changes 0) — 훅이
             # 실제로 깔리는 지점이므로 migrate 와 같은 방식으로 write 한다(일치하면 무출력).
@@ -583,6 +584,7 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
             update_finish.idle_legacy_slot_session_rows(effective_dest, write=False)
             update_finish.rename_delegate_round_collected_key(effective_dest, write=False)
             update_finish.fill_self_repo_row(effective_dest, write=False)
+            update_finish.drop_slot_name_branches(effective_dest, write=False)
         if do_reinstall:  # 대상 해소만(write=False·무부작용).
             hooks = update_adapters.reinstall_protected_hooks(effective_dest, write=False)
             update_adapters._print_protected_hook_reinstall_finding(hooks, dry_run=True)
@@ -620,6 +622,7 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
         update_finish.idle_legacy_slot_session_rows(effective_dest, write=True)
         update_finish.rename_delegate_round_collected_key(effective_dest, write=True)
         update_finish.fill_self_repo_row(effective_dest, write=True)
+        update_finish.drop_slot_name_branches(effective_dest, write=True)
 
     if do_reinstall:
         # apply 이후 — 방금 착지한 *새* 엔진 사본에서 훅 본문을 읽어 배포한다. 단

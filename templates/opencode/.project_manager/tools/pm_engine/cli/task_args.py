@@ -8,11 +8,11 @@ import argparse
 import sys
 
 from pm_engine.domain import identity_args
-from pm_engine.infra import areas_store, conf_store, git, lease_store, pm_paths, python_env
+from pm_engine.infra import areas_store, conf_store, git, lease_store, pm_paths, python_env, worktree_git
 
 from typing import Any
 
-from pm_engine.app import ticket_access
+from pm_engine.app import bootstrap_slots, ticket_access
 
 
 # 실행 소비자(claim·new·cluster new·regression·live-test record·rounds resolve)에 `--task` 없이
@@ -70,7 +70,13 @@ def _resolve_task_workspace_cwd(
     if not git._git_head_at(str(tree)):
         sys.exit(f"[중단] task 코드 트리의 git HEAD를 읽지 못했다: {tree}")
     if not git._cluster_current_branch(str(tree)):
-        sys.exit(f"[중단] task 코드 트리의 브랜치를 읽지 못했다: {tree}")
+        fix = bootstrap_slots._fix_branch_command(
+            home, ws.repo, ws.slot, args.task, run_git_fn=worktree_git._real_git_runner(home.root))
+        sys.exit(
+            f"[중단] task 코드 트리 {tree} 가 브랜치 위에 있지 않다(새 슬롯은 브랜치 없이 만들어진다). "
+            f"작업 브랜치를 먼저 만든다: {fix} · 이미 있는 브랜치로 옮기려면 "
+            f"worktree_pool.py switch {ws.slot} <브랜치>"
+        )
     command = ws.test_cmd
     if require_test_cmd:
         command = getattr(args, "cmd", None)

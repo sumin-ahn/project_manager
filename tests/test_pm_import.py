@@ -6256,7 +6256,8 @@ def _t0956_guided_command(dest: Path) -> subprocess.CompletedProcess:
 @requires_git
 def test_t0956_guided_first_work_folder_then_claim(tmp_path):
     """AT-006 — 실 `pm_import --new` 설치가 자기 행에 git(홈 절대경로)·base(현재 브랜치)를 적고,
-    첫 커밋 뒤 안내 명령 그대로 rc 0 → task new·alloc → new·promote·claim rc 0."""
+    첫 커밋 뒤 안내 명령 그대로 rc 0 → task new·alloc → (브랜치 없는 폴더라 new 가 `task branch` 명령을 싣고
+    멈춤 · T-1065) → task branch → new·promote·claim rc 0."""
     from _manager_home import make_pm_home
     dest = make_pm_home(tmp_path / "adopter")
     name = dest.name
@@ -6281,6 +6282,15 @@ def test_t0956_guided_first_work_folder_then_claim(tmp_path):
     for argv in (
         (str(tools / "pm_config.py"), "task", "new", "demo"),
         (str(tools / "pm_config.py"), "alloc", name, "--task", "demo"),
+    ):
+        completed = _t0956_run(dest, *argv)
+        assert completed.returncode == 0, f"{argv}\n{completed.stdout}\n{completed.stderr}"
+    # 새 작업 폴더는 브랜치 없이 만들어진다(T-1065) — 첫 task 실행 명령이 멈추며 실행할 `task branch` 명령을 싣는다.
+    stopped = _t0956_run(dest, str(tools / "board.py"), "new", "first ticket", "--task", "demo")
+    fix = f"pm_config.py task branch demo work/{name}_1 demo --from {branch}"
+    assert stopped.returncode == 1 and fix in stopped.stderr, stopped.stdout + stopped.stderr
+    for argv in (
+        (str(tools / "pm_config.py"), "task", "branch", "demo", f"work/{name}_1", "demo", "--from", branch),
         (str(tools / "board.py"), "new", "first ticket", "--task", "demo"),
         (str(tools / "board.py"), "promote", "T-0001"),
         (str(tools / "board.py"), "claim", "T-0001", "--task", "demo"),

@@ -13,6 +13,10 @@
 
 ### Fixed
 
+- 작업 폴더(슬롯)를 작업 브랜치로 옮긴 뒤 제거하면 같은 번호 슬롯을 다시 만들지 못하던 것을 고쳤다. 슬롯을 만들 때 슬롯과 같은 이름의 브랜치(`<repo>_<N>`)를 만들었고, 그 브랜치와 부모 기록 설정이 제거 뒤에도 공용 저장소에 남아 다음 `pm-config worktree add` 가 "슬롯 전용 브랜치가 이미 존재한다" 로 멈췄다. 슬롯 생성이 도중에 실패해 되돌린 뒤에도 같았다. 이제 작업·readonly·지정 폴더 슬롯을 모두 브랜치 없이(`git worktree add --detach`) repo base 끝 커밋에서 만들고, 작업 브랜치는 지금처럼 `pm-config task branch`·`worktree_pool.py switch` 로 만든다. 슬롯 제거 출력의 "같은 번호 슬롯 재생성은 … 멈춘다" 경고 줄도 없어졌다.
+- 갱신(`pm_update.py`)의 끝 단계가 이미 설치한 곳에 남은 슬롯 이름 브랜치를 정리한다. 이름이 `<repo>_<숫자>` 이고 어느 작업 폴더도 체크아웃하지 않은 브랜치를 슬롯 제거와 같은 규칙으로 판정해, 부모에 다 합쳐진 것만 지운다. 합쳐지지 않은 커밋이 있거나 부모 기록이 없는 브랜치는 남긴다.
+- 브랜치 없는 task 슬롯에서 task 실행 명령(`board.py new`·`claim`·`cluster new`·`regression`·`live-test record`, `pm_delegate.py rounds resolve`)이 멈출 때 실행할 `pm_config.py task branch …` 명령을 함께 알린다.
+- 풀 슬롯의 pre-commit 훅이 브랜치 없는 HEAD 에서의 커밋을 거부한다. 그 커밋은 뒤의 `task branch`·`switch`·슬롯 제거 때 어느 브랜치에도 남지 않았다. 사용자 명시 OK(`PM_ALLOW_PROTECTED_COMMIT=1`)면 통과한다. 훅은 갱신으로 다시 설치된다.
 - 릴리즈에 붙는 Linux 용 관리자 실행 파일(`pm-manager-linux-x86_64`)의 빌드가 실패하던 것을 고쳤다. GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀌면서, 실행 파일에 싣는 시스템 PyGObject 가 빌드에 쓰는 Python 3.12 에서 열리지 않았다. 빌드 러너를 `ubuntu-24.04` 로 고정했다. v1.9.0 릴리즈에는 이 때문에 Linux 용 실행 파일이 빠져 있다.
 
 ## [1.9.0] - 2026-11-19

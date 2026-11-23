@@ -80,12 +80,12 @@ def cmd_worktree_add(
 
     pm_engine.app.worktree_pool.create_slot(repo, base=) 를 호출한다 — `<repo>_<N>`(브랜치 무관 재사용
     컨테이너) 슬롯을 `git worktree add` 로 만들고 `git submodule update --init` 한다.
-    브랜치 무관(슬롯 브랜치는 `task branch`·`worktree_pool.py switch` 가 바꾼다).
+    새 슬롯은 브랜치 없이 시작한다(작업 브랜치는 `task branch`·`worktree_pool.py switch` 가 만든다).
 
     **base 브랜치**: areas.md 의 그 repo base(`pm-config repo add --base`/clone-time
     bare HEAD 가 기록)를 `areas_store._repo_base(home, repo)`로 읽어 `create_slot(base=)` 로 전달한다 — 슬롯
-    브랜치 `<repo>_<N>` 가 그 base(develop 등)에서 파생되고 base 가 그 브랜치의 부모로 기록된다.
-    areas 에 base 가 없으면 부모를 적을 수 없어 슬롯을 만들지 않는다(rc 1).
+    시작 커밋은 그 base(develop 등)의 끝 커밋이다.
+    areas 에 base 가 없으면 시작 커밋을 정할 수 없어 슬롯을 만들지 않는다(rc 1).
 
     test_cmd(슬롯 대여 바인딩) 해소:
       - `--test "<cmd>"` 명시 → 그 값을 바인딩(현행·CLI 정확작업·CI).
@@ -123,13 +123,12 @@ def cmd_worktree_add(
         test_cmd = _prompt_test_cmd(input_fn, default=display_default)
 
     # base 해소 — areas.md 의 그 repo base 를 읽어 create_slot(base=) 로 전달한다.
-    # 슬롯 브랜치 `<repo>_<N>` 가 그 base 에서 파생되고 base 가 그 브랜치의 부모로 기록된다.
-    # base 가 없으면 부모를 적을 수 없으므로 만들지 않는다.
+    # 슬롯 시작 커밋은 그 base 의 끝 커밋이다. base 가 없으면 시작 커밋을 정할 수 없으므로 만들지 않는다.
     # base 조회는 전달받은 Home의 areas_store 공급자를 직접 사용한다.
     base = areas_store._repo_base(home, args.repo)
     if base is None:
         print(
-            f"[중단] repo {args.repo!r} 등록에 base 브랜치가 없다 — 슬롯 브랜치의 부모를 적을 수 "
+            f"[중단] repo {args.repo!r} 등록에 base 브랜치가 없다 — 슬롯 시작 커밋을 정할 수 "
             "없어 슬롯을 만들지 않는다. areas.md 의 그 repo 행 `base` 칸을 채운 뒤 다시 실행하라.",
             file=sys.stderr,
         )
@@ -384,13 +383,6 @@ def cmd_worktree_remove(
     if deletion is None:
         return 0
     _print_branch_deletion(deletion)
-    # 보존 브랜치 캐비앗 — 같은 번호 base-경로 재생성이 막힌다(SlotBranchExists 선-검출).
-    if deletion.action == worktree_records.BRANCH_PRESERVED:
-        print(
-            f"  ⚠ 브랜치 {deletion.branch} 보존됨 — 같은 번호 슬롯 재생성은 브랜치 잔존을"
-            " 선-검출해 명확히 멈춘다(SlotBranchExists). 그 브랜치 작업을 이어가려면 다른 슬롯에서"
-            f" `worktree_pool.py switch <슬롯> {deletion.branch}`(리셋 없음)."
-        )
     return 0
 
 

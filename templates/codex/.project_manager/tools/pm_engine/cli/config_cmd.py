@@ -153,9 +153,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="area_owner = 그 area 의 user 소유 (`--mine` 풀 입력). "
                                  "미지정 시 local.conf identity.user= / git config user.email 로 해소(없으면 빈 값).")
     p_repo_add.add_argument("--base", metavar="BRANCH", default=None,
-                            help="worktree 슬롯 브랜치가 파생될 base 브랜치 (develop 등). "
+                            help="새 슬롯이 시작할 base 브랜치 (develop 등). "
                                  "미지정 시 clone 된 bare 의 기본 브랜치(원격 default)로 해소·기록. "
-                                 "지정 시 존재 검증(없는 base 거부). worktree add 가 이 base 에서 슬롯 브랜치를 판다.")
+                                 "지정 시 존재 검증(없는 base 거부). worktree add 가 이 base 끝 커밋에서 브랜치 없는 슬롯을 만든다.")
     p_repo_add.add_argument("--protected", metavar='"main,develop"', default=None,
                             help="PM 이 자율 commit/push 못 하는 보호 브랜치 목록 (쉼표분리·areas.md "
                                  "`protected` 칼럼). 미지정 시 빈 칼럼 = 기본값으로 대체"
@@ -234,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
         "remove",
         help="슬롯 통째 제거 — worktree remove + 브랜치 삭제 판정 + 슬롯 대여 기록 항목 삭제 (사용자 "
              "승인값 필수·prune-stale 과 달리 실 worktree 삭제·번호 재사용). ⚠ 합쳐지지 않은 "
-             "브랜치는 그 이름의 승인값이 없으면 보존되며 같은 번호 base-경로 재생성을 막는다.",
+             "브랜치는 그 이름의 승인값이 없으면 보존된다.",
     )
     p_wt_remove.add_argument("slot", help="제거할 슬롯 (work/<repo>_<N>·release 와 동일 식별 방식)")
     p_wt_remove.add_argument(

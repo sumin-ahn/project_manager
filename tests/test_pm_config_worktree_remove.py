@@ -13,7 +13,8 @@ worktree 슬롯 lifecycle 의 *제거 본체*(수동 `git worktree remove` 위�
     기본 브랜치 · 자식 브랜치 · 부모 기록 없음 · 부모 브랜치 없음 · 합쳐짐 삭제 · 합쳐지지 않음(무승인
     보존 + 커밋 목록 + origin 반영 여부 / 승인 삭제) · 끝 커밋 이동 · `branch -D` 거부.
   - **실 git 슬롯 제거**: 번호 재사용 / 하위 모듈 있는 깨끗한 슬롯 제거 / 하위 모듈 안 변경 거부 /
-    합쳐지지 않은 브랜치 보존·승인 삭제 / 읽기 전용 잔재 / SlotBranchExists / 보존 브랜치 재개.
+    합쳐지지 않은 브랜치 보존·승인 삭제 / 읽기 전용 잔재 / 작업 브랜치 반납·제거 뒤 같은 번호 재생성 /
+    보존 브랜치 재개 / 브랜치 없는 task 슬롯의 멈춤 안내.
   - **cmd_worktree_remove CLI**: 승인값 검사(없음/다름/같음) / 거부 문구 / 판정 출력 / 파서·help.
 
 hermetic 필수 — worktree_pool 모듈 전역(REPO·LEASES_FILE·WORK_DIR·REPOS_DIR)은 import 시점에
@@ -456,14 +457,34 @@ def _branch_exists(repo, branch):
     return _git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
 
 
+def _seat(wp, slot, branch, *, parent="main"):
+    """시험 준비 — 브랜치 없이 만든 슬롯(T-1065)을 작업 브랜치 `branch`(부모=`parent`·갈라진 커밋=현재 HEAD)에 앉힌다."""
+    slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), slot)
+    _git(slot_dir, "checkout", "-q", "-b", branch)
+    branch_store.record_branch_parent(branch, parent, _sha(slot_dir, "HEAD"),
+                                      git_runner=worktree_git._real_git_runner(slot_dir))
+
+
+def _slot_name_refs(bare, repo="A"):
+    """공용 저장소의 슬롯 이름 모양 브랜치(`refs/heads/<repo>_*`)."""
+    return _git(bare, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{repo}_*").stdout.split()
+
+
+def _branch_config(bare, branch):
+    """공용 저장소의 `branch.<branch>.*` 설정 줄."""
+    done = _git(bare, "config", "--get-regexp", rf"^branch\.{re.escape(branch)}\.", check=False)
+    return done.stdout.splitlines()
+
+
 @pytest.fixture
 def family(proj, tmp_path, monkeypatch):
-    """실 bare + 슬롯 A_1(base main·부모 main 기록) — (wp, bare, slot_dir, bare_runner)."""
+    """실 bare + 슬롯 A_1 을 작업 브랜치 A_1(부모 main 기록)에 앉힘 — (wp, bare, slot_dir, bare_runner)."""
     _init_repo(proj)
     wp = bind_pool(monkeypatch, _load_wp_bound(proj))
     monkeypatch.setattr(areas_store, "_repo_protected", lambda _home, repo: ["release"])
     bare = _mk_real_bare(wp, "A", tmp_path)
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
+    _seat(wp, "work/A_1", "A_1")
     return wp, bare, pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1"), worktree_git._real_git_runner(bare)
 
 
@@ -612,8 +633,8 @@ def test_real_judge_delete_refused_by_git_preserved_with_output(family):
 def test_real_git_remove_slot_then_add_reuses_number(proj, tmp_path, *, monkeypatch):
     """remove_slot 경유 시 다음 add 가 빈 번호를 재사용 — PM 69 footgun 체인 종결.
 
-    create A_1·A_2 → remove_slot A_1(worktree remove + 합쳐진 전용 브랜치 삭제 + 기록 엔트리 삭제) →
-    다음 create 가 A_3 로 skip 하지 않고 **A_1 재사용**. 기록·전용 브랜치 둘 중 하나라도 남으면 재사용 실패.
+    create A_1·A_2 → remove_slot A_1(worktree remove + 합쳐진 작업 브랜치 삭제 + 기록 엔트리 삭제) →
+    다음 create 가 A_3 로 skip 하지 않고 **A_1 재사용**. 기록이 남으면 재사용 실패.
     """
     _init_repo(proj)
     wp = bind_pool(monkeypatch, _load_wp_bound(proj))
@@ -622,12 +643,13 @@ def test_real_git_remove_slot_then_add_reuses_number(proj, tmp_path, *, monkeypa
     a1 = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     a2 = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     assert a1.slot == "work/A_1" and a2.slot == "work/A_2"
+    _seat(wp, a1.slot, "task/a1")
 
     assert a1.state == "idle"
     result = worktree_pool.remove_slot(pm_paths.home_at(wp.REPO), "work/A_1")
     assert not pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1").is_dir(), "worktree 가 실제로 안 지워짐"
     assert all(l.slot != "work/A_1" for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))), "기록 엔트리 미삭제(dangling)"
-    assert result.branch_deletion.action == worktree_records.BRANCH_DELETED, "합쳐진 전용 브랜치 A_1 이 삭제 안 됨"
+    assert result.branch_deletion.action == worktree_records.BRANCH_DELETED, "합쳐진 작업 브랜치가 삭제 안 됨"
 
     a1b = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     assert a1b.slot == "work/A_1", f"번호 재사용 실패: {a1b.slot!r} (A_3 skip footgun 재발)"
@@ -670,6 +692,7 @@ def submodule_slot(proj, tmp_path, monkeypatch):
     bare = _mk_real_bare_with_submodule(wp, "A", tmp_path)
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
+    _seat(wp, "work/A_1", "task/sub")
     _git(slot_dir, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q")
     assert (slot_dir / "sub" / "README.md").is_file()
     return wp, bare, slot_dir
@@ -705,13 +728,14 @@ def test_real_git_remove_refuses_untracked_file_inside_submodule(submodule_slot)
 
 @_git_required
 def test_real_git_remove_slot_preserves_unmerged_branch_and_deletes_it_with_branch_ack(proj, tmp_path, *, monkeypatch):
-    """슬롯 전용 브랜치에 부모 밖 커밋 — 승인값 없으면 보존(슬롯만 제거), 브랜치 승인값이 있으면 삭제."""
+    """작업 브랜치에 부모 밖 커밋 — 승인값 없으면 보존(슬롯만 제거), 브랜치 승인값이 있으면 삭제."""
     _init_repo(proj)
     wp = bind_pool(monkeypatch, _load_wp_bound(proj))
     bare = _mk_real_bare(wp, "A", tmp_path)
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)   # A_1
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)   # A_2
     for slot_name in ("work/A_1", "work/A_2"):
+        _seat(wp, slot_name, slot_name.removeprefix("work/"))
         slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), slot_name)
         (slot_dir / "wip.txt").write_text("wip\n", encoding="utf-8")
         _git(slot_dir, "add", "wip.txt")
@@ -760,31 +784,84 @@ def test_real_git_remove_slot_with_readonly_leftovers_succeeds(proj, tmp_path, *
 
 
 @_git_required
-def test_real_git_base_recreate_after_preserved_branch_fails_loud(proj, tmp_path, *, monkeypatch):
-    """보존된 전용 브랜치가 남으면 같은 번호 base-경로 재생성이 SlotBranchExists 로 fail-loud(provisional 롤백)."""
+def test_real_git_recreate_after_task_branch_release_remove(proj, tmp_path, *, monkeypatch):
+    """재현(T-1065) — 생성 → 작업 브랜치(`create_task_branch`) → 반납 → 제거 → 같은 repo 재생성이 `work/A_1` 이다.
+
+    제거 뒤 공용 저장소에 슬롯 이름 브랜치(`refs/heads/A_*`)도, 합쳐진 작업 브랜치 `task/x` 와 그 `branch.task/x.*`
+    설정도 남지 않는다. 옛 엔진은 `A_1` 과 `branch.A_1.pm-parent`·`pm-fork` 가 남아 재생성이 "슬롯 전용 브랜치가 이미 존재" 로 멈췄다.
+    """
     _init_repo(proj)
     wp = bind_pool(monkeypatch, _load_wp_bound(proj))
     bare = _mk_real_bare(wp, "A", tmp_path)
+    home = pm_paths.home_at(wp.REPO)
 
-    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
-    slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
+    lease = worktree_pool.create_slot(home, "A", base="main", init_submodules=False, owner_task="t1")
+    assert lease.slot == "work/A_1" and _slot_name_refs(bare) == []
+    branch_checkout.create_task_branch(home, lease.slot, "task/x", parent="main", owner_task="t1")
+    assert worktree_git.current_branch(home, lease.slot) == "task/x"
+    worktree_pool.release(home, lease.slot)
+    result = worktree_pool.remove_slot(home, lease.slot)
+    assert (result.branch, result.branch_deletion.action) == ("task/x", worktree_records.BRANCH_DELETED)
+
+    assert _slot_name_refs(bare) == []
+    assert not _branch_exists(bare, "task/x") and _branch_config(bare, "task/x") == []
+    again = worktree_pool.create_slot(home, "A", base="main", init_submodules=False)
+    assert again.slot == "work/A_1"
+    assert _slot_name_refs(bare) == []
+
+
+@_git_required
+def test_real_git_recreate_keeps_preserved_unmerged_branch_and_record(proj, tmp_path, *, monkeypatch):
+    """역방향 — 합쳐지지 않은 작업 브랜치는 제거가 보존하고 보존 기록(`pm-slot`)을 남기며, 그 상태에서도
+    같은 번호 재생성이 `work/A_1` 이고 보존 브랜치·기록·끝 커밋은 그대로다 (T-1065 불변식 2·3)."""
+    _init_repo(proj)
+    wp = bind_pool(monkeypatch, _load_wp_bound(proj))
+    bare = _mk_real_bare(wp, "A", tmp_path)
+    home = pm_paths.home_at(wp.REPO)
+
+    worktree_pool.create_slot(home, "A", base="main", init_submodules=False)
+    _seat(wp, "work/A_1", "task/keep")
+    slot_dir = pm_paths.slot_path(home, "work/A_1")
     (slot_dir / "wip.txt").write_text("wip\n", encoding="utf-8")
     _git(slot_dir, "add", "wip.txt")
     _git(slot_dir, "commit", "-q", "-m", "unmerged work")
+    tip = _sha(slot_dir, "HEAD")
 
-    worktree_pool.release(pm_paths.home_at(wp.REPO), "work/A_1")
-    result = worktree_pool.remove_slot(pm_paths.home_at(wp.REPO), "work/A_1")
+    result = worktree_pool.remove_slot(home, "work/A_1")
     assert result.branch_deletion.reason == worktree_records.BRANCH_REASON_UNMERGED
-    assert _branch_exists(bare, "A_1"), "보존 브랜치 A_1 이 bare 에 없음"
+    assert _preserved_record(bare, "task/keep")["pm-slot"] == "work/A_1"
 
-    with pytest.raises(worktree_records.SlotBranchExists) as exc:
-        worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
-    msg = str(exc.value)
-    assert (exc.value.branch, exc.value.slot, exc.value.base) == ("A_1", "work/A_1", "main")
-    assert "orphan" not in msg.lower(), f"orphan-worktree 오귀인 잔존: {msg!r}"
-    assert "브랜치" in msg and "A_1" in msg
-    assert all(l.slot != "work/A_1" for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))), "provisional lease 롤백 실패(기록 dangling)"
-    assert not pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1").is_dir(), "실패한 재생성이 worktree 를 남김"
+    again = worktree_pool.create_slot(home, "A", base="main", init_submodules=False)
+    assert again.slot == "work/A_1"
+    assert _sha(bare, "refs/heads/task/keep") == tip
+    assert _preserved_record(bare, "task/keep")["pm-slot"] == "work/A_1"
+    assert worktree_git.current_branch(home, "work/A_1") is None
+    assert _slot_name_refs(bare) == []
+
+
+@_git_required
+def test_detached_task_tree_stop_names_task_branch_command(proj, tmp_path, *, monkeypatch):
+    """보정 R1(T-1065) — 브랜치 없는 task 슬롯에서 task 실행 명령의 작업 트리 해소는 rc 1 로 멈추고 실행할
+    `task branch` 명령(부모 = repo base)과 기존 브랜치로 옮기는 `switch` 명령을 싣는다. 기록·git 상태는 그대로다."""
+    from pm_engine.cli import task_args
+    _init_repo(proj)
+    wp = bind_pool(monkeypatch, _load_wp_bound(proj))
+    monkeypatch.setattr(areas_store, "_repo_base", lambda _home, repo: "main")
+    bare = _mk_real_bare(wp, "A", tmp_path)
+    home = pm_paths.home_at(wp.REPO)
+    lease = worktree_pool.create_slot(home, "A", base="main", init_submodules=False, owner_task="t4")
+    records_before = pm_paths.leases_file(home).read_bytes()
+
+    args = argparse.Namespace(task="t4", repo=None, slot=None, cwd=None)
+    with pytest.raises(SystemExit) as exc:
+        task_args._resolve_task_workspace_cwd(home, args)
+
+    message = str(exc.value.code)
+    assert "브랜치 위에 있지 않다" in message
+    assert f"pm_config.py task branch t4 {lease.slot} t4 --from main" in message
+    assert f"worktree_pool.py switch {lease.slot} <브랜치>" in message
+    assert pm_paths.leases_file(home).read_bytes() == records_before
+    assert _slot_name_refs(bare) == [] and worktree_git.current_branch(home, lease.slot) is None
 
 
 @_git_required
@@ -796,6 +873,8 @@ def test_real_git_branch_resume_preserved_unmerged_no_reset(proj, tmp_path, *, m
 
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)   # A_1 @ main
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)   # A_2 @ main (재개할 슬롯)
+    _seat(wp, "work/A_1", "A_1")
+    _seat(wp, "work/A_2", "A_2")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
     (slot_dir / "wip.txt").write_text("wip\n", encoding="utf-8")
     _git(slot_dir, "add", "wip.txt")
@@ -812,34 +891,6 @@ def test_real_git_branch_resume_preserved_unmerged_no_reset(proj, tmp_path, *, m
     assert _sha(resumed_dir, "HEAD") == preserved_sha, "재개 슬롯이 보존 커밋을 잃음(리셋 재발·데이터-유실)"
     assert _sha(bare, "refs/heads/A_1") == preserved_sha, "전환이 보존 브랜치 ref 를 옮겼다"
     assert (resumed_dir / "wip.txt").read_text(encoding="utf-8") == "wip\n", "미머지 작업 파일이 유실됨"
-    assert worktree_git.current_branch(pm_paths.home_at(wp.REPO), "work/A_2") == "A_1"
-
-
-@_git_required
-def test_real_git_branch_exists_detection_color_safe(proj, tmp_path, *, monkeypatch):
-    """ambient `color.branch=always` 서도 보존 브랜치 선-검출(SlotBranchExists)과 재개(`switch`)가 정확하다."""
-    _init_repo(proj)
-    wp = bind_pool(monkeypatch, _load_wp_bound(proj))
-    bare = _mk_real_bare(wp, "A", tmp_path)
-    _git(bare, "config", "color.branch", "always")
-    _git(bare, "config", "color.ui", "always")
-
-    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
-    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
-    slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
-    (slot_dir / "wip.txt").write_text("wip\n", encoding="utf-8")
-    _git(slot_dir, "add", "wip.txt")
-    _git(slot_dir, "commit", "-q", "-m", "unmerged work")
-    preserved_sha = _sha(slot_dir, "HEAD")
-    assert worktree_pool.remove_slot(pm_paths.home_at(wp.REPO), "work/A_1").branch_deletion.reason == worktree_records.BRANCH_REASON_UNMERGED
-
-    with pytest.raises(worktree_records.SlotBranchExists):
-        worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
-    assert all(l.slot != "work/A_1" for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))), "선-검출 실패 시 provisional 잔존"
-
-    assert branch_checkout.switch(pm_paths.home_at(wp.REPO), "work/A_2", "A_1", protected=["main"]).branch == "A_1"
-    assert _sha(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_2"), "HEAD") == preserved_sha, \
-        "color.branch=always 오염에서 재개가 보존 커밋을 잃음(데이터-유실 재발)"
     assert worktree_git.current_branch(pm_paths.home_at(wp.REPO), "work/A_2") == "A_1"
 
 
@@ -879,13 +930,15 @@ def _commit_in(slot_dir, name):
 
 @pytest.fixture
 def pool(proj, tmp_path, monkeypatch):
-    """실 bare + 슬롯 A_1·A_2(base main) — A_1 에 합쳐지지 않은 커밋 1개. (wp, bare)."""
+    """실 bare + 슬롯 A_1·A_2(base main·각각 작업 브랜치 A_1·A_2 에 앉힘) — A_1 에 합쳐지지 않은 커밋 1개. (wp, bare)."""
     _init_repo(proj)
     wp = bind_pool(monkeypatch, _load_wp_bound(proj))
     monkeypatch.setattr(areas_store, "_repo_protected", lambda _home, repo: ["main"])
     bare = _mk_real_bare(wp, "A", tmp_path)
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)   # A_1
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)   # A_2
+    _seat(wp, "work/A_1", "A_1")
+    _seat(wp, "work/A_2", "A_2")
     _commit_in(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1"), "wip.txt")
     return wp, bare
 
@@ -1073,21 +1126,14 @@ def test_real_git_preserved_branches_damaged_record_raises(family):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# create_slot 보존 브랜치 충돌 — 선-검출 fail-loud (T-0335·DI 교체 지점·hermetic)
+# create_slot 생성 argv — 브랜치 없는 슬롯 (T-1065·DI 교체 지점·hermetic)
 # ════════════════════════════════════════════════════════════════════════
 
 
 class _CreateBaseFakeGit:
-    """create_slot 작업 슬롯 경로 DI 교체 지점 mock — bare 검증·branch --list(전용 브랜치 잔존)·fetch/show-ref·
-    갈라진 커밋 해소(`rev-parse --verify <ref>^{commit}`)·worktree add.
+    """create_slot 작업 슬롯 경로 DI 교체 지점 mock — bare 검증·fetch/show-ref·worktree add."""
 
-    `slot_branch_exists` → `_slot_branch_exists` 의 `git branch --list --format=%(refname:short)
-    <branch>` 가 그 브랜치를 리스트(잔존·T-0335 선-검출 트리거)한다. False 면 빈 출력(미존재·정상
-    생성). 존재 시 브랜치명만 실은 평문 라인(`A_1\\n`·프리픽스/ANSI 없음)을 돌려준다.
-    """
-
-    def __init__(self, *, slot_branch_exists=False):
-        self.slot_branch_exists = slot_branch_exists
+    def __init__(self):
         self.calls: list[list] = []
 
     def __call__(self, argv: list) -> tuple[int, str]:
@@ -1096,17 +1142,6 @@ class _CreateBaseFakeGit:
             return (0, "true\n")
         if "rev-parse" in argv and "--verify" in argv and argv[-1] == "HEAD":
             return (0, "0123abc\n")
-        if argv[:2] == ["rev-parse", "--verify"] and argv[-1].endswith("^{commit}"):
-            return (0, "0123abc\n")
-        if argv[:2] == ["branch", "--list"]:
-            name = argv[-1]
-            return (0, f"{name}\n") if self.slot_branch_exists else (0, "")
-        if argv[:2] == ["fetch", "origin"]:
-            return (0, "")
-        if argv[:3] == ["show-ref", "--verify", "--quiet"]:
-            return (0, "")
-        if argv == ["symbolic-ref", "HEAD"]:
-            return (0, "refs/heads/A_1\n")
         return (0, "")
 
     def did(self, *prefix) -> bool:
@@ -1118,47 +1153,16 @@ def _mk_bare_dir(wp, repo):
     pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), repo).mkdir(parents=True, exist_ok=True)
 
 
-def test_create_slot_base_preexisting_branch_raises_slot_branch_exists(wp):
-    """create_slot(base=) 이 파려는 슬롯 전용 브랜치가 이미 존재하면 SlotBranchExists (선-검출·fail-loud)."""
+def test_create_slot_base_adds_detached_worktree_without_branch(wp):
+    """create_slot(base=) — 선검사·브랜치 생성·부모 기록 없이 `worktree add --detach <경로> origin/<base>` 한 번."""
     _mk_bare_dir(wp, "A")
-    git = _CreateBaseFakeGit(slot_branch_exists=True)
-    with pytest.raises(worktree_records.SlotBranchExists) as exc:
-        worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", init_submodules=False, git_runner=git)
-    assert (exc.value.branch, exc.value.base, exc.value.slot) == ("A_1", "develop", "work/A_1")
-    assert git.did("branch", "--list", "--format=%(refname:short)", "A_1")
-    assert not git.did("worktree", "add")
-    assert "orphan" not in str(exc.value).lower()
-    assert all(l.slot != "work/A_1" for l in pool_store.list_leases(pm_paths.home_at(wp.REPO)))
-
-
-def test_create_slot_base_no_preexisting_branch_proceeds(wp):
-    """대조 — 전용 브랜치 미존재면 선-검출 통과 → 정상 worktree add + 부모(base) 기록."""
-    _mk_bare_dir(wp, "A")
-    git = _CreateBaseFakeGit(slot_branch_exists=False)
+    git = _CreateBaseFakeGit()
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", init_submodules=False, git_runner=git)
     assert lease.slot == "work/A_1"
-    assert git.did("branch", "--list", "--format=%(refname:short)", "A_1")
-    assert git.did("worktree", "add", "--no-track", "-b", "A_1")
-    assert git.did("config", "branch.A_1.pm-parent", "develop")
-
-
-def test_create_slot_post_hoc_branch_exists_not_misattributed_orphan(wp):
-    """worktree add 가 'a branch named ... already exists' 로 죽으면 브랜치 진단(orphan 오귀인 아님)."""
-    _mk_bare_dir(wp, "A")
-
-    class _G(_CreateBaseFakeGit):
-        def __call__(self, argv):
-            if argv[:2] == ["worktree", "add"]:
-                self.calls.append(list(argv))
-                return (128, "fatal: a branch named 'A_1' already exists\n")
-            return super().__call__(argv)
-
-    git = _G(slot_branch_exists=False)
-    with pytest.raises(RuntimeError) as exc:
-        worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", init_submodules=False, git_runner=git)
-    msg = str(exc.value)
-    assert "A_1" in msg and "브랜치" in msg
-    assert "orphan" not in msg.lower()
+    assert [c for c in git.calls if c[:2] == ["worktree", "add"]] == [
+        ["worktree", "add", "--detach", str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")), "origin/develop"]]
+    assert not git.did("branch")
+    assert not git.did("config")
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -1333,11 +1337,11 @@ def test_cmd_remove_merged_branch_deleted_line(pc, monkeypatch, engine, capsys):
     assert config_slots.cmd_worktree_remove(pm_paths.home_at(pc.REPO), _ns()) == 0
     out = capsys.readouterr().out
     assert "브랜치 A_1 삭제 (부모 origin/main 에 다 합쳐짐)" in out
-    assert "SlotBranchExists" not in out
+    assert "보존됨" not in out
 
 
-def test_cmd_remove_unmerged_branch_preserved_lists_commits_origin_and_caveat(pc, monkeypatch, engine, capsys):
-    """보존(합쳐지지 않음) — 커밋 수·origin 반영 여부 한 줄 + 커밋 줄 + 재생성 캐비앗(switch 안내)."""
+def test_cmd_remove_unmerged_branch_preserved_lists_commits_and_origin(pc, monkeypatch, engine, capsys):
+    """보존(합쳐지지 않음) — 커밋 수·origin 반영 여부 한 줄 + 커밋 줄. 같은 번호 재생성 경고 줄은 없다(T-1065)."""
     deletion = _deletion(engine, action=worktree_records.BRANCH_PRESERVED, reason=worktree_records.BRANCH_REASON_UNMERGED,
                          parent="main", parent_ref="main", origin=worktree_records.ORIGIN_MISSING_TIP,
                          unmerged_commits=["abc1234 second", "def5678 first"])
@@ -1347,7 +1351,7 @@ def test_cmd_remove_unmerged_branch_preserved_lists_commits_origin_and_caveat(pc
     out = capsys.readouterr().out
     assert "브랜치 A_1 보존 (부모 main 에 합쳐지지 않은 커밋 2개 · origin 브랜치에 끝 커밋 없음)" in out
     assert "    abc1234 second\n    def5678 first\n" in out
-    assert "SlotBranchExists" in out and "worktree_pool.py switch <슬롯> A_1" in out
+    assert "재생성" not in out and "switch" not in out
 
 
 def test_cmd_remove_unmerged_commit_list_folds_over_limit(pc, monkeypatch, engine, capsys):

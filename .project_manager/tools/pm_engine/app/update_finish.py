@@ -1,4 +1,4 @@
-"""옛 자체 슬롯·세션 대여 기록, 위임 라운드 기록 파일 키, 추가 하네스 구획 표시, areas 자기 행의 갱신 후처리 (층: app)."""
+"""옛 자체 슬롯·세션 대여 기록, 슬롯 이름 브랜치, 위임 라운드 기록 파일 키, 추가 하네스 구획 표시, areas 자기 행의 갱신 후처리 (층: app)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,10 +6,12 @@ import json
 import re
 import shutil
 from pm_engine.app import areas_registry
-from pm_engine.domain import manifest_rules
+from pm_engine.domain import manifest_rules, worktree_records
+from pm_engine.infra import branch_store
 from pm_engine.infra import fs
 from pm_engine.infra import pm_paths
 from pm_engine.infra import pool_store
+from pm_engine.infra import worktree_git
 
 
 def fill_self_repo_row(effective_dest: Path, *, write: bool) -> None:
@@ -121,6 +123,48 @@ def idle_legacy_slot_session_rows(effective_dest: Path, *, write: bool) -> int:
             )
             fs.atomic_replace(tmp, records)
     return len(moved)
+
+
+def drop_slot_name_branches(effective_dest: Path, *, write: bool) -> int:
+    """갱신 반영 끝에 1회 — 옛 엔진이 슬롯마다 만들던 슬롯 이름 브랜치(`<repo>_<N>`)를 판정해 지운다.
+
+    옛 `create_slot` 은 슬롯과 같은 이름의 브랜치를 만들었고, 슬롯을 작업 브랜치로 옮긴 뒤 제거하면
+    그 브랜치와 `branch.<repo>_<N>.*` 설정이 공용 저장소에 남았다. 새 슬롯은 브랜치 없이 만들어지므로
+    남은 브랜치를 바꾼 쪽(갱신)이 정리한다.
+
+    후보는 `.repos/<repo>.git` 마다 이름이 `<repo>_<숫자>` 와 정확히 맞고 어느 작업 폴더도 체크아웃하지
+    않은 브랜치다. 판정은 슬롯 제거와 같은 `branch_store.delete_branch_by_rule` 이다(승인값 없음 —
+    합쳐지지 않은 커밋이 있거나 부모 기록이 없는 브랜치는 그 규칙이 보존한다·보존 기록은 쓰지 않는다).
+    판정마다 한 줄을 출력한다. `write=False`(dry-run)면 후보 이름만 알리고 git 에 쓰지 않는다.
+    반환값은 지운 브랜치 수(dry-run 은 후보 수)다. git 조회 실패와 `BranchParentError` 는 올린다.
+    """
+    home = pm_paths.home_at(Path(effective_dest))
+    total = 0
+    for repo, bare in worktree_git._discover_bares(home):
+        runner = worktree_git._real_git_runner(bare)
+        rc, out = runner(["for-each-ref", "--format=%(refname:short)", f"refs/heads/{repo}_*"])
+        if rc != 0:
+            raise RuntimeError(f"`git -C {bare} for-each-ref` 실패 (rc={rc}): {str(out).strip()[:200]}")
+        name_re = re.compile(rf"^{re.escape(repo)}_[1-9][0-9]*$")
+        names = [line.strip() for line in str(out).splitlines() if name_re.fullmatch(line.strip())]
+        if not names:
+            continue
+        rc, out = runner(["worktree", "list", "--porcelain"])
+        if rc != 0:
+            raise RuntimeError(f"`git -C {bare} worktree list` 실패 (rc={rc}): {str(out).strip()[:200]}")
+        checked_out = {w.branch for w in worktree_git._parse_worktree_porcelain(home, out) if w.branch}
+        candidates = [name for name in names if name not in checked_out]
+        if not write:
+            if candidates:
+                print(f"[dry-run] 슬롯 이름 브랜치 판정 예정 ({repo}): {', '.join(candidates)}")
+            total += len(candidates)
+            continue
+        for name in candidates:
+            deletion = branch_store.delete_branch_by_rule(home, name, repo=repo, git_runner=runner)
+            print(f"  슬롯 이름 브랜치 정리 ({repo}): {deletion.summary()}")
+            if deletion.action == worktree_records.BRANCH_DELETED:
+                total += 1
+    return total
 
 
 # 경로·키 글자를 여기 직접 둔다. 이 갱신기는 dest 의 다른 엔진 사본을 불러오지 않는다

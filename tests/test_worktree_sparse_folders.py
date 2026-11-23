@@ -262,18 +262,38 @@ def test_create_slot_with_folders_never_writes_the_full_tree(wp):
     ]
     assert order == sorted(order), git.calls
     add = next(call for call in git.calls if call[:2] == ["worktree", "add"])
-    assert add == ["worktree", "add", "--no-checkout", "--no-track", "-b", "A_1",
+    assert add == ["worktree", "add", "--no-checkout", "--detach",
                    str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")), "origin/main"]
 
     plain = _RecordingGit()
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=plain)
     add = next(call for call in plain.calls if call[:2] == ["worktree", "add"])
-    assert add == ["worktree", "add", "--no-track", "-b", "A_2",
+    assert add == ["worktree", "add", "--detach",
                    str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_2")), "origin/main"]
     assert not any(call[:1] in (["sparse-checkout"], ["ls-tree"], ["version"])
                    for call in plain.calls), plain.calls
     assert ["checkout", "--no-recurse-submodules"] not in plain.calls
     assert ["submodule", "update", "--init", "--recursive", "--force"] in plain.calls
+
+
+@_git_required
+def test_create_slot_with_folders_makes_no_branch(wp, tmp_path):
+    """지정 폴더 슬롯 생성(실 git) — 브랜치 없이 만들고 지정 폴더만 체크아웃하며, 공용 저장소에 브랜치·
+    `branch.*` 설정을 만들지 않는다 (T-1065 불변식 1). 생성 argv(`worktree add --no-checkout --detach`)는
+    `test_create_slot_with_folders_never_writes_the_full_tree` 가 본다."""
+    bare = _make_bare(wp, _make_origin(tmp_path))
+    config_before = subprocess.run([_GIT, "-C", str(bare), "config", "--get-regexp", r"^branch\."],
+                                   capture_output=True, text=True).stdout
+
+    lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False,
+                                      folders=["a"])
+
+    slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
+    assert _git_rc(slot_dir, "symbolic-ref", "-q", "HEAD") != 0
+    assert (slot_dir / "a/x").is_file() and not (slot_dir / "b/y").exists()
+    assert _git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/A_*").strip() == ""
+    assert subprocess.run([_GIT, "-C", str(bare), "config", "--get-regexp", r"^branch\."],
+                          capture_output=True, text=True).stdout == config_before
 
 
 @_git_required
@@ -533,7 +553,7 @@ def test_empty_submodule_directory_is_uninitialized_not_dev(wp, tmp_path, monkey
     _git(origin, "submodule", "add", "-q", str(tmp_path / "sub-origin"), "a/newsub")
     _git(origin, "commit", "-qm", "new submodule")
     _git(pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), "A"), "fetch", "origin")
-    _git(pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), "A"), "branch", "--no-track", "feat-newsub", "origin/feat-newsub")
+    _git(pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), "A"), "update-ref", "refs/heads/feat-newsub", "refs/remotes/origin/feat-newsub")
     branch_checkout.switch(pm_paths.home_at(wp.REPO), slots[0].slot, "feat-newsub", protected=[])
     assert (pm_paths.slot_path(pm_paths.home_at(wp.REPO), slots[0].slot) / "a/newsub/lib.txt").is_file()
     path = pm_paths.slot_path(pm_paths.home_at(wp.REPO), slots[1].slot)
@@ -557,6 +577,7 @@ def test_hand_widening_is_judged_like_any_empty_submodule(wp, tmp_path, monkeypa
     _make_bare(wp, _make_origin_with_submodules(tmp_path))
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", folders=["a"])
     path = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
+    _git(path, "checkout", "-q", "-b", "A_1")   # 새 슬롯은 브랜치 없이 만들어진다(T-1065) — 작업 브랜치에 앉힌다.
     before = _git(path, "symbolic-ref", "HEAD")
     assert branch_checkout.dev(pm_paths.home_at(wp.REPO), lease.slot, "c/subm", "feat-x")[0] == 1
     _git(path, "sparse-checkout", "add", "c")
@@ -666,6 +687,7 @@ def test_deinitialized_empty_directory_is_initialized_by_sync(wp, tmp_path, monk
     _make_bare(wp, _make_origin_with_submodules(tmp_path))
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main")
     path = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
+    _git(path, "checkout", "-q", "-b", "A_1")   # 새 슬롯은 브랜치 없이 만들어진다(T-1065) — 작업 브랜치에 앉힌다.
     _git(path, "submodule", "deinit", "-f", "c/subm")
     before = _git(path, "symbolic-ref", "HEAD")
     assert next(s for s in worktree_status.status(pm_paths.home_at(wp.REPO), slot=lease.slot)[0]["submodules"] if s.path == "c/subm").kind == "uninitialized"
@@ -771,6 +793,7 @@ def test_alloc_folder_validation_precedes_branch_checkout(wp, tmp_path):
     _make_bare(wp, _make_origin(tmp_path))
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     path = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
+    _git(path, "checkout", "-q", "-b", "A_1")   # 새 슬롯은 브랜치 없이 만들어진다(T-1065) — 작업 브랜치에 앉힌다.
     _git(path, "branch", "other")
     _git(path, "checkout", "other")
     (path / "only-other").mkdir()

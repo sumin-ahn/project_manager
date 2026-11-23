@@ -75,7 +75,7 @@ from test_release_cluster import (
     _import_multipm_home, _multirepo_cluster_commands, _multirepo_cluster_home, _pm_config,
 )
 from pm_engine.cli import import_cmd
-from test_fresh_adopter_runtime_smoke import _baseline_adopter
+from test_fresh_adopter_runtime_smoke import _baseline_adopter, _seat_task_folders
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -1210,6 +1210,8 @@ def _shared_board_adopter(tmp_path: Path, monkeypatch, *, folders: int) -> Path:
                               cwd=dest, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", env={**os.environ, **_CARD_IDENTITY_ENV})
         assert proc.returncode == 0, (step, proc.stdout[-1200:], proc.stderr[-1200:])
+    _seat_task_folders(dest, task=CARD_TASK, repo=repo, numbers=range(1, folders + 1),
+                       env={**os.environ, **_CARD_IDENTITY_ENV})
     return dest
 
 
@@ -1358,6 +1360,7 @@ def test_t0958_card_one_folder_code_change_borrows_second_folder(tmp_path):
                            text=True, encoding="utf-8", errors="replace",
                            env={**os.environ, **_CARD_IDENTITY_ENV})
     assert added.returncode == 0, added.stdout + added.stderr
+    _seat_task_folders(two, task=CARD_TASK, repo=repo, numbers=(2,), env={**os.environ, **_CARD_IDENTITY_ENV})
     work, integration = ("--repo", repo, "--slot", "2"), ("--repo", repo, "--slot", "1")
     tid = _created_ticket_id(
         _run_card_line(two, lines[("board.py", "new")], {'"<제목>"': '"code probe"'}, extra=work))
@@ -1391,6 +1394,8 @@ def test_t0958_card_multirepo_one_folder_each_closes_first_ticket(tmp_path):
     for step in (("task", "new", CARD_TASK), *(("alloc", name, "--task", CARD_TASK) for name in _MULTIREPO_REPOS)):
         proc = _pm_config(home, *step)
         assert proc.returncode == 0, (step, proc.stdout, proc.stderr)
+    for name in _MULTIREPO_REPOS:
+        _seat_task_folders(home, task=CARD_TASK, repo=name, numbers=(1,), parent="main")
     card = _render_command_card(home)
     alloc_warning = next(line for line in card.splitlines()
                          if line.strip().startswith("⚠") and "cluster new 전에" in line and "alloc" in line)
@@ -2052,6 +2057,7 @@ def _board_submodule_adopter(tmp_path: Path) -> Path:
     for step in (("worktree", "add", repo, "--user-ack", repo), ("task", "new", CARD_TASK),
                  ("alloc", repo, "--task", CARD_TASK)):
         _run_in(dest, *step, tool="pm_config.py")
+    _seat_task_folders(dest, task=CARD_TASK, repo=repo, numbers=(1,), env={**os.environ, **_SUBMODULE_ENV})
     return dest
 
 

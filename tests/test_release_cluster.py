@@ -50,6 +50,7 @@ from test_fresh_adopter_runtime_smoke import (
     _import_adopter,
     _live_env,
     _load_pm_import,
+    _seat_task_folders,
     _tickets_in,
 )
 from pm_engine.infra.harness import watchdog
@@ -1005,7 +1006,7 @@ def _multirepo_cluster_home(tmp_path: Path, harness: str) -> Path:
     """다중 저장소 묶음 시험 홈 — 저장소마다 작업 폴더 2개(통합 1번·작업 2번)를 묶음 시험 task 가 보유한다([[T-0958]]).
 
     `_import_multipm_home` 이 저장소마다 만든 첫 폴더에 `worktree add` 로 둘째 폴더를 더하고, task 를 만든 뒤
-    `alloc` 으로 네 폴더를 모두 빌린다(`_guided_adopter` 와 같은 안내 경로). 코드 변경의 머지는 base_branch 를
+    `alloc` 으로 네 폴더를 모두 빌려 작업 브랜치에 앉힌다(`_guided_adopter` 와 같은 안내 경로). 코드 변경의 머지는 base_branch 를
     든 폴더에서만 되므로 저장소마다 폴더 2개가 카드 흐름의 전제다.
     """
     home = _import_multipm_home(tmp_path, harness)
@@ -1019,6 +1020,10 @@ def _multirepo_cluster_home(tmp_path: Path, harness: str) -> Path:
             f"다중 저장소 묶음 시험 홈 {' '.join(step)} rc={proc.returncode}\n"
             f"stdout={proc.stdout[-600:]}\nstderr={proc.stderr[-600:]}"
         )
+    for repo in _MULTIREPO_REPOS:
+        _seat_task_folders(home, task=_RELEASE_CLUSTER_TASK, repo=repo,
+                           numbers=(_CLUSTER_INTEGRATION_SLOT, _CLUSTER_WORK_SLOT), parent="main",
+                           env={**os.environ, "PM_NONINTERACTIVE": "1"})
     return home
 
 

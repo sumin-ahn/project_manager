@@ -458,9 +458,9 @@ exit 0
 # (실측: v1.4.0 묶음 11커밋이 전부 `main` 에서).
 #
 # 로직: sidecar 보호목록에 `git symbolic-ref --short HEAD`(= 현재 브랜치)가 있으면
-# `PM_ALLOW_PROTECTED_COMMIT=1` 이 아닌 한 거부(exit 1). **detached HEAD 는 통과** —
-# symbolic-ref 가 rc≠0 이라 브랜치가 없다(readonly 공유 슬롯 시맨틱·0단계 main-참조 판정
-# 의 readonly carve-out 과 일치). 비보호 브랜치·sidecar 부재도 통과.
+# `PM_ALLOW_PROTECTED_COMMIT=1` 이 아닌 한 거부(exit 1). **브랜치 없는 HEAD 도 같은 승인값 없이는
+# 거부한다** — 새 슬롯은 브랜치 없이 만들어지고, 그 HEAD 에서 한 커밋은 뒤의 `task branch`·
+# `switch`·슬롯 제거 때 어느 브랜치에도 남지 않는다. 비보호 브랜치·sidecar 부재는 통과.
 #
 # **비커버(정직한 한계)**: `git commit --no-verify`(실측 통과)·merge 커밋
 # (`pre-merge-commit` 소관·실측 결과 돌지 않음)·rebase/cherry-pick/revert(sequencer 클래스·실측 통과).
@@ -483,25 +483,20 @@ protected_file="$hook_dir/protected"
 # 피하려 통과한다. 보호목록 미해소의 하드 fail-closed 백스톱은 pre-push가 담당한다.
 [ -f "$protected_file" ] || exit 0
 
-# 현재 브랜치. **detached HEAD 는 통과** — symbolic-ref 가 rc≠0(브랜치 없음)이고, readonly
-# 공유 슬롯 시맨틱(0단계 readonly carve-out)과 일치시킨다.
+# 현재 브랜치. 브랜치 없는 HEAD(symbolic-ref rc≠0)와 판정 불가는 한 분기로 거부한다 — 그 HEAD 의
+# 커밋은 어느 브랜치에도 남지 않는다. 사용자 명시 OK(PM_ALLOW_PROTECTED_COMMIT=1)만 통과.
 if ! command -v git >/dev/null 2>&1; then
     echo "[pm 보호 가드] 현재 브랜치 판정에 필요한 git 명령을 찾을 수 없어 commit 거부." >&2
     exit 1
 fi
 branch=$(git symbolic-ref -q --short HEAD 2>/dev/null)
 branch_rc=$?
-if [ "$branch_rc" -eq 1 ]; then
-    # symbolic-ref rc1은 정상 detached HEAD일 때만 통과한다. 저장소/HEAD까지 읽을 수 없는
-    # 손상을 detached로 오인하지 않도록 commit 객체 해소를 추가 확인한다.
-    git rev-parse --verify 'HEAD^{commit}' >/dev/null 2>&1 || {
-        echo "[pm 보호 가드] detached HEAD 여부를 확인할 수 없어 commit 거부." >&2
-        exit 1
-    }
-    exit 0
-fi
 if [ "$branch_rc" -ne 0 ] || [ -z "$branch" ]; then
-    echo "[pm 보호 가드] 현재 브랜치를 판정할 수 없어 commit 거부." >&2
+    [ "$PM_ALLOW_PROTECTED_COMMIT" = "1" ] && exit 0
+    echo "[pm 보호 가드] 브랜치 없는 HEAD 에서의 commit 거부 — 이 커밋은 어느 브랜치에도 남지 않는다." >&2
+    echo "  새 작업 브랜치: pm-config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>" >&2
+    echo "  기존 브랜치로: worktree_pool.py switch <슬롯> <브랜치>" >&2
+    echo "  사용자 명시 OK 면: PM_ALLOW_PROTECTED_COMMIT=1 git commit ..." >&2
     exit 1
 fi
 

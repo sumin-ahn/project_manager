@@ -1193,9 +1193,9 @@ def test_create_slot_adds_worktree_and_submodule_init(wp):
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git)
     assert lease.slot == "work/A_1"
     assert lease.state == "idle"
-    # 작업 슬롯은 슬롯 전용 브랜치 `A_1` 을 base 에서 파고 부모를 git config 에 기록한다.
-    assert git.did("worktree", "add", "--no-track", "-b", "A_1")
-    assert git.did("config", "branch.A_1.pm-parent", "main")
+    # 작업 슬롯은 브랜치 없이(--detach) base 끝 커밋에서 시작하고 git 설정을 쓰지 않는다.
+    assert git.did("worktree", "add", "--detach")
+    assert not [c for c in git.calls if c[:1] == ["config"]]
     # `--force`: bare 에서 만든 fresh 슬롯의 worktree+submodule edge 강제 init(T-0067).
     assert git.did("submodule", "update", "--init", "--recursive", "--force")
     assert pool_store.list_leases(pm_paths.home_at(wp.REPO))[0].slot == "work/A_1"
@@ -1439,16 +1439,15 @@ def test_create_slot_bare_validation_uses_injected_runner(wp):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# create_slot base 브랜치 — 슬롯 브랜치를 base 에서 파생 (T-0075)
+# create_slot base 브랜치 — 슬롯을 base 끝 커밋에서 브랜치 없이 시작 (T-0075·T-1065)
 # ════════════════════════════════════════════════════════════════════════
 
 
-def test_create_slot_base_derives_slot_branch(wp):
-    """create_slot(base=) → fetch origin 후 `worktree add -b <repo>_<N> <path> origin/<base>` (T-0075·T-0274).
+def test_create_slot_base_starts_detached_at_origin_base(wp):
+    """create_slot(base=) → fetch origin 후 `worktree add --detach <path> origin/<base>` (T-0075·T-0274·T-1065).
 
-    base 가 주어지면 먼저 `fetch origin`(T-0274) 후 슬롯 브랜치 `<repo>_<N>`(슬롯 식별자·
-    T-0072 일치)를 *`origin/<base>` 최신에서 파생*한다 — bare HEAD 도 로컬 동결 head 도 아닌
-    origin 최신에서 슬롯 작업 브랜치를 판다. 주입 git_runner 로 정확한 argv 를 검증한다.
+    base 가 주어지면 먼저 `fetch origin`(T-0274) 후 슬롯을 *`origin/<base>` 최신 커밋에서 브랜치 없이*
+    시작한다 — bare HEAD 도 로컬 동결 head 도 아닌 origin 최신. 주입 git_runner 로 정확한 argv 를 검증한다.
     """
     _mk_bare_placeholder(wp, "A")
     git = FakeGit()   # fetch_rc=0·origin_has_base=True → origin/develop 해소
@@ -1456,11 +1455,11 @@ def test_create_slot_base_derives_slot_branch(wp):
     assert lease.slot == "work/A_1"
     # fetch 가 worktree add 전에 불렸다(origin 최신 갱신).
     assert git.did("fetch", "origin")
-    # 정확한 argv — 슬롯 브랜치 이름은 `A_1`(work/ 접두 없음·슬롯 식별자), 파생 기준=origin/develop.
-    # `--no-track` = remote-tracking ref 파생 시 git autoSetupMerge 자동 upstream 설정 억제(슬롯=작업스트림).
+    # 정확한 argv — 브랜치 없이 시작 기준=origin/develop. 브랜치·git 설정을 만들지 않는다.
     add_calls = [c for c in git.calls if c[:2] == ["worktree", "add"]]
-    assert add_calls == [["worktree", "add", "--no-track", "-b", "A_1",
+    assert add_calls == [["worktree", "add", "--detach",
                           str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")), "origin/develop"]]
+    assert not [c for c in git.calls if c[:1] == ["config"]]
 
 
 def test_create_slot_base_fetches_before_worktree_add(wp):
@@ -1477,14 +1476,14 @@ def test_create_slot_base_fetch_failure_falls_back_to_local(wp, capsys):
     """base 파생 — fetch 실패(오프라인)면 경고 + 로컬 `<base>` 대체·슬롯 생성 성공 (T-0274·fail-soft).
 
     fetch rc≠0 이면 origin/<base> 를 신뢰하지 않고(stale/부재 가능) 로컬 `<base>`(동결 head)에서
-    슬롯을 판다 — worktree add 핵심 부작용은 보존한다(슬롯 생성 계속).
+    슬롯을 시작한다 — worktree add 핵심 부작용은 보존한다(슬롯 생성 계속).
     """
     _mk_bare_placeholder(wp, "A")
     git = FakeGit(fetch_rc=1)   # fetch 실패
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", git_runner=git)
     assert lease.slot == "work/A_1"          # 슬롯 생성은 계속(fail-soft)
     add_calls = [c for c in git.calls if c[:2] == ["worktree", "add"]]
-    assert add_calls == [["worktree", "add", "--no-track", "-b", "A_1",
+    assert add_calls == [["worktree", "add", "--detach",
                           str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")), "develop"]]   # 로컬 <base> 대체(origin/develop 아님)
     assert not git.did("show-ref")            # fetch 실패면 origin ref 판정 건너뜀
     assert "fetch origin" in capsys.readouterr().err
@@ -1494,7 +1493,7 @@ def test_create_slot_base_origin_ref_unresolvable_falls_back_to_local(wp):
     """base 파생 — fetch 성공해도 origin/<base> 미해소면 로컬 `<base>` 대체 (T-0274).
 
     refs/remotes/origin/<base> 가 없으면(구 bare·refspec 미보정 등) origin/<base> 파생이
-    불가하므로 로컬 `<base>` 에서 판다 — 슬롯 생성은 계속(회귀 0).
+    불가하므로 로컬 `<base>` 에서 시작한다 — 슬롯 생성은 계속(회귀 0).
     """
     _mk_bare_placeholder(wp, "A")
     git = FakeGit(fetch_rc=0, origin_has_base=False)   # fetch ok·origin ref 미해소
@@ -1502,39 +1501,20 @@ def test_create_slot_base_origin_ref_unresolvable_falls_back_to_local(wp):
     assert git.did("fetch", "origin")
     assert git.did("show-ref", "--verify", "--quiet", "refs/remotes/origin/develop")
     add_calls = [c for c in git.calls if c[:2] == ["worktree", "add"]]
-    assert add_calls == [["worktree", "add", "--no-track", "-b", "A_1",
+    assert add_calls == [["worktree", "add", "--detach",
                           str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")), "develop"]]   # 로컬 대체
 
 
-def test_create_slot_base_uses_no_track(wp):
-    """base 파생 — worktree add 에 `--no-track` 을 넣어 슬롯 브랜치 upstream 자동설정을 억제한다 (T-0274 결정·codex).
-
-    슬롯 브랜치 `<repo>_<N>` 는 작업스트림 컨테이너 — origin/<base>(remote-tracking ref)에서 `-b`
-    로 파면 git 기본 `branch.autoSetupMerge=true` 가 upstream 을 *자동* 설정한다. 엔진은 명시
-    `config` 를 안 하지만 그것만으론 자동설정을 못 막는다(mock argv 맹점·false green) → `--no-track`
-    이 유일한 방어선이다. 여기선 argv 에 `--no-track` 존재 + 명시 config 부재만 본다(git 의 실제
-    자동설정 억제는 실 git 백스톱 `test_real_git_create_slot_base_no_upstream_on_slot_branch` 가 검증).
-    """
-    _mk_bare_placeholder(wp, "A")
-    git = FakeGit()
-    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", git_runner=git)
-    add_calls = [c for c in git.calls if c[:2] == ["worktree", "add"]]
-    assert add_calls and "--no-track" in add_calls[0]      # 자동 upstream 억제(유일 방어선)
-    # 명시 tracking config 도 없음 — config 쓰기는 부모 기록 두 키뿐.
-    config_writes = [c for c in git.calls if c[:1] == ["config"]]
-    assert [c[1] for c in config_writes] == ["branch.A_1.pm-parent", "branch.A_1.pm-fork"]
-
-
-def test_create_slot_base_picks_next_free_number_in_branch_name(wp):
-    """base 파생 슬롯 브랜치 이름이 다음 빈 슬롯 번호를 따른다(`<repo>_<N>`·T-0075·T-0274)."""
+def test_create_slot_base_picks_next_free_number_in_slot_path(wp):
+    """base 시작 슬롯 경로가 다음 빈 슬롯 번호를 따른다(`<repo>_<N>`·T-0075·T-0274)."""
     _seed(wp, _lease(wp, slot="work/A_1", repo="A", session="x", state="leased"))
     _mk_bare_placeholder(wp, "A")
     git = FakeGit()
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", git_runner=git)
     assert lease.slot == "work/A_2"
     add_calls = [c for c in git.calls if c[:2] == ["worktree", "add"]]
-    # 슬롯 번호 2 → 브랜치 이름 `A_2`, 파생 기준=origin/develop(T-0274), `--no-track` 명시.
-    assert add_calls == [["worktree", "add", "--no-track", "-b", "A_2",
+    # 슬롯 번호 2 → 경로 `work/A_2`, 시작 기준=origin/develop(T-0274), 브랜치 없음.
+    assert add_calls == [["worktree", "add", "--detach",
                           str(pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_2")), "origin/develop"]]
 
 
@@ -2069,6 +2049,19 @@ class GitCommandError(subprocess.CalledProcessError):
         return "\n".join(parts)
 
 
+def _seat_on_work_branch(wp, slot: str, parent: str, branch: str = "A_1") -> None:
+    """시험 준비 — 브랜치 없이 만든 슬롯을 작업 브랜치 `branch`(부모=`parent`·갈라진 커밋=현재 HEAD)에 앉힌다.
+
+    슬롯 생성은 브랜치를 만들지 않는다(T-1065). 작업 브랜치 위 동작을 보는 시험이 그 전제를 세운다 —
+    `git checkout -b` + 부모 기록(`record_branch_parent`) + 대여 기록의 git 상태 재기록."""
+    home = pm_paths.home_at(wp.REPO)
+    slot_dir = pm_paths.slot_path(home, slot)
+    _git(slot_dir, "checkout", "-q", "-b", branch)
+    fork = _git(slot_dir, "rev-parse", "HEAD").stdout.strip()
+    branch_store.record_branch_parent(branch, parent, fork, git_runner=worktree_git._real_git_runner(slot_dir))
+    slot_snapshot.record_git_snapshot(home, slot)
+
+
 def _git(cwd, *argv, env=None):
     """테스트용 실 git 헬퍼 — 실패는 rc·출력을 실은 `GitCommandError`·UTF-8 캡처."""
     e = _protection_env()
@@ -2247,7 +2240,7 @@ def test_real_git_create_slot_branch_checkout_and_release(proj, tmp_path):
     """실 git — create_slot 이 `.repos/<repo>.git` bare 컨텍스트로 슬롯 생성·branch checkout·반납.
 
     family bare(`.repos/A.git`)를 실제로 만들고(ADR-0011 §31), create_slot 이 그 bare 의
-    worktree 로 work/A_1 을 실제 만든다 — 폴더 존재·HEAD 가 슬롯 전용 브랜치 `A_1`·**family 내용
+    worktree 로 work/A_1 을 실제 만든다 — 폴더 존재·HEAD 가 브랜치 없음(T-1065)·**family 내용
     (multi-PM 아님)** 체크아웃·반납 후 idle 을 검증.
     """
     _init_repo(proj)  # proj = REPO(multi-PM) — bare 가 따로라 multi-PM은 worktree base 가 아님
@@ -2259,9 +2252,9 @@ def test_real_git_create_slot_branch_checkout_and_release(proj, tmp_path):
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
     assert slot_dir.is_dir(), "worktree 폴더가 실제로 안 생김"
 
-    # 그 worktree 의 현재 브랜치가 슬롯 전용 브랜치 `<repo>_<N>`.
+    # 그 worktree 는 브랜치 없이 시작한다(슬롯 이름 브랜치를 만들지 않는다).
     head = _git(slot_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    assert head == "A_1", f"worktree HEAD branch={head!r}"
+    assert head == "HEAD", f"worktree HEAD branch={head!r}"
 
     # 슬롯이 *family repo*(bare) 내용을 체크아웃했는지 — multi-PM이 아닌 family marker 가 보여야 한다.
     marker = slot_dir / "FAMILY_MARKER.txt"
@@ -2295,6 +2288,7 @@ def test_real_git_list_git_worktrees_and_reconcile(proj, tmp_path):
     _mk_real_bare(wp, "A", tmp_path)
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     assert lease.slot == "work/A_1"
+    _seat_on_work_branch(wp, lease.slot, "main")
 
     # (1) list_git_worktrees — 슬롯 worktree 를 branch 와 함께 열거(bare 원은 slot=None).
     wts = worktree_git.list_git_worktrees(pm_paths.home_at(wp.REPO), "A")
@@ -2338,6 +2332,8 @@ def test_real_git_switch_refuses_branch_checked_out_by_other_worktree(proj, tmp_
     holder = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     other = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
     assert holder.slot == "work/A_1" and other.slot == "work/A_2"
+    _seat_on_work_branch(wp, holder.slot, "main")
+    _seat_on_work_branch(wp, other.slot, "main", branch="A_2")
 
     # holder 에 커밋 1개를 더해 holder tip 을 caller HEAD 와 다른 커밋으로 만든다(검사 공허화 방지).
     holder_path = pm_paths.slot_path(pm_paths.home_at(wp.REPO), holder.slot)
@@ -2376,15 +2372,13 @@ def test_real_git_switch_refuses_branch_checked_out_by_other_worktree(proj, tmp_
 
 
 @_git_required
-def test_real_git_create_slot_base_derives_slot_branch_from_base(proj, tmp_path):
-    """실 git — create_slot(base=develop) 이 슬롯 브랜치 `A_1` 를 *develop tip 에서* 판다 (T-0075).
+def test_real_git_create_slot_base_starts_detached_at_base(proj, tmp_path):
+    """실 git — create_slot(base=develop) 이 슬롯을 *develop tip 에서* 브랜치 없이 시작한다 (T-0075·T-1065).
 
     family origin 에 `develop` 브랜치(main 보다 앞선 고유 커밋·DEV_ONLY 파일)를 만들고 bare
-    로 clone 한다. create_slot(base="develop") 후:
-      - 슬롯 브랜치는 `A_1`(슬롯 식별자) 이고
-      - 그 브랜치가 develop tip 에서 갈렸다 — `merge-base A_1 develop == develop tip`(develop 의
-        조상이 곧 A_1·즉 A_1 가 develop 에서 파생) 이고 main 의 develop-only 커밋이 슬롯에 보인다.
-    base 가 무시되면(bare HEAD=main) DEV_ONLY 가 안 보이고 merge-base 가 main 일 것 → 회귀 포착.
+    로 clone 한다. create_slot(base="develop") 후 슬롯 HEAD 는 브랜치가 없고(detached) develop tip
+    이며 develop-only 커밋이 슬롯에 보인다.
+    base 가 무시되면(bare HEAD=main) DEV_ONLY 가 안 보이고 HEAD 가 main 일 것 → 회귀 포착.
     """
     _init_repo(proj)
     wp = _load_wp_bound(proj)
@@ -2408,13 +2402,12 @@ def test_real_git_create_slot_base_derives_slot_branch_from_base(proj, tmp_path)
     assert lease.slot == "work/A_1"
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
 
-    # 슬롯 브랜치 = A_1(슬롯 식별자·base 는 develop 만 바뀜).
+    # 브랜치 없는 슬롯 — HEAD 는 브랜치를 가리키지 않는다.
     head = _git(slot_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    assert head == "A_1", f"슬롯 브랜치명={head!r}(슬롯 식별자 A_1 여야)"
+    assert head == "HEAD", f"슬롯이 브랜치 {head!r} 위에 있다(브랜치 없이 시작해야)"
 
-    # develop 에서 파생 — A_1 의 시작점이 develop tip(merge-base == develop tip).
-    mb = _git(slot_dir, "merge-base", "HEAD", "develop").stdout.strip()
-    assert mb == develop_tip, f"A_1 가 develop tip 에서 안 갈림: merge-base={mb!r} develop={develop_tip!r}"
+    # develop tip 에서 시작.
+    assert _git(slot_dir, "rev-parse", "HEAD").stdout.strip() == develop_tip
     # develop-only 파일이 슬롯에 보인다(bare HEAD=main 이면 안 보임 → base 무시 회귀 포착).
     assert (slot_dir / "DEV_ONLY.txt").exists(), \
         "develop-only 파일이 슬롯에 없음 — base=develop 이 무시되고 main(bare HEAD)에서 땄다"
@@ -2422,7 +2415,7 @@ def test_real_git_create_slot_base_derives_slot_branch_from_base(proj, tmp_path)
 
 @_git_required
 def test_real_git_create_slot_base_derives_from_origin_when_advanced(proj, tmp_path):
-    """실 git — origin 이 clone 이후 앞서면 create_slot(base=) 이 *origin 최신*에서 슬롯을 판다 (T-0274).
+    """실 git — origin 이 clone 이후 앞서면 create_slot(base=) 이 *origin 최신*에서 슬롯을 시작한다 (T-0274).
 
     T-0152 refspec 은 origin/* 만 갱신하고 로컬 `refs/heads/<base>` 는 clone 시점 동결이라,
     로컬 base 에서 파면 슬롯이 stale 하게 시작한다. 이 테스트는 clone 후 origin develop 을
@@ -2473,53 +2466,75 @@ def test_real_git_create_slot_base_derives_from_origin_when_advanced(proj, tmp_p
 
 
 @_git_required
-def test_real_git_create_slot_base_no_upstream_on_slot_branch(proj, tmp_path):
-    """실 git — origin/<base> 파생 슬롯 브랜치에 upstream 이 자동 설정되지 않는다 (T-0274 결정·codex 백스톱).
+def test_real_git_create_slot_makes_no_branch(proj, tmp_path):
+    """실 git — 작업 슬롯 생성은 공용 저장소에 브랜치와 `branch.*` 설정을 만들지 않는다 (T-1065 불변식 1).
 
-    `worktree add -b <slot> <path> origin/<base>` 는 remote-tracking ref 에서 브랜치를 파므로
-    git 기본 `branch.autoSetupMerge=true` 가 슬롯 브랜치에 upstream 을 *자동* 설정한다(슬롯=작업
-    스트림 결정 위반). 엔진의 `--no-track` 이 그걸 억제하는지 — mock argv 단언(명시 config 부재)이
-    못 잡는 git 의 자동설정을 실 git 로 백스톱한다: 슬롯 브랜치 `<slot>@{upstream}` 미해소(rc≠0) +
-    `branch.<slot>.remote` config 미설정.
+    슬롯 HEAD 는 브랜치가 없고(`symbolic-ref HEAD` rc≠0) `origin/main` 끝 커밋이다. `refs/heads/A_*` 는 0개이고
+    `branch.` 설정 줄 수는 생성 전과 같다(`autoSetupMerge=true` 여도 만들 브랜치가 없다). 옛 엔진은 여기서
+    `A_1` 브랜치와 `branch.A_1.pm-parent`·`pm-fork` 를 만들었다.
     """
     _init_repo(proj)
     wp = _load_wp_bound(proj)
-
-    # family origin: main + develop, bare = clone --bare + refspec 보정 + fetch(→ origin/develop 존재).
     origin = _init_repo(tmp_path / "A-origin")
-    _git(origin, "checkout", "-q", "-b", "develop")
-    (origin / "DEV.txt").write_text("d\n", encoding="utf-8")
-    _git(origin, "add", "DEV.txt")
-    _git(origin, "commit", "-q", "-m", "develop")
-    _git(origin, "checkout", "-q", "main")
     bare = pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), "A")
     bare.parent.mkdir(parents=True, exist_ok=True)
     _git(tmp_path, "clone", "--bare", "-q", str(origin), str(bare))
     _git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     _git(bare, "fetch", "-q", "origin")
-    # autoSetupMerge 기본 활성(git 기본값)임을 명시 — --no-track 이 없으면 upstream 이 걸릴 조건.
     _git(bare, "config", "branch.autoSetupMerge", "true")
+    config_before = _branch_config_lines(bare)
 
-    lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", init_submodules=False)
-    slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), "work/A_1")
+    lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
+
+    slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
     assert lease.slot == "work/A_1"
-    # 파생은 origin/develop 에서 됐다(파일 존재).
-    assert (slot_dir / "DEV.txt").exists()
+    assert subprocess.run([_GIT, "-C", str(slot_dir), "symbolic-ref", "-q", "HEAD"],
+                          capture_output=True).returncode != 0
+    assert _git(slot_dir, "rev-parse", "HEAD").stdout.strip() == \
+        _git(bare, "rev-parse", "refs/remotes/origin/main").stdout.strip()
+    assert _git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/A_*").stdout.strip() == ""
+    assert _branch_config_lines(bare) == config_before
 
-    # 슬롯 브랜치 `A_1@{upstream}` 이 미해소 — upstream 자동설정 안 됨(--no-track 효과).
-    up = subprocess.run(
-        [_GIT, "-C", str(slot_dir), "rev-parse", "--abbrev-ref", "A_1@{upstream}"],
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    assert up.returncode != 0, \
-        f"슬롯 브랜치 A_1 에 upstream 이 자동 설정됨(슬롯=작업스트림 위반): {up.stdout.strip()!r}"
-    # branch.A_1.remote config 도 미설정(자동 tracking 없음).
-    remote = subprocess.run(
-        [_GIT, "-C", str(bare), "config", "--get", "branch.A_1.remote"],
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    assert remote.returncode != 0, \
-        f"branch.A_1.remote 가 설정됨(슬롯 tracking 위반): {remote.stdout.strip()!r}"
+
+@_git_required
+def test_real_git_create_slot_failure_leaves_no_branch(proj, tmp_path):
+    """실 git — 생성이 하위 모듈 초기화에서 실패해 되돌린 뒤 공용 저장소에 브랜치·`branch.*` 설정이 0개이고,
+    재시도의 실패 사유는 원래 원인(`submodule init failed`)이다 (T-1065 불변식 1·둘째 도달 경로).
+
+    옛 엔진은 되돌리기가 작업 폴더만 지워 `A_1` 브랜치와 `branch.A_1.pm-parent`·`pm-fork` 가 남았고,
+    재시도가 "슬롯 전용 브랜치가 이미 존재" 로 막혔다(원래 원인이 가려짐)."""
+    _init_repo(proj)
+    wp = _load_wp_bound(proj)
+    origin = _init_repo(tmp_path / "A-origin")
+    head = _git(origin, "rev-parse", "HEAD").stdout.strip()
+    missing = tmp_path / "missing-sub-origin"
+    (origin / ".gitmodules").write_text(
+        f'[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = {missing.as_posix()}\n', encoding="utf-8")
+    _git(origin, "add", ".gitmodules")
+    _git(origin, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/sub")
+    _git(origin, "commit", "-q", "-m", "broken submodule")
+    bare = pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), "A")
+    bare.parent.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "clone", "--bare", "-q", str(origin), str(bare))
+    config_before = _branch_config_lines(bare)
+    home = pm_paths.home_at(wp.REPO)
+
+    for _attempt in range(2):
+        with pytest.raises(RuntimeError) as exc:
+            worktree_pool.create_slot(home, "A", base="main", init_submodules=True)
+        assert "submodule init failed" in str(exc.value)
+        assert "이미 존재" not in str(exc.value)
+        assert _git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/A_*").stdout.strip() == ""
+        assert _branch_config_lines(bare) == config_before
+        assert not pm_paths.slot_path(home, "work/A_1").exists()
+        assert pool_store.list_leases(home) == []
+
+
+def _branch_config_lines(git_dir: Path) -> "list[str]":
+    """공용 저장소의 `branch.*` 설정 줄(없으면 빈 목록)."""
+    out = subprocess.run([_GIT, "-C", str(git_dir), "config", "--get-regexp", r"^branch\."],
+                         capture_output=True, text=True, encoding="utf-8")
+    return sorted(out.stdout.splitlines())
 
 
 @_git_required
@@ -2555,7 +2570,7 @@ def test_real_git_create_slot_base_fetch_offline_falls_back_to_local(proj, tmp_p
     # 로컬 develop(동결 head)에서 팜 — develop 내용이 보인다.
     assert (slot_dir / "DEV_LOCAL.txt").exists()
     head = _git(slot_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    assert head == "A_1"                       # 슬롯 브랜치 식별자 유지
+    assert head == "HEAD"                      # 브랜치 없는 슬롯
 
 
 @_git_required
@@ -2586,6 +2601,7 @@ def test_real_git_reattach_resume_preserves_dirty(proj, tmp_path):
     _mk_real_bare(wp, "A", tmp_path)
 
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
+    _seat_on_work_branch(wp, lease.slot, "main")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
     # dirty 작업 — 미커밋 파일.
     (slot_dir / "wip.txt").write_text("work in progress\n", encoding="utf-8")
@@ -2854,7 +2870,7 @@ def test_create_slot_worktree_add_injected_runner_preserves_di_override(wp, monk
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git)
     assert lease.state == "idle"
     # 주입 runner 가 worktree add·submodule 둘 다 처리(인터랙티브 우회).
-    assert git.did("worktree", "add", "--no-track", "-b", "A_1")
+    assert git.did("worktree", "add", "--detach")
     assert git.did("submodule", "update", "--init", "--recursive", "--force")
 
 
@@ -3847,8 +3863,8 @@ def test_current_branch_real_git_reads_checked_out_branch(proj, tmp_path):
     _mk_real_bare(wp, "A", tmp_path)
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", init_submodules=False)
 
-    # 미주입(실경로) current_branch 가 실 worktree HEAD 를 읽는다.
-    assert worktree_git.current_branch(pm_paths.home_at(wp.REPO), lease.slot) == "A_1"
+    # 미주입(실경로) current_branch 가 실 worktree HEAD 를 읽는다 — 새 슬롯은 브랜치가 없다(None).
+    assert worktree_git.current_branch(pm_paths.home_at(wp.REPO), lease.slot) is None
 
     # 사용자가 슬롯서 직접 git checkout — current_branch 가 즉시 반영(기록 갱신 없이·드리프트 0).
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
@@ -5310,26 +5326,6 @@ def test_generated_commit_hook_missing_git_fails_closed(wp, tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
-def test_generated_commit_hook_git_failure_is_not_detached_head(wp, tmp_path):
-    """git이 모든 조회를 rc1로 실패해도 정상 detached HEAD로 오인하지 않고 거부한다."""
-    _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp, "A", ["main"], git_runner=FakeGit())
-    hook = wp.REPO_HOOKS_DIR / "A" / "pre-commit"
-    isolated_bin = _isolated_command_path(tmp_path / "commit-broken-git-bin", "sh")
-    broken_git = isolated_bin / "git"
-    broken_git.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    broken_git.chmod(0o755)
-
-    result = subprocess.run(
-        [shutil.which("sh"), str(hook)], cwd=tmp_path,
-        capture_output=True, text=True, env=_protection_env(PATH=str(isolated_bin)),
-    )
-
-    assert result.returncode != 0
-    assert "detached HEAD 여부" in result.stderr
-
-
-@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 def test_generated_commit_hook_empty_branch_name_fails_closed(wp, tmp_path):
     """symbolic-ref가 rc0이지만 빈 이름이면 비보호 브랜치로 흘려보내지 않는다."""
     _mk_bare_placeholder(wp, "A")
@@ -5346,7 +5342,7 @@ def test_generated_commit_hook_empty_branch_name_fails_closed(wp, tmp_path):
     )
 
     assert result.returncode != 0
-    assert "현재 브랜치를 판정할 수 없어" in result.stderr
+    assert "브랜치 없는 HEAD" in result.stderr
 
 
 @_git_required
@@ -5355,7 +5351,7 @@ def test_generated_commit_hook_real_git_rc128_fails_closed(wp, tmp_path):
     """실제 git의 브랜치 판정 rc128을 정상 detached로 오인하지 않는다.
 
     `git symbolic-ref` 는 detached(rc1) 와 "저장소가 아님"(rc128) 을 둘 다 rc≠0 으로 답한다.
-    훅은 앞을 통과, 뒤를 차단해야 한다. rc128 을 내는 자리는 **깨진 gitfile** 이다 —
+    훅은 둘 다 차단한다(T-1065 — 브랜치 없는 HEAD 와 판정 불가는 한 분기). rc128 을 내는 자리는 **깨진 gitfile** 이다 —
     `.git` 이 없는 곳을 찾아 올라가는 대신, 자기 트리가 스스로 "내 저장소는 여기"라고
     가리킨 곳이 없다고 선언한다. 실 git 이 실제로 rc128 로 답하므로 이 테스트가 지키는
     "실제 git 의 rc 규약" 검사가 그대로 남는다(PATH 대역·경계 env 를 쓰지 않는다).
@@ -5380,32 +5376,7 @@ def test_generated_commit_hook_real_git_rc128_fails_closed(wp, tmp_path):
     )
 
     assert result.returncode != 0
-    assert "현재 브랜치를 판정할 수 없어" in result.stderr
-
-
-@_git_required
-@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
-def test_generated_commit_hook_rejects_nonexistent_detached_head_object(wp, tmp_path):
-    """완전한 OID 모양의 HEAD라도 commit 객체가 존재하지 않으면 detached로 통과하지 않는다."""
-    _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp, "A", ["main"], git_runner=FakeGit())
-    hook = wp.REPO_HOOKS_DIR / "A" / "pre-commit"
-    wc = _init_repo(tmp_path / "wc-corrupt-detached")
-    head_oid = _git(wc, "rev-parse", "HEAD").stdout.strip()
-    missing_oid = "0" * len(head_oid)
-    (wc / ".git" / "HEAD").write_text(f"{missing_oid}\n", encoding="ascii")
-    assert subprocess.run(
-        [_GIT, "-C", str(wc), "rev-parse", "--verify", "HEAD"],
-        capture_output=True, text=True,
-    ).returncode == 0
-
-    result = subprocess.run(
-        [shutil.which("sh"), str(hook)], cwd=wc,
-        capture_output=True, text=True, env=_protection_env(),
-    )
-
-    assert result.returncode != 0
-    assert "detached HEAD 여부" in result.stderr
+    assert "브랜치 없는 HEAD" in result.stderr
 
 
 @_git_required
@@ -5420,19 +5391,59 @@ def test_generated_commit_hook_allows_feature_branch(wp, tmp_path):
     assert _run_commit_hook(hook, wc) == 0
 
 
+def _run_commit_hook_result(hook_path: Path, cwd: Path, *, allow: bool) -> subprocess.CompletedProcess:
+    """생성 pre-commit 훅을 sh 로 직접 실행한 결과(rc·stderr) — `_run_commit_hook` 과 같은 env 규칙."""
+    env = _protection_env()
+    if allow:
+        env["PM_ALLOW_PROTECTED_COMMIT"] = "1"
+    else:
+        env.pop("PM_ALLOW_PROTECTED_COMMIT", None)
+    return subprocess.run(["sh", str(hook_path)], cwd=str(cwd), capture_output=True, text=True, env=env)
+
+
 @_git_required
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
-def test_generated_commit_hook_allows_detached_head(wp, tmp_path):
-    """생성 pre-commit 훅 직접 실행 — detached HEAD 는 통과(rc 0) (T-0415·ADR-0071).
+def test_generated_commit_hook_refuses_branchless_head(wp, tmp_path):
+    """생성 pre-commit 훅 직접 실행 — 브랜치 없는 HEAD 의 commit 을 거부한다 (T-1065 보정 R2·ADR-0071 개정).
 
-    readonly 공유 슬롯 시맨틱 — 0단계 main-참조 판정(`_phase0_protected_reject`)의 readonly
-    carve-out 과 일치시킨다. detached 는 `git symbolic-ref` 가 rc≠0(브랜치 없음)이라, 보호
-    브랜치 sha 위에 서 있어도 브랜치 이름이 없으므로 판정 대상이 아니다."""
+    새 슬롯은 브랜치 없이 만들어지고, 그 HEAD 에서 한 커밋은 뒤의 `task branch`·`switch`·슬롯 제거 때
+    어느 브랜치에도 남지 않는다. 보호 브랜치가 아닌 sha 위 detached 도 거부한다. 거부 문구는 작업 브랜치를
+    만드는 명령·기존 브랜치로 옮기는 명령·승인값을 싣는다."""
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp, "A", ["main"], git_runner=FakeGit())
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-commit"
     wc = _init_repo(tmp_path / "wc")
-    _git(wc, "checkout", "-q", "--detach", "HEAD")   # 보호 브랜치 sha 위 detached
+    _git(wc, "checkout", "-q", "-b", "work/x")
+    _git(wc, "commit", "-q", "--allow-empty", "-m", "feature tip")
+    _git(wc, "checkout", "-q", "--detach", "HEAD")   # 비보호 sha 위 detached
+    assert subprocess.run([_GIT, "-C", str(wc), "symbolic-ref", "-q", "HEAD"],
+                          capture_output=True).returncode != 0
+
+    result = _run_commit_hook_result(hook, wc, allow=False)
+
+    assert result.returncode == 1, result.stderr
+    assert "브랜치 없는 HEAD" in result.stderr
+    assert "task branch" in result.stderr
+    assert "worktree_pool.py switch" in result.stderr
+    assert "PM_ALLOW_PROTECTED_COMMIT=1" in result.stderr
+
+
+@_git_required
+@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
+def test_generated_commit_hook_branchless_head_passes_with_user_ack(wp, tmp_path):
+    """역방향 — 브랜치 없는 HEAD 라도 `PM_ALLOW_PROTECTED_COMMIT=1`(사용자 명시 OK)이면 통과하고,
+    같은 트리를 작업 브랜치에 앉히면 승인값 없이 통과한다 (T-1065 보정 R2)."""
+    _mk_bare_placeholder(wp, "A")
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit())
+    hook = wp.REPO_HOOKS_DIR / "A" / "pre-commit"
+    wc = _init_repo(tmp_path / "wc")
+    _git(wc, "checkout", "-q", "--detach", "HEAD")
+
+    acked = _run_commit_hook_result(hook, wc, allow=True)
+    assert acked.returncode == 0, acked.stderr
+    assert acked.stderr == ""
+
+    _git(wc, "checkout", "-q", "-b", "work/x")
     assert _run_commit_hook(hook, wc) == 0
 
 
@@ -7015,17 +7026,17 @@ def test_alloc_records_arrival_git_snapshot(wp):
     assert pool_store.list_leases(pm_paths.home_at(wp.REPO))[0].git["head"] == _NEW_SHA
 
 
-def test_create_slot_work_slot_records_parent_not_record_base(wp):
-    """작업 슬롯 create_slot(base=) → 부모는 git config 에 기록하고 기록 git.base 는 비운다.
+def test_create_slot_work_slot_writes_no_parent_and_no_record_base(wp):
+    """작업 슬롯 create_slot(base=) → 브랜치가 없어 부모 기록을 쓰지 않고 기록 git.base 도 비운다.
 
-    기록 base 는 readonly 슬롯이 따라가는 브랜치 전용이다 — 작업 브랜치의 부모 단일 진실은 git config.
+    기록 base 는 readonly 슬롯이 따라가는 브랜치 전용이다 — 작업 브랜치의 부모는 `task branch` 가 기록한다.
     """
     _mk_bare_placeholder(wp, "A")
-    git = FakeGit(head="A_1", head_sha=_NEW_SHA)   # 파생 슬롯은 브랜치 A_1 (head 모델)
+    git = FakeGit(head=None, head_sha=_NEW_SHA)   # 브랜치 없는 슬롯 (head 모델)
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="develop", git_runner=git)
     assert "base" not in lease.git
     assert lease.git["head"] == _NEW_SHA
-    assert git.config == {"branch.A_1.pm-parent": "develop", "branch.A_1.pm-fork": _NEW_SHA}
+    assert git.config == {}
 
 
 def test_release_clears_git_snapshot(wp):
@@ -8519,9 +8530,9 @@ def test_create_slot_readonly_detached_no_session_role_recorded(wp):
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git)  # base 있는 대조 세팅 위해 별도
     # 위는 일반 슬롯(대조) — 아래가 readonly 검증.
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", readonly=True, git_runner=git)
-    # detached 생성 — `git worktree add --detach <path> [ref]`(슬롯 전용 브랜치 -b 안 씀).
+    # detached 생성 — `git worktree add --detach <path> [ref]`(브랜치를 만들지 않는다).
     assert git.did("worktree", "add", "--detach")
-    assert not git.did("worktree", "add", "--no-track", "-b", "A_2")   # readonly 는 슬롯 브랜치 안 판다
+    assert not [c for c in git.calls if c[:2] == ["worktree", "add"] and "-b" in c]
     # 무소유 확정 — role="readonly"·session 없음(닫힘).
     assert lease.role == "readonly"
     assert lease.session == "" and worktree_records.lease_is_open(lease) is False
@@ -9406,6 +9417,7 @@ def test_real_git_rebase_onto_explicit_uses_given_ref_not_stale_origin(proj, tmp
     assert _git(bare, "rev-parse", "refs/remotes/origin/release").stdout.strip() != local_tip
 
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="release", init_submodules=False)
+    _seat_on_work_branch(wp, "work/A_1", "release")
     # 생성은 풀 확장이고 점유는 대여다 — rebase 는 내 명의 leased 슬롯에서만 돈다(T-0915).
     lease = worktree_pool.alloc(pm_paths.home_at(wp.REPO), "A", owner_task="me")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
@@ -9431,6 +9443,7 @@ def test_real_git_rebase_no_onto_prefers_local_when_origin_stale(proj, tmp_path,
     local_tip = _push_local_only_commit(tmp_path, bare, "release", label="r1")
 
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="release", init_submodules=False)
+    _seat_on_work_branch(wp, "work/A_1", "release")
     # 생성은 풀 확장이고 점유는 대여다 — rebase 는 내 명의 leased 슬롯에서만 돈다(T-0915).
     lease = worktree_pool.alloc(pm_paths.home_at(wp.REPO), "A", owner_task="me")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
@@ -9456,6 +9469,7 @@ def test_real_git_rebase_no_onto_prefers_local_when_origin_stale_stderr(proj, tm
     _push_local_only_commit(tmp_path, bare, "release", label="r1")
 
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="release", init_submodules=False)
+    _seat_on_work_branch(wp, "work/A_1", "release")
     # 생성은 풀 확장이고 점유는 대여다 — rebase 는 내 명의 leased 슬롯에서만 돈다(T-0915).
     lease = worktree_pool.alloc(pm_paths.home_at(wp.REPO), "A", owner_task="me")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
@@ -9482,6 +9496,7 @@ def test_real_git_rebase_no_onto_diverged_prefers_local_and_reports_two_counts(
 
     origin, bare = _mk_release_family(tmp_path, wp)
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="release", init_submodules=False)
+    _seat_on_work_branch(wp, "work/A_1", "release")
     # 생성은 풀 확장이고 점유는 대여다 — rebase 는 내 명의 leased 슬롯에서만 돈다(T-0915).
     lease = worktree_pool.alloc(pm_paths.home_at(wp.REPO), "A", owner_task="me")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
@@ -9527,6 +9542,7 @@ def test_real_git_rebase_no_onto_prefers_origin_when_advanced(proj, tmp_path, mo
 
     origin, bare = _mk_release_family(tmp_path, wp)
     worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="release", init_submodules=False)
+    _seat_on_work_branch(wp, "work/A_1", "release")
     # 생성은 풀 확장이고 점유는 대여다 — rebase 는 내 명의 leased 슬롯에서만 돈다(T-0915).
     lease = worktree_pool.alloc(pm_paths.home_at(wp.REPO), "A", owner_task="me")
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
@@ -9922,13 +9938,17 @@ def test_rebase_skip_reason_no_task_hint_for_slot_session_holder(wp):
 # 기록을 따라가는지, 원격·로컬 비교 ref 선택이 맞는지는 git 동작이라 실 git 으로 확인한다.
 
 
-def _family_slot(proj, tmp_path, *, base="main", **create_kwargs):
-    """실 git family(origin main+release·bare remote-tracking) + 슬롯 하나 — (wp, bare, lease, slot_dir, runner)."""
+def _family_slot(proj, tmp_path, *, base="main", seat=True, **create_kwargs):
+    """실 git family(origin main+release·bare remote-tracking) + 슬롯 하나 — (wp, bare, lease, slot_dir, runner).
+
+    `seat` 면 슬롯을 작업 브랜치 `A_1`(부모=base) 에 앉힌다(`_seat_on_work_branch`)."""
     _init_repo(proj)
     wp = _load_wp_bound(proj)
     _origin, bare = _mk_release_family(tmp_path, wp)
     lease = worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base=base, init_submodules=False, **create_kwargs)
     slot_dir = pm_paths.slot_path(pm_paths.home_at(wp.REPO), lease.slot)
+    if seat:
+        _seat_on_work_branch(wp, lease.slot, base)
     return wp, bare, lease, slot_dir, worktree_git._real_git_runner(slot_dir)
 
 
@@ -10090,13 +10110,14 @@ def test_read_branch_parent_reads_records_once(wp):
 
 
 @_git_required
-def test_real_git_create_slot_records_parent_and_fork(proj, tmp_path):
-    """create_slot → 슬롯 브랜치 `A_1` 의 부모=base·분기 커밋=`origin/<base>` 끝 커밋(bare config)."""
-    wp, bare, lease, slot_dir, _runner = _family_slot(proj, tmp_path, base="release")
+def test_real_git_create_slot_records_no_parent(proj, tmp_path):
+    """create_slot(base=release) → 슬롯은 `origin/release` 끝 커밋에서 브랜치 없이 시작하고 부모 기록이 없다(T-1065)."""
+    wp, bare, lease, slot_dir, _runner = _family_slot(proj, tmp_path, base="release", seat=False)
     assert lease.slot == "work/A_1"
     origin_release = _head_sha(bare, "refs/remotes/origin/release")
     bare_runner = worktree_git._real_git_runner(bare)
-    assert branch_store.read_branch_parent("A_1", git_runner=bare_runner) == {"name": "release", "fork": origin_release}
+    assert branch_store.read_branch_parent("A_1", git_runner=bare_runner) is None
+    assert worktree_git.current_branch(pm_paths.home_at(wp.REPO), lease.slot) is None
     assert _head_sha(slot_dir) == origin_release
     assert "base" not in next(l for l in pool_store.list_leases(pm_paths.home_at(wp.REPO)) if l.slot == lease.slot).git
 
@@ -10248,7 +10269,7 @@ def test_real_git_slot_git_status_parent_children_stashes(proj, tmp_path):
 def test_real_git_readonly_slot_status_parent_from_lease_base(proj, tmp_path):
     """readonly 슬롯(브랜치 없음) status 부모는 기록 `lease.git.base`(따라가는 브랜치·detach 커밋)."""
     wp, _bare, lease, _slot_dir, _runner = _family_slot(proj, tmp_path, base="release",
-                                                         readonly=True)
+                                                         readonly=True, seat=False)
     base = next(l for l in pool_store.list_leases(pm_paths.home_at(wp.REPO)) if l.slot == lease.slot).git["base"]
     st = worktree_status.slot_git_status(pm_paths.home_at(wp.REPO), lease.slot)
     assert st["branch"] is None

@@ -25,7 +25,7 @@ def test_hook_artifact_bytes_and_paths_match(tmp_path):
     assert [a.content for a in actual[:3]] == [
         "main\n", f"{tmp_path.resolve()}\n", "release\npytest -q\n"]
     assert hashlib.sha256(actual[3].content.encode()).hexdigest() == '1034f7ecf5f1600bfe41d6e5526e71762c025a8c0b2180ca3af7217b6c70213a'
-    assert hashlib.sha256(actual[4].content.encode()).hexdigest() == '5611a9c2920efed728152bcc97392090130e6caab8d680a6b8fa564c385f46f2'
+    assert hashlib.sha256(actual[4].content.encode()).hexdigest() == '0cb0650e1df65cc5386c13bb32354f835dd01c5fc9eff85411068ab7ec10aa66'
     assert all(a.path.parent == pm_paths.repo_hooks_dir(home) / "repo" for a in actual)
 
 

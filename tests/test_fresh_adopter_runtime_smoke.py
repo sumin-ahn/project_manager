@@ -118,8 +118,33 @@ def _baseline_adopter(dest: Path) -> None:
     assert head.returncode == 0 and head.stdout.strip()
 
 
+def _seat_task_folders(dest: Path, *, task: str, repo: str, numbers, env: dict | None = None,
+                       parent: str | None = None) -> None:
+    """task 가 보유한 작업 폴더 `work/<repo>_<N>` 마다 엔진 경로(`pm-config task branch`)로 작업 브랜치를 만든다.
+
+    새 작업 폴더는 브랜치 없이 만들어지고(T-1065), 브랜치 없는 폴더에서 task 실행 명령은 `task branch` 명령을
+    싣고 멈춘다. 카드·라이브 시험의 준비 단계는 그 명령을 사람이 먼저 실행한 상태를 세운다 — 브랜치 이름은
+    `<repo>_<N>`, 부모는 `parent`(생략하면 홈의 현재 브랜치 — 설치가 자기 행 base 로 적은 값)다.
+    """
+    if parent is None:
+        head = subprocess.run(["git", "-C", str(dest), "symbolic-ref", "--short", "HEAD"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        assert head.returncode == 0, head.stderr
+        parent = head.stdout.strip()
+    pm_config = str(dest / ".project_manager" / "tools" / "pm_config.py")
+    for number in numbers:
+        slot = f"work/{repo}_{number}"
+        proc = subprocess.run(
+            [sys.executable, pm_config, "task", "branch", task, slot, f"{repo}_{number}",
+             "--from", parent],
+            cwd=dest, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=False, env=env)
+        assert proc.returncode == 0, (
+            f"task branch {slot} rc={proc.returncode}\nstdout={proc.stdout[-1200:]}\nstderr={proc.stderr[-1200:]}")
+
+
 def _guide_folders(dest: Path, *, task: str, folders: int) -> None:
-    """설치된 채택자에 기준 커밋을 만들고 안내 명령으로 task 의 작업 폴더 `folders` 개를 만든다.
+    """설치된 채택자에 기준 커밋을 만들고 안내 명령으로 task 의 작업 폴더 `folders` 개를 만들어 작업 브랜치에 앉힌다.
 
     사람이 승인값을 주는 단계(`worktree add --user-ack`)라 라이브 LLM 이 아니라 host 가 실행한다.
     """
@@ -143,6 +168,7 @@ def _guide_folders(dest: Path, *, task: str, folders: int) -> None:
             f"안내 경로 {' '.join(step)} rc={proc.returncode}\n"
             f"stdout={proc.stdout[-1200:]}\nstderr={proc.stderr[-1200:]}"
         )
+    _seat_task_folders(dest, task=task, repo=repo, numbers=range(1, folders + 1), env=environment)
 
 
 # 발행 귀속 task — 작업 폴더 준비(사람 승인 단계)는 host 가 `_guide_folders` 로 마친다.
