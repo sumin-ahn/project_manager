@@ -143,6 +143,8 @@ def _forbid_execution(monkeypatch) -> None:
         tokens = shlex.split(argv) if isinstance(argv, str) else [str(token) for token in argv]
         if any(Path(token).name == "pytest" for token in tokens):   # `pytest …`·`python -m pytest …`
             raise AssertionError(f"pytest 하위 프로세스 호출: {argv}")
+        if any("SystemExit" in token for token in tokens):         # 시험이 정한 검증 명령(`_exit(N)`).
+            raise AssertionError(f"검증 명령 직접 실행: {argv}")
         return real_run(argv, *args, **kwargs)
 
     monkeypatch.setattr(verification, "run", refuse)
@@ -207,6 +209,19 @@ def test_slot_record_state_reads_walk_records_and_the_later_one_wins(split):
     assert _state(split, "work/app_1", command=_exit(1)).state == "red"
 
 
+def test_slot_record_state_walk_record_newer_than_single_wins(split):
+    """단일 기록이 더 오래되고 순회 기록이 더 늦으면 순회 기록을 읽는다."""
+    _verify(split, "app", f"command: {_exit(0)}")
+    _verify(split, "lib", f"command: {_exit(0)}")
+    _verify(split, "work/app_1", f"command: {_exit(1)}")
+    assert _run_regression(split, "--cwd", str(split.slot)) == 1    # 단일 기록 red.
+    record = json.loads(split.flag.read_text(encoding="utf-8"))
+    split.flag.write_text(json.dumps({**record, "ts": "2000-01-01T00:00:00+00:00"}), encoding="utf-8")
+    _verify(split, "work/app_1", f"command: {_exit(0)}")
+    assert _run_regression(split) == 0                               # 순회(작업공간 기록) green.
+    assert _state(split, "work/app_1", command=_exit(0)).state == "green"
+
+
 def test_slot_record_state_folder_gone_is_stale_head(split):
     _verify(split, "work/app_1", f"command: {_exit(0)}")
     assert _run_regression(split, "--cwd", str(split.slot)) == 0
@@ -258,6 +273,30 @@ def test_upsert_verify_line_replaces_inserts_appends_and_keeps_crlf():
     assert handoff_text.upsert_verify_line(old_entry, line) == (
         f"## h\n- pending user intent: x\n{line}\n- 회귀/incident: 없음\n")
     assert handoff_text.upsert_verify_line("## h\n- 메모", line) == f"## h\n- 메모\n{line}\n"
+
+
+@pytest.mark.parametrize("label,upsert", [
+    (handoff_text.DIRTY_ACK_ENTRY_LABEL, handoff_text.upsert_dirty_ack_line),
+    ("- 검증", handoff_text.upsert_verify_line),
+], ids=["ack", "verify"])
+@pytest.mark.parametrize("case", ["replace", "insert", "append", "crlf"])
+def test_machine_line_upsert_puts_both_kinds_in_the_same_place(label, upsert, case):
+    """검증 줄과 dirty-tree ack 줄은 같은 자리 규칙이다 — 교체·`- 회귀/incident:` 앞 삽입·끝 붙임·CRLF 유지."""
+    new_line = f"{label}: 새 값"
+    arg = "새 값" if upsert is handoff_text.upsert_dirty_ack_line else new_line
+    if case == "replace":
+        entry, newline = f"## h\n{label}: 옛 값\n- 회귀/incident: 없음\n", "\n"
+        expected = f"## h\n{new_line}\n- 회귀/incident: 없음\n"
+    elif case == "insert":
+        entry, newline = "## h\n- pending user intent: x\n- 회귀/incident: 없음\n", "\n"
+        expected = f"## h\n- pending user intent: x\n{new_line}\n- 회귀/incident: 없음\n"
+    elif case == "append":
+        entry, newline = "## h\n- 메모", "\n"
+        expected = f"## h\n- 메모\n{new_line}\n"
+    else:
+        entry, newline = f"## h\r\n{label}: 옛 값\r\n- 회귀/incident: 없음\r\n", "\r\n"
+        expected = f"## h\r\n{new_line}\r\n- 회귀/incident: 없음\r\n"
+    assert upsert(entry, arg, newline) == expected
 
 
 def test_new_skeleton_carries_the_engine_line_and_no_count_instruction():
@@ -444,6 +483,15 @@ def test_bootstrap_json_has_verify_and_no_pytest_key(split, tmp_path, monkeypatc
     ]}
 
 
+def test_bootstrap_skips_areas_rows_without_repo_name(split, tmp_path, monkeypatch):
+    """repo 칸이 빈 areas.md 행은 정하지 않은 저장소가 아니다 — 이름 없는 줄·정하는 명령을 내지 않는다."""
+    areas = split.root / ".project_manager" / "areas.md"
+    areas.write_text(areas.read_text(encoding="utf-8") + "|  |  |  |  | me |  |  |  |  |\n", encoding="utf-8")
+    inst = bootstrap_cli.PmBootstrap(split.home, run_board_fn=lambda _args: (0, ""),
+                                     run_git_fn=lambda _args: (0, ""), log_file=tmp_path / "current.md")
+    assert inst._collect_verify([])["unset_repos"] == ["app", "lib"]
+
+
 def test_bootstrap_stored_repo_notation_error_stops(split, tmp_path, monkeypatch, capsys):
     _areas(split.root, lib_verify="user")
     _forbid_execution(monkeypatch)
@@ -457,6 +505,13 @@ def test_bootstrap_rejects_the_removed_option():
     with pytest.raises(SystemExit) as exc:
         bootstrap_cli.build_parser().parse_args(["--task", TASK, "--with-pytest"])
     assert exc.value.code == 2
+
+
+def test_forbid_execution_refuses_the_verify_command_itself(monkeypatch):
+    """대역이 시험의 검증 명령을 셸로 바로 띄우는 것도 막는다 — 실행 0회 단언의 빈 자리가 없다."""
+    _forbid_execution(monkeypatch)
+    with pytest.raises(AssertionError, match="검증 명령 직접 실행"):
+        subprocess.run(_exit(0), shell=True)
 
 
 # ── 지운 이름 ──────────────────────────────────────────────────────────────

@@ -23,7 +23,6 @@ from pathlib import Path
 
 import pytest
 from _slot_seed import SLOT, seed_areas, seed_slot
-from pm_engine.app import slot_resolution
 
 TASK = "alpha"
 
@@ -159,33 +158,6 @@ def _bare_handoff(handoff, tmp_path: Path):
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text('# pm_playbook\n', encoding='utf-8')
     return (pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook), log_file)
-
-
-
-
-
-
-# ── 해소 슬롯 threading 일관성 — pm_state·회귀cwd·handoff entry 한 슬롯 (codex round2) ──
-# bare handoff 가 default-1/idle-필터 슬롯을 한 번 해소해 실행 슬롯에 박으면, downstream
-# 전부(pm_state read 위치·회귀 cwd·entry worktree 줄)가 *같은* 슬롯을 일관되게 쓴다. 특히
-# self-split(② 홈엔 tests/ 없음)에서 회귀 cwd 가 활성 worktree(slot1)로 가야 한다(REPO 대체 X).
-
-def _bare_handoff_capturing_cwd(handoff, tmp_path: Path):
-    'pm_state 미주입 PmHandoff — run_pytest stub 이 _regression_cwd(self._worktree_slot)를 캡처.'
-    home = pm_paths.home_at(tmp_path)
-    log_file = tmp_path / '.project_manager' / 'wiki' / 'log' / 'current.md'
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    log_file.write_text('# log\n', encoding='utf-8')
-    playbook = tmp_path / 'pm_playbook.md'
-    playbook.write_text('# pm_playbook\n', encoding='utf-8')
-    captured = {}
-    def _capture_pytest():
-        captured['cwd'] = slot_resolution._regression_cwd(pm_paths.home_at(home.root), inst._worktree_slot)
-        return (0, '1 passed in 0.01s')
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
-    return (inst, log_file, captured)
-
-
 
 
 

@@ -271,26 +271,6 @@ def test_dirty_tree_blocks_with_rc1_and_file_list(hf, tmp_path, monkeypatch, cap
     assert "--ack-dirty" in captured.err
 
 
-def test_dirty_check_runs_before_regression(hf, tmp_path, monkeypatch, capsys):
-    """검사는 회귀([1/7]) **앞**이다 — 차단 시 pytest 는 호출조차 되지 않는다.
-
-    판정은 git 조회 몇 번인데 회귀는 수 분이다. 뒤에 두면 "커밋만 하면 될" PM 이 회귀 한 판을
-    통째로 기다린 뒤에야 차단 사유를 본다.
-    """
-    calls: list[str] = []
-    inst, _log = _make_handoff(
-        hf, tmp_path, monkeypatch,
-        git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
-    )
-    inst._run_pytest_fn = lambda: (calls.append("pytest"), (0, "1 passed\n"))[1]
-
-    rc = _run_handoff(inst, dry_run=False)
-
-    assert rc == 1
-    assert calls == []                      # 회귀 미실행.
-    assert "[1/7] 회귀 측정" not in capsys.readouterr().out
-
-
 def test_dirty_block_touches_no_file(hf, tmp_path, monkeypatch):
     """차단은 **첫 mutation 전** — log 는 byte 불변·dashboard 는 생성조차 안 된다.
 

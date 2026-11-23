@@ -341,18 +341,21 @@ def upsert_dirty_ack_line(entry_text: str, note: str, newline: str = "\n") -> st
     entry 가 비어 표시 글도 끝줄도 없으면 `DirtyAckStampError` — 조용히 통과시키지 않는다
     (적어 둘 수 없으면 차단이 기본).
     """
-    line = f"{DIRTY_ACK_ENTRY_LABEL}: {note}"
-    existing = _DIRTY_ACK_LINE_RE.search(entry_text)
-    if existing is not None:
-        replacement = line + existing.group("cr")
-        return entry_text[:existing.start()] + replacement + entry_text[existing.end():]
-    marker = _INCIDENT_LINE_RE.search(entry_text)
-    if marker is not None:
-        return entry_text[:marker.start()] + line + newline + entry_text[marker.start():]
     if not entry_text.strip():
         raise DirtyAckStampError(
             "기존 handoff entry 가 비어 ack 사유를 기록할 자리가 없다"
         )
+    return _upsert_machine_line(entry_text, _DIRTY_ACK_LINE_RE, f"{DIRTY_ACK_ENTRY_LABEL}: {note}", newline)
+
+
+def _upsert_machine_line(entry_text: str, line_re: re.Pattern, line: str, newline: str) -> str:
+    """기계 소유 줄 하나의 자리 규칙 — 있으면 교체(기존 줄의 CR 유지), 없으면 `- 회귀/incident:` 앞, 그것도 없으면 끝."""
+    existing = line_re.search(entry_text)
+    if existing is not None:
+        return entry_text[:existing.start()] + line + existing.group("cr") + entry_text[existing.end():]
+    marker = _INCIDENT_LINE_RE.search(entry_text)
+    if marker is not None:
+        return entry_text[:marker.start()] + line + newline + entry_text[marker.start():]
     suffix = "" if entry_text.endswith(("\n", "\r")) else newline
     return entry_text + suffix + line + newline
 
@@ -785,14 +788,7 @@ def verify_entry_line(items: list[tuple[str, str]], note: str | None = None) -> 
 
 def upsert_verify_line(entry_text: str, line: str, newline: str = "\n") -> str:
     """기존 handoff entry 의 검증 줄을 교체하거나(있으면) `- 회귀/incident:` 앞에 넣는다(멱등)."""
-    existing = _VERIFY_LINE_RE.search(entry_text)
-    if existing is not None:
-        return entry_text[:existing.start()] + line + existing.group("cr") + entry_text[existing.end():]
-    marker = _INCIDENT_LINE_RE.search(entry_text)
-    if marker is not None:
-        return entry_text[:marker.start()] + line + newline + entry_text[marker.start():]
-    suffix = "" if entry_text.endswith(("\n", "\r")) else newline
-    return entry_text + suffix + line + newline
+    return _upsert_machine_line(entry_text, _VERIFY_LINE_RE, line, newline)
 
 
 _PENDING_PUSH_BASELINE_REFS = ("@{upstream}", "origin/main")

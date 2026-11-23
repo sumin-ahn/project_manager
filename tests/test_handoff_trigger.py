@@ -32,7 +32,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from _pytest_summary import pytest_summary
 from pm_engine.infra import pre_push_hook
 
 from pm_engine.infra import conf_store

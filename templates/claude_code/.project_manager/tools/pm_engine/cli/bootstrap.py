@@ -217,6 +217,8 @@ class PmBootstrap:
         unset: list[str] = []
         for row in rows:
             repo = row.get("repo", "")
+            if not repo:   # repo 칸이 빈 행(옛 헤더 행 등)은 저장소가 아니다 — 다른 areas 소비자와 같은 거르기.
+                continue
             try:
                 value = verify_rules.parse(row.get("verify"), layer=verify_rules.LAYER_REPO)
             except verify_rules.VerifyNotationError as exc:

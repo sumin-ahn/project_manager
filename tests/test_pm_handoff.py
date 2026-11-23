@@ -1528,7 +1528,6 @@ def test_run_unregistered_task_fails_without_side_effects(hf, tmp_path, monkeypa
     home = pm_paths.home_at(tmp_path)
     log_file = tmp_path / 'current.md'
     dashboard_file = tmp_path / 'dashboard.md'
-    pytest_calls: list[bool] = []
     class _MissingTaskPool:
 
         @staticmethod
@@ -1548,7 +1547,6 @@ def test_run_unregistered_task_fails_without_side_effects(hf, tmp_path, monkeypa
     handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=tmp_path / 'unused-playbook.md', dashboard_file=dashboard_file)
     rc = handoff.run('not-registered', dry_run=False, user_ack='not-registered')
     assert rc != 0
-    assert pytest_calls == []
     assert not log_file.exists()
     assert not dashboard_file.exists()
     assert not (tmp_path / '.project_manager' / '.local' / 'tasks' / 'not-registered').exists()
@@ -1558,7 +1556,6 @@ def test_run_unregistered_task_fails_without_side_effects(hf, tmp_path, monkeypa
 def test_run_archived_task_fails_with_reopen_before_any_writes(hf, tmp_path, monkeypatch, capsys):
     home = pm_paths.home_at(tmp_path)
     archive = tmp_path / 'tasks' / '_ended' / 'mytask-20260827'
-    pytest_calls = []
     class ArchivedPool:
 
         @staticmethod
@@ -1576,7 +1573,7 @@ def test_run_archived_task_fails_with_reopen_before_any_writes(hf, tmp_path, mon
     bind_pool(monkeypatch, ArchivedPool())
     handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=tmp_path / 'unused.md', dashboard_file=tmp_path / 'dashboard.md')
     rc = handoff.run('mytask', dry_run=False, user_ack='mytask')
-    assert rc != 0 and pytest_calls == []
+    assert rc != 0
     assert not (tmp_path / 'current.md').exists()
     assert not (tmp_path / 'dashboard.md').exists()
     err = capsys.readouterr().err
