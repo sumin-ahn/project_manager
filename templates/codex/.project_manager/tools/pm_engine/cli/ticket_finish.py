@@ -7,7 +7,7 @@ import sys
 from pm_engine.app import slot_resolution
 from pm_engine.cli import cluster_close, finish_record
 from pm_engine.domain import identity_args
-from pm_engine.infra import areas_store, finish_store, lease_store, pm_paths
+from pm_engine.infra import areas_store, finish_store, pm_paths
 
 
 # ── PM-홈 worktree 오실행 가드 (쓰기-경로 전용) ─────────────────────────
@@ -83,13 +83,6 @@ def build_parser() -> argparse.ArgumentParser:
     # `--task` 는 멤버 `claimed_by` 와 대조하는 소유 확인 정체성이다 — 작업 트리는 묶음 기록의
     # 브랜치로 찾으므로 이 값으로 고르지 않는다. `--repo --slot` 은 복구 문 전용(복구할 제품 트리).
     identity_args.add_identity_args(parser)
-    parser.add_argument(
-        "--no-pytest",
-        action="store_true",
-        help=f"[1/5] 회귀 단계를 skip 한다 (측정은 {lease_store._runtime_skill_entry('pm-qa')} 등으로 "
-             "별도·board complete 는 --tests-pass 유지). 회귀 실행만 skip — 코드 트리 해소·"
-             "diff 측정·stage 는 그대로다.",
-    )
     return parser
 
 
@@ -98,7 +91,7 @@ def main(home, argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    # PM-홈 worktree 오실행 가드— 기록의 어떤 부작용(회귀/log append/complete/stage)도
+    # PM-홈 worktree 오실행 가드— 기록의 어떤 부작용(log append/complete/stage)도
     # 나기 *전에* fail-loud. 읽기 경로 없음(ticket_finish 는 전부 쓰기 기록)이라 진입에서 한 번.
     if _guard_worktree_wrong_repo(home):
         return 1
@@ -140,8 +133,8 @@ def main(home, argv: list[str] | None = None) -> int:
             "하나다. `ticket_finish.py --cluster C-<ticket-group> --task <task>` 로 다시 실행하라."
         )
 
-    # 정체성 인자 *검증*(`slot < 1` = uniform fail-loud)은 `--no-pytest` 와
-    # 무관하게 **항상** 수행한다. 정체성은 소유 확인의 입력이라 회귀 skip 으로 건너뛰지 않는다.
+    # 정체성 인자 *검증*(`slot < 1` = uniform fail-loud)은 **항상** 수행한다. 정체성은 소유
+    # 확인의 입력이다.
     try:
         identity = identity_args.parse_identity(args)
     except ValueError as exc:
@@ -150,7 +143,7 @@ def main(home, argv: list[str] | None = None) -> int:
     # task 명 검증(must-fix 통과 조건) — board 정체성 깔때기와 **동일 공유 validator**
     # (`identity_args.validate_task_name`·`task_rules._validate_task_name`과 같은 방식·로직 중복 0)를 소비해,
     # 실행-위치 해소 이전 불법 task 명(traversal/공백/`<repo>_<N>` 예약)을 fail-loud 한다. `--slot`
-    # 검증과 같은 방식으로 `--no-pytest` 무관 **항상** 수행(회귀 skip 여도 정체성 검증은 우회 안 됨). 예약패턴
+    # 검증과 같은 방식으로 **항상** 수행. 예약패턴
     # 판정용 registered_repos 는 `areas_store.registered_repos` 로 해소한다(판독 실패는 전파).
     if identity.task:
         registered = areas_store.registered_repos(home)
@@ -206,7 +199,6 @@ def main(home, argv: list[str] | None = None) -> int:
         task=identity.task,
         board_identity_args=board_identity,
         dry_run=args.dry_run,
-        skip_pytest=args.no_pytest,
         reconcile_integrated=args.reconcile_integrated,
         integrated_revisions=args.integrated_rev,
         legacy_base_revisions=args.legacy_base_rev,

@@ -2,22 +2,23 @@
 
 > 아래 절은 상시 카드에서 분리한 원문이다. 해당 상황에서만 읽는다.
 
-## 종결 6단계 (고정 순서 · 관측 기반 멱등)
+## 종결 7단계 (고정 순서 · 관측 기반 멱등)
 
 | # | 단계 | 하는 일 | 건너뛰기 관측 |
 |---|---|---|---|
 | 1 | 기계 확인 생성·리뷰 집계 티켓 처분 | `rounds resolve --cluster --pm-verified`가 기계/PM-owned terminal 확인을 만들고 처분 | 처분할 남은 리뷰 항목 없음 |
-| 2 | 티켓별 완료 기록 | 회귀·log 스켈레톤·`board complete`·선언 경로 stage | 이미 done |
-| 3 | 슬롯 커밋 | 티켓마다 그 티켓이 stage 한 경로를 **티켓 제목 문안**으로 커밋 | 커밋할 변경 없음 |
-| 4 | 통합 브랜치로 재배치 | 묶음 브랜치를 통합 브랜치 위로 rebase(충돌은 abort 후 정지) | 이미 통합 브랜치 위 |
-| 5 | 통합 브랜치 머지 | 통합 브랜치에서 묶음 브랜치를 `--no-ff` 로 받음 | 전부 폐기된 묶음 · 이미 조상 |
-| 6 | board·포인터 커밋 | board 커밋 + PM 홈 서브모듈 포인터 커밋 | 포인터 미대상 |
+| 2 | 묶음 검증 | 묶음 작업 트리의 검증 방법대로 묶음당 한 번: `none` 은 건너뜀, `command:` 는 실행하고 red 면 정지(정하지 않음은 선검사에서 정지) | 완료 기록이 남은 멤버 없음 |
+| 3 | 티켓별 완료 기록 | log 스켈레톤·`board complete`·선언 경로 stage | 이미 done |
+| 4 | 슬롯 커밋 | 티켓마다 그 티켓이 stage 한 경로를 **티켓 제목 문안**으로 커밋 | 커밋할 변경 없음 |
+| 5 | 통합 브랜치로 재배치 | 묶음 브랜치를 통합 브랜치 위로 rebase(충돌은 abort 후 정지) | 이미 통합 브랜치 위 |
+| 6 | 통합 브랜치 머지 | 통합 브랜치에서 묶음 브랜치를 `--no-ff` 로 받음 | 전부 폐기된 묶음 · 이미 조상 |
+| 7 | board·포인터 커밋 | board 커밋 + PM 홈 서브모듈 포인터 커밋 | 포인터 미대상 |
 
 - **막는 조건은 첫 부작용 앞에서 한 번에 전부 나온다(선검사).** 1단계를 시작하기 전에 읽기만으로
   판정 가능한 차단 사유를 전건 모아 번호를 붙여 보고하고 rc=1 로 멈춘다 — 그 실행은 board·git·
   위임 어디에도 손대지 않는다. 편입 기준은 **단조성**이다: 앞 단계가 해소할 수 있는 조건(작업
   트리 dirty·log entry 부재·리뷰 집계 티켓 미처분)은 선검사 대상이 아니고, 실행해야 아는 것(머지 충돌·
-  회귀 red·커밋 rc)도 아니다. 선검사가 통과시킨 종결은 읽기로 알 수 있는 사유로는 중간에
+  검증 red·커밋 rc)도 아니다. 선검사가 통과시킨 종결은 읽기로 알 수 있는 사유로는 중간에
   멈추지 않는다. `--dry-run` 에서도 항상 먼저 돈다.
 - 선검사가 보는 것: final-fix 확인 입력의 완전성·실행 가능성 · 완료 기록의 diff 폭/사설 참조/
   완료 조건(DoD)/스코프 밖 남은 변경 · 티켓이 claimed 인가 · 묶음 연결과 claim 소유 · 라운드 순번 ·
@@ -39,7 +40,7 @@
 ## all-done recovery (반쪽 종결 전용)
 
 `ticket done`, `cluster closed`는 독립 상태다. 모든 멤버가 이미 done인데 묶음 기록만
-open이면 정상 6단계를 다시 돌리거나 `board complete`를 직접 호출하지 않는다. PM이 선택한 clean
+open이면 정상 7단계를 다시 돌리거나 `board complete`를 직접 호출하지 않는다. PM이 선택한 clean
 제품 worktree의 exact HEAD와 티켓별 evidence commit을 명시해 다음 제한된 문만 사용한다.
 
 ```bash
@@ -61,17 +62,16 @@ python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> \
 - 선택 slot이 dirty면 첫 write 전에 정지한다. 비선택 dirty slot은 path·branch·dirty를 보고만 하고
   byte 보존한다. reset/stash/release 처분은 별도 사용자 판단이다.
 
-## 2단계(완료 기록)가 티켓마다 하는 일
+## 3단계(완료 기록)가 티켓마다 하는 일
 
-1. **회귀 측정** — red면 즉시 중단하고 dev 재작업. board complete 도 차단한다.
-2. **log/current.md 단일 entry 확보** — `## [YYYY-MM-DD] complete | [[T-NNNN]] — <title>`.
+1. **log/current.md 단일 entry 확보** — `## [YYYY-MM-DD] complete | [[T-NNNN]] — <title>`.
    같은 heading의 선작성 entry가 있으면 append를 건너뛰고, 없으면 `<PM: 무엇을·왜>` skeleton을 만든다.
-3. **board complete** — `--tests-pass` 가드 + **DoD 기록 통과 조건** 확인 후 claimed→done.
-4. **git stage** — ticket frontmatter `touches` ∪ 이 실행이 실제 쓴 산출물만 `git add`:
+2. **board complete** — `--tests-pass` 가드 + **DoD 기록 통과 조건** 확인 후 claimed→done.
+3. **git stage** — ticket frontmatter `touches` ∪ 이 실행이 실제 쓴 산출물만 `git add`:
    - `.project_manager/wiki/log/current.md`
    - 옛 구성(board 미분리·**출하 기본**)에서 옮긴 ticket의 옛/새 경로
 
-ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 실행의 산출물이므로 자동 stage하지 않는다. 이번 작업에서 고쳤다면 아래 PM 손작업에서 경로를 직접 `git add` 한다 — 3단계 커밋은 stage 된 선언 경로만 싣는다.
+ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 실행의 산출물이므로 자동 stage하지 않는다. 이번 작업에서 고쳤다면 아래 PM 손작업에서 경로를 직접 `git add` 한다 — 4단계 커밋은 stage 된 선언 경로만 싣는다.
 
 > **DoD는 실행 전에 마감한다.** `board.py complete`는 ticket 본문 `## 완료 조건` 절의 체크박스를 전부 본다 — 통과 형태는 두 가지뿐이다.
 >
@@ -86,8 +86,8 @@ ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 �
 
 > **stage 남은 변경 보고는 둘 다 확인한다.**
 >
-> - `⚠ 남은 미스테이지 변경 N건` = **under-stage**. 내 작업 누락이면 ticket `touches`를 보강해 다시 실행하고, 남의 WIP면 둔다. 선언 밖 경로는 3단계 커밋에도 실리지 않는다.
-> - `⚠ 스코프 밖 staged N건` = 남이 index에 미리 올린 변경. 3단계 커밋은 선언 경로 pathspec 으로만 커밋하므로 실리지 않는다. 빼려면 `git restore --staged <경로>`.
+> - `⚠ 남은 미스테이지 변경 N건` = **under-stage**. 내 작업 누락이면 ticket `touches`를 보강해 다시 실행하고, 남의 WIP면 둔다. 선언 밖 경로는 4단계 커밋에도 실리지 않는다.
+> - `⚠ 스코프 밖 staged N건` = 남이 index에 미리 올린 변경. 4단계 커밋은 선언 경로 pathspec 으로만 커밋하므로 실리지 않는다. 빼려면 `git restore --staged <경로>`.
 
 `status.md`는 자동으로 건드리지 않는다. 테스트 수는 적어 두지 않고 pytest 실측/history는 log에 둔다.
 
@@ -114,7 +114,7 @@ ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 �
    - 메타 학습(이번 묶음에서 확인한 마무리 신호)
    - spec/ADR 일치 갱신(있으면)
 
-3. **묶음 산출 밖 파일** — ADR·domain 페이지·`status.md`처럼 티켓 `touches` 밖 산출은 3단계 커밋에
+3. **묶음 산출 밖 파일** — ADR·domain 페이지·`status.md`처럼 티켓 `touches` 밖 산출은 4단계 커밋에
    실리지 않는다. 이번에 고쳤으면 그 경로만 따로 `git add` 하고 별도 커밋으로 싣는다. 종결이 만든
    커밋을 손으로 고쳐 끼워 넣지 않는다.
 
@@ -122,7 +122,7 @@ ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 �
 
 ## 제약
 
-- 회귀 red 시 즉시 중단한다(fail-soft 아님). `board.py complete`의 `--tests-pass`가 ticket complete를 막는다.
+- 검증 red 면 완료 기록 전에 멈춘다(fail-soft 아님).
 - 모듈 판정은 자동화하지 않는다.
 - 커밋 문안은 엔진이 낸다 — 티켓 커밋은 티켓 제목, 머지는 `<단위> merge — <제목>` 이다. 손으로 다시 쓰지 않는다.
 - backbone CLI는 `.project_manager/tools/ticket_finish.py`, 묶음 단계 표의 단일 진실은 `/pm-dev-delegate` §클러스터 단계 표다.

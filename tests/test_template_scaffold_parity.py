@@ -423,7 +423,7 @@ def test_templates_no_personal_path_leak():
 # 새 타깃이 생겨도 `TEMPLATE_NAMES` 를 통해 자동 편입된다.
 
 _CLUSTER_STAGE_HEADING = "## 클러스터 단계 표"
-_CLOSE_STEP_COUNT_TOKEN = "6단계"
+_CLOSE_STEP_COUNT_TOKEN = f"{len(cluster_close.ClusterCloser.STEPS)}단계"
 # 카드 본문에 실린 라운드 순번 표기 전수 — 엔진 수열 밖 순번(확인용 라운드 등)이 하나라도 실리면
 # 그 카드가 서술하는 경로가 엔진 예산과 다르다.
 _ROUND_LABEL_RE = re.compile(r"\b(\d{2})-(architect|developer|code-reviewer)\b")

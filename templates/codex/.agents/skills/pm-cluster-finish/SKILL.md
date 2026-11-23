@@ -1,6 +1,6 @@
 ---
 name: pm-cluster-finish
-description: "묶음 종결(close) — ticket_finish.py 고정 6단계 wrapper: 확인 생성·리뷰 집계 티켓 처분 → 티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋. 슬롯은 반납하지 않는다. 막는 조건은 첫 부작용 앞 선검사가 전건 보고. 재실행이 곧 재개. 모듈 판정·비고·log/current.md 서술은 PM 손. Triggers: 'T-NNNN 완료', '묶음 종결', 'ticket 정리', 'finish', 'pm-cluster-finish'."
+description: "묶음 종결(close) — ticket_finish.py 고정 7단계 wrapper: 확인 생성·리뷰 집계 티켓 처분 → 묶음 검증 → 티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋. 슬롯은 반납하지 않는다. 막는 조건은 첫 부작용 앞 선검사가 전건 보고. 재실행이 곧 재개. 모듈 판정·비고·log/current.md 서술은 PM 손. Triggers: 'T-NNNN 완료', '묶음 종결', 'ticket 정리', 'finish', 'pm-cluster-finish'."
 audience: pm-internal
 ---
 
@@ -18,7 +18,7 @@ audience: pm-internal
 
 ```bash
 # 전제: $pm-cluster-claim 의 switch 를 마쳤다(코드 변경이 없어도). 안 했으면 작업 트리 해소에서 rc 1
-# 묶음 종결 — 고정 6단계
+# 묶음 종결 — 고정 7단계
 python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>   # cluster new 로 선언한 묶음 (발행이 만든 C-T-NNNN 은 종결 대상이 아니다)
 # 티켓 표기도 같은 경로다 — 그 티켓이 속한 묶음 전체를 종결한다(크기 1이면 티켓 하나)
 python3 .project_manager/tools/ticket_finish.py T-NNNN --task <task>
@@ -26,7 +26,7 @@ python3 .project_manager/tools/ticket_finish.py T-NNNN --task <task>
 
 - **`board.py complete`를 직접 실행하지 않는다.** cluster 멤버의 direct complete는 엔진이
   첫 write 전에 거부한다. `ticket done`·`cluster closed`는 서로 다른 상태이며,
-  정상 6단계가 두 상태를 각각 관측·기록한다.
+  정상 7단계가 두 상태를 각각 관측·기록한다.
 - **종결은 슬롯을 반납하지 않는다.** 코드 합치기·완료 표시·board 정리만 한다. 슬롯 반납은
   task 종료(`pm-config task end`)나 사용자 반납(`pm-config release`) 때만 한다.
 - 살아 있는 멤버의 작업 트리는 명시해 연결한 묶음 `branch`를 체크아웃한 작업 트리 하나다.
@@ -45,7 +45,7 @@ python3 .project_manager/tools/ticket_finish.py T-NNNN --task <task>
   커맨드를 다시 부르면 끝난 단계는 반복하지 않는다.
 - `--repo <repo> --slot <N>`: 복구 문(`--reconcile-integrated`) 전용이다(복구할 제품 트리 · 둘 다 필수). 정상 종결에 주면 usage error 다.
 - **`--task <task>`** (필수): 종결의 정체성이다(log 머리말 `(task:이름)`·멤버 `claimed_by` 소유 대조). 없으면 첫 쓰기 전에 usage error(rc 2)로 멈춘다 — cwd·단일 활성 task 에서 유도하지 않는다. 작업 트리는 task 대여에서 고르지 않고 묶음 브랜치로 찾는다.
-- **`--no-pytest`**: 회귀를 별도(`$pm-qa` 등)로 이미 측정했을 때 회귀 실행만 skip 한다(board complete는 `--tests-pass` 유지). 코드 트리 해소·사설 참조 측정·stage 는 그대로 그 트리에서 한다. **묶음 진행 중 종결은 이 형태가 표준**이며 전량 검증은 릴리즈 절차 1회다.
+- **묶음 검증**: 묶음 작업 트리의 검증 방법(`pm-config verify`)대로 묶음당 한 번 검증한다. 정하지 않음은 선검사에서 멈추고, `none` 은 건너뛰고, `command:` 는 실행해 rc 가 0 이 아니면 완료 기록 전에 멈춘다.
 - **`--dry-run`**: 편집·board·git 없이 어느 단계가 무엇을 할지만 출력한다. 처음 도는 묶음은 switch 를 마친 뒤
   이걸 먼저 본다(switch 전이면 실제 종결과 같이 작업 트리 해소에서 rc 1).
 - **log entry는 티켓당 하나다.** 증거가 이미 확정됐으면 `| [[T-NNNN]] —` heading의 실제 entry를
@@ -53,7 +53,7 @@ python3 .project_manager/tools/ticket_finish.py T-NNNN --task <task>
   실제 내용으로 **교체**하며 별도 entry를 추가하지 않는다. 상세 순서는 operational-details를 따른다.
 - `--section`: **deprecated no-op**(status.md 합계표 제거, 후방호환 수용만).
 
-이미 direct complete로 멤버만 done이고 묶음 기록이 open인 과거 반쪽 상태는 정상 6단계를 재실행하지
+이미 direct complete로 멤버만 done이고 묶음 기록이 open인 과거 반쪽 상태는 정상 7단계를 재실행하지
 않는다. `references/operational-details.md`의 **all-done recovery** 절에 따라 제품 slot·멤버별
 commit·legacy 멤버의 기준 커밋·사용자 승인값을 모두 명시해 reconcile한다. recovery는 merge/rebase/commit/
 review resolve를 실행하지 않으며, dirty slot을 reset·stash하지 않는다.

@@ -201,10 +201,9 @@ def test_ticket_finish_default_runs_pass_utf8(ticket_finish, monkeypatch, tmp_pa
     rec = _Recorder()
     monkeypatch.setattr(finish_record.subprocess, "run", rec)
     finisher = finish_record.TicketFinisher(pm_paths.home_at(tmp_path))
-    finisher._default_run_pytest()
     finisher._default_run_board(["list"])
     finisher._default_run_git(["status"])
-    assert len(rec.calls) == 3, "pytest/board/git 세 캡처가 모두 일어나야 함"
+    assert len(rec.calls) == 2, "board/git 두 캡처가 모두 일어나야 함"
     for kwargs in rec.calls:
         _assert_utf8(kwargs)
 

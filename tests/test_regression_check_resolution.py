@@ -31,7 +31,6 @@ import pm_engine.app.regression
 import pm_engine.cli.handoff
 import pm_engine.domain.handoff_text
 import pm_engine.app.finish_context
-from pm_engine.cli import finish_record
 
 import argparse
 import importlib.util
@@ -461,64 +460,6 @@ def test_no_prefix_adopter_shape_resolves_real_areas_row(adopter_board, tf, hf,
     assert areas_store.registered_repos(pm_paths.home_at(adopter_board.REPO)) == {'heru'}
     home = pm_paths.home_at(adopter_board.REPO)
     assert pm_engine.app.regression._resolve_check_cmd(home) == NON_PYTEST_CMD
-
-
-def test_no_prefix_adopter_ticket_finish_completes_green(adopter_board, tf, tmp_path,
-                                                         monkeypatch, capsys):
-    """채택자 구성 완료 기록 — 비-pytest 통과 조건이 exit 0 이면 green 으로 완주한다(rc 0).
-
-    수정 전엔 하드코딩 `pytest tests/ -q` 로 대체돼 `tests/` 부재("no tests ran")로 항상
-    red 였다.
-    """
-    log_file = tmp_path / "log.md"
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(adopter_board.REPO),
-        dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (0, "✅ 매니페스트 검증 통과 — 전략 13"),
-        run_board_fn=lambda args: (0, "board ok"),
-        run_git_fn=lambda args: (0, ""),
-        board_count_fn=lambda: 10,
-        ticket_title_fn=lambda tid: "채택자 티켓",
-        affected_domain_fn=lambda tid: [],
-        # 남은 일 preflight 는 이 테스트의 초점(비-pytest 통과 조건 green 판정)과 무관하다 — 실
-        # board_py/실 git 을 타지 않게 off 로 그 초점만 남긴다(red 케이스와 같은 연결).
-        residual_block_fn=lambda tid: None,
-        log_file=log_file,
-    )
-    rc = finisher.run("T-0035", section=None, dry_run=False)
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert f"green: `{NON_PYTEST_CMD}` (exit 0)" in out
-    assert "테스트 수 미측정" in out
-    assert "[완료] T-0035 기록 완료." in out
-    # 테스트 수는 측정하지 않는다 — log 스켈레톤은 `--no-pytest` 경로와 같은 "?" 를 싣는다.
-    assert "?" in log_file.read_text(encoding="utf-8")
-
-
-def test_no_prefix_adopter_ticket_finish_red_on_nonzero_rc(adopter_board, tf, tmp_path,
-                                                           monkeypatch, capsys):
-    """fail-soft 가 아니다 — 비-pytest 통과 조건이 rc != 0 이면 기록 전에 중단(rc 1·부작용 0)."""
-    log_file = tmp_path / "log.md"
-    finisher = finish_record.TicketFinisher(
-        pm_paths.home_at(adopter_board.REPO),
-        dod_block_fn=lambda tid: None,
-        run_pytest_fn=lambda: (1, "✗ 매니페스트 검증 실패"),
-        run_board_fn=lambda args: pytest.fail("red 인데 board complete 가 불렸다"),
-        run_git_fn=lambda args: pytest.fail("red 인데 git 이 불렸다"),
-        board_count_fn=lambda: 10,
-        ticket_title_fn=lambda tid: "채택자 티켓",
-        affected_domain_fn=lambda tid: [],
-        # 남은 일 preflight 는 이 테스트의 초점(비-pytest 통과 조건 rc 판정)과 무관하다 — 실
-        # board_py/실 git 을 타지 않게 off 로 그 초점만 남긴다.
-        residual_block_fn=lambda tid: None,
-        log_file=log_file,
-    )
-    rc = finisher.run("T-0035", section=None, dry_run=False)
-    assert rc == 1
-    err = capsys.readouterr().err
-    assert "회귀 red" in err
-    assert f"`{NON_PYTEST_CMD}` (exit 1)" in err
-    assert not log_file.exists()      # log 스켈레톤 append 도 없다.
 
 
 def test_no_prefix_adopter_handoff_verdict_and_command(adopter_board, hf, monkeypatch):

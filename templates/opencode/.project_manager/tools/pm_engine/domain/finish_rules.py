@@ -1,4 +1,4 @@
-"""완료 기록·종결의 값 타입·경로/상태 판정·pytest/UTC 규칙·메시지 (층: domain)."""
+"""완료 기록·종결의 값 타입·경로/상태 판정·UTC 규칙·메시지 (층: domain)."""
 from __future__ import annotations
 
 import datetime
@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from pm_engine.domain import pytest_report, review_diff_rules
+from pm_engine.domain import review_diff_rules
 
 
 _CLOSE_CODE_TREE_MISSING = (
@@ -52,35 +52,6 @@ def _parse_utc_iso(value: object) -> datetime.datetime | None:
     except ValueError:
         return None
     return parsed if parsed.utcoffset() == datetime.timedelta(0) else None
-
-
-# ── pytest 출력 파서 ────────────────────────────────────────────────────
-# 요약행 탐색은 `pytest_report._pytest_summary_line`(끝에서-탐색)이 소유한다.
-# 출력 전체를 `re.search` 하면 캡처된 로그의 `3 passed`/`1 failed` 를 요약으로 먼저 만나
-# 마감 판정을 뒤집는다(false-green·false-RED 양방향·자기 사본 금지).
-
-
-def parse_pytest_output(output: str) -> tuple[int, int] | None:
-    """pytest -q 출력에서 (passed, deselected) 를 파싱한다.
-
-    반환: (passed, deselected) — 파싱 실패 시 None (요약행 부재 포함).
-
-    pytest -q 요약 라인 형식 예:
-      "1472 passed, 24 deselected in 12.34s"
-      "1472 passed in 12.34s"
-      "5 failed, 1467 passed, 24 deselected in 10.00s"
-
-    red (failed > 0) 여부 판단은 호출 측이 한다 (failed 수 포함 파싱은 하지 않음).
-    반환값 (passed, deselected) 만 추출한다.
-    """
-    line = pytest_report._pytest_summary_line(output)
-    if line is None:
-        return None
-    passed = pytest_report._pytest_outcome_count(line, "passed")
-    if passed is None:
-        return None
-    deselected = pytest_report._pytest_outcome_count(line, "deselected") or 0
-    return passed, deselected
 
 
 def _clean_touches(value: object) -> list[str]:
@@ -191,57 +162,6 @@ class RepoStagePlan(NamedTuple):
     label: str
     cwd: Path
     scope: StageScope
-
-
-# ── 완료 대상 작업 트리 자기 점검 회귀 판정 helper (순수 함수) ────────────────
-_SELF_CHECK_FAILED_NODE_RE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)", re.MULTILINE)
-
-# 전-트리 줄이기만 하는 시험 파일 목록 — 이 목록의 파일은 대상 집합에 항상 들어간다(파일별 매핑이 아니라
-# "완료마다 항상 도는 가드" 정책 목록이다). 실제 묶음 사고에서 신규 red 를 잡아낸 실측으로
-# 고정된 4개다. 새 항목을 빠뜨리면 tests/test_ticket_finish.py 의 목록 커버리지 회귀가 red 로
-# 잡는다 — 추가 규율을 산문에 적지 않는다.
-_SELF_CHECK_SHRINK_ONLY_GUARD_FILES = (
-    "tests/test_pm_review_accepted.py",
-    "tests/test_private_context_guard.py",
-    "tests/test_public_reference_lint.py",
-    "tests/test_upgrade_adopter_e2e.py",
-)
-
-
-def _self_check_target_paths(path_list_stdout: str) -> set[str]:
-    """git 경로 목록 출력(개행 구분)에서 `tests/` 바로 아래 flat `*.py` 만 남긴다.
-
-    서브디렉터리(`tests/fixtures/…`)는 pytest 수집 대상이 아니라 제외한다. `git diff
-    --name-only HEAD`·`git ls-files -o --exclude-standard` 양쪽 출력에 공용으로 쓴다.
-    """
-    files: set[str] = set()
-    for line in path_list_stdout.splitlines():
-        candidate = line.strip()
-        if not candidate.startswith("tests/") or not candidate.endswith(".py"):
-            continue
-        if "/" in candidate[len("tests/"):]:
-            continue
-        files.add(candidate)
-    return files
-
-
-def _self_check_failed_node_ids(pytest_output: str) -> set[str]:
-    """pytest `-q` 출력의 `FAILED`/`ERROR` 요약 줄에서 실패한 **테스트 노드 ID** 전체(파일이
-    아니라 함수 단위) — base·dev 양쪽에 실패가 있는 파일에서도 신규분만 비교하려면 함수
-    단위가 필요하다(파일 단위 비교는 그 신규분을 지운다).
-
-    노드 ID 의 파일 경로 부분은 POSIX 표기로 고정한다. 자식 pytest 는 rootdir 해소에 따라
-    같은 실패를 `os.sep` 표기로 낸다(Windows 실측: 상위 `pytest.ini` 를 rootdir 로 잡으면
-    `tests\\test_a.py::test_x`). 표기가 갈리면 작업 트리와 baseline 이 같은 실패를 서로 다른
-    노드 ID 로 보고 없는 신규 실패를 만들어 내고, 진단문도 엔진의 다른 경로 출력(`git diff
-    --name-only` 산출·`touches`)과 표기가 어긋난다. 정규화는 이 한 곳뿐이다 — 비교도 진단문도
-    전부 이 반환값에서 나온다. `::` 뒤(파라미터 ID)는 경로가 아니라 pytest 가 만든 표기라
-    그대로 둔다."""
-    node_ids: set[str] = set()
-    for match in _SELF_CHECK_FAILED_NODE_RE.finditer(pytest_output):
-        path, separator, parameters = match.group(1).partition("::")
-        node_ids.add(path.replace("\\", "/") + separator + parameters)
-    return node_ids
 
 
 def scope_covers(pathspec: Sequence[str], path: str) -> bool:
@@ -391,14 +311,3 @@ def _touch_claims_path(touch: str, changed_path: str) -> bool:
     if canonical.startswith(":(") or any(char in canonical for char in "*?["):
         return True
     return _touch_contains(canonical, changed_path)
-
-
-def _self_check_block(ticket_id: str, new_failed: list[str], output: str) -> str:
-    """자기 점검 신규 red 차단 문자열 — `run()` 이 `[중단]` 접두로 그대로 낸다."""
-    lines = [f"자기 점검 회귀 신규 실패 — {ticket_id}"]
-    lines += [f"  ✗ {node}" for node in new_failed]
-    tail = "\n".join(output.rstrip().splitlines()[-20:])
-    if tail:
-        lines.append("  · 회귀 출력(꼬리 20줄):")
-        lines.append(tail)
-    return "\n".join(lines)

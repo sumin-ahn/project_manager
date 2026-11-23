@@ -633,7 +633,11 @@ def test_new_promote_claim_complete_four_step_lifecycle(pm_import, tmp_path, mon
         '```pm-review-v1\n{"version":2,"findings":[],"confirmations":[]}\n```\n',
         encoding="utf-8", newline="\n")
 
-    complete = _ticket_finish(dest, "--cluster", "C-four-step", "--no-pytest",
+    verified = subprocess.run([sys.executable, str(dest / ".project_manager" / "tools" / "pm_config.py"),
+                               "verify", f"work/{dest.name}_1", "none"], cwd=dest, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    complete = _ticket_finish(dest, "--cluster", "C-four-step",
                               "--task", _FOUR_STEP_TASK)
     assert complete.returncode == 0, (
         f"묶음 종결 실패:\n--- stdout ---\n{complete.stdout}\n--- stderr ---\n{complete.stderr}")

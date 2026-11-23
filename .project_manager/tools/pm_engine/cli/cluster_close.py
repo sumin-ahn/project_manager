@@ -1,4 +1,4 @@
-"""묶음 종결(close) — 고정 여섯 단계·상태 관측 기반 재개·이미 통합된 묶음 복구 (층: cli)."""
+"""묶음 종결(close) — 고정 일곱 단계·상태 관측 기반 재개·이미 통합된 묶음 복구 (층: cli)."""
 from __future__ import annotations
 
 import json
@@ -9,16 +9,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Callable
 
-from pm_engine.app import board_sync, cluster_binding, cluster_code_tree, ticket_access
-from pm_engine.cli import board_ticket, finish_record
-from pm_engine.domain import cluster_rules, finish_rules, ticket_rules
+from pm_engine.app import board_sync, cluster_binding, cluster_code_tree, ticket_access, verification
+from pm_engine.cli import board_ticket, config_verify, finish_record
+from pm_engine.domain import cluster_rules, finish_rules, ticket_rules, verify_rules
 from pm_engine.infra import cluster_store, finish_git, fs, git, pm_paths, ticket_store
 
 
 # ── close 파이프라인 (묶음 종결) ───────────────────────────────────────────
 #
-# 종결은 순서가 있는 여섯 단계다: 리뷰 통과 조건 처분(확인 생성) → 티켓별 완료 기록 → 슬롯 커밋 →
-# 통합 브랜치로 재배치 → 머지 → board·포인터 커밋. 사람이 순서를 규칙으로
+# 종결은 순서가 있는 일곱 단계다: 리뷰 통과 조건 처분(확인 생성) → 묶음 검증 → 티켓별 완료 기록 →
+# 슬롯 커밋 → 통합 브랜치로 재배치 → 머지 → board·포인터 커밋. 사람이 순서를 규칙으로
 # 지키던 자리를 한 커맨드가 가져간다 — 순서가 판정 결과를 바꾸던 기준(사설 참조·측정 폭)은 이미
 # 판정 기준 교체로 닫혔으므로, 남은 것은 "빠뜨리지 않는" 기준이다(포인터 커밋 누락이 실측된
 # 남은 일이다).
@@ -34,7 +34,7 @@ from pm_engine.infra import cluster_store, finish_git, fs, git, pm_paths, ticket
 # 명령을 여러 번 친다(실측). 그래서 단계마다 **읽기 전용 선검사**를 선언으로 달고, 실행 전에
 # 그것만 전부 돌려 사유를 누적한다. 편입 기준은 "읽기 전용"이 아니라 **단조성**이다 — 앞
 # 단계가 해소할 수 있는 조건(작업 트리 dirty·log entry 부재·리뷰 미처분)을 선검사에 넣으면
-# 정상 실행이 첫 줄에서 막힌다. 실행해야 아는 것(머지 충돌·회귀 red)은 선언에서 `None` 이다.
+# 정상 실행이 첫 줄에서 막힌다. 실행해야 아는 것(머지 충돌·검증 명령 rc)은 선언에서 `None` 이다.
 #
 # **재실행이 곧 재개다.** 각 단계는 자기 부작용이 이미 있는지 **관측**해서 건너뛴다(티켓이
 # done 인가 · 커밋할 변경이 남았나 · 통합 브랜치의 조상인가). 묶음 기록의
@@ -86,6 +86,20 @@ _CLOSE_INTEGRATION_TREE_DIRTY = (
 # 트리 해소(`_integration_worktree`)도 같이 쓴다(한 규칙 한 문구).
 
 
+_CLOSE_VERIFY_UNSET = (
+    "검증 방법이 정해지지 않았다 — 저장소 {repo}{slot_note}. 정하는 명령: {commands}. 정한 뒤 다시 실행하라."
+)
+
+_CLOSE_VERIFY_RED = (
+    "검증 실패 (rc={rc}) — `{command}` (출처: {origin}). 완료 기록 전에 멈췄다(멤버는 claimed 그대로). "
+    "고친 뒤 다시 실행하라. 검증 방법을 바꾸려면 `pm-config verify {target} <값>`."
+)
+
+_CLOSE_VERIFY_NO_REPO = (
+    "묶음 작업 트리 {tree} 의 검증 저장소를 정하지 못했다 — PM 홈이 담은 등록 저장소가 없다"
+    "(areas.md git 칸 대조). 검증 값을 읽을 저장소가 없어 종결하지 않는다."
+)
+
 _CLOSE_TICKET_NOT_CLAIMED = (
     "{ticket} 가 claimed 가 아니다({status}) — 완료 기록은 claimed 티켓만 done 으로 옮긴다."
 )
@@ -104,7 +118,7 @@ _CLOSE_OPEN_ALL_DONE = (
 
 
 class ClusterCloser:
-    """묶음 종결(close) — 고정 여섯 단계·상태 관측 기반 멱등 + 첫 부작용 앞 선검사.
+    """묶음 종결(close) — 고정 일곱 단계·상태 관측 기반 멱등 + 첫 부작용 앞 선검사.
 
     git·board·위임 호출은 전부 `TicketFinisher` 가 이미 들고 있는 교체 지점을 그대로 쓴다(사본 0).
     이 클래스가 새로 받는 교체 지점은 라운드 처분 CLI 하나뿐이다. 슬롯은 반납하지 않는다 — 대여
@@ -117,6 +131,7 @@ class ClusterCloser:
     # `ValueError` 다(별도 가드 장치 없음).
     STEPS: tuple[tuple[str, str, str | None], ...] = (
         ("resolve", "기계 확인 생성·리뷰 집계 티켓 처분", "_pre_resolve"),
+        ("verify", "묶음 검증", "_pre_verify"),
         ("record", "티켓별 완료 기록", "_pre_record"),
         ("commit", "슬롯 커밋", None),
         ("rebase", "통합 브랜치로 재배치", "_pre_rebase"),
@@ -128,7 +143,7 @@ class ClusterCloser:
     # 브랜치가 전부 살아 있는 멤버에서 나온다. 멤버가 전부 종결(처분)이면 이 단계들은 대상이
     # 없다(머지할 코드가 없다).
     CODE_STEP_KEYS: frozenset[str] = frozenset(
-        {"record", "commit", "rebase", "merge"}
+        {"verify", "record", "commit", "rebase", "merge"}
     )
 
     def __init__(
@@ -142,7 +157,6 @@ class ClusterCloser:
         task: str | None = None,
         board_identity_args: Sequence[str] = (),
         dry_run: bool = False,
-        skip_pytest: bool = False,
         reconcile_integrated: bool = False,
         integrated_revisions: Sequence[str] = (),
         legacy_base_revisions: Sequence[str] = (),
@@ -160,7 +174,6 @@ class ClusterCloser:
         self._task = task
         self._board_identity_args = list(board_identity_args)
         self._dry_run = dry_run
-        self._skip_pytest = skip_pytest
         self._reconcile_integrated = reconcile_integrated
         self._integrated_revision_args = tuple(integrated_revisions)
         self._legacy_base_revision_args = tuple(legacy_base_revisions)
@@ -379,12 +392,70 @@ class ClusterCloser:
                     "해소한 뒤 다시 실행하라(앞 단계는 반복하지 않는다).")
         return None
 
+    def _verify_pending(self) -> bool:
+        """완료 기록이 남은 살아 있는 멤버가 있는가 — 없으면 검증이 지킬 완료 기록이 없다."""
+        return any(self._ticket_status(tid) != "done" for tid in self._tickets)
+
+    def _verify_resolution(self) -> tuple[str, str | None, verify_rules.Resolved] | str:
+        """묶음 작업 트리의 `(저장소, 슬롯, 적용 값)` — 판정 불능이면 사유 문자열."""
+        tree = self._code_tree()
+        try:
+            target = verification.tree_target(self._home, tree)
+            if target is None:
+                return _CLOSE_VERIFY_NO_REPO.format(tree=tree)
+            repo, slot = target
+            return repo, slot, verification.resolve(self._home, repo, slot)
+        except (verification.VerifyTargetError, verify_rules.VerifyNotationError) as exc:
+            return f"검증 값을 읽지 못했다 — {exc}"
+
+    @staticmethod
+    def _verify_unset(repo: str, slot: str | None) -> str:
+        slot_note = f", 작업 트리 {slot}(이 슬롯만 정하려면 대상을 {slot} 로)" if slot else ""
+        return _CLOSE_VERIFY_UNSET.format(
+            repo=repo, slot_note=slot_note, commands=config_verify._set_commands(repo))
+
+    def _pre_verify(self) -> list[str]:
+        """검증 값이 정해졌는가(읽기 전용) — 정하지 않음·표기 오류·대상 판정 불능이 사유."""
+        if not self._verify_pending():
+            return []
+        resolution = self._verify_resolution()
+        if isinstance(resolution, str):
+            return [resolution]
+        repo, slot, resolved = resolution
+        if resolved.value is None:
+            return [self._verify_unset(repo, slot)]
+        return []
+
+    def _step_verify(self) -> str | None:
+        """묶음 검증 — 묶음 작업 트리에서 적용 명령을 한 번 실행한다(없음은 건너뜀)."""
+        if not self._verify_pending():
+            print("  완료 기록이 남은 멤버가 없다 — 검증 건너뜀")
+            return None
+        resolution = self._verify_resolution()
+        if isinstance(resolution, str):
+            return resolution
+        repo, slot, resolved = resolution
+        if resolved.value is None:
+            return self._verify_unset(repo, slot)
+        target = slot if resolved.source == verify_rules.LAYER_SLOT else repo
+        origin = f"슬롯 {slot}" if resolved.source == verify_rules.LAYER_SLOT else f"저장소 {repo}"
+        if resolved.value.method == verify_rules.METHOD_NONE:
+            print(f"  검증 없음 (출처: {origin})")
+            return None
+        command = resolved.value.command
+        tree = self._code_tree()
+        print(f"  검증 실행 (출처: {origin}) cwd={tree}: {command}")
+        rc = verification.run(self._home, tree, command)
+        if rc != 0:
+            return _CLOSE_VERIFY_RED.format(rc=rc, command=command, origin=origin, target=target)
+        print("  ✓ 검증 통과 (rc=0)")
+        return None
+
     def _pre_record(self) -> list[str]:
         """완료 기록의 읽기 전용 차단 사유 전건 — 이미 done 인 티켓은 세지 않는다.
 
-        여기 **없는** 것과 그 이유: [1/5] 회귀 red 와 자기 점검 회귀는 판정 입력이 pytest 실행
-        결과라 읽기로 답이 나오지 않는다. [2/5] log entry 부재와 리뷰의 남은 지적은 각각 그
-        append 와 앞 단계(resolve)가 **해소하는** 조건이라 선검사에 넣으면 정상 실행이 첫 줄에서
+        여기 **없는** 것과 그 이유: 검증 명령 rc 는 실행해야 안다(`verify` 단계). [1/4] log
+        entry 부재와 리뷰의 남은 지적은 각각 그 append 와 앞 단계(resolve)가 **해소하는** 조건이라 선검사에 넣으면 정상 실행이 첫 줄에서
         막힌다(비단조).
 
         판정은 전부 남의 함수다 — 완료 기록이 쓰는 DI 셋(`_private_ref_block_fn`·
@@ -461,7 +532,6 @@ class ClusterCloser:
                 ticket_id=tid,
                 section=None,
                 dry_run=self._dry_run,
-                skip_pytest=self._skip_pytest,
                 task=self._task,
                 board_identity_args=self._board_identity_args,
                 close=True,

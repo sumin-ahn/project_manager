@@ -1,4 +1,4 @@
-"""완료 기록의 코드 트리 해소와 [4/5] stage — 분리 PM 홈 + 슬롯 worktree 실측.
+"""완료 기록의 코드 트리 해소와 [3/4] stage — 분리 PM 홈 + 슬롯 worktree 실측.
 
 각 구성은 tmp 안에 실제 엔진(board.py 포함)과 실제 git 저장소를 만들며, board/diff 대역을
 쓰지 않는다. 실 보드 상태는 읽거나 바꾸지 않는다.
@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 from pm_engine.infra import cluster_store, pm_paths
+from pm_engine.app import worktree_pool
 from pm_engine.cli import board_cluster, finish_record
-from pm_engine.domain import cluster_rules
+from pm_engine.domain import cluster_rules, verify_rules
 
 
 import argparse
@@ -64,11 +65,10 @@ def _write_claimed_ticket(root: Path, ticket_id: str, touches: list[str]) -> Non
     (rounds / "03-code-reviewer.md").write_text(_review_round_text([]), encoding="utf-8")
 
 
-# ── 분리 PM 홈 + 슬롯 worktree — 회귀 skip 과 코드 트리 해소의 분리 ──────────
+# ── 분리 PM 홈 + 슬롯 worktree — 코드 트리 해소 ──────────
 #
-# `--no-pytest` 가 슬롯 해소까지 우회하던 동안, 측정 root 는 PM 홈으로 대체됐다. 분리 구성의
-# PM 홈에는 엔진 import 사본이 있어 같은 좌표의 dirty 사본이 코드 몫으로 잡힐 수 있다. 아래
-# 구성은 같은 호출에서 코드 트리가 슬롯 worktree 이고, [4/5] stage 가 코드 touches 를 그 트리에,
+# 분리 구성의 PM 홈에는 엔진 import 사본이 있어 같은 좌표의 dirty 사본이 코드 몫으로 잡힐 수
+# 있다. 아래 구성은 같은 호출에서 코드 트리가 슬롯 worktree 이고, [3/4] stage 가 코드 touches 를 그 트리에,
 # PM 홈 산출물을 PM 홈에 싣는다는 것을 관측 가능한 결과(커밋·index)로 고정한다.
 
 
@@ -131,6 +131,8 @@ def _split_home_shape(
     slot_name = slot.rsplit("/", 1)[-1]
     seed_slot(home, slot=slot, repo=slot_name.rsplit("_", 1)[0], session=_TASK,
               tasks=[{"name": _TASK}])
+    # 종결의 묶음 검증 단계 입력 — 이 구성은 시험이 없는 슬롯이라 검증 방법은 `none` 이다.
+    worktree_pool.set_verify(pm_paths.home_at(home), slot, verify_rules.VerifyValue(verify_rules.METHOD_NONE))
     _write_claimed_ticket(home, ticket_id, touches)
     log_dir = home / ".project_manager" / "wiki" / "log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -207,7 +209,7 @@ def _staged_paths(root: Path) -> list[str]:
 def _head_paths(root: Path) -> list[str]:
     """root 의 마지막 커밋에 실린 경로들 (실 git 조회).
 
-    완료 기록 단위는 묶음 하나라 [4/5] 가 stage 한 자리를 종결의 커밋 단계가 그 트리에서
+    완료 기록 단위는 묶음 하나라 [3/4] 가 stage 한 자리를 종결의 커밋 단계가 그 트리에서
     그대로 커밋한다 — 귀속 기준(어느 트리가 그 경로를 맡는가)은 이제 이 자리에서 읽는다.
     """
     result = subprocess.run(
@@ -233,11 +235,11 @@ def _commit_subjects(root: Path) -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
-def test_no_pytest_stages_touches_in_slot_worktree_not_pm_home(tmp_path, monkeypatch, capsys):
-    """--no-pytest + 명시 task → [4/5] 가 코드 touches 를 슬롯 worktree 에, log 산출물을 PM 홈에.
+def test_finish_stages_touches_in_slot_worktree_not_pm_home(tmp_path, monkeypatch, capsys):
+    """명시 task 종결 → [3/4] 가 코드 touches 를 슬롯 worktree 에, log 산출물을 PM 홈에.
 
     PM 홈에도 같은 좌표의 사본이 dirty 하지만 stage 되지 않아야 한다 — 계획의 분기 기준은 코드
-    트리 위치이지 `--task` 유무가 아니다. [5/5] 커밋 안내도 같은 계획을 따라 repo별로 나온다.
+    트리 위치이지 `--task` 유무가 아니다. [4/4] 커밋 안내도 같은 계획을 따라 repo별로 나온다.
     """
     home, worktree, tf = _split_home_shape(
         tmp_path, ticket_id="T-6703", touches=["src/engine.py"],
@@ -245,7 +247,7 @@ def test_no_pytest_stages_touches_in_slot_worktree_not_pm_home(tmp_path, monkeyp
     )
     trees = _probe_code_tree(tf, monkeypatch)
 
-    rc = tf.main(["T-6703", "--task", _TASK, "--no-pytest"])
+    rc = tf.main(["T-6703", "--task", _TASK])
 
     out = capsys.readouterr().out
     assert rc == 0
@@ -273,7 +275,7 @@ def test_symlinked_slot_keeps_measurement_and_stage_on_one_tree(
     )
     trees = _probe_code_tree(tf, monkeypatch)
 
-    rc = tf.main(["T-6704", "--task", _TASK, "--no-pytest"])
+    rc = tf.main(["T-6704", "--task", _TASK])
 
     out = capsys.readouterr().out
     assert rc == 0                                   # 코드 트리를 본다(PM 홈 2000줄 사본 아님)
@@ -296,7 +298,7 @@ def test_home_resident_touch_is_staged_in_pm_home(tmp_path, monkeypatch, capsys)
     )
     _probe_code_tree(tf, monkeypatch)
 
-    rc = tf.main(["T-6705", "--task", _TASK, "--no-pytest"])
+    rc = tf.main(["T-6705", "--task", _TASK])
 
     out = capsys.readouterr().out
     assert rc == 0
@@ -315,7 +317,7 @@ def test_home_resident_touch_deletion_is_committed_in_pm_home(tmp_path, monkeypa
     않아 stage 필터가 떨구고 삭제가 어느 계획에도 안 실린다. 그 삭제는 이 종결이 커밋하는 홈
     변경이라 코드 경로(`src/engine.py`)의 변경이 없어도 선언 변경 판정을 통과한다.
 
-    예전에는 [4/5] add 가 삭제를 index 에 반영해 커밋 단계가 다시 계산한 pathspec 에서 그 경로가
+    예전에는 [3/4] add 가 삭제를 index 에 반영해 커밋 단계가 다시 계산한 pathspec 에서 그 경로가
     빠졌고, 삭제는 홈 커밋 밖에 staged 로 남았다.
     """
     home_touch = ".project_manager/wiki/roadmap.md"
@@ -326,7 +328,7 @@ def test_home_resident_touch_deletion_is_committed_in_pm_home(tmp_path, monkeypa
     (home / home_touch).unlink()
     _probe_code_tree(tf, monkeypatch)
 
-    rc = tf.main(["T-6706", "--task", _TASK, "--no-pytest"])
+    rc = tf.main(["T-6706", "--task", _TASK])
 
     assert rc == 0
     assert capsys.readouterr() is not None
@@ -354,7 +356,7 @@ def test_symlinked_slot_with_prefixed_touch_uses_code_tree(tmp_path, monkeypatch
     )
     trees = _probe_code_tree(tf, monkeypatch)
 
-    rc = tf.main(["T-6707", "--task", _TASK, "--no-pytest"])
+    rc = tf.main(["T-6707", "--task", _TASK])
 
     err = capsys.readouterr().err
     assert rc == 0                                   # 코드 트리를 본다(PM 홈 2000줄 사본 아님)

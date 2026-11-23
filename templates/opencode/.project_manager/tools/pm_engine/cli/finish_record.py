@@ -1,4 +1,4 @@
-"""티켓 완료 기록 — 진입 통과 조건·회귀·log 스켈레톤·board complete·선언 경로 stage (층: cli).
+"""티켓 완료 기록 — 진입 통과 조건·log 스켈레톤·board complete·선언 경로 stage (층: cli).
 
 `TicketFinisher` 는 subprocess·판정 교체 지점을 주입받아 기록 순서를 실행한다. 경로 기본값은
 생성 시 명시 Home 에서 해소하고, 판정·조회·측정은 finish_* 소유 모듈을 직접 부른다.
@@ -14,19 +14,17 @@ from pathlib import Path
 from typing import Callable
 
 from pm_engine.app import (
-    completion_check, finish_context, finish_private_refs, regression, slot_resolution, tier_signals,
+    completion_check, finish_context, finish_private_refs, slot_resolution, tier_signals,
 )
-from pm_engine.domain import finish_rules, handoff_text
+from pm_engine.domain import finish_rules
 from pm_engine.infra import (
-    finish_baseline, finish_git, finish_store, fs, lease_store, log_store, pm_paths,
+    finish_git, finish_store, fs, log_store, pm_paths,
     python_env, repo_coordinates, review_diff, ticket_store,
 )
 
 
 # ── 로그 스켈레톤 ───────────────────────────────────────────────────────
 
-# 회귀 baseline 은 *실측* new_total 1줄만 남긴다
-# 합계는 status.md 에 적어 두지 않으므로 차이는 PM 이 서술로 채운다·history 단일 진실=log).
 # task 태그 sentinel은 pm_log.py·pm_handoff.py의 동명 상수와 미러한다.
 # 모듈 격리를 유지하려고 각 생산자가 상수를 소유한다.
 _TASK_TAG_PREFIX = "task:"
@@ -36,7 +34,6 @@ LOG_SKELETON_TEMPLATE = """\
 ## [{date}] {entry_type} | [[{ticket_id}]] — {title}{task_tag}
 
 - <!-- PM: 무엇을·왜 서술 -->
-- 테스트: 회귀 {new_total} / {new_total} (실측 · 직전 대비 차이는 PM 서술).
 - board: done {board_before}→{board_after}.
 """
 
@@ -48,7 +45,6 @@ _LOG_ENTRY_TICKET_MARKERS = ("| [[{ticket}]] — ", "| {ticket} — ")
 def build_log_skeleton(
     ticket_id: str,
     title: str,
-    new_total: int | str,
     board_before: int,
     board_after: int,
     entry_type: str = "<!-- feat/fix/verify/… -->",
@@ -63,7 +59,6 @@ def build_log_skeleton(
         ticket_id=ticket_id,
         title=title,
         task_tag=(f" ({_TASK_TAG_PREFIX}{task})" if task else ""),
-        new_total=new_total,
         board_before=board_before,
         board_after=board_after,
     )
@@ -83,7 +78,6 @@ class TicketFinisher:
         self,
         home,
         *,
-        run_pytest_fn: Callable[[], tuple[int, str]] | None = None,
         run_board_fn: Callable[[list[str]], tuple[int, str]] | None = None,
         run_git_fn: Callable[[list[str]], tuple[int, str]] | None = None,
         board_count_fn: Callable[[], int] | None = None,
@@ -98,7 +92,6 @@ class TicketFinisher:
         private_ref_block_fn: Callable[[str], str | None] | None = None,
         dod_block_fn: Callable[[str], str | None] | None = None,
         residual_block_fn: Callable[[str], str | None] | None = None,
-        self_check_block_fn: Callable[[str], str | None] | None = None,
         log_file: Path | None = None,
         board_py: Path | None = None,
         venv_python: str | Path | None = None,
@@ -113,16 +106,14 @@ class TicketFinisher:
                           else home.root / ".project_manager" / "tools" / "board.py")
         self._venv_python = (venv_python if venv_python is not None
                              else python_env._default_python(home))
-        # 회귀 cwd 교체 지점 — 분리된 PM 홈엔 tests/ 가 없으므로 회귀는 활성
-        # worktree 슬롯(tests/)에서 돌아야 한다. **즉시 고정하지 않는다** — `regression_cwd`
-        # 명시 주입은 그대로 보존(테스트/명시 override)하되, 미지정이면 `__init__` 시점에 고정하는
-        # 대신 _default_run_pytest 가 런타임에 `slot_resolution._regression_cwd` 로 self-host 슬롯을
-        # 자동해소한다(판정 불능은 Home 루트로 대체).
+        # 코드 트리 교체 지점 — 분리된 PM 홈엔 코드가 없으므로 코드 트리는 활성 worktree
+        # 슬롯이다. **즉시 고정하지 않는다** — `regression_cwd` 명시 주입은 그대로 보존(테스트/명시
+        # override)하되, 미지정이면 `__init__` 시점에 고정하는 대신 `_code_tree()` 가 런타임에
+        # `slot_resolution._regression_cwd` 로 self-host 슬롯을 자동해소한다(판정 불능은 Home 루트로 대체).
         self._regression_cwd = str(regression_cwd) if regression_cwd else None
         self._task_workspace = Path(task_workspace) if task_workspace else None
 
         # subprocess DI — 기본값은 실제 subprocess 호출
-        self._run_pytest_fn = run_pytest_fn or self._default_run_pytest
         self._run_board_fn = run_board_fn or self._default_run_board
         self._run_git_fn = run_git_fn or self._default_run_git
 
@@ -161,11 +152,6 @@ class TicketFinisher:
         # 남은 변경(코드 트리 dirty ⊄ 선언 스코프) preflight 교체 지점 — 차단 사유 문자열 또는 None(통과).
         # 판정 인구는 코드 트리뿐이다(PM 홈 dev-state 는 `_home_state_prefixes` 로 구조적 제외).
         self._residual_block_fn = residual_block_fn or self._default_residual_block
-        # 완료 대상 작업 트리 자기 점검 회귀 preflight 교체 지점 — 차단 문자열 또는 None(통과·경고·
-        # 판정불가). 판정 트리는 이 완료 대상 작업 트리 자체다(합성 병합 트리를 만들지 않는다).
-        # 튜플의 **마지막** 원소로만 붙는다(비용순 — 사설 참조·DoD 는 서브프로세스 0~2회, 이건
-        # base 가 red 일 때만 baseline 회귀를 한 번 더 돈다).
-        self._self_check_block_fn = self_check_block_fn or self._default_self_check_block
         # (스코프 밖 staged, stage 안 된 남은 변경) 건수 — `[완료]` 줄 재고지용(loud 강화).
         self._dirty_summary: tuple[int, int] = (0, 0)
         # 이 실행에서 이미 낸 loud 사유 키 — 같은 해소를 여러 판정 명령이 공유하므로 중복
@@ -173,46 +159,6 @@ class TicketFinisher:
         self._loud_notes: set[str] = set()
 
     # ── 기본 subprocess 구현 (실제 실행) ─────────────────────────────
-
-    def _default_run_pytest(self) -> tuple[int, str]:
-        """회귀를 실행해 (returncode, stdout+stderr) 반환.
-
-        명령 해소:
-          - **해소 성공** — `regression._resolve_check_cmd`(areas prefix 행 > areas repo 행 >
-            local.conf)가 준 문자열을 shell 로 실행(board.py 회귀와 같은 방식·비-Python repo 수용).
-          - **프레임워크 자기 회귀** — 해소 실패면 현행 그대로
-            `[venv_python, -m, pytest, tests/, -q, -n, auto]` venv argv.
-
-        cwd 는 런타임 해소— 명시 주입(`regression_cwd` 인자)이 있으면 그 경로,
-        없으면 `slot_resolution._regression_cwd` 가 self-host 단일 슬롯을 자동해소(홈 cwd 에서도 활성
-        worktree 의 tests/ 에서 돌게). 판정 불능은 Home 루트로 대체(현행 보존·additive).
-        """
-        cwd = (self._regression_cwd if self._regression_cwd is not None
-               else slot_resolution._regression_cwd(self._home))
-        per_repo_cmd = regression._resolve_check_cmd(self._home)
-        if per_repo_cmd:
-            # multi-PM — per-repo test_cmd 문자열을 shell 로(board.py regression run 과 같은 방식).
-            result = subprocess.run(
-                per_repo_cmd,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-            )
-        else:
-            # 프레임워크 자기 회귀 — xdist 가용 환경의 병렬 기본 argv.
-            result = subprocess.run(
-                [str(self._venv_python), "-m", "pytest", "tests/", "-q", "-n", "auto"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-            )
-        output = result.stdout + result.stderr
-        return result.returncode, output
 
     def _log_has_entry(self, ticket_id: str) -> bool:
         """이 티켓의 완료 entry가 log 에 이미 있는가 (파일 부재는 False).
@@ -234,13 +180,10 @@ class TicketFinisher:
         )
 
     def _code_tree(self) -> Path:
-        """코드가 있는 트리 — 회귀 cwd 해소와 **같은 규칙**(task 작업공간 > 명시 > 자동 슬롯).
+        """코드가 있는 트리 — task 작업공간 > 명시 > 자동 슬롯.
 
-        분리된 PM 홈엔 코드가 없으므로 diff 측정도 회귀와 같은 트리를 봐야 한다.
-
-        **회귀 skip 여부와 독립**이다 — `--no-pytest` 는 [1/5] 회귀 실행만 건너뛴다. 이 트리는
-        사설 참조 측정 root·touches 좌표 정규화·PM-direct 재검이 함께 쓰므로, 회귀를
-        안 돌린다고 해소를 건너뛰면 그 소비자들이 PM 홈(분리 구성에선 엔진 import 사본)을 잰다."""
+        분리된 PM 홈엔 코드가 없으므로 diff 측정·사설 참조 측정 root·touches 좌표 정규화·
+        PM-direct 재검이 모두 이 트리를 본다."""
         if self._task_workspace is not None:
             return self._task_workspace
         if self._regression_cwd is not None:
@@ -248,7 +191,7 @@ class TicketFinisher:
         return Path(slot_resolution._regression_cwd(self._home))
 
     def use_code_tree(self, tree: Path) -> None:
-        """이 트리를 코드 트리로 쓴다 — 회귀 cwd 와 `_code_tree()` 가 이 값을 본다.
+        """이 트리를 코드 트리로 쓴다 — `_code_tree()` 가 이 값을 본다.
 
         종결(`ClusterCloser.run`)이 묶음 기록의 브랜치로 찾은 작업 트리를 넘기는 자리다. task
         작업공간 값은 지운다 — 코드 트리는 이 트리 하나다.
@@ -735,77 +678,6 @@ class TicketFinisher:
             folded.append(f"    … 외 {hidden}건")
         return folded
 
-    # ── 완료 대상 작업 트리 자기 점검 회귀 판정 ────────────────────────────
-    # 판정 트리는 완료 대상 작업 트리 자체다. 대상 집합은 이 트리의 변경분(추적+미추적)과
-    # 전-트리 줄이기만 하는 가드 목록의 합집합이고, 그 대상을 작업 트리와 claim 시점 baseline
-    # 양쪽에서 돌려 함수 단위 노드 ID 로 신규 실패만 골라낸다. 존재-판정("돌았다") 이 아니라
-    # 값-대조("base 대비 늘었다")로 차단한다.
-
-    def _default_self_check_block(self, ticket_id: str) -> str | None:
-        """완료 대상 작업 트리에서 base 대비 신규 red 를 판정한다 — 차단 문자열, 통과·판정불가면
-        None.
-
-        claim 기준 커밋(board `claimed_rev`)이 없으면(채택자 구성·옛 티켓) 비교 기준이 없으므로
-        아무것도 실행하지 않는다 — 작업 트리 회귀조차 돌리지 않는다. 기준 커밋이 있어도 작업 트리가 green
-        이면 baseline 은 돌리지 않는다(비용은 red 일 때만 낸다). red 면 baseline 을 claim
-        시점으로 materialize 해 같은 대상 집합을 돌리고, 함수 단위 노드 ID 차집합(작업 트리 −
-        baseline)이 있으면 차단, 없으면(전부 상속 red) loud 경고만 하고 통과시킨다.
-        """
-        code_tree = self._code_tree()
-        target_files = finish_baseline._self_check_target_files(
-            code_tree, run_git_stdout_at=self._run_git_stdout_at_fn)
-        if not target_files:
-            return None
-
-        claimed_rev = finish_store.get_ticket_claimed_rev(self._home, ticket_id)
-        if not claimed_rev:
-            return None
-
-        work_rc, work_out = finish_baseline._run_pytest_subset(
-            code_tree, sorted(target_files), venv_python=self._venv_python)
-        if work_rc == 0:
-            return None  # green — baseline 은 말할 것이 없으므로 돌리지 않는다.
-        work_failed = finish_rules._self_check_failed_node_ids(work_out)
-
-        try:
-            baseline_tree = finish_baseline._materialize_tree(
-                self._home, code_tree, claimed_rev,
-                run_git_stdout_at=self._run_git_stdout_at_fn)
-        except (OSError, RuntimeError) as exc:
-            print(
-                f"  ⚠ 자기 점검 회귀 판정 skip — {ticket_id}: baseline 판정 실패({exc})",
-                file=sys.stderr,
-            )
-            return None
-        try:
-            base_rc, base_out = finish_baseline._run_pytest_subset(
-                baseline_tree, sorted(target_files), venv_python=self._venv_python)
-        finally:
-            # `finally` 안이라 정리 실패를 raise 하면 try 블록의 예외(있다면)를 덮는다 — 형제
-            # 규약(pm_import._force_rmtree 호출부)과 같은 형태: loud 경고만 남기고 삼키지 않는다.
-            try:
-                fs.force_rmtree(baseline_tree)
-            except OSError as cleanup_exc:
-                print(
-                    f"경고: baseline 트리 정리 실패 — 직접 지우세요: {baseline_tree} "
-                    f"({type(cleanup_exc).__name__}: {cleanup_exc})",
-                    file=sys.stderr,
-                )
-        base_failed = finish_rules._self_check_failed_node_ids(base_out) if base_rc != 0 else set()
-
-        new_failed = sorted(work_failed - base_failed)
-        if new_failed:
-            return finish_rules._self_check_block(ticket_id, new_failed, work_out)
-
-        inherited = sorted(work_failed & base_failed)
-        if inherited:
-            print(
-                f"  ⚠ 자기 점검 회귀 경고 — {ticket_id}: base 에서 이미 red 인 실패뿐이다"
-                f"({', '.join(inherited)}) — 차단하지 않는다.",
-                file=sys.stderr,
-            )
-        return None
-
     def _default_run_board(self, args: list[str]) -> tuple[int, str]:
         """board.py 를 subprocess 로 호출해 (returncode, stdout+stderr) 반환."""
         result = subprocess.run(
@@ -987,14 +859,14 @@ class TicketFinisher:
         """실제 stage 와 dry-run 이 공유하는 repo별 계획 단일 진실.
 
         분기 기준은 task 여부가 아니라 **해소된 코드 트리가 PM 홈인가**다 — 코드 트리 소비자
-        (diff 측정·[4/5] stage·PM-direct 재검)는 전부 `_code_tree()` 하나를 본다. 트리가 PM 홈
+        (diff 측정·[3/4] stage·PM-direct 재검)는 전부 `_code_tree()` 하나를 본다. 트리가 PM 홈
         자신이면(임베디드) 기존 단일 계획이고, 분리 구성(task 작업공간 또는 해소된 슬롯
         worktree)이면 PM 홈에 log/board 산출물, 코드 트리에 코드 touches 를 각각 둔다. 기준을
         task 유무로 두면 슬롯 해소로 온 코드 트리에서 PM 홈의 동명 사본이 stage 된다.
 
         touches 는 **repo 별 몫으로 갈라** 각 계획에 넘긴다(`_split_touches_by_tree`) — 홈에만
         사는 touches(wiki·결정 기록·domain)를 코드 계획에만 두면 어느 repo 에서도 stage 되지
-        않는다. [5/5] 커밋 안내도 이 계획을 그대로 따라 repo 별로 나온다.
+        않는다. [4/4] 커밋 안내도 이 계획을 그대로 따라 repo 별로 나온다.
         """
         code_tree = self._code_tree()
         if not self._is_separated_code_tree(self._home, code_tree):
@@ -1049,7 +921,6 @@ class TicketFinisher:
         ticket_id: str,
         section: str | None,
         dry_run: bool,
-        skip_pytest: bool = False,
         task: str | None = None,
         board_identity_args: Sequence[str] = (),
         close: bool = False,
@@ -1066,13 +937,11 @@ class TicketFinisher:
         넘기는 인자다. board 의 complete 가 `claimed_by` 와 실행 task 를 대조하므로, 이 forward 가
         없으면 ticket_finish 경유 완료가 "남의 티켓" 으로 거부된다.
 
-        `skip_pytest`(--no-pytest) 는 [1/5] 회귀 단계를 건너뛴다 — 측정은 PM 이 /pm-qa
-        등으로 별도. board complete 는 `--tests-pass` 를 유지한다(pm_handoff `--no-pytest` 와 같은 방식·
-        회귀 red 아님·skip 로 진행). **회귀 실행만** 건너뛴다 — 코드 트리 해소·diff 측정·
-        stage 는 그대로다(`_code_tree`).
+        완료 기록은 검증을 실행하지 않는다 — 검증은 묶음 종결의 `verify` 단계가 묶음당 한 번
+        돌린다. board complete 의 `--tests-pass` 는 그 단계를 지났다는 뜻이다.
 
-        `close` 는 이 실행이 종결 파이프라인 안에 있다는 뜻이다 — [1/5]~[4/5]는 그대로이고
-        [5/5]의 손작업 안내만 바뀐다(커밋·재배치·머지·board 기록을 종결이 실행하므로 그
+        `close` 는 이 실행이 종결 파이프라인 안에 있다는 뜻이다 — [1/4]~[3/4]는 그대로이고
+        [4/4]의 손작업 안내만 바뀐다(커밋·재배치·머지·board 기록을 종결이 실행하므로 그
         안내가 남으면 이미 기계가 한 일을 사람에게 시킨다). 판정·부작용은 같다.
 
         `cluster_close`는 ``ClusterCloser``가 넘기는 exact record path-binding이다. 인증
@@ -1081,94 +950,29 @@ class TicketFinisher:
         del section  # status 합계표 제거로 더 이상 쓰지 않음(후방호환 수용만).
         print(
             f"[ticket_finish] {ticket_id} 완료 기록 시작 "
-            f"(dry_run={dry_run}, skip_pytest={skip_pytest})"
+            f"(dry_run={dry_run})"
         )
 
         # PM 판정은 권위를 유지한다. 이 재검은 경고만 보이고 이후 rc를 바꾸지 않는다.
         self._warn_pm_direct_conditions(ticket_id)
 
-        # ── 0. 진입 통과 조건(preflight) — 사설 참조 · DoD 기록 · 코드 트리 남은 변경 ·
-        # 자기 점검 회귀 ────────────────────────────────────
-        # 넷 다 회귀보다 **앞**이고, 무엇보다 [2/5] log 스켈레톤 append 보다 앞이다: 여기서
-        # 막힐 실행은 어떤 부작용(회귀 실행·log append·board·git)도 내지 않아야 한다. 사설
-        # 참조가 첫 자리다 — 측정 폭(touches ∩ 출하 파일)을 diff 기준에서 재는 판정이고, 그
-        # 결과가 확정 차단이면 뒤의 DoD·남은 변경 판정을 물을 이유가 없다. DoD 판정이 [3/5]
-        # `board.py complete` 안에만 있던 동안에는 차단마다 stray 스켈레톤이 남고 재실행이
-        # 그것을 중복 append 했다(실측) — 순서가 곧 결함이었다. 남은 변경 판정(코드 트리 dirty ⊄
-        # 선언 스코프)도 같은 이유로 여기 있다 — [4/5] stage 뒤라면 board complete 가 이미
-        # 기록된 뒤에야 막혀 되돌릴 수 없다. 자기 점검 회귀는 **비용순으로 마지막**이다 — 앞
-        # 셋은 서브프로세스 0~2회, 이건 작업 트리가 red 일 때만 pytest 를 최대 2번 돈다
-        # (green 이면 0회).
+        # ── 0. 진입 통과 조건(preflight) — 사설 참조 · DoD 기록 · 코드 트리 남은 변경 ──
+        # 셋 다 [1/4] log 스켈레톤 append 보다 앞이다: 여기서 막힐 실행은 어떤 부작용(log
+        # append·board·git)도 내지 않아야 한다. 사설 참조가 첫 자리다 — 측정 폭(touches ∩ 출하
+        # 파일)을 diff 기준에서 재는 판정이고, 그 결과가 확정 차단이면 뒤의 DoD·남은 변경 판정을
+        # 물을 이유가 없다. DoD 판정이 [2/4] `board.py complete` 안에만 있던 동안에는 차단마다
+        # stray 스켈레톤이 남고 재실행이 그것을 중복 append 했다(실측) — 순서가 곧 결함이었다.
+        # 남은 변경 판정(코드 트리 dirty ⊄ 선언 스코프)도 같은 이유로 여기 있다 — [3/4] stage
+        # 뒤라면 board complete 가 이미 기록된 뒤에야 막혀 되돌릴 수 없다.
         for preflight in (self._private_ref_block_fn, self._dod_block_fn,
-                          self._residual_block_fn, self._self_check_block_fn):
+                          self._residual_block_fn):
             block = preflight(ticket_id)
             if block:
                 print(f"\n[중단] {block}", file=sys.stderr)
                 return 1
 
-        # ── 1. 회귀 실행 ──────────────────────────────────────────────
-        # dry-run 도 pytest 를 실제 실행한다 — "부작용 없음"이지 "빠름"이 아니다.
-        # 파일·board·git 편집만 생략하므로 pytest 실행은 항상 수행. (--no-pytest 는 예외 — 측정 skip.)
-        print("\n[1/5] 회귀 실행 중...")
-        if skip_pytest:
-            # --no-pytest — 회귀 측정은 PM 이 별도(/pm-qa 등). board complete 는 --tests-pass 유지
-            # (pm_handoff --no-pytest 와 같은 방식·red 아님·skip 로 진행). 측정 total 은 log 스켈레톤에서 "?".
-            print(
-                "  [--no-pytest] 회귀 측정 skip — 측정은 별도("
-                f"{lease_store._runtime_skill_entry('pm-qa')} 등). board complete 는 --tests-pass 유지."
-            )
-            new_total: int | str = "?"
-        else:
-            # 회귀 명령 종류(pytest 스위트 / 해소된 임의 명령)를 먼저 해소한다 — green 판정
-            # 기준과 안내 문구가 여기서 갈린다(`handoff_text._check_is_pytest`).
-            check_cmd = regression._resolve_check_cmd(self._home)
-            if dry_run:
-                print(
-                    f"  [dry-run] {handoff_text._check_label(check_cmd)} 실행 중 "
-                    "(파일·board·git 편집만 생략)..."
-                )
-            returncode, output = self._run_pytest_fn()
-            print(output.rstrip())
-
-            if not handoff_text._regression_is_green(output, returncode, check_cmd):
-                print(
-                    "\n[중단] 회귀 red — log/current.md·board·git 어떤 것도 건드리지 않는다.",
-                    file=sys.stderr,
-                )
-                if handoff_text._check_is_pytest(check_cmd):
-                    print(
-                        "원인: pytest 가 실패를 보고했거나 출력 파싱 실패.",
-                        file=sys.stderr,
-                    )
-                else:
-                    print(
-                        f"원인: 회귀 명령이 실패했다 — `{check_cmd}` (exit {returncode}).",
-                        file=sys.stderr,
-                    )
-                return 1
-
-            if handoff_text._check_is_pytest(check_cmd):
-                parsed = finish_rules.parse_pytest_output(output)
-                if parsed is None:
-                    print(
-                        "\n[중단] pytest 출력 파싱 실패 — passed 수를 읽지 못했다.",
-                        file=sys.stderr,
-                    )
-                    return 1
-
-                new_total, deselected = parsed
-                print(f"\n  ✓ green: passed={new_total}, deselected={deselected}")
-            else:
-                # 비-pytest 회귀 명령 — 테스트 수 개념이 없으므로 측정하지 않는다("?" ·
-                # `--no-pytest` 경로와 같은 방식). green 근거는 exit 0 이다.
-                new_total = "?"
-                print(f"\n  ✓ green: `{check_cmd}` (exit 0) — 테스트 수 미측정")
-
-        # status.md 는 더 이상 갱신하지 않는다.
-        # 테스트 수는 위 pytest 실측이 단일 진실·history 는 아래 log skeleton 으로 남는다.
-
-        # ── 2. log/current.md 스켈레톤 append ────────────────────────────────
-        print("\n[2/5] log/current.md 스켈레톤 append...")
+        # ── 1. log/current.md 스켈레톤 append ────────────────────────────────
+        print("\n[1/4] log/current.md 스켈레톤 append...")
         board_before = self._board_count_fn()
         board_after = board_before + 1  # board complete 후 +1
 
@@ -1179,7 +983,6 @@ class TicketFinisher:
         skeleton = build_log_skeleton(
             ticket_id=ticket_id,
             title=title,
-            new_total=new_total,
             board_before=board_before,
             board_after=board_after,
             task=task,
@@ -1198,8 +1001,8 @@ class TicketFinisher:
             log_store.append_log(self._log_file, "\n" + skeleton)
             print(f"  ✓ log/current.md 스켈레톤 append ({ticket_id})")
 
-        # ── 3. board.py complete ──────────────────────────────────────
-        print("\n[3/5] board.py complete...")
+        # ── 2. board.py complete ──────────────────────────────────────
+        print("\n[2/4] board.py complete...")
         board_complete_argv = ["complete", ticket_id, "--tests-pass"]
         if cluster_close is not None:
             board_complete_argv.extend(["--cluster-close", cluster_close])
@@ -1218,12 +1021,12 @@ class TicketFinisher:
                 return 1
             print(f"  ✓ board: {ticket_id} → done")
 
-        # ── 4. git stage (선언 경로 스코프) ────────────────────
+        # ── 3. git stage (선언 경로 스코프) ────────────────────
         # blanket `add -A` 가 아니다 — 이 티켓이 선언한 경로(`touches` ∪ *이 실행이 쓴* 산출물)만
         # stage 한다. 코드 트리의 스코프 밖 남은 변경은 preflight `_residual_block_fn` 이 이미 차단했다
         # (여기 도달했다는 것 자체가 코드 트리는 깨끗하다는 뜻). PM 홈 dev-state(판정 인구 밖) 등
         # 남는 변경은 아래 loud 보고로 계속 가시화한다(비차단 — 내가 정리할 수 없는 남의 파일).
-        print("\n[4/5] git stage (선언 경로 스코프)...")
+        print("\n[3/4] git stage (선언 경로 스코프)...")
         plans = self._stage_plans(ticket_id)
         multi_repo = len(plans) > 1
         for plan in plans:
@@ -1271,8 +1074,8 @@ class TicketFinisher:
                 self._report_dirty_after_stage(scope, cwd=plan.cwd,
                                                label=plan.label if multi_repo else "")
 
-        # ── 5. 남은 PM 작업 출력 ─────────────────────────────────────
-        print("\n[5/5] PM 이 손으로 할 남은 일:")
+        # ── 4. 남은 PM 작업 출력 ─────────────────────────────────────
+        print("\n[4/4] PM 이 손으로 할 남은 일:")
         print("  log/current.md 서술 불릿 채우기 — <!-- PM: 무엇을·왜 서술 --> 를 실제 내용으로 교체")
         print("  status.md 모듈 행(상태 + 비고) — 변경된 모듈 행 판정을 architect/PM 이 직접 갱신 (테스트 수는 기록하지 않음)")
         # 단일 repo 출력은 기존 커밋 안내 문구를 byte-compatible하게 보존한다. 두 repo 계획일 때만
@@ -1282,7 +1085,7 @@ class TicketFinisher:
                   "board 기록까지 · 손 git 없음)")
         elif not multi_repo:
             print("  git commit — **경로를 명시**하라: "
-                  "`git commit -m \"<메시지>\" -- <위 [4/5] 가 stage 한 경로들>` "
+                  "`git commit -m \"<메시지>\" -- <위 [3/4] 가 stage 한 경로들>` "
                   "(메시지는 PM 이 작성 · Co-Authored-By: Claude 트레일러 포함)")
         else:
             print("  git commit — **repo별 cwd와 경로를 명시**하라 "
@@ -1305,12 +1108,12 @@ class TicketFinisher:
         if dry_run:
             print("\n[dry-run] 완료 — 실제 편집·board·git 는 실행하지 않았다.")
         else:
-            # 남은 변경 건수를 마지막 줄에 한 번 더 — [4/5] 보고가 이후 출력에 묻히지 않게(loud).
+            # 남은 변경 건수를 마지막 줄에 한 번 더 — [3/4] 보고가 이후 출력에 묻히지 않게(loud).
             staged_out, unstaged = self._dirty_summary
             tail = ""
             if unstaged or staged_out:
                 tail = (f" ⚠ 남은 미스테이지 변경 {unstaged}건 · 스코프 밖 staged {staged_out}건 "
-                        "— 위 [4/5] 목록 확인.")
+                        "— 위 [3/4] 목록 확인.")
             print(f"\n[완료] {ticket_id} 기록 완료.{tail}")
 
         return 0

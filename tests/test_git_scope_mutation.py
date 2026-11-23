@@ -241,7 +241,7 @@ def _commit_pathspec(repo: Path, pathspec) -> subprocess.CompletedProcess:
 def test_finish_stages_deletion_of_declared_directory(tf, tmp_path, monkeypatch, capsys):
     """[[T-0959]] AT-013 — 선언 디렉토리를 통째로 지운 삭제는 커밋 단계가 다시 계산한 pathspec 에 남아 커밋된다.
 
-    [4/5] 의 add 는 작업 트리에 있는 파일만 받는다. 삭제를 add 로 index 에서 빼면 커밋 단계가 pathspec 을
+    [3/4] 의 add 는 작업 트리에 있는 파일만 받는다. 삭제를 add 로 index 에서 빼면 커밋 단계가 pathspec 을
     다시 계산할 때(index 추적 필터) 그 경로가 사라져 삭제가 커밋에서 빠지고 staged 로 남았다.
     """
     root = _make_home_repo(tmp_path / "home")
@@ -410,8 +410,8 @@ def test_scope_stageable_drops_gitignored_paths(board, tmp_path):
 def test_finish_survives_gitignored_touches(tf, tmp_path, monkeypatch, capsys):
     """`touches` 에 gitignored 경로가 섞여도 finish 가 죽지 않고 **loud 보고까지 도달**한다.
 
-    필터가 없으면 `[4/5] [중단] git add 실패 (rc=1)` 로 rc=1 종료 — board complete 는 이미
-    끝난 절반 상태인데 남은 변경 loud 보고도 [5/5] 안내도 안 나온다. 이 티켓이 만든 안전장치가
+    필터가 없으면 `[3/4] [중단] git add 실패 (rc=1)` 로 rc=1 종료 — board complete 는 이미
+    끝난 절반 상태인데 남은 변경 loud 보고도 [4/4] 안내도 안 나온다. 이 티켓이 만든 안전장치가
     가장 필요한 순간에 사라진다(reviewer 실측). 실제 구성에서 도달 가능 — 이 보드의 done 티켓 여러
     건이 `touches: .project_manager/local.conf`(gitignored)를 선언한다.
     """
@@ -430,9 +430,9 @@ def test_finish_survives_gitignored_touches(tf, tmp_path, monkeypatch, capsys):
     staged = _staged(root)
     assert _TOUCHED_FILE in staged and _LOG_FILE in staged
     assert ".project_manager/local.conf" not in staged
-    assert "local.conf" not in out.split("[5/5]")[0].split("✓ git add")[-1] \
+    assert "local.conf" not in out.split("[4/4]")[0].split("✓ git add")[-1] \
         if "✓ git add" in out else True         # stage 목록에 ignored 경로가 없다
-    assert "[5/5] PM 이 손으로 할 남은 일" in out    # loud 채널이 살아 있다
+    assert "[4/4] PM 이 손으로 할 남은 일" in out    # loud 채널이 살아 있다
     assert "스코프 밖 남은 변경 없음" in out or "남은 미스테이지 변경" in out
 
 
@@ -594,7 +594,6 @@ def test_status_entries_ignores_stderr_noise_from_git(tf, tmp_path, monkeypatch,
 
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(root),
-        run_pytest_fn=lambda: (0, "1 passed in 0.1s"),
         run_board_fn=lambda args: (0, "ok"),
         run_git_fn=lambda args: (0, f"{noise}\n M real.md\0"),        # 합본(진단) runner
         run_git_stdout_fn=lambda args: (0, " M real.md\0"),           # 파싱 runner
@@ -709,7 +708,7 @@ def _dirty_the_tree(root: Path) -> None:
 
 
 def _make_finisher(tf, root: Path, monkeypatch, *, touches: list[str],
-                   board_py: Path | None = None, run_board_fn=None, run_pytest_fn=None):
+                   board_py: Path | None = None, run_board_fn=None):
     """실 git(root)에서 도는 TicketFinisher — git 만 실물, 나머지는 DI 대역.
 
     tmp 홈의 명시 Home 을 넘기면 (1) 기본 git 러너의 cwd, (2) board 조회
@@ -717,7 +716,7 @@ def _make_finisher(tf, root: Path, monkeypatch, *, touches: list[str],
     티켓 `touches` 조회와 **묶음 기록의 통합 브랜치 선언**만 stub 한다 — 실 보드가 tmp 에 없을
     수 있어서다(스코프 계산·필터·실제 `git add`·남은 변경 판정은 전부 실 코드 경로). 통합 브랜치는
     남은 변경 인구의 기준이라 선언이 없으면 엔진이 멈추므로, 이 트리의 실 브랜치를 그 선언 자리에
-    돌려준다. `run_board_fn`/`run_pytest_fn` 은 미지정이면 종전 대역(성공 고정값)이고, poison
+    돌려준다. `run_board_fn` 은 미지정이면 종전 대역(성공 고정값)이고, poison
     stub 을 넘기면 "차단된 실행이 이 교체 지점을 부르지 않는다" 를 값으로 증명하는 데 쓴다.
     """
     monkeypatch.setattr(finish_store, "get_ticket_touches", lambda home, tid: list(touches))
@@ -729,7 +728,6 @@ def _make_finisher(tf, root: Path, monkeypatch, *, touches: list[str],
     kwargs = {} if board_py is None else {"board_py": board_py}
     return finish_record.TicketFinisher(
         pm_paths.home_at(root),
-        run_pytest_fn=run_pytest_fn or (lambda: (0, "100 passed, 0 deselected in 0.1s")),
         run_board_fn=run_board_fn or (lambda args: (0, "board ok")),
         board_count_fn=lambda: 10,
         ticket_title_fn=lambda tid: "스코프 테스트 티켓",
@@ -1129,7 +1127,7 @@ def test_finish_reports_residual_dirty_loud(tf, tmp_path, monkeypatch, capsys):
     assert "남은 미스테이지 변경" in out
     assert "roadmap.md" in out and "other-spike.md" in out
     assert "0002-other-draft.md" in out and "other-page.md" in out
-    # 마지막 줄에서 한 번 더 재고지 — [4/5] 보고가 이후 8줄에 묻히지 않게(loud 강화).
+    # 마지막 줄에서 한 번 더 재고지 — [3/4] 보고가 이후 8줄에 묻히지 않게(loud 강화).
     assert "[완료] T-0001 기록 완료. ⚠ 남은 미스테이지 변경" in out
 
 
@@ -1192,7 +1190,7 @@ def test_finish_prints_pathspec_commit_guidance_at_runtime(tf, tmp_path, monkeyp
     assert "경로를 명시" in guidance
     assert guidance == (
         '  git commit — **경로를 명시**하라: '
-        '`git commit -m "<메시지>" -- <위 [4/5] 가 stage 한 경로들>` '
+        '`git commit -m "<메시지>" -- <위 [3/4] 가 stage 한 경로들>` '
         '(메시지는 PM 이 작성 · Co-Authored-By: Claude 트레일러 포함)'
     )
 

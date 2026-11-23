@@ -2552,7 +2552,6 @@ def test_private_ref_preflight_runs_before_regression_log_board_git(tmp_path):
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(root),
         task_workspace=root,
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("회귀 미호출이어야 한다")),
         run_board_fn=lambda args: (_ for _ in ()).throw(AssertionError("board 미호출")),
         run_git_fn=lambda args: (_ for _ in ()).throw(AssertionError("git mutation 미호출")),
         log_file=tmp_path / "log.md",

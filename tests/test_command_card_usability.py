@@ -145,8 +145,8 @@ def _usability_prompt(card: str) -> str:
     통과(= 카드 사용성). 종결까지의 조작(리뷰 없이 닫는 표시·묶음 연결·작업 폴더 전환·완료 조건
     체크)은 **카드가 안내한다**([[T-0956]]) — 프롬프트는 티켓의 성격(코드 변경 없음·리뷰 라운드 없이
     닫음)만 말하고 그 명령과 이름을 쓰지 않는다. 카드만 보는 새 채택자가 닫을 수 있어야 하기
-    때문이다. 회귀 통과 조건 만족(`--no-pytest`)만 카드 밖 사실로 명시한다 — 채택자 fresh 트리에는 test
-    스위트가 없다. 로그 한 줄은 지시하지 않는다(종결이 log 빈 양식을 만든다·경계 실측 E17).
+    때문이다. 검증 방법은 고정값이 작업 폴더에 `none` 으로 정해 둔다(카드 밖 사실을 프롬프트에 적지
+    않는다). 로그 한 줄은 지시하지 않는다(종결이 log 빈 양식을 만든다·경계 실측 E17).
     카드 줄 순서대로 실행하기 전에 **티켓 본문 채우기** 단계를 명시해 claim=promote 선행 트랩(본문 채운 뒤
     promote)을 시퀀스에서 실제로 밟게 한다. 승격은 카드 줄 순서(묶음 연결 뒤 · [[T-0960]])를 따르므로
     별도 단계로 떼지 않는다 — 떼면 카드 순서와 어긋나 같은 줄을 두 번 실행하게 된다.
@@ -169,9 +169,7 @@ def _usability_prompt(card: str) -> str:
         "body must be filled and the ticket promoted before you can claim it).\n"
         "  4. Promote it, claim it and then finish it: run, in order, the command lines the card lists "
         "under its cluster-claim entry (the promote line is among them, in card order) and then under its "
-        "cluster-finish entry for this ticket, following the card's warnings. This ticket changes no code and is closed without a review round. "
-        "One fact the card does not state: this project ships no test suite, so pass --no-pytest "
-        "to the finish command.\n\n"
+        "cluster-finish entry for this ticket, following the card's warnings. This ticket changes no code and is closed without a review round.\n\n"
         "Command card:\n"
         "<<<CARD\n"
         f"{card}\n"
@@ -245,7 +243,7 @@ def _op_command(inv: str, op: str, tid: str = "T-1") -> str:
     if op == "switch":
         return f"{inv}/worktree_pool.py switch adopter-claude_1 task/card"
     if op == "finish":
-        return f"{inv}/ticket_finish.py {tid} --task {CARD_TASK} --no-pytest"
+        return f"{inv}/ticket_finish.py {tid} --task {CARD_TASK}"
     return f"{inv}/board.py {op} {tid}"
 
 
@@ -815,8 +813,8 @@ def test_usability_prompt_embeds_card_and_sequence():
     instructions = prompt.split("Command card:", 1)[0]
     assert "board.py complete" not in instructions and "--tests-pass" not in instructions, \
         "프롬프트가 카드에 없는 direct complete 를 시킨다(라이브에서만 red 나는 false-green)"
-    # 회귀 통과 조건 만족(`--no-pytest`)은 동기화 확인 로그와 같은 기준의 housekeeping 으로 명시된다.
-    assert "--no-pytest" in instructions
+    # 종결 옵션 `--no-pytest` 는 없어졌다 — 프롬프트가 지시하지 않는다(검증 값은 고정값의 슬롯 `none`).
+    assert "--no-pytest" not in instructions
     # --help 사용 금지가 명시된다(사용성 판정 대상).
     assert "Do NOT run any command with --help or -h" in prompt
 
@@ -845,7 +843,7 @@ def test_t0956_card_prescribes_closing_steps():
 
     기대 조작은 발행·묶음 연결·승격·리뷰 없는 종결 표시·claim·작업 폴더 전환·종결 7개이고(카드 순서·[[T-0960]]) 전부 카드
     실행 줄에서 뽑힌다. 프롬프트 지시부(카드 임베드 앞)에는 그 명령·이름과 옛 prefix·로그 지시가
-    없고, 카드 밖 사실인 `--no-pytest` 만 있다.
+    없고, 없어진 종결 옵션 `--no-pytest` 도 없다.
     """
     assert _EXPECTED_LIFECYCLE_OPS == (
         "new", "cluster", "promote", "tier", "claim", "switch", "finish")
@@ -857,7 +855,7 @@ def test_t0956_card_prescribes_closing_steps():
     instructions = _usability_prompt(card).split("Command card:", 1)[0]
     for banned in ("board.py tier", "cluster new", "worktree_pool.py", "--prefix", "log/current.md"):
         assert banned not in instructions, f"프롬프트 지시부가 카드에 적힌 명령을 대신 적었다: {banned}"
-    assert "--no-pytest" in instructions
+    assert "--no-pytest" not in instructions
 
 
 # ── 카드 줄 그대로 첫 티켓 닫기 (T-0956 · 비라이브 · 실 채택자 · 실 git) ─────────────────────
@@ -1157,8 +1155,7 @@ def test_t0956_card_commands_close_first_ticket(tmp_path):
     new·cluster new·promote·tier·claim·switch·ticket_finish·release 줄의 입력 자리를 카드 문구(묶음 이름
     예시·`<slot>` 정의)와 발행 출력(티켓 ID)의 값으로만 채워 실행한다. 묶음 이름 자리에 티켓 ID 를 넣은
     줄(라이브에서 모델이 넣은 값)은 카드가 말한 대로 예약으로 거부되고 아무것도 쓰지 않는다. 본문
-    채우기와 완료 조건 체크는 사람(모델) 몫이고, 종결 줄의 `--no-pytest` 는 테스트 스위트가 없는
-    채택자라 붙인다(프롬프트가 알리는 카드 밖 사실).
+    채우기와 완료 조건 체크는 사람(모델) 몫이고, 작업 폴더의 검증 값은 고정값이 `none` 으로 정해 둔다.
     """
     dest = _card_adopter(tmp_path, folders=1)
     card = _render_command_card(dest)
@@ -1184,12 +1181,12 @@ def test_t0956_card_commands_close_first_ticket(tmp_path):
     assert "switch 뒤" in notes[("ticket_finish.py", None)], notes[("ticket_finish.py", None)]
     assert "코드 변경이 없어도" in notes[("worktree_pool.py", "switch")], notes[("worktree_pool.py", "switch")]
     finish = lines[("ticket_finish.py", None)]
-    for extra in (("--no-pytest", "--dry-run"), ("--no-pytest",)):
+    for extra in (("--dry-run",), ()):
         early = _card_line_process(dest, finish, fills, extra)
         assert early.returncode == 1 and "작업 트리 해소" in early.stderr, early.stdout + early.stderr
     assert _tickets_in(dest, "claimed") == {_card_ticket(dest, tid).name}
     _run_card_line(dest, lines[("worktree_pool.py", "switch")], fills)
-    _run_card_line(dest, finish, fills, extra=("--no-pytest",))
+    _run_card_line(dest, finish, fills)
     _run_card_line(dest, lines[("pm_config.py", "release")], fills)
 
     assert _tickets_in(dest, "done") == {_card_ticket(dest, tid).name}
@@ -1269,6 +1266,9 @@ def _shared_board_adopter(tmp_path: Path, monkeypatch, *, folders: int) -> Path:
                               encoding="utf-8", errors="replace", env={**os.environ, **_CARD_IDENTITY_ENV})
         assert proc.returncode == 0, (step, proc.stdout[-1200:], proc.stderr[-1200:])
     _run_card_task_branch(dest, numbers=range(1, folders + 1))
+    for number in range(1, folders + 1):
+        proc = _pm_config(dest, "verify", f"work/{repo}_{number}", "none")
+        assert proc.returncode == 0, proc.stdout[-1200:] + proc.stderr[-1200:]
     return dest
 
 
@@ -1371,7 +1371,7 @@ def test_t0956_card_integration_folder_merges_code_change(tmp_path):
         assert subprocess.run(["git", "-C", str(folder), *argv], env=environment,
                               capture_output=True).returncode == 0
     _check_card_dod(dest, tid)
-    _run_card_line(dest, lines[("ticket_finish.py", None)], fills, extra=("--no-pytest",))
+    _run_card_line(dest, lines[("ticket_finish.py", None)], fills)
 
     base = _card_cluster_base(dest, fills["<ticket-group>"])
     merged = subprocess.run(
@@ -1402,7 +1402,7 @@ def test_t0958_card_one_folder_code_change_borrows_second_folder(tmp_path):
         _run_card_line(one, lines[key], fills)
     (one / "work" / f"{one.name}_1" / "probe.txt").write_text("hello\n", encoding="utf-8")
     _check_card_dod(one, tid)
-    blocked = _card_line_process(one, lines[("ticket_finish.py", None)], fills, ("--no-pytest",))
+    blocked = _card_line_process(one, lines[("ticket_finish.py", None)], fills)
     assert blocked.returncode == 1 and "체크아웃한 작업 트리를 찾지 못했다" in blocked.stderr, blocked.stderr
     assert _tickets_in(one, "claimed") == {_card_ticket(one, tid).name}
 
@@ -1419,6 +1419,8 @@ def test_t0958_card_one_folder_code_change_borrows_second_folder(tmp_path):
                            env={**os.environ, **_CARD_IDENTITY_ENV})
     assert added.returncode == 0, added.stdout + added.stderr
     _run_card_task_branch(two, numbers=(2,))
+    verified = _pm_config(two, "verify", f"work/{repo}_2", "none")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
     work, integration = ("--repo", repo, "--slot", "2"), ("--repo", repo, "--slot", "1")
     tid = _created_ticket_id(
         _run_card_line(two, lines[("board.py", "new")], {'"<제목>"': '"code probe"'}, extra=work))
@@ -1431,7 +1433,7 @@ def test_t0958_card_one_folder_code_change_borrows_second_folder(tmp_path):
     _run_card_line(two, lines[("worktree_pool.py", "switch")], fills)
     (two / "work" / f"{repo}_2" / "probe.txt").write_text("hello\n", encoding="utf-8")
     _check_card_dod(two, tid)
-    _run_card_line(two, lines[("ticket_finish.py", None)], fills, extra=("--no-pytest",))
+    _run_card_line(two, lines[("ticket_finish.py", None)], fills)
     base = _card_cluster_base(two, fills["<ticket-group>"])
     merged = subprocess.run(
         ["git", "--git-dir", str(two / ".repos" / f"{repo}.git"), "show", f"{base}:probe.txt"],
@@ -1455,6 +1457,8 @@ def test_t0958_card_multirepo_one_folder_each_closes_first_ticket(tmp_path):
         assert proc.returncode == 0, (step, proc.stdout, proc.stderr)
     for name in _MULTIREPO_REPOS:
         _run_card_task_branch(home, repo=name)
+        proc = _pm_config(home, "verify", f"work/{name}_1", "none")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
     card = _render_command_card(home)
     alloc_warning = next(line for line in card.splitlines()
                          if line.strip().startswith("⚠") and "cluster new 전에" in line and "alloc" in line)
@@ -1484,7 +1488,7 @@ def test_t0958_card_multirepo_one_folder_each_closes_first_ticket(tmp_path):
     assert wrong.returncode == 1 and "지정한 브랜치가 없다" in wrong.stderr, wrong.stdout + wrong.stderr
     _run_card_line(home, lines[("worktree_pool.py", "switch")], fills)
     _check_card_dod(home, tid)
-    _run_card_line(home, lines[("ticket_finish.py", None)], fills, extra=("--no-pytest",))
+    _run_card_line(home, lines[("ticket_finish.py", None)], fills)
 
     assert _tickets_in(home, "done") == {_card_ticket(home, tid).name}
     clusters = home / ".project_manager" / "wiki" / "tickets" / "clusters"
@@ -1803,7 +1807,7 @@ class _CardFlow:
 
     def finish(self) -> subprocess.CompletedProcess:
         _check_card_dod(self.dest, self.tid)
-        return _card_line_process(self.dest, self.lines[("ticket_finish.py", None)], self.fills, ("--no-pytest",))
+        return _card_line_process(self.dest, self.lines[("ticket_finish.py", None)], self.fills)
 
     def handoff(self) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -1932,7 +1936,7 @@ def test_t0959_finish_refuses_declared_change_outside_merge(tmp_path, shape):
     if shape == "cluster-member-lost":
         refused = subprocess.run(
             [sys.executable, str(flow.dest / ".project_manager" / "tools" / "ticket_finish.py"), "--cluster",
-             f"C-{flow.cluster}", "--task", CARD_TASK, "--no-pytest"],
+             f"C-{flow.cluster}", "--task", CARD_TASK],
             cwd=flow.dest, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env={**os.environ, **_CARD_IDENTITY_ENV})
     else:
@@ -2127,6 +2131,7 @@ def _board_submodule_adopter(tmp_path: Path) -> Path:
                  ("alloc", repo, "--task", CARD_TASK)):
         _run_in(dest, *step, tool="pm_config.py")
     _run_card_task_branch(dest)
+    _run_in(dest, "verify", f"work/{repo}_1", "none", tool="pm_config.py")
     return dest
 
 
@@ -2168,7 +2173,7 @@ def test_t0959_board_submodule_finish_is_unchanged(tmp_path):
         _run_card_line(dest, lines[key], fills)
     (claimed,) = list(tickets.glob(f"claimed/{tid}-*.md"))
     claimed.write_text(claimed.read_text(encoding="utf-8").replace("- [ ] ", "- [x] "), encoding="utf-8")
-    _run_card_line(dest, lines[("ticket_finish.py", None)], fills, extra=("--no-pytest",))
+    _run_card_line(dest, lines[("ticket_finish.py", None)], fills)
 
     assert list(tickets.glob(f"done/{tid}-*.md"))
     assert _home_status(dest) == []

@@ -6,7 +6,7 @@
       값이다. 순서를 규칙으로 지키던 자리를 판정 기준(통합 브랜치 도달 여부)이 대체한다.
   (2) 측정 폭이 통합 브랜치에서 받아들인 분량을 제외하고, unified diff 원문이 단계 표가 정한
       폭을 본다(기준점은 통합 브랜치와의 merge-base · 해소 못 하면 사유와 함께 멈춘다).
-  (3) close 가 첫 부작용 앞에서 막을 조건을 전건 보고하고, 고정 여섯 단계를 순서대로
+  (3) close 가 첫 부작용 앞에서 막을 조건을 전건 보고하고, 고정 일곱 단계를 순서대로
       실행하며, 중간에서 멈춘 뒤 다시 실행하면 이미 끝난
       단계를 반복하지 않는다(부작용 카운터로 단언). 작업 트리는 묶음 기록의 브랜치를 쥔
       트리 하나이고, 종결은 대여 기록을 바꾸지 않는다.
@@ -38,6 +38,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from pm_engine.domain import finish_rules
@@ -84,6 +85,7 @@ _CLUSTER_BRANCH = "task/cluster"         # 묶음 브랜치(묶음 기록 `branc
 _CLUSTER_NAME = "cluster"                # 사람 표기 — 묶음 기록 id 는 board 접두 `C-` 를 붙인 값이다
 _CLUSTER = f"C-{_CLUSTER_NAME}"
 _SLOT = "work/code_1"
+_STEP_TOTAL = len(cluster_close.ClusterCloser.STEPS)   # 종결 단계 수 — 출력 `[i/N]` 의 N
 _ROUND_FILE = "01-architect.md"      # 라운드 사이드카 한 벌(같은 구조 대조의 위치 값)
 # 종결 전 멤버가 갖춘 라운드 — 구현 표본과 돌려받은 리뷰(판정 대상 · finding 0건 통과).
 _DEVELOPER_ROUND_FILE = "02-developer.md"
@@ -594,7 +596,7 @@ def test_an_unresolvable_reference_never_becomes_an_anchor(external, tmp_path, v
 
 
 # ════════════════════════════════════════════════════════════════════════
-# close — 첫 부작용 앞 선검사 · 고정 여섯 단계 · 재실행은 재개
+# close — 첫 부작용 앞 선검사 · 고정 일곱 단계 · 재실행은 재개
 # ════════════════════════════════════════════════════════════════════════
 
 class _CloseEnv:
@@ -651,12 +653,10 @@ class _CloseEnv:
             board_py=self.board_dir.parent / "tools" / "board.py",
             log_file=self.home / ".project_manager" / "wiki" / "log" / "current.md",
             regression_cwd=str(self.slot),
-            run_pytest_fn=lambda: (0, "1 passed in 0.01s"),
             run_board_fn=self.run_board,
             private_ref_block_fn=lambda tid: None,
             dod_block_fn=lambda tid: None,
             residual_block_fn=lambda tid: None,
-            self_check_block_fn=lambda tid: None,
             affected_domain_fn=lambda tid: [],
         )
         values.update(overrides)
@@ -786,7 +786,7 @@ def _build_close_env(tf, base: Path, monkeypatch) -> _CloseEnv:
     # 읽기만 한다.
     (home / ".project_manager" / ".local" / "worktree-leases.json").write_text(
         json.dumps({"leases": [{
-            "slot": _SLOT, "repo": "code", "session": "t", "started": _FIXTURE_STAMP, "state": "leased",
+            "slot": _SLOT, "repo": "code", "session": "t", "started": _FIXTURE_STAMP, "state": "leased", "verify": "none",
         }]}, ensure_ascii=False), encoding="utf-8")
 
     # 이 픽스처의 실행 세션은 슬롯 대여 기록·`claimed_by` 와 같은 `t` 다. 선검사가 board 의 소유
@@ -1176,7 +1176,7 @@ def test_normal_close_rejects_open_all_done_cluster_before_side_effects(
     captured = capsys.readouterr()
     assert rc == 1, captured.out + captured.err
     assert "--reconcile-integrated" in captured.err
-    assert "[1/6]" not in captured.out, "첫 단계가 이미 시작됐다(부작용 앞 통과 조건이 아님)"
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out, "첫 단계가 이미 시작됐다(부작용 앞 통과 조건이 아님)"
     assert env.board_calls == [] and env.delegate_calls == []
     assert before == (record_path.read_bytes(), _rev(env.slot), _rev(env.board_dir),
                       _rev(env.home), env.integration_log(), env.lease_state())
@@ -1193,8 +1193,8 @@ def test_normal_close_rejects_open_all_done_cluster_before_side_effects(
 
 
 @requires_git
-def test_close_runs_the_six_steps_and_leaves_no_hand_work(close_env, capsys):
-    """성공 경로 — 여섯 단계가 순서대로 돌고 커밋·재배치·머지·기록이 실제로 남는다(대여는 그대로)."""
+def test_close_runs_every_step_and_leaves_no_hand_work(close_env, capsys):
+    """성공 경로 — 모든 단계가 순서대로 돌고 커밋·재배치·머지·기록이 실제로 남는다(대여는 그대로)."""
     env = close_env
     # 통합 브랜치가 앞서 나가 있다 — 재배치 단계가 무대상이 아니게 한다.
     (env.code / "other.txt").write_text("x\n", encoding="utf-8")
@@ -1206,18 +1206,18 @@ def test_close_runs_the_six_steps_and_leaves_no_hand_work(close_env, capsys):
     out = capsys.readouterr().out
     assert rc == 0, out
     order = [line.split("] ", 1)[1].removesuffix("...") for line in out.splitlines()
-             if line.startswith("[") and "/6] " in line]
+             if line.startswith("[") and f"/{_STEP_TOTAL}] " in line]
     assert order == [label for _key, label, _pre in cluster_close.ClusterCloser.STEPS], order
-    # 단계 2 — 완료 기록이 돌았다(board complete 1회).
+    # 단계 3 — 완료 기록이 돌았다(board complete 1회).
     assert [args[0] for args in env.board_calls] == ["complete"]
-    # 단계 3 — 슬롯 커밋 문안은 티켓 제목이다.
+    # 단계 4 — 슬롯 커밋 문안은 티켓 제목이다.
     assert env.slot_log()[0] == "종결 픽스처"
-    # 단계 4 — 통합 브랜치가 앞서 얹은 커밋 위로 재배치됐다.
+    # 단계 5 — 통합 브랜치가 앞서 얹은 커밋 위로 재배치됐다.
     assert "integration moves on" in env.slot_log()
-    # 단계 5 — `--no-ff` 머지 문안.
+    # 단계 6 — `--no-ff` 머지 문안.
     assert env.integration_log()[0] == f"{env.ticket} merge — 종결 픽스처"
     assert _git(env.code, "rev-parse", f"{_INTEGRATION_BRANCH}^2").returncode == 0
-    # 단계 6 — PM 홈 포인터·산출물 커밋.
+    # 단계 7 — PM 홈 포인터·산출물 커밋.
     assert env.home_log()[0] == f"{env.ticket} board — 종결 픽스처"
     # 종결은 슬롯을 반납하지 않는다 — 대여 기록은 바이트 그대로다.
     assert env.lease_bytes() == lease_before
@@ -1234,7 +1234,7 @@ def test_close_of_an_all_discarded_cluster_runs_no_code_step(close_env, capsys):
     """AT-005: 멤버가 전부 처분된 묶음은 작업 트리를 찾지 않고 두 단계로 닫힌다.
 
     실측 경우(`C-delegate-model-single-truth-v1.7.12`)는 멤버 하나가 폐기됐고 묶음 기록이 선언한
-    묶음 브랜치·통합 브랜치가 코드 git 에 없다. 머지할 코드가 없으므로 코드 네 단계는 대상이
+    묶음 브랜치·통합 브랜치가 코드 git 에 없다. 머지할 코드가 없으므로 코드 다섯 단계는 대상이
     아니고, 제품 git 은 한 번도 바뀌지 않는다. 트리가 필요한 단계가 없으니 작업 트리 해소도
     돌지 않는다(묶음 기록의 브랜치가 git 에 없어도 멈추지 않는다). 대여 기록은 그대로다.
     """
@@ -1254,7 +1254,7 @@ def test_close_of_an_all_discarded_cluster_runs_no_code_step(close_env, capsys):
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    # 밟은 단계는 둘 — 코드 네 단계가 목록에서 빠졌다.
+    # 밟은 단계는 둘 — 코드 다섯 단계가 목록에서 빠졌다.
     order = [line.split("] ", 1)[1].removesuffix("...") for line in out.splitlines()
              if line.startswith("[") and "/2] " in line]
     assert order == ["기계 확인 생성·리뷰 집계 티켓 처분", "board·포인터 커밋"], out
@@ -1293,7 +1293,7 @@ def test_a_live_member_still_requires_the_code_steps(tf, tmp_path, monkeypatch, 
     assert "[중단] 작업 트리 해소" in captured.err
     assert ("묶음 기록 branch task/absent-cluster 를 체크아웃한 작업 트리가 없다"
             in captured.err)
-    assert "[1/6]" not in captured.out          # 첫 부작용 앞에서 막혔다
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out          # 첫 부작용 앞에서 막혔다
     assert env.board_calls == [] and env.lease_bytes() == lease_before
     assert (env.board_dir / "tickets" / "clusters" /
             f"{_CLUSTER}.md").read_bytes() == records_before
@@ -1322,7 +1322,7 @@ def test_close_preflight_reports_a_missing_integration_branch_in_the_found_tree(
     assert "종결 선검사" in captured.err
     assert ("통합 브랜치 task/absent-integration 를 이 코드 트리에서 찾지 못했다"
             in captured.err)
-    assert "[1/6]" not in captured.out          # 첫 부작용 앞에서 막혔다
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out          # 첫 부작용 앞에서 막혔다
     assert env.board_calls == [] and env.delegate_calls == []
     assert (env.slot_log(), env.integration_log(), env.home_log()) == logs_before
     assert env.lease_bytes() == lease_before
@@ -1359,20 +1359,20 @@ def test_task_holding_two_slots_closes_and_keeps_both_leases(close_env, monkeypa
     lease_path = env.home / ".project_manager" / ".local" / "worktree-leases.json"
     lease_path.write_text(json.dumps({"leases": [
         {"slot": _SLOT, "repo": "code", "session": "t", "started": _FIXTURE_STAMP,
-         "state": "leased"},
+         "state": "leased", "verify": "none"},
         {"slot": "work/code_2", "repo": "code", "session": "t", "started": _FIXTURE_STAMP,
-         "state": "leased"},
+         "state": "leased", "verify": "none"},
     ]}, ensure_ascii=False), encoding="utf-8")
     lease_before = env.lease_bytes()
     finisher = env.finisher()
     monkeypatch.setattr(finish_record, "TicketFinisher", lambda home, **kwargs: finisher)
 
-    rc = ticket_finish_cli.main(pm_paths.home_at(env.home), ["--cluster", _CLUSTER, "--task", "t", "--no-pytest"])
+    rc = ticket_finish_cli.main(pm_paths.home_at(env.home), ["--cluster", _CLUSTER, "--task", "t"])
 
     captured = capsys.readouterr()
     assert rc == 0, captured.out + captured.err
     order = [line.split("] ", 1)[1].removesuffix("...") for line in captured.out.splitlines()
-             if line.startswith("[") and "/6] " in line]
+             if line.startswith("[") and f"/{_STEP_TOTAL}] " in line]
     assert order == [label for _key, label, _pre in cluster_close.ClusterCloser.STEPS], order
     assert f"작업 트리 → {env.slot} (묶음 기록 branch {_CLUSTER_BRANCH})" in captured.out
     assert env.integration_log()[0] == f"{env.ticket} merge — 종결 픽스처"
@@ -1396,7 +1396,7 @@ def test_close_stops_when_no_tree_holds_the_record_branch(close_env, capsys):
     assert "[중단] 작업 트리 해소" in captured.err
     assert f"{_CLUSTER_BRANCH} 를 체크아웃한 작업 트리가 없다" in captured.err
     assert "종결 선검사" not in captured.err
-    assert "[1/6]" not in captured.out
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
     assert env.board_calls == [] and env.delegate_calls == []
     assert env.integration_log() == integration_before
     assert env.lease_bytes() == lease_before
@@ -1418,7 +1418,7 @@ def test_close_stops_when_two_trees_hold_the_record_branch(close_env, capsys):
     assert rc == 1, captured.out + captured.err
     assert "[중단] 작업 트리 해소" in captured.err
     assert f"{_CLUSTER_BRANCH} 를 체크아웃한 작업 트리가 2개다" in captured.err
-    assert "[1/6]" not in captured.out
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
     assert env.board_calls == [] and env.delegate_calls == []
     assert env.integration_log() == integration_before
     assert env.lease_bytes() == lease_before
@@ -1482,9 +1482,9 @@ def test_close_stops_when_the_record_branch_tree_is_gone_from_disk(close_env, ca
     lease_path = env.home / ".project_manager" / ".local" / "worktree-leases.json"
     lease_path.write_text(json.dumps({"leases": [
         {"slot": _SLOT, "repo": "code", "session": "t", "started": _FIXTURE_STAMP,
-         "state": "leased"},
+         "state": "leased", "verify": "none"},
         {"slot": "work/code_2", "repo": "code", "session": "t", "started": _FIXTURE_STAMP,
-         "state": "leased"},
+         "state": "leased", "verify": "none"},
     ]}, ensure_ascii=False), encoding="utf-8")
     shutil.rmtree(env.slot)
     # 묶음 브랜치를 쥔 트리는 지운 슬롯 하나뿐이었다 — 목록의 그 줄은 남은 등록에서 온다.
@@ -1502,7 +1502,7 @@ def test_close_stops_when_the_record_branch_tree_is_gone_from_disk(close_env, ca
             in captured.err)
     assert "작업 트리 →" not in captured.out
     assert "종결 선검사" not in captured.err
-    assert "[1/6]" not in captured.out
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
     assert env.board_calls == [] and env.delegate_calls == []
     assert env.integration_log() == integration_before
     assert env.lease_bytes() == lease_before
@@ -1528,7 +1528,7 @@ def test_close_stops_when_two_trees_hold_the_integration_branch(close_env, capsy
     assert rc == 1, captured.out + captured.err
     assert f"작업 트리 → {env.slot} (묶음 기록 branch {_CLUSTER_BRANCH})" in captured.out
     assert f"{_INTEGRATION_BRANCH} 를 체크아웃한 작업 트리가 2개다" in captured.err
-    assert "[1/6]" not in captured.out
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
     assert env.board_calls == [] and env.delegate_calls == []
     assert env.integration_log() == integration_before
     assert env.lease_bytes() == lease_before
@@ -1603,7 +1603,7 @@ def test_close_preflight_reports_every_readonly_block_at_once(close_env, capsys)
     assert "claimed 가 아니다" in joined
     assert "체크아웃한 작업 트리를 찾지 못했다" in joined
     # 첫 부작용이 0 이다 — 단계 표시조차 찍히지 않는다.
-    assert "[1/6]" not in captured.out
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
     assert env.board_calls == [] and env.delegate_calls == []
     assert before == (env.slot_log(), env.home_log(), env.integration_log(),
                       env.lease_state())
@@ -1720,7 +1720,7 @@ def test_close_steps_declare_preflight_membership(close_env):
     closer_class = cluster_close.ClusterCloser
     keys = [key for key, _label, _pre in closer_class.STEPS]
 
-    assert keys == ["resolve", "record", "commit", "rebase", "merge", "board"]
+    assert keys == ["resolve", "verify", "record", "commit", "rebase", "merge", "board"]
     assert "confirm" not in keys
     for removed in ("_step_release", "_default_release", "_slot_state",
                     "_delete_cluster_branch"):
@@ -1754,7 +1754,6 @@ def test_close_preflight_calls_the_same_judgement_functions(close_env, monkeypat
         private_ref_block_fn=_record("private_ref"),
         dod_block_fn=_record("dod"),
         residual_block_fn=_record("residual"),
-        self_check_block_fn=lambda tid: pytest.fail("선검사가 pytest 를 도는 판정을 불렀다"),
     )
     closer = env.closer(finisher=finisher)
 
@@ -2198,8 +2197,7 @@ def test_size_one_cluster_matches_the_single_ticket_finish(close_env, capsys):
     assert cluster_staged == direct_staged == ["src/app.py"]
     assert direct_home_staged == [".project_manager/wiki/log/current.md"]
     # 완료 기록 구간의 출력 줄은 그대로다(종결 단계만 안내 대신 실행이다).
-    for line in ("[1/5] 회귀 실행 중...", "[3/5] board.py complete...",
-                 "[4/5] git stage (선언 경로 스코프)..."):
+    for line in ("[2/4] board.py complete...", "[3/4] git stage (선언 경로 스코프)..."):
         assert line in direct_out and line in cluster_out
 
 
@@ -2224,7 +2222,7 @@ def test_close_stops_when_the_board_record_channel_cannot_commit(close_env, caps
 
     assert rc == 1
     assert "board-git 로컬 커밋이 생기지 않았다" in captured.err
-    assert "[6/6]" in captured.err
+    assert f"[{_STEP_TOTAL}/{_STEP_TOTAL}]" in captured.err
     assert env.records()["status"] != _CLOSED_STATUS      # 관측 전 종결 표시 없음
     assert env.home_log()[0] == "home seed"              # 포인터 커밋도 없다
 
@@ -2742,10 +2740,8 @@ def test_fresh_single_clone_home_requires_explicit_binding(
         board_py=board_py,
         log_file=root / ".project_manager" / "wiki" / "log" / "current.md",
         task_workspace=root,
-        run_pytest_fn=lambda: (0, "1 passed in 0.01s"),
         run_board_fn=_run_board,
         dod_block_fn=lambda tid: None,
-        self_check_block_fn=lambda tid: None,
         affected_domain_fn=lambda tid: [],
     )
     closer = cluster_close.ClusterCloser(
@@ -2837,3 +2833,205 @@ def test_t0930_unbound_records(close_env, capsys):
     assert env.board_calls == [] and env.delegate_calls == []
     assert (record_path.read_bytes(), env.lease_bytes(), env.home_log(), _rev(env.code), _rev(env.slot)) == before
     assert not list((env.board_dir / "tickets/done").glob("T-*.md"))
+
+
+# ── 묶음 검증 단계 (T-1071 · ADR-0110) ──────────────────────────────────────
+#
+# 종결은 묶음 작업 트리에서 검증 명령을 묶음당 한 번 돌린다. 적용 값은 슬롯 층 다음 저장소 층
+# (`verification.resolve`)이고, 정하지 않음·표기 오류는 첫 부작용 전 선검사에서 멈춘다. 시험의
+# 검증 명령은 `sys.executable` 로 부르는 파이썬 한 줄이다(플랫폼 셸 차이 없음).
+
+_VERIFY_STEP_LINE = f"[2/{_STEP_TOTAL}] 묶음 검증..."
+
+
+def _set_slot_verify(env: _CloseEnv, value: str | None) -> None:
+    """픽스처 대여 행의 슬롯 검증 값을 바꾼다(None 이면 칸을 지워 정하지 않음으로)."""
+    path = env.home / ".project_manager" / ".local" / "worktree-leases.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    row = data["leases"][0]
+    if value is None:
+        row.pop("verify", None)
+    else:
+        row["verify"] = value
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _set_repo_verify(env: _CloseEnv, value: str) -> None:
+    """PM 홈 areas.md 에 저장소 `code` 행과 그 검증 값을 둔다(저장소 층)."""
+    (env.board_dir / "areas.md").write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        f"| code |  |  |  |  |  |  |  | {value} |\n",
+        encoding="utf-8")
+
+
+def _cwd_counter_command(tmp_path: Path) -> tuple[str, Path]:
+    """실행될 때마다 cwd 를 한 줄씩 덧붙이는 검증 명령과 그 기록 파일."""
+    script = tmp_path / "verify_counter.py"
+    counter = tmp_path / "verify_counter.txt"
+    script.write_text(
+        "import os, pathlib\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        "p.write_text((p.read_text(encoding='utf-8') if p.exists() else '') + os.getcwd() + '\\n', "
+        "encoding='utf-8')\n",
+        encoding="utf-8")
+    return f'command: "{sys.executable}" "{script}"', counter
+
+
+def _counter_cwds(counter: Path) -> list[Path]:
+    if not counter.exists():
+        return []
+    return [Path(line).resolve() for line in counter.read_text(encoding="utf-8").splitlines()]
+
+
+def _add_cluster_members(env: _CloseEnv, extra: tuple[str, ...]) -> None:
+    """같은 묶음에 claimed 멤버를 더한다(라운드 사이드카 포함)."""
+    for ticket_id in extra:
+        _write_ticket(env.board_dir, ticket_id, claimed_rev=_rev(env.code), touches=("src/app.py",))
+        rounds = env.board_dir / "tickets" / "rounds" / ticket_id
+        rounds.mkdir(parents=True)
+        (rounds / _ROUND_FILE).write_text("## 라운드 표본\n", encoding="utf-8")
+        (rounds / _DEVELOPER_ROUND_FILE).write_text("## 구현 표본\n", encoding="utf-8")
+        (rounds / _REVIEW_ROUND_FILE).write_text(_review_round_text([]), encoding="utf-8")
+    _write_cluster_records(env.board_dir, tickets=(env.ticket, *extra))
+    _git(env.board_dir, "add", "-A")
+    _git(env.board_dir, "commit", "-qm", "members")
+
+
+def _claimed_members(env: _CloseEnv) -> list[str]:
+    """claimed 디렉토리의 티켓 ID(파일 이름 `T-NNNN-<slug>.md` 의 앞 두 토막)."""
+    return sorted("-".join(path.stem.split("-")[:2])
+                  for path in (env.board_dir / "tickets" / "claimed").glob("T-*.md"))
+
+
+@requires_git
+def test_verify_runs_once_per_cluster_in_the_cluster_tree(close_env, tmp_path, capsys):
+    """멤버 3개 묶음 — 검증 명령은 묶음 작업 트리를 cwd 로 한 번, board complete 는 3회."""
+    env = close_env
+    _add_cluster_members(env, (_MEMBER_A, _MEMBER_B))
+    command, counter = _cwd_counter_command(tmp_path)
+    _set_slot_verify(env, command)
+
+    rc = env.closer().run()
+
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    assert _counter_cwds(counter) == [env.slot.resolve()]
+    assert [args[0] for args in env.board_calls] == ["complete"] * 3
+    assert _VERIFY_STEP_LINE in captured.out
+    assert f"검증 실행 (출처: 슬롯 {_SLOT})" in captured.out
+    assert "✓ 검증 통과 (rc=0)" in captured.out
+
+
+@requires_git
+def test_verify_unset_stops_in_preflight_without_side_effects(close_env, capsys):
+    """정하지 않음 — 선검사가 정하는 명령(슬롯 대상 안내 포함)을 내고 rc 1, 부작용 0."""
+    env = close_env
+    _set_slot_verify(env, None)
+    before = (env.home_log(), env.slot_log(), env.integration_log(), env.log_text())
+
+    rc = env.closer().run()
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "[묶음 검증] 검증 방법이 정해지지 않았다 — 저장소 code" in captured.err
+    assert "pm-config verify code none" in captured.err
+    assert f"대상을 {_SLOT} 로" in captured.err
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
+    assert env.board_calls == [] and env.delegate_calls == []
+    assert (env.home_log(), env.slot_log(), env.integration_log(), env.log_text()) == before
+    assert "close_step" not in env.records()
+    assert _claimed_members(env) == [env.ticket]
+
+
+@requires_git
+@pytest.mark.parametrize("value", ["make test", "user"])
+def test_verify_notation_error_stops_in_preflight(close_env, capsys, value):
+    """표기 오류(사용자 확인 `user` 포함) — 선검사 rc 1, 1-1 의 고치는 명령을 보인다."""
+    env = close_env
+    _set_slot_verify(env, value)
+    before = (env.home_log(), env.log_text())
+
+    rc = env.closer().run()
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "[묶음 검증] 검증 값을 읽지 못했다" in captured.err
+    assert f"pm-config verify {_SLOT} <값>" in captured.err
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
+    assert env.board_calls == [] and env.delegate_calls == []
+    assert (env.home_log(), env.log_text()) == before
+
+
+@requires_git
+def test_verify_none_proceeds_and_names_the_source(close_env, capsys):
+    """없음(`none`) — `[2/N] 묶음 검증` 이 출처를 밝혀 "검증 없음" 을 내고 종결은 rc 0."""
+    env = close_env
+    rc = env.closer().run()
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    assert _VERIFY_STEP_LINE in captured.out
+    assert f"검증 없음 (출처: 슬롯 {_SLOT})" in captured.out
+
+
+@requires_git
+def test_verify_red_stops_before_record_then_resumes(close_env, capsys):
+    """red — `[2/N]` 에서 rc 1, 문구에 rc·명령·출처·슬롯 대상 pm-config. 값을 고치면 이어서 끝난다."""
+    env = close_env
+    red_command = f'"{sys.executable}" -c "raise SystemExit(3)"'
+    _set_slot_verify(env, f"command: {red_command}")
+    log_before = env.log_text()
+    slot_before = env.slot_log()
+    integration_before = env.integration_log()
+
+    rc = env.closer().run()
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert f"검증 실패 (rc=3) — `{red_command}` (출처: 슬롯 {_SLOT})" in captured.err
+    assert f"pm-config verify {_SLOT} <값>" in captured.err
+    assert f"[2/{_STEP_TOTAL}]" in captured.err
+    assert env.board_calls == []
+    assert env.log_text() == log_before
+    assert (env.slot_log(), env.integration_log()) == (slot_before, integration_before)
+    assert _claimed_members(env) == [env.ticket]
+
+    _set_slot_verify(env, "none")
+    assert env.closer().run() == 0, capsys.readouterr().err
+    assert [args[0] for args in env.board_calls] == ["complete"]
+
+
+@requires_git
+def test_verify_slot_value_overrides_repo_value_and_done_rerun_skips(close_env, tmp_path, capsys):
+    """슬롯 값이 저장소 값을 가린다 · 슬롯 값이 없으면 저장소 값이 출처 · 전부 done 재실행은 건너뜀."""
+    env = close_env
+    _set_repo_verify(env, f'command: "{sys.executable}" -c "raise SystemExit(1)"')
+    _set_slot_verify(env, None)
+
+    assert env.closer().run() == 1
+    err = capsys.readouterr().err
+    assert "검증 실패 (rc=1)" in err and "(출처: 저장소 code)" in err
+    assert "pm-config verify code <값>" in err
+
+    command, counter = _cwd_counter_command(tmp_path)
+    _set_slot_verify(env, command)
+    assert env.closer().run() == 0, capsys.readouterr().err
+    assert len(_counter_cwds(counter)) == 1
+
+    _set_slot_verify(env, None)
+    rc = env.closer().run()
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "완료 기록이 남은 멤버가 없다 — 검증 건너뜀" in out
+    assert len(_counter_cwds(counter)) == 1
+
+
+@requires_git
+def test_verify_dry_run_executes_the_command_without_board_complete(close_env, tmp_path, capsys):
+    """`--dry-run` 도 검증 명령을 실행하고(red 를 미리 보인다) board complete 는 부르지 않는다."""
+    env = close_env
+    command, counter = _cwd_counter_command(tmp_path)
+    _set_slot_verify(env, command)
+    assert env.closer(dry_run=True).run() == 0, capsys.readouterr().err
+    assert _counter_cwds(counter) == [env.slot.resolve()]
+    assert env.board_calls == []

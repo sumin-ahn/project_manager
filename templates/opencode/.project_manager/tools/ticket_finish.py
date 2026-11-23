@@ -4,22 +4,20 @@
 사용:
     venv/bin/python .project_manager/tools/ticket_finish.py T-NNNN [--section "<섹션명>"] [--dry-run]
     venv/bin/python .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> [--dry-run]
-        묶음 종결(close) — 아래 다섯 단계를 티켓마다 돌리고 그 앞뒤로 기계 확인·리뷰 처분·
-        커밋·재배치·머지·board 기록까지 고정 순서로 닫는다(재실행은 재개). 슬롯은 반납하지 않는다.
+        묶음 종결(close) — 기계 확인·리뷰 처분 뒤 묶음 검증을 한 번 돌리고, 아래 네 단계를
+        티켓마다 돌린 다음 커밋·재배치·머지·board 기록까지 고정 순서로 닫는다(재실행은 재개).
+        슬롯은 반납하지 않는다.
 
-동작 순서 (하나라도 실패하면 이후 단계 중단):
-  1. 회귀 실행 — 회귀 명령은 areas.md(prefix 행 > repo 행) > local.conf test.cmd 로 해소하고,
-     해소 실패면 pytest tests/ -q. red 면 즉시 중단(비-pytest 회귀 명령은 exit code 로 판정
-     — §회귀 명령 종류).
-  2. log/current.md 스켈레톤 append — 표준 형식 entry 빈 양식.
-  3. board.py complete 호출 — 회귀를 이미 통과했으므로 --tests-pass.
-  4. git stage — **선언 경로만**(ticket `touches` ∪ *이 실행이 쓴* 산출물) 스테이징 + 스코프
+티켓별 완료 기록 순서 (하나라도 실패하면 이후 단계 중단):
+  1. log/current.md 스켈레톤 append — 표준 형식 entry 빈 양식.
+  2. board.py complete 호출 — 묶음 검증 단계를 이미 지났으므로 --tests-pass.
+  3. git stage — **선언 경로만**(ticket `touches` ∪ *이 실행이 쓴* 산출물) 스테이징 + 스코프
      밖 남은 dirty loud 보고. commit 은 PM 이 한다.
-  5. 남은 PM 수동 작업 출력.
+  4. 남은 PM 수동 작업 출력.
 
 결정:
-  - subprocess DI: pytest/git/board.py subprocess 는 주입 가능한 함수로 감싼다.
-  - red 면 중단: log/current.md / board / git 어떤 것도 건드리지 않는다.
+  - subprocess DI: git/board.py subprocess 는 주입 가능한 함수로 감싼다.
+  - 검증은 묶음 종결의 `verify` 단계가 묶음당 한 번 실행한다. red 면 완료 기록 전에 멈춘다.
   - status.md 는 더 이상 건드리지 않는다 (status.md = judgment-only).
     테스트 수·합계·소계·회귀 실측은 derivable(pytest/board.py regression 실측·log history)이라
     status.md 에 손으로 적어 두지 않는다. 이 도구는 status.md 미접촉.
