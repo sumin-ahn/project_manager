@@ -372,7 +372,7 @@ upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가
 1. upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull · v1 은 로컬 경로만).
 2. `python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run` → 바뀔 엔진 파일 검토.
 3. `--dry-run` 빼고 적용. 엔진 freshness 는 `local.conf` 의 `upstream.rev`↔`upstream.seen_rev`(git rev-baseline)로 추적된다.
-4. 검증 — 코드가 PM 홈 git 에 있는 설치는 `python3 .project_manager/tools/board.py regression run` 으로 PM 홈 저장소의 검증 방법대로 검증한다. 코드가 슬롯에만 있는 설치는 엔진 갱신이 코드를 바꾸지 않아 이 단계가 없다(같은 명령은 "검증 대상 아님" rc 0).
+4. 검증 — 코드가 PM 홈 git 에 있는 설치는 `python3 .project_manager/tools/board.py regression run --cwd .` 으로 PM 홈 저장소의 검증 방법대로 검증한다. 코드가 슬롯에만 있는 설치는 엔진 갱신이 코드를 바꾸지 않아 이 단계가 없다(같은 명령은 "검증 대상 아님" rc 0).
 5. 엔진 변경 커밋 + push (공유 — 팀원은 `git pull` 로 받음).
 
 - 인스턴스 상태(board·status·log·tickets)·per-clone 로컬·커스터마이즈(`*.local.md`·루트 `CLAUDE.md`/`.gitignore`)는 **안 건드림**.

@@ -32,7 +32,7 @@ audience: pm-internal
 4. `board.py lint`와 `git status -s`, `git log --oneline -5`를 확인한다. 회귀와 독립적인 검사는 병렬로 실행할 수 있다.
 5. 해당 후보의 완료·통합 시점에 회귀 결과를 확인한다. 회귀(core)가 red/미실행이면 해당 후보의 후속 완료·통합은 중단한다. pending 동안 다른 트리의 개발을 중단하지 않는다.
 
-회귀 명령은 PM 홈 엔진(`.project_manager/tools/board.py`)으로 `--task <task>` 를 붙여 부른다. 슬롯 안 엔진 사본으로 부르면 그 슬롯을 PM 홈으로 보고 실행 없이 "검증 대상 아님" rc 0 으로 끝난다. 작업공간의 검증 방법이 `none` 이면 실행·기록 없이 rc 0 "검증 없음" 이고, 정하지 않았으면 실행 없이 rc 1 과 정하는 명령(`pm-config verify <repo> …`)이다.
+회귀 명령은 PM 홈 엔진(`.project_manager/tools/board.py`)으로 `--task <task>` 를 붙여 부른다. 슬롯 안 엔진 사본으로 `--task` 없이 부르면 그 슬롯을 PM 홈으로 보고 실행 없이 "검증 대상 아님" rc 0 으로 끝난다(아무것도 검증하지 않았다). 슬롯 안 엔진 사본에 `--task` 를 붙이면 그 슬롯에 대여 기록이 없어 `[중단] ... 슬롯 대여 기록을 읽을 수 없다` rc 1 이다. 작업공간의 검증 방법이 `none` 이면 실행·기록 없이 rc 0 "검증 없음" 이고, 정하지 않았으면 실행 없이 rc 1 과 정하는 명령(`pm-config verify <repo> …`)이다.
 
 ## 플랫폼 검증
 

@@ -125,3 +125,34 @@ def test_regression_cards_name_the_pm_home_engine_and_task(path):
 def test_architect_card_knows_no_tests_reason_and_the_path_rule(path):
     text = path.read_text(encoding="utf-8")
     assert "no_tests_reason" in text and "./이름" in text and "command:" in text
+
+
+@pytest.mark.parametrize("path", _skill_surfaces("pm-regression") + _skill_surfaces("pm-qa"),
+                         ids=lambda p: str(p.relative_to(REPO)))
+def test_slot_engine_copy_note_matches_the_observed_behavior(path):
+    """슬롯 안 엔진 사본: `--task` 없이는 검증 대상 아님 rc 0, `--task` 를 붙이면 대여 기록 없음 중단 rc 1."""
+    text = path.read_text(encoding="utf-8")
+    assert '`--task` 없이 부르면' in text and "검증 대상 아님" in text
+    assert "슬롯 대여 기록을 읽을 수 없다" in text and "rc 1" in text
+
+
+@pytest.mark.parametrize("path", _skill_surfaces("pm-regression"), ids=lambda p: str(p.relative_to(REPO)))
+def test_regression_card_says_run_always_executes_and_reuse_goes_through_check(path):
+    text = path.read_text(encoding="utf-8")
+    assert "부를 때마다 검증 명령을 실행한다" in text
+    assert "regression check --task" in text
+    assert "완료된 같은 HEAD·명령·작업공간의 전체 결과가 있으면 재사용한다" not in text
+
+
+@pytest.mark.parametrize("root", _WIKI_ROOTS)
+def test_playbook_update_step_pins_the_target_to_the_pm_home_tree(root):
+    text = (REPO / root / "pm_playbook.md").read_text(encoding="utf-8")
+    assert "board.py regression run --cwd ." in text
+
+
+@pytest.mark.parametrize("path", [REPO / "templates/opencode/.opencode/agents/code-reviewer.md"],
+                         ids=lambda p: str(p.relative_to(REPO)))
+def test_opencode_reviewer_encoding_note_names_only_the_engine_cli(path):
+    text = path.read_text(encoding="utf-8")
+    assert "엔진 python CLI(board.py)는 env prefix 없이" in text
+    assert "엔진 python CLI(board.py)·검증 명령은" not in text
