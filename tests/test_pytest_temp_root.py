@@ -136,11 +136,14 @@ def _declared_temp_root(temp_dir: Path) -> Path:
     return Path(done.stdout.strip())
 
 
-def test_root_conftest_follows_a_temp_dir_under_a_project_temp_root(tmp_path):
+def test_root_conftest_follows_a_temp_dir_under_a_project_temp_root(harness_tmp_path):
     """임시 폴더 환경값이 어떤 PM 홈의 `.project_manager/.local/tmp` 아래면 그 경로가 임시 루트다.
 
-    위임 읽기 역할은 작업 트리를 쓰지 못하고 쓰기 자리를 그 환경값으로만 받는다."""
-    read_role_temp = tmp_path / "pm-home" / ".project_manager" / ".local" / "tmp" / "pm_delegate_read_x"
+    위임 읽기 역할은 작업 트리를 쓰지 못하고 쓰기 자리를 그 환경값으로만 받는다. 기준 폴더는 이
+    저장소 임시 루트 밖(OS 임시 폴더)이라, 규칙을 "저장소 자기 임시 루트 아래일 때만" 으로 좁히면 실패한다."""
+    read_role_temp = (
+        harness_tmp_path / "pm-home" / ".project_manager" / ".local" / "tmp" / "pm_delegate_read_x"
+    )
     read_role_temp.mkdir(parents=True)
     assert _declared_temp_root(read_role_temp) == read_role_temp.resolve()
 

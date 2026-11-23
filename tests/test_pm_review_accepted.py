@@ -406,6 +406,17 @@ def test_fix_collect_requires_the_change_of_an_in_tree_target(fix_collect):
     assert fix_collect.calls == ["make hil-check"]
 
 
+def test_fix_collect_requires_the_change_of_an_absolute_path_inside_the_tree(fix_collect, tmp_path):
+    """돌려받기 트리 안 파일의 절대 경로는 트리 안 상대 경로로 보고 바뀜 검사를 받는다."""
+    absolute = (tmp_path / "code" / "scripts" / "hil.sh").resolve()
+    problem = fix_collect.check(f"{absolute.as_posix()} 장비 회귀 추가")
+    assert problem is not None and "추가·수정되지 않았습니다: scripts/hil.sh" in problem
+    assert fix_collect.calls == []
+    fix_collect.changed.add("scripts/hil.sh")
+    assert fix_collect.check(f"{absolute.as_posix()} 장비 회귀 추가") is None
+    assert fix_collect.calls == ["make hil-check"]
+
+
 @pytest.mark.parametrize("test", ("/opt/hil/run.sh 장비 회귀", "existing: /opt/hil/run.sh 장비 회귀"))
 def test_fix_collect_skips_change_and_existence_checks_outside_the_tree(fix_collect, test):
     """절대 경로 대상은 바뀜·실재 검사 없이 command 결과만 본다."""

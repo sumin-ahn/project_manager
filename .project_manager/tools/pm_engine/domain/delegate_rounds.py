@@ -253,11 +253,12 @@ def parse_developer_regression_record(text: str) -> DeveloperRegressionRecord:
         raise delegate_errors.DelegateError("developer 전체 회귀 결과 기록 형식이 올바르지 않습니다")
     command = command_line[len(_DEVELOPER_REGRESSION_COMMAND_PREFIX):-1].strip()
     result = result_line[len(_DEVELOPER_REGRESSION_RESULT_PREFIX):].strip()
-    for value, field in ((command, "커맨드"), (result, "결과")):
-        if not value or review_form._CONTRACT_PLACEHOLDER_RE.search(value):
-            raise delegate_errors.DelegateError(
-                f"developer 전체 회귀 {field}를 placeholder가 아닌 실값으로 기록해야 합니다"
-            )
+    # 커맨드는 호출부가 적용 검증 명령과 글자 그대로 대조한다 — 여기서 자리표시자 모양을 보면
+    # `<`·`>` 리다이렉션이나 `na` 로 시작하는 실제 명령을 거부한다. 결과 줄만 실값을 요구한다.
+    if not result or review_form._CONTRACT_PLACEHOLDER_RE.search(result):
+        raise delegate_errors.DelegateError(
+            "developer 전체 회귀 결과를 placeholder가 아닌 실값으로 기록해야 합니다"
+        )
     if not _DEVELOPER_REGRESSION_GREEN_RE.search(result):
         raise delegate_errors.DelegateError(
             "developer 전체 회귀 결과가 green이 아닙니다 — `rc=0` 관측을 기록해야 합니다"

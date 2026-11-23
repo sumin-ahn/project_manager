@@ -132,7 +132,8 @@ def collect_ticket_copy(
                 f"developer 라운드 돌려받기 멈춤: 검증 방법이 정해지지 않았습니다(저장소 {repo}). "
                 f"`{prog} verify {repo} none` 또는 `{prog} verify {repo} \"command: <명령>\"` 로 정한 뒤 "
                 "같은 경로로 다시 돌려받으세요. board 라운드 파일과 slot run-dir 은 그대로 보존했습니다: "
-                f"round={board_path.name} · copy={expected}"
+                f"round={board_path.name} · copy={expected}. `command:` 로 정했다면 사본 끝에 `## 회귀` 절"
+                "(커맨드 줄은 그 명령, 결과 줄은 그 명령을 돌린 `rc=0` 결과)을 적은 뒤 다시 돌려받으세요."
             )
         # 검증 통과 조건은 리뷰 통과 조건과 **같은 자리**(교체 앞)다 — 교체 뒤로 밀면 낡은 기대값이
         # 이미 board 에 착지한 뒤라 되돌릴 정식 수단이 없다(라운드 파일은 돌려받기 후 불변).
@@ -293,6 +294,26 @@ def _require_contract_for_command_verification(home, cwd: Path) -> None:
     )
 
 
+def _target_within_tree(
+    target: review_contract.ContractTarget | None, repo_root: Path,
+) -> review_contract.ContractTarget | None:
+    """돌려받기 트리 안을 가리키는 절대 경로 대상은 트리 안 상대 경로로 돌린다.
+
+    그래야 그 대상이 바뀜·실재 검사를 받는다. 트리 밖 절대 경로와 `..` 경로는 그대로 둔다(행 명령
+    결과만 본다).
+    """
+    if target is None or target.in_tree:
+        return target
+    path = Path(target.path)
+    if not path.is_absolute():
+        return target
+    try:
+        relative = path.resolve().relative_to(Path(repo_root).resolve())
+    except ValueError:
+        return target
+    return review_contract.ContractTarget(relative.as_posix(), True)
+
+
 def _fix_round(rounds: Sequence, ordinal: int) -> bool:
     """현재 developer 자리가 reviewer 뒤의 마지막 fix 자리인가."""
     return any(
@@ -414,9 +435,9 @@ def _developer_round_collect_problem(
     if not is_fix:
         for case in architect_tests:
             try:
-                target = review_contract._contract_target(
+                target = _target_within_tree(review_contract._contract_target(
                     case.target, f"architect 필수 테스트 {case.id}.target", required=True,
-                )
+                ), repo_root)
             except delegate_errors.DelegateError as exc:
                 return str(exc)
             if target.in_tree and target.path not in changed_paths:
@@ -452,6 +473,7 @@ def _developer_round_collect_problem(
                     finding.fix_contract["test"],
                     f"reviewer 추가 회귀 {finding.id}.test",
                 )
+                target = _target_within_tree(target, repo_root)
             except delegate_errors.DelegateError as exc:
                 return str(exc)
             # 시험 변경 계약은 트리 안 시험 파일의 변경을 요구한다. 기존 시험 재실행과 시험

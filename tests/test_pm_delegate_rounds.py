@@ -5205,6 +5205,9 @@ def test_unset_verification_stops_collect_without_touching_anything(verify_env, 
     message = str(excinfo.value)
     assert "검증 방법이 정해지지 않았습니다(저장소 app)" in message
     assert "`pm-config verify app none`" in message
+    # `command:` 로 정한 뒤 이어 가는 길 — 빈 양식에 없던 회귀 절을 사본에 적어야 한다.
+    assert "`command:` 로 정했다면 사본 끝에 `## 회귀` 절" in message
+    assert "`rc=0` 결과)을 적은 뒤 다시 돌려받으세요" in message
     assert plan.board_path.read_bytes() == board_before
     assert _record_rows(pm_home) == records_before
     assert plan.path.exists() and plan.run_dir.is_dir()
@@ -5231,3 +5234,27 @@ def test_both_developer_forms_are_pending_until_filled(command):
         broken = body.replace(f"- 커맨드: `{command}`", "- 커맨드: 깨진 줄")
         assert round_form.ticket_round_body_is_pending("developer", broken) is False
     assert round_form.ticket_round_body_is_pending("developer", filled) is False
+
+
+@pytest.mark.parametrize("command", ("./ci.sh < /dev/null 2>&1", "na-run tests"), ids=("redirection", "na-prefix"))
+def test_developer_collect_accepts_a_verify_command_with_shell_redirection(verify_env, command):
+    """커맨드 줄은 적용 명령과 글자 그대로 대조할 뿐이다 — 자리표시자처럼 생긴 실제 명령
+    (`<`·`>` 리다이렉션, `na` 로 시작)도 결과 줄만 채우면 돌려받는다. 빈 양식의 옛 자리표시자 커맨드는
+    적용 명령과 달라 거부된다."""
+    pm_home, slot, tickets = verify_env
+    _set_verify(pm_home, slot_value=f"command: {command}", repo_value=None)
+    plan = _prepare_verify_developer(pm_home, slot, tickets, "T-7310")
+    assert f"- 커맨드: `{command}`" in plan.path.read_text(encoding="utf-8").splitlines()
+    filled = _fill_developer_output(plan.path)
+
+    stale = filled.replace(f"- 커맨드: `{command}`", "- 커맨드: `<실행 커맨드>`")
+    plan.path.write_text(stale, encoding="utf-8", newline="")
+    with pytest.raises(delegate_errors.DelegateError, match="적용 검증 명령과 다릅니다"):
+        delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        )
+
+    plan.path.write_text(filled, encoding="utf-8", newline="")
+    assert delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    ).changed is True
