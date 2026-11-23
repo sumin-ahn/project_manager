@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- developer·developer-hard 역할 카드(Claude Code·Codex·OpenCode)에 전체 회귀를 기다리는 방법을 한 줄 넣었다. 한 호출에서 끝까지 기다리고, 백그라운드로 띄웠다면 끝났는지는 결과 파일로만 판정하며, 대기 반복문 조건에 프로세스 이름 검색(`pgrep -f` 등)을 쓰지 않는다. 그런 반복문은 자신의 명령줄이 검색에 걸려 끝나지 않아, 일이 끝난 서브에이전트가 실행 중으로 남았다. 이미 설치한 곳은 갱신으로 반영된다.
+
 ### Fixed
 
 - 릴리즈에 붙는 Linux 용 관리자 실행 파일(`pm-manager-linux-x86_64`)의 빌드가 실패하던 것을 고쳤다. GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀌면서, 실행 파일에 싣는 시스템 PyGObject 가 빌드에 쓰는 Python 3.12 에서 열리지 않았다. 빌드 러너를 `ubuntu-24.04` 로 고정했다. v1.9.0 릴리즈에는 이 때문에 Linux 용 실행 파일이 빠져 있다.
