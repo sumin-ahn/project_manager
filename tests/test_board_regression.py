@@ -134,14 +134,14 @@ def _patch_atomic_replace(monkeypatch, module, fake):
 
 
 CORE_CMD = "core-full"
-_AREAS_HEADER = ("| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-                 "|---|---|---|---|---|---|---|---|---|\n")
+_AREAS_HEADER = ("| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+                 "|---|---|---|---|---|---|---|---|\n")
 _CORE_RECORD_KEYS = {"head", "status", "rc", "conf_anchor", "command", "ts"}
 
 
 def _write_areas(root: Path, rows: dict) -> None:
-    """`{repo: (git, verify)}` 로 9열 areas.md 를 쓴다."""
-    body = "".join(f"| {repo} |  | {git_cell} |  | me | main |  | me | {verify or ''} |\n"
+    """`{repo: (git, verify)}` 로 8열 areas.md 를 쓴다."""
+    body = "".join(f"| {repo} |  | {git_cell} | {verify or ''} | me | main |  | me |\n"
                    for repo, (git_cell, verify) in rows.items())
     (root / ".project_manager" / "areas.md").write_text(_AREAS_HEADER + body, encoding="utf-8")
 

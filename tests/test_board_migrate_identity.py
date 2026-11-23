@@ -112,10 +112,10 @@ def _run(board, capsys, **flags):
 _AREAS_EMPTY_OWNER = (
     "# Area Registry\n\n"
     "> per-repo 레지스트리 (주석은 보존돼야 한다).\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | g:a | pytest -q | reg | develop | main |  |\n"
-    "| service-b | ACC | g:b | pytest -q | reg | develop | main | bob |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n"
+    "| service-b | ACC | g:b | command: pytest -q | reg | develop | main | bob |\n"
 )
 
 
@@ -316,30 +316,30 @@ def test_scope_all_includes_done(board, capsys):
 # 자리가 없어 no-op → `_area_owner_in_use()` 가 영구 False → `--mine` 이 전체-open 으로 degrade.
 # migrate 가 헤더를 canonical 8칼럼으로 업그레이드해 area_owner 를 드러내야 한다.
 
-# 7칼럼 (protected 스키마·T-0076·area_owner 부재).
+# 좁은 verify 머리 7칼럼 (protected 스키마·T-0076·area_owner 부재).
 _AREAS_OLD_7COL = (
     "# Area Registry\n\n"
     "> per-repo 레지스트리 (주석은 보존돼야 한다).\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected |\n"
+    "| repo | prefix | git | verify | owner | base | protected |\n"
     "|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | g:a | pytest -q | reg | develop | main |\n"
-    "| service-b | ACC | g:b | pytest -q | reg | develop | main |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg | develop | main |\n"
+    "| service-b | ACC | g:b | command: pytest -q | reg | develop | main |\n"
 )
 
 # 6칼럼 (base 스키마·T-0075·protected/area_owner 부재).
 _AREAS_OLD_6COL = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base |\n"
+    "| repo | prefix | git | verify | owner | base |\n"
     "|---|---|---|---|---|---|\n"
-    "| service-a | PAY | g:a | pytest -q | reg | develop |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg | develop |\n"
 )
 
 # 5칼럼 (per-repo 레지스트리·ADR-0014·base/protected/area_owner 부재).
 _AREAS_OLD_5COL = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner |\n"
+    "| repo | prefix | git | verify | owner |\n"
     "|---|---|---|---|---|\n"
-    "| service-a | PAY | g:a | pytest -q | reg |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg |\n"
 )
 
 
@@ -355,7 +355,7 @@ def test_old_7col_header_upgraded_to_canonical_8col(board, capsys):
     assert rc == 0
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
     # 헤더가 canonical 8칼럼으로 업그레이드됨.
-    assert "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |" in text
+    assert "| repo | prefix | git | verify | owner | base | protected | area_owner |" in text
     # area_owner 가 채워짐 → `--mine` (a) 풀 입력이 작동.
     assert ticket_access._ticket_area_owner(pm_paths.home_at(board.REPO), "T-PAY-001") == "alice"
     assert ticket_access._ticket_area_owner(pm_paths.home_at(board.REPO), "T-ACC-001") == "alice"
@@ -372,9 +372,9 @@ def test_old_7col_mine_narrows_after_migrate(board, capsys):
     # PAY=alice 가 migrate 로 채워짐 · ACC 는 미리 bob 소유로 박아 둠(타 user).
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected |\n"
+        "| repo | prefix | git | verify | owner | base | protected |\n"
         "|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g:a | pytest -q | reg | develop | main |\n"
+        "| service-a | PAY | g:a | command: pytest -q | reg | develop | main |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     _write_conf(board, user="alice")
@@ -386,7 +386,7 @@ def test_old_7col_mine_narrows_after_migrate(board, capsys):
     # 이후 ACC 를 bob 소유로 추가(타 user area) — alice `--mine` 에서 빠져야 함.
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
         pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-        + "| service-b | ACC | g:b | pytest -q | reg | develop | main | bob |\n",
+        + "| service-b | ACC | g:b | command: pytest -q | reg | develop | main | bob |\n",
         encoding="utf-8")
     # multi_user=True (alice·bob 두 area 소유자 = 다중사용자) — 단 my_user·owner 가 area_owner 로
     # 둘 다 해소되므로 strict `owner == my_user` 가 먼저 판정하고 multi_user 조건은 안 탄다(T-0302).
@@ -407,7 +407,7 @@ def test_old_6col_header_upgraded(board, capsys):
     rc, _, _ = _run(board, capsys)
     assert rc == 0
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |" in text
+    assert "| repo | prefix | git | verify | owner | base | protected | area_owner |" in text
     assert ticket_access._ticket_area_owner(pm_paths.home_at(board.REPO), "T-PAY-001") == "alice"
     assert ticket_access._area_owner_in_use(pm_paths.home_at(board.REPO)) is True
 
@@ -419,7 +419,7 @@ def test_old_5col_header_upgraded(board, capsys):
     rc, _, _ = _run(board, capsys)
     assert rc == 0
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |" in text
+    assert "| repo | prefix | git | verify | owner | base | protected | area_owner |" in text
     assert ticket_access._ticket_area_owner(pm_paths.home_at(board.REPO), "T-PAY-001") == "alice"
     assert ticket_access._area_owner_in_use(pm_paths.home_at(board.REPO)) is True
 
@@ -433,7 +433,7 @@ def test_old_header_upgrade_preserves_existing_columns_and_comments(board, capsy
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
     assert row["repo"] == "service-a"
     assert row["git"] == "g:a"
-    assert row["test_cmd"] == "pytest -q"
+    assert row["verify"] == "command: pytest -q"
     assert row["owner"] == "reg"
     assert row["base"] == "develop"
     assert row["protected"] == "main"
@@ -476,7 +476,7 @@ def test_old_header_upgrade_dry_run_no_write(board, capsys):
 # 쓴 완전한 canonical 8칼럼 row(area_owner 빈값)가 *함께* 있을 수 있다(append-only 업그레이드
 # 프로젝트). 이 wider row 는 `_parse_areas` 가 헤더 무시하고 canonical 순서로 매핑하므로
 # area_owner=index 7 이다 — migrate 도 같게 index 7 로 채워야 한다(헤더 폭 3 으로 읽으면 index 3
-# = test_cmd 를 area_owner 로 오인해 backfill 을 놓침·codex r2 must-fix).
+# = verify 를 area_owner 로 오인해 backfill 을 놓침·codex r2 must-fix).
 
 # 3칼럼 비-canonical 헤더 + 3칼럼 row(degrade append) + canonical 8칼럼 row(area_owner 빈값) 혼재.
 _AREAS_MIXED_NONCANON_HEADER = (
@@ -485,7 +485,7 @@ _AREAS_MIXED_NONCANON_HEADER = (
     "| prefix | area | owner |\n"
     "|---|---|---|\n"
     "| LEG | legacy-area | reg |\n"
-    "| service-a | PAY | g:a | pytest -q | reg | develop | main |  |\n"
+    "| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n"
 )
 
 
@@ -494,7 +494,7 @@ def test_mixed_noncanon_header_backfills_both_rows(board, capsys):
 
     - 3칼럼 row(LEG): 헤더 폭과 같음 → 헤더 append 위치(index 3)에 area_owner=user 패딩.
     - 8칼럼 row(PAY): 헤더보다 넓음 → `_parse_areas` 와 같은 방식으로 canonical index 7 의 빈 area_owner
-      를 user 로 채움(must-fix 전엔 index 3 의 `pytest -q` 를 area_owner 로 오인해 no-op).
+      를 user 로 채움(must-fix 전엔 index 3 의 `command: pytest -q` 를 area_owner 로 오인해 no-op).
     """
     _write_conf(board, user="alice")
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_AREAS_MIXED_NONCANON_HEADER, encoding="utf-8")
@@ -503,9 +503,9 @@ def test_mixed_noncanon_header_backfills_both_rows(board, capsys):
     # 두 행 모두 area_owner=alice 로 backfill — 파서와 같은 방식으로 읽어 검증.
     assert ticket_access._ticket_area_owner(pm_paths.home_at(board.REPO), "T-LEG-001") == "alice"   # 3칼럼 row(degrade append).
     assert ticket_access._ticket_area_owner(pm_paths.home_at(board.REPO), "T-PAY-001") == "alice"   # 8칼럼 wider row(index 7).
-    # 8칼럼 row 의 기존 칼럼 값은 불변(test_cmd 오인 채움이 아님을 확인).
+    # 8칼럼 row 의 기존 칼럼 값은 불변(verify 오인 채움이 아님을 확인).
     pay = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
-    assert pay["test_cmd"] == "pytest -q"   # index 3 보존(area_owner 로 오염 안 됨).
+    assert pay["verify"] == "command: pytest -q"   # index 3 보존(area_owner 로 오염 안 됨).
     assert pay["protected"] == "main"        # index 6 보존.
     # 표 밖 주석 보존.
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
@@ -531,7 +531,7 @@ def test_mixed_noncanon_header_preserves_prefilled_wider_row(board, capsys):
         "# Area Registry\n\n"
         "| prefix | area | owner |\n"
         "|---|---|---|\n"
-        "| service-a | PAY | g:a | pytest -q | reg | develop | main | bob |\n"
+        "| service-a | PAY | g:a | command: pytest -q | reg | develop | main | bob |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     rc, out, _ = _run(board, capsys)
@@ -654,9 +654,9 @@ def test_areas_noop_does_not_write_in_lock(board, capsys, monkeypatch):
     # 모든 area_owner 가 이미 채워진 areas.md(no-op).
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g:a | pytest -q | reg | develop | main | alice |\n"
+        "| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     before = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
@@ -883,9 +883,9 @@ def test_surviving_ticket_still_backfilled(board, capsys):
 
 _AREAS_PROJ = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| proj |  | g:p | pytest -q | reg | main | main | alice |\n"
+    "| proj |  | g:p | command: pytest -q | reg | main | main | alice |\n"
 )
 
 

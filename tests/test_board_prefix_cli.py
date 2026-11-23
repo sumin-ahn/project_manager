@@ -589,19 +589,19 @@ def test_delete_unregistered_prefix_confirm_only(board, capsys):
 def test_delete_registered_prefix_clears_areas_cell(board, capsys):
     """0 티켓·areas 등록됨 → 그 행의 prefix 셀을 실제로 비운다(행·repo 등록 보존·promise=do)."""
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "foo", "area-foo", "reg", repo="foo", git="g:foo",
-                       test_cmd="pytest -q", area_owner="alice")
+                       area_owner="alice")
     assert areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "foo") is not None
     rc = board_prefix.cmd_prefix_delete(pm_paths.home_at(board.REPO), _ns(prefix="foo", dry_run=False))
     assert rc == 0
     out = capsys.readouterr().out
     assert "셀" in out and "비움" in out
-    # prefix 셀만 비웠고(등록 이름 해제) 행 자체와 다른 셀(repo·test_cmd·area_owner)은 보존.
+    # prefix 셀만 비웠고(등록 이름 해제) 행 자체와 다른 셀(repo·git·area_owner)은 보존.
     assert areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "foo") is None
     _h, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
     foo_rows = [r for r in rows if r.get("repo") == "foo"]
     assert len(foo_rows) == 1                       # 행 유지(무손실)
     assert foo_rows[0]["prefix"] == ""              # prefix 셀만 비움
-    assert foo_rows[0]["test_cmd"] == "pytest -q"   # 무관 셀 보존
+    assert foo_rows[0]["git"] == "g:foo"            # 무관 셀 보존
     assert foo_rows[0]["area_owner"] == "alice"
 
 
@@ -616,8 +616,8 @@ def test_delete_dry_run_registered_no_write(board, capsys):
 
 def test_areas_clear_prefix_cell_preserves_other_rows(board):
     """`_areas_clear_prefix_cell` — 대상 prefix 셀만 비우고 무관 행은 원문 그대로 보존한다."""
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "foo", "af", "reg", repo="foo", test_cmd="pt-foo")
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "bar", "ab", "reg", repo="bar", test_cmd="pt-bar")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "foo", "af", "reg", repo="foo", git="g:foo")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "bar", "ab", "reg", repo="bar", git="g:bar")
     cleared = board_prefix._areas_clear_prefix_cell(pm_paths.home_at(board.REPO), "foo")
     assert cleared == 1
     _h, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
@@ -625,7 +625,7 @@ def test_areas_clear_prefix_cell_preserves_other_rows(board):
     bar = [r for r in rows if r.get("repo") == "bar"][0]
     assert foo["prefix"] == ""              # foo 만 비움
     assert bar["prefix"] == "bar"           # bar 는 무변경
-    assert bar["test_cmd"] == "pt-bar"
+    assert bar["git"] == "g:bar"
 
 
 def test_delete_nonempty_prefix_fails_loud(board, capsys):

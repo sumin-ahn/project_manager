@@ -28,8 +28,8 @@ from pm_engine.infra import pm_paths, pool_store
 
 TASK = "t1"
 _AREAS_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-    "|---|---|---|---|---|---|---|---|---|\n")
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+    "|---|---|---|---|---|---|---|---|\n")
 _TASK_PM_STATE = """# task state
 
 ## 세션 식별 (현재까지 사용된 이름)
@@ -83,8 +83,8 @@ def _write_records(home, leases) -> None:
 def _areas(root: Path, *, lib_verify: str = "") -> None:
     (root / ".project_manager" / "areas.md").write_text(
         _AREAS_HEADER
-        + "| app |  | https://example.invalid/me/app.git |  | me | main |  | me |  |\n"
-        + f"| lib |  | https://example.invalid/me/lib.git |  | me | main |  | me | {lib_verify} |\n",
+        + "| app |  | https://example.invalid/me/app.git |  | me | main |  | me |\n"
+        + f"| lib |  | https://example.invalid/me/lib.git | {lib_verify} | me | main |  | me |\n",
         encoding="utf-8")
 
 
@@ -486,7 +486,7 @@ def test_bootstrap_json_has_verify_and_no_pytest_key(split, tmp_path, monkeypatc
 def test_bootstrap_skips_areas_rows_without_repo_name(split, tmp_path, monkeypatch):
     """repo 칸이 빈 areas.md 행은 정하지 않은 저장소가 아니다 — 이름 없는 줄·정하는 명령을 내지 않는다."""
     areas = split.root / ".project_manager" / "areas.md"
-    areas.write_text(areas.read_text(encoding="utf-8") + "|  |  |  |  | me |  |  |  |  |\n", encoding="utf-8")
+    areas.write_text(areas.read_text(encoding="utf-8") + "|  |  |  |  | me |  |  |  |\n", encoding="utf-8")
     inst = bootstrap_cli.PmBootstrap(split.home, run_board_fn=lambda _args: (0, ""),
                                      run_git_fn=lambda _args: (0, ""), log_file=tmp_path / "current.md")
     assert inst._collect_verify([])["unset_repos"] == ["app", "lib"]

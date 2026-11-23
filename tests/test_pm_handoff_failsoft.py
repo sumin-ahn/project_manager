@@ -109,9 +109,9 @@ def _make_handoff_missing_state(handoff, tmp_path: Path):
 
 def _write_areas(path: Path, repos: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["| repo | prefix | git | test_cmd | owner |", "|---|---|---|---|---|"]
+    lines = ["| repo | prefix | git | verify | owner |", "|---|---|---|---|---|"]
     for r in repos:
-        lines.append(f"| {r} | {r} | g | pytest | me |")
+        lines.append(f"| {r} | {r} | g | command: pytest | me |")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

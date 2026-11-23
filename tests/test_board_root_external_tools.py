@@ -28,9 +28,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from pm_engine.infra import areas_store, pm_paths, python_env
 from pm_engine.app import slot_resolution
-from pm_engine.app import regression
 from pm_engine.infra import finish_store
 
 REPO = Path(__file__).resolve().parents[1]
@@ -100,9 +98,9 @@ def bootstrap(tmp_path, monkeypatch):
 def _write_areas(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| project_manager | PM | g | pytest | me |\n",
+        "| project_manager | PM | g | command: pytest | me |\n",
         encoding="utf-8")
 
 
@@ -212,7 +210,7 @@ def test_external_parse_touches_legacy_reads_wiki(external):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# ticket_finish — count_board_done(명시 Home 추종) · regression._resolve_check_cmd
+# ticket_finish — count_board_done(명시 Home 추종)
 # ════════════════════════════════════════════════════════════════════════
 # finish_store.count_board_done(home) 은 명시 Home 의 티켓 디렉터리를 센다. 진실(board/tickets/done=1)과 스테일(wiki/tickets/done=99)을 함께 두어
 # 어느 쪽을 세는지 결정적으로 가른다.
@@ -240,24 +238,3 @@ def test_ticket_finish_count_board_done_calls_tickets_dir_not_constant(ticket_fi
     _write_fake_board(tmp_path)
     assert finish_store.count_board_done(pm_paths.home_at(tmp_path)) == 1, \
         "count_board_done 가 board 모듈 tickets_dir()(진실)를 안 부름 — TICKETS_DIR 상수(stale) 봄."
-
-
-def test_ticket_finish_resolve_test_cmd_uses_board_areas_file(ticket_finish, tmp_path, monkeypatch):
-    """`regression._resolve_check_cmd` 의 areas.md 존재 가드가 Home 의 board 루트를 따른다(board/ 분리).
-
-    board/areas.md 가 실재하면 prefix 행의 test_cmd 가 해소돼야 한다."""
-    _make_board_dir(tmp_path)
-    (tmp_path / ".project_manager" / "board" / "areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner |\n", encoding="utf-8")
-    monkeypatch.setattr(areas_store, "id_prefix", lambda _home, override=None: "PM")
-    monkeypatch.setattr(
-        areas_store, "_areas_row_for_prefix",
-        lambda _home, prefix: {"test_cmd": "go test ./..."} if prefix == "PM" else None)
-    assert regression._resolve_check_cmd(pm_paths.home_at(tmp_path)) == "go test ./..."
-
-
-def test_ticket_finish_resolve_test_cmd_default_when_board_areas_absent(
-        ticket_finish, tmp_path, monkeypatch):
-    """Home 의 areas.md 가 없으면 4층 기본 명령 — 솔로 대체(현행 pytest 보존)."""
-    assert regression._resolve_check_cmd(
-        pm_paths.home_at(tmp_path / "nonexistent")) == python_env.default_pytest_cmd()

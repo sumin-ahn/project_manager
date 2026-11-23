@@ -22,7 +22,7 @@ import contextlib
 
 def areas_append(home, prefix: str, area: str, owner: str,
                  *, repo: str | None = None, git: str | None = None,
-                 test_cmd: str | None = None, base: str | None = None,
+                 base: str | None = None,
                  protected: str | None = None, area_owner: str | None = None) -> None:
     """Register a prefix in areas.md (append-only; create with header if missing).
 
@@ -36,11 +36,11 @@ def areas_append(home, prefix: str, area: str, owner: str,
     row 보존.
 
     스키마: per-repo 레지스트리
-    `| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |`.
+    `| repo | prefix | git | verify | owner | base | protected | area_owner |`.
     `owner` = **등록 식별자(registrant)** — 협업 소유자(다중-사람)가 아니라 single user
     의 등록 출처 표시다. 기본 = 현 세션. 컬럼/형식은 보존
-    (test_path 바인딩·regression 통과 조건이 의존) — 의미만 재정의.
-    `repo`/`git`/`test_cmd`/`base`/`protected`/`area_owner` 미지정 시 빈 칼럼으로 채운다
+    — 의미만 재정의.
+    `repo`/`git`/`base`/`protected`/`area_owner` 미지정 시 빈 칼럼으로 채운다
     (부분 등록 허용·하위호환). `verify` 칸은 늘 빈 값이다(검증 값은 `pm-config verify` 만 쓴다).
     `base`는 새 슬롯이 시작할 base 브랜치(worktree add 가 그 끝 커밋에서 브랜치 없는 슬롯을 만든다)
     — 빈 값/누락이면 `_repo_base` 가 None 으로 대체(worktree add 가 현행 bare HEAD 동작).
@@ -56,7 +56,7 @@ def areas_append(home, prefix: str, area: str, owner: str,
     """
     with fs.board_lock(home):
         areas_store._areas_append_locked(
-            home, prefix, owner, repo=repo, git=git, test_cmd=test_cmd, base=base,
+            home, prefix, owner, repo=repo, git=git, base=base,
             protected=protected, area_owner=area_owner,
         )
     invalidate_known_prefixes_cache()

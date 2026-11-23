@@ -14,7 +14,7 @@ def _ticket_area_owner(home, tid: str) -> str | None:
     """티켓의 area `area_owner`(user 소유) 해소 — 미상이면 None (`--mine` (a) 입력).
 
     매핑 경로: ID prefix(`_ticket_prefix`) → areas.md 의 그 prefix 행(`_areas_row_for_prefix`)에서
-    `area_owner` 를 *직접* 읽는다(`_active_test_cmd`/line 737 의 prefix-행 직접-읽기와 같은 방식).
+    `area_owner` 를 *직접* 읽는다.
     미등록 prefix·area_owner 빈값은 None(area 비소유 처리).
 
     prefix 행에서 직접 읽는 이유(repo 칼럼 경유 재스캔 금지): areas registry 는 prefix-unique 만

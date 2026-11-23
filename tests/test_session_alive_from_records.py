@@ -115,7 +115,7 @@ def test_the_round_trip_of_a_real_release_flips_the_record(wp, tmp_path, monkeyp
     pm_paths.leases_file(pm_paths.home_at(wp.REPO)).parent.mkdir(parents=True, exist_ok=True)
     pm_paths.leases_file(pm_paths.home_at(wp.REPO)).write_text(json.dumps({"leases": [{
         "slot": "work/proj_1", "repo": "proj", "session": "", "started": "t",
-        "state": "idle", "test_cmd": None,
+        "state": "idle",
     }], "tasks": []}), encoding="utf-8")
 
     leased = worktree_pool.alloc(pm_paths.home_at(wp.REPO), "proj", owner_task="proj_1", git_runner=lambda _argv: (0, ""))

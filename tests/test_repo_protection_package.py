@@ -69,7 +69,7 @@ def test_reinstall_uses_target_data_without_target_flat_modules(tmp_path, monkey
     home = pm_paths.home_at(tmp_path)
     area = pm_paths.areas_file(home)
     area.parent.mkdir(parents=True)
-    area.write_text("| repo | git | protected | test_cmd |\n|---|---|---|---|\n| repo | ssh://h/org/repo | main | pytest -q |\n", encoding="utf-8")
+    area.write_text("| repo | git | protected | verify |\n|---|---|---|---|\n| repo | ssh://h/org/repo | main | command: pytest -q |\n", encoding="utf-8")
     result = update_adapters.reinstall_protected_hooks(tmp_path, write=False)
     assert result["status"] == "done" and result["no_bare"] == ["repo"]
     assert not pm_paths.repo_hooks_dir(home).exists()

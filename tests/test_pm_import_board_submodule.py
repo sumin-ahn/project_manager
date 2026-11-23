@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from pm_engine.domain import areas_rules
 
 from pm_engine.infra import areas_store
 from pm_engine.cli import import_cmd
@@ -434,12 +433,13 @@ def test_dry_run_no_board_side_effects(pm_import, tmp_path, capsys):
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# 6. areas 스캐폴드 drift 가드 (areas_rules._AREAS_COLUMNS 미러)
+# 6. areas 스캐폴드 머리 (canonical 열 목록 한 곳·areas_store 머리 사용)
 # ════════════════════════════════════════════════════════════════════════════
 
 def test_areas_scaffold_columns_mirror_board(pm_import):
-    board_mod = _load_mod("board")
-    assert install_board._BOARD_AREAS_COLUMNS == areas_rules._AREAS_COLUMNS
+    """공유 board 스캐폴드 머리는 canonical 8열(4번째 `verify`)이고 `areas_store` 머리와 같다."""
     scaffold = install_board._board_areas_scaffold()
-    assert areas_store._areas_header_line() in scaffold
+    header = "| repo | prefix | git | verify | owner | base | protected | area_owner |"
+    assert header in scaffold.splitlines()
+    assert areas_store._areas_header_line() == header
     assert areas_store._areas_separator_line() in scaffold

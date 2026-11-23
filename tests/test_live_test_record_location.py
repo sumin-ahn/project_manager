@@ -159,9 +159,9 @@ def _platform_regression_record(target_repo: Path) -> dict:
         encoding="utf-8",
     )
     (target_repo / ".project_manager" / "areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-        "|---|---|---|---|---|---|---|---|---|\n"
-        f"| wt |  | {target_repo} |  | me | main |  | me | command: core-full |\n",
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        f"| wt |  | {target_repo} | command: core-full | me | main |  | me |\n",
         encoding="utf-8",
     )
     return {

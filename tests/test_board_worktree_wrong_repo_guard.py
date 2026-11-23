@@ -107,7 +107,6 @@ def _register_slot(pm_home: Path, worktree: Path, *, slot: str | None = None) ->
                         "session": "dev",
                         "started": "",
                         "state": "leased",
-                        "test_cmd": None,
                     }
                 ]
             },

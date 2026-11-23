@@ -90,7 +90,7 @@ class FakeBoardAreas:
     """board 모듈 대역 — _repo_base(worktree add 가 슬롯 브랜치 부모로 쓰는 그 repo 행 base)."""
 
     def __init__(self, *, header=None, rows=None):
-        self._header = header or ["repo", "prefix", "git", "test_cmd", "owner"]
+        self._header = header or ["repo", "prefix", "git", "verify", "owner"]
         self._rows = rows or []
 
     def _repo_base(self, repo):
@@ -108,16 +108,15 @@ def _set_areas(monkeypatch, board):
 
 
 # `[w]` 가 create_slot 까지 가려면 repo 등록 base 가 있어야 한다 — svc 를 base=main 으로 등록한 행.
-_SVC_ROWS = [{"repo": "svc", "prefix": "svc", "git": "git@h:me/svc.git", "test_cmd": "",
+_SVC_ROWS = [{"repo": "svc", "prefix": "svc", "git": "git@h:me/svc.git", "verify": "",
               "owner": "me", "base": "main"}]
 
 
 class FakeLease:
-    def __init__(self, slot, repo, *, test_cmd=None, verify=None, state="leased", session="s1",
+    def __init__(self, slot, repo, *, verify=None, state="leased", session="s1",
                  branch=None, pid=1):
         self.slot = slot
         self.repo = repo
-        self.test_cmd = test_cmd
         self.verify = verify
         self.state = state
         self.session = session
@@ -171,11 +170,11 @@ class FakeWorktreePool:
         self.calls.append(("preserved_branches",))
         return []
 
-    def create_slot(self, repo, *, base, test_cmd=None, readonly=False, owner_task=None, folders=None):
+    def create_slot(self, repo, *, base, readonly=False, owner_task=None, folders=None):
         # base(필수·T-0075)·owner_task (ⓓB·ADR-0068) — cmd_worktree_add 가 전달한다. 이 콘솔
-        # 테스트는 빌드명령 경로만 검증하므로 base/readonly/owner_task 는 받기만 하고 기록 튜플엔 안 넣는다.
-        self.calls.append(("create_slot", repo, test_cmd))
-        return FakeLease(f"work/{repo}_1", repo, test_cmd=test_cmd)
+        # 테스트는 생성 경로만 검증하므로 base/readonly/owner_task 는 받기만 하고 기록 튜플엔 안 넣는다.
+        self.calls.append(("create_slot", repo))
+        return FakeLease(f"work/{repo}_1", repo)
 
     def slot_path(self, slot):
         return f"/tmp/{slot}"
@@ -221,7 +220,7 @@ def test_console_renders_slots_from_leases(pc, monkeypatch, capsys):
     board = FakeBoardAreas(rows=[{"repo": "svc", "verify": "none"}])
     _set_areas(monkeypatch, board)
     wp = bind_pool(monkeypatch, FakeWorktreePool(leases=[
-        FakeLease("work/svc_1", "svc", test_cmd="old", verify="command: ctest -R hil", state="leased"),
+        FakeLease("work/svc_1", "svc", verify="command: ctest -R hil", state="leased"),
         FakeLease("work/svc_2", "svc", state="idle", session=""),
         FakeLease("work/web_1", "web", state="idle", session=""),
     ]))
@@ -602,7 +601,7 @@ def test_console_w_asks_nothing_after_the_confirmation(pc, monkeypatch, capsys):
 
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
     assert rc == 0
-    assert ("create_slot", "svc", None) in wp.calls
+    assert ("create_slot", "svc") in wp.calls
     assert len(prompts) == 4 and prompts[-1] == "선택: "
     assert not any("빌드" in prompt for prompt in prompts)
 
@@ -643,7 +642,7 @@ _MARK_SOLO = "세션격리(registry/area_owner 기준): single-user"
 _MARK_STRICT = "세션격리(registry/area_owner 기준): strict"
 _MARK_DEGRADE = "degrade-risk"          # degrade 상태 전용 토큰(strict/solo 문구엔 부재)
 _MARK_AUTHORITATIVE = "board list --mine"   # authoritative 신호 pointer (전 상태 노출·오안심 방지)
-_CANON_HEADER = "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |"
+_CANON_HEADER = "| repo | prefix | git | verify | owner | base | protected | area_owner |"
 _CANON_SEP = "|---|---|---|---|---|---|---|---|"
 
 
@@ -735,15 +734,15 @@ def _write_areas(pc, monkeypatch, tmp_path, text):
 def test_distinct_area_owners_multi(pc, monkeypatch, tmp_path):
     _write_areas(pc, monkeypatch, tmp_path,
                  f"# Areas\n\n{_CANON_HEADER}\n{_CANON_SEP}\n"
-                 "| alpha | AL | g:a | pytest -q | reg | develop | main | alice |\n"
-                 "| beta | BE | g:b | pytest -q | reg | develop | main | bob |\n")
+                 "| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n"
+                 "| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n")
     assert config_status._distinct_area_owners(pm_paths.home_at(pc.REPO)) == 2
 
 
 def test_distinct_area_owners_single(pc, monkeypatch, tmp_path):
     _write_areas(pc, monkeypatch, tmp_path,
                  f"{_CANON_HEADER}\n{_CANON_SEP}\n"
-                 "| alpha | AL | g:a | pytest -q | reg | develop | main | alice |\n")
+                 "| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n")
     assert config_status._distinct_area_owners(pm_paths.home_at(pc.REPO)) == 1
 
 
@@ -751,8 +750,8 @@ def test_distinct_area_owners_dedup(pc, monkeypatch, tmp_path):
     """같은 area_owner 가 여러 area 를 소유해도 distinct 는 1(사람 수 신호)."""
     _write_areas(pc, monkeypatch, tmp_path,
                  f"{_CANON_HEADER}\n{_CANON_SEP}\n"
-                 "| alpha | AL | g:a | pytest -q | reg | develop | main | alice |\n"
-                 "| gamma | GA | g:g | pytest -q | reg | develop | main | alice |\n")
+                 "| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n"
+                 "| gamma | GA | g:g | command: pytest -q | reg | develop | main | alice |\n")
     assert config_status._distinct_area_owners(pm_paths.home_at(pc.REPO)) == 1
 
 
@@ -760,8 +759,8 @@ def test_distinct_area_owners_empty_cells_ignored(pc, monkeypatch, tmp_path):
     """빈 area_owner 셀(미마이그 채택자)은 안 센다."""
     _write_areas(pc, monkeypatch, tmp_path,
                  f"{_CANON_HEADER}\n{_CANON_SEP}\n"
-                 "| alpha | AL | g:a | pytest -q | reg | develop | main |  |\n"
-                 "| beta | BE | g:b | pytest -q | reg | develop | main | bob |\n")
+                 "| alpha | AL | g:a | command: pytest -q | reg | develop | main |  |\n"
+                 "| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n")
     assert config_status._distinct_area_owners(pm_paths.home_at(pc.REPO)) == 1   # bob 만(빈 셀 제외)
 
 
@@ -782,19 +781,19 @@ def test_distinct_area_owners_corrupt_utf8_is_zero(pc, monkeypatch, tmp_path):
 def test_distinct_area_owners_old_schema_no_column_zero(pc, monkeypatch, tmp_path):
     """구 스키마(area_owner 칼럼 없음)·데이터 폭도 canonical 미만 → 0(solo·미마이그)."""
     _write_areas(pc, monkeypatch, tmp_path,
-                 "| repo | prefix | git | test_cmd | owner |\n"
+                 "| repo | prefix | git | verify | owner |\n"
                  "|---|---|---|---|---|\n"
-                 "| alpha | AL | g:a | pytest -q | reg |\n")
+                 "| alpha | AL | g:a | command: pytest -q | reg |\n")
     assert config_status._distinct_area_owners(pm_paths.home_at(pc.REPO)) == 0
 
 
 def test_distinct_area_owners_upgrade_wider_row(pc, monkeypatch, tmp_path):
     """구 헤더(area_owner 없음) + 신 canonical row(8칸) → 마지막(index 7)에서 area_owner read."""
     _write_areas(pc, monkeypatch, tmp_path,
-                 "| repo | prefix | git | test_cmd | owner |\n"
+                 "| repo | prefix | git | verify | owner |\n"
                  "|---|---|---|---|---|\n"
-                 "| alpha | AL | g:a | pytest -q | reg | develop | main | alice |\n"
-                 "| beta | BE | g:b | pytest -q | reg | develop | main | bob |\n")
+                 "| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n"
+                 "| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n")
     assert config_status._distinct_area_owners(pm_paths.home_at(pc.REPO)) == 2
 
 

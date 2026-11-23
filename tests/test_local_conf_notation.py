@@ -40,7 +40,7 @@ from _engine_tree import engine_python_files
 from pm_engine.cli import local_conf as local_conf_cli
 from pm_engine.domain import conf_schema
 from pm_engine.infra import conf_store, pm_paths, python_env
-from pm_engine.app import conf_lint, regression
+from pm_engine.app import conf_lint
 
 from pm_engine.infra import conf_store
 from pm_engine.infra import install_conf
@@ -222,25 +222,6 @@ def test_pm_update_apply_delivers_engine_files_on_a_legacy_conf(tmp_path, capsys
     retired_paths.print_conf_migration_notice(dest)
     out = capsys.readouterr().out
     assert "additional_reviewer_enabled" in out and "delegate_enabled" in out
-
-
-@pytest.mark.parametrize("name", ("pm_handoff", "ticket_finish"))
-def test_check_resolution_stops_instead_of_falling_back_to_the_default_suite(tmp_path, name):
-    """회귀 통과 조건 해소가 구표기 conf 를 만나면 **멈춘다** — 기본 pytest 통과 조건으로 낮아지지 않는다.
-
-    해소 체인은 실패를 삼켜 솔로 대체(None)로 흘리도록 설계돼 있다. 그 삼킴이 구표기 판정까지
-    먹으면 채택자가 conf 에 적어 둔 통과 조건이 사라진 채 `pytest tests/ -q` 가 대신 돈다 — 중앙
-    로더를 fail-loud 로 만든 이유가 그 자리에서 무효가 된다.
-    """
-    _write_conf(tmp_path, _LEGACY_CONF + "test_cmd=false\n")
-    handoff = _load("pm_handoff", f"check_handoff_{name}")
-
-    # 실 파일을 읽는 Home 으로 두 도구의 같은 방식 경로를 돌린다(주입 dict 아님).
-    with pytest.raises(RuntimeError) as caught:
-        regression._resolve_check_cmd(pm_paths.home_at(tmp_path))
-
-    assert type(caught.value).__name__ == "LegacyConfKeyError"
-    assert "test_cmd" in str(caught.value)
 
 
 def test_the_exception_text_points_at_adopter_owned_files(tmp_path):

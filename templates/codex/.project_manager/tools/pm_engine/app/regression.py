@@ -2,8 +2,7 @@
 
 대상 트리의 검증 값 해소(`app.verification`)를 회귀 기록에 잇고, 기록 일치 판정(같은 트리·HEAD·명령의
 green), 슬롯별 회귀 상태 판정(핸드오프·부트스트랩이 읽는 `slot_record_state` 포함), 릴리즈 플랫폼 칸
-실행과 라이브 시험 기록 판정을 소유한다. 옛 해소 함수 가운데 `_test_cmd` 는 보호 훅 해소(1-6)가 부르고,
-`_resolve_check_cmd` 는 부르는 자리가 없다. 둘 다 1-9 가 지운다.
+실행과 라이브 시험 기록 판정을 소유한다.
 """
 from __future__ import annotations
 
@@ -17,51 +16,7 @@ from typing import NamedTuple
 
 from pm_engine.app import verification
 from pm_engine.domain import conf_schema, identity_args, verify_rules
-from pm_engine.infra import areas_store, clock, conf_store, fs, git, lease_store, pm_paths, python_env, regression_store
-
-
-def _active_slot_test_cmd(home, session: str | None = None) -> str | None:
-    """활성 worktree 슬롯(lease)에 바인딩된 test_cmd (없으면 None).
-
-    같은 repo 의 슬롯들이 서로 다른 빌드 타깃(HIL config 1/2/3·full vs a-only 등)을
-    지속적으로 가질 수 있게 — `_test_cmd` 가 이를 repo areas *위* 레이어로 끼운다.
-
-    **이 모듈은 worktree_pool 을 import 하지 않는다**.
-    대신 슬롯 대여 기록 *파일*(`pm_paths.leases_file(home)` = `.local/worktree-leases.json`·worktree_pool 과
-    같은 위치)을 stdlib json 으로 직접 read 한다 — areas.md 를 읽듯 데이터-결합만(모듈 결합
-    아님). 슬롯 대여 기록은 worktree_pool 이 원자 교체(`fs.atomic_replace`)로 쓰므로 **락 없는
-    point-read 가 일관된 상태**를 본다(쓰기 경합과 분리 — 부분쓰기된 기록을 못 본다).
-
-    활성 슬롯 = (`session` 인자 또는 `session_name()`) == lease.session && state=="leased" 인
-    첫 행 — `session` 명시는 M>1 슬롯 순회가 슬롯별 test_cmd
-    를 뽑을 때 쓴다(무명시는 현행대로 `session_name()` 해소). 그 행의 test_cmd 가 비어 있지 않으면
-    반환. 기록 부재/파싱실패/매칭없음/빈 test_cmd → None
-    (조용한 대체 — 슬롯 레이어는 *추가 우선*이지 강제 아님·호출부가 다음 레이어로 넘어간다).
-    파싱 실패를 에러로 죽이지 않는다(fail-soft — 기록 손상이 회귀해소를 깨면 안 된다).
-    """
-    if not pm_paths.leases_file(home).exists():
-        return None
-    try:
-        data = json.loads(fs.read_text_shared(pm_paths.leases_file(home), encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
-    # 기록 손상 = fail-soft (위 docstring): 유효 JSON 이라도 dict/list 가 아니면
-    # `.get`/순회가 크래시 — 회귀해소를 깨지 않게 None 으로 대체(다음 레이어).
-    if not isinstance(data, dict):
-        return None
-    leases = data.get("leases", [])
-    if not isinstance(leases, list):
-        return None
-    sess = session if session is not None else lease_store.session_name(home)
-    for row in leases:
-        if not isinstance(row, dict):
-            continue
-        # `and sess` 방어가드: sess 가 None(모호 M>1·미바인딩)일 때 손상 행(`session: null`·
-        # `state: "leased"`)에 None==None 으로 false-match 하지 않게 한다.
-        if sess and row.get("session") == sess and row.get("state") == "leased":
-            cmd = row.get("test_cmd")
-            return cmd or None   # 빈/None → None (이 활성 슬롯엔 바인딩 없음·다음 레이어로)
-    return None
+from pm_engine.infra import clock, conf_store, fs, git, lease_store, pm_paths, regression_store
 
 
 def _active_slot_path(home, session: str | None = None) -> str | None:
@@ -71,7 +26,7 @@ def _active_slot_path(home, session: str | None = None) -> str | None:
     순회·릴리즈 라이브 시험)은 활성 repo 의 worktree cwd 에서 돌아야 한다 — 이 함수가 그 경로를
     슬롯 대여 기록에서 해소한다. (회귀 기록의 대상 트리는 `regression_cmd._single_tree` 가 정한다.)
 
-    `_active_slot_test_cmd` 와 *같은 방식*의 데이터-결합: **worktree_pool 을 import 하지 않고**
+    데이터-결합만 한다: **worktree_pool 을 import 하지 않고**
     슬롯 대여 기록 파일(`pm_paths.leases_file(home)`)을 stdlib json 으로 직접 read 한다.
     slot 식별자는 `work/` 접두를 이미 포함(`work/<repo>_<N>`)하므로 worktree_pool 의
     `slot_path()`(= `REPO / slot`)와 동일하게 import 없이 `home.root / lease["slot"]` 로 직접 구성한다.
@@ -88,7 +43,7 @@ def _active_slot_path(home, session: str | None = None) -> str | None:
         data = json.loads(fs.read_text_shared(pm_paths.leases_file(home), encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
-    # 기록 손상 = fail-soft (_active_slot_test_cmd 와 동일 가드): 유효 JSON 이라도
+    # 기록 손상 = fail-soft: 유효 JSON 이라도
     # dict/list 가 아니면 None 으로 대체(회귀해소를 깨지 않게).
     if not isinstance(data, dict):
         return None
@@ -144,48 +99,6 @@ def _leased_regression_workspaces(home) -> tuple[identity_args.Workspace, ...]:
         identity_args.validate_task_name(session)
         found.append(identity_args.Workspace(slot, repo, session))
     return tuple(sorted(found, key=lambda ws: ws.slot))
-
-
-def _test_cmd(home, override: str | None, session: str | None = None, *,
-              workspace: identity_args.Workspace | None = None) -> str:
-    """회귀에 쓸 테스트 명령을 해소한다 (per-repo + per-slot).
-
-    우선순위:
-      1. `override` (CLI `--cmd`).
-      2. **활성 슬롯(lease)의 test_cmd** — worktree 슬롯 대여 기록에서 이 세션의 leased 슬롯에
-         바인딩된 명령(`_active_slot_test_cmd(session)`). 같은 repo 슬롯별 빌드변형을 수용한다
-         `session` 명시는 M>1 슬롯 순회가 슬롯별로
-         호출할 때 쓴다(무명시는 `session_name()` 해소). 기록 부재/매칭없음/빈 값이면 다음
-         레이어로 넘어간다.
-      3. **등록 repo 1개의 areas.md test_cmd** — 멀티-PM 모드(areas.md 존재)에서
-         `id_prefix(None)`(등록 prefix 가 정확히 1개일 때만)의 레지스트리 행에 비어 있지 않은
-         `test_cmd` 가 있으면 그것. 세션 이름에서 repo 를 떼어 행을 고르지 않는다 — 슬롯별
-         명령은 2층(대여 행 test_cmd)이 준다.
-      4. **마지막 대체** — 위 전부 미스면 현 단일 `local.conf test.cmd`.
-         없으면 실행 가능한 Python으로 `pytest tests/ -q`를 만들고 pytest-xdist를 import할 수
-         있는 환경에서는 `-n auto`를 붙인다.
-    """
-    if override:
-        return override
-    slot_cmd = workspace.test_cmd if workspace is not None else _active_slot_test_cmd(home, session)
-    if slot_cmd:
-        return slot_cmd
-    if workspace is not None:
-        _header, rows = areas_store._parse_areas(home)
-        matching = [row for row in rows if row.get("repo") == workspace.repo]
-        if len(matching) > 1:
-            raise identity_args.WorkspaceResolutionError(f"회귀 repo 명령 중복: {workspace.repo}")
-        command = matching[0].get("test_cmd") if matching else None
-        command = command or conf_store.local_config(home).get("test.cmd") or python_env.default_pytest_cmd()
-        if not isinstance(command, str) or not command.strip():
-            raise identity_args.WorkspaceResolutionError(f"회귀 명령 해소 실패: {workspace.slot}")
-        return command
-    prefix = areas_store.id_prefix(home, None)
-    if prefix:
-        row = areas_store._areas_row_for_prefix(home, prefix)
-        if row and row.get("test_cmd"):
-            return row["test_cmd"]
-    return conf_store.local_config(home).get("test.cmd") or python_env.default_pytest_cmd()
 
 
 PM_QA_RESULT_PREFIX = "PM_QA_RESULT_V1="
@@ -612,75 +525,3 @@ def _slot_state_label(session: str, state: str, rc: int | str | None) -> str:
 # 소비한다. false-green 방어를 위해 rc0 만으로는 부족하고 수집 N==pin 을 함께 요구한다
 # (수집 pin·rc5 vacuous-pass 근절의 원칙을 라이브 채널로 확장).
 LIVE_TEST_RELEASE_PIN = 22  # `pytest -m release` 로 돌아야 하는 라이브/사이클 케이스 수.
-
-
-# ── 회귀 통과 조건 해소 (per-repo test_cmd) — 두 도구 공용 단일 사본 ─────────
-#
-# 회귀 통과 조건이 `pytest tests/ -q` 라는 보장은 없다. 채택자 repo 는 `go test ./...`·커스텀 CLI
-# 일 수 있고 `tests/` 자체가 없을 수 있다. 해소를 areas.md **prefix** 칼럼으로만 하면 현행
-# `pm-config repo add`(prefix 를 **빈 값**으로 등록 — prefix=작업 카테고리이지 repo 명이 아님)
-# 로 등록한 채택자에서 `id_prefix()` 가 None 이라, 올바른 `test_cmd` 를 담은 행이 areas.md 에
-# 실재하는데도 도달하지 못하고 하드코딩 pytest 로 넘어간다. 그 구성(=`repo add` 의 기본 등록
-# 구성)에서 회귀는 **항상 red** 로 오판되고 핸드오프가 통째로 막힌다(→ `--no-pytest` 상시 우회
-# → 진짜 red 를 놓친다).
-
-def _active_repo_name(home) -> str | None:
-    """활성 repo 명 — 등록 repo 가 정확히 1개일 때만 그것.
-
-    `areas_store.id_prefix` 해소 체인(count-based)과 **같은 규칙**을 repo 기준으로 되풀이한다. 세션
-    이름에서 repo 를 떼지 않는다. 2개 이상이면 어느 쪽인지 알 수 없으므로 None 이라 호출부가
-    다음 층으로 내려간다(추측 금지).
-    """
-    repos = areas_store.registered_repos(home)
-    if len(repos) == 1:
-        return next(iter(repos))
-    return None
-
-
-def _areas_test_cmd_by_repo(home) -> str | None:
-    """areas.md 활성 **repo** 행의 `test_cmd`. 미해소/미등록/빈 값 → None.
-
-    prefix 칼럼이 **빈** 무prefix 구성을 위한 층이다. 행 매칭은 `_repo_base`·`_areas_git_url`
-    과 같은 방식이다 — `repo` 칼럼 일치 first-match.
-    """
-    repo = _active_repo_name(home)
-    if not repo:
-        return None
-    _header, rows = areas_store._parse_areas(home)
-    for row in rows:
-        if row.get("repo") == repo and row.get("test_cmd"):
-            return row["test_cmd"]
-    return None
-
-
-def _resolve_check_cmd(home) -> str | None:
-    """활성 회귀 통과 조건 명령(문자열)을 해소한다. 해소 예외는 전파한다.
-
-    해소 체인 — 앞선 층이 비어 있지 않은 값을 주면 거기서 멈춘다:
-
-      1. areas.md 활성 **prefix** 행의 `test_cmd`   (multi-repo 네임스페이스 구성)
-      2. areas.md 활성 **repo** 행의 `test_cmd`     (prefix 칼럼이 빈 무prefix 구성)
-      3. `local.conf` 의 `test.cmd`                 (per-clone 명시 설정)
-      4. `python_env.default_pytest_cmd()` — xdist 가용 Python이면 `-n auto` 병렬 기본
-
-    areas.md 존재 가드는 `pm_paths.areas_file`(board 루트 추종)에 위임한다 — board/ 분리 시
-    areas.md 가 board/ 안(submodule)으로 옮겨가므로 legacy 위치를 보면 stale 이다. **3층은 그
-    가드 밖**이다 — 채택자 진입문서가 통과 조건의 단일 진실로 선언하는 레이어라 areas.md 가 아예
-    없는 구성에서도 읽혀야 한다.
-    """
-    if pm_paths.areas_file(home).exists():
-        # 1층 — 활성 prefix 행 (multi-repo 네임스페이스).
-        prefix = areas_store.id_prefix(home)
-        if prefix:
-            row = areas_store._areas_row_for_prefix(home, prefix)
-            if row and row.get("test_cmd"):
-                return row["test_cmd"]
-        # 2층 — 활성 repo 행 (prefix 칼럼이 빈 무prefix 구성).
-        by_repo = _areas_test_cmd_by_repo(home)
-        if by_repo:
-            return by_repo
-    # 3층 — local.conf 명시 설정 (areas.md 부재 구성에서도 유효·가드 밖).
-    conf_cmd = conf_store.local_config(home).get("test.cmd")
-    if conf_cmd:
-        return conf_cmd
-    return python_env.default_pytest_cmd()

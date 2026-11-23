@@ -215,9 +215,9 @@ def _chk_args(rev=None):
 def _core_verify(home_root: Path, command: str = "core-full") -> None:
     """core 명령 출처 — PM 홈 자기 행(git 칸 = 홈 절대경로)의 검증 값 `command: <command>`."""
     (home_root / ".project_manager" / "areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-        "|---|---|---|---|---|---|---|---|---|\n"
-        f"| self |  | {home_root} |  | me | main |  | me | command: {command} |\n",
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        f"| self |  | {home_root} | command: {command} | me | main |  | me |\n",
         encoding="utf-8")
 
 

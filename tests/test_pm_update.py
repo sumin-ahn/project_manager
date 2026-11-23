@@ -5028,9 +5028,9 @@ _git_required = pytest.mark.skipif(_GIT is None, reason="git 바이너리 없음
 
 _AREAS_ONE_REPO = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| svc | SVC | git@x:svc.git | pytest -q | me | main | main,release | me |\n"
+    "| svc | SVC | git@x:svc.git | command: pytest -q | me | main | main,release | me |\n"
 )
 
 

@@ -23,7 +23,7 @@ def _migrate_areas_text(text: str, user: str) -> tuple[str, list[str]]:
     헤더(첫 table row)에서 `area_owner` 칼럼 인덱스를 찾는다 — 이미 채워진 행은 건드리지 않는다.
 
     **구-헤더 업그레이드**: areas.md 는 `area_owner` 칼럼
-    자체가 없는 구 스키마다(`repo|prefix|git|test_cmd|owner`[5]·`…|base`[6]·`…|protected`[7] 또는
+    자체가 없는 구 스키마다(`repo|prefix|git|verify|owner`[5]·`…|base`[6]·`…|protected`[7] 또는
     멀티-clone `prefix|area|owner`[3] variant). 헤더에 area_owner 칼럼이 없으면 단순히 채울 자리가
     없어 no-op 이 되어버리면 migrate 의 본래 목적(구 데이터를 `--mine` 가능하게)이 가장 구형
     스키마에서 작동하지 않는다. 그래서 area_owner 칼럼이 없는 구 헤더를 만나면 **canonical 8칼럼
@@ -35,7 +35,7 @@ def _migrate_areas_text(text: str, user: str) -> tuple[str, list[str]]:
     셀 수가 헤더보다 많은 wider row(비-canonical 구 헤더 아래에 canonical 8칼럼 row 가 append 된
     경우 포함)는 `upgrade` 여부와 무관하게 `_AREAS_COLUMNS` 의 area_owner 인덱스(7)로 area_owner
     셀을 찾는다 — `_parse_areas` 가 wider row 를 헤더 무시하고 canonical 순서로 매핑하는 것과
-    정확히 같은 방식(must-fix). 그렇지 않으면 헤더 폭으로 읽다 index 3(`test_cmd`)을 area_owner 로
+    정확히 같은 방식(must-fix). 그렇지 않으면 헤더 폭으로 읽다 index 3(`verify`)을 area_owner 로
     오인해 backfill 을 놓친다.
 
     인덱스 해소·구-헤더 업그레이드 계획·wider-row 보정은 **공용 헬퍼**(`_areas_column_index`·
@@ -87,7 +87,7 @@ def _migrate_areas_text(text: str, user: str) -> tuple[str, list[str]]:
         # 매핑한다(`_areas_row_cell_index` 공용 보정) — `_parse_areas` 가 wider row 를 헤더
         # 무시하고 `_AREAS_COLUMNS` 순서로 매핑하는 것과 정확히 같은 방식이다. 비-canonical 구
         # 헤더(예 멀티-clone `prefix|area|owner`[3]) 아래에 canonical 8칼럼 row 가 append 된
-        # 케이스에서 `ao_idx`(=헤더 폭) 로 읽으면 index 3(`test_cmd`)을 area_owner 로 오인해
+        # 케이스에서 `ao_idx`(=헤더 폭) 로 읽으면 index 3(`verify`)을 area_owner 로 오인해
         # backfill 못 한다(must-fix·_parse_areas 와 일치).
         idx = areas_store._areas_row_cell_index(
             header_cells, cells,

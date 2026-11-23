@@ -37,8 +37,8 @@ import pytest
 
 from _git_fixture import init_git_repo
 from conftest import write_cluster_records
-from pm_engine.infra import git, areas_store, cluster_store, conf_store, doc_page_store, fs, pm_paths, python_env, repo_coordinates, ticket_store
-from pm_engine.app import doc_affected, doc_staleness, freshness_lint, regression, slot_resolution
+from pm_engine.infra import git, cluster_store, doc_page_store, fs, pm_paths, python_env, repo_coordinates, ticket_store
+from pm_engine.app import doc_affected, doc_staleness, freshness_lint, slot_resolution
 from pm_engine.app import finish_context, finish_private_refs
 from pm_engine.cli import cluster_close, finish_record
 from pm_engine.cli import ticket_finish as ticket_finish_cli
@@ -101,119 +101,6 @@ def _declare_the_integration_basis(tf, monkeypatch):
     실 묶음 기록을 가진 tmp 저장소에서 `_REAL_INTEGRATION_BRANCH` 로 이 대역을 되돌린다."""
     monkeypatch.setattr(
         finish_store, "_cluster_integration_branch", lambda _home, _ticket_id: "HEAD")
-
-
-# ── 회귀 명령 per-repo 해소 (codex must-fix 1·ADR-0014·T-0730) ────────────────
-#
-# 활성 repo 가 비-Python 이거나 `tests/` 가 없으면 `pytest tests/ -q` 가 틀린다 — 회귀는 그
-# repo 의 test_cmd 를 써야 한다. 해소는 4층이다(prefix 행 > repo 행 > local.conf > 솔로 대체·
-# 체인 본체는 `regression._resolve_check_cmd` 단일 사본이고 이 도구는 자기 트리의 `Home` 을 넘겨
-# 위임한다). 단 **솔로/프레임워크 자기 회귀(어느 층도 미해소)는 현행 `pytest tests/ -q` venv
-# 실행을 반드시 보존**(도그푸딩 불변). 층별 우선순위·두 도구 파리티·무prefix 채택자 e2e 는
-# `test_regression_check_resolution.py` 가 소유하고, 여기서는 이 도구 명령의 계약을 본다.
-# 해소 체인이 읽는 패키지 함수(`pm_paths.areas_file`·`areas_store`·`conf_store.local_config`)를
-# 대역으로 갈아끼워 hermetic 하게 검증한다.
-
-
-class _FakeBoard:
-    """board.py 대역 — 해소 체인이 읽는 함수를 흉내낸다(areas 해소 가로채기).
-
-    `areas_file()` = board_root 추종 결과(T-0162 A6) — `regression._resolve_check_cmd` 의 존재
-    가드가 board 모듈 함수로 위임되므로 대역도 그 함수를 제공한다(실재 areas.md 경로 주입).
-    prefix 층 뒤에 repo 행·local.conf 층이 있으므로(T-0730) 그 함수도 대역이 갖는다 — 없으면
-    체인이 AttributeError 로 조기 탈출해 "None 이 나온 이유"가 흐려진다.
-    """
-
-    def __init__(self, prefix, row, areas_path=None, *, rows=(), repos=(), conf=None):
-        self._prefix = prefix
-        self._row = row
-        self._areas_path = areas_path or Path("/__nonexistent_areas__.md")
-        self._rows = list(rows)
-        self._repos = set(repos)
-        self._conf = dict(conf or {})
-
-    def areas_file(self):
-        return self._areas_path
-
-    def id_prefix(self):
-        return self._prefix
-
-    def _areas_row_for_prefix(self, prefix):
-        return self._row if prefix == self._prefix else None
-
-    def _parse_areas(self):
-        return ([], list(self._rows))
-
-    def registered_repos(self):
-        return set(self._repos)
-
-    def local_config(self):
-        return dict(self._conf)
-
-
-def _install_stub(stub, monkeypatch):
-    """해소 체인이 읽는 패키지 함수 자리에 대역을 꽂는다."""
-    monkeypatch.setattr(pm_paths, "areas_file", lambda _home: stub.areas_file())
-    monkeypatch.setattr(areas_store, "id_prefix", lambda _home, override=None: stub.id_prefix())
-    monkeypatch.setattr(areas_store, "_areas_row_for_prefix",
-                        lambda _home, prefix: stub._areas_row_for_prefix(prefix))
-    monkeypatch.setattr(areas_store, "_parse_areas", lambda _home, path=None: stub._parse_areas())
-    monkeypatch.setattr(areas_store, "registered_repos", lambda _home: stub.registered_repos())
-    monkeypatch.setattr(conf_store, "local_config", lambda _home, repo=None: stub.local_config())
-
-
-def test_resolve_per_repo_cmd_solo_no_areas_returns_default(tf, tmp_path, monkeypatch):
-    """솔로 대체 — areas.md 부재면 4층 기본 명령(`python_env.default_pytest_cmd`)."""
-    _install_stub(_FakeBoard(None, None, areas_path=tmp_path / "no-areas.md"), monkeypatch)
-    assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == python_env.default_pytest_cmd()
-
-
-def test_resolve_per_repo_cmd_multipm_returns_row_cmd(tf, tmp_path, monkeypatch):
-    """multi-PM — areas.md 있고 활성 prefix 행에 test_cmd 있으면 그 문자열(예: go test)."""
-    areas = tmp_path / "areas.md"
-    areas.write_text("| repo | prefix | git | test_cmd | owner |\n", encoding="utf-8")
-    _install_stub(_FakeBoard("A1", {"test_cmd": "go test ./..."}, areas_path=areas), monkeypatch)
-    assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == "go test ./..."
-
-
-def test_resolve_per_repo_cmd_multipm_no_prefix_returns_default(tf, tmp_path, monkeypatch):
-    """multi-PM이라도 활성 prefix 없으면 4층 기본 명령(솔로 대체 — 현행 보존)."""
-    areas = tmp_path / "areas.md"
-    areas.write_text("| repo | prefix | git | test_cmd | owner |\n", encoding="utf-8")
-    _install_stub(_FakeBoard(None, None, areas_path=areas), monkeypatch)
-    assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == python_env.default_pytest_cmd()
-
-
-def test_resolve_per_repo_cmd_multipm_empty_test_cmd_returns_default(tf, tmp_path, monkeypatch):
-    """multi-PM이라도 행의 test_cmd 빈 값이면 4층 기본 명령(부분 등록 — 현행 보존)."""
-    areas = tmp_path / "areas.md"
-    areas.write_text("| repo | prefix | git | test_cmd | owner |\n", encoding="utf-8")
-    _install_stub(_FakeBoard("A1", {"test_cmd": ""}, areas_path=areas), monkeypatch)
-    assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == python_env.default_pytest_cmd()
-
-
-def test_resolve_per_repo_cmd_blank_prefix_uses_repo_row(tf, tmp_path, monkeypatch):
-    """무prefix 채택자 구성 — prefix 칼럼이 비어도 repo 행의 test_cmd 로 해소한다 (T-0730).
-
-    현행 `pm-config repo add` 는 prefix 를 빈 값으로 등록하므로 `id_prefix()` 가 None 이다.
-    prefix 층만 보면 올바른 test_cmd 를 담은 행에 도달하지 못해 하드코딩 pytest 로 대체되고,
-    `tests/` 가 없는 채택자는 회귀가 항상 red 로 오판된다.
-    """
-    areas = tmp_path / "areas.md"
-    areas.write_text("| repo | prefix | git | test_cmd | owner |\n", encoding="utf-8")
-    _install_stub(_FakeBoard(
-        None, None, areas_path=areas,
-        rows=[{"repo": "heru", "prefix": "", "test_cmd": "viewer bind"}],
-        repos={"heru"},
-    ), monkeypatch)
-    assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == "viewer bind"
-
-
-def test_resolve_per_repo_cmd_reads_local_conf_without_areas(tf, tmp_path, monkeypatch):
-    """areas.md 가 아예 없어도 local.conf test_cmd 를 읽는다 (T-0730·3층은 areas 가드 밖)."""
-    _install_stub(_FakeBoard(None, None, areas_path=tmp_path / "no-areas.md",
-                             conf={"test.cmd": "go test ./..."}), monkeypatch)
-    assert regression._resolve_check_cmd(pm_paths.home_at(REPO)) == "go test ./..."
 
 
 # ── domain soft 알림 step (ADR-0018 #2·U2·비차단) ─────────────────────────────
@@ -787,7 +674,7 @@ from pm_engine.infra import ticket_store
 def _write_selfhost_areas(path: Path, repos: list[str]) -> None:
     """areas.md (신 스키마·파이프 테이블) — repo 행을 repos 개수만큼. 빈 리스트면 헤더만."""
     lines = [
-        "| repo | prefix | git | test_cmd | owner | base | protected |",
+        "| repo | prefix | git | verify | owner | base | protected |",
         "|---|---|---|---|---|---|---|",
     ]
     for r in repos:

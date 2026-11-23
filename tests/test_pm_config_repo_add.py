@@ -72,7 +72,7 @@ class FakeBoard:
         self.append_calls: list = []
 
     def areas_append(self, prefix, area, owner, *, repo=None, git=None,
-                     test_cmd=None, base=None, protected=None, area_owner=None):
+                     base=None, protected=None, area_owner=None):
         self.append_calls.append({"prefix": prefix, "repo": repo, "git": git,
                                   "base": base, "owner": owner,
                                   "area_owner": area_owner})

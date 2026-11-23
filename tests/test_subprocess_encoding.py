@@ -340,9 +340,9 @@ def test_regression_run_child_forces_utf8_env(monkeypatch, tmp_path,
     root = tmp_path / "home"
     (root / ".project_manager" / ".local").mkdir(parents=True)
     (root / ".project_manager" / "areas.md").write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-        "|---|---|---|---|---|---|---|---|---|\n"
-        f"| home |  | {root} |  | me | main |  | me | command: run-checks |\n", encoding="utf-8")
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        f"| home |  | {root} | command: run-checks | me | main |  | me |\n", encoding="utf-8")
     (root / ".git").mkdir()          # 훅 위치 판정 대상 트리(권위 해소를 묻는 조건)
     home = pm_paths.home_at(root)
     monkeypatch.setattr(areas_registry, "self_repo_git", lambda _home: str(_home.root))

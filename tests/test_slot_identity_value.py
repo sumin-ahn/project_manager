@@ -103,7 +103,7 @@ class Home:
         self.records.write_text(json.dumps(payload), encoding="utf-8")
 
     def write_areas(self, repos: list[str]) -> None:
-        rows = ["| repo | prefix | git | test_cmd | owner | base | protected |",
+        rows = ["| repo | prefix | git | verify | owner | base | protected |",
                 "|---|---|---|---|---|---|---|"]
         rows += [f"| {r} | {r} |  |  | alice |  |  |" for r in repos]
         text = "\n".join(rows) + "\n"
@@ -137,7 +137,7 @@ def home(tmp_path, monkeypatch) -> Home:
 
 def _pool_row(repo: str, number: int, session: str, **extra) -> dict:
     row = {"slot": f"work/{repo}_{number}", "repo": repo, "session": session,
-           "started": "t", "state": "leased", "test_cmd": None}
+           "started": "t", "state": "leased"}
     row.update(extra)
     return row
 
@@ -146,7 +146,7 @@ def _adopter0_shape(home: Home) -> None:
     """adopter#0 실 모양 복제 — 행 7 · 행1~6 leased(session=task 명 `main`) · 행3 readonly ·
     행7 idle. 슬롯 디렉토리와 task 서술 dir 도 실제로 만든다."""
     rows = [
-        _pool_row(_ADOPTER_REPO, 1, _TASK_SESSION, test_cmd="pytest tests/ -q"),
+        _pool_row(_ADOPTER_REPO, 1, _TASK_SESSION),
         _pool_row(_ADOPTER_REPO, 2, _TASK_SESSION),
         _pool_row(_ADOPTER_REPO, 3, "", pid=0, role="readonly"),
         _pool_row(_ADOPTER_REPO, 4, _TASK_SESSION),
@@ -168,7 +168,7 @@ def _adopter0_shape(home: Home) -> None:
 
 def test_single_slot_shape_resolves_to_record_row(home):
     """단일 self-host — 자동해소가 행의 정체성 키와 **행의 경로 값**을 함께 낸다."""
-    home.write_records([_pool_row("A", 1, "A_1", test_cmd="pytest -q")])
+    home.write_records([_pool_row("A", 1, "A_1")])
     home.write_areas(["A"])
     home.mkslot("work/A_1")
 
@@ -185,7 +185,7 @@ def test_single_slot_shape_resolves_to_record_row(home):
 
 def _mismatch_shape(home: Home) -> None:
     """기록이 `work/A_1` 슬롯을 세션 `B_7` 로 등록한 모양 — 경로 이름과 정체성이 갈린다."""
-    home.write_records([{"slot": "work/A_1", "repo": "A", "session": "B_7", "started": "t", "state": "leased", "test_cmd": "pytest -q"}])
+    home.write_records([{"slot": "work/A_1", "repo": "A", "session": "B_7", "started": "t", "state": "leased"}])
     home.write_areas(["A"])
     home.mkslot("work/A_1")
 
@@ -220,7 +220,7 @@ def test_actor_resolution_returns_task_name_session(home):
 
 def _home_row_shape(home: Home, repo: str = "adopter") -> str:
     """PM 홈 자신을 가리키는 행(`slot="."`)을 실 기록 파일로 세운다 — 읽기 해소만 검증한다."""
-    home.write_records([{"slot": ".", "repo": repo, "session": f"{repo}_1", "started": "t", "state": "leased", "test_cmd": None,
+    home.write_records([{"slot": ".", "repo": repo, "session": f"{repo}_1", "started": "t", "state": "leased",
                         "bound": True}])
     home.write_areas([repo])
     return f"{repo}_1"
@@ -340,7 +340,7 @@ def test_trio_home_row_layer_is_identical(home, trio):
     """홈 슬롯 행 — 홈 자신을 가리키는 N=1 행 하나로 세 모듈이 같은 세션을 해소한다."""
     home.write_areas(["A"])
     home.write_records([{"slot": ".", "repo": "A", "session": "A_1", "started": "2026-08-22T00:00:00+00:00", "state": "leased",
-                        "test_cmd": None, "bound": True}])
+                        "bound": True}])
     assert _trio_sessions(trio) == ("A_1",) * 3
 
 
@@ -405,7 +405,7 @@ def test_trio_ignores_per_clone_conf_session_key(home, trio):
 
 def _home_row_A(home: Home) -> None:
     """리뷰가 재현에 쓴 실 기록 반례 그대로 — PM 홈 자신을 가리키는 행."""
-    home.write_records([{"slot": ".", "repo": "A", "session": "A_1", "started": "t", "state": "leased", "test_cmd": None,
+    home.write_records([{"slot": ".", "repo": "A", "session": "A_1", "started": "t", "state": "leased",
                         "bound": True}])
     home.write_areas(["A"])
 

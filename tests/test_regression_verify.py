@@ -21,8 +21,8 @@ from pm_engine.domain import worktree_records
 from pm_engine.infra import pm_paths, pool_store
 
 _AREAS_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-    "|---|---|---|---|---|---|---|---|---|\n")
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+    "|---|---|---|---|---|---|---|---|\n")
 TOOLS = Path(__file__).resolve().parents[1] / ".project_manager" / "tools"
 _RECORD_KEYS = {"head", "status", "rc", "conf_anchor", "command", "ts"}
 _OLD_KEYS = {"scope", "collected", "previous_collected"}
@@ -79,8 +79,8 @@ def split(tmp_path, monkeypatch):
     _git(root, "remote", "add", "origin", "https://example.invalid/me/home.git")
     (root / ".project_manager" / "areas.md").write_text(
         _AREAS_HEADER
-        + "| app |  | https://example.invalid/me/app.git |  | me | main |  | me |  |\n"
-        + "| lib |  | https://example.invalid/me/lib.git |  | me | main |  | me |  |\n",
+        + "| app |  | https://example.invalid/me/app.git |  | me | main |  | me |\n"
+        + "| lib |  | https://example.invalid/me/lib.git |  | me | main |  | me |\n",
         encoding="utf-8")
     for repo in ("app", "lib"):
         bare = root / ".repos" / f"{repo}.git"
@@ -276,7 +276,7 @@ def test_embedded_home_runs_its_own_row_value(tmp_path, monkeypatch, capsys):
     (root / ".project_manager" / ".local").mkdir(parents=True)
     _commit_tree(root)
     (root / ".project_manager" / "areas.md").write_text(
-        _AREAS_HEADER + f"| self |  | {root} |  | me | main |  | me |  |\n", encoding="utf-8")
+        _AREAS_HEADER + f"| self |  | {root} |  | me | main |  | me |\n", encoding="utf-8")
     env = argparse.Namespace(root=root, home=pm_paths.home_at(root),
                              flag=root / ".project_manager" / ".local" / "regression.json")
     assert _board(env, "regression", "run") == 1          # 자기 행이 정하지 않음

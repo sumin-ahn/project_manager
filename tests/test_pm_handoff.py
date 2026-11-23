@@ -1089,7 +1089,7 @@ import json as _rcwd_json  # noqa: E402 — T-0124 테스트 전용 로컬 impor
 def _write_areas(path: Path, repos: list[str]) -> None:
     """areas.md (신 스키마·파이프 테이블) — repo 행을 repos 개수만큼. 빈 리스트면 헤더만."""
     lines = [
-        "| repo | prefix | git | test_cmd | owner | base | protected |",
+        "| repo | prefix | git | verify | owner | base | protected |",
         "|---|---|---|---|---|---|---|",
     ]
     for r in repos:

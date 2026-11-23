@@ -27,7 +27,7 @@ from pm_engine.infra import worktree_paths
 
 
 # ── git worktree × 기록 일치 (reconcile·중단-안전 슬롯번호) ────────────────
-# 기록(Lease)은 우리 메타(session/test_cmd)이고, 실제 worktree 는 git 이 소유한다
+# 기록(Lease)은 우리 메타(session/verify)이고, 실제 worktree 는 git 이 소유한다
 # (`.repos/<repo>.git` bare 의 worktree 목록). create_slot 이 worktree add 성공
 # 후 lease 기록 전에 죽으면 둘이 어긋난다(orphan·audit #2). git worktree 목록을 *실-git 소스*
 # 로 삼아 (a) 슬롯번호를 orphan 까지 회피(#4)하고 (b) status 가 drift 를 surface(#3)한다.

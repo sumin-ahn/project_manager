@@ -19,9 +19,9 @@ from pm_engine.infra import pm_paths, pool_store
 _AREAS_TEXT = (
     "# Area Registry\r\n\r\n"
     "> 설명 글은 그대로 남는다.\r\n\r\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\r\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\r\n"
     "|---|---|---|---|---|---|---|---|\r\n"
-    "| app |  | git@h:me/app.git | make old | me | main |  | me |\r\n"
+    "| app |  | git@h:me/app.git |  | me | main |  | me |\r\n"
     "| web |  | git@h:me/web.git |  | me | main | main | me |\r\n"
     "\r\n끝 글.\r\n")
 
@@ -38,7 +38,7 @@ def env(tmp_path, monkeypatch):
     with pool_store._lease_lock(home):
         pool_store._write_records(home, [
             worktree_records.Lease(slot="work/app_1", repo="app", session="", started="t",
-                                   state="idle", test_cmd="make lease"),
+                                   state="idle"),
             worktree_records.Lease(slot="work/app_2", repo="app", session="", started="t",
                                    state="idle", verify="command: make two"),
             worktree_records.Lease(slot="work/web_1", repo="web", session="", started="t",
@@ -76,7 +76,6 @@ def test_view_repo_shows_repo_value_and_each_slot(env, capsys):
     assert "work/app_2: command: make two (출처: 슬롯)" in out
     assert "work/web_1" not in out
     assert 'pm-config verify app none' in out and 'pm-config verify app "command: <명령>"' in out
-    assert "make old" not in out and "make lease" not in out      # 옛 저장 이름은 읽지 않는다
     assert _snapshot(env) == before
 
 
@@ -112,12 +111,9 @@ def test_write_repo_sets_the_cell_and_syncs_once(env, capsys):
     out = capsys.readouterr().out
     assert "✓ areas.md verify 갱신: app  (정하지 않음) → command: make check" in out
     new_lines = env.areas.read_bytes().split(b"\r\n")
-    assert new_lines[4] == (b"| repo | prefix | git | test_cmd | owner | base | protected | "
-                            b"area_owner | verify |")
-    assert new_lines[5] == b"|---|---|---|---|---|---|---|---|---|"
-    assert new_lines[6].decode("utf-8").endswith("| me | command: make check |")
-    assert "make old" in new_lines[6].decode("utf-8")              # 옛 칸은 그대로
-    for index in (0, 1, 2, 3, 7, 8, 9, 10):                        # 다른 행·표 밖 글·CRLF 그대로
+    assert new_lines[4] == b"| repo | prefix | git | verify | owner | base | protected | area_owner |"
+    assert new_lines[6].decode("utf-8").startswith("| app |  | git@h:me/app.git | command: make check | me |")
+    for index in (0, 1, 2, 3, 4, 5, 7, 8, 9, 10):                  # 머리·다른 행·표 밖 글·CRLF 그대로
         assert new_lines[index] == old_lines[index]
     assert env.syncs == [("verify", (pm_paths.areas_file(env.home),))]
     assert verification.resolve(env.home, "app", None).source == "repo"
@@ -140,7 +136,6 @@ def test_write_slot_stores_the_rendered_value(env, capsys):
     assert "✓ 슬롯 work/app_1 verify 갱신: (물려받음) → command: make slot" in out
     rows = _lease_rows(env)
     assert rows["work/app_1"]["verify"] == "command: make slot"
-    assert rows["work/app_1"]["test_cmd"] == "make lease"          # 옛 필드 그대로
     assert rows["work/app_2"]["verify"] == "command: make two"     # 다른 슬롯 그대로
     assert "verify" not in rows["work/web_1"]
     assert env.areas.read_bytes() == before_areas
@@ -205,10 +200,8 @@ def test_refusals_change_no_file(env, capsys, argv, words):
 
 def test_view_stops_on_a_hand_edited_bad_repo_cell(env, capsys):
     env.areas.write_bytes(_AREAS_TEXT.replace(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |",
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |").replace(
-        "| app |  | git@h:me/app.git | make old | me | main |  | me |",
-        "| app |  | git@h:me/app.git | make old | me | main |  | me | pytest -q |").encode("utf-8"))
+        "| app |  | git@h:me/app.git |  | me | main |  | me |",
+        "| app |  | git@h:me/app.git | pytest -q | me | main |  | me |").encode("utf-8"))
     before = _snapshot(env)
     assert _run(env, "app") == 1
     err = capsys.readouterr().err
@@ -274,5 +267,9 @@ def test_repo_add_leaves_the_repo_unset(env, monkeypatch, capsys):
         clone_runner=_CloneFake(), repos_dir=env.root / ".repos")
     assert rc == 0
     capsys.readouterr()
+    svc_row = next(line for line in env.areas.read_text(encoding="utf-8").splitlines()
+                   if line.startswith("| svc |"))
+    cells = [cell.strip() for cell in svc_row.strip().strip("|").split("|")]
+    assert len(cells) == 8 and cells[3] == ""                       # 새 행은 8칸·4번째 verify 빈 값
     assert _run(env, "svc") == 0
     assert "저장소 svc 검증 값: (정하지 않음)" in capsys.readouterr().out

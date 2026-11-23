@@ -773,14 +773,12 @@ def test_find_repo_root_tool_inventory_and_scope_are_explicit():
         if "reviewer_cmd" in text or _reads_delegate_conf_keys(text)
     } == {"additional_reviewer.py"}
     assert "local.conf" not in source["contradiction_lint.py"]
-    # ticket_finish 는 local.conf 를 읽지만 호출 프로필 키/소비자는 없다. local.conf 판독은 명시
-    # Home 을 넘기는 회귀 통과 조건 해소(`finish_record` → `regression._resolve_check_cmd`)뿐이다.
+    # ticket_finish 에는 호출 프로필 키/소비자가 없다.
     finish_sources = {
         name: (TOOLS / name).read_text(encoding="utf-8")
         for name in ("ticket_finish.py", "pm_engine/app/finish_context.py",
                      "pm_engine/cli/finish_record.py", "pm_engine/cli/ticket_finish.py")
     }
-    assert "_resolve_check_cmd" not in finish_sources["pm_engine/cli/finish_record.py"]
     for text in finish_sources.values():
         assert "reviewer_cmd" not in text
         assert not _reads_delegate_conf_keys(text)

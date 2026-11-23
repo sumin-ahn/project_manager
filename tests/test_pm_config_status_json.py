@@ -192,16 +192,15 @@ def test_status_json_light_sections_from_real_records(home, pc, wp):
     _write(home / ".project_manager" / "local.conf",
            "project.name=demo\ntest.cmd=pytest -q\nruntime.py=python3\n")
     _write(home / ".project_manager" / "areas.md",
-           "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+           "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
            "|---|---|---|---|---|---|---|---|\n"
-           "| app |  | git@example.invalid:app.git | pytest -q | me | trunk | main | me |\n")
+           "| app |  | git@example.invalid:app.git |  | me | trunk | main | me |\n")
     _write_json(home / ".project_manager" / "install.json",
                 {"harnesses": ["claude"], "schema": 2})
     _write(home / "CLAUDE.md", "# demo\n")
     (home / ".claude").mkdir(exist_ok=True)
     _records(home, [{
         "slot": slot, "repo": "app", "session": "main", "started": "2026-09-07T00:00:00+00:00", "state": "leased",
-        "test_cmd": "pytest -q",
     }], [{"name": "main", "prefix": "app", "session": "s-test",
           "started": "2026-09-07T00:00:00+00:00"}])
 
@@ -239,7 +238,7 @@ def test_status_json_light_sections_from_real_records(home, pc, wp):
 
 
 _AREAS_TABLE = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
     "| app |  | git@example.invalid:app.git |  | me | trunk |  | me |\n")
 
@@ -260,7 +259,7 @@ def test_status_json_with_remote_reports_origin_url_without_a_tracked_branch(hom
     """`--with-remote` — 원격 브랜치에 연결하지 않은 슬롯은 origin 주소만 싣고 `upstream` 은 null 이다."""
     slot = _make_slot(home, "app", 1, "feat/x")
     _records(home, [{"slot": slot, "repo": "app", "session": "", "started": "s",
-                    "state": "idle", "test_cmd": None}])
+                    "state": "idle"}])
 
     remote = _status_json(home, "--with-remote")["slots"][0]["remote"]
 
@@ -278,7 +277,7 @@ def test_status_json_with_remote_reports_the_tracked_remote_branch(home):
     gone = _make_slot(home, "app", 2, "feat/gone")
     detached = _make_slot(home, "app", 3, "feat/detached")
     _records(home, [{"slot": slot, "repo": "app", "session": "", "started": "s",
-                    "state": "idle", "test_cmd": None} for slot in (tracked, gone, detached)])
+                    "state": "idle"} for slot in (tracked, gone, detached)])
     origin = home / ".origin"
     # `clone --bare` 는 원격 브랜치를 받는 자리를 설정하지 않는다 — 보통 clone 의 설정을 준다.
     _git(home / ".repos" / "app.git", "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
@@ -311,7 +310,7 @@ def test_status_json_with_remote_stops_without_a_partial_document(home, wp):
     """원격에 닿지 못하면 빈 값으로 접지 않고 rc 1 · 표준 출력 없음이다."""
     slot = _make_slot(home, "app", 1, "feat/x")
     _records(home, [{"slot": slot, "repo": "app", "session": "", "started": "s",
-                    "state": "idle", "test_cmd": None}])
+                    "state": "idle"}])
     _git(home / ".repos" / "app.git", "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     _git(home / slot, "config", "branch.feat/x.remote", "origin")
     _git(home / slot, "config", "branch.feat/x.merge", "refs/heads/feat/x")  # 원격에 물을 대상이 있다
@@ -330,9 +329,9 @@ def test_status_json_alive_is_the_open_record(home, wp):
     slot_closed = _make_slot(home, "app", 2, "closed")
     slot_readonly = _make_slot(home, "app", 3, "readonly")
     _records(home, [
-        {"slot": slot_open, "repo": "app", "session": "main", "started": "s", "state": "leased", "test_cmd": None},
-        {"slot": slot_closed, "repo": "app", "session": "", "started": "s", "state": "idle", "test_cmd": None},
-        {"slot": slot_readonly, "repo": "app", "session": "", "started": "s", "state": "leased", "test_cmd": None, "role": "readonly"},
+        {"slot": slot_open, "repo": "app", "session": "main", "started": "s", "state": "leased"},
+        {"slot": slot_closed, "repo": "app", "session": "", "started": "s", "state": "idle"},
+        {"slot": slot_readonly, "repo": "app", "session": "", "started": "s", "state": "leased", "role": "readonly"},
     ])
 
     rows = {row["slot"]: row for row in _status_json(home)["slots"]}
@@ -348,10 +347,10 @@ def test_status_json_alive_is_the_open_record(home, wp):
 
 
 _VERIFY_AREAS = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
-    "|---|---|---|---|---|---|---|---|---|\n"
-    "| app |  | git@example.invalid:app.git | old -q | me | trunk |  | me | command: make check |\n"
-    "| web |  | git@example.invalid:web.git |  | me | trunk |  | me |  |\n")
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+    "|---|---|---|---|---|---|---|---|\n"
+    "| app |  | git@example.invalid:app.git | command: make check | me | trunk |  | me |\n"
+    "| web |  | git@example.invalid:web.git |  | me | trunk |  | me |\n")
 
 
 @_git_required
@@ -387,6 +386,25 @@ def test_status_json_verify_fields_follow_slot_then_repo(home):
     assert rows[slots[1]]["verify_effective"] == {"value": "command: make check", "source": "repo"}
     assert rows[slots[2]]["verify_effective"] == {"value": "none", "source": "slot"}
     assert rows[slots[3]]["verify_effective"] == {"value": None, "source": None}
+
+
+@_git_required
+def test_status_json_wide_row_under_a_narrow_header_reads_the_fourth_cell_as_verify(home):
+    """좁은 새 머리 아래 넓은 8칸 행은 canonical 순서로 읽혀 4번째 칸이 `repos[].verify` 로 실린다(T-1077)."""
+    slot = _make_slot(home, "app", 1, "a1")
+    _write(home / ".project_manager" / "areas.md",
+           "| repo | prefix | git | verify | owner |\n"
+           "|---|---|---|---|---|\n"
+           "| app |  | git@example.invalid:app.git | command: make wide | me | trunk | main | me |\n")
+    _records(home, [{"slot": slot, "repo": "app", "session": "", "started": "s", "state": "idle"}])
+
+    document = _status_json(home)
+
+    assert document["repos"][0]["verify"] == "command: make wide"
+    assert document["repos"][0]["base"] == "trunk"
+    row = document["slots"][0]
+    assert row["verify"] is None
+    assert row["verify_effective"] == {"value": "command: make wide", "source": "repo"}
 
 
 @_git_required
@@ -448,8 +466,8 @@ def test_status_json_normalizes_role_and_task_attribution(home):
     work_slot = _make_slot(home, "app", 1, "w")
     readonly_slot = _make_slot(home, "app", 2, "r")
     _records(home, [
-        {"slot": work_slot, "repo": "app", "session": "solo", "started": "s", "state": "idle", "test_cmd": None},
-        {"slot": readonly_slot, "repo": "app", "session": "", "started": "s", "state": "leased", "test_cmd": None, "role": "readonly"},
+        {"slot": work_slot, "repo": "app", "session": "solo", "started": "s", "state": "idle"},
+        {"slot": readonly_slot, "repo": "app", "session": "", "started": "s", "state": "leased", "role": "readonly"},
     ], [{"name": "other", "prefix": None, "started": "s"}])
 
     rows = {row["slot"]: row for row in _status_json(home)["slots"]}
@@ -515,7 +533,7 @@ def test_status_json_git_section_reports_detached_head_as_null_branch(home):
     읽는 쪽이 detached 와 'HEAD 라는 이름의 브랜치' 를 구분할 수 없게 만든다."""
     slot = _make_slot(home, "app", 1, "feat/x")
     _git(home / slot, "checkout", "-q", "--detach")
-    _records(home, [{"slot": slot, "repo": "app", "session": "main", "started": "s", "state": "leased", "test_cmd": None}])
+    _records(home, [{"slot": slot, "repo": "app", "session": "main", "started": "s", "state": "leased"}])
     _write(home / ".gitignore", ".project_manager/\nwork/\n.repos/\n.origin/\n")
     _git(home, "add", "-A")
     _git(home, "commit", "-q", "-m", "tree")
@@ -955,7 +973,7 @@ def test_json_path_writes_nothing(tmp_path):
     """JSON 경로가 `.project_manager/` 아래 어떤 파일도 만들지 않고 고치지 않는다(AT-004)."""
     home = _adapter_home(tmp_path / "home")
     slot = _make_slot(home, "app", 1, "feat")
-    _records(home, [{"slot": slot, "repo": "app", "session": "main", "started": "s", "state": "leased", "test_cmd": None}])
+    _records(home, [{"slot": slot, "repo": "app", "session": "main", "started": "s", "state": "leased"}])
     _ticket(home, "open", "T-0001", "열린 것")
     # 텍스트 경로를 먼저 한 번 돌려 공유 읽기 공용 함수(대여 락 파일)을 만든 상태를 기준으로 삼는다 —
     # JSON 이 **텍스트 경로보다 더** 쓰지 않음을 재는 것이 이 단언의 요점이다.

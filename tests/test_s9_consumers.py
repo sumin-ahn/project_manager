@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
 
 _AREAS_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
 )
 _SCOPE_FLAGS = ("--with-board", "--with-adapters", "--with-remote")
@@ -94,7 +94,7 @@ def _status_home(root: Path, label: str, *, separate_board: bool, collected: int
            json.dumps({"head": label, "status": "pass", "rc": 0, "collected": collected}))
     _write(pm_paths.leases_file(home), json.dumps({"leases": [{
         "slot": slot, "repo": label, "session": "", "started": "2026-10-26T00:00:00+00:00",
-        "state": "idle", "test_cmd": None,
+        "state": "idle",
     }], "tasks": []}))
     return home, slot
 

@@ -1,12 +1,10 @@
 """per-repo 테스트/회귀 경로 단위 테스트 (T-0058·ADR-0014).
 
-ADR-0014 의 실 엔진 개조 — multi-PM 모델에서 회귀가 multi-PM 루트(코드 없음)의 단일 `test_cmd` 를
-`cwd=REPO` 로 돌던 갭(spike §8-4 c) 해소. 이 파일이 검증하는 계약:
+ADR-0014 의 per-repo 레지스트리. 이 파일이 검증하는 계약:
 
-  1. **areas.md 신 스키마** `| repo | prefix | git | test_cmd | owner |` 파싱 +
+  1. **areas.md 신 스키마** `| repo | prefix | git | verify | owner |` 파싱 +
      구 스키마 `| prefix | area | owner |` 하위호환 (헤더-인식 파서).
-  2. **`_test_cmd` per-repo 해소** — 활성 prefix 의 areas.md 행 test_cmd → solo 로 대체
-     (local.conf test_cmd → pytest -q).
+  2. canonical 칼럼 순서와 `areas_append`·`areas_set_cell` 의 쓰기, 슬롯 대여 기록의 활성 슬롯 경로.
 
 **hermetic 필수**: board.py 의 경로 전역(`AREAS_FILE`·`LOCAL_CONF`·`REPO` 등)은 import
 시점에 실 repo 절대경로로 고정된다 — tmp 프로젝트로 monkeypatch 재지정해 실 루트의
@@ -73,7 +71,7 @@ def board(tmp_path, monkeypatch):
     overrides = {'REPO': tmp_path}
     for name, val in overrides.items():
         monkeypatch.setattr(mod, name, val)
-    # ADR-0040: id_prefix 세션 유도(→ session_name → env $PM_SESSION_NAME)가 _test_cmd 해소에
+    # ADR-0040: id_prefix 세션 유도(→ session_name → env $PM_SESSION_NAME)가 활성 슬롯 해소에
     # 끼므로, 실 PM 세션 env 가 hermetic 테스트로 새지 않게 제거(기록/local.conf 만이 세션 소스).
     monkeypatch.delenv("PM_SESSION_NAME", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_NAME", raising=False)
@@ -95,46 +93,46 @@ def _patch_atomic_replace(monkeypatch, module, fake):
     return override
 
 
-# per-repo 스키마 (ADR-0014·base 없음 — T-0075 이전): | repo | prefix | git | test_cmd | owner |
+# per-repo 스키마 (ADR-0014·base 없음 — T-0075 이전): | repo | prefix | git | verify | owner |
 _NEW_SCHEMA = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner |\n"
+    "| repo | prefix | git | verify | owner |\n"
     "|---|---|---|---|---|\n"
-    "| service-a | PAY | git@github.com:me/a.git | pytest -q | alice |\n"
-    "| service-b | ACC | git@github.com:me/b.git | go test ./... | bob |\n"
+    "| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice |\n"
+    "| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |\n"
 )
 
 # 등록 repo 1개 스키마 — areas 층의 count-based prefix 유도(등록 prefix 정확히 1개)를 준비한다.
 # 엔진은 세션 토큰을 분해하지 않으므로 areas 다음 층 기대값은 이 등록 1개에서 나온다(T-0962).
 _SERVICE_A_ONLY = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner |\n"
+    "| repo | prefix | git | verify | owner |\n"
     "|---|---|---|---|---|\n"
-    "| service-a | PAY | git@github.com:me/a.git | pytest -q | alice |\n"
+    "| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice |\n"
 )
 _SERVICE_B_ONLY = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner |\n"
+    "| repo | prefix | git | verify | owner |\n"
     "|---|---|---|---|---|\n"
-    "| service-b | ACC | git@github.com:me/b.git | go test ./... | bob |\n"
+    "| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |\n"
 )
 
-# base 스키마 (T-0075): | repo | prefix | git | test_cmd | owner | base |
+# base 스키마 (T-0075): | repo | prefix | git | verify | owner | base |
 _BASE_SCHEMA = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base |\n"
+    "| repo | prefix | git | verify | owner | base |\n"
     "|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@github.com:me/a.git | pytest -q | alice | develop |\n"
-    "| service-b | ACC | git@github.com:me/b.git | go test ./... | bob |  |\n"
+    "| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop |\n"
+    "| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |\n"
 )
 
-# 신 스키마 (T-0076): | repo | prefix | git | test_cmd | owner | base | protected |
+# 신 스키마 (T-0076): | repo | prefix | git | verify | owner | base | protected |
 _PROTECTED_SCHEMA = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected |\n"
+    "| repo | prefix | git | verify | owner | base | protected |\n"
     "|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@github.com:me/a.git | pytest -q | alice | develop | main,develop |\n"
-    "| service-b | ACC | git@github.com:me/b.git | go test ./... | bob |  |  |\n"
+    "| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop | main,develop |\n"
+    "| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |  |\n"
 )
 
 # 구 스키마 (ADR-0005·멀티-CLONE): | prefix | area | owner |
@@ -149,10 +147,10 @@ _OLD_SCHEMA = (
 # 신 스키마 (T-0161·ADR-0033 ③): | … | protected | area_owner |
 _AREA_OWNER_SCHEMA = (
     "# Area Registry\n\n"
-    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
     "|---|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@github.com:me/a.git | pytest -q | alice | develop | main | alice |\n"
-    "| service-b | ACC | git@github.com:me/b.git | go test ./... | bob |  |  |  |\n"
+    "| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop | main | alice |\n"
+    "| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |  |  |\n"
 )
 
 
@@ -161,16 +159,16 @@ _AREA_OWNER_SCHEMA = (
 # ════════════════════════════════════════════════════════════════════════
 
 def test_parse_areas_new_schema_maps_columns(board):
-    """신 스키마 파싱 — 헤더로 칼럼명→값을 매핑한다 (repo/prefix/git/test_cmd/owner)."""
+    """신 스키마 파싱 — 헤더로 칼럼명→값을 매핑한다 (repo/prefix/git/verify/owner)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_NEW_SCHEMA, encoding="utf-8")
     header, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
-    assert header == ["repo", "prefix", "git", "test_cmd", "owner"]
+    assert header == ["repo", "prefix", "git", "verify", "owner"]
     assert len(rows) == 2
     assert rows[0] == {
         "repo": "service-a", "prefix": "PAY",
-        "git": "git@github.com:me/a.git", "test_cmd": "pytest -q", "owner": "alice",
+        "git": "git@github.com:me/a.git", "verify": "command: pytest -q", "owner": "alice",
     }
-    assert rows[1]["test_cmd"] == "go test ./..."
+    assert rows[1]["verify"] == "command: go test ./..."
 
 
 def test_parse_areas_absent_registry_is_empty(board):
@@ -201,12 +199,12 @@ def test_registered_prefixes_old_schema_backcompat(board):
 
 
 def test_parse_areas_old_schema_missing_columns_empty(board):
-    """구 스키마 행엔 test_cmd 칼럼이 없으므로 dict 에 그 키가 없다(누락=빈 값 대체 대상)."""
+    """구 스키마 행엔 verify 칼럼이 없으므로 dict 에 그 키가 없다(누락=정하지 않음)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_OLD_SCHEMA, encoding="utf-8")
     _header, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
     assert rows[0]["prefix"] == "PAY"
-    assert "test_cmd" not in rows[0]          # 구 스키마엔 칼럼 자체가 없음
-    assert rows[0].get("test_cmd") is None     # → per-repo 해소가 솔로로 대체
+    assert "verify" not in rows[0]          # 구 스키마엔 칼럼 자체가 없음
+    assert rows[0].get("verify") is None     # → 저장소 검증 값 정하지 않음
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -214,19 +212,19 @@ def test_parse_areas_old_schema_missing_columns_empty(board):
 # ════════════════════════════════════════════════════════════════════════
 
 def test_areas_append_writes_new_schema_header(board):
-    """부재 시 신 스키마 헤더 생성 + 행 append (repo/prefix/git/test_cmd/owner)."""
+    """부재 시 신 스키마 헤더 생성 + 행 append (repo/prefix/git/verify/owner·verify 칸은 빈 값)."""
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "결제", "alice",
-                       repo="service-a", git="git@x:a.git", test_cmd="pytest -q")
+                       repo="service-a", git="git@x:a.git")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner |" in text
-    assert "| service-a | PAY | git@x:a.git | pytest -q | alice |" in text
+    assert "| repo | prefix | git | verify | owner |" in text
+    assert "| service-a | PAY | git@x:a.git |  | alice |" in text
     assert areas_store.registered_prefixes(pm_paths.home_at(board.REPO)) == {"PAY"}
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
-    assert row["repo"] == "service-a" and row["test_cmd"] == "pytest -q"
+    assert row["repo"] == "service-a" and row["verify"] == ""
 
 
 def test_areas_append_legacy_call_fills_empty_repo_columns(board):
-    """기존 positional 호출(prefix, area, owner)도 동작 — repo=prefix·git/test_cmd 빈 값.
+    """기존 positional 호출(prefix, area, owner)도 동작 — repo=prefix·git/verify 빈 값.
 
     cmd_init 의 기존 호출 시그니처 하위호환. area 칼럼은 신 스키마에 없어 무시한다.
     """
@@ -234,16 +232,16 @@ def test_areas_append_legacy_call_fills_empty_repo_columns(board):
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
     assert row["repo"] == "PAY"        # repo 미지정 → prefix 를 repo 명으로
     assert row["git"] == ""
-    assert row["test_cmd"] == ""        # 빈 값 → per-repo 해소가 솔로로 대체
+    assert row["verify"] == ""          # 새 행의 verify 칸은 늘 빈 값
     assert row["owner"] == "alice"
 
 
 def test_areas_append_appends_without_duplicate_header(board):
     """두 번째 등록은 헤더 재생성 없이 행만 추가한다."""
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "결제", "alice", repo="a", test_cmd="pytest -q")
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "ACC", "정산", "bob", repo="b", test_cmd="go test ./...")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "결제", "alice", repo="a")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "ACC", "정산", "bob", repo="b")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert text.count("| repo | prefix | git | test_cmd | owner | base |") == 1
+    assert text.count("| repo | prefix | git | verify | owner | base |") == 1
     assert areas_store.registered_prefixes(pm_paths.home_at(board.REPO)) == {"PAY", "ACC"}
 
 
@@ -255,7 +253,7 @@ def test_parse_areas_base_schema_maps_base_column(board):
     """신 스키마 파싱 — base 칼럼을 헤더로 매핑한다 (T-0075)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_BASE_SCHEMA, encoding="utf-8")
     header, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
-    assert header == ["repo", "prefix", "git", "test_cmd", "owner", "base"]
+    assert header == ["repo", "prefix", "git", "verify", "owner", "base"]
     assert rows[0]["base"] == "develop"   # 명시 base
     assert rows[1]["base"] == ""          # 빈 base(부분 등록) → _repo_base None 으로 대체
 
@@ -271,18 +269,18 @@ def test_parse_areas_old_schema_has_no_base_key(board):
 def test_areas_append_writes_base_column(board):
     """areas_append(base=) → base 칼럼에 기록 + 신 스키마 헤더 생성 (T-0075)."""
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice",
-                       repo="service-a", git="git@x:a.git", test_cmd="pytest -q",
+                       repo="service-a", git="git@x:a.git",
                        base="develop")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner | base |" in text
-    assert "| service-a | PAY | git@x:a.git | pytest -q | alice | develop |" in text
+    assert "| repo | prefix | git | verify | owner | base |" in text
+    assert "| service-a | PAY | git@x:a.git |  | alice | develop |" in text
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
     assert row["base"] == "develop"
 
 
 def test_areas_append_base_default_empty(board):
     """areas_append(base 미지정) → base 칼럼 빈 값 (부분 등록·하위호환·_repo_base None 으로 대체)."""
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice", repo="service-a", test_cmd="pytest -q")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice", repo="service-a")
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
     assert row["base"] == ""               # base 미지정 → 빈 칼럼
     assert areas_store._repo_base(pm_paths.home_at(board.REPO), "service-a") is None   # 빈 값 → None 으로 대체
@@ -303,7 +301,7 @@ def test_areas_append_base_to_old_header_preserves_base(board):
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_NEW_SCHEMA, encoding="utf-8")   # 구 5칸 per-repo 헤더(base 없음)
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "ORD", "", "carol",
-                       repo="service-c", git="git@x:c.git", test_cmd="pytest -q",
+                       repo="service-c", git="git@x:c.git",
                        base="develop")
     # 헤더는 5칸 그대로지만 append 된 6칸 row 의 base 가 canonical 매핑으로 보존된다.
     assert areas_store._repo_base(pm_paths.home_at(board.REPO), "service-c") == "develop"
@@ -320,7 +318,7 @@ def test_areas_append_base_to_3col_multiclone_header_preserves_base(board):
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_OLD_SCHEMA, encoding="utf-8")   # 3칸 prefix|area|owner
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "ORD", "", "carol",
-                       repo="service-c", git="git@x:c.git", test_cmd="pytest -q",
+                       repo="service-c", git="git@x:c.git",
                        base="develop")
     assert areas_store._repo_base(pm_paths.home_at(board.REPO), "service-c") == "develop"            # 6칸 row → canonical, base 정확
     # 기존 3칸 멀티-clone row(PAY/ACC)는 자기 헤더로 그대로 수집(회귀 0).
@@ -337,10 +335,10 @@ def test_parse_areas_6col_base_row_under_5col_header_preserves_base(board):
     # 5칸 per-repo 헤더(base/protected 칼럼 없음) + T-0075 가 append 한 6칸 base row.
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| service-a | PAY | git@x:a.git | pytest -q | alice |\n"           # 구 5칸 row
-        "| service-c | ORD | git@x:c.git | pytest -q | carol | develop |\n"  # T-0075 6칸 base row
+        "| service-a | PAY | git@x:a.git | command: pytest -q | alice |\n"           # 구 5칸 row
+        "| service-c | ORD | git@x:c.git | command: pytest -q | carol | develop |\n"  # T-0075 6칸 base row
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     assert areas_store._repo_base(pm_paths.home_at(board.REPO), "service-c") == "develop"   # 6칸 row(>5칸 헤더) → canonical, base 보존
@@ -397,9 +395,9 @@ def test_areas_git_url_empty_column_is_none(board):
     """git 칼럼 빈 값(부분 등록) → None (`--git` 명시 요구로 전환·T-0291)."""
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| service-a | PAY |  | pytest -q | alice |\n"
+        "| service-a | PAY |  | command: pytest -q | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     assert areas_store._areas_git_url(pm_paths.home_at(board.REPO), "service-a") is None
@@ -412,10 +410,10 @@ def test_areas_git_url_duplicate_rows_first_match(board):
     """
     areas = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner |\n"
+        "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
-        "| service-a | PAY | git@h:first/a.git | pytest -q | alice |\n"
-        "| service-a | PAY | git@h:second/a.git | pytest -q | alice |\n"
+        "| service-a | PAY | git@h:first/a.git | command: pytest -q | alice |\n"
+        "| service-a | PAY | git@h:second/a.git | command: pytest -q | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(areas, encoding="utf-8")
     assert areas_store._areas_git_url(pm_paths.home_at(board.REPO), "service-a") == "git@h:first/a.git"
@@ -429,7 +427,7 @@ def test_parse_areas_protected_schema_maps_protected_column(board):
     """신 스키마 파싱 — protected 칼럼을 헤더로 매핑한다 (T-0076)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_PROTECTED_SCHEMA, encoding="utf-8")
     header, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
-    assert header == ["repo", "prefix", "git", "test_cmd", "owner", "base", "protected"]
+    assert header == ["repo", "prefix", "git", "verify", "owner", "base", "protected"]
     assert rows[0]["protected"] == "main,develop"   # 명시 protected(쉼표분리)
     assert rows[1]["protected"] == ""               # 빈 protected → default 로 대체
 
@@ -472,9 +470,9 @@ def test_repo_protected_strips_and_drops_empty_tokens(board):
     """쉼표분리 토큰 strip + 빈 토큰 제거 — `main, , develop,` → [main, develop] (T-0076)."""
     schema = (
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected |\n"
+        "| repo | prefix | git | verify | owner | base | protected |\n"
         "|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | main, , develop, |\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | main, , develop, |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(schema, encoding="utf-8")
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "develop"]
@@ -483,18 +481,18 @@ def test_repo_protected_strips_and_drops_empty_tokens(board):
 def test_areas_append_writes_protected_column(board):
     """areas_append(protected=) → protected 칼럼에 기록 + 신 7칸 스키마 헤더 생성 (T-0076)."""
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice",
-                       repo="service-a", git="git@x:a.git", test_cmd="pytest -q",
+                       repo="service-a", git="git@x:a.git",
                        base="develop", protected="main,develop")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner | base | protected |" in text
-    assert ("| service-a | PAY | git@x:a.git | pytest -q | alice | develop "
+    assert "| repo | prefix | git | verify | owner | base | protected |" in text
+    assert ("| service-a | PAY | git@x:a.git |  | alice | develop "
             "| main,develop |") in text
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "develop"]
 
 
 def test_areas_append_protected_default_empty_falls_back(board):
     """areas_append(protected 미지정) → 빈 칼럼 + _repo_protected DEFAULT 로 대체 (T-0076)."""
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice", repo="service-a", test_cmd="pytest -q")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice", repo="service-a")
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
     assert row["protected"] == ""                # protected 미지정 → 빈 칼럼
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "master", "develop"]
@@ -509,7 +507,7 @@ def test_areas_append_protected_to_base_header_preserves_protected(board):
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_BASE_SCHEMA, encoding="utf-8")  # 구 6칸 base 헤더(protected 없음)
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "ORD", "", "carol",
-                       repo="service-c", git="git@x:c.git", test_cmd="pytest -q",
+                       repo="service-c", git="git@x:c.git",
                        base="develop", protected="main")
     # 헤더는 6칸 그대로지만 append 된 7칸 row 의 protected 가 canonical 매핑으로 보존된다.
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-c") == ["main"]
@@ -525,49 +523,33 @@ def test_parse_areas_area_owner_schema_maps_column(board):
     """신 8칸 스키마 파싱 — area_owner 칼럼을 헤더로 매핑한다 (T-0161)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_AREA_OWNER_SCHEMA, encoding="utf-8")
     header, rows = areas_store._parse_areas(pm_paths.home_at(board.REPO))
-    assert header == ["repo", "prefix", "git", "test_cmd", "owner", "base",
+    assert header == ["repo", "prefix", "git", "verify", "owner", "base",
                       "protected", "area_owner"]
     assert rows[0]["area_owner"] == "alice"   # 명시 area_owner(단일 user 토큰)
     assert rows[1]["area_owner"] == ""        # 빈 area_owner → 읽으면 None
 
 
 def test_areas_columns_canonical_includes_area_owner(board):
-    """canonical 칼럼 순서 — area_owner(T-0161) 뒤 끝에 verify(저장소 층 검증 값·T-1069)."""
+    """canonical 칼럼 순서 — 8개이고 4번째가 저장소 층 검증 값 `verify`, 끝이 area_owner(T-0161)."""
     assert areas_rules._AREAS_COLUMNS == (
-        "repo", "prefix", "git", "test_cmd", "owner", "base", "protected",
-        "area_owner", "verify")
+        "repo", "prefix", "git", "verify", "owner", "base", "protected",
+        "area_owner")
 
 
-def test_areas_append_new_file_writes_nine_columns_with_empty_verify(board):
-    """새 파일 등록은 9열 머리와 9칸 행을 쓰고 `verify` 칸은 비운다(검증 값은 `pm-config verify` 만)."""
+def test_areas_append_new_file_writes_eight_columns_with_empty_verify(board):
+    """새 파일 등록은 8열 머리와 8칸 행을 쓰고 4번째 `verify` 칸은 비운다(검증 값은 `pm-config verify` 만)."""
     home = pm_paths.home_at(board.REPO)
     areas_registry.areas_append(home, "", "", "me", repo="svc", git="git@h:me/svc.git",
                                 base="main")
     lines = [ln for ln in pm_paths.areas_file(home).read_text(encoding="utf-8").splitlines()
              if ln.startswith("|")]
-    assert lines[0] == ("| repo | prefix | git | test_cmd | owner | base | protected | "
-                        "area_owner | verify |")
-    assert lines[1] == "|---|---|---|---|---|---|---|---|---|"
-    assert len(areas_rules._split_areas_row(lines[2])) == 9
+    assert lines[0] == ("| repo | prefix | git | verify | owner | base | protected | "
+                        "area_owner |")
+    assert lines[1] == "|---|---|---|---|---|---|---|---|"
+    cells = areas_rules._split_areas_row(lines[2])
+    assert len(cells) == 8 and cells[3] == ""
     _header, rows = areas_store._parse_areas(home)
     assert rows[0]["repo"] == "svc" and rows[0]["verify"] == ""
-
-
-def test_nine_cell_row_under_an_eight_column_header_keeps_both_names(board):
-    """8열 머리 파일에 붙인 9칸 행은 canonical 순서로 읽힌다 — `verify` 빈 값, `test_cmd` 는 그 값."""
-    home = pm_paths.home_at(board.REPO)
-    pm_paths.areas_file(home).write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
-        "|---|---|---|---|---|---|---|---|\n"
-        "| old |  | git@h:me/old.git | make old | me | main |  | me |\n", encoding="utf-8")
-    areas_registry.areas_append(home, "", "", "me", repo="svc", git="git@h:me/svc.git",
-                                test_cmd="make svc", base="main")
-    _header, rows = areas_store._parse_areas(home)
-    by_repo = {row["repo"]: row for row in rows}
-    assert by_repo["svc"]["verify"] == "" and by_repo["svc"]["test_cmd"] == "make svc"
-    assert "verify" not in by_repo["old"] and by_repo["old"]["test_cmd"] == "make old"
-    assert areas_store._repo_verify(home, "svc") is None
-    assert areas_store._repo_verify(home, "old") is None
 
 
 def test_repo_area_owner_resolves_from_areas(board):
@@ -622,19 +604,19 @@ def test_repo_area_owner_no_registry_is_none(board):
 def test_areas_append_writes_area_owner_column(board):
     """areas_append(area_owner=) → area_owner 칼럼 기록 + 신 8칸 스키마 헤더 생성 (T-0161)."""
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice",
-                       repo="service-a", git="git@x:a.git", test_cmd="pytest -q",
+                       repo="service-a", git="git@x:a.git",
                        base="develop", protected="main", area_owner="alice")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert ("| repo | prefix | git | test_cmd | owner | base | protected "
+    assert ("| repo | prefix | git | verify | owner | base | protected "
             "| area_owner |") in text
-    assert ("| service-a | PAY | git@x:a.git | pytest -q | alice | develop "
+    assert ("| service-a | PAY | git@x:a.git |  | alice | develop "
             "| main | alice |") in text
     assert _area_owner(board, "service-a") == "alice"
 
 
 def test_areas_append_area_owner_default_empty(board):
     """areas_append(area_owner 미지정) → 빈 칼럼 + 읽으면 None (T-0161)."""
-    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice", repo="service-a", test_cmd="pytest -q")
+    areas_registry.areas_append(pm_paths.home_at(board.REPO), "PAY", "", "alice", repo="service-a")
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
     assert row["area_owner"] == ""                       # 미지정 → 빈 칼럼
     assert _area_owner(board, "service-a") is None    # 빈 값 → None 으로 대체
@@ -649,7 +631,7 @@ def test_areas_append_area_owner_to_protected_header_preserves(board):
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_PROTECTED_SCHEMA, encoding="utf-8")  # 구 7칸 protected 헤더(area_owner 없음)
     areas_registry.areas_append(pm_paths.home_at(board.REPO), "ORD", "", "carol",
-                       repo="service-c", git="git@x:c.git", test_cmd="pytest -q",
+                       repo="service-c", git="git@x:c.git",
                        base="develop", protected="main", area_owner="carol")
     # 헤더는 7칸 그대로지만 append 된 8칸 row 의 area_owner 가 canonical 매핑으로 보존된다.
     assert _area_owner(board, "service-c") == "carol"
@@ -658,57 +640,16 @@ def test_areas_append_area_owner_to_protected_header_preserves(board):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# _test_cmd — per-repo 해소 + 솔로로 대체
+# python_env 기본 pytest 명령
 # ════════════════════════════════════════════════════════════════════════
-
-def test_test_cmd_override_wins(board):
-    """--cmd override 가 최우선 — areas/local.conf 무시."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_NEW_SCHEMA, encoding="utf-8")
-    pm_paths.home_at(board.REPO).local_conf.write_text("prefix=PAY\n", encoding="utf-8")
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), "custom -x") == "custom -x"
-
-
-def test_test_cmd_solo_no_registry_falls_back_to_local_conf(board):
-    """솔로(areas.md 부재) → local.conf test_cmd 로 대체 (100% 하위호환)."""
-    assert not pm_paths.areas_file(pm_paths.home_at(board.REPO)).exists()
-    pm_paths.home_at(board.REPO).local_conf.write_text("test.cmd=pytest -q --strict\n", encoding="utf-8")
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q --strict"
-
-
-def test_test_cmd_solo_no_local_conf_defaults_to_parallel_pytest_when_xdist_available(
-    board, monkeypatch,
-):
-    """솔로 + local.conf 부재 + xdist 가용 → 병렬 전체 회귀가 기계 기본."""
-    monkeypatch.setattr(python_env, "_pytest_xdist_available", lambda _py: True)
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == (
-        f"{board.sys.executable} -m pytest tests/ -q -n auto"
-    )
-
 
 def test_default_pytest_cmd_keeps_serial_only_when_xdist_is_unavailable(board, monkeypatch):
     monkeypatch.setattr(python_env, "_pytest_xdist_available", lambda _py: False)
     assert python_env.default_pytest_cmd("python") == "python -m pytest tests/ -q"
 
 
-def test_test_cmd_no_prefix_in_multi_mode_falls_back(board):
-    """areas.md 존재하나 활성 prefix 미해소(local.conf prefix 없음) → 솔로로 대체."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_NEW_SCHEMA, encoding="utf-8")
-    pm_paths.home_at(board.REPO).local_conf.write_text("test.cmd=fallback-cmd\n", encoding="utf-8")  # prefix 없음
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "fallback-cmd"
-
-
-def test_test_cmd_empty_areas_test_cmd_falls_back(board):
-    """활성 repo 행은 있으나 test_cmd 칼럼이 빈 값 → 솔로로 대체 (부분 등록 하위호환).
-
-    구 스키마(test_cmd 칼럼 없음)·`areas_append` 부분 등록(빈 test_cmd) 모두 이 경로.
-    """
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_OLD_SCHEMA, encoding="utf-8")  # test_cmd 칼럼 없음
-    pm_paths.home_at(board.REPO).local_conf.write_text("prefix=PAY\ntest.cmd=legacy-cmd\n", encoding="utf-8")
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "legacy-cmd"
-
-
 # ════════════════════════════════════════════════════════════════════════
-# _active_slot_test_cmd / _test_cmd 슬롯 레이어 (T-0066 · ADR-0014 amend)
+# 슬롯 대여 기록 고정값 헬퍼 (T-0066 · ADR-0014 amend)
 # board 는 worktree_pool 을 import 하지 않고 슬롯 대여 기록 *파일* 을 직접 read.
 # ════════════════════════════════════════════════════════════════════════
 
@@ -723,120 +664,15 @@ def _write_records(board, *leases):
     pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps({"leases": list(leases)}), encoding="utf-8")
 
 
-def _lease_row(*, slot, repo, session, state="leased", test_cmd=None):
+def _lease_row(*, slot, repo, session, state="leased"):
     return {"slot": slot, "repo": repo, "branch": None, "session": session,
-            "started": "t", "state": state, "test_cmd": test_cmd}
-
-
-def test_active_slot_test_cmd_matches_session_leased(board, monkeypatch):
-    """활성 슬롯(session 매칭·state=leased)의 test_cmd 를 돌려준다."""
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    _write_records(board, _lease_row(slot="work/A_1", repo="A", session="me",
-                                    test_cmd="ctest -R hil1"))
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) == "ctest -R hil1"
-
-
-def test_active_slot_test_cmd_absent_records_returns_none(board):
-    """슬롯 대여 기록 부재 → None (솔로/multi-PM-미연결 무영향·다음 레이어로 대체)."""
-    assert not pm_paths.leases_file(pm_paths.home_at(board.REPO)).exists()
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) is None
-
-
-def test_active_slot_test_cmd_parse_failure_returns_none(board, monkeypatch):
-    """기록 파싱 실패(손상 JSON) → None (fail-soft·에러로 죽지 않음)."""
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text("{ not json", encoding="utf-8")
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) is None
-
-
-def test_test_cmd_slot_layer_wins_over_areas(board, monkeypatch):
-    """활성 슬롯 test_cmd 가 repo areas 보다 우선 — per-slot 레이어가 per-repo 위.
-
-    PAY 활성(areas → pytest -q)이라도, 이 세션의 leased 슬롯 test_cmd 가 나와야 한다.
-    무력화(슬롯 레이어 제거) 시 areas 의 pytest -q 가 나와 이 단언 FAIL.
-    """
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_NEW_SCHEMA, encoding="utf-8")
-    pm_paths.home_at(board.REPO).local_conf.write_text("prefix=PAY\n", encoding="utf-8")  # areas → pytest -q
-    _write_records(board, _lease_row(slot="work/A_1", repo="A", session="me",
-                                    test_cmd="make hil2"))
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "make hil2"
-
-
-def test_test_cmd_slot_layer_session_mismatch_ignored(board, monkeypatch):
-    """다른 session 의 슬롯은 무시 — areas per-repo(등록 prefix 1개) 로 대체 (session 매칭 정확성).
-
-    기록에 leased 슬롯이 있어도 그게 *다른* 세션이면 이 세션의 회귀명령이 아니다.
-    등록 repo 가 service-a 하나(→ PAY areas → pytest -q)이고 슬롯의 make hil2 는 무시된다.
-    """
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_SERVICE_A_ONLY, encoding="utf-8")
-    _write_records(board, _lease_row(slot="work/A_1", repo="A", session="other",
-                                    test_cmd="make hil2"))  # 다른 세션
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q"  # areas 로 대체(슬롯 무시)
-
-
-def test_test_cmd_slot_layer_non_leased_ignored(board, monkeypatch):
-    """idle 슬롯(state!=leased)은 무시 — areas per-repo(등록 prefix 1개) 로 대체."""
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_SERVICE_A_ONLY, encoding="utf-8")
-    _write_records(board, _lease_row(slot="work/service-a_1", repo="service-a",
-                                    session="me", state="idle",
-                                    test_cmd="make hil2"))
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q"  # idle 슬롯 무시 → areas(service-a/PAY)
-
-
-def test_test_cmd_slot_layer_empty_test_cmd_falls_back_to_areas(board, monkeypatch):
-    """활성 슬롯은 매칭되나 test_cmd 가 빈/None → areas per-repo(등록 prefix 1개) 로 대체 (바인딩 없는 슬롯)."""
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_SERVICE_A_ONLY, encoding="utf-8")
-    _write_records(board, _lease_row(slot="work/service-a_1", repo="service-a",
-                                    session="me", test_cmd=None))  # 바인딩 없음
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q"  # areas 로 대체(service-a/PAY)
-
-
-def test_test_cmd_slot_layer_absent_records_falls_back_to_areas(board, monkeypatch):
-    """기록 부재 → 슬롯 레이어 skip, 등록 prefix 1개로 areas per-repo 대체 (per-repo 정상 동작)."""
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_SERVICE_B_ONLY, encoding="utf-8")  # service-b/ACC → go test ./...
-    assert not pm_paths.leases_file(pm_paths.home_at(board.REPO)).exists()
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "go test ./..."
-
-
-def test_test_cmd_override_wins_over_slot(board, monkeypatch):
-    """--cmd override 가 슬롯 레이어보다 우선 (최상위 우선순위 보존)."""
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    _write_records(board, _lease_row(slot="work/A_1", repo="A", session="me",
-                                    test_cmd="make hil2"))
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), "custom -x") == "custom -x"
-
-
-def test_test_cmd_solo_no_records_unaffected(board):
-    """솔로(기록 없음·areas 없음) → local.conf 로 대체 — 슬롯 레이어 추가가 솔로 무영향."""
-    assert not pm_paths.leases_file(pm_paths.home_at(board.REPO)).exists()
-    pm_paths.home_at(board.REPO).local_conf.write_text("test.cmd=pytest -q --strict\n", encoding="utf-8")
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q --strict"
-
-
-def test_test_cmd_slot_layer_distinct_slots_same_repo(board, monkeypatch):
-    """같은 repo 의 두 슬롯이 서로 다른 test_cmd — 세션 매칭으로 *이* 세션 슬롯만 해소.
-
-    실 동기(T-0066): 한 integration repo, 슬롯별 다른 HIL 빌드 타깃. 세션 me 가 work/A_2 를
-    leased 했으면 A_2 의 test_cmd 가 나와야 한다(A_1 의 다른 세션 명령 아님).
-    """
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    _write_records(
-        board,
-        _lease_row(slot="work/A_1", repo="A", session="peer", test_cmd="make hil1"),
-        _lease_row(slot="work/A_2", repo="A", session="me", test_cmd="make hil2"),
-    )
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "make hil2"
+            "started": "t", "state": state}
 
 
 # ════════════════════════════════════════════════════════════════════════
 # session_name 해소 층 + default-session END-TO-END (T-0066 must-fix · T-0779 amend)
 # 핵심 회귀 핀: 저장측(worktree_pool._default_session)과 매칭측(lease_store.session_name)이
-# *같은 구조* 여야 per-slot test_cmd 가 매칭된다. 두 모듈이 공유하는 층은 env 명시와 단일-lease
+# *같은 구조* 여야 슬롯 대여 행이 매칭된다. 두 모듈이 공유하는 층은 env 명시와 단일-lease
 # 유도뿐이다 — per-clone local.conf `session=` 층은 폐지됐다(T-0779).
 # ════════════════════════════════════════════════════════════════════════
 
@@ -859,7 +695,7 @@ def _load_wp_for_board(board):
     """board 와 *같은 tmp 기록/local.conf* 를 공유하도록 worktree_pool 을 바인딩한다.
 
     board fixture 가 연결한 LEASES_FILE/LOCAL_CONF/REPO 를 그대로 worktree_pool 전역에
-    꽂아, create_slot(저장측)이 쓴 기록을 regression._active_slot_test_cmd(매칭측)가 읽게 한다 —
+    꽂아, create_slot(저장측)이 쓴 기록을 regression._active_slot_path(매칭측)가 읽게 한다 —
     end-to-end 로 두 모듈의 세션 해소 일치를 친다. board 는 worktree_pool 을 import 하지
     않으므로(ADR-0013) 테스트가 파일 경로로만 둘을 잇는다.
     """
@@ -880,7 +716,7 @@ def test_default_session_e2e_env_binding_match(board, monkeypatch):
     """END-TO-END must-fix 핀 — env 바인딩(`PM_SESSION_NAME=foo`):
 
     worktree_pool.create_slot + alloc(owner_task=foo) → lease.session=foo 로 저장 →
-    regression._active_slot_test_cmd()(session_name→foo 매칭) 가 그 슬롯 test_cmd 반환.
+    regression._active_slot_path()(session_name→foo 매칭) 가 그 슬롯 경로 반환.
     두 모듈의 해소 층이 어긋나면(한쪽만 다른 값으로 해소) 매칭이 깨져 None 이 된다.
     """
     monkeypatch.delenv("CLAUDE_SESSION_NAME", raising=False)
@@ -907,22 +743,21 @@ def test_default_session_e2e_env_binding_match(board, monkeypatch):
             return (0, "")
 
     git = _FakeGit()
-    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git, test_cmd="make hil2")  # 생성 = 무소유 idle pool 슬롯
+    worktree_pool.create_slot(pm_paths.home_at(wp.REPO), "A", base="main", git_runner=git)  # 생성 = 무소유 idle pool 슬롯
     # 생성은 풀 확장이고 점유는 대여다(T-0915) — 대여가 그 슬롯을 task foo 명의로 만든다
     # (대여는 owner_task 필수·세션 명의 대여 없음 — T-0962).
     worktree_pool.alloc(pm_paths.home_at(wp.REPO), "A", owner_task="foo", git_runner=git)
     # 매칭측: lease_store.session_name() 도 env → foo 로 해소돼야 슬롯이 매칭된다.
     assert lease_store.session_name(pm_paths.home_at(board.REPO)) == "foo"
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) == "make hil2"
-    assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "make hil2"
+    assert regression._active_slot_path(pm_paths.home_at(board.REPO)) == str(board.REPO / "work/A_1")
 
 
 def test_default_session_e2e_single_lease_derives_over_stale_conf(board, monkeypatch):
     """ADR-0040 D1 — 단일-lease 유도가 stale local.conf 와 어긋나도 매칭측/저장측이 일치.
 
     기록에 leased 슬롯이 정확히 1개(session=host_pid)면 lease_store.session_name 은 그 lease 에서
-    유도하므로(stale local.conf session=foo 는 건너뜀·유도값 승), `_active_slot_test_cmd` 의
-    session 매칭이 성립해 슬롯 test_cmd 를 돌려준다. T-0066 이 local.conf 레이어 통일로
+    유도하므로(stale local.conf session=foo 는 건너뜀·유도값 승), `_active_slot_path` 의
+    session 매칭이 성립해 슬롯 경로를 돌려준다. T-0066 이 local.conf 레이어 통일로
     패치하던 비대칭은 count-based 유도로 원천 해소됐고, 그 층 자체는 T-0779 가 지웠다.
     """
     import os
@@ -930,43 +765,10 @@ def test_default_session_e2e_single_lease_derives_over_stale_conf(board, monkeyp
     monkeypatch.delenv("PM_SESSION_NAME", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_NAME", raising=False)
     host_pid = f"{socket.gethostname()}-{os.getpid()}"
-    _write_records(board, _lease_row(slot="work/A_1", repo="A",
-                                    session=host_pid, test_cmd="make hil2"))
+    _write_records(board, _lease_row(slot="work/A_1", repo="A", session=host_pid))
     pm_paths.home_at(board.REPO).local_conf.write_text("session=foo\n", encoding="utf-8")  # 잔존 구키 — 읽는 층 없음
     assert lease_store.session_name(pm_paths.home_at(board.REPO)) == host_pid              # 단일-lease 유도(local.conf foo 아님)
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) == "make hil2"  # 매칭 성립 → 슬롯 test_cmd
-
-
-# ════════════════════════════════════════════════════════════════════════
-# _active_slot_test_cmd fail-soft 가드 — 비-dict/비-list JSON (should-fix·isinstance)
-# 기록 손상이 유효 JSON(list/str/num)이면 `.get`/순회 크래시 → None 으로 대체.
-# ════════════════════════════════════════════════════════════════════════
-
-def test_active_slot_test_cmd_non_dict_json_returns_none(board, monkeypatch):
-    """기록이 dict 아닌 유효 JSON(list) → None (fail-soft·크래시 안 함)."""
-    import json
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) is None
-
-
-def test_active_slot_test_cmd_scalar_json_returns_none(board, monkeypatch):
-    """기록이 스칼라 JSON(숫자) → None (fail-soft)."""
-    import json
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps(42), encoding="utf-8")
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) is None
-
-
-def test_active_slot_test_cmd_non_list_leases_returns_none(board, monkeypatch):
-    """leases 키가 list 아님(dict) → None (순회 전 가드·fail-soft)."""
-    import json
-    monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
-    pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps({"leases": {"bad": "shape"}}), encoding="utf-8")
-    assert regression._active_slot_test_cmd(pm_paths.home_at(board.REPO)) is None
+    assert regression._active_slot_path(pm_paths.home_at(board.REPO)) == str(board.REPO / "work/A_1")  # 매칭 성립 → 슬롯 경로
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -1016,7 +818,7 @@ def test_active_slot_path_empty_slot_returns_none(board, monkeypatch):
 
 
 def test_active_slot_path_first_match_wins(board, monkeypatch):
-    """ambiguous(매칭 다수)는 _active_slot_test_cmd 와 동일 규칙 — 첫 매칭."""
+    """ambiguous(매칭 다수)는 첫 매칭."""
     monkeypatch.setattr(lease_store, "session_name", lambda _home, override=None: "me")
     _write_records(board,
                   _lease_row(slot="work/A_1", repo="A", session="me"),
@@ -1041,24 +843,24 @@ def test_active_slot_path_non_dict_json_returns_none(board, monkeypatch):
 _5COL_HEADER = (
     "# Area Registry\n\n"
     "> 주석 줄 (보존 대상)\n\n"
-    "| repo | prefix | git | test_cmd | owner |\n"
+    "| repo | prefix | git | verify | owner |\n"
     "|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | pytest -q | alice |\n"
-    "| service-b | ACC | git@x:b.git | go test ./... | bob |\n"
+    "| service-a | PAY | git@x:a.git | command: pytest -q | alice |\n"
+    "| service-b | ACC | git@x:b.git | command: go test ./... | bob |\n"
 )
 
 # 구 헤더 6칸(base·T-0075) — `protected` 없음.
 _6COL_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base |\n"
+    "| repo | prefix | git | verify | owner | base |\n"
     "|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | pytest -q | alice | develop |\n"
+    "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop |\n"
 )
 
 # 구 헤더 7칸(protected·T-0076) — `area_owner` 없음(범용 칼럼 경로 검증용).
 _7COL_HEADER = (
-    "| repo | prefix | git | test_cmd | owner | base | protected |\n"
+    "| repo | prefix | git | verify | owner | base | protected |\n"
     "|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | pytest -q | alice | develop | main |\n"
+    "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main |\n"
 )
 
 
@@ -1097,7 +899,7 @@ def test_areas_set_cell_upgrades_5col_header_to_canonical(board):
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "release"]
     # 기존 칼럼·타 행·주석 보존.
     row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
-    assert row["git"] == "git@x:a.git" and row["test_cmd"] == "pytest -q"
+    assert row["git"] == "git@x:a.git" and row["verify"] == "command: pytest -q"
     assert "> 주석 줄 (보존 대상)" in text
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-b") == list(areas_rules.DEFAULT_PROTECTED)
 
@@ -1125,7 +927,7 @@ def test_areas_set_cell_7col_header_no_upgrade_needed(board):
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_7COL_HEADER, encoding="utf-8")
     areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "main,develop")
     text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | test_cmd | owner | base | protected |" in text
+    assert "| repo | prefix | git | verify | owner | base | protected |" in text
     assert areas_store._areas_header_line() not in text
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "develop"]
 
@@ -1133,20 +935,20 @@ def test_areas_set_cell_7col_header_no_upgrade_needed(board):
 def test_areas_set_cell_wider_row_uses_canonical_index(board):
     """비-canonical 구 헤더(3칸) 아래 canonical 8칸 row 는 canonical 인덱스로 매핑한다.
 
-    T-0168 이 잡았던 칼럼 오매핑 클래스 — 헤더 폭으로 읽으면 엉뚱한 셀(`test_cmd` 등)을
+    T-0168 이 잡았던 칼럼 오매핑 클래스 — 헤더 폭으로 읽으면 엉뚱한 셀(`verify` 등)을
     protected 로 오인한다. 읽기(`_parse_areas`)와 **같은** 규칙(공용 헬퍼)이어야 한다.
     """
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
         "| prefix | area | owner |\n"
         "|---|---|---|\n"
         "| PAY | 결제 | alice |\n"
-        "| service-a | PAY | git@x:a.git | pytest -q | alice | develop | main | alice |\n",
+        "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main | alice |\n",
         encoding="utf-8")
     assert areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "release") == (
         "main", "release")
     row = areas_store._parse_areas(pm_paths.home_at(board.REPO))[1][1]
     assert row["protected"] == "release"
-    assert row["test_cmd"] == "pytest -q"      # 오매핑 없음 — 이웃 셀 불변
+    assert row["verify"] == "command: pytest -q"      # 오매핑 없음 — 이웃 셀 불변
     assert row["area_owner"] == "alice"
 
 
@@ -1156,10 +958,10 @@ def test_areas_set_cell_preserves_crlf_comments_and_other_rows(board):
         "# Area Registry\r\n"
         "\r\n"
         "> 주석\r\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\r\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\r\n"
         "|---|---|---|---|---|---|---|---|\r\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | main | alice |\r\n"
-        "| service-b | ACC | g2 | go test | bob | main | main,develop | bob |\r\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | main | alice |\r\n"
+        "| service-b | ACC | g2 | command: go test | bob | main | main,develop | bob |\r\n"
     )
     with pm_paths.areas_file(pm_paths.home_at(board.REPO)).open("w", encoding="utf-8", newline="") as fh:
         fh.write(original)
@@ -1168,17 +970,17 @@ def test_areas_set_cell_preserves_crlf_comments_and_other_rows(board):
         text = fh.read()
     assert text.count("\r\n") == original.count("\r\n")
     assert "> 주석\r\n" in text
-    assert "| service-b | ACC | g2 | go test | bob | main | main,develop | bob |\r\n" in text
-    assert "| service-a | PAY | g | pytest -q | alice | develop | main,release | alice |\r\n" in text
+    assert "| service-b | ACC | g2 | command: go test | bob | main | main,develop | bob |\r\n" in text
+    assert "| service-a | PAY | g | command: pytest -q | alice | develop | main,release | alice |\r\n" in text
 
 
 def test_areas_set_cell_duplicate_rows_fail_loud_without_write(board):
     """같은 repo 행이 2개면 `AreasDuplicateRepo` — 파일은 1바이트도 안 바뀐다(부작용 0)."""
     original = (
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | main | alice |\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | develop | alice |\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | main | alice |\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | develop | alice |\n"
     )
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(original, encoding="utf-8")
     with pytest.raises(areas_rules.AreasDuplicateRepo) as exc:
@@ -1295,11 +1097,11 @@ def test_areas_set_cell_holds_board_lock(board, monkeypatch):
 def test_lint_areas_duplicate_repo_reports_duplicates(board):
     """중복 repo 행을 advisory 로 드러낸다(자동 병합 없음·사람 판정)."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | main | alice |\n"
-        "| service-a | PAY | g | pytest -q | alice | develop | develop | alice |\n"
-        "| service-b | ACC | g2 | go test | bob |  |  |  |\n",
+        "| service-a | PAY | g | command: pytest -q | alice | develop | main | alice |\n"
+        "| service-a | PAY | g | command: pytest -q | alice | develop | develop | alice |\n"
+        "| service-b | ACC | g2 | command: go test | bob |  |  |  |\n",
         encoding="utf-8")
     issues = areas_lint.lint_areas_duplicate_repo(pm_paths.home_at(board.REPO))
     assert [(name, kind) for name, kind, _detail in issues] == [

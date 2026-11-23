@@ -262,7 +262,6 @@ def _areas_append_locked(
     *,
     repo: str | None = None,
     git: str | None = None,
-    test_cmd: str | None = None,
     base: str | None = None,
     protected: str | None = None,
     area_owner: str | None = None,
@@ -273,7 +272,6 @@ def _areas_append_locked(
     """
     _repo = repo if repo is not None else prefix
     _git = git or ""
-    _test = test_cmd or ""
     _base = base or ""
     _protected = protected or ""
     _area_owner = area_owner or ""
@@ -282,8 +280,8 @@ def _areas_append_locked(
         af.write_text(
             "# Area Registry\n\n"
             "> per-repo 레지스트리: repo → prefix → git → "
-            "test_cmd → owner → base → protected → area_owner → verify. 멀티-PM ID 네임스페이스 + "
-            "per-repo 테스트 경로 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
+            "verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + "
+            "worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
             "append-only (`merge=union`).\n"
             "> `board.py init` / `pm-config repo add` 가 등록. "
             "prefix 유일성 = race-free ID 의 전제.\n\n"
@@ -294,8 +292,8 @@ def _areas_append_locked(
     # read-modify-write 가 아니라 OS 가 보장하는 원자 추가로 동시 등록 충돌을 없앤다.
     fs.append_atomic(
         af,
-        f"| {_repo} | {prefix} | {_git} | {_test} | {owner} | {_base} "
-        f"| {_protected} | {_area_owner} |  |\n")
+        f"| {_repo} | {prefix} | {_git} |  | {owner} | {_base} "
+        f"| {_protected} | {_area_owner} |\n")
 
 
 def _areas_set_cell_text(text: str, repo: str, column: str,

@@ -27,7 +27,6 @@ def lease_row(*, slot: str = SLOT, repo: str = SLOT_REPO,
         "session": session,
         "started": "2026-08-22T00:00:00+00:00",
         "state": "leased",
-        "test_cmd": None,
         "bound": True,
     }
 
@@ -54,7 +53,7 @@ def seed_areas(repo_root: Path, *, repo: str = SLOT_REPO) -> Path:
     areas.parent.mkdir(parents=True, exist_ok=True)
     areas.write_text(
         "# Area Registry\n\n"
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"
         f"| {repo} |  |  |  |  |  |  |  |\n",
         encoding="utf-8",
