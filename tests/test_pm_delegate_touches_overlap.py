@@ -77,7 +77,7 @@ def pd():
     )
     real_architect_tests = review_evidence.architect_tests_from_rounds
 
-    def _overlap_architect_tests(rounds, *, required=True):
+    def _overlap_architect_tests(rounds, *, required):
         try:
             return real_architect_tests(rounds, required=required)
         except delegate_errors.DelegateError as exc:
@@ -219,7 +219,10 @@ def _overlap_workspace(
     lease_file = pm_home / ".project_manager" / ".local" / "worktree-leases.json"
     lease_file.parent.mkdir(parents=True, exist_ok=True)
     lease_file.write_text(
-        _json.dumps({"leases": [{"slot": "work/demo_1", "state": "leased"}]}),
+        # 검증 값은 이 픽스처의 관심사(touches 겹침 경고) 밖이라 없음으로 둔다.
+        _json.dumps({"leases": [{
+            "slot": "work/demo_1", "repo": "demo", "state": "leased", "verify": "none",
+        }]}),
         encoding="utf-8",
     )
     monkeypatch.setattr(pd, "REPO", pm_home)

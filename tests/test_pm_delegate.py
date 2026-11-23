@@ -34,6 +34,7 @@ from pm_engine.infra import conf_store
 from pm_engine.infra import delegate_config
 from pm_engine.infra.harness import delegate_env
 from pm_engine.domain import delegate_prompt_rules
+from pm_engine.domain import verify_rules
 from pm_engine.infra import delegate_raw
 from pm_engine.infra.harness import delegate_run
 from pm_engine.domain import delegate_run_rules
@@ -1780,7 +1781,8 @@ def test_codex_read_attempt_reanchors_execution_root_env_preamble_and_cleanup(
                for key in delegate_run_rules._READ_TMP_ENV_KEYS)
     assert seen["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
     assert str(seen["read_tmp"]) in seen["prompt"]
-    assert "-p no:cacheprovider" in seen["prompt"]
+    # 읽기 역할 안내는 프로젝트 언어를 가정하지 않는다 — 시험 실행 예시를 싣지 않는다.
+    assert "pytest" not in seen["prompt"].replace(str(seen["read_tmp"]), "").replace(str(cwd), "")
     assert f"cd {cwd}" in seen["prompt"]
     assert "worktree" in seen["prompt"]
     assert not seen["read_tmp"].exists()
@@ -1940,12 +1942,8 @@ def test_opencode_read_attempt_uses_measured_allowed_tmp_and_shared_cleanup(
         assert env["TEMP"] == str(writable_tmp)
         prompt_text = prompt_path.read_text(encoding="utf-8")
         assert str(writable_tmp) in prompt_text
-        # 임시 디렉터리 변수 표기는 실행 셸을 따른다(PowerShell 은 `$env:` 접두) — 기대값을
-        # 엔진 렌더에서 만들고 리터럴로 박지 않는다. 두 표기는 전용 회귀가 모두 태운다.
-        assert (
-            f'"{delegate_env._temp_env_reference()}/'
-            f'{delegate_run_rules._READ_TMP_PYTEST_REL_BY_HARNESS["opencode"]}"'
-        ) in prompt_text
+        # 읽기 역할 안내는 프로젝트 언어를 가정하지 않는다 — 시험 실행 예시를 싣지 않는다.
+        assert "pytest" not in prompt_text.replace(str(tmp_path), "")
         (writable_tmp / "pytest-artifact").write_text("ok", encoding="utf-8")
         return {
             "returncode": 0, "stdout": _opencode_stdout("검토 완료"),
@@ -2197,12 +2195,12 @@ def test_write_target_probe_measures_actual_write_not_existence(pd, tmp_path):
 
 @pytest.mark.parametrize("windows", [False, True])
 @pytest.mark.parametrize("harness", ["codex", "claude", "opencode"])
-def test_read_tmp_preamble_prescribes_platform_shell_and_interpreter(
+def test_read_tmp_preamble_assumes_no_project_language(
         pd, monkeypatch, tmp_path, harness, windows):
-    """회귀 안내의 임시 디렉터리 변수·인터프리터 표기가 실행 셸을 따른다.
+    """읽기 역할 안내는 프로젝트 언어를 가정하지 않는다 — 세 하네스 × 두 플랫폼에 `pytest` 가 없다.
 
-    PowerShell 5.x 의 `$TMPDIR` 은 env 가 아니라 빈 변수라 basetemp 가 드라이브 루트로 튀고,
-    Windows 의 `python3` 는 WindowsApps 가짜 shim 일 수 있다. 세 하네스 × 두 표기를 모두 태운다."""
+    쓰기 자리와 엔진 자신의 환경값(`PYTHONDONTWRITEBYTECODE=1`)은 남는다. 경로 값은 시험 임시 폴더라
+    `pytest` 낱말이 섞여 있어 빼고 본다."""
     monkeypatch.setattr(contract, 'running_on_windows', lambda: windows)
     attempt = tmp_path / "attempt"
     attempt.mkdir()
@@ -2211,14 +2209,13 @@ def test_read_tmp_preamble_prescribes_platform_shell_and_interpreter(
 
     note = delegate_transport._read_tmp_prompt_note(harness, tmp_path / "worktree", read_tmp)
 
-    expected_reference = delegate_env._temp_env_reference()
-    other_reference = delegate_env._temp_env_reference(windows=not windows)
-    assert (
-        f'--basetemp "{expected_reference}/'
-        f'{delegate_run_rules._READ_TMP_PYTEST_REL_BY_HARNESS[harness]}"'
-    ) in note
-    assert other_reference not in note
-    assert f"`{delegate_env._prescribed_interpreter()} -m pytest" in note
+    assert str(read_tmp.writable_path) in note
+    assert "PYTHONDONTWRITEBYTECODE=1" in note
+    without_paths = note.replace(str(tmp_path), "<경로>")
+    assert "pytest" not in without_paths
+    assert "--basetemp" not in without_paths and "cacheprovider" not in without_paths
+    assert not hasattr(delegate_env, "_temp_env_reference")
+    assert not hasattr(delegate_run_rules, "_READ_TMP_PYTEST_REL_BY_HARNESS")
 
 
 # 부모 env 에 절대 존재하지 않는 필수 키 이름 — env 해소 실패를 주입하는 sentinel.
@@ -2313,8 +2310,9 @@ def test_read_tmp_unsupported_platform_preamble_is_explicit(
     )
 
     assert delegate_run_rules.READ_REGRESSION_UNAVAILABLE_NOTE in seen["prompt"]
-    assert "회귀 숫자는 developer 보고값을 인용" in seen["prompt"]
+    assert "검증 결과는 developer 보고를 인용" in seen["prompt"]
     assert "직접 실행하지 못했다는 사실" in seen["prompt"]
+    assert "pytest" not in delegate_run_rules.READ_REGRESSION_UNAVAILABLE_NOTE
 
 
 def test_acl_platform_preamble_is_the_real_path_not_the_unavailable_note(
@@ -2458,11 +2456,11 @@ def test_read_role_temp_place_is_the_project_temp_root(pd, monkeypatch, tmp_path
             assert (read_tmp.parent_fd is not None) == delegate_temp._READ_TMP_FD_SUPPORTED
             assert not read_tmp.path.is_symlink()
             assert read_tmp.path.parent == temp_parent
-            # 검토 프롬프트가 안내하는 `--basetemp` 도 그 자리 안이다.
+            # 검토 프롬프트가 안내하는 쓰기 가능 임시 경로도 그 자리 안이다.
             preamble = delegate_transport._retarget_exec_root_preamble(
                 cwd, read_tmp.path, read_tmp.writable_path)
-            basetemp = Path(preamble.split("--basetemp")[1].split()[0])
-            assert temp_root_dir in basetemp.parents
+            writable = Path(preamble.split("쓰기 가능 임시 경로: ")[1].splitlines()[0])
+            assert temp_root_dir in writable.parents
         finally:
             delegate_temp._cleanup_read_role_temp(read_tmp)
         assert not read_tmp.path.exists()
@@ -4965,7 +4963,10 @@ def _scope_workspace(
     lease_file = pm_home / ".project_manager" / ".local" / "worktree-leases.json"
     lease_file.parent.mkdir(parents=True)
     lease_file.write_text(
-        _json.dumps({"leases": [{"slot": "work/demo_1", "state": "leased"}]}),
+        # 검증 값은 이 픽스처의 관심사(범위 감사·adapter 기준) 밖이라 없음으로 둔다.
+        _json.dumps({"leases": [{
+            "slot": "work/demo_1", "repo": "demo", "state": "leased", "verify": "none",
+        }]}),
         encoding="utf-8",
     )
     monkeypatch.setattr(pd, "REPO", pm_home)
@@ -5793,7 +5794,7 @@ def test_ticket_prepare_rejects_review_role_on_a_ticket(pd, monkeypatch, tmp_pat
         prepared_roles.append(kwargs["role"])
         return delegate_rounds.TicketCopyPlan(
             slot / "01-developer.md", slot, "T-7807", kwargs["role"], 1,
-            tmp_path / "pm" / "01-developer.md", "a" * 32, "",
+            tmp_path / "pm" / "01-developer.md", "a" * 32, "", None,
         )
 
     monkeypatch.setattr(delegate_prepare, "prepare_ticket_copy", _prepare)
@@ -5882,16 +5883,48 @@ def _seed_t0650_raw(
     return record_id, raw_path
 
 
-def test_t0650_stage_exit_regression_scope_is_only_in_developer_preamble(pd):
-    """stage-exit full은 실행·기록 책임이 있는 developer/fix에만 주입된다."""
+def test_role_preamble_carries_no_regression_paragraph(pd):
+    """역할 안내에는 회귀 문단이 없다 — 검증 지시는 준비가 해소한 값으로 사본 안내가 싣는다."""
     directories = (".claude", ".opencode", ".codex", ".agents")
-    developer = delegate_prompt._role_preamble("developer", directories)
-    reviewer = delegate_prompt._role_preamble("code-reviewer", directories)
-    assert delegate_prompt_rules.REGRESSION_SCOPE_PREAMBLE in developer
-    assert "targeted tests" in developer
-    assert "프로젝트 `test_cmd`" in developer
-    assert "`rc=0`" in developer
-    assert delegate_prompt_rules.REGRESSION_SCOPE_PREAMBLE not in reviewer
+    for role in ("developer", "code-reviewer"):
+        preamble = delegate_prompt._role_preamble(role, directories)
+        assert "검증:" not in preamble
+        assert "test_cmd" not in preamble and "rc=0" not in preamble
+    assert not hasattr(delegate_prompt_rules, "REGRESSION_SCOPE_PREAMBLE")
+    assert not hasattr(delegate_prompt_rules, "REGRESSION_SCOPE_ROLES")
+
+
+_VERIFY_NOTE_COMMAND = "make check-all -j4"
+
+
+@pytest.mark.parametrize("state", ("command", "unset", "none", "not-target"))
+def test_developer_copy_preamble_states_the_prepared_verification(pd, tmp_path, state):
+    """cross developer 사본 안내 — 명령 실행이면 준비가 해소한 명령 그대로, 정하지 않음이면 멈춤 문장,
+    없음·검증 대상 아님이면 검증 문단이 없다."""
+    verification = {
+        "command": verify_rules.Resolved(
+            verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, _VERIFY_NOTE_COMMAND), "slot",
+        ),
+        "unset": verify_rules.Resolved(None, None),
+        "none": verify_rules.Resolved(verify_rules.VerifyValue(verify_rules.METHOD_NONE), "repo"),
+        "not-target": None,
+    }[state]
+    plan = delegate_rounds.TicketCopyPlan(
+        tmp_path / "01-developer.md", tmp_path, "T-7810", "developer", 2,
+        tmp_path / "board" / "02-developer.md", "f" * 32, "", verification,
+    )
+    note = delegate_prompt._ticket_copy_preamble(plan)
+    if state == "command":
+        assert f"검증 명령은 `{_VERIFY_NOTE_COMMAND}` 이다" in note
+        assert "정확히 1회 실행" in note and "`rc=0`" in note
+    elif state == "unset":
+        assert "검증 방법이 정해지지 않아 이 라운드는 돌려받기에서 멈춘다" in note
+        assert "짐작해 실행" in note
+    else:
+        assert "검증:" not in note
+    # 다른 역할은 같은 값이 와도 검증 문단을 싣지 않는다.
+    reviewer = plan._replace(role="code-reviewer")
+    assert "검증:" not in delegate_prompt._ticket_copy_preamble(reviewer)
 
 
 @pytest.mark.parametrize(

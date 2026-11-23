@@ -205,8 +205,14 @@ def test_every_round_role_seed_comes_from_the_delegate_renderer(pd, board):
     )
     assert "검토 판정: <설계 통과|수정 후 통과|반려>" in text
     assert all(term in text for term in (
-        "## 변경 파일", "## 신규 테스트", "## 회귀", "## DoD evidence", "## 민감도",
+        "## 변경 파일", "## 신규 테스트", "## DoD evidence", "## 민감도",
     ))
+    # `## 회귀` 절은 준비가 넘긴 적용 검증 명령이 있을 때만 생긴다(그 명령이 커맨드 줄이다).
+    assert "## 회귀" not in text
+    command_form = round_form.render_round_form(
+        "developer", _DESIGN_DONE_PREFIX, today="2026-08-17", regression_command="make check",
+    )
+    assert "## 회귀\n- 커맨드: `make check`\n- 결과: <rc=0 · 실행 결과 요약>\n" in command_form
     assert all(term in text for term in (
         "## 조사 질문", "## 실측", "## 판단", "## 미해소",
     ))

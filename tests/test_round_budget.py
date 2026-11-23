@@ -49,8 +49,8 @@ import pytest
 from _test_exec import python_argv_command
 from conftest import target_repo_board_module
 from pm_engine.infra import pm_paths, ticket_store
-from pm_engine.app import regression
-from pm_engine.domain import delegate_errors, review_form, review_state
+from pm_engine.domain import delegate_errors, review_form, review_state, worktree_records
+from pm_engine.infra import pool_store
 from pm_engine.infra import delegate_records, round_store
 from pm_engine.app import round_form
 
@@ -146,11 +146,27 @@ def _fixture_board(pd, pm_home: Path):
     return board
 
 
+# 예산 픽스처 슬롯의 대여 행 — 검증 값은 명령 실행이다(돌려받기가 `## 회귀` 기록을 이 명령과 대조한다).
+_BUDGET_SLOT = "work/app_1"
+_BUDGET_REPO = "app"
+_BUDGET_VERIFY_COMMAND = python_argv_command("--version")
+
+
+def _write_slot_lease(pm_home: Path, verify: str | None) -> None:
+    """슬롯 `work/app_1` 의 대여 행 하나를 쓴다 — 검증 값은 그 행의 `verify`(None 이면 정하지 않음)."""
+    home = pm_paths.home_at(pm_home)
+    pm_paths.leases_file(home).write_text('{"leases": [], "tasks": []}\n', encoding="utf-8")
+    with pool_store._lease_lock(home):
+        pool_store._write_records(home, [worktree_records.Lease(
+            slot=_BUDGET_SLOT, repo=_BUDGET_REPO, session="", started="t", state="idle", verify=verify,
+        )])
+
+
 @pytest.fixture
 def budget_env(tmp_path, pd, monkeypatch):
-    """PM 홈(board 데이터 + 엔진 사본) 과 ignore 된 슬롯 git 한 쌍."""
+    """PM 홈(board 데이터 + 엔진 사본) 과 그 PM 홈의 대여 행이 있는 ignore 된 슬롯 git 한 쌍."""
     pm_home = tmp_path / "pm-home"
-    slot = tmp_path / "slot"
+    slot = pm_home / _BUDGET_SLOT
     pm_tools = pm_home / ".project_manager" / "tools"
     pm_tools.mkdir(parents=True)
     for source in TOOLS.glob("*.py"):
@@ -158,14 +174,12 @@ def budget_env(tmp_path, pd, monkeypatch):
     tickets = pm_home / ".project_manager" / "wiki" / "tickets" / "claimed"
     tickets.mkdir(parents=True)
     (pm_home / ".project_manager" / ".local").mkdir(parents=True)
-    slot.mkdir()
+    _write_slot_lease(pm_home, f"command: {_BUDGET_VERIFY_COMMAND}")
+    slot.mkdir(parents=True)
     assert _git(slot, "init", "-q").returncode == 0
     ignore = slot / ".project_manager" / ".gitignore"
     ignore.parent.mkdir()
     ignore.write_text(".local/\n", encoding="utf-8", newline="\n")
-    (slot / ".project_manager" / "local.conf").write_text(
-        f"test.cmd={python_argv_command('--version')}\n", encoding="utf-8", newline="\n",
-    )
     (slot / "tracked.txt").write_text("seed\n", encoding="utf-8", newline="\n")
     assert _git(slot, "add", "tracked.txt", ".project_manager/.gitignore").returncode == 0
     for key, value in _GIT_IDENTITY.items():
@@ -231,13 +245,9 @@ def _write_round_output(
     if role != "code-reviewer":
         text = path.read_text(encoding="utf-8") + f"\n## 산출\n- {role} 실측\n"
         if role == "developer":
-            slot = next(parent for parent in path.parents if (parent / ".git").exists())
-            command = delegate_collect._full_regression_command(slot)
+            # 커맨드 줄은 준비가 빈 양식에 실은 적용 검증 명령 그대로다 — 결과 줄만 채운다.
             text = text.replace(
-                "- 커맨드: `<실행 커맨드>`",
-                f"- 커맨드: `{command}`",
-            ).replace(
-                "- 결과: <rc=0 · A passed / 0 failed>",
+                "- 결과: <rc=0 · 실행 결과 요약>",
                 f"- 결과: {regression_result}",
             )
         path.write_text(text, encoding="utf-8", newline="")
@@ -424,11 +434,136 @@ def test_developer_prepare_requires_the_architect_test_contract(pd, budget_env):
         content="## 설계\n- 테스트 계약 누락\n", lock=contextlib.nullcontext(),
     )
 
-    with pytest.raises(delegate_errors.DelegateError, match="pm-architect-tests-v1"):
+    with pytest.raises(delegate_errors.DelegateError, match="architect 테스트 계약이 없습니다"):
         delegate_prepare.prepare_cluster_copy(
             pm_paths.home_at(Path(pm_home).resolve()), cluster="C-contract", role="developer", cwd=slot, )
     assert _round_names(pm_home, "T-7000") == ["01-architect.md"]
     assert _open_runs(pd, slot, "C-contract") == []
+
+
+# 검증 방법 상태별 대여 행 값 — 명령 실행·없음·정하지 않음.
+_VERIFY_STATES = {
+    "command": f"command: {_BUDGET_VERIFY_COMMAND}",
+    "none": "none",
+    "unset": None,
+}
+
+
+def _architect_without_contract(*, skeleton: bool) -> str:
+    """계약 없는 architect 산출 — 블록이 없거나 빈 양식 블록을 손대지 않은 채 둔다."""
+    block = review_form.render_architect_test_skeleton() + "\n" if skeleton else ""
+    return (
+        "## 경계 실측\n- 고정 수열\n\n## 불변식\n- 단계당 1회\n\n"
+        "## 표면 상한\n- 추가 라운드 없음\n\n## 테스트 전략\n- 정상·실패\n\n"
+        f"{block}검토 판정: 설계 통과\n"
+    )
+
+
+@pytest.mark.parametrize("skeleton", (False, True), ids=("no-block", "skeleton-block"))
+@pytest.mark.parametrize("state", tuple(_VERIFY_STATES))
+def test_developer_prepare_requires_a_contract_only_for_command_verification(
+    pd, budget_env, state, skeleton,
+):
+    """계약 없는 설계 뒤 developer 준비 — 명령 실행만 예약 없이 거부하고, 없음·정하지 않음은 준비한다."""
+    pm_home, slot, tickets = budget_env
+    _write_slot_lease(pm_home, _VERIFY_STATES[state])
+    cluster = f"C-need-{state}-{int(skeleton)}"
+    _seed(pm_home, tickets, cluster, ["T-7060"])
+    round_store.reserve_round(
+        pm_paths.tickets_dir(pm_paths.home_at(pm_home)), "T-7060", "architect",
+        content=_architect_without_contract(skeleton=skeleton),
+        lock=contextlib.nullcontext(),
+    )
+    home = pm_paths.home_at(Path(pm_home).resolve())
+
+    if state == "command":
+        with pytest.raises(delegate_errors.DelegateError, match="명령 실행이라 설계 라운드 계약이 필요합니다"):
+            delegate_prepare.prepare_cluster_copy(home, cluster=cluster, role="developer", cwd=slot)
+        assert _round_names(pm_home, "T-7060") == ["01-architect.md"]
+        assert _open_runs(pd, slot, cluster) == []
+        return
+    plan = delegate_prepare.prepare_cluster_copy(home, cluster=cluster, role="developer", cwd=slot)
+    assert _round_names(pm_home, "T-7060") == ["01-architect.md", "02-developer.md"]
+    # 명령이 없으면 빈 양식에 `## 회귀` 절이 없다.
+    assert "## 회귀" not in plan.rounds[0].path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", tuple(_VERIFY_STATES))
+def test_architect_collect_requires_a_contract_only_for_command_verification(pd, budget_env, state):
+    """계약 없는 architect 산출의 돌려받기 — 명령 실행이면 거부(board 그대로), 그 밖은 받는다."""
+    pm_home, slot, tickets = budget_env
+    _write_slot_lease(pm_home, _VERIFY_STATES[state])
+    cluster = f"C-arch-need-{state}"
+    _seed(pm_home, tickets, cluster, ["T-7061"])
+    home = pm_paths.home_at(Path(pm_home).resolve())
+    plan = delegate_prepare.prepare_cluster_copy(home, cluster=cluster, role="architect", cwd=slot)
+    path = plan.rounds[0].path
+    header = path.read_text(encoding="utf-8").partition("\n")[0]
+    path.write_text(f"{header}\n\n" + _architect_without_contract(skeleton=True), encoding="utf-8", newline="")
+    board_before = plan.rounds[0].board_path.read_bytes()
+
+    outcome = delegate_collect.collect_cluster_copy(home, run_dir=plan.run_dir, cwd=slot)[0]
+
+    if state == "command":
+        assert outcome.refusal is not None
+        assert "검증 방법이 명령 실행이라(저장소 app) 설계 계약이 필요합니다" in outcome.refusal
+        assert "no_tests_reason" in outcome.refusal
+        assert plan.rounds[0].board_path.read_bytes() == board_before
+        assert path.exists()
+        return
+    assert outcome.refusal is None
+    assert plan.rounds[0].board_path.read_bytes() != board_before
+
+
+def _architect_contract_text(payload: dict) -> str:
+    rendered = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return f"```{review_form.ARCHITECT_TEST_BLOCK}\n{rendered}\n```\n"
+
+
+def test_architect_contract_accepts_empty_tests_with_a_concrete_reason(pd):
+    """붙일 시험이 없는 설계 — 빈 tests 와 구체값 no_tests_reason 은 시험 0개 계약이다."""
+    parsed = review_contract.parse_architect_tests(_architect_contract_text({
+        "version": review_form.ARCHITECT_TEST_VERSION, "tests": [],
+        review_form.ARCHITECT_TEST_NO_TESTS_REASON_KEY: "문서만 바뀌어 붙일 시험이 없다",
+    }))
+    assert parsed == ()
+
+
+@pytest.mark.parametrize("reason,message", (
+    ("", "비어 있지 않은 문자열"),
+    ("<사유>", "placeholder"),
+    ("none", "placeholder"),
+    (None, "필수 테스트가 1건 이상 필요합니다. 붙일 시험이 없으면"),
+), ids=("empty", "angle-placeholder", "placeholder-word", "absent"))
+def test_architect_contract_refuses_empty_tests_without_a_concrete_reason(pd, reason, message):
+    payload = {"version": review_form.ARCHITECT_TEST_VERSION, "tests": []}
+    if reason is not None:
+        payload[review_form.ARCHITECT_TEST_NO_TESTS_REASON_KEY] = reason
+    with pytest.raises(delegate_errors.DelegateError, match=message):
+        review_contract.parse_architect_tests(_architect_contract_text(payload))
+
+
+def test_architect_contract_refuses_a_reason_next_to_tests(pd):
+    """시험이 있으면 사유를 함께 쓸 수 없다 — 둘 중 하나만 계약이다."""
+    with pytest.raises(delegate_errors.DelegateError, match="필수 테스트가 있으면 no_tests_reason 를 쓸 수 없습니다"):
+        review_contract.parse_architect_tests(_architect_contract_text({
+            "version": review_form.ARCHITECT_TEST_VERSION,
+            "tests": [{
+                "id": "AT-001", "target": "tests/test_round_budget.py",
+                "command": "python3 --version", "expected": "Python", "negative": "계약 누락을 거부",
+            }],
+            review_form.ARCHITECT_TEST_NO_TESTS_REASON_KEY: "시험이 있는데 사유도 적음",
+        }))
+
+
+def test_an_untouched_contract_skeleton_is_no_contract(pd):
+    """architect 빈 양식의 계약 블록을 손대지 않으면 계약 없음(None)이다 — 자리표시자 거부가 아니다."""
+    assert review_contract.parse_architect_tests(_architect_without_contract(skeleton=True)) is None
+    assert review_contract.parse_architect_tests(_architect_without_contract(skeleton=False)) is None
+    # 빈 양식에서 한 칸만 바꾸면 계약이 있는 것으로 읽혀 자리표시자 규칙을 받는다.
+    edited = review_form.render_architect_test_skeleton().replace('"AT-001"', '"AT-002"')
+    with pytest.raises(delegate_errors.DelegateError, match="placeholder"):
+        review_contract.parse_architect_tests(edited)
 
 
 @pytest.mark.parametrize("field", (
@@ -512,76 +647,6 @@ def test_developer_regression_record_rejects_wrong_command_and_red_result(pd):
     )
     with pytest.raises(delegate_errors.DelegateError, match="green이 아닙니다"):
         delegate_rounds.parse_developer_regression_record(red)
-
-
-def test_stage_exit_uses_pm_owned_project_test_cmd_not_candidate_local_serial(
-    pd, tmp_path, monkeypatch,
-):
-    """PM 홈의 -n8 project 명령이 후보 worktree의 낡은 serial local.conf보다 우선한다."""
-    pm_home = tmp_path / "pm-home"
-    candidate = tmp_path / "candidate"
-    (candidate / ".project_manager").mkdir(parents=True)
-    (candidate / ".project_manager" / "local.conf").write_text(
-        "test.cmd=python3 -m pytest tests/ -q\n", encoding="utf-8", newline="\n",
-    )
-    pm_home.mkdir()
-
-    def _test_cmd(home, _override, *, session):
-        assert session is None
-        return "python3 -m pytest tests/ -q -n 8" if home.root == pm_home.resolve() else None
-
-    monkeypatch.setattr(pm_paths, "resolve_pm_home_for_repo", lambda _repo: pm_home)
-    monkeypatch.setattr(regression, "_test_cmd", _test_cmd)
-    assert delegate_collect._full_regression_command(candidate) == "python3 -m pytest tests/ -q -n 8"
-
-
-def test_stage_exit_reads_pm_home_data_with_the_running_engine_board(
-    pd, tmp_path, monkeypatch,
-):
-    """다른 트리 board 는 코드가 실행 엔진 형제이고 데이터 경로 6개와 회귀 명령은 PM 홈을 따른다."""
-    pm_home = tmp_path / "pm-home"
-    pm_tools = pm_home / ".project_manager" / "tools"
-    pm_tools.mkdir(parents=True)
-    for source in TOOLS.glob("*.py"):
-        shutil.copy2(source, pm_tools / source.name)
-    pm_local = pm_home / ".project_manager" / ".local"
-    pm_local.mkdir()
-    (pm_home / ".project_manager" / "local.conf").write_text(
-        "test.cmd=PM-HOME-CONF-CMD\n", encoding="utf-8", newline="\n",
-    )
-    candidate = tmp_path / "candidate"
-    (candidate / ".project_manager").mkdir(parents=True)
-    (candidate / ".project_manager" / "local.conf").write_text(
-        "test.cmd=CANDIDATE-CONF-CMD\n", encoding="utf-8", newline="\n",
-    )
-    monkeypatch.setenv("PM_SESSION_NAME", "stage-exit")
-    monkeypatch.delenv("CLAUDE_SESSION_NAME", raising=False)
-
-    monkeypatch.setattr(pm_paths, "resolve_pm_home_for_repo", lambda _repo: pm_home)
-
-    board = _fixture_board(pd, pm_home)
-    home = pm_home.resolve()
-    assert (
-        board.REPO, pm_paths.home_at(board.REPO).local_dir, (pm_paths.home_at(board.REPO).local_dir / "board.lock"),
-        (pm_paths.wiki_dir(pm_paths.home_at(board.REPO)) / "board.md"), pm_paths.leases_file(pm_paths.home_at(board.REPO)), pm_paths.home_at(board.REPO).local_conf,
-    ) == (
-        home,
-        home / ".project_manager" / ".local",
-        home / ".project_manager" / ".local" / "board.lock",
-        home / ".project_manager" / "wiki" / "board.md",
-        home / ".project_manager" / ".local" / "worktree-leases.json",
-        home / ".project_manager" / "local.conf",
-    )
-    assert delegate_collect._full_regression_command(candidate) == "PM-HOME-CONF-CMD"
-
-    (pm_local / "worktree-leases.json").write_text(
-        json.dumps({"leases": [{
-            "slot": "work/app_1", "session": "stage-exit", "state": "leased",
-            "test_cmd": "PM-HOME-LEASE-CMD", "repo": "app",
-        }]}),
-        encoding="utf-8", newline="\n",
-    )
-    assert delegate_collect._full_regression_command(candidate) == "PM-HOME-LEASE-CMD"
 
 
 def test_developer_collect_refuses_when_an_architect_required_test_is_red(
@@ -986,7 +1051,7 @@ def test_developer_collect_accepts_exact_record_without_reexecuting_full(
 @pytest.mark.parametrize(
     "record_kind,expected_message",
     (("missing", "절 정확히 1개"),
-     ("mismatch", "stage-exit 명령과 다릅니다"),
+     ("mismatch", "적용 검증 명령과 다릅니다"),
      ("nonzero", "green이 아닙니다")),
 )
 def test_developer_collect_rejects_invalid_record_without_running_full(
@@ -1002,7 +1067,7 @@ def test_developer_collect_rejects_invalid_record_without_running_full(
         text = text.replace("## 회귀\n", "## 회귀 기록 누락\n", 1)
     elif record_kind == "mismatch":
         text = text.replace(
-            f"- 커맨드: `{delegate_collect._full_regression_command(slot)}`",
+            f"- 커맨드: `{_BUDGET_VERIFY_COMMAND}`",
             "- 커맨드: `python3 -m pytest tests/ -q`",
             1,
         )
@@ -1089,10 +1154,6 @@ def test_final_fix_red_is_a_terminal_stop_with_preserved_evidence(
     _prepare_accepted_review(
         pd, pm_home=pm_home, slot=slot, cluster=cluster, ticket=ticket,
         command=reviewer_command,
-    )
-    (slot / ".project_manager" / "local.conf").write_text(
-        f"test.cmd={python_argv_command('-m', 'pytest', 'tests/', '-q', '-n', 'auto')}\n",
-        encoding="utf-8", newline="\n",
     )
     fix = delegate_prepare.prepare_cluster_copy(
         pm_paths.home_at(Path(pm_home).resolve()), cluster=cluster, role="developer", cwd=slot, )

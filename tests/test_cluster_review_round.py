@@ -59,7 +59,7 @@ import pytest
 from _test_exec import python_argv_command
 from pm_engine.infra import pm_paths
 from pm_engine.infra.harness import delegate_env
-from pm_engine.domain import delegate_errors, review_form, review_state, round_rules
+from pm_engine.domain import delegate_errors, review_form, review_state, round_rules, verify_rules
 from pm_engine.infra import delegate_records, round_store
 
 from pm_engine.cli import task_args
@@ -179,6 +179,9 @@ def _write_cluster_record(home: Path, *, replans: list | None = None) -> Path:
     return path
 
 
+_REVIEW_ENV_VERIFY_COMMAND = "make check"
+
+
 @pytest.fixture
 def review_env(tmp_path, pd, monkeypatch):
     """cwd·PM 홈이 같은 자기-정박 트리 — 통합 브랜치와 묶음 브랜치를 실 git 으로 세운다."""
@@ -212,6 +215,14 @@ def review_env(tmp_path, pd, monkeypatch):
             _spec_text(ticket), encoding="utf-8", newline="\n")
     _write_cluster_record(home)
     _fixture_board(pd, home)
+    # 이 픽스처의 트리는 대여 행이 없는 PM 홈·슬롯이다 — 검증 값 해소는 관심사(묶음 리뷰) 밖이라
+    # 명령 실행으로 고정한다(돌려받기가 `## 회귀` 기록을 이 명령과 대조한다).
+    monkeypatch.setattr(review_evidence, "delegate_verification", lambda _home, _tree: (
+        review_evidence.DelegateVerification("app", verify_rules.Resolved(
+            verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, _REVIEW_ENV_VERIFY_COMMAND),
+            verify_rules.LAYER_REPO,
+        ))
+    ))
     monkeypatch.setattr(conf_store, 'local_config', lambda *_a, **_k: {
         "delegate_enabled": "true",
         "delegate.code-reviewer.harness": "codex",
@@ -378,11 +389,9 @@ def _developer_round(pd, home: Path, ticket: str):
     """dev 라운드 하나를 준비하고 산출을 채운 좌표를 돌려준다."""
     plan = delegate_prepare.prepare_ticket_copy(
         pm_paths.home_at(Path(home).resolve()), ticket=ticket, role="developer", cwd=home, )
-    command = delegate_collect._full_regression_command(home)
+    # 커맨드 줄은 준비가 실은 적용 검증 명령 그대로다 — 결과 줄만 채운다.
     text = plan.path.read_text(encoding="utf-8").replace(
-        "- 커맨드: `<실행 커맨드>`", f"- 커맨드: `{command}`",
-    ).replace(
-        "- 결과: <rc=0 · A passed / 0 failed>", "- 결과: rc=0 · fixture green",
+        "- 결과: <rc=0 · 실행 결과 요약>", "- 결과: rc=0 · fixture green",
     )
     plan.path.write_text(
         text + "\n## 산출\n- 실측 값\n", encoding="utf-8", newline="")

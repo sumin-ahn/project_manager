@@ -9,13 +9,16 @@ import sys
 from pathlib import Path
 from collections.abc import Mapping, Sequence
 
-from pm_engine.domain import delegate_errors, design_rules, markdown_text, review_form, review_state, round_rules
+from pm_engine.domain import (
+    delegate_errors, delegate_rounds, design_rules, markdown_text, review_form, review_state, round_rules,
+)
 from pm_engine.infra import fs, round_store
 
 
 def render_round_form(
     role: str, ticket_text: str, *, today: str,
     previous_round: tuple[int, str] | None = None, rounds: "Sequence" = (),
+    regression_command: str | None = None,
 ) -> str:
     """라운드 파일의 빈 양식 — 첫 줄 헤더 + 역할 빈 양식 본문.
 
@@ -30,18 +33,21 @@ def render_round_form(
     돌려 verify 행을 프리필하는 유일한 입력이다. 호출자(`prepare_ticket_copy`·
     `cmd_section_add`)는 이미 `existing` 을 들고 있어 인자만 추가한다(신규 로드 0).
 
+    `regression_command` 는 developer 준비가 해소한 적용 검증 명령이다(명령 실행일 때만). 있으면
+    developer 빈 양식의 `## 회귀` 커맨드 줄에 그대로 싣고, None 이면 `## 회귀` 절이 없다.
+
     판정을 세우지 못한 상태의 developer 라운드는 `RoundsError` 로 거부된다 — 예약 전이므로
     라운드 파일도 기록 행도 남지 않는다.
     """
     return (
         round_rules.render_round_header(role, today=today) + "\n\n"
-        + _render_round_form_body(role, ticket_text, previous_round, rounds)
+        + _render_round_form_body(role, ticket_text, previous_round, rounds, regression_command)
     )
 
 
 def _render_round_form_body(
-    role: str, ticket_text: str, previous_round: tuple[int, str] | None = None,
-    rounds: "Sequence" = (),
+    role: str, ticket_text: str, previous_round: tuple[int, str] | None,
+    rounds: "Sequence", regression_command: str | None,
 ) -> str:
     """역할 빈 양식 본문 — 빈 양식 렌더의 거부를 이 모듈의 오류형으로 옮긴다.
 
@@ -52,6 +58,7 @@ def _render_round_form_body(
     try:
         return render_ticket_growth_section_form(
             role, ticket_text, previous_round=previous_round, rounds=rounds,
+            regression_command=regression_command,
         )
     except delegate_errors.DelegateError as exc:
         raise round_rules.RoundsError(str(exc)) from exc
@@ -185,8 +192,8 @@ def verify_rounds(
 # 빈 양식이 이 규칙을 미리 고지한다 — 돌려받기 거부로만 알게 되는 형식은 고지 실패다. 주석은 이 절
 # **위**에 둔다: 절 안에 넣으면 아래 파서가 비어 있지 않은 줄 3개를 보고 형식 위반으로 읽는다.
 DEVELOPER_REGRESSION_RULE = (
-    "이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드는 백틱으로 끝나고 "
-    "결과는 rc=0 을 포함한다."
+    "이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 "
+    "그대로 두고 결과는 rc=0 을 포함한다."
 )
 
 # 리뷰 라운드가 딛고 서는 발판 역할 — 리뷰어가 읽는 dev 증거는 이 역할의 라운드에서만 온다.
@@ -252,6 +259,7 @@ def _warn_uncollected_developer_round(rounds: Sequence) -> None:
 def render_ticket_growth_section_form(
     role: str, ticket_text: str, *,
     previous_round: tuple[int, str] | None = None, rounds: Sequence = (),
+    regression_command: str | None = None,
 ) -> str:
     """라운드 예약이 넣을 역할별 본문 빈 양식. review JSON은 parser 상수에서만 파생한다.
 
@@ -262,6 +270,8 @@ def render_ticket_growth_section_form(
     `rounds` 는 이 티켓의 라운드 전체(이 예약 이전)다 — developer 빈 양식이 확인 대상 분류기를
     돌려 verify 행을 프리필하는 유일한 입력이다. 미전달(`()`)이면 accepted 0 건과 동치로 다뤄
     verify fence 없는 기존 빈 양식 그대로 렌더한다(호환 기본값).
+
+    `regression_command` 는 developer 빈 양식의 `## 회귀` 커맨드 줄 값이다(`render_round_form` 참고).
 
     developer 빈 양식은 판정을 세우지 못한 두 상태(PM 미판정·선행 결정 필요)를 **거부**한다.
     낮춰서 빈 양식으로 내면 채울 자리가 없는 라운드가 나가고, 두 단계 뒤 그 책임이 dev 태만처럼
@@ -321,7 +331,7 @@ def render_ticket_growth_section_form(
                 )
             else:
                 verify_rows = template.form_prefill_rows()
-        return _render_developer_round_form_body(verify_rows)
+        return _render_developer_round_form_body(verify_rows, regression_command)
     if role == "researcher":
         return (
             "## 조사 질문\n- <무엇을 확정하러 갔는가>\n\n"
@@ -419,11 +429,15 @@ def _render_review_round_form_body(
 
 def _render_developer_round_form_body(
     verify_rows: Sequence[tuple[str, Mapping[str, str] | None]],
+    regression_command: str | None,
 ) -> str:
-    """developer 라운드 빈 양식 본문 — verify 행 말고는 전부 빈 양식 상수(리뷰 빈 양식과 같은 구조).
+    """developer 라운드 빈 양식 본문 — verify 행과 검증 명령 말고는 전부 빈 양식 상수.
 
     `verify_rows` 는 `(finding ID, 프리필 값 또는 None)` 이다 — 프리필 값은 그 ID 의 최신 선언이고
     `machine_verifiable` 은 렌더가 항상 자리표시자로 낸다.
+
+    `regression_command` 는 적용 검증 명령이다. 있으면 `## 회귀` 커맨드 줄에 그대로 싣고, None(없음·
+    정하지 않음·검증 대상 아님)이면 `## 회귀` 절과 규칙 주석을 넣지 않는다.
 
     렌더와 무편집 판정(`ticket_round_body_is_pending`)이 이 함수 하나를 본다 — 판정이 빈 양식을
     따로 적으면 문구가 갈린 순간 손대지 않은 라운드가 "산출 있음"으로 뒤집힌다.
@@ -431,15 +445,39 @@ def _render_developer_round_form_body(
     body = (
         "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n"
         "## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n"
-        f"<!-- {DEVELOPER_REGRESSION_RULE} -->\n"
-        "## 회귀\n- 커맨드: `<실행 커맨드>`\n"
-        "- 결과: <rc=0 · A passed / 0 failed>\n\n"
+    )
+    if regression_command is not None:
+        body += (
+            f"<!-- {DEVELOPER_REGRESSION_RULE} -->\n"
+            f"{delegate_rounds._DEVELOPER_REGRESSION_HEADING}\n"
+            f"{delegate_rounds._DEVELOPER_REGRESSION_COMMAND_PREFIX}{regression_command}`\n"
+            f"{delegate_rounds._DEVELOPER_REGRESSION_RESULT_PREFIX}<rc=0 · 실행 결과 요약>\n\n"
+        )
+    body += (
         "## DoD evidence\n- <완료 조건>: <충족 근거>\n\n"
         "## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n"
     )
     if verify_rows:
         body += "\n" + review_form.render_pm_review_verify_skeleton(verify_rows)
     return body
+
+
+def _dev_round_form_regression_command(body: str) -> tuple[bool, str | None]:
+    """본문의 `## 회귀` 커맨드 줄이 실은 명령 — `(읽었는가, 명령 또는 None)`.
+
+    절이 없으면 `(True, None)` 이다. 절이 있는데 바로 다음 줄이 커맨드 줄 형식이 아니면 빈 양식
+    그대로인지 확신할 수 없어 `(False, None)`(= 산출 있음 쪽)이다.
+    """
+    lines = body.splitlines()
+    heading = delegate_rounds._DEVELOPER_REGRESSION_HEADING
+    if heading not in lines:
+        return True, None
+    index = lines.index(heading)
+    line = lines[index + 1] if index + 1 < len(lines) else ""
+    prefix = delegate_rounds._DEVELOPER_REGRESSION_COMMAND_PREFIX
+    if not (line.startswith(prefix) and line.endswith("`")):
+        return False, None
+    return True, line[len(prefix):-1]
 
 
 def _dev_round_form_verify_rows(
@@ -528,7 +566,7 @@ def ticket_round_body_is_pending(role: str, body: str) -> bool:
 
     판정 입력은 **이 본문 하나**다 — 예약 날짜도, 같은 티켓의 다른 라운드도, 명세도 보지 않는다.
     역할 빈 양식은 상수이고 예약 시점 board 에서 프리필되는 자리(리뷰 채널의 확인 대상·다음 finding
-    ID · developer 의 verify 행)만 가변이므로, 그 값들은 본문 자신에서 읽어 같은 빈 양식을 다시
+    ID · developer 의 verify 행과 `## 회귀` 커맨드 줄)만 가변이므로, 그 값들은 본문 자신에서 읽어 같은 빈 양식을 다시
     렌더해 대조한다: 프리필된 값이 있어도 선언 자리(리뷰의 status·evidence · verify 의
     machine_verifiable)가 자리표시자 그대로면 산출이 없는 것이다.
 
@@ -540,8 +578,11 @@ def ticket_round_body_is_pending(role: str, body: str) -> bool:
         verify_rows = _dev_round_form_verify_rows(normalized)
         if verify_rows is None:
             return False
+        readable, regression_command = _dev_round_form_regression_command(normalized)
+        if not readable:
+            return False
         return normalized == markdown_text._normalized_newlines(
-            _render_developer_round_form_body(verify_rows)
+            _render_developer_round_form_body(verify_rows, regression_command)
         )
     if role not in review_form.REVIEW_ROLES:
         return normalized == markdown_text._normalized_newlines(

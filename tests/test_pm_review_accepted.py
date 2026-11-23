@@ -228,29 +228,70 @@ def test_declared_contract_placeholder_words_are_all_parser_inputs(pd):
 # 대신 새 경로" 같은 서술의 옛 경로까지 diff 연결 대상으로 삼아, 이번 라운드가 손대지 않을
 # 파일을 돌려받기가 요구하게 했다. 두 기준(architect target · reviewer fix test)이 같은 파서다.
 
-def test_contract_test_target_binds_only_the_first_token(pd):
+def _target(value: str, *, required: bool = False):
+    return review_contract._contract_target(value, "reviewer 추가 회귀 F-001.test", required=required)
+
+
+def test_contract_target_binds_only_the_first_token(pd):
     """첫 토큰만 연결한다 — 뒤따르는 산문의 경로는 대상이 아니다(조사·구두점은 계속 벗긴다)."""
-    assert review_contract._contract_test_targets(
+    in_tree = review_contract.ContractTarget
+    assert _target(
         "tests/test_pm_review_accepted.py에 첫 토큰 회귀를 추가한다. "
         "tests/test_round_budget.py 는 이번 라운드가 손대지 않는다.",
-        "reviewer 추가 회귀 F-001.test",
-    ) == ("tests/test_pm_review_accepted.py",)
-    assert review_contract._contract_test_targets(
+    ) == in_tree("tests/test_pm_review_accepted.py", True)
+    assert _target(
         "tests/test_a.py와 tests/test_b.py과 tests/test_c.py, tests/test_d.py.",
-        "reviewer 추가 회귀 F-002.test",
-    ) == ("tests/test_a.py",)
-    assert review_contract._contract_test_targets(
-        "tests/test_a.py::test_case 로 좁힌 대상", "reviewer 추가 회귀 F-003.test",
-    ) == ("tests/test_a.py",)
+    ) == in_tree("tests/test_a.py", True)
+    assert _target("tests/test_a.py::test_case 로 좁힌 대상") == in_tree("tests/test_a.py", True)
 
-    # 첫 토큰이 테스트 경로가 아니면 연결 0 — 붙일 테스트가 없는 지적을 허용하는 기준은 통과,
-    # 대상이 계약인 기준은 종전 문구로 거부다.
+    # 첫 토큰이 경로가 아니면 연결 0 — 붙일 시험이 없는 지적을 허용하는 리뷰 기준은 None(location 검사),
+    # 대상이 계약인 설계 기준은 거부다.
     prose_first = "회귀는 tests/test_a.py 에 추가한다"
-    assert review_contract._contract_test_targets(
-        prose_first, "reviewer 추가 회귀 F-004.test", required=False,
-    ) == ()
-    with pytest.raises(delegate_errors.DelegateError, match="repo-relative 테스트 대상"):
-        review_contract._contract_test_targets(prose_first, "reviewer 추가 회귀 F-004.test")
+    assert _target(prose_first) is None
+    with pytest.raises(delegate_errors.DelegateError, match="첫 토큰이 경로가 아닙니다"):
+        _target(prose_first, required=True)
+
+
+# 계약 대상 판정 표 — 경로는 구분자(`/` 또는 `\`)가 든 토큰이고 형식 제한(`tests/`·`.py`)은 없다.
+@pytest.mark.parametrize("value,path,in_tree", (
+    ("tests/test_x.py", "tests/test_x.py", True),
+    ("tests/test_x.py::test_a 케이스", "tests/test_x.py", True),
+    ("tests/test_x.py에 추가", "tests/test_x.py", True),
+    ("src/a.c", "src/a.c", True),
+    ("scripts/hil.sh 장비 시험", "scripts/hil.sh", True),
+    ("manager/ui/src/__tests__/App.test.tsx", "manager/ui/src/__tests__/App.test.tsx", True),
+    ("./Makefile", "Makefile", True),
+    ("tests/../test_escape.py에 회귀를 추가한다", "test_escape.py", True),
+    ("/opt/hil/run.sh", "/opt/hil/run.sh", False),
+    ("C:\\hil\\run.ps1", "C:\\hil\\run.ps1", False),
+    ("../hil/run.sh", "../hil/run.sh", False),
+))
+def test_contract_target_table(pd, value, path, in_tree):
+    expected = review_contract.ContractTarget(path, in_tree)
+    assert _target(value) == expected
+    assert _target(value, required=True) == expected
+
+
+@pytest.mark.parametrize("value", (
+    "추가 회귀", "Makefile", "tests/test_joined.py임의문자를 허용하지 않는다",
+))
+def test_contract_target_without_a_separator_is_not_a_path(pd, value):
+    """구분자 없는 첫 토큰(최상위 파일도 `./이름` 이 아니면)과 경로 글자 밖이 섞인 토큰은 경로가 아니다."""
+    assert _target(value) is None
+    with pytest.raises(delegate_errors.DelegateError, match="첫 토큰이 경로가 아닙니다"):
+        _target(value, required=True)
+
+
+@pytest.mark.parametrize("value,kind,target", (
+    ("existing: tests/test_a.py 기존 1건", "existing", ("tests/test_a.py", True)),
+    ("existing: /opt/hil/run.sh 장비", "existing", ("/opt/hil/run.sh", False)),
+    ("src/a.c 경계 회귀", "changed", ("src/a.c", True)),
+    ("추가 회귀 1건", "location", None),
+))
+def test_reviewer_fix_test_requirement_kinds(pd, value, kind, target):
+    found_kind, found_target = review_contract._reviewer_fix_test_requirement(value, "reviewer F-001.test")
+    assert found_kind == kind
+    assert found_target == (None if target is None else review_contract.ContractTarget(*target))
 
 
 def test_architect_target_uses_the_same_first_token_rule(pd):
@@ -259,43 +300,45 @@ def test_architect_target_uses_the_same_first_token_rule(pd):
         "tests/test_pm_review_accepted.py::test_first (cwd=work/slot_1) · "
         "tests/test_round_budget.py 는 대상이 아니다"
     )
-    assert review_contract._contract_test_targets(
-        multi, "architect 필수 테스트 AT-001.target",
-    ) == review_contract._contract_test_targets(
-        multi, "reviewer 추가 회귀 F-001.test",
-    ) == ("tests/test_pm_review_accepted.py",)
+    assert review_contract._contract_target(
+        multi, "architect 필수 테스트 AT-001.target", required=True,
+    ) == _target(multi) == review_contract.ContractTarget("tests/test_pm_review_accepted.py", True)
 
-    payload = json.dumps({
-        "version": review_form.ARCHITECT_TEST_VERSION,
-        "tests": [{
-            "id": "AT-001", "target": multi,
-            "command": "python3 -m pytest tests/test_pm_review_accepted.py -q",
-            "expected": "1 passed", "negative": "첫 토큰 연결이 풀리면 실패",
-        }],
-    }, ensure_ascii=False)
-    parsed = review_contract.parse_architect_tests(
-        f"```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n"
-    )
-    assert parsed[0].target == multi
-    with pytest.raises(delegate_errors.DelegateError, match="repo-relative 테스트 대상"):
-        review_contract._contract_test_targets(
-            "회귀는 tests/test_a.py 에 추가한다", "architect 필수 테스트 AT-002.target",
-        )
+    def contract(target: str) -> str:
+        payload = json.dumps({
+            "version": review_form.ARCHITECT_TEST_VERSION,
+            "tests": [{
+                "id": "AT-001", "target": target,
+                "command": "python3 -m pytest tests/test_pm_review_accepted.py -q",
+                "expected": "1 passed", "negative": "첫 토큰 연결이 풀리면 실패",
+            }],
+        }, ensure_ascii=False)
+        return f"```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n"
+
+    assert review_contract.parse_architect_tests(contract(multi))[0].target == multi
+    # 설계 계약은 경로 모양이면 형식 제한 없이 받고, 경로가 아니면 거부한다.
+    for target in ("src/a.c", "scripts/hil.sh", "./Makefile", "/opt/hil/run.sh"):
+        assert review_contract.parse_architect_tests(contract(target))[0].target == target
+    with pytest.raises(delegate_errors.DelegateError, match="첫 토큰이 경로가 아닙니다"):
+        review_contract.parse_architect_tests(contract("회귀는 tests/test_a.py 에 추가한다"))
 
 
 def test_contract_value_hints_state_the_first_token_rule(pd):
     """두 값 힌트(architect `target` · reviewer `fix_contract.test`)가 첫 토큰 연결 규칙을 적는다.
 
-    고지가 없으면 산문으로 시작한 값이 `required=False` 기준에서 조용히 0건으로 통과해, 그
-    finding 의 fix diff 연결이 사라진다. 고지와 판정은 한 규칙이라 같은 케이스에서 함께 본다.
+    고지가 없으면 산문으로 시작한 값이 리뷰 기준에서 조용히 location 검사로 가, 그 finding 의 시험
+    파일 연결이 사라진다. 고지와 판정은 한 규칙이라 같은 케이스에서 함께 본다.
     """
     rule = "첫 공백 구분 토큰 하나만 결속한다(여러 파일은 계약 행을 여러 개 쓴다)"
     architect = review_form.render_architect_test_skeleton()
     reviewer = review_form.render_pm_review_block_skeleton("code-reviewer")
     assert rule in architect, architect
     assert rule in reviewer, reviewer
+    # 리뷰 빈 양식 규칙 주석은 경로 표기 규칙을 적고 `tests/파일.py` 제한을 말하지 않는다.
+    assert "구분자 / 가 든 경로, 최상위 파일은 ./이름" in review_form.PM_REVIEW_FIX_TEST_RULE
+    assert "tests/파일.py" not in review_form.PM_REVIEW_FIX_TEST_RULE
 
-    # 자리표시자 괄호 형태는 유지된다 — 미편집 빈 양식은 계속 placeholder 로 거부된다.
+    # 자리표시자 괄호 형태는 유지된다 — 미편집 리뷰 빈 양식은 계속 placeholder 로 거부된다.
     seeded = (
         json.loads(architect.splitlines()[1])["tests"][0]["target"],
         json.loads(reviewer.splitlines()[1])["findings"][0]["fix_contract"]["test"],
@@ -305,25 +348,80 @@ def test_contract_value_hints_state_the_first_token_rule(pd):
         assert review_form._CONTRACT_PLACEHOLDER_RE.search(value)
 
     # 고지한 그대로의 파서 거동 — 첫 토큰만 연결하고, 산문으로 시작하면 연결 0 이다.
-    assert review_contract._contract_test_targets(
+    assert _target(
         "tests/test_pm_review_accepted.py::test_case 는 연결하고 "
         "뒤따르는 tests/test_round_budget.py 는 대상이 아니다",
-        "reviewer 추가 회귀 F-001.test", required=False,
-    ) == ("tests/test_pm_review_accepted.py",)
-    assert review_contract._contract_test_targets(
-        "기존 tests/test_a.py 에 케이스 추가", "reviewer 추가 회귀 F-002.test",
-        required=False,
-    ) == ()
+    ) == review_contract.ContractTarget("tests/test_pm_review_accepted.py", True)
+    assert _target("기존 tests/test_a.py 에 케이스 추가") is None
 
 
-@pytest.mark.parametrize("value", (
-    "src/test_wrong.py에 회귀를 추가한다",
-    "tests/../test_escape.py에 회귀를 추가한다",
-    "tests/test_joined.py임의문자를 허용하지 않는다",
-))
-def test_contract_test_targets_reject_non_test_traversal_and_unknown_suffix(pd, value):
-    with pytest.raises(delegate_errors.DelegateError, match="repo-relative"):
-        review_contract._contract_test_targets(value, "reviewer 추가 회귀 F-003.test")
+@pytest.fixture
+def fix_collect(tmp_path, monkeypatch):
+    """fix 돌려받기 판정(`_developer_round_collect_problem`)을 저장소 IO 만 격리해 부른다."""
+    from types import SimpleNamespace
+    from pm_engine.app import delegate_collect, review_evidence
+    from pm_engine.infra import delegate_copy_git, review_command, ticket_store
+
+    tree = tmp_path / "code"
+    tree.mkdir()
+    spec_path = tmp_path / "spec.md"
+    spec_path.write_text("synthetic spec\n", encoding="utf-8")
+    state = SimpleNamespace(changed={"src/impl.c"}, calls=[])
+    monkeypatch.setattr(ticket_store, "find_ticket_exact", lambda *a: ("claimed", spec_path))
+    monkeypatch.setattr(round_form, "load_rounds", lambda *a, **kw: ())
+    monkeypatch.setattr(pm_paths, "_repo_root_for_cwd", lambda *a: tree)
+    monkeypatch.setattr(review_evidence, "architect_tests_from_rounds", lambda *a, **kw: ())
+    monkeypatch.setattr(delegate_collect, "_fix_round", lambda *a: True)
+    monkeypatch.setattr(delegate_copy_git, "_developer_round_changed_paths", lambda *a, **kw: state.changed)
+    monkeypatch.setattr(round_form, "_dev_round_form_verify_rows", lambda *a: ())
+    monkeypatch.setattr(
+        review_command, "_run_required_test",
+        lambda command, expected, *, cwd: state.calls.append(command),
+    )
+
+    def check(test: str) -> str | None:
+        contract = {
+            "location": "src/impl.c:1", "failure": "경계 오류", "design": "경계 수정",
+            "test": test, "command": "make hil-check", "expected": "ok",
+        }
+        finding = SimpleNamespace(id="F-001", fix_contract=contract)
+        accepted = SimpleNamespace(accepted=[(finding, SimpleNamespace(scope="F-001 범위"))])
+        monkeypatch.setattr(review_state, "parse_pm_review_accepted", lambda *a: accepted)
+        return delegate_collect._developer_round_collect_problem(
+            "## 산출\n", "reserved", ticket="T-1073", ordinal=4, home=pm_paths.home_at(tmp_path),
+            cwd=tree, regression_command=None,
+        )
+
+    state.check = check
+    return state
+
+
+def test_fix_collect_requires_the_change_of_an_in_tree_target(fix_collect):
+    """트리 안 대상(형식 제한 없음)은 이번 fix diff 에 바뀌어야 한다."""
+    problem = fix_collect.check("scripts/hil.sh 장비 회귀 추가")
+    assert problem is not None and "대상이 이 fix diff에 추가·수정되지 않았습니다: scripts/hil.sh" in problem
+    assert fix_collect.calls == []
+    fix_collect.changed.add("scripts/hil.sh")
+    assert fix_collect.check("scripts/hil.sh 장비 회귀 추가") is None
+    assert fix_collect.calls == ["make hil-check"]
+
+
+def test_fix_collect_requires_the_change_of_an_absolute_path_inside_the_tree(fix_collect, tmp_path):
+    """돌려받기 트리 안 파일의 절대 경로는 트리 안 상대 경로로 보고 바뀜 검사를 받는다."""
+    absolute = (tmp_path / "code" / "scripts" / "hil.sh").resolve()
+    problem = fix_collect.check(f"{absolute.as_posix()} 장비 회귀 추가")
+    assert problem is not None and "추가·수정되지 않았습니다: scripts/hil.sh" in problem
+    assert fix_collect.calls == []
+    fix_collect.changed.add("scripts/hil.sh")
+    assert fix_collect.check(f"{absolute.as_posix()} 장비 회귀 추가") is None
+    assert fix_collect.calls == ["make hil-check"]
+
+
+@pytest.mark.parametrize("test", ("/opt/hil/run.sh 장비 회귀", "existing: /opt/hil/run.sh 장비 회귀"))
+def test_fix_collect_skips_change_and_existence_checks_outside_the_tree(fix_collect, test):
+    """절대 경로 대상은 바뀜·실재 검사 없이 command 결과만 본다."""
+    assert fix_collect.check(test) is None
+    assert fix_collect.calls == ["make hil-check"]
 
 
 def _duplicate_member_tickets() -> list[pytest.param]:

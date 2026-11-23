@@ -217,7 +217,7 @@ def test_claude_and_opencode_reviewer_not_subject_to_this_class(
 
 def test_reanchor_preamble_carries_three_absolute_values_and_declaration(pd, tmp_path):
     """`_retarget_exec_root_preamble`(순수 함수) 산출에 (a)(b)(c) 세 절대경로와 '대상 아님'
-    선언·절대경로 git 명령 예시가 실린다."""
+    선언·절대경로 git 명령 예시가 실리고 시험 실행 예시는 없다."""
     cwd = tmp_path / "repo"
     exec_root = tmp_path / "isolated-tmp"
     writable = exec_root
@@ -230,8 +230,8 @@ def test_reanchor_preamble_carries_three_absolute_values_and_declaration(pd, tmp
     assert f"git -C {delegate_env.render_shell_token(str(cwd))} diff --cached" in text
     assert f"git -C {delegate_env.render_shell_token(str(cwd))} rev-parse HEAD" in text
     assert f"git -C {delegate_env.render_shell_token(str(cwd))} status --short" in text
-    pytest_line = [line for line in text.splitlines() if "pytest" in line and "-m" in line][0]
-    assert str(cwd) in pytest_line  # pytest 예시도 절대 target
+    # 예시는 git 세 줄뿐이다 — 시험 실행 예시(프로젝트 언어 가정)는 싣지 않는다.
+    assert "pytest" not in text.replace(str(tmp_path), "<경로>")
 
 
 def test_predict_read_tmp_paths_has_no_side_effects(pd):

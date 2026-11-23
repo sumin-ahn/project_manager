@@ -61,7 +61,7 @@ from _test_exec import python_argv_command
 from _win_skip import _can_symlink as can_symlink, posix_mode_supported
 from pm_engine.infra import conf_store, pm_paths, raw_output, ticket_store
 from conftest import write_cluster_records
-from pm_engine.domain import delegate_errors, design_rules, review_form, review_state, round_rules
+from pm_engine.domain import delegate_errors, design_rules, review_form, review_state, round_rules, verify_rules
 from pm_engine.infra import delegate_records, round_store
 from pm_engine.app import round_form
 
@@ -131,7 +131,7 @@ def pd():
         (review_contract, 'parse_architect_tests', review_contract.parse_architect_tests),
         (review_evidence, 'architect_tests_from_rounds', review_evidence.architect_tests_from_rounds),
         (delegate_copy_git, '_developer_round_changed_paths', delegate_copy_git._developer_round_changed_paths),
-        (delegate_collect, '_full_regression_command', delegate_collect._full_regression_command),
+        (review_evidence, 'delegate_verification', review_evidence.delegate_verification),
         (delegate_rounds, 'parse_developer_regression_record', delegate_rounds.parse_developer_regression_record),
     ]
     module = _load_pd()
@@ -167,7 +167,7 @@ def pd():
 
     def _transport_parse_architect_tests(text):
         try:
-            return real_parse_architect_tests(text)
+            parsed = real_parse_architect_tests(text)
         except delegate_errors.DelegateError as exc:
             if (
                 "block 정확히 1개" in str(exc)
@@ -175,11 +175,12 @@ def pd():
             ):
                 return (transport_test,)
             raise
+        return (transport_test,) if parsed is None else parsed
 
     review_contract.parse_architect_tests = _transport_parse_architect_tests
     real_architect_tests_from_rounds = review_evidence.architect_tests_from_rounds
 
-    def _transport_architect_tests(rounds, *, required=True):
+    def _transport_architect_tests(rounds, *, required):
         try:
             return real_architect_tests_from_rounds(rounds, required=required)
         except delegate_errors.DelegateError as exc:
@@ -199,7 +200,13 @@ def pd():
 
     review_evidence.architect_tests_from_rounds = _transport_architect_tests
     delegate_copy_git._developer_round_changed_paths = _transport_changed_paths
-    delegate_collect._full_regression_command = lambda _cwd: python_argv_command("--version")
+    # 이 픽스처의 슬롯은 대여 행이 없는 폴더다 — 검증 값 해소는 운송 관심사 밖이라 명령 실행으로 고정한다.
+    review_evidence.delegate_verification = lambda _home, _tree: review_evidence.DelegateVerification(
+        "transport", verify_rules.Resolved(
+            verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, python_argv_command("--version")),
+            verify_rules.LAYER_REPO,
+        ),
+    )
     delegate_rounds.parse_developer_regression_record = lambda _text: delegate_rounds.DeveloperRegressionRecord(
         python_argv_command("--version"), "rc=0 · transport fixture green",
     )
@@ -973,7 +980,7 @@ def test_an_abandoned_seed_gives_its_finding_id_back_to_the_next_round(pd, round
 
 
 def test_seed_value_inputs_have_no_default_that_folds_a_missing_value(pd, tmp_path):
-    """준비가 계산하는 세 값은 기본값이 없다 — 안 넘기면 조용히 기본값으로 바뀌지 않고 그 자리에서 터진다.
+    """준비가 계산하는 값은 기본값이 없다 — 안 넘기면 조용히 기본값으로 바뀌지 않고 그 자리에서 터진다.
 
     기본값이 있으면 값을 못 넘긴 조립이 옛 프롬프트 bytes·자리표시자 빈 양식·빈 프리필로 바뀌어,
     번호를 말하지 않는 빈 양식이 정상 산출처럼 나간다.
@@ -983,6 +990,14 @@ def test_seed_value_inputs_have_no_default_that_folds_a_missing_value(pd, tmp_pa
             tmp_path / "01-code-reviewer.md", tmp_path, "T-7042",
             review_form.INTERNAL_REVIEW_ROLE, 1, tmp_path / "board.md", "e" * 32,
         )
+    # 적용 검증 값도 같다 — 넘기지 않은 조립은 검증 문단 없는 프롬프트로 바뀌지 않고 터진다.
+    with pytest.raises(TypeError):
+        delegate_rounds.TicketCopyPlan(
+            tmp_path / "01-developer.md", tmp_path, "T-7042",
+            "developer", 1, tmp_path / "board.md", "e" * 32, "",
+        )
+    with pytest.raises(TypeError):
+        round_form._render_developer_round_form_body([])
     with pytest.raises(TypeError):
         round_form._render_review_round_form_body(review_form.INTERNAL_REVIEW_ROLE, ["F-001"])
     with pytest.raises(TypeError):
@@ -1790,15 +1805,15 @@ def test_contract_naming_no_repo_path_at_all_is_refused(pd, rounds_env):
         delegate_collect.collect_ticket_copy(pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot, )
 
 
-def test_architect_test_target_still_requires_a_tests_path(pd):
+def test_architect_test_target_still_requires_a_path(pd):
     """reviewer fix 기준의 완화가 architect 기준까지 풀지 않는다."""
-    with pytest.raises(delegate_errors.DelegateError, match="repo-relative 테스트 대상"):
-        review_contract._contract_test_targets(
-            _NO_TEST_TARGET_PROSE, "architect 필수 테스트 AT-001.target",
+    with pytest.raises(delegate_errors.DelegateError, match="첫 토큰이 경로가 아닙니다"):
+        review_contract._contract_target(
+            _NO_TEST_TARGET_PROSE, "architect 필수 테스트 AT-001.target", required=True,
         )
-    assert review_contract._contract_test_targets(
+    assert review_contract._contract_target(
         _NO_TEST_TARGET_PROSE, "reviewer 추가 회귀 F-001.test", required=False,
-    ) == ()
+    ) is None
 
     payload = json.dumps({
         "version": review_form.ARCHITECT_TEST_VERSION,
@@ -1808,7 +1823,7 @@ def test_architect_test_target_still_requires_a_tests_path(pd):
             "negative": "계약 대상 누락을 거부",
         }],
     }, ensure_ascii=False)
-    with pytest.raises(delegate_errors.DelegateError, match="repo-relative 테스트 대상"):
+    with pytest.raises(delegate_errors.DelegateError, match="첫 토큰이 경로가 아닙니다"):
         review_contract.parse_architect_tests(
             f"```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n"
         )
@@ -2032,7 +2047,7 @@ def test_a_plan_without_the_run_dir_coordinate_is_loud(pd, tmp_path):
     plan = delegate_rounds.TicketCopyPlan(
         tmp_path / "slot" / "01-code-reviewer.md", tmp_path / "slot", "T-7103",
         review_form.INTERNAL_REVIEW_ROLE, 1, tmp_path / "board" / "01-code-reviewer.md",
-        "d" * 32, "F-001",
+        "d" * 32, "F-001", None,
     )
 
     with pytest.raises(delegate_errors.DelegateError, match="묶음 run-dir 좌표"):
@@ -2069,7 +2084,7 @@ def test_all_prompt_wires_get_the_same_round_preamble(pd, tmp_path):
     run_dir.mkdir()
     plan = delegate_rounds.TicketCopyPlan(
         run_dir / "01-developer.md", run_dir, "T-3001", "developer", 1,
-        tmp_path / "board" / "01-developer.md", "c" * 32, "",
+        tmp_path / "board" / "01-developer.md", "c" * 32, "", None,
     )
     note = delegate_prompt._ticket_copy_preamble(plan)
     assert str(plan.path) in note
@@ -2089,7 +2104,7 @@ def test_cluster_round_preamble_states_where_each_ticket_writes(pd, tmp_path):
     plans = tuple(
         delegate_rounds.TicketCopyPlan(
             run_dir / ticket / "01-developer.md", run_dir, ticket, "developer", 1,
-            tmp_path / "board" / ticket / "01-developer.md", "d" * 32, "",
+            tmp_path / "board" / ticket / "01-developer.md", "d" * 32, "", None,
         )
         for ticket in ("T-3101", "T-3102")
     )
@@ -4758,15 +4773,15 @@ def test_developer_seed_states_the_two_line_regression_rule():
     운송 픽스처(`pd`)는 이 파서를 상수 기록으로 갈아 끼우므로 여기서는 원 모듈을 직접 쓴다.
     """
     pd = _load_pd()
-    body = round_form._render_developer_round_form_body([])
+    body = round_form._render_developer_round_form_body([], "python3 -m pytest tests/ -q -n auto")
     notice = f"<!-- {round_form.DEVELOPER_REGRESSION_RULE} -->"
     lines = body.splitlines()
     assert notice in lines, body
     assert lines[lines.index(delegate_rounds._DEVELOPER_REGRESSION_HEADING) - 1] == notice
+    assert "- 커맨드: `python3 -m pytest tests/ -q -n auto`" in lines
 
-    filled = body.replace(
-        "- 커맨드: `<실행 커맨드>`", "- 커맨드: `python3 -m pytest tests/ -q -n auto`",
-    ).replace("- 결과: <rc=0 · A passed / 0 failed>", "- 결과: rc=0 · 4212 passed")
+    # 결과 줄만 채우면 된다 — 커맨드 줄은 빈 양식이 실은 명령 그대로다.
+    filled = body.replace("- 결과: <rc=0 · 실행 결과 요약>", "- 결과: rc=0 · 4212 passed")
     record = delegate_rounds.parse_developer_regression_record(filled)
     assert record.command == "python3 -m pytest tests/ -q -n auto"
     assert record.result == "rc=0 · 4212 passed"
@@ -4804,11 +4819,10 @@ def t0981_collect(tmp_path, monkeypatch):
     monkeypatch.setattr(ticket_store, "find_ticket_exact", lambda *a: ("claimed", spec_path))
     monkeypatch.setattr(round_form, "load_rounds", lambda *a, **kw: ())
     monkeypatch.setattr(pm_paths, "_repo_root_for_cwd", lambda *a: tree)
-    monkeypatch.setattr(review_evidence, "architect_tests_from_rounds", lambda *a: state.architect)
+    monkeypatch.setattr(review_evidence, "architect_tests_from_rounds", lambda *a, **kw: state.architect)
     monkeypatch.setattr(delegate_collect, "_fix_round", lambda *a: state.is_fix)
     monkeypatch.setattr(delegate_copy_git, "_developer_round_changed_paths", lambda *a, **kw: state.changed)
     monkeypatch.setattr(round_form, "_dev_round_form_verify_rows", lambda *a: ())
-    monkeypatch.setattr(delegate_collect, "_full_regression_command", lambda *a: full)
     real_run = review_command._run_required_test
 
     def run_required(command, expected, *, cwd):
@@ -4834,6 +4848,7 @@ def t0981_collect(tmp_path, monkeypatch):
         monkeypatch.setattr(review_state, "parse_pm_review_accepted", lambda *a: review_accepted)
         return delegate_collect._developer_round_collect_problem(
             text, "reserved", ticket="T-0981", ordinal=4, home=pm_paths.home_at(tmp_path), cwd=tree,
+            regression_command=full,
         )
 
     state.check = check
@@ -4878,7 +4893,7 @@ def test_t0981_existing_test_requires_a_real_file_before_command(t0981_collect):
 
 @pytest.mark.parametrize("value", (
     "existing:", "existing: src/test_wrong.py", "existing: tests/../test_escape.py",
-    "existing: /tmp/test_wrong.py", "existing:tests/test_existing.py",
+    "existing:tests/test_existing.py",
     "existing: tests/test_existing.py임의접미사",
 ))
 def test_t0981_malformed_existing_marker_is_not_prose(t0981_collect, value):
@@ -4932,9 +4947,18 @@ def test_t0981_initial_developer_still_requires_architect_target_diff(t0981_coll
 
 def test_t0981_existing_marker_is_not_an_architect_target(t0981_collect):
     with pytest.raises(delegate_errors.DelegateError):
-        review_contract._contract_test_targets(
-            "existing: tests/test_existing.py", "architect test AT-001.target",
+        review_contract._contract_target(
+            "existing: tests/test_existing.py", "architect test AT-001.target", required=True,
         )
+
+
+def test_t0981_existing_test_outside_the_tree_runs_only_the_command(t0981_collect):
+    """트리 밖 기존 시험(절대 경로)은 실재 검사 없이 명령 결과만 본다 — location 바뀜은 그대로 요구한다."""
+    state = t0981_collect
+    assert state.check("existing: /opt/hil/test_wrong.py 장비 시험") is None
+    assert len(state.calls) == 1
+    state.changed.clear()
+    assert "location 에 적힌 파일 중" in state.check("existing: /opt/hil/test_wrong.py 장비 시험")
 
 
 def test_t0981_existing_target_inspection_error_is_not_absence(t0981_collect, monkeypatch):
@@ -5004,3 +5028,233 @@ def test_t1017_location_without_a_changed_file_is_refused(t0981_collect):
         assert "이 fix diff에 바뀐 것이 없습니다" in problem
         assert location in problem
     assert state.calls == []
+
+
+# ── 위임 라운드의 검증 요구 — 실제 대여 행으로 상태별 준비·돌려받기 ──────────────────────
+# 운송 픽스처(`pd`)는 검증 값 해소와 회귀 기록 파서를 갈아 끼우므로 여기서는 쓰지 않는다.
+
+_VERIFY_SLOT = "work/app_1"
+_VERIFY_REPO = "app"
+_VERIFY_SLOT_COMMAND = "make slot-check"
+_VERIFY_REPO_COMMAND = "make repo-check"
+_VERIFY_AREAS_HEADER = (
+    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+    "|---|---|---|---|---|---|---|---|\n"
+    f"| {_VERIFY_REPO} |  | git@h:me/app.git |  | me | main |  | me |\n"
+)
+
+
+@pytest.fixture
+def verify_env(tmp_path, monkeypatch):
+    """PM 홈과 그 PM 홈의 대여 행이 있는 슬롯(`work/app_1`) — 검증 값은 케이스가 적는다."""
+    pm_home = tmp_path / "pm-home"
+    tickets = _seed_pm_home(pm_home)
+    (pm_home / ".project_manager" / "areas.md").write_text(_VERIFY_AREAS_HEADER, encoding="utf-8")
+    _set_git_identity(monkeypatch, "verify")
+    slot = pm_home / _VERIFY_SLOT
+    slot.mkdir(parents=True)
+    assert _git(slot, "init", "-q").returncode == 0
+    ignore = slot / ".project_manager" / ".gitignore"
+    ignore.parent.mkdir()
+    ignore.write_text(".local/\n", encoding="utf-8", newline="\n")
+    (slot / "tracked.txt").write_text("seed\n", encoding="utf-8", newline="\n")
+    assert _git(slot, "add", "tracked.txt", ".project_manager/.gitignore").returncode == 0
+    assert _git(slot, "commit", "-qm", "seed").returncode == 0
+    monkeypatch.setattr(round_maintenance, "_rounds_mutation_sync_paths", lambda *_a: True)
+    return pm_home, slot, tickets
+
+
+def _set_verify(pm_home: Path, *, slot_value: str | None, repo_value: str | None) -> None:
+    """슬롯 층(대여 행 `verify`)과 저장소 층(areas.md `verify`)의 검증 값을 적는다."""
+    from pm_engine.app import areas_registry
+    from pm_engine.domain import worktree_records
+    from pm_engine.infra import pool_store
+
+    home = pm_paths.home_at(pm_home)
+    pm_paths.leases_file(home).write_text('{"leases": [], "tasks": []}\n', encoding="utf-8")
+    with pool_store._lease_lock(home):
+        pool_store._write_records(home, [worktree_records.Lease(
+            slot=_VERIFY_SLOT, repo=_VERIFY_REPO, session="", started="t", state="idle",
+            verify=slot_value,
+        )])
+    if repo_value is not None:
+        areas_registry.areas_set_cell(home, _VERIFY_REPO, "verify", repo_value)
+
+
+def _verify_architect_contract() -> str:
+    payload = json.dumps({
+        "version": review_form.ARCHITECT_TEST_VERSION,
+        "tests": [{
+            "id": "AT-001", "target": "tests/test_target.py",
+            "command": python_argv_command("--version"), "expected": "Python",
+            "negative": "대상 시험이 바뀌지 않으면 거부",
+        }],
+    }, ensure_ascii=False, separators=(",", ":"))
+    return f"## 설계\n- 검증 요구\n\n```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n"
+
+
+def _prepare_verify_developer(pm_home: Path, slot: Path, tickets: Path, ticket: str):
+    """설계 라운드(계약 있음) 뒤 developer 라운드를 준비하고 계약 대상 시험 파일을 바꾼다."""
+    _write_spec(tickets, ticket, rounds=("architect", "developer", "code-reviewer", "developer"))
+    round_store.reserve_round(
+        pm_paths.tickets_dir(pm_paths.home_at(pm_home)), ticket, "architect",
+        content=_verify_architect_contract(), lock=contextlib.nullcontext(),
+    )
+    plan = delegate_prepare.prepare_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), ticket=ticket, role="developer", cwd=slot,
+    )
+    target = slot / "tests" / "test_target.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("def test_target():\n    assert True\n", encoding="utf-8", newline="\n")
+    return plan
+
+
+def _fill_developer_output(path: Path, *, result: str = "rc=0 · 12 passed") -> str:
+    """developer 산출 — 결과 줄만 채운다(커맨드 줄은 빈 양식 그대로)."""
+    text = path.read_text(encoding="utf-8").replace(
+        "- 결과: <rc=0 · 실행 결과 요약>", f"- 결과: {result}",
+    ) + "\n## 산출\n- 구현 완료\n"
+    path.write_text(text, encoding="utf-8", newline="")
+    return text
+
+
+def test_developer_form_and_collect_follow_the_slot_command_over_the_repo_command(verify_env):
+    """슬롯 값(`command: A`)이 저장소 값(`command: B`)보다 먼저다 — 빈 양식·사본 안내·돌려받기가 모두 A."""
+    pm_home, slot, tickets = verify_env
+    _set_verify(
+        pm_home, slot_value=f"command: {_VERIFY_SLOT_COMMAND}",
+        repo_value=f"command: {_VERIFY_REPO_COMMAND}",
+    )
+    plan = _prepare_verify_developer(pm_home, slot, tickets, "T-7301")
+
+    form = plan.path.read_text(encoding="utf-8")
+    assert f"- 커맨드: `{_VERIFY_SLOT_COMMAND}`" in form.splitlines()
+    assert "- 결과: <rc=0 · 실행 결과 요약>" in form.splitlines()
+    assert plan.verification.value.command == _VERIFY_SLOT_COMMAND
+    note = delegate_prompt._ticket_copy_preamble(plan)
+    assert f"`{_VERIFY_SLOT_COMMAND}`" in note and _VERIFY_REPO_COMMAND not in note
+
+    _fill_developer_output(plan.path)
+    result = delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    )
+    assert result.changed is True
+
+
+def test_developer_collect_refuses_a_record_of_the_repo_command(verify_env):
+    """기록이 저장소 값 B 면 적용 명령 A 와 달라 거부한다."""
+    pm_home, slot, tickets = verify_env
+    _set_verify(
+        pm_home, slot_value=f"command: {_VERIFY_SLOT_COMMAND}",
+        repo_value=f"command: {_VERIFY_REPO_COMMAND}",
+    )
+    plan = _prepare_verify_developer(pm_home, slot, tickets, "T-7302")
+    text = _fill_developer_output(plan.path).replace(
+        f"- 커맨드: `{_VERIFY_SLOT_COMMAND}`", f"- 커맨드: `{_VERIFY_REPO_COMMAND}`",
+    )
+    plan.path.write_text(text, encoding="utf-8", newline="")
+
+    with pytest.raises(delegate_errors.DelegateError) as excinfo:
+        delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        )
+    message = str(excinfo.value)
+    assert "적용 검증 명령과 다릅니다" in message
+    assert f"기대={_VERIFY_SLOT_COMMAND!r}" in message
+
+
+def test_developer_collect_without_regression_section_passes_when_verification_is_none(verify_env):
+    """슬롯 값 `none` 은 저장소 명령을 가린다 — 빈 양식에 `## 회귀` 가 없고 돌려받기도 요구하지 않는다."""
+    pm_home, slot, tickets = verify_env
+    _set_verify(pm_home, slot_value="none", repo_value=f"command: {_VERIFY_REPO_COMMAND}")
+    plan = _prepare_verify_developer(pm_home, slot, tickets, "T-7303")
+    form = plan.path.read_text(encoding="utf-8")
+    assert "## 회귀" not in form and round_form.DEVELOPER_REGRESSION_RULE not in form
+    assert delegate_prompt_rules_note(plan) is None
+
+    _fill_developer_output(plan.path)
+    result = delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    )
+    assert result.changed is True
+
+
+def delegate_prompt_rules_note(plan):
+    from pm_engine.domain import delegate_prompt_rules
+    return delegate_prompt_rules.developer_verification_note(plan.verification)
+
+
+@pytest.mark.parametrize("final_fix", (False, True), ids=("first", "final-fix"))
+def test_unset_verification_stops_collect_without_touching_anything(verify_env, monkeypatch, final_fix):
+    """정하지 않음 — board·기록·run-dir 을 바꾸지 않고 멈춘다. 마지막 fix 라운드에서도 종결 멈춤이 아니다."""
+    pm_home, slot, tickets = verify_env
+    _set_verify(pm_home, slot_value=None, repo_value=None)
+    plan = _prepare_verify_developer(pm_home, slot, tickets, "T-7304")
+    assert "## 회귀" not in plan.path.read_text(encoding="utf-8")
+    assert "돌려받기에서 멈춘다" in delegate_prompt._ticket_copy_preamble(plan)
+    _fill_developer_output(plan.path)
+    monkeypatch.setattr(delegate_collect, "_terminal_developer_round", lambda **_kw: final_fix)
+    board_before = plan.board_path.read_bytes()
+    records_before = _record_rows(pm_home)
+
+    with pytest.raises(delegate_errors.DelegateError) as excinfo:
+        delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        )
+    assert not isinstance(excinfo.value, delegate_rounds.TerminalFixCollectError)
+    message = str(excinfo.value)
+    assert "검증 방법이 정해지지 않았습니다(저장소 app)" in message
+    assert "`pm-config verify app none`" in message
+    # `command:` 로 정한 뒤 이어 가는 길 — 빈 양식에 없던 회귀 절을 사본에 적어야 한다.
+    assert "`command:` 로 정했다면 사본 끝에 `## 회귀` 절" in message
+    assert "`rc=0` 결과)을 적은 뒤 다시 돌려받으세요" in message
+    assert plan.board_path.read_bytes() == board_before
+    assert _record_rows(pm_home) == records_before
+    assert plan.path.exists() and plan.run_dir.is_dir()
+
+    # 값을 정하면 같은 경로로 다시 돌려받는다.
+    _set_verify(pm_home, slot_value="none", repo_value=None)
+    assert delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    ).changed is True
+
+
+@pytest.mark.parametrize("command", ("python3 -m pytest tests/ -q -n auto", None), ids=("command", "no-command"))
+def test_both_developer_forms_are_pending_until_filled(command):
+    """명령을 실은 양식과 `## 회귀` 없는 양식 모두 손대지 않으면 빈 양식 그대로, 채우면 산출 있음이다."""
+    body = round_form._render_developer_round_form_body([], command)
+    assert round_form.ticket_round_body_is_pending("developer", body) is True
+    if command is None:
+        assert "## 회귀" not in body
+        filled = body.replace("<변경 내용과 이유>", "구현")
+    else:
+        assert f"- 커맨드: `{command}`" in body.splitlines()
+        filled = body.replace("- 결과: <rc=0 · 실행 결과 요약>", "- 결과: rc=0 · 3 passed")
+        # 커맨드 줄을 읽지 못하는 `## 회귀` 절은 빈 양식 그대로로 볼 수 없다.
+        broken = body.replace(f"- 커맨드: `{command}`", "- 커맨드: 깨진 줄")
+        assert round_form.ticket_round_body_is_pending("developer", broken) is False
+    assert round_form.ticket_round_body_is_pending("developer", filled) is False
+
+
+@pytest.mark.parametrize("command", ("./ci.sh < /dev/null 2>&1", "na-run tests"), ids=("redirection", "na-prefix"))
+def test_developer_collect_accepts_a_verify_command_with_shell_redirection(verify_env, command):
+    """커맨드 줄은 적용 명령과 글자 그대로 대조할 뿐이다 — 자리표시자처럼 생긴 실제 명령
+    (`<`·`>` 리다이렉션, `na` 로 시작)도 결과 줄만 채우면 돌려받는다. 빈 양식의 옛 자리표시자 커맨드는
+    적용 명령과 달라 거부된다."""
+    pm_home, slot, tickets = verify_env
+    _set_verify(pm_home, slot_value=f"command: {command}", repo_value=None)
+    plan = _prepare_verify_developer(pm_home, slot, tickets, "T-7310")
+    assert f"- 커맨드: `{command}`" in plan.path.read_text(encoding="utf-8").splitlines()
+    filled = _fill_developer_output(plan.path)
+
+    stale = filled.replace(f"- 커맨드: `{command}`", "- 커맨드: `<실행 커맨드>`")
+    plan.path.write_text(stale, encoding="utf-8", newline="")
+    with pytest.raises(delegate_errors.DelegateError, match="적용 검증 명령과 다릅니다"):
+        delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        )
+
+    plan.path.write_text(filled, encoding="utf-8", newline="")
+    assert delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    ).changed is True

@@ -300,13 +300,10 @@ def test_seed_has_no_fence_when_accepted_is_empty(pd):
     )
     assert body_no_rounds == body_with_empty_rounds
     assert review_form.PM_REVIEW_VERIFY_BLOCK not in body_no_rounds
+    # 검증 명령을 넘기지 않으면 `## 회귀` 절도 없다.
     assert body_no_rounds == (
         "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n"
         "## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n"
-        "<!-- 이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드는 백틱으로 "
-        "끝나고 결과는 rc=0 을 포함한다. -->\n"
-        "## 회귀\n- 커맨드: `<실행 커맨드>`\n"
-        "- 결과: <rc=0 · A passed / 0 failed>\n\n"
         "## DoD evidence\n- <완료 조건>: <충족 근거>\n\n"
         "## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n"
     )
@@ -354,7 +351,7 @@ def test_pending_judgment_reads_only_the_round_body(pd):
 
     # 같은 빈 양식을 다른 명세로 다시 지어도(다른 accepted 계산 입력) 판정은 그 본문 하나로 같다.
     assert round_form.ticket_round_body_is_pending(
-        "developer", round_form._render_developer_round_form_body([("F-001", None)]),
+        "developer", round_form._render_developer_round_form_body([("F-001", None)], None),
     ) is True
 
 
@@ -782,21 +779,21 @@ def test_pm_verified_evidence_problem_fails_loud_when_the_channel_is_not_given(p
 
 # ── 빈 양식 bytes 불변(accepted 0) ─────────────────────────────────────
 
-def test_accepted_zero_developer_seed_bytes_are_unchanged_from_pre_t0786(pd):
-    """구현 전 빈 양식과 accepted 0 건 빈 양식은 byte-for-byte 같다(회귀 기준점)."""
-    pre_t0786_constant = (
+def test_accepted_zero_developer_seed_bytes_are_pinned(pd):
+    """accepted 0 건 빈 양식 bytes 기준점 — 검증 명령이 있으면 `## 회귀` 커맨드 줄에 그 명령이 실린다."""
+    command_constant = (
         "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n"
         "## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n"
-        "<!-- 이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드는 백틱으로 "
-        "끝나고 결과는 rc=0 을 포함한다. -->\n"
-        "## 회귀\n- 커맨드: `<실행 커맨드>`\n"
-        "- 결과: <rc=0 · A passed / 0 failed>\n\n"
+        "<!-- 이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 "
+        "명령 그대로 두고 결과는 rc=0 을 포함한다. -->\n"
+        "## 회귀\n- 커맨드: `make check`\n"
+        "- 결과: <rc=0 · 실행 결과 요약>\n\n"
         "## DoD evidence\n- <완료 조건>: <충족 근거>\n\n"
         "## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n"
     )
     assert round_form.render_ticket_growth_section_form(
-        "developer", _with_design_waiver(""),
-    ) == pre_t0786_constant
+        "developer", _with_design_waiver(""), regression_command="make check",
+    ) == command_constant
 
 
 # ── 하위호환: 기존 disposition 블록 2구성(reviewer_role 있음/없음) ────────
@@ -1341,7 +1338,7 @@ def test_pristine_pending_round_does_not_bury_an_earlier_gap_row(pd):
     seeded = round_rules.Round(
         ordinal=3, role="developer", path=Path("03-developer.md"),
         text="## 구현 보충 (developer · 2026-08-22)\n\n"
-             + round_form._render_developer_round_form_body([("F-001", None)]),
+             + round_form._render_developer_round_form_body([("F-001", None)], "make check"),
         pending=True,
     )
     template = review_state.pm_review_verify_template(spec, [*rounds, seeded])
@@ -1402,7 +1399,7 @@ def test_pending_developer_round_is_not_part_of_the_cumulative_view(pd):
     seeded = round_rules.Round(
         ordinal=3, role="developer", path=Path("03-developer.md"),
         text="## 구현 보충 (developer · 2026-08-22)\n\n"
-             + round_form._render_developer_round_form_body([("F-001", None), ("F-002", None)]),
+             + round_form._render_developer_round_form_body([("F-001", None), ("F-002", None)], None),
         pending=True,
     )
     template = review_state.pm_review_verify_template(spec, [*rounds, seeded])

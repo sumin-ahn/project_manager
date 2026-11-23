@@ -9,6 +9,7 @@ from pm_engine.domain import delegate_errors
 from pm_engine.domain import markdown_text
 import re
 from pm_engine.domain import review_form
+from pm_engine.domain import verify_rules
 
 
 
@@ -62,6 +63,9 @@ class TicketCopyPlan(NamedTuple):
     # 값이라 사본 프리앰블이 다시 계산하지 않는다 — 프롬프트와 빈 양식이 다른 번호를 말하지 않는다.
     # 기본값이 없다: 값을 넘기지 않은 조립은 옛 프롬프트로 바뀌지 않고 TypeError 로 터진다.
     next_finding_id: str
+    # developer 준비가 해소한 적용 검증 값(검증 대상 아님이면 None · 다른 역할은 None). 빈 양식 `## 회귀`
+    # 커맨드 줄과 사본 안내가 같은 값을 쓴다(다시 해소하지 않는다). 기본값이 없는 이유는 위와 같다.
+    verification: verify_rules.Resolved | None
     # 이 준비가 속한 묶음 — 크기 1 도 묶음이라 항상 실값이다(경로·기록 행이 이 값으로 갈린다).
     cluster: str = ""
     # 이 라운드가 속한 **묶음 run-dir**(`ClusterCopyPlan.run_dir`) — 위 `run_dir` 은 이 티켓
@@ -249,11 +253,12 @@ def parse_developer_regression_record(text: str) -> DeveloperRegressionRecord:
         raise delegate_errors.DelegateError("developer 전체 회귀 결과 기록 형식이 올바르지 않습니다")
     command = command_line[len(_DEVELOPER_REGRESSION_COMMAND_PREFIX):-1].strip()
     result = result_line[len(_DEVELOPER_REGRESSION_RESULT_PREFIX):].strip()
-    for value, field in ((command, "커맨드"), (result, "결과")):
-        if not value or review_form._CONTRACT_PLACEHOLDER_RE.search(value):
-            raise delegate_errors.DelegateError(
-                f"developer 전체 회귀 {field}를 placeholder가 아닌 실값으로 기록해야 합니다"
-            )
+    # 커맨드는 호출부가 적용 검증 명령과 글자 그대로 대조한다 — 여기서 자리표시자 모양을 보면
+    # `<`·`>` 리다이렉션이나 `na` 로 시작하는 실제 명령을 거부한다. 결과 줄만 실값을 요구한다.
+    if not result or review_form._CONTRACT_PLACEHOLDER_RE.search(result):
+        raise delegate_errors.DelegateError(
+            "developer 전체 회귀 결과를 placeholder가 아닌 실값으로 기록해야 합니다"
+        )
     if not _DEVELOPER_REGRESSION_GREEN_RE.search(result):
         raise delegate_errors.DelegateError(
             "developer 전체 회귀 결과가 green이 아닙니다 — `rc=0` 관측을 기록해야 합니다"

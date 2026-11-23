@@ -11,18 +11,17 @@ from pm_engine.domain import review_form
 
 def _role_preamble(role: str, adapter_directories: Sequence[str]) -> str:
     lines = [delegate_prompt_rules._ROLE_IDENTITIES[role], delegate_prompt_rules._prohibition(adapter_directories)]
-    if role in delegate_prompt_rules.REGRESSION_SCOPE_ROLES:
-        lines.append(delegate_prompt_rules.REGRESSION_SCOPE_PREAMBLE)
     if role == review_form.INTERNAL_REVIEW_ROLE:
         lines.append(review_contract._internal_review_format_preamble())
     return "\n".join(lines)
 
 
 def _ticket_copy_preamble(plan: delegate_rounds.TicketCopyPlan) -> str:
-    """이 위임의 산출 자리 안내 — 좌표도 다음 finding ID 도 준비가 확정한 실값이다.
+    """이 위임의 산출 자리 안내 — 좌표도 다음 finding ID 도 검증 명령도 준비가 확정한 실값이다.
 
     리뷰 채널은 라운드마다 fresh 라 이전 라운드가 쓴 번호를 모른다. 빈 양식에만 값을 실으면 사본을
     열기 전에 프롬프트만 읽는 위임에서 번호가 추측이 된다 — 두 자리가 같은 값을 말해야 한다.
+    developer 준비의 검증 문단도 같은 규칙이다(빈 양식 `## 회귀` 커맨드 줄과 같은 값).
     """
     seat = (
         f"라운드 산출 기록: 이 위임의 산출은 {plan.path} **하나에만** 쓴다"
@@ -31,6 +30,10 @@ def _ticket_copy_preamble(plan: delegate_rounds.TicketCopyPlan) -> str:
         "(이전 라운드)는 **읽기 전용**이다. PM 홈 티켓은 편집하지 마라. "
         "이 파일은 응답과 별개로 종료 시 엔진이 돌려받는다."
     )
+    if plan.role == "developer":
+        verification_note = delegate_prompt_rules.developer_verification_note(plan.verification)
+        if verification_note is not None:
+            seat += "\n" + verification_note
     if not plan.next_finding_id:
         return seat
     return seat + "\nfinding ID: " + review_form.NEXT_FINDING_ID_RULE.format(

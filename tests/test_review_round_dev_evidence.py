@@ -56,6 +56,9 @@ import pytest
 
 from conftest import write_cluster_records
 from pm_engine.domain import delegate_errors
+from pm_engine.domain import verify_rules
+from pm_engine.app import review_evidence
+from _test_exec import python_argv_command
 from pm_engine.infra import pm_paths
 from pm_engine.app import round_form
 
@@ -167,7 +170,17 @@ def rounds_env(tmp_path, pd, monkeypatch):
     assert _git(slot, "commit", "-qm", "seed").returncode == 0
     sync_log: list = []
     board = _fixture_board(pd, pm_home, sync_log, monkeypatch)
+    # 슬롯은 대여 행이 없는 폴더다 — 검증 값 해소는 이 파일의 관심사(리뷰 입력의 dev 증거) 밖이라
+    # 명령 실행으로 고정한다(설계 계약이 있는 고정 수열 픽스처와 같은 조건).
+    monkeypatch.setattr(review_evidence, "delegate_verification", _command_verification)
     return pm_home, slot, tickets, board
+
+
+def _command_verification(_home, _tree):
+    return review_evidence.DelegateVerification("app", verify_rules.Resolved(
+        verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, python_argv_command("--version")),
+        verify_rules.LAYER_REPO,
+    ))
 
 
 _FIXED_ROUNDS = ("architect", "developer", "code-reviewer", "developer")

@@ -119,8 +119,6 @@ HARNESS_TABLES: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         "CLI 형식 — read 역할 임시 쓰기 자리를 여는 공개 플래그가 CLI 마다 다르다", HARNESS_NAMES),
     ('delegate_run_rules.py', '_READ_TMP_PARENT_COMPONENT_BY_HARNESS'): (
         "CLI 형식 — CLI 가 허용하는 임시 경로 부모 표기 실측값", HARNESS_NAMES),
-    ('delegate_run_rules.py', '_READ_TMP_PYTEST_REL_BY_HARNESS'): (
-        "CLI 형식 — 회귀 실행 위치 안내에 쓰는 상대 경로 표기", HARNESS_NAMES),
     ('delegate_run_rules.py', '_READ_TMP_RETARGET_EXEC_ROOT_BY_HARNESS'): (
         "CLI 형식 — 실행 root 재앵커 플래그(`-C`) 보유 여부 실측값", HARNESS_NAMES),
     ('delegate_run_rules.py', '_READ_TMP_TMP_TEMP_USE_WRITABLE_PATH_BY_HARNESS'): (
@@ -193,7 +191,7 @@ DELEGATION_AUTHORITY_SITES: dict[RegistryKey, Site] = {
 
 # 등록 총량 상한 — **축소 전용**. 새 자리를 등재하려면 다른 자리를 코드에서 지워야 한다.
 # 현재 총량과 같은 값이라 항목 추가만으로는 통과할 수 없다.
-REGISTRY_CEILING = 109
+REGISTRY_CEILING = 106
 
 # 하네스 분기 몸통에서 금지하는 효과 — 이 효과를 내면 등재 자체가 불가능하다.
 PERMISSION_EFFECT_KEYS = ("HOME", "PATH", "CWD", "PERMISSION", "SANDBOX", "MODE")
