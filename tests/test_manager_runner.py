@@ -15,7 +15,7 @@ import pytest
 
 from _manager_home import (
     git_required, install_old_generation_engine, install_previous_generation_status_engine,
-    install_slow_engine, make_pm_home, pm_config,
+    engine_script, install_slow_engine, make_pm_home, pm_config,
     remove_engine_script, set_conf_key,
 )
 
@@ -146,6 +146,18 @@ def test_a_copy_with_an_older_status_schema_is_asked_to_update_first(copied_home
     assert caught.value.kind == "old-generation"
     assert caught.value.rc == 0
     assert "schema 1" in caught.value.message
+    assert "먼저 갱신" in caught.value.message
+
+
+def test_a_copy_whose_status_json_has_no_schema_is_asked_to_update_first(copied_home):
+    engine_script(copied_home).write_text(
+        "import json\nprint(json.dumps({'repos': [], 'slots': []}))\n", encoding="utf-8")
+
+    with pytest.raises(CallError) as caught:
+        runner.status(copied_home)
+
+    assert caught.value.kind == "old-generation"
+    assert caught.value.rc == 0
     assert "먼저 갱신" in caught.value.message
 
 

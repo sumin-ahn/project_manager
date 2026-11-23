@@ -112,7 +112,7 @@ def status(pm_home: Path | str, *, with_board: bool = False, with_adapters: bool
         raise CallError(
             "not-json", f"현황 출력이 JSON 이 아니다 ({exc})",
             stderr=completed.stderr or completed.stdout, rc=completed.returncode) from exc
-    schema = document.get("schema") if isinstance(document, dict) else None
+    schema = document.get("schema")
     if not isinstance(schema, int) or schema < pm_engine.STATUS_JSON_SCHEMA:
         raise CallError(
             "old-generation",
