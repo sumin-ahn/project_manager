@@ -1,7 +1,7 @@
 import { useContext, useState } from "react";
 import type { ReactNode } from "react";
 import type { Entry } from "../App";
-import type { PreservedBranchRow, RepoRow } from "../api";
+import type { PreservedBranchRow, RepoRow, SlotRow, VerifyEffective } from "../api";
 import { rowDot } from "../lib/status";
 import SlotRemote from "../components/SlotRemote";
 import { ProjectRunContext, useCommand, useProjectRun } from "../lib/run";
@@ -28,11 +28,29 @@ const FIELD = "rounded border border-slate-200 px-1 font-mono text-[11px]";
 
 /** `repo add` 의 인자 — 이름은 위치 인자이고 나머지는 플래그다(URL 은 `--git`). */
 const REPO_ADD_FLAGS = [
-  ["--git", "git URL"], ["--test", "테스트 명령"], ["--base", "base 브랜치"],
+  ["--git", "git URL"], ["--base", "base 브랜치"],
   ["--protected", "보호 브랜치 (main,develop)"], ["--owner", "owner"], ["--user", "user"],
 ] as const;
 
 type SlotDraft = { repo: string; readonly: boolean };
+
+/** 검증 정하기 칸의 대상 — 저장소 이름 또는 슬롯 이름 원문이고, 칸은 한 번에 하나만 선다. */
+type VerifyTarget = { kind: "repo" | "slot"; name: string };
+type VerifyMethod = "command" | "none";
+
+const UNSET_BADGE = "rounded bg-amber-100 px-1 text-amber-700";
+
+/** 정하지 않음은 경고 색 글자, 값이 있으면 원문 그대로다(표기를 풀지 않는다). */
+function VerifyValue({ value }: { value: string | null }) {
+  return value === null ? <span className={UNSET_BADGE}>정하지 않음</span> : <>{value}</>;
+}
+
+const VERIFY_SOURCE_LABELS = { slot: "(슬롯 값)", repo: "(저장소 값 물려받음)" } as const;
+
+function SlotVerifyValue({ effective }: { effective: VerifyEffective }) {
+  if (effective.value === null) return <VerifyValue value={null} />;
+  return <>{effective.value}{effective.source ? ` ${VERIFY_SOURCE_LABELS[effective.source]}` : ""}</>;
+}
 
 /** 삭제 판정 사유 코드(엔진 `BRANCH_REASON_*`)의 사람 말 — 목록에 없는 코드는 코드 그대로 보인다. */
 const PRESERVED_REASON_LABELS: Record<string, string> = {
@@ -72,6 +90,9 @@ function ConfigTabBody({ remote }: { remote: Entry | undefined }) {
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
   const [harness, setHarness] = useState("");
   const [taskName, setTaskName] = useState("");
+  const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null);
+  const [verifyMethod, setVerifyMethod] = useState<VerifyMethod>("command");
+  const [verifyCommand, setVerifyCommand] = useState("");
 
   const repos = status?.repos ?? [];
   const slots = status?.slots ?? [];
@@ -92,6 +113,38 @@ function ConfigTabBody({ remote }: { remote: Entry | undefined }) {
     return argv;
   };
 
+  const openVerifyEditor = (target: VerifyTarget) => {
+    setVerifyTarget(target);
+    setVerifyMethod("command");
+    setVerifyCommand("");
+  };
+  const verifyValue = () => (verifyMethod === "none" ? "none" : `command: ${verifyCommand.trim()}`);
+  const verifyEditor = (kind: VerifyTarget["kind"]) => {
+    if (verifyTarget === null || verifyTarget.kind !== kind) return null;
+    const target = verifyTarget;
+    return (
+      <div data-testid="verify-editor" className="flex flex-wrap items-center gap-1">
+        <span className="font-medium">검증 정하기: {target.name}</span>
+        <select aria-label="검증 방법" value={verifyMethod} className={`${FIELD} w-28`}
+                onChange={(event) => setVerifyMethod(event.target.value as VerifyMethod)}>
+          <option value="command">명령 실행</option>
+          <option value="none">없음</option>
+        </select>
+        <input aria-label="검증 명령" value={verifyCommand} placeholder="예: make test"
+               disabled={verifyMethod !== "command"}
+               onChange={(event) => setVerifyCommand(event.target.value)}
+               className={`${FIELD} w-56`} />
+        <button type="button" data-testid="verify-apply"
+                disabled={busy || (verifyMethod === "command" && verifyCommand.trim() === "")}
+                onClick={() => { setVerifyTarget(null); void call(["verify", target.name, verifyValue()]); }}
+                className={PRIMARY}>정하기</button>
+        <button type="button" data-testid="verify-cancel" onClick={() => setVerifyTarget(null)}
+                className={BUTTON}>취소</button>
+      </div>
+    );
+  };
+  const verifyInherit = (slot: SlotRow) => void call(["verify", slot.slot, "inherit"]);
+
   return (
     <section data-testid="ConfigTab" className="space-y-4 px-4 py-3">
       <Section title="repo">
@@ -102,6 +155,9 @@ function ConfigTabBody({ remote }: { remote: Entry | undefined }) {
                 <td className="py-0.5 font-mono">{repo.repo}</td>
                 <td className="py-0.5 font-mono text-[11px] text-slate-500">{repo.git ?? "git 주소 없음"}</td>
                 <td className="py-0.5 text-slate-500">{repo.base ?? "base 없음"}</td>
+                <td data-testid={`repo-verify-${repo.repo}`} className="py-0.5 font-mono text-[11px]">
+                  <VerifyValue value={repo.verify} />
+                </td>
                 <td className="py-0.5">
                   <input aria-label={`${repo.repo} 보호 브랜치`} value={protectedValue(repo)}
                          onChange={(event) => setProtectedDraft(
@@ -118,12 +174,16 @@ function ConfigTabBody({ remote }: { remote: Entry | undefined }) {
                     <button type="button" data-testid={`protected-show-${repo.repo}`} disabled={busy}
                             onClick={() => void call(["repo", "protected", repo.repo])}
                             className={BUTTON}>조회</button>
+                    <button type="button" data-testid={`verify-edit-${repo.repo}`} disabled={busy}
+                            onClick={() => openVerifyEditor({ kind: "repo", name: repo.repo })}
+                            className={BUTTON}>검증 정하기</button>
                   </span>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        {verifyEditor("repo")}
         <div className="flex flex-wrap items-center gap-1">
           <input aria-label="repo 이름" value={repoName} placeholder="이름"
                  onChange={(event) => setRepoName(event.target.value)} className={`${FIELD} w-28`} />
@@ -154,7 +214,18 @@ function ConfigTabBody({ remote }: { remote: Entry | undefined }) {
                     {slot.branch ?? "브랜치 없음"}{slot.head ? ` @${slot.head.slice(0, 8)}` : ""}
                     <SlotRemote slot={slot} remote={remote} />
                   </td>
+                  <td data-testid={`slot-verify-${slot.slot}`} className="py-0.5 font-mono text-[11px]">
+                    <SlotVerifyValue effective={slot.verify_effective} />
+                  </td>
                   <td className="py-0.5 text-right">
+                    <span className="inline-flex gap-1">
+                    <button type="button" data-testid={`verify-edit-${slot.slot}`} disabled={busy}
+                            onClick={() => openVerifyEditor({ kind: "slot", name: slot.slot })}
+                            className={BUTTON}>검증 정하기</button>
+                    <button type="button" data-testid={`verify-inherit-${slot.slot}`}
+                            disabled={busy || slot.verify === null}
+                            onClick={() => verifyInherit(slot)}
+                            className={BUTTON}>물려받기</button>
                     {verdict.actions === "refresh" ? null : (
                       <button type="button" data-testid={`slot-remove-${slot.slot}`}
                               disabled={busy || verdict.actions !== "change"}
@@ -162,12 +233,14 @@ function ConfigTabBody({ remote }: { remote: Entry | undefined }) {
                               onClick={() => { setSlotDraft(null); setRemoveTarget(slot.slot); }}
                               className={BUTTON}>제거</button>
                     )}
+                    </span>
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+        {verifyEditor("slot")}
         <div className="flex items-center gap-1">
           <select aria-label="슬롯을 만들 repo" value={slotRepo} className={`${FIELD} w-40`}
                   onChange={(event) => setSlotRepo(event.target.value)}>

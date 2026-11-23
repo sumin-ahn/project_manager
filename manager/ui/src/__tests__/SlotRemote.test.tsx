@@ -5,7 +5,8 @@ import { lineageLines, remoteLines } from "../components/SlotRemote";
 const row = (patch: Partial<SlotRow>): SlotRow => ({
   slot: "work/app_1", repo: "app", state: "leased", session: "main", alive: true, role: "work",
   task: "main", branch: "task/x", head: "0af3782a1111111111111111111111111111111", parent: null,
-  children: [], stashes: 0, dirty: false, remote: null, ...patch,
+  children: [], stashes: 0, dirty: false, remote: null,
+  verify: null, verify_effective: { value: null, source: null }, ...patch,
 });
 
 describe("슬롯 브랜치 관계", () => {

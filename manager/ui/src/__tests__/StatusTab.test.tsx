@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bridge, StatusDocument } from "../api";
 import fixture from "../fixtures/status.sample.json";
 import { ProjectRunContext } from "../lib/run";
-import StatusTab, { recordLine } from "../tabs/StatusTab";
+import StatusTab, { liveTestLine, regressionLine } from "../tabs/StatusTab";
 
 const document_ = fixture as unknown as StatusDocument;
 
@@ -32,7 +32,8 @@ describe("슬롯의 원격 대조", () => {
  */
 const REGRESSION = {
   head: "e4f2436f55d79f70147d19fd65187f88fd3650be", status: "pass", rc: 0, scope: "full",
-  collected: 12882, floor: 7000, conf_anchor: "/projects/framework",
+  collected: 12882, command: "python3 -m pytest tests/ -q -n auto",
+  conf_anchor: "/projects/framework",
   ts: "2026-09-04T07:34:00+00:00",
   platforms: [{ name: "windows", command: "/projects/ops/win-qa", status: "pass", rc: 0 }],
 };
@@ -133,9 +134,9 @@ describe("현황 탭 읽기 부분", () => {
     renderTab({ light: { status: document_ }, heavy: { status: withRecords() } });
 
     const regression = screen.getByTestId("record-regression");
-    expect(regression).toHaveTextContent("회귀 pass · 12882개 수집 · 2026-09-04T07:34:00+00:00");
+    expect(regression).toHaveTextContent(
+      "회귀 pass · python3 -m pytest tests/ -q -n auto · 2026-09-04T07:34:00+00:00");
     expect(regression).not.toHaveAttribute("open");                   // 원문은 열어야 나온다
-    // 라이브 시험은 하한이 없는 기록이라 수집 수를 `n` 에서 고른다(값 이름이 다르고 판정은 그대로다).
     expect(screen.getByTestId("record-live-test"))
       .toHaveTextContent("라이브 시험 pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
     // 접힌 상세 안에는 엔진 원문이 그대로 있다(요약이 지운 값을 잃지 않는다).
@@ -211,21 +212,21 @@ describe("task 가 쥔 슬롯", () => {
 });
 
 describe("기계 기록 한 줄", () => {
-  it("판정·수집 수·시각을 그 순서로 잇는다 — 넘긴 하한은 적지 않는다", () => {
-    expect(recordLine(REGRESSION)).toBe("pass · 12882개 수집 · 2026-09-04T07:34:00+00:00");
-    expect(recordLine(LIVE_TEST)).toBe("pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
+  it("회귀 줄은 판정·명령·시각이다 — 수집 수가 실려 있어도 보이지 않는다", () => {
+    expect(regressionLine(REGRESSION))
+      .toBe("pass · python3 -m pytest tests/ -q -n auto · 2026-09-04T07:34:00+00:00");
+    expect(regressionLine(REGRESSION)).not.toContain("수집");
   });
 
-  it("수집 수가 하한에 못 미치면 그 사실을 적는다", () => {
-    expect(recordLine({ ...REGRESSION, collected: 6999 }))
-      .toBe("pass · 6999개 수집 (하한 7000 미달) · 2026-09-04T07:34:00+00:00");
-    expect(recordLine({ ...REGRESSION, collected: 7000 }))
-      .toBe("pass · 7000개 수집 · 2026-09-04T07:34:00+00:00");
+  it("라이브 시험 줄은 판정·실행 수(n)·시각이다 — 함께 실린 command·collected 는 쓰지 않는다", () => {
+    expect(liveTestLine(LIVE_TEST)).toBe("pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
+    expect(liveTestLine({ ...LIVE_TEST, command: "make live", collected: 99 }))
+      .toBe("pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
   });
 
-  it("없는 값은 자리를 비운다 — 하한 없이 남은 옛 회귀 기록", () => {
-    expect(recordLine({ head: "abc", status: "pass", rc: 0, scope: "full",
-                        ts: "2026-07-22T03:35:31+00:00" }))
+  it("명령 없는 옛 회귀 기록은 그 자리를 비운다", () => {
+    expect(regressionLine({ head: "abc", status: "pass", rc: 0, scope: "full",
+                            ts: "2026-07-22T03:35:31+00:00" }))
       .toBe("pass · 2026-07-22T03:35:31+00:00");
   });
 });

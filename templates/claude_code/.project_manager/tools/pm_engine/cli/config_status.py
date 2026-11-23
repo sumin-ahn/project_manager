@@ -32,6 +32,7 @@ from pm_engine.infra import pool_store
 from pm_engine.infra import task_store
 from pm_engine.infra import upstream_git
 from pm_engine.infra import worktree_git
+import pm_engine
 import pm_engine.app.worktree_pool
 
 
@@ -127,7 +128,7 @@ def _slot_git_summary(status: dict, *, readonly: bool = False) -> str:
 # `--with-board`(티켓·lint·통과 조건 기록)와 `--with-adapters`(어댑터 판정·diff·기능 표)가 무거운
 # 절을 붙인다. 기본 호출은 board 집계(`app.board_dashboard.status_snapshot`)를 실행하지 않는다(티켓 파일을 읽지 않는다).
 # 스키마 2: `repos[]` 의 `test_cmd` 가 `verify` 로 바뀌고 `slots[]` 에 `verify`·`verify_effective` 가 붙었다.
-STATUS_JSON_SCHEMA = 2
+# 번호의 단일 진실은 `pm_engine.STATUS_JSON_SCHEMA` 다(관리자가 읽는다).
 
 
 def _write_machine_line(text: str) -> None:
@@ -420,7 +421,7 @@ def _status_json_document(home, args, *, source_root: Path | None,
     remote = (_status_json_remote(home, leases, git_runner)
               if getattr(args, "with_remote", False) else None)
     return {
-        "schema": STATUS_JSON_SCHEMA,
+        "schema": pm_engine.STATUS_JSON_SCHEMA,
         "engine_rev": engine_rev,
         "pm_home": str(home.root.resolve()),
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),

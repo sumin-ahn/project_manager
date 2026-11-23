@@ -1,7 +1,8 @@
 """프로젝트 실행기 — 등록된 PM 홈의 사본을 부르고, local.conf 두 키를 읽는다.
 
 부르는 것은 `pm-config status --json` 하나다([[ADR-0098]]). 옛 버전 사본(`--json` 미지원·
-`pm_config.py` 부재)은 호환 분기 없이 실패 그대로 올라가 화면에서 "먼저 갱신" 이 된다.
+`pm_config.py` 부재, 또는 `schema` 가 번들 엔진의 `STATUS_JSON_SCHEMA` 보다 낮은 문서)은 호환 분기 없이
+`old-generation` 으로 올라가 화면에서 "먼저 갱신" 이 된다.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pm_engine
 from pm_engine.domain import upstream_rules
 from pm_engine.infra import conf_store
 
@@ -105,8 +107,16 @@ def status(pm_home: Path | str, *, with_board: bool = False, with_adapters: bool
             "이 사본의 엔진은 `status --json` 을 모른다 — 먼저 갱신하라.",
             stderr=completed.stderr, rc=completed.returncode)
     try:
-        return json.loads(completed.stdout)
+        document = json.loads(completed.stdout)
     except json.JSONDecodeError as exc:
         raise CallError(
             "not-json", f"현황 출력이 JSON 이 아니다 ({exc})",
             stderr=completed.stderr or completed.stdout, rc=completed.returncode) from exc
+    schema = document.get("schema")
+    if not isinstance(schema, int) or schema < pm_engine.STATUS_JSON_SCHEMA:
+        raise CallError(
+            "old-generation",
+            f"이 사본의 현황 JSON 은 schema {schema} 이다. 화면이 읽는 것은 "
+            f"schema {pm_engine.STATUS_JSON_SCHEMA} 이니 먼저 갱신하라.",
+            stderr=completed.stderr, rc=completed.returncode)
+    return document

@@ -1,4 +1,4 @@
-"""구성 탭·행 동작의 명령 사이클 — 실 PM 홈 + 실 bare 로 14개를 브리지로 돌린다 (T-0913 AT-001).
+"""구성 탭·행 동작의 명령 사이클 — 실 PM 홈 + 실 bare 로 17개 명령을 브리지로 돌린다 (T-0913 AT-001).
 
 가짜 runner 없이 **실물**로 잰다: `pm_import --new` 로 만든 PM 홈, `git clone --bare` 로 만든
 로컬 bare, 그리고 화면이 부르는 것과 같은 `Api.run(path, argv)` 서브프로세스.
@@ -9,8 +9,10 @@
     repo add → task new → worktree add → alloc → task prefix → release(거부) → release
     → task end → task reopen → worktree remove → prune-stale
 
+검증 값 쓰기 세 형식(저장소 값·슬롯 값·`inherit`)은 `task todo` 와 `release` 사이에 돈다.
+
 검사 다섯:
-  1. 14개 명령이 **실제 인자 형식 그대로** 통과한다(이름은 위치 인자·URL 은 `--git` 플래그).
+  1. 17개 명령이 **실제 인자 형식 그대로** 통과한다(이름은 위치 인자·URL 은 `--git` 플래그).
   2. 단계마다 기록이 바뀐다 — 판정은 관리자가 아니라 `status --json` 의 repos·slots·tasks 다.
   3. 엔진의 거부(승인 없음·task 없음·남의 task 반납)는 rc 와 문구가 원문 그대로 올라온다.
   4. 승인 토큰은 인자로 준 값뿐이다 — 브리지가 붙여 주는 자리가 없어 없으면 그대로 거부된다.
@@ -39,6 +41,7 @@ REPO_NAME = "app"
 TASK = "t1"
 OTHER_TASK = "other"
 PREFIX = "dm"
+VERIFY_COMMAND = "command: make test"
 
 
 class Cycle:
@@ -103,6 +106,10 @@ def cycle(tmp_path_factory) -> Cycle:
     # 열린 todo — 화면에서 등록하고 화면에서 닫는다(등록 전에는 엔진이 파일 쓰기를 거부한다).
     run.run("task todo", ["task", "todo", "add", TASK, "화면에서 등록한 할 일"])
     slot = _work_slot(run.steps["alloc"]["status"])
+    # 검증 값 쓰기 세 형식 — 저장소 값은 공백이 든 한 토큰이다(표기 검사는 엔진이 한다).
+    run.run("verify repo", ["verify", REPO_NAME, VERIFY_COMMAND])
+    run.run("verify slot", ["verify", slot, "none"])
+    run.run("verify inherit", ["verify", slot, "inherit"])
     run.run("release other task", ["release", slot, "--task", OTHER_TASK])
     run.run("release", ["release", slot, "--task", TASK])
     # 열린 채 남은 기록을 닫는 자리 — 이 사이클의 task 는 이미 닫혀 있어 바꿀 것이 없다(무해).
@@ -119,11 +126,11 @@ def cycle(tmp_path_factory) -> Cycle:
     return run
 
 
-# ── ① 14개 명령이 실제 인자 형식으로 통과한다 ────────────────────────────────
+# ── ① 17개 명령이 실제 인자 형식으로 통과한다 ────────────────────────────────
 
 
 def test_every_command_of_the_screen_runs_through_the_bridge(cycle):
-    """화면이 부르는 15개가 전부 실제 인자 형식으로 통과했다 — 허용 목록이 정상 명령을 막지 않는다."""
+    """화면이 부르는 17개가 전부 실제 인자 형식으로 통과했다 — 허용 목록이 정상 명령을 막지 않는다."""
     called = {matched_command(step["argv"]) for step in cycle.steps.values()}
 
     assert called == set(ALLOWED_COMMANDS)
@@ -150,6 +157,30 @@ def test_repo_protected_set_changes_the_record_column(cycle):
     row = next(row for row in cycle.steps["repo protected set"]["status"]["repos"]
                if row["repo"] == REPO_NAME)
     assert row["protected"] == "main"
+
+
+def test_verify_is_set_on_the_repo_overridden_by_the_slot_and_inherited_back(cycle):
+    """저장소 값 정하기, 슬롯 값 덮기, 물려받기 — 단계마다 직후 현황의 값이 엔진 해소대로다."""
+    def rows(step_name: str) -> tuple[dict, dict]:
+        step = cycle.steps[step_name]
+        assert step["rc"] == 0, step["stderr"]
+        document = step["status"]
+        repo = next(row for row in document["repos"] if row["repo"] == REPO_NAME)
+        return repo, _slots(document)[_work_slot(document)]
+
+    repo, slot = rows("verify repo")
+    assert repo["verify"] == VERIFY_COMMAND
+    assert slot["verify"] is None
+    assert slot["verify_effective"] == {"value": VERIFY_COMMAND, "source": "repo"}
+
+    repo, slot = rows("verify slot")
+    assert repo["verify"] == VERIFY_COMMAND
+    assert slot["verify"] == "none"
+    assert slot["verify_effective"] == {"value": "none", "source": "slot"}
+
+    repo, slot = rows("verify inherit")
+    assert slot["verify"] is None
+    assert slot["verify_effective"] == {"value": VERIFY_COMMAND, "source": "repo"}
 
 
 # ── ② 기록 변화 — 판정은 status --json 이 낸다 ───────────────────────────────

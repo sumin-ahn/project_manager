@@ -74,6 +74,25 @@ print("사용법: local_conf.py [--keys [--json]]", file=sys.stderr)
 raise SystemExit(2)
 '''
 
+# 현황 JSON 이 한 버전 앞선(schema 1) 실제 등가물 — `status --json` 을 rc 0 으로 내지만 저장소 행은
+# 옛 `test_cmd` 칸이고 슬롯 행에 검증 칸이 없다.
+PREVIOUS_GENERATION_STATUS_SCRIPT = '''#!/usr/bin/env python3
+"""한 버전 앞선 pm_config.py — `status --json` 이 schema 1 문서를 낸다."""
+import json
+import sys
+
+if sys.argv[1:3] == ["status", "--json"]:
+    print(json.dumps({
+        "schema": 1,
+        "repos": [{"repo": "app", "prefix": None, "git": None, "base": None, "protected": None,
+                   "test_cmd": None, "area_owner": None}],
+        "slots": [], "tasks": [], "harnesses": [], "preserved_branches": [],
+    }, ensure_ascii=False))
+    raise SystemExit(0)
+print("사용법: pm_config.py status --json", file=sys.stderr)
+raise SystemExit(2)
+'''
+
 
 def _run(argv: list[str], *, cwd: Path | None = None,
          env: dict | None = None) -> subprocess.CompletedProcess:
@@ -236,6 +255,11 @@ def engine_script(pm_home: Path) -> Path:
 def install_old_generation_engine(pm_home: Path) -> None:
     """실패 형태 ①: 서브커맨드는 있으나 `--json` 을 모른다(rc 2)."""
     engine_script(pm_home).write_text(OLD_GENERATION_SCRIPT, encoding="utf-8")
+
+
+def install_previous_generation_status_engine(pm_home: Path) -> None:
+    """실패 형태 ③: `status --json` 은 답하지만 문서가 schema 1 이다(rc 0)."""
+    engine_script(pm_home).write_text(PREVIOUS_GENERATION_STATUS_SCRIPT, encoding="utf-8")
 
 
 def remove_engine_script(pm_home: Path) -> None:

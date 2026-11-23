@@ -8,30 +8,28 @@ import StatusDot from "../components/StatusDot";
 import StatusRowActions, { holderLabel, SlotTableAllocate, TaskSlotAllocate, TaskTodoList }
   from "../components/StatusRowActions";
 
-/**
- * 기계 기록 한 줄 — 판정(`status`) · 수집 수 · 시각. 값은 엔진 sidecar 그대로 고르고 여기서
- * 다시 계산하지 않는다. 회귀는 `collected`, 라이브 시험은 `n` 이라 이름만 다르다.
- *
- * 하한(`floor`)은 **수집 수가 그에 못 미칠 때만** 붙는다 — 넘긴 하한은 사람이 읽을 것이 없고,
- * 미달은 그 자체가 봐야 할 사실이다. 수집 수가 없는 옛 기록은 그 자리를 비운 채 나머지를 낸다.
- */
-export function recordLine(record: Record<string, unknown>): string {
-  const collected = record.collected ?? record.n;
-  const short = record.floor != null && collected != null
-    && Number(collected) < Number(record.floor);
-  const counted = collected == null ? null
-    : short ? `${collected}개 수집 (하한 ${record.floor} 미달)` : `${collected}개 수집`;
-  return [record.status, counted, record.ts]
-    .filter((part) => part != null).map(String).join(" · ");
+/** 기록 값을 ` · ` 로 잇는다 — 없는 값은 자리를 비운다. 값은 엔진 기록 그대로고 다시 계산하지 않는다. */
+function joinParts(parts: unknown[]): string {
+  return parts.filter((part) => part != null).map(String).join(" · ");
+}
+
+/** 회귀 줄 — 판정(`status`) · 명령(`command`) · 시각. 수집 수와 하한은 보이지 않는다. */
+export function regressionLine(record: Record<string, unknown>): string {
+  return joinParts([record.status, record.command, record.ts]);
+}
+
+/** 라이브 시험 줄 — 판정 · 실행 수(`n`) · 시각. 함께 실린 회귀 필드(`command`·`collected`)는 쓰지 않는다. */
+export function liveTestLine(record: Record<string, unknown>): string {
+  return joinParts([record.status, record.n == null ? null : `${record.n}개 수집`, record.ts]);
 }
 
 /** 그 기록 한 줄 + 접힌 원문 — 원문은 열어야 나오고, 접힌 채로는 한 줄만 자리를 쓴다. */
-function MachineRecord({ name, label, record }:
-  { name: string; label: string; record: Record<string, unknown> }) {
+function MachineRecord({ name, label, line, record }:
+  { name: string; label: string; line: string; record: Record<string, unknown> }) {
   return (
     <details data-testid={`record-${name}`}>
       <summary className="cursor-default text-slate-600">
-        {label} {recordLine(record)}
+        {label} {line}
       </summary>
       <pre className="mt-1 whitespace-pre-wrap bg-slate-50 p-2 font-mono text-[11px] text-slate-500">
         {JSON.stringify(record, null, 2)}
@@ -65,10 +63,12 @@ export default function StatusTab({ light, heavy, remote }:
           <p className="text-slate-500">{heavy?.error ? `보드를 읽지 못했습니다 — ${heavy.error.message}` : "선택 시 1회 조회"}</p>
         )}
         {board?.regression != null && (
-          <MachineRecord name="regression" label="회귀" record={board.regression} />
+          <MachineRecord name="regression" label="회귀" line={regressionLine(board.regression)}
+                         record={board.regression} />
         )}
         {board?.live_test != null && (
-          <MachineRecord name="live-test" label="라이브 시험" record={board.live_test} />
+          <MachineRecord name="live-test" label="라이브 시험" line={liveTestLine(board.live_test)}
+                         record={board.live_test} />
         )}
       </section>
 

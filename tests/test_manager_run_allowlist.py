@@ -28,7 +28,7 @@ from manager.bridge_run import (
 REPO = Path(__file__).resolve().parents[1]
 REPO_NAME = "app"
 
-# 화면이 실제로 만드는 argv 15개(구성 탭·행 동작이 내는 것과 같은 형식).
+# 화면이 실제로 만드는 argv 17개(구성 탭·행 동작이 내는 것과 같은 형식).
 SCREEN_ARGV: dict[tuple[str, ...], list[str]] = {
     ("status",): ["status", "--json"],
     ("repo", "list"): ["repo", "list"],
@@ -46,6 +46,7 @@ SCREEN_ARGV: dict[tuple[str, ...], list[str]] = {
     ("task", "end"): ["task", "end", "t1"],
     ("task", "reopen"): ["task", "reopen", "t1"],
     ("task", "todo"): ["task", "todo", "add", "t1", "할 일 한 줄"],
+    ("verify",): ["verify", REPO_NAME, "command: make test"],
 }
 
 # 화면에 자리가 없는 것들 — 다른 탭이 부르는 명령(`update`·`upstream`·`sync-adapter-config`)과
@@ -106,7 +107,7 @@ def no_spawn(monkeypatch):
 
 
 def test_the_allowlist_is_a_set_of_leading_token_tuples(api):
-    assert len(ALLOWED_COMMANDS) == 16
+    assert len(ALLOWED_COMMANDS) == 17
     assert ("whoami",) not in ALLOWED_COMMANDS      # 부르는 곳 없는 명령을 두지 않는다
     assert all(isinstance(command, tuple) for command in ALLOWED_COMMANDS)
     # 한 명령에 두 낱말이 필요한 것과 한 낱말짜리가 같은 집합에 있다.
@@ -115,7 +116,7 @@ def test_the_allowlist_is_a_set_of_leading_token_tuples(api):
 
 
 def test_the_screen_argv_of_all_commands_passes_the_check():
-    """정상 명령이 막히지 않는다 — 16개 각각의 실제 인자 형식으로 맞춘다."""
+    """정상 명령이 막히지 않는다 — 17개 각각의 실제 인자 형식으로 맞춘다."""
     assert set(SCREEN_ARGV) == set(ALLOWED_COMMANDS)
     for command, argv in SCREEN_ARGV.items():
         assert matched_command(argv) == command, argv
@@ -141,6 +142,20 @@ def test_release_stays_in_the_list_because_the_screen_calls_it(api, pm_home, spa
     assert "error" not in response          # 거절이 아니라 사본이 답한 자리다
     assert spawned, "허용 목록을 지났는데 서브프로세스가 뜨지 않았다"
     assert spawned[0][-4:] == argv
+
+
+def test_a_verify_value_reaches_the_copy_as_one_token(api, pm_home, spawned, tmp_path):
+    """공백이 든 검증 값이 한 토큰으로 사본에 닿고 저장소 칸에 쓰인다 — 복사본에서 돌려 모듈 홈을 지킨다."""
+    home = tmp_path / "demo"
+    shutil.copytree(pm_home, home, symlinks=True)
+    argv = SCREEN_ARGV[("verify",)]
+
+    response = api.run(str(home), argv)
+
+    assert response["rc"] == 0, response["stderr"]
+    assert spawned[0][-3:] == argv
+    row = next(row for row in api.status(str(home))["repos"] if row["repo"] == REPO_NAME)
+    assert row["verify"] == "command: make test"
 
 
 def test_the_first_token_alone_does_not_open_the_family(api, pm_home, no_spawn):
