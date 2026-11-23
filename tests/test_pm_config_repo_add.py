@@ -138,8 +138,8 @@ class GitFake:
         return 0, ""
 
 
-def _args(name="svc", git="git@h:me/svc.git", test=None, owner="me", base=None):
-    return argparse.Namespace(name=name, git=git, test=test, owner=owner, base=base)
+def _args(name="svc", git="git@h:me/svc.git", owner="me", base=None):
+    return argparse.Namespace(name=name, git=git, owner=owner, base=base)
 
 
 def _config_call(gitr):

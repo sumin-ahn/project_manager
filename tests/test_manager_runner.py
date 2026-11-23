@@ -107,7 +107,7 @@ def test_unset_upstream_is_none(copied_home):
 def test_status_returns_the_engine_document(pm_home):
     document = runner.status(pm_home)
 
-    assert document["schema"] == 1
+    assert document["schema"] == 2
     assert document["pm_home"] == str(pm_home.resolve())
     assert {"slots", "tasks", "git", "repos", "harnesses", "conf"} <= set(document)
 

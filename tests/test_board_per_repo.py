@@ -533,10 +533,42 @@ def test_parse_areas_area_owner_schema_maps_column(board):
 
 
 def test_areas_columns_canonical_includes_area_owner(board):
-    """canonical 칼럼 순서 끝에 area_owner 가 추가됐다 (스키마 진화·T-0161)."""
+    """canonical 칼럼 순서 — area_owner(T-0161) 뒤 끝에 verify(저장소 층 검증 값·T-1069)."""
     assert areas_rules._AREAS_COLUMNS == (
         "repo", "prefix", "git", "test_cmd", "owner", "base", "protected",
-        "area_owner")
+        "area_owner", "verify")
+
+
+def test_areas_append_new_file_writes_nine_columns_with_empty_verify(board):
+    """새 파일 등록은 9열 머리와 9칸 행을 쓰고 `verify` 칸은 비운다(검증 값은 `pm-config verify` 만)."""
+    home = pm_paths.home_at(board.REPO)
+    areas_registry.areas_append(home, "", "", "me", repo="svc", git="git@h:me/svc.git",
+                                base="main")
+    lines = [ln for ln in pm_paths.areas_file(home).read_text(encoding="utf-8").splitlines()
+             if ln.startswith("|")]
+    assert lines[0] == ("| repo | prefix | git | test_cmd | owner | base | protected | "
+                        "area_owner | verify |")
+    assert lines[1] == "|---|---|---|---|---|---|---|---|---|"
+    assert len(areas_rules._split_areas_row(lines[2])) == 9
+    _header, rows = areas_store._parse_areas(home)
+    assert rows[0]["repo"] == "svc" and rows[0]["verify"] == ""
+
+
+def test_nine_cell_row_under_an_eight_column_header_keeps_both_names(board):
+    """8열 머리 파일에 붙인 9칸 행은 canonical 순서로 읽힌다 — `verify` 빈 값, `test_cmd` 는 그 값."""
+    home = pm_paths.home_at(board.REPO)
+    pm_paths.areas_file(home).write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        "| old |  | git@h:me/old.git | make old | me | main |  | me |\n", encoding="utf-8")
+    areas_registry.areas_append(home, "", "", "me", repo="svc", git="git@h:me/svc.git",
+                                test_cmd="make svc", base="main")
+    _header, rows = areas_store._parse_areas(home)
+    by_repo = {row["repo"]: row for row in rows}
+    assert by_repo["svc"]["verify"] == "" and by_repo["svc"]["test_cmd"] == "make svc"
+    assert "verify" not in by_repo["old"] and by_repo["old"]["test_cmd"] == "make old"
+    assert areas_store._repo_verify(home, "svc") is None
+    assert areas_store._repo_verify(home, "old") is None
 
 
 def test_repo_area_owner_resolves_from_areas(board):

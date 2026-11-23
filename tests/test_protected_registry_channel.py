@@ -207,9 +207,9 @@ def _protected_args(name, value=None):
     return argparse.Namespace(name=name, value=value)
 
 
-def _add_args(name="svc", git="git@h:me/svc.git", test=None, owner="me",
+def _add_args(name="svc", git="git@h:me/svc.git", owner="me",
               base=None, protected=None, user="alice"):
-    return argparse.Namespace(name=name, git=git, test=test, owner=owner,
+    return argparse.Namespace(name=name, git=git, owner=owner,
                               base=base, protected=protected, user=user)
 
 
@@ -828,15 +828,26 @@ def test_protected_bad_repo_name_rejected(pc, monkeypatch, board, tmp_path, caps
 # ════════════════════════════════════════════════════════════════════════
 
 def test_repo_list_renders_registry_columns(pc, board, capsys):
-    """등록 repo 표에 repo·prefix·base·protected·test_cmd·area_owner 가 나온다."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_CANONICAL_AREAS, encoding="utf-8")
+    """등록 repo 표에 repo·prefix·base·protected·verify·area_owner 가 나온다(T-1069).
+
+    `test_cmd` 열은 보이지 않고, 빈 `verify` 는 `(정하지 않음)` 으로 밝힌다.
+    """
+    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| service-a | PAY | git@x:a.git | old-a | alice | develop | main | alice | command: make check |\n"
+        "| service-b | ACC | git@x:b.git | old-b | bob | main |  | bob |  |\n",
+        encoding="utf-8")
     rc = config_repo.cmd_repo_list(pm_paths.home_at(pc.REPO), argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
-    for column in ("repo", "prefix", "base", "protected", "test_cmd", "area_owner"):
-        assert column in out
+    header = out.splitlines()[0].split()
+    assert header == ["repo", "prefix", "git", "base", "protected", "verify", "area_owner"]
     assert "service-a" in out and "service-b" in out
-    assert "develop" in out and "pytest -q" in out
+    assert "develop" in out and "command: make check" in out
+    row_b = next(line for line in out.splitlines() if line.startswith("service-b"))
+    assert "(정하지 않음)" in row_b
+    assert "old-a" not in out and "old-b" not in out
 
 
 def test_repo_list_marks_empty_protected_as_default(pc, board, capsys):

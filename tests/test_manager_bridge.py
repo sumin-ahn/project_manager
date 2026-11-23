@@ -112,7 +112,7 @@ def test_folder_choice_and_cancel(api, picked, pm_home):
 def test_status_is_the_engine_document_unwrapped(api, pm_home):
     response = api.status(str(pm_home))
 
-    assert response["schema"] == 1
+    assert response["schema"] == 2
     assert "error" not in response
     assert "ok" not in response and "data" not in response
 

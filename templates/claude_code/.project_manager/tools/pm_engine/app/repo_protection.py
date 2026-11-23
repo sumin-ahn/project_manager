@@ -97,11 +97,11 @@ def _protected_push_check_config(home,
 
 
 def _default_test_cmd(home) -> str:
-    """worktree add 빌드명령 프롬프트의 최종 대체 값 — local.conf 또는 `python_env` 기본.
+    """`_resolve_repo_test_cmd` 의 최종 대체 값 — local.conf 또는 `python_env` 기본.
 
+    보호 push 통과 조건(`_protected_push_check_config`)이 쓰는 옛 해소이고 1-6 이 옮긴다.
     regression._test_cmd 의 최종 대체 레이어(`local_config().get("test.cmd") or "pytest -q"`)와
-    같은 방식. `_resolve_repo_test_cmd` 의 마지막 레이어(areas 미등록·빈 값일 때)다 —
-    프롬프트 표시값 resolve 의 대체 동작.
+    같은 방식이고, `_resolve_repo_test_cmd` 의 마지막 레이어(areas 미등록·빈 값일 때)다.
     """
     configured = _local_conf_test_cmd(home)
     if configured:
@@ -110,15 +110,13 @@ def _default_test_cmd(home) -> str:
 
 
 def _resolve_repo_test_cmd(home, repo: str) -> str:
-    """프롬프트 `[기본: <X>]` 의 X — 그 repo 가 Enter 시 실제로 대신 쓸 test_cmd.
+    """그 repo 의 test_cmd — 보호 push 통과 조건(`_protected_push_check_config`)이 쓰는 옛 해소.
 
-    regression._test_cmd 의 해소 체인을 *그 repo 한정으로* 재현한다 (areas 파서
-    `areas_store._parse_areas`/`_areas_row_for_prefix` 재사용):
+    1-6 이 새 해소(`verification.resolve`)로 옮긴다. regression._test_cmd 의 해소 체인을 *그 repo
+    한정으로* 재현한다 (areas 파서 `areas_store._parse_areas`/`_areas_row_for_prefix` 재사용):
       1. **활성 repo 의 areas.md test_cmd** — 그 repo(=prefix)의 레지스트리 행에 비어
          있지 않은 `test_cmd` 가 있으면 그것(per-repo 스택·`go test ./...` 등).
       2. **최종 대체 동작** — areas 미등록·빈 값이면 `local.conf test.cmd` 또는 `pytest -q`.
-    (활성 슬롯 레이어는 새 슬롯 생성 *전* 시점이라 표시에 무의미 — 생략.) 빈입력(Enter) 시 슬롯에 안 박고(None) 이 체인을 대신 씀을 투명하게
-    보여주는 게 목적이다(must-fix 1 — 슬롯이 areas 보다 우선이라 잘못 덮으면 안 됨).
     """
     _header, rows = areas_store._parse_areas(home)
     for row in rows:

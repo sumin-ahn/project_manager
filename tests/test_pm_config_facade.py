@@ -203,7 +203,7 @@ class FakeWorktreePool:
             super().__init__(f"슬롯 {slot!r} 은 readonly 공유 슬롯이라 `{op}` 를 거부한다")
 
     def __init__(self, *, leases=None, release_raises=None, force_returns="present",
-                 set_test_raises=None, live_branches=None, reconcile=None,
+                 live_branches=None, reconcile=None,
                  alloc_returns=None, alloc_raises=None, task_record="__unset__",
                  end_task_result=None, validate_raises=False,
                  set_prefix_result="__unset__", tasks=None, slot_git=None,
@@ -220,7 +220,6 @@ class FakeWorktreePool:
         self.calls: list[tuple] = []
         self._release_raises = release_raises   # 예외 클래스 또는 None
         self._force_returns = force_returns     # "present" → Lease, "absent" → None
-        self._set_test_raises = set_test_raises  # set_test_cmd 가 던질 예외 클래스 또는 None
         # alloc(T-0354) — 반환할 FakeLease(또는 slot 문자열) / 던질 예외 클래스.
         self._alloc_returns = alloc_returns
         self._alloc_raises = alloc_raises
@@ -291,12 +290,6 @@ class FakeWorktreePool:
         self.calls.append(("install_protected_hook", repo, list(protected)))
         self.last_protected_check = (check_mode, test_cmd)
         return True
-
-    def set_test_cmd(self, slot, cmd):
-        self.calls.append(("set_test_cmd", slot, cmd))
-        if self._set_test_raises is not None:
-            raise self._set_test_raises(slot)
-        return FakeLease(slot=slot, repo="r", test_cmd=cmd)
 
     def slot_path(self, slot):
         self.calls.append(("slot_path", slot))
@@ -960,9 +953,8 @@ def test_upstream_set_missing_conf_skips_network(pc, tmp_path, monkeypatch, caps
 # owner 기본값 "me" — 이 헬퍼를 쓰는 테스트는 owner *해소* 를 검증하지 않는다(base/clone/hook/
 # name/routing 대상). owner 미해소 fail-loud(ADR-0040 D1)는 owner=None 을 *명시* 하는 전용
 # 테스트(test_repo_add_unbound_session_owner_fail_loud_no_side_effects)가 친다.
-def _repo_add_args(pc, name="svc", git="git@h:me/svc.git", test="pytest -q", owner="me",
-                   base=None):
-    return argparse.Namespace(name=name, git=git, test=test, owner=owner, base=base)
+def _repo_add_args(pc, name="svc", git="git@h:me/svc.git", owner="me", base=None):
+    return argparse.Namespace(name=name, git=git, owner=owner, base=base)
 
 
 def _clone_argv(gitr):
@@ -981,18 +973,17 @@ def test_repo_add_registers_areas_and_clones(monkeypatch, pc, tmp_path):
     repos = tmp_path / ".repos"
     bind_board(monkeypatch, board)
     rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO),
-        _repo_add_args(pc, name="svc", git="git@h:me/svc.git", test="pytest -q",
-                       owner="me"),
+        _repo_add_args(pc, name="svc", git="git@h:me/svc.git", owner="me"),
          clone_runner=gitr, repos_dir=repos,
     )
     assert rc == 0
-    # areas_append — per-repo 스키마(repo/git/test_cmd/base) 로 호출.
+    # areas_append — per-repo 스키마(repo/git/base) 로 호출. 검증 값은 넘기지 않는다(T-1069).
     assert len(board.append_calls) == 1
     call = board.append_calls[0]
     assert call["prefix"] == ""     # repo명 자동 채움 폐지 — prefix 는 빈 값(ADR-0042·T-0237)
     assert call["repo"] == "svc"
     assert call["git"] == "git@h:me/svc.git"
-    assert call["test_cmd"] == "pytest -q"
+    assert call["test_cmd"] is None
     assert call["owner"] == "me"
     assert call["base"] == ""   # base 미지정 + symbolic-ref (0,"") → 빈 base(미해소·현행 대체)
     # git clone --bare <url> .repos/svc.git (base 해소 git 호출과 섞여 있을 수 있음).
@@ -1013,7 +1004,7 @@ def test_repo_add_passes_explicit_user_as_area_owner(monkeypatch, pc, tmp_path):
     board = FakeBoard(registered=())
     gitr = FakeGitRecorder(rc=0)
     repos = tmp_path / ".repos"
-    args = argparse.Namespace(name="svc", git="git@h:me/svc.git", test="pytest -q",
+    args = argparse.Namespace(name="svc", git="git@h:me/svc.git",
                               owner="me", base=None, user="alice")
     bind_board(monkeypatch, board)
     rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO), args,  clone_runner=gitr, repos_dir=repos)
@@ -1034,7 +1025,7 @@ def test_repo_add_area_owner_falls_back_to_default_user(pc, tmp_path, monkeypatc
     gitr = FakeGitRecorder(rc=0)
     repos = tmp_path / ".repos"
     # owner="me"(registrant) — 이 테스트는 area_owner 대체만 검증(owner 해소는 별개·overload 금지).
-    args = argparse.Namespace(name="svc", git="git@h:me/svc.git", test="pytest -q",
+    args = argparse.Namespace(name="svc", git="git@h:me/svc.git",
                               owner="me", base=None)  # user 속성 부재 → getattr None → _default_user
     bind_board(monkeypatch, board)
     rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO), args,  clone_runner=gitr, repos_dir=repos)
@@ -1574,17 +1565,17 @@ _SVC_BASE = {"svc": "main"}
 
 
 def test_worktree_add_calls_create_slot(pc, monkeypatch, capsys):
-    """worktree add <repo> → worktree_pool.create_slot(repo, test_cmd=None, base=<등록 base>)."""
+    """worktree add <repo> → worktree_pool.create_slot(repo, base=<등록 base>) — 검증 값을 넘기지 않는다."""
     wp = bind_pool(monkeypatch, FakeWorktreePool())
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
     assert rc == 0
     assert wp.did("create_slot")
-    # test_cmd 미지정 → None · base 는 areas 등록값(main).
+    # 검증 값 미전달 → None · base 는 areas 등록값(main).
     assert ("create_slot", "svc", None, "main") in wp.calls
     assert "work/svc_1" in capsys.readouterr().out
 
@@ -1598,7 +1589,7 @@ def test_worktree_add_readonly_flag_forwards_readonly(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=True, user_ack="svc"),
+        argparse.Namespace(repo="svc", readonly=True, user_ack="svc"),
 
     )
     assert rc == 0
@@ -1615,27 +1606,12 @@ def test_worktree_add_default_not_readonly(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
     assert rc == 0
     assert wp.last_readonly is False
     assert "pm-config alloc svc --task <task>" in capsys.readouterr().out
-
-
-def test_worktree_add_test_flag_forwards_test_cmd(pc, monkeypatch, capsys):
-    """worktree add <repo> --test "<cmd>" → create_slot(repo, test_cmd=cmd) (T-0066·ADR-0014 amend)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test="ctest -R hil2", user_ack="svc"),
-
-    )
-    assert rc == 0
-    assert ("create_slot", "svc", "ctest -R hil2", "main") in wp.calls
-    out = capsys.readouterr().out
-    assert "test_cmd 바인딩" in out and "ctest -R hil2" in out  # 사용자 surface
 
 
 def test_worktree_add_success_output_shows_task_entry_next_step(pc, monkeypatch, capsys):
@@ -1649,7 +1625,7 @@ def test_worktree_add_success_output_shows_task_entry_next_step(pc, monkeypatch,
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
     assert rc == 0
@@ -1693,7 +1669,7 @@ def test_worktree_add_passes_areas_base_to_create_slot(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     assert ("create_slot", "svc", None, "develop") in wp.calls
@@ -1709,7 +1685,7 @@ def test_worktree_add_without_registered_base_refuses_before_create_slot(pc, mon
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 1
     err = capsys.readouterr().err
@@ -1748,7 +1724,7 @@ def test_worktree_add_installs_protected_hook(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     call = _install_hook_call(wp)
@@ -1763,7 +1739,7 @@ def test_worktree_add_installs_the_ticket_copy_exclude(pc, monkeypatch, tmp_path
     """
     wp = bind_pool(monkeypatch, FakeWorktreePool())
     board = bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE, repo_protecteds={"svc": ["main"]}))
-    args = argparse.Namespace(repo="svc", test=None, user_ack="svc")
+    args = argparse.Namespace(repo="svc", user_ack="svc")
 
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
@@ -1792,7 +1768,7 @@ def test_worktree_add_stays_green_when_the_exclude_install_fails(pc, monkeypatch
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
+        argparse.Namespace(repo="svc", user_ack="svc"),
 
     )
 
@@ -1823,7 +1799,7 @@ def test_t0956_worktree_add_hydrates_missing_bare(pc, tmp_path, monkeypatch, cap
     """
     url = "/srv/adopter"
     monkeypatch.setattr(lease_store, 'user_name', lambda _home: "me")
-    args = argparse.Namespace(repo="svc", test=None, user_ack="svc")
+    args = argparse.Namespace(repo="svc", user_ack="svc")
 
     def scenario(ls_remote_rc, *, monkeypatch):
         events: list = []
@@ -1864,7 +1840,7 @@ def test_worktree_add_install_hook_uses_default_protected(pc, monkeypatch, capsy
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     assert _install_hook_call(wp) == (
@@ -1963,7 +1939,7 @@ def test_ordinary_hook_install_error_does_not_abort_repo_or_worktree_add(
         bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
         with pytest.raises(RuntimeError, match="ordinary install failure"):
             config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-                argparse.Namespace(repo="svc", test=None, readonly=False, task=None, user_ack="svc"),
+                argparse.Namespace(repo="svc", readonly=False, task=None, user_ack="svc"),
 
             )
 
@@ -2324,7 +2300,7 @@ def test_worktree_add_create_failure_errors(pc, monkeypatch, capsys):
     wp.create_slot = boom
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", test=None, user_ack="svc"))
+    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 1
     assert "슬롯 생성 실패" in capsys.readouterr().err
 
@@ -2348,7 +2324,7 @@ def test_worktree_add_bare_missing_caught_as_runtime_error(pc, monkeypatch, caps
     wp.create_slot = bare_missing
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", test=None, user_ack="svc"))
+    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 1
     assert "슬롯 생성 실패" in capsys.readouterr().err
 
@@ -2891,8 +2867,7 @@ def test_main_routes_repo_add_to_engine(pc, monkeypatch, tmp_path):
     monkeypatch.setattr(git, "_real_clone_runner", lambda: gitr)
     # --owner me — 라우팅 검증 테스트(owner 해소 대상 아님)라 미바인딩 fail-loud(ADR-0040)를
     # 피하려 명시한다. argparse 경로엔 _repo_add_args 헬퍼 기본값이 안 걸린다.
-    rc = pc.main(["repo", "add", "svc", "--git", "git@h:me/svc.git", "--test", "pytest -q",
-                  "--owner", "me"])
+    rc = pc.main(["repo", "add", "svc", "--git", "git@h:me/svc.git", "--owner", "me"])
     assert rc == 0
     assert len(board.append_calls) == 1
     assert board.append_calls[0]["repo"] == "svc"
@@ -2907,19 +2882,6 @@ def test_main_routes_worktree_add_to_engine(pc, monkeypatch):
     assert ("create_slot", "svc", None, "main") in wp.calls   # --test 없음 → None · base 는 로드된 board 등록값
 
 
-
-
-def test_main_worktree_add_test_flag_parses_and_forwards(pc, monkeypatch):
-    """main(["worktree","add","svc","--test","<cmd>"]) → create_slot(svc, test_cmd=cmd) (T-0066 end-to-end 파싱).
-
-    build_parser 의 --test 서브파서 인자 + cmd_worktree_add 연결을 한 경로로 검증 — DI mock
-    wp 로 create_slot 호출의 test_cmd 인자를 관찰한다(실 worktree add 없이).
-    """
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    board = bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = pc.main(["worktree", "add", "svc", "--test", "make hil3", "--user-ack", "svc"])
-    assert rc == 0
-    assert ("create_slot", "svc", "make hil3", "main") in wp.calls
 
 
 def test_main_repo_without_add_shows_group_help(pc):
@@ -3087,17 +3049,25 @@ def test_no_local_conf_session_parser_remains(pc):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# repo add --test optional (T-0069) — required 아님·미지정 → areas test_cmd 빈 값
+# 옛 검증 명령 정하는 길 삭제 (T-1069) — `--test` 플래그 둘·worktree add 질문·set_test_cmd 계열
+# 검증 값은 `pm-config verify` 로만 정한다.
 # ════════════════════════════════════════════════════════════════════════
 
 
-def test_repo_add_parser_test_is_optional(pc):
-    """`repo add <name> --git <url>` (--test 없이) 파싱 성공 — required 아님(T-0069)."""
+def test_repo_add_parser_rejects_test_flag(pc):
+    """`repo add … --test <cmd>` 는 argparse 가 알 수 없는 인자로 거부한다(rc 2)."""
     parser = config_cmd.build_parser()
-    args = parser.parse_args(["repo", "add", "svc", "--git", "git@h:me/svc.git"])
-    assert args.name == "svc"
-    assert args.git == "git@h:me/svc.git"
-    assert args.test is None  # 미지정 → None 기본값
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["repo", "add", "svc", "--git", "u", "--test", "x"])
+    assert excinfo.value.code == 2
+
+
+def test_worktree_add_parser_rejects_test_flag(pc):
+    """`worktree add <repo> --test <cmd>` 도 argparse 가 거부한다(rc 2)."""
+    parser = config_cmd.build_parser()
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(["worktree", "add", "svc", "--test", "x", "--user-ack", "svc"])
+    assert excinfo.value.code == 2
 
 
 def test_repo_add_without_test_registers_empty_test_cmd(monkeypatch, pc, tmp_path):
@@ -3106,25 +3076,12 @@ def test_repo_add_without_test_registers_empty_test_cmd(monkeypatch, pc, tmp_pat
     gitr = FakeGitRecorder(rc=0)
     bind_board(monkeypatch, board)
     rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(name="svc", git="git@h:me/svc.git", test=None, owner="me"),
+        argparse.Namespace(name="svc", git="git@h:me/svc.git", owner="me"),
          clone_runner=gitr, repos_dir=tmp_path / ".repos",
     )
     assert rc == 0
     assert len(board.append_calls) == 1
     assert board.append_calls[0]["test_cmd"] is None  # 빈 값 — board 가 "" 로 떨군다(대체)
-
-
-def test_repo_add_with_test_still_forwards_test_cmd(monkeypatch, pc, tmp_path):
-    """--test 지정 경로 보존 — areas_append(test_cmd=<cmd>) 그대로(현행 회귀 0)."""
-    board = FakeBoard(registered=())
-    gitr = FakeGitRecorder(rc=0)
-    bind_board(monkeypatch, board)
-    rc = config_repo.cmd_repo_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(name="svc", git="git@h:me/svc.git", test="pytest -q", owner="me"),
-         clone_runner=gitr, repos_dir=tmp_path / ".repos",
-    )
-    assert rc == 0
-    assert board.append_calls[0]["test_cmd"] == "pytest -q"
 
 
 def test_main_repo_add_without_test_routes_and_registers(pc, monkeypatch, tmp_path):
@@ -3138,100 +3095,28 @@ def test_main_repo_add_without_test_routes_and_registers(pc, monkeypatch, tmp_pa
     assert board.append_calls[0]["test_cmd"] is None
 
 
-# ════════════════════════════════════════════════════════════════════════
-# worktree add 빌드명령 프롬프트 (T-0069)
-#   --test 지정 → 그 값 · --test 미지정 + tty → 프롬프트 · 비-tty → None.
-#   input_fn/is_tty 주입으로 hermetic(라이브 input·실 tty 없이 분기 검증).
-# ════════════════════════════════════════════════════════════════════════
-
-
-def test_worktree_add_test_flag_skips_prompt(pc, monkeypatch):
-    """--test 명시 → 프롬프트 생략·그 값으로 create_slot (tty 여부 무관)."""
+def test_worktree_add_on_tty_does_not_ask_for_a_build_command(pc, monkeypatch):
+    """tty 에서도 worktree add 는 아무것도 묻지 않는다 — input 을 부르면 실패한다."""
     wp = bind_pool(monkeypatch, FakeWorktreePool())
-    prompted = []
-
-    def fake_input(prompt):
-        prompted.append(prompt)
-        return "should-not-be-used"
-
-    bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
+    monkeypatch.setattr(console, "_stdin_is_tty", lambda: True)
+
+    def no_input(prompt=""):
+        raise AssertionError(f"worktree add 가 입력을 물었다: {prompt!r}")
+
+    monkeypatch.setattr("builtins.input", no_input)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test="ctest -R hil2", user_ack="svc"),
-
-        input_fn=fake_input, is_tty=lambda: True,
-    )
+        argparse.Namespace(repo="svc", user_ack="svc"))
     assert rc == 0
-    assert prompted == []  # --test 있으면 프롬프트 안 함
-    assert ("create_slot", "svc", "ctest -R hil2", "main") in wp.calls
+    assert ("create_slot", "svc", None, "main") in wp.calls
 
 
-def test_worktree_add_no_test_tty_prompts_for_build_cmd(pc, monkeypatch):
-    """--test 미지정 + tty → 빌드명령 프롬프트 → 그 값으로 create_slot(test_cmd=)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    monkeypatch.setattr(repo_protection, "_resolve_repo_test_cmd", lambda _home, repo, **kw: "pytest -q")
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-
-        input_fn=lambda prompt: "make hil3", is_tty=lambda: True,
-    )
-    assert rc == 0
-    assert ("create_slot", "svc", "make hil3", "main") in wp.calls   # 비어있지 않은 입력만 바인딩
-
-
-def test_worktree_add_prompt_empty_input_binds_none(pc, monkeypatch):
-    """프롬프트 빈입력(Enter) → create_slot(test_cmd=None)(슬롯 미바인딩·must-fix 1·codex).
-
-    슬롯 test_cmd 는 board 해소 체인서 areas per-repo test_cmd 보다 우선(T-0066)이라, 빈입력에
-    기본값을 박으면 areas 의 그 repo 명령(예 go test)을 잘못 덮는다 → 빈입력은 None 이어야
-    해소 체인이 areas/local.conf 로 대체(기존 동작 보존). 비어있지 않은 입력만 바인딩.
-    """
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    monkeypatch.setattr(repo_protection, "_resolve_repo_test_cmd", lambda _home, repo, **kw: "pytest -q")
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-
-        input_fn=lambda prompt: "", is_tty=lambda: True,
-    )
-    assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls          # 빈입력 → None(슬롯 미바인딩)
-    # 기본값(pytest -q)이 슬롯에 잘못 박히지 않았는지 — areas 대체 보존의 핵심.
-    assert ("create_slot", "svc", "pytest -q", "main") not in wp.calls
-
-
-def test_worktree_add_no_test_non_tty_skips_prompt(pc, monkeypatch):
-    """--test 미지정 + 비-tty(CI/파이프) → 프롬프트 생략·create_slot(test_cmd=None)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    prompted = []
-
-    def fake_input(prompt):
-        prompted.append(prompt)
-        return "x"
-
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-
-        input_fn=fake_input, is_tty=lambda: False,
-    )
-    assert rc == 0
-    assert prompted == []                                   # 비-tty → 프롬프트 안 함
-    assert ("create_slot", "svc", None, "main") in wp.calls         # 현행 None(대체)
-
-
-class _FakeBoardAreasRow:
-    """board 대역 — _repo_base(repo)."""
-
-    def __init__(self, *, bases=None):
-        self._bases = bases or {}  # repo → base (worktree add 가 슬롯 브랜치 부모로 쓴다)
-
-    def _repo_base(self, repo):
-        return self._bases.get(repo)
+def test_old_test_cmd_setters_are_gone(pc):
+    """옛 정하는 길의 함수가 엔진에 없다(이름이 남으면 다음 호출자가 길을 되살린다)."""
+    assert not hasattr(config_slots, "cmd_set_test_cmd")
+    assert not hasattr(config_slots, "_prompt_test_cmd")
+    assert not hasattr(config_console, "_console_set_test_cmd")
+    assert not hasattr(pm_engine.app.worktree_pool, "set_test_cmd")
 
 
 def _set_areas_rows(monkeypatch, rows):
@@ -3253,116 +3138,6 @@ def test_resolve_repo_test_cmd_falls_back_to_local_conf(pc, monkeypatch):
     assert repo_protection._resolve_repo_test_cmd(pm_paths.home_at(pc.REPO), "svc") == "ctest"
     # 미등록 repo 도 대체.
     assert repo_protection._resolve_repo_test_cmd(pm_paths.home_at(pc.REPO), "absent") == "ctest"
-
-
-def test_worktree_add_prompt_displays_resolved_default(pc, monkeypatch):
-    """프롬프트 표시값 = 그 repo 의 areas→local.conf→pytest-q resolve (Enter 적용값 투명화)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    _set_areas_rows(monkeypatch, {"svc": {"test_cmd": "go test ./..."}})
-    board = _FakeBoardAreasRow(bases=_SVC_BASE)
-    prompts = []
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, board)
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-
-        input_fn=lambda prompt: prompts.append(prompt) or "",   # 빈입력
-        is_tty=lambda: True,
-    )
-    assert rc == 0
-    # 프롬프트에 그 repo 의 areas 대체값(go test)이 표시 — Enter 시 적용될 값.
-    assert any("go test ./..." in p for p in prompts)
-    # 빈입력이라 슬롯엔 안 박힘(must-fix 1·areas 대체 보존).
-    assert ("create_slot", "svc", None, "main") in wp.calls
-
-
-def test_worktree_add_empty_input_does_not_override_areas(pc, monkeypatch):
-    """areas 에 repo test_cmd 있어도 빈입력은 그걸 슬롯에 박지 않음(해소 체인 보존·must-fix 1)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    _set_areas_rows(monkeypatch, {"svc": {"test_cmd": "go test ./..."}})
-    board = _FakeBoardAreasRow(bases=_SVC_BASE)
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, board)
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-          input_fn=lambda prompt: "", is_tty=lambda: True,
-    )
-    assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls               # 슬롯 미바인딩
-    assert ("create_slot", "svc", "go test ./...", "main") not in wp.calls  # areas 안 덮음
-
-
-def test_worktree_add_prompt_eof_falls_back_none(pc, monkeypatch):
-    """프롬프트 중 EOFError(EOF) → None 대체(크래시 0·create_slot 진행)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    monkeypatch.setattr(repo_protection, "_resolve_repo_test_cmd", lambda _home, repo, **kw: "pytest -q")
-
-    def boom(prompt):
-        raise EOFError()
-
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-          input_fn=boom, is_tty=lambda: True,
-    )
-    assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls         # EOF → None 대체
-
-
-def test_worktree_add_prompt_keyboardinterrupt_falls_back_none(pc, monkeypatch):
-    """프롬프트 중 KeyboardInterrupt(Ctrl-C) → None 대체(크래시 0)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    monkeypatch.setattr(repo_protection, "_resolve_repo_test_cmd", lambda _home, repo, **kw: "pytest -q")
-
-    def boom(prompt):
-        raise KeyboardInterrupt()
-
-    bind_pool(monkeypatch, wp)
-    bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
-    rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc"),
-          input_fn=boom, is_tty=lambda: True,
-    )
-    assert rc == 0
-    assert ("create_slot", "svc", None, "main") in wp.calls
-
-
-# ════════════════════════════════════════════════════════════════════════
-# cmd_set_test_cmd 연결 (T-0069) — worktree_pool.set_test_cmd 위임·slot 부재 에러
-# ════════════════════════════════════════════════════════════════════════
-
-
-def test_set_test_cmd_calls_engine(pc, monkeypatch, capsys):
-    """cmd_set_test_cmd(slot, cmd) → worktree_pool.set_test_cmd(slot, cmd) 위임 + surface."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    bind_pool(monkeypatch, wp)
-    rc = config_slots.cmd_set_test_cmd(pm_paths.home_at(pc.REPO), "work/svc_1", "ctest -R hil")
-    assert rc == 0
-    assert ("set_test_cmd", "work/svc_1", "ctest -R hil") in wp.calls
-    out = capsys.readouterr().out
-    assert "work/svc_1" in out and "ctest -R hil" in out
-
-
-def test_set_test_cmd_empty_normalizes_to_none(pc, monkeypatch, capsys):
-    """빈/공백 cmd → None 으로 정규화(바인딩 해제) 후 set_test_cmd(None) 위임."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool())
-    bind_pool(monkeypatch, wp)
-    rc = config_slots.cmd_set_test_cmd(pm_paths.home_at(pc.REPO), "work/svc_1", "   ")
-    assert rc == 0
-    assert ("set_test_cmd", "work/svc_1", None) in wp.calls
-    assert "해제" in capsys.readouterr().out
-
-
-def test_set_test_cmd_missing_slot_errors(pc, monkeypatch, capsys):
-    """set_test_cmd 가 KeyError(슬롯 부재)면 rc 1 + 명시 안내(침묵 무력화 금지)."""
-    wp = bind_pool(monkeypatch, FakeWorktreePool(set_test_raises=KeyError))
-    bind_pool(monkeypatch, wp)
-    rc = config_slots.cmd_set_test_cmd(pm_paths.home_at(pc.REPO), "work/gone_9", "cmd")
-    assert rc == 1
-    assert "대여가 없다" in capsys.readouterr().err
-
-
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -3557,7 +3332,7 @@ def test_worktree_add_task_creates_and_leases_and_reenumerates(pc, monkeypatch, 
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="job", user_ack="svc")
     )
     assert rc == 0
     assert wp.last_create_owner_task == "job"   # 생성 직후 그 슬롯 task 명의 대여(ⓓB)
@@ -3572,7 +3347,7 @@ def test_worktree_add_task_and_readonly_mutually_exclusive(pc, monkeypatch, caps
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=True, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=True, task="job", user_ack="svc")
     )
     assert rc == 1
     assert "함께 쓸 수 없다" in capsys.readouterr().err
@@ -3585,7 +3360,7 @@ def test_worktree_add_task_validates_name(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="../evil", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="../evil", user_ack="svc")
     )
     assert rc == 1
     assert "부적합 task 명" in capsys.readouterr().err   # base 거부가 아니라 이름 검증에서 멈췄다
@@ -3598,7 +3373,7 @@ def test_worktree_add_task_requires_prebound(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="job", user_ack="svc")
     )
     assert rc == 1
     assert "pm-bootstrap" in capsys.readouterr().err
@@ -3616,7 +3391,7 @@ def test_worktree_add_task_reserved_name_rejected_via_resolved_board(pc, capsys,
     board = bind_board(monkeypatch, FakeBoard(registered=("svc",), repo_bases=_SVC_BASE))
     bind_pool(monkeypatch, wp)
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="svc_1", user_ack="svc")   # board 미주입 — 내부 해소가 예약 검증을 활성화해야 거부된다
+        argparse.Namespace(repo="svc", readonly=False, task="svc_1", user_ack="svc")   # board 미주입 — 내부 해소가 예약 검증을 활성화해야 거부된다
     )
     assert rc == 1
     assert not wp.did("create_slot")   # 예약명 거부 → 슬롯 생성 안 함
@@ -3633,7 +3408,7 @@ def test_worktree_add_task_forwards_registered_repos_when_injected(pc, monkeypat
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
     config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, readonly=False, task="job", user_ack="svc")
+        argparse.Namespace(repo="svc", readonly=False, task="job", user_ack="svc")
     )
     val = [c for c in wp.calls if c[0] == "_validate_task_name"]
     assert val and set(val[0][2]) == {"svc", "acc"}
@@ -3645,7 +3420,7 @@ def test_worktree_add_without_task_no_reenumerate(pc, monkeypatch, capsys):
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoard(repo_bases=_SVC_BASE))
     rc = config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO),
-        argparse.Namespace(repo="svc", test=None, user_ack="svc")
+        argparse.Namespace(repo="svc", user_ack="svc")
     )
     assert rc == 0
     assert wp.last_create_owner_task is None
@@ -4212,7 +3987,7 @@ def test_worktree_add_and_alloc_forward_folders(pc, monkeypatch, capsys):
                                             ([] if raw is None else ["--folders", raw]))
         bind_pool(monkeypatch, wp)
         bind_board(monkeypatch, board)
-        assert config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), args,   is_tty=lambda: False) == 0
+        assert config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), args) == 0
         assert wp.last_folders == expected
         args = config_cmd.build_parser().parse_args(["alloc", "svc", "--task", "job"] +
                                             ([] if raw is None else ["--folders", raw]))
@@ -4227,7 +4002,7 @@ def test_worktree_add_and_alloc_forward_folders(pc, monkeypatch, capsys):
                                         "--readonly", "--folders", "a"])
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
-    assert config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), args,   is_tty=lambda: False) == 1
+    assert config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), args) == 1
     assert not wp.did("create_slot")
     assert "[중단]" in capsys.readouterr().err
     wp = bind_pool(monkeypatch, FakeWorktreePool(alloc_raises=FakeWorktreePool.NeedsCreate))
@@ -4245,7 +4020,7 @@ def test_worktree_add_and_alloc_forward_folders(pc, monkeypatch, capsys):
     args = config_cmd.build_parser().parse_args(["worktree", "add", "svc", "--user-ack", "svc", "--folders", "nope"])
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
-    assert config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), args,   is_tty=lambda: False) == 1
+    assert config_slots.cmd_worktree_add(pm_paths.home_at(pc.REPO), args) == 1
     assert "[중단]" in capsys.readouterr().err
 
 
@@ -4321,8 +4096,8 @@ def test_s8c_worktree_ack_rejects_before_creation(tmp_path, monkeypatch):
         raise RuntimeError("creation spy")
 
     monkeypatch.setattr(worktree_pool, "create_slot", create)
-    args = argparse.Namespace(repo="svc", user_ack="wrong", test=None)
-    assert config_slots.cmd_worktree_add(home, args, is_tty=lambda: False) == 1
+    args = argparse.Namespace(repo="svc", user_ack="wrong")
+    assert config_slots.cmd_worktree_add(home, args) == 1
     assert calls == []
 
 

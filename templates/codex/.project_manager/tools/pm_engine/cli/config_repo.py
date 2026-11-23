@@ -308,7 +308,7 @@ def cmd_repo_add(
     clone_runner: worktree_records.GitRunner | None = None,
     repos_dir: Path | None = None,
 ) -> int:
-    """`repo add <name> [--git <url>] [--test "<cmd>"] [--base <branch>]` — 패밀리에 repo 등록.
+    """`repo add <name> [--git <url>] [--base <branch>]` — 패밀리에 repo 등록.
 
     **`--git` 은 optional**: 미제공 시 이미 등록된 repo 는 areas.md `git` 칼럼 URL 로
     bare mirror 를 hydrate 한다(하나의 채택 폴더를 여러 사람이 clone 할 때 `.repos/` mirror 가
@@ -316,7 +316,7 @@ def cmd_repo_add(
     fail-loud). clone 소스 URL 해소는 `_resolve_clone_git_url` 이 담당한다(불일치 시 areas 우선).
 
     1. areas.md 레지스트리에 per-repo 줄을 기록한다(areas_registry.areas_append — repo/prefix/
-       git/test_cmd/owner/base 칼럼). **prefix 는 빈 값으로 등록**한다 —
+       git/owner/base 칼럼·verify 칸은 빈 값). **prefix 는 빈 값으로 등록**한다 —
        prefix=작업 카테고리이지 repo명이 아님.
        카테고리가 필요하면 `board.py new --prefix <cat>` 로 티켓별 명시하거나 `board.py
        prefix` 로 사후 관리한다. owner = 등록 식별자(registrant·협업 소유자 아님) —
@@ -557,24 +557,21 @@ def cmd_repo_add(
         )
         return 1
 
-    # 4) areas.md 등록 — repo/prefix/git/test_cmd/owner/base/protected 칼럼.
+    # 4) areas.md 등록 — repo/prefix/git/owner/base/protected 칼럼(검증 값은 `pm-config verify` 로만).
     #    prefix(2번째 positional)는 **빈 값**으로 등록 — repo명 자동 채움 폐지: repo명은
     #    작업 카테고리가 아니다.
     #    으로 튀게 했다. protected 는 `--protected` 인자— 미지정이면 빈 값이라
     #    `_repo_protected` 가 DEFAULT_PROTECTED(main/master/develop) 를 대신 쓰고, 사후 변경은
     #    `pm-config repo protected <name> <목록>`(areas → sidecar 일치시킴)로 한다.
     areas_registry.areas_append(
-        home, "", "", owner, repo=name, git=git_url, test_cmd=args.test, base=base,
+        home, "", "", owner, repo=name, git=git_url, base=base,
         protected=protected_cell, area_owner=area_owner,
     )
-    # --test 미지정(None) 이면 areas test_cmd 빈 값 — 해소 체인이 슬롯/local.conf 로
-    # 대체한다. 빌드명령은 worktree add 프롬프트·콘솔 [b] 에서 채울 수 있다.
-    test_surface = args.test if args.test else "(미지정 — worktree add/콘솔 [b] 에서 설정)"
     base_surface = base if base else "(미해소 — worktree add 가 bare HEAD 사용)"
     area_owner_surface = area_owner if area_owner else "(미상 — local.conf identity.user= / git user.email 미설정)"
     protected_surface = protected_cell if protected_cell else "(미지정 — main/master/develop 기본값)"
     print(
-        f"✓ areas.md 등록: {name} | git={git_url} | test_cmd={test_surface} | "
+        f"✓ areas.md 등록: {name} | git={git_url} | "
         f"owner={owner} | base={base_surface} | protected={protected_surface} | "
         f"area_owner={area_owner_surface}"
     )
@@ -760,11 +757,14 @@ def cmd_repo_protected(
 
 # `repo list` 표 칼럼 — areas.md 레지스트리에서 PM 이 조정하는 값 + 그 repo 가 어느 원격에
 # 붙어 있는지(`git`). owner 는 등록 시점 메타라 제외. 헤더 라벨 = areas.md 칼럼명 그대로.
-_REPO_LIST_COLUMNS = ("repo", "prefix", "git", "base", "protected", "test_cmd", "area_owner")
+_REPO_LIST_COLUMNS = ("repo", "prefix", "git", "base", "protected", "verify", "area_owner")
+
+# `repo list` 의 빈 `verify` 칸 표시 — 검증 값을 정하지 않은 저장소.
+_VERIFY_UNSET_LABEL = "(정하지 않음)"
 
 
 def cmd_repo_list(home, args: argparse.Namespace) -> int:
-    """`repo list` — 등록 repo 표(repo·prefix·base·protected·test_cmd·area_owner).
+    """`repo list` — 등록 repo 표(repo·prefix·base·protected·verify·area_owner).
 
     areas.md 레지스트리의 조회 명령이다 — 보호목록을 고치려면 *지금 뭐가 등록돼 있는지* 부터
     보여야 한다. 빈 셀은 그 칼럼이 대신 쓰는 값을 괄호로 밝힌다(특히 `protected` 빈 값 = 기본값 대체 —
@@ -789,10 +789,12 @@ def cmd_repo_list(home, args: argparse.Namespace) -> int:
                 cells.append(val)
             elif column == "protected":
                 cells.append(f"({default_protected} · 기본값)")
+            elif column == "verify":
+                cells.append(_VERIFY_UNSET_LABEL)
             else:
                 cells.append("-")
         table.append(cells)
-    # 폭은 **표시 폭** 기준(전각 2칸) — `len()` 이면 한글 셀(예 test_cmd·area_owner)에서 정렬이
+    # 폭은 **표시 폭** 기준(전각 2칸) — `len()` 이면 한글 셀(예 verify·area_owner)에서 정렬이
     # 깨진다. 구분선도 같은 기준이라 헤더와 자리가 맞는다.
     widths = [max(console._display_width(r[i]) for r in table)
               for i in range(len(_REPO_LIST_COLUMNS))]

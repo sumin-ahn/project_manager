@@ -87,7 +87,7 @@ def cycle(tmp_path_factory) -> Cycle:
     run = Cycle(api, home)
 
     run.run("repo add", ["repo", "add", REPO_NAME, "--git", str(bare),
-                         "--test", "python3 -m pytest -q", "--protected", "main,release"])
+                         "--protected", "main,release"])
     run.run("repo list", ["repo", "list"])
     run.run("repo protected show", ["repo", "protected", REPO_NAME])
     run.run("repo protected set", ["repo", "protected", REPO_NAME, "main"])
@@ -137,7 +137,9 @@ def test_repo_add_takes_the_url_as_a_flag_and_registers_the_row(cycle):
     assert step["rc"] == 0, step["stderr"]
     row = next(row for row in step["status"]["repos"] if row["repo"] == REPO_NAME)
     assert row["protected"] == "main,release"
-    assert row["test_cmd"] == "python3 -m pytest -q"
+    # 등록은 검증 값을 쓰지 않는다 — 정하는 길은 `pm-config verify` 하나다(T-1069).
+    assert row["verify"] is None
+    assert "test_cmd" not in row
     # 조회는 같은 칼럼을 사람 표로 낸다.
     assert REPO_NAME in cycle.steps["repo list"]["stdout"]
     assert "protected" in cycle.steps["repo protected show"]["stdout"]

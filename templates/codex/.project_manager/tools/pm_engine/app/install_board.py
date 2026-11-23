@@ -34,7 +34,7 @@ _BOARD_SETUP_GIT_TIMEOUT_SECONDS = 600  # remote clone/submodule add (네트워�
 # board submodule areas.md 스캐폴드 canonical 칼럼 — areas_rules._AREAS_COLUMNS 를 미러한다(pm_import 는
 # stdlib-only·board import 회피). drift 는 test 가 board 를 로드해 대조한다(가드).
 _BOARD_AREAS_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base",
-                        "protected", "area_owner")
+                        "protected", "area_owner", "verify")
 
 
 # board submodule 의 `.gitattributes` 스캐폴드 — areas.md 동시 등록 안전(양쪽 행 보존)의 배포처.

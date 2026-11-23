@@ -99,7 +99,7 @@ def test_adapter_file_rows_match_the_engine(sample, live):
 
 
 def test_the_fixture_is_a_real_engine_document(sample):
-    assert sample["schema"] == 1
+    assert sample["schema"] == 2
     assert sample["engine_rev"].startswith("v")
     assert sample["board"] is not None and sample["adapters"] is not None
 

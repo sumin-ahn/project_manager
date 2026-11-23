@@ -411,23 +411,23 @@ class _GitFakeForRepoAdd:
         return 0, ""
 
 
-def test_repo_add_registers_blank_prefix_with_test_cmd(tmp_path, monkeypatch):
-    """`repo add` 는 prefix 를 **빈 값**으로 등록한다 — 이 결함의 전제 구성 못박기.
+def test_repo_add_registers_blank_prefix_without_test_cmd(tmp_path, monkeypatch):
+    """`repo add` 는 prefix 를 **빈 값**으로 등록하고 검증 값을 넘기지 않는다.
 
     prefix=작업 카테고리이지 repo 명이 아니라서 자동 채움이 폐지됐다. 그 결과 prefix 칼럼만
-    보는 해소는 채택자 기본 등록 구성에서 행에 도달하지 못한다.
+    보는 해소는 채택자 기본 등록 구성에서 행에 도달하지 못한다. 옛 `--test` 는 지워졌고 검증 값은
+    `pm-config verify` 로만 정한다(T-1069).
     """
     pm_config = _load_tool("pm_config")
     board = _FakeBoardForRepoAdd()
-    args = argparse.Namespace(name="heru", git="git@h:me/heru.git",
-                              test=NON_PYTEST_CMD, owner="me", base=None)
+    args = argparse.Namespace(name="heru", git="git@h:me/heru.git", owner="me", base=None)
     monkeypatch.setattr(pm_config, "REPO", tmp_path)
     bind_board(monkeypatch, board)
     rc = config_repo.cmd_repo_add(pm_paths.home_at(pm_config.REPO), args, clone_runner=_GitFakeForRepoAdd(),
                                 repos_dir=tmp_path / ".repos")
     assert rc == 0
     assert board.append_calls == [
-        {"prefix": "", "repo": "heru", "test_cmd": NON_PYTEST_CMD, "base": "main"},
+        {"prefix": "", "repo": "heru", "test_cmd": None, "base": "main"},
     ]
 
 

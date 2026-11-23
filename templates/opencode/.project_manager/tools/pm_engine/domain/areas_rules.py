@@ -15,6 +15,7 @@ import re
 #   - 신 스키마: `| … | protected | area_owner |`                 (user 소유)
 #     area_owner = `--mine` 기본 풀 입력의 *user* 소유. 기존 `owner`
 #     (per-repo registry registrant)를 overload 하지 않는 *별도* 칼럼이다(codex sug — 의미 충돌 회피).
+#   - 검증 스키마: `| … | area_owner | verify |`                    (저장소 층 검증 값·`verify_rules` 표기)
 # 파싱은 **헤더 행을 읽어 칼럼명→인덱스**로 매핑한다(위치-비의존) — 모든 스키마를 같은
 # 코드로 읽고, 누락 칼럼은 빈 값으로 떨어뜨려 하위호환을 보장한다(`base`/`protected` 칼럼
 # 없는 구 레지스트리 → 행 dict 에 그 키 없음 → `_repo_base`/`_repo_protected` 가 기본값으로 대체).
@@ -41,7 +42,7 @@ def _split_areas_row(line: str) -> list[str] | None:
 # canonical 순서로 이어 매핑해 `base`/`protected`/`area_owner` 유실을 막는다(검사가
 # base 에 대해 건 가드를 protected[7칸]→area_owner[8칸]까지 확장).
 _AREAS_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base", "protected",
-                  "area_owner")
+                  "area_owner", "verify")
 
 
 def _areas_row_dict(header_cells: list[str], cells: list[str]) -> dict[str, str]:

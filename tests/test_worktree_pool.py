@@ -46,7 +46,7 @@ from _engine_tree import engine_python_files
 from _git import commit_env
 from _textio import write_crlf, write_lf
 from _win_skip import posix_mode_supported
-from pm_engine.domain import areas_rules, identity_args
+from pm_engine.domain import areas_rules, identity_args, verify_rules
 from pm_engine.infra import areas_store, lease_store, raw_output
 
 REPO = Path(__file__).resolve().parents[1]
@@ -1650,80 +1650,74 @@ def test_bare_repo_missing_message_guides_hydrate(wp):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# set_test_cmd — 기존 슬롯 대여의 test_cmd 갱신 (T-0069 · ADR-0014 amend)
-# flock(_lease_lock) + atomic write(_write_records) 재사용 · slot 부재 KeyError.
-# 콘솔 [b]·"나중에 변경" 의 엔진 진입점.
+# set_verify — 슬롯 대여 행의 검증 값(`verify`) 쓰기·지우기 (T-1069)
+# flock(_lease_lock) + atomic write(_write_records) · slot 부재 KeyError · 값이 있을 때만 기록.
 # ════════════════════════════════════════════════════════════════════════
 
 
-def _lease_tc(wp, *, slot, repo, test_cmd=None, session="s1", state="leased"):
-    """test_cmd 를 실은 Lease 미리 넣기 헬퍼(_lease 는 test_cmd 미노출)."""
+def _lease_verify(wp, *, slot, repo, verify=None, session="s1", state="leased"):
+    """verify 를 실은 Lease 미리 넣기 헬퍼."""
     return worktree_records.Lease(slot=slot, repo=repo, session=session,
-                    started="t", state=state, test_cmd=test_cmd)
+                    started="t", state=state, verify=verify)
 
 
-def test_set_test_cmd_updates_existing_lease(wp):
-    """set_test_cmd(slot, cmd) → 그 슬롯 대여의 test_cmd 갱신 + 갱신된 Lease 반환."""
-    _seed(wp, _lease_tc(wp, slot="work/A_1", repo="A", test_cmd="pytest -q"))
-    updated = worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/A_1", "ctest -R hil2")
-    assert updated.slot == "work/A_1"
-    assert updated.test_cmd == "ctest -R hil2"
+def test_set_verify_writes_rendered_value(wp):
+    """set_verify 는 render 결과를 대여 행에 쓰고 갱신된 Lease 를 돌려준다(기록 파일 왕복)."""
+    _seed(wp, _lease_verify(wp, slot="work/A_1", repo="A"))
+    value = verify_rules.parse("command :  make test  ", layer="slot")
+    updated = worktree_pool.set_verify(pm_paths.home_at(wp.REPO), "work/A_1", value)
+    assert updated.verify == "command: make test"
+    raw = json.loads(pm_paths.leases_file(pm_paths.home_at(wp.REPO)).read_text(encoding="utf-8"))
+    row = next(r for r in raw["leases"] if r["slot"] == "work/A_1")
+    assert row["verify"] == "command: make test"
 
 
-def test_set_test_cmd_persists_atomically_through_records(wp):
-    """갱신이 기록에 atomic 영속화 — 새 _read_records 가 바뀐 test_cmd 를 본다(flock+atomic).
-
-    set_test_cmd 는 create_slot 의 lease test_cmd 바인딩과 같은 `_lease_lock` +
-    `_write_records`(tmp→os.replace) 경로를 재사용한다 — 파일에서 재로드해 영속을 확인한다.
-    """
-    _seed(wp, _lease_tc(wp, slot="work/A_1", repo="A", test_cmd=None))
-    worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/A_1", "ninja test")
-    with pool_store._lease_lock(pm_paths.home_at(wp.REPO)):
-        reloaded = pool_store._read_records(pm_paths.home_at(wp.REPO))
-    assert next(l for l in reloaded if l.slot == "work/A_1").test_cmd == "ninja test"
+def test_set_verify_none_removes_the_field(wp):
+    """None 은 값을 지운다 — 기록 행에 `verify` 키가 남지 않는다."""
+    _seed(wp, _lease_verify(wp, slot="work/A_1", repo="A", verify="none"))
+    updated = worktree_pool.set_verify(pm_paths.home_at(wp.REPO), "work/A_1", None)
+    assert updated.verify is None
+    raw = json.loads(pm_paths.leases_file(pm_paths.home_at(wp.REPO)).read_text(encoding="utf-8"))
+    assert "verify" not in next(r for r in raw["leases"] if r["slot"] == "work/A_1")
 
 
-def test_set_test_cmd_leaves_other_slots_untouched(wp):
-    """다른 슬롯의 test_cmd 는 안 건드린다(타깃 슬롯만 갱신·read-modify-write 격리)."""
+def test_set_verify_leaves_other_slots_untouched(wp):
+    """다른 슬롯의 verify 는 그대로다."""
     _seed(
         wp,
-        _lease_tc(wp, slot="work/A_1", repo="A", test_cmd="a-cmd"),
-        _lease_tc(wp, slot="work/A_2", repo="A", test_cmd="b-cmd"),
+        _lease_verify(wp, slot="work/A_1", repo="A"),
+        _lease_verify(wp, slot="work/A_2", repo="A", verify="command: b"),
     )
-    worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/A_1", "new-cmd")
-    by_slot = {l.slot: l.test_cmd for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))}
-    assert by_slot["work/A_1"] == "new-cmd"
-    assert by_slot["work/A_2"] == "b-cmd"  # 미변경
+    worktree_pool.set_verify(pm_paths.home_at(wp.REPO), "work/A_1", verify_rules.VerifyValue("none"))
+    by_slot = {l.slot: l.verify for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))}
+    assert by_slot == {"work/A_1": "none", "work/A_2": "command: b"}
 
 
-def test_set_test_cmd_none_clears_binding(wp):
-    """cmd=None → 바인딩 해제(repo areas/local.conf 대체·현행)."""
-    _seed(wp, _lease_tc(wp, slot="work/A_1", repo="A", test_cmd="old"))
-    updated = worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/A_1", None)
-    assert updated.test_cmd is None
-    assert next(l for l in pool_store.list_leases(pm_paths.home_at(wp.REPO)) if l.slot == "work/A_1").test_cmd is None
-
-
-def test_set_test_cmd_idle_slot_updatable(wp):
-    """idle 슬롯(미점유 컨테이너)도 test_cmd 갱신 가능(state 무관)."""
-    _seed(wp, _lease_tc(wp, slot="work/A_1", repo="A", test_cmd=None,
-                        session="", state="idle"))
-    updated = worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/A_1", "make hil")
-    assert updated.test_cmd == "make hil"
-    assert updated.state == "idle"  # state 는 안 건드림
-
-
-def test_set_test_cmd_missing_slot_raises_keyerror(wp):
-    """기록에 슬롯이 없으면 KeyError(침묵 무력화 금지 — 호출부가 명시 안내)."""
-    _seed(wp, _lease_tc(wp, slot="work/A_1", repo="A"))
+def test_set_verify_missing_slot_raises_keyerror(wp):
+    """기록에 슬롯이 없으면 KeyError."""
+    _seed(wp, _lease_verify(wp, slot="work/A_1", repo="A"))
     with pytest.raises(KeyError):
-        worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/Z_9", "whatever")
+        worktree_pool.set_verify(pm_paths.home_at(wp.REPO), "work/Z_9", verify_rules.VerifyValue("none"))
 
 
-def test_set_test_cmd_empty_records_raises_keyerror(wp):
-    """빈 기록(슬롯 0)에서도 KeyError(슬롯 부재)."""
+def test_set_verify_empty_records_raises_keyerror(wp):
+    """빈 기록(슬롯 0)에서도 KeyError."""
     with pytest.raises(KeyError):
-        worktree_pool.set_test_cmd(pm_paths.home_at(wp.REPO), "work/A_1", "cmd")
+        worktree_pool.set_verify(pm_paths.home_at(wp.REPO), "work/A_1", verify_rules.VerifyValue("none"))
+
+
+def test_lease_reads_verify_as_attribute_not_extra():
+    """from_dict 는 verify 를 속성으로 읽고 extra 에 넣지 않는다. 값이 없으면 to_dict 에 키가 없다."""
+    row = {"slot": "work/A_1", "repo": "A", "session": "", "started": "t", "state": "idle",
+           "test_cmd": None, "verify": "command: make"}
+    lease = worktree_records.Lease.from_dict(row)
+    assert lease.verify == "command: make"
+    assert "verify" not in lease.extra
+    assert lease.to_dict() == row
+    del row["verify"]
+    bare = worktree_records.Lease.from_dict(row)
+    assert bare.verify is None
+    assert "verify" not in bare.to_dict()
 
 
 # ════════════════════════════════════════════════════════════════════════

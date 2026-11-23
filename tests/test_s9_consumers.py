@@ -141,7 +141,7 @@ def test_status_sections_use_explicit_home_and_keep_json_atomic(tmp_path, monkey
         return json.loads(lines[0])
 
     def expect_home(doc, home, label, slot, collected, engine_rev):
-        assert doc["schema"] == config_status.STATUS_JSON_SCHEMA == 1
+        assert doc["schema"] == config_status.STATUS_JSON_SCHEMA == 2
         assert doc["engine_rev"] == engine_rev
         assert doc["pm_home"] == str(home.root.resolve())
         assert [row["repo"] for row in doc["repos"]] == [label]
