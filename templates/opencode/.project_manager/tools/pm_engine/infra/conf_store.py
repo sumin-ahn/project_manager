@@ -138,7 +138,7 @@ def local_config(home, repo: Path | None = None) -> dict[str, str]:
 
     파싱·판정은 공용 로더(`conf_store`·`conf_schema`)가 소유한다 — 이 함수는 경로만 정하고 값 소비
     지점의 계약(구표기 키가 남아 있으면 `LegacyConfKeyError` fail-loud)을 그대로 물려받는다.
-    Missing → {}. per-clone 설정(`runtime.py`·`test.cmd`·`ctx.*`·`upstream.*`)은 git 으로
+    Missing → {}. per-clone 설정(`runtime.py`·`ctx.*`·`upstream.*`)은 git 으로
     공유하지 않는다. `session=`/`prefix=` 는 폐지된 키다 — 세션의 진실은 lease 기록,
     prefix 는 areas.md 칼럼이다(구표기 판정이 그 잔존을 지목한다).
     """
@@ -179,7 +179,7 @@ def _write_init_local_conf(home) -> None:
 
     **세션·prefix 키는 쓰지 않는다.** 둘 다 slot·task 종속 값이라 프로젝트 공용 per-clone
     conf 의 범위가 아니다 — 세션은 lease 기록, prefix 는 areas.md 칼럼이 단일 진실이고 이
-    함수는 `runtime.py`·`test.cmd`·ctx 비율 같은 per-clone operational 키만 심는다.
+    함수는 `runtime.py`·ctx 비율 같은 per-clone operational 키만 심는다.
 
     구간을 나누면 두 곳이 새는데 둘 다 남의 결정을 지운다: (a) 존재 판정과 최초 생성 사이에
     다른 writer 가 만든 conf 를 통째 write 로 덮고, (b) 병합 경로가 읽은 뒤 교체하는 사이에 붙은
@@ -192,7 +192,6 @@ def _write_init_local_conf(home) -> None:
     # 인터프리터 탐지는 conf 내용과 무관한 **외부 프로브**(subprocess)다 — 락 밖에서 미리 푼다
     # (임계 구간을 프로브 시간만큼 늘리지 않는다).
     detected_py = python_env._detect_py()
-    detected_test_cmd = python_env.default_pytest_cmd(detected_py)
     with _local_conf_write_lock(home.local_conf):
         if not home.local_conf.exists():
             # 부재 시(첫 생성) — 현행 그대로 전체 default conf write. 회귀 0.
@@ -202,7 +201,6 @@ def _write_init_local_conf(home) -> None:
                 "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\n"
                 "# 여기엔 실값만 둔다 — 키 목록·설명은 `local_conf.py --keys` 참조.\n"
                 f"runtime.py={detected_py}\n"
-                f"test.cmd={detected_test_cmd}\n"
                 "project.name=\n"
                 f"ctx.checkpoint_at_pct={_conf_default_int('ctx.checkpoint_at_pct')}\n"
                 f"ctx.precompact_at_pct={_conf_default_int('ctx.precompact_at_pct')}\n"
@@ -219,7 +217,6 @@ def _write_init_local_conf(home) -> None:
         # init 기본키는 *없을 때만* 추가 — 기존 값(커스텀 `ctx.compact_at_pct` 등)은 보존.
         defaults = {
             "runtime.py": detected_py,
-            "test.cmd": detected_test_cmd,
             "project.name": "",
             "ctx.checkpoint_at_pct": str(_conf_default_int("ctx.checkpoint_at_pct")),
             "ctx.precompact_at_pct": str(_conf_default_int("ctx.precompact_at_pct")),

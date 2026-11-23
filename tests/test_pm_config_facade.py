@@ -793,7 +793,7 @@ def test_upstream_show_unregistered(pc, tmp_path, capsys):
 def test_upstream_set_url_valid_records_and_preserves_keys(pc, tmp_path):
     """`upstream set <url>` 도달성 통과 시 atomic 재기록 + 타 키·주석 보존(T-0145)."""
     conf = _setup_repo_conf(
-        pc, tmp_path, "# header\nsession=pm\nupstream.path=/old\ntest.cmd=pytest\n")
+        pc, tmp_path, "# header\nsession=pm\nupstream.path=/old\nproject.name=pytest\n")
     args = argparse.Namespace(
         upstream_action="set", value="https://github.com/foo/bar.git")
     rc = config_upstream.cmd_upstream(pm_paths.home_at(pc.REPO), args, git_runner=_good_upstream_runner)
@@ -802,7 +802,7 @@ def test_upstream_set_url_valid_records_and_preserves_keys(pc, tmp_path):
     assert "upstream.path=https://github.com/foo/bar.git" in text
     assert "upstream.path=/old" not in text          # 제자리 갱신(중복 아님)
     assert "session=pm" in text                 # 타 키 보존
-    assert "test.cmd=pytest" in text            # 타 키 보존
+    assert "project.name=pytest" in text        # 타 키 보존
     assert text.startswith("# header")          # 주석 보존
 
 
@@ -811,7 +811,7 @@ def test_upstream_set_normalizes_duplicates_and_effective_value_is_requested(
     """A2 — first/last가 갈린 conf도 upstream 한 줄 + 요청 실효값으로 맞춘다."""
     conf = _setup_repo_conf(
         pc, tmp_path,
-        "# header\nsession=pm\nupstream.path=/first\ntest.cmd=pytest -q\n"
+        "# header\nsession=pm\nupstream.path=/first\nproject.name=pytest -q\n"
         "upstream.path=/stale\nupstream.path=\nfooter=keep\n",
     )
     requested = "https://github.com/acme/framework.git"
@@ -827,7 +827,7 @@ def test_upstream_set_normalizes_duplicates_and_effective_value_is_requested(
     assert repo_protection._local_conf_value(pm_paths.home_at(pc.REPO), "upstream.path") == requested
     assert conf_schema.parse(text)["upstream.path"] == requested
     assert conf_store.local_config(pm_paths.home_at(conf.parents[1]))["upstream.path"] == requested
-    assert "session=pm" in text and "test.cmd=pytest -q" in text and "footer=keep" in text
+    assert "session=pm" in text and "project.name=pytest -q" in text and "footer=keep" in text
     assert text.startswith("# header\n")
 
 
@@ -2246,9 +2246,9 @@ def test_local_conf_value_duplicate_empty_is_last_wins_like_board(pc, tmp_path, 
     home = tmp_path / "local-conf-values"
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
-    conf.write_text("test.cmd=first\ntest.cmd=second\ntest.cmd=   \n", encoding="utf-8")
+    conf.write_text("project.name=first\nproject.name=second\nproject.name=   \n", encoding="utf-8")
     monkeypatch.setattr(pc, "REPO", home)
-    assert repo_protection._local_conf_value(pm_paths.home_at(pc.REPO), "test.cmd") == ""
+    assert repo_protection._local_conf_value(pm_paths.home_at(pc.REPO), "project.name") == ""
 
 
 def test_protected_push_check_trailing_empty_upstream_downgrades_like_upstream_show(pc, tmp_path, monkeypatch, capsys):

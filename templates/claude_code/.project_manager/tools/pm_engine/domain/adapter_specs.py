@@ -179,7 +179,6 @@ OPERATIONAL_TOKENS = (
     "{{PROJECT_TAGLINE}}",
     "{{PROJECT_ROOT}}",
     "{{PY}}",
-    "{{TEST_CMD}}",
     "{{DATE}}",
 )
 

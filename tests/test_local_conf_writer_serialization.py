@@ -164,6 +164,8 @@ LOCAL_CONF_WRITERS: dict[tuple[str, str], tuple[str, str]] = {
         (DELEGATES, "`pm-config upstream set` → install_conf._write_conf_keys"),
     ("pm_engine/app/conf_apply.py", "apply_conf"):
         (HOLDS_LOCK, "제안 값→반영 단계 계획 전부→conf 키 쓰기→단계 기록이 공용 락 안 한 흐름"),
+    ("pm_engine/app/update_finish.py", "migrate_verify_settings"):
+        (DELEGATES, "갱신의 검증 값 옮기기 — 옛 키 지우기 → install_conf._write_conf_keys"),
     ("pm_engine/app/conf_apply.py", "prune_unavailable_reasoning"):
         (HOLDS_LOCK, "판정(모델 목록 조회)은 락 밖, 락 안에서 다시 읽어 판정 때 값과 대조→키 삭제"),
 }
@@ -519,7 +521,6 @@ def test_init_merge_reads_the_conf_it_writes(board, monkeypatch, tmp_path):
     target_repo_tree = tmp_path / "target_repo"
     _conf_at(target_repo_tree, (
         "runtime.py=oldpy\n"
-        "test.cmd=oldpy -m pytest\n"
         "project.name=target_repo\n"
         "ctx.checkpoint_at_pct=1\n"
         "ctx.precompact_at_pct=2\n"
@@ -800,7 +801,7 @@ def test_board_init_write_takes_the_shared_lock(board, monkeypatch, tmp_path):
 
     assert taken == [str(conf.parent / ".local" / "local-conf.lock")]
     parsed = _parse_conf(conf.read_text(encoding="utf-8"))
-    assert parsed["test.cmd"] == python_env.default_pytest_cmd("python3")
+    assert parsed["runtime.py"] == "python3"
     # 세션·prefix 는 per-clone conf 의 키가 아니다 (T-0779).
     assert "session" not in parsed and "prefix" not in parsed
 

@@ -76,18 +76,18 @@ def _write_conf(root: Path, text: str) -> Path:
 
 _PARSE_TABLE = (
     pytest.param("runtime.py=python3\n", {"runtime.py": "python3"}, id="plain"),
-    pytest.param("  test.cmd = pytest -q  \n", {"test.cmd": "pytest -q"}, id="strip"),
-    pytest.param("# 주석\n\ntest.cmd=pytest -q\n", {"test.cmd": "pytest -q"},
+    pytest.param("  project.name = pytest -q  \n", {"project.name": "pytest -q"}, id="strip"),
+    pytest.param("# 주석\n\nproject.name=pytest -q\n", {"project.name": "pytest -q"},
                  id="comment-and-blank-ignored"),
-    pytest.param("그냥 문장\ntest.cmd=pytest -q\n", {"test.cmd": "pytest -q"},
+    pytest.param("그냥 문장\nproject.name=pytest -q\n", {"project.name": "pytest -q"},
                  id="line-without-equals-ignored"),
-    pytest.param("test.cmd=pytest -q # 빠른\n", {"test.cmd": "pytest -q # 빠른"},
+    pytest.param("project.name=pytest -q # 빠른\n", {"project.name": "pytest -q # 빠른"},
                  id="hash-inside-value-preserved"),
     pytest.param("identity.user=a\nidentity.user=b\n", {"identity.user": "b"},
                  id="duplicate-last-wins"),
     pytest.param("identity.user=a\nidentity.user=\n", {"identity.user": ""},
                  id="trailing-empty-unsets"),
-    pytest.param("test.cmd=a=b\n", {"test.cmd": "a=b"}, id="value-may-contain-equals"),
+    pytest.param("project.name=a=b\n", {"project.name": "a=b"}, id="value-may-contain-equals"),
     pytest.param("", {}, id="empty-file"),
 )
 
@@ -149,8 +149,8 @@ def test_module_level_local_config_overrides_are_still_patchable(monkeypatch, tm
         _load(name, f"override_{name}")
         owner = conf_store
         assert callable(owner.local_config)
-        monkeypatch.setattr(owner, "local_config", lambda *a, **k: {"test.cmd": "x"})
-        assert owner.local_config(pm_paths.home_at(tmp_path))["test.cmd"] == "x"
+        monkeypatch.setattr(owner, "local_config", lambda *a, **k: {"project.name": "x"})
+        assert owner.local_config(pm_paths.home_at(tmp_path))["project.name"] == "x"
 
 
 # ── ② 구표기 fail-loud (소비는 멈추고 배달은 계속) ─────────────────────────
@@ -192,13 +192,13 @@ def test_legacy_keys_stop_the_consumer_instead_of_silently_defaulting(tmp_path, 
 
 def test_non_blocking_legacy_keys_are_named_but_do_not_block(conf_module, tmp_path):
     """읽는 코드가 이미 0인 구키는 안내만 받는다 — 무해한 한 줄이 전 명령을 세우지 않는다."""
-    path = _write_conf(tmp_path, "session=pm\nprefix=T\ntest.cmd=pytest -q\n")
+    path = _write_conf(tmp_path, "session=pm\nprefix=T\nproject.name=pytest -q\n")
     result = conf_store.load(path)
 
     assert set(result.legacy) == {"session", "prefix"}
     assert conf_module.blocking_legacy(result.legacy) == {}
     conf_module.assert_no_legacy(result)                      # raise 하지 않는다
-    assert conf_store.load_checked_readable(path)["test.cmd"] == "pytest -q"
+    assert conf_store.load_checked_readable(path)["project.name"] == "pytest -q"
 
 
 def test_pm_update_apply_delivers_engine_files_on_a_legacy_conf(tmp_path, capsys):
@@ -269,7 +269,7 @@ def test_the_collection_floor_setting_is_named_as_removed_not_renamed(conf_modul
         conf_module.migration_lines({"regression_min_collected": None}))
     assert [key for key in conf_module.KNOWN_KEYS if key.startswith("regression.")] == []
 
-    path = _write_conf(tmp_path, "test.cmd=pytest -q\nregression.min_collected=7000\n")
+    path = _write_conf(tmp_path, "project.name=pytest -q\nregression.min_collected=7000\n")
     result = conf_store.load(path)
     assert result.legacy == {}                      # dot 표기는 구표기가 아니다
     conf_module.assert_no_legacy(result)            # raise 하지 않는다(차단 0)
@@ -482,7 +482,7 @@ def test_migration_notice_splits_what_update_moves_from_what_you_decide(
 
 def test_default_change_notice_is_unconditional(conf_module, tmp_path):
     """구키가 아예 없는 채택자에게도 기본값 변경 1줄은 나간다 — fail-loud 가 못 잡는 경우다."""
-    path = _write_conf(tmp_path, "test.cmd=pytest -q\n")
+    path = _write_conf(tmp_path, "project.name=pytest -q\n")
     lines = conf_module.migration_notice(conf_store.load(path))
 
     assert lines == [conf_module.DELEGATE_DEFAULT_CHANGE_NOTICE]
@@ -595,7 +595,8 @@ def test_init_conf_holds_only_real_values(tmp_path, monkeypatch):
     conf = (pm / "local.conf").read_text(encoding="utf-8")
     assert [line for line in conf.splitlines()
             if line.startswith("#") and "=" in line] == []
-    assert conf_store.local_config(pm_paths.home_at(board.REPO))["test.cmd"] == python_env.default_pytest_cmd("python3")
+    assert set(conf_store.local_config(pm_paths.home_at(board.REPO))) == {
+        "runtime.py", "project.name", "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"}
 
 
 def test_the_registry_documents_the_keys_the_conf_no_longer_explains(conf_module):
@@ -678,7 +679,7 @@ def test_board_lint_surfaces_legacy_keys_and_restated_comments(tmp_path, monkeyp
     않는다. 관측은 advisory 다 — 값을 소비하지 않으므로 여기서 멈추면 안내만 사라진다.
     """
     board = _load("board", "lint_conf_board")
-    conf = _write_conf(tmp_path, _LEGACY_CONF + "# test.cmd=pytest -q\ntest.cmd=make test\n")
+    conf = _write_conf(tmp_path, _LEGACY_CONF + "# project.name=pytest -q\nproject.name=make test\n")
     monkeypatch.setattr(board, "REPO", tmp_path)
 
     findings = conf_lint.lint_local_conf(pm_paths.home_at(board.REPO))
@@ -688,14 +689,14 @@ def test_board_lint_surfaces_legacy_keys_and_restated_comments(tmp_path, monkeyp
     assert {kind for _where, kind, _detail in findings} == {"local-conf"}
     assert "local-conf" in board_lint._ADVISORY_LINT_KINDS          # never-block
     assert "`delegate_enabled` → `delegate.enabled`" in details
-    assert "주석이 실값과 다른 값을 재진술한다: `test.cmd=pytest" in details
+    assert "주석이 실값과 다른 값을 재진술한다: `project.name=pytest" in details
     assert "실값 `make test`" in details
 
 
 def test_board_lint_is_quiet_on_a_clean_conf(tmp_path, monkeypatch):
     """정상 conf 는 관측 0 이다 — 소음이 나면 조회면이 읽히지 않는다."""
     board = _load("board", "lint_clean_board")
-    conf = _write_conf(tmp_path, "runtime.py=python3\ntest.cmd=pytest -q\n")
+    conf = _write_conf(tmp_path, "runtime.py=python3\nproject.name=pytest -q\n")
     monkeypatch.setattr(board, "REPO", tmp_path)
 
     assert conf_lint.lint_local_conf(pm_paths.home_at(board.REPO)) == []
@@ -716,7 +717,6 @@ _ADAPTER_LEGACY_CONF = (
     "ctx.checkpoint_pct=91\n"
     "ctx.precompact_pct=90\n"
     "ctx.window_tokens=12345\n"
-    "test_cmd=false\n"
 )
 # 남은 % 91·90 = 쓴 % 9·10 — 같은 구간을 새 이름으로 적은 conf.
 _ADAPTER_NEW_CONF = (
@@ -725,11 +725,10 @@ _ADAPTER_NEW_CONF = (
     "harness.claude.ctx_window_tokens=54321\n"
     "harness.codex.ctx_window_tokens=12345\n"
     "harness.opencode.ctx_window_tokens=23456\n"
-    "test.cmd=false\n"
 )
 _ADAPTER_LEGACY_KEYS = ("ctx.checkpoint_pct", "ctx.precompact_pct", "ctx.window_tokens",
                         "ctx_nudge_pct", "ctx_stop_pct", "ctx_window_tokens",
-                        "ctx_window_tokens_claude", "test_cmd")
+                        "ctx_window_tokens_claude")
 
 # 어댑터는 값을 해석하지 않는다 — 비율·적용 한도는 압축 한도 기록에서 온다(T-0943). 여기서는 구표기
 # 차단과, 신표기 conf 의 하네스 사용 한도가 적용 한도로 쓰이는지만 본다.

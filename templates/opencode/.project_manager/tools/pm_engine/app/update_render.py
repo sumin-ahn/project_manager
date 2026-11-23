@@ -18,7 +18,7 @@ from pm_engine.infra import update_paths
 
 
 # local.conf key → operational token key(uppercase·render_rules). board.py init 은
-# runtime.py·test.cmd·project.name 만 기록 — 나머지(project.root·project.tagline·project.date)는
+# runtime.py·project.name 만 기록 — 나머지(project.root·project.tagline·project.date)는
 # local.conf 에 없으므로 매핑 부재 시 빈값(render 시 그 토큰이 남아있으면 leak assertion 이 잡는다·
 # 그러나 출하 어댑터의 operational 토큰은 import sed 로 이미 리터럴이라 render 시점엔 보통 부재 → no-op).
 _LOCAL_CONF_TO_OPERATIONAL = {
@@ -26,7 +26,6 @@ _LOCAL_CONF_TO_OPERATIONAL = {
     "project.tagline": "PROJECT_TAGLINE",
     "project.root": "PROJECT_ROOT",
     "runtime.py": "PY",
-    "test.cmd": "TEST_CMD",
     "project.date": "DATE",
     # opencode 어댑터 전용 — pm_import 가 import 시 local.conf 에 기록(모델 해소 시만).
     # self-update 의 @source 재렌더가 `.opencode/agents` 를 렌더할 때 이 매핑으로

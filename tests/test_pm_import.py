@@ -117,7 +117,6 @@ OPERATIONAL_TOKENS = (
     "{{PROJECT_TAGLINE}}",
     "{{PROJECT_ROOT}}",
     "{{PY}}",
-    "{{TEST_CMD}}",
     "{{DATE}}",
 )
 
@@ -333,7 +332,7 @@ def test_new_name_defaults_to_dirname(pm_import, tmp_path):
 
 def test_engine_docs_keep_literal_placeholders(pm_import, tmp_path):
     """엔진 문서의 머신-가변 토큰은 폐기됐고({{PY}}·{{TEST_CMD}} 부재·T-0219 (c) 중립화 —
-    문서 표기는 `python3` 관례 + 래퍼 self-resolve·test 명령은 local.conf 노브 지칭),
+    문서 표기는 `python3` 관례 + 래퍼 self-resolve·검증 명령은 `pm-config verify` 지칭),
     project-truth 토큰({{PROJECT_NAME}})은 리터럴 유지된다(local.conf 런타임 해소 관례)."""
     dest = tmp_path / "p"
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", "claude", "--name", "P"])
@@ -448,11 +447,11 @@ def _parse_conf(path: Path) -> dict[str, str]:
 
 
 def test_local_conf_operational_values_synced(pm_import, tmp_path):
-    """board.py init 후 local.conf 의 project_name·test_cmd·py 가 pm_import 치환값과 일치한다.
+    """board.py init 후 local.conf 의 project.name·runtime.py 가 pm_import 치환값과 일치하고 검증 값은 없다.
 
-    D11 연결 지점: board.py init 은 project_name 빈값·test_cmd=`pytest -q` 를 하드코딩하므로,
-    pm_import 가 init 직후 local.conf operational 값을 sed 치환값(--name·DEFAULT_TEST_CMD·
-    python_env._detect_py())으로 동기화해야 한다. 파일 존재만 보는 기존 테스트로는 이 불일치를 못 잡는다.
+    pm_import 가 init 직후 local.conf operational 값을 sed 치환값(--name·python_env._detect_py())으로
+    동기화해야 한다. 검증 방법은 conf 키가 아니라 저장소 칸이다(`pm-config verify`) — 설치가 시험 명령을
+    지어 적지 않는다.
     """
     dest = tmp_path / "confsync"
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", "claude", "--name", "Banana Corp"])
@@ -461,25 +460,28 @@ def test_local_conf_operational_values_synced(pm_import, tmp_path):
     conf = _parse_conf(dest / ".project_manager" / "local.conf")
     assert conf.get("project.name") == "Banana Corp", \
         f"local.conf project_name 이 --name 과 불일치: {conf.get('project.name')!r}"
-    assert conf.get("test.cmd") == install_conf._default_test_cmd(), \
-        f"local.conf test_cmd 이 _default_test_cmd() 와 불일치: {conf.get('test.cmd')!r}"
+    assert "test.cmd" not in conf, f"설치가 시험 명령을 적었다: {conf.get('test.cmd')!r}"
     assert conf.get("runtime.py") == python_env._detect_py(), \
         f"local.conf py 가 _detect_py() 와 불일치: {conf.get('runtime.py')!r}"
 
 
-def test_default_test_cmd_delegates_to_board_parallel_default(pm_import, monkeypatch):
-    """새 scaffold 기본은 board의 xdist 판정을 우회한 serial 상수가 아니다."""
-    class _Board:
-        @staticmethod
-        def default_pytest_cmd(runtime):
-            assert runtime == "fixture-python"
-            return "fixture-python -m pytest tests/ -q -n auto"
+_INSTALLED_GUIDE_DOCS = {
+    "claude": ("CLAUDE.md", ".project_manager/wiki/status.md"),
+    "codex": ("AGENTS.md", ".project_manager/wiki/status.md"),
+    "opencode": ("AGENTS.md", ".project_manager/wiki/status.md", ".opencode/pm-instructions.md"),
+}
 
-    monkeypatch.setattr(python_env, "_detect_py", lambda: "fixture-python")
-    monkeypatch.setattr(python_env, "default_pytest_cmd", _Board.default_pytest_cmd)
-    assert install_conf._default_test_cmd() == (
-        "fixture-python -m pytest tests/ -q -n auto"
-    )
+
+@pytest.mark.parametrize("harness", sorted(_INSTALLED_GUIDE_DOCS))
+def test_installed_guide_docs_hold_no_test_command(pm_import, tmp_path, harness):
+    """설치된 진입 문서·status.md·pm-instructions 에 옛 시험 명령 토큰도, 렌더된 pytest 명령도 없다."""
+    dest = tmp_path / harness
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", harness, "--name", "Docs"])
+    assert rc == 0
+    for rel in _INSTALLED_GUIDE_DOCS[harness]:
+        text = (dest / rel).read_text(encoding="utf-8")
+        assert "{{TEST_CMD}}" not in text, rel
+        assert "-m pytest" not in text, rel
 
 
 def test_local_conf_preserves_board_init_keys(pm_import, tmp_path):
@@ -488,7 +490,7 @@ def test_local_conf_preserves_board_init_keys(pm_import, tmp_path):
     T-0779: session=/prefix= 는 board init 이 더는 쓰지 않는다(폐지 — 세션은 lease 기록,
     prefix 는 areas.md 가 단일 진실). "동기화가 sync 대상 밖 키를 clobber 하지 않는다" 는
     이 테스트의 계약은 유효하므로, init 이 실제로 쓰는 ctx 예산 키(sync_local_conf 가
-    건드리지 않는 project_name/test_cmd/py 밖 키)로 갱신한다.
+    건드리지 않는 project_name/py 밖 키)로 갱신한다.
     """
     board = _load_board()
     dest = tmp_path / "confpreserve"
@@ -518,7 +520,7 @@ def test_local_conf_sync_idempotent(pm_import, tmp_path):
 
     text = (dest / ".project_manager" / "local.conf").read_text(encoding="utf-8")
     # 동기화 키가 정확히 한 줄씩만 존재(중복 추가 없음).
-    for key in ("project.name", "test.cmd", "runtime.py"):
+    for key in ("project.name", "runtime.py"):
         occurrences = [
             line for line in text.splitlines()
             if line.strip().split("=", 1)[0].strip() == key and not line.lstrip().startswith("#")
@@ -667,7 +669,6 @@ def test_record_upstream_unit(pm_import, tmp_path):
     ("key", "value"),
     [
         ("project.name", "Writer Project"),
-        ("test.cmd", "python3 -m pytest tests/ -q"),
         ("runtime.py", "python3"),
         ("upstream.path", "https://github.com/acme/framework.git"),
         ("upstream.rev", "abc123"),
@@ -983,12 +984,12 @@ def test_set_conf_keys_replaces_in_place():
         "# header comment\n"
         "session=pm\n"
         "runtime.py=python3\n"
-        "test.cmd=pytest -q\n"
+        "identity.user=old@example.com\n"
         "project.name=\n"
     )
     out = conf_schema._set_conf_keys(text, {
         "project.name": "X",
-        "test.cmd": "python3 -m pytest tests/ -q",
+        "identity.user": "new@example.com",
         "runtime.py": "python3",
     })
     conf = {}
@@ -997,7 +998,7 @@ def test_set_conf_keys_replaces_in_place():
             k, v = line.split("=", 1)
             conf[k.strip()] = v.strip()
     assert conf["project.name"] == "X"
-    assert conf["test.cmd"] == "python3 -m pytest tests/ -q"
+    assert conf["identity.user"] == "new@example.com"
     assert conf["runtime.py"] == "python3"
     assert conf["session"] == "pm"  # 무관 키 보존.
     assert out.startswith("# header comment\n")  # 주석 보존.
@@ -1950,7 +1951,7 @@ def test_weight_lite_substitutes_operational_placeholders(pm_import, tmp_path):
     """lite 배치된 CLAUDE.md 안에 operational placeholder 남은 0 — 자유서술만 보존.
 
     lite 파일이 dst CLAUDE.md 로 rename 복사돼도 copied_relpaths(=dst relpath)에 잡혀
-    placeholder 치환이 정상 동작하는지(일치성) 확인. {{PY}}·{{TEST_CMD}} 등 operational
+    placeholder 치환이 정상 동작하는지(일치성) 확인. {{PY}} 등 operational
     토큰은 치환되고, 자유서술({{PROJECT_*}})·자유서술 3종은 보존된다.
     """
     dest = tmp_path / "litesub"
@@ -2898,7 +2899,7 @@ def test_into_rerun_same_day_preserves_first_backup(pm_import, tmp_path):
 def test_into_backs_up_and_preserves_existing_local_conf(pm_import, tmp_path):
     """이미 프레임워크를 쓰던 프로젝트(local.conf 존재)에 --into 재-import 하면, board.py
     init 의 무조건 덮어쓰기로 잃을 per-clone 설정을 ① *.backup.<DATE> 로 백업하고 ② 새
-    local.conf 에 재병합한다 — operational sync(project_name·test_cmd)도 동시 충족.
+    local.conf 에 재병합한다 — operational sync(project_name)도 동시 충족.
 
     codex 4차 MF1: local.conf 는 pm_import 의 copy/backup 대상 트리 밖이라, board.py init
     이 통째로 덮으면 additional_reviewer.harness·reviewer_cmd·session 등이 무백업 손실된다.
@@ -2944,11 +2945,10 @@ def test_into_backs_up_and_preserves_existing_local_conf(pm_import, tmp_path):
         f"additional_reviewer.harness 가 보존되지 않음: {conf.get('additional_reviewer.harness')!r}"
     assert conf.get("additional_reviewer.harness") == "codex", \
         f"additional_reviewer.harness 가 보존되지 않음: {conf.get('additional_reviewer.harness')!r}"
-    # operational sync 동시 충족 (project_name·test_cmd 가 pm_import 치환값).
+    # operational sync 동시 충족 (project_name 이 pm_import 치환값) · 시험 명령은 쓰지 않는다.
     assert conf.get("project.name") == "Reimport", \
         f"operational sync 미충족 — project_name: {conf.get('project.name')!r}"
-    assert conf.get("test.cmd") == install_conf._default_test_cmd(), \
-        f"operational sync 미충족 — test_cmd: {conf.get('test.cmd')!r}"
+    assert "test.cmd" not in conf
 
 
 def test_into_local_conf_init_keys_take_precedence(pm_import, tmp_path):
@@ -3212,9 +3212,9 @@ def test_reimport_drops_retired_conf_keys_and_keeps_custom_ones(
 ):
     """재병합은 사라진 이름을 되살리지 않는다 — 되살리면 그 clone 이 다음 실행부터 멈춘다.
 
-    백업 텍스트에 남은 제거키(`additional_reviewer.enabled`·`reviewer_cmd`·`session`)와 구표기
-    키(`test_cmd`)는 재병합 대상이 아니고, 채택자가 만든 커스텀 하위 키는 그대로 왕복한다. 드롭은
-    조용하지 않다 — 무엇이 빠졌는지 한 줄로 알린다.
+    백업 텍스트에 남은 제거키(`additional_reviewer.enabled`·`reviewer_cmd`·`session`)는 재병합 대상이
+    아니고, 채택자가 만든 커스텀 하위 키는 그대로 왕복한다. 드롭은 조용하지 않다 — 무엇이 빠졌는지
+    한 줄로 알린다. 옛 시험 명령 키는 모르는 키로 왕복하고 다음 갱신이 검증 방법으로 옮긴다.
     """
     dest = tmp_path / "retired_keys"
     pm_dir = dest / ".project_manager"
@@ -3224,7 +3224,7 @@ def test_reimport_drops_retired_conf_keys_and_keeps_custom_ones(
         "additional_reviewer.enabled=false\n"
         "reviewer_cmd=codex exec\n"
         "session=mine\n"
-        "test_cmd=pytest -q\n"
+        "test.cmd=pytest -q\n"
         "additional_reviewer.harness=codex\n"
         "additional_reviewer.persona=security\n"
     )
@@ -3232,8 +3232,9 @@ def test_reimport_drops_retired_conf_keys_and_keeps_custom_ones(
     assert install_conf.reapply_preserved_conf_keys(dest, backup) is True
 
     conf = _parse_conf(pm_dir / "local.conf")
-    for retired in ("additional_reviewer.enabled", "reviewer_cmd", "session", "test_cmd"):
+    for retired in ("additional_reviewer.enabled", "reviewer_cmd", "session"):
         assert retired not in conf, retired
+    assert conf["test.cmd"] == "pytest -q"                     # 갱신의 옮기기가 읽는다
     assert conf["additional_reviewer.harness"] == "codex"
     assert conf["additional_reviewer.persona"] == "security"
     assert conf["project.name"] == "New"

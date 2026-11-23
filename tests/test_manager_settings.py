@@ -151,7 +151,7 @@ def test_conf_keys_comes_from_the_project_copy_registry(api, pm_home):
     assert kinds == {"key", "pattern"}
     named = [row for row in document["keys"] if row["kind"] == "key"]
     patterns = [row for row in document["keys"] if row["kind"] == "pattern"]
-    assert {"runtime.py", "test.cmd"} <= {row["key"] for row in named}
+    assert {"runtime.py", "project.name"} <= {row["key"] for row in named}
     assert all(row["members"] is None for row in named)
     assert all(isinstance(row["members"], list) for row in patterns)
     # 패턴 멤버는 전개된 실명이고 각자 자기 기본값을 든다(표의 합성 표기가 아니다).
@@ -218,7 +218,7 @@ def test_the_five_lists_are_the_copys_verdict_not_a_manager_calculation(api, pm_
     """
     text = conf_path(pm_home).read_text(encoding="utf-8")
     conf_path(pm_home).write_text(
-        text.replace("test.cmd=", "#test.cmd=").replace("ctx.checkpoint_at_pct=70", "ctx.checkpoint_at_pct=75")
+        text.replace("runtime.py=", "#runtime.py=").replace("ctx.checkpoint_at_pct=70", "ctx.checkpoint_at_pct=75")
         + "delegate_enabled=true\nnope.nope=1\n", encoding="utf-8")
 
     verdict = api.status(str(pm_home))["conf"]
@@ -227,7 +227,7 @@ def test_the_five_lists_are_the_copys_verdict_not_a_manager_calculation(api, pm_
     # 가벼운 절은 소스를 해소하지 않는다 — "갱신하면 필요" 는 없음([])이 아니라 모름(null)이다.
     assert verdict["missing_for_latest"] is None
 
-    assert verdict["missing_required"] == ["test.cmd"]
+    assert verdict["missing_required"] == ["runtime.py"]
     assert verdict["legacy"] == [{"key": "delegate_enabled", "replacement": "delegate.enabled"}]
     assert verdict["unknown"] == ["nope.nope"]      # 폐지 키는 미지가 아니라 폐지로 갈린다
     assert {"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"} in verdict["nonstandard"]
@@ -282,7 +282,7 @@ def test_read_only_calls_write_nothing(api, pm_home):
 
 def test_a_save_keeps_comments_and_keys_it_was_not_asked_to_change(api, pm_home):
     before = conf_path(pm_home).read_text(encoding="utf-8")
-    before_test_cmd = _values(pm_home)["test.cmd"]
+    before_runtime = _values(pm_home)["runtime.py"]
     set_conf_key(pm_home, "nope.nope", "1")
 
     api.conf_save(str(pm_home), {"additional_reviewer.rounds_max": "5"})
@@ -290,7 +290,7 @@ def test_a_save_keeps_comments_and_keys_it_was_not_asked_to_change(api, pm_home)
     after = conf_path(pm_home).read_text(encoding="utf-8")
     assert after.splitlines()[0] == before.splitlines()[0]     # 머리 주석 그대로
     assert _values(pm_home)["nope.nope"] == "1"                # 모르는 키도 지우지 않는다
-    assert _values(pm_home)["test.cmd"] == before_test_cmd
+    assert _values(pm_home)["runtime.py"] == before_runtime
 
 
 def test_the_screen_value_after_a_save_is_the_requery_not_the_request(api, pm_home):
@@ -306,8 +306,8 @@ def test_the_screen_value_after_a_save_is_the_requery_not_the_request(api, pm_ho
 
 
 def test_saving_an_unchanged_value_reports_no_change(api, pm_home):
-    current = _values(pm_home)["test.cmd"]
-    assert api.conf_save(str(pm_home), {"test.cmd": current})["changed"] is False
+    current = _values(pm_home)["runtime.py"]
+    assert api.conf_save(str(pm_home), {"runtime.py": current})["changed"] is False
     # 사용 한도 키도 같은 사본 명령(`apply`)이 같은 판정을 낸다 — conf 와 설정 파일 둘 다 그대로다.
     ctx = api.conf_save(str(pm_home), {"ctx.compact_at_pct": _values(pm_home)["ctx.compact_at_pct"]})
     assert ctx["changed"] is False and ctx["applied"] == []

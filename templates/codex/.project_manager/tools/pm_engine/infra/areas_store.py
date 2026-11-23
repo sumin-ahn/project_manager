@@ -174,8 +174,7 @@ def _areas_git_url(home, repo: str) -> str | None:
 def _areas_header_line() -> str:
     """canonical areas.md 헤더 행 (`| repo | prefix | … | area_owner |`·줄바꿈 없음).
 
-    `_AREAS_COLUMNS`(단일 진실)에서 파생한다 — `areas_append` 의 신규 파일 헤더와
-    `_migrate_areas_text` 의 구-헤더 업그레이드가 같은 canonical 헤더를 쓰도록 한 곳에서 만든다.
+    `_AREAS_COLUMNS`(단일 진실)에서 파생한다 — `areas_append` 의 신규 파일 헤더가 쓴다.
     """
     return "| " + " | ".join(areas_rules._AREAS_COLUMNS) + " |"
 
@@ -185,42 +184,16 @@ def _areas_separator_line() -> str:
     return "|" + "|".join("---" for _ in areas_rules._AREAS_COLUMNS) + "|"
 
 
-def _areas_column_index(header_cells: list[str],
-                        column: str) -> tuple[int, str | None, int]:
-    """헤더에서 `column` 셀 인덱스를 해소한다 — 부재면 구-헤더 업그레이드 계획을 함께 낸다.
+def _areas_column_index(header_cells: list[str], column: str) -> int:
+    """정식 머리에서 `column` 칸 번호. 머리가 정식 열 순서가 아니면 `AreasHeaderNotCanonical`.
 
-    반환 `(idx, new_header_line, sep_cols)`:
-      - 헤더에 그 칼럼이 있으면 `(header_cells.index(column), None, 0)` — 업그레이드 없음(헤더
-        행 verbatim 보존).
-      - 없으면(구 헤더) **업그레이드**한다. 헤더가 canonical prefix(`_AREAS_COLUMNS` 앞 N개와
-        일치하는 per-repo 레지스트리 계열 5/6/7칼럼)면 canonical 칼럼(`_AREAS_COLUMNS`) 헤더(`_areas_header_line`)
-        로 교체하고 idx=canonical 인덱스. 비호환 구 헤더(멀티-clone `prefix|area|owner`[3] 등 —
-        칼럼 의미가 canonical 과 어긋남)면 정렬을 깨지 않게 기존 칼럼 **뒤에 그 칼럼만 append**
-        하고 idx=len(header_cells). `sep_cols` = 업그레이드 후 구분선이 가질 칼럼 수.
-
-    `_migrate_areas_text`(area_owner backfill)와 `areas_set_cell`(범용 셀 변경)이 **공유**한다.
+    머리는 정식 열(`_AREAS_COLUMNS`)로 시작해야 한다(뒤에 정식에 없는 열이 이어질 수 있다). 옛 머리는
+    갱신(`pm-config update`)이 정식 머리로 옮긴다 — 칸을 쓰는 함수는 머리를 바꾸지 않는다.
+    `_migrate_areas_text`(area_owner 채우기)와 `areas_set_cell`(칸 변경)이 공유한다.
     """
-    if column in header_cells:
-        return header_cells.index(column), None, 0
-    if tuple(header_cells) == areas_rules._AREAS_COLUMNS[:len(header_cells)]:
-        return (areas_rules._AREAS_COLUMNS.index(column), _areas_header_line(),
-                len(areas_rules._AREAS_COLUMNS))
-    return (len(header_cells),
-            "| " + " | ".join(header_cells + [column]) + " |",
-            len(header_cells) + 1)
-
-
-def _areas_row_cell_index(header_cells: list[str], cells: list[str],
-                          header_idx: int, column: str) -> int:
-    """데이터 행에서 `column` 셀의 인덱스 — wider row 는 canonical 인덱스로 보정한다.
-
-    셀 수가 헤더보다 많은 행은 `_areas_row_dict`(=`_parse_areas`)가 헤더를 무시하고 canonical
-    순서로 매핑하므로, 쓰기측도 **정확히 같은** 인덱스를 잡아야 한다. 그 외는
-    `_areas_column_index` 가 준 헤더 인덱스 그대로.
-    """
-    if len(cells) > len(header_cells) and column in areas_rules._AREAS_COLUMNS:
-        return areas_rules._AREAS_COLUMNS.index(column)
-    return header_idx
+    if tuple(header_cells[:len(areas_rules._AREAS_COLUMNS)]) != areas_rules._AREAS_COLUMNS:
+        raise areas_rules.AreasHeaderNotCanonical()
+    return header_cells.index(column)
 
 
 def _repo_base(home, repo: str) -> str | None:
@@ -301,28 +274,21 @@ def _areas_set_cell_text(text: str, repo: str, column: str,
     """areas.md 텍스트에서 `repo` 행의 `column` 셀을 `value` 로 바꾼 (새 텍스트, 옛 값) 반환.
 
     순수 변환(IO 없음·`_migrate_areas_text` 와 같은 관용구):
-      - 줄 종결자(LF/CRLF)·주석·빈 줄·표 밖 텍스트·**다른 행**은 verbatim 보존.
-      - 헤더에 그 칼럼이 없으면(구 레지스트리) `_areas_column_index` 계획대로 헤더 + 헤더 직후
-        구분선 1개를 업그레이드한다(canonical 칼럼(`_AREAS_COLUMNS`) 또는 기존 헤더 끝 append·비파괴).
+      - 줄 종결자(LF/CRLF)·주석·빈 줄·표 밖 텍스트·머리·**다른 행**은 verbatim 보존.
+      - 칸 번호는 `_areas_column_index` 가 정식 머리에서 잡는다(머리가 정식이 아니면
+        `AreasHeaderNotCanonical`).
       - 행 매칭은 `_areas_row_dict`(= `_parse_areas` 와 같은 매핑)의 `repo` 값으로 한다 —
         읽기측이 보는 행과 쓰기측이 고치는 행이 **항상 같다**.
-      - 대상 셀 인덱스는 `_areas_row_cell_index`(wider-row canonical 보정)로 잡는다.
       - 셀이 모자라면 빈 칸으로 패딩해 인덱스를 확보한다(비파괴 append).
 
-    매칭 행이 0개면 `AreasRepoNotFound`, 2개 이상이면 `AreasDuplicateRepo` — **호출자가 쓰기
-    전에** 터지므로 부작용 0이다. 머리 끝에 열을 붙이는 계획에서 대상 칸 말고 어느 행의 읽힘이라도
-    바뀌면(옛 머리 아래 머리보다 칸이 많은 행) `AreasHeaderRemap` 이다(같은 이유로 부작용 0).
+    매칭 행이 0개(표 없음 포함)면 `AreasRepoNotFound`, 2개 이상이면 `AreasDuplicateRepo` — **호출자가
+    쓰기 전에** 터지므로 부작용 0이다.
     """
     lines = text.splitlines(keepends=True)
     header_cells: list[str] | None = None
-    col_idx: int | None = None
-    upgrade = False
-    sep_cols = 0
-    sep_replaced = False
+    col_idx = 0
     matches = 0
     old_value = ""
-    appended_header: list[str] | None = None
-    remapped = False
     out: list[str] = []
     for line in lines:
         nl = ""
@@ -333,61 +299,28 @@ def _areas_set_cell_text(text: str, repo: str, column: str,
             nl, body = "\n", line[:-1]
         cells = areas_rules._split_areas_row(body)
         if cells is None:
-            if upgrade and not sep_replaced and areas_rules._AREAS_SEP_RE.match(body.strip()):
-                out.append("|" + "|".join("---" for _ in range(sep_cols)) + "|" + nl)
-                sep_replaced = True
-            else:
-                out.append(line)
+            out.append(line)
             continue
         if header_cells is None:
             header_cells = [c.lower() for c in cells]
-            col_idx, new_header, sep_cols = _areas_column_index(header_cells, column)
-            if new_header is None:
-                out.append(line)
-            else:
-                upgrade = True
-                if new_header != _areas_header_line():
-                    appended_header = header_cells + [column]
-                out.append(new_header + nl)
-            continue
-        if areas_rules._areas_row_dict(header_cells, cells).get("repo") != repo:
-            if appended_header is not None and _areas_reading_changes(
-                    header_cells, cells, appended_header, cells, skip=None):
-                remapped = True
+            col_idx = _areas_column_index(header_cells, column)
             out.append(line)
             continue
-        before = list(cells)
+        if areas_rules._areas_row_dict(header_cells, cells).get("repo") != repo:
+            out.append(line)
+            continue
         matches += 1
-        idx = _areas_row_cell_index(header_cells, cells, col_idx or 0, column)
         if matches == 1:
-            old_value = cells[idx] if idx < len(cells) else ""
-        while len(cells) <= idx:
+            old_value = cells[col_idx] if col_idx < len(cells) else ""
+        while len(cells) <= col_idx:
             cells.append("")
-        cells[idx] = value
-        if appended_header is not None and _areas_reading_changes(
-                header_cells, before, appended_header, cells, skip=column):
-            remapped = True
+        cells[col_idx] = value
         out.append("| " + " | ".join(cells) + " |" + nl)
     if matches == 0:
         raise areas_rules.AreasRepoNotFound(repo)
     if matches > 1:
         raise areas_rules.AreasDuplicateRepo(repo, matches)
-    if remapped:
-        raise areas_rules.AreasHeaderRemap(repo, column)
     return "".join(out), old_value
-
-
-def _areas_reading_changes(old_header: list[str], old_cells: list[str],
-                           new_header: list[str], new_cells: list[str],
-                           *, skip: str | None) -> bool:
-    """한 데이터 행을 쓰기 전(옛 머리)과 쓴 뒤(넓힌 머리)로 읽은 값이 `skip` 칸 말고 다른가.
-
-    둘 다 `areas_rules._areas_row_dict` 로 읽고 없는 키는 빈 문자열로 본다.
-    """
-    before = areas_rules._areas_row_dict(old_header, old_cells)
-    after = areas_rules._areas_row_dict(new_header, new_cells)
-    return any(before.get(key, "") != after.get(key, "")
-               for key in set(before) | set(after) if key != skip)
 
 
 def _areas_set_cell_locked(home, repo: str, column: str, value: str) -> tuple[str, str]:

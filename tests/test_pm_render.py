@@ -77,10 +77,10 @@ def pm_import():
 
 def test_operational_plain_replace_no_omit(render_home, pm_render):
     """operational 토큰은 plain replace(omit 없음·값으로 치환·host 행 유지)."""
-    tpl = "session for {{PROJECT_NAME}} runs {{TEST_CMD}}\n"
+    tpl = "session for {{PROJECT_NAME}} runs {{PY}}\n"
     out = adapter_render.render_adapter(render_home,
-        tpl, operational={"PROJECT_NAME": "acme", "TEST_CMD": "pytest -q"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
-    assert out == "session for acme runs pytest -q\n"
+        tpl, operational={"PROJECT_NAME": "acme", "PY": "python3"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
+    assert out == "session for acme runs python3\n"
 
 
 def test_operational_token_alone_not_dropped(render_home, pm_render):
@@ -819,10 +819,10 @@ def test_operational_from_local_conf_excludes_empty_value(pm_update, tmp_path):
 def test_operational_from_local_conf_all_normal_no_empty_keys(pm_update, tmp_path):
     """정상값만 있으면 empty_keys 는 빈 리스트(빈값 가드가 정상 경로를 오탐 안 함·회귀)."""
     dst = tmp_path / "dst"
-    _seed_render_dest(dst, local_conf="project.name=acme\ntest.cmd=pytest -q\n")
+    _seed_render_dest(dst, local_conf="project.name=acme\nruntime.py=python3\n")
     operational, empty_keys = update_render._operational_from_local_conf(_local_conf_of(pm_update, dst))
     assert operational["PROJECT_NAME"] == "acme"
-    assert operational["TEST_CMD"] == "pytest -q"
+    assert operational["PY"] == "python3"
     assert empty_keys == []
 
 
@@ -913,7 +913,7 @@ def test_render_managed_files_normal_sub_renders(render_home, pm_import, tmp_pat
 
 
 # ── T-0219 (c): 렌더/sed-fed 어댑터 경로의 머신-가변 토큰 재도입 방지 ─────────
-# {{PY}}/{{TEST_CMD}} 는 폐기(문서=python3 관례+래퍼 self-resolve·test 명령=local.conf 노브 지칭).
+# {{PY}}/{{TEST_CMD}} 는 폐기(문서=python3 관례+래퍼 self-resolve·검증 명령=`pm-config verify` 지칭).
 # 이 토큰이 어댑터 소스에 다시 들어오면 per-clone 렌더 왕복(ping-pong)이 재발한다.
 
 _ADAPTER_SURFACES = [

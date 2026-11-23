@@ -697,7 +697,7 @@ def test_into_claude_on_adopter_owned_codex_tree_ships_claude_only_notation(
 # 채택자가 *직접 쓴* 문서에 리터럴로 남길 수 있는 토큰 전량(operational 3종 + 자유서술 1종).
 _ADOPTER_STATUS = (
     "# 상태\n\n"
-    "이 프로젝트는 {{PROJECT_NAME}} 이고 테스트는 {{TEST_CMD}}, 인터프리터는 {{PY}} 로 적는다.\n"
+    "이 프로젝트는 {{PROJECT_NAME}} 이고 루트는 {{PROJECT_ROOT}}, 인터프리터는 {{PY}} 로 적는다.\n"
     "제약 절은 {{PROJECT_CONSTRAINTS}} 자리표시자를 리터럴로 유지한다.\n"
     "호출은 `/pm-handoff` 로 적는다.\n"
 )
@@ -716,7 +716,7 @@ def test_add_harness_does_not_substitute_or_fill_existing_docs(pm_import, tmp_pa
     add_harness.add_harness(ENGINE_HOME, dest, "codex", dry_run=False, source_root=REPO)
 
     after = status.read_text(encoding="utf-8")
-    for token in ("{{PROJECT_NAME}}", "{{TEST_CMD}}", "{{PY}}", "{{PROJECT_CONSTRAINTS}}"):
+    for token in ("{{PROJECT_NAME}}", "{{PROJECT_ROOT}}", "{{PY}}", "{{PROJECT_CONSTRAINTS}}"):
         assert token in after, f"{token} 가 치환/fill 로 사라짐(채택자 콘텐츠 훼손)"
     assert "TODO" not in after, "자유서술 fill 이 기존 문서에 TODO 마커를 주입함"
     # 표기 렌더는 이 파일에도 적용된다 — 치환/fill 만 제외지 렌더 제외가 아니다.

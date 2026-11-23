@@ -21,7 +21,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from pm_engine.infra import areas_store, lease_store, python_env
+from pm_engine.infra import areas_store, lease_store
 from pm_engine.app import areas_lint, regression
 
 from pm_engine.app import areas_registry
@@ -640,15 +640,6 @@ def test_areas_append_area_owner_to_protected_header_preserves(board):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# python_env 기본 pytest 명령
-# ════════════════════════════════════════════════════════════════════════
-
-def test_default_pytest_cmd_keeps_serial_only_when_xdist_is_unavailable(board, monkeypatch):
-    monkeypatch.setattr(python_env, "_pytest_xdist_available", lambda _py: False)
-    assert python_env.default_pytest_cmd("python") == "python -m pytest tests/ -q"
-
-
-# ════════════════════════════════════════════════════════════════════════
 # 슬롯 대여 기록 고정값 헬퍼 (T-0066 · ADR-0014 amend)
 # board 는 worktree_pool 을 import 하지 않고 슬롯 대여 기록 *파일* 을 직접 read.
 # ════════════════════════════════════════════════════════════════════════
@@ -839,31 +830,6 @@ def test_active_slot_path_non_dict_json_returns_none(board, monkeypatch):
 # areas_set_cell — board_lock 하 비파괴 in-place 셀 변경 (T-0417·ADR-0072)
 # ════════════════════════════════════════════════════════════════════════
 
-# 구 헤더 5칸(per-repo·ADR-0014) — `protected` 칼럼 자체가 없다.
-_5COL_HEADER = (
-    "# Area Registry\n\n"
-    "> 주석 줄 (보존 대상)\n\n"
-    "| repo | prefix | git | verify | owner |\n"
-    "|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | command: pytest -q | alice |\n"
-    "| service-b | ACC | git@x:b.git | command: go test ./... | bob |\n"
-)
-
-# 구 헤더 6칸(base·T-0075) — `protected` 없음.
-_6COL_HEADER = (
-    "| repo | prefix | git | verify | owner | base |\n"
-    "|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop |\n"
-)
-
-# 구 헤더 7칸(protected·T-0076) — `area_owner` 없음(범용 칼럼 경로 검증용).
-_7COL_HEADER = (
-    "| repo | prefix | git | verify | owner | base | protected |\n"
-    "|---|---|---|---|---|---|---|\n"
-    "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main |\n"
-)
-
-
 def test_areas_set_cell_replaces_existing_value(board):
     """기존 `protected` 값을 제자리 교체하고 (old, new) 를 돌려준다."""
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_AREA_OWNER_SCHEMA, encoding="utf-8")
@@ -887,120 +853,6 @@ def test_areas_set_cell_clearing_restores_default_fallback(board):
     pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_AREA_OWNER_SCHEMA, encoding="utf-8")
     areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "")
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == list(areas_rules.DEFAULT_PROTECTED)
-
-
-def test_areas_set_cell_upgrades_5col_header_to_canonical(board):
-    """구 5칸 헤더는 첫 setter 호출에 canonical 8칼럼 헤더+구분선으로 업그레이드된다(비파괴)."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_5COL_HEADER, encoding="utf-8")
-    areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "main,release")
-    text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert areas_store._areas_header_line() in text
-    assert areas_store._areas_separator_line() in text
-    assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "release"]
-    # 기존 칼럼·타 행·주석 보존.
-    row = areas_store._areas_row_for_prefix(pm_paths.home_at(board.REPO), "PAY")
-    assert row["git"] == "git@x:a.git" and row["verify"] == "command: pytest -q"
-    assert "> 주석 줄 (보존 대상)" in text
-    assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-b") == list(areas_rules.DEFAULT_PROTECTED)
-
-
-def test_areas_set_cell_upgrades_6col_header_to_canonical(board):
-    """구 6칸(base) 헤더도 canonical 8칼럼으로 업그레이드 — base 값 보존."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_6COL_HEADER, encoding="utf-8")
-    areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "main")
-    assert areas_store._areas_header_line() in pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert areas_store._repo_base(pm_paths.home_at(board.REPO), "service-a") == "develop"
-    assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main"]
-
-
-def test_areas_set_cell_upgrades_7col_header_for_missing_column(board):
-    """구 7칸(protected) 헤더에 `area_owner` 를 쓰면 canonical 8칼럼 업그레이드 — 범용 칼럼."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_7COL_HEADER, encoding="utf-8")
-    assert areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "area_owner", "alice") == ("", "alice")
-    assert areas_store._areas_header_line() in pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert _area_owner(board, "service-a") == "alice"
-    assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main"]   # 기존 칼럼 불변
-
-
-def test_areas_set_cell_7col_header_no_upgrade_needed(board):
-    """헤더에 그 칼럼이 이미 있으면 헤더/구분선은 verbatim(불필요한 업그레이드 없음)."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(_7COL_HEADER, encoding="utf-8")
-    areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "main,develop")
-    text = pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert "| repo | prefix | git | verify | owner | base | protected |" in text
-    assert areas_store._areas_header_line() not in text
-    assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "develop"]
-
-
-def test_areas_set_cell_wider_row_uses_canonical_index(board):
-    """비-canonical 구 헤더(3칸) 아래 canonical 8칸 row 는 canonical 인덱스로 매핑한다.
-
-    T-0168 이 잡았던 칼럼 오매핑 클래스 — 헤더 폭으로 읽으면 엉뚱한 셀(`verify` 등)을
-    protected 로 오인한다. 읽기(`_parse_areas`)와 **같은** 규칙(공용 헬퍼)이어야 한다.
-    """
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
-        "| prefix | area | owner |\n"
-        "|---|---|---|\n"
-        "| PAY | 결제 | alice |\n"
-        "| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main | alice |\n",
-        encoding="utf-8")
-    assert areas_registry.areas_set_cell(pm_paths.home_at(board.REPO), "service-a", "protected", "release") == (
-        "main", "release")
-    row = areas_store._parse_areas(pm_paths.home_at(board.REPO))[1][1]
-    assert row["protected"] == "release"
-    assert row["verify"] == "command: pytest -q"      # 오매핑 없음 — 이웃 셀 불변
-    assert row["area_owner"] == "alice"
-
-
-_OLD_HEADER_WIDE_ROWS = {
-    "verify": (
-        "| repo | prefix | git | test_cmd | owner | base | protected |\n"
-        "|---|---|---|---|---|---|---|\n"
-        "| app |  | g:a | pytest -q | me | main |  | alice@x |\n"
-        "| lib |  | g:l |  | me | main |  | bob@x |\n",
-        "command: make"),
-    "protected": (
-        "| repo | prefix | git | test_cmd | owner |\n"
-        "|---|---|---|---|---|\n"
-        "| app |  | g:a |  | me | main |\n"
-        "| lib |  | g:l |  | me | dev |\n",
-        "main,release"),
-}
-
-
-@pytest.mark.parametrize("column", ["verify", "protected"])
-def test_areas_set_cell_old_header_append_refuses_when_wider_rows_remap(board, column):
-    """옛 좁은 머리(4번째 `test_cmd`) 아래 머리보다 칸이 많은 행 — 열을 붙이면 다른 칸이 달리 읽혀 멈춘다.
-
-    7열 머리 아래 8칸 행에 `verify` 를 붙이면 두 행의 `area_owner` 가 `verify` 로, 5열 머리 아래 6칸 행에
-    `protected` 를 붙이면 다른 행의 `base` 가 `protected` 로 읽히게 된다. 쓰기 전에 멈추고 파일은 그대로다.
-    """
-    home = pm_paths.home_at(board.REPO)
-    text, value = _OLD_HEADER_WIDE_ROWS[column]
-    pm_paths.areas_file(home).write_text(text, encoding="utf-8")
-    before = pm_paths.areas_file(home).read_bytes()
-    with pytest.raises(areas_rules.AreasHeaderRemap):
-        areas_registry.areas_set_cell(home, "app", column, value)
-    assert pm_paths.areas_file(home).read_bytes() == before
-
-
-def test_areas_set_cell_old_header_append_keeps_test_cmd_when_no_row_remaps(board):
-    """옛 8열 머리(4번째 `test_cmd`)에 `verify` 를 쓰면 머리 끝에 붙고 다른 칸의 읽힘은 그대로다."""
-    home = pm_paths.home_at(board.REPO)
-    pm_paths.areas_file(home).write_text(
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
-        "|---|---|---|---|---|---|---|---|\n"
-        "| app |  | g:a | pytest -q | me | main |  | alice |\n"
-        "| lib |  | g:l |  | me | main |  | bob |\n", encoding="utf-8")
-    areas_registry.areas_set_cell(home, "app", "verify", "command: make")
-    text = pm_paths.areas_file(home).read_text(encoding="utf-8")
-    assert text.splitlines()[0] == (
-        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |")
-    rows = {row["repo"]: row for row in areas_store._parse_areas(home)[1]}
-    assert rows["app"]["test_cmd"] == "pytest -q"
-    assert rows["app"]["area_owner"] == "alice" and rows["lib"]["area_owner"] == "bob"
-    assert areas_store._repo_verify(home, "app") == "command: make"
-    assert rows["lib"]["verify"] == ""
 
 
 def test_areas_set_cell_preserves_crlf_comments_and_other_rows(board):

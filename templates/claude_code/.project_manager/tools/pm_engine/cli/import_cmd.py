@@ -580,10 +580,10 @@ def main(home, argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return rc
 
-    # init 성공 직후 local.conf 의 operational 해소값(project.name·test.cmd·runtime.py)을 sed
+    # init 성공 직후 local.conf 의 operational 해소값(project.name·runtime.py)을 sed
     # 치환값과 정렬해 엔진 문서(local.conf 해소)와 CLAUDE.md(치환)가 같은 값을 보게 한다.
     if install_conf.sync_local_conf(dest_root, project_name):
-        print("✓ local.conf operational 값 동기화 (project.name·test.cmd·runtime.py)")
+        print("✓ local.conf operational 값 동기화 (project.name·runtime.py)")
 
     # MF1: init 이 덮은 local.conf 위에, 백업해 둔 기존 사용자 키 중 init 이 *안 쓴* 것
     #      (추가 리뷰어 대상 튜플 additional_reviewer.harness/.model/.reasoning 등)을

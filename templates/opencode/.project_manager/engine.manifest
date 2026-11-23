@@ -29,9 +29,9 @@
 #   domain/manifest_rules(manifest 문법·경로 소유 판정)·infra/manifest_store(manifest 판독·배포 파일 목록)·
 #   domain/upstream_rules(상류 값 URL·경로 분류)·domain/home(실행 기준 경로 값)·infra/pm_paths(PM 홈 경로
 #   해소·소유 PM 홈 유도)·domain/ticket_rules·infra/ticket_store(티켓 문법·조회·읽기)·
-#   domain/areas_rules·infra/areas_store(areas.md 문법·읽기)·infra/python_env(기본 테스트 명령·
+#   domain/areas_rules·infra/areas_store(areas.md 문법·읽기)·infra/python_env(
 #   Python 하한·인터프리터 탐지)·cli/task_args(실행 정체성 검증·task 작업공간 해소)·
-#   domain/pytest_report(pytest 요약행 판독)·infra/pre_push_hook(pre-push 회귀 통과 조건 훅)·
+#   domain/pytest_report(릴리즈 라이브 시험 요약행 판독)·infra/pre_push_hook(PM 홈 pre-push 훅)·
 #   infra/regression_store(회귀·라이브 시험 통과 조건 기록)·infra/clock(현재 시각)·app/regression(회귀 통과 조건
 #   해소·판정)·app/release(라이브 시험 통과 조건 판정)·app/slot_resolution(회귀 작업 폴더 해소)·
 #   cli/regression_cmd(regression 명령)·domain/round_rules·infra/round_store·app/round_form(라운드 파일
@@ -199,7 +199,7 @@
 # pm-instructions: opencode-고유 PM 운영 지침(실행 모델·위임 규약·config 캐싱). AGENTS.md 공통 코어
 #   (instance-owned·harness-neutral)에서 이관·opencode.jsonc `instructions` 배열로 함께 로드.
 #   기존 instance-owned 진입 doc 과 달리 @source 전파 등록이라 방법론 갱신이 채택자에 도달한다.
-#   operational 토큰(PY·TEST_CMD) 보유 → @render(치환·--target 은 copy2 로 토큰-form 보존).
+#   operational 토큰(PY) 보유 → @render(치환·--target 은 copy2 로 토큰-form 보존).
 .opencode/pm-instructions.md    @render @source=templates/opencode/.opencode/pm-instructions.md
 # ctx-guard core/plugin·relay 드라이버 (엔진-미러·safety-hook 결착). 비-.md 코드라
 #   @render 아님(byte-copy·치환 토큰 0). 과거 `@target-owned` 등재=self-update skip(전파 0)이라

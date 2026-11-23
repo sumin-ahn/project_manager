@@ -121,9 +121,9 @@ def test_the_section_carries_the_conf_verdict_of_the_same_call(api, pm_home):
     assert {key: value for key, value in conf.items() if key != "missing_for_latest"} \
         == {key: value for key, value in light.items() if key != "missing_for_latest"}
 
-    _drop_conf_key(pm_home, "test.cmd")
+    _drop_conf_key(pm_home, "runtime.py")
 
-    assert api.adapters(str(pm_home))["conf"]["missing_for_latest"] == ["test.cmd"]
+    assert api.adapters(str(pm_home))["conf"]["missing_for_latest"] == ["runtime.py"]
     assert api.status(str(pm_home))["conf"]["missing_for_latest"] is None
 
 

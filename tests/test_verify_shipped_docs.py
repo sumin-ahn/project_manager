@@ -1,9 +1,9 @@
 """검증 방법 출하 글 시험(ADR-0110 첫 묶음 1-11). 지운 옵션과 옛 이름이 없고 새 안내가 정한 자리에 있다.
 
 대상은 스킬 8종(원본, 하네스별 사본, opencode 명령 사본), 역할 카드 4종(하네스 3벌), 방법론 위키 4종과
-사본, `status_done.md` 세 벌, 제품 `README.md`, `docs/portability.md` 다. 설치 진입 문서(`CLAUDE.md`·`AGENTS.md`
-계열, `status.md`, `docs/manual-import.md`·`docs/placeholders.md`)와 제품 `README.md` 의 `local.conf` 필수 키
-문장은 설치·갱신 옮기기 티켓이 고친다.
+사본, `status_done.md`·`status.md` 세 벌, 설치 진입 문서(`CLAUDE.md`·`AGENTS.md` 계열,
+`.opencode/pm-instructions.md`), 제품 `README.md`, `docs/portability.md`·`docs/manual-import.md`·
+`docs/placeholders.md` 다.
 """
 from __future__ import annotations
 
@@ -50,17 +50,21 @@ def _documents() -> list[Path]:
         paths.append(REPO / "templates/opencode/.opencode/agents" / f"{card}.md")
     for root in _WIKI_ROOTS:
         paths.extend(REPO / root / name for name in _WIKI)
-    paths.extend(REPO / f"templates/{harness}/.project_manager/wiki/status_done.md"
-                 for harness in ("claude_code", "codex", "opencode"))
-    paths.extend((REPO / "README.md", REPO / "docs/portability.md"))
+    paths.extend(REPO / f"templates/{harness}/.project_manager/wiki/{name}"
+                 for harness in ("claude_code", "codex", "opencode")
+                 for name in ("status_done.md", "status.md"))
+    paths.extend(REPO / "templates" / entry for entry in (
+        "claude_code/CLAUDE.md", "claude_code/CLAUDE.lite.md", "codex/AGENTS.md", "opencode/AGENTS.md",
+        "opencode/AGENTS.lite.md", "opencode/.opencode/pm-instructions.md"))
+    paths.extend(REPO / doc for doc in (
+        "README.md", "docs/portability.md", "docs/manual-import.md", "docs/placeholders.md"))
     return paths
 
 
 # 지운 옵션과 옛 이름, pytest 를 기본 검증으로 전제하던 문구.
-_REMOVED = ("--no-pytest", "--with-pytest", "--test-cmd", "test_cmd", "regression run --final",
-            "quarantine", "pytest 실측", "(pytest)", "pytest tests/", "수집 개수", "N passed / 상태")
-# 제품 README 의 `local.conf` 필수 키 문장(`test.cmd`)은 그 키를 지우는 설치·갱신 티켓이 고친다.
-_REMOVED_EXCEPT_README = ("test.cmd",)
+_REMOVED = ("--no-pytest", "--with-pytest", "--test-cmd", "test_cmd", "test.cmd", "{{TEST_CMD}}",
+            "regression run --final", "quarantine", "pytest 실측", "(pytest)", "pytest tests/", "수집 개수",
+            "N passed / 상태")
 
 
 def _all_shipped_documents() -> list[Path]:
@@ -91,8 +95,7 @@ def test_document_set_is_complete():
 @pytest.mark.parametrize("path", _documents(), ids=lambda p: str(p.relative_to(REPO)))
 def test_shipped_document_has_no_removed_option_or_old_name(path):
     text = path.read_text(encoding="utf-8")
-    tokens = _REMOVED + (() if path == REPO / "README.md" else _REMOVED_EXCEPT_README)
-    found = [token for token in tokens if token in text]
+    found = [token for token in _REMOVED if token in text]
     assert found == [], found
 
 

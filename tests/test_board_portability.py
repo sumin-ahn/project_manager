@@ -266,7 +266,7 @@ def test_harness_ctx_override_is_documented_in_the_registry(board):
 _CUSTOM_CONF = (
     "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\n"
     "session=my-pm\n"
-    "runtime.py=python3\ntest.cmd=pytest -q\nproject.name=myproj\n"
+    "runtime.py=python3\nproject.name=myproj\n"
     "ctx.checkpoint_at_pct=80\nctx.precompact_at_pct=90\n"
     "ctx.compact_at_pct=95\n"
     "harness.claude.ctx_window_tokens=5000\n"
@@ -333,7 +333,7 @@ def test_init_absent_writes_full_default(board, monkeypatch, tmp_path):
     # 세션·prefix 는 per-clone conf 의 키가 아니다(T-0779) — 정체성은 슬롯 대여 기록·areas.md.
     assert "session=" not in conf_text and "prefix=" not in conf_text
     assert "runtime.py=" in conf_text
-    assert f"test.cmd={python_env.default_pytest_cmd(python_env._detect_py())}" in conf_text
+    assert "test.cmd" not in conf_text                       # 검증 방법은 conf 키가 아니다
     assert f"ctx.compact_at_pct={conf_store._conf_default_int('ctx.compact_at_pct')}" in conf_text
     assert "ctx.checkpoint_at_pct=" in conf_text and "ctx.precompact_at_pct=" in conf_text
 
@@ -366,7 +366,7 @@ def test_init_rerun_explicit_identity_registers_that_repo_and_preserves_conf(
 _NO_TRAILING_NL_CONF = (
     "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\n"
     "session=my-pm\n"
-    "runtime.py=python3\ntest.cmd=pytest -q\nproject.name=myproj\n"
+    "runtime.py=python3\nproject.name=myproj\n"
     "ctx.checkpoint_at_pct=80\nctx.precompact_at_pct=90\n"
     "ctx.compact_at_pct=95"  # ← 마지막 줄·개행 없음(intentional)
 )

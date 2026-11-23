@@ -80,7 +80,7 @@ def _hermetic_opencode_models(monkeypatch):
 
 # 테스트 kwargs 는 python 식별자라 dot 표기를 담을 수 없다 — conf 키로 옮겨 쓴다.
 _CONF_KEY_ALIASES = {"upstream": "upstream.path", "project_name": "project.name",
-                     "test_cmd": "test.cmd", "py": "runtime.py", "user": "identity.user"}
+                     "py": "runtime.py", "user": "identity.user"}
 
 
 def _write_local_conf(dest_root: Path, **keys: str) -> None:

@@ -32,7 +32,7 @@
 ## 2. 작업 원칙 (반드시)
 
 - **작은 단위 분할 → 단계별 테스트 검증.** 한 모듈 = 한 ticket = 한 단계.
-- **테스트 없이는 끝난 게 아니다.** 회귀 `{{TEST_CMD}}` 통과가 완료 조건.
+- **테스트 없이는 끝난 게 아니다.** 묶음 검증 통과가 완료 조건(검증 방법은 `pm-config verify <repo>` 로 본다).
 - **최소 변경.** ticket 요구만 수행하고 무관한 리포맷·기능 추가 금지.
 - **약어보다 명시적 풀네임.**
 
@@ -75,7 +75,7 @@ PM 은 코드를 직접 짜지 않는다: `claim → 설계·구현 위임 → �
 {{PY}} .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
 ```
 
-`status.md` 모듈 행 갱신 · `log/current.md` entry append · 회귀 `{{TEST_CMD}}` green 확인 · **git commit**은 논리적 체크포인트에서 **경로 명시**:
+`status.md` 모듈 행 갱신 · `log/current.md` entry append · 묶음 검증 통과 확인 · **git commit**은 논리적 체크포인트에서 **경로 명시**:
 `git commit -m "T-NNNN — <요약>" -- <ticket touches> .project_manager/wiki/status.md .project_manager/wiki/log/current.md .project_manager/wiki/tickets/claimed/T-NNNN-<slug>.md .project_manager/wiki/tickets/done/T-NNNN-<slug>.md`
 
 bare commit 은 남이 stage 한 변경까지 싣는다. ticket 이동은 **옛·새 경로 둘 다** 지정. **신규 파일은 `git add` 선행** — 미추적 pathspec 은 `pathspec … did not match` 로 rc=1. 메시지 말미 `Co-Authored-By: Claude` 트레일러. `/pm-cluster-finish` 가 스칼라·skeleton·board·stage 를 자동화한다.
@@ -83,7 +83,7 @@ bare commit 은 남이 stage 한 변경까지 싣는다. ticket 이동은 **옛�
 ## 6. 자주 쓰는 명령
 
 ```bash
-{{TEST_CMD}}                                                  # 전체 테스트(수의 단일 진실 = status.md)
+{{PY}} .project_manager/tools/pm_config.py verify <repo>     # 검증 방법 보기
 {{PY}} .project_manager/tools/board.py list|show|claim|complete|new|lint
 {{PY}} .project_manager/tools/pm_log.py tail                  # 마지막 entry
 {{PY}} .project_manager/tools/pm_bootstrap.py                 # 세션 시작 필수 dump(세션 중 재실행만 선택)

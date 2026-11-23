@@ -62,7 +62,7 @@ const VALUES: Record<string, string> = {
   [HARNESS_CELL.key]: HARNESSES[0],          // 값이 있는 위임 행 — 접히지 않는다
 };
 const CONF: ConfSection = {
-  missing_required: ["test.cmd"],
+  missing_required: ["runtime.py"],
   legacy: [{ key: "delegate_enabled", replacement: "delegate.enabled" }],
   unknown: ["nope.nope"],
   nonstandard: [{ key: "ctx.checkpoint_at_pct", value: "75", default: "70" }],
@@ -191,7 +191,7 @@ describe("왼쪽 목록", () => {
     mounted(makeBridge());
 
     expect(screen.getByTestId("group-runtime")).toBeInTheDocument();
-    expect(screen.getByTestId("conf-test.cmd")).toBeInTheDocument();
+    expect(screen.getByTestId("conf-runtime.py")).toBeInTheDocument();
     expect(screen.queryByTestId("conf-ctx.checkpoint_at_pct")).toBeNull();
 
     openGroup("ctx");
@@ -244,7 +244,7 @@ describe("다섯 목록의 배너와 행 표시", () => {
   it("행마다 필수 누락·폐지·모르는 항목·갱신하면 필요를 표시한다", () => {
     mounted(makeBridge(), false, LATEST);
 
-    expect(screen.getByTestId("conf-test.cmd")).toHaveTextContent("! 필수 누락");
+    expect(screen.getByTestId("conf-runtime.py")).toHaveTextContent("! 필수 누락");
     expect(screen.getByTestId("conf-qa.platforms")).toHaveTextContent("갱신하면 필요");
 
     openGroup(EXTRA_GROUP);
@@ -300,7 +300,7 @@ describe("다섯 목록의 배너와 행 표시", () => {
     mounted(makeBridge());
     fireEvent.click(screen.getByTestId("show-unset"));
 
-    for (const key of ["test.cmd", "qa.platforms"]) {
+    for (const key of ["runtime.py", "qa.platforms"]) {
       expect(screen.getByTestId(`conf-${key}`)).not.toHaveTextContent(key);
     }
   });
@@ -936,8 +936,9 @@ describe("T1021 잘리는 글 없음", () => {
   it("T1021 회색 글·배지 칸·왼쪽 메뉴·묶음 표 설명은 자르지 않는다", () => {
     mounted(makeBridge());
     openGroup("runtime");
-    const unset = KEYS.keys.find((entry) => entry.key === "test.cmd")!.unset!;
-    const grey = within(screen.getByTestId("conf-test.cmd")).getByText(`기본 동작: ${unset}`);
+    fireEvent.click(screen.getByTestId("show-unset"));
+    const unset = KEYS.keys.find((entry) => entry.key === "qa.platforms")!.unset!;
+    const grey = within(screen.getByTestId("conf-qa.platforms")).getByText(`기본 동작: ${unset}`);
     expect(grey).not.toHaveClass("truncate");
     expect(grey).toHaveClass("min-w-0", "break-words");
     expect(grey).not.toHaveAttribute("title");

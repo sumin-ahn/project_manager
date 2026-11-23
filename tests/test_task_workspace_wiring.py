@@ -68,7 +68,7 @@ def board(tmp_path, monkeypatch):
     mod = _load("board")
     monkeypatch.setattr(mod, "REPO", proj)
     # `LOCAL_CONF` 는 import 시점에 **실 repo** 로 굳으므로 REPO 재지정만으론 안 따라온다 —
-    # 핀하지 않으면 개발 머신 local.conf 의 선언(test.cmd·qa.platforms)이 스텁 회귀에
+    # 핀하지 않으면 개발 머신 local.conf 의 선언(qa.platforms)이 스텁 회귀에
     # 새어들어 엉뚱한 명령을 돌린다. tmp 로 핀해 conf 면역을 만든다.
     monkeypatch.setattr(git, "_git_head", lambda _home: "deadbeefdeadbeef")
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: "deadbeefdeadbeef")

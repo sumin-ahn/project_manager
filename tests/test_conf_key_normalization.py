@@ -114,7 +114,6 @@ def test_set_conf_keys_empty_updates_and_writer_boundaries(monkeypatch, tmp_path
     monkeypatch.setattr(fs, "local_conf_write_lock", _observed_lock)
     monkeypatch.setattr(conf_schema, "_set_conf_keys", _counting_set)
     monkeypatch.setattr(python_env, "_detect_py", lambda: "python3")
-    monkeypatch.setattr(python_env, "default_pytest_cmd", lambda py: f"{py} -m pytest tests/ -q")
     defaults = "".join(
         f"{key}={conf_schema.default_for(key)}\n"
         for key in ("ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"))
@@ -131,11 +130,11 @@ def test_set_conf_keys_empty_updates_and_writer_boundaries(monkeypatch, tmp_path
     conf_store._write_init_local_conf(home)
     assert len(calls) == 1 and calls[0][2] is True
     assert home.local_conf.read_bytes() == (
-        "session=pm\nruntime.py=python3\ntest.cmd=python3 -m pytest tests/ -q\nproject.name=\n"
+        "session=pm\nruntime.py=python3\nproject.name=\n"
         + defaults).encode("utf-8")
 
     # 기본키가 다 있는 CRLF conf — 요청은 비어도 init 의 LF 판독·마지막 LF 보장·직접 기록은 그대로다.
-    full_crlf = ("runtime.py=py\r\ntest.cmd=t\r\nproject.name=n\r\nctx.checkpoint_at_pct=1\r\n"
+    full_crlf = ("runtime.py=py\r\nproject.name=n\r\nctx.checkpoint_at_pct=1\r\n"
                  "ctx.precompact_at_pct=2\r\nctx.compact_at_pct=3")
     home.local_conf.write_bytes(full_crlf.encode("utf-8"))
     conf_store._write_init_local_conf(home)

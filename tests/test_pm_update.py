@@ -7315,7 +7315,7 @@ def test_conf_apply_key_groups_select_steps(pm_update):
     render_keys = conf_apply.render_input_conf_keys()
     local_conf = conf_schema
     ctx_keys = set(local_conf.CTX_INPUT_KEYS)
-    assert len(render_keys) == 22, sorted(render_keys)
+    assert len(render_keys) == 21, sorted(render_keys)
     assert all(harness_ctx.is_harness_ctx_input_key(key) for key in ctx_keys)
     assert not any(harness_ctx.is_harness_ctx_input_key(key) for key in render_keys)
     assert not render_keys & ctx_keys

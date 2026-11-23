@@ -31,7 +31,6 @@ def _substitution_map(project_name: str, project_root: Path, today: str) -> dict
         "{{PROJECT_TAGLINE}}": install_rules.DEFAULT_TAGLINE,
         "{{PROJECT_ROOT}}": str(project_root),
         "{{PY}}": python_env._detect_py(),
-        "{{TEST_CMD}}": install_conf._default_test_cmd(),
         "{{DATE}}": today,
     }
 

@@ -19,8 +19,8 @@
   - subprocess DI: git/board.py subprocess 는 주입 가능한 함수로 감싼다.
   - 검증은 묶음 종결의 `verify` 단계가 묶음당 한 번 실행한다. red 면 완료 기록 전에 멈춘다.
   - status.md 는 더 이상 건드리지 않는다 (status.md = judgment-only).
-    테스트 수·합계·소계·회귀 실측은 derivable(pytest/board.py regression 실측·log history)이라
-    status.md 에 손으로 적어 두지 않는다. 이 도구는 status.md 미접촉.
+    검증 결과는 회귀 기록(`board.py regression`)과 log 에 있어 status.md 에 손으로 적지 않는다.
+    이 도구는 status.md 미접촉.
   - 모듈 행·서술·commit 은 자동화하지 않는다 (v1 축소판 — §배경).
   - fail-soft 가 아니다 — 명시적 실패 (비-0 종료 + 명확한 메시지).
   - LLM 미호출 — stdlib + pm_engine 패키지만.

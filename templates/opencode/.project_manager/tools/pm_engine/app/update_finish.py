@@ -1,16 +1,26 @@
-"""옛 자체 슬롯·세션 대여 기록, 슬롯 이름 브랜치, 위임 라운드 기록 파일 키, 추가 하네스 구획 표시, areas 자기 행의 갱신 후처리 (층: app)."""
+"""옛 자체 슬롯·세션 대여 기록, 슬롯 이름 브랜치, 위임 라운드 기록 파일 키, 추가 하네스 구획 표시, 검증 값, areas 자기 행의 갱신 후처리 (층: app)."""
 from __future__ import annotations
 
 from pathlib import Path
+import contextlib
 import json
 import re
 import shutil
+import sys
 from pm_engine.app import areas_registry
+from pm_engine.app import board_sync
+from pm_engine.domain import areas_rules
+from pm_engine.domain import conf_schema
 from pm_engine.domain import manifest_rules, worktree_records
+from pm_engine.domain import verify_rules
+from pm_engine.infra import areas_store
 from pm_engine.infra import branch_store
 from pm_engine.infra import fs
+from pm_engine.infra import install_conf
+from pm_engine.infra import lease_store
 from pm_engine.infra import pm_paths
 from pm_engine.infra import pool_store
+from pm_engine.infra import pre_push_hook
 from pm_engine.infra import worktree_git
 
 
@@ -249,3 +259,308 @@ def rename_added_harness_markers(effective_dest: Path, *, write: bool) -> int:
         shutil.copymode(manifest, tmp)
         fs.atomic_replace(tmp, manifest)
     return moved
+
+
+# 옛 검증 값의 자리. 옛 이름을 읽는 코드는 아래 옮기기 함수들뿐이다(새 엔진의 다른 경로는 이 이름을 모른다).
+# local.conf 키는 앞 이름이 이긴다(옛 갱신기가 옛 키를 앞 이름으로 바꾸던 규칙과 같다).
+_OLD_VERIFY_CONF_KEYS = ("test.cmd", "test_cmd")
+# 옛 판의 areas.md 정식 열 순서. 머리보다 칸이 많은 행은 옛 판에서 이 순서로 읽혔다.
+_OLD_AREAS_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base", "protected", "area_owner")
+_OLD_AREAS_VERIFY_COLUMN = "test_cmd"
+_OLD_LEASE_VERIFY_FIELD = "test_cmd"
+_QUARANTINE_REL = Path(".project_manager") / "quarantine.txt"
+_VERIFY_MIGRATION_COMMIT_MESSAGE = "areas 검증 값 옮기기"
+
+
+def _command_text(command: str) -> str:
+    """옛 시험 명령 → 새 검증 값 글(`command: <명령>`)."""
+    return verify_rules.render(verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, command.strip()))
+
+
+def _line_body(line: str) -> tuple[str, str]:
+    """한 줄 → (본문, 줄 끝). 줄 끝은 CRLF·LF·없음 그대로."""
+    if line.endswith("\r\n"):
+        return line[:-2], "\r\n"
+    if line.endswith("\n"):
+        return line[:-1], "\n"
+    return line, ""
+
+
+def _areas_table_line(cells: list[str], newline: str) -> str:
+    return "| " + " | ".join(cells) + " |" + newline
+
+
+def _areas_header_cells(text: str) -> list[str] | None:
+    """areas.md 글의 머리 칸(소문자). 표가 없으면 None."""
+    for line in text.splitlines():
+        cells = areas_rules._split_areas_row(line)
+        if cells is not None:
+            return [cell.lower() for cell in cells]
+    return None
+
+
+def _canonical_areas_text(text: str) -> str | None:
+    """옛 머리 areas.md 글을 정식 열 순서 머리로 다시 쓴 글. 이미 정식 머리이거나 표가 없으면 None.
+
+    행은 옛 판의 읽기 규칙으로 읽는다. 머리 이름으로 읽되 머리보다 칸이 많은 행은 옛 정식 순서
+    (`_OLD_AREAS_COLUMNS`)로 읽는다. 정식 열에 없는 머리 열(예 `area`)은 정식 열 뒤에 원래 순서로
+    남긴다. `verify` 칸은 이미 값이 있으면 그 값, 없으면 옛 `test_cmd` 값을 `command: <값>` 으로 둔다.
+    줄 끝은 줄마다 지키고 표 밖 줄은 그대로 둔다. 옛 정식 열보다 칸이 많은 행은 옛 판도 읽지 못한
+    행이라 쓰기 전에 `ValueError` 로 멈춘다.
+    """
+    header = _areas_header_cells(text)
+    canonical = list(areas_rules._AREAS_COLUMNS)
+    if header is None or header[:len(canonical)] == canonical:
+        return None
+    new_header = canonical + [column for column in header
+                              if column not in canonical and column != _OLD_AREAS_VERIFY_COLUMN]
+    out: list[str] = []
+    header_seen = False
+    separator_done = False
+    for line in text.splitlines(keepends=True):
+        body, newline = _line_body(line)
+        cells = areas_rules._split_areas_row(body)
+        if cells is None:
+            if header_seen and not separator_done and areas_rules._AREAS_SEP_RE.match(body.strip()):
+                out.append("|" + "|".join("---" for _ in new_header) + "|" + newline)
+                separator_done = True
+            else:
+                out.append(line)
+            continue
+        if not header_seen:
+            header_seen = True
+            out.append(_areas_table_line(new_header, newline))
+            continue
+        if len(cells) > len(header):
+            if len(cells) > len(_OLD_AREAS_COLUMNS):
+                raise ValueError(
+                    f"areas.md 행의 칸이 {len(cells)}개라 옛 열 순서({len(_OLD_AREAS_COLUMNS)}칸)로 읽을 수 없다: "
+                    f"{body.strip()!r}. 그 행을 고친 뒤 갱신을 다시 실행하라. areas.md 는 바꾸지 않았다.")
+            row = dict(zip(_OLD_AREAS_COLUMNS, cells))
+        else:
+            row = {header[index]: (cells[index] if index < len(cells) else "")
+                   for index in range(len(header))}
+        old_command = (row.get(_OLD_AREAS_VERIFY_COLUMN) or "").strip()
+        if not (row.get("verify") or "").strip():
+            row["verify"] = _command_text(old_command) if old_command else ""
+        out.append(_areas_table_line([row.get(column, "") for column in new_header], newline))
+    return "".join(out)
+
+
+def _fill_areas_verify(text: str, command: str, *,
+                       header_moved: bool) -> tuple[str, list[str], list[tuple[str, str]]]:
+    """정식 머리 areas.md 글에서 `repo` 칸이 찬 행의 빈 `verify` 칸을 `command` 로 채운다.
+
+    돌려주는 값은 (새 글, 채운 저장소, 값이 다른 저장소와 그 칸 값). 이 갱신이 머리를 옮겼으면 찬 칸은
+    옛 칸 값이라 알리지 않는다(머리가 이미 정식이면 다른 clone 이 먼저 옮긴 값이다).
+    """
+    header = _areas_header_cells(text) or []
+    verify_index = header.index("verify")
+    filled: list[str] = []
+    differing: list[tuple[str, str]] = []
+    out: list[str] = []
+    header_seen = False
+    for line in text.splitlines(keepends=True):
+        body, newline = _line_body(line)
+        cells = areas_rules._split_areas_row(body)
+        if cells is None:
+            out.append(line)
+            continue
+        if not header_seen:
+            header_seen = True
+            out.append(line)
+            continue
+        row = areas_rules._areas_row_dict(header, cells)
+        repo = row.get("repo") or ""
+        cell = (row.get("verify") or "").strip()
+        if not repo or (cell and (cell == command or header_moved)):
+            out.append(line)
+            continue
+        if cell:
+            differing.append((repo, cell))
+            out.append(line)
+            continue
+        while len(cells) <= verify_index:
+            cells.append("")
+        cells[verify_index] = command
+        filled.append(repo)
+        out.append(_areas_table_line(cells, newline))
+    return "".join(out), filled, differing
+
+
+def _write_areas_atomic(path: Path, text: str) -> None:
+    """areas.md 를 같은 폴더 임시 파일 뒤 원자 교체로 쓴다(줄 끝 그대로)."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        fs.atomic_replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_areas_text(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    with fs.open_shared(path, binary=False, encoding="utf-8", newline="") as fh:
+        return fh.read()
+
+
+def _has_repo_row(text: str) -> bool:
+    """areas.md 글에 `repo` 칸이 찬 행이 있는가."""
+    header = _areas_header_cells(text)
+    if header is None:
+        return False
+    rows = [cells for cells in map(areas_rules._split_areas_row, text.splitlines()) if cells is not None]
+    return any(areas_rules._areas_row_dict(header, cells).get("repo") for cells in rows[1:])
+
+
+def _migrate_areas_verify(home, conf_value: str | None, *, write: bool) -> list[str]:
+    """areas.md 의 옛 머리·자기 행·빈 `verify` 칸을 옮기고 출력할 줄을 돌려준다(2·3·4~7번)."""
+    lead = "  ✓ " if write else "[dry-run] "
+    tail = "" if write else " 예정"
+    path = pm_paths.areas_file(home)
+    lines: list[str] = []
+    changed = False
+    with fs.board_lock(home) if write else contextlib.nullcontext():
+        original = _read_areas_text(path)
+        moved = _canonical_areas_text(original)
+        work = moved if moved is not None else original
+        if moved is not None:
+            lines.append(f"{lead}areas.md 머리를 정식 열 순서로 옮김{tail} (test_cmd → verify)")
+        if not _has_repo_row(work):
+            coordinates = areas_registry.self_repo_coordinates(home)
+            git, base = coordinates or ("", "")
+            if write:
+                if moved is not None:
+                    _write_areas_atomic(path, work)
+                areas_store._areas_append_locked(
+                    home, "", "", repo=home.root.name, git=git, base=base,
+                    area_owner=lease_store.user_name(home, None))
+                work = _read_areas_text(path)
+            else:
+                if not work:
+                    work = areas_store._areas_header_line() + "\n" + areas_store._areas_separator_line() + "\n"
+                work += _areas_table_line([home.root.name, "", git, "", "", base, "", ""], "\n")
+            changed = True
+            lines.append(f"{lead}areas.md 자기 행 등록{tail}: repo={home.root.name} | "
+                         f"git={git or '(없음)'} | base={base or '(없음)'}")
+            if coordinates is None:
+                print(areas_rules._SELF_COORDINATES_UNKNOWN, file=sys.stderr)
+        if conf_value is not None:
+            conf_command = _command_text(conf_value)
+            work, filled, differing = _fill_areas_verify(work, conf_command, header_moved=moved is not None)
+            if filled:
+                lines.append(f"{lead}local.conf 검증 명령을 저장소 칸으로 옮김{tail}: {', '.join(filled)}")
+            for repo, cell in differing:
+                lines.append(
+                    f"  ⚠ 저장소 {repo} 의 검증 값 {cell!r} 이 이 clone 의 local.conf 값 {conf_value!r} 과 "
+                    "다르다. local.conf 값은 지운다. 이 clone 의 슬롯에서 쓰려면 "
+                    f"`pm-config verify work/{repo}_<N> \"{conf_command}\"`")
+        if write and work != _read_areas_text(path):
+            _write_areas_atomic(path, work)
+            changed = True
+        changed = changed or moved is not None
+    if write and changed:
+        # board_lock 밖에서 부른다(락 순서: board_git_lock → board_lock). inline board 는 무동작.
+        board_sync._board_git_sync_best_effort(home, _VERIFY_MIGRATION_COMMIT_MESSAGE, (path,))
+    return lines
+
+
+def _old_conf_verify(conf_path: Path) -> tuple[list[str], str | None]:
+    """local.conf 의 옛 검증 키 → (있는 키, 값). 빈 값은 값 없음(None)이다."""
+    if not conf_path.is_file():
+        return [], None
+    values = conf_schema.parse(fs.read_text_shared(conf_path, encoding="utf-8"))
+    present = [key for key in _OLD_VERIFY_CONF_KEYS if key in values]
+    value = next((values[key].strip() for key in present), "")
+    return present, (value or None)
+
+
+def _lease_rows_with_old_verify(records: Path) -> list[dict]:
+    """대여 기록에서 옛 `test_cmd` 필드가 있는 행. 값이 슬롯 검증 값으로 옮길 수 없으면 예외를 올린다."""
+    if not records.is_file():
+        return []
+    data = json.loads(fs.read_text_shared(records, encoding="utf-8"))
+    rows = [row for row in data.get("leases") or []
+            if isinstance(row, dict) and _OLD_LEASE_VERIFY_FIELD in row]
+    for row in rows:
+        old = row.get(_OLD_LEASE_VERIFY_FIELD)
+        if isinstance(old, str) and old.strip():
+            verify_rules.parse(_command_text(old), layer=verify_rules.LAYER_SLOT)
+    return rows
+
+
+def _migrate_lease_verify(home, records: Path) -> None:
+    """대여 행의 `test_cmd` 를 `verify` 로 옮긴다(9·9'·10번). 락과 원자 교체는 `drop_self_lease_rows` 와 같다."""
+    with pool_store._lease_lock(home):
+        data = json.loads(fs.read_text_shared(records, encoding="utf-8"))
+        for row in data.get("leases") or []:
+            if not isinstance(row, dict) or _OLD_LEASE_VERIFY_FIELD not in row:
+                continue
+            old = row.pop(_OLD_LEASE_VERIFY_FIELD)
+            if isinstance(old, str) and old.strip() and not row.get("verify"):
+                row["verify"] = _command_text(old)
+        tmp = records.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        fs.atomic_replace(tmp, records)
+
+
+def _quarantine_entry_count(effective_dest: Path) -> int:
+    """설치에 남은 옛 격리 목록의 항목 수(주석·빈 줄 제외). 파일이 없으면 0."""
+    path = Path(effective_dest) / _QUARANTINE_REL
+    if not path.is_file():
+        return 0
+    return sum(1 for line in fs.read_text_shared(path, encoding="utf-8").splitlines()
+               if line.strip() and not line.strip().startswith("#"))
+
+
+def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
+    """옛 검증 값을 새 자리로 옮긴다(갱신 끝에 한 번, `fill_self_repo_row` 앞).
+
+    옛 자리는 local.conf 의 `test.cmd`(옛 키 `test_cmd`), areas.md 의 `test_cmd` 열과 옛 머리, 대여 행의
+    `test_cmd` 다. 새 자리는 areas.md 정식 머리의 `verify` 칸과 대여 행 `verify` 다. 차례는 검사 →
+    areas.md(머리 다시 쓰기, 저장소 행이 없으면 자기 행 등록, 빈 `verify` 칸 채우기, board git 반영) →
+    local.conf 옛 키 지우기 → 대여 행 → 옛 격리 목록 알림 → PM 홈 pre-push 훅 다시 쓰기다.
+
+    검사는 쓰기 전에 끝난다. local.conf 값이 저장소 검증 값이 될 수 없으면(`|`) 안내를 stderr 에 내고
+    아무것도 바꾸지 않은 채 False 를 돌려준다. 대여 행 값이 슬롯 검증 값이 될 수 없으면 예외를 그대로
+    올린다. 옮길 것이 없으면 읽기만 하고 아무것도 출력하지 않는다. `write=False` 는 판정과
+    `[dry-run] … 예정` 줄만 낸다.
+    """
+    dest = Path(effective_dest)
+    home = pm_paths.home_at(dest)
+    lead = "  ✓ " if write else "[dry-run] "
+    tail = "" if write else " 예정"
+    conf_path = dest / ".project_manager" / "local.conf"
+    present_keys, conf_value = _old_conf_verify(conf_path)
+    if conf_value is not None:
+        try:
+            verify_rules.parse(_command_text(conf_value), layer=verify_rules.LAYER_REPO)
+        except verify_rules.VerifyNotationError as exc:
+            print(f"[중단] local.conf 의 {present_keys[0]} 값을 저장소 검증 칸으로 옮길 수 없다 — {exc.reason} "
+                  f"값: {conf_value!r}. 명령을 저장소 안 스크립트로 감싸 local.conf 값을 고친 뒤 갱신을 다시 "
+                  "실행하라. 옮기기는 아무것도 바꾸지 않았다(엔진 파일은 이미 새 판이다).", file=sys.stderr)
+            return False
+    records = dest / ".project_manager" / ".local" / "worktree-leases.json"
+    lease_rows = _lease_rows_with_old_verify(records)
+    for line in _migrate_areas_verify(home, conf_value, write=write):
+        print(line)
+    if present_keys:
+        print(f"{lead}local.conf 옛 키 지움{tail}: {', '.join(present_keys)}")
+        if write:
+            install_conf._write_conf_keys(conf_path, {key: None for key in present_keys})
+    if lease_rows:
+        print(f"{lead}대여 행 {len(lease_rows)}개의 test_cmd 를 verify 로 옮김{tail}")
+        if write:
+            _migrate_lease_verify(home, records)
+    quarantine_entries = _quarantine_entry_count(dest)
+    if quarantine_entries:
+        print(f"  ⚠ {_QUARANTINE_REL.as_posix()} 에 항목 {quarantine_entries}개가 있다. "
+              "격리 목록은 더 읽지 않는다. 파일은 사용자가 지운다.")
+    if pre_push_hook._stale_pre_push_hook_refusal(home) is not None:
+        if not write:
+            print(f"[dry-run] PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀 예정")
+        elif pre_push_hook.install_pre_push_hook(home):
+            print(f"  ✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀")
+    return True

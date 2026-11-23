@@ -601,7 +601,7 @@ OPENCODE_ATTACHED_MSG = "첨부된 프롬프트 파일(--file)의 지시를 그�
 
 # claude 가용 도구셋 — `--tools`(가용성 제한, `--allowedTools` 아님). 역할 기준:
 #   write(developer/architect) = 편집 도구 포함 · researcher = 읽기 + 라운드 파일
-#   (`NN-<role>.md`) 기록용 Edit(Write/Bash 없음) · code-reviewer = 읽기+Bash(pytest·Write/Edit
+#   (`NN-<role>.md`) 기록용 Edit(Write/Bash 없음) · code-reviewer = 읽기+Bash(검증 명령 실행·Write/Edit
 #   제외). 콤마-구분 단일 인자.
 #
 # researcher 의 Edit 는 "모든 참여 역할이 자기 산출을 라운드 파일 하나로 남긴다"의

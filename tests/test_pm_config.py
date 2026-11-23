@@ -565,7 +565,7 @@ def test_apply_checks_before_writing_and_reports_json(pc, tmp_path, capsys):
     settings = dest / ".claude" / "settings.json"
     settings.write_bytes((REPO / "templates" / "claude_code" / ".claude" / "settings.json").read_bytes())
     conf = dest / ".project_manager" / "local.conf"
-    conf.write_text("ctx.compact_at_pct=85\ntest.cmd=pytest -q\n", encoding="utf-8")
+    conf.write_text("ctx.compact_at_pct=85\nproject.name=demo\n", encoding="utf-8")
     parser = config_cmd.build_parser()
     conf_before, settings_before = conf.read_bytes(), settings.read_bytes()
 
@@ -632,7 +632,7 @@ def test_apply_rc1_for_missing_conf_and_write_stage_failure(pc, tmp_path, capsys
     assert missing == 1 and "local.conf 없음" in captured.err
     assert called == [] and sorted(p.name for p in (dest / ".project_manager").iterdir()) == []
 
-    (dest / ".project_manager" / "local.conf").write_text("test.cmd=pytest -q\n", encoding="utf-8")
+    (dest / ".project_manager" / "local.conf").write_text("project.name=demo\n", encoding="utf-8")
     for write_stage, expected in ((True, 1), (False, 3)):
         def refuse(*_args, _stage=write_stage, **_kwargs):
             raise conf_apply.ConfApplyError(["거부 사유"], written=(), write_stage=_stage)
@@ -650,7 +650,7 @@ def test_apply_forwards_same_values_to_conf_apply(pc, tmp_path, capsys, monkeypa
     parser = config_cmd.build_parser()
     dest = tmp_path / "dest"
     (dest / ".project_manager").mkdir(parents=True)
-    (dest / ".project_manager" / "local.conf").write_text("test.cmd=pytest -q\n", encoding="utf-8")
+    (dest / ".project_manager" / "local.conf").write_text("project.name=demo\n", encoding="utf-8")
     seen: list[tuple] = []
 
     def observe(home, dest_root, *, updates, opencode_config_dir):

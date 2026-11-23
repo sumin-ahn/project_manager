@@ -765,7 +765,7 @@ def test_slot_folders_round_trips_git_quoted_names(wp, tmp_path):
     shutil.copytree(TOOLS, wp.REPO / ".project_manager/tools",
                     ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
     (wp.REPO / ".project_manager/local.conf").write_text(
-        f"project.name=quoted\nruntime.py={sys.executable}\ntest.cmd=pytest -q\n", encoding="utf-8")
+        f"project.name=quoted\nruntime.py={sys.executable}\n", encoding="utf-8")
     (wp.REPO / ".project_manager/areas.md").write_text(
         "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
         "|---|---|---|---|---|---|---|---|\n"

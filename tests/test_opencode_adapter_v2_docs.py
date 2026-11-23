@@ -347,7 +347,7 @@ def test_pm_instructions_is_free_form_free():
     """pm-instructions.md(@render)에 free-form 토큰 0 — render 활성 시 _assert_no_leak hard-fail 방지 (ADR-0030·T-0401).
 
     이관된 reviewer 프롬프트의 옛 `{{PROJECT_CONSTRAINTS}}` 는 pointer(AGENTS.md §프로젝트 고유 제약)로
-    치환돼야 한다 — @render 파일은 operational 토큰({{PY}}·{{TEST_CMD}} 등)만 보유한다(code-reviewer.md 선례).
+    치환돼야 한다 — @render 파일은 operational 토큰({{PY}} 등)만 보유한다(code-reviewer.md 선례).
     """
     text = PM_INSTRUCTIONS_MD.read_text(encoding="utf-8")
     offenders = [tok for tok in _FREEFORM_TOKENS if tok in text]

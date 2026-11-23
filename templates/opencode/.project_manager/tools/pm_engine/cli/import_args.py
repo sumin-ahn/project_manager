@@ -19,7 +19,7 @@ sed 로 못 채우는 **자유서술 placeholder** 채움(하니스 헤드리스
   콤마 선택 또는 `all`이면 선택된 어댑터 트리를 집합으로 병합 복사한다.
   복사 후 operational placeholder 를 sed 치환하고 `board.py init`(무인자)을 호출한다
   — 그 호출이 areas.md 에 이 clone 의 repo 행을 빈 prefix(=none 카테고리)로 등록한다.
-    - sed 대상 = {{PROJECT_NAME}}·{{PROJECT_TAGLINE}}·{{PROJECT_ROOT}}·{{PY}}·{{TEST_CMD}}·{{DATE}}.
+    - sed 대상 = {{PROJECT_NAME}}·{{PROJECT_TAGLINE}}·{{PROJECT_ROOT}}·{{PY}}·{{DATE}}.
     - 엔진 문서(wiki/pm_role.md·pm_playbook.md)는 sed 제외 — local.conf 가 런타임 해소.
     - 자유서술 3종({{PROJECT_CONSTRAINTS}}·{{PROTECTED_PATHS}}·{{USER_GATE_ITEMS}})은 보존(아래 fill).
   board init·local.conf 동기화 직후 **fill 단계**가 자유서술 placeholder 를 처리한다:

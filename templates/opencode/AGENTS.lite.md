@@ -38,7 +38,7 @@
 
 ## 2. 작업 원칙 (반드시)
 
-- **작은 단위→단계별 테스트.** 한 모듈=한 ticket=한 단계. 회귀 `{{TEST_CMD}}`가 green이어야 끝난다.
+- **작은 단위→단계별 테스트.** 한 모듈=한 ticket=한 단계. 묶음 검증이 통과해야 끝난다(검증 방법은 `pm-config verify <repo>` 로 본다).
 - ticket 요구만 최소 변경하고 명시적 풀네임을 쓴다.
 
 ### 프로젝트 고유 제약 (절대 위반 금지)
@@ -71,7 +71,7 @@
 {{PY}} .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
 ```
 
-`status.md` 모듈 행·`log/current.md` entry를 갱신하고 회귀 `{{TEST_CMD}}` green을 확인한 뒤 경로를 명시해 커밋한다:
+`status.md` 모듈 행·`log/current.md` entry를 갱신하고 묶음 검증 통과를 확인한 뒤 경로를 명시해 커밋한다:
 `git commit -m "T-NNNN — <요약>" -- <ticket touches> .project_manager/wiki/status.md .project_manager/wiki/log/current.md .project_manager/wiki/tickets/claimed/T-NNNN-<slug>.md .project_manager/wiki/tickets/done/T-NNNN-<slug>.md`
 
 bare commit은 남이 stage한 변경도 싣는다. 티켓 이동은 옛·새 경로를 모두 지정한다. **신규 파일은 `git add` 선행**: 미추적 pathspec은 `pathspec … did not match` rc=1을 낸다. 메시지에 `Co-Authored-By` 트레일러를 둔다. `.opencode/command/`의 `/pm-…` 슬래시 진입이 canonical `.claude/skills/` 내용을 호출해 스칼라·skeleton·stage를 자동화한다.

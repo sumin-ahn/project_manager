@@ -81,7 +81,6 @@ OPERATIONAL_KEYS: tuple[str, ...] = (
     "PROJECT_TAGLINE",
     "PROJECT_ROOT",
     "PY",
-    "TEST_CMD",
     "DATE",
     # opencode 어댑터 전용 — pm_import 가 local.conf 에 harness.opencode.pro_model 을 기록.
     # local.conf 에 해소돼 있으면 여기 operational 채널로 plain replace(정상 치환). *미해소*(채택자가

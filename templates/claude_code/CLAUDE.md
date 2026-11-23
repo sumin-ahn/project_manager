@@ -35,7 +35,7 @@ lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. lease
 없는 것이며 `pm-config worktree add <repo> --user-ack <repo>` 로 만든 뒤
 `pm-config alloc <repo> --task <task>` 로 task 에 빌린다.
 
-다중 작업공간에서는 claim 대상 저장소·regression run·live-test record·new/cluster new 코드 트리·rounds resolve에만 `--task <task> --repo <repo> --slot <N>`을 함께 준다(`--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다). 자기 task의 소유 슬롯을 명시하고 HEAD·브랜치·test_cmd를 연결한다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish 의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 트리를 찾는다.
+다중 작업공간에서는 claim 대상 저장소·regression run·live-test record·new/cluster new 코드 트리·rounds resolve에만 `--task <task> --repo <repo> --slot <N>`을 함께 준다(`--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다). 자기 task의 소유 슬롯을 명시하고 HEAD·브랜치·검증 방법을 연결한다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish 의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 트리를 찾는다.
 
 외부 의존이 없고 다른 세션이 claim하지 않은 ticket을 고른다:
 
@@ -71,7 +71,7 @@ ticket 본문의 **목표 / 인터페이스 / 완료 조건 / 참고 링크**만
 추가 작업:
 - `.project_manager/wiki/status.md` 해당 모듈 행 갱신
 - `.project_manager/wiki/log/current.md` 에 entry append
-- 회귀 테스트 `{{TEST_CMD}}` 통과 확인
+- 묶음 검증 통과 확인(검증 방법은 `pm-config verify <repo>` 로 본다)
 - **git commit** — 논리적 체크포인트에서 **커밋 경로를 명시**:
   ```bash
   git add <이번에 새로 만든 파일 경로들>          # 미추적 경로는 add 선행 필수 (아래 주의)
@@ -112,8 +112,8 @@ ticket 본문의 **목표 / 인터페이스 / 완료 조건 / 참고 링크**만
 ## 자주 쓰는 명령
 
 ```bash
-# 전체 테스트 (테스트 수 단일 진실 = pytest 실측 · status.md 는 숫자 미저장·judgment-only·ADR-0023)
-{{TEST_CMD}}
+# 검증 방법 보기 (검증 결과는 회귀 기록 · status.md 는 숫자 미저장·judgment-only·ADR-0023)
+{{PY}} .project_manager/tools/pm_config.py verify <repo>
 
 # 보드 조작
 {{PY}} .project_manager/tools/board.py list
