@@ -30,7 +30,7 @@ live-test record 전에 PM 홈을 worktree canonical에 동기해 stale import �
 
 push 대상 rev의 선언 플랫폼 전체와 릴리즈 라이브 시험을 실측·기록한다. qa.platforms가 선언됐으면 같은 rev의 core green을 먼저 확인하고 플랫폼을 선언 순서대로 실제 실행한다. 플랫폼 red/미실행·수집·HEAD·명령·좌표 불일치는 라이브 테스트 전에 거부한다. 이전 green을 새 실패가 가리지 않게 무효화하며 live-test check도 현재 선언과 같은 rev의 core·플랫폼 결과를 재검증한다.
 
-Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀는 현재 플랫폼의 test_cmd만 백그라운드로 실행하고 다른 작업 트리의 개발을 계속한다. 검증 트리를 동결하고 완료·통합 시 결과를 확인한다. 새 작업 큐나 플랫폼 선택 옵션을 추가하지 않는다. 부트스트랩 0단계가 main 직접 checkout·origin-추적 슬롯 진입을 거부하므로 main 참조 기준면은 readonly 공유 슬롯(detached·origin/main)이다. 이 슬롯은 대여 없음(unleased)이라 `--repo --slot`로 해소되지 않으므로 `--cwd <readonly 슬롯 절대경로>`로 핀한다.
+Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀는 현재 플랫폼에서 검증 명령만 백그라운드로 실행하고 다른 작업 트리의 개발을 계속한다. 검증 트리를 동결하고 완료·통합 시 결과를 확인한다. 새 작업 큐나 플랫폼 선택 옵션을 추가하지 않는다. 부트스트랩 0단계가 main 직접 checkout·origin-추적 슬롯 진입을 거부하므로 main 참조 기준면은 readonly 공유 슬롯(detached·origin/main)이다. 이 슬롯은 대여 없음(unleased)이라 `--repo --slot`로 해소되지 않으므로 `--cwd <readonly 슬롯 절대경로>`로 핀한다.
 
 ```bash
 # main-참조 기준면 = readonly 슬롯(detached·origin/main 추적). PM_ORCH_LIVE_RELEASE=1 필수.
@@ -40,7 +40,7 @@ PM_ORCH_LIVE_RELEASE=1 python3 .project_manager/tools/board.py live-test record 
 
 record는 릴리즈 라이브 시험 전에 추가 리뷰 라운드 기록의 미해소 must-fix를 차단한다(rc=1·우회 플래그 없음). 차단되면 현재 티켓 fix의 기계 확인이 끝난 리뷰 집계 티켓만 `additional_reviewer.py --resolve-review <T-NNNN> --pm-verified`로 선언한다. 다른 티켓이나 근거 리뷰 집계 티켓으로 남은 must-fix를 넘기는 처분은 없다. 상태는 `additional_reviewer.py --rounds-report`로 확인하며 `live-test check`도 같은 판정을 반복한다.
 
-- 릴리즈 readonly 기준면은 기존 `--cwd <절대경로>`로 핀한다. 일반 task의 소유 작업공간에서 live-test를 기록하는 경우는 `--task <task> --repo <repo> --slot <N>`으로 실행 대상을 선택한다. task 귀속과 선택한 HEAD·브랜치·test_cmd를 연결한다. 두 경로를 섞거나 다중 슬롯에서 암묵적으로 고르지 않는다.
+- 릴리즈 readonly 기준면은 기존 `--cwd <절대경로>`로 핀한다. 일반 task의 소유 작업공간에서 live-test를 기록하는 경우는 `--task <task> --repo <repo> --slot <N>`으로 실행 대상을 선택한다. task 귀속과 선택한 HEAD·브랜치·검증 값을 연결한다. 두 경로를 섞거나 다중 슬롯에서 암묵적으로 고르지 않는다.
 - 릴리즈 전 추가 리뷰어 교차검증(`additional_reviewer`)의 `--paths`도 같은 readonly 슬롯 worktree를 가리킨다.
 - `PM_ORCH_LIVE_RELEASE=1`이 없으면 릴리즈 라이브 시험이 skip되어 수집 N=0, record가 fail한다.
 - board 출력 `release N/<pin> green ✓`의 N==pin을 눈으로 확인해 보고한다. 다르면 마커 소실·wrong-cwd이므로 fail로 릴리즈를 막는다.

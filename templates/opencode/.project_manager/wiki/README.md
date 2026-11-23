@@ -50,7 +50,7 @@
 | 디렉토리 / 파일 | 의미 |
 |---|---|
 | `architecture.md` | **현재-아키텍처 단일 진실** (부트스트랩 #1). 구조·모듈 의존성 + 구현 상태를 *담는다*: live = 코드 실측 / target = 확정·미구현. content-truth 는 architect 가 유지·PM 점검 |
-| `status.md` | **활성 모듈 *판정*(상태·비고)의 단일 진실** (judgment-only). **테스트 수는 적어 두지 않는다** — `board.py regression`(pytest) 실측이 단일 진실, history 는 `log/`. 모듈 상태/비고는 architect 가 유지·PM 점검 |
+| `status.md` | **활성 모듈 *판정*(상태·비고)의 단일 진실** (judgment-only). **테스트 수는 적어 두지 않는다** — 검증 결과는 `board.py regression` 기록이 단일 진실, history 는 `log/`. 모듈 상태/비고는 architect 가 유지·PM 점검 |
 | `status_done.md` | ✅ **완성·안정** 모듈 상세 아카이브. status.md 가 비대해지지 않게 분리 — 부트스트랩에 로드 안 됨. 모듈이 안정되면 행을 여기로 이동. `board.py lint` 가 ✅ 누적(`status-done-accum`)을 권고 |
 | `board.md` | ticket 발행 현황. `.project_manager/tools/board.py` 가 자동 생성 — 수동 편집 금지 |
 | `pm_role.md` / `pm_state.md` / `pm_playbook.md` | PM 세션 인계 3분할 — **정적 핵심**(role·매 부트스트랩 로드) / **동적 상태**(state·세션 window 등, `/pm-handoff` 자동 갱신) / **활동 레퍼런스**(playbook·위임·묶음 진행·메타정책·인계 템플릿, 해당 활동 시 lazy Read). `pm_handoff.py` 가 인계 템플릿을 playbook 에서 추출 |
@@ -67,7 +67,7 @@
 - **`raw/` 는 절대 수정하지 않는다.** 새 사실은 별도 파일로 추가.
 - **결정은 ADR 로 명시화** — 대화나 코드 주석에 묻히지 않게 (단, ADR 은 *왜*의 히스토리·현재 구속력 없음 · 현재-기준은 `architecture.md`).
 - **`architecture.md` 가 현재-아키텍처의 단일 진실** — 부트스트랩 #1·옛 ADR 과 충돌하면 이게 기준.
-- **`status.md` 가 모듈 *판정*의 단일 진실** (judgment-only) — 진행 상태·비고는 여기, **테스트 수는 `board.py regression`(pytest) 실측**(적어 두지 않음).
+- **`status.md` 가 모듈 *판정*의 단일 진실** (judgment-only) — 진행 상태·비고는 여기, **검증 결과는 `board.py regression` 기록**(테스트 수는 적어 두지 않음).
 - **`board.md` 는 자동 생성** — `.project_manager/tools/board.py` 명령으로만 바꾼다.
 - 새 페이지마다 frontmatter (`title` / `created` / `updated` / `type`).
 - 페이지 간 참조는 markdown link 를 기본으로 한다. `[[wikilink]]` 표기도

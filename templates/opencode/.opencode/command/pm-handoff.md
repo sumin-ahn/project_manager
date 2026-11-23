@@ -1,6 +1,6 @@
 ---
 name: pm-handoff
-description: "PM 세션 종료 핸드오프 7단계 자동화 — log entry skeleton append + pm_state.md sliding window 정리 + 인계 프롬프트 stdout + 회귀 측정 + git status. backbone CLI .project_manager/tools/pm_handoff.py thin wrapper. Triggers: '핸드오프', '인계', 'PM 세션 종료', 'pm-handoff'."
+description: "PM 세션 종료 핸드오프 7단계 자동화 — log entry skeleton append + pm_state.md sliding window 정리 + 인계 프롬프트 stdout + 검증 기록(실행하지 않음) + git status. backbone CLI .project_manager/tools/pm_handoff.py thin wrapper. Triggers: '핸드오프', '인계', 'PM 세션 종료', 'pm-handoff'."
 audience: user-entrypoint
 ---
 
@@ -45,7 +45,7 @@ python3 .project_manager/tools/pm_handoff.py --task <부트스트랩 확인 이�
 명시 종료 지시이므로 값을 새로 받거나 추론하지 않는다. 부트스트랩 정체성이 확인되지 않은 세션만
 실행 전 사용자에게 핸드오프 대상값을 확인한다.
 
-차수와 묶음 요약은 **인자가 아니다** — 엔진이 회귀 통과 조건을 확인한 뒤 task pm_state 에서만
+차수와 묶음 요약은 **인자가 아니다** — 엔진이 검증 기록을 적은 뒤 task pm_state 에서만
 추론한다. 보유 작업 폴더 집합도 슬롯 대여 기록에서 자동으로 받는다. 다음 세션 트리거는
 `/pm-bootstrap --task <task>` 하나다.
 
@@ -55,7 +55,6 @@ python3 .project_manager/tools/pm_handoff.py --task <부트스트랩 확인 이�
 
 옵션:
 - `--dry-run` — log/current.md / pm_state.md 변경 미적용·stdout 미리보기만 (dirty 통과 조건도 판정 미리보기만·비차단).
-- `--no-pytest` — 회귀 측정 skip (직전 묶음 종결 commit 의 숫자 신뢰 시·**비권장**).
 - `--ack-dirty "<사유>"` — [0/7] dirty-tree 통과 조건의 슬롯 밖(PM 홈 등) 커밋 안 한 변경 명시 override. 사유 필수(개행은 공백으로 평탄화)·handoff entry 에 기록된다. 정상 경로는 override 가 아니라 **세션 산출을 먼저 커밋**하는 것이다. 슬롯 쪽 커밋 안 한 변경은 넘지 않는다(`--force-handoff` 몫).
 - `--auto-trigger` — 사용자 명시 핸드오프 호출부를 위한 호환 신호. dirty 통과 조건의 슬롯 밖 남은 변경을 차단 대신 loud 경고+사유 자동 기록으로 낮추지만, 독자 트리거나 승인값이 아니며 `--user-ack`를 우회하지 않는다. 자동 등록 대상으로 광고하거나 세션이 자의로 붙이지 않는다.
 - `--force-handoff` — task 가 보유한 작업 폴더에 커밋 안 한 변경이 있으면 [0/7] 통과 조건이 기록 전에 rc 1 로 멈추고 "커밋할까요? 강제 핸드오프할까요?" 를 사용자에게 물으라고 낸다. 사용자가 커밋을 고르면 커밋 뒤 다시 실행하고, 강제 핸드오프(컨텍스트·토큰 부족 등)를 고르면 이 플래그로 다시 실행한다 — 커밋 없이 핸드오프 기록만 하고 변경은 제자리에 두며 handoff entry 에 `커밋 안 한 변경 있음, 슬롯 유지: <slot>` 을 적는다. 세션이 자의로 붙이지 않는다.

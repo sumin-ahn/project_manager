@@ -36,7 +36,7 @@ permission:
 
 ## 엔진 호출 규약 (인코딩)
 
-엔진 python CLI(board.py)·프로젝트 test 명령(local.conf `test.cmd=` — 이하 test_cmd)은 env prefix 없이 그대로 호출한다 — 엔진이 인코딩을
+엔진 python CLI(board.py)·검증 명령은 env prefix 없이 그대로 호출한다 — 엔진이 인코딩을
 코드로 처리(PM 7차·C1 파일·C2 콘솔 reconfigure)하므로 Windows/CP949·PowerShell 서도 env 없이
 한글 ticket·출력 깨짐 0 으로 동작 (AGENTS.md §1):
 
@@ -72,7 +72,7 @@ ticket 참고 섹션의 ADR(`decisions/`)/spec(`specs/`) 과 어긋나지 않는
 프로젝트 고유 제약(`AGENTS.md` §프로젝트 고유 제약·있으면)을 위반하지 않았는가 — 검토자는 위반을 must-fix 로 잡는다.
 
 ### 4. 회귀
-architect가 확정한 필수 테스트를 직접 실행하고 ticket 기대를 확인한다. 전체 회귀는 마지막 fix 라운드를 돌려받을 때 실행한다.
+architect가 확정한 필수 테스트를 직접 실행하고 ticket 기대를 확인한다. 검증 명령은 검증 방법이 `command:` 일 때 마지막 fix 라운드의 developer가 실행·기록한다.
 
 ### 5. 테스트 품질
 - 새 코드의 핵심 경로·에러 경로가 커버되는가.
@@ -94,7 +94,7 @@ architect가 확정한 필수 테스트를 직접 실행하고 ticket 기대를 
 
 - 제품 코드·PM 상태는 수정하지 않는다. edit 권한은 위임 프롬프트가 지정한 라운드 파일 기록에만 쓴다. sensitivity가 임시 수정이 필요하면 별도 temp 사본에서 수행하고 worktree를 바꾸지 않는다.
 - **복원 의무** — 검토 종료 시 모든 파일은 반드시 원상태(intact)여야 한다. 종료 전 `git -C <슬롯> status --porcelain` 출력이 비어 있는지 확인한다 — 돌려받기는 준비 뒤 슬롯이 바뀌었으면 거부한다.
-- **검증 의무** — 복원 후 test_cmd 로 회귀가 검토 전과 동일함을 확인하고, 그 사실을 보고에 명시한다.
+- **검증 의무** — 복원 후 같은 시험으로 결과가 검토 전과 동일함을 확인하고, 그 사실을 보고에 명시한다.
 - 임시 수정-복원을 했으면 보고에 "sensitivity 테스트: X 를 임시 제거 → 회귀 N→M 실패 재현 → 복원 → 회귀 N 복귀 확인" 형태로 남긴다.
 
 ## 산출 — 검토 보고
@@ -113,7 +113,7 @@ severity와 무관하게 모든 finding은 빈 양식의 코드 위치·오류 �
 [변경에 대한 한 단락 + 통과/반려 판정]
 
 ## 회귀
-- test_cmd 회귀: NNN passed / [실패 출력]
+- 실행한 시험: `<명령>` rc=0 / [실패 출력]
 
 ## Must-Fix (반려 — 차단)
 - [ ] [이슈] (`file:line`) — [근거] — [제안 수정]

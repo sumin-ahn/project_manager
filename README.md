@@ -155,7 +155,7 @@ flowchart TB
     Research["architect<br/>경계 · 필수 테스트 계약"]
     Dev["developer 위임<br/>코드 · 테스트 · domain 갱신"]
     Review["code-reviewer 검토<br/>generate ≠ evaluate"]
-    Fix["fix<br/>수정 계약 · 추가 회귀 · 전체 회귀"]
+    Fix["fix<br/>수정 계약 · 추가 회귀 · 검증 명령"]
     Capture["지식 채록<br/>domain capture · ADR · log"]
     Finish["finish / qa<br/>테스트 · lint · ticket done"]
     Continue{"계속 진행?"}
@@ -213,7 +213,7 @@ flowchart TB
 | 이번 세션 산출물과 완료·진행·막힌 ticket | board 의 open·claimed·blocked·done 상태 |
 | 남은 작업과 권장 다음 액션 | pm_state 와 마지막 handoff 의 남은 작업 |
 | 결정 근거, 사용자 판단, domain·ADR 갱신점 | AGENTS/CLAUDE, pm_role, architecture 의 운영·설계 기준 |
-| 회귀, lint, branch, dirty, 최근 commit | git 상태와 회귀 baseline |
+| 바뀐 슬롯의 검증 상태, lint, branch, dirty, 최근 commit | git 상태와 슬롯별 검증 방법·최근 회귀 기록 상태 |
 | 다음 세션용 인계 요약 | 현재 요약, 후보 작업, 사용자에게 물을 결정 |
 
 사람은 시작과 교대 명령만 호출한다. 그 사이에는 "티켓 잡아줘", "developer 에게 맡겨줘",
@@ -564,7 +564,7 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 세그먼트 안 철자는 그 식별자의 정본을 따른다(역할은 `code-reviewer`처럼 하이픈, 속성은
 `idle_timeout`처럼 snake_case).
 
-개발 회귀는 선택한 작업공간의 `test.cmd` 전체를 실행한다. 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
+개발 회귀(`board.py regression run`)는 선택한 작업공간의 검증 방법을 따른다. 검증 방법은 `local.conf` 키가 아니라 저장소(`areas.md` 의 `verify` 칸)와 슬롯(대여 기록) 값이고 `pm-config verify` 로 정한다(슬롯 값이 먼저). 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
 
 `qa.platforms`와 `test.<platform>.cmd`의 추가 플랫폼 전체 검증은 릴리즈 `live-test record`에서 실행한다. 같은 커밋의 core green을 확인한 뒤 선언 순서대로 검사하며, 플랫폼 실패·미실행·수집 또는 HEAD 불일치는 라이브 테스트 전에 거부한다. `live-test check`는 같은 커밋의 플랫폼 전부와 현재 선언·명령·좌표를 재확인한다. Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀에서는 wrapper를 호출하지 않는다.
 

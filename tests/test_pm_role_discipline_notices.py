@@ -27,11 +27,22 @@ def test_unticketed_work_confirmation_notice_present():
     assert "board.py new" in text
 
 
-def test_no_pytest_test_less_cluster_finish_notice_present():
-    """T-0198: test-less done도 `--no-pytest` 묶음 종결 경로로 안내돼 있다."""
+def test_test_less_cluster_finish_notice_follows_the_verify_method():
+    """test-less done 도 묶음 종결 7단계로 닫고, 묶음 검증은 저장소 검증 방법을 따른다(지운 `--no-pytest` 없음)."""
     text = _text()
     assert "/pm-cluster-finish" in text
-    assert "ticket_finish.py --cluster ... --no-pytest" in text
+    assert "ticket_finish.py --cluster C-<ticket-group> --task <task>" in text
+    assert "같은 7단계" in text and "6단계" not in text
+    assert "`none` 이면 \"검증 없음\"" in text
+    assert "--no-pytest" not in text
+
+
+def test_handoff_and_first_turn_notices_follow_the_verify_method():
+    """핸드오프 1단계는 검증을 실행하지 않고, 첫 turn 은 정하지 않은 저장소를 사용자와 정한다."""
+    text = _text()
+    assert "핸드오프 불가" not in text and "test_cmd" not in text and "test.cmd" not in text
+    assert "검증 명령은 실행하지 않고" in text
+    assert "pm-config verify <repo> <값>" in text
 
 
 def test_list_session_slot_scoping_notice_present():

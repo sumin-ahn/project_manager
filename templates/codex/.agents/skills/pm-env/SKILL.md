@@ -1,6 +1,6 @@
 ---
 name: pm-env
-description: "PM 환경 관리 단일 스킬 — pm-config.sh facade wrap. repo add/list · repo protected(보호 브랜치 목록 조회/설정) · worktree add(→task 대여 안내·--readonly 공유 슬롯) · slot status/release/remove · upstream show/switch(path↔URL). multi-PM 셋업·upstream 전환의 단일 진입. Triggers: 'pm-env', 'repo 추가', 'repo 목록', '보호 브랜치', 'protected 목록', 'worktree 추가', 'readonly 슬롯', 'slot 상태', '슬롯 제거', 'upstream 전환', '환경 관리'."
+description: "PM 환경 관리 단일 스킬 — pm-config.sh facade wrap. repo add/list · repo protected(보호 브랜치 목록 조회/설정) · worktree add(→task 대여 안내·--readonly 공유 슬롯) · slot status/release/remove · upstream show/switch(path↔URL) · verify(저장소·슬롯 검증 방법 보기/정하기). multi-PM 셋업·upstream 전환·검증 방법의 단일 진입. Triggers: 'pm-env', '검증 방법', 'repo 추가', 'repo 목록', '보호 브랜치', 'protected 목록', 'worktree 추가', 'readonly 슬롯', 'slot 상태', '슬롯 제거', 'upstream 전환', '환경 관리'."
 audience: user-entrypoint
 ---
 
@@ -47,6 +47,31 @@ sidecar는 파생 캐시다.
   않는다. 아직 없는 `release`의 선보호도 정상이지만 bare에 없으면 경고 1줄.
 - `areas.md`에 같은 repo 행이 2개 이상이면 설정을 **부작용 없이 거부**한다. `board.py lint`도
   `areas-duplicate-repo`를 권고한다.
+
+## verify
+
+저장소와 슬롯의 검증 방법을 보고 정한다. 묶음 종결의 묶음 검증, 보호 브랜치 push 훅, developer 라운드
+돌려받기, `board.py regression` 이 이 값을 읽는다.
+
+```bash
+./pm-config.sh verify <repo>                             # 저장소 값과 그 저장소 슬롯마다 적용 값·출처
+./pm-config.sh verify work/<repo>_<N>                    # 슬롯 값·저장소 값·적용 값과 출처
+./pm-config.sh verify <repo> none                        # 저장소 값: 검증 없음
+./pm-config.sh verify <repo> "command: <명령>"            # 저장소 값: 이 명령의 rc 0 만 통과
+./pm-config.sh verify work/<repo>_<N> "command: <명령>"   # 이 슬롯만 다른 값
+./pm-config.sh verify work/<repo>_<N> inherit             # 슬롯 값을 지워 저장소 값을 물려받음
+```
+
+- 상태는 셋이다: 정하지 않음(빈 칸, 설치 직후), 없음(`none`), 명령 실행(`command: <명령>`). 엔진 기본값은 없다.
+- 슬롯 값이 있으면 저장소 값을 통째로 바꾼다(슬롯의 `none` 은 저장소의 `command:` 를 끈다). 저장소 값은
+  `areas.md` 의 `verify` 칸이라 board git 으로 모든 clone 이 함께 쓰고, 슬롯 값은 이 clone 의 대여 기록에만 있다.
+- 정하지 않음이면 묶음 종결, 보호 브랜치 push, developer 돌려받기가 정하는 명령을 안내하고 멈춘다. 다른
+  명령으로 대신 돌지 않는다.
+- 명령은 대상 트리(슬롯 폴더)에서 셸 한 줄로 돈다. 줄바꿈은 안 되고 저장소 값에는 `|` 를 쓸 수 없다. 둘 다 필요하면
+  저장소 안 스크립트로 감싼다. 저장소 값을 정하지 않음으로 되돌리는 형식은 없다(다른 값을 적어 바꾼다).
+- Windows 에서는 엔진이 이 명령을 `cmd.exe` 로 실행한다(`board.py regression run`, 묶음 검증, 보호 브랜치
+  push 의 self-test). POSIX 셸 문법(`$VAR`, 작은따옴표 인용, `./script.sh` 실행)으로 적은 값은 Windows 에서
+  다르게 돈다. Windows 에서 쓰는 슬롯은 슬롯 값으로 따로 정하거나 두 환경에서 같은 뜻인 명령을 쓴다.
 
 ## worktree add
 

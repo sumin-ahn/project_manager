@@ -1,12 +1,12 @@
 ---
 name: pm-bootstrap
-description: "PM 세션 시작 부트스트랩 — board 실측 / git 상태 / 회귀 / log 마지막 entry / 첫 turn 권장 액션 template 채움. backbone CLI .project_manager/tools/pm_bootstrap.py thin wrapper. Triggers: 'PM 부트스트랩', 'PM 세션 시작', '첫 turn 권장 액션', 'pm-bootstrap'."
+description: "PM 세션 시작 부트스트랩 — board 실측 / git 상태 / 검증 상태(실행하지 않음) / log 마지막 entry / 첫 turn 권장 액션 template 채움. backbone CLI .project_manager/tools/pm_bootstrap.py thin wrapper. Triggers: 'PM 부트스트랩', 'PM 세션 시작', '첫 turn 권장 액션', 'pm-bootstrap'."
 audience: user-entrypoint
 ---
 
 # /pm-bootstrap — PM 세션 시작 부트스트랩
 
-`.project_manager/tools/pm_bootstrap.py`로 board·git·회귀, 차수(`PM N차`), 마지막 handoff 본문 전체, 이 task 의 열린 todo(ID·등록일·묵은 일수)를 dump한다. PM은 결과를 요약·판단하고 옵션과 결정 요청을 제시한다.
+`.project_manager/tools/pm_bootstrap.py`로 board·git·검증 상태(최근 회귀 기록, 실행하지 않음), 차수(`PM N차`), 마지막 handoff 본문 전체, 이 task 의 열린 todo(ID·등록일·묵은 일수)를 dump한다. PM은 결과를 요약·판단하고 옵션과 결정 요청을 제시한다.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
@@ -39,7 +39,7 @@ python3 .project_manager/tools/pm_bootstrap.py --task <task>
 - 미등록 이름은 신규 task와 `.project_manager/.local/tasks/<task>/pm_state.md`를 즉시 만든다(작업공간 0개 가능).
 - 기존 이름은 resume하여 보유 슬롯 집합·prefix 상태·task pm_state를 복원한다. 구 엔진의 state 없는 task도 즉시 backfill한다.
 - 부트스트랩 인자는 `--task <task>`뿐이다. 작업공간은 `/pm-env alloc <repo> --task <task>` 또는 task-aware worktree add로 대여·편입한다.
-- 수집 범위는 이 task가 보유한 작업공간뿐이다(다른 task 슬롯을 고르지 않는다). 보유 0개면 PM 홈, 1개면 그 작업공간, 다중이면 모두를 freshness/opt-in 회귀 범위로 삼고 Git 대표 cwd는 정렬 첫 슬롯으로 surface한다.
+- 수집 범위는 이 task가 보유한 작업공간뿐이다(다른 task 슬롯을 고르지 않는다). 보유 0개면 PM 홈, 1개면 그 작업공간, 다중이면 모두를 freshness·검증 표시 범위로 삼고 Git 대표 cwd는 정렬 첫 슬롯으로 surface한다.
 - task identity surface의 정체성 + **prefix 상태(기본=없음)**를 사용자와 확인한다. 변경은 후속 `task prefix` 명령이다.
 - 같은 task가 살아있는 다른 창에서 열려 있으면 `"다른 창에서 열려 있음"`으로 거부한다. 비정상 종료면 자동으로 이어받아 재개할 수 있고 이어받을 때 `"다른 창 작업중일 수 있음"` 경고를 surface한다.
 - task명은 경로 문자(`/`·`\`·`..`·선행 `.`) 없는 단일 자유 형식이어야 한다. `<등록 repo>_<N>` 슬롯 폴더 이름 패턴은 거부한다.
@@ -47,4 +47,20 @@ python3 .project_manager/tools/pm_bootstrap.py --task <task>
 옵션:
 
 - `--json`: JSON 출력(다른 skill wrapper용).
-- `--with-pytest`: 회귀 opt-in(default skip). 직전 handoff 회귀 숫자가 의심되거나 baseline 재측정 때만 사용한다. 별도 QA skill이 묶음 종료 회귀를 맡으면 default skip을 유지한다.
+
+## 검증 방법을 정하지 않은 저장소
+
+부트스트랩은 검증 명령을 실행하지 않는다. dump 의 `### 검증 (실행하지 않음 · 최근 기록)` 절이 검증 방법을 정하지 않은 저장소와 정하는 명령, 이 task 가 보유한 슬롯마다 적용 값·출처(슬롯 또는 저장소)·최근 회귀 기록의 상태(green, red, stale, 기록 없음)를 보인다.
+
+정하지 않은 저장소가 있으면 첫 turn 에 알리고 사용자와 정한다. 엔진은 저장소를 분석하지 않는다.
+
+1. PM 이 그 저장소를 읽는다(빌드·시험 설정 파일, 시험 폴더, CI 설정, README 의 빌드 절차).
+2. 후보를 제안한다. 명령으로 확인할 수 있으면 `command: <명령>`, 확인할 것이 없으면 `none` 이다.
+3. 사용자가 고른 값을 적는다.
+
+```bash
+./pm-config.sh verify <repo> none
+./pm-config.sh verify <repo> "command: <명령>"
+```
+
+정하기 전에는 묶음 종결, 보호 브랜치 push, developer 라운드 돌려받기가 정하는 명령을 안내하고 멈춘다. 세션 진행, 티켓 작성, 설계 라운드는 막지 않는다. 슬롯별 값과 표기는 [[pm-env]] §verify 를 따른다.
