@@ -140,6 +140,21 @@ class AreasDuplicateRepo(Exception):
         super().__init__(f"areas.md 에 repo {repo!r} 행이 {count}개 있다(중복)")
 
 
+class AreasHeaderRemap(Exception):
+    """머리 끝에 열을 붙이면 대상 칸 말고 다른 칸이 달리 읽힌다 — 셀 변경 fail-loud (부작용 0).
+
+    옛 머리 아래 머리보다 칸이 많은 행은 canonical 순서로 읽힌다. 머리가 한 칸 넓어져 그 행의 칸 수와
+    같아지면 머리 이름으로 읽히게 되어 값이 다른 열 이름에 붙는다. 쓰기 전에 멈춰 아무것도 쓰지 않는다.
+    """
+
+    def __init__(self, repo: str, column: str):
+        self.repo = repo
+        self.column = column
+        super().__init__(
+            f"areas.md 의 옛 머리 아래 머리보다 칸이 많은 행이 있어 {column!r} 열을 붙이면 다른 칸이 "
+            f"달리 읽힌다 — repo {repo!r} 의 {column!r} 를 쓰지 않았고 areas.md 를 바꾸지 않았다")
+
+
 # areas.md 셀에 그대로 들어가면 표 자체가 깨지는 문자 — repo 이름은 폴더명에서 유도되므로
 # 이 sanity 를 init 입구에서 한 번 본다(부작용 0 fail-loud·`--repo` 로 우회 가능).
 _AREAS_CELL_BREAKERS = ("|", "\n", "\r")

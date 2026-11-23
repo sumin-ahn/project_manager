@@ -952,6 +952,57 @@ def test_areas_set_cell_wider_row_uses_canonical_index(board):
     assert row["area_owner"] == "alice"
 
 
+_OLD_HEADER_WIDE_ROWS = {
+    "verify": (
+        "| repo | prefix | git | test_cmd | owner | base | protected |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| app |  | g:a | pytest -q | me | main |  | alice@x |\n"
+        "| lib |  | g:l |  | me | main |  | bob@x |\n",
+        "command: make"),
+    "protected": (
+        "| repo | prefix | git | test_cmd | owner |\n"
+        "|---|---|---|---|---|\n"
+        "| app |  | g:a |  | me | main |\n"
+        "| lib |  | g:l |  | me | dev |\n",
+        "main,release"),
+}
+
+
+@pytest.mark.parametrize("column", ["verify", "protected"])
+def test_areas_set_cell_old_header_append_refuses_when_wider_rows_remap(board, column):
+    """옛 좁은 머리(4번째 `test_cmd`) 아래 머리보다 칸이 많은 행 — 열을 붙이면 다른 칸이 달리 읽혀 멈춘다.
+
+    7열 머리 아래 8칸 행에 `verify` 를 붙이면 두 행의 `area_owner` 가 `verify` 로, 5열 머리 아래 6칸 행에
+    `protected` 를 붙이면 다른 행의 `base` 가 `protected` 로 읽히게 된다. 쓰기 전에 멈추고 파일은 그대로다.
+    """
+    home = pm_paths.home_at(board.REPO)
+    text, value = _OLD_HEADER_WIDE_ROWS[column]
+    pm_paths.areas_file(home).write_text(text, encoding="utf-8")
+    before = pm_paths.areas_file(home).read_bytes()
+    with pytest.raises(areas_rules.AreasHeaderRemap):
+        areas_registry.areas_set_cell(home, "app", column, value)
+    assert pm_paths.areas_file(home).read_bytes() == before
+
+
+def test_areas_set_cell_old_header_append_keeps_test_cmd_when_no_row_remaps(board):
+    """옛 8열 머리(4번째 `test_cmd`)에 `verify` 를 쓰면 머리 끝에 붙고 다른 칸의 읽힘은 그대로다."""
+    home = pm_paths.home_at(board.REPO)
+    pm_paths.areas_file(home).write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        "| app |  | g:a | pytest -q | me | main |  | alice |\n"
+        "| lib |  | g:l |  | me | main |  | bob |\n", encoding="utf-8")
+    areas_registry.areas_set_cell(home, "app", "verify", "command: make")
+    text = pm_paths.areas_file(home).read_text(encoding="utf-8")
+    assert text.splitlines()[0] == (
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |")
+    rows = {row["repo"]: row for row in areas_store._parse_areas(home)[1]}
+    assert rows["app"]["test_cmd"] == "pytest -q"
+    assert rows["app"]["area_owner"] == "alice" and rows["lib"]["area_owner"] == "bob"
+    assert areas_store._repo_verify(home, "app") == "command: make"
+    assert rows["lib"]["verify"] == ""
+
+
 def test_areas_set_cell_preserves_crlf_comments_and_other_rows(board):
     """CRLF 줄 종결자·주석·빈 줄·타 행을 verbatim 보존한다(비파괴)."""
     original = (
