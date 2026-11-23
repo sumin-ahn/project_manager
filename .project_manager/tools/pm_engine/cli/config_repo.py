@@ -326,8 +326,8 @@ def cmd_repo_add(
 
     **base 브랜치 해소** — clone 후, areas 등록 *전*(등록 줄에 base 를 박아야 하므로):
       - `--base` 미지정 → bare HEAD(`git -C .repos/<name>.git symbolic-ref HEAD` full ref
-        = 원격 default 브랜치)를 해소해 명시값화·기록. worktree add 가 슬롯 브랜치를 그
-        base 에서 파생한다. HEAD 해소 실패 시 base 빈 값(현행 bare HEAD 동작 대체).
+        = 원격 default 브랜치)를 해소해 명시값화·기록. 새 슬롯이 시작할 base 브랜치다(worktree add 가
+        그 끝 커밋에서 브랜치 없는 슬롯을 만든다). HEAD 해소 실패 시 base 빈 값(현행 bare HEAD 동작 대체).
       - `--base <b>` 지정 → 로컬 브랜치 검증(`git -C .repos/<name>.git show-ref --verify --quiet refs/heads/<b>` rc==0).
         없으면 명확한 에러 rc 1(clone 은 됐으나 areas 등록은 막아 잘못된 base 기록 방지).
 
