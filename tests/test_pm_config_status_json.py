@@ -207,7 +207,7 @@ def test_status_json_light_sections_from_real_records(home, pc, wp):
 
     document = _status_json(home)
 
-    assert document["schema"] == config_status.STATUS_JSON_SCHEMA == 2
+    assert document["schema"] == pm_engine.STATUS_JSON_SCHEMA == 2
     assert document["engine_rev"] == pm_engine.ENGINE_REV
     assert document["pm_home"] == str(home.resolve())
     assert document["generated_at"].endswith("+00:00")
@@ -1047,7 +1047,7 @@ def test_whoami_has_no_json_flag(pc):
 
 def test_status_json_schema_constant_is_single_source(pc):
     """스키마 번호는 상수 하나다 — 문서의 값이 그 상수와 같아야 한다."""
-    assert config_status.STATUS_JSON_SCHEMA == 2
+    assert pm_engine.STATUS_JSON_SCHEMA == 2
 
 
 # ── 슬롯 없는 보존 브랜치 — 홈 엔진이 슬롯을 만들고 지워 남긴 기록 ─────────────────

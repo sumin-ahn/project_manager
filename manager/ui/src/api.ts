@@ -24,9 +24,13 @@ export type RepoRow = {
   git: string | null;
   base: string | null;
   protected: string | null;
-  test_cmd: string | null;
+  /** 검증 값 원문(`none`·`command: …`) — 정하지 않았으면 null. */
+  verify: string | null;
   area_owner: string | null;
 };
+
+/** 슬롯에 적용되는 검증 값과 출처 — 값이 없으면 둘 다 null. */
+export type VerifyEffective = { value: string | null; source: "slot" | "repo" | null };
 
 export type SlotRow = {
   slot: string;
@@ -48,6 +52,9 @@ export type SlotRow = {
   dirty: boolean;
   /** `--with-remote` 로 부른 조회에서만 값이 있다(네트워크). */
   remote: SlotRemote | null;
+  /** 슬롯에 따로 정한 검증 값 원문 — 없으면 null(저장소 값을 물려받는다). */
+  verify: string | null;
+  verify_effective: VerifyEffective;
 };
 
 /** 부모 브랜치 — 부모 브랜치가 지워졌으면 `ref`·`ahead`·`behind` 가 null. */

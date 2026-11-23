@@ -11,12 +11,12 @@ const DEMO = "/projects/demo";
 const document_ = fixture as unknown as StatusDocument;
 
 function renderTab(result: CommandResult | ErrorResponse = { rc: 0, stdout: "✓ 됐다", stderr: "" },
-                   remote?: Entry) {
+                   remote?: Entry, status: StatusDocument = document_) {
   const run = vi.fn(async (_path: string, _argv: string[]) => result);
   const onChanged = vi.fn();
   render(
     <ProjectRunContext.Provider value={{
-      bridge: { run } as unknown as Bridge, path: DEMO, status: document_, onChanged,
+      bridge: { run } as unknown as Bridge, path: DEMO, status, onChanged,
     }}>
       <ConfigTab remote={remote} />
     </ProjectRunContext.Provider>);
@@ -57,6 +57,12 @@ describe("repo 절", () => {
     await waitFor(() => expect(run).toHaveBeenCalledWith(
       DEMO, ["repo", "add", "demo", "--git", "/tmp/demo.git", "--protected", "main,dev"]));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it("등록 폼에 시험 명령 칸이 없다", () => {
+    renderTab();
+    expect(screen.queryByLabelText("repo --test")).toBeNull();
+    expect(screen.getByLabelText("repo --git")).toBeInTheDocument();
   });
 
   it("보호목록은 값 있으면 설정 · 값 없으면 조회 두 자리다", async () => {
@@ -224,5 +230,82 @@ describe("산출 표시", () => {
   it("프로젝트를 고르기 전에는 안내만 있다", () => {
     render(<ConfigTab />);
     expect(screen.getByTestId("ConfigTab")).toHaveTextContent("프로젝트를 고르면");
+  });
+});
+
+/** 검증 값이 든 문서 — 저장소 app 은 명령 실행, work/app_1 은 슬롯 값 none, work/app_2 는 저장소 값 물려받음. */
+function verifyDocument(): StatusDocument {
+  return {
+    ...document_,
+    repos: document_.repos.map((repo) => (repo.repo === "app" ? { ...repo, verify: "command: make test" } : repo)),
+    slots: document_.slots.map((row) => {
+      if (row.slot === "work/app_1") {
+        return { ...row, verify: "none", verify_effective: { value: "none", source: "slot" as const } };
+      }
+      if (row.slot === "work/app_2") {
+        return { ...row, verify_effective: { value: "command: make test", source: "repo" as const } };
+      }
+      return row;
+    }),
+  };
+}
+
+describe("검증 방법", () => {
+  it("저장소 칸은 원문이고 없으면 경고 색 정하지 않음이다", () => {
+    renderTab(undefined, undefined, verifyDocument());
+    expect(screen.getByTestId("repo-verify-app")).toHaveTextContent("command: make test");
+    const unset = screen.getByTestId("repo-verify-proj1");
+    expect(unset).toHaveTextContent("정하지 않음");
+    expect(unset.querySelector("span")).toHaveClass("bg-amber-100", "text-amber-700");
+  });
+
+  it("슬롯 칸은 적용 값과 출처를 보인다", () => {
+    renderTab(undefined, undefined, verifyDocument());
+    expect(screen.getByTestId("slot-verify-work/app_1")).toHaveTextContent("none (슬롯 값)");
+    expect(screen.getByTestId("slot-verify-work/app_2"))
+      .toHaveTextContent("command: make test (저장소 값 물려받음)");
+    expect(screen.getByTestId("slot-verify-work/app_3")).toHaveTextContent("정하지 않음");
+  });
+
+  it("저장소에 명령 실행 값을 정한다 — 명령 칸이 비면 정하기가 닫혀 있다", async () => {
+    const { run } = renderTab(undefined, undefined, verifyDocument());
+    fireEvent.click(screen.getByTestId("verify-edit-app"));
+    expect(screen.getByTestId("verify-editor")).toHaveTextContent("검증 정하기: app");
+    expect(screen.getByTestId("verify-apply")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("검증 명령"), { target: { value: "  make check | tee  " } });
+    fireEvent.click(screen.getByTestId("verify-apply"));
+    await waitFor(() => expect(run).toHaveBeenCalledWith(
+      DEMO, ["verify", "app", "command: make check | tee"]));
+    expect(screen.queryByTestId("verify-editor")).toBeNull();
+  });
+
+  it("없음을 고르면 명령 칸이 닫히고 none 을 넘긴다", async () => {
+    const { run } = renderTab(undefined, undefined, verifyDocument());
+    fireEvent.click(screen.getByTestId("verify-edit-app"));
+    fireEvent.change(screen.getByLabelText("검증 방법"), { target: { value: "none" } });
+    expect(screen.getByLabelText("검증 명령")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("verify-apply"));
+    await waitFor(() => expect(run).toHaveBeenCalledWith(DEMO, ["verify", "app", "none"]));
+  });
+
+  it("슬롯에 값을 정하고 물려받는다 — 슬롯 값이 없는 슬롯은 물려받기가 닫혀 있다", async () => {
+    const { run } = renderTab(undefined, undefined, verifyDocument());
+    fireEvent.click(screen.getByTestId("verify-edit-work/app_2"));
+    fireEvent.change(screen.getByLabelText("검증 명령"), { target: { value: "make slot" } });
+    fireEvent.click(screen.getByTestId("verify-apply"));
+    await waitFor(() => expect(run).toHaveBeenCalledWith(
+      DEMO, ["verify", "work/app_2", "command: make slot"]));
+
+    expect(screen.getByTestId("verify-inherit-work/app_2")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("verify-inherit-work/app_1"));
+    await waitFor(() => expect(run).toHaveBeenCalledWith(DEMO, ["verify", "work/app_1", "inherit"]));
+  });
+
+  it("취소하면 칸이 닫히고 명령을 부르지 않는다", () => {
+    const { run } = renderTab(undefined, undefined, verifyDocument());
+    fireEvent.click(screen.getByTestId("verify-edit-app"));
+    fireEvent.click(screen.getByTestId("verify-cancel"));
+    expect(screen.queryByTestId("verify-editor")).toBeNull();
+    expect(run).not.toHaveBeenCalled();
   });
 });
