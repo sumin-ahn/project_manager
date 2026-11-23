@@ -444,7 +444,7 @@ class ClusterCloser:
             return None
         command = resolved.value.command
         tree = self._code_tree()
-        print(f"  검증 실행 (출처: {origin}) cwd={tree}: {command}")
+        print(f"  검증 실행 (출처: {origin}) cwd={tree}: {command}", flush=True)
         rc = verification.run(self._home, tree, command)
         if rc != 0:
             return _CLOSE_VERIFY_RED.format(rc=rc, command=command, origin=origin, target=target)

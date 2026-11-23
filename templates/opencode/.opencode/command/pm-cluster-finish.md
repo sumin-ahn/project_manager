@@ -46,7 +46,7 @@ python3 .project_manager/tools/ticket_finish.py T-NNNN --task <task>
 - `--repo <repo> --slot <N>`: 복구 문(`--reconcile-integrated`) 전용이다(복구할 제품 트리 · 둘 다 필수). 정상 종결에 주면 usage error 다.
 - **`--task <task>`** (필수): 종결의 정체성이다(log 머리말 `(task:이름)`·멤버 `claimed_by` 소유 대조). 없으면 첫 쓰기 전에 usage error(rc 2)로 멈춘다 — cwd·단일 활성 task 에서 유도하지 않는다. 작업 트리는 task 대여에서 고르지 않고 묶음 브랜치로 찾는다.
 - **묶음 검증**: 묶음 작업 트리의 검증 방법(`pm-config verify`)대로 묶음당 한 번 검증한다. 정하지 않음은 선검사에서 멈추고, `none` 은 건너뛰고, `command:` 는 실행해 rc 가 0 이 아니면 완료 기록 전에 멈춘다.
-- **`--dry-run`**: 편집·board·git 없이 어느 단계가 무엇을 할지만 출력한다. 처음 도는 묶음은 switch 를 마친 뒤
+- **`--dry-run`**: 편집·board·git 없이 어느 단계가 무엇을 할지만 출력한다. 묶음 검증 명령은 실제로 실행한다(`command:` 값이면 그 명령이 돈다). 처음 도는 묶음은 switch 를 마친 뒤
   이걸 먼저 본다(switch 전이면 실제 종결과 같이 작업 트리 해소에서 rc 1).
 - **log entry는 티켓당 하나다.** 증거가 이미 확정됐으면 `| [[T-NNNN]] —` heading의 실제 entry를
   종결 전에 선작성한다(엔진이 감지해 skeleton을 건너뜀). 아니면 종결이 만든 skeleton을 종결 직후

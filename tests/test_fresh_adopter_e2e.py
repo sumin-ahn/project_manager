@@ -651,6 +651,69 @@ def test_new_promote_claim_complete_four_step_lifecycle(pm_import, tmp_path, mon
         f"종결 뒤에도 기록이 닫히지 않았다:\n{records.read_text(encoding='utf-8')}")
 
 
+_VERIFY_CHILD_OUTPUT = "VERIFY-CHILD-OUTPUT"   # 검증 명령(자식 프로세스)이 찍는 한 줄
+
+
+def test_cluster_close_verify_output_follows_its_header_when_piped(pm_import, tmp_path, monkeypatch):
+    """표준 출력이 파이프일 때도 검증 명령의 출력이 `[2/7] 묶음 검증` 줄 뒤, 검증 통과 줄 앞에 나온다.
+
+    검증 명령은 엔진이 상속한 파일 기술자로 직접 쓴다. 엔진 출력이 블록 버퍼에 남은 채 자식이 돌면
+    자식 출력이 앞선 엔진 줄보다 먼저 나온다(하네스 실행은 표준 출력이 파이프다). 네 단계 수명 주기와
+    같은 채택자를 실제 하위 프로세스로 종결해 자식 출력의 위치를 본다.
+    """
+    for key, val in _GIT_IDENTITY.items():
+        monkeypatch.setenv(key, val)
+    bare = tmp_path / "board.git"
+    _git(["init", "--bare", "-q", str(bare)], tmp_path)
+    dest = tmp_path / "adopter-verify-order"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--harness", "claude", "--name", "VerifyOrder",
+        "--board-submodule", "--board-remote", str(bare), "--fill", "manual",
+    ]) == 0
+    _git(["-c", "advice.addEmbeddedRepo=false", "add", "-A"], dest)
+    assert _git(["commit", "-qm", "adopter home seed"], dest).returncode == 0
+    _seed_work_slot(dest, tree="worktree", session=_FOUR_STEP_TASK)
+    _seed_task_dir(dest, _FOUR_STEP_TASK)
+    board_tickets = dest / ".project_manager" / "board" / "tickets"
+
+    assert _board(dest, "new", "검증 출력 순서", "--task", _FOUR_STEP_TASK).returncode == 0
+    (draft_path,) = list((board_tickets / ".drafts").glob("T-*.md"))
+    tid = re.search(r"(T-\S+?)-", draft_path.name).group(1)
+    _blank, frontmatter, _old_body = draft_path.read_text(encoding="utf-8").split("---\n", 2)
+    draft_path.write_text(
+        f"---\n{frontmatter}---\n\n# {tid} — 검증 출력 순서\n\n{_FOUR_STEP_FILLED_BODY}",
+        encoding="utf-8", newline="\n")
+    assert _board(dest, "cluster", "new", "four-step", "--tickets", tid,
+                  "--task", _FOUR_STEP_TASK).returncode == 0
+    assert _git(["checkout", "-q", "task/four-step"], dest / f"work/{dest.name}_1").returncode == 0
+    assert _board(dest, "promote", tid).returncode == 0
+    assert _board(dest, "claim", tid, "--task", _FOUR_STEP_TASK).returncode == 0
+    (claimed_path,) = list(board_tickets.glob(f"claimed/{tid}-*.md"))
+    claimed_path.write_text(
+        claimed_path.read_text(encoding="utf-8").replace("- [ ] ", "- [x] "),
+        encoding="utf-8", newline="\n")
+    rounds_dir = board_tickets / "rounds" / tid
+    rounds_dir.mkdir(parents=True, exist_ok=True)
+    (rounds_dir / "01-architect.md").write_text("## 설계 표본\n", encoding="utf-8", newline="\n")
+    (rounds_dir / "02-developer.md").write_text("## 구현 표본\n", encoding="utf-8", newline="\n")
+    (rounds_dir / "03-code-reviewer.md").write_text(
+        "## 리뷰 (code-reviewer · 2026-01-02)\n\n## must-fix\n- 없음\n\n## 판정\n판정: 통과\n\n"
+        '```pm-review-v1\n{"version":2,"findings":[],"confirmations":[]}\n```\n',
+        encoding="utf-8", newline="\n")
+    verify_value = f'command: "{sys.executable}" -c "print(\'{_VERIFY_CHILD_OUTPUT}\')"'
+    verified = _tool(dest, "pm_config.py", "verify", f"work/{dest.name}_1", verify_value)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+    complete = _ticket_finish(dest, "--cluster", "C-four-step", "--task", _FOUR_STEP_TASK)
+
+    out = complete.stdout
+    assert complete.returncode == 0, out + complete.stderr
+    header = out.index("[2/7] 묶음 검증...")
+    child = out.index(_VERIFY_CHILD_OUTPUT + "\n")
+    passed = out.index("✓ 검증 통과 (rc=0)")
+    assert header < child < passed, out
+
+
 # ── 작업 폴더 없는 fresh 홈 ──────────────────────────────────────────────
 # fresh import 는 슬롯 행을 만들지 않는다(T-0919 — 홈 자신을 작업 폴더로 등재하던 경로 삭제).
 # 그 상태의 무인자 부트스트랩은 "작업 폴더를 먼저 만들라"고 그 명령과 함께 멈춘다. 귀속 조작은

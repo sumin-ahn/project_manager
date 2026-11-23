@@ -2963,6 +2963,35 @@ def test_verify_notation_error_stops_in_preflight(close_env, capsys, value):
     assert (env.home_log(), env.log_text()) == before
 
 
+def _tree_target_has_no_repo(_home, _tree):
+    """`tree_target` 대역 — PM 홈 트리인데 맞는 저장소 행이 없다(빈 결과)."""
+    return None
+
+
+def _tree_target_raises(_home, tree):
+    """`tree_target` 대역 — 대여 행 없는 폴더(`VerifyTargetError`)."""
+    raise cluster_close.verification.VerifyTargetError(f"{tree} 는 검증 대상 트리가 아니다")
+
+
+@requires_git
+@pytest.mark.parametrize(("tree_target", "reason"), [
+    (_tree_target_has_no_repo, "[묶음 검증] 묶음 작업 트리"),
+    (_tree_target_raises, "[묶음 검증] 검증 값을 읽지 못했다"),
+], ids=["no-repo", "target-error"])
+def test_verify_target_undecidable_stops_in_preflight(close_env, monkeypatch, capsys, tree_target, reason):
+    """대상 판정 불능(맞는 저장소 없음·`VerifyTargetError`) — 선검사 rc 1, 첫 단계 줄 없음, 부작용 0."""
+    env = close_env
+    monkeypatch.setattr(cluster_close.verification, "tree_target", tree_target)
+
+    rc = env.closer().run()
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert reason in captured.err, captured.err
+    assert f"[1/{_STEP_TOTAL}]" not in captured.out
+    assert env.board_calls == [] and env.delegate_calls == []
+
+
 @requires_git
 def test_verify_none_proceeds_and_names_the_source(close_env, capsys):
     """없음(`none`) — `[2/N] 묶음 검증` 이 출처를 밝혀 "검증 없음" 을 내고 종결은 rc 0."""

@@ -372,8 +372,8 @@ class TicketFinisher:
         """DoD 기록 통과 조건 preflight 판정 — 차단 사유 문자열, 통과면 None.
 
         규칙 소유자는 completion_check(`_dod_open_items`)다 — 판정 사본을 두지 않고 그 함수를 부른다.
-        권위 있는 차단은 여전히 [3/5] `board.py complete` 가 하고, 여기서는 **더 앞에서 한 번 더**
-        묻는다. 이 preflight 가 없으면 [2/5] 가 log 스켈레톤을 append 한 *뒤에* [3/5] 가 막아,
+        권위 있는 차단은 여전히 [2/4] `board.py complete` 가 하고, 여기서는 **더 앞에서 한 번 더**
+        묻는다. 이 preflight 가 없으면 [1/4] 가 log 스켈레톤을 append 한 *뒤에* [2/4] 가 막아,
         차단될 때마다 stray 스켈레톤이 남고 재실행마다 중복 append 된다(실측).
 
         티켓 부재/손상은 전파한다(log 빈 양식 append 전이라 기록이 남지 않는다)."""

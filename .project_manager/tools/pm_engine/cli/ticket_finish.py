@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="편집·board·git 없이 무엇을 바꿀지만 출력한다.",
+        help="편집·board·git 없이 무엇을 바꿀지만 출력한다. 묶음 검증 명령은 실제로 실행한다.",
     )
     parser.add_argument(
         "--reconcile-integrated", action="store_true",

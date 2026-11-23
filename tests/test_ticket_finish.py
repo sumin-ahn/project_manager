@@ -247,11 +247,6 @@ def test_resolve_per_repo_cmd_reads_local_conf_without_areas(tf, tmp_path, monke
 # 는 더 이상 안 건드리므로 status_file 주입이 불요 — log_file 만 tmp 로 격리한다.)
 
 
-def _green_pytest(passed: int = 100):
-    """green pytest 대역 — (returncode 0, '<passed> passed …' 출력)."""
-    return lambda: (0, f"{passed} passed, 12 deselected in 0.1s")
-
-
 def _make_finisher(tf, tmp_path, *, affected):
     """run() 을 hermetic 하게 돌릴 TicketFinisher — 모든 subprocess·board DI.
 
@@ -1097,6 +1092,14 @@ def test_finish_regression_and_self_check_machinery_removed(tf):
     assert "skip_pytest" not in inspect.signature(finish_record.TicketFinisher.run).parameters
     assert "skip_pytest" not in inspect.signature(cluster_close.ClusterCloser).parameters
     assert "new_total" not in inspect.signature(finish_record.build_log_skeleton).parameters
+    assert "/5]" not in inspect.getsource(finish_record)   # 완료 기록은 [1/4]~[4/4] 다
+
+
+def test_dry_run_help_says_the_verify_command_runs(tf):
+    """`--dry-run` help 가 묶음 검증 명령을 실제로 실행한다고 알린다(미리보기도 검증 명령은 돈다)."""
+    (dry_run,) = [action for action in ticket_finish_cli.build_parser()._actions
+                  if "--dry-run" in action.option_strings]
+    assert "묶음 검증 명령은 실제로 실행한다" in dry_run.help
 
 
 def test_main_slot_without_repo_rejected(tf, capsys):
@@ -1755,10 +1758,10 @@ def test_residual_preflight_runs_after_the_dod_block(tf, tmp_path, capsys):
     assert "DoD 미마감" in capsys.readouterr().err
 
 
-def test_preflight_override_order_is_private_ref_dod_residual_self_check(tf, tmp_path):
-    """네 진입 통과 조건 교체 지점의 호출 배열을 값으로 고정한다 — private_ref → dod → residual →
-    self_check. residual 이 차단하면 self_check(poison)는 **불리지 않는다**(순서가 값으로
-    확인되지 않으면 이후 통과 조건 삽입이 뒤로 밀려도 코드 리뷰로만 잡힌다)."""
+def test_preflight_override_order_is_private_ref_dod_residual(tf, tmp_path):
+    """세 진입 통과 조건 교체 지점의 호출 배열을 값으로 고정한다 — private_ref → dod → residual.
+    residual 이 차단하면 board·git(poison)은 **불리지 않는다**(순서가 값으로 확인되지 않으면 이후
+    통과 조건 삽입이 뒤로 밀려도 코드 리뷰로만 잡힌다)."""
     calls: list[str] = []
     finisher = finish_record.TicketFinisher(
         pm_paths.home_at(REPO),
@@ -1771,7 +1774,7 @@ def test_preflight_override_order_is_private_ref_dod_residual_self_check(tf, tmp
     )
     assert finisher.run("T-1234", section=None, dry_run=False) == 1
     assert calls == ["private_ref", "dod", "residual"], (
-        "residual 차단인데 self_check 가 불렸다"
+        "진입 통과 조건 호출 순서가 private_ref → dod → residual 이 아니다"
     )
 
 
