@@ -19,39 +19,14 @@ import sys
 def _migrate_areas_text(text: str, user: str) -> tuple[str, list[str]]:
     """areas.md 텍스트에서 빈 `area_owner` 셀을 user 로 채운 (새 텍스트, per-row 요약) 반환.
 
-    표/주석/빈 줄은 verbatim 보존하고 *데이터 행의 area_owner 셀만* 채운다(비파괴·멱등).
-    헤더(첫 table row)에서 `area_owner` 칼럼 인덱스를 찾는다 — 이미 채워진 행은 건드리지 않는다.
-
-    **구-헤더 업그레이드**: areas.md 는 `area_owner` 칼럼
-    자체가 없는 구 스키마다(`repo|prefix|git|verify|owner`[5]·`…|base`[6]·`…|protected`[7] 또는
-    멀티-clone `prefix|area|owner`[3] variant). 헤더에 area_owner 칼럼이 없으면 단순히 채울 자리가
-    없어 no-op 이 되어버리면 migrate 의 본래 목적(구 데이터를 `--mine` 가능하게)이 가장 구형
-    스키마에서 작동하지 않는다. 그래서 area_owner 칼럼이 없는 구 헤더를 만나면 **canonical 8칼럼
-    헤더(`_areas_header_line`·`_AREAS_COLUMNS` 단일 진실)로 업그레이드**한다 — 헤더 행 교체 +
-    바로 뒤 구분선(`|---|`) 행을 canonical 폭으로 교체 + 각 데이터 행에 area_owner 칼럼(빈값 →
-    user) 추가. 기존 칼럼·값·정렬·표 밖 텍스트(주석)는 보존하고 area_owner 만 *append* 한다
-    (비파괴). 멱등: 이미 area_owner 칼럼이 있으면 헤더 업그레이드 없이 빈 셀만 채운다.
-
-    셀 수가 헤더보다 많은 wider row(비-canonical 구 헤더 아래에 canonical 8칼럼 row 가 append 된
-    경우 포함)는 `upgrade` 여부와 무관하게 `_AREAS_COLUMNS` 의 area_owner 인덱스(7)로 area_owner
-    셀을 찾는다 — `_parse_areas` 가 wider row 를 헤더 무시하고 canonical 순서로 매핑하는 것과
-    정확히 같은 방식(must-fix). 그렇지 않으면 헤더 폭으로 읽다 index 3(`verify`)을 area_owner 로
-    오인해 backfill 을 놓친다.
-
-    인덱스 해소·구-헤더 업그레이드 계획·wider-row 보정은 **공용 헬퍼**(`_areas_column_index`·
-    `_areas_row_cell_index`)에 있고 `areas_set_cell`(범용 셀 변경)과 공유한다 — 두 벌로 갈라지면
-    칼럼 오매핑.
+    표/주석/빈 줄/머리는 verbatim 보존하고 *데이터 행의 area_owner 셀만* 채운다(비파괴·멱등).
+    `area_owner` 칸 번호는 머리에서 읽는다(`areas_store._areas_column_index` — 머리가 정식 열 순서가
+    아니면 `AreasHeaderNotCanonical` 로 쓰기 전에 멈춘다. 옛 머리는 갱신이 옮긴다). 이미 채워진 행은
+    건드리지 않는다. 셀이 모자라면 빈 칸으로 패딩한다.
     """
     lines = text.splitlines(keepends=True)
     header_cells: list[str] | None = None
-    ao_idx: int | None = None
-    # 구-헤더 업그레이드 모드: 헤더에 area_owner 칼럼이 없을 때 켜진다. 켜지면 헤더 행을
-    # 갈아끼우고, 바로 뒤 구분선 1개를 같은 폭으로 교체하고, 데이터 행마다 area_owner 칼럼을
-    # append 한다. ao_idx 는 새 area_owner 칼럼 위치로 고정된다.
-    upgrade = False
-    sep_cols = 0     # 업그레이드 후 구분선이 가질 칼럼 수(canonical 8 또는 구 헤더+1).
-    sep_replaced = False  # 헤더 직후 구분선 1회만 교체(이후 구분선은 verbatim).
-    canonical_ao = areas_rules._AREAS_COLUMNS.index("area_owner")
+    ao_idx = 0
     changes: list[str] = []
     out: list[str] = []
     for line in lines:
@@ -64,43 +39,21 @@ def _migrate_areas_text(text: str, user: str) -> tuple[str, list[str]]:
             nl, body = "\n", line[:-1]
         cells = areas_rules._split_areas_row(body)
         if cells is None:
-            # 비-table 줄(주석·빈 줄·구분선)은 기본 verbatim. 단 업그레이드 모드에서 헤더
-            # 직후 첫 구분선(`|---|`)은 새 칼럼 수에 맞춰 교체한다(헤더 폭과 일치).
-            if upgrade and not sep_replaced and areas_rules._AREAS_SEP_RE.match(body.strip()):
-                out.append("|" + "|".join("---" for _ in range(sep_cols)) + "|" + nl)
-                sep_replaced = True
-            else:
-                out.append(line)
+            out.append(line)
             continue
         if header_cells is None:
             header_cells = [c.lower() for c in cells]
-            # 공용 헬퍼 — 칼럼이 있으면 그 인덱스(헤더 verbatim), 없으면 구-헤더 업그레이드
-            # 계획(canonical 8칼럼 교체 또는 기존 헤더 끝 append)을 함께 돌려준다.
-            ao_idx, new_header, sep_cols = areas_store._areas_column_index(header_cells, "area_owner")
-            if new_header is None:
-                out.append(line)  # 이미 신 스키마 헤더 — verbatim.
-            else:
-                upgrade = True
-                out.append(new_header + nl)
+            ao_idx = areas_store._areas_column_index(header_cells, "area_owner")
+            out.append(line)
             continue
-        # 헤더보다 넓은 row 는 `upgrade` 여부와 무관하게 canonical area_owner 인덱스(7)로
-        # 매핑한다(`_areas_row_cell_index` 공용 보정) — `_parse_areas` 가 wider row 를 헤더
-        # 무시하고 `_AREAS_COLUMNS` 순서로 매핑하는 것과 정확히 같은 방식이다. 비-canonical 구
-        # 헤더(예 멀티-clone `prefix|area|owner`[3]) 아래에 canonical 8칼럼 row 가 append 된
-        # 케이스에서 `ao_idx`(=헤더 폭) 로 읽으면 index 3(`verify`)을 area_owner 로 오인해
-        # backfill 못 한다(must-fix·_parse_areas 와 일치).
-        idx = areas_store._areas_row_cell_index(
-            header_cells, cells,
-            ao_idx if ao_idx is not None else canonical_ao, "area_owner")
         prefix = cells[1] if len(cells) > 1 else "?"
-        cur = cells[idx] if idx < len(cells) else ""
+        cur = cells[ao_idx] if ao_idx < len(cells) else ""
         if cur.strip():
             out.append(line)  # 이미 채워짐 — 멱등(보존).
             continue
-        # 빈 셀 채움. 셀이 모자라면 빈 칸으로 패딩해 인덱스를 확보(비파괴 append).
-        while len(cells) <= idx:
+        while len(cells) <= ao_idx:
             cells.append("")
-        cells[idx] = user
+        cells[ao_idx] = user
         out.append("| " + " | ".join(cells) + " |" + nl)
         changes.append(f"area {prefix}: area_owner → {user}")
     return "".join(out), changes

@@ -69,7 +69,7 @@ def board(tmp_path, monkeypatch):
 # 테스트 kwargs 는 python 식별자라 dot 표기를 담을 수 없다 — conf 키로 옮겨 쓴다
 # (`user=` → `identity.user=`). 구표기로 쓰면 conf 를 읽는 지점이 fail-loud 로 멈춘다.
 _CONF_KEY_ALIASES = {"user": "identity.user", "py": "runtime.py",
-                     "test_cmd": "test.cmd", "upstream": "upstream.path",
+                     "upstream": "upstream.path",
                      "project_name": "project.name"}
 
 

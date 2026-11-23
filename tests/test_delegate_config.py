@@ -152,7 +152,7 @@ def test_init_conf_carries_values_only(board):
     # 활성 키는 전부 실값이다 — 위임 키는 한 줄도 없다(기본 허용이라 기록할 값이 없다).
     parsed = conf_store.local_config(pm_paths.home_at(board.REPO))
     assert not [key for key in parsed if key.startswith("delegate.")], parsed
-    for key in ("runtime.py", "test.cmd", "project.name",
+    for key in ("runtime.py", "project.name",
                 "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"):
         assert key in parsed, f"init 이 실값 키를 안 썼다: {key}"
 
@@ -176,7 +176,7 @@ def test_init_merges_without_appending_a_delegate_block(board):
     """기존 conf 로 재실행해도 위임 블록을 덧붙이지 않고 사용자 값을 그대로 둔다(비파괴)."""
     pm_paths.home_at(board.REPO).local_conf.parent.mkdir(parents=True, exist_ok=True)
     pm_paths.home_at(board.REPO).local_conf.write_text(
-        "session=pm\nruntime.py=python3\ntest.cmd=pytest -q\nctx.compact_at_pct=85\n"
+        "session=pm\nruntime.py=python3\nctx.compact_at_pct=85\n"
         "additional_reviewer.harness=codex\n",
         encoding="utf-8")
 
@@ -199,7 +199,7 @@ def test_init_preserves_an_explicit_delegate_switch(board):
     """
     pm_paths.home_at(board.REPO).local_conf.parent.mkdir(parents=True, exist_ok=True)
     pm_paths.home_at(board.REPO).local_conf.write_text(
-        "session=pm\nruntime.py=python3\ntest.cmd=pytest -q\ndelegate.enabled=false\n"
+        "session=pm\nruntime.py=python3\ndelegate.enabled=false\n"
         "delegate.developer.harness=codex\ndelegate.developer.model=gpt-x\n",
         encoding="utf-8")
 

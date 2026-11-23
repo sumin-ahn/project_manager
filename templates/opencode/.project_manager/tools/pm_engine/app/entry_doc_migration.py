@@ -9,6 +9,7 @@ import shutil
 import zlib
 from pm_engine.app import update_render
 from pm_engine.domain import conf_schema
+from pm_engine.domain import install_rules
 from pm_engine.domain import jsonc
 from pm_engine.domain import render_rules
 from pm_engine.infra import conf_store
@@ -30,7 +31,7 @@ from pm_engine.infra import install_files
 # 을 *리터럴*(미채움=pristine 요구)로 둔 패턴에 re.fullmatch 한다. operational=출하 렌더(전 채택자
 # 결정적)라 wildcard(=미수정), free-form=채택자 FILL 영역이라 리터럴 요구(채웠으면 커스텀 흔적→무손
 # loud). 이로써 local.conf 가 tagline/date 를 보존하지 않아도(board.py init 은 `runtime.py`·
-# `test.cmd`·`project.name` 만 기록) 버전 판정이 성립한다 — 재렌더 대조(local.conf 미보유 토큰서 실패)보다 강건.
+# `project.name` 만 기록) 버전 판정이 성립한다 — 재렌더 대조(local.conf 미보유 토큰서 실패)보다 강건.
 # 매칭 시 operational 값을 *포획*해 신형 재렌더에 재사용(채택자 tagline 보존).
 
 # import_fill._mark_todos 가 manual-fill 시 free-form placeholder 줄 끝에 덧붙이는 마커 — 정규화로
@@ -209,12 +210,15 @@ def _decode_entry_doc_generation(b64: str) -> str:
     return zlib.decompress(base64.b64decode(b64)).decode("utf-8")
 
 
-def _entry_doc_operational_keys() -> frozenset:
-    """버전 대조에서 wildcard(=출하 렌더)로 볼 operational 토큰 집합 = render_rules.OPERATIONAL_KEYS.
-    그 밖의 `{{...}}`(free-form·`{{PROJECT_CONSTRAINTS}}`)은 리터럴(pristine 요구)이다.
-    실행 패키지의 토큰 선언을 직접 소비하므로 새 토큰이 소비자마다 누락되지 않는다.
+def _entry_doc_operational_keys(generation_text: str) -> frozenset:
+    """버전 대조에서 wildcard(=그 판 설치가 렌더한 값)로 볼 토큰 집합 — 판 원문의 토큰에서 자유서술
+    토큰(`install_rules.FREE_FORM_TOKENS`)을 뺀 것. 자유서술 토큰은 리터럴(pristine 요구)이다.
+
+    판 원문에서 얻으므로 그 판 설치가 렌더했으나 지금 엔진이 더 렌더하지 않는 토큰도 wildcard 다.
+    새 템플릿 렌더(`_render_new_entry_doc`)는 지금 엔진의 `render_rules.OPERATIONAL_KEYS` 를 쓴다.
     """
-    return frozenset(render_rules.OPERATIONAL_KEYS)
+    free_form = {token.strip("{}") for token in install_rules.FREE_FORM_TOKENS}
+    return frozenset(set(_ENTRY_DOC_TOKEN_RE.findall(generation_text)) - free_form)
 
 
 def _build_entry_doc_pattern(generation_text: str, operational_keys) -> tuple[str, dict]:
@@ -467,14 +471,14 @@ def migrate_entry_doc(effective_dest: Path, source_root: Path, *, write: bool) -
         return result
 
     adopter_agents = fs.read_text_shared(agents_path, encoding="utf-8")
-    operational_keys = _entry_doc_operational_keys()
 
     # 버전 clean-match 탐색 (구형 미수정?).
     captured = None
     matched_gen = None
     for idx, b64 in enumerate(_OLD_OPENCODE_AGENTS_GENERATIONS):
         gen_text = _decode_entry_doc_generation(b64)
-        captured = _match_entry_doc_generation(gen_text, adopter_agents, operational_keys)
+        captured = _match_entry_doc_generation(
+            gen_text, adopter_agents, _entry_doc_operational_keys(gen_text))
         if captured is not None:
             matched_gen = idx
             break
@@ -486,12 +490,12 @@ def migrate_entry_doc(effective_dest: Path, source_root: Path, *, write: bool) -
             # 신형 목적지(source) 부재 — fail-soft(무손·loud 아님·비정상 source 신호는 다른 검사가 맡는다).
             result["status"] = "no_new_template"
             return result
-        # operational: 포획값(tagline 등 local.conf 미보유분) + local.conf(현재 진실·py/name/test_cmd 우선).
+        # operational: 포획값(tagline 등 local.conf 미보유분) + local.conf(현재 진실·py/name 우선).
         local_op, _empty = update_render._operational_from_local_conf(
             install_conf._read_local_conf(dest / ".project_manager" / "local.conf"))
         operational = {**captured, **local_op}
         new_text = _render_new_entry_doc(
-            fs.read_text_shared(new_tmpl_path, encoding="utf-8"), operational, operational_keys)
+            fs.read_text_shared(new_tmpl_path, encoding="utf-8"), operational, render_rules.OPERATIONAL_KEYS)
         if new_text is None:
             # operational 재렌더 미완 — 무손·loud 로 낙하(미완 파일을 쓰지 않는다).
             result["status"] = "loud_manual"

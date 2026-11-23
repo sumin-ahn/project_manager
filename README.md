@@ -641,7 +641,7 @@ OpenCode의 모델별 `limit`(`input`은 E) 및 `compaction.reserved`(E − P)�
 
 레지스트리와 옛 flat 표기 어느 쪽에도 없는 키(오타·폐기 키)는 조용히 무시되지 않는다 —
 `board.py lint`(그리고 `board.py init` 병합 경로)가 `local-conf-unknown-key` advisory 1줄로
-드러낸다. 필수 키(`runtime.py`·`test.cmd`)가 없으면 같은 자리에서 `local-conf-missing-required`
+드러낸다. 필수 키(`runtime.py`)가 없으면 같은 자리에서 `local-conf-missing-required`
 1줄이 뜬다. 둘 다 push 를 막지는 않지만(`lint --blocking` 종료코드 비기여) 무인자 `board.py lint` 는
 그 줄을 보인다. 값을 자동으로 고치지 않으므로 오탈자면 직접 바로잡는다.
 

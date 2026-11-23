@@ -2027,7 +2027,7 @@ def test_existing_adopter_conf_receives_no_appended_block(board):
     """기존 conf 를 가진 채택자에게도 append 되는 블록이 없다 — 실행할수록 길어지지 않는다."""
     pm_paths.home_at(board.REPO).local_conf.parent.mkdir(parents=True, exist_ok=True)
     pm_paths.home_at(board.REPO).local_conf.write_text(
-        "identity.user=pm@example.com\nruntime.py=python3\ntest.cmd=pytest -q\n",
+        "identity.user=pm@example.com\nruntime.py=python3\n",
         encoding="utf-8")
 
     board_init.cmd_init(pm_paths.home_at(board.REPO), _init_args())
@@ -3001,7 +3001,7 @@ def _conf_with_init_defaults(board, extra: str) -> str:
     빼야 "엔진이 기존 내용을 재작성하지 않는다" 를 byte 로 단언할 수 있다.
     """
     return (
-        "session=pm\nruntime.py=python3\ntest.cmd=pytest -q\nproject.name=\n"
+        "session=pm\nruntime.py=python3\nproject.name=\n"
         f"ctx.checkpoint_at_pct={conf_store._conf_default_int('ctx.checkpoint_at_pct')}\n"
         f"ctx.precompact_at_pct={conf_store._conf_default_int('ctx.precompact_at_pct')}\n"
         f"ctx.compact_at_pct={conf_store._conf_default_int('ctx.compact_at_pct')}\n" + extra)

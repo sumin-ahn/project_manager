@@ -686,21 +686,21 @@ def test_protected_set_is_idempotent(pc, monkeypatch, board, tmp_path):
     assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main"]
 
 
-def test_protected_set_upgrades_old_header(pc, monkeypatch, board, tmp_path):
-    """좁은 `verify` 머리(칼럼 부재) 레지스트리는 첫 설정에서 canonical 8칼럼으로 업그레이드된다(비파괴)."""
-    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
+def test_protected_set_on_a_narrow_header_stops_without_writing(pc, monkeypatch, board, tmp_path):
+    """머리가 정식 8열이 아닌 레지스트리는 칸을 쓰지 않고 멈춘다(옛 머리는 갱신이 옮긴다)."""
+    areas = pm_paths.areas_file(pm_paths.home_at(board.REPO))
+    areas.write_text(
         "| repo | prefix | git | verify | owner |\n"
         "|---|---|---|---|---|\n"
         "| service-a | PAY | g | command: pytest -q | alice |\n",
         encoding="utf-8")
+    before = areas.read_bytes()
     bind_pool(monkeypatch, FakePool(tmp_path / "home" / ".project_manager/.local/repo-hooks"))
     bind_board(monkeypatch, board)
-    rc = config_repo.cmd_repo_protected(pm_paths.home_at(pc.REPO), _protected_args("service-a", "main,release"),
-
-                               repos_dir=tmp_path / ".repos")
-    assert rc == 0
-    assert areas_store._areas_header_line() in pm_paths.areas_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8")
-    assert areas_store._repo_protected(pm_paths.home_at(board.REPO), "service-a") == ["main", "release"]
+    with pytest.raises(areas_rules.AreasHeaderNotCanonical):
+        config_repo.cmd_repo_protected(pm_paths.home_at(pc.REPO), _protected_args("service-a", "main,release"),
+                                       repos_dir=tmp_path / ".repos")
+    assert areas.read_bytes() == before
 
 
 def test_protected_set_warns_on_branch_absent_from_bare(pc, monkeypatch, board, tmp_path, capsys):

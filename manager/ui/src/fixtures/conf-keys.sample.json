@@ -125,23 +125,6 @@
       "readonly": false
     },
     {
-      "key": "test.cmd",
-      "group": "runtime",
-      "label": "테스트 명령",
-      "description": "테스트를 돌릴 때 그대로 실행할 명령입니다.",
-      "default": null,
-      "unset": "파이썬 기본 테스트 명령(python -m pytest tests/ -q)을 씁니다.",
-      "required": true,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": null,
-      "readonly": false
-    },
-    {
       "key": "qa.platforms",
       "group": "runtime",
       "label": "테스트할 운영체제 목록",

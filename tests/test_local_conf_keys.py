@@ -254,7 +254,6 @@ def test_known_keys_comments_and_blank_lines_produce_no_finding(board, monkeypat
         "# per-clone 설정 — 주석은 무시된다\n"
         "\n"
         "runtime.py=python3\n"
-        "test.cmd=pytest -q\n"
         "identity.user=a@b.example\n"
         "delegate.enabled=true\n"
         "delegate.developer.harness=claude\n"
@@ -385,7 +384,7 @@ def test_removing_a_known_key_from_the_registry_turns_its_conf_line_red(board, m
     board 가 그 축소된 레지스트리로 판정하게 만든다 — 사본이 아니라 board 가 실제로 소비하는
     그 객체를 흔든다. 대조군(줄이기 전)이 green 이라는 것도 같은 conf 로 먼저 확인한다.
     """
-    conf = _write_conf(tmp_path, "runtime.py=python3\ntest.cmd=pytest -q\n")
+    conf = _write_conf(tmp_path, "runtime.py=python3\nproject.name=demo\n")
     monkeypatch.setattr(board, "REPO", tmp_path)
 
     assert conf_lint.lint_local_conf_keys(pm_paths.home_at(board.REPO)) == [], "대조군(레지스트리 온전)부터 이미 red"
@@ -491,7 +490,7 @@ _KEYS_BEFORE_THE_REGISTRY = frozenset({
     "qa.platforms",
     "upstream.path", "upstream.rev", "upstream.seen_rev",
     "project.name", "project.tagline", "project.root", "project.date",
-    "runtime.py", "test.cmd", "identity.user",
+    "runtime.py", "identity.user",
 })
 
 
@@ -594,8 +593,12 @@ def test_no_row_exists_that_nothing_reads(conf_module):
 
 
 def test_required_is_only_what_the_core_commands_cannot_run_without(conf_module):
-    """필수는 두 키뿐이다 — 위임 역할 키를 필수로 두면 새 import 마다 누락 배너가 뜬다."""
-    assert conf_module.required_keys() == ("runtime.py", "test.cmd")
+    """필수는 `runtime.py` 하나다 — 위임 역할 키를 필수로 두면 새 import 마다 누락 배너가 뜬다.
+
+    검증 방법은 conf 키가 아니다(`pm-config verify`) — 옛 `test.cmd` 는 레지스트리에 없다.
+    """
+    assert conf_module.required_keys() == ("runtime.py",)
+    assert conf_module.key_spec("test.cmd") is None and "test.cmd" not in conf_module.LEGACY_KEY_MAP
     for optional in ("delegate.developer.model", "delegate.developer.harness",
                      "additional_reviewer.harness", "project.name"):
         spec = conf_module.key_spec(optional)
@@ -650,10 +653,10 @@ def test_timeout_keys_declare_no_scalar_default_and_name_the_profile_table(conf_
 
 
 @pytest.mark.parametrize("values,missing", (
-    pytest.param({}, ("runtime.py", "test.cmd"), id="empty-conf"),
-    pytest.param({"runtime.py": "python3"}, ("test.cmd",), id="one-declared"),
-    pytest.param({"runtime.py": "", "test.cmd": ""}, (), id="declared-but-empty"),
-    pytest.param({"runtime.py": "python3", "test.cmd": "pytest -q"}, (), id="all-declared"),
+    pytest.param({}, ("runtime.py",), id="empty-conf"),
+    pytest.param({"project.name": "demo"}, ("runtime.py",), id="other-key-declared"),
+    pytest.param({"runtime.py": ""}, (), id="declared-but-empty"),
+    pytest.param({"runtime.py": "python3"}, (), id="all-declared"),
 ))
 def test_missing_required_reports_only_undeclared_keys(conf_module, values, missing):
     """빈 문자열은 "있음" 이다 — 선언 유무만 보는 검사라 빈값 허용 키를 오탐하지 않는다."""
@@ -854,7 +857,7 @@ def test_readme_catalog_retired(board, monkeypatch, tmp_path):
     assert "키 카탈로그" not in readme
     assert "local_conf.py --keys" in readme
     # 모르는-키 안내도 사라진 문서 절이 아니라 조회 명령을 가리킨다(dangling 참조 0).
-    conf = _write_conf(tmp_path, "runtime.py=python3\ntest.cmd=pytest -q\nnope.nope=1\n")
+    conf = _write_conf(tmp_path, "runtime.py=python3\nnope.nope=1\n")
     monkeypatch.setattr(board, "REPO", tmp_path)
     detail = conf_lint.lint_local_conf_keys(pm_paths.home_at(board.REPO))[0][2]
     assert "local_conf.py --keys" in detail and "README" not in detail
@@ -881,7 +884,7 @@ def test_every_row_carries_the_choices_and_recommended_keys(keys_document):
     """모든 행의 모양이 같다 — 화면이 행마다 분기하지 않게 두 키를 항상 싣는다(없으면 null)."""
     rows = _rows(keys_document)
 
-    assert len(rows) == 27 + 4 + 10 + 30      # 실명 27 · 군 4 · 하네스 10 · 위임 30
+    assert len(rows) == 26 + 4 + 10 + 30      # 실명 26 · 군 4 · 하네스 10 · 위임 30
     for row in rows:
         assert "choices" in row and "recommended" in row, row["key"]
 
@@ -1099,7 +1102,7 @@ def _assert_blocking_removed_key(conf_module, key: str) -> None:
 
 
 def _assert_conf_line_is_blocked(conf_module, tmp_path: Path, line: str, key: str) -> None:
-    path = _write_conf(tmp_path, f"test.cmd=pytest -q\n{line}\n")
+    path = _write_conf(tmp_path, f"runtime.py=python3\n{line}\n")
     with pytest.raises(conf_module.LegacyConfKeyError) as caught:
         conf_store.load_checked_readable(path)
     assert f"`{key}` → 제거(대체 키 없음)" in str(caught.value)
@@ -1114,7 +1117,7 @@ def test_session_budget_key_rename_moves_on_update_and_stops_on_read(
     assert conf_module.LEGACY_KEY_MAP["additional_reviewer_wave_budget"] == new
     assert conf_module.key_spec(old) is None and conf_module.default_for(new) == "24"
     assert old not in {row["key"] for row in _rows(keys_document)}
-    path = _write_conf(tmp_path, f"test.cmd=pytest -q\n{old}=6\n")
+    path = _write_conf(tmp_path, f"runtime.py=python3\n{old}=6\n")
     with pytest.raises(conf_module.LegacyConfKeyError) as caught:
         conf_store.load_checked_readable(path)
     assert f"`{old}` → `{new}`" in str(caught.value)

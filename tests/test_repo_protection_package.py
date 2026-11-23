@@ -87,8 +87,8 @@ def test_reinstall_uses_target_data_without_target_flat_modules(tmp_path, monkey
 def test_config_uses_home_local_conf_when_code_root_differs(tmp_path):
     home = pm_paths.home_at(tmp_path / "code", pm_home=tmp_path / "data")
     home.local_conf.parent.mkdir(parents=True)
-    home.local_conf.write_text("test.cmd=first\ntest.cmd=\nupstream.path=ssh://h/repo\n", encoding="utf-8")
-    assert repo_protection._local_conf_value(home, "test.cmd") == ""
+    home.local_conf.write_text("project.name=first\nproject.name=\nupstream.path=ssh://h/repo\n", encoding="utf-8")
+    assert repo_protection._local_conf_value(home, "project.name") == ""
     assert repo_protection._local_conf_value(home, "upstream.path") == "ssh://h/repo"
 
 

@@ -189,7 +189,7 @@ def slots_for_task_strict(home, name: str) -> list[worktree_records.Lease]:
             for lease in _read_records_strict(home)
             if lease.state == "leased" and lease.session == name
         ]
-    # 이 값은 bootstrap에서 cwd로 직접 이어져 git/pytest를 실행한다. 기록 유입도 caller 입력과
+    # 이 값은 bootstrap에서 cwd로 직접 이어져 git 을 실행한다. 기록 유입도 caller 입력과
     # 같은 canonical 경계를 통과시켜 절대경로/traversal/repo 불일치가 REPO 밖 cwd가 되는 것을 막는다.
     for lease in leases:
         slot = lease.slot

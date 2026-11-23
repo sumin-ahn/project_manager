@@ -220,13 +220,14 @@ def test_url_cache_result_matches_explicit_from(pm_update, tmp_path, monkeypatch
     source = _make_framework_repo(tmp_path / "fw")
     url = _make_bare(source, tmp_path / "fw.git")
 
-    auto = tmp_path / "auto"
+    # 같은 폴더 이름 — 갱신이 등록하는 자기 행(폴더 이름)까지 두 산출물이 같아야 한다.
+    auto = tmp_path / "auto" / "dest"
     _dest_with_url_upstream(auto, url)
     monkeypatch.setattr(pm_update, "REPO", auto)
     assert update_cmd.main(pm_paths.home_at(pm_update.REPO), []) == 0, capsys.readouterr().err
     cache = _only_cache(auto)
 
-    explicit = tmp_path / "explicit"
+    explicit = tmp_path / "explicit" / "dest"
     _dest_with_url_upstream(explicit, url)
     monkeypatch.setattr(pm_update, "REPO", explicit)
     assert update_cmd.main(pm_paths.home_at(pm_update.REPO), ["--from", str(cache)]) == 0, capsys.readouterr().err

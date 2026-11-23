@@ -72,7 +72,7 @@ ticket을 닫을 때:
 
 - `.project_manager/wiki/status.md` 해당 모듈 행 갱신.
 - log에 handoff entry append(`pm_handoff.py`가 skeleton 생성).
-- 회귀 `{{TEST_CMD}}` 통과 확인(red면 닫지 않는다).
+- 묶음 검증 통과 확인(red면 닫지 않는다 · 검증 방법은 `pm-config verify <repo>` 로 본다).
 - 논리적 체크포인트를 커밋하되 경로를 명시:
   ```bash
   git add <이번에 새로 만든 파일 경로들>          # 미추적 경로는 add 선행 필수

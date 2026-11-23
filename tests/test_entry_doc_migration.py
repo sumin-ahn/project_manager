@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from pm_engine.domain import jsonc
+from pm_engine.domain import render_rules
 from pm_engine.app import entry_doc_migration
 from pm_engine.app import update_render
 
@@ -100,7 +101,7 @@ def _sim_old_adopter(gen_text: str, op: dict, *, manual_markers: bool = True) ->
 
 
 def _make_dest(tmp_path: Path, agents: str, jsonc: str,
-               conf: str = "runtime.py=python3\nproject.name=myproj\ntest.cmd=pytest tests/ -q\n") -> Path:
+               conf: str = "runtime.py=python3\nproject.name=myproj\n") -> Path:
     """채택자 dest 트리(AGENTS.md·opencode.jsonc·local.conf) 구성."""
     dest = tmp_path / "dest"
     (dest / ".opencode").mkdir(parents=True)
@@ -144,8 +145,7 @@ def _make_selfupdate_pair(tmp_path: Path, agents: str) -> tuple[Path, Path]:
     (dest / "AGENTS.md").write_text(agents, encoding="utf-8")
     (dest / ".opencode" / "opencode.jsonc").write_text(_MINIMAL_OLD_JSONC, encoding="utf-8")
     (dest / ".project_manager" / "local.conf").write_text(
-        "runtime.py=python3\nproject.name=myproj\ntest.cmd=pytest tests/ -q\n"
-        "", encoding="utf-8")
+        "runtime.py=python3\nproject.name=myproj\n", encoding="utf-8")
     # 출하 인벤토리는 `git ls-files` 가 낸다 — source 트리가 자기 checkout 이라고 선언한다.
     init_git_repo(src, commit="seed")
     return dest, src
@@ -356,7 +356,7 @@ def test_jsonc_nested_before_toplevel_idempotent(pm_update):
 
 def test_match_rendered_no_markers(pm_update, old_gen_text):
     adopter = _sim_old_adopter(old_gen_text, _SIM_OP, manual_markers=False)
-    keys = entry_doc_migration._entry_doc_operational_keys()
+    keys = entry_doc_migration._entry_doc_operational_keys(old_gen_text)
     captured = entry_doc_migration._match_entry_doc_generation(old_gen_text, adopter, keys)
     assert captured is not None
     assert captured["PY"] == "python3"
@@ -367,7 +367,7 @@ def test_match_rendered_with_manual_markers(pm_update, old_gen_text):
     """manual-fill TODO 마커가 붙어도 정규화로 벗겨 매칭(pristine 판정)."""
     adopter = _sim_old_adopter(old_gen_text, _SIM_OP, manual_markers=True)
     assert _MANUAL_MARKER in adopter
-    keys = entry_doc_migration._entry_doc_operational_keys()
+    keys = entry_doc_migration._entry_doc_operational_keys(old_gen_text)
     captured = entry_doc_migration._match_entry_doc_generation(old_gen_text, adopter, keys)
     assert captured is not None
     assert captured["PROJECT_TAGLINE"] == "UNIQUE_TAGLINE_XYZ_12345"
@@ -377,14 +377,14 @@ def test_match_none_when_freeform_filled(pm_update, old_gen_text):
     """free-form 채움(커스텀) → 리터럴 토큰 부재 → 불일치(None)."""
     adopter = _sim_old_adopter(old_gen_text, _SIM_OP).replace(
         "{{PROJECT_CONSTRAINTS}}", "MY CUSTOM CONSTRAINT")
-    keys = entry_doc_migration._entry_doc_operational_keys()
+    keys = entry_doc_migration._entry_doc_operational_keys(old_gen_text)
     assert entry_doc_migration._match_entry_doc_generation(old_gen_text, adopter, keys) is None
 
 
 def test_match_none_when_structural_edit(pm_update, old_gen_text):
     """구조 손편집 → 불일치(None)."""
     adopter = _sim_old_adopter(old_gen_text, _SIM_OP) + "\n\n## 채택자가 덧붙인 절\n"
-    keys = entry_doc_migration._entry_doc_operational_keys()
+    keys = entry_doc_migration._entry_doc_operational_keys(old_gen_text)
     assert entry_doc_migration._match_entry_doc_generation(old_gen_text, adopter, keys) is None
 
 
@@ -393,8 +393,20 @@ def test_match_none_when_inconsistent_operational(pm_update, old_gen_text):
     adopter = _sim_old_adopter(old_gen_text, _SIM_OP, manual_markers=False)
     # 첫 `python3 .project_manager` 를 다른 인터프리터로 손편집 → occurrence 불일관.
     adopter = adopter.replace("python3 .project_manager", "py -3.12 .project_manager", 1)
-    keys = entry_doc_migration._entry_doc_operational_keys()
+    keys = entry_doc_migration._entry_doc_operational_keys(old_gen_text)
     assert entry_doc_migration._match_entry_doc_generation(old_gen_text, adopter, keys) is None
+
+
+def test_generation_keys_come_from_the_generation_text_not_the_current_render_keys(pm_update, old_gen_text):
+    """판 대조 키는 판 원문의 토큰이다 — 지금 렌더 키에서 빠진 옛 토큰(`TEST_CMD`)도 그 판에선 wildcard 다."""
+    keys = entry_doc_migration._entry_doc_operational_keys(old_gen_text)
+    assert "TEST_CMD" not in render_rules.OPERATIONAL_KEYS
+    assert "{{TEST_CMD}}" in old_gen_text and "TEST_CMD" in keys
+    assert "PROJECT_CONSTRAINTS" not in keys                       # 자유서술 토큰은 리터럴
+    adopter = _sim_old_adopter(old_gen_text, _SIM_OP, manual_markers=False)
+    assert entry_doc_migration._match_entry_doc_generation(
+        old_gen_text, adopter, frozenset(render_rules.OPERATIONAL_KEYS)) is None
+    assert entry_doc_migration._match_entry_doc_generation(old_gen_text, adopter, keys) is not None
 
 
 # ── migrate_entry_doc 시나리오 (DoD) ───────────────────────────────────────
@@ -495,7 +507,7 @@ def test_scenario_fresh_newgen_noop(pm_update, tmp_path):
     """신형 채택자(신형 AGENTS.md + jsonc instructions 보유) → no-op."""
     new_rendered = NEW_TEMPLATE.read_text(encoding="utf-8").replace(
         "{{PY}}", "python3").replace("{{PROJECT_NAME}}", "myproj").replace(
-        "{{PROJECT_TAGLINE}}", "tag").replace("{{TEST_CMD}}", "pytest -q")
+        "{{PROJECT_TAGLINE}}", "tag")
     jsonc = '{\n  "instructions": [\n    ".opencode/pm-instructions.md"\n  ],\n  "x": 1\n}\n'
     dest = _make_dest(tmp_path, new_rendered, jsonc)
     src = _make_source(tmp_path)
@@ -508,7 +520,7 @@ def test_scenario_partial_recovery(pm_update, tmp_path):
     """부분 전환(신형 AGENTS.md 이나 jsonc instructions 부재) → jsonc 만 idempotent 복구."""
     new_rendered = NEW_TEMPLATE.read_text(encoding="utf-8").replace(
         "{{PY}}", "python3").replace("{{PROJECT_NAME}}", "myproj").replace(
-        "{{PROJECT_TAGLINE}}", "tag").replace("{{TEST_CMD}}", "pytest -q")
+        "{{PROJECT_TAGLINE}}", "tag")
     dest = _make_dest(tmp_path, new_rendered, _MINIMAL_OLD_JSONC)
     src = _make_source(tmp_path)
     result = entry_doc_migration.migrate_entry_doc(dest, src, write=True)

@@ -252,7 +252,7 @@ def cmd_init(home, args: argparse.Namespace) -> int:
         # board_lock 밖에서 부른다(락 순서: board_git_lock → board_lock).
         board_sync._board_git_sync_best_effort(home, "init areas 등록", (pm_paths.areas_file(home),))
     print(area_message)
-    print("✓ local.conf: py·test_cmd·ctx 비율 (세션·prefix 는 conf 키가 아니다 — "
+    print("✓ local.conf: py·ctx 비율 (세션·prefix 는 conf 키가 아니다 — "
           "세션=슬롯 대여 기록 · prefix=areas.md)")
     # 병합 경로가 손대지 않은 기존 키(오타·폐기)도 같은 목록·같은 함수로 드러낸다 —
     # `board.py lint` 를 따로 실행하지 않아도 온보딩 시점에 1줄로 보이게(사본 없음).

@@ -140,19 +140,16 @@ class AreasDuplicateRepo(Exception):
         super().__init__(f"areas.md 에 repo {repo!r} 행이 {count}개 있다(중복)")
 
 
-class AreasHeaderRemap(Exception):
-    """머리 끝에 열을 붙이면 대상 칸 말고 다른 칸이 달리 읽힌다 — 셀 변경 fail-loud (부작용 0).
+class AreasHeaderNotCanonical(Exception):
+    """areas.md 머리가 정식 열 순서가 아니다 — 칸 쓰기 fail-loud (부작용 0).
 
-    옛 머리 아래 머리보다 칸이 많은 행은 canonical 순서로 읽힌다. 머리가 한 칸 넓어져 그 행의 칸 수와
-    같아지면 머리 이름으로 읽히게 되어 값이 다른 열 이름에 붙는다. 쓰기 전에 멈춰 아무것도 쓰지 않는다.
+    옛 머리는 갱신이 정식 머리로 옮긴다. 칸을 쓰는 함수는 머리를 바꾸지 않으므로 쓰기 전에 멈춘다.
     """
 
-    def __init__(self, repo: str, column: str):
-        self.repo = repo
-        self.column = column
+    def __init__(self):
         super().__init__(
-            f"areas.md 의 옛 머리 아래 머리보다 칸이 많은 행이 있어 {column!r} 열을 붙이면 다른 칸이 "
-            f"달리 읽힌다 — repo {repo!r} 의 {column!r} 를 쓰지 않았고 areas.md 를 바꾸지 않았다")
+            f"areas.md 머리가 정식 열 순서({', '.join(_AREAS_COLUMNS)})가 아니다. 갱신(`pm-config update`)이 "
+            "머리를 옮긴다. 갱신을 끝낸 뒤 다시 실행하라. areas.md 는 바꾸지 않았다.")
 
 
 # areas.md 셀에 그대로 들어가면 표 자체가 깨지는 문자 — repo 이름은 폴더명에서 유도되므로

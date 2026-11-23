@@ -20,16 +20,6 @@ import sys
 # 않는다 — 플랫폼별 python3/python 해석을 한 곳에 둔다.
 
 
-def _default_test_cmd() -> str:
-    """기본 test_cmd — `python_env.default_pytest_cmd` 의 xdist 가용성 판정과 같은 명령을 사용한다.
-
-    상수 하드코딩(`python3 -m pytest`)은 Windows 에서 깨진다(`python3`=비기능 shim 또는
-    엉뚱한 Store Python). `python_env._detect_py()` 의 실행검증된
-    인터프리터를 쓴다 — local.conf `runtime.py=` 와 동일 소스라 일관.
-    """
-    return python_env.default_pytest_cmd(python_env._detect_py())
-
-
 def _force_rmtree(path: Path) -> None:
     """트리를 **실제로** 지운다 — 공용 함수(`fs.force_rmtree`)·실패는 올린다.
 
@@ -133,7 +123,7 @@ def reapply_preserved_conf_keys(dest_root: Path, original_text: str) -> bool:
     MF1: board.py init 은 local.conf 를 통째로 덮으므로, init 이 *안 쓴* 사용자 키
     (추가 리뷰어 대상 튜플 `additional_reviewer.harness`/`.model`/`.reasoning`
     등)는 init 후 사라진다. 따라서 init 산출 local.conf 에 *없는* 기존 키만
-    `_write_conf_keys_locked` 로 다시 얹는다. init 이 쓴 키(`runtime.py`·`test.cmd`·`project.name`·ctx 예산)는
+    `_write_conf_keys_locked` 로 다시 얹는다. init 이 쓴 키(`runtime.py`·`project.name`·ctx 예산)는
     init/operational sync 값을 우선해 덮지 않는다. 결과: import 후 local.conf = board init 기본 + operational sync
     + 사용자 기존 설정 보존. 재병합으로 변경 시 True.
 
@@ -228,7 +218,7 @@ def sync_local_conf(dest_root: Path, project_name: str) -> bool:
 
     board.py init 의 감지값을 import 인자의 operational 값과 맞춰 엔진 문서(local.conf 해소)와
     CLAUDE.md(sed 치환)가 *다른 값*을 보지 않게 한다.
-    `project.name`·`test.cmd`·`runtime.py` 3개 키만 키 단위 갱신해 정렬한다. 나머지 키
+    `project.name`·`runtime.py` 2개 키만 키 단위 갱신해 정렬한다. 나머지 키
     (ctx 예산·additional_reviewer 등)와 주석은 보존. clobber 금지. 파일 변경 시 True.
     """
     local_conf = dest_root / ".project_manager" / "local.conf"
@@ -238,7 +228,6 @@ def sync_local_conf(dest_root: Path, project_name: str) -> bool:
         return False
     updates = {
         "project.name": project_name,
-        "test.cmd": _default_test_cmd(),
         "runtime.py": python_env._detect_py(),
     }
     return _write_conf_keys(local_conf, updates)

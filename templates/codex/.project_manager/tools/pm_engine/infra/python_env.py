@@ -1,6 +1,6 @@
 """실행 중인 Python 환경 (층: infra).
 
-기본 테스트 명령, 엔진 Python 하한, init 이 쓸 인터프리터 탐지를 소유한다.
+엔진 Python 하한, init 이 쓸 인터프리터 탐지를 소유한다.
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 import functools
-import importlib.util
 import os
 import re
 import shutil
@@ -21,28 +20,6 @@ import pm_engine
 
 from pm_engine.domain import conf_schema
 from pm_engine.infra import fs, process
-
-
-@functools.lru_cache(maxsize=None)
-def _pytest_xdist_available(py: str) -> bool:
-    """엔진 Python 환경에 pytest-xdist가 설치됐는지 import 없이 확인한다.
-
-    ``default_pytest_cmd``의 runtime은 이 엔진이 실행 검증해 고른 interpreter다. 여기서 다시
-    subprocess를 열면 regression 테스트가 주입한 Popen/run 교체 지점을 침범하고, 스캐폴드 기본값을
-    묻는 순수 해소가 프로세스 생성 부작용을 갖는다. module spec 조회만으로 같은 환경을 판정한다.
-    ``py``는 cache key이자 호출 계약을 보존한다.
-    """
-    return importlib.util.find_spec("xdist") is not None
-
-
-def default_pytest_cmd(py: str | None = None) -> str:
-    """Python 프로젝트의 스캐폴드 test_cmd; xdist가 있으면 병렬이 기본이다."""
-    # 이미 이 엔진을 실행 중인 interpreter는 재-probe할 이유가 없다. 기본값 해소가
-    # subprocess를 열면 regression runner의 Popen DI 교체 지점을 먼저 차지해 실제 테스트 호출 관측을
-    # 오염시킨다. scaffold init은 감지한 runtime을 명시 인자로 넘기므로 그 계약도 보존된다.
-    runtime = py or sys.executable or "python3"
-    parallel = " -n auto" if _pytest_xdist_available(runtime) else ""
-    return f"{runtime} -m pytest tests/ -q{parallel}"
 
 
 def _minimum_python() -> tuple[int, int]:
@@ -147,8 +124,8 @@ def _detect_py() -> str:
     Windows(`os.name == "nt"`) 는 `python` 을 1순위로 둔다 — **직접 인터프리터라 스크립트
     shebang 을 무시**한다. 반면 `py` 런처는 `py board.py` 에서 `#!/usr/bin/env python3`
     shebang 을 읽어 *엉뚱한* 버전으로 디스패치하므로(다중 버전 머신에서 deps 없는 Store
-    Python 으로 빠질 수 있음) `py -m pytest`(기본 버전)와 `py board.py`(shebang)가 갈린다.
-    `python <script>`·`python -m pytest` 는 같은 인터프리터로 일관된다. `py` 는 차선(런처),
+    Python 으로 빠질 수 있음) `py -m <모듈>`(기본 버전)과 `py board.py`(shebang)가 갈린다.
+    `python <script>`·`python -m <모듈>` 은 같은 인터프리터로 일관된다. `py` 는 차선(런처),
     `python3` 은 최후(흔히 비기능 WindowsApps 별칭·sh 훅서 Permission denied). POSIX 는
     현행대로 `python3` 우선.
 
@@ -259,8 +236,8 @@ def _default_python(home) -> str:
     """플랫폼-인지 venv 인터프리터 경로 (없으면 sys.executable 을 대신 씀).
 
     Windows 는 venv/Scripts/python.exe, POSIX 는 venv/bin/python. venv 가 없으면
-    현재 인터프리터를 대신 쓴다. 이 머신은 시스템 python3 에 pytest 가 없고 venv 에만
-    있으므로, venv 가 있으면 무조건 venv 를 우선해 회귀 측정 인터프리터를 보존한다.
+    현재 인터프리터를 대신 쓴다. 의존성이 venv 에만 깔린 설치가 있으므로 venv 가 있으면 무조건
+    venv 를 우선한다.
     """
     cand = (
         home.root

@@ -81,7 +81,6 @@ OPERATIONAL_CONF_KEYS: dict[str, str] = {
     "PROJECT_TAGLINE": "project.tagline",
     "PROJECT_ROOT": "project.root",
     "PY": "runtime.py",
-    "TEST_CMD": "test.cmd",
     "DATE": "project.date",
     "OPENCODE_PRO_MODEL": "harness.opencode.pro_model",
 }
@@ -157,7 +156,6 @@ LEGACY_KEY_MAP: dict[str, str | None] = {
     "project_root": "project.root",
     "date": "project.date",
     "py": "runtime.py",
-    "test_cmd": "test.cmd",
     # 정체성
     "user": "identity.user",
     # 제거 — slot·task 종속 값은 프로젝트 공용 conf 의 자리가 아니다. 세션의 진실은 lease
@@ -206,7 +204,7 @@ def is_legacy_key(key: str) -> bool:
 # 소비자는 `default_for()` 로 읽는다. 출하 문서는 이 표를 복제하지 않고 `local_conf.py --keys`
 # 를 가리킨다 — 복제본은 반드시 drift 한다.
 #
-# 묶음 없는 단일값도 묶음을 만든다(`test.cmd`·`runtime.py`) — "이 키는 왜 다르지" 가 생기지 않게
+# 묶음 없는 단일값도 묶음을 만든다(`runtime.py`) — "이 키는 왜 다르지" 가 생기지 않게
 # 예외를 두지 않는다. 세그먼트 구분자만 점이고, 세그먼트 안의 철자는 그 식별자의 정본을 따른다
 # (역할은 `ROLE_CHOICES` 표기 `code-reviewer`, 속성은 snake_case `idle_timeout`).
 # 폐지된 이름은 여기 없다 — 그 표는 `LEGACY_KEY_MAP` 하나다(중복 표기 금지).
@@ -349,11 +347,6 @@ KEY_REGISTRY: dict[str, KeySpec] = {
         "파이썬 실행 파일",
         "엔진을 실행할 파이썬입니다(예: python3, Windows 는 py -3.12). 첫 설치 때 실행해 보고 채웁니다.",
         default=None, unset="운영체제 기본 파이썬(python3, Windows 는 py -3)을 씁니다.",
-        required=True, group="runtime"),
-    "test.cmd": KeySpec(
-        "테스트 명령",
-        "테스트를 돌릴 때 그대로 실행할 명령입니다.",
-        default=None, unset="파이썬 기본 테스트 명령(python -m pytest tests/ -q)을 씁니다.",
         required=True, group="runtime"),
     "qa.platforms": KeySpec(
         "테스트할 운영체제 목록",

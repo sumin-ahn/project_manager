@@ -1927,7 +1927,7 @@ def _cluster_repo(tmp_path: Path, *, git: bool = True,
         (root / ".project_manager" / "board" / "tickets" / status).mkdir(
             parents=True, exist_ok=True)
     (root / ".project_manager" / "local.conf").write_text(
-        "test.cmd=pytest -q\n", encoding="utf-8")
+        "runtime.py=python3\n", encoding="utf-8")
     _cluster_ticket(root, _CLUSTER_TICKET, status="open", touch="src/")
     if base_branch is not None:
         # 판정 기준은 묶음 기록이 소유한다 — 실 board 는 발행이 이 파일을 만든다.

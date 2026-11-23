@@ -1304,7 +1304,7 @@ def test_readme_set_is_derived_and_covers_all_keyword():
 # pm-update/pm-env 스킬을 추가하며 ephemeral smoke 로만 확인했던 갭의 durable 화 (출하 기능은 새 채택자 설치로 확인한다는 원칙).
 # operational 토큰(import 가 *항상* 해소)만 검사 — free-form·{{OPENCODE_PRO_MODEL}} 는 manual fill TODO 라 제외.
 
-_OPERATIONAL_TOKENS = re.compile(r"\{\{(?:PY|PROJECT_NAME|PROJECT_TAGLINE|TEST_CMD)\}\}")
+_OPERATIONAL_TOKENS = re.compile(r"\{\{(?:PY|PROJECT_NAME|PROJECT_TAGLINE)\}\}")
 
 # harness → (source 출하 스킬 트리, adopter 상대경로, 디렉토리형 여부[<name>/SKILL.md])
 # 양 하네스 모두 canonical `.claude/skills/<name>/SKILL.md` 를 소비한다. opencode는

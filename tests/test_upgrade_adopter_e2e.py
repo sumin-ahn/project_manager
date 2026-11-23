@@ -1392,6 +1392,52 @@ def _install_pinned_copy(source: Path, dest: Path, harness: str, upstream: str,
               "add-harness", extra, "--from", str(source)], cwd=dest, env=env)
 
 
+# 검증 방법 옮기기 전 마지막 공개 릴리즈의 고정 커밋 — 태그 조회로 대체하지 않는다.
+_PINNED_V190_COMMIT = "575bfb44dec0601567cf7b659405fab026711ad8"
+_VERIFY_MIGRATION_MARKERS = ("areas.md 머리를", "areas.md 자기 행", "검증 명령을 저장소 칸으로",
+                             "옛 키 지움", "test_cmd 를 verify", "pre-push 훅을 판")
+
+
+def _verify_places(dest: Path) -> dict[str, bytes | None]:
+    """옮기기가 다루는 네 자리(areas.md·local.conf·대여 기록·PM 홈 훅)의 바이트."""
+    places = (".project_manager/areas.md", ".project_manager/local.conf",
+              ".project_manager/.local/worktree-leases.json", ".git/hooks/pre-push")
+    return {rel: ((dest / rel).read_bytes() if (dest / rel).exists() else None) for rel in places}
+
+
+def test_pinned_v190_adopter_moves_the_old_test_command_in_one_update(tmp_path, t0927_upstream):
+    """v1.9.0 설치를 그 판의 갱신기로 이 트리에 맞추면 같은 실행에서 옛 시험 명령이 검증 방법으로 옮겨진다.
+
+    1회차는 v1.9.0 갱신기가 엔진을 옮기고 받은 엔진의 끝 단계가 옮긴다. 2회차는 옮기기 줄이 없고 네 자리가
+    바이트로 같다."""
+    source = _pinned_source(tmp_path, _PINNED_V190_COMMIT)
+    dest = tmp_path / "v190-claude"
+    _install_pinned_copy(source, dest, "claude", str(t0927_upstream))
+    conf = dest / ".project_manager/local.conf"
+    old_command = _parse_conf(conf).get("test.cmd")
+    assert old_command, "고정 기점 설치가 옛 시험 명령을 쓰는 경우가 아니다"
+
+    run1 = _t0927_direct_update(dest)
+
+    assert run1.returncode == 0, f"RUN1\n{run1.stdout}\n{run1.stderr}"
+    assert f"  ✓ local.conf 검증 명령을 저장소 칸으로 옮김: {dest.name}" in run1.stdout, run1.stdout
+    assert "  ✓ local.conf 옛 키 지움: test.cmd" in run1.stdout, run1.stdout
+    assert "  ✓ PM 홈 pre-push 훅을 판 5 로 다시 씀" in run1.stdout, run1.stdout
+    areas_text = (dest / ".project_manager/areas.md").read_text(encoding="utf-8")
+    assert f"| command: {old_command} |" in areas_text, areas_text
+    assert "test.cmd" not in _parse_conf(conf)
+    hook = (dest / ".git/hooks/pre-push").read_text(encoding="utf-8")
+    assert "# pm-hook-rev: 5" in hook.splitlines()
+
+    before = _verify_places(dest)
+    run2 = _t0927_direct_update(dest)
+
+    assert run2.returncode == 0, f"RUN2\n{run2.stdout}\n{run2.stderr}"
+    assert not [line for line in run2.stdout.splitlines()
+                if any(marker in line for marker in _VERIFY_MIGRATION_MARKERS)], run2.stdout
+    assert _verify_places(dest) == before
+
+
 def _apply_by_the_manager(dest: Path, monkeypatch) -> dict:
     """관리자 브리지의 [적용] — 번들(이 트리) 갱신기 `--into` 뒤 사본 자신의 갱신."""
     from _manager_home import use_known_ctx_env

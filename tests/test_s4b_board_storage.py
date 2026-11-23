@@ -9,11 +9,11 @@ def make_home(root, rows):
     root.mkdir(parents=True)
     home = pm_paths.home_at(root)
     home.board_root.mkdir(parents=True)
-    (root / '.project_manager/areas.md').write_text('| repo | prefix | area_owner | git | base |\n|---|---|---|---|---|\n'+rows, encoding='utf-8')
+    (root / '.project_manager/areas.md').write_text('| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n'+rows, encoding='utf-8')
     return home
 
 def test_self_row_uses_target_data_without_flat_engine(tmp_path, monkeypatch):
-    home = make_home(tmp_path / 'target', '| target | x | | | |\n')
+    home = make_home(tmp_path / 'target', '| target | x | | | | | | |\n')
     def run(repo, argv):
         assert repo == home.root
         if argv[0] == 'rev-parse': return 0, str(home.root)
@@ -29,14 +29,14 @@ def test_self_row_uses_target_data_without_flat_engine(tmp_path, monkeypatch):
     assert 'git@example.test:target.git' in (home.root / '.project_manager/areas.md').read_text(encoding='utf-8')
 
 def test_self_row_keeps_partly_filled_row(tmp_path, monkeypatch):
-    home = make_home(tmp_path / 'target', '| target | x | | supplied | |\n')
+    home = make_home(tmp_path / 'target', '| target | x | supplied | | | | | |\n')
     before = (home.root / '.project_manager/areas.md').read_bytes()
     monkeypatch.setattr(git, '_git_scope_run', lambda *args: pytest.fail('already filled'))
     assert areas_registry.fill_self_repo_row(home, write=True) is None
     assert (home.root / '.project_manager/areas.md').read_bytes() == before
 
 def test_self_row_duplicate_is_loud(tmp_path):
-    home = make_home(tmp_path / 'target', '| target | x | | | |\n| target | y | | | |\n')
+    home = make_home(tmp_path / 'target', '| target | x | | | | | | |\n| target | y | | | | | | |\n')
     with pytest.raises(areas_rules.AreasDuplicateRepo):
         areas_registry.fill_self_repo_row(home, write=True)
 

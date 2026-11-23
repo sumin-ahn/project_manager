@@ -1829,7 +1829,7 @@ def test_render_leak_skips_source_tree_no_localconf(board, monkeypatch, tmp_path
     """
     fake_repo = tmp_path / "source_tree"
     _write_root_manifest(fake_repo, ".claude/agents    @render\n")
-    _write_claude_adapter(fake_repo, "# {{PROJECT_NAME}} architect · {{PY}} · {{TEST_CMD}}\n")
+    _write_claude_adapter(fake_repo, "# {{PROJECT_NAME}} architect · {{PY}} · {{PROJECT_ROOT}}\n")
     # local.conf 미생성 → 소스 트리.
     assert not (fake_repo / ".project_manager" / "local.conf").exists()
 
@@ -2388,7 +2388,7 @@ def test_render_leak_flags_tokens_across_non_md_extensions(board, monkeypatch, t
     _write_managed_file(fake_repo, ".claude/agents/conf.yaml",
                         text="root: {{PROTECTED_PATHS}}\n")
     _write_managed_file(fake_repo, ".claude/agents/nested/deep.toml",
-                        text="x = '{{TEST_CMD}}'\n")  # rglob 재귀
+                        text="x = '{{PROJECT_ROOT}}'\n")  # rglob 재귀
     _write_managed_file(fake_repo, ".claude/agents/Makefile",
                         text="run:\n\t{{PY}} run\n")  # 확장자 없는 텍스트
     monkeypatch.setattr(board, "REPO", fake_repo)
@@ -3629,7 +3629,7 @@ def test_missing_required_surfaces_as_an_advisory_finding(board, monkeypatch, tm
     """필수 키가 없는 conf 는 1줄 advisory — kind 는 모르는-키 kind 와 배타적이다."""
     conf = tmp_path / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True, exist_ok=True)
-    conf.write_text("runtime.py=python3\nreview_ticket_body_max_bytes=65536\n", encoding="utf-8")
+    conf.write_text("project.name=demo\nreview_ticket_body_max_bytes=65536\n", encoding="utf-8")
     monkeypatch.setattr(board, "REPO", tmp_path)
 
     findings = conf_lint.lint_local_conf_required(pm_paths.home_at(board.REPO))
@@ -3637,7 +3637,7 @@ def test_missing_required_surfaces_as_an_advisory_finding(board, monkeypatch, tm
     assert len(findings) == 1, findings
     where, kind, detail = findings[0]
     assert kind == "local-conf-missing-required"
-    assert "test.cmd" in detail and "runtime.py" not in detail
+    assert "runtime.py" in detail and "project.name" not in detail
     assert "--keys" in detail
     # 기존 판정은 그대로다 — 같은 conf 에서 모르는-키 판정은 여전히 그 키만 낸다.
     assert _kinds(conf_lint.lint_local_conf_keys(pm_paths.home_at(board.REPO))) == ["local-conf-unknown-key"]
@@ -3706,7 +3706,7 @@ def _unreadable_conf(tmp_path: Path) -> Path:
     """잘못된 UTF-8 바이트가 든 실 local.conf — 판독은 실패하고 파일은 존재한다."""
     conf = tmp_path / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True, exist_ok=True)
-    conf.write_bytes(b"runtime.py=python3\ntest.cmd=\xff\xfe not utf-8\n")
+    conf.write_bytes(b"runtime.py=python3\nproject.name=\xff\xfe not utf-8\n")
     return conf
 
 
@@ -3736,7 +3736,7 @@ def test_readable_local_conf_reports_nothing_unreadable(board, monkeypatch, tmp_
     """정상 conf 는 이 판정에서 조용하다(대조군 — 가드가 항상 뜨지 않는다)."""
     conf = tmp_path / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True, exist_ok=True)
-    conf.write_text("runtime.py=python3\ntest.cmd=pytest -q\n", encoding="utf-8")
+    conf.write_text("runtime.py=python3\nproject.name=demo\n", encoding="utf-8")
     monkeypatch.setattr(board, "REPO", tmp_path)
 
     assert conf_lint.lint_local_conf_readable(pm_paths.home_at(board.REPO)) == []
@@ -3775,7 +3775,7 @@ def test_the_real_lint_command_reaches_the_advisory(tmp_path):
     (inst / ".project_manager").mkdir(parents=True)
     shutil.copytree(TOOLS, inst / ".project_manager" / "tools")
     (inst / ".project_manager" / "local.conf").write_bytes(
-        b"runtime.py=python3\ntest.cmd=\xff\xfe not utf-8\n")
+        b"runtime.py=python3\nproject.name=\xff\xfe not utf-8\n")
 
     def lint(*argv: str) -> subprocess.CompletedProcess:
         return subprocess.run(
