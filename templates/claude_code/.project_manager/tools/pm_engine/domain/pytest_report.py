@@ -1,24 +1,16 @@
 """pytest 출력 요약행 판독 (층: domain).
 
-요약행 문법·outcome 수·실행 수·직전 기록 대비 수집 증감 문장. 출력 문자열만 읽는다.
+요약행 문법·outcome 수·실행 수. 출력 문자열만 읽는다.
 """
 from __future__ import annotations
 
 import re
 
 
-# ── FULL 통과 조건 수집 증감 (직전 기록 대비 · 막지 않는다) ─────────────────
-# 채택자가 선언하던 수집 하한은 폐지했다 — 스위트 규모의 함수라 선언값이
-# 실측의 절반에 머물러 스위트 절반이 사라져도 통과했다(느슨한 안심). 대신 직전 회귀 기록의
-# 수집수와 이번 수집수의 증감을 회귀 줄에 함께 낸다. 변화율이 `COLLECTION_CHANGE_ALERT_PCT`
-# 이상이면 눈에 띄게 표시하되 **rc 는 바꾸지 않는다** — 적절한 변경인지는 사람이 판단한다.
-# rc5(수집 0)는 그대로 red 다(하한이 아니라 "테스트가 한 개도 안 돌았다"는 별개 사실).
-COLLECTION_CHANGE_ALERT_PCT = 0.01          # 이 비율 이상이면 증감 문장에 경고 표기를 단다.
-
 # ── pytest 요약행 파서 (엔진 공용 파서) ────────────────────────────────────
 # 요약행은 **끝에서부터** 줄 단위로 찾는다. 캡처된 pytest 출력에는 테스트 자신이 찍은
 # `3 passed` 류 로그가 섞이고, 출력 전체를 `re.search` 하면 그 로그를 요약으로 오판한다.
-# 도구마다 복제돼 있던 첫-매칭 파서를 여기로 승격했다 — 수집 증감 표시·릴리즈 라이브 시험
+# 도구마다 복제돼 있던 첫-매칭 파서를 여기로 승격했다 — 릴리즈 라이브 시험
 # ·부트스트랩 회귀 dump·ticket 마감 회귀 판정·핸드오프 회귀 1줄이 모두 이 공용 파서를
 # 쓴다. 다른 도구는 이 모듈을 import 해 읽는다 — **로컬 사본 금지**(사본은
 # 첫-매칭 오판을 그대로 되살린다).
@@ -27,8 +19,7 @@ COLLECTION_CHANGE_ALERT_PCT = 0.01          # 이 비율 이상이면 증감 문
 # stderr 를 병합해 먹인다 — 자식 하네스의 stderr 한 줄이 꼬리에 붙는다)는 요약행 문법 완전
 # 일치가 막는다. 두 기준 모두 이 공용 파서 안에 있어 소비처가 자동 상속한다.
 
-# pytest 요약행 outcome 종류 — 실행 수 = 이 값들의 합. `deselected`(quarantine `--deselect`·
-# 마커 필터)는 *돌지 않은* 수라 세지 않는다. `xfailed`/`xpassed` 는 패턴이 `<수> <종류>` 라
+# pytest 요약행 outcome 종류 — 실행 수 = 이 값들의 합. `deselected`(마커 필터)는 *돌지 않은* 수라 세지 않는다. `xfailed`/`xpassed` 는 패턴이 `<수> <종류>` 라
 # `failed`/`passed` 에 겹쳐 잡히지 않는다(각자 독립 카운트).
 _PYTEST_OUTCOME_KINDS = ("passed", "failed", "errors?", "skipped", "xfailed", "xpassed")
 
@@ -79,7 +70,7 @@ _PYTEST_SUMMARY_RE = re.compile(
 )
 
 # 색 출력(`--color=yes`·`PY_COLORS=1`)은 요약행에 ANSI 를 섞는다 — 문법 판정 전에 걷어낸다
-# (안 걷으면 정상 요약이 문법 불일치로 떨어져 `unverified-collection` false-RED 가 된다).
+# (안 걷으면 정상 요약이 문법 불일치로 떨어져 라이브 시험 수집 N 이 0 으로 읽힌다).
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
@@ -104,19 +95,6 @@ def _pytest_summary_line(output: str) -> str | None:
     return None
 
 
-def _collected_count(output: str) -> int | None:
-    """pytest 요약행에서 *실제 실행된* 테스트 수를 센다 (파싱 실패 시 None).
-
-    N = passed + failed + error(s) + skipped + xfailed + xpassed. 요약행이 없으면
-    (수집 0 "no tests ran"·비-pytest test_cmd) None — 그때는 증감 문장이 비고 판정은
-    현행 rc 신호에 맡긴다(fail-soft).
-    """
-    line = _pytest_summary_line(output)
-    if line is None:
-        return None
-    return sum(_pytest_outcome_counts(line))
-
-
 def _pytest_summary_tail(output: str) -> str | None:
     """요약행의 `N passed` 부터 줄 끝까지 (요약행/그 표기가 없으면 None).
 
@@ -128,27 +106,6 @@ def _pytest_summary_tail(output: str) -> str | None:
         return None
     match = _pytest_outcome_match(line, "passed")
     return line[match.start():].strip() if match else None
-
-
-def collection_change_text(collected: int | None, previous: int | None) -> str:
-    """직전 회귀 기록 대비 수집수 증감 문장 — ` (직전 N · +D[ · P% ⚠])` (비교 불가면 빈 문자열).
-
-    막는 판정이 아니라 표시다. 스위트가 갑자기 줄었는지(수집 경로 파손·대량 skip) 늘었는지를
-    회귀 줄에서 바로 보고 사람이 판단한다 — 어떤 증감도 rc 를 바꾸지 않는다.
-
-    둘 중 하나라도 정수가 아니면(첫 실행·기록 손상·수집수 파싱 실패) 빈 문자열이다. 증감을
-    지어내지 않는다. 직전이 0 이면 비율을 내지 않고 차이만 낸다(0 나눗셈 금지). 변화율이
-    `COLLECTION_CHANGE_ALERT_PCT` 이상이면 비율과 경고 표기를 덧붙인다.
-    """
-    if not isinstance(collected, int) or isinstance(collected, bool):
-        return ""
-    if not isinstance(previous, int) or isinstance(previous, bool):
-        return ""
-    diff = collected - previous
-    body = f" (직전 {previous} · {diff:+d}"
-    if previous and abs(diff) / previous >= COLLECTION_CHANGE_ALERT_PCT:
-        return body + f" · {abs(diff) / previous * 100:.1f}% ⚠)"
-    return body + ")"
 
 
 # 라이브 시험의 "실행 수" 로 세는 outcome 종류 — 마커 안에서 *돈* 케이스만.

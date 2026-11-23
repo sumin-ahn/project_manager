@@ -4,11 +4,13 @@ import json
 import pytest
 from pathlib import Path
 
-from test_board_live_test import t0936_release
+from test_board_live_test import _t0936_verify as t0936_verify, t0936_release
 
 from test_board_regression import (
+    _install_core as regression_install_core,
     _marker as regression_marker,
     _run_args as regression_run_args,
+    _write_areas as regression_write_areas,
     board as regression_board,
 )
 from pm_engine.infra import git, pm_paths
@@ -78,55 +80,52 @@ def test_shipped_pm_qa_contract_contains_no_machine_specific_vm_or_ssh_details()
 
 def test_t0936_project_full_commands_follow_phase_ownership(
         regression_board, t0936_release, monkeypatch):
-    """QA full은 프로젝트 ``test.cmd``와 platform marker 전체를 그대로 실행한다.
+    """QA core 는 대상 트리의 검증 값 명령과 platform marker 전체를 그대로 실행한다.
 
     특정 AT 파일 목록을 엔진 안에 박으면 그 목록 밖으로 개칭된 reviewer suite가 조용히 빠진다.
-    프로젝트의 tests/ 루트 명령을 core에서 그대로 쓰고, 선언 platform wrapper도 같은 HEAD marker로
-    완주해야만 aggregate green이 되는 실제 runner 계약을 고정한다.
+    프로젝트의 tests/ 루트 명령을 core 검증 값으로 그대로 쓰고, 선언 platform wrapper도 같은 HEAD
+    marker로 완주해야만 release 증거가 green 이 되는 실제 runner 계약을 고정한다.
     """
     board = regression_board
     full_test_cmd = "python3 -m pytest tests/ -q -n auto"
     platform_cmd = "run-windows-project-full-suite"
+    regression_write_areas(board.REPO, {"proj": (str(board.REPO), f"command: {full_test_cmd}")})
     pm_paths.home_at(board.REPO).local_conf.write_text(
-        "\n".join((
-            f"test.cmd={full_test_cmd}",
-            "qa.platforms=windows",
-            f"test.windows.cmd={platform_cmd}",
-        )) + "\n",
+        "\n".join(("qa.platforms=windows", f"test.windows.cmd={platform_cmd}")) + "\n",
         encoding="utf-8",
     )
     expected_head = "deadbeef01234567"
     calls = []
 
-    def run(command, cwd, env):
+    def platform(command, cwd, env):
         calls.append((command, cwd, dict(env)))
-        if command == platform_cmd:
-            return 0, regression_marker("windows", expected_head, collected=3), ""
-        assert command == full_test_cmd
-        return 0, "3 passed in 0.01s\n", ""
+        assert command == platform_cmd
+        return 0, regression_marker("windows", expected_head, collected=3), ""
 
-    monkeypatch.setattr(regression, "_run_regression_cmd", run)
+    core = regression_install_core(monkeypatch)
+    monkeypatch.setattr(regression, "_run_regression_cmd", platform)
     # HEAD 조회(`git._git_head_at`)는 두 board 가 공유하는 모듈이라 t0936 대역 값을 여기서 덮는다.
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: expected_head)
 
-    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), regression_run_args(final=True)) == 0
-    assert [command for command, _cwd, _env in calls] == [full_test_cmd]
-    assert "PM_QA_PLATFORM" not in calls[0][2]
+    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), regression_run_args()) == 0
+    assert [command for _tree, command in core.calls] == [full_test_cmd]
+    assert calls == []
     release = t0936_release
-    release.target_repo = board.REPO
     release.head = expected_head
-    pm_paths.home_at(release.board.REPO).local_conf.write_text(
+    core_record = json.loads(pm_paths.regression_flag(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8"))
+    core_record["conf_anchor"] = str(release.target_repo)
+    pm_paths.regression_flag(pm_paths.home_at(release.board.REPO)).write_text(json.dumps(core_record), encoding="utf-8")
+    t0936_verify(release.board.REPO, f"command: {full_test_cmd}")
+    (release.target_repo / ".project_manager/local.conf").write_text(
         pm_paths.home_at(board.REPO).local_conf.read_text(encoding="utf-8"), encoding="utf-8")
-    core = json.loads(pm_paths.regression_flag(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8"))
-    pm_paths.regression_flag(pm_paths.home_at(release.board.REPO)).write_text(json.dumps(core), encoding="utf-8")
-    monkeypatch.setattr(regression, "_run_regression_cmd", run)
+    monkeypatch.setattr(regression, "_run_regression_cmd", platform)
     from test_board_live_test import _t0936_record, _t0936_check
     assert _t0936_record(release) == 0 and _t0936_check(release) == 0
-    assert [command for command, _cwd, _env in calls] == [full_test_cmd, platform_cmd]
-    assert calls[1][2]["PM_QA_PLATFORM"] == "windows"
-    assert calls[1][2]["PM_QA_EXPECTED_HEAD"] == expected_head
+    assert [command for command, _cwd, _env in calls] == [platform_cmd]
+    assert calls[0][2]["PM_QA_PLATFORM"] == "windows"
+    assert calls[0][2]["PM_QA_EXPECTED_HEAD"] == expected_head
 
-    core_argv = shlex.split(calls[0][0])
+    core_argv = shlex.split(core.calls[0][1])
     assert "tests/" in core_argv
     assert not any(token.startswith("tests/test_") for token in core_argv)
     assert not ({"-k", "--ignore", "--ignore-glob"} & set(core_argv))
@@ -165,4 +164,5 @@ def test_t0936_background_other_tree_and_completion_boundary():
         text = path.read_text(encoding="utf-8")
         assert "pending" in text and "완료된 전체 core green" in text, path
         assert "새 플랫폼 선택 옵션이나 별도 작업 큐를 만들지 않는다" in text, path
-        assert "regression run --final" in text and "regression check" in text, path
+        assert "regression run --task <task>" in text and "regression check" in text, path
+        assert "regression run --final" not in text, path

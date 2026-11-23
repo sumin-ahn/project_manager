@@ -17,6 +17,11 @@
 - 관리자 저장소 등록 폼의 "테스트 명령"(`--test`) 칸을 지웠다. 현황 탭 회귀 줄은 판정·명령·시각이고 수집 수와 하한은 보이지 않는다. 라이브 시험 줄은 판정·실행 수·시각이다.
 - 관리자가 현황 JSON 의 `schema` 가 엔진 기준 번호(`pm_engine.STATUS_JSON_SCHEMA`, 2)보다 낮은 사본을 "먼저 갱신"으로 보인다. 이 번호 상수를 `cli/config_status.py` 에서 `pm_engine/__init__.py` 로 옮겼다(값과 출력은 같다).
 - developer·developer-hard 역할 카드(Claude Code·Codex·OpenCode)에 전체 회귀를 기다리는 방법을 한 줄 넣었다. 한 호출에서 끝까지 기다리고, 백그라운드로 띄웠다면 끝났는지는 결과 파일로만 판정하며, 대기 반복문 조건에 프로세스 이름 검색(`pgrep -f` 등)을 쓰지 않는다. 그런 반복문은 자신의 명령줄이 검색에 걸려 끝나지 않아, 일이 끝난 서브에이전트가 실행 중으로 남았다. 이미 설치한 곳은 갱신으로 반영된다.
+- 회귀 기록(`board.py regression run`·`check`)이 대상 트리의 검증 값을 따른다. 대상 트리는 `--task` 의 슬롯, `--cwd` 의 폴더(대여 행이 있는 슬롯 폴더나 PM 홈), 둘 다 없으면 PM 홈이고, 인자가 없고 대여 중인 작업 슬롯이 둘 이상이면 슬롯마다 자기 값으로 돈다. 정하지 않았으면 실행하지 않고 rc 1 과 정하는 명령(`pm-config verify <repo> none`, `pm-config verify <repo> "command: <명령>"`)을 낸다. 없음(`none`)은 rc 0 이고 기록을 쓰지 않는다. 명령 실행은 대상 트리에서 그 명령을 돌려 rc 0 만 green 으로 기록한다. 순회에서 한 슬롯이라도 정하지 않았으면 아무것도 실행하지 않는다. 분리 형상 PM 홈(담은 등록 저장소가 없는 홈)은 "검증 대상 아님" rc 0 이다. 대여 행 없는 폴더와 틀린 저장 값은 `[중단]` 과 rc 1 이다. pytest 기본 명령, `local.conf` 의 `test.cmd`, `test_cmd` 로 대신 돌지 않는다.
+- `regression check` 는 같은 트리·HEAD·명령의 green 기록일 때만 rc 0 이다. 기록 키는 `head`·`status`·`rc`·`conf_anchor`·`command`·`ts`(슬롯 순회 기록은 `session` 추가)이고 `scope`·`collected`·`previous_collected` 가 빠졌다. 옛 키가 있는 기록은 다시 재야 한다.
+- `regression run` 의 `--cmd`·`--ticket`·`--touches`·`--final` 을 지웠다(알 수 없는 인자로 거부). 수집 수와 증감 표시, pytest rc 5 처리, `tests/` 없는 트리 거부, 리뷰 사이클 중 범위 좁힘, 직전 차단 기록의 트리 이어받기, 격리 목록(`.project_manager/quarantine.txt`, 출하 사본 삭제)도 없어졌다. pm-qa 스킬의 QA 회귀 줄은 `regression run --task <task>` 다.
+- 선언 플랫폼이 있는 릴리즈(`live-test record`·`check`)의 core 증거는 수집 수 없이 같은 트리·HEAD 에서 그 트리의 적용 검증 명령으로 잰 green 기록이다. `live-test.json` 의 core 사본에서 `scope`·`collected`·`previous_collected` 가 빠졌다. 플랫폼 칸의 수집 수와 라이브 시험 pin 판정은 그대로다.
+- 첫 묶음이 끝나기 전 중간 상태다. PM 홈 pre-push 훅(rev 4)은 아직 `regression run --final` 을 부르므로, `tests/` 가 있는 PM 홈에서 check 가 green 이 아니면 push 가 인자 거부로 막힌다(손으로 `regression run` 을 돌려 green 기록을 만들면 통과한다). 종결·핸드오프·부트스트랩·위임 돌려받기는 아직 옛 값(`test_cmd`, `test.cmd`)을 쓴다.
 
 ### Fixed
 

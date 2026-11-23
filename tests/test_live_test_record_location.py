@@ -147,17 +147,25 @@ def _hook_read_flag(hooks_dir: Path) -> Path:
 
 
 def _platform_regression_record(target_repo: Path) -> dict:
-    """platform FULL green 증거 — 선언은 실행 코드 트리(대상 저장소)에 둔다."""
+    """platform green 증거(수집 수 없는 core 기록) — 선언은 실행 코드 트리(대상 저장소)에 둔다.
+
+    core 명령 출처는 그 트리의 적용 검증 값이다 — 여기서는 대상 트리(호출 사본의 PM 홈)의 자기 행
+    (`areas.md` git 칸 = 홈 절대경로) verify `command: core-full`.
+    """
     (target_repo / ".project_manager").mkdir(parents=True, exist_ok=True)
     (target_repo / ".project_manager" / "local.conf").write_text(
-        "test.cmd=core-full\n"
         "qa.platforms=windows\n"
         "test.windows.cmd=run-windows\n",
         encoding="utf-8",
     )
+    (target_repo / ".project_manager" / "areas.md").write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        f"| wt |  | {target_repo} |  | me | main |  | me | command: core-full |\n",
+        encoding="utf-8",
+    )
     return {
-        "head": _HEAD_SHA, "status": "pass", "rc": 0, "scope": "full",
-        "collected": 3, "previous_collected": None,
+        "head": _HEAD_SHA, "status": "pass", "rc": 0,
         "conf_anchor": str(target_repo.resolve()),
         "ts": "2026-08-29T00:00:00+00:00",
         "command": "core-full",
@@ -241,6 +249,8 @@ def test_platform_record_uses_engine_root_evidence_and_recorded_anchor_with_read
     data = json.loads(_hook_read_flag(hooks_dir).read_text(encoding="utf-8"))
     assert data["conf_anchor"] == str(worktree.resolve())
     assert data["platforms"][0]["name"] == "windows"
+    assert data["platforms"][0]["collected"] == 3
+    assert not {"scope", "collected", "previous_collected"} & set(data)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(_HEAD_SHA, cwd=str(readonly))) == 0
 
 

@@ -243,19 +243,11 @@ def build_parser(*, prog: str = "board.py") -> argparse.ArgumentParser:
     p.set_defaults(fn=board_migrate_identity.cmd_migrate_identity)
 
     p = sub.add_parser("regression",
-                       help="회귀 통과 조건 (run=측정·기록 / check=HEAD green 검증·pre-push 훅용)")
+                       help="검증 기록 (run=대상 트리의 검증 방법 실행·기록 / check=같은 HEAD·같은 명령의 "
+                            "green 기록 확인)")
     p.add_argument("action", choices=["run", "check"])
-    p.add_argument("--cmd", help="테스트 명령 (기본: 활성 repo areas.md test_cmd → local.conf test.cmd → Python pytest 병렬 기본)")
-    p.add_argument("--cwd", help="회귀 실행 cwd (교체 지점·기본=이 트리 REPO · 슬롯 자동해소 없음 — "
-                                 "다른 트리는 여기서 명시)")
-    identity_args.add_identity_args(p)  # `--task`(+위치 인자) = 디스패치(M>1 순회 생략)와 그 폴더
-    # 실행 · 실행 트리는 REPO(다른 트리는 `--cwd`/`--task` 로 명시) · M>1 홈에서 무명시면
-    # 전 leased 슬롯 all-or-nothing
-    p.add_argument("--ticket", help="이 ticket 의 touches 로 스코프 (dev 빠른 루프·advisory)")
-    p.add_argument("--touches", help="comma-separated 파일로 스코프 (advisory)")
-    p.add_argument("--final", action="store_true",
-                   help="마무리 뒤 FULL 통과 조건 — 활성 리뷰 사이클 중에도 수준을 낮추지 않는다 "
-                        "(pre-push 훅·핸드오프가 쓰는 경로)")
+    p.add_argument("--cwd", help="대상 트리(슬롯 폴더 또는 PM 홈). 기본=이 사본의 PM 홈")
+    identity_args.add_identity_args(p)  # `--task`(+위치 인자) = 그 task 의 슬롯을 대상 트리로
     p.set_defaults(fn=regression_cmd.cmd_regression, _board_subcommand="regression")
 
     p = sub.add_parser("live-test",

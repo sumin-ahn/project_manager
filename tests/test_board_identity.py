@@ -423,7 +423,7 @@ _T0962_COMMANDS = {
     "claim": ["claim", "T-0001"],
     "new": ["new", "probe"],
     "cluster-new": ["cluster", "new", "grp", "--tickets", "T-0001"],
-    "regression-run": ["regression", "run", "--cmd", "true"],
+    "regression-run": ["regression", "run"],
     "live-test-record": ["live-test", "record"],
 }
 _T0962_FORMS = {

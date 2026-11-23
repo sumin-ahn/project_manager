@@ -23,9 +23,7 @@ from pm_engine.infra import cluster_store
 
 import argparse
 import importlib.util
-import io
 import json
-import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -36,7 +34,7 @@ from _git_fixture import init_git_repo
 from conftest import ensure_product_slot
 from pm_engine.domain import ticket_rules
 from pm_engine.infra import areas_store, git, lease_store, pm_paths, pre_push_hook, regression_store, ticket_store
-from pm_engine.app import regression
+from pm_engine.app import regression, verification
 from pm_engine.cli import regression_cmd
 
 from pm_engine.app import areas_registry
@@ -1487,203 +1485,99 @@ def test_cmd_list_mine_unbound_surfaces_unbind_note(board, monkeypatch, capsys):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# regression run: vacuous-pass 근절 (T-0220) — rc5(수집 0·"no tests ran")는
-# pass 로 기록하지 않는다. pass = rc0 한정. 미매칭 REPO 로 대체 + tests/ 부재 시
-# 세션 해소 힌트를 시끄럽게 드러냄(침묵 대체가 상시 vacuous green 이던 것 근절·PM 49차).
+# regression run: 검증 값 적용 (T-1070) — pass = rc0 한정. 대상 트리의 적용 검증 값이 명령 실행일
+# 때만 그 명령을 돈다(pytest 기본값·test_cmd 로 대신 돌지 않는다).
 # ════════════════════════════════════════════════════════════════════════
 
-class _FakeProc:
-    """`subprocess.Popen` 반환 대역 — 줄 단위로 읽히는 stdout/stderr + 고정 rc.
-
-    회귀 러너는 두 스트림을 스레드로 tee 하며 읽으므로(실시간 echo + 캡처), 대역도 이터러블
-    스트림과 `wait()` 를 갖춘 프로세스 형태여야 한다.
-    """
-
-    def __init__(self, rc: int, stdout: str = "", stderr: str = ""):
-        self.stdout = io.StringIO(stdout)
-        self.stderr = io.StringIO(stderr)
-        self._rc = rc
-
-    def wait(self):
-        return self._rc
+_CORE_CMD = "core-full"
 
 
-class _FakeRun:
-    """subprocess.Popen 대역 — 고정 returncode 를 돌려주고 호출을 기록한다.
+class _CoreRun:
+    """`verification.run` 대역 — 트리별 rc 를 돌려주고 호출(트리·명령)을 기록한다."""
 
-    pytest 자식을 실기동하지 않고 rc 만 주입한다. `_git_head` 은 별도 mock 하므로 이
-    대역은 회귀 pytest 호출만 받는다.
-    """
+    def __init__(self, rc_by_tree: dict[str, int] | None = None, default: int = 0):
+        self.rc_by_tree = rc_by_tree or {}
+        self.default = default
+        self.calls: list[tuple[str, str]] = []
 
-    def __init__(self, rc: int):
-        self.rc = rc
-        self.calls: list[dict] = []
+    @property
+    def cwds(self) -> list[str]:
+        return [tree for tree, _command in self.calls]
 
-    def __call__(self, *args, **kwargs):
-        self.calls.append({"args": args, "kwargs": kwargs})
-        return _FakeProc(self.rc)
+    def __call__(self, _home, tree, command):
+        self.calls.append((str(tree), command))
+        return self.rc_by_tree.get(str(tree), self.default)
+
+
+def _install_core(monkeypatch, rc_by_tree=None, default: int = 0) -> _CoreRun:
+    fake = _CoreRun(rc_by_tree, default)
+    monkeypatch.setattr(verification, "run", fake)
+    return fake
 
 
 @pytest.fixture
 def reg_board(board, monkeypatch):
-    """회귀 run 을 hermetic 하게 만든 board — 플래그/기록/HEAD 를 tmp·fake 로 격리.
+    """회귀 run 을 hermetic 하게 만든 board — 기록/HEAD 를 tmp·fake 로 격리.
 
-    board 픽스처는 LOCAL_DIR·LEASES_FILE 을 monkeypatch 하지 않아 실 repo 를
-    가리킨다 — 여기서 tmp 로 재지정한다. LEASES_FILE 은 부재(→`_active_slot_path` None →
-    cwd=REPO 로 대체)다. 트리는 **스위트가 있는 코드 트리**가 기본이다(`tests/` 실재) — 회귀 측정
-    케이스의 전제다. 스위트 없는 트리를 요구하는 케이스는 `_without_suite(board)` 로 지운다.
+    대상 트리(PM 홈 `proj`)는 임베드 형상이다 — `areas.md` 자기 행의 git 칸이 홈 절대경로이고 verify 칸이
+    `command: core-full` 이다. git 좌표 판정은 홈 절대경로로 고정하고 명령 실행은 각 테스트가 대역으로 준다.
     """
-    (board._proj / "tests").mkdir(parents=True, exist_ok=True)
-    local = board._proj / ".project_manager" / ".local"
+    pm_paths.areas_file(pm_paths.home_at(board.REPO)).write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        f"| proj |  | {board._proj} |  | me | main |  | me | command: {_CORE_CMD} |\n",
+        encoding="utf-8")
+    monkeypatch.setattr(areas_registry, "self_repo_git", lambda home: str(home.root))
     monkeypatch.setattr(git, "_git_head", lambda _home: "deadbeef01234567")
     monkeypatch.setattr(git, "_git_head_at", lambda _cwd: "deadbeef01234567")
+    monkeypatch.setattr(git, "_git_config_get", lambda cwd, key: None)
     return board
 
 
 def _run_args(**over):
-    base = dict(action="run", cmd=None, ticket=None, touches=None)
+    base = dict(action="run", cwd=None, task=None)
     base.update(over)
     return argparse.Namespace(**base)
 
 
-def _without_suite(board) -> None:
-    """이 트리를 **스위트 없는 트리**(분리 구성 PM 홈)로 만든다 — `tests/` 를 지운다."""
-    shutil.rmtree(board.REPO / "tests", ignore_errors=True)
-    assert not (board.REPO / "tests").is_dir()
-
-
-def test_regression_run_rc5_records_fail(reg_board, monkeypatch, capsys):
-    """rc5(수집 0) full run → status='fail' 기록 + rc≠0 반환 (vacuous pass 근절·T-0220).
-
-    이전엔 `rc in (0, 5)` 로 rc5 를 pass 로 삼켰다 — 그 회귀를 복원하면 이 단언이 깨진다.
-    """
-    monkeypatch.setattr(subprocess, "Popen", _FakeRun(5))
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args())
-    assert rc == 1, "rc5 는 fail — cmd_regression 이 0(pass)을 반환하면 안 된다"
-    data = json.loads(pm_paths.regression_flag(pm_paths.home_at(reg_board.REPO)).read_text(encoding="utf-8"))
-    assert data["status"] == "fail", f"rc5 가 pass 로 기록됨: {data!r}"
-    assert data["rc"] == 5
-    out = capsys.readouterr().out
-    assert "fail (rc=5" in out
-    assert "수집 0" in out
+def _check_args(**over):
+    return _run_args(action="check", **over)
 
 
 def test_regression_run_rc0_records_pass_unchanged(reg_board, monkeypatch, capsys):
-    """rc0 full run → status='pass' 기록 + 0 반환 (회귀 무변경·T-0220).
-
-    pass = rc0 한정으로 좁혔어도 정상 green 경로는 그대로여야 한다.
-    """
-    monkeypatch.setattr(subprocess, "Popen", _FakeRun(0))
+    """rc0 run → status='pass' 기록 + 0 반환."""
+    fake = _install_core(monkeypatch)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args())
     assert rc == 0
+    assert fake.calls == [(str(reg_board.REPO), _CORE_CMD)]
     data = json.loads(pm_paths.regression_flag(pm_paths.home_at(reg_board.REPO)).read_text(encoding="utf-8"))
     assert data["status"] == "pass"
     assert data["rc"] == 0
-    out = capsys.readouterr().out
-    assert "pass (rc=0)" in out
-    assert "수집 0" not in out  # rc0 엔 rc5 진단 노트가 붙지 않는다.
+    assert "pass (rc=0)" in capsys.readouterr().out
 
 
-def test_regression_run_rc1_records_fail(reg_board, monkeypatch):
-    """rc1(실 실패) full run → status='fail' (일반 실패는 회귀 무변경)."""
-    monkeypatch.setattr(subprocess, "Popen", _FakeRun(1))
+@pytest.mark.parametrize("child_rc", [1, 3, 5])
+def test_regression_run_nonzero_records_fail_with_its_rc(reg_board, monkeypatch, capsys, child_rc):
+    """rc≠0 run → status='fail'·rc 그대로 기록, check 는 그 rc 의 RED 로 막는다(rc 5 도 다른 rc 와 같다)."""
+    _install_core(monkeypatch, default=child_rc)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args())
     assert rc == 1
     data = json.loads(pm_paths.regression_flag(pm_paths.home_at(reg_board.REPO)).read_text(encoding="utf-8"))
     assert data["status"] == "fail"
-    assert data["rc"] == 1
-
-
-def test_regression_run_rc5_surfaces_the_missing_suite_hint(
-        reg_board, monkeypatch, capsys):
-    """rc5 + 그 트리에 tests/ 부재 → **트리 사실**과 해결 방법을 드러냄 (T-0220 → T-0733 정정).
-
-    종전 문구는 '활성 slot lease 미매칭 — PM_SESSION_NAME/local.conf 확인'이었다. 회귀 cwd 가
-    lease/세션을 해소하던 시절의 진단이라, 슬롯 우회가 삭제된 지금은 정상 바인딩된 세션에게도
-    거짓 해결 방법이 된다(리뷰 F-008).
-    """
-    monkeypatch.setenv("PM_SESSION_NAME", "orch-dev-T0220")
-    monkeypatch.setattr(subprocess, "Popen", _FakeRun(5))
-    _without_suite(reg_board)
-    # 스위트 없는 트리라도 이 test_cmd 는 자기 경로를 명시하므로 실행 전 거부에 걸리지 않는다
-    # (거부는 '이 트리를 대상으로 삼는' 경우만 — 여기선 rc5 진단 문구가 판정 대상이다).
-    (reg_board.REPO / "src").mkdir(parents=True, exist_ok=True)
-    regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args(cmd="pytest src -q"))
-    out = capsys.readouterr().out
-    assert "`tests/` 가 없다" in out
-    assert "--cwd" in out and "--task" in out
-    assert "lease" not in out and "PM_SESSION_NAME" not in out   # 거짓 해결 방법 재유입 차단
-
-
-def test_regression_run_rc5_explicit_cwd_gets_no_tree_hint(
-        reg_board, monkeypatch, capsys):
-    """rc5 지만 명시 `--cwd`(override)면 채택자가 트리를 확정한 것이라 트리 힌트를 붙이지 않는다.
-
-    수집 0 노트는 그대로(rc5=fail) 나오되, 트리 해결 방법은 명시 경로에선 무의미하다.
-    """
-    monkeypatch.setenv("PM_SESSION_NAME", "orch-dev-T0220")
-    monkeypatch.setattr(subprocess, "Popen", _FakeRun(5))
-    regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args(cwd=str(reg_board._proj / "elsewhere")))
-    out = capsys.readouterr().out
-    assert "수집 0" in out               # rc5=fail 노트는 유지.
-    assert "`tests/` 가 없다" not in out  # 명시 트리 → 해결 방법 없음.
-
-
-def test_regression_run_rc5_scoped_returns_fail(reg_board, monkeypatch, capsys):
-    """scoped(touches) rc5 도 fail 반환 (advisory 경로도 rc0 만 pass·T-0220).
-
-    scoped 는 플래그를 안 쓰지만 반환값/메시지는 full 과 같은 판정을 따른다.
-    """
-    monkeypatch.setattr(subprocess, "Popen", _FakeRun(5))
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args(touches="tests/test_board_multipm.py"))
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "fail (rc=5" in out
-    assert "수집 0" in out
-
-
-def test_regression_check_rc5_recorded_blocks_push(reg_board, monkeypatch, capsys):
-    """rc5 로 기록된 fail 플래그를 `check` 가 HEAD-매칭 RED 로 차단 + rc 드러냄 (run/check 일관).
-
-    check 는 플래그의 status 만 신뢰한다 — rc5 가 fail 로 기록되므로 push 가 막히고,
-    RED 메시지가 rc=5·수집 0 사유를 드러낸다.
-    """
-    pm_paths.home_at(reg_board.REPO).local_dir.mkdir(parents=True, exist_ok=True)
-    pm_paths.regression_flag(pm_paths.home_at(reg_board.REPO)).write_text(json.dumps(
-        {"head": "deadbeef01234567", "status": "fail", "rc": 5,
-         "scope": "full", "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), argparse.Namespace(action="check"))
-    assert rc == 1
+    assert data["rc"] == child_rc
+    assert f"fail (rc={child_rc})" in capsys.readouterr().out
+    assert regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _check_args()) == 1
     err = capsys.readouterr().err
-    assert "RED" in err
-    assert "rc=5" in err
-    assert "수집 0" in err
+    assert "RED" in err and f"rc={child_rc}" in err
+    assert "수집 0" not in err
 
 
 # ════════════════════════════════════════════════════════════════════════
 # M>1 회귀 슬롯 all-or-nothing (ADR-0040 D2·b-1) — leased ≥2·무명시면 전 leased
-# 슬롯 순회: 슬롯별 check-first(저비용·기록 baseline) 후 stale/red 만 run,
-# 하나라도 red 면 push 차단. 단일 lease(M1)·솔로(M0)는 현행 단일-슬롯 경로
-# (공유 회귀 기록 `regression.json`) 무변경. 훅은 --session 을 못 넘겨 이 경로로 해소된다.
+# 슬롯 순회: 슬롯마다 자기 적용 검증 값으로 check-first 후 stale/red 만 run,
+# 하나라도 red 면 rc1. 정하지 않은 슬롯이 하나라도 있으면 아무것도 실행하지 않는다.
+# 단일 lease(M1)·솔로(M0)는 단일 경로(PM 홈 대상 트리·`regression.json`).
 # ════════════════════════════════════════════════════════════════════════
-
-class _FakeRunByCwd:
-    """subprocess.Popen 대역 — cwd 별 returncode 를 돌려주고 호출 cwd 를 기록한다.
-
-    M>1 슬롯 순회는 슬롯마다 다른 cwd 로 pytest 를 띄우므로, 슬롯별 rc(green/red)를 cwd
-    로 주입한다(`_FakeRun` 의 다중-cwd 확장). `_git_head_at` 은 별도 mock 하므로 이 대역은
-    회귀 pytest 호출만 받는다.
-    """
-
-    def __init__(self, rc_by_cwd: dict[str, int], default: int = 0):
-        self.rc_by_cwd = rc_by_cwd
-        self.default = default
-        self.cwds: list[str] = []
-
-    def __call__(self, *args, **kwargs):
-        cwd = kwargs.get("cwd")
-        self.cwds.append(cwd)
-        return _FakeProc(self.rc_by_cwd.get(cwd, self.default))
 
 
 def _slot_cwd(board, session: str) -> str:
@@ -1691,16 +1585,29 @@ def _slot_cwd(board, session: str) -> str:
     return str(board.REPO / "work" / session)
 
 
+def _write_slot_leases(board, *sessions: str, verify: dict | None = None) -> None:
+    """슬롯 대여 기록 — 행마다 슬롯 값(`verify`, 기본 `command: core-<session>`)을 싣는다."""
+    verify = verify or {}
+    pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
+    leases = []
+    for session in sessions:
+        row = {"slot": f"work/{session}", "repo": "r", "session": session, "state": "leased"}
+        value = verify.get(session, f"command: core-{session}")
+        if value is not None:
+            row["verify"] = value
+        leases.append(row)
+    pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps({"leases": leases}), encoding="utf-8")
+
+
 def _seed_slot_flag(board, session: str, head: str,
                     status: str = "pass", rc: int = 0) -> None:
-    """슬롯별 회귀 플래그를 직접 심는다 (check-first 의 baseline 상태 주입)."""
+    """슬롯별 작업공간 기록을 직접 심는다 (check-first 의 baseline 상태 주입)."""
     flag = regression_store._regression_flag_for(pm_paths.home_at(board.REPO), session, workspace="work/" + session)
     flag.parent.mkdir(parents=True, exist_ok=True)
     flag.write_text(json.dumps(
-        {"head": head, "status": status, "rc": rc, "scope": "full",
-         "session": session, "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
-
-    _t0983_complete_fixture_records(board)
+        {"head": head, "status": status, "rc": rc, "conf_anchor": _slot_cwd(board, session),
+         "command": f"core-{session}", "session": session,
+         "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
 
 
 @pytest.fixture
@@ -1708,10 +1615,10 @@ def multi_reg_board(reg_board, monkeypatch):
     """reg_board + 2 leased 슬롯(A_1·B_1)·슬롯별 HEAD mock — M>1 all-or-nothing 순회 전제.
 
     env 를 비워 session_name None(모호 M>1)을 강제하고, `_git_head_at` 을 cwd→HEAD dict 로
-    mock 한다(각 슬롯 worktree 는 독립 commit). subprocess(pytest)는 각 테스트가 주입한다.
+    mock 한다(각 슬롯 worktree 는 독립 commit). 명령 실행은 각 테스트가 주입한다.
     """
     _clear_env(monkeypatch)
-    _write_records(reg_board, {"session": "A_1"}, {"session": "B_1"})
+    _write_slot_leases(reg_board, "A_1", "B_1")
     heads = {_slot_cwd(reg_board, "A_1"): "HEAD_A",
              _slot_cwd(reg_board, "B_1"): "HEAD_B"}
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: heads.get(cwd, "HEAD_?"))
@@ -1719,27 +1626,22 @@ def multi_reg_board(reg_board, monkeypatch):
     return reg_board
 
 
-# ── M0(솔로)/M1(단일 lease) — 현행 단일-슬롯 경로 무변경 ──────────────────────
+# ── M0(솔로)/M1(단일 lease) — 단일 경로 ─────────────────────────────────────
 
 def test_regression_run_single_lease_uses_shared_flag_and_repo_cwd(
         reg_board, monkeypatch):
-    """M1(단일 lease)·무명시 → 단일-슬롯 경로 유지: 공유 회귀 기록(`regression.json`) + 이 트리(REPO) cwd.
+    """M1(단일 lease)·무명시 → 단일 경로: 공유 회귀 기록(`regression.json`) + PM 홈 대상 트리.
 
-    leased 1개면 all-or-nothing 순회로 안 빠진다(현행 결과 동일). 회귀 cwd 는 슬롯 대여가 있어도
-    push 되는 트리 자신이다 — 슬롯 우회는 삭제됐다(T-0733·`--cwd` 명시만 다른 트리를 지목).
-    per-slot 플래그를 만들지 않는다.
+    leased 1개면 순회로 안 빠진다. per-slot 플래그를 만들지 않는다.
     """
     _clear_env(monkeypatch)
-    _write_records(reg_board, {"session": "solo_1"})   # leased 정확히 1개
-    fake = _FakeRun(0)
-    monkeypatch.setattr(subprocess, "Popen", fake)
+    _write_slot_leases(reg_board, "solo_1")   # leased 정확히 1개
+    fake = _install_core(monkeypatch)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(reg_board.REPO), _run_args())
     assert rc == 0
-    # 공유 플래그에 기록 (슬롯 순회 아님 — per-slot 플래그 부재).
     assert pm_paths.regression_flag(pm_paths.home_at(reg_board.REPO)).exists()
-    assert not (pm_paths.home_at(reg_board.REPO).local_dir / "regression-solo_1.json").exists()
-    # cwd = 이 트리(REPO) — 슬롯 대여가 있어도 슬롯으로 우회하지 않는다.
-    assert fake.calls[0]["kwargs"]["cwd"] == str(reg_board.REPO)
+    assert not list(pm_paths.home_at(reg_board.REPO).local_dir.glob("regression-workspace-*.json"))
+    assert fake.calls == [(str(reg_board.REPO), _CORE_CMD)]
 
 
 # ── reviewer 방어가드 (`and sess`) — sess None 시 손상 행 false-match 차단 ──────
@@ -1765,173 +1667,172 @@ def test_active_slot_none_session_ignores_corrupt_null_row(board, monkeypatch):
 
 def test_regression_multi_run_all_missing_runs_all_green(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ run·양 슬롯 미기록 → 둘 다 pytest(green) → 슬롯별 pass 기록 + rc0 (all green)."""
+    """M2+ run·양 슬롯 미기록 → 둘 다 자기 명령으로 실행(green) → 슬롯별 pass 기록 + rc0."""
     b = multi_reg_board
-    fake = _FakeRunByCwd({}, default=0)   # 모든 슬롯 rc0
-    monkeypatch.setattr(subprocess, "Popen", fake)
+    fake = _install_core(monkeypatch)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args())
     assert rc == 0
-    # skip 없음·2 슬롯 모두 run (각 슬롯 cwd 로).
-    assert set(fake.cwds) == {_slot_cwd(b, "A_1"), _slot_cwd(b, "B_1")}
-    assert len(fake.cwds) == 2
-    # 슬롯별 플래그가 각 슬롯 HEAD 로 pass 기록.
+    assert fake.calls == [(_slot_cwd(b, "A_1"), "core-A_1"), (_slot_cwd(b, "B_1"), "core-B_1")]
     for s in ("A_1", "B_1"):
         data = json.loads(regression_store._regression_flag_for(pm_paths.home_at(b.REPO), s, workspace="work/" + s).read_text(encoding="utf-8"))
         assert data["status"] == "pass"
         assert data["head"] == b._heads[_slot_cwd(b, s)]
+        assert data["command"] == f"core-{s}"
     out = capsys.readouterr().out
-    assert "skip(green) 0 · run 2" in out
-    assert "전 슬롯 green" in out
+    assert "skip 0 · run 2" in out
+    assert "· green" in out
+
+
+def test_regression_multi_run_one_unset_slot_runs_nothing(
+        multi_reg_board, monkeypatch, capsys):
+    """M2+ run·한 슬롯이 정하지 않음 → 실행 0회·기록 0개·rc1, 그 슬롯의 정하는 명령을 낸다."""
+    b = multi_reg_board
+    _write_slot_leases(b, "A_1", "B_1", verify={"B_1": None})
+    fake = _install_core(monkeypatch)
+    assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args()) == 1
+    assert fake.calls == []
+    assert not list(pm_paths.home_at(b.REPO).local_dir.glob("regression*.json"))
+    err = capsys.readouterr().err
+    assert "검증 방법을 정하지 않았다(work/B_1)" in err and "pm-config verify r none" in err
+    assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args()) == 1
 
 
 def test_regression_multi_run_one_red_blocks_push(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ run·한 슬롯 red → rc1(push 차단)·종합 메시지에 red 슬롯 명시 (all-or-nothing)."""
+    """M2+ run·한 슬롯 red → rc1·종합 메시지에 red 슬롯 명시 (all-or-nothing)."""
     b = multi_reg_board
-    fake = _FakeRunByCwd({_slot_cwd(b, "B_1"): 1}, default=0)  # B_1 만 red
-    monkeypatch.setattr(subprocess, "Popen", fake)
+    _install_core(monkeypatch, {_slot_cwd(b, "B_1"): 1})
     rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args())
     assert rc == 1
     err = capsys.readouterr().err
-    assert "RED" in err
-    assert "B_1" in err          # 어느 슬롯이 red 인지 명시(디버깅 동선).
-    assert "push 차단" in err
+    assert "RED [B_1@work/B_1]" in err
 
 
 def test_regression_multi_run_check_first_skips_green_runs_missing(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ run·A_1 green 기록(HEAD 일치) → skip, B_1 미기록 → 그 슬롯만 run (재실행 억제)."""
+    """M2+ run·A_1 green 기록(HEAD·명령 일치) → skip, B_1 미기록 → 그 슬롯만 run (재실행 억제)."""
     b = multi_reg_board
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")  # green → skip
-    fake = _FakeRunByCwd({}, default=0)
-    monkeypatch.setattr(subprocess, "Popen", fake)
+    fake = _install_core(monkeypatch)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args())
     assert rc == 0
-    # A_1(green) 재실행 안 함 — B_1 만 pytest.
     assert fake.cwds == [_slot_cwd(b, "B_1")]
-    assert "skip(green) 1 · run 1" in capsys.readouterr().out
+    assert "skip 1 · run 1" in capsys.readouterr().out
 
 
 def test_regression_multi_run_stale_head_reruns(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ run·A_1 플래그 HEAD 가 현 HEAD 와 불일치(stale) → green skip 아님·그 슬롯만 재실행."""
+    """M2+ run·A_1 기록 HEAD 가 현 HEAD 와 불일치(stale) → 그 슬롯만 재실행."""
     b = multi_reg_board
     _seed_slot_flag(b, "A_1", head="OLD_HEAD", status="pass")  # stale (HEAD_A ≠ OLD_HEAD)
     _seed_slot_flag(b, "B_1", head="HEAD_B", status="pass")    # green → skip
-    fake = _FakeRunByCwd({}, default=0)
-    monkeypatch.setattr(subprocess, "Popen", fake)
+    fake = _install_core(monkeypatch)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args())
     assert rc == 0
-    assert fake.cwds == [_slot_cwd(b, "A_1")]   # stale 만 run
-    assert "skip(green) 1 · run 1" in capsys.readouterr().out
+    assert fake.cwds == [_slot_cwd(b, "A_1")]
+    assert "skip 1 · run 1" in capsys.readouterr().out
 
 
 # ── M2+ check: 전 green 통과 · stale/red/missing 차단 (슬롯 명시) ──────────────
 
-def test_regression_multi_check_all_green_passes(multi_reg_board, capsys):
-    """M2+ check·양 슬롯 green 기록(HEAD 일치·pass) → rc0 (pytest 미실행·저비용)."""
+def test_regression_multi_check_all_green_passes(multi_reg_board, monkeypatch, capsys):
+    """M2+ check·양 슬롯 green 기록 → rc0 (명령 미실행)."""
     b = multi_reg_board
+    fake = _install_core(monkeypatch)
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
     _seed_slot_flag(b, "B_1", head="HEAD_B", status="pass")
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args())
     assert rc == 0
-    assert "전 슬롯 green" in capsys.readouterr().out
+    assert fake.calls == []
+    assert "green [A_1@work/A_1, B_1@work/B_1]" in capsys.readouterr().out
 
 
 def test_regression_multi_check_one_stale_blocks_and_names(multi_reg_board, capsys):
-    """M2+ check·A_1 green·B_1 stale(HEAD 불일치) → rc1 + 미검증 슬롯·상태 명시 (push 차단)."""
+    """M2+ check·A_1 green·B_1 stale(HEAD 불일치) → rc1 + 미검증 슬롯·상태 명시."""
     b = multi_reg_board
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
     _seed_slot_flag(b, "B_1", head="OLD", status="pass")   # stale
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args())
     assert rc == 1
-    err = capsys.readouterr().err
-    assert "B_1@work/B_1=stale" in err
-    assert "push 차단" in err
+    assert "B_1@work/B_1=stale" in capsys.readouterr().err
 
 
 def test_regression_multi_check_missing_flag_blocks(multi_reg_board, capsys):
-    """M2+ check·한 슬롯 기록 부재(missing) → rc1 (전 슬롯 green 아니면 차단)."""
+    """M2+ check·한 슬롯 기록 부재(missing) → rc1."""
     b = multi_reg_board
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
-    # B_1 플래그 없음 → missing.
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args())
     assert rc == 1
     assert "B_1@work/B_1=missing" in capsys.readouterr().err
 
 
 def test_regression_multi_check_red_flag_blocks(multi_reg_board, capsys):
-    """M2+ check·한 슬롯 red 기록(HEAD 일치·fail) → rc1 (red 은 green 아님·명시)."""
+    """M2+ check·한 슬롯 red 기록(HEAD·명령 일치·fail) → rc1 + rc 명시."""
     b = multi_reg_board
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
     _seed_slot_flag(b, "B_1", head="HEAD_B", status="fail", rc=1)
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args())
     assert rc == 1
-    assert "B_1@work/B_1=red" in capsys.readouterr().err
+    assert "B_1@work/B_1=red(rc=1)" in capsys.readouterr().err
+
+
+def test_regression_multi_check_skips_none_slots(multi_reg_board, monkeypatch, capsys):
+    """M2+ check·검증 없음(`none`) 슬롯은 판정하지 않고 요약에 따로 적는다."""
+    b = multi_reg_board
+    _write_slot_leases(b, "A_1", "B_1", verify={"B_1": "none"})
+    _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
+    assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args()) == 0
+    assert "검증 없음 [B_1@work/B_1]" in capsys.readouterr().out
 
 
 def test_regression_multi_run_recovers_after_fix(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ run 후 check 일관 — 한 번 red 였던 슬롯이 green 으로 재기록되면 check 가 통과.
-
-    all-or-nothing 의 run→check 사이클: run 이 슬롯별 플래그를 갱신하므로 후속 check 가
-    그 baseline 을 그대로 신뢰한다(per-slot 플래그가 서로 안 덮임).
-    """
+    """M2+ run 후 check 일관 — 한 번 red 였던 슬롯이 green 으로 재기록되면 check 가 통과."""
     b = multi_reg_board
-    # 1) B_1 red 로 run → 차단.
-    monkeypatch.setattr(subprocess, "Popen",
-                        _FakeRunByCwd({_slot_cwd(b, "B_1"): 1}))
+    _install_core(monkeypatch, {_slot_cwd(b, "B_1"): 1})
     assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args()) == 1
     capsys.readouterr()
-    # 2) 고쳐서 전 슬롯 green 으로 재run → 통과.
-    monkeypatch.setattr(subprocess, "Popen", _FakeRunByCwd({}, default=0))
+    _install_core(monkeypatch)
     assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args()) == 0
     capsys.readouterr()
-    # 3) check 가 두 슬롯 green baseline 을 신뢰 → rc0.
-    assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check")) == 0
-    assert "전 슬롯 green" in capsys.readouterr().out
+    assert regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args()) == 0
+    assert "green [" in capsys.readouterr().out
 
 
 # ── ambient env 로 M>1 검사 우회 차단 (codex must-fix·ADR-0040 b-1) ──────────
 # 훅 프로세스가 PM_SESSION_NAME/CLAUDE_SESSION_NAME 을 상속해도 leased ≥2 면 자기 슬롯 단일
-# 경로로 좁혀지지 않는다 — 검사 좁히기는 CLI --session 명시(의도적 조작)만 허용.
+# 경로로 좁혀지지 않는다 — 검사 좁히기는 CLI --task 명시(의도적 조작)만 허용.
 
 def test_regression_multi_check_ignores_env_session(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ check·PM_SESSION_NAME=A_1 상속 + B_1 missing → 전-슬롯 검사 유지·rc1 (env 우회 차단).
-
-    ambient env 세션이 훅에 상속돼도 A_1 단일 경로로 좁혀 B_1 의 missing 을 통과시키지 않는다.
-    """
+    """M2+ check·PM_SESSION_NAME=A_1 상속 + B_1 missing → 전-슬롯 검사 유지·rc1."""
     b = multi_reg_board
-    monkeypatch.setenv("PM_SESSION_NAME", "A_1")   # ambient env — 디스패치 판정서 무시돼야 함
+    monkeypatch.setenv("PM_SESSION_NAME", "A_1")
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
-    # B_1 플래그 없음 → missing.
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args())
     assert rc == 1
     assert "B_1@work/B_1=missing" in capsys.readouterr().err
 
 
 def test_regression_multi_check_ignores_claude_env_alias(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ check·CLAUDE_SESSION_NAME(구 alias) 상속도 동일 — 검사 우회 안 됨 (env 전면 제외)."""
+    """M2+ check·CLAUDE_SESSION_NAME(구 alias) 상속도 동일 — 검사 우회 안 됨."""
     b = multi_reg_board
     monkeypatch.setenv("CLAUDE_SESSION_NAME", "A_1")
     _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _check_args())
     assert rc == 1
     assert "B_1@work/B_1=missing" in capsys.readouterr().err
 
 
 def test_regression_multi_run_ignores_env_session(
         multi_reg_board, monkeypatch, capsys):
-    """M2+ run·PM_SESSION_NAME=B_1 상속 + B_1 red → 전-슬롯 순회·rc1 (env 로 자기 슬롯 우회 안 됨)."""
+    """M2+ run·PM_SESSION_NAME=B_1 상속 + B_1 red → 전-슬롯 순회·rc1."""
     b = multi_reg_board
-    monkeypatch.setenv("PM_SESSION_NAME", "B_1")   # 자기 슬롯으로 좁히려는 env — 무시.
-    fake = _FakeRunByCwd({_slot_cwd(b, "B_1"): 1}, default=0)  # B_1 red·A_1 green
-    monkeypatch.setattr(subprocess, "Popen", fake)
+    monkeypatch.setenv("PM_SESSION_NAME", "B_1")
+    fake = _install_core(monkeypatch, {_slot_cwd(b, "B_1"): 1})
     rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args())
     assert rc == 1
-    # 전-슬롯 순회 — A_1·B_1 둘 다 run 대상(둘 다 missing).
     assert set(fake.cwds) == {_slot_cwd(b, "A_1"), _slot_cwd(b, "B_1")}
     assert "B_1" in capsys.readouterr().err
 
@@ -1940,62 +1841,30 @@ def test_regression_run_explicit_session_narrows_in_multi(
         multi_reg_board, monkeypatch):
     """M2+ 라도 CLI `--task` 명시는 그 task 폴더 단일 경로로 좁힌다 (문서화된 의도적 조작만 허용).
 
-    좁히는 대상은 **디스패치**(전-슬롯 순회 → 실행 1회)다. 실행 위치는 그 task 가 보유한 폴더다
-    (T-0962: `--repo`/`--slot` 은 `--task` 와 함께인 위치 인자일 뿐 정체성이 아니다).
+    실행 위치와 검증 값은 그 task 가 보유한 폴더의 것이다(T-0962: `--repo`/`--slot` 은 `--task` 와
+    함께인 위치 인자일 뿐 정체성이 아니다).
     """
     b = multi_reg_board
-    _write_records(b, {"session": "narrow"}, {"session": "B_1"})
+    _write_slot_leases(b, "narrow", "B_1")
     folder = b.REPO / "work" / "narrow"
     init_git_repo(folder, commit="narrow fixture")
-    (folder / "tests").mkdir(exist_ok=True)
-    # task 폴더 판독(git)은 실제 저장소로 보내고 회귀 실행만 대역이 받는다.
-    real_popen = subprocess.Popen
-    fake = _FakeRun(0)
-
-    def popen(*args, **kwargs):
-        argv = args[0] if args else kwargs.get("args")
-        if isinstance(argv, (list, tuple)) and argv and Path(str(argv[0])).name == "git":
-            return real_popen(*args, **kwargs)
-        return fake(*args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", popen)
+    fake = _install_core(monkeypatch)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args(task="narrow"))
     assert rc == 0
-    # 단일 경로 — 실행 1회(슬롯 순회 아님)·cwd 는 task 폴더·타 슬롯 플래그 없음.
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["kwargs"]["cwd"] == str(folder)
-    assert not (pm_paths.home_at(b.REPO).local_dir / "regression-B_1.json").exists()
-
-
-def test_regression_multi_check_message_carries_rc5_hint(
-        multi_reg_board, capsys):
-    """M2+ check 실패 메시지에 슬롯 rc + rc5 수집0 힌트 (codex sug — 단일-슬롯 진단 균질화)."""
-    b = multi_reg_board
-    _seed_slot_flag(b, "A_1", head="HEAD_A", status="pass")
-    _seed_slot_flag(b, "B_1", head="HEAD_B", status="fail", rc=5)  # red·수집 0
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), argparse.Namespace(action="check"))
-    assert rc == 1
-    err = capsys.readouterr().err
-    assert "B_1@work/B_1=red(rc=5·수집0)" in err
+    assert fake.calls == [(str(folder), "core-narrow")]
+    assert not list(pm_paths.home_at(b.REPO).local_dir.glob("regression-workspace-*.json"))
 
 
 def test_regression_run_explicit_cwd_skips_multi_dispatch(
         multi_reg_board, monkeypatch):
-    """--cwd 핀은 leased ≥2 라도 M>1 all-or-nothing 순회를 건너뛴다(명시 cwd=단일 위치).
-
-    무명시면 전-슬롯 순회(2 subprocess)지만, --cwd 명시면 그 한 경로에서 단일 실행 +
-    공유 회귀 기록(`regression.json`, per-slot 플래그 안 만듦).
-    """
+    """--cwd 는 leased ≥2 라도 순회를 건너뛴다 — 그 슬롯 하나에서 단일 실행 + 공유 기록."""
     b = multi_reg_board
-    override = str(b._proj / "pinned")
-    fake = _FakeRun(0)
-    monkeypatch.setattr(subprocess, "Popen", fake)
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args(cwd=override))
+    fake = _install_core(monkeypatch)
+    rc = regression_cmd.cmd_regression(pm_paths.home_at(b.REPO), _run_args(cwd=_slot_cwd(b, "A_1")))
     assert rc == 0
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["kwargs"]["cwd"] == override
+    assert fake.calls == [(_slot_cwd(b, "A_1"), "core-A_1")]
     assert pm_paths.regression_flag(pm_paths.home_at(b.REPO)).exists()
-    assert not (pm_paths.home_at(b.REPO).local_dir / "regression-A_1.json").exists()
+    assert not list(pm_paths.home_at(b.REPO).local_dir.glob("regression-workspace-*.json"))
 
 
 def test_validate_prefix_rejects_leading_underscore(board):
@@ -2524,17 +2393,3 @@ def test_t0962_session_token_is_not_parsed_as_slot(board, monkeypatch):
     assert regression._test_cmd(pm_paths.home_at(board.REPO), None) == "pytest -q"
     assert ticket_rules._created_by_session("alpha_1") is None
 
-
-def _t0983_complete_fixture_records(board):
-    for row in json.loads(pm_paths.leases_file(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8"))["leases"]:
-        flag = regression_store._regression_flag_for(
-            pm_paths.home_at(board.REPO), row["session"], workspace=row["slot"])
-        if not flag.exists():
-            continue
-        record = json.loads(flag.read_text(encoding="utf-8"))
-        cwd = str(board.REPO / row["slot"])
-        record.setdefault("command", regression._core_command_at(pm_paths.home_at(board.REPO), cwd, row["session"]))
-        record.setdefault("conf_anchor",cwd)
-        record.setdefault("previous_collected",None)
-        record.setdefault("collected",None)
-        flag.write_text(json.dumps(record), encoding="utf-8")

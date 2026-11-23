@@ -847,7 +847,7 @@ def test_dispatch_check_decision_matches_classification():
                  ["reid", "T-0100", "T-0101"], ["idea", "new", "t"],
                  ["prefix", "rename", "AAA", "BBB"]):
         assert _fires(argv), argv
-    for argv in (["regression", "run"], ["regression", "run", "--cmd", "echo ok"]):
+    for argv in (["regression", "run"],):
         assert board_dispatch._resolved_subcommand(board_cmd.build_parser().parse_args(argv)) == "regression"
     for argv in (["list"], ["show", "T-0100"], ["lint"],
                  ["regression", "check"], ["live-test", "check"],

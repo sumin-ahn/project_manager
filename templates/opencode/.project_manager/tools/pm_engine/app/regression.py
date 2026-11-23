@@ -1,23 +1,22 @@
-"""회귀 통과 조건 해소와 판정 (층: app).
+"""회귀 기록의 대상 트리 판정과 기록 일치 판정 (층: app).
 
-테스트 명령·실행 위치 해소, 회귀 명령 실행과 출력 중계, 리뷰 사이클의 수준 낮춤, 스위트 없는 트리 거부, 선언 플랫폼
-실행과 기록 일치 판정(수집수 저장 계약 포함), 슬롯별 회귀 상태 판정을 소유한다.
+대상 트리의 검증 값 해소(`app.verification`)를 회귀 기록에 잇고, 기록 일치 판정(같은 트리·HEAD·명령의
+green), 슬롯별 회귀 상태 판정, 릴리즈 플랫폼 칸 실행과 라이브 시험 기록 판정을 소유한다. 옛 해소
+함수(`_test_cmd`·`_resolve_check_cmd`)는 아직 다른 소비 자리가 부르므로 남는다.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
-import shlex
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from collections.abc import Sequence
 from typing import NamedTuple
 
-from pm_engine.domain import conf_schema, identity_args, shell_policy, ticket_rules
-from pm_engine.infra import areas_store, clock, conf_store, fs, git, lease_store, pm_paths, python_env, regression_store, review_rounds, ticket_store
+from pm_engine.app import verification
+from pm_engine.domain import conf_schema, identity_args, verify_rules
+from pm_engine.infra import areas_store, clock, conf_store, fs, git, lease_store, pm_paths, python_env, regression_store
 
 
 def _active_slot_test_cmd(home, session: str | None = None) -> str | None:
@@ -138,12 +137,11 @@ def _leased_regression_workspaces(home) -> tuple[identity_args.Workspace, ...]:
             raise identity_args.WorkspaceResolutionError(f"회귀 작업공간 역할 오류: {row}")
         if role == "readonly":
             continue
-        session, repo, command = row.get("session"), row.get("repo"), row.get("test_cmd")
-        if (not isinstance(session, str) or not session or not isinstance(repo, str) or not repo
-                or command is not None and (not isinstance(command, str) or command and not command.strip())):
-            raise identity_args.WorkspaceResolutionError(f"회귀 작업공간 소유·repo·명령 오류: {row}")
+        session, repo = row.get("session"), row.get("repo")
+        if not isinstance(session, str) or not session or not isinstance(repo, str) or not repo:
+            raise identity_args.WorkspaceResolutionError(f"회귀 작업공간 소유·repo 오류: {row}")
         identity_args.validate_task_name(session)
-        found.append(identity_args.Workspace(slot, repo, session, command))
+        found.append(identity_args.Workspace(slot, repo, session))
     return tuple(sorted(found, key=lambda ws: ws.slot))
 
 
@@ -190,171 +188,20 @@ def _test_cmd(home, override: str | None, session: str | None = None, *,
 
 
 def _regression_cwd(home, override: str | None = None) -> str:
-    """회귀를 실행할 작업 디렉토리 — 명시 `--cwd` 가 있으면 그것, 없으면 **이 트리**(`REPO`).
-
-    회귀 단위는 push 되는 코드 트리 자신이다. 종전엔 여기서 활성 슬롯 worktree 로 우회했는데,
-    그것은 "PM 홈엔 `tests/` 가 없다"는 증상을 cwd 로 땜질한 것이라 코드가 한 줄도 안 바뀐 PM 홈
-    push 가 슬롯 스위트 전량을 요구했다(채택자 제보). 그 판정은 이제 훅 본문이 push 시점에
-    직접 한다(`pre_push_hook_body` 의 `[ -d tests ]`) — 스위트가 없는 트리는 회귀를 아예 요구하지
-    않으므로 우회할 대상이 없다.
-
-    슬롯 트리를 겨냥해야 하는 구성은 각자 자기 자리에서 해소한다: leased ≥2 순회는
-    `_regression_multi_run`/`_regression_multi_check` 가 `_active_slot_path` 로, 릴리즈 라이브
-    시험은 `_live_test_cwd` 로, 다른 트리를 지목하는 실행은 `--cwd` 로 명시한다.
-    """
+    """회귀 대상 트리 — 명시 `--cwd` 가 있으면 그것, 없으면 이 사본의 PM 홈(`home.root`)."""
     return override or str(home.root)
-
-
-def _ticket_touches(home, tid: str) -> list[str] | None:
-    """회귀 스코프용 티켓 touches — **canonical ID 정확 일치**만 · 확정 실패면 None.
-
-    조회 규칙은 수준 낮춤 판정(`_find_review_ticket`)과 같은 한 지점이다 — 판정은 정확 일치로 하고 스코프는
-    glob 첫 매칭으로 읽으면 두 명령이 서로 다른 티켓을 볼 수 있다(무관 touches 로 좁혀진 '가짜
-    green'). 티켓을 못 찾으면 빈 목록이고, 호출부는 그때 FULL 로 남긴다(좁히는 방향으로는 안
-    틀린다).
-
-    반환 None 은 **스코프를 확정하지 못했다**는 뜻이다 — 손상/비-매핑 frontmatter
-    (`load_ticket_soft` 규약으로 skip)와 형식 불명 touches(`_normalized_touches`)가 같은 기준이고,
-    호출부는 둘 다 FULL 로 남긴다."""
-    found = _find_review_ticket(home, tid)
-    if found is None:
-        return []
-    loaded = ticket_store.load_ticket_soft(home, found[1])
-    if loaded is None:
-        return None
-    return ticket_rules._normalized_touches(loaded[0].get("touches"))
-
-
-def _scope_args(touches: list[str]) -> str:
-    """touches → pytest -k 선택식 (파일 stem 기반). 비면 '' (스코프 없음 = full)."""
-    stems = sorted({Path(t).stem for t in touches
-                    if t.strip() and Path(t).stem not in ("", "__init__")})
-    return f'-k "{" or ".join(stems)}"' if stems else ""
-
-
-# ── 회귀 스테이징 (활성 리뷰 사이클 중 full → targeted 로 수준 낮춤) ──────────────────
-# 리뷰 라운드마다 FULL 회귀를 도는 것이 라운드 비용의 세 번째 요인이었다(실측: 라운드당 full).
-# 리뷰가 아직 닫히지 않은 티켓의 FULL 요청은 그 티켓 touches 로 수준을 낮춘다 — 라운드 중에 필요한
-# 신호는 "내가 건드린 것이 깨졌나"고, 스위트 전체 green 은 **마무리 뒤 한 번**이면 된다.
-#
-# 판정 입력은 additional_reviewer 의 라운드 기록(`.local/review_rounds.json`)뿐이다. 기록을 읽는
-# 규칙은 `review_rounds` 가 소유하고 여기서는 **읽기만** 한다.
-def _find_review_ticket(home, review_ticket: str) -> tuple[str, Path] | None:
-    """리뷰 집계 티켓 이름이 가리키는 티켓의 (status, path) — **canonical ID 정확 일치**만 (아니면 None).
-
-    리뷰 집계 티켓 이름은 자유 문자열이 실사용이다(기록 실측: 티켓 ID 가 아닌 라벨). 그 문자열을 그대로 조회에
-    넘기면 두 가지가 샌다:
-
-      (a) `{이름}-*.md` **prefix glob 의 첫 매칭**은 legacy ID(`T-NNNN`)를 같은 번호로 시작하는
-         prefixed 티켓(`T-NNNN-001-<slug>.md`)에 오인 매칭시킨다 — 무관한 티켓의 touches 로 FULL
-         회귀가 targeted 로 수준이 낮아지면 그 실행은 '가짜 green'이다. 그래서 조회는 공용 정확-일치
-         함수(`find_ticket_exact`)만 쓴다(대체 없음 — 여긴 못 찾으면 FULL 이 안전한 쪽이다).
-      (b) 애초에 티켓 ID 문법(`_is_valid_ticket_id`)이 아닌 라벨은 조회 자체를 생략한다 — glob
-         메타(`*`·`?`·`[`)가 든 이름이 보드를 훑는 것도, 없는 티켓을 매번 찾는 것도 뜻이 없다.
-    """
-    if not ticket_rules._is_valid_ticket_id(review_ticket):
-        return None
-    try:
-        return ticket_store.find_ticket_exact(home, review_ticket)
-    except OSError:
-        return None
-
-
-def _review_ticket_is_claimed(home, review_ticket: str) -> bool:
-    """그 리뷰 집계 티켓 이름이 **현재 claimed 인 티켓**인가 (아니면·못 찾으면 False).
-
-    라운드 기록은 append-only 라 자체 마감 이벤트가 없다 — 반려로 끝난 라운드는 티켓이 done 이
-    된 뒤에도 기록에 그대로 남는다(실측: 마감된 티켓 10건이 '활성'). 마감 신호를 기록에 새로
-    쓰는 대신 **이미 있는 데이터**(보드 티켓 status)를 대조한다: 리뷰 사이클은 그 티켓이 작업 중
-    (claimed)일 때만 살아 있고, done/open/blocked/draft 는 정의상 라운드를 더 돌지 않는다.
-    """
-    found = _find_review_ticket(home, review_ticket)
-    return found is not None and found[0] == "claimed"
-
-
-def _active_review_tickets(home) -> list[str]:
-    """리뷰 사이클이 아직 안 닫힌 리뷰 집계 티켓 이름 (기록 부재/손상이면 빈 목록·fail-soft).
-
-    **미마감 = (그 티켓이 현재 claimed) ∧ (마지막 라운드가 통과 rc 0 이 아님).** 두 조건을 함께
-    쓰는 이유는 각자 못 잡는 게 있어서다: 기록만 보면 done 티켓의 옛 반려가 영원히 수준 낮춤을 유발하고
-    (마감 이벤트 부재), status 만 보면 이미 마무리된 claimed 티켓까지 좁힌다. 기록을 못 읽거나 티켓을
-    못 찾으면 수준을 낮추지 않는다 — 이 판정의 실패가 회귀 통과 조건을 좁히면 안 된다(fail-open 이 안전한
-    방향이다)."""
-    try:
-        data = json.loads(fs.read_text_shared(review_rounds._review_rounds_records(home), encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    active: list[str] = []
-    for review_ticket, entry in sorted(data.items()):
-        if review_ticket == review_rounds._REVIEW_RECORD_SESSION_BUDGET_KEY or not isinstance(entry, dict):
-            continue
-        verdict = review_rounds._last_round_verdict(entry)
-        if verdict is not None and verdict != 0 and _review_ticket_is_claimed(home, review_ticket):
-            active.append(review_ticket)
-    return active
-
-
-def _downgrade_cancelled(review_ticket: str, reason: str) -> tuple[list[str], list[str]]:
-    """수준 낮춤 전체 취소 — 미해소 리뷰 집계 티켓을 식별하는 사유 1줄 + 빈 결과(호출부가 FULL 로 남긴다)."""
-    print(f"regression: 리뷰 집계 티켓 {review_ticket} 의 {reason} — 활성 리뷰 사이클의 수준 낮춤을 취소하고 FULL 로 "
-          "실행합니다 (일부만 돌리면 미해소 리뷰 집계 티켓 범위를 한 번도 돌지 않는 '가짜 green').",
-          file=sys.stderr)
-    return [], []
-
-
-def _review_cycle_downgrade(home) -> tuple[list[str], list[str]]:
-    """활성 리뷰 사이클의 (리뷰 집계 티켓 목록, 그 티켓들의 touches 합집합).
-
-    touches 를 못 얻으면(자유 문자열 리뷰 집계 티켓·ticket 부재) 수준을 낮추지 않는다 — 스코프를 모르는 채
-    좁히면 아무 테스트도 안 도는 '가짜 green'이 된다.
-
-    **확정은 전체 리뷰 집계 티켓 단위다** — 활성 리뷰 집계 티켓 중 하나라도 스코프를 확정하지 못하면 나머지
-    touches 로 일부만 수준을 낮추지 않고 수준 낮춤 자체를 취소한다. 부분 수준 낮춤은 미해소 리뷰 집계 티켓이 건드린
-    범위를 한 번도 돌지 않은 실행에 rc0 을 주는데, 그 green 은 활성 리뷰 집계 티켓 **전부**에 대한
-    통과로 읽힌다(false-green). 확정 실패는 세 가지고 전부 같은 취급이다: 형식 미확정(touches 가
-    리스트[str] 아님)·빈 touches(선언 없음)·티켓 미해소(`_ticket_touches` 가 빈 목록). 사유 1줄을
-    내고 FULL 로 진행한다(넓히는 방향이라 안전하다). 티켓 읽기·파싱 예외는 전파한다."""
-    review_tickets: list[str] = []
-    touches: list[str] = []
-    for review_ticket in _active_review_tickets(home):
-        review_ticket_touches = _ticket_touches(home, review_ticket)
-        if review_ticket_touches is None:
-            return _downgrade_cancelled(
-                review_ticket, "touches 형식을 확정하지 못했습니다 (리스트[str] 아님·손상 frontmatter)")
-        if not review_ticket_touches:
-            return _downgrade_cancelled(
-                review_ticket, "touches 를 확정하지 못했습니다 (빈 선언·티켓 미해소)")
-        review_tickets.append(review_ticket)
-        for touch in review_ticket_touches:
-            if touch not in touches:
-                touches.append(touch)
-    return (review_tickets, touches) if touches else ([], [])
-
-
-def _quarantine_args(home) -> str:
-    """quarantine.txt(있으면)의 test node id 를 --deselect 로. flaky 격리 (full 통과 조건 보호)."""
-    q = home.root / ".project_manager" / "quarantine.txt"
-    if not q.exists():
-        return ""
-    ids = [ln.strip() for ln in fs.read_text_shared(q, encoding="utf-8").splitlines()
-           if ln.strip() and not ln.startswith("#")]
-    return " ".join(f"--deselect {i}" for i in ids)
 
 
 PM_QA_RESULT_PREFIX = "PM_QA_RESULT_V1="
 _PLATFORM_CELL_KEYS = {
     "name", "command", "head", "status", "rc", "collected", "ts",
 }
-_PLATFORM_REGRESSION_KEYS = {
-    "head", "status", "rc", "scope", "collected", "previous_collected",
-    "conf_anchor", "ts", "platforms",
-}
 _PLATFORM_LIVE_TEST_KEYS = {
-    "head", "status", "n", "rc", "scope", "collected", "previous_collected",
-    "conf_anchor", "ts", "platforms",
+    "head", "status", "n", "rc", "conf_anchor", "ts", "platforms",
 }
+# 개발 회귀 core 기록의 키 — 작업공간(슬롯 순회) 기록은 `session` 을 더한다. 키가 다르면(옛 기록의
+# `scope`·`collected`·`previous_collected` 포함) 다시 측정한다.
+_CORE_RECORD_KEYS = {"head", "status", "rc", "conf_anchor", "command", "ts"}
 
 
 class PlatformConfigError(RuntimeError):
@@ -409,9 +256,9 @@ def _platform_marker(stdout: str) -> tuple[dict | None, str | None]:
 def _tee_stream(stream, echo: Callable[[str], None]) -> str:
     """자식 스트림을 줄 단위로 **실시간 echo 하면서 동시에** 전체를 모아 돌려준다.
 
-    수집 증감 표시는 pytest 요약행을 읽어야 해서 출력을 버퍼에 담아야 하는데, 캡처만 하면
-    `git push` 회귀(pre-push 훅)가 수 분 동안 **완전 무출력**으로 멈춰 있는 것처럼 보인다
-    (실측 367s). tee 로 진행을 그대로 흘리면서 파싱용 버퍼를 유지해 둘 다 만족한다.
+    플랫폼 칸은 결과 줄(`PM_QA_RESULT_V1=`)을 읽어야 해서 출력을 버퍼에 담아야 하는데, 캡처만 하면
+    실행이 수 분 동안 **완전 무출력**으로 멈춰 있는 것처럼 보인다(실측 367s). tee 로 진행을 그대로
+    흘리면서 판독용 버퍼를 유지해 둘 다 만족한다.
     스트림 미개방(None)은 빈 문자열.
     """
     if stream is None:
@@ -425,15 +272,13 @@ def _tee_stream(stream, echo: Callable[[str], None]) -> str:
 
 def _run_regression_cmd(cmd: str, cwd: str,
                         env: dict[str, str]) -> tuple[int, str, str]:
-    """회귀 test_cmd 를 실행하고 `(rc, stdout, stderr)` 를 돌려준다 — run 두 경로 공용 단일 지점.
+    """플랫폼 칸 명령을 실행하고 `(rc, stdout, stderr)` 를 돌려준다 (`_run_platform_cells` 전용).
 
-    출력을 버퍼에 담는 이유는 수집 증감 표시가 pytest 요약행을 읽어야 하기 때문이다(별도
-    `--co -q` 재실행 대신 *이미 돈* 실행의 요약을 쓴다·자식 1회). 동시에 `_tee_stream` 으로
-    실시간 echo 해 캡처 이전의 가시성을 그대로 유지한다(무출력 대기 근절).
+    출력을 버퍼에 담는 이유는 칸의 결과 줄(`_platform_marker`)을 읽어야 하기 때문이다. 동시에
+    `_tee_stream` 으로 실시간 echo 해 가시성을 그대로 유지한다(무출력 대기 근절).
 
-    **두 스트림을 분리해 돌려준다** — 요약행 파싱은 **stdout 단독**이어야 한다. pytest 요약은
-    stdout 에만 나오므로, stderr 에 섞인 로그(`3 passed …`)를 합치면 그게 "마지막 요약행"으로
-    뽑혀 수집수가 오염된다(false-green/false-RED 양방향). 재출력·진단은 두 스트림 모두 쓴다.
+    **두 스트림을 분리해 돌려준다** — 결과 줄 판독은 **stdout 단독**이어야 한다. stderr 에 섞인 로그를
+    합치면 결과 줄 판독이 오염된다. 재출력·진단은 두 스트림 모두 쓴다.
     스트림 읽기는 스레드 2개로 동시에 — 한쪽만 읽으면 파이프가 차서 자식이 멈춘다(교착).
     """
     proc = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env,
@@ -558,12 +403,10 @@ def _run_platform_cells(commands: tuple[tuple[str, str], ...], cwd: str,
 
 def _platform_record_problem(data: dict, cwd: str, expected_head: str,
                              commands: tuple[tuple[str, str], ...], *,
-                             session: str | None = None,
-                             live_test: bool = False,
-                             allow_unknown_collection: bool = False) -> str | None:
-    """현재 선언과 저장된 FULL core/platform aggregate의 exact 일치를 검증한다."""
-    expected_keys = set(_PLATFORM_LIVE_TEST_KEYS if live_test else _PLATFORM_REGRESSION_KEYS)
-    if session is not None or (live_test and "session" in data):
+                             session: str | None = None) -> str | None:
+    """라이브 시험 기록(core snapshot + 플랫폼 칸)과 현재 선언의 exact 일치를 검증한다."""
+    expected_keys = set(_PLATFORM_LIVE_TEST_KEYS)
+    if session is not None or "session" in data:
         expected_keys.add("session")
     if set(data) != expected_keys:
         return "aggregate schema mismatch"
@@ -574,25 +417,14 @@ def _platform_record_problem(data: dict, cwd: str, expected_head: str,
     if (not isinstance(data.get("rc"), int) or isinstance(data.get("rc"), bool)
             or data.get("rc") != 0):
         return "aggregate rc mismatch"
-    if data.get("scope") != "full":
-        return "aggregate scope mismatch"
-    collected = data.get("collected")
-    if not (allow_unknown_collection and collected is None) and (
-            not isinstance(collected, int) or isinstance(collected, bool) or collected < 0):
-        return "aggregate collected mismatch"
-    previous = data.get("previous_collected")
-    if previous is not None and (not isinstance(previous, int)
-                                 or isinstance(previous, bool)):
-        return "aggregate previous_collected mismatch"
     if not isinstance(data.get("ts"), str) or not data.get("ts"):
         return "aggregate timestamp missing"
     if session is not None and data.get("session") != session:
         return "aggregate session mismatch"
-    if live_test and "session" in data and (
+    if "session" in data and (
             not isinstance(data.get("session"), str) or not data.get("session")):
         return "aggregate session mismatch"
-    if live_test and (
-            not isinstance(data.get("n"), int) or isinstance(data.get("n"), bool)
+    if (not isinstance(data.get("n"), int) or isinstance(data.get("n"), bool)
             or data.get("n") != LIVE_TEST_RELEASE_PIN):
         return "live-test collection mismatch"
     if data.get("conf_anchor") != os.path.abspath(cwd):
@@ -617,272 +449,109 @@ def _platform_record_problem(data: dict, cwd: str, expected_head: str,
     return None
 
 
-def _core_command_at(home, target_repo: str, session: str | None = None, *,
-                     local_dir: Path | None = None,
-                     workspace: identity_args.Workspace | None = None) -> str:
-    """기록 좌표의 슬롯 대여 기록에서 실제 대상 저장소 행을 선택하고 기존 명령 우선순위를 적용한다."""
-    if workspace is not None:
-        return " ".join(p for p in (_test_cmd(home, None, session=workspace.session, workspace=workspace),
-                                    _quarantine_args(home)) if p)
-    local_dir = local_dir or home.local_dir
-    record_home = local_dir.parent.parent
-    leases = local_dir / "worktree-leases.json"
-    matches = []
-    if leases.exists():
-        try:
-            data = json.loads(fs.read_text_shared(leases, encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return ""
-        rows = data.get("leases", []) if isinstance(data, dict) else []
-        for row in rows if isinstance(rows, list) else []:
-            if (isinstance(row, dict) and row.get("state") == "leased"
-                    and isinstance(row.get("slot"), str)
-                    and os.path.abspath(record_home / identity_args.normalize_slot_value(row["slot"])) == target_repo):
-                matches.append(row)
-    if len(matches) > 1:
-        return ""
-    if matches:
-        row = matches[0]
-        if session is not None and row.get("session") != session:
-            return ""
-        command = row.get("test_cmd")
-        if not command:
-            _header, rows = areas_store._parse_areas(home, record_home / ".project_manager" / "areas.md")
-            matching = [r for r in rows if r.get("repo") == row.get("repo")]
-            if len(matching) > 1:
-                return ""
-            # 실제 task 등록 행만 선택 repo 층을 사용한다. 세션 인자 부재는 task가 아니다.
-            command = (matching[0].get("test_cmd") if matching and (
-                row.get("session") in lease_store.task_names(leases)
-                or matching[0].get("prefix")) else None)
-        command = command or conf_store.local_config(home, record_home).get("test.cmd")
-        return " ".join(p for p in (command or python_env.default_pytest_cmd(),
-                                    _quarantine_args(home)) if p)
-    command = (conf_store.local_config(home, Path(target_repo)).get("test.cmd") if target_repo != str(home.root)
-               else None)
-    return " ".join(p for p in (command or _test_cmd(home, None, session=session),
-                                _quarantine_args(home)) if p)
+class TreeVerification(NamedTuple):
+    """대상 트리의 검증 판정 — `target` None 은 검증 대상 아님(PM 홈이 담은 등록 저장소 없음)."""
+    target: tuple[str, str | None] | None
+    resolved: verify_rules.Resolved | None
 
 
-# 선언 platform aggregate 는 "수집수는 정수" 라는 저장 계약을 갖는다 — 그 검증 불가는 여전히
-# 전용 라벨의 fail 이다(하한과 무관한 기준이라 증감 전환 뒤에도 남는다).
-REGRESSION_RC_UNVERIFIED_COLLECTION = "unverified-collection"  # 수집수를 못 읽어 검증 불가
+def tree_verification(home, tree: str) -> TreeVerification:
+    """대상 트리 `tree` 를 저장소·슬롯에 맞추고 적용 검증 값을 해소한다.
 
-
-def _require_collected_count(rc: int, status: str, collected: int | None, *,
-                             require_collected: bool = False,
-                             ) -> tuple[str, int | str, str]:
-    """선언 platform aggregate 의 "수집수는 정수" 저장 계약 — `(status, 기록 rc, 진단 note)`.
-
-    선언 platform 은 cell 마다 수집수를 대조하므로 core 수집수를 못 읽으면 그 대조가 통째로
-    성립하지 않는다. 그래서 rc0 이라도 파싱 실패면 `fail`(`unverified-collection`)로 기록한다 —
-    경고만 내고 pass 로 기록하면 검증하지 못한 결과가 push 를 통과한다. 비-pytest `test_cmd`
-    (요약행 규약 밖)로 platform 을 쓰려면 요약행 호환 러너가 필요하다(해결 방법을 메시지에 싣는다).
-
-    platform 미선언이면 no-op 이다 — 수집수는 증감 표시에만 쓰이고 아무것도 막지 않는다.
+    `VerifyTargetError`(대상 트리가 아님)와 `VerifyNotationError`(저장된 값의 표기 오류)는 호출자에게 올린다.
     """
-    if rc != 0 or not require_collected or collected is not None:
-        return status, rc, ""
-    return ("fail", REGRESSION_RC_UNVERIFIED_COLLECTION,
-            " · 수집수 파싱 실패 — 선언 platform aggregate 검증 불가"
-            "(요약행 호환 test_cmd 필요)")
+    target = verification.tree_target(home, tree)
+    if target is None:
+        return TreeVerification(None, None)
+    repo, slot = target
+    return TreeVerification(target, verification.resolve(home, repo, slot))
 
 
-def _core_record_problem(home, data: dict, target_repo: str, head: str, *,
-                         session: str | None = None, local_dir: Path | None = None,
-                         release: bool = False,
-                         workspace: identity_args.Workspace | None = None) -> str | None:
-    """신규 flat core를 기존 exact schema 판정에 연결한다. 옛 aggregate는 재측정한다."""
-    if "platforms" in data:
-        return "old aggregate requires core rerun"
-    if "command" not in data:
-        if release:
-            return "core command evidence missing"
-        return None if data.get("status") == "pass" and data.get("head") == head else "core red/stale"
-    command = data.get("command")
-    if not isinstance(command, str) or not command:
-        return "core command missing"
-    if session is None and "session" in data:
-        session = data["session"]
-        if not isinstance(session, str) or not session:
-            return "core session mismatch"
-    if release:
-        status, rc, _note = _require_collected_count(
-            data.get("rc"), data.get("status"), data.get("collected"), require_collected=True)
-        if status == "fail" and rc == REGRESSION_RC_UNVERIFIED_COLLECTION:
-            return REGRESSION_RC_UNVERIFIED_COLLECTION
-    normalized = {k: v for k, v in data.items() if k != "command"}
-    normalized["platforms"] = []
-    problem = _platform_record_problem(
-        normalized, target_repo, head, (), session=session,
-        allow_unknown_collection=not release,
-    )
-    if problem is not None:
-        return problem
-    if release and (not isinstance(data["collected"], int)
-                    or isinstance(data["collected"], bool) or data["collected"] <= 0):
-        return "core collection invalid"
-    if git._git_head_at(target_repo) != head:
-        return "core conf_anchor head mismatch"
-    if command != _core_command_at(home, target_repo, session, local_dir=local_dir, workspace=workspace):
-        return "core command changed"
+def applied_command(resolved: verify_rules.Resolved | None) -> str | None:
+    """적용 값이 명령 실행이면 그 명령, 아니면 None."""
+    if resolved is None or resolved.value is None:
+        return None
+    return resolved.value.command if resolved.value.method == verify_rules.METHOD_COMMAND else None
+
+
+def _core_record_stale(data: dict, tree: str, head: str, command: str, *,
+                       session: str | None = None) -> str | None:
+    """기록이 대상 트리 `tree`·HEAD `head`·명령 `command` 의 것이 아니면 그 사유 (같으면 None)."""
+    expected_keys = set(_CORE_RECORD_KEYS) | ({"session"} if session is not None else set())
+    if set(data) != expected_keys:
+        return "기록 형식이 다르다(옛 기록)"
+    if data.get("conf_anchor") != os.path.abspath(tree):
+        return "다른 트리의 기록"
+    if data.get("head") != head:
+        return f"기록 {str(data.get('head'))[:8]} ≠ HEAD {head[:8]}"
+    if session is not None and data.get("session") != session:
+        return "다른 작업공간의 기록"
+    if data.get("command") != command:
+        return "검증 명령이 바뀌었다"
+    if not isinstance(data.get("ts"), str) or not data.get("ts"):
+        return "기록 시각 없음"
     return None
 
 
-def _regression_rc5_note(rc: int, cwd: str, override: str | None) -> str:
-    """rc5(pytest 수집 0 · "no tests ran") 진단 힌트를 만든다 (rc≠5 면 '').
-
-    "no tests ran"(exit 5)은 pass 로 기록하지 않는다 — 수집 0 은 테스트 루트/cwd 가 어긋났다는
-    신호지 green 이 아니다. 나아가 그 트리에 `tests/` 자체가 없으면 **트리 사실**을 실어 해결 방법까지
-    준다: 회귀는 이 트리에서 돌고(회귀 단위 = push 되는 트리) 다른 트리는 명시로만 지목한다.
-    (종전엔 여기서 '활성 slot lease 미매칭 — 세션 설정 확인'이라 말했다. 회귀 cwd 가 lease/세션을
-    해소하던 시절의 문장이라, 우회가 삭제된 지금은 정상 바인딩된 세션에게도 거짓 안내가 된다.)
-    `override`(명시 `--cwd`/`--task`)면 채택자가 트리를 확정한 것이라 힌트를 붙이지 않는다.
-    """
-    if rc != 5:
-        return ""
-    note = " · 수집 0 — 테스트 루트/cwd 확인"
-    if not override and not (Path(cwd) / "tests").is_dir():
-        note += (f" · 이 트리에 `tests/` 가 없다({cwd} · 분리 구성 PM 홈) — 코드 트리에서 "
-                 "실행하거나 `--cwd <코드 트리 절대경로>`/`--task <task>` 으로 지목하라")
-    return note
+def _core_record_green(data: dict) -> bool:
+    """같은 트리·HEAD·명령으로 확인된 기록이 green(pass · rc 0)인가."""
+    rc = data.get("rc")
+    return data.get("status") == "pass" and isinstance(rc, int) and not isinstance(rc, bool) and rc == 0
 
 
-# ── 스위트 없는 트리의 회귀 요청 = 실행 전 거부 ────────────────────────────
-# 판정 기준은 훅 본문과 같다(그 트리에 `tests/` 가 있는가). 훅이 push 를 가리는 것과 대칭으로,
-# 사람이 직접 부른 `regression run` 도 스위트가 없는 트리에서는 돌지 않는다 — 돌려봐야 홈 루트
-# 재귀 수집(슬롯 스위트 오수집)이나 rc4/rc5 이고, 그 결과가 소비자 없는 홈 플래그에 red 로 남는다.
-_SUITELESS_TREE_REFUSAL = (
-    "regression: 이 트리엔 회귀 스위트가 없다 — {cwd} 에 `tests/` 가 없는데 test_cmd "
-    "`{cmd}` 는 이 트리를 대상으로 삼는다({why}). 코드 트리에서 실행하거나 "
-    "`--cwd <코드 트리 절대경로>` / `--task <task>` 으로 지목하라 (측정·기록 안 함)."
-)
-_SUITELESS_WHY_TARGETS_TESTS = "`tests/` 지목"
-_SUITELESS_WHY_NO_PATH = "수집 경로 미지정 → cwd 재귀 수집"
-
-# pytest 인자 중 **경로로 볼 수 있는 토큰**의 모양 — 옵션 값(`-n 8`·`-k expr`)을 경로로
-# 오인하지 않으려고 세 신호만 본다: 경로 구분자 · `.py` · nodeid(`::`). 이 셋 다 아니면 실재
-# 여부로 한 번 더 본다(`pytest pkg` 같은 디렉토리 인자).
-_PYTEST_PATHLIKE_RE = re.compile(r"[/\\]|\.py$|::")
-
-
-def _pytest_collect_paths(args: Sequence[str], cwd: str) -> bool:
-    """pytest argv 가 **수집 경로를 하나라도 지정**하는지 (아니면 cwd 재귀 수집이다).
-
-    옵션(`-` 로 시작)은 건너뛰고, 남은 토큰 중 경로 모양(`_PYTEST_PATHLIKE_RE`)이거나 그 트리에
-    실재하는 것이 하나라도 있으면 True. 옵션 **값**(`-n 8` 의 `8`·`-k expr` 의 `expr`)은 셋 다
-    아니라 걸러진다 — 값을 경로로 세면 "경로 미지정" 판정이 조용히 무력화된다.
-    """
-    for raw in args:
-        if not raw or raw.startswith("-"):
-            continue
-        if _PYTEST_PATHLIKE_RE.search(raw) or (Path(cwd) / raw).exists():
-            return True
-    return False
-
-
-def _suiteless_tree_refusal(cmd: str, cwd: str, override: str | None) -> str | None:
-    """스위트가 없는 트리의 회귀 요청이면 거부 안내 1줄, 아니면 None (판정만·부작용 0).
-
-    거부는 **세 조건이 모두** 참일 때다:
-      1. 명시 `--cwd`/`--task` 가 **없다** — 명시면 채택자가 트리를 확정한 것이라 존중한다.
-      2. test_cmd 가 pytest 호출이고(`_engine_invocation_details` — git 대상 저장소 가드와 같은
-         정규화) **이 트리를 대상으로 삼는다**. 둘 중 하나면 그렇다:
-           · 상대 `tests/` 지목(`_pytest_targets_tests` — 같은 가드가 쓰는 판정), 또는
-           · 수집 경로 미지정(`_pytest_collect_paths` False) — pytest 가 cwd 를 재귀 수집한다.
-             엔진 기본 대체 test_cmd(`pytest -q`)가 이 갈래다. 스위트 없는 홈에서 이 구성은
-             슬롯 worktree 의 `work/<repo>_<N>/tests/**` 를 잘못된 rootdir 로 긁어 **FULL green
-             기록**을 남겼다(리뷰 실측).
-      3. 그 트리에 `tests/` 가 없다.
-    스위트가 `tests/` 밖이면서 경로를 명시하는 커스텀 test_cmd(`pytest src -q` 등)와 비-pytest
-    test_cmd 는 판정 대상이 아니다(무영향). 판정 불능(따옴표 불균형·pytest 아님)도 거부하지
-    않는다 — 이 검사는 fail-open 이다(실행을 막는 쪽이 아니라 헛도는 실행을 줄이는 쪽).
-    """
-    if override:
-        return None
-    try:
-        argv = shlex.split(cmd)
-    except ValueError:
-        return None
-    details = next(
-        (call for call in shell_policy._engine_invocation_details(cwd, argv) if call.kind == "pytest"),
-        None,
-    )
-    if details is None:
-        return None
-    if shell_policy._pytest_targets_tests(details.args):
-        why = _SUITELESS_WHY_TARGETS_TESTS
-    elif not _pytest_collect_paths(details.args, cwd):
-        why = _SUITELESS_WHY_NO_PATH
-    else:
-        return None
-    if (Path(cwd) / "tests").is_dir():
-        return None
-    return _SUITELESS_TREE_REFUSAL.format(cmd=cmd, cwd=cwd, why=why)
+def _core_record_problem(data: dict, tree: str, head: str, command: str, *,
+                         session: str | None = None) -> str | None:
+    """core 기록이 대상 트리의 HEAD 에서 그 명령으로 잰 green 인지 — 아니면 사유."""
+    stale = _core_record_stale(data, tree, head, command, session=session)
+    if stale is not None:
+        return stale
+    if not _core_record_green(data):
+        return f"RED (rc={data.get('rc')})"
+    if git._git_head_at(tree) != head:
+        return "대상 트리 HEAD 불일치"
+    return None
 
 
 class _SlotRegressionState(NamedTuple):
-    """슬롯 회귀 상태 판정 결과 — 상태 + 진단에 쓰는 기록값(rc·수집수)."""
+    """슬롯 회귀 상태 판정 결과 — 상태 + 기록 rc."""
     state: str                    # green | stale | red | missing
     rc: int | str | None
-    collected: int | None
 
 
-def _regression_slot_state(home, session: str, cwd: str, *,
-                           workspace: identity_args.Workspace | None = None) -> _SlotRegressionState:
-    """슬롯별 회귀 플래그를 읽어 상태를 판정 — (`'green'|'stale'|'red'|'missing'`, rc, 수집수).
+def _regression_slot_state(home, workspace: identity_args.Workspace, command: str) -> _SlotRegressionState:
+    """작업공간 기록을 읽어 상태를 판정한다 (`'green'|'stale'|'red'|'missing'`, rc). 명령은 실행하지 않는다.
 
-    all-or-nothing check-first 의 저비용 판정 (pytest 미실행): per-slot 플래그
-    (`_regression_flag_for(session)`)를 읽고 그 슬롯 worktree HEAD(`_git_head_at(cwd)`·각 슬롯은
-    독립 worktree·독립 commit)와 대조한다. green(HEAD 일치·pass)이면 재실행 skip, 그 외
-    (stale=HEAD 불일치·red=fail·missing=기록없음/손상)는 run 대상. 손상 플래그는 missing 으로 낮춘다
-    (fail-soft — 기록 손상이 회귀해소를 깨면 안 된다·`_regression_slot_state` 는 재실행을 유도).
-
-    rc 는 기록값 그대로다 — 수준을 낮춘 경우 전용 라벨(`unverified-collection`·정수 아님)이라 기록된
-    수집수와 함께 라벨에 사유를 실을 수 있다.
+    green = 같은 트리·HEAD·명령의 pass 기록, red = 같은 트리·HEAD·명령의 fail 기록, stale = 형식·트리·HEAD·
+    명령이 다른 기록, missing = 기록 없음·손상.
     """
+    cwd = str(home.root / workspace.slot)
     base, mode = regression_store._resolve_regression_flag(home, cwd)
     if mode == regression_store._LG_BROKEN:
-        return _SlotRegressionState("red", "broken-sidecar", None)
-    flag = regression_store._regression_flag_for(home, session, local_dir=base.parent,
-                                                  workspace=workspace.slot if workspace is not None else None)
+        return _SlotRegressionState("red", "broken-sidecar")
+    flag = regression_store._regression_flag_for(home, workspace.session, local_dir=base.parent,
+                                                  workspace=workspace.slot)
     if not flag.exists():
-        return _SlotRegressionState("missing", None, None)
+        return _SlotRegressionState("missing", None)
     try:
         data = json.loads(fs.read_text_shared(flag, encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return _SlotRegressionState("missing", None, None)
+        return _SlotRegressionState("missing", None)
     if not isinstance(data, dict):
-        return _SlotRegressionState("missing", None, None)
-    collected = regression_store._flag_collected(data)
-    if workspace is not None and (not data.get("command") or data.get("session") != session
-            or data.get("conf_anchor") != os.path.abspath(cwd)):
-        return _SlotRegressionState("stale", data.get("rc"), collected)
+        return _SlotRegressionState("missing", None)
     current_head = git._git_head_at(cwd)
-    if not current_head or data.get("head") != current_head:
-        return _SlotRegressionState("stale", data.get("rc"), collected)
-    if data.get("status") != "pass":
-        return _SlotRegressionState("red", data.get("rc"), collected)
-    if _core_record_problem(home, data, os.path.abspath(cwd), current_head,
-                            session=session, local_dir=base.parent, workspace=workspace) is not None:
-        return _SlotRegressionState("stale", data.get("rc"), collected)
-    return _SlotRegressionState("green", data.get("rc"), collected)
+    if not current_head or _core_record_stale(data, cwd, current_head, command,
+                                              session=workspace.session) is not None:
+        return _SlotRegressionState("stale", data.get("rc"))
+    if not _core_record_green(data):
+        return _SlotRegressionState("red", data.get("rc"))
+    return _SlotRegressionState("green", data.get("rc"))
 
 
 def _slot_state_label(session: str, state: str, rc: int | str | None) -> str:
-    """미검증 슬롯 라벨 — `<session>=<state>(rc=N·수집0)` (rc None 이면 상태만·codex sug).
-
-    check 실패 메시지에 슬롯별 rc 를 실어 단일-슬롯 진단과 균질화한다 — 특히 rc5(수집 0)는
-    테스트 루트/cwd 결함 신호이므로 힌트를 붙인다(`_regression_slot_state` 가 이미 rc 반환·저비용).
-    선언 platform 의 수집수 검증 불가(`unverified-collection`)도 같은 자리에 사유를 붙인다.
-    """
+    """미검증 슬롯 라벨 — `<session>=<state>(rc=N)` (rc None 이면 상태만)."""
     if rc is None:
         return f"{session}={state}"
-    if rc == REGRESSION_RC_UNVERIFIED_COLLECTION:
-        hint = "·수집수 미확인"
-    else:
-        hint = "·수집0" if rc == 5 else ""
-    return f"{session}={state}(rc={rc}{hint})"
+    return f"{session}={state}(rc={rc})"
 
 
 # ── 릴리즈 라이브 시험 ────────────────────────────────────────
