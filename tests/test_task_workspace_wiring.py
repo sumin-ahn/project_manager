@@ -113,16 +113,15 @@ def _install_fake(board, monkeypatch, fake):
     return fake
 
 
-def _reg_args(task=None, repo=None, slot=None, cmd=None, cwd=None):
-    return argparse.Namespace(action="run", cmd=cmd, cwd=cwd, repo=repo, slot=slot,
-                              task=task, ticket=None, touches=None)
+def _reg_args(task=None, repo=None, slot=None, cwd=None):
+    return argparse.Namespace(action="run", cwd=cwd, repo=repo, slot=slot, task=task)
 
 
 def test_regression_run_task_threads_absolute_cwd_and_surfaces(board, monkeypatch, capsys):
     """--task 로 F6 해소된 슬롯 worktree 절대경로가 (a) subprocess cwd 로 고정·(b) surface 된다."""
     _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), [
         {"slot": "work/A_1", "repo": "A", "session": "job1", "state": "leased",
-         "test_cmd": "pytest -q"},
+         "verify": "command: pytest -q"},
     ])
     target = board.REPO / "work/A_1"
     (target / ".git").mkdir(parents=True)
@@ -133,6 +132,8 @@ def test_regression_run_task_threads_absolute_cwd_and_surfaces(board, monkeypatc
     expected_cwd = str(board.REPO / "work" / "A_1")
     assert fake.calls, "regression subprocess 미기동"
     assert fake.calls[0]["kwargs"]["cwd"] == expected_cwd
+    assert fake.calls[0]["args"][0] == "pytest -q"                  # 슬롯의 적용 검증 값
+    assert json.loads(pm_paths.regression_flag(pm_paths.home_at(board.REPO)).read_text(encoding="utf-8"))["command"] == "pytest -q"
     out = capsys.readouterr().out
     assert f"작업공간(task job1) → {expected_cwd}" in out   # 절대경로 surface
 
@@ -151,7 +152,7 @@ def test_regression_run_task_ambiguous_holding_fails_loud(board, monkeypatch):
 def test_regression_run_task_repo_selects_unique_owned_workspace(board, monkeypatch):
     """task가 다른 repo 슬롯을 여럿 보유해도 repo 유일 선택은 허용한다."""
     _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), [
-        {"slot": "work/A_1", "repo": "A", "session": "job3", "state": "leased", "test_cmd": "pytest -q"},
+        {"slot": "work/A_1", "repo": "A", "session": "job3", "state": "leased", "verify": "command: pytest -q"},
         {"slot": "work/B_1", "repo": "B", "session": "job3", "state": "leased"},
     ])
     (board.REPO / "work/A_1/.git").mkdir(parents=True)
@@ -159,6 +160,13 @@ def test_regression_run_task_repo_selects_unique_owned_workspace(board, monkeypa
     fake = _install_fake(board, monkeypatch, _FakeRun(0, pytest_summary(10)))
     assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(task="job3", repo="A")) == 0
     assert fake.calls[0]["kwargs"]["cwd"] == str(board.REPO / "work/A_1")
+
+
+def test_task_workspace_resolution_returns_only_the_tree(board, monkeypatch):
+    """task 작업공간 해소는 트리 절대경로 문자열 하나다 — 명령은 해소하지 않는다(검증 값은 회귀가 읽는다)."""
+    _t0929_mock_workspaces(board, monkeypatch)
+    tree = task_args._resolve_task_workspace_cwd(pm_paths.home_at(board.REPO), _reg_args(task="main", repo="A", slot=5))
+    assert tree == str(board.REPO / "work/A_5")
 
 
 def test_regression_run_rejects_task_cwd_before_subprocess(board, monkeypatch, tmp_path):
@@ -174,16 +182,31 @@ def test_regression_run_rejects_task_cwd_before_subprocess(board, monkeypatch, t
     assert fake.calls == []
 
 
-def test_regression_run_non_task_cwd_remains_override(board, monkeypatch, tmp_path):
-    """비-task regression run의 명시 --cwd는 기존처럼 그대로 subprocess에 전달된다."""
-    target = tmp_path / "readonly"
-    target.mkdir()
+def test_regression_run_non_task_cwd_remains_override(board, monkeypatch, tmp_path, capsys):
+    """비-task regression run의 명시 --cwd는 대여 행이 있는 슬롯 폴더면 그 폴더에서 그 슬롯 값으로 돈다.
+
+    대여 행이 없는 폴더는 검증 대상 트리가 아니다 — 실행 없이 `[중단]` 과 rc 1.
+    """
+    _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), [
+        {"slot": "work/A_1", "repo": "A", "session": "", "state": "idle", "role": "readonly",
+         "verify": "command: pytest -q"},
+    ])
+    target = board.REPO / "work" / "A_1"
+    target.mkdir(parents=True)
     fake = _FakeRun(0, pytest_summary())
     _install_fake(board, monkeypatch, fake)
 
-    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(cwd=str(target), cmd="pytest -q")) == 0
-
+    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(cwd=str(target))) == 0
     assert fake.calls[0]["kwargs"]["cwd"] == str(target)
+    assert fake.calls[0]["args"][0] == "pytest -q"
+
+    outside = tmp_path / "readonly"
+    outside.mkdir()
+    fake.calls.clear()
+    capsys.readouterr()
+    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(cwd=str(outside))) == 1
+    assert fake.calls == []
+    assert capsys.readouterr().err.startswith("[중단] ")
 
 
 def _lg_args(task=None, repo=None, slot=None, cwd=None):
@@ -540,7 +563,7 @@ def _t0929_mock_workspaces(board, monkeypatch):
         (path / '.git').mkdir()
         (path / 'tests').mkdir()
         rows.append({'slot': f'work/A_{n}', 'repo': 'A', 'session': 'main',
-                     'role': 'work', 'state': 'leased', 'test_cmd': f'pytest -q -k slot{n}'})
+                     'role': 'work', 'state': 'leased', 'verify': f'command: pytest -q -k slot{n}'})
     _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), rows)
     monkeypatch.setattr(git, '_cluster_current_branch', lambda tree: f'task/slot{Path(tree).name[-1]}')
     monkeypatch.setattr(git, '_git_head_at', lambda tree: f'head{Path(tree).name[-1]}')

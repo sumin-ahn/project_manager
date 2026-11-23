@@ -1,4 +1,4 @@
-"""per-repo 테스트/회귀 경로 + cwd 교체 지점 단위 테스트 (T-0058·ADR-0014).
+"""per-repo 테스트/회귀 경로 단위 테스트 (T-0058·ADR-0014).
 
 ADR-0014 의 실 엔진 개조 — multi-PM 모델에서 회귀가 multi-PM 루트(코드 없음)의 단일 `test_cmd` 를
 `cwd=REPO` 로 돌던 갭(spike §8-4 c) 해소. 이 파일이 검증하는 계약:
@@ -7,7 +7,6 @@ ADR-0014 의 실 엔진 개조 — multi-PM 모델에서 회귀가 multi-PM 루�
      구 스키마 `| prefix | area | owner |` 하위호환 (헤더-인식 파서).
   2. **`_test_cmd` per-repo 해소** — 활성 prefix 의 areas.md 행 test_cmd → solo 로 대체
      (local.conf test_cmd → pytest -q).
-  3. **회귀 cwd 교체 지점** `_regression_cwd` — 주입(`--cwd`) 시 그 경로, 미주입 시 REPO.
 
 **hermetic 필수**: board.py 의 경로 전역(`AREAS_FILE`·`LOCAL_CONF`·`REPO` 등)은 import
 시점에 실 repo 절대경로로 고정된다 — tmp 프로젝트로 monkeypatch 재지정해 실 루트의
@@ -1032,28 +1031,6 @@ def test_active_slot_path_non_dict_json_returns_none(board, monkeypatch):
     pm_paths.leases_file(pm_paths.home_at(board.REPO)).parent.mkdir(parents=True, exist_ok=True)
     pm_paths.leases_file(pm_paths.home_at(board.REPO)).write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
     assert regression._active_slot_path(pm_paths.home_at(board.REPO)) is None
-
-
-# ════════════════════════════════════════════════════════════════════════
-# _regression_cwd — cwd 교체 지점 (주입 → REPO 기본 · 슬롯 우회 없음)
-# ════════════════════════════════════════════════════════════════════════
-
-def test_regression_cwd_default_is_repo(board):
-    """미주입+슬롯없음(솔로/multi-PM-미연결) → REPO 기본 (additive·솔로 무변경)."""
-    assert not pm_paths.leases_file(pm_paths.home_at(board.REPO)).exists()
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO)) == str(board.REPO)
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO), None) == str(board.REPO)
-
-
-def test_regression_cwd_injected_path_wins(board):
-    """주입(CLI --cwd·worktree 경로) 시 그 경로를 쓴다."""
-    worktree = str(board._tmp / "work" / "service-a_1")
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO), worktree) == worktree
-
-
-def test_regression_cwd_empty_string_falls_back_to_repo(board):
-    """빈 문자열 주입은 falsy → REPO 로 대체 (교체 지점의 방어적 기본)."""
-    assert regression._regression_cwd(pm_paths.home_at(board.REPO), "") == str(board.REPO)
 
 
 # ════════════════════════════════════════════════════════════════════════

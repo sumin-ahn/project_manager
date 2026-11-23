@@ -19,13 +19,13 @@ audience: pm-internal
 1. 같은 HEAD·명령·작업공간의 완료된 전체 core green이 있으면 재사용한다. 기존 회귀 결과를 확인한다.
 
    ```bash
-   python3 .project_manager/tools/board.py regression check
+   python3 .project_manager/tools/board.py regression check --task <task>
    ```
 
 2. 결과가 없거나 오래됐으면 기존 하네스 백그라운드 기능으로 전체 core를 실행한다. 검증 트리의 코드와 HEAD를 고정하고, 다른 작업 트리의 독립 개발은 계속한다.
 
    ```bash
-   python3 .project_manager/tools/board.py regression run --final
+   python3 .project_manager/tools/board.py regression run --task <task>
    ```
 
 3. task가 작업공간을 여럿 보유하면 회귀 명령에 `--task <task> --repo <repo> --slot <N>`을 붙여 자기 실행 대상을 지정한다. task 귀속과 선택한 HEAD·브랜치·test_cmd를 연결하며, 모호·미소유·idle·쓰기용 readonly 대상은 부작용 전에 거부한다. bootstrap·handoff와 finish는 task 단독 입력을 유지한다.

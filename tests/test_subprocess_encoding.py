@@ -34,6 +34,7 @@ import importlib.util
 import io
 import os
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,8 @@ from _textio import write_lf
 from _engine_tree import engine_python_files
 from pm_engine.infra.harness import contract
 from pm_engine.cli import regression_cmd
-from pm_engine.infra import pre_push_hook, python_env
+from pm_engine.infra import git, pre_push_hook, python_env
+from pm_engine.app import areas_registry
 from pm_engine.app import install_board
 from pm_engine.infra import console
 
@@ -293,78 +295,61 @@ def test_substitution_py_uses_python_when_python3_absent(pm_import, monkeypatch)
     assert sub["{{PY}}"] != "python3"
 
 
-# ── regression_cmd.cmd_regression: pytest 자식에 UTF-8 env 강제 (T-0024) ──────────────
+# ── regression_cmd.cmd_regression: 검증 명령 자식에 UTF-8 env 강제 (T-0024 · T-1070) ─────────
 
 
-class _RcRecorder:
-    """subprocess.Popen 대역 — env kwargs 를 기록하고 returncode 0 을 돌려준다.
+class _RunRecorder:
+    """subprocess.run 대역 — kwargs 를 기록하고 returncode 0·빈 출력을 돌려준다.
 
-    pytest 자식을 실제 기동하지 않고 env 전달만 검증한다. 회귀 러너는 출력을 tee(실시간 echo +
-    캡처)하려고 `Popen` 으로 띄우므로 대역도 스트림 + `wait()` 를 갖춘 프로세스 형태다. 훅 위치
-    권위 해소는 `subprocess.run` 으로 같은 `Popen` 을 지나므로 컨텍스트 관리자·`communicate()`·
-    `poll()` 까지 실물과 같은 모양을 갖춘다(rc 0·빈 출력).
+    검증 명령을 실제 기동하지 않고 env 전달만 검증한다. 검증 명령(`verification.run`)과 훅 위치
+    권위 해소(`git rev-parse --git-path hooks`)가 둘 다 `subprocess.run` 을 지나므로 같은 대역이 받는다.
     """
-
-    class _Proc:
-        args = ()
-        returncode = 0
-
-        def __init__(self):
-            self.stdout = io.StringIO("")
-            self.stderr = io.StringIO("")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            return False
-
-        def communicate(self, input=None, timeout=None):
-            return "", ""
-
-        def poll(self):
-            return 0
-
-        def kill(self):
-            return None
-
-        def wait(self, timeout=None):
-            return 0
 
     def __init__(self):
         self.calls: list[dict] = []
 
     def __call__(self, *args, **kwargs):
         self.calls.append(kwargs)
-        return self._Proc()
+        return types.SimpleNamespace(args=args[0] if args else None, returncode=0, stdout="", stderr="")
 
 
 def _regression_child_call(calls: list[dict]) -> dict:
-    """기록된 자식 호출 중 **회귀 러너의 것**을 고른다 — test_cmd 를 `shell` 로 띄우는 그 자식.
+    """기록된 자식 호출 중 **검증 명령의 것**을 고른다 — 명령을 `shell` 로 띄우는 그 자식.
 
-    `cmd_regression` 진입이 띄우는 자식은 회귀 러너 하나가 아니다: 훅이 순수 해소 위치에 없으면
+    `cmd_regression` 진입이 띄우는 자식은 검증 명령 하나가 아니다: 훅이 순수 해소 위치에 없으면
     훅 위치 **권위 해소**(`git rev-parse --git-path hooks`)가 그 앞에서 돈다. 훅을 안 깐 채택자
-    체크아웃이 정확히 그 구성이라(Windows 실측), 첫 호출을 무조건 회귀 자식으로 보면 가드가
+    체크아웃이 정확히 그 구성이라(Windows 실측), 첫 호출을 무조건 검증 자식으로 보면 가드가
     엉뚱한 자식의 kwargs(`env` 없는 git 질의)를 판정해 상시 red 가 된다.
     """
     shell_calls = [call for call in calls if call.get("shell")]
-    assert len(shell_calls) == 1, f"회귀 자식(shell) 호출을 특정하지 못함: {calls!r}"
+    assert len(shell_calls) == 1, f"검증 명령 자식(shell) 호출을 특정하지 못함: {calls!r}"
     return shell_calls[0]
 
 
 @pytest.mark.parametrize("pre_push_hook_installed", [True, False],
                          ids=["hook-resolved", "hook-unresolved"])
-def test_regression_run_child_forces_utf8_env(board, monkeypatch, tmp_path,
+def test_regression_run_child_forces_utf8_env(monkeypatch, tmp_path,
                                               pre_push_hook_installed):
-    """cmd_regression(run, scoped) 이 pytest 자식 env 에 UTF-8 강제·os.environ 보존.
+    """cmd_regression(run) 이 검증 명령 자식 env 에 UTF-8 강제·os.environ 보존.
 
-    scoped 경로(touches 지정)는 자식 실행 직후 반환 → 플래그 파일/_git_head 미경유.
-    수정 전(env 미전달)에서는 이 단언이 깨진다.
+    대상 트리는 tmp 임베드 형상 PM 홈이다(자기 행 verify `command: <명령>`). 수정 전(env 미전달)에서는
+    이 단언이 깨진다.
 
-    **두 경우를 모두 태운다**: 훅 위치가 순수 해소되는 트리(회귀 자식이 유일한 자식)와, 훅이
+    **두 경우를 모두 태운다**: 훅 위치가 순수 해소되는 트리(검증 자식이 유일한 자식)와, 훅이
     없어 권위 해소 git 질의가 **먼저** 도는 트리(채택자 fresh clone·Windows VM 실측). 후자에서
     가드가 부수 자식을 판정하지 않는지까지 잠근다.
     """
+    root = tmp_path / "home"
+    (root / ".project_manager" / ".local").mkdir(parents=True)
+    (root / ".project_manager" / "areas.md").write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        f"| home |  | {root} |  | me | main |  | me | command: run-checks |\n", encoding="utf-8")
+    (root / ".git").mkdir()          # 훅 위치 판정 대상 트리(권위 해소를 묻는 조건)
+    home = pm_paths.home_at(root)
+    monkeypatch.setattr(areas_registry, "self_repo_git", lambda _home: str(_home.root))
+    monkeypatch.setattr(git, "_git_head_at", lambda _cwd: "deadbeef01234567")
+    monkeypatch.setattr(git, "_git_config_get", lambda _cwd, _key: None)
     if pre_push_hook_installed:
         hooks = tmp_path / "h"
         hooks.mkdir()
@@ -373,15 +358,14 @@ def test_regression_run_child_forces_utf8_env(board, monkeypatch, tmp_path,
     else:
         # 순수 해소가 위치를 확정 못 하는 경우 — 엔진이 git 에 훅 위치를 묻는다(부수 자식).
         monkeypatch.setattr(pre_push_hook, "_pure_hooks_dir", lambda _home: None)
-    rec = _RcRecorder()
-    monkeypatch.setattr(subprocess, "Popen", rec)
+    rec = _RunRecorder()
+    monkeypatch.setattr(subprocess, "run", rec)
     # os.environ 보존 검증용 마커 키.
     monkeypatch.setenv("T0024_SENTINEL", "preserved")
-    args = argparse.Namespace(action="run", cmd=None, ticket=None,
-                              touches="tests/test_subprocess_encoding.py")
-    rc = regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), args)
+    args = argparse.Namespace(action="run", cwd=None, task=None)
+    rc = regression_cmd.cmd_regression(home, args)
     assert rc == 0
-    assert rec.calls, "pytest 자식 subprocess 호출이 일어나지 않음"
+    assert rec.calls, "검증 명령 자식 subprocess 호출이 일어나지 않음"
     # 주입 선-단언 — 의도한 경우가 **실제로** 태워졌는지 먼저 못박는다(경우가 안 서면 가드가
     # 아무것도 시험하지 않는다).
     incidental = [call for call in rec.calls if not call.get("shell")]
@@ -389,8 +373,9 @@ def test_regression_run_child_forces_utf8_env(board, monkeypatch, tmp_path,
         assert incidental == [], f"부수 자식이 없어야 하는 구성인데 떴다: {incidental!r}"
     else:
         assert incidental, "훅 위치 권위 해소(git) 자식이 안 떴다 — 경우가 서지 않음"
-        assert not rec.calls[0].get("shell"), "부수 자식이 회귀 자식보다 먼저여야 경우가 맞다"
+        assert not rec.calls[0].get("shell"), "부수 자식이 검증 자식보다 먼저여야 경우가 맞다"
     child = _regression_child_call(rec.calls)
+    assert child.get("cwd") == str(root)
     env = child.get("env")
     assert env is not None, f"자식에 env 미전달: {child!r}"
     assert env.get("PYTHONUTF8") == "1", f"PYTHONUTF8=1 누락: {env!r}"

@@ -12,8 +12,9 @@ import threading
 from pathlib import Path
 from collections.abc import Sequence
 
+from pm_engine.domain import verify_rules
 from pm_engine.infra import clock, fs, git, regression_store, review_rounds
-from pm_engine.app import regression
+from pm_engine.app import regression, verification
 
 
                            # tests/test_release_cluster.py `_EXPECTED_RELEASE_TESTS` 와 값 공유.
@@ -166,6 +167,23 @@ def _release_core_context(home, flag: Path, cwd: str, session: str | None = None
     return core, target_repo, commands, None
 
 
+def _release_core_problem(home, core: dict, target_repo: str, head: str, *,
+                          session: str | None = None) -> str | None:
+    """core 기록이 그 트리의 현재 검증 명령으로 HEAD `head` 에서 잰 green 인지 — 아니면 사유.
+
+    명령은 core 기록의 대상 트리(`conf_anchor`)를 `verification` 으로 해소한 적용 값이다. 명령 실행이 아니면
+    (정하지 않음·없음·검증 대상 아님) 릴리즈 core 증거가 성립하지 않는다.
+    """
+    try:
+        judged = regression.tree_verification(home, target_repo)
+    except (verification.VerifyTargetError, verify_rules.VerifyNotationError) as exc:
+        return f"core 검증 값 해소 실패: {exc}"
+    command = regression.applied_command(judged.resolved)
+    if command is None:
+        return "core command evidence missing"
+    return regression._core_record_problem(core, target_repo, head, command, session=session)
+
+
 def _release_evidence_problem(home, data: dict, flag: Path, rev: str) -> str | None:
     """저장 snapshot과 현재 A/L/F·core·선언·명령을 재검증한다. 자식은 실행하지 않는다."""
     target_repo, cwd = data.get("conf_anchor"), data.get("cwd")
@@ -184,12 +202,11 @@ def _release_evidence_problem(home, data: dict, flag: Path, rev: str) -> str | N
         return problem
     if current_target_repo != target_repo or not commands or core is None:
         return "release declaration/core missing"
-    problem = regression._core_record_problem(home, core, target_repo, rev, session=data.get("session"),
-                                   local_dir=flag.parent, release=True)
+    problem = _release_core_problem(home, core, target_repo, rev, session=data.get("session"))
     if problem is not None:
         return problem
-    for key in ("scope", "collected", "previous_collected", "command", "conf_anchor", "session"):
+    for key in ("command", "conf_anchor", "session"):
         if data.get(key) != core.get(key):
             return f"core snapshot {key} mismatch"
     normalized = {k: v for k, v in data.items() if k not in {"command", "cwd"}}
-    return regression._platform_record_problem(normalized, target_repo, rev, commands, live_test=True)
+    return regression._platform_record_problem(normalized, target_repo, rev, commands)

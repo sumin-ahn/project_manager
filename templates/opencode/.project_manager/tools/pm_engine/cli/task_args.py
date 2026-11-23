@@ -8,7 +8,7 @@ import argparse
 import sys
 
 from pm_engine.domain import identity_args
-from pm_engine.infra import areas_store, conf_store, git, lease_store, pm_paths, python_env, worktree_git
+from pm_engine.infra import git, lease_store, pm_paths, worktree_git
 
 from typing import Any
 
@@ -49,10 +49,8 @@ def _execution_actor_session_override(home, args: argparse.Namespace) -> str | N
     return None
 
 
-def _resolve_task_workspace_cwd(
-    home, args: argparse.Namespace, *, require_test_cmd: bool = False,
-) -> tuple[str, str | None] | None:
-    """허용된 task 실행 소비의 leased work 트리와 해당 행의 test_cmd를 해소한다."""
+def _resolve_task_workspace_cwd(home, args: argparse.Namespace) -> str | None:
+    """허용된 task 실행 소비의 leased work 트리 절대경로를 해소한다."""
     if not getattr(args, "task", None):
         return None
     if getattr(args, "cwd", None) is not None:
@@ -77,21 +75,7 @@ def _resolve_task_workspace_cwd(
             f"작업 브랜치를 먼저 만든다: {fix} · 이미 있는 브랜치로 옮기려면 "
             f"worktree_pool.py switch {ws.slot} <브랜치>"
         )
-    command = ws.test_cmd
-    if require_test_cmd:
-        command = getattr(args, "cmd", None)
-        if command is None:
-            command = ws.test_cmd
-            if not command:
-                _header, rows = areas_store._parse_areas(home)
-                matching = [row for row in rows if row.get("repo") == ws.repo]
-                if len(matching) > 1:
-                    sys.exit(f"[중단] 선택 repo {ws.repo!r}의 areas.md test_cmd 행이 여럿이라 모호하다")
-                command = (matching[0].get("test_cmd") if matching else None)
-                command = command or conf_store.local_config(home).get("test.cmd") or python_env.default_pytest_cmd()
-        if not isinstance(command, str) or not command.strip():
-            sys.exit(f"[중단] task 선택 작업공간의 test_cmd를 해소할 수 없다: {tree}")
-    return str(tree), command
+    return str(tree)
 
 
 # 귀속 쓰기(new·claim·migrate-identity·unclaim --takeover)에 `--task` 가 없을 때의 중단 문구.
@@ -147,7 +131,7 @@ def _claim_code_tree(home, args: argparse.Namespace) -> str | None:
     """
     if _execution_actor_session_override(home, args) is None:
         return None
-    return _resolve_task_workspace_cwd(home, args)[0]
+    return _resolve_task_workspace_cwd(home, args)
 
 
 def _claim_head_rev(home, args: argparse.Namespace) -> str:

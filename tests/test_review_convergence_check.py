@@ -39,7 +39,6 @@ from pathlib import Path
 
 import pytest
 from pm_engine.infra import review_rounds, ticket_store
-from pm_engine.app import regression
 from pm_engine.domain import review_form
 from pm_engine.infra import pm_paths
 
@@ -901,15 +900,12 @@ def test_prefix_glob_first_match_is_the_reproduced_hazard(tmp_path):
 
 def test_three_ticket_consumers_never_answer_with_a_prefixed_ticket(
         external, tmp_path, monkeypatch):
-    """수준 낮춤 스코프·리뷰 범위·완료 로드가 모두 canonical `T-0036` 을 본다 (오인 0·DoD)."""
+    """리뷰 범위·완료 로드가 모두 canonical `T-0036` 을 본다 (오인 0·DoD)."""
     _coexisting_tickets(tmp_path)
     board = _load("board")
     monkeypatch.setattr(board, "REPO", tmp_path)
     monkeypatch.setattr(external, "REPO", tmp_path)
 
-    # ① 회귀 수준 낮춤 스코프 (board)
-    assert regression._ticket_touches(pm_paths.home_at(board.REPO), "T-0036") == ["src/pay.py"]
-    assert regression._find_review_ticket(pm_paths.home_at(board.REPO), "T-0036")[1].name.startswith("T-0036-본래")
     # ② 리뷰 범위 (추가 리뷰어)
     assert round_store.parse_ticket_touches(pm_paths.home_at(Path(tmp_path).resolve()), "T-0036", ) == ["src/pay.py"]
     # ③ 완료 통과 조건 티켓 로드 (ticket_finish)
@@ -919,7 +915,6 @@ def test_three_ticket_consumers_never_answer_with_a_prefixed_ticket(
     # prefixed 티켓 자신의 조회는 그대로 자기 값을 본다 (좁힘이 정상 조회를 삼키지 않는다).
     assert round_store.parse_ticket_touches(pm_paths.home_at(Path(tmp_path).resolve()), "T-0036-001", ) == ["src/unrelated.py"]
     assert finish_store.get_ticket_touches(finish_home, "T-0036-001") == ["src/unrelated.py"]
-    assert regression._ticket_touches(pm_paths.home_at(board.REPO), "T-0036-001") == ["src/unrelated.py"]
 
 
 def test_missing_ticket_keeps_each_consumer_on_its_own_fail_soft(
@@ -931,7 +926,6 @@ def test_missing_ticket_keeps_each_consumer_on_its_own_fail_soft(
     monkeypatch.setattr(external, "REPO", tmp_path)
     finish_home = pm_paths.home_at(tmp_path)
 
-    assert regression._ticket_touches(pm_paths.home_at(board.REPO), "T-0036-002") == []              # 스코프 없음 = FULL
     assert finish_store.get_ticket_touches(finish_home, "T-0036-002") == []
     with pytest.raises(pm_paths.TargetRepoResolutionError):           # touches 는 fail-loud 유지
         round_store.parse_ticket_touches(pm_paths.home_at(Path(tmp_path).resolve()), "T-0036-002", )
@@ -987,35 +981,6 @@ def test_a_broken_ticket_does_not_hide_the_healthy_one(tmp_path, monkeypatch):
         "---\nid: T-0051\ntouches:\n- src/pay.py\n---\n\n# 본문\n")
 
     assert ticket_store.find_ticket_exact(pm_paths.home_at(board.REPO), "T-0051") == ("claimed", healthy)
-    assert regression._ticket_touches(pm_paths.home_at(board.REPO), "T-0051") == ["src/pay.py"]
-
-
-def test_a_broken_ticket_scope_is_unresolved_not_a_crash(tmp_path, monkeypatch):
-    """손상 티켓의 스코프 조회는 None(확정 실패) — 호출부가 FULL 로 남긴다."""
-    board = _load("board")
-    monkeypatch.setattr(board, "REPO", tmp_path)
-    _write_raw_ticket(tmp_path, "T-0052-x.md", "---\n스칼라\n---\n\n# 본문\n")
-
-    assert regression._ticket_touches(pm_paths.home_at(board.REPO), "T-0052") is None
-
-
-# ══ ⑤ touches 형식 불명 = 수준 낮춤 취소 (T-0605 ③) ══════════════════════════════
-# 스칼라 문자열 touches 를 `list(...)` 로 펴면 문자 목록이 되어 `-k "s or r or c ..."` 같은
-# 오염된 스코프가 선다. 실 frontmatter 로 그 경로를 재현하고 확정 실패(None)를 단언한다.
-
-
-@pytest.mark.parametrize("declaration, expected", [
-    ("touches: src/pay.py", None),                   # 스칼라 문자열 — 문자 스코프 재현
-    ("touches:\n- src/pay.py\n- 3", None),           # 비문자열 원소
-    ("touches:\n- src/pay.py", ["src/pay.py"]),      # 정상(무변경)
-])
-def test_ticket_touches_forces_a_list_of_strings(tmp_path, monkeypatch, declaration, expected):
-    """실 frontmatter 기준 — 리스트[str] 만 스코프가 되고 그 밖은 확정 실패(None)다."""
-    board = _load("board")
-    monkeypatch.setattr(board, "REPO", tmp_path)
-    _write_raw_ticket(tmp_path, "T-0053-x.md", f"---\nid: T-0053\n{declaration}\n---\n\n# 본문\n")
-
-    assert regression._ticket_touches(pm_paths.home_at(board.REPO), "T-0053") == expected
 
 
 # ══ ⑥ 옛 버전 outcome 은 새 기록보다 앞 (T-0605 ⑥) ════════════════════════════

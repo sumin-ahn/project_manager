@@ -33,7 +33,7 @@ from _git_fixture import init_git_repo
 from _slot_seed import SLOT, seed_slot
 from pm_engine.domain import manifest_rules, pytest_report
 from pm_engine.infra import conf_store, git, pm_paths, regression_store, review_rounds, ticket_store
-from pm_engine.app import regression, release
+from pm_engine.app import areas_registry, regression, release
 from pm_engine.domain import review_form, review_state, round_rules
 
 from pm_engine.cli import task_args
@@ -212,14 +212,25 @@ def _chk_args(rev=None):
     return argparse.Namespace(action="check", rev=rev, cwd=None)
 
 
+def _core_verify(home_root: Path, command: str = "core-full") -> None:
+    """core 명령 출처 — PM 홈 자기 행(git 칸 = 홈 절대경로)의 검증 값 `command: <command>`."""
+    (home_root / ".project_manager" / "areas.md").write_text(
+        "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        f"| self |  | {home_root} |  | me | main |  | me | command: {command} |\n",
+        encoding="utf-8")
+
+
 def _platform_conf(live_board, monkeypatch, command="run-windows") -> None:
     """platform 선언을 좌표 둘 다에 깐다 — 홈(기록의 conf_anchor)과 실행 cwd(슬롯 트리).
 
     통과 조건은 platform 증거가 있으면 그 기록의 `conf_anchor`(홈)를, 없으면 실행 cwd(슬롯 대여 기록 행이
     가리키는 작업 폴더)를 선언 좌표로 읽는다. 두 좌표가 갈리는 것이 슬롯 구성의 평시다.
     """
-    text = ("test.cmd=core-full\nqa.platforms=windows\n"
+    text = ("qa.platforms=windows\n"
             f"test.windows.cmd={command}\n")
+    _core_verify(live_board._proj)
+    monkeypatch.setattr(areas_registry, "self_repo_git", lambda home: str(home.root))
     for conf in (pm_paths.home_at(live_board.REPO).local_conf,
                  live_board._proj / SLOT / ".project_manager" / "local.conf"):
         conf.parent.mkdir(parents=True, exist_ok=True)
@@ -236,8 +247,7 @@ def _platform_regression_record(live_board, *, status="pass", head=None,
                                 command="run-windows") -> dict:
     head = head or "cafef00dcafef00d0011223344556677"
     record = {
-        "head": head, "status": status, "rc": 0, "scope": "full",
-        "collected": 3, "previous_collected": None,
+        "head": head, "status": status, "rc": 0 if status == "pass" else 1,
         "conf_anchor": str(live_board._proj.resolve()),
         "ts": "2026-08-28T00:00:00+00:00",
         "command": "core-full",
@@ -582,18 +592,40 @@ def test_declared_platform_red_or_stale_regression_blocks_before_release(
     assert not any(call["kwargs"].get("shell") for call in fake.calls)
 
 
-def test_declared_platform_unverified_core_blocks_before_release(
-        live_board, monkeypatch):
+
+@pytest.mark.parametrize("old_keys", (
+    {"scope": "full", "collected": 3, "previous_collected": None},
+    {"collected": 3},
+))
+def test_declared_platform_old_key_core_record_blocks_before_release(
+        live_board, monkeypatch, capsys, old_keys):
+    """수집 수 키를 가진 옛 core 기록은 릴리즈 증거가 아니다 — 다시 측정 대상(라이브 실행 0)."""
     _platform_conf(live_board, monkeypatch)
-    record = _platform_regression_record(live_board, status="fail")
-    record["rc"] = regression.REGRESSION_RC_UNVERIFIED_COLLECTION
-    record["collected"] = None
+    record = _platform_regression_record(live_board)
+    record.update(old_keys)
     pm_paths.regression_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(record), encoding="utf-8")
     fake = _FakeRun(0, "22 passed in 1.00s")
     monkeypatch.setattr(subprocess, "run", fake)
 
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
     assert not any(call["kwargs"].get("shell") for call in fake.calls)
+    assert "기록 형식이 다르다(옛 기록)" in capsys.readouterr().err
+
+
+def test_declared_platform_core_without_command_value_blocks_before_release(
+        live_board, monkeypatch, capsys):
+    """대상 트리의 적용 검증 값이 명령 실행이 아니면(`none`) core 증거가 성립하지 않는다."""
+    _platform_conf(live_board, monkeypatch)
+    _platform_regression_record(live_board)
+    (live_board._proj / ".project_manager" / "areas.md").write_text(
+        (live_board._proj / ".project_manager" / "areas.md").read_text(encoding="utf-8")
+        .replace("command: core-full", "none"), encoding="utf-8")
+    fake = _FakeRun(0, "22 passed in 1.00s")
+    monkeypatch.setattr(subprocess, "run", fake)
+
+    assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
+    assert not any(call["kwargs"].get("shell") for call in fake.calls)
+    assert "core command evidence missing" in capsys.readouterr().err
 
 
 def test_declared_platform_valid_same_head_core_executes_platform_and_snapshots(
@@ -612,8 +644,7 @@ def test_declared_platform_valid_same_head_core_executes_platform_and_snapshots(
     assert shell_calls[0]["args"][0] == release.LIVE_TEST_CMD
     data = _read_flag(live_board)
     assert set(data) == {
-        "head", "status", "n", "rc", "ts", "scope", "collected",
-        "previous_collected", "conf_anchor", "platforms", "command", "cwd",
+        "head", "status", "n", "rc", "ts", "conf_anchor", "platforms", "command", "cwd",
     }
     assert "platforms" not in regression
     assert len(platform_calls) == 1 and platform_calls[0][0] == "run-windows"
@@ -657,7 +688,7 @@ def test_platform_live_test_check_translates_legacy_conf_key_without_traceback(
 
 
 @pytest.mark.parametrize("damage", (
-    "rc", "scope", "collected-bool", "previous-bad", "timestamp", "schema",
+    "rc", "rc-bool", "command", "timestamp", "schema",
 ))
 def test_declared_platform_corrupt_core_evidence_blocks_record_and_check(
         live_board, monkeypatch, damage):
@@ -667,12 +698,10 @@ def test_declared_platform_corrupt_core_evidence_blocks_record_and_check(
     def corrupt(record):
         if damage == "rc":
             record["rc"] = 7
-        elif damage == "scope":
-            record["scope"] = "targeted"
-        elif damage == "collected-bool":
-            record["collected"] = True
-        elif damage == "previous-bad":
-            record["previous_collected"] = "많음"
+        elif damage == "rc-bool":
+            record["rc"] = False
+        elif damage == "command":
+            record["command"] = "other-core"
         elif damage == "timestamp":
             record["ts"] = ""
         else:
@@ -688,8 +717,9 @@ def test_declared_platform_corrupt_core_evidence_blocks_record_and_check(
     valid = _platform_regression_record(live_board)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 0
     snapshot = _read_flag(live_board)
-    for key in ("scope", "collected", "previous_collected"):
+    for key in ("command", "conf_anchor"):
         assert snapshot[key] == valid[key]
+    assert not {"scope", "collected", "previous_collected"} & set(snapshot)
     corrupt(snapshot)
     pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(snapshot), encoding="utf-8")
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _chk_args(rev=snapshot["head"])) == 1
@@ -1680,10 +1710,17 @@ def test_t0929_selected_workspace_readonly_cwd_reference_preserved(live_board, m
 
 
 # T-0936 릴리즈 플랫폼 실행과 증거 연결
+def _t0936_verify(home_root: Path, value: str) -> None:
+    """대상 트리 `work/declared_1` 의 대여 행(검증 값 `value`)을 쓴다."""
+    leases = home_root / '.project_manager/.local/worktree-leases.json'
+    leases.write_text(json.dumps({'leases': [{'slot': 'work/declared_1', 'repo': 'declared', 'session': '',
+                                              'started': 't', 'state': 'idle', 'verify': value}]}), encoding='utf-8')
+
+
 @pytest.fixture
 def t0936_release(tmp_path, monkeypatch):
     board = _load_board()
-    target_repo = tmp_path / 'declared'; execution = tmp_path / 'release'; home = tmp_path / 'engine'
+    home = tmp_path / 'engine'; target_repo = home / 'work' / 'declared_1'; execution = tmp_path / 'release'
     for tree in [target_repo, execution, home]: (tree / '.project_manager/.local').mkdir(parents=True)
     local = home / '.project_manager/.local'
     for name, value in {'REPO': home}.items():
@@ -1696,10 +1733,11 @@ def t0936_release(tmp_path, monkeypatch):
     monkeypatch.setattr(regression_cmd, "_refuse_release_for_engine_drift", lambda _home, flag, cwd: 0)
     monkeypatch.delenv('PM_SESSION_NAME', raising=False)
     monkeypatch.delenv('CLAUDE_SESSION_NAME', raising=False)
-    (target_repo / '.project_manager/local.conf').write_text('test.cmd=core-full\nqa.platforms=arm,windows\ntest.arm.cmd=arm-full\ntest.windows.cmd=windows-full\n', encoding='utf-8')
+    (target_repo / '.project_manager/local.conf').write_text('qa.platforms=arm,windows\ntest.arm.cmd=arm-full\ntest.windows.cmd=windows-full\n', encoding='utf-8')
+    # core 명령 출처 — 대상 트리(대여 행이 있는 슬롯 `work/declared_1`)의 슬롯 검증 값.
+    _t0936_verify(home, 'command: core-full')
     (home/'.project_manager/local.conf').write_text((target_repo / '.project_manager/local.conf').read_text(encoding='utf-8'), encoding='utf-8')
-    core = {'head':head, 'status':'pass', 'rc':0, 'scope':'full', 'collected':3,
-            'previous_collected':2, 'conf_anchor':str(target_repo), 'command':'core-full', 'ts':'2026-10-02T00:00:00+00:00'}
+    core = {'head':head, 'status':'pass', 'rc':0, 'conf_anchor':str(target_repo), 'command':'core-full', 'ts':'2026-10-02T00:00:00+00:00'}
     pm_paths.regression_flag(pm_paths.home_at(board.REPO)).write_text(json.dumps(core), encoding='utf-8')
     calls = []; live = []
     def platform(command, cwd, env):
@@ -1733,17 +1771,19 @@ def test_t0936_record_executes_platforms_before_live(t0936_release):
     assert f.live[0][0][0]==release.LIVE_TEST_CMD
     snapshot=_read_flag(f.board)
     assert snapshot['conf_anchor']==str(f.target_repo) and snapshot['cwd']==str(f.cwd)
-    assert snapshot['command']=='core-full' and snapshot['collected']==3 and snapshot['previous_collected']==2
+    assert snapshot['command']=='core-full' and not {'scope','collected','previous_collected'} & set(snapshot)
     assert [cell['name'] for cell in snapshot['platforms']]==['arm','windows']
     assert _t0936_check(f)==0
     assert len(f.calls)==2 and len(f.live)==1 and pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).read_bytes()==original
 
 
-@pytest.mark.parametrize('defect', ['missing','red','stale','unknown','zero','bool','command','anchor','schema','other-F','old-aggregate'])
+@pytest.mark.parametrize('defect', ['missing','red','stale','old-key','command','anchor','schema','other-F','old-aggregate','verify-none'])
 def test_t0936_record_rejects_unusable_core_before_children(t0936_release, defect):
     f=t0936_release; core=dict(f.core)
-    changes={'red':('status','fail'),'stale':('head','old'),'unknown':('collected',None),'zero':('collected',0),'bool':('collected',True),'command':('command','old-core'),'anchor':('conf_anchor','relative'),'schema':('extra',1),'old-aggregate':('platforms',[])}
-    if defect in ['missing','other-F']:
+    changes={'red':('status','fail'),'stale':('head','old'),'old-key':('collected',3),'command':('command','old-core'),'anchor':('conf_anchor','relative'),'schema':('extra',1),'old-aggregate':('platforms',[])}
+    if defect=='verify-none':
+        _t0936_verify(f.board.REPO, 'none')
+    elif defect in ['missing','other-F']:
         if defect=='other-F': (f.target_repo/'regression.json').write_text(json.dumps(core),encoding='utf-8')
         pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
     else:
@@ -1772,7 +1812,7 @@ def test_t0936_platform_defects_block_live(t0936_release, monkeypatch, defect):
     assert _t0936_check(f)==1
 
 
-@pytest.mark.parametrize('defect', ['order','add','delete','command','missing-cell','cell-schema','cell-red','cell-not-run','cell-stale','cell-rc-bool','core-scope','core-collected','core-previous','core-command','core-anchor','core-session','current-red','current-stale','current-collected','current-command','current-anchor','rc','pin','rev','command-missing','cwd-relative'])
+@pytest.mark.parametrize('defect', ['order','add','delete','command','missing-cell','cell-schema','cell-red','cell-not-run','cell-stale','cell-rc-bool','core-old-key','core-command','core-anchor','core-session','current-red','current-stale','current-old-key','current-command','current-anchor','current-verify','rc','pin','rev','command-missing','cwd-relative'])
 def test_t0936_check_revalidates_complete_release_evidence(t0936_release, defect):
     f=t0936_release; assert _t0936_record(f)==0
     record=_read_flag(f.board)
@@ -1782,9 +1822,11 @@ def test_t0936_check_revalidates_complete_release_evidence(t0936_release, defect
         if defect=='add': text+='test.extra.cmd=extra-full\n'
         if defect=='command': text=text.replace('windows-full','changed-full')
         (f.target_repo / '.project_manager/local.conf').write_text(text,encoding='utf-8')
+    elif defect=='current-verify':
+        _t0936_verify(f.board.REPO, 'command: changed-core')
     elif defect.startswith('current-'):
         core=dict(f.core); key=defect[8:]
-        key,value={'red':('status','fail'),'stale':('head','old'),'collected':('collected',9),'command':('command','old'),'anchor':('conf_anchor',str(f.cwd))}[key]
+        key,value={'red':('status','fail'),'stale':('head','old'),'old-key':('collected',9),'command':('command','old'),'anchor':('conf_anchor',str(f.cwd))}[key]
         core[key]=value; pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps(core),encoding='utf-8')
     else:
         if defect=='missing-cell': record['platforms'].pop()
@@ -1792,7 +1834,7 @@ def test_t0936_check_revalidates_complete_release_evidence(t0936_release, defect
             key,value={'schema':('extra',1),'red':('status','fail'),'not-run':('status','not-run'),'stale':('head','old'),'rc-bool':('rc',False)}[defect[5:]]; record['platforms'][0][key]=value
         elif defect=='command-missing': record.pop('command')
         else:
-            key,value={'core-scope':('scope','scoped'),'core-collected':('collected',9),'core-previous':('previous_collected',True),'core-command':('command','old'),'core-anchor':('conf_anchor',str(f.cwd)),'core-session':('session','wrong'),'rc':('rc',True),'pin':('n',21),'rev':('head','old'),'cwd-relative':('cwd','relative')}[defect]; record[key]=value
+            key,value={'core-old-key':('collected',9),'core-command':('command','old'),'core-anchor':('conf_anchor',str(f.cwd)),'core-session':('session','wrong'),'rc':('rc',True),'pin':('n',21),'rev':('head','old'),'cwd-relative':('cwd','relative')}[defect]; record[key]=value
         pm_paths.live_test_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps(record),encoding='utf-8')
     count=(len(f.calls),len(f.live))
     assert _t0936_check(f)==1 and count==(len(f.calls),len(f.live))
@@ -1806,7 +1848,8 @@ def test_t0936_release_midrun_drift_stays_red(t0936_release, monkeypatch, phase,
         changed[0]=True
         if drift in ['declaration','command']:
             text=(f.target_repo / '.project_manager/local.conf').read_text(encoding='utf-8')
-            (f.target_repo / '.project_manager/local.conf').write_text(text.replace('arm,windows','windows,arm') if drift=='declaration' else text.replace('core-full','changed-core'),encoding='utf-8')
+            if drift=='declaration': (f.target_repo / '.project_manager/local.conf').write_text(text.replace('arm,windows','windows,arm'),encoding='utf-8')
+            else: _t0936_verify(f.board.REPO, 'command: changed-core')
     monkeypatch.setattr(git,'_git_head_at',lambda cwd: 'NEW' if changed[0] and str(cwd)==str(f.target_repo if drift=='A-head' else f.cwd) and drift.endswith('head') else f.head)
     def platform(command,cwd,env):
         result=f.platform(command,cwd,env)
@@ -1851,8 +1894,8 @@ def test_t0936_readonly_and_engine_root_coordinates(t0936_release, monkeypatch, 
 def test_t0936_legacy_and_old_aggregate_disposition(t0936_release, form):
     f=t0936_release
     if form=='no-platform-legacy':
-        (f.board.REPO/'.project_manager/local.conf').write_text('test.cmd=core-full\n',encoding='utf-8')
-        (f.target_repo / '.project_manager/local.conf').write_text('test.cmd=core-full\n',encoding='utf-8')
+        (f.board.REPO/'.project_manager/local.conf').write_text('',encoding='utf-8')
+        (f.target_repo / '.project_manager/local.conf').write_text('',encoding='utf-8')
         pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
         assert _t0936_record(f)==0 and f.calls==[] and len(f.live)==1 and _t0936_check(f)==0
     elif form in ['aggregate-pass','aggregate-fail']:
@@ -1862,7 +1905,7 @@ def test_t0936_legacy_and_old_aggregate_disposition(t0936_release, form):
         assert _t0936_record(f)==1 and f.calls==f.live==[]
     elif form=='declared-deleted':
         assert _t0936_record(f)==0
-        (f.target_repo / '.project_manager/local.conf').write_text('test.cmd=core-full\n',encoding='utf-8')
+        (f.target_repo / '.project_manager/local.conf').write_text('',encoding='utf-8')
         assert _t0936_check(f)==1
     else:
         pm_paths.live_test_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps({'head':f.head,'status':'pass','rc':0,'n':22,'ts':'now'}),encoding='utf-8')
@@ -1873,7 +1916,7 @@ def test_t0936_legacy_and_old_aggregate_disposition(t0936_release, form):
 def test_t0936_failed_record_invalidates_previous_green(t0936_release, monkeypatch, failure):
     f=t0936_release
     pm_paths.live_test_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps({'head':f.head,'status':'pass','rc':0,'n':22,'ts':'now'}),encoding='utf-8')
-    if failure=='config': (f.target_repo / '.project_manager/local.conf').write_text('test.cmd=core-full\nqa.platforms=windows\n',encoding='utf-8')
+    if failure=='config': (f.target_repo / '.project_manager/local.conf').write_text('qa.platforms=windows\n',encoding='utf-8')
     elif failure=='core': pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
     elif failure=='coordinate': f.core['conf_anchor']='relative'; pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps(f.core),encoding='utf-8')
     else:
@@ -1908,8 +1951,8 @@ def test_t0936_existing_release_guards_precede_platforms(t0936_release, monkeypa
 def test_t0936_readonly_and_engine_root_coordinates_cold_no_platform(t0936_release, monkeypatch):
     f = t0936_release
     pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
-    (f.target_repo / '.project_manager/local.conf').write_text("test.cmd=core-full\n", encoding="utf-8")
-    (f.board.REPO / ".project_manager/local.conf").write_text("test.cmd=core-full\n", encoding="utf-8")
+    (f.target_repo / '.project_manager/local.conf').write_text("", encoding="utf-8")
+    (f.board.REPO / ".project_manager/local.conf").write_text("", encoding="utf-8")
     flag = f.board.REPO / "cold" / ".project_manager" / ".local/live-test.json"
     monkeypatch.setattr(regression_store, "_resolve_live_test_flag", lambda _home, cwd: (flag, regression_store._LG_ENGINE_ROOT))
     assert _t0936_record(f) == 0
@@ -2059,7 +2102,7 @@ def test_t0982_task_workspace_injection_is_not_explicit_cwd(t0982_board, monkeyp
     def resolve(_home,args,**kwargs):
         assert args.cwd is None
         state.tasks.append(args.task)
-        return str(selected),None
+        return str(selected)
     monkeypatch.setattr(task_args,"_resolve_task_workspace_cwd",resolve)
     args = board_cmd.build_parser().parse_args(["live-test","record",*selector])
     assert regression_cmd.cmd_live_test(pm_paths.home_at(state.board.REPO), args) == 0

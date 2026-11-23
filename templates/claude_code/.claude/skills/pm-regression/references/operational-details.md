@@ -17,14 +17,6 @@ regression: pass (rc=0) (직전 13323 · +177 · 1.3% ⚠) @ e4f2436f
 - FULL 통과 조건 기록 한정이다 — `--ticket`/`--touches` 스코프 실행은 기록을 읽지도 쓰지도 않는다.
 - 수집 0(rc=5)은 red다. 개발 core의 비-pytest rc0·수집 미상 동작은 유지한다. 선언 플랫폼이 있는 릴리즈는 core와 플랫폼의 양의 정수 수집수를 요구하며 미검증 결과로 live-test를 통과하지 않는다.
 
-## 티켓별 빠른 루프
-
-구현 중 자기 ticket 관련 테스트만 실행한다(빠른 피드백이며 push 통과 조건 아님).
-
-```bash
-python3 .project_manager/tools/board.py regression run --ticket T-pay-001   # touches → pytest -k
-```
-
 ## red 처리
 
 - 백그라운드 red 알림 → 해당 ticket인지 확인하고 고친다. 이미 done이면 done→open 복구 CLI가 없으므로 follow-up ticket으로 처리한다.

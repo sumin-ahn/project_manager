@@ -1,14 +1,12 @@
 """회귀·라이브 시험 기록 파일 (층: infra).
 
-회귀 기록 쓰기·직전 수집수 승계·차단 기록의 대상 저장소 승계와 기록 경로 해소(보호 훅 engine-root 정렬)를 소유한다.
+회귀 기록 쓰기와 기록 경로 해소(보호 훅 engine-root 정렬)를 소유한다.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import sys
 from pathlib import Path
 
 from pm_engine.domain import identity_args
@@ -16,104 +14,9 @@ from pm_engine.infra import fs, git, pm_paths
 
 
 def _write_regression_flag(flag: Path, record: dict) -> None:
-    """회귀 기록의 **단일 쓰기 지점** — 직전 수집수를 이어 붙이고 원자로 교체한다.
-
-    run 경로(단일-슬롯·M>1 슬롯·platform 유무·실패 조기반환)마다 dict 리터럴을 따로 쓰던 아홉
-    자리를 여기로 모았다. 승계 규칙이 한 자리에만 있어야 경로마다 기준점이 갈리지 않는다.
-
-    승계는 직전 기록의 `collected`(정수일 때)이고, 직전이 정수를 못 담았으면(실패 기록·파싱
-    실패) 그 기록의 `previous_collected` 를 그대로 잇는다 — 안 그러면 실패 한 번에 기준점이
-    영구히 사라진다. 어느 쪽도 없으면 None 이다(0 으로 지어내지 않는다).
-
-    `previous_collected` 는 **항상** 실린다(값이 None 이어도 키는 있다) — platform aggregate 의
-    스키마 완전일치 검사가 키 집합을 그대로 대조한다. `record` 는 제자리에서 갱신되므로
-    호출부가 승계값을 그대로 읽어 증감 문장에 쓴다.
-    """
-    record["previous_collected"] = _previous_collected(flag)
+    """회귀 기록의 **단일 쓰기 지점** — 원자로 교체한다."""
     flag.parent.mkdir(parents=True, exist_ok=True)
     fs.write_json_atomic(flag, record)
-
-
-def _previous_collected(flag: Path) -> int | None:
-    """덮어쓰기 전 기록에서 이어받을 수집수 (없거나 손상이면 None)."""
-    try:
-        data = json.loads(fs.read_text_shared(flag, encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    carried = _flag_collected(data)
-    if carried is not None:
-        return carried
-    inherited = data.get("previous_collected")
-    return inherited if isinstance(inherited, int) and not isinstance(inherited, bool) else None
-
-
-def _flag_conf_target_repo(data: dict, fallback: str | None) -> str | None:
-    """플래그에 기록된 **conf 대상 저장소**(실행 당시 cwd) — 미기록/손상이면 `fallback`.
-
-    선언(test_cmd·platform 목록)은 *실행 트리* 의 것이다. `run --cwd <tree>` 로 핀해 돈 결과를
-    pre-push 훅이 `check`(훅은 `--cwd` 를 못 넘긴다)로 검증할 때 check 가 **자기** cwd 로
-    선언을 재해소하면 실행 때와 다른 local.conf 를 읽는다(false-green/false-RED). 그래서 run 이
-    대상 저장소를 기록하고 check 는 그 대상 저장소로 해소한다. 미기록(옛 플래그)은 호출부 해소값으로 대체.
-    """
-    target_repo = data.get("conf_anchor")
-    return target_repo if isinstance(target_repo, str) and target_repo else fallback
-
-
-def _flag_collected(data: dict) -> int | None:
-    """플래그의 `collected` 를 정수로 정규화 — 손상값(문자열·리스트·bool)은 None.
-
-    None 은 "수집수 모름" 이다 — 증감 문장이 비고(지어내지 않는다) 선언 platform aggregate
-    에서는 검증 불가로 fail 이 된다. 정규화 없이 손상값이 산술에 들어가면 TypeError 로
-    **통과 조건 자체가 죽는다** — 기록 손상이 회귀 해소를 깨면 안 된다는 fail-soft 규율과 같은 기준이다.
-    """
-    value = data.get("collected")
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _flag_blocks_push(data: dict) -> bool:
-    """이 기록이 push 를 막는 상태인가 — fail 기록(RED).
-
-    `check` 의 차단 갈래와 **같은 판정 프리미티브**를 쓴다(판정 두 벌 금지). HEAD 불일치는
-    여기 없다 — 그건 커밋마다 생기는 정상 재실행 사유다.
-    """
-    return data.get("status") != "pass"
-
-
-def _inherit_flag_target_repo(home, default_cwd: str, flag: Path | None = None) -> str:
-    """차단 기록이 있으면 그 기록의 conf 대상 저장소를 이어받는다 — 없으면 `default_cwd`.
-
-    pre-push 훅은 `check || run` 이고 `--cwd` 를 못 넘긴다. 대상 저장소 A(핀된 트리)의 기록으로
-    check 가 RED/stale 을 냈는데 이어지는 재실행이 기본 트리 B 에서 돌면, **B 의 green 이 A 의
-    차단 기록을 덮어** 그대로 push 된다(통과 조건 우회). 그래서 차단 기록의 재실행은 그 기록이
-    가리키는 트리에서 돈다.
-
-    **HEAD-stale 은 이어받지 않는다** — 커밋마다 생기는 정상 재실행이라 여기서 이어받으면
-    릴리즈 때 한 번 쓴 `--cwd <readonly>` 핀이 이후 모든 훅 재실행에 눌러붙는다(그 트리는
-    현 작업 커밋이 아니다). 대상 저장소 디렉토리가 사라졌으면(worktree 정리) 기본 해소로 돌아간다.
-    """
-    flag = flag or pm_paths.regression_flag(home)
-    if not flag.exists():
-        return default_cwd
-    try:
-        data = json.loads(fs.read_text_shared(flag, encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return default_cwd
-    if not isinstance(data, dict):
-        return default_cwd
-    target_repo = _flag_conf_target_repo(data, None)
-    if not target_repo or os.path.abspath(target_repo) == default_cwd:
-        return default_cwd
-    if not _flag_blocks_push(data):
-        return default_cwd
-    if not Path(target_repo).is_dir():
-        print(f"regression: 직전 차단 기록의 대상 저장소({target_repo})가 없어 기본 트리에서 재실행 — "
-              "그 기록은 이 실행 결과로 덮인다.", file=sys.stderr)
-        return default_cwd
-    print(f"regression: 직전 차단 기록의 대상 저장소를 이어받아 실행 → {target_repo} "
-          "(다른 트리 green 으로 덮이는 통과 조건 우회 차단)")
-    return os.path.abspath(target_repo)
 
 
 def _regression_flag_for(home, session: str | None, *, local_dir: Path | None = None, workspace: str | None = None) -> Path:

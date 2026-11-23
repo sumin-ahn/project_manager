@@ -433,7 +433,10 @@ def test_existence_classifier_catches_drift():
 
     # pass — 정상형(placeholder 값 무시·구조만·중첩·positional choices·bracket optional).
     assert check_command(board, _tokenize("claim T-NNNN --repo <repo> --slot <N>")) == []
-    assert check_command(board, _tokenize("regression run --ticket T-pay-001")) == []
+    assert check_command(board, _tokenize("regression run --task <task>")) == []
+    # catch — 지운 회귀 옵션(`--final`·`--ticket`, T-1070)은 미등록 플래그로 잡힌다.
+    assert check_command(board, _tokenize("regression run --final")) == ["미등록 플래그 '--final'"]
+    assert check_command(board, _tokenize("regression run --ticket T-pay-001")) == ["미등록 플래그 '--ticket'"]
     assert check_command(board, _tokenize("show T-NNNN")) == []
     assert check_command(handoff, _tokenize("--task <이름> --user-ack <이름>")) == []
     assert check_command(worktree, _tokenize("sync --slot work/<repo>_<N>")) == []
