@@ -29,6 +29,7 @@
 - `regression run` 의 `--cmd`·`--ticket`·`--touches`·`--final` 을 지웠다(알 수 없는 인자로 거부). 수집 수와 증감 표시, pytest rc 5 처리, `tests/` 없는 트리 거부, 리뷰 사이클 중 범위 좁힘, 직전 차단 기록의 트리 이어받기, 격리 목록(`.project_manager/quarantine.txt`, 출하 사본 삭제)도 없어졌다. pm-qa 스킬의 QA 회귀 줄은 `regression run --task <task>` 다.
 - 선언 플랫폼이 있는 릴리즈(`live-test record`·`check`)의 core 증거는 수집 수 없이 같은 트리·HEAD 에서 그 트리의 적용 검증 명령으로 잰 green 기록이다. `live-test.json` 의 core 사본에서 `scope`·`collected`·`previous_collected` 가 빠졌다. 플랫폼 칸의 수집 수와 라이브 시험 pin 판정은 그대로다.
 - 첫 묶음이 끝나기 전 중간 상태다. PM 홈 pre-push 훅(rev 4)은 아직 `regression run --final` 을 부르므로, `tests/` 가 있는 PM 홈에서 check 가 green 이 아니면 push 가 인자 거부로 막힌다(손으로 `regression run` 을 돌려 green 기록을 만들면 통과한다). 종결·핸드오프·부트스트랩·위임 돌려받기는 아직 옛 값(`test_cmd`, `test.cmd`)을 쓴다.
+- 가드 훅(셸 명령을 검사하는 PreToolUse 훅)의 pytest 규칙을 지웠다. `tests/` 가 없는 PM 홈에서 상대 `tests/` 를 겨눈 pytest 명령(`python3 -m pytest tests/ …`, `py -3 -m pytest …`, `pytest.exe …` 등)을 거부하던 판정과 거부 코드 `pm-home-relative-pytest-tests-missing` 이 없어졌다. 훅은 `pytest` 낱말을 엔진 호출로 읽지 않으므로 `grep -rn pytest tests/` 같은 명령도 더 거부되지 않는다. PM 홈에서 시험 명령을 잘못 실행하면 pytest 자신이 실패한다(`-n` 없이 rc 4 `file or directory not found`, `-n auto` 로 rc 5 `no tests ran`). git 명령 검사, 엔진 호출 검사(상대경로 경고, 슬롯 쪽 사본의 board 쓰기 거부), 파일 삭제 검사는 그대로다.
 
 ### Fixed
 

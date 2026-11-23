@@ -669,15 +669,13 @@ def _shell_simple_command(
 
     engine_calls = []
     for details in shell_policy._engine_invocation_details(".", command):
-        unresolved_script = bool(
-            details.script is not None and shell_policy._unexpanded_shell_parameters(details.script)
-        )
+        unresolved_script = bool(shell_policy._unexpanded_shell_parameters(details.script))
         certain = (
             not details.quoted and (globally_certain or unresolved_script)
             and cwd_certain and len(target_repos) == 1
         )
         # 판정은 이 호출의 표지 낱말부터 다시 읽는다(앞 낱말과 다른 표지가 섞이지 않게).
-        argv = (details.script or details.kind, *details.args)
+        argv = (details.script, *details.args)
         engine_calls.extend(
             shell_policy._ShellGitInvocation(str(target_repo), argv, certain, certain)
             for target_repo in sorted(target_repos, key=str)
@@ -751,7 +749,6 @@ def _shell_reading(
     prefilter = shell_policy._git_prefilter_text(command)
     engine_candidate = (
         re.search(r"\.project_manager[\\/]+tools[\\/]+", prefilter) is not None
-        or re.search(r"(?<![A-Za-z0-9_.-])pytest(?:\.exe)?(?=\s|$)", prefilter, re.IGNORECASE) is not None
         or shell_policy._persistent_cd_prefilter(prefilter)
     )
     removal_candidate = any(

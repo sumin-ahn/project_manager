@@ -214,10 +214,9 @@ def _engine_other_copy(cwd_root: Path | None, script_root: Path, script_identity
     return None
 
 def judge_engine_invocation(cwd: str, argv: list[str], *, runner: Any=subprocess.run) -> dict[str, str]:
-    """엔진/pytest 호출의 사본·소유 대상 저장소를 판정한다.
+    """엔진 호출의 사본·소유 대상 저장소를 판정한다.
 
-    deny는 PM 홈에 대상 ``tests/``가 없는 pytest 호출과 non-PM 엔진 사본의 board
-    mutation 두 기준뿐이다. 상대 엔진 경로는 실행 사본의 절대경로와 반대편 사본의
+    deny는 non-PM 엔진 사본의 board mutation 하나뿐이다. 상대 엔진 경로는 실행 사본의 절대경로와 반대편 사본의
     도구 파일 sha256 비교를 warn으로 주입한다. sha 가 다를 때만 ``_engine_copy_freshness``
     가 방향(어느 사본이 뒤졌는지)을 worktree git 상태로 1회 판정하며, 판정이 서지 않으면
     단정하지 않는다.
@@ -226,13 +225,8 @@ def judge_engine_invocation(cwd: str, argv: list[str], *, runner: Any=subprocess
     identity, cwd_root, cwd_pm_home = _git_target_repo_identity(cwd_path, runner=runner)
     calls = shell_policy._engine_invocation_details(cwd, argv)
     if not calls:
-        return {'verdict': 'ok', 'cwd_identity': identity, 'reason': '엔진/pytest 호출이 아님'}
+        return {'verdict': 'ok', 'cwd_identity': identity, 'reason': '엔진 호출이 아님'}
     details = calls[0]
-    if details.kind == 'pytest':
-        if identity == 'pm-home' and shell_policy._pytest_targets_tests(details.args) and (not (cwd_path / 'tests').is_dir()):
-            return {'verdict': 'deny', 'cwd_identity': identity, 'code': 'pm-home-relative-pytest-tests-missing', 'reason': 'PM 홈 cwd에서 pytest tests/를 실행하려 하나 cwd의 tests/ 디렉터리가 실재하지 않음 — 작업 폴더의 시험 경로를 절대경로로 적어 다시 실행하라'}
-        return {'verdict': 'ok', 'cwd_identity': identity, 'reason': 'pytest 호출은 PM 홈 tests/ 대상 저장소 오인 패턴이 아님'}
-    assert details.script is not None
     script_path = _engine_script_path(cwd_path, details.script)
     if script_path is None:
         unexpanded = shell_policy._unexpanded_shell_parameters(details.script)
@@ -287,7 +281,7 @@ def _bootstrap_task_calls(parsed: shell_policy._ShellParseResult) -> list[tuple[
     calls: list[tuple[Path | None, str]] = []
     for call in parsed.engine_invocations:
         details = shell_policy._engine_invocation_details(call.cwd, call.argv)[0]
-        if not call.certain or details.kind != 'engine' or (Path(details.script).name != 'pm_bootstrap.py'):
+        if not call.certain or (Path(details.script).name != 'pm_bootstrap.py'):
             continue
         task = shell_policy._bootstrap_task_argument(details.args)
         if task is None:
