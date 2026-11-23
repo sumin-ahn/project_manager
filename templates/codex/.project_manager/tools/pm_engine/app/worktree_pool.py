@@ -210,12 +210,6 @@ def remove_slot(home,
          슬롯 수명과 무관한 브랜치다(`_UNRECORDED_PRESERVED_REASONS`).
       기록 엔트리 제거 — `add` 가 빈 번호를 **재사용**(번호 skip footgun 종결·이 티켓 핵심).
 
-    ⚠️ **보존 브랜치 상호작용**: 합쳐지지 않았거나 판정할 수 없어 전용
-    브랜치 `<repo>_<N>` 를 보존하면, 나중에 같은 번호의 슬롯을 재생성할 수 없다(`-b <repo>_<N>`
-    대상 브랜치가 이미 존재). create_slot 은 이를 **선-검출해 fail-loud**(`SlotBranchExists`) —
-    정확한 원인(브랜치 잔존) + 두 갈래(그 브랜치 정리[머지/삭제] 후 새 슬롯 재생성 / 다른 슬롯에서
-    `switch` 로 그 브랜치를 재개·리셋 없음)를 안내한다. 데이터 유실 없음.
-
     **트리 실재는 파일시스템이, 등록은 git 이 답한다** — 지울 디렉터리가 있는지는 fs 가
     유일한 진실이라 주입 runner 여부와 무관하게 본다(hermetic 테스트도 슬롯 디렉터리를 세운다).
     `cmd_release`/`cmd_worktree_prune_stale` 패턴대로 `git_runner` 주입으로 실 git 없이 연결을
@@ -336,24 +330,22 @@ def create_slot(home,
       1. **bare 부재 가드** — `.repos/<repo>.git` 가 없으면 `BareRepoMissing` raise(multi-PM
          worktree 침묵 대체 금지).
       2. 다음 슬롯 번호 결정(`<repo>_<N>`·기존 번호 회피).
-      3. `git worktree add --no-track -b <repo>_<N> <path> <ref>` — **`.repos/<repo>.git` bare
+      3. `git worktree add --detach [--no-checkout] <path> <ref>` — **`.repos/<repo>.git` bare
          컨텍스트**에서 실행해 슬롯이 그 family repo 의 worktree 가 되게 한다. 먼저 `git fetch
-         origin`(best-effort) 후 슬롯 브랜치 `<repo>_<N>` 를 *`origin/<base>` 최신에서 파생*한다.
+         origin`(best-effort) 후 슬롯을 *`origin/<base>` 최신 커밋에서 브랜치 없이* 시작한다.
          repo 등록 base(areas.md·`pm-config worktree add` 가 전달)에서 일관되게 따게 한다 — bare
          HEAD 가 아닌 의도한 base(develop 등). fetch 실패/origin ref 미해소면 로컬 `<base>`(동결
-         head) 대체(refspec 은 origin/* 만 갱신·로컬 heads 는 동결·fail-soft). `--no-track` = 슬롯
-         브랜치에 origin/<base> upstream 자동설정 억제(슬롯=작업스트림).
-         add 직후 **부모 기록** — `<repo>_<N>` 의 부모 = base, 갈라진 커밋 = 파생 ref 의 커밋
-         (`record_branch_parent`). 실패는 아래 롤백을 탄다.
+         head) 대체(refspec 은 origin/* 만 갱신·로컬 heads 는 동결·fail-soft). 작업·readonly·지정
+         폴더 슬롯 모두 같은 형태이고 브랜치와 `branch.*` 설정을 만들지 않는다 — 작업 브랜치는
+         `pm-config task branch`·`switch` 가 만든다(`--no-checkout` 은 지정 폴더 슬롯만).
       4. submodule init — `git worktree add` 는 submodule 자동 init 안 함 → `git submodule update --init --recursive --force`(슬롯 worktree cwd).
          `--force` 는 worktree+submodule edge(bare 에서 만든 fresh 슬롯)서 plain `--init` 이
          체크아웃 못 하는 상태를 강제 init — fresh 슬롯이라 잃을 로컬 변경 0.
       5. 기록 엔트리 확정(위 세 갈래 — task 명의 leased · readonly 무소유 leased · 그 밖 idle).
 
     **`readonly=True`**: research 전용 read-only 공유 슬롯을 만든다 —
-    슬롯 전용 브랜치를 파지 않고 `git worktree add --detach <path> <base sha>` 로 **detached
-    HEAD** 로 만든다(`git worktree add <path> main` 은 같은 브랜치를 두 worktree 가
-    점유 못 해 `fatal: 'main' is already used by worktree at …` 로 죽는다 → `--detach` 필수).
+    작업 슬롯과 같은 `--detach` 생성이고(`git worktree add <path> main` 은 같은 브랜치를 두
+    worktree 가 점유 못 해 `fatal: 'main' is already used by worktree at …` 로 죽는다) 차이는 기록이다.
     `base` = released `main` 의 기준면(문서 검증 기준·released 지점). lease 는 `role="readonly"`·
     **session 없음**(공유 자산·배타 대여 안 함)·alloc/release 대상 제외(공유가 정상).
     브랜치가 없으므로 따라갈 부모 브랜치는 git 상태 기록(`lease.git.base`)에 적는다(refresh 가 그 최신으로 이동).
@@ -377,7 +369,7 @@ def create_slot(home,
         )
     if not base:
         raise ValueError(
-            f"create_slot: repo {repo!r} 등록에 base 브랜치가 없다 — 슬롯 브랜치를 어느 부모에서 팔지 "
+            f"create_slot: repo {repo!r} 등록에 base 브랜치가 없다 — 슬롯을 어느 커밋에서 시작할지 "
             "정할 수 없다. areas.md 의 그 repo base 를 채운 뒤 다시 실행하라."
         )
     sess = owner_task or ""
@@ -431,24 +423,11 @@ def create_slot(home,
         # 실패면 지울 worktree 가 없어 remove 를 안 부른다.
         worktree_created = False
         try:
-            # prep(선-검출·fetch/show-ref·fork 해소·부모 기록)은 bare 컨텍스트 **capture 러너** —
+            # prep(fetch/show-ref·폴더 검사)은 bare 컨텍스트 **capture 러너** —
             # fetch out 을 경고 detail 로 쓰고 rc 로 origin 해소를 판정한다(짧은 로컬 op·인터랙티브
             # 아님). worktree add *자체* 만 아래서 console-visible 러너로 실행한다. 주입된
             # git_runner(mock)면 그대로(DI 교체 지점).
             prep_runner = git_runner or worktree_git._real_git_runner(bare)
-            slot_branch = f"{repo}_{n}"
-            # 슬롯 전용 브랜치 `<repo>_<N>` 선-검출 (결정 (b)) — 작업 슬롯은 그 브랜치를 판다.
-            # 미머지-보존 브랜치(작업 유실 방지로 보존)가 잔존하면 `worktree add` 가
-            # `fatal: a branch named '<repo>_<N>' already exists`(rc≠0)로 죽는다 — 슬롯번호 병합
-            # (기록∪git-worktree)은 **worktree 없이 잔존하는 브랜치**를 못 본다(브랜치 쪽은
-            # 슬롯번호 쪽과 독립). 여기서 선-검출해 정확한 원인+두 갈래를 fail-loud 로 준다(오귀인
-            # orphan-worktree 진단 제거). try 안에서 raise → 아래 `except` 가 provisional lease 를
-            # 롤백한다(worktree_created=False 라 롤백할 worktree 는 없음·중단-안전). 검출은
-            # `_slot_branch_exists`(color-safe `--format=%(refname:short)`·splitlines 정확-일치·rc 무시 —
-            # 평문 `branch --list` 는 `color.branch=always` 서 ANSI 오염·rc 기반은 주입 runner generic
-            # 대체 rc0 오탐).
-            if not readonly and worktree_git._slot_branch_exists(prep_runner, slot_branch):
-                raise worktree_records.SlotBranchExists(slot, slot_branch, base)
             # base 파생 — 슬롯을 *origin 최신*에서 시작한다. refspec
             # (`+refs/heads/*:refs/remotes/origin/*`)은 origin/* 만 갱신하고 로컬 `refs/heads/<base>`
             # 는 clone 시점 동결이라, 로컬 base 에서 파면 슬롯이 origin 보다 stale 하게 시작한다.
@@ -457,7 +436,7 @@ def create_slot(home,
             #     (worktree add 핵심 부작용 보존·`_set_bare_fetch_refspec` fail-soft 규율과 일치).
             #   - 파생 기준 ref = fetch 성공 + `refs/remotes/origin/<base>` resolvable → `origin/<base>`
             #     (fetch 로 갱신된 최신), 아니면 로컬 `<base>`(대체). 로컬 `refs/heads/<base>` 동결은
-            #     손대지 않는다(pool 슬롯은 자기 슬롯 브랜치를 파므로 로컬 base 직접 체크아웃 안 함·
+            #     손대지 않는다(pool 슬롯은 브랜치 없이 시작하므로 로컬 base 직접 체크아웃 안 함·
             #     fast-forward 는 범위 밖·리스크 회피).
             ref = base
             rc, out = prep_runner(["fetch", "origin"])
@@ -467,7 +446,7 @@ def create_slot(home,
                             f"`{lease_store._runtime_skill_entry('pm-worktree')} refresh` 로 최신 released tip "
                             "으로 갱신하라 (fail-soft).")
                 else:
-                    tail = "에서 슬롯을 판다 — 네트워크 복구 후 새 슬롯은 origin 최신에서 시작한다 (fail-soft)."
+                    tail = "에서 슬롯을 시작한다 — 네트워크 복구 후 새 슬롯은 origin 최신에서 시작한다 (fail-soft)."
                 print(
                     f"[경고] `git -C {bare} fetch origin` 실패 (rc={rc}): {str(out).strip()[:200]}\n"
                     f"  {worktree_records._frozen_fallback_label(base)}{tail}",
@@ -488,23 +467,13 @@ def create_slot(home,
             # worktree add 는 `.repos/<repo>.git` bare 컨텍스트에서 — 슬롯이 그 family repo 의
             # worktree 가 되게 한다. bare repo 도 `git -C <bare> worktree add <abs
             # path>` 가 동작한다(슬롯 path 는 절대).
-            if readonly:
-                # readonly 공유 슬롯 — 슬롯 전용 브랜치를 파지 않고 **detached HEAD**
-                # 로 만든다. 같은 브랜치(main 등)를 두 worktree 가 점유 못 하는 git 제약을
-                # detached 로 우회하고, 부수효과로 브랜치 미점유·실수 커밋이 브랜치를 안 움직여 피해가
-                # 국소화된다(submodule pin=detached 모델과 같은 구조).
-                add_argv = ["worktree", "add", "--detach", str(path), ref]
-            else:
-                # 슬롯 전용 브랜치 `<repo>_<N>` 를 파생 ref 에서 판다. `add <path> <ref>` 가 아니라
-                # `-b`(브랜치 생성)인 이유: ref 만 주면 detached 거나 base 브랜치 자체에 붙어 슬롯 작업이
-                # base 를 오염한다. **`--no-track` 필수**: remote-tracking ref(origin/<base>)에서 `-b` 로
-                # 브랜치를 파면 git 기본 `branch.autoSetupMerge=true` 가 그 슬롯 브랜치에 upstream 을
-                # *자동* 설정한다(A_1@{upstream}=origin/<base>·`git status`/무인자 `git pull` 이 슬롯 작업을
-                # base 에 묶음). `--no-track` 으로 그 자동설정을 억제한다(로컬 <base> 대체 경로에서도
-                # 안전 — no-op·codex 리뷰가 찾은 결함).
-                add_argv = ["worktree", "add", "--no-track", "-b", slot_branch, str(path), ref]
-                if folders is not None:
-                    add_argv.insert(2, "--no-checkout")
+            # 모든 슬롯(작업·readonly·지정 폴더)은 브랜치 없이(**detached HEAD**) 시작한다. 같은
+            # 브랜치(main 등)를 두 worktree 가 점유 못 하는 git 제약을 피하고, 슬롯이 브랜치를 만들지
+            # 않으므로 제거 뒤 남는 슬롯 이름 브랜치·`branch.*` 설정이 없다. 작업 브랜치는
+            # `pm-config task branch`·`switch` 가 만든다(그 전의 커밋은 pre-commit 훅이 거부).
+            add_argv = ["worktree", "add", "--detach", str(path), ref]
+            if folders is not None:
+                add_argv.insert(2, "--no-checkout")
 
             # worktree add *자체* 는 **console-visible(인터랙티브) 러너**로 실행한다. 대형 repo 의
             # full checkout(로컬 bare→worktree·느린 디스크/VPN/Windows)이 옛 captured 120s 에 false-kill
@@ -529,42 +498,23 @@ def create_slot(home,
                 # 병합 후 나타난 orphan·수동 add 잔존이 `add` 를 "already exists" 로 죽일 수 있다.
                 # out 문자열(captured/injected) 또는 실 git worktree 목록(인터랙티브는 out 이 콘솔 직행이라
                 # 실측)에 이 슬롯 경로가 이미 등록됐으면 orphan 정리 경로를 안내한다.
-                #
-                # ⚠️ **오귀인 정정**: `git worktree add` 의 "already exists" 는 두 원인이 있다 —
-                # (1) worktree **경로** 잔존(orphan·이 블록의 대상), (2) 슬롯 전용 **브랜치**(`<repo>_<N>`)
-                # 잔존(`a branch named '<repo>_<N>' already exists`·미머지-보존 브랜치). 옛 코드는 "already
-                # exists" 부분매치만 보아 (2)를 (1)로 **오귀인**해 orphan 정리 안내를 냈다. 위
-                # 선-검출(SlotBranchExists)이 (2)를 먼저 잡지만, 여기서도 브랜치-존재 에러를 orphan 으로
-                # 낚지 않게 원인을 분리 판정한다(클래스-fix·남은/미래 경로 방어).
-                out_l = str(out).lower()
-                branch_exists_err = "a branch named" in out_l and "already exists" in out_l
-                branch_hint = ""
                 orphan_hint = ""
-                if branch_exists_err:
-                    branch_hint = (
-                        f"슬롯 전용 브랜치 `{repo}_{n}` 가 이미 존재한다(미머지-보존 브랜치 잔존 가능성·"
-                        f"remove_slot) — 사용자가 터미널에서 그 브랜치를 정리(머지 또는 폐기 — 세션의 손 git "
-                        f"브랜치 삭제는 가드가 거부한다) 후 새 슬롯 재생성하거나, 미머지 작업을 이어가려면 다른 슬롯에서 "
-                        f"`switch <slot> {repo}_{n}` 로 전환해 재개하라(리셋 없음). "
+                already = "already exists" in str(out).lower()
+                if not already:
+                    already = any(
+                        w.slot == slot for w in worktree_git.list_git_worktrees(home, repo, git_runner=git_runner)
                     )
-                else:
-                    # worktree-path orphan — (브랜치 아닌) "already exists" 또는 실 git worktree 목록에 슬롯 등록.
-                    already = "already exists" in out_l
-                    if not already:
-                        already = any(
-                            w.slot == slot for w in worktree_git.list_git_worktrees(home, repo, git_runner=git_runner)
-                        )
-                    if already:
-                        orphan_hint = (
-                            f"경로 `{path}` 에 worktree 가 이미 등록돼 있다(orphan·중단된 create/수동 add "
-                            f"잔존 가능성) — `pm-config status` 로 orphan/stale 을 확인하고 정리"
-                            f"(worktree prune 또는 수동 삭제)하라. "
-                        )
+                if already:
+                    orphan_hint = (
+                        f"경로 `{path}` 에 worktree 가 이미 등록돼 있다(orphan·중단된 create/수동 add "
+                        f"잔존 가능성) — `pm-config status` 로 orphan/stale 을 확인하고 정리"
+                        f"(worktree prune 또는 수동 삭제)하라. "
+                    )
                 # 트립/실패 안내 — 하네스 자동 호출이 timeout/실패로 죽었을 때 사용자에게 다음
                 # 행동(터미널 직접 실행·무제한 opt-in)을 준다. rc 기반(out 은 인터랙티브면 빈 문자열).
                 timeout_desc = "무제한" if worktree_git.GIT_TIMEOUT_SECONDS is None else f"{worktree_git.GIT_TIMEOUT_SECONDS}초"
                 raise RuntimeError(
-                    f"git worktree add failed for {slot!r} (rc={rc}, out={out!r}). {bare_hint}{branch_hint}{orphan_hint}"
+                    f"git worktree add failed for {slot!r} (rc={rc}, out={out!r}). {bare_hint}{orphan_hint}"
                     f"매우 느린 op(대형 repo·느린 디스크/VPN)이면 timeout({timeout_desc}·PM_GIT_TIMEOUT)에 "
                     f"걸렸을 수 있다 — 먼저 사용자에게 repo {repo!r} 슬롯 생성 승인을 "
                     f"요청하라. 승인한 사용자만 터미널에서 `pm-config worktree add {repo} "
@@ -574,18 +524,6 @@ def create_slot(home,
             # add 성공 — fs 에 worktree 존재. 이후 단계(submodule)/interrupt 실패 시 except 가 이 슬롯을
             # 롤백(remove)한다. add *자체* 실패면 worktree_created=False 라 remove 를 안 부른다(범위 유지).
             worktree_created = True
-
-            # 부모 기록 — 방금 판 슬롯 브랜치의 부모 = base, 갈라진 커밋 = 파생 ref 의 커밋. 브랜치가
-            # 기록 없이 남지 않도록 add 직후에 한다(실패는 raise → 아래 롤백).
-            if not readonly:
-                rc, out = prep_runner(["rev-parse", "--verify", f"{ref}^{{commit}}"])
-                fork = str(out).strip()
-                if rc != 0 or not fork:
-                    raise branch_store.BranchParentError(
-                        f"슬롯 브랜치 {slot_branch!r} 의 갈라진 커밋(`{ref}`)을 해소하지 못했다 "
-                        f"(rc={rc}): {fork[:200]}"
-                    )
-                branch_store.record_branch_parent(slot_branch, base, fork, git_runner=prep_runner)
 
             if folders is not None:
                 sparse_checkout._checkout_folders(slot, path, folders, git_runner=git_runner)
@@ -644,7 +582,7 @@ def create_slot(home,
                 provisional.state = "idle"
                 provisional.session = ""
             # create git 상태 기록 — readonly 는 따라갈 부모 브랜치를 base 로 함께 기록한다(commit=방금
-            # detach 한 tip). 작업 슬롯의 부모는 위 git 설정 기록이 진실이라 git 상태 기록이 base 를 두지 않는다.
+            # detach 한 tip). 작업 슬롯은 브랜치가 없어 부모가 없고, 부모 기록은 작업 브랜치를 만들 때 생긴다.
             # git 상태 기록 예외는 전파한다(아래 청소가 provisional 을 지운다).
             slot_snapshot._apply_git_snapshot(home, provisional, base_branch=base, git_runner=git_runner)
             pool_store._write_records(home, leases)

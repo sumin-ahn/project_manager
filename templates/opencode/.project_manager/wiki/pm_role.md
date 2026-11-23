@@ -313,9 +313,9 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 ## 보호 브랜치 가드
 
-- PM은 보호 브랜치(`main`/`master`/`develop`, areas.md `protected` override)에 자율 commit/push하지 않고 feature 브랜치에서 작업한다. multi-PM 슬롯 브랜치 `<repo>_<N>`는 base에서 파생된다.
+- PM은 보호 브랜치(`main`/`master`/`develop`, areas.md `protected` override)에 자율 commit/push하지 않고 feature 브랜치에서 작업한다. 새 슬롯은 브랜치 없이 repo base 끝 커밋에서 만들어지고, 작업 브랜치는 `pm-config task branch`로 만든다.
 - main 갱신은 사용자에게 묻고 사용자가 처리한다(PR/머지 권장). PM이 발의하지 않는다.
-- pre-commit 훅 `.project_manager/.local/repo-hooks/<repo>/pre-commit`은 보호 브랜치 commit을 차단한다. PM은 `PM_ALLOW_PROTECTED_COMMIT=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch; `PM_ALLOW_PROTECTED_PUSH`와 같은 방식). detached HEAD(readonly 공유 슬롯)는 통과한다.
+- pre-commit 훅 `.project_manager/.local/repo-hooks/<repo>/pre-commit`은 보호 브랜치 commit을 차단한다. PM은 `PM_ALLOW_PROTECTED_COMMIT=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch; `PM_ALLOW_PROTECTED_PUSH`와 같은 방식). 브랜치 없는 HEAD(새 슬롯·readonly 공유 슬롯)의 commit도 거부한다.
   - 범위는 풀 슬롯 worktree `work/<repo>_<N>`다. bare 미러 `.repos/<repo>.git`의 `core.hooksPath`를 공유하는 슬롯에서만 실행되며 PM 홈 clone의 `.git/hooks`에는 등록돼 있지 않다.
   - `git commit --no-verify`, merge commit(`pre-merge-commit` 소관), rebase/cherry-pick/revert sequencer는 비커버다. 우발 방지용이며 하드 백스톱은 pre-push다.
 - pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치 push를 차단한다. PM은 `PM_ALLOW_PROTECTED_PUSH=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 승인 후 증거 계약은 repo 구성에 따라 두 경로로 갈린다.

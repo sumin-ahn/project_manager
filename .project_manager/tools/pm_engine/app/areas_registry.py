@@ -41,7 +41,7 @@ def areas_append(home, prefix: str, area: str, owner: str,
     의 등록 출처 표시다. 기본 = 현 세션. 컬럼/형식은 보존
     (test_path 바인딩·regression 통과 조건이 의존) — 의미만 재정의.
     `repo`/`git`/`test_cmd`/`base`/`protected`/`area_owner` 미지정 시 빈 칼럼으로 채운다
-    (부분 등록 허용·하위호환). `base`는 worktree 슬롯 브랜치가 파생될 base 브랜치
+    (부분 등록 허용·하위호환). `base`는 새 슬롯이 시작할 base 브랜치(worktree add 가 그 끝 커밋에서 브랜치 없는 슬롯을 만든다)
     — 빈 값/누락이면 `_repo_base` 가 None 으로 대체(worktree add 가 현행 bare HEAD 동작).
     `protected`는 PM 이 자율 commit/push 못 하는 보호 브랜치(쉼표분리) — 빈 값/
     누락이면 `_repo_protected` 가 `DEFAULT_PROTECTED`(main/master/develop) 로 대체.

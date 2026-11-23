@@ -210,51 +210,6 @@ class BareRepoMissing(RuntimeError):
             )
 
 
-class SlotBranchExists(RuntimeError):
-    """create_slot 이 파려는 슬롯 전용 브랜치 `<repo>_<N>` 가 이미 존재한다 — 미머지-보존 브랜치 충돌.
-
-    `remove_slot` 가 **미머지 전용 브랜치**(`<repo>_<N>`)를 보존(작업 유실 방지)한 뒤, 같은 번호
-    슬롯을 재생성하면 `git worktree add` 가 `fatal: a branch named '<repo>_<N>' already exists`
-    (rc≠0)로 죽는다. 작업 슬롯 생성은 슬롯 전용 브랜치를 `--no-track -b <repo>_<N> <path>
-    origin/<base>` 로 판다. 슬롯번호는 기록∪git-worktree
-    병합으로 회피하지만, 그 병합은 **worktree 없이 잔존하는 브랜치**(보존 브랜치는 worktree 를
-    안 가짐·브랜치 쪽은 슬롯번호 쪽과 독립)를 못 본다.
-
-    옛 동작은 이 실패를 create_slot 의 already-exists 진단이 "worktree 경로 이미 등록(orphan)"으로
-    **오귀인**했다(reviewer 실측 — orphan 정리 안내를 냈지만 지울 orphan worktree 는 없다).
-    이 예외가 그 오귀인을 정정한다: **정확한 원인(브랜치 잔존) + 두 갈래 선택**(브랜치 정리 후 새 슬롯
-    재생성 / 그 브랜치를 checkout 해 재개)을 fail-loud 로 준다(결정 (b)·데이터 유실 없음 — 현재도 loud 실패였다).
-
-    **왜 (a) 브랜치 재사용-체크아웃이 아니라 (b) fail-loud 인가**: base-경로는 슬롯을 *`base`(origin/
-    <base> 최신)에서* 시작하도록 요청한 것이다. 보존 브랜치는 정의상 `base` 에 없는 커밋을 가져
-    미머지된 것이라(그래서 remove_slot 가 보존했다) 그 브랜치를 *base-경로에서* 재사용하면 슬롯이
-    요청한 base 가 아닌 옛 미머지 작업 위에서 **조용히** 시작한다(base ≠ 브랜치 HEAD·silent 시맨틱
-    어긋남). 사용자가 옛 작업 재개를 모른 채 진행할 위험이라 — 재개는 **명시 의사로만**(그 브랜치를
-    슬롯에 checkout) 열어 둔다. 이 코드베이스의 fail-loud 규율(`BareRepoMissing`·`RemoveRefused`)과 일치.
-
-    ✅ **재개 경로는 리셋 없이 안전**: 그 브랜치를 checkout 해 미머지 작업을 이어가려면 다른
-    슬롯에서 `switch <slot> <repo>_<N>`(기존 브랜치 전환·리셋 없음)한다.
-
-    **`RuntimeError` 서브클래스**인 이유: `BareRepoMissing` 과 같은 이유 — 파사드 `pm_config.
-    cmd_worktree_add` 가 `create_slot` 실패를 `except RuntimeError` 로 잡아 사용자 안내 rc 1 로
-    surface 한다. `base` = 요청 base.
-    """
-
-    def __init__(self, slot: str, branch: str, base: str):
-        self.slot = slot
-        self.branch = branch
-        self.base = base
-        super().__init__(
-            f"슬롯 전용 브랜치 {branch!r} 가 이미 존재한다 — base {base!r} 에서 슬롯 {slot!r} 을 재생성할 수 "
-            f"없다(`git worktree add` 가 'a branch named {branch!r} already exists' 로 죽는다). 미머지-"
-            f"보존 브랜치(remove_slot 이 작업 유실 방지로 보존) 잔존 가능성 — 다음 중 택1: (1) 사용자가 "
-            f"터미널에서 그 브랜치를 정리(머지 또는 폐기 — 세션의 손 git 브랜치 삭제는 가드가 거부한다) 후 "
-            f"새 슬롯 재생성, 또는 (2) 그 브랜치의 미머지 작업을 다른 슬롯에서 "
-            f"`switch <slot> {branch}` 로 **전환해 재개**(리셋 없이 보존 커밋 tip 에서 checkout). "
-            f"(데이터 유실 없음)."
-        )
-
-
 class SlotFoldersRefused(RuntimeError):
     """슬롯 폴더 제한(`folders`)을 걸거나 읽지 못했다. 한 종류로 낸다.
 
@@ -666,7 +621,7 @@ def _existing_slot_numbers(repo: str, leases: list[Lease]) -> set[int]:
     번호는 행의 slot 경로(`work/<repo>_<N>`)와 행의 session(`<repo>_<N>`) 양쪽에서 읽는다
     (`identity_args._row_slot_numbers` 공유 규칙·`repo_slot_numbers` 와 같은 기준). 경로에 번호가
     없는 행(PM 홈 자신을 가리키는 행 등)도 session 으로 자기 번호를 점유하므로, 다음 `alloc` 이
-    이미 쓰이는 이름(`<repo>_<N>` 세션·브랜치)을 다시 파지 않는다. 상태 무관(idle 포함) —
+    이미 쓰이는 이름(`<repo>_<N>` 세션)을 다시 쓰지 않는다. 상태 무관(idle 포함) —
     번호는 대여 상태가 아니라 **이름 점유** 기준이다(종전과 같다).
     """
     nums: set[int] = set()

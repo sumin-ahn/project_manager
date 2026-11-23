@@ -49,6 +49,7 @@ python3 .project_manager/tools/pm_config.py worktree add <repo> --user-ack <repo
 #   task 를 만들고 그 폴더를 빌린다 (new·claim 의 정체성은 --task · 발행은 task 폴더의 코드 트리를 읽는다)
 python3 .project_manager/tools/pm_config.py task new <task>
 python3 .project_manager/tools/pm_config.py alloc <repo> --task <task>
+python3 .project_manager/tools/pm_config.py task branch <task> work/<repo>_1 <task> --from <base>   # 새 폴더는 브랜치 없이 만들어진다 · new 전에 작업 브랜치를 만든다
 
 # 4) board.py 동작 확인 — 첫 ticket 발행
 python3 .project_manager/tools/board.py new "첫 ticket — 환경 셋업 검증" --task <task> --tag infra

@@ -65,6 +65,9 @@ _C_ADDITIONAL_REVIEWER = _CardCmd(
 _C_PM_HANDOFF_TASK = _CardCmd("pm_handoff.py", "", (), ())
 _C_PM_LOG_TAIL = _CardCmd("pm_log.py", "tail", ("tail",), ())
 _C_PC_ALLOC = _CardCmd("pm_config.py", "alloc <repo>", ("alloc",), ())
+_C_PC_TASK_BRANCH = _CardCmd(
+    "pm_config.py", "task branch <task> <slot> <branch> --from <base>", ("task", "branch"), ()
+)
 _C_PC_RELEASE = _CardCmd("pm_config.py", "release <slot>", ("release",), ())
 _C_PC_TASK_END = _CardCmd("pm_config.py", "task end <task>", ("task", "end"), ())
 _C_PC_TASK_REOPEN = _CardCmd(
@@ -77,6 +80,7 @@ _CARD_TASK_CLI = (
     _C_BOARD_LIST,
     _C_BOARD_LIST_MINE,
     _C_PC_ALLOC,
+    _C_PC_TASK_BRANCH,
     _C_PC_RELEASE,
     _C_PC_TASK_PREFIX,
     _C_PC_TASK_END,
@@ -252,6 +256,12 @@ def _task_command_card_lines(
             _C_PC_ALLOC,
             "idle 최소번호 슬롯 대여(자동 생성 안 함·풀 소진 시 add 요청)",
             suffix=ti,
+        )
+    )
+    lines.append(
+        cmd(
+            _C_PC_TASK_BRANCH,
+            "새 폴더는 브랜치 없이 만들어진다 · new·claim·cluster new 가 지목할 폴더에 먼저 작업 브랜치를 만든다(있는 브랜치면 worktree_pool.py switch)",
         )
     )
     lines.append(

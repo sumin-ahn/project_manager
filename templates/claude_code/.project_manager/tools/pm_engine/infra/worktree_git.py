@@ -227,30 +227,6 @@ def _is_valid_bare(bare_path: Path, *, runner: worktree_records.GitRunner) -> bo
     return head_rc == 0
 
 
-def _slot_branch_exists(runner: worktree_records.GitRunner, branch: str) -> bool:
-    """로컬 브랜치 `branch` 가 존재하는지 — **color-safe** machine-readable 출력으로 판정.
-
-    create_slot 이 작업 슬롯 전용 브랜치 `<repo>_<N>` 을 파기 전에 이미 있는지 선-검출한다
-    (→ `SlotBranchExists` fail-loud·다른 슬롯에서 `switch` 로 재개 안내).
-
-    ⚠️ **평문 `git branch --list <b>` 는 ambient `color.branch=always` 서 ANSI 오염**(codex 실측:
-    출력 `'  A_1\\x1b[m\\n'` → `.split()` 토큰 `'A_1\\x1b[m'` 이 브랜치명과 불일치 → 기존 브랜치를
-    "없음"으로 오판 → 선-검출이 빠져 `worktree add -b` 가 안내 없이 늦게 실패). 그래서 **`--format=
-    %(refname:short)`**(ref-filter 포맷·색 atom 없음)로 뽑는다 — `color.branch=always` 여도 평문
-    (`'A_1\\n'`·실측)이라 오염이 없다. **splitlines 정확-일치**(`line.strip()==branch`)로 판정:
-    exact 패턴(`--list <b>`·glob 메타 없음)이라 그 브랜치만 리스트하고, `_real_git_runner` 의
-    stdout+stderr 결합에 stderr 경고가 섞여도 그 라인은 브랜치명과 정확-일치하지 않아
-    안전(`.split()` 부분매치보다 견고).
-
-    **rc 무시** — `git branch --list` 는 매치 없어도 rc0 이라 rc 기반(show-ref/rev-parse)은 못 쓴다
-    (게다가 주입 runner 의 generic 기본 응답 rc0 이 "존재" 오탐돼 hermetic 테스트를 깬다).
-    출력 라인 정확-일치만 신뢰한다. 주입 runner(테스트 mock)의 generic 기본 응답 `(0, "")` 은 빈
-    splitlines → **"부재"**(슬롯 브랜치 생성 경로로 진행).
-    """
-    _rc, out = runner(["branch", "--list", "--format=%(refname:short)", branch])
-    return any(line.strip() == branch for line in str(out).splitlines())
-
-
 def _worktree_registered(home, path: Path, *, git_runner: worktree_records.GitRunner) -> bool:
     """git 이 이 경로를 worktree 로 **등록**하고 있는가 — 파괴 판단의 입력.
 

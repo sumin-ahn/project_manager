@@ -227,7 +227,7 @@ def _repo_base(home, repo: str) -> str | None:
     """그 repo 의 areas.md `base` 브랜치. 미지정/미등록/구 스키마 → None.
 
     `pm-config repo add --base`(또는 clone-time bare HEAD 해소)가 areas.md `base`
-    칼럼에 기록한 값을 읽어, worktree 슬롯 브랜치가 *그 base 에서 파생*되게 한다
+    칼럼에 기록한 값을 읽는다 — 새 슬롯이 시작할 base 브랜치(worktree add 가 그 끝 커밋에서 브랜치 없는 슬롯을 만든다)
     (`pm-config worktree add` → `create_slot(base=)`). repo 명은 areas.md `repo` 칼럼과
     매칭한다(repo add 가 `repo=name·prefix=name` 으로 등록하므로 repo==prefix 가 보통).
 

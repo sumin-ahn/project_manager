@@ -99,8 +99,8 @@ sync는 폴더 밖의 submodule을 제외하고 꺼냈으나 초기화되지 않
 
 - status의 **task 상황**은 task별 보유 작업공간(`work/<repo>_<N>`)·prefix, **slot
   풀**은 슬롯별 state·보유 task·role(work/readonly)와 `<branch>@<head> (부모: <parent>@<sha> · 앞 N · 뒤 M)`
-  요약이다. 부모 기록이 없으면 `(부모 기록 없음)`을 표시하고 추론하지 않는다. readonly는 branch
-  `(detached)`와 따라갈 브랜치만 의미한다.
+  요약이다. 부모 기록이 없으면 `(부모 기록 없음)`을 표시하고 추론하지 않는다. 브랜치 없는 슬롯(새 작업
+  슬롯·readonly)은 branch `(detached/조회불가)`로 보이고, readonly는 따라갈 브랜치를 함께 보인다.
 - status의 **슬롯 없는 보존 브랜치** 절(있을 때만 · `status --json`은 `preserved_branches`)은 슬롯 제거가 보존한
   브랜치(보호·기본 브랜치 제외)의 쓰던 슬롯·보존 시각·사유·부모·합쳐지지 않은 커밋 수다. 그 브랜치를 슬롯에 다시 체크아웃하면 빠진다.
 - `release`는 폴더를 유지해 idle로 재사용한다. 커밋 안 한 변경이 있으면 `release`·`release --force` 모두
@@ -119,8 +119,6 @@ sync는 폴더 밖의 submodule을 제외하고 꺼냈으나 초기화되지 않
 - 제거 구분: 등록 슬롯=`worktree remove <slot> --user-ack <slot>` / worktree 없는 dangling 대여 기록=`worktree
   prune-stale` / 대여 기록 없는 orphan worktree=사용자 `git worktree remove`. git 미등록 잔재 트리는 엔진이
   지우지 않는다 — 사용자가 경로를 확인·삭제한 뒤 `worktree prune-stale`.
-- 보존된 전용 브랜치가 있으면 같은 번호 재생성은 `SlotBranchExists`로 중단된다. 작업 재개는
-  **수동 checkout**(`git worktree add <슬롯경로> <브랜치>`·리셋 없음).
 
 ## upstream show / switch
 

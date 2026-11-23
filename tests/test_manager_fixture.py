@@ -43,6 +43,10 @@ def live(tmp_path_factory) -> dict:
     pm_config(home, "task", "new", "demo")
     # 발행은 `--task` 와 그 task 가 보유한 폴더가 필요하다(T-0962) — 만든 슬롯을 task 에 빌린다.
     pm_config(home, "alloc", "app", "--task", "demo")
+    # 새 작업 폴더는 브랜치 없이 만들어진다(T-1065) — 발행 전에 작업 브랜치를 만든다(부모 = 공용 저장소 기본 브랜치).
+    base = subprocess.run(["git", "--git-dir", str(home / ".repos" / "app.git"), "symbolic-ref", "--short", "HEAD"],
+                          capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
+    pm_config(home, "task", "branch", "demo", "work/app_1", "demo", "--from", base)
     subprocess.run(
         [sys.executable, str(home / ".project_manager" / "tools" / "board.py"), "new",
          "픽스처 대조용 티켓", "--estimate", "small", "--task", "demo"],

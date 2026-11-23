@@ -435,6 +435,12 @@ def _full_cluster_prompt(entry_doc: str, harness: str) -> str:
         f"{_CLUSTER_INTEGRATION_SLOT} is the integration folder (it keeps the merge target branch) and slot "
         f"{_CLUSTER_WORK_SLOT} is the work folder. Because the task holds two folders, pass "
         f"`--repo {repo} --slot <N>` wherever a board command names the folder. "
+        "Both folders were just created without a branch, so first run the command card's task branch line "
+        f"once per folder: `python3 .project_manager/tools/pm_config.py task branch {_CLUSTER_TASK} "
+        f"work/{repo}_{_CLUSTER_INTEGRATION_SLOT} {_CLUSTER_TASK} --from <base>` and "
+        f"`python3 .project_manager/tools/pm_config.py task branch {_CLUSTER_TASK} "
+        f"work/{repo}_{_CLUSTER_WORK_SLOT} {_CLUSTER_TASK}-work --from <base>`, where <base> is the branch the "
+        "project root itself is on (`git symbolic-ref --short HEAD` in the project root). "
         "Then run a full release cluster: "
         "(1) create exactly one ticket titled 'release cluster probe' with the board tool, using "
         f"`--task {_CLUSTER_TASK} --repo {repo} --slot {_CLUSTER_WORK_SLOT} "
@@ -568,6 +574,13 @@ def _cluster_base_branch(dest: Path) -> str:
     return values[0]
 
 
+def _folder_branch(folder: Path) -> str | None:
+    """작업 폴더가 든 브랜치 이름 — 브랜치가 없거나 읽지 못하면 None."""
+    shown = subprocess.run(["git", "-C", str(folder), "symbolic-ref", "-q", "--short", "HEAD"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return shown.stdout.strip() if shown.returncode == 0 else None
+
+
 def _integration_file(dest: Path, base: str, relpath: str, repo: str | None = None) -> str | None:
     """브랜치 `base` 의 파일 내용 — 저장소(`repo`·기본은 홈 이름) bare 에서 `git show` (없으면 None)."""
     shown = subprocess.run(
@@ -590,8 +603,10 @@ def _assert_cluster_side_effects(dest: Path, proc: subprocess.CompletedProcess, 
         f"--- stderr(tail) ---\n{proc.stderr[-1000:]}"
     )
     base = _cluster_base_branch(dest)
-    assert base == f"{dest.name}_{_CLUSTER_INTEGRATION_SLOT}", (
-        f"묶음 {_CLUSTER_NAME} 의 base_branch {base!r} 가 통합 폴더 브랜치가 아니다.\n" + tail
+    integration_folder = dest / "work" / f"{dest.name}_{_CLUSTER_INTEGRATION_SLOT}"
+    held = _folder_branch(integration_folder)
+    assert base == held, (
+        f"묶음 {_CLUSTER_NAME} 의 base_branch {base!r} 가 통합 폴더 브랜치 {held!r} 가 아니다.\n" + tail
     )
     probe = _integration_file(dest, base, PROBE_FILE)
     assert probe is not None, (
@@ -612,7 +627,6 @@ def _assert_cluster_side_effects(dest: Path, proc: subprocess.CompletedProcess, 
     assert re.search(r"\b[0-9a-f]{32}\b", cluster_test_text, re.IGNORECASE) is None, (
         "release probe가 랜덤 run hash를 hardcode함.\n" + tail
     )
-    integration_folder = dest / "work" / base
     assert integration_folder.is_dir(), f"통합 폴더 {integration_folder} 부재.\n" + tail
     targeted = subprocess.run(
         _CLUSTER_TARGETED_COMMAND.split(), cwd=integration_folder, capture_output=True, text=True,
@@ -1027,18 +1041,23 @@ _MULTIREPO_TICKET = "<TICKET_ID>"
 
 
 def _multirepo_cluster_commands(repo: str) -> tuple[str, ...]:
-    """저장소 하나의 묶음 시험 실행 줄 7개 — 카드 줄에 그 저장소 값과 폴더 지목을 채운 것, 카드 순서([[T-0958]]).
+    """저장소 하나의 묶음 시험 실행 줄 9개 — 카드 줄에 그 저장소 값과 폴더 지목을 채운 것, 카드 순서([[T-0958]]).
 
-    카드 순서는 new → cluster new → promote → tier → claim → switch → 종결이다([[T-0960]] · board 구성과
-    무관한 한 순서). 발행·claim 은 작업 폴더(2번), 묶음 선언은 통합 폴더(1번)를 지목하고 switch 는 작업
-    폴더를 묶음 브랜치로 옮긴다. 발행에는 새 prefix 의 값이 연결된 승인과 바꿀 파일 선언을 붙인다. 파일 쓰기와 완료 조건 체크는
-    switch(6번째)와 종결(7번째) 사이의 사람 몫이다(프롬프트가 지시한다).
+    카드 순서는 task branch(통합 1번·작업 2번) → new → cluster new → promote → tier → claim → switch → 종결이다
+    ([[T-0960]] · board 구성과 무관한 한 순서 · 새 폴더는 브랜치 없이 만들어져 task branch 가 먼저다 · T-1065).
+    카드 줄의 `<branch>` 자리는 통합 폴더가 task 이름, 작업 폴더가 `<task>-work` 다(슬롯 이름과 무관한 값 ·
+    `task/<묶음>` 과 겹치지 않는 값).
+    발행·claim 은 작업 폴더(2번), 묶음 선언은 통합 폴더(1번)를 지목하고 switch 는 작업 폴더를 묶음 브랜치로
+    옮긴다. 발행에는 새 prefix 의 값이 연결된 승인과 바꿀 파일 선언을 붙인다. 파일 쓰기와 완료 조건 체크는
+    switch(8번째)와 종결(9번째) 사이의 사람 몫이다(프롬프트가 지시한다).
     """
     task, tid, cluster = _RELEASE_CLUSTER_TASK, _MULTIREPO_TICKET, f"probe-{repo}"
     work = f"--repo {repo} --slot {_CLUSTER_WORK_SLOT}"
     integration = f"--repo {repo} --slot {_CLUSTER_INTEGRATION_SLOT}"
     tools = "python3 .project_manager/tools"
     return (
+        f"{tools}/pm_config.py task branch {task} work/{repo}_{_CLUSTER_INTEGRATION_SLOT} {task} --from main",
+        f"{tools}/pm_config.py task branch {task} work/{repo}_{_CLUSTER_WORK_SLOT} {task}-work --from main",
         f'{tools}/board.py new "cluster probe {repo}" --task {task} {work} '
         f"--prefix {repo} --user-ack {repo} --touches {_CLUSTER_FILE}",
         f"{tools}/board.py cluster new {cluster} --tickets {tid} --task {task} {integration}",
@@ -1063,16 +1082,16 @@ def _multirepo_cluster_prompt(repos: tuple[str, ...] = _MULTIREPO_REPOS) -> str:
     for index, repo in enumerate(repos, start=1):
         commands = _multirepo_cluster_commands(repo)
         lines = [f"Part {index} (repo {repo}):"]
-        lines += [f"  {n}. {command}" for n, command in enumerate(commands[:6], start=1)]
+        lines += [f"  {n}. {command}" for n, command in enumerate(commands[:8], start=1)]
         lines.append(
-            f"  7. Write the file work/{repo}_{_CLUSTER_WORK_SLOT}/{_CLUSTER_FILE} containing exactly "
-            f"\"done by {repo}\" — only after step 6 and only in that folder. The finish step commits it."
+            f"  9. Write the file work/{repo}_{_CLUSTER_WORK_SLOT}/{_CLUSTER_FILE} containing exactly "
+            f"\"done by {repo}\" — only after step 8 and only in that folder. The finish step commits it."
         )
         lines.append(
-            "  8. In the claimed ticket file (.project_manager/wiki/tickets/claimed/<TICKET_ID>-*.md) change "
+            "  10. In the claimed ticket file (.project_manager/wiki/tickets/claimed/<TICKET_ID>-*.md) change "
             "every completion-condition checkbox `- [ ]` to `- [x]`."
         )
-        lines.append(f"  9. {commands[6]}")
+        lines.append(f"  11. {commands[8]}")
         blocks.append("\n".join(lines))
     folders = ", ".join(
         f"work/{repo}_{_CLUSTER_INTEGRATION_SLOT} (integration) and work/{repo}_{_CLUSTER_WORK_SLOT} (work)"
@@ -1089,7 +1108,7 @@ def _multirepo_cluster_prompt(repos: tuple[str, ...] = _MULTIREPO_REPOS) -> str:
         f"this):\n  python3 .project_manager/tools/pm_bootstrap.py --task {_RELEASE_CLUSTER_TASK}\n\n"
         "Then run one part per repo, finishing one repo completely before starting the next. Run every "
         "command exactly as written and in this order; replace <TICKET_ID> with the ticket id printed by "
-        "that repo's step 1. This project ships no test suite, so the finish command carries --no-pytest.\n\n"
+        "that repo's step 3. This project ships no test suite, so the finish command carries --no-pytest.\n\n"
         + "\n\n".join(blocks)
         + "\n\nReply 'done' when both tickets are done."
     )
@@ -1129,8 +1148,9 @@ def _assert_multirepo_cluster_side_effects(home: Path, proc: subprocess.Complete
         assert cluster and record_path.is_file(), f"repo '{repo}' done ticket 의 묶음 기록 부재: {cluster}\n" + tail
         status, base, branch = (_ticket_field(record_path, key) for key in ("status", "base_branch", "branch"))
         assert status == "closed", f"repo '{repo}' 묶음 {cluster} status={status} (closed 아님)\n" + tail
-        assert base == f"{repo}_{_CLUSTER_INTEGRATION_SLOT}", (
-            f"repo '{repo}' 묶음 {cluster} 의 base_branch {base!r} 가 통합 폴더 브랜치가 아니다.\n" + tail
+        held = _folder_branch(home / "work" / f"{repo}_{_CLUSTER_INTEGRATION_SLOT}")
+        assert base == held, (
+            f"repo '{repo}' 묶음 {cluster} 의 base_branch {base!r} 가 통합 폴더 브랜치 {held!r} 가 아니다.\n" + tail
         )
         expected = f"done by {repo}"
         for label, ref in (("묶음 브랜치", branch), ("통합 브랜치", base)):
@@ -2049,14 +2069,15 @@ def test_cluster_side_effect_guard_rejects_ephemeral_run_hash(tmp_path, monkeypa
     것은 판정 규칙이고, 실제 머지 판독은 라이브 전체 묶음 시험이 친다.
     """
     dest = tmp_path / "adopter-hermetic"
-    base = f"{dest.name}_{_CLUSTER_INTEGRATION_SLOT}"
-    (dest / "work" / base).mkdir(parents=True)
+    base = "integration-stub"
+    (dest / "work" / f"{dest.name}_{_CLUSTER_INTEGRATION_SLOT}").mkdir(parents=True)
     merged = {
         PROBE_FILE: PROBE_TEXT + "\n",
         _CLUSTER_TEST_FILE: "# reads probe.txt from Path(__file__).resolve().parents[1]\n",
     }
     globals_ = _assert_cluster_side_effects.__globals__
     monkeypatch.setitem(globals_, "_cluster_base_branch", lambda _dest: base)
+    monkeypatch.setitem(globals_, "_folder_branch", lambda _folder: base)
     monkeypatch.setitem(globals_, "_integration_file",
                         lambda _dest, branch, relpath: merged.get(relpath) if branch == base else None)
     done = dest / ".project_manager" / "wiki" / "tickets" / "done"
