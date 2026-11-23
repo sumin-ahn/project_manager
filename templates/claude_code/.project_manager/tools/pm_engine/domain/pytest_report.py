@@ -10,12 +10,11 @@ import re
 # ── pytest 요약행 파서 (엔진 공용 파서) ────────────────────────────────────
 # 요약행은 **끝에서부터** 줄 단위로 찾는다. 캡처된 pytest 출력에는 테스트 자신이 찍은
 # `3 passed` 류 로그가 섞이고, 출력 전체를 `re.search` 하면 그 로그를 요약으로 오판한다.
-# 도구마다 복제돼 있던 첫-매칭 파서를 여기로 승격했다 — 릴리즈 라이브 시험
-# ·부트스트랩 회귀 dump·ticket 마감 회귀 판정·핸드오프 회귀 1줄이 모두 이 공용 파서를
-# 쓴다. 다른 도구는 이 모듈을 import 해 읽는다 — **로컬 사본 금지**(사본은
-# 첫-매칭 오판을 그대로 되살린다).
+# 도구마다 복제돼 있던 첫-매칭 파서를 여기로 승격했다 — 소비처는 릴리즈 라이브 시험이다.
+# 다른 도구는 이 모듈을 import 해 읽는다 — **로컬 사본 금지**(사본은 첫-매칭 오판을 그대로
+# 되살린다).
 #
-# 오염은 **양방향**이다: 요약 *앞* 로그는 끝에서-탐색이, 요약 *뒤* 로그(소비처 넷은 stdout+
+# 오염은 **양방향**이다: 요약 *앞* 로그는 끝에서-탐색이, 요약 *뒤* 로그(소비처는 stdout+
 # stderr 를 병합해 먹인다 — 자식 하네스의 stderr 한 줄이 꼬리에 붙는다)는 요약행 문법 완전
 # 일치가 막는다. 두 기준 모두 이 공용 파서 안에 있어 소비처가 자동 상속한다.
 
@@ -28,7 +27,7 @@ def _pytest_outcome_match(line: str, kind: str) -> re.Match[str] | None:
     """요약행에서 outcome 한 종류(`N passed`)의 정규식 매치 — 없으면 None.
 
     `kind` 는 pytest 표기 그대로의 패턴 조각이라 단/복수 겸용(`errors?`)도 그대로 받는다.
-    이 한 지점이 outcome 표기의 단일 정의다(카운트·요약 문자열 절단이 함께 쓴다).
+    이 한 지점이 outcome 표기의 단일 정의다.
     """
     return re.search(rf"(\d+) {kind}\b", line or "")
 
@@ -43,8 +42,7 @@ def _pytest_outcome_counts(line: str,
                            kinds: tuple[str, ...] = _PYTEST_OUTCOME_KINDS) -> list[int]:
     """한 줄에서 pytest outcome 카운트를 뽑는다 (`7577 passed, 12 skipped …` → [7577, 12]).
 
-    `kinds` 로 셀 종류를 좁힌다 — 소비처마다 *무엇을 실행으로 보는지* 가 다르다(수집 증감 표시는
-    6종 전부·릴리즈 라이브 시험은 마커 안에서 돈 3종).
+    `kinds` 로 셀 종류를 좁힌다 — 요약행 판정은 6종 전부, 릴리즈 라이브 시험은 마커 안에서 돈 3종을 센다.
     """
     counts: list[int] = []
     for kind in kinds:
@@ -93,19 +91,6 @@ def _pytest_summary_line(output: str) -> str | None:
         if _is_pytest_summary_line(line) and _pytest_outcome_counts(line):
             return line.strip()
     return None
-
-
-def _pytest_summary_tail(output: str) -> str | None:
-    """요약행의 `N passed` 부터 줄 끝까지 (요약행/그 표기가 없으면 None).
-
-    사람이 읽는 회귀 1줄 표기(인계 프롬프트·log entry)가 소비한다 — 줄 전체가 아니라 카운트
-    지점부터 잘라 쓰던 표기를 보존하되, 자를 대상 줄은 끝에서-탐색으로 고른다.
-    """
-    line = _pytest_summary_line(output)
-    if line is None:
-        return None
-    match = _pytest_outcome_match(line, "passed")
-    return line[match.start():].strip() if match else None
 
 
 # 라이브 시험의 "실행 수" 로 세는 outcome 종류 — 마커 안에서 *돈* 케이스만.

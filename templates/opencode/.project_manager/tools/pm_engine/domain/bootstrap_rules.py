@@ -1,6 +1,5 @@
 """부트스트랩 출력 파서와 세션·슬롯 진입의 순수 판정."""
 from __future__ import annotations
-from pm_engine.domain import pytest_report
 from pm_engine.domain import ticket_rules
 import re
 from typing import Callable
@@ -138,22 +137,6 @@ def _bounded_warning_with_details(
     if len(warning.encode("utf-8")) > _LINT_WARNING_BYTE_LIMIT:
         raise AssertionError("lint warning 고정 문구가 byte 상한을 초과했다")
     return warning
-
-
-def parse_pytest_counts(pytest_output: str) -> tuple[int, int] | None:
-    """pytest -q 출력에서 (passed, total) 을 파싱한다.
-
-    반환: (passed, total) — total = passed + failed.
-    파싱 실패 시 None (요약행 부재 포함).
-    """
-    line = pytest_report._pytest_summary_line(pytest_output)
-    if line is None:
-        return None
-    passed = pytest_report._pytest_outcome_count(line, "passed")
-    if passed is None:
-        return None
-    failed = pytest_report._pytest_outcome_count(line, "failed") or 0
-    return (passed, passed + failed)
 
 
 def parse_git_log(log_output: str) -> list[tuple[str, str]]:

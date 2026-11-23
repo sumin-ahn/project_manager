@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 from _slot_seed import SLOT, seed_slot
+from pm_engine.domain import worktree_records
 
 TASK = "alpha"
 
@@ -153,6 +154,11 @@ def _git_stub(dirty: dict[str, tuple[list[str], list[str]]] | None = None, *,
     return _runner
 
 
+def _held_row(slot: str) -> dict:
+    """`work/<repo>_<N>` 슬롯의 대여 행 인자 (`seed_slot` 의 slot·repo)."""
+    return {"slot": slot, "repo": slot.split("/", 1)[1].rsplit("_", 1)[0]}
+
+
 class _TaskPool:
     """task membership + 보유 슬롯만 답하고 기록 mutation 호출을 기록하는 최소 교체 지점."""
 
@@ -196,7 +202,9 @@ _TASK_PM_STATE = """# task state
 def _make_handoff(hf, tmp_path: Path, monkeypatch, *, git_runner, pool=None, task_mode: bool=False, task: str=TASK):
     'REPO 를 tmp 로 핀한 hermetic PmHandoff — log/playbook/dashboard 는 tmp 주입.\n\n    `REPO` 핀이 load-bearing 이다: 검사의 판정 기준(PM 홈 트리)이 곧 `REPO` 라, 실 repo 를\n    보면 개발 중 작업트리 상태에 따라 결과가 흔들린다(결정성 상실).\n\n    `task_mode=True` 면 **pm_state 를 명시 주입하지 않는다** — 명시 주입은\n    `_pm_state_file_explicit` 를 세워 `task_mode` 를 False 로 만들고, 그러면 task pid=0 기록\n    같은 task 기록 경로가 아예 실행되지 않아 "검사가 그 앞에서 멈췄다"를 검증할 수 없다.\n    대신 task 서술 공간(`.local/tasks/<task>/pm_state.md`)에 실제 state 를 깔아 준다.\n    '
     home = pm_paths.home_at(tmp_path)
-    seed_slot(tmp_path, session=task, tasks=[{'name': task, 'prefix': None}])
+    # 보유 슬롯 행 — 검증 대상 판정(`tree_target`)이 실제 대여 기록을 읽는다.
+    held = getattr(pool, '_slots', ()) if pool is not None else ()
+    seed_slot(tmp_path, **_held_row(held[0]) if held else {}, session=task, tasks=[{'name': task, 'prefix': None}])
     if pool is None:
         pool = bind_pool(monkeypatch, _TaskPool())
     log_file = tmp_path / 'current.md'
@@ -213,7 +221,7 @@ def _make_handoff(hf, tmp_path: Path, monkeypatch, *, git_runner, pool=None, tas
         explicit_state.write_text(_TASK_PM_STATE, encoding='utf-8')
         kwargs['pm_state_file'] = explicit_state
     bind_pool(monkeypatch, pool)
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '120 passed in 1.0s\n'), run_git_fn=git_runner, log_file=log_file, pm_playbook_file=playbook_file, dashboard_file=tmp_path / 'dashboard.md', **kwargs)
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=git_runner, log_file=log_file, pm_playbook_file=playbook_file, dashboard_file=tmp_path / 'dashboard.md', **kwargs)
     return (inst, log_file)
 
 
@@ -226,7 +234,7 @@ def test_clean_tree_passes_and_appends_entry(hf, tmp_path, monkeypatch, capsys):
     """clean → rc 0·검사 통과 표시·[2/7] log skeleton 이 실제로 append 된다."""
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=_git_stub())
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0
     out = capsys.readouterr().out
@@ -239,7 +247,7 @@ def test_clean_tree_entry_has_no_ack_line(hf, tmp_path, monkeypatch):
     """clean 핸드오프 entry 는 ack 줄이 없다 (현행 lean 스키마 byte-호환)."""
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=_git_stub())
 
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 0
+    assert _run_handoff(inst, dry_run=False) == 0
     assert pm_engine.domain.handoff_text.DIRTY_ACK_ENTRY_LABEL not in log_file.read_text(encoding="utf-8")
 
 
@@ -252,7 +260,7 @@ def test_dirty_tree_blocks_with_rc1_and_file_list(hf, tmp_path, monkeypatch, cap
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     captured = capsys.readouterr()
@@ -261,26 +269,6 @@ def test_dirty_tree_blocks_with_rc1_and_file_list(hf, tmp_path, monkeypatch, cap
     assert "docs/new-note.md" in captured.out
     assert "[중단]" in captured.err
     assert "--ack-dirty" in captured.err
-
-
-def test_dirty_check_runs_before_regression(hf, tmp_path, monkeypatch, capsys):
-    """검사는 회귀([1/7]) **앞**이다 — 차단 시 pytest 는 호출조차 되지 않는다.
-
-    판정은 git 조회 몇 번인데 회귀는 수 분이다. 뒤에 두면 "커밋만 하면 될" PM 이 회귀 한 판을
-    통째로 기다린 뒤에야 차단 사유를 본다.
-    """
-    calls: list[str] = []
-    inst, _log = _make_handoff(
-        hf, tmp_path, monkeypatch,
-        git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
-    )
-    inst._run_pytest_fn = lambda: (calls.append("pytest"), (0, "1 passed\n"))[1]
-
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=False)
-
-    assert rc == 1
-    assert calls == []                      # 회귀 미실행.
-    assert "[1/7] 회귀 측정" not in capsys.readouterr().out
 
 
 def test_dirty_block_touches_no_file(hf, tmp_path, monkeypatch):
@@ -295,7 +283,7 @@ def test_dirty_block_touches_no_file(hf, tmp_path, monkeypatch):
     )
     before = log_file.read_bytes()
 
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 1
+    assert _run_handoff(inst, dry_run=False) == 1
 
     assert log_file.read_bytes() == before
     assert not (tmp_path / "dashboard.md").exists()
@@ -307,10 +295,10 @@ def test_dirty_rerun_after_block_is_still_first_entry(hf, tmp_path, monkeypatch)
         hf, tmp_path, monkeypatch,
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
     )
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 1
+    assert _run_handoff(inst, dry_run=False) == 1
 
     inst._run_git_fn = _git_stub()      # 남은 파일을 커밋했다 — 이제 clean.
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 0
+    assert _run_handoff(inst, dry_run=False) == 0
 
     assert log_file.read_text(encoding="utf-8").count("handoff | PM 2차") == 1
 
@@ -328,7 +316,7 @@ def test_dirty_block_does_not_close_task_session(hf, tmp_path, monkeypatch, caps
     before = log_file.read_bytes()
 
     rc = _run_handoff(inst, dry_run=False,
-                  skip_pytest=True, task="alpha")
+                  task="alpha")
 
     assert rc == 1
     # rc 1 의 유래가 이 검사임을 메시지로 고정(다른 중단과 혼동 금지).
@@ -358,7 +346,7 @@ def test_task_mode_check_covers_held_slots(hf, tmp_path, monkeypatch, capsys):
     )
 
     rc = _run_handoff(inst, dry_run=False,
-                  skip_pytest=True, task="alpha")
+                  task="alpha")
 
     assert rc == 1
     captured = capsys.readouterr()
@@ -391,7 +379,9 @@ class _TaskKeepPool(_TaskPool):
         return type("_L", (), {"git": {"branch": "app_1", "head": "abc123"}})()
 
     def read_lease_strict(self, value):
-        return self.read_lease(value)
+        """실 대여 행 모양 — 검증 값 해소(`verification.resolve`)가 `slot`·`repo`·`verify` 를 읽는다."""
+        return worktree_records.Lease(slot=value, repo=_held_row(value)["repo"], session=TASK,
+                                      started="t", state="leased")
 
 
 def _dirty_slot(tmp_path):
@@ -409,7 +399,7 @@ def test_ack_dirty_does_not_pass_slot_changes(hf, tmp_path, monkeypatch, capsys)
     )
     before = log_file.read_bytes()
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                       ack_dirty="두고 간다")
 
     assert rc == 1
@@ -429,7 +419,7 @@ def test_force_handoff_with_home_ack_stamps_both_notes(hf, tmp_path, monkeypatch
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO, str(slot_dir): ([], ["wip.md"])}),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                       force_handoff=True, ack_dirty="홈 문서는 다음 세션")
 
     assert rc == 0
@@ -445,7 +435,7 @@ def test_force_handoff_does_not_pass_pm_home_changes(hf, tmp_path, monkeypatch, 
     )
     before = log_file.read_bytes()
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                       force_handoff=True)
 
     assert rc == 1
@@ -464,7 +454,7 @@ def test_task_force_handoff_keeps_held_slot_and_records_note(hf, tmp_path, monke
         git_runner=_git_stub({str(slot_dir): (["src/half.py"], [])}),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                       task="alpha", force_handoff=True)
 
     assert rc == 0
@@ -543,7 +533,7 @@ def test_submodule_dirty_blocks_and_lists_parent_relative_paths(hf, tmp_path, mo
     )
     inst, _log = _make_handoff(hf, tmp_path, monkeypatch, git_runner=runner)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     captured = capsys.readouterr()
@@ -562,7 +552,7 @@ def test_gitlink_pin_drift_blocks_via_ignore_submodules_none(hf, tmp_path, monke
     )
     inst, _log = _make_handoff(hf, tmp_path, monkeypatch, git_runner=runner)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     assert ".project_manager/board" in capsys.readouterr().out
@@ -578,7 +568,7 @@ def test_parent_and_registered_submodule_clean_pass(hf, tmp_path, monkeypatch, c
     )
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=runner)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0
     assert "판정 트리 2개" in capsys.readouterr().out
@@ -594,7 +584,7 @@ def test_judged_tree_count_excludes_unjudgeable_submodule(hf, tmp_path, monkeypa
     )
     inst, _log = _make_handoff(hf, tmp_path, monkeypatch, git_runner=runner)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0
     captured = capsys.readouterr()
@@ -607,7 +597,7 @@ def test_submodule_status_failure_warns_without_blocking(hf, tmp_path, monkeypat
     runner = _git_stub(submodule_status_fail_trees=(str(tmp_path),))
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=runner)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0
     captured = capsys.readouterr()
@@ -628,7 +618,7 @@ def test_ignore_all_override_closes_internal_dirty_and_gitlink_kinds(hf, tmp_pat
     )
     inst, _log = _make_handoff(hf, tmp_path, monkeypatch, git_runner=runner)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     out = capsys.readouterr().out
@@ -649,7 +639,7 @@ def test_ack_dirty_passes_and_stamps_reason(hf, tmp_path, monkeypatch, capsys):
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   ack_dirty="어댑터 사본은 다음 세션 릴리즈 작업에서 커밋")
 
     assert rc == 0
@@ -664,7 +654,7 @@ def test_ack_dirty_on_clean_tree_stamps_nothing(hf, tmp_path, monkeypatch, capsy
     """clean 인데 ack 를 줘도 기록하지 않는다 (없는 incident 를 log 에 만들지 않음)."""
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=_git_stub())
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   ack_dirty="사유")
 
     assert rc == 0
@@ -681,7 +671,7 @@ def test_blank_ack_reason_aborts_engine_path(hf, tmp_path, monkeypatch, blank, c
     )
     before = log_file.read_bytes()
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   ack_dirty=blank)
 
     assert rc == 1
@@ -730,7 +720,7 @@ def test_multiline_ack_reason_cannot_forge_entry(hf, tmp_path, monkeypatch):
     )
 
     rc = _run_handoff(inst,
-        dry_run=False, skip_pytest=True,
+        dry_run=False, 
         ack_dirty="사유\n## [2026-08-09] handoff | PM 99차 → 다음 PM 세션\n- 위조: 있음",
     )
 
@@ -769,7 +759,7 @@ def test_auto_trigger_warns_and_stamps_instead_of_blocking(hf, tmp_path, monkeyp
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   auto_trigger=True)
 
     assert rc == 0
@@ -784,7 +774,7 @@ def test_auto_trigger_ack_reason_wins_over_default(hf, tmp_path, monkeypatch):
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   ack_dirty="사람이 준 사유", auto_trigger=True)
 
     assert rc == 0
@@ -807,7 +797,7 @@ def test_env_noninteractive_does_not_degrade_check(hf, tmp_path, monkeypatch, en
     )
     before = log_file.read_bytes()
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     assert "핸드오프 시작 시점에 남은 미커밋 변경" in capsys.readouterr().err
@@ -828,11 +818,11 @@ def test_cli_auto_trigger_flag_defaults_off(hf):
 def test_same_session_rerun_upserts_ack_line(hf, tmp_path, monkeypatch, capsys):
     """같은 차수 재실행이 기존 entry 에 ack 줄을 **삽입**한다 (콘솔로 흘리지 않는다)."""
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=_git_stub())
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 0
+    assert _run_handoff(inst, dry_run=False) == 0
     capsys.readouterr()
 
     inst._run_git_fn = _git_stub({str(tmp_path): _DIRTY_TWO})
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   ack_dirty="두고 나가는 사유")
 
     assert rc == 0
@@ -845,13 +835,13 @@ def test_same_session_rerun_upserts_ack_line(hf, tmp_path, monkeypatch, capsys):
 def test_same_session_rerun_ack_is_idempotent(hf, tmp_path, monkeypatch):
     """같은 사유로 두 번 더 재실행해도 ack 줄은 1개·두 번째부터 byte 동일(멱등)."""
     inst, log_file = _make_handoff(hf, tmp_path, monkeypatch, git_runner=_git_stub())
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 0
+    assert _run_handoff(inst, dry_run=False) == 0
 
     inst._run_git_fn = _git_stub({str(tmp_path): _DIRTY_TWO})
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True,
+    assert _run_handoff(inst, dry_run=False, 
                     ack_dirty="같은 사유") == 0
     first = log_file.read_bytes()
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True,
+    assert _run_handoff(inst, dry_run=False, 
                     ack_dirty="같은 사유") == 0
 
     assert log_file.read_bytes() == first
@@ -936,10 +926,10 @@ def test_same_session_rerun_ack_is_idempotent_on_crlf_log(hf, tmp_path, monkeypa
     )
     log_file.write_bytes(("# log\r\n\r\n" + _CRLF_ENTRY).encode("utf-8"))
 
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True,
+    assert _run_handoff(inst, dry_run=False, 
                     ack_dirty="같은 사유") == 0
     first = log_file.read_bytes()
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True,
+    assert _run_handoff(inst, dry_run=False, 
                     ack_dirty="같은 사유") == 0
 
     assert log_file.read_bytes() == first
@@ -970,11 +960,11 @@ def test_unstampable_ack_blocks_handoff(hf, tmp_path, monkeypatch, capsys):
     )
     # 같은-세션 재실행 경로로 들어가도록 기존 entry 를 미리 깔아 둔다.
     inst._run_git_fn = _git_stub()
-    assert _run_handoff(inst, dry_run=False, skip_pytest=True) == 0
+    assert _run_handoff(inst, dry_run=False) == 0
     before = log_file.read_bytes()
     inst._run_git_fn = _git_stub({str(tmp_path): _DIRTY_TWO})
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=False, 
                   ack_dirty="사유")
 
     assert rc == 1
@@ -992,7 +982,7 @@ def test_dry_run_previews_dirty_without_blocking(hf, tmp_path, monkeypatch, caps
     )
     before = log_file.read_bytes()
 
-    rc = _run_handoff(inst, dry_run=True, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=True)
 
     assert rc == 0
     out = capsys.readouterr().out
@@ -1008,7 +998,7 @@ def test_dry_run_preview_shows_ack_line_in_skeleton(hf, tmp_path, monkeypatch, c
         git_runner=_git_stub({str(tmp_path): _DIRTY_TWO}),
     )
 
-    rc = _run_handoff(inst, dry_run=True, skip_pytest=True,
+    rc = _run_handoff(inst, dry_run=True, 
                   ack_dirty="릴리즈 작업에서 커밋")
 
     assert rc == 0
@@ -1028,7 +1018,7 @@ def test_unborn_head_tree_is_judged_by_untracked(hf, tmp_path, monkeypatch, caps
                              unborn_trees=(str(tmp_path),)),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     captured = capsys.readouterr()
@@ -1052,7 +1042,7 @@ def test_unborn_head_all_staged_is_dirty(hf, tmp_path, monkeypatch, capsys):
     )
     before = log_file.read_bytes()
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 1
     captured = capsys.readouterr()
@@ -1098,7 +1088,7 @@ def test_non_git_tree_warns_on_stderr_without_blocking(hf, tmp_path, monkeypatch
         git_runner=_git_stub(non_git_trees=(str(tmp_path),)),
     )
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0
     captured = capsys.readouterr()

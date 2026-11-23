@@ -24,7 +24,6 @@ from __future__ import annotations
 from pm_engine.app import delegate_channel
 from pm_engine.infra import delegate_config
 from pm_engine.infra import pm_paths
-import pm_engine.domain.handoff_text
 from pm_engine.app import repo_protection
 
 import importlib.util
@@ -242,8 +241,6 @@ def test_check_resolution_stops_instead_of_falling_back_to_the_default_suite(tmp
 
     assert type(caught.value).__name__ == "LegacyConfKeyError"
     assert "test_cmd" in str(caught.value)
-    # 대체 라벨이 대신 나가지 않았다 — 멈춘 자리에서 무엇을 고칠지 말한다.
-    assert pm_engine.domain.handoff_text._check_label(None) not in str(caught.value)
 
 
 def test_the_exception_text_points_at_adopter_owned_files(tmp_path):

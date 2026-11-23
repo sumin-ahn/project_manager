@@ -3,7 +3,7 @@
 
 사용:
     venv/bin/python .project_manager/tools/pm_handoff.py --task <task> --user-ack <task> \
-      [--dry-run] [--no-pytest] [--ack-dirty "<사유>"] [--force-handoff]
+      [--dry-run] [--ack-dirty "<사유>"] [--force-handoff]
 
     `--task` 를 생략하면 cwd 작업 폴더 → 단일 활성 task 순으로 스스로 해소하고, 그래도 정할
     수 없으면 중단한다. 차수와 세션 요약은 인자가 아니다 — task pm_state 에서만 추론한다.
@@ -13,15 +13,16 @@
 
 동작 순서 (하나라도 실패하면 이후 단계 중단):
   0. dirty-tree 검사 — 실행 기준 트리(PM 홈 + 활성 worktree 전수)에 남은 미커밋 변경이 있으면
-     **어떤 mutation 보다 먼저·회귀보다도 먼저** 중단(판정은 git 조회 몇 번). override =
+     **어떤 mutation 보다 먼저** 중단(판정은 git 조회 몇 번). override =
      `--ack-dirty "<사유>"`(사유는 entry 에 기록). `--auto-trigger`는 사용자 명시 핸드오프
      호출부의 호환 신호일 뿐 독자 실행 권한이 아니며, ack 계약을 우회하지 않는다.
      task 가 보유한 작업 폴더의 커밋 안 한 변경은 사용자에게 "커밋할까요? 강제 핸드오프할까요?"
      를 묻고 멈춘다 — 넘는 수단은 `--force-handoff`(기록만·변경은 제자리·entry 에 기록) 하나다.
-  1. 회귀 측정 — 통과 조건은 areas.md(prefix 행 > repo 행) > local.conf test.cmd 로 해소하고,
-     해소 실패면 pytest tests/ -q. red 면 즉시 중단·핸드오프 불가(비-pytest 통과 조건은 exit
-     code 로 판정 — §회귀 통과 조건 해소).
-  2. log/current.md handoff entry skeleton append — 세션 중 기록 entry 자동 목록+메타학습·pending intent+회귀/incident.
+  1. 검증 기록 — 바뀐 보유 슬롯마다 적용 검증 값과 최근 회귀 기록 상태를 읽어 보인다. 명령은
+     실행하지 않고 기록 상태(red 포함)로 막지 않는다. 저장된 검증 값의 표기 오류·대상 판정
+     오류는 첫 쓰기 전에 중단한다.
+  2. log/current.md handoff entry skeleton append — 세션 중 기록 entry 자동 목록+메타학습·pending
+     intent+엔진이 쓰는 `- 검증:` 줄+회귀/incident(같은 차수 재실행은 검증 줄을 그 시점 상태로 교체).
   3. pm_state.md 세션 식별 표 sliding window 정리 — 신규 entry 추가 + 가장 오래된 entry 제거.
   4. pm_state.md 길이 검증 — wc -l 기준 700 라인 초과 시 warning.
   5. 인계 프롬프트 stdout 출력 — pm_playbook.md §"다음 PM 세션 부트스트랩 프롬프트 (템플릿)"
@@ -32,7 +33,7 @@
   7. 남은 PM 수동 작업 출력 — checklist(커밋 + push 단계 포함).
 
 결정:
-  - subprocess DI: pytest/git subprocess 는 주입 가능한 함수로 감싼다.
+  - subprocess DI: git subprocess 는 주입 가능한 함수로 감싼다.
   - fail-soft 가 아니다 — 명시적 실패 (비-0 종료 + 명확 메시지).
   - 편집은 정규식 표시 글 치환·멱등 — ticket_finish.py 와 동일.
   - LLM 미호출 — stdlib 만.

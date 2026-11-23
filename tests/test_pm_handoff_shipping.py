@@ -36,7 +36,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from _slot_seed import SLOT, seed_areas, seed_slot
+from _slot_seed import SLOT, SLOT_REPO, seed_areas, seed_slot
+from pm_engine.app import regression
+from pm_engine.domain import worktree_records
 
 TASK = "alpha"
 
@@ -86,8 +88,13 @@ class _TaskPool:
     def record_git_snapshot(self, slot, **_kwargs):
         return type("_L", (), {"git": {"branch": "main", "head": "abc123"}})()
 
+    # 슬롯 검증 값(대여 행 `verify`) — 기본은 정하지 않음.
+    verify = None
+
     def read_lease_strict(self, value):
-        return self.read_lease(value)
+        """실 대여 행 모양 — 검증 값 해소(`verification.resolve`)가 `slot`·`repo`·`verify` 를 읽는다."""
+        return worktree_records.Lease(slot=value, repo=SLOT_REPO, session=TASK, started="t",
+                                      state="leased", verify=self.verify)
 
 from _repo_owned_inventory import TRACKED_ONLY, repo_owned_paths
 
@@ -395,8 +402,8 @@ def test_shipping_paths_unknown_when_ls_files_fails(hf):
 # ── run() 통합 fixture (hermetic·DI) ──────────────────────────────────────────
 
 
-def _make_handoff(hf, tmp_path: Path, *, git_runner, monkeypatch):
-    'git_runner 를 DI 한 PmHandoff 를 만든다 (실 파일/회귀 미접촉).\n\n    회귀(step 1)는 green stub. log/playbook 은 tmp, pm_state 는 부재 경로(3·4 skip).\n    git_runner 는 출하-변경 분류용 diff 응답. ADR-0039 D4 이후 [1b/7] 은 비차단 surface 라\n    출하 테스트 실행 교체 지점(구 run_shipping_test_fn)은 없다.\n    '
+def _make_handoff(hf, tmp_path: Path, *, git_runner, monkeypatch, pool=None):
+    'git_runner 를 DI 한 PmHandoff 를 만든다 (실 파일/회귀 미접촉).\n\n    검증 기록(step 1)은 실행하지 않는다. log/playbook 은 tmp, pm_state 는 부재 경로(3·4 skip).\n    git_runner 는 출하-변경 분류용 diff 응답. ADR-0039 D4 이후 [1b/7] 은 비차단 surface 라\n    출하 테스트 실행 교체 지점(구 run_shipping_test_fn)은 없다.\n    '
     home = pm_paths.home_at(tmp_path)
     log_file = tmp_path / 'current.md'
     playbook_file = tmp_path / 'pm_playbook.md'
@@ -404,8 +411,8 @@ def _make_handoff(hf, tmp_path: Path, *, git_runner, monkeypatch):
     log_file.write_text('# log\n', encoding='utf-8')
     playbook_file.write_text('# pm_playbook (no marker)\n', encoding='utf-8')
     pm_state.write_text(_TASK_PM_STATE, encoding='utf-8')
-    bind_pool(monkeypatch, _TaskPool())
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '120 passed in 1.0s\n'), run_git_fn=git_runner, log_file=log_file, pm_playbook_file=playbook_file, pm_state_file=pm_state)
+    bind_pool(monkeypatch, pool or _TaskPool())
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=git_runner, log_file=log_file, pm_playbook_file=playbook_file, pm_state_file=pm_state)
     return inst
 
 
@@ -424,7 +431,7 @@ def test_run_surfaces_shipping_change_nonblocking(hf, monkeypatch, tmp_path, cap
             ".project_manager/tools/pm_handoff.py", "tests/test_x.py",
         ]),
      monkeypatch=monkeypatch)
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=False)
+    rc = _run_handoff(inst, dry_run=False)
     assert rc == 0  # 비차단 — 출하 변경이 있어도 핸드오프 진행.
     out = capsys.readouterr().out
     assert "미검증 출하 변경" in out
@@ -435,7 +442,7 @@ def test_run_surfaces_shipping_change_nonblocking(hf, monkeypatch, tmp_path, cap
 def test_run_surfaces_ambiguous_nonblocking(hf, monkeypatch, tmp_path, capsys):
     """baseline 해소불가(분류불명) → "가능성 … 분류 불명 … 라이브 시험 확인" 출력·rc 0."""
     inst = _make_handoff(hf, tmp_path, git_runner=_git_stub(baseline_ok=False), monkeypatch=monkeypatch)
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=False)
+    rc = _run_handoff(inst, dry_run=False)
     assert rc == 0
     out = capsys.readouterr().out
     assert "분류 불명" in out
@@ -450,7 +457,7 @@ def test_run_reports_no_shipping_change(hf, monkeypatch, tmp_path, capsys):
             ".project_manager/wiki/raw/spikes/s.md", "tests/test_x.py",
         ]),
      monkeypatch=monkeypatch)
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=False)
+    rc = _run_handoff(inst, dry_run=False)
     assert rc == 0
     out = capsys.readouterr().out
     assert "출하 변경 없음" in out
@@ -467,7 +474,7 @@ def test_run_shipping_surface_never_blocks_handoff(hf, monkeypatch, tmp_path):
         hf, tmp_path,
         git_runner=_git_stub(diff_paths=["templates/opencode/AGENTS.md"]),
      monkeypatch=monkeypatch)
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=False)
+    rc = _run_handoff(inst, dry_run=False)
     assert rc == 0
     assert "PM 2차" in (tmp_path / "current.md").read_text(encoding="utf-8")
 
@@ -478,24 +485,29 @@ def test_run_dry_run_skips_shipping_surface(hf, monkeypatch, tmp_path, capsys):
         hf, tmp_path,
         git_runner=_git_stub(diff_paths=[".project_manager/tools/pm_handoff.py"]),
      monkeypatch=monkeypatch)
-    rc = _run_handoff(inst, dry_run=True, skip_pytest=False)
+    rc = _run_handoff(inst, dry_run=True)
     assert rc == 0
     out = capsys.readouterr().out
     assert "[dry-run] 출하 변경 surface skip" in out
     assert "미검증 출하 변경" not in out  # 분류 자체 안 함.
 
 
-def test_run_skips_shipping_surface_when_machine_regression_red(hf, monkeypatch, tmp_path, capsys):
-    """[1/7] 기계회귀 red → 그 자리에서 중단(rc 1) → 출하 surface 도달 안 함."""
+def test_run_shipping_surface_runs_when_recorded_verification_red(hf, monkeypatch, tmp_path, capsys):
+    """바뀐 슬롯의 최근 기록이 red 여도 [1/7] 은 막지 않는다 — 출하 surface 가 그대로 돈다(rc 0)."""
+    class _CommandPool(_TaskPool):
+        verify = "command: make check"
+
     inst = _make_handoff(
         hf, tmp_path,
         git_runner=_git_stub(diff_paths=[".project_manager/tools/pm_handoff.py"]),
-     monkeypatch=monkeypatch)
-    inst._run_pytest_fn = lambda: (1, "1 failed in 1.0s\n")  # 기계회귀 red.
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=False)
-    assert rc == 1
+        monkeypatch=monkeypatch, pool=_CommandPool())
+    monkeypatch.setattr(regression, "slot_record_state",
+                        lambda *_args: regression.SlotRecord("red", 1, None, "0123456789abcdef"))
+    rc = _run_handoff(inst, dry_run=False)
+    assert rc == 0
     out = capsys.readouterr().out
-    assert "미검증 출하 변경" not in out  # 회귀에서 먼저 중단 → surface 미도달.
+    assert f"  · {SLOT} 검증: `make check` (출처: 슬롯) red (rc=1) @ 01234567" in out
+    assert "미검증 출하 변경" in out  # red 기록이어도 surface 도달.
 
 
 # ── 폐지: 차단 검사 CLI 인자·심볼 제거 (ADR-0039 D4·하위호환 없이 즉시) ─────────

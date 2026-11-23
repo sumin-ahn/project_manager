@@ -6,6 +6,7 @@ from pathlib import PurePath
 import re
 from pm_engine.infra import task_store
 from pm_engine.cli import bootstrap_card
+from pm_engine.cli import config_verify
 from pm_engine.domain import bootstrap_rules
 
 
@@ -229,9 +230,21 @@ _SUBMODULE_KIND_LABEL = {
 }
 
 
+def _format_verify_lines(verify: dict) -> list[str]:
+    """`### 검증` 절 — 정하지 않은 저장소(정하는 명령), 보유 슬롯마다 적용 값과 최근 기록 상태."""
+    lines = ["### 검증 (실행하지 않음 · 최근 기록)"]
+    for repo in verify["unset_repos"]:
+        lines.append(f"- 저장소 {repo}: 정하지 않음. 정하는 명령: {config_verify._set_commands(repo)}")
+    for row in verify["slots"]:
+        lines.append(f"- {row['slot']}: {row['text']}")
+    if len(lines) == 1:
+        lines.append("- 정하지 않은 저장소 없음 · 보유 슬롯 없음")
+    return lines
+
+
 def _build_markdown(
     board: dict,
-    pytest_result: dict | None,
+    verify: dict,
     git: dict,
     log_entry: dict | None,
     timestamp: str,
@@ -259,14 +272,6 @@ def _build_markdown(
     lines.append("")
     lines.append("### Board")
     lines.append(_format_board_counts_line(counts, board.get("counts_scope", "mine")))
-    if pytest_result is not None:
-        scope_count = len(pytest_result.get("scopes", []))
-        scope_note = f" (task 작업공간 {scope_count}개 전수)" if scope_count else ""
-        lines.append(
-            f"- 회귀: {pytest_result['passed']} / {pytest_result['total']} 통과{scope_note}"
-        )
-    else:
-        lines.append("- 회귀: (skip — handoff entry 참조 · --with-pytest 로 재측정)")
     lines.append(f"- lint: {lint}")
     if open_tickets:
         lines.append(f"- open ticket (claim 가능): {', '.join(open_tickets)}")
@@ -289,11 +294,11 @@ def _build_markdown(
         task_cwd_slot = git.get("task_cwd_slot")
         if task_cwd_slot:
             lines.append(
-                f"- task Git 대표 cwd: `{task_cwd_slot}` (보유 {task_count}개 중 정렬 첫 슬롯 · freshness/회귀는 전수)"
+                f"- task Git 대표 cwd: `{task_cwd_slot}` (보유 {task_count}개 중 정렬 첫 슬롯 · freshness·검증은 전수)"
             )
         else:
             lines.append(
-                "- task 작업공간: 0개 — Git은 PM 홈 기준 · `--with-pytest`는 대상 없음으로 차단"
+                "- task 작업공간: 0개 — Git은 PM 홈 기준"
             )
     for scope in git.get("freshness", []):
         lines.append(
@@ -307,6 +312,8 @@ def _build_markdown(
     board_git = git.get("board_git")
     if board_git is not None:
         lines.append(f"- board: {_format_board_git_freshness(board_git)}")
+    lines.append("")
+    lines.extend(_format_verify_lines(verify))
     lines.append("")
     lines.append("### log/current.md 마지막 entry")
     if log_entry:
@@ -357,13 +364,12 @@ def _build_markdown(
     _scope = board.get("counts_scope", "mine")
     _summary_parts = _board_count_parts(counts, _scope, delimiter=" ")
     board_summary = " / ".join(_summary_parts) + "."
-    if pytest_result is not None:
-        regression_summary = (
-            f" 회귀 {pytest_result['passed']} / {pytest_result['total']}, lint {lint}."
+    lines.append(f"- board: {board_summary} lint {lint}.")
+    if verify["unset_repos"]:
+        lines.append(
+            f"- 검증 방법을 정하지 않은 저장소: {', '.join(verify['unset_repos'])} — 저장소를 보고 후보를 "
+            "제안해 사용자와 정한다."
         )
-    else:
-        regression_summary = f" 회귀 (handoff entry 참조), lint {lint}."
-    lines.append(f"- board: {board_summary}{regression_summary}")
     lines.append(
         f'- (직전 세션 요약은 PM 손 — {state_path} "세션 식별" 절 + log/current.md 마지막 handoff entry 참조)'
     )
@@ -373,7 +379,7 @@ def _build_markdown(
 
 def _build_json(
     board: dict,
-    pytest_result: dict | None,
+    verify: dict,
     git: dict,
     log_entry: dict | None,
     timestamp: str,
@@ -411,19 +417,11 @@ def _build_json(
             "open_tickets": board["open_tickets"],
             "lint": board["lint"],
         },
-        "pytest": (
-            {
-                "passed": pytest_result["passed"],
-                "total": pytest_result["total"],
-                **(
-                    {"scopes": pytest_result["scopes"]}
-                    if "scopes" in pytest_result
-                    else {}
-                ),
-            }
-            if pytest_result is not None
-            else None
-        ),
+        "verify": {
+            "unset_repos": list(verify["unset_repos"]),
+            "slots": [{key: row[key] for key in ("slot", "repo", "value", "source", "record")}
+                      for row in verify["slots"]],
+        },
         "git": {
             "branch": git["branch"],
             "commits": [

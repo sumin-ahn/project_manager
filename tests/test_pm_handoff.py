@@ -48,10 +48,14 @@ from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
 import pytest
-from _pytest_summary import pytest_summary
-from pm_engine.domain import identity_args
+from pm_engine.domain import identity_args, verify_rules
+import pm_engine.app.regression
 from pm_engine.infra import areas_store, conf_store, log_store, pm_paths, raw_output
 from pm_engine.app import slot_resolution
+
+# 엔진이 쓰는 검증 줄의 고정값 (핸드오프 [1/7] 이 만드는 줄과 같은 형식).
+_VERIFY_LINE = "- 검증: 바뀐 슬롯 없음"
+
 
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
@@ -542,8 +546,8 @@ def test_run_task_mode_emits_task_trigger(hf, tmp_path, capsys, monkeypatch):
     task_state.parent.mkdir(parents=True, exist_ok=True)
     task_state.write_text(_state(_entry(4), _entry(5), _entry(6), pointer=_POINTER_1_3), encoding='utf-8')
     bind_pool(monkeypatch, _RegisteredTaskPool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
-    rc = handoff.run('mytask', dry_run=True, skip_pytest=True, user_ack='mytask')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
+    rc = handoff.run('mytask', dry_run=True, user_ack='mytask')
     assert rc == 0
     out = capsys.readouterr().out
     assert '/pm-bootstrap --task mytask' in out
@@ -574,8 +578,8 @@ def test_run_rejects_invalid_task_before_side_effects(hf, tmp_path, capsys):
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_TRIGGER_PLAYBOOK, encoding='utf-8')
     log_file = tmp_path / 'current.md'
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
-    rc = handoff.run('../evil', dry_run=True, skip_pytest=True)
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
+    rc = handoff.run('../evil', dry_run=True)
     assert rc == 1
     err = capsys.readouterr().err
     assert '부적합' in err
@@ -592,8 +596,8 @@ def test_run_task_mode_explicit_pm_state_emits_task_trigger(hf, monkeypatch, tmp
     playbook.write_text(_TRIGGER_PLAYBOOK, encoding='utf-8')
     log_file = tmp_path / 'current.md'
     bind_pool(monkeypatch, _RegisteredTaskPool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state)
-    rc = handoff.run('mytask', dry_run=True, skip_pytest=True, user_ack='mytask')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state)
+    rc = handoff.run('mytask', dry_run=True, user_ack='mytask')
     assert rc == 0
     out = capsys.readouterr().out
     assert '/pm-bootstrap --task mytask' in out
@@ -752,8 +756,8 @@ def test_run_checklist_includes_domain_capture_reminder(hf, monkeypatch, tmp_pat
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     log_file = tmp_path / 'current.md'
     bind_pool(monkeypatch, _SnapPool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state)
-    rc = handoff.run('mytask', dry_run=True, skip_pytest=False)
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state)
+    rc = handoff.run('mytask', dry_run=True)
     assert rc == 0
     out = capsys.readouterr().out
     assert 'domain capture' in out
@@ -774,7 +778,7 @@ def test_normalize_session_num_idempotent(hf, raw):
 @pytest.mark.parametrize("raw", ["19", "19차", "19차차", 19])
 def test_handoff_skeleton_no_double_cha(hf, raw):
     # 어느 입력이든 헤더는 정확히 'PM 19차' (19차차 회귀 차단).
-    head = pm_engine.domain.handoff_text.build_handoff_log_skeleton(raw, date="2026-06-19").splitlines()[0]
+    head = pm_engine.domain.handoff_text.build_handoff_log_skeleton(raw, date="2026-06-19", verify_line=_VERIFY_LINE).splitlines()[0]
     assert head == "## [2026-06-19] handoff | PM 19차 → 다음 PM 세션"
     assert "차차" not in head
 
@@ -863,7 +867,7 @@ def test_session_entries_collect_canonical_wikilink_ticket_headings(
     heading = finish.splitlines()[0]
     skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(
         3, date="2026-08-07", log_text=boundary + "\n\n" + finish,
-        **handoff_kwargs,
+        verify_line=_VERIFY_LINE, **handoff_kwargs,
     )
 
     assert skeleton.count(f"  - {heading}") == 1
@@ -882,7 +886,7 @@ def test_slot_session_uses_own_previous_handoff_as_boundary(hf):
 ## [2026-08-03] verify | T-0003 — 현재 slot 세션 완료 (task:mytask)
 """
     skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(
-        3, date="2026-08-04", session="task:mytask", log_text=log_text, task="mytask",
+        3, date="2026-08-04", session="task:mytask", log_text=log_text, task="mytask", verify_line=_VERIFY_LINE,
     )
 
     assert "verify | T-0003 — 현재 slot 세션 완료" in skeleton
@@ -985,7 +989,7 @@ def test_collect_session_entries_unresolved_boundary_caps_old_red_104(hf):
     )
 
     entries = pm_engine.domain.handoff_text.collect_session_entries(log_text, None)
-    skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(1, log_text=log_text)
+    skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(1, log_text=log_text, verify_line=_VERIFY_LINE)
 
     assert len(entries) == 10
     assert entries[0].endswith("T-0095 — adopter entry 95")
@@ -1001,7 +1005,7 @@ def test_slot_missing_own_identity_does_not_absorb_legacy_untagged_entries(hf):
 ## [2026-08-03] fix | T-0002 — 최근 완료
 """
     skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(
-        1, session="new_1", log_text=log_text,
+        1, session="new_1", log_text=log_text, verify_line=_VERIFY_LINE,
     )
 
     assert "T-0001 — 오래된 완료" not in skeleton
@@ -1038,7 +1042,7 @@ def test_handoff_skeleton_lists_only_collected_entry_headers(hf):
         date="2026-08-05",
         session="task:alpha",
         log_text=_MIXED_SESSION_LOG,
-        task="alpha",
+        task="alpha", verify_line=_VERIFY_LINE,
     )
     assert "- 이 세션 기록 entries:\n" in skeleton
     assert "  - ## [2026-08-03] complete | T-0004 — 이번 세션 완료 (task:alpha)" in skeleton
@@ -1049,7 +1053,7 @@ def test_handoff_skeleton_lists_only_collected_entry_headers(hf):
 
 
 def test_handoff_skeleton_marks_empty_session_entries(hf):
-    skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(1, date="2026-08-05")
+    skeleton = pm_engine.domain.handoff_text.build_handoff_log_skeleton(1, date="2026-08-05", verify_line=_VERIFY_LINE)
     # 0건이면 경계 표기 없이 없음 문구만 — 빈 목록의 "최근 N건" 서술은 무의미.
     assert "- 이 세션 기록 entries: (이 세션 기록 entry 없음)" in skeleton
     assert "경계 미해소" not in skeleton
@@ -1272,7 +1276,7 @@ def test_registered_identity_sources_enter_task_mode(hf, captured_run, monkeypat
     '등록 task를 내놓는 두 pm_log 층만 실행 task 기준까지 승격한다.'
     home = pm_paths.home_at(tmp_path)
     bind_pool(monkeypatch, _RegisteredTaskPool())
-    assert pm_engine.cli.handoff.main(home, ['--no-pytest'], identity_resolver=lambda: ('main', source)) == 0
+    assert pm_engine.cli.handoff.main(home, [], identity_resolver=lambda: ('main', source)) == 0
     assert captured_run['task'] == 'main'
 
 
@@ -1300,7 +1304,7 @@ def test_archived_task_refuses_handoff_before_side_effects(hf, monkeypatch, tmp_
             return None
     bind_pool(monkeypatch, ArchivedPool())
     handoff = pm_engine.cli.handoff.PmHandoff(home, pm_state_file=tmp_path / 'pm_state.md')
-    rc = handoff.run('main', skip_pytest=True, user_ack='main')
+    rc = handoff.run('main', user_ack='main')
     assert rc == 1
     err = capsys.readouterr().err
     assert '종료 archive로 보관됨' in err and 'task reopen main' in err
@@ -1408,7 +1412,7 @@ def test_session_tag_helper_present_and_absent(hf):
 
 def test_handoff_skeleton_solo_omits_session_tag_byte_compat(hf):
     # 솔로(session 미지정) — 헤더는 현행 스키마와 정확히 byte-호환(태그·괄호 없음).
-    head = pm_engine.domain.handoff_text.build_handoff_log_skeleton(7, date="2026-07-10").splitlines()[0]
+    head = pm_engine.domain.handoff_text.build_handoff_log_skeleton(7, date="2026-07-10", verify_line=_VERIFY_LINE).splitlines()[0]
     assert head == "## [2026-07-10] handoff | PM 7차 → 다음 PM 세션"
     assert "(" not in head
 
@@ -1416,7 +1420,7 @@ def test_handoff_skeleton_solo_omits_session_tag_byte_compat(hf):
 def test_handoff_skeleton_multi_inserts_session_tag(hf):
     # 정체성 해소 — 차수 뒤에 태그 삽입, canonical `task:<이름>`(work/ 프리픽스 없음).
     head = pm_engine.domain.handoff_text.build_handoff_log_skeleton(
-        7, date="2026-07-10", session="task:mytask"
+        7, date="2026-07-10", session="task:mytask", verify_line=_VERIFY_LINE
     ).splitlines()[0]
     assert head == "## [2026-07-10] handoff | PM 7차 (task:mytask) → 다음 PM 세션"
     assert "work/" not in head
@@ -1458,7 +1462,7 @@ def test_main_task_traversal_rejected(hf, captured_run, bad, tmp_path):
     '--task 검증 — 공유 엔진 validator(`worktree_pool._validate_task_name`)로 부적합 명 fail-loud.\n\n    traversal/절대경로/빈 이름/선행 `.` + **whitespace·괄호**(하류 CLI 인자 경계·log 태그 delimiter\n    파손 방지·codex 2건) 를 부작용 이전에 거부한다. handoff 는 bind_task 우회 CLI 라 여기서 shared\n    validator 로 닫아 도메인 협소화를 자동 상속한다. 거부 시 run 미도달(captured 비어 있음).'
     home = pm_paths.home_at(tmp_path)
     with pytest.raises(SystemExit):
-        pm_engine.cli.handoff.main(home, ['--no-pytest', '--task', bad])
+        pm_engine.cli.handoff.main(home, ['--task', bad])
     assert captured_run == {}
 
 
@@ -1467,9 +1471,9 @@ def test_main_task_reserved_slot_name_rejected(hf, captured_run, monkeypatch, tm
     home = pm_paths.home_at(tmp_path)
     monkeypatch.setattr(areas_store, 'registered_repos', lambda _home: ['project_manager'])
     with pytest.raises(SystemExit):
-        pm_engine.cli.handoff.main(home, ['--no-pytest', '--task', 'project_manager_1'])
+        pm_engine.cli.handoff.main(home, ['--task', 'project_manager_1'])
     assert captured_run == {}
-    assert pm_engine.cli.handoff.main(home, ['--no-pytest', '--task', 'sikdan_2', '--user-ack', 'sikdan_2']) == 0
+    assert pm_engine.cli.handoff.main(home, ['--task', 'sikdan_2', '--user-ack', 'sikdan_2']) == 0
     assert captured_run['task'] == 'sikdan_2'
 
 
@@ -1483,8 +1487,8 @@ def test_run_task_writes_task_tag_and_dashboard_key(hf, monkeypatch, tmp_path, c
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     log_file = tmp_path / 'current.md'
     bind_pool(monkeypatch, _RegisteredTaskPool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state)
-    rc = handoff.run('mytask', dry_run=True, skip_pytest=False, user_ack='mytask')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state)
+    rc = handoff.run('mytask', dry_run=True, user_ack='mytask')
     assert rc == 0
     out = capsys.readouterr().out
     assert 'PM 7차 (task:mytask) → 다음 PM 세션' in out
@@ -1501,13 +1505,13 @@ def test_run_task_recovers_log_only_interrupt_as_same_session_and_ignores_999(
     pm_state = tmp_path / 'pm_state.md'
     pm_state.write_text(_state(_entry(1), _entry(2)), encoding='utf-8')
     log_file = tmp_path / 'current.md'
-    log_file.write_text(pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=3, date='2026-07-24', session='task:mytask'), encoding='utf-8')
+    log_file.write_text(pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=3, date='2026-07-24', session='task:mytask', verify_line=_VERIFY_LINE), encoding='utf-8')
     dashboard_file = tmp_path / 'dashboard.md'
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     bind_pool(monkeypatch, _RegisteredTaskPool(open=False))
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=dashboard_file)
-    rc = handoff.run('mytask', dry_run=False, skip_pytest=True, user_ack='mytask')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=dashboard_file)
+    rc = handoff.run('mytask', dry_run=False, user_ack='mytask')
     assert rc == 0
     log_text = log_file.read_text(encoding='utf-8')
     state_text = pm_state.read_text(encoding='utf-8')
@@ -1524,7 +1528,6 @@ def test_run_unregistered_task_fails_without_side_effects(hf, tmp_path, monkeypa
     home = pm_paths.home_at(tmp_path)
     log_file = tmp_path / 'current.md'
     dashboard_file = tmp_path / 'dashboard.md'
-    pytest_calls: list[bool] = []
     class _MissingTaskPool:
 
         @staticmethod
@@ -1541,10 +1544,9 @@ def test_run_unregistered_task_fails_without_side_effects(hf, tmp_path, monkeypa
             """대여 기록에도 보관본에도 없는 경우 — 실 엔진과 달리 빠지지 않고 빈 결과를 낸다."""
             return ()
     bind_pool(monkeypatch, _MissingTaskPool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: pytest_calls.append(True) or (0, pytest_summary()), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=tmp_path / 'unused-playbook.md', dashboard_file=dashboard_file)
-    rc = handoff.run('not-registered', dry_run=False, skip_pytest=False, user_ack='not-registered')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=tmp_path / 'unused-playbook.md', dashboard_file=dashboard_file)
+    rc = handoff.run('not-registered', dry_run=False, user_ack='not-registered')
     assert rc != 0
-    assert pytest_calls == []
     assert not log_file.exists()
     assert not dashboard_file.exists()
     assert not (tmp_path / '.project_manager' / '.local' / 'tasks' / 'not-registered').exists()
@@ -1554,7 +1556,6 @@ def test_run_unregistered_task_fails_without_side_effects(hf, tmp_path, monkeypa
 def test_run_archived_task_fails_with_reopen_before_any_writes(hf, tmp_path, monkeypatch, capsys):
     home = pm_paths.home_at(tmp_path)
     archive = tmp_path / 'tasks' / '_ended' / 'mytask-20260827'
-    pytest_calls = []
     class ArchivedPool:
 
         @staticmethod
@@ -1570,9 +1571,9 @@ def test_run_archived_task_fails_with_reopen_before_any_writes(hf, tmp_path, mon
         def task_archive_candidates(name):
             return (archive,)
     bind_pool(monkeypatch, ArchivedPool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: pytest_calls.append(True) or (0, pytest_summary()), run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=tmp_path / 'unused.md', dashboard_file=tmp_path / 'dashboard.md')
-    rc = handoff.run('mytask', dry_run=False, skip_pytest=False, user_ack='mytask')
-    assert rc != 0 and pytest_calls == []
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=tmp_path / 'unused.md', dashboard_file=tmp_path / 'dashboard.md')
+    rc = handoff.run('mytask', dry_run=False, user_ack='mytask')
+    assert rc != 0
     assert not (tmp_path / 'current.md').exists()
     assert not (tmp_path / 'dashboard.md').exists()
     err = capsys.readouterr().err
@@ -1611,8 +1612,8 @@ def test_run_task_records_precreated_pm_state(hf, tmp_path, capsys, monkeypatch)
     task_pm_state.parent.mkdir(parents=True, exist_ok=True)
     task_pm_state.write_text(_state().replace('최근 N 차 (sliding window, 기본 3 차):\n', f'최근 N 차 (sliding window, 기본 3 차):\n{identity_args.TASK_PM_STATE_EMPTY_MARKER}\n'), encoding='utf-8')
     bind_pool(monkeypatch, _NoReleasePool())
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, dashboard_file=dashboard_file)
-    rc = handoff.run('mytask', dry_run=False, skip_pytest=True, user_ack='mytask')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, dashboard_file=dashboard_file)
+    rc = handoff.run('mytask', dry_run=False, user_ack='mytask')
     assert rc == 0
     assert task_pm_state.exists()
     state_text = task_pm_state.read_text(encoding='utf-8')
@@ -1688,7 +1689,24 @@ class _SnapPool:
         return "v1.3.3"
 
     def read_lease_strict(self, value):
-        return self.read_lease(value)
+        """실 대여 행 모양 — 검증 값 해소(`verification.resolve`)가 `slot`·`repo`·`verify` 를 읽는다."""
+        return _held_lease(value, git=self._before_git)
+
+
+def _slot_repo(slot: str) -> str:
+    """`work/<repo>_<N>` 슬롯 이름의 저장소 이름."""
+    return slot.split("/", 1)[1].rsplit("_", 1)[0]
+
+
+def _held_lease(slot: str, *, git=None, verify=None) -> worktree_records.Lease:
+    return worktree_records.Lease(slot=slot, repo=_slot_repo(slot), session=_TASK, started="t",
+                                  state="leased", git=git, verify=verify)
+
+
+def _seed_lease_rows(home, slots) -> None:
+    """tmp 홈 대여 기록에 보유 슬롯 행을 실제로 쓴다 — 검증 대상 판정(`tree_target`)이 실제 기록을 읽는다."""
+    with pool_store._lease_lock(home):
+        pool_store._write_records(home, [_held_lease(slot) for slot in slots])
 
 
 def _hermetic_handoff(hf, tmp_path, pool, *, run_git_fn=None, raw_record_file=None, peer_raw_record_files=(), monkeypatch):
@@ -1699,7 +1717,7 @@ def _hermetic_handoff(hf, tmp_path, pool, *, run_git_fn=None, raw_record_file=No
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     bind_pool(monkeypatch, pool)
-    return pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=run_git_fn or (lambda args: (0, '')), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md', raw_record_file=raw_record_file or tmp_path / 'absent_raw_outputs.json', peer_raw_record_files=peer_raw_record_files)
+    return pm_engine.cli.handoff.PmHandoff(home, run_git_fn=run_git_fn or (lambda args: (0, '')), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md', raw_record_file=raw_record_file or tmp_path / 'absent_raw_outputs.json', peer_raw_record_files=peer_raw_record_files)
 
 
 # ── 같은-차수 handoff 재실행 멱등성 (T-0588) ───────────────────────────────
@@ -1712,7 +1730,6 @@ def _run_task_handoff(handoff, *, dry_run: bool = False) -> int:
     return handoff.run(
         _TASK,
         dry_run=dry_run,
-        skip_pytest=True,
         user_ack=_TASK,
     )
 
@@ -1782,9 +1799,8 @@ def test_same_session_rerun_preserves_pm_authored_body(hf, monkeypatch, tmp_path
         f"- pending user intent: {pm_engine.domain.handoff_text.PENDING_INTENT_PLACEHOLDER}",
         "- pending user intent: 사용자 결정을 기다린다",
     ).replace(
-        "- 회귀/incident: <PM 손 — 회귀 \"N passed / 상태\" 1줄(green 도 — baseline) + "
-        "비-자명 incident. (회귀는 1줄 load-bearing 이라 항상 적음 — board/git/log 대량 "
-        "재열거만 금지.)>",
+        "- 회귀/incident: <PM 손 — 검증 줄로 알 수 없는 사정(red 원인 등)과 비-자명 incident. "
+        "없으면 \"없음\". (board/git/log 대량 재열거 금지.)>",
         "- 회귀/incident: 123 passed / green",
     )
     handoff._log_file.write_text(authored, encoding="utf-8")
@@ -1851,8 +1867,8 @@ def test_log_plan_and_append_share_one_lock_critical_section(hf, tmp_path, monke
     monkeypatch.setattr(log_store, "log_write_lock", fake.log_write_lock)
     monkeypatch.setattr(log_store, "append_log_locked", fake.append_log_locked)
     monkeypatch.setattr(log_store, "_replace_atomic", fake._replace_atomic)
-    first = pm_engine.app.handoff_log._commit_handoff_log_change(current, session_num=7, date='2026-08-07', session=None, task=None)
-    second = pm_engine.app.handoff_log._commit_handoff_log_change(current, session_num=7, date='2026-08-07', session=None, task=None)
+    first = pm_engine.app.handoff_log._commit_handoff_log_change(current, session_num=7, date='2026-08-07', session=None, task=None, verify_line=_VERIFY_LINE)
+    second = pm_engine.app.handoff_log._commit_handoff_log_change(current, session_num=7, date='2026-08-07', session=None, task=None, verify_line=_VERIFY_LINE)
 
     assert first[0] is False and second[0] is True
     assert events == [
@@ -1870,7 +1886,7 @@ def test_concurrent_first_log_commits_cross_barrier_leave_one_entry(hf, tmp_path
 
     def worker():
         barrier.wait(timeout=5)
-        return pm_engine.app.handoff_log._commit_handoff_log_change(current, session_num=7, date='2026-08-07', session=None, task=None)[0]
+        return pm_engine.app.handoff_log._commit_handoff_log_change(current, session_num=7, date='2026-08-07', session=None, task=None, verify_line=_VERIFY_LINE)[0]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _index: worker(), range(2)))
@@ -1896,10 +1912,12 @@ def test_same_session_update_preserves_crlf_mixed_pm_body_bytes(hf, tmp_path):
     before_match = pm_engine.domain.handoff_text._SESSION_ENTRIES_BLOCK_RE.search(original)
     assert before_match is not None
     prefix = original[:before_match.start()].encode("utf-8")
-    suffix = original[before_match.end():].encode("utf-8")
+    # 검증 줄이 없는 옛 entry 는 `- 회귀/incident:` 앞에 그 entry 의 개행(CRLF)으로 넣는다.
+    suffix = original[before_match.end():].replace(
+        "- 회귀/incident:", f"{_VERIFY_LINE}\r\n- 회귀/incident:").encode("utf-8")
 
     same, _preview, warning = pm_engine.app.handoff_log._commit_handoff_log_change(
-        current, session_num=7, date="2026-08-07", session=None, task=None,
+        current, session_num=7, date="2026-08-07", session=None, task=None, verify_line=_VERIFY_LINE,
     )
 
     updated = current.read_bytes()
@@ -1925,7 +1943,7 @@ def test_same_session_update_preserves_pure_crlf_machine_boundary(hf, tmp_path):
     current.write_bytes(original.encode("utf-8"))
 
     same, _preview, warning = pm_engine.app.handoff_log._commit_handoff_log_change(
-        current, session_num=7, date="2026-08-07", session=None, task=None,
+        current, session_num=7, date="2026-08-07", session=None, task=None, verify_line=_VERIFY_LINE,
     )
 
     updated = current.read_bytes()
@@ -2001,8 +2019,8 @@ def test_task_cli_two_process_rerun_is_idempotent_then_bootstrap_advances(hf, tm
         "--ack-dirty", "fresh import scaffold 미커밋 — 멱등성 e2e",
         "--user-ack", "mytask",
     ]
-    first = run("pm_handoff.py", "--task", "mytask", "--no-pytest", *ack)
-    second = run("pm_handoff.py", "--task", "mytask", "--no-pytest", *ack)
+    first = run("pm_handoff.py", "--task", "mytask", *ack)
+    second = run("pm_handoff.py", "--task", "mytask", *ack)
     assert first.returncode == second.returncode == 0, (
         first.stdout + first.stderr + second.stdout + second.stderr
     )
@@ -2025,7 +2043,7 @@ def test_task_cli_two_process_rerun_is_idempotent_then_bootstrap_advances(hf, tm
     claim("mytask")
     boot2 = run("pm_bootstrap.py", "--task", "mytask", "--json")
     assert boot2.returncode == 0, boot2.stdout + boot2.stderr
-    third = run("pm_handoff.py", "--task", "mytask", "--no-pytest", *ack)
+    third = run("pm_handoff.py", "--task", "mytask", *ack)
     assert third.returncode == 0, third.stdout + third.stderr
     final_log = log_file.read_text(encoding="utf-8")
     assert final_log.count("handoff | PM 1차 (task:mytask)") == 1
@@ -2085,7 +2103,7 @@ def test_run_prints_pathspec_commit_guidance(hf, monkeypatch, tmp_path, capsys):
     """
     handoff = _hermetic_handoff(hf, tmp_path, _SnapPool(), monkeypatch=monkeypatch)
     rc = handoff.run(
-        "mytask", dry_run=False, skip_pytest=True,
+        "mytask", dry_run=False, 
         user_ack="mytask",
     )
     assert rc == 0
@@ -2155,7 +2173,7 @@ def _task_mode_handoff(hf, tmp_path, monkeypatch, pool):
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     bind_pool(monkeypatch, pool)
-    return pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, dashboard_file=tmp_path / 'dashboard.md')
+    return pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, dashboard_file=tmp_path / 'dashboard.md')
 
 
 def test_run_task_mode_records_task_close_before_log_bookkeeping(hf, tmp_path, monkeypatch, capsys):
@@ -2163,7 +2181,7 @@ def test_run_task_mode_records_task_close_before_log_bookkeeping(hf, tmp_path, m
     pool = bind_pool(monkeypatch, _TaskPidPool())
     handoff = _task_mode_handoff(hf, tmp_path, monkeypatch, pool)
     rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=True, user_ack="mytask"
+        dry_run=False, user_ack="mytask"
     )
     assert rc == 0
     assert pool.task_pid_calls == ["mytask"]
@@ -2177,7 +2195,7 @@ def test_run_task_mode_dry_run_previews_task_pid_without_call(hf, tmp_path, monk
     pool = bind_pool(monkeypatch, _TaskPidPool())
     handoff = _task_mode_handoff(hf, tmp_path, monkeypatch, pool)
     rc = handoff.run("mytask", 
-        dry_run=True, skip_pytest=True, user_ack="mytask"
+        dry_run=True, user_ack="mytask"
     )
     assert rc == 0
     assert pool.task_pid_calls == []
@@ -2189,7 +2207,7 @@ def test_run_task_mode_blocks_before_log_when_task_intent_record_absent(hf, tmp_
     pool = bind_pool(monkeypatch, _TaskPidPool(task_pid_none=True))
     handoff = _task_mode_handoff(hf, tmp_path, monkeypatch, pool)
     rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=True, user_ack="mytask"
+        dry_run=False, user_ack="mytask"
     )
     assert rc == 1
     assert pool.task_pid_calls == ["mytask"]
@@ -2203,14 +2221,14 @@ def test_run_task_mode_blocks_before_log_when_intent_write_raises(hf, tmp_path, 
     pool = bind_pool(monkeypatch, _TaskPidPool(task_pid_error=True))
     handoff = _task_mode_handoff(hf, tmp_path, monkeypatch, pool)
     with pytest.raises(OSError, match="records unavailable"):
-        handoff.run("mytask", dry_run=False, skip_pytest=True, user_ack="mytask")
+        handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert "records unavailable" in capsys.readouterr().err
     assert not handoff._log_file.exists()
 
 
-# ── task 퇴장: 변경 슬롯 회귀(F6) + 보유 전 슬롯 재스냅 (ADR-0068 W2·T-0393) ─────────────
+# ── task 퇴장: 변경 슬롯 검증 기록 + 보유 전 슬롯 재스냅 (ADR-0068 W2·T-0393) ─────────────
 #
-# task 세션은 보유 슬롯 **집합**을 두고 나간다: ① 회귀는 변경 흔적(lease 스냅 대비 head 전진/dirty)
+# task 세션은 보유 슬롯 **집합**을 두고 나간다: ① 검증 기록 줄은 변경 흔적(lease 스냅 대비 head 전진/dirty)
 # 있는 보유 슬롯 각각에서(F6 해소·명시 --repo/--slot 우선 유지·0개=skip)·② 재스냅은 보유 전 슬롯
 # (현행 1슬롯 한정 폐지). slot/솔로 모드(--task 없음)는 100% 불변.
 
@@ -2252,37 +2270,25 @@ class _TaskSetPool(_SnapPool):
         return {"dirty": self._states.get(slot, {}).get("dirty", False)}
 
 
-def _task_reg_handoff(hf, tmp_path, pool, pytest_fn, *, monkeypatch):
-    'task 회귀/재스냅 검증용 hermetic PmHandoff — 명시 pm_state(hermetic) + mock pool + 관찰 pytest_fn.\n\n    명시 pm_state 주입이라 task_mode(pid 기록)는 진입 안 하지만, task 회귀 모드(task_regression =\n    task not None AND 명시 slot 없음)와 보유 전 슬롯 재스냅은 태운다(그 두 갈래가 이 파일 검증 대상).'
+def _task_reg_handoff(hf, tmp_path, pool, *, monkeypatch):
+    'task 검증 기록/재스냅 검증용 hermetic PmHandoff — 명시 pm_state(hermetic) + mock pool + tmp 대여 행.\n\n    명시 pm_state 주입이라 task_mode(pid 기록)는 진입 안 하지만, 바뀐 슬롯의 검증 기록([1/7])과\n    보유 전 슬롯 재스냅은 태운다(그 두 갈래가 이 파일 검증 대상).'
     home = pm_paths.home_at(tmp_path)
     if not isinstance(pool, type(importlib)):
-        for slot in getattr(pool, '_task_slots', ()):
-            name = slot.slot if hasattr(slot, 'slot') else slot
+        slots = [slot.slot if hasattr(slot, 'slot') else slot for slot in getattr(pool, '_task_slots', ())]
+        for name in slots:
             (tmp_path / name).mkdir(parents=True, exist_ok=True)
+        if slots:
+            _seed_lease_rows(home, slots)
     pm_state = tmp_path / 'pm_state.md'
     pm_state.write_text(_state(_entry(4), _entry(5), _entry(6), pointer=_POINTER_1_3), encoding='utf-8')
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     bind_pool(monkeypatch, pool)
-    return pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=pytest_fn, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
-
-
-def _recording_pytest(handoff_box, result=(0, "1 passed in 0.01s\n")):
-    """호출 시점 self._regression_slot 을 기록하는 pytest_fn 팩토리 (per-slot cwd 관찰용).
-
-    `handoff_box` = [handoff] 1-원소 리스트(핸드오프를 나중에 담아 클로저가 참조). 반환 러너는
-    호출마다 현재 _regression_slot(회귀 cwd 해소 입력)을 cwds 에 append 한다."""
-    cwds: list = []
-
-    def _run():
-        cwds.append(handoff_box[0]._regression_slot)
-        return result
-
-    return _run, cwds
+    return pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
 
 
 def test_task_state_ensure_failure_leaves_log_and_dashboard_untouched(hf, tmp_path, monkeypatch, capsys):
-    '회귀 통과 후 task state backfill 실패 시 첫 외부 write 전에 중단한다(MF-b).\n\n    기존 log/dashboard bytes를 sentinel로 두고 ensure 실패를 주입해 재시도 중복 원인을 막는다.\n    '
+    '검증 기록 뒤 task state backfill 실패 시 첫 외부 write 전에 중단한다(MF-b).\n\n    기존 log/dashboard bytes를 sentinel로 두고 ensure 실패를 주입해 재시도 중복 원인을 막는다.\n    '
     home = pm_paths.home_at(tmp_path)
     log_file = tmp_path / 'current.md'
     dashboard_file = tmp_path / 'dashboard.md'
@@ -2296,231 +2302,115 @@ def test_task_state_ensure_failure_leaves_log_and_dashboard_untouched(hf, tmp_pa
             raise OSError('injected ensure failure')
     pool = bind_pool(monkeypatch, _FailEnsurePool([]))
     bind_pool(monkeypatch, pool)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, dashboard_file=dashboard_file)
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, dashboard_file=dashboard_file)
     with pytest.raises(OSError, match='injected ensure failure'):
-        handoff.run('mytask', dry_run=False, skip_pytest=True, user_ack='mytask')
+        handoff.run('mytask', dry_run=False, user_ack='mytask')
     assert log_file.read_text(encoding='utf-8') == 'LOG-SENTINEL\n'
     assert dashboard_file.read_text(encoding='utf-8') == 'DASH-SENTINEL\n'
     assert 'task pm_state 생성 실패' in capsys.readouterr().err
 
 
 def test_task_regression_runs_in_held_workspace(hf, monkeypatch, tmp_path, capsys):
-    """task-only 핸드오프가 변경 흔적 있는 보유 슬롯(작업공간)에서 회귀를 돌린다 — F6 해소(T-0393)."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
+    """task-only 핸드오프가 변경 흔적 있는 보유 슬롯(작업공간)의 검증 기록 줄을 낸다 — 실행하지 않는다."""
     pool = bind_pool(monkeypatch, _TaskSetPool(["work/project_manager_1"],
                         states={"work/project_manager_1": {"dirty": True}}))   # dirty=변경.
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    # 회귀가 task 보유 슬롯 worktree(=cwd 해소 입력)에서 1회 — REPO 대체("no tests ran") 아님.
-    assert cwds == ["work/project_manager_1"]
     out = capsys.readouterr().out
-    assert "▷ work/project_manager_1 회귀" in out
-    assert "dirty" in out
-
+    assert "  · work/project_manager_1 검증: 정하지 않음" in out
+    assert "- 검증: work/project_manager_1 정하지 않음" in handoff._log_file.read_text(encoding="utf-8")
 
 def test_task_regression_slot_compare_failure_propagates(hf, monkeypatch, tmp_path):
-    """슬롯 변경 판정의 조회 예외는 '보수적 변경 취급'으로 접지 않고 전파한다 — 회귀·기록 전에 멈춘다."""
+    """슬롯 변경 판정의 조회 예외는 '보수적 변경 취급'으로 접지 않고 전파한다 — 검증 기록·기록 전에 멈춘다."""
     class _CompareFailPool(_TaskSetPool):
         def compare_slot_git(self, slot):
             raise OSError("compare 조회 실패")
 
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
     pool = bind_pool(monkeypatch, _CompareFailPool(["work/project_manager_1"]))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
     with pytest.raises(OSError, match="compare 조회 실패"):
-        handoff.run("mytask", dry_run=False, skip_pytest=False, user_ack="mytask")
-    assert cwds == []
+        handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert not handoff._log_file.exists()
 
-
 def test_task_regression_runs_each_changed_slot(hf, monkeypatch, tmp_path, capsys):
-    """보유 슬롯 2+ — 변경 흔적 있는 슬롯 각각에서 회귀(집합 처리·T-0393·ADR-0068 ⓑB)."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
+    """보유 슬롯 2+ — 변경 흔적 있는 슬롯 각각의 검증 기록 줄(집합 처리·T-0393·ADR-0068 ⓑB)."""
     pool = bind_pool(monkeypatch, _TaskSetPool(
         ["work/a_1", "work/b_1"],
         states={"work/a_1": {"dirty": True},
                 "work/b_1": {"head_relation": "descendant"}},   # 커밋 전진.
     ))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    assert cwds == ["work/a_1", "work/b_1"]   # 두 변경 슬롯 각각에서.
-
+    out = capsys.readouterr().out
+    assert "  · work/a_1 검증: 정하지 않음" in out
+    assert "  · work/b_1 검증: 정하지 않음" in out
+    log = handoff._log_file.read_text(encoding="utf-8")
+    assert "- 검증: work/a_1 정하지 않음; work/b_1 정하지 않음" in log
 
 def test_task_regression_skips_unchanged_slots(hf, monkeypatch, tmp_path, capsys):
-    """무변경 슬롯(head match·clean·recorded)은 회귀 skip — 변경 0개면 명시 skip·회귀 실행 없음(신호 0)."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
+    """무변경 슬롯(head match·clean·recorded)은 검증 기록 생략 — 변경 0개면 `바뀐 슬롯 없음`."""
     pool = bind_pool(monkeypatch, _TaskSetPool(["work/a_1"], states={}))   # 기본=match·clean·recorded → 무변경.
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    assert cwds == []   # 회귀 자체가 실행되지 않는다.
     out = capsys.readouterr().out
     assert "변경 흔적 없음" in out
     assert "변경 슬롯 없음" in out
-
+    assert " 검증: " not in out
+    assert "- 검증: 바뀐 슬롯 없음" in handoff._log_file.read_text(encoding="utf-8")
 
 def test_task_regression_mixed_only_changed_runs(hf, monkeypatch, tmp_path, capsys):
-    """변경+무변경 혼재 — 변경 슬롯만 회귀·무변경은 skip 사유 출력(T-0393)."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
+    """변경+무변경 혼재 — 변경 슬롯만 검증 기록·무변경은 생략 사유 출력(T-0393)."""
     pool = bind_pool(monkeypatch, _TaskSetPool(
         ["work/a_1", "work/b_1"],
         states={"work/a_1": {"dirty": True}},   # b_1 미지정=무변경.
     ))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    assert cwds == ["work/a_1"]   # 변경 슬롯만.
     out = capsys.readouterr().out
     assert "work/b_1 — 변경 흔적 없음" in out
+    assert "  · work/a_1 검증:" in out
+    assert "  · work/b_1 검증:" not in out
 
-
-def test_task_regression_unrecorded_slot_conservatively_included(hf, monkeypatch, tmp_path):
-    """스냅 미기록(unrecorded) 슬롯은 보수적으로 변경 취급 → 회귀 포함(직전 green 근거 없음·T-0393)."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
+def test_task_regression_unrecorded_slot_conservatively_included(hf, monkeypatch, tmp_path, capsys):
+    """스냅 미기록(unrecorded) 슬롯은 보수적으로 변경 취급 → 검증 기록 포함(T-0393)."""
     pool = bind_pool(monkeypatch, _TaskSetPool(["work/a_1"], states={"work/a_1": {"unrecorded": True}}))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    assert cwds == ["work/a_1"]
-
+    assert "  · work/a_1 검증:" in capsys.readouterr().out
 
 def test_task_regression_red_slot_blocks_handoff(hf, monkeypatch, tmp_path, capsys):
-    """변경 슬롯 회귀가 red 면 핸드오프 차단(rc 1)·기록 미접촉(T-0393·회귀 검사 불변)."""
-    box = [None]
-    pytest_fn, _cwds = _recording_pytest(box, result=(1, "1 failed in 0.01s\n"))
+    """변경 슬롯의 최근 기록이 red 여도 핸드오프는 막지 않는다(rc 0) — 검증 줄에 red 를 적는다."""
     pool = bind_pool(monkeypatch, _TaskSetPool(["work/a_1"], states={"work/a_1": {"dirty": True}}))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
-    assert rc == 1
-    assert "회귀 red" in capsys.readouterr().err
-
-
-# ── 비-pytest 검사 (무prefix 채택자 구성·T-0730) ──────────────────────────────
-#
-# 채택자 검사는 `go test ./...`·커스텀 CLI 일 수 있고 `tests/` 자체가 없을 수 있다. 검사
-# 해소가 areas.md prefix 칼럼만 보면(현행 `repo add` 는 prefix 를 빈 값으로 등록한다) 그 구성
-# 에서 하드코딩 pytest 로 대체해 회귀가 **항상 red** 로 오판되고 핸드오프가 통째로 막혔다.
-# 여기서는 핸드오프 run() 이 해소된 검사로 판정하는지(green=exit 0·red=rc≠0)를 본다.
-# 층별 우선순위·두 도구 파리티는 `test_regression_check_resolution.py` 소유.
-
-_ADOPTER_CHECK_CMD = "env PYTHONPATH=src .venv/bin/python -m viewer bind"
-
-
-def _install_adopter_areas(monkeypatch, areas_path, test_cmd):
-    """무prefix 채택자 areas/local.conf 대역 — 해소 체인이 읽는 패키지 함수 자리에 꽂는다.
-
-    pytest 요약행 판독(`pytest_report._pytest_summary_line` 등)은 실 패키지 것을 그대로 쓴다 — 이 케이스가
-    바꾸는 것은 **검사 종류**뿐이고 pytest 경로 판정은 무회귀여야 하기 때문이다.
-    """
-    monkeypatch.setattr(pm_paths, "areas_file", lambda _home: areas_path)
-    monkeypatch.setattr(areas_store, "id_prefix",
-                        lambda _home, override=None: None)   # prefix 칼럼이 빈 등록 구성.
-    monkeypatch.setattr(areas_store, "registered_repos", lambda _home: {"heru"})
-    monkeypatch.setattr(areas_store, "_parse_areas", lambda _home, path=None: (
-        [], [{"repo": "heru", "prefix": "", "test_cmd": test_cmd}]))
-    monkeypatch.setattr(conf_store, "local_config", lambda _home, repo=None: {})
-
-
-def _adopter_check_handoff(hf, tmp_path, monkeypatch, result):
-    """무prefix 채택자 areas 를 보는 task 회귀 핸드오프 + 관찰 러너."""
-    areas = tmp_path / "areas.md"
-    areas.write_text("| repo | prefix | git | test_cmd | owner |\n", encoding="utf-8")
-    _install_adopter_areas(monkeypatch, areas, _ADOPTER_CHECK_CMD)
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box, result=result)
-    pool = bind_pool(monkeypatch, _TaskSetPool(["work/heru_1"], states={"work/heru_1": {"dirty": True}}))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    return handoff, cwds
-
-
-def test_non_pytest_check_green_by_exit_code(hf, tmp_path, monkeypatch, capsys):
-    """비-pytest 검사가 exit 0 이면 green — 요약행이 없어도 핸드오프가 완주한다(rc 0).
-
-    수정 전엔 pytest 요약행(`N passed`)이 없다는 이유로 red 판정이라 핸드오프가 막혔다.
-    """
-    handoff, cwds = _adopter_check_handoff(
-        hf, tmp_path, monkeypatch, result=(0, "✅ 매니페스트 검증 통과 — 전략 13\n"))
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False,
-        user_ack="mytask",
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    red = pm_engine.app.regression.SlotRecord("red", 1, None, "0123456789abcdef")
+    monkeypatch.setattr(pm_engine.app.regression, "tree_verification", lambda _home, _tree: (
+        pm_engine.app.regression.TreeVerification(
+            ("a", "work/a_1"),
+            verify_rules.Resolved(verify_rules.VerifyValue(verify_rules.METHOD_COMMAND, "make check"),
+                                  verify_rules.LAYER_SLOT))))
+    monkeypatch.setattr(pm_engine.app.regression, "slot_record_state", lambda *_args: red)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    assert cwds == ["work/heru_1"]
-    assert "▷ work/heru_1 회귀" in capsys.readouterr().out
-
-
-def test_non_pytest_check_red_blocks_handoff(hf, tmp_path, monkeypatch, capsys):
-    """fail-soft 가 아니다 — 비-pytest 검사도 rc != 0 이면 핸드오프 차단(rc 1)·명령 출력."""
-    handoff, _cwds = _adopter_check_handoff(
-        hf, tmp_path, monkeypatch, result=(1, "✗ 매니페스트 검증 실패\n"))
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False,
-        user_ack="mytask",
-    )
-    assert rc == 1
-    err = capsys.readouterr().err
-    assert "회귀 red" in err
-    assert f"`{_ADOPTER_CHECK_CMD}` (exit 1)" in err
-
-
-def test_non_pytest_check_dry_run_label_shows_resolved_command(hf, tmp_path, monkeypatch, capsys):
-    """dry-run 슬롯 안내는 실제로 돌 명령을 보여준다(하드코딩 pytest 문구 아님)."""
-    handoff, _cwds = _adopter_check_handoff(
-        hf, tmp_path, monkeypatch, result=(0, "✅ 통과\n"))
-    changed = [("work/heru_1", "dirty")]
-    monkeypatch.setattr(handoff, "_slot_worktree_missing", lambda slot: False)
-    ran = handoff._run_task_regressions(changed, dry_run=True)
-    assert ran == ["work/heru_1"]
     out = capsys.readouterr().out
-    assert f"[dry-run] {_ADOPTER_CHECK_CMD} 실행 중" in out
-    assert "[dry-run] pytest tests/ -q 실행 중" not in out
-
+    assert "  · work/a_1 검증: `make check` (출처: 슬롯) red (rc=1) @ 01234567" in out
+    assert ("- 검증: work/a_1 `make check` (출처: 슬롯) red (rc=1) @ 01234567"
+            in handoff._log_file.read_text(encoding="utf-8"))
 
 def test_task_regression_zero_held_slots_skips(hf, monkeypatch, tmp_path, capsys):
-    """보유 슬롯 0개 — 회귀 대상 없음 명시 skip(REPO 대체 red 아님)·핸드오프 완주(T-0393)."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
+    """보유 슬롯 0개 — 검증 기록 대상 없음 명시 skip·핸드오프 완주(T-0393)."""
     pool = bind_pool(monkeypatch, _TaskSetPool([]))   # 보유 0개.
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
     assert rc == 0
-    assert cwds == []
     out = capsys.readouterr().out
-    assert "보유 슬롯 0개" in out
-    assert "/pm-env alloc <repo> --task <task>" in out
-    assert "`--repo/--slot` 명시" not in out
-
+    assert "보유 슬롯 0개 — 검증 기록·출하 변경 대상 없음(skip)." in out
+    assert "alloc <repo> --task <task>" not in out
+    assert "- 검증: 보유 슬롯 없음" in handoff._log_file.read_text(encoding="utf-8")
 
 def test_task_slots_resolution_exception_fails_before_persistent_records(hf, monkeypatch, tmp_path, capsys):
     """slots_for_task 예외는 실제 0슬롯이 아니다 — rc1이고 log/dashboard/state/snapshot 기록은 0."""
@@ -2534,15 +2424,10 @@ def test_task_slots_resolution_exception_fails_before_persistent_records(hf, mon
             return self.slots_for_task(name)
 
     pool = bind_pool(monkeypatch, BrokenTaskSetPool([]))
-    handoff = _task_reg_handoff(
-        hf,
-        tmp_path,
-        pool,
-        lambda: (_ for _ in ()).throw(AssertionError("해소 실패 뒤 pytest 호출 금지")),
-     monkeypatch=monkeypatch)
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
     state_before = handoff._pm_state_file.read_text(encoding="utf-8")
     assert handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
+        dry_run=False, user_ack="mytask"
     ) == 1
     captured = capsys.readouterr()
     assert "보유 슬롯 대여 기록 해소 실패" in captured.err
@@ -2574,16 +2459,11 @@ def test_corrupt_real_record_blocks_handoff_without_records(hf, monkeypatch, tmp
         setattr(wp, name, value)
     monkeypatch.setattr(pm_paths, "home_at", lambda root: home_module.Home(Path(root), Path(root) / ".project_manager/wiki", local, Path(root) / ".project_manager/local.conf"))
     before_records = leases_file.read_bytes()
-    handoff = _task_reg_handoff(
-        hf,
-        tmp_path,
-        wp,
-        lambda: (_ for _ in ()).throw(AssertionError("손상 기록 뒤 pytest 호출 금지")),
-     monkeypatch=monkeypatch)
+    handoff = _task_reg_handoff(hf, tmp_path, wp, monkeypatch=monkeypatch)
     before_state = handoff._pm_state_file.read_text(encoding="utf-8")
 
     with pytest.raises(ValueError):  # 손상 JSON(JSONDecodeError)이 그대로 올라온다.
-        handoff.run("mytask", dry_run=False, skip_pytest=False, user_ack="mytask")
+        handoff.run("mytask", dry_run=False, user_ack="mytask")
 
     assert leases_file.read_bytes() == before_records
     assert not handoff._log_file.exists()
@@ -2592,32 +2472,18 @@ def test_corrupt_real_record_blocks_handoff_without_records(hf, monkeypatch, tmp
 
 
 def test_task_regression_stale_slot_fails_loud_not_repo_green(hf, monkeypatch, tmp_path, capsys):
-    """stale 슬롯(대여 기록엔 있으나 worktree dir 부재)이 변경으로 분류돼도 REPO 대체 green 으로 핸드오프가
-    통과하지 않는다 — fail-loud red 차단(vacuous-pass 금지·codex R3·T-0393·T-0220 클래스).
-
-    `slot_path` 가 부재 경로를 돌려주는 pool → `_slot_worktree_missing` True → 회귀 실행 전 fail-loud."""
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)   # 실행되면 안 됨(REPO 대체 회귀 금지).
-
-    class _StaleSlotPool(_TaskSetPool):
-        def slot_path(self, slot):
-            return tmp_path / "gone" / slot   # 항상 부재(stale worktree).
-
-    pool = bind_pool(monkeypatch, _StaleSlotPool(["work/a_1"], states={"work/a_1": {"dirty": True}}))   # 변경으로 분류.
-    handoff = _task_reg_handoff(hf, tmp_path, pool, pytest_fn, monkeypatch=monkeypatch)
-    box[0] = handoff
-    rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=False, user_ack="mytask"
-    )
-    assert rc == 1                       # fail-loud — REPO green 으로 통과 안 됨.
-    assert cwds == []                    # 회귀(REPO 대체조차) 미실행.
-    err = capsys.readouterr().err
-    assert "stale" in err
-    assert "vacuous-pass" in err
-
+    """worktree 폴더가 없는 바뀐 슬롯(대여 기록엔 있음)도 핸드오프를 막지 않는다 — 실행이 없어 거짓 green 이 없다."""
+    pool = bind_pool(monkeypatch, _TaskSetPool(["work/a_1"], states={"work/a_1": {"dirty": True}}))   # 변경으로 분류.
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
+    (tmp_path / "work" / "a_1").rmdir()   # 폴더 없음(stale worktree).
+    rc = handoff.run("mytask", dry_run=False, user_ack="mytask")
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "  · work/a_1 검증: 정하지 않음" in captured.out
+    assert "[중단]" not in captured.err
 
 def test_task_shipping_surface_per_changed_slot(hf, tmp_path, capsys, monkeypatch):
-    '[1b] 출하 변경 surface 를 회귀가 돈 변경-슬롯 각각에서 돌린다 — 두 번째 슬롯만 출하 경로 변경\n    stub → 그 슬롯이 surface 되는지(codex must-fix·집합 1급화 일관·T-0393).\n\n    단일 _regression_cwd(None) 자동해소면 한 트리만 보고 두 번째 슬롯의 SHIPPING_GLOBS 변경을\n    놓친다 — 변경-슬롯 집합(회귀와 공유)을 슬롯별로 돌려 각 worktree 의 출하 변경을 표시한다.'
+    '[1b] 출하 변경 surface 를 변경-슬롯 각각에서 돌린다 — 두 번째 슬롯만 출하 경로 변경\n    stub → 그 슬롯이 surface 되는지(codex must-fix·집합 1급화 일관·T-0393).\n\n    단일 _regression_cwd(None) 자동해소면 한 트리만 보고 두 번째 슬롯의 SHIPPING_GLOBS 변경을\n    놓친다 — 변경-슬롯 집합(검증 기록과 공유)을 슬롯별로 돌려 각 worktree 의 출하 변경을 표시한다.'
     home = pm_paths.home_at(tmp_path)
     (tmp_path / 'work' / 'a_1').mkdir(parents=True)
     (tmp_path / 'work' / 'b_1').mkdir(parents=True)
@@ -2628,54 +2494,17 @@ def test_task_shipping_surface_per_changed_slot(hf, tmp_path, capsys, monkeypatc
                 return (0, '.project_manager/tools/board.py\n')
             return (0, '')
         return (0, '')
-    box = [None]
-    pytest_fn, _cwds = _recording_pytest(box)
     pool = bind_pool(monkeypatch, _TaskSetPool(['work/a_1', 'work/b_1'], states={'work/a_1': {'dirty': True}, 'work/b_1': {'dirty': True}}))
+    _seed_lease_rows(home, ['work/a_1', 'work/b_1'])
     pm_state = tmp_path / 'pm_state.md'
     pm_state.write_text(_state(_entry(4), _entry(5), _entry(6), pointer=_POINTER_1_3), encoding='utf-8')
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     bind_pool(monkeypatch, pool)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=pytest_fn, run_git_fn=_git, log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
-    box[0] = handoff
-    rc = handoff.run('mytask', dry_run=False, skip_pytest=False, user_ack='mytask', force_handoff=True)
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=_git, log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
+    rc = handoff.run('mytask', dry_run=False, user_ack='mytask', force_handoff=True)
     assert rc == 0
     out = capsys.readouterr().out
-    assert '▷ work/a_1 출하 변경:' in out
-    assert '▷ work/b_1 출하 변경:' in out
-    b_idx = out.index('▷ work/b_1 출하 변경:')
-    a_idx = out.index('▷ work/a_1 출하 변경:')
-    assert '미검증 출하 변경 1파일' in out[b_idx:]
-    assert '출하 변경 없음' in out[a_idx:b_idx]
-
-
-def test_task_shipping_surface_per_changed_slot_under_no_pytest(hf, tmp_path, capsys, monkeypatch):
-    '`--task --no-pytest` — 회귀 skip 이어도 변경-슬롯을 열거해 [1b] 가 슬롯별 surface 를 돈다\n    (codex R2 must-fix — skip_pytest 여도 REPO 대체 단일 검사로 후퇴하지 않음·T-0393).\n\n    2슬롯 다 변경(dirty)·b_1 worktree 만 SHIPPING_GLOBS 변경 stub → b_1 만 발동·a_1 비-출하.'
-    home = pm_paths.home_at(tmp_path)
-    (tmp_path / 'work' / 'a_1').mkdir(parents=True)
-    (tmp_path / 'work' / 'b_1').mkdir(parents=True)
-    def _git(args):
-        joined = ' '.join(args)
-        if 'diff' in args and '--name-only' in args and ('HEAD' in args) and ('..HEAD' not in joined):
-            if str(tmp_path / 'work' / 'b_1') in args:
-                return (0, '.project_manager/tools/board.py\n')
-            return (0, '')
-        return (0, '')
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
-    pool = bind_pool(monkeypatch, _TaskSetPool(['work/a_1', 'work/b_1'], states={'work/a_1': {'dirty': True}, 'work/b_1': {'dirty': True}}))
-    pm_state = tmp_path / 'pm_state.md'
-    pm_state.write_text(_state(_entry(4), _entry(5), _entry(6), pointer=_POINTER_1_3), encoding='utf-8')
-    playbook = tmp_path / 'pm_playbook.md'
-    playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
-    bind_pool(monkeypatch, pool)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=pytest_fn, run_git_fn=_git, log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
-    box[0] = handoff
-    rc = handoff.run('mytask', dry_run=False, skip_pytest=True, user_ack='mytask', force_handoff=True)
-    assert rc == 0
-    assert cwds == []
-    out = capsys.readouterr().out
-    assert '[--no-pytest] 회귀 측정 skip.' in out
     assert '▷ work/a_1 출하 변경:' in out
     assert '▷ work/b_1 출하 변경:' in out
     b_idx = out.index('▷ work/b_1 출하 변경:')
@@ -2687,9 +2516,9 @@ def test_task_shipping_surface_per_changed_slot_under_no_pytest(hf, tmp_path, ca
 def test_task_resnap_records_all_held_slots(hf, monkeypatch, tmp_path, capsys):
     """재스냅 = 보유 전 슬롯 루프(현행 1슬롯 한정 폐지·T-0393·ADR-0068 퇴장)."""
     pool = bind_pool(monkeypatch, _TaskSetPool(["work/a_1", "work/b_1"]))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, lambda: (0, pytest_summary()), monkeypatch=monkeypatch)
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
     rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=True, user_ack="mytask"
+        dry_run=False, user_ack="mytask"
     )
     assert rc == 0
     # 보유 전 슬롯 각각 record_git_snapshot(base 미전달·T-0388 프리미티브 재사용).
@@ -2704,9 +2533,9 @@ def test_task_resnap_rechecks_owner_before_snapshot(hf, monkeypatch, tmp_path, c
             return False
 
     pool = bind_pool(monkeypatch, ReallocatedPool(["work/a_1"]))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, lambda: (0, pytest_summary()), monkeypatch=monkeypatch)
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
     assert handoff.run("mytask", 
-        dry_run=False, skip_pytest=True, user_ack="mytask"
+        dry_run=False, user_ack="mytask"
     ) == 1
     assert pool.snap_calls == []
     err = capsys.readouterr().err
@@ -2717,9 +2546,9 @@ def test_task_resnap_rechecks_owner_before_snapshot(hf, monkeypatch, tmp_path, c
 def test_task_resnap_zero_held_slots_skips(hf, monkeypatch, tmp_path, capsys):
     """task 보유 0개 — 재스냅 대상 없음 명시 skip(무해·T-0393)."""
     pool = bind_pool(monkeypatch, _TaskSetPool([]))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, lambda: (0, pytest_summary()), monkeypatch=monkeypatch)
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
     rc = handoff.run("mytask", 
-        dry_run=False, skip_pytest=True, user_ack="mytask"
+        dry_run=False, user_ack="mytask"
     )
     assert rc == 0
     assert pool.snap_calls == []
@@ -2730,9 +2559,9 @@ def test_task_resnap_dry_run_previews_all_slots(hf, monkeypatch, tmp_path, capsy
     """dry_run task 재스냅 — 보유 슬롯별 예고만·write 프리미티브 미호출(미리보기·T-0393)."""
     (tmp_path / '.project_manager').mkdir()  # raw 기록 위치 기준(미마감 raw sweep)
     pool = bind_pool(monkeypatch, _TaskSetPool(["work/a_1", "work/b_1"]))
-    handoff = _task_reg_handoff(hf, tmp_path, pool, lambda: (0, pytest_summary()), monkeypatch=monkeypatch)
+    handoff = _task_reg_handoff(hf, tmp_path, pool, monkeypatch=monkeypatch)
     rc = handoff.run("mytask", 
-        dry_run=True, skip_pytest=True, user_ack="mytask"
+        dry_run=True, user_ack="mytask"
     )
     assert rc == 0
     assert pool.snap_calls == []
@@ -2741,8 +2570,8 @@ def test_task_resnap_dry_run_previews_all_slots(hf, monkeypatch, tmp_path, capsy
     assert "[dry-run] git 상태 다시 기록 예고: work/b_1" in out
 
 
-def test_task_handoff_real_git_changed_slot_regressed_all_resnapped(hf, tmp_path, monkeypatch):
-    '통합(real git worktree 2개 + real worktree_pool) — task-only 핸드오프가 **변경 슬롯만 회귀**하고\n    **보유 전 슬롯을 실 대여 기록에 재스냅**한다 (T-0393·reviewer should-fix·shape drift false-green 방지).\n\n    mock 만으로는 slots_for_task/compare_slot_git/slot_git_status 의 실 반환 shape drift 시 false-green\n    여지가 있다 — T-0388 `test_snapshot_updates_lease_and_next_phase0_passes` 패턴을 확장해 2슬롯 중\n    b_1 만 커밋 전진(head descendant=변경)시키고 a_1 은 arrival 그대로(무변경) 둔 뒤, 실 엔진으로:\n      ① 회귀는 b_1(변경 슬롯)에서만 돈다(a_1 은 skip·직전 green 불변).\n      ② 재스냅은 a_1·b_1 **둘 다** 실 대여 기록 lease.git 을 live 로 갱신한다(보유 전 슬롯 루프).'
+def test_task_handoff_real_git_changed_slot_regressed_all_resnapped(hf, tmp_path, monkeypatch, capsys):
+    '통합(real git worktree 2개 + real worktree_pool) — task-only 핸드오프가 **변경 슬롯만 검증 기록**하고\n    **보유 전 슬롯을 실 대여 기록에 재스냅**한다 (T-0393·reviewer should-fix·shape drift false-green 방지).\n\n    mock 만으로는 slots_for_task/compare_slot_git/slot_git_status 의 실 반환 shape drift 시 false-green\n    여지가 있다 — T-0388 `test_snapshot_updates_lease_and_next_phase0_passes` 패턴을 확장해 2슬롯 중\n    b_1 만 커밋 전진(head descendant=변경)시키고 a_1 은 arrival 그대로(무변경) 둔 뒤, 실 엔진으로:\n      ① 검증 기록 줄은 b_1(변경 슬롯)에만 나온다(a_1 은 생략).\n      ② 재스냅은 a_1·b_1 **둘 다** 실 대여 기록 lease.git 을 live 로 갱신한다(보유 전 슬롯 루프).'
     import importlib.util as _ilu
     import subprocess as _sp
     proj = tmp_path / 'proj'
@@ -2785,18 +2614,17 @@ def test_task_handoff_real_git_changed_slot_regressed_all_resnapped(hf, tmp_path
     b_head2 = gb('rev-parse', 'HEAD').stdout.strip()
     assert slot_snapshot.compare_slot_git(pm_paths.home_at(wp.REPO), 'work/a_1').head_relation == worktree_records.HEAD_MATCH
     assert slot_snapshot.compare_slot_git(pm_paths.home_at(wp.REPO), 'work/b_1').head_relation == worktree_records.HEAD_DESCENDANT
-    box = [None]
-    pytest_fn, cwds = _recording_pytest(box)
     pm_state = tmp_path / 'pm_state.md'
     pm_state.write_text(_state(_entry(4), _entry(5), _entry(6), pointer=_POINTER_1_3), encoding='utf-8')
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text(_playbook_with_prompt(), encoding='utf-8')
     bind_pool(monkeypatch, wp)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=pytest_fn, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
-    box[0] = handoff
-    rc = handoff.run('mytask', dry_run=False, skip_pytest=False, user_ack='mytask')
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=tmp_path / 'current.md', pm_playbook_file=playbook, pm_state_file=pm_state, dashboard_file=tmp_path / 'dashboard.md')
+    rc = handoff.run('mytask', dry_run=False, user_ack='mytask')
     assert rc == 0
-    assert cwds == ['work/b_1']
+    out = capsys.readouterr().out
+    assert '· work/b_1 검증:' in out
+    assert '· work/a_1 검증:' not in out
     updated = {l.slot: l for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))}
     assert updated['work/a_1'].git['head'] == a_head
     assert updated['work/b_1'].git['head'] == b_head2
@@ -3053,7 +2881,7 @@ def test_handoff_checklist_includes_push_step_after_commit(hf, monkeypatch, tmp_
 def test_raw_record_default_resolves_to_pm_home_local_records(hf, tmp_path):
     '주입이 없으면 sweep 은 **실 PM 홈 기록**(`.project_manager/.local/raw_outputs.json`)를 본다.\n\n    이 연결이 없으면 hermetic 테스트는 다 green 인데 프로덕션 sweep 만 조용히 죽는다\n    (경로 해소만 확인 — 파일을 읽지 않는다).\n    '
     home = pm_paths.home_at(tmp_path)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, '1 passed in 0.01s\n'), run_git_fn=lambda args: (0, ''))
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''))
     (home.root / ".project_manager").mkdir(exist_ok=True)
     resolved = handoff._resolve_raw_records()
     assert resolved == home.root / '.project_manager' / '.local' / 'raw_outputs.json', f'기본 기록 경로가 PM 홈 규약과 다르다: {resolved}'
@@ -3100,7 +2928,7 @@ def replace(p, text):
     calls.append("replace")
     return real_replace(p, text)
 log_store.log_write_lock, log_store.append_log_locked, log_store._replace_atomic = observe_lock, append, replace
-kwargs = dict(session_num=7, date="2026-10-22", session=None, task="alpha")
+kwargs = dict(session_num=7, date="2026-10-22", session=None, task="alpha", verify_line="- 검증: 바뀐 슬롯 없음")
 first = handoff_log._commit_handoff_log_change(path, **kwargs)
 first_bytes = path.read_bytes()
 second = handoff_log._commit_handoff_log_change(path, **kwargs)

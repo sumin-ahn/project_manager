@@ -189,7 +189,7 @@ def _hermetic_bootstrap(bootstrap, tmp_path, log_text: str):
             return 0, "abc123 subject\n"
         return 0, ""
 
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=_board_fn, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 미호출')), run_git_fn=_git_fn, log_file=log_file, areas_file=areas_file, pm_state_file=tmp_path / 'absent_pm_state.md')
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=_board_fn, run_git_fn=_git_fn, log_file=log_file, areas_file=areas_file, pm_state_file=tmp_path / 'absent_pm_state.md')
 
 
 # 헤더의 `(task:probe)` 태그 — 세션은 자기 task 태그 entry 만 자기 것으로 읽는다.

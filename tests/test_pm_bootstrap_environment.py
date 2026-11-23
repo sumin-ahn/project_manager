@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+# 검증 표시 사전 — 정하지 않은 저장소·보유 슬롯 없음.
+_NO_VERIFY = {"unset_repos": [], "slots": []}
+
 
 REPO = Path(__file__).resolve().parents[1]
 BOOTSTRAP = REPO / ".project_manager" / "tools" / "pm_bootstrap.py"
@@ -120,11 +123,11 @@ def test_environment_matrix_16(
         "open_tickets": [], "lint": "clean",
     }
     git = {"branch": "main", "commits": [], "working_tree": "clean"}
-    markdown = bootstrap_report._build_markdown(board, None, git, None, 'ts', environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    markdown = bootstrap_report._build_markdown(board, _NO_VERIFY, git, None, 'ts', environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     line = bootstrap_card._render_environment_line(environment)
     assert markdown.count("현재 환경:") == 1
     assert markdown.count(line) == 1
-    data = bootstrap_report._build_json(board, None, git, None, 'ts', environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None))
+    data = bootstrap_report._build_json(board, _NO_VERIFY, git, None, 'ts', environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None))
     assert data["environment"] == {
         "os": label,
         "python": " ".join(expected_argv),

@@ -6,7 +6,7 @@ from pm_engine.domain import handoff_text
 from pm_engine.infra import log_store
 
 
-def _commit_handoff_log_change(log_file: Path, *, session_num: int | str, date: str, session: str | None, task: str | None, dirty_ack_note: str | None=None) -> tuple[bool, str, str | None]:
+def _commit_handoff_log_change(log_file: Path, *, session_num: int | str, date: str, session: str | None, task: str | None, dirty_ack_note: str | None=None, verify_line: str) -> tuple[bool, str, str | None]:
     """handoff log 판정과 append/replace를 공유 lock 한 구간에서 원자화한다.
 
     반환은 ``(same_session_rerun, preview, warning)``이다. 판독·append·교체는
@@ -23,6 +23,7 @@ def _commit_handoff_log_change(log_file: Path, *, session_num: int | str, date: 
             session=session,
             task=task,
             dirty_ack_note=dirty_ack_note,
+            verify_line=verify_line,
         )
         if same_session_rerun:
             log_store._replace_atomic(log_file, payload)

@@ -23,6 +23,9 @@ from pathlib import Path
 
 import pytest
 
+# 검증 표시 사전 — 정하지 않은 저장소·보유 슬롯 없음.
+_NO_VERIFY = {"unset_repos": [], "slots": []}
+
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
 BOOTSTRAP_PY = TOOLS / "pm_bootstrap.py"
@@ -253,7 +256,7 @@ def test_empty_repo_render_shows_fresh_clone(tmp_path):
 
     board = {"counts": {"done": 0, "open": 0, "claimed": 0, "blocked": 0},
              "open_tickets": [], "lint": "clean"}
-    markdown = bootstrap_report._build_markdown(board, None, git, None, '2026-06-14 00:00 KST', environment=getattr(bootstrap, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(bootstrap, '_task_name', None), state_path=bootstrap._pm_state_display_path())
+    markdown = bootstrap_report._build_markdown(board, _NO_VERIFY, git, None, '2026-06-14 00:00 KST', environment=getattr(bootstrap, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(bootstrap, '_task_name', None), state_path=bootstrap._pm_state_display_path())
 
     assert "초기 커밋 없음 — fresh clone" in markdown
     # 빈 repo면 "마지막 3 commit:" 헤더는 나오지 않는다.
@@ -274,7 +277,7 @@ def test_empty_repo_json_carries_no_commits_flag(tmp_path):
 
     board = {"counts": {"done": 0, "open": 0, "claimed": 0, "blocked": 0},
              "open_tickets": [], "lint": "clean"}
-    data = bootstrap_report._build_json(board, None, git, None, '2026-06-14 00:00 KST', environment=getattr(bootstrap, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(bootstrap, '_task_name', None))
+    data = bootstrap_report._build_json(board, _NO_VERIFY, git, None, '2026-06-14 00:00 KST', environment=getattr(bootstrap, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(bootstrap, '_task_name', None))
 
     assert data["git"]["no_commits"] is True
     assert data["git"]["commits"] == []

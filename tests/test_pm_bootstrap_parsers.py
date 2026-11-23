@@ -331,26 +331,6 @@ def test_parse_lint_result_matches_actual_board_lint_output(
     assert bootstrap_report.parse_lint_result(output) == expected
 
 
-# ── parse_pytest_counts ─────────────────────────────────────────────────────
-
-def test_parse_pytest_counts_passed_only():
-    mod = _load_module()
-    assert bootstrap_rules.parse_pytest_counts("279 passed in 6.55s") == (279, 279)
-
-
-def test_parse_pytest_counts_with_failures():
-    """passed + failed → total = passed + failed."""
-    mod = _load_module()
-    assert bootstrap_rules.parse_pytest_counts("3 failed, 276 passed in 6.55s") == (276, 279)
-
-
-def test_parse_pytest_counts_no_passed_is_none():
-    """'passed' 토큰이 없으면 None (예: collection error·빈 입력)."""
-    mod = _load_module()
-    assert bootstrap_rules.parse_pytest_counts("ERROR: no tests collected") is None
-    assert bootstrap_rules.parse_pytest_counts("") is None
-
-
 # ── parse_git_log ───────────────────────────────────────────────────────────
 
 def test_parse_git_log_happy():
@@ -742,7 +722,6 @@ def _make_hermetic_bootstrap(
     kwargs = dict(
         run_board_fn=lambda args: (0, "✓ no lint issues\n") if args[:1] == ["lint"]
         else (0, "  [open   ] T-0001  x  pm  tag\n"),
-        run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError("pytest 미호출")),
         run_git_fn=_git_fn,
         log_file=log_file,
         areas_file=areas_file,
@@ -1499,7 +1478,7 @@ def _make_freshness_bootstrap(mod, tmp_path, *, git_fn, log_text=_LOG_TEXT):
     pm_state_file.write_text(_PM_STATE_TEXT, encoding="utf-8")
     areas_file = tmp_path / "areas.md"
     board_dir = tmp_path / "board"  # 미생성 → board rider None(솔로)
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=lambda a: (0, '✓ no lint issues\n') if a[:1] == ['lint'] else (0, '  [open   ] T-0001  x  pm  tag\n'), run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 미호출')), run_git_fn=git_fn, log_file=log_file, areas_file=areas_file, board_dir=board_dir, pm_state_file=pm_state_file)
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=lambda a: (0, '✓ no lint issues\n') if a[:1] == ['lint'] else (0, '  [open   ] T-0001  x  pm  tag\n'), run_git_fn=git_fn, log_file=log_file, areas_file=areas_file, board_dir=board_dir, pm_state_file=pm_state_file)
 
 
 def _repo_scope_git_fn(repo_dir, *, behind, ahead=0, dirty=False, pull_rc=0):

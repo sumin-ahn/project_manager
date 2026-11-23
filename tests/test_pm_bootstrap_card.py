@@ -30,8 +30,6 @@ from pm_engine.cli import bootstrap_card
 from pm_engine.infra import pm_paths
 
 
-from _pool_overrides import bind_pool
-
 import argparse
 import importlib.util
 import inspect
@@ -303,31 +301,6 @@ class _FakeWorktreePool:
         # `_slot_era_info` 가 슬롯 바인딩마다 부르는 대역 — 카드 통합만 보므로 parent 없음(None).
         return {"slot": slot, "branch": self._branch, "head": None, "parent": None,
                 "children": [], "stashes": 0, "submodules": [], "dirty": False}
-
-
-def _make_bootstrap(bootstrap, tmp_path, *, worktree_pool=None, monkeypatch):
-    """격리된 PmBootstrap — board/git/log/pm_state 는 hermetic stub(실 자산 미접촉)."""
-    log_file = tmp_path / "current.md"
-    log_file.write_text("# log\n", encoding="utf-8")
-    areas_file = tmp_path / "areas.md"
-    areas_file.write_text("", encoding="utf-8")
-    pm_state_file = tmp_path / "pm_state.md"
-    pm_state_file.write_text("", encoding="utf-8")
-
-    def fake_board(args):
-        if args[:1] == ["lint"]:
-            return 0, "✓ no lint issues\n"
-        return 0, "  [open   ] T-0001  something  pm  tag\n"
-
-    def fake_git(args):
-        if args[:2] == ["rev-parse", "--abbrev-ref"]:
-            return 0, "main\n"
-        if args[:2] == ["log", "--oneline"]:
-            return 0, "abc123 commit subject\n"
-        return 0, ""
-
-    bind_pool(monkeypatch, worktree_pool)
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨')), run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
 
 
 # ── 10. 스킬-우선 재구성 — 일상 운영 스킬 primary·backbone 보조 줄 (T-0280 · ADR-0052) ──
