@@ -229,6 +229,19 @@ def _repo_verify(home, repo: str) -> str | None:
     return None
 
 
+def _areas_new_file_text() -> str:
+    """새 areas.md 의 글 — 제목·설명 줄·정식 머리·구분선(LF)."""
+    return ("# Area Registry\n\n"
+            "> per-repo 레지스트리: repo → prefix → git → "
+            "verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + "
+            "worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
+            "append-only (`merge=union`).\n"
+            "> `board.py init` / `pm-config repo add` 가 등록. "
+            "prefix 유일성 = race-free ID 의 전제.\n\n"
+            + _areas_header_line() + "\n"
+            + _areas_separator_line() + "\n")
+
+
 def _areas_append_locked(
     home, prefix: str,
     owner: str,
@@ -250,17 +263,7 @@ def _areas_append_locked(
     _area_owner = area_owner or ""
     af = pm_paths.areas_file(home)
     if not af.exists():
-        af.write_text(
-            "# Area Registry\n\n"
-            "> per-repo 레지스트리: repo → prefix → git → "
-            "verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + "
-            "worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
-            "append-only (`merge=union`).\n"
-            "> `board.py init` / `pm-config repo add` 가 등록. "
-            "prefix 유일성 = race-free ID 의 전제.\n\n"
-            + _areas_header_line() + "\n"
-            + _areas_separator_line() + "\n",
-            encoding="utf-8", newline="\n")
+        af.write_text(_areas_new_file_text(), encoding="utf-8", newline="\n")
     # O_APPEND atomic append — areas 는 append-only 레지스트리이므로
     # read-modify-write 가 아니라 OS 가 보장하는 원자 추가로 동시 등록 충돌을 없앤다.
     fs.append_atomic(

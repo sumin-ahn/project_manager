@@ -190,7 +190,7 @@ def test_status_json_light_sections_from_real_records(home, pc, wp):
     """가벼운 절 전수 — 실 기록/실 슬롯에서 나온 값이 필드마다 실린다."""
     slot = _make_slot(home, "app", 1, "feat/x")
     _write(home / ".project_manager" / "local.conf",
-           "project.name=demo\ntest.cmd=pytest -q\nruntime.py=python3\n")
+           "project.name=demo\nruntime.py=python3\n")
     _write(home / ".project_manager" / "areas.md",
            "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
            "|---|---|---|---|---|---|---|---|\n"

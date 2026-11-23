@@ -31,7 +31,10 @@ always-run 가드(라이브 없이·매 회귀): backbone 존재·로드 + 실�
 """
 from __future__ import annotations
 
+from pm_engine.app import areas_registry
 from pm_engine.app import delegate_execute
+from pm_engine.app import review_evidence
+from pm_engine.infra import pm_paths
 from pm_engine.domain import review_contract
 from pm_engine.infra.harness import contract
 
@@ -217,8 +220,14 @@ def _seed_growth_repo(tmp_path: Path, ticket: str) -> tuple[Path, Path]:
     tickets = repo / ".project_manager" / "wiki" / "tickets" / "claimed"
     tickets.mkdir(parents=True)
     (repo / ".project_manager" / ".local").mkdir(parents=True)
-    (repo / ".project_manager" / "local.conf").write_text(
-        f"runtime.py=python3\ntest.cmd={_CROSS_FULL_COMMAND}\n",
+    (repo / ".project_manager" / "local.conf").write_text("runtime.py=python3\n", encoding="utf-8")
+    # 검증 방법은 저장소 칸이다 — 이 PM 홈 = 코드 트리의 자기 행(git 좌표가 이 clone 과 맞는 행)에
+    # 전체 회귀 명령을 적어 developer 돌려받기가 `## 회귀` 의 명령과 rc=0 을 확인하게 한다.
+    git_url, base = areas_registry.self_repo_coordinates(pm_paths.home_at(repo))
+    (repo / ".project_manager" / "areas.md").write_text(
+        "| repo | prefix | git | verify | owner | base | protected | area_owner |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+        f"| {repo.name} |  | {git_url} | command: {_CROSS_FULL_COMMAND} |  | {base} |  |  |\n",
         encoding="utf-8",
     )
     # 사본 루트(.local/)는 tracked `.project_manager/.gitignore` 로 무시돼야 prepare 가 받는다
@@ -228,7 +237,8 @@ def _seed_growth_repo(tmp_path: Path, ticket: str) -> tuple[Path, Path]:
     ignore = repo / ".project_manager" / ".gitignore"
     ignore.write_text(".local/\ntools/\nwiki/\n", encoding="utf-8")
     if _GIT is not None:
-        subprocess.run([_GIT, "-C", str(repo), "add", ".project_manager/.gitignore"], check=True)
+        subprocess.run([_GIT, "-C", str(repo), "add", ".project_manager/.gitignore",
+                        ".project_manager/areas.md"], check=True)
         subprocess.run([_GIT, "-C", str(repo), "commit", "-q", "-m", "seed ignore"], check=True)
     base_branch = current_branch(repo)
     # 묶음 브랜치에서 일한다 — developer 돌려받기 커밋이 이 브랜치에 쌓여 리뷰 입력이 된다.
@@ -706,7 +716,9 @@ def test_cross_growth_fixture_pins_fixed_pipeline_and_parallel_full_command(tmp_
     ).splitlines()
     assert "runtime.py=python3" in conf_lines
     assert "py=python3" not in conf_lines
-    assert f"test.cmd={_CROSS_FULL_COMMAND}" in conf_lines
+    assert conf_lines == ["runtime.py=python3"]
+    verification = review_evidence.delegate_verification(pm_paths.home_at(repo), repo)
+    assert verification is not None and verification.command == _CROSS_FULL_COMMAND
     route_source = inspect.getsource(_run_cross_growth_route)
     assert 'resume_from=ticket if stage == 4 and role == "developer" else None' in route_source
     assert "BEGIN EXACT ARCHITECT BODY" in route_source

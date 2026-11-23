@@ -348,6 +348,42 @@ def test_a_table_without_repo_rows_gets_the_own_row_under_the_canonical_header(h
     _assert_second_run_is_silent(home, capsys)
 
 
+def test_an_areas_file_without_a_table_gets_the_header_and_the_own_row_in_one_write(home, capsys):
+    """표가 없는 areas.md — 표 밖 줄 뒤에 정식 머리·구분선·자기 행을 한 번에 쓴다(dry-run 과 같은 글)."""
+    _write(_areas(home), "# Area Registry\n\n> 아직 등록 없음\n")
+    _write(_conf(home), "runtime.py=python3\ntest.cmd=make check\n")
+    before = _snapshot(home)
+
+    dry_result, dry_out, _err = _migrate(home, capsys, write=False)
+    assert dry_result is True and _snapshot(home) == before
+    result, out, err = _migrate(home, capsys)
+
+    assert result is True and err == ""
+    assert [line.replace("  ✓ ", "").replace("[dry-run] ", "").replace(" 예정", "")
+            for line in dry_out.splitlines()] == [line.replace("  ✓ ", "") for line in out.splitlines()]
+    assert _read(_areas(home)).splitlines() == [
+        "# Area Registry", "", "> 아직 등록 없음", _CANONICAL_HEADER, _CANONICAL_SEPARATOR,
+        f"| adopter |  | {home} | command: make check |  | main |  | {_EMAIL} |"]
+    _assert_second_run_is_silent(home, capsys)
+
+
+def test_a_folder_name_that_breaks_a_cell_stops_before_any_write(tmp_path, capsys):
+    """자기 행이 필요한데 폴더 이름에 표를 깨는 문자가 있으면 쓰기 전에 멈춘다(`board.py init` 과 같은 판정)."""
+    dest = tmp_path / "my|proj"
+    (dest / ".project_manager" / ".local").mkdir(parents=True)
+    _git(dest, "init", "-q", "-b", "main")
+    _write(_conf(dest), "runtime.py=python3\ntest.cmd=make check\n")
+    _install_rev4_hook(dest)
+    before = _snapshot(dest)
+
+    result, out, err = _migrate(dest, capsys)
+
+    assert result is False and out == ""
+    assert err.startswith("[중단] areas.md 에 등록할 자기 행 이름을 폴더 이름 'my|proj' 에서 만들 수 없다")
+    assert "`board.py init --repo <repo>`" in err
+    assert _snapshot(dest) == before
+
+
 # ── 4~7번: 다른 clone 이 먼저 옮긴 areas.md ──────────────────────────────────────────────────
 
 
@@ -433,6 +469,36 @@ def test_a_hook_without_the_pm_signature_is_left_alone(home, capsys):
 
     assert result is True and out == ""
     assert _hook(home).read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+
+
+def test_a_non_utf8_hook_without_the_pm_signature_is_left_alone(home, capsys):
+    """UTF-8 로 읽지 못하는 사용자 훅(cp949 주석)은 서명을 확인할 수 없으니 다시 쓰지 않는다."""
+    _write(_areas(home), f"{_CANONICAL_HEADER}\n{_CANONICAL_SEPARATOR}\n| adopter |  |  |  |  |  |  |  |\n")
+    body = "#!/bin/sh\n# 사내 훅\nexec ./ci/prepush.sh\n".encode("cp949")
+    _hook(home).parent.mkdir(parents=True, exist_ok=True)
+    _hook(home).write_bytes(body)
+
+    result, out, _err = _migrate(home, capsys)
+
+    assert result is True and out == ""
+    assert _hook(home).read_bytes() == body
+
+
+def test_a_cp949_quarantine_list_is_counted_without_decoding(home, capsys):
+    """UTF-8 이 아닌 격리 목록도 항목 수만 세고 갱신은 끝까지 간다(훅 다시 쓰기까지)."""
+    _write(_areas(home), f"{_CANONICAL_HEADER}\n{_CANONICAL_SEPARATOR}\n| adopter |  |  |  |  |  |  |  |\n")
+    quarantine = home / ".project_manager" / "quarantine.txt"
+    body = "# 격리 목록\ntests/test_a.py\n".encode("cp949")
+    quarantine.write_bytes(body)
+    _install_rev4_hook(home)
+
+    result, out, _err = _migrate(home, capsys)
+
+    assert result is True
+    assert out.splitlines() == [
+        "  ⚠ .project_manager/quarantine.txt 에 항목 1개가 있다. 격리 목록은 더 읽지 않는다. 파일은 사용자가 지운다.",
+        f"  ✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀"]
+    assert quarantine.read_bytes() == body
 
 
 # ── 2~4번 뒤 board git 반영 ───────────────────────────────────────────────────────────────────

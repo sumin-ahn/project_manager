@@ -415,13 +415,43 @@ def _has_repo_row(text: str) -> bool:
     return any(areas_rules._areas_row_dict(header, cells).get("repo") for cells in rows[1:])
 
 
+def _with_self_row(text: str, row: list[str]) -> str:
+    """areas.md 글에 자기 행을 붙인 글. 파일이 없으면 새 파일 글, 표가 없으면 표 밖 줄 뒤에 정식 머리·구분선을 둔다."""
+    if not text:
+        text = areas_store._areas_new_file_text()
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if not text.endswith("\n"):
+        text += newline
+    if _areas_header_cells(text) is None:
+        text += areas_store._areas_header_line() + newline + areas_store._areas_separator_line() + newline
+    return text + _areas_table_line(row, newline)
+
+
+def _self_row_name_problem(home) -> str | None:
+    """자기 행을 등록해야 하는데 폴더 이름을 칸에 쓸 수 없으면 안내 한 줄, 아니면 None.
+
+    판정은 `board.py init` 과 같은 문자 목록(`areas_rules._AREAS_CELL_BREAKERS`)이다.
+    """
+    text = _read_areas_text(pm_paths.areas_file(home))
+    if _has_repo_row(_canonical_areas_text(text) or text):
+        return None
+    name = home.root.name
+    if name and not any(ch in name for ch in areas_rules._AREAS_CELL_BREAKERS):
+        return None
+    return (f"[중단] areas.md 에 등록할 자기 행 이름을 폴더 이름 {name!r} 에서 만들 수 없다(빈 이름이거나 표를 "
+            "깨는 문자). `board.py init --repo <repo>` 로 행을 먼저 등록한 뒤 갱신을 다시 실행하라. "
+            "옮기기는 아무것도 바꾸지 않았다(엔진 파일은 이미 새 판이다).")
+
+
 def _migrate_areas_verify(home, conf_value: str | None, *, write: bool) -> list[str]:
-    """areas.md 의 옛 머리·자기 행·빈 `verify` 칸을 옮기고 출력할 줄을 돌려준다(2·3·4~7번)."""
+    """areas.md 의 옛 머리·자기 행·빈 `verify` 칸을 옮기고 출력할 줄을 돌려준다(2·3·4~7번).
+
+    새 글은 쓰기와 dry-run 이 같은 코드로 만들고, 쓰기는 끝의 원자 교체 한 번이다.
+    """
     lead = "  ✓ " if write else "[dry-run] "
     tail = "" if write else " 예정"
     path = pm_paths.areas_file(home)
     lines: list[str] = []
-    changed = False
     with fs.board_lock(home) if write else contextlib.nullcontext():
         original = _read_areas_text(path)
         moved = _canonical_areas_text(original)
@@ -431,18 +461,8 @@ def _migrate_areas_verify(home, conf_value: str | None, *, write: bool) -> list[
         if not _has_repo_row(work):
             coordinates = areas_registry.self_repo_coordinates(home)
             git, base = coordinates or ("", "")
-            if write:
-                if moved is not None:
-                    _write_areas_atomic(path, work)
-                areas_store._areas_append_locked(
-                    home, "", "", repo=home.root.name, git=git, base=base,
-                    area_owner=lease_store.user_name(home, None))
-                work = _read_areas_text(path)
-            else:
-                if not work:
-                    work = areas_store._areas_header_line() + "\n" + areas_store._areas_separator_line() + "\n"
-                work += _areas_table_line([home.root.name, "", git, "", "", base, "", ""], "\n")
-            changed = True
+            work = _with_self_row(work, [home.root.name, "", git, "", "", base, "",
+                                         lease_store.user_name(home, None) or ""])
             lines.append(f"{lead}areas.md 자기 행 등록{tail}: repo={home.root.name} | "
                          f"git={git or '(없음)'} | base={base or '(없음)'}")
             if coordinates is None:
@@ -457,10 +477,9 @@ def _migrate_areas_verify(home, conf_value: str | None, *, write: bool) -> list[
                     f"  ⚠ 저장소 {repo} 의 검증 값 {cell!r} 이 이 clone 의 local.conf 값 {conf_value!r} 과 "
                     "다르다. local.conf 값은 지운다. 이 clone 의 슬롯에서 쓰려면 "
                     f"`pm-config verify work/{repo}_<N> \"{conf_command}\"`")
-        if write and work != _read_areas_text(path):
+        changed = work != original
+        if write and changed:
             _write_areas_atomic(path, work)
-            changed = True
-        changed = changed or moved is not None
     if write and changed:
         # board_lock 밖에서 부른다(락 순서: board_git_lock → board_lock). inline board 는 무동작.
         board_sync._board_git_sync_best_effort(home, _VERIFY_MIGRATION_COMMIT_MESSAGE, (path,))
@@ -507,12 +526,28 @@ def _migrate_lease_verify(home, records: Path) -> None:
 
 
 def _quarantine_entry_count(effective_dest: Path) -> int:
-    """설치에 남은 옛 격리 목록의 항목 수(주석·빈 줄 제외). 파일이 없으면 0."""
+    """설치에 남은 옛 격리 목록의 항목 수(주석·빈 줄 제외). 파일이 없으면 0.
+
+    항목 수만 쓰므로 바이트로 센다 — 엔진이 더 읽지 않는 파일의 인코딩을 따지지 않는다.
+    """
     path = Path(effective_dest) / _QUARANTINE_REL
     if not path.is_file():
         return 0
-    return sum(1 for line in fs.read_text_shared(path, encoding="utf-8").splitlines()
-               if line.strip() and not line.strip().startswith("#"))
+    return sum(1 for line in fs.read_bytes_shared(path).splitlines()
+               if line.strip() and not line.strip().startswith(b"#"))
+
+
+def _pm_hook_to_rewrite(home) -> bool:
+    """PM 홈 pre-push 훅 파일 바이트에 PM 서명이 있고 현행 본문이 아닌가(12번).
+
+    서명은 디코드하지 않고 바이트로 찾는다 — 서명이 없는 훅(읽지 못하는 남의 훅 포함)은 다시 쓰지 않는다.
+    """
+    if pre_push_hook._stale_pre_push_hook_refusal(home) is None:
+        return False
+    hooks = pre_push_hook._hooks_dir(home)
+    hook = hooks / "pre-push" if hooks is not None else None
+    return (hook is not None and hook.is_file()
+            and pre_push_hook._PM_HOOK_SIGNATURE.encode("utf-8") in fs.read_bytes_shared(hook))
 
 
 def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
@@ -542,6 +577,10 @@ def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
                   f"값: {conf_value!r}. 명령을 저장소 안 스크립트로 감싸 local.conf 값을 고친 뒤 갱신을 다시 "
                   "실행하라. 옮기기는 아무것도 바꾸지 않았다(엔진 파일은 이미 새 판이다).", file=sys.stderr)
             return False
+    name_problem = _self_row_name_problem(home)
+    if name_problem is not None:
+        print(name_problem, file=sys.stderr)
+        return False
     records = dest / ".project_manager" / ".local" / "worktree-leases.json"
     lease_rows = _lease_rows_with_old_verify(records)
     for line in _migrate_areas_verify(home, conf_value, write=write):
@@ -558,7 +597,7 @@ def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
     if quarantine_entries:
         print(f"  ⚠ {_QUARANTINE_REL.as_posix()} 에 항목 {quarantine_entries}개가 있다. "
               "격리 목록은 더 읽지 않는다. 파일은 사용자가 지운다.")
-    if pre_push_hook._stale_pre_push_hook_refusal(home) is not None:
+    if _pm_hook_to_rewrite(home):
         if not write:
             print(f"[dry-run] PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀 예정")
         elif pre_push_hook.install_pre_push_hook(home):
