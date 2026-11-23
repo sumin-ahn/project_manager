@@ -11,7 +11,7 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 구현과 다르다. 세션 시작 필독 계약은 아래 §부트스트랩이 단일 진실이다.
 
 ⚙️ **이 파일은 엔진**(`pm_update`가 upstream에서 자동 갱신)이므로 프로젝트별 값을 넣지 않는다.
-`{{PROJECT_NAME}}`는 `local.conf`에서 해소되는 리터럴, `python3` 표기는 관례(Windows는 `py` 런처·래퍼 self-resolve), test 명령은 local.conf `test.cmd=`(`board regression`이 해소), 보호 영역·사용자 승인 항목 등 프로젝트 내용은 [[pm_role.local.md]]가 소유하며 갱신이 건드리지 않는다.
+`{{PROJECT_NAME}}`는 `local.conf`에서 해소되는 리터럴, `python3` 표기는 관례(Windows는 `py` 런처·래퍼 self-resolve), 검증 방법은 저장소·슬롯마다 `pm-config verify` 로 정하고(`board regression`·묶음 종결·보호 push 가 읽는다), 보호 영역·사용자 승인 항목 등 프로젝트 내용은 [[pm_role.local.md]]가 소유하며 갱신이 건드리지 않는다.
 
 ## 부트스트랩 (PM 세션 시작 시)
 
@@ -48,7 +48,7 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 
 **세션 정체성:** 세션 정체성은 task 이름 하나다(`/pm-bootstrap --task <task>`). board 조작에 실리는 정체성도 `--task <task>`이고, 실값은 부트스트랩 커맨드 카드가 채우므로 외우지 않는다. `--repo/--slot`은 정체성이 아니라 작업 폴더 좌표이며, 그 좌표를 직접 지정할 일이 있는 도구에서만 쓴다.
 
-실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new의 코드 트리·rounds resolve에 한정한다. task가 작업공간을 여럿 보유하면 `--task <task> --repo <repo> --slot <N>`으로 자기 슬롯을 지정한다. 귀속은 task로 남고 선택한 제품 HEAD·브랜치·test_cmd를 실행과 증거에 연결한다. 미소유·타 task·idle·쓰기용 readonly 또는 선택 없는 다중 슬롯은 첫 부작용 전에 거부한다. 세션 진입·퇴장은 task 단독 입력과 혼합 거부를 유지하고, init·reid는 `--task`만 받으며, finish의 `--repo/--slot`은 복구 문(`--reconcile-integrated`) 전용이다. finish와 내부 확인은 묶음 branch/base_branch로 트리를 찾으며 슬롯을 반납하지 않는다.
+실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new의 코드 트리·rounds resolve에 한정한다. task가 작업공간을 여럿 보유하면 `--task <task> --repo <repo> --slot <N>`으로 자기 슬롯을 지정한다. 귀속은 task로 남고 선택한 제품 HEAD·브랜치·검증 값을 실행과 증거에 연결한다. 미소유·타 task·idle·쓰기용 readonly 또는 선택 없는 다중 슬롯은 첫 부작용 전에 거부한다. 세션 진입·퇴장은 task 단독 입력과 혼합 거부를 유지하고, init·reid는 `--task`만 받으며, finish의 `--repo/--slot`은 복구 문(`--reconcile-integrated`) 전용이다. finish와 내부 확인은 묶음 branch/base_branch로 트리를 찾으며 슬롯을 반납하지 않는다.
 
 ## 찾아가는 법
 
@@ -86,12 +86,14 @@ PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **�
 | `/pm-dev-delegate T-NNNN --role developer\|code-reviewer` | 묶음 단계 위임 — 설계·리뷰·fix 는 묶음 1회, 개발은 티켓당 1회 | `Agent` 툴 |
 | `/pm-regression` | 비차단 백그라운드 회귀 pre-warm + 완료 알림 | `board.py regression` |
 | `/pm-qa` | 회귀+lint+git 통합 report | `board.py regression/lint` |
-| `/pm-cluster-finish` | 묶음 종결 6단계(확인 생성/처분·완료 기록·커밋·재배치·머지·board) + 첫 부작용 앞 선검사 전건 보고; 슬롯 반납·status 미접촉 | `ticket_finish.py` |
+| `/pm-cluster-finish` | 묶음 종결 7단계(확인 생성/처분·묶음 검증·완료 기록·커밋·재배치·머지·board) + 첫 부작용 앞 선검사 전건 보고; 슬롯 반납·status 미접촉 | `ticket_finish.py` |
 | `/pm-handoff` | 세션 종료 7단계 | `pm_handoff.py` |
 
-**무코드/개념(ADR·doc·decision) ticket도 종결 단위는 묶음이다.** 별도 검증 근거가 있으면
-`/pm-cluster-finish`(`ticket_finish.py --cluster ... --no-pytest`)로 같은 6단계를 실행한다.
-`board.py complete`는 6단계가 내부에서 부르는 호출이며 PM이 직접 실행하지 않는다.
+**무코드/개념(ADR·doc·decision) ticket도 종결 단위는 묶음이다.** `/pm-cluster-finish`
+(`ticket_finish.py --cluster C-<ticket-group> --task <task>`)로 같은 7단계를 실행한다. 묶음 검증 단계는 묶음
+작업 트리의 검증 방법을 따른다. `none` 이면 "검증 없음" 으로 넘어가고, `command:` 면 그 명령을 한 번
+실행하며, 정하지 않았으면 선검사에서 멈춘다. 검증을 건너뛰는 종결 옵션은 없다.
+`board.py complete`는 7단계가 내부에서 부르는 호출이며 PM이 직접 실행하지 않는다.
 
 환경·갱신:
 
@@ -152,7 +154,8 @@ PM 판정 전 증거·제안이며 developer 명령이 아니다. PM은 versione
 전부의 순번을 예약하고 slot run-dir(`.project_manager/.local/delegate-ticket-copies/` 아래) 하나에
 티켓마다 쓸 수 있는 라운드 파일 하나와 읽기 전용 입력(`spec.md`·`rounds/`)을 깐다. 에이전트는 자기
 자리만 채우고 `ticket collect`가 board 라운드 파일을 원자 교체한 뒤 run-dir을 지운다(돌려받기 = run 닫힘).
-developer/fix는 라운드 `## 회귀`에 해소된 프로젝트 `test_cmd`와 `rc=0` 결과를 기록하며, 실행 횟수·red
+developer/fix는 검증 방법이 `command:` 면 라운드 `## 회귀`에 그 명령(빈 양식에 엔진이 적어 둔 적용 명령)과
+`rc=0` 결과를 기록한다(`none` 이면 그 절이 없고, 정하지 않았으면 돌려받기가 멈춘다). 실행 횟수·red
 처리는 [`pm_principles.md`](pm_principles.md) §"티켓과 위임"을 참조한다.
 돌려받기가 성공하면 엔진이 그 슬롯의 코드 변경을 티켓 제목을 문안으로 커밋한다(변경이 없으면 커밋도
 없다) — 그래서 다음 단계인 리뷰의 입력이 확정된 트리이고 PM의 손 git은 0이다.
@@ -214,7 +217,7 @@ developer·reviewer·추가 리뷰어 없이 PM이 직접 편집할 수 있다. 
 **PM-direct 금지(최소 normal 또는 hard):** 위 네 조건 중 하나라도 불충족; 신규 모듈·신규 ADR·구조/스키마 변경; `scope: mission` ADR; [[pm_role.local.md]] §보호 영역. 보안/인증/시크릿·핵심 안전 통과 조건은 hard 신호다.
 
 **직접편집 공통 의무:**
-1. full 또는 변경 모듈 회귀 통과.
+1. 저장소 검증 방법의 통과(`command:` 면 그 명령 rc 0, `none` 이면 해당 없음).
 2. 한 commit=한 의도.
 3. `log/current.md`에 "PM 직접 — <이유>" 한 줄.
 4. 회색 영역은 상향하고 normal/hard 위임·검토 경로를 따른다.
@@ -320,8 +323,8 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
   - `git commit --no-verify`, merge commit(`pre-merge-commit` 소관), rebase/cherry-pick/revert sequencer는 비커버다. 우발 방지용이며 하드 백스톱은 pre-push다.
 - pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치 push를 차단한다. PM은 `PM_ALLOW_PROTECTED_PUSH=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 승인 후 증거 계약은 repo 구성에 따라 두 경로로 갈린다.
   - **프레임워크 release 경로:** push SHA에 `board.py live-test record`로 기록한 릴리즈 라이브 green을 `live-test check`로 확인한다. `PM_SKIP_LIVE_TEST=1`은 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
-  - **채택자 self-test 경로:** areas.md의 repo별 `test_cmd`(없으면 local.conf/default)를 push SHA와 같은 clean checkout에서 실행해 green을 요구한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
-  - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 areas/local.conf/default의 `test_cmd`가 보호 push 증거가 된다. provenance를 복구하려면 `pm-config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
+  - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `board.py regression check --cwd <슬롯>`, 실패면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
+  - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 그 슬롯의 검증 방법 판정이 보호 push 증거가 된다. provenance를 복구하려면 `pm-config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
   - 보호목록의 라이브 브랜치는 bootstrap identity surface에 🚫 경고한다.
 - 훅은 `.repos/<repo>.git`의 client-side 가드뿐이며 회사 서버 ref·사용자 clone은 바꾸지 않는다.
 
@@ -340,7 +343,8 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 ## 부트스트랩 직후 첫 turn
 
 CLI가 차수·인계 본문·남은작업을 이미 dump하므로 손 추출하지 않고 다음만 보고한다.
-1. board 1줄: `done N / open N / claimed N / blocked N` + 회귀·lint·git. `PM N차`는 CLI가 이미 announce.
+1. board 1줄: `done N / open N / claimed N / blocked N` + 검증·lint·git. `PM N차`는 CLI가 이미 announce.
+   검증 방법을 정하지 않은 저장소가 있으면 저장소를 보고 후보를 제안해 사용자와 정하고 `pm-config verify <repo> <값>` 으로 적는다(`/pm-bootstrap` 스킬).
 2. dump된 handoff entry의 핵심 산출물·메타 학습 3~5줄 요약.
 3. 열린 todo(CLI 가 dump) + open ticket 기반 다음 옵션 N개.
 4. "무엇부터 갈까요?"와 권장 시퀀스 1줄.
@@ -351,7 +355,7 @@ CLI가 차수·인계 본문·남은작업을 이미 dump하므로 손 추출하
 
 자동 처리:
 0. dirty-tree 통과 조건 — PM 홈 + 활성 worktree 전수의 커밋 안 한 변경(gitignored 제외)을 어떤 파일 mutation 보다 앞에서 판정. 남은 변경이 있으면 rc 1 차단 + 목록 열거이며 정상 해소는 세션 산출 선-커밋이다. 핸드오프가 다룰 슬롯의 남은 변경은 PM 이 사용자에게 "커밋할까요? 강제 핸드오프할까요?" 를 묻는다 — 커밋 뒤 재실행, 또는 사용자가 고른 `--force-handoff`(커밋 없이 기록만·그 슬롯은 반납하지 않음·기록에 "커밋 안 한 변경 있음, 슬롯 유지"). PM 홈의 남은 변경만 불가피 시 `--ack-dirty "<사유>"`(사유는 handoff entry 에 기록). `--auto-trigger`는 사용자 명시 핸드오프 호출부의 호환 신호로 차단 대신 loud 경고+사유 자동 기록을 쓰지만, 독자 트리거나 승인이 아니며 `--user-ack`를 우회하지 않는다. 커밋 0 트리는 untracked 만으로 판정, 비-git 트리는 비차단 경고.
-1. local.conf·board regression이 해소한 test_cmd로 회귀 측정. red면 즉시 중단·핸드오프 불가.
+1. 바뀐 보유 슬롯마다 검증 방법과 최근 회귀 기록의 상태를 handoff entry `- 검증:` 줄에 적는다. 검증 명령은 실행하지 않고 red·정하지 않음도 막지 않는다.
 2. `log/current.md` handoff entry skeleton append.
 3. `pm_state.md` 세션 식별 sliding window에 신규 entry 추가·가장 오래된 entry 제거.
 4. `pm_state.md` 700라인 초과 warning; `log/current.md` entry 누적 시 archive 권장.

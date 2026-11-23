@@ -286,10 +286,10 @@ def test_all_long_engine_command_markdown_declares_explicit_bash_timeout():
     """엔진 예산 > Bash DEFAULT인 모든 PM 실행 카드가 명시 timeout을 가진다."""
     _assert_long_engine_cards_declare_explicit_bash_timeout()
 
-    # 짧은 pytest 카드는 장시간 엔진 실행 커맨드가 아니므로 계약 강제 대상이 아님을 실제 분류로 잠근다.
+    # 회귀 카드의 `regression run` 은 장시간 엔진 실행 커맨드가 아니므로 계약 강제 대상이 아님을 실제 분류로 잠근다.
     regression = _card_with_operational_details(
         _REPO / ".claude/skills/pm-regression/SKILL.md")
-    assert "pytest" in regression and _execution_command_budget_seconds(regression) == []
+    assert "regression run --task <task>" in regression and _execution_command_budget_seconds(regression) == []
 
 
 def test_new_markdown_with_engine_command_is_automatically_classified(tmp_path, monkeypatch):

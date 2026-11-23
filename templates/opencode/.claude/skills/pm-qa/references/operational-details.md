@@ -7,7 +7,7 @@
 core 결과, 선언 플랫폼의 실행 단계, lint 및 Git 상태를 보고한다.
 
 ```text
-회귀(core): pass / fail / pending, 수집 N, HEAD <SHA>
+회귀(core): pass / fail / pending / 검증 없음 / 정하지 않음, 명령, HEAD <SHA>
 platform[<name>]: 릴리즈 검증 예정 (개발 미실행)
 lint: clean / advisory / 차단
 git: clean / 변경 파일 수, branch, HEAD

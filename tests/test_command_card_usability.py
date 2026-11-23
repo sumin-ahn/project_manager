@@ -2339,7 +2339,7 @@ def test_command_has_help_flag_detects_shlex_tokens():
     assert _command_has_help_flag("python3 board.py claim --help && echo x")
     # 오탐 0 — 유사 플래그·부분 문자열은 help 토큰이 아니다.
     assert not _command_has_help_flag("python3 board.py complete T-1 --tests-pass")
-    assert not _command_has_help_flag("python3 ticket_finish.py T-1 --no-pytest")
+    assert not _command_has_help_flag("python3 ticket_finish.py T-1 --task demo-task")
     assert not _command_has_help_flag("python3 board.py list --mine")
     assert not _command_has_help_flag("python3 pm_handoff.py --session-seq 1 --session-summary x")
     assert not _command_has_help_flag("python3 board.py new --help-me")  # --help 아님(경계).
@@ -2382,7 +2382,7 @@ def test_board_operation_classifies_lifecycle_and_handoff():
     assert _board_operation(f"{inv}/worktree_pool.py switch adopter-claude_1 task/card") == "switch"
     assert _board_operation(f"{inv}/board.py promote T-1") == "promote"
     assert _board_operation(f"{inv}/board.py claim T-1") == "claim"
-    assert _board_operation(f"{inv}/ticket_finish.py T-1 --no-pytest") == "finish"
+    assert _board_operation(f"{inv}/ticket_finish.py T-1 --task {CARD_TASK}") == "finish"
     assert _board_operation(f"{inv}/pm_handoff.py --session-seq 1 --session-summary x") == "handoff"
     # direct complete 는 여전히 파싱되지만 **카드에 적히지 않으므로** 시퀀스 어휘가 아니다.
     assert _board_operation(f"{inv}/board.py complete T-1 --tests-pass") == "complete"
@@ -2519,7 +2519,7 @@ def test_executed_board_ops_excludes_echoed_strings():
     assert _executed_board_ops(f"{inv}/board.py claim T-probe-001 --session probe_1") == ["claim"]
     # env prefix + 리다이렉션 + chained 실 실행(`cd`/log append 는 op 아님).
     assert _executed_board_ops(
-        f'echo "log line" >> wiki/log/current.md && {inv}/ticket_finish.py T-1 --no-pytest'
+        f'echo "log line" >> wiki/log/current.md && {inv}/ticket_finish.py T-1 --task {CARD_TASK}'
     ) == ["finish"]
     assert _executed_board_ops(
         f'PM_SESSION_NAME=x {inv}/board.py new "t" --task demo-task ; {inv}/board.py promote T-1'
@@ -2537,7 +2537,7 @@ def test_judge_commands_flags_echoed_only_ops():
         f'echo "{inv}/board.py new x --task demo-task"',
         f'echo "{inv}/board.py promote T-1"',
         f'echo "{inv}/board.py claim T-1"',
-        f'echo "{inv}/ticket_finish.py T-1 --no-pytest"',
+        f'echo "{inv}/ticket_finish.py T-1 --task {CARD_TASK}"',
     ]
     ok, detail = _judge_commands(commands)
     assert not ok

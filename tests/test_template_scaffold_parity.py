@@ -479,7 +479,7 @@ _CONVERGENCE_RULE_COPY_RE = tuple(re.compile(pattern, re.IGNORECASE) for pattern
     r"(?:실패|하나라도).{0,140}(?:추가 )?(?:사람 )?라운드.{0,80}(?:열지|정지|보고)",
     r"architect.{0,180}reviewer.{0,120}(?:전체 회귀|모두).{0,80}(?:green|통과)",
     r"architect\s*1.{0,80}developer(?:_per_ticket)?\s*1.{0,80}code-reviewer\s*1.{0,80}fix\s*1",
-    r"(?:developer와 fix|developer/fix).{0,220}전체 회귀.{0,100}정확히\s*1회",
+    r"(?:developer와 fix|developer/fix).{0,220}(?:전체 회귀|검증 (?:방법의 )?명령).{0,100}정확히\s*1회",
     r"pm-owned:.{0,220}machine_verifiable=false.{0,80}reason=pm-owned",
 ))
 
@@ -513,6 +513,9 @@ def test_convergence_normative_sentences_live_only_in_pm_principles():
     assert all(_convergence_rule_copies(path.read_text(encoding="utf-8")) for path in owners), (
         "pm_principles owner의 마무리 규범이 sensitivity 정규식에 잡히지 않음"
     )
+    # 다섯째 규칙(정확히 1회)이 원본의 실제 문장에 직접 걸려야 한다. 다른 규칙이 대신 걸려 통과하지 않게 따로 본다.
+    assert all(_CONVERGENCE_RULE_COPY_RE[4].search(" ".join(path.read_text(encoding="utf-8").split()))
+               for path in owners), "다섯째 규칙이 pm_principles 원본의 정확히 1회 문장을 잡지 못함"
     offenders = {}
     for path in _convergence_reference_guides():
         text = path.read_text(encoding="utf-8")
@@ -529,6 +532,8 @@ def test_convergence_normative_sentences_live_only_in_pm_principles():
     "architect 테스트와 reviewer 테스트와 전체 회귀를 모두 green으로 만든다.",
     "architect 1 developer_per_ticket 1 code-reviewer 1 fix 1",
     "developer와 fix는 전체 회귀를 정확히 1회 실행한다.",
+    "developer와 fix는 검증 명령을 정확히 1회 실행한다.",
+    "developer와 fix는 단계 종료 직전에 저장소 검증 방법의 명령을 직접 정확히 1회 실행한다.",
     "pm-owned: scope와 machine_verifiable=false 및 reason=pm-owned가 함께 있어야 한다.",
 ))
 def test_convergence_normative_copy_guard_is_sensitive(sample: str):

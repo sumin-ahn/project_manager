@@ -29,7 +29,7 @@ python3 .project_manager/tools/board.py claim T-0003 --task <task>
 
 # 4) 코드 작업
 
-# 5) 다 끝나면 완료 처리 (회귀 통과 후 --tests-pass)
+# 5) 다 끝나면 완료 처리 (묶음 검증 단계를 지난 뒤 --tests-pass)
 python3 .project_manager/tools/ticket_finish.py --cluster C-T-0003 --task <task>
 
 # 또는 막혔으면
@@ -117,5 +117,5 @@ tickets/
 - **분산 락 아님.** 같은 파일시스템 한 클론에서만 atomic. 두 머신이 동시에 쓰면 깨질 수 있음 — 운영상 1 머신 기준.
 - **자동 unclaim 없음.** TTL 기반 자동 반납은 일부러 빼놨다. 사람이 결정.
 - **의존성 그래프 검증.** `depends_on` 은 claim 시점에 한 번 검사. 순환 의존은 `board.py lint` 가 검출.
-- **complete 동기화 통과 조건.** `board.py complete` 는 `done/` 으로 옮기기 전에 세 기준을 확인한다 — `log/current.md` entry · 회귀 통과 (`--tests-pass`) · **DoD 기록**. DoD 기준은 본문 `## 완료 조건` 절의 체크박스를 보고 `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 만 통과시킨다 (미체크·사유 없는 이월은 차단). 앞 두 기준의 정당한 예외는 `--allow-missing-log` / `--allow-untested` 로 우회하고, DoD 기준엔 우회 플래그가 없다 — 이월 표기가 그 자리다. **`## 완료 조건` 절 부재 · 체크박스 0개 (산문 DoD) · 전량 이월도 차단한다** — 전량 이월(체크박스가 전부 사유 있는 `- [>]`)은 완료가 아니라 처분이라, 거부 문구가 `board.py discard` 를 지목한다. 부분 이월(`- [x]` 하나 이상)은 통과한다.
+- **complete 동기화 통과 조건.** `board.py complete` 는 `done/` 으로 옮기기 전에 세 기준을 확인한다 — `log/current.md` entry · 묶음 검증 단계를 지난 뒤 (`--tests-pass`) · **DoD 기록**. DoD 기준은 본문 `## 완료 조건` 절의 체크박스를 보고 `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 만 통과시킨다 (미체크·사유 없는 이월은 차단). 앞 두 기준의 정당한 예외는 `--allow-missing-log` / `--allow-untested` 로 우회하고, DoD 기준엔 우회 플래그가 없다 — 이월 표기가 그 자리다. **`## 완료 조건` 절 부재 · 체크박스 0개 (산문 DoD) · 전량 이월도 차단한다** — 전량 이월(체크박스가 전부 사유 있는 `- [>]`)은 완료가 아니라 처분이라, 거부 문구가 `board.py discard` 를 지목한다. 부분 이월(`- [x]` 하나 이상)은 통과한다.
 - **thin ticket 차단.** `board.py lint` 는 open/claimed 본문에 `_template.md` placeholder 가 남았거나 표준 섹션 (목표/완료 조건/참고) 이 없으면 실패한다.

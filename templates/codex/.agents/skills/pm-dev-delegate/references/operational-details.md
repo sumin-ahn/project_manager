@@ -50,7 +50,7 @@ reviewer 결과를 그대로 믿지 말고 should-fix 전 코드 흐름을 PM이
 ## 운용
 
 - board 조작은 PM, 서브에이전트는 구현/검토만.
-- dev 보고에는 변경 파일, 신규 테스트, 단계별 지정 회귀, DoD별 evidence를 강제한다. fix는 전체 회귀까지 실행한다.
+- dev 보고에는 변경 파일, 신규 테스트, 단계별 지정 회귀, DoD별 evidence를 강제한다. fix는 검증 방법이 `command:` 면 검증 명령까지 실행한다.
 - background 중에는 현재 티켓의 읽기 전용 근거만 정리하고 board를 쓰지 않는다.
 - 프롬프트가 길어지면 ticket 본문을 보강한다.
 - 같은 dev를 반복 resume하면 transcript 누적으로 컨텍스트 한도에 실패한다(14회 resume에서 "Prompt is too long"). 대략 5~6회↑면 새 에이전트에 자족 프롬프트로 재투입하고 현 코드 상태(신설 심볼·미커밋 변경)를 요약한다. 산출물은 워킹트리에 유지된다.

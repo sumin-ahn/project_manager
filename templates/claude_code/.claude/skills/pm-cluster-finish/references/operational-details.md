@@ -90,11 +90,11 @@ ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 �
 > - `⚠ 남은 미스테이지 변경 N건` = **under-stage**. 내 작업 누락이면 ticket `touches`를 보강해 다시 실행하고, 남의 WIP면 둔다. 선언 밖 경로는 4단계 커밋에도 실리지 않는다.
 > - `⚠ 스코프 밖 staged N건` = 남이 index에 미리 올린 변경. 4단계 커밋은 선언 경로 pathspec 으로만 커밋하므로 실리지 않는다. 빼려면 `git restore --staged <경로>`.
 
-`status.md`는 자동으로 건드리지 않는다. 테스트 수는 적어 두지 않고 pytest 실측/history는 log에 둔다.
+`status.md`는 자동으로 건드리지 않는다. 테스트 수는 적어 두지 않고 검증 결과·history는 log에 둔다.
 
 ### log entry 작성 경로 — 둘 중 하나만
 
-- **선작성:** 회귀·리뷰 증거가 이미 확정됐으면 actual finish 전에 canonical
+- **선작성:** 검증·리뷰 증거가 이미 확정됐으면 actual finish 전에 canonical
   `| [[T-NNNN]] —` heading으로 아래 "종결 뒤 남은 PM 손작업" 2항의 내용 기준을 갖춘 실제
   entry 하나를 작성한다. detector는 이 heading과 옛
   `| T-NNNN —` heading을 모두 인식하며 skeleton append를 건너뛴다.
@@ -110,7 +110,7 @@ ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 �
 2. **log/current.md complete entry 서술** — 선작성 entry와 skeleton 치환 모두 다음 내용을
    포함한다. 후작성은 `<PM: 무엇을·왜>` placeholder를 실제 내용으로 교체한다:
    - 변경 파일 목록
-   - 단위 테스트 수·증가량
+   - 검증 결과(묶음 검증 단계의 명령과 rc, `none` 이면 "검증 없음")와 더한 시험
    - 리뷰·fix 라운드 요약(finding 판정 분기)
    - 메타 학습(이번 묶음에서 확인한 마무리 신호)
    - spec/ADR 일치 갱신(있으면)

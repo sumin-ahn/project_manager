@@ -234,6 +234,9 @@ v2.1.295 미만 Claude Code 의 훅 시작 실패·시간 초과)에서는 티�
 
 ### developer 위임
 
+위임 전에 `./pm-config.sh verify work/<repo>_<N>` 로 그 슬롯의 적용 값을 본다. 정하지 않음이면
+developer 돌려받기가 멈추므로 먼저 사용자와 정한다([[pm-bootstrap]] §검증 방법을 정하지 않은 저장소).
+
 ```
 spawn_agent(
   agent_type="developer",
@@ -274,16 +277,17 @@ spawn_agent(
 
      검증 근거(PM 이 실값으로 지정): <무엇으로 재는지 — 실제 git 이 만든 산출물·설치 바이너리에서
      추출한 fixture·fake runner 아닌 층의 동작 단언. 미지정 금지 — cold dev 는 픽스처를 지어낸다.>
-     inner-loop 회귀 범위: <티켓 테스트 파일 목록>. 단계 종료 때는 해소된 프로젝트 `test_cmd`를 직접
-     실행하고 라운드 파일 `## 회귀`의 커맨드·`rc=0` 결과를 실값으로 채운다. 실행 횟수와 red 처리의
+     inner-loop 회귀 범위: <티켓 테스트 파일 목록>. 라운드 파일에 `## 회귀` 절이 있으면(검증 방법이
+     `command:`) 단계 종료 때 그 커맨드 줄의 명령을 그대로 실행하고 결과 줄에 `rc=0` 결과를 채운다.
+     절이 없으면(`none`) 기록하지 않는다. 실행 횟수와 red 처리의
      규범은 `.project_manager/wiki/pm_principles.md` §티켓과 위임을 참조한다.
 
      완료 시 보고:
      - 변경 파일 목록
      - 열거한 인스턴스 목록과 각각의 처리
      - 신규 테스트 수
-     - 지정 회귀 결과 (A passed · 범위 명시)
-     - 단계 종료 전체 회귀 명령과 `rc=0` 결과
+     - 지정 시험 결과 (명령·rc · 범위 명시)
+     - 검증 방법이 `command:` 면 단계 종료 검증 명령과 `rc=0` 결과
      - DoD 각 항목별 충족 evidence 명시
      - fix 라운드면 엔진이 만든 검증 빈 양식을 accepted ID 전수로 채운다(재현 커맨드·기대값·fix 전
        실값). 기계로 확인할 수 없는 항목은 빈 양식이 제공하는 닫힌 사유로 선언한다. 형식·낱말은 빈 양식이
@@ -380,7 +384,9 @@ spawn_agent(
 
      라운드 파일(절대경로): <prepare JSON의 copy> — 티켓마다 하나이고 이름은 `NN-architect.md` 다.
      경계 실측·불변식·표면 상한과 developer가 실행할 필수 테스트의 대상·명령·기대값·음성 사례를
-     각 티켓 자리에 기록하라(첫 줄 헤더 유지). `spec.md`·`rounds/`는 읽기 전용이다.""",
+     각 티켓 자리에 기록하라(첫 줄 헤더 유지). `spec.md`·`rounds/`는 읽기 전용이다.
+     검증 방법이 `command:` 인 저장소는 시험 계약이 필수다(붙일 시험이 없으면 빈 `tests` 와
+     `no_tests_reason`). 대상의 첫 토큰은 `/` 가 든 경로다(최상위 파일은 `./이름`).""",
 )
 ```
 
@@ -408,8 +414,8 @@ touches 경로의 실재(소유 repo 좌표 기준) · 묶음 안팎 다른 열�
 > rejected/decision-required·보고서 전문은 출력에 없고 따로 전달하지도 않는다.
 > fix 는 묶음 브랜치를 체크아웃한 슬롯에서 **developer 1명**이 accepted 전부를 해소한다
 > (`ticket prepare --cluster --role developer` 가 `04-developer` 를 예약한다).
-> fix developer가 해소한 프로젝트 `test_cmd`를 직접 실행하고 정확한 명령·`rc=0`을 라운드에
-> 기록한다. 돌려받기는 그 기록과 architect/reviewer targeted 계약만 검증하며 full을 재실행하지 않는다.
+> 검증 방법이 `command:` 면 fix developer가 그 명령을 직접 실행하고 정확한 명령·`rc=0`을 라운드에
+> 기록한다(`none` 이면 기록하지 않는다). 돌려받기는 그 기록과 architect/reviewer targeted 계약만 검증하며 검증 명령을 다시 실행하지 않는다.
 > cross fix 라운드는
 > `pm_delegate --resume-from <T-NNNN>` 으로 **직전 dev 세션을 재사용**한다(cold 재투입은 티켓+코드
 > 재섭취를 라운드마다 다시 낸다 — fresh 는 resume 미일치 때의 대체 동작·전사 과대 시에만). 실패 처리는

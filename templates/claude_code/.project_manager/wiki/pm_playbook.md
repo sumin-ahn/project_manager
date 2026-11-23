@@ -83,7 +83,7 @@ type: reference
 - **문서 예시는 `<placeholder>` 꺾쇠나 코드 span/fence 안에** — 예: `` `[x](decisions/<slug>.md)` ``. lint 가 코드 영역·`<…>` 를 건너뛴다.
 
 ### status.md 정비 (부트스트랩 컨텍스트 경계)
-- status.md 는 **judgment-only**: **활성**(🟡/⬜/🔒) 모듈 판정(상태·비고) + 외부 의존성만. 테스트 수는 적어 두지 않는다 — `board.py regression`(pytest) 실측이 단일 진실·history 는 log/current.md.
+- status.md 는 **judgment-only**: **활성**(🟡/⬜/🔒) 모듈 판정(상태·비고) + 외부 의존성만. 테스트 수는 적어 두지 않는다 — 검증 결과는 `board.py regression` 기록이 단일 진실·history 는 log/current.md.
 - ✅ 완성·안정 모듈 행은 `status_done.md` 로 옮긴다.
 - 모듈 상태/비고 content-truth 는 **architect 가 유지·PM 점검**. incident/묶음 서술은 log/current.md entry 로.
 - `board.py lint` 가 ✅ 누적(`status-done-accum`·>30행)을 warn 한다 (차단 아님 — `status_done.md` archive 권고).
@@ -166,9 +166,10 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
    `ticket prepare`가 예약 좌표를 라운드 사본에 기록한다. 수열과 실패 시 행동의 규범은
    [`pm_principles.md`](pm_principles.md) §"티켓과 위임"을 참조한다.
 8. **종결 확인 절차.** developer/fix는 inner-loop에 지정 targeted tests를 쓰고 단계 종료 때
-   해소된 프로젝트 `test_cmd`를 직접 실행해 라운드 `## 회귀`의 커맨드·`rc=0` 결과를 채운다. 횟수와 red
+   검증 방법이 `command:` 면 그 명령(빈 양식 `## 회귀` 커맨드 줄)을 직접 실행해 결과 줄에 `rc=0` 결과를 채운다
+   (`none` 이면 그 절이 없고, 정하지 않은 저장소는 돌려받기에서 멈춘다). 횟수와 red
    처리 규범은 [`pm_principles.md`](pm_principles.md) §"티켓과 위임"을 참조한다. 돌려받기는
-   architect/reviewer 계약 명령과 전체 회귀 기록만 검증하며 full은 다시 실행하지 않는다.
+   architect/reviewer 계약 명령과 검증 기록만 검증하며 검증 명령을 다시 실행하지 않는다.
    `ticket_finish.py`의 선검사가 final-fix 확인 입력을 read-only 판정하고, 1단계의
    `rounds resolve --cluster C-<ticket-group> --pm-verified`가 기계/PM-owned terminal 확인을 명세에 기록해
    리뷰 집계 티켓을 처분한다. 재현 커맨드의 문법 검사는 엔진의 비파괴 명령
@@ -193,7 +194,7 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
    - **상한 이후 보고**: 보고 내용은 엔진이 보존한 실패 근거와 현재 티켓 상태를 사용한다.
    - **종료·축소 권한**: 조건: 세션 종료 또는 작업 축소를 결정하는 경우. 결론: 세션 종료·작업 축소는 사용자 지시로만 한다.
 
-묶음 진행 중 종결은 `ticket_finish.py --cluster C-<ticket-group> --no-pytest` + 지정 회귀 실측 근거가 표준이다(전량 검증은 릴리즈 절차 1단계가 담당).
+묶음 종결은 `ticket_finish.py --cluster C-<ticket-group> --task <task>` 이고, 검증은 종결의 묶음 검증 단계가 묶음 작업 트리의 검증 방법대로 묶음당 한 번 한다.
 
 10. **수정 방법 밖 수정 금지·빈틈은 보고.** fix 라운드에서 고칠 수 있는 것은 `review accepted` 가 낸 finding ID 와
     각 허용 수정 범위뿐이다. 그 제약과 빈틈 보고 형식은 `review accepted` 출력 끝에 함께 실린다 — 카드·스킬·
@@ -253,7 +254,7 @@ Claude Bash 도구로 아래 장시간 커맨드를 실행할 때는 호출층 `
 부트스트랩: 1) CLAUDE.md  2) .project_manager/wiki/status.md  3) python3 .project_manager/tools/board.py show <T-NNNN>
 작업 시작: python3 .project_manager/tools/board.py claim <T-NNNN> --task <task>
 ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
-완료 시: 전체 회귀 → `/pm-cluster-finish` 묶음 종결 → status.md·log/current.md 서술 점검.
+완료 시: `/pm-cluster-finish` 묶음 종결(묶음 검증 포함) → status.md·log/current.md 서술 점검.
 막히면 block --reason 으로 PM 세션에.
 ```
 
@@ -311,7 +312,7 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
    status.md 모듈 행 판정/비고(architect 유지·PM 점검). 묶음 산출 밖 파일(ADR·domain 페이지·status.md)은
    종결 커밋에 실리지 않으므로 그 경로만 따로 `git add` 해 별도 커밋으로 싣는다. 이어서 종결 entry 를
    append 한다 — 패턴: `## [YYYY-MM-DD] complete | <묶음> 종결 — <ticket 목록>`. 본문 = (a) 누적 변경 /
-   (b) 회귀 차이 / (c) **메타 학습** / (d) 보드 상태 / (e) 다음 묶음·다음 PM 세션 우선순위.
+   (b) 검증 결과 / (c) **메타 학습** / (d) 보드 상태 / (e) 다음 묶음·다음 PM 세션 우선순위.
 
 ### 묶음 메타 학습 누적
 
@@ -337,7 +338,7 @@ board·status·log·로드맵 단일 진실은 PM 1명이 유지하되 잡일을
   실행하지 않고 비선택 dirty slot은 보고·보존한다.
 - **세션 시작·종료 자동화** — `/pm-bootstrap` (세션 시작 dump), `/pm-handoff` (세션 종료 7단계).
 - **dev→review 는 background 우선** — 실행 중 PM은 검토 대상 코드와 board를 바꾸지 않고 현재 티켓의 읽기 전용 근거만 정리한다. 검토 대상 코드 파일 편집은 reviewer `git diff`를 오염시킨다.
-- **회귀 tmp 위생 (worktree 다발 실행 시 필수)** — worktree 병렬 회귀는 pytest run·tmp 를 폭증시킨다. **pytest 쓰는 인스턴스는 `pytest.ini` 에 `tmp_path_retention_policy=failed` + `tmp_path_retention_count=3`** 을 둔다(통과 tmp 즉시 teardown·실패만 보존). `pytest.ini` 는 instance 소유라 엔진이 자동 못 고치므로 채택 시 직접 추가. ⚠️ 중단 run 의 stale `.lock` 이 옛 세션 cleanup 을 skip 하는 pytest+xdist 동작은 패치 불가 — `policy=failed` 로 디스크 영향을 무력화한다. **perf**: worktree 다발 실행에서 `-n auto`(코어수) 워커가 경합하면 `-n N` 또는 `PYTEST_XDIST_AUTO_NUM_WORKERS` 로 캡한다.
+- **회귀 tmp 위생 (검증 명령이 pytest 인 저장소·worktree 다발 실행 시 필수)** — worktree 병렬 회귀는 pytest run·tmp 를 폭증시킨다. **pytest 쓰는 인스턴스는 `pytest.ini` 에 `tmp_path_retention_policy=failed` + `tmp_path_retention_count=3`** 을 둔다(통과 tmp 즉시 teardown·실패만 보존). `pytest.ini` 는 instance 소유라 엔진이 자동 못 고치므로 채택 시 직접 추가. ⚠️ 중단 run 의 stale `.lock` 이 옛 세션 cleanup 을 skip 하는 pytest+xdist 동작은 패치 불가 — `policy=failed` 로 디스크 영향을 무력화한다. **perf**: worktree 다발 실행에서 `-n auto`(코어수) 워커가 경합하면 `-n N` 또는 `PYTEST_XDIST_AUTO_NUM_WORKERS` 로 캡한다.
 - **ticket fact-gathering 위임** — 파일 목록·cross-ref·grep은 `Explore`/`general-purpose` 서브에이전트에 위임. **목표/결정/DoD 서술은 PM 이 직접** 쓴다.
 - **PM 은 적게 읽는다** — targeted read 우선. 전체 파일 재read 금지.
 - **사용자 첫 turn 결함 evidence = 현재 범위에서 마무리** — 도구·skill·CLI, 테스트 인프라·CI, 부트스트랩 결함 evidence는 현재 사용자가 정한 범위에서 우선 처리하며, 새 board 의무나 목표 확대는 사용자 선택 전 만들지 않는다.
@@ -362,7 +363,7 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 
 금지는 board 상태·ticket 목록·commit·산문을 대량 재열거하는 경우다.
 
-**회귀 숫자 규칙:** 회귀는 **1줄 baseline**("N passed / 상태")으로 green 도 항상 회귀/incident 라인에 적는다. pm_bootstrap default 는 pytest skip 이고 "회귀: handoff entry 참조" 로 안내하므로 생략하면 baseline 이 유실된다. 회귀 숫자는 FORBIDDEN 예외다.
+**검증 줄 규칙:** 핸드오프가 바뀐 슬롯마다 검증 상태를 `- 검증:` 줄에 적는다(엔진이 쓰는 줄). PM 은 `- 회귀/incident:` 줄에 그 줄로 알 수 없는 사정(red 원인 등)과 비-자명 incident 만 적고 회귀 수는 적지 않는다.
 
 ## 프레임워크 갱신 (pm_update)
 
@@ -371,7 +372,7 @@ upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가
 1. upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull · v1 은 로컬 경로만).
 2. `python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run` → 바뀔 엔진 파일 검토.
 3. `--dry-run` 빼고 적용. 엔진 freshness 는 `local.conf` 의 `upstream.rev`↔`upstream.seen_rev`(git rev-baseline)로 추적된다.
-4. 엔진이 바뀌었으니 회귀 검증 — `python3 .project_manager/tools/board.py regression run`.
+4. 검증 — 코드가 PM 홈 git 에 있는 설치는 `python3 .project_manager/tools/board.py regression run --cwd .` 으로 PM 홈 저장소의 검증 방법대로 검증한다. 코드가 슬롯에만 있는 설치는 엔진 갱신이 코드를 바꾸지 않아 이 단계가 없다(같은 명령은 "검증 대상 아님" rc 0).
 5. 엔진 변경 커밋 + push (공유 — 팀원은 `git pull` 로 받음).
 
 - 인스턴스 상태(board·status·log·tickets)·per-clone 로컬·커스터마이즈(`*.local.md`·루트 `CLAUDE.md`/`.gitignore`)는 **안 건드림**.
