@@ -18,13 +18,13 @@ def test_hook_artifact_bytes_and_paths_match(tmp_path):
     import hashlib
     home = pm_paths.home_at(tmp_path)
     actual = protected_hooks.protected_hook_artifacts(
-        home, "repo", ["main"], check_mode="release", test_cmd="pytest -q")
+        home, "repo", ["main"], check_mode="release")
     assert [a.path.name for a in actual] == [
         "protected", "engine-root", "gate-contract", "pre-push", "pre-commit"]
     assert [a.executable for a in actual] == [False, False, False, True, True]
     assert [a.content for a in actual[:3]] == [
-        "main\n", f"{tmp_path.resolve()}\n", "release\npytest -q\n"]
-    assert hashlib.sha256(actual[3].content.encode()).hexdigest() == '1034f7ecf5f1600bfe41d6e5526e71762c025a8c0b2180ca3af7217b6c70213a'
+        "main\n", f"{tmp_path.resolve()}\n", "release\n"]
+    assert hashlib.sha256(actual[3].content.encode()).hexdigest() == '9f4fccfa74ad4f1c3eafef9d706ada06babfae0df6c552247075946a8e839712'
     assert hashlib.sha256(actual[4].content.encode()).hexdigest() == '0cb0650e1df65cc5386c13bb32354f835dd01c5fc9eff85411068ab7ec10aa66'
     assert all(a.path.parent == pm_paths.repo_hooks_dir(home) / "repo" for a in actual)
 
@@ -107,7 +107,7 @@ def test_hook_wiring_does_not_climb_to_an_enclosing_repo(tmp_path):
     pm_paths.bare_repo_path(home, "svc").mkdir(parents=True)
 
     assert protected_hooks.install_protected_hook(
-        home, "svc", ["main"], check_mode="release", test_cmd="pytest -q") is False
+        home, "svc", ["main"], check_mode="release") is False
     assert protected_hooks.protected_hook_wired(home, "svc") is None
     outer_hooks = subprocess.run(
         ["git", "-C", str(outer), "config", "--get", "core.hooksPath"],

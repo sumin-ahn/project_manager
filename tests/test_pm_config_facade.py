@@ -283,12 +283,12 @@ class FakeWorktreePool:
             raise self._task_branch_raises
         return SimpleNamespace(slot=slot, branch=branch, head="abc1234567890", requested=branch)
 
-    def install_protected_hook(self, repo, protected, *, check_mode, test_cmd):
+    def install_protected_hook(self, repo, protected, *, check_mode):
         # 보호 브랜치 pre-push 훅 (재)설치 대역 (T-0076) — repo·protected 목록을 기록해
         # repo add/worktree add 가 보호 훅 설치를 호출하는 연결을 결정적으로 검증한다.
         # True 반환(bare 존재 시 설치 성공·실 install_protected_hook 계약과 같은 방식).
         self.calls.append(("install_protected_hook", repo, list(protected)))
-        self.last_protected_check = (check_mode, test_cmd)
+        self.last_protected_check = check_mode
         return True
 
     def slot_path(self, slot):
@@ -850,7 +850,7 @@ def test_upstream_set_postcondition_mismatch_fails_loud(pc, tmp_path, monkeypatc
 
 def test_upstream_set_recomputes_installed_check_contract(pc, tmp_path, monkeypatch):
     """upstream 변경 즉시 등록 repo 훅의 원자 검사 contract를 중앙 resolver로 재설치한다."""
-    _setup_repo_conf(pc, tmp_path, "upstream.path=/old\ntest.cmd=go test ./...\n")
+    _setup_repo_conf(pc, tmp_path, "upstream.path=/old\n")
     _set_registered(monkeypatch, "svc")
     board = bind_board(monkeypatch, FakeBoard(
         registered=("svc",), repo_gits={"svc": "git@github.com:acme/framework.git"},
@@ -866,7 +866,7 @@ def test_upstream_set_recomputes_installed_check_contract(pc, tmp_path, monkeypa
         args, git_runner=_good_upstream_runner,
 
     ) == 0
-    assert pool.last_protected_check == ("release", "go test ./...")
+    assert pool.last_protected_check == "release"
     assert _install_hook_call(pool) == ("install_protected_hook", "svc", ["main"])
 
 
@@ -1906,7 +1906,7 @@ def test_repo_add_registers_protected_column_empty(pc, monkeypatch, tmp_path):
 def test_install_protected_hook_helper_fail_soft_on_exception(pc, monkeypatch):
     """_install_protected_hook — install 예외는 전파한다(False 로 낮추지 않는다)."""
     class _BoomWp:
-        def install_protected_hook(self, repo, protected, *, check_mode, test_cmd):
+        def install_protected_hook(self, repo, protected, *, check_mode):
             raise RuntimeError("boom")
     bind_board(monkeypatch, FakeBoard())
     bind_pool(monkeypatch, _BoomWp())
@@ -1919,7 +1919,7 @@ def test_ordinary_hook_install_error_does_not_abort_repo_or_worktree_add(
         pc, monkeypatch, tmp_path, capsys, action):
     """A1/B4 경계 — 일반 설치 예외는 두 생성 명령 모두를 실패시킨다(원인 문구는 예외에 남는다)."""
     class _BoomWp(FakeWorktreePool):
-        def install_protected_hook(self, repo, protected, *, check_mode, test_cmd):
+        def install_protected_hook(self, repo, protected, *, check_mode):
             raise RuntimeError("ordinary install failure")
 
     pool = bind_pool(monkeypatch, _BoomWp())
@@ -1952,7 +1952,7 @@ def test_install_protected_hook_check_resolution_error_is_fail_soft(pc, tmp_path
     home = tmp_path / "bad-check-config"
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
-    conf.write_text(f"upstream.path={upstream}\ntest.cmd=pytest -q\n", encoding="utf-8")
+    conf.write_text(f"upstream.path={upstream}\n", encoding="utf-8")
     monkeypatch.setattr(pc, "REPO", home)
 
     class _MustNotInstall:
@@ -1997,7 +1997,7 @@ def _adopter_home_with_upstream(tmp_path: Path, upstream: str) -> Path:
     home = tmp_path / "adopter-home"
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
-    conf.write_text(f"upstream.path={upstream}\ntest.cmd=pytest -q\n", encoding="utf-8")
+    conf.write_text(f"upstream.path={upstream}\n", encoding="utf-8")
     return home
 
 
@@ -2007,8 +2007,8 @@ class _RecordingInstaller:
     def __init__(self):
         self.calls: list[tuple] = []
 
-    def install_protected_hook(self, repo, protected, *, check_mode, test_cmd):
-        self.calls.append((repo, list(protected), check_mode, test_cmd))
+    def install_protected_hook(self, repo, protected, *, check_mode):
+        self.calls.append((repo, list(protected), check_mode))
         return True
 
 
@@ -2043,7 +2043,7 @@ def test_install_protected_hook_keeps_existing_user_home_resolving(pc, tmp_path,
     assert repo_protection._install_protected_hook(pm_paths.home_at(pc.REPO),
         "svc", ) is True
     assert repo_protection.protected_hook_install_failure_reason(pm_paths.home_at(pc.REPO), "svc") is None
-    assert [(repo, check_mode) for repo, _protected, check_mode, _cmd in installer.calls] == [
+    assert [(repo, check_mode) for repo, _protected, check_mode in installer.calls] == [
         ("svc", "self-test")]
 
 
@@ -2090,30 +2090,23 @@ def test_protected_push_check_config_keeps_framework_self_repo_release_check(pc,
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(
-        f"upstream.path={home / 'work' / 'svc_2'}\ntest.cmd=python -m pytest tests/ -q\n",
+        f"upstream.path={home / 'work' / 'svc_2'}\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(pc, "REPO", home)
 
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "release", "python -m pytest tests/ -q")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "release"
 
 
-def test_protected_push_check_config_routes_adopter_to_repo_test_cmd(pc, tmp_path, monkeypatch):
-    """외부 framework upstream을 쓰는 adopter는 areas의 자기 test_cmd를 선택한다."""
+def test_protected_push_check_config_routes_adopter_to_self_test(pc, tmp_path, monkeypatch):
+    """외부 framework upstream을 쓰는 adopter는 self-test 다(검증 값은 엔진이 트리에서 해소한다)."""
     home = tmp_path / "adopter-home"
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
-    conf.write_text(
-        f"upstream.path={tmp_path / 'framework-checkout'}\ntest.cmd=wrong-global-command\n",
-        encoding="utf-8",
-    )
+    conf.write_text(f"upstream.path={tmp_path / 'framework-checkout'}\n", encoding="utf-8")
     monkeypatch.setattr(pc, "REPO", home)
-    monkeypatch.setattr(areas_store, "_parse_areas", lambda _home, path=None: (
-        ["repo", "test_cmd"], [{"repo": "svc", "test_cmd": "go test ./..."}]))
 
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "self-test", "go test ./...")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "self-test"
 
 
 def test_protected_push_check_config_url_identity_keeps_framework_release(pc, tmp_path, monkeypatch):
@@ -2122,15 +2115,14 @@ def test_protected_push_check_config_url_identity_keeps_framework_release(pc, tm
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(
-        "upstream.path=https://github.com/acme/framework.git\ntest.cmd=pytest -q\n",
+        "upstream.path=https://github.com/acme/framework.git\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(pc, "REPO", home)
     board = bind_board(monkeypatch, FakeBoard(repo_gits={"svc": "git@github.com:acme/framework.git"}))
     _write_repo_gits(pc.REPO, board._repo_gits)
 
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "release", "pytest -q")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "release"
 
 
 @pytest.mark.parametrize(
@@ -2197,15 +2189,14 @@ def test_protected_push_check_config_file_transport_collision_is_adopter_self_te
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(
-        "upstream.path=file://github.com/acme/framework.git\ntest.cmd=pytest -q\n",
+        "upstream.path=file://github.com/acme/framework.git\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(pc, "REPO", home)
     board = bind_board(monkeypatch, FakeBoard(repo_gits={"svc": "https://github.com/acme/framework.git"}))
     _write_repo_gits(pc.REPO, board._repo_gits)
 
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "self-test", "pytest -q")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "self-test"
 
 
 def test_protected_push_check_config_scp_without_user_keeps_framework_release(pc, tmp_path, monkeypatch):
@@ -2214,15 +2205,14 @@ def test_protected_push_check_config_scp_without_user_keeps_framework_release(pc
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(
-        "upstream.path=github.com:acme/framework.git\ntest.cmd=pytest -q\n",
+        "upstream.path=github.com:acme/framework.git\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(pc, "REPO", home)
     board = bind_board(monkeypatch, FakeBoard(repo_gits={"svc": "git@github.com:acme/framework.git"}))
     _write_repo_gits(pc.REPO, board._repo_gits)
 
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "release", "pytest -q")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "release"
 
 
 def test_protected_push_check_config_missing_upstream_downgrades_to_self_test(pc, tmp_path, monkeypatch, capsys):
@@ -2230,11 +2220,10 @@ def test_protected_push_check_config_missing_upstream_downgrades_to_self_test(pc
     home = tmp_path / "unresolved-home"
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
-    conf.write_text("test.cmd=pytest -q\n", encoding="utf-8")
+    conf.write_text("", encoding="utf-8")
     monkeypatch.setattr(pc, "REPO", home)
 
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "self-test", "pytest -q")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "self-test"
     err = capsys.readouterr().err.splitlines()
     assert len(err) == 1 and "upstream.path 값을 해소하지 못함" in err[0]
     assert "upstream을 설정" in err[0]
@@ -2246,14 +2235,13 @@ def test_protected_push_check_config_url_without_registry_git_downgrades_to_self
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(
-        "upstream.path=https://github.com/acme/framework.git\ntest.cmd=go test ./...\n",
+        "upstream.path=https://github.com/acme/framework.git\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(pc, "REPO", home)
 
     bind_board(monkeypatch, FakeBoard(repo_gits={}))
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "self-test", "go test ./...")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "self-test"
     err = capsys.readouterr().err.splitlines()
     assert len(err) == 1 and "areas.md git 값을 해소하지 못함" in err[0]
     assert "git URL을 등록" in err[0]
@@ -2276,16 +2264,14 @@ def test_protected_push_check_trailing_empty_upstream_downgrades_like_upstream_s
     conf.parent.mkdir(parents=True)
     conf.write_text(
         "upstream.path=https://github.com/acme/framework.git\n"
-        "upstream.path=\n"
-        "test.cmd=go test ./...\n",
+        "upstream.path=\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(pc, "REPO", home)
     board = bind_board(monkeypatch, FakeBoard(repo_gits={"svc": "https://github.com/acme/framework.git"}))
 
     assert repo_protection._local_conf_value(pm_paths.home_at(pc.REPO), "upstream.path") == ""
-    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == (
-        "self-test", "go test ./...")
+    assert repo_protection._protected_push_check_config(pm_paths.home_at(pc.REPO), "svc") == "self-test"
     assert "upstream.path 값을 해소하지 못함" in capsys.readouterr().err
 
 
@@ -3117,27 +3103,6 @@ def test_old_test_cmd_setters_are_gone(pc):
     assert not hasattr(config_slots, "_prompt_test_cmd")
     assert not hasattr(config_console, "_console_set_test_cmd")
     assert not hasattr(pm_engine.app.worktree_pool, "set_test_cmd")
-
-
-def _set_areas_rows(monkeypatch, rows):
-    """prefix 행 대역 — `_resolve_repo_test_cmd` 가 읽는 `areas_store._areas_row_for_prefix` 자리."""
-    monkeypatch.setattr(areas_store, "_areas_row_for_prefix", lambda _home, prefix: rows.get(prefix))
-
-
-def test_resolve_repo_test_cmd_prefers_areas(pc, monkeypatch):
-    """_resolve_repo_test_cmd: areas per-repo test_cmd 가 있으면 그것(go test 등·1순위)."""
-    _set_areas_rows(monkeypatch, {"svc": {"test_cmd": "go test ./..."}})
-    monkeypatch.setattr(repo_protection, "_default_test_cmd", lambda _home: "pytest -q")
-    assert repo_protection._resolve_repo_test_cmd(pm_paths.home_at(pc.REPO), "svc") == "go test ./..."
-
-
-def test_resolve_repo_test_cmd_falls_back_to_local_conf(pc, monkeypatch):
-    """areas 미등록/빈 test_cmd → _default_test_cmd(local.conf 또는 pytest -q)로 대체."""
-    _set_areas_rows(monkeypatch, {"svc": {"test_cmd": ""}})   # 빈 → 대체
-    monkeypatch.setattr(repo_protection, "_default_test_cmd", lambda _home: "ctest")
-    assert repo_protection._resolve_repo_test_cmd(pm_paths.home_at(pc.REPO), "svc") == "ctest"
-    # 미등록 repo 도 대체.
-    assert repo_protection._resolve_repo_test_cmd(pm_paths.home_at(pc.REPO), "absent") == "ctest"
 
 
 # ════════════════════════════════════════════════════════════════════════

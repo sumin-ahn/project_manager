@@ -5083,7 +5083,9 @@ def test_reinstall_protected_hooks_installs_both_hooks(pm_update, tmp_path, caps
 
 @_git_required
 def test_reinstall_protected_hooks_deploys_adopter_self_test_contract(pm_update, tmp_path):
-    """pm_update 재설치는 adopter mode와 repo test_cmd sidecar를 새 훅 본문과 함께 배포한다."""
+    """pm_update 재설치는 adopter mode 한 줄 계약을 새 훅 본문과 함께 배포한다.
+
+    본문의 self-test 는 계약의 명령을 돌리지 않고 PM 홈 엔진의 `regression check --cwd` 를 부른다."""
     dest = _make_pm_home(tmp_path / "adopter-home")
     _write_local_conf(dest, f"upstream.path={tmp_path / 'framework-upstream'}\n")
 
@@ -5091,10 +5093,27 @@ def test_reinstall_protected_hooks_deploys_adopter_self_test_contract(pm_update,
 
     assert result["failed"] == [] and result["drifted"] == ["svc"]
     hooks = _hook_dir(dest, "svc")
-    assert (hooks / "gate-contract").read_text(encoding="utf-8") == (
-        "self-test\npytest -q\n")
+    assert (hooks / "gate-contract").read_text(encoding="utf-8") == "self-test\n"
     body = (hooks / "pre-push").read_text(encoding="utf-8")
-    assert "self-test)" in body and "sh -c \"$self_test_cmd\"" in body
+    assert "self-test)" in body
+    assert '"$board" regression check --cwd "$repo_root"' in body
+    assert 'sh -c "$self_test_cmd"' not in body
+
+
+@_git_required
+def test_reinstall_protected_hooks_rewrites_a_two_line_contract(pm_update, tmp_path):
+    """옛 2행 계약(mode + 명령)이 남은 홈은 drift 로 보고 mode 한 줄 계약으로 다시 쓴다."""
+    dest = _make_pm_home(tmp_path / "adopter-home")
+    _write_local_conf(dest, f"upstream.path={tmp_path / 'framework-upstream'}\n")
+    update_adapters.reinstall_protected_hooks(dest, write=True)
+    contract = _hook_dir(dest, "svc") / "gate-contract"
+    contract.write_text("self-test\npytest -q\n", encoding="utf-8")
+
+    result = update_adapters.reinstall_protected_hooks(dest, write=True)
+
+    assert result["failed"] == [] and result["drifted"] == ["svc"]
+    assert contract.read_text(encoding="utf-8") == "self-test\n"
+    assert update_adapters.reinstall_protected_hooks(dest, write=True)["in_sync"] == ["svc"]
 
 
 @_git_required
@@ -5359,9 +5378,9 @@ def test_drift_kinds_are_derived_from_install_artifact_spec(pm_update, tmp_path)
     그 산출물까지 검사한다 — "다음에 또 항목이 샌다" 를 닫는 장치."""
     dest = _make_pm_home(tmp_path / "home")
     update_adapters.reinstall_protected_hooks(dest, write=True)
-    check_mode, test_cmd = repo_protection._protected_push_check_config(pm_paths.home_at(dest), "svc")
+    check_mode = repo_protection._protected_push_check_config(pm_paths.home_at(dest), "svc")
     spec = protected_hooks.protected_hook_artifacts(pm_paths.home_at(dest),
-        "svc", ["main", "release"], check_mode=check_mode, test_cmd=test_cmd)
+        "svc", ["main", "release"], check_mode=check_mode)
     assert spec, "명세가 비었다(테스트 전제 깨짐)"
 
     for artifact in spec:
