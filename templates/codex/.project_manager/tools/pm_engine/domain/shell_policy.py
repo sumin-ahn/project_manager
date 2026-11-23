@@ -1,7 +1,7 @@
 """셸 명령 판정 규칙 (층: domain).
 
 셸 문자열 해석(주석·heredoc·줄 이음·분리자·리다이렉션), simple command 해석, 파일 삭제 형태,
-엔진·pytest 호출 모양, Windows 경로 구분자 보호. 판정 흐름(`judge_*`)은 board 가 소유한다.
+엔진 호출 모양, Windows 경로 구분자 보호. 판정 흐름(`judge_*`)은 board 가 소유한다.
 """
 from __future__ import annotations
 
@@ -334,30 +334,24 @@ def _shell_indirect_file_removal_argvs(command: Sequence[str]) -> tuple[list[tup
 
 
 class _EngineInvocation(NamedTuple):
-    kind: str
-    script: str | None
+    script: str
     args: tuple[str, ...]
     # 따옴표로 묶인 문자열 안에서 찾은 호출이다. 그 문자열을 무엇이 실행하는지는 정적으로 모른다.
     quoted: bool
 
 
-def _engine_marker(value: str) -> str | None:
-    """낱말이 엔진 스크립트 경로면 ``engine``, pytest 실행 파일이면 ``pytest``, 아니면 None."""
+def _engine_marker(value: str) -> bool:
+    """낱말이 엔진 스크립트 경로(``.project_manager/tools/<이름>.py``)인지 판정한다."""
     path = Path(value)
-    if path.suffix == ".py" and path.parts[-3:-1] == (".project_manager", "tools"):
-        return "engine"
-    if path.name.lower() in {"pytest", "pytest.exe"}:
-        return "pytest"
-    return None
+    return path.suffix == ".py" and path.parts[-3:-1] == (".project_manager", "tools")
 
 
 def _engine_invocation_details(
     _cwd: str | Path, argv: Sequence[str],
 ) -> tuple[_EngineInvocation, ...]:
-    """argv 의 엔진·pytest 표지 낱말마다 호출 하나를 내고, 그 표지 뒤 낱말을 호출 인자로 본다.
+    """argv 의 엔진 표지 낱말마다 호출 하나를 내고, 그 표지 뒤 낱말을 호출 인자로 본다.
 
-    표지는 ``.project_manager/tools/<이름>.py`` 경로 낱말과 ``pytest`` 낱말(``python -m pytest`` 의
-    ``pytest`` 포함)이다. 표지 앞에 붙은 인터프리터·옵션·감싸는 명령은 보지 않는다. 앞 낱말이 표지로
+    표지는 ``.project_manager/tools/<이름>.py`` 경로 낱말이다. 표지 앞에 붙은 인터프리터·옵션·감싸는 명령은 보지 않는다. 앞 낱말이 표지로
     읽혀도 뒤의 실제 호출이 가려지지 않도록 첫 표지에서 멈추지 않는다. 표지가 아닌 낱말이 간접 실행
     문자열의 낱말 규칙으로 여러 낱말이 되면(따옴표로 묶인 명령 글 등) 그 안의 표지도 모두 찾고
     ``quoted`` 로 표시한다.
@@ -365,11 +359,8 @@ def _engine_invocation_details(
     values = [str(value) for value in argv]
     found: list[_EngineInvocation] = []
     for index, value in enumerate(values):
-        kind = _engine_marker(value)
-        if kind is not None:
-            found.append(_EngineInvocation(
-                kind, value if kind == "engine" else None, tuple(values[index + 1:]), False,
-            ))
+        if _engine_marker(value):
+            found.append(_EngineInvocation(value, tuple(values[index + 1:]), False))
             continue
         words = _INDIRECT_WORD.findall(value)
         if len(words) > 1:
@@ -377,19 +368,6 @@ def _engine_invocation_details(
                 inner._replace(quoted=True) for inner in _engine_invocation_details(_cwd, words)
             )
     return tuple(found)
-
-
-def _pytest_targets_tests(args: Sequence[str]) -> bool:
-    """pytest argv가 상대 ``tests/`` tree를 명시하는지 판정한다."""
-    for raw in args:
-        if not raw or raw.startswith("-"):
-            continue
-        normalized = raw.replace("\\", "/")
-        while normalized.startswith("./"):
-            normalized = normalized[2:]
-        if normalized.rstrip("/") == "tests" or normalized.startswith("tests/"):
-            return True
-    return False
 
 
 def _unexpanded_shell_parameters(value: str) -> tuple[str, ...]:

@@ -173,7 +173,7 @@ def foreign_pm_home(topology, tmp_path):
 
 @pytest.fixture
 def topology_without_home_tests(topology):
-    """PM 홈 정체는 유지하되 pytest 대상 ``tests/``만 실재하지 않는 구성."""
+    """PM 홈 정체는 유지하되 ``tests/``만 실재하지 않는 구성(분리 형상 PM 홈)."""
     home, slot = topology
     shutil.rmtree(home / "tests")
     return home, slot
@@ -234,40 +234,18 @@ def test_shell_parser_uses_worst_git_judgment(topology, path_notation):
     assert "대상을 절대경로로 지정하라" in changed["reason"]
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["pytest", "tests/"],
-        ["python3", "-m", "pytest", "tests/"],
-    ],
-)
-def test_engine_guard_allows_pm_home_pytest_when_tests_exist(topology, argv):
-    """(a) 임베드 채택자의 PM 홈에 tests/가 실재하면 출하 회귀 명령은 ok."""
-    board = _load(f"engine_target_repo_home_pytest_{len(argv)}", BOARD_PY)
-    home, _slot = topology
-    got = engine_guard.judge_engine_invocation(str(home), argv)
-    assert got["verdict"] == "ok"
-    assert got["cwd_identity"] == "pm-home"
-    assert "대상 저장소 오인 패턴이 아님" in got["reason"]
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["pytest", "tests/"],
-        ["python3", "-m", "pytest", "tests/"],
-    ],
-)
-def test_engine_guard_denies_pm_home_pytest_when_tests_missing(
-    topology_without_home_tests, argv,
-):
-    """(a) PM 홈 cwd에 명시 대상 tests/가 없을 때만 기계 확정 deny."""
-    board = _load(f"engine_target_repo_missing_home_pytest_{len(argv)}", BOARD_PY)
+def test_pm_home_pytest_without_tests_folder_gets_no_guard_judgment(topology_without_home_tests):
     home, _slot = topology_without_home_tests
-    got = engine_guard.judge_engine_invocation(str(home), argv)
-    assert got["verdict"] == "deny"
-    assert got["cwd_identity"] == "pm-home"
-    assert "cwd의 tests/ 디렉터리가 실재하지 않음" in got["reason"]
+    for command in (
+        "python3 -m pytest tests/ -q -n auto", "pytest tests/ -q", "py -3 -m pytest tests/ -q",
+        "pytest.exe tests/ -q", "grep -rn pytest tests/",
+    ):
+        got = cli_hooks.judge_git_check_command(
+            cli_hooks.adapter_home(home), "S", str(home), command, shell="bash", main_thread=True,
+        )
+        assert got == {"verdict": "ok", "cwd_identity": "non-repo", "reason": "git mutation/엔진 호출 없음"}, command
+    direct = engine_guard.judge_engine_invocation(str(home), ["python3", "-m", "pytest", "tests/"])
+    assert direct == {"verdict": "ok", "cwd_identity": "pm-home", "reason": "엔진 호출이 아님"}
 
 
 def test_engine_guard_denies_worktree_board_mutation(topology):
@@ -716,27 +694,19 @@ def test_absolute_engine_call_is_ok(topology):
     assert f"대상 저장소={slot} (slot)" in got["reason"]
 
 
-def test_mixed_git_and_engine_calls_use_strongest_judgment(topology):
-    """(e) PM 홈에 tests/가 실재하면 혼합 호출에서도 false-deny가 없다."""
-    home, _slot = topology
-    got = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", 
-        str(home), "git status && python3 -m pytest tests/", shell="bash", main_thread=True,
-    )
-    assert got["verdict"] == "ok"
-    assert "호출 1 [pm-home/ok]" in got["reason"]
-    assert "호출 2 [pm-home/ok]" in got["reason"]
-
-
-def test_mixed_git_and_engine_calls_promote_missing_tests_deny(
-    topology_without_home_tests,
-):
-    """(e) tests/ 부재가 실측된 경우에는 혼합 호출의 deny가 최강 판정이다."""
-    home, _slot = topology_without_home_tests
-    got = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", 
-        str(home), "git status && python3 -m pytest tests/", shell="bash", main_thread=True,
+def test_mixed_git_and_engine_calls_keep_the_engine_deny(topology):
+    """한 명령에 git 호출과 엔진 호출이 함께 있으면 둘 다 판정하고, 엔진 쪽 거부가 합친 판정에 남는다."""
+    home, slot = topology
+    _seed_engine_copy(home, "v1")
+    _seed_engine_copy(slot, "v1")
+    got = cli_hooks.judge_git_check_command(
+        cli_hooks.adapter_home(home), "S", str(home),
+        f"git status && python3 {slot.as_posix()}/.project_manager/tools/board.py complete T-0001",
+        shell="bash", main_thread=True,
     )
     assert got["verdict"] == "deny"
-    assert "호출 2 [pm-home/deny]" in got["reason"]
+    assert "code" not in got
+    assert "호출 2 [pm-home/deny]: board mutation 'complete'" in got["reason"]
 
 
 def test_adjacent_identical_warns_render_as_one_range(topology):
@@ -837,36 +807,6 @@ def test_nonadjacent_or_different_warns_remain_separate(topology):
     )
 
 
-def test_repeated_special_deny_keeps_code_but_mixed_denies_drop_it(
-    topology_without_home_tests,
-):
-    home, slot = topology_without_home_tests
-    special = engine_guard.judge_engine_invocation(
-        str(home), ["python3", "-m", "pytest", "tests/"],
-    )
-
-    repeated = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", 
-        str(home), "python3 -m pytest tests/ && python3 -m pytest tests/", shell="bash", main_thread=True,
-    )
-    assert repeated["verdict"] == "deny"
-    assert repeated["code"] == "pm-home-relative-pytest-tests-missing"
-    assert repeated["reason"] == (
-        f"호출 1–2 [pm-home/deny] ×2: {special['reason']}"
-    )
-
-    _seed_engine_copy(home, "v1")
-    _seed_engine_copy(slot, "v1")
-    mixed = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", 
-        str(home),
-        f"python3 {slot / '.project_manager/tools/board.py'} complete T-0001 "
-        "&& python3 -m pytest tests/", shell="bash", main_thread=True,
-    )
-    assert mixed["verdict"] == "deny"
-    assert "code" not in mixed
-    assert "호출 1 [pm-home/deny]" in mixed["reason"]
-    assert "호출 2 [pm-home/deny]" in mixed["reason"]
-
-
 @pytest.mark.parametrize(
     ("separator", "separator_id"),
     [(" && ", "and"), ("; ", "semicolon"), ("\n", "newline")],
@@ -897,12 +837,11 @@ def test_persistent_cd_pattern_warns_with_executable_prescription(
 @pytest.mark.parametrize(
     "command",
     [
-        "docker run img pytest tests/",
         "npm test -- --grep 'cd foo && bar'",
         "(cd /tmp && ls)",
         "cat <<'EOF'\ncd /tmp && ls\nEOF",
     ],
-    ids=["docker", "npm", "subshell", "heredoc"],
+    ids=["npm", "subshell", "heredoc"],
 )
 def test_prefilter_false_positive_candidates_remain_ok(topology, command):
     """넓어진 선필터가 argv data·서브셸·heredoc을 cwd 잔존으로 오판하지 않는다."""
@@ -1650,94 +1589,6 @@ def test_codex_explicit_tool_coordinate_precedes_session_cwd(monkeypatch, tmp_pa
     assert calls[-1][0] == str((session / "tool-cwd").resolve())
 
 
-def test_codex_live_bash_without_internal_workdir_inherits_central_pytest_deny_every_time(
-        monkeypatch, topology_without_home_tests):
-    """좌표(workdir) 없는 PM 홈 상대 pytest 도 중앙 판정의 거부를 그대로 받는다 — 매 호출 거부다
-    (warn 세션 중복 억제는 거부에 적용하지 않는다)."""
-    dispatcher = _load("git_target_repo_codex_missing_workdir", CODEX_DISPATCHER)
-    home, _slot = topology_without_home_tests
-    payload = _codex_live_bash_event()
-    payload["cwd"] = str(home)
-    payload["session_id"] = "t0872-missing-workdir"
-    payload["tool_input"] = {"command": "python3 -m pytest tests/ -q -n auto"}
-
-    first = dispatcher.git_target_repo_hook_evaluate(payload, home)
-    second = dispatcher.git_target_repo_hook_evaluate(payload, home)
-    for envelope in (first, second):
-        assert envelope["decision"] == "block"
-        assert envelope["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert envelope["systemMessage"].startswith("[git-check/deny]")
-        assert envelope["systemMessage"] == envelope["reason"]
-    assert first == second
-
-
-PYTEST_RETRY_GUIDANCE = "cwd의 tests/ 디렉터리가 실재하지 않음 — 작업 폴더의 시험 경로를 절대경로로 적어 다시 실행하라"
-
-
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
-def test_pm_home_relative_pytest_absolute_path_retry_passes_every_harness_hook(
-        topology_without_home_tests, harness):
-    """PM 홈에서 상대 경로 pytest 는 새 안내로 거부되고, 안내대로 작업 폴더 시험 경로를 절대경로로
-    적은 명령은 세 하네스 훅 모두 메시지 없이 통과한다. 훅 입력에는 명령 문자열과 PM 홈 cwd 만 있다
-    (Codex 0.164.0 은 `workdir` 를 훅 입력에 싣지 않는다)."""
-    home, slot = topology_without_home_tests
-    relative = "python3 -m pytest tests/test_probe.py -q"
-    absolute = f"python3 -m pytest {slot.as_posix()}/tests/test_probe.py -q"
-    if harness == "claude":
-        driver = _load("pm_home_pytest_retry_claude", CLAUDE_DRIVER)
-
-        def evaluate(command):
-            return driver.git_target_repo_hook_evaluate({
-                "session_id": "S", "hook_event_name": "PreToolUse", "tool_name": "Bash",
-                "cwd": str(home), "tool_input": {"command": command},
-            }, home)
-
-        denied = evaluate(relative)
-        assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert denied["hookSpecificOutput"]["permissionDecisionReason"].endswith(PYTEST_RETRY_GUIDANCE)
-        assert evaluate(absolute) is None
-    elif harness == "codex":
-        dispatcher = _load("pm_home_pytest_retry_codex", CODEX_DISPATCHER)
-
-        def evaluate(command):
-            payload = _codex_live_bash_event()
-            payload.pop("agent_id", None)
-            payload.pop("agent_type", None)
-            payload.update(session_id="S", cwd=str(home), tool_input={"command": command})
-            return dispatcher.git_target_repo_hook_evaluate(payload, home)
-
-        denied = evaluate(relative)
-        assert denied["decision"] == "block"
-        assert denied["reason"].endswith(PYTEST_RETRY_GUIDANCE)
-        assert evaluate(absolute) == {}
-    else:
-        node = shutil.which("node")
-        assert node is not None, "실제 OpenCode hook 검증에 node가 필요하다"
-        shutil.copytree(BOARD_PY.parent, home / ".project_manager/tools")
-        script = r'''
-const assert = require("node:assert");
-const core = require("./git-check-core.cjs");
-const [home, relative, absolute, guidance] = process.argv.slice(1);
-(async () => {
- const boundary = core.createToolBoundary({root: home, directory: home,
-  session: {get: async ({sessionID}) => ({id: sessionID})}, contextFor: () => null, acceptContext: async () => {}});
- await assert.rejects(
-  boundary.before({tool: "shell", sessionID: "S", input: {command: relative}}),
-  (error) => error.message.startsWith("[git-check/deny]") && error.message.endsWith(guidance));
- await boundary.before({tool: "shell", sessionID: "S", input: {command: absolute}});
- const context = {sessionID: "S", system: []};
- boundary.inject(context);
- assert.deepStrictEqual(context.system, []);
- console.log("PYTEST_RETRY_OK");
-})().catch((error) => { console.error(error); process.exitCode = 1; });
-'''
-        result = subprocess.run(
-            [node, "-e", script, str(home), relative, absolute, PYTEST_RETRY_GUIDANCE],
-            cwd=OPEN_CORE.parent, capture_output=True, text=True, encoding="utf-8")
-        assert result.returncode == 0, result.stderr
-        assert "PYTEST_RETRY_OK" in result.stdout
-
-
 def test_codex_missing_coordinate_keeps_real_git_mutation_deny(
         monkeypatch, topology_without_home_tests):
     dispatcher = _load("git_target_repo_codex_missing_coordinate_mutation", CODEX_DISPATCHER)
@@ -1754,16 +1605,12 @@ def test_codex_missing_coordinate_keeps_real_git_mutation_deny(
     assert compound["decision"] == "block"
 
 
-def test_codex_explicit_coordinate_keeps_engine_mutation_and_pytest_denies(
-        monkeypatch, topology_without_home_tests):
+def test_codex_explicit_coordinate_keeps_engine_mutation_deny(
+        monkeypatch, topology):
     dispatcher = _load("git_target_repo_codex_explicit_coordinate_denies", CODEX_DISPATCHER)
-    home, slot = topology_without_home_tests
+    home, slot = topology
     payload = _codex_live_bash_event()
     payload["cwd"] = str(home)
-    payload["tool_input"] = {
-        "command": "python3 -m pytest tests/ -q", "workdir": str(home),
-    }
-    assert dispatcher.git_target_repo_hook_evaluate(payload, home)["decision"] == "block"
 
     _seed_engine_copy(slot, "slot-rev")
     payload["tool_input"] = {
@@ -3425,7 +3272,7 @@ def test_t0931_foreach_payload_help_option_value():
     assert git_policy._git_writes_slot('submodule', ['--path', 'vendor/status', 'foreach', 'printf', '%s', '--help'])
 
 
-# ── 런처·옵션·감싸는 명령·따옴표가 붙은 엔진·pytest 호출 ─────────────────────────
+# ── 런처·옵션·감싸는 명령·따옴표가 붙은 엔진 호출 ─────────────────────────
 
 def test_slot_board_mutation_is_denied_whatever_launcher_runs_it(topology):
     """슬롯 사본 board 쓰기는 앞에 붙은 런처·옵션·감싸는 명령과 상관없이 `python3` 꼴과 같은 판정이고, 따옴표 안이면 경고다."""
@@ -3449,34 +3296,17 @@ def test_slot_board_mutation_is_denied_whatever_launcher_runs_it(topology):
     assert "board mutation 'claim'" in quoted["reason"]
 
 
-def test_pm_home_pytest_through_a_launcher_is_denied_when_tests_are_missing(topology_without_home_tests):
-    """PM 홈 상대 `tests/` pytest 는 `py` 런처·옵션·감싸는 명령이 붙거나 `pytest.exe` 로 불러도 `python3 -m pytest` 꼴과 같이 거부된다."""
-    home, _slot = topology_without_home_tests
-    expected = cli_hooks.judge_git_check_command(
-        cli_hooks.adapter_home(home), "S", str(home), "python3 -m pytest tests/ -q", shell="bash", main_thread=True,
-    )
-    assert expected["verdict"] == "deny"
-    for command in (
-        "py -3 -m pytest tests/ -q", "py -3.12 -X utf8 -m pytest tests/ -q",
-        "timeout 600 pytest tests/ -q", "uv run pytest tests/ -q", "pytest.exe tests/ -q",
-    ):
-        got = cli_hooks.judge_git_check_command(
-            cli_hooks.adapter_home(home), "S", str(home), command, shell="bash", main_thread=True,
-        )
-        assert got == expected, command
-
-
 def test_engine_invocation_details_reads_the_word_after_the_first_marker():
     """표지 낱말마다 호출 하나이고 그 표지 뒤가 인자다. 앞에 붙은 것은 보지 않고, 따옴표 안 명령 글은 quoted 다."""
     details = shell_policy._engine_invocation_details
     call = shell_policy._EngineInvocation
     script = ".project_manager/tools/board.py"
-    assert details(".", ["py", "-3", script, "claim", "T-1"]) == (call("engine", script, ("claim", "T-1"), False),)
-    assert details(".", ["nohup", f"./{script}", "list"]) == (call("engine", f"./{script}", ("list",), False),)
-    assert details(".", ["cat", script]) == (call("engine", script, (), False),)
-    assert details(".", ["uv", "run", "pytest", "-q"]) == (call("pytest", None, ("-q",), False),)
-    assert details(".", ["py", "-3", "-m", "pytest", "tests/"]) == (call("pytest", None, ("tests/",), False),)
-    assert details(".", ["bash", "-c", f"python3 {script} claim T-1"]) == (call("engine", script, ("claim", "T-1"), True),)
+    assert details(".", ["py", "-3", script, "claim", "T-1"]) == (call(script, ("claim", "T-1"), False),)
+    assert details(".", ["nohup", f"./{script}", "list"]) == (call(f"./{script}", ("list",), False),)
+    assert details(".", ["cat", script]) == (call(script, (), False),)
+    assert details(".", ["uv", "run", "pytest", "-q"]) == ()
+    assert details(".", ["py", "-3", "-m", "pytest", "tests/"]) == ()
+    assert details(".", ["bash", "-c", f"python3 {script} claim T-1"]) == (call(script, ("claim", "T-1"), True),)
     assert details(".", ["bash", "-c", "echo a\necho b"]) == ()
     assert details(".", ["python3", "build.py"]) == ()
 
@@ -3488,7 +3318,8 @@ def test_a_marker_looking_word_before_the_engine_call_does_not_hide_it(topology)
     _seed_engine_copy(slot, "v1")
     call = "python3 .project_manager/tools/board.py claim T-0001"
     for prefix in (
-        "PYTEST_BIN=/usr/bin/pytest", "env -u PYTEST", "exec -a pytest",
+        "TOOL=/opt/.project_manager/tools/board.py", "env -u .project_manager/tools/x.py",
+        "exec -a .project_manager/tools/x.py",
         'X="see .project_manager/tools/x.py"',
     ):
         got = cli_hooks.judge_git_check_command(
@@ -3499,7 +3330,7 @@ def test_a_marker_looking_word_before_the_engine_call_does_not_hide_it(topology)
     bootstrap = home / ".project_manager" / "tools" / "pm_bootstrap.py"
     denied = cli_hooks.judge_git_check_command(
         cli_hooks.adapter_home(home), "S", str(home),
-        f"PYTEST_BIN=/usr/bin/pytest python3 {bootstrap} --task omega", shell="bash", main_thread=False,
+        f"TOOL=/opt/.project_manager/tools/board.py python3 {bootstrap} --task omega", shell="bash", main_thread=False,
     )
     assert denied["verdict"] == "deny"
     assert "위임받은 에이전트의 task 열기(pm_bootstrap.py --task omega)" in denied["reason"]
@@ -3860,14 +3691,13 @@ def test_discarding_changes_in_repositories_no_pm_home_declares_warns_and_slot_s
 
 
 def test_file_removal_and_engine_calls_inside_repositories_no_pm_home_declares_are_judged(topology, tmp_path):
-    """파일 삭제 검사와 엔진·pytest 호출 검사도 PM 홈이 만들지 않은 저장소를 실행 위치·대상으로 판정한다."""
+    """파일 삭제 검사와 엔진 호출 검사도 PM 홈이 만들지 않은 저장소를 실행 위치·대상으로 판정한다."""
     home, _slot = topology
     repositories = _repositories_no_pm_home_declares(topology, tmp_path)
     for label, path in repositories.items():
         for cwd, command in (
             (path, "rm -f zz-none"),
             (home, f"rm -f {path.as_posix()}/zz-none"),
-            (path, "python3 -m pytest -q tests"),
             (home, f"python3 {path.as_posix()}/.project_manager/tools/board.py new zz"),
         ):
             judgment = cli_hooks.judge_git_check_command(

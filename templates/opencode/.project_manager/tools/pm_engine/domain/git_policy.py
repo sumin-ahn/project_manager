@@ -570,8 +570,6 @@ def _strongest_git_guard_judgment(judgments: Sequence[dict[str, str]]) -> dict[s
     reasons = " | ".join(rendered)
     result = {**strongest, "reason": reasons}
     denies = [item for item in judgments if item["verdict"] == "deny"]
-    if denies and not all(
-        item.get("code") == "pm-home-relative-pytest-tests-missing" for item in denies
-    ):
+    if denies:
         result.pop("code", None)
     return result
