@@ -13,7 +13,7 @@ from pm_engine.infra.harness import contract
 
 
 _CONSOLE_MENU = (
-    "\n메뉴: [r] repo 추가 · [w] worktree 추가 · [b] 슬롯 빌드명령 설정/변경 · "
+    "\n메뉴: [r] repo 추가 · [w] worktree 추가 · "
     "[m] 위임 모델 안내 · [u] 엔진 갱신 · [s] 새로고침 · [q] 종료"
 )
 

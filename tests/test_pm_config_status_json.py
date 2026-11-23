@@ -207,7 +207,7 @@ def test_status_json_light_sections_from_real_records(home, pc, wp):
 
     document = _status_json(home)
 
-    assert document["schema"] == config_status.STATUS_JSON_SCHEMA == 1
+    assert document["schema"] == config_status.STATUS_JSON_SCHEMA == 2
     assert document["engine_rev"] == pm_engine.ENGINE_REV
     assert document["pm_home"] == str(home.resolve())
     assert document["generated_at"].endswith("+00:00")
@@ -231,8 +231,10 @@ def test_status_json_light_sections_from_real_records(home, pc, wp):
     assert document["harnesses"] == ["claude"]
     assert document["repos"] == [{
         "repo": "app", "prefix": None, "git": "git@example.invalid:app.git", "base": "trunk",
-        "protected": "main", "test_cmd": "pytest -q", "area_owner": "me",
+        "protected": "main", "verify": None, "area_owner": "me",
     }]
+    assert row["verify"] is None
+    assert row["verify_effective"] == {"value": None, "source": None}
     assert row["remote"] is None                  # 네트워크 절은 `--with-remote` 로 부를 때만
 
 
@@ -343,6 +345,64 @@ def test_status_json_alive_is_the_open_record(home, wp):
         lease = worktree_records.Lease(slot=slot, repo="app", session=row["session"] or "",
                          started="s", state=row["state"])
         assert row["alive"] == worktree_records.lease_is_open(lease), slot   # 판정 재구현 0
+
+
+_VERIFY_AREAS = (
+    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+    "|---|---|---|---|---|---|---|---|---|\n"
+    "| app |  | git@example.invalid:app.git | old -q | me | trunk |  | me | command: make check |\n"
+    "| web |  | git@example.invalid:web.git |  | me | trunk |  | me |  |\n")
+
+
+@_git_required
+def test_status_json_verify_fields_follow_slot_then_repo(home):
+    """스키마 2 — 저장소 행 `verify`(test_cmd 없음), 슬롯 행 `verify`·`verify_effective` 네 경우(T-1069).
+
+    슬롯 값 / 저장소 값 물려받기 / 슬롯 `none` 이 저장소 명령을 가림 / 둘 다 없음.
+    """
+    slots = [_make_slot(home, "app", 1, "a1"), _make_slot(home, "app", 2, "a2"),
+             _make_slot(home, "app", 3, "a3"), _make_slot(home, "web", 1, "w1")]
+    _write(home / ".project_manager" / "areas.md", _VERIFY_AREAS)
+    values = [("app", "command: make slot"), ("app", None), ("app", "none"), ("web", None)]
+    leases = []
+    for slot, (repo, verify) in zip(slots, values):
+        row = {"slot": slot, "repo": repo, "session": "", "started": "s", "state": "idle",
+               "test_cmd": "old -q"}
+        if verify is not None:
+            row["verify"] = verify
+        leases.append(row)
+    _records(home, leases)
+
+    document = _status_json(home)
+
+    assert document["schema"] == 2
+    repos = {row["repo"]: row for row in document["repos"]}
+    assert repos["app"]["verify"] == "command: make check"
+    assert repos["web"]["verify"] is None
+    assert all("test_cmd" not in row for row in document["repos"])
+    rows = {row["slot"]: row for row in document["slots"]}
+    assert rows[slots[0]]["verify"] == "command: make slot"
+    assert rows[slots[0]]["verify_effective"] == {"value": "command: make slot", "source": "slot"}
+    assert rows[slots[1]]["verify"] is None
+    assert rows[slots[1]]["verify_effective"] == {"value": "command: make check", "source": "repo"}
+    assert rows[slots[2]]["verify_effective"] == {"value": "none", "source": "slot"}
+    assert rows[slots[3]]["verify_effective"] == {"value": None, "source": None}
+
+
+@_git_required
+def test_status_json_stops_on_a_bad_repo_verify_value(home):
+    """읽은 저장소 칸의 표기가 틀리면 부분 산출 없이 `[중단]` · rc 1 이다(옛 해소로 대신하지 않는다)."""
+    slot = _make_slot(home, "app", 1, "a1")
+    _write(home / ".project_manager" / "areas.md",
+           _VERIFY_AREAS.replace("command: make check", "make check"))
+    _records(home, [{"slot": slot, "repo": "app", "session": "", "started": "s", "state": "idle",
+                     "test_cmd": "old -q"}])
+
+    done = _run_cli(home, "status", "--json")
+
+    assert done.returncode == 1 and done.stdout.strip() == ""
+    assert done.stderr.startswith("[중단] ")
+    assert "'make check'" in done.stderr and "pm-config verify app <값>" in done.stderr
 
 
 @_git_required
@@ -987,7 +1047,7 @@ def test_whoami_has_no_json_flag(pc):
 
 def test_status_json_schema_constant_is_single_source(pc):
     """스키마 번호는 상수 하나다 — 문서의 값이 그 상수와 같아야 한다."""
-    assert config_status.STATUS_JSON_SCHEMA == 1
+    assert config_status.STATUS_JSON_SCHEMA == 2
 
 
 # ── 슬롯 없는 보존 브랜치 — 홈 엔진이 슬롯을 만들고 지워 남긴 기록 ─────────────────

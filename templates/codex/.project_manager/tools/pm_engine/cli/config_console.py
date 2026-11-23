@@ -10,12 +10,14 @@ from pm_engine.cli import config_repo
 from pm_engine.cli import config_slots
 from pm_engine.cli import config_install
 from pm_engine.cli import config_models
+from pm_engine.cli import config_verify
+from pm_engine.domain import verify_rules
 
 
 # ── 대화형 콘솔 ──────────────────────────────────────────────────────
 # 무인자(tty) `pm-config` 의 휴먼 프론트엔드. 상태를 렌더하고 메뉴로 액션을 받고
 # 입력마다 바뀐 상태를 재렌더한다. 액션은 모두 *기존 핸들러*(cmd_repo_add·
-# cmd_worktree_add·cmd_set_test_cmd)로 위임한다 — 콘솔은 얇은 셸(동작 분기 0·중복 0).
+# cmd_worktree_add)로 위임한다 — 콘솔은 얇은 셸(동작 분기 0·중복 0).
 # 커맨드형 CLI와 같은 소유 함수를 호출한다. 경로는 Home, 입력은 input_fn으로 전달한다.
 
 
@@ -33,27 +35,34 @@ def _render_repos(home) -> None:
         name = row.get("repo") or row.get("prefix") or "(?)"
         print(
             f"  - {name} · prefix={row.get('prefix') or '-'} · "
-            f"git={row.get('git') or '-'} · test_cmd={row.get('test_cmd') or '(미지정)'} · "
+            f"git={row.get('git') or '-'} · verify={row.get('verify') or config_verify.UNSET_LABEL} · "
             f"owner={row.get('owner') or '-'} · base={row.get('base') or '(bare HEAD)'}"
         )
 
 
 def _render_slots(home) -> None:
-    """worktree 풀 대여 기록을 slot·repo·build(test_cmd)·state·session 으로 surface.
+    """worktree 풀 대여 기록을 slot·repo·검증 적용 값과 출처·state·session 으로 surface.
 
-    pool_store.list_leases(home) 재사용. 빈 기록이면 안내를 표시한다. cmd_status의 풀
-    surface 와 같은 데이터 — 콘솔은 build(test_cmd) 칼럼을 강조한다(이 콘솔의 1급 관심사).
+    pool_store.list_leases(home) 재사용. 빈 기록이면 안내를 표시한다. 적용 값은 대여 행 `verify`
+    와 areas.md 저장소 행 `verify`(first-match)로 `verify_rules.effective` 가 정한다. 저장된 값의
+    표기 오류는 잡지 않는다(콘솔은 핸들러 예외를 잡지 않는다). 목록 끝에 정하는 명령을 안내한다.
     """
     print("## slots (worktree 풀 대여):")
     leases = pool_store.list_leases(home)
     if not leases:
         print("  (슬롯 없음 — [w] 로 추가하라)")
         return
+    _header, rows = areas_store._parse_areas(home)
+    repo_verify: dict[str, str] = {}
+    for row in rows:
+        repo_verify.setdefault(row.get("repo", ""), row.get("verify", ""))
     for l in leases:
+        resolved = verify_rules.effective(l.verify, repo_verify.get(l.repo))
         print(
-            f"  - {l.slot} · repo={l.repo} · build={l.test_cmd or '(미지정)'} · "
+            f"  - {l.slot} · repo={l.repo} · verify={config_verify.describe(resolved)} · "
             f"state={l.state} · session={l.session or '-'}"
         )
+    print(f"  {config_verify.CONSOLE_GUIDE}")
 
 
 def _render_state(home) -> None:
@@ -73,8 +82,7 @@ _CONSOLE_ABORT = object()
 def _console_input(input_fn: Callable[[str], str], prompt: str):
     """콘솔 공유 입력 헬퍼 — `EOFError`/`KeyboardInterrupt` 를 `_CONSOLE_ABORT` 로 바꾼다.
 
-    **메뉴 입력뿐 아니라 모든 액션 내부 프롬프트**(`[r]` 이름/git/test·`[w]` repo·`[b]` slot/
-    빌드명령)가 이 헬퍼를 거친다 — 어느 프롬프트서 Ctrl-C/EOF 가 나도 예외가 전파돼 크래시
+    **메뉴 입력뿐 아니라 모든 액션 내부 프롬프트**(`[r]` 이름/git/base·`[w]` repo)가 이 헬퍼를 거친다 — 어느 프롬프트서 Ctrl-C/EOF 가 나도 예외가 전파돼 크래시
     하는 것을 막는다(must-fix 2·codex — "우아 종료/크래시 0" 보장). 반환:
       - 정상 입력 → `str`(strip 안 함 — 호출부가 의미에 맞게 strip; 빈입력 보존).
       - EOF/Ctrl-C → `_CONSOLE_ABORT`(호출부가 액션 취소/메뉴 복귀 또는 루프 종료).
@@ -87,7 +95,7 @@ def _console_input(input_fn: Callable[[str], str], prompt: str):
 
 
 def _console_repo_add(home, input_fn):
-    """`[r]` — repo 이름/git/test/base 를 프롬프트로 받아 cmd_repo_add 위임 (기존 핸들러 재사용).
+    """`[r]` — repo 이름/git/base 를 프롬프트로 받아 cmd_repo_add 위임 (기존 핸들러 재사용).
 
     각 프롬프트가 `_console_input` 을 거쳐 EOF/Ctrl-C 면 `_CONSOLE_ABORT` 를 받는다 —
     그 경우 이 액션 자체가 `_CONSOLE_ABORT` 를 *반환*해 run_console 이 루프를 우아 종료한다
@@ -107,12 +115,6 @@ def _console_repo_add(home, input_fn):
     if not git:
         print("  (git URL 비어 있음 — 취소)")
         return None
-    test = _console_input(
-        input_fn, "test 명령 (빈 입력 = 미지정·나중에 worktree/[b] 에서 설정): "
-    )
-    if test is _CONSOLE_ABORT:
-        return _CONSOLE_ABORT
-    test = test.strip()
     base = _console_input(input_fn, "base 브랜치 (빈 입력 = 기본 브랜치 사용): ")
     if base is _CONSOLE_ABORT:
         return _CONSOLE_ABORT
@@ -121,7 +123,7 @@ def _console_repo_add(home, input_fn):
     # 그 브랜치명을 cmd_repo_add 로 — 형식/존재 검증은 콘솔이 따로 안 하고 `_resolve_base`
     # 의 `show-ref --verify`단일 sink 가 거른다(중복 검사 0).
     args = argparse.Namespace(
-        name=name, git=git, test=(test or None), owner=None, base=(base or None),
+        name=name, git=git, owner=None, base=(base or None),
         user=None,  # area_owner 는 cmd_repo_add 가 local.conf identity.user= / git email 로 해소.
     )
     config_repo.cmd_repo_add(home, args)
@@ -129,13 +131,11 @@ def _console_repo_add(home, input_fn):
 
 
 def _console_worktree_add(home, input_fn):
-    """`[w]` — repo 를 받아 cmd_worktree_add 위임. 빌드명령은 그 핸들러가 프롬프트(tty 경로).
+    """`[w]` — repo 를 받아 cmd_worktree_add 위임.
 
     repo 프롬프트가 EOF/Ctrl-C 면 `_CONSOLE_ABORT` 반환(루프 우아 종료). 빈입력은 취소.
     물리 슬롯 생성 전에 repo 이름을 한 번 더 입력하는 사용자-present 확인 프롬프트를
     띄우고, 정확히 일치한 값만 CLI ``--user-ack <repo>``와 동치인 토큰으로 넘긴다.
-    빌드명령 프롬프트의 표시 기본값은 명시 Home의 areas_store에서 읽는다. 프롬프트 내부 중단은
-    cmd_worktree_add → _prompt_test_cmd 가 None 으로 바꿈(크래시 0·기존 대체 동작).
 
     이 액션은 핸들러 rc 를 읽지 않는다(취소/중단 sentinel 만 반환). 핸들러가 올린 예외는
     잡지 않고 그대로 올라간다.
@@ -156,40 +156,15 @@ def _console_worktree_add(home, input_fn):
     if confirmation.strip() != repo:
         print("  [중단] repo 재입력이 일치하지 않아 슬롯 생성을 취소했습니다.")
         return None
-    # 콘솔은 항상 대화형(tty 전제) → cmd_worktree_add 가 빌드명령 프롬프트를 띄우게
-    # is_tty=lambda: True 로 강제(콘솔 진입 자체가 tty 보장·main 분기). --test 는 미지정.
-    args = argparse.Namespace(repo=repo, test=None, user_ack=repo)
-    config_slots.cmd_worktree_add(home,
-        args, input_fn=input_fn, is_tty=lambda: True
-    )
-    return None
-
-
-def _console_set_test_cmd(home, input_fn):
-    """`[b]` — slot·새 빌드명령을 받아 cmd_set_test_cmd 위임 (worktree_pool.set_test_cmd).
-
-    slot·빌드명령 프롬프트가 EOF/Ctrl-C 면 `_CONSOLE_ABORT` 반환(루프 우아 종료). slot 빈입력은
-    취소. 빌드명령 빈입력은 None(바인딩 해제·현행).
-    """
-    slot = _console_input(input_fn, "빌드명령을 바꿀 슬롯 (work/<repo>_<N>): ")
-    if slot is _CONSOLE_ABORT:
-        return _CONSOLE_ABORT
-    slot = slot.strip()
-    if not slot:
-        print("  (슬롯 비어 있음 — 취소)")
-        return None
-    cmd = _console_input(input_fn, "새 빌드/테스트 명령 (빈 입력 = 바인딩 해제): ")
-    if cmd is _CONSOLE_ABORT:
-        return _CONSOLE_ABORT
-    cmd = cmd.strip()
-    config_slots.cmd_set_test_cmd(home, slot, cmd or None)
+    args = argparse.Namespace(repo=repo, user_ack=repo)
+    config_slots.cmd_worktree_add(home, args)
     return None
 
 
 def _console_update(home) -> None:
     """`[u]` — 엔진 갱신을 `config_install.cmd_update(home, [])` 로 위임 (= update_cmd verbatim).
 
-    `[r]`/`[w]`/`[b]` 와 같은 방식의 얇은 래퍼 — 입력 프롬프트 없이(인자 없는 갱신) 기존 핸들러로
+    `[r]`/`[w]` 와 같은 방식의 얇은 래퍼 — 입력 프롬프트 없이(인자 없는 갱신) 기존 핸들러로
     위임만 한다(중복 0). 갱신은 repos/slots 기록을 안 바꿔도(엔진 파일 동기화) 호출부가
     상태를 재렌더한다(무해·일관).
     """
@@ -207,12 +182,12 @@ def run_console(
     무인자 `pm-config`(tty)가 진입한다(비-tty 는 main 이 help 로 분기). 흐름:
       1. 상태 렌더(repos via areas · slots via 대여) — cmd_status/list_leases/areas 파서 재사용.
       2. 메뉴 프롬프트 → 키 1자.
-      3. 액션(`[r]`·`[w]`·`[b]`·`[m]`·`[u]`)은 *기존 핸들러*로 위임 → 상태 재렌더.
+      3. 액션(`[r]`·`[w]`·`[m]`·`[u]`)은 *기존 핸들러*로 위임 → 상태 재렌더.
       4. `[s]` 새로고침(재렌더만)·`[q]` 종료. (`[u]` 엔진 갱신 = cmd_update.)
 
     입력 견고성: 빈 입력/오타 메뉴키 → 재프롬프트(크래시 0)·`EOFError`/`KeyboardInterrupt`
-    → 우아 종료(메시지 + rc 0). **메뉴 입력뿐 아니라 모든 액션 내부 프롬프트**(`[r]`·`[w]`·
-    `[b]` 의 이름/git/repo/slot 입력)가 공유 `_console_input` 헬퍼를 거친다 — 어느 프롬프트서
+    → 우아 종료(메시지 + rc 0). **메뉴 입력뿐 아니라 모든 액션 내부 프롬프트**(`[r]`·`[w]`
+    의 이름/git/base/repo 입력)가 공유 `_console_input` 헬퍼를 거친다 — 어느 프롬프트서
     중단해도 액션이 `_CONSOLE_ABORT` 를 반환하고 루프가 우아 종료한다(must-fix 2·codex —
     "우아 종료/크래시 0" 보장·traceback 0·rc 0). 현재 Home을 콘솔 소유 함수에 전달하고
     실제 handler 교체 지점과 input_fn으로 시험을 격리한다.
@@ -237,8 +212,6 @@ def run_console(
             result = _console_repo_add(home, input_fn)
         elif choice == "w":
             result = _console_worktree_add(home, input_fn)
-        elif choice == "b":
-            result = _console_set_test_cmd(home, input_fn)
         elif choice == "m":
             # 위임 모델 안내 — 출력 전용(기록 변경 0). 입력 프롬프트가 없어 중단할 자리가 없다.
             result = config_models._console_delegate_models(home)
@@ -248,7 +221,7 @@ def run_console(
         else:
             # 빈 입력/오타 메뉴키 → 재프롬프트(크래시 0). 액션 안 함·상태 재렌더 안 함.
             if choice:
-                print(f"  (알 수 없는 선택 {choice!r} — r/w/b/m/u/s/q 중 하나)")
+                print(f"  (알 수 없는 선택 {choice!r} — r/w/m/u/s/q 중 하나)")
             continue
         # 액션 내부 프롬프트가 중단(EOF/Ctrl-C)됐으면 _CONSOLE_ABORT 를 반환 — 루프 우아 종료
         # (must-fix 2 — 메뉴뿐 아니라 액션 프롬프트 중단도 traceback 0·rc 0).

@@ -21,8 +21,8 @@ audience: user-entrypoint
 ## repo add
 
 ```bash
-./pm-config.sh repo add <name> --git <url> --test "<cmd>" [--protected "main,develop"]
-./pm-config.sh repo list                        # 등록 repo 표(repo·prefix·base·protected·test_cmd·area_owner)
+./pm-config.sh repo add <name> --git <url> [--protected "main,develop"]
+./pm-config.sh repo list                        # 등록 repo 표(repo·prefix·base·protected·verify·area_owner)
 ```
 
 `areas.md` 공유 레지스트리와 per-repo 셋업을 등록한 뒤 worktree 슬롯을 붙인다. `--protected`는 쉼표분리

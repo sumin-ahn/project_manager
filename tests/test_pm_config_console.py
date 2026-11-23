@@ -1,12 +1,12 @@
 """pm-config 대화형 콘솔 단위/연결 테스트 (T-0069 · ADR-0011·0014).
 
 무인자(tty) `pm-config` 의 휴먼 프론트엔드(`run_console`)를 검증한다 — 상태 렌더
-(repos via areas · slots via 대여) · 메뉴 라우팅(r/w/b/s/q → 기존 핸들러) · 입력 견고성
+(repos via areas · slots via 대여) · 메뉴 라우팅(r/w/m/u/s/q → 기존 핸들러) · 입력 견고성
 (빈입력/오타키 재프롬프트 · EOF/KeyboardInterrupt 우아 종료) · 재렌더.
 
 **hermetic 필수**: 실 clone/worktree/`input()` 블록 0. 입력은 시퀀스 주입(io 없이 콜러블),
-엔진(board·worktree_pool)은 mock 주입, 액션 핸들러(cmd_repo_add·cmd_worktree_add·
-cmd_set_test_cmd)는 monkeypatch 로 가로채 *어떤 핸들러가 어떤 인자로 불리는지*만 친다
+엔진(board·worktree_pool)은 mock 주입, 액션 핸들러(cmd_repo_add·cmd_worktree_add)는
+monkeypatch 로 가로채 *어떤 핸들러가 어떤 인자로 불리는지*만 친다
 (test_pm_config_facade.py 의 DI 교체 지점·pm_import 비-tty 대체 동작 패턴 동류). 콘솔은 얇은 셸이므로
 액션 동작 자체는 facade 테스트가 검증하고, 여기선 라우팅/렌더/견고성만 본다.
 """
@@ -112,11 +112,12 @@ _SVC_ROWS = [{"repo": "svc", "prefix": "svc", "git": "git@h:me/svc.git", "test_c
 
 
 class FakeLease:
-    def __init__(self, slot, repo, *, test_cmd=None, state="leased", session="s1",
+    def __init__(self, slot, repo, *, test_cmd=None, verify=None, state="leased", session="s1",
                  branch=None, pid=1):
         self.slot = slot
         self.repo = repo
         self.test_cmd = test_cmd
+        self.verify = verify
         self.state = state
         self.session = session
         self.branch = branch
@@ -195,10 +196,11 @@ class FakeWorktreePool:
 
 
 def test_console_renders_repos_from_areas(pc, monkeypatch, capsys):
-    """콘솔 첫 렌더가 areas per-repo 행(repo·prefix·git·test_cmd·owner)을 surface."""
+    """콘솔 첫 렌더가 areas per-repo 행(repo·prefix·git·verify·owner)을 surface."""
     board = FakeBoardAreas(rows=[
         {"repo": "svc", "prefix": "svc", "git": "git@h:me/svc.git",
-         "test_cmd": "pytest -q", "owner": "me"},
+         "test_cmd": "old -q", "owner": "me", "verify": "command: pytest -q"},
+        {"repo": "web", "prefix": "", "git": "git@h:me/web.git", "owner": "me"},
     ])
     _set_areas(monkeypatch, board)
     wp = bind_pool(monkeypatch, FakeWorktreePool(leases=[]))
@@ -208,14 +210,19 @@ def test_console_renders_repos_from_areas(pc, monkeypatch, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "repos" in out
-    assert "svc" in out and "pytest -q" in out
+    assert "svc" in out and "verify=command: pytest -q" in out
+    assert "verify=(정하지 않음)" in out          # web 행 — 정하지 않음
+    assert "test_cmd=" not in out and "old -q" not in out   # 옛 저장 이름은 보이지 않는다
 
 
 def test_console_renders_slots_from_leases(pc, monkeypatch, capsys):
-    """콘솔 첫 렌더가 worktree 대여(slot·repo·build(test_cmd)·state)를 surface."""
-    board = FakeBoardAreas(rows=[])
+    """콘솔 슬롯 화면이 적용 검증 값과 출처, 정하는 명령 안내 줄을 보인다(T-1069)."""
+    board = FakeBoardAreas(rows=[{"repo": "svc", "verify": "none"}])
+    _set_areas(monkeypatch, board)
     wp = bind_pool(monkeypatch, FakeWorktreePool(leases=[
-        FakeLease("work/svc_1", "svc", test_cmd="ctest -R hil", state="leased"),
+        FakeLease("work/svc_1", "svc", test_cmd="old", verify="command: ctest -R hil", state="leased"),
+        FakeLease("work/svc_2", "svc", state="idle", session=""),
+        FakeLease("work/web_1", "web", state="idle", session=""),
     ]))
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, board)
@@ -223,7 +230,11 @@ def test_console_renders_slots_from_leases(pc, monkeypatch, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "slots" in out
-    assert "work/svc_1" in out and "ctest -R hil" in out
+    assert "work/svc_1 · repo=svc · verify=command: ctest -R hil (출처: 슬롯)" in out
+    assert "work/svc_2 · repo=svc · verify=none (출처: 저장소)" in out
+    assert "work/web_1 · repo=web · verify=(정하지 않음)" in out
+    assert "검증 방법 보기·정하기: pm-config verify <repo 또는 work/<repo>_<N>> [<값>]" in out
+    assert "build=" not in out
     assert wp.calls.count(("list_leases",)) >= 1
 
 
@@ -243,7 +254,7 @@ def test_console_empty_state_does_not_crash(pc, monkeypatch, capsys):
 
 
 
-# ── 메뉴 라우팅 — r/w/b/s/q 각 핸들러 호출(monkeypatch 가로채기) ──────────────
+# ── 메뉴 라우팅 — r/w/s/q 각 핸들러 호출(monkeypatch 가로채기) ──────────────
 
 
 def test_console_q_quits_immediately(pc, monkeypatch, capsys):
@@ -263,29 +274,16 @@ def test_console_r_routes_to_repo_add(pc, monkeypatch):
     seen = {}
     monkeypatch.setattr(config_repo, 'cmd_repo_add',
                         lambda _home, args, **kw: seen.update(name=args.name, git=args.git,
-                                                        test=args.test, base=args.base) or 0)
-    # 메뉴 'r' → repo 이름/git/test/base 4 입력 → 다음 메뉴 'q'.
-    reader = _inputs("r", "svc", "git@h:me/svc.git", "pytest -q", "develop", "q")
+                                                        base=args.base,
+                                                        test=hasattr(args, "test")) or 0)
+    # 메뉴 'r' → repo 이름/git/base 3 입력 → 다음 메뉴 'q'. 시험 명령은 묻지 않는다(T-1069).
+    reader = _inputs("r", "svc", "git@h:me/svc.git", "develop", "q")
     bind_pool(monkeypatch, FakeWorktreePool())
     bind_board(monkeypatch, FakeBoardAreas(rows=[]))
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
     assert rc == 0
     assert seen == {"name": "svc", "git": "git@h:me/svc.git",
-                    "test": "pytest -q", "base": "develop"}
-
-
-def test_console_r_empty_test_passes_none(pc, monkeypatch):
-    """`r` 에서 test 빈 입력 → cmd_repo_add 에 test=None(미지정·worktree/[b] 에서 설정)."""
-    seen = {}
-    monkeypatch.setattr(config_repo, 'cmd_repo_add',
-                        lambda _home, args, **kw: seen.update(test=args.test) or 0)
-    # 이름/git/test(빈)/base(빈) → 메뉴 'q'.
-    reader = _inputs("r", "svc", "git@h:me/svc.git", "", "", "q")
-    bind_pool(monkeypatch, FakeWorktreePool())
-    bind_board(monkeypatch, FakeBoardAreas(rows=[]))
-    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
-    assert rc == 0
-    assert seen == {"test": None}
+                    "base": "develop", "test": False}
 
 
 def test_console_r_base_passes_through(pc, monkeypatch):
@@ -293,7 +291,7 @@ def test_console_r_base_passes_through(pc, monkeypatch):
     seen = {}
     monkeypatch.setattr(config_repo, 'cmd_repo_add',
                         lambda _home, args, **kw: seen.update(base=args.base) or 0)
-    reader = _inputs("r", "svc", "git@h:me/svc.git", "pytest -q", "release/24", "q")
+    reader = _inputs("r", "svc", "git@h:me/svc.git", "release/24", "q")
     bind_pool(monkeypatch, FakeWorktreePool())
     bind_board(monkeypatch, FakeBoardAreas(rows=[]))
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
@@ -306,7 +304,7 @@ def test_console_r_empty_base_passes_none(pc, monkeypatch):
     seen = {}
     monkeypatch.setattr(config_repo, 'cmd_repo_add',
                         lambda _home, args, **kw: seen.update(base=args.base) or 0)
-    reader = _inputs("r", "svc", "git@h:me/svc.git", "pytest -q", "", "q")
+    reader = _inputs("r", "svc", "git@h:me/svc.git", "", "q")
     bind_pool(monkeypatch, FakeWorktreePool())
     bind_board(monkeypatch, FakeBoardAreas(rows=[]))
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
@@ -318,12 +316,12 @@ def test_console_r_empty_base_passes_none(pc, monkeypatch):
 def test_console_r_base_prompt_abort_returns_sentinel(pc, monkeypatch, exc):
     """`r` base 프롬프트서 EOF/Ctrl-C → `_console_repo_add` 가 `_CONSOLE_ABORT` 반환(우아 종료 계약).
 
-    name/git/test 입력 후 base 프롬프트서 중단 → 핸들러는 cmd_repo_add 미호출(부작용 0)이고
+    name/git 입력 후 base 프롬프트서 중단 → 핸들러는 cmd_repo_add 미호출(부작용 0)이고
     sentinel 을 반환해 run_console 루프가 우아 종료한다(must-fix 2 계약).
     """
     called = {"n": 0}
     monkeypatch.setattr(config_repo, 'cmd_repo_add', lambda *a, **k: called.update(n=1) or 0)
-    reader = _inputs_then_exc("svc", "git@h:me/svc.git", "pytest -q", exc=exc)
+    reader = _inputs_then_exc("svc", "git@h:me/svc.git", exc=exc)
     result = config_console._console_repo_add(pm_paths.home_at(pc.REPO), reader, )
     assert result is config_console._CONSOLE_ABORT
     assert called["n"] == 0
@@ -341,14 +339,13 @@ def test_console_r_empty_name_cancels(pc, monkeypatch):
 
 
 def test_console_w_routes_to_worktree_add(pc, monkeypatch):
-    """`w` → _console_worktree_add → cmd_worktree_add(repo·input_fn·is_tty 전달)."""
+    """`w` → _console_worktree_add → cmd_worktree_add(repo·user_ack 만 전달·검증 값 없음)."""
     seen = {}
 
-    def fake_wt_add(_home, args, *, input_fn=None, is_tty=None):
+    def fake_wt_add(_home, args):
         seen["repo"] = args.repo
-        seen["test"] = args.test            # 콘솔은 --test 미지정(프롬프트 경로)
+        seen["test"] = hasattr(args, "test")   # 검증 값은 넘기지 않는다(T-1069)
         seen["user_ack"] = args.user_ack    # repo 재입력 확인을 값-연결 ack로 소비
-        seen["tty"] = is_tty() if is_tty else None
         return 0
 
     monkeypatch.setattr(config_slots, 'cmd_worktree_add', fake_wt_add)
@@ -357,9 +354,8 @@ def test_console_w_routes_to_worktree_add(pc, monkeypatch):
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=_inputs("w", "svc", "svc", "q"))
     assert rc == 0
     assert seen["repo"] == "svc"
-    assert seen["test"] is None            # 빌드명령은 핸들러가 프롬프트(콘솔 [w] 경로)
+    assert seen["test"] is False
     assert seen["user_ack"] == "svc"
-    assert seen["tty"] is True             # 콘솔 진입=tty 보장 → 핸들러 프롬프트 띄움
 
 
 def test_console_w_empty_repo_cancels(pc, monkeypatch):
@@ -373,45 +369,15 @@ def test_console_w_empty_repo_cancels(pc, monkeypatch):
     assert called["n"] == 0
 
 
-def test_console_b_routes_to_set_test_cmd(pc, monkeypatch):
-    """`b` → _console_set_test_cmd → cmd_set_test_cmd(slot, cmd) 호출."""
-    seen = {}
-    monkeypatch.setattr(
-        config_slots, 'cmd_set_test_cmd',
-        lambda _home, slot, cmd, **kw: seen.update(slot=slot, cmd=cmd) or 0,
-    )
-    reader = _inputs("b", "work/svc_1", "ctest -R hil2", "q")
+def test_console_b_is_an_unknown_choice(pc, monkeypatch, capsys):
+    """`[b]`(슬롯 빌드명령 설정)는 없어졌다 — 메뉴에 없고 `b` 는 모르는 선택 안내다(T-1069)."""
     bind_pool(monkeypatch, FakeWorktreePool())
     bind_board(monkeypatch, FakeBoardAreas(rows=[]))
-    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
+    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=_inputs("b", "q"))
     assert rc == 0
-    assert seen == {"slot": "work/svc_1", "cmd": "ctest -R hil2"}
-
-
-def test_console_b_empty_cmd_passes_none(pc, monkeypatch):
-    """`b` 에서 빌드명령 빈 입력 → cmd_set_test_cmd(cmd=None)(바인딩 해제)."""
-    seen = {}
-    monkeypatch.setattr(
-        config_slots, 'cmd_set_test_cmd',
-        lambda _home, slot, cmd, **kw: seen.update(slot=slot, cmd=cmd) or 0,
-    )
-    reader = _inputs("b", "work/svc_1", "", "q")
-    bind_pool(monkeypatch, FakeWorktreePool())
-    bind_board(monkeypatch, FakeBoardAreas(rows=[]))
-    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
-    assert rc == 0
-    assert seen == {"slot": "work/svc_1", "cmd": None}
-
-
-def test_console_b_empty_slot_cancels(pc, monkeypatch):
-    """`b` 에서 슬롯 빈 입력 → cmd_set_test_cmd 미호출(취소)."""
-    called = {"n": 0}
-    monkeypatch.setattr(config_slots, 'cmd_set_test_cmd', lambda *a, **k: called.update(n=1) or 0)
-    bind_pool(monkeypatch, FakeWorktreePool())
-    bind_board(monkeypatch, FakeBoardAreas(rows=[]))
-    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=_inputs("b", "", "q"))
-    assert rc == 0
-    assert called["n"] == 0
+    out = capsys.readouterr().out
+    assert "[b]" not in out and "빌드명령" not in out
+    assert "알 수 없는 선택 'b' — r/w/m/u/s/q 중 하나" in out
 
 
 def test_console_s_refreshes_state(pc, monkeypatch, capsys):
@@ -486,13 +452,13 @@ def test_console_menu_surfaces_update_action(pc, monkeypatch, capsys):
 
 
 def test_console_unknown_key_help_lists_update(pc, monkeypatch, capsys):
-    """오타 메뉴키 안내가 `r/w/b/m/u/s/q`(모델 안내·update 포함)를 surface."""
+    """오타 메뉴키 안내가 `r/w/m/u/s/q`(모델 안내·update 포함)를 surface."""
     bind_pool(monkeypatch, FakeWorktreePool())
     bind_board(monkeypatch, FakeBoardAreas(rows=[]))
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=_inputs("z", "q"))
     assert rc == 0
     out = capsys.readouterr().out
-    assert "r/w/b/m/u/s/q" in out
+    assert "r/w/m/u/s/q" in out
 
 
 # ── 입력 견고성 — 빈입력/오타키 재프롬프트 · EOF/KeyboardInterrupt 우아 종료 ──
@@ -576,26 +542,21 @@ def _inputs_then_exc(*lines, exc):
 
 @pytest.mark.parametrize("exc", [EOFError, KeyboardInterrupt])
 @pytest.mark.parametrize("lead", [
-    # [r] — 각 프롬프트 위치에서 중단(이름·git·test·base).
+    # [r] — 각 프롬프트 위치에서 중단(이름·git·base).
     ("r",),                                          # 이름 프롬프트서 중단
     ("r", "svc"),                                    # git URL 프롬프트서 중단
-    ("r", "svc", "git@h:me/svc.git"),                # test 명령 프롬프트서 중단
-    ("r", "svc", "git@h:me/svc.git", "pytest -q"),   # base 브랜치 프롬프트서 중단
+    ("r", "svc", "git@h:me/svc.git"),                # base 브랜치 프롬프트서 중단
     # [w] — repo 프롬프트서 중단.
     ("w",),
-    # [b] — slot·빌드명령 프롬프트서 중단.
-    ("b",),
-    ("b", "work/svc_1"),
 ])
 def test_console_action_prompt_abort_graceful(pc, monkeypatch, capsys, lead, exc):
     """액션 내부 프롬프트(어느 위치든)서 EOF/Ctrl-C → traceback 0·우아 종료 rc 0.
 
-    메뉴뿐 아니라 [r]/[w]/[b] 의 *액션 내부* 프롬프트서 중단해도 예외가 전파돼 크래시하지
+    메뉴뿐 아니라 [r]/[w] 의 *액션 내부* 프롬프트서 중단해도 예외가 전파돼 크래시하지
     않고 콘솔이 우아 종료해야 한다(must-fix 2·codex).
 
-    모든 lead 케이스는 *액션 핸들러 도달 전*(이름/git/repo/slot/test 프롬프트)에서 중단되므로
-    실 cmd_* 핸들러는 안 불린다(fake 엔진 주입·부작용 0). 빌드명령 프롬프트 중단(핸들러 내부)은
-    별도 테스트(test_console_build_cmd_prompt_abort_graceful)에서 본다.
+    모든 lead 케이스는 *액션 핸들러 도달 전*(이름/git/base/repo 프롬프트)에서 중단되므로
+    실 cmd_* 핸들러는 안 불린다(fake 엔진 주입·부작용 0).
     """
     reader = _inputs_then_exc(*lead, exc=exc)
     bind_pool(monkeypatch, FakeWorktreePool())
@@ -608,59 +569,34 @@ def test_console_action_prompt_abort_graceful(pc, monkeypatch, capsys, lead, exc
     assert "콘솔 종료" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("exc", [EOFError, KeyboardInterrupt])
-def test_console_build_cmd_prompt_abort_graceful(pc, monkeypatch, capsys, exc):
-    """[w] 빌드명령 프롬프트(cmd_worktree_add 내부)서 EOF/Ctrl-C → 크래시 0.
+def test_console_w_asks_nothing_after_the_confirmation(pc, monkeypatch, capsys):
+    """[w] 는 repo 와 확인 값만 묻고 슬롯을 만든다 — 빌드 명령 질문이 없다(T-1069).
 
-    [w] 에서 repo 까지 입력 후 빌드명령 프롬프트(cmd_worktree_add→_prompt_test_cmd)서 중단되면
-    None 대체 동작으로 슬롯은 생성 시도되고(create_slot test_cmd=None) 루프는 정상 지속·종료(traceback 0).
+    확인 뒤 다음 입력은 메뉴 선택(`q`)이다. 핸들러 안에서 입력을 더 읽으면 `q` 를 먹어 루프가
+    EOF 로 끝나고 종료 문구가 `\n콘솔 종료.` 로 바뀐다.
     """
     wp = bind_pool(monkeypatch, FakeWorktreePool())
-    # repo 입력 후 빌드명령 프롬프트서 중단 → _prompt_test_cmd 가 None 으로 바꿈 → create_slot(None).
-    # 그 뒤 메뉴 'q' 로 종료.
-    reader = _inputs_then_exc_resume("w", "svc", "svc", build_exc=exc, after=("q",))
-    bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoardAreas(rows=_SVC_ROWS))
-    bind_board(monkeypatch, FakeBoardAreas(rows=_SVC_ROWS))
-    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
-    assert rc == 0
-    # 빌드명령 중단은 None 대체(크래시 0) — 슬롯 생성은 진행(create_slot test_cmd=None).
-    assert ("create_slot", "svc", None) in wp.calls
-    assert "콘솔 종료" in capsys.readouterr().out
-
-
-def _inputs_then_exc_resume(*lead, build_exc, after):
-    """lead 입력 → 다음(빌드명령) 프롬프트서 build_exc 1회 → 이후 after 입력으로 재개.
-
-    빌드명령 프롬프트 중단(_prompt_test_cmd 가 None 으로 바꿈)은 *액션을 끝내지 않고* 슬롯 생성으로
-    진행하므로(크래시 0), 그 뒤 메뉴가 다시 돌아온다 — after=("q",) 로 우아 종료시킨다.
-    """
-    state = {"raised": False}
-    lead_it = iter(lead)
-    after_it = iter(after)
+    _set_areas(monkeypatch, FakeBoardAreas(rows=_SVC_ROWS))
+    prompts: list[str] = []
+    answers = iter(["w", "svc", "svc", "q"])
 
     def reader(prompt=""):
-        for it in (lead_it,):
-            try:
-                return next(it)
-            except StopIteration:
-                pass
-        if not state["raised"]:
-            state["raised"] = True
-            raise build_exc()
-        try:
-            return next(after_it)
-        except StopIteration:
-            raise EOFError()
+        prompts.append(prompt)
+        return next(answers)
 
-    return reader
+    rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)
+    assert rc == 0
+    assert ("create_slot", "svc", None) in wp.calls
+    assert len(prompts) == 4 and prompts[-1] == "선택: "
+    assert not any("빌드" in prompt for prompt in prompts)
 
 
 def test_console_rerenders_after_action(pc, monkeypatch):
     """액션(`r`) 수행 후 상태 재렌더 — list_leases 가 첫 렌더 + 액션후 재렌더로 2회+ 불림."""
     monkeypatch.setattr(config_repo, 'cmd_repo_add', lambda *a, **k: 0)
     wp = bind_pool(monkeypatch, FakeWorktreePool(leases=[]))
-    reader = _inputs("r", "svc", "git@h:me/svc.git", "pytest -q", "q")
+    reader = _inputs("r", "svc", "git@h:me/svc.git", "", "q")
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, FakeBoardAreas(rows=[]))
     rc = config_console.run_console(pm_paths.home_at(pc.REPO), input_fn=reader)

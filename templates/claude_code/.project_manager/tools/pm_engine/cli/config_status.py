@@ -16,6 +16,7 @@ from pm_engine.app import worktree_status
 from pm_engine.cli import config_repo
 from pm_engine.domain import conf_schema
 from pm_engine.domain import install_rules
+from pm_engine.domain import verify_rules
 from pm_engine.domain import worktree_records
 from pm_engine.infra import adapter_baseline
 from pm_engine.infra import branch_store
@@ -37,7 +38,7 @@ import pm_engine.app.worktree_pool
 # *prefix* 라, 헤더보다 넓은 행(구 헤더에 신 canonical row 가 append 된 업그레이드 행)은 이
 # 순서로 이어 매핑해 `base`/`protected`/`area_owner` 유실을 막는다(`areas_rules._areas_row_dict` 와 같은 방식).
 _AREAS_CANONICAL_COLUMNS = ("repo", "prefix", "git", "test_cmd", "owner", "base",
-                            "protected", "area_owner")
+                            "protected", "area_owner", "verify")
 
 
 def _areas_rows(home) -> list[dict[str, str]]:
@@ -124,7 +125,8 @@ def _slot_git_summary(status: dict, *, readonly: bool = False) -> str:
 # 절은 비용으로 갈린다: 기본은 가벼운 절(슬롯·슬롯 없는 보존 브랜치·task·git·repo·하네스·설정)이고,
 # `--with-board`(티켓·lint·통과 조건 기록)와 `--with-adapters`(어댑터 판정·diff·기능 표)가 무거운
 # 절을 붙인다. 기본 호출은 board 집계(`app.board_dashboard.status_snapshot`)를 실행하지 않는다(티켓 파일을 읽지 않는다).
-STATUS_JSON_SCHEMA = 1
+# 스키마 2: `repos[]` 의 `test_cmd` 가 `verify` 로 바뀌고 `slots[]` 에 `verify`·`verify_effective` 가 붙었다.
+STATUS_JSON_SCHEMA = 2
 
 
 def _write_machine_line(text: str) -> None:
@@ -229,7 +231,14 @@ def _status_json_slots(home, leases, task_names: set,
     session)이 있고 그에 대응하는 종료 기록(release/force_release/end_task 의 idle+session 비움)이
     없으면 참이다. 프로세스 조회는 0회다. `role` 은 기록에 키가 없는 행이 있어 `work`/`readonly` 두 값으로 정규화한다 —
     표시용이 아니라 판정용이라 빈 값을 남기지 않는다.
+
+    `verify` 는 대여 행 원문(없으면 null), `verify_effective` 는 그 값과 areas.md 저장소 행 `verify`
+    (first-match·한 번 읽음)로 `verify_rules.effective` 가 정한 `{value, source}` 다. 읽은 층의 표기가
+    틀리면 위치를 붙인 `VerifyNotationError` 로 멈춘다(부분 산출 없음).
     """
+    repo_verify: dict[str, str | None] = {}
+    for area_row in _areas_rows(home):
+        repo_verify.setdefault(area_row.get("repo", ""), area_row.get("verify") or None)
     rows: list[dict] = []
     repo_reads: dict = {}   # 저장소 공용 git 값(부모 기록·stash·부모 비교 ref)은 조회 1회에 한 번만 읽는다.
     for lease in leases:
@@ -250,8 +259,23 @@ def _status_json_slots(home, leases, task_names: set,
             "dirty": bool(git.get("dirty")),
             "folders": git.get("folders"),
             "remote": None if remote is None else remote[lease.slot],
+            "verify": lease.verify,
+            "verify_effective": _verify_effective(lease, repo_verify.get(lease.repo)),
         })
     return rows
+
+
+def _verify_effective(lease, repo_text: str | None) -> dict:
+    """슬롯 하나의 적용 검증 값 `{value: render 결과|null, source: slot|repo|null}`."""
+    try:
+        resolved = verify_rules.effective(lease.verify, repo_text)
+    except verify_rules.VerifyNotationError as exc:
+        target = lease.slot if exc.layer == verify_rules.LAYER_SLOT else lease.repo
+        raise exc.with_target(target) from exc
+    return {
+        "value": None if resolved.value is None else verify_rules.render(resolved.value),
+        "source": resolved.source,
+    }
 
 
 def _status_json_tasks(home, tasks) -> list[dict]:
@@ -445,7 +469,7 @@ def _emit_status_json(home, args, *, engine_rev: str) -> int:
         # 어댑터 판정 채널이 unavailable 인 경우. 그 밖의 실패는 삼키지 않는다(정상 산출로 위장 금지).
         print(f"[중단] 현황 JSON 조회 실패: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
-    except worktree_records.SlotFoldersRefused as exc:
+    except (worktree_records.SlotFoldersRefused, verify_rules.VerifyNotationError) as exc:
         print(f"[중단] {exc}", file=sys.stderr)
         return 1
     except RemoteCheckError as exc:

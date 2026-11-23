@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from pm_engine.domain import worktree_records
+from pm_engine.domain import verify_rules, worktree_records
 from pm_engine.infra import branch_store, clock, fs, lease_store, pm_paths, pool_store, slot_snapshot, sparse_checkout, worktree_git, worktree_paths
 from pm_engine.app import branch_checkout
 
@@ -665,24 +665,19 @@ def prune_stale_leases(home) -> list[str]:
     return pruned
 
 
-def set_test_cmd(home, slot: str, cmd: str | None) -> worktree_records.Lease:
-    """기존 슬롯 대여의 test_cmd 를 갱신한다 (idle/leased 무관).
+def set_verify(home, slot: str,
+               value: verify_rules.VerifyValue | None) -> worktree_records.Lease:
+    """슬롯 대여 행의 `verify`(슬롯 층 검증 값)를 쓴다 — None 이면 지워 저장소 값을 물려받는다.
 
-    `pm-config` 콘솔의 `[b]`(슬롯 빌드명령 설정/변경)·worktree add 후의 "나중에 변경"
-    경로가 부르는 setter — 슬롯에 바인딩된 회귀/빌드명령(HIL config 등)을 사후에 바꾼다
-    (regression._test_cmd 가 활성 슬롯의 이 필드를 areas 위 레이어로 읽는다). 별도
-    CLI 서브커맨드는 만들지 않는다(콘솔 `[b]` + worktree add 프롬프트로 충분·결정 §setter 단순화).
-
-    create_slot 의 lease test_cmd 바인딩과 *같은* flock + atomic write 패턴을 재사용한다
-    (`_lease_lock` 으로 read-modify-write 직렬화 → `_write_records` atomic replace). 기록에
-    슬롯이 없으면 **`KeyError`** raise(침묵 무력화 금지 — 호출부가 명시 안내). 갱신된
-    Lease 를 반환한다. `cmd=None` 이면 바인딩 해제(repo areas/local.conf 를 대신 씀·현행).
+    `pm-config verify work/<repo>_<N> <값|inherit>` 가 부른다. 저장하는 글은 파서를 통과한 값의
+    `render` 결과뿐이다. `_lease_lock` 안에서 읽고 `_write_records`(원자 교체)로 쓴다.
+    기록에 그 슬롯이 없으면 `KeyError`(호출부가 안내). 갱신한 Lease 를 돌려준다.
     """
     with pool_store._lease_lock(home):
         leases = pool_store._read_records_strict(home)
         target = next((l for l in leases if l.slot == slot), None)
         if target is None:
             raise KeyError(f"no lease for slot {slot!r}")
-        target.test_cmd = cmd
+        target.verify = None if value is None else verify_rules.render(value)
         pool_store._write_records(home, leases)
         return target

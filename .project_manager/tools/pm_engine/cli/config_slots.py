@@ -4,8 +4,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
-from typing import Callable
-from pm_engine.infra import areas_store, console, lease_store, pm_paths
+from pm_engine.infra import areas_store, lease_store, pm_paths
 from pm_engine.app import repo_protection
 from pm_engine.infra import pool_store
 from pm_engine.infra import sparse_checkout
@@ -14,27 +13,6 @@ from pm_engine.infra import worktree_git
 import pm_engine.app.worktree_pool
 from pm_engine.domain import worktree_records
 from pm_engine.cli import config_repo
-
-
-def _prompt_test_cmd(input_fn: Callable[[str], str], *, default: str) -> str | None:
-    """worktree add 빌드명령 프롬프트 — `빌드/테스트 명령? [Enter=repo 기본값 유지 <default>]:`.
-
-    **빈 입력(엔터만) → None(슬롯 미바인딩)** — 슬롯 대여 test_cmd 가 board 의 해소 체인서
-    areas per-repo test_cmd 보다 *우선*이라, 빈입력에 기본값을 박으면 areas 의
-    그 repo test_cmd(예: `go test ./...`)를 잘못 덮는다(must-fix 1·codex). 빈입력은 None 으로
-    슬롯을 비워 해소 체인이 areas/local.conf 를 대신 쓰게 한다(기존 동작 보존). `default` 는
-    *표시 전용* — Enter 시 적용될 repo 대체값(areas→local.conf→pytest-q)을 투명하게 보일 뿐
-    슬롯엔 안 박는다. 비어있지 않은 입력만 그 값으로 슬롯에 바인딩된다.
-
-    `EOFError`/`KeyboardInterrupt` 는 우아하게 None 으로 바꾼다(미지정 대체·크래시 0). input_fn
-    주입으로 hermetic 테스트(라이브 input 블록 0·주입 시퀀스로 결정적).
-    """
-    try:
-        raw = input_fn(f"빌드/테스트 명령? [Enter=repo 기본값 유지: {default}]: ")
-    except (EOFError, KeyboardInterrupt):
-        return None
-    cmd = raw.strip()
-    return cmd if cmd else None
 
 
 def _require_worktree_add_user_ack(args: argparse.Namespace) -> bool:
@@ -68,11 +46,9 @@ def cmd_worktree_add(
     home,
     args: argparse.Namespace,
     *,
-    input_fn: Callable[[str], str] = input,
-    is_tty: Callable[[], bool] | None = None,
     clone_runner: worktree_records.GitRunner | None = None,
 ) -> int:
-    """`worktree add <repo> [--test "<cmd>"] [--task <task>] [--readonly]` — 새 슬롯 생성 + submodule init.
+    """`worktree add <repo> [--task <task>] [--readonly]` — 새 슬롯 생성 + submodule init.
 
     **`--task <task>`**: 생성 직후 그 슬롯을 task 명의로 대여한다(session=task·alloc
     과 같은 방식·reclaim/재부착 보호는 tasks 기록 조인). 풀 소진 시 alloc 이 안내하는 "생성+대여 한 흐름" — min-idle 재탐색의
@@ -87,15 +63,7 @@ def cmd_worktree_add(
     시작 커밋은 그 base(develop 등)의 끝 커밋이다.
     areas 에 base 가 없으면 시작 커밋을 정할 수 없어 슬롯을 만들지 않는다(rc 1).
 
-    test_cmd(슬롯 대여 바인딩) 해소:
-      - `--test "<cmd>"` 명시 → 그 값을 바인딩(현행·CLI 정확작업·CI).
-      - `--test` 미지정 + **tty** → 슬롯 생성 후 빌드명령 프롬프트. **빈입력(Enter) → None
-        (슬롯 미바인딩)** → 해소 체인이 areas/local.conf 를 대신 씀(기존 동작 보존·must-fix 1).
-        프롬프트 `[Enter=repo 기본값 유지: …]` 표시값은 그 repo 의 *실제 대체*(areas test_cmd
-        → local.conf → pytest -q·`_resolve_repo_test_cmd`)이라 Enter 가 무엇을 적용하는지 투명.
-      - `--test` 미지정 + 비-tty(CI/파이프) → 프롬프트 생략·None(현행·repo areas/local.conf 로 해소).
-    regression._test_cmd 가 활성 슬롯의 이 값을 areas 위 레이어로 읽으므로, 빈입력에 기본값을 박으면
-    areas per-repo test_cmd 를 잘못 덮는다 → 빈입력은 반드시 None(슬롯 미바인딩)이어야 한다.
+    검증 값은 묻지도 쓰지도 않는다 — 슬롯 검증 값은 `pm-config verify work/<repo>_<N> <값>` 으로 정한다.
 
     **성공 출력 다음 단계**: task 없이 만든 슬롯은 idle 이다. 출력은 그 슬롯을 쓰는 순서
     (`task new` → `alloc <repo> --task <task>`)와 세션 시작(`/pm-bootstrap --task <task>`, 사용자
@@ -106,21 +74,11 @@ def cmd_worktree_add(
     없거나 조회에 실패하면 그 rc 로 멈추고 bare 를 만들지 않는다. bare 경로가 있으나 무효면
     `create_slot` 의 BareRepoMissing 안내가 그대로 나간다(자동 삭제 없음).
 
-    Home으로 registry와 풀 좌표를 전달한다. input_fn/is_tty/clone_runner는 실제 입력·IO 교체 지점이다.
+    Home으로 registry와 풀 좌표를 전달한다. clone_runner는 실제 IO 교체 지점이다.
     `clone_runner`는 hydrate의 `config_repo.cmd_repo_add`에 전달하는 Python 키워드다.
     """
     if not _require_worktree_add_user_ack(args):
         return 1
-
-
-    # test_cmd 해소: --test 명시면 그 값. 미지정 + tty 면 프롬프트(빌드명령). 비-tty 면 None.
-    # 프롬프트 표시 기본값은 그 repo 의 실제 대체 값(areas→local.conf→pytest-q)을 resolve 해
-    # 보여준다(Enter 시 적용될 값 투명화) — 빈입력은 그래도 None 으로 슬롯을 비운다(must-fix 1).
-    tty_check = is_tty if is_tty is not None else console._stdin_is_tty
-    test_cmd = getattr(args, "test", None)
-    if test_cmd is None and tty_check():
-        display_default = repo_protection._resolve_repo_test_cmd(home, args.repo)
-        test_cmd = _prompt_test_cmd(input_fn, default=display_default)
 
     # base 해소 — areas.md 의 그 repo base 를 읽어 create_slot(base=) 로 전달한다.
     # 슬롯 시작 커밋은 그 base 의 끝 커밋이다. base 가 없으면 시작 커밋을 정할 수 없으므로 만들지 않는다.
@@ -162,13 +120,13 @@ def cmd_worktree_add(
     # bare 부재 = 등록 저장소 hydrate(areas `git` 주소로 clone). 커밋 0개 원본은 그 안에서 거부된다.
     if not pm_paths.bare_repo_path(home, args.repo).exists():
         hydrated = config_repo.cmd_repo_add(home,
-            argparse.Namespace(name=args.repo, git=None, test=None, base=None, owner=None,
+            argparse.Namespace(name=args.repo, git=None, base=None, owner=None,
                                user=None, protected=None),
             clone_runner=clone_runner)
         if hydrated:
             return hydrated
     try:
-        lease = pm_engine.app.worktree_pool.create_slot(home, args.repo, base=base, test_cmd=test_cmd, readonly=readonly,
+        lease = pm_engine.app.worktree_pool.create_slot(home, args.repo, base=base, readonly=readonly,
                                owner_task=task, folders=folders)
     except worktree_records.SlotFoldersRefused as exc:
         print(f"[중단] {exc}", file=sys.stderr)
@@ -177,7 +135,6 @@ def cmd_worktree_add(
         print(f"[중단] worktree 슬롯 생성 실패: {exc}", file=sys.stderr)
         return 1
     slot_path = pm_paths.slot_path(home, lease.slot)
-    test_line = f"\n  test_cmd 바인딩: {lease.test_cmd!r} (이 슬롯 회귀명령)" if lease.test_cmd else ""
     # 슬롯 번호 N(`lease.slot` = `work/<repo>_<N>`) 파싱. readonly 슬롯 refresh 안내에 쓴다.
     # 이미 보유한 lease 에서만 뽑고, 형식이 다르면 슬롯 식별자를 그대로 쓴다.
     slot_prefix = f"work/{lease.repo}_"
@@ -197,14 +154,14 @@ def cmd_worktree_add(
         # task-명의 생성(ⓓB) — 생성 직후 그 슬롯을 task 명의로 leased(별도 alloc 불요).
         print(
             f"✓ worktree 슬롯 생성 + task 대여: {lease.slot} (repo={lease.repo} · task={task!r}) "
-            f"→ {slot_path}{test_line}\n"
+            f"→ {slot_path}\n"
             f"  생성 직후 이 슬롯을 task {task!r} 명의로 leased — 코드 작업은 이 슬롯 cwd 에서. "
             "보드/wiki 는 multi-PM 공유 `.project_manager`.\n"
             f"  반납: `pm-config release {lease.slot} --task {task}` (작업완료 시 idle 반납)."
         )
     else:
         print(
-            f"✓ worktree 슬롯 생성: {lease.slot} (repo={lease.repo}) → {slot_path}{test_line}\n"
+            f"✓ worktree 슬롯 생성: {lease.slot} (repo={lease.repo}) → {slot_path}\n"
             "  코드 작업은 이 슬롯 cwd 에서 — 보드/wiki 는 multi-PM 공유 `.project_manager`.\n"
             f"  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm-config alloc {lease.repo} --task <task>` "
             "(task 가 없으면 먼저 `pm-config task new <task>`)."
@@ -383,38 +340,6 @@ def cmd_worktree_remove(
     if deletion is None:
         return 0
     _print_branch_deletion(deletion)
-    return 0
-
-
-def cmd_set_test_cmd(
-    home,
-    slot: str,
-    cmd: str | None) -> int:
-    """슬롯 빌드/테스트 명령 설정·변경 — 콘솔 `[b]`·"나중에 변경".
-
-    pm_engine.app.worktree_pool.set_test_cmd(slot, cmd) 로 기존 슬롯 대여의 test_cmd 를 갱신한다(flock +
-    atomic write·worktree_pool 책임). 별도 CLI 서브커맨드는 없다 — 콘솔 `[b]` 와 worktree
-    add 프롬프트가 변경 경로를 대신 맡는다(결정 §setter 단순화). 기록에 슬롯이 없으면(`KeyError`)
-    명시 에러 rc 1(침묵 무력화 금지). `cmd=None`/빈 문자열이면 바인딩 해제(대체·현행).
-
-    worktree_pool의 실제 함수 교체 지점으로 hermetic 테스트(실 기록 쓰기 없이 연결 검증).
-    """
-
-    normalized = (cmd.strip() or None) if cmd else None
-    try:
-        lease = pm_engine.app.worktree_pool.set_test_cmd(home, slot, normalized)
-    except KeyError:
-        print(
-            f"[중단] 슬롯 {slot!r} 에 대한 대여가 없다 — 새 슬롯이 필요하면 먼저 사용자에게 "
-            "생성 승인을 요청하라. 승인한 사용자만 대상 repo와 같은 `--user-ack <repo>`로 "
-            "`worktree add`를 직접 실행한다(세션 자동 실행 금지).",
-            file=sys.stderr,
-        )
-        return 1
-    if lease.test_cmd:
-        print(f"✓ 슬롯 {slot} 빌드/테스트 명령 설정: {lease.test_cmd!r} (이 슬롯 회귀명령).")
-    else:
-        print(f"✓ 슬롯 {slot} 빌드/테스트 명령 해제 — repo areas/local.conf 를 대신 씀(현행).")
     return 0
 
 

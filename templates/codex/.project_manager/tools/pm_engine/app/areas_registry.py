@@ -36,12 +36,13 @@ def areas_append(home, prefix: str, area: str, owner: str,
     row 보존.
 
     스키마: per-repo 레지스트리
-    `| repo | prefix | git | test_cmd | owner | base | protected | area_owner |`.
+    `| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |`.
     `owner` = **등록 식별자(registrant)** — 협업 소유자(다중-사람)가 아니라 single user
     의 등록 출처 표시다. 기본 = 현 세션. 컬럼/형식은 보존
     (test_path 바인딩·regression 통과 조건이 의존) — 의미만 재정의.
     `repo`/`git`/`test_cmd`/`base`/`protected`/`area_owner` 미지정 시 빈 칼럼으로 채운다
-    (부분 등록 허용·하위호환). `base`는 새 슬롯이 시작할 base 브랜치(worktree add 가 그 끝 커밋에서 브랜치 없는 슬롯을 만든다)
+    (부분 등록 허용·하위호환). `verify` 칸은 늘 빈 값이다(검증 값은 `pm-config verify` 만 쓴다).
+    `base`는 새 슬롯이 시작할 base 브랜치(worktree add 가 그 끝 커밋에서 브랜치 없는 슬롯을 만든다)
     — 빈 값/누락이면 `_repo_base` 가 None 으로 대체(worktree add 가 현행 bare HEAD 동작).
     `protected`는 PM 이 자율 commit/push 못 하는 보호 브랜치(쉼표분리) — 빈 값/
     누락이면 `_repo_protected` 가 `DEFAULT_PROTECTED`(main/master/develop) 로 대체.
@@ -88,26 +89,38 @@ def areas_set_cell(home, repo: str, column: str, value: str) -> tuple[str, str]:
     return old_value, value
 
 
+def self_repo_git(home) -> str | None:
+    """이 clone 의 git 좌표 — `origin` 주소, 없으면 이 clone 의 절대경로. 브랜치는 보지 않는다.
+
+    이 폴더가 자기 git 저장소의 최상위가 아니면(git 저장소가 아니거나 상위 저장소 안) None 이다.
+    자기 행 기록(`self_repo_coordinates`)과 PM 홈 검증 대상 판정(`verification.tree_target`)이 같은
+    규칙으로 이 값을 얻는다. 값은 자격증명을 담을 수 있어 호출부가 출력하지 않는다.
+    """
+    rc, top = git._git_scope_run(home.root, ["rev-parse", "--show-toplevel"])
+    if rc != 0 or Path(top.strip()).resolve() != home.root.resolve():
+        return None
+    rc, origin = git._git_scope_run(home.root, ["remote", "get-url", "origin"])
+    return origin.strip() if rc == 0 and origin.strip() else str(home.root)
+
+
 def self_repo_coordinates(home) -> tuple[str, str] | None:
     """이 clone 자기 행(폴더 이름 행)에 적을 (git, base) — 값은 이 clone 에서만 나온다.
 
-    git = `origin` 주소(없으면 이 clone 의 절대경로), base = 현재 브랜치(`symbolic-ref HEAD` 의 full
+    git = `self_repo_git`(`origin` 주소, 없으면 이 clone 의 절대경로), base = 현재 브랜치(`symbolic-ref HEAD` 의 full
     ref 에서 `refs/heads/` 접두만 벗긴 이름 · 커밋 0개에서도 해소되고 같은 이름 태그와 무관하다).
     다음이면 None(호출부가 빈 칸 + `_SELF_COORDINATES_UNKNOWN` 한 줄):
     이 폴더가 자기 git 저장소의 최상위가 아니다(git 저장소가 아니거나 상위 저장소 안) · HEAD 가
     브랜치를 가리키지 않는다(detached) · origin 이 http·https 주소인데 사용자 정보(`@` 앞)가 있다
     (자격증명 · areas.md 는 커밋·push 되는 공유 등록부다) · 값에 areas 셀을 깨는 문자(`|`·개행)가 있다.
     """
-    rc, top = git._git_scope_run(home.root, ["rev-parse", "--show-toplevel"])
-    if rc != 0 or Path(top.strip()).resolve() != home.root.resolve():
+    git_url = self_repo_git(home)
+    if git_url is None:
         return None
     rc, ref = git._git_scope_run(home.root, ["symbolic-ref", "-q", "HEAD"])
     ref = ref.strip()
     if rc != 0 or not ref.startswith(areas_rules._SYMREF_BRANCH_PREFIX):
         return None
     base = ref[len(areas_rules._SYMREF_BRANCH_PREFIX):]
-    rc, origin = git._git_scope_run(home.root, ["remote", "get-url", "origin"])
-    git_url = origin.strip() if rc == 0 and origin.strip() else str(home.root)
     origin_address = urllib.parse.urlsplit(git_url)
     if origin_address.scheme in areas_rules._ORIGIN_SCHEMES_WITH_SECRET_USERINFO and "@" in origin_address.netloc:
         return None

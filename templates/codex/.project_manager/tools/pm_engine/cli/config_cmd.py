@@ -9,9 +9,10 @@ repo(multi-PM 셋업)를 도는 토폴로지의 셋업·조회·진단과 슬롯
 
 사용:
     pm-config init [<board init 인자>]                     # clone 당 1회 셋업 (board.py init 을 대신 실행)
-    pm-config repo add <name> [--git <url>] [--test "<cmd>"] [--protected "main,develop"] # repo 등록 + .repos clone (신규=--git 필수 / 기등록 hydrate=areas URL)
+    pm-config repo add <name> [--git <url>] [--protected "main,develop"] # repo 등록 + .repos clone (신규=--git 필수 / 기등록 hydrate=areas URL)
     pm-config repo protected <name> [<목록>|default]        # 보호 브랜치 목록 조회/설정 (areas → 훅 sidecar 일치시킴)
-    pm-config repo list                                    # 등록 repo 표 (repo·prefix·base·protected·test_cmd·area_owner)
+    pm-config repo list                                    # 등록 repo 표 (repo·prefix·base·protected·verify·area_owner)
+    pm-config verify <대상> [<값>]                          # 검증 방법 보기·정하기 (대상=<repo> 또는 work/<repo>_<N>·값=none|"command: <명령>"|inherit)
     pm-config worktree add <repo> [--folders <폴더,…>] --user-ack <repo>        # 사용자 승인값 연결 + 새 슬롯 생성 + submodule init
     pm-config worktree prune-stale                         # worktree 사라진 dangling 기록 엔트리 정리
     pm-config worktree remove <slot> --user-ack <slot> [--user-ack <브랜치>]... [--force] # 사용자 승인값 연결 + 슬롯 통째 제거 — worktree+브랜치 판정+기록 (--force=점유만 무시)
@@ -42,6 +43,9 @@ repo(multi-PM 셋업)를 도는 토폴로지의 셋업·조회·진단과 슬롯
                 (설정) areas_registry.areas_set_cell(areas.md 단일 진실·board_lock in-place) →
                 repo_protection → protected_hooks.install_protected_hook(파생 sidecar·순서 고정) → board-git 동기.
   - repo list → areas_store._parse_areas() 표 렌더(빈 셀은 대신 쓰는 값을 괄호로 명시).
+  - verify   → cli.config_verify.cmd_verify — 보기(verification.resolve 적용 값·출처) /
+                저장소 쓰기(areas_registry.areas_set_cell → board-git 동기) /
+                슬롯 쓰기(worktree_pool.set_verify). 값은 verify_rules.parse 를 통과해야 쓴다.
   - worktree add → repo 값과 같은 `--user-ack` 사용자 승인 뒤
                 pm_engine.app.worktree_pool.create_slot(새 슬롯 + `git submodule update --init`).
                 `--task <task>` 면 owner_task 로 넘겨 생성 직후 그 슬롯 task 명의 대여(ⓓB).
@@ -95,6 +99,7 @@ from pm_engine.cli import config_slots
 from pm_engine.cli import config_status
 from pm_engine.cli import config_tasks
 from pm_engine.cli import config_upstream
+from pm_engine.cli import config_verify
 from pm_engine.domain import home
 from pm_engine.infra import console, lease_store
 
@@ -130,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
-    # repo add <name> [--git <url>] [--test "<cmd>"]  (--test optional·clone 우선·--git 은 신규 repo 필수/기등록 hydrate 는 areas URL)
+    # repo add <name> [--git <url>]  (clone 우선·--git 은 신규 repo 필수/기등록 hydrate 는 areas URL)
     p_repo = sub.add_parser("repo", help="repo 등록 관리 (add·protected·list)")
     repo_sub = p_repo.add_subparsers(dest="repo_command", metavar="<repo-command>")
     p_repo_add = repo_sub.add_parser(
@@ -142,10 +147,6 @@ def build_parser() -> argparse.ArgumentParser:
                                  "repo 는 areas.md `git` 칼럼 URL 로 hydrate(bare mirror clone·"
                                  "multi-user 2번째 사용자), 미등록 신규 repo 는 명확 에러"
                                  "(URL 필수·부작용 0).")
-    p_repo_add.add_argument("--test", metavar="CMD", default=None,
-                            help="per-repo 테스트 명령 (areas.md test_cmd·회귀 통과 조건이 worktree 에서 실행). "
-                                 "미지정 시 areas test_cmd 빈 값 — 해소 체인이 슬롯/local.conf 를 대신 씀. "
-                                 "빌드명령은 worktree add 프롬프트·콘솔 [b] 에서도 설정 가능.")
     p_repo_add.add_argument("--owner", metavar="이름", default=None,
                             help="등록 owner = registrant (기본: local.conf identity.user, "
                                  "없으면 git user.email · 둘 다 없으면 중단)")
@@ -180,9 +181,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_repo_protected.set_defaults(func=config_repo.cmd_repo_protected)
 
-    # repo list — 등록 repo 표(repo·prefix·base·protected·test_cmd·area_owner).
+    # repo list — 등록 repo 표(repo·prefix·base·protected·verify·area_owner).
     p_repo_list = repo_sub.add_parser(
-        "list", help="등록 repo 표 (repo·prefix·base·protected·test_cmd·area_owner)")
+        "list", help="등록 repo 표 (repo·prefix·base·protected·verify·area_owner)")
     p_repo_list.set_defaults(func=config_repo.cmd_repo_list)
 
     # worktree add <repo>
@@ -192,11 +193,6 @@ def build_parser() -> argparse.ArgumentParser:
         "add", help="새 슬롯 생성(<repo>_<N>) + git submodule update --init"
     )
     p_wt_add.add_argument("repo", help="슬롯을 만들 repo 이름 (areas.md 등록된 것)")
-    p_wt_add.add_argument(
-        "--test", metavar="<cmd>", default=None,
-        help="이 슬롯에 바인딩할 회귀/빌드명령 (같은 repo 슬롯별 빌드변형·HIL config). "
-             "미지정 시 repo areas/local.conf 로 해소(현행).",
-    )
     p_wt_add.add_argument(
         "--readonly", action="store_true",
         help="research 전용 read-only 공유 슬롯 생성 (detached HEAD·role=readonly·"
@@ -247,6 +243,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="점유(활성 대여·사용 중)만 무시하고 제거 — 커밋 안 한 변경·git 미등록 트리는 그래도 거부",
     )
     p_wt_remove.set_defaults(func=config_slots.cmd_worktree_remove)
+
+    # verify <대상> [<값>] — 검증 방법 보기·정하기 (값 생략 = 보기).
+    p_verify = sub.add_parser(
+        "verify",
+        help="검증 방법 보기·정하기 — 대상은 <repo>(저장소 값) 또는 work/<repo>_<N>(슬롯 값)",
+    )
+    p_verify.add_argument("target", help="<repo> 또는 work/<repo>_<N>")
+    p_verify.add_argument(
+        "value", nargs="?", default=None,
+        help='정할 값: none · "command: <명령>" · inherit(슬롯 값만 — 지우고 저장소 값을 물려받는다). '
+             "생략하면 보기.",
+    )
+    p_verify.set_defaults(func=config_verify.cmd_verify)
 
     # status | whoami (같은 핸들러) — `--json` 은 status 전용 기계 계약(관리자가 읽는 자리).
     p_status = sub.add_parser(

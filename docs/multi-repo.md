@@ -9,7 +9,7 @@
 가 ADR-0011 amend), 셋업·조회·진단은 루트의 `pm-config.sh`(`/.cmd`) 한 파사드로 한다:
 
 ```bash
-<manager>/pm-config.sh repo add <name> [--git <url>] [--test "<cmd>"]  # repo 등록 + .repos clone (신규=--git 필수 / 기등록 repo 는 --git 없이 areas URL 로 mirror hydrate)
+<manager>/pm-config.sh repo add <name> [--git <url>]  # repo 등록 + .repos clone (신규=--git 필수 / 기등록 repo 는 --git 없이 areas URL 로 mirror hydrate)
 # 등록 owner 는 --owner, 없으면 local.conf identity.user=, 그것도 없으면 git user.email 이다.
 #   셋 다 없으면 아무것도 하지 않고 멈춘다.
 <manager>/pm-config.sh worktree add <repo> --user-ack <repo>       # 사용자 승인값에 연결된 새 worktree 슬롯 + submodule init

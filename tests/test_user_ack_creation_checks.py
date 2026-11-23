@@ -692,7 +692,7 @@ class _SlotPool:
 )
 def test_worktree_add_variants_reject_without_ack(pm_config, monkeypatch, extra, capsys):
     pool = bind_pool(monkeypatch, _SlotPool())
-    args = argparse.Namespace(repo="svc", test=None, user_ack=None, **extra)
+    args = argparse.Namespace(repo="svc", user_ack=None, **extra)
     bind_pool(monkeypatch, pool)
     assert config_slots.cmd_worktree_add(pm_paths.home_at(pm_config.REPO), args) == 1
     assert pool.created == []
@@ -701,7 +701,7 @@ def test_worktree_add_variants_reject_without_ack(pm_config, monkeypatch, extra,
 
 def test_worktree_add_rejects_ack_bound_to_other_repo(pm_config, monkeypatch, capsys):
     pool = bind_pool(monkeypatch, _SlotPool())
-    args = argparse.Namespace(repo="svc", test=None, user_ack="other")
+    args = argparse.Namespace(repo="svc", user_ack="other")
     bind_pool(monkeypatch, pool)
     assert config_slots.cmd_worktree_add(pm_paths.home_at(pm_config.REPO), args) == 1
     assert pool.created == []
@@ -722,14 +722,14 @@ def test_worktree_add_bound_ack_preserves_create_slot_semantics(pm_config, monke
     monkeypatch.setattr(repo_protection, "_install_protected_hook_reporting", lambda *a, **k: True)
     monkeypatch.setattr(config_slots, '_render_task_slots', lambda *a, **k: None)
     args = argparse.Namespace(
-        repo="svc", test=None, readonly=readonly, task=task, user_ack="svc",
+        repo="svc", readonly=readonly, task=task, user_ack="svc",
     )
     # 슬롯 생성은 repo 등록 base 를 부모로 기록한다 — 그 base 만 답하는 board.
     monkeypatch.setattr(areas_store, "_repo_base", lambda _home, repo: {"svc": "main"}.get(repo))
 
     bind_pool(monkeypatch, pool)
     assert config_slots.cmd_worktree_add(pm_paths.home_at(pm_config.REPO),
-        args,  is_tty=lambda: False,
+        args,
     ) == 0
 
     assert len(pool.created) == 1

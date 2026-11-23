@@ -233,7 +233,8 @@ class SlotFoldersRefused(RuntimeError):
 #     재생긴다(테스트 `test_from_dict_ignores_legacy_branch_key` 가 이 무시를 못박음). git 필드
 #     안의 `branch` 서브키(작업 브랜치 git 상태 기록)와는 다른 것 — 그건 git blob 의 일부로 보존된다.
 _LEASE_CANONICAL_KEYS = frozenset(
-    {"slot", "repo", "session", "started", "state", "test_cmd", "git", "role", "bound"}
+    {"slot", "repo", "session", "started", "state", "test_cmd", "git", "role", "bound",
+     "verify"}
 )
 
 # DROP 에 legacy `pid` 를 더한다 — 세션 살아있음을 프로세스 번호로 판정하던 기준은 폐기됐고
@@ -273,7 +274,8 @@ class Lease:
     def __init__(self, slot: str, repo: str, session: str,
                  started: str, state: str, test_cmd: str | None = None,
                  git: "dict | None" = None, role: str = "work",
-                 bound: bool = False, extra: "dict | None" = None):
+                 bound: bool = False, verify: str | None = None,
+                 extra: "dict | None" = None):
         self.slot = slot          # "work/<repo>_<N>" (브랜치 무관)
         self.repo = repo          # repo 이름 (per-repo 네임스페이스)
         self.session = session    # 점유 세션 식별자 (빈 문자열 = 무소유)
@@ -291,6 +293,8 @@ class Lease:
         # alloc·release·force_release·end_task 가 해제한다. 구 기록(키 부재)=False 동치·마이그레이션 0.
         #   alloc 은 idle 슬롯만 대여하므로 leased 행(task 명의·bind 모두)을 다른 명의로 넘기지 않는다.
         self.bound = bound
+        # 슬롯 층 검증 값 (`verify_rules` 표기 원문·None=물려받음). 값이 있을 때만 기록한다.
+        self.verify = verify
         # 미지 최상위 키 보존(additive 스키마 클래스 폐쇄). mutable 기본 회피(None 센티넬).
         self.extra = dict(extra) if extra else {}
 
@@ -298,7 +302,7 @@ class Lease:
         return (f"Lease(slot={self.slot!r}, repo={self.repo!r}, "
                 f"session={self.session!r}, state={self.state!r}, "
                 f"test_cmd={self.test_cmd!r}, git={self.git!r}, role={self.role!r}, "
-                f"bound={self.bound!r})")
+                f"bound={self.bound!r}, verify={self.verify!r})")
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Lease):
@@ -328,6 +332,9 @@ class Lease:
         # 이다(from_dict 가 부재 시 False 로 read). 옛 사람 bind 기록 행만 bound 를 기록에 남긴다.
         if self.bound:
             d["bound"] = True
+        # verify 는 *값이 있을 때만* 방출한다 (git/role 조건방출과 같은 방식).
+        if self.verify is not None:
+            d["verify"] = self.verify
         # 미지 키 재방출(구·신 엔진 왕복 무손실). extra 엔 canonical/legacy-branch 가 없다
         # (from_dict 가 배제) — canonical 을 덮을 위험 없음.
         d.update(self.extra)
@@ -353,6 +360,7 @@ class Lease:
             git=d.get("git"),
             role=d.get("role", "work"),   # 하위호환 read: 구 기록(role 부재) = "work"(작업 슬롯).
             bound=bool(d.get("bound", False)),  # 하위호환 read: 구 기록(bound 부재) = False(pool 슬롯).
+            verify=d.get("verify"),
             extra=extra,
         )
 

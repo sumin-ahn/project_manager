@@ -228,8 +228,8 @@ def _tokenize(rest: str) -> "list[str]":
     """커맨드 나머지를 **quote-aware** 로 토큰화(shlex·인라인 주석 제거).
 
     순진한 공백 split 은 quoted 값 안의 부분을 실 플래그로 **오탐**한다 —
-    `--test "pytest --tb=short"` 는 `--tb` 를 미등록 플래그로 잘못 잡는다(reviewer 실측). shlex 는
-    인용을 존중해 `pytest --tb=short` 를 한 토큰(=`--test` 의 값)으로 유지하고 `#…` 인라인 주석을
+    `verify <repo> "command: pytest --tb=short"` 는 `--tb` 를 미등록 플래그로 잘못 잡는다(reviewer 실측).
+    shlex 는 인용을 존중해 `command: pytest --tb=short` 를 한 토큰(=검증 값)으로 유지하고 `#…` 인라인 주석을
     떼어낸다. 비셸 문법(불균형 인용 등)은 조용히 skip 하지 않고 `ValueError` 로 **fail-loud** 한다
     (그 커맨드를 검사 못 함을 감춰 공허 가드가 되는 것을 금지 — 문서를 고쳐야 한다는 신호).
     """
@@ -437,33 +437,39 @@ def test_existence_classifier_catches_drift():
     assert check_command(board, _tokenize("show T-NNNN")) == []
     assert check_command(handoff, _tokenize("--task <이름> --user-ack <이름>")) == []
     assert check_command(worktree, _tokenize("sync --slot work/<repo>_<N>")) == []
-    assert check_command(config, _tokenize("repo add <name> --git <url> --test x")) == []
+    assert check_command(config, _tokenize("repo add <name> --git <url>")) == []
+    assert check_command(config, _tokenize('verify <repo> "command: <명령>"')) == []
+    assert check_command(config, _tokenize("verify work/<repo>_<N> inherit")) == []
+    # catch — 지운 플래그(`--test`, T-1069)는 미등록 플래그로 잡힌다.
+    assert check_command(config, _tokenize("repo add <name> --git <url> --test x")) == [
+        "미등록 플래그 '--test'"
+    ]
     assert check_command(config, _tokenize("worktree remove <slot> [--force]")) == []
 
 
 def test_tokenizer_is_quote_aware_no_false_flag():
     """토크나이저 자기검증 — quoted 값 안의 플래그를 오탐하지 않는다 (reviewer 실측 반영).
 
-    순진한 공백 split 은 `--test "pytest --tb=short"` 에서 `--tb` 를 미등록 플래그로 오탐한다
-    (`repo add` 는 실제 `--test "<cmd>"` 를 받으므로 라이브 false positive). shlex 로 인용을
-    존중하면 `pytest --tb=short` 는 `--test` 의 값 한 토큰이라 플래그로 새지 않는다. 파사드
-    `pm-config repo add` 실 파서로 offender 0 임을 못박고, malformed(비셸 문법)는 fail-loud.
+    순진한 공백 split 은 `verify <repo> "command: pytest --tb=short"` 에서 `--tb` 를 미등록 플래그로
+    오탐한다(`verify` 는 실제 인용된 명령 값을 받으므로 라이브 false positive). shlex 로 인용을
+    존중하면 `command: pytest --tb=short` 는 검증 값 한 토큰이라 플래그로 새지 않는다. 파사드
+    `pm-config verify` 실 파서로 offender 0 임을 못박고, malformed(비셸 문법)는 fail-loud.
     """
     # quoted 값 안의 `-q`/`--tb=short` 는 값이지 플래그가 아니다 — 별개 토큰으로 새지 않는다.
-    assert _tokenize('repo add <name> --git <url> --test "pytest -q --tb=short"') == [
-        "repo", "add", "<name>", "--git", "<url>", "--test", "pytest -q --tb=short",
+    assert _tokenize('verify <repo> "command: pytest -q --tb=short"') == [
+        "verify", "<repo>", "command: pytest -q --tb=short",
     ]
     config = _load_parser("pm_config")
     assert config is not None
     # 실 파서로 존재 검사 — 오탐(`--tb`/`-q` 미등록 플래그) 이 나오면 안 된다.
     assert check_command(
-        config, _tokenize('repo add <name> --git <url> --test "pytest -q --tb=short"')
+        config, _tokenize('verify <repo> "command: pytest -q --tb=short"')
     ) == []
     # fail-loud — 불균형 인용(비셸 문법)은 조용히 skip 하지 않고 ValueError 로 드러낸다.
     import pytest
 
     with pytest.raises(ValueError):
-        _tokenize('--test "unterminated value')
+        _tokenize('verify <repo> "unterminated value')
 
 
 def test_referenced_tools_all_expose_a_parser():

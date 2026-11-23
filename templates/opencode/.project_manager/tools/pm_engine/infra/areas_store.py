@@ -175,7 +175,7 @@ def _areas_header_line() -> str:
     """canonical areas.md 헤더 행 (`| repo | prefix | … | area_owner |`·줄바꿈 없음).
 
     `_AREAS_COLUMNS`(단일 진실)에서 파생한다 — `areas_append` 의 신규 파일 헤더와
-    `_migrate_areas_text` 의 구-헤더 업그레이드가 같은 8칼럼 헤더를 쓰도록 한 곳에서 만든다.
+    `_migrate_areas_text` 의 구-헤더 업그레이드가 같은 canonical 헤더를 쓰도록 한 곳에서 만든다.
     """
     return "| " + " | ".join(areas_rules._AREAS_COLUMNS) + " |"
 
@@ -244,6 +244,18 @@ def _repo_base(home, repo: str) -> str | None:
     return None
 
 
+def _repo_verify(home, repo: str) -> str | None:
+    """그 repo 의 areas.md `verify` 칸 원문(저장소 층 검증 값). 미등록/칸 없음/빈 값 → None.
+
+    first-match(`_repo_base` 와 같은 방식). 표기 판정은 하지 않는다(`verify_rules.parse` 몫).
+    """
+    _header, rows = _parse_areas(home)
+    for row in rows:
+        if row.get("repo") == repo:
+            return row.get("verify") or None
+    return None
+
+
 def _areas_append_locked(
     home, prefix: str,
     owner: str,
@@ -255,7 +267,10 @@ def _areas_append_locked(
     protected: str | None = None,
     area_owner: str | None = None,
 ) -> None:
-    """``board_lock`` 보유 전제의 areas 행 append 변형(cmd_init fresh 판정용)."""
+    """``board_lock`` 보유 전제의 areas 행 append 변형(cmd_init fresh 판정용).
+
+    `verify` 칸은 늘 빈 값이다 — 검증 값을 쓰는 길은 `pm-config verify` 하나다.
+    """
     _repo = repo if repo is not None else prefix
     _git = git or ""
     _test = test_cmd or ""
@@ -267,8 +282,8 @@ def _areas_append_locked(
         af.write_text(
             "# Area Registry\n\n"
             "> per-repo 레지스트리: repo → prefix → git → "
-            "test_cmd → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + "
-            "per-repo 테스트 경로 + worktree base 브랜치 + 보호 브랜치 + user 소유의 단일 진실. "
+            "test_cmd → owner → base → protected → area_owner → verify. 멀티-PM ID 네임스페이스 + "
+            "per-repo 테스트 경로 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. "
             "append-only (`merge=union`).\n"
             "> `board.py init` / `pm-config repo add` 가 등록. "
             "prefix 유일성 = race-free ID 의 전제.\n\n"
@@ -280,7 +295,7 @@ def _areas_append_locked(
     fs.append_atomic(
         af,
         f"| {_repo} | {prefix} | {_git} | {_test} | {owner} | {_base} "
-        f"| {_protected} | {_area_owner} |\n")
+        f"| {_protected} | {_area_owner} |  |\n")
 
 
 def _areas_set_cell_text(text: str, repo: str, column: str,

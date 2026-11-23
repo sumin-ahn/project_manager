@@ -272,7 +272,6 @@ _OWNERS = {
     'remove_slot': (worktree_pool, True),
     'reopen_task': (task_lifecycle, True),
     'set_task_prefix': (task_lifecycle, True),
-    'set_test_cmd': (worktree_pool, True),
     'slot_folders': (sparse_checkout, True),
     'slot_git_status': (worktree_status, True),
     'slot_path': (pm_paths, True),
