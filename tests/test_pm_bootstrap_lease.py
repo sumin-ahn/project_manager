@@ -41,6 +41,10 @@ import pytest
 from _slot_seed import fake_slot_path
 from pm_engine.app import slot_resolution
 
+# 엔진이 쓰는 검증 줄의 고정값 (핸드오프 [1/7] 이 만드는 줄과 같은 형식).
+_VERIFY_LINE = "- 검증: 바뀐 슬롯 없음"
+
+
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
 
@@ -400,7 +404,7 @@ def _make_bootstrap(bootstrap, tmp_path, *, worktree_pool=None, areas_text: str 
 
     bind_pool(monkeypatch, worktree_pool)
     bind_board(monkeypatch, board)
-    inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨')), run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
+    inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
     return inst
 
 
@@ -426,13 +430,15 @@ def _make_bootstrap(bootstrap, tmp_path, *, worktree_pool=None, areas_text: str 
 
 def test_handoff_skeleton_solo_omits_slot_line(handoff):
     """솔로면 worktree를 생략하고 자동 기록 목록 + 손-채움 신 스키마를 보존한다."""
-    sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=9, date="2026-06-16")
+    sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=9, date="2026-06-16", verify_line=_VERIFY_LINE)
     assert "worktree: slot" not in sk
     assert "- 이 세션 기록 entries: (이 세션 기록 entry 없음)" in sk
     assert "- 메타 학습:" in sk
     assert f"- pending user intent: {pm_engine.domain.handoff_text.PENDING_INTENT_PLACEHOLDER}" in sk
     assert "- 회귀/incident:" in sk
-    assert "회귀 \"N passed / 상태\" 1줄" in sk
+    # 검증 줄은 엔진이 쓴다 — 손 채움 줄에 회귀 수 지시가 없다.
+    assert "N passed" not in sk
+    assert f"{_VERIFY_LINE}\n- 회귀/incident:" in sk
     assert "- 읽기 범위:" not in sk
     assert "대화 thread-tail" not in sk
 
@@ -466,7 +472,7 @@ def _make_handoff(handoff, tmp_path, *, worktree_pool=None, green_pytest=True, m
     )
     pytest_out = "5 passed in 0.1s" if green_pytest else "1 failed, 4 passed"
     bind_pool(monkeypatch, worktree_pool)
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0 if green_pytest else 1, pytest_out), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_state_file=state_file, pm_playbook_file=playbook_file)
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_state_file=state_file, pm_playbook_file=playbook_file)
     return inst, log_file, state_file
 
 

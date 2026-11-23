@@ -973,7 +973,7 @@ def _reconciler(bootstrap, tmp_path, monkeypatch, *, board, pool):
     areas_file.write_text("| repo | prefix |\n|---|---|\n| X | X |\n", encoding="utf-8")
     bind_pool(monkeypatch, pool)
     bind_board(monkeypatch, board)
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path / "home"), run_board_fn=lambda args: (0, ''), run_pytest_fn=lambda: (0, ''), run_git_fn=lambda args: (0, ''), log_file=log_file, areas_file=areas_file)
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path / "home"), run_board_fn=lambda args: (0, ''), run_git_fn=lambda args: (0, ''), log_file=log_file, areas_file=areas_file)
 
 
 def test_bootstrap_reconciles_sidecar_on_drift(bootstrap, tmp_path, capsys, monkeypatch):
@@ -1148,6 +1148,7 @@ def _stub_task_run(inst, monkeypatch, tmp_path, leases):
         "counts": {"done": 0, "open": 0, "claimed": 0, "blocked": 0},
         "open_tickets": [], "lint": "clean",
     })
+    monkeypatch.setattr(inst, "_collect_verify", lambda _leases: {"unset_repos": [], "slots": []})
     monkeypatch.setattr(inst, "_collect_git", lambda: {
         "branch": "main", "commits": [], "working_tree": "clean",
     })

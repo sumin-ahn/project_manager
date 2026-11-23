@@ -37,6 +37,10 @@ from pm_engine.infra import pre_push_hook
 
 from pm_engine.infra import conf_store
 
+# 엔진이 쓰는 검증 줄의 고정값 (핸드오프 [1/7] 이 만드는 줄과 같은 형식).
+_VERIFY_LINE = "- 검증: 바뀐 슬롯 없음"
+
+
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
 
@@ -123,7 +127,7 @@ def test_interactive_skeleton_lists_session_entries(handoff):
 ## [2026-06-14] checkpoint — compaction 전
 """
     sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(
-        session_num=9, date="2026-06-14", log_text=log_text,
+        session_num=9, date="2026-06-14", log_text=log_text, verify_line=_VERIFY_LINE,
     )
     assert "- 이 세션 기록 entries:\n" in sk
     assert "  - ## [2026-06-14] complete | T-0547 — 로그 entry 기록" in sk
@@ -133,7 +137,7 @@ def test_interactive_skeleton_lists_session_entries(handoff):
 
 def test_interactive_skeleton_marks_no_session_entries(handoff):
     """수집할 기록 entry가 없으면 빈 자동 목록을 명시하고 pending intent는 손-채움으로 둔다."""
-    sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=9, date="2026-06-14")
+    sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=9, date="2026-06-14", verify_line=_VERIFY_LINE)
     assert "- 이 세션 기록 entries: (이 세션 기록 entry 없음)" in sk
     assert f"- pending user intent: {pm_engine.domain.handoff_text.PENDING_INTENT_PLACEHOLDER}" in sk
 
@@ -147,7 +151,7 @@ def test_interactive_skeleton_task_entries_are_scoped(handoff):
 ## [2026-06-14] checkpoint | (task:alpha) — compaction
 """
     sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(
-        session_num=4, date="2026-06-14", log_text=log_text, task="alpha",
+        session_num=4, date="2026-06-14", log_text=log_text, task="alpha", verify_line=_VERIFY_LINE,
     )
     assert "T-0549 — 자기 완료 (task:alpha)" in sk
     assert "checkpoint | (task:alpha) — compaction" in sk
@@ -207,13 +211,15 @@ def test_board_init_writes_ctx_defaults(board, tmp_path, monkeypatch):
 
 def test_interactive_skeleton_lean_schema(handoff):
     """대화형 handoff skeleton은 자동 목록 + 손-채움 3줄의 신 스키마이고 구 필드는 없다."""
-    sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=9, date="2026-06-14")
+    sk = pm_engine.domain.handoff_text.build_handoff_log_skeleton(session_num=9, date="2026-06-14", verify_line=_VERIFY_LINE)
     assert sk.startswith("## [2026-06-14] handoff | PM 9차 → 다음 PM 세션")
     assert "- 이 세션 기록 entries:" in sk
     assert "- 메타 학습:" in sk
     assert "- pending user intent:" in sk
     assert "- 회귀/incident:" in sk
-    assert "회귀 \"N passed / 상태\" 1줄" in sk
+    # 검증 줄은 엔진이 쓴다 — 손 채움 줄에 회귀 수 지시가 없다.
+    assert "N passed" not in sk
+    assert f"{_VERIFY_LINE}\n- 회귀/incident:" in sk
     assert "- 읽기 범위:" not in sk
     assert "대화 thread-tail" not in sk
     # 대화형 skeleton 은 비대화 트리거 마커를 갖지 않는다 (경로 분리·폐기 후에도 불변).
@@ -224,7 +230,7 @@ def test_interactive_skeleton_lean_schema(handoff):
 def test_interactive_main_unresolved_identity_is_rc1(handoff, tmp_path):
     '무인자 진입에서 task 가 해소되지 않으면 쓸 자리를 지어내지 않고 rc 1 로 멈춘다.'
     home = pm_paths.home_at(tmp_path)
-    assert pm_engine.cli.handoff.main(home, ['--no-pytest'], identity_resolver=lambda: (None, '정체성 미해소')) == 1
+    assert pm_engine.cli.handoff.main(home, [], identity_resolver=lambda: (None, '정체성 미해소')) == 1
 
 
 def test_interactive_run_prompt_goes_to_stdout_not_log(handoff, monkeypatch, tmp_path, capsys):
@@ -237,8 +243,8 @@ def test_interactive_run_prompt_goes_to_stdout_not_log(handoff, monkeypatch, tmp
     state_file.write_text(_PM_STATE_FIXTURE, encoding='utf-8')
     playbook_file.write_text(_PM_PLAYBOOK_FIXTURE, encoding='utf-8')
     bind_pool(monkeypatch, _TaskRecordsStub(SimpleNamespace(name='alpha', open=False)))
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (0, pytest_summary()), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_state_file=state_file, pm_playbook_file=playbook_file, dashboard_file=tmp_path / 'dashboard.md')
-    rc = inst.run('alpha', dry_run=False, skip_pytest=True, user_ack='alpha')
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_state_file=state_file, pm_playbook_file=playbook_file, dashboard_file=tmp_path / 'dashboard.md')
+    rc = inst.run('alpha', dry_run=False, user_ack='alpha')
     assert rc == 0
     out = capsys.readouterr().out
     assert '=== 인계 프롬프트 (PM ' in out

@@ -37,6 +37,9 @@ from pathlib import Path
 import pytest
 from _pytest_summary import pytest_summary
 
+# 검증 표시 사전 — 정하지 않은 저장소·보유 슬롯 없음.
+_NO_VERIFY = {"unset_repos": [], "slots": []}
+
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
 
@@ -404,7 +407,7 @@ def test_build_markdown_renders_dashboard_others(hf, tmp_path):
     inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_git_fn=lambda a: (0, ''))
     others = {"mode": "dashboard", "others": [
         {"session": "finance_2", "body": "- 차수: PM 7차 (2026-07-10)\n- 세션 요약: finSummary"}]}
-    md = bootstrap_report._build_markdown(_BOARD, None, _GIT, None, 'ts', None, others, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    md = bootstrap_report._build_markdown(_BOARD, _NO_VERIFY, _GIT, None, 'ts', None, others, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     assert "### 다른 활성 PM" in md
     assert "**finance_2**" in md
     assert "finSummary" in md
@@ -414,7 +417,7 @@ def test_build_markdown_omits_section_when_none(hf, tmp_path):
     """dashboard_others None(솔로) → "다른 활성 PM" 절 자체 생략(무노이즈)."""
     bs = _load("pm_bootstrap")
     inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_git_fn=lambda a: (0, ''))
-    md = bootstrap_report._build_markdown(_BOARD, None, _GIT, None, 'ts', None, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    md = bootstrap_report._build_markdown(_BOARD, _NO_VERIFY, _GIT, None, 'ts', None, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     assert "### 다른 활성 PM" not in md
 
 
@@ -423,7 +426,7 @@ def test_build_markdown_lease_fallback_render(hf, tmp_path):
     bs = _load("pm_bootstrap")
     inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_git_fn=lambda a: (0, ''))
     others = {"mode": "lease", "others": [{"session": "finance_2", "slot": "work/finance_2"}]}
-    md = bootstrap_report._build_markdown(_BOARD, None, _GIT, None, 'ts', None, others, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    md = bootstrap_report._build_markdown(_BOARD, _NO_VERIFY, _GIT, None, 'ts', None, others, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     assert "### 다른 활성 PM" in md
     assert "`finance_2`" in md and "`work/finance_2`" in md
 
@@ -433,7 +436,7 @@ def test_build_json_carries_dashboard_others(hf, tmp_path):
     bs = _load("pm_bootstrap")
     inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_git_fn=lambda a: (0, ''))
     others = {"mode": "dashboard", "others": [{"session": "finance_2", "body": "- 차수: PM 7차"}]}
-    data = bootstrap_report._build_json(_BOARD, None, _GIT, None, 'ts', None, others, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None))
+    data = bootstrap_report._build_json(_BOARD, _NO_VERIFY, _GIT, None, 'ts', None, others, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None))
     assert data["dashboard_others"] == others
 
 
@@ -607,7 +610,7 @@ def _stub_bootstrap(bs, tmp_path, pool, *, log_text: str='# log\n', monkeypatch)
         return 0, ""
 
     bind_pool(monkeypatch, pool)
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (0, ''), run_git_fn=fake_git, log_file=log_file, areas_file=areas, pm_state_file=pm_state)
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_git_fn=fake_git, log_file=log_file, areas_file=areas, pm_state_file=pm_state)
 
 
 def test_write_dashboard_section_atomic_no_tmp_left(hf_repo):

@@ -40,6 +40,9 @@ import pytest
 from _slot_seed import fake_slot_path
 from pm_engine.app import slot_resolution
 
+# 검증 표시 사전 — 정하지 않은 저장소·보유 슬롯 없음.
+_NO_VERIFY = {"unset_repos": [], "slots": []}
+
 
 def _idle_lease(slot: str):
     """0단계(T-0351) 실재 검사 통과용 idle 대여 행 — phase-0 는 slot/state/session/extra 만 읽는다."""
@@ -340,7 +343,7 @@ def _make_bootstrap(bootstrap, tmp_path, *, worktree_pool, board_fn=None, monkey
 
     bind_pool(monkeypatch, worktree_pool)
     bind_board(monkeypatch, _FakeBoard())
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨')), run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
 
 
 def test_bind_task_rejects_archived_name_with_reopen_prescription(
@@ -420,7 +423,7 @@ def _make_fresh_bootstrap(bootstrap, wp, tmp_path, *, monkeypatch):
     pool = bind_pool(monkeypatch, FakePool(slot="work/A_2", slot_status_ret=ret))  # slot-2 시나리오 — 0단계 실재 검사용 행도 A_2.
     bind_pool(monkeypatch, pool)
     bind_board(monkeypatch, _FakeBoard())
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨')), run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
 
 
 def test_resolve_log_file_slot_cwd_finds_shared_home(bootstrap, tmp_path):
@@ -530,7 +533,7 @@ def test_task_empty_session_marker_labels_pm_1cha_not_placeholder(bootstrap, tmp
         "state_path": str(inst._pm_state_file),
         "fresh_slot": False,
     }
-    md = bootstrap_report._build_markdown(_T0391_BOARD, None, _T0391_GIT, None, 'ts', handoff_ctx, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    md = bootstrap_report._build_markdown(_T0391_BOARD, _NO_VERIFY, _T0391_GIT, None, 'ts', handoff_ctx, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     assert "## PM 1차 부트스트랩" in md
     assert "PM <?>차" not in md
 
@@ -539,7 +542,7 @@ def test_non_task_first_session_keeps_placeholder(bootstrap, tmp_path):
     """비-task(솔로·_task_name None) + handoff_ctx None → 현행 placeholder/포인터 보존(회귀 0)."""
     inst = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_git_fn=lambda a: (0, ''))
     # _task_name 은 기본 None — task 분기 미발동.
-    md = bootstrap_report._build_markdown(_T0391_BOARD, None, _T0391_GIT, None, 'ts', None, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    md = bootstrap_report._build_markdown(_T0391_BOARD, _NO_VERIFY, _T0391_GIT, None, 'ts', None, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     assert "## PM <?>차 부트스트랩" in md
     assert "log/current.md 없음 또는 entry 파싱 실패" in md
     assert "task 1차" not in md
@@ -551,7 +554,7 @@ def test_task_resume_not_forced_to_task_first_branch(bootstrap, tmp_path):
     inst._task_name = "payments-refactor"
     ctx = {"session_num": 3, "session_stale": False, "state_session_num": 2,
            "todos": [], "state_path": "pm_state.md", "fresh_slot": False}
-    md = bootstrap_report._build_markdown(_T0391_BOARD, None, _T0391_GIT, None, 'ts', ctx, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
+    md = bootstrap_report._build_markdown(_T0391_BOARD, _NO_VERIFY, _T0391_GIT, None, 'ts', ctx, None, environment=getattr(inst, '_command_environment', None) or python_env._detect_command_environment(pm_paths.home_at(tmp_path)), task_name=getattr(inst, '_task_name', None), state_path=inst._pm_state_display_path())
     assert "## PM 3차 부트스트랩" in md
     assert "task 1차" not in md
     assert "신규 task — 복구할 인계 없음" not in md
@@ -850,8 +853,8 @@ def test_package_home_defaults_and_dump_values_are_isolated(tmp_path):
     board={'counts':{'done':2,'open':1,'claimed':0,'blocked':0},'counts_scope':'task alpha','open_tickets':['T-0123'],'lint':'clean'}
     git={'branch':'main','commits':[('abcdef','sample')],'working_tree':'clean'}
     environment=python_env._detect_command_environment(a, system='Linux',os_name='posix')
-    md = bootstrap_report._build_markdown(board,None,git,None,'sample',environment=environment,task_name='alpha',state_path='state')
-    data = bootstrap_report._build_json(board,None,git,None,'sample',environment=environment,task_name='alpha')
+    md = bootstrap_report._build_markdown(board, _NO_VERIFY,git,None,'sample',environment=environment,task_name='alpha',state_path='state')
+    data = bootstrap_report._build_json(board, _NO_VERIFY,git,None,'sample',environment=environment,task_name='alpha')
     assert data['board']['counts_task'] == board['counts']
     assert data['git']['commits'] == [{'sha':'abcdef','subject':'sample'}]
     assert '- branch: main' in md and 'state' in md

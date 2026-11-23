@@ -1,6 +1,6 @@
 """ticket_finish.py 직접 단위테스트 (T-0042·T-0103).
 
-PM 세션 라이프사이클 자동화 — `is_pytest_green`·domain soft 알림(ADR-0018 #2)·전체 run() 흐름을 직접
+PM 세션 라이프사이클 자동화 — domain soft 알림(ADR-0018 #2)·전체 run() 흐름을 직접
 검증한다. (T-0103/ADR-0023 a안: status.md 가 judgment-only 로 바뀌어 ticket_finish 는 더
 이상 status.md 스칼라를 갱신하지 않는다 — `update_status`/`_replace_once`/앵커 정규식 제거.
 대신 *완료 흐름이 status.md 를 전혀 안 건드림* 을 단언한다.)
@@ -42,7 +42,7 @@ from pm_engine.app import doc_affected, doc_staleness, freshness_lint, regressio
 from pm_engine.app import finish_context, finish_private_refs
 from pm_engine.cli import cluster_close, finish_record
 from pm_engine.cli import ticket_finish as ticket_finish_cli
-from pm_engine.domain import finish_rules, handoff_text
+from pm_engine.domain import finish_rules
 from pm_engine.infra import finish_git, finish_store
 
 REPO = Path(__file__).resolve().parents[1]
@@ -101,29 +101,6 @@ def _declare_the_integration_basis(tf, monkeypatch):
     실 묶음 기록을 가진 tmp 저장소에서 `_REAL_INTEGRATION_BRANCH` 로 이 대역을 되돌린다."""
     monkeypatch.setattr(
         finish_store, "_cluster_integration_branch", lambda _home, _ticket_id: "HEAD")
-
-
-# ── is_pytest_green: 조합·rc 가드 ───────────────────────
-
-def test_is_pytest_green_passed_no_failed(tf):
-    assert handoff_text.is_pytest_green("402 passed in 8.74s", returncode=0) is True
-
-
-def test_is_pytest_green_passed_with_deselected(tf):
-    assert handoff_text.is_pytest_green("1472 passed, 24 deselected in 1s", returncode=0) is True
-
-
-def test_is_pytest_green_with_failed_is_red(tf):
-    assert handoff_text.is_pytest_green("5 failed, 1467 passed in 1s", returncode=1) is False
-
-
-def test_is_pytest_green_nonzero_returncode_guards(tf):
-    """rc != 0 이면 'N passed' 가 있어도 green 으로 오판하지 않는다 (인터럽트·부분 출력)."""
-    assert handoff_text.is_pytest_green("402 passed in 8.74s", returncode=2) is False
-
-
-def test_is_pytest_green_no_passed_is_false(tf):
-    assert handoff_text.is_pytest_green("collected 0 items", returncode=0) is False
 
 
 # ── 회귀 명령 per-repo 해소 (codex must-fix 1·ADR-0014·T-0730) ────────────────

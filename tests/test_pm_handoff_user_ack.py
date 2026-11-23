@@ -118,7 +118,7 @@ def test_direct_run_missing_ack_is_rejected_before_pipeline(monkeypatch, tmp_pat
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("ack 뒤 pipeline 진입 금지")),
     )
 
-    rc = runner.run("alpha", dry_run=False, skip_pytest=True)
+    rc = runner.run("alpha", dry_run=False)
 
     assert rc == 1
     err = capsys.readouterr().err
@@ -138,7 +138,7 @@ def test_direct_run_mismatched_ack_is_value_bound(monkeypatch, tmp_path, capsys)
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("mismatch 뒤 pipeline 진입 금지")),
     )
 
-    rc = runner.run("alpha", dry_run=False, skip_pytest=True, user_ack="other")
+    rc = runner.run("alpha", dry_run=False, user_ack="other")
 
     assert rc == 1
     assert "제공된 값 'other'은 대상값 'alpha'에 연결되지 않았다" in capsys.readouterr().err

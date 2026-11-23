@@ -12,10 +12,6 @@ green 기록인지만 본다. 기록 키는 head·status·rc·conf_anchor·comma
 from __future__ import annotations
 
 from pm_engine.infra import pm_paths
-import pm_engine.domain.handoff_text
-from pm_engine.domain import finish_rules, handoff_text
-
-from pm_engine.domain import bootstrap_rules
 
 import argparse
 import importlib.util
@@ -760,9 +756,8 @@ def test_multi_run_skips_green_slots(multi_board, monkeypatch, capsys):
 #
 # 첫-매칭 `re.search` 파서가 도구마다 복제돼 있었다 — 캡처 출력에 테스트/자식 러너가 찍은
 # `N passed`·`N failed` 로그가 섞이면 그걸 요약행으로 오판한다(수집수 오염·green↔red 전도).
-# 올바른 구현(board 의 끝에서-탐색)을 공용 파서로 승격하고 소비처 넷을 갈아탔다. 아래는
-# **소비처마다** "중간에 가짜 로그 + 끝에 실제 요약" 을 먹여 끝-탐색이 실제로 연결됐는지
-# 본다 — 어느 소비처든 자기 사본으로 되돌아가면 red 다.
+# 올바른 구현(board 의 끝에서-탐색)을 공용 파서로 승격했다. 남은 소비처는 릴리즈 라이브
+# 시험이다. 아래는 "중간에 가짜 로그 + 끝에 실제 요약" 을 먹여 끝-탐색이 연결됐는지 본다.
 
 # 가짜 로그: `3 passed`(수집수 오판 유발)와 `1 failed`(green→red 전도 유발)를 함께 싣는다.
 _FAKE_LOG = (
@@ -774,33 +769,6 @@ _FAKE_LOG = (
 _SHARED_PARSER_CONSUMER_TOOLS = ("board.py", "pm_bootstrap.py", "pm_engine/domain/finish_rules.py", "pm_engine/domain/handoff_text.py")
 # 소스에 박힌 outcome 정규식 리터럴(`(\d+) passed`·`\d+ failed` …) 탐지용.
 _LOCAL_OUTCOME_REGEX = re.compile(r"\\d\+\)? (?:passed|failed|deselected|skipped|errors?)")
-
-
-def _load_tool(name: str):
-    """엔진 도구를 경로 로드한다 (도구는 패키지가 아니므로 importlib · 다른 테스트 관용구와 같다).
-
-    소비처는 자기 board 형제 로더로 **실제** 공용 파서를 읽으므로 board 대역을 심지 않는다 —
-    연결 자체(로더→공용 파서)가 검증 대상이다.
-    """
-    spec = importlib.util.spec_from_file_location(f"shared_parser_consumer_{name}", TOOLS / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-@pytest.fixture(scope="module")
-def bootstrap():
-    return _load_tool("pm_bootstrap")
-
-
-@pytest.fixture(scope="module")
-def ticket_finish():
-    return _load_tool("ticket_finish")
-
-
-@pytest.fixture(scope="module")
-def handoff():
-    return _load_tool("pm_handoff")
 
 
 # ── 공용 파서 자체 (승계 + 승격으로 늘어난 범위) ────────────────────────────────
@@ -821,20 +789,7 @@ def test_shared_outcome_counts_narrows_kinds(board):
     assert sum(pytest_report._pytest_outcome_counts(line)) == 10   # 기본 6종 = skipped 포함.
 
 
-def test_shared_summary_tail_cuts_from_kind(board):
-    """요약 문자열은 `N passed` 지점부터 줄 끝까지 — 대상 줄은 끝에서-탐색으로 고른다."""
-    out = _FAKE_LOG + "5 failed, 1467 passed, 24 deselected in 10.00s\n"
-    assert pytest_report._pytest_summary_tail(out) == "1467 passed, 24 deselected in 10.00s"
-
-
-def test_shared_summary_tail_none_when_unresolved(board):
-    """요약행 부재·그 종류 부재는 None — 호출부가 자기 대체(출력 꼬리)를 고른다."""
-    assert pytest_report._pytest_summary_tail("no tests ran in 0.01s\n") is None
-    assert pytest_report._pytest_summary_tail("2 errors in 1.00s\n") is None
-    assert pytest_report._pytest_summary_tail("") is None
-
-
-# ── 소비처 ① 릴리즈 라이브 시험 (board 자신도 공용 파서 소비) ─────────────────
+# ── 소비처 릴리즈 라이브 시험 (board 자신도 공용 파서 소비) ─────────────────
 
 def test_live_test_ran_count_ignores_mid_output_log(board):
     """중간 로그의 `3 passed, 1 failed` 를 세면 pin 대조가 통째로 어긋난다."""
@@ -848,61 +803,11 @@ def test_live_test_ran_count_keeps_kind_selection(board):
     assert pytest_report._live_test_ran_count(out) == 7
 
 
-# ── 소비처 ② 부트스트랩 회귀 dump ─────────────────────────────────────────
-
-def test_bootstrap_counts_use_last_summary_line(bootstrap):
-    """(passed, total) 은 끝의 요약행 기준 — 중간 로그를 읽으면 (3, 4) 로 오판한다."""
-    out = _FAKE_LOG + "3 failed, 7574 passed in 149.90s\n"
-    assert bootstrap_rules.parse_pytest_counts(out) == (7574, 7577)
-
-
-def test_bootstrap_counts_contract_unchanged(bootstrap):
-    """반환 계약 불변 — total = passed + failed, 요약행 부재는 None."""
-    assert bootstrap_rules.parse_pytest_counts("279 passed in 6.55s") == (279, 279)
-    assert bootstrap_rules.parse_pytest_counts("ERROR: no tests collected") is None
-
-
-# ── 소비처 ③ ticket 마감 ─────────────────────────────────────────────────
-
-def test_ticket_finish_green_ignores_mid_output_failed_log(ticket_finish):
-    """중간 로그의 `1 failed` 로 green 회귀를 red 로 뒤집지 않는다(false-RED 폐쇄)."""
-    out = _FAKE_LOG + "7577 passed in 145.23s\n"
-    assert handoff_text.is_pytest_green(out, returncode=0) is True
-
-
-def test_ticket_finish_green_still_red_on_summary_failure(ticket_finish):
-    """요약행에 failed 가 있으면 여전히 red — 판정 방향은 바뀌지 않는다."""
-    out = "3 failed, 7574 passed in 149.90s\n"
-    assert handoff_text.is_pytest_green(out, returncode=0) is False
-
-
-# ── 소비처 ④ 핸드오프 ────────────────────────────────────────────────────
-
-def test_handoff_summary_uses_last_summary_line(handoff):
-    """인계문 회귀 1줄은 끝의 요약행에서 뽑는다 — 중간 로그를 실으면 오보가 인계된다."""
-    out = _FAKE_LOG + "5 failed, 1467 passed, 24 deselected in 10.00s\n"
-    assert pm_engine.domain.handoff_text.parse_pytest_summary(out) == "1467 passed, 24 deselected in 10.00s"
-
-
-def test_handoff_summary_falls_back_to_output_tail(handoff):
-    """요약행이 없으면 현행대로 출력 꼬리, 빈 출력은 빈 문자열(계약 불변)."""
-    assert pm_engine.domain.handoff_text.parse_pytest_summary("no tests ran in 0.01s") == "no tests ran in 0.01s"
-    assert pm_engine.domain.handoff_text.parse_pytest_summary("   ") == ""
-
-
-def test_handoff_green_ignores_mid_output_failed_log(handoff):
-    """중간 로그의 `1 failed` 로 인계 통과 조건을 막지 않는다."""
-    out = _FAKE_LOG + "7577 passed in 145.23s\n"
-    assert pm_engine.domain.handoff_text.is_pytest_green(out, returncode=0) is True
-    assert pm_engine.domain.handoff_text.is_pytest_green(out, returncode=1) is False   # rc 가드는 불변.
-
-
-# ── 소비처 전수 — 요약행 **뒤** 꼬리 오염도 자동 상속으로 걸러진다 ─────────
+# ── 요약행 **뒤** 꼬리 오염도 공용 파서가 걸러진다 ─────────
 # 섹션 위쪽 짝(`_FAKE_LOG`)은 "가짜 → 진짜" 순서(요약 *앞* 로그)만 본다. 실측된 반대 방향은
-# 소비처 넷이 파서에 **stdout+stderr 병합** 출력을 먹이는 데서 온다 — 자식 하네스가 stderr 에
-# 찍은 한 줄이 진짜 요약 *뒤* 꼬리로 붙어 그게 요약으로 채택됐다(ticket_finish (5,0)·bootstrap
-# (5,5)·live-test 5·handoff 엉뚱한 줄). 방어는 공용 파서의 문법 완전 일치 하나이므로 소비처가 자동
-# 상속한다 — 아래가 소비처별 짝이다.
+# 소비처가 파서에 **stdout+stderr 병합** 출력을 먹이는 데서 온다 — 자식 하네스가 stderr 에
+# 찍은 한 줄이 진짜 요약 *뒤* 꼬리로 붙어 그게 요약으로 채택됐다(live-test 5). 방어는 공용 파서의
+# 문법 완전 일치 하나다.
 
 # 실측 오염 줄: 접두 산문 + `in X.XXs` 종결까지 갖춰서, 줄머리 앵커 없이는 요약으로 뽑힌다.
 _TRAILING_FAKE = "child harness: 5 passed in 1.00s\n"
@@ -915,30 +820,6 @@ def test_live_test_ran_count_ignores_trailing_fake(board):
     real = "18 passed, 810 deselected in 45.67s\n"
     assert pytest_report._live_test_ran_count(real + _TRAILING_FAKE) == 18
     assert pytest_report._live_test_ran_count(real + _TRAILING_FAKE_WRAPPER) == 18
-
-
-def test_bootstrap_counts_ignore_trailing_fake(bootstrap):
-    """부트스트랩 회귀 dump — 꼬리 오염이면 (5, 5) 로 오판하던 자리(실측)."""
-    real = "7577 passed in 145.23s\n"
-    assert bootstrap_rules.parse_pytest_counts(real + _TRAILING_FAKE) == (7577, 7577)
-    assert bootstrap_rules.parse_pytest_counts(real + _TRAILING_FAKE_WRAPPER) == (7577, 7577)
-
-
-def test_ticket_finish_ignores_trailing_fake(ticket_finish):
-    """마감 판정 — 꼬리 오염이면 (5, 0) 으로 오판하고 wrapper 의 `1 failed` 는 green 을 뒤집는다."""
-    real = "1467 passed, 24 deselected in 12.34s\n"
-    assert handoff_text.is_pytest_green(real + _TRAILING_FAKE_WRAPPER, returncode=0) is True
-
-
-def test_handoff_summary_ignores_trailing_fake(handoff):
-    """인계문 회귀 1줄 — 꼬리 오염이면 엉뚱한 줄이 인계문에 실린다(실측)."""
-    real = "5 failed, 1467 passed, 24 deselected in 10.00s\n"
-    assert pm_engine.domain.handoff_text.parse_pytest_summary(real + _TRAILING_FAKE) == \
-        "1467 passed, 24 deselected in 10.00s"
-    assert pm_engine.domain.handoff_text.parse_pytest_summary(real + _TRAILING_FAKE_WRAPPER) == \
-        "1467 passed, 24 deselected in 10.00s"
-    assert pm_engine.domain.handoff_text.is_pytest_green("7577 passed in 145.23s\n" + _TRAILING_FAKE_WRAPPER,
-                                   returncode=0) is True
 
 
 def test_fixture_helper_output_satisfies_shared_parser_grammar(board):

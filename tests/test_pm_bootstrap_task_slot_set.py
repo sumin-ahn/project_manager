@@ -23,10 +23,12 @@ import json as _json
 from pathlib import Path, PureWindowsPath
 
 import pytest
-from _pytest_summary import pytest_summary
 from pm_engine.domain import ticket_rules
 from pm_engine.app import slot_resolution
 from pm_engine.infra import pm_paths
+from pm_engine.infra import pool_store
+from pm_engine.app import regression, verification
+from pm_engine.domain import worktree_records
 
 from pm_engine.infra import areas_store
 
@@ -233,8 +235,20 @@ class _TaskPool:
     def find_task_strict(self, value):
         return self.find_task(value)
 
+    def read_lease_strict(self, slot):
+        """실 대여 행 모양 — 검증 값 해소(`verification.resolve`)가 `slot`·`repo`·`verify` 를 읽는다."""
+        return _held_lease(slot, self._task_name, verify=self.verify.get(slot))
 
-def _make(bootstrap, tmp_path, pool, *, board=None, board_fn=None, pytest_fn=None, git_fn=None, monkeypatch):
+    # 슬롯별 검증 값(대여 행 `verify`) — 미지정 슬롯은 정하지 않음.
+    verify: dict = {}
+
+
+def _held_lease(slot: str, session: str, *, verify=None) -> worktree_records.Lease:
+    return worktree_records.Lease(slot=slot, repo=slot.rpartition("/")[2].rsplit("_", 1)[0],
+                                  session=session, started="t", state="leased", verify=verify)
+
+
+def _make(bootstrap, tmp_path, pool, *, board=None, board_fn=None, git_fn=None, monkeypatch):
     """격리 PmBootstrap — board/git/log/areas/pm_state hermetic stub + pool 주입."""
     monkeypatch.setattr(areas_store, "_repo_base", lambda _home, _repo: "main")
     log_file = tmp_path / "current.md"
@@ -261,7 +275,13 @@ def _make(bootstrap, tmp_path, pool, *, board=None, board_fn=None, pytest_fn=Non
 
     bind_pool(monkeypatch, pool)
     bind_board(monkeypatch, board or bind_board(monkeypatch, _FakeBoard()))
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=board_fn or fake_board, run_pytest_fn=pytest_fn or (lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨'))), run_git_fn=git_fn or fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
+    held = list(getattr(pool, "_task_slots", ()))
+    if held:
+        # 보유 슬롯 대여 행 — 검증 대상 판정(`tree_target`)이 실제 대여 기록을 읽는다.
+        with pool_store._lease_lock(pm_paths.home_at(tmp_path)):
+            pool_store._write_records(pm_paths.home_at(tmp_path),
+                                      [_held_lease(slot, pool._task_name) for slot in held])
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=board_fn or fake_board, run_git_fn=git_fn or fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
 
 
 # ── 1. 열거 — 0 / 1 / N 슬롯 ─────────────────────────────────────────────────
@@ -495,96 +515,68 @@ def test_task_multiple_slots_use_deterministic_git_and_all_freshness(
     assert str(tmp_path / "work/A_1") in fetched_dirs
     assert str(tmp_path / "work/B_2") in fetched_dirs
     assert "task Git 대표 cwd: `work/A_1`" in out
-    assert "freshness/회귀는 전수" in out
+    assert "freshness·검증은 전수" in out
 
 
-def test_task_multiple_slots_with_pytest_runs_all_owned_workspaces(
+def _refuse_verification_run(monkeypatch):
+    """부트스트랩은 검증 명령을 실행하지 않는다 — 부르면 실패하는 대역."""
+    monkeypatch.setattr(verification, "run", lambda *_a, **_k: pytest.fail("verification.run 호출"))
+
+
+def test_task_multiple_slots_verify_section_lists_all_owned_workspaces(
     bootstrap, monkeypatch, tmp_path, capsys
 ):
-    """--with-pytest = task 보유 슬롯 전수 회귀. 합산 결과와 scope를 surface한다."""
+    """`### 검증` 절 = task 보유 슬롯 전수의 상태 글(정렬 순). 명령은 실행하지 않는다."""
     pool = bind_pool(monkeypatch, _TaskPool(
         slot_root=tmp_path / "wt",
         task_slots=("work/B_2", "work/A_1"),
         branches={"work/A_1": "a5", "work/B_2": "b3"},
     ))
     inst = _make(bootstrap, tmp_path, pool, monkeypatch=monkeypatch)
-    pytest_cwds = []
-
-    def capture_pytest():
-        pytest_cwds.append(inst._worktree_cwd())
-        return 0, "1 passed in 0.01s\n"
-
-    inst._run_pytest_fn = capture_pytest
-    assert inst.run(task="mytask", with_pytest=True) == 0
+    _refuse_verification_run(monkeypatch)
+    assert inst.run(task="mytask") == 0
     out = capsys.readouterr().out
-    assert pytest_cwds == [
-        str(tmp_path / "work/A_1"),
-        str(tmp_path / "work/B_2"),
-    ]
-    assert "회귀: 2 / 2 통과 (task 작업공간 2개 전수)" in out
+    section = out[out.index("### 검증 (실행하지 않음 · 최근 기록)"):out.index("### log/current.md 마지막 entry")]
+    assert section.index("- work/A_1: 정하지 않음") < section.index("- work/B_2: 정하지 않음")
+    assert "회귀:" not in out
 
 
-@pytest.mark.parametrize(
-    "failed_result",
-    [
-        (1, "5 passed in 0.01s\n"),
-        (0, "1 failed, 4 passed in 0.01s\n"),
-    ],
-    ids=["nonzero-rc", "failed-count"],
-)
-def test_task_pytest_failure_in_any_slot_blocks_immediately(
-    bootstrap, monkeypatch, tmp_path, capsys, failed_result
-):
-    """task 전수 회귀는 슬롯 하나의 rc/실패 건수만 비정상이면 합산 dump 전에 즉시 차단한다."""
-    pool = bind_pool(monkeypatch, _TaskPool(
-        slot_root=tmp_path / "wt",
-        task_slots=("work/A_1", "work/B_2", "work/C_3"),
-        branches={"work/A_1": "a5", "work/B_2": "b3", "work/C_3": "c2"},
-    ))
+def test_task_verify_red_record_does_not_block_bootstrap(bootstrap, monkeypatch, tmp_path, capsys):
+    """슬롯의 최근 기록이 red 여도 부트스트랩은 막지 않는다(rc 0) — 상태 글만 보인다."""
+    pool = _TaskPool(slot_root=tmp_path / "wt", task_slots=("work/A_1",), branches={"work/A_1": "a5"})
+    pool.verify = {"work/A_1": "command: make check"}
+    bind_pool(monkeypatch, pool)
     inst = _make(bootstrap, tmp_path, pool, monkeypatch=monkeypatch)
-    pytest_cwds = []
-    outcomes = iter([(0, "5 passed in 0.01s\n"), failed_result])
-
-    def capture_pytest():
-        pytest_cwds.append(inst._worktree_cwd())
-        return next(outcomes)
-
-    inst._run_pytest_fn = capture_pytest
-    with pytest.raises(SystemExit) as exc:
-        inst.run(task="mytask", with_pytest=True)
-
-    assert exc.value.code == 1
-    assert pytest_cwds == [
-        str(tmp_path / "work/A_1"),
-        str(tmp_path / "work/B_2"),
-    ], "실패 뒤 다음 슬롯까지 실행해 합산했다"
-    captured = capsys.readouterr()
-    assert "pytest 회귀 실패 (slot=work/B_2)" in captured.err
-    assert "PM bootstrap dump" not in captured.out
+    _refuse_verification_run(monkeypatch)
+    monkeypatch.setattr(regression, "slot_record_state",
+                        lambda *_args: regression.SlotRecord("red", 1, None, "0123456789abcdef"))
+    assert inst.run(task="mytask") == 0
+    out = capsys.readouterr().out
+    assert "- work/A_1: `make check` (출처: 슬롯) red (rc=1) @ 01234567" in out
 
 
-def test_task_multiple_slots_json_surfaces_representative_and_full_pytest_scope(
+def test_task_multiple_slots_json_surfaces_representative_and_full_verify_slots(
     bootstrap, monkeypatch, tmp_path, capsys
 ):
-    """JSON도 대표 Git cwd와 전수 pytest scope를 구분해 기계 소비자가 오해하지 않는다."""
+    """JSON도 대표 Git cwd와 전수 검증 슬롯(`verify.slots`)을 구분한다. `pytest` 키는 없다."""
     pool = bind_pool(monkeypatch, _TaskPool(
         slot_root=tmp_path / "wt",
         task_slots=("work/B_2", "work/A_1"),
         branches={"work/A_1": "a5", "work/B_2": "b3"},
     ))
     inst = _make(bootstrap, tmp_path, pool, monkeypatch=monkeypatch)
-    inst._run_pytest_fn = lambda: (0, "1 passed in 0.01s\n")
+    _refuse_verification_run(monkeypatch)
 
-    assert inst.run(task="mytask", with_pytest=True, output_json=True) == 0
+    assert inst.run(task="mytask", output_json=True) == 0
     data = _json.loads(capsys.readouterr().out)
 
     assert data["git"]["task_cwd_slot"] == "work/A_1"
     assert data["git"]["task_workspace_count"] == 2
-    assert data["pytest"] == {
-        "passed": 2,
-        "total": 2,
-        "scopes": ["work/A_1", "work/B_2"],
-    }
+    assert "pytest" not in data
+    assert data["verify"] == {"unset_repos": [], "slots": [
+        {"slot": "work/A_1", "repo": "A", "value": None, "source": None, "record": None},
+        {"slot": "work/B_2", "repo": "B", "value": None, "source": None, "record": None},
+    ]}
     assert data["board"]["counts_scope"] == "task mytask"
     # 하위호환 top-level 네 키는 고정 스키마고, 전량 dict(`counts_task`)는 `ticket_rules.STATUS_DIRS`
     # 파생이다(T-0839) — 별칭은 그 네 키 값을 보존하고 새 상태를 더 싣는다.
@@ -594,45 +586,15 @@ def test_task_multiple_slots_json_surfaces_representative_and_full_pytest_scope(
     assert "counts_mine" not in data["board"]
 
 
-def test_task_zero_slots_with_pytest_fails_without_fallback(
-    bootstrap, monkeypatch, tmp_path, capsys
-):
-    """0개 + --with-pytest = 대상 없음 fail-loud. PM 홈/다른 task에서 vacuous 실행하지 않는다."""
+def test_task_zero_slots_verify_section_has_no_slot_lines(bootstrap, monkeypatch, tmp_path, capsys):
+    """보유 0개 — 검증 절에 슬롯 줄이 없고 진입은 그대로(rc 0). PM 홈에서 대신 재지 않는다."""
     pool = bind_pool(monkeypatch, _TaskPool(slot_root=tmp_path / "wt", task_slots=()))
     inst = _make(bootstrap, tmp_path, pool, monkeypatch=monkeypatch)
-    with pytest.raises(SystemExit) as exc:
-        inst.run(task="mytask", with_pytest=True)
-    assert exc.value.code == 1
-    err = capsys.readouterr().err
-    assert "보유 작업공간이 0개" in err
-    assert "전역 auto-slot으로 대체하지 않습니다" in err
-
-
-def test_task_pytest_rechecks_owner_before_execution(bootstrap, monkeypatch, tmp_path, capsys):
-    """초기 슬롯 스냅 뒤 realloc되면 pytest를 새 소유자 worktree에서 실행하지 않고 loud 중단한다."""
-    slot = "work/A_1"
-    pool = bind_pool(monkeypatch, _TaskPool(slot_root=tmp_path / "wt", task_slots=(slot,), branches={slot: "a5"}))
-    calls = []
-
-    def pytest_fn():
-        calls.append("pytest")
-        return 0, pytest_summary()
-
-    inst = _make(bootstrap, tmp_path, pool, pytest_fn=pytest_fn, monkeypatch=monkeypatch)
-    # freshness가 끝난 뒤(초기 스냅과 pytest 실행 사이) ownership 변경을 주입한다.
-    original_collect = inst._collect_freshness
-
-    def reallocate_after_freshness():
-        result = original_collect()
-        pool._task_name = "new-owner"
-        return result
-
-    inst._collect_freshness = reallocate_after_freshness
-    with pytest.raises(SystemExit) as exc:
-        inst.run(task="mytask", with_pytest=True)
-    assert exc.value.code == 1
-    assert calls == []
-    assert "소유권 재검증" in capsys.readouterr().err
+    _refuse_verification_run(monkeypatch)
+    assert inst.run(task="mytask") == 0
+    out = capsys.readouterr().out
+    assert "### 검증 (실행하지 않음 · 최근 기록)\n- 정하지 않은 저장소 없음 · 보유 슬롯 없음" in out
+    assert "--with-pytest" not in out
 
 
 def _git_call_targets_slot(args, slot: str) -> bool:

@@ -1812,7 +1812,7 @@ class _CardFlow:
     def handoff(self) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(self.dest / ".project_manager" / "tools" / "pm_handoff.py"), "--task", CARD_TASK,
-             "--user-ack", CARD_TASK, "--no-pytest"],
+             "--user-ack", CARD_TASK],
             cwd=self.dest, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env={**os.environ, **_CARD_IDENTITY_ENV})
 
@@ -1872,7 +1872,7 @@ def test_t0959_multirepo_cluster_leaves_home_clean(tmp_path):
     assert _home_status(home) == []
     handoff = subprocess.run(
         [sys.executable, str(home / ".project_manager" / "tools" / "pm_handoff.py"), "--task", _RELEASE_CLUSTER_TASK,
-         "--user-ack", _RELEASE_CLUSTER_TASK, "--no-pytest"],
+         "--user-ack", _RELEASE_CLUSTER_TASK],
         cwd=home, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
         env={**os.environ, **_CARD_IDENTITY_ENV})
     assert handoff.returncode == 0, handoff.stdout[-1500:] + handoff.stderr[-1500:]
@@ -2182,7 +2182,7 @@ def test_t0959_board_submodule_finish_is_unchanged(tmp_path):
     assert "status: closed" in committed.stdout, committed.stdout + committed.stderr
     handoff = subprocess.run(
         [sys.executable, str(dest / ".project_manager" / "tools" / "pm_handoff.py"), "--task", CARD_TASK,
-         "--user-ack", CARD_TASK, "--no-pytest"],
+         "--user-ack", CARD_TASK],
         cwd=dest, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
         env=environment)
     assert handoff.returncode == 0, handoff.stdout[-1500:] + handoff.stderr[-1500:]

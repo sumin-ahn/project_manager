@@ -1,4 +1,4 @@
-"""회귀 통과 조건 해소 체인 — 4층 우선순위·통과 조건 종류 판정·두 도구 파리티 (T-0730).
+"""회귀 통과 조건 해소 체인 — 4층 우선순위·해소 파리티 (T-0730).
 
 `ticket_finish`·`pm_handoff` 의 회귀 통과 조건은 다음 순서로 해소한다. 앞선 층이 비어 있지 않은
 값을 주면 거기서 멈춘다:
@@ -10,11 +10,9 @@
 
 2·3층이 없으면 무prefix 채택자(현행 `pm-config repo add` 의 기본 등록 구성 — prefix 칼럼이
 빈 값)에서 통과 조건이 항상 하드코딩 pytest 로 대체돼, `tests/` 가 없는 repo 의 회귀가 **항상
-red** 로 오판된다. 판정도 통과 조건 종류로 가른다 — pytest 통과 조건은 기존 요약행(불변), 비-pytest
-통과 조건은 exit code 0 만 green 이고 rc != 0 은 그대로 중단이다(fail-soft 아님).
+red** 로 오판된다.
 
-체인의 단일 사본은 `regression._resolve_check_cmd` 이고 두 도구(`cli.finish_record`·`cli.handoff`)는
-자기 트리의 `Home` 을 넘겨 이 함수를 직접 부른다.
+체인의 단일 사본은 `regression._resolve_check_cmd` 이고 부르는 도구가 없다(1-9 가 지운다).
 
 해소 체인이 읽는 패키지 함수(`pm_paths.areas_file`·`areas_store`·`conf_store.local_config`·
 `python_env.default_pytest_cmd`)를 stub 으로 갈아끼우면 실 areas.md·local.conf 없이 층별 판정을
@@ -28,7 +26,6 @@ from pm_engine.cli import config_repo
 
 from pm_engine.infra import pm_paths
 import pm_engine.app.regression
-import pm_engine.cli.handoff
 import pm_engine.domain.handoff_text
 import pm_engine.app.finish_context
 
@@ -243,51 +240,6 @@ def test_session_resolution_failure_falls_back_to_count(tool, monkeypatch):
     assert _resolve(mod, stub, monkeypatch) == NON_PYTEST_CMD
 
 
-# ── 통과 조건 종류 판정 ─────────────────────────────────────────────────────
-
-def test_check_is_pytest_classification(tool):
-    """None(해소 실패)=솔로 pytest argv → True. pytest 토큰 포함 → True. 그 외 → False."""
-    mod = pm_engine.domain.handoff_text  # 두 도구의 통과 조건 판정 소유자
-    assert mod._check_is_pytest(None) is True
-    assert mod._check_is_pytest("pytest tests/ -q") is True
-    assert mod._check_is_pytest("python3 -m pytest tests/ -q") is True
-    assert mod._check_is_pytest(NON_PYTEST_CMD) is False
-    assert mod._check_is_pytest(LOCAL_CONF_CMD) is False
-
-
-def test_non_pytest_check_green_is_exit_code_only(tool):
-    """비-pytest 통과 조건은 exit 0 만 green — 요약행이 없어도 green 이다."""
-    mod = pm_engine.domain.handoff_text  # 두 도구의 통과 조건 판정 소유자
-    assert mod._regression_is_green("✅ 매니페스트 검증 통과", 0, NON_PYTEST_CMD) is True
-    assert mod._regression_is_green("", 0, NON_PYTEST_CMD) is True
-
-
-def test_non_pytest_check_red_is_not_swallowed(tool):
-    """fail-soft 가 아니다 — 비-pytest 통과 조건도 rc != 0 이면 red."""
-    mod = pm_engine.domain.handoff_text  # 두 도구의 통과 조건 판정 소유자
-    assert mod._regression_is_green("아무 출력", 1, NON_PYTEST_CMD) is False
-    assert mod._regression_is_green("✅ 통과처럼 보이는 출력", 2, NON_PYTEST_CMD) is False
-
-
-def test_pytest_check_verdict_unchanged(tool):
-    """pytest 통과 조건 판정은 기존 요약행 경로 그대로(도그푸딩 무회귀)."""
-    mod = pm_engine.domain.handoff_text  # 두 도구의 통과 조건 판정 소유자
-    green = "1472 passed, 24 deselected in 12.34s"
-    assert mod._regression_is_green(green, 0, None) is True
-    assert mod._regression_is_green(green, 0, "pytest tests/ -q") is True
-    # 요약행 없음 → pytest 통과 조건은 red (exit 0 이어도 파싱 실패는 green 아님).
-    assert mod._regression_is_green("요약행 없는 출력", 0, None) is False
-    # 요약행에 failed 가 있으면 red.
-    assert mod._regression_is_green("5 failed, 1467 passed in 10.00s", 1, None) is False
-
-
-def test_check_label_shows_solo_argv_for_none(tool):
-    """안내 문구 — 해소 실패(None)는 실제 실행 argv 라벨을 보여준다."""
-    mod = pm_engine.domain.handoff_text  # 두 도구의 통과 조건 판정 소유자
-    assert mod._check_label(None) == "pytest tests/ -q -n auto"
-    assert mod._check_label(NON_PYTEST_CMD) == NON_PYTEST_CMD
-
-
 # ── 두 도구 파리티 (해소·판정이 갈리면 red) ──────────────────────────────
 #
 # 위 케이스는 도구별로 같은 기대값을 단언한다. 아래는 **같은 입력에 두 도구가 같은 답을
@@ -332,38 +284,6 @@ def test_resolution_parity_across_tools(tf, hf, monkeypatch, case, tmp_path):
     stub = _PARITY_BOARDS[case]
     _install_stub(stub, monkeypatch)
     assert pm_engine.app.regression._resolve_check_cmd(home) == _PARITY_EXPECTED[case]
-
-
-@pytest.mark.parametrize(
-    "output,returncode,check_cmd,expected",
-    [
-        ("1472 passed in 1.00s", 0, None, True),
-        ("1472 passed in 1.00s", 1, None, False),
-        ("요약행 없음", 0, None, False),
-        ("1472 passed in 1.00s", 0, "pytest tests/ -q", True),
-        ("✅ 매니페스트 검증 통과", 0, NON_PYTEST_CMD, True),
-        ("✅ 매니페스트 검증 통과", 1, NON_PYTEST_CMD, False),
-        ("", 0, LOCAL_CONF_CMD, True),
-    ],
-)
-def test_verdict_parity_across_tools(tf, hf, output, returncode, check_cmd, expected):
-    """green 판정도 두 도구가 같다 — 통과 조건 종류 분기가 한쪽에만 들어가면 red."""
-    finish_verdict = pm_engine.domain.handoff_text._regression_is_green(output, returncode, check_cmd)
-    handoff_verdict = pm_engine.domain.handoff_text._regression_is_green(output, returncode, check_cmd)
-    assert finish_verdict == handoff_verdict, "두 도구의 회귀 판정이 갈렸다"
-    assert finish_verdict is expected
-
-
-def test_check_surface_parity_across_tools(tf, hf):
-    """두 도구가 같은 이름의 통과 조건 함수와 같은 라벨 상수를 노출한다."""
-    for name in ("_check_is_pytest", "_check_label", "_regression_is_green"):
-        assert callable(getattr(pm_engine.domain.handoff_text, name)), f"handoff_text 에 {name} 부재"
-    check = pm_engine.domain.handoff_text  # finish_record 의 통과 조건 판정 소유자
-    assert check._DEFAULT_CHECK_LABEL == pm_engine.domain.handoff_text._DEFAULT_CHECK_LABEL
-    assert check._PYTEST_CHECK_TOKEN == pm_engine.domain.handoff_text._PYTEST_CHECK_TOKEN
-    for check_cmd in (None, "pytest tests/ -q", NON_PYTEST_CMD, LOCAL_CONF_CMD):
-        assert check._check_is_pytest(check_cmd) == pm_engine.domain.handoff_text._check_is_pytest(check_cmd)
-        assert check._check_label(check_cmd) == pm_engine.domain.handoff_text._check_label(check_cmd)
 
 
 # ── 무prefix 채택자 구성 e2e (repo add + tests/ 없음 + 비-pytest 통과 조건) ──
@@ -460,70 +380,3 @@ def test_no_prefix_adopter_shape_resolves_real_areas_row(adopter_board, tf, hf,
     assert areas_store.registered_repos(pm_paths.home_at(adopter_board.REPO)) == {'heru'}
     home = pm_paths.home_at(adopter_board.REPO)
     assert pm_engine.app.regression._resolve_check_cmd(home) == NON_PYTEST_CMD
-
-
-def test_no_prefix_adopter_handoff_verdict_and_command(adopter_board, hf, monkeypatch):
-    '핸드오프도 같은 통과 조건으로 판정하고, 실행은 그 명령을 shell 로 돌린다.'
-    home = pm_paths.home_at(adopter_board.REPO)
-    check_cmd = pm_engine.app.regression._resolve_check_cmd(home)
-    assert check_cmd == NON_PYTEST_CMD
-    assert pm_engine.domain.handoff_text._regression_is_green('✅ 매니페스트 검증 통과', 0, check_cmd) is True
-    assert pm_engine.domain.handoff_text._regression_is_green('✗ 실패', 1, check_cmd) is False
-    captured = {}
-    def fake_run(cmd, **kwargs):
-        captured['cmd'] = cmd
-        captured['shell'] = kwargs.get('shell', False)
-
-        class _Result:
-            returncode = 0
-            stdout = '✅ 매니페스트 검증 통과'
-            stderr = ''
-        return _Result()
-    monkeypatch.setattr(pm_engine.cli.handoff.subprocess, 'run', fake_run)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, venv_python='/venv/bin/python', run_git_fn=lambda args: (0, ''))
-    returncode, output = handoff._default_run_pytest()
-    assert returncode == 0
-    assert captured['cmd'] == NON_PYTEST_CMD
-    assert captured['shell'] is True
-    assert '매니페스트' in output
-
-
-def test_solo_shape_keeps_venv_pytest_argv(hf, monkeypatch, tmp_path):
-    '도그푸딩 불변 — 해소 실패(솔로)면 핸드오프는 현행 venv pytest argv 를 그대로 쓴다.'
-    home = pm_paths.home_at(tmp_path)
-    monkeypatch.setattr(pm_engine.app.regression, '_resolve_check_cmd', lambda _home: None)
-    captured = {}
-    def fake_run(cmd, **kwargs):
-        captured['cmd'] = cmd
-        captured['shell'] = kwargs.get('shell', False)
-
-        class _Result:
-            returncode = 0
-            stdout = '1 passed in 0.01s'
-            stderr = ''
-        return _Result()
-    monkeypatch.setattr(pm_engine.cli.handoff.subprocess, 'run', fake_run)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, venv_python='/venv/bin/python', run_git_fn=lambda args: (0, ''))
-    handoff._default_run_pytest()
-    assert captured['cmd'] == ['/venv/bin/python', '-m', 'pytest', 'tests/', '-q', '-n', 'auto']
-    assert captured['shell'] is False
-
-
-@pytest.mark.parametrize("check_cmd,output,rc,expected", [
-    ("pytest tests/ -q", "3 passed in 0.01s", 0, True),
-    ("pytest tests/ -q", "no summary", 0, False),
-    ("pytest tests/ -q", "3 passed in 0.01s", 1, False),
-    (LOCAL_CONF_CMD, "custom success", 0, True),
-    (LOCAL_CONF_CMD, "custom success", 1, False),
-])
-@pytest.mark.parametrize("platform_command", [None, "windows-full"])
-def test_verdict_parity_across_tools_with_declared_platforms(
-        tf, hf, monkeypatch, check_cmd, output, rc, expected, platform_command):
-    conf = {"test.cmd":check_cmd, "qa.platforms":"windows"}
-    if platform_command is not None:
-        conf["test.windows.cmd"] = platform_command
-    stub = _StubBoard(areas_exists=False, conf=conf)
-    _install_stub(stub, monkeypatch)
-    command = pm_engine.app.regression._resolve_check_cmd(pm_paths.home_at(Path("/tmp/t0989-check")))
-    assert command == check_cmd
-    assert pm_engine.domain.handoff_text._regression_is_green(output, rc, command) is expected

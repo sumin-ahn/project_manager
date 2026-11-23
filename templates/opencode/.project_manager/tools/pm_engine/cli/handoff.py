@@ -17,9 +17,10 @@ from pm_engine.infra import lease_store
 from pm_engine.infra import log_store
 from pm_engine.infra import pm_paths
 from pm_engine.infra import pool_store
-from pm_engine.infra import python_env
 from pm_engine.infra import raw_output
 from pm_engine.app import regression
+from pm_engine.app import verification
+from pm_engine.domain import verify_rules
 from pm_engine.domain import session_history
 from pm_engine.app import session_identity
 from pm_engine.infra import session_store
@@ -36,15 +37,14 @@ from pm_engine.app import worktree_status
 class PmHandoff:
     """PM 핸드오프 7단계 자동화 핵심 로직.
 
-    subprocess 함수를 DI 해 테스트에서 실제 실행 없이 결정론적으로 검증한다.
+    git 실행 함수를 DI 해 테스트에서 실제 실행 없이 결정론적으로 검증한다.
     ticket_finish.py 의 TicketFinisher DI 패턴과 동일.
     """
 
-    def __init__(self, home, *, run_pytest_fn: Callable[[], tuple[int, str]] | None=None, run_git_fn: Callable[[list[str]], tuple[int, str]] | None=None, log_file: Path=None, pm_playbook_file: Path=None, pm_state_file: Path | None=None, dashboard_file: Path | None=None, venv_python: str | Path=None, raw_record_file: Path | None=None, peer_raw_record_files: tuple[Path, ...] | None=None) -> None:
+    def __init__(self, home, *, run_git_fn: Callable[[list[str]], tuple[int, str]] | None=None, log_file: Path=None, pm_playbook_file: Path=None, pm_state_file: Path | None=None, dashboard_file: Path | None=None, raw_record_file: Path | None=None, peer_raw_record_files: tuple[Path, ...] | None=None) -> None:
         self._home = home
         log_file = log_file if log_file is not None else pm_paths.wiki_dir(home) / 'log/current.md'
         pm_playbook_file = pm_playbook_file if pm_playbook_file is not None else pm_paths.wiki_dir(home) / 'pm_playbook.md'
-        venv_python = venv_python if venv_python is not None else python_env._default_python(home)
         self._log_file = log_file
         self._pm_playbook_file = pm_playbook_file
         # 미마감 raw sweep([6b/7]) 기록 파일 교체 지점 — 명시(hermetic 테스트)면 그 경로, None(프로덕션)이면
@@ -65,20 +65,13 @@ class PmHandoff:
         # 덮지 않게 한다.
         self._pm_state_file_explicit = pm_state_file is not None
         self._pm_state_file = pm_state_file
-        self._venv_python = venv_python
-        # worktree_pool 교체 지점 — 테스트는 mock 모듈을 주입(hermetic). None 이면 소비 지점에서
-        # 동적 로드한다.
-        # 슬롯별 회귀가 도는 동안의 cwd 기준 — `_run_regression_for_slot` 만 세팅하고 즉시
-        # 원복한다. 세션 정체성이 아니다(정체성은 task 하나다).
-        self._regression_slot: str | None = None
-        # task handoff 시작 시 영속 변경 전에 한 번 해소한 보유 슬롯 목록. 회귀/출하/재기록이
+        # task handoff 시작 시 영속 변경 전에 한 번 해소한 보유 슬롯 목록. 검증 기록/출하/재기록이
         # 같은 집합을 재사용해 후반 재조회 실패가 이미 기록된 handoff를 false-green으로 끝내지 않게 한다.
         self._task_slots_snapshot: tuple[str, tuple[str, ...]] | None = None
         # membership 검사가 읽은 task record 상태. 정상 handoff가 종료 기록을 남긴 뒤
         # bootstrap 없이 같은 CLI를 재실행했는지 차수 추론에서 구분한다.
         self._task_record_snapshot: tuple[str, object] | None = None
 
-        self._run_pytest_fn = run_pytest_fn or self._default_run_pytest
         self._run_git_fn = run_git_fn or self._default_run_git
 
     # ── 핸드오프 완료: 보유 슬롯 git 재스냅 ("여기 두고 간다") ───────────────
@@ -153,7 +146,7 @@ class PmHandoff:
         퇴장 의미론: task 세션은 보유 슬롯 **집합**을 두고 나간다. `worktree_pool.
         slots_for_task(task)`(tasks 대여 기록 조인·session==task 이고 leased 인 슬롯)를 소비해
         보유 집합을 열거한다(재열거 로직 재구현 없음). run()이 영속 변경 전에 한 번 성공적으로
-        해소한 목록은 회귀/출하/재기록 전 단계가 공유한다. worktree_pool/slots_for_task 부재,
+        해소한 목록은 검증 기록/출하/재기록 전 단계가 공유한다. worktree_pool/slots_for_task 부재,
         None 반환, 예외, 슬롯 식별자 없는 행은 **해소 실패**로 raise한다. 실제 `[]`만 정당한
         0슬롯이다."""
         if self._task_slots_snapshot is not None and self._task_slots_snapshot[0] == task:
@@ -179,12 +172,12 @@ class PmHandoff:
         """슬롯이 도착/직전 스냅(`lease.git`) 대비 변경 흔적(head 전진 또는 dirty)이 있는지.
 
         반환 `(changed, reason)` — reason 은 출력용 사유 문구. 판정("변경 흔적 있는
-        보유 슬롯만 회귀"):
-          - 스냅 미기록(`unrecorded`) → 보수적으로 changed(직전 green 근거가 없으니 회귀 포함).
+        보유 슬롯만 검증 기록·출하 변경 표시"):
+          - 스냅 미기록(`unrecorded`) → 보수적으로 changed.
           - branch 변경(`not branch_match`) 또는 head 가 match 아님(descendant/diverged/unknown) →
             changed(세션 중 커밋 전진/리셋).
           - dirty(미커밋 변경) → changed(compare 는 head 만 봐 커밋 안 한 작업을 못 잡는다).
-          - head match + branch match + clean → **unchanged**(직전 green 불변·회귀 신호 0·skip).
+          - head match + branch match + clean → **unchanged**(skip).
         판정 프리미티브는 재구현하지 않고 worktree_pool `compare_slot_git`(도착 스냅 vs live)+
         `slot_git_status`(dirty)를 소비한다. 조회 예외는 전파한다."""
 
@@ -252,92 +245,21 @@ class PmHandoff:
         )
         return True
 
-    # ── 기본 subprocess 구현 (실제 실행) ──────────────────────────────────────
-
-    def _default_run_pytest(self) -> tuple[int, str]:
-        """회귀를 실행해 (returncode, stdout+stderr) 반환.
-
-        명령 해소(ticket_finish `_default_run_pytest` 와 같은 구조):
-          - **해소 성공** — `regression._resolve_check_cmd()` 가 준 문자열을 shell 로 실행
-            (board.py 회귀와 같은 구조·비-Python repo 수용).
-          - **해소 실패** — `[venv_python, -m, pytest, tests/, -q, -n, auto]` 병렬 기본 argv.
-
-        cwd 는 _regression_cwd 가 해소한다— 분리된 PM 홈엔 tests/ 가 없으므로
-        활성 worktree 슬롯에서 돌린다. 미해소면 REPO 로 대신(현행 보존).
-        """
-        cwd = slot_resolution._regression_cwd(self._home, self._regression_slot)
-        check_cmd = regression._resolve_check_cmd(self._home)
-        if check_cmd:
-            # 해소된 통과 조건 — test_cmd 문자열을 shell 로(board.py regression run 과 같은 구조).
-            result = subprocess.run(
-                check_cmd,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-            )
-        else:
-            # 프레임워크 자기 회귀 — xdist 가용 환경의 병렬 기본 argv.
-            result = subprocess.run(
-                [str(self._venv_python), "-m", "pytest", "tests/", "-q", "-n", "auto"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=cwd,
-            )
-        output = result.stdout + result.stderr
-        return result.returncode, output
-
-
-    # ── task 퇴장: 변경 흔적 있는 보유 슬롯 각각에서 회귀 ──────
-
-    def _run_regression_for_slot(self, slot: str) -> tuple[int, str]:
-        """지정 슬롯 worktree 에서 회귀를 1회 돌린다 — task 다중슬롯 회귀.
-
-        `self._regression_slot` 을 그 슬롯으로 잠시 세팅해 `_default_run_pytest` 의 `_regression_cwd`
-        해소가 해당 worktree 를 cwd 로 보게 하고 원복한다(scope 밖 오염 방지). 주입 교체 지점
-        (`run_pytest_fn`)도 그대로 소비해 hermetic 테스트와 일치(injected runner 는 세팅된 슬롯을
-        관찰 가능)."""
-        prev = self._regression_slot
-        self._regression_slot = slot
-        try:
-            return self._run_pytest_fn()
-        finally:
-            self._regression_slot = prev
-
-    def _slot_worktree_missing(self, slot: str) -> bool:
-        """슬롯 worktree 디렉터리가 stale(대여 기록엔 있으나 dir 부재)인지 — task 슬롯별 회귀 vacuous-pass 가드.
-
-        `_regression_cwd(slot)` 는 stale 슬롯(대여 기록 조인 통과·dir 부재)을 **soft 하게 REPO 로 대신**한다
-        — **task 슬롯별 회귀**에선 그 REPO 에서 pytest 가 돌아 그
-        슬롯이 green 처럼 보인다(vacuous-pass·엉뚱한 트리 green). 그래서 이 경로에선 REPO
-        대체를 금지하고 부재를 fail-loud(그 슬롯 red)로 올린다. 실재 판별은 worktree_pool `slot_path(slot).
-        exists()`(엔진 소유 판정·`_regression_cwd` 의 `REPO/slot` 과 같은 구조). 판별 실패는 전파한다."""
-
-        return not pm_paths.slot_path(self._home, slot).exists()
+    # ── task 퇴장: 변경 흔적 있는 보유 슬롯의 검증 기록 ──────
 
     def _classify_task_changed_slots(self, task: str) -> list[tuple[str, str]]:
         """task 보유 슬롯을 변경/무변경 분류해 **변경-슬롯 [(slot, reason)] 리스트**를 돌려준다.
 
-        회귀([1/7])와 출하 변경 surface([1b])가 공유하는 '변경-슬롯 집합' 계산의 **단일 지점**. 회귀
-        실행 여부(--no-pytest)와 무관하게 이 열거는 수행한다 — 비용은 슬롯당 git 조회 몇 회(회귀와
-        무관·저렴)뿐이고, skip_pytest 여도 [1b] 가 REPO 대체 단일 검사로 후퇴하지 않게 변경 집합을
-        확보해야 하기 때문이다.
-          - 보유 0개 → 명시 skip(대여 안내)·빈 리스트.
+        검증 기록([1/7])과 출하 변경 surface([1b])가 공유하는 '변경-슬롯 집합' 계산의 **단일 지점**
+        이다(비용은 슬롯당 git 조회 몇 회).
+          - 보유 0개 → 명시 skip·빈 리스트.
           - 변경 흔적(`_slot_has_changes`: lease 스냅 대비 head 전진/dirty·미기록=보수적 변경) 있는
-            슬롯만 집합에 넣고 — 무변경 슬롯은 신호 0(직전 green 불변)이라 skip+사유 출력.
-          - 변경 0개 → "변경 슬롯 없음" 명시(회귀·surface 대상 0)."""
+            슬롯만 집합에 넣고 — 무변경 슬롯은 skip+사유 출력.
+          - 변경 0개 → "변경 슬롯 없음" 명시(검증 기록·surface 대상 0)."""
         slots = self._task_held_slots(task)
         if not slots:
             print(
-                f"  · task {task!r} 보유 슬롯 0개 — 대상 없음(skip). "
-                f"회귀가 필요하면 `{lease_store._runtime_skill_entry('pm-env')} alloc <repo> --task <task>` "
-                "을 먼저 시도하라. 풀이 소진됐다면 사용자에게 task-aware 슬롯 생성 승인을 "
-                "요청하고, 승인한 사용자만 worktree add를 직접 실행한 뒤 task-only handoff를 "
-                "다시 실행한다(세션 자동 생성 금지)."
+                f"  · task {task!r} 보유 슬롯 0개 — 검증 기록·출하 변경 대상 없음(skip)."
             )
             return []
         changed: list[tuple[str, str]] = []
@@ -346,72 +268,38 @@ class PmHandoff:
             if is_changed:
                 changed.append((slot, reason))
             else:
-                print(f"  · {slot} — 변경 흔적 없음({reason})·skip(직전 green 불변·신호 0).")
+                print(f"  · {slot} — 변경 흔적 없음({reason})·검증 기록 생략.")
         if not changed:
             print(
                 f"  · task {task!r} 보유 {len(slots)}슬롯 전부 무변경 — 변경 슬롯 없음"
-                "(회귀·출하 surface 대상 0·신호 0·push 통과 조건=pre-push 훅 별도)."
+                "(검증 기록·출하 변경 대상 0)."
             )
         return changed
 
-    def _run_task_regressions(
-        self, changed: list[tuple[str, str]], dry_run: bool
-    ) -> "list[str] | None":
-        """변경-슬롯 각각에서 회귀를 돌린다.
+    def _verify_items(self, task: str, changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """바뀐 슬롯마다 검증 상태 한 마디 — 최근 기록만 읽고 명령은 실행하지 않는다.
 
-        `changed` = `_classify_task_changed_slots` 결과([(slot, reason)]·변경 슬롯만). 반환: 회귀가
-        돈 **변경-슬롯 식별자 리스트**(green·비어있으면 회귀 실행 없음) 또는 **None**(한 슬롯이라도
-        red → 호출부가 핸드오프 차단). 변경 슬롯 전부 green 이어야 통과. push 통과 조건은 pre-push 훅
-        전체 회귀가 별도 재검증(이중 안전·무변경 슬롯 부담 제거)."""
-        ran: list[str] = []
-        # 통과 조건 종류를 루프 밖에서 한 번 해소한다 — green 판정 기준과 안내 문구가 여기서
-        # 갈린다(`_check_is_pytest`). 슬롯마다 같은 repo 통과 조건이라 재해소는 낭비다.
-        check_cmd = regression._resolve_check_cmd(self._home)
-        for slot, reason in changed:
-            # stale 슬롯(대여 기록엔 있으나 worktree dir 부재) = fail-loud(REPO 대체 vacuous-pass 금지·
-            # 그 슬롯을 red 로 차단하고 해소 커맨드를 안내한다.
-            if self._slot_worktree_missing(slot):
-                print(
-                    f"\n[중단] task 슬롯 {slot!r} 의 worktree 디렉터리 부재(stale — 슬롯 대여 기록엔 존재·"
-                    f"{self._home.root / slot}) — REPO 로 대체한 회귀는 vacuous-pass(엉뚱한 트리 green)이므로 "
-                    f"그 슬롯을 red 로 차단한다. `{lease_store._runtime_skill_entry('pm-worktree')} "
-                    "prune-stale`(슬롯 대여 기록 정리) 또는 "
-                    "사용자에게 슬롯 재생성 승인을 요청하라. 승인한 사용자만 "
-                    "`worktree add <repo> --task <task> --user-ack <repo>`를 직접 실행한 뒤 "
-                    "재시도한다(세션 자동 실행 금지). "
-                    "log/current.md·pm_state.md 어떤 것도 건드리지 않는다.",
-                    file=sys.stderr,
-                )
-                return None
-            print(f"  ▷ {slot} 회귀 ({reason})...")
-            if dry_run:
-                print(f"    [dry-run] {handoff_text._check_label(check_cmd)} 실행 중 (파일 편집만 생략)...")
-            returncode, output = self._run_regression_for_slot(slot)
-            print(output.rstrip())
-            if not handoff_text._regression_is_green(output, returncode, check_cmd):
-                print(
-                    f"\n[중단] {slot} 회귀 red — 핸드오프 불가. "
-                    "log/current.md·pm_state.md 어떤 것도 건드리지 않는다.",
-                    file=sys.stderr,
-                )
-                if not handoff_text._check_is_pytest(check_cmd):
-                    print(
-                        f"원인: 회귀 명령이 실패했다 — `{check_cmd}` (exit {returncode}).",
-                        file=sys.stderr,
-                    )
-                return None
-            summ = handoff_text.parse_pytest_summary(output)
-            print(f"  ✓ green: {slot} — {summ}")
-            ran.append(slot)
-        return ran
+        적용 값은 `regression.tree_verification`, 명령 실행이면 최근 기록 판정은
+        `regression.slot_record_state` 다. 해소 오류(`VerifyTargetError`·`VerifyNotationError`)는
+        호출자에게 올린다."""
+        items: list[tuple[str, str]] = []
+        for slot, _reason in changed:
+            judged = regression.tree_verification(self._home, str(pm_paths.slot_path(self._home, slot)))
+            repo, _target_slot = judged.target
+            command = regression.applied_command(judged.resolved)
+            record = (regression.slot_record_state(
+                self._home, identity_args.Workspace(slot, repo, task), command)
+                if command is not None else None)
+            items.append((slot, handoff_text.verify_state_text(judged.resolved, record)))
+        return items
 
     def _shipping_surface_for_slots(self, slots: list[str]) -> None:
-        """회귀가 돈 **변경-슬롯 각각**의 worktree 에서 출하 변경을 surface 한다 (codex must-fix).
+        """**변경-슬롯 각각**의 worktree 에서 출하 변경을 surface 한다 (codex must-fix).
 
-        task 다중슬롯 회귀는 변경-슬롯 집합을 돌므로, 출하 변경 surface([1b])도 **같은 집합**을 슬롯별
+        검증 기록([1/7])이 변경-슬롯 집합을 보므로, 출하 변경 surface([1b])도 **같은 집합**을 슬롯별
         로 돌려야 한다 — 단일 `_regression_cwd(None)` 자동해소가 엉뚱한 트리를 보거나 일부 변경-슬롯의
-        SHIPPING_GLOBS 변경을 놓치는 것을 막는다(집합 1급화 일관·회귀·재스냅과 같은 슬롯 목록 공유).
-        각 슬롯은 회귀와 동일하게 `_regression_cwd(slot)` 로 cwd 를 해소한다(stale 슬롯은 그쪽에서 REPO
+        SHIPPING_GLOBS 변경을 놓치는 것을 막는다(집합 1급화 일관·검증 기록·재스냅과 같은 슬롯 목록 공유).
+        각 슬롯은 `_regression_cwd(slot)` 로 cwd 를 해소한다(stale 슬롯은 그쪽에서 REPO
         대체·같은 구조). 0개(변경 슬롯 없음)면 미push 변경도 없으니 surface 대상 없음."""
         if not slots:
             print("  · task 변경 슬롯 0개 — 출하 변경 surface 대상 없음(미push 변경 없음).")
@@ -563,7 +451,7 @@ class PmHandoff:
         """task 대여 기록 membership을 조회 전용으로 검증한다.
 
         task 생성 권한은 bootstrap(`bind_task`)에만 있다. handoff는 기존 task의 연속성만
-        기록하므로, state backfill·회귀·log/dashboard write 전에 대여 기록 membership을 확인해
+        기록하므로, state backfill·검증 기록·log/dashboard write 전에 대여 기록 membership을 확인해
         오타 task가 고아 state/log/dashboard를 만드는 것을 막는다.
         """
         status, detail = self._task_registration_status(task)
@@ -654,7 +542,6 @@ class PmHandoff:
         task: str,
         *,
         dry_run: bool = False,
-        skip_pytest: bool = False,
         ack_dirty: str | None = None,
         auto_trigger: bool = False,
         user_ack: str | None = None,
@@ -676,7 +563,7 @@ class PmHandoff:
         force_handoff: 사용자가 "강제 핸드오프" 를 고른 경우 — 보유 슬롯의 커밋 안 한 변경을
             두고 기록만 하며 entry 에 `커밋 안 한 변경 있음, 슬롯 유지: <slot>` 을 적는다.
 
-        차수와 세션 요약은 인자가 아니다 — 회귀 통과 조건을 넘긴 뒤 task pm_state 에서만
+        차수와 세션 요약은 인자가 아니다 — 검증 기록 뒤 task pm_state 에서만
         추론한다. 따라서 어떤 호출 경로도 임의 차수를 log/state/dashboard 에 영속할 수 없다.
 
         반환: 0=성공, 1=실패 (중단).
@@ -707,12 +594,12 @@ class PmHandoff:
             )
             return 1
         # 이름이 유효해도 대여 기록에 없는 task는 handoff가 만들 수 없다. 생성 권한은 bootstrap
-        # (`bind_task`) 전용이며, 이 read-only membership 검사는 회귀·state backfill 및 모든
+        # (`bind_task`) 전용이며, 이 read-only membership 검사는 검증 기록·state backfill 및 모든
         # 영속 write보다 앞선다(오타로 인한 고아 state/log/dashboard 부작용 0).
         if not self._task_is_registered(task):
             return 1
         # task 보유 슬롯은 log/pm_state/dashboard 및 재스냅 어떤 영속 변경보다 먼저 한 번
-        # 해소한다. 실패를 실제 0슬롯으로 바꾸면 회귀·출하 검사를 전부 skip한 뒤 기록까지
+        # 해소한다. 실패를 실제 0슬롯으로 바꾸면 검증 기록·출하 검사를 전부 skip한 뒤 기록까지
         # 완료하는 false-green이 되므로 fail-loud. 성공한 조회 결과(빈 tuple 포함)는 전 단계가 재사용한다.
         self._task_slots_snapshot = None
         try:
@@ -728,7 +615,7 @@ class PmHandoff:
             return 1
         self._task_slots_snapshot = (task, tuple(held_slots))
         date_str = datetime.date.today().isoformat()
-        # 차수는 회귀 통과 조건을 넘긴 뒤 task pm_state 에서 추론한다(아래). 세션 요약도 인자가 아니라
+        # 차수는 검증 기록 뒤 task pm_state 에서 추론한다(아래). 세션 요약도 인자가 아니라
         # 여기서 만든다 — 사람이 숫자·문구를 대면 기록과 대여 기록이 갈린다.
         session_num: int | None = None
         session_summary = f"task {task} 세션 핸드오프"
@@ -745,54 +632,44 @@ class PmHandoff:
             self._pm_state_file = pm_paths.task_pm_state_file(self._home, task)
         print(
             f"[pm_handoff] task {task} 핸드오프 시작 "
-            f"(dry_run={dry_run}, skip_pytest={skip_pytest}, "
+            f"(dry_run={dry_run}, "
             f"보유 작업 폴더 {len(held_slots)}개)"
         )
 
         # ── 0. dirty-tree 검사 (조기 중단) ──────────────────────────────────
         # "핸드오프 시작 시점 tree 는 clean" 불변식의 기계 차단. 위치가 load-bearing 이다 —
         # 어떤 mutation(task state 보장·task 종료 기록·[2/7] log append)보다도 앞이라 차단돼도
-        # 재실행이 중복 entry 를 만들지 않는다. 회귀([1/7]) **앞**에 두는 이유는 비용이다:
-        # 판정은 git 조회 몇 번(초 단위)인데 회귀는 수 분이라, 뒤에 두면 커밋만 하면 될 PM 이
-        # 회귀 한 판을 통째로 기다린 뒤에야 차단 사유를 본다.
+        # 재실행이 중복 entry 를 만들지 않는다.
         print("\n[0/7] dirty-tree 통과 조건 (남은 미커밋 변경 — 첫 mutation 전 판정)...")
         dirty_rc, dirty_ack_note = handoff_dirty._dirty_tree_check(self._home, ack_dirty=ack_dirty, auto_trigger=auto_trigger, force_handoff=force_handoff, dry_run=dry_run, held_slots=self._task_slots_snapshot[1] if self._task_slots_snapshot is not None and self._task_slots_snapshot[0] == task else (), run_git_fn=self._run_git_fn)
         if dirty_rc != 0:
             return dirty_rc
 
-        # ── 1. 회귀 측정 ───────────────────────────────────────────────────────
-        # 변경 흔적(lease 스냅 대비 head 전진/dirty) 있는 **보유 슬롯 각각**에서 회귀한다
-        # (보유 0개·변경 0개면 명시 skip).
-        # 변경-슬롯 집합은 [1b] 출하 변경 surface 가 공유한다(codex must-fix) — **회귀
-        # skip(--no-pytest) 여도** 열거는 수행한다(비용은 슬롯당 git 조회 몇 회뿐이고, [1b] 가
-        # REPO 대체 단일 검사로 후퇴하지 않게 집합을 확보해야 한다).
-        task_shipping_slots: list[str] = []
-        print("\n[1/7] 회귀 측정...")
-        if dry_run:
-            # ack 면제의 전제는 쓰기 0이다. pytest는 프로젝트 코드가 아니어도 cacheprovider 등
-            # 플러그인이 파일을 만들 수 있으므로 dry-run에서는 runner 자체를 호출하지 않는다.
-            print("  [dry-run] 순수 미리보기 — pytest 실행 생략(캐시 생성 없음).")
-            pytest_summary = "(dry-run 미실행)"
-            changed = self._classify_task_changed_slots(task)
-            task_shipping_slots = [slot for slot, _reason in changed]
-        elif skip_pytest:
-            print("  [--no-pytest] 회귀 측정 skip.")
-            pytest_summary = "(skip)"
-            changed = self._classify_task_changed_slots(task)
-            task_shipping_slots = [slot for slot, _reason in changed]
-        else:
-            changed = self._classify_task_changed_slots(task)
-            ran_slots = self._run_task_regressions(changed, dry_run)
-            if ran_slots is None:   # 변경 슬롯 중 하나라도 red — 핸드오프 차단.
-                return 1
-            task_shipping_slots = ran_slots
-            pytest_summary = "(task 슬롯별 회귀·위 참조)"
+        # ── 1. 검증 기록 (실행하지 않음) ──────────────────────────────────────
+        # 바뀐 보유 슬롯마다 적용 검증 값과 최근 회귀 기록 상태를 읽어 적는다. 명령은 실행하지 않고
+        # 기록 상태로 막지 않는다. 저장된 값의 표기 오류·대상 판정 오류는 첫 쓰기
+        # 전에 멈춘다. 같은 변경 슬롯 집합을 [1b] 출하 변경 surface 가 쓴다.
+        print("\n[1/7] 검증 기록 (바뀐 슬롯의 최근 기록 · 실행하지 않음)...")
+        changed = self._classify_task_changed_slots(task)
+        task_shipping_slots = [slot for slot, _reason in changed]
+        try:
+            verify_items = self._verify_items(task, changed)
+        except (verification.VerifyTargetError, verify_rules.VerifyNotationError) as exc:
+            print(
+                f"\n[중단] {exc} (log/current.md·pm_state.md 어떤 것도 건드리지 않는다.)",
+                file=sys.stderr,
+            )
+            return 1
+        for slot, text in verify_items:
+            print(f"  · {slot} 검증: {text}")
+        verify_line = handoff_text.verify_entry_line(
+            verify_items, "보유 슬롯 없음" if not held_slots else "바뀐 슬롯 없음")
 
         # ── 1b. 출하 변경 surface ───────────────
-        # 기계회귀 green 직후 미push diff ∩ SHIPPING_GLOBS 를 분류해 미검증 출하 변경이
+        # 미push diff ∩ SHIPPING_GLOBS 를 분류해 미검증 출하 변경이
         # 있으면 "릴리즈 전 라이브 필요" 1줄을 surface 한다 — **비차단**(rc 무영향·핸드오프
         # 지연 0). 라이브 LLM 검증은 릴리즈 단일 지점(릴리즈 묶음)으로 모았다
-        # dry_run 은 git 분류도 건너뛴다(미리보기). 회귀가 돈 **변경-슬롯 각각**에서 surface 한다 —
+        # dry_run 은 git 분류도 건너뛴다(미리보기). **변경-슬롯 각각**에서 surface 한다 —
         # 단일 자동해소가 엉뚱한 트리를 보거나 일부 슬롯의 출하 변경을 놓치는 것을 막는다
         # (집합 1급화 일관·codex must-fix).
         print("\n[1b/7] 출하 변경 surface (비차단·릴리즈 라이브 시험은 따로)...")
@@ -801,7 +678,7 @@ class PmHandoff:
         else:
             self._shipping_surface_for_slots(task_shipping_slots)
 
-        # task state 보장/차수 추론은 회귀·출하 검사를 통과한 뒤, log/dashboard 등 첫 영속 변경
+        # task state 보장/차수 추론은 검증 기록·출하 검사 뒤, log/dashboard 등 첫 영속 변경
         # **전**에 끝낸다(MF-b). 구 task backfill 실패 시 외부 상태는 아직 무접촉이라 재시도해도
         # log 중복이 생기지 않는다. dry-run은 state를 만들지 않되 기존 state에서 같은 추론을 한다.
         if not dry_run and owns_task_state:
@@ -870,6 +747,7 @@ class PmHandoff:
                         session=log_session_tag,
                         task=task,
                         dirty_ack_note=dirty_ack_note,
+                        verify_line=verify_line,
                     )
                 )
             else:
@@ -881,6 +759,7 @@ class PmHandoff:
                     session=log_session_tag,
                     task=task,
                     dirty_ack_note=dirty_ack_note,
+                    verify_line=verify_line,
                 )
         except handoff_text.DirtyAckStampError as exc:
             print(
@@ -1075,7 +954,7 @@ class PmHandoff:
         print("\n[7/7] PM 이 손으로 할 남은 일:")
         print(
             "  [ ] log/current.md handoff entry 본문 채우기 — lean 3섹션"
-            "(읽기범위·메타학습·다음intent)+회귀/incident(회귀 1줄 baseline). "
+            "(읽기범위·메타학습·다음intent)+회귀/incident(검증 줄은 엔진이 적었다). "
             "board/git/log 대량 재열거 금지("
             f"{lease_store._runtime_skill_entry('pm-bootstrap')} 라이브)."
         )
@@ -1192,11 +1071,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--no-pytest",
-        action="store_true",
-        help="회귀 측정 skip (기본 측정·대화형 경로).",
-    )
-    parser.add_argument(
         "--ack-dirty",
         metavar="사유",
         default=None,
@@ -1279,7 +1153,6 @@ def _main(home, argv: list[str] | None=None, *, identity_resolver=None) -> int:
     return handoff.run(
         task,
         dry_run=args.dry_run,
-        skip_pytest=args.no_pytest,
         ack_dirty=args.ack_dirty,
         auto_trigger=args.auto_trigger,
         user_ack=args.user_ack,

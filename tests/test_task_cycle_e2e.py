@@ -173,7 +173,7 @@ def _make_bootstrap(bootstrap_mod, wp, tmp_path, *, monkeypatch):
     pm_state_file.write_text("", encoding="utf-8")
     bind_pool(monkeypatch, wp)
     bind_board(monkeypatch, _FakeBoard())
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(wp.REPO), run_board_fn=_fake_board_fn, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨')), run_git_fn=_fake_git_fn, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file, board_dir=tmp_path / 'noboard')
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(wp.REPO), run_board_fn=_fake_board_fn, run_git_fn=_fake_git_fn, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file, board_dir=tmp_path / 'noboard')
 
 
 _PROMPT_MARKER = "## 다음 PM 세션 부트스트랩 프롬프트 (템플릿)"
@@ -325,17 +325,12 @@ def test_task_cycle_create_incorporate_work_handoff_resume(tmp_path, monkeypatch
     playbook.write_text(_TRIGGER_PLAYBOOK, encoding='utf-8')
     log_file = tmp_path / 'hf_current.md'
     dashboard_file = tmp_path / 'dashboard.md'
-    handoff = None
-    regressed_slots: list[str] = []
-    def _fake_pytest():
-        regressed_slots.append(handoff._regression_slot)
-        return (0, '1 passed in 0.01s\n')
     bind_pool(monkeypatch, wp)
-    handoff = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=_fake_pytest, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, dashboard_file=dashboard_file)
-    rc = handoff.run(task, dry_run=False, user_ack='cyc', skip_pytest=False)
+    handoff = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook, dashboard_file=dashboard_file)
+    rc = handoff.run(task, dry_run=False, user_ack='cyc')
     assert rc == 0, '핸드오프 실패'
     out3 = capsys.readouterr().out
-    assert regressed_slots == ['work/app_1'], f'변경 슬롯만 회귀 위반(ⓑB) — 회귀 슬롯={regressed_slots} (app_1 만이어야)'
+    assert '· work/app_1 검증:' in out3 and '· work/app_2 검증:' not in out3, '변경 슬롯만 검증 기록 위반(ⓑB) — app_1 만이어야'
     assert 'work/app_2' in out3 and '변경 흔적 없음' in out3, '무변경 슬롯 skip 사유 surface 없음'
     leases = {l.slot: l for l in pool_store.list_leases(pm_paths.home_at(wp.REPO))}
     assert leases['work/app_1'].git['head'] == head_after, 'app_1 git 상태 재기록 미갱신(퇴장 git 상태 재기록 누락)'

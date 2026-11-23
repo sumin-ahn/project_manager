@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 from pm_engine.infra import pm_paths
 from pm_engine.infra import pool_store
+from pm_engine.domain import worktree_records
 
 from pm_engine.infra import areas_store
 
@@ -254,6 +255,15 @@ class _Pool:
     def find_task_strict(self, value):
         return self.find_task(value)
 
+    def read_lease_strict(self, slot):
+        """실 대여 행 모양 — 검증 값 해소(`verification.resolve`)가 `slot`·`repo`·`verify` 를 읽는다."""
+        return _held_lease(slot)
+
+
+def _held_lease(slot: str) -> worktree_records.Lease:
+    return worktree_records.Lease(slot=slot, repo=_Pool._repo_of(slot), session="mytask",
+                                  started="t", state="leased")
+
 
 class _OldPool(_Pool):
     """기록↔live 판정 결과가 없는 풀. 일치 검사가 None 결과를 '미상'으로 표기함을 본다."""
@@ -289,7 +299,12 @@ def _make(bootstrap, tmp_path, *, board, worktree_pool=None, monkeypatch):
 
     bind_pool(monkeypatch, worktree_pool)
     bind_board(monkeypatch, board)
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 호출 안 됨')), run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
+    held = list(getattr(worktree_pool, "_task_slots", ()))
+    if held:
+        # 보유 슬롯 대여 행 — 검증 대상 판정(`tree_target`)이 실제 대여 기록을 읽는다.
+        with pool_store._lease_lock(pm_paths.home_at(tmp_path)):
+            pool_store._write_records(pm_paths.home_at(tmp_path), [_held_lease(slot) for slot in held])
+    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_git_fn=fake_git, log_file=log_file, areas_file=areas_file, pm_state_file=pm_state_file)
 
 
 # ── 1. 엔진 대상 저장소 (무조건·task 바인딩보다 먼저) ────────────────────────────

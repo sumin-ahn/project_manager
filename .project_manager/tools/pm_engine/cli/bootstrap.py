@@ -29,6 +29,11 @@ from pm_engine.app import bootstrap_history
 from pm_engine.cli import bootstrap_report
 from pm_engine.app import bootstrap_slots
 from pm_engine.cli import bootstrap_card
+from pm_engine.app import regression
+from pm_engine.app import verification
+from pm_engine.domain import verify_rules
+from pm_engine.domain import handoff_text
+from pm_engine.infra import areas_store
 from pm_engine.infra import clock
 
 GIT_NETWORK_TIMEOUT = 20
@@ -46,7 +51,6 @@ class PmBootstrap:
         home,
         *,
         run_board_fn: Callable[[list[str]], tuple[int, str]] | None = None,
-        run_pytest_fn: Callable[[], tuple[int, str]] | None = None,
         run_git_fn: Callable[[list[str]], tuple[int, str]] | None = None,
         log_file: Path = None,
         board_py: Path = None,
@@ -80,31 +84,27 @@ class PmBootstrap:
         )
         self._venv_python = venv_python
         self._run_board_fn = run_board_fn or self._default_run_board
-        self._run_pytest_fn = run_pytest_fn or self._default_run_pytest
         self._run_git_fn = run_git_fn or self._default_run_git
         self._task_name: str | None = None
         self._task_pm_state_file: Path | None = None
         self._task_workspace_slots: tuple[str, ...] = ()
-        self._task_collection_slot: str | None = None
 
     def _worktree_cwd(self, slot: str | None = None) -> str:
-        """git/pytest 를 돌릴 작업 디렉토리를 해소한다 (분리된 PM 홈+worktree 모델).
+        """git 을 돌릴 작업 디렉토리를 해소한다 (분리된 PM 홈+worktree 모델).
 
-        자기분리토폴로지: 코드/tests=worktree·board/wiki=PM 홈. 분리된 PM
-        홈 루트에서 bootstrap 을 돌리면 그 자리엔 코드/tests 가 없으므로, git dump·pytest
-        회귀는 활성 worktree 슬롯 cwd 에서 돌아야 한다. 이 함수가 그 경로를 해소한다.
+        자기분리토폴로지: 코드=worktree·board/wiki=PM 홈. 분리된 PM 홈 루트에서 bootstrap 을
+        돌리면 그 자리엔 코드가 없으므로, git dump 는 활성 worktree 슬롯 cwd 에서 돌아야 한다.
+        이 함수가 그 경로를 해소한다.
         (board 러너는 홈 소유라 이 경로를 쓰지 않는다 — `_default_run_board` 는 REPO 고정.)
 
         해소 순서:
           - `slot`(순회 중인 task 보유 슬롯) 이 있으면 `REPO / slot`,
-          - 없으면 현재 순회 슬롯 또는 task 보유 슬롯의 정렬 첫 항목,
+          - 없으면 task 보유 슬롯의 정렬 첫 항목,
           - task 보유 슬롯이 0개면 `REPO` (전역 슬롯 자동해소 **금지** — 남의 슬롯을 고를 수 있다).
         """
         if slot:
             return str(self._home.root / slot)
-        task_slot = self._task_collection_slot
-        if task_slot is None and self._task_workspace_slots:
-            task_slot = self._task_workspace_slots[0]
+        task_slot = self._task_workspace_slots[0] if self._task_workspace_slots else None
         return str(self._home.root / task_slot) if task_slot else str(self._home.root)
 
     def _pm_state_display_path(self) -> str:
@@ -125,17 +125,6 @@ class PmBootstrap:
             encoding="utf-8",
             errors="replace",
             cwd=str(self._home.root),
-        )
-        return (result.returncode, result.stdout + result.stderr)
-
-    def _default_run_pytest(self) -> tuple[int, str]:
-        result = subprocess.run(
-            [str(self._venv_python), "-m", "pytest", "tests/", "-q"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=self._worktree_cwd(),
         )
         return (result.returncode, result.stdout + result.stderr)
 
@@ -219,62 +208,39 @@ class PmBootstrap:
             "lint_blocking_output": lint_output,
         }
 
-    def _collect_pytest(self) -> dict | None:
-        """pytest 회귀를 실행하고 결과를 반환한다.
+    def _collect_verify(self, leases) -> dict:
+        """검증 표시 — 정하지 않은 저장소와 보유 슬롯마다 적용 값·최근 기록 상태. 실행하지 않는다.
 
-        default 는 skip — 호출자가 with_pytest=True 일 때만 호출한다.
-        실패 시 sys.exit(1).
+        저장소 값의 표기 오류와 슬롯 해소 오류는 잡지 않는다(부트스트랩이 멈춘다).
         """
-        rc, output = self._run_pytest_fn()
-        parsed = bootstrap_rules.parse_pytest_counts(output)
-        if parsed is None:
-            print(f"[중단] pytest 출력 파싱 실패 (rc={rc}):\n{output}", file=sys.stderr)
-            sys.exit(1)
-        passed, total = parsed
-        if rc != 0 or passed != total:
-            scope = (
-                f" (slot={self._task_collection_slot})"
-                if self._task_collection_slot is not None
-                else ""
-            )
-            print(
-                f"[중단] pytest 회귀 실패{scope} — rc={rc}, passed={passed}, failed={total - passed}, total={total}:\n{output}",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
-        return {"passed": passed, "total": total, "output": output}
-
-    def _collect_pytest_for_scope(self) -> dict | None:
-        """현재 정체성의 pytest를 수집한다 — task 모드면 보유 작업공간 전수.
-
-        task 보유 슬롯 각각에서 회귀를 실행해 합산하고, 0개면 PM 홈 tests 로 조용히 빠지지 않고
-        fail-loud 한다. bootstrap 기본은 회귀 skip 이라 신규 task(작업공간 0개) 생성 자체는 정상이다.
-        """
-        slots = list(self._task_workspace_slots)
-        if not slots:
-            print(
-                f"[중단] task {self._task_name!r} 보유 작업공간이 0개라 --with-pytest 대상을 해소할 수 없습니다 — `{bootstrap_card._runtime_skill_entry('pm-env')} alloc <repo> --task <task>`으로 작업공간을 대여한 뒤 다시 실행하세요. 전역 auto-slot으로 대체하지 않습니다.",
-                file=sys.stderr,
-            )
-            raise SystemExit(1)
-        results: list[dict] = []
-        try:
-            for task_slot in slots:
-                self._task_collection_slot = task_slot
-                self._require_task_slot_ownership(task_slot, "pytest 실행")
-                result = self._collect_pytest()
-                result["slot"] = task_slot
-                results.append(result)
-        finally:
-            self._task_collection_slot = None
-        return {
-            "passed": sum((result["passed"] for result in results)),
-            "total": sum((result["total"] for result in results)),
-            "output": "\n".join(
-                (f"[{result['slot']}]\n{result['output']}" for result in results)
-            ),
-            "scopes": [result["slot"] for result in results],
-        }
+        _header, rows = areas_store._parse_areas(self._home)
+        unset: list[str] = []
+        for row in rows:
+            repo = row.get("repo", "")
+            try:
+                value = verify_rules.parse(row.get("verify"), layer=verify_rules.LAYER_REPO)
+            except verify_rules.VerifyNotationError as exc:
+                raise exc.with_target(repo) from exc
+            if value is None:
+                unset.append(repo)
+        slots = []
+        for lease in sorted(leases, key=lambda x: getattr(x, "slot", "")):
+            judged = regression.tree_verification(self._home, str(pm_paths.slot_path(self._home, lease.slot)))
+            repo, _slot = judged.target
+            command = regression.applied_command(judged.resolved)
+            record = (regression.slot_record_state(
+                self._home, identity_args.Workspace(lease.slot, repo, self._task_name), command)
+                if command is not None else None)
+            value = judged.resolved.value
+            slots.append({
+                "slot": lease.slot, "repo": repo,
+                "value": None if value is None else verify_rules.render(value),
+                "source": judged.resolved.source,
+                "record": None if record is None else {
+                    "state": record.state, "rc": record.rc, "reason": record.reason},
+                "text": handoff_text.verify_state_text(judged.resolved, record),
+            })
+        return {"unset_repos": unset, "slots": slots}
 
     def _collect_git(self) -> dict:
         """git 브랜치·최근 3 commit·working tree 상태를 수집한다.
@@ -722,15 +688,12 @@ class PmBootstrap:
         *,
         task: str,
         output_json: bool = False,
-        with_pytest: bool = False,
         force: bool = False,
     ) -> int:
         """부트스트랩 정보를 수집해 출력한다.
 
         task:        세션 정체성이다. 보유 작업 폴더 집합은 `pool_store.slots_for_task` 로
                      자동 수령하고, 슬롯 대여·편입은 pm-config alloc/worktree add 가 한다.
-        with_pytest: True 면 pytest 회귀 실행, False (default) 면 skip.
-                     default skip 인 이유는 모듈 docstring 참조.
         force:       열린 기록(종료 기록 없이 남은 task)을 이어받겠다는 **사용자 응답**. 기본
                      False — 자동 승낙 값(환경변수·설정 키·기본 True 인자)은 없다.
 
@@ -762,7 +725,11 @@ class PmBootstrap:
                 bootstrap_slots._reconcile_protected_sidecar(self._home, repo_name)
         freshness = self._collect_freshness()
         board = self._collect_board()
-        pytest_result = self._collect_pytest_for_scope() if with_pytest else None
+        try:
+            verify = self._collect_verify(task_slot_leases)
+        except (verification.VerifyTargetError, verify_rules.VerifyNotationError) as exc:
+            print(f"[중단] {exc}", file=sys.stderr)
+            return 1
         git = self._collect_git()
         if self._task_name is not None:
             git["task_cwd_slot"] = (
@@ -779,7 +746,7 @@ class PmBootstrap:
         if output_json:
             data = bootstrap_report._build_json(
                 board,
-                pytest_result,
+                verify,
                 git,
                 log_entry,
                 timestamp,
@@ -797,7 +764,7 @@ class PmBootstrap:
         else:
             markdown = bootstrap_report._build_markdown(
                 board,
-                pytest_result,
+                verify,
                 git,
                 log_entry,
                 timestamp,
@@ -1170,11 +1137,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="열린 기록(종료 기록 없이 남은 task)을 이어받는다 — 사용자 응답 자리다. 기본은 거부이고 자동 승낙 값은 없다.",
     )
-    parser.add_argument(
-        "--with-pytest",
-        action="store_true",
-        help="pytest 회귀 측정 opt-in (default skip — handoff entry 가 숫자를 기록한다고 가정).",
-    )
     return parser
 
 
@@ -1189,7 +1151,6 @@ def _main(home, argv: list[str] | None = None) -> int:
     bootstrap = PmBootstrap(home)
     return bootstrap.run(
         output_json=args.output_json,
-        with_pytest=args.with_pytest,
         task=args.task,
         force=args.force,
     )

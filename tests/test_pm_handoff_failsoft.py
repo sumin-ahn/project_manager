@@ -89,7 +89,7 @@ def _make_handoff_missing_state(handoff, tmp_path: Path):
     missing_state = tmp_path / 'does_not_exist' / 'pm_state.md'
     log_file.write_text('# log\n', encoding='utf-8')
     playbook_file.write_text('# pm_playbook (no marker)\n', encoding='utf-8')
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('skip_pytest 인데 pytest 호출')), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook_file, pm_state_file=missing_state)
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook_file, pm_state_file=missing_state)
     return (inst, log_file, missing_state)
 
 
@@ -158,7 +158,7 @@ def _bare_handoff(handoff, tmp_path: Path):
     log_file.write_text('# log\n', encoding='utf-8')
     playbook = tmp_path / 'pm_playbook.md'
     playbook.write_text('# pm_playbook\n', encoding='utf-8')
-    return (pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('guard 전에 pytest 호출 안 됨')), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook), log_file)
+    return (pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook), log_file)
 
 
 
@@ -182,7 +182,7 @@ def _bare_handoff_capturing_cwd(handoff, tmp_path: Path):
     def _capture_pytest():
         captured['cwd'] = slot_resolution._regression_cwd(pm_paths.home_at(home.root), inst._worktree_slot)
         return (0, '1 passed in 0.01s')
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=_capture_pytest, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook)
     return (inst, log_file, captured)
 
 
@@ -217,7 +217,7 @@ def _make_handoff_with_state(handoff, tmp_path: Path, state_text: str, *, monkey
     playbook_file.write_text('# pm_playbook (no marker)\n', encoding='utf-8')
     pm_state.write_text(state_text, encoding='utf-8')
     bind_pool(monkeypatch, _TaskPool())
-    inst = pm_engine.cli.handoff.PmHandoff(home, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('skip_pytest 인데 pytest 호출')), run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook_file, pm_state_file=pm_state)
+    inst = pm_engine.cli.handoff.PmHandoff(home, run_git_fn=lambda args: (0, ''), log_file=log_file, pm_playbook_file=playbook_file, pm_state_file=pm_state)
     return (inst, log_file, pm_state)
 
 
@@ -239,7 +239,7 @@ def test_run_failsoft_skips_step3_when_anchor_absent(handoff, monkeypatch, tmp_p
     inst, _, pm_state = _make_handoff_with_state(handoff, tmp_path, _PM_STATE_NO_MARKER, monkeypatch=monkeypatch)
     before = pm_state.read_text(encoding="utf-8")
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0  # fail-soft — 전체 핸드오프가 죽지 않는다.
     err = capsys.readouterr().err
@@ -253,7 +253,7 @@ def test_run_failsoft_continues_remaining_steps_when_anchor_absent(handoff, monk
     """step3 스킵 이후에도 나머지 단계(log entry append·완료 메시지)는 진행한다."""
     inst, log_file, _ = _make_handoff_with_state(handoff, tmp_path, _PM_STATE_NO_MARKER, monkeypatch=monkeypatch)
 
-    rc = _run_handoff(inst, dry_run=False, skip_pytest=True)
+    rc = _run_handoff(inst, dry_run=False)
 
     assert rc == 0
     # step 2: log/current.md handoff entry skeleton 이 실제 append 됐다.

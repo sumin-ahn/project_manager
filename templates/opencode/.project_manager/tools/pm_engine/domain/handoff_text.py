@@ -1,12 +1,12 @@
-"""핸드오프 기록과 회귀 판정 텍스트."""
+"""핸드오프 기록 텍스트와 검증 상태 글."""
 from __future__ import annotations
 
 import datetime
 import fnmatch
 from pm_engine.domain import identity_args
-from pm_engine.domain import pytest_report
 import re
 from pm_engine.domain import session_history
+from pm_engine.domain import verify_rules
 
 
 UNFINISHED_RAW_DISPLAY_LIMIT = 5
@@ -293,7 +293,8 @@ HANDOFF_LOG_SKELETON_TEMPLATE = """\
 - 이 세션 기록 entries:{entries}
 - 메타 학습: <PM 손 — ticket 상태에서 도출 불가한 교훈만. 없으면 "없음".>
 - pending user intent: {pending_intent}
-{dirty_ack_line}- 회귀/incident: <PM 손 — 회귀 "N passed / 상태" 1줄(green 도 — baseline) + 비-자명 incident. (회귀는 1줄 load-bearing 이라 항상 적음 — board/git/log 대량 재열거만 금지.)>
+{verify_line}
+{dirty_ack_line}- 회귀/incident: <PM 손 — 검증 줄로 알 수 없는 사정(red 원인 등)과 비-자명 incident. 없으면 "없음". (board/git/log 대량 재열거 금지.)>
 """
 
 
@@ -363,6 +364,8 @@ def build_handoff_log_skeleton(
     log_text: str = "",
     task: str | None = None,
     dirty_ack_note: str | None = None,
+    *,
+    verify_line: str,
 ) -> str:
     """log/current.md 에 append 할 handoff entry skeleton 을 반환한다.
 
@@ -370,7 +373,8 @@ def build_handoff_log_skeleton(
     session 주입 시(정체성 태그 `task:<task>`) 헤더 차수 뒤에 `({session})` 태그를 박는다 —
     task 시퀀스의 감사 단서(이벤트 메타·상태 저장 아님). 미지정이면 태그를 생략한다.
     dirty_ack_note 주입 시(dirty-tree 통과 조건 override) ack 사유 줄을 추가한다 — 미지정이면
-    줄 생략(clean 핸드오프는 현행 스키마 byte-호환).
+    줄 생략(clean 핸드오프는 현행 스키마 byte-호환). verify_line 은 엔진이 쓰는 검증 줄
+    (`verify_entry_line` 결과)이고 `pending user intent` 줄 다음에 들어간다.
     """
     if date is None:
         date = datetime.date.today().isoformat()
@@ -383,6 +387,7 @@ def build_handoff_log_skeleton(
         session_tag=_session_tag(session),
         entries=_session_entries_text(entries, boundary_unresolved),
         pending_intent=PENDING_INTENT_PLACEHOLDER,
+        verify_line=verify_line,
         dirty_ack_line=_dirty_ack_line(dirty_ack_note),
     )
 
@@ -428,6 +433,7 @@ def _prepare_handoff_log_change(
     session: str | None,
     task: str | None,
     dirty_ack_note: str | None = None,
+    verify_line: str,
 ) -> tuple[bool, str, str, str | None]:
     """handoff log 변경 계획을 만든다.
 
@@ -436,8 +442,8 @@ def _prepare_handoff_log_change(
     handoff 차수가 이번 차수와 같을 때만 갱신한다. 헤더 차수 파싱 실패나 기계 구획 경계
     모호(marker 0/2+)는 현행 append로 보수적으로 대신하며 warning 한 줄을 돌려준다.
 
-    dirty_ack_note 는 신규 entry(append) skeleton 에만 박힌다 — 같은-세션 갱신 모드는 기계
-    소유 구획('이 세션 기록 entries')만 건드리는 byte-멱등 경로라 본문 줄을 새로 끼우지 않는다.
+    같은-세션 갱신 모드는 기계 소유 자리('이 세션 기록 entries' 구획, 검증 줄, dirty-tree ack 줄)만
+    건드린다. 검증 줄은 그 시점 상태로 교체한다(`upsert_verify_line`).
     """
     normalized_num = _normalize_session_num(session_num)
     candidates = [
@@ -505,6 +511,8 @@ def _prepare_handoff_log_change(
             # ack 사유는 기존 entry 안에서 **기계 소유 줄 하나**로 멱등 upsert 한다 — 재실행이
             # 줄을 쌓지 않고, 적어 둘 자리가 없으면 DirtyAckStampError 로 fail-loud(무접촉 상태에서
             # 발생 — 이 함수는 계획만 만들고 write 는 호출부가 뒤에 한다).
+            # 검증 줄도 기계 소유 줄이다 — 재실행 때 그 시점 기록 상태로 교체한다.
+            new_entry_text = upsert_verify_line(new_entry_text, verify_line, block_newline)
             if dirty_ack_note:
                 new_entry_text = upsert_dirty_ack_line(
                     new_entry_text, dirty_ack_note, block_newline
@@ -512,7 +520,7 @@ def _prepare_handoff_log_change(
             updated = (
                 log_text[:target.start()] + new_entry_text + log_text[entry_end:]
             )
-            return True, updated, refreshed_block, None
+            return True, updated, refreshed_block + "\n" + verify_line, None
         warning = (
             "같은-세션 판정 실패 — 기존 handoff의 '이 세션 기록 entries' 구획 경계가 "
             f"모호함(marker {len(blocks)}개); 보수적으로 새 entry를 append합니다 "
@@ -526,6 +534,7 @@ def _prepare_handoff_log_change(
         log_text=log_text,
         task=task,
         dirty_ack_note=dirty_ack_note,
+        verify_line=verify_line,
     )
     return False, "\n" + skeleton, skeleton, warning
 
@@ -737,61 +746,53 @@ def update_session_window(
     return new_pm_state_text
 
 
-def is_pytest_green(output: str, returncode: int = 0) -> bool:
-    """pytest -q 출력이 green (passed 존재, failed 없음) 이면 True.
+VERIFY_ENTRY_LABEL = "- 검증"
+_VERIFY_LINE_RE = re.compile(
+    r"^" + re.escape(VERIFY_ENTRY_LABEL) + r":[^\r\n]*(?P<cr>\r?)$", re.MULTILINE
+)
+_VERIFY_SOURCE_LABELS = {verify_rules.LAYER_SLOT: "슬롯", verify_rules.LAYER_REPO: "저장소"}
 
-    passed/failed 는 **요약행 안에서만** 읽는다 — 캡처 로그의 `1 failed` 로 green 회귀를
-    red 로 뒤집지 않는다.
+
+def verify_state_text(resolved, record) -> str:
+    """슬롯 하나의 검증 상태 한 마디 — 핸드오프 기록·부트스트랩 출력이 같은 글을 쓴다.
+
+    `resolved` 는 적용 값(`verify_rules.Resolved`), `record` 는 명령 실행일 때의 최근 기록 판정
+    (`regression.SlotRecord`, 그 밖은 None)이다.
     """
-    if returncode != 0:
-        return False
-    line = pytest_report._pytest_summary_line(output)
-    if line is None:
-        return False
-    if pytest_report._pytest_outcome_count(line, "failed") is not None:
-        return False
-    return pytest_report._pytest_outcome_count(line, "passed") is not None
+    value = resolved.value
+    if value is None:
+        return "정하지 않음"
+    source = _VERIFY_SOURCE_LABELS[resolved.source]
+    if value.method == verify_rules.METHOD_NONE:
+        return f"없음 (출처: {source})"
+    if record.state == "green":
+        state = f"green @ {record.head[:8]}"
+    elif record.state == "red":
+        state = f"red (rc={record.rc}) @ {record.head[:8]}"
+    elif record.state == "stale":
+        state = f"stale({record.reason})"
+    else:
+        state = "기록 없음"
+    return f"`{value.command}` (출처: {source}) {state}"
 
 
-def parse_pytest_summary(output: str) -> str:
-    """pytest -q 출력에서 요약 라인을 추출한다 (`N passed` 부터 줄 끝까지).
-
-    요약행이 없으면 현행대로 출력 꼬리 200자, 출력이 비면 빈 문자열.
-    """
-    summary = pytest_report._pytest_summary_tail(output)
-    if summary is not None:
-        return summary
-    return output.strip()[-200:] if output.strip() else ""
+def verify_entry_line(items: list[tuple[str, str]], note: str | None = None) -> str:
+    """handoff entry 의 검증 줄 — `- 검증: <슬롯> <상태>; …` (슬롯이 없으면 사유 `note`)."""
+    if not items:
+        return f"{VERIFY_ENTRY_LABEL}: {note}"
+    return f"{VERIFY_ENTRY_LABEL}: " + "; ".join(f"{slot} {text}" for slot, text in items)
 
 
-_PYTEST_CHECK_TOKEN = "pytest"
-
-
-_DEFAULT_CHECK_LABEL = "pytest tests/ -q -n auto"
-
-
-def _check_is_pytest(check_cmd: str | None) -> bool:
-    """해소된 회귀 명령이 pytest 스위트면 True.
-
-    `None`(해소 실패) = 프레임워크 자기 회귀 기본값 = venv pytest argv 이므로 True.
-    """
-    return check_cmd is None or _PYTEST_CHECK_TOKEN in check_cmd
-
-
-def _check_label(check_cmd: str | None) -> str:
-    """회귀 통과 조건을 사람이 읽는 한 줄로 (안내 출력용)."""
-    return check_cmd if check_cmd else _DEFAULT_CHECK_LABEL
-
-
-def _regression_is_green(output: str, returncode: int, check_cmd: str | None) -> bool:
-    """회귀가 green 이면 True — 판정 기준은 통과 조건 종류가 정한다(`_check_is_pytest`).
-
-    - pytest 통과 조건 — 기존 요약행 판정(`is_pytest_green`) 100% 불변.
-    - 비-pytest 통과 조건 — exit code 0 만 green(요약행 개념이 없다).
-    """
-    if _check_is_pytest(check_cmd):
-        return is_pytest_green(output, returncode)
-    return returncode == 0
+def upsert_verify_line(entry_text: str, line: str, newline: str = "\n") -> str:
+    """기존 handoff entry 의 검증 줄을 교체하거나(있으면) `- 회귀/incident:` 앞에 넣는다(멱등)."""
+    existing = _VERIFY_LINE_RE.search(entry_text)
+    if existing is not None:
+        return entry_text[:existing.start()] + line + existing.group("cr") + entry_text[existing.end():]
+    marker = _INCIDENT_LINE_RE.search(entry_text)
+    if marker is not None:
+        return entry_text[:marker.start()] + line + newline + entry_text[marker.start():]
+    suffix = "" if entry_text.endswith(("\n", "\r")) else newline
+    return entry_text + suffix + line + newline
 
 
 _PENDING_PUSH_BASELINE_REFS = ("@{upstream}", "origin/main")

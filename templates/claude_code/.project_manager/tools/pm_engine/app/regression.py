@@ -1,8 +1,9 @@
 """회귀 기록의 대상 트리 판정과 기록 일치 판정 (층: app).
 
 대상 트리의 검증 값 해소(`app.verification`)를 회귀 기록에 잇고, 기록 일치 판정(같은 트리·HEAD·명령의
-green), 슬롯별 회귀 상태 판정, 릴리즈 플랫폼 칸 실행과 라이브 시험 기록 판정을 소유한다. 옛 해소
-함수(`_test_cmd`·`_resolve_check_cmd`)는 아직 다른 소비 자리가 부르므로 남는다.
+green), 슬롯별 회귀 상태 판정(핸드오프·부트스트랩이 읽는 `slot_record_state` 포함), 릴리즈 플랫폼 칸
+실행과 라이브 시험 기록 판정을 소유한다. 옛 해소 함수 가운데 `_test_cmd` 는 보호 훅 해소(1-6)가 부르고,
+`_resolve_check_cmd` 는 부르는 자리가 없다. 둘 다 1-9 가 지운다.
 """
 from __future__ import annotations
 
@@ -542,6 +543,61 @@ def _regression_slot_state(home, workspace: identity_args.Workspace, command: st
     return _SlotRegressionState("green", data.get("rc"))
 
 
+class SlotRecord(NamedTuple):
+    """슬롯 하나의 최근 회귀 기록 판정 — 상태(green·red·stale·missing), 기록 rc, stale 사유, 지금 HEAD."""
+    state: str
+    rc: int | str | None
+    reason: str | None
+    head: str | None
+
+
+_RECORD_UNREADABLE = object()
+
+
+def _read_core_record(flag: Path):
+    """기록 파일 하나 — 없으면 None, JSON 객체로 읽히지 않으면 `_RECORD_UNREADABLE`."""
+    try:
+        data = json.loads(fs.read_text_shared(flag, encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (json.JSONDecodeError, UnicodeError):
+        return _RECORD_UNREADABLE
+    return data if isinstance(data, dict) else _RECORD_UNREADABLE
+
+
+def slot_record_state(home, workspace: identity_args.Workspace, command: str) -> SlotRecord:
+    """슬롯의 최근 회귀 기록을 읽어 판정한다. 명령은 실행하지 않는다(핸드오프·부트스트랩 표시용).
+
+    기록은 두 자리에 있다 — 단일 기록(`regression run --task`·`--cwd` 가 쓴다. conf_anchor 가 이 슬롯일 때만
+    이 슬롯 것)과 작업공간 기록(순회 실행이 쓴다). 둘 다 있으면 ts 가 늦은 것을 읽는다. 판정은 check 와 같은
+    `_core_record_stale`·`_core_record_green` 이다. 기록 파일이 JSON 객체로 읽히지 않으면 stale(판독 실패)이다.
+    """
+    tree = os.path.abspath(home.root / workspace.slot)
+    single_flag, mode = regression_store._resolve_regression_flag(home, tree)
+    if mode == regression_store._LG_BROKEN:
+        return SlotRecord("stale", None, "보호 훅 engine-root 기록 자리가 무효다", None)
+    single = _read_core_record(single_flag)
+    walked = _read_core_record(regression_store._regression_flag_for(
+        home, workspace.session, local_dir=single_flag.parent, workspace=workspace.slot))
+    if single is _RECORD_UNREADABLE or walked is _RECORD_UNREADABLE:
+        return SlotRecord("stale", None, "회귀 기록 판독 실패", None)
+    candidates: list[tuple[dict, str | None]] = []
+    if single is not None and single.get("conf_anchor") == tree:
+        candidates.append((single, None))
+    if walked is not None:
+        candidates.append((walked, workspace.session))
+    if not candidates:
+        return SlotRecord("missing", None, None, None)
+    data, session = max(candidates, key=lambda item: str(item[0].get("ts") or ""))
+    head = git._git_head_at(tree)
+    if not head:
+        return SlotRecord("stale", data.get("rc"), f"{tree} 의 HEAD 해소 실패", None)
+    reason = _core_record_stale(data, tree, head, command, session=session)
+    if reason is not None:
+        return SlotRecord("stale", data.get("rc"), reason, head)
+    return SlotRecord("green" if _core_record_green(data) else "red", data.get("rc"), None, head)
+
+
 def _slot_state_label(session: str, state: str, rc: int | str | None) -> str:
     """미검증 슬롯 라벨 — `<session>=<state>(rc=N)` (rc None 이면 상태만)."""
     if rc is None:
@@ -567,10 +623,6 @@ LIVE_TEST_RELEASE_PIN = 22  # `pytest -m release` 로 돌아야 하는 라이브
 # 실재하는데도 도달하지 못하고 하드코딩 pytest 로 넘어간다. 그 구성(=`repo add` 의 기본 등록
 # 구성)에서 회귀는 **항상 red** 로 오판되고 핸드오프가 통째로 막힌다(→ `--no-pytest` 상시 우회
 # → 진짜 red 를 놓친다).
-#
-# 이 절이 해소 체인의 **단일 사본**이다 — `cli.handoff`·`cli.finish_record` 는 명시 `Home` 을 넘겨
-# `_resolve_check_cmd(home)` 를 직접 부른다. 해소 함수가 한 도구에만
-# 있던 미러 이탈이 이 결함의 절반이었다.
 
 def _active_repo_name(home) -> str | None:
     """활성 repo 명 — 등록 repo 가 정확히 1개일 때만 그것.

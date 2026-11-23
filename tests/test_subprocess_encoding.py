@@ -7,7 +7,7 @@
 검증 항목:
   - additional_reviewer: git diff 캡처 + 리뷰어 호출이 encoding="utf-8", errors="replace".
   - pm_import: 하니스 runner + board init 캡처가 encoding 명시.
-  - ticket_finish / pm_handoff: _default_run_pytest/board/git 가 encoding 명시.
+  - ticket_finish / pm_handoff: board/git 가 encoding 명시.
   - bench_weight: _run_subprocess 캡처가 encoding 명시.
   - C5: pm_import {{PY}} 치환·local.conf py= 가 python_env._detect_py() 탐지값(플랫폼별
         python/python3)을 쓰고 bare "python3" 를 하드코딩하지 않는다.
@@ -216,9 +216,8 @@ def test_pm_handoff_default_runs_pass_utf8(pm_handoff, monkeypatch, tmp_path):
     rec = _Recorder()
     monkeypatch.setattr(pm_engine.cli.handoff.subprocess, "run", rec)
     handoff = pm_engine.cli.handoff.PmHandoff(home)
-    handoff._default_run_pytest()
     handoff._default_run_git(["status"])
-    assert len(rec.calls) == 2
+    assert len(rec.calls) == 1
     for kwargs in rec.calls:
         _assert_utf8(kwargs)
 

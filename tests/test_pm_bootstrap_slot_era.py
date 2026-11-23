@@ -15,12 +15,8 @@
 """
 from __future__ import annotations
 
-from pm_engine.cli import bootstrap as bootstrap_cli
-
 from pm_engine.infra import pm_paths
 
-
-from _pool_overrides import bind_board, bind_pool
 
 import importlib.util
 from pathlib import Path
@@ -121,26 +117,6 @@ class _EraPool:
     def slot_git_status(self, slot, *, git_runner=None):
         return {"slot": slot, "branch": self._branch, "head": "abc", "parent": self._parent,
                 "children": [], "stashes": 0, "submodules": [], "dirty": False}
-
-
-def _make_bootstrap(bootstrap, tmp_path, *, git_fn, worktree_pool, monkeypatch):
-    """시대차 run() 통합 픽스처 — board/log/pm_state/areas hermetic, git 은 주입 git_fn."""
-    log_file = tmp_path / "current.md"
-    log_file.write_text("# log\n", encoding="utf-8")
-    areas_file = tmp_path / "areas.md"
-    areas_file.write_text("| repo | prefix |\n|---|---|\n| A | A |\n", encoding="utf-8")
-    pm_state_file = tmp_path / "pm_state.md"
-    pm_state_file.write_text("", encoding="utf-8")
-    board_dir = tmp_path / "board"  # 미생성 → board rider None(시대차와 무관)
-
-    def fake_board(args):
-        if args[:1] == ["lint"]:
-            return 0, "✓ no lint issues\n"
-        return 0, "  [open   ] T-0001  x  pm  tag\n"
-
-    bind_pool(monkeypatch, worktree_pool)
-    bind_board(monkeypatch, _EraBoard())
-    return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=fake_board, run_pytest_fn=lambda: (_ for _ in ()).throw(AssertionError('pytest 미호출')), run_git_fn=git_fn, log_file=log_file, areas_file=areas_file, board_dir=board_dir, pm_state_file=pm_state_file)
 
 
 def _era_git_fn(bootstrap, *, fetch_rc=0):
