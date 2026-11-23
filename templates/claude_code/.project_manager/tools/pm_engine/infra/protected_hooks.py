@@ -16,11 +16,10 @@ from pm_engine.infra import fs, git, pm_paths
 # 검사를 받는다. **회사 repo 서버/사용자 클론 무변경** — client-side·우리 bare 미러 config 1줄만.
 #
 # 훅은 *generic* 이다 — 보호목록은 `protected`, repo 종류별 증거 계약은
-# `gate-contract` sidecar에서 읽는다. 계약 파일의 1행은 mode(release/self-test),
-# 2행은 self-test 명령이며 둘은 하나의 원자 교체로 갈린다. 따라서
-# 재설치 중 push가 겹쳐도 서로 다른 버전의 mode/command가 결합하지 않는다.
-# 설치(install_protected_hook)가 sidecar를 채우며, 훅 본문 자체는 repo 무관하게
-# 동일하다. POSIX sh — Windows git 번들 sh 로도 동작.
+# `gate-contract` sidecar에서 읽는다. 계약 파일은 mode(release/self-test) 한 줄이다.
+# 검증 명령은 계약에 적지 않는다 — self-test 는 PM 홈 엔진의 회귀 판정이 그 트리의 검증 값
+# (슬롯 → 저장소)을 해소한다. 설치(install_protected_hook)가 sidecar를 채우며, 훅 본문 자체는
+# repo 무관하게 동일하다. POSIX sh — Windows git 번들 sh 로도 동작.
 #
 # 로직: stdin 의 `<localref> <localsha> <remoteref> <remotesha>` 줄들(=이 push 의 모든 ref)을 순회한다.
 # pre-push 는 push 전체에 한 번 도는 all-or-nothing 검사라 **보호 ref 를 전부 검증**하고 하나라도
@@ -31,14 +30,15 @@ from pm_engine.infra import fs, git, pm_paths
 #     `PM_SKIP_LIVE_TEST=1`은 라이브-무관·긴급 변경 한정 우회다. 단 **미해소 must-fix 가 남았으면**
 #     그 우회의 대상이 아니다. 훅은 라이브 시험 기록 writer가 현행화한 `release-must-fix` 한 줄 표시만 읽고,
 #     `clear`가 명확할 때만 우회한다. 표시 부재·손상·읽기 실패는 남은 must-fix 가 미상이라 fail-closed다.
-#   - `self-test`: 현재 checkout HEAD=push SHA·clean을 고정한 뒤 계약의 repo 테스트
-#     명령을 실행한다. `PM_SKIP_SELF_TEST=1` + 빈 값이 아닌
+#   - `self-test`: 현재 checkout HEAD=push SHA·clean을 고정한 뒤 PM 홈 엔진의
+#     `board.py regression check --cwd <트리>` 를, rc≠0 이면 `regression run --cwd <트리>` 를
+#     부른다. 둘 다 rc≠0 이면 거부한다. `PM_SKIP_SELF_TEST=1` + 빈 값이 아닌
 #     `PM_SELF_TEST_BYPASS_REASON` 조합만 감사 로그를 남기고 우회한다.
 # 계약/mode 미해소·필요 자원 부재는 fail-closed다. 보호목록을 정상 해소한 뒤의
 # feature(비보호) 브랜치와 목록이 필요 없는 tag push는 통과(exit 0·PM_ALLOW/증거 검사 무관).
 #
-# 외부 명령 실패 방향: pre-push의 `cat`(보호목록 I/O 건전성), 비우회 self-test의 `git`·`sh`,
-# 우회 감사의 `tr`·`date`, release의 Python launcher·board.py는 모두 실패 시 거부한다.
+# 외부 명령 실패 방향: pre-push의 `cat`(보호목록 I/O 건전성), 비우회 self-test의 `git`,
+# 우회 감사의 `tr`·`date`, release·self-test의 Python launcher·board.py는 모두 실패 시 거부한다.
 # 우회 중 `git status`만 검증 결과가 아닌 보조 dirty telemetry라 실패를 `unknown`으로 명시 기록한다.
 # pre-commit의 `git` 판정 실패도 거부한다. 경로 계산은 셸 확장만 써 dirname/basename 의존이 없다.
 #
@@ -154,6 +154,58 @@ pm_unset_git_local_env() {
     unset _pm_git_local_env _pm_git_local_env_rc
 }
 
+# PM 홈 엔진(board.py)과 인터프리터를 1회 지연 해소한다 — release 의 라이브 시험 확인과 self-test 의
+# 검증 판정이 같은 코드를 쓴다. board.py 는 **PM 홈 엔진**에 있다 — 슬롯 worktree(회사/family
+# checkout)엔 PM 엔진 파일이 없으므로(회사 repo 무영향), 설치자가 훅 옆에 쓴 sidecar
+# `engine-root`(PM 홈 REPO 절대경로 1줄)에서 board.py 를 해소한다. live-test.json·regression.json 도
+# 그 PM 홈 .local 소유라 기록 위치와 일치. 인터프리터는 실행검증 대체 순서(python3->python->py·
+# WindowsApps 가짜 shim 회피) + Python 3.11 하한 검증(pm_engine.MIN_PYTHON).
+# 해소하지 못하면 1 을 돌려준다 — 호출부가 사유(pm_engine_unresolved_reason)와 함께 fail-closed 거부한다.
+pm_resolve_engine() {
+    [ "$resolved" = "1" ] && return 0
+    engine_root=""
+    [ -f "$engine_root_file" ] && IFS= read -r engine_root < "$engine_root_file"
+    if [ -n "$engine_root" ] && [ -f "$engine_root/.project_manager/tools/board.py" ]; then
+        board="$engine_root/.project_manager/tools/board.py"
+    fi
+    if [ -n "$engine_root" ] && [ -f "$engine_root/.project_manager/tools/python_floor.py" ]; then
+        python_floor="$engine_root/.project_manager/tools/python_floor.py"
+    fi
+    for _cand in python3 python py; do
+        if command -v "$_cand" >/dev/null 2>&1 &&
+                "$_cand" --version >/dev/null 2>&1 &&
+                [ -n "$python_floor" ]; then
+            probe_output=$("$_cand" "$python_floor" 2>&1)
+            probe_rc=$?
+            case "$probe_output" in
+                Python*) probe_version=${probe_output#Python } ;;
+                *) probe_version="확인 실패" ;;
+            esac
+            [ -z "$found_versions" ] || found_versions="$found_versions, "
+            found_versions="${found_versions}${_cand}=${probe_version}"
+            if [ "$probe_rc" -eq 0 ]; then
+                py="$_cand"
+                break
+            fi
+        fi
+    done
+    if [ -z "$board" ] || [ -z "$py" ]; then
+        return 1
+    fi
+    resolved=1
+    return 0
+}
+
+pm_engine_unresolved_reason() {
+    if [ -z "$board" ]; then
+        echo "  PM 엔진 board.py 를 못 찾았다 (engine-root sidecar='${engine_root}')." >&2
+    elif [ -z "$python_floor" ]; then
+        echo "  Python 하한 probe를 못 찾았다 (engine-root sidecar='${engine_root}')." >&2
+    else
+        echo "  Python 3.11+ 필요, 발견: ${found_versions:-없음}." >&2
+    fi
+}
+
 while read -r _local_ref local_sha remote_ref _remote_sha; do
     case "$remote_ref" in
         refs/heads/*) branch=${remote_ref#refs/heads/} ;;
@@ -184,12 +236,8 @@ $branch
 
     # 승인됨(PM_ALLOW=1) — repo 구성별 증거 계약. mode sidecar 부재/미해소는 추측 없이 거부한다.
     gate_mode=""
-    self_test_cmd=""
     if [ -f "$gate_contract_file" ]; then
-        {
-            IFS= read -r gate_mode
-            IFS= read -r self_test_cmd
-        } < "$gate_contract_file"
+        IFS= read -r gate_mode < "$gate_contract_file"
     fi
     case "$gate_mode" in
         release)
@@ -241,7 +289,7 @@ $branch
             fi
             ;;
         self-test)
-            # 채택자 전용 한정 우회는 증거 생성(명령 해소·HEAD pin·clean 검사)보다 앞선다.
+            # 채택자 전용 한정 우회는 증거 생성(HEAD pin·clean 검사·엔진 판정)보다 앞선다.
             # dirty는 거부 조건이 아니라 감사 메타데이터다. status 자체가 실패해도 우회는
             # 사용할 수 있어야 하므로 unknown을 기록한다. 반면 시각·사유·append는 누가 왜 언제
             # 우회했는지 남기는 감사 증거 자체라 하나라도 만들지 못하면 fail-closed한다.
@@ -307,15 +355,6 @@ $branch
                 echo "[pm 보호 가드] 채택자 자기 검증에 필요한 git 명령을 찾을 수 없어 보호 push 거부." >&2
                 exit 1
             fi
-            if [ -z "$self_test_cmd" ]; then
-                echo "[pm 보호 가드] 채택자 자기 검증 명령 미해소 — fail-closed 거부." >&2
-                echo "  areas.md test_cmd 또는 PM 홈 local.conf test.cmd를 설정하고 훅을 재설치하라." >&2
-                exit 1
-            fi
-            if ! command -v sh >/dev/null 2>&1; then
-                echo "[pm 보호 가드] 채택자 자기 검증 명령을 실행할 sh를 찾을 수 없어 보호 push 거부." >&2
-                exit 1
-            fi
 
             # 한 push에 같은 SHA의 보호 ref가 여러 개여도 clean checkout에서 같은
             # repo 계약을 다시 돌릴 필요가 없다. SHA는 git hex라 공백 구분이 안전하다.
@@ -332,10 +371,11 @@ $branch
                 exit 1
             fi
 
-            # pre-push는 git이 GIT_DIR/GIT_WORK_TREE 등을 훅 환경에 주입할 수 있다. 그 상태로
-            # 채택자 테스트의 git fixture를 실행하면 임시 repo 대신 사용자 슬롯 index/gitdir을
-            # 읽거나 변경한다. repo_root/HEAD 핀은 위에서 먼저 해소하고, clean 판정과 실제 테스트는
-            # git 저장소 지시 환경을 제거한 별도 subshell에서 실행한다.
+            # pre-push는 git이 GIT_DIR/GIT_WORK_TREE 등을 훅 환경에 주입할 수 있다(linked worktree
+            # 슬롯의 push 에서 GIT_DIR=<bare>/worktrees/<슬롯> 실측). 그 상태로 검증 명령의 git
+            # fixture를 실행하면 임시 repo 대신 사용자 슬롯 index/gitdir을 읽거나 변경한다.
+            # repo_root/HEAD 핀은 위에서 먼저 해소하고, clean 판정과 엔진 호출은 git 저장소 지시
+            # 환경을 제거한 별도 subshell에서 한다(엔진이 실행하는 검증 명령이 그 환경을 물려받지 않는다).
             worktree_status=$(
                 pm_unset_git_local_env
                 git -C "$repo_root" status --porcelain --untracked-files=normal
@@ -352,15 +392,25 @@ $branch
                 exit 1
             fi
 
-            echo "[pm 보호 가드] 채택자 자기 검증: $self_test_cmd" >&2
+            if ! pm_resolve_engine; then
+                echo "[pm 보호 가드] 채택자 자기 검증 실행 불가 — fail-closed 거부." >&2
+                pm_engine_unresolved_reason
+                echo "  보호 브랜치 push 는 PM 엔진의 검증 판정(regression check·run)을 요구한다. 판정을 못 돌리면 거부한다." >&2
+                echo "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+                exit 1
+            fi
+            # 검증 값 해소(슬롯 → 저장소)·실행·기록은 엔진 한 곳이 한다. 같은 HEAD·같은 명령의 green
+            # 기록이면 check 가 rc0 이라 다시 실행하지 않는다. </dev/null — 다중 ref 루프가 stdin 을 읽는다.
+            echo "[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd $repo_root" >&2
             (
                 pm_unset_git_local_env
-                cd "$repo_root" && sh -c "$self_test_cmd"
+                "$py" "$board" regression check --cwd "$repo_root" ||
+                    "$py" "$board" regression run --cwd "$repo_root"
             ) </dev/null
             self_test_rc=$?
             if [ "$self_test_rc" -ne 0 ]; then
-                echo "[pm 보호 가드] 채택자 자기 검증 RED(rc=$self_test_rc) — 보호 push 거부." >&2
-                echo "  areas.md test_cmd 또는 PM 홈 local.conf test.cmd를 현재 repo 명령으로 설정하라." >&2
+                echo "[pm 보호 가드] 채택자 자기 검증 통과 못 함(rc=$self_test_rc) — 보호 push 거부. 사유는 위 regression 출력." >&2
+                echo "  검증 방법 보기·정하기: pm-config verify ${hook_dir##*/}" >&2
                 echo "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
                 exit 1
             fi
@@ -374,54 +424,15 @@ $branch
             ;;
     esac
 
-    # framework release 라이브 시험 통과 조건 검증 자원 1회 지연 해소. board.py 는 **PM 홈 엔진**에 있다 — 슬롯 worktree(회사/
-    # family checkout)엔 PM 엔진 파일이 없으므로(회사 repo 무영향), 설치자가 훅 옆에 쓴 sidecar
-    # `engine-root`(PM 홈 REPO 절대경로 1줄)에서 board.py 를 해소한다. live-test.json 도 그 PM 홈 .local
-    # 소유라 기록 위치와 일치. 인터프리터는 실행검증 대체 순서(python3->python->py·WindowsApps 가짜
-    # shim 회피) + Python 3.11 하한 검증(pm_engine.MIN_PYTHON).
+    # framework release 라이브 시험 통과 조건 — 엔진 해소는 self-test 와 같은 pm_resolve_engine.
     # sidecar 부재/경로 무효/인터프리터 부재 = fail-closed 거부(무력화 방지).
-    if [ "$resolved" != "1" ]; then
-        engine_root=""
-        [ -f "$engine_root_file" ] && IFS= read -r engine_root < "$engine_root_file"
-        if [ -n "$engine_root" ] && [ -f "$engine_root/.project_manager/tools/board.py" ]; then
-            board="$engine_root/.project_manager/tools/board.py"
-        fi
-        if [ -n "$engine_root" ] && [ -f "$engine_root/.project_manager/tools/python_floor.py" ]; then
-            python_floor="$engine_root/.project_manager/tools/python_floor.py"
-        fi
-        for _cand in python3 python py; do
-            if command -v "$_cand" >/dev/null 2>&1 &&
-                    "$_cand" --version >/dev/null 2>&1 &&
-                    [ -n "$python_floor" ]; then
-                probe_output=$("$_cand" "$python_floor" 2>&1)
-                probe_rc=$?
-                case "$probe_output" in
-                    Python*) probe_version=${probe_output#Python } ;;
-                    *) probe_version="확인 실패" ;;
-                esac
-                [ -z "$found_versions" ] || found_versions="$found_versions, "
-                found_versions="${found_versions}${_cand}=${probe_version}"
-                if [ "$probe_rc" -eq 0 ]; then
-                    py="$_cand"
-                    break
-                fi
-            fi
-        done
-        if [ -z "$board" ] || [ -z "$py" ]; then
-            echo "[pm 라이브 시험 통과 조건] 통과 조건 검증 실행 불가 — fail-closed 거부." >&2
-            if [ -z "$board" ]; then
-                echo "  PM 엔진 board.py 를 못 찾았다 (engine-root sidecar='${engine_root}')." >&2
-            elif [ -z "$python_floor" ]; then
-                echo "  Python 하한 probe를 못 찾았다 (engine-root sidecar='${engine_root}')." >&2
-            else
-                echo "  Python 3.11+ 필요, 발견: ${found_versions:-없음}." >&2
-            fi
-            echo "  보호 브랜치 push 는 라이브 시험 통과 조건(green)을 요구한다. 검사를 못 돌리면 무력화 방지로 거부한다." >&2
-            echo "  라이브-무관 변경(docs 등)·긴급 hotfix 면 우회(현행 남은 must-fix 없음 표시 clear 가 있어야 함 — 부재면 record 1회 선행):" >&2
-            echo "    PM_SKIP_LIVE_TEST=1 PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
-            exit 1
-        fi
-        resolved=1
+    if ! pm_resolve_engine; then
+        echo "[pm 라이브 시험 통과 조건] 통과 조건 검증 실행 불가 — fail-closed 거부." >&2
+        pm_engine_unresolved_reason
+        echo "  보호 브랜치 push 는 라이브 시험 통과 조건(green)을 요구한다. 검사를 못 돌리면 무력화 방지로 거부한다." >&2
+        echo "  라이브-무관 변경(docs 등)·긴급 hotfix 면 우회(현행 남은 must-fix 없음 표시 clear 가 있어야 함 — 부재면 record 1회 선행):" >&2
+        echo "    PM_SKIP_LIVE_TEST=1 PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+        exit 1
     fi
 
     # 이 보호 ref 의 push sha 로 라이브 시험 통과 조건(green) 검증 (기록 존재·pass·HEAD 일치=rc0·board.py 사유 surface).
@@ -586,7 +597,6 @@ def _atomic_write_protected_artifact(artifact: ProtectedHookArtifact) -> None:
 
 def protected_hook_artifacts(home,
     repo: str, protected: list[str], *, check_mode: str = "release",
-    test_cmd: str = "pytest -q",
 ) -> list[ProtectedHookArtifact]:
     """`install_protected_hook` 이 쓰는 **파일 전수** + 각 파일의 기대 내용/실행권한.
 
@@ -598,15 +608,13 @@ def protected_hook_artifacts(home,
     `protected_hook_wired()`(공용 헬퍼)로 그 항목을 따로 본다."""
     if check_mode not in _PROTECTED_CHECK_MODES:
         raise ValueError(f"알 수 없는 보호 push 검사 모드: {check_mode!r}")
-    if not test_cmd.strip() or "\n" in test_cmd or "\r" in test_cmd:
-        raise ValueError("보호 push test_cmd는 비어 있지 않은 한 줄이어야 한다")
     if not protected or any(
             not isinstance(branch, str) or not branch or
             any(char.isspace() for char in branch)
             for branch in protected):
         raise ValueError("보호 브랜치 목록은 비어 있지 않은 공백 없는 이름이어야 한다")
     hook_dir = pm_paths.repo_hooks_dir(home) / repo
-    check_contract = f"{check_mode}\n{test_cmd}\n"
+    check_contract = f"{check_mode}\n"
     return [
         ProtectedHookArtifact(
             hook_dir / "protected", "".join(f"{b}\n" for b in protected), False),
@@ -624,7 +632,6 @@ def install_protected_hook(
     protected: list[str],
     *,
     check_mode: str,
-    test_cmd: str,
     git_runner: worktree_records.GitRunner | None = None,
 ) -> bool:
     """보호 브랜치 pre-push + pre-commit 훅 + sidecar 를 (재)설치하고 bare `core.hooksPath` 를 wiring 한다.
@@ -634,9 +641,8 @@ def install_protected_hook(
       1. 훅 디렉토리 `.project_manager/.local/repo-hooks/<repo>/` 생성(프레임워크 소유·gitignore).
       2. sidecar 3종 + `pre-push`·`pre-commit`훅(generic·POSIX sh·LF):
          `protected`(보호목록·줄당 1브랜치·**두 훅 공용**)와 `engine-root`(PM 홈 REPO 절대경로
-         1줄·라이브 시험 통과 조건 board.py 해소용), `gate-contract`(1행 mode,
-         2행 adopter 자기 검증 명령). mode/command는 **한 파일·한 번의 원자 교체**로
-         교체되어 재설치 중에도 서로 다른 버전이 결합하지 않는다.
+         1줄·release·self-test 의 board.py 해소용), `gate-contract`(mode 한 줄 · 검증 명령은
+         싣지 않는다 — self-test 는 엔진이 그 트리의 검증 값을 해소한다). 원자 교체로 쓴다.
       3. bare(`.repos/<repo>.git`)의 `core.hooksPath` 를 그 디렉토리(절대경로)로 set
          → 슬롯 push/commit 이 이 훅들의 검사를 받는다.
 
@@ -649,8 +655,8 @@ def install_protected_hook(
     argv 의 `--git-dir <bare>` 가 묶는다. LF 줄바꿈 명시(Windows 에서도 sh
     가 읽도록·newline="\\n").
 
-    `check_mode`/`test_cmd`는 의도적으로 기본값 없는 keyword-only다. 설치 경로가 repo별 계약
-    해소를 잊으면 즉시 TypeError로 실패해야 하며, framework `release/pytest`로 조용히 되돌아가면
+    `check_mode`는 의도적으로 기본값 없는 keyword-only다. 설치 경로가 repo별 계약
+    해소를 잊으면 즉시 TypeError로 실패해야 하며, framework `release`로 조용히 되돌아가면
     안 된다. 프로덕션 호출은 `repo_protection._install_protected_hook` 한 깔때기를 탄다.
     """
     bare = pm_paths.bare_repo_path(home, repo)
@@ -668,13 +674,12 @@ def install_protected_hook(
     # "신 본문 + mode 부재" 하드 차단 창도 만들지 않는다.
     #   - `pre-push`·`pre-commit`: generic 훅 본문·POSIX sh·LF·0755.
     #   - sidecar `protected`: 보호목록(줄당 1브랜치). 목록 변경 시 재설치가 갱신.
-    #   - sidecar `engine-root`: PM 홈 REPO 절대경로 1줄(라이브 시험 통과 조건 board.py 해소용).
-    #   - sidecar `gate-contract`: repo 종류별 mode + adopter 자기 검증 명령의
-    #     분할 불가 원자 계약.
+    #   - sidecar `engine-root`: PM 홈 REPO 절대경로 1줄(release·self-test 의 board.py 해소용).
+    #   - sidecar `gate-contract`: repo 종류별 mode 한 줄.
     #     설치자는 PM 홈 컨텍스트에서 도므로 REPO 를 안다 — 훅은 슬롯 worktree(회사/family
     #     checkout·PM 엔진 파일 없음)에서 돌아 self-locate 가 불가하다.
     for artifact in protected_hook_artifacts(home,
-            repo, protected, check_mode=check_mode, test_cmd=test_cmd):
+            repo, protected, check_mode=check_mode):
         _atomic_write_protected_artifact(artifact)
 
     # 3) bare core.hooksPath wiring (절대경로) — client-side·우리 미러 config 1줄.

@@ -127,15 +127,15 @@ class FakePool:
         return self._repos_dir / f"{repo}.git"
 
     def install_protected_hook(
-            self, repo, protected, *, check_mode, test_cmd, git_runner=None):
+            self, repo, protected, *, check_mode, git_runner=None):
         self.calls.append((repo, list(protected)))
-        self.last_check = (check_mode, test_cmd)
+        self.last_check = check_mode
         self.events.append("sidecar")
         if not self._ok:
             return False
         write_sidecar(self.REPO_HOOKS_DIR, repo, protected)
         contract = self.REPO_HOOKS_DIR / repo / self.PROTECTED_CHECK_CONTRACT_NAME
-        contract.write_text(f"{check_mode}\n{test_cmd}\n", encoding="utf-8")
+        contract.write_text(f"{check_mode}\n", encoding="utf-8")
         return True
 
 
@@ -172,12 +172,11 @@ def write_sidecar(hooks_dir: Path, repo: str, branches) -> Path:
     return path
 
 
-def write_check_contract(
-        hooks_dir: Path, repo: str, mode: str, test_cmd: str) -> Path:
-    """bootstrap drift fixture의 원자 증거 계약 sidecar를 미리 넣는다."""
+def write_check_contract(hooks_dir: Path, repo: str, mode: str) -> Path:
+    """bootstrap drift fixture의 증거 계약 sidecar(mode 한 줄)를 미리 넣는다."""
     path = hooks_dir / repo / "gate-contract"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{mode}\n{test_cmd}\n", encoding="utf-8")
+    path.write_text(f"{mode}\n", encoding="utf-8")
     return path
 
 
@@ -563,7 +562,7 @@ def test_bootstrap_reconciles_when_sidecar_fresh_but_unwired(bootstrap, tmp_path
     """
     hooks = tmp_path / "home" / ".project_manager/.local/repo-hooks"
     write_sidecar(hooks, "svc", ["main"])
-    write_check_contract(hooks, "svc", "self-test", "pytest -q")
+    write_check_contract(hooks, "svc", "self-test")
     pool = bind_pool(monkeypatch, FakePool(hooks))
     inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=_ReconcileBoard(["main"]), pool=pool)
     monkeypatch.setattr(protected_hooks, "protected_hook_wired", lambda _home, repo: False)
@@ -577,7 +576,7 @@ def test_bootstrap_silent_when_content_and_wiring_both_ok(bootstrap, tmp_path, m
     """두 항목 모두 일치하면 여전히 subprocess 0·침묵(정상 상태에서 잡음 0)."""
     hooks = tmp_path / "home" / ".project_manager/.local/repo-hooks"
     write_sidecar(hooks, "svc", ["main"])
-    write_check_contract(hooks, "svc", "self-test", "pytest -q")
+    write_check_contract(hooks, "svc", "self-test")
     pool = bind_pool(monkeypatch, FakePool(hooks))
     inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=_ReconcileBoard(["main"]), pool=pool)
     monkeypatch.setattr(protected_hooks, "protected_hook_wired", lambda _home, repo: True)
@@ -589,7 +588,7 @@ def test_bootstrap_wiring_unknown_keeps_current_behaviour(bootstrap, tmp_path, m
     """등록 판정이 None("모름")이면 드리프트로 치지 않는다 — 오탐 0(내용 비교만)."""
     hooks = tmp_path / "home" / ".project_manager/.local/repo-hooks"
     write_sidecar(hooks, "svc", ["main"])
-    write_check_contract(hooks, "svc", "self-test", "pytest -q")
+    write_check_contract(hooks, "svc", "self-test")
     pool = bind_pool(monkeypatch, FakePool(hooks))
     inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=_ReconcileBoard(["main"]), pool=pool)
     monkeypatch.setattr(protected_hooks, "protected_hook_wired", lambda _home, repo: None)
@@ -938,12 +937,10 @@ class _ReconcileBoard:
     기본은 명시 설정(그 목록), `cell=""` 면 기본값 대체 동작 상태, `cell=None` 이면 미등록(행 없음).
     """
 
-    def __init__(self, protected, *, repo="svc", cell=_CELL_DEFAULT,
-                 test_cmd: str = "pytest -q"):
+    def __init__(self, protected, *, repo="svc", cell=_CELL_DEFAULT):
         self._protected = list(protected)
         self._repo = repo
         self._cell = ",".join(self._protected) if cell is _CELL_DEFAULT else cell
-        self._test_cmd = test_cmd
 
     def _repo_protected(self, repo):
         return list(self._protected)
@@ -955,7 +952,6 @@ class _ReconcileBoard:
         return [], [{
             "repo": self._repo,
             "protected": self._cell,
-            "test_cmd": self._test_cmd,
         }]
 
     def _pm_home_worktree_wrong_repo(self, anchor, **_kw):
@@ -995,46 +991,39 @@ def test_bootstrap_reconciles_sidecar_on_drift(bootstrap, tmp_path, capsys, monk
 
 
 def test_bootstrap_reinstall_preserves_resolved_self_test_contract(bootstrap, tmp_path, monkeypatch):
-    """실 pm_config resolver 경유 재설치가 self-test/go 계약을 release/pytest로 되돌리지 않는다."""
+    """실 pm_config resolver 경유 재설치가 self-test 계약을 release 로 되돌리지 않는다."""
     home = tmp_path / "home"
-    conf = home / ".project_manager" / "local.conf"
-    conf.parent.mkdir(parents=True)
-    conf.write_text(
-        f"upstream.path={tmp_path / 'framework-source'}\ntest.cmd=go test ./...\n",
-        encoding="utf-8",
-    )
-
-    hooks = tmp_path / "home" / ".project_manager/.local/repo-hooks"
-    write_sidecar(hooks, "svc", ["main"])
-    pool = bind_pool(monkeypatch, FakePool(hooks))
-    inst = _reconciler(
-        bootstrap, tmp_path, monkeypatch,
-        board=_ReconcileBoard(["main", "release"], test_cmd="go test ./..."),
-        pool=pool)
-
-    assert bootstrap_slots._reconcile_protected_sidecar(pm_paths.home_at(tmp_path / "home"), 'svc') is True
-    assert pool.last_check == ("self-test", "go test ./...")
-
-
-def test_bootstrap_reconciles_when_only_resolved_test_cmd_drifts(bootstrap, tmp_path, monkeypatch):
-    """A1 — 보호목록은 같고 areas test_cmd만 바뀌어도 즉시 훅 계약을 갱신한다."""
-    home = tmp_path / "adopter-contract-drift"
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(f"upstream.path={tmp_path / 'framework-source'}\n", encoding="utf-8")
 
     hooks = tmp_path / "home" / ".project_manager/.local/repo-hooks"
     write_sidecar(hooks, "svc", ["main"])
-    write_check_contract(hooks, "svc", "self-test", "old-test-command")
     pool = bind_pool(monkeypatch, FakePool(hooks))
-    board = _ReconcileBoard(["main"], test_cmd="go test ./...")
-    inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=board, pool=pool)
+    inst = _reconciler(
+        bootstrap, tmp_path, monkeypatch,
+        board=_ReconcileBoard(["main", "release"]),
+        pool=pool)
+
+    assert bootstrap_slots._reconcile_protected_sidecar(pm_paths.home_at(tmp_path / "home"), 'svc') is True
+    assert pool.last_check == "self-test"
+
+
+def test_bootstrap_reconciles_an_old_two_line_contract(bootstrap, tmp_path, monkeypatch, capsys):
+    """보호목록·등록이 같아도 옛 2행 계약(mode + 명령)은 drift 로 보고 mode 한 줄로 다시 쓴다."""
+    hooks = tmp_path / "home" / ".project_manager/.local/repo-hooks"
+    write_sidecar(hooks, "svc", ["main"])
+    contract = write_check_contract(hooks, "svc", "self-test")
+    contract.write_text("self-test\nold-cmd\n", encoding="utf-8")
+    pool = bind_pool(monkeypatch, FakePool(hooks))
+    inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=_ReconcileBoard(["main"]), pool=pool)
+    monkeypatch.setattr(protected_hooks, "protected_hook_wired", lambda _home, repo: True)
 
     assert bootstrap_slots._reconcile_protected_sidecar(pm_paths.home_at(tmp_path / "home"), 'svc') is True
     assert pool.calls == [("svc", ["main"])]
-    assert pool.last_check == ("self-test", "go test ./...")
-    assert (hooks / "svc" / "gate-contract").read_text(encoding="utf-8") == (
-        "self-test\ngo test ./...\n")
+    assert pool.last_check == "self-test"
+    assert "증거 계약(검사 모드)" in capsys.readouterr().err
+    assert contract.read_text(encoding="utf-8") == "self-test\n"
 
 
 def test_bootstrap_reconcile_failure_is_loud_and_not_reported_as_success(bootstrap, tmp_path, capsys, monkeypatch):
@@ -1067,7 +1056,7 @@ def test_bootstrap_reconcile_exception_is_loud_too(bootstrap, tmp_path, capsys, 
     write_sidecar(hooks, "svc", ["main"])
 
     class _Boom(FakePool):
-        def install_protected_hook(self, repo, protected, *, check_mode, test_cmd, git_runner=None):
+        def install_protected_hook(self, repo, protected, *, check_mode, git_runner=None):
             raise RuntimeError("hooksPath 설정 실패")
 
     inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=_ReconcileBoard(["release"]),
@@ -1086,7 +1075,7 @@ def test_bootstrap_no_reconcile_when_in_sync(bootstrap, tmp_path, monkeypatch, c
     conf = home / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text(f"upstream.path={tmp_path / 'external-framework'}\n", encoding="utf-8")
-    write_check_contract(hooks, "svc", "self-test", "pytest -q")
+    write_check_contract(hooks, "svc", "self-test")
     pool = bind_pool(monkeypatch, FakePool(hooks))
     inst = _reconciler(bootstrap, tmp_path, monkeypatch,
                        board=_ReconcileBoard(["main", "release"]), pool=pool)
@@ -1113,7 +1102,7 @@ def test_bootstrap_reconcile_failsoft_on_install_exception(bootstrap, tmp_path, 
     write_sidecar(hooks, "svc", ["main"])
 
     class _Boom(FakePool):
-        def install_protected_hook(self, repo, protected, *, check_mode, test_cmd, git_runner=None):
+        def install_protected_hook(self, repo, protected, *, check_mode, git_runner=None):
             raise RuntimeError("boom")
 
     inst = _reconciler(bootstrap, tmp_path, monkeypatch, board=_ReconcileBoard(["release"]),

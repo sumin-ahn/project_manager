@@ -15,13 +15,11 @@ from pm_engine.infra import fs, pm_paths, python_env
 
 
 # ── 회귀 통과 조건 ──────────────────────────────────────────────────────
-# 회귀 단위 ≡ **코드 repo** push 단위 · green 인 것만 push. 회귀 통과 조건이 붙는 자리는 `tests/` 가
-# 있는 트리뿐이다 — 코드가 worktree 슬롯에 사는 분리 구성의 PM 홈(dev-state·board·wiki)에는 돌릴
-# 스위트가 없어 회귀를 요구하지 않는다. 그 판정은 훅 본문이 push 시점에 직접 한다
-# (`pre_push_hook_body` 의 `[ -d tests ]` 자기 가림 · lint 통과 조건은 두 구성 모두 항상).
-# `regression run` 이 측정·기록(per-clone 로컬 플래그), pre-push 훅이 `regression check` 로 HEAD
-# green 을 검증. 비차단 pre-warm 은 PM 이 `run_in_background` 로 `regression run` 을 돌리는
-# 워크플로(하니스 background).
+# PM 홈 push 의 회귀 통과 조건은 엔진의 `regression check --cwd .`(실패면 `regression run --cwd .`)다.
+# PM 홈이 어느 등록 저장소의 트리인지는 엔진 판정(`verification.tree_target`·원격 주소·areas.md·풀)이
+# 정한다 — 코드가 PM 홈 git 에 있는 설치(임베드 형상)는 그 저장소의 검증 값으로 판정하고, 코드가
+# 슬롯에만 있는 설치(분리 형상)는 "검증 대상 아님" rc0 이라 lint 통과 조건만 남는다. 본문은 형상·
+# 저장소 이름을 싣지 않아 설치마다 같다(인터프리터만 다르다).
 
 def _hooks_dir_resolution(home) -> tuple[Path | None, str | None]:
     """git 이 해소한 훅 디렉토리와 **판정 불능 사유** — 훅 위치 질의의 단일 git 호출 지점.
@@ -64,12 +62,12 @@ _PM_HOOK_SIGNATURE = "pm pre-push gate"
 
 # 본문 버전 스탬프 — "이 훅이 어느 버전인가"를 파일 자신이 말하게 한다. 통과 조건 명령을 바꿀 때
 # 이 값을 올리면, 이미 깔린 옛 훅이 스스로 옛 버전임을 드러낸다.
-PM_HOOK_REV = 4
+PM_HOOK_REV = 5
 _PM_HOOK_REV_PREFIX = "# pm-hook-rev: "
 
 # 설치된 훅에서 인터프리터를 되읽는 규칙 — 채택자의 런처 선택(`py -3.12` 등)이 버전 판정을
 # 뒤집지 않게 한다(본문 대조를 그 인터프리터로 조립한다).
-# (회귀 줄은 `[ -d tests ]` 블록 안이라 들여쓰기가 붙는다 — 앞 공백을 캡처 밖에서 흘린다.)
+# (옛 판 rev 3·4 의 회귀 줄은 `[ -d tests ]` 블록 안이라 들여쓰기가 붙는다 — 앞 공백을 캡처 밖에서 흘린다.)
 _PM_HOOK_INTERPRETER_RE = re.compile(
     r"^[ \t]*(?P<py>\S.*?) \.project_manager/tools/board\.py regression check", re.M,
 )
@@ -81,32 +79,27 @@ def pre_push_hook_body(py: str | None = None) -> str:
     두 쪽이 각자 본문을 알면 "설치된 훅이 현행인가"를 물을 수 없다(그게 옛 버전 훅이 조용히
     사는 채널이었다). `py` 미지정이면 호출 시점 인터프리터를 탐지한다.
 
-    본문은 **통과 조건 둘**을 싣고 앞의 것만 트리를 보고 스스로 가린다:
-      1. **회귀 통과 조건** — `[ -d tests ]` 인 트리에서만 돈다. 훅은 push 되는 트리의 루트에서 실행
-         되므로(git) 이 판정의 대상이 곧 push 단위 그 자체다. `tests/` 가 없는 트리(분리 구성의
-         PM 홈)는 돌릴 스위트가 없으니 회귀를 요구하지 않는다 — 종전엔 그 자리에서 회귀 cwd 를
-         활성 슬롯으로 우회해 **코드가 한 줄도 안 바뀐 board/wiki push 가 슬롯 스위트 전량**을
-         요구했다(채택자 제보).
+    본문은 **통과 조건 둘**을 싣는다:
+      1. **회귀 통과 조건** — `regression check --cwd .`, rc≠0 이면 `regression run --cwd .`. 훅은 push
+         되는 트리의 루트에서 실행되므로(git) `--cwd .` 가 곧 PM 홈이다. `--cwd` 는 대여 슬롯 순회를
+         끈다. 검증 여부는 엔진 판정이 정한다 — 분리 형상 PM 홈은 "검증 대상 아님" rc0, 임베드 형상은
+         그 저장소의 검증 값(정하지 않음 rc1 · 없음 rc0 · 명령 실행 green rc0/red rc1).
       2. **lint 통과 조건** — 대상이 그 트리 자신의 board/wiki 라 코드 유무와 무관하다. **항상** 돈다
          (차단을 강제하는 상시 호출자는 이 훅 하나뿐이다)."""
     interpreter = py if py is not None else python_env._detect_py()
     return (
         "#!/bin/sh\n"
-        "# pm pre-push gate — 회귀 통과 조건(tests/ 있는 트리만) AND lint 통과 조건(항상). "
+        "# pm pre-push gate — 회귀 통과 조건(PM 홈이 담은 등록 저장소의 검증 방법) AND lint 통과 조건(항상). "
         "board.py init 이 설치.\n"
         f"{_PM_HOOK_REV_PREFIX}{PM_HOOK_REV}\n"
-        "if [ -d tests ]; then\n"
-        f"  {interpreter} .project_manager/tools/board.py regression check || \\\n"
-        f"    {interpreter} .project_manager/tools/board.py regression run --final || exit 1\n"
-        "else\n"
-        '  echo "pre-push: 회귀 통과 조건 비대상 — 이 트리에 tests/ 없음(PM 홈) · lint 통과 조건만"\n'
-        "fi\n"
+        f"{interpreter} .project_manager/tools/board.py regression check --cwd . || \\\n"
+        f"  {interpreter} .project_manager/tools/board.py regression run --cwd . || exit 1\n"
         f"{interpreter} .project_manager/tools/board.py lint --blocking || exit 1\n"
     )
 
 
 def _legacy_pre_push_hook_bodies(py: str) -> tuple[str, ...]:
-    """**알려진 옛 버전 본문** 전수 (rev 미표기·rev 2·rev 3 세 버전) — 정확일치 registry.
+    """**알려진 옛 버전 본문** 전수 (rev 미표기·rev 2·rev 3·rev 4 네 버전) — 정확일치 registry.
 
     차단 여부는 이 registry 가 아니라 "현행 본문인가" 하나로 갈린다(비-현행은 전부 차단). registry
     가 가르는 것은 안내의 사유 낱말뿐이다 — 아는 버전이면 "옛 버전", 모르는 본문이면 "엔진이 모르는
@@ -142,6 +135,20 @@ def _legacy_pre_push_hook_bodies(py: str) -> tuple[str, ...]:
         '  echo "pre-push: 회귀 게이트 비대상 — 이 트리에 tests/ 없음(PM 홈) · lint 게이트만"\n'
         "fi\n"
         f"{py} .project_manager/tools/board.py lint --gate || exit 1\n",
+        # rev 4: 회귀 줄이 `[ -d tests ]` 블록 안에서 `regression run --final` 을 부르던 본문. `--final` 이
+        # 없어져 그 줄은 argparse 가 거부하고, 시험 폴더 이름으로 PM 홈을 가렸다. 해결 방법은 `board.py init`
+        # 재실행 1회다.
+        "#!/bin/sh\n"
+        "# pm pre-push gate — 회귀 통과 조건(tests/ 있는 트리만) AND lint 통과 조건(항상). "
+        "board.py init 이 설치.\n"
+        f"{_PM_HOOK_REV_PREFIX}4\n"
+        "if [ -d tests ]; then\n"
+        f"  {py} .project_manager/tools/board.py regression check || \\\n"
+        f"    {py} .project_manager/tools/board.py regression run --final || exit 1\n"
+        "else\n"
+        '  echo "pre-push: 회귀 통과 조건 비대상 — 이 트리에 tests/ 없음(PM 홈) · lint 통과 조건만"\n'
+        "fi\n"
+        f"{py} .project_manager/tools/board.py lint --blocking || exit 1\n",
     )
 
 
@@ -149,10 +156,9 @@ def install_pre_push_hook(home) -> bool:
     """Install the pre-push check (회귀 + lint). Idempotent. 자기 저장소의 훅 폴더에만 쓴다.
 
     두 단계를 AND 로 묶는다:
-      1. 회귀 통과 조건 — green 회귀만 push (`regression check` 실패 시 `regression run --final`).
-         `--final` 은 활성 리뷰 사이클 중의 targeted 축소 실행을 건너뛴다 — push 통과 조건은 언제나
-         FULL 이어야 한다(축소된 결과는 통과 조건 플래그를 쓰지 않아 훅이 통과할 수 없다).
-         **`tests/` 가 있는 트리에서만** 돈다 — 판정은 훅 본문이 push 시점에 한다.
+      1. 회귀 통과 조건 — `regression check --cwd .` 실패 시 `regression run --cwd .`. PM 홈이 담은
+         등록 저장소가 있을 때만(임베드 형상) 그 검증 값으로 판정하고, 없으면(분리 형상) 엔진이
+         "검증 대상 아님" rc0 을 낸다 — 판정은 엔진(`verification.tree_target`)이 push 시점에 한다.
       2. lint 통과 조건 — `lint --blocking` 차단 카테고리(dangling/unstable-ref/
          dependency/thin) 발견 시 push 실패. status drift 자문성은 차단 안 함. 두 구성 모두 돈다.
 

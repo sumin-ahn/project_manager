@@ -1029,8 +1029,8 @@ def test_find_ticket_still_falls_back_when_no_exact_candidate_exists(board):
     assert ticket_store.find_ticket(pm_paths.home_at(board.REPO), "T-0038")[1] == path
 
 
-def test_pre_push_hook_runs_the_final_full_check(board, monkeypatch):
-    """훅은 FULL 을 요구한다 — 수준이 낮아지면 통과 조건 플래그가 안 써져 push 가 통과할 수 없다."""
+def test_pre_push_hook_runs_the_engine_judgement(board, monkeypatch):
+    """훅의 회귀 줄은 엔진 판정(`regression check --cwd .` → `regression run --cwd .`)이다 — `--final` 없음."""
     # 설치는 자기 `.git` 아래로 해소될 때만 선다(T-0899) — 훅 폴더는 엔진이 만든다.
     (board.REPO / ".git").mkdir(parents=True, exist_ok=True)
     hooks = board.REPO / ".git" / "hooks"
@@ -1038,7 +1038,8 @@ def test_pre_push_hook_runs_the_final_full_check(board, monkeypatch):
     monkeypatch.setattr(python_env, "_detect_py", lambda: "python3")
     assert pre_push_hook.install_pre_push_hook(pm_paths.home_at(board.REPO)) is True
     text = (hooks / "pre-push").read_text(encoding="utf-8")
-    assert "regression run --final" in text
+    assert "regression run --cwd ." in text
+    assert "--final" not in text
     assert text == pre_push_hook.pre_push_hook_body()      # 설치 본문 = drift 대조 본문(단일 진실)
 
 
@@ -1569,16 +1570,16 @@ def test_round_order_key_puts_sequenced_rounds_after_legacy_ones(board):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# 훅 자기 가림 — 회귀 통과 조건은 `tests/` 가 있는 트리만 · lint 통과 조건은 항상 (T-0733)
+# 훅 호출 순서 — 회귀 통과 조건은 엔진 판정 · lint 통과 조건은 항상 (T-0733 → T-1074)
 # ════════════════════════════════════════════════════════════════════════
-# 회귀 단위는 push 되는 트리 자신이다. 코드가 worktree 슬롯에 사는 분리 구성의 PM 홈(dev-state·
-# board·wiki)엔 돌릴 스위트가 없는데도 옛 훅은 회귀를 요구했고, 회귀 cwd 가 활성 슬롯으로 우회해
-# **코드가 한 줄도 안 바뀐 board/wiki push 가 슬롯 스위트 전량**을 조건으로 삼았다(채택자 제보).
-# 판정은 이제 훅 본문이 push 시점에 `[ -d tests ]` 로 직접 한다.
+# 회귀 단위는 push 되는 트리 자신이다. PM 홈을 검증할지는 훅이 시험 폴더(`tests/`)로 가리지 않고
+# 엔진 판정(`verification.tree_target`)이 정한다 — 분리 형상 PM 홈은 엔진이 "검증 대상 아님" rc0 을
+# 내고, 임베드 형상은 그 저장소의 검증 값으로 판정한다(형상별 실제 엔진 시험은
+# `tests/test_pm_home_pre_push_shapes.py`).
 #
-# 아래 e2e 는 **실 git push** 로 그 셸 분기를 태운다 — 훅 본문이 산출물이라 파이썬에서 문자열만
-# 대조하면 "git 이 이 스크립트를 어떻게 실행하는가"(cwd·분기·종료코드 전파)가 검증되지 않는다.
-# 통과 조건 명령 자리에는 인자를 기록하는 sh 대역을 둔다(실 엔진·실 pytest 를 돌리지 않는다).
+# 아래 e2e 는 **실 git push** 로 훅의 셸 순서를 태운다 — 훅 본문이 산출물이라 파이썬에서 문자열만
+# 대조하면 "git 이 이 스크립트를 어떻게 실행하는가"(cwd·순서·종료코드 전파)가 검증되지 않는다.
+# 통과 조건 명령 자리에는 인자를 기록하는 sh 대역을 둔다(실 엔진·실 검증 명령을 돌리지 않는다).
 
 _FAKE_BOARD_SH = """#!/bin/sh
 echo "$*" >> "$PM_TEST_CHECK_LOG"
@@ -1609,22 +1610,17 @@ def _git_e2e(args: list[str], cwd: Path, env: dict) -> subprocess.CompletedProce
                           text=True, encoding="utf-8", errors="replace")
 
 
-def _pushable_repo(board, monkeypatch, tmp_path, env: dict, *, with_tests: bool) -> Path:
+def _pushable_repo(board, monkeypatch, tmp_path, env: dict) -> Path:
     """실 git 저장소 + bare 원격 + **엔진이 설치한** 현행 훅 — push 가 훅을 실제로 돌리는 구성.
 
-    `with_tests` 가 두 구성을 가른다: `tests/` 있는 트리(코드 repo) / 없는 트리(분리 구성 PM 홈).
     인터프리터를 `sh` 로 설치해 통과 조건 명령 자리의 sh 대역이 그대로 실행되게 한다 — 파이썬 경로·
-    엔진 로딩 없이 훅의 셸 분기만 태운다.
+    엔진 로딩 없이 훅의 셸 순서만 태운다.
     """
     repo = tmp_path / "home"
     tools = repo / ".project_manager" / "tools"
     tools.mkdir(parents=True)
     (tools / "board.py").write_text(_FAKE_BOARD_SH, encoding="utf-8", newline="\n")
     (repo / "README.md").write_text("seed\n", encoding="utf-8")
-    if with_tests:
-        (repo / "tests").mkdir()
-        (repo / "tests" / "test_seed.py").write_text(
-            "def test_seed():\n    assert True\n", encoding="utf-8")
     bare = tmp_path / "remote.git"
     assert _git_e2e(["init", "-q", "-b", "main", str(repo)], tmp_path, env).returncode == 0
     assert _git_e2e(["init", "-q", "--bare", str(bare)], tmp_path, env).returncode == 0
@@ -1653,87 +1649,71 @@ def _remote_has_main(tmp_path: Path, env: dict) -> bool:
 
 
 @requires_git
-def test_a_push_from_a_tree_without_tests_meets_only_the_lint_check(
+def test_a_green_engine_judgement_then_lint_lets_the_push_through(
         board, monkeypatch, tmp_path):
-    """`tests/` 없는 트리(분리 구성 PM 홈) push — 회귀는 아예 호출되지 않고 lint 만 돌며 rc0.
-
-    제보 구성의 근절 기준이다: 코드가 없는 홈의 push 가 슬롯 스위트를 요구하지 않는다. '회귀가
-    green 이라 통과'와 구분하려고 **회귀 명령이 호출되지 않았음**(대역 로그)을 값으로 단언한다.
-    """
+    """엔진 판정 check 가 rc0 이면 run 을 부르지 않고 lint 로 넘어가 push 가 통과한다."""
     env = _push_env(tmp_path)
-    repo = _pushable_repo(board, monkeypatch, tmp_path, env, with_tests=False)
+    repo = _pushable_repo(board, monkeypatch, tmp_path, env)
 
     push = _git_e2e(["push", "-q", "origin", "main"], repo, env)
 
     assert push.returncode == 0, push.stderr
-    assert _check_calls(tmp_path) == ["lint --blocking"]      # 회귀 미실행·lint 는 실행
-    assert "회귀 통과 조건 비대상" in (push.stdout + push.stderr)
+    assert _check_calls(tmp_path) == ["regression check --cwd .", "lint --blocking"]
     assert _remote_has_main(tmp_path, env)
 
 
 @requires_git
-def test_a_push_from_a_tree_with_tests_still_meets_the_regression_check(
-        board, monkeypatch, tmp_path):
-    """`tests/` 있는 트리(코드 repo) push — 회귀 통과 조건은 무변경(check 선행·그 뒤 lint)."""
-    env = _push_env(tmp_path)
-    repo = _pushable_repo(board, monkeypatch, tmp_path, env, with_tests=True)
-
-    push = _git_e2e(["push", "-q", "origin", "main"], repo, env)
-
-    assert push.returncode == 0, push.stderr
-    assert _check_calls(tmp_path) == ["regression check", "lint --blocking"]
-    assert _remote_has_main(tmp_path, env)
-
-
-@requires_git
-def test_a_red_regression_still_blocks_a_push_from_a_code_tree(
-        board, monkeypatch, tmp_path):
-    """코드 트리에서 회귀가 red 면 push 는 막힌다 — `check` 실패 시 `run --final` 재시도까지."""
+def test_a_red_engine_judgement_blocks_the_push(board, monkeypatch, tmp_path):
+    """엔진 판정이 red 면 push 는 막힌다 — `check` 실패 시 `run --cwd .` 재시도까지, lint 는 돌지 않는다."""
     env = _push_env(tmp_path, PM_TEST_RC_REGRESSION="1")
-    repo = _pushable_repo(board, monkeypatch, tmp_path, env, with_tests=True)
+    repo = _pushable_repo(board, monkeypatch, tmp_path, env)
 
     push = _git_e2e(["push", "-q", "origin", "main"], repo, env)
 
     assert push.returncode != 0
-    assert _check_calls(tmp_path) == ["regression check", "regression run --final"]
+    assert _check_calls(tmp_path) == ["regression check --cwd .", "regression run --cwd ."]
     assert not _remote_has_main(tmp_path, env)          # 차단은 원격에 도달하지 않는다
 
 
 @requires_git
-def test_the_lint_check_still_blocks_a_push_from_a_tree_without_tests(
-        board, monkeypatch, tmp_path):
-    """회귀를 가려도 lint 통과 조건은 남는다 — PM 홈 자신의 board/wiki 무결성은 계속 push 를 막는다.
+def test_the_lint_check_still_blocks_the_push(board, monkeypatch, tmp_path):
+    """엔진 판정이 통과해도 lint 통과 조건은 남는다 — PM 홈 자신의 board/wiki 무결성은 계속 push 를 막는다.
 
-    이 훅이 lint 차단을 강제하는 유일한 상시 호출자다(가림이 통과 조건 하나를 통째로 없애지 않는다).
+    이 훅이 lint 차단을 강제하는 유일한 상시 호출자다.
     """
     env = _push_env(tmp_path, PM_TEST_RC_LINT="1")
-    repo = _pushable_repo(board, monkeypatch, tmp_path, env, with_tests=False)
+    repo = _pushable_repo(board, monkeypatch, tmp_path, env)
 
     push = _git_e2e(["push", "-q", "origin", "main"], repo, env)
 
     assert push.returncode != 0
-    assert _check_calls(tmp_path) == ["lint --blocking"]
+    assert _check_calls(tmp_path) == ["regression check --cwd .", "lint --blocking"]
     assert not _remote_has_main(tmp_path, env)
 
 
 # ── 본문 버전 — 현행 rev / 옛 버전 registry ─────────────────────────────────
 
-def test_the_current_body_masks_the_regression_check_and_stamps_a_new_rev(board):
-    """현행 본문 = `[ -d tests ]` 가림 + 항상 도는 lint + 새 버전 스탬프(설치 훅의 자기 신고)."""
+def test_the_current_body_calls_the_engine_judgement_and_stamps_a_new_rev(board):
+    """현행 본문 rev 5 = 엔진 판정 두 줄(check → run) + 항상 도는 lint. 시험 폴더 판정·`--final` 없음."""
     body = pre_push_hook.pre_push_hook_body("python3")
     assert f"{pre_push_hook._PM_HOOK_REV_PREFIX}{pre_push_hook.PM_HOOK_REV}" in body
-    assert pre_push_hook.PM_HOOK_REV == 4                      # 본문이 바뀌면 버전도 바뀐다
-    assert "if [ -d tests ]; then" in body
-    # 회귀 두 줄은 가림 블록 **안**, lint 줄은 블록 **밖**(항상).
-    masked = body.split("if [ -d tests ]; then", 1)[1].split("\nfi\n", 1)
-    assert "regression check" in masked[0] and "regression run --final" in masked[0]
-    assert masked[1] == "python3 .project_manager/tools/board.py lint --blocking || exit 1\n"
+    assert pre_push_hook.PM_HOOK_REV == 5                      # 본문이 바뀌면 버전도 바뀐다
+    assert "[ -d tests ]" not in body and "--final" not in body
+    tail = body.split(f"{pre_push_hook._PM_HOOK_REV_PREFIX}5\n", 1)[1]
+    assert tail == (
+        "python3 .project_manager/tools/board.py regression check --cwd . || \\\n"
+        "  python3 .project_manager/tools/board.py regression run --cwd . || exit 1\n"
+        "python3 .project_manager/tools/board.py lint --blocking || exit 1\n")
 
 
 def test_the_previous_generation_is_registered_as_legacy(board):
-    """옛 버전(rev 2 · 트리를 안 보고 항상 회귀, rev 3 · lint 차단 플래그가 옛 이름)이 옛 본문 목록에 있다 — 정확일치 3 버전."""
+    """옛 버전(rev 2 · 트리를 안 보고 항상 회귀, rev 3 · lint 차단 플래그가 옛 이름, rev 4 · 시험 폴더로 가리고
+    `run --final`)이 옛 본문 목록에 있다 — 정확일치 4 버전."""
     legacy = pre_push_hook._legacy_pre_push_hook_bodies("python3")
-    assert len(legacy) == 3
+    assert len(legacy) == 4
+    rev4 = next(b for b in legacy if f"{pre_push_hook._PM_HOOK_REV_PREFIX}4" in b)
+    assert "if [ -d tests ]; then" in rev4 and "regression run --final" in rev4
+    assert rev4.endswith("python3 .project_manager/tools/board.py lint --blocking || exit 1\n")
     rev3 = next(b for b in legacy if f"{pre_push_hook._PM_HOOK_REV_PREFIX}3" in b)
     assert "if [ -d tests ]; then" in rev3
     assert rev3.endswith("python3 .project_manager/tools/board.py lint --gate || exit 1\n")
@@ -1741,6 +1721,22 @@ def test_the_previous_generation_is_registered_as_legacy(board):
     assert "if [ -d tests ]" not in rev2                # 가림 없이 항상 회귀를 요구하던 본문
     assert "regression run --final" in rev2
     assert all(b != pre_push_hook.pre_push_hook_body("python3") for b in legacy)
+
+
+def test_a_rev4_hook_is_refused_with_the_init_prescription(board, monkeypatch, tmp_path, capsys):
+    """rev 4 훅이 깔린 트리는 `regression run` 이 실행·기록 없이 rc 1 로 막고 `board.py init` 을 안내한다."""
+    rev4 = next(b for b in pre_push_hook._legacy_pre_push_hook_bodies("python3")
+                if f"{pre_push_hook._PM_HOOK_REV_PREFIX}4" in b)
+    hook = _hooked_repo(board, monkeypatch, tmp_path, rev4)
+    fake = _install_core(monkeypatch, rc=0)
+
+    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _run_args()) == 1
+
+    assert hook.read_text(encoding="utf-8") == rev4      # 고치지 않는다
+    assert fake.calls == []                              # 회귀 미실행
+    assert not pm_paths.regression_flag(pm_paths.home_at(board.REPO)).exists()   # 기록 없음
+    err = capsys.readouterr().err
+    assert "구버전" in err and "board.py init" in err
 
 
 def test_the_installed_launcher_survives_the_indented_check_line(board):

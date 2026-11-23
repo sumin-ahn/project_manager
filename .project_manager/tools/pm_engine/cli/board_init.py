@@ -270,7 +270,7 @@ def cmd_init(home, args: argparse.Namespace) -> int:
     # 미설치면 사유를 `install_pre_push_hook` 이 stderr 에 남긴다 — 여기서는 설치한 자리를 밝힌다.
     if pre_push_hook.install_pre_push_hook(home):
         print("✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks "
-              "(lint 통과 조건은 항상 · 회귀 통과 조건은 tests/ 있는 트리만)")
+              "(lint 통과 조건은 항상 · 회귀 통과 조건은 PM 홈이 담은 등록 저장소가 있을 때만)")
     # board submodule 이 분리된 구성이면 ignore=all 자동 설정 — design(코드) git 이
     # board PM-commit 으로 오염되지 않게(누출 0). 미분리/git 부재면 no-op(fail-soft·무영향).
     if _configure_board_submodule(home):

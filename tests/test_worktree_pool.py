@@ -89,12 +89,11 @@ def _load_wp_bound(proj: Path):
     return mod
 
 
-def _install_for_test(wp, repo, protected, *, check_mode="release", test_cmd="pytest -q",
-                      git_runner=None):
+def _install_for_test(wp, repo, protected, *, check_mode="release", git_runner=None):
     """직접 설치 시험에서 선택한 release 계약."""
     return protected_hooks.install_protected_hook(
         pm_paths.home_at(wp.REPO), repo, protected,
-        check_mode=check_mode, test_cmd=test_cmd, git_runner=git_runner)
+        check_mode=check_mode, git_runner=git_runner)
 
 
 @pytest.fixture
@@ -4082,10 +4081,10 @@ def test_install_protected_hook_atomically_replaces_every_hook_and_sidecar(wp, m
     old = {
         artifact.path: artifact.path.read_text(encoding="utf-8")
         for artifact in protected_hooks.protected_hook_artifacts(pm_paths.home_at(wp.REPO),
-            "A", ["main"], check_mode="release", test_cmd="pytest -q")
+            "A", ["main"], check_mode="release")
     }
     expected = protected_hooks.protected_hook_artifacts(pm_paths.home_at(wp.REPO),
-        "A", ["main", "release"], check_mode="self-test", test_cmd="go test ./...")
+        "A", ["main", "release"], check_mode="self-test")
     replaced = []
     real_replace = fs.atomic_replace
 
@@ -4102,7 +4101,7 @@ def test_install_protected_hook_atomically_replaces_every_hook_and_sidecar(wp, m
     _patch_atomic_replace(monkeypatch, inspect_then_replace)
     assert _install_for_test(wp,
         "A", ["main", "release"], check_mode="self-test",
-        test_cmd="go test ./...", git_runner=FakeGit()) is True
+        git_runner=FakeGit()) is True
     assert replaced == [artifact.path for artifact in expected]
     assert not list((wp.REPO_HOOKS_DIR / "A").glob(".*.tmp"))
 
@@ -4110,22 +4109,21 @@ def test_install_protected_hook_atomically_replaces_every_hook_and_sidecar(wp, m
 @pytest.mark.parametrize(
     ("fail_at", "expected_contract"),
     [
-        ("gate-contract", "self-test\nold-test\n"),
-        ("pre-push", "release\nnew-test\n"),
+        ("gate-contract", "self-test\n"),
+        ("pre-push", "release\n"),
     ],
     ids=["before-contract-replace", "after-contract-replace"],
 )
 def test_install_protected_hook_contract_remains_whole_on_intermediate_failure(
         wp, monkeypatch, fail_at, expected_contract):
-    """A4 — 재설치 중 어느 버전에서 멈춰도 mode/command는 한 버전의 완성 계약이다.
+    """A4 — 재설치 중 어느 단계에서 멈춰도 계약은 한 버전의 mode 한 줄이다.
 
-    gate-contract replace 전 실패는 옛 self-test/old-test를, 교체 후 훅 본문
-    실패는 새 release/new-test를 노출한다. 새 mode+옛 command 조합은 없다.
+    gate-contract replace 전 실패는 옛 self-test 를, 교체 후 훅 본문 실패는 새 release 를
+    노출한다. 반쪽 계약이나 두 버전이 섞인 계약은 없다.
     """
     _mk_bare_placeholder(wp, "A")
     assert _install_for_test(wp,
-        "A", ["main"], check_mode="self-test", test_cmd="old-test",
-        git_runner=FakeGit()) is True
+        "A", ["main"], check_mode="self-test", git_runner=FakeGit()) is True
     contract = wp.REPO_HOOKS_DIR / "A" / "gate-contract"
     override = fs
     real_replace = override.atomic_replace
@@ -4138,14 +4136,9 @@ def test_install_protected_hook_contract_remains_whole_on_intermediate_failure(
 
     _patch_atomic_replace(monkeypatch, fail_once)
     with pytest.raises(OSError, match="injected failure"):
-        _install_for_test(wp,
-            "A", ["main"], check_mode="release", test_cmd="new-test",
-            git_runner=FakeGit())
+        _install_for_test(wp, "A", ["main"], check_mode="release", git_runner=FakeGit())
 
     assert contract.read_text(encoding="utf-8") == expected_contract
-    mode, command = expected_contract.splitlines()
-    assert (mode, command) in {
-        ("self-test", "old-test"), ("release", "new-test")}
 
 
 def test_install_protected_hook_check_contract_is_keyword_required_and_centralized():
@@ -4158,7 +4151,7 @@ def test_install_protected_hook_check_contract_is_keyword_required_and_centraliz
     kw_defaults = dict(zip(
         (arg.arg for arg in install_def.args.kwonlyargs), install_def.args.kw_defaults))
     assert kw_defaults["check_mode"] is None
-    assert kw_defaults["test_cmd"] is None
+    assert "test_cmd" not in kw_defaults
 
     pc_tree = ast.parse(Path(repo_protection.__file__).read_text(encoding="utf-8"))
     funnel = next(
@@ -4170,7 +4163,8 @@ def test_install_protected_hook_check_contract_is_keyword_required_and_centraliz
         and node.func.attr == "install_protected_hook"
     ]
     assert len(install_calls) == 1
-    assert {kw.arg for kw in install_calls[0].keywords} >= {"check_mode", "test_cmd"}
+    keywords = {kw.arg for kw in install_calls[0].keywords}
+    assert "check_mode" in keywords and "test_cmd" not in keywords
 
     # behavior 테스트가 본체다. 이 AST 가드는 정적 direct attribute 호출과 과거 실제 회귀였던
     # getattr 문자열 DI 두 형태의 resolver 우회만 빠르게 잡는다(동적 문자열/alias까지 증명하진 않음).
@@ -4514,6 +4508,40 @@ def test_generated_hook_rejects_multiline_registry_with_partial_last_row(wp):
     assert "손상됐거나 훅 재설치 중일 수 있음" in result.stderr
 
 
+# 보호 훅 self-test 가 부르는 PM 홈 엔진 대역. 훅은 `engine-root`(= wp.REPO) 아래 board.py 를
+# PATH 의 실제 python3 로 실행한다(하한 probe 는 실물 복사). 대역은 호출 한 줄마다
+# `<인자>\t<새어 들어온 git 지시 환경 이름들>\t<stdin 첫 줄 repr>` 을 기록 파일에 덧붙이고
+# check·run 마다 정한 rc 로 끝난다.
+_STUB_WATCHED_GIT_ENV = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
+    "GIT_CONFIG_COUNT", "GIT_IMPLICIT_WORK_TREE",
+)
+
+
+def _install_engine_stub(engine_root: Path, log: Path, *, check_rc: int = 0,
+                         run_rc: int = 0) -> None:
+    tools = engine_root / ".project_manager" / "tools"
+    tools.mkdir(parents=True, exist_ok=True)
+    shutil.copy(str(TOOLS / "python_floor.py"), str(tools / "python_floor.py"))
+    (tools / "board.py").write_text(
+        "import os, sys\n"
+        f"watched = {_STUB_WATCHED_GIT_ENV!r}\n"
+        "leaked = ','.join(name for name in watched if name in os.environ)\n"
+        "line = sys.stdin.readline()\n"
+        f"with open({str(log)!r}, 'a', encoding='utf-8') as handle:\n"
+        "    handle.write(' '.join(sys.argv[1:]) + '\\t' + leaked + '\\t' + repr(line) + '\\n')\n"
+        "action = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        f"raise SystemExit({check_rc} if action == 'check' else {run_rc})\n",
+        encoding="utf-8")
+
+
+def _stub_calls(log: Path) -> list[list[str]]:
+    """엔진 대역 기록 — 호출마다 [인자, 새어 든 git 환경 이름들, stdin 첫 줄 repr]."""
+    if not log.exists():
+        return []
+    return [line.split("\t") for line in log.read_text(encoding="utf-8").splitlines()]
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 @pytest.mark.parametrize(
     ("missing", "available", "bypass", "unique_message"),
@@ -4525,8 +4553,7 @@ def test_generated_hook_rejects_multiline_registry_with_partial_last_row(wp):
          "우회 감사에 필요한 tr/date 명령을 찾을 수 없어"),
         ("date", ("sh", "cat", "git", "tr"), True,
          "우회 감사에 필요한 tr/date 명령을 찾을 수 없어"),
-        ("sh", ("cat", "git"), False,
-         "채택자 자기 검증 명령을 실행할 sh를 찾을 수 없어"),
+        ("python", ("sh", "cat", "git"), False, "Python 3.11+ 필요, 발견: 없음"),
     ],
 )
 def test_generated_hook_external_command_absence_fails_closed(
@@ -4534,16 +4561,17 @@ def test_generated_hook_external_command_absence_fails_closed(
     """pre-push 자식 프로세스 전수 중 self-test 명령 부재는 모두 보호 push를 거부한다.
 
     전수표: `cat` 보호목록 I/O 건전성→거부, `git` HEAD/clean 판정→거부(단, 명시 우회의
-    status만 dirty=unknown), `tr`·`date` 감사 증거→거부, `sh` 계약 실행→거부,
-    Python launcher·board 프로그램 release 검증→거부(별도 테스트). 경로 계산에 쓰이던
-    `dirname`과 감사 repo 계산의 `basename`은 제거돼 PATH 의존이 없다.
+    status만 dirty=unknown), `tr`·`date` 감사 증거→거부, 엔진 판정의 Python launcher→거부
+    (PATH 가 `sh`·`cat`·`git` 뿐이라 `dirname` 도 없다). 경로 계산에 쓰이던 `dirname`과
+    감사 repo 계산의 `basename`은 제거돼 PATH 의존이 없다.
     """
     adopter = _init_repo(tmp_path / f"missing-{missing}")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     isolated_bin = _isolated_command_path(tmp_path / f"bin-{missing}", *available)
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log)
     _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="true")
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
     env = _protection_env(
         PATH=str(isolated_bin), PM_ALLOW_PROTECTED_PUSH="1")
@@ -4563,6 +4591,9 @@ def test_generated_hook_external_command_absence_fails_closed(
 
     assert result.returncode != 0
     assert unique_message in result.stderr
+    if missing == "python":
+        assert "채택자 자기 검증 실행 불가" in result.stderr
+    assert _stub_calls(log) == []
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
@@ -4574,7 +4605,7 @@ def test_generated_hook_empty_audit_repo_name_fails_closed(wp, tmp_path):
         tmp_path / "empty-audit-repo-bin", "sh", "cat", "git", "tr", "date")
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
     body = hook.read_text(encoding="utf-8")
     marker = "                repo_name=${hook_dir##*/}\n"
@@ -4617,7 +4648,7 @@ def test_generated_hook_bypass_audit_command_failure_fails_closed(
     broken.chmod(0o755)
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = subprocess.run(
         [shutil.which("sh"), str(wp.REPO_HOOKS_DIR / "A" / "pre-push")],
@@ -4668,43 +4699,96 @@ def test_generated_hooks_do_not_depend_on_path_utilities(wp):
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
-def test_generated_hook_adopter_self_test_passes_without_release_marker_or_skip(wp, tmp_path):
-    """release marker 없는 adopter는 PM_ALLOW만으로 자기 test_cmd green이면 결정적으로 통과."""
+@pytest.mark.parametrize(
+    ("check_rc", "expected_actions"),
+    [(0, ["check"]), (1, ["check", "run"])],
+    ids=["green-record", "check-fails-then-run-passes"],
+)
+def test_generated_hook_adopter_self_test_passes_without_release_marker_or_skip(
+        wp, tmp_path, check_rc, expected_actions):
+    """release marker 없는 adopter는 PM_ALLOW만으로 엔진 판정이 green이면 통과한다.
+
+    판정은 PM 홈 엔진의 `regression check --cwd <트리>` 이고, 그것이 rc≠0 일 때만
+    `regression run --cwd <트리>` 를 부른다.
+    """
     adopter = _init_repo(tmp_path / "adopter-no-release")
     assert not (adopter / "tests" / "test_release_cluster.py").exists()
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log, check_rc=check_rc, run_rc=0)
     _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test",
-        test_cmd="test ! -e tests/test_release_cluster.py && printf ok > self-test-ran",
-    )
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
 
-    rc = _run_hook(hook, _push_line("refs/heads/main", head),
-                   env_override=True, cwd=adopter)
+    result = _run_hook_result(hook, _push_line("refs/heads/main", head),
+                              env_override=True, cwd=adopter)
 
-    assert rc == 0
-    assert (adopter / "self-test-ran").read_text(encoding="utf-8") == "ok"
+    assert result.returncode == 0, result.stderr
+    tree = str(adopter.resolve())
+    assert [call[0] for call in _stub_calls(log)] == [
+        f"regression {action} --cwd {tree}" for action in expected_actions]
+    assert "채택자 자기 검증: board.py regression check --cwd" in result.stderr
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
 def test_generated_hook_adopter_self_test_red_blocks_even_with_live_skip(wp, tmp_path):
-    """adopter 자기 검증은 release skip 플래그로 꺼지지 않고 RED를 fail-closed 차단한다."""
+    """adopter 자기 검증은 release skip 플래그로 꺼지지 않고 엔진 판정 RED를 fail-closed 차단한다."""
     adopter = _init_repo(tmp_path / "adopter-red")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log, check_rc=1, run_rc=23)
     _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="exit 23")
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
 
     result = _run_hook_result(
         hook, _push_line("refs/heads/main", head), env_override=True,
         skip_live_test=True, cwd=adopter)
     assert result.returncode != 0
-    assert "areas.md test_cmd" in result.stderr and "local.conf test.cmd" in result.stderr
+    assert "채택자 자기 검증 통과 못 함(rc=23)" in result.stderr
+    assert "pm-config verify A" in result.stderr
     assert "PM_SKIP_SELF_TEST=1" in result.stderr
     assert "PM_SELF_TEST_BYPASS_REASON='사유'" in result.stderr
+    assert [call[0].split()[1] for call in _stub_calls(log)] == ["check", "run"]
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
+                    reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
+@pytest.mark.parametrize(
+    ("broken", "reason"),
+    [
+        ("engine-root", "PM 엔진 board.py 를 못 찾았다 (engine-root sidecar='')"),
+        ("board", "PM 엔진 board.py 를 못 찾았다 (engine-root sidecar="),
+        ("python_floor", "Python 하한 probe를 못 찾았다 (engine-root sidecar="),
+    ],
+)
+def test_generated_hook_adopter_self_test_unresolved_engine_fails_closed(
+        wp, tmp_path, broken, reason):
+    """self-test 도 release 와 같은 해소 함수로 PM 홈 엔진을 찾고, 못 찾으면 사유와 함께 거부한다."""
+    adopter = _init_repo(tmp_path / f"adopter-no-{broken}")
+    head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log)
+    _mk_bare_placeholder(wp, "A")
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
+    tools = wp.REPO / ".project_manager" / "tools"
+    if broken == "engine-root":
+        (wp.REPO_HOOKS_DIR / "A" / "engine-root").unlink()
+    elif broken == "board":
+        (tools / "board.py").unlink()
+    else:
+        (tools / "python_floor.py").unlink()
+
+    result = _run_hook_result(
+        wp.REPO_HOOKS_DIR / "A" / "pre-push", _push_line("refs/heads/main", head),
+        env_override=True, cwd=adopter)
+
+    assert result.returncode != 0
+    assert "채택자 자기 검증 실행 불가 — fail-closed 거부." in result.stderr
+    assert reason in result.stderr
+    assert "PM_SKIP_SELF_TEST=1" in result.stderr
+    assert _stub_calls(log) == []
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
@@ -4712,43 +4796,38 @@ def test_generated_hook_adopter_self_test_red_blocks_even_with_live_skip(wp, tmp
 def test_generated_hook_adopter_self_test_requires_checkout_at_push_sha(wp, tmp_path):
     """다른 ref SHA를 push할 때 현재 checkout 검증으로 false-green을 만들지 않고 거부한다."""
     adopter = _init_repo(tmp_path / "adopter-sha-mismatch")
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log)
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test",
-        test_cmd="printf bad > should-not-run",
-    )
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
 
     assert _run_hook(
         hook, _push_line("refs/heads/main", "deadbeef" * 5),
         env_override=True, cwd=adopter,
     ) != 0
-    assert not (adopter / "should-not-run").exists()
+    assert _stub_calls(log) == []
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
-@pytest.mark.parametrize("missing", [True, False], ids=["absent", "empty"])
-def test_generated_hook_adopter_missing_or_empty_test_cmd_fails_closed(
-        wp, tmp_path, missing):
-    """원자 gate-contract 부재/빈 command 모두 명시 사유로 거부한다."""
-    adopter = _init_repo(tmp_path / f"adopter-test-cmd-{missing}")
+def test_generated_hook_adopter_missing_contract_fails_closed(wp, tmp_path):
+    """gate-contract 부재는 명시 사유로 거부한다(엔진을 부르지 않는다)."""
+    adopter = _init_repo(tmp_path / "adopter-contract-absent")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log)
     _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="true")
-    contract_file = wp.REPO_HOOKS_DIR / "A" / "gate-contract"
-    if missing:
-        contract_file.unlink()
-    else:
-        contract_file.write_text("self-test\n\n", encoding="utf-8")
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
+    (wp.REPO_HOOKS_DIR / "A" / "gate-contract").unlink()
 
     result = _run_hook_result(
         wp.REPO_HOOKS_DIR / "A" / "pre-push",
         _push_line("refs/heads/main", head), env_override=True, cwd=adopter)
     assert result.returncode != 0
-    expected = "repo 통과 조건 스코프 미해소" if missing else "자기 검증 명령 미해소"
-    assert expected in result.stderr
+    assert "repo 통과 조건 스코프 미해소" in result.stderr
+    assert _stub_calls(log) == []
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
@@ -4760,7 +4839,7 @@ def test_generated_hook_adopter_dirty_worktree_is_rejected_with_exact_reason(wp,
     (adopter / "README.md").write_text("dirty masking change\n", encoding="utf-8")
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="true")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = _run_hook_result(
         wp.REPO_HOOKS_DIR / "A" / "pre-push",
@@ -4773,15 +4852,14 @@ def test_generated_hook_adopter_dirty_worktree_is_rejected_with_exact_reason(wp,
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
 def test_generated_hook_adopter_multi_ref_same_sha_runs_self_test_once(wp, tmp_path):
-    """C — 같은 SHA의 보호 ref 두 개는 SHA memoization으로 self-test를 1회만 실행한다."""
+    """C — 같은 SHA의 보호 ref 두 개는 SHA memoization으로 엔진 판정을 1회만 부른다."""
     adopter = _init_repo(tmp_path / "adopter-multi-ref")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
-    count = tmp_path / "self-test-count"
-    cmd = f"read ignored || true; printf x >> {shlex.quote(str(count))}"
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log, check_rc=0)
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main", "release"], git_runner=FakeGit(),
-        check_mode="self-test", test_cmd=cmd)
+        "A", ["main", "release"], git_runner=FakeGit(), check_mode="self-test")
     stdin = (
         _push_line("refs/heads/main", head)
         + _push_line("refs/heads/release", head)
@@ -4791,22 +4869,22 @@ def test_generated_hook_adopter_multi_ref_same_sha_runs_self_test_once(wp, tmp_p
         wp.REPO_HOOKS_DIR / "A" / "pre-push", stdin,
         env_override=True, cwd=adopter)
     assert result.returncode == 0, result.stderr
-    assert count.read_text(encoding="utf-8") == "x"
+    calls = _stub_calls(log)
+    assert len(calls) == 1 and calls[0][0].startswith("regression check --cwd ")
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
-def test_generated_hook_adopter_test_cmd_cannot_steal_next_push_ref(wp, tmp_path):
-    """서로 다른 SHA의 다음 보호 ref는 stdin 소비 test_cmd에도 반드시 별도로 검사된다."""
+def test_generated_hook_adopter_engine_cannot_steal_next_push_ref(wp, tmp_path):
+    """엔진 호출의 stdin 은 막혀 있어 다음 보호 ref 줄을 읽지 못하고, 그 ref 도 따로 검사된다."""
     adopter = _init_repo(tmp_path / "adopter-stdin-isolation")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     different_sha = "deadbeef" * 5
-    count = tmp_path / "self-test-count"
-    cmd = f"read stolen || true; printf x >> {shlex.quote(str(count))}"
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log, check_rc=0)
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main", "release"], git_runner=FakeGit(),
-        check_mode="self-test", test_cmd=cmd)
+        "A", ["main", "release"], git_runner=FakeGit(), check_mode="self-test")
     stdin = (
         _push_line("refs/heads/main", head)
         + _push_line("refs/heads/release", different_sha)
@@ -4818,7 +4896,8 @@ def test_generated_hook_adopter_test_cmd_cannot_steal_next_push_ref(wp, tmp_path
 
     assert result.returncode != 0
     assert "채택자 자기 검증 기준을 push SHA에 고정할 수 없어 거부" in result.stderr
-    assert count.read_text(encoding="utf-8") == "x"
+    calls = _stub_calls(log)
+    assert len(calls) == 1 and calls[0][2] == repr("")
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
@@ -4829,7 +4908,7 @@ def test_generated_hook_adopter_bypass_requires_approval_reason_and_audits(wp, t
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="exit 23")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
     hook_text = hook.read_text(encoding="utf-8")
     assert "printf '%s\\trepo=%s\\tbranch=%s\\tsha=%s\\tdirty=%s\\treason=%s\\n'" in hook_text
@@ -4868,7 +4947,7 @@ def test_generated_hook_adopter_bypass_neutralizes_tab_in_reason(wp, tmp_path):
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = _run_hook_result(
         wp.REPO_HOOKS_DIR / "A" / "pre-push", _push_line("refs/heads/main", head),
@@ -4906,7 +4985,7 @@ def test_generated_hook_adopter_bypass_status_failure_is_quiet_unknown(wp, tmp_p
     wrapper.chmod(0o755)
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = _run_hook_result(
         wp.REPO_HOOKS_DIR / "A" / "pre-push", _push_line("refs/heads/main", head),
@@ -4932,7 +5011,7 @@ def test_generated_hook_adopter_bypass_without_git_records_unknown(wp, tmp_path)
         tmp_path / "bypass-no-git-bin", "sh", "cat", "tr", "date")
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
 
     result = subprocess.run(
@@ -4958,7 +5037,7 @@ def test_generated_hook_adopter_bypass_rejects_symlink_audit_log(wp, tmp_path):
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     audit = wp.REPO_HOOKS_DIR / "A" / "self-test-bypass.log"
     audit.symlink_to(os.devnull)
 
@@ -4979,7 +5058,7 @@ def test_generated_hook_adopter_bypass_rejects_unwritable_audit_log(wp, tmp_path
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     _mk_bare_placeholder(wp, "A")
     _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd="false")
+        "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     audit = wp.REPO_HOOKS_DIR / "A" / "self-test-bypass.log"
     audit.write_text("existing audit\n", encoding="utf-8")
     audit.chmod(0)
@@ -4997,7 +5076,7 @@ def test_generated_hook_adopter_bypass_rejects_unwritable_audit_log(wp, tmp_path
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(Git local env 파생 검사 불가)")
 def test_generated_hook_derives_and_unsets_git_local_env_for_status_and_test(wp, tmp_path):
-    """A2 — Git 권위 목록의 확장 변수도 status와 test_cmd 양쪽 전에 제거한다."""
+    """A2 — Git 권위 목록의 확장 변수도 status와 엔진 호출 양쪽 전에 제거한다."""
     adopter = _init_repo(tmp_path / "adopter-derived-git-env")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     real_git = shutil.which("git")
@@ -5015,13 +5094,10 @@ def test_generated_hook_derives_and_unsets_git_local_env_for_status_and_test(wp,
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
-    marker = tmp_path / "test-env-clean"
-    test_cmd = (
-        'test -z "${GIT_CONFIG_COUNT-}${GIT_IMPLICIT_WORK_TREE-}" && '
-        f"printf ok > {shlex.quote(str(marker))}")
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log, check_rc=0)
     _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test", test_cmd=test_cmd)
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = _run_hook_result(
         wp.REPO_HOOKS_DIR / "A" / "pre-push", _push_line("refs/heads/main", head),
@@ -5032,13 +5108,16 @@ def test_generated_hook_derives_and_unsets_git_local_env_for_status_and_test(wp,
         })
     assert result.returncode == 0, result.stderr
     assert status_seen.read_text(encoding="utf-8") == "ok"
-    assert marker.read_text(encoding="utf-8") == "ok"
+    calls = _stub_calls(log)
+    assert len(calls) == 1
+    leaked = calls[0][1].split(",")
+    assert "GIT_CONFIG_COUNT" not in leaked and "GIT_IMPLICIT_WORK_TREE" not in leaked
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(Git local env 대체 검사 불가)")
 def test_generated_hook_git_local_env_query_failure_uses_legacy_fallback(wp, tmp_path):
-    """A2 — `--local-env-vars` 실패 시 기존 7개 대체로 status/test를 계속 안전 실행한다."""
+    """A2 — `--local-env-vars` 실패 시 기존 7개 대체로 status/엔진 호출을 계속 안전 실행한다."""
     adopter = _init_repo(tmp_path / "adopter-git-env-fallback")
     head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
     real_git = shutil.which("git")
@@ -5057,11 +5136,10 @@ def test_generated_hook_git_local_env_query_failure_uses_legacy_fallback(wp, tmp
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
-    marker = tmp_path / "fallback-test-clean"
+    log = tmp_path / "engine-calls"
+    _install_engine_stub(wp.REPO, log, check_rc=0)
     _mk_bare_placeholder(wp, "A")
-    _install_for_test(wp,
-        "A", ["main"], git_runner=FakeGit(), check_mode="self-test",
-        test_cmd=f'test -z "${{GIT_PREFIX-}}" && printf ok > {shlex.quote(str(marker))}')
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = _run_hook_result(
         wp.REPO_HOOKS_DIR / "A" / "pre-push", _push_line("refs/heads/main", head),
@@ -5072,7 +5150,8 @@ def test_generated_hook_git_local_env_query_failure_uses_legacy_fallback(wp, tmp
         })
     assert result.returncode == 0, result.stderr
     assert status_seen.read_text(encoding="utf-8") == "ok"
-    assert marker.read_text(encoding="utf-8") == "ok"
+    calls = _stub_calls(log)
+    assert len(calls) == 1 and "GIT_PREFIX" not in calls[0][1].split(",")
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
@@ -5081,7 +5160,7 @@ def test_install_protected_hook_rejects_legacy_unresolved_mode(wp):
     _mk_bare_placeholder(wp, "A")
     with pytest.raises(ValueError, match="알 수 없는 보호 push 검사 모드"):
         _install_for_test(wp,
-            "A", ["main"], git_runner=FakeGit(), check_mode="unresolved", test_cmd="true")
+            "A", ["main"], git_runner=FakeGit(), check_mode="unresolved")
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
@@ -5662,17 +5741,152 @@ def test_real_git_protected_push_pm_allow_with_skip_allowed(proj, tmp_path):
     assert server_main == slot_main, "PM_ALLOW+PM_SKIP push 후 server main 이 전진 안 됨"
 
 
+# ── 보호 push self-test 의 실제 엔진 판정 (T-1074) ─────────────────────────────
+# 슬롯 → bare `core.hooksPath` 보호 훅 → PM 홈(proj) 실제 엔진 사본의 `regression check`·`run`.
+# 저장소 값은 proj `areas.md` 의 `verify` 칸, 슬롯 값은 대여 행 `verify`(set_verify)다.
+_VERIFY_AREAS_HEADER = (
+    "| repo | prefix | git | test_cmd | owner | base | protected | area_owner | verify |\n"
+    "|---|---|---|---|---|---|---|---|---|\n")
+_GREEN_COMMAND = f'command: "{sys.executable}" -c "raise SystemExit(0)"'
+_RED_COMMAND = f'command: "{sys.executable}" -c "raise SystemExit(1)"'
+
+
+def _python3_first_path(tmp_path: Path) -> str:
+    """PATH 맨 앞에 이 시험의 인터프리터로 가는 `python3` 를 둔다(훅 후보 첫째가 엔진 의존성을 갖게)."""
+    bin_dir = tmp_path / "python3-first-bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "python3"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
+def _real_self_test_slot(proj: Path, tmp_path: Path, *, repo_verify: str | None):
+    """실제 엔진 사본을 둔 PM 홈(proj) · 등록 저장소 A(보호 main, self-test 계약) · main 위 슬롯."""
+    _init_repo(proj)
+    wp = _load_wp_bound(proj)
+    _install_engine(proj)
+    bare = _mk_real_bare(wp, "A", tmp_path)
+    (proj / ".project_manager" / "areas.md").write_text(
+        _VERIFY_AREAS_HEADER
+        + f"| A |  | {tmp_path / 'A-origin'} |  | me | main | main | me | {repo_verify or ''} |\n",
+        encoding="utf-8")
+    server = tmp_path / "A-self-test-server.git"
+    _git(tmp_path, "clone", "--bare", "-q", str(bare), str(server))
+    lease, slot_dir = _create_slot_on_main(wp)
+    assert _install_for_test(wp, "A", ["main"], check_mode="self-test") is True
+    _git(slot_dir, "remote", "add", "server", str(server))
+    return wp, lease, slot_dir, server
+
+
+def _approved_push(slot_dir: Path, path: str):
+    return subprocess.run(
+        [_GIT, "-C", str(slot_dir), "push", "server", "main"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=_protection_env(PM_ALLOW_PROTECTED_PUSH="1", PATH=path),
+    )
+
+
+@_git_required
+@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 실행 불가)")
+@pytest.mark.parametrize(
+    ("repo_verify", "slot_verify", "accepted", "expected_text"),
+    [
+        (None, None, False, "검증 방법을 정하지 않았다(work/A_1)"),
+        ("none", None, True, "regression: 검증 없음(출처: 저장소)"),
+        (_GREEN_COMMAND, None, True, "regression: pass (rc=0)"),
+        (_RED_COMMAND, None, False, "regression: fail (rc=1)"),
+        (_RED_COMMAND, "none", True, "regression: 검증 없음(출처: 슬롯)"),
+        (_GREEN_COMMAND, _RED_COMMAND, False, "regression: fail (rc=1)"),
+    ],
+    ids=["unset", "repo-none", "repo-green", "repo-red", "slot-none-over-repo-red",
+         "slot-red-over-repo-green"],
+)
+def test_real_git_adopter_self_test_judges_by_engine_verify_value(
+        proj, tmp_path, repo_verify, slot_verify, accepted, expected_text):
+    """실 git 보호 push — self-test 는 그 슬롯의 적용 검증 값(슬롯 → 저장소)을 엔진이 판정한다."""
+    wp, lease, slot_dir, server = _real_self_test_slot(proj, tmp_path, repo_verify=repo_verify)
+    if slot_verify is not None:
+        worktree_pool.set_verify(pm_paths.home_at(proj), lease.slot,
+                                 verify_rules.parse(slot_verify, layer=verify_rules.LAYER_SLOT))
+    before = _git(server, "rev-parse", "main").stdout.strip()
+    pushed = _slot_commit_on(slot_dir, "main", "self-test push\n")
+
+    result = _approved_push(slot_dir, _python3_first_path(tmp_path))
+
+    output = result.stdout + result.stderr
+    assert expected_text in output, output
+    assert "[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd" in result.stderr
+    if accepted:
+        assert result.returncode == 0, output
+        assert _git(server, "rev-parse", "main").stdout.strip() == pushed
+    else:
+        assert result.returncode != 0
+        assert "채택자 자기 검증 통과 못 함(rc=1)" in result.stderr
+        assert "pm-config verify A" in result.stderr
+        assert _git(server, "rev-parse", "main").stdout.strip() == before
+
+
+@_git_required
+@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 실행 불가)")
+def test_real_git_adopter_self_test_reuses_a_green_record_of_the_same_head(proj, tmp_path):
+    """같은 HEAD·같은 명령의 green 기록이 있으면 보호 push 는 명령을 다시 실행하지 않는다."""
+    count = tmp_path / "verify-runs"
+    command = (f'command: "{sys.executable}" -c '
+               f'"open(r\'{count}\', \'a\').write(\'x\')"')
+    wp, lease, slot_dir, server = _real_self_test_slot(proj, tmp_path, repo_verify=command)
+    pushed = _slot_commit_on(slot_dir, "main", "recorded push\n")
+    path = _python3_first_path(tmp_path)
+    recorded = subprocess.run(
+        [sys.executable, str(proj / ".project_manager" / "tools" / "board.py"),
+         "regression", "run", "--cwd", str(slot_dir)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=_protection_env(PATH=path))
+    assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+    assert count.read_text(encoding="utf-8") == "x"
+
+    result = _approved_push(slot_dir, path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"regression: green @ {pushed[:8]}" in result.stdout + result.stderr
+    assert "regression: $ " not in result.stdout + result.stderr
+    assert count.read_text(encoding="utf-8") == "x"
+    assert _git(server, "rev-parse", "main").stdout.strip() == pushed
+
+
+@_git_required
+@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 실행 불가)")
+def test_real_git_adopter_self_test_refuses_while_the_pm_home_hook_is_stale(proj, tmp_path):
+    """PM 홈 훅이 rev 4 인 동안 그 PM 홈 슬롯의 self-test 보호 push 도 거부되고 `board.py init` 을 안내한다.
+
+    엔진 `regression` 의 첫 판정(낡은 훅 거부)이 PM 홈 `.git/hooks/pre-push` 를 보므로, 보호 훅은
+    그 rc 를 받아 push 를 막는다(PM 결정 1). 저장소 값이 green 명령이어도 실행 전에 막힌다.
+    """
+    from pm_engine.infra import pre_push_hook
+
+    wp, lease, slot_dir, server = _real_self_test_slot(proj, tmp_path, repo_verify=_GREEN_COMMAND)
+    rev4 = next(body for body in pre_push_hook._legacy_pre_push_hook_bodies("python3")
+                if "# pm-hook-rev: 4" in body)
+    home_hook = proj / ".git" / "hooks" / "pre-push"
+    home_hook.parent.mkdir(parents=True, exist_ok=True)
+    home_hook.write_text(rev4, encoding="utf-8")
+    home_hook.chmod(0o755)
+    before = _git(server, "rev-parse", "main").stdout.strip()
+    _slot_commit_on(slot_dir, "main", "stale home hook push\n")
+
+    result = _approved_push(slot_dir, _python3_first_path(tmp_path))
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "구버전" in output and "board.py init" in output
+    assert "채택자 자기 검증 통과 못 함(rc=1)" in output
+    assert _git(server, "rev-parse", "main").stdout.strip() == before
+
+
 @_git_required
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 실행 불가)")
 def test_real_git_adopter_self_test_unsets_hook_git_environment(proj, tmp_path):
-    """실 bare+linked worktree push에서 test_cmd의 git fixture가 슬롯 gitdir/index를 건드리지 않는다."""
-    _init_repo(proj)
-    wp = _load_wp_bound(proj)
-    _mk_real_bare(wp, "A", tmp_path)
-    server = tmp_path / "A-self-test-server.git"
-    _git(tmp_path, "clone", "--bare", "-q", str(pm_paths.bare_repo_path(pm_paths.home_at(wp.REPO), "A")), str(server))
-
-    lease, slot_dir = _create_slot_on_main(wp)
+    """실 bare+linked worktree push에서 엔진이 실행한 검증 명령의 git fixture가 슬롯 gitdir/index를 건드리지 않는다."""
     fixture = tmp_path / "nested-git-fixture"
     fixture.mkdir()
     marker = tmp_path / "self-test-env-clean"
@@ -5681,26 +5895,18 @@ def test_real_git_adopter_self_test_unsets_hook_git_environment(proj, tmp_path):
         "${GIT_QUARANTINE_PATH-}${GIT_OBJECT_DIRECTORY-}"
         "${GIT_ALTERNATE_OBJECT_DIRECTORIES-}"
     )
-    test_cmd = (
-        f'test -z "{inherited}" && cd {shlex.quote(str(fixture))} && '
+    command = (
+        f'command: test -z "{inherited}" && cd {shlex.quote(str(fixture))} && '
         f'git init -q . && test -d .git && printf ok > {shlex.quote(str(marker))}'
     )
-    assert _install_for_test(wp,
-        "A", ["main"], check_mode="self-test", test_cmd=test_cmd) is True
+    wp, lease, slot_dir, server = _real_self_test_slot(proj, tmp_path, repo_verify=None)
+    worktree_pool.set_verify(pm_paths.home_at(proj), lease.slot,
+                             verify_rules.parse(command, layer=verify_rules.LAYER_SLOT))
+    pushed = _slot_commit_on(slot_dir, "main", "self-test push\n")
 
-    _git(slot_dir, "remote", "add", "server", str(server))
-    (slot_dir / "change.txt").write_text("self-test push\n", encoding="utf-8")
-    _git(slot_dir, "add", "change.txt")
-    _git(slot_dir, "commit", "-q", "-m", "self-test push",
-         env={"PM_ALLOW_PROTECTED_COMMIT": "1"})
-    pushed = _git(slot_dir, "rev-parse", "HEAD").stdout.strip()
+    result = _approved_push(slot_dir, _python3_first_path(tmp_path))
 
-    result = subprocess.run(
-        [_GIT, "-C", str(slot_dir), "push", "server", "main"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=_protection_env(PM_ALLOW_PROTECTED_PUSH="1"),
-    )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert marker.read_text(encoding="utf-8") == "ok"
     assert (fixture / ".git").is_dir(), "git init이 fixture 대신 슬롯 gitdir을 재초기화함"
     assert _git(slot_dir, "status", "--porcelain").stdout == ""

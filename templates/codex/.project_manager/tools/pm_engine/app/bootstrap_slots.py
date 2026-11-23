@@ -265,10 +265,9 @@ def _reconcile_protected_sidecar(home, repo: str) -> bool:
     **비교 우선**: sidecar 를 읽어 resolve 된 목록과 같고 **훅이 등록돼 있으면** 아무것도 하지
     않는다(subprocess 0 — 일치가 정상 상태이므로 매 부트스트랩이 git config 를 때리지 않는다).
     다를 때만 `repo_protection._install_protected_hook(home, repo)` 깔때기를 부른다. 비교 단계에서도
-    현재 upstream provenance의 검사 모드/test command를 매번 재해소해, 한 원자
-    `gate-contract` sidecar 실값과 **둘 다** 대조한다. 이 확인이 없으면 areas
-    `test_cmd`만 바뀐 뒤 보호목록이 같을 때 stale command가 다음 pm_update까지
-    살아남는다. drift에서는 훅 본문·sidecar·bare `core.hooksPath`를 멱등 재설치한다.
+    현재 upstream provenance의 검사 모드를 매번 재해소해 `gate-contract` sidecar 실값과
+    대조한다(계약은 mode 한 줄 · 검증 명령은 엔진이 검증 값에서 해소한다).
+    drift에서는 훅 본문·sidecar·bare `core.hooksPath`를 멱등 재설치한다.
     훅 *본문* 신버전 배포는 `pm_update` 소관이라
     여기선 드리프트만 본다.
 
@@ -301,10 +300,10 @@ def _reconcile_protected_sidecar(home, repo: str) -> bool:
         if line.strip()
     ]
     protected_ok = current == protected
-    check_mode, test_cmd = repo_protection._protected_push_check_config(
+    check_mode = repo_protection._protected_push_check_config(
         home, repo, report_downgrade=False
     )
-    expected_contract = f"{check_mode}\n{test_cmd}\n"
+    expected_contract = f"{check_mode}\n"
     contract_sidecar = Path(hooks_dir) / repo / str(contract_name)
     current_contract = (
         fs.read_text_shared(contract_sidecar, encoding="utf-8")
@@ -319,7 +318,7 @@ def _reconcile_protected_sidecar(home, repo: str) -> bool:
     if not protected_ok:
         drift_kinds.append("보호 브랜치 목록")
     if not contract_ok:
-        drift_kinds.append("증거 계약(검사 모드·시험 명령)")
+        drift_kinds.append("증거 계약(검사 모드)")
     if wired is False:
         drift_kinds.append("bare `core.hooksPath` 등록")
     cause = "·".join(drift_kinds) + "이 현재 해소값과 달라"

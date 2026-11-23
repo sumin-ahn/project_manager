@@ -6,12 +6,7 @@ from pathlib import Path
 
 from pm_engine.domain import areas_rules, upstream_rules, worktree_records
 from pm_engine.infra import (areas_store, branch_store, conf_store, git, pm_paths,
-                             protected_hooks, python_env)
-
-
-def _local_conf_test_cmd(home) -> str | None:
-    """Home.local_conf의 test.cmd를 공용 설정 로더로 읽는다."""
-    return _local_conf_value(home, "test.cmd")
+                             protected_hooks)
 
 
 _PROTECTED_CHECK_RELEASE = "release"
@@ -40,16 +35,16 @@ def _repo_registry_git(home, repo: str) -> str | None:
 
 def _protected_push_check_config(home,
     repo: str, *, report_downgrade: bool = True,
-) -> tuple[str, str]:
-    """repo 보호 push의 증거 계약 `(mode, self_test_cmd)`를 provenance로 해소한다.
+) -> str:
+    """repo 보호 push의 증거 계약 mode(`release`·`self-test`)를 provenance로 해소한다.
 
     PM 홈 `local.conf upstream.path=`이 이 홈의 canonical `work/<repo>_<N>` 슬롯 자체거나,
     URL identity가 areas의 repo remote와 같으면 프레임워크 자기 repo라 기존 release
-    라이브 시험 통과 조건을 유지한다. 다른 repo면 areas `test_cmd`(없으면 local.conf/default)로 자기 검증한다.
+    라이브 시험 통과 조건을 유지한다. 다른 repo면 `self-test` 다 — 훅이 PM 홈 엔진의
+    `regression check`·`run` 으로 그 트리의 검증 값을 판정한다(계약에 명령을 적지 않는다).
     upstream/registry provenance를 판별할 수 없으면 사용자 통제 밖 조건으로 영구 차단하지
-    않고 adopter `self-test`로 낮춘다. 증거 명령 자체는 그대로 fail-closed다.
+    않고 adopter `self-test`로 낮춘다. 검증 판정 자체는 그대로 fail-closed다.
     """
-    test_cmd = _resolve_repo_test_cmd(home, repo)
     upstream = _local_conf_value(home, "upstream.path")
     if not upstream:
         if report_downgrade:
@@ -58,7 +53,7 @@ def _protected_push_check_config(home,
                 "release 대신 self-test를 사용한다; upstream을 설정하라.",
                 file=sys.stderr,
             )
-        return _PROTECTED_CHECK_SELF_TEST, test_cmd
+        return _PROTECTED_CHECK_SELF_TEST
 
     # URL/scp-like upstream 판별은 upstream_rules.classify_upstream 단일 진실을 쓴다. 여기서 정규식을
     # 따로 들면 `host:path` 같은 지원 형식이 경로로 갈라져 release 검사가 빠진다.
@@ -72,11 +67,10 @@ def _protected_push_check_config(home,
                     "release 대신 self-test를 사용한다; 해당 repo의 git URL을 등록하라.",
                     file=sys.stderr,
                 )
-            return _PROTECTED_CHECK_SELF_TEST, test_cmd
-        mode = (_PROTECTED_CHECK_RELEASE
+            return _PROTECTED_CHECK_SELF_TEST
+        return (_PROTECTED_CHECK_RELEASE
                 if git._git_remote_identity(upstream) == git._git_remote_identity(repo_git)
                 else _PROTECTED_CHECK_SELF_TEST)
-        return mode, test_cmd
 
     # 경로 해소 실패는 **어떤 값이** 안 풀렸는지와 함께 올린다 — 플랫폼마다 문구가 달라(POSIX
     # "embedded null byte" / Windows "stat: embedded null character in path") 입력을 안 실으면
@@ -92,41 +86,8 @@ def _protected_push_check_config(home,
     work_root = (home.root / "work").resolve()
     name, sep, slot_no = candidate.name.rpartition("_")
     if candidate.parent == work_root and sep and name == repo and slot_no.isdigit():
-        return _PROTECTED_CHECK_RELEASE, test_cmd
-    return _PROTECTED_CHECK_SELF_TEST, test_cmd
-
-
-def _default_test_cmd(home) -> str:
-    """`_resolve_repo_test_cmd` 의 최종 대체 값 — local.conf 또는 `python_env` 기본.
-
-    보호 push 통과 조건(`_protected_push_check_config`)이 쓰는 옛 해소이고 1-6 이 옮긴다.
-    regression._test_cmd 의 최종 대체 레이어(`local_config().get("test.cmd") or "pytest -q"`)와
-    같은 방식이고, `_resolve_repo_test_cmd` 의 마지막 레이어(areas 미등록·빈 값일 때)다.
-    """
-    configured = _local_conf_test_cmd(home)
-    if configured:
-        return configured
-    return python_env.default_pytest_cmd()
-
-
-def _resolve_repo_test_cmd(home, repo: str) -> str:
-    """그 repo 의 test_cmd — 보호 push 통과 조건(`_protected_push_check_config`)이 쓰는 옛 해소.
-
-    1-6 이 새 해소(`verification.resolve`)로 옮긴다. regression._test_cmd 의 해소 체인을 *그 repo
-    한정으로* 재현한다 (areas 파서 `areas_store._parse_areas`/`_areas_row_for_prefix` 재사용):
-      1. **활성 repo 의 areas.md test_cmd** — 그 repo(=prefix)의 레지스트리 행에 비어
-         있지 않은 `test_cmd` 가 있으면 그것(per-repo 스택·`go test ./...` 등).
-      2. **최종 대체 동작** — areas 미등록·빈 값이면 `local.conf test.cmd` 또는 `pytest -q`.
-    """
-    _header, rows = areas_store._parse_areas(home)
-    for row in rows:
-        if row.get("repo") == repo and row.get("test_cmd"):
-            return row["test_cmd"]
-    # 구 3칼럼 registry에는 repo 칼럼이 없으므로 prefix lookup을 하위호환으로 유지한다.
-    row = areas_store._areas_row_for_prefix(home, repo)
-    if row and row.get("test_cmd"):
-        return row["test_cmd"]
-    return _default_test_cmd(home)
+        return _PROTECTED_CHECK_RELEASE
+    return _PROTECTED_CHECK_SELF_TEST
 
 
 # `_install_protected_hook` 는 repo add/worktree add를 깨지 않기 위해 bool fail-soft를
@@ -144,9 +105,9 @@ def _install_protected_hook(home, repo: str) -> bool:
     """보호 훅을 설치하고 Home·repo별 최근 실패 사유를 보관한다."""
     _PROTECTED_HOOK_FAILURE_REASONS.pop((home, repo), None)
     protected = areas_store._repo_protected(home, repo)
-    mode, test_cmd = _protected_push_check_config(home, repo)
+    mode = _protected_push_check_config(home, repo)
     installed = bool(protected_hooks.install_protected_hook(
-        home, repo, protected, check_mode=mode, test_cmd=test_cmd))
+        home, repo, protected, check_mode=mode))
     if not installed:
         _PROTECTED_HOOK_FAILURE_REASONS[(home, repo)] = (
             "install_protected_hook이 False를 반환(bare 미러 부재 또는 "
