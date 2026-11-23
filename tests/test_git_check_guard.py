@@ -694,6 +694,21 @@ def test_absolute_engine_call_is_ok(topology):
     assert f"대상 저장소={slot} (slot)" in got["reason"]
 
 
+def test_mixed_git_and_engine_calls_keep_the_engine_deny(topology):
+    """한 명령에 git 호출과 엔진 호출이 함께 있으면 둘 다 판정하고, 엔진 쪽 거부가 합친 판정에 남는다."""
+    home, slot = topology
+    _seed_engine_copy(home, "v1")
+    _seed_engine_copy(slot, "v1")
+    got = cli_hooks.judge_git_check_command(
+        cli_hooks.adapter_home(home), "S", str(home),
+        f"git status && python3 {slot.as_posix()}/.project_manager/tools/board.py complete T-0001",
+        shell="bash", main_thread=True,
+    )
+    assert got["verdict"] == "deny"
+    assert "code" not in got
+    assert "호출 2 [pm-home/deny]: board mutation 'complete'" in got["reason"]
+
+
 def test_adjacent_identical_warns_render_as_one_range(topology):
     home, _slot = topology
     warning = engine_guard.judge_git_check(pm_paths.home_at(home), "S",
