@@ -43,7 +43,7 @@ from pathlib import Path
 import pytest
 
 from _engine_tree import engine_python_files
-from _git import commit_env
+from _git import commit_env, git_hook_path
 from _textio import write_crlf, write_lf
 from _win_skip import posix_mode_supported
 from pm_engine.domain import areas_rules, identity_args, verify_rules
@@ -3956,7 +3956,7 @@ def _run_hook_result(hook_path: Path, stdin: str, *, env_override: bool = False,
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
-        ["sh", str(hook_path)],
+        ["sh", git_hook_path(hook_path)],
         input=stdin, capture_output=True, text=True, env=env, cwd=cwd,
     )
 
@@ -4004,6 +4004,15 @@ def _isolated_command_path(root: Path, *commands: str) -> Path:
             pytest.skip(f"{command} 명령 부재")
         (root / command).symlink_to(executable)
     return root
+
+
+# PATH 로 훅의 명령(`cat`, `git`)을 숨기거나 가짜로 바꾸는 시험의 Windows 건너뜀. Git for Windows 의
+# sh 는 PATH 앞에 /mingw64/bin:/usr/bin 을 붙이고 git 이 훅을 부를 때의 PATH 도 그렇게 시작하므로,
+# 그 입력은 Windows 의 실제 훅 실행에서 생기지 않는다. 재는 성질은 POSIX 실행이 잰다.
+_SKIP_ON_WINDOWS_GIT_SH_PATH = pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows Git sh 는 PATH 앞에 /mingw64/bin:/usr/bin 을 붙여 PATH 로 훅의 명령을 숨기거나 바꿀 수 없음",
+)
 
 
 def _write_must_fix_marker(engine_root: Path, state: str = "clear") -> Path:
@@ -4349,6 +4358,7 @@ def test_generated_hook_unreadable_protected_registry_fails_closed(wp):
     assert "보호 브랜치 목록" in result.stderr
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 def test_generated_hook_rejects_after_registry_reader_fails_after_one_line(wp, tmp_path):
     """cat이 첫 줄을 낸 뒤 실패하면 부분 git 상태 기록을 판정에 쓰지 않고 거부한다."""
@@ -4367,7 +4377,7 @@ def test_generated_hook_rejects_after_registry_reader_fails_after_one_line(wp, t
     partial_cat.chmod(0o755)
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], input=_push_line("refs/heads/main"),
+        [shutil.which("sh"), git_hook_path(hook)], input=_push_line("refs/heads/main"),
         capture_output=True, text=True,
         env=_protection_env(PATH=str(isolated_bin)),
     )
@@ -4376,6 +4386,7 @@ def test_generated_hook_rejects_after_registry_reader_fails_after_one_line(wp, t
     assert "손상됐거나 훅 재설치 중일 수 있음" in result.stderr
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 def test_generated_hook_registry_content_comes_from_single_cat_snapshot(wp, tmp_path):
     """rc0 cat이 낸 문자열이 유일한 목록 git 상태 기록이며 파일을 다시 읽지 않는다."""
@@ -4393,7 +4404,7 @@ def test_generated_hook_registry_content_comes_from_single_cat_snapshot(wp, tmp_
     altered_cat.chmod(0o755)
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook_dir / "pre-push")],
+        [shutil.which("sh"), git_hook_path(hook_dir / "pre-push")],
         input=_push_line("refs/heads/main"), capture_output=True, text=True,
         env=_protection_env(PATH=str(isolated_bin)),
     )
@@ -4433,6 +4444,7 @@ def test_generated_hook_loads_damaged_registry_only_for_branch_refs(
         assert "보호 브랜치 목록" in result.stderr
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 def test_generated_hook_does_not_reread_after_cat_snapshot_at_line_boundary(
         wp, tmp_path):
@@ -4452,7 +4464,7 @@ def test_generated_hook_does_not_reread_after_cat_snapshot_at_line_boundary(
     partial_cat.chmod(0o755)
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], input=_push_line("refs/heads/main"),
+        [shutil.which("sh"), git_hook_path(hook)], input=_push_line("refs/heads/main"),
         capture_output=True, text=True,
         env=_protection_env(PATH=str(isolated_bin)),
     )
@@ -4515,7 +4527,8 @@ def _stub_calls(log: Path) -> list[list[str]]:
 @pytest.mark.parametrize(
     ("missing", "available", "bypass", "unique_message"),
     [
-        ("cat", ("sh", "git"), False, "보호 브랜치 목록을 읽을 cat 명령을 찾을 수 없어"),
+        pytest.param("cat", ("sh", "git"), False, "보호 브랜치 목록을 읽을 cat 명령을 찾을 수 없어",
+                     marks=_SKIP_ON_WINDOWS_GIT_SH_PATH),
         ("git", ("sh", "cat", "tr", "date"), False,
          "채택자 자기 검증에 필요한 git 명령을 찾을 수 없어"),
         ("tr", ("sh", "cat", "git", "date"), True,
@@ -4554,7 +4567,7 @@ def test_generated_hook_external_command_absence_fails_closed(
         env.pop("PM_SELF_TEST_BYPASS_REASON", None)
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], input=_push_line("refs/heads/main", head),
+        [shutil.which("sh"), git_hook_path(hook)], input=_push_line("refs/heads/main", head),
         capture_output=True, text=True, cwd=adopter, env=env,
     )
 
@@ -4577,15 +4590,15 @@ def test_generated_hook_empty_audit_repo_name_fails_closed(wp, tmp_path):
         "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
     body = hook.read_text(encoding="utf-8")
-    marker = "                repo_name=${hook_dir##*/}\n"
+    marker = '                if [ -z "$repo_name" ]; then\n'
     assert body.count(marker) == 1
     hook.write_text(
-        body.replace(marker, "                hook_dir=\n" + marker),
+        body.replace(marker, "                repo_name=\n" + marker),
         encoding="utf-8",
     )
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)],
+        [shutil.which("sh"), git_hook_path(hook)],
         input=_push_line("refs/heads/main", head), capture_output=True, text=True,
         cwd=adopter,
         env=_protection_env(
@@ -4620,7 +4633,7 @@ def test_generated_hook_bypass_audit_command_failure_fails_closed(
         "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
 
     result = subprocess.run(
-        [shutil.which("sh"), str(wp.REPO_HOOKS_DIR / "A" / "pre-push")],
+        [shutil.which("sh"), git_hook_path(wp.REPO_HOOKS_DIR / "A" / "pre-push")],
         input=_push_line("refs/heads/main", head), capture_output=True, text=True,
         cwd=adopter,
         env=_protection_env(
@@ -4647,7 +4660,7 @@ def test_generated_hook_python_launcher_absence_fails_closed(wp, tmp_path):
         PATH=str(isolated_bin), PM_ALLOW_PROTECTED_PUSH="1")
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], input=_push_line("refs/heads/main"),
+        [shutil.which("sh"), git_hook_path(hook)], input=_push_line("refs/heads/main"),
         capture_output=True, text=True, env=env,
     )
 
@@ -4664,6 +4677,63 @@ def test_generated_hooks_do_not_depend_on_path_utilities(wp):
         assert "$(dirname " not in body
         assert "$(basename " not in body
         assert "${0%/*}" in body
+
+
+def _backslash_hook_dir(wp, tmp_path: Path) -> Path:
+    """폴더 경로 안의 구분자가 역슬래시인 훅 폴더. Windows 의 git 이 `core.hooksPath` 로 훅을 부르는 모양.
+
+    Windows 에서는 설치된 훅 폴더 자체가 그 모양이다. POSIX 에서는 역슬래시가 이름 글자라,
+    이름에 역슬래시가 든 폴더 하나에 설치된 훅 폴더를 복사해 같은 문자열 모양을 만든다.
+    """
+    installed = wp.REPO_HOOKS_DIR / "A"
+    if os.sep == "\\":
+        return installed
+    shaped = tmp_path / "C:\\pm\\.project_manager\\.local\\repo-hooks\\A"
+    shutil.copytree(installed, shaped)
+    return shaped
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
+                    reason="POSIX sh/git 부재(채택자 자기 검증 훅 실행 불가)")
+@pytest.mark.parametrize(
+    ("site", "expected_line"),
+    [
+        ("registry-absent", "    pm-config repo protected A <목록>"),
+        ("registry-damaged", "    pm-config repo protected A <목록>"),
+        ("self-test-red", "  검증 방법 보기·정하기: pm-config verify A"),
+        ("bypass-audit", None),
+    ],
+)
+def test_generated_hook_names_the_repo_from_a_backslash_hook_folder(
+        wp, tmp_path, site, expected_line):
+    """훅 폴더 경로의 구분자가 역슬래시여도 훅이 내는 저장소 이름은 폴더의 마지막 이름이다.
+
+    쓰는 자리 넷(보호목록 안내 두 곳, self-test 실패의 `pm-config verify` 안내, 우회 감사 기록의
+    `repo=` 칸)을 모두 잰다. 훅은 git 모양(`<폴더>/pre-push`)으로 부른다.
+    """
+    adopter = _init_repo(tmp_path / "adopter")
+    head = _git(adopter, "rev-parse", "HEAD").stdout.strip()
+    _install_engine_stub(wp.REPO, tmp_path / "engine-calls", check_rc=1, run_rc=1)
+    _mk_bare_placeholder(wp, "A")
+    _install_for_test(wp, "A", ["main"], git_runner=FakeGit(), check_mode="self-test")
+    hook_dir = _backslash_hook_dir(wp, tmp_path)
+    if site == "registry-absent":
+        (hook_dir / "protected").unlink()
+    elif site == "registry-damaged":
+        (hook_dir / "protected").write_text("main", encoding="utf-8")
+    skip = ({"PM_SKIP_SELF_TEST": "1", "PM_SELF_TEST_BYPASS_REASON": "incident"}
+            if site == "bypass-audit" else None)
+
+    result = _run_hook_result(hook_dir / "pre-push", _push_line("refs/heads/main", head),
+                              cwd=adopter, env_override=True, env_extra=skip)
+
+    if site == "bypass-audit":
+        assert result.returncode == 0, result.stderr
+        logged = (hook_dir / "self-test-bypass.log").read_text(encoding="utf-8")
+        assert "\trepo=A\tbranch=main\t" in logged, logged
+    else:
+        assert result.returncode != 0
+        assert expected_line in result.stderr.splitlines(), result.stderr
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
@@ -4693,9 +4763,12 @@ def test_generated_hook_adopter_self_test_passes_without_release_marker_or_skip(
                               env_override=True, cwd=adopter)
 
     assert result.returncode == 0, result.stderr
-    tree = str(adopter.resolve())
-    assert [call[0] for call in _stub_calls(log)] == [
-        f"regression {action} --cwd {tree}" for action in expected_actions]
+    # 훅은 트리를 `git rev-parse --show-toplevel` 값으로 넘긴다. Windows 에서 그 값은 `C:/…` 라
+    # 문자열이 아니라 가리키는 폴더로 비교한다.
+    calls = [call[0].split(" --cwd ", 1) for call in _stub_calls(log)]
+    assert [command for command, _ in calls] == [
+        f"regression {action}" for action in expected_actions]
+    assert all(Path(tree).resolve() == adopter.resolve() for _, tree in calls), calls
     assert "채택자 자기 검증: board.py regression check --cwd" in result.stderr
 
 
@@ -4932,6 +5005,7 @@ def test_generated_hook_adopter_bypass_neutralizes_tab_in_reason(wp, tmp_path):
     assert "reason=incident\tdirty=false" not in logged
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(채택자 우회 status 검사 불가)")
 def test_generated_hook_adopter_bypass_status_failure_is_quiet_unknown(wp, tmp_path):
@@ -4984,7 +5058,7 @@ def test_generated_hook_adopter_bypass_without_git_records_unknown(wp, tmp_path)
     hook = wp.REPO_HOOKS_DIR / "A" / "pre-push"
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], input=_push_line("refs/heads/main", "deadbeef"),
+        [shutil.which("sh"), git_hook_path(hook)], input=_push_line("refs/heads/main", "deadbeef"),
         capture_output=True, text=True, cwd=adopter,
         env=_protection_env(
             PATH=str(isolated_bin), PM_ALLOW_PROTECTED_PUSH="1",
@@ -5042,6 +5116,7 @@ def test_generated_hook_adopter_bypass_rejects_unwritable_audit_log(wp, tmp_path
     assert "감사 로그 기록 실패" in result.stderr
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(Git local env 파생 검사 불가)")
 def test_generated_hook_derives_and_unsets_git_local_env_for_status_and_test(wp, tmp_path):
@@ -5083,6 +5158,7 @@ def test_generated_hook_derives_and_unsets_git_local_env_for_status_and_test(wp,
     assert "GIT_CONFIG_COUNT" not in leaked and "GIT_IMPLICIT_WORK_TREE" not in leaked
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None or shutil.which("git") is None,
                     reason="POSIX sh/git 부재(Git local env 대체 검사 불가)")
 def test_generated_hook_git_local_env_query_failure_uses_legacy_fallback(wp, tmp_path):
@@ -5237,7 +5313,7 @@ def _run_commit_hook(hook_path: Path, cwd: Path, *, allow: bool = False) -> int:
     else:
         env.pop("PM_ALLOW_PROTECTED_COMMIT", None)
     result = subprocess.run(
-        ["sh", str(hook_path)], cwd=str(cwd),
+        ["sh", git_hook_path(hook_path)], cwd=str(cwd),
         capture_output=True, text=True, env=env,
     )
     return result.returncode
@@ -5342,7 +5418,7 @@ def test_generated_commit_hook_rejects_without_dirname_in_path(wp, tmp_path):
     assert not (isolated_bin / "dirname").exists()
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], cwd=wc, capture_output=True, text=True,
+        [shutil.which("sh"), git_hook_path(hook)], cwd=wc, capture_output=True, text=True,
         env=_protection_env(PATH=str(isolated_bin)),
     )
 
@@ -5350,6 +5426,7 @@ def test_generated_commit_hook_rejects_without_dirname_in_path(wp, tmp_path):
     assert "보호 브랜치 'main'" in result.stderr
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 def test_generated_commit_hook_missing_git_fails_closed(wp, tmp_path):
     """git 부재를 detached HEAD로 오인하지 않고 현재 브랜치 판정 불가로 거부한다."""
@@ -5359,7 +5436,7 @@ def test_generated_commit_hook_missing_git_fails_closed(wp, tmp_path):
     isolated_bin = _isolated_command_path(tmp_path / "commit-no-git-bin", "sh")
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], cwd=tmp_path,
+        [shutil.which("sh"), git_hook_path(hook)], cwd=tmp_path,
         capture_output=True, text=True, env=_protection_env(PATH=str(isolated_bin)),
     )
 
@@ -5367,6 +5444,7 @@ def test_generated_commit_hook_missing_git_fails_closed(wp, tmp_path):
     assert "git 명령" in result.stderr
 
 
+@_SKIP_ON_WINDOWS_GIT_SH_PATH
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 직접 실행 불가)")
 def test_generated_commit_hook_empty_branch_name_fails_closed(wp, tmp_path):
     """symbolic-ref가 rc0이지만 빈 이름이면 비보호 브랜치로 흘려보내지 않는다."""
@@ -5379,7 +5457,7 @@ def test_generated_commit_hook_empty_branch_name_fails_closed(wp, tmp_path):
     empty_git.chmod(0o755)
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], cwd=tmp_path,
+        [shutil.which("sh"), git_hook_path(hook)], cwd=tmp_path,
         capture_output=True, text=True, env=_protection_env(PATH=str(isolated_bin)),
     )
 
@@ -5413,7 +5491,7 @@ def test_generated_commit_hook_real_git_rc128_fails_closed(wp, tmp_path):
     assert probe.returncode == 128, probe.stderr
 
     result = subprocess.run(
-        [shutil.which("sh"), str(hook)], cwd=outside_repo,
+        [shutil.which("sh"), git_hook_path(hook)], cwd=outside_repo,
         capture_output=True, text=True, env=_protection_env(),
     )
 
@@ -5440,7 +5518,7 @@ def _run_commit_hook_result(hook_path: Path, cwd: Path, *, allow: bool) -> subpr
         env["PM_ALLOW_PROTECTED_COMMIT"] = "1"
     else:
         env.pop("PM_ALLOW_PROTECTED_COMMIT", None)
-    return subprocess.run(["sh", str(hook_path)], cwd=str(cwd), capture_output=True, text=True, env=env)
+    return subprocess.run(["sh", git_hook_path(hook_path)], cwd=str(cwd), capture_output=True, text=True, env=env)
 
 
 @_git_required
@@ -5859,15 +5937,24 @@ def test_real_git_adopter_self_test_unsets_hook_git_environment(proj, tmp_path):
     fixture = tmp_path / "nested-git-fixture"
     fixture.mkdir()
     marker = tmp_path / "self-test-env-clean"
-    inherited = (
-        "${GIT_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}${GIT_PREFIX-}"
-        "${GIT_QUARANTINE_PATH-}${GIT_OBJECT_DIRECTORY-}"
-        "${GIT_ALTERNATE_OBJECT_DIRECTORIES-}"
-    )
-    command = (
-        f'command: test -z "{inherited}" && cd {shlex.quote(str(fixture))} && '
-        f'git init -q . && test -d .git && printf ok > {shlex.quote(str(marker))}'
-    )
+    # 검증 명령은 POSIX 에서 sh, Windows 에서 cmd.exe 가 실행한다. 두 셸에서 같은 뜻이도록
+    # 검사는 파이썬 스크립트 하나에 두고 명령은 그 스크립트를 부르기만 한다.
+    check = tmp_path / "self_test_env_check.py"
+    check.write_text(
+        "import os, subprocess, sys\n"
+        "names = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX',\n"
+        "         'GIT_QUARANTINE_PATH', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES')\n"
+        "leaked = [name for name in names if os.environ.get(name)]\n"
+        "if leaked:\n"
+        "    sys.exit('leaked git env: ' + ','.join(leaked))\n"
+        f"fixture = {str(fixture)!r}\n"
+        "subprocess.run(['git', 'init', '-q', '.'], cwd=fixture, check=True)\n"
+        "if not os.path.isdir(os.path.join(fixture, '.git')):\n"
+        "    sys.exit('fixture has no .git')\n"
+        f"with open({str(marker)!r}, 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('ok')\n",
+        encoding="utf-8")
+    command = f'command: "{sys.executable}" "{check}"'
     wp, lease, slot_dir, server = _real_self_test_slot(proj, tmp_path, repo_verify=None)
     worktree_pool.set_verify(pm_paths.home_at(proj), lease.slot,
                              verify_rules.parse(command, layer=verify_rules.LAYER_SLOT))

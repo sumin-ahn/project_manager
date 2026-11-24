@@ -43,6 +43,7 @@
 - 브랜치 없는 task 슬롯에서 task 실행 명령(`board.py new`·`claim`·`cluster new`·`regression`·`live-test record`, `pm_delegate.py rounds resolve`)이 멈출 때 실행할 `pm_config.py task branch …` 명령을 함께 알린다.
 - 풀 슬롯의 pre-commit 훅이 브랜치 없는 HEAD 에서의 커밋을 거부한다. 그 커밋은 뒤의 `task branch`·`switch`·슬롯 제거 때 어느 브랜치에도 남지 않았다. 사용자 명시 OK(`PM_ALLOW_PROTECTED_COMMIT=1`)면 통과한다. 훅은 갱신으로 다시 설치된다.
 - 릴리즈에 붙는 Linux 용 관리자 실행 파일(`pm-manager-linux-x86_64`)의 빌드가 실패하던 것을 고쳤다. GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀌면서, 실행 파일에 싣는 시스템 PyGObject 가 빌드에 쓰는 Python 3.12 에서 열리지 않았다. 빌드 러너를 `ubuntu-24.04` 로 고정했다. v1.9.0 릴리즈에는 이 때문에 Linux 용 실행 파일이 빠져 있다.
+- Windows 에서 보호 브랜치 pre-push 훅이 안내 문구 세 곳(`pm-config repo protected <이름> <목록>` 두 곳, `pm-config verify <이름>`)과 self-test 우회 감사 기록의 `repo=` 칸에 저장소 이름 대신 훅 폴더의 전체 경로를 내던 것을 고쳤다. Windows 의 git 은 `core.hooksPath`(역슬래시 경로) 뒤에 `/pre-push` 를 붙여 훅을 부르는데 훅이 `/` 만 구분자로 봤다. 통과·거부 판정은 바뀌지 않는다. 이미 설치된 훅은 다음 갱신의 끝 단계가 다시 쓴다.
 
 ## [1.9.0] - 2026-11-19
 
