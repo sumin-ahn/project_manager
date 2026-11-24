@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from _manager_home import REPO, known_ctx_env, make_pm_home
+from _win_skip import posix_filenames_supported
 from pm_engine.app import update_finish
 from pm_engine.domain import areas_rules, verify_rules
 from pm_engine.infra import areas_store, pm_paths, pre_push_hook
@@ -367,6 +368,7 @@ def test_an_areas_file_without_a_table_gets_the_header_and_the_own_row_in_one_wr
     _assert_second_run_is_silent(home, capsys)
 
 
+@pytest.mark.skipif(not posix_filenames_supported(), reason="'|' 포함 폴더 이름은 NTFS에서 만들 수 없음")
 def test_a_folder_name_that_breaks_a_cell_stops_before_any_write(tmp_path, capsys):
     """자기 행이 필요한데 폴더 이름에 표를 깨는 문자가 있으면 쓰기 전에 멈춘다(`board.py init` 과 같은 판정)."""
     dest = tmp_path / "my|proj"

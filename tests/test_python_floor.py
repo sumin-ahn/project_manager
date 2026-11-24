@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from _textio import utf8_child_env
+from _git import git_hook_path
+from _textio import utf8_child_env, write_lf
 
 from pm_engine.infra import process, python_env
 import pm_engine
@@ -421,11 +422,11 @@ def test_embedded_hook_skips_old_python_candidate(tmp_path):
     board.parent.mkdir(parents=True)
     board.write_text("# fake board\n", encoding="utf-8")
     shutil.copy2(TOOLS / "python_floor.py", board.with_name("python_floor.py"))
-    (hook_dir / "protected").write_text("main\n", encoding="utf-8")
-    (hook_dir / "engine-root").write_text(f"{engine_root}\n", encoding="utf-8")
-    (hook_dir / "gate-contract").write_text("release\n", encoding="utf-8")
+    write_lf(hook_dir / "protected", "main\n")
+    write_lf(hook_dir / "engine-root", f"{engine_root}\n")
+    write_lf(hook_dir / "gate-contract", "release\n")
     hook = hook_dir / "pre-push"
-    hook.write_text(protected_hooks._PROTECTED_PRE_PUSH_HOOK, encoding="utf-8")
+    write_lf(hook, protected_hooks._PROTECTED_PRE_PUSH_HOOK)
     hook.chmod(0o755)
 
     _fake_python(bindir / "python3", version="3.9.18", supported=False, selected="python3-old")
@@ -438,7 +439,7 @@ def test_embedded_hook_skips_old_python_candidate(tmp_path):
         "SELECT_LOG": str(selected),
     }
     proc = subprocess.run(
-        [shutil.which("sh"), str(hook)],
+        [shutil.which("sh"), git_hook_path(hook)],
         input="refs/heads/local 0000 refs/heads/main 1111\n",
         capture_output=True, text=True, env=env,
     )
@@ -457,11 +458,11 @@ def test_embedded_hook_reports_all_old_python_versions(tmp_path):
     tools.mkdir(parents=True)
     (tools / "board.py").write_text("# fake board\n", encoding="utf-8")
     shutil.copy2(TOOLS / "python_floor.py", tools / "python_floor.py")
-    (hook_dir / "protected").write_text("main\n", encoding="utf-8")
-    (hook_dir / "engine-root").write_text(f"{engine_root}\n", encoding="utf-8")
-    (hook_dir / "gate-contract").write_text("release\n", encoding="utf-8")
+    write_lf(hook_dir / "protected", "main\n")
+    write_lf(hook_dir / "engine-root", f"{engine_root}\n")
+    write_lf(hook_dir / "gate-contract", "release\n")
     hook = hook_dir / "pre-push"
-    hook.write_text(protected_hooks._PROTECTED_PRE_PUSH_HOOK, encoding="utf-8")
+    write_lf(hook, protected_hooks._PROTECTED_PRE_PUSH_HOOK)
     hook.chmod(0o755)
 
     _fake_python(bindir / "python3", version="3.9.18", supported=False, selected="python3-old")
@@ -473,7 +474,7 @@ def test_embedded_hook_reports_all_old_python_versions(tmp_path):
         "PM_ALLOW_PROTECTED_PUSH": "1",
     }
     proc = subprocess.run(
-        [shutil.which("sh"), str(hook)],
+        [shutil.which("sh"), git_hook_path(hook)],
         input="refs/heads/local 0000 refs/heads/main 1111\n",
         capture_output=True, text=True, env=env,
     )

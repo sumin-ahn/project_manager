@@ -53,6 +53,10 @@ case "$0" in
     */*) hook_dir=${0%/*} ;;
     *) hook_dir=. ;;
 esac
+# 저장소 이름 = 훅 폴더의 마지막 이름. Windows 의 git 은 역슬래시 경로인 core.hooksPath 뒤에
+# /pre-push 를 붙여 부르므로 폴더 경로 안의 구분자는 역슬래시다. 두 구분자를 모두 뗀다.
+repo_name=${hook_dir##*/}
+repo_name=${repo_name##*\\\\}
 protected_file="$hook_dir/protected"
 engine_root_file="$hook_dir/engine-root"
 gate_contract_file="$hook_dir/gate-contract"
@@ -67,7 +71,7 @@ pm_load_protected_branches() {
     if [ ! -f "$protected_file" ]; then
         echo "[pm 보호 가드] 보호 브랜치 목록을 찾을 수 없어 push 거부: $protected_file" >&2
         echo "  sidecar를 직접 편집하지 말고 보호목록 설정 후 훅을 재설치하라:" >&2
-        echo "    pm-config repo protected ${hook_dir##*/} <목록>" >&2
+        echo "    pm-config repo protected $repo_name <목록>" >&2
         echo "    pm-update" >&2
         return 1
     fi
@@ -118,7 +122,7 @@ PM_PROTECTED_SNAPSHOT
     if [ "$protected_invalid" -ne 0 ]; then
         echo "[pm 보호 가드] 보호 브랜치 목록을 확인할 수 없어 push 거부 — 손상됐거나 훅 재설치 중일 수 있음: $protected_file" >&2
         echo "  sidecar를 직접 편집하지 말고 보호목록 설정 후 훅을 재설치하라:" >&2
-        echo "    pm-config repo protected ${hook_dir##*/} <목록>" >&2
+        echo "    pm-config repo protected $repo_name <목록>" >&2
         echo "    pm-update" >&2
         return 1
     fi
@@ -334,7 +338,6 @@ $branch
                     echo "[pm 보호 가드] 채택자 자기 검증 우회 감사 로그가 일반 파일이 아님 — 보호 push 거부." >&2
                     exit 1
                 fi
-                repo_name=${hook_dir##*/}
                 if [ -z "$repo_name" ]; then
                     echo "[pm 보호 가드] 채택자 자기 검증 우회 감사 repo 이름을 해소할 수 없어 보호 push 거부." >&2
                     exit 1
@@ -410,7 +413,7 @@ $branch
             self_test_rc=$?
             if [ "$self_test_rc" -ne 0 ]; then
                 echo "[pm 보호 가드] 채택자 자기 검증 통과 못 함(rc=$self_test_rc) — 보호 push 거부. 사유는 위 regression 출력." >&2
-                echo "  검증 방법 보기·정하기: pm-config verify ${hook_dir##*/}" >&2
+                echo "  검증 방법 보기·정하기: pm-config verify $repo_name" >&2
                 echo "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
                 exit 1
             fi
