@@ -4703,6 +4703,7 @@ def _backslash_hook_dir(wp, tmp_path: Path) -> Path:
         ("self-test-red", "  검증 방법 보기·정하기: pm-config verify A"),
         ("bypass-audit", None),
     ],
+    ids=["registry-absent", "registry-damaged", "self-test-red", "bypass-audit"],
 )
 def test_generated_hook_names_the_repo_from_a_backslash_hook_folder(
         wp, tmp_path, site, expected_line):
