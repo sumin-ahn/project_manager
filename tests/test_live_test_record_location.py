@@ -19,8 +19,8 @@ ADR-0027)에서 record 를 호출된 사본의 `REPO/.local` 에 그냥 쓰면, 
     (single-source·wrong-copy false-green/false-red 차단)·engine-root 무효면 record 와 같은 방식으로
     fail-loud·솔로 대체 경로 무변경.
 
-**hermetic + 라이브 실행 금지**: 실 `pytest -m release` 는 절대 기동하지 않는다 — `subprocess.run`
-대역이 pytest 만 가로채고 git 은 실제로 돌려 `core.hooksPath` 해소를 충실히 검증한다. board.py
+**hermetic + 라이브 실행 금지**: 설정된 라이브 시험 명령은 절대 기동하지 않는다 — `subprocess.run`
+대역이 그 명령만 가로채고 git 은 실제로 돌려 `core.hooksPath` 해소를 충실히 검증한다. board.py
 경로 전역(`REPO`·`LOCAL_DIR`)은 tmp 로 재지정(test_board_live_test 동류).
 """
 from __future__ import annotations
@@ -72,38 +72,42 @@ def _chk_args(rev, cwd=None):
     return argparse.Namespace(action="check", rev=rev, cwd=cwd)
 
 
-class _PytestOnlyFake:
-    """`subprocess.run` 대역 — `pytest -m release`(shell str)만 가로채고 git(list)은 실제로 돌린다.
+# 호출한 board.py 사본의 홈(worktree) local.conf 에 정하는 릴리즈 라이브 시험 명령(대역이 받는다).
+_LIVE_TEST_COMMAND = "live-suite"
 
-    record 안에서 pytest 실행과 `_git_config_get`(core.hooksPath 해소)이 둘 다 `subprocess.run`
-    을 타므로, pytest 만 대역하고 git 은 실 바이너리로 위임해야 훅-정렬 해소를 충실히 검증한다.
+
+class _LiveCommandOnlyFake:
+    """`subprocess.run` 대역 — 설정된 라이브 시험 명령(shell str)만 가로채고 git(list)은 실제로 돌린다.
+
+    record 안에서 명령 실행과 `_git_config_get`(core.hooksPath 해소)이 둘 다 `subprocess.run`
+    을 타므로, 그 명령만 대역하고 git 은 실 바이너리로 위임해야 훅-정렬 해소를 충실히 검증한다.
     """
 
-    def __init__(self, real_run, rc: int, stdout: str):
+    def __init__(self, real_run, rc: int = 0):
         self._real = real_run
         self.rc = rc
-        self.stdout = stdout
         self.calls: list = []
-        self.pytest_ran = False   # 값비싼 `pytest -m release` 라이브런이 실제로 돌았는지(fail-fast 검증용).
+        self.live_ran = False   # 값비싼 라이브 시험 명령이 실제로 돌았는지(fail-fast 검증용).
 
     def __call__(self, *args, **kwargs):
         cmd = args[0] if args else kwargs.get("args")
         self.calls.append({"args": args, "kwargs": kwargs})
-        if isinstance(cmd, str) and "pytest" in cmd:
-            self.pytest_ran = True
-            return types.SimpleNamespace(returncode=self.rc, stdout=self.stdout, stderr="")
+        if cmd == _LIVE_TEST_COMMAND:
+            self.live_ran = True
+            return types.SimpleNamespace(returncode=self.rc)
         return self._real(*args, **kwargs)
 
 
 def _make_topology(tmp_path, monkeypatch, *, with_hookspath=True,
                    write_engine_root=True, engine_root_value=None,
-                   board_in_engine=True):
+                   board_in_engine=True, live_test_command=_LIVE_TEST_COMMAND):
     """실 git two-git 토폴로지 모사 → (mod, engine, worktree, hooks_dir).
 
     - engine: PM 홈(engine-root) 역할. board.py 더미 실재(`board_in_engine`) → 훅/record 해소.
     - worktree: 호출된 사본(=슬롯 board.py) 역할의 실 git repo. board.py 경로 전역을 여기로
       재지정 → record 를 worktree 사본으로 돌리는 PM 60 버그 구성. `core.hooksPath` = hooks_dir.
     - hooks_dir: 훅 옆 sidecar `engine-root`(기본=engine 절대경로) + `protected`.
+    - `live_test_command`: 호출된 사본 홈(worktree) local.conf 의 `qa.live.cmd`(None 이면 적지 않음).
     """
     mod = _load_board()
 
@@ -129,7 +133,10 @@ def _make_topology(tmp_path, monkeypatch, *, with_hookspath=True,
     if with_hookspath:
         _git(worktree, "config", "core.hooksPath", str(hooks_dir))
 
-    local = worktree / ".project_manager" / ".local"
+    if live_test_command is not None:
+        (worktree / ".project_manager").mkdir(parents=True, exist_ok=True)
+        (worktree / ".project_manager" / "local.conf").write_text(
+            f"qa.live.cmd={live_test_command}\n", encoding="utf-8")
     monkeypatch.setattr(mod, "REPO", worktree)
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: _HEAD_SHA)
     return mod, engine, worktree, hooks_dir
@@ -155,7 +162,8 @@ def _platform_regression_record(target_repo: Path) -> dict:
     (target_repo / ".project_manager").mkdir(parents=True, exist_ok=True)
     (target_repo / ".project_manager" / "local.conf").write_text(
         "qa.platforms=windows\n"
-        "test.windows.cmd=run-windows\n",
+        "test.windows.cmd=run-windows\n"
+        f"qa.live.cmd={_LIVE_TEST_COMMAND}\n",
         encoding="utf-8",
     )
     (target_repo / ".project_manager" / "areas.md").write_text(
@@ -202,7 +210,7 @@ def test_record_writes_to_hook_read_location_not_called_copy(tmp_path, monkeypat
     """end-to-end: worktree board.py 로 record 해도 훅 read 위치(PM 홈 .local)에 기록·호출 사본엔 안 씀."""
     mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch)
     real_run = subprocess.run
-    fake = _PytestOnlyFake(real_run, 0, f"{regression.LIVE_TEST_RELEASE_PIN} passed, 812 deselected in 1.0s")
+    fake = _LiveCommandOnlyFake(real_run)
     monkeypatch.setattr(subprocess, "run", fake)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _rec_args(cwd=str(worktree)))
@@ -213,7 +221,7 @@ def test_record_writes_to_hook_read_location_not_called_copy(tmp_path, monkeypat
     data = json.loads(hook_flag.read_text(encoding="utf-8"))
     assert data["status"] == "pass"
     assert data["head"] == _HEAD_SHA
-    assert data["n"] == regression.LIVE_TEST_RELEASE_PIN
+    assert set(data) == {"head", "status", "rc", "ts"}
     # 호출된 사본의 .local(worktree)에는 조용한 기록이 없어야 한다(단일 소스·false-green 차단).
     assert not pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)).exists(), \
         "record 가 훅이 안 읽는 호출-사본 .local 에 조용히 기록했다(PM 60 footgun 재발)"
@@ -230,8 +238,7 @@ def test_platform_record_uses_engine_root_evidence_and_recorded_anchor_with_read
     regression_flag.write_text(
         json.dumps(_platform_regression_record(worktree)), encoding="utf-8")
     real_run = subprocess.run
-    fake = _PytestOnlyFake(
-        real_run, 0, f"{regression.LIVE_TEST_RELEASE_PIN} passed, 812 deselected in 1.0s")
+    fake = _LiveCommandOnlyFake(real_run)
     monkeypatch.setattr(subprocess, "run", fake)
 
     platform_calls = []
@@ -265,13 +272,12 @@ def test_platform_evidence_in_called_copy_only_blocks_readonly_record(
     called_copy_flag.write_text(
         json.dumps(_platform_regression_record(worktree)), encoding="utf-8")
     real_run = subprocess.run
-    fake = _PytestOnlyFake(
-        real_run, 0, f"{regression.LIVE_TEST_RELEASE_PIN} passed, 812 deselected in 1.0s")
+    fake = _LiveCommandOnlyFake(real_run)
     monkeypatch.setattr(subprocess, "run", fake)
 
     assert regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _rec_args(cwd=str(readonly))) == 1
     assert "engine-root 좌표와 불일치" in capsys.readouterr().err
-    assert not fake.pytest_ran
+    assert not fake.live_ran
     denied = json.loads(_hook_read_flag(hooks_dir).read_text(encoding="utf-8"))
     assert denied["status"] == "fail"
     assert regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(_HEAD_SHA, cwd=str(readonly))) == 1
@@ -309,7 +315,7 @@ def test_record_solo_records_at_repo_local(tmp_path, monkeypatch):
     mod, engine, worktree, hooks_dir = _make_topology(
         tmp_path, monkeypatch, with_hookspath=False)
     real_run = subprocess.run
-    fake = _PytestOnlyFake(real_run, 0, f"{regression.LIVE_TEST_RELEASE_PIN} passed, 812 deselected in 1.0s")
+    fake = _LiveCommandOnlyFake(real_run)
     monkeypatch.setattr(subprocess, "run", fake)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _rec_args(cwd=str(worktree)))
@@ -350,7 +356,7 @@ def test_record_broken_engine_root_fails_loud_no_write(tmp_path, monkeypatch, ca
     mod, engine, worktree, hooks_dir = _make_topology(
         tmp_path, monkeypatch, board_in_engine=False)
     real_run = subprocess.run
-    fake = _PytestOnlyFake(real_run, 0, f"{regression.LIVE_TEST_RELEASE_PIN} passed, 812 deselected in 1.0s")
+    fake = _LiveCommandOnlyFake(real_run)
     monkeypatch.setattr(subprocess, "run", fake)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _rec_args(cwd=str(worktree)))
@@ -362,10 +368,27 @@ def test_record_broken_engine_root_fails_loud_no_write(tmp_path, monkeypatch, ca
     # pass 위장을 어디에도 남기지 않는다 — 호출-사본 .local 도, engine .local 도.
     assert not pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)).exists()
     assert not (engine / ".project_manager" / ".local" / "live-test.json").exists()
-    # fail-fast: BROKEN 은 실행 전에 알 수 있으니 값비싼 `pytest -m release`(~6.5분 실 LLM·실과금)를
+    # fail-fast: BROKEN 은 실행 전에 알 수 있으니 값비싼 라이브 시험(실 LLM·실과금)을
     # 아예 안 돈다. resolve+BROKEN 체크가 run *앞*에 온다 (T-0287 리뷰 should-fix·PM 60 낭비 회피).
-    assert not fake.pytest_ran, \
-        "BROKEN 인데 값비싼 pytest -m release 라이브런을 돌렸다 — fail-fast 아님(PM 60 낭비 재현)"
+    assert not fake.live_ran, \
+        "BROKEN 인데 값비싼 라이브 시험 명령을 돌렸다 — fail-fast 아님(PM 60 낭비 재현)"
+
+
+@_git_required
+def test_record_without_command_writes_nothing_at_hook_read_location(tmp_path, monkeypatch, capsys):
+    """`qa.live.cmd` 가 없으면 훅 read 위치에도 호출-사본 .local 에도 아무것도 쓰지 않고 rc1 이다."""
+    mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch, live_test_command=None)
+    real_run = subprocess.run
+    fake = _LiveCommandOnlyFake(real_run)
+    monkeypatch.setattr(subprocess, "run", fake)
+
+    rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _rec_args(cwd=str(worktree)))
+
+    assert rc == 1
+    assert "qa.live.cmd" in capsys.readouterr().err
+    assert not fake.live_ran
+    assert not _hook_read_flag(hooks_dir).exists()
+    assert not pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)).exists()
 
 
 # ── ④ 공유 규약 가드: 훅 본문 == record 해소가 읽는 engine-root 규약 ──────────
@@ -440,11 +463,10 @@ def test_resolve_relative_hookspath_resolves_against_worktree_root(tmp_path, mon
 # 호출-사본의 stale/wrong `.local` 을 읽어 false-green/false-red 오독이 난다 — 그걸 못박는다.
 
 
-def _write_live_test_json(path: Path, *, status: str, head: str, n=None, rc=0):
+def _write_live_test_json(path: Path, *, status: str, head: str, rc=0):
     """live-test.json 을 직접 기록한다(record 실행 없이 check 소비만 테스트)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"head": head, "status": status,
-               "n": n if n is not None else 0, "rc": rc, "ts": "2026-07-14T00:00:00+00:00"}
+    payload = {"head": head, "status": status, "rc": rc, "ts": "2026-07-14T00:00:00+00:00"}
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -457,10 +479,9 @@ def test_check_worktree_cwd_reads_engine_root_record(tmp_path, monkeypatch, caps
     """
     mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch)
     hook_flag = _hook_read_flag(hooks_dir)
-    _write_live_test_json(hook_flag, status="pass", head=_HEAD_SHA,
-                         n=regression.LIVE_TEST_RELEASE_PIN, rc=0)
+    _write_live_test_json(hook_flag, status="pass", head=_HEAD_SHA, rc=0)
     # 호출-사본(worktree)의 순진한 위치엔 상충 fail — check 가 이걸 읽으면 안 된다.
-    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="fail", head=_HEAD_SHA, n=0, rc=1)
+    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="fail", head=_HEAD_SHA, rc=1)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(rev=_HEAD_SHA, cwd=str(worktree)))
 
@@ -476,9 +497,8 @@ def test_check_default_cwd_resolves_engine_root_not_module_const(tmp_path, monke
     green 이면 default(REPO)→hooksPath→engine-root 정렬이 살아있는 것(모듈상수 직독 제거 회귀).
     """
     mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch)
-    _write_live_test_json(_hook_read_flag(hooks_dir), status="pass", head=_HEAD_SHA,
-                         n=regression.LIVE_TEST_RELEASE_PIN, rc=0)
-    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="fail", head=_HEAD_SHA, n=0, rc=1)
+    _write_live_test_json(_hook_read_flag(hooks_dir), status="pass", head=_HEAD_SHA, rc=0)
+    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="fail", head=_HEAD_SHA, rc=1)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(rev=_HEAD_SHA, cwd=None))   # default → str(REPO)=worktree
 
@@ -489,8 +509,7 @@ def test_check_default_cwd_resolves_engine_root_not_module_const(tmp_path, monke
 def test_check_rev_mismatch_against_engine_root(tmp_path, monkeypatch, capsys):
     """engine-root 기록이 pass 라도 push rev 가 다르면 rc1 rev 불일치(engine-root 값으로 판정)."""
     mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch)
-    _write_live_test_json(_hook_read_flag(hooks_dir), status="pass", head=_HEAD_SHA,
-                         n=regression.LIVE_TEST_RELEASE_PIN, rc=0)
+    _write_live_test_json(_hook_read_flag(hooks_dir), status="pass", head=_HEAD_SHA, rc=0)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(rev="deadbeef" * 5, cwd=str(worktree)))
 
@@ -521,8 +540,7 @@ def test_check_solo_no_hookspath_reads_repo_local(tmp_path, monkeypatch, capsys)
     """`core.hooksPath` 미설정(단일-repo/솔로) → 현행 REPO/.local(`pm_paths.live_test_flag`) 대체 read 무변경."""
     mod, engine, worktree, hooks_dir = _make_topology(
         tmp_path, monkeypatch, with_hookspath=False)
-    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="pass", head=_HEAD_SHA,
-                         n=regression.LIVE_TEST_RELEASE_PIN, rc=0)
+    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="pass", head=_HEAD_SHA, rc=0)
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(rev=_HEAD_SHA, cwd=str(worktree)))
 
@@ -538,8 +556,7 @@ def test_check_absent_record_at_engine_root_blocks(tmp_path, monkeypatch, capsys
     '기록 없음' 을 낸다 — wrong-copy stale 을 green 으로 오독하지 않는다(false-green 차단).
     """
     mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch)
-    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="pass", head=_HEAD_SHA,
-                         n=regression.LIVE_TEST_RELEASE_PIN, rc=0)   # 호출-사본 stale pass
+    _write_live_test_json(pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)), status="pass", head=_HEAD_SHA, rc=0)   # 호출-사본 stale pass
 
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _chk_args(rev=_HEAD_SHA, cwd=str(worktree)))
 

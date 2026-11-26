@@ -33,20 +33,6 @@ prefix_rule(
 )
 
 prefix_rule(
-    pattern = [["python", "python3", "py"], "-m", "pytest"],
-    decision = "allow",
-    justification = "The repository test suite is a routine local verification command.",
-    match = ["python3 -m pytest tests/ -q", "python -m pytest tests/test_board.py -q"],
-)
-
-prefix_rule(
-    pattern = ["pytest"],
-    decision = "allow",
-    justification = "The repository test suite is a routine local verification command.",
-    match = ["pytest tests/ -q"],
-)
-
-prefix_rule(
     pattern = [
         ["python", "python3", "py"],
         [

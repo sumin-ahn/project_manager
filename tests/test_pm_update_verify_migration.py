@@ -115,6 +115,12 @@ def _assert_second_run_is_silent(dest: Path, capsys) -> None:
     assert _snapshot(dest) == before
 
 
+def _installed_notice(value: str, repos: str) -> str:
+    return (f"  ⚠ 이 clone 의 local.conf 시험 명령 {value!r} 은 옛 엔진이 설치 때 써 넣은 모양이라 검증 방법으로 "
+            f"옮기지 않는다. 정하지 않은 저장소: {repos}. 정하는 명령: "
+            f"`pm-config verify <저장소> \"command: {value}\"` 또는 `pm-config verify <저장소> none`")
+
+
 def _rows(dest: Path) -> dict[str, dict[str, str]]:
     return {row["repo"]: row for row in areas_store._parse_areas(pm_paths.home_at(dest))[1] if row.get("repo")}
 
@@ -151,7 +157,7 @@ def test_pm_home_shape_moves_every_old_place_once(home, capsys):
     assert _snapshot(home) == before                               # dry-run 은 쓰지 않는다
     assert out.splitlines() == [
         "[dry-run] areas.md 머리를 정식 열 순서로 옮김 예정 (test_cmd → verify)",
-        "[dry-run] local.conf 검증 명령을 저장소 칸으로 옮김 예정: product",
+        _installed_notice(_PM_COMMAND, "product"),
         "[dry-run] local.conf 옛 키 지움 예정: test.cmd",
         "[dry-run] 대여 행 2개의 test_cmd 를 verify 로 옮김 예정",
         f"[dry-run] PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀 예정",
@@ -161,7 +167,7 @@ def test_pm_home_shape_moves_every_old_place_once(home, capsys):
     assert result is True and err == ""
     assert out.splitlines() == [
         "  ✓ areas.md 머리를 정식 열 순서로 옮김 (test_cmd → verify)",
-        "  ✓ local.conf 검증 명령을 저장소 칸으로 옮김: product",
+        _installed_notice(_PM_COMMAND, "product"),
         "  ✓ local.conf 옛 키 지움: test.cmd",
         "  ✓ 대여 행 2개의 test_cmd 를 verify 로 옮김",
         f"  ✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀",
@@ -169,7 +175,7 @@ def test_pm_home_shape_moves_every_old_place_once(home, capsys):
     text = _read(_areas(home))
     assert text.splitlines()[4:6] == [_CANONICAL_HEADER, _CANONICAL_SEPARATOR]
     assert "> per-repo 레지스트리: repo → prefix → git → test_cmd" in text   # 표 밖 줄은 그대로
-    assert _rows(home)["product"]["verify"] == f"command: {_PM_COMMAND}"
+    assert _rows(home)["product"]["verify"] == ""                          # 정하지 않음으로 남는다
     assert _rows(home)["product"]["git"] == "git@example.com:product.git"
     assert _conf(home).read_text(encoding="utf-8") == "runtime.py=python3\n"
     leases = _lease_rows(home)
@@ -669,3 +675,89 @@ def test_a_verify_write_on_an_unmoved_header_is_refused_and_the_file_kept(tmp_pa
     assert written.returncode == 1
     assert "AreasHeaderNotCanonical" in written.stderr
     assert _areas(dest).read_bytes() == before
+
+
+# ── 옛 엔진이 설치 때 써 넣은 모양은 옮기지 않는다 ───────────────────────────────────────────────
+
+
+_INSTALLED_SHAPES = ["pytest -q", "python3 -m pytest tests/ -q", "python -m pytest tests/ -q",
+                     "py -m pytest tests/ -q", "python3 -m pytest tests/ -q -n auto",
+                     "python -m pytest tests/ -q -n auto", "py -m pytest tests/ -q -n auto"]
+
+
+@pytest.mark.parametrize("key", ["test.cmd", "test_cmd"])
+@pytest.mark.parametrize("value", _INSTALLED_SHAPES)
+def test_an_installed_value_is_noticed_not_moved_and_its_key_removed(home, capsys, key, value):
+    _write(_areas(home), _OLD_EIGHT)
+    _write(_conf(home), f"runtime.py=python3\n{key}={value}\n")
+
+    result, out, err = _migrate(home, capsys)
+
+    assert result is True and err == ""
+    assert out.splitlines() == ["  ✓ areas.md 머리를 정식 열 순서로 옮김 (test_cmd → verify)",
+                                _installed_notice(value, "product"),
+                                f"  ✓ local.conf 옛 키 지움: {key}"]
+    assert _rows(home)["product"]["verify"] == ""
+    assert _conf(home).read_text(encoding="utf-8") == "runtime.py=python3\n"
+    _assert_second_run_is_silent(home, capsys)
+
+
+@pytest.mark.parametrize("value", ["python3 -m pytest tests/ -q -x", "python3.12 -m pytest tests/ -q",
+                                   "pytest", "pytest -q tests", "py -3.12 -m pytest tests/ -q -n auto",
+                                   "/usr/bin/python3 -m pytest tests/ -q", "make check"])
+def test_any_other_value_is_moved_as_before(home, capsys, value):
+    _write(_areas(home), _OLD_EIGHT)
+    _write(_conf(home), f"runtime.py=python3\ntest.cmd={value}\n")
+
+    result, out, _err = _migrate(home, capsys)
+
+    assert result is True
+    assert "  ✓ local.conf 검증 명령을 저장소 칸으로 옮김: product" in out.splitlines()
+    assert _rows(home)["product"]["verify"] == f"command: {value}"
+
+
+def test_an_installed_value_on_a_one_tree_install_registers_the_own_row_undecided(home, capsys):
+    _write(_conf(home), "runtime.py=python3\ntest_cmd=pytest -q\n")
+
+    result, out, err = _migrate(home, capsys)
+
+    assert result is True and err == ""
+    assert out.splitlines()[:2] == [f"  ✓ areas.md 자기 행 등록: repo=adopter | git={home} | base=main",
+                                    _installed_notice("pytest -q", "adopter")]
+    assert _rows(home)["adopter"]["verify"] == ""
+    _assert_second_run_is_silent(home, capsys)
+
+
+def test_an_installed_value_with_every_row_decided_names_no_repo_and_no_difference(home, capsys):
+    _write(_areas(home), f"{_CANONICAL_HEADER}\n{_CANONICAL_SEPARATOR}\n"
+                         "| app |  | g:a | command: make app | me | main |  |  |\n")
+    _write(_conf(home), "runtime.py=python3\ntest.cmd=python3 -m pytest tests/ -q\n")
+
+    result, out, _err = _migrate(home, capsys)
+
+    assert result is True
+    assert out.splitlines() == [_installed_notice("python3 -m pytest tests/ -q", "없음"),
+                                "  ✓ local.conf 옛 키 지움: test.cmd"]
+    assert _rows(home)["app"]["verify"] == "command: make app"
+
+
+def test_an_installed_value_on_a_separate_board_git_commits_only_the_header(home, tmp_path, capsys):
+    remote = tmp_path / "board-remote.git"
+    _git(tmp_path, "init", "-q", "--bare", str(remote))
+    board = home / ".project_manager" / "board"
+    (board / "tickets" / "open").mkdir(parents=True)
+    (board / "tickets" / "open" / ".gitkeep").write_text("", encoding="utf-8")
+    _write(board / "areas.md", _OLD_EIGHT)
+    _git(board, "init", "-q", "-b", "main")
+    _git(board, "remote", "add", "origin", str(remote))
+    _git(board, "add", "-A")
+    _git(board, "commit", "-qm", "board init")
+    _git(board, "push", "-q", "-u", "origin", "main")
+    _write(_conf(home), f"runtime.py=python3\ntest.cmd={_PM_COMMAND}\n")
+
+    result, _out, _err = _migrate(home, capsys)
+
+    assert result is True
+    assert _rows(home)["product"]["verify"] == ""
+    assert _git(board, "log", "--format=%s").splitlines() == ["areas 검증 값 옮기기", "board init"]
+    _assert_second_run_is_silent(home, capsys)

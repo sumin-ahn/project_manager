@@ -11,11 +11,10 @@ import os
 import sys
 from pathlib import Path
 
-from pm_engine.domain import identity_args, pytest_report, verify_rules
+from pm_engine.domain import identity_args, verify_rules
 from pm_engine.infra import clock, fs, git, lease_store, pre_push_hook, regression_store
 from pm_engine.app import regression, verification
 from pm_engine.cli import task_args
-import subprocess
 from pm_engine.app import completion_check
 from pm_engine.app import release
 from pm_engine.app import update_plan
@@ -251,7 +250,7 @@ def cmd_regression(home, args: argparse.Namespace) -> int:
 
 
 def _live_test_cwd(home, override: str | None = None, session: str | None = None) -> str:
-    """라이브 시험(`pytest -m release`)을 돌릴 작업 디렉토리를 해소한다.
+    """릴리즈 라이브 시험 명령을 돌릴 작업 디렉토리를 해소한다.
 
     회귀 대상 트리(`_single_tree`)와 갈리는 이유는 실행 주체가 다르기 때문이다 — 회귀는 push 되는
     트리 자신이 자기 스위트를 돌지만, 릴리즈 라이브 시험은 **PM 홈에서 실행돼 코드가 사는 슬롯
@@ -305,7 +304,7 @@ def _refuse_release_for_engine_drift(home, flag: Path, cwd: str) -> int:
         return 0
     flag.parent.mkdir(parents=True, exist_ok=True)   # 기록 경로 보장 (must-fix 거부와 같은 규칙)
     fs.write_json_atomic(flag, {
-        "head": git._git_head_at(cwd), "status": "fail", "n": 0, "rc": None,
+        "head": git._git_head_at(cwd), "status": "fail", "rc": None,
         "ts": clock.now_utc(), "reason": release._LIVE_TEST_ENGINE_DRIFT_REASON,
     })
     shown = changes[:release._ENGINE_DRIFT_LISTED_MAX]
@@ -318,11 +317,12 @@ def _refuse_release_for_engine_drift(home, flag: Path, cwd: str) -> int:
 
 
 def _live_test_record(home, args: argparse.Namespace) -> int:
-    """`pytest -m release` 를 실행·측정하고 결과를 live-test.json 에 기록한다 (실행=기록).
+    """설정된 릴리즈 라이브 시험 명령을 실행하고 rc 로 판정해 live-test.json 에 기록한다 (실행=기록).
 
-    슬롯 cwd 해소(`_live_test_cwd` — 활성 slot worktree)로 subprocess 실행 →
-    **rc0 그리고 수집 N==pin** 일 때만 `pass @ <worktree HEAD>` 기록. rc!=0 또는 N!=pin 이면
-    `fail` 기록 + rc1(사유를 드러낸다). 손기록 경로는 없다(위조/착오 차단). 기록 위치는
+    명령은 실행 Home 의 local.conf `qa.live.cmd` 다. 없으면 아무것도 실행·기록하지 않고 rc1 이다.
+    슬롯 cwd 해소(`_live_test_cwd` — 활성 slot worktree)에서 실행하고 출력은 읽지 않는다 →
+    **rc0** 일 때만 `pass @ <worktree HEAD>` 기록. rc!=0 이면 `fail` 기록 + rc1. 손기록 경로는
+    없다(위조/착오 차단). 기록 위치는
     push 보호훅 read 위치(`_resolve_live_test_flag` — engine-root sidecar)와 정렬해 단일 소스다
     (worktree/PM 홈 어느 board.py 로 돌려도 훅이 읽는 한 파일).
 
@@ -346,7 +346,7 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
         if requested_cwd == "":
             sys.exit("[중단] live-test record의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.")
     # task-mode(`--task`) 실행 위치 — 특정 슬롯 worktree 절대경로를 cwd 로
-    # 고정하고 드러낸다(cwd 비참여·live-test 는 고정 release cmd 라 검증 값은 불요).
+    # 고정하고 드러낸다(cwd 비참여·live-test 는 local.conf `qa.live.cmd` 를 실행하므로 검증 값은 불요).
     if getattr(args, "task", None):
         task_cwd = task_args._resolve_task_workspace_cwd(home, args)
         if getattr(args, "cwd", None) is None:
@@ -360,8 +360,8 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
     cwd = _live_test_cwd(home, _explicit_cwd, session=live_session)
     # 기록 위치를 push 보호훅 read 위치와 정렬(단일 소스) — **실행 전에** 해소한다. 훅과 같은
     # engine-root sidecar 해소를 공유해, worktree board.py·PM 홈 board.py 어느 쪽으로 돌려도 훅이
-    # 읽는 한 파일에 기록. engine-root 무효(BROKEN)는 실행 전에 알 수 있으니, 값비싼 `pytest -m
-    # release`(라이브 실행)를 헛돌리기 전에 fail-loud 로 조기 거부한다.
+    # 읽는 한 파일에 기록. engine-root 무효(BROKEN)는 실행 전에 알 수 있으니, 값비싼 라이브 실행을
+    # 헛돌리기 전에 fail-loud 로 조기 거부한다.
     flag, mode = regression_store._resolve_live_test_flag(home, cwd)
     if mode == regression_store._LG_BROKEN:
         # 보호훅은 활성(hooksPath+engine-root sidecar)인데 engine-root 가 무효(board.py 미해소)
@@ -372,10 +372,14 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
               "있어 거부(false-green 차단). engine-root sidecar 수리 또는 "
               "`pm-config repo add` 재실행. 릴리즈 차단.", file=sys.stderr)
         return 1
+    command = release.live_test_command(home)
+    if command is None:
+        print(release._LIVE_TEST_COMMAND_UNSET, file=sys.stderr)
+        return 1
     cwd = os.path.abspath(cwd)
     flag.parent.mkdir(parents=True, exist_ok=True)
     fs.write_json_atomic(flag, {"head": "", "status": "fail",
-                              "n": 0, "rc": "pending", "ts": clock.now_utc()})
+                              "rc": "pending", "ts": clock.now_utc()})
     # 미해소 must-fix 남은 일 — 값비싼 라이브 실행을 돌리기 **전에** 본다(BROKEN 조기 거부와 같은
     # 기준). 라운드 기록이 없는 구성(추가 리뷰어 비활성 채택자)은 무대상이라 그대로 지나간다.
     try:
@@ -428,41 +432,32 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
                 platform_commands, cwd, start_head, env,
                 core_passed=True, head_after_core=start_head,
             )
-            provisional = {"head": start_head, "status": "pass", "n": regression.LIVE_TEST_RELEASE_PIN,
+            provisional = {"head": start_head, "status": "pass",
                            "rc": 0, "ts": clock.now_utc(), "cwd": cwd,
                            "platforms": cells, **snapshot}
             if not platforms_passed:
-                provisional.update(status="fail", n=0, rc=platform_rc)
+                provisional.update(status="fail", rc=platform_rc)
                 fs.write_json_atomic(flag, provisional)
                 problem = f"platform red: {platform_rc}"
             else:
                 problem = release._release_evidence_problem(home, provisional, flag, start_head)
     if problem is not None:
         if provisional is None:
-            fs.write_json_atomic(flag, {"head": start_head, "status": "fail", "n": 0,
+            fs.write_json_atomic(flag, {"head": start_head, "status": "fail",
                                       "rc": problem, "ts": clock.now_utc()})
         elif provisional["status"] == "pass":
-            provisional.update(status="fail", n=0, rc="evidence-drift")
+            provisional.update(status="fail", rc="evidence-drift")
             fs.write_json_atomic(flag, provisional)
         print(f"live-test: fail — {problem}. 릴리즈 차단.", file=sys.stderr)
         return 1
-    print(f"live-test: $ {release.LIVE_TEST_CMD}  (cwd={cwd})")
-    # 자식 pytest 인코딩을 코드로 명시(env 워크어라운드 아님) — cp949 콘솔에서도 UTF-8.
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-    result = subprocess.run(release.LIVE_TEST_CMD, shell=True, cwd=cwd, env=env,
-                            capture_output=True, text=True,
-                            encoding="utf-8", errors="replace")
-    rc = result.returncode
-    output = (result.stdout or "") + (result.stderr or "")
-    if output.strip():
-        print(output if output.endswith("\n") else output + "\n", end="")
-    n = pytest_report._live_test_ran_count(output)
+    print(f"live-test: $ {command}  (cwd={cwd})", flush=True)   # 자식 출력보다 먼저(파이프·파일 출력)
+    rc = verification.run(home, cwd, command)
     head = git._git_head_at(cwd)
-    passed = (rc == 0 and n == regression.LIVE_TEST_RELEASE_PIN
+    passed = (rc == 0
               and (not platform_commands or (bool(start_head) and head == start_head)))
     status = "pass" if passed else "fail"
     flag.parent.mkdir(parents=True, exist_ok=True)
-    record = {"head": head, "status": status, "n": n, "rc": rc, "ts": clock.now_utc()}
+    record = {"head": head, "status": status, "rc": rc, "ts": clock.now_utc()}
     if platform_commands:
         record.update(snapshot)
         record.update(head=start_head, cwd=cwd, platforms=cells)
@@ -475,22 +470,18 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
             record["rc"] = "head-drift"
     fs.write_json_atomic(flag, record)
     if passed:
-        print(f"live-test: pass @ {head[:8] or '?'} "
-              f"(release {n}/{regression.LIVE_TEST_RELEASE_PIN} green) ✓")
+        print(f"live-test: pass @ {head[:8] or '?'} (rc=0) ✓")
         return 0
     if platform_commands and head != start_head:
         reason = f"HEAD drift ({start_head[:8]} → {head[:8] or '?'})"
-    elif rc != 0:
-        reason = f"release red (rc={rc})"
     else:
-        reason = (f"수집 {n} ≠ pin {regression.LIVE_TEST_RELEASE_PIN} — 마커 소실/wrong-cwd 의심"
-                  " (수집 위장 차단)")
+        reason = f"release red (rc={rc})"
     print(f"live-test: fail @ {head[:8] or '?'} — {reason}. 릴리즈 차단.", file=sys.stderr)
     return 1
 
 
 def cmd_live_test(home, args: argparse.Namespace) -> int:
-    """record = `pytest -m release` 실행+기록 / check = push HEAD green 검증 (보호훅용)."""
+    """record = 설정된 릴리즈 라이브 시험 명령 실행+기록 / check = push HEAD green 검증 (보호훅용)."""
     if args.action == "record":
         return _live_test_record(home, args)
     return completion_check._live_test_check(home, args)

@@ -769,8 +769,8 @@ def test_prompt_requires_concrete_fix_contract_values(external, pd):
     good_example = requirement.split("- 유효한 구체값 예:", 1)[1].split(
         "\n- 위 티켓 본문", 1,
     )[0]
-    target = "tests/test_additional_reviewer_ticket_collect.py"
-    assert target in good_example and (REPO / target).is_file()
+    # 예시는 이 저장소의 시험 도구에 매이지 않은 구체값이다(출하 프롬프트에 특정 시험 도구를 박지 않는다).
+    assert "pytest" not in good_example
     assert not re.search(r"<[^>\n]+>", good_example)
     values = dict(re.findall(
         r"(location|failure|design|test|command|expected)=`([^`]*)`",

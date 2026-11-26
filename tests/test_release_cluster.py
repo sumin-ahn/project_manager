@@ -40,7 +40,8 @@ import pytest
 from pm_engine.domain import conf_schema, ctx_recovery
 from pm_engine.infra import conf_store
 
-from conftest import codex_auth_available, drop_codex_auth, make_codex_home, run_codex_exec
+from conftest import (RELEASE_TEST_COUNT, codex_auth_available, drop_codex_auth, make_codex_home,
+                      release_count_problem, run_codex_exec)
 
 # 런타임 smoke 와 헬퍼 공유(같은 tests/ 디렉토리·import) — adopter import·LLM env 격리·ticket 조회.
 # `_load_pm_import`(pm_import 모듈 로드)·`_real_models_runner` 스텁은 multi-repo 셋업 헬퍼에서도 재사용.
@@ -53,7 +54,6 @@ from test_fresh_adopter_runtime_smoke import (
     _tickets_in,
 )
 from pm_engine.infra.harness import watchdog
-from pm_engine.app import regression
 from pm_engine.domain import review_form
 from pm_engine.cli import import_cmd
 
@@ -2398,26 +2398,7 @@ _RELEASE_TEST_FILES = (
     Path(__file__).parent / "test_pm_relay_codex.py",
     Path(__file__).parent / "test_pm_delegate_live.py",
 )
-# 마커 소실/개명을 잡는 안전망 — 라이브 테스트를 의도적으로 추가할 때만 함께 올린다.
-# 7(이 파일: full/multirepo × claude/opencode + Codex native ticket growth + final-warn +
-#     multiuser-composite opencode·T-0309)
-# + 2(runtime_smoke: pm_update opencode/claude)
-# + 2(command_card_usability: claude/opencode 카드 사용성·ADR-0046·T-0255)
-# + 2(pm_worktree_live: claude/opencode 스킬 라이브 하네스·ADR-0050·T-0278)
-# + 2(pm_release_live: claude hard/opencode best-effort 릴리즈 스킬 라이브·ADR-0049·T-0349)
-# + 1(test_task_cycle_e2e: task 사이클 완주 기계 e2e·ADR-0068 사이클 검사·T-0400 — 라이브 LLM
-#     불요·순수 기계지만 release 티어에 편입해 릴리즈마다 사이클 완주를 강제).
-# + 1(test_engine_rev_release: pm_engine.ENGINE_REV ↔ CHANGELOG 최신 릴리스 버전 일치·T-0397 —
-#     기계·릴리즈마다 값 갱신을 강제·갱신 누락을 릴리즈 시험에서 red).
-# + 1(test_pm_relay_codex: codex relay 라이브 smoke·spawn→resume·tid==marker·usage 누적·ADR-0070 D7·
-#     T-0407 — codex 라이브 green 을 릴리즈 pin 에 편입·codex green 없이 v1.4.0 push 차단).
-# + 4(test_pm_delegate_live: 기존 Codex smoke 1 + 선택 cross Claude→Codex·Claude→OpenCode·
-#     Codex→Claude ticket growth 3·T-0685).
-# ⚠ 커플드-pin: 이 값을 올리면 touches 밖의 전역 pin 도 함께 맞춰져야 `live-test record`(수집
-#   N==pin)가 통과한다(orchestrator 가 갱신·test_command_card_usability.py 주석 참조):
-#   regression.LIVE_TEST_RELEASE_PIN · tests/test_board_live_test.py(하드코딩 fake/assert) ·
-#   tests/test_worktree_pool.py(_LIVE_TEST_RELEASE_PIN 미러) · templates/*/pm_engine/app/regression.py(pm_update 전파).
-_EXPECTED_RELEASE_TESTS = 22
+# 마커 소실/개명을 잡는 안전망 — 기대 수는 tests/conftest.py 의 RELEASE_TEST_COUNT 하나다.
 
 
 def _pytest_marker_name(decorator) -> str | None:
@@ -2449,14 +2430,6 @@ def _count_marked_tests(path: Path, marker: str) -> int:
     )
 
 
-def test_release_pin_matches_board_live_test_pin():
-    """pin 단일진실 교차 단언 (T-0221/T-0222 접점·PM 연결) — release 케이스 수가 바뀌면
-    regression.LIVE_TEST_RELEASE_PIN(live-test record 의 수집 검사)도 함께 바뀌어야 한다.
-    한쪽만 갱신하면 여기서 red — live-test 가 구 pin 으로 신규/삭제 케이스를 위장 통과시키는
-    드리프트를 차단한다."""
-    assert regression.LIVE_TEST_RELEASE_PIN == _EXPECTED_RELEASE_TESTS
-
-
 def test_release_marker_count_is_pinned():
     """`release` 마커 테스트 수(`_RELEASE_TEST_FILES` 합)가 고정값과 일치 — 마커 소실/개명 시 시험 false-green 방어.
 
@@ -2466,11 +2439,63 @@ def test_release_marker_count_is_pinned():
     ADR-0039 로 라이브 tier 가 하나(release)라, `_RELEASE_TEST_FILES` 파일들의 마커를 합산해 pin 한다.
     """
     actual = sum(_count_marked_tests(f, "release") for f in _RELEASE_TEST_FILES)
-    assert actual == _EXPECTED_RELEASE_TESTS, (
-        f"`release` 마커 테스트 수 {actual} != 기대 {_EXPECTED_RELEASE_TESTS} — 마커 소실/개명 "
+    assert actual == RELEASE_TEST_COUNT, (
+        f"`release` 마커 테스트 수 {actual} != 기대 {RELEASE_TEST_COUNT} — 마커 소실/개명 "
         f"의심(통과 조건 selection 에서 조용히 누락될 위험). 라이브 테스트를 의도적으로 늘렸다면 "
-        f"_EXPECTED_RELEASE_TESTS 를 함께 갱신하라."
+        f"tests/conftest.py 의 RELEASE_TEST_COUNT 를 함께 갱신하라."
     )
+
+
+@pytest.mark.parametrize("markexpr, release_only, exitstatus, passed, blocked", [
+    ("release", True, 0, RELEASE_TEST_COUNT, False),        # 모두 돌아 통과
+    ("release", True, 0, 0, True),                          # 전부 건너뜀(PM_ORCH_LIVE_RELEASE 없음)
+    ("release", True, 0, RELEASE_TEST_COUNT - 1, True),     # 일부만 돎
+    ("release", True, 0, RELEASE_TEST_COUNT + 1, True),     # 마커 시험이 늘었는데 수를 안 바꿈
+    ("release", True, 1, 3, False),                         # 이미 실패(rc 1 그대로)
+    ("release and not integration", True, 0, 1, True),      # 글자가 다른 release 전용 표현
+    (" release ", True, 0, 0, True),
+    ("", True, 0, 1, False),                                # mark 식 없음(경로 실행)
+    ("", False, 0, 1, False),                               # 보통 전체 회귀
+    ("not release", False, 0, 5, False),
+    ("release or slow", False, 0, 5, False),                # release 아닌 시험도 보고됨
+])
+def test_release_count_problem_judges_only_a_green_release_selection(
+        markexpr, release_only, exitstatus, passed, blocked):
+    assert (release_count_problem(markexpr, release_only, exitstatus, passed) is not None) is blocked
+
+
+def _inner_release_run(tmp_path, *args: str) -> subprocess.CompletedProcess:
+    env = {key: value for key, value in os.environ.items() if key != "PM_ORCH_LIVE_RELEASE"}
+    return subprocess.run([sys.executable, "-m", "pytest", *args, "-q", "--basetemp", str(tmp_path / "inner")],
+                          cwd=str(Path(__file__).resolve().parents[1]), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=env)
+
+
+@pytest.mark.parametrize("markexpr, files, summary", [
+    ("release", ("tests/test_engine_rev_release.py",), "1 skipped"),                          # 전부 건너뜀
+    ("release", ("tests/test_task_cycle_e2e.py", "tests/test_engine_rev_release.py"), "1 passed"),  # 일부만 돎
+    ("release and not integration", ("tests/test_engine_rev_release.py",), "1 skipped"),      # 다른 표현
+])
+def test_a_release_selection_that_does_not_run_every_marked_test_exits_1(tmp_path, markexpr, files, summary):
+    """release 마커만 고른 실행이 마커 시험을 다 돌리지 못하면 pytest 가 rc 1 로 끝난다 — 엔진은 그 rc 만 본다."""
+    inner = _inner_release_run(tmp_path, "-m", markexpr, *files)
+
+    assert inner.returncode == 1, inner.stdout + inner.stderr
+    assert summary in inner.stdout
+    assert f"release 마커 시험은 {RELEASE_TEST_COUNT}개가 모두 돌아 통과해야 한다" in inner.stdout
+
+
+@pytest.mark.parametrize("args, summary", [
+    (("tests/test_engine_rev_release.py",), "1 skipped"),                                    # 마커 선택 없음
+    (("-m", "release", "--collect-only", "tests/test_engine_rev_release.py"), "1 test collected"),  # 수집만
+    (("-m", "not release", "tests/test_engine_rev_release.py", "tests/test_task_cycle_e2e.py"), "deselected"),
+])
+def test_a_normal_selection_or_collect_only_is_left_alone(tmp_path, args, summary):
+    inner = _inner_release_run(tmp_path, *args)
+
+    assert inner.returncode == 0, inner.stdout + inner.stderr
+    assert summary in inner.stdout
+    assert "release 마커 시험" not in inner.stdout
 
 
 @pytest.fixture(autouse=True)

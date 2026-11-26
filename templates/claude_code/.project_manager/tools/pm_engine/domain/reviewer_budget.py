@@ -126,8 +126,7 @@ _VERSIONED_BLOCK_RULES = """\
   필요하면 꺾쇠 없이 `ticket ID`처럼 평문으로 적는다.
 - 유효한 구체값 예: location=`.project_manager/tools/additional_reviewer.py:_VERSIONED_BLOCK_RULES` ·
   failure=`금지어 안내가 parser 목록과 어긋난다` · design=`parser 상수에서 안내를 렌더한다` ·
-  test=`tests/test_additional_reviewer_ticket_collect.py` ·
-  command=`python3 -m pytest tests/test_additional_reviewer_ticket_collect.py -q` · expected=`passed`.
+  test=`tests/test_config.py` · command=`make check` · expected=`ok`.
 - 위 티켓 본문에 이미 있는 블록(지난 라운드 산출·빈 양식)을 회신에 **재인용하지 마라** —
   이 회신에는 네가 이번에 낸 블록 하나만 있어야 한다.
 - 블록이 없거나 스키마를 어기면 엔진이 이 라운드를 돌려받지 않는다(라운드 파일 없음 · 종료코드 ≠ 0).

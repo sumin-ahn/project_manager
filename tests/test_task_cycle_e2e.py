@@ -13,7 +13,7 @@
      0단계 record↔live ✓(git 상태 재기록이 diverged 오탐을 닫음·PM 78 실증).
 
 release-marked — 릴리즈마다 "단위 시험 green·사이클 단절"(PM 78 실증) 클래스를 기계 차단한다
-(live-test 수집 pin 편입). 라이브 LLM 불요(순수 기계 e2e).
+(release 마커 시험 수 `tests/conftest.py` RELEASE_TEST_COUNT 편입). 라이브 LLM 불요(순수 기계 e2e).
 
 **hermetic**: tmp scratch 루트에서 돌며 실 기록/실 PM 홈을 절대 건드리지 않는다 — worktree_pool·
 pm_handoff 모듈 전역(REPO·LEASES_FILE·TASKS_DIR·WORK_DIR 등)을 tmp 로 재바인딩한다(test_worktree_

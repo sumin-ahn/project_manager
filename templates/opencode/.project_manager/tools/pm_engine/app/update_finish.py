@@ -270,6 +270,11 @@ _OLD_AREAS_VERIFY_COLUMN = "test_cmd"
 _OLD_LEASE_VERIFY_FIELD = "test_cmd"
 _QUARANTINE_REL = Path(".project_manager") / "quarantine.txt"
 _VERIFY_MIGRATION_COMMIT_MESSAGE = "areas 검증 값 옮기기"
+# 옛 엔진이 설치 때 local.conf 에 써 넣은 시험 명령의 모양 — `board.py init` 의 `pytest -q`(v1.7.9 까지),
+# 설치의 `<파이썬> -m pytest tests/ -q`(v1.7.10 부터 pytest-xdist 가 있으면 ` -n auto`). `<파이썬>` 은 설치가
+# 감지한 `python3`·`python`·`py` 다. 엔진이 고른 값이라 검증 방법으로 옮기지 않고 안내만 한다(사용자가 같은
+# 글자를 직접 적었어도 가리지 못하므로 같게 다룬다).
+_OLD_INSTALLED_COMMAND_RE = re.compile(r"pytest -q|(?:python3|python|py) -m pytest tests/ -q(?: -n auto)?")
 
 
 def _command_text(command: str) -> str:
@@ -469,14 +474,21 @@ def _migrate_areas_verify(home, conf_value: str | None, *, write: bool) -> list[
                 print(areas_rules._SELF_COORDINATES_UNKNOWN, file=sys.stderr)
         if conf_value is not None:
             conf_command = _command_text(conf_value)
-            work, filled, differing = _fill_areas_verify(work, conf_command, header_moved=moved is not None)
-            if filled:
-                lines.append(f"{lead}local.conf 검증 명령을 저장소 칸으로 옮김{tail}: {', '.join(filled)}")
-            for repo, cell in differing:
+            filled_text, filled, differing = _fill_areas_verify(work, conf_command, header_moved=moved is not None)
+            if _OLD_INSTALLED_COMMAND_RE.fullmatch(conf_value):
                 lines.append(
-                    f"  ⚠ 저장소 {repo} 의 검증 값 {cell!r} 이 이 clone 의 local.conf 값 {conf_value!r} 과 "
-                    "다르다. local.conf 값은 지운다. 이 clone 의 슬롯에서 쓰려면 "
-                    f"`pm-config verify work/{repo}_<N> \"{conf_command}\"`")
+                    f"  ⚠ 이 clone 의 local.conf 시험 명령 {conf_value!r} 은 옛 엔진이 설치 때 써 넣은 모양이라 "
+                    f"검증 방법으로 옮기지 않는다. 정하지 않은 저장소: {', '.join(filled) or '없음'}. 정하는 명령: "
+                    f"`pm-config verify <저장소> \"{conf_command}\"` 또는 `pm-config verify <저장소> none`")
+            else:
+                work = filled_text
+                if filled:
+                    lines.append(f"{lead}local.conf 검증 명령을 저장소 칸으로 옮김{tail}: {', '.join(filled)}")
+                for repo, cell in differing:
+                    lines.append(
+                        f"  ⚠ 저장소 {repo} 의 검증 값 {cell!r} 이 이 clone 의 local.conf 값 {conf_value!r} 과 "
+                        "다르다. local.conf 값은 지운다. 이 clone 의 슬롯에서 쓰려면 "
+                        f"`pm-config verify work/{repo}_<N> \"{conf_command}\"`")
         changed = work != original
         if write and changed:
             _write_areas_atomic(path, work)

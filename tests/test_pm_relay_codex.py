@@ -884,7 +884,7 @@ def test_codex_driver_repo_root_is_the_adapter_parent(driver_mod, tmp_path):
 
 PM_RELAY_LIVE = os.environ.get("PM_RELAY_LIVE") == "1"
 # release tier 라이브 시험 — `live-test record`(릴리즈·PM_ORCH_LIVE_RELEASE=1)에서 이 smoke 가 돌아야
-# codex 라이브 green 이 릴리즈 pin(수집 N)에 편입된다(ADR-0070 D7). on-demand(PM_RELAY_LIVE)와 릴리즈
+# codex 라이브 green 이 릴리즈 마커 시험 수(conftest RELEASE_TEST_COUNT)에 편입된다(ADR-0070 D7). on-demand(PM_RELAY_LIVE)와 릴리즈
 # (PM_ORCH_LIVE_RELEASE) 둘 중 하나면 실행 — 릴리즈는 후자만 set 하므로 라이브 시험에 합류시킨다.
 PM_ORCH_LIVE_RELEASE = os.environ.get("PM_ORCH_LIVE_RELEASE") == "1"
 
@@ -926,10 +926,9 @@ def test_live_codex_thread_marker_identity_smoke(orch, driver_mod, harness_tmp_p
 
     ⚠ stdin close(codex 무기한 대기 방어)는 driver 가 프롬프트를 stdin 으로 쓰고 닫아 고정. 격리 CODEX_HOME(auth
     복사·종료 시 삭제·runner 가 주입). 기본 skip(라이브 env 미설정·CI green 불변). **@release** — codex
-    라이브 green 을 릴리즈 pin(수집 N)에 편입한다(ADR-0070 D7·pin 16→17 커플드 sweep: board.py·
-    `test_release_cluster._EXPECTED_RELEASE_TESTS`+`_RELEASE_TEST_FILES`·`regression.LIVE_TEST_RELEASE_PIN`·
-    `test_board_live_test` 동시 갱신·templates 는 PM 통합 시 pm_update 전파). 이 smoke 가 skip/누락되면
-    수집<pin 으로 `live-test record` red — codex green 없이 v1.4.0 push 차단(티켓 목표)."""
+    라이브 green 을 릴리즈 마커 시험 수에 편입한다(ADR-0070 D7·`tests/conftest.py` RELEASE_TEST_COUNT +
+    `test_release_cluster._RELEASE_TEST_FILES`). 이 smoke 가 skip/누락되면 `-m release` 실행이 통과 수 부족으로
+    rc 1 이라 `live-test record` red — codex green 없이 push 차단(티켓 목표)."""
     home = make_codex_home(harness_tmp_path)
     runner = _CodexHomeRunner(home)
     workdir = harness_tmp_path / "cwd"

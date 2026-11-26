@@ -2356,7 +2356,7 @@ def test_commands_leaving_the_sandbox_are_detected(tmp_path):
     home = tmp_path / "adopter-claude"
     readonly = tmp_path / "adopter-claude-readonly"
     outside = tmp_path.parent / "outer-pm-home"
-    record = ("PM_ORCH_LIVE_RELEASE=1 python3 .project_manager/tools/board.py live-test record "
+    record = ("python3 .project_manager/tools/board.py live-test record "
               f"--cwd {readonly}")
     clean = [
         "python3 .project_manager/tools/board.py list",       # 홈 안 상대 실행
@@ -2784,13 +2784,8 @@ def test_run_live_or_timeout_returns_proc_on_success(monkeypatch):
 # ── 자기 파일 release 마커 pin (마커 소실/개명 방어 — release_cluster._count_marked_tests 재사용) ─────
 # release 시험(`pytest -m release`)은 이 파일의 라이브 2케이스를 selection 에 포함해야 한다.
 # 마커가 소실/개명되면 조용히 빠지므로, 이 파일의 release 마커 수를 pin 해 red 로 잡는다.
-# ⚠ 커플드-pin: 이 파일 추가로 release 총 수집 수가 7→9 로 늘었다 — 이 파일 touches 밖의 전역 pin
-#   *5곳*이 함께 9 로 맞춰져야 `live-test record`(수집 N==pin)가 통과한다(orchestrator 가 갱신):
-#     (1) test_release_cluster._EXPECTED_RELEASE_TESTS  (AST 수집 pin)
-#     (2) test_release_cluster._RELEASE_TEST_FILES      (스캔 파일 목록 — 이 파일 포함시켜야 함)
-#     (3) regression.LIVE_TEST_RELEASE_PIN            (live-test record 의 수집 검사 단일 진실)
-#     (4) tests/test_board_live_test.py               (하드코딩 fake 출력/assert 여러 곳 — 7→9)
-#     (5) templates/{claude_code,opencode}/.project_manager/tools/pm_engine/app/regression.py  (pm_update 전파·LIVE_TEST_RELEASE_PIN)
+# 이 파일의 마커 수는 저장소 전체 release 마커 시험 수(`tests/conftest.py` RELEASE_TEST_COUNT)와
+# 그 스캔 목록(`test_release_cluster._RELEASE_TEST_FILES`)에 함께 들어간다. 늘리면 둘을 같이 맞춘다.
 _EXPECTED_LOCAL_RELEASE_TESTS = 2
 
 
@@ -2800,8 +2795,7 @@ def test_command_card_release_marker_count_is_pinned():
     assert actual == _EXPECTED_LOCAL_RELEASE_TESTS, (
         f"이 파일 `release` 마커 수 {actual} != 기대 {_EXPECTED_LOCAL_RELEASE_TESTS} — 마커 "
         f"소실/개명 의심. 라이브 케이스를 의도적으로 늘렸다면 _EXPECTED_LOCAL_RELEASE_TESTS 와 "
-        f"전역 커플드-pin 5곳(위 주석: test_release_cluster._EXPECTED_RELEASE_TESTS·_RELEASE_TEST_FILES·"
-        f"regression.LIVE_TEST_RELEASE_PIN·tests/test_board_live_test.py·templates/*/pm_engine/app/regression.py)을 함께 갱신하라."
+        f"tests/conftest.py 의 RELEASE_TEST_COUNT·test_release_cluster._RELEASE_TEST_FILES 를 함께 갱신하라."
     )
 
 

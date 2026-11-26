@@ -689,3 +689,49 @@ def bind_product_cluster(board, ticket, *, repo="binding", number=1, task="bindi
         assert board_cluster.cmd_cluster(pm_paths.home_at(board.REPO), argparse.Namespace(cluster_cmd="new", name=name,
             tickets=ticket, spike=None, repo=repo, slot=number, task=task)) == 0
     return cluster_rules.cluster_id_for_name(name)
+
+
+# ── ⑤ 릴리즈 라이브 시험의 실행 수 (release 마커만 고른 실행) ─────────────────────────────────────
+# 엔진의 릴리즈 기록(`board.py live-test record`)은 설정된 명령의 rc 만 본다. 이 저장소의 그 명령은
+# mark 식으로 release 마커 시험만 고르므로, "마커 시험이 모두 실제로 돌아 통과했는가" 를 여기서 rc 로
+# 말한다 — PM_ORCH_LIVE_RELEASE 가 없어 전부 건너뛰거나 일부만 돌면 rc 1 이다. 적용 조건은 mark 식 글자가
+# 아니라 "mark 식이 있고 보고된 시험이 모두 release 마커" 다(`release and not x` 같은 표현도 잡는다).
+# 다른 선택(보통 전체 회귀, `not release`, mark 식 없는 경로 실행)에는 관여하지 않는다. 마커 시험을 늘리거나 줄일 때 이 수를 함께 바꾼다(정적 마커 수 시험도 이 값을 쓴다).
+RELEASE_TEST_COUNT = 22
+_RELEASE_PASSED: set[str] = set()
+_NON_RELEASE_REPORTED: set[str] = set()
+
+
+def pytest_runtest_logreport(report):
+    """통과한 시험 실행(call 단계)과 release 마커가 없는 보고 시험을 센다.
+
+    xdist 이면 워커 보고를 받는 주 프로세스에서도 불린다(보고의 `keywords` 에 마커가 실려 온다).
+    """
+    if "release" not in report.keywords:
+        _NON_RELEASE_REPORTED.add(report.nodeid)
+    if report.when == "call" and report.passed:
+        _RELEASE_PASSED.add(report.nodeid)
+
+
+def release_count_problem(markexpr: str, release_only: bool, exitstatus: int, passed: int) -> str | None:
+    """mark 식이 있고 보고된 시험이 모두 release 마커인 실행이 rc 0 으로 끝났는데 통과 수가
+    RELEASE_TEST_COUNT 가 아니면 사유, 아니면 None."""
+    if (not markexpr.strip() or not release_only or exitstatus != 0
+            or passed == RELEASE_TEST_COUNT):
+        return None
+    return (f"release 마커 시험은 {RELEASE_TEST_COUNT}개가 모두 돌아 통과해야 한다. 이번 실행에서 통과한 수는 "
+            f"{passed}개다(건너뜀·빠짐·수 불일치). PM_ORCH_LIVE_RELEASE=1 과 하네스 CLI 를 확인한다. "
+            "일부만 돌릴 때는 -m release 없이 파일을 지정한다.")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """주 프로세스에서만 판정한다 — 사유가 있으면 한 줄을 내고 종료 코드를 1 로 바꾼다."""
+    if hasattr(session.config, "workerinput") or session.config.option.collectonly:
+        return
+    problem = release_count_problem(session.config.getoption("markexpr"), not _NON_RELEASE_REPORTED,
+                                    exitstatus, len(_RELEASE_PASSED))
+    if problem is not None:
+        writer = session.config.get_terminal_writer()
+        writer.line()
+        writer.line(problem, red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

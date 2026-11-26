@@ -1,6 +1,6 @@
 ---
 name: pm-release
-description: "릴리즈 절차 명령어化 — adopter#0 sync 선행 → live-test record(readonly 슬롯 핀·수집 N 확인) → main push(대화 승인·자동 안 함) → tag → gh release create → 관리자 자산 3종 도착 확인(release-manager.yml) → gh release view 완결 확인 → adopter#0 받아 반영 → audience 라벨. backbone = board.py live-test record/check + pm_update(= pm-update 스킬). 공개 main push 는 사용자 승인 유지. Triggers: '릴리즈 내', 'release vX.Y.Z', '태그·GitHub Release', 'pm-release'."
+description: "릴리즈 절차 명령어化 — adopter#0 sync 선행 → live-test record(readonly 슬롯 핀·설정된 라이브 시험 명령 rc 확인) → main push(대화 승인·자동 안 함) → tag → gh release create → 관리자 자산 3종 도착 확인(release-manager.yml) → gh release view 완결 확인 → adopter#0 받아 반영 → audience 라벨. backbone = board.py live-test record/check + pm_update(= pm-update 스킬). 공개 main push 는 사용자 승인 유지. Triggers: '릴리즈 내', 'release vX.Y.Z', '태그·GitHub Release', 'pm-release'."
 audience: pm-internal
 ---
 
@@ -16,7 +16,7 @@ audience: pm-internal
 
 ### 1. adopter#0 sync 선행 ([[pm-update]])
 
-live-test record 전에 PM 홈을 worktree canonical에 동기해 stale import 사본의 빈 diff false-green·stale-pin false-block을 막는다. 건너뛰지 않으며 freshness·manifest reconcile·drift 분기는 [[pm-update]]를 따른다.
+live-test record 전에 PM 홈을 worktree canonical에 동기해 stale import 사본의 빈 diff false-green을 막는다. 건너뛰지 않으며 freshness·manifest reconcile·drift 분기는 [[pm-update]]를 따른다.
 
 ```bash
 ./pm-update.sh --from <worktree-canonical-경로>     # 예 work/<repo>_<N> (upstream=경로면 --from 생략 가능)
@@ -33,8 +33,8 @@ push 대상 rev의 선언 플랫폼 전체와 릴리즈 라이브 시험을 실�
 Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀는 현재 플랫폼에서 검증 명령만 백그라운드로 실행하고 다른 작업 트리의 개발을 계속한다. 검증 트리를 동결하고 완료·통합 시 결과를 확인한다. 새 작업 큐나 플랫폼 선택 옵션을 추가하지 않는다. 부트스트랩 0단계가 main 직접 checkout·origin-추적 슬롯 진입을 거부하므로 main 참조 기준면은 readonly 공유 슬롯(detached·origin/main)이다. 이 슬롯은 대여 없음(unleased)이라 `--repo --slot`로 해소되지 않으므로 `--cwd <readonly 슬롯 절대경로>`로 핀한다.
 
 ```bash
-# main-참조 기준면 = readonly 슬롯(detached·origin/main 추적). PM_ORCH_LIVE_RELEASE=1 필수.
-PM_ORCH_LIVE_RELEASE=1 python3 .project_manager/tools/board.py live-test record --cwd <readonly 슬롯 절대경로>
+# main-참조 기준면 = readonly 슬롯(detached·origin/main 추적).
+python3 .project_manager/tools/board.py live-test record --cwd <readonly 슬롯 절대경로>
 #   readonly 슬롯 경로는 `pm-config status` 의 role=readonly 행에서 확인(`worktree` 서브커맨드는 add·prune-stale·remove 뿐).
 ```
 
@@ -42,8 +42,8 @@ record는 릴리즈 라이브 시험 전에 추가 리뷰 라운드 기록의 �
 
 - 릴리즈 readonly 기준면은 기존 `--cwd <절대경로>`로 핀한다. 일반 task의 소유 작업공간에서 live-test를 기록하는 경우는 `--task <task> --repo <repo> --slot <N>`으로 실행 대상을 선택한다. task 귀속과 선택한 HEAD·브랜치·검증 값을 연결한다. 두 경로를 섞거나 다중 슬롯에서 암묵적으로 고르지 않는다.
 - 릴리즈 전 추가 리뷰어 교차검증(`additional_reviewer`)의 `--paths`도 같은 readonly 슬롯 worktree를 가리킨다.
-- `PM_ORCH_LIVE_RELEASE=1`이 없으면 릴리즈 라이브 시험이 skip되어 수집 N=0, record가 fail한다.
-- board 출력 `release N/<pin> green ✓`의 N==pin을 눈으로 확인해 보고한다. 다르면 마커 소실·wrong-cwd이므로 fail로 릴리즈를 막는다.
+- record는 PM 홈 local.conf `qa.live.cmd`에 정한 릴리즈 라이브 시험 명령을 그 기준면에서 실행하고 rc로만 판정한다. 명령이 없으면 실행하지 않고 멈춘다(`pm-config apply --set "qa.live.cmd=<명령>"`로 정한다). rc가 0이 아니면 fail을 기록하고 릴리즈를 막는다.
+- board 출력 `live-test: pass @ <커밋> (rc=0) ✓`을 확인해 보고한다.
 - live tier는 **release 단일**이고 **3 하네스 실측**이다 — claude·opencode 는 한 묶음 전 구간(부트스트랩~핸드오프·multi-repo·multi-user), codex 는 위임 완주와 relay 마커 정체성 2건으로 커버 깊이가 얕다. opencode 는 회사 기준 버전·격리 홈 폴더(실행 위치)·출하 `.opencode/opencode.jsonc` 가 선언한 모델로 돈다.
 
 #### Windows 관리자 창 확인 (사람 확인)
@@ -126,7 +126,7 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
    gh release view vX.Y.Z                                 # 자산 pm-manager-{linux,windows,macos}-* 3종
    ```
 
-   `--smoke` 세 OS 결과는 live-test 기록에 넣지 않는다(그 스키마는 `pytest -m release` 기준이다).
+   `--smoke` 세 OS 결과는 live-test 기록에 넣지 않는다(그 기록은 설정된 릴리즈 라이브 시험 명령의 결과다).
    job 성공·실패가 기계 기록이고 이 단계는 그 결과와 자산 3종을 확인한다. job이 red면 릴리즈는
    자산 없이 열린 상태이므로, 사유를 고친 뒤 `gh run rerun --failed <run-id>`로 같은 릴리즈에
    다시 붙인다.

@@ -106,7 +106,7 @@ _PLATFORM_CELL_KEYS = {
     "name", "command", "head", "status", "rc", "collected", "ts",
 }
 _PLATFORM_LIVE_TEST_KEYS = {
-    "head", "status", "n", "rc", "conf_anchor", "ts", "platforms",
+    "head", "status", "rc", "conf_anchor", "ts", "platforms",
 }
 # 개발 회귀 core 기록의 키 — 작업공간(슬롯 순회) 기록은 `session` 을 더한다. 키가 다르면(옛 기록의
 # `scope`·`collected`·`previous_collected` 포함) 다시 측정한다.
@@ -333,9 +333,6 @@ def _platform_record_problem(data: dict, cwd: str, expected_head: str,
     if "session" in data and (
             not isinstance(data.get("session"), str) or not data.get("session")):
         return "aggregate session mismatch"
-    if (not isinstance(data.get("n"), int) or isinstance(data.get("n"), bool)
-            or data.get("n") != LIVE_TEST_RELEASE_PIN):
-        return "live-test collection mismatch"
     if data.get("conf_anchor") != os.path.abspath(cwd):
         return "conf_anchor mismatch"
     cells = data.get("platforms")
@@ -516,12 +513,3 @@ def _slot_state_label(session: str, state: str, rc: int | str | None) -> str:
     if rc is None:
         return f"{session}={state}"
     return f"{session}={state}(rc={rc})"
-
-
-# ── 릴리즈 라이브 시험 ────────────────────────────────────────
-# 라이브 LLM 검증(실 하네스 smoke)을 릴리즈(main 머지) 단일 지점으로 모은 시험.
-# `live-test record` 가 `pytest -m release` 를 슬롯 cwd 해소(`_live_test_cwd`)로 실행·측정하고
-# (실행=기록·손기록 없음), 보호훅이 `live-test check --rev <sha>` 로 push HEAD 가 green 인지
-# 소비한다. false-green 방어를 위해 rc0 만으로는 부족하고 수집 N==pin 을 함께 요구한다
-# (수집 pin·rc5 vacuous-pass 근절의 원칙을 라이브 채널로 확장).
-LIVE_TEST_RELEASE_PIN = 22  # `pytest -m release` 로 돌아야 하는 라이브/사이클 케이스 수.

@@ -38,7 +38,7 @@ const REGRESSION = {
   platforms: [{ name: "windows", command: "/projects/ops/win-qa", status: "pass", rc: 0 }],
 };
 const LIVE_TEST = {
-  head: "e4f2436f55d79f70147d19fd65187f88fd3650be", status: "pass", n: 22, rc: 0,
+  head: "e4f2436f55d79f70147d19fd65187f88fd3650be", status: "pass", rc: 0,
   ts: "2026-09-06T10:42:33+00:00", conf_anchor: "/projects/framework",
   platforms: [{ name: "windows", command: "/projects/ops/win-qa", status: "pass", rc: 0 }],
 };
@@ -138,7 +138,7 @@ describe("현황 탭 읽기 부분", () => {
       "회귀 pass · python3 -m pytest tests/ -q -n auto · 2026-09-04T07:34:00+00:00");
     expect(regression).not.toHaveAttribute("open");                   // 원문은 열어야 나온다
     expect(screen.getByTestId("record-live-test"))
-      .toHaveTextContent("라이브 시험 pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
+      .toHaveTextContent("라이브 시험 pass · 2026-09-06T10:42:33+00:00");
     // 접힌 상세 안에는 엔진 원문이 그대로 있다(요약이 지운 값을 잃지 않는다).
     expect(regression).toHaveTextContent("conf_anchor");
   });
@@ -218,10 +218,10 @@ describe("기계 기록 한 줄", () => {
     expect(regressionLine(REGRESSION)).not.toContain("수집");
   });
 
-  it("라이브 시험 줄은 판정·실행 수(n)·시각이다 — 함께 실린 command·collected 는 쓰지 않는다", () => {
-    expect(liveTestLine(LIVE_TEST)).toBe("pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
-    expect(liveTestLine({ ...LIVE_TEST, command: "make live", collected: 99 }))
-      .toBe("pass · 22개 수집 · 2026-09-06T10:42:33+00:00");
+  it("라이브 시험 줄은 판정·시각이다 — 함께 실린 n·command·collected 는 쓰지 않는다", () => {
+    expect(liveTestLine(LIVE_TEST)).toBe("pass · 2026-09-06T10:42:33+00:00");
+    expect(liveTestLine({ ...LIVE_TEST, n: 22, command: "make live", collected: 99 }))
+      .toBe("pass · 2026-09-06T10:42:33+00:00");
   });
 
   it("명령 없는 옛 회귀 기록은 그 자리를 비운다", () => {
