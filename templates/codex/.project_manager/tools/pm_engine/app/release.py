@@ -13,12 +13,22 @@ from pathlib import Path
 from collections.abc import Sequence
 
 from pm_engine.domain import verify_rules
-from pm_engine.infra import clock, fs, git, regression_store, review_rounds
+from pm_engine.infra import clock, conf_store, fs, git, regression_store, review_rounds
 from pm_engine.app import regression, verification
 
 
-                           # tests/test_release_cluster.py `_EXPECTED_RELEASE_TESTS` 와 값 공유.
-LIVE_TEST_CMD = "pytest -m release -q"   # 라이브 릴리즈 시험 selection.
+# 릴리즈 라이브 시험 명령의 설정 키 — 이 프레임워크를 릴리즈하는 PM 홈의 local.conf 에 둔다. 엔진은 명령을
+# 실행하고 rc 로만 판정한다(출력은 읽지 않는다). 값이 없으면 실행·기록하지 않고 멈춘다.
+LIVE_TEST_COMMAND_KEY = "qa.live_test.cmd"
+_LIVE_TEST_COMMAND_UNSET = (
+    "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `" + LIVE_TEST_COMMAND_KEY + "`). "
+    "실행·기록하지 않는다. 정하는 명령: `pm-config apply --set \"" + LIVE_TEST_COMMAND_KEY + "=<명령>\"`."
+)
+
+
+def live_test_command(home) -> str | None:
+    """실행 Home 의 local.conf 에 적힌 릴리즈 라이브 시험 명령 — 없거나 빈 값이면 None."""
+    return (conf_store.local_config(home).get(LIVE_TEST_COMMAND_KEY) or "").strip() or None
 
 # ── 릴리즈 must-fix 남은 일 차단 (릴리즈 절차의 첫 기계 관문) ────────────────
 # "남은 must-fix 가 있으면 릴리즈하지 않는다"를 PM 규율이 아니라 기계 통과 조건으로 정해 둔다. 라운드
@@ -47,7 +57,7 @@ _MUST_FIX_BLOCK_GUIDANCE = (
 
 # ── 릴리즈 엔진 사본 drift 차단 (릴리즈 절차의 두 번째 기계 관문 · must-fix 거부 직후) ──
 # 실행 엔진 사본(PM 홈 `.project_manager/tools/`)이 upstream 과 drift 한 상태에서 라이브 시험을
-# 돌리면 통과 조건 판정이 false 가 된다(빈 diff false-green · stale-pin false-block). must-fix 와
+# 돌리면 통과 조건 판정이 false 가 된다(빈 diff false-green). must-fix 와
 # 같은 이유로 값비싼 라이브 실행 **전에** 막고, fail 을 기록까지 한다(같은 HEAD 의 옛 green 남김 0).
 _LIVE_TEST_ENGINE_DRIFT_REASON = "engine-drift"   # fail 기록의 사유 표시(must-fix 기준과 구분).
 _ENGINE_DRIFT_BLOCK_GUIDANCE = (
@@ -107,11 +117,11 @@ def _refuse_release_for_must_fix(flag: Path, cwd: str, problems: list[str]) -> i
 
     fail 을 **기록까지** 하는 이유는 훅이 `live-test check` 로 소비하는 그 파일이 판정의 하류이기
     때문이다 — 거부만 하고 파일을 그대로 두면 같은 HEAD 에 남은 옛 green 이 push 를 통과시킨다
-    (이 통과 조건이 막으려는 바로 그 구성). 실행 전 거부라 수집 N 은 0 이고 rc 는 미실행(None)이다.
+    (이 통과 조건이 막으려는 바로 그 구성). 실행 전 거부라 rc 는 미실행(None)이다.
     """
     flag.parent.mkdir(parents=True, exist_ok=True)   # 기록 경로 보장 (pass 기록과 같은 규칙)
     fs.write_json_atomic(flag, {
-        "head": git._git_head_at(cwd), "status": "fail", "n": 0, "rc": None,
+        "head": git._git_head_at(cwd), "status": "fail", "rc": None,
         "ts": clock.now_utc(), "reason": _LIVE_TEST_MUST_FIX_REASON,
     })
     print(_MUST_FIX_BLOCK_GUIDANCE.format(

@@ -141,8 +141,7 @@ def _live_test_check(home, args: argparse.Namespace) -> int:
         return 1
     data = json.loads(fs.read_text_shared(flag, encoding="utf-8"))
     if data.get("status") != "pass":
-        n, rc = data.get("n"), data.get("rc")
-        print(f"live-test: RED (status={data.get('status')}, 수집 {n}, rc={rc}) "
+        print(f"live-test: RED (status={data.get('status')}, rc={data.get('rc')}) "
               "— 릴리즈 차단.", file=sys.stderr)
         return 1
     head = data.get("head")

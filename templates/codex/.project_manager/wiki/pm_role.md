@@ -332,7 +332,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 릴리즈 commit은 release 브랜치에서 하고 `main`은 merge로 받는다. 보호 브랜치에서 직접 commit하지 않는다. merge commit은 pre-commit 훅 비커버이며 push의 pre-push live-test가 막는다.
 
-1. **`board.py live-test record`** — 릴리즈 라이브 시험을 실측해 green(수집 pin 충족)을 push 대상 rev에 기록. 손기록하지 않으며 보호훅이 소비한다.
+1. **`board.py live-test record`** — 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 push 대상 rev에 기록. 손기록하지 않으며 보호훅이 소비한다.
 2. **CHANGELOG 절 확정** — 루트 `CHANGELOG.md`의 `[Unreleased]`를 `## [X.Y.Z] - YYYY-MM-DD`로 확정. 채택자 관점 Added/Changed/Fixed 3~8줄, ticket 번호·내부 세션 용어 금지. 위에 새 빈 `[Unreleased]` 추가.
    재료는 손으로 모으지 않는다 — `python3 .project_manager/tools/pm_delegate.py changelog material --since <직전 태그>` 가 그 태그 이후 완료된 티켓의 목표·결정·완료 조건을 티켓당 블록(분류 후보·채택자 영향 인용·근거 절)으로 낸다. **분류 확정과 문안은 PM이 쓴다**(도구는 판단하지 않는다).
 3. **main push** — 사용자 승인 + `PM_ALLOW_PROTECTED_PUSH=1`; 훅이 `live-test check` green을 요구.

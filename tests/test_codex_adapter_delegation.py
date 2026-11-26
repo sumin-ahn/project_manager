@@ -273,9 +273,9 @@ def test_command_rules_allow_local_checkpoints_and_guard_dangerous_commands():
     for safe_prefix in (
         '["git", "add"]',
         '["git", "commit"]',
-        '[["python", "python3", "py"], "-m", "pytest"]',
     ):
         assert safe_prefix in rules
+    assert "pytest" not in rules   # 출하 템플릿은 특정 시험 도구를 허용 목록에 두지 않는다
     assert 'pattern = ["git", "push"]' in rules
     assert 'decision = "allow"' in rules
     for destructive in ("--force", "--force-with-lease", "--delete", "--mirror"):
@@ -292,7 +292,6 @@ def test_command_rules_allow_local_checkpoints_and_guard_dangerous_commands():
         (("git", "add", "--", "README.md"), "allow"),
         (("git", "commit", "-m", "checkpoint"), "allow"),
         (("git", "fetch", "origin"), "allow"),
-        (("python3", "-m", "pytest", "tests/", "-q"), "allow"),
         (("python3", ".project_manager/tools/board.py", "list"), "allow"),
         (("git", "push", "origin", "task/main"), "allow"),
         (("git", "push", "origin", "main"), "allow"),

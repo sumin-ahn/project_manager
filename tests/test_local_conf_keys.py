@@ -487,7 +487,7 @@ _KEYS_BEFORE_THE_REGISTRY = frozenset({
     "additional_reviewer.paths", "additional_reviewer.timeout",
     "additional_reviewer.idle_timeout", "additional_reviewer.progress_signal",
     "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct",
-    "qa.platforms",
+    "qa.platforms", "qa.live_test.cmd",
     "upstream.path", "upstream.rev", "upstream.seen_rev",
     "project.name", "project.tagline", "project.root", "project.date",
     "runtime.py", "identity.user",
@@ -498,6 +498,17 @@ def test_known_keys_is_derived_from_the_registry_and_keeps_its_members(conf_modu
     """`KNOWN_KEYS` 는 레지스트리 파생이고 원소 집합이 이관 전과 같다 (사본 0·출력 불변)."""
     assert conf_module.KNOWN_KEYS == tuple(conf_module.KEY_REGISTRY)
     assert set(conf_module.KNOWN_KEYS) == set(_KEYS_BEFORE_THE_REGISTRY)
+
+
+def test_live_test_command_key_is_registered_without_a_default(conf_module, keys_document):
+    """릴리즈 라이브 시험 명령 키는 등록부에 있고(실행 묶음) 기본값이 없다 — 엔진이 명령을 지어내지 않는다."""
+    spec = conf_module.KEY_REGISTRY["qa.live_test.cmd"]
+
+    assert spec.group == "runtime"
+    assert spec.default is None and spec.required is False
+    assert "qa.live_test.cmd" in conf_module.KNOWN_KEYS
+    row = next(row for row in _rows(keys_document) if row["key"] == "qa.live_test.cmd")
+    assert row["default"] is None
 
 
 def test_every_registered_key_declares_description_default_and_required(conf_module):
@@ -884,7 +895,7 @@ def test_every_row_carries_the_choices_and_recommended_keys(keys_document):
     """모든 행의 모양이 같다 — 화면이 행마다 분기하지 않게 두 키를 항상 싣는다(없으면 null)."""
     rows = _rows(keys_document)
 
-    assert len(rows) == 26 + 4 + 10 + 30      # 실명 26 · 군 4 · 하네스 10 · 위임 30
+    assert len(rows) == 27 + 4 + 10 + 30      # 실명 27 · 군 4 · 하네스 10 · 위임 30
     for row in rows:
         assert "choices" in row and "recommended" in row, row["key"]
 

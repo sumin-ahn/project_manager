@@ -45,7 +45,7 @@ TOOLS = REPO / ".project_manager" / "tools"
 
 PM_ORCH_LIVE_RELEASE = os.environ.get("PM_ORCH_LIVE_RELEASE") == "1"
 # warn 주입-도달 on-demand 검사 (T-0286). release 12-pin 과 **분리** — 이 두 warn 테스트는
-# `@pytest.mark.release` 를 달지 않아(달면 regression.LIVE_TEST_RELEASE_PIN·_EXPECTED_RELEASE_TESTS 등
+# `@pytest.mark.release` 를 달지 않아(달면 `tests/conftest.py` RELEASE_TEST_COUNT 등
 # touches 밖 전역 pin 이 깨진다) release 검사에 안 잡히고, 오직 이 env 로만 on-demand 실행된다.
 # (ticket 이 부른 `shipping` marker 는 ADR-0039 로 pytest.ini 에서 등록 제거됨 → 미등록 마커는
 # filterwarnings=error 로 수집 에러라 못 쓴다. env-blocking skipif = "검사 아님·CI green 불변" 동치.)

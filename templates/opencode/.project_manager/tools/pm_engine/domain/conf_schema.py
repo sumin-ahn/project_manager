@@ -352,6 +352,10 @@ KEY_REGISTRY: dict[str, KeySpec] = {
         "테스트할 운영체제 목록",
         "쉼표로 구분합니다(예: linux, windows). 적으면 운영체제마다 테스트 명령을 따로 정해야 하고, 적은 순서대로 실행합니다.",
         default=None, unset="운영체제 구분 없이 테스트 명령 하나만 실행합니다.", required=False, group="runtime"),
+    "qa.live_test.cmd": KeySpec(
+        "릴리즈 라이브 시험 명령",
+        "릴리즈 기록(`board.py live-test record`)이 코드 트리에서 실행할 명령입니다. 종료 코드 0 이면 통과로 기록합니다.",
+        default=None, unset="릴리즈 기록이 아무것도 실행하지 않고 멈춥니다.", required=False, group="runtime"),
     "identity.user": KeySpec(
         "내 계정",
         "작업 기록에 남길 이름입니다.",

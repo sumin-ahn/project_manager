@@ -9,8 +9,9 @@
 cp -r templates/claude_code/. /path/to/new-project/
 cd /path/to/new-project/
 
-# 1b) 의존성 설치 — fresh clone 은 이걸 먼저 깔아야 board.py·pytest 가 import 단계를 넘는다.
-python3 -m pip install -r requirements-dev.txt   # PyYAML(런타임) + pytest(테스트)
+# 1b) 런타임 의존성 설치 — 이걸 먼저 깔아야 board.py 가 import 단계를 넘는다. 설치 대상 폴더에는
+#     requirements 파일이 없으므로 프레임워크 clone 의 것을 쓴다.
+python3 -m pip install -r /path/to/project_manager/requirements.txt   # PyYAML(런타임)
 
 # 2) placeholder 일괄 치환 (placeholders.md 표). 대상 = **제외 사유가 없는 모든 텍스트 파일**
 #    — pm_import 의 `_should_substitute` 와 동일한 제외-판정이다(확장자 열거 아님·T-0424). 확장자를

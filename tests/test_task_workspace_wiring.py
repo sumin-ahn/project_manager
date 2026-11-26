@@ -30,9 +30,7 @@ import types
 from pathlib import Path
 
 import pytest
-from _pytest_summary import pytest_summary
 from pm_engine.infra import areas_store, git, lease_store, pm_paths, regression_store
-from pm_engine.app import regression
 from pm_engine.cli import regression_cmd
 
 from pm_engine.app import board_dashboard
@@ -90,7 +88,7 @@ class _FakeProc:
 
 
 class _FakeRun:
-    """regression run 은 `Popen`(tee), live-test record 는 `run`(캡처) — 양쪽 대역을 겸한다."""
+    """regression run 은 `Popen`(tee), live-test record 는 `run`(셸 실행) — 양쪽 대역을 겸한다."""
 
     def __init__(self, rc: int = 0, stdout: str = ""):
         self.rc = rc
@@ -104,8 +102,18 @@ class _FakeRun:
         return types.SimpleNamespace(returncode=self.rc, stdout=self.stdout, stderr="")
 
 
+_LIVE_TEST_COMMAND = "live-suite"
+
+
 def _install_fake(board, monkeypatch, fake):
-    """회귀(Popen tee)·live-test(run 캡처) 두 교체 지점을 같은 대역으로 덮는다 (실 자식 0)."""
+    """회귀·live-test 의 실행 교체 지점을 같은 대역으로 덮는다 (실 자식 0).
+
+    live-test record 가 실행할 명령(`qa.live_test.cmd`)도 홈 local.conf 에 정해 둔다.
+    """
+    conf = pm_paths.home_at(board.REPO).local_conf
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
+                    + f"qa.live_test.cmd={_LIVE_TEST_COMMAND}\n", encoding="utf-8")
     # 실행 child 대역에 metadata 조회가 섞이지 않게 가짜 Git fixture를 격리한다.
     monkeypatch.setattr(git, "_git_config_get", lambda cwd, key: None)
     monkeypatch.setattr(subprocess, "run", fake)
@@ -125,7 +133,7 @@ def test_regression_run_task_threads_absolute_cwd_and_surfaces(board, monkeypatc
     ])
     target = board.REPO / "work/A_1"
     (target / ".git").mkdir(parents=True)
-    fake = _FakeRun(0, pytest_summary(10))
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
     rc = regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(task="job1"))
     assert rc == 0
@@ -157,7 +165,7 @@ def test_regression_run_task_repo_selects_unique_owned_workspace(board, monkeypa
     ])
     (board.REPO / "work/A_1/.git").mkdir(parents=True)
     (board.REPO / "work/A_1/tests").mkdir()
-    fake = _install_fake(board, monkeypatch, _FakeRun(0, pytest_summary(10)))
+    fake = _install_fake(board, monkeypatch, _FakeRun(0, "ok"))
     assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(task="job3", repo="A")) == 0
     assert fake.calls[0]["kwargs"]["cwd"] == str(board.REPO / "work/A_1")
 
@@ -171,7 +179,7 @@ def test_task_workspace_resolution_returns_only_the_tree(board, monkeypatch):
 
 def test_regression_run_rejects_task_cwd_before_subprocess(board, monkeypatch, tmp_path):
     """task 작업공간 표시와 타 경로 실행을 섞는 명시 --cwd 우회를 거부한다."""
-    fake = _FakeRun(0, pytest_summary())
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
 
     with pytest.raises(SystemExit) as exc:
@@ -193,7 +201,7 @@ def test_regression_run_non_task_cwd_remains_override(board, monkeypatch, tmp_pa
     ])
     target = board.REPO / "work" / "A_1"
     target.mkdir(parents=True)
-    fake = _FakeRun(0, pytest_summary())
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
 
     assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _reg_args(cwd=str(target))) == 0
@@ -214,17 +222,18 @@ def _lg_args(task=None, repo=None, slot=None, cwd=None):
 
 
 def test_live_test_record_task_threads_absolute_cwd(board, monkeypatch, capsys):
-    """live-test record --task → F6 슬롯 worktree 절대경로를 cwd 로 고정·surface (release cmd 고정)."""
+    """live-test record --task → F6 슬롯 worktree 절대경로를 cwd 로 고정·surface (명령은 qa.live_test.cmd)."""
     _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), [
         {"slot": "work/A_2", "repo": "A", "session": "job4", "state": "leased"},
     ])
     (board.REPO / "work/A_2/.git").mkdir(parents=True)
-    fake = _FakeRun(0, pytest_summary(14, deselected=800))
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
     # engine-root sidecar 해소를 솔로 대체 경로로(_resolve_live_test_flag 가 hooksPath 미설정 시 정상).
     regression_cmd.cmd_live_test(pm_paths.home_at(board.REPO), _lg_args(task="job4"))
     expected_cwd = str(board.REPO / "work" / "A_2")
-    # 마지막(release) subprocess 호출의 cwd 가 F6 슬롯 절대경로.
+    # 마지막(설정 명령) subprocess 호출의 cwd 가 F6 슬롯 절대경로.
+    assert fake.calls[-1]["args"][0] == _LIVE_TEST_COMMAND
     assert fake.calls[-1]["kwargs"]["cwd"] == expected_cwd
     out = capsys.readouterr().out
     assert f"작업공간(task job4) → {expected_cwd}" in out
@@ -232,7 +241,7 @@ def test_live_test_record_task_threads_absolute_cwd(board, monkeypatch, capsys):
 
 def test_live_test_record_rejects_task_slot_mix_before_subprocess(board, monkeypatch):
     """task 실행 선택도 bare-slot은 repo 좌표 부재로 거부한다."""
-    fake = _FakeRun(0, pytest_summary(14, deselected=800))
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
     with pytest.raises(SystemExit) as exc:
         regression_cmd.cmd_live_test(pm_paths.home_at(board.REPO), _lg_args(task="job4", slot=2))
@@ -242,7 +251,7 @@ def test_live_test_record_rejects_task_slot_mix_before_subprocess(board, monkeyp
 
 def test_live_test_record_rejects_task_cwd_before_subprocess(board, monkeypatch, tmp_path):
     """task live-test가 task surface를 내면서 타 경로에 green을 기록하는 --cwd 우회를 거부한다."""
-    fake = _FakeRun(0, pytest_summary(18))
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
 
     with pytest.raises(SystemExit) as exc:
@@ -258,7 +267,7 @@ def test_live_test_record_non_task_cwd_remains_override(board, monkeypatch, tmp_
     """비-task live-test record의 명시 --cwd는 기존처럼 실행·기록 기준 경로로 유지된다."""
     target = tmp_path / "readonly"
     target.mkdir()
-    fake = _FakeRun(0, pytest_summary(regression.LIVE_TEST_RELEASE_PIN))
+    fake = _FakeRun(0, "ok")
     _install_fake(board, monkeypatch, fake)
     monkeypatch.setattr(
         regression_store,
@@ -573,7 +582,7 @@ def _t0929_mock_workspaces(board, monkeypatch):
 @pytest.mark.parametrize('consumer', ['regression', 'live-test'])
 def test_t0929_consumers_selected_workspace(board, monkeypatch, consumer):
     _t0929_mock_workspaces(board, monkeypatch)
-    fake = _install_fake(board, monkeypatch, _FakeRun(0, pytest_summary(22)))
+    fake = _install_fake(board, monkeypatch, _FakeRun(0, "ok"))
     args = (_reg_args(task='main', repo='A', slot=5) if consumer == 'regression'
             else _lg_args(task='main', repo='A', slot=5))
     call = (lambda a: regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), a)) if consumer == 'regression' else (lambda a: regression_cmd.cmd_live_test(pm_paths.home_at(board.REPO), a))
@@ -587,7 +596,7 @@ def test_t0929_consumers_readonly_write_refused(board, monkeypatch, consumer):
     rows = _t0929_mock_workspaces(board, monkeypatch)
     rows[-1]['role'] = 'readonly'
     _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), rows)
-    fake = _install_fake(board, monkeypatch, _FakeRun(0, pytest_summary(22)))
+    fake = _install_fake(board, monkeypatch, _FakeRun(0, "ok"))
     args = (_reg_args(task='main', repo='A', slot=5) if consumer == 'regression'
             else _lg_args(task='main', repo='A', slot=5))
     with pytest.raises(SystemExit, match='readonly'):

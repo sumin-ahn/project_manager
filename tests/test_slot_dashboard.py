@@ -35,7 +35,6 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from _pytest_summary import pytest_summary
 
 # 검증 표시 사전 — 정하지 않은 저장소·보유 슬롯 없음.
 _NO_VERIFY = {"unset_repos": [], "slots": []}

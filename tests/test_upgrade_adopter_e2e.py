@@ -1420,11 +1420,13 @@ def test_pinned_v190_adopter_moves_the_old_test_command_in_one_update(tmp_path, 
     run1 = _t0927_direct_update(dest)
 
     assert run1.returncode == 0, f"RUN1\n{run1.stdout}\n{run1.stderr}"
-    assert f"  ✓ local.conf 검증 명령을 저장소 칸으로 옮김: {dest.name}" in run1.stdout, run1.stdout
+    assert (f"  ⚠ 이 clone 의 local.conf 시험 명령 {old_command!r} 은 옛 엔진이 설치 때 써 넣은 모양이라 "
+            f"검증 방법으로 옮기지 않는다. 정하지 않은 저장소: {dest.name}.") in run1.stdout, run1.stdout
+    assert "검증 명령을 저장소 칸으로 옮김" not in run1.stdout, run1.stdout
     assert "  ✓ local.conf 옛 키 지움: test.cmd" in run1.stdout, run1.stdout
     assert "  ✓ PM 홈 pre-push 훅을 판 5 로 다시 씀" in run1.stdout, run1.stdout
     areas_text = (dest / ".project_manager/areas.md").read_text(encoding="utf-8")
-    assert f"| command: {old_command} |" in areas_text, areas_text
+    assert "command:" not in areas_text, areas_text
     assert "test.cmd" not in _parse_conf(conf)
     hook = (dest / ".git/hooks/pre-push").read_text(encoding="utf-8")
     assert "# pm-hook-rev: 5" in hook.splitlines()

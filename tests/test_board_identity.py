@@ -40,7 +40,7 @@ import pytest
 from conftest import ensure_product_slot
 from pm_engine.domain import ticket_rules
 from pm_engine.infra import cluster_store, pm_paths, ticket_store
-from pm_engine.app import regression, release, ticket_lint
+from pm_engine.app import regression, ticket_lint
 
 from pm_engine.infra import lease_store
 from pm_engine.infra import ticket_store
@@ -448,10 +448,14 @@ def test_t0962_slot_selector_without_task_is_refused(board, monkeypatch, command
                         lambda *a, **k: runner_calls.append(a) or (0, "", ""))
     monkeypatch.setattr(regression, "_run_platform_cells",
                         lambda *a, **k: runner_calls.append(a) or ([], [], 0))
+    live_command = "live-suite-probe"
+    conf = pm_paths.home_at(board.REPO).local_conf
+    conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
+                    + f"qa.live_test.cmd={live_command}\n", encoding="utf-8")
     real_run = subprocess.run
 
     def guarded_run(cmd, *args, **kwargs):
-        if cmd == release.LIVE_TEST_CMD:
+        if cmd == live_command:
             runner_calls.append(cmd)
         return real_run(cmd, *args, **kwargs)
 

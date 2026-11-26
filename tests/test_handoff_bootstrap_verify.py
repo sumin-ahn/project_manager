@@ -23,7 +23,6 @@ from pm_engine.app import board_sync, bootstrap_slots, handoff_log, regression, 
 from pm_engine.cli import board_cmd, bootstrap as bootstrap_cli, bootstrap_card, bootstrap_report
 from pm_engine.cli import config_cmd, handoff
 from pm_engine.domain import bootstrap_rules, handoff_text, identity_args, verify_rules, worktree_records
-from pm_engine.domain import pytest_report
 from pm_engine.infra import pm_paths, pool_store
 
 TASK = "t1"
@@ -521,7 +520,7 @@ def test_forbid_execution_refuses_the_verify_command_itself(monkeypatch):
     (handoff_text, "parse_pytest_summary"), (handoff_text, "is_pytest_green"),
     (handoff_text, "_check_is_pytest"), (handoff_text, "_check_label"),
     (handoff_text, "_regression_is_green"), (handoff_text, "_DEFAULT_CHECK_LABEL"),
-    (handoff_text, "_PYTEST_CHECK_TOKEN"), (pytest_report, "_pytest_summary_tail"),
+    (handoff_text, "_PYTEST_CHECK_TOKEN"),
     (bootstrap_rules, "parse_pytest_counts"),
     (handoff.PmHandoff, "_default_run_pytest"), (handoff.PmHandoff, "_run_task_regressions"),
     (handoff.PmHandoff, "_slot_worktree_missing"), (handoff.PmHandoff, "_run_regression_for_slot"),

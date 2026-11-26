@@ -18,9 +18,9 @@ export function regressionLine(record: Record<string, unknown>): string {
   return joinParts([record.status, record.command, record.ts]);
 }
 
-/** 라이브 시험 줄 — 판정 · 실행 수(`n`) · 시각. 함께 실린 회귀 필드(`command`·`collected`)는 쓰지 않는다. */
+/** 라이브 시험 줄 — 판정 · 시각. 함께 실린 회귀 필드(`command`·`collected`)는 쓰지 않는다. */
 export function liveTestLine(record: Record<string, unknown>): string {
-  return joinParts([record.status, record.n == null ? null : `${record.n}개 수집`, record.ts]);
+  return joinParts([record.status, record.ts]);
 }
 
 /** 그 기록 한 줄 + 접힌 원문 — 원문은 열어야 나오고, 접힌 채로는 한 줄만 자리를 쓴다. */

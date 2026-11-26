@@ -25,11 +25,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from _pytest_summary import pytest_summary
 from _textio import utf8_child_env
 from _engine_tree import engine_python_files
 from pm_engine.cli import regression_cmd
-from pm_engine.domain import pytest_report, ticket_rules
+from pm_engine.domain import ticket_rules
 from pm_engine.infra import git, pm_paths, pre_push_hook, python_env, regression_store, review_rounds, ticket_store
 from pm_engine.app import areas_lint, areas_registry, regression, verification
 
@@ -311,7 +310,6 @@ def test_platform_record_validator_owns_top_level_status_check(board):
     commands = regression._platform_test_commands(pm_paths.home_at(board.REPO), str(board.REPO))
     record = {
         "head": "deadbeef01234567", "status": "fail", "rc": 0,
-        "n": regression.LIVE_TEST_RELEASE_PIN,
         "conf_anchor": str(board.REPO.resolve()),
         "ts": "2026-08-29T00:00:00+00:00",
         "platforms": [{
@@ -324,6 +322,43 @@ def test_platform_record_validator_owns_top_level_status_check(board):
     assert regression._platform_record_problem(
         record, str(board.REPO.resolve()), "deadbeef01234567", commands,
     ) == "aggregate status mismatch"
+
+
+def _platform_live_record(board, **extra) -> dict:
+    """플랫폼 선언 릴리즈의 통과 기록 한 건 — 키는 `_PLATFORM_LIVE_TEST_KEYS` 그대로(`n` 없음)."""
+    record = {
+        "head": "deadbeef01234567", "status": "pass", "rc": 0,
+        "conf_anchor": str(board.REPO.resolve()),
+        "ts": "2026-08-29T00:00:00+00:00",
+        "platforms": [{
+            "name": "windows", "command": "run-windows",
+            "head": "deadbeef01234567", "status": "pass", "rc": 0,
+            "collected": 3, "ts": "2026-08-29T00:00:00+00:00",
+        }],
+    }
+    record.update(extra)
+    return record
+
+
+def test_platform_live_test_record_has_no_run_count(board):
+    """라이브 시험 기록은 실행 수(`n`)를 갖지 않는다 — 엔진은 설정된 명령의 rc 만 본다."""
+    assert "n" not in regression._PLATFORM_LIVE_TEST_KEYS
+    _set_platforms(board, windows="run-windows")
+    commands = regression._platform_test_commands(pm_paths.home_at(board.REPO), str(board.REPO))
+
+    assert regression._platform_record_problem(
+        _platform_live_record(board), str(board.REPO.resolve()), "deadbeef01234567", commands,
+    ) is None
+
+
+def test_platform_live_test_record_from_the_old_engine_must_be_measured_again(board):
+    """옛 엔진이 쓴 `n` 있는 기록은 읽어 주지 않는다 — 키가 달라 다시 재라고 막는다."""
+    _set_platforms(board, windows="run-windows")
+    commands = regression._platform_test_commands(pm_paths.home_at(board.REPO), str(board.REPO))
+
+    assert regression._platform_record_problem(
+        _platform_live_record(board, n=22), str(board.REPO.resolve()), "deadbeef01234567", commands,
+    ) == "aggregate schema mismatch"
 
 
 
@@ -525,85 +560,6 @@ def test_single_check_fails_closed_for_a_record_of_another_tree(
 
 
 # ════════════════════════════════════════════════════════════════════════
-# ① 요약행 파서 — 실행 수 = passed + skipped + failed(+error/xfail/xpass)
-# ════════════════════════════════════════════════════════════════════════
-
-
-def _summary_count(output: str) -> int | None:
-    """공용 요약행 파서(`_pytest_summary_line`·`_pytest_outcome_counts`)로 읽은 실행 수."""
-    line = pytest_report._pytest_summary_line(output)
-    return None if line is None else sum(pytest_report._pytest_outcome_counts(line))
-
-
-def test_summary_count_parses_passed_only(board):
-    """`N passed in Xs` 표준 요약행 → N."""
-    assert _summary_count("7577 passed in 145.23s\n") == 7577
-
-
-def test_summary_count_sums_passed_skipped_failed(board):
-    """`N passed, M skipped` 형식 — 수집수 = passed + skipped + failed 합 (DoD)."""
-    out = "3 failed, 7577 passed, 12 skipped in 149.90s\n"
-    assert _summary_count(out) == 3 + 7577 + 12
-
-
-def test_summary_count_ignores_deselected_and_warnings(board):
-    """deselected(quarantine·마커 필터)는 *돌지 않은* 수 — 세지 않는다. warning 도 아니다."""
-    out = "100 passed, 4 deselected, 2 warnings in 3.10s\n"
-    assert _summary_count(out) == 100
-
-
-def test_summary_count_counts_xfail_and_error_kinds(board):
-    """xfailed/xpassed/error 도 실행분 — passed 와 독립 카운트로 합산된다."""
-    out = "1 failed, 2 passed, 3 xfailed, 4 xpassed, 5 errors in 1.00s\n"
-    assert _summary_count(out) == 1 + 2 + 3 + 4 + 5
-
-
-def test_summary_count_uses_last_summary_line(board):
-    """테스트 자신이 찍은 `3 passed` 로그가 섞여도 **끝에서부터** 요약행을 찾는다.
-
-    출력 전체 검색이면 앞쪽 로그를 먼저 만나 수집수를 오판 → 하한 가드가 엉뚱하게 실행된다.
-    """
-    out = "captured log: subprocess reported 3 passed\n7577 passed in 145.23s\n"
-    assert _summary_count(out) == 7577
-
-
-def test_summary_count_ignores_trailing_wrapper_log(board):
-    """실제 요약 **뒤에** 오는 wrapper/plugin 로그를 요약으로 뽑지 않는다 (하한 우회 차단).
-
-    끝에서-탐색만으로는 마지막 카운트 줄이 이기므로, 요약행 **문법 완전 일치**로 거른다
-    (codex must-fix — 이게 없으면 후행 `8000 passed` 한 줄로 부분수집이 통과한다).
-    """
-    out = ("12 passed in 0.30s\n"
-           "[wrapper] post-run report: 8000 passed, 1 failed in 900.00s\n")
-    assert _summary_count(out) == 12
-
-
-def test_summary_line_accepts_real_pytest_forms(board):
-    """실 pytest 표기 변형을 모두 요약행으로 받는다 — 문법 강화가 정상 출력을 떨구면 false-RED."""
-    for line in (
-            "12 passed in 0.30s",
-            "=================== 1 failed, 10 passed in 1.00s ===================",
-            "7577 passed, 40 skipped, 99 warnings in 388.86s (0:06:28)",
-            "3 passed in 0.30 seconds",                     # 구 pytest 표기.
-            "\x1b[32m12 passed\x1b[0m in 0.30s",            # --color=yes.
-    ):
-        assert pytest_report._is_pytest_summary_line(line), line
-    assert _summary_count(
-        "7577 passed, 40 skipped, 99 warnings in 388.86s (0:06:28)\n") == 7617
-
-
-def test_summary_line_rejects_prose_and_partial_forms(board):
-    """카운트를 품은 산문·미완성 형태는 요약행이 아니다 (`in <초>s` 종결 앵커 요구)."""
-    for line in (
-            "captured stdout: child runner reported 3 passed, 1 failed in 0.01s",
-            "12 passed",                                    # 종결 앵커 없음.
-            "collected 7589 items",
-            "PASSED tests/test_x.py::test_y",
-    ):
-        assert not pytest_report._is_pytest_summary_line(line), line
-
-
-# ════════════════════════════════════════════════════════════════════════
 # ② core 실행 — rc 만 본다(rc 0 만 green) · 기록은 대상 트리 절대경로
 # ════════════════════════════════════════════════════════════════════════
 
@@ -751,101 +707,18 @@ def test_multi_run_skips_green_slots(multi_board, monkeypatch, capsys):
 
 
 # ════════════════════════════════════════════════════════════════════════
-# ⑥ 요약행 파서 공용 함수 — 소비처 전수가 끝에서-탐색을 쓴다
+# ⑥ 요약행 정규식 리터럴 — 도구에 다시 박지 않는다
 # ════════════════════════════════════════════════════════════════════════
 #
-# 첫-매칭 `re.search` 파서가 도구마다 복제돼 있었다 — 캡처 출력에 테스트/자식 러너가 찍은
-# `N passed`·`N failed` 로그가 섞이면 그걸 요약행으로 오판한다(수집수 오염·green↔red 전도).
-# 올바른 구현(board 의 끝에서-탐색)을 공용 파서로 승격했다. 남은 소비처는 릴리즈 라이브
-# 시험이다. 아래는 "중간에 가짜 로그 + 끝에 실제 요약" 을 먹여 끝-탐색이 연결됐는지 본다.
+# 첫-매칭 `re.search` 파서가 도구마다 복제돼 캡처 출력의 `N passed`·`N failed` 로그를 요약행으로
+# 오판하던 자리다. 엔진은 이제 시험 출력을 읽지 않으므로(회귀·릴리즈 라이브 시험 모두 rc 판정) 이런
+# 정규식이 도구에 다시 생기지 않게 막는다.
 
-# 가짜 로그: `3 passed`(수집수 오판 유발)와 `1 failed`(green→red 전도 유발)를 함께 싣는다.
-_FAKE_LOG = (
-    "collecting ... collected 7589 items\n"
-    "captured stdout: child runner reported 3 passed, 1 failed in 0.01s\n"
-)
-
-# 공용 파서를 소비하는 도구 — 여기에 자기 요약행 정규식이 남아 있으면 승격이 반쪽이다.
+# 예전에 요약행 정규식을 품었던 도구.
 _SHARED_PARSER_CONSUMER_TOOLS = ("board.py", "pm_bootstrap.py", "pm_engine/domain/finish_rules.py", "pm_engine/domain/handoff_text.py")
 # 소스에 박힌 outcome 정규식 리터럴(`(\d+) passed`·`\d+ failed` …) 탐지용.
 _LOCAL_OUTCOME_REGEX = re.compile(r"\\d\+\)? (?:passed|failed|deselected|skipped|errors?)")
 
-
-# ── 공용 파서 자체 (승계 + 승격으로 늘어난 범위) ────────────────────────────────
-
-def test_shared_outcome_count_reads_one_kind(board):
-    """한 종류만 읽는다 — 부재는 None(수 0 과 구분해야 `deselected` 기본 0 이 성립)."""
-    line = "5 failed, 1467 passed, 24 deselected in 10.00s"
-    assert pytest_report._pytest_outcome_count(line, "passed") == 1467
-    assert pytest_report._pytest_outcome_count(line, "failed") == 5
-    assert pytest_report._pytest_outcome_count(line, "deselected") == 24
-    assert pytest_report._pytest_outcome_count(line, "skipped") is None
-
-
-def test_shared_outcome_counts_narrows_kinds(board):
-    """`kinds` 로 셀 종류를 좁힌다 — 소비처마다 '무엇이 실행인가' 가 다르다."""
-    line = "1 failed, 6 passed, 3 skipped, 812 deselected in 40.0s"
-    assert sum(pytest_report._pytest_outcome_counts(line, pytest_report._LIVE_TEST_RAN_KINDS)) == 7
-    assert sum(pytest_report._pytest_outcome_counts(line)) == 10   # 기본 6종 = skipped 포함.
-
-
-# ── 소비처 릴리즈 라이브 시험 (board 자신도 공용 파서 소비) ─────────────────
-
-def test_live_test_ran_count_ignores_mid_output_log(board):
-    """중간 로그의 `3 passed, 1 failed` 를 세면 pin 대조가 통째로 어긋난다."""
-    out = _FAKE_LOG + "18 passed, 810 deselected in 45.67s\n"
-    assert pytest_report._live_test_ran_count(out) == 18
-
-
-def test_live_test_ran_count_keeps_kind_selection(board):
-    """세는 종류는 불변 — passed+failed+error 만(deselected·skipped 는 실행분 아님)."""
-    out = "2 errors, 5 passed, 3 skipped, 812 deselected in 3.0s\n"
-    assert pytest_report._live_test_ran_count(out) == 7
-
-
-# ── 요약행 **뒤** 꼬리 오염도 공용 파서가 걸러진다 ─────────
-# 섹션 위쪽 짝(`_FAKE_LOG`)은 "가짜 → 진짜" 순서(요약 *앞* 로그)만 본다. 실측된 반대 방향은
-# 소비처가 파서에 **stdout+stderr 병합** 출력을 먹이는 데서 온다 — 자식 하네스가 stderr 에
-# 찍은 한 줄이 진짜 요약 *뒤* 꼬리로 붙어 그게 요약으로 채택됐다(live-test 5). 방어는 공용 파서의
-# 문법 완전 일치 하나다.
-
-# 실측 오염 줄: 접두 산문 + `in X.XXs` 종결까지 갖춰서, 줄머리 앵커 없이는 요약으로 뽑힌다.
-_TRAILING_FAKE = "child harness: 5 passed in 1.00s\n"
-# 변형: 수집수 부풀리기 + green→red 전도를 함께 노리는 wrapper 리포트.
-_TRAILING_FAKE_WRAPPER = "[wrapper] post-run report: 8000 passed, 1 failed in 900.00s\n"
-
-
-def test_live_test_ran_count_ignores_trailing_fake(board):
-    """릴리즈 pin 대조 — 꼬리 오염을 세면 수집 N 이 어긋나 pin 검증이 통째로 무너진다(실측 5)."""
-    real = "18 passed, 810 deselected in 45.67s\n"
-    assert pytest_report._live_test_ran_count(real + _TRAILING_FAKE) == 18
-    assert pytest_report._live_test_ran_count(real + _TRAILING_FAKE_WRAPPER) == 18
-
-
-def test_fixture_helper_output_satisfies_shared_parser_grammar(board):
-    """픽스처 헬퍼가 만든 요약행을 공용 파서가 요약행으로 인정한다 — 헬퍼↔문법 합치 못박기.
-
-    픽스처가 `"1 passed"` 같은 축약형을 쓰면 그 경로가 파서를 타는 순간 무더기 red 가 되는
-    시한 픽스처가 된다(실측). 형식을 `_pytest_summary.pytest_summary` 한 곳에 두고, 그 산출이
-    엔진 문법을 만족한다는 사실을 여기서 고정한다 — 문법을 조이면 이 테스트가 먼저 깨진다.
-    """
-    for kwargs, expected in (
-            ({}, 1),
-            ({"passed": 7577, "skipped": 40}, 7617),
-            ({"passed": 1467, "failed": 5, "deselected": 24}, 1472),
-    ):
-        line = pytest_summary(**kwargs)
-        assert pytest_report._is_pytest_summary_line(line.strip()), line
-        assert _summary_count(line) == expected
-
-
-def test_shared_parser_rejects_measured_child_harness_tail(board):
-    """실측 오염 줄 자체를 공용 파서가 요약행으로 인정하지 않는다 (줄머리 앵커의 존재 이유)."""
-    assert not pytest_report._is_pytest_summary_line(_TRAILING_FAKE.strip())
-    assert _summary_count("12 passed in 0.30s\n" + _TRAILING_FAKE) == 12
-
-
-# ── 사본 0 — 승격이 반쪽으로 남지 않게 못 박는다 ───────────────────────────
 
 def test_no_consumer_keeps_local_outcome_regex():
     """소비처 소스에 outcome 정규식 리터럴이 남으면 red.

@@ -1,10 +1,10 @@
 """릴리즈 라이브 시험 단위 테스트 — `board.py live-test record/check` (T-0221·ADR-0039 D2).
 
-`live-test record` 는 `pytest -m release` 를 회귀와 동일한 cwd 해소로 실행하고 결과를
-`.local/live-test.json` 에 기록한다(실행=기록). `live-test check --rev <sha>` 는 보호훅이
-push HEAD 의 green 을 소비하는 채널이다. 여기선 실 pytest 를 절대 기동하지 않는다 —
-`subprocess.run` 대역으로 rc·요약행(수집 N)을 주입하고, worktree HEAD 는 `_git_head_at`
-대역으로 격리한다(라이브 실행 금지·전량 mock).
+`live-test record` 는 실행 홈 local.conf 의 `qa.live_test.cmd` 를 대상 트리에서 실행하고 rc 로만
+판정해 `.local/live-test.json` 에 기록한다(실행=기록). `live-test check --rev <sha>` 는 보호훅이
+push HEAD 의 green 을 소비하는 채널이다. 단위 시험은 `subprocess.run` 대역으로 rc 를 주입하고
+worktree HEAD 는 `_git_head_at` 대역으로 격리한다. 실제 board.py 를 띄우는 시험은 pytest 가 아닌
+짧은 파이썬 명령만 설정한다(라이브 실행 금지).
 
 **hermetic 필수**: board.py 의 경로 전역(`REPO`·`LOCAL_DIR`·`LEASES_FILE`)이
 import 시점에 실 repo 절대경로로 굳는다 — tmp 프로젝트로 재지정해 실 루트를 건드리지 않는다
@@ -24,14 +24,17 @@ from pm_engine.cli import board_ticket
 import argparse
 import importlib.util
 import json
+import os
 import re
+import sys
 import types
 from pathlib import Path
 
 import pytest
 from _git_fixture import init_git_repo
 from _slot_seed import SLOT, seed_slot
-from pm_engine.domain import manifest_rules, pytest_report
+from _test_exec import python_shell_command
+from pm_engine.domain import manifest_rules
 from pm_engine.infra import conf_store, git, pm_paths, regression_store, review_rounds, ticket_store
 from pm_engine.app import areas_registry, regression, release
 from pm_engine.domain import review_form, review_state, round_rules
@@ -50,6 +53,19 @@ TOOLS = REPO / ".project_manager" / "tools"
 def _local_conf_of(pm_update, root):
     """dest 의 local.conf 값 — 계획·렌더가 받는 conf (디스크 읽기는 호출 경계 한 번)."""
     return install_conf._read_local_conf(Path(root) / ".project_manager" / "local.conf")
+
+
+# 시험이 실행 홈 local.conf 에 정하는 릴리즈 라이브 시험 명령(대역이 받으므로 실행되지 않는다).
+_LIVE_TEST_COMMAND = "live-suite"
+_LIVE_TEST_LINE = f"qa.live_test.cmd={_LIVE_TEST_COMMAND}\n"
+
+
+def _set_live_test_command(root: Path, command: str = _LIVE_TEST_COMMAND) -> None:
+    """`root` 의 local.conf 끝에 `qa.live_test.cmd` 를 덧붙인다(앞선 설정은 그대로 둔다)."""
+    conf = root / ".project_manager" / "local.conf"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
+                    + f"qa.live_test.cmd={command}\n", encoding="utf-8")
 
 
 def _load_board():
@@ -101,15 +117,16 @@ def live_board(tmp_path, monkeypatch):
     mod = _load_board()
     monkeypatch.setattr(mod, "REPO", proj)
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: "cafef00dcafef00d0011223344556677")
+    _set_live_test_command(proj)
     mod._proj = proj
     return mod
 
 
 class _FakeRun:
-    """subprocess.run 대역 — 고정 (rc, stdout) 을 돌려주고 호출을 기록한다.
+    """subprocess.run 대역 — 고정 rc 를 돌려주고 호출을 기록한다.
 
-    pytest 자식을 실기동하지 않고 rc·요약행만 주입한다. `_git_head_at` 은 별도 대역이라 이
-    대역은 record 의 pytest 호출만 받는다.
+    설정된 명령을 실기동하지 않고 rc 만 주입한다(엔진은 출력을 읽지 않는다). `_git_head_at` 은 별도
+    대역이라 이 대역은 record 의 명령 실행만 받는다.
     """
 
     def __init__(self, rc: int, stdout: str = ""):
@@ -123,7 +140,7 @@ class _FakeRun:
 
 
 class _ShellOnlySpy:
-    """subprocess.run 대역 — `shell=True`(live-test 의 `pytest -m release` 호출)만 가로채고
+    """subprocess.run 대역 — `shell=True`(live-test 의 설정 명령 실행)만 가로채고
     그 외(엔진 drift 판정 내부의 `git ls-files` 등 list-argv 호출)는 실 `subprocess.run` 에 위임한다.
 
     drift-차단 테스트는 "라이브 실행 안 함"을 **부작용 없는 spy**로 단언해야 하는데, 무조건
@@ -231,10 +248,10 @@ def _platform_conf(live_board, monkeypatch, command="run-windows") -> None:
             f"test.windows.cmd={command}\n")
     _core_verify(live_board._proj)
     monkeypatch.setattr(areas_registry, "self_repo_git", lambda home: str(home.root))
-    for conf in (pm_paths.home_at(live_board.REPO).local_conf,
-                 live_board._proj / SLOT / ".project_manager" / "local.conf"):
+    home_conf = pm_paths.home_at(live_board.REPO).local_conf
+    for conf in (home_conf, live_board._proj / SLOT / ".project_manager" / "local.conf"):
         conf.parent.mkdir(parents=True, exist_ok=True)
-        conf.write_text(text, encoding="utf-8")
+        conf.write_text(text + (_LIVE_TEST_LINE if conf == home_conf else ""), encoding="utf-8")
     monkeypatch.setattr(regression, "_run_regression_cmd", lambda command, cwd, env: (
         0, regression.PM_QA_RESULT_PREFIX + json.dumps({
             "platform": env["PM_QA_PLATFORM"], "head": env["PM_QA_EXPECTED_HEAD"],
@@ -258,21 +275,6 @@ def _platform_regression_record(live_board, *, status="pass", head=None,
 
 def _read_flag(live_board) -> dict:
     return json.loads(pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).read_text(encoding="utf-8"))
-
-
-# ── _live_test_ran_count 파서 (수집 N 추출) ─────────────────────────────────
-
-@pytest.mark.parametrize("output,expected", [
-    ("7 passed, 812 deselected in 45.67s", 7),          # 정상 green 실행
-    ("5 passed, 814 deselected in 30.00s", 5),          # 마커 소실 → 수집 미달
-    ("1 failed, 6 passed, 812 deselected in 40.0s", 7), # 실행 7·1 red
-    ("2 errors, 5 passed, 812 deselected in 3.0s", 7),  # error 도 실행에 포함
-    ("no tests ran in 0.01s", 0),                        # 수집 0 (exit5)
-    ("", 0),                                             # 빈 출력
-])
-def test_live_test_ran_count_parses_summary(live_board, output, expected):
-    """요약행에서 수집 N = passed + failed + error(s) (deselected 제외·수집 0 은 0)."""
-    assert pytest_report._live_test_ran_count(output) == expected
 
 
 # ── update_plan.drift_changes — 판정 불능 클래스 전수 + 바이트 drift 판정 ─────────────
@@ -544,11 +546,11 @@ def test_resolve_engine_sync_plan_applies_notation_rewrite_for_target_render_ent
     )
 
 
-# ── record ① rc0 ∧ N==pin → pass ───────────────────────────────────────────
+# ── record ① 설정 명령 rc0 → pass ─────────────────────────────────────────────
 
-def test_record_rc0_pin_match_records_pass(live_board, monkeypatch, capsys):
-    """rc0 이고 수집 N==pin(22) → status='pass' 기록 + rc0 (정상 릴리즈 green)."""
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+def test_record_rc0_records_pass(live_board, monkeypatch, capsys):
+    """설정 명령이 rc0 → status='pass' 기록 + rc0. 기록에 실행 수(`n`)는 없다."""
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     head_calls = []
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: (
@@ -556,23 +558,39 @@ def test_record_rc0_pin_match_records_pass(live_board, monkeypatch, capsys):
     ))
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     assert rc == 0
+    shell_calls = [call for call in fake.calls if call["kwargs"].get("shell")]
+    assert [call["args"][0] for call in shell_calls] == [_LIVE_TEST_COMMAND]
     data = _read_flag(live_board)
-    assert data["n"] == regression.LIVE_TEST_RELEASE_PIN == 22
     assert data["status"] == "pass"
     assert data["rc"] == 0
     assert data["head"] == "cafef00dcafef00d0011223344556677"
-    assert "ts" in data
-    assert set(data) == {"head", "status", "n", "rc", "ts"}
+    assert set(data) == {"head", "status", "rc", "ts"}
     assert len(head_calls) == 1
     out = capsys.readouterr().out
-    assert "pass @ cafef00d" in out
-    assert "release 22/22 green" in out
+    assert f"live-test: $ {_LIVE_TEST_COMMAND}" in out
+    assert "live-test: pass @ cafef00d (rc=0) ✓" in out
+
+
+@pytest.mark.parametrize("conf_text", ("", "qa.live_test.cmd=\n", "qa.live_test.cmd=   \n"))
+def test_record_without_command_runs_and_writes_nothing(live_board, monkeypatch, capsys, conf_text):
+    """`qa.live_test.cmd` 가 없거나 비면 실행·기록 없이 안내와 rc1 — 다른 명령으로 대신 돌지 않는다."""
+    pm_paths.home_at(live_board.REPO).local_conf.write_text(conf_text, encoding="utf-8")
+    fake = _FakeRun(0)
+    monkeypatch.setattr(subprocess, "run", fake)
+
+    assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
+
+    assert not any(call["kwargs"].get("shell") for call in fake.calls)
+    assert not pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).exists()
+    err = capsys.readouterr().err
+    assert "qa.live_test.cmd" in err
+    assert 'pm-config apply --set "qa.live_test.cmd=<명령>"' in err
 
 
 def test_declared_platform_missing_regression_evidence_blocks_before_release(
         live_board, monkeypatch):
     _platform_conf(live_board, monkeypatch)
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
     assert not any(call["kwargs"].get("shell") for call in fake.calls)
@@ -586,7 +604,7 @@ def test_declared_platform_red_or_stale_regression_blocks_before_release(
         live_board, monkeypatch, status, head):
     _platform_conf(live_board, monkeypatch)
     _platform_regression_record(live_board, status=status, head=head)
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
     assert not any(call["kwargs"].get("shell") for call in fake.calls)
@@ -604,7 +622,7 @@ def test_declared_platform_old_key_core_record_blocks_before_release(
     record = _platform_regression_record(live_board)
     record.update(old_keys)
     pm_paths.regression_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(record), encoding="utf-8")
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
 
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
@@ -620,7 +638,7 @@ def test_declared_platform_core_without_command_value_blocks_before_release(
     (live_board._proj / ".project_manager" / "areas.md").write_text(
         (live_board._proj / ".project_manager" / "areas.md").read_text(encoding="utf-8")
         .replace("command: core-full", "none"), encoding="utf-8")
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
 
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
@@ -636,15 +654,15 @@ def test_declared_platform_valid_same_head_core_executes_platform_and_snapshots(
     # 지역 이름 `regression`(core 기록)이 모듈 이름을 가리므로 모듈은 경로로 지목한다.
     original = importlib.import_module("pm_engine.app.regression")._run_regression_cmd
     monkeypatch.setattr("pm_engine.app.regression._run_regression_cmd", lambda *a: (platform_calls.append(a) or original(*a)))
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 0
     shell_calls = [call for call in fake.calls if call["kwargs"].get("shell")]
     assert len(shell_calls) == 1
-    assert shell_calls[0]["args"][0] == release.LIVE_TEST_CMD
+    assert shell_calls[0]["args"][0] == _LIVE_TEST_COMMAND
     data = _read_flag(live_board)
     assert set(data) == {
-        "head", "status", "n", "rc", "ts", "conf_anchor", "platforms", "command", "cwd",
+        "head", "status", "rc", "ts", "conf_anchor", "platforms", "command", "cwd",
     }
     assert "platforms" not in regression
     assert len(platform_calls) == 1 and platform_calls[0][0] == "run-windows"
@@ -657,7 +675,7 @@ def test_declared_platform_live_test_check_rejects_current_command_change(
         live_board, monkeypatch):
     _platform_conf(live_board, monkeypatch)
     _platform_regression_record(live_board)
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 0
     head = _read_flag(live_board)["head"]
@@ -670,7 +688,7 @@ def test_platform_live_test_check_translates_legacy_conf_key_without_traceback(
     """platform 대상 저장소의 구표기 local.conf는 traceback 대신 한 줄 fail-closed 진단이다."""
     _platform_conf(live_board, monkeypatch)
     _platform_regression_record(live_board)
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 0
     head = _read_flag(live_board)["head"]
@@ -709,7 +727,7 @@ def test_declared_platform_corrupt_core_evidence_blocks_record_and_check(
 
     corrupt(regression)
     pm_paths.regression_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(regression), encoding="utf-8")
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 1
     assert not any(call["kwargs"].get("shell") for call in fake.calls)
@@ -730,7 +748,7 @@ def test_declared_platform_release_head_drift_records_red(live_board, monkeypatc
     _platform_regression_record(live_board)
     head = ["cafef00dcafef00d0011223344556677"]
     monkeypatch.setattr(git, "_git_head_at", lambda _cwd: head[0])
-    fake = _FakeRun(0, "22 passed in 1.00s")
+    fake = _FakeRun(0)
     def run(*args, **kwargs):
         result = fake(*args, **kwargs)
         if kwargs.get("shell"):
@@ -742,100 +760,105 @@ def test_declared_platform_release_head_drift_records_red(live_board, monkeypatc
     assert data["status"] == "fail" and data["rc"] == "head-drift"
 
 
-# ── record ② rc0 ∧ N!=pin → fail (수집 위장 차단) ───────────────────────────
-
-def test_record_rc0_pin_mismatch_records_fail(live_board, monkeypatch, capsys):
-    """rc0 이지만 수집 N(5)!=pin(22) → status='fail' + rc1 (마커 소실 false-green 차단).
-
-    rc0 만으로는 "적게 수집됐지만 red 아님"을 green 으로 삼킬 수 있다 — 수집 pin 이 그
-    수집 위장을 red 로 세운다(T-0190/T-0220 원칙의 라이브 확장).
-    """
-    fake = _FakeRun(0, "5 passed, 814 deselected in 30.00s")
-    monkeypatch.setattr(subprocess, "run", fake)
-    rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
-    assert rc == 1, "수집 미달인데 pass(0)를 반환하면 위장 차단이 뚫린 것"
-    data = _read_flag(live_board)
-    assert data["status"] == "fail"
-    assert data["n"] == 5
-    assert data["rc"] == 0
-    err = capsys.readouterr().err
-    assert "수집 5 ≠ pin 22" in err
-    assert "수집 위장 차단" in err
-
-
-def test_record_rc5_no_tests_records_fail(live_board, monkeypatch):
-    """rc5(수집 0·"no tests ran") → fail (wrong-cwd/마커 전멸 vacuous-pass 근절)."""
-    fake = _FakeRun(5, "no tests ran in 0.01s")
-    monkeypatch.setattr(subprocess, "run", fake)
-    rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
-    assert rc == 1
-    data = _read_flag(live_board)
-    assert data["status"] == "fail"
-    assert data["n"] == 0
-    assert data["rc"] == 5
-
-
-# ── record ②b codex 라이브 시험 편입(pin 17) → codex relay smoke 누락 시 fail-safe 차단 (ADR-0070 D7) ──
-
-def test_record_missing_codex_live_test_blocks(live_board, monkeypatch, capsys):
-    """codex 라이브 시험(relay smoke·@release)이 release pin 에 편입된 뒤(16→17), codex 시험이 빠지거나
-    skip 돼 수집이 16 으로 줄면 live-test 가 **차단**함을 못박는다 — 티켓 목표 'codex 라이브 green 없이는
-    v1.4.0 main push 차단'을 수집 pin 으로 강제(ADR-0070 D7·수집 위장 차단의 codex 방향).
-
-    pin=17 은 codex relay smoke 를 포함한다. codex 시험이 (마커 소실·wrong-cwd·검사 env 누락으로)
-    안 돌면 수집이 16 으로 떨어지는데, 이때 '수집 16 ≠ pin 17' 로 red — codex green 없이 릴리즈가
-    통과하는 false-green 을 막는다. (over-collection 마커 소실 5↔16 과 대칭인, codex-특정 under-collection.)"""
-    without_codex = regression.LIVE_TEST_RELEASE_PIN - 1  # codex relay smoke 누락 → 17에서 16으로.
-    fake = _FakeRun(0, f"{without_codex} passed, 810 deselected in 45.67s")
-    monkeypatch.setattr(subprocess, "run", fake)
-    rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
-    assert rc == 1, "codex 라이브 시험 누락(수집<pin)인데 pass(0) 면 codex green 없이 릴리즈 통과(false-green)"
-    data = _read_flag(live_board)
-    assert data["status"] == "fail"
-    assert data["n"] == without_codex   # codex 빠져 16 수집
-    assert data["rc"] == 0              # red 아님 — 수집 미달이라 fail
-    err = capsys.readouterr().err
-    assert f"수집 {without_codex} ≠ pin {regression.LIVE_TEST_RELEASE_PIN}" in err
-    assert "수집 위장 차단" in err
-
-
-# ── record ③ rc!=0 → fail (실행 N==pin 이어도) ──────────────────────────────
+# ── record ② rc!=0 → fail ──────────────────────────────────────────────────
 
 def test_record_rc_nonzero_records_fail(live_board, monkeypatch, capsys):
-    """rc!=0 → status='fail' + rc1 — 수집 N==pin(22) 이어도 red 는 fail.
-
-    rc 검사가 수집 N 과 독립임을 확인: 22개 실행(1 red)이라 N=22 이지만 rc1 → fail.
-    """
-    fake = _FakeRun(1, "1 failed, 21 passed, 810 deselected in 40.0s")
+    """설정 명령이 rc!=0 → status='fail' + rc1. 엔진은 출력을 읽지 않으므로 rc 만이 판정이다."""
+    fake = _FakeRun(1)
     monkeypatch.setattr(subprocess, "run", fake)
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     assert rc == 1
     data = _read_flag(live_board)
     assert data["status"] == "fail"
-    assert data["n"] == 22         # 실행은 22 이지만
-    assert data["rc"] == 1         # red 라 fail
+    assert data["rc"] == 1
+    assert "n" not in data
     err = capsys.readouterr().err
-    assert "release red (rc=1)" in err
+    assert "live-test: fail @ cafef00d — release red (rc=1). 릴리즈 차단." in err
+
+
+# ── record ③ 실제 board.py — pytest 가 아닌 설정 명령으로 record·check ──────────
+
+def _run_board(home: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(home / ".project_manager" / "tools" / "board.py"), *args],
+                          cwd=str(home), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=_board_env(home))
+
+
+def _board_env(home: Path) -> dict:
+    from _manager_home import known_ctx_env
+    return known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}, native_bin=home.parent / "known-ctx-native")
+
+
+@pytest.fixture
+def real_release(tmp_path):
+    """실 PM 홈 + 실 코드 트리(git) — board.py 를 자식 프로세스로 띄워 설정 명령을 실제로 실행한다."""
+    from _manager_home import make_pm_home
+    home = make_pm_home(tmp_path / "home")
+    tree = tmp_path / "code"
+    init_git_repo(tree, commit="code")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(tree), capture_output=True, text=True,
+                          check=True).stdout.strip()
+    return types.SimpleNamespace(home=home, tree=tree, head=head,
+                                 flag=home / ".project_manager" / ".local" / "live-test.json")
+
+
+def test_real_record_without_command_writes_nothing(real_release):
+    out = _run_board(real_release.home, "live-test", "record", "--cwd", str(real_release.tree))
+
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "qa.live_test.cmd" in out.stderr
+    assert not real_release.flag.exists()
+
+
+@pytest.mark.parametrize("code, status", ((0, "pass"), (3, "fail")))
+def test_real_record_judges_a_non_pytest_command_by_rc_and_check_follows(real_release, code, status):
+    _set_live_test_command(real_release.home, python_shell_command("-c", f"import sys; sys.exit({code})"))
+
+    out = _run_board(real_release.home, "live-test", "record", "--cwd", str(real_release.tree))
+
+    assert out.returncode == (0 if code == 0 else 1), out.stdout + out.stderr
+    data = json.loads(real_release.flag.read_text(encoding="utf-8"))
+    assert data["status"] == status and data["rc"] == code and data["head"] == real_release.head
+    assert "n" not in data
+    check = _run_board(real_release.home, "live-test", "check", "--rev", real_release.head)
+    if code == 0:
+        assert check.returncode == 0, check.stdout + check.stderr
+        assert f"live-test: green @ {real_release.head}" in check.stdout
+    else:
+        assert check.returncode == 1
+        assert "live-test: RED (status=fail, rc=3) — 릴리즈 차단." in check.stderr
+
+
+def test_real_check_refuses_an_old_record_of_another_head(real_release):
+    """옛 엔진 기록(`n` 포함)을 읽어 주는 분기는 없다 — 다른 head 의 기록은 rev 불일치로 rc1."""
+    real_release.flag.parent.mkdir(parents=True, exist_ok=True)
+    real_release.flag.write_text(json.dumps({"head": "0" * 40, "status": "pass", "n": 22, "rc": 0,
+                                             "ts": "2026-11-01T00:00:00+00:00"}), encoding="utf-8")
+
+    check = _run_board(real_release.home, "live-test", "check", "--rev", real_release.head)
+
+    assert check.returncode == 1
+    assert "rev 불일치" in check.stderr
 
 
 # ── record ⑤ cwd 해소 = 활성 slot worktree (`_live_test_cwd`) ────────────────
 
 def test_record_uses_regression_cwd_override(live_board, monkeypatch):
-    """record 의 pytest 는 `_live_test_cwd`(활성 slot worktree)에서 돈다.
+    """record 의 설정 명령은 `_live_test_cwd`(활성 slot worktree)에서 돈다.
 
     회귀 cwd 와는 갈린다 — 회귀는 push 되는 트리 자신에서 돌고(`_regression_cwd`), 라이브 시험만
     PM 홈에서 실행돼 코드가 사는 슬롯 트리를 겨냥한다(T-0733)."""
     worktree = str(live_board._proj / "work" / "slot1")
     # `_active_slot_path(session=None)` 시그니처(ADR-0040 D2) — 선택 인자 수용.
     monkeypatch.setattr(regression, "_active_slot_path", lambda _home, session=None: worktree)
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
-    assert fake.calls, "pytest subprocess 가 호출되지 않았다"
-    # record 는 pytest run 前에 `_resolve_live_test_flag`(→ git config)를 먼저 호출한다(T-0287
-    # fail-fast). 순서 무관하게 pytest run(shell=True)을 골라 cwd 를 검증한다.
+    assert fake.calls, "설정 명령 subprocess 가 호출되지 않았다"
+    # record 는 설정 명령 실행 前에 `_resolve_live_test_flag`(→ git config)를 먼저 호출한다(T-0287
+    # fail-fast). 순서 무관하게 설정 명령 실행(shell=True)을 골라 cwd 를 검증한다.
     pytest_call = next((c for c in fake.calls if c["kwargs"].get("shell")), None)
-    assert pytest_call is not None, "pytest -m release subprocess 가 호출되지 않았다"
+    assert pytest_call is not None, "설정 명령 subprocess 가 호출되지 않았다"
     assert pytest_call["kwargs"]["cwd"] == worktree, \
         "record 가 활성 slot worktree(=_regression_cwd)에서 돌지 않았다"
 
@@ -847,7 +870,7 @@ def test_record_explicit_cwd_skips_actor_slot_resolution(live_board, monkeypatch
     def _boom(*a, **k):
         raise AssertionError("--cwd 명시인데 actor session 해소가 호출됨 (eager 해소 재발)")
     monkeypatch.setattr(task_args, "_execution_actor_session_override", _boom)
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args(cwd=override))
     assert rc == 0
@@ -858,12 +881,12 @@ def test_record_explicit_cwd_skips_actor_slot_resolution(live_board, monkeypatch
 def test_record_explicit_cwd_override(live_board, monkeypatch):
     """명시 `--cwd` 는 활성 slot 해소를 우회해 그 경로에서 돈다 (ADR-0014 override)."""
     override = str(live_board._proj / "elsewhere")
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args(cwd=override))
-    # pytest run(shell=True)을 순서 무관하게 선택 — record 는 그 前에 git config 를 부른다(T-0287 fail-fast).
+    # 설정 명령 실행(shell=True)을 순서 무관하게 선택 — record 는 그 前에 git config 를 부른다(T-0287 fail-fast).
     pytest_call = next((c for c in fake.calls if c["kwargs"].get("shell")), None)
-    assert pytest_call is not None, "pytest -m release subprocess 가 호출되지 않았다"
+    assert pytest_call is not None, "설정 명령 subprocess 가 호출되지 않았다"
     assert pytest_call["kwargs"]["cwd"] == override
 
 
@@ -888,20 +911,20 @@ def test_record_multilease_no_session_fails_loud(live_board, monkeypatch):
     monkeypatch.delenv("PM_SESSION_NAME", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_NAME", raising=False)
     _seed_two_leases(live_board)
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     with pytest.raises(SystemExit) as exc:
         regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     msg = str(exc.value)
     assert "--repo" in msg and "--cwd" in msg
-    # fail-loud 는 값비싼 pytest -m release 를 돌리기 전에 거부해야 한다(cwd 해소 함수·record 앞단).
+    # fail-loud 는 값비싼 라이브 시험 명령을 돌리기 전에 거부해야 한다(cwd 해소 함수·record 앞단).
     assert not any(c["kwargs"].get("shell") for c in fake.calls), \
-        "모호한데도 pytest -m release 를 돌렸다 (fail-loud 가 해소 함수에서 안 막음)"
+        "모호한데도 라이브 시험 명령을 돌렸다 (fail-loud 가 해소 함수에서 안 막음)"
 
 
 def test_record_write_is_atomic_no_tmp_left(live_board, monkeypatch):
     """기록은 atomic write(temp + os.replace) — 성공 후 .tmp 잔재가 없다."""
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     tmp = pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).with_suffix(pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).suffix + ".tmp")
@@ -916,8 +939,9 @@ def test_record_blocks_on_engine_drift_before_live_run(live_board, monkeypatch, 
     (spy 로 호출 0 을 값으로 단언) · drift relpath + 해결 방법이 stderr 에 남는다."""
     upstream = live_board._proj.parent / "upstream"
     _seed_engine_drift_fixture(live_board.REPO, upstream, drift=True)
+    _set_live_test_command(live_board.REPO)
     real_run = subprocess.run
-    spy = _ShellOnlySpy(real_run, rc=0, stdout="22 passed, 810 deselected in 45.67s")
+    spy = _ShellOnlySpy(real_run, rc=0)
     monkeypatch.setattr(subprocess, "run", spy)
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     assert rc == 1
@@ -926,7 +950,7 @@ def test_record_blocks_on_engine_drift_before_live_run(live_board, monkeypatch, 
     assert data["status"] == "fail"
     assert data["reason"] == "engine-drift"
     assert data["rc"] is None
-    assert data["n"] == 0
+    assert "n" not in data
     err = capsys.readouterr().err
     assert _DRIFT_MANIFEST_REL in err
     assert "실행 엔진 사본이 upstream 과 drift" in err
@@ -937,25 +961,25 @@ def test_record_proceeds_when_engine_copy_in_sync(live_board, monkeypatch, capsy
     """drift 0(byte-identical) — 기존 pass 경로와 기록 바이트·rc·stdout 이 동일하다(역방향 확인)."""
     upstream = live_board._proj.parent / "upstream"
     _seed_engine_drift_fixture(live_board.REPO, upstream, drift=False)
+    _set_live_test_command(live_board.REPO)
     real_run = subprocess.run
-    spy = _ShellOnlySpy(real_run, rc=0, stdout="22 passed, 810 deselected in 45.67s")
+    spy = _ShellOnlySpy(real_run, rc=0)
     monkeypatch.setattr(subprocess, "run", spy)
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     assert rc == 0
     assert len(spy.calls) == 1, "drift 0 인데 라이브 실행이 일어나지 않았다"
     data = _read_flag(live_board)
-    assert data["n"] == regression.LIVE_TEST_RELEASE_PIN == 22
+    assert set(data) == {"head", "status", "rc", "ts"}
     assert data["status"] == "pass"
     assert data["rc"] == 0
     out = capsys.readouterr().out
-    assert "pass @ cafef00d" in out
-    assert "release 22/22 green" in out
+    assert "live-test: pass @ cafef00d (rc=0) ✓" in out
 
 
 def test_record_warns_and_proceeds_when_upstream_unset(live_board, monkeypatch, capsys):
     """판정 불능(upstream 미등록·`local.conf` 부재) — 거부하지 않고 stderr 경고 1줄 후 현행
     경로(라이브 실행)를 그대로 진행한다."""
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     assert rc == 0
@@ -1001,7 +1025,8 @@ def test_record_engine_drift_judgment_incapable_warns_exactly_one_line(
     """판정 불능 대표 4분기(URL·미존재 경로·manifest 부재·missing>0) — 각각 stderr 경고가
     정확히 1줄이고(splitlines 로 확인) 라이브 실행을 차단하지 않는다."""
     seed(live_board)
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    _set_live_test_command(live_board.REPO)
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args())
     assert rc == 0
@@ -1024,16 +1049,16 @@ def test_check_absent_record_blocks(live_board, capsys):
 
 
 def test_check_red_record_blocks(live_board, capsys):
-    """status!=pass 기록 → rc1 + RED 사유 (수집·rc 를 드러냄·rev 무관)."""
+    """status!=pass 기록 → rc1 + RED 사유 (판정·rc 를 드러냄·rev 무관). 실행 수는 말하지 않는다."""
     pm_paths.home_at(live_board.REPO).local_dir.mkdir(parents=True, exist_ok=True)
     pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(
         {"head": "cafef00dcafef00d0011223344556677", "status": "fail",
-         "n": 5, "rc": 0, "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
+         "rc": 3, "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _chk_args(rev="cafef00dcafef00d0011223344556677"))
     assert rc == 1
     err = capsys.readouterr().err
-    assert "RED" in err
-    assert "수집 5" in err
+    assert "live-test: RED (status=fail, rc=3) — 릴리즈 차단." in err
+    assert "수집" not in err
 
 
 def test_check_rev_mismatch_blocks(live_board, capsys):
@@ -1041,7 +1066,7 @@ def test_check_rev_mismatch_blocks(live_board, capsys):
     pm_paths.home_at(live_board.REPO).local_dir.mkdir(parents=True, exist_ok=True)
     pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(
         {"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "status": "pass",
-         "n": 7, "rc": 0, "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
+         "rc": 0, "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _chk_args(rev="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
     assert rc == 1
     err = capsys.readouterr().err
@@ -1055,7 +1080,7 @@ def test_check_pass_matching_rev_green(live_board, capsys):
     pm_paths.home_at(live_board.REPO).local_dir.mkdir(parents=True, exist_ok=True)
     sha = "cafef00dcafef00d0011223344556677"
     pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).write_text(json.dumps(
-        {"head": sha, "status": "pass", "n": 7, "rc": 0,
+        {"head": sha, "status": "pass", "rc": 0,
          "ts": "2026-07-03T00:00:00+00:00"}), encoding="utf-8")
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _chk_args(rev=sha))
     assert rc == 0
@@ -1077,7 +1102,7 @@ _NO_HEAD = object()
 def _write_pass_record(live_board, head) -> None:
     """pass 기록을 쓴다. head 에 _NO_HEAD 를 주면 head 키를 빼고 쓴다."""
     pm_paths.home_at(live_board.REPO).local_dir.mkdir(parents=True, exist_ok=True)
-    record = {"status": "pass", "n": 7, "rc": 0, "ts": "2026-07-03T00:00:00+00:00"}
+    record = {"status": "pass", "rc": 0, "ts": "2026-07-03T00:00:00+00:00"}
     if head is not _NO_HEAD:
         record["head"] = head
     pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).write_text(
@@ -1123,7 +1148,7 @@ def test_check_short_rev_with_platform_record_compares_full_head_downstream(
     """플랫폼 기록이 있을 때 앞 8자로 check 해도 뒤 비교가 기록의 전체 ID 를 받아 green 이다."""
     _platform_conf(live_board, monkeypatch)
     _platform_regression_record(live_board)
-    monkeypatch.setattr(subprocess, "run", _FakeRun(0, "22 passed in 1.00s"))
+    monkeypatch.setattr(subprocess, "run", _FakeRun(0))
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 0
     head = _read_flag(live_board)["head"]
     capsys.readouterr()
@@ -1135,7 +1160,7 @@ def test_check_short_rev_with_platform_record_compares_full_head_downstream(
 
 def test_record_pass_then_check_green_roundtrip(live_board, monkeypatch, capsys):
     """record 로 pass 기록 후, 그 head 로 check 하면 green (실행=기록→소비 일관)."""
-    fake = _FakeRun(0, "22 passed, 810 deselected in 45.67s")
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args()) == 0
     recorded_head = _read_flag(live_board)["head"]
@@ -1396,7 +1421,8 @@ def pm_verified_release(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "REPO", proj)
     monkeypatch.setattr(git, "_git_config_get", lambda cwd, key: None)
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: "feedface" * 5)
-    runner = _FakeRun(0, f"{regression.LIVE_TEST_RELEASE_PIN} passed, 800 deselected in 40.0s")
+    _set_live_test_command(proj)
+    runner = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", runner)
 
     # 완료 판정은 board 가 로드한 pm_delegate 로 남은 리뷰 지적을 판정한다 — 같은 모듈 인스턴스를
@@ -1684,9 +1710,8 @@ def test_sensitivity_surface_floor_check_removed_lets_a_short_surface_pass():
 
 def test_t0929_selected_workspace_live_test_head_and_cwd(live_board, monkeypatch):
     from test_task_workspace_wiring import _t0929_mock_workspaces
-    from _pytest_summary import pytest_summary
     _t0929_mock_workspaces(live_board, monkeypatch)
-    fake = _FakeRun(0, pytest_summary(22))
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, 'run', fake)
     args = _rec_args(repo='A', slot=5)
     args.task = 'main'
@@ -1697,11 +1722,10 @@ def test_t0929_selected_workspace_live_test_head_and_cwd(live_board, monkeypatch
 
 def test_t0929_selected_workspace_readonly_cwd_reference_preserved(live_board, monkeypatch):
     from test_task_workspace_wiring import _t0929_mock_workspaces
-    from _pytest_summary import pytest_summary
     rows = _t0929_mock_workspaces(live_board, monkeypatch)
     rows[-1].update(role='readonly', session='')
     pm_paths.leases_file(pm_paths.home_at(live_board.REPO)).write_text(json.dumps({'leases': rows}), encoding='utf-8')
-    fake = _FakeRun(0, pytest_summary(22))
+    fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, 'run', fake)
     selected = live_board.REPO / 'work/A_5'
     assert regression_cmd.cmd_live_test(pm_paths.home_at(live_board.REPO), _rec_args(cwd=str(selected))) == 0
@@ -1736,7 +1760,7 @@ def t0936_release(tmp_path, monkeypatch):
     (target_repo / '.project_manager/local.conf').write_text('qa.platforms=arm,windows\ntest.arm.cmd=arm-full\ntest.windows.cmd=windows-full\n', encoding='utf-8')
     # core 명령 출처 — 대상 트리(대여 행이 있는 슬롯 `work/declared_1`)의 슬롯 검증 값.
     _t0936_verify(home, 'command: core-full')
-    (home/'.project_manager/local.conf').write_text((target_repo / '.project_manager/local.conf').read_text(encoding='utf-8'), encoding='utf-8')
+    (home/'.project_manager/local.conf').write_text((target_repo / '.project_manager/local.conf').read_text(encoding='utf-8') + _LIVE_TEST_LINE, encoding='utf-8')
     core = {'head':head, 'status':'pass', 'rc':0, 'conf_anchor':str(target_repo), 'command':'core-full', 'ts':'2026-10-02T00:00:00+00:00'}
     pm_paths.regression_flag(pm_paths.home_at(board.REPO)).write_text(json.dumps(core), encoding='utf-8')
     calls = []; live = []
@@ -1745,7 +1769,7 @@ def t0936_release(tmp_path, monkeypatch):
         return 0, regression.PM_QA_RESULT_PREFIX+json.dumps({'platform':env['PM_QA_PLATFORM'],'head':head,'status':'pass','collected':3})+'\n', ''
     monkeypatch.setattr(regression, '_run_regression_cmd', platform)
     def release(*a, **kw):
-        live.append((a,kw)); return types.SimpleNamespace(returncode=0,stdout='22 passed in 0.01s\n',stderr='')
+        live.append((a,kw)); return types.SimpleNamespace(returncode=0)
     monkeypatch.setattr(subprocess, 'run', release)
     return types.SimpleNamespace(board=board, target_repo=target_repo, cwd=execution, head=head, core=core, calls=calls, live=live, platform=platform, release=release)
 
@@ -1768,7 +1792,7 @@ def test_t0936_record_executes_platforms_before_live(t0936_release):
     assert all(c[1]==str(f.cwd) and c[2]['PM_QA_EXPECTED_HEAD']==f.head for c in f.calls)
     assert [c[2]['PM_QA_PLATFORM'] for c in f.calls]==['arm','windows']
     assert len(f.live)==1 and f.live[0][1]['cwd']==str(f.cwd)
-    assert f.live[0][0][0]==release.LIVE_TEST_CMD
+    assert f.live[0][0][0]==_LIVE_TEST_COMMAND
     snapshot=_read_flag(f.board)
     assert snapshot['conf_anchor']==str(f.target_repo) and snapshot['cwd']==str(f.cwd)
     assert snapshot['command']=='core-full' and not {'scope','collected','previous_collected'} & set(snapshot)
@@ -1812,7 +1836,7 @@ def test_t0936_platform_defects_block_live(t0936_release, monkeypatch, defect):
     assert _t0936_check(f)==1
 
 
-@pytest.mark.parametrize('defect', ['order','add','delete','command','missing-cell','cell-schema','cell-red','cell-not-run','cell-stale','cell-rc-bool','core-old-key','core-command','core-anchor','core-session','current-red','current-stale','current-old-key','current-command','current-anchor','current-verify','rc','pin','rev','command-missing','cwd-relative'])
+@pytest.mark.parametrize('defect', ['order','add','delete','command','missing-cell','cell-schema','cell-red','cell-not-run','cell-stale','cell-rc-bool','core-old-key','core-command','core-anchor','core-session','current-red','current-stale','current-old-key','current-command','current-anchor','current-verify','rc','old-n','rev','command-missing','cwd-relative'])
 def test_t0936_check_revalidates_complete_release_evidence(t0936_release, defect):
     f=t0936_release; assert _t0936_record(f)==0
     record=_read_flag(f.board)
@@ -1834,7 +1858,7 @@ def test_t0936_check_revalidates_complete_release_evidence(t0936_release, defect
             key,value={'schema':('extra',1),'red':('status','fail'),'not-run':('status','not-run'),'stale':('head','old'),'rc-bool':('rc',False)}[defect[5:]]; record['platforms'][0][key]=value
         elif defect=='command-missing': record.pop('command')
         else:
-            key,value={'core-old-key':('collected',9),'core-command':('command','old'),'core-anchor':('conf_anchor',str(f.cwd)),'core-session':('session','wrong'),'rc':('rc',True),'pin':('n',21),'rev':('head','old'),'cwd-relative':('cwd','relative')}[defect]; record[key]=value
+            key,value={'core-old-key':('collected',9),'core-command':('command','old'),'core-anchor':('conf_anchor',str(f.cwd)),'core-session':('session','wrong'),'rc':('rc',True),'old-n':('n',22),'rev':('head','old'),'cwd-relative':('cwd','relative')}[defect]; record[key]=value
         pm_paths.live_test_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps(record),encoding='utf-8')
     count=(len(f.calls),len(f.live))
     assert _t0936_check(f)==1 and count==(len(f.calls),len(f.live))
@@ -1894,7 +1918,7 @@ def test_t0936_readonly_and_engine_root_coordinates(t0936_release, monkeypatch, 
 def test_t0936_legacy_and_old_aggregate_disposition(t0936_release, form):
     f=t0936_release
     if form=='no-platform-legacy':
-        (f.board.REPO/'.project_manager/local.conf').write_text('',encoding='utf-8')
+        (f.board.REPO/'.project_manager/local.conf').write_text(_LIVE_TEST_LINE,encoding='utf-8')
         (f.target_repo / '.project_manager/local.conf').write_text('',encoding='utf-8')
         pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
         assert _t0936_record(f)==0 and f.calls==[] and len(f.live)==1 and _t0936_check(f)==0
@@ -1931,10 +1955,10 @@ def test_t0936_failed_record_invalidates_previous_green(t0936_release, monkeypat
     assert _read_flag(f.board)['status']=='fail' and _t0936_check(f)==1
 
 
-@pytest.mark.parametrize('guard', ['sidecar','must-fix','drift','opt-in','live-rc','live-pin'])
+@pytest.mark.parametrize('guard', ['sidecar','unset','must-fix','drift','live-rc'])
 def test_t0936_existing_release_guards_precede_platforms(t0936_release, monkeypatch, guard):
     f=t0936_release
-    assert regression.LIVE_TEST_RELEASE_PIN==22
+    if guard=='unset': (f.board.REPO/'.project_manager/local.conf').write_text((f.target_repo / '.project_manager/local.conf').read_text(encoding='utf-8'),encoding='utf-8')
     if guard=='sidecar': monkeypatch.setattr(regression_store,'_resolve_live_test_flag',lambda home, cwd: (pm_paths.live_test_flag(home),regression_store._LG_BROKEN))
     elif guard=='must-fix': monkeypatch.setattr(completion_check,'_sync_release_must_fix_marker',lambda home, flag:['must-fix'])
     elif guard=='drift': monkeypatch.setattr(regression_cmd,"_refuse_release_for_engine_drift",lambda _home,flag,cwd:1)
@@ -1942,22 +1966,36 @@ def test_t0936_existing_release_guards_precede_platforms(t0936_release, monkeypa
         def release(*a,**kw):
             f.live.append((a,kw))
             assert kw['env']['PYTHONUTF8']=='1' and kw['env']['PYTHONIOENCODING']=='utf-8'
-            return types.SimpleNamespace(returncode=1 if guard in ['opt-in','live-rc'] else 0,stdout='21 passed\n' if guard=='live-pin' else '22 passed\n',stderr='')
+            return types.SimpleNamespace(returncode=1)
         monkeypatch.setattr(subprocess,'run',release)
     assert _t0936_record(f)==1
-    if guard in ['sidecar','must-fix','drift']: assert f.calls==f.live==[]
+    if guard in ['sidecar','unset','must-fix','drift']: assert f.calls==f.live==[]
+    if guard=='unset': assert not pm_paths.live_test_flag(pm_paths.home_at(f.board.REPO)).exists()
 
 
 def test_t0936_readonly_and_engine_root_coordinates_cold_no_platform(t0936_release, monkeypatch):
     f = t0936_release
     pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
     (f.target_repo / '.project_manager/local.conf').write_text("", encoding="utf-8")
-    (f.board.REPO / ".project_manager/local.conf").write_text("", encoding="utf-8")
+    (f.board.REPO / ".project_manager/local.conf").write_text(_LIVE_TEST_LINE, encoding="utf-8")
     flag = f.board.REPO / "cold" / ".project_manager" / ".local/live-test.json"
     monkeypatch.setattr(regression_store, "_resolve_live_test_flag", lambda _home, cwd: (flag, regression_store._LG_ENGINE_ROOT))
     assert _t0936_record(f) == 0
     assert json.loads(flag.read_text(encoding="utf-8"))["status"] == "pass"
     assert f.calls == [] and len(f.live) == 1
+
+
+def _declaration_loader_unavailable(f, calls: list):
+    """플랫폼 선언 conf 로더가 없는 부분 엔진 대역 — 실행 홈 local.conf(라이브 시험 명령 자리)만 실제로 읽는다."""
+    real_loader = conf_store.load_checked_readable
+    home_conf = pm_paths.home_at(f.board.REPO).local_conf
+
+    def unavailable(path, *_args):
+        if Path(path) == home_conf:
+            return real_loader(path)
+        calls.append(True)
+        raise FileNotFoundError("partial engine local_conf.py missing")
+    return unavailable
 
 
 @pytest.mark.parametrize("consumer", ["record", "check"])
@@ -1966,15 +2004,12 @@ def test_t0936_legacy_and_old_aggregate_disposition_partial_engine_absent_conf(
     f = t0936_release
     pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
     (f.target_repo / '.project_manager/local.conf').unlink()
-    (f.board.REPO / ".project_manager/local.conf").unlink()
+    (f.board.REPO / ".project_manager/local.conf").write_text(_LIVE_TEST_LINE, encoding="utf-8")
     pm_paths.live_test_flag(pm_paths.home_at(f.board.REPO)).write_text(json.dumps({
-        "head":f.head, "status":"pass", "rc":0, "n":22, "ts":"now",
+        "head":f.head, "status":"pass", "rc":0, "ts":"now",
     }), encoding="utf-8")
     calls = []
-    def unavailable(*_args):
-        calls.append(True)
-        raise FileNotFoundError("partial engine local_conf.py missing")
-    monkeypatch.setattr(conf_store, "load_checked_readable", unavailable)
+    monkeypatch.setattr(conf_store, "load_checked_readable", _declaration_loader_unavailable(f, calls))
     assert (_t0936_record(f) if consumer == "record" else _t0936_check(f)) == 0
     assert calls == [] and f.calls == []
     assert len(f.live) == (1 if consumer == "record" else 0)
@@ -1986,15 +2021,12 @@ def test_t0936_legacy_and_old_aggregate_disposition_partial_engine_present_or_da
     f = t0936_release
     pm_paths.regression_flag(pm_paths.home_at(f.board.REPO)).unlink()
     (f.target_repo / '.project_manager/local.conf').unlink()
-    (f.board.REPO / ".project_manager/local.conf").unlink()
+    (f.board.REPO / ".project_manager/local.conf").write_text(_LIVE_TEST_LINE, encoding="utf-8")
     conf = f.cwd / ".project_manager/local.conf"
     if shape == "directory": conf.mkdir()
     else: conf.write_text("qa.platforms=windows\n" if shape == "declaration" else "", encoding="utf-8")
     calls = []
-    def unavailable(*_args):
-        calls.append(True)
-        raise FileNotFoundError("partial engine local_conf.py missing")
-    monkeypatch.setattr(conf_store, "load_checked_readable", unavailable)
+    monkeypatch.setattr(conf_store, "load_checked_readable", _declaration_loader_unavailable(f, calls))
     if shape == "stat-denied":
         original = Path.lstat
         def lstat(path, *args, **kwargs):
@@ -2018,6 +2050,7 @@ def t0982_board(tmp_path, monkeypatch):
         monkeypatch.setattr(board,name,value)
     flag = local / "live-test.json"
     flag.write_text('{"head":"prior-head","status":"pass"}\n',encoding="utf-8")
+    _set_live_test_command(home)
     state = types.SimpleNamespace(board=board, home=home, flag=flag, effects=[], live_runs=[], tasks=[], actual_execution=task_args._execution_actor_session_override)
     def unexpected(*args, **kwargs):
         pytest.fail("명시 cwd가 정체성·슬롯 해소를 호출함")
@@ -2035,7 +2068,7 @@ def t0982_board(tmp_path, monkeypatch):
     def live_run(*args,**kwargs):
         assert kwargs.get("shell") is True, "실 Git/다른 subprocess 호출 금지"
         state.live_runs.append((args,kwargs))
-        return types.SimpleNamespace(returncode=0,stdout=f"{regression.LIVE_TEST_RELEASE_PIN} passed in 0.01s\n",stderr="")
+        return types.SimpleNamespace(returncode=0)
     monkeypatch.setattr(subprocess,"run",live_run)
     return state
 

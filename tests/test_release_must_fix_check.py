@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 from pm_engine.infra import git, review_rounds
-from pm_engine.app import regression
 from pm_engine.domain import reviewer_budget
 from pm_engine.cli import regression_cmd
 from pm_engine.infra import pm_paths
@@ -124,17 +123,14 @@ def test_pm_verified_is_the_only_current_resolution_and_revalidates_callback():
 
 
 class _Run:
-    def __init__(self, result_pin: str):
-        self.result_pin = result_pin
+    """설정된 라이브 시험 명령의 실행 대역 — 엔진은 rc 만 본다."""
+
+    def __init__(self):
         self.calls: list[tuple] = []
 
     def __call__(self, *args, **kwargs):
         self.calls.append(args)
-        return types.SimpleNamespace(
-            returncode=0,
-            stdout=f"{self.result_pin} passed, 800 deselected in 1.0s",
-            stderr="",
-        )
+        return types.SimpleNamespace(returncode=0)
 
 
 @pytest.fixture
@@ -145,7 +141,8 @@ def release(tmp_path, monkeypatch):
     monkeypatch.setattr(board, "REPO", root)
     monkeypatch.setattr(git, "_git_config_get", lambda cwd, key: None)
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: "f" * 40)
-    runner = _Run(regression.LIVE_TEST_RELEASE_PIN)
+    (root / ".project_manager" / "local.conf").write_text("qa.live_test.cmd=live-suite\n", encoding="utf-8")
+    runner = _Run()
     monkeypatch.setattr(subprocess, "run", runner)
     args = argparse.Namespace(
         action="record", rev=None, cwd=str(root), repo=None, slot=None, task=None,
