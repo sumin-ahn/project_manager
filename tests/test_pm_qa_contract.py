@@ -148,7 +148,7 @@ def test_t0936_shipped_surfaces_share_phase_contract():
     for path in _RELEASE_SKILLS:
         text = path.read_text(encoding="utf-8")
         assert "선언 순서대로 실제 실행" in text and "이전 green" in text, path
-        assert "qa.live_test.cmd" in text and "--cwd" in text, path
+        assert "qa.live.cmd" in text and "--cwd" in text, path
         assert "PM_ORCH_LIVE_RELEASE" not in text and "수집 N" not in text, path
         assert "사용자 승인" in text and "rc" in text, path
     test_shipped_notation_and_details_document_the_wrapper_protocol()

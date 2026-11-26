@@ -107,7 +107,7 @@ def _make_topology(tmp_path, monkeypatch, *, with_hookspath=True,
     - worktree: 호출된 사본(=슬롯 board.py) 역할의 실 git repo. board.py 경로 전역을 여기로
       재지정 → record 를 worktree 사본으로 돌리는 PM 60 버그 구성. `core.hooksPath` = hooks_dir.
     - hooks_dir: 훅 옆 sidecar `engine-root`(기본=engine 절대경로) + `protected`.
-    - `live_test_command`: 호출된 사본 홈(worktree) local.conf 의 `qa.live_test.cmd`(None 이면 적지 않음).
+    - `live_test_command`: 호출된 사본 홈(worktree) local.conf 의 `qa.live.cmd`(None 이면 적지 않음).
     """
     mod = _load_board()
 
@@ -136,7 +136,7 @@ def _make_topology(tmp_path, monkeypatch, *, with_hookspath=True,
     if live_test_command is not None:
         (worktree / ".project_manager").mkdir(parents=True, exist_ok=True)
         (worktree / ".project_manager" / "local.conf").write_text(
-            f"qa.live_test.cmd={live_test_command}\n", encoding="utf-8")
+            f"qa.live.cmd={live_test_command}\n", encoding="utf-8")
     monkeypatch.setattr(mod, "REPO", worktree)
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: _HEAD_SHA)
     return mod, engine, worktree, hooks_dir
@@ -163,7 +163,7 @@ def _platform_regression_record(target_repo: Path) -> dict:
     (target_repo / ".project_manager" / "local.conf").write_text(
         "qa.platforms=windows\n"
         "test.windows.cmd=run-windows\n"
-        f"qa.live_test.cmd={_LIVE_TEST_COMMAND}\n",
+        f"qa.live.cmd={_LIVE_TEST_COMMAND}\n",
         encoding="utf-8",
     )
     (target_repo / ".project_manager" / "areas.md").write_text(
@@ -376,7 +376,7 @@ def test_record_broken_engine_root_fails_loud_no_write(tmp_path, monkeypatch, ca
 
 @_git_required
 def test_record_without_command_writes_nothing_at_hook_read_location(tmp_path, monkeypatch, capsys):
-    """`qa.live_test.cmd` 가 없으면 훅 read 위치에도 호출-사본 .local 에도 아무것도 쓰지 않고 rc1 이다."""
+    """`qa.live.cmd` 가 없으면 훅 read 위치에도 호출-사본 .local 에도 아무것도 쓰지 않고 rc1 이다."""
     mod, engine, worktree, hooks_dir = _make_topology(tmp_path, monkeypatch, live_test_command=None)
     real_run = subprocess.run
     fake = _LiveCommandOnlyFake(real_run)
@@ -385,7 +385,7 @@ def test_record_without_command_writes_nothing_at_hook_read_location(tmp_path, m
     rc = regression_cmd.cmd_live_test(pm_paths.home_at(mod.REPO), _rec_args(cwd=str(worktree)))
 
     assert rc == 1
-    assert "qa.live_test.cmd" in capsys.readouterr().err
+    assert "qa.live.cmd" in capsys.readouterr().err
     assert not fake.live_ran
     assert not _hook_read_flag(hooks_dir).exists()
     assert not pm_paths.live_test_flag(pm_paths.home_at(mod.REPO)).exists()

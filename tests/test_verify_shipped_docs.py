@@ -94,8 +94,7 @@ def test_document_set_is_complete():
 
 @pytest.mark.parametrize("path", _documents(), ids=lambda p: str(p.relative_to(REPO)))
 def test_shipped_document_has_no_removed_option_or_old_name(path):
-    # 릴리즈 라이브 시험 명령 키 `qa.live_test.cmd` 는 옛 이름 `test.cmd` 를 글자로 품을 뿐 옛 이름이 아니다.
-    text = path.read_text(encoding="utf-8").replace("qa.live_test.cmd", "")
+    text = path.read_text(encoding="utf-8")
     found = [token for token in _REMOVED if token in text]
     assert found == [], found
 

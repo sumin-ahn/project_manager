@@ -108,12 +108,12 @@ _LIVE_TEST_COMMAND = "live-suite"
 def _install_fake(board, monkeypatch, fake):
     """회귀·live-test 의 실행 교체 지점을 같은 대역으로 덮는다 (실 자식 0).
 
-    live-test record 가 실행할 명령(`qa.live_test.cmd`)도 홈 local.conf 에 정해 둔다.
+    live-test record 가 실행할 명령(`qa.live.cmd`)도 홈 local.conf 에 정해 둔다.
     """
     conf = pm_paths.home_at(board.REPO).local_conf
     conf.parent.mkdir(parents=True, exist_ok=True)
     conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
-                    + f"qa.live_test.cmd={_LIVE_TEST_COMMAND}\n", encoding="utf-8")
+                    + f"qa.live.cmd={_LIVE_TEST_COMMAND}\n", encoding="utf-8")
     # 실행 child 대역에 metadata 조회가 섞이지 않게 가짜 Git fixture를 격리한다.
     monkeypatch.setattr(git, "_git_config_get", lambda cwd, key: None)
     monkeypatch.setattr(subprocess, "run", fake)
@@ -222,7 +222,7 @@ def _lg_args(task=None, repo=None, slot=None, cwd=None):
 
 
 def test_live_test_record_task_threads_absolute_cwd(board, monkeypatch, capsys):
-    """live-test record --task → F6 슬롯 worktree 절대경로를 cwd 로 고정·surface (명령은 qa.live_test.cmd)."""
+    """live-test record --task → F6 슬롯 worktree 절대경로를 cwd 로 고정·surface (명령은 qa.live.cmd)."""
     _write_leases(pm_paths.leases_file(pm_paths.home_at(board.REPO)), [
         {"slot": "work/A_2", "repo": "A", "session": "job4", "state": "leased"},
     ])

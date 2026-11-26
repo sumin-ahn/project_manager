@@ -42,7 +42,7 @@ record는 릴리즈 라이브 시험 전에 추가 리뷰 라운드 기록의 �
 
 - 릴리즈 readonly 기준면은 기존 `--cwd <절대경로>`로 핀한다. 일반 task의 소유 작업공간에서 live-test를 기록하는 경우는 `--task <task> --repo <repo> --slot <N>`으로 실행 대상을 선택한다. task 귀속과 선택한 HEAD·브랜치·검증 값을 연결한다. 두 경로를 섞거나 다중 슬롯에서 암묵적으로 고르지 않는다.
 - 릴리즈 전 추가 리뷰어 교차검증(`additional_reviewer`)의 `--paths`도 같은 readonly 슬롯 worktree를 가리킨다.
-- record는 PM 홈 local.conf `qa.live_test.cmd`에 정한 릴리즈 라이브 시험 명령을 그 기준면에서 실행하고 rc로만 판정한다. 명령이 없으면 실행하지 않고 멈춘다(`pm-config apply --set "qa.live_test.cmd=<명령>"`로 정한다). rc가 0이 아니면 fail을 기록하고 릴리즈를 막는다.
+- record는 PM 홈 local.conf `qa.live.cmd`에 정한 릴리즈 라이브 시험 명령을 그 기준면에서 실행하고 rc로만 판정한다. 명령이 없으면 실행하지 않고 멈춘다(`pm-config apply --set "qa.live.cmd=<명령>"`로 정한다). rc가 0이 아니면 fail을 기록하고 릴리즈를 막는다.
 - board 출력 `live-test: pass @ <커밋> (rc=0) ✓`을 확인해 보고한다.
 - live tier는 **release 단일**이고 **3 하네스 실측**이다 — claude·opencode 는 한 묶음 전 구간(부트스트랩~핸드오프·multi-repo·multi-user), codex 는 위임 완주와 relay 마커 정체성 2건으로 커버 깊이가 얕다. opencode 는 회사 기준 버전·격리 홈 폴더(실행 위치)·출하 `.opencode/opencode.jsonc` 가 선언한 모델로 돈다.
 

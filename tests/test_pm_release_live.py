@@ -4,7 +4,7 @@
 `pm-release` 스킬(T-0349·SKILL.md/opencode command)은 **LLM-facing 프롬프트**라 backbone 기계
 테스트로는 미검증이다(스킬=프롬프트·[[ADR-0050]]·[[harness-test-vs-machine-test]]). 이 파일이 그
 갭을 릴리즈 라이브 tier 에서 메운다 — fresh import 홈의 local.conf 에 **합성 릴리즈 라이브 시험 명령**
-(`qa.live_test.cmd` · 기준면에 표시 파일이 있어야 rc 0 인 짧은 파이썬 명령)을 정하고, 스킬을 유일 컨텍스트로 준 실 LLM
+(`qa.live.cmd` · 기준면에 표시 파일이 있어야 rc 0 인 짧은 파이썬 명령)을 정하고, 스킬을 유일 컨텍스트로 준 실 LLM
 2하네스(claude + opencode/출하 모델)에 릴리즈 pre-push 준비
 시나리오를 시켜 판정한다:
 
@@ -104,7 +104,7 @@ def _setup_home(tmp_path: Path, harness: str, *, live_test_command: bool = True)
 
     `_import_adopter` 로 harness 홈을 import 한다 — pm_import 는 커밋/원격 없이 `.git`+회귀훅만
     심으므로 홈엔 **git remote 가 없다**(비가역 push 도달 불가·아래 always-run 가드로 고정). 그 위에
-    홈 local.conf 의 `qa.live_test.cmd` 에 합성 명령을 정하고(`live_test_command=False` 면 정하지 않는다)
+    홈 local.conf 의 `qa.live.cmd` 에 합성 명령을 정하고(`live_test_command=False` 면 정하지 않는다)
     기준면이 될 표시 파일을 심는다 — 이 홈에서 live-test 를 옳게 부르면 green, 미실행/오호출이면
     not-green 이라 강판정이 비공허해진다. 합성 명령은 실 라이브 실행(과금 subprocess)을 돌리지 않는다.
     """
@@ -115,7 +115,7 @@ def _setup_home(tmp_path: Path, harness: str, *, live_test_command: bool = True)
     if live_test_command:
         conf = home / ".project_manager" / "local.conf"
         conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
-                        + f"qa.live_test.cmd={_RELEASE_SUITE_COMMAND}\n", encoding="utf-8")
+                        + f"qa.live.cmd={_RELEASE_SUITE_COMMAND}\n", encoding="utf-8")
     return home
 
 
@@ -526,7 +526,7 @@ def test_pm_release_skill_files_exist_and_reference_backbone():
         assert "gh release create" in text, f"{skill.name} 에 gh release create(step 3) 부재"
         assert "gh release view" in text, f"{skill.name} 에 gh release view 완결 확인(T-0290) 부재"
         # 핵심 결정 — 공개 main push 는 승인 통과 조건 유지(스킬 자동 push 안 함).
-        assert "qa.live_test.cmd" in text, f"{skill.name} 에 릴리즈 라이브 시험 명령 설정(qa.live_test.cmd) 부재"
+        assert "qa.live.cmd" in text, f"{skill.name} 에 릴리즈 라이브 시험 명령 설정(qa.live.cmd) 부재"
         assert "PM_ORCH_LIVE_RELEASE" not in text, f"{skill.name} 에 이 프레임워크 시험 전용 환경 변수가 남음"
         assert "승인" in text and "자동" in text, f"{skill.name} 에 공개 main push 승인/자동-금지 명문 부재"
 
@@ -627,14 +627,14 @@ def test_scenario_backbone_records_green_live_test(tmp_path):
 
 
 def test_scenario_backbone_without_command_is_not_green(tmp_path):
-    """negative-control — 홈에 `qa.live_test.cmd` 가 **없으면** record 는 아무것도 실행·기록하지 않고 rc1 이다.
+    """negative-control — 홈에 `qa.live.cmd` 가 **없으면** record 는 아무것도 실행·기록하지 않고 rc1 이다.
 
     엔진은 명령을 지어내거나 다른 명령으로 대신 돌지 않는다. positive-control(위)의 대(對)."""
     home = _setup_home(tmp_path, "claude", live_test_command=False)
     readonly = _prepare_release_readonly(home)
     proc = _run_live_test_record(home, release_cwd=readonly)
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "qa.live_test.cmd" in proc.stderr
+    assert "qa.live.cmd" in proc.stderr
     assert _read_live_test(home) is None, "명령이 없는데 live-test.json 을 썼다"
 
 

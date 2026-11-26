@@ -252,7 +252,7 @@ def build_parser(*, prog: str = "board.py") -> argparse.ArgumentParser:
 
     p = sub.add_parser("live-test",
                        help="릴리즈 라이브 시험 통과 조건 — record=설정된 릴리즈 라이브 시험 명령"
-                            "(local.conf `qa.live_test.cmd`) 실행·rc 판정·기록 / check=보호훅이 "
+                            "(local.conf `qa.live.cmd`) 실행·rc 판정·기록 / check=보호훅이 "
                             "HEAD-매칭 green 검증")
     p.add_argument("action", choices=["record", "check"])
     p.add_argument("--rev", help="check 대상 커밋 ID(전체나 앞 7자 이상·기록 head 가 이 값으로 "

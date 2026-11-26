@@ -2446,17 +2446,22 @@ def test_release_marker_count_is_pinned():
     )
 
 
-@pytest.mark.parametrize("markexpr, exitstatus, passed, blocked", [
-    ("release", 0, RELEASE_TEST_COUNT, False),        # 모두 돌아 통과
-    ("release", 0, 0, True),                          # 전부 건너뜀(PM_ORCH_LIVE_RELEASE 없음)
-    ("release", 0, RELEASE_TEST_COUNT - 1, True),     # 일부만 돎
-    ("release", 0, RELEASE_TEST_COUNT + 1, True),     # 마커 시험이 늘었는데 수를 안 바꿈
-    ("release", 1, 3, False),                         # 이미 실패(rc 1 그대로)
-    ("", 0, 1, False),                                # 보통 전체 회귀
-    ("not release", 0, 5, False),
+@pytest.mark.parametrize("markexpr, release_only, exitstatus, passed, blocked", [
+    ("release", True, 0, RELEASE_TEST_COUNT, False),        # 모두 돌아 통과
+    ("release", True, 0, 0, True),                          # 전부 건너뜀(PM_ORCH_LIVE_RELEASE 없음)
+    ("release", True, 0, RELEASE_TEST_COUNT - 1, True),     # 일부만 돎
+    ("release", True, 0, RELEASE_TEST_COUNT + 1, True),     # 마커 시험이 늘었는데 수를 안 바꿈
+    ("release", True, 1, 3, False),                         # 이미 실패(rc 1 그대로)
+    ("release and not integration", True, 0, 1, True),      # 글자가 다른 release 전용 표현
+    (" release ", True, 0, 0, True),
+    ("", True, 0, 1, False),                                # mark 식 없음(경로 실행)
+    ("", False, 0, 1, False),                               # 보통 전체 회귀
+    ("not release", False, 0, 5, False),
+    ("release or slow", False, 0, 5, False),                # release 아닌 시험도 보고됨
 ])
-def test_release_count_problem_judges_only_a_green_release_selection(markexpr, exitstatus, passed, blocked):
-    assert (release_count_problem(markexpr, exitstatus, passed) is not None) is blocked
+def test_release_count_problem_judges_only_a_green_release_selection(
+        markexpr, release_only, exitstatus, passed, blocked):
+    assert (release_count_problem(markexpr, release_only, exitstatus, passed) is not None) is blocked
 
 
 def _inner_release_run(tmp_path, *args: str) -> subprocess.CompletedProcess:
@@ -2466,13 +2471,14 @@ def _inner_release_run(tmp_path, *args: str) -> subprocess.CompletedProcess:
                           errors="replace", env=env)
 
 
-@pytest.mark.parametrize("files, summary", [
-    (("tests/test_engine_rev_release.py",), "1 skipped"),                                    # 전부 건너뜀
-    (("tests/test_task_cycle_e2e.py", "tests/test_engine_rev_release.py"), "1 passed"),     # 일부만 돎
+@pytest.mark.parametrize("markexpr, files, summary", [
+    ("release", ("tests/test_engine_rev_release.py",), "1 skipped"),                          # 전부 건너뜀
+    ("release", ("tests/test_task_cycle_e2e.py", "tests/test_engine_rev_release.py"), "1 passed"),  # 일부만 돎
+    ("release and not integration", ("tests/test_engine_rev_release.py",), "1 skipped"),      # 다른 표현
 ])
-def test_a_release_selection_that_does_not_run_every_marked_test_exits_1(tmp_path, files, summary):
-    """`-m release` 가 마커 시험을 다 돌리지 못하면 pytest 가 rc 1 로 끝난다 — 엔진은 그 rc 만 본다."""
-    inner = _inner_release_run(tmp_path, "-m", "release", *files)
+def test_a_release_selection_that_does_not_run_every_marked_test_exits_1(tmp_path, markexpr, files, summary):
+    """release 마커만 고른 실행이 마커 시험을 다 돌리지 못하면 pytest 가 rc 1 로 끝난다 — 엔진은 그 rc 만 본다."""
+    inner = _inner_release_run(tmp_path, "-m", markexpr, *files)
 
     assert inner.returncode == 1, inner.stdout + inner.stderr
     assert summary in inner.stdout
@@ -2482,6 +2488,7 @@ def test_a_release_selection_that_does_not_run_every_marked_test_exits_1(tmp_pat
 @pytest.mark.parametrize("args, summary", [
     (("tests/test_engine_rev_release.py",), "1 skipped"),                                    # 마커 선택 없음
     (("-m", "release", "--collect-only", "tests/test_engine_rev_release.py"), "1 test collected"),  # 수집만
+    (("-m", "not release", "tests/test_engine_rev_release.py", "tests/test_task_cycle_e2e.py"), "deselected"),
 ])
 def test_a_normal_selection_or_collect_only_is_left_alone(tmp_path, args, summary):
     inner = _inner_release_run(tmp_path, *args)

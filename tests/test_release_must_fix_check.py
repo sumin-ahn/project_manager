@@ -141,7 +141,7 @@ def release(tmp_path, monkeypatch):
     monkeypatch.setattr(board, "REPO", root)
     monkeypatch.setattr(git, "_git_config_get", lambda cwd, key: None)
     monkeypatch.setattr(git, "_git_head_at", lambda cwd: "f" * 40)
-    (root / ".project_manager" / "local.conf").write_text("qa.live_test.cmd=live-suite\n", encoding="utf-8")
+    (root / ".project_manager" / "local.conf").write_text("qa.live.cmd=live-suite\n", encoding="utf-8")
     runner = _Run()
     monkeypatch.setattr(subprocess, "run", runner)
     args = argparse.Namespace(

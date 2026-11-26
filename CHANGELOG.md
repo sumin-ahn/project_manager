@@ -28,7 +28,7 @@
 - `regression check` 는 같은 트리·HEAD·명령의 green 기록일 때만 rc 0 이다. 기록 키는 `head`·`status`·`rc`·`conf_anchor`·`command`·`ts`(슬롯 순회 기록은 `session` 추가)이고 `scope`·`collected`·`previous_collected` 가 빠졌다. 옛 키가 있는 기록은 다시 재야 한다.
 - `regression run` 의 `--cmd`·`--ticket`·`--touches`·`--final` 을 지웠다(알 수 없는 인자로 거부). 수집 수와 증감 표시, pytest rc 5 처리, `tests/` 없는 트리 거부, 리뷰 사이클 중 범위 좁힘, 직전 차단 기록의 트리 이어받기, 격리 목록(`.project_manager/quarantine.txt`, 출하 사본 삭제)도 없어졌다. pm-qa 스킬의 QA 회귀 줄은 `regression run --task <task>` 다.
 - 선언 플랫폼이 있는 릴리즈(`live-test record`·`check`)의 core 증거는 수집 수 없이 같은 트리·HEAD 에서 그 트리의 적용 검증 명령으로 잰 green 기록이다. `live-test.json` 의 core 사본에서 `scope`·`collected`·`previous_collected` 가 빠졌다. 플랫폼 칸의 수집 수는 그대로다.
-- 릴리즈 라이브 시험 기록(`board.py live-test record`)이 PM 홈 `local.conf` 의 새 키 `qa.live_test.cmd` 에 정한 명령을 대상 트리에서 실행하고 rc 로만 판정한다. 키가 없거나 비면 아무것도 실행하지 않고 기록 파일도 바꾸지 않으며, 정하는 명령(`pm-config apply --set "qa.live_test.cmd=<명령>"`)과 함께 rc 1 로 끝난다. 엔진의 상수 명령(`pytest -m release -q`), 시험 수 22 고정, pytest 요약 줄 판독(`domain/pytest_report.py`)을 지웠다. `live-test.json` 에서 `n` 칸이 빠졌고 check 의 RED 문구에 수집 수가 없다. 플랫폼을 선언한 릴리즈의 옛 기록은 키가 달라 다시 재야 한다. 관리자 설정 탭에 "릴리즈 라이브 시험 명령" 칸이 생겼다. 이 키는 릴리즈 보호 방식(`release`)을 쓰는 저장소만 정한다.
+- 릴리즈 라이브 시험 기록(`board.py live-test record`)이 PM 홈 `local.conf` 의 새 키 `qa.live.cmd` 에 정한 명령을 대상 트리에서 실행하고 rc 로만 판정한다. 키가 없거나 비면 아무것도 실행하지 않고 기록 파일도 바꾸지 않으며, 정하는 명령(`pm-config apply --set "qa.live.cmd=<명령>"`)과 함께 rc 1 로 끝난다. 엔진의 상수 명령(`pytest -m release -q`), 시험 수 22 고정, pytest 요약 줄 판독(`domain/pytest_report.py`)을 지웠다. `live-test.json` 에서 `n` 칸이 빠졌고 check 의 RED 문구에 수집 수가 없다. 플랫폼을 선언한 릴리즈의 옛 기록은 키가 달라 다시 재야 한다. 관리자 설정 탭에 "릴리즈 라이브 시험 명령" 칸이 생겼다. 이 키는 릴리즈 보호 방식(`release`)을 쓰는 저장소만 정한다.
 - codex 템플릿의 pytest 허용 규칙(`default.rules`)을 지웠다. codex 에서 pytest 는 다른 검증 명령처럼 기본 정책(sandbox, 필요하면 승인)을 따른다.
 - 가드 훅(셸 명령을 검사하는 PreToolUse 훅)의 pytest 규칙을 지웠다. `tests/` 가 없는 PM 홈에서 상대 `tests/` 를 겨눈 pytest 명령(`python3 -m pytest tests/ …`, `py -3 -m pytest …`, `pytest.exe …` 등)을 거부하던 판정과 거부 코드 `pm-home-relative-pytest-tests-missing` 이 없어졌다. 훅은 `pytest` 낱말을 엔진 호출로 읽지 않으므로 `grep -rn pytest tests/` 같은 명령도 더 거부되지 않는다. PM 홈에서 시험 명령을 잘못 실행하면 pytest 자신이 실패한다(`-n` 없이 rc 4 `file or directory not found`, `-n auto` 로 rc 5 `no tests ran`). git 명령 검사, 엔진 호출 검사(상대경로 경고, 슬롯 쪽 사본의 board 쓰기 거부), 파일 삭제 검사는 그대로다.
 - 보호 브랜치 push 훅의 self-test 방식(프레임워크가 아닌 등록 저장소)이 검증 명령을 직접 실행하지 않고 PM 홈 엔진의 `board.py regression check --cwd <슬롯>` 을, 그것이 rc 0 이 아니면 `regression run --cwd <슬롯>` 을 부른다. 검증 값은 그 슬롯의 적용 값(슬롯 값, 없으면 저장소 값)이라 정하지 않음은 거부, `none` 은 통과, `command: <명령>` 은 green 통과·red 거부이고, 같은 HEAD·같은 명령의 green 기록이 있으면 명령을 다시 실행하지 않는다. 엔진 호출은 git 저장소 지시 환경(`GIT_DIR` 등)을 지운 하위 셸에서 stdin 을 막고 한다. 엔진을 찾지 못하면(`engine-root` 없음, `board.py` 없음, 파이썬 없음·3.11 미만) release 방식과 같은 해소 함수의 사유 한 줄과 함께 거부한다. 거부 문구는 `pm-config verify <repo>` 와 감사 우회(`PM_SKIP_SELF_TEST=1` + 사유)를 안내한다. 옛 값(`test_cmd`, `local.conf` 의 `test.cmd`)과 pytest 기본 명령은 읽지 않는다. Windows 에서는 검증 명령을 엔진이 실행하므로 해석기가 `cmd.exe` 다(`regression run` 과 같다). release 방식(라이브 시험 확인), 승인(`PM_ALLOW_PROTECTED_PUSH=1`), 감사 우회, pre-commit 훅은 그대로다.
@@ -49,7 +49,7 @@
 
 ### 업그레이드 노트
 
-- 이 프레임워크를 릴리즈하는 PM 홈은 갱신 뒤 `pm-config apply --set "qa.live_test.cmd=<명령>"` 으로 라이브 시험 명령을 정한다. 옛 설치가 써 넣은 시험 명령은 검증 방법으로 옮겨지지 않으니 안내된 `pm-config verify` 로 정한다.
+- 이 프레임워크를 릴리즈하는 PM 홈은 갱신 뒤 `pm-config apply --set "qa.live.cmd=<명령>"` 으로 라이브 시험 명령을 정한다. 옛 설치가 써 넣은 시험 명령은 검증 방법으로 옮겨지지 않으니 안내된 `pm-config verify` 로 정한다.
 
 ## [1.9.0] - 2026-11-19
 

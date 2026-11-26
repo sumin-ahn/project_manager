@@ -487,7 +487,7 @@ _KEYS_BEFORE_THE_REGISTRY = frozenset({
     "additional_reviewer.paths", "additional_reviewer.timeout",
     "additional_reviewer.idle_timeout", "additional_reviewer.progress_signal",
     "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct",
-    "qa.platforms", "qa.live_test.cmd",
+    "qa.platforms", "qa.live.cmd",
     "upstream.path", "upstream.rev", "upstream.seen_rev",
     "project.name", "project.tagline", "project.root", "project.date",
     "runtime.py", "identity.user",
@@ -502,12 +502,12 @@ def test_known_keys_is_derived_from_the_registry_and_keeps_its_members(conf_modu
 
 def test_live_test_command_key_is_registered_without_a_default(conf_module, keys_document):
     """릴리즈 라이브 시험 명령 키는 등록부에 있고(실행 묶음) 기본값이 없다 — 엔진이 명령을 지어내지 않는다."""
-    spec = conf_module.KEY_REGISTRY["qa.live_test.cmd"]
+    spec = conf_module.KEY_REGISTRY["qa.live.cmd"]
 
     assert spec.group == "runtime"
     assert spec.default is None and spec.required is False
-    assert "qa.live_test.cmd" in conf_module.KNOWN_KEYS
-    row = next(row for row in _rows(keys_document) if row["key"] == "qa.live_test.cmd")
+    assert "qa.live.cmd" in conf_module.KNOWN_KEYS
+    row = next(row for row in _rows(keys_document) if row["key"] == "qa.live.cmd")
     assert row["default"] is None
 
 

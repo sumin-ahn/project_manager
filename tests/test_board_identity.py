@@ -451,7 +451,7 @@ def test_t0962_slot_selector_without_task_is_refused(board, monkeypatch, command
     live_command = "live-suite-probe"
     conf = pm_paths.home_at(board.REPO).local_conf
     conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
-                    + f"qa.live_test.cmd={live_command}\n", encoding="utf-8")
+                    + f"qa.live.cmd={live_command}\n", encoding="utf-8")
     real_run = subprocess.run
 
     def guarded_run(cmd, *args, **kwargs):

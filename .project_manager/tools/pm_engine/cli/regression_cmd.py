@@ -319,7 +319,7 @@ def _refuse_release_for_engine_drift(home, flag: Path, cwd: str) -> int:
 def _live_test_record(home, args: argparse.Namespace) -> int:
     """설정된 릴리즈 라이브 시험 명령을 실행하고 rc 로 판정해 live-test.json 에 기록한다 (실행=기록).
 
-    명령은 실행 Home 의 local.conf `qa.live_test.cmd` 다. 없으면 아무것도 실행·기록하지 않고 rc1 이다.
+    명령은 실행 Home 의 local.conf `qa.live.cmd` 다. 없으면 아무것도 실행·기록하지 않고 rc1 이다.
     슬롯 cwd 해소(`_live_test_cwd` — 활성 slot worktree)에서 실행하고 출력은 읽지 않는다 →
     **rc0** 일 때만 `pass @ <worktree HEAD>` 기록. rc!=0 이면 `fail` 기록 + rc1. 손기록 경로는
     없다(위조/착오 차단). 기록 위치는
@@ -346,7 +346,7 @@ def _live_test_record(home, args: argparse.Namespace) -> int:
         if requested_cwd == "":
             sys.exit("[중단] live-test record의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.")
     # task-mode(`--task`) 실행 위치 — 특정 슬롯 worktree 절대경로를 cwd 로
-    # 고정하고 드러낸다(cwd 비참여·live-test 는 local.conf `qa.live_test.cmd` 를 실행하므로 검증 값은 불요).
+    # 고정하고 드러낸다(cwd 비참여·live-test 는 local.conf `qa.live.cmd` 를 실행하므로 검증 값은 불요).
     if getattr(args, "task", None):
         task_cwd = task_args._resolve_task_workspace_cwd(home, args)
         if getattr(args, "cwd", None) is None:

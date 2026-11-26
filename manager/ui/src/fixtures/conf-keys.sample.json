@@ -142,7 +142,7 @@
       "readonly": false
     },
     {
-      "key": "qa.live_test.cmd",
+      "key": "qa.live.cmd",
       "group": "runtime",
       "label": "릴리즈 라이브 시험 명령",
       "description": "릴리즈 기록(`board.py live-test record`)이 코드 트리에서 실행할 명령입니다. 종료 코드 0 이면 통과로 기록합니다.",

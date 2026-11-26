@@ -1,6 +1,6 @@
 """릴리즈 라이브 시험 단위 테스트 — `board.py live-test record/check` (T-0221·ADR-0039 D2).
 
-`live-test record` 는 실행 홈 local.conf 의 `qa.live_test.cmd` 를 대상 트리에서 실행하고 rc 로만
+`live-test record` 는 실행 홈 local.conf 의 `qa.live.cmd` 를 대상 트리에서 실행하고 rc 로만
 판정해 `.local/live-test.json` 에 기록한다(실행=기록). `live-test check --rev <sha>` 는 보호훅이
 push HEAD 의 green 을 소비하는 채널이다. 단위 시험은 `subprocess.run` 대역으로 rc 를 주입하고
 worktree HEAD 는 `_git_head_at` 대역으로 격리한다. 실제 board.py 를 띄우는 시험은 pytest 가 아닌
@@ -57,15 +57,15 @@ def _local_conf_of(pm_update, root):
 
 # 시험이 실행 홈 local.conf 에 정하는 릴리즈 라이브 시험 명령(대역이 받으므로 실행되지 않는다).
 _LIVE_TEST_COMMAND = "live-suite"
-_LIVE_TEST_LINE = f"qa.live_test.cmd={_LIVE_TEST_COMMAND}\n"
+_LIVE_TEST_LINE = f"qa.live.cmd={_LIVE_TEST_COMMAND}\n"
 
 
 def _set_live_test_command(root: Path, command: str = _LIVE_TEST_COMMAND) -> None:
-    """`root` 의 local.conf 끝에 `qa.live_test.cmd` 를 덧붙인다(앞선 설정은 그대로 둔다)."""
+    """`root` 의 local.conf 끝에 `qa.live.cmd` 를 덧붙인다(앞선 설정은 그대로 둔다)."""
     conf = root / ".project_manager" / "local.conf"
     conf.parent.mkdir(parents=True, exist_ok=True)
     conf.write_text((conf.read_text(encoding="utf-8") if conf.exists() else "")
-                    + f"qa.live_test.cmd={command}\n", encoding="utf-8")
+                    + f"qa.live.cmd={command}\n", encoding="utf-8")
 
 
 def _load_board():
@@ -571,9 +571,9 @@ def test_record_rc0_records_pass(live_board, monkeypatch, capsys):
     assert "live-test: pass @ cafef00d (rc=0) ✓" in out
 
 
-@pytest.mark.parametrize("conf_text", ("", "qa.live_test.cmd=\n", "qa.live_test.cmd=   \n"))
+@pytest.mark.parametrize("conf_text", ("", "qa.live.cmd=\n", "qa.live.cmd=   \n"))
 def test_record_without_command_runs_and_writes_nothing(live_board, monkeypatch, capsys, conf_text):
-    """`qa.live_test.cmd` 가 없거나 비면 실행·기록 없이 안내와 rc1 — 다른 명령으로 대신 돌지 않는다."""
+    """`qa.live.cmd` 가 없거나 비면 실행·기록 없이 안내와 rc1 — 다른 명령으로 대신 돌지 않는다."""
     pm_paths.home_at(live_board.REPO).local_conf.write_text(conf_text, encoding="utf-8")
     fake = _FakeRun(0)
     monkeypatch.setattr(subprocess, "run", fake)
@@ -583,8 +583,8 @@ def test_record_without_command_runs_and_writes_nothing(live_board, monkeypatch,
     assert not any(call["kwargs"].get("shell") for call in fake.calls)
     assert not pm_paths.live_test_flag(pm_paths.home_at(live_board.REPO)).exists()
     err = capsys.readouterr().err
-    assert "qa.live_test.cmd" in err
-    assert 'pm-config apply --set "qa.live_test.cmd=<명령>"' in err
+    assert "qa.live.cmd" in err
+    assert 'pm-config apply --set "qa.live.cmd=<명령>"' in err
 
 
 def test_declared_platform_missing_regression_evidence_blocks_before_release(
@@ -806,7 +806,7 @@ def test_real_record_without_command_writes_nothing(real_release):
     out = _run_board(real_release.home, "live-test", "record", "--cwd", str(real_release.tree))
 
     assert out.returncode == 1, out.stdout + out.stderr
-    assert "qa.live_test.cmd" in out.stderr
+    assert "qa.live.cmd" in out.stderr
     assert not real_release.flag.exists()
 
 

@@ -19,7 +19,7 @@ from pm_engine.app import regression, verification
 
 # 릴리즈 라이브 시험 명령의 설정 키 — 이 프레임워크를 릴리즈하는 PM 홈의 local.conf 에 둔다. 엔진은 명령을
 # 실행하고 rc 로만 판정한다(출력은 읽지 않는다). 값이 없으면 실행·기록하지 않고 멈춘다.
-LIVE_TEST_COMMAND_KEY = "qa.live_test.cmd"
+LIVE_TEST_COMMAND_KEY = "qa.live.cmd"
 _LIVE_TEST_COMMAND_UNSET = (
     "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `" + LIVE_TEST_COMMAND_KEY + "`). "
     "실행·기록하지 않는다. 정하는 명령: `pm-config apply --set \"" + LIVE_TEST_COMMAND_KEY + "=<명령>\"`."
