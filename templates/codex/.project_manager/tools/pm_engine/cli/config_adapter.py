@@ -210,8 +210,19 @@ def _accept_adapter_config_set(home, dest: Path, source_root: Path,
               f"{_adapter_config_label(item)}")
     failed = 0
     for item in targets:
+        # 앞 대상 수용 뒤 설정 반영이 이 파일의 관리 키를 다시 쓰고 기록에 올렸을 수 있다. 그래서 이 파일은 자기
+        #   차례에 다시 판정을 받아 단건 `--accept` 와 같은 시점의 해시로 수용한다. 기록이 증언하지 않는 변경(목록 뒤
+        #   편집)이나 사라진 파일은 목록 때 상태(무편집)가 아니므로 받지 않는다.
+        current_judgments = adapter_report.judge_adapter_configs(dest, source_root)
+        if not any(judged.relpath == item.relpath and judged.status == item.status
+                   for judged in current_judgments):
+            print(f"오류: 어댑터 config 수용 실패 ({item.relpath} · raced): 세트 목록을 낸 뒤 판정이 바뀌어 "
+                  "검증 없이 덮지 않는다.", file=sys.stderr)
+            print(f"  → {_ADAPTER_ACCEPT_FAILURE_HINT['raced']}", file=sys.stderr)
+            failed += 1
+            continue
         if _accept_adapter_config_one(
-                home, dest, source_root, item.relpath, judgments) != 0:
+                home, dest, source_root, item.relpath, current_judgments) != 0:
             failed += 1
     print(f"# 세트 수용 결과: {len(targets) - failed}/{len(targets)} 수용"
           + (f" · {failed} 실패/거부" if failed else "")

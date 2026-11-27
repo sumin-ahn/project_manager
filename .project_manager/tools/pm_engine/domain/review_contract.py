@@ -586,9 +586,17 @@ def render_pm_review_disposition_template(
                 f"reviewer {section.role} ordinal={section.ordinal}은 confirmation-only "
                 "라운드라 PM이 판정할 신규 finding이 없습니다"
             )
-        if existing_block is not None:
+        if existing_block is not None and "finding_zero" in existing_block:
             raise review_form.PMReviewError(
                 "pending", f"reviewer ordinal={section.ordinal}은 이미 finding-zero 판정됨",
+            )
+        if existing_block is not None:
+            # 지적 0건 라운드의 판정은 finding_zero 꼴 하나다. 목록 꼴 블록은 판정 범위가 미판정으로 본다.
+            raise review_form.PMReviewError(
+                "malformed",
+                f"reviewer {section.role} ordinal={section.ordinal}은 지적 0건 라운드인데 명세의 판정 블록이 "
+                "목록 꼴(`dispositions`)이라 판정으로 인정되지 않습니다. 그 블록을 지운 뒤 이 명령을 다시 실행해 "
+                "`finding_zero` 판정 블록을 넣으세요",
             )
         payload = review_form._pm_review_form_object(review_form.PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS, {
             "version": review_form.PM_REVIEW_DISPOSITION_VERSION,

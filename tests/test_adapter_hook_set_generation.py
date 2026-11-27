@@ -2275,3 +2275,77 @@ def test_shipped_config_has_no_feature_distance_against_itself():
             rows = adapter_report._adapter_feature_rows(relpath, document, document)
             assert [row for row in rows
                     if row.verdict != adapter_report.ADAPTER_FEATURE_SAME] == [], relpath
+
+
+# ── 세트 수용: 앞 파일의 설정 반영이 다시 쓴 설정 파일 (T-1068) ────────────────────────────────
+
+
+def _two_settings_adopter(pm_config, tmp_path) -> Path:
+    """claude·codex 설치 홈 — 두 설정 파일이 상류와 다르고 어댑터 설정 기록이 지금 내용을 증언하며(무편집),
+    local.conf 압축 비율이 설치 때와 달라 반영이 두 파일의 관리 키를 다시 쓴다."""
+    from pm_engine.cli import import_cmd
+
+    dest = tmp_path / "adopter"
+    assert import_cmd.main(pm_paths.home_at(pm_config.REPO),
+                           ["--new", str(dest), "--harness", "claude,codex", "--name", "p"]) == 0
+    record_path = dest / ".project_manager" / "adapter_baseline.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    for relpath, marker in ((_SETTINGS_REL, None), (".codex/config.toml", "# 옛 상류 판\n")):
+        path = dest / relpath
+        if marker is None:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            document["t1068OldUpstream"] = True
+            path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        else:
+            path.write_text(path.read_text(encoding="utf-8") + marker, encoding="utf-8")
+        record["files"][relpath]["sha256"] = adapter_baseline.content_sha256(path)
+    record_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    conf = dest / ".project_manager" / "local.conf"
+    kept = [line for line in conf.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("ctx.compact_at_pct=")]
+    conf.write_text("\n".join([*kept, "ctx.compact_at_pct=85"]) + "\n", encoding="utf-8")
+    statuses = {item.relpath: item.status for item in adapter_report.judge_adapter_configs(dest, pm_config.REPO)}
+    assert statuses[_SETTINGS_REL] == statuses[".codex/config.toml"] == "unedited", statuses
+    return dest
+
+
+def test_accept_all_takes_every_harness_settings_file_in_one_run(pm_config, tmp_path, capsys):
+    """세트 수용은 앞 파일의 설정 반영이 관리 키를 다시 쓴 다른 설정 파일도 같은 실행에서 받는다.
+
+    첫 파일 수용 뒤의 반영은 있는 하네스 설정 파일 전부의 관리 키를 쓴다. 목록을 낼 때의 판정 해시로 둘째
+    파일을 대조하면 같은 명령이 쓴 변경을 동시 편집으로 보아 "판정 뒤 파일이 바뀌었다" 로 멈췄다."""
+    dest = _two_settings_adopter(pm_config, tmp_path)
+
+    rc = config_adapter.cmd_sync_adapter_config(pm_paths.home_at(pm_config.REPO),
+        _accept_args(pm_config.REPO, accept_all=True), dest_root=dest)
+
+    out, err = capsys.readouterr()
+    assert rc == 0, err
+    assert "# 세트 수용 결과: 2/2 수용" in out, out
+    assert "판정 뒤 파일이 바뀌었다" not in err, err
+    assert "model_auto_compact_token_limit = 170000" in (dest / ".codex/config.toml").read_text(encoding="utf-8")
+    assert json.loads((dest / _SETTINGS_REL).read_text(encoding="utf-8"))["autoCompactWindow"] == 170000
+
+
+def test_accept_all_still_refuses_a_file_edited_after_the_listing(pm_config, tmp_path, capsys, monkeypatch):
+    """목록을 낸 뒤 다른 쪽이 편집한 설정 파일은 세트 수용이 덮지 않는다 — 동시 편집 판정은 그대로다."""
+    dest = _two_settings_adopter(pm_config, tmp_path)
+    codex = dest / ".codex/config.toml"
+    original = adapter_accept.accept_adapter_config
+
+    def edit_codex_after_first(dest_root, source_root, relpath, **kwargs):
+        result = original(dest_root, source_root, relpath, **kwargs)
+        if relpath == _SETTINGS_REL:
+            codex.write_text(codex.read_text(encoding="utf-8") + "# 채택자 편집\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(adapter_accept, "accept_adapter_config", edit_codex_after_first)
+
+    rc = config_adapter.cmd_sync_adapter_config(pm_paths.home_at(pm_config.REPO),
+        _accept_args(pm_config.REPO, accept_all=True), dest_root=dest)
+
+    out, err = capsys.readouterr()
+    assert rc == 1, out
+    assert "# 세트 수용 결과: 1/2 수용 · 1 실패/거부" in out, out
+    assert ".codex/config.toml · raced" in err, err
+    assert "# 채택자 편집\n" in codex.read_text(encoding="utf-8")

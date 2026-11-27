@@ -60,7 +60,7 @@ def _hermetic_opencode_models(pm_import, monkeypatch):
     `_real_models_runner` 를 (False, []) 로 고정 — opencode 설치 환경서도 fill 테스트가 hermetic
     (미설치 동치 = 모델 토큰 TODO 대체 동작, fill 단계는 모델 토큰과 무관).
     """
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
 
 
 # ── stub runner (실 바이너리 미호출 — 토큰 0) ───────────────────────────────
@@ -1082,12 +1082,12 @@ def test_resolve_opencode_model_real_runner_gets_the_opencode_source(render_home
     agent.write_text(f"model: {OPENCODE_MODEL_TOKEN}\n", encoding="utf-8")
     seen = []
 
-    def real_like(source):
-        seen.append(tuple(source.command))
+    def real_like(source, root):
+        seen.append((tuple(source.command), Path(root)))
         return True, ["ollama/x"]
 
     monkeypatch.setattr(import_fill, "_real_models_runner", real_like)
     result = import_fill.resolve_opencode_model(render_home,
         tmp_path, {Path(".opencode/agents/pm.md")}, model_arg="ollama/x")
     assert result.path == "flag"
-    assert seen == [("opencode", "api", "GET", "/api/model", "--standalone")]
+    assert seen == [(("opencode", "api", "GET", "/api/model", "--standalone"), tmp_path)]

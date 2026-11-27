@@ -72,7 +72,7 @@ def pm_import():
 @pytest.fixture(autouse=True)
 def _hermetic_opencode_models(pm_import, monkeypatch):
     """실 opencode 모델 목록 조회 미호출 고정(미설치 동치·hermetic)."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
 
 
 def _live_instance(pm_import, dest: Path, harness: str = "claude") -> Path:
