@@ -6853,7 +6853,7 @@ def test_fresh_adopter_card_model_follows_delegate_conf_across_updates(
     → local.conf 에 sonnet/haiku 기록 → pm-update 초회·일치 두 실행 모두 그 값으로 렌더 →
     delegate_channel_guard 경고 0.
     """
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "claude")
     card = dest / ".claude" / "agents" / "developer.md"
@@ -6922,7 +6922,7 @@ def test_added_harness_agent_card_model_follows_delegate_conf_after_absorb(
     안 잡히는 놓치는 곳이라 추가 하네스 구성으로 직접 태운다: dry-run `[render]` 예고 → apply 값 일치 →
     재실행 변경 0(멱등).
     """
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     monkeypatch.setattr(upstream_git, "read_upstream_rev", lambda *a, **k: None)
     dest = tmp_path / "added-harness-adopter"
     _import_adopter(dest, "codex")
@@ -6966,7 +6966,7 @@ def test_unused_profile_card_is_neutralized_not_filled(pm_update, tmp_path, monk
     codex host 인데 developer 를 claude 로 위임하는 구성: `.codex/agents/developer-hard.toml` 은
     이번 설치 구성에서 스폰되지 않으므로 claude 용 모델을 박으면 카드가 conf 와 어긋난 사실을 감춘다.
     렌더는 실패하지 않는다 — 미해소가 update rc 를 바꾸지 않는다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     monkeypatch.setattr(upstream_git, "read_upstream_rev", lambda *a, **k: None)
     dest = tmp_path / "unused-profile"
     _import_adopter(dest, "codex")
@@ -7032,7 +7032,7 @@ def test_update_changes_nothing_when_the_moved_ctx_keys_fail_the_value_check(pm_
     코드·훅 포함)이 같고, 문구가 고칠 키·조건·옛 키 이름을 알린다."""
     from _manager_home import tree_snapshot
 
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "claude,codex")
     conf = dest / ".project_manager" / "local.conf"
@@ -7058,7 +7058,7 @@ def test_update_stops_before_moving_v100_default_ctx_keys(pm_update, tmp_path, m
     옮기기 전에 rc 1 로 멈추고 실행 전후 홈의 파일이 같으며, 문구가 옛 이름 키와 새 이름을 짚는다."""
     from _manager_home import tree_snapshot
 
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "claude")
     conf = dest / ".project_manager" / "local.conf"
@@ -7081,7 +7081,7 @@ def test_update_migrates_ctx_keys_then_applies(pm_update, tmp_path, monkeypatch)
     rc 1 이고 설정 파일은 그대로다."""
     import tomllib
 
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "claude,codex")
     conf = dest / ".project_manager" / "local.conf"
@@ -7133,7 +7133,7 @@ def test_update_applies_limits_to_global_opencode_models(pm_update, tmp_path, mo
     전역 폴더는 opencode 2.x 와 같이 `OPENCODE_CONFIG_DIR` 이 있으면 그 폴더 하나다 — 그때
     `$XDG_CONFIG_HOME/opencode` 와 HOME 아래 `.config/opencode` 의 설정은 대상이 아니다. 전역 파일은
     읽기만 하고, dry-run 은 프로젝트 파일을 바꾸지 않는다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "opencode")
     xdg = tmp_path / "xdg"
@@ -7544,7 +7544,7 @@ def test_update_moves_removed_stall_watchdog_plugin_out_of_an_opencode_install(t
     """지운 stall-watchdog 플러그인의 두 파일이 남은 opencode 설치본은 갱신 한 번으로 두 파일을 잃는다.
 
     손으로 고친 사본도 옮긴다. 원래 바이트는 백업 폴더(`.pm_import_backups/<날짜>/`)에 남고 나머지 플러그인은 그대로다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "opencode")
     for rel in _STALL_WATCHDOG_FILES:
@@ -7566,7 +7566,7 @@ def test_update_moves_retired_opencode_gitignore_out_of_an_opencode_install(tmp_
     """opencode 1.x 산출물 무시 규칙(`.opencode/.gitignore`)이 남은 설치본은 갱신 한 번으로 그 파일을 잃는다.
 
     원래 바이트는 백업 폴더(`.pm_import_backups/<날짜>/`)에 남는다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "opencode")
     rel = ".opencode/.gitignore"
@@ -7588,7 +7588,7 @@ def test_update_moves_removed_safe_write_files_out_of_an_opencode_install(tmp_pa
     """지운 쓰기 가드(safe-write)의 진입·본체 두 파일이 남은 opencode 설치본은 갱신 한 번으로 두 파일을 잃는다.
 
     원래 바이트는 백업 폴더(`.pm_import_backups/<날짜>/`)에 남고 나머지 플러그인과 core 는 그대로다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "opencode")
     for rel in _SAFE_WRITE_FILES:
@@ -8069,7 +8069,7 @@ def test_added_harness_block_is_rebuilt_from_the_shipped_manifest(
     """추가 하네스 구획은 갱신마다 그 판의 출하 manifest 에서 다시 만든다 — 이름 바뀐 렌더 행이 생긴다."""
     from _manager_home import make_committed_source
     from pm_engine.infra import install_source
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     source = make_committed_source(tmp_path / "source")
     dest = tmp_path / "adopter"
     _import_adopter(dest)
@@ -8103,7 +8103,7 @@ def test_added_harness_block_is_rebuilt_from_the_shipped_manifest(
 def test_completion_moves_old_notation_left_by_an_old_transfer(tmp_path, monkeypatch, capsys):
     """옛 갱신기가 전달만 한 사본 — 완료 프로세스가 옛 구획 표시와 옛 키 이름을 옮긴다."""
     from _manager_home import make_committed_source
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     source = make_committed_source(tmp_path / "source")
     dest = tmp_path / "adopter"
     _import_adopter(dest)
@@ -8174,7 +8174,7 @@ def test_a_variant_named_by_source_but_missing_upstream_stops_before_planning(
         pm_update, tmp_path, monkeypatch, capsys):
     """사본 행이 `@source` 로 가리킨 판의 출하 manifest 가 상류에 없으면 계획 전에 rc 1 이고 사본은 그대로다."""
     from _manager_home import _git, make_committed_source
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     complete = make_committed_source(tmp_path / "complete")
     stripped = tmp_path / "stripped"
     _git("clone", "--quiet", "--no-hardlinks", str(complete), str(stripped))

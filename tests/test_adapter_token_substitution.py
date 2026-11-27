@@ -127,7 +127,7 @@ def imported(pm_import, tmp_path_factory):
         install_known_ctx_io(patch)
         # 실제 opencode 모델 목록 조회를 띄우지 않는다. 띄우면 opencode 가 스위트가 격리한 전역 설정 폴더에
         # `opencode.jsonc` 를 만들어, 같은 작업자에서 뒤에 도는 격리 확인 시험이 실패한다.
-        patch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+        patch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
         for harness in HARNESS_ADAPTER_DIRS:
             dest = root / f"adopter-{harness}"
             _import_new(pm_import, dest, harness)
@@ -399,4 +399,4 @@ def test_substitution_scope_stays_copied_relpaths(pm_import, tmp_path):
 @pytest.fixture(autouse=True)
 def _stub_install_model_listing(monkeypatch):
     """공유 package의 조회 대역을 테스트마다 복원한다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))

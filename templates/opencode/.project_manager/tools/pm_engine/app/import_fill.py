@@ -110,8 +110,10 @@ class ModelResolveResult:
                 f"model={self.model!r}, changed={self.changed!r})")
 
 
-def _real_models_runner(source) -> tuple[bool, list[str]]:
-    """설치 대조·콘솔 `[m]` 용 모델 목록 — `contract.model_listing` 을 감싼다. 반환: (성공 여부, 모델 목록).
+def _real_models_runner(source, root: Path) -> tuple[bool, list[str]]:
+    """설치 대조·콘솔 `[m]` 용 모델 목록 — `contract.model_listing` 을 `root` 폴더에서 감싼다. 반환: (성공 여부, 모델 목록).
+
+    `root` 는 설치 대상(콘솔은 그 홈)이다. 조회는 그 폴더의 프로젝트 설정을 읽으므로 명령을 실행한 폴더를 쓰지 않는다.
 
     조회 실행·판독·시간 상한의 주인은 `contract` 하나다(이 함수에 조회 코드 0). 조회 실패
     (`HarnessContractError` — PATH 부재·rc·timeout·판독 실패·모델 0개)는 그 사유를 stderr 한 줄로 남기고
@@ -119,7 +121,7 @@ def _real_models_runner(source) -> tuple[bool, list[str]]:
     예외는 잡지 않는다.
     """
     try:
-        listing = contract.model_listing(source, cwd=Path.cwd(), env=dict(os.environ))
+        listing = contract.model_listing(source, cwd=Path(root), env=dict(os.environ))
     except contract.HarnessContractError as exc:
         print(f"{exc} — 모델 자동해소 skip", file=sys.stderr)
         return False, []
@@ -310,7 +312,7 @@ def resolve_opencode_model(
                                   note="opencode 모델 토큰 미잔존 — 해소 단계 비활성(claude-only).")
 
     runner = models_runner if models_runner is not None else (
-        lambda: _real_models_runner(contract.MODEL_SOURCE[install_rules.OPENCODE_MODEL_SOURCE_HARNESS]))
+        lambda: _real_models_runner(contract.MODEL_SOURCE[install_rules.OPENCODE_MODEL_SOURCE_HARNESS], dest_root))
     stream = stdin if stdin is not None else sys.stdin
     is_tty = bool(getattr(stream, "isatty", lambda: False)())
 

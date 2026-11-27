@@ -812,7 +812,7 @@ class _FakePmImport:
         self._installed = set(installed)
         self.queried = 0
         monkeypatch.setattr(import_fill, "_harness_binary_available", self._harness_binary_available)
-        monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: self._real_models_runner(source))
+        monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: self._real_models_runner(source))
 
     def _harness_binary_available(self, harness):
         return harness in self._installed
@@ -916,6 +916,34 @@ def test_model_guidance_handles_no_installed_harness(pc, capsys, monkeypatch):
     out = capsys.readouterr().out
 
     assert "설치된 하네스 없음" in out
+
+
+def test_model_guidance_lists_models_in_the_home_folder(pc, capsys, monkeypatch, tmp_path):
+    """콘솔 `[m]` 의 opencode 모델 목록은 명령을 실행한 폴더가 아니라 홈 폴더에서 조회한다.
+
+    전에는 `Path.cwd()` 에서 조회해, 다른 프로젝트 폴더에서 콘솔을 열면 그 폴더의 opencode 프로젝트 설정
+    (provider·모델·플러그인)이 목록에 섞였다."""
+    from types import SimpleNamespace
+
+    from pm_engine.infra.harness import contract
+
+    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda harness: harness == "opencode")
+    seen = []
+
+    def model_listing(source, *, cwd, env):
+        seen.append(Path(cwd))
+        return SimpleNamespace(models=("provider/real-a",), variants=None)
+
+    monkeypatch.setattr(contract, "model_listing", model_listing)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    home = pm_paths.home_at(pc.REPO)
+
+    config_models._print_delegate_model_guidance(home, conf={})
+
+    assert seen == [Path(home.root)]
+    assert "provider/real-a" in capsys.readouterr().out
 
 
 def test_alias_members_parses_comma_list_and_ignores_blanks(pc):

@@ -91,7 +91,7 @@ def _print_delegate_model_guidance(
         if source.kind != "live":
             continue
         runner = import_fill._real_models_runner
-        ok, models = runner(source)
+        ok, models = runner(source, home.root)
         if not ok or not models:
             print(
                 "      ⚠ 목록 조회 실패 — 위 형식 안내로 수준을 낮춘다(사유는 위 stderr 한 줄). "

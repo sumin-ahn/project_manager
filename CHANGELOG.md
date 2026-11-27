@@ -46,6 +46,9 @@
 - 풀 슬롯의 pre-commit 훅이 브랜치 없는 HEAD 에서의 커밋을 거부한다. 그 커밋은 뒤의 `task branch`·`switch`·슬롯 제거 때 어느 브랜치에도 남지 않았다. 사용자 명시 OK(`PM_ALLOW_PROTECTED_COMMIT=1`)면 통과한다. 훅은 갱신으로 다시 설치된다.
 - 릴리즈에 붙는 Linux 용 관리자 실행 파일(`pm-manager-linux-x86_64`)의 빌드가 실패하던 것을 고쳤다. GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀌면서, 실행 파일에 싣는 시스템 PyGObject 가 빌드에 쓰는 Python 3.12 에서 열리지 않았다. 빌드 러너를 `ubuntu-24.04` 로 고정했다. v1.9.0 릴리즈에는 이 때문에 Linux 용 실행 파일이 빠져 있다.
 - Windows 에서 보호 브랜치 pre-push 훅이 안내 문구 세 곳(`pm-config repo protected <이름> <목록>` 두 곳, `pm-config verify <이름>`)과 self-test 우회 감사 기록의 `repo=` 칸에 저장소 이름 대신 훅 폴더의 전체 경로를 내던 것을 고쳤다. Windows 의 git 은 `core.hooksPath`(역슬래시 경로) 뒤에 `/pre-push` 를 붙여 훅을 부르는데 훅이 `/` 만 구분자로 봤다. 통과·거부 판정은 바뀌지 않는다. 이미 설치된 훅은 다음 갱신의 끝 단계가 다시 쓴다.
+- `pm-config sync-adapter-config --accept-all` 이 하네스 설정 파일 둘 이상을 받을 때 첫 실행이 둘째 파일부터 "판정 뒤 파일이 바뀌었다"(`raced`)로 rc 1 이던 것을 고쳤다. local.conf 의 압축 비율이나 모델 한도가 설치 때와 달라지면, 첫 파일을 받은 뒤의 설정 반영이 다른 설정 파일의 관리 키도 다시 썼고 세트 수용은 그 파일을 목록 때 판정으로 대조했다. 이제 파일마다 자기 차례에 판정을 다시 받아, 그 파일이 편집되지 않았을 때(무편집이거나 반영으로 상류와 같아졌을 때)만 받는다. 목록을 낸 뒤 다른 쪽이 편집한 파일은 지금처럼 덮지 않는다.
+- 설치(`pm-import`)·하네스 추가의 opencode 모델 목록 조회와 설정 콘솔 `[m]` 의 모델 안내가 명령을 실행한 폴더에서 opencode 를 띄우던 것을 고쳤다. 그 폴더(와 위 폴더)에 다른 프로젝트의 opencode 설정이 있으면 그 provider·모델·플러그인이 조회에 섞였다. 이제 설치 대상 폴더(콘솔은 그 홈)에서 조회한다.
+- 지적 0건 리뷰 라운드의 PM 판정 블록이 목록 꼴(`dispositions`)이면 `pm_delegate.py review disposition-template` 이 "이미 finding-zero 판정됨" 으로 막고, 미판정 거부는 다시 같은 명령을 가리켜 안내가 돌던 것을 고쳤다. 이제 빈 양식 명령이 그 블록을 지우고 다시 실행해 `finding_zero` 판정 블록을 넣으라고 알린다(`malformed`). 목록 꼴 블록은 지금처럼 판정으로 세지 않는다.
 
 ### 업그레이드 노트
 

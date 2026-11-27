@@ -692,6 +692,28 @@ def test_finding_zero_requires_cross_checked_pass_and_compact_pm_acceptance(pd):
     assert review_contract.render_pm_review_accepted("T-0684", review_accepted) == ""
 
 
+def test_a_list_form_judgment_on_a_finding_zero_round_points_to_the_finding_zero_form(pd):
+    """지적 0건 리뷰 라운드에 목록 꼴 판정 블록(`dispositions: []`)이 있으면 판정 범위는 그 라운드를 미판정으로 보고,
+    빈 양식은 "이미 finding-zero 판정됨" 대신 그 블록을 finding_zero 꼴로 바꾸라고 알린다.
+
+    전에는 미판정 거부가 가리킨 빈 양식 명령이 "이미 finding-zero 판정됨" 으로 막고 같은 명령을 다시 가리켜, 묶음
+    수정 준비(`review accepted --cluster`·`ticket prepare --cluster --role developer`)를 엔진 안내로는 풀 수 없었다."""
+    zero = _review_section(
+        {"version": BLOCK_VERSION, "findings": [], "confirmations": []}, pass_zero=True,
+    )
+    listed = zero + _disposition(1, [])
+    with pytest.raises(review_form.PMReviewError) as caught:
+        _accepted(pd, listed)
+    assert caught.value.code == "pending"
+    with pytest.raises(review_form.PMReviewError) as caught:
+        review_contract.render_pm_review_disposition_template(listed.spec, listed.rounds(pd))
+    assert caught.value.code == "malformed"
+    assert "목록 꼴" in str(caught.value) and "finding_zero" in str(caught.value)
+    accepted = zero + _disposition(1, zero=True)
+    with pytest.raises(review_form.PMReviewError, match="이미 finding-zero 판정됨"):
+        review_contract.render_pm_review_disposition_template(accepted.spec, accepted.rounds(pd))
+
+
 def test_design_acceptance_without_authority_reference_is_decision_required(pd):
     ticket = _review_section({
         "version": BLOCK_VERSION,

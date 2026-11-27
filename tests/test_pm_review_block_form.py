@@ -576,6 +576,39 @@ def test_disposition_template_cli_and_pending_error_prescribe_same_command(
     assert "disposition-template --ticket T-0700" in error
 
 
+
+def test_list_form_block_on_a_finding_zero_round_cli_names_the_pm_block(
+    pd, tmp_path, monkeypatch, capsys,
+):
+    """지적 0건 라운드에 목록 꼴 판정 블록이 있으면 빈 양식 CLI 의 해결 문구도 명세의 PM 판정 블록을 가리킨다.
+
+    전에는 `malformed` 공통 해결 문구가 "reviewer 형식을 … 보정" 이라, 정상이고 돌려받은 뒤 고치지 않는 리뷰
+    라운드를 고치라고 안내했다."""
+    zero_round = _reviewer_round(pd, {"version": 1, "findings": [], "confirmations": []})
+    spec = (
+        f"```{review_form.PM_REVIEW_DISPOSITION_BLOCK}\n"
+        + json.dumps({
+            "version": review_form.PM_REVIEW_DISPOSITION_VERSION,
+            "reviewer_role": "code-reviewer",
+            "reviewer_ordinal": 1,
+            "dispositions": [],
+        }, ensure_ascii=False, separators=(",", ":"))
+        + "\n```\n"
+    )
+    tickets_dir = tmp_path / ".project_manager" / "wiki" / "tickets"
+    _materialize(pd, spec, [zero_round], tickets_dir, "T-0700")
+    monkeypatch.setattr(pm_paths, "resolve_pm_home_for_repo", lambda _repo: tmp_path)
+
+    assert pd.main([
+        "review", "disposition-template", "--ticket", "T-0700",
+        "--reviewer-role", "code-reviewer", "--ordinal", "1",
+    ]) == 1
+    error = capsys.readouterr().err
+    assert "malformed" in error
+    assert "목록 꼴" in error
+    assert "명세의 PM 판정 블록" in error
+    assert "reviewer 형식을" not in error
+
 def test_schema_literal_guard_derives_tokens_from_parser_constants(pd, monkeypatch):
     monkeypatch.setattr(
         review_form, "PM_REVIEW_FINDING_KEYS", (*review_form.PM_REVIEW_FINDING_KEYS, "impact-probe"),

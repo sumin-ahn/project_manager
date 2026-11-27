@@ -202,7 +202,7 @@ def _hermetic_opencode_models(request, pm_import, monkeypatch):
     """
     if request.function.__name__.startswith("test_real_models_runner"):
         return
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
 
 
 def _consumption_time_token_owners(pm_import) -> dict[str, frozenset]:
@@ -3986,27 +3986,50 @@ class _ListingRelay:
         return self.result
 
 
-def test_real_models_runner_turns_a_lookup_failure_into_a_skip_line(pm_import, monkeypatch, capsys):
+def test_real_models_runner_turns_a_lookup_failure_into_a_skip_line(pm_import, monkeypatch, capsys, tmp_path):
     """조회 실패는 설치를 깨지 않는다 — (False, []) 와 사유 한 줄(`… — 모델 자동해소 skip`)."""
     relay = _ListingRelay(failure="opencode 실행 파일 PATH 부재 — 확인할 수 없다")
     monkeypatch.setattr(contract, "model_listing", relay.model_listing)
 
-    assert import_fill._real_models_runner("source-row") == (False, [])
+    assert import_fill._real_models_runner("source-row", tmp_path) == (False, [])
     err = capsys.readouterr().err
     assert err == "opencode 실행 파일 PATH 부재 — 확인할 수 없다 — 모델 자동해소 skip\n"
     assert relay.seen[0][0] == "source-row"
-    assert relay.seen[0][1] == Path.cwd() and relay.seen[0][2] == dict(os.environ)
+    assert relay.seen[0][1] == tmp_path and relay.seen[0][2] == dict(os.environ)
 
 
-def test_real_models_runner_returns_the_listed_models(pm_import, monkeypatch, capsys):
+def test_real_models_runner_returns_the_listed_models(pm_import, monkeypatch, capsys, tmp_path):
     """조회 성공은 (True, 모델 목록) 이고 stderr 는 조용하다."""
     relay = _ListingRelay(result=SimpleNamespace(
         models=("ollama/gemma4:26b", "opencode/big-pickle"), variants=None))
     monkeypatch.setattr(contract, "model_listing", relay.model_listing)
 
-    assert import_fill._real_models_runner("source-row") == (
+    assert import_fill._real_models_runner("source-row", tmp_path) == (
         True, ["ollama/gemma4:26b", "opencode/big-pickle"])
     assert capsys.readouterr().err == ""
+
+
+def test_real_models_runner_lists_models_in_the_install_target_not_the_calling_folder(
+        render_home, pm_import, monkeypatch, tmp_path):
+    """설치의 모델 조회는 설치 대상 폴더에서 opencode 를 띄운다 — 설치 명령을 실행한 폴더가 아니다.
+
+    실행한 폴더에서 띄우면 opencode 가 그 폴더(와 위 폴더)의 프로젝트 설정·플러그인을 읽어, 설치 대상이 아닌
+    프로젝트의 모델이 목록에 섞이고 그 플러그인이 설치 중에 실행된다."""
+    relay = _ListingRelay(result=SimpleNamespace(models=("ollama/x",), variants=None))
+    monkeypatch.setattr(contract, "model_listing", relay.model_listing)
+    dest = tmp_path / "dest"
+    agent = dest / ".opencode" / "agents" / "pm.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text(f"model: {OPENCODE_MODEL_TOKEN}\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    result = import_fill.resolve_opencode_model(
+        render_home, dest, {Path(".opencode/agents/pm.md")}, model_arg="ollama/x")
+
+    assert result.path == "flag"
+    assert [Path(cwd) for _source, cwd, _env in relay.seen] == [dest]
 
 
 def test_main_opencode_flag_end_to_end(pm_import, tmp_path):

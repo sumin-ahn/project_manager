@@ -364,7 +364,10 @@ def _pm_review_prescription(
             "라운드 순번이 깨졌다 — `tickets/rounds/<ticket>/` 의 빠진 순번을 board git "
             "이력에서 복원하라(라운드 파일은 돌려받은 뒤 불변이다)"
         ),
-        "malformed": "reviewer 형식을 versioned block 계약에 맞춰 보정한 뒤 다시 판정하세요",
+        "malformed": (
+            "오류 문구가 가리키는 블록(리뷰 라운드의 pm-review-v1 블록 또는 명세의 PM 판정 블록)을 "
+            "versioned block 계약에 맞춰 보정한 뒤 다시 판정하세요"
+        ),
         "pending": (
             "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: "
             "`python3 .project_manager/tools/pm_delegate.py review "

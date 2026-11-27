@@ -2820,4 +2820,4 @@ def test_handoff_guides_name_task_trigger():
 @pytest.fixture(autouse=True)
 def _stub_install_model_listing(monkeypatch):
     """공유 package의 조회 대역을 테스트마다 복원한다."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source=None: (False, []))
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
