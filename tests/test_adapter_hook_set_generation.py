@@ -2349,3 +2349,30 @@ def test_accept_all_still_refuses_a_file_edited_after_the_listing(pm_config, tmp
     assert "# 세트 수용 결과: 1/2 수용 · 1 실패/거부" in out, out
     assert ".codex/config.toml · raced" in err, err
     assert "# 채택자 편집\n" in codex.read_text(encoding="utf-8")
+
+
+def test_accept_all_counts_a_settings_file_the_reflection_brought_back_to_upstream(pm_config, tmp_path, capsys):
+    """반영이 뒤 차례 설정 파일의 관리 키를 template 값으로 되돌려 그 파일이 상류와 같아져도 세트 수용은 받는다.
+
+    압축 비율 85 로 받은 뒤 template 값 90 으로 되돌리면 첫 파일 수용 뒤의 반영이 `config.toml` 을 상류와 같게
+    쓴다. 다시 받은 판정이 무편집이 아니라 "상류와 같음" 이라 전에는 그 파일을 `raced` 로 세어 rc 1 이었다."""
+    dest = _two_settings_adopter(pm_config, tmp_path)
+    home = pm_paths.home_at(pm_config.REPO)
+    assert config_adapter.cmd_sync_adapter_config(
+        home, _accept_args(pm_config.REPO, accept_all=True), dest_root=dest) == 0
+    conf = dest / ".project_manager" / "local.conf"
+    kept = [line for line in conf.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("ctx.compact_at_pct=")]
+    conf.write_text("\n".join([*kept, "ctx.compact_at_pct=90"]) + "\n", encoding="utf-8")
+    capsys.readouterr()
+
+    rc = config_adapter.cmd_sync_adapter_config(
+        home, _accept_args(pm_config.REPO, accept_all=True), dest_root=dest)
+
+    out, err = capsys.readouterr()
+    assert rc == 0, err
+    assert "# 세트 수용 결과: 2/2 수용" in out, out
+    assert "raced" not in err, err
+    statuses = {item.relpath: item.status
+                for item in adapter_report.judge_adapter_configs(dest, pm_config.REPO)}
+    assert statuses[".codex/config.toml"] == "in-sync", statuses
