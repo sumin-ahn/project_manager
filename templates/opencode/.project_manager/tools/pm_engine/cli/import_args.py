@@ -49,7 +49,7 @@ sed 로 못 채우는 **자유서술 placeholder** 채움(하니스 헤드리스
   - fill 실구동 조건: 하니스 실구동은 토큰·모델 비용 → 기본 OFF.
     **실호출은 환경변수 PM_IMPORT_LIVE_HARNESS=1 AND --fill auto 동시 충족 시만.** 둘 중 하나라도
     없으면 실 runner 를 호출하지 않는다(CI·기본 테스트는 stub). 회사 배포(claude code 없음)는
-    opencode 구동 경로 1급 — 혼합이면 등록 순서상 첫 가용 하네스를 택한다.
+    opencode 구동 경로 1급 — 혼합이면 등록 순서상 첫 하네스를 택한다.
 
 opt-in 실 e2e (CI 비포함 — 토큰·모델 비용 발생):
     1) 대상 하니스 바이너리 설치 확인 (@REGISTERED_FILL_BINARIES@ 중 선택한 것이 PATH 에 있어야 함).

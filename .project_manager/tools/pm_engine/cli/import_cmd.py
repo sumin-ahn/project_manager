@@ -83,7 +83,7 @@ def main(home, argv: list[str] | None = None) -> int:
         "--fill-harness",
         choices=install_rules.FILL_HARNESS_CHOICES,
         default=None,
-        help="fill 구동 하네스 (default: 선택 집합 중 등록 순서상 첫 가용 바이너리)",
+        help="fill 구동 하네스 (default: 선택 집합 중 등록 순서상 첫 하네스)",
     )
     ap.add_argument("--opencode-model", dest="opencode_model", metavar="PROVIDER/MODEL",
                     default=None,

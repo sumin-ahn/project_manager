@@ -199,3 +199,23 @@ def test_install_judgement_needs_one_commit_and_no_work_folder(tmp_path):
     assert any("opencode 없음" in p for p in _install_problems(dest, "opencode", head))
     (dest / "work").mkdir()
     assert any("작업 폴더" in p for p in _install_problems(dest, "claude", head))
+
+
+def test_install_judgement_catches_each_remaining_item(tmp_path):
+    """판정의 나머지 항목(설치 소스, .repos, 어댑터 파일 커밋과 커밋 안 된 변경, lint)도 어긋남을 하나씩 잡는다."""
+    dest = _import_adopter(tmp_path, "claude")
+    head = _run(["git", "-C", str(REPO), "rev-parse", "HEAD"], REPO).stdout.strip()
+    _baseline_adopter(dest)
+    assert _install_problems(dest, "claude", head) == []
+    assert any("upstream.rev" in p for p in _install_problems(dest, "claude", "0" * 40))
+    (dest / ".repos").mkdir()
+    assert any("작업 폴더" in p for p in _install_problems(dest, "claude", head))
+    (dest / ".repos").rmdir()
+    untracked = _run(["git", "-C", str(dest), "rm", "-q", "--cached", ".claude/settings.json"], dest)
+    assert untracked.returncode == 0, untracked.stderr
+    problems = _install_problems(dest, "claude", head)
+    assert any("어댑터 누락" in p for p in problems) and any("커밋 안 된 변경" in p for p in problems), problems
+    ticket = dest / ".project_manager" / "wiki" / "tickets" / "open" / "T-0001-x.md"
+    ticket.write_text("---\nid: T-0001\ntitle: x\nstatus: open\ndepends_on: [T-9999]\n---\n# T-0001\n",
+                      encoding="utf-8")
+    assert any("lint --blocking" in p for p in _install_problems(dest, "claude", head))

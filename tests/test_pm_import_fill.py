@@ -795,24 +795,9 @@ def test_mark_todos_scoped_to_copied_relpaths(pm_import, tmp_path):
 
 # ── MF1: 조합 + claude 부재 시 opencode 대체 동작 (회사 배포 1급 경로) ────────────
 
-def test_combination_falls_back_to_opencode_when_claude_absent(pm_import, monkeypatch):
-    """조합: claude 바이너리 부재 → opencode 대체 동작(회사 배포 claude code 없음)."""
-    # claude 는 PATH 에 없고 opencode 만 있는 상황 stub.
-    monkeypatch.setattr(import_fill, "_harness_binary_available",
-                        lambda h: h == "opencode")
-    assert import_fill._resolve_fill_harness(None, "claude,opencode") == "opencode", \
-        "조합 + claude 부재인데 opencode 로 대체하지 않음(회사 배포 1급 경로 깨짐)."
-
-
 def test_combination_prefers_claude_when_present(pm_import, monkeypatch):
     """조합: claude 바이너리 존재 → registry상 claude 우선."""
     monkeypatch.setattr(import_fill, "_harness_binary_available", lambda h: True)
-    assert import_fill._resolve_fill_harness(None, "claude,opencode") == "claude"
-
-
-def test_combination_all_absent_returns_first_for_check(pm_import, monkeypatch):
-    """조합의 바이너리가 모두 부재하면 첫 하네스를 반환해 상위 검사에 위임한다."""
-    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda h: False)
     assert import_fill._resolve_fill_harness(None, "claude,opencode") == "claude"
 
 
@@ -889,7 +874,7 @@ from pm_engine.cli import import_cmd
 from pm_engine.infra import install_source, pm_paths
 roots = install_source.resolve_template_roots(Path.cwd(), "all")
 print(json.dumps({"roots": [root.name for root in roots],
-                  "harness": import_fill._resolve_fill_harness(None, "all")}))
+                  "harness": list(import_fill.installed_harnesses())}))
 import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--help"])
 """
     result = subprocess.run(
@@ -901,27 +886,10 @@ import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--help"])
     data, help_output = result.stdout.split("\n", 1)
     resolved = json.loads(data)
     assert resolved["roots"][-1] == "fourth_tmpl"
-    assert resolved["harness"] == "fourth"
+    assert resolved["harness"] == ["fourth"]
     help_text = " ".join(help_output.split())
     assert "--fill-harness {claude,opencode,codex,fourth}" in help_text
     assert "`fourth`" in help_text
-
-
-def test_combination_runner_argv_uses_opencode_when_claude_absent(
-        pm_import, tmp_path, monkeypatch):
-    """end-to-end(stub): 조합 + claude 부재 → run_fill 이 opencode argv 로 조립한다."""
-    # opencode 어댑터 트리를 import 해 토큰이 잔존하게 한다(조합 대체 동작 시 opencode가 채울 대상).
-    dest = _make_imported_tree(pm_import, tmp_path, harness="opencode", name="BothFallback")
-    monkeypatch.setattr(import_fill, "_harness_binary_available",
-                        lambda h: h == "opencode")
-    resolved = import_fill._resolve_fill_harness(None, "claude,opencode")
-    assert resolved == "opencode"
-    stub = _StubRunner(ok=True, output='{"result": "ollama/gemma4:26b"}')
-    import_fill.run_fill(dest, resolved, live=False, runner=stub)
-    assert len(stub.calls) == 1
-    argv, _ = stub.calls[0]
-    assert argv[0] == "opencode" and argv[1] == "run", \
-        "조합 대체 동작인데 opencode runner argv 로 조립되지 않음."
 
 
 # ── MF2: --dry-run + --fill auto → fill 계획 출력 (실호출·파일변경 없음) ────────

@@ -1186,10 +1186,9 @@ def _resolve_fill_harness(
     fill_harness_arg: str | None,
     harness: str | tuple[str, ...] | list[str],
 ) -> str:
-    """fill 구동 하네스 결정. 명시값 우선, 없으면 선택 집합의 첫 가용 하네스를 쓴다.
+    """fill 구동 하네스 결정. 명시값 우선, 없으면 선택 집합의 registry 순서 첫 하네스를 쓴다.
 
-    registry 정규 순서가 결정적 우선순위다(현재 claude→opencode→codex). 선택된 바이너리가 모두
-    없으면 첫 하네스를 그대로 반환해 상위 opt-in 통과 조건/manual 대체 동작이 명확히 진단하게 한다.
+    설치 CLI 는 선택한 하네스의 실행 파일이 모두 PATH 에 있을 때만 여기까지 온다(`import_cmd` 앞 검사).
     """
     if fill_harness_arg:
         return fill_harness_arg
@@ -1198,11 +1197,6 @@ def _resolve_fill_harness(
         if isinstance(harness, str)
         else tuple(harness)
     )
-    if len(selected) == 1:
-        return selected[0]
-    for candidate in selected:
-        if _harness_binary_available(candidate):
-            return candidate
     return selected[0]
 
 
