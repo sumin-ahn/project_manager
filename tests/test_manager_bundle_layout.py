@@ -17,6 +17,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -188,16 +189,18 @@ def test_the_spec_reads_the_hidden_imports_instead_of_naming_modules():
     assert "tomllib" not in text and build.IMPRINT_MODULE not in text
 
 
-# ── ④ 실행 파일 이름 ─────────────────────────────────────────────────────────
+# ── ④ 릴리즈 자산 이름 ───────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(("system", "machine", "expected"), [
-    ("Linux", "x86_64", "pm-manager-linux-x86_64"),
+    ("Linux", "x86_64", "pm-manager-linux-source.tar.gz"),
+    ("Linux", "aarch64", "pm-manager-linux-source.tar.gz"),
     ("Windows", "AMD64", "pm-manager-windows-x86_64.exe"),
     ("Darwin", "arm64", "pm-manager-macos-arm64"),
 ])
 def test_the_three_release_targets_are_named(system, machine, expected):
-    assert build.executable_filename(system=system, machine=machine) == expected
+    """Linux 는 아키텍처와 무관한 소스 묶음 하나, 그 밖은 실행 파일."""
+    assert build.asset_filename(system=system, machine=machine) == expected
 
 
 def test_the_windows_name_is_the_stem_plus_the_extension_pyinstaller_adds():
@@ -209,7 +212,8 @@ def test_the_windows_name_is_the_stem_plus_the_extension_pyinstaller_adds():
 
 @pytest.mark.parametrize(("system", "machine"), [
     ("Plan9", "x86_64"),
-    ("Linux", "riscv64"),
+    ("Windows", "riscv64"),
+    ("Linux", "x86_64"),     # Linux 는 실행 파일을 만들지 않는다(소스 묶음).
 ])
 def test_an_unknown_target_is_not_given_a_made_up_name(system, machine):
     with pytest.raises(ValueError):
@@ -280,7 +284,7 @@ def test_the_imprint_module_carries_the_build_checkout_upstream_and_nothing_else
 @pytest.mark.parametrize("path", [
     "manager/_build_info.py",
     "manager/ui/dist/index.html",
-    "dist/pm-manager-linux-x86_64",
+    "dist/pm-manager-linux-source.tar.gz",
 ])
 def test_build_products_stay_out_of_git(path):
     """빌드 산출은 릴리즈 절차가 만든다 — git 판정으로 잰다(문자열 대조 아님)."""
@@ -291,6 +295,93 @@ def test_build_products_stay_out_of_git(path):
 
     assert ignored.returncode == 0, f"{path} 가 ignore 대상이 아니다"
     assert tracked.returncode != 0, f"{path} 가 git 에 추적되고 있다"
+
+
+# ── ⑤-2 Linux 소스 묶음 (T-1067 AT-002) ─────────────────────────────────────
+
+_BUNDLE_UPSTREAM = "https://fixed.example.invalid/x/source.git"
+_FAKE_LICENSE = "pywebview-0.0.dist-info/licenses/LICENSE"
+
+
+def _git(repo: Path, *argv: str) -> str:
+    completed = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *argv],
+        cwd=str(repo), capture_output=True, text=True, encoding="utf-8", check=True)
+    return completed.stdout
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def build_checkout(tmp_path) -> Path:
+    """빌드 checkout 하나 — 실행 스크립트(100755)와 관리자 패키지가 커밋돼 있고, 화면 산출물과
+    개발 잔재(`node_modules`·`__pycache__`)는 git 밖(ignored)에 있다."""
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _write(repo / ".gitignore", "__pycache__/\nmanager/ui/node_modules/\nmanager/ui/dist/\n")
+    _write(repo / "pm-manager.sh", "#!/bin/sh\nexit 0\n")
+    _write(repo / "manager" / "__init__.py", "")
+    _write(repo / "manager" / "requirements.txt", "pywebview>=5.3\n")
+    _git(repo, "add", "-A")
+    _git(repo, "update-index", "--chmod=+x", "pm-manager.sh")
+    _git(repo, "commit", "-q", "-m", "checkout")
+    _write(repo / "manager" / "ui" / "dist" / "index.html", "<html></html>")
+    _write(repo / "manager" / "ui" / "node_modules" / "left.js", "")
+    _write(repo / "manager" / "__pycache__" / "left.cpython-312.pyc", "")
+    return repo
+
+
+def _fake_pip(calls: list[list[str]]):
+    """`pip install --target <폴더> …` 대역 — 받은 그대로 둘 패키지와 그 라이선스 파일을 만든다."""
+    def run_pip(arguments: list[str]) -> None:
+        calls.append(list(arguments))
+        target = Path(arguments[arguments.index("--target") + 1])
+        _write(target / "webview" / "__init__.py", "")
+        _write(target / "webview" / "__pycache__" / "__init__.cpython-312.pyc", "")
+        _write(target / _FAKE_LICENSE, "BSD-3-Clause")
+    return run_pip
+
+
+@git_required
+def test_the_linux_source_bundle_carries_the_tree_the_screen_the_vendored_webview_and_the_imprint(
+        build_checkout, tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(build, "run_pip", _fake_pip(calls))
+    status_before = _git(build_checkout, "status", "--porcelain", "--ignored")
+    archive = tmp_path / "dist" / build.asset_filename(system="Linux", machine="x86_64")
+
+    assert build.make_source_bundle(build_checkout, _BUNDLE_UPSTREAM, archive) == archive
+
+    top = build.asset_filename(system="Linux", machine="x86_64").removesuffix(".tar.gz")
+    with tarfile.open(archive) as bundle:
+        members = {member.name.rstrip("/"): member for member in bundle.getmembers()}
+        imprint = bundle.extractfile(members[f"{top}/manager/_build_info.py"]).read()
+    names = set(members)
+    assert all(name == top or name.startswith(f"{top}/") for name in names), sorted(names)
+    for relative in ("pm-manager.sh", "manager/__init__.py", "manager/ui/dist/index.html",
+                     "manager/_vendor/webview/__init__.py", f"manager/_vendor/{_FAKE_LICENSE}",
+                     "manager/_build_info.py"):
+        assert f"{top}/{relative}" in names, relative
+    assert members[f"{top}/pm-manager.sh"].mode == 0o755
+    assert [name for name in names
+            if {"node_modules", "__pycache__"} & set(name.split("/"))] == []
+    assert {(member.uid, member.gid) for member in members.values()} == {(0, 0)}
+    written: dict = {}
+    exec(imprint.decode("utf-8"), written)
+    assert written["UPSTREAM_URL"] == _BUNDLE_UPSTREAM
+
+    # pip 은 그 checkout 의 의존 목록을 바이트 코드 없이 받는다.
+    assert len(calls) == 1
+    assert calls[0][0] == "install" and "--no-compile" in calls[0]
+    assert Path(calls[0][calls[0].index("-r") + 1]) == build_checkout / "manager" / "requirements.txt"
+    # 작업 트리에는 각인도 함께 싣는 의존도 남지 않는다.
+    assert not (build_checkout / "manager" / "_build_info.py").exists()
+    assert not (build_checkout / "manager" / "_vendor").exists()
+    assert _git(build_checkout, "status", "--porcelain", "--ignored") == status_before
 
 
 def test_the_mapping_is_a_pure_function_of_the_root():
@@ -339,3 +430,36 @@ def test_the_smoke_run_goes_through_the_same_server_as_the_window():
 def test_the_python_regression_does_not_need_the_build_toolchain():
     """이 파일은 Node·PyInstaller 없이 돈다(불변식 4) — 규칙만 읽고 빌드는 부르지 않는다."""
     assert "PyInstaller" not in sys.modules
+
+
+def test_the_vendor_folder_comes_first_on_the_import_path():
+    """묶음이 함께 싣는 pywebview(`build.VENDOR_TREE`)가 시스템 것보다 먼저 쓰인다 — 관리자 패키지 초기화가 맨 앞에 둔다."""
+    completed = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import manager; print(sys.path[0])",
+         str(REPO_ROOT)],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+
+    assert completed.returncode == 0, completed.stderr
+    assert Path(completed.stdout.strip()) == REPO_ROOT / build.VENDOR_TREE
+
+
+_RUN_PIP_FAILURE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from manager import build
+argv = list(sys.argv)
+try:
+    build.run_pip(["install", "--no-index", "--target", sys.argv[2], "pm-t1067-no-such-package"])
+except SystemExit as stopped:
+    print("rc", stopped.code, "argv kept", sys.argv == argv)
+"""
+
+
+def test_run_pip_stops_with_the_pip_rc_and_puts_argv_back(tmp_path):
+    """pip 을 같은 프로세스에서 부른다 — 실패 rc 가 그대로 멈춤 rc 가 되고 `sys.argv` 는 되돌린다(네트워크 없음)."""
+    pytest.importorskip("pip")
+    completed = subprocess.run(
+        [sys.executable, "-c", _RUN_PIP_FAILURE, str(REPO_ROOT), str(tmp_path / "vendor")],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+
+    assert completed.stdout.strip().splitlines()[-1] == "rc 1 argv kept True", completed.stdout + completed.stderr

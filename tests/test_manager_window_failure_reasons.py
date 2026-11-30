@@ -91,11 +91,13 @@ def test_missing_renderer_prints_to_stdout_and_stops_with_rc_3(tmp_path):
     completed = _run_manager("--smoke", "--registry", str(tmp_path / "projects.json"),
                              extra_path=stub)
 
+    from manager import deps
+
     assert completed.returncode == 3, completed.stdout + completed.stderr
     assert completed.stdout.strip() != ""
     lines = completed.stdout.strip().splitlines()
-    assert "sudo apt install" in lines[1]
-    assert "sudo dnf install" in lines[2]
+    # 할 일 줄은 이 상자의 배포판 계열을 따른다(아는 계열은 그 설치 한 줄).
+    assert lines[1:] == list(deps.linux_install_lines()[1:])
 
 
 def test_the_three_window_open_reasons_do_not_print_to_stderr():

@@ -106,6 +106,7 @@ def test_the_build_log_survives_a_non_utf8_console():
         "    print('[build] 각인 확인', flush=True)\n"
         "    raise SystemExit(0)\n"
         "b.imprint_build_info = imprint\n"
+        "b.checkout_upstream_url = imprint  # Linux 빌드의 첫 단계(소스 묶음은 작업 트리에 각인하지 않는다)\n"
         "sys.exit(b.main())\n"
     )
     env = {**os.environ, "PYTHONIOENCODING": "cp1252"}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""관리자 실행 파일 하나를 만든다 — 각인 → 화면 빌드 → 화면 테스트 → PyInstaller.
+"""관리자 릴리즈 자산 하나를 만든다 — Windows·macOS 는 실행 파일, Linux 는 소스 묶음.
 
-    python3 manager/build.py        # 산출: dist/pm-manager-<os>-<arch>[.exe]
+    python3 manager/build.py        # 산출: dist/<asset_filename()>
 
-단계는 넷이고 순서가 있다:
+Windows·macOS 는 단계가 넷이고 순서가 있다:
 
 1. **각인** — 빌드 checkout 의 origin URL 을 `manager/_build_info.py`(git-ignored)에 쓴다. 이
    값이 새 프로젝트 적용(`pm_import.py --new --upstream …`)의 기본값이라, 각인 없이 만든 실행
@@ -13,18 +13,29 @@
 3. **화면 테스트**(`npm test`) — 실행 파일에 실을 화면을 먼저 재고 넣는다.
 4. **PyInstaller**(`manager/manager.spec`) — onefile 실행 파일 1개.
 
-번들에 실리는 트리와 실행 파일 이름은 이 파일의 순수 함수가 정한다(`manager.spec` 이 그것을
+Linux 는 실행 파일을 만들지 않는다. 실행 파일에 싣는 GTK·GLib 이 빌드한 배포판 판에 묶여 다른
+판에서 뜨지 않기 때문이다. 화면 빌드·화면 테스트 뒤 임시 폴더에서 소스 묶음
+`pm-manager-linux-source.tar.gz` 를 만든다(`make_source_bundle`): 빌드 checkout 의 `git archive
+HEAD` 트리(실행 스크립트 `pm-manager.sh` 포함) + 화면 산출물 + 함께 싣는 pywebview
+(`manager/_vendor/`) + 각인. 사용자는 풀어서 `pm-manager.sh` 로 배포판 Python 과 그 PyGObject·
+GTK·WebKit 으로 띄운다. 작업 트리에는 각인도 `_vendor/` 도 남지 않는다.
+
+번들에 실리는 트리와 자산 이름은 이 파일의 순수 함수가 정한다(`manager.spec` 이 그것을
 읽는다). 파이썬 인터프리터는 번들하지 않는다 — 프로젝트 사본과 `pm_import --new` 는 OS 기본
 인터프리터(또는 그 사본의 `runtime.py`)로 돈다.
 """
 from __future__ import annotations
 
 import ast
+import fnmatch
 import importlib.util
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +46,8 @@ BUILD_INFO_FILE = PACKAGE_ROOT / "_build_info.py"
 ENTRY_SCRIPT = PACKAGE_ROOT / "entrypoint.py"
 DIST_ROOT = REPO_ROOT / "dist"
 WORK_ROOT = REPO_ROOT / "build"
+# 창이 여는 화면 — 저장소에 없는 빌드 산출물(git-ignored)이라 번들·소스 묶음에 따로 싣는다.
+SCREEN_TREE = "manager/ui/dist"
 
 # 번들에 실리는 트리 — 여기 적힌 **소스 상대 경로가 곧 번들 상대 경로**다(경로 분기 0).
 # `.project_manager/tools/` 는 관리자가 in-process 로 읽는 엔진 사본, `templates/*` 는
@@ -44,7 +57,7 @@ BUNDLED_TREES = (
     "templates/claude_code",
     "templates/codex",
     "templates/opencode",
-    "manager/ui/dist",
+    SCREEN_TREE,
     "manager/assets",
 )
 # 번들에 실을 것이 아닌 개발 잔재 — 트리를 훑는 것은 PyInstaller 의 `Tree` 다.
@@ -55,9 +68,9 @@ IMPRINT_MODULE = "manager._build_info"
 
 EXECUTABLE_PREFIX = "pm-manager"
 WINDOWS_SUFFIX = ".exe"
-# `platform.system()` / `platform.machine()` → 산출 이름의 두 토막. 모르는 값은 이름을 지어내지
-# 않고 멈춘다(빌드 대상은 ubuntu x86_64 · windows x86_64 · macos arm64 셋이다).
-OS_TAGS = {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}
+# `platform.system()` / `platform.machine()` → 실행 파일 이름의 두 토막. 모르는 값은 이름을 지어내지
+# 않고 멈춘다(실행 파일 대상은 windows x86_64 · macos arm64 둘이다. Linux 는 소스 묶음이다).
+OS_TAGS = {"Windows": "windows", "Darwin": "macos"}
 ARCHITECTURE_TAGS = {
     "x86_64": "x86_64", "AMD64": "x86_64", "amd64": "x86_64",
     "arm64": "arm64", "aarch64": "arm64",
@@ -80,10 +93,30 @@ def executable_stem(*, system: str | None = None, machine: str | None = None) ->
 
 
 def executable_filename(*, system: str | None = None, machine: str | None = None) -> str:
-    """릴리즈 자산 이름 — Windows 만 `.exe` 가 붙는다(PyInstaller 가 붙이는 그 확장자)."""
+    """실행 파일 이름 — Windows 만 `.exe` 가 붙는다(PyInstaller 가 붙이는 그 확장자)."""
     system = platform.system() if system is None else system
     stem = executable_stem(system=system, machine=machine)
     return stem + WINDOWS_SUFFIX if system == "Windows" else stem
+
+
+# Linux 소스 묶음 — 압축 파일 이름에서 `.tar.gz` 를 뗀 값이 묶음 최상위 폴더 이름이다.
+LINUX_SOURCE_BUNDLE = f"{EXECUTABLE_PREFIX}-linux-source"
+LINUX_SOURCE_SUFFIX = ".tar.gz"
+# 함께 싣는 pywebview 와 그 의존의 자리(`manager/__init__.py` 의 `VENDOR_ROOT`)와 그 입력.
+VENDOR_TREE = "manager/_vendor"
+REQUIREMENTS_FILE = "manager/requirements.txt"
+# 묶음 안 모든 항목의 소유자 — `git archive` 가 쓰는 값과 같다.
+ARCHIVE_OWNER_ID = 0
+ARCHIVE_OWNER_NAME = "root"
+ARCHIVE_UMASK = "0022"
+
+
+def asset_filename(*, system: str | None = None, machine: str | None = None) -> str:
+    """릴리즈 자산 이름 — Linux 는 아키텍처와 무관한 소스 묶음, 그 밖은 실행 파일."""
+    system = platform.system() if system is None else system
+    if system == "Linux":
+        return LINUX_SOURCE_BUNDLE + LINUX_SOURCE_SUFFIX
+    return executable_filename(system=system, machine=machine)
 
 
 # 앱 아이콘 원본 — 창(Windows 는 ico, 그 밖은 png)·Windows 실행 파일(ico)·화면 탭(svg)이 같은 자리에서 가져간다.
@@ -184,8 +217,8 @@ def _engine_console():
     return console
 
 
-def imprint_build_info() -> Path:
-    """빌드 checkout 의 origin URL 을 각인한다.
+def checkout_upstream_url() -> str:
+    """빌드 checkout 의 origin URL — 각인할 값. 읽지 못하면 그 자리에서 멈춘다.
 
     엔진 package 는 관리자 패키지 초기화가 import 경로에 올린 번들 엔진 사본(`BUNDLED_TOOLS`)에서 읽는다."""
     if str(REPO_ROOT) not in sys.path:
@@ -197,8 +230,14 @@ def imprint_build_info() -> Path:
     if not upstream_url:
         raise SystemExit(
             f"[중단] 빌드 checkout 의 origin 을 읽지 못했다: {REPO_ROOT}\n"
-            "  각인 없이 만든 실행 파일은 새 프로젝트에 갱신 경로를 주지 못한다 "
-            "(번들이 풀린 임시 폴더가 upstream 으로 박힌다).")
+            "  각인 없이 만든 자산은 새 프로젝트에 갱신 경로를 주지 못한다 "
+            "(자산을 푼 폴더가 upstream 으로 박힌다).")
+    return upstream_url
+
+
+def imprint_build_info() -> Path:
+    """빌드 checkout 의 origin URL 을 작업 트리의 각인 파일에 쓴다(실행 파일 빌드용)."""
+    upstream_url = checkout_upstream_url()
     BUILD_INFO_FILE.write_text(build_info_source(upstream_url), encoding="utf-8")
     print(f"[build] 각인 {BUILD_INFO_FILE.name}: {upstream_url}", flush=True)
     return BUILD_INFO_FILE
@@ -220,6 +259,79 @@ def npm(*arguments: str) -> list[str]:
     return [executable, *arguments]
 
 
+def run_pip(arguments: list[str]) -> None:
+    """pip 을 **이 인터프리터 안에서** 부른다(`run_pyinstaller` 와 같은 이유) — 실패하면 그 rc 로 멈춘다.
+
+    pip 의 명령줄 진입점(`python -m pip`)을 그대로 돌리므로 결과는 그 명령과 같다. 진입점은 끝에
+    늘 `SystemExit` 를 내므로 그 값을 rc 로 읽는다.
+    """
+    print(f"[build] pip {' '.join(arguments)}", flush=True)
+    saved_argv = sys.argv
+    sys.argv = ["pip", *arguments]
+    try:
+        runpy.run_module("pip", run_name="__main__", alter_sys=True)
+    except SystemExit as finished:
+        returncode = finished.code
+    else:
+        returncode = 0
+    finally:
+        sys.argv = saved_argv
+    if returncode not in (0, None):
+        raise SystemExit(returncode)
+
+
+def _archive_entry(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    """디스크에서 더하는 항목 — 개발 잔재는 빼고 소유자를 `git archive` 와 같게 맞춘다."""
+    name = member.name.rsplit("/", 1)[-1]
+    if any(fnmatch.fnmatch(name, pattern) for pattern in BUNDLE_EXCLUDES):
+        return None
+    member.uid = member.gid = ARCHIVE_OWNER_ID
+    member.uname = member.gname = ARCHIVE_OWNER_NAME
+    return member
+
+
+def make_source_bundle(repo_root: Path, upstream_url: str, archive: Path) -> Path:
+    """Linux 소스 묶음 `archive` 를 만든다. 작업 트리에는 아무것도 쓰지 않는다.
+
+    내용은 최상위 폴더 `LINUX_SOURCE_BUNDLE/` 아래 `git archive HEAD` 트리 + 화면 산출물
+    (`SCREEN_TREE`, 미리 빌드돼 있어야 한다) + `pip install --target` 결과 그대로의 `VENDOR_TREE`
+    (`*.dist-info/` 와 그 안의 라이선스 파일 포함) + 각인 모듈이다. 각인과 함께 싣는 의존은 임시
+    폴더에서 만든다.
+    """
+    repo_root = Path(repo_root)
+    prefix = LINUX_SOURCE_BUNDLE
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="pm-manager-bundle-") as scratch_name:
+        scratch = Path(scratch_name)
+        source_tar = scratch / "source.tar"
+        # git 기본 `tar.umask`(0002)는 실행 파일을 0775 로 적는다. 0022 로 0755·0644 를 낸다.
+        run(["git", "-c", f"tar.umask={ARCHIVE_UMASK}", "archive", "--format=tar",
+             f"--prefix={prefix}/", "-o", str(source_tar), "HEAD"], cwd=repo_root)
+        vendor = scratch / "vendor"
+        run_pip(["install", "--target", str(vendor), "--no-compile",
+                 "-r", str(repo_root / REQUIREMENTS_FILE)])
+        imprint = scratch / BUILD_INFO_FILE.name
+        imprint.write_text(build_info_source(upstream_url), encoding="utf-8")
+
+        with tarfile.open(archive, "w:gz") as bundle:
+            with tarfile.open(source_tar) as source:
+                for member in source:
+                    bundle.addfile(member, source.extractfile(member) if member.isfile() else None)
+            for path, relative in ((repo_root / SCREEN_TREE, SCREEN_TREE),
+                                   (vendor, VENDOR_TREE),
+                                   (imprint, f"manager/{BUILD_INFO_FILE.name}")):
+                bundle.add(path, arcname=f"{prefix}/{relative}", filter=_archive_entry)
+    print(f"[build] 각인 {BUILD_INFO_FILE.name}: {upstream_url} (묶음 안에만)", flush=True)
+    return archive
+
+
+def build_screen() -> None:
+    """화면 빌드와 화면 테스트 — 자산에 실을 화면을 먼저 재고 넣는다."""
+    run(npm("ci"), cwd=UI_ROOT)
+    run(npm("run", "build"), cwd=UI_ROOT)
+    run(npm("test"), cwd=UI_ROOT)
+
+
 def run_pyinstaller() -> None:
     """PyInstaller 를 **이 인터프리터 안에서** 부른다 — 실패는 그대로 올라온다.
 
@@ -238,21 +350,24 @@ def main() -> int:
     # 빌드 로그는 한글이다 — 표준 출력이 UTF-8 이 아닌 빌드 서버(GitHub Windows 는 cp1252)에서
     # 첫 줄에 멈추지 않게 관리자 본체(`manager/__main__.py`)와 같은 엔진 콘솔 설정을 먼저 부른다.
     _engine_console().configure_console_utf8()
-    imprint_build_info()
-    try:
-        run(npm("ci"), cwd=UI_ROOT)
-        run(npm("run", "build"), cwd=UI_ROOT)
-        run(npm("test"), cwd=UI_ROOT)
-        run_pyinstaller()
-    finally:
-        # 각인은 **빌드 시각의 입력**이다. 소스 트리에 남기면 그 트리에서 `python3 -m manager` 를
-        # 돌릴 때 라이브 origin 대신 각인값이 이긴다(그 자리는 번들 안에만 있어야 한다).
-        BUILD_INFO_FILE.unlink(missing_ok=True)
+    artifact = DIST_ROOT / asset_filename()
+    if platform.system() == "Linux":
+        upstream_url = checkout_upstream_url()
+        build_screen()
+        make_source_bundle(REPO_ROOT, upstream_url, artifact)
+    else:
+        imprint_build_info()
+        try:
+            build_screen()
+            run_pyinstaller()
+        finally:
+            # 각인은 **빌드 시각의 입력**이다. 소스 트리에 남기면 그 트리에서 `python3 -m manager` 를
+            # 돌릴 때 라이브 origin 대신 각인값이 이긴다(그 자리는 번들 안에만 있어야 한다).
+            BUILD_INFO_FILE.unlink(missing_ok=True)
 
-    artifact = DIST_ROOT / executable_filename()
     if not artifact.is_file():
-        raise SystemExit(f"[중단] 실행 파일이 만들어지지 않았다: {artifact}")
-    print(f"[build] 실행 파일 {artifact} ({artifact.stat().st_size / 1024 / 1024:.1f} MiB)")
+        raise SystemExit(f"[중단] 릴리즈 자산이 만들어지지 않았다: {artifact}")
+    print(f"[build] 릴리즈 자산 {artifact} ({artifact.stat().st_size / 1024 / 1024:.1f} MiB)")
     return 0
 
 

@@ -45,7 +45,7 @@
 - 갱신(`pm_update.py`)의 끝 단계가 이미 설치한 곳에 남은 슬롯 이름 브랜치를 정리한다. 이름이 `<repo>_<숫자>` 이고 어느 작업 폴더도 체크아웃하지 않은 브랜치를 슬롯 제거와 같은 규칙으로 판정해, 부모에 다 합쳐진 것만 지운다. 합쳐지지 않은 커밋이 있거나 부모 기록이 없는 브랜치는 남긴다.
 - 브랜치 없는 task 슬롯에서 task 실행 명령(`board.py new`·`claim`·`cluster new`·`regression`·`live-test record`, `pm_delegate.py rounds resolve`)이 멈출 때 실행할 `pm_config.py task branch …` 명령을 함께 알린다.
 - 풀 슬롯의 pre-commit 훅이 브랜치 없는 HEAD 에서의 커밋을 거부한다. 그 커밋은 뒤의 `task branch`·`switch`·슬롯 제거 때 어느 브랜치에도 남지 않았다. 사용자 명시 OK(`PM_ALLOW_PROTECTED_COMMIT=1`)면 통과한다. 훅은 갱신으로 다시 설치된다.
-- 릴리즈에 붙는 Linux 용 관리자 실행 파일(`pm-manager-linux-x86_64`)의 빌드가 실패하던 것을 고쳤다. GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀌면서, 실행 파일에 싣는 시스템 PyGObject 가 빌드에 쓰는 Python 3.12 에서 열리지 않았다. 빌드 러너를 `ubuntu-24.04` 로 고정했다. v1.9.0 릴리즈에는 이 때문에 Linux 용 실행 파일이 빠져 있다.
+- Linux 용 관리자 앱을 실행 파일 대신 파이썬 코드 압축 파일 `pm-manager-linux-source.tar.gz` 로 낸다. 실행 파일은 빌드한 배포판 판의 GTK·GLib 를 싣고 있어 다른 판(Ubuntu 26.04, Fedora 45, Debian 12)에서 뜨지 않았고, GitHub 의 `ubuntu-latest` 러너가 Ubuntu 26.04 로 바뀐 뒤로는 빌드도 멈췄다(v1.9.0 릴리즈에 Linux 자산이 없는 이유). 압축 파일에는 관리자 코드, 화면, pywebview 와 그 의존(`manager/_vendor/`, 라이선스 파일 포함)이 함께 들어 있고, 푼 폴더의 `pm-manager.sh` 가 배포판 Python(`/usr/bin/python3`, 3.11 이상)과 그 배포판의 PyGObject·GTK 3·WebKitGTK 4.1 로 창을 띄운다. 가상 환경과 pip 는 필요 없다. 빠진 시스템 패키지가 있으면 배포판 계열의 설치 한 줄(`sudo apt install -y python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1` 또는 `sudo dnf install -y python3-gobject gtk3 webkit2gtk4.1 gobject-introspection`, 모르는 계열은 두 줄을 예로)을 내고 rc 3 으로 멈춘다. 스크립트와 관리자는 묻지 않고 `sudo` 를 부르지 않는다. 배포판 Python 이 없거나 3.11 미만이면 스크립트가 rc 3 으로 알린다. 개발 트리(git clone)에서 pywebview 가 없으면 시스템 패키지 줄 대신 릴리즈 압축 파일과 개발용 가상 환경 한 줄을 rc 3 으로 알린다. 앱 메뉴 바로가기는 늘 `<python3> -m manager` 와 관리자 폴더를 가리킨다. 관리자 의존 하한이 `pywebview>=5.3` 이 됐다(창 아이콘 인자가 5.3 에 들어왔다). 릴리즈 빌드 러너는 `ubuntu-latest` 이고 Linux smoke 는 압축 파일을 풀어 `pm-manager.sh --smoke` 로 돈다. Windows·macOS 실행 파일은 그대로다.
 - Windows 에서 보호 브랜치 pre-push 훅이 안내 문구 세 곳(`pm-config repo protected <이름> <목록>` 두 곳, `pm-config verify <이름>`)과 self-test 우회 감사 기록의 `repo=` 칸에 저장소 이름 대신 훅 폴더의 전체 경로를 내던 것을 고쳤다. Windows 의 git 은 `core.hooksPath`(역슬래시 경로) 뒤에 `/pre-push` 를 붙여 훅을 부르는데 훅이 `/` 만 구분자로 봤다. 통과·거부 판정은 바뀌지 않는다. 이미 설치된 훅은 다음 갱신의 끝 단계가 다시 쓴다.
 - `pm-config sync-adapter-config --accept-all` 이 하네스 설정 파일 둘 이상을 받을 때 첫 실행이 둘째 파일부터 "판정 뒤 파일이 바뀌었다"(`raced`)로 rc 1 이던 것을 고쳤다. local.conf 의 압축 비율이나 모델 한도가 설치 때와 달라지면, 첫 파일을 받은 뒤의 설정 반영이 다른 설정 파일의 관리 키도 다시 썼고 세트 수용은 그 파일을 목록 때 판정으로 대조했다. 이제 파일마다 자기 차례에 판정을 다시 받아, 그 파일이 편집되지 않았을 때(무편집이거나 반영으로 상류와 같아졌을 때)만 받는다. 목록을 낸 뒤 다른 쪽이 편집한 파일은 지금처럼 덮지 않는다.
 - 설치(`pm-import`)·하네스 추가의 opencode 모델 목록 조회와 설정 콘솔 `[m]` 의 모델 안내가 명령을 실행한 폴더에서 opencode 를 띄우던 것을 고쳤다. 그 폴더(와 위 폴더)에 다른 프로젝트의 opencode 설정이 있으면 그 provider·모델·플러그인이 조회에 섞였다. 이제 설치 대상 폴더(콘솔은 그 홈)에서 조회한다.
@@ -54,6 +54,7 @@
 ### 업그레이드 노트
 
 - 이 프레임워크를 릴리즈하는 PM 홈은 갱신 뒤 `pm-config apply --set "qa.live.cmd=<명령>"` 으로 라이브 시험 명령을 정한다. 옛 설치가 써 넣은 시험 명령은 검증 방법으로 옮겨지지 않으니 안내된 `pm-config verify` 로 정한다.
+- Linux 관리자 앱: v1.9.0 릴리즈에는 Linux 자산이 없고 앞으로도 붙이지 않는다. 이 판부터 릴리즈 자산 `pm-manager-linux-source.tar.gz` 를 받아 `tar -xzf pm-manager-linux-source.tar.gz` 로 풀고 `./pm-manager-linux-source/pm-manager.sh` 를 실행한다(설치 안내가 나오면 그 한 줄을 터미널에서 실행한 뒤 같은 명령을 다시 실행한다). 이전 릴리즈의 실행 파일 `pm-manager-linux-x86_64` 는 더 나오지 않으니 지워도 된다. 앱 메뉴 바로가기는 새 폴더에서 창을 한 번 열면 그 폴더로 다시 등록된다. 새 판으로 바꿀 때는 그 판의 압축 파일을 받아 다시 푼다.
 
 ## [1.9.0] - 2026-11-19
 
