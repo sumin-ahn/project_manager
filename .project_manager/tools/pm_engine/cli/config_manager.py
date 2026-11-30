@@ -8,7 +8,8 @@
   4. 자료 자리 `<자료 폴더>/project_manager/manager/<판>/` 에 그 판이 이미 있으면 받지 않는다.
   5. 받은 파일은 크기와 sha256 이 GitHub API 기록과 같을 때만 자리에 놓는다(`<이름>.partial` → 원자 교체).
   6. Linux 묶음은 시스템 `tar` 로 푼다(Python 3.11.2 의 `tarfile` 에는 `filter` 인자가 없다).
-  7. 창 프로세스를 떼어 띄우고, 기록에 주소 줄이 나오거나 프로세스가 끝나면 곧바로 돌아온다.
+  7. 창 프로세스를 떼어 띄우고, 기록에 주소 줄이 나오거나 프로세스가 끝나면 곧바로 돌아온다. POSIX 는 새 세션,
+     Windows 는 Job Object 밖에 있는 WMI 공급자가 만든다(하네스가 명령을 "닫히면 모두 끝냄" Job 안에서 돌린다).
 
 종료 코드: 0 = 창을 띄움, 1 = 받기·확인·띄우기 실패(`[중단]` 첫 줄), 그 밖 = 관리자의 rc 그대로(3 = 설치하면
 풀리는 부족). 지우는 코드가 없다(옛 판 폴더·`.partial`·풀기 폴더 포함).
@@ -25,6 +26,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -67,6 +69,30 @@ SHOW_HINT = ("  ./pm-config.sh upstream show 로 upstream 값을 확인하라. "
 UNKNOWN_REPO = "[중단] 릴리즈를 받을 GitHub 저장소를 알 수 없다: "
 # 출력에 주소를 찍을 때 지우는 자리 — `://` 뒤 `@` 앞(사용자 이름·토큰).
 URL_USER_PART = re.compile(r"(?<=://)[^/@]*@")
+# Windows 띄우기. 하네스가 명령을 "닫히면 모두 끝냄" Job Object 에 넣고 벗어남을 막으면(OpenCode 2.3 실측) 그 안에서
+# 만든 프로세스는 떼어 띄워도(DETACHED_PROCESS, CREATE_BREAKAWAY_FROM_JOB) 하네스와 함께 끝난다. 그래서 Job 밖에 있는
+# WMI 공급자가 cmd 를 만들고(Win32_Process.Create), cmd 가 감싸는 파이썬(이 엔진을 돌리는 인터프리터 옆 pythonw.exe)을
+# 돌리고, 감싸는 파이썬이 판 폴더에서 관리자를 돌리며 출력을 기록 파일로 보낸다. 셋 모두 관리자의 rc 로 끝난다.
+# cmd 를 거치는 까닭: WMI 는 앱 실행 별칭(Microsoft Store 판 Python 의 sys.executable)을 시작하지 못한다(반환값 8, 실측).
+# cmd 는 멈춘 채 만들어 손잡이를 연 뒤 풀어 준다(손잡이를 열기 전에 끝나 종료 코드를 잃는 일이 없다). CreateFlags 는
+# Win32_ProcessStartup 문서 값이다: CREATE_BREAKAWAY_FROM_JOB(공급자 호스트의 Job 에 묶이지 않음) | Detached_Process(콘솔
+# 없음) | Create_Suspended.
+WINDOWS_CREATE_FLAGS = 0x01000000 | 0x00000008 | 0x00000004
+WINDOWS_START_FAILED = "[중단] 관리자를 하네스 밖에서 띄우지 못했다"
+# 감싸는 파이썬이 돌리는 코드(-I: 작업 폴더와 PYTHON* 환경 변수를 읽지 않는다). 인자: 관리자 실행 파일 이름, 기록 파일 이름.
+# 둘 다 판 폴더(작업 폴더) 안이고, 실행 파일은 `.\이름` 으로 부른다(검색 경로를 타지 않고 폴더 경로가 명령 줄에 들어가지
+# 않는다). 기록 파일은 쓰기 공유로 열리고(관리자가 떠 있는 동안 다시 불러도 비울 수 있다) 감싸는 파이썬 자기 오류도 받는다.
+# 관리자는 창 없는 콘솔로 돈다(cmd 와 pythonw 에는 콘솔이 없다).
+WINDOWS_WRAPPER = ("import os, subprocess, sys; sys.stderr = log = open(sys.argv[2], 'w', encoding='utf-8'); "
+                   "sys.exit(subprocess.call([os.path.join(os.curdir, sys.argv[1])], stdin=subprocess.DEVNULL, "
+                   "stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW))")
+SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+THREAD_SUSPEND_RESUME = 0x0002
+TH32CS_SNAPTHREAD = 0x00000004
+WAIT_TIMEOUT = 0x00000102
+# PowerShell 은 작은따옴표 다섯 글자(' 와 유니코드 꼴 넷)를 모두 작은따옴표 문자열 경계로 읽는다.
+PS_SINGLE_QUOTES = re.compile("['\u2018\u2019\u201a\u201b]")
 
 
 class Stop(Exception):
@@ -227,35 +253,138 @@ def prepare(system: str, tag_dir: Path, name: str) -> Path:
     return executable
 
 
-def launch(argv: list[str], log_path: Path) -> str:
+def _ps_literal(text: str) -> str:
+    """PowerShell 작은따옴표 문자열 — 안의 작은따옴표 글자는 두 번 쓴다(그 밖의 글자는 그대로 읽힌다)."""
+    return "'" + PS_SINGLE_QUOTES.sub(lambda match: match.group(0) * 2, text) + "'"
+
+
+def windows_start_script(program: Path, log_path: Path, cmd: str, python: str) -> str:
+    """PowerShell 5.1 스크립트 — WMI 로 cmd 를 Job 밖에서 멈춘 채 만들고 ReturnValue 와 ProcessId 를 한 줄씩 낸다.
+
+    cmd 는 `/d`(AutoRun 안 읽음) `/v:off`(`!` 펼치지 않음) `/s /c "<감싸는 파이썬 명령 줄>"` 로 돈다. 관리자 실행 파일과
+    기록 파일은 같은 판 폴더에 있고 이름만 넘기며, 폴더는 WMI 의 CurrentDirectory 로 넘긴다. PowerShell 문자열은 모두
+    작은따옴표 글자다.
+    """
+    wrapper = subprocess.list2cmdline([python, "-I", "-c", WINDOWS_WRAPPER, program.name, log_path.name])
+    command_line = f'{cmd} /d /v:off /s /c "{wrapper}"'
+    return ("$ErrorActionPreference = 'Stop'; "
+            "$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property "
+            f"@{{CreateFlags = [uint32]{WINDOWS_CREATE_FLAGS}}}; "
+            "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
+            f"@{{CommandLine = {_ps_literal(command_line)}; CurrentDirectory = {_ps_literal(str(log_path.parent))}; "
+            "ProcessStartupInformation = $s}; $r.ReturnValue; $r.ProcessId")
+
+
+class _OutsideJobChild:
+    """WMI 가 멈춘 채 만든 cmd — 손잡이를 연 뒤 첫 스레드를 풀어 준다. `poll()` 은 `Popen.poll()` 과 같은 뜻이다."""
+
+    def __init__(self, pid: int) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        class ThreadEntry(ctypes.Structure):  # THREADENTRY32 (읽지 않는 우선순위 두 칸은 묶었다)
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ThreadID", wintypes.DWORD), ("th32OwnerProcessID", wintypes.DWORD),
+                        ("priorities", wintypes.LONG * 2), ("dwFlags", wintypes.DWORD)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.ResumeThread.restype = wintypes.DWORD
+        kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
+        kernel32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._ctypes, self._wintypes, self._kernel32 = ctypes, wintypes, kernel32
+        self._handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not self._handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+        if snapshot in (None, wintypes.HANDLE(-1).value):
+            raise ctypes.WinError(ctypes.get_last_error())
+        entry = ThreadEntry(dwSize=ctypes.sizeof(ThreadEntry))
+        found = kernel32.Thread32First(snapshot, ctypes.byref(entry))
+        while found:
+            if entry.th32OwnerProcessID == pid:
+                thread = kernel32.OpenThread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                if not thread or kernel32.ResumeThread(thread) == 0xFFFFFFFF:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                kernel32.CloseHandle(thread)
+            found = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+        kernel32.CloseHandle(snapshot)
+
+    def poll(self) -> int | None:
+        if self._kernel32.WaitForSingleObject(self._handle, 0) == WAIT_TIMEOUT:
+            return None
+        code = self._wintypes.DWORD()
+        if not self._kernel32.GetExitCodeProcess(self._handle, self._ctypes.byref(code)):
+            raise self._ctypes.WinError(self._ctypes.get_last_error())
+        return code.value
+
+    def close(self) -> None:
+        self._kernel32.CloseHandle(self._handle)
+
+
+def _start_outside_job(program: Path, log_path: Path) -> _OutsideJobChild:
+    """Windows — WMI 로 Job 밖에서 관리자를 띄운다. 만들지 못하면 [중단] rc 1(옛 방식으로 되돌아가지 않는다)."""
+    system32 = os.path.join(os.environ["SystemRoot"], "System32")
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    script = windows_start_script(program, log_path, os.path.join(system32, "cmd.exe"), pythonw)
+    proc = subprocess.run([os.path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile",
+                           "-NonInteractive", "-Command", script],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="oem", errors="replace",
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    values = proc.stdout.split()
+    if proc.returncode != 0 or len(values) != 2 or values[0] != "0":
+        first_error = (proc.stderr.strip().splitlines() or [""])[0].strip()
+        detail = (f"PowerShell rc {proc.returncode}: {first_error}"
+                  if proc.returncode != 0 else f"Win32_Process.Create 반환값 {' '.join(values) or '없음'}")
+        raise Stop(1, f"{WINDOWS_START_FAILED} ({detail}).",
+                   f"  받은 관리자 앱은 그대로 있다: {program} 을 탐색기나 터미널에서 직접 실행할 수 있다.")
+    return _OutsideJobChild(int(values[1]))
+
+
+def launch(program: Path, log_path: Path) -> str:
     """창 프로세스를 떼어 띄우고 주소를 돌려준다.
 
     표준 입력은 닫고 표준 출력·오류는 기록 파일로 돌린다(에이전트 셸 도구가 출력을 끝까지 읽어도 묶이지
-    않는다). 주소 줄이 나오면 곧바로 돌아온다. 그 전에 프로세스가 끝나면 rc 0 이면 [중단] rc 1, 그 밖의
-    rc 면 기록 줄을 그대로 싣고 그 rc 로 [중단] 한다.
+    않는다). POSIX 는 새 세션으로, Windows 는 Job 밖에서(WMI) 띄운다. 주소 줄이 나오면 곧바로 돌아온다. 그 전에
+    프로세스가 끝나면 rc 0 이면 [중단] rc 1, 그 밖의 rc 면 기록 줄을 그대로 싣고 그 rc 로 [중단] 한다.
     """
-    with log_path.open("w", encoding="utf-8", newline="\n") as log:
-        options: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": subprocess.STDOUT}
+    if os.name == "nt":
+        # 지난 실행의 주소 줄을 읽지 않게 비운다(지우지 않는다). 감싸는 파이썬이 같은 이름으로 다시 연다.
+        log_path.open("w", encoding="utf-8", newline="\n").close()
+        child = _start_outside_job(program, log_path)
+    else:
+        with log_path.open("w", encoding="utf-8", newline="\n") as log:
+            child = subprocess.Popen([str(program)], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+    try:
+        deadline = time.monotonic() + WAIT_SECONDS
+        while time.monotonic() < deadline:
+            # 끝났는지를 먼저 본다 — 끝난 뒤 읽은 기록은 마지막 줄까지 다 있다(읽은 뒤 끝나면 줄을 잃는다).
+            rc = child.poll()
+            # 창 프로세스가 쓰고 있는 기록을 읽는다 — Windows 에서도 쓰기와 공존하는 공유 읽기다.
+            lines = fs.read_text_shared(log_path, encoding="utf-8", errors="replace").splitlines()
+            for line in lines:
+                if line.startswith(READY_PREFIX):
+                    return line[len(READY_PREFIX):]
+            if rc == 0:
+                raise Stop(1, f"[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path}).")
+            if rc is not None:
+                raise Stop(rc, *(lines or [f"[중단] 관리자가 rc {rc} 로 끝났다 (기록 {log_path})."]))
+            time.sleep(POLL_SECONDS)
+        raise Stop(1, f"[중단] {WAIT_SECONDS}초 안에 관리자 주소가 나오지 않았다 (기록: {log_path}).")
+    finally:
         if os.name == "nt":
-            options["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        else:
-            options["start_new_session"] = True
-        child = subprocess.Popen(argv, **options)
-    deadline = time.monotonic() + WAIT_SECONDS
-    while time.monotonic() < deadline:
-        # 끝났는지를 먼저 본다 — 끝난 뒤 읽은 기록은 마지막 줄까지 다 있다(읽은 뒤 끝나면 줄을 잃는다).
-        rc = child.poll()
-        # 창 프로세스가 쓰고 있는 기록을 읽는다 — Windows 에서도 쓰기와 공존하는 공유 읽기다.
-        lines = fs.read_text_shared(log_path, encoding="utf-8", errors="replace").splitlines()
-        for line in lines:
-            if line.startswith(READY_PREFIX):
-                return line[len(READY_PREFIX):]
-        if rc == 0:
-            raise Stop(1, f"[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path}).")
-        if rc is not None:
-            raise Stop(rc, *(lines or [f"[중단] 관리자가 rc {rc} 로 끝났다 (기록 {log_path})."]))
-        time.sleep(POLL_SECONDS)
-    raise Stop(1, f"[중단] {WAIT_SECONDS}초 안에 관리자 주소가 나오지 않았다 (기록: {log_path}).")
+            child.close()
 
 
 def cmd_manager(home: home_paths.Home, args: argparse.Namespace) -> int:
@@ -270,7 +399,7 @@ def cmd_manager(home: home_paths.Home, args: argparse.Namespace) -> int:
             download(owner, repo, tag, name, tag_dir / name)
         program = prepare(system, tag_dir, name)
         log_path = tag_dir / LOG_NAME
-        address = launch([str(program)], log_path)
+        address = launch(program, log_path)
     except Stop as stop:
         print("\n".join(stop.lines))
         return stop.rc

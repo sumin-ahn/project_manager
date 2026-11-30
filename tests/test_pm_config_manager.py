@@ -3,7 +3,9 @@
 받기 경우는 같은 프로세스의 가짜 릴리즈 서버(`_fake_release`)로 잰다. 엔진은 GitHub 주소를 상수
 `GITHUB_API` 로만 고르므로 시험은 그 모듈 속성만 서버 주소로 바꾸고, 자료 자리는 `XDG_DATA_HOME` 을 임시
 폴더로 돌린다. 받기·풀기·띄우기가 함께 도는 경우는 Linux 묶음(가짜 관리자 셸 스크립트)이라 Linux 에서만
-돌고, 저장소 정하기(origin 사슬, 임시 git 저장소)와 플랫폼 값 경우는 모든 OS 에서 돈다.
+돌고, 저장소 정하기(origin 사슬, 임시 git 저장소)와 플랫폼 값 경우는 모든 OS 에서 돈다. Windows 띄우기(WMI 로
+Job 밖에서 띄움, T-1083)는 판 폴더의 배치 가짜 관리자로 Windows 에서만 돌고, 그 PowerShell 스크립트 조립은 모든
+OS 에서 돈다.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import hashlib
 import http.server
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -28,6 +31,7 @@ from pm_engine.infra import pm_paths
 import _fake_release as fake
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="가짜 자산이 Linux 묶음")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows 띄우기(WMI, Job Object)")
 TAG = pm_engine.ENGINE_REV
 GITHUB_URL = f"https://github.com/{fake.OWNER}/{fake.REPO_NAME}"
 GITHUB_SSH = f"git@github.com:{fake.OWNER}/{fake.REPO_NAME}.git"
@@ -124,7 +128,7 @@ def test_manager_returns_right_after_the_address_line_and_the_window_keeps_runni
     launcher.write_text(_started(), encoding="utf-8")
     launcher.chmod(0o755)
     started = time.monotonic()
-    address = config_manager.launch([str(launcher)], folder / config_manager.LOG_NAME)
+    address = config_manager.launch(launcher, folder / config_manager.LOG_NAME)
     elapsed = time.monotonic() - started
     try:
         assert address == fake.FAKE_ADDRESS
@@ -153,7 +157,7 @@ def test_launch_keeps_the_managers_lines_when_it_ends_between_the_read_and_the_p
 
     monkeypatch.setattr(config_manager.fs, "read_text_shared", read_then_pause)
     with pytest.raises(config_manager.Stop) as stopped:
-        config_manager.launch([str(launcher)], tmp_path / config_manager.LOG_NAME)
+        config_manager.launch(launcher, tmp_path / config_manager.LOG_NAME)
     assert stopped.value.rc == 3
     assert stopped.value.lines == ("[중단] 창을 열 웹뷰가 없다.", "  sudo apt install -y python3-gi")
 
@@ -318,6 +322,236 @@ def test_manager_stops_when_no_address_comes_in_time(tmp_path, data_home, monkey
     assert rc == 1
     assert lines == [f"[중단] {SHORT_WAIT_SECONDS}초 안에 관리자 주소가 나오지 않았다 "
                      f"(기록: {data_home / config_manager.LOG_NAME})."]
+
+
+# ── Windows 띄우기 (Job 밖, WMI) ──────────────────────────────────────────────
+
+WINDOWS_PROGRAM = "pm-manager-windows-x86_64.exe"
+# 시험이 만드는 가짜 관리자 — 판 폴더 안 배치 파일이 같은 폴더의 파이썬 스크립트를 돌린다.
+FAKE_WINDOWS_MANAGER = "fake-manager.cmd"
+FAKE_WINDOWS_SCRIPT = """import json, os, sys, time
+mode = sys.argv[1]
+here = os.path.dirname(os.path.abspath(__file__))
+def say(text):
+    sys.stdout.buffer.write((text + "\\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+if mode == "ready":
+    with open(os.path.join(here, "fake-manager-started.json"), "w", encoding="utf-8") as out:
+        json.dump({{"pid": os.getpid(), "printed": time.time()}}, out)
+    say("{ready}" + "{address}")
+    time.sleep(900)
+elif mode == "rc3":
+    say("[중단] 창을 열 WebView2 런타임이 없다. 아래 중 하나로 설치하라:")
+    say("  또는:     winget install --id Microsoft.EdgeWebView2Runtime")
+    sys.exit(3)
+elif mode == "early0":
+    say("hello")
+elif mode == "silent":
+    time.sleep(float(sys.argv[2]))
+"""
+# "닫히면 모두 끝냄" Job(벗어남 불허)에 자기를 넣고 launch() 를 부른 뒤 끝나는 하네스 흉내. 끝나면 Job 손잡이가 닫혀
+# Job 안에 남은 프로세스가 모두 끝난다(OpenCode 2.3 이 셸 도구 명령을 두는 모양).
+CLOSING_JOB_HARNESS = """import ctypes, json, sys
+from ctypes import wintypes
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from pm_engine.cli import config_manager
+
+class Basic(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_longlong), ("b", ctypes.c_longlong), ("LimitFlags", wintypes.DWORD),
+                ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", wintypes.DWORD), ("f", ctypes.c_size_t),
+                ("g", wintypes.DWORD), ("h", wintypes.DWORD)]
+
+class Extended(ctypes.Structure):
+    _fields_ = [("Basic", Basic), ("Io", ctypes.c_ulonglong * 6), ("i", ctypes.c_size_t * 4)]
+
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+job = kernel32.CreateJobObjectW(None, None)
+limits = Extended()
+limits.Basic.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 벗어남 불허
+assert kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+assert kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess())
+folder = Path(sys.argv[2])
+print(json.dumps({"address": config_manager.launch(folder / sys.argv[3], folder / "manager.log")}))
+"""
+
+
+def _windows_manager(folder: Path, mode: str, *extra: str) -> Path:
+    """판 폴더에 가짜 관리자(배치 파일 + 파이썬 스크립트)를 둔다."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "fake_manager.py").write_text(
+        FAKE_WINDOWS_SCRIPT.format(ready=config_manager.READY_PREFIX, address=fake.FAKE_ADDRESS), encoding="utf-8")
+    launcher = folder / FAKE_WINDOWS_MANAGER
+    launcher.write_text(f'@"{sys.executable}" "%~dp0fake_manager.py" {" ".join((mode, *extra))}\n',
+                        encoding="utf-8", newline="\r\n")
+    return launcher
+
+
+def _windows_started(folder: Path) -> dict:
+    return json.loads((folder / "fake-manager-started.json").read_text(encoding="utf-8"))
+
+
+def _windows_alive(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    code = wintypes.DWORD()
+    kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    kernel32.CloseHandle(handle)
+    return code.value == 259                   # STILL_ACTIVE
+
+
+@pytest.mark.parametrize("folder_name", ["v1.9.0", "a b&c %USERNAME% 한글", "it's", "q\u2019s [x] (1)", "100% & ^!"])
+def test_windows_start_script_keeps_user_paths_out_of_the_command_line(tmp_path, folder_name):
+    """명령 줄은 cmd 와 감싸는 파이썬, 판 폴더 안의 두 이름뿐이고 폴더는 CurrentDirectory 작은따옴표 문자열로 넘어간다."""
+    folder = tmp_path / folder_name
+    cmd, python = "C:\\WINDOWS\\System32\\cmd.exe", "C:\\Program Files\\it's Python\\pythonw.exe"
+    script = config_manager.windows_start_script(folder / WINDOWS_PROGRAM, folder / config_manager.LOG_NAME, cmd, python)
+    wrapper = subprocess.list2cmdline([python, "-I", "-c", config_manager.WINDOWS_WRAPPER, WINDOWS_PROGRAM, "manager.log"])
+    line = f'{cmd} /d /v:off /s /c "{wrapper}"'
+    assert f"CommandLine = '{line.replace(chr(39), chr(39) * 2)}';" in script
+    doubled = str(folder).replace("'", "''").replace("\u2019", "\u2019\u2019")
+    assert f"CurrentDirectory = '{doubled}';" in script
+    assert str(folder) not in line
+    assert "@{CreateFlags = [uint32]16777228}" in script    # CREATE_BREAKAWAY_FROM_JOB | Detached_Process | Create_Suspended
+
+
+@windows_only
+def test_windows_launch_survives_the_closing_harness_job(tmp_path):
+    """하네스가 닫히면 모두 끝내는 Job 안에서 띄워도 하네스가 끝난 뒤 관리자가 살아 있다."""
+    folder = tmp_path / "manager"
+    _windows_manager(folder, "ready")
+    harness = tmp_path / "harness.py"
+    harness.write_text(CLOSING_JOB_HARNESS, encoding="utf-8")
+    tools = Path(config_manager.__file__).resolve().parents[2]
+    proc = subprocess.run([sys.executable, str(harness), str(tools), str(folder), FAKE_WINDOWS_MANAGER],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"address": fake.FAKE_ADDRESS}
+    pid = _windows_started(folder)["pid"]
+    try:
+        time.sleep(1.0)                                              # Job 이 닫히고 남은 것이 끝날 시간
+        assert _windows_alive(pid)
+    finally:
+        if _windows_alive(pid):
+            os.kill(pid, signal.SIGTERM)
+
+
+@windows_only
+def test_windows_launch_returns_right_after_the_address_line(tmp_path):
+    folder = tmp_path / "manager"
+    launcher = _windows_manager(folder, "ready")
+    address = config_manager.launch(launcher, folder / config_manager.LOG_NAME)
+    returned = time.time()
+    started = _windows_started(folder)
+    try:
+        assert address == fake.FAKE_ADDRESS
+        assert returned - started["printed"] < RETURN_SECONDS, returned - started["printed"]
+        assert _windows_alive(started["pid"])
+    finally:
+        os.kill(started["pid"], signal.SIGTERM)
+
+
+@windows_only
+def test_windows_launch_runs_again_while_the_first_manager_is_up(tmp_path):
+    """관리자가 떠 있는 동안 같은 판으로 다시 띄워도 두 번째 관리자가 뜬다 — 감싸는 파이썬은 기록 파일을 쓰기 공유로 연다."""
+    folder = tmp_path / "manager"
+    launcher = _windows_manager(folder, "ready")
+    log = folder / config_manager.LOG_NAME
+    pids = []
+    try:
+        for _ in range(2):
+            assert config_manager.launch(launcher, log) == fake.FAKE_ADDRESS
+            pids.append(_windows_started(folder)["pid"])
+        assert pids[0] != pids[1]
+        assert all(_windows_alive(pid) for pid in pids)
+    finally:
+        for pid in pids:
+            if _windows_alive(pid):
+                os.kill(pid, signal.SIGTERM)
+
+
+@windows_only
+@pytest.mark.parametrize(("mode", "rc", "lines"), [
+    ("rc3", 3, ("[중단] 창을 열 WebView2 런타임이 없다. 아래 중 하나로 설치하라:",
+                "  또는:     winget install --id Microsoft.EdgeWebView2Runtime")),
+    ("early0", 1, None),
+])
+def test_windows_launch_passes_the_end_before_the_address_through(tmp_path, mode, rc, lines):
+    folder = tmp_path / "manager"
+    launcher = _windows_manager(folder, mode)
+    log = folder / config_manager.LOG_NAME
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch(launcher, log)
+    assert stopped.value.rc == rc
+    assert stopped.value.lines == (lines or (f"[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log}).",))
+
+
+@windows_only
+def test_windows_launch_keeps_the_rc_of_a_manager_that_ends_at_once(tmp_path):
+    """손잡이를 열기 전에 끝날 만큼 짧은 실행도 그 rc 를 낸다 — cmd 를 멈춘 채 만들고 손잡이를 연 뒤 풀어 준다."""
+    folder = tmp_path / "manager"
+    folder.mkdir()
+    (folder / "exit3.cmd").write_text("@exit /b 3\n", encoding="utf-8", newline="\r\n")
+    log = folder / config_manager.LOG_NAME
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch(folder / "exit3.cmd", log)
+    assert (stopped.value.rc, stopped.value.lines) == (3, (f"[중단] 관리자가 rc 3 로 끝났다 (기록 {log}).",))
+
+
+@windows_only
+def test_windows_launch_shows_why_the_manager_could_not_start(tmp_path):
+    """감싸는 파이썬이 관리자를 시작하지 못하면 그 오류가 기록에 남고 rc 1 로 그 줄들을 낸다."""
+    folder = tmp_path / "manager"
+    folder.mkdir()
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch(folder / WINDOWS_PROGRAM, folder / config_manager.LOG_NAME)
+    assert stopped.value.rc == 1
+    assert stopped.value.lines[0] == "Traceback (most recent call last):"
+    assert stopped.value.lines[-1].startswith("FileNotFoundError: [WinError 2]"), stopped.value.lines
+
+
+@windows_only
+def test_windows_launch_stops_when_no_address_comes_in_time(tmp_path, monkeypatch):
+    folder = tmp_path / "manager"
+    launcher = _windows_manager(folder, "silent", str(SILENT_SECONDS))
+    monkeypatch.setattr(config_manager, "WAIT_SECONDS", SHORT_WAIT_SECONDS)
+    log = folder / config_manager.LOG_NAME
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch(launcher, log)
+    assert (stopped.value.rc, stopped.value.lines) == (
+        1, (f"[중단] {SHORT_WAIT_SECONDS}초 안에 관리자 주소가 나오지 않았다 (기록: {log}).",))
+
+
+@windows_only
+def test_windows_launch_stops_without_falling_back_when_wmi_fails(tmp_path, monkeypatch):
+    """WMI 로 만들지 못하면 [중단] 두 줄과 rc 1 이다 — 다른 방법으로 띄우지 않는다(가짜 관리자 기록이 없다)."""
+    folder = tmp_path / "manager"
+    launcher = _windows_manager(folder, "ready")
+    build = config_manager.windows_start_script
+    monkeypatch.setattr(config_manager, "windows_start_script", lambda *args: build(*args).replace(
+        "Invoke-CimMethod -ClassName", "Invoke-CimMethod -Namespace root/no-such-namespace -ClassName"))
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch(launcher, folder / config_manager.LOG_NAME)
+    assert stopped.value.rc == 1
+    assert stopped.value.lines[0].startswith(f"{config_manager.WINDOWS_START_FAILED} (PowerShell rc 1: "), stopped.value.lines
+    assert not stopped.value.lines[0].endswith(" )."), stopped.value.lines      # 오류 첫 줄 끝 공백은 뗀다
+    assert stopped.value.lines[1] == f"  받은 관리자 앱은 그대로 있다: {launcher} 을 탐색기나 터미널에서 직접 실행할 수 있다."
+    time.sleep(1.0)
+    assert not (folder / "fake-manager-started.json").exists()
 
 
 # ── 저장소 정하기 (origin 사슬, 네트워크 없음) ─────────────────────────────────
