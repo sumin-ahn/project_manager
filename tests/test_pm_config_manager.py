@@ -39,6 +39,9 @@ GITHUB_SSH = f"git@github.com:{fake.OWNER}/{fake.REPO_NAME}.git"
 RETURN_SECONDS = 1.0
 SHORT_WAIT_SECONDS = 1
 SILENT_SECONDS = 5
+# 멈춘 PowerShell 흉내가 자는 시간과, 상한을 1초로 줄였을 때 launch() 가 끝나야 하는 시간.
+HANGING_SECONDS = 30
+STOP_WITHIN_SECONDS = 20
 # 기록 읽기 직후 관리자가 마지막 줄을 쓰고 끝나는 순간을 만든다 — 관리자가 먼저 기다리는 시간과 읽기 뒤 멈춤.
 LATE_WRITE_SECONDS = 0.2
 AFTER_READ_PAUSE_SECONDS = 0.6
@@ -428,6 +431,43 @@ def test_windows_start_script_keeps_user_paths_out_of_the_command_line(tmp_path,
     assert "@{CreateFlags = [uint32]16777228}" in script    # CREATE_BREAKAWAY_FROM_JOB | Detached_Process | Create_Suspended
 
 
+@pytest.mark.parametrize("python", [r"C:\Users\R&D\AppData\Local\Programs\Python\Python312\pythonw.exe",
+                                    r"C:\Users\a^b\AppData\Local\Programs\Python\Python312\pythonw.exe"])
+def test_cmd_reads_an_interpreter_path_without_spaces_as_one_name(tmp_path, python):
+    """공백 없는 인터프리터 경로의 & ^ 도 cmd 가 따옴표 안으로 읽는다(명령을 가르거나 글자를 지우지 않는다)."""
+    folder = tmp_path / "v1.9.0"
+    script = config_manager.windows_start_script(folder / WINDOWS_PROGRAM, folder / config_manager.LOG_NAME,
+                                                 "C:\\WINDOWS\\System32\\cmd.exe", python)
+    line = script.split("CommandLine = '", 1)[1].split("'; CurrentDirectory", 1)[0].replace("''", "'")
+    payload = line.split(' /s /c "', 1)[1][:-1]            # cmd /s /c 가 바깥 따옴표 둘을 뗀 나머지
+    outside = "".join(part for index, part in enumerate(payload.split('"')) if index % 2 == 0)
+    assert not set(outside) & set("&^|<>"), payload
+    assert payload.startswith(f'"{python}" -I -c "'), payload
+
+
+# PowerShell 이 작은따옴표로 읽는 다섯 글자(' 와 유니코드 꼴 넷).
+PS_QUOTE_FORMS = "'\u2018\u2019\u201a\u201b"
+
+
+def _powershell_literal_at(script: str, head: str) -> tuple[str, str]:
+    """head 뒤 작은따옴표 문자열을 PowerShell 규칙(작은따옴표 글자 둘 = 그 글자 하나)으로 읽어 (값, 닫은 뒤 글자)."""
+    index, value = script.index(head) + len(head), []
+    while script[index] not in PS_QUOTE_FORMS or script[index + 1] in PS_QUOTE_FORMS:
+        if script[index] in PS_QUOTE_FORMS:
+            index += 1
+        value.append(script[index])
+        index += 1
+    return "".join(value), script[index + 1]
+
+
+def test_powershell_reads_a_folder_with_every_single_quote_form_as_one_string(tmp_path):
+    """판 폴더 이름의 작은따옴표 다섯 글자 모두 PowerShell 문자열을 닫지 않는다 — 뒤 글자가 스크립트로 읽히지 않는다."""
+    folder = tmp_path / f"q{PS_QUOTE_FORMS}; Remove-Item x; '"
+    script = config_manager.windows_start_script(folder / WINDOWS_PROGRAM, folder / config_manager.LOG_NAME,
+                                                 "C:\\WINDOWS\\System32\\cmd.exe", "C:\\Python312\\pythonw.exe")
+    assert _powershell_literal_at(script, "CurrentDirectory = '") == (str(folder), ";")
+
+
 @windows_only
 def test_windows_launch_survives_the_closing_harness_job(tmp_path):
     """하네스가 닫히면 모두 끝내는 Job 안에서 띄워도 하네스가 끝난 뒤 관리자가 살아 있다."""
@@ -552,6 +592,23 @@ def test_windows_launch_stops_without_falling_back_when_wmi_fails(tmp_path, monk
     assert stopped.value.lines[1] == f"  받은 관리자 앱은 그대로 있다: {launcher} 을 탐색기나 터미널에서 직접 실행할 수 있다."
     time.sleep(1.0)
     assert not (folder / "fake-manager-started.json").exists()
+
+
+@windows_only
+def test_windows_start_stops_when_powershell_does_not_finish(tmp_path, monkeypatch):
+    """PowerShell(WMI 호출)이 상한 안에 끝나지 않으면 [중단] 두 줄과 rc 1 이다 — 끝없이 기다리지 않는다."""
+    folder = tmp_path / "manager"
+    launcher = _windows_manager(folder, "ready")
+    monkeypatch.setattr(config_manager, "windows_start_script", lambda *args: f"Start-Sleep -Seconds {HANGING_SECONDS}")
+    monkeypatch.setattr(config_manager, "WINDOWS_START_SECONDS", SHORT_WAIT_SECONDS)
+    started = time.monotonic()
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch(launcher, folder / config_manager.LOG_NAME)
+    assert time.monotonic() - started < STOP_WITHIN_SECONDS
+    assert stopped.value.rc == 1
+    assert stopped.value.lines == (
+        f"{config_manager.WINDOWS_START_FAILED} (PowerShell 이 {SHORT_WAIT_SECONDS}초 안에 끝나지 않았다).",
+        f"  받은 관리자 앱은 그대로 있다: {launcher} 을 탐색기나 터미널에서 직접 실행할 수 있다.")
 
 
 # ── 저장소 정하기 (origin 사슬, 네트워크 없음) ─────────────────────────────────

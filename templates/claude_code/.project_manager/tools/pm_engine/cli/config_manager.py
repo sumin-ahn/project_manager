@@ -79,6 +79,8 @@ URL_USER_PART = re.compile(r"(?<=://)[^/@]*@")
 # 없음) | Create_Suspended.
 WINDOWS_CREATE_FLAGS = 0x01000000 | 0x00000008 | 0x00000004
 WINDOWS_START_FAILED = "[중단] 관리자를 하네스 밖에서 띄우지 못했다"
+# WMI 로 cmd 를 만드는 PowerShell 호출의 상한 — WMI 서비스가 답하지 않아도 명령이 [중단] 으로 끝난다.
+WINDOWS_START_SECONDS = 60
 # 감싸는 파이썬이 돌리는 코드(-I: 작업 폴더와 PYTHON* 환경 변수를 읽지 않는다). 인자: 관리자 실행 파일 이름, 기록 파일 이름.
 # 둘 다 판 폴더(작업 폴더) 안이고, 실행 파일은 `.\이름` 으로 부른다(검색 경로를 타지 않고 폴더 경로가 명령 줄에 들어가지
 # 않는다). 기록 파일은 쓰기 공유로 열리고(관리자가 떠 있는 동안 다시 불러도 비울 수 있다) 감싸는 파이썬 자기 오류도 받는다.
@@ -265,7 +267,9 @@ def windows_start_script(program: Path, log_path: Path, cmd: str, python: str) -
     기록 파일은 같은 판 폴더에 있고 이름만 넘기며, 폴더는 WMI 의 CurrentDirectory 로 넘긴다. PowerShell 문자열은 모두
     작은따옴표 글자다.
     """
-    wrapper = subprocess.list2cmdline([python, "-I", "-c", WINDOWS_WRAPPER, program.name, log_path.name])
+    # 인터프리터 경로는 늘 큰따옴표로 묶는다 — list2cmdline 은 공백이 있을 때만 묶어, 공백 없는 경로의 & ^ 를 cmd 가
+    # 명령 구분과 이스케이프로 읽는다(Windows 경로에는 큰따옴표 글자가 들 수 없다).
+    wrapper = f'"{python}" ' + subprocess.list2cmdline(["-I", "-c", WINDOWS_WRAPPER, program.name, log_path.name])
     command_line = f'{cmd} /d /v:off /s /c "{wrapper}"'
     return ("$ErrorActionPreference = 'Stop'; "
             "$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property "
@@ -337,17 +341,22 @@ def _start_outside_job(program: Path, log_path: Path) -> _OutsideJobChild:
     system32 = os.path.join(os.environ["SystemRoot"], "System32")
     pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     script = windows_start_script(program, log_path, os.path.join(system32, "cmd.exe"), pythonw)
-    proc = subprocess.run([os.path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile",
-                           "-NonInteractive", "-Command", script],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="oem", errors="replace",
-                          creationflags=subprocess.CREATE_NO_WINDOW)
+    kept = f"  받은 관리자 앱은 그대로 있다: {program} 을 탐색기나 터미널에서 직접 실행할 수 있다."
+    try:
+        proc = subprocess.run([os.path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile",
+                               "-NonInteractive", "-Command", script],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="oem",
+                              errors="replace", creationflags=subprocess.CREATE_NO_WINDOW,
+                              timeout=WINDOWS_START_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise Stop(1, f"{WINDOWS_START_FAILED} (PowerShell 이 {WINDOWS_START_SECONDS}초 안에 끝나지 않았다).",
+                   kept) from exc
     values = proc.stdout.split()
     if proc.returncode != 0 or len(values) != 2 or values[0] != "0":
         first_error = (proc.stderr.strip().splitlines() or [""])[0].strip()
         detail = (f"PowerShell rc {proc.returncode}: {first_error}"
                   if proc.returncode != 0 else f"Win32_Process.Create 반환값 {' '.join(values) or '없음'}")
-        raise Stop(1, f"{WINDOWS_START_FAILED} ({detail}).",
-                   f"  받은 관리자 앱은 그대로 있다: {program} 을 탐색기나 터미널에서 직접 실행할 수 있다.")
+        raise Stop(1, f"{WINDOWS_START_FAILED} ({detail}).", kept)
     return _OutsideJobChild(int(values[1]))
 
 
