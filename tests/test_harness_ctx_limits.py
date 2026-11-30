@@ -1216,7 +1216,7 @@ def test_t0955_opencode_install_without_opencode_refuses(tmp_path):
     PATH 부재를 알린다(판정을 얻지 못하면 막는다)."""
     dest, completed, output = _t0955_install(tmp_path, _t0955_path_without_opencode())
     assert completed.returncode == 1, output
-    assert "opencode 모델 한도를 확인하지 못했습니다" in completed.stderr and "PATH 부재" in completed.stderr, output
+    assert "--harness 로 고른 opencode 의 실행 파일이 PATH 에 없습니다" in completed.stderr, output
     assert not (dest / ".opencode").exists() and not (dest / ".git").exists(), output
 
 
@@ -1488,3 +1488,57 @@ def test_apply_skips_a_planned_harness_whose_settings_file_is_gone(tmp_path):
     assert not codex_config.exists()
     record = json.loads((root / conf_store.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))
     assert set(record["harnesses"]) == {"claude"}
+
+
+def _t1082_codex_protocol(default_rows):
+    """설정 층에 model 이 없는 Codex — 모델 목록의 기본 표시(isDefault) 행만 바꿔 준다."""
+    def protocol(command, root, requests):
+        return {"initialize": {}, "config": {"config": {"model": None, "model_context_window": 600000}},
+                "models": {"data": default_rows}}
+    return protocol
+
+
+def test_t1082_codex_without_model_uses_the_default_model_row(local_conf, tmp_path, monkeypatch):
+    """설정에 model 이 없으면 Codex 가 실제로 쓰는 모델 목록의 기본 모델로 한도를 잰다(T-1082 실측: 세션 model = isDefault 행)."""
+    _use_real_ctx_queries(monkeypatch)
+    monkeypatch.setattr(harness_ctx, "_ctx_native_protocol", _t1082_codex_protocol(
+        [{"model": "other", "isDefault": False}, {"model": "gpt-6.1-sol", "isDefault": True}]))
+    _t0943_codex_cache(tmp_path, monkeypatch, [_T0943_CODEX_CACHE_ROW])
+    root = _project(tmp_path, harnesses=("codex",), conf=T0943_CONF)
+    assert _apply(root, _global_dir(tmp_path)) == (
+        ".codex/config.toml model_auto_compact_token_limit 180000 → 535800",)
+    entry = json.loads((root / local_conf.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))["harnesses"]["codex"]
+    assert entry["models"] == [T0943_CODEX_ROW]
+
+
+@pytest.mark.parametrize("default_rows", [
+    [{"model": "gpt-6.1-sol", "isDefault": False}],
+    [{"model": "gpt-6.1-sol", "isDefault": True}, {"model": "gpt-6.2-sol", "isDefault": True}],
+], ids=["no-default", "two-defaults"])
+def test_t1082_codex_default_model_must_be_unique(local_conf, tmp_path, monkeypatch, default_rows):
+    """기본 모델 행이 없거나 둘 이상이면 고르지 않고 멈춘다 — 어떤 파일도 바뀌지 않는다."""
+    _use_real_ctx_queries(monkeypatch)
+    monkeypatch.setattr(harness_ctx, "_ctx_native_protocol", _t1082_codex_protocol(default_rows))
+    _t0943_codex_cache(tmp_path, monkeypatch, [_T0943_CODEX_CACHE_ROW])
+    root = _project(tmp_path, harnesses=("codex",), conf=T0943_CONF)
+    before = _t0943_watched(root)
+    with pytest.raises(harness_ctx.HarnessCtxError) as caught:
+        _apply(root, _global_dir(tmp_path))
+    assert "기본 모델" in str(caught.value)
+    assert _t0943_watched(root) == before
+
+
+def test_t1082_codex_without_model_cache_names_codex_login(local_conf, tmp_path, monkeypatch):
+    """로그인하지 않은 Codex 는 모델 캐시를 받지 못한다 — 파일 없음 대신 할 일(`codex login`)로 멈춘다."""
+    _use_real_ctx_queries(monkeypatch)
+    monkeypatch.setattr(harness_ctx, "_ctx_native_protocol", _t1082_codex_protocol(
+        [{"model": "gpt-6.1-sol", "isDefault": True}]))
+    home = tmp_path / "codex-home-without-login"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    root = _project(tmp_path, harnesses=("codex",), conf=T0943_CONF)
+    before = _t0943_watched(root)
+    with pytest.raises(harness_ctx.HarnessCtxError) as caught:
+        _apply(root, _global_dir(tmp_path))
+    assert "`codex login` 으로 로그인한 뒤 다시 실행하십시오" in str(caught.value)
+    assert _t0943_watched(root) == before

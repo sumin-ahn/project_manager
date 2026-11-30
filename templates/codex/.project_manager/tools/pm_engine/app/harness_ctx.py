@@ -615,10 +615,23 @@ def _ctx_codex_capacity(root, documents, models) -> list:
         ("models", {"id": 3, "method": "model/list", "params": {"includeHidden": True, "limit": 100}}, None)])
     config = responses["config"].get("config")
     model = config.get("model") if isinstance(config, dict) else None
+    if model is None and isinstance(config, dict):
+        # 설정 층에 model 이 없으면 Codex 는 모델 목록의 기본 모델(isDefault)로 돈다.
+        listed_models = responses["models"].get("data")
+        defaults = [row.get("model") for row in listed_models
+                    if isinstance(row, dict) and row.get("isDefault")] if isinstance(listed_models, list) else []
+        if len(defaults) != 1:
+            raise ValueError(f"Codex 모델 목록의 기본 모델이 정확히 하나가 아닙니다 ({defaults})")
+        model = defaults[0]
     if not isinstance(model, str) or not model:
         raise ValueError("Codex 실효 설정에 모델이 없습니다")
     cache = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
-    document = json.loads(fs.read_bytes_shared(cache).decode("utf-8"))
+    try:
+        raw = fs.read_bytes_shared(cache)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Codex 가 모델 목록을 받지 못했습니다({cache} 없음). `codex login` 으로 로그인한 뒤 "
+                         "다시 실행하십시오") from exc
+    document = json.loads(raw.decode("utf-8"))
     listed = document.get("models") if isinstance(document, dict) else None
     rows = [row for row in listed if isinstance(row, dict) and row.get("slug") == model] if isinstance(listed, list) else []
     if len(rows) != 1:
