@@ -14,7 +14,6 @@
 from pathlib import Path
 import os
 import sys
-from contextlib import contextmanager
 
 _FIXTURE_COMMANDS = ('claude', 'codex', 'opencode')
 
@@ -30,15 +29,6 @@ def write_native_commands(folder):
             command.write_text('#!/bin/sh\nexit 91\n', encoding='utf-8')
             command.chmod(0o755)
     return native
-
-
-@contextmanager
-def fixture_native_installation(folder):
-    from unittest.mock import patch
-    native = write_native_commands(folder)
-    with patch.dict(os.environ, {'PATH': str(native) + os.pathsep + os.environ.get('PATH', ''),
-                                 '_KNOWN_CTX_FIXTURE_BIN': str(native)}):
-        yield native
 
 
 def fixture_reader(capacity=200000, context=1000000, model='fixture-model'):

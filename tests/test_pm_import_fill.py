@@ -440,10 +440,8 @@ def test_opencode_json_text_extracted(pm_import, tmp_path):
         "opencode json result 텍스트가 추출되지 않음."
 
 
-def test_fill_harness_resolution(pm_import, monkeypatch):
-    """명시값 우선, 집합이면 registry 순서의 첫 가용 하네스를 선택한다."""
-    # claude가 가용한 조합 판정을 결정론화한다.
-    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda h: h == "claude")
+def test_fill_harness_resolution(pm_import):
+    """명시값 우선, 집합이면 registry 순서의 첫 하네스를 선택한다."""
     assert import_fill._resolve_fill_harness(None, "claude") == "claude"
     assert import_fill._resolve_fill_harness(None, "opencode") == "opencode"
     assert import_fill._resolve_fill_harness(None, "claude,opencode") == "claude"
@@ -793,18 +791,15 @@ def test_mark_todos_scoped_to_copied_relpaths(pm_import, tmp_path):
         "_mark_todos 가 범위 밖 사용자 파일을 수정함(비파괴 위반)."
 
 
-# ── MF1: 조합 + claude 부재 시 opencode 대체 동작 (회사 배포 1급 경로) ────────────
+# ── fill 하네스 고르기: 조합은 registry 순서의 첫째, 명시값은 그대로 ────────────────────────────────
 
-def test_combination_prefers_claude_when_present(pm_import, monkeypatch):
-    """조합: claude 바이너리 존재 → registry상 claude 우선."""
-    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda h: True)
+def test_combination_prefers_claude_when_present(pm_import):
+    """조합: registry 순서의 첫 하네스(claude)를 쓴다."""
     assert import_fill._resolve_fill_harness(None, "claude,opencode") == "claude"
 
 
-def test_explicit_fill_harness_overrides_binary_detection(pm_import, monkeypatch):
-    """--fill-harness 명시값은 바이너리 유무와 무관하게 그대로 존중(사용자 의도 우선)."""
-    # 둘 다 부재여도 명시값 opencode 는 그대로.
-    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda h: False)
+def test_explicit_fill_harness_is_used_as_given(pm_import):
+    """--fill-harness 명시값은 고른 하네스 집합에 없어도 그대로 쓴다(사용자 의도 우선)."""
     assert import_fill._resolve_fill_harness("opencode", "claude,codex") == "opencode"
     assert import_fill._resolve_fill_harness("claude", "opencode,codex") == "claude"
 
