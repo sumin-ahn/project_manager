@@ -1,6 +1,6 @@
 """릴리즈 카드의 관리자 자산 단계와 그것이 가리키는 워크플로 (T-0914 AT-003).
 
-릴리즈 절차 §3 은 다섯 단계다: main push → tag → `gh release create` → **관리자 실행 파일 3종
+릴리즈 절차 §3 은 다섯 단계다: main push → tag → `gh release create` → **관리자 자산 3종
 도착 확인** → 릴리즈 완결 확인. 새 4번은 손 업로드 절차가 아니라 **도착 확인**이다 — 자산은
 `release-manager.yml` 이 올린다. 그 카드는 루트 하나를 고치고 `pm_update.py --all-targets` 로
 출하 사본에 내보내므로, 여기서 실 파일 전수를 대조한다(손으로 고친 사본은 여기서 red 다).
@@ -33,10 +33,12 @@ MANAGER_ENTRY_MARK = "**프로젝트 관리자 앱 `pm-manager`**"
 SECTION_HEADING = "### 3. CHANGELOG → main push → tag → GitHub Release"
 NEXT_SECTION_HEADING = "### 4. adopter#0 받아 반영"
 MANAGER_STEP_NUMBER = 4
-# Linux 러너는 판을 고정한다 — 번들에 싣는 시스템 PyGObject 가 그 판의 시스템 python(3.12)용이다.
-RELEASE_RUNNERS = ("ubuntu-24.04", "windows-latest", "macos-latest")
-ASSET_NAMES = ("pm-manager-linux-x86_64", "pm-manager-windows-x86_64.exe",
+RELEASE_RUNNERS = ("ubuntu-latest", "windows-latest", "macos-latest")
+LINUX_RUNNER = RELEASE_RUNNERS[0]
+ASSET_NAMES = ("pm-manager-linux-source.tar.gz", "pm-manager-windows-x86_64.exe",
                "pm-manager-macos-arm64")
+LINUX_ASSET = ASSET_NAMES[0]
+LINUX_APP_LINE_HEAD = "   Linux 관리자 앱은 "
 STEP_HEAD = re.compile(r"^(\d+)\. \*\*(.+?)\*\*")
 RELEASE_HEADING = re.compile(r"^## \[\d+\.\d+\.\d+\]", re.MULTILINE)
 
@@ -110,7 +112,7 @@ def test_the_release_section_has_five_steps_and_the_manager_step_sits_before_the
 
     assert sorted(steps) == [1, 2, 3, 4, 5]
     assert "gh release create" in steps[3]
-    assert "관리자 실행 파일 3종" in steps[MANAGER_STEP_NUMBER]
+    assert "관리자 자산 3종" in steps[MANAGER_STEP_NUMBER]
     assert "릴리즈 완결 확인" in steps[5]
 
 
@@ -131,6 +133,7 @@ def test_the_manager_step_names_the_workflow_and_the_three_assets():
     assert "release: types: [published]" in step
     assert "--clobber" in step
     assert "pm-manager-{linux,windows,macos}-*" in step
+    assert f"소스 묶음 `{LINUX_ASSET}`" in step and "`pm-manager.sh`로 돈다" in step
 
 
 def test_the_manager_step_says_what_to_do_when_a_job_is_red():
@@ -177,8 +180,32 @@ def test_only_linux_runs_the_smoke_under_a_virtual_display():
     matrix = _workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
 
     launchers = {entry["os"]: entry["launcher"] for entry in matrix}
-    assert launchers["ubuntu-24.04"] == "xvfb-run -a"
+    assert launchers[LINUX_RUNNER] == "xvfb-run -a"
     assert launchers["windows-latest"] == "" and launchers["macos-latest"] == ""
+
+
+def test_the_linux_smoke_unpacks_the_source_bundle_and_runs_its_launcher():
+    """Linux 는 실행 파일이 없다 — 묶음을 풀어 그 안의 `pm-manager.sh` 로 사용자와 같은 길을 잰다."""
+    from manager import build
+
+    steps = _workflow()["jobs"]["build"]["steps"]
+    smoke = next(step for step in steps if step.get("name") == "smoke")["run"]
+    folder = build.asset_filename(system="Linux", machine="x86_64").removesuffix(".tar.gz")
+
+    unpack = f'tar -xzf dist/{build.asset_filename(system="Linux", machine="x86_64")} -C "$RUNNER_TEMP"'
+    launcher = f'"$RUNNER_TEMP/{folder}/pm-manager.sh"'
+    assert unpack in smoke and launcher in smoke
+    assert smoke.index(unpack) < smoke.index(launcher)
+    assert '${{ matrix.launcher }} "$program" --smoke --registry' in smoke
+
+
+def test_the_build_step_sets_no_interpreter_search_path():
+    """소스 묶음은 빌드 쪽 시스템 패키지를 싣지 않는다 — 빌드 단계는 검색 경로를 건드리지 않는다."""
+    steps = _workflow()["jobs"]["build"]["steps"]
+    build_step = next(step for step in steps if step.get("name") == "build")
+
+    assert "env" not in build_step
+    assert "PYTHONPATH" not in WORKFLOW.read_text(encoding="utf-8")
 
 
 def test_the_workflow_builds_smokes_and_uploads_in_that_order():
@@ -225,7 +252,7 @@ def test_the_changelog_manager_entry_states_the_pyyaml_premise():
 def test_the_asset_names_the_card_promises_are_the_ones_the_build_makes():
     from manager import build
 
-    made = {build.executable_filename(system=system, machine=machine)
+    made = {build.asset_filename(system=system, machine=machine)
             for system, machine in (("Linux", "x86_64"), ("Windows", "AMD64"),
                                     ("Darwin", "arm64"))}
     assert made == set(ASSET_NAMES)
@@ -255,7 +282,8 @@ def test_release_body_template_contract(card):
     assert "적용 전에 차이를 제시" in update
     assert "적용한 항목과 결과를 보고" in update
     assert re.search(r"v\d+\.\d+\.\d+", install + update) is None
-    assert "설치 프롬프트 → 업데이트 프롬프트 → CHANGELOG `[X.Y.Z]` 절 순서" in step
+    assert ("설치 프롬프트 → 업데이트 프롬프트 → Linux 관리자 앱 한 줄 → CHANGELOG `[X.Y.Z]` 절 순서"
+            in step)
     assert "각각 독립된 `text` 코드 블록" in step
     assert "해당 버전 절의 제목과 본문은 그대로 포함" in step
     assert "실제 릴리즈 태그로 채우며" in step and "버전을 일치시킨다" in step
@@ -263,6 +291,26 @@ def test_release_body_template_contract(card):
     assert _fenced_commands(step)[-1] == (
         "gh release create vX.Y.Z --notes-file <완성한 릴리즈 본문 파일> --verify-tag")
     assert "<CHANGELOG 해당 절 추출>" not in step
+
+
+@pytest.mark.parametrize("card", (ROOT_CARD, *SHIPPED_CARDS),
+                         ids=lambda path: path.relative_to(REPO).as_posix())
+def test_release_body_template_tells_linux_users_how_to_run_the_source_bundle(card):
+    """업데이트 프롬프트 블록 뒤, `gh release create` 블록 앞의 보통 문단 한 줄(코드 블록 밖)."""
+    from manager import build
+
+    step = _steps(_release_section(card))[3]
+    asset = build.asset_filename(system="Linux", machine="x86_64")
+    folder = asset.removesuffix(".tar.gz")
+    lines = [line for line in step.splitlines() if line.startswith(LINUX_APP_LINE_HEAD)]
+
+    assert len(lines) == 1, lines
+    line = lines[0]
+    update_block_end = step.index("```", step.index("업데이트 프롬프트:") + len("업데이트 프롬프트:"))
+    update_block_end = step.index("```", update_block_end + 3)
+    assert update_block_end < step.index(line) < step.index("gh release create")
+    assert f"`{asset}`" in line and f"`tar -xzf {asset}`" in line
+    assert f"`./{folder}/pm-manager.sh`" in line
 
 
 @pytest.mark.parametrize("card", (ROOT_CARD, *SHIPPED_CARDS),
@@ -284,7 +332,7 @@ def test_windows_manual_window_check_contract(card):
     assert "미실행 또는 실패 시 공개 main push 승인 요청을 중단한다" in check
     assert "수정으로 커밋이 바뀌면 같은 확인을 다시 실행" in check
     assert "소스 smoke 결과는 live-test 기록에 넣지 않는다" in check
-    assert "공개 후 관리자 실행 파일 3종의 CI 확인도 별도로 수행" in check
+    assert "공개 후 관리자 자산 3종의 CI 확인도 별도로 수행" in check
     assert "새 기계 통과 조건·설정 키·우회 옵션은 추가하지 않는다" in check
 
 

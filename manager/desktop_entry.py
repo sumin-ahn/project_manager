@@ -2,15 +2,15 @@
 
 GNOME Shell 은 창의 `WM_CLASS` 와 맞는 `.desktop` 파일에서 아이콘을 찾고, 맞는 파일이 없으면
 기본 아이콘을 쓴다. 창 이름은 GTK 를 처음 초기화할 때의 프로그램 이름으로 정해지고 실행 방식에
-따라 달라지므로(`python3 -m manager` 는 `__main__.py`, 실행 파일은 그 파일 이름), 프로그램 이름을
+따라 달라지므로(`python3 -m manager` 는 `__main__.py`), 프로그램 이름을
 `APP_ID` 로 고정하고 같은 이름의 `.desktop` 파일과 아이콘을 사용자 데이터 폴더에 둔다.
 
 관리자가 직접 여는 쓰기 핸들은 등록부(`registry.py`)와 이 모듈, 둘이다. 이 모듈이 쓰는 것은
 사용자 데이터 폴더의 두 파일뿐이고 프로젝트 폴더에는 쓰지 않는다.
 
 `sys.executable` 을 읽는 자리도 이 모듈의 `register` 하나다. 등록 파일의 실행 명령은 관리자
-자신을 다시 띄우는 명령이라 그 값이 관리자 자신(번들이면 실행 파일, 소스면 그 인터프리터)이어야
-한다. 엔진을 부를 인터프리터로는 쓰지 않는다.
+자신을 다시 띄우는 명령이라 그 값이 관리자를 띄운 인터프리터여야 한다(Linux 관리자는 실행 파일이
+없고 소스 묶음·트리에서 `-m manager` 로 돈다). 엔진을 부를 인터프리터로는 쓰지 않는다.
 """
 from __future__ import annotations
 
@@ -43,11 +43,8 @@ def data_home() -> Path:
     return Path.home() / ".local" / "share"
 
 
-def launch_command(*, executable: str, frozen: bool,
-                   repo_root: Path) -> tuple[list[str], Path | None]:
-    """관리자를 다시 띄우는 (명령, 작업 폴더). 번들은 실행 파일 하나, 소스는 `-m manager`."""
-    if frozen:
-        return [executable], None
+def launch_command(*, executable: str, repo_root: Path) -> tuple[list[str], Path]:
+    """관리자를 다시 띄우는 (명령, 작업 폴더) — 인터프리터 `-m manager` 와 관리자 트리 폴더."""
     return [executable, "-m", "manager"], repo_root
 
 
@@ -69,15 +66,13 @@ def icon_path(data_dir: Path) -> Path:
     return data_dir / ICON_DIRECTORY / f"{APP_ID}.png"
 
 
-def entry_text(argv: list[str], workdir: Path | None, name: str, icon: Path) -> str:
-    """등록 파일 본문. `workdir` 이 없으면 `Path` 줄을 쓰지 않는다."""
+def entry_text(argv: list[str], workdir: Path, name: str, icon: Path) -> str:
+    """등록 파일 본문 — `Path` 는 관리자 트리 폴더(그 자리에서 `-m manager` 가 풀린다)."""
     command = " ".join([_quote_exec_program(argv[0]), *argv[1:]])
     lines = ["[Desktop Entry]", "Type=Application", f"Name={_escape_value(name)}",
-             f"Exec={_escape_value(command)}"]
-    if workdir is not None:
-        lines.append(f"Path={_escape_value(str(workdir))}")
-    lines += [f"Icon={_escape_value(str(icon))}", f"StartupWMClass={APP_ID}", "Terminal=false",
-              "Categories=Development;"]
+             f"Exec={_escape_value(command)}", f"Path={_escape_value(str(workdir))}",
+             f"Icon={_escape_value(str(icon))}", f"StartupWMClass={APP_ID}", "Terminal=false",
+             "Categories=Development;"]
     return "\n".join(lines) + "\n"
 
 
@@ -100,8 +95,7 @@ def _write_if_changed(path: Path, content: bytes) -> bool:
 
 def register(icon_png: bytes, name: str, data_dir: Path) -> list[Path]:
     """등록 파일과 아이콘 파일을 둔다. 쓴 경로를 [등록 파일, 아이콘 파일] 순서로 돌려준다."""
-    argv, workdir = launch_command(
-        executable=sys.executable, frozen=hasattr(sys, "_MEIPASS"), repo_root=REPO_ROOT)
+    argv, workdir = launch_command(executable=sys.executable, repo_root=REPO_ROOT)
     targets = [
         (data_dir / ENTRY_DIRECTORY / f"{APP_ID}.desktop",
          entry_text(argv, workdir, name, icon_path(data_dir)).encode("utf-8")),

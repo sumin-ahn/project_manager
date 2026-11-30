@@ -58,7 +58,7 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
 
 창 표시와 자동 종료를 확인하고, Windows 버전·검증 커밋 SHA·실행 명령·종료 코드 `rc=0`·`smoke ok` 출력을 보고한다.
 미실행 또는 실패 시 공개 main push 승인 요청을 중단한다. 수정으로 커밋이 바뀌면 같은 확인을 다시 실행한다.
-이 소스 smoke 결과는 live-test 기록에 넣지 않는다. 공개 후 관리자 실행 파일 3종의 CI 확인도 별도로 수행한다.
+이 소스 smoke 결과는 live-test 기록에 넣지 않는다. 공개 후 관리자 자산 3종의 CI 확인도 별도로 수행한다.
 새 기계 통과 조건·설정 키·우회 옵션은 추가하지 않는다.
 
 ### 3. CHANGELOG → main push → tag → GitHub Release
@@ -81,7 +81,7 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
 
 3. **GitHub Release 생성**은 필수다(태그만으로 완료 아님).
 
-   릴리즈 본문 파일은 설치 프롬프트 → 업데이트 프롬프트 → CHANGELOG `[X.Y.Z]` 절 순서로 작성한다.
+   릴리즈 본문 파일은 설치 프롬프트 → 업데이트 프롬프트 → Linux 관리자 앱 한 줄 → CHANGELOG `[X.Y.Z]` 절 순서로 작성한다.
    두 프롬프트는 각각 독립된 `text` 코드 블록으로 담고, CHANGELOG 해당 버전 절의 제목과 본문은 그대로 포함한다.
    예제의 `vX.Y.Z`를 실제 릴리즈 태그로 채우며 두 프롬프트의 태그와 CHANGELOG `[X.Y.Z]` 버전을 일치시킨다.
    과거 릴리즈의 특수 해결 방법(실행 횟수·설정 정리 항목 등)은 고정하지 않고 해당 버전 업그레이드 노트를 따른다.
@@ -107,6 +107,10 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
    5. 이 PM 홈에 적용한 항목과 결과를 보고한다. 실패하면 우회하지 않고 출력을 그대로 보고한다.
    ```
 
+   Linux 관리자 앱 한 줄(릴리즈 페이지에서 압축 파일을 직접 받은 사람에게 알린다. 코드 블록 없이 그대로 넣는다):
+
+   Linux 관리자 앱은 자산 `pm-manager-linux-source.tar.gz` 를 받아 `tar -xzf pm-manager-linux-source.tar.gz` 로 풀고 `./pm-manager-linux-source/pm-manager.sh` 를 실행한다(빠진 시스템 패키지가 있으면 그 스크립트가 설치 한 줄을 알려 준다).
+
    Windows 프롬프트에서는 `.sh`를 `.cmd`로 바꾼다. 완성한 릴리즈 본문 파일을 `--notes-file`에 전달한다.
 
    ```bash
@@ -115,10 +119,11 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
 
    gh 미인증이면 생략하지 말고 사용자에게 넘기며 **릴리즈 미완료**로 명시한다.
 
-4. **관리자 실행 파일 3종 도착 확인**(손 업로드가 아니라 워크플로가 올린다). 3번의
+4. **관리자 자산 3종 도착 확인**(손 업로드가 아니라 워크플로가 올린다). 3번의
    `gh release create`가 `release-manager.yml`(`on: release: types: [published]`)을 깨우고, 그
    워크플로가 세 OS에서 `manager/build.py` → `--smoke`(ubuntu는 `xvfb-run -a`) →
    `gh release upload vX.Y.Z <파일> --clobber`를 돈다.
+   Linux 자산은 실행 파일이 아니라 소스 묶음 `pm-manager-linux-source.tar.gz`이고, ubuntu smoke는 그 묶음을 풀어 `pm-manager.sh`로 돈다.
 
    ```bash
    gh run list --workflow release-manager.yml --limit 3   # 그 릴리즈로 깨어난 실행

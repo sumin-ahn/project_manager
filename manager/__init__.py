@@ -22,6 +22,11 @@ BUNDLED_TOOLS = REPO_ROOT / ".project_manager" / "tools"
 # 번들 엔진 패키지(`pm_engine`)는 일반 import 로 읽는다.
 if str(BUNDLED_TOOLS) not in sys.path:
     sys.path.insert(0, str(BUNDLED_TOOLS))
+# Linux 소스 묶음이 함께 싣는 순수 파이썬 의존(pywebview 와 그 의존). 시스템 pywebview 보다 먼저
+# 쓰이도록 맨 앞에 둔다. 개발 트리와 Windows·macOS 실행 파일에는 이 폴더가 없어 효과가 없다.
+VENDOR_ROOT = PACKAGE_ROOT / "_vendor"
+if str(VENDOR_ROOT) not in sys.path:
+    sys.path.insert(0, str(VENDOR_ROOT))
 import pm_engine  # noqa: E402
 from pm_engine.infra import console  # noqa: E402,F401  (console 은 진입점이 쓴다)
 

@@ -29,15 +29,6 @@ ICON_RELATIVE = Path("icons") / "hicolor" / "256x256" / "apps" / "pm-manager.png
 # `.desktop` 은 Linux 파일이라 경로를 Linux 표기로 만든다(Windows 에서 돌아도 같은 글).
 ICON_FILE = PurePosixPath("/data", *ICON_RELATIVE.parts)
 
-BUNDLE_ENTRY_TEXT = """[Desktop Entry]
-Type=Application
-Name=Project Manager
-Exec="/opt/My Apps/pm-manager-linux-x86_64"
-Icon=/data/icons/hicolor/256x256/apps/pm-manager.png
-StartupWMClass=pm-manager
-Terminal=false
-Categories=Development;
-"""
 SOURCE_ENTRY_TEXT = """[Desktop Entry]
 Type=Application
 Name=Project Manager
@@ -70,17 +61,14 @@ def test_the_window_name_is_fixed_before_gtk_starts():
         completed.stdout + completed.stderr)
 
 
-def test_the_entry_text_for_the_bundle_and_the_source_tree():
-    bundle = desktop_entry.launch_command(
-        executable="/opt/My Apps/pm-manager-linux-x86_64", frozen=True, repo_root=Path("/repo"))
+def test_the_entry_text_runs_the_manager_module_from_its_tree():
+    """Linux 관리자는 실행 파일이 없다 — 소스 묶음이든 개발 트리든 인터프리터 `-m manager` 와 그 트리 폴더."""
     source = desktop_entry.launch_command(
-        executable="/home/u/venv dir/bin/python3", frozen=False,
+        executable="/home/u/venv dir/bin/python3",
         repo_root=PurePosixPath("/home/u/work/project_manager_5"))
 
-    assert bundle == (["/opt/My Apps/pm-manager-linux-x86_64"], None)
     assert source == (["/home/u/venv dir/bin/python3", "-m", "manager"],
                       PurePosixPath("/home/u/work/project_manager_5"))
-    assert desktop_entry.entry_text(*bundle, "Project Manager", ICON_FILE) == BUNDLE_ENTRY_TEXT
     assert desktop_entry.entry_text(*source, "Project Manager", ICON_FILE) == SOURCE_ENTRY_TEXT
 
 
@@ -91,16 +79,16 @@ def test_gio_reads_back_the_command_from_the_entry(tmp_path):
     from gi.repository import Gio, GLib
 
     cases = [
-        (tmp_path / "My Apps" / "pm-manager-linux-x86_64", True),
-        (tmp_path / 'a "q" $HOME `x` back\\slash' / "pm", False),
+        tmp_path / "My Apps" / "python3",
+        tmp_path / 'a "q" $HOME `x` back\\slash' / "pm",
     ]
-    for index, (executable, frozen) in enumerate(cases):
+    for index, executable in enumerate(cases):
         executable.parent.mkdir(parents=True)
         executable.write_text("#!/bin/sh\n", encoding="utf-8")
         executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
         workdir = tmp_path / "work dir"
         argv, workdir_value = desktop_entry.launch_command(
-            executable=str(executable), frozen=frozen, repo_root=workdir)
+            executable=str(executable), repo_root=workdir)
         entry = tmp_path / f"entry{index}.desktop"
         icon_file = tmp_path / ICON_RELATIVE
         entry.write_text(desktop_entry.entry_text(argv, workdir_value, "Project Manager", icon_file),
@@ -110,7 +98,7 @@ def test_gio_reads_back_the_command_from_the_entry(tmp_path):
 
         assert info is not None
         assert GLib.shell_parse_argv(info.get_commandline())[1] == argv
-        assert info.get_string("Path") == (None if workdir_value is None else str(workdir_value))
+        assert info.get_string("Path") == str(workdir_value)
         assert info.get_string("StartupWMClass") == "pm-manager"
         assert info.get_string("Icon") == str(icon_file)
         assert info.get_icon().get_file().get_path() == str(icon_file)
@@ -120,7 +108,7 @@ def test_register_writes_once_and_rewrites_only_on_change(tmp_path):
     entry_path = tmp_path / "applications" / DESKTOP_NAME
     icon_path = tmp_path / ICON_RELATIVE
     expected_argv, expected_workdir = desktop_entry.launch_command(
-        executable=sys.executable, frozen=False, repo_root=REPO_ROOT)
+        executable=sys.executable, repo_root=REPO_ROOT)
 
     written = desktop_entry.register(ICON_BYTES, "Project Manager", tmp_path)
 
