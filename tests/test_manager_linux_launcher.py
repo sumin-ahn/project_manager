@@ -70,6 +70,27 @@ def test_the_launcher_runs_the_manager_from_another_folder(tmp_path):
     assert completed.stdout.startswith("pm-manager v")
 
 
+def test_the_launcher_runs_through_symbolic_links(tmp_path):
+    """`~/.local/bin` 같은 곳에 건 심볼릭 링크로 불러도 압축을 푼 폴더의 관리자를 띄운다.
+
+    2026-11-30 재현: 링크로 부르면 링크가 있는 폴더에서 `python_floor.py` 를 찾아 rc 2 로 끝났다.
+    절대 경로 링크, 그 링크를 가리키는 상대 경로 링크(사슬) 둘 다 본다.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    absolute_link = bin_dir / "pm-manager"
+    absolute_link.symlink_to(LAUNCHER)
+    relative_chain = tmp_path / "other" / "pm"
+    relative_chain.parent.mkdir()
+    relative_chain.symlink_to(Path("..") / "bin" / "pm-manager")
+
+    for link in (absolute_link, relative_chain):
+        completed = _run(link, "--version", cwd=tmp_path)
+
+        assert completed.returncode == 0, f"{link}: {completed.stdout}{completed.stderr}"
+        assert completed.stdout.startswith("pm-manager v")
+
+
 def test_the_launcher_passes_the_arguments_and_the_managers_rc_through(tmp_path):
     """잘못된 인자는 관리자(argparse)가 rc 2 로 거절한다 — 스크립트가 rc 를 바꾸지 않는다."""
     completed = _run(LAUNCHER, "--port", "x", cwd=tmp_path)

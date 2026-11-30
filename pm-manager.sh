@@ -9,7 +9,16 @@
 # 묻지 않고, sudo 를 부르지 않고, 파일을 쓰지 않는다. 안내는 표준 출력으로 낸다(manager 와 같다).
 # 인자는 그대로 넘기고(exec) 종료 코드는 관리자 것이다. 이 스크립트가 직접 내는 rc 는 3 하나다.
 set -eu
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# 심볼릭 링크로 불려도(예: ~/.local/bin/pm-manager) 압축을 푼 폴더를 찾도록 링크를 끝까지 따라간다.
+self=$0
+while [ -L "$self" ]; do
+    target=$(readlink -- "$self")
+    case $target in
+        /*) self=$target ;;
+        *) self=$(dirname -- "$self")/$target ;;
+    esac
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd -P)
 python=/usr/bin/python3
 
 if [ ! -x "$python" ]; then
