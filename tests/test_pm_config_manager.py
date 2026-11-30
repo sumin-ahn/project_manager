@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.server
+import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -32,6 +35,15 @@ GITHUB_SSH = f"git@github.com:{fake.OWNER}/{fake.REPO_NAME}.git"
 RETURN_SECONDS = 1.0
 SHORT_WAIT_SECONDS = 1
 SILENT_SECONDS = 5
+# 기록 읽기 직후 관리자가 마지막 줄을 쓰고 끝나는 순간을 만든다 — 관리자가 먼저 기다리는 시간과 읽기 뒤 멈춤.
+LATE_WRITE_SECONDS = 0.2
+AFTER_READ_PAUSE_SECONDS = 0.6
+# 받다 멈춘 본문 — 시험의 읽기 시간 제한과 서버가 연결을 연 채 버티는 시간.
+STALL_TIMEOUT_SECONDS = 1
+STALL_HOLD_SECONDS = 3
+# 사슬 시험에서 origin 읽기를 허락하는 횟수 — 가장 긴 정상 경우(되돌아옴)가 3회다. 넘으면 사슬이 끝나지 않는 것이다.
+CHAIN_READ_LIMIT = 8
+TOKEN = "ghp_FAKETOKEN123"
 
 
 def _home(root: Path, upstream: str | None):
@@ -125,6 +137,28 @@ def test_manager_returns_right_after_the_address_line_and_the_window_keeps_runni
 
 
 @linux_only
+def test_launch_keeps_the_managers_lines_when_it_ends_between_the_read_and_the_poll(tmp_path, monkeypatch):
+    """관리자가 기록 읽기 직후 마지막 줄을 쓰고 rc 3 으로 끝나도 그 줄들을 그대로 낸다(끝났는지를 먼저 본다)."""
+    launcher = tmp_path / "late.sh"
+    launcher.write_text(f"#!/bin/sh\nsleep {LATE_WRITE_SECONDS}\n"
+                        'echo "[중단] 창을 열 웹뷰가 없다."\necho "  sudo apt install -y python3-gi"\nexit 3\n',
+                        encoding="utf-8")
+    launcher.chmod(0o755)
+    read = config_manager.fs.read_text_shared
+
+    def read_then_pause(*args, **kwargs):
+        text = read(*args, **kwargs)
+        time.sleep(AFTER_READ_PAUSE_SECONDS)       # 읽은 뒤 끝을 보기 전에 관리자가 쓰고 끝난다
+        return text
+
+    monkeypatch.setattr(config_manager.fs, "read_text_shared", read_then_pause)
+    with pytest.raises(config_manager.Stop) as stopped:
+        config_manager.launch([str(launcher)], tmp_path / config_manager.LOG_NAME)
+    assert stopped.value.rc == 3
+    assert stopped.value.lines == ("[중단] 창을 열 웹뷰가 없다.", "  sudo apt install -y python3-gi")
+
+
+@linux_only
 def test_manager_uses_the_version_already_in_place_without_network(tmp_path, data_home, monkeypatch, capsys):
     home = _home(tmp_path / "home", GITHUB_URL)
     with _serve(monkeypatch, _bundle(_started())) as server:
@@ -202,6 +236,56 @@ def test_manager_stops_when_the_network_refuses(tmp_path, data_home, monkeypatch
     assert lines[1] == "  네트워크를 확인한 뒤 같은 명령을 다시 실행하라."
 
 
+class _StallingHandler(http.server.BaseHTTPRequestHandler):
+    """본문을 절반 보낸 뒤 연결을 연 채로 버틴다."""
+
+    body = b"0123456789" * 100
+
+    def log_message(self, *args) -> None:
+        return None
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body[:len(self.body) // 2])
+        self.wfile.flush()
+        time.sleep(STALL_HOLD_SECONDS)
+
+
+def test_manager_stops_when_the_download_stalls(tmp_path, monkeypatch):
+    """본문을 받다 시간 제한을 넘기면 traceback 이 아니라 받기 경계의 [중단] 두 줄이다 — 자리에는 놓지 않는다."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StallingHandler)
+    server.daemon_threads = True
+    url = f"http://127.0.0.1:{server.server_address[1]}/store/{config_manager.LINUX_ASSET}"
+    assets = {"assets": [{"name": config_manager.LINUX_ASSET, "size": len(_StallingHandler.body),
+                          "digest": fake.sha256_digest(_StallingHandler.body), "browser_download_url": url}]}
+    record = json.dumps(assets).encode("utf-8")
+    real_fetch = config_manager.fetch
+
+    def api_from_memory(address, sink):
+        if address.startswith(config_manager.GITHUB_API):
+            sink(record)                             # 릴리즈 기록은 메모리에서 주고 본문만 서버에서 받는다
+            return True
+        return real_fetch(address, sink)
+
+    monkeypatch.setattr(config_manager, "fetch", api_from_memory)
+    monkeypatch.setattr(config_manager, "REQUEST_TIMEOUT_SECONDS", STALL_TIMEOUT_SECONDS)
+    final = tmp_path / "data" / config_manager.LINUX_ASSET
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(config_manager.Stop) as stopped:
+            config_manager.download(fake.OWNER, fake.REPO_NAME, TAG, config_manager.LINUX_ASSET, final)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert stopped.value.rc == 1
+    assert stopped.value.lines == (f"[중단] 내려받지 못했다: {url} (timed out)",
+                                   "  네트워크를 확인한 뒤 같은 명령을 다시 실행하라.")
+    assert not final.exists()
+
+
 # ── 띄우기 결과 ────────────────────────────────────────────────────────────────
 
 
@@ -270,12 +354,33 @@ def _url_upstream(case: Path):
     return GITHUB_URL, None
 
 
+def _user_part_github_origin(case: Path):
+    """사용자 이름 자리(토큰)가 든 GitHub https origin — 소유자·이름은 경로에서만 읽는다."""
+    return str(_repo(case / "upstream", origin=f"https://{TOKEN}@github.com/{fake.OWNER}/{fake.REPO_NAME}.git")), None
+
+
 @pytest.mark.parametrize("build", [_this_pm_home_shape, _relative_origin, _file_origin, _two_local_steps,
-                                   _relative_upstream, _url_upstream])
-def test_release_repo_follows_the_origin_chain_to_github(tmp_path, build):
+                                   _relative_upstream, _url_upstream, _user_part_github_origin])
+def test_release_repo_follows_the_origin_chain_to_github(tmp_path, monkeypatch, build):
+    _bound_the_chain(monkeypatch)
     upstream, _ = build(tmp_path)
     home = _home(tmp_path / "home", upstream)
     assert config_manager.release_repo(home) == (fake.OWNER, fake.REPO_NAME)
+
+
+def _bound_the_chain(monkeypatch) -> list[Path]:
+    """origin 읽기를 센다 — 허락한 횟수를 넘으면 사슬이 끝나지 않는 것이라 멈추지 않고 곧바로 실패한다."""
+    read_paths: list[Path] = []
+    derive = config_manager.upstream_git.derive_origin_url
+
+    def counted(checkout, *args, **kwargs):
+        read_paths.append(checkout)
+        if len(read_paths) > CHAIN_READ_LIMIT:
+            raise AssertionError("origin 사슬이 끝나지 않는다")
+        return derive(checkout, *args, **kwargs)
+
+    monkeypatch.setattr(config_manager.upstream_git, "derive_origin_url", counted)
+    return read_paths
 
 
 def _unknown(reason: str) -> str:
@@ -337,13 +442,29 @@ def _refused_origin_address(case: Path):
 @pytest.mark.parametrize("build", [_no_upstream, _upstream_without_origin, _chain_end_without_origin, _missing_path,
                                    _points_at_itself, _comes_back, _not_github, _url_upstream_not_github,
                                    _refused_origin_address])
-def test_release_repo_stops_with_the_set_first_line(tmp_path, build):
+def test_release_repo_stops_with_the_set_first_line(tmp_path, monkeypatch, build):
+    _bound_the_chain(monkeypatch)
     upstream, first_line = build(tmp_path)
     home = _home(tmp_path / "home", upstream)
     with pytest.raises(config_manager.Stop) as stopped:
         config_manager.release_repo(home)
     assert stopped.value.rc == 1
     assert stopped.value.lines == (first_line, config_manager.SHOW_HINT)
+
+
+def test_release_repo_leaves_the_user_part_out_of_the_stop_line(tmp_path):
+    """GitHub 아닌 주소의 사용자 이름 자리(토큰)는 멈춤 문구에 찍지 않는다 — 사슬 끝 주소와 URL upstream 값 모두."""
+    gitlab = f"https://{TOKEN}@gitlab.com/example/project_manager.git"
+    shared = _repo(tmp_path / "chain" / "shared.git", bare=True, origin=gitlab)
+    upstream = _repo(tmp_path / "chain" / "upstream", origin=str(shared))
+    for name, value, where in (
+            ("chain-home", str(upstream),
+             f"따라간 길: {upstream} → {shared} → https://gitlab.com/example/project_manager.git"),
+            ("url-home", gitlab, "upstream=https://gitlab.com/example/project_manager.git")):
+        with pytest.raises(config_manager.Stop) as stopped:
+            config_manager.release_repo(_home(tmp_path / name, value))
+        assert stopped.value.lines == (_unknown(f"GitHub 주소가 아니다 ({where})."), config_manager.SHOW_HINT)
+        assert TOKEN not in "\n".join(stopped.value.lines)
 
 
 def test_manager_command_prints_the_chain_stop_and_returns_1(tmp_path, monkeypatch, capsys):

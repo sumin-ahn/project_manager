@@ -29,6 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 import pm_engine
@@ -55,13 +56,17 @@ EXECUTABLE_ASSETS = {
 }
 ARCHITECTURES = {"x86_64": "x86_64", "AMD64": "x86_64", "amd64": "x86_64",
                  "arm64": "arm64", "aarch64": "arm64"}
-GITHUB_REPO = re.compile(r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+# https 꼴은 사용자 이름 자리(`https://<이름>@github.com/…`, 토큰을 넣는 흔한 꼴)가 있어도 맞는다. 소유자·이름은
+# 경로에서만 읽는다. `user:pass` 꼴은 그 앞에서 `upstream_git.derive_origin_url` 이 거부한다.
+GITHUB_REPO = re.compile(r"^(?:https://(?:[^@/:]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
                          r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 LOG_NAME = "manager.log"
 TRAIL_JOIN = " → "
 SHOW_HINT = ("  ./pm-config.sh upstream show 로 upstream 값을 확인하라. "
              "upstream 이나 그 origin 사슬이 GitHub 저장소에 닿아야 한다.")
 UNKNOWN_REPO = "[중단] 릴리즈를 받을 GitHub 저장소를 알 수 없다: "
+# 출력에 주소를 찍을 때 지우는 자리 — `://` 뒤 `@` 앞(사용자 이름·토큰).
+URL_USER_PART = re.compile(r"(?<=://)[^/@]*@")
 
 
 class Stop(Exception):
@@ -83,6 +88,11 @@ def _local_repo(value: str, base: Path) -> Path | None:
     if upstream_rules.classify_upstream(value) == "path":
         return (base / Path(value).expanduser()).resolve()
     return None
+
+
+def _shown(url: str) -> str:
+    """출력에 찍을 주소 — `://` 뒤 `@` 앞 자리를 지운다."""
+    return URL_USER_PART.sub("", url)
 
 
 def _trail(paths: list[Path]) -> str:
@@ -114,7 +124,7 @@ def release_repo(home: home_paths.Home) -> tuple[str, str]:
                           f"(따라간 길: {_trail([*trail, current])}).", SHOW_HINT)
     match = GITHUB_REPO.match(url)
     if match is None:
-        where = f"따라간 길: {_trail(trail)}{TRAIL_JOIN}{url}" if trail else f"upstream={url}"
+        where = f"따라간 길: {_trail(trail)}{TRAIL_JOIN}{_shown(url)}" if trail else f"upstream={_shown(url)}"
         raise Stop(1, f"{UNKNOWN_REPO}GitHub 주소가 아니다 ({where}).", SHOW_HINT)
     return match["owner"], match["repo"]
 
@@ -143,44 +153,52 @@ def data_root(system: str) -> Path:
     return base / "project_manager" / "manager"
 
 
-def fetch(url: str):
-    """받기 경계 — 응답을 돌려준다. 404 는 None, 그 밖의 `URLError`(`HTTPError` 포함)·`TimeoutError` 는 [중단]."""
+def fetch(url: str, sink: Callable[[bytes], object]) -> bool:
+    """받기 경계 — 응답을 열고 본문을 끝까지 `sink` 에 조각으로 넘긴 뒤 닫는다. 404 는 False.
+
+    응답 열기와 본문 읽기가 같은 경계 안이다: `URLError`(`HTTPError` 포함)·`TimeoutError` 는 어느 쪽에서
+    나도 [중단] 이다. 그 밖의 예외는 잡지 않는다.
+    """
     try:
-        return urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS)
+        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            while chunk := response.read(DOWNLOAD_CHUNK_BYTES):
+                sink(chunk)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            return None
+            return False
         raise Stop(1, f"[중단] 내려받지 못했다: {url} ({exc})") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise Stop(1, f"[중단] 내려받지 못했다: {url} ({exc})",
                    "  네트워크를 확인한 뒤 같은 명령을 다시 실행하라.") from exc
+    return True
 
 
 def download(owner: str, repo: str, tag: str, name: str, final: Path) -> None:
     """그 판 릴리즈의 자산 하나를 받아 크기·sha256 이 API 기록과 같을 때만 `final` 에 놓는다."""
     api = f"{GITHUB_API}/repos/{owner}/{repo}/releases/tags/{tag}"
-    response = fetch(api)
-    if response is None:
+    record = bytearray()
+    if not fetch(api, record.extend):
         raise Stop(1, f"[중단] {owner}/{repo} 에 {tag} 릴리즈가 없다 ({api}).")
-    with response:
-        assets = {asset["name"]: asset for asset in json.load(response)["assets"]}
+    assets = {asset["name"]: asset for asset in json.loads(bytes(record))["assets"]}
     if name not in assets:
         present = ", ".join(sorted(assets)) or "없음"
         raise Stop(1, f"[중단] {tag} 릴리즈에 이 OS 의 관리자 자산 {name} 이 없다 (있는 것: {present}).")
     asset = assets[name]
     source = asset["browser_download_url"]
-    response = fetch(source)
-    if response is None:
-        raise Stop(1, f"[중단] 내려받지 못했다: {source} (404)")
     final.parent.mkdir(parents=True, exist_ok=True)
     partial = final.with_name(final.name + ".partial")
     digest = hashlib.sha256()
     size = 0
-    with response, partial.open("wb") as out:
-        while chunk := response.read(DOWNLOAD_CHUNK_BYTES):
+    with partial.open("wb") as out:
+        def keep(chunk: bytes) -> None:
+            nonlocal size
             digest.update(chunk)
             size += len(chunk)
             out.write(chunk)
+
+        found = fetch(source, keep)
+    if not found:
+        raise Stop(1, f"[중단] 내려받지 못했다: {source} (404)")
     got = f"sha256:{digest.hexdigest()}"
     if size != asset["size"] or got != asset["digest"]:
         raise Stop(1, f"[중단] 받은 파일이 릴리즈 기록과 다르다: {name} "
@@ -225,12 +243,13 @@ def launch(argv: list[str], log_path: Path) -> str:
         child = subprocess.Popen(argv, **options)
     deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
+        # 끝났는지를 먼저 본다 — 끝난 뒤 읽은 기록은 마지막 줄까지 다 있다(읽은 뒤 끝나면 줄을 잃는다).
+        rc = child.poll()
         # 창 프로세스가 쓰고 있는 기록을 읽는다 — Windows 에서도 쓰기와 공존하는 공유 읽기다.
         lines = fs.read_text_shared(log_path, encoding="utf-8", errors="replace").splitlines()
         for line in lines:
             if line.startswith(READY_PREFIX):
                 return line[len(READY_PREFIX):]
-        rc = child.poll()
         if rc == 0:
             raise Stop(1, f"[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path}).")
         if rc is not None:
