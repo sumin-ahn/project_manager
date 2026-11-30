@@ -34,6 +34,7 @@ repo(multi-PM 셋업)를 도는 토폴로지의 셋업·조회·진단과 슬롯
     pm-config sync-adapter-config [--list | --check | --accept <경로> | --accept-all] # 어댑터 config 판정 조회 / 일치 검사 / 상류 값 수용(단건·세트)
     pm-config apply [--json] [--set 키=값 ...]             # 값 검사 → local.conf 기록 → 파생 파일 반영 (반영 전 거부 rc 3)
     pm-config delegate models --harness <h> --json         # 그 하네스가 인정하는 모델 목록과 모델별 추론 강도(variant) 조회 (읽기 전용·JSON 한 줄)
+    pm-config manager                                      # 이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄운다
 
 서브커맨드별로 부르는 엔진 함수:
   - init      → cli.board_cmd.main(home, ["init", ...], prog="pm-config") verbatim forward (clone 당 1회 셋업·N=1·M=1 ~ N×M 공용).
@@ -73,6 +74,8 @@ repo(multi-PM 셋업)를 도는 토폴로지의 셋업·조회·진단과 슬롯
   - apply → app.conf_apply.apply_conf(키 묶음 표·한 락·전부 계획 뒤 기록). 관리자 저장은 키와 무관하게
                   이 명령 한 번이다. 반영 전 거부는 rc 3 이고 local.conf·파생 파일을 바꾸지 않는다 —
                   처리하지 못한 예외의 rc 1 과 겹치지 않아 관리자 화면은 rc 3 만 잘못된 값으로 보인다.
+  - manager → cli.config_manager.cmd_manager(upstream 이나 그 origin 사슬의 GitHub 릴리즈에서 엔진 판과 같은
+                  판의 자산을 받아 자료 폴더에 두고 창을 떼어 띄운다·인자 없음).
 
 
   - thin forwarder(`pm-config.sh/.cmd`)는 로직 0 — 이 디스패처가 엔진 함수를 부르는 단일 지점.
@@ -93,6 +96,7 @@ from pm_engine.cli import board_cmd
 from pm_engine.cli import config_adapter
 from pm_engine.cli import config_console
 from pm_engine.cli import config_install
+from pm_engine.cli import config_manager
 from pm_engine.cli import config_models
 from pm_engine.cli import config_repo
 from pm_engine.cli import config_slots
@@ -514,6 +518,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="기계 판독 한 줄(JSON)로 받는다 — 이 명령이 받는 유일한 모양이다.",
     )
     p_delegate_models.set_defaults(func=config_models.cmd_delegate_models)
+
+    # manager — 이 엔진 판의 관리자 앱을 받아 띄운다(인자 없음·받기와 확인은 config_manager 단일 진실).
+    p_manager = sub.add_parser(
+        "manager", help="이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄운다")
+    p_manager.set_defaults(func=config_manager.cmd_manager)
 
     # update [--from ...] — pm-update 를 대신 실행. 실제 forward 는 _main 이 argparse 우회로
     # 처리한다(아래 special-case) — 여기 등록은 `--help` 목록 surface(발견성)용이다.

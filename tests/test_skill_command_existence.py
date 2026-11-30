@@ -448,6 +448,9 @@ def test_existence_classifier_catches_drift():
         "미등록 플래그 '--test'"
     ]
     assert check_command(config, _tokenize("worktree remove <slot> [--force]")) == []
+    # pass/catch — `manager`(T-1081)는 인자를 받지 않는다. 스킬 카드의 한 줄이 그대로 통과하고 플래그는 잡힌다.
+    assert check_command(config, _tokenize("manager")) == []
+    assert check_command(config, _tokenize("manager --force")) == ["미등록 플래그 '--force'"]
 
 
 def test_tokenizer_is_quote_aware_no_false_flag():
@@ -547,3 +550,5 @@ def test_slash_classifier_catches_unknown_skill():
     # 파일 경로의 `/pm-…` 는 슬래시 커맨드가 아니다 → 오매치 안 됨.
     assert _slash_refs("`./pm-config.sh status` 로 확인") == set()
     assert _slash_refs("`.project_manager/tools/pm_import.py`") == set()
+    # 릴리즈 카드의 관리자 묶음 경로(`pm-manager` 가 스킬 이름이 된 뒤에도, T-1081)도 슬래시 참조가 아니다.
+    assert _slash_refs("./pm-manager-linux-source/pm-manager.sh --smoke") == set()

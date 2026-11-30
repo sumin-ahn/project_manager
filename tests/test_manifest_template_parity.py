@@ -64,6 +64,7 @@ OPENCODE_ONLY_PATHS = {
     ".opencode/command/pm-bootstrap.md",
     ".opencode/command/pm-dev-delegate.md",
     ".opencode/command/pm-env.md",
+    ".opencode/command/pm-manager.md",
     ".opencode/command/pm-handoff.md",
     ".opencode/command/pm-qa.md",
     ".opencode/command/pm-regression.md",

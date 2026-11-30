@@ -10,7 +10,10 @@ CI job 성공·실패가 기계 기록이고 카드는 그 결과를 본다.
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,7 +41,6 @@ LINUX_RUNNER = RELEASE_RUNNERS[0]
 ASSET_NAMES = ("pm-manager-linux-source.tar.gz", "pm-manager-windows-x86_64.exe",
                "pm-manager-macos-arm64")
 LINUX_ASSET = ASSET_NAMES[0]
-LINUX_APP_LINE_HEAD = "   Linux 관리자 앱은 "
 STEP_HEAD = re.compile(r"^(\d+)\. \*\*(.+?)\*\*")
 RELEASE_HEADING = re.compile(r"^## \[\d+\.\d+\.\d+\]", re.MULTILINE)
 
@@ -268,9 +270,9 @@ def _pre_push_section(card: Path) -> str:
                          ids=lambda path: path.relative_to(REPO).as_posix())
 def test_release_body_template_contract(card):
     step = _steps(_release_section(card))[3]
-    blocks = re.findall(r"^   ```text\n(.*?)^   ```", step, re.MULTILINE | re.DOTALL)
-    assert len(blocks) == 2
-    install, update = blocks
+    blocks = _text_blocks(step)
+    assert len(blocks) == 3
+    install, update, manager_only = blocks
     assert "https://github.com/sumin-ahn/project_manager" in install
     assert "vX.Y.Z 태그로 clone" in install and "해당 태그의 ADOPT.md" in install
     assert "첫 커밋까지 수행" in install
@@ -281,9 +283,17 @@ def test_release_body_template_contract(card):
     assert "sync-adapter-config --check의 rc=0" in update
     assert "적용 전에 차이를 제시" in update
     assert "적용한 항목과 결과를 보고" in update
-    assert re.search(r"v\d+\.\d+\.\d+", install + update) is None
-    assert ("설치 프롬프트 → 업데이트 프롬프트 → Linux 관리자 앱 한 줄 → CHANGELOG `[X.Y.Z]` 절 순서"
+    assert re.search(r"v\d+\.\d+\.\d+", install + update + manager_only) is None
+    assert ("설치 프롬프트 → 업데이트 프롬프트 → 관리자 앱만 설치하는 프롬프트 → CHANGELOG `[X.Y.Z]` 절 순서"
             in step)
+    assert "세 프롬프트는 각각 독립된" in step and "세 프롬프트의 태그와" in step
+    # 설치·업데이트 프롬프트의 안내 줄 — 주소·판·경로 자리 없이 알리기만 하고 실행시키지 않는다.
+    install_notice, update_notice = install.splitlines()[-1], update.splitlines()[-1]
+    assert install_notice.startswith("   5. ") and update_notice.startswith("   6. ")
+    for notice in (install_notice, update_notice):
+        assert "pm-manager 스킬" in notice and "실행하지 않는다" in notice
+        assert re.search(r"https://|vX\.Y\.Z|<경로>|/pm-", notice) is None, notice
+    assert "Linux 관리자 앱 한 줄" not in step
     assert "각각 독립된 `text` 코드 블록" in step
     assert "해당 버전 절의 제목과 본문은 그대로 포함" in step
     assert "실제 릴리즈 태그로 채우며" in step and "버전을 일치시킨다" in step
@@ -295,22 +305,86 @@ def test_release_body_template_contract(card):
 
 @pytest.mark.parametrize("card", (ROOT_CARD, *SHIPPED_CARDS),
                          ids=lambda path: path.relative_to(REPO).as_posix())
-def test_release_body_template_tells_linux_users_how_to_run_the_source_bundle(card):
-    """업데이트 프롬프트 블록 뒤, `gh release create` 블록 앞의 보통 문단 한 줄(코드 블록 밖)."""
+def test_release_body_template_carries_the_manager_only_install_prompt(card):
+    """세 번째 블록 — 프레임워크 없이 관리자 앱만 설치하는 프롬프트(T-1067 의 Linux 한 줄을 대신한다, T-1081)."""
     from manager import build
 
     step = _steps(_release_section(card))[3]
-    asset = build.asset_filename(system="Linux", machine="x86_64")
-    folder = asset.removesuffix(".tar.gz")
-    lines = [line for line in step.splitlines() if line.startswith(LINUX_APP_LINE_HEAD)]
+    manager_only = _text_blocks(step)[2]
+    linux = build.asset_filename(system="Linux", machine="x86_64")
+    folder = linux.removesuffix(".tar.gz")
+    assert step.index("관리자 앱만 설치하는 프롬프트:") > step.index("업데이트 프롬프트:")
+    assert "관리자 앱(프로젝트 관리 창)만 설치한다. 프레임워크는 설치하지 않는다." in manager_only
+    for name in ASSET_NAMES:
+        assert name in manager_only
+    for place in ("~/.local/share/project_manager/manager/vX.Y.Z",
+                  "%LOCALAPPDATA%\\project_manager\\manager\\vX.Y.Z",
+                  "~/Library/Application Support/project_manager/manager/vX.Y.Z"):
+        assert place in manager_only
+    assert f"tar -xzf {linux}" in manager_only and f"./{folder}/pm-manager.sh --smoke" in manager_only
+    assert "Windows 는 python3 대신 py -3" in manager_only
+    assert "크기·sha256 과 맞을 때만 파일을 쓰고" in manager_only and "확인을 건너뛰지 않는다" in manager_only
+    assert "sudo 를 실행하지 않고 파일을 지우지 않는다" in manager_only
+    fetch = _fetch_line(manager_only)
+    assert fetch.isascii()
+    assert manager_only.count(_FETCH_HEAD) == 1
+    # 받을 저장소는 설치 프롬프트의 주소와 같은 저장소다.
+    install = _text_blocks(step)[0]
+    assert f"https://github.com/{_FETCH_LINE.search(manager_only).group(2)} " in install
 
-    assert len(lines) == 1, lines
-    line = lines[0]
-    update_block_end = step.index("```", step.index("업데이트 프롬프트:") + len("업데이트 프롬프트:"))
-    update_block_end = step.index("```", update_block_end + 3)
-    assert update_block_end < step.index(line) < step.index("gh release create")
-    assert f"`{asset}`" in line and f"`tar -xzf {asset}`" in line
-    assert f"`./{folder}/pm-manager.sh`" in line
+
+# 관리자 앱만 설치하는 프롬프트의 받기 한 줄 — `python3 -c "<코드>"` 의 코드 부분.
+_FETCH_HEAD = 'python3 -c "'
+_FETCH_LINE = re.compile(r'python3 -c "([^"]+)" (\S+) vX\.Y\.Z <받을 파일 이름>')
+
+
+def _text_blocks(step: str) -> list[str]:
+    return re.findall(r"^   ```text\n(.*?)^   ```", step, re.MULTILINE | re.DOTALL)
+
+
+def _fetch_line(block: str) -> str:
+    matched = _FETCH_LINE.search(block)
+    assert matched is not None, block
+    return matched.group(1)
+
+
+def _run_fetch_line(api: str, folder: Path, tag: str, name: str) -> subprocess.CompletedProcess:
+    """카드에서 뽑은 받기 한 줄을 API 주소만 바꿔 그대로 돌린다(받은 파일은 작업 폴더에 쓴다)."""
+    block = _text_blocks(_steps(_release_section(ROOT_CARD))[3])[2]
+    code = _fetch_line(block)
+    assert code.count("https://api.github.com") == 1
+    folder.mkdir(parents=True, exist_ok=True)
+    repo = _FETCH_LINE.search(block).group(2)
+    return subprocess.run([sys.executable, "-c", code.replace("https://api.github.com", api), repo, tag, name],
+                          cwd=str(folder), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          env={**os.environ, "LANG": "C"})
+
+
+def test_the_cards_fetch_line_writes_only_a_file_that_matches_the_release_record(tmp_path):
+    """받기 한 줄은 크기·sha256 이 API 기록과 맞을 때만 파일을 쓴다 — 다르거나 자산이 없으면 쓰지 않고 rc 1."""
+    import _fake_release as fake
+
+    name = ASSET_NAMES[0]
+    data = b"manager bundle bytes"
+    tag = "v0.0.0-fetch"
+    owner, repo = _FETCH_LINE.search(_text_blocks(_steps(_release_section(ROOT_CARD))[3])[2]).group(2).split("/")
+    with fake.FakeRelease(tag, {name: data}, owner=owner, repo=repo) as server:
+        matched = _run_fetch_line(server.base, tmp_path / "ok", tag, name)
+    assert matched.returncode == 0, matched.stderr
+    assert (tmp_path / "ok" / name).read_bytes() == data
+    assert matched.stdout.strip() == f"saved {name} {fake.sha256_digest(data)}"
+
+    with fake.FakeRelease(tag, {name: data}, owner=owner, repo=repo, bad_digest=frozenset({name})) as server:
+        differs = _run_fetch_line(server.base, tmp_path / "bad", tag, name)
+    assert differs.returncode == 1
+    assert f"mismatch {name}" in differs.stderr
+    assert not (tmp_path / "bad" / name).exists()
+
+    with fake.FakeRelease(tag, {name: data}, owner=owner, repo=repo) as server:
+        absent = _run_fetch_line(server.base, tmp_path / "absent", tag, ASSET_NAMES[2])
+    assert absent.returncode == 1
+    assert f"no asset {ASSET_NAMES[2]} in {owner}/{repo} {tag}" in absent.stderr
+    assert list((tmp_path / "absent").iterdir()) == []
 
 
 @pytest.mark.parametrize("card", (ROOT_CARD, *SHIPPED_CARDS),

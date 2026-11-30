@@ -64,7 +64,7 @@ TOOLS = REPO / ".project_manager" / "tools"
 _RAW_PM_SKILLS = (
     "pm-adr", "pm-bootstrap", "pm-dev-delegate", "pm-env", "pm-handoff",
     "pm-qa", "pm-regression", "pm-release", "pm-review", "pm-ticket",
-    "pm-update", "pm-cluster-claim", "pm-cluster-finish", "pm-worktree",
+    "pm-update", "pm-cluster-claim", "pm-cluster-finish", "pm-worktree", "pm-manager",
 )
 _RAW_SLASH_ENTRY = re.compile(
     r"(?<![A-Za-z0-9_.>/\-])/(?P<skill>"
@@ -1367,7 +1367,7 @@ def test_fresh_adopter_render_skills_materialize(pm_import, tmp_path, harness):
         expected_commands = {p.name for p in _OPENCODE_COMMAND_SRC.glob("*.md")}
         command_dir = dest / ".opencode" / "command"
         materialized_commands = {p.name for p in command_dir.glob("*.md")}
-        assert len(expected_commands) == 15
+        assert len(expected_commands) == 16
         assert materialized_commands == expected_commands, (
             f"opencode: fresh import command 사본 누락/잉여 — "
             f"누락={sorted(expected_commands - materialized_commands)}, "

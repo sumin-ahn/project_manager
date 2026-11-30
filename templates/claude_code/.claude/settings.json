@@ -42,7 +42,8 @@
       "Bash(mkdir -p ~/.ssh)",
       "Bash(git ls-remote *)",
       "Bash(git remote *)",
-      "Bash(git push *)"
+      "Bash(git push *)",
+      "Bash(./pm-config.sh manager)"
     ],
     "deny": [
       "Bash(rm *)",

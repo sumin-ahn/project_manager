@@ -205,7 +205,8 @@ _SETTINGS = {
 }
 
 # hook/statusLine 경로가 써야 하는 인터프리터 wildcard(PM 도구 호출 커버).
-_REQUIRED_ALLOW = ("Bash(python3 *)", "Bash(py *)")
+# 관리자 앱을 받아 띄우는 스킬 명령(T-1081) — 인자 없는 그 한 줄만 묻지 않는다(다른 하위 명령은 넓히지 않는다).
+_REQUIRED_ALLOW = ("Bash(python3 *)", "Bash(py *)", "Bash(./pm-config.sh manager)")
 
 # 신규 래퍼(.sh) → self-resolve 로 exec 하는 자기 디렉토리 대응 .py.
 _WRAPPERS = {

@@ -96,14 +96,14 @@ def test_manifest_maps_every_command_to_root_canonical_skill():
     pm_update = _load_pm_update()
     entries = _command_entries(pm_update)
     skills = sorted(p.parent.name for p in (REPO / ".claude/skills").glob("*/SKILL.md"))
-    assert len(entries) == len(skills) == 15
+    assert len(entries) == len(skills) == 16
     actual = {str(entry): (entry.render, entry.source_rel) for entry in entries}
     expected = {
         f".opencode/command/{name}.md": (True, f".claude/skills/{name}/SKILL.md")
         for name in skills
     }
     assert actual == expected
-    assert sum(source.startswith(".claude/skills/") for _render, source in actual.values()) == 15
+    assert sum(source.startswith(".claude/skills/") for _render, source in actual.values()) == 16
 
 
 def test_pm_update_plan_generates_and_updates_flat_command_copies(tmp_path):
@@ -111,7 +111,7 @@ def test_pm_update_plan_generates_and_updates_flat_command_copies(tmp_path):
     entries = _command_entries(pm_update)
     changes, missing = update_plan.plan(pm_paths.home_at(pm_update.REPO), REPO, entries, dest_root=tmp_path, render_enabled=False, conf=_local_conf_of(pm_update, tmp_path))
     assert missing == []
-    assert len(changes) == 15 and {kind for _rel, _src, _dst, kind in changes} == {"new"}
+    assert len(changes) == 16 and {kind for _rel, _src, _dst, kind in changes} == {"new"}
     update_render.apply(pm_paths.home_at(pm_update.REPO), changes)
     generated = tmp_path / ".opencode/command/pm-bootstrap.md"
     canonical = REPO / ".claude/skills/pm-bootstrap/SKILL.md"

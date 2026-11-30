@@ -2398,6 +2398,7 @@ _RELEASE_TEST_FILES = (
     Path(__file__).parent / "test_pm_relay_codex.py",
     Path(__file__).parent / "test_pm_delegate_live.py",
     Path(__file__).parent / "test_install_prompt_live.py",
+    Path(__file__).parent / "test_pm_manager_live.py",
 )
 # 마커 소실/개명을 잡는 안전망 — 기대 수는 tests/conftest.py 의 RELEASE_TEST_COUNT 하나다.
 

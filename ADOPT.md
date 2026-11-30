@@ -42,6 +42,7 @@
 2. **`/pm-bootstrap --task <task>`** — 이 세션이 맡을 작업 흐름(task)을 열고 보드·git·회귀·log 마지막 entry 를 한 번에 측정한다. 처음 쓰는 이름이면 새로 만든다. 작업 폴더는 PM 이 `alloc` 으로 빌린다.
 3. **`/pm-env`** — 환경 관리(repo·작업 폴더·upstream show/switch).
 4. 이후 엔진 갱신이 필요할 때 **`/pm-update`** — upstream(위 값)에서 엔진 변경을 받아 반영(URL→cache clone·경로→pull).
+5. 관리자 앱(프로젝트 관리 창)이 필요할 때 **`/pm-manager`**(Codex 는 `$pm-manager`)로 이 엔진 판의 앱을 받아 띄운다. 받기·확인·띄우기는 `./pm-config.sh manager` 한 줄이 한다.
 
 설치된 하네스 목록은 `.project_manager/install.json`(git 추적)이 기록한다 — 하네스를 제거했거나
 목록을 고치려면 그 파일의 `harnesses` 배열을 편집한다(엔진 경고문에도 같은 경로가 병기된다).

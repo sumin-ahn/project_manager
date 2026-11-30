@@ -24,10 +24,10 @@ claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — �
 - **`.opencode/agents/`** — pm primary 정의(`mode: primary` — orchestrator relay spawn 타깃) +
   researcher · developer · developer-hard · code-reviewer · architect 역할 정의(`mode: all`).
   같은 하네스 위임은 네이티브 `subagent` 도구가 이 정의를 별도 자식 세션에서 구동한다.
-- **`.claude/skills/`** — PM workflow canonical 스킬 15개. opencode 모델이 `skill` tool로 소비하는
+- **`.claude/skills/`** — PM workflow canonical 스킬 16개. opencode 모델이 `skill` tool로 소비하는
   채널이며 canonical은 이 경로 하나다. 스킬 스캔 비활성화 금지
   (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS` 미설정).
-- **`.opencode/command/`** — `/pm-bootstrap` 같은 사람 슬래시 팔레트 진입 15개. opencode 2.3.0
+- **`.opencode/command/`** — `/pm-bootstrap` 같은 사람 슬래시 팔레트 진입 16개. opencode 2.3.0
   에서 팔레트는 `{command,commands}/**/*.md`, 스킬은 별도 `skill` tool 진입점이므로 둘 다
   출하한다. 각 `<name>.md`는 root canonical `.claude/skills/<name>/SKILL.md`에서 `pm_update`가
   기계 생성하며 command 파일을 손으로 편집하지 않는다(T-0674·ADR-0065 개정 대기).

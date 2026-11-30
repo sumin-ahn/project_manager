@@ -307,10 +307,15 @@ def test_command_rules_allow_local_checkpoints_and_guard_dangerous_commands():
         (("rm", "-rf", "build"), "forbidden"),
         (("git", "clean", "-df"), "forbidden"),
         (("git", "clean", "--force"), "forbidden"),
+        (("./pm-config.sh", "manager"), "allow"),
+        ((".\\pm-config.cmd", "manager"), "allow"),
+        (("./pm-config.sh", "status"), None),
     ],
 )
 def test_command_policy_decisions(argv: tuple[str, ...], expected: str):
-    """실제 Codex execpolicy 해석기로 옵션 순서·축약형까지 판정한다."""
+    """실제 Codex execpolicy 해석기로 옵션 순서·축약형까지 판정한다.
+
+    `manager` 규칙은 그 하위 명령만 넓힌다 — 다른 하위 명령은 맞는 규칙이 없어 판정 키가 없다(None)."""
     executable = shutil.which("codex")
     if executable is None:
         pytest.skip("codex CLI unavailable")
@@ -322,7 +327,7 @@ def test_command_policy_decisions(argv: tuple[str, ...], expected: str):
         timeout=30,
     )
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["decision"] == expected
+    assert json.loads(proc.stdout).get("decision") == expected
 
 
 # ── (f) {{PROJECT_NAME}} 토큰 (pm_import/pm_update @render 치환 타깃) ─────────

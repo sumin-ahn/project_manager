@@ -1,6 +1,6 @@
 """T-0674 — canonical skill ↔ opencode command 기계 사본 일치 가드.
 
-command는 사람 슬래시 팔레트, skill은 모델 tool 쪽이다. 저작 소스는 15건 전부 root
+command는 사람 슬래시 팔레트, skill은 모델 tool 쪽이다. 저작 소스는 16건 전부 root
 ``.claude/skills/<name>/SKILL.md`` 하나이며 variant override 는 없다(T-0895). 이 가드는 실 파일
 전수 집합과 기계 생성 일치를 강제한다.
 
@@ -63,8 +63,8 @@ def _parity_errors(canonical: Path, commands: Path) -> list[str]:
 def test_all_canonical_skills_have_exact_rendered_command_copies():
     skills = _skills(CANONICAL)
     copies = _commands(COMMANDS)
-    assert len(skills) == 15, f"출하 canonical 스킬 예상 15개, 실제 {len(skills)}개: {sorted(skills)}"
-    assert len(copies) == 15, f"opencode command 사본 예상 15개, 실제 {len(copies)}개: {sorted(copies)}"
+    assert len(skills) == 16, f"출하 canonical 스킬 예상 16개, 실제 {len(skills)}개: {sorted(skills)}"
+    assert len(copies) == 16, f"opencode command 사본 예상 16개, 실제 {len(copies)}개: {sorted(copies)}"
     assert _parity_errors(CANONICAL, COMMANDS) == []
 
 
