@@ -201,13 +201,13 @@ def pm_update(_pm_update_cli, monkeypatch):
         yield _pm_update_cli
 
 
-def test_fresh_adopter_default_installs_every_registered_harness_adapter(
+def test_fresh_adopter_all_installs_every_registered_harness_adapter(
         pm_import, tmp_path):
-    """``--harness`` 생략은 ``all``과 같아 등록된 세 하네스 어댑터를 전부 설치한다."""
-    dest = tmp_path / "adopter-default-all"
+    """``--harness all`` 은 등록된 세 하네스 어댑터를 전부 설치한다."""
+    dest = tmp_path / "adopter-all"
 
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), [
-        "--new", str(dest), "--name", "Default All", "--fill", "manual",
+        "--new", str(dest), "--name", "Default All", "--harness", "all", "--fill", "manual",
     ])
 
     assert rc == 0, f"default import 실패 (rc={rc})"
@@ -228,13 +228,13 @@ def test_fresh_adopter_default_installs_every_registered_harness_adapter(
     assert receipt["harnesses"] == list(install_rules.REGISTERED_HARNESSES)
 
 
-def test_fresh_adopter_default_folds_shared_agents_entry_to_neutral_source(
+def test_fresh_adopter_all_folds_shared_agents_entry_to_neutral_source(
         pm_import, tmp_path):
-    """3하네스 기본 공존은 opencode+codex 공유 AGENTS.md를 중립 codex 원본 하나로 합친다."""
-    dest = tmp_path / "adopter-default-shared-entry"
+    """3하네스 공존(`all`)은 opencode+codex 공유 AGENTS.md를 중립 codex 원본 하나로 합친다."""
+    dest = tmp_path / "adopter-all-shared-entry"
 
     assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
-        "--new", str(dest), "--name", "Shared Entry", "--fill", "manual",
+        "--new", str(dest), "--name", "Shared Entry", "--harness", "all", "--fill", "manual",
     ]) == 0
 
     receipt = json.loads(
@@ -248,15 +248,15 @@ def test_fresh_adopter_default_folds_shared_agents_entry_to_neutral_source(
     assert "`/pm-bootstrap`(opencode) / `$pm-bootstrap`(codex)" in agents
 
 
-def test_default_import_partial_templates_error_suggests_narrow_harness(
+def test_all_import_partial_templates_error_suggests_narrow_harness(
         pm_import, tmp_path, capsys):
-    """무인자=all인데 source가 일부 하네스별 판만 가지면 단일 하네스 탈출구를 함께 안내한다."""
+    """`all` 인데 source가 일부 하네스별 판만 가지면 단일 하네스 탈출구를 함께 안내한다."""
     source = tmp_path / "partial-framework"
     (source / "templates" / "claude_code").mkdir(parents=True)
 
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), [
         "--new", str(tmp_path / "adopter-partial"), "--from", str(source),
-        "--name", "Partial",
+        "--name", "Partial", "--harness", "all",
     ])
 
     captured = capsys.readouterr()
@@ -2102,3 +2102,69 @@ def test_fresh_opencode_adopter_engine_mutate_propagates_and_render_drift0(
 def _stub_install_model_listing(monkeypatch):
     """공유 package의 조회 대역을 테스트마다 복원한다."""
     monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+
+# ── T-1082 --harness 생략 = 이 PC 의 PATH 에 실행 파일이 있는 하네스 ────────────────────────────
+
+
+def _t1082_on_path(monkeypatch, *names):
+    """PATH 판정 한 곳(`import_fill._harness_binary_available`)을 주어진 하네스만 있는 PC 로 바꾼다."""
+    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda harness: harness in names)
+
+
+def _t1082_receipt(dest):
+    return json.loads((dest / install_receipt.INSTALL_RECEIPT_RELPATH).read_text(encoding="utf-8"))
+
+
+def test_t1082_default_installs_only_harnesses_on_path(pm_import, tmp_path, monkeypatch, capsys):
+    """생략하면 PATH 에 있는 하네스만 깔고, 고른 것과 뺀 것을 한 줄로 알린다."""
+    _t1082_on_path(monkeypatch, "claude")
+    dest = tmp_path / "t1082-claude-only"
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "T1082", "--fill", "manual"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.splitlines()[0] == (
+        "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. "
+        "PATH 에 없어 뺀 하네스: opencode, codex.")
+    assert _t1082_receipt(dest)["harnesses"] == ["claude"]
+    assert (dest / ".claude").is_dir() and not (dest / ".codex").exists() and not (dest / ".opencode").exists()
+
+
+def test_t1082_default_with_every_harness_on_path_is_all(pm_import, tmp_path, monkeypatch, capsys):
+    """셋 다 PATH 에 있으면 생략은 `all` 과 같은 하네스를 깐다."""
+    _t1082_on_path(monkeypatch, *install_rules.REGISTERED_HARNESSES)
+    dest = tmp_path / "t1082-every"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "T1082", "--fill", "manual"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.")
+    assert _t1082_receipt(dest)["harnesses"] == list(install_rules.REGISTERED_HARNESSES)
+
+
+def test_t1082_default_without_any_harness_on_path_stops_before_any_file(
+        pm_import, tmp_path, monkeypatch, capsys):
+    """PATH 에 하나도 없으면 아무것도 만들지 않고 rc 1 과 할 일 한 줄로 멈춘다."""
+    _t1082_on_path(monkeypatch)
+    dest = tmp_path / "t1082-none"
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "T1082", "--fill", "manual"])
+    captured = capsys.readouterr()
+    assert rc == 1 and captured.out == "" and not dest.exists()
+    assert captured.err == (
+        "오류: 이 PC 의 PATH 에 하네스 실행 파일(claude, opencode, codex)이 하나도 없습니다. "
+        "쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오.\n")
+
+
+@pytest.mark.parametrize("extra", ("--dry-run", None))
+def test_t1082_explicit_harness_missing_on_path_stops_with_one_line(
+        pm_import, tmp_path, monkeypatch, capsys, extra):
+    """명시한 하네스가 PATH 에 없으면 계획·폴더 전에 rc 1 과 할 일 한 줄(뺄 값 포함)로 멈춘다."""
+    _t1082_on_path(monkeypatch, "claude")
+    dest = tmp_path / "t1082-explicit"
+    argv = ["--new", str(dest), "--name", "T1082", "--harness", "claude,codex", "--fill", "manual"]
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), argv + ([extra] if extra else []))
+    captured = capsys.readouterr()
+    assert rc == 1 and captured.out == "" and not dest.exists()
+    assert captured.err == (
+        "오류: --harness 로 고른 codex 의 실행 파일이 PATH 에 없습니다. 설치하거나 PATH 에 넣은 뒤 "
+        "다시 실행하거나, --harness 를 생략해 PATH 에 있는 하네스(claude)만 설치하십시오.\n")

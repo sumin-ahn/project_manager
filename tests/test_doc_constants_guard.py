@@ -88,6 +88,7 @@ def test_regression_skill_references_only_real_board_subcommands():
 
 
 def test_adopt_harness_default_matches_pm_import():
+    """`--harness` 생략의 뜻을 ADOPT.md 1번과 설치 CLI 가 같은 말로 적고, ADOPT 가 all 을 권하지 않는다."""
     src = _read(".project_manager/tools/pm_engine/cli/import_cmd.py")
     arguments = [
         node for node in ast.walk(ast.parse(src))
@@ -98,10 +99,11 @@ def test_adopt_harness_default_matches_pm_import():
     assert len(arguments) == 1, "--harness 인자 선언은 정확히 1개여야 한다"
     default = next(keyword.value.value for keyword in arguments[0].keywords
                    if keyword.arg == "default" and isinstance(keyword.value, ast.Constant))
-    adopt = _read("ADOPT.md")
-    assert f"CLI default 은 `{default}`" in adopt or f"default: {default}" in adopt, (
-        f"ADOPT.md 의 --harness default 서술이 실 default '{default}' 와 어긋남"
-    )
+    assert default is None, "생략 선택은 argparse 기본값이 아니라 설치 CLI 가 PATH 로 정한다"
+    adopt = " ".join(_read("ADOPT.md").split())
+    phrase = "이 PC 의 PATH 에 실행 파일이 있는 하네스"
+    assert phrase in src and phrase in adopt, "ADOPT.md 와 설치 CLI 의 --harness 생략 서술이 어긋남"
+    assert "권장 `all`" not in adopt and "CLI default 은 `all`" not in adopt, "ADOPT.md 가 all 을 권한다"
 
 
 # ── ④ ctx 예산 키: 출하 full 진입문서에 하네스별 키 문서화 존재 ─────────────────

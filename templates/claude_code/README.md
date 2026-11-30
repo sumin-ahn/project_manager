@@ -26,13 +26,13 @@ PM(메인 세션)이 `Agent` 툴을 `subagent_type=developer|architect|code-revi
 
 ## 채택 (pm_import — 정규 경로)
 
-manager 루트의 `pm-import.sh`(`/.cmd`) 파사드로 한다 (default harness = all;
-`--harness`를 생략하면 등록된 어댑터 전체를 채택):
+manager 루트의 `pm-import.sh`(`/.cmd`) 파사드로 한다 (`--harness`를 생략하면 이 PC 의 PATH 에
+실행 파일이 있는 하네스의 어댑터만 채택하고, `--harness all` 은 등록 전부다):
 
 ```bash
-<manager>/pm-import.sh --new <dest>             # 신규 프로젝트 + 전체 어댑터 (default all)
-<manager>/pm-import.sh --into <dest>            # 기존 프로젝트에 전체 어댑터 도입 (비파괴·충돌 백업)
-<manager>/pm-import.sh --new <dest> --dry-run   # 전체 어댑터 적용 계획만 — 파일 미변경 (권장)
+<manager>/pm-import.sh --new <dest>             # 신규 프로젝트 + PATH 에 있는 하네스의 어댑터
+<manager>/pm-import.sh --into <dest>            # 기존 프로젝트에 같은 어댑터 도입 (비파괴·충돌 백업)
+<manager>/pm-import.sh --new <dest> --dry-run   # 같은 어댑터 적용 계획만 — 파일 미변경 (권장)
 ```
 
 (Windows 는 `pm-import.cmd`. `--from` 은 manager 루트 auto-default.) 파사드 없이 푸는 수동

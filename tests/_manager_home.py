@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -120,16 +121,20 @@ def known_ctx_overrides(*, capacity=200000, context=1000000, model="fixture-mode
             "_ctx_claude_threshold": namespace["fixture_threshold"]}
 
 
-@pytest.fixture(autouse=True)
-def _known_ctx_installation(tmp_path,monkeypatch):
+def install_known_native_bin(monkeypatch, folder) -> Path:
+    """하네스 CLI 자리(바로 끝나는 가짜 claude·codex·opencode)를 PATH 앞에 둔다 — 설치는 PATH 로 하네스를 고르고
+    명시한 하네스가 PATH 에 없으면 멈춘다(T-1082)."""
     namespace={}
     exec(_KNOWN_CTX_READER_PY,namespace)
-    folder=tmp_path/'known-native-bin'
-    with namespace['fixture_native_installation'](folder):
-        pass
-    monkeypatch.setenv('PATH',str(folder)+os.pathsep+os.environ.get('PATH',''))
-    monkeypatch.setenv('_KNOWN_CTX_FIXTURE_BIN',str(folder))
-    return folder
+    native=namespace['write_native_commands'](folder)
+    monkeypatch.setenv('PATH',str(native)+os.pathsep+os.environ.get('PATH',''))
+    monkeypatch.setenv('_KNOWN_CTX_FIXTURE_BIN',str(native))
+    return native
+
+
+@pytest.fixture(autouse=True)
+def _known_ctx_installation(tmp_path,monkeypatch):
+    return install_known_native_bin(monkeypatch, tmp_path/'known-native-bin')
 
 
 def install_known_ctx_io(monkeypatch) -> None:
@@ -140,6 +145,10 @@ def install_known_ctx_io(monkeypatch) -> None:
     from pm_engine.app import harness_ctx
     for name, override in known_ctx_overrides().items():
         monkeypatch.setattr(harness_ctx, name, override)
+    # 가짜 CLI 폴더는 tmp_path 밖에 둔다(빈 tmp_path 를 단언하는 시험이 있다). 시험 중 임시 폴더는
+    # conftest `_forbid_real_tempdir_project_outputs` 가 pytest 소유 세션 폴더로 돌려 둔 자리다.
+    install_known_native_bin(monkeypatch, Path(tempfile.mkdtemp(prefix="known-native-bin-",
+                                                                dir=tempfile.gettempdir())))
 
 
 def known_ctx_env(env: dict | None = None, *, native_bin: Path | None = None,

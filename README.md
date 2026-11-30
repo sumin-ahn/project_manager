@@ -461,6 +461,7 @@ flowchart LR
 ```
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
+`--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
 [`docs/manual-import.md`](docs/manual-import.md)를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.

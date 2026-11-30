@@ -6,7 +6,7 @@ sed 로 못 채우는 **자유서술 placeholder** 채움(하니스 헤드리스
 
 사용:
     pm_import.py (--into <기존프로젝트> | --new <프로젝트>)   # 모드 택1
-                 [--harness <harness[,harness...]|all>]      # 어댑터 집합 (default: all)
+                 [--harness <harness[,harness...]|all>]      # 어댑터 집합 (생략: PATH 에 있는 하네스)
                  --weight  {full,lite}                        # 설치 무게 (default: full)
                  [--from <프레임워크-checkout>]               # 소스 (default: 이 repo 루트)
                  [--name <표시이름>]                          # {{PROJECT_NAME}} (default: 디렉토리명)

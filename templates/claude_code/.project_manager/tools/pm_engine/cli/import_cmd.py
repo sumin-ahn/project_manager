@@ -38,8 +38,9 @@ def main(home, argv: list[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "온보딩(fresh 채택자): manager(project_manager) 경로/URL 만 있으면 자율 import — "
-            "harness=기본 all(등록 어댑터 전체: " + "|".join(install_rules.HARNESS_TEMPLATE_DIRS)
-            + "; 단일/콤마 조합 명시 가능), --new(빈 PM 홈)/--into(기존 프로젝트 임베드) "
+            "harness=생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만(등록: "
+            + "|".join(install_rules.HARNESS_TEMPLATE_DIRS)
+            + "; all=등록 전부; 단일/콤마 조합 명시 가능), --new(빈 PM 홈)/--into(기존 프로젝트 임베드) "
             "맥락 판단. 상세 가이드 = manager 루트 ADOPT.md. import 후 다음 단계: 기준 커밋 → "
             "`pm-config worktree add <repo> --user-ack <repo>`(작업 폴더, 사용자 승인) → "
             + skill_inventory._runtime_skill_entry("pm-bootstrap") + " --task <task> → 필요하면 "
@@ -57,11 +58,11 @@ def main(home, argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--harness",
         type=import_args._parse_harness_arg,
-        default="all",
+        default=None,
         metavar="HARNESS[,HARNESS...]|all",
         help=(
             "어댑터 집합 (등록: " + ", ".join(install_rules.REGISTERED_HARNESSES)
-            + "; 전체: all; default: all)"
+            + "; 전체: all; 생략: 이 PC 의 PATH 에 실행 파일이 있는 하네스)"
         ),
     )
     ap.add_argument("--weight", choices=install_rules.WEIGHT_CHOICES, default="full",
@@ -101,6 +102,27 @@ def main(home, argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     # 제거 기한에 도달한 legacy harness alias 가 남아 있으면 설치 인자 해석을 막는다(엔진 버전 값).
     install_rules._enforce_legacy_harness_alias_deadline(pm_engine.ENGINE_REV)
+    # 하네스 선택 — 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 깐다. "있다" 의 판정은 하네스 CLI 를
+    #   실행하는 자리와 같은 `contract.resolve_executable` 하나다(`import_fill.installed_harnesses`).
+    installed = import_fill.installed_harnesses()
+    if args.harness is None:
+        if not installed:
+            print(f"오류: 이 PC 의 PATH 에 하네스 실행 파일({', '.join(install_rules.REGISTERED_HARNESSES)})이 "
+                  "하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오.",
+                  file=sys.stderr)
+            return 1
+        left_out = [harness for harness in install_rules.REGISTERED_HARNESSES if harness not in installed]
+        print(f"[pm_import] 하네스(--harness 생략): PATH 에 있는 {', '.join(installed)} 를 설치합니다."
+              + (f" PATH 에 없어 뺀 하네스: {', '.join(left_out)}." if left_out else ""))
+        args.harness = installed
+    else:
+        missing = [harness for harness in args.harness if harness not in installed]
+        if missing:
+            rerun = (f"하거나, --harness 를 생략해 PATH 에 있는 하네스({', '.join(installed)})만 설치하십시오."
+                     if installed else "하십시오.")
+            print(f"오류: --harness 로 고른 {', '.join(missing)} 의 실행 파일이 PATH 에 없습니다. "
+                  f"설치하거나 PATH 에 넣은 뒤 다시 실행{rerun}", file=sys.stderr)
+            return 1
 
     # --upstream 명시값은 *부작용 전* 입구에서 fail-closed 검증. 나쁜 값
     # (빈/leading-dash/credential-in-URL/비허용 scheme)을 silently 기록하지 않게 입구에서 거른다.

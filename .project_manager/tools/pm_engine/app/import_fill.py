@@ -18,7 +18,6 @@ import functools
 import json
 import os
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -1159,19 +1158,28 @@ def ensure_pm_playbook_local_stub(dest_root: Path, backup_root: Path | None,
 
 
 def _harness_binary_available(harness: str) -> bool:
-    """등록 fill 하니스와 동명의 실 바이너리가 PATH 에 있는가.
+    """등록 하네스의 실행 파일이 이 프로세스의 PATH 에 있는가.
 
-    shutil.which 로 탐지한다. 테스트는 monkeypatch(import_fill.shutil.which) 또는 PATH 조작으로
-    부재를 stub 한다. registry에 없는 이름은 새 하네스의 등록 누락/호출부 오류이므로 조용히
-    첫 하네스를 대신 쓰지 않고 fail-loud 한다. 등록됐지만 바이너리가 없는 것은 정상적인
-    환경 가용성 판정(False)이며 ``_resolve_fill_harness``가 다음 등록 후보를 탐색한다.
+    판정은 하네스 CLI 를 실행하는 자리와 같은 `contract.resolve_executable` 하나다(Windows 는 PATHEXT
+    로 `.exe`·`.cmd` 도 찾는다). 찾지 못하면 그 함수의 `FileNotFoundError` 가 곧 "없음" 이다.
+    registry에 없는 이름은 새 하네스의 등록 누락/호출부 오류이므로 fail-loud 한다.
     """
     if harness not in install_rules.HARNESS_TEMPLATE_DIRS:
         raise ValueError(
             f"미등록 fill harness의 바이너리를 판정할 수 없습니다: {harness!r} — "
             f"지원: {', '.join(install_rules.HARNESS_TEMPLATE_DIRS)}"
         )
-    return shutil.which(harness) is not None
+    try:
+        contract.resolve_executable(harness, None)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def installed_harnesses() -> tuple[str, ...]:
+    """등록 하네스 중 이 PC 의 PATH 에 실행 파일이 있는 것 (registry 순서)."""
+    return tuple(harness for harness in install_rules.REGISTERED_HARNESSES
+                 if _harness_binary_available(harness))
 
 
 def _resolve_fill_harness(

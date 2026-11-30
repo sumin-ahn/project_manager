@@ -7,7 +7,6 @@ import os
 import sys
 from pm_engine.app import import_fill
 from pm_engine.cli import config_status
-from pm_engine.domain import install_rules
 from pm_engine.infra import conf_store
 from pm_engine.infra.harness import contract
 
@@ -29,20 +28,6 @@ _CONSOLE_MENU = (
 # 실조회 목록은 길 수 있다 — 안내는 콘솔 한 화면을 넘기지 않는다(전량은 조회 명령으로).
 _DELEGATE_MODEL_LIST_LIMIT = 12
 _MODEL_ALIAS_CONF_PREFIX = "delegate.model_alias."
-
-
-def _installed_harnesses() -> list[str]:
-    """등록 하네스 중 **이 환경에 설치된** 것만 (registry 순서 보존).
-
-    설치되지 않은 하네스의 모델을 안내하지 않는다 — 채택자가 쓸 수 없는 값을 고르게 만드는
-    안내는 안내가 아니다. 판정은 `import_fill._harness_binary_available`(shutil.which) 재사용이라
-    새 감지 수단을 만들지 않는다.
-    """
-    return [
-        harness
-        for harness in install_rules.REGISTERED_HARNESSES
-        if import_fill._harness_binary_available(harness)
-    ]
 
 
 def _model_alias_members(conf: dict) -> dict[str, list[str]]:
@@ -81,7 +66,7 @@ def _print_delegate_model_guidance(
     model_source = contract.MODEL_SOURCE
 
     print("\n## 위임 모델 안내 (local.conf `delegate.<role>[.hard].model` 단일 진실):")
-    installed = _installed_harnesses()
+    installed = import_fill.installed_harnesses()
     if not installed:
         print("  (설치된 하네스 없음 — 안내할 대상이 없다. 하네스를 설치한 뒤 다시 보라.)")
     for harness in installed:
