@@ -430,3 +430,36 @@ def test_the_smoke_run_goes_through_the_same_server_as_the_window():
 def test_the_python_regression_does_not_need_the_build_toolchain():
     """이 파일은 Node·PyInstaller 없이 돈다(불변식 4) — 규칙만 읽고 빌드는 부르지 않는다."""
     assert "PyInstaller" not in sys.modules
+
+
+def test_the_vendor_folder_comes_first_on_the_import_path():
+    """묶음이 함께 싣는 pywebview(`build.VENDOR_TREE`)가 시스템 것보다 먼저 쓰인다 — 관리자 패키지 초기화가 맨 앞에 둔다."""
+    completed = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import manager; print(sys.path[0])",
+         str(REPO_ROOT)],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+
+    assert completed.returncode == 0, completed.stderr
+    assert Path(completed.stdout.strip()) == REPO_ROOT / build.VENDOR_TREE
+
+
+_RUN_PIP_FAILURE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from manager import build
+argv = list(sys.argv)
+try:
+    build.run_pip(["install", "--no-index", "--target", sys.argv[2], "pm-t1067-no-such-package"])
+except SystemExit as stopped:
+    print("rc", stopped.code, "argv kept", sys.argv == argv)
+"""
+
+
+def test_run_pip_stops_with_the_pip_rc_and_puts_argv_back(tmp_path):
+    """pip 을 같은 프로세스에서 부른다 — 실패 rc 가 그대로 멈춤 rc 가 되고 `sys.argv` 는 되돌린다(네트워크 없음)."""
+    pytest.importorskip("pip")
+    completed = subprocess.run(
+        [sys.executable, "-c", _RUN_PIP_FAILURE, str(REPO_ROOT), str(tmp_path / "vendor")],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+
+    assert completed.stdout.strip().splitlines()[-1] == "rc 1 argv kept True", completed.stdout + completed.stderr
