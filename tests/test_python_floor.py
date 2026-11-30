@@ -441,7 +441,7 @@ def test_embedded_hook_skips_old_python_candidate(tmp_path):
     proc = subprocess.run(
         [shutil.which("sh"), git_hook_path(hook)],
         input="refs/heads/local 0000 refs/heads/main 1111\n",
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert selected.read_text(encoding="utf-8").splitlines() == ["python"]
@@ -476,7 +476,7 @@ def test_embedded_hook_reports_all_old_python_versions(tmp_path):
     proc = subprocess.run(
         [shutil.which("sh"), git_hook_path(hook)],
         input="refs/heads/local 0000 refs/heads/main 1111\n",
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
     )
     assert proc.returncode == 1
     assert "board.py 를 못 찾았다" not in proc.stderr
