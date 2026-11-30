@@ -176,10 +176,10 @@ def judge_git_check(home, session: str, cwd: str, argv: list[str], *, runner: An
         if repo_root is not None and target_certain and git_policy._git_writes_slot(resolved.subcommand, resolved.args):
             owner = hooks._slot_write_judgment(home.root, session, repo_root)
             if owner is not None and owner['verdict'] == 'deny':
-                return {**owner, 'cwd_identity': identity, 'reason': f'git {resolved.subcommand} — {owner['reason']}'}
+                return {**owner, 'cwd_identity': identity, 'reason': f'git {resolved.subcommand} — {owner["reason"]}'}
     subcommand = invocation.subcommand
     if subcommand not in git_policy._GIT_MUTATION_SUBCOMMANDS:
-        return {'verdict': 'ok', 'cwd_identity': identity, 'reason': f'git {subcommand or '<missing>'}는 mutation 가드 대상이 아님'}
+        return {'verdict': 'ok', 'cwd_identity': identity, 'reason': f'git {subcommand or "<missing>"}는 mutation 가드 대상이 아님'}
     if not invocation.target_repo_certain:
         return {'verdict': 'warn', 'cwd_identity': identity, 'reason': 'GIT_DIR/work-tree 지정 또는 변수 -C 로 실제 mutation 대상 저장소를 단일 증명할 수 없음'}
     if identity == 'slot':
@@ -230,7 +230,7 @@ def judge_engine_invocation(cwd: str, argv: list[str], *, runner: Any=subprocess
     script_path = _engine_script_path(cwd_path, details.script)
     if script_path is None:
         unexpanded = shell_policy._unexpanded_shell_parameters(details.script)
-        unresolved_reason = f'엔진 호출 경로의 미확장 토큰={', '.join(unexpanded)} — 확장 불가 — 실제 사본 미상; 이 사본의 대상 저장소도 미상'
+        unresolved_reason = f'엔진 호출 경로의 미확장 토큰={", ".join(unexpanded)} — 확장 불가 — 실제 사본 미상; 이 사본의 대상 저장소도 미상'
         unresolved_script_name = Path(details.script.replace('\\', '/')).name
         unresolved_mutation = board_command_rules._board_mutation_subcommand(details.args) if unresolved_script_name == 'board.py' else ''
         if unresolved_mutation and identity in {'slot', 'worktree'}:
@@ -316,4 +316,4 @@ def _record_bootstrap_session_claims(session: str, parsed: shell_policy._ShellPa
             continue
         result = subprocess.run([sys.executable, '-c', _RECORD_TASK_SESSION_CLAIM_PROGRAM, str(script.parent), task, session], capture_output=True, text=True, encoding='utf-8')
         if result.returncode != 0:
-            raise RuntimeError(f'세션 기록을 남기지 못했다 ({script.with_name('worktree_pool.py')} · rc={result.returncode}): {result.stderr.strip()}')
+            raise RuntimeError(f'세션 기록을 남기지 못했다 ({script.with_name("worktree_pool.py")} · rc={result.returncode}): {result.stderr.strip()}')

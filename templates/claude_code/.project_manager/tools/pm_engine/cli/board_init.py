@@ -266,7 +266,7 @@ def cmd_init(home, args: argparse.Namespace) -> int:
         form = fs.read_text_shared((pm_paths.wiki_dir(home) / "pm_state.template.md"), encoding="utf-8").replace(
             "{{DATE}}", datetime.date.today().isoformat())
         (pm_paths.wiki_dir(home) / "pm_state.md").write_text(form, encoding="utf-8", newline="\n")
-        print(f"✓ pm_state.md 생성 ({pm_paths._rel_to_repo(home, (pm_paths.wiki_dir(home) / "pm_state.template.md"))} 에서)")
+        print(f"✓ pm_state.md 생성 ({pm_paths._rel_to_repo(home, (pm_paths.wiki_dir(home) / 'pm_state.template.md'))} 에서)")
     # 미설치면 사유를 `install_pre_push_hook` 이 stderr 에 남긴다 — 여기서는 설치한 자리를 밝힌다.
     if pre_push_hook.install_pre_push_hook(home):
         print("✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks "

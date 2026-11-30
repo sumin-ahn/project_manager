@@ -276,7 +276,7 @@ def main(home, argv: list[str] | None = None) -> int:
     except delegate_errors.ReviewerTargetError as exc:
         print(
             f"오류: 추가 리뷰어 대상 해소 실패 — 호출 전에 중단합니다: {exc}\n"
-            f"  · 설정 파일: {(pm_home / ".project_manager" / "local.conf").resolve()}",
+            f"  · 설정 파일: {(pm_home / '.project_manager' / 'local.conf').resolve()}",
             file=sys.stderr,
         )
         return 1

@@ -55,7 +55,7 @@ def cmd_section_add(home, args: argparse.Namespace) -> int:
 def cmd_tier(home, args: argparse.Namespace) -> int:
     """선택 frontmatter `tier`를 기록/갱신한다. 허용값 외 입력은 파일 읽기 전 rc=1."""
     if args.tier not in ticket_rules.TICKET_TIERS:
-        print(f'cannot tier: {args.tier!r} — 허용값: {', '.join(sorted(ticket_rules.TICKET_TIERS))}', file=sys.stderr)
+        print(f'cannot tier: {args.tier!r} — 허용값: {", ".join(sorted(ticket_rules.TICKET_TIERS))}', file=sys.stderr)
         return 1
     with fs.board_lock(home):
         rc, path = round_maintenance._active_ticket_path(home, args.id, 'tier')
@@ -113,9 +113,9 @@ def cmd_tier_signals(home, args: argparse.Namespace) -> int:
     modules = ', '.join(signals.tool_modules) or '(none)'
     shared = ', '.join(signals.shared_code) or '(none)'
     module_count = 'unknown' if signals.unresolved_directories else str(len(signals.tool_modules))
-    unresolved = f' · unresolved={', '.join(signals.unresolved_directories)}' if signals.unresolved_directories else ''
+    unresolved = f' · unresolved={", ".join(signals.unresolved_directories)}' if signals.unresolved_directories else ''
     print(f'tier signals {args.id} (advisory; PM confirms tier)')
-    print(f'  h1 tool modules: {module_count} (2+={('yes' if signals.h1 else 'no')}) — {modules}{unresolved}')
-    print(f'  h2 shared code: {('yes' if signals.shared_code else 'no')} — {shared}')
-    print(f'  docs-only: {('yes' if signals.docs_only else 'no')}')
+    print(f'  h1 tool modules: {module_count} (2+={("yes" if signals.h1 else "no")}) — {modules}{unresolved}')
+    print(f'  h2 shared code: {("yes" if signals.shared_code else "no")} — {shared}')
+    print(f'  docs-only: {("yes" if signals.docs_only else "no")}')
     return 0

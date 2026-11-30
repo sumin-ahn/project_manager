@@ -184,15 +184,15 @@ def cluster_complete_binding_problem(home, tid: str, ticket_fm: dict[str, Any], 
         return None
     if len(owners) != 1:
         owner_ids = [str(row.get('id') or '<id 없음>') for row in owners]
-        return f'묶음 기록 owner가 정확히 하나가 아니다: {owner_ids or ['없음']} — 멤버십을 복구한 뒤 묶음 종결을 다시 실행하라'
+        return f'묶음 기록 owner가 정확히 하나가 아니다: {owner_ids or ["없음"]} — 멤버십을 복구한 뒤 묶음 종결을 다시 실행하라'
     records = owners[0]
     owner_raw = str(records.get('id') or '').strip()
     owner = cluster_rules.cluster_id_for_name(owner_raw) if owner_raw else ''
     members = cluster_store.cluster_tickets(records)
     if not owner or len(members) != len(set(members)) or (not members):
-        return f'{owner or '<id 없음>'} 묶음 기록의 멤버 집합이 비었거나 중복됐다'
+        return f'{owner or "<id 없음>"} 묶음 기록의 멤버 집합이 비었거나 중복됐다'
     if declared != owner:
-        return f'티켓 cluster 역참조({declared or '없음'})와 묶음 기록 owner({owner})가 일치하지 않는다'
+        return f'티켓 cluster 역참조({declared or "없음"})와 묶음 기록 owner({owner})가 일치하지 않는다'
     if binding != owner:
         return f'활성 cluster 멤버는 direct complete할 수 없다 — ticket_finish 묶음 종결의 exact 연결 {owner}가 필요하다'
     if str(records.get('status') or '').strip() == 'closed':
@@ -204,7 +204,7 @@ def cluster_complete_binding_problem(home, tid: str, ticket_fm: dict[str, Any], 
         loaded = ticket_store.load_ticket_soft(home, found[1])
         member_cluster = str((loaded[0] if loaded else {}).get('cluster') or '').strip()
         if not member_cluster or cluster_rules.cluster_id_for_name(member_cluster) != owner:
-            return f'{owner} 멤버 {member}의 cluster 역참조가 일치하지 않는다: {member_cluster or '없음'}'
+            return f'{owner} 멤버 {member}의 cluster 역참조가 일치하지 않는다: {member_cluster or "없음"}'
         member_owners = [str(row.get('id') or '') for row in cluster_records if member in cluster_store.cluster_tickets(row)]
         if member_owners != [owner]:
             return f'{member}가 여러 묶음 기록에 귀속됐다: {member_owners}'

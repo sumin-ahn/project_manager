@@ -234,7 +234,7 @@ def _complete_check(home, tid: str, args: argparse.Namespace,
         if not id_re.search(log_text):
             problems.append(
                 f"no log/current.md entry mentions {tid} — append one to "
-                f"{pm_paths._rel_to_repo(home, (pm_paths.wiki_dir(home) / "log/current.md"))} (or pass --allow-missing-log)")
+                f"{pm_paths._rel_to_repo(home, (pm_paths.wiki_dir(home) / 'log/current.md'))} (or pass --allow-missing-log)")
 
     # 2. the cluster verify step must have passed (--tests-pass).
     if not (args.tests_pass or args.allow_untested):

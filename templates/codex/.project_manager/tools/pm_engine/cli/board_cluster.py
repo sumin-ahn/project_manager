@@ -112,7 +112,7 @@ def _cluster_overlap_material(home, members: Sequence[tuple[str, object]], repo:
             internal[path] = sharing
     if internal:
         shown = sorted(internal.items())[:cluster_rules._CLUSTER_INTERNAL_OVERLAP_PATH_LIMIT]
-        detail = ' · '.join((f'{path}: {', '.join(ids)}' for path, ids in shown))
+        detail = ' · '.join((f'{path}: {", ".join(ids)}' for path, ids in shown))
         remainder = len(internal) - len(shown)
         suffix = f' 외 {remainder}개 경로' if remainder > 0 else ''
         if not lines:
@@ -207,7 +207,7 @@ def _cmd_cluster_new(home, args: argparse.Namespace) -> int:
                     return 1
                 if released is not None:
                     touched.append(released)
-    print(f'created {cluster} ({pm_paths._rel_to_repo(home, cluster_store.cluster_record_path(home, cluster))}) — 멤버 {len(members)}: {', '.join(members)}')
+    print(f'created {cluster} ({pm_paths._rel_to_repo(home, cluster_store.cluster_record_path(home, cluster))}) — 멤버 {len(members)}: {", ".join(members)}')
     print(f'  통합 브랜치 {branch} — {branch_note}')
     if spike:
         print(f'  설계 spike: {spike}')
@@ -215,7 +215,7 @@ def _cmd_cluster_new(home, args: argparse.Namespace) -> int:
     if not ready:
         print('  ⚠ board-git 기록 보류: local-only/uncommitted', file=sys.stderr)
     if drafts:
-        print(f'  ⚠ draft 멤버 {len(drafts)}건({', '.join(drafts)}) — 묶음 기록은 공유 board 에 있으나 draft 명세는 승격 전까지 공유되지 않는다(다른 클론에서 멤버 부재 advisory). `promote` 로 승격하라.', file=sys.stderr)
+        print(f'  ⚠ draft 멤버 {len(drafts)}건({", ".join(drafts)}) — 묶음 기록은 공유 board 에 있으나 draft 명세는 승격 전까지 공유되지 않는다(다른 클론에서 멤버 부재 advisory). `promote` 로 승격하라.', file=sys.stderr)
     material = _cluster_overlap_material(home, [(tid, fm.get('touches')) for tid, _path, fm, _body, _owner in resolved], identity.repo or home.root.name)
     for line in material:
         print(line, file=sys.stderr)
@@ -235,9 +235,9 @@ def _cmd_cluster_show(home, args: argparse.Namespace) -> int:
     declared = cluster_store.cluster_tickets(fm)
     status = str(fm.get('status') or cluster_rules.CLUSTER_STATUS_OPEN)
     print(f'-- {cluster} ({status} · 멤버 {len(declared)}) --')
-    print(f'  base_branch: {fm.get('base_branch') or '—'}')
-    print(f'  branch: {str(fm.get('branch') or '').strip() or '—'}')
-    print(f'  spike: {fm.get('spike') or '—'}')
+    print(f'  base_branch: {fm.get("base_branch") or "—"}')
+    print(f'  branch: {str(fm.get("branch") or "").strip() or "—"}')
+    print(f'  spike: {fm.get("spike") or "—"}')
     budget = fm.get('budget') if isinstance(fm.get('budget'), dict) else {}
     print('  budget: ' + (' · '.join((f'{key}={value}' for key, value in budget.items())) or '—'))
     for tid in declared:

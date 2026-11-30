@@ -19,7 +19,7 @@ import pytest
 from _git import git_hook_path
 from _textio import utf8_child_env, write_lf
 
-from pm_engine.infra import process, python_env
+from pm_engine.infra import process, python_env, repo_files
 import pm_engine
 
 
@@ -484,3 +484,77 @@ def test_embedded_hook_reports_all_old_python_versions(tmp_path):
     assert "python3=3.9" in proc.stderr
     assert "python=2.7" in proc.stderr
     assert "py=3.10" in proc.stderr
+
+
+# ── 출하 파이썬이 하한보다 새 문법을 쓰지 않는다 ────────────────────────────────────────────────────
+# 2026-11-30 실측: 엔진 파일 8개가 같은 따옴표를 겹친 f-string(Python 3.12 문법)을 써서 Debian 12 의
+# Python 3.11.2 에서 `pm-config` 가 SyntaxError 로 뜨지 않았다. 시험 머신의 Python 이 3.12 이상이어도
+# 잡히도록 tokenize 가 풀어 주는 f-string 토큰으로 판정한다.
+def _string_quote(literal: str) -> str:
+    body = literal.lstrip("rRfFbBuU")
+    return body[:3] if body[:3] in ('"""', "'''") else body[:1]
+
+
+def _reuses_outer_quote(outer: str, inner: str) -> bool:
+    """3.11 까지는 f-string 의 식 안에서 바깥 따옴표를 다시 쓸 수 없다(삼중 바깥은 같은 삼중만 금지)."""
+    return inner[:1] == outer[:1] and (len(outer) == 1 or len(inner) == 3)
+
+
+def _newer_fstring_lines(source: str) -> list[int]:
+    """Python 3.12 에서만 되는 f-string 쓰임의 줄 번호. 식 안에서 바깥과 같은 따옴표, 역슬래시, 주석,
+    한 줄짜리 f-string 식 안의 줄바꿈이다."""
+    lines: list[int] = []
+    outer: list[str] = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.FSTRING_START:
+            quote = _string_quote(token.string)
+            if outer and _reuses_outer_quote(outer[-1], quote):
+                lines.append(token.start[0])
+            outer.append(quote)
+        elif token.type == tokenize.FSTRING_END:
+            outer.pop()
+        elif token.type == tokenize.FSTRING_MIDDLE:
+            if len(outer) > 1 and "\\" in token.string:
+                lines.append(token.start[0])
+        elif outer:
+            if token.type == tokenize.STRING and _reuses_outer_quote(outer[-1], _string_quote(token.string)):
+                lines.append(token.start[0])
+            if "\\" in token.string or token.type == tokenize.COMMENT:
+                lines.append(token.start[0])
+            if token.type in (tokenize.NL, tokenize.NEWLINE) and len(outer[-1]) == 1:
+                lines.append(token.start[0])
+    return sorted(set(lines))
+
+
+def _floor_syntax_problems(path: Path) -> list[str]:
+    source = path.read_text(encoding="utf-8")
+    try:
+        ast.parse(source, filename=str(path), feature_version=pm_engine.MIN_PYTHON)
+    except SyntaxError as exc:
+        return [f"{path.relative_to(REPO).as_posix()}:{exc.lineno}: {exc.msg}"]
+    if not hasattr(tokenize, "FSTRING_START"):
+        return []  # 3.12 미만 인터프리터는 위 parse 가 자기 문법으로 이미 걸렀다
+    return [f"{path.relative_to(REPO).as_posix()}:{line}: 하한보다 새 f-string 문법"
+            for line in _newer_fstring_lines(source)]
+
+
+def test_newer_fstring_syntax_is_recognised():
+    """판정 자체의 확인: 3.12 에서만 되는 꼴은 잡고 3.11 에서 되는 꼴은 잡지 않는다."""
+    if not hasattr(tokenize, "FSTRING_START"):
+        pytest.skip("f-string 토큰은 Python 3.12 이상의 tokenize 에만 있다")
+    newer = ['x = f"{d["k"]}"\n', "x = f'{d['k']}'\n", 'x = f"{f"{a}"}"\n', 'x = f"{"\\n".join(a)}"\n',
+             'x = f"""{d["""k"""]}"""\n', 'x = f"{a  # c\n}"\n']
+    older = ['x = f"{d[\'k\']}"\n', "x = f'{d[\"k\"]}'\n", 'x = f"""{d["k"]}"""\n', 'x = f"a\\n{a}"\n',
+             'x = f"{a!r:>{w}}"\n', 'x = f"""{\na\n}"""\n']
+    assert all(_newer_fstring_lines(source) for source in newer)
+    assert not any(_newer_fstring_lines(source) for source in older)
+
+
+def test_shipped_python_uses_no_syntax_newer_than_the_floor():
+    """엔진 하한(`pm_engine.MIN_PYTHON`)보다 새 문법이 출하 파이썬(엔진, 어댑터, 관리자, 템플릿 사본)에 없다."""
+    assert pm_engine.MIN_PYTHON == (3, 11), "f-string 판정은 3.11 문법 기준이다. 하한을 올리면 이 시험을 고친다"
+    problems: list[str] = []
+    for relative in repo_files.list_repo_owned_files(REPO, Path("."), mode=repo_files.OWNED):
+        if relative.suffix == ".py" and relative.parts[0] != "tests":
+            problems += _floor_syntax_problems(REPO / relative)
+    assert not problems, "\n".join(problems)

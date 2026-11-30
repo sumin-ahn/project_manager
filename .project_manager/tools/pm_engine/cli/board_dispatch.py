@@ -22,7 +22,7 @@ def _resolved_subcommand(args: argparse.Namespace) -> str:
     dest = board_command_rules._SUBCOMMAND_GROUP_DESTS.get(cmd)
     if dest is None:
         return cmd
-    return f'{cmd} {getattr(args, dest, '') or ''}'.strip()
+    return f'{cmd} {getattr(args, dest, "") or ""}'.strip()
 
 def _print_read_target_repo(home, *, subcommand: str, pm_home: Path | None=None) -> None:
     """읽기 조회가 실제로 측정하는 대상 저장소와 역할을 stdout 첫 줄에 표시한다.
@@ -72,7 +72,7 @@ def _write_machine_line(text: str) -> None:
 
 def cmd_refresh(home, _args: argparse.Namespace) -> int:
     board_dashboard.refresh_board(home)
-    print(f"board refreshed: {pm_paths._rel_to_repo(home, pm_paths.wiki_dir(home) / "board.md")}")
+    print(f"board refreshed: {pm_paths._rel_to_repo(home, pm_paths.wiki_dir(home) / 'board.md')}")
     issues = ticket_lint.lint_tickets(home)
     if issues:
         print(f"⚠️  {len(issues)} lint issue(s) — run `board.py lint` for detail",

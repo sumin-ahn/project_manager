@@ -40,6 +40,7 @@
 
 ### Fixed
 
+- Python 3.11 에서 엔진이 뜨지 않던 것을 고쳤다. 엔진의 Python 하한은 3.11 인데 엔진 파일 8개가 Python 3.12 부터 되는 문법(f-string 안에서 바깥과 같은 따옴표를 다시 씀)을 써서, Python 3.11 에서는 `board.py`·`pm-config` 등이 `SyntaxError` 로 시작하지 못했다(Debian 12 의 Python 3.11.2 에서 확인). 그 자리의 따옴표를 바꿨고, 출하 파이썬 파일이 하한보다 새 문법을 쓰면 실패하는 시험을 더했다.
 - 작업 폴더(슬롯)를 작업 브랜치로 옮긴 뒤 제거하면 같은 번호 슬롯을 다시 만들지 못하던 것을 고쳤다. 슬롯을 만들 때 슬롯과 같은 이름의 브랜치(`<repo>_<N>`)를 만들었고, 그 브랜치와 부모 기록 설정이 제거 뒤에도 공용 저장소에 남아 다음 `pm-config worktree add` 가 "슬롯 전용 브랜치가 이미 존재한다" 로 멈췄다. 슬롯 생성이 도중에 실패해 되돌린 뒤에도 같았다. 이제 작업·readonly·지정 폴더 슬롯을 모두 브랜치 없이(`git worktree add --detach`) repo base 끝 커밋에서 만들고, 작업 브랜치는 새 폴더에서는 new·claim·cluster new 전에 `pm-config task branch` 로 만든다(있는 브랜치면 `worktree_pool.py switch`). 부트스트랩 명령 카드와 수동 설치 문서(`docs/manual-import.md`)의 `alloc` 줄 바로 뒤에 그 명령을 실었다. 슬롯 제거 출력의 "같은 번호 슬롯 재생성은 … 멈춘다" 경고 줄도 없어졌다.
 - 갱신(`pm_update.py`)의 끝 단계가 이미 설치한 곳에 남은 슬롯 이름 브랜치를 정리한다. 이름이 `<repo>_<숫자>` 이고 어느 작업 폴더도 체크아웃하지 않은 브랜치를 슬롯 제거와 같은 규칙으로 판정해, 부모에 다 합쳐진 것만 지운다. 합쳐지지 않은 커밋이 있거나 부모 기록이 없는 브랜치는 남긴다.
 - 브랜치 없는 task 슬롯에서 task 실행 명령(`board.py new`·`claim`·`cluster new`·`regression`·`live-test record`, `pm_delegate.py rounds resolve`)이 멈출 때 실행할 `pm_config.py task branch …` 명령을 함께 알린다.
