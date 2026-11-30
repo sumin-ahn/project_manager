@@ -179,6 +179,7 @@
 .opencode/command/pm-dev-delegate.md     @render @source=.claude/skills/pm-dev-delegate/SKILL.md
 .opencode/command/pm-env.md              @render @source=.claude/skills/pm-env/SKILL.md
 .opencode/command/pm-handoff.md          @render @source=.claude/skills/pm-handoff/SKILL.md
+.opencode/command/pm-manager.md          @render @source=.claude/skills/pm-manager/SKILL.md
 .opencode/command/pm-qa.md               @render @source=.claude/skills/pm-qa/SKILL.md
 .opencode/command/pm-regression.md       @render @source=.claude/skills/pm-regression/SKILL.md
 .opencode/command/pm-release.md          @render @source=.claude/skills/pm-release/SKILL.md

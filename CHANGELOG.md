@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- 관리자 앱을 받아 띄우는 명령 `pm-config manager` 와 그 명령을 감싸는 스킬 `pm-manager`(Claude Code·Codex 는 `$pm-manager`·OpenCode). 이 PM 홈 엔진 판(`ENGINE_REV`)과 같은 판의 관리자 앱을 upstream 저장소의 GitHub 릴리즈에서 받아, 크기와 sha256 이 릴리즈 기록(GitHub API 의 `size`·`digest`)과 같을 때만 자리(Linux `$XDG_DATA_HOME` 또는 `~/.local/share`, Windows `%LOCALAPPDATA%`, macOS `~/Library/Application Support` 아래 `project_manager/manager/<판>/`)에 놓고 창을 떼어 띄운다. Linux 는 소스 묶음을 시스템 `tar` 로 풀어 `pm-manager.sh` 를 띄운다. 같은 판이 자리에 있으면 받지 않는다. 인자·플래그·설정 키가 없고, 창을 띄우면 rc 0 과 `관리자 창을 띄웠다: <판> (<주소>, 기록 <경로>)` 한 줄, 받기·확인·띄우기 실패는 `[중단]` 첫 줄과 rc 1(관리자가 주소를 알리기 전에 rc 0 으로 끝난 경우 포함), 관리자의 rc 3(설치하면 풀리는 시스템 패키지 부족)은 그 출력 그대로 rc 3 이다. upstream 이 로컬 저장소(경로·`file://`)면 origin 을 GitHub 주소가 나올 때까지 따라가 저장소를 찾는다(네트워크 없음). origin 이 없거나 쓸 수 없는 주소, 지난 저장소로 되돌아옴, GitHub 아닌 주소에서는 `[중단]` 과 `./pm-config.sh upstream show` 안내, rc 1 이다. 묻지 않고 `sudo` 를 부르지 않으며 옛 판 폴더를 지우지 않는다. 스킬은 그 한 줄과 결과별 할 일(rc 3 이면 설치 줄을 사용자에게 넘기고 끝나면 다시 실행, 화면 없음·자산 없음·샌드박스 막힘의 대응)만 담는다. 출하 스킬은 16개다.
+- 릴리즈 본문 틀(pm-release 카드 3단계 3번)에 프레임워크 없이 관리자 앱만 설치하는 프롬프트를 더했다. 에이전트가 OS·아키텍처로 받을 파일과 폴더를 정하고, Python 한 줄(Windows 는 `py -3`)로 받아 GitHub 릴리즈 기록의 크기·sha256 과 맞을 때만 파일을 쓰며, `--smoke` 로 확인한 뒤 창을 여는 명령을 알린다. 설치·업데이트 프롬프트 끝에는 관리자 앱은 pm-manager 스킬로 받는다는 안내 줄이 붙었다(설치·갱신 중에는 실행하지 않는다). 카드의 "Linux 관리자 앱 한 줄" 은 이 프롬프트로 바뀌었다.
+
 ### Changed
 
 - 검증 방법을 정하는 명령 `pm-config verify <대상> [<값>]` 을 더했다. 대상은 저장소(`<repo>`, `areas.md` 의 새 열 `verify`)나 슬롯(`work/<repo>_<N>`, 대여 기록의 새 필드 `verify`)이고, 값은 `none`(검증 없음) 또는 `command: <명령>` 이다. 슬롯의 `inherit` 는 슬롯 값을 지워 저장소 값을 물려받게 한다. 값을 생략하면 저장소 값, 슬롯 값, 적용 값과 출처(슬롯 또는 저장소)를 보인다. 저장소 값은 board git 에 반영된다. 틀린 표기, 빈 값, 등록되지 않은 저장소, 대여 기록이 없는 슬롯은 아무 파일도 바꾸지 않고 거부한다.
@@ -38,7 +43,9 @@
 - 출하 스킬(pm-bootstrap, pm-cluster-finish, pm-handoff, pm-qa, pm-regression, pm-release, pm-dev-delegate, pm-env), 역할 카드(architect, code-reviewer, developer, developer-hard), 방법론 문서(pm_role, pm_playbook, pm_principles, 위키 README, status_done), 제품 README, `docs/portability.md` 가 검증 방법을 따른다. 지운 옵션(`--no-pytest`, `--with-pytest`, `regression run --final`·`--ticket`)과 격리 목록, 수집 수 안내가 없어졌다. pm-env 에 `verify` 절(세 상태, 슬롯·저장소 값, Windows 에서 `cmd.exe` 로 실행), pm-bootstrap 에 검증 방법을 정하지 않은 저장소의 첫 세션 절차가 생겼다. 회귀 안내는 PM 홈 엔진과 `--task` 로 부르라고 적는다(슬롯 안 엔진 사본은 "검증 대상 아님"). architect 카드는 `no_tests_reason` 과 계약 대상 경로 표기(`/` 가 든 첫 토큰, 최상위 파일은 `./이름`)를 안내한다. `wiki/tickets/README.md` 의 `--tests-pass` 설명은 묶음 검증 단계를 지난 뒤로 바뀌었다.
 - 갱신이 옛 시험 명령 값을 검증 방법으로 옮긴다. `local.conf` 의 `test.cmd`(옛 키 `test_cmd`) 값은 `areas.md` 에서 `verify` 칸이 빈 저장소 행에 `command: <값>` 으로 들어가고 두 키는 지워진다. 저장소 행이 없는 옛 설치는 `board.py init` 과 같은 자기 행을 먼저 등록한다. `areas.md` 의 옛 머리(`test_cmd` 열, 좁은 머리, `prefix | area | owner` 머리)는 정식 8열 머리로 바뀌고 `test_cmd` 값은 `command: <값>` 이 된다. 다른 clone 이 먼저 옮긴 칸의 값이 이 clone 값과 다르면 알림 한 줄과 슬롯에 정하는 명령을 보인다. 대여 행의 `test_cmd` 는 `verify` 로 옮겨진다. PM 서명이 있는 PM 홈 pre-push 훅은 rev 5 로 다시 쓰인다. 값에 `|` 가 있으면 갱신은 엔진 파일을 옮긴 뒤 아무 값도 옮기지 않고 멈춘다. 명령을 저장소 안 스크립트로 감싸 `local.conf` 값을 고친 뒤 다시 갱신한다. 값이 없던 설치는 "정하지 않음" 이라 묶음 종결과 보호 브랜치 push 가 멈추고 `pm-config verify <repo> none` 또는 `pm-config verify <repo> "command: <명령>"` 을 안내한다. 새 설치는 `local.conf` 에 시험 명령을 쓰지 않고 진입 문서에 `{{TEST_CMD}}` 가 없다(필수 키는 `runtime.py` 하나). 관리자 설정 탭에 `test.cmd` 행이 없다. 이미 설치된 `CLAUDE.md`·`AGENTS.md`·`*.lite.md`·`wiki/status.md` 에 렌더된 시험 명령 줄은 갱신이 고치지 않으니 손으로 바꾼다. `.project_manager/quarantine.txt` 는 더 읽지 않는다(항목이 있으면 갱신할 때마다 알린다. 지워도 된다). 옛 엔진이 설치 때 써 넣은 모양의 값(`pytest -q`, `python3`·`python`·`py` 의 `-m pytest tests/ -q`, 끝에 ` -n auto` 가 붙은 것)은 옮기지 않는다. 옛 키는 지우고 그 값과 정하는 명령(`pm-config verify <저장소> "command: <값>"` 또는 `pm-config verify <저장소> none`)을 알리며 그 저장소는 정하지 않음으로 남는다. 같은 글자를 직접 적은 경우도 같다.
 - 설치(`pm-import.sh`·`pm-import.cmd`·`pm_import.py`)에서 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 깐다(전에는 등록된 하네스 전부). 표준 출력 첫 줄이 고른 하네스와 뺀 하네스를 알리고, 하나도 없으면 아무것도 만들지 않고 rc 1 로 멈춘다. `--harness` 로 준 하네스(`all` 포함)는 실행 파일이 모두 PATH 에 있어야 하고, 없으면 계획을 내기 전에 없는 하네스와 할 일을 한 줄로 알리고 rc 1 로 멈춘다(`--dry-run` 도 같다). ADOPT.md 1번은 사용자가 지정하지 않았으면 `--harness` 를 주지 않게 바뀌었다.
-- 프레임워크 저장소 시험 설정: 릴리즈 라이브 시험에 세 하네스가 릴리즈 카드의 설치 프롬프트(저장소 주소·태그·경로만 채움)로 설치와 첫 커밋까지 끝내는지 보는 시험 3개(`tests/test_install_prompt_live.py`)를 더했다. release 마커 시험 수는 25 다.
+- 프레임워크 저장소 시험 설정: 릴리즈 라이브 시험에 세 하네스가 릴리즈 카드의 설치 프롬프트(저장소 주소·태그·경로만 채움)로 설치와 첫 커밋까지 끝내는지 보는 시험 3개(`tests/test_install_prompt_live.py`)를 더했다.
+- Codex 출하 명령 규칙(`.codex/rules/default.rules`)이 `./pm-config.sh manager`·`.\pm-config.cmd manager` 를 묻지 않고 샌드박스 밖에서 돌린다(받기와 사용자 자료 폴더 쓰기가 필요하다). 다른 하위 명령의 판정은 그대로다. 이미 설치한 곳은 엔진 갱신으로 들어온다. Claude Code 출하 허용 목록(`.claude/settings.json`)에 `Bash(./pm-config.sh manager)` 한 항목을 더했다.
+- 프레임워크 저장소 시험 설정: 릴리즈 라이브 시험에 세 하네스 에이전트가 pm-manager 스킬로 관리자 앱을 받아 띄우는지 보는 시험 3개(`tests/test_pm_manager_live.py`)를 더했다. 시험 홈 엔진 사본의 GitHub API 주소 한 줄만 시험 안 가짜 릴리즈 서버로 바꾸고, 출하 권한 설정(Codex workspace-write 와 출하 규칙, Claude Code 는 실제 로그인 그대로 `--setting-sources project --permission-mode dontAsk` 에 홈 settings.json 의 출하 허용 항목 하나)을 거쳐 돈다. 판정은 자료 폴더의 파일, 가짜 관리자 프로세스, 서버 요청이다. release 마커 시험 수는 28 이다.
 
 ### Fixed
 
@@ -57,7 +64,9 @@
 ### 업그레이드 노트
 
 - 이 프레임워크를 릴리즈하는 PM 홈은 갱신 뒤 `pm-config apply --set "qa.live.cmd=<명령>"` 으로 라이브 시험 명령을 정한다. 옛 설치가 써 넣은 시험 명령은 검증 방법으로 옮겨지지 않으니 안내된 `pm-config verify` 로 정한다.
-- Linux 관리자 앱: v1.9.0 릴리즈에는 Linux 자산이 없고 앞으로도 붙이지 않는다. 이 판부터 릴리즈 자산 `pm-manager-linux-source.tar.gz` 를 받아 `tar -xzf pm-manager-linux-source.tar.gz` 로 풀고 `./pm-manager-linux-source/pm-manager.sh` 를 실행한다(설치 안내가 나오면 그 한 줄을 터미널에서 실행한 뒤 같은 명령을 다시 실행한다). 이전 릴리즈의 실행 파일 `pm-manager-linux-x86_64` 는 더 나오지 않으니 지워도 된다. 앱 메뉴 바로가기는 새 폴더에서 창을 한 번 열면 그 폴더로 다시 등록된다. 새 판으로 바꿀 때는 그 판의 압축 파일을 받아 다시 푼다.
+- Linux 관리자 앱: v1.9.0 릴리즈에는 Linux 자산이 없고 앞으로도 붙이지 않는다. 이 판부터 Linux 관리자 앱은 릴리즈 자산 `pm-manager-linux-source.tar.gz` 다. 프레임워크를 깐 PM 홈에서는 pm-manager 스킬(`./pm-config.sh manager`)로 받아 띄우고, 프레임워크 없이 쓰려면 릴리즈 본문의 "관리자 앱만 설치하는 프롬프트" 를 에이전트에게 준다(설치 안내가 나오면 그 한 줄을 터미널에서 실행한 뒤 같은 명령을 다시 실행한다). 이전 릴리즈의 실행 파일 `pm-manager-linux-x86_64` 는 더 나오지 않으니 지워도 된다. 앱 메뉴 바로가기는 새 폴더에서 창을 한 번 열면 그 폴더로 다시 등록된다. 새 판으로 바꿀 때는 그 판의 압축 파일을 받아 다시 푼다.
+- Claude Code 허용 항목 `Bash(./pm-config.sh manager)` 는 settings.json 이 인스턴스 소유라 갱신이 덮지 않는다. `./pm-config.sh sync-adapter-config --check` 로 차이를 보고 `--accept .claude/settings.json` 으로 받는다. 받지 않으면 pm-manager 스킬을 처음 쓸 때 Claude Code 가 한 번 승인을 묻는다. Windows 의 Claude Code 표기(`.\pm-config.cmd manager`)는 허용 목록에 넣지 않았다(첫 실행 때 한 번 승인한다).
+- 알려진 제한: macOS 관리자 앱 받기(`pm-config manager`, 관리자 앱만 설치하는 프롬프트)는 확인할 장비가 없어 이번 판에서 재지 못했다(코드 판독으로 갈음). python.org 판 Python 은 인증서 묶음을 깔지 않았으면 받기가 `CERTIFICATE_VERIFY_FAILED` 로 멈출 수 있다.
 - 스크립트에서 `--harness` 없이 설치를 부르던 사용자는 결과가 달라진다. 이 PC 의 PATH 에 있는 하네스만 깔리고, 하나도 없으면 rc 1 이다. 전처럼 등록된 하네스를 모두 깔려면 `--harness all` 을 준다(세 하네스의 실행 파일이 모두 PATH 에 있어야 한다).
 
 ## [1.9.0] - 2026-11-19

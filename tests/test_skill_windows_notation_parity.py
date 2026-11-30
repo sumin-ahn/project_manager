@@ -55,8 +55,8 @@ _PREIMAGE_VARIANTS = {
 }
 
 
-def test_migration_surface_is_exactly_fifteen_cards_and_four_preimage_variants():
-    assert len(_cards()) == 15
+def test_migration_surface_is_exactly_sixteen_cards_and_four_preimage_variants():
+    assert len(_cards()) == 16
     assert len(_PREIMAGE_VARIANTS) == 4
 
 

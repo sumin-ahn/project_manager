@@ -1,6 +1,6 @@
 """T-0674 — opencode skill tool·slash command 두 진입 가드.
 
-root `.claude/skills/*/SKILL.md`가 15건 전부의 공용 canonical이다 — 하네스별 판이 없으므로
+root `.claude/skills/*/SKILL.md`가 16건 전부의 공용 canonical이다 — 하네스별 판이 없으므로
 예외도 없다(T-0895). opencode는 스킬 미러를 모델 `skill` tool로 소비하고, canonical 본문에서
 기계 생성한 `.opencode/command/<name>.md`를 사람 slash 팔레트로 소비한다. 이 legacy
 파일은 스킬 미러 일치, command 채널 존재, 두 진입을 혼동하는 옛 문서
@@ -59,7 +59,7 @@ def _neutralize_entry_notation(raw: bytes) -> bytes:
 
 
 def test_opencode_skill_mirror_matches_canonical_except_entry_notation():
-    """출하 스킬 15건 전부가 root canonical과 일치한다 (진입 표기만 예외).
+    """출하 스킬 16건 전부가 root canonical과 일치한다 (진입 표기만 예외).
 
     opencode 는 스킬 전건을 bare @render(root `.claude/skills`)로 소비한다. 하네스 실행 계약 차이는
     카드 머리의 harness 노트가 지고, 파일을 갈라 담지 않는다(T-0895) — 예외 목록이 비어 있다."""
@@ -75,7 +75,7 @@ def test_opencode_skill_mirror_matches_canonical_except_entry_notation():
         f"canonical에만: {sorted(set(canon) - set(mirror))} / 미러에만: {sorted(set(mirror) - set(canon))}. "
         "`pm_update --target opencode` 로 재전파.")
     shared = sorted(canon)
-    assert len(shared) == 15
+    assert len(shared) == 16
     drifted = sorted(
         rel
         for rel in shared
@@ -110,7 +110,7 @@ def test_opencode_command_copy_channel_restored():
     ``test_skill_command_parity.py``가 누락·drift sensitivity와 함께 단일 가드로 강제한다."""
     copies = sorted(p.name for p in OPENCODE_COMMAND_DIR.glob("*.md"))
     assert "pm-bootstrap.md" in copies
-    assert len(copies) == 15
+    assert len(copies) == 16
 
 
 # ── (c) 옛 단일-채널 서술 잔재 0 (출하 진입문서) ──────────────────────────────

@@ -23,9 +23,9 @@ def _cards() -> list[Path]:
     return sorted(SKILLS.glob("*/SKILL.md"))
 
 
-def test_all_fifteen_skill_cards_link_their_relative_detail_document():
+def test_all_sixteen_skill_cards_link_their_relative_detail_document():
     cards = _cards()
-    assert len(cards) == 15, "T-0678 대상 카드 수가 바뀌면 분리 sweep 범위를 재검토하라"
+    assert len(cards) == 16, "T-0678 대상 카드 수가 바뀌면 분리 sweep 범위를 재검토하라"
     for card in cards:
         text = card.read_text(encoding="utf-8")
         matches = LINK.findall(text)
@@ -90,9 +90,9 @@ def _opencode_command_reference_errors(command_root: Path) -> list[str]:
     return errors
 
 
-def test_opencode_flat_commands_resolve_all_fifteen_shipped_details():
+def test_opencode_flat_commands_resolve_all_sixteen_shipped_details():
     cards = sorted(OPENCODE_COMMANDS.glob("*.md"))
-    assert len(cards) == 15
+    assert len(cards) == 16
     assert _opencode_command_reference_errors(OPENCODE_COMMANDS) == []
     for card in cards:
         detail = card.parent / (

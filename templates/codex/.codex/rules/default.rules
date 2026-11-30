@@ -116,3 +116,12 @@ prefix_rule(
     justification = "Git clean can irreversibly delete untracked user files; use status/dry inspection instead.",
     match = ["git clean -f", "git clean -df", "git clean --force"],
 )
+
+# 이 엔진 판의 관리자 앱을 받아 띄우는 명령은 사용자가 고른 일이라 샌드박스 밖에서 묻지 않고 돈다
+# (받기와 사용자 자료 폴더 쓰기가 필요하다). 받은 파일은 크기와 sha256 을 맞춘 뒤에만 자리에 놓는다.
+prefix_rule(
+    pattern = [["./pm-config.sh", ".\\pm-config.cmd"], "manager"],
+    decision = "allow",
+    justification = "Fetching and launching the manager app for this engine version is a routine user request.",
+    match = ["./pm-config.sh manager", "'.\\pm-config.cmd' manager"],
+)

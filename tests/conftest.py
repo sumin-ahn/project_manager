@@ -562,12 +562,14 @@ def codex_live_env(home: Path) -> dict[str, str]:
 
 def run_codex_exec(prompt: str, cwd: Path, home: Path, *, model: str | None = None,
                    timeout: int = 600, sandbox: str = "workspace-write",
+                   env: dict[str, str] | None = None,
                    ) -> subprocess.CompletedProcess:
     """`codex exec` 한 turn 을 격리 홈으로 실행한다 (stdin=DEVNULL 필수·미닫힘 시 무기한 대기·실측).
 
     `-m` 생략이면 격리 홈에 model 설정이 없어 Codex 모델 목록의 기본 모델로 돈다(T-1082 실측). `model` 명시(예 env `PM_ORCH_LIVE_CODEX_MODEL`)면
     `-m <model>` 로 override. cwd 는 `-C` 로 핀(child cwd 격리·PM repo root). resume 커맨드형이
-    필요하면 driver(`pm_orch_codex.py`)를 쓴다 — 이 헬퍼는 단일-turn exec 전용."""
+    필요하면 driver(`pm_orch_codex.py`)를 쓴다 — 이 헬퍼는 단일-turn exec 전용. `env` 를 주면 그 env 로
+    돌고(예: `codex_live_env(home)` 에 자료 폴더를 더한 것), 없으면 `codex_live_env(home)` 다."""
     if sandbox not in {"workspace-write", "danger-full-access"}:
         raise ValueError(f"unsupported codex sandbox: {sandbox}")
     cmd = list(_CODEX_EXEC_PREFIX)
@@ -578,7 +580,7 @@ def run_codex_exec(prompt: str, cwd: Path, home: Path, *, model: str | None = No
     cmd.append(prompt)
     return subprocess.run(
         cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=codex_live_env(home), stdin=subprocess.DEVNULL, timeout=timeout,
+        env=codex_live_env(home) if env is None else env, stdin=subprocess.DEVNULL, timeout=timeout,
     )
 
 
@@ -697,7 +699,7 @@ def bind_product_cluster(board, ticket, *, repo="binding", number=1, task="bindi
 # 말한다 — PM_ORCH_LIVE_RELEASE 가 없어 전부 건너뛰거나 일부만 돌면 rc 1 이다. 적용 조건은 mark 식 글자가
 # 아니라 "mark 식이 있고 보고된 시험이 모두 release 마커" 다(`release and not x` 같은 표현도 잡는다).
 # 다른 선택(보통 전체 회귀, `not release`, mark 식 없는 경로 실행)에는 관여하지 않는다. 마커 시험을 늘리거나 줄일 때 이 수를 함께 바꾼다(정적 마커 수 시험도 이 값을 쓴다).
-RELEASE_TEST_COUNT = 25
+RELEASE_TEST_COUNT = 28
 _RELEASE_PASSED: set[str] = set()
 _NON_RELEASE_REPORTED: set[str] = set()
 

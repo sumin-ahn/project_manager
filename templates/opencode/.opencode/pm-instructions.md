@@ -146,7 +146,7 @@ prompt·model·permission을 쓴다. build/plan으로 축약하거나 default ag
 
 opencode 는 사람 슬래시 팔레트와 모델 스킬 진입점을 따로 만든다(opencode 2.3.0).
 
-- `.opencode/command/*.md` — 팔레트 진입(`/pm-bootstrap` 등 15개). 입력한 인자를 그대로 전달한다.
+- `.opencode/command/*.md` — 팔레트 진입(`/pm-bootstrap` 등 16개). 입력한 인자를 그대로 전달한다.
 - `.claude/skills/<skill>/SKILL.md` — canonical 저작 소스이자 모델 `skill` tool 이 읽는 파일.
 
 command 파일은 canonical 에서 기계 생성한 사본이라 손으로 편집하지 않는다. 두 진입점은 서로를

@@ -81,9 +81,9 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
 
 3. **GitHub Release 생성**은 필수다(태그만으로 완료 아님).
 
-   릴리즈 본문 파일은 설치 프롬프트 → 업데이트 프롬프트 → Linux 관리자 앱 한 줄 → CHANGELOG `[X.Y.Z]` 절 순서로 작성한다.
-   두 프롬프트는 각각 독립된 `text` 코드 블록으로 담고, CHANGELOG 해당 버전 절의 제목과 본문은 그대로 포함한다.
-   예제의 `vX.Y.Z`를 실제 릴리즈 태그로 채우며 두 프롬프트의 태그와 CHANGELOG `[X.Y.Z]` 버전을 일치시킨다.
+   릴리즈 본문 파일은 설치 프롬프트 → 업데이트 프롬프트 → 관리자 앱만 설치하는 프롬프트 → CHANGELOG `[X.Y.Z]` 절 순서로 작성한다.
+   세 프롬프트는 각각 독립된 `text` 코드 블록으로 담고, CHANGELOG 해당 버전 절의 제목과 본문은 그대로 포함한다.
+   예제의 `vX.Y.Z`를 실제 릴리즈 태그로 채우며 세 프롬프트의 태그와 CHANGELOG `[X.Y.Z]` 버전을 일치시킨다.
    과거 릴리즈의 특수 해결 방법(실행 횟수·설정 정리 항목 등)은 고정하지 않고 해당 버전 업그레이드 노트를 따른다.
 
    설치 프롬프트:
@@ -94,6 +94,7 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
    2. 해당 태그의 ADOPT.md를 읽고 PM 홈 경로 <경로>에 적용한다.
    3. ADOPT.md의 첫 커밋까지 수행한다. 이후 작업 폴더 생성은 명령만 제시하고 사용자 승인을 받은 뒤 실행한다.
    4. 실패하면 우회하지 않고 출력을 그대로 보고한다.
+   5. 설치를 마치면 관리자 앱(프로젝트 관리 창)은 이 PM 홈에서 pm-manager 스킬로 받아 띄운다고 사용자에게 알린다. 설치 중에는 실행하지 않는다.
    ```
 
    업데이트 프롬프트:
@@ -105,11 +106,19 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
    3. 해당 버전 업그레이드 노트 순서에 따라 ./pm-update.sh로 갱신한다.
    4. ./pm-config.sh sync-adapter-config --check의 rc=0을 확인한다. --accept가 필요하면 적용 전에 차이를 제시한다.
    5. 이 PM 홈에 적용한 항목과 결과를 보고한다. 실패하면 우회하지 않고 출력을 그대로 보고한다.
+   6. 관리자 앱을 쓰고 있었다면 새 판의 관리자 앱은 pm-manager 스킬로 받는다고 사용자에게 알린다. 갱신 중에는 실행하지 않는다.
    ```
 
-   Linux 관리자 앱 한 줄(릴리즈 페이지에서 압축 파일을 직접 받은 사람에게 알린다. 코드 블록 없이 그대로 넣는다):
+   관리자 앱만 설치하는 프롬프트:
 
-   Linux 관리자 앱은 자산 `pm-manager-linux-source.tar.gz` 를 받아 `tar -xzf pm-manager-linux-source.tar.gz` 로 풀고 `./pm-manager-linux-source/pm-manager.sh` 를 실행한다(빠진 시스템 패키지가 있으면 그 스크립트가 설치 한 줄을 알려 준다).
+   ```text
+   이 PC 에 project_manager vX.Y.Z 의 관리자 앱(프로젝트 관리 창)만 설치한다. 프레임워크는 설치하지 않는다.
+   1. OS 와 아키텍처로 받을 파일과 폴더를 정한다. Linux 는 pm-manager-linux-source.tar.gz 를 ~/.local/share/project_manager/manager/vX.Y.Z 에, Windows x86_64 는 pm-manager-windows-x86_64.exe 를 %LOCALAPPDATA%\project_manager\manager\vX.Y.Z 에, macOS arm64 는 pm-manager-macos-arm64 를 ~/Library/Application Support/project_manager/manager/vX.Y.Z 에 둔다. 그 밖의 OS·아키텍처면 멈추고 보고한다.
+   2. 그 폴더를 만들고 그 폴더에서 다음 한 줄로 받는다(Windows 는 python3 대신 py -3). 이 한 줄은 GitHub 릴리즈 기록의 크기·sha256 과 맞을 때만 파일을 쓰고, 다르면 쓰지 않고 rc 1 로 끝난다. 다른 방법으로 받거나 확인을 건너뛰지 않는다.
+      python3 -c "import hashlib,json,sys,urllib.request as u;r,t,n=sys.argv[1:];a=next((x for x in json.load(u.urlopen('https://api.github.com/repos/'+r+'/releases/tags/'+t))['assets'] if x['name']==n),None) or sys.exit('no asset '+n+' in '+r+' '+t);b=u.urlopen(a['browser_download_url']).read();d='sha256:'+hashlib.sha256(b).hexdigest();(len(b),d)==(a['size'],a['digest']) or sys.exit('mismatch '+n+': got '+str(len(b))+' '+d+', release says '+str(a['size'])+' '+str(a['digest']));open(n,'wb').write(b);print('saved '+n+' '+d)" sumin-ahn/project_manager vX.Y.Z <받을 파일 이름>
+   3. 확인 실행: Linux 는 tar -xzf pm-manager-linux-source.tar.gz 로 푼 뒤 ./pm-manager-linux-source/pm-manager.sh --smoke, macOS 는 chmod +x pm-manager-macos-arm64 뒤 ./pm-manager-macos-arm64 --smoke, Windows 는 .\pm-manager-windows-x86_64.exe --smoke. rc 3 이면 출력 둘째 줄부터의 설치 명령을 사용자에게 넘기고, 사용자가 설치를 끝내면 같은 확인을 다시 실행한다.
+   4. rc 0 이면 창을 여는 명령(같은 명령에서 --smoke 를 뺀 것)을 사용자에게 알린다. sudo 를 실행하지 않고 파일을 지우지 않는다. 실패하면 우회하지 않고 출력을 그대로 보고한다.
+   ```
 
    Windows 프롬프트에서는 `.sh`를 `.cmd`로 바꾼다. 완성한 릴리즈 본문 파일을 `--notes-file`에 전달한다.
 
