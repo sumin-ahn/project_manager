@@ -5,11 +5,15 @@
   - 받기 주소 `/<소유자>/<저장소>/releases/download/<판>/<이름>` → 302 로 본문 주소에 넘김
   - 본문 주소 `/store/<이름>` → 자산 바이트
 받은 요청 경로를 `requests` 에 적는다. 끊김(`cut`)은 Content-Length 는 다 적고 본문은 절반만 보낸 뒤 연결을
-닫고, digest 다름(`bad_digest`)은 API 기록의 sha256 을 틀리게 적는다. 판이 다르면 404 다(릴리즈 없음).
+닫고, digest 다름(`bad_digest`)은 API 기록의 sha256 을 틀리게 적고, 사라짐(`gone`)은 API 기록에는 두고 받기
+주소를 404 로 낸다. 판이 다르면 404 다(릴리즈 없음).
 
-가짜 관리자는 Linux 묶음(`pm-manager-linux-source.tar.gz`, 최상위 `pm-manager-linux-source/`) 안
-`pm-manager.sh` 자리의 셸 스크립트다. 엔진은 GitHub 주소를 상수 `GITHUB_API` 로만 고르므로, 시험은 그 값만
-이 서버 주소로 바꾼다(같은 프로세스면 모듈 속성, PM 홈 사본이면 그 파일의 한 줄).
+가짜 관리자는 그 OS 의 자산 꼴이다. Linux 는 묶음(`pm-manager-linux-source.tar.gz`, 최상위
+`pm-manager-linux-source/`) 안 `pm-manager.sh` 자리의 셸 스크립트, Windows 는 `pm-manager-windows-x86_64.exe`
+자리의 실행 파일이다. Windows 가짜는 pip 가 콘솔 명령 .exe 를 만드는 꼴(pip 에 든 distlib 실행기 `t64.exe` +
+`#!"<파이썬>"` 줄 + `__main__.py` 하나를 담은 zip)이라 실행기가 그 파이썬으로 자기 파일을 zip 앱으로 돌린다
+(PyInstaller 빌드 없음). 엔진은 GitHub 주소를 상수 `GITHUB_API` 로만 고르므로, 시험은 그 값만 이 서버 주소로
+바꾼다(같은 프로세스면 모듈 속성, PM 홈 사본이면 그 파일의 한 줄).
 """
 from __future__ import annotations
 
@@ -19,8 +23,11 @@ import io
 import json
 import os
 import signal
+import sys
 import tarfile
 import threading
+import time
+import zipfile
 from pathlib import Path
 
 OWNER = "example"
@@ -32,6 +39,15 @@ STARTED_RECORD = "fake-manager-started.txt"
 FAKE_MANAGER_SECONDS = 900
 LINUX_TOP = "pm-manager-linux-source"
 LAUNCHER = "pm-manager.sh"
+# 관리자의 rc 3(설치하면 풀리는 부족) 모양 — 두 OS 가짜가 같은 두 줄을 낸다.
+MISSING_LINES = ("[중단] 창을 열 웹뷰가 없다 (PyGObject, WebKitGTK 4.1). 이 배포판에서는 다음 한 줄로 설치한다:",
+                 "  sudo apt install -y python3-gi gir1.2-webkit2-4.1")
+# Windows 가짜가 띄울 때마다 한 줄(JSON: pid, 주소 줄을 찍은 시각)을 더하는 기록과, 생기면 스스로 끝나는 파일.
+WINDOWS_STARTED = "fake-manager-started.jsonl"
+WINDOWS_STOP = "fake-manager-stop"
+# 멈춤 파일을 만든 뒤 Windows 가짜가 모두 끝나기를 기다리는 상한.
+STOP_WAIT_SECONDS = 10
+STILL_ACTIVE = 259
 
 
 def _launcher_script(body: str) -> str:
@@ -51,10 +67,7 @@ def started_manager_script(ready_prefix: str, seconds: int = FAKE_MANAGER_SECOND
 
 def missing_packages_script() -> str:
     """관리자의 rc 3(설치하면 풀리는 부족) 모양 — `[중단]` 줄과 설치 한 줄."""
-    return _launcher_script(
-        'echo "[중단] 창을 열 웹뷰가 없다 (PyGObject, WebKitGTK 4.1). 이 배포판에서는 다음 한 줄로 설치한다:"\n'
-        'echo "  sudo apt install -y python3-gi gir1.2-webkit2-4.1"\n'
-        "exit 3\n")
+    return _launcher_script("".join(f'echo "{line}"\n' for line in MISSING_LINES) + "exit 3\n")
 
 
 def early_exit_script() -> str:
@@ -91,13 +104,15 @@ class FakeRelease:
     """판 하나의 릴리즈를 내는 서버. `with FakeRelease(...) as server:` 로 띄우고 닫는다."""
 
     def __init__(self, tag: str, assets: dict[str, bytes], *, owner: str = OWNER, repo: str = REPO_NAME,
-                 cut: frozenset[str] = frozenset(), bad_digest: frozenset[str] = frozenset()) -> None:
+                 cut: frozenset[str] = frozenset(), bad_digest: frozenset[str] = frozenset(),
+                 gone: frozenset[str] = frozenset()) -> None:
         self.tag = tag
         self.assets = dict(assets)
         self.owner = owner
         self.repo = repo
         self.cut = cut
         self.bad_digest = bad_digest
+        self.gone = gone
         self.requests: list[str] = []
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
@@ -143,7 +158,8 @@ class FakeRelease:
                 download = f"/{release.owner}/{release.repo}/releases/download/{release.tag}/"
                 if self.path == api + release.tag:
                     self._send(200, json.dumps(release.release_json()).encode("utf-8"))
-                elif self.path.startswith(download) and self.path[len(download):] in release.assets:
+                elif (self.path.startswith(download) and self.path[len(download):] in release.assets
+                      and self.path[len(download):] not in release.gone):
                     self.send_response(302)
                     self.send_header("Location", f"{release.base}/store/{self.path[len(download):]}")
                     self.send_header("Content-Length", "0")
@@ -163,6 +179,10 @@ def started_record(tag_dir: Path) -> Path:
 
 
 def started_pid(tag_dir: Path) -> int | None:
+    """띄운 가짜 관리자의 pid — Windows 는 판 폴더(실행 파일 자리)의 마지막 기록."""
+    if os.name == "nt":
+        starts = windows_starts(tag_dir)
+        return starts[-1]["pid"] if starts else None
     record = started_record(tag_dir)
     if not record.is_file():
         return None
@@ -170,7 +190,110 @@ def started_pid(tag_dir: Path) -> int | None:
 
 
 def stop_started_manager(tag_dir: Path) -> None:
-    """기록 파일이 있으면 그 가짜 관리자를 끝낸다 — 이미 사라진 프로세스면 ProcessLookupError 로 드러난다."""
+    """기록 파일이 있으면 그 가짜 관리자를 끝낸다 — 이미 사라진 프로세스면 ProcessLookupError 로 드러난다.
+
+    Windows 는 판 폴더의 Windows 가짜를 모두 멈춘다(`stop_windows_managers`).
+    """
+    if os.name == "nt":
+        stop_windows_managers(tag_dir)
+        return
     pid = started_pid(tag_dir)
     if pid is not None:
         os.kill(pid, signal.SIGTERM)
+
+
+# ── Windows 가짜 관리자 (실행 파일) ───────────────────────────────────────────
+
+WINDOWS_SCRIPT = """import json, os, sys, time
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+def say(text):
+    sys.stdout.buffer.write((text + "\\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+def wait(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not os.path.exists(os.path.join(here, {stop!r})):
+        time.sleep(0.1)
+mode, lines = {mode!r}, {lines!r}
+if mode in ("ready", "silent"):
+    with open(os.path.join(here, {started!r}), "a", encoding="utf-8") as out:
+        out.write(json.dumps({{"pid": os.getpid(), "printed": time.time()}}) + "\\n")
+if mode == "ready":
+    say({ready!r})
+    wait({seconds})
+elif mode == "rc3":
+    for line in lines:
+        say(line)
+    sys.exit(3)
+elif mode == "early0":
+    say("hello")
+elif mode == "silent":
+    wait({seconds})
+"""
+
+
+def windows_manager(mode: str, ready_prefix: str, seconds: float = FAKE_MANAGER_SECONDS) -> bytes:
+    """Windows 가짜 관리자 실행 파일의 바이트 — mode: ready(기록·주소 줄 뒤 서 있음), rc3, early0, silent.
+
+    ready·silent 는 띄워질 때 기록(`WINDOWS_STARTED`)에 한 줄을 더하고 `seconds` 동안 서 있다가 끝난다. 그 전에 같은
+    폴더에 `WINDOWS_STOP` 이 생기면 곧 끝난다.
+    """
+    script = WINDOWS_SCRIPT.format(mode=mode, lines=MISSING_LINES, stop=WINDOWS_STOP, started=WINDOWS_STARTED,
+                                   ready=f"{ready_prefix}{FAKE_ADDRESS}", seconds=seconds)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("__main__.py", script)
+    import pip  # 실행기 파일만 읽는다(pip 이 콘솔 명령을 만들 때 쓰는 그 파일)
+
+    launcher = (Path(pip.__file__).parent / "_vendor" / "distlib" / "t64.exe").read_bytes()
+    return launcher + f'#!"{sys.executable}"\n'.encode("utf-8") + archive.getvalue()
+
+
+def windows_starts(folder: Path) -> list[dict]:
+    """그 폴더의 Windows 가짜가 띄워질 때마다 남긴 기록(pid, 주소 줄을 찍은 시각) — 없으면 빈 목록."""
+    record = folder / WINDOWS_STARTED
+    if not record.is_file():
+        return []
+    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+
+
+def alive(pid: int) -> bool:
+    """그 pid 의 프로세스가 아직 도는가 — 읽기만 한다(Windows 의 `os.kill(pid, 0)` 은 프로세스를 끝낸다)."""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    code = wintypes.DWORD()
+    kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    kernel32.CloseHandle(handle)
+    return code.value == STILL_ACTIVE
+
+
+def stop_windows_managers(folder: Path) -> None:
+    """그 폴더의 Windows 가짜를 모두 멈춘다 — 멈춤 파일을 만들고 기록된 pid 가 다 끝나기를 기다린 뒤 그 파일을 치운다.
+
+    pid 로 프로세스를 끝내지 않는다(Windows 는 끝난 pid 를 곧 다시 쓴다). 상한 안에 끝나지 않으면 AssertionError.
+    """
+    pids = [start["pid"] for start in windows_starts(folder)]
+    if not pids:
+        return
+    stop = folder / WINDOWS_STOP
+    stop.write_text("", encoding="utf-8")
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    while any(alive(pid) for pid in pids):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"가짜 관리자가 {STOP_WAIT_SECONDS}초 안에 끝나지 않았다: {pids}")
+        time.sleep(0.1)
+    stop.unlink()

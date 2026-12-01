@@ -281,12 +281,17 @@ def run_pip(arguments: list[str]) -> None:
 
 
 def _archive_entry(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
-    """디스크에서 더하는 항목 — 개발 잔재는 빼고 소유자를 `git archive` 와 같게 맞춘다."""
+    """디스크에서 더하는 항목 — 개발 잔재는 빼고 소유자와 권한을 `git archive` 와 같게 맞춘다.
+
+    권한은 빌드 머신 umask 를 따르지 않는다: 폴더와 소유자 실행 비트가 있는 파일은 0777, 그 밖은 0666 에서
+    `ARCHIVE_UMASK` 를 뺀 값(0755·0644)이다.
+    """
     name = member.name.rsplit("/", 1)[-1]
     if any(fnmatch.fnmatch(name, pattern) for pattern in BUNDLE_EXCLUDES):
         return None
     member.uid = member.gid = ARCHIVE_OWNER_ID
     member.uname = member.gname = ARCHIVE_OWNER_NAME
+    member.mode = (0o777 if member.isdir() or member.mode & 0o100 else 0o666) & ~int(ARCHIVE_UMASK, 8)
     return member
 
 
@@ -296,12 +301,13 @@ def make_source_bundle(repo_root: Path, upstream_url: str, archive: Path) -> Pat
     내용은 최상위 폴더 `LINUX_SOURCE_BUNDLE/` 아래 `git archive HEAD` 트리 + 화면 산출물
     (`SCREEN_TREE`, 미리 빌드돼 있어야 한다) + `pip install --target` 결과 그대로의 `VENDOR_TREE`
     (`*.dist-info/` 와 그 안의 라이선스 파일 포함) + 각인 모듈이다. 각인과 함께 싣는 의존은 임시
-    폴더에서 만든다.
+    폴더에서 만든다. 임시 폴더는 `archive` 옆에 두고 다 쓴 묶음만 `archive` 로 옮긴다 — 도중에 실패하면
+    임시 폴더째 사라져 덜 쓴 압축 파일이 자산 이름으로 남지 않는다.
     """
     repo_root = Path(repo_root)
     prefix = LINUX_SOURCE_BUNDLE
     archive.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="pm-manager-bundle-") as scratch_name:
+    with tempfile.TemporaryDirectory(prefix=".pm-manager-bundle-", dir=archive.parent) as scratch_name:
         scratch = Path(scratch_name)
         source_tar = scratch / "source.tar"
         # git 기본 `tar.umask`(0002)는 실행 파일을 0775 로 적는다. 0022 로 0755·0644 를 낸다.
@@ -313,7 +319,8 @@ def make_source_bundle(repo_root: Path, upstream_url: str, archive: Path) -> Pat
         imprint = scratch / BUILD_INFO_FILE.name
         imprint.write_text(build_info_source(upstream_url), encoding="utf-8")
 
-        with tarfile.open(archive, "w:gz") as bundle:
+        staged = scratch / archive.name
+        with tarfile.open(staged, "w:gz") as bundle:
             with tarfile.open(source_tar) as source:
                 for member in source:
                     bundle.addfile(member, source.extractfile(member) if member.isfile() else None)
@@ -321,6 +328,7 @@ def make_source_bundle(repo_root: Path, upstream_url: str, archive: Path) -> Pat
                                    (vendor, VENDOR_TREE),
                                    (imprint, f"manager/{BUILD_INFO_FILE.name}")):
                 bundle.add(path, arcname=f"{prefix}/{relative}", filter=_archive_entry)
+        staged.replace(archive)
     print(f"[build] 각인 {BUILD_INFO_FILE.name}: {upstream_url} (묶음 안에만)", flush=True)
     return archive
 
@@ -332,18 +340,24 @@ def build_screen() -> None:
     run(npm("test"), cwd=UI_ROOT)
 
 
-def run_pyinstaller() -> None:
+def run_pyinstaller(artifact: Path) -> None:
     """PyInstaller 를 **이 인터프리터 안에서** 부른다 — 실패는 그대로 올라온다.
 
     서브프로세스로 부르려면 자기 인터프리터 경로(`sys.executable`)를 써야 하는데, 그 이름은
     관리자 자신을 다시 띄우는 명령(`desktop_entry.py`) 한 자리에만 두고, 회귀가 그 밖의 자리를
     막는다(번들에서 그것은 관리자 실행 파일 자신이다). in-process 호출은 그 경로를 아예 만들지 않는다.
+
+    PyInstaller 는 실행 파일을 제자리에 쓰고 덧붙인다(도중에 실패하면 덜 쓴 실행 파일이 남는다, 6.22.3 실측).
+    그래서 `artifact` 옆 임시 폴더에 만들고 다 만든 것만 `artifact` 로 옮긴다.
     """
     import PyInstaller.__main__
 
-    print(f"[build] pyinstaller {SPEC_FILE}", flush=True)
-    PyInstaller.__main__.run([str(SPEC_FILE), "--noconfirm",
-                              "--distpath", str(DIST_ROOT), "--workpath", str(WORK_ROOT)])
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".pm-manager-build-", dir=artifact.parent) as scratch:
+        print(f"[build] pyinstaller {SPEC_FILE}", flush=True)
+        PyInstaller.__main__.run([str(SPEC_FILE), "--noconfirm",
+                                  "--distpath", scratch, "--workpath", str(WORK_ROOT)])
+        (Path(scratch) / artifact.name).replace(artifact)
 
 
 def main() -> int:
@@ -359,7 +373,7 @@ def main() -> int:
         imprint_build_info()
         try:
             build_screen()
-            run_pyinstaller()
+            run_pyinstaller(artifact)
         finally:
             # 각인은 **빌드 시각의 입력**이다. 소스 트리에 남기면 그 트리에서 `python3 -m manager` 를
             # 돌릴 때 라이브 origin 대신 각인값이 이긴다(그 자리는 번들 안에만 있어야 한다).

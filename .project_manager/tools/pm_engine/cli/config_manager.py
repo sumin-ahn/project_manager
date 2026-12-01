@@ -6,13 +6,14 @@
   3. 릴리즈를 받을 저장소는 local.conf `upstream.path` 다. 로컬 저장소(경로·`file://`)면 origin 을 GitHub
      주소가 나올 때까지 따라간다(네트워크 없음).
   4. 자료 자리 `<자료 폴더>/project_manager/manager/<판>/` 에 그 판이 이미 있으면 받지 않는다.
-  5. 받은 파일은 크기와 sha256 이 GitHub API 기록과 같을 때만 자리에 놓는다(`<이름>.partial` → 원자 교체).
+  5. 받은 파일은 메모리에 받아 크기와 sha256 이 GitHub API 기록과 같을 때만 자리에 놓는다(`<이름>.partial` → 원자 교체).
+     받기·확인이 실패하면 자리에 아무것도 만들지 않는다(판 폴더 포함).
   6. Linux 묶음은 시스템 `tar` 로 푼다(Python 3.11.2 의 `tarfile` 에는 `filter` 인자가 없다).
   7. 창 프로세스를 떼어 띄우고, 기록에 주소 줄이 나오거나 프로세스가 끝나면 곧바로 돌아온다. POSIX 는 새 세션,
      Windows 는 Job Object 밖에 있는 WMI 공급자가 만든다(하네스가 명령을 "닫히면 모두 끝냄" Job 안에서 돌린다).
 
 종료 코드: 0 = 창을 띄움, 1 = 받기·확인·띄우기 실패(`[중단]` 첫 줄), 그 밖 = 관리자의 rc 그대로(3 = 설치하면
-풀리는 부족). 지우는 코드가 없다(옛 판 폴더·`.partial`·풀기 폴더 포함).
+풀리는 부족). 지우는 코드가 없다(옛 판 폴더·풀기 폴더 포함).
 
 엔진은 `manager/` 를 import 하지 않는다(채택자 사본에 없다). 자산 이름과 주소 줄 머리는 여기 상수로 두고,
 제품 시험이 `manager/build.py`·`manager/server.py` 의 값과 같음을 지킨다.
@@ -63,6 +64,11 @@ ARCHITECTURES = {"x86_64": "x86_64", "AMD64": "x86_64", "amd64": "x86_64",
 GITHUB_REPO = re.compile(r"^(?:https://(?:[^@/:]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
                          r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 LOG_NAME = "manager.log"
+# Windows 관리자 실행 파일(PyInstaller 단일 파일)의 실행기는 자기 경로를 환경 변수로 자식에게 넘기고 되읽을 때 `%이름%` 을
+# 그 변수 값으로 바꿔 읽는다(PyInstaller 6.22.3 부트로더 `pyi_getenv` 의 ExpandEnvironmentStringsW, 실측). 경로가
+# 달라 보인 자식은 다시 실행기가 되어 자기를 또 띄우므로, 그 자리의 관리자는 주소를 내지 못하고 프로세스와 임시 폴더를
+# 끝없이 늘린다. 그래서 자료 자리에 `%이름%` 꼴(두 % 사이에 한 글자 이상)이 있으면 받기 전에 멈춘다.
+PERCENT_NAME = re.compile(r"%[^%]+%")
 TRAIL_JOIN = " → "
 SHOW_HINT = ("  ./pm-config.sh upstream show 로 upstream 값을 확인하라. "
              "upstream 이나 그 origin 사슬이 GitHub 저장소에 닿아야 한다.")
@@ -173,6 +179,9 @@ def data_root(system: str) -> Path:
         local = os.environ.get("LOCALAPPDATA", "")
         if not local:
             raise Stop(1, "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.")
+        if PERCENT_NAME.search(local):
+            raise Stop(1, f"[중단] 관리자 앱을 둘 자리({local})에 %이름% 꼴이 있어 띄우지 않는다 "
+                          "(Windows 관리자 실행 파일은 그 꼴을 환경 변수 값으로 바꿔 읽어 뜨지 못한다).")
         return Path(local) / "project_manager" / "manager"
     if system == "Darwin":
         return Path.home() / "Library" / "Application Support" / "project_manager" / "manager"
@@ -202,7 +211,10 @@ def fetch(url: str, sink: Callable[[bytes], object]) -> bool:
 
 
 def download(owner: str, repo: str, tag: str, name: str, final: Path) -> None:
-    """그 판 릴리즈의 자산 하나를 받아 크기·sha256 이 API 기록과 같을 때만 `final` 에 놓는다."""
+    """그 판 릴리즈의 자산 하나를 받아 크기·sha256 이 API 기록과 같을 때만 `final` 에 놓는다.
+
+    본문은 메모리에 받는다 — 받기·확인이 실패하면 자리(판 폴더 포함)에 아무것도 만들지 않는다.
+    """
     api = f"{GITHUB_API}/repos/{owner}/{repo}/releases/tags/{tag}"
     record = bytearray()
     if not fetch(api, record.extend):
@@ -213,25 +225,17 @@ def download(owner: str, repo: str, tag: str, name: str, final: Path) -> None:
         raise Stop(1, f"[중단] {tag} 릴리즈에 이 OS 의 관리자 자산 {name} 이 없다 (있는 것: {present}).")
     asset = assets[name]
     source = asset["browser_download_url"]
+    body = bytearray()
+    if not fetch(source, body.extend):
+        raise Stop(1, f"[중단] 내려받지 못했다: {source} (404)")
+    got = f"sha256:{hashlib.sha256(body).hexdigest()}"
+    if len(body) != asset["size"] or got != asset["digest"]:
+        raise Stop(1, f"[중단] 받은 파일이 릴리즈 기록과 다르다: {name} "
+                      f"({len(body)}/{asset['size']}바이트, {got} / {asset['digest']})",
+                   "  같은 명령을 다시 실행하라.")
     final.parent.mkdir(parents=True, exist_ok=True)
     partial = final.with_name(final.name + ".partial")
-    digest = hashlib.sha256()
-    size = 0
-    with partial.open("wb") as out:
-        def keep(chunk: bytes) -> None:
-            nonlocal size
-            digest.update(chunk)
-            size += len(chunk)
-            out.write(chunk)
-
-        found = fetch(source, keep)
-    if not found:
-        raise Stop(1, f"[중단] 내려받지 못했다: {source} (404)")
-    got = f"sha256:{digest.hexdigest()}"
-    if size != asset["size"] or got != asset["digest"]:
-        raise Stop(1, f"[중단] 받은 파일이 릴리즈 기록과 다르다: {name} "
-                      f"({size}/{asset['size']}바이트, {got} / {asset['digest']})",
-                   "  같은 명령을 다시 실행하라.")
+    partial.write_bytes(body)
     fs.atomic_replace(partial, final)
 
 
