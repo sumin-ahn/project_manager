@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import contextlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from pm_engine.infra import branch_store
 from pm_engine.infra import fs
 from pm_engine.infra import git
 from pm_engine.infra import install_conf
+from pm_engine.infra import install_receipt
 from pm_engine.infra import lease_store
 from pm_engine.infra import native_agent_card
 from pm_engine.infra import pm_paths
@@ -653,14 +655,41 @@ def _pending_agent_card_relpaths(changes) -> list[str]:
     return relpaths
 
 
+def record_missing_install_receipt(effective_dest: Path, harnesses, *, write: bool) -> bool:
+    """설치 기록이 없는 설치 사본에 이번 갱신이 계획한 하네스로 기록을 만든다(한 번의 이관). 멱등이다.
+
+    하네스는 갱신 계획(`update_manifest.shipped_manifest` 의 harnesses — 사본 manifest 의 행이 가리키는 출하
+    판)이다. manifest 자기 행에 출처(`@source`)가 없는 트리(제품 checkout)는 빈 목록이라 쓰지 않는다. 기록이
+    이미 있으면(깨진 기록 포함) 건드리지 않는다. 쓰기 실패는 stderr 한 줄과 False — 호출부가 rc 1 로 끝낸다."""
+    dest = Path(effective_dest)
+    harnesses = list(harnesses)
+    relpath = install_receipt.INSTALL_RECEIPT_RELPATH.as_posix()
+    if not harnesses or os.path.lexists(dest / install_receipt.INSTALL_RECEIPT_RELPATH):
+        return True
+    if not write:
+        print(f"[dry-run] 설치 기록 {relpath} 을 만들 예정({', '.join(harnesses)})")
+        return True
+    if not install_receipt.record_install_receipt(dest, harnesses):
+        print(f"[중단] 설치 기록 {relpath} 을 만들지 못했습니다. 고친 뒤 같은 명령을 다시 실행하십시오.",
+              file=sys.stderr)
+        return False
+    print(f"  ✓ 설치 기록 {relpath} 을 만들었습니다({', '.join(harnesses)}). init·적용·부트스트랩이 "
+          "이 기록의 하네스 카드를 그립니다. 이 파일을 커밋하십시오.")
+    return True
+
+
 def untrack_agent_cards(effective_dest: Path, *, write: bool, changes=()) -> bool:
-    """git 이 추적하던 에이전트 카드를 추적에서 뺀다(`git rm --cached`·파일은 그대로). 멱등이다.
+    """git 이 추적하던 에이전트 카드를 추적에서 뺀다(`git rm --cached`·파일은 그대로). 멱등이다. 홈이 git 작업 트리
+    안이 아니면(git 실행 파일이 없을 때 포함) 아무것도 하지 않는다.
 
     카드 목록은 dest 의 `<어댑터>/agents/.gitignore` 다. 미리보기(`write=False`)는 이번 갱신이 놓을
     `.gitignore` 를 아직 dest 에 쓰지 않았으므로 `changes` 의 원본 목록을 더한다. git 실패는 stderr 한 줄과
     False — 호출부가 rc 1 로 끝낸다."""
     dest = Path(effective_dest)
-    if not (dest / ".git").exists():
+    # git 작업 트리 안이 아니면 할 일이 없다. `.git` 실재가 아니라 git 에게 묻는다 — 상위 저장소의 하위 폴더에
+    #   든 홈도 그 저장소가 카드를 추적한다.
+    rc, inside, _err = _git_index(dest, ["rev-parse", "--is-inside-work-tree"])
+    if rc != 0 or inside.strip() != "true":
         return True
     cards = sorted(set(native_agent_card.agent_card_relpaths(dest))
                    | set(_pending_agent_card_relpaths(changes)))

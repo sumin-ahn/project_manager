@@ -8323,3 +8323,65 @@ def test_update_stops_when_agent_cards_cannot_be_untracked(pm_update, tmp_path, 
     assert ("[중단] 에이전트 카드를 git 추적에서 빼지 못했습니다: git rm --cached rc=1: fatal: simulated index "
             "lock 고친 뒤 같은 명령을 다시 실행하십시오.") in err.splitlines(), err
     assert len(_tracked_cards(dest)) == 6
+
+
+# ── 설치 기록 이관 — 기록이 없는 옛 홈(v1.6.0 이하 설치)을 갱신이 한 번 옮긴다 ─────────────────
+from pm_engine.infra import install_receipt  # noqa: E402
+
+
+def test_update_records_a_missing_install_receipt_once(pm_update, tmp_path, monkeypatch, capsys):
+    """기록이 없는 홈은 갱신 계획의 하네스로 기록이 생긴다. 미리보기는 알리기만 하고 두 번째 갱신은 조용하다."""
+    dest = _old_shape_opencode_home(tmp_path, monkeypatch)
+    (dest / install_receipt.INSTALL_RECEIPT_RELPATH).unlink()
+    _fixture_git(dest, "commit", "-qam", "no install receipt")
+    monkeypatch.setattr(pm_update, "REPO", dest)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO), "--dry-run"]) == 0
+    assert ("[dry-run] 설치 기록 .project_manager/install.json 을 만들 예정(opencode)"
+            in capsys.readouterr().out.splitlines())
+    assert not (dest / install_receipt.INSTALL_RECEIPT_RELPATH).exists()
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO)]) == 0
+    assert ("  ✓ 설치 기록 .project_manager/install.json 을 만들었습니다(opencode). init·적용·부트스트랩이 "
+            "이 기록의 하네스 카드를 그립니다. 이 파일을 커밋하십시오.") in capsys.readouterr().out.splitlines()
+    assert install_receipt.read_install_receipt(dest) == ["opencode"]
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO)]) == 0
+    assert "설치 기록" not in capsys.readouterr().out
+
+
+def test_framework_checkout_plans_no_installed_harness(pm_update, tmp_path, monkeypatch):
+    """manifest 자기 행에 출처가 없는 제품 checkout 은 설치 하네스가 없다(갱신이 기록을 쓰지 않는다).
+    설치 사본은 자기 행이 가리키는 출하 판의 하네스다."""
+    assert update_manifest.shipped_manifest(REPO, REPO)["harnesses"] == []
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    dest = tmp_path / "adopter"
+    _import_adopter(dest, "opencode")
+    assert update_manifest.shipped_manifest(dest, REPO)["harnesses"] == ["opencode"]
+
+
+def test_update_untracks_cards_of_a_home_inside_a_parent_repo(pm_update, tmp_path, monkeypatch, capsys):
+    """상위 git 저장소의 하위 폴더에 든 홈도 갱신이 카드를 추적에서 뺀다(`.git` 실재가 아니라 작업 트리 안인지로 판정)."""
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    parent = tmp_path / "parent"
+    _fixture_git(parent.parent, "init", "-q", str(parent))
+    home = parent / "sub" / "home"
+    home.mkdir(parents=True)
+    rc = import_cmd.main(pm_paths.home_at(REPO), [
+        "--into", str(home), "--harness", "opencode", "--name", "Acme", "--fill", "manual"])
+    assert rc == 0
+    assert not (home / ".git").exists()
+    (home / _OPENCODE_CARD_DIR / ".gitignore").unlink()
+    _fixture_git(parent, "add", "-A")
+    _fixture_git(parent, "commit", "-qm", "home inside parent")
+    card_dir = f"sub/home/{_OPENCODE_CARD_DIR}"
+    assert len(_fixture_git(parent, "ls-files", card_dir).stdout.split()) == 6
+    monkeypatch.setattr(pm_update, "REPO", home)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(home), ["--from", str(REPO)]) == 0
+    out = capsys.readouterr().out
+    assert any(line.startswith("  ✓ 에이전트 카드 6개를 git 추적에서 뺐습니다") for line in out.splitlines()), out
+    assert [name for name in _fixture_git(parent, "ls-files", card_dir).stdout.split()
+            if not name.endswith("/.gitignore")] == []

@@ -537,6 +537,9 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                 return 1
             update_finish.fill_self_repo_row(effective_dest, write=not args.dry_run)
             update_finish.drop_slot_name_branches(effective_dest, write=not args.dry_run)
+            if not update_finish.record_missing_install_receipt(
+                    effective_dest, shipped["harnesses"], write=not args.dry_run):
+                return 1
             if not update_finish.untrack_agent_cards(effective_dest, write=not args.dry_run):
                 return 1
         if do_reinstall:
@@ -609,6 +612,9 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                 return 1
             update_finish.fill_self_repo_row(effective_dest, write=False)
             update_finish.drop_slot_name_branches(effective_dest, write=False)
+            if not update_finish.record_missing_install_receipt(
+                    effective_dest, shipped["harnesses"], write=False):
+                return 1
             if not update_finish.untrack_agent_cards(effective_dest, write=False, changes=changes):
                 return 1
         if do_reinstall:  # 대상 해소만(write=False·무부작용).
@@ -651,6 +657,9 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
             return 1
         update_finish.fill_self_repo_row(effective_dest, write=True)
         update_finish.drop_slot_name_branches(effective_dest, write=True)
+        if not update_finish.record_missing_install_receipt(
+                effective_dest, shipped["harnesses"], write=True):
+            return 1
         if not update_finish.untrack_agent_cards(effective_dest, write=True):
             return 1
 

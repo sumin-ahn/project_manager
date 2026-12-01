@@ -1492,6 +1492,7 @@ def test_package_card_sources_match_adapter_sources():
             assert not stale, f"{copy_dir}: 카드 원본과 다르다 — pm_update.py --from . --all-targets: {stale}"
 
 
+@pytest.mark.usefixtures("known_ctx_io")
 def test_unchanged_cards_skip_the_reasoning_lookup(tmp_path, monkeypatch):
     """비교 렌더는 추론 허용집합을 묻지 않는다 — 같은 카드는 opencode 모델 목록을 조회하지 않는다.
     원본이 바뀐 카드는 검증 렌더를 하고, 조회가 실패하면 `RenderLeakError` 다."""
@@ -1528,3 +1529,21 @@ def test_unchanged_cards_skip_the_reasoning_lookup(tmp_path, monkeypatch):
     source.write_text(source.read_text(encoding="utf-8") + "\n덧붙인 줄\n", encoding="utf-8")
     with pytest.raises(render_rules.RenderLeakError, match="delegate.researcher.reasoning=high"):
         agent_cards.plan_agent_cards(engine_home, dest, conf)
+
+
+from pm_engine.infra import install_receipt  # noqa: E402
+
+
+def test_product_checkout_draws_no_agent_cards():
+    """제품 checkout 은 설치 기록이 없어 카드를 그리지 않는다(추적 중인 카드 원본을 덮지 않는다)."""
+    assert install_receipt.read_install_receipt(REPO) is None
+    assert agent_cards.plan_agent_cards(pm_paths.home_at(REPO), REPO, {}) == []
+
+
+def test_delegate_todo_names_the_value_kind():
+    """위임 TODO 꼬리의 자리표시는 값의 종류다 — 추론 키는 `<추론>`, 모델 키는 `<모델>`."""
+    reasoning = render_rules._delegate_model_todo_tail("delegate.architect.reasoning")
+    assert "--set delegate.architect.reasoning=<추론> " in reasoning
+    assert "<모델>" not in reasoning
+    model = render_rules._delegate_model_todo_tail("delegate.architect.model")
+    assert "--set delegate.architect.model=<모델> " in model

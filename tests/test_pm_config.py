@@ -715,3 +715,35 @@ def test_apply_draws_agent_cards_without_upstream(pc, tmp_path, capsys):
     captured = capsys.readouterr()
     assert rc == 0, captured.err
     assert 'model: "sonnet"' in (dest / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+
+
+def test_init_stops_with_one_line_when_cards_cannot_be_drawn(tmp_path):
+    """그릴 수 없는 local.conf 값이면 `pm-config init` 이 traceback 대신 `[중단]` 한 줄·rc 1 로 끝나고 카드를 쓰지 않는다.
+
+    원인 글이 고칠 곳을 말하므로 꼬리는 다시 그리는 명령만 적는다(고치라는 지시가 두 번 나오지 않는다)."""
+    import sys
+    from _manager_home import known_ctx_env
+    from pm_engine.cli import import_cmd
+    dest = tmp_path / "home"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(dest), "--harness", "claude", "--name", "Home", "--fill", "manual"]) == 0
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(conf.read_text(encoding="utf-8") + "delegate.architect.harness=claude\n"
+                    "delegate.architect.model=opus\ndelegate.architect.reasoning=bogus\n",
+                    encoding="utf-8", newline="\n")
+    card = dest / ".claude" / "agents" / "architect.md"
+    before = card.read_bytes()
+
+    done = subprocess.run(
+        [sys.executable, str(dest / ".project_manager" / "tools" / "pm_config.py"), "init"],
+        cwd=dest, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}, native_bin=tmp_path / "bin"), timeout=120)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    stops = [line for line in done.stderr.splitlines() if line.startswith("[중단]")]
+    assert len(stops) == 1, done.stderr
+    assert stops[0].startswith("[중단] 에이전트 카드를 그리지 못했습니다: "), stops[0]
+    assert "delegate.architect.reasoning=bogus" in stops[0]
+    assert stops[0].endswith(" 다시 그리는 명령: pm-config init"), stops[0]
+    assert card.read_bytes() == before

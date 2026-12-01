@@ -32,8 +32,8 @@ def _card_sources(dest_root: Path) -> list[tuple[str, tuple[str, ...], Path]]:
 
     어댑터 폴더는 `render_rules.CARD_HARNESS_BY_ADAPTER_DIR`, 표기 판은 설치의 하네스 → 템플릿 표
     (`install_rules.HARNESS_TEMPLATE_DIRS`)에서 얻는다. 그리는 하네스는 어댑터 폴더 실재가 아니라 설치
-    기록이 정한다(opencode 전용 홈에도 `.claude/skills` 가 있다)."""
-    installed = set(install_receipt.installed_harnesses(dest_root))
+    기록이 정한다(opencode 전용 홈에도 `.claude/skills` 가 있다). 기록이 없는 트리(제품 checkout)는 그리지 않는다."""
+    installed = set(install_receipt.read_install_receipt(dest_root) or ())
     sources: list[tuple[str, tuple[str, ...], Path]] = []
     for adapter, harness in render_rules.CARD_HARNESS_BY_ADAPTER_DIR.items():
         if harness not in installed:
@@ -82,13 +82,13 @@ def draw_agent_cards(home, dest_root: Path) -> list[str]:
 def refresh_agent_cards(home, dest_root: Path) -> str | None:
     """부트스트랩용 — 없거나 다른 카드를 다시 그리고 알릴 한 줄을 돌려준다. 바뀐 것이 없으면 None.
 
-    렌더 오류면 아무 카드도 쓰지 않고 그 원인을 한 줄로 돌려준다(세션 시작은 막지 않는다).
+    렌더 오류면 아무 카드도 쓰지 않고 그 원인을 한 줄로 돌려준다(세션 시작은 막지 않는다). 원인 글이 고칠 곳과
+    방법을 말하므로 꼬리는 다시 그리는 명령만 적는다.
     다른 예외는 잡지 않는다."""
     try:
         outputs = plan_agent_cards(home, dest_root, _local_conf(dest_root))
     except render_rules.RenderLeakError as exc:
-        return (f"⚠ 에이전트 카드를 다시 그리지 못했다(지금 카드는 그대로): {exc} "
-                "local.conf 를 고친 뒤 pm-config init 을 실행한다.")
+        return f"⚠ 에이전트 카드를 다시 그리지 못했다(지금 카드는 그대로): {exc} 다시 그리는 명령: pm-config init"
     if not outputs:
         return None
     update_render._write_render_outputs(outputs)

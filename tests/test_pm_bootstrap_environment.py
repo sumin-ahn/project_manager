@@ -269,6 +269,7 @@ def _card_stats(home: Path) -> dict:
             for path in sorted((home / card_dir).iterdir())}
 
 
+@pytest.mark.usefixtures("known_ctx_io")
 def test_bootstrap_redraws_missing_or_stale_agent_cards(tmp_path, monkeypatch, capsys):
     """없는 카드와 원본이 바뀐 카드만 다시 그리고 한 줄로 알린다. 같으면 쓰지도 출력하지도 않는다."""
     home = _installed_home(tmp_path, monkeypatch)
@@ -292,6 +293,7 @@ def test_bootstrap_redraws_missing_or_stale_agent_cards(tmp_path, monkeypatch, c
     assert _card_stats(home) == before
 
 
+@pytest.mark.usefixtures("known_ctx_io")
 def test_bootstrap_reports_card_render_failure_without_stopping(tmp_path, monkeypatch, capsys):
     """렌더 오류면 아무 카드도 쓰지 않고 한 줄로 알리며, rc 와 표준 출력은 다시 그리기가 없을 때와 같은 절을 낸다."""
     home = _installed_home(tmp_path, monkeypatch, (
@@ -320,7 +322,7 @@ def test_bootstrap_reports_card_render_failure_without_stopping(tmp_path, monkey
     assert rc == 0, captured.err
     notices = [line for line in captured.err.splitlines() if "에이전트 카드" in line]
     assert len(notices) == 1 and notices[0].startswith(_RENDER_FAILURE_NOTICE), captured.err
-    assert notices[0].endswith("local.conf 를 고친 뒤 pm-config init 을 실행한다."), notices[0]
+    assert notices[0].endswith(" 다시 그리는 명령: pm-config init"), notices[0]
     assert [line for line in captured.out.splitlines() if line.startswith("#")] == [
         line for line in quiet.out.splitlines() if line.startswith("#")]
     assert {path: path.read_bytes() for path in cards} == cards

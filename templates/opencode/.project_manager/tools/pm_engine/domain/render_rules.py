@@ -225,8 +225,11 @@ def _local_conf_key(token_key: str) -> str:
 
 
 def _delegate_model_todo_tail(conf_key: str) -> str:
-    """중화된 `# model:` 줄 꼬리의 TODO 안내 — 채울 local.conf 키와 재렌더 경로를 명시한다."""
-    return (f"  # TODO: pm-config apply --set {conf_key}=<모델> 을 실행하면 "
+    """중화된 `# model:`·추론 줄 꼬리의 TODO 안내 — 채울 local.conf 키와 재렌더 경로를 명시한다.
+
+    자리표시는 값의 종류다: 추론 키(`.reasoning`)는 `<추론>`, 그 밖은 `<모델>`."""
+    placeholder = "<추론>" if conf_key.endswith(".reasoning") else "<모델>"
+    return (f"  # TODO: pm-config apply --set {conf_key}={placeholder} 을 실행하면 "
             "이 줄이 그 값으로 그려진다")
 
 
