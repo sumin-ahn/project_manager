@@ -5,6 +5,7 @@ from pathlib import Path
 from pm_engine.domain import install_rules
 from pm_engine.infra import fs
 from pm_engine.infra import install_files
+from pm_engine.infra import install_receipt
 from pm_engine.infra import install_source
 from pm_engine.infra import manifest_store
 from typing import Callable
@@ -110,9 +111,9 @@ def plan_copy(
                 continue
             seen[rel] = (src, template_root.name)
             dst = dest_root / rel
-            # caller가 create-if-absent로 선언한 기존 파일은 일반 backup/action/ancestor safety
-            # 계산 전에 action 자체를 만들지 않는다. instance-owned config는 backup이 있어도
-            # overwrite 권한이 생기지 않으며, 손상된 backup root가 그 보존 분기까지 막아서도 안 된다.
+            # 재설치가 그대로 두는 기존 파일(`instance_owned_existing`)은 backup/action/ancestor safety
+            # 계산 전에 action 자체를 만들지 않는다. 이 홈의 파일은 backup 이 있어도 덮을 권한이
+            # 생기지 않으며, 손상된 backup root 가 그대로 두는 분기까지 막아서도 안 된다.
             if rel in skip_existing_relpaths and (dst.exists() or dst.is_symlink()):
                 continue
             # dst 조상(dest_root 하위)이 symlink·비-디렉토리 파일이면 거부 —
@@ -163,6 +164,65 @@ def _same_bytes(a: Path, b: Path) -> bool:
         return fs.read_bytes_shared(a) == fs.read_bytes_shared(b)
     except OSError:
         return False
+
+
+def instance_owned_existing(
+    template_roots: list[Path],
+    dest_root: Path,
+    weight: str,
+    *,
+    include_relpath: Callable[[Path], bool] | None = None,
+    source_overrides: dict[tuple[Path, Path], Path] | None = None,
+    laid_relpaths: set[Path] | frozenset[Path] = frozenset(),
+) -> tuple[set[Path], dict[Path, Path]]:
+    """재설치(`pm-import --into`·`pm-config add-harness`)가 그대로 두는 기존 파일과, 그중 출하본이 들어 있지 않은 것.
+
+    재설치가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(pm-update 가 덮는 것)뿐이다. 그 밖의
+    출하 파일(wiki 의 상태 문서, 진입 문서, 하네스 설정, 루트 forwarder, `hooks/README.md`, 루트 `.gitignore`)은
+    이 홈의 것이라 없을 때만 깐다. 소유 판정은 선택 트리 engine.manifest 들의 합집합이다(설치가 쓰는
+    manifest 와 같다). 첫째 집합을 ``plan_copy(skip_existing_relpaths=…)`` 로 넘기면 계획에 들어가지 않는다.
+
+    둘째 값은 그대로 두는 파일 가운데 이 홈의 이전 설치가 깐 것(``laid_relpaths``)이 아니고 출하본과 바이트가
+    다른 것 → 그 출하본이 있는 판 폴더다. 이 파일들에는 출하본의 PM 지침·설정이 들어 있지 않다. 이전 설치가
+    깐 파일은 빼는데, 설치가 프로젝트 이름·날짜·하네스 설정 값을 채워 넣어 출하본과 늘 다르기 때문이다(바이트
+    비교로는 사용자가 고친 것과 가를 수 없다. 출하본이 바뀐 것은 pm-update 와 sync-adapter-config 가 알린다)."""
+    owned = {
+        str(entry).replace("\\", "/")
+        for root in template_roots
+        for entry in install_source._pm_update_read_manifest(
+            root / ".project_manager" / "engine.manifest")
+    }
+    overrides = source_overrides or {}
+    kept: set[Path] = set()
+    lacking: dict[Path, Path] = {}
+    for root in template_roots:
+        for rel, src in install_source._iter_source_files(root, weight):
+            if rel in kept or (include_relpath is not None and not include_relpath(rel)):
+                continue
+            if install_rules._is_render_managed(rel.as_posix(), owned):
+                continue
+            dst = dest_root / rel
+            if not (dst.exists() or dst.is_symlink()):
+                continue
+            kept.add(rel)
+            if rel in laid_relpaths:
+                continue
+            shipped = overrides.get((root, rel), src)
+            if dst.is_symlink() or not _same_bytes(shipped, dst):
+                # lite 판은 파일 이름만 바뀌므로(`X.lite.md`) 경로 깊이로 판 폴더를 되짚는다.
+                lacking[rel] = shipped.parents[len(rel.parts) - 1]
+    return kept, lacking
+
+
+def earlier_install_relpaths(source_root: Path, installed: list[str]) -> set[Path]:
+    """이 홈에 이미 설치된 하네스(``installed``)의 판이 출하하는 경로 — 이 홈의 이전 설치가 깐 파일이다."""
+    _evidence, shipped = install_receipt._pm_install_evidence(source_root)
+    return {Path(rel) for name in installed for rel in shipped[name]}
+
+
+def describe_kept(rel: Path) -> str:
+    """재설치가 그대로 두는 기존 파일의 계획 줄. 출하본이 들어 있지 않은 것은 출력 끝의 한 줄이 따로 알린다."""
+    return f"  [keep] {rel.as_posix()}"
 
 
 def _prepare_selected_manifest_union(template_roots: list[Path]) -> dict | None:

@@ -158,21 +158,6 @@ ADAPTER_HOOK_SET = {
 }
 
 
-# 위 정적 경로와 같은 instance-owned 정책 섹션의 조건부 보호 규칙 — 선언한 최상위 TOML 키를
-# adopter 가 갖고 있으면 그 *파일 전체*를 byte 보존한다(자동 TOML merge 대신). pattern/필드
-# 추가는 이 선언만 고친다.
-#
-# **agent 카드의 `model`/`model_reasoning_effort` 는 여기 없다**: 카드의 모델·추론은 local.conf
-# `delegate.<role>[.<tier>].{model,reasoning}` 의 렌더 파생물이라 단일 진실이 conf 다. 그 두 필드를
-# 여기서 보존하면 add-harness 는 손편집을 지키고 다음 pm-update 는 conf 로 되돌려, 두 경로가 같은
-# 필드에 반대 규칙을 선언하게 된다. 모델을 바꾸는 자리는 카드가 아니라 local.conf 다.
-ADD_HARNESS_PRESERVE_EXISTING_TOML_FIELDS = {
-    "claude": {},
-    "opencode": {},
-    "codex": {},
-}
-
-
 # sed 치환 대상 operational placeholder (`docs/placeholders.md` 표). 자유서술 3종은 여기 없음(보존).
 OPERATIONAL_TOKENS = (
     "{{PROJECT_NAME}}",

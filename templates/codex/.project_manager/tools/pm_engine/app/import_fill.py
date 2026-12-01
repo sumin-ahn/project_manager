@@ -5,7 +5,6 @@ from pathlib import Path
 from pm_engine.domain import conf_schema
 from pm_engine.domain import home
 from pm_engine.domain import install_rules
-from pm_engine.domain import render_rules
 from pm_engine.infra import fs
 from pm_engine.infra import install_files
 from pm_engine.infra import install_source
@@ -210,87 +209,28 @@ def _prompt_model_choice(models: list[str], stdin) -> str | None:
     return None
 
 
-def _mark_model_todos(
-    home: home.Home,
-    dest_root: Path,
-    copied_relpaths: set[Path],
-    available: list[str],
-    root_identity: tuple | None = None,
-) -> list[str]:
-    """비-tty/opencode 부재 대체 동작: `model:` 줄을 주석화하고 그 안의 모델 토큰을 중화한다.
-
-    _mark_todos 대체 동작을 합침— 모델 토큰만 대상. 조회 성공 시 가용 모델 목록을 마커에
-    인라인해 사람이 바로 고를 수 있게 한다. 비파괴 규칙(이미 TODO/주석인 줄은 건너뜀·
-    copied_relpaths 범위 한정). 마크한 토큰([OPENCODE_MODEL_TOKEN] 또는 [])을 반환.
-
-    미해소 시 `model:` 값을 활성으로 남기면(`model: "…"  # TODO`) opencode 가
-    "configured model … is not valid" 로 agent 자체를 거부한다(실 파일럿 블로커). → 줄 *전체*를
-    주석화해 YAML frontmatter 에서 `model` 키를 *부재*시킨다 → opencode 가 기본 모델로 agent 를
-    구동(graceful degradation).
-
-    미해소 대체 동작이 주석 줄에 리터럴 `{{OPENCODE_PRO_MODEL}}` 을
-    남기면 render `_assert_no_leak` 가 hard-fail 한다(@render path 산출물에 토큰 0 이어야 함). 그래서
-    주석화하면서 토큰을 **형식 힌트 `<provider/model>` 로 중화**한다 → `# model: "<provider/model>"
-    # TODO: …`. 채택자는 주석을 해제하고 provider/model 을 채우거나 `--opencode-model` 재import.
-
-    실 줄-중화 로직은 `render_rules.neutralize_model_todo`
-    로 옮겨 import(여기·render *이전* 대체 동작)와 self-update(pm_update 의 @render 재렌더·render_adapter
-    가 같은 함수 호출) 둘 다 **같은 산출**을 내게 한다(byte-동일·drift 0). 옛 opencode `@source`
-    비대칭(update가 미해소 토큰을 leak으로 rc-fail)을 방지한다. 실행 패키지를 직접 호출하므로
-    중화 함수를 사용할 수 없으면 실행 실패로 전파한다. 미해소 model 줄을 활성 상태로 출하하지 않는다.
-    """
-    marked = False
-    swapped: list[str] = []
-    vanished: list[str] = []
-    for _rel, _path in _iter_copied_files(
-            dest_root, copied_relpaths, swapped=swapped, vanished=vanished):
-        try:
-            text = install_files.read_dest_text(dest_root, _rel, root_identity=root_identity)
-        except install_files.UnsafeDestPathError:
-            swapped.append(_rel.as_posix())
-            continue
-        except FileNotFoundError:
-            vanished.append(_rel.as_posix())  # 읽기 전 삭제도 loud 제외(쓰기 쪽과 같은 방식).
-            continue
-        except (UnicodeDecodeError, OSError):
-            continue
-        # 공유 중화(render_rules): agent frontmatter 의 `model:` 필드 줄만 주석화·토큰 중화한다 —
-        # 산문/헤더(README 의 `{{OPENCODE_PRO_MODEL}}` 예시 등)는 건드리지 않는다(모듈 함수가
-        # `model:` 시작 줄로 한정·YAML 주석 안전). 비파괴 멱등도 그쪽이 보장.
-        new_text, changed = render_rules.neutralize_model_todo(text, available)
-        if changed and new_text != text:
-            try:
-                install_files.write_dest_text(dest_root, _rel, new_text, root_identity=root_identity)
-            except install_files.UnsafeDestPathError:
-                swapped.append(_rel.as_posix())
-                continue
-            except FileNotFoundError:
-                vanished.append(_rel.as_posix())
-                continue
-            marked = True
-    install_files._report_copied_scope_anomalies("모델 TODO 표시", swapped, vanished)
-    return [install_rules.OPENCODE_MODEL_TOKEN] if marked else []
-
-
 def resolve_opencode_model(
     home: home.Home,
     dest_root: Path,
     copied_relpaths: set[Path],
     *,
     model_arg: str | None,
+    configured_model: str | None,
     models_runner: ModelsRunner | None = None,
     stdin=None,
     root_identity: tuple | None = None,
 ) -> ModelResolveResult:
-    """{{OPENCODE_PRO_MODEL}} 을 결정적으로 해소. board init·conf sync 직후·fill 이전.
+    """{{OPENCODE_PRO_MODEL}} 을 결정적으로 해소. substitute 직후·render 이전.
 
     opencode 어댑터 token 이 이번 복사본(copied_relpaths)에 잔존할 때만 동작 — 없으면 inactive.
     해소 순서:
       1) model_arg 명시 → 치환. (조회 가능하면 목록 대조해 *경고만*; 목록에 없어도 사용자 의도
          존중·치환 — 회사 사설 모델 등.)
-      2) 없고 stdin tty → opencode 모델 목록 번호목록 출력·선택 입력 → 치환. (선택 안 하면 TODO 대체 동작.)
-      3) 없고 비-tty(CI·파이프) 또는 opencode 바이너리 부재 → 치환 안 함·TODO 마커(조회 성공 시
-         가용목록 인라인)+stderr 경고.
+      2) 없고 이 홈 local.conf 에 `harness.opencode.pro_model` 값이 있으면(configured_model) 파일을 바꾸지 않는다 —
+         뒤의 렌더가 갱신과 같은 값으로 그린다. 묻지 않는다.
+      3) 없고 stdin tty → opencode 모델 목록 번호목록 출력·선택 입력 → 치환.
+      4) 그 밖(비-tty·opencode 부재·선택 안 함) → 파일을 바꾸지 않고 stderr 경고. 뒤의 렌더가 갱신과 같은
+         TODO 줄로 그린다(설치와 갱신의 줄이 같아 다음 갱신·저장이 다시 그리지 않는다).
 
     models_runner: opencode 모델 목록 조회 교체 지점 — 테스트 stub 주입(라이브 CLI 미실행). None 이면
                    실 _real_models_runner. stdin: 대화형 선택 입력 교체 지점 — None 이면 sys.stdin.
@@ -334,11 +274,17 @@ def resolve_opencode_model(
             available=available if ok else [], tty=is_tty,
             note=f"--opencode-model 명시값으로 치환({changed} 파일).",
         )
+    # 2) 이 홈 local.conf 값 → 파일은 그대로, 뒤의 렌더가 그린다.
+    if configured_model:
+        return ModelResolveResult(
+            active=True, path="conf", model=configured_model, changed=0, tty=is_tty,
+            note=f"이 홈 local.conf 의 harness.opencode.pro_model '{configured_model}' 로 그린다.",
+        )
 
-    # 플래그 없음 → opencode 모델 목록 조회(2·3 공통 전제).
+    # 플래그·conf 값 없음 → opencode 모델 목록 조회(3·4 공통 전제).
     ok, available = runner()
 
-    # 2) stdin tty + 조회 성공 → 번호목록·대화형 선택 → 치환.
+    # 3) stdin tty + 조회 성공 → 번호목록·대화형 선택 → 치환.
     if is_tty and ok and available:
         choice = _prompt_model_choice(available, stream)
         if choice:
@@ -349,34 +295,22 @@ def resolve_opencode_model(
                 available=available, tty=True,
                 note=f"대화형 선택 '{choice}' 로 치환({changed} 파일).",
             )
-        # 선택 안 함(빈 입력·범위 밖) → TODO 대체 동작.
-        todos = _mark_model_todos(home, dest_root, copied_relpaths, available,
-                                  root_identity=root_identity)
-        print("경고: opencode 모델 미선택 — {{OPENCODE_PRO_MODEL}} 을 TODO 로 표시(손으로 채우세요).",
-              file=sys.stderr)
-        return ModelResolveResult(
-            active=True, path="todo", model=None, changed=0,
-            available=available, tty=True, todos=todos,
-            note="대화형 선택 건너뜀 — TODO 표시로 대체.",
-        )
-
-    # 3) 비-tty / opencode 부재·조회 실패 → 치환 안 함·TODO 마커(가용목록 인라인 시도)+경고.
-    todos = _mark_model_todos(home, dest_root, copied_relpaths, available if ok else [],
-                              root_identity=root_identity)
-    if not ok:
+        reason = "대화형 선택 건너뜀"
+    elif not ok:
         reason = "opencode 바이너리 부재 또는 opencode 모델 목록 조회 실패"
     elif not is_tty:
         reason = "비대화형(CI·파이프) — 블로킹 프롬프트 회피"
     else:
         reason = "가용 모델 없음"
+    listed = f" 가용: {', '.join(available)}." if ok and available else ""
     print(
-        f"경고: {{{{OPENCODE_PRO_MODEL}}}} 미치환({reason}) — TODO 로 표시했습니다. "
-        f"--opencode-model PROVIDER/MODEL 로 명시하거나 손으로 채우세요.",
+        f"경고: {{{{OPENCODE_PRO_MODEL}}}} 미치환({reason}) — TODO 로 표시합니다. "
+        f"--opencode-model PROVIDER/MODEL 로 명시하거나 손으로 채우세요.{listed}",
         file=sys.stderr,
     )
     return ModelResolveResult(
         active=True, path="todo", model=None, changed=0,
-        available=available if ok else [], tty=is_tty, todos=todos,
+        available=available if ok else [], tty=is_tty, todos=[install_rules.OPENCODE_MODEL_TOKEN],
         note=f"치환 안 함({reason}) — TODO 표시로 대체.",
     )
 

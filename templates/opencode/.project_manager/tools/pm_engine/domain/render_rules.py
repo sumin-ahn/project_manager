@@ -245,22 +245,16 @@ def _delegate_unused_profile_tail(
             f"이 줄이 `{conf_key}` 값으로 렌더된다")
 
 
-def _model_todo_tail(available: list[str] | None = None) -> str:
-    """중화된 `# model:` 줄 꼬리의 TODO 안내(채택자 발견경로). 조회된 가용 모델은 인라인한다.
+def _model_todo_tail() -> str:
+    """중화된 `# model:` 줄 꼬리의 TODO 안내(채택자 발견경로).
 
-    pm_import 의 TODO 대체 동작(_mark_model_todos)과 **byte-동일** 문구여야 한다 — import 와
-    self-update 가 같은 산출을 내야 재렌더가 spurious diff 를 안 만든다(단일 진실).
+    설치와 갱신이 같은 함수로 그리므로 글은 하나다(PC 마다 다른 가용 모델 목록을 싣지 않는다).
     """
-    if available:
-        return ("  # TODO: opencode 모델 ID 를 넣으려면 이 줄 주석 해제 후 provider/model 로 치환 "
-                f"(가용: {', '.join(available)})")
     return ("  # TODO: opencode 모델 ID 를 넣으려면 이 줄 주석 해제 후 "
             "provider/model(예: ollama/glm-5.3:cloud) 로 치환")
 
 
-def neutralize_model_todo(
-    text: str, available: list[str] | None = None
-) -> tuple[str, bool]:
+def neutralize_model_todo(text: str) -> tuple[str, bool]:
     """미해소 `{{OPENCODE_PRO_MODEL}}` 이 있는 YAML `model:` 필드 줄을 주석화·토큰 중화한다.
 
     변환: `model: "{{OPENCODE_PRO_MODEL}}"` → `# model: "<provider/model>"  # TODO: …`.
@@ -272,11 +266,10 @@ def neutralize_model_todo(
     markdown 이 깨지므로 건드리지 않는다. 그런 위치의 토큰은 render 가 계속 leak 으로 드러낸다.
     비파괴·멱등: 이미 `# ` 주석이거나 `TODO` 가 붙은 줄은 재처리 안 함.
 
-    반환: (중화된 text, 중화 발생 여부). import(_mark_model_todos)·self-update(render_adapter)
-    양쪽이 공유하는 단일 진실 — 같은 입력에 같은 산출.
+    반환: (중화된 text, 중화 발생 여부). 설치와 갱신이 모두 render_adapter 에서 부른다.
     """
     return _comment_out_model_line(
-        text, OPENCODE_MODEL_TOKEN, _MODEL_TODO_PLACEHOLDER, _model_todo_tail(available))
+        text, OPENCODE_MODEL_TOKEN, _MODEL_TODO_PLACEHOLDER, _model_todo_tail())
 
 
 def _comment_out_model_line(

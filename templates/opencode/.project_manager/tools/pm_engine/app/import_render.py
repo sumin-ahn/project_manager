@@ -1,8 +1,10 @@
 """설치 공통 import_render (app)."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from pm_engine.app import adapter_render
+from pm_engine.app import update_render
 from pm_engine.domain import home
 from pm_engine.domain import install_rules
 from pm_engine.domain import render_rules
@@ -177,6 +179,8 @@ def render_managed_files(
     entry_notation_templates: dict[str, tuple[str, ...]] | None = None,
     installed_notation_context: tuple[str, ...] | None = None,
     root_identity: tuple | None = None,
+    *,
+    conf: Mapping[str, str],
 ) -> int:
     """이번 run 이 복사한 @render path 파일을 render_adapter 산출물로 다시 쓴다. 변경 수 반환.
 
@@ -206,9 +210,14 @@ def render_managed_files(
     if not managed and not notation_contexts and not fallback_context:
         return 0
     # subs 는 `{{KEY}}`→value — adapter_render는 bare KEY 를 기대하므로 변환.
+    # 렌더 값은 갱신과 같은 함수로 이 홈 local.conf 에서 만든다(위임 모델·추론·하네스, opencode 모델). 이번 설치의
+    #   치환 값(이름·인터프리터·날짜)이 그 위에 온다. 빈 값 키는 넣지 않아 TODO 줄로 그린다(설치는 멈추지 않는다).
+    conf_operational, _empty = update_render._operational_from_local_conf(conf)
     operational = {
-        token.strip("{}"): value for token, value in subs.items()
+        **conf_operational,
+        **{token.strip("{}"): value for token, value in subs.items()},
     }
+    delegate_harness = update_render._delegate_harness_from_local_conf(conf)
     changed = 0
 
     def notation_context(rel_posix: str) -> tuple[str, ...] | None:
@@ -276,6 +285,8 @@ def render_managed_files(
                 text,
                 operational=operational,
                 template_dir=context,
+                delegate_harness=delegate_harness,
+                card_path=rel_posix,
                 skill_names=skill_inventory._installed_skill_entry_names(home),
             )
             if file_render

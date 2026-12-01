@@ -242,16 +242,6 @@ def test_neutralize_model_todo_comments_and_neutralizes(pm_render):
     )
 
 
-def test_neutralize_model_todo_available_inlined(pm_render):
-    """조회된 가용 모델 목록은 TODO 꼬리에 인라인된다(사람이 바로 고르게)."""
-    text = 'model: "{{OPENCODE_PRO_MODEL}}"\n'
-    out, marked = render_rules.neutralize_model_todo(
-        text, available=["ollama/glm-5.2:cloud", "anthropic/opus"])
-    assert marked is True
-    assert "가용: ollama/glm-5.2:cloud, anthropic/opus" in out
-    assert "{{OPENCODE_PRO_MODEL}}" not in out
-
-
 def test_neutralize_model_todo_noop_without_token(pm_render):
     """토큰 부재(이미 해소된 model 값)면 무동작·marked False(회귀 0)."""
     text = 'model: "anthropic/opus"\nbody\n'
@@ -276,37 +266,6 @@ def test_neutralize_model_todo_only_model_field_line(pm_render):
     out, marked = render_rules.neutralize_model_todo(text)
     assert marked is False
     assert out == text
-
-
-def test_render_neutralize_matches_import_fallback_output(render_home, pm_render, pm_import, tmp_path):
-    """pm_import 대체 동작(_mark_model_todos)과 render_adapter 의 중화가 byte-동일 (단일 진실·T-0310).
-
-    import 은 pm_render.neutralize_model_todo 에 위임하므로, 같은 model: 템플릿 줄에서 양쪽이
-    같은 결과를 내야 self-update 재렌더가 spurious diff 를 안 만든다(import↔update 대칭 lock-in).
-    """
-    model_tpl = 'model: "{{OPENCODE_PRO_MODEL}}"\n'
-    # import 대체 동작을 파일에 적용(비-tty·가용목록 없음 경로 = available=[]).
-    dest = tmp_path / "adopter"
-    rel = Path(".opencode/agents/x.md")
-    f = dest / rel
-    f.parent.mkdir(parents=True)
-    f.write_text(model_tpl, encoding="utf-8")
-    import_fill._mark_model_todos(render_home, dest, {rel}, [])
-    import_out = f.read_text(encoding="utf-8")
-    # render_adapter 중화(operational 미해소) — self-update 경로.
-    render_out = adapter_render.render_adapter(render_home, model_tpl, operational={}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
-    assert import_out == render_out
-    assert "{{OPENCODE_PRO_MODEL}}" not in import_out
-
-
-# ── 1. render_adapter — leak assertion ──────────────────────────────────────
-
-def test_leak_raises_on_unknown_token(render_home, pm_render):
-    """allow-list 밖 토큰(`{{FOO}}`)이 산출물에 잔존하면 RenderLeakError."""
-    tpl = "value: {{FOO}}\n"
-    with pytest.raises(render_rules.RenderLeakError) as exc:
-        adapter_render.render_adapter(render_home, tpl, skill_names=skill_inventory._installed_skill_entry_names(render_home))
-    assert "{{FOO}}" in str(exc.value)
 
 
 def test_render_file_leak_reports_source(render_home, pm_render, tmp_path):
@@ -893,7 +852,7 @@ def test_render_managed_files_empty_sub_leaks(render_home, pm_import, tmp_path):
     # base + 이름으로 잡는다(모듈 인스턴스 간 클래스 객체 상이).
     with pytest.raises(RuntimeError) as exc:
         import_render.render_managed_files(render_home,
-            dest, subs={"{{PROJECT_NAME}}": ""}, copied_relpaths={Path(rel)})
+            dest, subs={"{{PROJECT_NAME}}": ""}, copied_relpaths={Path(rel)}, conf={})
     assert type(exc.value).__name__ == "RenderLeakError"
     # silent 로 빈 이름이 기록되지 않고 원본(토큰) 보존 — 파일이 " 프로젝트" 로 안 덮임.
     assert (dest / rel).read_text(encoding="utf-8") == "description: {{PROJECT_NAME}} 프로젝트\n"
@@ -905,7 +864,7 @@ def test_render_managed_files_normal_sub_renders(render_home, pm_import, tmp_pat
     rel = ".claude/agents/developer.md"
     _seed_render_managed_tree(dest, rel, "description: {{PROJECT_NAME}} 프로젝트\n")
     changed = import_render.render_managed_files(render_home,
-        dest, subs={"{{PROJECT_NAME}}": "acme"}, copied_relpaths={Path(rel)})
+        dest, subs={"{{PROJECT_NAME}}": "acme"}, copied_relpaths={Path(rel)}, conf={})
     assert changed == 1
     written = (dest / rel).read_text(encoding="utf-8")
     assert written == "description: acme 프로젝트\n"

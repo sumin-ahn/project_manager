@@ -49,13 +49,6 @@
 설치된 하네스 목록은 `.project_manager/install.json`(git 추적)이 기록한다 — 하네스를 제거했거나
 목록을 고치려면 그 파일의 `harnesses` 배열을 편집한다(엔진 경고문에도 같은 경로가 병기된다).
 
-## 기존 채택자가 *새* PM command 를 받으려면 (opencode)
-
-opencode 어댑터 command(`.opencode/command/`)는 `@target-owned` 라 `pm-update` 전파에서 제외된다(채택자 소유).
-프레임워크가 새 command(예 `pm-update`·`pm-env`)를 추가했고 기존 opencode 채택자가 그걸 받으려면 — 같은
-`pm-import.sh ... --into <기존-dest>` 로 **재-import**(비파괴·기존 customization 백업)한다. claude 스킬
-(`.claude/skills/`)은 `pm-update` 가 정상 전파하므로 재-import 불요. (엔진 `board.py` 등은 양쪽 모두 전파된다.)
-
 ## 참고
 
 - `pm-import.sh --help` — 전체 플래그(`--weight`·`--fill`·`--name`·`--opencode-model` 등).

@@ -131,10 +131,6 @@ HARNESS_TABLES: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         "어댑터 설치 — 하네스마다 훅 등록 파일 집합이 다르다", HARNESS_NAMES),
     ("install_rules.py", "ADD_HARNESS_ADAPTER"): (
         "어댑터 설치 — 하네스마다 어댑터 디렉터리 이름이 다르다", HARNESS_NAMES),
-    ("install_rules.py", "ADD_HARNESS_CREATE_IF_ABSENT"): (
-        "어댑터 설치 — 부재 시 새로 만들 config 파일이 하네스마다 다르다", HARNESS_NAMES),
-    ("adapter_specs.py", "ADD_HARNESS_PRESERVE_EXISTING_TOML_FIELDS"): (
-        "어댑터 설치 — 손편집 보존 대상 필드가 하네스 config 포맷마다 다르다", HARNESS_NAMES),
     ("install_rules.py", "HARNESS_TEMPLATE_DIRS"): (
         "어댑터 설치 — 하네스마다 출하 template 디렉터리가 다르다", HARNESS_NAMES),
     ("install_rules.py", "INSTANCE_OWNED_ADAPTER_FILES"): (

@@ -113,8 +113,7 @@ def instance_owned_template_change_lines(
         added, removed, first_diff = adapter_templates._template_generation_size(
             old_lines, current_lines)
         if target.mode == install_rules.ADAPTER_CONFIG_NO_CHANNEL:
-            fix = (
-                "현재 파일을 백업한 뒤 수동 병합 또는 ADOPT.md 절차로 재-import")
+            fix = "출하본의 바뀐 부분을 손으로 옮긴다(재설치는 이 파일을 덮지 않는다)"
         else:
             fix = f"pm-config sync-adapter-config --accept {target.relpath}"
         findings.append(

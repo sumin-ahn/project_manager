@@ -8233,6 +8233,33 @@ def test_render_leak_stops_update_with_one_line(pm_update, tmp_path, monkeypatch
         assert _adapter_bytes(dest) == before, extra
 
 
+def test_update_without_local_conf_says_init(pm_update, tmp_path, monkeypatch, capsys):
+    """init 을 하지 않은 clone(`local.conf` 파일 없음)의 갱신이 `{{PY}}` 를 채우지 못해 멈추면 `[중단]` 한 줄로
+    `pm-config init` 을 먼저 하라고 말한다.
+
+    opencode 의 `pm-instructions.md` 가 `{{PY}}` 를 렌더한다. 미리보기와 실제 갱신 모두 파일을 쓰지 않는다.
+    `local.conf` 가 있는 홈의 같은 멈춤은 예전 문구 그대로다(`test_render_leak_stops_update_with_one_line`)."""
+    dest = tmp_path / "adopter"
+    _import_adopter(dest, "opencode")
+    conf = dest / ".project_manager" / "local.conf"
+    conf.rename(conf.with_name("local.conf.moved"))
+    instructions = dest / ".opencode" / "pm-instructions.md"
+    before = instructions.read_bytes()
+    monkeypatch.setattr(pm_update, "REPO", dest)
+    capsys.readouterr()
+
+    for extra in (["--dry-run"], []):
+        rc = update_cmd.main(pm_paths.home_at(pm_update.REPO), ["--from", str(REPO), *extra])
+
+        err = capsys.readouterr().err
+        assert rc == 1, (extra, err)
+        assert err == (
+            "[중단] 갱신을 마치지 못했습니다: 이 clone 에는 .project_manager/local.conf 가 없습니다(아직 init 을 하지 "
+            "않았습니다). `./pm-config.sh init`(Windows 는 `.\\pm-config.cmd init`)을 먼저 실행한 뒤 pm-update 를 "
+            "다시 실행하십시오.\n"), (extra, err)
+        assert not conf.exists() and instructions.read_bytes() == before, extra
+
+
 def _render_lines(out: str) -> list[str]:
     """갱신 출력의 렌더 계획·실행 줄(`[render] <경로>`) 경로 목록."""
     return sorted(line.split("] ", 1)[1] for line in out.splitlines() if line.lstrip().startswith("[render] "))

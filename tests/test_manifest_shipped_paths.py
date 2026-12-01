@@ -26,8 +26,6 @@ from __future__ import annotations
 
 from pm_engine.domain import install_rules
 
-import functools
-import importlib.util
 from pathlib import Path
 
 import pytest
@@ -38,25 +36,12 @@ from pm_engine.infra import manifest_store
 
 
 REPO = Path(__file__).resolve().parents[1]
-TOOLS = REPO / ".project_manager" / "tools"
 VARIANTS = ("claude_code", "codex", "opencode")
 TEMPLATE_ROOTS = {variant: REPO / "templates" / variant for variant in VARIANTS}
 VARIANT_MANIFESTS = {
     variant: root / ".project_manager" / "engine.manifest"
     for variant, root in TEMPLATE_ROOTS.items()
 }
-
-
-@functools.lru_cache(maxsize=1)
-def _load_pm_import():
-    """pm_import 모듈 (프로세스당 1회 exec·캐시).
-
-    역방향 가드의 (b) 항목이 소비하는 **선언 상수**(instance-owned 파일·add-harness create-if-absent)
-    출처. 손 목록 사본을 두면 선언과 가드가 각자 진화해 결국 다른 진실을 말한다."""
-    spec = importlib.util.spec_from_file_location("pm_import", TOOLS / "pm_import.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _in_tree_source_rel(entry, template_root: Path) -> str | None:
@@ -288,19 +273,6 @@ def test_instance_owned_declaration_ships_and_stays_out_of_manifest(harness):
     ]
     assert registered == [], (
         f"'{harness}' instance-owned 선언 경로가 manifest 에도 등재됨(소유 모순): {registered}")
-
-
-def test_create_if_absent_policy_is_subset_of_instance_owned_declaration():
-    """add-harness create-if-absent 정책 ⊆ instance-owned 선언 (두 상수 drift 차단).
-
-    create-if-absent 는 '소유' 가 아니라 그 소유에 딸린 **add-harness 복사 정책**이다. 선언에 없는
-    경로를 정책에만 넣으면 소유 진실이 둘로 갈린다(가드는 그 경로를 미분류로 red)."""
-    pm_import = _load_pm_import()
-    for harness, policy in install_rules.ADD_HARNESS_CREATE_IF_ABSENT.items():
-        declared = install_rules.INSTANCE_OWNED_ADAPTER_FILES[harness]
-        assert set(policy) <= set(declared), (
-            f"'{harness}' create-if-absent 정책에 instance-owned 미선언 경로: "
-            f"{sorted(set(policy) - set(declared))}")
 
 
 def test_reverse_guard_is_sensitive_to_an_unclassified_shipped_file():

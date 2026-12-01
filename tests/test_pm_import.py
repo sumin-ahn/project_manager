@@ -58,7 +58,6 @@ from pm_engine.app import adapter_report
 from pm_engine.app import add_harness
 from pm_engine.app import harness_ctx
 from pm_engine.app import install_board
-from pm_engine.domain import adapter_specs
 from pm_engine.domain import upstream_rules
 from pm_engine.infra import adapter_baseline
 from pm_engine.infra import adapter_documents
@@ -1579,8 +1578,8 @@ def test_into_backs_up_existing_files(pm_import, tmp_path):
     # T-0034: 비-git tmp 디렉토리 → git_safe=None → 충돌 전부 중앙 디렉토리 백업.
     dest = tmp_path / "existing"
     dest.mkdir()
-    # 기존 충돌 파일 (CLAUDE.md 는 claude 어댑터가 복사하는 파일).
-    original = dest / "CLAUDE.md"
+    # 기존 충돌 파일 (`.gitattributes` 는 engine.manifest 가 소유해 --into 가 덮는 파일).
+    original = dest / ".gitattributes"
     sentinel = "## 기존 사용자 내용 — 보존되어야 함\n"
     original.write_text(sentinel, encoding="utf-8")
 
@@ -1589,28 +1588,28 @@ def test_into_backs_up_existing_files(pm_import, tmp_path):
 
     today = datetime.date.today().isoformat()
     # T-0034: 형제 *.backup.<DATE> 가 아니라 중앙 디렉토리에 relpath 미러링으로 백업된다.
-    backup = dest / install_rules.BACKUP_DIR_NAME / today / "CLAUDE.md"
+    backup = dest / install_rules.BACKUP_DIR_NAME / today / ".gitattributes"
     assert backup.is_file(), "기존 충돌 파일이 중앙 디렉토리에 백업되지 않음."
     assert backup.read_text(encoding="utf-8") == sentinel, "백업이 원본 내용을 보존하지 않음."
     # 형제 백업(트리 전역 분산)은 더 이상 만들지 않는다.
-    assert not list(dest.glob("CLAUDE.md.backup.*")), "형제 *.backup.<DATE> 가 잔존 — 중앙화 위반."
-    # 새 CLAUDE.md 는 템플릿으로 덮였다 (원본 sentinel 아님).
-    assert (dest / "CLAUDE.md").read_text(encoding="utf-8") != sentinel
+    assert not list(dest.glob(".gitattributes.backup.*")), "형제 *.backup.<DATE> 가 잔존 — 중앙화 위반."
+    # 새 .gitattributes 는 템플릿으로 덮였다 (원본 sentinel 아님).
+    assert (dest / ".gitattributes").read_text(encoding="utf-8") != sentinel
 
 
 def test_into_backup_central_dir_date_layout(pm_import, tmp_path):
     """T-0034: 백업이 `<dest>/.pm_import_backups/<DATE>/<relpath>` 중앙 레이아웃을 따른다."""
     dest = tmp_path / "datecheck"
     dest.mkdir()
-    (dest / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    (dest / ".gitattributes").write_text("x\n", encoding="utf-8")
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude"])
     assert rc == 0
     today = datetime.date.today().isoformat()
     backup_root = dest / install_rules.BACKUP_DIR_NAME / today
     assert backup_root.is_dir(), "중앙 백업 디렉토리가 <DATE> 하위에 만들어지지 않음."
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", backup_root.name)
-    backups = list(backup_root.glob("CLAUDE.md"))
-    assert len(backups) == 1, f"CLAUDE.md 백업이 중앙 디렉토리에 정확히 1개여야 함: {backups}"
+    backups = list(backup_root.glob(".gitattributes"))
+    assert len(backups) == 1, f".gitattributes 백업이 중앙 디렉토리에 정확히 1개여야 함: {backups}"
 
 
 # ── ⑤ --dry-run: 파일시스템 미변경 ──────────────────────────────────────────
@@ -2056,7 +2055,7 @@ def test_import_order_empty_name_leaks_at_render_not_silently_emptied(render_hom
     # 2) render_managed_files — 잔존 토큰 → RenderLeakError + 빈값 힌트. RenderLeakError 는
     #    RuntimeError 서브클래스 — pm_import 가 pm_render 를 격리 로드하므로 base+이름으로 잡는다.
     with pytest.raises(RuntimeError) as exc:
-        import_render.render_managed_files(render_home, dest, subs, copied)
+        import_render.render_managed_files(render_home, dest, subs, copied, conf={})
     assert type(exc.value).__name__ == "RenderLeakError"
     msg = str(exc.value)
     assert "{{PROJECT_NAME}}" in msg
@@ -2079,7 +2078,7 @@ def test_import_order_normal_name_renders_clean(render_home, pm_import, tmp_path
     assert n == 1
     assert (dest / rel_str).read_text(encoding="utf-8") == "description: Acme 프로젝트\n"
     # render_managed_files — 잔존 토큰 0 → 변경 0(leak 없음·idempotent).
-    n_render = import_render.render_managed_files(render_home, dest, subs, copied)
+    n_render = import_render.render_managed_files(render_home, dest, subs, copied, conf={})
     assert n_render == 0
     assert "{{" not in (dest / rel_str).read_text(encoding="utf-8")
 
@@ -2872,7 +2871,7 @@ def test_into_rerun_same_day_preserves_first_backup(pm_import, tmp_path):
     dest = tmp_path / "samedaybackup"
     dest.mkdir()
     original_content = "## 진짜 사용자 원본 — 영구 보존되어야 함\n"
-    (dest / "CLAUDE.md").write_text(original_content, encoding="utf-8")
+    (dest / ".gitattributes").write_text(original_content, encoding="utf-8")
 
     today = datetime.date.today().isoformat()
     backup_root = dest / install_rules.BACKUP_DIR_NAME / today
@@ -2880,19 +2879,19 @@ def test_into_rerun_same_day_preserves_first_backup(pm_import, tmp_path):
     # 1회차: 사용자 원본을 중앙 디렉토리에 백업하고 템플릿으로 덮음.
     rc1 = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--name", "S1"])
     assert rc1 == 0
-    backup1 = backup_root / "CLAUDE.md"
+    backup1 = backup_root / ".gitattributes"
     assert backup1.read_text(encoding="utf-8") == original_content
 
-    # 2회차 같은 날: 현 CLAUDE.md(=1회차 템플릿)를 백업하지만, 1회차 백업은 덮지 않는다.
+    # 2회차 같은 날: 현 .gitattributes(=1회차 템플릿)를 백업하지만, 1회차 백업은 덮지 않는다.
     rc2 = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--name", "S2"])
     assert rc2 == 0
 
     # 1회차 백업(진짜 원본)이 살아있어야 한다.
     assert backup1.read_text(encoding="utf-8") == original_content, \
         "같은 날 재실행이 1회차 원본 백업을 덮음 — SF1 위반(원본 영구 손실)."
-    # 2회차는 중앙 디렉토리 안에서 순번 백업(CLAUDE.md.1)을 만든다.
-    backup2 = backup_root / "CLAUDE.md.1"
-    assert backup2.is_file(), "2회차 백업이 중앙 디렉토리 순번(CLAUDE.md.1)으로 보존되지 않음."
+    # 2회차는 중앙 디렉토리 안에서 순번 백업(.gitattributes.1)을 만든다.
+    backup2 = backup_root / ".gitattributes.1"
+    assert backup2.is_file(), "2회차 백업이 중앙 디렉토리 순번(.gitattributes.1)으로 보존되지 않음."
 
 
 # ── MF1(codex 4차): --into 재-import 시 기존 local.conf 백업 + 사용자 키 보존 ──
@@ -3045,7 +3044,7 @@ def test_into_rejects_backup_dir_name_as_file(pm_import, tmp_path):
     backup target 의 mkdir(parents) 가 apply 중 터져 부분 복사가 남는 것을 사전 차단 — 비0·무변경."""
     dest = tmp_path / "bdirfile"
     dest.mkdir()
-    (dest / "CLAUDE.md").write_text("user content\n", encoding="utf-8")   # 충돌(백업 경로 사용)
+    (dest / ".gitattributes").write_text("user content\n", encoding="utf-8")   # 충돌(백업 경로 사용)
     occupied = dest / install_rules.BACKUP_DIR_NAME
     occupied.write_text("not a directory\n", encoding="utf-8")            # 백업 디렉토리 자리 점유
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--name", "BDir"])
@@ -3077,8 +3076,8 @@ def test_into_rejects_file_vs_dir_conflict(pm_import, tmp_path):
     plan 단계에서 명시적 거부 — 비0 종료 · 부분 복사 없음 · 사용자 디렉토리 불변."""
     dest = tmp_path / "filedir"
     dest.mkdir()
-    # CLAUDE.md(claude 어댑터가 파일로 복사하는 경로) 위치에 디렉토리를 둔다.
-    clobber_dir = dest / "CLAUDE.md"
+    # .gitattributes(engine.manifest 가 소유해 파일로 복사하는 경로) 위치에 디렉토리를 둔다.
+    clobber_dir = dest / ".gitattributes"
     clobber_dir.mkdir()
     (clobber_dir / "inner.txt").write_text("user dir content\n", encoding="utf-8")
 
@@ -3094,7 +3093,7 @@ def test_into_file_vs_dir_conflict_in_dry_run(pm_import, tmp_path):
     """dry-run 에서도 file-vs-dir 충돌을 거부한다(plan 단계 검사 · 파일시스템 미변경)."""
     dest = tmp_path / "filedirdry"
     dest.mkdir()
-    (dest / "CLAUDE.md").mkdir()
+    (dest / ".gitattributes").mkdir()
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--dry-run"])
     assert rc != 0
     assert not (dest / ".project_manager").exists()
@@ -3424,8 +3423,8 @@ def test_into_symlink_conflict_does_not_follow_link(pm_import, tmp_path):
     target_content = "## 외부 링크 대상 — 절대 불변이어야 함\n"
     link_target.write_text(target_content, encoding="utf-8")
 
-    # 기존 CLAUDE.md 가 외부 파일을 가리키는 symlink (claude 어댑터가 덮을 경로).
-    link_path = dest / "CLAUDE.md"
+    # 기존 .gitattributes 가 외부 파일을 가리키는 symlink (engine.manifest 소유라 --into 가 덮을 경로).
+    link_path = dest / ".gitattributes"
     link_path.symlink_to(link_target)
 
     today = datetime.date.today().isoformat()
@@ -3438,7 +3437,7 @@ def test_into_symlink_conflict_does_not_follow_link(pm_import, tmp_path):
 
     # ② 백업은 링크 *자체*(대상 파일 복제가 아님) — 중앙 디렉토리에 symlink 로 보존되고
     #    원래 대상을 가리킨다(T-0034: symlink 충돌은 git_safe 무관하게 항상 백업).
-    backup = dest / install_rules.BACKUP_DIR_NAME / today / "CLAUDE.md"
+    backup = dest / install_rules.BACKUP_DIR_NAME / today / ".gitattributes"
     assert backup.is_symlink(), "백업이 링크 자체가 아님 — 링크를 따라가 대상을 복제함."
     # os.readlink 는 Windows 에서 링크 대상을 확장길이 접두형(\\?\C:\...)으로 반환할 수 있어
     #   평문 str 비교가 형식 차이로 깨진다(POSIX 는 평문·`\\?\` 는 resolve()도 보존해 무의미).
@@ -3448,7 +3447,7 @@ def test_into_symlink_conflict_does_not_follow_link(pm_import, tmp_path):
         "백업 링크가 원래 대상을 가리키지 않음."
 
     # ③ 새 dst 는 일반 파일(symlink 아님)이고 템플릿 내용(외부 대상 내용 아님).
-    new_claude = dest / "CLAUDE.md"
+    new_claude = dest / ".gitattributes"
     assert not new_claude.is_symlink(), "새 dst 가 여전히 symlink — 링크를 일반 파일로 교체 안 함."
     assert new_claude.is_file()
     assert new_claude.read_text(encoding="utf-8") != target_content, \
@@ -3582,7 +3581,7 @@ def test_opencode_model_flag_substitutes(render_home, pm_import, tmp_path):
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg="ollama/qwen3.6:27b",
         models_runner=_stub_models_runner(ok=False, models=[]),  # 조회 실패해도 플래그 우선.
-        stdin=io.StringIO(""),
+        stdin=io.StringIO(""), configured_model=None
     )
     assert result.active is True
     assert result.path == "flag"
@@ -3604,7 +3603,7 @@ def test_opencode_model_flag_warns_when_not_in_available(render_home, pm_import,
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg="company/secret-model",
         models_runner=_stub_models_runner(ok=True, models=_FAKE_MODELS),
-        stdin=io.StringIO(""),
+        stdin=io.StringIO(""), configured_model=None
     )
     assert result.path == "flag" and result.model == "company/secret-model"
     assert result.changed >= 1, "목록 밖이어도 사용자 의도 존중·치환해야 함."
@@ -3628,7 +3627,7 @@ def test_opencode_model_interactive_selection(render_home, pm_import, tmp_path):
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg=None,
         models_runner=_stub_models_runner(ok=True, models=_FAKE_MODELS),
-        stdin=stdin,
+        stdin=stdin, configured_model=None
     )
     assert result.active is True
     assert result.path == "interactive"
@@ -3651,7 +3650,7 @@ def test_opencode_model_interactive_empty_falls_back_to_todo(render_home, pm_imp
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg=None,
         models_runner=_stub_models_runner(ok=True, models=_FAKE_MODELS),
-        stdin=_TtyStdin("\n"),  # 빈 입력 = 건너뜀.
+        stdin=_TtyStdin("\n"), configured_model=None,  # 빈 입력 = 건너뜀.
     )
     assert result.path == "todo"
     assert result.model is None
@@ -3662,60 +3661,53 @@ def test_opencode_model_interactive_empty_falls_back_to_todo(render_home, pm_imp
 # ── DoD ③: 비-tty → 치환 안 함·TODO 마커(가용목록 인라인) 대체 동작 ──────────────────
 
 def test_opencode_model_non_tty_todo_with_available_list(render_home, pm_import, tmp_path, capsys):
-    """비-tty + 조회 성공 → 치환 안 함·TODO 마커에 가용 모델 목록 인라인 + stderr 경고."""
+    """비-tty + 조회 성공 → 파일을 바꾸지 않고 stderr 경고에 가용 모델 목록을 싣는다.
+
+    모델 줄은 뒤의 렌더(render_managed_files)가 갱신과 같은 TODO 줄로 그린다 — PC 마다 다른 가용 목록을
+    커밋되는 카드에 싣지 않는다."""
     dest = _opencode_dest_with_token(pm_import, tmp_path, "NonTty")
     relpaths = _copied_relpaths_of(dest)
-    # 비-tty stdin(StringIO 기본 isatty=False).
+    pm_card = dest / ".opencode" / "agents" / "pm.md"
+    before = pm_card.read_text(encoding="utf-8")
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg=None,
         models_runner=_stub_models_runner(ok=True, models=_FAKE_MODELS),
-        stdin=io.StringIO(""),
+        stdin=io.StringIO(""), configured_model=None
     )
-    assert result.active is True
-    assert result.path == "todo"
-    assert result.model is None
-    assert result.changed == 0
+    assert (result.active, result.path, result.model, result.changed) == (True, "todo", None, 0)
     assert OPENCODE_MODEL_TOKEN in result.todos
-    pm_card = dest / ".opencode" / "agents" / "pm.md"
-    dev_text = pm_card.read_text(encoding="utf-8")
-    # T-0133: TODO 대체 동작(모델 미해소)은 model: 줄을 주석화하며 토큰을 <provider/model> 로 *중화*한다
-    # (실제 모델로 치환=채움이 아님). model 파일엔 리터럴 토큰이 남지 않는다(@render leak 회피) — 발견
-    # 경로는 주석 model 줄 + 형식 힌트 + 가용목록 TODO 로 보존. (whole-tree 토큰 존재는 README 산문에서
-    # 별도 검증되므로 여기선 model 줄 동작만 본다.)
-    assert OPENCODE_MODEL_TOKEN not in dev_text, "TODO 대체 동작인데 model 파일에 리터럴 토큰 잔존(@render leak)."
-    assert "<provider/model>" in dev_text, "TODO 대체 동작 형식 힌트(<provider/model>) 소실."
-    assert "TODO" in dev_text, "비-tty 대체 동작인데 TODO 마커가 없음."
-    assert "ollama/gemma4:26b" in dev_text, "TODO 마커에 가용 모델 목록이 인라인되지 않음."
+    assert pm_card.read_text(encoding="utf-8") == before, "해소 단계가 모델 줄을 바꿨다(렌더가 그릴 몫)."
     err = capsys.readouterr().err
-    assert "미치환" in err, "비-tty 대체 동작 stderr 경고가 없음."
+    assert "미치환" in err and "ollama/gemma4:26b" in err, err
+
+    import_render.render_managed_files(render_home, dest, {}, relpaths, conf={})
+
+    dev_text = pm_card.read_text(encoding="utf-8")
+    assert OPENCODE_MODEL_TOKEN not in dev_text, "렌더 뒤 model 파일에 리터럴 토큰 잔존(@render leak)."
+    assert re.search(r'^# model: "<provider/model>"  # TODO: ', dev_text, re.MULTILINE), dev_text[:400]
+    assert "가용:" not in dev_text and "ollama/gemma4:26b" not in dev_text
 
 
 # ── DoD ④: opencode 바이너리 부재(조회 실패) → TODO 대체 동작(목록 없음) ────────────
 
 def test_opencode_model_binary_absent_todo_fallback(render_home, pm_import, tmp_path, capsys):
-    """opencode 바이너리 부재(조회 (False, [])) → 치환 안 함·일반 TODO 마커 + stderr 경고."""
+    """opencode 바이너리 부재(조회 (False, [])) → 파일을 바꾸지 않고 stderr 경고. 렌더가 model 줄을 통째 주석으로 그린다."""
     dest = _opencode_dest_with_token(pm_import, tmp_path, "BinAbsent")
     relpaths = _copied_relpaths_of(dest)
-    # 바이너리 부재 = runner 가 (False, []) 반환(_real_models_runner 의 which 부재 동치).
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg=None,
         models_runner=_stub_models_runner(ok=False, models=[]),
-        stdin=io.StringIO(""),
+        stdin=io.StringIO(""), configured_model=None
     )
-    assert result.path == "todo"
-    assert result.changed == 0
-    assert result.available == [], "조회 실패인데 가용 목록이 비어있지 않음."
+    assert (result.path, result.changed, result.available) == ("todo", 0, [])
+    assert "미치환" in capsys.readouterr().err
+
+    import_render.render_managed_files(render_home, dest, {}, relpaths, conf={})
+
     dev_text = (dest / ".opencode" / "agents" / "pm.md").read_text(encoding="utf-8")
-    # T-0133: TODO 대체 동작은 model: 줄 토큰을 <provider/model> 로 중화 — model 파일에 리터럴 토큰 0(@render leak 회피).
-    assert OPENCODE_MODEL_TOKEN not in dev_text, "TODO 대체 동작인데 model 파일에 리터럴 토큰 잔존(@render leak)."
-    assert "TODO" in dev_text
-    # 목록 없으니 일반 TODO 안내(가용 목록 인라인 아님)·형식 힌트 <provider/model> 보존.
-    assert "provider/model" in dev_text and "가용:" not in dev_text
-    # T-0077: model 줄은 통째 주석화돼야 한다(`# model:` — 값 비활성 → opencode 기본 모델).
-    assert re.search(r"^#\s*model:", dev_text, re.MULTILINE), \
-        "바이너리 부재 대체 동작인데 model 줄이 주석화되지 않음(깨진 agent)."
-    err = capsys.readouterr().err
-    assert "미치환" in err
+    assert OPENCODE_MODEL_TOKEN not in dev_text
+    # model 줄은 통째 주석화돼야 한다(`# model:` — 값 비활성 → opencode 기본 모델).
+    assert re.search(r"^#\s*model:", dev_text, re.MULTILINE), dev_text[:400]
 
 
 
@@ -3810,7 +3802,7 @@ def test_resolve_inactive_when_token_absent(render_home, pm_import, tmp_path):
     result = import_fill.resolve_opencode_model(render_home,
         dest, relpaths, model_arg="ollama/x",
         models_runner=_stub_models_runner(),
-        stdin=io.StringIO(""),
+        stdin=io.StringIO(""), configured_model=None
     )
     assert result.active is False
     assert result.path == "inactive"
@@ -4027,7 +4019,7 @@ def test_real_models_runner_lists_models_in_the_install_target_not_the_calling_f
     monkeypatch.chdir(elsewhere)
 
     result = import_fill.resolve_opencode_model(
-        render_home, dest, {Path(".opencode/agents/pm.md")}, model_arg="ollama/x")
+        render_home, dest, {Path(".opencode/agents/pm.md")}, model_arg="ollama/x", configured_model=None)
 
     assert result.path == "flag"
     assert [Path(cwd) for _source, cwd, _env in relay.seen] == [dest]
@@ -4135,15 +4127,17 @@ def test_non_git_target_all_central_backup_no_siblings(pm_import, tmp_path):
     """비-git 대상(git_safe None)이면 모든 충돌을 중앙 디렉토리에 백업하고 형제 백업은 0."""
     dest = tmp_path / "nongit"
     dest.mkdir()
-    (dest / "CLAUDE.md").write_text("user content\n", encoding="utf-8")
-    (dest / "pm-config.sh").write_text("#!/bin/sh\necho user script\n", encoding="utf-8")
+    (dest / ".gitattributes").write_text("user content\n", encoding="utf-8")
+    (dest / ".project_manager").mkdir()
+    (dest / ".project_manager" / ".gitignore").write_text("user ignore\n", encoding="utf-8")
     today = datetime.date.today().isoformat()
     # 실 import — tmp 디렉토리는 git repo 가 아니므로 git_safe_relpaths → None → 전부 백업.
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--name", "NonGit"])
     assert rc == 0
     backup_root = dest / install_rules.BACKUP_DIR_NAME / today
-    assert (backup_root / "CLAUDE.md").is_file(), "비-git 충돌 CLAUDE.md 가 중앙 백업되지 않음."
-    assert (backup_root / "pm-config.sh").is_file(), "비-git 충돌 pm-config.sh 가 중앙 백업되지 않음."
+    assert (backup_root / ".gitattributes").is_file(), "비-git 충돌 .gitattributes 가 중앙 백업되지 않음."
+    assert (backup_root / ".project_manager" / ".gitignore").is_file(), \
+        "비-git 충돌 .project_manager/.gitignore 가 중앙 백업되지 않음."
     # 형제 백업(트리 전역 분산)은 0 — 중앙화 계약.
     siblings = list(dest.rglob("*.backup.*"))
     assert siblings == [], f"형제 *.backup.<DATE> 잔존 — 중앙화 위반: {siblings}"
@@ -4213,18 +4207,18 @@ def test_dry_run_into_no_change_and_shows_git_decision(pm_import, tmp_path, caps
     """--into --dry-run: 파일시스템 미변경(중앙 백업 디렉토리도 미생성) + git 판정·백업 위치 출력."""
     dest = tmp_path / "dryrundecide"
     dest.mkdir()
-    (dest / "CLAUDE.md").write_text("keep\n", encoding="utf-8")
+    (dest / ".gitattributes").write_text("keep\n", encoding="utf-8")
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--dry-run"])
     assert rc == 0
     # 무변경: 원본 그대로 · 트리 미복사 · 중앙 백업 디렉토리 미생성.
-    assert (dest / "CLAUDE.md").read_text(encoding="utf-8") == "keep\n"
+    assert (dest / ".gitattributes").read_text(encoding="utf-8") == "keep\n"
     assert not (dest / ".project_manager").exists()
     assert not (dest / install_rules.BACKUP_DIR_NAME).exists(), "dry-run 인데 중앙 백업 디렉토리 생성됨."
     out = capsys.readouterr().out
     # 백업 위치·git 판정이 계획에 반영(비-git tmp → '비-git/판정불가').
     assert install_rules.BACKUP_DIR_NAME in out, "dry-run 계획에 백업 위치(중앙 디렉토리)가 안 보임."
     assert "백업 위치" in out
-    # 충돌 CLAUDE.md 가 백업 대상으로 표시([backup+copy]).
+    # 충돌 .gitattributes 가 백업 대상으로 표시([backup+copy]).
     assert "[backup+copy]" in out
 
 
@@ -4237,27 +4231,28 @@ def test_into_real_git_repo_tracked_clean_skip_dirty_backup(pm_import, tmp_path)
     import subprocess
     dest = tmp_path / "realgit"
     dest.mkdir()
-    # 두 충돌 파일: README.md 는 커밋(추적&clean), CLAUDE.md 는 커밋 후 수정(dirty).
-    (dest / "CLAUDE.md").write_text("committed then dirty\n", encoding="utf-8")
-    (dest / "README.md").write_text("committed clean\n", encoding="utf-8")
+    # 두 충돌 파일(engine.manifest 소유): .project_manager/.gitignore 는 커밋(추적&clean), .gitattributes 는 커밋 후 수정(dirty).
+    (dest / ".gitattributes").write_text("committed then dirty\n", encoding="utf-8")
+    (dest / ".project_manager").mkdir()
+    (dest / ".project_manager" / ".gitignore").write_text("committed clean\n", encoding="utf-8")
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "init", "-q", str(dest)], check=True)
-    subprocess.run(["git", "-C", str(dest), "add", "CLAUDE.md", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(dest), "add", ".gitattributes", ".project_manager/.gitignore"], check=True)
     subprocess.run(["git", "-C", str(dest), "commit", "-q", "-m", "init"], check=True, env=env)
-    # CLAUDE.md 를 dirty 하게 만든다(README.md 는 추적&clean 유지).
-    (dest / "CLAUDE.md").write_text("now modified — uncommitted\n", encoding="utf-8")
+    # .gitattributes 를 dirty 하게 만든다(.project_manager/.gitignore 는 추적&clean 유지).
+    (dest / ".gitattributes").write_text("now modified — uncommitted\n", encoding="utf-8")
 
     today = datetime.date.today().isoformat()
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--name", "RealGit"])
     assert rc == 0
     backup_root = dest / install_rules.BACKUP_DIR_NAME / today
-    # 추적&clean(README.md)은 백업 생략 — git 이 복원 가능.
-    assert not (backup_root / "README.md").exists(), \
+    # 추적&clean(.project_manager/.gitignore)은 백업 생략 — git 이 복원 가능.
+    assert not (backup_root / ".project_manager" / ".gitignore").exists(), \
         "추적&clean 충돌이 백업됨 — git-safe skip 미동작."
-    # dirty(CLAUDE.md)는 중앙 백업되고 미커밋 변경 내용 보존.
-    assert (backup_root / "CLAUDE.md").is_file(), "dirty 충돌이 중앙 백업되지 않음."
-    assert (backup_root / "CLAUDE.md").read_text(encoding="utf-8") == \
+    # dirty(.gitattributes)는 중앙 백업되고 미커밋 변경 내용 보존.
+    assert (backup_root / ".gitattributes").is_file(), "dirty 충돌이 중앙 백업되지 않음."
+    assert (backup_root / ".gitattributes").read_text(encoding="utf-8") == \
         "now modified — uncommitted\n", "dirty 백업이 미커밋 내용을 보존하지 않음."
     # 백업 폴더는 폴더 안 `.gitignore`(`*`)로 git 이 무시하고 루트 `.gitignore` 는 건드리지 않는다.
     assert (dest / install_rules.BACKUP_DIR_NAME / ".gitignore").read_text(encoding="utf-8") == "*\n"
@@ -4476,15 +4471,6 @@ def test_add_harness_exposed(pm_import):
     assert install_rules.ADD_HARNESS_ADAPTER["opencode"] == ((".opencode",), "AGENTS.md")
     assert install_rules.ADD_HARNESS_ADAPTER["claude"] == ((".claude",), "CLAUDE.md")
     assert install_rules.ADD_HARNESS_ADAPTER["codex"] == ((".codex", ".agents"), "AGENTS.md")
-    assert install_rules.ADD_HARNESS_CREATE_IF_ABSENT["codex"] == {
-        "AGENTS.md", ".codex/config.toml", ".codex/hooks.json",
-    }
-    # 카드의 model/reasoning 은 local.conf 파생물이라 보존 선언 대상이 아니다 — 여기 두면
-    #   add-harness 는 손편집을 지키고 다음 pm-update 는 conf 로 되돌린다(두 경로 반대 규칙).
-    assert adapter_specs.ADD_HARNESS_PRESERVE_EXISTING_TOML_FIELDS["codex"] == {}
-    assert not any(adapter_specs.ADD_HARNESS_PRESERVE_EXISTING_TOML_FIELDS.values())
-    assert not install_rules.ADD_HARNESS_CREATE_IF_ABSENT["claude"]
-    assert not install_rules.ADD_HARNESS_CREATE_IF_ABSENT["opencode"]
     # shape 불변식: 모든 값 = (dirs:튜플[str], root_doc:str) — 소비처 iterate 전제.
     for harness, (dirs, root_doc) in install_rules.ADD_HARNESS_ADAPTER.items():
         assert isinstance(dirs, tuple) and dirs and all(isinstance(d, str) for d in dirs), harness
@@ -5471,12 +5457,12 @@ def test_render_managed_files_covers_added_harness_when_registered(render_home, 
     # red: 추가 하네스 미등재 manifest → render no-op(0·:2726 옛 동작), 토큰 미치환 잔존.
     manifest = dest / ".project_manager" / "engine.manifest"
     manifest.write_text(".claude/agents    @render\n", encoding="utf-8")
-    assert import_render.render_managed_files(render_home, dest, subs, copied) == 0
+    assert import_render.render_managed_files(render_home, dest, subs, copied, conf={}) == 0
     assert "{{PROJECT_NAME}}" in added_harness.read_text(encoding="utf-8")
 
     # green: 추가 하네스 @render 등재 → 실제 렌더(변경 ≥1·토큰→값).
     manifest.write_text(".claude/agents    @render\n.opencode/agents    @render\n", encoding="utf-8")
-    assert import_render.render_managed_files(render_home, dest, subs, copied) >= 1, \
+    assert import_render.render_managed_files(render_home, dest, subs, copied, conf={}) >= 1, \
         "추가 하네스 등재 후에도 render_managed_files 가 추가 하네스를 렌더 안 함(no-op 미해소)."
     rendered = added_harness.read_text(encoding="utf-8")
     assert "Rendered" in rendered and "{{PROJECT_NAME}}" not in rendered
@@ -5533,10 +5519,12 @@ def _assert_adopter_bytes_kept(pm_import, dest: Path, rel: str, local_bytes: byt
 
 
 @pytest.mark.parametrize("rel", (".codex/config.toml", ".codex/hooks.json"))
-def test_add_harness_codex_refresh_preserves_different_instance_config_loudly(
+def test_add_harness_codex_refresh_preserves_different_instance_config(
     pm_import, tmp_path, capsys, rel,
 ):
-    """다른 adopter config/hook은 byte 보존하고 수동 반영을 loud 안내한다.
+    """다른 adopter config/hook은 byte 보존하고 계획에 `[keep]` 줄로 보인다.
+
+    이 홈의 codex 설치가 깐 파일이라 출력 끝의 안내 줄은 없다(출하본이 바뀐 것은 pm-update 가 알린다).
 
     같은 refresh에서 engine-managed agent는 계속 template로 전파돼, instance-owned 예외가
     `.codex/**` 전체의 refresh 중단으로 넓어지지 않음을 함께 고정한다.
@@ -5555,8 +5543,9 @@ def test_add_harness_codex_refresh_preserves_different_instance_config_loudly(
     _assert_adopter_bytes_kept(pm_import, dest, rel, local_bytes)
     assert rel not in _plan_relpaths(plan, dest)
     assert "LOCAL AGENT CUSTOMIZATION" not in agent.read_text(encoding="utf-8")
-    out = capsys.readouterr().out
-    assert rel in out and "수동 반영" in out
+    lines = capsys.readouterr().out.splitlines()
+    assert f"  [keep] {rel}" in lines
+    assert not any(line.startswith("⚠️  그대로 두는 파일 ") for line in lines)
 
 
 @pytest.mark.parametrize("rel", (".codex/config.toml", ".codex/hooks.json"))
@@ -5586,13 +5575,13 @@ def test_add_harness_codex_instance_config_bypasses_broken_backup_root(
 def test_add_harness_codex_broken_backup_root_is_sensitive_to_protection_policy(
     pm_import, tmp_path, monkeypatch,
 ):
-    """보호 정책을 제거하면 일반 backup 안전 가드가 다시 red가 된다(non-vacuous 대조)."""
+    """그대로 두는 규칙을 끄면 일반 backup 안전 가드가 다시 red가 된다(non-vacuous 대조)."""
     dest = _build_live_instance(pm_import, tmp_path / "codex_backup_sensitive", "claude")
     config = dest / ".codex" / "config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("adopter config", encoding="utf-8")
     (dest / ".pm_import_backups").write_text("not a directory", encoding="utf-8")
-    monkeypatch.setitem(install_rules.ADD_HARNESS_CREATE_IF_ABSENT, "codex", frozenset())
+    monkeypatch.setattr(install_plan, "instance_owned_existing", lambda *a, **k: (set(), {}))
 
     with pytest.raises(install_files.AncestorConflict, match=r"\.pm_import_backups"):
         add_harness.add_harness(ENGINE_HOME, dest, "codex", dry_run=False, source_root=REPO)
@@ -5668,7 +5657,9 @@ def test_add_harness_codex_seeds_absent_and_quietly_skips_identical_agents_md(
     capsys.readouterr()
     same_plan = add_harness.add_harness(ENGINE_HOME, same_dest, "codex", dry_run=False, source_root=REPO)
     assert "AGENTS.md" not in _plan_relpaths(same_plan, same_dest)
-    assert "instance-owned AGENTS.md" not in capsys.readouterr().out
+    lines = capsys.readouterr().out.splitlines()
+    assert "  [keep] AGENTS.md" in lines
+    assert not any(line.startswith("⚠️  그대로 두는 파일 ") for line in lines)
 
 
 def test_add_harness_rejects_both_and_unknown(pm_import, tmp_path):

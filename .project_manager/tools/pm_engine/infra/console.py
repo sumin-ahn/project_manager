@@ -12,8 +12,11 @@ import atexit
 import builtins
 import codecs
 import ctypes
+import errno
+import io
 import ntpath
 import os
+import stat
 import sys
 from collections.abc import Mapping
 from ctypes import wintypes
@@ -375,6 +378,67 @@ def configure_console_utf8() -> None:
     )
     if capture_applied:
         _show_powershell_hint_once()
+    for name in ("stdout", "stderr"):
+        _drop_output_after_reader_closes(name)
+
+
+def _reader_closed(exc: OSError) -> bool:
+    """파이프 쓰기가 읽는 쪽이 닫혀 실패했는가. Windows 는 같은 실패가 errno EINVAL 의 OSError 로도 온다."""
+    return isinstance(exc, BrokenPipeError) or (
+        _probe_os_name() == "nt" and exc.errno == errno.EINVAL)
+
+
+def _send_to_null(fd: int) -> None:
+    """기술자 `fd` 를 null 장치에 붙인다 — 그 뒤의 쓰기와 그 뒤에 띄우는 하위 프로세스의 출력이 버려진다."""
+    null = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(null, fd)
+    finally:
+        os.close(null)
+
+
+class _PipeOutput(io.FileIO):
+    """표준 출력·표준 오류 파이프의 쓰기 층. 읽는 쪽이 닫혔으면 그 기술자를 null 장치로 돌리고 출력을 버린다.
+
+    `| head` 처럼 읽는 쪽이 먼저 끝나도 명령은 하던 일을 끝까지 하고 자기 rc 로 끝난다(종료 때 비우기도 이 층을
+    지난다). 닫힌 파이프가 아닌 쓰기 실패는 그대로 올린다."""
+
+    def write(self, data):
+        try:
+            return super().write(data)
+        except OSError as exc:
+            if not _reader_closed(exc):
+                raise
+            _send_to_null(self.fileno())
+            return len(data)
+
+
+def _drop_output_after_reader_closes(name: str) -> None:
+    """파이프로 나가는 표준 스트림을 `_PipeOutput` 위에 같은 설정으로 다시 세운다. 파이프가 아니면 그대로 둔다."""
+    stream = getattr(sys, name)
+    fileno = getattr(stream, "fileno", None)
+    if fileno is None or getattr(stream, "_pm_pipe_output", False):
+        return
+    try:
+        fd = fileno()
+    except io.UnsupportedOperation:
+        return  # 기술자가 없는 메모리 스트림(시험 캡처)
+    mode = os.fstat(fd).st_mode
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+        return
+    try:
+        stream.flush()
+    except OSError as exc:
+        if not _reader_closed(exc):
+            raise
+        _send_to_null(fd)
+    raw = _PipeOutput(fd, "w", closefd=False)
+    rebuilt = io.TextIOWrapper(
+        raw if stream.write_through else io.BufferedWriter(raw),
+        encoding=stream.encoding, errors=stream.errors,
+        line_buffering=stream.line_buffering, write_through=stream.write_through)
+    rebuilt._pm_pipe_output = True
+    setattr(sys, name, rebuilt)
 
 
 def inherited_stdio_env(env: Mapping[str, str]) -> dict[str, str]:

@@ -279,18 +279,6 @@ INSTANCE_OWNED_ADAPTER_FILES = {
 }
 
 
-# add-harness가 절대 merge/clobber하지 않는 adopter-owned adapter 설정의 단일 정책 지점.
-# 값은 template-relative POSIX relpath다. 위 소유 선언(INSTANCE_OWNED_ADAPTER_FILES)의 **부분집합**
-# 이다 — 소유는 "누구 파일인가", 이 정책은 그 소유에 딸린 "add-harness 복사 때 어떻게 다루나"라
-# 관심사가 다르고, 미선언 경로를 여기 넣으면 소유 진실이 둘로 갈린다(가드가 red). 엔진/어댑터
-# 코드 전체를 보존하는 broad 예외가 아니라, 권한 경계인 개별 config 파일만 좁게 보호한다.
-ADD_HARNESS_CREATE_IF_ABSENT = {
-    "claude": frozenset(),
-    "opencode": frozenset(),
-    "codex": frozenset({"AGENTS.md", ".codex/config.toml", ".codex/hooks.json"}),
-}
-
-
 # instance-owned config 의 **상류 fix 도달 채널** 분류. 키는 위 소유 선언에 있는 경로여야 하고,
 # 선언된 경로는 전부 여기 분류가 있어야 한다(양방향을 가드가 강제) — 분류 누락을 허용하면 새 config
 # 가 조용히 채널 0 으로 떨어져 지금 닫는 결함이 그대로 재발한다. 값의 뜻:

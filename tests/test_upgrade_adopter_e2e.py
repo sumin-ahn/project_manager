@@ -1656,3 +1656,58 @@ def test_t1084_update_tells_an_old_conf_without_the_switch_before_renaming_its_k
     second = _raw_pm_update(dest, "--from", str(REPO))
     assert second.returncode == 0, second.stderr
     assert "위임 기본값이 허용으로 바뀝니다" not in second.stdout
+
+
+def _pm_update_reader_closed_after_first_line(dest: Path, *args: str) -> tuple[int, bytes, bytes]:
+    """`pm_update.py` 를 실제 두 프로세스로 돌리고 표준 출력 첫 줄만 읽은 뒤 닫는다(`| head -1`). (rc, 첫 줄, 표준 오류)."""
+    from _manager_home import known_ctx_env
+    proc = subprocess.Popen(
+        [sys.executable, str(dest / ".project_manager" / "tools" / "pm_update.py"), *args],
+        cwd=str(dest), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"},
+                          native_bin=dest.parent / "known-ctx-native"))
+    first = proc.stdout.readline()
+    proc.stdout.close()
+    err = proc.stderr.read()
+    proc.stderr.close()
+    return proc.wait(timeout=300), first, err
+
+
+def test_update_finishes_its_work_when_the_reader_closes_after_the_first_line(tmp_path):
+    """갱신 출력을 첫 줄만 읽고 닫아도(`| head -1`) 엔진 전달·완료 두 프로세스가 끝까지 돌아 rc 0 이다 —
+    옮긴 엔진 파일, 다시 그린 카드, upstream.rev 기록이 출력을 다 읽은 갱신과 같고 traceback 이 없다."""
+    dest = tmp_path / "closed-reader"
+    assert import_cmd.main(pm_paths.home_at(_PM_IMPORT.REPO), [
+        "--new", str(dest), "--harness", "claude", "--name", _ADOPTER_NAME, "--fill", "manual"]) == 0
+    _prime_engine_to_canonical(dest)
+    stale = _make_engine_file_stale(dest)
+    card = dest / ".claude" / "agents" / "architect.md"
+    drawn = card.read_bytes()
+    card.write_bytes(b"stale\n")
+    conf = dest / ".project_manager" / "local.conf"
+    head = _parse_conf(conf)["upstream.rev"]
+    conf.write_text(conf.read_text(encoding="utf-8").replace(head, "0" * 40), encoding="utf-8")
+
+    rc, first, err = _pm_update_reader_closed_after_first_line(dest, "--from", str(REPO))
+
+    assert rc == 0, err.decode("utf-8", "replace")
+    assert first.strip()
+    for word in (b"Traceback", b"BrokenPipeError", b"Exception ignored"):
+        assert word not in err
+    assert stale.read_bytes() == (REPO / stale.relative_to(dest)).read_bytes()
+    assert card.read_bytes() == drawn
+    assert _parse_conf(conf)["upstream.rev"] == head
+
+
+def test_update_dry_run_keeps_rc_0_when_the_reader_closes_after_the_first_line(tmp_path):
+    """최신 홈의 `pm-update --dry-run | head -1` — 완료 프로세스(버퍼 없이 씀)가 닫힌 파이프에 써도 rc 0, traceback 없음."""
+    dest = tmp_path / "closed-reader-dry"
+    assert import_cmd.main(pm_paths.home_at(_PM_IMPORT.REPO), [
+        "--new", str(dest), "--harness", "claude", "--name", _ADOPTER_NAME, "--fill", "manual"]) == 0
+    _prime_engine_to_canonical(dest)
+
+    rc, first, err = _pm_update_reader_closed_after_first_line(dest, "--from", str(REPO), "--dry-run")
+
+    assert rc == 0, err.decode("utf-8", "replace")
+    for word in (b"Traceback", b"BrokenPipeError", b"Exception ignored"):
+        assert word not in err

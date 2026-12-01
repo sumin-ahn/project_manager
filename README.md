@@ -462,10 +462,12 @@ flowchart LR
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
-`--into` 는 그 프로젝트에 깔린 하네스를 PATH 에 실행 파일이 없어도 engine.manifest 에서 빼지 않는다(그 어댑터는 다음 `pm-update` 가 갱신한다).
+`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm-update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 `--into` 를 다시 실행한다.
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
 [`docs/manual-import.md`](docs/manual-import.md)를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.
+
+`--into` 와 `pm-config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm-update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·`.gitignore`·하네스 설정·wiki 상태 문서·`pm-config`·`pm-update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다. 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
 
 이미 도입된 프로젝트에 다른 하네스를 붙일 때는 변경 계획을 먼저 확인한다:
 
@@ -518,8 +520,7 @@ manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자
 `pm-update`는 manifest 가 선언한 하네스별 판만 갱신한다. 고정
 쌍의 누락된 하네스별 판은 사용자 stray 파일과 구별할 수 없어 자동으로 더하지 않는다. `add-harness`도 그
 하네스 어댑터만 등재하므로 완전 마이그레이션이 아니다. frozen Claude+opencode 채택본을 완전히
-전환하려면 아래 순서를 그대로 실행한다. `--into`는 충돌 파일을 `.pm_import_backups/`에 백업하고
-현재 두 하네스별 판의 manifest 합집합을 설치한다.
+전환하려면 아래 순서를 그대로 실행한다. `--into`는 engine.manifest 가 소유한 파일을 덮고(git 이 추적하고 바뀌지 않은 파일은 git 으로 되돌릴 수 있어 백업하지 않고, 그 밖의 충돌 파일은 `.pm_import_backups/<날짜>/`에 백업한다) 현재 두 하네스별 판의 manifest 합집합을 설치한다.
 
 ```bash
 <manager>/pm-import.sh --into <project> --harness claude,opencode --dry-run
@@ -527,8 +528,7 @@ manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자
 cd <project> && ./pm-update.sh
 ```
 
-재-import는 커스터마이즈된 `CLAUDE.md`/`AGENTS.md`를 템플릿 판으로 덮을 수 있다. 원본은
-`.pm_import_backups/<날짜>/`에 백업되므로, 진입 문서 커스텀은 그 백업에서 재병합한다.
+재-import는 이미 있는 `CLAUDE.md`/`AGENTS.md`를 덮지 않는다(계획에 `[keep] CLAUDE.md`). 새 출하본 내용은 `<manager>/templates/<판>/` 의 같은 파일에서 손으로 옮긴다.
 
 이 절차 뒤 manifest에는 두 하네스별 판의 `@source` provenance가 들어가므로, 이후 `pm-update`는
 `@render`뿐 아니라 `lib`/`plugins`를 포함한 두 하네스별 판 전체를 갱신한다.

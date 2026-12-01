@@ -1060,6 +1060,6 @@ def test_resolve_opencode_model_real_runner_gets_the_opencode_source(render_home
 
     monkeypatch.setattr(import_fill, "_real_models_runner", real_like)
     result = import_fill.resolve_opencode_model(render_home,
-        tmp_path, {Path(".opencode/agents/pm.md")}, model_arg="ollama/x")
+        tmp_path, {Path(".opencode/agents/pm.md")}, model_arg="ollama/x", configured_model=None)
     assert result.path == "flag"
     assert seen == [(("opencode", "api", "GET", "/api/model", "--standalone"), tmp_path)]
