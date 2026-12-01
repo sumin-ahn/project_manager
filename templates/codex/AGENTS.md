@@ -50,7 +50,7 @@ env prefix 없이 호출한다:
   ```bash
   {{PY}} .project_manager/tools/board.py claim T-NNNN --task <task>   # task 의 폴더가 2개 이상이면 --repo <repo> --slot <N> 추가
   ```
-  `--task`가 없으면 귀속 쓰기는 fail-loud 한다. 조회·소유 대조의 식별 우선순위는 `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` deprecated alias) > 활성 슬롯 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. 슬롯 대여 기록에 행이 하나도 없는 홈은 아직 작업 폴더가 없는 것이며, `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌린다.
+  `--task`가 없으면 귀속 쓰기는 fail-loud 한다. 조회·소유 대조의 식별 우선순위는 `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` deprecated alias) > 활성 슬롯 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. 슬롯 대여 기록에 행이 하나도 없는 홈은 아직 작업 폴더가 없는 것이며, `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 - 위임 식별 라벨: `orch-dev-TNNNN` / `orch-review-TNNNN`.
 
 ### 첫 turn 권장 보고 (부트스트랩 직후)
