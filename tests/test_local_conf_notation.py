@@ -467,7 +467,7 @@ def test_migration_notice_splits_what_update_moves_from_what_you_decide(
     lines = conf_module.migration_notice(conf_store.load(path))
     text = "\n".join(lines)
 
-    assert conf_module.DELEGATE_DEFAULT_CHANGE_NOTICE in lines[0]
+    assert conf_module.DELEGATE_DEFAULT_CHANGE_NOTICE not in lines  # 옛 표기로 스위치를 적었다
     for key in ("additional_reviewer_enabled", "delegate_enabled",
                 "regression_min_collected", "ctx_window_tokens_claude"):
         assert f"`{key}`" in text, key
@@ -480,13 +480,26 @@ def test_migration_notice_splits_what_update_moves_from_what_you_decide(
     assert ".codex/config.toml" in text                        # 채택자 소유 파일도 지목
 
 
-def test_default_change_notice_is_unconditional(conf_module, tmp_path):
-    """구키가 아예 없는 채택자에게도 기본값 변경 1줄은 나간다 — fail-loud 가 못 잡는 경우다."""
-    path = _write_conf(tmp_path, "project.name=pytest -q\n")
-    lines = conf_module.migration_notice(conf_store.load(path))
+def test_default_change_notice_only_for_old_confs_without_the_switch(conf_module, tmp_path):
+    """기본값 1줄은 표기 통일 전 conf(구표기가 남음) 가운데 위임 스위치를 적지 않은 것에만 나간다.
 
-    assert lines == [conf_module.DELEGATE_DEFAULT_CHANGE_NOTICE]
-    assert "delegate.enabled=false" in lines[0]                # 끄는 법을 함께 말한다
+    표기 통일 뒤 conf 는 처음부터 기본 허용이라 바뀌는 것이 없고(`board.py init` 은 스위치를 적지 않는다), 스위치를
+    적은 conf 는 기본값을 쓰지 않는다. 그 밖의 conf 에는 안내가 한 줄도 없다."""
+    cases = (
+        ("project.name=pytest -q\n", None),
+        ("project.name=pytest -q\ndelegate.enabled=true\n", None),
+        ("project_name=pytest -q\n", True),
+        ("project_name=pytest -q\ndelegate.enabled=\n", True),
+        ("project_name=pytest -q\ndelegate.enabled=false\n", False),
+        ("project_name=pytest -q\ndelegate_enabled=true\n", False),
+    )
+    for text, expected in cases:
+        lines = conf_module.migration_notice(conf_store.load(_write_conf(tmp_path, text)))
+        if expected is None:
+            assert lines == [], text
+        else:
+            assert (conf_module.DELEGATE_DEFAULT_CHANGE_NOTICE in lines) is expected, text
+    assert "delegate.enabled=false" in conf_module.DELEGATE_DEFAULT_CHANGE_NOTICE   # 끄는 법을 함께 말한다
 
 
 def test_import_into_an_existing_tree_delivers_engine_then_refuses_init(

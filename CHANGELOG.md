@@ -62,7 +62,11 @@
 - `pm-config sync-adapter-config --accept-all` 이 하네스 설정 파일 둘 이상을 받을 때 첫 실행이 둘째 파일부터 "판정 뒤 파일이 바뀌었다"(`raced`)로 rc 1 이던 것을 고쳤다. local.conf 의 압축 비율이나 모델 한도가 설치 때와 달라지면, 첫 파일을 받은 뒤의 설정 반영이 다른 설정 파일의 관리 키도 다시 썼고 세트 수용은 그 파일을 목록 때 판정으로 대조했다. 이제 파일마다 자기 차례에 판정을 다시 받아, 그 파일이 편집되지 않았을 때(무편집이거나 반영으로 상류와 같아졌을 때)만 받는다. 목록을 낸 뒤 다른 쪽이 편집한 파일은 지금처럼 덮지 않는다.
 - 설치(`pm-import`)·하네스 추가의 opencode 모델 목록 조회와 설정 콘솔 `[m]` 의 모델 안내가 명령을 실행한 폴더에서 opencode 를 띄우던 것을 고쳤다. 그 폴더(와 위 폴더)에 다른 프로젝트의 opencode 설정이 있으면 그 provider·모델·플러그인이 조회에 섞였다. 이제 설치 대상 폴더(콘솔은 그 홈)에서 조회한다.
 - 지적 0건 리뷰 라운드의 PM 판정 블록이 목록 꼴(`dispositions`)이면 `pm_delegate.py review disposition-template` 이 "이미 finding-zero 판정됨" 으로 막고, 미판정 거부는 다시 같은 명령을 가리켜 안내가 돌던 것을 고쳤다. 이제 빈 양식 명령이 그 블록을 지우고 다시 실행해 `finding_zero` 판정 블록을 넣으라고 알린다(`malformed`). 목록 꼴 블록은 지금처럼 판정으로 세지 않는다.
-- 설정에 model 이 없는 Codex 에서 설치·`add-harness`·한도 반영이 "Codex 실효 설정에 모델이 없습니다" 로 멈추던 것을 고쳤다. Codex 가 실제로 쓰는 모델 목록의 기본 모델로 한도를 잰다(기본 모델 행이 없거나 둘 이상이면 멈춘다). 로그인하지 않아 Codex 모델 캐시가 없으면 `codex login` 을 알린다.
+- 설정에 model 이 없는 Codex 에서 설치·`add-harness`·한도 반영이 "Codex 실효 설정에 모델이 없습니다" 로 멈추던 것을 고쳤다. Codex 가 실제로 쓰는 모델 목록의 기본 모델로 한도를 잰다(기본 모델 행이 없거나 둘 이상이면 멈춘다). Codex 모델 캐시(`models_cache.json`)가 없을 때는 로그인하지 않은 경우 `codex login` 으로 로그인하고, 로그인한 경우 네트워크를 쓸 수 있는 곳(샌드박스 밖)에서 다시 실행하라고 한 줄로 알린다(캐시가 없는 원인이 로그인 없음인지 네트워크 막힘인지는 가를 수 없다).
+- 일부 하네스 CLI 만 있는 PC 에서 설치(`--into`)·`pm-update`·`pm-config apply`(관리자 설정 저장 포함)·`sync-adapter-config --accept`·`add-harness` 가 그 PC 에 없는 하네스의 모델 한도를 조회하다 멈추던 것을 고쳤다. 설정 파일이 있어도 이 PC 의 PATH 에 실행 파일이 없는 하네스는 사용 한도를 조회·반영하지 않고 압축 한도 기록에도 넣지 않으며, 표준 오류에 `사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): <하네스>. 실행 파일을 설치한 뒤 \`pm_config.py apply\` 를 다시 실행하십시오.` 한 줄을 낸다. 실행 파일을 설치한 뒤의 다음 반영이 그 하네스를 반영한다. 실행 파일이 있는 하네스의 조회 실패는 전처럼 반영 전체를 멈춘다.
+- 설치·`add-harness` 가 모델 한도 조회 실패를 계획을 다 낸 뒤 알려, 출력을 한 파이프로 받으면 오류 줄이 계획 줄 중간에 붙던 것을 고쳤다. 조회(설치는 fill 하네스 검사 포함)를 계획 출력 앞에서 하고, 엔진 진입 파일이 표준 출력을 줄 단위로 내보낸다.
+- `pm-update` 와 설치가 실행마다 `위임 기본값이 허용으로 바뀝니다 …` 를 내던 것을 고쳤다. 이 줄은 표기 통일 전 local.conf(옛 키 이름이 남음) 가운데 `delegate.enabled`(옛 이름 `delegate_enabled`)를 적지 않은 경우에만 나온다. 옛 키 이름이 없는 local.conf 에는 교체 안내가 나오지 않는다.
+- 미등재 하네스별 판 안내의 완전 마이그레이션 명령(`--harness all`)에 실행 조건(등록 하네스 모두의 실행 파일이 PATH 에 있는 PC)을 적었다.
 
 ### 업그레이드 노트
 
@@ -71,6 +75,7 @@
 - Claude Code 허용 항목 `Bash(./pm-config.sh manager)` 는 settings.json 이 인스턴스 소유라 갱신이 덮지 않는다. `./pm-config.sh sync-adapter-config --check` 로 차이를 보고 `--accept .claude/settings.json` 으로 받는다. 받지 않으면 pm-manager 스킬을 처음 쓸 때 Claude Code 가 한 번 승인을 묻는다. Windows 의 Claude Code 표기(`.\pm-config.cmd manager`)는 허용 목록에 넣지 않았다(첫 실행 때 한 번 승인한다).
 - 알려진 제한: macOS 관리자 앱 받기(`pm-config manager`, 관리자 앱만 설치하는 프롬프트)는 확인할 장비가 없어 이번 판에서 재지 못했다(코드 판독으로 갈음). python.org 판 Python 은 인증서 묶음을 깔지 않았으면 받기가 `CERTIFICATE_VERIFY_FAILED` 로 멈출 수 있다.
 - 스크립트에서 `--harness` 없이 설치를 부르던 사용자는 결과가 달라진다. 이 PC 의 PATH 에 있는 하네스만 깔리고, 하나도 없으면 rc 1 이다. 전처럼 등록된 하네스를 모두 깔려면 `--harness all` 을 준다(세 하네스의 실행 파일이 모두 PATH 에 있어야 한다).
+- 일부 하네스 CLI 만 있는 PC 에서 v1.9.0 이하 엔진의 `pm-update` 는 엔진을 옮기기 전에 사용 한도 조회로 멈춘다(옛 엔진이 먼저 돈다). 그 PC 는 한 번만 다음 가운데 하나로 갱신한다: 받은 프레임워크 저장소에서 `python3 <저장소>/.project_manager/tools/pm_update.py --into <PM 홈> --from <저장소>`(Windows 는 `py -3`), 이 판 관리자 앱의 [적용], 또는 세 CLI 가 있는 PC 에서 갱신해 커밋한 것을 받기. 그 뒤로는 `./pm-update.sh` 가 그대로 돈다.
 
 ## [1.9.0] - 2026-11-19
 

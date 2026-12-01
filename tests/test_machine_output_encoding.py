@@ -433,7 +433,10 @@ def test_machine_line_keeps_the_human_output_order(console_encoding, capture_con
 
 
 def test_order_is_lost_when_the_pre_flush_is_removed(tmp_path, monkeypatch):
-    """감도 실증 — 출력 함수의 선-flush 한 줄을 지우면 기계 줄이 사람 출력 앞으로 밀린다."""
+    """감도 실증 — 출력 함수의 선-flush 한 줄을 지우면 기계 줄이 사람 출력 앞으로 밀린다.
+
+    표준 출력은 줄 단위로 내보내므로(T-1084) 줄 끝이 있는 사람 출력은 선-flush 없이도 먼저 나간다. 선-flush 가
+    지키는 것은 줄 끝 없이 쓴 사람 출력이라 그 모양으로 잰다."""
     source = (TOOLS / "pm_engine" / "infra" / "console.py").read_text(encoding="utf-8")
     target_repo = '    _flush_quietly(target)\n    buffer.write(line.encode("utf-8"))\n'
     assert source.count(target_repo) == 1, "변이 표시 글 소실"
@@ -446,7 +449,9 @@ def test_order_is_lost_when_the_pre_flush_is_removed(tmp_path, monkeypatch):
     module = _load_path(mutated_path, "console_encoding_without_preflush")
     stream = _install_capture_console(module, monkeypatch)
 
-    raw = _emit_human_machine_human(module, stream)
+    print(_HUMAN_BEFORE, end="", file=stream)
+    module.write_machine_line(_MACHINE_LINE, stream=stream)
+    raw = _written_bytes(stream)
 
     machine = raw.index(_MACHINE_LINE.encode("utf-8"))
     assert machine < raw.index(_HUMAN_BEFORE.encode("cp949"))  # 순서 붕괴가 실제로 보인다.

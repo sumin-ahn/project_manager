@@ -579,6 +579,12 @@ def add_harness(
     shared_rerender_relpaths = [
         rel for rel in shared_rerender_relpaths if rel not in planned_copy_relpaths]
 
+    # 하네스 설정 반영의 검사·조회 — 계획 출력과 첫 파일 변경(복사) 앞이다(멈추면 계획을 내지 않는다). 걸리면
+    #   HarnessCtxError(ValueError)라 `add_harness_cli` 가 rc 1 로 번역한다. dry-run 은 조회하지 않는다.
+    if not dry_run:
+        ctx_plan = harness_ctx.plan_harness_ctx(
+            dest_root, conf_store.load(dest_root / ".project_manager" / "local.conf").values,
+            {action.dst.relative_to(dest_root).as_posix(): action.src for action in plan})
     n_new = sum(1 for a in plan if a.backup is None and not a._git_safe_skip)
     n_refresh = len(plan) - n_new
     print(f"[pm_import add-harness] {harness} → {dest_root}")
@@ -625,11 +631,6 @@ def add_harness(
     # 복사 **직전** 루트 재확인 — 뒤에 두면 첫 mkdir/쓰기가 이미 교체된 트리에 들어간다.
     #   fd 가드는 *열 파일이 있을 때만* 돌므로 단계 경계 검사가 false-green(대응 경로 없는
     #   교체 트리에서 아무 일도 안 하고 rc0)까지 막는다.
-    # 하네스 설정 반영의 검사·조회 — 첫 파일 변경(복사) 앞이다. 걸리면 HarnessCtxError(ValueError)라
-    #   `add_harness_cli` 가 rc 1 로 번역한다.
-    ctx_plan = harness_ctx.plan_harness_ctx(
-        dest_root, conf_store.load(dest_root / ".project_manager" / "local.conf").values,
-        {action.dst.relative_to(dest_root).as_posix(): action.src for action in plan})
     install_files.assert_dest_root_unchanged(dest_root, root_identity)
     # 파일 단위 위반(경로 교체·계획 뒤 상태 변화)은 그 파일만 빼고 loud 로 알린다 — 적용 단계
     #   rc 정책과 같은 규칙이고, 후속 채널 범위는 **성공분만** 이다(제외분 미접촉).

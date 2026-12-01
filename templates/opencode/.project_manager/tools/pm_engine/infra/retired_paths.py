@@ -32,8 +32,8 @@ def print_conf_migration_notice(dest_root: Path) -> None:
     """local.conf 표기 통일 교체 안내 — **apply 를 막지 않고** 안내만 낸다.
 
     엔진 파일은 받게 하고(막으면 채택자가 안내대로 고칠 수단 없이 갇힌다) 값을 실제로 소비하는
-    지점에서 fail-loud 한다(§교체 절차). 기본값 변경 1줄은 구표기 잔존 여부와 무관하게 나간다 —
-    키를 아예 설정하지 않은 채택자는 fail-loud 가 잡지 못하는 유일한 경우이기 때문이다.
+    지점에서 fail-loud 한다(§교체 절차). 구표기가 없는 conf 에는 아무것도 내지 않는다(위임 기본값 1줄의 조건은
+    `conf_schema.migration_notice`).
     """
     local_conf = dest_root / ".project_manager" / "local.conf"
     if not local_conf.exists():
