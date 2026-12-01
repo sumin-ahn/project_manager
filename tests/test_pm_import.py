@@ -242,7 +242,7 @@ def _grep_token_files(root: Path, token: str, *, exclude_engine_docs: bool = Fal
             #   - local.conf (board init 헤더 주석이 해소 키를 `{{PY}}·{{PROJECT_NAME}}` 로 설명)
             #   - engine.manifest (엔진 메타데이터·verbatim copy — 주석이 토큰 메커니즘을 *설명*하며
             #     토큰을 담는다. pm_import.ENGINE_METADATA_RELPATHS 가 치환에서 제외하는 그 파일이고,
-            #     codex 하네스별 판 manifest 는 `.codex/agents … {{PROJECT_NAME}} 토큰 보유 → @render` 를
+            #     codex 하네스별 판 manifest 는 `.codex/agents` 절 주석에 {{PROJECT_NAME}} 를 설명으로 담아
             #     문서화해 {{PROJECT_NAME}}/{{PROJECT_TAGLINE}} 를 리터럴로 담는다·헬퍼 제외집합이
             #     엔진 제외집합과 어긋나면 문서 토큰을 leak 으로 오탐한다).
             if (relp in ENGINE_DOCS_KEEP_LITERAL

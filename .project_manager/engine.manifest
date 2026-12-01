@@ -164,7 +164,7 @@
 .project_manager/wiki/domain/_template.md
 
 # ── 서브에이전트 · skill (엔진) ──────────────────────────────────
-# @render: byte-copy 대신 render → 토큰-form(`{{PROJECT_NAME}}`·`{{PY}}`)을 채택자
+# @render: byte-copy 대신 render → 토큰-form(위임 토큰 `{{DELEGATE_MODEL_*}}`·`{{DELEGATE_REASONING_*}}`)을 채택자
 #   local.conf 값으로 치환한다. 빠지면(bare 행) 채택 인스턴스(PM 홈) self-update 가 토큰-form 루트 어댑터를
 #   *치환된* 라이브 어댑터 위에 byte-copy 해 de-substitute 한다(과거 버그·의도 전파 유지).
 #   토큰-form 소스 트리(공개 제품 canonical·local.conf 부재)는 render-leak 검사 밖이다(board _render_managed_relpaths).

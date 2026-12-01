@@ -211,10 +211,10 @@ def uncollected_developer_round(rounds: Sequence):
     developer 라운드가 **아예 없는** 티켓(코드만 보는 독립 검토)은 발판 자체가 없어 대상이
     아니다 — 없는 증거와 비어 있는 증거는 다른 상태이고, 앞의 것은 정상 경로다.
 
-    "산출 없음" 은 라운드가 이미 실은 `pending` 을 그대로 읽는다 — 돌려받기 쪽
-    (`collect_ticket_copy`)이 board 를 바꿀지 정하는 그 빈 양식 대조(`ticket_round_body_is_pending`)
-    와 **같은 기준 하나**를 준비면도 소비해야 한쪽만 갱신돼 어긋나지 않는다. 속성 판독 표기는
-    같은 규칙을 쓰는 `round_rules.latest_round_of_role` 과 맞춘다.
+    "산출 없음" 은 라운드가 이미 실은 `pending`(board 라운드 본문의 빈 양식 판정
+    `ticket_round_body_is_pending`)을 그대로 읽는다. 돌려받기(`collect_ticket_copy`)는 이 판정을 쓰지 않고
+    슬롯 사본을 board 의 예약 글과 바이트로 견준다(개행 표기만 정규화). 속성 판독 표기는 같은 규칙을 쓰는
+    `round_rules.latest_round_of_role` 과 맞춘다.
     """
     developer_rounds = [
         item for item in rounds if item.role == REVIEW_SUBJECT_ROLE

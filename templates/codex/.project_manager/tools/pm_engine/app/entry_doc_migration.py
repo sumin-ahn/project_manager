@@ -31,7 +31,7 @@ from pm_engine.infra import install_files
 # 을 *리터럴*(미채움=pristine 요구)로 둔 패턴에 re.fullmatch 한다. operational=출하 렌더(전 채택자
 # 결정적)라 wildcard(=미수정), free-form=채택자 FILL 영역이라 리터럴 요구(채웠으면 커스텀 흔적→무손
 # loud). 이로써 local.conf 가 tagline/date 를 보존하지 않아도(board.py init 은 `runtime.py`·
-# `project.name` 만 기록) 버전 판정이 성립한다 — 재렌더 대조(local.conf 미보유 토큰서 실패)보다 강건.
+# ctx 예산만 기록) 버전 판정이 성립한다 — 재렌더 대조(local.conf 미보유 토큰서 실패)보다 강건.
 # 매칭 시 operational 값을 *포획*해 신형 재렌더에 재사용(채택자 tagline 보존).
 
 # import_fill._mark_todos 가 manual-fill 시 free-form placeholder 줄 끝에 덧붙이는 마커 — 정규화로

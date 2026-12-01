@@ -292,7 +292,7 @@ def _refuse_release_for_engine_drift(home, flag: Path, cwd: str) -> int:
     아니라 이 구성엔 적용 불가이므로 stderr 경고 1줄만 내고 기존 경로를 그대로 진행한다(upstream
     미등록 채택자의 릴리즈를 막지 않는다). fail 기록은 must-fix 기준과 **같은 기록 함수**
     (`fs.write_json_atomic`)를 쓴다(손기록 경로 신설 금지). 대조용 렌더가 실패하면(`RenderLeakError`)
-    판정 불능이 아니라 `[중단]` 한 줄과 rc1 이다 — 시험 명령을 돌리지 않고 기록도 쓰지 않는다.
+    판정 불능이 아니라 `[중단]` 한 줄과 rc1 이다. 시험 명령을 돌리지 않고 이 함수는 기록을 쓰지 않으므로 기록은 호출부가 실행 전에 쓴 실패 자리(`rc: pending`) 그대로다(같은 HEAD 의 이전 통과 기록은 남지 않는다).
     """
     try:
         changes = update_plan.drift_changes(home, home.root)
