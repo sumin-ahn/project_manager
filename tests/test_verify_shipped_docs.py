@@ -159,3 +159,19 @@ def test_opencode_reviewer_encoding_note_names_only_the_engine_cli(path):
     text = path.read_text(encoding="utf-8")
     assert "엔진 python CLI(board.py)는 env prefix 없이" in text
     assert "엔진 python CLI(board.py)·검증 명령은" not in text
+
+
+@pytest.mark.parametrize("path", _architect_cards() + _skill_surfaces("pm-dev-delegate"),
+                         ids=lambda p: str(p.relative_to(REPO)))
+def test_t1086_architect_contract_rule_names_existing_targets_and_the_count_rule(path):
+    """설계 계약 작성 규칙이 `existing:` 대상과 개수 비교 규칙을 적는다."""
+    text = path.read_text(encoding="utf-8")
+    assert "existing: <경로>" in text and "0 인지 아닌지만" in text
+
+
+@pytest.mark.parametrize("root", _WIKI_ROOTS)
+def test_t1086_playbook_states_how_collect_judges_contracts(root):
+    """라운드 프로토콜이 돌려받기의 기대값 판정과 대상 표기를 적는다."""
+    text = (REPO / root / "pm_playbook.md").read_text(encoding="utf-8")
+    for phrase in ("existing: <경로>", "0 인지 아닌지만", "글자 그대로"):
+        assert phrase in text, phrase

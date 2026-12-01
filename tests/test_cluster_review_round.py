@@ -1310,6 +1310,29 @@ def test_observed_excerpt_keeps_the_expected_value_visible(pd):
     assert "찾는값" in excerpt and len(excerpt) <= limit + 2
 
 
+def test_t1086_observed_excerpt_keeps_a_count_drift_match_visible(pd):
+    """발췌는 개수만 다른 자리(기대 `3 passed` 대 출력 `12 passed`)를 맞은 자리로 남긴다."""
+    limit = review_contract.PM_REVIEW_CONFIRMATION_OBSERVED_LIMIT
+    noisy = ("x" * limit) + " 12 passed " + ("y" * limit)
+    excerpt = review_contract._pm_review_observed_excerpt(noisy, "3 passed")
+    assert "12 passed" in excerpt and len(excerpt) <= limit + 2
+
+
+def test_t1086_confirmation_command_judges_counts_by_zero_or_not(pd, tmp_path):
+    """실제 프로세스의 출력과 rc 로 판정한다 — 개수는 0 인지 아닌지만, rc 0 이 아니면 거부."""
+    cases = (
+        ("print('4 passed, 3 skipped')", "3 passed, 3 skipped", "resolved"),
+        ("print('0 passed')", "1 passed", "unresolved"),
+        ("print('139')", "138", "unresolved"),
+        ("raise SystemExit(print('3 passed') or 1)", "3 passed", "unresolved"),
+    )
+    for script, expected, status in cases:
+        observed_status, observed = review_command.run_pm_review_confirmation_command(
+            python_argv_command("-c", script), cwd=tmp_path, expected=expected,
+        )
+        assert (script, observed_status) == (script, status), observed
+
+
 def test_written_confirmation_section_round_trips_through_the_parser(pd, tmp_path):
     """엔진이 기입한 확인 절이 파서를 통과하고 accepted 남은 것을 닫는다."""
     spec, rounds = _accepted_ticket(pd, command="echo hi", expected="hi")

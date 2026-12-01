@@ -531,6 +531,63 @@ def test_resolved_confirmation_requires_expected_substring_in_observed(pd):
     assert caught.value.code == "malformed"
 
 
+@pytest.mark.parametrize(
+    "expected,output,group",
+    [
+        ("3 passed, 3 skipped", "....sss.  [100%]\n4 passed, 3 skipped in 0.02s", "4 passed, 3 skipped"),
+        ("3/6 tests collected (3 deselected)", "3/7 tests collected (4 deselected) in 0.01s",
+         "3/7 tests collected (4 deselected)"),
+        ("1 passed", "2 passed, 6 deselected", "2 passed"),
+        ("남은 지적 3건", "남은 지적 4건", "남은 지적 4건"),
+        ("passed", "4 passed", "passed"),
+        ("Python", "Python 3.12.3", "Python"),
+        ("a.b (c) [d]", "x a.b (c) [d] y", "a.b (c) [d]"),
+        ("1 passed", "0 passed", None),
+        ("test result: ok. 3 passed", "test result: ok. 0 passed; 0 failed", None),
+        ("3 passed, 3 skipped", "7 skipped", None),
+        ("0 failed", "10 failed", None),
+        ("138", "139", None),
+        ("100755", "100644 3b18e5 0\tpm-config.sh", None),
+        ("v1.9.0", "v1.10.0", None),
+        ("3/6 tests collected", "4/7 tests collected", None),
+        ("a.b", "axb", None),
+        ("", "anything", None),
+    ],
+    ids=(
+        "count-drift", "collected-count-drift", "reviewer-count-drift", "korean-count",
+        "word-only", "word-before-number", "regex-characters",
+        "nonzero-vs-zero", "zero-tests-ran", "word-differs", "zero-vs-ten",
+        "grep-count", "file-mode", "version", "selected-number", "escaped-dot", "empty-expected",
+    ),
+)
+def test_t1086_expected_match_judges_counts_by_zero_or_not(expected, output, group):
+    """기대값의 개수는 0 인지 아닌지만, 그 밖의 글자와 수는 글자 그대로 맞춘다."""
+    match = review_form.expected_match(expected, output)
+    if group is None:
+        assert match is None
+    else:
+        assert match is not None
+        assert match.group() == group
+
+
+def test_t1086_resolved_confirmation_with_a_count_drift_round_trips_through_the_parser(pd):
+    """엔진이 개수만 달라 resolved 로 적은 확인 기록을 판독이 받고, 낱말이 다르면 거부한다."""
+    spec, rounds = _basic_ticket(
+        pd, command="echo hi", expected="3 passed, 3 skipped", before="1 failed, 2 passed",
+    )
+    spec_ok = spec + _confirmation_block(pd, 2, [
+        _confirmation_row("F-001", "resolved", observed="rc=0\n4 passed, 3 skipped"),
+    ])
+    assert _verify_accepted(pd, spec_ok, rounds).accepted == ()
+
+    spec_bad = spec + _confirmation_block(pd, 2, [
+        _confirmation_row("F-001", "resolved", observed="rc=0\n7 skipped"),
+    ])
+    with pytest.raises(review_form.PMReviewError, match="expected가") as caught:
+        _verify_accepted(pd, spec_bad, rounds)
+    assert caught.value.code == "malformed"
+
+
 def test_machine_confirmation_closes_design_change_when_reviewer_supplied_test_contract(pd):
     r1 = _round(pd, 1, "code-reviewer", _reviewer_round_text(
         pd, [_finding("F-001", classification="design-proposal", design_change=True)],

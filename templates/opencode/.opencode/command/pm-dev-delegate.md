@@ -373,7 +373,9 @@ Agent 툴 호출:
      경계 실측·불변식·표면 상한과 developer가 실행할 필수 테스트의 대상·명령·기대값·음성 사례를
      각 티켓 자리에 기록하라(첫 줄 헤더 유지). `spec.md`·`rounds/`는 읽기 전용이다.
      검증 방법이 `command:` 인 저장소는 시험 계약이 필수다(붙일 시험이 없으면 빈 `tests` 와
-     `no_tests_reason`). 대상의 첫 토큰은 `/` 가 든 경로다(최상위 파일은 `./이름`)."
+     `no_tests_reason`). 대상의 첫 토큰은 `/` 가 든 경로다(최상위 파일은 `./이름`).
+     구현이 고치지 않고 다시 돌리기만 하는 기존 시험은 `existing: <경로>` 로 쓴다.
+     기대값 안의 개수(`3 passed` 처럼 수 뒤에 낱말이 오는 것)는 0 인지 아닌지만 맞춘다."
 ```
 
 architect도 위 `ticket prepare --cluster` 뒤 Agent를 호출하고 종료 뒤 `ticket collect --copy <run-dir>`

@@ -47,6 +47,8 @@
 - Codex 출하 명령 규칙(`.codex/rules/default.rules`)이 `./pm-config.sh manager`·`.\pm-config.cmd manager` 를 묻지 않고 샌드박스 밖에서 돌린다(받기와 사용자 자료 폴더 쓰기가 필요하다). 다른 하위 명령의 판정은 그대로다. 이미 설치한 곳은 엔진 갱신으로 들어온다. Claude Code 출하 허용 목록(`.claude/settings.json`)에 `Bash(./pm-config.sh manager)` 한 항목을 더했다.
 - 프레임워크 저장소 시험 설정: `pm-config manager` 의 받아 띄우기 시험 10개가 Windows 에서도 돈다. Windows 가짜 자산은 pip 이 콘솔 명령 `.exe` 를 만드는 꼴(pip 에 든 distlib 실행기 + `#!` 줄 + `__main__.py` zip)의 가짜 관리자 실행 파일이고 PyInstaller 빌드를 돌리지 않는다. Windows 띄우기 시험도 같은 가짜를 쓰고, 시험이 어디서 실패해도 띄운 가짜 관리자를 끝에 멈춘다.
 - 프레임워크 저장소 시험 설정: 릴리즈 라이브 시험에 세 하네스 에이전트가 pm-manager 스킬로 관리자 앱을 받아 띄우는지 보는 시험 3개(`tests/test_pm_manager_live.py`)를 더했다. 시험 홈 엔진 사본의 GitHub API 주소 한 줄만 시험 안 가짜 릴리즈 서버로 바꾸고, 출하 권한 설정(Codex workspace-write 와 출하 규칙, Claude Code 는 실제 로그인 그대로 `--setting-sources project --permission-mode dontAsk` 에 홈 settings.json 의 출하 허용 항목 하나)을 거쳐 돈다. 판정은 자료 폴더의 파일, 가짜 관리자 프로세스, 서버 요청이다. release 마커 시험 수는 28 이다.
+- 위임 돌려받기와 묶음 종결의 PM 기계 확인이 계약 기대값(설계 계약·리뷰 계약의 `expected`, 수정 라운드 확인 행)의 개수를 크기로 보지 않는다. 수 뒤에 낱말이 오는 개수(`3 passed`, `(4 deselected)`)는 0 은 0 과만, 0 이 아닌 수는 0 이 아닌 아무 수와 맞는다. 받은 리뷰 지적이 계약 대상 파일에 시험을 더하거나 빼서 개수만 달라진 마지막 수정 라운드가 더는 멈추지 않는다(전에는 terminal stop). rc 가 0 이 아닌 실행, 시험이 하나도 돌지 않은 출력(`0 passed`), 낱말이 다른 출력은 전처럼 거부한다. 그 밖의 수(`grep -c` 건수, 판 번호)는 전처럼 글자 그대로 맞춘다. 개수를 고정해야 하면 시험 안에서 단언한다.
+- 설계 계약 대상에 리뷰 계약과 같은 `existing: <경로>` 를 쓸 수 있다. 구현이 고치지 않고 다시 돌리기만 하는 기존 시험이고, 구현 라운드 돌려받기가 그 파일의 변경 대신 파일이 있는지만 본다. 경로만 쓴 대상은 전처럼 그 라운드가 그 파일을 고쳐야 한다.
 
 ### Fixed
 

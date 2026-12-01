@@ -314,6 +314,21 @@ def _target_within_tree(
     return review_contract.ContractTarget(relative.as_posix(), True)
 
 
+def _existing_test_problem(
+    target: review_contract.ContractTarget, repo_root: Path, label: str,
+) -> str | None:
+    """고치지 않고 다시 돌리는 기존 시험(`existing:`)의 파일 확인 — 트리 안이면 정규 파일이어야 한다."""
+    if not target.in_tree:
+        return None
+    try:
+        observed = (repo_root / target.path).stat()
+    except FileNotFoundError:
+        return f"{label} 파일이 없습니다: {target.path}"
+    if not stat.S_ISREG(observed.st_mode):
+        return f"{label} 정규 파일이 아닙니다: {target.path}"
+    return None
+
+
 def _fix_round(rounds: Sequence, ordinal: int) -> bool:
     """현재 developer 자리가 reviewer 뒤의 마지막 fix 자리인가."""
     return any(
@@ -435,16 +450,23 @@ def _developer_round_collect_problem(
     if not is_fix:
         for case in architect_tests:
             try:
-                target = _target_within_tree(review_contract._contract_target(
+                test_kind, target = review_contract._contract_test_requirement(
                     case.target, f"architect 필수 테스트 {case.id}.target", required=True,
-                ), repo_root)
+                )
+                target = _target_within_tree(target, repo_root)
             except delegate_errors.DelegateError as exc:
                 return str(exc)
-            if target.in_tree and target.path not in changed_paths:
+            # 더하거나 고치는 시험은 이번 diff 에 있어야 하고, 고치지 않고 다시 돌리는 기존 시험은
+            # 파일이 있으면 된다. 트리 밖 대상은 파일을 보지 않고 명령 결과만 본다.
+            if test_kind == "changed" and target.in_tree and target.path not in changed_paths:
                 return (
                     f"architect 필수 테스트 {case.id} 대상이 이 developer diff에 "
                     f"추가·수정되지 않았습니다: {target.path}"
                 )
+            if test_kind == "existing":
+                problem = _existing_test_problem(target, repo_root, f"architect 기존 시험 {case.id}")
+                if problem is not None:
+                    return problem
     for case in architect_tests:
         problem = review_command._run_required_test(case.command, case.expected, cwd=repo_root)
         if problem is not None:
@@ -469,9 +491,9 @@ def _developer_round_collect_problem(
             if finding.id in pm_owned_ids:
                 continue
             try:
-                test_kind, target = review_contract._reviewer_fix_test_requirement(
+                test_kind, target = review_contract._contract_test_requirement(
                     finding.fix_contract["test"],
-                    f"reviewer 추가 회귀 {finding.id}.test",
+                    f"reviewer 추가 회귀 {finding.id}.test", required=False,
                 )
                 target = _target_within_tree(target, repo_root)
             except delegate_errors.DelegateError as exc:
@@ -492,13 +514,10 @@ def _developer_round_collect_problem(
                     f"reviewer 수정 계약 {finding.id}의 location 에 적힌 파일 중 "
                     f"이 fix diff에 바뀐 것이 없습니다: {finding.fix_contract['location']}"
                 )
-            if test_kind == "existing" and target.in_tree:
-                try:
-                    observed = (repo_root / target.path).stat()
-                except FileNotFoundError:
-                    return f"reviewer 기존 시험 {finding.id} 파일이 없습니다: {target.path}"
-                if not stat.S_ISREG(observed.st_mode):
-                    return f"reviewer 기존 시험 {finding.id} 정규 파일이 아닙니다: {target.path}"
+            if test_kind == "existing":
+                problem = _existing_test_problem(target, repo_root, f"reviewer 기존 시험 {finding.id}")
+                if problem is not None:
+                    return problem
             problem = review_command._run_required_test(
                 finding.fix_contract["command"], finding.fix_contract["expected"],
                 cwd=repo_root,
