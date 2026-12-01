@@ -448,3 +448,36 @@ def test_the_log_keeps_errors_but_not_clients_that_hang_up(api, dist, capsys, cl
     printed = capsys.readouterr().err
     assert isinstance(failure, error), repr(failure)
     assert ("Traceback" in printed) is logged, printed
+
+
+def test_an_event_stream_cut_off_while_its_headers_are_written_still_unsubscribes(api, dist):
+    """응답 머리를 쓰다 끊긴 알림 구독도 구독을 푼다 — 남은 구독은 그 뒤 알림마다 쌓인다."""
+    server = ManagerServer(api, dist=dist)
+    handled: queue.Queue = queue.Queue()
+    handle_error = server._httpd.handle_error
+    subscribe = server.events.subscribe
+
+    def hang_up_after_subscribing() -> queue.Queue:
+        listener = subscribe()
+        client.close()                                   # 구독이 선 뒤, 응답 머리를 쓰기 전에 RST
+        return listener
+
+    def recorded(request, client_address) -> None:
+        failure = sys.exc_info()[1]
+        try:
+            handle_error(request, client_address)
+        finally:
+            handled.put(failure)                         # 구독 해제(finally)와 기록이 끝난 뒤에 알린다
+
+    server.events.subscribe = hang_up_after_subscribing
+    server._httpd.handle_error = recorded
+    server.start()
+    try:
+        client = socket.create_connection((HOST, server.port), timeout=REQUEST_TIMEOUT_SECONDS)
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))   # 닫을 때 RST
+        client.sendall(b"GET /events HTTP/1.1\r\nHost: manager\r\n\r\n")
+        failure = handled.get(timeout=HANG_UP_SECONDS)
+    finally:
+        server.stop()
+    assert isinstance(failure, ConnectionError), repr(failure)
+    assert server.events._listeners == []

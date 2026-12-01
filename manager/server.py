@@ -254,13 +254,13 @@ def _handler_class(server: ManagerServer):
 
         def _stream_events(self) -> None:
             listener = server.events.subscribe()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
             # 손님이 끊으면 쓰기가 끊긴 파이프·연결 중단·연결 재설정으로 끝난다 — 그 자체가 구독 종료다
-            # (기록은 `_HTTPServer` 가 거른다).
+            # (기록은 `_HTTPServer` 가 거른다). 응답 머리를 쓰다 끊겨도 구독을 푼다.
             try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
                 while not server.events.closed:
                     try:
                         event = listener.get(timeout=EVENT_POLL_SECONDS)
