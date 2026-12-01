@@ -813,9 +813,10 @@ def migration_lines(legacy: dict[str, str | None]) -> list[str]:
 
 
 # ── 교체 안내 (pm_import·pm_update 공용 문구) ────────────────────────────
-# 기본값 변경은 **어느 경우든 1줄**로 무조건 알린다. 구키가 아예 없는 채택자(키 미설정)는 fail-loud
-# 가 잡지 못하는 유일한 경우이고, "안 켰다" 가 "켜졌다" 로 바뀌는 것도 그 경우뿐이라 기계 통지
-# 수단이 이 한 줄밖에 없다. 재질문은 하지 않는다 — 폐지한 동의 설정을 되살리는 것이기 때문이다.
+# 위임 기본값 1줄은 구표기가 남은 conf(표기 통일 전 판에서 만든 conf) 가운데 위임 스위치를 적지 않은 것에만
+# 낸다. "안 켰다" 가 "켜졌다" 로 바뀌는 설치는 그것뿐이고, 표기 통일 뒤 판에서 만든 conf(`board.py init` 은
+# 스위치를 적지 않는다)는 처음부터 기본 허용이라 알릴 변경이 없다. 재질문은 하지 않는다 — 폐지한 동의 설정을
+# 되살리는 것이기 때문이다.
 DELEGATE_DEFAULT_CHANGE_NOTICE = (
     "위임 기본값이 허용으로 바뀝니다 — 위임을 원치 않으면 local.conf 에 "
     "`delegate.enabled=false` 를 명시하세요."
@@ -835,7 +836,8 @@ def adopter_pointer_lines() -> list[str]:
 
 
 def migration_notice(result: ConfResult) -> list[str]:
-    """이 conf 가 받아야 할 교체 안내 — 기본값 1줄 + (구표기가 있으면) 키 단위 지목.
+    """이 conf 가 받아야 할 교체 안내 — 구표기가 남은 conf 에만 낸다(없으면 빈 목록). 위임 스위치를 적지 않았으면
+    기본값 1줄이 앞에 온다.
 
     **이름만 바뀐 키는 갱신이 옮긴다**(`pm_update` 이관 단계 · `rename_updates`) — 여기서는
     무엇이 옮겨졌는지 알릴 뿐 사람에게 시키지 않는다. 이름을 바꾼 것이 갱신이기 때문이다.
@@ -843,9 +845,11 @@ def migration_notice(result: ConfResult) -> list[str]:
     사람이 정할 것은 대체 키가 없는 폐지 키뿐이다 — 값이 갈 자리가 없어 옮기는 것이 곧 값을
     버리는 것이라, 무엇을 버릴지는 기계가 정하지 않는다.
     """
-    lines = [DELEGATE_DEFAULT_CHANGE_NOTICE]
     if not result.legacy:
-        return lines
+        return []
+    switch_keys = ("delegate.enabled", *(old for old, new in LEGACY_KEY_MAP.items() if new == "delegate.enabled"))
+    lines = [] if any(str(result.values.get(key) or "").strip() for key in switch_keys) \
+        else [DELEGATE_DEFAULT_CHANGE_NOTICE]
     where = f" ({result.path})" if result.path is not None else ""
     renamed = {old: new for old, new in result.legacy.items() if new is not None}
     retired = {old: new for old, new in result.legacy.items() if new is None}

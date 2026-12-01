@@ -328,14 +328,6 @@ def _resolve_source(args, effective_dest: Path) -> tuple:
     우선순위는 명시 --from → local.conf upstream.path= → 에러이고, URL 은 로컬 캐시 checkout 으로
     해소한다. 해소된 upstream 이 디렉토리가 아니면 자동 진행하지 않는다(stale 가드). 완료 프로세스는
     이 해소를 다시 하지 않는다 — 전달 프로세스가 해소한 source 를 인계 값으로 받는다."""
-    # 교체 안내는 **어떤 분기보다 먼저** 나간다 — dry-run·read-only·해소 실패(구표기 `upstream=`
-    # 만 있는 채택자는 여기서 rc=1 로 끝난다)까지 포함해 이 실행이 무엇을 하든 채택자는 기본값
-    # 변경 1줄과 키 단위 지목을 받는다. 성공 반환 뒤에 두면 통지보다 새 기본값이 먼저 활성화된다.
-    # 예외는 기계 판독 모드뿐이다(`--changes --count-only`/`--log` 의 stdout 은 값 하나라
-    # 안내를 실으면 파싱이 깨진다) — 그 두 모드는 파일을 배달하지 않는 조회면이다.
-    if not (getattr(args, "count_only", False) or getattr(args, "log", False)):
-        retired_paths.print_conf_migration_notice(effective_dest)
-
     # ── upstream(source) 해소 — 순서: 명시 --from local.conf upstream.path= 에러.
     #    침묵 대체 동작 없음. stale(부재/비-디렉토리) 경로는 자동 진행하지 않고 명확한 에러로 멈춘다.
     if args.source:
@@ -396,6 +388,10 @@ def _resolve_dest_source(home, args) -> tuple:
     rc, dest_root = _resolve_dest(home, args)
     if rc:
         return rc, None, None
+    # 교체 안내 — 예외는 기계 판독 모드뿐이다(`--changes --count-only`/`--log` 의 stdout 은 값 하나라 안내를
+    #   실으면 파싱이 깨진다). 갱신 본 실행은 키 이름을 옮기기 전에 `update_cmd` 가 낸다.
+    if not (getattr(args, "count_only", False) or getattr(args, "log", False)):
+        retired_paths.print_conf_migration_notice(dest_root if dest_root is not None else home.root)
     rc, source_root = _resolve_source(args, dest_root if dest_root is not None else home.root)
     if rc:
         return rc, None, None

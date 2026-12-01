@@ -6355,6 +6355,7 @@ def test_new_install_lays_no_file_when_the_model_limit_lookup_fails(tmp_path):
 
     assert stopped.returncode == 1, stopped.stdout[-2000:] + stopped.stderr[-2000:]
     assert "Claude Code 모델 한도를 확인하지 못했습니다" in stopped.stderr, stopped.stderr[-2000:]
+    assert stopped.stdout == "", "조회 실패는 계획 출력 앞에서 판정한다: " + stopped.stdout[:400]
     assert sorted(path.name for path in dest.iterdir()) == []
 
     again = subprocess.run(argv, env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}),

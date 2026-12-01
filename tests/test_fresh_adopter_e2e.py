@@ -2168,3 +2168,56 @@ def test_t1082_explicit_harness_missing_on_path_stops_with_one_line(
     assert captured.err == (
         "오류: --harness 로 고른 codex 의 실행 파일이 PATH 에 없습니다. 설치하거나 PATH 에 넣은 뒤 "
         "다시 실행하거나, --harness 를 생략해 PATH 에 있는 하네스(claude)만 설치하십시오.\n")
+
+
+T1084_SKIP_LINE = (
+    "사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): opencode, codex. "
+    "실행 파일을 설치한 뒤 `pm_config.py apply` 를 다시 실행하십시오.")
+
+
+def test_t1084_into_reinstall_skips_harnesses_missing_on_path(pm_import, tmp_path, monkeypatch, capsys):
+    """세 하네스로 깐 PM 홈을 claude 만 있는 PC 에서 `--into` 로 다시 깔아도 멈추지 않는다 — codex·opencode 의 설정
+    파일은 바이트 그대로이고 이 PC 의 압축 한도 기록에는 claude 만 있으며 건너뜀 한 줄이 표준 오류에 있다."""
+    dest = tmp_path / "t1084-three"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "T1084", "--harness", "all", "--fill", "manual"]) == 0
+    before = {relpath: (dest / relpath).read_bytes() for relpath in (".codex/config.toml", ".opencode/opencode.jsonc")}
+    _t1082_on_path(monkeypatch, "claude")
+    capsys.readouterr()
+
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--name", "T1084", "--fill", "manual"])
+
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err[-2000:]
+    assert captured.out.splitlines()[0] == (
+        "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.")
+    assert T1084_SKIP_LINE + "\n" in captured.err
+    assert {relpath: (dest / relpath).read_bytes() for relpath in before} == before
+    record = json.loads((dest / ".project_manager" / ".local" / "ctx-budget.json").read_text(encoding="utf-8"))
+    assert set(record["harnesses"]) == {"claude"}
+
+
+def test_t1084_into_without_harness_keeps_the_homes_other_harnesses_for_the_next_update(
+        pm_import, tmp_path, monkeypatch, capsys):
+    """claude 만 있는 PC 의 `--into`(하네스 생략)는 이 홈에 깔린 opencode·codex 의 engine.manifest 판 절을 지우지 않는다 —
+    다음 pm-update 의 계획이 두 하네스 어댑터를 담고 미등재 판 경고가 없다."""
+    from pm_engine.app import update_manifest
+    dest = tmp_path / "t1084-keep"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "T1084", "--harness", "all", "--fill", "manual"]) == 0
+    manifest = dest / ".project_manager" / "engine.manifest"
+    before = manifest.read_bytes()
+    _t1082_on_path(monkeypatch, "claude")
+    capsys.readouterr()
+
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--name", "T1084", "--fill", "manual"])
+
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err[-2000:]
+    assert (
+        "  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(PATH 에 실행 파일이 없어 이번에 다시 깔지 않음 "
+        "· 다음 pm-update 가 어댑터를 갱신).") in captured.out.splitlines()
+    assert manifest.read_bytes() == before
+    shipped = update_manifest.shipped_manifest(dest, pm_import.REPO)
+    assert shipped["frozen"] == []
+    assert {".codex/agents", ".opencode/agents"} <= {str(entry) for entry in shipped["entries"]}

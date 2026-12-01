@@ -1441,6 +1441,7 @@ def test_declared_manifest_warns_on_undeclared_variant_tree_without_promoting(
     assert "(1/1: .second/a)" in err
     assert "`add-harness second`는 그 하네스 어댑터만 등재한다" in err
     assert "<manager>/pm-import.sh --into <project> --harness all --dry-run" in err
+    assert "`--harness all` 은 등록 하네스 모두의 실행 파일이 PATH 에 있는 PC 에서만 실행된다" in err
     assert "cd <project> && ./pm-update.sh" in err
 
 

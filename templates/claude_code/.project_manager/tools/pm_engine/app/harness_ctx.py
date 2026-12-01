@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from pm_engine.app import import_fill
 from pm_engine.domain import conf_schema
 from pm_engine.domain import install_rules
 from pm_engine.domain import jsonc
@@ -240,7 +241,9 @@ def plan_harness_ctx(dest_root: Path, values, laid_down) -> HarnessCtxPlan:
 
     `values` 는 반영할 때의 local.conf 값(갱신은 옮길 이름을 옮긴 값), `laid_down` 은 이번 실행이 까는 설정 파일
     relpath → 원본 경로다. 값 공급을 잃는 옛 키가 남아 있으면 조회하지 않고 그 키만 담은 계획을 돌려준다(반영은
-    건너뛴다). 걸리면 `HarnessCtxError` 이고 어떤 파일도 쓰지 않았다. 쓰기는 호출부가 local.conf 쓰기 락 안에서
+    건너뛴다). 설정 파일이 있어도 이 PC 의 PATH 에 실행 파일이 없는 하네스(`import_fill.installed_harnesses`)는
+    조회·계산에서 빼고 `notices` 에 한 줄로 남긴다(값 검사는 설정 파일이 있는 하네스 전부에 한다). 걸리면
+    `HarnessCtxError` 이고 어떤 파일도 쓰지 않았다. 쓰기는 호출부가 local.conf 쓰기 락 안에서
     `apply_harness_ctx` 로 한다."""
     remaining = conf_schema.blocking_legacy(conf_schema.legacy_keys(values))
     if remaining:
@@ -319,8 +322,18 @@ def _harness_ctx_plan(dest_root: Path, values, opencode_config_dir: Path, laid_d
     설정 파일은 `laid_down`(relpath → 이번 실행이 깔 원본)에 있으면 그 원본을, 없으면 대상의 파일을 읽는다. 모델
     한도 조회는 대상 폴더에서 한다. 바뀔 파일이 있으면 어댑터 설정 기록 schema 도 여기서 확인한다."""
     sources = {relpath: Path(laid_down.get(relpath, dest_root / relpath)) for relpath in HARNESS_CTX_FILES.values()}
-    present = frozenset(harness for harness, relpath in HARNESS_CTX_FILES.items() if sources[relpath].is_file())
-    validate_harness_ctx(values, present)
+    configured = frozenset(harness for harness, relpath in HARNESS_CTX_FILES.items() if sources[relpath].is_file())
+    validate_harness_ctx(values, configured)
+    # 모델 한도는 그 하네스 CLI 로만 잰다 — 이 PC 의 PATH 에 실행 파일이 없는 하네스는 조회·계산·쓰기에서 빼고
+    #   한 줄로 알린다(그 하네스의 설정 파일과 기록 항목은 이 실행이 만들지 않는다).
+    installed = import_fill.installed_harnesses()
+    present = configured & frozenset(installed)
+    skipped = [harness for harness in install_rules.REGISTERED_HARNESSES
+               if harness in configured and harness not in installed]
+    notices: list[str] = []
+    if skipped:
+        notices.append(f"사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): {', '.join(skipped)}. "
+                       f"실행 파일을 설치한 뒤 {conf_schema._CTX_RERUN}.")
 
     texts = {relpath: _harness_ctx_read_text(sources[relpath], relpath)
              for harness, relpath in HARNESS_CTX_FILES.items() if harness in present}
@@ -335,7 +348,6 @@ def _harness_ctx_plan(dest_root: Path, values, opencode_config_dir: Path, laid_d
             global_documents = _opencode_global_documents(opencode_config_dir)
             models = _opencode_target_models(documents[relpath], relpath, global_documents)
     entries: dict[str, dict] = {}
-    notices: list[str] = []
     for harness, relpath in HARNESS_CTX_FILES.items():
         if harness not in present:
             continue
@@ -629,8 +641,8 @@ def _ctx_codex_capacity(root, documents, models) -> list:
     try:
         raw = fs.read_bytes_shared(cache)
     except FileNotFoundError as exc:
-        raise ValueError(f"Codex 가 모델 목록을 받지 못했습니다({cache} 없음). `codex login` 으로 로그인한 뒤 "
-                         "다시 실행하십시오") from exc
+        raise ValueError(f"Codex 가 모델 목록을 받지 못했습니다({cache} 없음). 로그인하지 않았으면 `codex login` 으로 "
+                         "로그인하고, 로그인했으면 네트워크를 쓸 수 있는 곳(샌드박스 밖)에서 다시 실행하십시오") from exc
     document = json.loads(raw.decode("utf-8"))
     listed = document.get("models") if isinstance(document, dict) else None
     rows = [row for row in listed if isinstance(row, dict) and row.get("slug") == model] if isinstance(listed, list) else []

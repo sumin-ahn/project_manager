@@ -48,6 +48,7 @@ from pm_engine.infra import conf_store
 from pm_engine.infra import fs
 from pm_engine.app import adapter_report
 from pm_engine.app import harness_ctx
+from pm_engine.app import import_fill
 from pm_engine.infra import adapter_baseline
 from pm_engine.infra import adapter_documents
 from pm_engine.app import conf_apply
@@ -689,10 +690,12 @@ def install_ctx_record(root, values=None, harness="claude", capacity=2000000, mo
                         ignore=shutil.ignore_patterns("__pycache__"))
     if values:
         install_conf._write_conf_keys(conf, dict(values))
-    # 고정 모델 한도는 이 적용 구간에만 건다(끝나면 원래 조회 함수로 돌아간다).
+    # 고정 모델 한도와 실행 파일 있음은 이 적용 구간에만 건다(끝나면 원래 함수로 돌아간다). 반영은 PATH 에 실행
+    #   파일이 없는 하네스를 건너뛰므로(T-1084) 시험 PC 의 CLI 유무와 무관하게 기록을 만든다.
     with pytest.MonkeyPatch.context() as patch:
         for name, override in known_ctx_overrides(capacity=capacity, context=3000000, model=model).items():
             patch.setattr(harness_ctx, name, override)
+        patch.setattr(import_fill, "_harness_binary_available", lambda name: True)
         _apply(root, root / "global")
     return SHIPPED_MODEL if harness == "opencode" else model
 
@@ -1540,5 +1543,82 @@ def test_t1082_codex_without_model_cache_names_codex_login(local_conf, tmp_path,
     before = _t0943_watched(root)
     with pytest.raises(harness_ctx.HarnessCtxError) as caught:
         _apply(root, _global_dir(tmp_path))
-    assert "`codex login` 으로 로그인한 뒤 다시 실행하십시오" in str(caught.value)
+    assert ("로그인하지 않았으면 `codex login` 으로 로그인하고, 로그인했으면 네트워크를 쓸 수 있는 곳(샌드박스 밖)에서 "
+            "다시 실행하십시오") in str(caught.value)
     assert _t0943_watched(root) == before
+
+
+# ── T-1084 이 PC 의 PATH 에 실행 파일이 없는 하네스 ─────────────────────────────────
+T1084_SKIP_LINE = (
+    "사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): opencode, codex. "
+    "실행 파일을 설치한 뒤 `pm_config.py apply` 를 다시 실행하십시오.")
+
+
+def _t1084_only_claude_on_path(tmp_path: Path, monkeypatch) -> None:
+    """PATH 를 가짜 claude 하나만 있는 폴더로 바꾼다(codex·opencode 실행 파일 없음)."""
+    folder = tmp_path / "only-claude"
+    folder.mkdir()
+    command = folder / ("claude.exe" if os.name == "nt" else "claude")
+    command.write_text("#!/bin/sh\nexit 91\n", encoding="utf-8")
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+
+
+def test_t1084_update_skips_a_harness_whose_cli_is_not_on_path(local_conf, tmp_path, monkeypatch, capsys):
+    """설정 파일이 셋인 PM 홈을 PATH 에 claude 만 있는 PC 에서 갱신해도 멈추지 않는다 — codex·opencode 는 묻지 않고
+    그 설정 파일을 그대로 두며 한 줄로 알린다. 조회는 실제 함수이고 교체 지점(`_ctx_native_protocol`)도 실제 함수의
+    첫 줄과 같이 `contract.resolve_executable` 로 실행 파일을 찾는다."""
+    _use_real_ctx_queries(monkeypatch)
+    calls = []
+    claude_protocol = _t0943_claude_protocol(calls)
+
+    def protocol(command, root, requests):
+        contract.resolve_executable(command[0], None)
+        return claude_protocol(command, root, requests)
+
+    monkeypatch.setattr(harness_ctx, "_ctx_native_protocol", protocol)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    _t1084_only_claude_on_path(tmp_path, monkeypatch)
+    root = _project(tmp_path, conf=T0943_CONF)
+    before = _t0943_watched(root)
+    capsys.readouterr()
+
+    assert update_adapters.apply_harness_ctx_limits(
+        root, update_adapters.plan_harness_ctx_limits(root), write=True) is True
+
+    assert capsys.readouterr().err == T1084_SKIP_LINE + "\n"
+    assert calls == ["auto", "597000"]
+    for relpath in (".codex/config.toml", ".opencode/opencode.jsonc"):
+        assert (root / relpath).read_bytes() == before[root / relpath], relpath
+    record = json.loads((root / local_conf.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))
+    assert set(record["harnesses"]) == {"claude"}
+
+
+def test_t1084_skipped_harness_is_applied_once_its_cli_is_on_path(local_conf, tmp_path, monkeypatch, capsys):
+    """건너뛴 하네스는 실행 파일이 PATH 에 생긴 뒤의 다음 반영이 따라잡는다 — 건너뜀을 어디에도 적어 두지 않는다."""
+    root = _project(tmp_path, conf=T0943_CONF)
+    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda harness: harness == "claude")
+    _apply(root, _global_dir(tmp_path))
+    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda harness: True)
+    capsys.readouterr()
+
+    lines = _apply(root, _global_dir(tmp_path))
+
+    assert "사용 한도를 반영하지 않은 하네스" not in capsys.readouterr().err
+    assert ".codex/config.toml model_auto_compact_token_limit 180000 → 188000" in lines
+    record = json.loads((root / local_conf.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))
+    assert set(record["harnesses"]) == {"claude", "codex", "opencode"}
+
+
+def test_t1084_ctx_record_helper_does_not_need_the_pcs_cli(tmp_path, monkeypatch):
+    """`install_ctx_record` 는 시험 PC 의 PATH 에 하네스 CLI 가 없어도 기록을 만든다 — 훅·상태줄·구동기 시험이 이
+    도우미로 기록을 깔고, 반영은 PATH 에 실행 파일이 없는 하네스를 건너뛴다(T-1084)."""
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    root = tmp_path / "runtime"
+
+    install_ctx_record(root)
+
+    record = json.loads((root / conf_store.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))
+    assert set(record["harnesses"]) == {"claude"}

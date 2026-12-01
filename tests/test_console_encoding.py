@@ -744,3 +744,27 @@ def test_malformed_inherited_capture_encoding_fails_at_startup(console_encoding,
     monkeypatch.setenv("PM_CONSOLE_CAPTURE_ENCODING", "50:bogus")
     with pytest.raises(LookupError, match="bogus"):
         configure(50)
+
+
+def test_t1084_closed_stdout_pipe_keeps_the_exit_code():
+    """읽는 쪽이 첫 줄만 읽고 파이프를 닫아도(`| head -1`) 진입 파일은 BrokenPipeError 없이 rc 0 으로 끝난다.
+
+    자식은 첫 줄을 낸 뒤 쉬었다가 둘째 줄을 낸다. 표준 출력을 줄마다 내보내면 둘째 줄이 닫힌 파이프에 바로 써져
+    rc 와 표준 오류가 바뀐다. Windows 는 줄 끝이 `\\r\\n` 이라 줄 끝을 떼고 비교한다."""
+    import subprocess
+    import sys
+    script = "\n".join((
+        "import sys, time",
+        f"sys.path.insert(0, {str(TOOLS)!r})",
+        "from pm_engine.infra import console",
+        "console.configure_console_utf8()",
+        "print('line 1')", "time.sleep(1)", "print('line 2')"))
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL, env=env)
+    assert child.stdout.readline().rstrip(b"\r\n") == b"line 1"
+    child.stdout.close()
+    err = child.stderr.read()
+    child.stderr.close()
+    assert child.wait(timeout=30) == 0, err.decode("utf-8", "replace")
+    assert b"BrokenPipeError" not in err

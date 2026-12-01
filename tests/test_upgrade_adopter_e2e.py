@@ -1153,7 +1153,7 @@ def test_upgrade_adopter_legacy_conf_is_guided_then_replaced_then_checks_run(tmp
     #     **안내는 나간다**(쓰는 실행은 갱신 시작 때 키 이름을 먼저 옮긴다).
     unresolved = _raw_pm_update(dest, "--dry-run")
     assert unresolved.returncode == 1, unresolved.stdout
-    assert "위임 기본값이 허용으로 바뀝니다" in unresolved.stdout
+    assert "위임 기본값이 허용으로 바뀝니다" not in unresolved.stdout   # 스위치를 옛 표기로 적었다
     assert "`upstream` → `upstream.path`" in unresolved.stdout
     assert "`delegate_enabled` → `delegate.enabled`" in unresolved.stdout
     # 이름이 바뀐 키는 갱신이 옮긴다 — 안내는 그 사실을 알리고, 사람에게 남기는 것은
@@ -1167,7 +1167,7 @@ def test_upgrade_adopter_legacy_conf_is_guided_then_replaced_then_checks_run(tmp
     before = conf.read_text(encoding="utf-8")
     planned = _raw_pm_update(dest, "--from", str(REPO), "--dry-run")
     assert planned.returncode == 0, planned.stderr
-    assert "위임 기본값이 허용으로 바뀝니다" in planned.stdout
+    assert "위임 기본값이 허용으로 바뀝니다" not in planned.stdout
     assert "`regression_min_collected` → 제거(대체 키 없음)" in planned.stdout
     assert conf.read_text(encoding="utf-8") == before, "dry-run 이 채택자 conf 를 고쳤다"
 
@@ -1175,7 +1175,7 @@ def test_upgrade_adopter_legacy_conf_is_guided_then_replaced_then_checks_run(tmp
     stale = _make_engine_file_stale(dest)
     run1 = _raw_pm_update(dest, "--from", str(REPO))
     assert run1.returncode == 0, run1.stderr
-    assert "파일 동기화" in run1.stdout and "위임 기본값이 허용으로 바뀝니다" in run1.stdout
+    assert "파일 동기화" in run1.stdout and "위임 기본값이 허용으로 바뀝니다" not in run1.stdout
     assert stale.read_bytes() == (REPO / ".project_manager/tools/domain.py").read_bytes()
     # 이름이 바뀐 키는 이 실행이 **옮긴다** — 지목하고 끝나지 않는다.
     assert "`ctx_window_tokens_claude` → `harness.claude.ctx_window_tokens`" in run1.stdout
@@ -1187,7 +1187,7 @@ def test_upgrade_adopter_legacy_conf_is_guided_then_replaced_then_checks_run(tmp
     run2 = _raw_pm_update(dest, "--from", str(REPO))
     assert run2.returncode == 0, run2.stderr
     assert "최신 — 변경 없음." in run2.stdout
-    assert "위임 기본값이 허용으로 바뀝니다" in run2.stdout
+    assert "위임 기본값이 허용으로 바뀝니다" not in run2.stdout
     # 옮긴 뒤엔 그 키를 다시 지목하지 않는다(멱등) — 남는 지목은 대체 없는 폐지 키뿐이다.
     assert "`ctx_window_tokens_claude`" not in run2.stdout
     assert "`regression_min_collected` → 제거(대체 키 없음)" in run2.stdout
@@ -1635,3 +1635,24 @@ def _t0951_pm_update(home: Path, source: Path) -> subprocess.CompletedProcess:
 def _stub_install_model_listing(monkeypatch):
     """공유 package의 조회 대역을 테스트마다 복원한다."""
     monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+
+
+def test_t1084_update_tells_an_old_conf_without_the_switch_before_renaming_its_keys(tmp_path):
+    """표기 통일 전 conf(옛 이름만 남음) 가운데 위임 스위치를 적지 않은 채택자는 키 이름을 옮기는 실제 갱신에서
+    위임 기본값 1줄을 받는다(안내는 이름 이동 앞이다). 옮긴 뒤의 갱신에는 교체 안내가 없다."""
+    dest = tmp_path / "old-conf-no-switch"
+    assert import_cmd.main(pm_paths.home_at(_PM_IMPORT.REPO), [
+        "--new", str(dest), "--harness", "claude", "--name", _ADOPTER_NAME, "--fill", "manual"]) == 0
+    _prime_engine_to_canonical(dest)
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(f"upstream.path={REPO}\n" + _OPERATIONAL_CONF + "ctx_window_tokens_claude=543210\n",
+                    encoding="utf-8")
+
+    first = _raw_pm_update(dest, "--from", str(REPO))
+    assert first.returncode == 0, first.stderr
+    assert "위임 기본값이 허용으로 바뀝니다" in first.stdout
+    assert _parse_conf(conf)["harness.claude.ctx_window_tokens"] == "543210"
+
+    second = _raw_pm_update(dest, "--from", str(REPO))
+    assert second.returncode == 0, second.stderr
+    assert "위임 기본값이 허용으로 바뀝니다" not in second.stdout

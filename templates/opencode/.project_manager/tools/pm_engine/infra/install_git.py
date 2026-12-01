@@ -85,7 +85,7 @@ def git_safe_relpaths(
 
     구현: `git rev-parse --is-inside-work-tree`(work tree 판별) → `ls-files -z`(추적 집합)
     − `status --porcelain -z`(dirty·untracked). 차집합 = 추적&미변경. git_runner 주입으로
-    테스트 결정적(`shutil.which("opencode")`·`_real_models_runner` 와 같은 교체 지점 방식).
+    테스트 결정적(`_real_models_runner` 와 같은 교체 지점 방식).
 
     ⚠️ 경로 기준 정규화: `git -C <dest> ls-files` 는 **cwd(=dest_root) 상대**,
     `status --porcelain` 은 **repo-root 상대** 경로를 낸다. dest_root 가 repo 루트가 아닌 *하위

@@ -598,5 +598,7 @@ def test_add_harness_changes_nothing_when_the_model_limit_lookup_fails(pm_import
 
     assert add_harness.add_harness_cli(ENGINE_HOME, dest, "codex", dry_run=False) == 1
 
-    assert "Codex 모델 한도를 확인하지 못했습니다" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "Codex 모델 한도를 확인하지 못했습니다" in captured.err
+    assert "[pm_import add-harness]" not in captured.out, "조회 실패는 계획 출력 앞에서 판정한다"
     assert tree_snapshot(dest) == before
