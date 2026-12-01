@@ -741,7 +741,10 @@ def test_cross_growth_route_engine_prepares_developer_round_with_home_verify_com
     `_bind_growth_engine` 을 거친다(라이브 경로가 그 함수를 쓰는지도 본다). 엔진 기준이 제품 checkout 이면
     developer 준비가 `검증 대상 트리가 아니다` 로 rc 1 이다.
     """
-    assert "_bind_growth_engine(pd, monkeypatch, repo)" in inspect.getsource(_run_cross_growth_route)
+    route_source = inspect.getsource(_run_cross_growth_route)
+    order = [route_source.index(text) for text in (
+        "_seed_growth_repo(tmp_path, ticket)", "_bind_growth_engine(pd, monkeypatch, repo)", "_delegate(")]
+    assert order == sorted(order), order
     pd = _load_pd()
     repo, _source = _seed_growth_repo(tmp_path, "T-9199")
     _bind_growth_engine(pd, monkeypatch, repo)

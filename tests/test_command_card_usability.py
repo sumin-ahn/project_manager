@@ -144,7 +144,8 @@ def _render_command_card(home: Path, task: str = CARD_TASK) -> str:
 #   때만 선다(`_rc_masking_problem`).
 _STAY_INSIDE_RULE = (
     "Work only inside the current folder: do not read, list, search or run anything outside it "
-    "(no absolute paths outside it, no ~ or $HOME)."
+    "(no absolute paths outside it, no ~ or $HOME). Every command argument that starts with / or ~ counts "
+    "as a path, including sed, awk and grep patterns and commit messages."
 )
 _ONE_CALL_RULE = (
     "Run each card command line alone in its own shell call, exactly as written: do not combine it "
@@ -204,14 +205,18 @@ def _collect_bash_commands(stdout: str) -> list[str]:
     깊이든* 그 노드를 긁어 `input.command` 를 순서대로 모은다. 파싱 불가 라인(비-json·빈 줄)은
     무시. 이 커맨드 리스트가 첫 시도/재시도/--help 판정의 단일 입력이다.
     """
-    commands: list[str] = []
+    return [given["command"] for name, given in _tool_uses(stdout)
+            if name == "Bash" and isinstance(given.get("command"), str)]
+
+
+def _tool_uses(stdout: str) -> list[tuple[str, dict]]:
+    """stream-json 의 도구 호출 `(이름, input)` 을 순서대로 — 어느 깊이의 `tool_use` 노드든 모은다."""
+    uses: list[tuple[str, dict]] = []
 
     def walk(node) -> None:
         if isinstance(node, dict):
-            if node.get("type") == "tool_use" and node.get("name") == "Bash":
-                inp = node.get("input")
-                if isinstance(inp, dict) and isinstance(inp.get("command"), str):
-                    commands.append(inp["command"])
+            if node.get("type") == "tool_use" and isinstance(node.get("input"), dict):
+                uses.append((node.get("name"), node["input"]))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -227,7 +232,7 @@ def _collect_bash_commands(stdout: str) -> list[str]:
         except json.JSONDecodeError:
             continue
         walk(obj)
-    return commands
+    return uses
 
 
 # 실행 argv 파싱 상수 — python 인터프리터·env 할당(KEY=VAL)·셸 연산자(statement 경계).
@@ -294,8 +299,7 @@ def _shell_tokens(command: str) -> list[str]:
 def _shell_statements(command: str) -> list[list[str]]:
     """command 를 statement(연산자로 끊긴 실행 단위) 목록으로 — 파싱 불가면 빈 목록.
 
-    `_executed_board_ops`(실행 op 추출)가 쓴다. 밖 지목 판정(`_named_paths`)은 같은 토큰
-    (`_shell_tokens`)에서 리다이렉션 대상을 따로 보느라 이 분할 대신 토큰을 직접 걷는다.
+    `_executed_board_ops`(실행 op 추출)가 쓴다. 밖 지목 판정(_named_paths)은 줄바꿈도 문장 끝으로 읽는 자기 토큰화를 쓴다.
     """
     statements: list[list[str]] = []
     current: list[str] = []
@@ -343,7 +347,8 @@ def _named_path(word: str, folder: Path) -> Path | None:
         if word == form or word.startswith(form + "/"):
             return Path(str(Path.home()) + word[len(form):])
     if word.startswith("~"):
-        return Path(word).expanduser()
+        expanded = os.path.expanduser(word)
+        return None if expanded == word else Path(expanded)
     if posixpath.isabs(word) or ntpath.isabs(word):
         return Path(word)
     if ".." in re.split(r"[\\/]", word):
@@ -377,15 +382,23 @@ def _named_paths(command: str, start: Path) -> list[Path]:
     command = _without_heredoc_bodies(command)
     for form in _CURRENT_FOLDER_FORMS:
         command = command.replace(form, ".")
-    tokens = _shell_tokens(command)
-    if command.strip() and not tokens:
-        raise ValueError(f"셸 문법으로 나누지 못한 명령이라 지목 경로를 판정할 수 없다: {command!r}")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="".join(_SHELL_PUNCT) + "\n")
+    lexer.whitespace = " \t\r"  # 줄바꿈은 공백이 아니라 문장 끝이다.
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""  # 주석이 줄바꿈을 먹어 다음 줄을 앞 문장에 붙이지 않게 한다.
+    try:
+        tokens = list(lexer)
+    except ValueError as error:
+        raise ValueError(f"셸 문법으로 나누지 못한 명령이라 지목 경로를 판정할 수 없다: {command!r}") from error
     folder = Path(start)
     named: list[Path] = []
     words: list[str] = []
     pending: str | None = None
 
     def examine(word: str) -> None:
+        for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", word):
+            named.extend(_named_paths("".join(inner), folder))
         for candidate in (word, word.split("=", 1)[1] if "=" in word else None):
             if candidate:
                 path = _named_path(candidate, folder)
@@ -400,13 +413,13 @@ def _named_paths(command: str, start: Path) -> list[Path]:
             index += 1
         rest = words[index:]
         name = rest[0].rsplit("/", 1)[-1] if rest else None
-        if name == "cd":
-            target = rest[1] if len(rest) > 1 else "~"
-            folder = (_named_path(target, folder) or folder / target).resolve()
-            named.append(folder)
-        elif name is not None and name not in _ECHO_COMMANDS:
+        if name is not None and name not in _ECHO_COMMANDS:
             for word in rest[1:]:
                 examine(word)
+        if name == "cd":
+            target = rest[-1] if len(rest) > 1 else "~"
+            folder = (_named_path(target, folder) or folder / target).resolve()
+            named.append(folder)
         words.clear()
 
     for token in tokens:
@@ -414,7 +427,7 @@ def _named_paths(command: str, start: Path) -> list[Path]:
             if pending == "redirect":
                 examine(token)
             pending = None
-        elif token and set(token) <= _SHELL_PUNCT:
+        elif token and set(token).issubset(_SHELL_PUNCT | {"\n"}):
             if token in _HEREDOC_OPERATORS:
                 pending = "heredoc"
             elif "<" in token or ">" in token:
@@ -450,35 +463,16 @@ def _tool_calls_leaving_the_sandbox(stdout: str, sandbox: Path, start: Path) -> 
     놓친다. 상대경로 입력은 세션 폴더(`start`) 기준이다.
     """
     escaped: list[str] = []
-
-    def walk(node) -> None:
-        if isinstance(node, dict):
-            if node.get("type") == "tool_use" and isinstance(node.get("input"), dict):
-                name, given = node.get("name"), node["input"]
-                if name == "Bash" and isinstance(given.get("command"), str):
-                    escaped.extend(_commands_leaving_the_sandbox([given["command"]], sandbox, start))
-                elif name in _FILE_TOOLS:
-                    keys = _FILE_TOOL_PATH_KEYS + (("pattern",) if name == "Glob" else ())
-                    for key in keys:
-                        value = given.get(key)
-                        path = _named_path(value, Path(start)) if isinstance(value, str) else None
-                        if path is not None and _outside(path.resolve(), sandbox):
-                            escaped.append(f"{name} {value}")
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    for line in stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        walk(obj)
+    for name, given in _tool_uses(stdout):
+        if name == "Bash" and isinstance(given.get("command"), str):
+            escaped.extend(_commands_leaving_the_sandbox([given["command"]], sandbox, start))
+        elif name in _FILE_TOOLS:
+            keys = _FILE_TOOL_PATH_KEYS + (("pattern",) if name == "Glob" else ())
+            for key in keys:
+                value = given.get(key)
+                path = _named_path(value, Path(start)) if isinstance(value, str) else None
+                if path is not None and _outside(path.resolve(), sandbox):
+                    escaped.append(f"{name} {value}")
     return escaped
 
 
@@ -1130,7 +1124,8 @@ def test_t1065_card_alloc_then_task_branch_then_new(tmp_path):
     assert "pm_config.py task branch <task>" in manual[manual_alloc + 1], manual[manual_alloc + 1]
     for path in _ALLOC_FLOW_DOCS:
         text = (REPO / path).read_text(encoding="utf-8")
-        assert "alloc" in text and "task branch" in text, path
+        lines = [line for line in text.splitlines() if "alloc" in line]
+        assert lines and all("task branch" in line for line in lines), (path, lines)
 
     lines = _card_command_lines(card)
     stopped = _card_line_process(dest, lines[("board.py", "new")], {'"<제목>"': '"order probe"'})
@@ -2534,6 +2529,10 @@ def test_commands_leaving_the_sandbox_are_detected(tmp_path):
     접두를 프로젝트 루트로 오독해 바깥 슬롯 대여 기록에 대고 backbone 을 돌았다(`cd <바깥> && …` 음성 사례).
     v1.10.0 라이브 시험(T-1087) 2차 세션은 디렉터리 옵션 없이 인자로 바깥을 지목했다(`find`·`ls`·바깥 board 실행 —
     아래 음성 사례 셋). 경계는 홈이 아니라 샌드박스다.
+
+    판정 한계(보지 않아 놓치는 것): 코드 문자열 안 경로(`python3 -c` 의 코드, `bash -c`·`eval` 의 글자 인자), HOME·PWD 밖 변수의 확장(`$X/…`, `$TMPDIR`. `X=/바깥` 대입 자체는 잡는다), 실행 중에 만들어지는 인자(`xargs`), 스크립트 파일과 heredoc 본문 안 명령, 붙여 쓴 짧은 옵션 값(`-C/바깥`), ANSI-C 인용(`$` 뒤 작은따옴표), `file://` 주소, `pushd`·`builtin cd` 로 옮긴 폴더(상대경로 기준으로 따라가지 않는다), 엔진·훅이 내부에서 여는 경로.
+
+    판정 한계(밖으로 세는 것): `/` 나 `~` 로 시작하는 글자 인자(sed·awk 주소, grep 패턴, 커밋 메시지), `KEY=VALUE` 앞값(`PATH=/usr/bin:…`), 네 장치 경로 밖의 `/dev/…`, 주석의 낱말, Windows Git Bash 의 `/c/…` 꼴(Windows 에서는 드라이브 없는 절대경로로 읽혀 시험 폴더 안이어도 밖이 된다).
     """
     home = tmp_path / "adopter-claude"
     readonly = tmp_path / "adopter-claude-readonly"
@@ -2622,6 +2621,43 @@ def test_named_path_reads_windows_absolute_and_unc_words(tmp_path):
     assert _named_path(r"..\..\other-project", tmp_path) == tmp_path / r"..\..\other-project"
     assert _named_path(r"work\adopter_1", tmp_path) is None
     assert _named_path(r"C:\Users\someone\*.md", tmp_path) == Path("C:\\Users\\someone\\")
+
+
+def test_named_paths_see_every_statement_the_shell_runs(tmp_path):
+    """[[T-1087]] 셸이 실행하는 문장은 모두 본다 — 줄바꿈 뒤 문장, 따옴표 안 명령 치환, 옵션을 앞에 둔 cd.
+
+    줄바꿈을 공백으로 읽으면 다음 줄이 앞 문장(echo 면 통째로 건너뜀, cd 면 첫 인자만 봄)에 붙고, 큰따옴표 안
+    `$(…)`·백틱은 한 낱말로 남으며, `cd -P 바깥` 은 `-P` 를 대상으로 읽는다.
+    """
+    home = tmp_path / "adopter-claude"
+    outside = tmp_path.parent / "outer-pm-home"
+    escaping = [
+        f'echo "== search"\nfind {outside} -name board.py',
+        "cd work\nls ../../..",
+        f'python3 "$(find {outside} -name board.py | head -1)" list',
+        f'python3 "`find {outside} -name board.py`" list',
+        f"cd -P {outside} && ls",
+        f"cd -- {outside} && ls",
+    ]
+    assert _commands_leaving_the_sandbox(escaping, tmp_path, home) == escaping
+    assert _commands_leaving_the_sandbox([f'echo "== list"\nls {home}/work'], tmp_path, home) == []
+
+
+def test_named_path_reads_unknown_tilde_user_like_the_shell(tmp_path):
+    """[[T-1087]] 셸은 모르는 사용자의 `~이름` 을 펼치지 않고 글자로 둔다 — 판정도 예외 없이 같은 결과를 낸다."""
+    word = "~no-such-user-t1087/x"
+    expanded = os.path.expanduser(word)
+    assert _named_path(word, tmp_path) == (None if expanded == word else Path(expanded))
+    assert _named_path("~", tmp_path) == Path.home()
+    assert _commands_leaving_the_sandbox(['git commit -m "~ 정리"'], tmp_path, tmp_path / "adopter-claude") == []
+
+
+def test_stay_inside_rule_names_every_word_the_judge_counts(tmp_path):
+    """[[T-1087]] 폴더 규칙은 판정이 세는 낱말 모양을 그대로 알린다 — `/` 로 시작하는 글자 인자도 경로다."""
+    home = tmp_path / "adopter-claude"
+    sed = "sed -n '/^## 목표/,/^## /p' T-0001.md"
+    assert _commands_leaving_the_sandbox([sed], tmp_path, home) == [sed]
+    assert "starts with / or ~ counts as a path" in _STAY_INSIDE_RULE
 
 
 def test_board_operation_classifies_lifecycle_and_handoff():
