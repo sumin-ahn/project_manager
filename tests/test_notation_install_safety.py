@@ -498,7 +498,7 @@ def test_render_preserves_crlf_line_endings(render_home, pm_import, tmp_path):
 
     changed = import_render.render_managed_files(render_home,
         dest, {}, {Path(".project_manager/wiki/raw/README.md")},
-        installed_notation_context=("codex", "opencode"))
+        installed_notation_context=("codex", "opencode"), conf={})
 
     assert changed == 1
     raw = target.read_bytes()
@@ -519,7 +519,7 @@ def test_render_preserves_lf_line_endings(render_home, pm_import, tmp_path):
 
     import_render.render_managed_files(render_home,
         dest, {}, {Path(".project_manager/wiki/raw/README.md")},
-        installed_notation_context=("codex",))
+        installed_notation_context=("codex",), conf={})
 
     assert target.read_bytes() == "기록은 `$spike-new` 가 한다\n".encode("utf-8")
 
@@ -1173,7 +1173,7 @@ def test_token_scan_reports_swapped_file_instead_of_judging_absent(render_home,
 
     assert present is False and swapped == ["doc.md"]
     capsys.readouterr()
-    result = import_fill.resolve_opencode_model(render_home, dest, {rel}, model_arg=None)
+    result = import_fill.resolve_opencode_model(render_home, dest, {rel}, model_arg=None, configured_model=None)
     assert result.active is False  # 읽을 수 없으니 판정은 보수적이되,
     assert "모델 토큰 판정" in capsys.readouterr().err  # 조용하지 않다.
 
@@ -2224,28 +2224,6 @@ def test_playbook_stub_does_not_follow_a_swapped_ancestor(pm_import, tmp_path, c
     assert status == "unsafe-skip"
     assert list(outside.iterdir()) == [], "저장소 밖에 스텁을 씀"
     assert "저장소 밖 쓰기를 피합니다" in capsys.readouterr().err
-
-
-def test_model_todo_channel_reports_read_time_deletion(render_home,
-        pm_import, tmp_path, monkeypatch, capsys):
-    """모델 TODO 채널의 읽기-전 삭제도 요약에 실린다(6번 계약의 남은 채널)."""
-    dest = tmp_path / "inst"
-    dest.mkdir()
-    rel = Path("agent.md")
-    (dest / rel).write_text(f'model: "{install_rules.OPENCODE_MODEL_TOKEN}"\n', encoding="utf-8")
-    original_read = install_files.read_dest_text
-
-    def delete_then_read(dest_root, read_rel, **kwargs):
-        (Path(dest_root) / read_rel).unlink()  # 열거 뒤·읽기 전 삭제 경쟁.
-        return original_read(dest_root, read_rel, **kwargs)
-
-    monkeypatch.setattr(install_files, "read_dest_text", delete_then_read)
-    capsys.readouterr()
-
-    marked = import_fill._mark_model_todos(render_home, dest, {rel}, [])
-
-    assert marked == []
-    assert "모델 TODO 표시" in capsys.readouterr().err
 
 
 # ── 적용 시점 생성/삭제 경쟁의 errno 정규화 ─────────────────────────────────

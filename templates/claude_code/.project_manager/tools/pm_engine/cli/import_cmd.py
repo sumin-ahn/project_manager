@@ -75,7 +75,7 @@ def main(home, argv: list[str] | None = None) -> int:
                          "URL|경로 self-describing. 생략 시 --from 을 대신 쓰되, --from 이 로컬 "
                          "git clone 이면 `git remote get-url origin` 으로 URL 자동도출(릴리스 추적). "
                          "값은 안전 검증(scheme allowlist·credential 거부·leading-dash)을 통과해야 한다.")
-    ap.add_argument("--name", help="{{PROJECT_NAME}} 값 (default: 대상 디렉토리명)")
+    ap.add_argument("--name", help="{{PROJECT_NAME}} 값 (default: 대상 local.conf 의 project.name, 없으면 대상 디렉토리명)")
     ap.add_argument("--fill", choices=install_rules.FILL_CHOICES, default="manual",
                     help="자유서술 placeholder 채움 — auto: 하니스 구동 제안(opt-in), "
                          "manual: TODO 표시(default)")
@@ -105,8 +105,7 @@ def main(home, argv: list[str] | None = None) -> int:
     # 하네스 선택 — 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 깐다. "있다" 의 판정은 하네스 CLI 를
     #   실행하는 자리와 같은 `contract.resolve_executable` 하나다(`import_fill.installed_harnesses`).
     installed = import_fill.installed_harnesses()
-    harness_omitted = args.harness is None
-    if harness_omitted:
+    if args.harness is None:
         if not installed:
             print(f"오류: 이 PC 의 PATH 에 하네스 실행 파일({', '.join(install_rules.REGISTERED_HARNESSES)})이 "
                   "하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오.",
@@ -136,7 +135,12 @@ def main(home, argv: list[str] | None = None) -> int:
     is_new = args.new is not None
     dest_root = Path(args.into or args.new).resolve()
     source_root = Path(args.source).resolve()
-    project_name = args.name or dest_root.name
+    # 이 홈 local.conf(없으면 빈 값). 이름과 렌더 값(opencode 모델, 위임 모델·추론·하네스)을 갱신과 같은 값으로 쓴다.
+    installed_conf = install_conf._read_local_conf(dest_root / ".project_manager" / "local.conf")
+    # 이름을 주지 않으면 이 홈 local.conf 의 project.name, 없으면 대상 폴더 이름 — add-harness 와 같은 규칙.
+    project_name = args.name or installed_conf.get("project.name", "").strip() or dest_root.name
+    # 이 홈의 opencode 모델(없으면 빈 값) — 모델 해소와 계획만 보기의 해소 계획이 함께 쓴다.
+    configured_model = installed_conf.get("harness.opencode.pro_model", "").strip()
     today = datetime.date.today().isoformat()
 
     # --board-submodule: board 를 별도 git submodule 로 셋업. --new + --board-remote
@@ -235,9 +239,19 @@ def main(home, argv: list[str] | None = None) -> int:
             print(f"오류: {exc}", file=sys.stderr)
             return 1
     try:
+        # 이 홈에 이미 설치된 하네스(설치 기록, 없으면 PM 자산으로 추론). `--new` 는 빈 폴더라 없다.
+        #   기존 설치분은 따로 붙들어 둔다 — 설치 기록 자격 판정이 "이번에 선 어댑터" 와 "원래
+        #   있던 것" 을 갈라야 하고(원래 것은 이번 실행이 임의로 철회하지 않는다), 그 판이 출하하는 파일은
+        #   이 홈의 이전 설치가 깐 것이라 끝 안내에서 뺀다.
+        preexisting_harnesses = install_receipt.installed_harnesses(dest_root, source_root)
+        # 이 홈에 이미 있는 engine.manifest 밖 출하 파일은 덮지 않는다(`--new` 는 빈 폴더라 0건).
+        kept_existing, kept_lacking = install_plan.instance_owned_existing(
+            template_roots, dest_root, args.weight, source_overrides=entry_doc_source_overrides,
+            laid_relpaths=install_plan.earlier_install_relpaths(source_root, preexisting_harnesses))
         actions = install_plan.plan_copy(
             template_roots, dest_root, backup_root, args.weight,
-            git_safe=git_safe, source_overrides=entry_doc_source_overrides, backup_dir_name=install_rules.BACKUP_DIR_NAME,
+            git_safe=git_safe, skip_existing_relpaths=kept_existing,
+            source_overrides=entry_doc_source_overrides, backup_dir_name=install_rules.BACKUP_DIR_NAME,
         )
         # local.conf 백업 target 의 조상도 plan 단계에서 검증한다. 이 백업은
         #   plan_copy actions 밖(apply 후 backup_existing_local_conf)에서 일어나므로, 그 조상이
@@ -260,16 +274,13 @@ def main(home, argv: list[str] | None = None) -> int:
         #   얹으면 공유 wiki 는 두 하네스가 함께 읽는다 — 이번 run 의 집합만 쓰면 새로 깔린
         #   문서가 claude 단독 표기로 나가 기존 codex 독자에게 틀린 표기가 된다(실측).
         #   `--new` 는 빈 dest 라 실설치 집합이 비어 선택과 같다(현행 회귀 불변).
-        #   기존 설치분은 따로 붙들어 둔다 — 설치 기록 자격 판정이 "이번에 선 어댑터" 와 "원래
-        #   있던 것" 을 갈라야 한다(원래 것은 이번 실행이 임의로 철회하지 않는다).
-        preexisting_harnesses = install_receipt.installed_harnesses(dest_root, source_root)
         notation_harnesses = tuple(
             name for name in install_rules.HARNESS_TEMPLATE_DIRS
             if name in {*preexisting_harnesses, *args.harness}
         )
-        # 하네스를 생략한 --into 는 이 홈에 깔린 하네스의 engine.manifest 판 절을 지우지 않는다 — PATH 에 실행 파일이
-        #   없어 이번에 다시 깔지 않는 하네스도 다음 pm-update 가 그 어댑터를 갱신한다(커밋되는 어댑터가 PC 마다 갈리지 않는다).
-        kept = [name for name in preexisting_harnesses if name not in args.harness] if harness_omitted else []
+        # --into 는 이 홈에 깔린 하네스의 engine.manifest 판 절을 지우지 않는다(하네스를 고르든 생략하든) — 이번에 다시
+        #   깔지 않는 하네스도 다음 pm-update 가 그 어댑터를 갱신한다(커밋되는 어댑터가 PC·명령마다 갈리지 않는다).
+        kept = [name for name in preexisting_harnesses if name not in args.harness]
         if kept:
             prepared_manifest_union = install_plan._prepare_selected_manifest_union(
                 install_source.resolve_template_roots(source_root, notation_harnesses))
@@ -399,6 +410,8 @@ def main(home, argv: list[str] | None = None) -> int:
     n_git_safe = sum(1 for a in actions if a._git_safe_skip)
     for a in actions:
         print(a.describe())
+    for rel in sorted(kept_existing):
+        print(install_plan.describe_kept(rel))
     # 백업이 중앙 디렉토리이고, git-safe(추적&미변경)는 백업 생략임을 한 줄로 요약한다.
     if not is_new:
         git_note = (
@@ -407,7 +420,8 @@ def main(home, argv: list[str] | None = None) -> int:
             else "비-git/판정불가 (충돌 전부 백업)"
         )
         print(f"  백업 위치: {install_rules.BACKUP_DIR_NAME}/{today}/  · {git_note}")
-    print(f"  → {n_copy} 파일 복사 ({n_backup} 백업), placeholder 치환, board.py init")
+    print(f"  → {n_copy} 파일 복사 ({n_backup} 백업) · {len(kept_existing)} 파일 그대로, "
+          "placeholder 치환, board.py init")
     # 복사 대상은 아니지만 표기 병기로 *내용이 바뀌는* 기존 파일 — 계획에 명시한다(dry-run 공통).
     if existing_rerender_relpaths:
         print(f"  기존 문서 재렌더 ({len(existing_rerender_relpaths)}건 · 병기 표기 · "
@@ -418,8 +432,8 @@ def main(home, argv: list[str] | None = None) -> int:
         print(f"  ⚠️ 기존 문서 {rel_posix}: 백업 자리({install_rules.BACKUP_DIR_NAME}/)가 막혀 있어 재렌더를 "
               "생략합니다 — 백업 못 하는 파일은 고치지 않습니다(비파괴).", file=sys.stderr)
     if kept:
-        print(f"  engine.manifest: 이 홈에 깔린 {', '.join(kept)} 의 판 절을 남깁니다(PATH 에 실행 파일이 없어 이번에 "
-              "다시 깔지 않음 · 다음 pm-update 가 어댑터를 갱신).")
+        print(f"  engine.manifest: 이 홈에 깔린 {', '.join(kept)} 의 판 절을 남깁니다(이번에 다시 깔지 않음 · "
+              "다음 pm-update 가 어댑터를 갱신).")
     elif len(template_roots) > 1:
         print(
             f"  engine.manifest: 선택된 {len(template_roots)}개 트리 선언의 합집합 "
@@ -452,6 +466,8 @@ def main(home, argv: list[str] | None = None) -> int:
             print(f"    stdin tty: {stdin_tty}")
             if args.opencode_model:
                 print(f"    경로: flag → --opencode-model '{args.opencode_model}' 로 치환.")
+            elif configured_model:
+                print(f"    경로: conf → 이 홈 local.conf 값 '{configured_model}' 로 그림.")
             elif stdin_tty:
                 print("    경로: interactive → opencode 모델 목록 번호목록·대화형 선택 후 치환.")
             else:
@@ -473,6 +489,7 @@ def main(home, argv: list[str] | None = None) -> int:
                 print("    통과 조건: 미충족(PM_IMPORT_LIVE_HARNESS 미설정) → 적용 시 manual 로 대체"
                       "(TODO 표시·하니스 미구동).")
         print("[dry-run] 적용 안 함 (파일시스템 미변경).")
+        add_harness._print_kept_notice(kept_lacking)
         return 0
 
     # ── 적용 ──
@@ -519,8 +536,8 @@ def main(home, argv: list[str] | None = None) -> int:
 
     # ── opencode 모델 결정적 해소: substitute *직후*·render *이전*. @render 활성화
     #    로 .opencode/agents 가 render 대상이 됐으므로, render_managed_files 가 model: 줄의
-    #    {{OPENCODE_PRO_MODEL}} 을 만나기 *전* 에 해소해야 한다 — flag/interactive=토큰 치환,
-    #    todo(미해소)=줄 주석화 + 토큰 중화(<provider/model>) → 어느 경로든 render 시점엔 토큰 0.
+    #    {{OPENCODE_PRO_MODEL}} 을 만나기 *전* 에 해소해야 한다 — flag/interactive=토큰 치환.
+    #    해소 뒤 남은 모델 토큰은 render 가 갱신과 같은 함수로 그린다(local.conf 값 또는 주석 줄).
     #    (활성화가 그 순서
     #    가정을 깸·옛 "todo 토큰은 YAML 주석으로 남아 leak 없음" 전제 무효.) local.conf 기록
     #    (record_opencode_model)은 board init 이 local.conf 를 만든 *뒤* 로 분리(아래).
@@ -528,6 +545,7 @@ def main(home, argv: list[str] | None = None) -> int:
     #    범위 = substitute_placeholders 와 동일한 copied_relpaths(비파괴). claude-only=inactive.
     model_result = import_fill.resolve_opencode_model(home,
         dest_root, copied_relpaths, model_arg=args.opencode_model,
+        configured_model=configured_model or None,
         root_identity=root_identity)
     if model_result.active:
         if model_result.path == "flag":
@@ -536,6 +554,8 @@ def main(home, argv: list[str] | None = None) -> int:
         elif model_result.path == "interactive":
             print(f"✓ {install_rules.OPENCODE_MODEL_TOKEN} 치환(대화형 선택 "
                   f"'{model_result.model}', {model_result.changed} 파일)")
+        elif model_result.path == "conf":
+            print(f"✓ {install_rules.OPENCODE_MODEL_TOKEN} 이 홈 local.conf 값 '{model_result.model}' 로 그림")
         elif model_result.path == "todo":
             print(f"  {install_rules.OPENCODE_MODEL_TOKEN} TODO 표시 — {model_result.note}")
 
@@ -572,6 +592,7 @@ def main(home, argv: list[str] | None = None) -> int:
         entry_notation_templates=entry_notation_templates,
         installed_notation_context=notation_context_dirs,
         root_identity=root_identity,
+        conf=installed_conf,
     )
     if n_render:
         print(f"✓ {n_render} 파일 render (operational 토큰 치환)")
@@ -650,10 +671,10 @@ def main(home, argv: list[str] | None = None) -> int:
         print(f"✓ local.conf upstream.rev baseline 기록 (drift-lint 기준점): {baseline_rev}")
 
     # ── opencode 모델 local.conf 기록: board init·conf sync 가 local.conf 를 만든 *뒤*.
-    #    실제 모델을 해소한 경로(flag·interactive)만 기록 — 이후 pm_update @render 가
+    #    실제 모델을 받은 경로(flag·interactive)만 기록한다 — 이후 pm_update @render 가
     #    {{OPENCODE_PRO_MODEL}} 을 local.conf 에서 재유도할 때 키 부재로 leak assertion crash 하는
-    #    걸 막는다. todo(미해소)는 위 resolve 가 토큰을 주석화+중화(<provider/model>)했으니 기록
-    #    안 함(키 없어도 어댑터에 토큰 0 → leak 없음). claude import 는 active=False 라 자연 skip.
+    #    걸 막는다. conf 갈래 값은 이미 local.conf 에 있고, 값이 없으면 render 가 주석 줄로 그린다.
+    #    claude import 는 active=False 라 자연 skip.
     #    (resolve_opencode_model 자체는 render 이전으로 이동·위 substitute 직후 블록 참조.)
     if model_result.active and model_result.path in ("flag", "interactive") \
             and model_result.model:
@@ -739,4 +760,5 @@ def main(home, argv: list[str] | None = None) -> int:
     # codex 어댑터는 laydown 후 trusted project + hook trust 2단계 승인이 있어야 돈다.
     if "codex" in args.harness:
         add_harness._print_codex_trust_guidance()
+    add_harness._print_kept_notice(kept_lacking)
     return 0

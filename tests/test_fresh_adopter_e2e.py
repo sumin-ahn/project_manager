@@ -44,6 +44,7 @@ from _harness_matrix import (
 )
 from _repo_owned_inventory import OWNED, repo_owned_paths
 from _skill_command import ARGUMENTS_SECTION
+from _opencode_model import SHIPPED_MODEL
 from pm_engine.domain import ticket_rules
 from pm_engine.app import add_harness
 from pm_engine.infra import adapter_baseline
@@ -1832,9 +1833,9 @@ def test_add_harness_added_harness_engine_files_sync_on_pm_update(
 
     # 불변이어야 할 대상 — 어댑터 렌더물(추가 하네스 `@render`)과 instance-owned 설정. 전 트리 복사본
     #   (`_snapshot_tree`)으로 잡아 "그 경로 아래 아무것도 안 바뀌었다" 를 파일 단위로 확인한다.
-    #   `ADD_HARNESS_CREATE_IF_ABSENT` 만 쓰면 claude/opencode 가 빈 집합이라 instance-owned 대상이
-    #   codex 2쌍에서만 실효한다 — 어느 manifest 에도 없는 실 설정 파일을 **채택자 로컬 내용으로**
-    #   심어 6쌍 전부에서 byte 불변을 단언한다(전파 대상 아님을 못박는 검사).
+    #   추가 하네스의 인스턴스 소유 선언(`INSTANCE_OWNED_ADAPTER_FILES`)에 더해, 어느 manifest 에도 없는
+    #   실 설정 파일을 **채택자 로컬 내용으로** 심어 6쌍 전부에서 byte 불변을 단언한다(전파 대상 아님을
+    #   못박는 검사).
     #   심는 내용은 설치본 앞에 로컬 표시 주석을 붙인 문서다 — update 가 읽고 관리 키(사용 한도
     #   반영)만 쓰는 파일이므로 문서로 읽혀야 하고, 설치가 이미 반영한 값이라 그 쓰기도 0 이다.
     local_config_marker = "// LOCAL ADOPTER CONFIG (must not be touched by update)\n"
@@ -1846,7 +1847,7 @@ def test_add_harness_added_harness_engine_files_sync_on_pm_update(
                               encoding="utf-8", newline="\n")
             planted.append(rel)
     assert planted, f"{base}->{added}: instance-owned 설정 심기 0(공허 검사)"
-    instance_owned = sorted({*install_rules.ADD_HARNESS_CREATE_IF_ABSENT[added], *planted})
+    instance_owned = sorted({*install_rules.INSTANCE_OWNED_ADAPTER_FILES[added], *planted})
 
     # 렌더물 대상 — 추가 하네스 `@render` 아래 실 파일도 stale 로 만든다. 렌더물은 conf 파생이라 update 가
     #   다시 렌더해야 하고(설치 시점 사본 동결 금지), 손편집은 그때 되돌아간다.
@@ -2197,30 +2198,144 @@ def test_t1084_into_reinstall_skips_harnesses_missing_on_path(pm_import, tmp_pat
     assert set(record["harnesses"]) == {"claude"}
 
 
-def test_t1084_into_without_harness_keeps_the_homes_other_harnesses_for_the_next_update(
-        pm_import, tmp_path, monkeypatch, capsys):
-    """claude 만 있는 PC 의 `--into`(하네스 생략)는 이 홈에 깔린 opencode·codex 의 engine.manifest 판 절을 지우지 않는다 —
-    다음 pm-update 의 계획이 두 하네스 어댑터를 담고 미등재 판 경고가 없다."""
+def test_into_keeps_the_homes_other_harnesses_for_the_next_update(pm_import, tmp_path, monkeypatch, capsys):
+    """claude 만 다시 까는 `--into` 는 이 홈에 깔린 opencode·codex 의 engine.manifest 판 절을 지우지 않는다 — 하네스를
+    생략하고 PATH 에 claude 만 있을 때와 `--harness claude` 로 고를 때가 같다. 다음 pm-update 의 계획이 두 하네스 어댑터를
+    담고 미등재 판이 없다. 걷어내기는 설치 기록(install.json)에서 빼는 것으로만 한다."""
     from pm_engine.app import update_manifest
-    dest = tmp_path / "t1084-keep"
+    for case, harness_args in (("omitted", []), ("explicit", ["--harness", "claude"])):
+        _t1082_on_path(monkeypatch, "claude", "opencode", "codex")
+        dest = tmp_path / f"keep-{case}"
+        assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+            "--new", str(dest), "--name", "Keep", "--harness", "all", "--fill", "manual"]) == 0
+        manifest = dest / ".project_manager" / "engine.manifest"
+        before = manifest.read_bytes()
+        _t1082_on_path(monkeypatch, "claude")
+        capsys.readouterr()
+
+        rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), *harness_args, "--fill", "manual"])
+
+        captured = capsys.readouterr()
+        assert rc == 0, (case, captured.err[-2000:])
+        assert ("  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(이번에 다시 깔지 않음 · "
+                "다음 pm-update 가 어댑터를 갱신).") in captured.out.splitlines(), case
+        assert manifest.read_bytes() == before, case
+        shipped = update_manifest.shipped_manifest(dest, pm_import.REPO)
+        assert shipped["frozen"] == [], case
+        assert {".codex/agents", ".opencode/agents"} <= {str(entry) for entry in shipped["entries"]}, case
+
+
+def test_into_drops_a_harness_removed_from_the_install_record(pm_import, tmp_path):
+    """하네스를 걷어내는 길: 설치 기록(install.json)의 harnesses 에서 빼고 남길 하네스를 `--harness` 로 준 `--into` 는
+    뺀 하네스의 engine.manifest 판 절을 지우고 설치 기록도 남긴 하네스만 적는다."""
+    dest = tmp_path / "drop"
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--name", "Drop", "--harness", "all", "--fill", "manual"]) == 0
+    receipt_path = dest / install_receipt.INSTALL_RECEIPT_RELPATH
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt["harnesses"] = ["claude", "opencode"]
+    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    assert import_cmd.main(ENGINE_HOME, [
+        "--into", str(dest), "--harness", "claude,opencode", "--fill", "manual"]) == 0
+
+    assert "@source=templates/codex/" not in (dest / ".project_manager" / "engine.manifest").read_text(encoding="utf-8")
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["harnesses"] == ["claude", "opencode"]
+
+
+def _reinstall_files(dest: Path) -> dict[str, bytes]:
+    """재설치가 바꾸면 안 되는 파일 — `_snapshot_tree` 에서 이 PC 의 로컬 상태(`.project_manager/.local`)를 뺀다."""
+    return {rel: data for rel, data in _snapshot_tree(dest).items() if not rel.startswith(".project_manager/.local/")}
+
+
+def test_into_without_name_or_model_keeps_the_homes_values(pm_import, tmp_path, capsys):
+    """`--name`·`--opencode-model` 없이 다시 까는 `--into` 는 이 홈 local.conf 의 이름·opencode 모델·위임 값을 그대로 그린다.
+
+    같은 판으로 한 번 더 깔면 파일이 한 바이트도 바뀌지 않고, 어댑터 설정 기록의 기록 시각도 그대로다."""
+    dest = tmp_path / "keep-values"
     assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
-        "--new", str(dest), "--name", "T1084", "--harness", "all", "--fill", "manual"]) == 0
-    manifest = dest / ".project_manager" / "engine.manifest"
-    before = manifest.read_bytes()
-    _t1082_on_path(monkeypatch, "claude")
+        "--new", str(dest), "--name", "Keep Values", "--harness", "all", "--fill", "manual",
+        "--opencode-model", SHIPPED_MODEL]) == 0
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(conf.read_text(encoding="utf-8")
+                    + "delegate.architect.harness=claude\ndelegate.architect.model=opus\n", encoding="utf-8")
+    baseline = dest / adapter_baseline.ADAPTER_BASELINE_RELPATH
+    record = json.loads(baseline.read_text(encoding="utf-8"))
+    for entry in record["files"].values():
+        entry["recorded_at"] = "2026-01-01T00:00:00+09:00"
+    baseline.write_text(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    argv = ["--into", str(dest), "--harness", "all", "--fill", "manual"]
     capsys.readouterr()
 
-    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--name", "T1084", "--fill", "manual"])
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), argv) == 0
+    assert f"✓ {{{{OPENCODE_PRO_MODEL}}}} 이 홈 local.conf 값 '{SHIPPED_MODEL}' 로 그림" in capsys.readouterr().out.splitlines()
+    first = _reinstall_files(dest)
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), argv) == 0
 
-    captured = capsys.readouterr()
-    assert rc == 0, captured.err[-2000:]
-    assert (
-        "  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(PATH 에 실행 파일이 없어 이번에 다시 깔지 않음 "
-        "· 다음 pm-update 가 어댑터를 갱신).") in captured.out.splitlines()
-    assert manifest.read_bytes() == before
-    shipped = update_manifest.shipped_manifest(dest, pm_import.REPO)
-    assert shipped["frozen"] == []
-    assert {".codex/agents", ".opencode/agents"} <= {str(entry) for entry in shipped["entries"]}
+    values = dict(line.split("=", 1) for line in conf.read_text(encoding="utf-8").splitlines()
+                  if "=" in line and not line.startswith("#"))
+    assert values["project.name"] == "Keep Values"
+    assert f'model: "{SHIPPED_MODEL}"' in (dest / ".opencode" / "agents" / "pm.md").read_text(
+        encoding="utf-8").splitlines()
+    assert 'model: "opus"' in (dest / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8").splitlines()
+    # 위임 하네스가 claude 라 opencode 의 architect 카드는 갱신처럼 미사용 프로필 줄로 그린다.
+    assert "conf 의 이 역할 하네스는 claude 라 미사용 프로필이다" in (
+        dest / ".opencode" / "agents" / "architect.md").read_text(encoding="utf-8")
+    assert {entry["recorded_at"] for entry in json.loads(baseline.read_text(encoding="utf-8"))["files"].values()} == {
+        "2026-01-01T00:00:00+09:00"}
+    assert _reinstall_files(dest) == first
+
+
+def test_apply_right_after_install_redraws_nothing(pm_import, tmp_path, monkeypatch):
+    """opencode 모델을 고르지 않은 설치(이 PC 의 가용 모델 목록 있음) 바로 뒤 `pm-config apply` 는 파일을 다시 그리지 않는다 —
+    설치와 갱신이 같은 함수로 같은 TODO 줄을 그린다."""
+    from _manager_home import make_committed_source
+    from pm_engine.app import conf_apply
+    source = make_committed_source(tmp_path / "source")
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (True, [SHIPPED_MODEL]))
+    dest = tmp_path / "apply-after-install"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "Apply", "--harness", "opencode", "--fill", "manual",
+        "--from", str(source), "--upstream", str(source)]) == 0
+    before = _reinstall_files(dest)
+
+    result = conf_apply.apply_conf(pm_paths.home_at(pm_import.REPO), dest, updates=None,
+                                   opencode_config_dir=tmp_path / "global")
+
+    assert result == conf_apply.ConfApplyResult(False, ()), result
+    assert _reinstall_files(dest) == before
+
+
+def test_into_keeps_the_homes_instance_files(pm_import, tmp_path, capsys):
+    """다시 까는 `--into` 는 이 홈에 이미 있는 engine.manifest 밖 출하 파일을 덮지 않고, 없는 것만 깐다.
+
+    git 이 추적하고 바뀌지 않은 파일도 그대로다. engine.manifest 가 소유한 문서는 `pm-update` 처럼 덮는다."""
+    dest = tmp_path / "keep-files"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(dest), "--name", "Keep Files", "--harness", "all", "--fill", "manual"]) == 0
+    missing = dest / ".project_manager" / "wiki" / "specs" / "README.md"
+    laid = missing.read_bytes()
+    missing.unlink()
+    kept = (".project_manager/wiki/status.md", ".project_manager/wiki/log/current.md",
+            ".project_manager/hooks/README.md", ".gitignore", "CLAUDE.md", "AGENTS.md",
+            ".opencode/opencode.jsonc", ".codex/config.toml", "pm-update.sh")
+    owned = ".project_manager/wiki/pm_role.md"
+    for rel in (*kept, owned):
+        comment = "// " if rel.endswith(".jsonc") else ("# " if rel.endswith((".toml", ".sh", ".gitignore")) else "")
+        (dest / rel).write_bytes((dest / rel).read_bytes() + f"{comment}LOCAL LINE\n".encode())
+    _git_cmd(dest, "add", "-A")
+    _git_cmd(dest, "commit", "-qm", "local lines")
+    before = {rel: (dest / rel).read_bytes() for rel in kept}
+    capsys.readouterr()
+
+    assert import_cmd.main(ENGINE_HOME, ["--into", str(dest), "--harness", "all", "--fill", "manual"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert {rel: (dest / rel).read_bytes() for rel in kept} == before
+    assert [rel for rel in kept if f"  [keep] {rel}" not in lines] == []
+    # 이 홈의 이전 설치가 깐 파일이라 사용자 줄이 있어도 출력 끝의 안내 줄은 없다.
+    assert not any(line.startswith("⚠️  그대로 두는 파일 ") for line in lines)
+    assert missing.read_bytes() == laid
+    assert b"LOCAL LINE" not in (dest / owned).read_bytes()
 
 
 def _fresh_clone_tool(clone: Path, tool: str, *args: str) -> subprocess.CompletedProcess:
@@ -2267,3 +2382,50 @@ def test_fresh_clone_init_then_update_finishes(pm_import, tmp_path):
     again = _fresh_clone_tool(clone, "pm_update.py", "--from", str(REPO))
     assert again.returncode == 0, again.stdout + again.stderr
     assert "Traceback" not in again.stderr, again.stderr
+
+
+def _foreign_claude_files(root: Path) -> None:
+    """PM 설치가 쓴 적 없는 코드 저장소 자신의 `CLAUDE.md`·`.claude/settings.json`."""
+    (root / ".claude").mkdir(parents=True, exist_ok=True)
+    (root / "CLAUDE.md").write_text("# code\n", encoding="utf-8")
+    (root / ".claude" / "settings.json").write_text(
+        '{"permissions": {"allow": ["Bash(make:*)"]}}\n', encoding="utf-8")
+
+
+@requires_git
+def test_install_end_notice_names_kept_files_without_the_shipped_content(pm_import, tmp_path, capsys):
+    """그대로 두는 파일 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 것은 설치 출력의 마지막 줄이 알린다.
+
+    코드 저장소에 처음 `--into`(계획만 보기 포함)할 때와 `add-harness` 로 하네스를 처음 더할 때 나온다. 새 홈과
+    손대지 않은 홈의 재설치에서는 나오지 않는다(설치가 채운 이름·날짜·설정 값으로 바이트가 출하본과 달라도)."""
+    notice = (
+        "⚠️  그대로 두는 파일 2개(.claude/settings.json, CLAUDE.md)는 이 홈의 PM 설치가 쓴 파일이 아니고 "
+        "출하본과도 달라 출하본의 PM 지침·설정이 들어 있지 않다. "
+        f"출하본은 {REPO / 'templates' / 'claude_code'}/ 의 같은 경로에 있으니 필요한 내용을 손으로 옮긴다"
+        "(하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 "
+        "바꿀 수 있고 원래 파일은 백업된다. Windows 는 `.\\pm-config.cmd`).")
+
+    def no_notice() -> bool:
+        return not any(line.startswith("⚠️  그대로 두는 파일 ") for line in capsys.readouterr().out.splitlines())
+
+    code = tmp_path / "code"
+    _foreign_claude_files(code)
+    init_git_repo(code, commit="code")
+    capsys.readouterr()
+    for extra in (["--dry-run"], []):
+        assert import_cmd.main(ENGINE_HOME, [
+            "--into", str(code), "--name", "Code", "--harness", "claude", "--fill", "manual", *extra]) == 0
+        assert capsys.readouterr().out.splitlines()[-1] == notice, extra
+
+    home = tmp_path / "home"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(home), "--name", "Home", "--harness", "opencode", "--fill", "manual"]) == 0
+    assert no_notice()
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "pm")
+    assert import_cmd.main(ENGINE_HOME, ["--into", str(home), "--harness", "opencode", "--fill", "manual"]) == 0
+    assert no_notice()
+
+    _foreign_claude_files(home)
+    add_harness.add_harness(ENGINE_HOME, home, "claude", dry_run=False, source_root=REPO)
+    assert capsys.readouterr().out.splitlines()[-1] == notice

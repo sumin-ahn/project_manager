@@ -702,7 +702,8 @@ def main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") -> 
 
     패키지 교체 실패(`PackageReplaceError`)는 단계·원인과 남은 stage·backup 위치를 담아 rc 1 이다.
     렌더 실패(`RenderLeakError` · 빈 local.conf 값 등)는 계획 단계에서 나므로 파일을 쓰기 전이고,
-    `[중단]` 한 줄과 rc 1 이다. apply/IO 등 다른 예외는 프로그래밍·시퀀싱 오류이므로 호출자에게 전파한다.
+    `[중단]` 한 줄과 rc 1 이다. 이 홈에 `local.conf` 파일이 없으면(init 을 하지 않은 clone) 그 한 줄은 고칠 명령
+    (`pm-config init`)을 말한다. apply/IO 등 다른 예외는 프로그래밍·시퀀싱 오류이므로 호출자에게 전파한다.
     """
     try:
         return _main(home, argv, prog=prog)
@@ -710,6 +711,11 @@ def main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") -> 
         print(f"오류: {exc}", file=sys.stderr)
         return 1
     except render_rules.RenderLeakError as exc:
+        if not home.local_conf.is_file():
+            print("[중단] 갱신을 마치지 못했습니다: 이 clone 에는 .project_manager/local.conf 가 없습니다(아직 init 을 "
+                  "하지 않았습니다). `./pm-config.sh init`(Windows 는 `.\\pm-config.cmd init`)을 먼저 실행한 뒤 "
+                  "pm-update 를 다시 실행하십시오.", file=sys.stderr)
+            return 1
         print(f"[중단] 갱신을 마치지 못했습니다: {exc} 고친 뒤 pm-update 를 다시 실행하십시오.", file=sys.stderr)
         return 1
     except package_transfer.PackageReplaceError as exc:

@@ -147,8 +147,6 @@ def _print_frozen_variant_warning(variant: str, observed: list[str], evidence_pa
         "      <manager>/pm-import.sh --into <project> --harness all --dry-run\n"
         "      <manager>/pm-import.sh --into <project> --harness all\n"
         "      cd <project> && ./pm-update.sh\n"
-        "    재-import가 커스터마이즈된 CLAUDE.md/AGENTS.md를 템플릿 판으로 덮을 수 있으니, "
-        "진입 문서 커스텀은 .pm_import_backups/<날짜>/ 백업에서 재병합하라.\n"
         f"    복구: 그 하네스를 정식으로 얹어 동기 채널을 만든다 — "
         f"`./pm-config.sh add-harness {cli_variant}` (upstream 이 로컬 경로가 아니면 "
         f"`--from <프레임워크 checkout>` 추가; Windows 는 `.\\pm-config.cmd`).\n"

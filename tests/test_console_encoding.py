@@ -746,25 +746,84 @@ def test_malformed_inherited_capture_encoding_fails_at_startup(console_encoding,
         configure(50)
 
 
-def test_t1084_closed_stdout_pipe_keeps_the_exit_code():
-    """읽는 쪽이 첫 줄만 읽고 파이프를 닫아도(`| head -1`) 진입 파일은 BrokenPipeError 없이 rc 0 으로 끝난다.
+# 읽는 쪽이 닫힌 뒤에도 출력을 내고 일을 이어 가는 자식 — 첫 줄을 내보내고, 부모가 읽는 쪽을 닫았다는 신호(표준 입력
+#   한 줄)를 기다린 뒤 블록 버퍼(8KB)를 넘는 출력·표준 오류 한 줄·기계 줄을 내고 완료 파일을 만들고 rc 3 으로 끝난다.
+_CLOSED_READER_CHILD = "\n".join((
+    "import sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "from pm_engine.infra import console",
+    "console.configure_console_utf8()",
+    "print('first', flush=True)",
+    "sys.stdin.readline()",
+    "for _ in range(400):",
+    "    print('x' * 60)",
+    "print('to stderr', file=sys.stderr)",
+    "console.write_machine_line('{\"k\": 1}')",
+    "open(sys.argv[2], 'w').close()",
+    "sys.exit(3)",
+))
 
-    자식은 첫 줄을 낸 뒤 쉬었다가 둘째 줄을 낸다. 표준 출력을 줄마다 내보내면 둘째 줄이 닫힌 파이프에 바로 써져
-    rc 와 표준 오류가 바뀐다. Windows 는 줄 끝이 `\\r\\n` 이라 줄 끝을 떼고 비교한다."""
+
+def test_closed_reader_keeps_the_work_and_the_rc(tmp_path):
+    """읽는 쪽이 첫 줄만 읽고 닫아도(`| head -1`, `2>&1 | head -1`) 진입 파일은 하던 일을 끝까지 하고 자기 rc 로 끝난다.
+
+    닫힌 뒤의 출력은 버리고 traceback·종료 시 비우기 실패(rc 120)를 내지 않는다. 블록 버퍼로 쓰는 경우와 완료 프로세스처럼
+    버퍼 없이 쓰는 경우(PYTHONUNBUFFERED), 표준 출력만 받는 경우와 두 스트림을 합쳐 받는 경우를 모두 본다.
+    Windows 는 줄 끝이 `\\r\\n` 이라 줄 끝을 떼고 비교한다."""
     import subprocess
     import sys
-    script = "\n".join((
-        "import sys, time",
-        f"sys.path.insert(0, {str(TOOLS)!r})",
-        "from pm_engine.infra import console",
-        "console.configure_console_utf8()",
-        "print('line 1')", "time.sleep(1)", "print('line 2')"))
-    env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
-    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             stdin=subprocess.DEVNULL, env=env)
-    assert child.stdout.readline().rstrip(b"\r\n") == b"line 1"
-    child.stdout.close()
-    err = child.stderr.read()
-    child.stderr.close()
-    assert child.wait(timeout=30) == 0, err.decode("utf-8", "replace")
-    assert b"BrokenPipeError" not in err
+    for unbuffered in (False, True):
+        for merged in (False, True):
+            case = f"unbuffered={unbuffered} merged={merged}"
+            done = tmp_path / f"done-{int(unbuffered)}{int(merged)}"
+            env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+            if unbuffered:
+                env["PYTHONUNBUFFERED"] = "1"
+            child = subprocess.Popen(
+                [sys.executable, "-c", _CLOSED_READER_CHILD, str(TOOLS), str(done)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT if merged else subprocess.PIPE, env=env)
+            assert child.stdout.readline().rstrip(b"\r\n") == b"first", case
+            child.stdout.close()
+            child.stdin.write(b"go\n")
+            child.stdin.close()
+            err = b"" if merged else child.stderr.read()
+            if not merged:
+                child.stderr.close()
+            assert child.wait(timeout=60) == 3, (case, err.decode("utf-8", "replace"))
+            assert done.is_file(), case
+            for word in (b"Traceback", b"BrokenPipeError", b"Exception ignored"):
+                assert word not in err, case
+
+
+def test_reader_closed_is_only_the_closed_pipe(console_encoding, monkeypatch):
+    """닫힌 파이프만 받는다 — POSIX 는 BrokenPipeError, Windows 는 errno EINVAL 의 OSError. 그 밖의 쓰기 실패는 올린다."""
+    import errno
+    assert console_encoding._reader_closed(BrokenPipeError(errno.EPIPE, "x")) is True
+    assert console_encoding._reader_closed(OSError(errno.ENOSPC, "x")) is False
+    monkeypatch.setattr(console_encoding, "_probe_os_name", lambda: "posix")
+    assert console_encoding._reader_closed(OSError(errno.EINVAL, "x")) is False
+    monkeypatch.setattr(console_encoding, "_probe_os_name", lambda: "nt")
+    assert console_encoding._reader_closed(OSError(errno.EINVAL, "x")) is True
+
+
+def test_pipe_output_drops_only_the_closed_pipe(console_encoding):
+    """쓰기 층은 읽는 쪽이 닫힌 파이프의 쓰기만 버리고(그 기술자를 null 장치로 돌림) 다른 쓰기 실패는 올린다."""
+    import errno
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    full = None
+    try:
+        closed = console_encoding._PipeOutput(write_end, "w", closefd=False)
+        assert closed.write(b"x" * 10) == 10
+        assert closed.write(b"y") == 1
+        if not os.path.exists("/dev/full"):
+            pytest.skip("/dev/full 이 없는 OS")
+        full = os.open("/dev/full", os.O_WRONLY)
+        with pytest.raises(OSError) as exc:
+            console_encoding._PipeOutput(full, "w", closefd=False).write(b"x")
+        assert exc.value.errno == errno.ENOSPC
+    finally:
+        os.close(write_end)
+        if full is not None:
+            os.close(full)

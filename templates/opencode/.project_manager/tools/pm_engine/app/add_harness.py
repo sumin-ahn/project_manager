@@ -7,7 +7,7 @@ from pm_engine.app import harness_ctx
 from pm_engine.app import import_fill
 from pm_engine.app import import_render
 from pm_engine.app import install_plan
-from pm_engine.domain import adapter_specs
+from pm_engine.app import update_adapters
 from pm_engine.domain import install_rules
 from pm_engine.domain import manifest_rules
 from pm_engine.domain import render_rules
@@ -24,13 +24,12 @@ from pm_engine.infra import skill_inventory
 from pm_engine.infra import upstream_git
 import datetime
 import sys
-import tomllib
 
 
 # ── add_harness (라이브 인스턴스에 두 번째 harness 어댑터 비파괴 추가) ──────
-# raw 다중-harness `--into` 재-import 는 full 재-laydown 으로 라이브 wiki dev-state/엔진을
-# 템플릿 starter 로 덮는다. add_harness 는 복사 스코프를 *추가되는 harness 의
-# 어댑터 네임스페이스*(ADD_HARNESS_ADAPTER)로 제한해 그 파괴를 구조적으로 차단한다 — 기존 copy/
+# 재설치(`--into`·add_harness)는 이 홈에 이미 있는 engine.manifest 밖 파일을 덮지 않는다
+# (`install_plan.instance_owned_existing`). add_harness 는 그 위에 복사 스코프를 *추가되는 harness 의
+# 어댑터 네임스페이스*(ADD_HARNESS_ADAPTER)로 제한해 엔진·wiki 도 건드리지 않는다 — 기존 copy/
 # render/backup 머신(plan_copy·substitute·resolve_opencode_model·_run_manual_fill)만 재사용한다(신규
 # 복사 머신 0). 운영 진입(pm_config add-harness)이 이 core 로 verbatim 위임한다(Decision 3).
 
@@ -66,55 +65,24 @@ def _print_claude_trust_guidance() -> None:
     print("  첫 대화형 `claude` 세션에서 trust 다이얼로그를 수락하면 적용된다.")
 
 
-def _existing_create_if_absent_relpaths(
-    template_root: Path,
-    dest_root: Path,
-    relpaths: frozenset[str],
-    toml_override_fields: dict[str, frozenset[str]],
-) -> tuple[set[Path], list[str]]:
-    """기존 instance-owned config의 copy 제외 집합과 loud 안내 대상을 계산한다.
+def _print_kept_notice(lacking: dict[Path, Path]) -> None:
+    """그대로 두는 파일 가운데 출하본이 들어 있지 않은 것의 안내 한 줄 — 설치 출력의 마지막 줄.
 
-    이 helper는 add_harness가 ``plan_copy``를 호출하기 *전* 쓴다. 따라서 보호 파일은 일반
-    CopyAction/backup/ancestor validation 경로에 전혀 들어가지 않는다. src가 없는 정책 항목은
-    무시하지 않고 ValueError로 fail-loud — 선언과 template drift를 숨기지 않는다.
-    """
-    skip: set[Path] = set()
-    different: list[str] = []
-    for rel_str in sorted(relpaths):
-        rel = Path(rel_str)
-        src = template_root / rel
-        if not src.is_file():
-            raise ValueError(
-                f"add-harness create-if-absent 정책 경로가 template에 없습니다: {rel_str}"
-            )
-        dst = dest_root / rel
-        if not (dst.exists() or dst.is_symlink()):
-            continue
-        skip.add(rel)
-        if not install_plan._same_bytes(src, dst):
-            different.append(rel_str)
-    for pattern, fields in sorted(toml_override_fields.items()):
-        for src in sorted(template_root.glob(pattern)):
-            rel = src.relative_to(template_root)
-            dst = dest_root / rel
-            if not (dst.exists() or dst.is_symlink()) or rel in skip:
-                continue
-            try:
-                text = fs.read_text_shared(dst, encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue  # 읽을 수 없는 agent 파일은 engine-managed refresh의 기존 안전 경로를 탄다.
-            # TOML 문법으로 해석한 최상위 키만 본다. nested table·문자열·주석의 동일한
-            # 단어는 instance override가 아니며, quoted key도 정상적으로 보호한다.
-            try:
-                parsed = tomllib.loads(text)
-            except tomllib.TOMLDecodeError:
-                continue  # 깨진 TOML은 기존 engine-managed refresh 경로를 탄다.
-            if not any(field in parsed for field in fields):
-                continue
-            skip.add(rel)
-            if not install_plan._same_bytes(src, dst):
-                different.append(rel.as_posix())
-    return skip, different
+    `instance_owned_existing` 의 둘째 값을 그대로 받는다. 0개면 내지 않는다. 계획 안의 `[keep]` 줄은
+    길게 이어지는 계획 가운데 묻히므로, 무엇을 해야 하는지를 출력 끝에 한 줄로 남긴다."""
+    if not lacking:
+        return
+    names = ", ".join(sorted(rel.as_posix() for rel in lacking))
+    roots = " 또는 ".join(f"{root}/" for root in sorted(set(lacking.values())))
+    line = (f"⚠️  그대로 두는 파일 {len(lacking)}개({names})는 이 홈의 PM 설치가 쓴 파일이 아니고 출하본과도 "
+            f"달라 출하본의 PM 지침·설정이 들어 있지 않다. 출하본은 {roots} 의 같은 경로에 있으니 필요한 "
+            f"내용을 손으로 옮긴다")
+    config_channels = (install_rules.ADAPTER_CONFIG_MANAGED, install_rules.ADAPTER_CONFIG_REPORT)
+    if any(channels.get(rel.as_posix()) in config_channels
+           for rel in lacking for channels in install_rules.ADAPTER_CONFIG_CHANNEL.values()):
+        line += (f"(하네스 설정 파일은 `{update_adapters._ADAPTER_CONFIG_ACCEPT_HINT} <경로>` 로 통째로 "
+                 f"출하본으로 바꿀 수 있고 원래 파일은 백업된다. {update_adapters._ADAPTER_CONFIG_WINDOWS_HINT})")
+    print(line + ".")
 
 
 def _unowned_shipped_wiki_relpaths(
@@ -429,7 +397,7 @@ def add_harness(
     ∪ 하네스별 판 `@render` − host 실소유)로 **구조적으로 좁힌다** — 반환·적용 plan 에 하네스별 판 미선언 relpath 가
     0개다(Decision 5 불변식·cross-ns 의존물은 하네스별 판 선언이라 허용).
     첫 add=신규 복사(무손실)·재실행=refresh(엔진 관리 어댑터 파일은 중앙 백업 후 덮음·
-    instance-owned config는 create-if-absent 보존·`--into` 백업 철학). fill(LLM) 불요 — operational 토큰 치환(substitute_placeholders)·opencode
+    이미 있는 진입 문서·하네스 설정은 `--into` 와 같은 규칙으로 그대로 둠). fill(LLM) 불요 — operational 토큰 치환(substitute_placeholders)·opencode
     모델 결정적 해소(resolve_opencode_model)·자유서술 TODO 표시(_run_manual_fill·비-LLM)만.
 
     복사 대상은 아니지만 이번 add 로 **기존 공유 문서**(둘 이상 하네스가 읽는 wiki·`AGENTS.md`)가
@@ -561,16 +529,18 @@ def add_harness(
 
     # 전체 어댑터 트리 plan → (네임스페이스 ∪ 하네스별 판 `@render` − host 실소유)로 구조적 제한(Decision 2·5·
     # ). 그 밖(엔진·wiki·타 harness·설정·파사드·하네스별 판 미선언)은 필터로 제거돼 plan 에 0개다(불변식).
-    create_if_absent = install_rules.ADD_HARNESS_CREATE_IF_ABSENT[harness]
-    skipped_existing, preserved_different = _existing_create_if_absent_relpaths(
-        template_root, dest_root, create_if_absent,
-        adapter_specs.ADD_HARNESS_PRESERVE_EXISTING_TOML_FIELDS[harness],
-    )
+    def in_scope(rel: Path) -> bool:
+        return install_rules._in_adapter_namespace(
+            rel, adapter_dirs, root_doc, dest_owned, added_harness_render_paths)
+
+    # 이 홈에 이미 있는 진입 문서·하네스 설정은 그대로 둔다(`--into` 와 같은 한 규칙).
+    kept_existing, kept_lacking = install_plan.instance_owned_existing(
+        [template_root], dest_root, "full", include_relpath=in_scope,
+        laid_relpaths=install_plan.earlier_install_relpaths(src_root, preexisting_harnesses))
     plan = install_plan.plan_copy(
         [template_root], dest_root, backup_root, "full", git_safe=git_safe,
-        skip_existing_relpaths=skipped_existing,
-        include_relpath=lambda rel: install_rules._in_adapter_namespace(
-            rel, adapter_dirs, root_doc, dest_owned, added_harness_render_paths), backup_dir_name=install_rules.BACKUP_DIR_NAME,
+        skip_existing_relpaths=kept_existing,
+        include_relpath=in_scope, backup_dir_name=install_rules.BACKUP_DIR_NAME,
     )
 
     # 복사 plan 이 이미 실을 경로는 재렌더 목록에서 뺀다 — 그쪽이 CopyAction 백업 + render 를
@@ -593,10 +563,9 @@ def add_harness(
           f"host 실소유 경로 제외)")
     for a in plan:
         print(a.describe())
-    for rel in preserved_different:
-        print(f"  ⚠️ instance-owned {rel}: 기존 값이 template과 다름 — byte 보존. "
-              "template 변경은 수동 반영하세요.")
-    print(f"  → {len(plan)} 파일 ({n_new} 신규 · {n_refresh} refresh)")
+    for rel in sorted(kept_existing):
+        print(install_plan.describe_kept(rel))
+    print(f"  → {len(plan)} 파일 ({n_new} 신규 · {n_refresh} refresh) · {len(kept_existing)} 파일 그대로")
     # 복사 대상은 아니지만 이번 add 로 *내용이 바뀌는* 기존 공유 문서 — 계획에 명시한다
     #   (dry-run·적용 공통. 적용 경로는 아래에서 백업 후 렌더한다).
     if shared_rerender_relpaths:
@@ -624,6 +593,7 @@ def add_harness(
             for gp in gsync["removed"]:
                 print(f"    - {gp}")
         print("[dry-run] 적용 안 함 (파일시스템 미변경).")
+        _print_kept_notice(kept_lacking)
         return plan
 
     # ── 적용 ── 스코프(네임스페이스 ∪ 하네스별 판 `@render` − host 실소유) 안 파일만 복사·토큰 처리
@@ -689,14 +659,17 @@ def add_harness(
     #   자유서술 토큰에 TODO 마커가 붙는다(콘텐츠 훼손·실측). 이번 run 이 *복사한* 파일만
     #   치환·fill 대상이라는 비파괴 범위(MF1)는 그대로 둔다.
     render_relpaths = proc_relpaths | set(shared_rerender_relpaths)
-    # 라이브 인스턴스의 project_name 은 기존 local.conf 를 존중(없으면 디렉토리명을 대신 쓴다).
-    project_name = install_conf._instance_project_name(dest_root)
+    # 이 홈 local.conf — 이름(없으면 폴더 이름)과 렌더 값을 `--into` 와 같은 규칙으로 쓴다(추가 하네스 카드도 갱신과 같은 값).
+    installed_conf = install_conf._read_local_conf(dest_root / ".project_manager" / "local.conf")
+    project_name = installed_conf.get("project.name", "").strip() or dest_root.name
     subs = import_render._substitution_map(project_name, dest_root, today)
     n_subst = import_render.substitute_placeholders(dest_root, subs, proc_relpaths,
                                       root_identity=root_identity)
     # opencode 모델 토큰 결정적 해소(claude-only 는 inactive) — main 흐름과 동일.
-    import_fill.resolve_opencode_model(home, dest_root, proc_relpaths, model_arg=None,
-                           root_identity=root_identity)
+    import_fill.resolve_opencode_model(
+        home, dest_root, proc_relpaths, model_arg=None,
+        configured_model=installed_conf.get("harness.opencode.pro_model", "").strip() or None,
+        root_identity=root_identity)
     # render_managed_files 는 dest 인스턴스 engine.manifest 의 @render path 만 렌더한다 — 위에서 추가 하네스
     # `@render` 를 dest manifest 에 등재했으므로 추가 하네스 어댑터도 렌더된다.
     import_render.render_managed_files(
@@ -709,6 +682,7 @@ def add_harness(
         # manifest 미소유 wiki seed 는 소유자 매칭으로 context 가 안 나온다 — 설치 하네스 전체를
         #   대체 동작 컨텍스트로 넘겨야 위 재렌더 대상이 실제로 병기 표기를 받는다(최초 설치와 같은 채널).
         installed_notation_context=installed_notation_context,
+        conf=installed_conf,
     )
     # 자유서술 placeholder 는 TODO 표시(비-LLM·main manual 흐름과 동일).
     install_files.assert_dest_root_unchanged(dest_root, root_identity)  # 단계 경계 재확인(위와 같은 이유).
@@ -750,6 +724,7 @@ def add_harness(
     # codex 는 laydown 만으로 활성화되지 않는다 — trusted project + hook trust 2단계 안내.
     if harness == "codex":
         _print_codex_trust_guidance()
+    _print_kept_notice(kept_lacking)
     return plan
 
 

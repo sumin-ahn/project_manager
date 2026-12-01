@@ -221,7 +221,7 @@ def test_unowned_wiki_gets_installed_harness_context_and_is_loud(render_home, tm
     """manifest 미소유 wiki 가 설치 하네스 전체 표기로 렌더되고 그 사실이 loud 하게 남는다."""
     dest, copied, subs = _seed_instance(tmp_path, "기록은 `/spike-new` 스킬이 한다\n")
     changed = import_render.render_managed_files(render_home,
-        dest, subs, copied, installed_notation_context=("codex", "opencode"))
+        dest, subs, copied, installed_notation_context=("codex", "opencode"), conf={})
     assert changed == 1
     body = (dest / ".project_manager/wiki/raw/README.md").read_text(encoding="utf-8")
     assert body == "기록은 `$spike-new`(codex) / `/spike-new`(opencode) 스킬이 한다\n"
@@ -232,7 +232,7 @@ def test_unowned_wiki_gets_installed_harness_context_and_is_loud(render_home, tm
 def test_single_harness_fallback_uses_that_harness_notation(render_home, tmp_path):
     dest, copied, subs = _seed_instance(tmp_path, "기록은 `/spike-new` 스킬이 한다\n")
     import_render.render_managed_files(render_home,
-        dest, subs, copied, installed_notation_context=("codex",))
+        dest, subs, copied, installed_notation_context=("codex",), conf={})
     assert (dest / ".project_manager/wiki/raw/README.md").read_text(
         encoding="utf-8") == "기록은 `$spike-new` 스킬이 한다\n"
 
@@ -241,7 +241,7 @@ def test_without_fallback_context_the_defect_reproduces(render_home, tmp_path):
     """sensitivity — 대체 동작을 되돌리면(context 미전달) 옛 조용한 skip 이 그대로 재현된다."""
     source = "기록은 `/spike-new` 스킬이 한다\n"
     dest, copied, subs = _seed_instance(tmp_path, source)
-    changed = import_render.render_managed_files(render_home, dest, subs, copied)
+    changed = import_render.render_managed_files(render_home, dest, subs, copied, conf={})
     assert changed == 0
     assert (dest / ".project_manager/wiki/raw/README.md").read_text(
         encoding="utf-8") == source
@@ -259,6 +259,6 @@ def test_fallback_does_not_touch_engine_backbone_copies(render_home, tmp_path):
     tool.write_text(body, encoding="utf-8")
     changed = import_render.render_managed_files(render_home,
         dest, {}, {Path(".project_manager/tools/pm_bootstrap.py")},
-        installed_notation_context=("codex", "opencode"))
+        installed_notation_context=("codex", "opencode"), conf={})
     assert changed == 0
     assert tool.read_text(encoding="utf-8") == body

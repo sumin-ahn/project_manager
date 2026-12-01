@@ -214,7 +214,7 @@ def test_render_managed_files_covers_non_md_declared_paths(render_home, pm_impor
 
     rel = Path(".codex/agents/developer.toml")
     changed = import_render.render_managed_files(render_home,
-        dest, {"{{PROJECT_NAME}}": PROJECT_NAME}, {rel})
+        dest, {"{{PROJECT_NAME}}": PROJECT_NAME}, {rel}, conf={})
 
     assert changed == 1, "render 채널이 @render 선언된 `.toml` 을 건너뛰었다(확장자 필터 재발)."
     assert agent.read_text(encoding="utf-8") == f'description = "{PROJECT_NAME} 구현 subagent"\n'

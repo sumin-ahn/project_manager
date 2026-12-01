@@ -149,7 +149,7 @@ def _unchanged_history(current: dict[str, str]) -> dict[tuple[str, str], str]:
 
 def test_entry_document_template_change_is_loud_with_manual_fix(
         pm_import, tmp_path):
-    """채널 ``none``인 AGENTS.md도 규모·첫 차이·백업/수동 병합 안내로 잡힌다."""
+    """채널 ``none``인 AGENTS.md도 규모·첫 차이·손으로 옮기라는 안내로 잡힌다."""
     dest, source, current = _case(tmp_path)
     history = _unchanged_history(current)
     history[("entry-base", "templates/codex/AGENTS.md")] = "# Old entry\n\nstable\n"
@@ -160,7 +160,7 @@ def test_entry_document_template_change_is_loud_with_manual_fix(
     assert len(lines) == 1, lines
     line = lines[0]
     assert "AGENTS.md" in line and "+1/-1줄" in line and "첫 차이 1줄" in line
-    assert "백업" in line and "수동 병합" in line and "재-import" in line
+    assert "출하본의 바뀐 부분을 손으로 옮긴다(재설치는 이 파일을 덮지 않는다)" in line
     assert "sync-adapter-config --accept" not in line
 
 
@@ -457,7 +457,7 @@ def test_sync_adapter_config_check_exposes_the_same_change_lines(
     expected = [
         "⚠️  인스턴스 소유 템플릿 변경 — AGENTS.md · +2/-1줄 · 첫 차이 1줄 · "
         "해결 방법(버전 변경; 기존 config 채널 보고는 내용 drift): "
-        "현재 파일을 백업한 뒤 수동 병합 또는 ADOPT.md 절차로 재-import"
+        "출하본의 바뀐 부분을 손으로 옮긴다(재설치는 이 파일을 덮지 않는다)"
     ]
     monkeypatch.setattr(
         adapter_report, "instance_owned_template_change_lines",
@@ -495,7 +495,7 @@ def test_pm_update_exit_exposes_final_change_lines(
     expected = [
         "⚠️  인스턴스 소유 템플릿 변경 — AGENTS.md · +2/-1줄 · 첫 차이 1줄 · "
         "해결 방법(버전 변경; 기존 config 채널 보고는 내용 drift): "
-        "현재 파일을 백업한 뒤 수동 병합 또는 ADOPT.md 절차로 재-import"
+        "출하본의 바뀐 부분을 손으로 옮긴다(재설치는 이 파일을 덮지 않는다)"
     ]
     monkeypatch.setattr(pm_update, "REPO", dest)
     monkeypatch.setattr(

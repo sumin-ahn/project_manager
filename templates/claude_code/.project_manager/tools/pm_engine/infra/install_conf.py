@@ -169,25 +169,6 @@ def reapply_preserved_conf_keys(dest_root: Path, original_text: str) -> bool:
     return False
 
 
-def _instance_project_name(dest_root: Path) -> str:
-    """라이브 인스턴스의 프로젝트 이름을 local.conf `project.name` 에서 읽는다(없으면 디렉토리명을 대신 쓴다).
-
-    add_harness 의 operational 토큰 치환이 인스턴스의 실제 이름을 존중하도록 —
-    최초 import 가 local.conf 에 박아 둔 값을 재사용한다(_parse_conf_keys). local.conf 부재·
-    `project.name` 미설정이면 dest 디렉토리명(main 의 --name 기본값과 같은 방식).
-    """
-    local_conf = dest_root / ".project_manager" / "local.conf"
-    if local_conf.is_file():
-        try:
-            conf = conf_schema.parse(fs.read_text_shared(local_conf, encoding="utf-8"))
-        except (UnicodeDecodeError, OSError):
-            conf = {}
-        name = conf.get("project.name", "").strip()
-        if name:
-            return name
-    return dest_root.name
-
-
 def _local_conf_has_blocking_legacy(dest_root: Path) -> bool:
     """dest 의 local.conf 에 **값 공급을 잃는** 구표기 키가 있는가 (안내 전용 키는 제외).
 

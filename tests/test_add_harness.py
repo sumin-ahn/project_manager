@@ -602,3 +602,55 @@ def test_add_harness_changes_nothing_when_the_model_limit_lookup_fails(pm_import
     assert "Codex 모델 한도를 확인하지 못했습니다" in captured.err
     assert "[pm_import add-harness]" not in captured.out, "조회 실패는 계획 출력 앞에서 판정한다"
     assert tree_snapshot(dest) == before
+
+
+def test_add_harness_draws_the_homes_opencode_and_delegate_values(pm_import, tmp_path):
+    """하네스를 더하면 새 카드를 이 홈 local.conf 의 opencode 모델·위임 값으로 그린다 — 다음 갱신이 다시 그릴 줄이 없다."""
+    from _opencode_model import SHIPPED_MODEL
+    dest = _build_live_instance(pm_import, tmp_path / "add-values", "claude")
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(conf.read_text(encoding="utf-8") + f"harness.opencode.pro_model={SHIPPED_MODEL}\n"
+                    f"delegate.architect.harness=opencode\ndelegate.architect.model={SHIPPED_MODEL}\n", encoding="utf-8")
+
+    add_harness.add_harness(ENGINE_HOME, dest, "opencode", dry_run=False, source_root=REPO)
+
+    for card in ("pm.md", "architect.md"):
+        lines = (dest / ".opencode" / "agents" / card).read_text(encoding="utf-8").splitlines()
+        assert f'model: "{SHIPPED_MODEL}"' in lines, (card, lines[:6])
+
+@requires_git
+def test_add_harness_keeps_the_homes_entry_docs_and_settings(pm_import, tmp_path, capsys):
+    """하네스를 다시 더하거나 진입 문서를 함께 쓰는 하네스를 더해도 이 홈의 진입 문서·하네스 설정은 그대로다.
+
+    `--into` 와 같은 규칙이다. 함께 쓰는 `AGENTS.md` 는 표기만 두 하네스 병기로 다시 그린다."""
+    again = _build_live_instance(pm_import, tmp_path / "claude-again", "claude")
+    settings = again / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data.setdefault("permissions", {}).setdefault("allow", []).append("Bash(local-tool:*)")
+    settings.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    claude_md = again / "CLAUDE.md"
+    claude_md.write_text(claude_md.read_text(encoding="utf-8") + "LOCAL LINE\n", encoding="utf-8")
+    _git_commit_all(again)
+    before = {rel: (again / rel).read_bytes() for rel in ("CLAUDE.md", ".claude/settings.json")}
+    capsys.readouterr()
+
+    add_harness.add_harness(ENGINE_HOME, again, "claude", dry_run=False, source_root=REPO)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert {rel: (again / rel).read_bytes() for rel in before} == before
+    assert "  [keep] CLAUDE.md" in lines and "  [keep] .claude/settings.json" in lines
+    # 이 홈의 claude 설치가 깐 파일이라 출력 끝의 안내 줄은 없다.
+    assert not any(line.startswith("⚠️  그대로 두는 파일 ") for line in lines)
+
+    codex_home = _build_live_instance(pm_import, tmp_path / "codex-host", "codex")
+    agents = codex_home / "AGENTS.md"
+    agents.write_text(agents.read_text(encoding="utf-8") + "LOCAL LINE\n", encoding="utf-8")
+    _git_commit_all(codex_home)
+    capsys.readouterr()
+
+    add_harness.add_harness(ENGINE_HOME, codex_home, "opencode", dry_run=False, source_root=REPO)
+
+    assert agents.read_text(encoding="utf-8").endswith("LOCAL LINE\n")
+    lines = capsys.readouterr().out.splitlines()
+    assert "  [keep] AGENTS.md" in lines
+    assert not any(line.startswith("⚠️  그대로 두는 파일 ") for line in lines)

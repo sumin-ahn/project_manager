@@ -32,7 +32,7 @@ def _install(home, source, dest, name):
     outcome = install_files.apply_copy_plan(actions, dest, identity)
     assert not outcome.refused and not outcome.changed
     copied = {action.dst.relative_to(dest) for action in actions}
-    import_render.render_managed_files(home, dest, {"{{PROJECT_NAME}}": name}, copied)
+    import_render.render_managed_files(home, dest, {"{{PROJECT_NAME}}": name}, copied, conf={})
     return (dest / ".claude/agents/developer.md").read_text(encoding="utf-8")
 
 
