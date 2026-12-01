@@ -462,7 +462,7 @@ flowchart LR
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
-`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm-update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 `--into` 를 다시 실행한다.
+`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm-update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 남길 하네스를 `--harness` 로 주고 `--into` 를 다시 실행한다(`--harness` 를 생략하면 PATH 에 실행 파일이 있는 하네스를 다시 깐다).
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
 [`docs/manual-import.md`](docs/manual-import.md)를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.

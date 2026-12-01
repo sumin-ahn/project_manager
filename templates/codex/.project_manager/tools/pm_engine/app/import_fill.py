@@ -71,7 +71,7 @@ class ModelResolveResult:
 
     필드:
       active    : 해소 단계가 동작했는가 (opencode 토큰 잔존 시만 True; claude-only 면 False).
-      path      : 'flag' | 'interactive' | 'todo' | 'inactive' — 해소 경로.
+      path      : 'flag' | 'conf' | 'interactive' | 'todo' | 'inactive' — 해소 경로.
       model     : 치환에 쓴 모델 ID (PROVIDER/MODEL) 또는 None(미치환).
       changed   : {{OPENCODE_PRO_MODEL}} 을 치환한 파일 수 (0 = 미치환·TODO 대체 동작).
       available : opencode 모델 목록 조회 성공 시 가용 모델 목록 (실패/미조회 시 빈 리스트).

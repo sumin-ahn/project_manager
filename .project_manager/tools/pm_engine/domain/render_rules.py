@@ -289,9 +289,10 @@ def _comment_out_model_line(
     for line in text.splitlines(keepends=True):
         if (token in line and "TODO" not in line
                 and _MODEL_FIELD_LINE_RE.match(line.lstrip())):
-            eol = "\n" if line.endswith("\n") else ""
-            body = line.rstrip("\n").replace(token, placeholder)
-            out.append("# " + body + tail + eol)
+            # 줄 끝(`\r\n`·`\n`·없음)은 그대로 두고 꼬리를 그 앞에 붙인다(CRLF 로 받은 checkout 의 원본).
+            stripped = line.rstrip("\r\n")
+            eol = line[len(stripped):]
+            out.append("# " + stripped.replace(token, placeholder) + tail + eol)
             marked = True
         else:
             out.append(line)

@@ -3907,6 +3907,18 @@ def test_dry_run_opencode_model_plan_flag(pm_import, tmp_path, capsys):
     assert "stdin tty:" in out, "dry-run 계획에 tty 여부가 없음."
 
 
+def test_dry_run_opencode_model_plan_conf(pm_import, tmp_path, capsys):
+    """--dry-run + opencode + 플래그 없음 + 이 홈 local.conf 의 opencode 모델 → conf 경로 계획(실제 실행과 같은 갈래)."""
+    dest = tmp_path / "dryconf"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", "opencode",
+                           "--name", "DryConf", "--opencode-model", "ollama/qwen3.6:27b"]) == 0
+    capsys.readouterr()
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "opencode", "--dry-run"])
+    assert rc == 0
+    plan = [line for line in capsys.readouterr().out.splitlines() if line.startswith("    경로: ")]
+    assert plan == ["    경로: conf → 이 홈 local.conf 값 'ollama/qwen3.6:27b' 로 그림."]
+
+
 def test_dry_run_opencode_model_plan_non_tty_todo(pm_import, tmp_path, capsys):
     """--dry-run + opencode + 플래그 없음 + 비-tty → todo 경로 계획(파일·실호출 0)."""
     dest = tmp_path / "dryplan"

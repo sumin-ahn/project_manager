@@ -8239,6 +8239,7 @@ def test_update_without_local_conf_says_init(pm_update, tmp_path, monkeypatch, c
 
     opencode 의 `pm-instructions.md` 가 `{{PY}}` 를 렌더한다. 미리보기와 실제 갱신 모두 파일을 쓰지 않는다.
     `local.conf` 가 있는 홈의 같은 멈춤은 예전 문구 그대로다(`test_render_leak_stops_update_with_one_line`)."""
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "opencode")
     conf = dest / ".project_manager" / "local.conf"

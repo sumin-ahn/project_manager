@@ -2225,6 +2225,23 @@ def test_into_keeps_the_homes_other_harnesses_for_the_next_update(pm_import, tmp
         assert {".codex/agents", ".opencode/agents"} <= {str(entry) for entry in shipped["entries"]}, case
 
 
+def test_into_drops_a_harness_removed_from_the_install_record(pm_import, tmp_path):
+    """하네스를 걷어내는 길: 설치 기록(install.json)의 harnesses 에서 빼고 남길 하네스를 `--harness` 로 준 `--into` 는
+    뺀 하네스의 engine.manifest 판 절을 지우고 설치 기록도 남긴 하네스만 적는다."""
+    dest = tmp_path / "drop"
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--name", "Drop", "--harness", "all", "--fill", "manual"]) == 0
+    receipt_path = dest / install_receipt.INSTALL_RECEIPT_RELPATH
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt["harnesses"] = ["claude", "opencode"]
+    receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    assert import_cmd.main(ENGINE_HOME, [
+        "--into", str(dest), "--harness", "claude,opencode", "--fill", "manual"]) == 0
+
+    assert "@source=templates/codex/" not in (dest / ".project_manager" / "engine.manifest").read_text(encoding="utf-8")
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["harnesses"] == ["claude", "opencode"]
+
+
 def _reinstall_files(dest: Path) -> dict[str, bytes]:
     """재설치가 바꾸면 안 되는 파일 — `_snapshot_tree` 에서 이 PC 의 로컬 상태(`.project_manager/.local`)를 뺀다."""
     return {rel: data for rel, data in _snapshot_tree(dest).items() if not rel.startswith(".project_manager/.local/")}

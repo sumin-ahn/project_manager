@@ -139,6 +139,8 @@ def main(home, argv: list[str] | None = None) -> int:
     installed_conf = install_conf._read_local_conf(dest_root / ".project_manager" / "local.conf")
     # 이름을 주지 않으면 이 홈 local.conf 의 project.name, 없으면 대상 폴더 이름 — add-harness 와 같은 규칙.
     project_name = args.name or installed_conf.get("project.name", "").strip() or dest_root.name
+    # 이 홈의 opencode 모델(없으면 빈 값) — 모델 해소와 계획만 보기의 해소 계획이 함께 쓴다.
+    configured_model = installed_conf.get("harness.opencode.pro_model", "").strip()
     today = datetime.date.today().isoformat()
 
     # --board-submodule: board 를 별도 git submodule 로 셋업. --new + --board-remote
@@ -464,6 +466,8 @@ def main(home, argv: list[str] | None = None) -> int:
             print(f"    stdin tty: {stdin_tty}")
             if args.opencode_model:
                 print(f"    경로: flag → --opencode-model '{args.opencode_model}' 로 치환.")
+            elif configured_model:
+                print(f"    경로: conf → 이 홈 local.conf 값 '{configured_model}' 로 그림.")
             elif stdin_tty:
                 print("    경로: interactive → opencode 모델 목록 번호목록·대화형 선택 후 치환.")
             else:
@@ -532,8 +536,8 @@ def main(home, argv: list[str] | None = None) -> int:
 
     # ── opencode 모델 결정적 해소: substitute *직후*·render *이전*. @render 활성화
     #    로 .opencode/agents 가 render 대상이 됐으므로, render_managed_files 가 model: 줄의
-    #    {{OPENCODE_PRO_MODEL}} 을 만나기 *전* 에 해소해야 한다 — flag/interactive=토큰 치환,
-    #    todo(미해소)=줄 주석화 + 토큰 중화(<provider/model>) → 어느 경로든 render 시점엔 토큰 0.
+    #    {{OPENCODE_PRO_MODEL}} 을 만나기 *전* 에 해소해야 한다 — flag/interactive=토큰 치환.
+    #    해소 뒤 남은 모델 토큰은 render 가 갱신과 같은 함수로 그린다(local.conf 값 또는 주석 줄).
     #    (활성화가 그 순서
     #    가정을 깸·옛 "todo 토큰은 YAML 주석으로 남아 leak 없음" 전제 무효.) local.conf 기록
     #    (record_opencode_model)은 board init 이 local.conf 를 만든 *뒤* 로 분리(아래).
@@ -541,7 +545,7 @@ def main(home, argv: list[str] | None = None) -> int:
     #    범위 = substitute_placeholders 와 동일한 copied_relpaths(비파괴). claude-only=inactive.
     model_result = import_fill.resolve_opencode_model(home,
         dest_root, copied_relpaths, model_arg=args.opencode_model,
-        configured_model=installed_conf.get("harness.opencode.pro_model", "").strip() or None,
+        configured_model=configured_model or None,
         root_identity=root_identity)
     if model_result.active:
         if model_result.path == "flag":
@@ -667,10 +671,10 @@ def main(home, argv: list[str] | None = None) -> int:
         print(f"✓ local.conf upstream.rev baseline 기록 (drift-lint 기준점): {baseline_rev}")
 
     # ── opencode 모델 local.conf 기록: board init·conf sync 가 local.conf 를 만든 *뒤*.
-    #    실제 모델을 해소한 경로(flag·interactive)만 기록 — 이후 pm_update @render 가
+    #    실제 모델을 받은 경로(flag·interactive)만 기록한다 — 이후 pm_update @render 가
     #    {{OPENCODE_PRO_MODEL}} 을 local.conf 에서 재유도할 때 키 부재로 leak assertion crash 하는
-    #    걸 막는다. todo(미해소)는 위 resolve 가 토큰을 주석화+중화(<provider/model>)했으니 기록
-    #    안 함(키 없어도 어댑터에 토큰 0 → leak 없음). claude import 는 active=False 라 자연 skip.
+    #    걸 막는다. conf 갈래 값은 이미 local.conf 에 있고, 값이 없으면 render 가 주석 줄로 그린다.
+    #    claude import 는 active=False 라 자연 skip.
     #    (resolve_opencode_model 자체는 render 이전으로 이동·위 substitute 직후 블록 참조.)
     if model_result.active and model_result.path in ("flag", "interactive") \
             and model_result.model:

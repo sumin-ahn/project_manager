@@ -805,3 +805,25 @@ def test_reader_closed_is_only_the_closed_pipe(console_encoding, monkeypatch):
     assert console_encoding._reader_closed(OSError(errno.EINVAL, "x")) is False
     monkeypatch.setattr(console_encoding, "_probe_os_name", lambda: "nt")
     assert console_encoding._reader_closed(OSError(errno.EINVAL, "x")) is True
+
+
+def test_pipe_output_drops_only_the_closed_pipe(console_encoding):
+    """쓰기 층은 읽는 쪽이 닫힌 파이프의 쓰기만 버리고(그 기술자를 null 장치로 돌림) 다른 쓰기 실패는 올린다."""
+    import errno
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    full = None
+    try:
+        closed = console_encoding._PipeOutput(write_end, "w", closefd=False)
+        assert closed.write(b"x" * 10) == 10
+        assert closed.write(b"y") == 1
+        if not os.path.exists("/dev/full"):
+            pytest.skip("/dev/full 이 없는 OS")
+        full = os.open("/dev/full", os.O_WRONLY)
+        with pytest.raises(OSError) as exc:
+            console_encoding._PipeOutput(full, "w", closefd=False).write(b"x")
+        assert exc.value.errno == errno.ENOSPC
+    finally:
+        os.close(write_end)
+        if full is not None:
+            os.close(full)

@@ -252,7 +252,7 @@ def record_install_receipt(dest_root: Path, harnesses,
     는 사실을 만들 자격이 없다(설치 행위를 한 쪽만 기록한다).
 
     `template_coordinates`는 이번 복사에서 실제 성공한 instance-owned dst만 받는다. 기존 좌표와
-    합쳐 쓰므로 add-harness가 create-if-absent로 보존한 진입문서나 파일 단위 적용 제외분의 과거
+    합쳐 쓰므로 재설치(--into·add-harness)가 그대로 둔 기존 파일(install_plan.instance_owned_existing)이나 파일 단위 적용 제외분의 과거
     좌표를 현재 full 좌표로 바꾸지 않는다. 인자를 생략한 기존 호출도 이미 기록된 좌표를 보존한다.
 
     기존 기록의 **미등록 이름은 보존한다**: 그 값은 이 엔진보다 새로운 엔진이 남긴 하네스일 수
@@ -343,7 +343,7 @@ def _copied_instance_owned_template_coordinates(
 
     계획 전체나 설치 하네스 선언으로 재구성하지 않고 ``CopyAction.src``를 직접 읽는다. 그래야
     lite rename과 공존 중립 source override가 기록에 그대로 남고, 적용 단계에서 제외된 파일이나
-    create-if-absent로 보존한 기존 파일은 현재 실행 좌표로 오염되지 않는다.
+    재설치(--into·add-harness)가 그대로 둔 기존 파일(install_plan.instance_owned_existing)은 현재 실행 좌표로 오염되지 않는다.
     """
     dest_root = Path(dest_root)
     source_root = Path(source_root)

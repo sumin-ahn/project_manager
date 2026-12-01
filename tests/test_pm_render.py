@@ -268,6 +268,41 @@ def test_neutralize_model_todo_only_model_field_line(pm_render):
     assert out == text
 
 
+def test_model_todo_line_keeps_crlf_line_ending(pm_render):
+    """CRLF 원본(Windows 에서 autocrlf 로 받은 checkout)의 모델 줄 TODO 는 줄 끝 CRLF 앞에 꼬리를 붙인다 —
+    줄 가운데 CR 이 남지 않고 다른 줄의 CRLF 는 그대로다. LF 원본의 산출은 줄 끝만 다르고 같다.
+    opencode 모델 줄과 위임 모델 줄이 같은 줄 변환을 쓴다."""
+    cases = (
+        (render_rules.neutralize_model_todo,
+         'mode: primary\nmodel: "{{OPENCODE_PRO_MODEL}}"\n',
+         '# model: "<provider/model>"' + render_rules._model_todo_tail()),
+        (render_rules.neutralize_delegate_model_todo,
+         "name: developer\nmodel: {{DELEGATE_MODEL_DEVELOPER}}\n",
+         "# model: <model>" + render_rules._delegate_model_todo_tail("delegate.developer.model")),
+    )
+    for neutralize, lf_text, todo_line in cases:
+        lf_text = "---\n" + lf_text + "---\n"
+        crlf_text = lf_text.replace("\n", "\r\n")
+        crlf_out, crlf_marked = neutralize(crlf_text)
+        lf_out, lf_marked = neutralize(lf_text)
+        assert crlf_marked and lf_marked
+        assert todo_line + "\r\n" in crlf_out
+        assert crlf_out.replace("\r\n", "").count("\r") == 0
+        assert crlf_out.count("\r\n") == crlf_text.count("\r\n")
+        assert todo_line + "\n" in lf_out and "\r" not in lf_out
+        assert lf_out == crlf_out.replace("\r\n", "\n")
+
+
+# ── 1. render_adapter — leak assertion ──────────────────────────────────────
+
+def test_leak_raises_on_unknown_token(render_home, pm_render):
+    """allow-list 밖 토큰(`{{FOO}}`)이 산출물에 잔존하면 RenderLeakError."""
+    tpl = "value: {{FOO}}\n"
+    with pytest.raises(render_rules.RenderLeakError) as exc:
+        adapter_render.render_adapter(render_home, tpl, skill_names=skill_inventory._installed_skill_entry_names(render_home))
+    assert "{{FOO}}" in str(exc.value)
+
+
 def test_render_file_leak_reports_source(render_home, pm_render, tmp_path):
     """render_file 의 leak 에러에 source 파일 경로가 실린다(진단)."""
     p = tmp_path / "developer.md"
