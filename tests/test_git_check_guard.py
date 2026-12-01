@@ -341,6 +341,19 @@ def test_git_bash_drive_path_rewrites_only_drive_words():
         "/tmp/x", "/cc/x", "c/x", "-C"]
 
 
+def test_git_bash_drive_form_stays_a_posix_path_off_windows(topology, monkeypatch):
+    """Windows 가 아니면 /c/… 는 그 경로 그대로다 — 같은 이름의 C:/… 상대 폴더가 있어도 드라이브 꼴로 읽지 않는다."""
+    home, slot = topology
+    monkeypatch.setattr(process, "_probe_os_name", lambda: "posix")
+    if os.name != "nt":
+        alias = home / "C:" / "Users" / "x" / "slot"
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        alias.symlink_to(slot, target_is_directory=True)
+    got = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", str(home),
+                                            "git -C /c/Users/x/slot add -- tests/shared.txt", shell="bash", main_thread=True)
+    assert (got["verdict"], got["cwd_identity"]) == ("warn", "non-repo"), got
+
+
 def test_relative_engine_call_warns_on_same_rev_different_bytes(topology):
     """(c) 같은 release rev여도 도구 bytes가 다르면 stale import를 검출한다.
 
