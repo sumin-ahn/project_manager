@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 318,
+  "count": 402,
   "paths": {
     ".claude/agents/code-reviewer.md": [
       {
@@ -381,6 +381,111 @@
         "count": 1
       }
     ],
+    "templates/claude_code/.project_manager/tools/pm_engine/agent_cards/claude/code-reviewer.md": [
+      {
+        "kind": "session_stamp",
+        "hash": "b10e1977add93749cd8743e78361eb94d9be5834eec5c8e87cff2ab5b480b7f2",
+        "count": 1
+      }
+    ],
+    "templates/claude_code/.project_manager/tools/pm_engine/agent_cards/opencode/architect.md": [
+      {
+        "kind": "circled_marker",
+        "hash": "c84a8ac94aea302ff416da005ebc0c4887a3473cfc9a9b08a07d169b14984e73",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "4edd738d913ced8d5dc27e20746e51f1e5a7b2bba039e1efef17637cc765e0f1",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
+    "templates/claude_code/.project_manager/tools/pm_engine/agent_cards/opencode/code-reviewer.md": [
+      {
+        "kind": "decision_label",
+        "hash": "4edd738d913ced8d5dc27e20746e51f1e5a7b2bba039e1efef17637cc765e0f1",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "8edd8299d72edad8d6d7036d196a18d141b8e37894a33420ba11d0009cb6de91",
+        "count": 1
+      }
+    ],
+    "templates/claude_code/.project_manager/tools/pm_engine/agent_cards/opencode/developer.md": [
+      {
+        "kind": "decision_label",
+        "hash": "8662c95431c4fff90468ba7d6b7497b0382878dc930c54c3a81da206de5b0aac",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
+    "templates/claude_code/.project_manager/tools/pm_engine/agent_cards/opencode/researcher.md": [
+      {
+        "kind": "decision_label",
+        "hash": "8662c95431c4fff90468ba7d6b7497b0382878dc930c54c3a81da206de5b0aac",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
     "templates/claude_code/.project_manager/tools/pm_engine/app/delegate_execute.py": [
       {
         "kind": "session_stamp",
@@ -746,6 +851,111 @@
       {
         "kind": "session_stamp",
         "hash": "c9014125fb202bd77daafe236a583f79ec83a592f6e48aa7f7831e5b7cae06a7",
+        "count": 1
+      }
+    ],
+    "templates/codex/.project_manager/tools/pm_engine/agent_cards/claude/code-reviewer.md": [
+      {
+        "kind": "session_stamp",
+        "hash": "b10e1977add93749cd8743e78361eb94d9be5834eec5c8e87cff2ab5b480b7f2",
+        "count": 1
+      }
+    ],
+    "templates/codex/.project_manager/tools/pm_engine/agent_cards/opencode/architect.md": [
+      {
+        "kind": "circled_marker",
+        "hash": "c84a8ac94aea302ff416da005ebc0c4887a3473cfc9a9b08a07d169b14984e73",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "4edd738d913ced8d5dc27e20746e51f1e5a7b2bba039e1efef17637cc765e0f1",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
+    "templates/codex/.project_manager/tools/pm_engine/agent_cards/opencode/code-reviewer.md": [
+      {
+        "kind": "decision_label",
+        "hash": "4edd738d913ced8d5dc27e20746e51f1e5a7b2bba039e1efef17637cc765e0f1",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "8edd8299d72edad8d6d7036d196a18d141b8e37894a33420ba11d0009cb6de91",
+        "count": 1
+      }
+    ],
+    "templates/codex/.project_manager/tools/pm_engine/agent_cards/opencode/developer.md": [
+      {
+        "kind": "decision_label",
+        "hash": "8662c95431c4fff90468ba7d6b7497b0382878dc930c54c3a81da206de5b0aac",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
+    "templates/codex/.project_manager/tools/pm_engine/agent_cards/opencode/researcher.md": [
+      {
+        "kind": "decision_label",
+        "hash": "8662c95431c4fff90468ba7d6b7497b0382878dc930c54c3a81da206de5b0aac",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -1233,6 +1443,111 @@
       {
         "kind": "session_stamp",
         "hash": "4db5ba8f97028199f463d3c3e97218c6d1bbc0234507eec24dbde53274b89932",
+        "count": 1
+      }
+    ],
+    "templates/opencode/.project_manager/tools/pm_engine/agent_cards/claude/code-reviewer.md": [
+      {
+        "kind": "session_stamp",
+        "hash": "b10e1977add93749cd8743e78361eb94d9be5834eec5c8e87cff2ab5b480b7f2",
+        "count": 1
+      }
+    ],
+    "templates/opencode/.project_manager/tools/pm_engine/agent_cards/opencode/architect.md": [
+      {
+        "kind": "circled_marker",
+        "hash": "c84a8ac94aea302ff416da005ebc0c4887a3473cfc9a9b08a07d169b14984e73",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "4edd738d913ced8d5dc27e20746e51f1e5a7b2bba039e1efef17637cc765e0f1",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
+    "templates/opencode/.project_manager/tools/pm_engine/agent_cards/opencode/code-reviewer.md": [
+      {
+        "kind": "decision_label",
+        "hash": "4edd738d913ced8d5dc27e20746e51f1e5a7b2bba039e1efef17637cc765e0f1",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "8edd8299d72edad8d6d7036d196a18d141b8e37894a33420ba11d0009cb6de91",
+        "count": 1
+      }
+    ],
+    "templates/opencode/.project_manager/tools/pm_engine/agent_cards/opencode/developer.md": [
+      {
+        "kind": "decision_label",
+        "hash": "8662c95431c4fff90468ba7d6b7497b0382878dc930c54c3a81da206de5b0aac",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
+        "count": 1
+      }
+    ],
+    "templates/opencode/.project_manager/tools/pm_engine/agent_cards/opencode/researcher.md": [
+      {
+        "kind": "decision_label",
+        "hash": "8662c95431c4fff90468ba7d6b7497b0382878dc930c54c3a81da206de5b0aac",
+        "count": 2
+      },
+      {
+        "kind": "decision_label",
+        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
+        "count": 2
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
+        "count": 1
+      },
+      {
+        "kind": "session_stamp",
+        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],

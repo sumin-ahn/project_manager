@@ -7221,31 +7221,6 @@ def test_apply_conf_refusal_leaves_tree_unchanged(pm_update, tmp_path):
     assert tree_snapshot(home) == before
 
 
-def test_apply_conf_refuses_render_when_source_moved(pm_update, tmp_path):
-    """AT-003 — 렌더 원본이 설치 버전(`upstream.rev`)와 다르면 렌더 단계가 걸린 저장은 거부(fetch 없음).
-
-    렌더 단계가 걸리지 않는 키(어느 묶음에도 없는 키)의 저장은 원본 버전과 무관하게 local.conf 만 쓴다.
-    인자 없는 반영도 렌더 단계를 포함하므로 같은 거부다."""
-    from _manager_home import _git, tree_snapshot
-    home, source = _t0945_home(tmp_path)
-    _git("-C", str(source), "commit", "-q", "--allow-empty", "-m", "moved")
-    before = tree_snapshot(home)
-
-    for updates in ({"delegate.architect.reasoning": "high"}, None):
-        with pytest.raises(conf_apply.ConfApplyError, match="upstream.rev") as caught:
-            conf_apply.apply_conf(pm_paths.home_at(pm_update.REPO), home, updates=updates, opencode_config_dir=tmp_path / "global")
-        assert caught.value.write_stage is False
-        assert tree_snapshot(home) == before, updates
-
-    result = conf_apply.apply_conf(pm_paths.home_at(pm_update.REPO), home, updates={"identity.user": "tester"},
-                                  opencode_config_dir=tmp_path / "global")
-    after = tree_snapshot(home)
-    assert result == conf_apply.ConfApplyResult(True, ())
-    assert {name for name in set(before) | set(after) if before.get(name) != after.get(name)} == {
-        ".project_manager/local.conf"}
-    assert "identity.user=tester" in _t0945_conf_lines(home)
-
-
 def test_apply_renders_every_render_change_before_writing(pm_update, tmp_path):
     """AT-004 — 갱신 `apply` 는 render change 전부를 그린 뒤에만 쓴다.
 
@@ -7316,7 +7291,7 @@ def test_conf_apply_key_groups_select_steps(pm_update):
     render_keys = conf_apply.render_input_conf_keys()
     local_conf = conf_schema
     ctx_keys = set(local_conf.CTX_INPUT_KEYS)
-    assert len(render_keys) == 21, sorted(render_keys)
+    assert len(render_keys) == 20, sorted(render_keys)
     assert all(harness_ctx.is_harness_ctx_input_key(key) for key in ctx_keys)
     assert not any(harness_ctx.is_harness_ctx_input_key(key) for key in render_keys)
     assert not render_keys & ctx_keys
@@ -8233,34 +8208,6 @@ def test_render_leak_stops_update_with_one_line(pm_update, tmp_path, monkeypatch
         assert _adapter_bytes(dest) == before, extra
 
 
-def test_update_without_local_conf_says_init(pm_update, tmp_path, monkeypatch, capsys):
-    """init 을 하지 않은 clone(`local.conf` 파일 없음)의 갱신이 `{{PY}}` 를 채우지 못해 멈추면 `[중단]` 한 줄로
-    `pm-config init` 을 먼저 하라고 말한다.
-
-    opencode 의 `pm-instructions.md` 가 `{{PY}}` 를 렌더한다. 미리보기와 실제 갱신 모두 파일을 쓰지 않는다.
-    `local.conf` 가 있는 홈의 같은 멈춤은 예전 문구 그대로다(`test_render_leak_stops_update_with_one_line`)."""
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
-    dest = tmp_path / "adopter"
-    _import_adopter(dest, "opencode")
-    conf = dest / ".project_manager" / "local.conf"
-    conf.rename(conf.with_name("local.conf.moved"))
-    instructions = dest / ".opencode" / "pm-instructions.md"
-    before = instructions.read_bytes()
-    monkeypatch.setattr(pm_update, "REPO", dest)
-    capsys.readouterr()
-
-    for extra in (["--dry-run"], []):
-        rc = update_cmd.main(pm_paths.home_at(pm_update.REPO), ["--from", str(REPO), *extra])
-
-        err = capsys.readouterr().err
-        assert rc == 1, (extra, err)
-        assert err == (
-            "[중단] 갱신을 마치지 못했습니다: 이 clone 에는 .project_manager/local.conf 가 없습니다(아직 init 을 하지 "
-            "않았습니다). `./pm-config.sh init`(Windows 는 `.\\pm-config.cmd init`)을 먼저 실행한 뒤 pm-update 를 "
-            "다시 실행하십시오.\n"), (extra, err)
-        assert not conf.exists() and instructions.read_bytes() == before, extra
-
-
 def _render_lines(out: str) -> list[str]:
     """갱신 출력의 렌더 계획·실행 줄(`[render] <경로>`) 경로 목록."""
     return sorted(line.split("] ", 1)[1] for line in out.splitlines() if line.lstrip().startswith("[render] "))
@@ -8305,3 +8252,74 @@ def test_dry_run_plans_with_renamed_conf_keys(pm_update, tmp_path, monkeypatch, 
     assert (preview_rc, real_rc) == (0, 0), preview.err + real.err
     assert _render_lines(preview.out) == _render_lines(real.out) == expected, preview.out + real.out
     assert (preview_home / ".project_manager" / "local.conf").read_bytes() == preview_conf
+
+
+# ── 에이전트 카드 추적 해제 — 카드를 커밋하던 옛 꼴의 홈을 갱신이 한 번 옮긴다 ─────────────────
+from _git_fixture import git as _fixture_git  # noqa: E402
+
+_OPENCODE_CARD_DIR = ".opencode/agents"
+
+
+def _old_shape_opencode_home(tmp_path: Path, monkeypatch) -> Path:
+    """opencode 홈에서 `agents/.gitignore` 를 지우고 카드를 커밋한 옛 꼴(카드 6개가 추적된다)."""
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    dest = tmp_path / "adopter"
+    _import_adopter(dest, "opencode")
+    (dest / _OPENCODE_CARD_DIR / ".gitignore").unlink()
+    _fixture_git(dest, "add", "-A")
+    _fixture_git(dest, "commit", "-qm", "cards tracked")
+    assert len(_tracked_cards(dest)) == 6
+    return dest
+
+
+def _tracked_cards(dest: Path) -> list[str]:
+    return [name for name in _fixture_git(dest, "ls-files", _OPENCODE_CARD_DIR).stdout.split()
+            if not name.endswith("/.gitignore")]
+
+
+def test_update_moves_tracked_agent_cards_out_of_git(pm_update, tmp_path, monkeypatch, capsys):
+    """미리보기는 뺄 카드 수만 알리고 색인을 그대로 두며, 갱신은 카드를 추적에서 빼고(파일은 그대로)
+    `.gitignore` 를 다시 놓는다. 두 번째 갱신은 아무것도 하지 않는다."""
+    dest = _old_shape_opencode_home(tmp_path, monkeypatch)
+    cards = sorted((dest / _OPENCODE_CARD_DIR).glob("*.md"))
+    card_bytes = {card.name: card.read_bytes() for card in cards}
+    monkeypatch.setattr(pm_update, "REPO", dest)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "[dry-run] 에이전트 카드 6개를 git 추적에서 뺄 예정(파일은 그대로)" in out, out
+    assert len(_tracked_cards(dest)) == 6
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO)]) == 0
+    out = capsys.readouterr().out
+    assert ("  ✓ 에이전트 카드 6개를 git 추적에서 뺐습니다(파일은 그대로). 카드는 clone 마다 local.conf 값으로 "
+            "그립니다. 이 변경을 커밋하십시오.") in out.splitlines(), out
+    assert _tracked_cards(dest) == []
+    assert {card.name: card.read_bytes() for card in cards} == card_bytes
+    assert (dest / _OPENCODE_CARD_DIR / ".gitignore").is_file()
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO)]) == 0
+    assert "에이전트 카드" not in capsys.readouterr().out
+
+
+def test_update_stops_when_agent_cards_cannot_be_untracked(pm_update, tmp_path, monkeypatch, capsys):
+    """`git rm --cached` 가 실패하면 `[중단]` 한 줄과 rc 1 — 카드는 추적된 채 남는다."""
+    dest = _old_shape_opencode_home(tmp_path, monkeypatch)
+    real_git_index = update_finish._git_index
+
+    def failing_rm(root, argv):
+        if argv[:2] == ["rm", "--cached"]:
+            return 1, "", "fatal: simulated index lock\n"
+        return real_git_index(root, argv)
+
+    monkeypatch.setattr(update_finish, "_git_index", failing_rm)
+    monkeypatch.setattr(pm_update, "REPO", dest)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(dest), ["--from", str(REPO)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("[중단] 에이전트 카드를 git 추적에서 빼지 못했습니다: git rm --cached rc=1"), err
+    assert ("[중단] 에이전트 카드를 git 추적에서 빼지 못했습니다: git rm --cached rc=1: fatal: simulated index "
+            "lock 고친 뒤 같은 명령을 다시 실행하십시오.") in err.splitlines(), err
+    assert len(_tracked_cards(dest)) == 6

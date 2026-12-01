@@ -367,7 +367,7 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 
 ## 프레임워크 갱신 (pm_update)
 
-upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull` (per-clone 은 `board.py init`).
+upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull`. 에이전트 카드(`<어댑터>/agents/` 의 PM 카드)는 git 이 추적하지 않고 clone 마다 그 PC 의 `local.conf` 값으로 그린다 — 새 clone 은 `pm-config init` 이 그리고, pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `git pull` 뒤 `pm-config init`).
 
 1. upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull · v1 은 로컬 경로만).
 2. `python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run` → 바뀔 엔진 파일 검토.

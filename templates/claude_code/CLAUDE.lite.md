@@ -16,7 +16,7 @@
 2. **현재 정체성의 `pm_state`** — `.project_manager/.local/tasks/<task>/pm_state.md`다(git-ignored).
    신규 task는 bootstrap 진입 전 파일이 없어도 정상이다.
 3. **`/pm-bootstrap` dump 한 번** — board·git·차수·직전 handoff 본문·남은 작업을 한꺼번에
-   surface한다. Python backbone은 `{{PY}} .project_manager/tools/pm_bootstrap.py`다.
+   surface한다. Python backbone은 `python3 .project_manager/tools/pm_bootstrap.py`다.
 <!-- pm-bootstrap-preread:end -->
 
 정식 계약은 `.project_manager/wiki/pm_role.md` §부트스트랩이 단일 진실이다.
@@ -46,7 +46,7 @@
 새 작업은 ticket 으로 발행한다. **본문이 단일 진실이며 그것만 보고 구현 가능해야 한다.**
 
 ```bash
-{{PY}} .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
+python3 .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
 # → open/ 에 T-NNNN(또는 영역 prefix 시 T-pay-NNN) 스켈레톤 생성. 본문을 아래 형식으로 채운다.
 ```
 
@@ -72,7 +72,7 @@ PM 은 코드를 직접 짜지 않는다: `claim → 설계·구현 위임 → �
 ## 5. 완료 기록 (PM 손)
 
 ```bash
-{{PY}} .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
+python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
 ```
 
 `status.md` 모듈 행 갱신 · `log/current.md` entry append · 묶음 검증 통과 확인 · **git commit**은 논리적 체크포인트에서 **경로 명시**:
@@ -83,17 +83,17 @@ bare commit 은 남이 stage 한 변경까지 싣는다. ticket 이동은 **옛�
 ## 6. 자주 쓰는 명령
 
 ```bash
-{{PY}} .project_manager/tools/pm_config.py verify <repo>     # 검증 방법 보기
-{{PY}} .project_manager/tools/board.py list|show|claim|complete|new|lint
-{{PY}} .project_manager/tools/pm_log.py tail                  # 마지막 entry
-{{PY}} .project_manager/tools/pm_bootstrap.py                 # 세션 시작 필수 dump(세션 중 재실행만 선택)
-{{PY}} .project_manager/tools/pm_handoff.py --dry-run         # 세션 종료 핸드오프
-{{PY}} .project_manager/tools/pm_update.py --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
+python3 .project_manager/tools/pm_config.py verify <repo>     # 검증 방법 보기
+python3 .project_manager/tools/board.py list|show|claim|complete|new|lint
+python3 .project_manager/tools/pm_log.py tail                  # 마지막 entry
+python3 .project_manager/tools/pm_bootstrap.py                 # 세션 시작 필수 dump(세션 중 재실행만 선택)
+python3 .project_manager/tools/pm_handoff.py --dry-run         # 세션 종료 핸드오프
+python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 ```
 
 PM workflow skill(`/pm-bootstrap`·`/pm-handoff`·`/pm-cluster-claim`·`/pm-dev-delegate`·`/pm-cluster-finish`·`/pm-regression`·`/spike-new`)의 용법·backbone 단일 진실은 [`.claude/skills/`](.claude/skills/) 각 SKILL.md.
 
-> **Windows/인코딩**: 엔진이 코드로 처리하므로 Windows/CP949·PowerShell 에서도 env 없이 한글이 동작한다. 필요 시 PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`. `{{PY}}` 는 `board.py init` 이 PATH 탐지(Windows=`python`)로 채운다.
+> **Windows/인코딩**: 엔진이 코드로 처리하므로 Windows/CP949·PowerShell 에서도 env 없이 한글이 동작한다. 필요 시 PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`. 아래 `python3 …` 명령은 이 PC 의 인터프리터로 실행한다. 실제 런처는 부트스트랩 `현재 환경` 줄의 `python=` 값이다(clone 마다 다른 `.project_manager/local.conf` 의 `runtime.py=`, `pm-config init` 이 이 PC 에서 찾아 적는다). Windows 는 `py` 런처가 1순위다.
 > **PowerShell 5.x `&&` 미지원**(ParseError) — `cd X && cmd` 대신 workdir 파라미터/명령 분리. Windows 진입은 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요).
 
 ## 7. 핵심 디렉토리

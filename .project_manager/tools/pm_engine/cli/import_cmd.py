@@ -10,11 +10,13 @@ import sys
 import pm_engine
 from pm_engine.app import adapter_accept
 from pm_engine.app import add_harness
+from pm_engine.app import agent_cards
 from pm_engine.app import harness_ctx
 from pm_engine.app import import_fill
 from pm_engine.app import import_render
 from pm_engine.app import install_board
 from pm_engine.app import install_plan
+from pm_engine.app import update_finish
 from pm_engine.cli import import_args
 from pm_engine.domain import install_rules
 from pm_engine.domain import upstream_rules
@@ -630,16 +632,19 @@ def main(home, argv: list[str] | None = None) -> int:
     # board init 은 subprocess 라 우리 fd 를 물려줄 수 없다 — 직전에 루트를 재확인해 창을 좁힌다
     #   (검사-사용 gap 은 남는다·구조적 폐쇄 아님). 불일치는 전체 중단 클래스다.
     install_files.assert_dest_root_unchanged(dest_root, root_identity)
+    # 다시 깔기의 카드 이관 — 이미 추적되던 카드를 git 추적에서 뺀다(대상 루트 확인 뒤·파일은 그대로).
+    if not update_finish.untrack_agent_cards(dest_root, write=True):
+        return 1
     rc = install_board.run_board_init(dest_root)
     if rc != 0:
         print(f"오류: board.py init 비0 종료({rc}) — import 미완(local.conf·pm_state 확인 필요).",
               file=sys.stderr)
         return rc
 
-    # init 성공 직후 local.conf 의 operational 해소값(project.name·runtime.py)을 sed
-    # 치환값과 정렬해 엔진 문서(local.conf 해소)와 CLAUDE.md(치환)가 같은 값을 보게 한다.
+    # init 성공 직후 local.conf 의 project.name 을 sed 치환값과 정렬해 엔진 문서(local.conf 해소)와
+    # CLAUDE.md(치환)가 같은 값을 보게 한다.
     if install_conf.sync_local_conf(dest_root, project_name):
-        print("✓ local.conf operational 값 동기화 (project.name·runtime.py)")
+        print("✓ local.conf operational 값 동기화 (project.name)")
 
     # MF1: init 이 덮은 local.conf 위에, 백업해 둔 기존 사용자 키 중 init 이 *안 쓴* 것
     #      (추가 리뷰어 대상 튜플 additional_reviewer.harness/.model/.reasoning 등)을
@@ -680,6 +685,11 @@ def main(home, argv: list[str] | None = None) -> int:
             and model_result.model:
         if install_conf.record_opencode_model(dest_root, model_result.model):
             print(f"✓ local.conf harness.opencode.pro_model 기록 ({model_result.model})")
+
+    # 카드는 local.conf 가 다 찬 뒤(board init·키 보존·모델 기록 뒤) init 과 같은 함수로 다시 그린다 —
+    #   설치 중 init 의 그리기는 opencode 모델 기록 앞이다. 쓰기는 대상 루트 확인 뒤에만.
+    install_files.assert_dest_root_unchanged(dest_root, root_identity)
+    agent_cards.draw_agent_cards(home, dest_root)
 
     # ── 설치 기록(install receipt): 이번 선택 ∪ dest 에 이미 설치돼 있던 하네스(=
     #    `notation_harnesses`·복사 전에 산출한 그 독자 집합)를 인스턴스 메타에 기록한다. 이후

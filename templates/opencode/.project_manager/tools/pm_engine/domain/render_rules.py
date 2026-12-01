@@ -80,7 +80,6 @@ OPERATIONAL_KEYS: tuple[str, ...] = (
     "PROJECT_NAME",
     "PROJECT_TAGLINE",
     "PROJECT_ROOT",
-    "PY",
     "DATE",
     # opencode 어댑터 전용 — pm_import 가 local.conf 에 harness.opencode.pro_model 을 기록.
     # local.conf 에 해소돼 있으면 여기 operational 채널로 plain replace(정상 치환). *미해소*(채택자가
@@ -227,8 +226,8 @@ def _local_conf_key(token_key: str) -> str:
 
 def _delegate_model_todo_tail(conf_key: str) -> str:
     """중화된 `# model:` 줄 꼬리의 TODO 안내 — 채울 local.conf 키와 재렌더 경로를 명시한다."""
-    return (f"  # TODO: local.conf `{conf_key}=` 를 채우고 pm-update 를 다시 실행하면 "
-            "이 줄이 그 값으로 렌더된다")
+    return (f"  # TODO: pm-config apply --set {conf_key}=<모델> 을 실행하면 "
+            "이 줄이 그 값으로 그려진다")
 
 
 def _delegate_unused_profile_tail(
@@ -250,8 +249,8 @@ def _model_todo_tail() -> str:
 
     설치와 갱신이 같은 함수로 그리므로 글은 하나다(PC 마다 다른 가용 모델 목록을 싣지 않는다).
     """
-    return ("  # TODO: opencode 모델 ID 를 넣으려면 이 줄 주석 해제 후 "
-            "provider/model(예: ollama/glm-5.3:cloud) 로 치환")
+    return ("  # TODO: pm-config apply --set harness.opencode.pro_model=<provider/model>"
+            "(예: ollama/glm-5.3:cloud) 을 실행하면 이 줄이 그 값으로 그려진다")
 
 
 def neutralize_model_todo(text: str) -> tuple[str, bool]:

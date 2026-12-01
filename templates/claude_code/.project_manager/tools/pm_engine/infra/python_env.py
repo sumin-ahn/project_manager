@@ -134,7 +134,7 @@ def _detect_py() -> str:
     존재하지만 죽은 shim·Python 하한 미달을 건너뛴다. 아무 것도 통과 못 하면 loud 진단을
     stderr 에 한 줄 남기고 `"python3"` 리터럴을 대신 쓴다(기존 fail-soft 계약 유지).
     **bare 명령**을 반환한다(which 의 절대경로가 아니라) —
-    subprocess 가 PATH 해석하고, CLAUDE.md `{{PY}}` 표시에도 가독하다.
+    subprocess 가 PATH 해석하고, 부트스트랩 `python=` 표시에도 가독하다.
     탐지는 후보마다 subprocess를 최대 세 번 실행하므로 프로세스 수명 동안 결과를 캐시한다.
     """
     candidates = (

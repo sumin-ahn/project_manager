@@ -91,6 +91,7 @@ import argparse
 import sys
 import pm_engine
 
+from pm_engine.app import agent_cards
 from pm_engine.app import repo_protection
 from pm_engine.cli import board_cmd
 from pm_engine.cli import config_adapter
@@ -118,7 +119,12 @@ def cmd_init(home: home.Home, forward_args: list[str]) -> int:
     `_main` 이 (raw[0]=="init" special-case 로) argparse 를 우회해 이 핸들러로 raw 토큰을 넘긴다.
     usage 의 prog 는 값으로 넘겨 init 서브파서 usage 가 "pm-config init" 으로 파생된다.
     """
-    return board_cmd.main(home, ["init", *forward_args], prog=repo_protection._FACADE_PROG)
+    rc = board_cmd.main(home, ["init", *forward_args], prog=repo_protection._FACADE_PROG)
+    if rc != 0:
+        return rc
+    # 셋업이 끝나면 이 clone 의 local.conf 로 에이전트 카드를 그린다(엔진 패키지의 원본 사본·upstream 불필요).
+    agent_cards.draw_agent_cards(home, home.root)
+    return 0
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────

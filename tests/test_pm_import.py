@@ -446,11 +446,11 @@ def _parse_conf(path: Path) -> dict[str, str]:
 
 
 def test_local_conf_operational_values_synced(pm_import, tmp_path):
-    """board.py init 후 local.conf 의 project.name·runtime.py 가 pm_import 치환값과 일치하고 검증 값은 없다.
+    """board.py init 후 local.conf 의 project.name 이 pm_import 치환값(--name)과 일치하고 검증 값은 없다.
 
-    pm_import 가 init 직후 local.conf operational 값을 sed 치환값(--name·python_env._detect_py())으로
-    동기화해야 한다. 검증 방법은 conf 키가 아니라 저장소 칸이다(`pm-config verify`) — 설치가 시험 명령을
-    지어 적지 않는다.
+    runtime.py 는 init 이 이 PC 에서 탐지해 쓴 값(python_env._detect_py())이다 — 설치는 그 키를 다시 쓰지
+    않는다. 검증 방법은 conf 키가 아니라 저장소 칸이다(`pm-config verify`) — 설치가 시험 명령을 지어
+    적지 않는다.
     """
     dest = tmp_path / "confsync"
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", "claude", "--name", "Banana Corp"])
@@ -6366,3 +6366,35 @@ def test_new_install_lays_no_file_when_the_model_limit_lookup_fails(tmp_path):
 
     assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
     assert (dest / ".project_manager" / "install.json").is_file()
+
+
+
+# ── clone 마다 다른 값 — 인터프리터 이름과 그리는 카드의 하네스 ─────────────────────────────────
+
+def test_reinstall_keeps_the_clone_interpreter(pm_import, tmp_path):
+    """다시 깔기(`--into`)는 local.conf 의 `runtime.py` 를 이 PC 의 탐지값으로 덮지 않는다."""
+    dest = tmp_path / "interp"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--harness", "claude", "--name", "Interp", "--fill", "manual"]) == 0
+    conf_path = dest / ".project_manager" / "local.conf"
+    lines = [line for line in conf_path.read_text(encoding="utf-8").splitlines()
+             if not line.startswith("runtime.py=")]
+    conf_path.write_text("\n".join([*lines, "runtime.py=interp-of-this-clone"]) + "\n",
+                         encoding="utf-8", newline="\n")
+
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--into", str(dest), "--harness", "claude", "--name", "Interp", "--fill", "manual"]) == 0
+    assert _parse_conf(conf_path).get("runtime.py") == "interp-of-this-clone"
+
+
+def test_opencode_only_install_draws_no_claude_cards(pm_import, tmp_path):
+    """그리는 하네스는 설치 기록이 정한다 — opencode 전용 홈은 `.claude/skills` 가 있어도 claude 카드를 그리지 않는다."""
+    dest = tmp_path / "oconly"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--harness", "opencode", "--name", "OcOnly", "--fill", "manual"]) == 0
+    cards = sorted(path.name for path in (dest / ".opencode" / "agents").iterdir()
+                   if path.name != ".gitignore")
+    assert cards == ["architect.md", "code-reviewer.md", "developer-hard.md", "developer.md", "pm.md",
+                     "researcher.md"]
+    assert (dest / ".claude" / "skills").is_dir()
+    assert not (dest / ".claude" / "agents").exists()

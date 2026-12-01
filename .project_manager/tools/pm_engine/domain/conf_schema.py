@@ -80,7 +80,6 @@ OPERATIONAL_CONF_KEYS: dict[str, str] = {
     "PROJECT_NAME": "project.name",
     "PROJECT_TAGLINE": "project.tagline",
     "PROJECT_ROOT": "project.root",
-    "PY": "runtime.py",
     "DATE": "project.date",
     "OPENCODE_PRO_MODEL": "harness.opencode.pro_model",
 }

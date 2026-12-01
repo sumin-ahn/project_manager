@@ -10,14 +10,10 @@ from pathlib import Path
 from pm_engine.domain import conf_schema
 from pm_engine.infra import fs
 from pm_engine.infra import install_files
-from pm_engine.infra import python_env
 import os
 import shutil
 from pm_engine.infra import conf_store
 import sys
-
-# 인터프리터 탐지는 `python_env._detect_py()` 가 단일 진실. pm_import 가 자체 탐지를 신설하지
-# 않는다 — 플랫폼별 python3/python 해석을 한 곳에 둔다.
 
 
 def _force_rmtree(path: Path) -> None:
@@ -195,23 +191,18 @@ def print_conf_migration_notice(dest_root: Path) -> None:
 
 
 def sync_local_conf(dest_root: Path, project_name: str) -> bool:
-    """board.py init 직후 local.conf 의 operational 해소값을 pm_import 치환값과 일치시킨다.
+    """board.py init 직후 local.conf 의 `project.name` 을 pm_import 치환값과 일치시킨다.
 
-    board.py init 의 감지값을 import 인자의 operational 값과 맞춰 엔진 문서(local.conf 해소)와
-    CLAUDE.md(sed 치환)가 *다른 값*을 보지 않게 한다.
-    `project.name`·`runtime.py` 2개 키만 키 단위 갱신해 정렬한다. 나머지 키
-    (ctx 예산·additional_reviewer 등)와 주석은 보존. clobber 금지. 파일 변경 시 True.
+    엔진 문서(local.conf 해소)와 CLAUDE.md(sed 치환)가 *다른 값*을 보지 않게 한다. 이 키만 키 단위로
+    갱신한다. 나머지 키(`runtime.py`·ctx 예산·additional_reviewer 등)와 주석은 보존한다 — `runtime.py` 는
+    init 이 이 PC 에서 처음 쓴 값이나 사용자가 고친 값이고 다시 깔기가 덮지 않는다. 파일 변경 시 True.
     """
     local_conf = dest_root / ".project_manager" / "local.conf"
     if not local_conf.is_file():
         print(f"경고: local.conf 없음 ({local_conf}) — operational 값 동기화 건너뜀.",
               file=sys.stderr)
         return False
-    updates = {
-        "project.name": project_name,
-        "runtime.py": python_env._detect_py(),
-    }
-    return _write_conf_keys(local_conf, updates)
+    return _write_conf_keys(local_conf, {"project.name": project_name})
 
 
 def record_upstream(dest_root: Path, upstream_value) -> bool:

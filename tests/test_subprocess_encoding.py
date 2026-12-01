@@ -9,8 +9,8 @@
   - pm_import: 하니스 runner + board init 캡처가 encoding 명시.
   - ticket_finish / pm_handoff: board/git 가 encoding 명시.
   - bench_weight: _run_subprocess 캡처가 encoding 명시.
-  - C5: pm_import {{PY}} 치환·local.conf py= 가 python_env._detect_py() 탐지값(플랫폼별
-        python/python3)을 쓰고 bare "python3" 를 하드코딩하지 않는다.
+  - C5: 인터프리터 탐지(python_env._detect_py())가 플랫폼별 python/python3 를 실제로 탐지하고
+        bare "python3" 를 하드코딩하지 않는다.
 
 이 테스트들은 *수정 전* 코드(encoding 미지정 / DEFAULT_PY="python3" 하드코딩)에서
 반드시 FAIL 한다 — 호출 인자에 encoding="utf-8" 를 단언하고, 탐지 라우팅을
@@ -19,7 +19,6 @@ shutil.which 패치로 강제한다(ambient PYTHONUTF8 가 버그를 가리지 �
 from __future__ import annotations
 
 from pm_engine.app import import_fill
-from pm_engine.app import import_render
 
 from pm_engine.infra import pm_paths
 from pm_engine.infra import review_diff
@@ -234,13 +233,7 @@ def test_bench_weight_subprocess_passes_utf8(bench_weight, monkeypatch):
     _assert_utf8(rec.calls[0])
 
 
-# ── C5: {{PY}} 치환이 python_env._detect_py() 탐지값을 쓴다 (bare python3 미하드코딩) ─
-
-
-def test_pm_substitution_py_matches_detected(pm_import):
-    """치환맵의 {{PY}} 가 _detect_py() 결과와 일치(하드코딩 상수 아님)."""
-    sub = import_render._substitution_map("Proj", REPO, "2026-06-14")
-    assert sub["{{PY}}"] == python_env._detect_py()
+# ── C5: 인터프리터 탐지가 python_env._detect_py() 를 지난다 (bare python3 미하드코딩) ─
 
 
 def _stub_interp_runs(monkeypatch):
@@ -277,20 +270,6 @@ def test_detected_py_routes_through_detection_not_hardcoded(pm_import, monkeypat
     _stub_interp_runs(monkeypatch)
     monkeypatch.setattr(shutil, "which", fake_which)
     assert python_env._detect_py() == "python"
-
-
-def test_substitution_py_uses_python_when_python3_absent(pm_import, monkeypatch):
-    """치환맵까지 탐지값이 전파되는지 — py·python3 부재 시 {{PY}} 가 'python'."""
-    import shutil
-
-    def fake_which(cmd):
-        return f"/usr/bin/{cmd}" if cmd == "python" else None
-
-    _stub_interp_runs(monkeypatch)
-    monkeypatch.setattr(shutil, "which", fake_which)
-    sub = import_render._substitution_map("Proj", REPO, "2026-06-14")
-    assert sub["{{PY}}"] == "python"
-    assert sub["{{PY}}"] != "python3"
 
 
 # ── regression_cmd.cmd_regression: 검증 명령 자식에 UTF-8 env 강제 (T-0024 · T-1070) ─────────

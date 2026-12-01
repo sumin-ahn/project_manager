@@ -1,5 +1,6 @@
 """부트스트랩 수집 순서와 task 진입 조정."""
 from __future__ import annotations
+from pm_engine.app import agent_cards
 import datetime
 import argparse
 from pm_engine.domain import git_freshness
@@ -715,6 +716,9 @@ class PmBootstrap:
             return 1
         self._task_name = task_info["name"]
         self._task_pm_state_file = Path(task_info["pm_state_path"])
+        card_notice = agent_cards.refresh_agent_cards(self._home, self._home.root)
+        if card_notice:
+            print(card_notice, file=sys.stderr)
         if (
             self._validate_task_slot_set(task_info["name"], leases=task_slot_leases)
             != 0

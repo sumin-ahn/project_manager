@@ -1974,8 +1974,12 @@ def _build_opencode_framework(tmp_path: Path) -> Path:
     shutil.copytree(REPO / ".claude" / "skills", framework / ".claude" / "skills", ignore=ignore)
     shutil.copy2(REPO / ".gitattributes", framework / ".gitattributes")
     # 출하 인벤토리는 `git ls-files` 가 낸다 — 합성 프레임워크 트리가 자기 checkout 이라고
-    # 선언한다(선언이 없으면 이 저장소가 답해 인벤토리가 0건이 된다).
-    init_git_repo(framework, commit="framework fixture")
+    # 선언한다(선언이 없으면 이 저장소가 답해 인벤토리가 0건이 된다). 템플릿 카드는 그 폴더의
+    # `agents/.gitignore` 가 무시하는 이름이라 제품 저장소처럼 강제로 추적한다.
+    init_git_repo(framework)
+    _git_cmd(framework, "add", "-A")
+    _git_cmd(framework, "add", "-f", "templates/opencode/.opencode/agents")
+    _git_cmd(framework, "commit", "-qm", "framework fixture")
     return framework
 
 
@@ -2429,3 +2433,148 @@ def test_install_end_notice_names_kept_files_without_the_shipped_content(pm_impo
     _foreign_claude_files(home)
     add_harness.add_harness(ENGINE_HOME, home, "claude", dry_run=False, source_root=REPO)
     assert capsys.readouterr().out.splitlines()[-1] == notice
+
+
+# ── clone 마다 다른 값(위임 모델·인터프리터 이름)은 추적 파일에 그려지지 않는다 ─────────────────
+# 에이전트 카드는 git 이 추적하지 않고(어댑터별 `agents/.gitignore`) clone 마다 그 PC 의 local.conf 로
+# 엔진 패키지의 카드 원본 사본에서 그린다. 출하 문서의 엔진 명령은 `python3` 고정 표기다.
+
+_CLONE_DELEGATE_SETS = (
+    "delegate.architect.harness=claude", "delegate.architect.model=opus",
+    "delegate.architect.reasoning=xhigh",
+    "delegate.developer.harness=codex", "delegate.developer.model=gpt-example-codex",
+    "delegate.developer.reasoning=medium",
+)
+
+
+def _git_porcelain(root: Path) -> str:
+    return _git_cmd(root, "status", "--porcelain").stdout
+
+
+def _pm_config(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return _tool(root, "pm_config.py", *args)
+
+
+def _conf_lines(root: Path) -> list[str]:
+    return (root / ".project_manager" / "local.conf").read_text(encoding="utf-8").splitlines()
+
+
+def _set_conf_value(root: Path, key: str, value: str) -> None:
+    lines = [line for line in _conf_lines(root) if not line.startswith(f"{key}=")]
+    (root / ".project_manager" / "local.conf").write_text(
+        "\n".join([*lines, f"{key}={value}"]) + "\n", encoding="utf-8", newline="\n")
+
+
+def _committed_delegate_home(tmp_path: Path) -> Path:
+    """세 하네스를 깔고 위임 키를 적용한 뒤 커밋한 PM 홈(카드는 추적 밖)."""
+    home = tmp_path / "pc1" / "home"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(home), "--harness", "all", "--name", "Home", "--fill", "manual"]) == 0
+    applied = _pm_config(home, "apply", *[arg for value in _CLONE_DELEGATE_SETS for arg in ("--set", value)])
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert 'model: "opus"' in (home / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "pm home")
+    assert _git_porcelain(home) == ""
+    tracked = _git_cmd(home, "ls-files", ".claude/agents", ".codex/agents", ".opencode/agents").stdout.split()
+    assert tracked == [".claude/agents/.gitignore", ".codex/agents/.gitignore", ".opencode/agents/.gitignore"]
+    return home
+
+
+def _clone_same_name(home: Path, tmp_path: Path, pc: str) -> Path:
+    """원본과 같은 폴더 이름의 clone(areas 행이 늘지 않는다)."""
+    clone = tmp_path / pc / home.name
+    clone.parent.mkdir(parents=True)
+    _git_cmd(clone.parent, "clone", "-q", str(home), str(clone))
+    return clone
+
+
+def _update_in_process(pm_update, monkeypatch, root: Path) -> int:
+    monkeypatch.setattr(pm_update, "REPO", root)
+    return update_cmd.main(pm_paths.home_at(root), ["--from", str(REPO)])
+
+
+def _init_clone(clone: Path) -> subprocess.CompletedProcess:
+    done = _pm_config(clone, "init")
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done
+
+
+def test_fresh_clone_init_draws_agent_cards_and_keeps_git_status_clean(pm_update, tmp_path, monkeypatch):
+    """새 clone 은 `pm-config init` 한 줄로 카드 16개를 그 clone 의 local.conf 값(없으면 TODO 줄)으로 그리고
+    `git status` 가 비어 있다. upstream 을 몰라도 된다. 이어서 `pm-update --from <원본>` 도 추적 파일을 바꾸지 않는다."""
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_same_name(home, tmp_path, "pc2")
+    assert not (clone / ".claude" / "agents" / "architect.md").exists()
+
+    done = _init_clone(clone)
+    assert "에이전트 카드 16개를 이 PC 의 local.conf 값으로 그렸습니다" in done.stdout, done.stdout
+    assert not [line for line in _conf_lines(clone) if line.startswith("upstream.")]
+    assert _git_porcelain(clone) == ""
+    architect = (clone / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+    assert "pm-config apply --set delegate.architect.model=" in architect
+    assert 'model: "opus"' not in architect
+
+    assert _update_in_process(pm_update, monkeypatch, clone) == 0
+    assert _git_porcelain(clone) == ""
+
+
+def test_model_change_in_one_clone_stays_in_that_clone(tmp_path):
+    """한 clone 에서 위임 모델을 바꿔도(upstream 없이) 그 clone 의 카드만 바뀌고 `git status` 는 비어 있다."""
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_same_name(home, tmp_path, "pc2")
+    _init_clone(clone)
+    assert not [line for line in _conf_lines(clone) if line.startswith("upstream.")]
+
+    applied = _pm_config(clone, "apply", "--set", "delegate.architect.harness=claude",
+                         "--set", "delegate.architect.model=sonnet", "--set", "delegate.architect.reasoning=high")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert 'model: "sonnet"' in (clone / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+    assert _git_porcelain(clone) == ""
+    assert 'model: "opus"' in (home / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+
+
+def test_other_interpreter_clone_keeps_tracked_files(pm_update, tmp_path, monkeypatch):
+    """`runtime.py=py` 인 clone 의 갱신과 다시 깔기가 추적 파일을 바꾸지 않고, 다시 깔기는 그 값을 덮지 않는다."""
+    from pm_engine.infra import python_env
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_same_name(home, tmp_path, "pc3")
+    _init_clone(clone)
+    _set_conf_value(clone, "runtime.py", "py")
+
+    assert _update_in_process(pm_update, monkeypatch, clone) == 0
+    assert _git_porcelain(clone) == ""
+
+    monkeypatch.setattr(python_env, "_detect_py", lambda: "python3")
+    assert import_cmd.main(ENGINE_HOME, [
+        "--into", str(clone), "--harness", "all", "--name", "Home", "--fill", "manual"]) == 0
+    assert _git_porcelain(clone) == ""
+    assert [line for line in _conf_lines(clone) if line.startswith("runtime.py=")] == ["runtime.py=py"]
+
+
+def test_pulled_migration_clone_redraws_cards_with_init(pm_update, tmp_path, monkeypatch):
+    """카드를 커밋하던 옛 꼴의 홈을 갱신해 커밋하면, 그 커밋을 pull 한 clone 은 카드 폴더에 `.gitignore` 만 남고
+    `pm-config init` 한 번으로 카드를 다시 그리며 `git status` 가 비어 있다."""
+    home = tmp_path / "pc1" / "home"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(home), "--harness", "all", "--name", "Home", "--fill", "manual"]) == 0
+    card_dirs = (".claude/agents", ".codex/agents", ".opencode/agents")
+    for card_dir in card_dirs:
+        (home / card_dir / ".gitignore").unlink()
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "cards tracked")
+    clone = _clone_same_name(home, tmp_path, "pc2")
+    _init_clone(clone)
+    assert len(_git_cmd(clone, "ls-files", *card_dirs).stdout.split()) == 16
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "untrack agent cards")
+    _git_cmd(clone, "pull", "-q")
+    for card_dir in card_dirs:
+        assert sorted(path.name for path in (clone / card_dir).iterdir()) == [".gitignore"], card_dir
+
+    done = _init_clone(clone)
+    assert "에이전트 카드 16개를 이 PC 의 local.conf 값으로 그렸습니다" in done.stdout, done.stdout
+    assert (clone / ".opencode" / "agents" / "pm.md").is_file()
+    assert _git_porcelain(clone) == ""

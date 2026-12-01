@@ -208,3 +208,119 @@ def test_real_platform_override_is_mockable(monkeypatch, tmp_path, system, expec
         environment.python_argv,
         environment.chain_policy,
     ) == expected
+
+
+# ── 부트스트랩의 에이전트 카드 다시 그리기 ─────────────────────────────────────────────────────
+# 카드는 git 이 추적하지 않아 pull 이 엔진(카드 원본 사본)만 새 판으로 바꾼다. 부트스트랩은 과제 묶기 뒤
+# 카드를 그려 보고 없거나 디스크 글과 다른 카드만 다시 쓴다(따로 남기는 표시 파일 없이 바이트 비교).
+from _git_fixture import git as _git  # noqa: E402
+from _opencode_model import SHIPPED_MODEL  # noqa: E402
+from pm_engine.app import agent_cards  # noqa: E402
+from pm_engine.app import import_fill  # noqa: E402
+from pm_engine.app import update_render  # noqa: E402
+from pm_engine.cli import import_cmd  # noqa: E402
+from pm_engine.domain import conf_schema  # noqa: E402
+from pm_engine.infra import conf_store  # noqa: E402
+from pm_engine.infra import task_store  # noqa: E402
+from pm_engine.infra.harness import contract  # noqa: E402
+
+_BOOT_TASK = "main"
+_REDRAWN_NOTICE = "✓ 에이전트 카드 2개를 엔진 원본과 이 PC 의 local.conf 로 다시 그렸다"
+_RENDER_FAILURE_NOTICE = "⚠ 에이전트 카드를 다시 그리지 못했다(지금 카드는 그대로)"
+
+
+def _installed_home(tmp_path: Path, monkeypatch, conf_lines: tuple[str, ...] = ()) -> Path:
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    home = tmp_path / "home"
+    assert import_cmd.main(pm_paths.home_at(REPO), [
+        "--new", str(home), "--harness", "all", "--name", "Boot", "--fill", "manual"]) == 0
+    if conf_lines:
+        conf = home / ".project_manager" / "local.conf"
+        conf.write_text(conf.read_text(encoding="utf-8") + "".join(f"{line}\n" for line in conf_lines),
+                        encoding="utf-8", newline="\n")
+    _git(home, "add", "-A")
+    _git(home, "commit", "-qm", "home")
+    return home
+
+
+def _home_conf(home: Path) -> dict:
+    return conf_schema.renamed_values(conf_store.load(home / ".project_manager" / "local.conf"))
+
+
+def _append_to_card_source(home: Path, harness: str, name: str) -> None:
+    """판 올림 흉내 — 엔진 패키지의 카드 원본 사본 하나에 줄을 더해 커밋한다."""
+    source = home / agent_cards.CARD_SOURCE_RELPATH / harness / name
+    source.write_text(source.read_text(encoding="utf-8") + "\n새 판에서 더한 줄\n", encoding="utf-8")
+    _git(home, "add", "-A")
+    _git(home, "commit", "-qm", "engine bump")
+
+
+def _bootstrap_home(home: Path, capsys):
+    task_store.record_task_session_claim(pm_paths.home_at(home), _BOOT_TASK, "S-boot")
+    capsys.readouterr()
+    rc = bootstrap_cli.main(pm_paths.home_at(home), ["--task", _BOOT_TASK])
+    return rc, capsys.readouterr()
+
+
+def _card_stats(home: Path) -> dict:
+    """카드 폴더 파일마다 (바이트, mtime) — 쓰지 않았는지 본다."""
+    return {path.relative_to(home).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+            for card_dir in (".claude/agents", ".codex/agents", ".opencode/agents")
+            for path in sorted((home / card_dir).iterdir())}
+
+
+def test_bootstrap_redraws_missing_or_stale_agent_cards(tmp_path, monkeypatch, capsys):
+    """없는 카드와 원본이 바뀐 카드만 다시 그리고 한 줄로 알린다. 같으면 쓰지도 출력하지도 않는다."""
+    home = _installed_home(tmp_path, monkeypatch)
+    (home / ".opencode" / "agents" / "pm.md").unlink()
+    _append_to_card_source(home, "claude", "developer.md")
+
+    rc, captured = _bootstrap_home(home, capsys)
+
+    assert rc == 0, captured.err
+    notices = [line for line in captured.err.splitlines() if "에이전트 카드" in line]
+    assert len(notices) == 1 and notices[0].startswith(_REDRAWN_NOTICE), captured.err
+    assert ".claude/agents/developer.md" in notices[0] and ".opencode/agents/pm.md" in notices[0]
+    assert "새 판에서 더한 줄" in (home / ".claude" / "agents" / "developer.md").read_text(encoding="utf-8")
+    assert agent_cards.plan_agent_cards(pm_paths.home_at(home), home, _home_conf(home)) == []
+    assert _git(home, "status", "--porcelain").stdout == ""
+
+    before = _card_stats(home)
+    rc, captured = _bootstrap_home(home, capsys)
+    assert rc == 0, captured.err
+    assert "에이전트 카드" not in captured.err, captured.err
+    assert _card_stats(home) == before
+
+
+def test_bootstrap_reports_card_render_failure_without_stopping(tmp_path, monkeypatch, capsys):
+    """렌더 오류면 아무 카드도 쓰지 않고 한 줄로 알리며, rc 와 표준 출력은 다시 그리기가 없을 때와 같은 절을 낸다."""
+    home = _installed_home(tmp_path, monkeypatch, (
+        "delegate.researcher.harness=opencode", f"delegate.researcher.model={SHIPPED_MODEL}",
+        "delegate.researcher.reasoning=high"))
+
+    def listing(source, *, cwd, env):
+        return contract.ModelListing((SHIPPED_MODEL,), {SHIPPED_MODEL: ("low", "medium", "high")}, None)
+
+    monkeypatch.setattr(contract, "model_listing", listing)
+    agent_cards.draw_agent_cards(pm_paths.home_at(home), home)
+    assert 'variant: "high"' in (home / ".opencode" / "agents" / "researcher.md").read_text(encoding="utf-8")
+    rc, quiet = _bootstrap_home(home, capsys)
+    assert rc == 0 and "에이전트 카드" not in quiet.err, quiet.err
+
+    _append_to_card_source(home, "opencode", "researcher.md")
+
+    def refuse(source, *, cwd, env):
+        raise contract.HarnessContractError("opencode api GET /api/model --standalone 실패 rc=91")
+
+    monkeypatch.setattr(contract, "model_listing", refuse)
+    cards = {path: path.read_bytes() for path in sorted((home / ".opencode" / "agents").iterdir())}
+
+    rc, captured = _bootstrap_home(home, capsys)
+
+    assert rc == 0, captured.err
+    notices = [line for line in captured.err.splitlines() if "에이전트 카드" in line]
+    assert len(notices) == 1 and notices[0].startswith(_RENDER_FAILURE_NOTICE), captured.err
+    assert notices[0].endswith("local.conf 를 고친 뒤 pm-config init 을 실행한다."), notices[0]
+    assert [line for line in captured.out.splitlines() if line.startswith("#")] == [
+        line for line in quiet.out.splitlines() if line.startswith("#")]
+    assert {path: path.read_bytes() for path in cards} == cards

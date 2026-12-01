@@ -163,7 +163,6 @@ OPERATIONAL_TOKENS = (
     "{{PROJECT_NAME}}",
     "{{PROJECT_TAGLINE}}",
     "{{PROJECT_ROOT}}",
-    "{{PY}}",
     "{{DATE}}",
 )
 

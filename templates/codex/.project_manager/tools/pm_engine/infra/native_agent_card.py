@@ -3,8 +3,34 @@ from __future__ import annotations
 
 from pathlib import Path
 from pm_engine.domain import delegate_channel_rules
+from pm_engine.domain import render_rules
+from pm_engine.infra import fs
 import os
 import stat
+
+# 어댑터마다 PM 에이전트 카드 목록이자 git 무시 규칙인 파일(`<어댑터>/agents/.gitignore`).
+# 카드는 clone 마다 그 PC 의 local.conf 값으로 그리므로 git 이 추적하지 않는다.
+AGENT_CARD_IGNORE_NAME = ".gitignore"
+
+
+def agent_card_names(ignore_path: Path) -> list[str]:
+    """`agents/.gitignore` 한 파일이 적은 카드 이름 — 빈 줄·`#` 줄을 빼고 앞 `/` 를 뗀다."""
+    names: list[str] = []
+    for line in fs.read_text_shared(Path(ignore_path), encoding="utf-8").splitlines():
+        name = line.strip()
+        if name and not name.startswith("#"):
+            names.append(name.lstrip("/"))
+    return names
+
+
+def agent_card_relpaths(root: Path) -> list[str]:
+    """이 홈의 `<어댑터>/agents/.gitignore` 가 적은 카드 경로(홈 기준·정렬). 파일이 없는 어댑터는 건너뛴다."""
+    relpaths: list[str] = []
+    for adapter in render_rules.CARD_HARNESS_BY_ADAPTER_DIR:
+        ignore = Path(root) / adapter / "agents" / AGENT_CARD_IGNORE_NAME
+        if ignore.is_file():
+            relpaths.extend(f"{adapter}/agents/{name}" for name in agent_card_names(ignore))
+    return sorted(relpaths)
 
 CLAUDE_NATIVE_AGENT_CARDS: dict[tuple[str, str], Path] = {
     ("developer", "normal"): Path(".claude/agents/developer.md"),
@@ -293,6 +319,9 @@ def _read_claude_native_agent_model(
     relative = CLAUDE_NATIVE_AGENT_CARDS.get((role, tier))
     if relative is None:
         raise ValueError(f"명시 agent card 매핑 없음({role}/{tier})")
+    if not os.path.lexists(Path(home.root) / relative):
+        raise FileNotFoundError(
+            f"에이전트 카드 {relative.as_posix()} 가 없다 — pm-config init 으로 이 PC 의 local.conf 값으로 그린다")
     text = _read_known_regular_file(home.root, relative)
     lines = text.splitlines()
     if not lines or lines[0] != "---":

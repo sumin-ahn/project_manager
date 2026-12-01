@@ -549,7 +549,10 @@ spawn까지 막지는 못한다. 역할 설정이 일부만 있거나(`harness`�
 `.codex/agents/*.toml` · opencode `.opencode/agents/*.md` 의 모델과 추론 강도(claude `effort` ·
 codex `model_reasoning_effort` · opencode `variant`)는 전부 `local.conf` 의 렌더 파생물이고 다른
 출처를 갖지 않는다. 난제 티어 `developer-hard` 도 세 하네스가 모두 카드를 갖는다(평시 프로필을
-상속하지 않는 별도 세트).
+상속하지 않는 별도 세트). 이 카드들은 git 이 추적하지 않는다(어댑터마다 `agents/.gitignore` 가 그 이름을
+적는다). `local.conf` 는 clone 마다 따로라 한 PC 에서 고른 모델이 다른 PC 의 파일을 바꾸지 않게, 카드는
+clone 마다 엔진 패키지의 원본 사본으로 그린다 — 새 clone 은 `pm-config init`, 값을 바꿀 때는
+`pm-config apply --set …`(upstream 불필요), pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그린다.
 
 **모델 값에 무엇을 넣는가**는 하네스마다 형식이 다르다(claude=별칭 또는 풀네임 ·
 opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문자열). 값 목록을 문서에

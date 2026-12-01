@@ -7,16 +7,13 @@ from pathlib import Path
 from typing import NamedTuple
 import os
 import sys
+from pm_engine.app import agent_cards
 from pm_engine.app import harness_ctx
-from pm_engine.app import update_plan
 from pm_engine.app import update_render
 from pm_engine.domain import conf_schema
 from pm_engine.domain import render_rules
-from pm_engine.domain import upstream_rules
 from pm_engine.infra import fs
 from pm_engine.infra import install_conf
-from pm_engine.infra import skill_inventory
-from pm_engine.infra import upstream_git
 from pm_engine.infra.harness import contract
 
 
@@ -63,34 +60,6 @@ def render_input_conf_keys() -> frozenset[str]:
             | frozenset(render_rules.DELEGATE_HARNESS_CONF_KEYS.values()))
 
 
-def _installed_generation_source(dest_root: Path, conf: Mapping[str, str]) -> Path:
-    """렌더 원본 — 설치 버전(`upstream.rev`)와 같은 커밋의 상류 트리. 다르면 `ConfApplyError`.
-
-    fetch 하지 않는다: URL upstream 은 갱신이 받아 둔 캐시 폴더를 그대로 본다. 원본이 설치 버전보다
-    앞서 있으면 카드 본문만 다음 버전으로 앞서는 부분 반영이 되므로 렌더하지 않고 거부한다."""
-    stored = conf.get("upstream.path", "").strip()
-    if not stored:
-        raise ConfApplyError([
-            "upstream 미등록 — 렌더 원본을 알 수 없습니다. `pm-config upstream set <url|path>` 로 "
-            "등록한 뒤 다시 실행하십시오."])
-    if upstream_rules.classify_upstream(stored) == "url":
-        source_root = upstream_git.upstream_cache_dir(dest_root, stored)
-    else:
-        source_root = Path(stored).resolve()
-    if not source_root.is_dir():
-        raise ConfApplyError([
-            f"렌더 원본 폴더가 없습니다 ({source_root}) — `pm-config update`(또는 관리자 갱신 탭 "
-            "[적용])로 원본을 받은 뒤 다시 실행하십시오."])
-    installed = conf.get("upstream.rev", "").strip()
-    current = upstream_git.read_upstream_rev(source_root)
-    if not installed or current != installed:
-        raise ConfApplyError([
-            f"렌더 원본({source_root})의 버전 {current or '(알 수 없음)'} 가 설치 버전 `upstream.rev`"
-            f"({installed or '없음'})와 다릅니다 — `pm-config update`(또는 관리자 갱신 탭 [적용])로 "
-            "설치 버전을 원본에 맞춘 뒤 다시 실행하십시오."])
-    return source_root
-
-
 def _plan_harness_ctx(dest_root: Path, values: dict, opencode_config_dir: Path):
     """사용 한도 묶음 계획 — 검사·모델 한도 조회·계산과 어댑터 설정 기록 쓰기 가능 확인. 거부는 `ConfApplyError`."""
     try:
@@ -112,17 +81,10 @@ def _commit_harness_ctx(dest_root: Path, planned) -> tuple[tuple[str, ...], tupl
 
 
 def _plan_render_outputs(home, dest_root: Path, values: dict):
-    """렌더 입력 묶음 계획 — 설치 버전 원본을 확인하고, 제안 값으로 계획한 render change 전부를 메모리에서
-    그린다. 계획과 그리기는 같은 실행 Home(`home`)을 쓴다. 렌더 거부는 어느 단계에서 발생해도
-    `ConfApplyError`로 전파한다."""
-    source_root = _installed_generation_source(dest_root, values)
+    """렌더 입력 묶음 계획 — 엔진 패키지의 카드 원본을 제안 값으로 메모리에서 그린다(upstream 불필요).
+    렌더 거부는 `ConfApplyError`로 전파한다."""
     try:
-        sync_plan = update_plan._resolve_engine_sync_plan(
-            home, dest_root, source_root, conf=values)
-        render_changes = [change for change in sync_plan["changes"]
-                          if getattr(change[2], "render", False)]
-        return update_render._render_outputs(
-            home, render_changes, values, skill_inventory._installed_skill_entry_names(home))
+        return agent_cards.plan_agent_cards(home, dest_root, values)
     except render_rules.RenderLeakError as exc:
         raise ConfApplyError([str(exc)]) from exc
 
