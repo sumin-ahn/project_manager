@@ -361,7 +361,7 @@ def configure_console_utf8() -> None:
         errors = "pm_translit" if selected else "replace"
         if hasattr(stream, "reconfigure"):
             try:
-                stream.reconfigure(encoding=encoding, errors=errors, line_buffering=True)
+                stream.reconfigure(encoding=encoding, errors=errors)
                 stream_state["applied"] = True
                 if selected:
                     capture_applied = True

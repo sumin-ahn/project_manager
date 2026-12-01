@@ -1635,3 +1635,24 @@ def _t0951_pm_update(home: Path, source: Path) -> subprocess.CompletedProcess:
 def _stub_install_model_listing(monkeypatch):
     """공유 package의 조회 대역을 테스트마다 복원한다."""
     monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+
+
+def test_t1084_update_tells_an_old_conf_without_the_switch_before_renaming_its_keys(tmp_path):
+    """표기 통일 전 conf(옛 이름만 남음) 가운데 위임 스위치를 적지 않은 채택자는 키 이름을 옮기는 실제 갱신에서
+    위임 기본값 1줄을 받는다(안내는 이름 이동 앞이다). 옮긴 뒤의 갱신에는 교체 안내가 없다."""
+    dest = tmp_path / "old-conf-no-switch"
+    assert import_cmd.main(pm_paths.home_at(_PM_IMPORT.REPO), [
+        "--new", str(dest), "--harness", "claude", "--name", _ADOPTER_NAME, "--fill", "manual"]) == 0
+    _prime_engine_to_canonical(dest)
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(f"upstream.path={REPO}\n" + _OPERATIONAL_CONF + "ctx_window_tokens_claude=543210\n",
+                    encoding="utf-8")
+
+    first = _raw_pm_update(dest, "--from", str(REPO))
+    assert first.returncode == 0, first.stderr
+    assert "위임 기본값이 허용으로 바뀝니다" in first.stdout
+    assert _parse_conf(conf)["harness.claude.ctx_window_tokens"] == "543210"
+
+    second = _raw_pm_update(dest, "--from", str(REPO))
+    assert second.returncode == 0, second.stderr
+    assert "위임 기본값이 허용으로 바뀝니다" not in second.stdout

@@ -262,6 +262,10 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
     #    `--target` 내보내기·`--paths` 부분 전파는 건드리지 않는다.
     # 하네스 설정 반영의 검사·조회 — 이 갱신의 첫 파일 변경(아래 키 이름 이동) 앞이다. 두 프로세스가 모두 이
     #   자리를 지난다: 전달 프로세스는 엔진 코드를 옮기기 전에 같은 검사로 멈추고, 완료 프로세스는 이 계획으로 반영한다.
+    # 교체 안내는 이 갱신의 어떤 조회·쓰기보다 먼저(키 이름 이동 앞) 낸다 — 옮긴 뒤에 보면 옛 이름이 사라져 구표기
+    #   conf 가 받을 안내(위임 기본값 1줄 포함)를 못 낸다. 완료 프로세스는 내지 않는다(전달 프로세스가 냈다).
+    if handoff is None and not args.target:
+        retired_paths.print_conf_migration_notice(effective_dest)
     do_adapter_config = (
         not args.target and not scope_paths
         and update_adapters._has_adapter_config_candidate(effective_dest)

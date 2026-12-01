@@ -105,7 +105,8 @@ def main(home, argv: list[str] | None = None) -> int:
     # 하네스 선택 — 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 깐다. "있다" 의 판정은 하네스 CLI 를
     #   실행하는 자리와 같은 `contract.resolve_executable` 하나다(`import_fill.installed_harnesses`).
     installed = import_fill.installed_harnesses()
-    if args.harness is None:
+    harness_omitted = args.harness is None
+    if harness_omitted:
         if not installed:
             print(f"오류: 이 PC 의 PATH 에 하네스 실행 파일({', '.join(install_rules.REGISTERED_HARNESSES)})이 "
                   "하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오.",
@@ -266,6 +267,12 @@ def main(home, argv: list[str] | None = None) -> int:
             name for name in install_rules.HARNESS_TEMPLATE_DIRS
             if name in {*preexisting_harnesses, *args.harness}
         )
+        # 하네스를 생략한 --into 는 이 홈에 깔린 하네스의 engine.manifest 판 절을 지우지 않는다 — PATH 에 실행 파일이
+        #   없어 이번에 다시 깔지 않는 하네스도 다음 pm-update 가 그 어댑터를 갱신한다(커밋되는 어댑터가 PC 마다 갈리지 않는다).
+        kept = [name for name in preexisting_harnesses if name not in args.harness] if harness_omitted else []
+        if kept:
+            prepared_manifest_union = install_plan._prepare_selected_manifest_union(
+                install_source.resolve_template_roots(source_root, notation_harnesses))
         # context 파생 manifest 도 그 독자 집합에서 뽑는다(선택 트리만 보면 기존 하네스가 빠져
         #   공유 문서가 단독 표기로 재렌더된다). 소스에서 한 하네스의 manifest 라도 못 얻으면
         #   **조용히 빼지 않고 복사 전에 중단한다** — 조용한 제외는 그 독자가 없는 것처럼
@@ -410,7 +417,10 @@ def main(home, argv: list[str] | None = None) -> int:
     for rel_posix in existing_backup_blocked:
         print(f"  ⚠️ 기존 문서 {rel_posix}: 백업 자리({install_rules.BACKUP_DIR_NAME}/)가 막혀 있어 재렌더를 "
               "생략합니다 — 백업 못 하는 파일은 고치지 않습니다(비파괴).", file=sys.stderr)
-    if len(template_roots) > 1:
+    if kept:
+        print(f"  engine.manifest: 이 홈에 깔린 {', '.join(kept)} 의 판 절을 남깁니다(PATH 에 실행 파일이 없어 이번에 "
+              "다시 깔지 않음 · 다음 pm-update 가 어댑터를 갱신).")
+    elif len(template_roots) > 1:
         print(
             f"  engine.manifest: 선택된 {len(template_roots)}개 트리 선언의 합집합 "
             "(중복 경로는 registry 정규 순서상 첫 트리 우선)"
@@ -496,7 +506,7 @@ def main(home, argv: list[str] | None = None) -> int:
     if merged_manifest_entries:
         print(
             f"✓ engine.manifest 선택 트리 합집합 설치 "
-            f"({len(template_roots)}개 하네스별 판 · {merged_manifest_entries}개 관리 경로)"
+            f"({len(prepared_manifest_union['paths'])}개 하네스별 판 · {merged_manifest_entries}개 관리 경로)"
         )
 
     # MF1: 치환 범위 = 이번 run 이 **실제로 복사한** 파일만(복사 안 한 사용자 파일 불가침·

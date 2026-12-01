@@ -329,7 +329,6 @@ def test_powershell_process_shape_and_destination_matrix(
     expected = {
         "encoding": expected_encoding,
         "errors": "pm_translit" if expected_encoding == "cp949" else "replace",
-        "line_buffering": True,
     }
     assert stdout.reconfigure_calls == [expected]
     assert stderr.reconfigure_calls == [expected]
@@ -382,12 +381,10 @@ def test_stdout_and_stderr_apply_and_report_their_own_isatty_decision(
     assert stdout.reconfigure_calls == [{
         "encoding": expected_stdout,
         "errors": "replace" if stdout_tty else "pm_translit",
-        "line_buffering": True,
     }]
     assert stderr.reconfigure_calls == [{
         "encoding": expected_stderr,
         "errors": "replace" if stderr_tty else "pm_translit",
-        "line_buffering": True,
     }]
     assert len(stderr.writes) == 1
     assert console_encoding.console_state()["streams"] == {
@@ -415,7 +412,7 @@ def test_capturing_python_parent_is_not_skipped_to_powershell(
 
     console_encoding.configure_console_utf8()
 
-    expected = {"encoding": "utf-8", "errors": "replace", "line_buffering": True}
+    expected = {"encoding": "utf-8", "errors": "replace"}
     assert stdout.reconfigure_calls == [expected]
     assert stderr.reconfigure_calls == [expected]
     assert stderr.writes == []
@@ -442,7 +439,7 @@ def test_python_utf8_reader_environment_suppresses_capture_codec_switch(
 
     console_encoding.configure_console_utf8()
 
-    expected = {"encoding": "utf-8", "errors": "replace", "line_buffering": True}
+    expected = {"encoding": "utf-8", "errors": "replace"}
     assert stdout.reconfigure_calls == [expected]
     assert stderr.reconfigure_calls == [expected]
     assert stderr.writes == []
@@ -505,7 +502,7 @@ def test_ambient_pytest_utf8_reader_declaration_suppresses_capture_codec_switch(
 
     console_encoding.configure_console_utf8()
 
-    expected = {"encoding": "utf-8", "errors": "replace", "line_buffering": True}
+    expected = {"encoding": "utf-8", "errors": "replace"}
     assert stdout.reconfigure_calls == [expected]
     assert stderr.reconfigure_calls == [expected]
     assert stderr.writes == []
@@ -559,7 +556,7 @@ def test_actual_cache_false_entry_pattern_preserves_process_state_across_two_loa
     first.configure_console_utf8()
     second.configure_console_utf8()
 
-    expected = {"encoding": "cp949", "errors": "pm_translit", "line_buffering": True}
+    expected = {"encoding": "cp949", "errors": "pm_translit"}
     assert stdout.reconfigure_calls == [expected, expected]
     assert stderr.reconfigure_calls == [expected, expected]
     assert len(stderr.writes) == 1
@@ -582,7 +579,7 @@ def test_unknown_windows_codepage_keeps_utf8_and_reports_not_selected(
 
     console_encoding.configure_console_utf8()
 
-    expected = {"encoding": "utf-8", "errors": "replace", "line_buffering": True}
+    expected = {"encoding": "utf-8", "errors": "replace"}
     assert stdout.reconfigure_calls == [expected]
     assert stderr.reconfigure_calls == [expected]
     assert stderr.writes == []
@@ -638,8 +635,8 @@ def test_non_windows_functions_are_noop_and_streams_stay_utf8(console_encoding, 
     assert console_encoding._powershell_capture_encoding() is None
     console_encoding.configure_console_utf8()
 
-    assert stdout.reconfigure_calls == [{"encoding": "utf-8", "errors": "replace", "line_buffering": True}]
-    assert stderr.reconfigure_calls == [{"encoding": "utf-8", "errors": "replace", "line_buffering": True}]
+    assert stdout.reconfigure_calls == [{"encoding": "utf-8", "errors": "replace"}]
+    assert stderr.reconfigure_calls == [{"encoding": "utf-8", "errors": "replace"}]
     assert stderr.writes == []
 
 
@@ -651,7 +648,7 @@ def test_console_hint_can_be_suppressed(console_encoding, monkeypatch):
 
     console_encoding.configure_console_utf8()
 
-    assert stderr.reconfigure_calls == [{"encoding": "cp949", "errors": "pm_translit", "line_buffering": True}]
+    assert stderr.reconfigure_calls == [{"encoding": "cp949", "errors": "pm_translit"}]
     assert stderr.writes == []
 
 
@@ -686,7 +683,7 @@ def test_engine_child_with_inherited_stdio_writes_with_the_parent_capture_encodi
 
     monkeypatch.setenv("PM_CONSOLE_CAPTURE_ENCODING", env["PM_CONSOLE_CAPTURE_ENCODING"])
     stdout, stderr = _configure_engine_child(monkeypatch, console_encoding, tty=False, parent_pid=50)
-    expected = {"encoding": "cp949", "errors": "pm_translit", "line_buffering": True}
+    expected = {"encoding": "cp949", "errors": "pm_translit"}
     assert stdout.reconfigure_calls == [expected]
     assert stderr.reconfigure_calls == [expected]
     assert stderr.writes == [], "같은 출력에 부모가 이미 안내를 냈다"
@@ -712,7 +709,7 @@ def test_inherited_capture_encoding_reaches_only_the_direct_childs_non_console_s
     for parent_pid, tty, os_name, forwarded in cases:
         stdout, stderr = _configure_engine_child(
             monkeypatch, console_encoding, tty=tty, parent_pid=parent_pid, os_name=os_name)
-        expected = {"encoding": "utf-8", "errors": "replace", "line_buffering": True}
+        expected = {"encoding": "utf-8", "errors": "replace"}
         assert stdout.reconfigure_calls == [expected], (parent_pid, tty, os_name)
         assert stderr.reconfigure_calls == [expected], (parent_pid, tty, os_name)
         assert console_encoding.inherited_stdio_env({}) == forwarded, (parent_pid, tty, os_name)
@@ -749,19 +746,25 @@ def test_malformed_inherited_capture_encoding_fails_at_startup(console_encoding,
         configure(50)
 
 
-def test_t1084_stdout_and_stderr_lines_keep_their_order_in_one_pipe():
-    """표준 출력과 오류를 한 파이프로 받아도 줄이 쓴 차례대로 오고 줄 중간에 끼지 않는다(표준 출력 줄 단위 버퍼)."""
+def test_t1084_closed_stdout_pipe_keeps_the_exit_code():
+    """읽는 쪽이 첫 줄만 읽고 파이프를 닫아도(`| head -1`) 진입 파일은 BrokenPipeError 없이 rc 0 으로 끝난다.
+
+    자식은 첫 줄을 낸 뒤 쉬었다가 둘째 줄을 낸다. 표준 출력을 줄마다 내보내면 둘째 줄이 닫힌 파이프에 바로 써져
+    rc 와 표준 오류가 바뀐다. Windows 는 줄 끝이 `\\r\\n` 이라 줄 끝을 떼고 비교한다."""
     import subprocess
     import sys
     script = "\n".join((
-        "import sys",
+        "import sys, time",
         f"sys.path.insert(0, {str(TOOLS)!r})",
         "from pm_engine.infra import console",
         "console.configure_console_utf8()",
-        "print('plan 1')", "print('plan 2')", "print('error: stop', file=sys.stderr)", "print('plan 3')"))
+        "print('line 1')", "time.sleep(1)", "print('line 2')"))
     env = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
-    completed = subprocess.run([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               stdin=subprocess.DEVNULL, env=env, check=True)
-    lines = [line for line in completed.stdout.decode("ascii", "replace").splitlines()
-             if line.startswith(("plan ", "error:"))]
-    assert lines == ["plan 1", "plan 2", "error: stop", "plan 3"]
+    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL, env=env)
+    assert child.stdout.readline().rstrip(b"\r\n") == b"line 1"
+    child.stdout.close()
+    err = child.stderr.read()
+    child.stderr.close()
+    assert child.wait(timeout=30) == 0, err.decode("utf-8", "replace")
+    assert b"BrokenPipeError" not in err

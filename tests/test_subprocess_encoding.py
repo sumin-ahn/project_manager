@@ -475,7 +475,7 @@ def test_common_stream_reconfigure_is_guarded_and_best_effort(console_encoding, 
     monkeypatch.setattr(console_encoding.sys, "stderr", _Raises())
     monkeypatch.setattr(console_encoding, "_probe_os_name", lambda: "posix")
     console_encoding.configure_console_utf8()
-    assert stdout.calls == [{"encoding": "utf-8", "errors": "replace", "line_buffering": True}]
+    assert stdout.calls == [{"encoding": "utf-8", "errors": "replace"}]
 
     # hasattr 가드: reconfigure 자체가 없는 스트림도 그대로 통과한다.
     monkeypatch.setattr(console_encoding.sys, "stdout", object())

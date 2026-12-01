@@ -2195,3 +2195,29 @@ def test_t1084_into_reinstall_skips_harnesses_missing_on_path(pm_import, tmp_pat
     assert {relpath: (dest / relpath).read_bytes() for relpath in before} == before
     record = json.loads((dest / ".project_manager" / ".local" / "ctx-budget.json").read_text(encoding="utf-8"))
     assert set(record["harnesses"]) == {"claude"}
+
+
+def test_t1084_into_without_harness_keeps_the_homes_other_harnesses_for_the_next_update(
+        pm_import, tmp_path, monkeypatch, capsys):
+    """claude 만 있는 PC 의 `--into`(하네스 생략)는 이 홈에 깔린 opencode·codex 의 engine.manifest 판 절을 지우지 않는다 —
+    다음 pm-update 의 계획이 두 하네스 어댑터를 담고 미등재 판 경고가 없다."""
+    from pm_engine.app import update_manifest
+    dest = tmp_path / "t1084-keep"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(dest), "--name", "T1084", "--harness", "all", "--fill", "manual"]) == 0
+    manifest = dest / ".project_manager" / "engine.manifest"
+    before = manifest.read_bytes()
+    _t1082_on_path(monkeypatch, "claude")
+    capsys.readouterr()
+
+    rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--name", "T1084", "--fill", "manual"])
+
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err[-2000:]
+    assert (
+        "  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(PATH 에 실행 파일이 없어 이번에 다시 깔지 않음 "
+        "· 다음 pm-update 가 어댑터를 갱신).") in captured.out.splitlines()
+    assert manifest.read_bytes() == before
+    shipped = update_manifest.shipped_manifest(dest, pm_import.REPO)
+    assert shipped["frozen"] == []
+    assert {".codex/agents", ".opencode/agents"} <= {str(entry) for entry in shipped["entries"]}
