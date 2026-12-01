@@ -659,12 +659,10 @@ def test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card(tmp_path, m
         assert toml.is_file(), f"codex 위임 역할 미landing: {name}.toml"
         # (내용 단언·T-0429 ④) 존재(is_file)만 보면 v1.4.0 결함(`.codex/agents/*.toml` 에
         #   `{{PROJECT_NAME}}` 리터럴 출하)을 놓친다 — "codex fresh-adopter 통과 조건" 라는 이름이
-        #   커버리지 착시를 만들었다. 채택자가 손에 쥔 .toml 을 **열어** operational 토큰이 실제
-        #   치환됐는지 본다: import 는 `--name Adopter` 라 프로젝트명이 박혀야 하고, 미해소 `{{...}}`
-        #   토큰 리터럴은 0 이어야 한다(존재만으로는 통과 못 하게 승격).
+        #   커버리지 착시를 만들었다. 채택자가 손에 쥔 .toml 을 **열어** 토큰이 실제 치환됐는지 본다:
+        #   미해소 `{{...}}` 토큰 리터럴은 0 이어야 한다(존재만으로는 통과 못 하게 승격).
         text = toml.read_text(encoding="utf-8")
-        assert "Adopter" in text, (
-            f"codex {name}.toml 에 프로젝트명 미치환 — {{PROJECT_NAME}} 미해소(내용 검사 red)")
+        assert "{{" not in text, f"codex {name}.toml 에 미해소 토큰 자리(`{{{{`)가 남았다(내용 검사 red)"
         leaked = re.findall(r"\{\{[A-Z_]+\}\}", text)
         assert not leaked, (
             f"codex {name}.toml 에 미해소 토큰 {sorted(set(leaked))} 리터럴 출하 (v1.4.0 결함 재현)")

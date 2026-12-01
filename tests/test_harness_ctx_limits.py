@@ -1414,8 +1414,11 @@ def test_t0949_file_state_matrix(local_conf, tmp_path, monkeypatch, case):
         (root / claude).write_text("[]", encoding="utf-8")
         expected_claude = ".claude/settings.json 의 최상위가 객체가 아닙니다"
     else:
+        # 설정 파일은 두되 풀 수 없는 글로 바꾸고 실행 파일은 있다고 고정한다 — 기록 오류면 설정 파일을 풀지
+        # 않으므로 사유는 기록 오류 그대로다(설정 파일 판독 오류도, 설정 파일 없음·실행 파일 없음 사유도 아님).
         (root / local_conf.CTX_BUDGET_RELPATH).unlink()
-        (root / claude).unlink()
+        (root / claude).write_text("[]", encoding="utf-8")
+        monkeypatch.setattr(import_fill, "_harness_binary_available", lambda harness: True)
         expected_claude = "압축 한도 기록이 없습니다"
     status = _t0949_status(root, values)
     if isinstance(expected_claude, list):
@@ -1424,11 +1427,47 @@ def test_t0949_file_state_matrix(local_conf, tmp_path, monkeypatch, case):
         assert set(status["claude"]) == {"status", "reason"} and status["claude"]["status"] == "error"
         assert status["claude"]["reason"].startswith(expected_claude), status["claude"]["reason"]
         assert "반영하지 않았습니다" not in status["claude"]["reason"]
+        if case == "record-missing":
+            assert "최상위가 객체가 아닙니다" not in status["claude"]["reason"]
     if case == "parent-not-object":
         assert status["opencode"]["settings_mismatch"] == [
             {"path": "compaction.reserved", "file": None, "record": 12000}]
     elif case != "record-missing":
         assert status["opencode"]["settings_mismatch"] == [] and status["codex"]["settings_mismatch"] == []
+
+
+@pytest.mark.parametrize("case", ["config-missing", "binary-missing", "record-missing"])
+def test_status_reason_for_unrecorded_harness(local_conf, tmp_path, monkeypatch, case):
+    """압축 한도 기록에 없는 하네스의 상태 사유 — 다시 반영해도 이 PC 에서 바뀌지 않는 두 경우를 따로 말한다.
+
+    그 하네스 설정 파일이 홈에 없으면 add-harness 안내, 설정 파일은 있고 이 PC 의 PATH 에 실행 파일이 없으면
+    실행 파일 설치 안내, 그 밖은 기록 오류 그대로다. 사유만 다르고 꼴(`status`·`reason`)은 같으며 파일을 쓰지 않는다."""
+    root, values = _t0943_applied(local_conf, tmp_path, monkeypatch)
+    _t0949_no_lookup(monkeypatch)
+    record_path = root / local_conf.CTX_BUDGET_RELPATH
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    del record["harnesses"]["codex"]
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(import_fill, "_harness_binary_available", lambda harness: case != "binary-missing")
+    if case == "config-missing":
+        (root / ".codex" / "config.toml").unlink()
+
+    status = _t0949_status(root, values)
+
+    codex = status["codex"]
+    assert set(codex) == {"status", "reason"} and codex["status"] == "error"
+    if case == "config-missing":
+        assert codex["reason"] == (
+            "codex 설정 파일(.codex/config.toml)이 이 홈에 없어 사용 한도를 반영하지 않습니다. "
+            "이 하네스를 쓰려면 `pm_config.py add-harness codex` 를 실행하십시오.")
+    elif case == "binary-missing":
+        assert codex["reason"] == (
+            "이 PC 의 PATH 에 codex 실행 파일이 없어 사용 한도를 반영하지 않았습니다. "
+            "실행 파일을 설치한 뒤 `pm_config.py apply` 를 다시 실행하십시오.")
+    else:
+        assert codex["reason"].startswith("codex 압축 한도 기록이 없습니다"), codex["reason"]
+        assert codex["reason"].endswith("`pm_config.py apply` 를 다시 실행하십시오."), codex["reason"]
+    assert status["claude"]["status"] == "ok" and status["opencode"]["status"] == "ok"
 
 
 def test_apply_writes_the_planned_values_into_the_settings_text_of_that_moment(tmp_path):

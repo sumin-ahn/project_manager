@@ -1309,7 +1309,8 @@ def test_t0943_status_ctx_budget_shape_and_readonly(tmp_path, monkeypatch):
     assert claude["settings_mismatch"] == []
     for harness in ("codex", "opencode"):
         row = conf["ctx_budget"][harness]
-        assert set(row) == {"status", "reason"} and row["status"] == "error" and "`pm_config.py apply`" in row["reason"]
+        assert set(row) == {"status", "reason"} and row["status"] == "error"
+        assert f"`pm_config.py add-harness {harness}`" in row["reason"]
     assert _snapshot_fixture_bytes(tmp_path) == before
 
 

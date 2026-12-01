@@ -123,7 +123,7 @@ def reapply_preserved_conf_keys(dest_root: Path, original_text: str) -> bool:
     MF1: board.py init 은 local.conf 를 통째로 덮으므로, init 이 *안 쓴* 사용자 키
     (추가 리뷰어 대상 튜플 `additional_reviewer.harness`/`.model`/`.reasoning`
     등)는 init 후 사라진다. 따라서 init 산출 local.conf 에 *없는* 기존 키만
-    `_write_conf_keys_locked` 로 다시 얹는다. init 이 쓴 키(`runtime.py`·`project.name`·ctx 예산)는
+    `_write_conf_keys_locked` 로 다시 얹는다. init 이 쓴 키(`runtime.py`·ctx 예산)는
     init/operational sync 값을 우선해 덮지 않는다. 결과: import 후 local.conf = board init 기본 + operational sync
     + 사용자 기존 설정 보존. 재병합으로 변경 시 True.
 

@@ -609,7 +609,7 @@ def test_init_conf_holds_only_real_values(tmp_path, monkeypatch):
     assert [line for line in conf.splitlines()
             if line.startswith("#") and "=" in line] == []
     assert set(conf_store.local_config(pm_paths.home_at(board.REPO))) == {
-        "runtime.py", "project.name", "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"}
+        "runtime.py", "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"}
 
 
 def test_the_registry_documents_the_keys_the_conf_no_longer_explains(conf_module):

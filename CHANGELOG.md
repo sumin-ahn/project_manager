@@ -69,6 +69,11 @@
 - 설치·`add-harness` 가 모델 한도 조회 실패를 계획을 다 낸 뒤 알려, 출력을 한 파이프로 받으면 오류 줄이 계획 줄 중간에 붙던 것을 고쳤다. 조회(설치는 fill 하네스 검사 포함)를 계획 출력 앞에서 한다.
 - `pm-update` 와 설치가 실행마다 `위임 기본값이 허용으로 바뀝니다 …` 를 내던 것을 고쳤다. 이 줄은 표기 통일 전 local.conf(옛 키 이름이 남음) 가운데 `delegate.enabled`(옛 이름 `delegate_enabled`)를 적지 않은 경우에만 나온다. 옛 키 이름이 없는 local.conf 에는 교체 안내가 나오지 않는다.
 - 미등재 하네스별 판 안내의 완전 마이그레이션 명령(`--harness all`)에 실행 조건(등록 하네스 모두의 실행 파일이 PATH 에 있는 PC)을 적었다.
+- PM 홈을 새로 clone 한 PC 에서 `pm-config init` 뒤 `pm-update` 가 `RenderLeakError` traceback 과 rc 1 로 멈추던 것을 고쳤다. init 이 `local.conf` 에 빈 `project.name=` 을 썼고, 갱신이 다시 그리는 역할 카드·스킬·명령이 그 값을 토큰(`{{PROJECT_NAME}}`)으로 받았다(`local.conf` 는 clone 마다 따로라 새 clone 에는 값이 없다). 이제 init 은 `project.name` 줄을 쓰지 않고, 갱신이 다시 그리는 어댑터 파일에는 프로젝트 이름 토큰이 없다. 옛 init 이 쓴 빈 `project.name=` 이 남아 있어도 갱신은 rc 0 이다. 설치 때 한 번 채우는 문서(`CLAUDE.md`·`AGENTS.md` 등)와 `project.name` 키는 그대로다.
+- `pm-update`(`--dry-run`, 관리자 앱의 [적용] 포함)와 `board.py live-test record` 가 렌더 실패(빈 위임 키 `delegate.<역할>.model=` 등)를 traceback 으로 내던 것을 고쳤다. 이제 `[중단] 갱신을 마치지 못했습니다: <원인> 고친 뒤 pm-update 를 다시 실행하십시오.` 또는 `[중단] live-test: 실행 엔진 사본을 원본과 견주지 못했습니다: <원인> 고친 뒤 다시 실행하십시오.` 한 줄과 rc 1 이다. 렌더 실패는 계획 단계에서 나므로 갱신은 어댑터 파일을 쓰지 않고, live-test 는 시험 명령을 돌리지 않는다. live-test 기록은 실행 전에 적는 실패 자리(`status: fail`)로 남아 같은 커밋의 이전 통과 기록이 있어도 push 통과 조건을 채우지 않으니, 원인을 고친 뒤 다시 기록한다.
+- 옛 키 이름(`project_name`, `py`, `opencode_pro_model` 등)이 남은 `local.conf` 에서 `pm-update --dry-run` 이 실제 갱신과 다른 계획을 내던 것을 고쳤다. 미리보기가 옛 이름 그대로의 값으로 계획해, 실제 갱신은 성공하는데 미리보기만 미해소 토큰으로 멈추거나(`py`) 다시 그릴 파일을 빠뜨렸다(`opencode_pro_model`). 이제 미리보기는 갱신이 옮길 키 이름을 메모리에서 옮긴 값으로 계획하고, 파일은 쓰지 않는다.
+- v1.9.0 이하 엔진이 준비만 하고 돌려받지 않은 리뷰·developer 라운드를 이 판 엔진이 "산출 있음" 으로 읽던 것을 고쳤다. 빈 양식 그대로인지의 판정이 지금 엔진의 빈 양식 글과 글자 그대로 견주었는데 이 판에서 빈 양식의 주석 글과 자리표시 글이 바뀌어, 갱신만으로 그 라운드의 자리표시가 산출로 읽혔다(`review disposition-template`·`accepted`·`verify-template` 의 `finding.class 미지원: '<…>'`, 다음 developer 준비의 수정 라운드 오판, `ticket_finish.py` 사전 점검의 `round-pending` 누락, `board.py show` 의 산출 없음 표시 누락). 이제 판정은 주석과 꺾쇠 자리표시(`<…>`) 안의 글을 견주지 않고, 제목·항목 이름·블록 키·프리필 값·꺾쇠 밖 글은 그대로 견준다. 폐기 표시가 든 라운드는 산출 없음이 아니다. 라운드 파일은 고치지 않는다.
+- 상태 조회(`pm-config status --json`, 관리자 설정 탭)가 압축 한도 기록에 없는 하네스를 모두 "기록이 없습니다 … `pm_config.py apply` 를 다시 실행하십시오" 로 보이던 것을 고쳤다. 다시 실행해도 바뀌지 않는 두 경우를 따로 말한다. 그 하네스 설정 파일이 홈에 없으면 `pm_config.py add-harness <하네스>` 를, 설정 파일은 있으나 이 PC 의 PATH 에 실행 파일이 없으면 실행 파일 설치 뒤 `pm_config.py apply` 를 안내한다. 상태 JSON 의 키와 값 종류는 그대로다.
 
 ### 업그레이드 노트
 
@@ -77,6 +82,7 @@
 - Claude Code 허용 항목 `Bash(./pm-config.sh manager)` 는 settings.json 이 인스턴스 소유라 갱신이 덮지 않는다. `./pm-config.sh sync-adapter-config --check` 로 차이를 보고 `--accept .claude/settings.json` 으로 받는다. 받지 않으면 pm-manager 스킬을 처음 쓸 때 Claude Code 가 한 번 승인을 묻는다. Windows 의 Claude Code 표기(`.\pm-config.cmd manager`)는 허용 목록에 넣지 않았다(첫 실행 때 한 번 승인한다).
 - 알려진 제한: macOS 관리자 앱 받기(`pm-config manager`, 관리자 앱만 설치하는 프롬프트)는 확인할 장비가 없어 이번 판에서 재지 못했다(코드 판독으로 갈음). python.org 판 Python 은 인증서 묶음을 깔지 않았으면 받기가 `CERTIFICATE_VERIFY_FAILED` 로 멈출 수 있다.
 - 스크립트에서 `--harness` 없이 설치를 부르던 사용자는 결과가 달라진다. 이 PC 의 PATH 에 있는 하네스만 깔리고, 하나도 없으면 rc 1 이다. 전처럼 등록된 하네스를 모두 깔려면 `--harness all` 을 준다(세 하네스의 실행 파일이 모두 PATH 에 있어야 한다).
+- 역할 카드·스킬·명령(Claude Code·Codex·OpenCode)의 설명 글에서 프로젝트 이름이 빠졌다(`<이름> 프로젝트의 …` 가 `이 프로젝트의 …` 로, 그 밖의 `<이름> ` 은 지움). 이미 설치한 곳은 다음 갱신에서 이 파일들에 한 번 diff 가 난다. 손으로 고친 카드도 그 줄이 바뀐다.
 - 일부 하네스 CLI 만 있는 PC 에서 v1.9.0 이하 엔진의 `pm-update` 는 엔진을 옮기기 전에 사용 한도 조회로 멈춘다(옛 엔진이 먼저 돈다). 그 PC 는 한 번만 다음 가운데 하나로 갱신한다: 받은 프레임워크 저장소에서 `python3 <저장소>/.project_manager/tools/pm_update.py --into <PM 홈> --from <저장소>`(Windows 는 `py -3`), 이 판 관리자 앱의 [적용], 또는 세 CLI 가 있는 PC 에서 갱신해 커밋한 것을 받기. 그 뒤로는 `./pm-update.sh` 가 그대로 돈다.
 
 ## [1.9.0] - 2026-11-19

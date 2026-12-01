@@ -8201,3 +8201,79 @@ def test_a_variant_named_by_source_but_missing_upstream_stops_before_planning(
         assert "templates/codex/.project_manager/engine.manifest" in captured.err.replace("\\\\", "/"), \
             captured.err
         assert _durable_tree(copy) == before, copy.name
+
+
+def _adapter_bytes(dest: Path) -> dict[str, bytes]:
+    """설치된 claude 어댑터 렌더물(역할 카드·스킬)의 파일 바이트."""
+    paths = [*(dest / ".claude" / "agents").glob("*.md"), *(dest / ".claude" / "skills").glob("*/SKILL.md")]
+    assert paths
+    return {path.relative_to(dest).as_posix(): path.read_bytes() for path in sorted(paths)}
+
+
+def test_render_leak_stops_update_with_one_line(pm_update, tmp_path, monkeypatch, capsys):
+    """빈 위임 키(`delegate.architect.model=`)가 있는 홈의 갱신은 traceback 없이 `[중단]` 한 줄과 rc 1 이다.
+
+    렌더 실패는 계획 단계에서 나므로 미리보기와 실제 갱신 모두 어댑터 파일을 쓰지 않는다."""
+    dest = tmp_path / "adopter"
+    _import_adopter(dest, "claude")
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(conf.read_text(encoding="utf-8") + "delegate.architect.model=\n", encoding="utf-8", newline="\n")
+    before = _adapter_bytes(dest)
+    monkeypatch.setattr(pm_update, "REPO", dest)
+    capsys.readouterr()
+
+    for extra in (["--dry-run"], []):
+        rc = update_cmd.main(pm_paths.home_at(pm_update.REPO), ["--from", str(REPO), *extra])
+
+        err = capsys.readouterr().err
+        assert rc == 1, (extra, err)
+        assert err.startswith("[중단] 갱신을 마치지 못했습니다: ") and err.count("\n") == 1, (extra, err)
+        assert "`delegate.architect.model=`" in err and err.endswith("고친 뒤 pm-update 를 다시 실행하십시오.\n"), err
+        assert "Traceback" not in err
+        assert _adapter_bytes(dest) == before, extra
+
+
+def _render_lines(out: str) -> list[str]:
+    """갱신 출력의 렌더 계획·실행 줄(`[render] <경로>`) 경로 목록."""
+    return sorted(line.split("] ", 1)[1] for line in out.splitlines() if line.lstrip().startswith("[render] "))
+
+
+@pytest.mark.parametrize("legacy", ("py", "opencode_pro_model"))
+def test_dry_run_plans_with_renamed_conf_keys(pm_update, tmp_path, monkeypatch, capsys, legacy):
+    """옛 키 이름만 있는 local.conf 에서 미리보기의 rc 와 렌더 계획 파일 목록이 실제 갱신과 같다.
+
+    미리보기는 이 갱신이 옮길 키 이름을 메모리에서 옮긴 값으로 계획하고 local.conf 를 쓰지 않는다. `py` 는
+    `runtime.py` 를 받는 렌더 원본이 있고(바뀔 파일 없음), `opencode_pro_model` 은 opencode PM 카드를 다시 그린다."""
+    from _opencode_model import SHIPPED_MODEL
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    home = tmp_path / "home"
+    _import_adopter(home, "opencode")
+    monkeypatch.setattr(pm_update, "REPO", home)
+    assert update_cmd.main(pm_paths.home_at(home), ["--from", str(REPO)]) == 0
+    conf = home / ".project_manager" / "local.conf"
+    lines = conf.read_text(encoding="utf-8").splitlines()
+    assert not [line for line in lines if line.startswith("harness.opencode.pro_model=")]
+    if legacy == "py":
+        assert sum(line.startswith("runtime.py=") for line in lines) == 1
+        lines = [("py=" + line.partition("=")[2]) if line.startswith("runtime.py=") else line for line in lines]
+        expected: list[str] = []
+    else:
+        lines.append(f"opencode_pro_model={SHIPPED_MODEL}")
+        expected = [".opencode/agents/pm.md"]
+    conf.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    preview_home, real_home = tmp_path / "preview", tmp_path / "real"
+    shutil.copytree(home, preview_home, symlinks=True)
+    shutil.copytree(home, real_home, symlinks=True)
+    preview_conf = (preview_home / ".project_manager" / "local.conf").read_bytes()
+    capsys.readouterr()
+
+    monkeypatch.setattr(pm_update, "REPO", preview_home)
+    preview_rc = update_cmd.main(pm_paths.home_at(preview_home), ["--from", str(REPO), "--dry-run"])
+    preview = capsys.readouterr()
+    monkeypatch.setattr(pm_update, "REPO", real_home)
+    real_rc = update_cmd.main(pm_paths.home_at(real_home), ["--from", str(REPO)])
+    real = capsys.readouterr()
+
+    assert (preview_rc, real_rc) == (0, 0), preview.err + real.err
+    assert _render_lines(preview.out) == _render_lines(real.out) == expected, preview.out + real.out
+    assert (preview_home / ".project_manager" / "local.conf").read_bytes() == preview_conf

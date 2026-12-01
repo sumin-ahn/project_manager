@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from collections.abc import Mapping, Sequence
@@ -210,10 +211,10 @@ def uncollected_developer_round(rounds: Sequence):
     developer 라운드가 **아예 없는** 티켓(코드만 보는 독립 검토)은 발판 자체가 없어 대상이
     아니다 — 없는 증거와 비어 있는 증거는 다른 상태이고, 앞의 것은 정상 경로다.
 
-    "산출 없음" 은 라운드가 이미 실은 `pending` 을 그대로 읽는다 — 돌려받기 쪽
-    (`collect_ticket_copy`)이 board 를 바꿀지 정하는 그 빈 양식 대조(`ticket_round_body_is_pending`)
-    와 **같은 기준 하나**를 준비면도 소비해야 한쪽만 갱신돼 어긋나지 않는다. 속성 판독 표기는
-    같은 규칙을 쓰는 `round_rules.latest_round_of_role` 과 맞춘다.
+    "산출 없음" 은 라운드가 이미 실은 `pending`(board 라운드 본문의 빈 양식 판정
+    `ticket_round_body_is_pending`)을 그대로 읽는다. 돌려받기(`collect_ticket_copy`)는 이 판정을 쓰지 않고
+    슬롯 사본을 board 의 예약 글과 바이트로 견준다(개행 표기만 정규화). 속성 판독 표기는 같은 규칙을 쓰는
+    `round_rules.latest_round_of_role` 과 맞춘다.
     """
     developer_rounds = [
         item for item in rounds if item.role == REVIEW_SUBJECT_ROLE
@@ -561,19 +562,34 @@ def _round_form_prefill_ids(body: str) -> tuple[str, list[str]] | None:
     return first["id"], ids
 
 
+# 빈 양식 그대로인지 볼 때 견주지 않는 두 자리 — 주석(규칙 안내)과 꺾쇠 자리표시(`<경로>`)의 안내 글이다.
+# 둘은 판이 바뀌며 글이 바뀌는 자리라, 그대로 견주면 예약만 하고 돌려받지 않은 라운드가 엔진 갱신만으로
+# "산출 있음" 이 된다. 제목·항목 이름·블록 키·프리필 값·꺾쇠 밖 글은 그대로 견준다.
+_FORM_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_FORM_PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
+
+
+def _form_lines(text: str) -> list[str]:
+    """빈 양식 대조용 줄 목록. 주석을 지우고 꺾쇠 자리표시를 `<>` 하나로 바꾼 뒤 앞뒤 공백과 빈 줄을 뺀다."""
+    text = _FORM_COMMENT_RE.sub("", markdown_text._normalized_newlines(text))
+    lines = (_FORM_PLACEHOLDER_RE.sub("<>", raw.strip()) for raw in text.split("\n"))
+    return [line for line in lines if line]
+
+
 def ticket_round_body_is_pending(role: str, body: str) -> bool:
     """라운드 본문(첫 줄 헤더 제외)이 빈 양식 그대로인가 = 산출 없음.
 
     판정 입력은 **이 본문 하나**다 — 예약 날짜도, 같은 티켓의 다른 라운드도, 명세도 보지 않는다.
-    역할 빈 양식은 상수이고 예약 시점 board 에서 프리필되는 자리(리뷰 채널의 확인 대상·다음 finding
-    ID · developer 의 verify 행과 `## 회귀` 커맨드 줄)만 가변이므로, 그 값들은 본문 자신에서 읽어 같은 빈 양식을 다시
-    렌더해 대조한다: 프리필된 값이 있어도 선언 자리(리뷰의 status·evidence · verify 의
-    machine_verifiable)가 자리표시자 그대로면 산출이 없는 것이다.
-
-    개행 표기는 정규화해 비교한다 — CRLF 체크아웃(또는 CRLF 를 쓰는 슬롯)을 지난 같은 빈 양식을
-    "편집됨"으로 읽으면 산출 없는 라운드가 산출 있는 것으로 위장된다.
+    예약 시점 board 에서 프리필되는 자리(리뷰 채널의 확인 대상·다음 finding ID · developer 의 verify 행과
+    `## 회귀` 커맨드 줄)는 본문 자신에서 읽어 지금 엔진의 빈 양식을 다시 렌더하고, 두 글을 `_form_lines` 로
+    맞댄다: 프리필된 값이 있어도 선언 자리(리뷰의 status·evidence · verify 의 machine_verifiable)가
+    자리표시자 그대로면 산출이 없는 것이다. 주석과 꺾쇠 자리표시의 안내 글은 맞대지 않으므로 그 글을 바꾼
+    엔진으로 갱신해도 예약만 된 라운드는 산출 없음 그대로다. 개행 표기도 맞추고 견준다(CRLF 체크아웃).
+    폐기 표시는 주석이라 맞댐에서 빠지므로 먼저 본다 — 표시가 든 라운드는 산출 없음이 아니다.
     """
     normalized = markdown_text._normalized_newlines(body)
+    if review_form.pm_review_refused_marker_present(normalized):
+        return False
     if role == "developer":
         verify_rows = _dev_round_form_verify_rows(normalized)
         if verify_rows is None:
@@ -581,17 +597,13 @@ def ticket_round_body_is_pending(role: str, body: str) -> bool:
         readable, regression_command = _dev_round_form_regression_command(normalized)
         if not readable:
             return False
-        return normalized == markdown_text._normalized_newlines(
-            _render_developer_round_form_body(verify_rows, regression_command)
-        )
-    if role not in review_form.REVIEW_ROLES:
-        return normalized == markdown_text._normalized_newlines(
-            render_ticket_growth_section_form(role, "")
-        )
-    prefill = _round_form_prefill_ids(normalized)
-    if prefill is None:
-        return False
-    next_finding_id, confirmation_ids = prefill
-    return normalized == markdown_text._normalized_newlines(
-        _render_review_round_form_body(role, confirmation_ids, next_finding_id)
-    )
+        form = _render_developer_round_form_body(verify_rows, regression_command)
+    elif role not in review_form.REVIEW_ROLES:
+        form = render_ticket_growth_section_form(role, "")
+    else:
+        prefill = _round_form_prefill_ids(normalized)
+        if prefill is None:
+            return False
+        next_finding_id, confirmation_ids = prefill
+        form = _render_review_round_form_body(role, confirmation_ids, next_finding_id)
+    return _form_lines(normalized) == _form_lines(form)

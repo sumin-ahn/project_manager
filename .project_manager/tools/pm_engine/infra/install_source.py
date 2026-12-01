@@ -25,8 +25,7 @@ import warnings
 
 # 엔진 메타데이터. engine.manifest 는 채택자에게 *개인화되어* 출하되는
 # 산출물이 아니라 엔진이 읽는 기계 설정이고, 그 주석은 placeholder 메커니즘을 *설명*하며 토큰을 담는다
-# (예 codex manifest 의 "`.codex/agents` 는 developer_instructions 에 {{PROJECT_NAME}} 토큰 보유 →
-# @render"). 치환하면 설명이 concrete 값으로 변질된다 — `.project_manager/tools/**` 주석과 같은 클래스
+# (예 codex manifest 의 `.codex/agents` 절 주석이 담은 {{PROJECT_NAME}}). 치환하면 설명이 concrete 값으로 변질된다 — `.project_manager/tools/**` 주석과 같은 클래스
 # (_is_engine_source docstring 참조)이나, tools/ prefix 밖이라 별도 판정이 필요하다.
 ENGINE_METADATA_RELPATHS = frozenset({
     ".project_manager/engine.manifest",

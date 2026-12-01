@@ -170,9 +170,10 @@
 
 # ── codex 어댑터 (@render + @source — framework-owned 전파·claude `.claude/*`·opencode `.opencode/*` 대칭) ──
 # canonical 소스 = 프레임워크 루트의 templates/codex/.codex/*(루트=claude·.codex/ 부재). @source 마커가
-#   그 소스를 채택자 dest `.codex/*` 로 remap. .codex/agents 는 developer_instructions 에 {{PROJECT_NAME}}
-#   토큰 보유 → @render(토큰-form 치환·--target 은 copy2 로 보존·agents 포맷무관 전제). config.toml·hooks.json 은
+#   그 소스를 채택자 dest `.codex/*` 로 remap. .codex/agents 는 model·model_reasoning_effort 에 위임 토큰({{DELEGATE_MODEL_*}}·
+#   {{DELEGATE_REASONING_*}}) 보유 → @render(토큰-form 치환·--target 은 copy2 로 보존·agents 포맷무관 전제). config.toml·hooks.json 은
 #   제외 — instance-owned adopter config(opencode.jsonc/AGENTS.md 대칭·아래 root-doc 절).
+#   프로젝트 이름 토큰 {{PROJECT_NAME}} 은 카드에 두지 않는다(값이 clone 마다 따로인 local.conf 에 있다).
 .codex/agents               @render @source=templates/codex/.codex/agents
 # relay 드라이버 (engine-mirror·비-.md 코드라 @render 아님·byte-copy). canonical=templates/codex·루트
 #   부재 → @source remap 으로 전파(frozen 근절·opencode pm_orch_opencode.py 대칭).

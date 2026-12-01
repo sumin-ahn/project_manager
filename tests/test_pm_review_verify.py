@@ -989,8 +989,8 @@ def test_confirmation_round_seed_scope_comment_survives_pending_round_trip(pd):
     assert round_form.ticket_round_body_is_pending("code-reviewer", body) is True
 
 
-def test_review_seed_with_an_old_scope_comment_is_not_pending(pd):
-    """빈 양식 판정은 지금 빈 양식 하나와만 맞댄다 — 옛 확인 범위 주석이 든 본문은 산출 있음이다."""
+def test_review_seed_with_an_old_scope_comment_is_pending(pd):
+    """빈 양식 판정은 주석 글을 맞대지 않는다 — 옛 확인 범위 주석이 든 본문도 산출 없음이다."""
     previous = _round(pd, 1, "code-reviewer", _reviewer_round_text(pd, [_finding("F-001")]))
     seed = round_form.render_round_form(
         "code-reviewer", "", today="2026-08-22",
@@ -1004,7 +1004,44 @@ def test_review_seed_with_an_old_scope_comment_is_not_pending(pd):
     old_body = body.replace(review_form.CONFIRM_ROUND_SCOPE_RULE, old_scope_rule)
     assert old_body != body and review_form.CONFIRM_ROUND_SCOPE_RULE not in old_body
     assert round_form.ticket_round_body_is_pending("code-reviewer", body) is True
-    assert round_form.ticket_round_body_is_pending("code-reviewer", old_body) is False
+    assert round_form.ticket_round_body_is_pending("code-reviewer", old_body) is True
+
+
+_V1_9_0_ROUND_FORMS = json.loads((REPO / "tests" / "fixtures" / "round_forms_v1_9_0.json").read_text(encoding="utf-8"))
+
+# 역할별 자리표시 한 곳을 실값으로 바꾸는 편집 — 산출이 든 라운드의 가장 작은 꼴.
+_V1_9_0_FILLED_PLACEHOLDER = {
+    "developer": ("`<경로>`", "`app.py`"),
+    "code-reviewer": ('"class":"<implementation-defect|spec-violation|design-proposal>"', '"class":"implementation-defect"'),
+    "additional-reviewer": ('"class":"<implementation-defect|spec-violation|design-proposal>"',
+                            '"class":"implementation-defect"'),
+    "architect": ("- <보존할 불변식>", "- 렌더 원본에 프로젝트 이름 토큰이 없다"),
+    "researcher": ("- <결론>: <근거>", "- 재현됨: 실측 출력"),
+}
+
+
+def _v1_9_0_cases():
+    for blank in _V1_9_0_ROUND_FORMS["blanks"]:
+        yield blank["name"], blank["role"], blank["body"], round_form.ticket_round_body_is_pending
+    for reserved in _V1_9_0_ROUND_FORMS["reserved"]:
+        yield reserved["name"], reserved["role"], reserved["text"], round_form._text_is_pending
+
+
+def test_rounds_reserved_by_v1_9_0_stay_pending():
+    """v1.9.0 엔진이 예약만 한 라운드는 지금 엔진에서도 산출 없음이다 — 주석과 꺾쇠 자리표시 안의 글은 맞대지 않는다.
+
+    준비물은 v1.9.0 렌더러의 빈 양식 10개(본문)와 v1.9.0 `ticket prepare` 가 실제로 예약한 라운드 5개(헤더 포함)다.
+    자리표시 한 곳을 실값으로 바꾸면 산출 있음, 주석 안에만 글을 더하면 산출 없음, 폐기 표시가 있으면 산출 없음이 아니다."""
+    cases = list(_v1_9_0_cases())
+    assert len(cases) == 15
+    for name, role, text, is_pending in cases:
+        assert is_pending(role, text) is True, name
+        placeholder, value = _V1_9_0_FILLED_PLACEHOLDER[role]
+        assert text.count(placeholder) == 1, (name, placeholder)
+        assert is_pending(role, text.replace(placeholder, value)) is False, name
+        assert is_pending(role, text + "<!-- 돌려받기 전 메모: 주석 안의 글은 산출이 아니다 -->\n") is True, name
+        refused = f"<!-- {review_form.PM_REVIEW_REFUSED_MARKER} role={role} -->\n"
+        assert is_pending(role, text + refused) is False, name
 
 
 # ── R4 리뷰 fix — F-002 confirmation.round 연결(전역 고유+단조·causal floor) ──────────────

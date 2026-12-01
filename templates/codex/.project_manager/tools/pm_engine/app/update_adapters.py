@@ -191,11 +191,10 @@ def sync_adapter_configs(dest_root: Path, source_root: Path, *, write: bool) -> 
 def plan_harness_ctx_limits(effective_dest: Path) -> harness_ctx.HarnessCtxPlan:
     """갱신의 하네스 설정 반영 검사·조회 — 갱신의 첫 파일 변경(local.conf 키 이름 이동) 앞에서 부른다.
 
-    local.conf 는 이 갱신이 옮길 이름을 옮긴 값(`conf_schema.rename_updates`)으로 본다. 걸리면 `HarnessCtxError`
+    local.conf 는 이 갱신이 옮길 이름을 옮긴 값(`conf_schema.renamed_values`)으로 본다. 걸리면 `HarnessCtxError`
     이고 어떤 파일도 쓰지 않았다. 옮긴 키가 있으면 문구 끝에 옛 키와 새 이름을 한 줄로 붙인다."""
     loaded = conf_store.load(Path(effective_dest) / ".project_manager" / "local.conf")
-    updates = conf_schema.rename_updates(loaded)
-    values = {key: value for key, value in {**loaded.values, **updates}.items() if value is not None}
+    values = conf_schema.renamed_values(loaded)
     try:
         return harness_ctx.plan_harness_ctx(effective_dest, values, {})
     except harness_ctx.HarnessCtxError as exc:

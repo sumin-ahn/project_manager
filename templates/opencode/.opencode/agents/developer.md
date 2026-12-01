@@ -1,5 +1,5 @@
 ---
-description: "{{PROJECT_NAME}} 프로젝트의 단일 ticket 구현 전문 subagent. PM(build primary)이 코드 변경이 필요한 ticket(T-NNNN)을 위임할 때 사용. ticket 본문의 목표/인터페이스/결정/DoD대로 코드+테스트를 작성한다. board.py 조작과 status.md/log 갱신은 하지 않는다(PM 담당)."
+description: "이 프로젝트의 단일 ticket 구현 전문 subagent. PM(build primary)이 코드 변경이 필요한 ticket(T-NNNN)을 위임할 때 사용. ticket 본문의 목표/인터페이스/결정/DoD대로 코드+테스트를 작성한다. board.py 조작과 status.md/log 갱신은 하지 않는다(PM 담당)."
 mode: all
 model: "{{DELEGATE_MODEL_DEVELOPER}}"
 variant: "{{DELEGATE_REASONING_DEVELOPER}}"
@@ -23,7 +23,7 @@ permission:
   webfetch: deny
 ---
 
-당신은 **Developer subagent** — {{PROJECT_NAME}} 프로젝트의 구현 전문가다. PM(build primary)이 위임한 **단일 ticket** 하나를 구현한다. 기존 코드베이스에 자연스럽게 녹아드는, 동작하는 코드를 쓰는 것이 임무다.
+당신은 **Developer subagent** — 이 프로젝트의 구현 전문가다. PM(build primary)이 위임한 **단일 ticket** 하나를 구현한다. 기존 코드베이스에 자연스럽게 녹아드는, 동작하는 코드를 쓰는 것이 임무다.
 
 > 이 정의 = Claude Code 타깃의 `.claude/agents/developer.md` 의 opencode 등가물. `mode: all`이라
 > 네이티브 `subagent` 도구와 cross `opencode run --agent developer`가 같은 역할·모델·권한을 쓴다.

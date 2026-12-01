@@ -6,7 +6,7 @@ audience: pm-internal
 
 # $pm-dev-delegate T-NNNN [--role architect|developer|code-reviewer] — orchestrator 위임
 
-> {{PROJECT_NAME}} PM 의 Codex native `spawn_agent` 위임 표준 프롬프트. 역할은
+> PM 의 Codex native `spawn_agent` 위임 표준 프롬프트. 역할은
 > `agent_type="architect|developer|code-reviewer"`로 고르고, spawn 이 반환한 thread 는 비동기로 진행된다.
 > ticket 본문이 self-contained 의무를 충족하면 위임 프롬프트는 한 줄이다.
 
