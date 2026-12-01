@@ -14,10 +14,12 @@ from __future__ import annotations
 from pm_engine.domain import install_rules
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import types
 from pathlib import Path
 
 import pytest
@@ -378,7 +380,8 @@ def test_the_linux_source_bundle_carries_the_tree_the_screen_the_vendored_webvie
     assert len(calls) == 1
     assert calls[0][0] == "install" and "--no-compile" in calls[0]
     assert Path(calls[0][calls[0].index("-r") + 1]) == build_checkout / "manager" / "requirements.txt"
-    # 작업 트리에는 각인도 함께 싣는 의존도 남지 않는다.
+    # 자산 폴더에는 묶음 하나뿐이고(임시 폴더가 남지 않는다) 작업 트리에는 각인도 함께 싣는 의존도 남지 않는다.
+    assert [path.name for path in archive.parent.iterdir()] == [archive.name]
     assert not (build_checkout / "manager" / "_build_info.py").exists()
     assert not (build_checkout / "manager" / "_vendor").exists()
     assert _git(build_checkout, "status", "--porcelain", "--ignored") == status_before
@@ -463,3 +466,69 @@ def test_run_pip_stops_with_the_pip_rc_and_puts_argv_back(tmp_path):
         capture_output=True, text=True, encoding="utf-8", check=False)
 
     assert completed.stdout.strip().splitlines()[-1] == "rc 1 argv kept True", completed.stdout + completed.stderr
+
+
+# ── 실패한 빌드와 묶음 권한 ───────────────────────────────────────────────────
+
+_LINUX_ARCHIVE = build.asset_filename(system="Linux", machine="x86_64")
+
+
+@git_required
+def test_a_failed_linux_bundle_leaves_nothing_in_dist(build_checkout, tmp_path, monkeypatch):
+    """묶다가 실패하면(화면 산출물 없음) 덜 쓴 압축 파일이 자산 이름으로 남지 않는다 — 자산 폴더가 빈다."""
+    monkeypatch.setattr(build, "run_pip", _fake_pip([]))
+    shutil.rmtree(build_checkout / build.SCREEN_TREE)
+    archive = tmp_path / "dist" / _LINUX_ARCHIVE
+
+    with pytest.raises(FileNotFoundError):
+        build.make_source_bundle(build_checkout, _BUNDLE_UPSTREAM, archive)
+
+    assert list(archive.parent.iterdir()) == []
+
+
+def _pyinstaller_that_fails_after_writing(monkeypatch) -> None:
+    """실행 파일을 distpath 에 앞부분만 쓴 뒤 실패하는 PyInstaller 대역(6.22.3 은 실행 파일을 제자리에 쓰고 덧붙인다)."""
+    def run(argv: list[str]) -> None:
+        distpath = Path(argv[argv.index("--distpath") + 1])
+        (distpath / "pm-manager-windows-x86_64.exe").write_bytes(b"MZ")
+        raise OSError("자료 붙이기 실패(흉내)")
+
+    package = types.ModuleType("PyInstaller")
+    package.__main__ = types.ModuleType("PyInstaller.__main__")
+    package.__main__.run = run
+    monkeypatch.setitem(sys.modules, "PyInstaller", package)
+    monkeypatch.setitem(sys.modules, "PyInstaller.__main__", package.__main__)
+
+
+def test_a_failed_pyinstaller_run_leaves_nothing_in_dist(tmp_path, monkeypatch):
+    """PyInstaller 가 실행 파일을 쓰다 실패해도 덜 쓴 실행 파일이 자산 이름으로 남지 않는다."""
+    _pyinstaller_that_fails_after_writing(monkeypatch)
+    artifact = tmp_path / "dist" / "pm-manager-windows-x86_64.exe"
+
+    with pytest.raises(OSError, match="흉내"):
+        build.run_pyinstaller(artifact)
+
+    assert list(artifact.parent.iterdir()) == []
+
+
+@git_required
+def test_the_bundle_modes_do_not_follow_the_build_machine_umask(build_checkout, tmp_path, monkeypatch):
+    """디스크에서 더하는 항목(화면, 함께 싣는 의존, 각인)도 git archive 몫처럼 폴더 0755, 파일 0644 다."""
+    monkeypatch.setattr(build, "run_pip", _fake_pip([]))
+    screen = build_checkout / build.SCREEN_TREE
+    screen.chmod(0o700)
+    (screen / "index.html").chmod(0o600)
+    archive = tmp_path / "dist" / _LINUX_ARCHIVE
+    previous = os.umask(0o077)                              # 의존·각인이 0600·0700 으로 만들어지는 빌드 머신
+    try:
+        build.make_source_bundle(build_checkout, _BUNDLE_UPSTREAM, archive)
+    finally:
+        os.umask(previous)
+
+    top = _LINUX_ARCHIVE.removesuffix(".tar.gz")
+    with tarfile.open(archive) as bundle:
+        members = bundle.getmembers()
+    assert {member.mode for member in members if member.isdir()} == {0o755}
+    files = {member.name: member.mode for member in members if member.isfile()}
+    assert files.pop(f"{top}/pm-manager.sh") == 0o755
+    assert set(files.values()) == {0o644}, files

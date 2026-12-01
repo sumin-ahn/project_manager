@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import queue
 import socket
+import struct
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -382,3 +385,99 @@ def test_t0943_ctx_capacity_is_not_a_bridge_name(tmp_path, dist):
     finally:
         server.stop()
     assert refused["error"]["kind"] == "not-allowed" and "ctx_capacity" in refused["error"]["message"]
+
+
+# ── 손님이 끊은 연결 ─────────────────────────────────────────────────────────
+# 화면(창·브라우저 탭)이 닫히거나 다시 읽히면 그 연결의 읽기·쓰기가 끊긴 파이프·연결 중단·연결 재설정으로 끝난다
+# (Windows 는 알림 구독이 ConnectionAbortedError 10053). 서버 기록(표준 오류)에는 남지 않아야 하고, 그 밖의 오류는
+# 남아야 한다.
+
+HANG_UP_SECONDS = 10
+
+
+def _subscribe(server: ManagerServer) -> socket.socket:
+    client = socket.create_connection((HOST, server.port), timeout=REQUEST_TIMEOUT_SECONDS)
+    client.sendall(b"GET /events HTTP/1.1\r\nHost: manager\r\n\r\n")
+    client.recv(1024)                                   # 응답 머리 — 구독이 섰다
+    return client
+
+
+def _close_the_event_stream(server: ManagerServer) -> None:
+    _subscribe(server).close()
+
+
+def _reset_before_the_request(server: ManagerServer) -> None:
+    client = socket.create_connection((HOST, server.port), timeout=REQUEST_TIMEOUT_SECONDS)
+    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))   # 닫을 때 RST
+    client.close()
+
+
+def _publish_an_event_the_stream_cannot_write(server: ManagerServer) -> socket.socket:
+    client = _subscribe(server)
+    server.events.publish({"name": "conf_save", "path": object()})      # JSON 으로 바꿀 수 없다
+    return client
+
+
+@pytest.mark.parametrize(("client", "error", "logged"), [
+    (_close_the_event_stream, ConnectionError, False),
+    (_reset_before_the_request, ConnectionError, False),
+    (_publish_an_event_the_stream_cannot_write, TypeError, True),
+], ids=["closed-event-stream", "reset-before-request", "unwritable-event"])
+def test_the_log_keeps_errors_but_not_clients_that_hang_up(api, dist, capsys, client, error, logged):
+    """손님이 끊은 연결은 traceback 을 남기지 않는다 — 그 밖의 오류는 지금처럼 traceback 으로 남는다."""
+    server = ManagerServer(api, dist=dist)
+    handled: queue.Queue = queue.Queue()
+    handle_error = server._httpd.handle_error
+
+    def recorded(request, client_address) -> None:
+        failure = sys.exc_info()[1]
+        try:
+            handle_error(request, client_address)
+        finally:
+            handled.put(failure)                         # 기록을 다 쓴 뒤에 알린다
+
+    server._httpd.handle_error = recorded
+    server.start()
+    try:
+        left = client(server)
+        failure = handled.get(timeout=HANG_UP_SECONDS)
+        if left is not None:
+            left.close()
+    finally:
+        server.stop()
+    printed = capsys.readouterr().err
+    assert isinstance(failure, error), repr(failure)
+    assert ("Traceback" in printed) is logged, printed
+
+
+def test_an_event_stream_cut_off_while_its_headers_are_written_still_unsubscribes(api, dist):
+    """응답 머리를 쓰다 끊긴 알림 구독도 구독을 푼다 — 남은 구독은 그 뒤 알림마다 쌓인다."""
+    server = ManagerServer(api, dist=dist)
+    handled: queue.Queue = queue.Queue()
+    handle_error = server._httpd.handle_error
+    subscribe = server.events.subscribe
+
+    def hang_up_after_subscribing() -> queue.Queue:
+        listener = subscribe()
+        client.close()                                   # 구독이 선 뒤, 응답 머리를 쓰기 전에 RST
+        return listener
+
+    def recorded(request, client_address) -> None:
+        failure = sys.exc_info()[1]
+        try:
+            handle_error(request, client_address)
+        finally:
+            handled.put(failure)                         # 구독 해제(finally)와 기록이 끝난 뒤에 알린다
+
+    server.events.subscribe = hang_up_after_subscribing
+    server._httpd.handle_error = recorded
+    server.start()
+    try:
+        client = socket.create_connection((HOST, server.port), timeout=REQUEST_TIMEOUT_SECONDS)
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))   # 닫을 때 RST
+        client.sendall(b"GET /events HTTP/1.1\r\nHost: manager\r\n\r\n")
+        failure = handled.get(timeout=HANG_UP_SECONDS)
+    finally:
+        server.stop()
+    assert isinstance(failure, ConnectionError), repr(failure)
+    assert server.events._listeners == []

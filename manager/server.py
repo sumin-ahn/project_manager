@@ -19,6 +19,7 @@ from __future__ import annotations
 import inspect
 import json
 import queue
+import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -104,6 +105,22 @@ class _EventStream:
         return self._closed
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    """요청마다 스레드 하나 — 손님이 연결을 끊어 난 실패는 기록하지 않는다.
+
+    화면(창·브라우저 탭)이 닫히거나 다시 읽히면 그 연결의 읽기·쓰기가 끊긴 파이프·연결 중단·연결 재설정
+    (Windows 는 주로 `ConnectionAbortedError` 10053)으로 끝난다. 정상 끝이라 traceback 을 내지 않는다.
+    그 밖의 오류(나가는 연결에서만 나는 `ConnectionRefusedError` 포함)는 표준 처리기 그대로 기록한다.
+    """
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class ManagerServer:
     """브리지 하나에 붙는 서버 하나 — 손님(창·브라우저)이 여럿이어도 값은 한 벌이다."""
 
@@ -114,8 +131,7 @@ class ManagerServer:
         # 프로젝트 폴더 → (잠금, 지금 도는 저장·적용 이름). 화면에 보이는 값이 아니라 거절의 근거다.
         self._writes: dict[str, list] = {}
         self._writes_lock = threading.Lock()
-        self._httpd = ThreadingHTTPServer((HOST, port), _handler_class(self))
-        self._httpd.daemon_threads = True
+        self._httpd = _HTTPServer((HOST, port), _handler_class(self))
         self._thread: threading.Thread | None = None
 
     # ── 주소 ──────────────────────────────────────────────────────────────
@@ -238,11 +254,13 @@ def _handler_class(server: ManagerServer):
 
         def _stream_events(self) -> None:
             listener = server.events.subscribe()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+            # 손님이 끊으면 쓰기가 끊긴 파이프·연결 중단·연결 재설정으로 끝난다 — 그 자체가 구독 종료다
+            # (기록은 `_HTTPServer` 가 거른다). 응답 머리를 쓰다 끊겨도 구독을 푼다.
             try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
                 while not server.events.closed:
                     try:
                         event = listener.get(timeout=EVENT_POLL_SECONDS)
@@ -252,9 +270,6 @@ def _handler_class(server: ManagerServer):
                         payload = json.dumps(event, ensure_ascii=False)
                         self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ValueError):
-                # 손님이 창을 닫으면 소켓이 끊긴다 — 그 자체가 구독 종료다.
-                pass
             finally:
                 server.events.unsubscribe(listener)
 
