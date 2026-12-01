@@ -152,7 +152,7 @@ def test_init_conf_carries_values_only(board):
     # 활성 키는 전부 실값이다 — 위임 키는 한 줄도 없다(기본 허용이라 기록할 값이 없다).
     parsed = conf_store.local_config(pm_paths.home_at(board.REPO))
     assert not [key for key in parsed if key.startswith("delegate.")], parsed
-    for key in ("runtime.py", "project.name",
+    for key in ("runtime.py",
                 "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"):
         assert key in parsed, f"init 이 실값 키를 안 썼다: {key}"
 

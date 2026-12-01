@@ -70,7 +70,10 @@ from pm_engine.app import update_render
 from pm_engine.app import upstream_changes
 from pm_engine.app import upstream_revisions
 from pm_engine.cli import update_changes
+from pm_engine.domain import conf_schema
 from pm_engine.domain import manifest_rules
+from pm_engine.domain import render_rules
+from pm_engine.infra import conf_store
 from pm_engine.infra import engine_transfer as package_transfer
 from pm_engine.infra import install_conf
 from pm_engine.infra import repo_files
@@ -300,8 +303,12 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
     # ── 추론 값 정리(conf 이관) — **계획·렌더보다 먼저**. 그 모델이 받지 않는 opencode 추론 값이 남아
     #    있으면 렌더가 그 카드에서 멈추므로 여기서 지우고 알린다. 경계는 아래 키 이름 이관과 같다
     #    (`--target` 내보내기·`--paths` 부분 전파는 conf 를 건드리지 않는다). 돌려받은 conf 로 계획한다.
-    conf = install_conf._read_local_conf(effective_dest / ".project_manager" / "local.conf")
-    if not args.target and not scope_paths:
+    #    미리보기도 실제 갱신과 같은 값으로 계획한다 — 위 키 이름 이동을 파일에 쓰지 않았을 뿐 옮긴 뒤의 값을 본다.
+    conf_file = effective_dest / ".project_manager" / "local.conf"
+    migrate_conf = not args.target and not scope_paths
+    conf = (conf_schema.renamed_values(conf_store.load(conf_file)) if migrate_conf and conf_file.is_file()
+            else install_conf._read_local_conf(conf_file))
+    if migrate_conf:
         try:
             conf = conf_apply.prune_unavailable_reasoning(effective_dest, conf, write=not args.dry_run)
         except conf_apply.ReasoningPruneError as exc:
@@ -694,12 +701,16 @@ def main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") -> 
     """CLI 경계: repo 출하 열거 공용 함수의 분류 오류와 엔진 패키지 교체 실패만 짧은 실행 오류로 바꾼다.
 
     패키지 교체 실패(`PackageReplaceError`)는 단계·원인과 남은 stage·backup 위치를 담아 rc 1 이다.
-    apply/render/IO 등 다른 예외는 프로그래밍·시퀀싱 오류이므로 기존처럼 호출자에게 전파한다.
+    렌더 실패(`RenderLeakError` · 빈 local.conf 값 등)는 계획 단계에서 나므로 파일을 쓰기 전이고,
+    `[중단]` 한 줄과 rc 1 이다. apply/IO 등 다른 예외는 프로그래밍·시퀀싱 오류이므로 호출자에게 전파한다.
     """
     try:
         return _main(home, argv, prog=prog)
     except manifest_rules.EmptyShippingInventoryError as exc:
         print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    except render_rules.RenderLeakError as exc:
+        print(f"[중단] 갱신을 마치지 못했습니다: {exc} 고친 뒤 pm-update 를 다시 실행하십시오.", file=sys.stderr)
         return 1
     except package_transfer.PackageReplaceError as exc:
         print(f"오류: {exc}", file=sys.stderr)

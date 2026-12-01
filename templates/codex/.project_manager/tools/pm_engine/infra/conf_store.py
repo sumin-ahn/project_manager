@@ -201,7 +201,6 @@ def _write_init_local_conf(home) -> None:
                 "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\n"
                 "# 여기엔 실값만 둔다 — 키 목록·설명은 `local_conf.py --keys` 참조.\n"
                 f"runtime.py={detected_py}\n"
-                "project.name=\n"
                 f"ctx.checkpoint_at_pct={_conf_default_int('ctx.checkpoint_at_pct')}\n"
                 f"ctx.precompact_at_pct={_conf_default_int('ctx.precompact_at_pct')}\n"
                 f"ctx.compact_at_pct={_conf_default_int('ctx.compact_at_pct')}\n"
@@ -217,7 +216,6 @@ def _write_init_local_conf(home) -> None:
         # init 기본키는 *없을 때만* 추가 — 기존 값(커스텀 `ctx.compact_at_pct` 등)은 보존.
         defaults = {
             "runtime.py": detected_py,
-            "project.name": "",
             "ctx.checkpoint_at_pct": str(_conf_default_int("ctx.checkpoint_at_pct")),
             "ctx.precompact_at_pct": str(_conf_default_int("ctx.precompact_at_pct")),
             "ctx.compact_at_pct": str(_conf_default_int("ctx.compact_at_pct")),

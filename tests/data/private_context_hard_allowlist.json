@@ -1140,7 +1140,7 @@
       "kind": "work_item",
       "match": "ADR-0022",
       "surface": "markdown",
-      "hash": "e440f00b567d87065f797e3a65e6210565ad680f4e3405c44101c9e809df2020",
+      "hash": "e6650ccc08e7b503fd58df299b9a2d2f771ee0942df268897153ea6fad9bc9ec",
       "count": 1
     },
     {
@@ -1188,7 +1188,7 @@
       "kind": "work_item",
       "match": "ADR-0009",
       "surface": "markdown",
-      "hash": "319256e619259fb3c86fb6e09a869ff940d6cf71701c455bd869cfbf9e82d192",
+      "hash": "891ecda8b4dd49806f79b624ff263db6527dd542507ad2ad2796cf34211dc4bc",
       "count": 1
     },
     {

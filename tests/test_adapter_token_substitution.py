@@ -59,8 +59,6 @@ HARNESS_ADAPTER_DIRS = {
     "codex": (".codex", ".agents"),
 }
 
-CODEX_AGENTS = ("architect", "code-reviewer", "developer", "researcher")
-
 
 def _load(name: str):
     spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
@@ -164,20 +162,6 @@ def test_imported_adapter_namespace_has_zero_tokens(imported, harness):
     )
 
 
-# ── (b) codex `.toml` 에 실제 프로젝트명이 박힌다 ─────────────────────────────
-
-@pytest.mark.parametrize("agent", CODEX_AGENTS)
-def test_codex_agent_toml_carries_project_name(imported, agent):
-    """`.codex/agents/<agent>.toml` 의 `{{PROJECT_NAME}}` 자리에 실제 프로젝트명이 박혀 있다."""
-    path = imported["codex"] / ".codex" / "agents" / f"{agent}.toml"
-    assert path.is_file(), f"codex agent TOML 미출하: {path}"
-    text = path.read_text(encoding="utf-8")
-    assert "{{PROJECT_NAME}}" not in text, (
-        f"{agent}.toml 에 리터럴 토큰 잔존 — 치환 채널 미도달(T-0424 결함 재발).")
-    assert PROJECT_NAME in text, (
-        f"{agent}.toml 에 프로젝트명이 안 박힘 — 토큰이 조용히 비워졌는지 확인(T-0218).")
-
-
 # ── (c) add-harness 경로 — render no-op 이라 sed 채널이 잡아야 한다 ───────────
 
 def test_add_harness_codex_substitutes_toml_via_sed_channel(pm_import, tmp_path):
@@ -201,9 +185,7 @@ def test_add_harness_codex_substitutes_toml_via_sed_channel(pm_import, tmp_path)
     leaks = _token_leaks(dest, HARNESS_ADAPTER_DIRS["codex"])
     assert not leaks, f"add-harness codex 어댑터에 미해소 토큰 잔존(sed 채널 미커버): {leaks}"
     developer = (dest / ".codex" / "agents" / "developer.toml").read_text(encoding="utf-8")
-    assert PROJECT_NAME in developer, (
-        "add-harness 가 프로젝트명을 안 박음 — 라이브 인스턴스 local.conf 의 project_name 을 "
-        "존중해 치환해야 한다.")
+    assert "{{" not in developer, "add-harness 뒤 codex developer 카드에 미해소 토큰이 남았다."
 
 
 def test_import_codex_declares_toml_render_entry(imported):

@@ -6,7 +6,7 @@ audience: pm-internal
 
 # /pm-worktree — worktree/submodule 운영중 관리
 
-{{PROJECT_NAME}} 슬롯의 worktree/submodule 운영중 관리용 **pm-internal** 스킬. backbone =
+슬롯의 worktree/submodule 운영중 관리용 **pm-internal** 스킬. backbone =
 `.project_manager/tools/worktree_pool.py`(`dev`/`sync`/`status`/`rebase`/`refresh`/`record`/`switch`);
 비즈니스 로직 없는 thin wrapper다.
 

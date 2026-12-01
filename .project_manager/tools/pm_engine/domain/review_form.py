@@ -267,8 +267,8 @@ _PM_REVIEW_REFUSED_LINE_RE = re.compile(
 def pm_review_refused_marker_present(text: str) -> bool:
     """본문에 엔진 표시 줄이 있는가 — 역할 무관 단일 판독.
 
-    `pending`(빈 양식 그대로)을 배제하는 소비면들이 이 술어를 함께 본다. 표시가 붙은 라운드는
-    바이트가 빈 양식과 달라 `pending` 이 아니게 되므로, 이 판독이 없으면 종결된 라운드가 직전
+    `pending`(빈 양식 그대로)을 배제하는 소비면들이 이 술어를 함께 본다. 표시는 주석이라 빈 양식
+    대조에서 빠지므로 빈 양식 판정이 이 술어를 먼저 본다. 이 판독이 없으면 종결된 라운드가 직전
     산출·판정 범위에 자리표시 빈 양식째로 선다.
     """
     return any(
@@ -278,8 +278,7 @@ def pm_review_refused_marker_present(text: str) -> bool:
 
 
 # 확인 라운드의 스코프 문구 단일 진실 — 라운드 빈 양식
-# (`_render_review_round_form_body` 의 HTML 주석)가 이 상수 하나를 embed한다. 손으로 다시 쓰면
-# 빈 양식과 무편집 판정이 갈린다.
+# (`_render_review_round_form_body` 의 HTML 주석)가 이 상수 하나를 embed한다.
 CONFIRM_ROUND_SCOPE_RULE = (
     "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, "
     "신규 발견은 `NEW`로만 분리해 보고한다. 기존 finding 은 `confirmations` 로만 참조하고 "

@@ -5260,9 +5260,9 @@ def test_add_harness_renders_preexisting_token_form_added_harness_file(pm_import
     pre = dest / ".opencode" / "agents" / "architect.md"
     pre.parent.mkdir(parents=True)
     shutil.copy2(src, pre)
-    assert "{{PROJECT_NAME}}" in pre.read_text(encoding="utf-8")  # token-form 사전조건.
+    assert "{{DELEGATE_MODEL_ARCHITECT}}" in pre.read_text(encoding="utf-8")  # token-form 사전조건.
     add_harness.add_harness(ENGINE_HOME, dest, "opencode", dry_run=False, source_root=REPO)
-    assert "{{PROJECT_NAME}}" not in pre.read_text(encoding="utf-8"), \
+    assert not re.findall(r"\{\{[A-Z_]+\}\}", pre.read_text(encoding="utf-8")), \
         "사전 배치 추가 하네스 파일 미렌더(토큰 잔존·R22 MF-3)"
 
 

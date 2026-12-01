@@ -396,15 +396,27 @@ def ctx_budget_status(dest_root, values) -> dict:
     "record"}` 목록이다(키가 없으면 `file` 은 None, 모두 같으면 빈 목록 · 순서는 기록 순서). 설정 파일은
     반영과 같은 판독으로 읽고 같음 규칙도 반영 재판독과 같다(`_harness_ctx_same`). 모델 한도를 조회하지
     않고 파일을 쓰지 않는다. 기록 오류는 설정 파일을 읽지 않은 error, 설정 파일을 읽거나 풀지 못하면
-    그 도구만 error(사유는 그 파일과 원인)다."""
+    그 도구만 error(사유는 그 파일과 원인)다. 기록 오류의 사유는 다시 반영해도 이 PC 에서 바뀌지 않는 두
+    경우를 따로 말한다 — 그 도구 설정 파일(`HARNESS_CTX_FILES`, 반영 계획과 같은 경로)이 이 홈에 없음(파일은
+    열지 않고 있는지만 본다), 이 PC 의 PATH 에 실행 파일이 없음(`import_fill.installed_harnesses`, 반영이 그
+    도구를 건너뛰는 판정과 같다). 그 밖은 기록 오류의 사유 그대로다."""
 
+    installed = import_fill.installed_harnesses()
     result = {}
     for harness in conf_schema.CTX_HARNESSES:
         relpath = HARNESS_CTX_FILES[harness]
         try:
             record, entry = conf_store._ctx_record_entry(dest_root, values, harness)
         except conf_schema.CtxBudgetError as exc:
-            result[harness] = {"status": "error", "reason": str(exc)}
+            if not (Path(dest_root) / relpath).is_file():
+                reason = (f"{harness} 설정 파일({relpath})이 이 홈에 없어 사용 한도를 반영하지 않습니다. "
+                          f"이 하네스를 쓰려면 `pm_config.py add-harness {harness}` 를 실행하십시오.")
+            elif harness not in installed:
+                reason = (f"이 PC 의 PATH 에 {harness} 실행 파일이 없어 사용 한도를 반영하지 않았습니다. "
+                          f"실행 파일을 설치한 뒤 {conf_schema._CTX_RERUN}.")
+            else:
+                reason = str(exc)
+            result[harness] = {"status": "error", "reason": reason}
             continue
         try:
             document = _harness_ctx_parse(

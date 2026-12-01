@@ -2221,3 +2221,49 @@ def test_t1084_into_without_harness_keeps_the_homes_other_harnesses_for_the_next
     shipped = update_manifest.shipped_manifest(dest, pm_import.REPO)
     assert shipped["frozen"] == []
     assert {".codex/agents", ".opencode/agents"} <= {str(entry) for entry in shipped["entries"]}
+
+
+def _fresh_clone_tool(clone: Path, tool: str, *args: str) -> subprocess.CompletedProcess:
+    """clone 의 엔진 도구를 자식 프로세스로 — 모델 한도 조회는 고정 값(`known_ctx_env`)이다."""
+    from _manager_home import known_ctx_env
+    return subprocess.run(
+        [sys.executable, str(clone / ".project_manager" / "tools" / tool), *args],
+        cwd=clone, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}, native_bin=clone.parent / "known-ctx-native"),
+        stdin=subprocess.DEVNULL, timeout=300,
+    )
+
+
+def test_fresh_clone_init_then_update_finishes(pm_import, tmp_path):
+    """세 하네스로 깐 PM 홈의 새 clone 에서 `pm_config.py init` 뒤 `pm_update.py --from` 이 rc 0 으로 끝난다.
+
+    `local.conf` 는 clone 마다 따로라 새 clone 에는 프로젝트 이름이 없다. init 은 `project.name` 줄을 쓰지 않고,
+    갱신이 다시 그리는 어댑터 원본(세 하네스 전부)에 그 값을 받는 토큰이 없어야 한다. 옛 init 이 쓴 빈
+    `project.name=` 줄이 있어도 같다."""
+    home = tmp_path / "home"
+    assert import_cmd.main(pm_paths.home_at(pm_import.REPO), [
+        "--new", str(home), "--name", "Home", "--harness", "all", "--fill", "manual"]) == 0
+    if not (home / ".git").exists():
+        init_git_repo(home)
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "installed", "--allow-empty")
+    clone = tmp_path / "pc2" / "home"
+    clone.parent.mkdir()
+    _git_cmd(clone.parent, "clone", "-q", str(home), str(clone))
+    local_conf = clone / ".project_manager" / "local.conf"
+    assert not local_conf.exists(), "local.conf 는 clone 마다 따로다(커밋되지 않는다)"
+
+    initialized = _fresh_clone_tool(clone, "pm_config.py", "init")
+    assert initialized.returncode == 0, initialized.stdout + initialized.stderr
+    assert not [line for line in local_conf.read_text(encoding="utf-8").splitlines()
+                if line.startswith("project.name")], local_conf.read_text(encoding="utf-8")
+
+    updated = _fresh_clone_tool(clone, "pm_update.py", "--from", str(REPO))
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert "Traceback" not in updated.stderr, updated.stderr
+
+    with local_conf.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("project.name=\n")
+    again = _fresh_clone_tool(clone, "pm_update.py", "--from", str(REPO))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "Traceback" not in again.stderr, again.stderr

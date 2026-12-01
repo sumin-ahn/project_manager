@@ -735,6 +735,14 @@ def legacy_error_message(legacy: dict[str, str | None], path: Path | None = None
     return "\n".join(lines)
 
 
+def renamed_values(result: ConfResult) -> dict[str, str]:
+    """이 갱신이 키 이름을 옮긴 뒤의 local.conf 값. `rename_updates` 를 메모리에서만 적용하고 파일은 쓰지 않는다.
+
+    갱신의 계획(하네스 설정 반영 검사, 렌더)이 미리보기와 실제 실행에서 같은 값을 보게 하는 단일 자리다."""
+    updates = rename_updates(result)
+    return {key: value for key, value in {**result.values, **updates}.items() if value is not None}
+
+
 def rename_updates(result: ConfResult) -> dict[str, str | None]:
     """이름이 바뀐 구표기 키를 신표기로 옮기는 **conf writer 입력**.
 

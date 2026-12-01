@@ -560,7 +560,7 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 
 ### `local.conf` 설정
 
-`local.conf`에는 **이 clone이 실제로 정한 값만** 둔다(`board.py init`이 만드는 파일도 실값 6줄뿐).
+`local.conf`에는 **이 clone이 실제로 정한 값만** 둔다(`board.py init`이 만드는 파일도 같다).
 키 목록·설명·기본값의 정본은 `local_conf.py` 레지스트리이며
 `python3 .project_manager/tools/local_conf.py --keys`로 본다. 표기는 전부 dot notation이고
 세그먼트 안 철자는 그 식별자의 정본을 따른다(역할은 `code-reviewer`처럼 하이픈, 속성은

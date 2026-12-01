@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-from pm_engine.domain import identity_args, verify_rules
+from pm_engine.domain import identity_args, render_rules, verify_rules
 from pm_engine.infra import clock, fs, git, lease_store, pre_push_hook, regression_store
 from pm_engine.app import regression, verification
 from pm_engine.cli import task_args
@@ -291,9 +291,15 @@ def _refuse_release_for_engine_drift(home, flag: Path, cwd: str) -> int:
     local.conf 부재는 모두 같은 "upstream 미설정" 경로로 모인다)은 **거부가 아니다** — 통과 조건 부재가
     아니라 이 구성엔 적용 불가이므로 stderr 경고 1줄만 내고 기존 경로를 그대로 진행한다(upstream
     미등록 채택자의 릴리즈를 막지 않는다). fail 기록은 must-fix 기준과 **같은 기록 함수**
-    (`fs.write_json_atomic`)를 쓴다(손기록 경로 신설 금지).
+    (`fs.write_json_atomic`)를 쓴다(손기록 경로 신설 금지). 대조용 렌더가 실패하면(`RenderLeakError`)
+    판정 불능이 아니라 `[중단]` 한 줄과 rc1 이다 — 시험 명령을 돌리지 않고 기록도 쓰지 않는다.
     """
-    changes = update_plan.drift_changes(home, home.root)
+    try:
+        changes = update_plan.drift_changes(home, home.root)
+    except render_rules.RenderLeakError as exc:
+        print(f"[중단] live-test: 실행 엔진 사본을 원본과 견주지 못했습니다: {exc} 고친 뒤 다시 실행하십시오.",
+              file=sys.stderr)
+        return 1
     if changes is None:
         print("live-test: 경고 — 실행 엔진 사본 drift 판정 불능(upstream 미설정/URL/경로 미존재/"
               "manifest 부재) — 이 통과 조건은 이 구성에 적용되지 않는다(무차단). upstream 을 등록하려면 "

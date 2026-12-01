@@ -15,7 +15,6 @@ absence·opencode 의 `pm.md` primary 에 해당하는 파일 부재).
       닿지 못한다(하네스별 예외 없는 하나의 규칙).
   (e) `sandbox_mode` 존재 + 역할별 값(성장 사본 쓰기 역할 developer/architect/code-reviewer=
       `workspace-write`·순수 읽기 역할 researcher=`read-only`).
-  (f) `{{PROJECT_NAME}}` 토큰이 있어 pm_import/pm_update(@render)의 결정적 치환 타깃이 된다.
   (g) developer_instructions 가 공통 코어 `AGENTS.md` 를 부트스트랩 진입으로 참조(D3 C-v2 — codex
       전용 정적 진입 doc 없음·방법론은 공통 코어 + TOML + 스킬로 전달).
 
@@ -69,7 +68,6 @@ TIER_PROFILE_NAMES = ("developer-hard",)
 MODEL_TOKEN_RE = re.compile(r"^\{\{DELEGATE_MODEL_[A-Z][A-Z0-9_]*\}\}$")
 REASONING_TOKEN_RE = re.compile(r"^\{\{DELEGATE_REASONING_[A-Z][A-Z0-9_]*\}\}$")
 REQUIRED_FIELDS = ("name", "description", "developer_instructions")
-PROJECT_NAME_TOKEN = "{{PROJECT_NAME}}"
 
 # 역할별 sandbox_mode — code-reviewer도 성장 티켓 사본 자기 절 write가 필요하다(코드 write는 역할 금지).
 SANDBOX_BY_AGENT = {
@@ -211,9 +209,7 @@ def test_developer_hard_tier_profile_valid_and_overrides_model():
     assert "model_reasoning_effort" in data and str(data["model_reasoning_effort"]).strip(), (
         "developer-hard 에 model_reasoning_effort override 없음 — 난제는 상향 추론이 필요하다"
     )
-    # @render 치환 타깃 + 공통 코어 진입 (역할과 동일)
-    blob = data["description"] + "\n" + data["developer_instructions"]
-    assert PROJECT_NAME_TOKEN in blob, f"developer-hard 에 {PROJECT_NAME_TOKEN} 토큰 없음 — @render 치환 타깃 상실"
+    # 공통 코어 진입 (역할과 동일)
     assert "AGENTS.md" in data["developer_instructions"], (
         "developer-hard developer_instructions 가 공통 코어 AGENTS.md 를 참조하지 않음 (D3 C-v2)"
     )
@@ -328,21 +324,6 @@ def test_command_policy_decisions(argv: tuple[str, ...], expected: str):
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout).get("decision") == expected
-
-
-# ── (f) {{PROJECT_NAME}} 토큰 (pm_import/pm_update @render 치환 타깃) ─────────
-
-def test_project_name_token_present_for_render():
-    """각 agent 에 `{{PROJECT_NAME}}` 토큰이 있어 @render 결정적 치환 타깃이 된다 (manifest @render).
-
-    `.codex/agents @render @source` 등록이라 pm_import/pm_update 가 채택자 값으로 치환한다 —
-    토큰이 사라지면 채택자가 프레임워크 문구 그대로를 받는다(치환 no-op)."""
-    for name in AGENT_NAMES:
-        data = _load(name)
-        blob = data["description"] + "\n" + data["developer_instructions"]
-        assert PROJECT_NAME_TOKEN in blob, (
-            f"{name}.toml 에 {PROJECT_NAME_TOKEN} 토큰 없음 — @render 치환 타깃 상실"
-        )
 
 
 # ── (g) 공통 코어 AGENTS.md 참조 (D3 C-v2) ──────────────────────────────────

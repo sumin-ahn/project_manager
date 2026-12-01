@@ -571,6 +571,33 @@ def test_record_rc0_records_pass(live_board, monkeypatch, capsys):
     assert "live-test: pass @ cafef00d (rc=0) ✓" in out
 
 
+def test_live_test_record_stops_on_render_leak(live_board, monkeypatch, capsys):
+    """엔진 사본 대조의 렌더 실패는 판정 불능이 아니다 — `[중단] live-test:` 한 줄과 rc1, 시험 명령은 돌지 않는다.
+
+    같은 HEAD 의 이전 통과 기록은 남지 않는다(기록은 실행 전 실패 자리 그대로라 릴리즈를 막는다)."""
+    home = pm_paths.home_at(live_board.REPO)
+    flag = pm_paths.live_test_flag(home)
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_text(json.dumps({"head": "cafef00dcafef00d0011223344556677", "status": "pass", "rc": 0,
+                                "ts": "2026-12-01T00:00:00+00:00"}), encoding="utf-8")
+
+    def _leak(*_args, **_kwargs):
+        raise render_rules.RenderLeakError("렌더 산출물 위반 — local.conf `delegate.architect.model=` 가 빈값")
+
+    monkeypatch.setattr(update_plan, "drift_changes", _leak)
+    fake = _FakeRun(0)
+    monkeypatch.setattr(subprocess, "run", fake)
+    capsys.readouterr()
+
+    assert regression_cmd.cmd_live_test(home, _rec_args()) == 1
+
+    assert not any(call["kwargs"].get("shell") for call in fake.calls)
+    err = capsys.readouterr().err
+    assert err == ("[중단] live-test: 실행 엔진 사본을 원본과 견주지 못했습니다: 렌더 산출물 위반 — local.conf "
+                   "`delegate.architect.model=` 가 빈값 고친 뒤 다시 실행하십시오.\n"), err
+    assert _read_flag(live_board)["status"] == "fail"
+
+
 @pytest.mark.parametrize("conf_text", ("", "qa.live.cmd=\n", "qa.live.cmd=   \n"))
 def test_record_without_command_runs_and_writes_nothing(live_board, monkeypatch, capsys, conf_text):
     """`qa.live.cmd` 가 없거나 비면 실행·기록 없이 안내와 rc1 — 다른 명령으로 대신 돌지 않는다."""

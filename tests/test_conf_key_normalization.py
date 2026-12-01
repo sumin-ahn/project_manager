@@ -130,7 +130,7 @@ def test_set_conf_keys_empty_updates_and_writer_boundaries(monkeypatch, tmp_path
     conf_store._write_init_local_conf(home)
     assert len(calls) == 1 and calls[0][2] is True
     assert home.local_conf.read_bytes() == (
-        "session=pm\nruntime.py=python3\nproject.name=\n"
+        "session=pm\nruntime.py=python3\n"
         + defaults).encode("utf-8")
 
     # 기본키가 다 있는 CRLF conf — 요청은 비어도 init 의 LF 판독·마지막 LF 보장·직접 기록은 그대로다.
