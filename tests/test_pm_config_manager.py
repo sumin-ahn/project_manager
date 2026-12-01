@@ -17,6 +17,7 @@ import http.server
 import json
 import os
 import platform
+import shutil
 import socket
 import subprocess
 import sys
@@ -54,6 +55,12 @@ STALL_TIMEOUT_SECONDS = 1
 STALL_HOLD_SECONDS = 3
 # 사슬 시험에서 origin 읽기를 허락하는 횟수 — 가장 긴 정상 경우(되돌아옴)가 3회다. 넘으면 사슬이 끝나지 않는 것이다.
 CHAIN_READ_LIMIT = 8
+# 함께 띄운 실행 — 실행 수, 받기 본문을 붙잡는 시간(모든 실행이 판 없음을 본 뒤 받기를 청할 만큼), 실행마다의 상한.
+TOGETHER_RUNS = 3
+BODY_HOLD_SECONDS = 2
+TOGETHER_TIMEOUT_SECONDS = 120
+# PM 홈 엔진 사본에서 가짜 서버 주소로 바꾸는 한 줄.
+API_LINE = 'GITHUB_API = "https://api.github.com"\n'
 TOKEN = "ghp_FAKETOKEN123"
 
 
@@ -195,6 +202,68 @@ def test_manager_uses_the_version_already_in_place_without_network(tmp_path, dat
     assert rc == 0, lines
     assert lines[0].startswith(f"관리자 창을 띄웠다: {TAG} (")
     assert server.requests == requests_before
+
+
+def test_windows_fake_managers_stop_by_their_end_records(tmp_path):
+    """Windows 가짜 멈춤은 끝 기록으로 기다린다 — 둘을 띄워 멈추면 곧 돌아오고, 끝난 가짜의 pid 를 다른 프로세스가
+    다시 받아도 기다리지 않는다(가짜 스크립트는 파이썬이라 어느 OS 에서나 돈다)."""
+    script = tmp_path / "__main__.py"
+    script.write_text(fake.WINDOWS_SCRIPT.format(
+        mode="ready", lines=fake.MISSING_LINES, stop=fake.WINDOWS_STOP, started=fake.WINDOWS_STARTED,
+        ended=fake.WINDOWS_ENDED, ready=f"관리자 주소: {fake.FAKE_ADDRESS}", seconds=900), encoding="utf-8")
+    procs = [subprocess.Popen([sys.executable, str(script)], stdout=subprocess.DEVNULL) for _ in range(2)]
+    deadline = time.monotonic() + fake.STOP_WAIT_SECONDS
+    while len(fake.windows_starts(tmp_path)) < len(procs) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    fake.stop_windows_managers(tmp_path)
+    assert [proc.wait(timeout=fake.STOP_WAIT_SECONDS) for proc in procs] == [0, 0]
+    assert len(fake.windows_ends(tmp_path)) == len(procs) and not (tmp_path / fake.WINDOWS_STOP).exists()
+
+    reused = tmp_path / "reused"
+    reused.mkdir()
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        (reused / fake.WINDOWS_STARTED).write_text(json.dumps({"pid": other.pid}) + "\n", encoding="utf-8")
+        (reused / fake.WINDOWS_ENDED).write_text(json.dumps({"pid": other.pid}) + "\n", encoding="utf-8")
+        started = time.monotonic()
+        fake.stop_windows_managers(reused)
+        assert time.monotonic() - started < 1
+    finally:
+        other.kill()
+        other.wait()
+
+
+@fake_asset_os
+def test_manager_runs_started_together_fetch_once_and_each_launch(tmp_path, data_home):
+    """같은 판을 처음 받는 실행 여럿을 함께 띄워도 받기는 한 번이고, 모두 rc 0 으로 관리자를 하나씩 띄운다.
+
+    받기 본문을 붙잡아(`BODY_HOLD_SECONDS`) 모든 실행이 자리에 판이 없다고 본 뒤 받기를 청하게 만든다. 판 잠금이
+    없으면 실행마다 따로 받고, 같은 이름의 받다 만 파일·풀기 폴더를 함께 써 traceback 으로 끝나거나 실행 파일이 빠진
+    판 폴더를 남긴다. 실행은 PM 홈 엔진 사본(GitHub 주소 한 줄만 가짜 서버로 바꿈)을 하위 프로세스로 돌린다.
+    """
+    home = tmp_path / "home"
+    tools = Path(config_manager.__file__).resolve().parents[2]
+    shutil.copytree(tools, home / ".project_manager" / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    (home / ".project_manager" / "local.conf").write_text(f"upstream.path={GITHUB_URL}\n", encoding="utf-8")
+    engine = home / ".project_manager" / "tools" / "pm_engine" / "cli" / "config_manager.py"
+    text = engine.read_text(encoding="utf-8")
+    assert text.count(API_LINE) == 1, f"{engine} 에 GitHub 주소 줄이 정확히 하나가 아니다"
+    assets = _asset("ready")
+    with fake.FakeRelease(TAG, assets, body_delay_seconds=BODY_HOLD_SECONDS) as server:
+        engine.write_text(text.replace(API_LINE, f'GITHUB_API = "{server.base}"\n'), encoding="utf-8")
+        argv = [sys.executable, str(home / ".project_manager" / "tools" / "pm_config.py"), "manager"]
+        procs = [subprocess.Popen(argv, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                 for _ in range(TOGETHER_RUNS)]
+        outputs = [proc.communicate(timeout=TOGETHER_TIMEOUT_SECONDS) for proc in procs]
+    for proc, (out, err) in zip(procs, outputs):
+        assert (proc.returncode, err) == (0, ""), out
+        assert out.startswith(f"관리자 창을 띄웠다: {TAG} ("), out
+    assert server.body_requests() == [f"/store/{_asset_name()}"], server.requests
+    downloaded = data_home / _asset_name()
+    assert hashlib.sha256(downloaded.read_bytes()).digest() == hashlib.sha256(assets[_asset_name()]).digest()
+    assert not downloaded.with_name(downloaded.name + ".partial").exists()
+    assert len(fake.started_pids(data_home)) == TOGETHER_RUNS
 
 
 # ── 받기 실패 (rc 1, 자리에 아무것도 놓지 않음) ────────────────────────────────

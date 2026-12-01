@@ -1059,8 +1059,7 @@ _RETIRED_PLAIN_WORD_KEPT_TEXTS = (
     "green 회귀 AND lint 게이트만 push", "회귀 게이트(tests/ 있는 트리만) AND lint 게이트(항상)",
     "회귀 게이트 비대상 — 이 트리에 tests/ 없음(PM 홈) · lint 게이트만",
     "pm-wave-claim", "pm-wave-finish", "pm-wave-*", "gate_snapshot.py",
-    "경로 뒤 설명의 다른 파일은 결속하지 않는다", "같은 ID 를 양쪽에 실으면 회수가 그 라운드를 거부한다",
-    "다시 선언하면 이 라운드는 회수되지 않는다", "첫 공백 구분 토큰 하나만 결속한다", "실제 잔여 건수를 기대값으로 쓴다",
+    "첫 공백 구분 토큰 하나만 결속한다",
     "USER_GATE_ITEMS", "delta|changelog", "(PM 12차) delta ([[T-0467]])",
 )
 _CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")

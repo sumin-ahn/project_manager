@@ -40,6 +40,7 @@ from pm_engine.cli import board_round
 
 from pm_engine.cli import board_round
 from pm_engine.domain import design_rules
+from pm_engine.infra import cluster_store
 
 
 import argparse
@@ -989,3 +990,16 @@ def test_design_open_ticket_transition_syncs_to_board_git(board_git):
     assert remote.returncode == 0, remote.stderr
     remote_fm, _ = ticket_rules._parse_ticket_text(remote.stdout, "remote:open")
     assert remote_fm["design"] == "n/a"
+
+
+def test_crlf_spec_reads_like_lf_for_design_evidence_and_cluster():
+    """편집기가 CRLF 로 저장한 명세도 LF 명세와 같게 읽힌다 — frontmatter, 클러스터 좌표, 설계 근거 판정.
+
+    위임 준비는 명세를 바이트로 읽어(줄 끝 번역 없음) 이 셋에 넣는다. board 읽기는 글로 읽어 줄 끝이 이미 LF 다.
+    """
+    lf = ("---\nid: T-0001\ntitle: x\ncluster: C-demo\ndesign: required\n---\n"
+          "# T-0001 x\n\n## 설계\n- 경계 실측: a\n")
+    crlf = lf.replace("\n", "\r\n")
+    assert ticket_rules._parse_ticket_text(crlf, "<명세>")[0] == ticket_rules._parse_ticket_text(lf, "<명세>")[0]
+    assert cluster_store.ticket_cluster_from_text("T-0001", crlf) == "C-demo"
+    assert design_rules.design_evidence_problem("T-0001", crlf, ()) == design_rules.design_evidence_problem("T-0001", lf, ())

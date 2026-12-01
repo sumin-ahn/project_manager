@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -229,7 +230,7 @@ def test_manager_fetch_judgement_catches_a_missing_launch(harness_tmp_path):
         assert _run_skill_command(home, data).returncode == 0
         assert _launch_problems(data, server) == []
         pid = fake.started_pid(_tag_dir(data))
-        fake.stop_started_manager(_tag_dir(data))              # 띄운 뒤 그 프로세스를 끝낸 홈
+        os.kill(pid, signal.SIGTERM)                           # 띄운 뒤 그 프로세스가 끝난 홈(기록은 그대로)
         deadline = time.monotonic() + _GONE_SECONDS
         while _alive(pid) and time.monotonic() < deadline:
             time.sleep(_GONE_POLL_SECONDS)

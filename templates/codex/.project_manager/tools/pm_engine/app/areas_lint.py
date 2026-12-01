@@ -94,7 +94,7 @@ def lint_areas_merge_union(home) -> list[tuple[str, str, str]]:
         fix = (f"`{pm_paths._rel_to_repo(home, attrs)}` 에 `areas.md merge=union` 을 추가하라 — 다음 board "
                "mutation(claim/new/complete 등)이 자동 보강해 그 commit 으로 함께 push 한다.")
     else:
-        attrs, targets = home.root / ".gitattributes", gitattributes_rules._INLINE_AREAS_ATTR_TARGETS
+        attrs, targets = root.parent.parent / ".gitattributes", gitattributes_rules._INLINE_AREAS_ATTR_TARGETS
         fix = (f"`{pm_paths._rel_to_repo(home, attrs)}` 에 `.project_manager/areas.md merge=union` 을 "
                "추가하라(inline 구성의 선언 위치).")
     try:

@@ -20,19 +20,20 @@ from pm_engine.infra import worktree_paths
 def _git_target_repo_identity(target_repo: Path, *, runner: Any=subprocess.run) -> tuple[str, Path | None, Path | None]:
     """(public identity, git root, owning PM home)를 대상 저장소의 `.git` 선언으로 해소한다.
 
-    PM 홈이 만든 linked worktree 를 선언하지 않는 저장소(일반 저장소·하위 저장소·PM 과 무관한 저장소의
-    linked worktree·`--separate-git-dir` 저장소)는 `foreign` 이다. 선언을 읽지 못하면 그대로 올린다."""
+    선언이 자기 자신이고 저장소 등록부(areas.md)를 가진 저장소가 `pm-home` 이다(티켓 유무와 무관). PM 홈이 만든
+    linked worktree 를 선언하지 않는 저장소(일반 저장소·하위 저장소·PM 과 무관한 저장소의 linked worktree·
+    `--separate-git-dir` 저장소)는 `foreign` 이다. 선언을 읽지 못하면 그대로 올린다."""
     root = git._git_repo_root(target_repo, runner=runner)
     if root is None:
         shared = git._shared_repository_root(target_repo, runner=runner)
         if shared is not None:
             return ('shared-repo', shared, shared.parent.parent)
         return ('non-repo', None, None)
-    if pm_paths._has_real_board(root / '.project_manager'):
-        return ('pm-home', root, root)
     pm_home, _undeclared = pm_paths._pm_home_declaration(root)
-    if pm_home is None or pm_home == root:
+    if pm_home is None:
         return ('foreign', root, None)
+    if pm_home == root:
+        return ('pm-home', root, root) if pm_paths._has_area_registry(root) else ('foreign', root, None)
     registered_slots = worktree_paths._registered_slot_paths(pm_paths.home_at(pm_home), runner=runner)
     return ('slot' if root in registered_slots else 'worktree', root, pm_home)
 

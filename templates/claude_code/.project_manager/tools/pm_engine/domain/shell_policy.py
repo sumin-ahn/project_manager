@@ -879,6 +879,18 @@ def _strip_shell_heredoc_bodies(command: str) -> tuple[str, bool]:
     return "".join(output), uncertain
 
 
+_GIT_BASH_DRIVE = re.compile(r"^/([A-Za-z])(?:/|$)")
+
+
+def git_bash_drive_path(word: str) -> str:
+    """Git Bash(MSYS)의 드라이브 꼴 낱말(`/c`, `/c/…`)을 Windows 꼴(`C:/…`)로 바꾼다. 다른 낱말은 그대로 둔다.
+
+    Windows 의 bash 는 Git Bash 이고 그 셸의 `pwd` 는 드라이브를 `/c/…` 꼴로 낸다. 이 꼴을 그대로 `Path` 로 읽으면
+    드라이브 없는 절대경로(현재 드라이브 아래 `\\c\\…`)가 되어 다른 폴더를 가리킨다. 플랫폼 판정은 부르는 쪽이 한다.
+    """
+    return _GIT_BASH_DRIVE.sub(lambda match: match.group(1).upper() + ":/", word, count=1)
+
+
 def _shell_segments(command: str, syntax: str) -> tuple[list[list[str]], list[str]] | None:
     """shell 문자열을 ``syntax`` 문법으로 simple-command segment와 그 사이 operator로 나눈다."""
     rule = _SHELL_SYNTAX_RULES[syntax]
