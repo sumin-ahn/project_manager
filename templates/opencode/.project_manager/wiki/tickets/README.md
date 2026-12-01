@@ -105,7 +105,7 @@ tickets/
 3. 활성 슬롯 lease 가 정확히 1개면 그 세션 (단일-lease 유도)
 4. 미해소
 
-슬롯 대여 기록에 행이 0개면 이 홈엔 아직 작업 폴더가 없는 것이다 — `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌린다.
+슬롯 대여 기록에 행이 0개면 이 홈엔 아직 작업 폴더가 없는 것이다 — `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 
 ## 보드 새로고침
 

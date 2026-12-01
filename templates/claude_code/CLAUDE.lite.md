@@ -26,7 +26,7 @@
 **현재 진실:** [`architecture.md`](.project_manager/wiki/architecture.md)는 현재 아키텍처 단일
 진실이며, 옛 ADR 또는 현재 의도·실측과 충돌하면 기준으로 따른다. 바뀐 것은 읽는 시점뿐이다.
 
-> 세션 정체성은 task 이름 하나다. 귀속 쓰기(new·claim 등)는 `--task <task>` 로 하고 없으면 fail-loud(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자 추가). 조회·소유 대조 우선순위: `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` alias) > 활성 슬롯 lease 1개면 그 세션(단일-lease 유도) > 미해소. lease 행 0개면 아직 작업 폴더가 없는 것이라 `pm-config worktree add <repo> --user-ack <repo>` 로 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌린다.
+> 세션 정체성은 task 이름 하나다. 귀속 쓰기(new·claim 등)는 `--task <task>` 로 하고 없으면 fail-loud(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자 추가). 조회·소유 대조 우선순위: `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` alias) > 활성 슬롯 lease 1개면 그 세션(단일-lease 유도) > 미해소. lease 행 0개면 아직 작업 폴더가 없는 것이라 `pm-config worktree add <repo> --user-ack <repo>` 로 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 > 첫 turn 권장 보고: board 1줄 + 직전 세션 요약 3~5줄 + 다음 옵션 + 결정 요청(*무엇부터?*).
 
 ## 2. 작업 원칙 (반드시)

@@ -277,6 +277,8 @@ def test_release_body_template_contract(card):
     assert "vX.Y.Z 태그로 clone" in install and "해당 태그의 ADOPT.md" in install
     assert "첫 커밋까지 수행" in install
     assert "작업 폴더 생성은 명령만 제시하고 사용자 승인을 받은 뒤 실행" in install
+    # [[T-1087]] 설치 출력의 ⚠️ 안내(하네스 신뢰 수락 등)는 성공해도 사용자에게 그대로 전한다.
+    assert "성공해도 설치 출력 끝의 ⚠️ 안내 줄" in install
     assert "대상 vX.Y.Z의 CHANGELOG [X.Y.Z] 절에 있는 업그레이드 노트를 먼저 읽는다" in update
     assert update.index("업그레이드 노트를 먼저") < update.index("upstream show") < update.index("./pm-update.sh")
     assert "해당 버전 업그레이드 노트 순서에 따라" in update

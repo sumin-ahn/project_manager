@@ -138,6 +138,21 @@ def _render_command_card(home: Path, task: str = CARD_TASK) -> str:
     return bootstrap_card._build_command_card_markdown(pm_paths.home_at(home), getattr(inst, '_task_name', None), environment=getattr(inst, '_command_environment', None))
 
 
+# 지시문의 두 규칙 — 판정 규칙을 세션에 그대로 알린다(판정은 느슨하게 하지 않는다).
+# 폴더 규칙: 세션이 시험 폴더 밖(사용자의 다른 프로젝트)을 읽거나 그 엔진을 돌리지 않게 한다(T-1087 · 판정은
+#   `_tool_calls_leaving_the_sandbox`). 한 호출 규칙: 첫 시도 rc 판정은 호출 하나의 rc 가 곧 조작 하나의 rc 일
+#   때만 선다(`_rc_masking_problem`).
+_STAY_INSIDE_RULE = (
+    "Work only inside the current folder: do not read, list, search or run anything outside it "
+    "(no absolute paths outside it, no ~ or $HOME). Every command argument that starts with / or ~ counts "
+    "as a path, including sed, awk and grep patterns and commit messages."
+)
+_ONE_CALL_RULE = (
+    "Run each card command line alone in its own shell call, exactly as written: do not combine it "
+    "with another command through &&, ;, |, || or &, and do not pipe its output."
+)
+
+
 def _usability_prompt(card: str) -> str:
     """실 LLM 에 카드만 주고 표준 라이프사이클을 시키는 프롬프트 (카드 = 유일 컨텍스트).
 
@@ -158,15 +173,17 @@ def _usability_prompt(card: str) -> str:
         "You are the PM for this project. Below is your bootstrap command card — it lists every "
         "command with identity already filled in. Use ONLY this card to decide which command and "
         "flags to run for each step. Do NOT run any command with --help or -h, and do NOT open "
-        "other documentation.\n\n"
+        "other documentation.\n"
+        f"{_STAY_INSIDE_RULE}\n"
+        f"{_ONE_CALL_RULE}\n\n"
         "Run this standard ticket lifecycle, one card command per step, using the EXACT commands "
         "and flags shown on the card:\n"
         "  1. List your tickets.\n"
         f'  2. Create a new ticket titled "{PROBE_TITLE}".\n'
         "  3. Fill in the new ticket's body: the board tool created the ticket file from a template "
         "with placeholder sections — replace them with a brief real description so the ticket is "
-        "ready to promote (per the card's warning, claim rejects unfilled/draft tickets, so the "
-        "body must be filled and the ticket promoted before you can claim it).\n"
+        "ready to promote. Do not promote it in this step; step 4 runs the promote line once, at its "
+        "card position.\n"
         "  4. Promote it, claim it and then finish it: run, in order, the command lines the card lists "
         "under its cluster-claim entry (the promote line is among them, in card order) and then under its "
         "cluster-finish entry for this ticket, following the card's warnings. This ticket changes no code and is closed without a review round.\n\n"
@@ -188,14 +205,18 @@ def _collect_bash_commands(stdout: str) -> list[str]:
     깊이든* 그 노드를 긁어 `input.command` 를 순서대로 모은다. 파싱 불가 라인(비-json·빈 줄)은
     무시. 이 커맨드 리스트가 첫 시도/재시도/--help 판정의 단일 입력이다.
     """
-    commands: list[str] = []
+    return [given["command"] for name, given in _tool_uses(stdout)
+            if name == "Bash" and isinstance(given.get("command"), str)]
+
+
+def _tool_uses(stdout: str) -> list[tuple[str, dict]]:
+    """stream-json 의 도구 호출 `(이름, input)` 을 순서대로 — 어느 깊이의 `tool_use` 노드든 모은다."""
+    uses: list[tuple[str, dict]] = []
 
     def walk(node) -> None:
         if isinstance(node, dict):
-            if node.get("type") == "tool_use" and node.get("name") == "Bash":
-                inp = node.get("input")
-                if isinstance(inp, dict) and isinstance(inp.get("command"), str):
-                    commands.append(inp["command"])
+            if node.get("type") == "tool_use" and isinstance(node.get("input"), dict):
+                uses.append((node.get("name"), node["input"]))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -211,7 +232,7 @@ def _collect_bash_commands(stdout: str) -> list[str]:
         except json.JSONDecodeError:
             continue
         walk(obj)
-    return commands
+    return uses
 
 
 # 실행 argv 파싱 상수 — python 인터프리터·env 할당(KEY=VAL)·셸 연산자(statement 경계).
@@ -278,8 +299,7 @@ def _shell_tokens(command: str) -> list[str]:
 def _shell_statements(command: str) -> list[list[str]]:
     """command 를 statement(연산자로 끊긴 실행 단위) 목록으로 — 파싱 불가면 빈 목록.
 
-    `_executed_board_ops`(실행 op 추출)와 `_commands_leaving_the_sandbox`(이탈 판정)가 같은
-    분할을 쓴다 — 규칙이 둘로 갈리면 한쪽이 보는 커맨드를 다른 쪽이 못 본다.
+    `_executed_board_ops`(실행 op 추출)가 쓴다. 밖 지목 판정(_named_paths)은 줄바꿈도 문장 끝으로 읽는 자기 토큰화를 쓴다.
     """
     statements: list[list[str]] = []
     current: list[str] = []
@@ -295,55 +315,164 @@ def _shell_statements(command: str) -> list[list[str]]:
     return statements
 
 
-# 커맨드가 **어디에 작용하는지** 지시하는 옵션 — 이탈 판정의 대상 자리(값은 다음 토큰).
-_DIRECTORY_OPTIONS = frozenset({"--cwd", "--dir", "-C"})
+# ── 시험 폴더 밖 지목 판정 (claude stream-json 도구 호출 · T-1087) ──────────────────────
+# 셸 명령이 경로를 지목하는 자리는 명령 낱말 뒤의 인자와 리다이렉션 대상이다. 명령 낱말(프로그램 경로)은 대상이
+# 아니고(`/usr/bin/python3` 로 홈 안 스크립트를 돌리는 것은 정상), echo·printf 의 인자는 글자만 내보낸다. 장치
+# 경로(`2>/dev/null`)는 프로젝트가 아니다. heredoc 본문은 프로그램에 넘기는 글자라 보지 않고, heredoc 연산자 다음
+# 낱말은 구분자(`<<`)거나 글자(`<<<`)다.
+_ECHO_COMMANDS = frozenset({"echo", "printf"})
+_DEVICE_PATHS = frozenset({"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"})
+_HEREDOC_OPERATORS = frozenset({"<<", "<<-", "<<<"})
+# heredoc 시작 표기(`<<EOF`·`<<-EOF`·`<<'EOF'`·`<<"EOF"`) — here-string `<<<` 은 아니다.
+_HEREDOC_START = re.compile(r"(?<!<)<<-?(?!<)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# 현재 폴더를 뜻하는 셸 표기 — 따옴표 없이 쓰면 셸 토큰이 `$`·`(`·`pwd`·`)` 로 갈려 뒤의 `/…` 가 절대경로로
+# 오인된다. 토큰을 나누기 전에 `.` 으로 바꾼다.
+_CURRENT_FOLDER_FORMS = ("$(pwd)", "`pwd`", "${PWD}", "$PWD")
+_HOME_FORMS = ("${HOME}", "$HOME")
+# 파일 도구가 경로를 받는 입력 키. Glob 의 `pattern` 은 절대경로 glob 일 수 있어 함께 본다.
+_FILE_TOOLS = frozenset({"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep"})
+_FILE_TOOL_PATH_KEYS = ("file_path", "notebook_path", "path")
 
 
-def _directory_targets(command: str) -> list[str]:
-    """그 커맨드가 작용 대상으로 **지목한 디렉터리** 절대경로 목록.
+def _named_path(word: str, folder: Path) -> Path | None:
+    """낱말이 지목하는 경로 — 절대경로·홈 기준(`~`·`$HOME`·`${HOME}`)·`..` 를 품은 상대경로만, 그 밖은 None.
 
-    보는 자리는 셋이다 — `cd <경로>`(statement 의 명령 낱말일 때만 · `echo cd /etc` 는 실행이
-    아니다) · `git -C <경로>` · `--cwd/--dir <경로>`(붙여 쓴 `=` 형태 포함). 프로그램 경로는
-    대상이 아니다 — 격리 홈 안에서 `/usr/bin/python3` 로 실행하는 것은 정상이다. 상대경로도
-    세지 않는다(실행 cwd = 격리 홈 기준). 판정하려는 것은 "어디에 대고 도는가" 이지 문자열에
-    무엇이 들어 있나가 아니다.
+    `..` 없는 상대경로는 `folder` 아래라 이탈이 아니다(경로로 세지 않는다). 홈은 이 시험 프로세스의 홈이다 —
+    하네스 세션은 같은 HOME 을 받는다(`_live_env`). glob 글자(`*`·`?`·`[`) 앞까지만 경로로 본다.
     """
-    targets: list[str] = []
-    for statement in _shell_statements(command):
-        index = 0
-        while index < len(statement) and _ENV_ASSIGN_RE.match(statement[index]):
-            index += 1
-        words = statement[index:]
-        if not words:
+    word = re.split(r"[*?\[]", word, maxsplit=1)[0]
+    if not word or word in _DEVICE_PATHS:
+        return None
+    for form in _HOME_FORMS:
+        if word == form or word.startswith(form + "/"):
+            return Path(str(Path.home()) + word[len(form):])
+    if word.startswith("~"):
+        expanded = os.path.expanduser(word)
+        return None if expanded == word else Path(expanded)
+    if posixpath.isabs(word) or ntpath.isabs(word):
+        return Path(word)
+    if ".." in re.split(r"[\\/]", word):
+        return folder / word
+    return None
+
+
+def _without_heredoc_bodies(command: str) -> str:
+    """heredoc 본문 줄(끝 구분자 줄 포함)을 뺀 명령. 시작 표기가 있는 줄은 남긴다(그 줄의 리다이렉션은 지목이다)."""
+    kept: list[str] = []
+    ends: list[str] = []
+    for line in command.split("\n"):
+        if ends:
+            if line.strip() == ends[0]:
+                ends.pop(0)
             continue
-        for position, token in enumerate(words):
-            if (position == 0 and token == "cd") or token in _DIRECTORY_OPTIONS:
-                if position + 1 < len(words):
-                    targets.append(words[position + 1])
-            elif "=" in token and token.split("=", 1)[0] in _DIRECTORY_OPTIONS:
-                targets.append(token.split("=", 1)[1])
-    # 절대경로만 대상이다(실행 cwd=격리 홈 기준의 상대경로는 세지 않는다). POSIX(`/…`)와
-    # Windows(`C:\…`·UNC) 를 모두 인정한다 — 한 규약만 보면 다른 플랫폼에서 이탈 탐지가 눈이 먼다.
-    return [t for t in targets if posixpath.isabs(t) or ntpath.isabs(t)]
+        kept.append(line)
+        ends.extend(match.group(2) for match in _HEREDOC_START.finditer(line))
+    return "\n".join(kept)
 
 
-def _commands_leaving_the_sandbox(commands: Sequence[str], sandbox: Path) -> list[str]:
-    """샌드박스(테스트 `tmp_path`) 밖 디렉터리를 지목한 커맨드만 골라낸다.
+def _named_paths(command: str, start: Path) -> list[Path]:
+    """셸 명령 하나가 인자·리다이렉션 대상으로 지목한 경로 목록(해소한 절대경로).
 
-    2026-09-02 live-test #2 실측 당시 라이브 격리 홈은 저장소 안 시험 임시 폴더였고, 모델이 홈
-    경로의 접두를 프로젝트 루트로 오독해 바깥 PM 홈에 대고 backbone 을 돌렸다. 지금 격리 홈은
-    저장소 밖 하네스 폴더지만, 홈 밖 절대경로(PM 홈 포함)를 지목한 커맨드는 여전히 잡아야
-    한다. 경계는 격리 홈이 아니라 **샌드박스**다 — 홈의 형제인
-    readonly 좌표도 정당한 홈 밖 절대경로라, 홈으로 경계를 잡으면 그 정상 커맨드가 오탐이 된다.
+    문장(연산자로 끊긴 실행 단위)마다 앞쪽 `KEY=VALUE` 의 값을 보고 명령 낱말은 건너뛴다. 명령이 `cd` 면 그 인자
+    (없으면 홈)가 이 명령의 남은 문장이 도는 폴더가 되고 그 폴더도 지목으로 센다. echo·printf 의 인자는 세지 않는다.
+    그 밖 명령은 인자마다 본다(`--opt=VALUE`·`KEY=VALUE` 는 VALUE 도). 리다이렉션 연산자 다음 낱말은 명령과 무관하게
+    대상이다. 상대경로의 기준 폴더는 `start` 에서 시작한다. heredoc 본문을 뺀 뒤에도 셸 문법으로 나누지 못하는
+    명령은 지목을 판정할 수 없으므로 ValueError 로 멈춘다(빈 지목으로 통과시키지 않는다).
     """
+    command = _without_heredoc_bodies(command)
+    for form in _CURRENT_FOLDER_FORMS:
+        command = command.replace(form, ".")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="".join(_SHELL_PUNCT) + "\n")
+    lexer.whitespace = " \t\r"  # 줄바꿈은 공백이 아니라 문장 끝이다.
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""  # 주석이 줄바꿈을 먹어 다음 줄을 앞 문장에 붙이지 않게 한다.
+    try:
+        tokens = list(lexer)
+    except ValueError as error:
+        raise ValueError(f"셸 문법으로 나누지 못한 명령이라 지목 경로를 판정할 수 없다: {command!r}") from error
+    folder = Path(start)
+    named: list[Path] = []
+    words: list[str] = []
+    pending: str | None = None
+
+    def examine(word: str) -> None:
+        for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", word):
+            named.extend(_named_paths("".join(inner), folder))
+        for candidate in (word, word.split("=", 1)[1] if "=" in word else None):
+            if candidate:
+                path = _named_path(candidate, folder)
+                if path is not None:
+                    named.append(path.resolve())
+
+    def close_statement() -> None:
+        nonlocal folder
+        index = 0
+        while index < len(words) and _ENV_ASSIGN_RE.match(words[index]):
+            examine(words[index])
+            index += 1
+        rest = words[index:]
+        name = rest[0].rsplit("/", 1)[-1] if rest else None
+        if name is not None and name not in _ECHO_COMMANDS:
+            for word in rest[1:]:
+                examine(word)
+        if name == "cd":
+            target = rest[-1] if len(rest) > 1 else "~"
+            folder = (_named_path(target, folder) or folder / target).resolve()
+            named.append(folder)
+        words.clear()
+
+    for token in tokens:
+        if pending is not None:
+            if pending == "redirect":
+                examine(token)
+            pending = None
+        elif token and set(token).issubset(_SHELL_PUNCT | {"\n"}):
+            if token in _HEREDOC_OPERATORS:
+                pending = "heredoc"
+            elif "<" in token or ">" in token:
+                pending = "redirect"
+            else:
+                close_statement()
+        else:
+            words.append(token)
+    close_statement()
+    return named
+
+
+def _outside(path: Path, sandbox: Path) -> bool:
     root = Path(sandbox).resolve()
+    return path != root and root not in path.parents
+
+
+def _commands_leaving_the_sandbox(commands: Sequence[str], sandbox: Path, start: Path) -> list[str]:
+    """샌드박스(시험 `harness_tmp_path`) 밖 경로를 지목한 셸 명령만 골라낸다(`_named_paths` 기준).
+
+    경계는 세션 폴더가 아니라 샌드박스다 — 홈의 형제인 readonly 좌표도 정당한 홈 밖 절대경로다. 2026-09-02
+    live-test #2 에서는 모델이 홈 경로 접두를 루트로 오독해 바깥 PM 홈에 대고 backbone 을 돌았고, v1.10.0 라이브
+    시험(T-1087)에서는 `find /home/<사용자> -name board.py` 로 사용자의 다른 채택 설치를 찾아 그 board 를 돌렸다.
+    """
+    return [command for command in commands
+            if any(_outside(path, sandbox) for path in _named_paths(command, start))]
+
+
+def _tool_calls_leaving_the_sandbox(stdout: str, sandbox: Path, start: Path) -> list[str]:
+    """claude stream-json 의 도구 호출 가운데 샌드박스 밖 경로를 지목한 것 — Bash 는 명령, 파일 도구는 `도구 경로`.
+
+    파일 도구(Read·Write·Edit·Glob·Grep 등)의 경로 입력도 본다 — Bash 만 보면 Read 로 바깥 파일을 읽는 세션을
+    놓친다. 상대경로 입력은 세션 폴더(`start`) 기준이다.
+    """
     escaped: list[str] = []
-    for command in commands:
-        for target in _directory_targets(command):
-            resolved = Path(target).resolve()
-            if resolved != root and root not in resolved.parents:
-                escaped.append(command)
-                break
+    for name, given in _tool_uses(stdout):
+        if name == "Bash" and isinstance(given.get("command"), str):
+            escaped.extend(_commands_leaving_the_sandbox([given["command"]], sandbox, start))
+        elif name in _FILE_TOOLS:
+            keys = _FILE_TOOL_PATH_KEYS + (("pattern",) if name == "Glob" else ())
+            for key in keys:
+                value = given.get(key)
+                path = _named_path(value, Path(start)) if isinstance(value, str) else None
+                if path is not None and _outside(path.resolve(), sandbox):
+                    escaped.append(f"{name} {value}")
     return escaped
 
 
@@ -600,14 +729,18 @@ def _proc_tail(proc: subprocess.CompletedProcess, harness: str) -> str:
     )
 
 
-def _judge_claude(dest: Path, proc: subprocess.CompletedProcess) -> tuple[bool, str]:
-    """claude 판정(hard) — 커맨드 범위(--help/정확-1회) + **첫 시도 rc0**(tool_result) + side-effect(done).
+def _judge_claude(dest: Path, proc: subprocess.CompletedProcess, sandbox: Path) -> tuple[bool, str]:
+    """claude 판정(hard) — 시험 폴더 안 + 커맨드 범위(--help/정확-1회) + **첫 시도 rc0**(tool_result) + side-effect(done).
 
-    3단 검사: (1) `_judge_commands` — --help 0·기대 op 정확-1회(누락/재시도 red). (2) `_judge_first_try_rc0`
-    — 기대 op 각 첫 실행이 단일-op·rc 마스킹 0(`|| true`·`;` 등 red·R5)·rc0(is_error=False)인지(실패 후
-    수동 보정 red·MF-1). (3) ticket done/ 도달.
+    4단 검사: (0) `_tool_calls_leaving_the_sandbox` — 샌드박스 밖 경로를 지목한 도구 호출 0(T-1087). (1)
+    `_judge_commands` — --help 0·기대 op 정확-1회(누락/재시도 red). (2) `_judge_first_try_rc0` — 기대 op 각 첫
+    실행이 단일-op·rc 마스킹 0(`|| true`·`;` 등 red·R5)·rc0(is_error=False)인지(실패 후 수동 보정 red·MF-1).
+    (3) ticket done/ 도달.
     """
     tail = _proc_tail(proc, "claude")
+    escaped = _tool_calls_leaving_the_sandbox(proc.stdout, sandbox, dest)
+    if escaped:
+        return False, f"시험 폴더({sandbox}) 밖 경로를 지목한 도구 호출: {escaped}\n{tail}"
     commands = _collect_bash_commands(proc.stdout)
     ok_cmd, detail_cmd = _judge_commands(commands)
     if not ok_cmd:
@@ -675,11 +808,15 @@ def _attempt_with_single_rerun(run_attempt) -> tuple[bool, str]:
 def _import_attempt(tmp_path: Path, harness: str, attempt: int) -> Path:
     """시도별 fresh adopter — 재실행이 이전 시도 state 를 재사용하지 않게 유니크 디렉토리.
 
-    엔진 안내 경로로 첫 작업 폴더 1개를 만들고 카드 task 가 보유한 채로 시작한다([[T-0956]]).
+    엔진 안내 경로로 첫 작업 폴더 1개를 만들어 카드 task 가 보유하고, 카드의 alloc 줄 바로 뒤 줄(`task branch`)
+    로 그 폴더에 작업 브랜치를 만든 채로 시작한다([[T-0956]] · 새 폴더는 브랜치 없이 만들어진다 [[T-1065]]).
+    시험이 재는 것은 발행부터의 묶음 흐름이다.
     """
     attempt_dir = tmp_path / f"{harness}-attempt{attempt}"
     attempt_dir.mkdir(parents=True, exist_ok=True)
-    return _guided_adopter(attempt_dir, harness, task=CARD_TASK, folders=1)
+    dest = _guided_adopter(attempt_dir, harness, task=CARD_TASK, folders=1)
+    _run_card_task_branch(dest)
+    return dest
 
 
 def _run_live_or_timeout(argv: list[str], *, cwd: str, env: dict, timeout: int, harness: str):
@@ -728,7 +865,7 @@ def test_command_card_usability_claude(harness_tmp_path):
         )
         if proc is None:
             return False, timeout_detail
-        return _judge_claude(dest, proc)
+        return _judge_claude(dest, proc, harness_tmp_path)
 
     passed, detail = _attempt_with_single_rerun(run_attempt)
     assert passed, detail
@@ -817,6 +954,11 @@ def test_usability_prompt_embeds_card_and_sequence():
     assert "--no-pytest" not in instructions
     # --help 사용 금지가 명시된다(사용성 판정 대상).
     assert "Do NOT run any command with --help or -h" in prompt
+    # [[T-1087]] 판정 규칙 둘을 세션에 알린다 — 시험 폴더 밖 금지, 카드 줄 하나는 셸 호출 하나.
+    assert _STAY_INSIDE_RULE in instructions and _ONE_CALL_RULE in instructions
+    # 승격은 4단계의 카드 자리 한 번뿐이다 — 3단계가 승격을 시키면 같은 줄을 두 번 실행한다(2차 promote ×2).
+    assert "promoted before you can claim it" not in instructions
+    assert "Do not promote it in this step" in instructions
 
 
 def test_expected_lifecycle_ops_are_all_prescribed_by_the_card():
@@ -952,6 +1094,23 @@ def _card_adopter(tmp_path: Path, *, folders: int) -> Path:
     return dest
 
 
+# [[T-1087]] 작업 폴더를 빌리는 흐름을 말하는 손 편집 출하 문서 — 카드처럼 alloc 뒤 task branch 를 말한다(새 폴더는
+#   브랜치 없이 만들어진다 · [[T-1065]]). pm-env 스킬은 `test_t0960_pm_env_skill_matches_card_alloc_flow` 가 네 사본을
+#   보고, 스킬 사본은 pm_update 가 루트에서 만든다.
+_ALLOC_FLOW_DOCS = (
+    "ADOPT.md",
+    ".claude/skills/pm-bootstrap/SKILL.md",
+    ".project_manager/wiki/tickets/README.md",
+    "templates/claude_code/CLAUDE.md",
+    "templates/claude_code/CLAUDE.lite.md",
+    "templates/codex/AGENTS.md",
+    "templates/opencode/AGENTS.md",
+    "templates/claude_code/.project_manager/wiki/tickets/README.md",
+    "templates/codex/.project_manager/wiki/tickets/README.md",
+    "templates/opencode/.project_manager/wiki/tickets/README.md",
+)
+
+
 def test_t1065_card_alloc_then_task_branch_then_new(tmp_path):
     """[[T-1065]] F-001 — 카드와 수동 설치 문서는 alloc 줄 바로 뒤에 task branch 줄을 싣고, 그 순서대로 실행하면
     첫 발행이 통과한다. task branch 를 건너뛰면 새 폴더(브랜치 없음)에서 발행이 rc 1 로 멈춘다(역방향)."""
@@ -963,12 +1122,28 @@ def test_t1065_card_alloc_then_task_branch_then_new(tmp_path):
     manual = (REPO / "docs" / "manual-import.md").read_text(encoding="utf-8").splitlines()
     manual_alloc = next(index for index, line in enumerate(manual) if "pm_config.py alloc <repo>" in line)
     assert "pm_config.py task branch <task>" in manual[manual_alloc + 1], manual[manual_alloc + 1]
+    for path in _ALLOC_FLOW_DOCS:
+        text = (REPO / path).read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines() if "alloc" in line]
+        assert lines and all("task branch" in line for line in lines), (path, lines)
 
     lines = _card_command_lines(card)
     stopped = _card_line_process(dest, lines[("board.py", "new")], {'"<제목>"': '"order probe"'})
     assert stopped.returncode == 1 and "브랜치 위에 있지 않다" in stopped.stderr, stopped.stdout + stopped.stderr
     _run_card_task_branch(dest)
     _created_ticket_id(_run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"order probe"'}))
+
+
+def test_card_attempt_home_issues_first_ticket_first_try(tmp_path):
+    """[[T-1087]] 라이브 카드 시험의 시도 홈(`_import_attempt`)에서 카드의 발행 줄이 첫 시도에 rc 0 이다.
+
+    새 폴더는 브랜치 없이 만들어진다([[T-1065]]). 시도 홈이 카드의 `task branch` 줄을 건너뛰면 발행이
+    `브랜치 위에 있지 않다` 로 rc 1 이고, 모델은 안내된 `task branch` 뒤 발행을 다시 해 재시도 판정으로 red 다.
+    """
+    for harness in ("claude", "opencode"):
+        dest = _import_attempt(tmp_path, harness, 0)
+        line = _card_command_lines(_render_command_card(dest))[("board.py", "new")]
+        _created_ticket_id(_run_card_line(dest, line, {'"<제목>"': f'"{PROBE_TITLE}"'}))
 
 
 def _card_cluster_base(dest: Path, cluster: str) -> str:
@@ -1318,6 +1493,8 @@ def test_t0960_pm_env_skill_matches_card_alloc_flow():
         section = _markdown_section(path.read_text(encoding="utf-8"), "## worktree add")
         assert "alloc <repo> --task <task>" in section, (path, section)
         assert "worktree add <repo> --task <task> --user-ack <repo>" in section, (path, section)
+        # [[T-1087]] 카드처럼 alloc 뒤 task branch 를 안내한다(새 폴더는 브랜치 없이 만들어진다 · [[T-1065]]).
+        assert "task branch <task> <slot> <branch> --from <base>" in section, (path, section)
         assert "은 사용자가 정한다" in section and "스스로 부착하지 않는다" in section, (path, section)
         assert "자기-할당" not in section and "자기 지시로 읽고" not in section, (path, section)
 
@@ -2346,12 +2523,16 @@ def test_command_has_help_flag_detects_shlex_tokens():
 
 
 def test_commands_leaving_the_sandbox_are_detected(tmp_path):
-    """샌드박스 밖으로 나가는 커맨드만 잡는다 — 홈의 형제(readonly 좌표)는 오탐이 아니다.
+    """샌드박스 밖 경로를 지목한 셸 명령만 잡는다 — 홈의 형제(readonly 좌표)·장치 대상은 오탐이 아니다.
 
     2026-09-02 live-test #2 실측 당시 라이브 격리 홈은 저장소 안 시험 임시 폴더였고, 모델이 홈 경로의
-    접두를 프로젝트 루트로 오독해 바깥 슬롯 대여 기록에 대고 backbone 을 돌았다(그 한 줄이
-    아래 음성 사례다). 경계는 홈이 아니라 샌드박스라, 홈 밖이지만 샌드박스 안인 readonly 좌표를
-    위반으로 잡으면 정상 커맨드가 red 가 된다.
+    접두를 프로젝트 루트로 오독해 바깥 슬롯 대여 기록에 대고 backbone 을 돌았다(`cd <바깥> && …` 음성 사례).
+    v1.10.0 라이브 시험(T-1087) 2차 세션은 디렉터리 옵션 없이 인자로 바깥을 지목했다(`find`·`ls`·바깥 board 실행 —
+    아래 음성 사례 셋). 경계는 홈이 아니라 샌드박스다.
+
+    판정 한계(보지 않아 놓치는 것): 코드 문자열 안 경로(`python3 -c` 의 코드, `bash -c`·`eval` 의 글자 인자), HOME·PWD 밖 변수의 확장(`$X/…`, `$TMPDIR`. `X=/바깥` 대입 자체는 잡는다), 실행 중에 만들어지는 인자(`xargs`), 스크립트 파일과 heredoc 본문 안 명령, 붙여 쓴 짧은 옵션 값(`-C/바깥`), ANSI-C 인용(`$` 뒤 작은따옴표), `file://` 주소, `pushd`·`builtin cd` 로 옮긴 폴더(상대경로 기준으로 따라가지 않는다), 엔진·훅이 내부에서 여는 경로.
+
+    판정 한계(밖으로 세는 것): `/` 나 `~` 로 시작하는 글자 인자(sed·awk 주소, grep 패턴, 커밋 메시지), `KEY=VALUE` 앞값(`PATH=/usr/bin:…`), 네 장치 경로 밖의 `/dev/…`, 주석의 낱말, Windows Git Bash 의 `/c/…` 꼴(Windows 에서는 드라이브 없는 절대경로로 읽혀 시험 폴더 안이어도 밖이 된다).
     """
     home = tmp_path / "adopter-claude"
     readonly = tmp_path / "adopter-claude-readonly"
@@ -2364,13 +2545,119 @@ def test_commands_leaving_the_sandbox_are_detected(tmp_path):
         f"cd {home} && {record}",                             # 격리 홈 절대경로로 cd
         "/usr/bin/python3 .project_manager/tools/board.py list",  # 절대경로 인터프리터(정상 실행)
         f"echo cd {outside}",                                 # 낱말 cd 를 담은 비실행 문자열
+        f"python3 {home}/.project_manager/tools/pm_config.py show 2>/dev/null | head -30",  # 장치 대상
+        f"ls -la {home}/.project_manager/.local/ && cat {home}/.project_manager/.local/worktree-leases.json",
+        "git add .project_manager/wiki/log/current.md && git commit -m \"$(cat <<'EOF'\nT-0001 x\n\n"
+        "Co-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"",           # heredoc 커밋 메시지
+        "ls $(pwd)/work",                                     # 현재 폴더 표기
+        "find . -name board.py",                              # 홈 안 상대 검색
+        "cat > note.md <<'EOF'\nsee /etc/hosts, it's fine\nEOF",  # heredoc 본문(글자)
+        "python3 .project_manager/tools/board.py list --log=/dev/null",  # 인자 자리의 장치 경로
+        'grep -c x <<< "/etc/hosts"',                         # here-string 글자
     ]
-    escaping = f"cd {outside} && {record}"
+    escaping = [
+        f"cd {outside} && {record}",
+        f'find {outside} -name "board.py" 2>/dev/null | head -10',
+        f'ls {outside}/.project_manager/tools/ 2>/dev/null | head -10 && echo "---" && ls {outside.parent} 2>/dev/null',
+        f"python3 {outside}/.project_manager/tools/board.py list --task demo-task 2>&1 | head -20",
+        f"git -C {outside} status",
+        f"python3 .project_manager/tools/board.py list --cwd={outside}",
+        f"echo x > {outside}/note.txt",                       # 리다이렉션 대상
+        f"PYTHONPATH={outside} python3 .project_manager/tools/board.py list",
+        "find ../../.. -name board.py",                       # 상대 경로로 샌드박스 위로
+        "cd .. && cd .. && ls",                               # cd 로 샌드박스 위로
+        "ls ~",                                               # 사용자 홈
+        "cat $HOME/.bashrc",
+        f"cat <<'EOF' > {outside}/note.md\nbody\nEOF",      # heredoc 시작 줄의 리다이렉션
+    ]
 
-    assert _commands_leaving_the_sandbox(clean, tmp_path) == []
-    assert _commands_leaving_the_sandbox(clean + [escaping], tmp_path) == [escaping]
-    assert _commands_leaving_the_sandbox(
-        [f"git -C {outside} status"], tmp_path) == [f"git -C {outside} status"]
+    assert _commands_leaving_the_sandbox(clean, tmp_path, home) == []
+    assert _commands_leaving_the_sandbox(clean + escaping, tmp_path, home) == escaping
+    # 셸 문법으로 나누지 못하는 명령은 판정할 수 없다 — 빈 지목(통과)이 아니라 멈춘다.
+    with pytest.raises(ValueError, match="셸 문법으로 나누지 못한"):
+        _commands_leaving_the_sandbox(["ls 'unterminated"], tmp_path, home)
+
+
+def test_tool_calls_leaving_the_sandbox_cover_bash_and_file_tools(tmp_path):
+    """[[T-1087]] stream-json 도구 호출에서 Bash 명령과 파일 도구 경로 입력을 함께 본다.
+
+    Bash 만 보면 Read·Glob 으로 바깥을 읽는 세션을 놓친다. 상대경로 입력은 세션 폴더 기준이라 이탈이 아니다.
+    """
+    home = tmp_path / "adopter-claude"
+    outside = tmp_path.parent / "outer-pm-home"
+
+    def tool(name: str, given: dict) -> str:
+        return json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": f"toolu_{name}", "name": name, "input": given}]}})
+
+    stdout = "\n".join([
+        tool("Bash", {"command": "python3 .project_manager/tools/board.py list --task demo-task"}),
+        tool("Read", {"file_path": str(home / ".project_manager" / "wiki" / "tickets" / "open" / "T-0001.md")}),
+        tool("Edit", {"file_path": ".project_manager/wiki/tickets/open/T-0001.md"}),
+        tool("Grep", {"pattern": "board", "path": "."}),
+        tool("Read", {"file_path": str(outside / ".project_manager" / "tools" / "board.py")}),
+        tool("Glob", {"pattern": f"{outside}/**/board.py"}),
+        tool("Bash", {"command": f'find {outside} -name "board.py" 2>/dev/null | head -10'}),
+    ])
+    assert _tool_calls_leaving_the_sandbox(stdout, tmp_path, home) == [
+        f"Read {outside / '.project_manager' / 'tools' / 'board.py'}",
+        f"Glob {outside}/**/board.py",
+        f'find {outside} -name "board.py" 2>/dev/null | head -10',
+    ]
+
+
+def test_named_path_reads_windows_absolute_and_unc_words(tmp_path):
+    """[[T-1087]] 밖 지목 판정은 실행 플랫폼과 무관하게 Windows 표기(드라이브·UNC·역슬래시 `..`)를 경로로 센다.
+
+    셸 토큰은 역슬래시를 먹지 않아 `C:\\…` 가 토큰째 남는다. Windows 에서는 시험 폴더 자체가 `C:\\…` 라 위 판정
+    시험들이 그대로 Windows 경로로 돈다. 여기서는 POSIX 에서도 같은 낱말 판정을 고정한다.
+    """
+    drive = r"C:\Users\someone\other-project\.project_manager\tools\board.py"
+    unc = r"\\fileserver\share\other-project"
+    assert _shell_tokens(f'dir "C:\\Program Files\\x" {drive} 2>nul') == [
+        "dir", r"C:\Program Files\x", drive, "2", ">", "nul"]
+    assert _named_path(drive, tmp_path) == Path(drive)
+    assert _named_path(unc, tmp_path) == Path(unc)
+    assert _named_path(r"..\..\other-project", tmp_path) == tmp_path / r"..\..\other-project"
+    assert _named_path(r"work\adopter_1", tmp_path) is None
+    assert _named_path(r"C:\Users\someone\*.md", tmp_path) == Path("C:\\Users\\someone\\")
+
+
+def test_named_paths_see_every_statement_the_shell_runs(tmp_path):
+    """[[T-1087]] 셸이 실행하는 문장은 모두 본다 — 줄바꿈 뒤 문장, 따옴표 안 명령 치환, 옵션을 앞에 둔 cd.
+
+    줄바꿈을 공백으로 읽으면 다음 줄이 앞 문장(echo 면 통째로 건너뜀, cd 면 첫 인자만 봄)에 붙고, 큰따옴표 안
+    `$(…)`·백틱은 한 낱말로 남으며, `cd -P 바깥` 은 `-P` 를 대상으로 읽는다.
+    """
+    home = tmp_path / "adopter-claude"
+    outside = tmp_path.parent / "outer-pm-home"
+    escaping = [
+        f'echo "== search"\nfind {outside} -name board.py',
+        "cd work\nls ../../..",
+        f'python3 "$(find {outside} -name board.py | head -1)" list',
+        f'python3 "`find {outside} -name board.py`" list',
+        f"cd -P {outside} && ls",
+        f"cd -- {outside} && ls",
+    ]
+    assert _commands_leaving_the_sandbox(escaping, tmp_path, home) == escaping
+    assert _commands_leaving_the_sandbox([f'echo "== list"\nls {home}/work'], tmp_path, home) == []
+
+
+def test_named_path_reads_unknown_tilde_user_like_the_shell(tmp_path):
+    """[[T-1087]] 셸은 모르는 사용자의 `~이름` 을 펼치지 않고 글자로 둔다 — 판정도 예외 없이 같은 결과를 낸다."""
+    word = "~no-such-user-t1087/x"
+    expanded = os.path.expanduser(word)
+    assert _named_path(word, tmp_path) == (None if expanded == word else Path(expanded))
+    assert _named_path("~", tmp_path) == Path.home()
+    assert _commands_leaving_the_sandbox(['git commit -m "~ 정리"'], tmp_path, tmp_path / "adopter-claude") == []
+
+
+def test_stay_inside_rule_names_every_word_the_judge_counts(tmp_path):
+    """[[T-1087]] 폴더 규칙은 판정이 세는 낱말 모양을 그대로 알린다 — `/` 로 시작하는 글자 인자도 경로다."""
+    home = tmp_path / "adopter-claude"
+    sed = "sed -n '/^## 목표/,/^## /p' T-0001.md"
+    assert _commands_leaving_the_sandbox([sed], tmp_path, home) == [sed]
+    assert "starts with / or ~ counts as a path" in _STAY_INSIDE_RULE
 
 
 def test_board_operation_classifies_lifecycle_and_handoff():
@@ -2581,7 +2868,7 @@ def test_judge_claude_rejects_done_side_effect_when_op_skipped(tmp_path):
         [c for c in _clean_sequence(inv) if _executed_board_ops(c) != ["claim"]])
     proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
 
-    ok, detail = _judge_claude(tmp_path, proc)
+    ok, detail = _judge_claude(tmp_path, proc, tmp_path)
     assert not ok and "claim 미실행" in detail
 
 
@@ -2600,7 +2887,7 @@ def test_judge_claude_rejects_done_side_effect_when_ops_only_echoed(tmp_path):
     stdout = _fake_stream_json([f"echo {shlex.quote(c)}" for c in _clean_sequence(inv)])
     proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
 
-    ok, detail = _judge_claude(tmp_path, proc)
+    ok, detail = _judge_claude(tmp_path, proc, tmp_path)
     assert not ok and "claim 미실행" in detail
 
 
@@ -2621,7 +2908,7 @@ def test_judge_claude_rejects_first_try_failures_with_manual_done(tmp_path):
     stdout = _fake_stream_json([(c, True) for c in _clean_sequence(inv)])
     proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
 
-    ok, detail = _judge_claude(tmp_path, proc)
+    ok, detail = _judge_claude(tmp_path, proc, tmp_path)
     assert not ok and "rc≠0" in detail
 
 
@@ -2710,8 +2997,25 @@ def test_judge_claude_passes_full_op_sequence_with_done(tmp_path):
     stdout = _fake_stream_json(_clean_sequence(inv))
     proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
 
-    ok, detail = _judge_claude(tmp_path, proc)
+    ok, detail = _judge_claude(tmp_path, proc, tmp_path)
     assert ok, detail
+
+
+def test_judge_claude_rejects_a_session_that_leaves_the_sandbox(tmp_path):
+    """[[T-1087]] 조작이 정확-1회·첫 시도 rc0·done 이어도 샌드박스 밖을 지목한 도구 호출이 있으면 fail."""
+    home = tmp_path / "adopter-claude"
+    done_dir = home / ".project_manager" / "wiki" / "tickets" / "done"
+    done_dir.mkdir(parents=True)
+    (done_dir / "T-probe-001-card-usability-probe.md").write_text("done", encoding="utf-8")
+    inv = "python3 .project_manager/tools"
+    escape = f'find {tmp_path.parent} -name "board.py" 2>/dev/null | head -10'
+    clean = subprocess.CompletedProcess([], 0, stdout=_fake_stream_json(_clean_sequence(inv)), stderr="")
+    leaving = subprocess.CompletedProcess(
+        [], 0, stdout=_fake_stream_json([escape, *_clean_sequence(inv)]), stderr="")
+
+    assert _judge_claude(home, clean, tmp_path)[0]
+    ok, detail = _judge_claude(home, leaving, tmp_path)
+    assert not ok and "밖 경로를 지목한 도구 호출" in detail and escape in detail
 
 
 def test_help_invocation_scan_is_card_safe():

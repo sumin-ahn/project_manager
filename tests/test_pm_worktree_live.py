@@ -44,7 +44,7 @@ import pytest
 # release_cluster/runtime_smoke 헬퍼 재사용(중복 인프라 금지·같은 tests/ 디렉토리 import) —
 # adopter import(hermetic·models 조회 차단)·LLM env 격리(화이트리스트)·claude stream-json Bash 파싱.
 from test_fresh_adopter_runtime_smoke import _import_adopter, _live_env
-from test_command_card_usability import _collect_bash_commands
+from test_command_card_usability import _collect_bash_commands, _tool_calls_leaving_the_sandbox
 from pm_engine.app import branch_checkout
 from pm_engine.infra import pm_paths
 from pm_engine.app import worktree_pool
@@ -347,6 +347,10 @@ def test_pm_worktree_live_claude(harness_tmp_path, monkeypatch):
         f"claude 가 pm-worktree backbone 커맨드(dev·sync)를 실행하지 않음 "
         f"(dev={ran_dev}·sync={ran_sync}) — 관측 커맨드={commands}\n" + _proc_tail(proc, "claude")
     )
+    # 좌표(hard·T-1087) — 시험 폴더 밖 경로를 지목한 도구 호출 0(사용자의 다른 프로젝트를 읽거나 돌리지 않음).
+    escaped = _tool_calls_leaving_the_sandbox(proc.stdout, harness_tmp_path, fx.home)
+    assert not escaped, (
+        f"claude 가 시험 폴더 밖 경로를 지목한 도구 호출을 했다: {escaped}\n" + _proc_tail(proc, "claude"))
     # side-effect(hard) — 실 git 상태 2 단언 + false-green 가드.
     _assert_worktree_git_state(fx, proc, "claude")
 

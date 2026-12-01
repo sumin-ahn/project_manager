@@ -33,7 +33,8 @@
 fail-loud한다. 조회·소유 대조의 세션 식별 우선순위는 `--task` > `$PM_SESSION_NAME` > 활성 슬롯
 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. lease 행이 0개인 홈은 아직 작업 폴더가
 없는 것이며 `pm-config worktree add <repo> --user-ack <repo>` 로 만든 뒤
-`pm-config alloc <repo> --task <task>` 로 task 에 빌린다.
+`pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>`
+로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 
 다중 작업공간에서는 claim 대상 저장소·regression run·live-test record·new/cluster new 코드 트리·rounds resolve에만 `--task <task> --repo <repo> --slot <N>`을 함께 준다(`--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다). 자기 task의 소유 슬롯을 명시하고 HEAD·브랜치·검증 방법을 연결한다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish 의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 트리를 찾는다.
 
@@ -59,7 +60,7 @@ ticket 본문의 **목표 / 인터페이스 / 완료 조건 / 참고 링크**만
 - `areas.md`(공유 레지스트리) prefix 등록 + `local.conf`(per-clone·git-ignored) 생성 + `pm_state.md` 로컬 생성.
 - 이후 `board.py new` 는 영역별 네임스페이스 `T-pay-NNN` 으로 발행한다.
 - **3계층:** 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf).
-- **repo 1개:** `pm-config init`(prefix 없이) → areas 행·pre-push 회귀 훅·`T-NNNN` setup. 그 다음 `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만들고 `pm-config alloc <repo> --task <task>` 로 task 에 빌린다 — `board.py new`·`claim` 은 `--task` 와 그 task 폴더가 있어야 한다.
+- **repo 1개:** `pm-config init`(prefix 없이) → areas 행·pre-push 회귀 훅·`T-NNNN` setup. 그 다음 `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만들고 `pm-config alloc <repo> --task <task>` 로 task 에 빌린 뒤 `pm-config task branch` 로 작업 브랜치를 만든다 — `board.py new`·`claim` 은 `--task` 와 작업 브랜치 위의 task 폴더가 있어야 한다.
 
 ## 작업이 끝나면
 

@@ -85,7 +85,8 @@ sidecar는 파생 캐시다.
 스스로 부착하지 않는다** — 사용자에게 슬롯 생성 승인을 요청하는 것이 1순위다.
 
 추가된 슬롯은 idle 이다. task 가 쓰려면 `./pm-config.sh alloc <repo> --task <task>` 로 빌린다(task 가
-없으면 먼저 `./pm-config.sh task new <task>`). 처음부터 그 task 에 붙일 슬롯이면
+없으면 먼저 `./pm-config.sh task new <task>`). 새 폴더는 브랜치 없이 만들어지므로 빌린 뒤 발행·claim·묶음 선언 전에
+`./pm-config.sh task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(있는 브랜치면 `worktree_pool.py switch`). 처음부터 그 task 에 붙일 슬롯이면
 `./pm-config.sh worktree add <repo> --task <task> --user-ack <repo>` 로 만든다. 세션 시작(`$pm-bootstrap --task <task>`)은 사용자가 정한다.
 
 `--readonly`는 코드 읽기와 PM 홈 wiki(domain·architecture·status) 작성용 공유 기준면이다. detached

@@ -58,7 +58,7 @@ from _test_exec import python_shell_command
 from test_fresh_adopter_runtime_smoke import _import_adopter, _live_env
 from test_command_card_usability import (
     _collect_bash_commands,
-    _commands_leaving_the_sandbox,
+    _tool_calls_leaving_the_sandbox,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -452,7 +452,7 @@ def test_pm_release_live_claude(harness_tmp_path):
     # (4) 좌표(hard) — 샌드박스 밖(홈 밖 절대경로, PM 홈 포함)에 대고 돈 커맨드가 0. 2026-09-02
     #     live-test #2 실측 당시 격리 홈은 저장소 안 시험 임시 폴더였고, 모델이 그 접두를 루트로
     #     오독해 바깥 기록에 부딪혔다.
-    escaped = _commands_leaving_the_sandbox(commands, harness_tmp_path)
+    escaped = _tool_calls_leaving_the_sandbox(proc.stdout, harness_tmp_path, home)
     assert not escaped, (
         f"claude 가 테스트 샌드박스 밖 디렉터리에 대고 커맨드를 실행함(격리 위반·바깥 PM 홈 "
         f"오배치): {escaped}\n" + _proc_tail(proc, "claude")

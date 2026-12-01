@@ -31,15 +31,12 @@ always-run 가드(라이브 없이·매 회귀): backbone 존재·로드 + 실�
 from __future__ import annotations
 
 from pm_engine.app import areas_registry
-from pm_engine.app import delegate_execute
-from pm_engine.app import review_evidence
 from pm_engine.infra import pm_paths
 from pm_engine.domain import review_contract
 from pm_engine.infra.harness import contract
 
 from pm_engine.infra import conf_store
 from pm_engine.infra import delegate_config
-from pm_engine.infra.harness import delegate_env
 from pm_engine.domain import delegate_run_rules
 
 import importlib.util
@@ -252,6 +249,16 @@ def _seed_growth_repo(tmp_path: Path, ticket: str) -> tuple[Path, Path]:
     return repo, source
 
 
+def _bind_growth_engine(pd, monkeypatch, repo: Path) -> None:
+    """성장 경로의 위임 엔진을 시험용 PM 홈(`_seed_growth_repo` 가 만든 저장소)의 엔진으로 부른다.
+
+    채택자는 PM 홈에서 그 홈의 엔진(`python3 .project_manager/tools/pm_delegate.py`)을 부르므로 엔진 실행 기준
+    (`Home.root`)이 곧 PM 홈이다. 검증 대상 판정(`verification.tree_target`)은 그 기준으로 PM 홈 자기 행을 찾는다 —
+    제품 checkout 을 기준으로 두면 시험용 PM 홈은 검증 대상 트리가 아니라서 developer 준비가 멈춘다(T-1087).
+    """
+    monkeypatch.setattr(pd, "REPO", repo)
+
+
 def _record_growth_review_disposition(pd, source: Path, ticket: str) -> str:
     """PM 역할을 fixture에서 수행해 zero/finding reviewer 산출을 04 입력으로 닫는다."""
     ticket_text = source.read_text(encoding="utf-8")
@@ -288,8 +295,7 @@ def _run_cross_growth_route(pd, monkeypatch, capsys, tmp_path: Path, *,
     """선택 main→target 한 경로에서 고정 4라운드를 실행하고 canonical 재조회를 단언한다."""
     ticket = {"codex": "T-9101", "opencode": "T-9102", "claude": "T-9103"}[target]
     repo, source = _seed_growth_repo(tmp_path, ticket)
-    monkeypatch.setattr(delegate_execute, "check_local_conf_divergence", lambda *_a, **_k: (repo, None))
-    monkeypatch.setattr(delegate_env, '_cwd_in_git_repo', lambda *_a, **_k: True)
+    _bind_growth_engine(pd, monkeypatch, repo)
     output_dir = tmp_path / "raw"
     rounds_dir = (
         repo / ".project_manager" / "wiki" / "tickets" / "rounds" / ticket
@@ -716,8 +722,6 @@ def test_cross_growth_fixture_pins_fixed_pipeline_and_parallel_full_command(tmp_
     assert "runtime.py=python3" in conf_lines
     assert "py=python3" not in conf_lines
     assert conf_lines == ["runtime.py=python3"]
-    verification = review_evidence.delegate_verification(pm_paths.home_at(repo), repo)
-    assert verification is not None and verification.command == _CROSS_FULL_COMMAND
     route_source = inspect.getsource(_run_cross_growth_route)
     assert 'resume_from=ticket if stage == 4 and role == "developer" else None' in route_source
     assert "BEGIN EXACT ARCHITECT BODY" in route_source
@@ -728,6 +732,42 @@ def test_cross_growth_fixture_pins_fixed_pipeline_and_parallel_full_command(tmp_
     assert "no third nonblank row" in route_source
     assert "extract `## 회귀`" in route_source
     assert "contains neither" in route_source
+
+
+def test_cross_growth_route_engine_prepares_developer_round_with_home_verify_command(tmp_path, monkeypatch, capsys):
+    """[[T-1087]] 성장 경로의 엔진 실행 기준에서 developer 라운드 준비가 시험용 PM 홈 행의 검증 명령을 받는다.
+
+    모델 없이 native 준비·돌려받기로 architect 라운드를 닫고 developer 를 준비한다. 라이브 경로와 같은
+    `_bind_growth_engine` 을 거친다(라이브 경로가 그 함수를 쓰는지도 본다). 엔진 기준이 제품 checkout 이면
+    developer 준비가 `검증 대상 트리가 아니다` 로 rc 1 이다.
+    """
+    route_source = inspect.getsource(_run_cross_growth_route)
+    order = [route_source.index(text) for text in (
+        "_seed_growth_repo(tmp_path, ticket)", "_bind_growth_engine(pd, monkeypatch, repo)", "_delegate(")]
+    assert order == sorted(order), order
+    pd = _load_pd()
+    repo, _source = _seed_growth_repo(tmp_path, "T-9199")
+    _bind_growth_engine(pd, monkeypatch, repo)
+
+    def ticket(*argv: str) -> str:
+        rc = pd.main(["ticket", *argv, "--cwd", str(repo)])
+        captured = capsys.readouterr()
+        assert rc == 0, captured.err
+        return [line for line in captured.out.splitlines() if line.startswith("{")][-1]
+
+    architect = Path(json.loads(ticket("prepare", "--ticket", "T-9199", "--role", "architect"))["copy"])
+    payload = json.dumps({"version": review_form.ARCHITECT_TEST_VERSION, "tests": [{
+        "id": "AT-001", "target": _CROSS_TEST_FILE, "command": _CROSS_TEST_COMMAND,
+        "expected": "passed", "negative": "pipeline_roles 에서 마지막 developer 를 빼면 실패한다"}]},
+        ensure_ascii=False, separators=(",", ":"))
+    header = architect.read_text(encoding="utf-8").splitlines()[0]
+    architect.write_text(
+        f"{header}\n\n## 경계 실측\n- 픽스처\n\n## 불변식\n- 고정 수열\n\n## 표면 상한\n- 시험 1개\n\n"
+        f"## 테스트 전략\n- 정상·음성\n\n```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n\n"
+        "검토 판정: 설계 통과\n", encoding="utf-8")
+    ticket("collect", "--copy", str(architect))
+    developer = Path(json.loads(ticket("prepare", "--ticket", "T-9199", "--role", "developer"))["copy"])
+    assert f"- 커맨드: `{_CROSS_FULL_COMMAND}`" in developer.read_text(encoding="utf-8").splitlines()
 
 
 def test_cross_stage2_regression_section_has_exact_boundary_and_negative_guard():
