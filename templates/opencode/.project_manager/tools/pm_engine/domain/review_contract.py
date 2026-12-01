@@ -344,11 +344,14 @@ def _contract_target(value: str, field: str, *, required: bool) -> ContractTarge
     return ContractTarget(normalized, True)
 
 
-def _reviewer_fix_test_requirement(value: str, field: str) -> tuple[str, ContractTarget | None]:
-    """reviewer의 기존 시험 재실행 선언과 파일 변경 계약을 구분한다.
+def _contract_test_requirement(
+    value: str, field: str, *, required: bool,
+) -> tuple[str, ContractTarget | None]:
+    """계약 대상 칸(설계 계약 `target`, 리뷰 `fix_contract.test`)이 이번 라운드에 요구하는 것.
 
-    `existing:` 선언은 경로가 필수다. 그 밖에서 첫 토큰이 경로면 시험 파일 변경 계약(`changed`),
-    아니면 location 검사(`location`)다.
+    `existing: <경로>` 는 고치지 않고 다시 돌리는 기존 시험(`existing`)이고 경로가 필수다. 그 밖에서
+    첫 토큰이 경로면 이번 라운드가 더하거나 고치는 시험(`changed`)이다. 첫 토큰이 경로가 아니면
+    ``required``(설계 계약)는 거부하고, 아니면(리뷰 계약) 시험 경로가 없는 지적(`location`)이다.
     """
     parts = value.split(maxsplit=1)
     prefix = review_form.PM_REVIEW_EXISTING_TEST_PREFIX
@@ -358,7 +361,7 @@ def _reviewer_fix_test_requirement(value: str, field: str) -> tuple[str, Contrac
                 f"{field}는 {prefix} 다음에 공백과 테스트 경로가 필요합니다"
             )
         return "existing", _contract_target(parts[1], field, required=True)
-    target = _contract_target(value, field, required=False)
+    target = _contract_target(value, field, required=required)
     return ("changed" if target is not None else "location"), target
 
 
@@ -470,7 +473,7 @@ def parse_architect_tests(text: str) -> tuple[ArchitectTest, ...] | None:
             )
         except review_form.PMReviewError as exc:
             raise delegate_errors.DelegateError(str(exc)) from exc
-        _contract_target(
+        _contract_test_requirement(
             values["target"], f"architect test {values['id']}.target", required=True,
         )
         tests.append(ArchitectTest(**values))
@@ -736,10 +739,11 @@ def _pm_review_observed_excerpt(text: str, expected: str) -> str:
     limit = PM_REVIEW_CONFIRMATION_OBSERVED_LIMIT
     if len(text) <= limit:
         return text
-    index = text.find(expected) if expected else -1
-    if index < 0:
+    match = review_form.expected_match(expected, text)
+    if match is None:
         return _PM_REVIEW_OBSERVED_ELLIPSIS + text[-limit:]
-    end = min(len(text), max(index + len(expected), index + limit))
+    index = match.start()
+    end = min(len(text), max(match.end(), index + limit))
     start = max(0, end - limit)
     prefix = _PM_REVIEW_OBSERVED_ELLIPSIS if start > 0 else ""
     suffix = _PM_REVIEW_OBSERVED_ELLIPSIS if end < len(text) else ""

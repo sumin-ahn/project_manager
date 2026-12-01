@@ -200,6 +200,35 @@ _PM_REVIEW_COMMAND_FORBIDDEN_TOKENS: tuple[tuple[str, str], ...] = (
 )
 
 
+# 계약·확인 행의 기대값(`expected`)은 출력 안에서 찾는다. 기대값 안의 개수는 크기를 보지 않고 0 인지
+# 아닌지만 맞춘다. 개수는 앞에 글자·숫자·`.`·`_`·`-` 가 붙지 않고 뒤에 (띄어 쓰거나 붙여) 낱말이 오는
+# 수다(`3 passed`, `(4 deselected)`, `3건`). 받은 지적이 시험을 더하거나 빼면 개수가 바뀌는데, 그때
+# "시험이 돌았고 실패가 없다" 는 뜻은 그대로다. 아무것도 돌지 않은 출력(`0 passed`)은 0 이 아닌 개수와
+# 맞지 않는다. 그 밖의 글자와 수(`138`, `100755`, `v1.9.0`)는 글자 그대로 찾는다.
+_EXPECTED_COUNT_RE = re.compile(r"(?<![\w.\-])[0-9]+(?=[ \t]*[^\W\d_])")
+_EXPECTED_ZERO = r"(?<![0-9])0+(?![0-9])"
+_EXPECTED_NONZERO = r"(?<![0-9])0*[1-9][0-9]*(?![0-9])"
+
+
+def expected_match(expected: str, output: str) -> re.Match[str] | None:
+    """기대값이 출력에 있는가 — 있으면 출력에서 맞은 자리, 없으면 None(빈 기대값도 None).
+
+    계약 명령 판정(`review_command`), 확인 기록의 발췌(`review_contract`), 확인 기록 판독
+    (`review_state`)이 이 함수 하나를 쓴다. 셋이 다른 비교를 쓰면 엔진이 통과로 적은 확인 행을
+    판독이 거부한다.
+    """
+    if not expected:
+        return None
+    parts: list[str] = []
+    last = 0
+    for count in _EXPECTED_COUNT_RE.finditer(expected):
+        parts.append(re.escape(expected[last:count.start()]))
+        parts.append(_EXPECTED_ZERO if set(count.group()) == {"0"} else _EXPECTED_NONZERO)
+        last = count.end()
+    parts.append(re.escape(expected[last:]))
+    return re.search("".join(parts), output)
+
+
 def _pm_review_command_forbidden_token(command: str) -> str | None:
     """커맨드에 들어 있는 첫 금지 토큰(없으면 None) — 안전 경계 판정의 유일한 출처."""
     for token, _label in _PM_REVIEW_COMMAND_FORBIDDEN_TOKENS:

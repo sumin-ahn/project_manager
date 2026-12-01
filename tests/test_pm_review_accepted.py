@@ -288,8 +288,10 @@ def test_contract_target_without_a_separator_is_not_a_path(pd, value):
     ("src/a.c 경계 회귀", "changed", ("src/a.c", True)),
     ("추가 회귀 1건", "location", None),
 ))
-def test_reviewer_fix_test_requirement_kinds(pd, value, kind, target):
-    found_kind, found_target = review_contract._reviewer_fix_test_requirement(value, "reviewer F-001.test")
+def test_contract_test_requirement_kinds(pd, value, kind, target):
+    found_kind, found_target = review_contract._contract_test_requirement(
+        value, "reviewer F-001.test", required=False,
+    )
     assert found_kind == kind
     assert found_target == (None if target is None else review_contract.ContractTarget(*target))
 
@@ -321,6 +323,26 @@ def test_architect_target_uses_the_same_first_token_rule(pd):
         assert review_contract.parse_architect_tests(contract(target))[0].target == target
     with pytest.raises(delegate_errors.DelegateError, match="첫 토큰이 경로가 아닙니다"):
         review_contract.parse_architect_tests(contract("회귀는 tests/test_a.py 에 추가한다"))
+
+
+def test_t1086_architect_contract_accepts_existing_targets(pd):
+    """설계 계약 대상도 리뷰 계약과 같은 `existing: <경로>` 표기를 받고, 잘못 쓴 표기는 거부한다."""
+    def contract(target: str) -> str:
+        payload = json.dumps({
+            "version": review_form.ARCHITECT_TEST_VERSION,
+            "tests": [{
+                "id": "AT-001", "target": target,
+                "command": "python3 -m pytest tests/test_a.py -q",
+                "expected": "1 passed", "negative": "고치지 않는 기존 시험이 실패하면 거부",
+            }],
+        }, ensure_ascii=False)
+        return f"```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n"
+
+    existing = "existing: tests/test_a.py"
+    assert review_contract.parse_architect_tests(contract(existing))[0].target == existing
+    for target in ("existing:", "existing:tests/test_a.py", "existing: 산문"):
+        with pytest.raises(delegate_errors.DelegateError):
+            review_contract.parse_architect_tests(contract(target))
 
 
 def test_contract_value_hints_state_the_first_token_rule(pd):

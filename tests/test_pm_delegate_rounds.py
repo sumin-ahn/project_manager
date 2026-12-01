@@ -1527,7 +1527,7 @@ def test_collect_runs_the_declared_command_and_refuses_a_stale_expected_value(
     reserved_before = third.board_path.read_bytes()
     stale = [
         {"id": "F-001", "machine_verifiable": True,
-         "command": _report_command("1 passed"), "expected": "2 passed",
+         "command": _report_command("1 skipped"), "expected": "1 passed",
          "before": "1 failed", "reason": ""},
         {"id": "F-002", "machine_verifiable": True,
          "command": _report_command("2 passed"), "expected": "2 passed",
@@ -1543,7 +1543,7 @@ def test_collect_runs_the_declared_command_and_refuses_a_stale_expected_value(
 
     # 거부 사유가 관측값을 그대로 싣는다(라운드 파일에는 기입하지 않는다).
     assert "F-001" in str(caught.value) and "rc=0" in str(caught.value)
-    assert "1 passed" in str(caught.value)
+    assert "1 skipped" in str(caught.value)
     assert third.board_path.read_bytes() == reserved_before
     assert third.run_dir.exists()
     assert _collect_rc(pd, monkeypatch, pm_home, slot, third.path) == 1
@@ -1552,7 +1552,7 @@ def test_collect_runs_the_declared_command_and_refuses_a_stale_expected_value(
     )   # 관측값 기입 0 — 예약 빈 양식 그대로다
 
     # 기대값을 실측으로 갱신한 사본은 같은 경로로 돌려받을 수 있다.
-    fixed = [dict(stale[0], expected="1 passed"), stale[1]]
+    fixed = [dict(stale[0], expected="1 skipped"), stale[1]]
     third.path.write_text(
         _without_verify_block(pd, seed_three) + "\n" + _verify_fence(pd, fixed),
         encoding="utf-8", newline="",
@@ -4917,7 +4917,7 @@ def test_t0981_existing_test_must_return_the_expected_result(t0981_collect, defe
     state = t0981_collect
     options = (
         {"command": python_argv_command("-c", "raise SystemExit(1)")}
-        if defect == "nonzero" else {"expected": "2 passed"}
+        if defect == "nonzero" else {"expected": "1 failed"}
     )
     assert "green이 아닙니다" in state.check("existing: tests/test_existing.py", **options)
     assert len(state.calls) == 1
@@ -4945,11 +4945,42 @@ def test_t0981_initial_developer_still_requires_architect_target_diff(t0981_coll
     assert state.calls == []
 
 
-def test_t0981_existing_marker_is_not_an_architect_target(t0981_collect):
+def test_t1086_existing_marker_is_an_architect_target_through_the_shared_rule():
+    """설계 계약과 리뷰 계약이 같은 대상 규칙을 쓴다 — `existing:` 은 표기 규칙에서만 풀린다."""
+    assert review_contract._contract_test_requirement(
+        "existing: tests/test_existing.py", "architect test AT-001.target", required=True,
+    ) == ("existing", review_contract.ContractTarget("tests/test_existing.py", True))
     with pytest.raises(delegate_errors.DelegateError):
         review_contract._contract_target(
             "existing: tests/test_existing.py", "architect test AT-001.target", required=True,
         )
+
+
+@pytest.mark.parametrize("shape", ("missing", "directory", "outside"))
+def test_t1086_existing_architect_target_must_be_a_regular_file(t0981_collect, shape):
+    """설계 계약의 `existing:` 대상은 트리 안이면 정규 파일이어야 하고, 트리 밖이면 명령만 돈다."""
+    state = t0981_collect
+    state.is_fix = False
+    targets = {
+        "missing": "existing: tests/test_missing.py",
+        "directory": "existing: tests/test_directory.py",
+        "outside": "existing: /opt/hil/run.sh",
+    }
+    (state.tree / "tests/test_directory.py").mkdir()
+    state.architect = (review_contract.ArchitectTest(
+        "AT-001", targets[shape], python_argv_command("--version"),
+        "Python", "고치지 않는 기존 시험",
+    ),)
+    problem = state.check("existing: tests/test_existing.py")
+    if shape == "missing":
+        assert problem == "architect 기존 시험 AT-001 파일이 없습니다: tests/test_missing.py"
+        assert state.calls == []
+    elif shape == "directory":
+        assert problem == "architect 기존 시험 AT-001 정규 파일이 아닙니다: tests/test_directory.py"
+        assert state.calls == []
+    else:
+        assert problem is None
+        assert len(state.calls) == 1
 
 
 def test_t0981_existing_test_outside_the_tree_runs_only_the_command(t0981_collect):
@@ -5258,3 +5289,232 @@ def test_developer_collect_accepts_a_verify_command_with_shell_redirection(verif
     assert delegate_collect.collect_ticket_copy(
         pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
     ).changed is True
+
+
+# ── 계약 기대값의 개수와 고치지 않는 설계 계약 대상 — 실제 pytest 하위 프로세스로 라운드를 돈다 ──────────
+
+_COUNT_PYTEST_INI = "[pytest]\nmarkers =\n    release: release only\n"
+_COUNT_FEATURE_HEAD = "import pytest\n\n"
+_COUNT_FEATURE_BASE = "".join(
+    f"\n\ndef test_{name}():\n    assert True\n" for name in ("a", "b", "c")
+) + "".join(
+    f"\n\n@pytest.mark.release\n@pytest.mark.skip(reason=\"release only\")\ndef test_r{index}():\n    assert True\n"
+    for index in (1, 2, 3)
+)
+_COUNT_FEATURE_COMMAND = python_argv_command(
+    "-B", "-m", "pytest", "tests/test_feature.py", "-q", "-p", "no:cacheprovider",
+)
+_COUNT_RELEASE_COMMAND = python_argv_command(
+    "-B", "-m", "pytest", "tests/test_feature.py", "-m", "release", "--collect-only", "-q",
+    "-p", "no:cacheprovider",
+)
+_COUNT_ITEMS_COMMAND = python_argv_command(
+    "-B", "-m", "pytest", "tests/test_feature.py", "-q", "-k", "items", "-p", "no:cacheprovider",
+)
+
+
+def _count_architect_contract(rows: list[dict]) -> str:
+    payload = json.dumps({
+        "version": review_form.ARCHITECT_TEST_VERSION, "tests": rows,
+    }, ensure_ascii=False, separators=(",", ":"))
+    return f"## 설계\n- 시험 계약\n\n```{review_form.ARCHITECT_TEST_BLOCK}\n{payload}\n```\n"
+
+
+def _count_architect_row(test_id: str, target: str, command: str, expected: str) -> dict:
+    return {
+        "id": test_id, "target": target, "command": command, "expected": expected,
+        "negative": "명령이 실패하거나 기대값이 없으면 거부",
+    }
+
+
+def _run_in(slot: Path, command: str) -> str:
+    result = subprocess.run(
+        shlex.split(command), cwd=str(slot), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
+    )
+    return result.stdout + result.stderr
+
+
+def _collect_initial_count_developer(
+    pm_home: Path, slot: Path, tickets: Path, ticket: str, architect_rows: list[dict], feature: str,
+) -> Path:
+    """설계 계약을 예약하고 구현 라운드(시험 파일 새로)를 돌려받는다."""
+    _set_verify(pm_home, slot_value=f"command: {_VERIFY_SLOT_COMMAND}", repo_value=None)
+    _commit_slot_file(slot, "pytest.ini", _COUNT_PYTEST_INI)
+    spec_path = _write_spec(
+        tickets, ticket, rounds=("architect", "developer", "code-reviewer", "developer"),
+    )
+    round_store.reserve_round(
+        pm_paths.tickets_dir(pm_paths.home_at(pm_home)), ticket, "architect",
+        content=_count_architect_contract(architect_rows), lock=contextlib.nullcontext(),
+    )
+    plan = delegate_prepare.prepare_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), ticket=ticket, role="developer", cwd=slot,
+    )
+    feature_path = slot / "tests" / "test_feature.py"
+    feature_path.parent.mkdir(parents=True, exist_ok=True)
+    feature_path.write_text(feature, encoding="utf-8", newline="\n")
+    _fill_developer_output(plan.path)
+    assert delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    ).changed is True
+    # 돌려받기가 구현 라운드 변경을 슬롯에 커밋한다 — 수정 라운드의 기준이 그 커밋이다.
+    assert _git(slot, "status", "--porcelain", "--", "tests").stdout == ""
+    return spec_path
+
+
+def _prepare_count_fix(
+    pm_home: Path, slot: Path, spec_path: Path, ticket: str, *,
+    command: str, expected: str, before: str, feature: str,
+):
+    """리뷰 지적 하나(대상 `tests/test_feature.py`)를 받아 수정 라운드 사본에 확인 행과 시험을 쓴다."""
+    contract = {
+        "location": "tests/test_feature.py:test_feature",
+        "failure": "받은 지적이 요구한 시험이 없음",
+        "design": "tests/test_feature.py 에 시험 하나를 더한다",
+        "test": "tests/test_feature.py 에 시험 하나 추가",
+        "command": command, "expected": expected,
+    }
+    _collect_review_round(None, pm_home, slot, ticket, ["F-001"], fix_contracts={"F-001": contract})
+    _append_disposition(None, spec_path, [{
+        "id": "F-001", "decision": "accepted", "reason": "PM 수락",
+        "scope": "F-001 범위", "prerequisite": "",
+    }], ordinal=3)
+    plan = delegate_prepare.prepare_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), ticket=ticket, role="developer", cwd=slot,
+    )
+    (slot / "tests" / "test_feature.py").write_text(feature, encoding="utf-8", newline="\n")
+    seed = _fill_developer_output(plan.path)
+    row = {
+        "id": "F-001", "machine_verifiable": True, "command": command,
+        "expected": expected, "before": before, "reason": "",
+    }
+    plan.path.write_text(
+        _without_verify_block(None, seed) + "\n" + _verify_fence(None, [row]),
+        encoding="utf-8", newline="",
+    )
+    return plan
+
+
+def _t1082_contract_rows() -> list[dict]:
+    return [
+        _count_architect_row("AT-001", "tests/test_feature.py", _COUNT_FEATURE_COMMAND, "3 passed, 3 skipped"),
+        _count_architect_row(
+            "AT-002", "tests/test_feature.py", _COUNT_RELEASE_COMMAND, "3/6 tests collected (3 deselected)",
+        ),
+    ]
+
+
+def test_t1086_final_fix_collects_when_an_accepted_finding_adds_a_test(verify_env):
+    """받은 지적이 설계 계약 대상 파일에 시험을 더해 개수만 달라진 마지막 수정 라운드를 돌려받는다."""
+    pm_home, slot, tickets = verify_env
+    ticket = "T-7401"
+    spec_path = _collect_initial_count_developer(
+        pm_home, slot, tickets, ticket, _t1082_contract_rows(),
+        _COUNT_FEATURE_HEAD + _COUNT_FEATURE_BASE,
+    )
+    plan = _prepare_count_fix(
+        pm_home, slot, spec_path, ticket,
+        command=_COUNT_FEATURE_COMMAND, expected="4 passed, 3 skipped", before="3 passed, 3 skipped",
+        feature=_COUNT_FEATURE_HEAD + _COUNT_FEATURE_BASE + "\n\ndef test_d():\n    assert True\n",
+    )
+    assert "4 passed, 3 skipped" in _run_in(slot, _COUNT_FEATURE_COMMAND)
+    assert "3/7 tests collected (4 deselected)" in _run_in(slot, _COUNT_RELEASE_COMMAND)
+
+    assert delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    ).changed is True
+
+
+def test_t1086_final_fix_still_stops_when_the_contract_test_fails(verify_env):
+    """받은 지적이 더한 시험이 실패하면 개수와 무관하게 terminal stop 이고 증거는 그대로다."""
+    pm_home, slot, tickets = verify_env
+    ticket = "T-7402"
+    spec_path = _collect_initial_count_developer(
+        pm_home, slot, tickets, ticket, _t1082_contract_rows(),
+        _COUNT_FEATURE_HEAD + _COUNT_FEATURE_BASE,
+    )
+    plan = _prepare_count_fix(
+        pm_home, slot, spec_path, ticket,
+        command=_COUNT_FEATURE_COMMAND, expected="4 passed, 3 skipped", before="3 passed, 3 skipped",
+        feature=_COUNT_FEATURE_HEAD + _COUNT_FEATURE_BASE + "\n\ndef test_d():\n    assert False\n",
+    )
+    reserved = plan.board_path.read_bytes()
+
+    with pytest.raises(
+        delegate_rounds.TerminalFixCollectError, match="architect 필수 테스트 AT-001 green이 아닙니다",
+    ) as caught:
+        delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        )
+    assert "rc=1" in str(caught.value)
+    assert plan.board_path.read_bytes() == reserved
+    assert plan.run_dir.exists()
+
+
+def test_t1086_final_fix_collects_when_a_reviewer_count_is_off(verify_env):
+    """리뷰 계약의 개수만 틀린 경우(기대 `1 passed`, 수정 뒤 `2 passed`)도 돌려받는다."""
+    pm_home, slot, tickets = verify_env
+    ticket = "T-7403"
+    base = _COUNT_FEATURE_HEAD + _COUNT_FEATURE_BASE + "\n\ndef test_items_one():\n    assert True\n"
+    spec_path = _collect_initial_count_developer(
+        pm_home, slot, tickets, ticket,
+        [_count_architect_row("AT-001", "tests/test_feature.py", _COUNT_FEATURE_COMMAND, "passed")],
+        base,
+    )
+    plan = _prepare_count_fix(
+        pm_home, slot, spec_path, ticket,
+        command=_COUNT_ITEMS_COMMAND, expected="1 passed", before="1 failed",
+        feature=base + "\n\ndef test_items_two():\n    assert True\n",
+    )
+    assert "2 passed, 6 deselected" in _run_in(slot, _COUNT_ITEMS_COMMAND)
+
+    assert delegate_collect.collect_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+    ).changed is True
+
+
+@pytest.mark.parametrize("marked", (True, False), ids=("existing", "bare-path"))
+def test_t1086_initial_developer_accepts_an_existing_architect_target(verify_env, marked):
+    """고치지 않는 기존 시험을 `existing:` 으로 적으면 구현이 그 파일을 고치지 않아도 돌려받는다."""
+    pm_home, slot, tickets = verify_env
+    ticket = "T-7404" if marked else "T-7405"
+    _set_verify(pm_home, slot_value=f"command: {_VERIFY_SLOT_COMMAND}", repo_value=None)
+    _commit_slot_file(slot, "tests/test_guard.py", "def test_guard():\n    assert True\n")
+    guard_command = python_argv_command(
+        "-B", "-m", "pytest", "tests/test_guard.py", "-q", "-p", "no:cacheprovider",
+    )
+    _write_spec(tickets, ticket, rounds=("architect", "developer", "code-reviewer", "developer"))
+    round_store.reserve_round(
+        pm_paths.tickets_dir(pm_paths.home_at(pm_home)), ticket, "architect",
+        content=_count_architect_contract([
+            _count_architect_row("AT-001", "tests/test_feature.py", _COUNT_FEATURE_COMMAND, "passed"),
+            _count_architect_row(
+                "AT-002", "existing: tests/test_guard.py" if marked else "tests/test_guard.py",
+                guard_command, "1 passed",
+            ),
+        ]),
+        lock=contextlib.nullcontext(),
+    )
+    plan = delegate_prepare.prepare_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), ticket=ticket, role="developer", cwd=slot,
+    )
+    (slot / "app.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
+    (slot / "tests" / "test_feature.py").write_text(
+        "def test_feature():\n    assert True\n", encoding="utf-8", newline="\n",
+    )
+    _fill_developer_output(plan.path)
+
+    if marked:
+        assert delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        ).changed is True
+        return
+    with pytest.raises(
+        delegate_errors.DelegateError,
+        match="AT-002 대상이 이 developer diff에 추가·수정되지 않았습니다: tests/test_guard.py",
+    ) as caught:
+        delegate_collect.collect_ticket_copy(
+            pm_paths.home_at(Path(pm_home).resolve()), copy_path=plan.path, cwd=slot,
+        )
+    assert not isinstance(caught.value, delegate_rounds.TerminalFixCollectError)

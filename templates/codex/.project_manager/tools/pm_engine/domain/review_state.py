@@ -691,7 +691,9 @@ def parse_pm_review_accepted(ticket_text: str, rounds: Sequence) -> review_form.
                         f"{review_form.PM_REVIEW_CONFIRMATION_BLOCK} id={row.id}가 round={round_ordinal}의 "
                         "verify 행과 연결되지 않습니다(command 불일치)",
                     )
-                if row.status == "resolved" and verify_row.expected not in row.observed:
+                if row.status == "resolved" and review_form.expected_match(
+                    verify_row.expected, row.observed,
+                ) is None:
                     raise review_form.PMReviewError(
                         "malformed",
                         f"{review_form.PM_REVIEW_CONFIRMATION_BLOCK} id={row.id} resolved 인데 expected가 "
