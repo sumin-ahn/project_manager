@@ -391,34 +391,23 @@ def repo_hooks_dir(home) -> Path:
     return home.local_dir / "repo-hooks"
 
 
-def _has_real_board(pm_dir: Path) -> bool:
-    """`.project_manager` 디렉토리(`pm_dir`)가 *실제* board 를 소유하는가.
+def _has_area_registry(root: Path) -> bool:
+    """`root` 트리가 저장소 등록부(areas.md)를 가졌는가 — PM 홈 판정의 사실.
 
-    board/ 분리(submodule)면 `board/tickets`, legacy 면 `wiki/tickets` 의 상태
-    디렉토리에 실 티켓(`T-*.md`)이 하나라도 있으면 True. 빈 scaffold(README/_template/
-    `.gitkeep` 만 — worktree 출하 구성)는 False: worktree 자신의 scaffold 를 '실 board' 로
-    오인해 가드를 무력화하지 않게 한다.
+    등록부는 PM 홈을 깔 때(`board.py init`) 만들어 커밋한다. 출하 제품 트리와 board 빈 틀에는 없다. 홈 자기
+    저장소를 빌린 작업 폴더도 커밋된 등록부를 품으므로, 판정은 `.git` 선언이 자기 자신을 가리키는 트리에만 쓴다.
+    티켓 유무는 판정 입력이 아니다 — 새로 깐 홈에는 티켓이 없고, 작업 폴더는 커밋된 티켓을 품는다.
     """
-    for base in (pm_dir / "board" / "tickets", pm_dir / "wiki" / "tickets"):
-        if not base.is_dir():
-            continue
-        for status in ticket_rules.STATUS_DIRS:
-            status_dir = base / status
-            if status_dir.is_dir() and any(status_dir.glob("T-*.md")):
-                return True
-    return False
+    return areas_file(home_at(root)).is_file()
 
 
 def _pm_home_worktree_wrong_repo(home) -> Path | None:
     """`target_repo`(도구 자기 위치=REPO)가 **다른 PM 홈의 등록 worktree** 면 그 PM 홈 경로를,
     아니면 None.
 
-    소유 판정은 `owning_pm_home` 유도 하나가 낸다 — 대상 저장소 자신이 실 board 를 가지면
-    자기 것이고(자체 board 사용 존중), 그 밖에는 대상 저장소의 `.git` 선언이 답을 정한다. 유도가
-    실패하면 자기 위치로 대신하지 않고 그대로 올린다(fail-loud).
+    소유 판정은 `owning_pm_home` 유도 하나가 낸다 — 대상 저장소의 `.git` 선언이 답을 정한다. 작업 폴더가
+    커밋된 티켓을 품어도 PM 홈이 아니다. 유도가 실패하면 자기 위치로 대신하지 않고 그대로 올린다(fail-loud).
     """
-    if _has_real_board(home.root / ".project_manager"):
-        return None
     pm_home = owning_pm_home(home.root)
     return None if pm_home == Path(home.root).resolve() else pm_home
 
@@ -433,14 +422,11 @@ class _ReadBoardResolution(NamedTuple):
 def _resolve_read_board(home) -> _ReadBoardResolution:
     """read-only board를 uniform 규칙으로 해소한다.
 
-    자기 위치가 실제 board를 가지면 그대로 쓴다. 그 밖에는 `owning_pm_home` 유도가
-    소유 PM 홈을 낸다 — 유도 결과가 대상 저장소 자신이면 legacy/비분리 graceful 경로를 그대로
-    보존하고, 다른 홈이면 그 board를 연다. 유도 실패는 여기서 삼키지 않는다 — 같은 실패가
-    mutation 경로에서는 traceback, read 경로에서는 안내로 갈리지 않도록 번역은 `main()`
-    한 곳이 한다.
+    `owning_pm_home` 유도가 소유 PM 홈을 낸다 — 유도 결과가 대상 저장소 자신이면 그 board 를 그대로 쓰고,
+    다른 홈이면 그 board를 연다. 작업 폴더가 커밋된 티켓을 품어도 소유 홈의 board 를 연다. 유도 실패는 여기서
+    삼키지 않는다 — 같은 실패가 mutation 경로에서는 traceback, read 경로에서는 안내로 갈리지 않도록 번역은
+    `main()` 한 곳이 한다.
     """
-    if _has_real_board(home.root / ".project_manager"):
-        return _ReadBoardResolution(_board_root_at(home.root), home.root)
     data_home = owning_pm_home(home.root)
     if data_home == Path(home.root).resolve():
         return _ReadBoardResolution(_board_root_at(home.root), None)
@@ -495,15 +481,15 @@ def _scope_from_initial_pm_home(*, ticket_selected: bool, explicit_paths: bool) 
 # board.py `_pm_home_worktree_wrong_repo`의 *역방향*: 거긴 worktree 에서 실행된 board 조작을
 # 잡고, 여긴 PM 홈에서 실행된 추가 리뷰를 잡아 worktree 로 재지정한다. 순수 filesystem 판정(subprocess
 # 불요)이라 hermetic — REPO 를 module-level 로 두어 테스트가 monkeypatch 하고, 헬퍼는 target_repo/conf 를
-# 명시 인자로 받아 DI 교체 지점이 된다. 판정 *형태*는 board `_has_real_board` 와 같은 구조이되 상태 집합은
-# 복제하지 않고 단일 진실(`ticket_rules.STATUS_DIRS`)을 승계한다 — 사본은 새 상태에서 갈린다.
+# 명시 인자로 받아 DI 교체 지점이 된다. 상태 집합은 복제하지 않고 단일 진실(`ticket_rules.STATUS_DIRS`)을
+# 승계한다 — 사본은 새 상태에서 갈린다.
 
 def _owns_real_board(pm_dir: Path) -> bool:
     """`.project_manager` 디렉토리(`pm_dir`)가 실 티켓(`T-*.md`)을 가진 board 를 소유하는가.
 
     board/ 분리면 `board/tickets`, legacy 면 `wiki/tickets` 상태 디렉토리에 실 티켓이
     하나라도 있으면 True. 빈 scaffold(README/_template 만 — worktree 출하 구성)는 False (worktree
-    자신을 PM 홈으로 오인해 가드 오탐 내지 않게·board.py `_has_real_board` 와 같은 구조)."""
+    자신을 PM 홈으로 오인해 가드 오탐 내지 않게)."""
     for base in (pm_dir / "board" / "tickets", pm_dir / "wiki" / "tickets"):
         if not base.is_dir():
             continue

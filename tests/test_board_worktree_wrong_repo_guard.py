@@ -36,7 +36,7 @@ import pytest
 
 from conftest import ensure_product_slot
 from pm_engine.infra import git, pm_paths
-from pm_engine.app import wiki_lint
+from pm_engine.app import update_finish, wiki_lint
 from pm_engine.cli import ticket_finish as ticket_finish_cli
 
 REPO = Path(__file__).resolve().parents[1]
@@ -80,6 +80,15 @@ def _make_real_board(pm_dir: Path, *, split: bool = True) -> Path:
         (base / status).mkdir(parents=True, exist_ok=True)
     (base / "done" / "T-0100-x.md").write_text("---\nid: T-0100\n---\n# x\n", encoding="utf-8")
     return base
+
+
+def _make_area_registry(pm_dir: Path, *, split: bool = True) -> Path:
+    """`.project_manager`(pm_dir) 에 저장소 등록부(areas.md)와 그 `merge=union` 선언을 만든다 — `board.py init` 이 만드는 PM 홈의 사실."""
+    registry = (pm_dir / "board" / "areas.md") if split else (pm_dir / "areas.md")
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text("# Area Registry\n", encoding="utf-8")
+    (pm_dir.parent / ".gitattributes").write_text(".project_manager/areas.md merge=union\n", encoding="utf-8")
+    return registry
 
 
 def _make_scaffold_board(pm_dir: Path) -> None:
@@ -126,6 +135,7 @@ def _make_pm_home_with_worktree(
     pm_home = tmp_path / "project_manager"
     (pm_home / ".project_manager").mkdir(parents=True)
     _make_real_board(pm_home / ".project_manager", split=True)
+    _make_area_registry(pm_home / ".project_manager", split=True)
     # PM 홈은 자기 main checkout 이다 — 선언이 없으면 `git rev-parse` 가 픽스처를 감싼
     # 저장소(이 worktree)를 답해 PM 홈이 linked worktree 로 오판된다.
     _git(["init", "-q", "-b", "main"], pm_home)
@@ -185,35 +195,6 @@ def _isolate_board_module(b, monkeypatch, root: Path) -> None:
 @pytest.fixture
 def pm_home_worktree(tmp_path):
     return _make_pm_home_with_worktree(tmp_path)
-
-
-# ── _has_real_board ───────────────────────────────────────────────────────
-
-def test_has_real_board_split_true(tmp_path):
-    b = _load_board()
-    pm = tmp_path / ".project_manager"
-    _make_real_board(pm, split=True)
-    assert pm_paths._has_real_board(pm) is True
-
-
-def test_has_real_board_legacy_wiki_true(tmp_path):
-    b = _load_board()
-    pm = tmp_path / ".project_manager"
-    _make_real_board(pm, split=False)
-    assert pm_paths._has_real_board(pm) is True
-
-
-def test_has_real_board_scaffold_only_false(tmp_path):
-    # 빈 scaffold(worktree 출하 구성)는 '실 board' 아님 — 이게 False 여야 worktree 가 flag 됨.
-    b = _load_board()
-    pm = tmp_path / ".project_manager"
-    _make_scaffold_board(pm)
-    assert pm_paths._has_real_board(pm) is False
-
-
-def test_has_real_board_absent_false(tmp_path):
-    b = _load_board()
-    assert pm_paths._has_real_board(tmp_path / ".project_manager") is False
 
 
 # ── _is_linked_worktree (runner 주입·hermetic) ────────────────────────────
@@ -542,9 +523,9 @@ def test_boardless_worktree_owner_comes_from_its_own_git_declaration(
     assert f"PM 입력 대상 저장소: {path_home}" not in captured.out
 
 
-def test_read_anchor_labels_only_real_board_owner_as_pm_home(
+def test_read_anchor_labels_only_registered_home_as_pm_home(
         pm_home_worktree, monkeypatch, capsys):
-    """실 board 소유 PM 홈은 PM 홈, 일반 clone처럼 증거 없는 대상 저장소는 비단언으로 표시한다."""
+    """저장소 등록부를 가진 자기 소유 홈은 PM 홈, 일반 clone처럼 증거 없는 대상 저장소는 비단언으로 표시한다."""
     b = _load_board()
     pm_home, _worktree = pm_home_worktree
     _isolate_board_module(b, monkeypatch, pm_home)
@@ -557,6 +538,54 @@ def test_read_anchor_labels_only_real_board_owner_as_pm_home(
     _isolate_board_module(b, monkeypatch, plain_clone)
     assert b.main(["list"]) == 0
     assert capsys.readouterr().out.splitlines()[0] == f"대상 저장소: {plain_clone} (역할 미상)"
+
+
+def test_read_anchor_labels_a_fresh_home_without_tickets_as_pm_home(tmp_path, monkeypatch, capsys):
+    """티켓이 아직 없는 새 PM 홈도 첫 줄이 PM 홈이다 — 판정 사실은 저장소 등록부다."""
+    b = _load_board()
+    fresh = tmp_path / "fresh-home"
+    (fresh / ".project_manager").mkdir(parents=True)
+    _make_scaffold_board(fresh / ".project_manager")
+    _make_area_registry(fresh / ".project_manager", split=False)
+    _git(["init", "-q", "-b", "main"], fresh)
+    _isolate_board_module(b, monkeypatch, fresh)
+    assert b.main(["list"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"대상 저장소: {fresh} (PM 홈)"
+
+
+def test_old_home_without_registry_reads_as_pm_home_after_the_update_migration(tmp_path, monkeypatch, capsys):
+    """등록부가 없던 옛 PM 홈(티켓은 있음)도 갱신의 등록부 옮기기를 거치면 PM 홈이다.
+
+    옮기기(`update_finish.migrate_verify_settings` → `_migrate_areas_verify`)는 등록부가 없으면 새로 만들고 자기 행을
+    넣는다. 판정 사실은 그 등록부이고 티켓 수가 아니다.
+    """
+    b = _load_board()
+    old = tmp_path / "old-home"
+    (old / ".project_manager").mkdir(parents=True)
+    _make_real_board(old / ".project_manager", split=False)
+    _git(["init", "-q", "-b", "main"], old)
+    _git(["config", "user.email", "t@t"], old)
+    assert pm_paths._has_area_registry(old) is False
+
+    assert update_finish.migrate_verify_settings(old, write=True) is True
+    capsys.readouterr()
+    assert pm_paths._has_area_registry(old) is True
+    _isolate_board_module(b, monkeypatch, old)
+    assert b.main(["list"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"대상 저장소: {old} (PM 홈)"
+
+
+def test_read_from_slot_that_carries_committed_tickets_reads_the_owning_home(
+        pm_home_worktree, monkeypatch, capsys):
+    """홈 자기 저장소의 슬롯이 커밋된 티켓을 품어도 읽기는 소유 홈 board 다(슬롯의 묵은 사본을 PM 홈이라 부르지 않는다)."""
+    b = _load_board()
+    pm_home, worktree = pm_home_worktree
+    _make_real_board(worktree / ".project_manager", split=False)
+    _make_area_registry(worktree / ".project_manager", split=False)
+    _isolate_board_module(b, monkeypatch, worktree)
+    assert b.main(["list"]) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith(f"대상 저장소: {worktree} (worktree) → PM 입력 대상 저장소: {pm_home.resolve()}"), first
 
 
 @pytest.mark.parametrize("subcommand", sorted(board_command_rules._MUTATION_SUBCOMMANDS))
@@ -594,13 +623,12 @@ def test_detector_none_when_anchor_is_plain_checkout(tmp_path):
     assert pm_paths._pm_home_worktree_wrong_repo(pm_paths.home_at(plain)) is None
 
 
-def test_detector_none_when_anchor_owns_real_board(tmp_path):
-    """대상 저장소가 *자기* 실 board 소유면 정당(자체 board 사용 존중·flag 안 함)."""
+def test_detector_flags_registered_slot_that_carries_committed_tickets(tmp_path):
+    """작업 폴더가 커밋된 티켓을 품어도(홈 자기 저장소의 슬롯) 소유 판정은 `.git` 선언이다 → PM 홈을 돌려준다."""
     b = _load_board()
     pm_home, worktree = _make_pm_home_with_worktree(tmp_path)
     _make_real_board(worktree / ".project_manager", split=False)
-    assert pm_paths._pm_home_worktree_wrong_repo(pm_paths.home_at(worktree)) is None
-    assert pm_home.is_dir()
+    assert pm_paths._pm_home_worktree_wrong_repo(pm_paths.home_at(worktree)) == pm_home.resolve()
 
 
 def test_detector_none_for_markerless_tree_inside_a_pm_home(tmp_path):
@@ -914,6 +942,7 @@ def test_solo_board_in_same_repo_show_is_unchanged(tmp_path, monkeypatch, capsys
     solo = tmp_path / "solo"
     (solo / ".project_manager").mkdir(parents=True)
     _make_real_board(solo / ".project_manager", split=True)
+    _make_area_registry(solo / ".project_manager", split=True)
     _git(["init", "-q", "-b", "main"], solo)
     _isolate_board_module(b, monkeypatch, solo)
 

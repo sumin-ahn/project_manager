@@ -407,8 +407,23 @@ def _close_the_event_stream(server: ManagerServer) -> None:
 
 
 def _reset_before_the_request(server: ManagerServer) -> None:
+    """서버가 연결을 받은 뒤, 요청을 보내기 전에 RST 로 끊는다.
+
+    받기 전에 끊으면 OS 마다 다르다 — Linux 는 받은 연결의 첫 읽기가 연결 재설정으로 끝나지만, Windows·macOS 는
+    받기(accept) 자체가 실패할 수 있고 그러면 표준 서버가 조용히 넘겨 처리기(`handle_error`)까지 오지 않는다.
+    """
+    accepted: queue.Queue = queue.Queue()
+    get_request = server._httpd.get_request
+
+    def noted():
+        pair = get_request()
+        accepted.put(pair[1])
+        return pair
+
+    server._httpd.get_request = noted
     client = socket.create_connection((HOST, server.port), timeout=REQUEST_TIMEOUT_SECONDS)
     client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))   # 닫을 때 RST
+    accepted.get(timeout=HANG_UP_SECONDS)
     client.close()
 
 

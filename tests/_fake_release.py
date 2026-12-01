@@ -44,6 +44,7 @@ MISSING_LINES = ("[중단] 창을 열 웹뷰가 없다 (PyGObject, WebKitGTK 4.1
                  "  sudo apt install -y python3-gi gir1.2-webkit2-4.1")
 # Windows 가짜가 띄울 때마다 한 줄(JSON: pid, 주소 줄을 찍은 시각)을 더하는 기록과, 생기면 스스로 끝나는 파일.
 WINDOWS_STARTED = "fake-manager-started.jsonl"
+WINDOWS_ENDED = "fake-manager-ended.jsonl"
 WINDOWS_STOP = "fake-manager-stop"
 # 멈춤 파일을 만든 뒤 Windows 가짜가 모두 끝나기를 기다리는 상한.
 STOP_WAIT_SECONDS = 10
@@ -55,12 +56,12 @@ def _launcher_script(body: str) -> str:
 
 
 def started_manager_script(ready_prefix: str, seconds: int = FAKE_MANAGER_SECONDS) -> str:
-    """기록 파일(pid·인자·작업 폴더)을 쓰고 주소 줄을 찍은 뒤 서 있는 가짜 관리자.
+    """띄워질 때마다 기록 파일에 pid 한 줄을 더하고 주소 줄을 찍은 뒤 서 있는 가짜 관리자.
 
     `exec sleep` 이라 기록한 pid 가 서 있는 그 프로세스다."""
     return _launcher_script(
         'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\n'
-        f'printf "%s\\n%s\\n%s\\n" "$$" "$*" "$(pwd)" > "$here/{STARTED_RECORD}"\n'
+        f'printf "%s\\n" "$$" >> "$here/{STARTED_RECORD}"\n'
         f'echo "{ready_prefix}{FAKE_ADDRESS}"\n'
         f"exec sleep {seconds}\n")
 
@@ -105,7 +106,7 @@ class FakeRelease:
 
     def __init__(self, tag: str, assets: dict[str, bytes], *, owner: str = OWNER, repo: str = REPO_NAME,
                  cut: frozenset[str] = frozenset(), bad_digest: frozenset[str] = frozenset(),
-                 gone: frozenset[str] = frozenset()) -> None:
+                 gone: frozenset[str] = frozenset(), body_delay_seconds: float = 0) -> None:
         self.tag = tag
         self.assets = dict(assets)
         self.owner = owner
@@ -113,6 +114,7 @@ class FakeRelease:
         self.cut = cut
         self.bad_digest = bad_digest
         self.gone = gone
+        self.body_delay_seconds = body_delay_seconds
         self.requests: list[str] = []
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
@@ -129,6 +131,9 @@ class FakeRelease:
 
     def api_requests(self) -> list[str]:
         return [path for path in self.requests if path.startswith("/repos/")]
+
+    def body_requests(self) -> list[str]:
+        return [path for path in self.requests if path.startswith("/store/")]
 
     def release_json(self) -> dict:
         assets = []
@@ -167,6 +172,7 @@ class FakeRelease:
                 elif self.path.startswith("/store/") and self.path[len("/store/"):] in release.assets:
                     name = self.path[len("/store/"):]
                     data = release.assets[name]
+                    time.sleep(release.body_delay_seconds)
                     self._send(200, data[:len(data) // 2] if name in release.cut else data, length=len(data))
                 else:
                     self._send(404, b'{"message": "Not Found"}')
@@ -178,28 +184,35 @@ def started_record(tag_dir: Path) -> Path:
     return tag_dir / LINUX_TOP / STARTED_RECORD
 
 
-def started_pid(tag_dir: Path) -> int | None:
-    """띄운 가짜 관리자의 pid — Windows 는 판 폴더(실행 파일 자리)의 마지막 기록."""
+def started_pids(tag_dir: Path) -> list[int]:
+    """띄운 가짜 관리자들의 pid(띄운 차례) — Windows 는 판 폴더(실행 파일 자리)의 기록, Linux 는 묶음 폴더의 기록."""
     if os.name == "nt":
-        starts = windows_starts(tag_dir)
-        return starts[-1]["pid"] if starts else None
+        return [start["pid"] for start in windows_starts(tag_dir)]
     record = started_record(tag_dir)
     if not record.is_file():
-        return None
-    return int(record.read_text(encoding="utf-8").splitlines()[0])
+        return []
+    return [int(line) for line in record.read_text(encoding="utf-8").split()]
+
+
+def started_pid(tag_dir: Path) -> int | None:
+    """마지막으로 띄운 가짜 관리자의 pid."""
+    pids = started_pids(tag_dir)
+    return pids[-1] if pids else None
 
 
 def stop_started_manager(tag_dir: Path) -> None:
-    """기록 파일이 있으면 그 가짜 관리자를 끝낸다 — 이미 사라진 프로세스면 ProcessLookupError 로 드러난다.
+    """기록된 가짜 관리자를 모두 끝낸다 — 이미 사라진 프로세스면 ProcessLookupError 로 드러난다.
 
-    Windows 는 판 폴더의 Windows 가짜를 모두 멈춘다(`stop_windows_managers`).
+    끝낸 pid 는 기록에서 비운다(같은 폴더에서 다시 띄운 가짜만 다음 멈춤이 끝낸다). Windows 는 판 폴더의 Windows
+    가짜를 모두 멈춘다(`stop_windows_managers`).
     """
     if os.name == "nt":
         stop_windows_managers(tag_dir)
         return
-    pid = started_pid(tag_dir)
-    if pid is not None:
+    for pid in started_pids(tag_dir):
         os.kill(pid, signal.SIGTERM)
+    if started_record(tag_dir).is_file():
+        started_record(tag_dir).write_text("", encoding="utf-8")
 
 
 # ── Windows 가짜 관리자 (실행 파일) ───────────────────────────────────────────
@@ -217,9 +230,13 @@ mode, lines = {mode!r}, {lines!r}
 if mode in ("ready", "silent"):
     with open(os.path.join(here, {started!r}), "a", encoding="utf-8") as out:
         out.write(json.dumps({{"pid": os.getpid(), "printed": time.time()}}) + "\\n")
+def ended():
+    with open(os.path.join(here, {ended!r}), "a", encoding="utf-8") as out:
+        out.write(json.dumps({{"pid": os.getpid(), "ended": time.time()}}) + "\\n")
 if mode == "ready":
     say({ready!r})
     wait({seconds})
+    ended()
 elif mode == "rc3":
     for line in lines:
         say(line)
@@ -228,6 +245,7 @@ elif mode == "early0":
     say("hello")
 elif mode == "silent":
     wait({seconds})
+    ended()
 """
 
 
@@ -235,10 +253,10 @@ def windows_manager(mode: str, ready_prefix: str, seconds: float = FAKE_MANAGER_
     """Windows 가짜 관리자 실행 파일의 바이트 — mode: ready(기록·주소 줄 뒤 서 있음), rc3, early0, silent.
 
     ready·silent 는 띄워질 때 기록(`WINDOWS_STARTED`)에 한 줄을 더하고 `seconds` 동안 서 있다가 끝난다. 그 전에 같은
-    폴더에 `WINDOWS_STOP` 이 생기면 곧 끝난다.
+    폴더에 `WINDOWS_STOP` 이 생기면 곧 끝난다. 끝날 때 끝 기록(`WINDOWS_ENDED`)에 한 줄을 더한다.
     """
     script = WINDOWS_SCRIPT.format(mode=mode, lines=MISSING_LINES, stop=WINDOWS_STOP, started=WINDOWS_STARTED,
-                                   ready=f"{ready_prefix}{FAKE_ADDRESS}", seconds=seconds)
+                                   ended=WINDOWS_ENDED, ready=f"{ready_prefix}{FAKE_ADDRESS}", seconds=seconds)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("__main__.py", script)
@@ -281,19 +299,29 @@ def alive(pid: int) -> bool:
     return code.value == STILL_ACTIVE
 
 
-def stop_windows_managers(folder: Path) -> None:
-    """그 폴더의 Windows 가짜를 모두 멈춘다 — 멈춤 파일을 만들고 기록된 pid 가 다 끝나기를 기다린 뒤 그 파일을 치운다.
+def windows_ends(folder: Path) -> list[dict]:
+    """그 폴더의 Windows 가짜가 끝날 때마다 남긴 기록(pid, 끝난 시각) — 없으면 빈 목록."""
+    record = folder / WINDOWS_ENDED
+    if not record.is_file():
+        return []
+    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
 
-    pid 로 프로세스를 끝내지 않는다(Windows 는 끝난 pid 를 곧 다시 쓴다). 상한 안에 끝나지 않으면 AssertionError.
+
+def stop_windows_managers(folder: Path) -> None:
+    """그 폴더의 Windows 가짜를 모두 멈춘다 — 멈춤 파일을 만들고 띄운 기록마다 끝 기록이 생기기를 기다린 뒤 그 파일을 치운다.
+
+    pid 로 프로세스를 끝내지도, 살았는지 보지도 않는다(Windows 는 끝난 pid 를 곧 다시 쓴다 — 다시 받은 다른 프로세스를
+    가짜로 셀 수 있다). 상한 안에 끝 기록이 다 생기지 않으면 AssertionError.
     """
-    pids = [start["pid"] for start in windows_starts(folder)]
-    if not pids:
+    starts = windows_starts(folder)
+    if len(windows_ends(folder)) >= len(starts):
         return
     stop = folder / WINDOWS_STOP
     stop.write_text("", encoding="utf-8")
     deadline = time.monotonic() + STOP_WAIT_SECONDS
-    while any(alive(pid) for pid in pids):
+    while len(windows_ends(folder)) < len(starts):
         if time.monotonic() > deadline:
-            raise AssertionError(f"가짜 관리자가 {STOP_WAIT_SECONDS}초 안에 끝나지 않았다: {pids}")
+            raise AssertionError(f"가짜 관리자 {len(starts)}개 가운데 {len(windows_ends(folder))}개만 "
+                                 f"{STOP_WAIT_SECONDS}초 안에 끝났다: {[start['pid'] for start in starts]}")
         time.sleep(0.1)
     stop.unlink()

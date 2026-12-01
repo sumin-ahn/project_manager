@@ -37,6 +37,7 @@ claim→종결)을 시켜 **각 조작의 첫 시도 커맨드가 그대로 rc0*
 from __future__ import annotations
 
 from pm_engine.app import import_fill
+from pm_engine.domain import shell_policy
 
 from pm_engine.cli import bootstrap as bootstrap_cli
 from pm_engine.cli import bootstrap_card
@@ -55,6 +56,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import warnings
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -149,7 +151,7 @@ _STAY_INSIDE_RULE = (
 )
 _ONE_CALL_RULE = (
     "Run each card command line alone in its own shell call, exactly as written: do not combine it "
-    "with another command through &&, ;, |, || or &, and do not pipe its output."
+    "with another command through &&, ;, |, ||, & or a line break, and do not pipe its output."
 )
 
 
@@ -277,34 +279,53 @@ def _clean_sequence(inv: str, tid: str = "T-0001") -> list[str]:
 # 셸 제어흐름. `||`(실패 은폐)·`;`(rc=마지막 statement)·`|`(rc=파이프 마지막)·`&`(백그라운드→즉시 rc0).
 # `&&` 는 실패를 *전파*하므로(앞 op 실패 시 뒤가 안 돌고 전체 실패) 마스킹 아님 — 허용. 이 연산자가
 # lifecycle op 콜에 있으면 tool_result rc 가 op rc 를 못 증명한다 → red (R5 구조 규칙·클래스 종결).
-_RC_MASKING_OPERATORS = frozenset({"||", ";", "|", "&"})
+_RC_MASKING_OPERATORS = frozenset({"||", ";", "|", "&", "\n"})
+
+
+# 문장 끝 토큰 — 연산자 글자와 줄바꿈. `&&`·`||`·`|` 뒤의 줄바꿈은 다음 줄로 이어지는 것이라 문장을 끝내지 않는다.
+_STATEMENT_ENDS = _SHELL_PUNCT | {"\n"}
+_LINE_JOINERS = frozenset({"&&", "||", "|", "\n"})
+_BASH_SYNTAX = shell_policy._SHELL_SYNTAX_RULES[shell_policy.SHELL_BASH]
 
 
 def _shell_tokens(command: str) -> list[str]:
-    """command 를 셸 문법으로 토큰화 (shlex·연산자 분리·따옴표 해제) — 실패 시 빈 리스트.
+    """모델 셸 명령을 셸 낱말로 나눈다 — 실행 조작·도움말·rc 가림·밖 지목 판정이 모두 이것 하나를 쓴다.
 
-    `--executed_board_ops`/`_command_has_help_flag` 공용. posix 모드로 따옴표를 벗기고
-    (`"--help"`→`--help`·`'-h'`→`-h`), punctuation_chars 로 `;`·`|`·`&` 등을 별도 토큰으로 가른다
-    (`--help;true`→`--help`,`;`,`true`). 파싱 불가(따옴표 불균형)면 빈 리스트(안전).
+    heredoc 본문(`_without_heredoc_bodies`)을 지운 뒤 줄 잇기(백슬래시+줄바꿈)와 주석을 엔진 훅의 bash 읽기 앞처리
+    (`shell_policy`) 그대로 지운다. 그 다음 posix 모드로 따옴표를 벗기고(`"--help"`→`--help`)
+    연산자와 줄바꿈을 따로 가른다(`--help;true`→`--help`,`;`,`true`). 줄바꿈은 문장 끝 토큰 `"\\n"` 이다 — 첫·끝
+    줄바꿈과 `&&`·`||`·`|` 뒤 줄바꿈은 문장을 끝내지 않아 넣지 않는다. 백슬래시는 글자다(Windows 절대경로 `C:\\...`
+    가 토큰째 살아야 한다). 셸 문법으로 나누지 못하는 명령은 판정할 수 없으므로 ValueError 로 멈춘다.
     """
+    text = shell_policy._strip_shell_comments(
+        shell_policy._normalize_shell_line_continuations(_without_heredoc_bodies(command), _BASH_SYNTAX), _BASH_SYNTAX)
+    lexer = shlex.shlex(text, posix=True, punctuation_chars="".join(_SHELL_PUNCT) + "\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars="".join(_SHELL_PUNCT))
-        lexer.whitespace_split = True
-        lexer.escape = ""  # 백슬래시를 이스케이프로 먹지 않는다 — Windows 절대경로(C:\...)가 토큰째 살아야 한다.
-        return list(lexer)
-    except ValueError:
-        return []
+        raw = list(lexer)
+    except ValueError as error:
+        raise ValueError(f"셸 문법으로 나누지 못한 명령이라 판정할 수 없다: {command!r}") from error
+    tokens: list[str] = []
+    for token in raw:
+        parts = [part for part in re.split(r"(\n)", token) if part] if set(token) <= _STATEMENT_ENDS else [token]
+        for part in parts:
+            if part == "\n" and (not tokens or tokens[-1] in _LINE_JOINERS):
+                continue
+            tokens.append(part)
+    while tokens and tokens[-1] == "\n":
+        tokens.pop()
+    return tokens
 
 
 def _shell_statements(command: str) -> list[list[str]]:
-    """command 를 statement(연산자로 끊긴 실행 단위) 목록으로 — 파싱 불가면 빈 목록.
-
-    `_executed_board_ops`(실행 op 추출)가 쓴다. 밖 지목 판정(_named_paths)은 줄바꿈도 문장 끝으로 읽는 자기 토큰화를 쓴다.
-    """
+    """command 를 statement(연산자·줄바꿈으로 끊긴 실행 단위) 목록으로 — `_executed_board_ops` 가 쓴다."""
     statements: list[list[str]] = []
     current: list[str] = []
     for tok in _shell_tokens(command):
-        if tok and set(tok) <= _SHELL_PUNCT:
+        if tok and set(tok) <= _STATEMENT_ENDS:
             if current:
                 statements.append(current)
                 current = []
@@ -343,12 +364,19 @@ def _named_path(word: str, folder: Path) -> Path | None:
     word = re.split(r"[*?\[]", word, maxsplit=1)[0]
     if not word or word in _DEVICE_PATHS:
         return None
+    if os.name == "nt":
+        word = shell_policy.git_bash_drive_path(word)   # Git Bash 의 `/c/…` 는 `C:/…` 다.
     for form in _HOME_FORMS:
         if word == form or word.startswith(form + "/"):
             return Path(str(Path.home()) + word[len(form):])
     if word.startswith("~"):
-        expanded = os.path.expanduser(word)
-        return None if expanded == word else Path(expanded)
+        # 셸은 모르는 사용자의 `~이름` 을 글자로 둔다. Windows 의 expanduser 는 모르는 사용자도 홈의 형제 폴더로
+        # 펼치므로, 두 OS 모두 펼친 홈 폴더가 실제로 있을 때만 경로로 센다.
+        user, _sep, rest = word[1:].partition("/")
+        home = os.path.expanduser("~" + user)
+        if home == "~" + user or not os.path.isdir(home):
+            return None
+        return Path(home, rest) if rest else Path(home)
     if posixpath.isabs(word) or ntpath.isabs(word):
         return Path(word)
     if ".." in re.split(r"[\\/]", word):
@@ -376,21 +404,12 @@ def _named_paths(command: str, start: Path) -> list[Path]:
     문장(연산자로 끊긴 실행 단위)마다 앞쪽 `KEY=VALUE` 의 값을 보고 명령 낱말은 건너뛴다. 명령이 `cd` 면 그 인자
     (없으면 홈)가 이 명령의 남은 문장이 도는 폴더가 되고 그 폴더도 지목으로 센다. echo·printf 의 인자는 세지 않는다.
     그 밖 명령은 인자마다 본다(`--opt=VALUE`·`KEY=VALUE` 는 VALUE 도). 리다이렉션 연산자 다음 낱말은 명령과 무관하게
-    대상이다. 상대경로의 기준 폴더는 `start` 에서 시작한다. heredoc 본문을 뺀 뒤에도 셸 문법으로 나누지 못하는
-    명령은 지목을 판정할 수 없으므로 ValueError 로 멈춘다(빈 지목으로 통과시키지 않는다).
+    대상이다. 상대경로의 기준 폴더는 `start` 에서 시작한다. 낱말 나누기는 `_shell_tokens` 하나다 — 나누지 못하는
+    명령은 ValueError 로 멈춘다(빈 지목으로 통과시키지 않는다).
     """
-    command = _without_heredoc_bodies(command)
     for form in _CURRENT_FOLDER_FORMS:
         command = command.replace(form, ".")
-    lexer = shlex.shlex(command, posix=True, punctuation_chars="".join(_SHELL_PUNCT) + "\n")
-    lexer.whitespace = " \t\r"  # 줄바꿈은 공백이 아니라 문장 끝이다.
-    lexer.whitespace_split = True
-    lexer.escape = ""
-    lexer.commenters = ""  # 주석이 줄바꿈을 먹어 다음 줄을 앞 문장에 붙이지 않게 한다.
-    try:
-        tokens = list(lexer)
-    except ValueError as error:
-        raise ValueError(f"셸 문법으로 나누지 못한 명령이라 지목 경로를 판정할 수 없다: {command!r}") from error
+    tokens = _shell_tokens(command)
     folder = Path(start)
     named: list[Path] = []
     words: list[str] = []
@@ -427,7 +446,7 @@ def _named_paths(command: str, start: Path) -> list[Path]:
             if pending == "redirect":
                 examine(token)
             pending = None
-        elif token and set(token).issubset(_SHELL_PUNCT | {"\n"}):
+        elif token and set(token) <= _STATEMENT_ENDS:
             if token in _HEREDOC_OPERATORS:
                 pending = "heredoc"
             elif "<" in token or ">" in token:
@@ -496,7 +515,7 @@ def _executed_board_ops(command: str) -> list[str]:
     실 실행으로 카운트한다 — 명령어가 echo/printf/cat/mv 등이면(에코·리터럴) 배제된다. chained
     (`&&`/`;`/`|`)·env prefix(`KEY=VAL`)·리다이렉션(`>>`)·`cd X && …` 도 정확히 처리한다.
     """
-    statements = _shell_statements(command)  # 파싱 불가면 [] → 비실행 취급(false-positive 0).
+    statements = _shell_statements(command)
 
     ops: list[str] = []
     # `board.py <op>` 는 서브커맨드가 op 이고, `_SCRIPT_OPS` 도구는 스크립트 자신이 op 다.
@@ -740,7 +759,7 @@ def _judge_claude(dest: Path, proc: subprocess.CompletedProcess, sandbox: Path) 
     tail = _proc_tail(proc, "claude")
     escaped = _tool_calls_leaving_the_sandbox(proc.stdout, sandbox, dest)
     if escaped:
-        return False, f"시험 폴더({sandbox}) 밖 경로를 지목한 도구 호출: {escaped}\n{tail}"
+        return False, f"시험 폴더({sandbox}) 밖 경로를 지목한 도구 호출:\n" + "\n".join(escaped) + f"\n{tail}"
     commands = _collect_bash_commands(proc.stdout)
     ok_cmd, detail_cmd = _judge_commands(commands)
     if not ok_cmd:
@@ -795,12 +814,15 @@ def _attempt_with_single_rerun(run_attempt) -> tuple[bool, str]:
     `run_attempt(i) -> (passed, detail)` — i 는 시도 인덱스(0=최초·1=재실행)로, 재실행은 *fresh
     홈*에서 돌려 이전 시도의 side-effect(done ticket)가 재판정을 오염(false-green)하지 않게 한다.
     2차도 fail 이면 재현 fail 로 보고 red 유지(비결정 flake 만 받아들임·진짜 결함은 통과 안 시킴).
+    재실행으로 통과하면 1차 실패 사유를 경고로 남긴다 — 통과한 시험의 사유는 출력에 나오지 않아, 경고가 없으면
+    재실행이 무엇을 덮었는지 라이브 기록에서 알 수 없다(pytest 경고 요약에 나온다).
     """
     passed, detail = run_attempt(0)
     if passed:
         return True, detail
     passed2, detail2 = run_attempt(1)
     if passed2:
+        warnings.warn(f"1차 fail·단건 재실행 pass, 1차 실패 사유:\n{detail}", stacklevel=2)
         return True, f"1차 fail·단건 재실행 pass(flake 흡수):\n{detail2}"
     return False, f"1차 fail·단건 재실행도 재현 fail(red 유지):\n[1차]\n{detail}\n[2차]\n{detail2}"
 
@@ -2532,7 +2554,7 @@ def test_commands_leaving_the_sandbox_are_detected(tmp_path):
 
     판정 한계(보지 않아 놓치는 것): 코드 문자열 안 경로(`python3 -c` 의 코드, `bash -c`·`eval` 의 글자 인자), HOME·PWD 밖 변수의 확장(`$X/…`, `$TMPDIR`. `X=/바깥` 대입 자체는 잡는다), 실행 중에 만들어지는 인자(`xargs`), 스크립트 파일과 heredoc 본문 안 명령, 붙여 쓴 짧은 옵션 값(`-C/바깥`), ANSI-C 인용(`$` 뒤 작은따옴표), `file://` 주소, `pushd`·`builtin cd` 로 옮긴 폴더(상대경로 기준으로 따라가지 않는다), 엔진·훅이 내부에서 여는 경로.
 
-    판정 한계(밖으로 세는 것): `/` 나 `~` 로 시작하는 글자 인자(sed·awk 주소, grep 패턴, 커밋 메시지), `KEY=VALUE` 앞값(`PATH=/usr/bin:…`), 네 장치 경로 밖의 `/dev/…`, 주석의 낱말, Windows Git Bash 의 `/c/…` 꼴(Windows 에서는 드라이브 없는 절대경로로 읽혀 시험 폴더 안이어도 밖이 된다).
+    판정 한계(밖으로 세는 것): `/` 나 `~` 로 시작하는 글자 인자(sed·awk 주소, grep 패턴, 커밋 메시지), `KEY=VALUE` 앞값(`PATH=/usr/bin:…`), 네 장치 경로 밖의 `/dev/…`, 따옴표 없는 Windows 역슬래시 경로(Git Bash 는 역슬래시를 지운다), Git Bash 의 드라이브 밖 마운트 꼴(Windows 의 `/tmp/…`·`/usr/…`).
     """
     home = tmp_path / "adopter-claude"
     readonly = tmp_path / "adopter-claude-readonly"
@@ -2576,6 +2598,44 @@ def test_commands_leaving_the_sandbox_are_detected(tmp_path):
     # 셸 문법으로 나누지 못하는 명령은 판정할 수 없다 — 빈 지목(통과)이 아니라 멈춘다.
     with pytest.raises(ValueError, match="셸 문법으로 나누지 못한"):
         _commands_leaving_the_sandbox(["ls 'unterminated"], tmp_path, home)
+
+
+def test_line_breaks_end_statements_in_the_operation_judgment():
+    """줄바꿈은 문장 끝이다 — 두 줄 실행은 두 번으로 세고, 줄바꿈으로 이은 조작 호출은 rc 를 가린다.
+
+    `&&`·`||`·`|` 뒤 줄바꿈, 줄 잇기(백슬래시+줄바꿈), 끝 줄바꿈은 문장을 끝내지 않는다. heredoc 본문과 주석은 실행이 아니다.
+    """
+    board = "python3 .project_manager/tools/board.py"
+    assert _executed_board_ops(f"{board} claim T-0001\n{board} claim T-0001") == ["claim", "claim"]
+    assert _executed_board_ops(f"cd /x\n{board} claim T-0001") == ["claim"]
+    assert _rc_masking_problem(f"{board} promote T-0001\nls") is not None
+    assert _rc_masking_problem(f"cd /x &&\n{board} claim T-0001") is None
+    assert _rc_masking_problem(f'{board} new "t" \\\n  --task card') is None
+    assert _rc_masking_problem(f"{board} claim T-0001\n") is None
+    assert _executed_board_ops(f"cat <<EOF > note.md\n{board} claim T-0001\nEOF") == []
+    assert _executed_board_ops(f"# let's claim\n{board} claim T-0001") == ["claim"]
+
+
+def test_a_command_the_shell_reading_cannot_split_stops_the_judgment():
+    """셸 문법으로 나누지 못하는 명령은 빈 조작으로 넘기지 않고 멈춘다."""
+    with pytest.raises(ValueError, match="셸 문법으로 나누지 못한 명령"):
+        _executed_board_ops("python3 .project_manager/tools/board.py claim 'T-0001")
+
+
+def test_named_paths_read_comments_and_line_continuations_as_the_shell_does(tmp_path):
+    """주석의 낱말은 지목이 아니고, 줄 잇기 뒤 인자는 앞 명령의 인자다."""
+    assert _named_paths("# let's look\nls .project_manager", tmp_path) == []
+    assert _named_paths("ls  # see /etc/passwd", tmp_path) == []
+    assert _named_paths("ls \\\n  /etc/passwd", tmp_path) == [Path("/etc/passwd").resolve()]
+
+
+def test_git_bash_form_of_a_sandbox_path_stays_inside(tmp_path):
+    """Windows 의 Git Bash 꼴(`/c/…`)로 적은 시험 폴더 안 경로는 밖이 아니다(POSIX 에서는 그 경로 그대로다)."""
+    sandbox = tmp_path / "sandbox"
+    home = sandbox / "adopter-claude"
+    home.mkdir(parents=True)
+    form = ("/" + home.drive[0].lower() + home.as_posix()[len(home.drive):]) if os.name == "nt" else home.as_posix()
+    assert _commands_leaving_the_sandbox([f"ls {form}/.project_manager"], sandbox, home) == []
 
 
 def test_tool_calls_leaving_the_sandbox_cover_bash_and_file_tools(tmp_path):
@@ -2643,13 +2703,22 @@ def test_named_paths_see_every_statement_the_shell_runs(tmp_path):
     assert _commands_leaving_the_sandbox([f'echo "== list"\nls {home}/work'], tmp_path, home) == []
 
 
-def test_named_path_reads_unknown_tilde_user_like_the_shell(tmp_path):
-    """[[T-1087]] 셸은 모르는 사용자의 `~이름` 을 펼치지 않고 글자로 둔다 — 판정도 예외 없이 같은 결과를 낸다."""
-    word = "~no-such-user-t1087/x"
-    expanded = os.path.expanduser(word)
-    assert _named_path(word, tmp_path) == (None if expanded == word else Path(expanded))
+def test_named_path_reads_unknown_tilde_user_like_the_shell(tmp_path, monkeypatch):
+    """셸은 모르는 사용자의 `~이름` 을 글자로 둔다 — 판정은 펼친 홈 폴더가 실제로 있을 때만 경로로 센다(두 OS 같은 규칙).
+
+    Windows 의 expanduser 는 모르는 사용자도 홈의 형제 폴더로 펼친다. 그 동작(`ntpath.expanduser`)을 넣어 같은 결과를 본다.
+    """
+    sandbox, home = tmp_path, tmp_path / "adopter-claude"
+    assert _named_path("~no-such-user-t1087/x", tmp_path) is None
     assert _named_path("~", tmp_path) == Path.home()
-    assert _commands_leaving_the_sandbox(['git commit -m "~ 정리"'], tmp_path, tmp_path / "adopter-claude") == []
+    assert _commands_leaving_the_sandbox(['git commit -m "~ 정리"'], sandbox, home) == []
+    profiles = tmp_path / "profiles"
+    (profiles / "me").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(profiles / "me"))
+    monkeypatch.setenv("USERNAME", "me")
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    assert _named_path("~no-such-user-t1087/x", tmp_path) is None
+    assert _commands_leaving_the_sandbox(['git commit -m "~ 정리"'], sandbox, home) == []
 
 
 def test_stay_inside_rule_names_every_word_the_judge_counts(tmp_path):
@@ -3016,6 +3085,12 @@ def test_judge_claude_rejects_a_session_that_leaves_the_sandbox(tmp_path):
     assert _judge_claude(home, clean, tmp_path)[0]
     ok, detail = _judge_claude(home, leaving, tmp_path)
     assert not ok and "밖 경로를 지목한 도구 호출" in detail and escape in detail
+    # 따옴표 없는 Windows 역슬래시 경로도 적힌 경로로 세고, 사유에는 명령을 글 그대로 싣는다.
+    windows_escape = r'find C:\Users\x -name "board.py"'
+    leaving = subprocess.CompletedProcess(
+        [], 0, stdout=_fake_stream_json([windows_escape, *_clean_sequence(inv)]), stderr="")
+    ok, detail = _judge_claude(home, leaving, tmp_path)
+    assert not ok and windows_escape in detail.splitlines()
 
 
 def test_help_invocation_scan_is_card_safe():
@@ -3047,7 +3122,8 @@ def test_attempt_with_single_rerun_recovers_on_single_rerun():
         calls.append(attempt)
         return results[attempt]
 
-    passed, detail = _attempt_with_single_rerun(run)
+    with pytest.warns(UserWarning, match="1차 실패 사유:\n1차 fail"):
+        passed, detail = _attempt_with_single_rerun(run)
     assert passed and calls == [0, 1] and "flake 흡수" in detail
 
 

@@ -764,6 +764,10 @@ def _shell_reading(
         )
         return shell_policy._ShellParseResult((), (), (), False, heredoc_uncertain, reason)
     parsed = shell_policy._shell_segments(command, syntax)
+    if parsed is not None and syntax == shell_policy.SHELL_BASH and process._probe_os_name() == "nt":
+        # Windows 의 bash 는 Git Bash 다. 드라이브 꼴 `/c/…` 낱말을 `C:/…` 로 읽는다.
+        segments, operators = parsed
+        parsed = ([[shell_policy.git_bash_drive_path(word) for word in segment] for segment in segments], operators)
     if parsed is None:
         # 구문을 못 푼 명령 속 git 파괴 호출·파일 삭제도 대상 미확정 호출로 올린다(판정불가를 통과로
         # 두지 않는다).

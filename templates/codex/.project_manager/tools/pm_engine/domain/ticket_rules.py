@@ -12,6 +12,8 @@ from typing import Any
 
 from typing import NamedTuple
 
+from pm_engine.domain import markdown_text
+
 
 # 티켓 상태 디렉토리 — 이 튜플이 조회·렌더·집계·원격 race 판정의 단일 진실이다(board.py 안
 # 소비처는 전부 여기를 순회한다). `discarded` = **처분 종결**(병합·폐기): 구현이 끝나서 닫힌
@@ -120,7 +122,10 @@ def _parse_ticket_text(text: str, source: Path | str) -> tuple[dict[str, Any], s
 
     파일 I/O와 파서를 분리해, 쓰기 전 변환 결과도 런타임 소비자와 완전히 같은 문법으로
     검증할 수 있게 한다. `source`는 오류 메시지의 파일 식별자일 뿐 파싱에는 관여하지 않는다.
+    개행 표기(CRLF·CR)는 여기서 LF 로 읽는다. 명세를 바이트로 읽는 자리(위임 준비)와 글로 읽는 자리(board)가
+    같은 판정을 내게 하는 한 곳이다. 파일 바이트는 바꾸지 않는다.
     """
+    text = markdown_text._normalized_newlines(text)
     if not text.startswith("---\n"):
         raise ValueError(f"missing frontmatter: {source}")
     # Split on the FIRST closing '---' after the opener

@@ -9,7 +9,7 @@ import re
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from pm_engine.domain import delegate_errors, markdown_text, review_form, review_verdict, ticket_rules
+from pm_engine.domain import delegate_errors, review_form, review_verdict, ticket_rules
 
 
 # 위임 라운드 없이 PM 이 직접 편집하는 티켓 등급 — 리뷰 라운드가 없으면 종결이 리뷰를 요구하지 않는다.
@@ -1304,8 +1304,7 @@ def review_resolution_input_problem(ticket_text: str, rounds: Sequence) -> str |
         key=lambda item: item.ordinal,
     )
     if not reviews:
-        frontmatter, _body = ticket_rules._parse_ticket_text(
-            markdown_text._normalized_newlines(ticket_text), "<티켓 명세>")
+        frontmatter, _body = ticket_rules._parse_ticket_text(ticket_text, "<티켓 명세>")
         if frontmatter.get("tier") == PM_DIRECT_TIER:
             return None
         return (

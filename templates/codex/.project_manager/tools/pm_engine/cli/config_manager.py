@@ -7,13 +7,15 @@
      주소가 나올 때까지 따라간다(네트워크 없음).
   4. 자료 자리 `<자료 폴더>/project_manager/manager/<판>/` 에 그 판이 이미 있으면 받지 않는다.
   5. 받은 파일은 메모리에 받아 크기와 sha256 이 GitHub API 기록과 같을 때만 자리에 놓는다(`<이름>.partial` → 원자 교체).
-     받기·확인이 실패하면 자리에 아무것도 만들지 않는다(판 폴더 포함).
+     받기·확인이 실패하면 판 폴더와 받다 만 파일을 만들지 않는다(판 잠금 파일은 남는다).
   6. Linux 묶음은 시스템 `tar` 로 푼다(Python 3.11.2 의 `tarfile` 에는 `filter` 인자가 없다).
   7. 창 프로세스를 떼어 띄우고, 기록에 주소 줄이 나오거나 프로세스가 끝나면 곧바로 돌아온다. POSIX 는 새 세션,
      Windows 는 Job Object 밖에 있는 WMI 공급자가 만든다(하네스가 명령을 "닫히면 모두 끝냄" Job 안에서 돌린다).
+  8. 같은 판의 4~7번은 판 폴더 옆 잠금 파일(`<판>.lock`) 안에서 한 실행씩 한다. 함께 부른 실행은 앞 실행이 띄우고
+     주소를 읽을 때까지 기다린 뒤, 자리에 놓인 판을 받지 않고 띄운다.
 
 종료 코드: 0 = 창을 띄움, 1 = 받기·확인·띄우기 실패(`[중단]` 첫 줄), 그 밖 = 관리자의 rc 그대로(3 = 설치하면
-풀리는 부족). 지우는 코드가 없다(옛 판 폴더·풀기 폴더 포함).
+풀리는 부족). 지우는 코드가 없다(옛 판 폴더·풀기 폴더·판 잠금 파일 포함).
 
 엔진은 `manager/` 를 import 하지 않는다(채택자 사본에 없다). 자산 이름과 주소 줄 머리는 여기 상수로 두고,
 제품 시험이 `manager/build.py`·`manager/server.py` 의 값과 같음을 지킨다.
@@ -401,18 +403,24 @@ def launch(program: Path, log_path: Path) -> str:
 
 
 def cmd_manager(home: home_paths.Home, args: argparse.Namespace) -> int:
-    """`manager` — 이 엔진 판의 관리자 앱을 받아(이미 있으면 그대로) 띄우고 결과 한 줄을 낸다."""
+    """`manager` — 이 엔진 판의 관리자 앱을 받아(이미 있으면 그대로) 띄우고 결과 한 줄을 낸다.
+
+    같은 판의 받을지 판정·받기·풀기·띄우기·주소 읽기는 판 폴더 옆 잠금 파일(`<판>.lock`) 안에서 한 실행씩 한다.
+    함께 부른 실행은 앞 실행이 띄우고 주소를 읽을 때까지 기다린 뒤, 자리에 놓인 판을 받지 않고 띄운다.
+    """
     system, machine = platform.system(), platform.machine()
     tag = pm_engine.ENGINE_REV
     try:
         name = asset_name(system, machine)
-        tag_dir = data_root(system) / tag
-        if not (tag_dir / (LINUX_TOP if system == "Linux" else name)).exists():
-            owner, repo = release_repo(home)
-            download(owner, repo, tag, name, tag_dir / name)
-        program = prepare(system, tag_dir, name)
-        log_path = tag_dir / LOG_NAME
-        address = launch(program, log_path)
+        root = data_root(system)
+        tag_dir = root / tag
+        with fs.exclusive_file_lock(root / f"{tag}.lock"):
+            if not (tag_dir / (LINUX_TOP if system == "Linux" else name)).exists():
+                owner, repo = release_repo(home)
+                download(owner, repo, tag, name, tag_dir / name)
+            program = prepare(system, tag_dir, name)
+            log_path = tag_dir / LOG_NAME
+            address = launch(program, log_path)
     except Stop as stop:
         print("\n".join(stop.lines))
         return stop.rc

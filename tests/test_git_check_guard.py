@@ -123,7 +123,9 @@ def _shell_slot_path(home: Path, slot: Path, notation: str) -> str:
 
 
 def _seed_pm_home_state(home: Path) -> None:
-    """PM 홈 정체(실 board)를 만드는 최소 상태 — done ticket + status.md."""
+    """PM 홈 정체를 만드는 최소 상태 — 저장소 등록부(areas.md) + done ticket + status.md."""
+    (home / ".project_manager").mkdir(parents=True, exist_ok=True)
+    (home / ".project_manager" / "areas.md").write_text("# Area Registry\n", encoding="utf-8")
     ticket = home / ".project_manager" / "wiki" / "tickets" / "done" / "T-0001-x.md"
     ticket.parent.mkdir(parents=True)
     ticket.write_text("---\nid: T-0001\n---\n", encoding="utf-8")
@@ -281,6 +283,62 @@ def test_engine_guard_denies_worktree_board_mutation(topology):
         str(slot), ["python3", str(home_script), "complete", "T-0001"],
     )
     assert pm_owned["verdict"] == "ok"
+
+
+def test_engine_guard_denies_board_mutation_from_slot_that_carries_committed_tickets(topology):
+    """작업 폴더가 커밋된 티켓·등록부를 품어도(홈 자기 저장소의 슬롯) 그 사본의 board mutation 은 deny 다."""
+    home, slot = topology
+    _seed_engine_copy(home, "v-old")
+    _seed_engine_copy(slot, "v-new")
+    _seed_pm_home_state(slot)
+    got = engine_guard.judge_engine_invocation(
+        str(slot), ["python3", ".project_manager/tools/board.py", "new", "x", "--task", "t1"],
+    )
+    assert (got["verdict"], got["cwd_identity"]) == ("deny", "slot"), got
+
+
+def test_fresh_home_without_tickets_still_guards_slots_and_shared_repositories(topology):
+    """티켓이 아직 없는 새 PM 홈도 PM 홈이다(판정 사실은 저장소 등록부) — 슬롯·공유 저장소 지우기를 막는다."""
+    home, slot = topology
+    (home / ".project_manager" / "wiki" / "tickets" / "done" / "T-0001-x.md").unlink()
+    for command, action in (("rm -rf .repos", _ACTION_ASK_WITH_GRANT), (f"rm -rf {slot}", _ACTION_SLOT_REMOVE)):
+        got = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", str(home), command,
+                                                grants=True, shell="bash", main_thread=True)
+        assert got["verdict"] == "deny", (command, got)
+        assert got["reason"].splitlines()[:2] == [_STOP_LINE, action], (command, got)
+
+
+def _git_bash_slot_path(home: Path, slot: Path, monkeypatch) -> str:
+    """같은 slot 을 Git Bash(MSYS) 꼴 `/c/…` 로 반환한다.
+
+    Windows 에서는 실제 절대경로의 드라이브를 `/c` 꼴로 바꾼다. POSIX CI 에서는 OS 판정 주입 지점
+    (`process._probe_os_name`)을 Windows 로 두고, `C:/Users/x/slot` 상대 alias 를 실제 slot symlink 로 이어
+    판정부까지 통과시킨다.
+    """
+    if os.name == "nt":
+        return "/" + slot.drive[0].lower() + slot.as_posix()[len(slot.drive):]
+    alias = home / "C:" / "Users" / "x" / "slot"
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.symlink_to(slot, target_is_directory=True)
+    monkeypatch.setattr(process, "_probe_os_name", lambda: "nt")
+    return "/c/Users/x/slot"
+
+
+def test_git_bash_drive_form_names_the_same_slot(topology, monkeypatch):
+    """Windows 의 bash(Git Bash) 가 쓰는 `/c/…` 꼴도 같은 slot 이다 — `git -C` 대상이 slot 정체로 읽힌다."""
+    home, slot = topology
+    form = _git_bash_slot_path(home, slot, monkeypatch)
+    got = cli_hooks.judge_git_check_command(cli_hooks.adapter_home(home), "S", str(home),
+                                            f"git -C {form} add -- tests/shared.txt", shell="bash", main_thread=True)
+    assert (got["verdict"], got["cwd_identity"]) == ("ok", "slot"), got
+
+
+def test_git_bash_drive_path_rewrites_only_drive_words():
+    """드라이브 꼴만 바꾼다 — `/c`·`/c/…` 는 `C:/…`, 그 밖(`/tmp/…`·`/cc/…`·상대경로)은 그대로."""
+    assert shell_policy.git_bash_drive_path("/c/Users/x") == "C:/Users/x"
+    assert shell_policy.git_bash_drive_path("/D") == "D:/"
+    assert [shell_policy.git_bash_drive_path(word) for word in ("/tmp/x", "/cc/x", "c/x", "-C")] == [
+        "/tmp/x", "/cc/x", "c/x", "-C"]
 
 
 def test_relative_engine_call_warns_on_same_rev_different_bytes(topology):

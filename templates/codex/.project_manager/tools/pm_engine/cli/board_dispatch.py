@@ -28,9 +28,9 @@ def _print_read_target_repo(home, *, subcommand: str, pm_home: Path | None=None)
     """읽기 조회가 실제로 측정하는 대상 저장소와 역할을 stdout 첫 줄에 표시한다.
 
     대상 저장소는 도구가 이미 사용하는 ``REPO`` 그대로다. 역할은 소유 PM 홈 유도가 다른 홈의
-    worktree라고 확인한 경우만 ``worktree``로, 실 board 소유가 확인된 경우만 ``PM 홈``
-    으로 표기한다. 어느 양성 증거도 없으면 역할을 단언하지 않는다. PM 홈으로 대체했으면 같은
-    첫 줄에 실제 PM 입력 저장소와 read leaf별 입력 목록을 함께 표시한다.
+    worktree라고 확인한 경우 ``worktree``로, 대상 저장소가 자기 소유이고 저장소 등록부(areas.md)를 가진
+    경우 ``PM 홈``으로 표기한다(티켓이 아직 없는 새 홈 포함). 어느 사실도 없으면 역할을 단언하지 않는다.
+    PM 홈으로 대체했으면 같은 첫 줄에 실제 PM 입력 저장소와 read leaf별 입력 목록을 함께 표시한다.
 
     해소 실패는 이 줄의 입력이 아니다 — 실패한 실행은 dispatch 에 들어오지 못하고
     ``main()`` 이 `[중단] …` 으로 번역한다. 실패 사실로 ``worktree`` 라는 양성 역할을
@@ -39,7 +39,7 @@ def _print_read_target_repo(home, *, subcommand: str, pm_home: Path | None=None)
     target_repo = home.root
     if pm_home is not None:
         role = 'worktree'
-    elif pm_paths._has_real_board(target_repo / '.project_manager'):
+    elif pm_paths._has_area_registry(target_repo):
         role = 'PM 홈'
     else:
         role = '역할 미상'
