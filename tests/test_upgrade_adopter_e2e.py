@@ -1713,3 +1713,50 @@ def test_update_dry_run_keeps_rc_0_when_the_reader_closes_after_the_first_line(t
     assert rc == 0, err.decode("utf-8", "replace")
     for word in (b"Traceback", b"BrokenPipeError", b"Exception ignored"):
         assert word not in err
+
+
+def _git_no_global_config(dest: Path, *argv: str) -> subprocess.CompletedProcess:
+    """전역 git 설정(전역 무시 파일 포함)을 읽지 않는 git — 그 PC 의 전역 무시 줄이 결과를 가리지 않게."""
+    empty = dest.parent / "git-global-empty"
+    if not empty.exists():
+        empty.write_text("", encoding="utf-8")
+    xdg = dest.parent / "xdg-empty"
+    xdg.mkdir(exist_ok=True)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(empty), "XDG_CONFIG_HOME": str(xdg),
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    completed = subprocess.run(["git", "-C", str(dest), *argv], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", env=env)
+    assert completed.returncode == 0, f"git {' '.join(argv)}\n{completed.stderr}"
+    return completed
+
+
+def test_pinned_v190_home_without_the_root_ignore_line_hides_pc_settings_after_one_update(
+        tmp_path, t0927_upstream):
+    """루트 `.gitignore` 에서 `.claude/settings.local.json` 줄을 지운 v1.9.0 홈을 갱신하면 같은 실행이 PC 전용 파일과
+    그 무시 파일을 함께 놓는다 — `git add -A` 가 PC 전용 파일을 싣지 않고, 다음 갱신은 바꾸는 것이 없다."""
+    source = _pinned_source(tmp_path, _PINNED_V190_COMMIT)
+    dest = tmp_path / "v190-claude"
+    _install_pinned_copy(source, dest, "claude", str(t0927_upstream))
+    root_ignore = dest / ".gitignore"
+    kept = [line for line in root_ignore.read_text(encoding="utf-8").splitlines(keepends=True)
+            if "settings.local.json" not in line]
+    root_ignore.write_text("".join(kept), encoding="utf-8")
+    _git_no_global_config(dest, "add", "-A")
+    _git_no_global_config(dest, "commit", "-q", "-m", "v1.9.0 home without the local settings line")
+
+    run1 = _t0927_direct_update(dest)
+
+    assert run1.returncode == 0, f"RUN1\n{run1.stdout}\n{run1.stderr}"
+    assert (dest / ".claude" / "settings.local.json").is_file()
+    status = _git_no_global_config(dest, "status", "--porcelain", "--untracked-files=all").stdout
+    assert ".claude/settings.local.json" not in status, status
+    _git_no_global_config(dest, "add", "-A")
+    _git_no_global_config(dest, "commit", "-q", "-m", "after update")
+    assert _git_no_global_config(dest, "ls-files", ".claude/settings.local.json").stdout == ""
+
+    run2 = _t0927_direct_update(dest)
+
+    assert run2.returncode == 0, f"RUN2\n{run2.stdout}\n{run2.stderr}"
+    assert "최신 — 변경 없음." in run2.stdout, run2.stdout
+    assert _git_no_global_config(dest, "status", "--porcelain", "--untracked-files=all").stdout == ""

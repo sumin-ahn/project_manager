@@ -1,0 +1,4 @@
+# 엔진이 PC 마다 다른 값(하네스 사용 한도)을 쓰는 PC 전용 설정 파일(Claude Code 가 settings.json 위에 겹쳐 읽는다)과
+# 훅 스크립트가 만드는 Python 바이트코드. git 으로 공유하지 않는다.
+/settings.local.json
+/__pycache__/

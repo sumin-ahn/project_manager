@@ -408,7 +408,7 @@ def _entry_doc_backup(dest_root: Path, rel: str, backup_root: Path) -> None:
     src = Path(dest_root) / rel
     if not src.is_file():
         return
-    install_files.ensure_backup_dir_ignored(dest_root)
+    install_files.ensure_dir_ignored(dest_root, _ENTRY_DOC_BACKUP_DIR)
     dst = Path(backup_root) / rel
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)

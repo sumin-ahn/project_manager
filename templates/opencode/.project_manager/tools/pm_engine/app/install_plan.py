@@ -178,7 +178,7 @@ def instance_owned_existing(
     """재설치(`pm-import --into`·`pm-config add-harness`)가 그대로 두는 기존 파일과, 그중 출하본이 들어 있지 않은 것.
 
     재설치가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(pm-update 가 덮는 것)뿐이다. 그 밖의
-    출하 파일(wiki 의 상태 문서, 진입 문서, 하네스 설정, 루트 forwarder, `hooks/README.md`, 루트 `.gitignore`)은
+    출하 파일(wiki 의 상태 문서, 진입 문서, 하네스 설정, 루트 forwarder, `hooks/README.md`)은
     이 홈의 것이라 없을 때만 깐다. 소유 판정은 선택 트리 engine.manifest 들의 합집합이다(설치가 쓰는
     manifest 와 같다). 첫째 집합을 ``plan_copy(skip_existing_relpaths=…)`` 로 넘기면 계획에 들어가지 않는다.
 

@@ -3,7 +3,7 @@
 # 로컬(board.md·pm_state·local.conf·.local) — pm_update 가 절대 건드리지 않음.
 # 한 줄 = 한 경로(파일/디렉토리), repo 루트 기준. '#' 주석. 디렉토리는 재귀 동기화.
 #
-# ⚠️ 커스터마이즈 가능한 엔진 문서 중 CLAUDE.md·README 스캐폴드·루트 .gitignore 는
+# ⚠️ 커스터마이즈 가능한 엔진 문서 중 CLAUDE.md·README 스캐폴드는
 #    여기서 제외 — 덮어쓰면 채택자 커스터마이즈 손실. pm_role.md·pm_playbook.md 는
 #    포함(아래) — 프로젝트별 칸은 *.local.md / local.conf 오버레이로 분리.
 #    pm_playbook 누적 학습/도메인 사례는 pm_playbook.local.md 로 분리(manifest 밖·인스턴스 자산).
@@ -172,6 +172,9 @@
 .claude/ctx_statusline.sh  @source=templates/claude_code/.claude/ctx_statusline.sh
 .claude/pm_orch_claude.py  @source=templates/claude_code/.claude/pm_orch_claude.py
 .claude/delegate_channel_guard_hook.sh  @source=templates/claude_code/.claude/delegate_channel_guard_hook.sh
+# Claude Code PC 전용 설정 파일(`.claude/settings.local.json`)과 훅 바이트코드의 무시 규칙 — 엔진이 하네스 사용 한도처럼
+#   PC 마다 다른 값을 그 파일에 쓴다(추적 파일 `.claude/settings.json` 에 쓰지 않는다).
+.claude/.gitignore  @source=templates/claude_code/.claude/.gitignore
 
 # ── manifest 자기전파 (self-prop) ──────────────────
 # 매니페스트 자신을 전파해 신 엔트리(위 hook/driver)가 기존 채택자에 도달한다(frozen 근절의 전제).

@@ -6,6 +6,7 @@ from pathlib import Path
 from pm_engine.domain import install_rules
 from pm_engine.infra import fs
 from pm_engine.infra import install_source
+from pm_engine.infra import native_agent_card
 from typing import NamedTuple
 from typing import NoReturn
 import os
@@ -55,7 +56,9 @@ class CopyAction:
         # 3분기: 신규([copy]) · 충돌 git-safe(백업 생략 [copy · git-safe]) ·
         #   충돌 비-safe([backup+copy] → 중앙 디렉토리 상대경로 `.pm_import_backups/<DATE>/<rel>`).
         if self.backup is not None:
-            tail = self.backup.as_posix()
+            # 같은 날 같은 경로의 백업이 이미 있으면 `run()` 은 순번 자리(`.1`…)에 쓴다 — 쓰기와 같은 함수로
+            #   그 자리를 골라 보인다.
+            tail = _free_backup_path(self.backup).as_posix()
             idx = tail.find(self.backup_dir_name)
             shown = tail[idx:] if idx != -1 else self.backup.name
             return f"  [backup+copy] {rel}  (→ {shown}){lite_note}"
@@ -104,7 +107,7 @@ class CopyAction:
         #   소스 쪽 오류는 쓰기 단계가 별도로 가른다(진짜 누락은 그대로 올린다).
         try:
             if self.backup is not None and dst_existed:
-                ensure_backup_dir_ignored(self.dest_root, root_identity=root_identity)
+                ensure_dir_ignored(self.dest_root, install_rules.BACKUP_DIR_NAME, root_identity=root_identity)
             if dst_existed and not dst_is_symlink:
                 # **기존 일반 파일: fd 하나로 백업 읽기와 덮어쓰기를 모두 한다.** 옛 흐름은 백업과
                 #   쓰기가 각각 leaf 를 다시 열어, 그 사이 같은 자리가 다른 파일로 바뀌면 백업 없는
@@ -193,15 +196,15 @@ class UnsafeDestPathError(RuntimeError):
     (`add_harness_cli`)가 이 타입만 골라 친화 메시지 + rc 1 로 번역한다(traceback 0)."""
 
 
-BACKUP_DIR_IGNORE_TEXT = "*\n"
+DIR_IGNORE_TEXT = "*\n"
 
 
-def ensure_backup_dir_ignored(dest_root: Path, *, root_identity: tuple | None = None) -> None:
-    """백업 폴더 안 `.gitignore`(내용 `*`)를 없을 때만 만든다.
+def ensure_dir_ignored(dest_root: Path, dirname: str, *, root_identity: tuple | None = None) -> None:
+    """엔진이 만드는 홈 루트 폴더(`dirname`) 안 `.gitignore`(내용 `*`)를 없을 때만 만든다.
 
-    백업을 쓰는 지점이 백업 쓰기 직전에 부른다. 이미 그 자리에 무엇이 있으면 덮지 않고,
-    경로 안전 오류는 호출 지점의 기존 예외 경계가 백업 쓰기 실패와 같게 처리한다."""
-    rel = Path(install_rules.BACKUP_DIR_NAME) / ".gitignore"
+    백업 폴더·bare 저장소 폴더·작업 폴더에 처음 쓰는 지점이 쓰기 직전에 부른다. 이미 그 자리에 무엇이
+    있으면 덮지 않고, 경로 안전 오류는 호출 지점의 기존 예외 경계가 그 폴더 쓰기 실패와 같게 처리한다."""
+    rel = Path(dirname) / ".gitignore"
     try:
         fd = _open_dest_relative_nofollow(
             dest_root, rel, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644,
@@ -209,9 +212,22 @@ def ensure_backup_dir_ignored(dest_root: Path, *, root_identity: tuple | None = 
     except FileExistsError:
         return
     try:
-        os.write(fd, BACKUP_DIR_IGNORE_TEXT.encode("utf-8"))
+        os.write(fd, DIR_IGNORE_TEXT.encode("utf-8"))
     finally:
         os.close(fd)
+
+
+def ensure_pool_dir_ignored(dest_root: Path, dirname: str) -> None:
+    """bare 저장소 폴더·작업 폴더(`dirname`)가 홈 안의 실제 폴더면 그 안에 `.gitignore`(`*`)를 둔다(`ensure_dir_ignored`).
+
+    링크 폴더(심볼릭 링크, Windows 디렉터리 정션 같은 재분석 지점)면 아무것도 하지 않는다 — git 은 링크 너머의
+    무시 파일을 읽지 않고, 링크 너머는 홈 밖일 수 있다. 정션은 `is_symlink()` 가 거짓이라 `lstat` 속성으로 본다."""
+    try:
+        metadata = os.lstat(Path(dest_root) / dirname)
+    except FileNotFoundError:
+        metadata = None
+    if metadata is None or not native_agent_card._metadata_is_linklike(metadata):
+        ensure_dir_ignored(dest_root, dirname)
 
 
 def _free_backup_path(backup: Path) -> Path:
@@ -1222,6 +1238,7 @@ class InplaceBackupOutcome(NamedTuple):
     backed_up: list[str]
     refused: list[str]   # 계획 뒤 경로를 안전하게 열 수 없음(교체 의심).
     vanished: list[str]  # 선검사 뒤 대상이 사라짐(삭제 경쟁).
+    written: list[str]   # backed_up 과 같은 순서의 실제 백업 경로(dest 기준·순번 자리 포함).
 
 
 def _backup_before_inplace_edit(
@@ -1231,7 +1248,7 @@ def _backup_before_inplace_edit(
     """복사 대상이 아닌 기존 파일을 **변경 직전에** 중앙 백업한다.
 
     `CopyAction` 백업 규칙과 같은 방식: git 추적&미변경(git_safe)은 git 이 복원 가능하므로 생략하고,
-    그 밖은 `backup_root/<relpath>`(경로 점유 시 `_free_backup_path` 순번). backup_root=None 이면
+    그 밖은 `backup_root/<relpath>`(경로 점유 시 `_free_backup_path` 순번, 실제 자리는 `written`). backup_root=None 이면
     백업 위치가 없어 무동작. 계획 시점의 symlink 는 `_shared_notation_rerender_plan` 이 이미
     거부했고, **계획 뒤 교체·삭제**는 여기서 각각의 목록으로 돌려준다 — 호출부가 재렌더 대상에서
     빼고 loud 하게 알린다(백업 못 하는 파일은 고치지 않는다).
@@ -1239,10 +1256,11 @@ def _backup_before_inplace_edit(
     삭제 경쟁(`FileNotFoundError`)을 예외로 흘리지 않는 이유: 이 시점엔 복사·manifest 변경이 이미
     끝나 있어 예외가 곧 **부분 적용 잔존**이다. 렌더 쓰기의 같은 경쟁 처리와 같은 방식으로 처리한다."""
     if backup_root is None:
-        return InplaceBackupOutcome([], [], [])
+        return InplaceBackupOutcome([], [], [], [])
     done: list[str] = []
     refused: list[str] = []
     vanished: list[str] = []
+    written: list[str] = []
     for rel in relpaths:
         # 이 목록은 계획이 **실재를 확인한** 대상이라, 부재·모양 변화는 계획 뒤 사고다 — 조용한
         #   skip 대신 사유별 목록에 실어 호출부가 재렌더에서 빼고 loud 로 알리게 한다.
@@ -1256,8 +1274,8 @@ def _backup_before_inplace_edit(
         if git_safe is not None and rel.as_posix() in git_safe:
             continue  # git 이 복원 가능 — 백업 생략(plan_copy git-safe skip 과 같은 방식).
         try:
-            ensure_backup_dir_ignored(dest_root, root_identity=root_identity)
-            _backup_to_central_dir_nofollow(
+            ensure_dir_ignored(dest_root, install_rules.BACKUP_DIR_NAME, root_identity=root_identity)
+            target = _backup_to_central_dir_nofollow(
                 dest_root, rel, backup_root, root_identity=root_identity)
         except UnsafeDestPathError:
             refused.append(rel.as_posix())
@@ -1266,4 +1284,5 @@ def _backup_before_inplace_edit(
             vanished.append(rel.as_posix())
             continue
         done.append(rel.as_posix())
-    return InplaceBackupOutcome(done, refused, vanished)
+        written.append(target.relative_to(Path(dest_root)).as_posix())
+    return InplaceBackupOutcome(done, refused, vanished, written)

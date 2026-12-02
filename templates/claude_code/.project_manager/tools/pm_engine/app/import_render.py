@@ -208,7 +208,7 @@ def render_managed_files(
         return 0
     # subs 는 `{{KEY}}`→value — adapter_render는 bare KEY 를 기대하므로 변환.
     # 렌더 값은 갱신과 같은 함수로 이 홈 local.conf 에서 만든다(위임 모델·추론·하네스, opencode 모델). 이번 설치의
-    #   치환 값(이름·인터프리터·날짜)이 그 위에 온다. 빈 값 키는 갱신과 같이 렌더에 넘겨 원인 글과 함께 멈춘다
+    #   치환 값(이름·한 줄 설명·날짜)이 그 위에 온다. 빈 값 키는 갱신과 같이 렌더에 넘겨 원인 글과 함께 멈춘다
     #   (키가 아예 없으면 TODO 줄로 그린다).
     conf_operational, empty_keys = update_render._operational_from_local_conf(conf)
     operational = {

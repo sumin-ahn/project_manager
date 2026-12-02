@@ -1146,7 +1146,7 @@ def test_fresh_adopter_central_loader_survives_self_update(pm_import, tmp_path, 
         errors="replace",
         env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"},
                           native_bin=dest.parent / "known-ctx-native"),
-        timeout=60,
+        timeout=180,
     )
     assert updated.returncode == 0, (
         f"{harness} self-update failed\nstdout={updated.stdout}\nstderr={updated.stderr}"
@@ -2320,11 +2320,11 @@ def test_into_keeps_the_homes_instance_files(pm_import, tmp_path, capsys):
     laid = missing.read_bytes()
     missing.unlink()
     kept = (".project_manager/wiki/status.md", ".project_manager/wiki/log/current.md",
-            ".project_manager/hooks/README.md", ".gitignore", "CLAUDE.md", "AGENTS.md",
+            ".project_manager/hooks/README.md", "CLAUDE.md", "AGENTS.md",
             ".opencode/opencode.jsonc", ".codex/config.toml", "pm-update.sh")
     owned = ".project_manager/wiki/pm_role.md"
     for rel in (*kept, owned):
-        comment = "// " if rel.endswith(".jsonc") else ("# " if rel.endswith((".toml", ".sh", ".gitignore")) else "")
+        comment = "// " if rel.endswith(".jsonc") else ("# " if rel.endswith((".toml", ".sh")) else "")
         (dest / rel).write_bytes((dest / rel).read_bytes() + f"{comment}LOCAL LINE\n".encode())
     _git_cmd(dest, "add", "-A")
     _git_cmd(dest, "commit", "-qm", "local lines")

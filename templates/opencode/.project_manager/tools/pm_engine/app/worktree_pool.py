@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 
 from pm_engine.domain import verify_rules, worktree_records
-from pm_engine.infra import branch_store, clock, fs, lease_store, pm_paths, pool_store, slot_snapshot, sparse_checkout, worktree_git, worktree_paths
+from pm_engine.infra import branch_store, clock, fs, install_files, lease_store, pm_paths, pool_store, slot_snapshot, sparse_checkout, worktree_git, worktree_paths
 from pm_engine.app import branch_checkout
 
 
@@ -466,6 +466,7 @@ def create_slot(home,
             # 브랜치(main 등)를 두 worktree 가 점유 못 하는 git 제약을 피하고, 슬롯이 브랜치를 만들지
             # 않으므로 제거 뒤 남는 슬롯 이름 브랜치·`branch.*` 설정이 없다. 작업 브랜치는
             # `pm-config task branch`·`switch` 가 만든다(그 전의 커밋은 pre-commit 훅이 거부).
+            install_files.ensure_pool_dir_ignored(home.root, pm_paths.work_dir(home).name)
             add_argv = ["worktree", "add", "--detach", str(path), ref]
             if folders is not None:
                 add_argv.insert(2, "--no-checkout")

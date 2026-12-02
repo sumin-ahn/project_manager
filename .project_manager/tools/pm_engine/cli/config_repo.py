@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 from pm_engine.domain import areas_rules
-from pm_engine.infra import areas_store, console, fs, lease_store, pm_paths
+from pm_engine.infra import areas_store, console, fs, install_files, lease_store, pm_paths
 from pm_engine.app import repo_protection
 from pm_engine.infra import git, protected_hooks
 from pm_engine.infra import worktree_git
@@ -526,6 +526,12 @@ def cmd_repo_add(
     #     위임 run-dir 규칙을 멱등으로 박는다. refspec/tracking 보정과 같은 자리
     #     (already_registered early-return 이전)라 기존 풀도 다음 `repo add` 에 규칙을 얻는다.
     _ensure_bare_ticket_copy_exclude(bare_path)
+    # 1e) bare 폴더(`.repos/`)를 git 이 무시하게 폴더 안 `.gitignore`(`*`)를 둔다 — 루트 `.gitignore` 에 기대지 않는다.
+    try:
+        install_files.ensure_pool_dir_ignored(home.root, pm_paths.repos_dir(home).name)
+    except install_files.UnsafeDestPathError as exc:
+        print(f"[중단] repo {name!r} 등록 실패: {exc}", file=sys.stderr)
+        return 1
 
     # 2) 이미 등록돼 있으면 base 재해소/등록을 건너뛴다(append-only·중복 등록 금지). base 는
     #    첫 등록 때 박힌 값 그대로(clone 만 실패했던 재시도 경로는 위 clone 으로 복구됨).

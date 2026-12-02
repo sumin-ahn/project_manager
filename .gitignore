@@ -1,5 +1,5 @@
 # 모노레포 루트 ignore (인스턴스 소유 · D10).
-# 템플릿(templates/<target>/.gitignore)·엔진(.project_manager/.gitignore) 규칙은 각자.
+# 템플릿(templates/claude_code/.claude/.gitignore)·엔진(.project_manager/.gitignore) 규칙은 각자.
 
 __pycache__/
 *.py[cod]

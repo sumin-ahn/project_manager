@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from pm_engine.app import areas_registry
 from pm_engine.app import board_sync
 from pm_engine.domain import areas_rules
 from pm_engine.domain import conf_schema
+from pm_engine.domain import install_rules
 from pm_engine.domain import manifest_rules, worktree_records
 from pm_engine.domain import render_rules
 from pm_engine.domain import verify_rules
@@ -28,6 +30,10 @@ from pm_engine.infra import pm_paths
 from pm_engine.infra import pool_store
 from pm_engine.infra import pre_push_hook
 from pm_engine.infra import worktree_git
+from pm_engine.infra import install_files
+from pm_engine.infra import install_git
+from pm_engine.infra import install_source
+from pm_engine.infra import manifest_store
 
 
 def fill_self_repo_row(effective_dest: Path, *, write: bool) -> None:
@@ -656,6 +662,49 @@ def _pending_agent_card_relpaths(changes) -> list[str]:
             relpaths.extend(f"{parts[0]}/agents/{name}"
                             for name in native_agent_card.agent_card_names(Path(source)))
     return relpaths
+
+
+def back_up_newly_owned(effective_dest: Path, changes) -> bool:
+    """이번 갱신이 처음 소유하는 자리(이 홈 engine.manifest 에 아직 없는 경로)에 있던 파일을 덮기 전에 백업한다.
+
+    설치·하네스 추가가 기존 파일을 덮을 때와 같은 규칙이다: git 이 추적하고 바뀌지 않은 파일은 git 이 되돌릴 수
+    있어 건너뛰고, 그 밖은 `.pm_import_backups/<날짜>/<경로>`(같은 날 그 자리가 있으면 순번 자리)에 두고 실제 자리를 보인다. 이미 소유한 경로의 덮어쓰기는 그대로다.
+    백업하지 못한 파일이 있으면 아무것도 덮지 않고 False 다."""
+    dest = Path(effective_dest)
+    # 소유 판정은 갱신 계획과 같은 함수다(board 분리 홈의 틀 자리 옮김, 가장 구체적 항목).
+    home_manifest = install_source._pm_update_read_manifest(dest / ".project_manager" / "engine.manifest")
+    relpaths = [Path(str(rel)) for rel, _source, _dst, kind in changes
+                if kind == "update" and manifest_store._manifest_owner_index(home_manifest, str(rel), dest) is None]
+    if not relpaths:
+        return True
+    day = datetime.date.today().isoformat()
+    outcome = install_files._backup_before_inplace_edit(
+        dest, relpaths, dest / install_rules.BACKUP_DIR_NAME / day, install_git.git_safe_relpaths(dest))
+    for rel, written in zip(outcome.backed_up, outcome.written):
+        print(f"  백업: {rel} → {written}")
+    if outcome.refused or outcome.vanished:
+        print("[중단] 엔진이 처음 소유하는 자리의 파일을 백업하지 못해 덮지 않는다: "
+              f"{', '.join(outcome.refused + outcome.vanished)}", file=sys.stderr)
+        return False
+    return True
+
+
+def ignore_pool_dirs(effective_dest: Path) -> bool:
+    """이미 있는 bare 저장소 폴더(`.repos/`)와 작업 폴더(`work/`)에 폴더 안 `.gitignore`(`*`)를 둔다(없을 때만·멱등).
+
+    두 폴더를 만드는 `repo add`·`worktree add` 가 같은 파일을 두므로 이 단계는 그 파일이 생기기 전에 만든 폴더의
+    한 번의 이관이다. 출력하지 않는다(그 파일은 자기 자신도 무시해 git status 에 나오지 않는다). 그 자리가 안전하지
+    않으면(홈 밖을 가리키는 링크 등) `[중단]` 한 줄을 내고 False 다."""
+    dest = Path(effective_dest)
+    home = pm_paths.home_at(dest)
+    for folder in (pm_paths.repos_dir(home), pm_paths.work_dir(home)):
+        if folder.is_dir():
+            try:
+                install_files.ensure_pool_dir_ignored(dest, folder.name)
+            except install_files.UnsafeDestPathError as exc:
+                print(f"[중단] 갱신을 마치지 못했습니다: {exc} 고친 뒤 pm-update 를 다시 실행하십시오.", file=sys.stderr)
+                return False
+    return True
 
 
 def record_missing_install_receipt(effective_dest: Path, harnesses, *, write: bool) -> bool:
