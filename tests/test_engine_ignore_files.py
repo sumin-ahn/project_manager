@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import py_compile
 import stat
 import types
 import re
@@ -121,22 +122,64 @@ def test_into_install_keeps_the_projects_gitignore_and_hides_pc_settings(tmp_pat
     assert _status(tmp_path, project) == ""
 
 
-def test_into_install_prints_no_keep_line_for_the_projects_gitignore(tmp_path, committed_source):
-    """자기 `.gitignore` 가 있는 저장소에 `--into` 로 깔면 그 파일을 두고 간다는 `[keep]` 줄도, 출하본 내용이 없다는
-    안내도 나오지 않는다 — 설치는 루트 `.gitignore` 를 출하하지 않는다."""
+def _install_in_process(tmp_path: Path, monkeypatch, source: Path, *argv: str) -> int:
+    """같은 프로세스에서 설치한다 — 모델 한도 조회와 opencode 모델 목록 조회를 고정 값으로 바꿔 PATH 의 하네스 실행
+    파일(가짜·실제)을 실행하지 않는다. git 은 전역 설정을 읽지 않는다."""
+    from _manager_home import install_known_ctx_io
+    from pm_engine.app import import_fill
+    from pm_engine.cli import import_cmd
+    from pm_engine.infra import pm_paths
+    for key, value in _git_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    install_known_ctx_io(monkeypatch)
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (True, [SHIPPED_MODEL]))
+    return import_cmd.main(pm_paths.home_at(REPO), [*argv, "--fill", "manual", "--from", str(source)])
+
+
+def test_into_install_keeps_the_projects_gitignore_out_of_the_kept_notice(tmp_path, committed_source, monkeypatch,
+                                                                          capsys):
+    """자기 `.gitignore`·`CLAUDE.md` 가 있는 저장소에 `--into` 로 깔면 둘 다 그대로 두고 `[keep]` 줄로 보인다. 끝 안내는
+    출하본의 PM 지침이 들어 있지 않은 `CLAUDE.md` 만 세고, 출하본에 PM 규칙이 없는 시작 파일 `.gitignore` 는 세지 않는다."""
     project = tmp_path / "project"
     project.mkdir()
     (project / ".gitignore").write_text(USER_IGNORE, encoding="utf-8")
+    (project / "CLAUDE.md").write_text("# My project\n", encoding="utf-8")
     _git(tmp_path, project, "init", "-q")
     _commit_all(tmp_path, project, "existing project")
 
-    run = _engine(tmp_path, tmp_path, str(TOOLS / "pm_import.py"), "--into", str(project), "--harness", "claude",
-                  "--fill", "manual", "--from", str(committed_source))
+    rc = _install_in_process(tmp_path, monkeypatch, committed_source, "--into", str(project), "--harness", "claude")
 
-    assert run.returncode == 0, run.stdout + run.stderr
-    output = run.stdout + run.stderr
-    assert "[keep] .gitignore" not in output, output
-    assert "(.gitignore)" not in output, output
+    output = capsys.readouterr().out
+    assert rc == 0, output
+    assert (project / ".gitignore").read_text(encoding="utf-8") == USER_IGNORE
+    lines = output.splitlines()
+    assert "  [keep] .gitignore" in lines and "  [keep] CLAUDE.md" in lines, output
+    notice = [line for line in lines if line.startswith("⚠️  그대로 두는 파일 ")]
+    assert len(notice) == 1 and notice[0].startswith("⚠️  그대로 두는 파일 1개(CLAUDE.md)는 "), notice
+
+
+def test_new_home_hides_python_bytecode_in_code_folders(tmp_path, committed_source, monkeypatch):
+    """새로 깐 홈과 그 홈 저장소의 작업 폴더에서 엔진 폴더 밖에 생긴 파이썬 바이트코드(`__pycache__/` 아래 파일, 소스 옆
+    `*.pyc`)는 설치가 깐 루트 `.gitignore` 의 시작 줄이 가린다. 작업 폴더는 같은 저장소의 worktree 라 같은 파일을 쓴다."""
+    home = tmp_path / "home"
+    assert _install_in_process(tmp_path, monkeypatch, committed_source,
+                               "--new", str(home), "--harness", "codex", "--name", "Home") == 0
+    _git(tmp_path, home, "config", "user.email", "t@example.invalid")
+    _commit_all(tmp_path, home, "base")
+    added = _engine(tmp_path, home, str(home / ".project_manager/tools/pm_config.py"),
+                    "worktree", "add", home.name, "--user-ack", home.name)
+    assert added.returncode == 0, added.stdout + added.stderr
+    slot = home / "work" / f"{home.name}_1"
+    assert (slot / ".git").is_file()   # 홈 저장소의 worktree
+    source = tmp_path / "sample.py"
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+
+    for folder in (home, slot):
+        tests = folder / "tests"
+        py_compile.compile(str(source), cfile=str(tests / "__pycache__" / f"sample.{sys.implementation.cache_tag}.pyc"),
+                           doraise=True)
+        py_compile.compile(str(source), cfile=str(tests / "sample.pyc"), doraise=True)
+        assert _status(tmp_path, folder) == "", folder
 
 
 def _pool_home(tmp_path: Path, source: Path) -> Path:

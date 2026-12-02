@@ -889,3 +889,14 @@ def test_claude_manifests_register_the_claude_ignore_file():
         assert rel not in _manifest_path_set(manifest), manifest
     lines = (TEMPLATE_ROOTS["claude_code"] / rel).read_text(encoding="utf-8").splitlines()
     assert [line for line in lines if line and not line.startswith("#")] == ["/settings.local.json", "/__pycache__/"]
+
+
+def test_shipped_root_gitignore_is_the_python_starter_only():
+    """출하 루트 `.gitignore` 는 세 판이 같은 프로젝트 시작 파일이다. 주석 밖 줄은 파이썬 두 줄뿐이고(엔진 줄 없음),
+    어느 manifest 에도 없어(인스턴스 소유) 갱신이 건드리지 않는다."""
+    texts = {name: (root / ".gitignore").read_text(encoding="utf-8") for name, root in TEMPLATE_ROOTS.items()}
+    assert len(set(texts.values())) == 1, sorted(texts)
+    lines = [line for line in next(iter(texts.values())).splitlines() if line and not line.startswith("#")]
+    assert lines == ["__pycache__/", "*.py[cod]"]
+    for manifest in (ROOT_MANIFEST, CC_MANIFEST, OC_MANIFEST, CODEX_MANIFEST):
+        assert ".gitignore" not in _manifest_path_set(manifest), manifest

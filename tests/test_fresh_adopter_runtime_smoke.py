@@ -644,7 +644,7 @@ def test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card(tmp_path, m
     """codex import → 스캐폴드 트리 → lint clean → 부트스트랩 카드 codex 절 + trust loud 안내 (hermetic).
 
     codex 신선 채택자 검사의 기계 e2e — 라이브 LLM 0. (1) 어댑터 스캐폴드가 전부 landing(위임 4종
-    TOML·스킬 remap·공통 코어 AGENTS.md·config/hooks·relay) (2) adopter board.py
+    TOML·스킬 remap·공통 코어 AGENTS.md·config/hooks·relay·루트 .gitignore) (2) adopter board.py
     blocking lint clean (3) import 된 pm_bootstrap 이 codex env 감지 시 카드 codex 절 표시(정적 진입
     doc 없는 C-v2 에서 카드가 유일 실행모델/위임 전달 채널) (4) import 출력에 trust loud 2단계 안내
     (미승인 시 위임/훅 死·D5). codex CLI 미실행·결정적이라 매 회귀 자동 포함된다.
@@ -652,7 +652,7 @@ def test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card(tmp_path, m
     dest = _import_adopter(tmp_path, "codex")
     import_out = capsys.readouterr().out
 
-    # (1) 스캐폴드 트리 — 어댑터 4종 TOML·스킬 remap·공통 코어 AGENTS.md·config/hooks·relay.
+    # (1) 스캐폴드 트리 — 어댑터 4종 TOML·스킬 remap·공통 코어 AGENTS.md·config/hooks·relay·루트 .gitignore.
     agents_dir = dest / ".codex" / "agents"
     for name in _CODEX_AGENT_TOMLS:
         toml = agents_dir / f"{name}.toml"
@@ -677,6 +677,9 @@ def test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card(tmp_path, m
         "AGENTS.md 가 harness-neutral 공통 코어(ADR-0069)가 아님"
     for rel in (".codex/config.toml", ".codex/hooks.json", ".codex/pm_orch_codex.py"):
         assert (dest / rel).is_file(), f"codex 어댑터 파일 미landing: {rel}"
+    # 루트 .gitignore 스캐폴드 파리티 (claude/opencode 는 출하·instance-owned·T-0402 관찰 편입).
+    assert (dest / ".gitignore").is_file(), (
+        "codex 채택자에 루트 .gitignore 스캐폴드 미landing (claude/opencode 는 출하·파리티 갭)")
 
     # (2) 부팅 lint clean — 출하 wiki doc 에 dangling framework `[[ADR/T]]`·thin 누출 0(`--blocking`
     #     exit 0). fresh adopter 는 seen-unset 관찰불가 advisory(never-block·option-a)라 blocking 은

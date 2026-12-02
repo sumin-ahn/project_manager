@@ -44,8 +44,12 @@ _SHIPPED_IGNORE_PROSE = (
     "templates/claude_code/.project_manager/.gitignore",
     "templates/opencode/.project_manager/.gitignore",
     "templates/codex/.project_manager/.gitignore",
-    # 제품 루트 무시 파일(폐기 용어가 실제로 잔존했던 자리)과 Claude 판이 출하하는 `.claude/.gitignore`.
+    # 루트 판도 세 하네스 전부에서 출하된다(pm_import 실측). 폐기 용어가 실제로
+    # 잔존했던 자리가 여기다 — 빠뜨리면 되살린 잔재를 어느 가드도 못 잡는다.
     ".gitignore",
+    "templates/claude_code/.gitignore",
+    "templates/opencode/.gitignore",
+    "templates/codex/.gitignore",
     "templates/claude_code/.claude/.gitignore",
 )
 

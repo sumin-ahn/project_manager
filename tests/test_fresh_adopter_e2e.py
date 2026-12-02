@@ -2320,11 +2320,11 @@ def test_into_keeps_the_homes_instance_files(pm_import, tmp_path, capsys):
     laid = missing.read_bytes()
     missing.unlink()
     kept = (".project_manager/wiki/status.md", ".project_manager/wiki/log/current.md",
-            ".project_manager/hooks/README.md", "CLAUDE.md", "AGENTS.md",
+            ".project_manager/hooks/README.md", ".gitignore", "CLAUDE.md", "AGENTS.md",
             ".opencode/opencode.jsonc", ".codex/config.toml", "pm-update.sh")
     owned = ".project_manager/wiki/pm_role.md"
     for rel in (*kept, owned):
-        comment = "// " if rel.endswith(".jsonc") else ("# " if rel.endswith((".toml", ".sh")) else "")
+        comment = "// " if rel.endswith(".jsonc") else ("# " if rel.endswith((".toml", ".sh", ".gitignore")) else "")
         (dest / rel).write_bytes((dest / rel).read_bytes() + f"{comment}LOCAL LINE\n".encode())
     _git_cmd(dest, "add", "-A")
     _git_cmd(dest, "commit", "-qm", "local lines")
