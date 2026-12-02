@@ -70,6 +70,7 @@ def render_adapter(
     delegate_harness: dict[str, str] | None = None,
     card_path: str | None = None,
     skill_names: tuple[str, ...],
+    check_reasoning: bool = True,
 ) -> str:
     """어댑터 템플릿 → 자족 .md (operational plain replace).
 
@@ -109,10 +110,12 @@ def render_adapter(
         else template_text
     )
     # 추론 값 검증은 미사용 프로필을 뺀 **뒤**, 치환 **전**이다 — 이 카드에 실제로 채울 값만 본다.
-    _check_card_reasoning_values(
-        home,
-        result, operational, card_path=card_path, source=source,
-    )
+    # 비교만 하는 렌더(check_reasoning=False)는 글이 같은지 보려는 것이라 허용집합을 묻지 않는다 — 검증은 쓸 카드만.
+    if check_reasoning:
+        _check_card_reasoning_values(
+            home,
+            result, operational, card_path=card_path, source=source,
+        )
     result, detected_empty = render_rules._fill_operational(result, operational)
     # pm_update 가 excluded 한 빈값 key(empty_keys) + 렌더러가 직접 감지한 빈값 key 를 합쳐
     # leak 힌트에 싣는다(중복 제거·순서 보존).

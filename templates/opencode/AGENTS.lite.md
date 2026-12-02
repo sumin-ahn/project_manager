@@ -24,7 +24,7 @@
 2. **현재 정체성의 `pm_state`** — `.project_manager/.local/tasks/<task>/pm_state.md`다(git-ignored).
    신규 task는 bootstrap 진입 전 파일이 없어도 정상이다.
 3. **`/pm-bootstrap` dump 한 번** — board·git·차수·직전 handoff 본문·남은 작업을 한꺼번에
-   surface한다. Python backbone은 `{{PY}} .project_manager/tools/pm_bootstrap.py`다.
+   surface한다. Python backbone은 `python3 .project_manager/tools/pm_bootstrap.py`다.
 <!-- pm-bootstrap-preread:end -->
 
 정식 계약은 `.project_manager/wiki/pm_role.md` §부트스트랩이 단일 진실이다.
@@ -60,7 +60,7 @@
 ## 4. ticket 발행 계약 (PM 자족 — board.py new)
 
 ```bash
-{{PY}} .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
+python3 .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
 ```
 
 본문 표준 절: **목표**(무엇·왜), **인터페이스**(시그니처·경로), **결정**(분기 근거), **완료 조건(DoD)**(테스트 green·산출·판정/비고를 검증 가능하게), **참고**(실재 `[[wikilink]]`, frontmatter `depends_on`/`blocks`). `board.py lint`는 목표·완료 조건·참고만 thin 차단(`_REQUIRED_SECTIONS`)하고 dangling을 검사한다. **본문만으로 구현 가능한 단일 진실이어야 한다.** 채번·area prefix·thin 세부는 필요 시 `pm_playbook.md`를 Read한다.
@@ -68,7 +68,7 @@
 ## 5. 완료 기록 (PM 손)
 
 ```bash
-{{PY}} .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
+python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
 ```
 
 `status.md` 모듈 행·`log/current.md` entry를 갱신하고 묶음 검증 통과를 확인한 뒤 경로를 명시해 커밋한다:
@@ -90,10 +90,10 @@ bare commit은 남이 stage한 변경도 싣는다. 티켓 이동은 옛·새 �
 ## 8. 자주 쓰는 명령 / 핵심 디렉토리
 
 ```bash   # 엔진이 인코딩을 코드로 처리 — env prefix 불필요
-{{PY}} .project_manager/tools/board.py list|show|claim|complete|new|lint
-{{PY}} .project_manager/tools/pm_log.py tail
-{{PY}} .project_manager/tools/pm_handoff.py --dry-run            # 핸드오프
-{{PY}} .project_manager/tools/pm_update.py --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
+python3 .project_manager/tools/board.py list|show|claim|complete|new|lint
+python3 .project_manager/tools/pm_log.py tail
+python3 .project_manager/tools/pm_handoff.py --dry-run            # 핸드오프
+python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 ```
 
 | 경로 | 의미 |

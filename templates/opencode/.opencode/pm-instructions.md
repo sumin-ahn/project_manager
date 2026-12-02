@@ -102,7 +102,7 @@ T-NNNN 을 구현하라.
 
 세션명: orch-dev-TNNNN (board.py 조작은 PM 담당 · 너는 코드 + 테스트만).
 ticket 본문은 다음으로 확인:
-  {{PY}} .project_manager/tools/board.py show T-NNNN
+  python3 .project_manager/tools/board.py show T-NNNN
 본문이 단일 진실 — 목표/인터페이스/결정/DoD/참고 절대로 구현.
 
 완료 시 보고:

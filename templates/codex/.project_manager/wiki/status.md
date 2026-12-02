@@ -10,7 +10,7 @@ type: status
 > **현재 상태 단일 진실 (활성 작업)** — *진행 중* 모듈의 **상태·비고**는 여기를, 완성·안정 모듈 상세는 [`status_done.md`](status_done.md) 를 본다.
 > status.md = **judgment-only** (ADR-0023): 모듈 상태·비고(architect 가 코드 대조로 유지·PM 점검) + 외부 의존성. **derivable 숫자(테스트 수·합계)는 저장하지 않는다** — 그건 기계가 안다(아래).
 
-**검증 결과 단일 진실 = 회귀 기록(`{{PY}} .project_manager/tools/board.py regression check`)** · 검증 방법은 `{{PY}} .project_manager/tools/pm_config.py verify <repo>` · history 는 `log/current.md` entry. (status.md 에 숫자를 *저장*하면 현재형 거짓 주장이 돼 drift — ADR-0023.)
+**검증 결과 단일 진실 = 회귀 기록(`python3 .project_manager/tools/board.py regression check`)** · 검증 방법은 `python3 .project_manager/tools/pm_config.py verify <repo>` · history 는 `log/current.md` entry. (status.md 에 숫자를 *저장*하면 현재형 거짓 주장이 돼 drift — ADR-0023.)
 
 **개발 작업 보드:** ticket 발행 현황의 단일 진실은 `board.py list` (tickets/ 직접 읽음). `board.md` 는 파생 대시보드(git-untracked). 워크플로는 [`tickets/README.md`](tickets/README.md).
 

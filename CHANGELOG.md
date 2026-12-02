@@ -51,6 +51,11 @@
 - 설계 계약 대상에 리뷰 계약과 같은 `existing: <경로>` 를 쓸 수 있다. 구현이 고치지 않고 다시 돌리기만 하는 기존 시험이고, 구현 라운드 돌려받기가 그 파일의 변경 대신 파일이 있는지만 본다. 경로만 쓴 대상은 전처럼 그 라운드가 그 파일을 고쳐야 한다.
 - 설치 안내(`ADOPT.md`)와 릴리즈 본문의 설치 프롬프트(pm-release 카드 3단계)가 설치 출력 끝의 ⚠️ 안내 줄(하네스의 작업 폴더 신뢰 수락 등)을 사용자에게 그대로 전하라고 적는다. Claude Code 는 신뢰 창을 수락하지 않은 폴더에서 출하한 `.claude/settings.json` 의 허용 목록(`permissions.allow`)을 쓰지 않고, `claude -p` 에서는 신뢰 창이 뜨지 않는다.
 - 라운드 빈 양식과 리뷰 안내의 주석 글 넷을 평어로 바꿨다: "경로 뒤 설명에 적은 다른 파일은 연결하지 않는다", "같은 ID 를 양쪽에 실으면 돌려받기가 그 라운드를 거부한다", "… 다시 선언하면 이 라운드를 돌려받지 못한다", "… 실제 남은 건수를 기대값으로 쓴다". 판정 규칙은 그대로다.
+- 에이전트 카드(`.claude/agents`·`.codex/agents`·`.opencode/agents` 의 PM 카드)를 git 이 추적하지 않는다. 카드의 위임 모델·추론 줄과 opencode 모델 줄은 clone 마다 다른 `local.conf` 값이라, 한 PC 에서 고른 값이 커밋을 타고 다른 PC 의 카드를 바꾸거나 다른 clone 의 갱신이 커밋된 카드를 되돌리던 구조를 없앴다. 어댑터마다 `agents/.gitignore` 가 카드 이름을 적고(직접 만든 카드는 적지 않아 그대로 추적된다), 카드 원본의 사본이 엔진 패키지(`.project_manager/tools/pm_engine/agent_cards/`)에 실려 `pm-config init`·`pm-config apply`·설치 끝이 upstream 없이 그 clone 의 `local.conf` 로 카드를 그린다. 이미 추적되던 카드는 `pm-update`·`pm-import --into` 가 git 추적에서 뺀다(작업 트리의 파일은 그대로, 추적 중인 카드가 없으면 아무 출력도 없다).
+- 부트스트랩이 과제를 묶은 뒤 카드를 그려 보고, 없거나 엔진 원본·이 PC 의 `local.conf` 로 그린 글과 다른 카드만 다시 쓰고 표준 오류에 `✓ 에이전트 카드 <N>개를 엔진 원본과 이 PC 의 local.conf 로 다시 그렸다 (…)` 한 줄을 낸다. 같으면 쓰지도 출력하지도 않는다. 그릴 수 없는 값(풀지 못한 값, 허용되지 않는 추론 값, 모델 목록 조회 실패)이면 아무 카드도 쓰지 않고 `⚠ 에이전트 카드를 다시 그리지 못했다(지금 카드는 그대로): …` 한 줄을 내며 부트스트랩의 rc 와 표준 출력은 그대로다. 그려 보는 비교는 추론 값을 확인하지 않아 카드가 같으면 opencode 모델 목록을 조회하지 않는다.
+- 출하 문서(진입 문서, `wiki/status.md`, `wiki/domain/README.md`, `.opencode/pm-instructions.md`)의 엔진 명령이 `python3` 고정 표기다. 인터프리터 이름 토큰 `{{PY}}` 를 지웠고, 진입 문서는 실제 런처가 부트스트랩 `현재 환경` 줄의 `python=` 값(clone 마다 다른 `local.conf` 의 `runtime.py=`)이라고 안내한다. 다시 깔기(`pm-import --into`)는 `local.conf` 의 `runtime.py` 를 이 PC 의 탐지값으로 다시 쓰지 않는다.
+- 카드의 모델 TODO 줄과 opencode 모델을 정하지 못한 설치의 경고가 손으로 고치라는 대신 `pm-config apply --set <키>=<값>` 을 실행하라고 안내한다(손으로 고친 카드 줄은 다음 그리기가 `local.conf` 값으로 되돌린다).
+- 카드가 없는 clone 에서 Claude 위임 준비·Claude Agent 가드의 오류 끝줄이 카드 경로와 `pm-config init` 을 말한다(`에이전트 카드 .claude/agents/<역할>.md 가 없다 — pm-config init 으로 이 PC 의 local.conf 값으로 그린다`). 위임은 지금처럼 막힌다.
 
 ### Fixed
 
@@ -58,10 +63,9 @@
 - `--name` 을 생략한 `pm-import --into` 가 이 홈 `local.conf` 의 `project.name` 을 대상 폴더 이름으로 바꾸던 것을 고쳤다. 이제 `--name` 이 없으면 `local.conf` 의 `project.name`, 그것도 없으면 폴더 이름을 쓴다(`pm-config add-harness` 와 같은 규칙).
 - `--opencode-model` 없이 비대화형으로 돌린 `pm-import --into` 와 `pm-config add-harness` 가 이 홈 `local.conf` 의 `harness.opencode.pro_model` 과 위임 값(`delegate.<역할>.harness`·`model`·`reasoning`)을 보지 않고 opencode 카드와 위임 카드의 `model:` 줄을 TODO 주석 줄로 바꾸던 것을 고쳤다(다음 `pm-update` 가 되돌렸다). 이제 설치가 갱신과 같은 함수로 `local.conf` 값을 그린다. `harness.opencode.pro_model` 이 있으면 묻지 않는다. `pm-import --into` 는 `✓ {{OPENCODE_PRO_MODEL}} 이 홈 local.conf 값 '<값>' 로 그림` 한 줄을 낸다. 플래그가 `local.conf` 보다 먼저다.
 - `pm-import --into --harness <일부>` 가 이 홈에 깔린 다른 하네스의 engine.manifest 판 절을 지워, 설치 기록(`install.json`)에는 남은 그 하네스의 어댑터를 다음 `pm-update` 가 갱신하지 않던 것을 고쳤다. 하네스를 생략한 경우와 같은 한 규칙이다(Changed 의 `--harness` 생략 항목).
-- opencode 모델을 고르지 않은 설치 직후 첫 `pm-config apply`·`pm-update` 가 `.opencode/agents/*.md` 를 다시 그리던 것을 고쳤다. 설치는 이 PC 의 가용 모델 목록을 넣은 TODO 줄을, 갱신은 예시 모델을 넣은 TODO 줄을 그렸다. 이제 두 길이 같은 TODO 줄(`… provider/model(예: ollama/glm-5.3:cloud) 로 치환`)을 그리고, 가용 모델 목록은 설치의 경고 줄에만 싣는다.
+- opencode 모델을 고르지 않은 설치 직후 첫 `pm-config apply`·`pm-update` 가 `.opencode/agents/*.md` 를 다시 그리던 것을 고쳤다. 설치는 이 PC 의 가용 모델 목록을 넣은 TODO 줄을, 갱신은 예시 모델을 넣은 TODO 줄을 그렸다. 이제 두 길이 같은 TODO 줄(`… pm-config apply --set harness.opencode.pro_model=<provider/model>(예: ollama/glm-5.3:cloud) 을 실행하면 이 줄이 그 값으로 그려진다`)을 그리고, 가용 모델 목록은 설치의 경고 줄에만 싣는다.
 - 재설치(`pm-import --into`·`pm-config add-harness`)가 이 홈에 이미 있는 engine.manifest 밖 파일(wiki 상태 문서 `status.md`·`architecture.md`·`log/current.md`·`decisions/README.md` 등, `CLAUDE.md`·`AGENTS.md`, 하네스 설정 `.claude/settings.json`·`.opencode/opencode.jsonc`·`.codex/config.toml`, 루트 `.gitignore`, `.project_manager/hooks/README.md`, `pm-config`·`pm-update` 실행 파일)을 출하본으로 덮던 결함을 고쳤다. git 이 추적하고 바뀌지 않은 파일은 백업도 남지 않았다. 이제 재설치가 덮는 것은 engine.manifest 가 소유한 파일(`pm-update` 가 덮는 것)뿐이고 그 밖의 파일은 없을 때만 깐다. 그대로 둔 파일은 계획에 `[keep] <경로>` 로 보이고, 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일은 출력의 마지막 ⚠️ 줄이 알린다. 여러 하네스가 읽는 문서의 표기 병기는 전처럼 고친다. 같은 판으로 다시 깔 때 어댑터 설정 기록(`.project_manager/adapter_baseline.json`)의 기록 시각만 바뀌던 것도 함께 없어졌다(이미 있는 설정 파일을 다시 깔지 않는다).
 - CRLF 로 받은 checkout(Windows 의 `core.autocrlf=true` 등)에서 설치·갱신이 그리는 카드의 모델 줄 TODO 안내(opencode 모델 줄 `# model: "<provider/model>"  # TODO: …`, 위임 모델·추론 줄)가 줄 끝 CR 을 줄 가운데 남겨 한 줄이 둘로 깨지던 것을 고쳤다. 이제 줄 끝을 그대로 두고 그 앞에 안내를 붙인다.
-- init 을 하지 않은 clone(`.project_manager/local.conf` 없음)에서 `pm-update` 가 렌더 값을 채우지 못해 멈출 때 `[중단]` 줄이 이 경우가 아닌 까닭(템플릿 저자, 채널 등록)만 말하던 것을 고쳤다. 이제 `./pm-config.sh init` 을 먼저 하라고 말한다.
 - Windows 에서 관리자 화면(창, 브라우저 탭)이 닫히거나 다시 읽힐 때 관리자 기록(`manager.log`)에 연결 끊김 traceback(`ConnectionAbortedError: [WinError 10053]`)이 찍히던 것을 고쳤다. 화면 쪽이 연결을 끊어 난 실패(끊긴 파이프, 연결 중단, 연결 재설정)는 어느 요청에서든 기록하지 않고(요청 전 연결 재설정처럼 Linux 에서도 찍히던 경우 포함), 그 밖의 오류는 지금처럼 traceback 으로 기록한다. 이미 받은 v1.9.0 관리자 앱은 그대로다.
 - 관리자 빌드(`manager/build.py`)가 도중에 실패하면 `dist/` 에 덜 쓴 자산(Linux 압축 파일, Windows·macOS 실행 파일)이 자산 이름으로 남던 것을 고쳤다. 자산 폴더 안 임시 폴더에서 만들고 다 만든 것만 자산 이름으로 옮긴다.
 - Python 3.11 에서 엔진이 뜨지 않던 것을 고쳤다. 엔진의 Python 하한은 3.11 인데 엔진 파일 8개가 Python 3.12 부터 되는 문법(f-string 안에서 바깥과 같은 따옴표를 다시 씀)을 써서, Python 3.11 에서는 `board.py`·`pm-config` 등이 `SyntaxError` 로 시작하지 못했다(Debian 12 의 Python 3.11.2 에서 확인). 그 자리의 따옴표를 바꿨고, 출하 파이썬 파일이 하한보다 새 문법을 쓰면 실패하는 시험을 더했다.
@@ -88,6 +92,8 @@
 - 작업 폴더에서 돈 `board.py lint` 가 홈의 `areas.md` 를 읽으면서 `merge=union` 선언은 작업 폴더의 `.gitattributes` 에서 찾아, 홈에 선언이 있어도 `areas-merge-union` 을 하나 더 내던 것을 고쳤다. 선언은 등록부를 가진 저장소에서 읽는다.
 - Windows 의 Git Bash 에서 훅이 드라이브 꼴 경로(`/c/…`)를 드라이브 없는 절대경로로 읽어 `git -C /c/…`·`cd /c/…`·`rm -rf /c/…` 의 대상을 다른 폴더로 판정하던 것을 고쳤다. Windows 에서 bash 명령을 읽을 때만 `C:/…` 로 읽는다. 드라이브 밖 마운트 꼴(`/tmp/…`, `/usr/…`)은 그대로다.
 - 줄 끝이 CRLF 인 티켓 명세(편집기가 CRLF 로 저장한 경우)가 `show`·`promote`·`claim`·티켓 하나짜리 묶음은 architect 위임 준비까지 되다가 developer 위임 준비에서 `missing frontmatter` 로 거부되던 것을 고쳤다. 여러 티켓 묶음에 든 티켓이면 위임 준비가 묶음 좌표를 그 티켓 이름의 크기 1 묶음으로 읽어 architect 준비부터 `묶음 기록이 없습니다` 로 멈추던 것도 같은 원인이다. 명세 파서가 개행 표기(CRLF·CR)를 LF 로 읽는다. 파일 바이트는 바꾸지 않는다.
+- `local.conf` 에 옛 이름 `upstream=<경로>` 만 있는 홈(v1.8 이하에서 올라오는 홈)의 `pm-update --dry-run`·`--changes` 와 관리자 갱신 탭의 미리보기가 `오류: upstream 미등록` rc 1 로 끝나던 것을 고쳤다. 상류 찾기가 실제 갱신과 같이 옮긴 키 이름으로 읽는다. 미리보기는 지금처럼 `local.conf` 를 쓰지 않는다.
+- 같은 PM 홈의 새 clone 이 `pm-update` 를 하면 커밋된 카드의 위임 모델 줄(`model: "opus"`)이 TODO 줄로 바뀌고, `runtime.py` 가 다른 PC(Windows 의 `py` 등)에서 갱신·다시 깔기를 하면 `.opencode/pm-instructions.md` 와 새로 그린 진입 문서의 엔진 명령이 바뀌던 것을 고쳤다(clone 마다 다른 값이 추적 파일에 그려지지 않는다). 사용 한도 값(`ctx_window_tokens` 등)이 다른 PC 사이의 하네스 설정 변화는 이번 판에서 다루지 않았다.
 
 ### 업그레이드 노트
 
@@ -101,6 +107,13 @@
 - 역할 카드·스킬·명령(Claude Code·Codex·OpenCode)의 설명 글에서 프로젝트 이름이 빠졌다(`<이름> 프로젝트의 …` 가 `이 프로젝트의 …` 로, 그 밖의 `<이름> ` 은 지움). 이미 설치한 곳은 다음 갱신에서 이 파일들에 한 번 diff 가 난다. 손으로 고친 카드도 그 줄이 바뀐다.
 - 일부 하네스 CLI 만 있는 PC 에서 v1.9.0 이하 엔진의 `pm-update` 는 엔진을 옮기기 전에 사용 한도 조회로 멈춘다(옛 엔진이 먼저 돈다). 그 PC 는 한 번만 다음 가운데 하나로 갱신한다: 받은 프레임워크 저장소에서 `python3 <저장소>/.project_manager/tools/pm_update.py --into <PM 홈>`(Windows 는 `py -3`. 원본은 그 홈의 upstream 설정이다. 경로 upstream 이면 그 checkout 을 먼저 이 판으로 받는다), 이 판 관리자 앱의 [적용], 또는 세 CLI 가 있는 PC 에서 갱신해 커밋한 것을 받기. 그 뒤로는 `./pm-update.sh` 가 그대로 돈다. `--from <저장소>` 를 붙이면 URL upstream 홈의 `pm-config apply` 가 `pm-config update` 를 한 번 더 할 때까지 rc 3 이다.
 - v1.9.0 이하 사본을 갱신할 때 출력을 한 줄도 읽지 않고 닫으면(`| true` 같은 꼴) 옛 엔진이 엔진 코드만 옮기고 rc 120 으로 멈춘다. 같은 명령을 한 번 더 실행하면 나머지를 마친다. 이 판부터는 읽는 쪽이 닫혀도 끝까지 하고 자기 rc 로 끝난다.
+- 에이전트 카드 이관(메인테이너 clone 에서 한 번): `./pm-update.sh --from <upstream>` 한 번이 `agents/.gitignore` 를 놓고 추적 중인 카드를 `git rm --cached` 로 뺀다(출력의 `에이전트 카드 <N>개를 git 추적에서 뺐습니다` 줄). 카드 파일은 그 clone 의 `local.conf` 값으로 남는다. `git add -A` → 커밋 → push 한다. 두 번째 갱신은 이 일을 하지 않는다.
+- 다른 clone 은 `git pull` 하면 카드 파일이 지워지고, 다음 세션의 부트스트랩이 그 clone 의 `local.conf` 로 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `./pm-config.sh init`, Windows 는 `.\pm-config.cmd init`). upstream 은 필요 없다. 새 clone 도 `pm-config init` 한 줄로 카드가 생긴다.
+- pull 이 `다음 파일의 로컬 변경 사항을 병합 때문에 덮어 쓰게 됩니다` 로 멈춘 clone(카드를 그 clone 값으로 다시 그려 둔 clone)은 git 이 보인 카드 경로를 `git checkout -- <경로>` 로 되돌린 뒤 다시 pull 한다. 되돌린 줄은 그 clone 의 `local.conf` 에서 그린 줄이라 다음 부트스트랩이나 `pm-config init` 이 다시 그린다.
+- 설치 기록(`.project_manager/install.json`)이 없는 홈(v1.6.0 이하로 설치한 뒤 `pm-import --into`·add-harness 를 하지 않은 홈)은 이 판으로 갱신할 때 기록이 생긴다. 카드 추적 해제와 함께 커밋한다. init·적용·부트스트랩은 기록에 있는 하네스의 카드만 그리고, 기록이 없는 트리(제품 checkout)에서는 그리지 않는다.
+- 팀원 clone 의 위임은 이제 메인테이너가 커밋한 카드 값이 아니라 그 clone 의 `local.conf` 값으로 돈다(값이 없으면 하네스 기본 모델). 예전처럼 쓰려면 그 clone 에서 `./pm-config.sh apply --set delegate.<역할>.harness=… --set delegate.<역할>.model=… --set delegate.<역할>.reasoning=…` 을 한 번 실행한다(upstream 불필요). opencode PM 모델은 `--set harness.opencode.pro_model=<provider/model>` 이다.
+- 옛 `upstream` 키만 남은 홈은 이제 `pm-update --dry-run` 과 관리자 갱신 탭의 미리보기로 계획을 볼 수 있다. 관리자 앱은 이 판의 앱부터 고쳐진 갱신기를 싣는다.
+- 이미 깐 홈의 진입 문서(`CLAUDE.md`·`AGENTS.md`)는 설치 때 그 PC 의 인터프리터 이름이 들어간 채 그대로다(인스턴스 소유라 갱신이 쓰지 않는다). 갱신·다시 깔기가 더는 바꾸지 않으므로 clone 사이에 파일 변화는 생기지 않는다.
 
 ## [1.9.0] - 2026-11-19
 

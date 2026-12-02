@@ -557,8 +557,7 @@ def test_apply_checks_before_writing_and_reports_json(pc, tmp_path, capsys):
     """`apply --set` — 거부된 값은 local.conf·설정 파일 어디에도 쓰이지 않는다(반영 전 거부 rc 3).
 
     통과하면 conf 에 쓰고 반영한 뒤 JSON 한 줄 `{"changed", "applied"}` 을 낸다. `키=` 는 줄 삭제다.
-    `--set` 이 사용 한도 키만이면 렌더 단계는 돌지 않는다(렌더 원본이 없는 트리에서도 반영된다). 인자
-    없는 반영은 모든 단계를 돌아 렌더 원본(upstream)을 요구한다."""
+    `--set` 이 사용 한도 키만이면 렌더 단계는 돌지 않는다(카드 원본 사본이 없는 트리에서도 반영된다)."""
     dest = tmp_path / "dest"
     (dest / ".claude").mkdir(parents=True)
     (dest / ".project_manager").mkdir()
@@ -574,12 +573,6 @@ def test_apply_checks_before_writing_and_reports_json(pc, tmp_path, capsys):
     captured = capsys.readouterr()
     assert refused == 3
     assert "ctx.precompact_at_pct=85" in captured.err and captured.out == ""
-    assert conf.read_bytes() == conf_before and settings.read_bytes() == settings_before
-
-    # 인자 없는 반영 — 렌더 단계까지 돌아 upstream 미등록으로 거부된다(무변경).
-    bare = config_install.cmd_apply(pm_paths.home_at(pc.REPO), parser.parse_args(["apply", "--json"]), dest_root=dest)
-    captured = capsys.readouterr()
-    assert bare == 3 and "upstream 미등록" in captured.err and captured.out == ""
     assert conf.read_bytes() == conf_before and settings.read_bytes() == settings_before
 
     # 같은 값 — 현재 conf(압축 85%)로 검사·반영만 한다(conf 는 바꾸지 않는다).
@@ -701,3 +694,56 @@ def test_apply_cli_contract(pc, tmp_path, capsys):
     assert ".claude/agents/architect.md 다시 그림" in document["applied"], document
     assert 'effort: "high"' in (home / ".claude" / "agents" / "architect.md").read_text(
         encoding="utf-8").splitlines()
+
+
+def test_apply_draws_agent_cards_without_upstream(pc, tmp_path, capsys):
+    """`apply` 는 upstream 없이 엔진 패키지의 카드 원본 사본에서 이 clone 의 카드를 그린다."""
+    from pm_engine.cli import import_cmd
+    dest = tmp_path / "home"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(dest), "--harness", "claude", "--name", "Home", "--fill", "manual"]) == 0
+    conf = dest / ".project_manager" / "local.conf"
+    lines = [line for line in conf.read_text(encoding="utf-8").splitlines() if not line.startswith("upstream")]
+    conf.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    parser = config_cmd.build_parser()
+    capsys.readouterr()
+
+    rc = config_install.cmd_apply(ENGINE_HOME, parser.parse_args([
+        "apply", "--set", "delegate.architect.harness=claude", "--set", "delegate.architect.model=sonnet",
+        "--set", "delegate.architect.reasoning=high"]), dest_root=dest)
+
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    assert 'model: "sonnet"' in (dest / ".claude" / "agents" / "architect.md").read_text(encoding="utf-8")
+
+
+def test_init_stops_with_one_line_when_cards_cannot_be_drawn(tmp_path):
+    """그릴 수 없는 local.conf 값이면 `pm-config init` 이 traceback 대신 `[중단]` 한 줄·rc 1 로 끝나고 카드를 쓰지 않는다.
+
+    원인 글이 고칠 곳을 말하므로 꼬리는 다시 그리는 명령만 적는다(고치라는 지시가 두 번 나오지 않는다)."""
+    import sys
+    from _manager_home import known_ctx_env
+    from pm_engine.cli import import_cmd
+    dest = tmp_path / "home"
+    assert import_cmd.main(ENGINE_HOME, [
+        "--new", str(dest), "--harness", "claude", "--name", "Home", "--fill", "manual"]) == 0
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(conf.read_text(encoding="utf-8") + "delegate.architect.harness=claude\n"
+                    "delegate.architect.model=opus\ndelegate.architect.reasoning=bogus\n",
+                    encoding="utf-8", newline="\n")
+    card = dest / ".claude" / "agents" / "architect.md"
+    before = card.read_bytes()
+
+    done = subprocess.run(
+        [sys.executable, str(dest / ".project_manager" / "tools" / "pm_config.py"), "init"],
+        cwd=dest, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}, native_bin=tmp_path / "bin"), timeout=120)
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    stops = [line for line in done.stderr.splitlines() if line.startswith("[중단]")]
+    assert len(stops) == 1, done.stderr
+    assert stops[0].startswith("[중단] 에이전트 카드를 그리지 못했습니다: "), stops[0]
+    assert "delegate.architect.reasoning=bogus" in stops[0]
+    assert stops[0].endswith(" 다시 그리는 명령: pm-config init"), stops[0]
+    assert card.read_bytes() == before

@@ -77,10 +77,11 @@ def pm_import():
 
 def test_operational_plain_replace_no_omit(render_home, pm_render):
     """operational 토큰은 plain replace(omit 없음·값으로 치환·host 행 유지)."""
-    tpl = "session for {{PROJECT_NAME}} runs {{PY}}\n"
+    tpl = "session for {{PROJECT_NAME}} — {{PROJECT_TAGLINE}}\n"
     out = adapter_render.render_adapter(render_home,
-        tpl, operational={"PROJECT_NAME": "acme", "PY": "python3"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
-    assert out == "session for acme runs python3\n"
+        tpl, operational={"PROJECT_NAME": "acme", "PROJECT_TAGLINE": "tools"},
+        skill_names=skill_inventory._installed_skill_entry_names(render_home))
+    assert out == "session for acme — tools\n"
 
 
 def test_operational_token_alone_not_dropped(render_home, pm_render):
@@ -237,8 +238,8 @@ def test_neutralize_model_todo_comments_and_neutralizes(pm_render):
     assert marked is True
     assert out == (
         '# model: "<provider/model>"'
-        "  # TODO: opencode 모델 ID 를 넣으려면 이 줄 주석 해제 후 "
-        f"provider/model(예: {SHIPPED_MODEL}) 로 치환\n"
+        "  # TODO: pm-config apply --set harness.opencode.pro_model=<provider/model>"
+        f"(예: {SHIPPED_MODEL}) 을 실행하면 이 줄이 그 값으로 그려진다\n"
     )
 
 
@@ -802,21 +803,21 @@ def test_operational_from_local_conf_excludes_empty_value(pm_update, tmp_path):
     부재와 동일 취급으로 제외 → 토큰 잔존 → render 가 leak 으로 잡는다. 정상값은 무영향(회귀).
     """
     dst = tmp_path / "dst"
-    # project_name 은 빈값, py 는 정상값 — 빈값만 제외되고 정상값은 보존돼야 한다.
-    _seed_render_dest(dst, local_conf="project.name=\nruntime.py=python3\n")
+    # project_name 은 빈값, tagline 은 정상값 — 빈값만 제외되고 정상값은 보존돼야 한다.
+    _seed_render_dest(dst, local_conf="project.name=\nproject.tagline=tools\n")
     operational, empty_keys = update_render._operational_from_local_conf(_local_conf_of(pm_update, dst))
     assert "PROJECT_NAME" not in operational  # 빈값 → dict 에서 제외(부재 동일 취급)
     assert empty_keys == ["PROJECT_NAME"]  # 빈값 token-key 드러냄
-    assert operational["PY"] == "python3"  # 정상값은 보존(회귀 무변경)
+    assert operational["PROJECT_TAGLINE"] == "tools"  # 정상값은 보존(회귀 무변경)
 
 
 def test_operational_from_local_conf_all_normal_no_empty_keys(pm_update, tmp_path):
     """정상값만 있으면 empty_keys 는 빈 리스트(빈값 가드가 정상 경로를 오탐 안 함·회귀)."""
     dst = tmp_path / "dst"
-    _seed_render_dest(dst, local_conf="project.name=acme\nruntime.py=python3\n")
+    _seed_render_dest(dst, local_conf="project.name=acme\nproject.tagline=tools\n")
     operational, empty_keys = update_render._operational_from_local_conf(_local_conf_of(pm_update, dst))
     assert operational["PROJECT_NAME"] == "acme"
-    assert operational["PY"] == "python3"
+    assert operational["PROJECT_TAGLINE"] == "tools"
     assert empty_keys == []
 
 
@@ -906,36 +907,37 @@ def test_render_managed_files_normal_sub_renders(render_home, pm_import, tmp_pat
     assert "{{" not in written
 
 
-# ── T-0219 (c): 렌더/sed-fed 어댑터 경로의 머신-가변 토큰 재도입 방지 ─────────
-# {{PY}}/{{TEST_CMD}} 는 폐기(문서=python3 관례+래퍼 self-resolve·검증 명령=`pm-config verify` 지칭).
-# 이 토큰이 어댑터 소스에 다시 들어오면 per-clone 렌더 왕복(ping-pong)이 재발한다.
+# ── 출하 트리의 머신-가변 토큰 재도입 방지 ─────────────────────────────────
+# {{PY}}/{{TEST_CMD}} 는 폐기(문서=python3 고정 표기 + 부트스트랩 `python=` 안내·검증 명령=`pm-config verify`).
+# 인터프리터 이름은 clone(PC)마다 다르다 — 출하 파일에 그려지면 다른 PC 의 갱신·다시 깔기가 추적 파일을 바꾼다.
+# 검사 범위는 출하 트리 전체다: `templates/<타깃>/` 의 텍스트 파일(엔진 코드 `.project_manager/tools/` 와
+# 타깃 맨 위 `README.md` 제외)과 제품 루트 `.claude/`(claude 카드 원본).
+_MACHINE_VARIANT_TOKENS = ("{{PY}}", "{{TEST_CMD}}")
 
-_ADAPTER_SURFACES = [
-    REPO / ".claude" / "agents",
-    REPO / ".claude" / "skills",
-    REPO / "templates" / "claude_code" / ".claude" / "agents",
-    REPO / "templates" / "claude_code" / ".claude" / "skills",
-    REPO / "templates" / "opencode" / ".opencode" / "agents",
-    REPO / "templates" / "opencode" / ".claude" / "skills",
-    REPO / "templates" / "opencode" / ".opencode" / "command",  # T-0674 canonical 기계 사본
-]
+
+def _shipped_text_files():
+    roots = [REPO / ".claude"] + sorted(
+        path for path in (REPO / "templates").iterdir() if path.is_dir() and not path.name.startswith("."))
+    for root in roots:
+        for path in repo_owned_paths(REPO, root.relative_to(REPO), mode=OWNED):
+            rel = path.relative_to(root).as_posix()
+            if rel.startswith(".project_manager/tools/") or (root.parent.name == "templates" and rel == "README.md"):
+                continue
+            try:
+                yield path, path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                continue
 
 
 def test_adapter_surfaces_no_machine_variant_tokens():
-    """어댑터 소스(렌더/sed 대상 7곳)에 {{PY}}·{{TEST_CMD}} 재도입 금지 (T-0219 (c) 불변식)."""
-    offenders = []
-    for surface in _ADAPTER_SURFACES:
-        assert surface.is_dir(), f"어댑터 경로 부재: {surface}"
-        for md in repo_owned_paths(
-            REPO, surface.relative_to(REPO), mode=OWNED
-        ):
-            if md.suffix != ".md":
-                continue
-            text = md.read_text(encoding="utf-8")
-            for token in ("{{PY}}", "{{TEST_CMD}}"):
-                if token in text:
-                    offenders.append(f"{md.relative_to(REPO)}: {token}")
-    assert not offenders, "머신-가변 토큰 재도입 (T-0219 ping-pong 재발 위험):\n" + "\n".join(offenders)
+    """출하 트리 전체에 {{PY}}·{{TEST_CMD}} 가 없다 — 인터프리터 이름을 추적 파일에 그리지 않는다."""
+    offenders = [
+        f"{path.relative_to(REPO).as_posix()}: {token}"
+        for path, text in _shipped_text_files()
+        for token in _MACHINE_VARIANT_TOKENS
+        if token in text
+    ]
+    assert not offenders, "머신-가변 토큰 재도입 (clone 마다 다른 값이 추적 파일에 그려짐):\n" + "\n".join(offenders)
 
 
 # ── 위임 모델 토큰 — 하네스별 카드(claude md · codex toml · opencode md) ────────
@@ -1397,3 +1399,151 @@ def test_opencode_variant_line_neutralized_without_lookup(render_home, pm_render
         _render_opencode_researcher(
             pm_render, {"DELEGATE_MODEL_RESEARCHER": "ollama/ornith1.5:35b-a3b"},
             empty_keys=["DELEGATE_REASONING_RESEARCHER"], render_home=render_home)
+
+
+# ── PC 값 토큰의 자리 — 추적하지 않는 에이전트 카드의 원본과 그 엔진 패키지 사본뿐이다 ─────────────
+# 위임 모델·추론과 opencode 모델은 clone(PC)마다 다른 local.conf 값이다. 그 값을 받는 토큰은 어댑터별
+# `agents/.gitignore` 가 적은 카드(채택자 홈에서 git 이 추적하지 않는다)와 그 카드 원본의 엔진 패키지
+# 사본(`pm_engine/agent_cards/<하네스>/`)에만 있어야 한다. 엔진 코드·manifest 의 토큰 설명과 출하하지
+# 않는 타깃 맨 위 README 는 그려지지 않는 문서라 대상이 아니다.
+import re as _re  # noqa: E402
+
+from pm_engine.app import agent_cards  # noqa: E402
+from pm_engine.infra import native_agent_card  # noqa: E402
+
+_PC_VALUE_TOKEN = _re.compile(r"\{\{(?:DELEGATE_MODEL_[A-Z_]+|DELEGATE_REASONING_[A-Z_]+|OPENCODE_PRO_MODEL)\}\}")
+_HARNESS_BY_ADAPTER = render_rules.CARD_HARNESS_BY_ADAPTER_DIR
+_CARD_COPY_PREFIX = agent_cards.CARD_SOURCE_RELPATH.as_posix() + "/"
+
+
+def _shipping_roots() -> list[Path]:
+    return [REPO] + sorted(path for path in (REPO / "templates").iterdir()
+                           if path.is_dir() and not path.name.startswith("."))
+
+
+def _listed_card_names(card_dir: Path) -> set[str]:
+    ignore = card_dir / native_agent_card.AGENT_CARD_IGNORE_NAME
+    return set(native_agent_card.agent_card_names(ignore)) if ignore.is_file() else set()
+
+
+def _token_files(root: Path) -> list[str]:
+    scopes = [".claude", _CARD_COPY_PREFIX.rstrip("/")] if root == REPO else ["."]
+    found = []
+    for scope in scopes:
+        for path in repo_owned_paths(REPO, (root / scope).relative_to(REPO), mode=OWNED):
+            rel = path.relative_to(root).as_posix()
+            if (rel.startswith(".project_manager/tools/") and not rel.startswith(_CARD_COPY_PREFIX)) \
+                    or rel == ".project_manager/engine.manifest" or (root != REPO and rel == "README.md"):
+                continue
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if _PC_VALUE_TOKEN.search(text):
+                found.append(rel)
+    return found
+
+
+def test_pc_value_tokens_only_in_listed_agent_cards():
+    """PC 값 토큰을 가진 출하 파일은 그 폴더 `agents/.gitignore` 가 적은 카드이거나 그 카드의 엔진 패키지 사본이다.
+    적힌 이름은 모두 그 폴더의 추적 파일이다."""
+    offenders = []
+    for root in _shipping_roots():
+        for rel in _token_files(root):
+            parts = rel.split("/")
+            if len(parts) == 3 and parts[0] in _HARNESS_BY_ADAPTER and parts[1] == "agents":
+                listed = parts[2] in _listed_card_names(root / parts[0] / "agents")
+            elif rel.startswith(_CARD_COPY_PREFIX) and len(parts) == len(_CARD_COPY_PREFIX.split("/")) + 1:
+                harness, name = parts[-2], parts[-1]
+                adapter = next(key for key, value in _HARNESS_BY_ADAPTER.items() if value == harness)
+                listed = name in _listed_card_names(agent_cards._card_source_dir(REPO, adapter, harness))
+            else:
+                listed = False
+            if not listed:
+                offenders.append(f"{root.relative_to(REPO).as_posix()}:{rel}")
+    assert not offenders, "PC 값 토큰이 추적하지 않는 카드 밖에 있다:\n" + "\n".join(offenders)
+
+    checked = 0
+    for root in _shipping_roots():
+        for adapter in _HARNESS_BY_ADAPTER:
+            card_dir = root / adapter / "agents"
+            names = _listed_card_names(card_dir)
+            if not names:
+                continue
+            tracked = subprocess.run(
+                ["git", "-C", str(REPO), "ls-files", "--", card_dir.relative_to(REPO).as_posix()],
+                capture_output=True, text=True, encoding="utf-8", check=True).stdout.split()
+            assert names <= {Path(name).name for name in tracked}, (card_dir, names)
+            checked += 1
+    assert checked >= len(_HARNESS_BY_ADAPTER), checked
+
+
+def test_package_card_sources_match_adapter_sources():
+    """제품 루트와 템플릿 엔진 사본의 카드 원본 사본은 카드 원본 폴더(`.gitignore` 제외)와 이름·바이트가 같다."""
+    for root in _shipping_roots():
+        for adapter, harness in _HARNESS_BY_ADAPTER.items():
+            source_dir = agent_cards._card_source_dir(REPO, adapter, harness)
+            expected = {path.name: path.read_bytes() for path in source_dir.iterdir()
+                        if path.is_file() and path.name != native_agent_card.AGENT_CARD_IGNORE_NAME}
+            copy_dir = root / agent_cards.CARD_SOURCE_RELPATH / harness
+            actual = {path.name: path.read_bytes() for path in copy_dir.iterdir() if path.is_file()}
+            assert sorted(actual) == sorted(expected), (copy_dir, sorted(actual), sorted(expected))
+            stale = sorted(name for name in expected if actual[name] != expected[name])
+            assert not stale, f"{copy_dir}: 카드 원본과 다르다 — pm_update.py --from . --all-targets: {stale}"
+
+
+@pytest.mark.usefixtures("known_ctx_io")
+def test_unchanged_cards_skip_the_reasoning_lookup(tmp_path, monkeypatch):
+    """비교 렌더는 추론 허용집합을 묻지 않는다 — 같은 카드는 opencode 모델 목록을 조회하지 않는다.
+    원본이 바뀐 카드는 검증 렌더를 하고, 조회가 실패하면 `RenderLeakError` 다."""
+    from pm_engine.cli import import_cmd
+    from pm_engine.infra import conf_store
+    from pm_engine.domain import conf_schema
+
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    dest = tmp_path / "home"
+    engine_home = pm_paths.home_at(REPO)
+    assert import_cmd.main(engine_home, [
+        "--new", str(dest), "--harness", "opencode", "--name", "Acme", "--fill", "manual"]) == 0
+    conf = {**conf_schema.renamed_values(conf_store.load(dest / ".project_manager" / "local.conf")),
+            "delegate.researcher.harness": "opencode", "delegate.researcher.model": SHIPPED_MODEL,
+            "delegate.researcher.reasoning": "high"}
+    lookups = []
+
+    def listing(source, *, cwd, env):
+        lookups.append(cwd)
+        return contract.ModelListing((SHIPPED_MODEL,), {SHIPPED_MODEL: ("low", "medium", "high")}, None)
+
+    monkeypatch.setattr(contract, "model_listing", listing)
+    outputs = agent_cards.plan_agent_cards(engine_home, dest, conf)
+    assert [output.relpath for output in outputs] == [".opencode/agents/researcher.md"] and len(lookups) == 1
+    update_render._write_render_outputs(outputs)
+
+    def refuse(source, *, cwd, env):
+        raise contract.HarnessContractError("모델 목록 조회 금지(시험)")
+
+    monkeypatch.setattr(contract, "model_listing", refuse)
+    assert agent_cards.plan_agent_cards(engine_home, dest, conf) == []
+
+    source = dest / agent_cards.CARD_SOURCE_RELPATH / "opencode" / "researcher.md"
+    source.write_text(source.read_text(encoding="utf-8") + "\n덧붙인 줄\n", encoding="utf-8")
+    with pytest.raises(render_rules.RenderLeakError, match="delegate.researcher.reasoning=high"):
+        agent_cards.plan_agent_cards(engine_home, dest, conf)
+
+
+from pm_engine.infra import install_receipt  # noqa: E402
+
+
+def test_product_checkout_draws_no_agent_cards():
+    """제품 checkout 은 설치 기록이 없어 카드를 그리지 않는다(추적 중인 카드 원본을 덮지 않는다)."""
+    assert install_receipt.read_install_receipt(REPO) is None
+    assert agent_cards.plan_agent_cards(pm_paths.home_at(REPO), REPO, {}) == []
+
+
+def test_delegate_todo_names_the_value_kind():
+    """위임 TODO 꼬리의 자리표시는 값의 종류다 — 추론 키는 `<추론>`, 모델 키는 `<모델>`."""
+    reasoning = render_rules._delegate_model_todo_tail("delegate.architect.reasoning")
+    assert "--set delegate.architect.reasoning=<추론> " in reasoning
+    assert "<모델>" not in reasoning
+    model = render_rules._delegate_model_todo_tail("delegate.architect.model")
+    assert "--set delegate.architect.model=<모델> " in model

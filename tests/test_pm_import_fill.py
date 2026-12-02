@@ -254,8 +254,13 @@ def test_fill_auto_stub_opencode_excludes_model_token(pm_import, tmp_path, monke
         lambda _home, dest_root, subs, copied, **kwargs: 0,
     )
     dest = _make_imported_tree(pm_import, tmp_path, harness="opencode", name="OpenFill")
+    # 설치 끝(과 설치 중 init)이 에이전트 카드를 local.conf 로 그리므로 model 해소 전 시점은 PM 카드를
+    #   출하 원본(토큰 꼴)으로 되돌려 재현한다. 카드는 git 이 무시하는 파일이라 전수 열거가 건너뛰므로
+    #   설치가 복사한 경로로 판정한다.
+    pm_card = Path(".opencode/agents/pm.md")
+    shutil.copyfile(REPO / "templates" / "opencode" / pm_card, dest / pm_card)
     # 어댑터 트리이므로 모델 토큰은 잔존하나(전제 확인) — 그건 resolve_opencode_model 소관.
-    assert import_fill._token_present(dest, OPENCODE_MODEL_TOKEN), \
+    assert import_fill._token_present(dest, OPENCODE_MODEL_TOKEN, copied_relpaths={pm_card}), \
         "opencode 트리인데 {{OPENCODE_PRO_MODEL}} 토큰이 안 보임 — 전제 깨짐."
 
     stub = _StubRunner(ok=True, output='{"result": "ollama/gemma4:26b"}')

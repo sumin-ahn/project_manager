@@ -192,7 +192,8 @@ def _role_cards(templates_dir: Path, harness: str) -> set[str]:
     agents_dir = _template_root(templates_dir, harness) / adapter_dir / "agents"
     if not agents_dir.is_dir():
         raise RuntimeError(f"{harness} agents 디렉토리 없음: {agents_dir}")
-    return {path.stem for path in agents_dir.iterdir() if path.is_file()}
+    # `.gitignore` 는 카드가 아니라 카드 이름 목록(git 무시 규칙)이다.
+    return {path.stem for path in agents_dir.iterdir() if path.is_file() and path.name != ".gitignore"}
 
 
 def _lite_doc_present(templates_dir: Path, harness: str) -> bool:

@@ -4,20 +4,26 @@ from __future__ import annotations
 from pathlib import Path
 import contextlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 from pm_engine.app import areas_registry
 from pm_engine.app import board_sync
 from pm_engine.domain import areas_rules
 from pm_engine.domain import conf_schema
 from pm_engine.domain import manifest_rules, worktree_records
+from pm_engine.domain import render_rules
 from pm_engine.domain import verify_rules
 from pm_engine.infra import areas_store
 from pm_engine.infra import branch_store
 from pm_engine.infra import fs
+from pm_engine.infra import git
 from pm_engine.infra import install_conf
+from pm_engine.infra import install_receipt
 from pm_engine.infra import lease_store
+from pm_engine.infra import native_agent_card
 from pm_engine.infra import pm_paths
 from pm_engine.infra import pool_store
 from pm_engine.infra import pre_push_hook
@@ -614,4 +620,95 @@ def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
             print(f"[dry-run] PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀 예정")
         elif pre_push_hook.install_pre_push_hook(home):
             print(f"  ✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀")
+    return True
+
+
+
+# 에이전트 카드 — 위임 모델·추론 줄과 opencode 모델 줄을 clone 마다 다른 local.conf 값으로 그리는 파일이다.
+#   git 이 추적하지 않는다. 어느 파일이 카드인지는 출하한 `<어댑터>/agents/.gitignore` 가 정한다(무시 규칙이자
+#   목록). 여기서는 이미 추적되던 카드만 추적에서 뺀다(작업 트리 파일은 그대로·추적 중인 카드가 없으면 무출력).
+def _git_index(dest: Path, argv: list[str]) -> tuple[int, str, str]:
+    """`git -C <dest> <argv>` → (rc, stdout, stderr). git 실행 파일이 없으면 rc 127."""
+    if shutil.which("git") is None:
+        return 127, "", "git 실행 파일을 찾지 못했습니다"
+    result = subprocess.run(
+        ["git", "-C", str(dest), *argv], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=git._BOARD_GIT_TIMEOUT_SECONDS)
+    return result.returncode, result.stdout or "", result.stderr or ""
+
+
+def _print_untrack_failure(step: str, rc: int, stderr: str) -> None:
+    first = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
+    print(f"[중단] 에이전트 카드를 git 추적에서 빼지 못했습니다: git {step} rc={rc}: {first} "
+          "고친 뒤 같은 명령을 다시 실행하십시오.", file=sys.stderr)
+
+
+def _pending_agent_card_relpaths(changes) -> list[str]:
+    """미리보기 — 이번 갱신이 새로 놓을 `<어댑터>/agents/.gitignore` 의 원본이 적은 카드 경로(dest 에는 아직 없다)."""
+    relpaths: list[str] = []
+    for rel, source, _dst, _kind in changes:
+        parts = str(rel).replace("\\", "/").split("/")
+        if (len(parts) == 3 and parts[0] in render_rules.CARD_HARNESS_BY_ADAPTER_DIR
+                and parts[1:] == ["agents", native_agent_card.AGENT_CARD_IGNORE_NAME]):
+            relpaths.extend(f"{parts[0]}/agents/{name}"
+                            for name in native_agent_card.agent_card_names(Path(source)))
+    return relpaths
+
+
+def record_missing_install_receipt(effective_dest: Path, harnesses, *, write: bool) -> bool:
+    """설치 기록이 없는 설치 사본에 이번 갱신이 계획한 하네스로 기록을 만든다(한 번의 이관). 멱등이다.
+
+    하네스는 갱신 계획(`update_manifest.shipped_manifest` 의 harnesses — 사본 manifest 의 행이 가리키는 출하
+    판)이다. manifest 자기 행에 출처(`@source`)가 없는 트리(제품 checkout)는 빈 목록이라 쓰지 않는다. 기록이
+    이미 있으면(깨진 기록 포함) 건드리지 않는다. 쓰기 실패는 stderr 한 줄과 False — 호출부가 rc 1 로 끝낸다."""
+    dest = Path(effective_dest)
+    harnesses = list(harnesses)
+    relpath = install_receipt.INSTALL_RECEIPT_RELPATH.as_posix()
+    if not harnesses or os.path.lexists(dest / install_receipt.INSTALL_RECEIPT_RELPATH):
+        return True
+    if not write:
+        print(f"[dry-run] 설치 기록 {relpath} 을 만들 예정({', '.join(harnesses)})")
+        return True
+    if not install_receipt.record_install_receipt(dest, harnesses):
+        print(f"[중단] 설치 기록 {relpath} 을 만들지 못했습니다. 고친 뒤 같은 명령을 다시 실행하십시오.",
+              file=sys.stderr)
+        return False
+    print(f"  ✓ 설치 기록 {relpath} 을 만들었습니다({', '.join(harnesses)}). init·적용·부트스트랩이 "
+          "이 기록의 하네스 카드를 그립니다. 이 파일을 커밋하십시오.")
+    return True
+
+
+def untrack_agent_cards(effective_dest: Path, *, write: bool, changes=()) -> bool:
+    """git 이 추적하던 에이전트 카드를 추적에서 뺀다(`git rm --cached`·파일은 그대로). 멱등이다. 홈이 git 작업 트리
+    안이 아니면(git 실행 파일이 없을 때 포함) 아무것도 하지 않는다.
+
+    카드 목록은 dest 의 `<어댑터>/agents/.gitignore` 다. 미리보기(`write=False`)는 이번 갱신이 놓을
+    `.gitignore` 를 아직 dest 에 쓰지 않았으므로 `changes` 의 원본 목록을 더한다. git 실패는 stderr 한 줄과
+    False — 호출부가 rc 1 로 끝낸다."""
+    dest = Path(effective_dest)
+    # git 작업 트리 안이 아니면 할 일이 없다. `.git` 실재가 아니라 git 에게 묻는다 — 상위 저장소의 하위 폴더에
+    #   든 홈도 그 저장소가 카드를 추적한다.
+    rc, inside, _err = _git_index(dest, ["rev-parse", "--is-inside-work-tree"])
+    if rc != 0 or inside.strip() != "true":
+        return True
+    cards = sorted(set(native_agent_card.agent_card_relpaths(dest))
+                   | set(_pending_agent_card_relpaths(changes)))
+    if not cards:
+        return True
+    rc, out, err = _git_index(dest, ["ls-files", "-z", "--", *cards])
+    if rc != 0:
+        _print_untrack_failure("ls-files", rc, err)
+        return False
+    tracked = [name for name in out.split("\0") if name]
+    if not tracked:
+        return True
+    if not write:
+        print(f"[dry-run] 에이전트 카드 {len(tracked)}개를 git 추적에서 뺄 예정(파일은 그대로)")
+        return True
+    rc, _out, err = _git_index(dest, ["rm", "--cached", "--quiet", "--", *tracked])
+    if rc != 0:
+        _print_untrack_failure("rm --cached", rc, err)
+        return False
+    print(f"  ✓ 에이전트 카드 {len(tracked)}개를 git 추적에서 뺐습니다(파일은 그대로). "
+          "카드는 clone 마다 local.conf 값으로 그립니다. 이 변경을 커밋하십시오.")
     return True

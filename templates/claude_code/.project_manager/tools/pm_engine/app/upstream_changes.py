@@ -5,9 +5,10 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from pathlib import PureWindowsPath
 import sys
+from pm_engine.domain import conf_schema
 from pm_engine.domain import manifest_rules
 from pm_engine.domain import upstream_rules
-from pm_engine.infra import install_conf
+from pm_engine.infra import conf_store
 from pm_engine.infra import manifest_store
 from pm_engine.infra import retired_paths
 from pm_engine.infra import shipping_targets
@@ -334,7 +335,7 @@ def _resolve_source(args, effective_dest: Path) -> tuple:
         source_root = Path(args.source).resolve()
     else:
         local_conf = effective_dest / ".project_manager" / "local.conf"
-        stored = install_conf._read_local_conf(local_conf).get("upstream.path", "").strip()
+        stored = conf_schema.renamed_values(conf_store.load(local_conf)).get("upstream.path", "").strip()
         if not stored:
             print(
                 "오류: upstream 미등록 — --from <checkout> 를 주거나 "

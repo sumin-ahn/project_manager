@@ -12,14 +12,14 @@
 env prefix 없이 호출한다:
 
 ```bash
-{{PY}} .project_manager/tools/board.py list
+python3 .project_manager/tools/board.py list
 ```
 
 - 엔진이 파일 IO `encoding="utf-8"`·콘솔 stdout reconfigure를 처리하므로 Windows/CP949·PowerShell에서도 env prefix가 불필요하다.
 - 구버전 Windows·서드파티 파이프에서 필요할 때만 셸 문법으로 붙인다: PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`. bash 문법을 강제하지 않는다.
 - **PowerShell 5.x는 `&&` 체이닝 미지원**(ParseError)이다. `cd X && cmd` 금지; 도구 workdir 파라미터나 명령 분리로 실행한다. Windows 루트 facade는 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요).
 
-`{{PY}}`는 setup 시 채택 환경 인터프리터로 치환된다. `.project_manager/local.conf`의 `runtime.py=`가 단일 진실이며 `board.py init`이 설정한다(venv면 `venv/bin/python`).
+아래 `python3 …` 명령은 이 PC 의 인터프리터로 실행한다. 실제 런처는 부트스트랩 `현재 환경` 줄의 `python=` 값이다(clone 마다 다른 `.project_manager/local.conf` 의 `runtime.py=`, `pm-config init` 이 이 PC 에서 찾아 적는다). Windows 는 `py` 런처가 1순위다.
 
 ## 2. PM 부트스트랩 (세션 시작 시 순서)
 
@@ -32,7 +32,7 @@ env prefix 없이 호출한다:
 2. **현재 정체성의 `pm_state`** — `.project_manager/.local/tasks/<task>/pm_state.md`다(git-ignored).
    신규 task는 bootstrap 진입 전 파일이 없어도 정상이다.
 3. **`/pm-bootstrap` dump 한 번** — board·git·차수·직전 handoff 본문·남은 작업을 한꺼번에
-   surface한다. Python backbone은 `{{PY}} .project_manager/tools/pm_bootstrap.py`다.
+   surface한다. Python backbone은 `python3 .project_manager/tools/pm_bootstrap.py`다.
 <!-- pm-bootstrap-preread:end -->
 
 정식 계약은 `.project_manager/wiki/pm_role.md` §부트스트랩이 단일 진실이다.
@@ -48,7 +48,7 @@ env prefix 없이 호출한다:
 - 실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new 코드 트리·rounds resolve에 한정한다. 다중 작업공간 task는 `--task <task> --repo <repo> --slot <N>`으로 자기 실행 대상을 지정하며 귀속 task는 유지한다. 미소유·타 task·idle·쓰기용 readonly 및 선택 없는 다중 슬롯은 부작용 전에 거부한다. `--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 작업 트리를 찾는다.
 - **PM 세션 정체성은 task 이름 하나다.** board 귀속 쓰기(new·claim 등)는 `--task <task>`를 전달한다:
   ```bash
-  {{PY}} .project_manager/tools/board.py claim T-NNNN --task <task>   # task 의 폴더가 2개 이상이면 --repo <repo> --slot <N> 추가
+  python3 .project_manager/tools/board.py claim T-NNNN --task <task>   # task 의 폴더가 2개 이상이면 --repo <repo> --slot <N> 추가
   ```
   `--task`가 없으면 귀속 쓰기는 fail-loud 한다. 조회·소유 대조의 식별 우선순위는 `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` deprecated alias) > 활성 슬롯 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. 슬롯 대여 기록에 행이 하나도 없는 홈은 아직 작업 폴더가 없는 것이며, `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 - 위임 식별 라벨: `orch-dev-TNNNN` / `orch-review-TNNNN`.
@@ -65,7 +65,7 @@ env prefix 없이 호출한다:
 ticket을 닫을 때:
 
 ```bash
-{{PY}} .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
+python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
 ```
 
 추가로 PM이:
@@ -113,24 +113,24 @@ PM은 *어떻게*를 자율 결정하고, 사용자는 *무엇을·얼마의 비
 
 ```bash
 # 보드
-{{PY}} .project_manager/tools/board.py list
-{{PY}} .project_manager/tools/board.py show T-NNNN
-{{PY}} .project_manager/tools/board.py claim T-NNNN --task <task>
-{{PY}} .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
-{{PY}} .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --tag phase-1
-{{PY}} .project_manager/tools/board.py lint           # depends_on·thin-ticket 검사
+python3 .project_manager/tools/board.py list
+python3 .project_manager/tools/board.py show T-NNNN
+python3 .project_manager/tools/board.py claim T-NNNN --task <task>
+python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
+python3 .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --tag phase-1
+python3 .project_manager/tools/board.py lint           # depends_on·thin-ticket 검사
 
 # log
-{{PY}} .project_manager/tools/pm_log.py tail          # 마지막 entry (의미단위 읽기)
-{{PY}} .project_manager/tools/pm_log.py archive --before YYYY-MM-DD
+python3 .project_manager/tools/pm_log.py tail          # 마지막 entry (의미단위 읽기)
+python3 .project_manager/tools/pm_log.py archive --before YYYY-MM-DD
 
 # 핸드오프 (세션 종료)
-{{PY}} .project_manager/tools/pm_handoff.py --dry-run
+python3 .project_manager/tools/pm_handoff.py --dry-run
 # task 사용자 경로 — <값>은 사용자 메시지에서 받은 승인값(세션 생성 금지)
-{{PY}} .project_manager/tools/pm_handoff.py --task <task> --user-ack <값>
+python3 .project_manager/tools/pm_handoff.py --task <task> --user-ack <값>
 
 # 엔진 동기화 (메인테이너 · 루트 → 이 타깃)
-{{PY}} .project_manager/tools/pm_update.py --from <upstream> --dry-run
+python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run
 ```
 
 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다. 도구·프롬프트·role 매핑은 하네스별 운영 지침이 단일 진실이다.
@@ -168,10 +168,10 @@ PM은 *어떻게*를 자율 결정하고, 사용자는 *무엇을·얼마의 비
 한 페이지에는 한 가지만 두고 `[[다른-페이지]]`로 연결한다(wikilink lint 검증).
 
 ```bash
-{{PY}} .project_manager/tools/domain.py list                      # 페이지 카탈로그 (type·covers·stale)
-{{PY}} .project_manager/tools/domain.py affected --ticket T-NNNN  # ticket touches 와 겹치는 covers 페이지 (불러오기)
-{{PY}} .project_manager/tools/domain.py capture --tickets T-NNNN  # touch∩covers 갱신 reminder (채록)
-{{PY}} .project_manager/tools/domain.py lint                      # freshness — stale 페이지 검사
+python3 .project_manager/tools/domain.py list                      # 페이지 카탈로그 (type·covers·stale)
+python3 .project_manager/tools/domain.py affected --ticket T-NNNN  # ticket touches 와 겹치는 covers 페이지 (불러오기)
+python3 .project_manager/tools/domain.py capture --tickets T-NNNN  # touch∩covers 갱신 reminder (채록)
+python3 .project_manager/tools/domain.py lint                      # freshness — stale 페이지 검사
 ```
 
 코드 touch → `domain affected`로 겹치는 페이지 불러오기 → `domain capture` reminder → 채록한다. `covers` 코드가 페이지 `updated` 후 바뀌면 `domain lint`가 **stale** ⚠로 가시화하되 막지는 않는다. PM은 위임 전에 영향 페이지를 dev 프롬프트에 동반하고 완료 때 채록한다.

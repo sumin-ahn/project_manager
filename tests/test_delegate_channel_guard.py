@@ -1586,3 +1586,24 @@ def test_claude_delegate_hook_blocks_card_read_failure_and_non_object_tool_input
         "[delegate-channel/deny] 위임 설정 오류: 역할 매핑 미설정(delegate.developer.harness/.model) — "
         "말없는 대체 동작 금지. local.conf 에 delegate.<role>.harness/.model 을 설정하라."
     )
+
+
+def test_missing_claude_card_names_the_card_and_init(guard, rendered_cards):
+    """카드가 없는 clone(부트스트랩을 거치지 않음)에서 판정의 오류 글이 카드 경로와 `pm-config init` 을 말한다.
+
+    카드는 git 이 추적하지 않고 clone 마다 그리므로, 없는 카드는 고칠 명령을 알려야 한다. 판정은 지금처럼
+    통과하지 않는다(오류를 잡아 허용하지 않는다)."""
+    root = rendered_cards("opus")
+    (root / ".claude" / "agents" / "architect.md").unlink()
+    home = pm_paths.home_at(root)
+    conf = {
+        "delegate.enabled": "true",
+        "delegate.architect.harness": "claude",
+        "delegate.architect.model": "opus",
+    }
+    with pytest.raises(FileNotFoundError) as decided:
+        delegate_channel.decide(home, "architect", "normal", conf, "claude")
+    assert ".claude/agents/architect.md" in str(decided.value)
+    assert "pm-config init" in str(decided.value)
+    with pytest.raises(FileNotFoundError, match="pm-config init"):
+        delegate_channel.evaluate_hook(home, _payload("architect"), config_loader=lambda _home: conf)

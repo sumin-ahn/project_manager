@@ -1,0 +1,8 @@
+# PM 에이전트 카드(아래 이름)는 clone 마다 이 PC 의 local.conf 값(위임 모델·추론, opencode 모델)으로 그리므로 git 으로 공유하지 않는다.
+# pm-config init 이 엔진 패키지의 원본 사본(.project_manager/tools/pm_engine/agent_cards/)에서 그린다. 직접 만든 카드는 여기 적지 않아 그대로 추적된다.
+/architect.md
+/code-reviewer.md
+/developer-hard.md
+/developer.md
+/pm.md
+/researcher.md

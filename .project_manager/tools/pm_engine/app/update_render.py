@@ -25,7 +25,6 @@ _LOCAL_CONF_TO_OPERATIONAL = {
     "project.name": "PROJECT_NAME",
     "project.tagline": "PROJECT_TAGLINE",
     "project.root": "PROJECT_ROOT",
-    "runtime.py": "PY",
     "project.date": "DATE",
     # opencode 어댑터 전용 — pm_import 가 import 시 local.conf 에 기록(모델 해소 시만).
     # self-update 의 @source 재렌더가 `.opencode/agents` 를 렌더할 때 이 매핑으로
@@ -109,6 +108,7 @@ def _render_text(
     card_path: str | None = None,
     *,
     skill_names: tuple[str, ...],
+    check_reasoning: bool = True,
 ) -> str:
     """source 템플릿을 local.conf 값(`conf`)으로 렌더한 텍스트 — `@render` 렌더 규칙의 유일한 구현.
 
@@ -135,6 +135,7 @@ def _render_text(
         delegate_harness=_delegate_harness_from_local_conf(conf),
         card_path=card_path,
         skill_names=skill_names,
+        check_reasoning=check_reasoning,
     )
     if flat_command_skill is not None:
         rendered = _render_flat_command_reference(rendered, flat_command_skill)

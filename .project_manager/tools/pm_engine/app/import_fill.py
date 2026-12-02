@@ -305,7 +305,8 @@ def resolve_opencode_model(
     listed = f" 가용: {', '.join(available)}." if ok and available else ""
     print(
         f"경고: {{{{OPENCODE_PRO_MODEL}}}} 미치환({reason}) — TODO 로 표시합니다. "
-        f"--opencode-model PROVIDER/MODEL 로 명시하거나 손으로 채우세요.{listed}",
+        f"--opencode-model PROVIDER/MODEL 로 명시하거나 설치 뒤 "
+        f"pm-config apply --set harness.opencode.pro_model=PROVIDER/MODEL 을 실행하세요.{listed}",
         file=sys.stderr,
     )
     return ModelResolveResult(

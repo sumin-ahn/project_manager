@@ -29,7 +29,7 @@ python3 -m pip install -r /path/to/project_manager/requirements.txt   # PyYAML(�
 #    채운다. 엔진 제외는 *토큰* 단위지만 이 두 파일엔 `{{DATE}}` 외 운영 토큰이 없어 아래처럼 파일
 #    단위로 빼도 등가다. (⑤ 밖의 `{{DATE}}`— status.md·architecture.md·log/current.md 등 manifest
 #    미등재 인스턴스 빈 양식 — 는 설치일로 채우는 게 맞다·아래 sed 가 그대로 처리.)
-#    {{PY}} 는 엔진 문서·어댑터에서 폐기(T-0219 — 문서 표기는 python3 관례)·진입 문서 등엔 잔존.
+#    엔진 명령은 토큰이 아니라 python3 고정 표기다(실제 런처는 부트스트랩 `python=` 값).
 #    검증 명령은 토큰이 아니다 — 아래 6) 의 `pm_config.py verify` 로 저장소마다 정한다.
 grep -rlI '{{' . --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=node_modules | \
   grep -vE '^\./\.project_manager/tools/|^\./\.project_manager/engine\.manifest$|^\./\.project_manager/wiki/pm_(role|playbook)\.md$|^\./\.project_manager/wiki/pm_state\.template\.md$|^\./\.project_manager/wiki/domain/_template\.md$' | \
@@ -37,7 +37,6 @@ grep -rlI '{{' . --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=node
     -e 's|{{PROJECT_NAME}}|My Project|g' \
     -e 's|{{PROJECT_TAGLINE}}|한 줄 프로젝트 설명|g' \
     -e 's|{{PROJECT_ROOT}}|/path/to/new-project|g' \
-    -e 's|{{PY}}|python3|g' \
     -e "s|{{DATE}}|$(date +%F)|g"
 
 # 3) 이 clone 등록 (clone 당 1회·areas 레지스트리 행 등록) — N=1·M=1 또는 multi-repo(N×M·ADR-0016·multi-repo.md)

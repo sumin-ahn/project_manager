@@ -91,6 +91,7 @@ import argparse
 import sys
 import pm_engine
 
+from pm_engine.app import agent_cards
 from pm_engine.app import repo_protection
 from pm_engine.cli import board_cmd
 from pm_engine.cli import config_adapter
@@ -105,6 +106,7 @@ from pm_engine.cli import config_tasks
 from pm_engine.cli import config_upstream
 from pm_engine.cli import config_verify
 from pm_engine.domain import home
+from pm_engine.domain import render_rules
 from pm_engine.infra import console, lease_store
 
 
@@ -118,7 +120,18 @@ def cmd_init(home: home.Home, forward_args: list[str]) -> int:
     `_main` 이 (raw[0]=="init" special-case 로) argparse 를 우회해 이 핸들러로 raw 토큰을 넘긴다.
     usage 의 prog 는 값으로 넘겨 init 서브파서 usage 가 "pm-config init" 으로 파생된다.
     """
-    return board_cmd.main(home, ["init", *forward_args], prog=repo_protection._FACADE_PROG)
+    rc = board_cmd.main(home, ["init", *forward_args], prog=repo_protection._FACADE_PROG)
+    if rc != 0:
+        return rc
+    # 셋업이 끝나면 이 clone 의 local.conf 로 에이전트 카드를 그린다(엔진 패키지의 원본 사본·upstream 불필요).
+    #   그릴 수 없는 값이면 계획 단계에서 멈춰 카드는 하나도 쓰지 않는다. 원인 글이 고칠 곳을 말하므로 꼬리는
+    #   다시 그리는 명령만 적는다.
+    try:
+        agent_cards.draw_agent_cards(home, home.root)
+    except render_rules.RenderLeakError as exc:
+        print(f"[중단] 에이전트 카드를 그리지 못했습니다: {exc} 다시 그리는 명령: pm-config init", file=sys.stderr)
+        return 1
+    return 0
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────

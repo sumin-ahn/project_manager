@@ -247,9 +247,8 @@ def record_install_receipt(dest_root: Path, harnesses,
     판정 함수(`installed_harnesses`)는 읽기만 한다 — 거기서 쓰면 dry-run·read-only 갱신 확인 같은
     무변경 명령이 인스턴스를 고치고, 비-PM 트리에도 기록을 남긴다. 기록이 없던 구 인스턴스는 그래서
     다음 설치 행위에서 backfill 된다(그 시점의 추론 산출 ∪ 이번 선택을 그대로 기록 — 대체 동작을 계속
-    쌓는 대신 한 번 원천으로 옮긴다). 엔진 동기(pm_update)는 기록 채널이 아니다: 그쪽 dest 는 채택자
-    인스턴스일 수도, 출하 템플릿 트리(`--target`)나 프레임워크 checkout 자신일 수도 있어 "설치했다"
-    는 사실을 만들 자격이 없다(설치 행위를 한 쪽만 기록한다).
+    쌓는 대신 한 번 원천으로 옮긴다). 갱신은 기록이 없는 설치 사본에만 갱신 계획의 하네스로 한 번 쓴다.
+    내보내기·부분 전파·제품 checkout(자기 행에 출처가 없는 manifest)에는 쓰지 않는다.
 
     `template_coordinates`는 이번 복사에서 실제 성공한 instance-owned dst만 받는다. 기존 좌표와
     합쳐 쓰므로 재설치(--into·add-harness)가 그대로 둔 기존 파일(install_plan.instance_owned_existing)이나 파일 단위 적용 제외분의 과거
@@ -391,7 +390,7 @@ def _installed_harnesses_with_authority(
     판정 순서는 **기록 우선**이다: 영속 설치 기록(`read_install_receipt`)이 있으면 그것이 진실이고
     아래 증거 추론은 아예 타지 않는다 — 판별자 파일이 전부 지워져도 독자 집합이 유실되지 않는다.
     기록이 없는 인스턴스(기록 도입 전 설치·수기 설치)만 추론을 대신 쓰며, 그 인스턴스는 다음
-    설치 행위(`--into` 재-import·add-harness)가 기록을 backfill 한다.
+    갱신이나 설치 행위에서 기록이 생긴다.
 
     ⚠ 기록은 **설치 사실**이라 어댑터 파일을 지웠다고 자동 철회되지 않는다 — 제거는 기록을 고치는
     명시 행위여야 한다(현재 제거 채널 없음).

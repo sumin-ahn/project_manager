@@ -33,7 +33,9 @@ def shipped_manifest(effective_dest: Path, source_root: Path) -> dict:
     그대로 올라간다.
 
     반환: entries(계획 행) · text(사본에 쓸 manifest 전문) · manifests(핵심에 쓴 출하 manifest 경로) ·
-    released · conflicts(합집합 마커 충돌) · frozen([(판, 관측 경로, 고유 경로)]).
+    released · conflicts(합집합 마커 충돌) · frozen([(판, 관측 경로, 고유 경로)]) · harnesses(핵심과 추가 하네스
+    구획이 가리키는 출하 판의 하네스, 등록 순서. 제품 checkout 은 자기 행에 출처가 없어 핵심이 루트 manifest
+    라 빈 목록).
     """
     source_root = Path(source_root)
     dest_manifest = Path(effective_dest) / ".project_manager" / "engine.manifest"
@@ -77,7 +79,10 @@ def shipped_manifest(effective_dest: Path, source_root: Path) -> dict:
     harness_of = {template_dir: harness for harness, template_dirs in install_rules.HARNESS_TEMPLATE_DIRS.items()
                   for template_dir in template_dirs}
     added_harness_lines: dict[str, str] = {}
-    for name in named(added_harness_rows, core_paths):
+    added_names = named(added_harness_rows, core_paths)
+    variant_names = [path.parents[1].name for path in core if path.parents[2] == source_root / "templates"]
+    harnesses = {harness_of[name] for name in [*variant_names, *added_names] if name in harness_of}
+    for name in added_names:
         adapter_dirs, root_doc = install_rules.ADD_HARNESS_ADAPTER[harness_of[name]]
         for line in install_source._added_harness_manifest_lines(
                 shipped_of(name).parents[1], adapter_dirs, root_doc, core_paths):
@@ -107,6 +112,7 @@ def shipped_manifest(effective_dest: Path, source_root: Path) -> dict:
                            if not any(manifest_rules._paths_overlap(rel, path) for path in shipped)),
         "conflicts": merged["conflicts"],
         "frozen": frozen,
+        "harnesses": [name for name in install_rules.REGISTERED_HARNESSES if name in harnesses],
     }
 
 

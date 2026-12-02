@@ -57,6 +57,7 @@ from __future__ import annotations
 from pathlib import Path
 import argparse
 import sys
+from pm_engine.app import agent_cards
 from pm_engine.app import conf_apply
 from pm_engine.app import engine_transfer
 from pm_engine.app import entry_doc_migration
@@ -216,6 +217,12 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
         if not target_names:
             print("오류: templates/ 아래에 동기화할 타깃 디렉토리가 없다.", file=sys.stderr)
             return 1
+        # 카드 원본 사본(엔진 패키지 `agent_cards/`)을 카드 원본과 먼저 맞춘다 — 타깃 엔진 사본이 그 사본을 나른다.
+        synced_cards = agent_cards.sync_package_sources(home.root, write=not args.dry_run)
+        if synced_cards and args.dry_run:
+            print(f"[dry-run] 카드 원본 사본 {synced_cards}개를 맞출 예정")
+        elif synced_cards:
+            print(f"✓ 카드 원본 사본 {synced_cards}개 맞춤")
         for target_name in target_names:
             child_argv = ["--target", target_name]
             if args.source:
@@ -530,6 +537,11 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                 return 1
             update_finish.fill_self_repo_row(effective_dest, write=not args.dry_run)
             update_finish.drop_slot_name_branches(effective_dest, write=not args.dry_run)
+            if not update_finish.record_missing_install_receipt(
+                    effective_dest, shipped["harnesses"], write=not args.dry_run):
+                return 1
+            if not update_finish.untrack_agent_cards(effective_dest, write=not args.dry_run):
+                return 1
         if do_reinstall:
             # **업그레이드 배달 다음 실행이 여기로 온다**(dest 는 신 엔진·changes 0) — 훅이
             # 실제로 깔리는 지점이므로 migrate 와 같은 방식으로 write 한다(일치하면 무출력).
@@ -600,6 +612,11 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                 return 1
             update_finish.fill_self_repo_row(effective_dest, write=False)
             update_finish.drop_slot_name_branches(effective_dest, write=False)
+            if not update_finish.record_missing_install_receipt(
+                    effective_dest, shipped["harnesses"], write=False):
+                return 1
+            if not update_finish.untrack_agent_cards(effective_dest, write=False, changes=changes):
+                return 1
         if do_reinstall:  # 대상 해소만(write=False·무부작용).
             hooks = update_adapters.reinstall_protected_hooks(effective_dest, write=False)
             update_adapters._print_protected_hook_reinstall_finding(hooks, dry_run=True)
@@ -640,6 +657,11 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
             return 1
         update_finish.fill_self_repo_row(effective_dest, write=True)
         update_finish.drop_slot_name_branches(effective_dest, write=True)
+        if not update_finish.record_missing_install_receipt(
+                effective_dest, shipped["harnesses"], write=True):
+            return 1
+        if not update_finish.untrack_agent_cards(effective_dest, write=True):
+            return 1
 
     if do_reinstall:
         # apply 이후 — 방금 착지한 *새* 엔진 사본에서 훅 본문을 읽어 배포한다. 단
@@ -702,8 +724,7 @@ def main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") -> 
 
     패키지 교체 실패(`PackageReplaceError`)는 단계·원인과 남은 stage·backup 위치를 담아 rc 1 이다.
     렌더 실패(`RenderLeakError` · 빈 local.conf 값 등)는 계획 단계에서 나므로 파일을 쓰기 전이고,
-    `[중단]` 한 줄과 rc 1 이다. 이 홈에 `local.conf` 파일이 없으면(init 을 하지 않은 clone) 그 한 줄은 고칠 명령
-    (`pm-config init`)을 말한다. apply/IO 등 다른 예외는 프로그래밍·시퀀싱 오류이므로 호출자에게 전파한다.
+    `[중단]` 한 줄과 rc 1 이다. apply/IO 등 다른 예외는 프로그래밍·시퀀싱 오류이므로 호출자에게 전파한다.
     """
     try:
         return _main(home, argv, prog=prog)
@@ -711,11 +732,6 @@ def main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") -> 
         print(f"오류: {exc}", file=sys.stderr)
         return 1
     except render_rules.RenderLeakError as exc:
-        if not home.local_conf.is_file():
-            print("[중단] 갱신을 마치지 못했습니다: 이 clone 에는 .project_manager/local.conf 가 없습니다(아직 init 을 "
-                  "하지 않았습니다). `./pm-config.sh init`(Windows 는 `.\\pm-config.cmd init`)을 먼저 실행한 뒤 "
-                  "pm-update 를 다시 실행하십시오.", file=sys.stderr)
-            return 1
         print(f"[중단] 갱신을 마치지 못했습니다: {exc} 고친 뒤 pm-update 를 다시 실행하십시오.", file=sys.stderr)
         return 1
     except package_transfer.PackageReplaceError as exc:

@@ -1149,19 +1149,21 @@ def test_upgrade_adopter_legacy_conf_is_guided_then_replaced_then_checks_run(tmp
     conf.write_text(f"upstream={REPO}\n" + _OPERATIONAL_CONF + _LEGACY_KEYS_CONF,
                     encoding="utf-8")
 
-    # (1) 구표기 upstream 만 있는 경우의 미리보기 — 쓰지 않는 실행은 키를 옮기지 않아 해소는 실패해도
-    #     **안내는 나간다**(쓰는 실행은 갱신 시작 때 키 이름을 먼저 옮긴다).
-    unresolved = _raw_pm_update(dest, "--dry-run")
-    assert unresolved.returncode == 1, unresolved.stdout
-    assert "위임 기본값이 허용으로 바뀝니다" not in unresolved.stdout   # 스위치를 옛 표기로 적었다
-    assert "`upstream` → `upstream.path`" in unresolved.stdout
-    assert "`delegate_enabled` → `delegate.enabled`" in unresolved.stdout
+    # (1) 구표기 upstream 만 있는 경우의 미리보기 — 쓰지 않는 실행은 키를 옮기지 않지만 상류 해소는
+    #     갱신이 옮길 이름(메모리에서 옮긴 값)으로 읽어 계획까지 가고 **안내도 나간다**. local.conf 는 그대로다.
+    conf_bytes = conf.read_bytes()
+    legacy_preview = _raw_pm_update(dest, "--dry-run")
+    assert legacy_preview.returncode == 0, legacy_preview.stdout + legacy_preview.stderr
+    assert conf.read_bytes() == conf_bytes, "미리보기가 local.conf 를 썼다"
+    assert "위임 기본값이 허용으로 바뀝니다" not in legacy_preview.stdout   # 스위치를 옛 표기로 적었다
+    assert "`upstream` → `upstream.path`" in legacy_preview.stdout
+    assert "`delegate_enabled` → `delegate.enabled`" in legacy_preview.stdout
     # 이름이 바뀐 키는 갱신이 옮긴다 — 안내는 그 사실을 알리고, 사람에게 남기는 것은
     # 대체가 없어 옮길 자리가 없는 키뿐이다(옛 안내의 "모델 값은…" 변명은 지워졌다).
-    assert "갱신이 새 이름으로 옮깁니다" in unresolved.stdout
-    assert "제거(대체 키 없음)" in unresolved.stdout
-    assert "모델 값은 자동으로 옮기지 않습니다" not in unresolved.stdout
-    assert ".codex/config.toml" in unresolved.stdout          # 엔진이 못 고치는 파일 지목
+    assert "갱신이 새 이름으로 옮깁니다" in legacy_preview.stdout
+    assert "제거(대체 키 없음)" in legacy_preview.stdout
+    assert "모델 값은 자동으로 옮기지 않습니다" not in legacy_preview.stdout
+    assert ".codex/config.toml" in legacy_preview.stdout          # 엔진이 못 고치는 파일 지목
 
     # (2) dry-run 도 성공 반환 전에 같은 안내를 낸다(무write 실행이라 더더욱 여기서 들어야 한다).
     before = conf.read_text(encoding="utf-8")
