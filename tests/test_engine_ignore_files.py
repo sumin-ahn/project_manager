@@ -235,22 +235,10 @@ def test_update_hides_pool_folders_made_before_the_ignore_files(tmp_path, commit
 
 
 def test_claude_ignore_file_arrives_only_with_the_claude_harness(tmp_path, committed_source, monkeypatch):
-    """Claude 를 깔지 않은 홈에는 `.claude/.gitignore` 가 없고, 하네스 추가로 Claude 를 얹을 때 함께 깔린다.
-
-    opencode 설치는 같은 프로세스에서 모델 목록 조회 교체 지점(`import_fill._real_models_runner`)을 고정해 돌린다 —
-    다른 opencode 설치 시험과 같은 방법이고, PATH 의 opencode(가짜·실제)를 실행하지 않는다."""
-    from _manager_home import install_known_ctx_io
-    from pm_engine.app import import_fill
-    from pm_engine.cli import import_cmd
-    from pm_engine.infra import pm_paths
-    for key, value in _git_env(tmp_path).items():
-        monkeypatch.setenv(key, value)
-    install_known_ctx_io(monkeypatch)
-    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (True, [SHIPPED_MODEL]))
+    """Claude 를 깔지 않은 홈에는 `.claude/.gitignore` 가 없고, 하네스 추가로 Claude 를 얹을 때 함께 깔린다."""
     home = tmp_path / "home"
-    assert import_cmd.main(pm_paths.home_at(REPO), [
-        "--new", str(home), "--harness", "opencode", "--name", "Home", "--fill", "manual",
-        "--opencode-model", SHIPPED_MODEL, "--from", str(committed_source)]) == 0
+    assert _install_in_process(tmp_path, monkeypatch, committed_source, "--new", str(home), "--harness", "opencode",
+                               "--name", "Home", "--opencode-model", SHIPPED_MODEL) == 0
     assert not (home / ".claude" / ".gitignore").exists()
     (home / ".gitignore").write_text(USER_IGNORE, encoding="utf-8")
     _commit_all(tmp_path, home, "base")
