@@ -526,3 +526,68 @@ def test_pm_env_card_attributes_the_url_cache_to_the_engine(relpath):
     # `upstream show|set` 검증 서술은 그대로 남아야 한다(문구 교체가 그 절을 지우지 않았다).
     assert "git ls-remote" in text and "https/ssh/file" in text, \
         f"{relpath}: upstream 검증·판별 규칙 서술이 사라졌다"
+
+
+# ── 설치 직후 URL upstream 홈 · 프로젝트 checkout 이 아닌 upstream ───────────────────────────────
+
+def test_update_from_upstream_that_is_not_a_checkout_stops_with_one_line(pm_update, tmp_path, monkeypatch, capsys):
+    """upstream.path 가 bare 저장소(작업 트리 없음)면 갱신은 파일 경로 오류 대신 checkout 이 아니라는 한 줄과 rc 1 로
+    멈추고, 고칠 길(`--from`·`upstream.path=`)을 말한다."""
+    source = _make_framework_repo(tmp_path / "fw")
+    bare = tmp_path / "fw.git"
+    _git(["clone", "--bare", "-q", str(source), str(bare)])
+    dest = tmp_path / "dest"
+    _write(dest / ".project_manager" / "local.conf", f"upstream.path={bare}\n")
+    monkeypatch.setattr(pm_update, "REPO", dest)
+
+    assert update_cmd.main(pm_paths.home_at(pm_update.REPO), []) == 1
+
+    err = capsys.readouterr().err
+    assert err.startswith(f"오류: upstream 경로가 프로젝트 checkout 이 아니다(디렉토리가 아니거나 "), err
+    assert f"): {bare} (출처: local.conf upstream.path=" in err
+    assert "--from 으로 올바른 경로를 주거나 local.conf 의 upstream.path= 을 갱신하라." in err
+    assert "[Errno 2]" not in err
+
+
+def test_apply_right_after_url_upstream_install_needs_no_cache(tmp_path, monkeypatch, capsys):
+    """URL upstream 으로 설치한 홈의 첫 `pm-config apply` 는 upstream 캐시 없이 엔진 패키지의 카드 원본으로 카드를 그린다."""
+    from _manager_home import install_known_ctx_io
+    from pm_engine.cli import config_cmd, config_install, import_cmd
+    install_known_ctx_io(monkeypatch)   # 모델 한도 조회 고정 값 + 하네스 CLI 자리(실제 claude 아님)
+    repo_root = Path(__file__).resolve().parents[1]
+    dest = tmp_path / "home"
+    url = (tmp_path / "never-fetched.git").as_uri()
+    assert import_cmd.main(pm_paths.home_at(repo_root), ["--new", str(dest), "--harness", "claude", "--name", "U",
+                                                       "--upstream", url]) == 0
+    assert install_conf._read_local_conf(dest / ".project_manager" / "local.conf")["upstream.path"] == url
+    capsys.readouterr()
+
+    rc = config_install.cmd_apply(pm_paths.home_at(repo_root), config_cmd.build_parser().parse_args([
+        "apply", "--set", "delegate.architect.harness=claude", "--set", "delegate.architect.model=opus"]),
+        dest_root=dest)
+
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    assert "✓ 반영: .claude/agents/architect.md 다시 그림" in captured.out, captured.out
+    assert "렌더 원본 폴더가 없습니다" not in captured.err
+    assert not _cache_root(dest).exists(), "apply 가 upstream 캐시를 만들었다"
+
+
+def test_update_from_a_pm_home_folder_stops_with_one_line(pm_update, tmp_path, monkeypatch, capsys):
+    """upstream 이 다른 PM 홈 폴더(루트 manifest 만 있고 이 홈이 받는 출하 판 manifest 가 없음)면 갱신은 파일 경로
+    오류 대신 checkout 이 아니라는 한 줄과 rc 1 로 멈춘다."""
+    from _manager_home import install_known_ctx_io
+    from pm_engine.cli import import_cmd
+    install_known_ctx_io(monkeypatch)
+    engine = pm_paths.home_at(Path(__file__).resolve().parents[1])
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    for home in (home_a, home_b):
+        assert import_cmd.main(engine, ["--new", str(home), "--harness", "claude", "--name", home.name]) == 0
+    monkeypatch.setattr(pm_update, "REPO", home_a)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(home_a), ["--from", str(home_b)]) == 1
+
+    err = capsys.readouterr().err
+    assert "프로젝트 checkout 이 아니다" in err, err
+    assert "Errno 2" not in err

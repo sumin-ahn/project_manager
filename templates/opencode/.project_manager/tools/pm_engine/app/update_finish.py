@@ -31,14 +31,30 @@ from pm_engine.infra import worktree_git
 
 
 def fill_self_repo_row(effective_dest: Path, *, write: bool) -> None:
-    """대상 Home의 빈 자기 행을 채우고 기존 write/dry-run 결과를 출력한다."""
-    filled = areas_registry.fill_self_repo_row(pm_paths.home_at(Path(effective_dest)), write=write)
-    if filled is None:
-        return
-    if write:
-        print(f"  ✓ areas.md 자기 행 git·base 기록: {filled}")
-    else:
-        print(f"[dry-run] areas.md 자기 행 git·base 기록 예정: {filled}")
+    """대상 홈의 areas.md 자기 행 이관 — clone 자동 등록 행 지우기, 빈 자기 행 채우기, 경로 git 칸을 origin 주소로.
+
+    차례는 채우기 → 바꾸기 → 지우기다. 자기 행이 origin 주소가 된 뒤 지워야 같은 갱신 한 번에 이 홈을 가리키는 행이
+    하나로 남는다. 셋 다 board_lock 안에서 쓰고 board git 반영 길은 다른 areas 이관과 같다.
+    """
+    home = pm_paths.home_at(Path(effective_dest))
+    filled = areas_registry.fill_self_repo_row(home, write=write)
+    if filled is not None:
+        if write:
+            print(f"  ✓ areas.md 자기 행 git·base 기록: {filled}")
+        else:
+            print(f"[dry-run] areas.md 자기 행 git·base 기록 예정: {filled}")
+    replaced = areas_registry.self_row_path_to_origin(home, write=write)
+    if replaced is not None:
+        if write:
+            print(f"  ✓ areas.md 자기 행 git 칸을 이 홈의 경로에서 origin 주소로 바꿨다: {replaced}")
+        else:
+            print(f"[dry-run] areas.md 자기 행 git 칸을 이 홈의 경로에서 origin 주소로 바꿀 예정: {replaced}")
+    dropped = areas_registry.drop_clone_rows(home, write=write)
+    if dropped:
+        if write:
+            print(f"  ✓ areas.md 에서 같은 저장소를 가리키는 clone 자동 등록 행을 지웠다: {', '.join(dropped)}")
+        else:
+            print(f"[dry-run] areas.md 에서 같은 저장소를 가리키는 clone 자동 등록 행을 지울 예정: {', '.join(dropped)}")
 
 
 def drop_self_lease_rows(effective_dest: Path, *, write: bool) -> int:
@@ -555,19 +571,6 @@ def _quarantine_entry_count(effective_dest: Path) -> int:
                if line.strip() and not line.strip().startswith(b"#"))
 
 
-def _pm_hook_to_rewrite(home) -> bool:
-    """PM 홈 pre-push 훅 파일 바이트에 PM 서명이 있고 현행 본문이 아닌가(12번).
-
-    서명은 디코드하지 않고 바이트로 찾는다 — 서명이 없는 훅(읽지 못하는 남의 훅 포함)은 다시 쓰지 않는다.
-    """
-    if pre_push_hook._stale_pre_push_hook_refusal(home) is None:
-        return False
-    hooks = pre_push_hook._hooks_dir(home)
-    hook = hooks / "pre-push" if hooks is not None else None
-    return (hook is not None and hook.is_file()
-            and pre_push_hook._PM_HOOK_SIGNATURE.encode("utf-8") in fs.read_bytes_shared(hook))
-
-
 def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
     """옛 검증 값을 새 자리로 옮긴다(갱신 끝에 한 번, `fill_self_repo_row` 앞).
 
@@ -615,7 +618,7 @@ def migrate_verify_settings(effective_dest: Path, *, write: bool) -> bool:
     if quarantine_entries:
         print(f"  ⚠ {_QUARANTINE_REL.as_posix()} 에 항목 {quarantine_entries}개가 있다. "
               "격리 목록은 더 읽지 않는다. 파일은 사용자가 지운다.")
-    if _pm_hook_to_rewrite(home):
+    if pre_push_hook.pm_hook_to_rewrite(home):
         if not write:
             print(f"[dry-run] PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀 예정")
         elif pre_push_hook.install_pre_push_hook(home):

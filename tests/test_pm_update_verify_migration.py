@@ -480,7 +480,7 @@ def test_a_hook_without_the_pm_signature_is_left_alone(home, capsys):
 
 
 def test_a_non_utf8_hook_without_the_pm_signature_is_left_alone(home, capsys):
-    """UTF-8 로 읽지 못하는 사용자 훅(cp949 주석)은 서명을 확인할 수 없으니 다시 쓰지 않는다."""
+    """UTF-8 로 읽지 못하는 사용자 훅(cp949 주석)은 서명 바이트가 없으니 다시 쓰지 않는다."""
     _write(_areas(home), f"{_CANONICAL_HEADER}\n{_CANONICAL_SEPARATOR}\n| adopter |  |  |  |  |  |  |  |\n")
     body = "#!/bin/sh\n# 사내 훅\nexec ./ci/prepush.sh\n".encode("cp949")
     _hook(home).parent.mkdir(parents=True, exist_ok=True)
@@ -761,3 +761,17 @@ def test_an_installed_value_on_a_separate_board_git_commits_only_the_header(home
     assert _rows(home)["product"]["verify"] == ""
     assert _git(board, "log", "--format=%s").splitlines() == ["areas 검증 값 옮기기", "board init"]
     _assert_second_run_is_silent(home, capsys)
+
+
+def test_a_signed_non_utf8_hook_is_rewritten(home, capsys):
+    """서명 바이트가 있고 UTF-8 이 아닌 훅(사용자가 cp949 주석을 더한 PM 훅)은 갱신이 현행으로 다시 쓴다."""
+    _write(_areas(home), f"{_CANONICAL_HEADER}\n{_CANONICAL_SEPARATOR}\n| adopter |  |  |  |  |  |  |  |\n")
+    _hook(home).parent.mkdir(parents=True, exist_ok=True)
+    body = pre_push_hook._legacy_pre_push_hook_bodies(sys.executable)[3].encode("utf-8") + "# 사내 메모\n".encode("cp949")
+    _hook(home).write_bytes(body)
+
+    result, out, _err = _migrate(home, capsys)
+
+    assert result is True
+    assert f"  ✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 씀" in out.splitlines()
+    assert _hook_rev(home) == [f"# pm-hook-rev: {pre_push_hook.PM_HOOK_REV}"]

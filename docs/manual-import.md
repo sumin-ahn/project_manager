@@ -36,7 +36,6 @@ grep -rlI '{{' . --exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=node
   xargs sed -i \
     -e 's|{{PROJECT_NAME}}|My Project|g' \
     -e 's|{{PROJECT_TAGLINE}}|한 줄 프로젝트 설명|g' \
-    -e 's|{{PROJECT_ROOT}}|/path/to/new-project|g' \
     -e "s|{{DATE}}|$(date +%F)|g"
 
 # 3) 이 clone 등록 (clone 당 1회·areas 레지스트리 행 등록) — N=1·M=1 또는 multi-repo(N×M·ADR-0016·multi-repo.md)

@@ -24,7 +24,6 @@ from pm_engine.infra import update_paths
 _LOCAL_CONF_TO_OPERATIONAL = {
     "project.name": "PROJECT_NAME",
     "project.tagline": "PROJECT_TAGLINE",
-    "project.root": "PROJECT_ROOT",
     "project.date": "DATE",
     # opencode 어댑터 전용 — pm_import 가 import 시 local.conf 에 기록(모델 해소 시만).
     # self-update 의 @source 재렌더가 `.opencode/agents` 를 렌더할 때 이 매핑으로

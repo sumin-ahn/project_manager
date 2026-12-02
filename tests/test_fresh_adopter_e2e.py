@@ -2578,3 +2578,197 @@ def test_pulled_migration_clone_redraws_cards_with_init(pm_update, tmp_path, mon
     assert "에이전트 카드 16개를 이 PC 의 local.conf 값으로 그렸습니다" in done.stdout, done.stdout
     assert (clone / ".opencode" / "agents" / "pm.md").is_file()
     assert _git_porcelain(clone) == ""
+
+
+# ── 폴더 이름이 다른 clone 은 공유 등록부(areas.md)에 행을 더하지 않는다 ──────────────────────
+
+def _clone_other_name(home: Path, tmp_path: Path, pc: str, name: str) -> Path:
+    """원본과 다른 폴더 이름의 clone."""
+    clone = tmp_path / pc / name
+    clone.parent.mkdir(parents=True)
+    _git_cmd(clone.parent, "clone", "-q", str(home), str(clone))
+    return clone
+
+
+def _areas_rows(root: Path) -> dict[str, dict[str, str]]:
+    from pm_engine.infra import areas_store
+    return {row["repo"]: row for row in areas_store._parse_areas(pm_paths.home_at(root))[1]}
+
+
+def test_other_folder_clone_keeps_git_status_clean_through_init_update_apply(pm_update, tmp_path, monkeypatch):
+    """다른 폴더 이름의 clone 에서 `pm-config init`·`pm-update`·`pm-config apply` 뒤 `git status` 가 비어 있다.
+
+    init 은 행을 더하지 않고 이 홈과 같은 저장소를 가리키는 행을 알린다. 그 clone 의 push 첫 줄
+    (`regression check --cwd .`)이 "행이 둘 이상" 으로 멈추지 않는다."""
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_other_name(home, tmp_path, "pc2", "other")
+
+    done = _init_clone(clone)
+    assert ("repo 'other' 행이 areas.md 에 없다. 이 홈과 같은 저장소(git 주소)를 가리키는 행: home. "
+            "행을 더하지 않았다.") in done.stdout.splitlines(), done.stdout
+    assert _git_porcelain(clone) == ""
+    assert set(_areas_rows(clone)) == {"home"}
+    check = _board(clone, "regression", "check", "--cwd", ".")
+    assert "행이 둘 이상" not in check.stdout + check.stderr, check.stdout + check.stderr
+
+    assert _update_in_process(pm_update, monkeypatch, clone) == 0
+    assert _git_porcelain(clone) == ""
+    applied = _fresh_clone_tool(clone, "pm_config.py", "apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert _git_porcelain(clone) == ""
+
+
+def test_update_drops_clone_added_duplicate_row(pm_update, tmp_path, monkeypatch, capsys):
+    """갱신은 옛 init 이 다른 이름 clone 에서 더한 행(같은 저장소, 빈 prefix·verify·protected)을 지우고,
+    칸이 찬 중복 행은 둔다."""
+    home = _committed_delegate_home(tmp_path)
+    areas = pm_paths.areas_file(pm_paths.home_at(home))
+    path_git = _areas_rows(home)["home"]["git"]
+    assert path_git == str(home)
+    with areas.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(f"| other |  | {path_git} |  |  | main |  | me@example.invalid |\n")
+        handle.write(f"| kept |  | {path_git} |  |  | main | main | me@example.invalid |\n")
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "clone rows")
+    capsys.readouterr()
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+
+    out = capsys.readouterr().out
+    assert "  ✓ areas.md 에서 같은 저장소를 가리키는 clone 자동 등록 행을 지웠다: other" in out.splitlines(), out
+    assert set(_areas_rows(home)) == {"home", "kept"}
+    assert _areas_rows(home)["kept"]["protected"] == "main"
+    capsys.readouterr()
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+    assert "clone 자동 등록 행" not in capsys.readouterr().out
+
+
+def test_update_replaces_self_row_path_with_new_origin(pm_update, tmp_path, monkeypatch, capsys):
+    """origin 없이 깔아 자기 행 git 칸이 그 PC 의 경로인 홈에 origin 을 더하면 갱신이 그 칸을 origin 주소로 바꾼다."""
+    from pm_engine.app import verification
+    home = _committed_delegate_home(tmp_path)
+    assert _areas_rows(home)["home"]["git"] == str(home)
+    origin = "https://example.invalid/team/home.git"
+    _git_cmd(home, "remote", "add", "origin", origin)
+    assert verification.home_rows(pm_paths.home_at(home)) == []      # 경로 행은 origin 좌표와 맞지 않는다
+    capsys.readouterr()
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+
+    out = capsys.readouterr().out
+    assert "  ✓ areas.md 자기 행 git 칸을 이 홈의 경로에서 origin 주소로 바꿨다: home" in out.splitlines(), out
+    assert _areas_rows(home)["home"]["git"] == origin
+    assert verification.home_rows(pm_paths.home_at(home)) == ["home"]
+
+
+def test_update_keeps_same_remote_rows_of_other_repos(pm_update, tmp_path, monkeypatch, capsys):
+    """다른 저장소를 가리키는 행끼리 같은 원격이어도(사용자가 손으로 더한 행) 갱신은 지우지 않는다 — 지우는 것은 이
+    홈을 가리키는 clone 자동 등록 행뿐이다."""
+    home = _committed_delegate_home(tmp_path)
+    areas = pm_paths.areas_file(pm_paths.home_at(home))
+    with areas.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("| svc |  | https://example.invalid/team/svc.git |  |  | main |  | me@example.invalid |\n")
+        handle.write("| svc-lts |  | https://example.invalid/team/svc.git |  |  | lts |  | me@example.invalid |\n")
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "user rows")
+    capsys.readouterr()
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+
+    assert "clone 자동 등록 행" not in capsys.readouterr().out
+    rows = _areas_rows(home)
+    assert set(rows) == {"home", "svc", "svc-lts"}
+    assert rows["svc-lts"]["base"] == "lts"
+
+
+def test_update_drops_clone_row_after_self_row_gets_origin_in_one_run(pm_update, tmp_path, monkeypatch, capsys):
+    """자기 행 git 칸이 홈 경로이고 origin 주소로 더해진 clone 행이 있는 홈은 갱신 한 번에 자기 행을 origin 으로 바꾸고
+    그 clone 행을 지운다 — 검증 대상 판정이 '행이 둘 이상' 으로 멈추지 않는다."""
+    from pm_engine.app import verification
+    home = _committed_delegate_home(tmp_path)
+    assert _areas_rows(home)["home"]["git"] == str(home)
+    origin = "https://example.invalid/team/home.git"
+    _git_cmd(home, "remote", "add", "origin", origin)
+    areas = pm_paths.areas_file(pm_paths.home_at(home))
+    with areas.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(f"| other |  | {origin} |  |  | main |  | me@example.invalid |\n")
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "clone row")
+    capsys.readouterr()
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "  ✓ areas.md 자기 행 git 칸을 이 홈의 경로에서 origin 주소로 바꿨다: home" in lines, lines
+    assert "  ✓ areas.md 에서 같은 저장소를 가리키는 clone 자동 등록 행을 지웠다: other" in lines, lines
+    assert set(_areas_rows(home)) == {"home"}
+    assert verification.home_rows(pm_paths.home_at(home)) == ["home"]
+
+
+def test_clones_with_different_usage_limits_keep_tracked_files(tmp_path):
+    """사용 한도가 다른 두 clone 에서 `pm-config apply` 가 추적 설정 파일을 바꾸지 않는다(`git status` 가 비어 있다).
+
+    PC 값(Claude `autoCompactWindow`, opencode `compaction.reserved`·`limit.input`)은 git 이 무시하는 PC 전용 파일
+    (`.claude/settings.local.json`·`.opencode/opencode.json`)에 clone 마다 따로 쓰인다."""
+    home = _committed_delegate_home(tmp_path)
+    tracked = {relpath: (home / relpath).read_bytes()
+               for relpath in (".claude/settings.json", ".opencode/opencode.jsonc")}
+    windows = {}
+    for pc, window in (("pc2", "150000"), ("pc3", "120000")):
+        clone = _clone_same_name(home, tmp_path, pc)
+        _init_clone(clone)
+        for harness in ("claude", "opencode"):
+            _set_conf_value(clone, f"harness.{harness}.ctx_window_tokens", window)
+        applied = _fresh_clone_tool(clone, "pm_config.py", "apply")
+        assert applied.returncode == 0, applied.stdout + applied.stderr
+        assert _git_porcelain(clone) == "", _git_porcelain(clone)
+        assert {relpath: (clone / relpath).read_bytes() for relpath in tracked} == tracked
+        local = json.loads((clone / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+        windows[pc] = local["autoCompactWindow"]
+        assert "compaction" in (clone / ".opencode" / "opencode.json").read_text(encoding="utf-8")
+    assert windows["pc2"] != windows["pc3"], windows
+
+
+# ── 카드를 쓴 실행의 다시 열기 알림 ─────────────────────────────────────────────────────────
+
+def test_apply_that_redraws_a_claude_card_says_to_reopen_sessions_once(tmp_path):
+    """`pm-config apply` 가 Claude 카드를 다시 그리면 `✓ 반영:` 줄들 뒤에 다시 열기 알림 문장이 따로 한 줄로 한 번 나온다."""
+    from pm_engine.app import agent_cards
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_same_name(home, tmp_path, "pc2")
+    _init_clone(clone)
+
+    applied = _pm_config(clone, "apply", "--set", "delegate.architect.harness=claude",
+                         "--set", "delegate.architect.model=sonnet", "--set", "delegate.architect.reasoning=high")
+
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "✓ 반영: .claude/agents/architect.md 다시 그림" in applied.stdout, applied.stdout
+    assert applied.stdout.count(agent_cards.SESSION_REOPEN_NOTICE) == 1, applied.stdout
+    lines = applied.stdout.splitlines()
+    reflected = [index for index, line in enumerate(lines) if line.startswith("✓ 반영: ")]
+    assert lines.index(agent_cards.SESSION_REOPEN_NOTICE) > max(reflected), applied.stdout   # 반영 줄들 뒤 따로 한 줄
+
+
+def test_apply_without_card_change_says_nothing_about_sessions(tmp_path):
+    """카드를 쓰지 않은 `pm-config apply`(이미 같은 값) 출력에는 다시 열기 알림이 없다."""
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_same_name(home, tmp_path, "pc2")
+    _init_clone(clone)
+
+    applied = _fresh_clone_tool(clone, "pm_config.py", "apply")   # 모든 단계 — 모델 한도 조회는 고정 값
+
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "다시 그림" not in applied.stdout, applied.stdout
+    assert "새로 열면 새 카드를 쓴다" not in applied.stdout + applied.stderr
+
+
+def test_fresh_clone_init_says_to_reopen_sessions_once(tmp_path):
+    """새 clone 의 `pm-config init` 이 카드를 그리면 그 줄 뒤에 다시 열기 알림 문장이 한 번 나온다."""
+    from pm_engine.app import agent_cards
+    home = _committed_delegate_home(tmp_path)
+    clone = _clone_same_name(home, tmp_path, "pc2")
+
+    done = _init_clone(clone)
+
+    assert "에이전트 카드 16개를 이 PC 의 local.conf 값으로 그렸습니다" in done.stdout, done.stdout
+    assert done.stdout.count(agent_cards.SESSION_REOPEN_NOTICE) == 1, done.stdout

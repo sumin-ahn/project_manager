@@ -124,9 +124,6 @@
 #   없어 OpenCode 플러그인 훅을 판정하는 엔진 cli/hooks.py 를 기준 파일로 둔다.
 # pm-retired-path: .opencode/plugins/safe-write.js -> .project_manager/tools/pm_engine/cli/hooks.py
 # pm-retired-path: .opencode/lib/safe-write-core.cjs -> .project_manager/tools/pm_engine/cli/hooks.py
-# OpenCode 1.x 산출물 무시 규칙 퇴역: opencode 2.x 는 `.opencode/` 에 npm 산출물을 만들지 않는다. 대신할
-#   파일이 없어 OpenCode 플러그인 훅을 판정하는 엔진 cli/hooks.py 를 기준 파일로 둔다.
-# pm-retired-path: .opencode/.gitignore -> .project_manager/tools/pm_engine/cli/hooks.py
 # pm_principles: 판단 원칙 레지스트리 로더 + recall 판정. 출하층 `wiki/pm_principles.md`
 #   와 PM 홈 로컬층 `wiki/pm_principles.local.md`(미출하·manifest 미등재)를 합성해 세 어댑터가
 #   공유하는 `judge_recall` 하나로 판정한다. stdlib-only. 신설 도구라 등록 필수(미등록=전파 안 됨).
@@ -202,6 +199,9 @@
 #   기존 instance-owned 진입 doc 과 달리 @source 전파 등록이라 방법론 갱신이 채택자에 도달한다.
 #   operational 토큰(PY) 보유 → @render(치환·--target 은 copy2 로 토큰-form 보존).
 .opencode/pm-instructions.md    @render @source=templates/opencode/.opencode/pm-instructions.md
+# OpenCode PC 전용 설정 파일(`.opencode/opencode.json`)의 무시 규칙 — 엔진이 하네스 사용 한도처럼 PC 마다 다른
+#   값을 그 파일에 쓴다(추적 파일 `.opencode/opencode.jsonc` 에 쓰지 않는다).
+.opencode/.gitignore  @source=templates/opencode/.opencode/.gitignore
 # ctx-guard core/plugin·relay 드라이버 (엔진-미러·safety-hook 결착). 비-.md 코드라
 #   @render 아님(byte-copy·치환 토큰 0). 과거 `@target-owned` 등재=self-update skip(전파 0)이라
 #   미등재로 뒀으나, 이후 `@source` 채널이 그 비대칭(canonical=templates/opencode·루트 `.opencode/`

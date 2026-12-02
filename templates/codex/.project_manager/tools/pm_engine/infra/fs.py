@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """동시-쓰기 안전 파일 프리미티브 공용 함수 — 엔진 도구가 공유하는 단일 구현.
 
-엔진의 공유 파일 동시성은 두 프리미티브로 이뤄진다 — read-modify-write 파일은 **배타
-파일락**으로 직렬화하고, append-only 파일은 **O_APPEND 원자 추가**로 lost update 를 피한다
-(board.py 의 "보드 동시성" 주석이 둘을 한 쌍으로 기술한다). 도구마다 복제돼 있던 두 구현을
+엔진의 공유 파일 동시성은 두 프리미티브로 이뤄진다 — 공유 파일은 **배타 파일락**으로 직렬화하고,
+append-only 파일은 **O_APPEND 단일 write 추가**로 붙인다. O_APPEND 추가는 POSIX 에서만 프로세스 사이
+원자이고 Windows 에서는 동시 writer 의 줄을 잃을 수 있어, 동시 writer 가 있는 호출자는 배타 파일락
+안에서 부른다. 도구마다 복제돼 있던 두 구현을
 여기로 승격했다 — 배타락은 board(`board.lock`·`board-git.lock`)·pm_log(`log.lock`)·
 raw_output(raw 기록 `<record>.lock`)·pm_handoff(`dashboard.lock`)·worktree_pool(대여 기록
-`worktree-leases.lock`)가, O_APPEND 추가는 board(areas 등록)·pm_log(log append)가 각자
-복제하고 있었다. 사본마다 대체 규칙·fd 수명·권한이 갈라질 수 있다.
+`worktree-leases.lock`)가, O_APPEND 추가는 board(areas 등록, board_lock 안)·pm_log(log append,
+log.lock 안)가 각자 복제하고 있었다. 사본마다 대체 규칙·fd 수명·권한이 갈라질 수 있다.
 
 파일 *경로 규약*과 *권한*은 여전히 호출자가 소유한다 — 도구별 관례
 (`.project_manager/.local/` 격리·자기 파일 옆 `.lock`·raw 기록 0o600)가 다르고 그 결정은 이
@@ -342,10 +343,11 @@ def append_atomic(
 ) -> None:
     """`path` 끝에 UTF-8 텍스트를 O_APPEND 단일 write 로 원자 추가하고 sync 한다 (없으면 생성).
 
-    `O_APPEND` 는 각 write 의 offset 이동+기록을 OS 가 원자로 처리해, 동시 writer 가 서로의
-    추가를 덮어쓰지 않는다(read-modify-write 의 lost update 회피). 부모 디렉토리 생성과 상위
-    직렬화(락·헤더 초기화)는 호출자 몫이다 — 이 함수는 "주어진 파일에 한 번에 붙인다"만
-    책임진다. 인코딩은 엔진 관례대로 UTF-8.
+    POSIX 의 `O_APPEND` 는 각 write 의 offset 이동+기록을 원자로 처리해 동시 writer 가 서로의 추가를
+    덮어쓰지 않는다. Windows CRT 의 O_APPEND 는 끝으로 옮기기와 쓰기가 따로라 프로세스 사이 원자가
+    아니고 줄을 잃을 수 있다 — 동시 writer 가 있는 호출자는 `exclusive_file_lock` 안에서 부른다. 부모
+    디렉토리 생성과 상위 직렬화(락·헤더 초기화)는 호출자 몫이다 — 이 함수는 "주어진 파일에 한 번에
+    붙인다"만 책임진다. 인코딩은 엔진 관례대로 UTF-8.
 
     내구성 sync 는 **이 함수가 연 쓰기 가능 fd** 위에서 수행한다 — 호출부가 append 뒤에 파일을
     다시 열어 sync 하면 그 fd 는 읽기 전용이 되기 쉽고, Windows 의 `_commit()` 은 쓰기 가능

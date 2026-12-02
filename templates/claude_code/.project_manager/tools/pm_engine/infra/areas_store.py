@@ -264,8 +264,8 @@ def _areas_append_locked(
     af = pm_paths.areas_file(home)
     if not af.exists():
         af.write_text(_areas_new_file_text(), encoding="utf-8", newline="\n")
-    # O_APPEND atomic append — areas 는 append-only 레지스트리이므로
-    # read-modify-write 가 아니라 OS 가 보장하는 원자 추가로 동시 등록 충돌을 없앤다.
+    # 동시 등록의 직렬화는 호출부가 쥔 board_lock 이다 — O_APPEND 는 POSIX 에서만 프로세스 사이
+    # 원자라(Windows 는 줄을 잃는다) 그 근거가 될 수 없다.
     fs.append_atomic(
         af,
         f"| {_repo} | {prefix} | {_git} |  | {owner} | {_base} "

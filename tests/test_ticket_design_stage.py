@@ -1003,3 +1003,16 @@ def test_crlf_spec_reads_like_lf_for_design_evidence_and_cluster():
     assert ticket_rules._parse_ticket_text(crlf, "<명세>")[0] == ticket_rules._parse_ticket_text(lf, "<명세>")[0]
     assert cluster_store.ticket_cluster_from_text("T-0001", crlf) == "C-demo"
     assert design_rules.design_evidence_problem("T-0001", crlf, ()) == design_rules.design_evidence_problem("T-0001", lf, ())
+
+
+def test_bom_spec_reads_like_plain_spec_for_frontmatter_cluster_and_design():
+    """편집기가 맨 앞에 BOM 을 붙인 명세(LF·CRLF 둘 다)도 BOM 없는 명세와 같게 읽힌다 — frontmatter, 클러스터 좌표,
+    설계 근거 판정."""
+    lf = ("---\nid: T-0001\ntitle: x\ncluster: C-demo\ndesign: required\n---\n"
+          "# T-0001 x\n\n## 설계\n- 경계 실측: a\n")
+    plain_fm = ticket_rules._parse_ticket_text(lf, "<명세>")[0]
+    plain_design = design_rules.design_evidence_problem("T-0001", lf, ())
+    for bom in ("﻿" + lf, "﻿" + lf.replace("\n", "\r\n")):
+        assert ticket_rules._parse_ticket_text(bom, "<명세>")[0] == plain_fm
+        assert cluster_store.ticket_cluster_from_text("T-0001", bom) == "C-demo"
+        assert design_rules.design_evidence_problem("T-0001", bom, ()) == plain_design

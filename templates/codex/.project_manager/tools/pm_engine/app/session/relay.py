@@ -229,7 +229,8 @@ def claim_session_once(
     한 칸으로 바꿔 한 줄 멤버십을 보장하는 것 외에 해석하지 않는다.
 
     append 는 프로세스 간 원자적이지 않아 경합 시 같은 키가 두 줄 남을 수 있는데, 그 결과는
-    "한 번 더 차지 성공(=실행)" 방향이라 fail-open 과 같다.
+    "한 번 더 차지 성공(=실행)" 방향이라 fail-open 과 같다. Windows 에서는 줄을 잃을 수도 있고 그때도
+    다시 차지(=실행) 방향이다.
     """
     safe_namespace = ctx_recovery.safe_session_id(namespace if isinstance(namespace, str) else "")
     if (safe_namespace in RESERVED_MARKER_NAMESPACES

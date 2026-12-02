@@ -1,0 +1,2 @@
+# 하네스 사용 한도처럼 PC 마다 다른 값을 엔진이 쓰는 PC 전용 설정 파일(opencode 가 opencode.jsonc 와 합쳐 읽는다).
+/opencode.json

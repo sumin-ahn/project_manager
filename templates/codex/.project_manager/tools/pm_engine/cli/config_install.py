@@ -68,7 +68,8 @@ def cmd_apply(home, args, *, dest_root: Path | None = None) -> int:
     rc 0 반영(바뀐 줄 0 포함) · 3 반영 전 거부(값 검사·모델 한도 조회·렌더 검사·렌더 원본 버전·옛 키 —
     local.conf·파생 파일 무변경 · 사유는 stderr) · 1 그 밖의 실패(local.conf 부재, 쓰기 단계 실패,
     처리하지 못한 예외 — 쓰기 단계에서 멈추면 stderr 가 교체한 파일을 적는다) · 2 인자 오류(argparse).
-    `--json` 은 한 줄 `{"changed": local.conf 가 바뀌었나, "applied": 반영 줄}` 이다.
+    `--json` 은 한 줄 `{"changed": local.conf 가 바뀌었나, "applied": 반영 줄}` 이다. Claude·Codex 카드를 다시 그렸으면
+    다시 열기 알림 문장이 사람용 출력은 반영 줄들 뒤 한 줄로, `--json`(관리자 저장 응답)은 `applied` 끝 줄로 한 번 온다.
     dest 는 명시 `dest_root`, 없으면 호출 시점의 `home.root` 다."""
     dest = dest_root if dest_root is not None else home.root
     conf_file = dest / ".project_manager" / "local.conf"
@@ -90,9 +91,10 @@ def cmd_apply(home, args, *, dest_root: Path | None = None) -> int:
             raise
         print(f"[중단] {exc}", file=sys.stderr)
         return config_models._APPLY_REFUSED
+    reopen = [result.reopen_notice] if result.reopen_notice else []
     if getattr(args, "json", False):
         config_status._write_machine_line(json.dumps(
-            {"changed": result.changed, "applied": list(result.applied)}, ensure_ascii=False))
+            {"changed": result.changed, "applied": [*result.applied, *reopen]}, ensure_ascii=False))
         return 0
     if result.changed:
         print(f"✓ local.conf 기록: {', '.join(updates)}")
@@ -100,4 +102,6 @@ def cmd_apply(home, args, *, dest_root: Path | None = None) -> int:
         print(f"✓ 반영: {line}")
     if not result.applied:
         print("파생 파일: 바뀐 줄 없음 (이미 local.conf 값과 같다).")
+    for line in reopen:
+        print(line)
     return 0

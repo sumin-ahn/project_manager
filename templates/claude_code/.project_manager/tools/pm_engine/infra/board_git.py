@@ -169,7 +169,7 @@ def _ensure_board_gitattributes(home) -> bool:
     블록을 append 한다(채택자 규칙 보존). 둘 다 선언돼 있으면 no-write(멱등). 기존 파일에 append
     하려면 regular file 이고 git 추적 상태가 clean 이어야 한다 — symlink/비정규 파일이나
     untracked·staged·unstaged·삭제 WIP 면 loud 하게 알리고 쓰지 않는다. append 는
-    `fs.append_atomic`(O_APPEND) — 동시 writer 가 서로를 덮지 않는다.
+    `fs.append_atomic` 이고, 동시 writer 의 직렬화는 board 커밋 길이 쥔 board_git_lock 이다.
 
     fail-soft: board 미분리(legacy)·areas 가 이 git 밖·IO 실패면 아무 것도 하지 않고 False.
     반환 True = 이번 호출이 보강했다.
@@ -284,7 +284,7 @@ def _ensure_board_gitignore(home) -> bool:
     한다(채택자 규칙·부정 선언 보존). 이미 다뤄지고 있으면 no-write(멱등). 기존 파일에
     append 하려면 regular file 이고 git 추적 상태가 clean 이어야 한다 — symlink/비정규 파일이나
     untracked·staged·unstaged WIP 면 사유를 loud 하게 알리고 쓰지 않는다. append 는
-    `fs.append_atomic`(O_APPEND) — 동시 writer 가 서로를 덮지 않는다.
+    `fs.append_atomic` 이고, 동시 writer 의 직렬화는 board 커밋 길이 쥔 board_git_lock 이다.
 
     fail-soft: board 미분리(legacy)·IO 실패면 아무 것도 하지 않고 False.
     반환 True = 이번 호출이 보강했다.

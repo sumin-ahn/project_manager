@@ -10,6 +10,7 @@ monkeypatch 해 실 REPO 를 건드리지 않고 local.conf upstream 해소를 �
 from __future__ import annotations
 
 from _manager_home import render_home
+from pm_engine.app import agent_cards
 from pm_engine.app import adapter_render
 from pm_engine.app import import_fill
 from pm_engine.domain import install_rules
@@ -431,9 +432,8 @@ def test_stale_upstream_path_errors(pm_update, tmp_path, monkeypatch, capsys):
 
     assert rc != 0
     err = capsys.readouterr().err
-    assert "디렉토리가 아니거나 존재하지 않음" in err
     # 기존 missing-manifest(rc 2) 메시지와 구분되는 upstream-stale 메시지여야 한다.
-    assert "manifest" not in err.split("\n")[0]
+    assert err.split("\n")[0].startswith("오류: upstream 경로가 프로젝트 checkout 이 아니다(디렉토리가 아니거나 ")
 
 
 def test_stale_explicit_from_errors(pm_update, tmp_path, monkeypatch, capsys):
@@ -447,7 +447,7 @@ def test_stale_explicit_from_errors(pm_update, tmp_path, monkeypatch, capsys):
 
     assert rc != 0
     err = capsys.readouterr().err
-    assert "디렉토리가 아니거나 존재하지 않음" in err
+    assert "upstream 경로가 프로젝트 checkout 이 아니다" in err
     assert "--from" in err  # 출처 표기
 
 
@@ -462,7 +462,7 @@ def test_upstream_file_not_dir_errors(pm_update, tmp_path, monkeypatch, capsys):
     rc = update_cmd.main(pm_paths.home_at(pm_update.REPO), ["--dry-run"])
 
     assert rc != 0
-    assert "디렉토리가 아니거나 존재하지 않음" in capsys.readouterr().err
+    assert "upstream 경로가 프로젝트 checkout 이 아니다" in capsys.readouterr().err
 
 
 # ── T-0145: upstream_rev baseline 기록 (매 sync·drift-lint 입력·ADR-0032 D2) ──
@@ -4999,8 +4999,9 @@ def test_self_prop_target_sync_preserves_variant_manifest(
     assert after == before, "하네스별 판 매니페스트가 자기전파에서 변경됨(self no-op 이어야)"
 
 
-def test_self_prop_self_update_preserves_root_variant(pm_update, tmp_path, monkeypatch):
-    """self-update(--target 없음)는 root(bare) self-prop 으로 root 하네스별 판 매니페스트를 유지(② adopter#0)."""
+def test_self_prop_self_update_preserves_root_variant(pm_update, tmp_path, monkeypatch, capsys):
+    """제품 checkout(루트 manifest 자기 행에 출처 없음)의 self-update(--target 없음)는 쓰기 전에 거절하고 root 하네스별 판
+    매니페스트를 그대로 둔다 — 출하 사본 내보내기는 `--all-targets` 다."""
     fake_repo = tmp_path / "framework"
     _make_variant_manifest_repo(fake_repo)
     monkeypatch.setattr(pm_update, "REPO", fake_repo)
@@ -5010,10 +5011,11 @@ def test_self_prop_self_update_preserves_root_variant(pm_update, tmp_path, monke
     root_manifest = fake_repo / ".project_manager" / "engine.manifest"
     before = root_manifest.read_text(encoding="utf-8")
     rc = update_cmd.main(pm_paths.home_at(pm_update.REPO), [])  # self-location: dest=REPO=fake_repo.
-    assert rc == 0
+    assert rc == 1
+    assert "[중단] 이 폴더는 제품 checkout 이라 자기 갱신을 하지 않는다" in capsys.readouterr().err
     after = root_manifest.read_text(encoding="utf-8")
     assert "VARIANT: root" in after and "VARIANT: claude" not in after and "VARIANT: opencode" not in after
-    assert after == before, "root self-update 가 root 매니페스트를 변경(self no-op 이어야)"
+    assert after == before, "root self-update 가 root 매니페스트를 변경(거절이어야)"
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -7090,7 +7092,7 @@ def test_update_migrates_ctx_keys_then_applies(pm_update, tmp_path, monkeypatch)
             if not line.startswith("ctx.")]
     conf.write_text("\n".join([*kept, "ctx.checkpoint_pct=30", "ctx.precompact_pct=20",
                                "ctx.window_tokens=300000"]) + "\n", encoding="utf-8")
-    settings = dest / ".claude" / "settings.json"
+    settings = dest / ".claude" / "settings.local.json"   # 사용 한도는 PC 전용 파일에 쓴다
     config = dest / ".codex" / "config.toml"
     watched = (conf, settings, config)
 
@@ -7098,7 +7100,7 @@ def test_update_migrates_ctx_keys_then_applies(pm_update, tmp_path, monkeypatch)
     planned = _adopter_update(dest, "--dry-run")
     assert planned.returncode == 0, planned.stdout + planned.stderr
     assert {path: path.read_bytes() for path in watched} == before, "dry-run 이 파일을 바꿨다"
-    assert ("[dry-run] 하네스 설정 반영 예정: .claude/settings.json autoCompactWindow 180000 → 270000"
+    assert ("[dry-run] 하네스 설정 반영 예정: .claude/settings.local.json autoCompactWindow 180000 → 270000"
             in planned.stdout), planned.stdout   # 옮길 이름을 옮긴 값으로 미리 보인다
 
     run = _adopter_update(dest)
@@ -7113,7 +7115,7 @@ def test_update_migrates_ctx_keys_then_applies(pm_update, tmp_path, monkeypatch)
     document = tomllib.loads(config.read_text(encoding="utf-8"))
     assert "model_context_window" not in document
     assert document["model_auto_compact_token_limit"] == 270000
-    assert ".claude/settings.json autoCompactWindow 180000 → 270000" in run.stdout
+    assert ".claude/settings.local.json autoCompactWindow 180000 → 270000" in run.stdout
 
     again = _adopter_update(dest)
     assert again.returncode == 0, again.stderr
@@ -7153,13 +7155,14 @@ def test_update_applies_limits_to_global_opencode_models(pm_update, tmp_path, mo
         encoding="utf-8")
     env = {"XDG_CONFIG_HOME": str(xdg), "HOME": str(home),
            "OPENCODE_CONFIG_DIR": str(config_dir)}
-    project = dest / ".opencode" / "opencode.jsonc"
+    project = dest / ".opencode" / "opencode.json"   # 모델 사용 한도는 PC 전용 파일에 쓴다
+    tracked = dest / ".opencode" / "opencode.jsonc"
     global_before = global_file.read_bytes()
 
-    before = project.read_bytes()
+    before = {path: path.read_bytes() for path in (project, tracked)}
     planned = _adopter_update(dest, "--dry-run", env=env)
     assert planned.returncode == 0, planned.stdout + planned.stderr
-    assert project.read_bytes() == before, "dry-run 이 프로젝트 파일을 바꿨다"
+    assert {path: path.read_bytes() for path in (project, tracked)} == before, "dry-run 이 프로젝트 파일을 바꿨다"
     assert "provider.ollama.models.gemma-t.limit.input (없음) → 200000" in planned.stdout
 
     run = _adopter_update(dest, env=env)
@@ -7291,7 +7294,7 @@ def test_conf_apply_key_groups_select_steps(pm_update):
     render_keys = conf_apply.render_input_conf_keys()
     local_conf = conf_schema
     ctx_keys = set(local_conf.CTX_INPUT_KEYS)
-    assert len(render_keys) == 20, sorted(render_keys)
+    assert len(render_keys) == 19, sorted(render_keys)
     assert all(harness_ctx.is_harness_ctx_input_key(key) for key in ctx_keys)
     assert not any(harness_ctx.is_harness_ctx_input_key(key) for key in render_keys)
     assert not render_keys & ctx_keys
@@ -7538,23 +7541,23 @@ def test_update_moves_removed_stall_watchdog_plugin_out_of_an_opencode_install(t
         "ctx-guard.js", "delegate-channel.js", "git-check.js", "principle-recall.js"]
 
 
-def test_update_moves_retired_opencode_gitignore_out_of_an_opencode_install(tmp_path, monkeypatch):
-    """opencode 1.x 산출물 무시 규칙(`.opencode/.gitignore`)이 남은 설치본은 갱신 한 번으로 그 파일을 잃는다.
-
-    원래 바이트는 백업 폴더(`.pm_import_backups/<날짜>/`)에 남는다."""
+def test_update_replaces_old_opencode_gitignore_with_the_shipped_one(tmp_path, monkeypatch):
+    """opencode 1.x 산출물 무시 규칙(`.opencode/.gitignore`)이 남은 설치본은 갱신 한 번으로 출하본(PC 전용
+    `opencode.json` 을 git 에서 빼는 규칙)을 받는다 — 설치 직후에도 같은 파일이 있다."""
     monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     dest = tmp_path / "adopter"
     _import_adopter(dest, "opencode")
     rel = ".opencode/.gitignore"
+    shipped = (REPO / "templates" / "opencode" / rel).read_bytes()
+    assert (dest / rel).read_bytes() == shipped
     (dest / rel).write_text("node_modules\npackage.json\n", encoding="utf-8")
 
     run = _adopter_update(dest)
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert not (dest / rel).exists()
-    assert f"[퇴역] {rel} ->" in run.stdout, run.stdout
-    backups = sorted((dest / ".pm_import_backups").glob(f"*/{rel}"))
-    assert [path.read_text(encoding="utf-8") for path in backups] == ["node_modules\npackage.json\n"]
+    assert (dest / rel).read_bytes() == shipped
+    assert f"[퇴역] {rel} ->" not in run.stdout, run.stdout
+    assert b"/opencode.json" in shipped
 
 
 _SAFE_WRITE_FILES = (".opencode/plugins/safe-write.js", ".opencode/lib/safe-write-core.cjs")
@@ -8218,7 +8221,7 @@ def test_dry_run_plans_with_renamed_conf_keys(pm_update, tmp_path, monkeypatch, 
     """옛 키 이름만 있는 local.conf 에서 미리보기의 rc 와 렌더 계획 파일 목록이 실제 갱신과 같다.
 
     미리보기는 이 갱신이 옮길 키 이름을 메모리에서 옮긴 값으로 계획하고 local.conf 를 쓰지 않는다. `py` 는
-    `runtime.py` 를 받는 렌더 원본이 있고(바뀔 파일 없음), `opencode_pro_model` 은 opencode PM 카드를 다시 그린다."""
+    `runtime.py` 를 받는 렌더 원본이 없어 바뀔 파일이 없고, `opencode_pro_model` 은 opencode PM 카드를 다시 그린다."""
     from _opencode_model import SHIPPED_MODEL
     monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
     home = tmp_path / "home"
@@ -8252,6 +8255,52 @@ def test_dry_run_plans_with_renamed_conf_keys(pm_update, tmp_path, monkeypatch, 
     assert (preview_rc, real_rc) == (0, 0), preview.err + real.err
     assert _render_lines(preview.out) == _render_lines(real.out) == expected, preview.out + real.out
     assert (preview_home / ".project_manager" / "local.conf").read_bytes() == preview_conf
+
+
+def test_self_update_in_product_checkout_refuses_without_writes(pm_update, tmp_path, monkeypatch, capsys):
+    """출하 판 manifest 를 싣고 manifest 자기 행에 출처(`@source`)가 없는 폴더(제품 checkout)의 자기 갱신은 미리보기를
+    포함해 어떤 쓰기보다 먼저 한 줄로 멈춘다 — 출하 사본 내보내기는 `--all-targets` 다."""
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    home = tmp_path / "home"
+    _import_adopter(home, "claude")
+    manifest = home / ".project_manager" / "engine.manifest"
+    text = manifest.read_text(encoding="utf-8")
+    shipped = home / "templates" / "claude_code" / ".project_manager" / "engine.manifest"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text(text, encoding="utf-8")
+    self_row = next(line for line in text.splitlines() if line.startswith(".project_manager/engine.manifest "))
+    manifest.write_text(text.replace(self_row, ".project_manager/engine.manifest"), encoding="utf-8")
+    (home / ".claude" / "agents" / "architect.md").write_text("손으로 바꾼 카드\n", encoding="utf-8")
+    before = _tree_digest(home)
+    monkeypatch.setattr(pm_update, "REPO", home)
+    capsys.readouterr()
+
+    for argv in (["--from", str(REPO), "--dry-run"], ["--from", str(REPO)]):
+        assert update_cmd.main(pm_paths.home_at(home), argv) == 1
+        out, err = capsys.readouterr()
+        assert ("[중단] 이 폴더는 제품 checkout 이라 자기 갱신을 하지 않는다(manifest 자기 행에 출처가 없다). "
+                "출하 사본 내보내기는 pm_update.py --from . --all-targets 다.") in err, err
+        assert "[render]" not in out, out
+    assert _tree_digest(home) == before
+
+
+def test_update_that_redraws_cards_says_to_reopen_sessions_once(pm_update, tmp_path, monkeypatch, capsys):
+    """갱신이 Claude 카드를 다시 그리면 다시 열기 알림 문장이 동기화 줄 뒤에 한 번 나온다(카드가 여럿이어도 한 번)."""
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (False, []))
+    home = tmp_path / "home"
+    _import_adopter(home, "claude")
+    for name in ("architect.md", "developer.md"):
+        (home / ".claude" / "agents" / name).write_text("손으로 바꾼 카드\n", encoding="utf-8")
+    monkeypatch.setattr(pm_update, "REPO", home)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(home), ["--from", str(REPO)]) == 0
+    out = capsys.readouterr().out
+    assert _render_lines(out) == [".claude/agents/architect.md", ".claude/agents/developer.md"], out
+    assert out.count(agent_cards.SESSION_REOPEN_NOTICE) == 1, out
+    lines = out.splitlines()
+    synced = next(index for index, line in enumerate(lines) if line.endswith("파일 동기화"))
+    assert lines.index(agent_cards.SESSION_REOPEN_NOTICE) > synced, out
 
 
 # ── 에이전트 카드 추적 해제 — 카드를 커밋하던 옛 꼴의 홈을 갱신이 한 번 옮긴다 ─────────────────

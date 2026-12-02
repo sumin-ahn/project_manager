@@ -8,6 +8,14 @@ import re
 from collections.abc import Callable
 
 
+_BOM = "\ufeff"
+
+
+def _without_bom(text: str) -> str:
+    """맨 앞 BOM(U+FEFF) 하나만 뗀 글 — 편집기가 붙인 BOM 을 내용으로 읽지 않기 위해서다(파일 바이트는 그대로)."""
+    return text[len(_BOM):] if text.startswith(_BOM) else text
+
+
 def _normalized_newlines(text: str) -> str:
     """개행 표기만 LF 로 바꾼다 — 표기 차이를 내용 변경으로 읽지 않기 위해서다."""
     return text.replace("\r\n", "\n").replace("\r", "\n")

@@ -4,6 +4,7 @@ from __future__ import annotations
 from pm_engine.app import areas_registry
 from pm_engine.app import board_sync
 from pm_engine.app import conf_lint
+from pm_engine.app import verification
 from pm_engine.cli import task_args
 from pm_engine.domain import areas_rules
 from pm_engine.domain import ticket_rules
@@ -114,6 +115,21 @@ def _init_repo_name(home, args: argparse.Namespace) -> str | None:
     return name
 
 
+def _registered_repo_names(rows: list[dict[str, str]]) -> str:
+    return ", ".join(row["repo"] for row in rows if row.get("repo"))
+
+
+def _unregistered_clone_notice(home, repo_name: str, rows: list[dict[str, str]]) -> str:
+    """폴더 이름 행이 없는 clone 의 init 알림 — 엔진이 이 홈의 행을 고르는 규칙(같은 git 행)을 그대로 말한다."""
+    same = verification.home_rows(home)
+    if same:
+        return (f"repo {repo_name!r} 행이 areas.md 에 없다. 이 홈과 같은 저장소(git 주소)를 가리키는 행: "
+                f"{', '.join(same)}. 행을 더하지 않았다.")
+    return (f"repo {repo_name!r} 행이 areas.md 에 없고 이 홈과 같은 저장소(git 주소)를 가리키는 행도 없다. "
+            f"행을 더하지 않았다(등록된 repo 행: {_registered_repo_names(rows)}). "
+            "이 홈을 저장소로 등록하려면 pm-config init --repo <이름> 을 실행한다.")
+
+
 def cmd_init(home, args: argparse.Namespace) -> int:
     """clone 당 1회 setup — areas.md repo 행 등록 + local.conf + pm_state + pre-push 검사 훅.
 
@@ -127,7 +143,11 @@ def cmd_init(home, args: argparse.Namespace) -> int:
 
     **등록 기준은 둘이 분리돼 있다** — repo 칼럼 = 이 clone 의 정체성(`--repo` 명시 > 루트 폴더명),
     prefix 칼럼 = 작업 카테고리(`--prefix`). 멱등 키는 **이 clone 의 repo 행**이다:
-      - 행 없음            → 행 1개 append(prefix 칼럼은 `--prefix` 또는 빈 칸).
+      - 행 없음·repo 행 0개  → 행 1개 append(prefix 칼럼은 `--prefix` 또는 빈 칸). 이름이 홈 폴더 이름이면
+        자기 행 좌표(git·base) 함께(`--repo` 로 다른 이름이면 좌표 없음).
+      - 행 없음·repo 행 있음·`--repo` 명시 → 행 1개 append(좌표 없음).
+      - 행 없음·repo 행 있음·`--repo` 무 → 쓰지 않고 이 홈과 같은 저장소를 가리키는 행을 알린다
+        (폴더 이름이 다른 clone 이 공유 등록부에 행을 더하지 않게). `--prefix` 를 주었으면 부작용 0 fail-loud.
       - 행 있음·`--prefix` 무 → no-op(행 추가 없음).
       - 행 있음·같은 카테고리 → no-op.
       - 행 있음·카테고리 비었음 → 그 행의 **prefix 셀만 갱신**(행 추가 아님·스키마 불변).
@@ -198,7 +218,16 @@ def cmd_init(home, args: argparse.Namespace) -> int:
                 return 1
         own_row = own_rows[0] if own_rows else None
         registered_cell = (own_row.get("prefix") or "").strip() if own_row else ""
-        if own_row is None:
+        has_rows = any(row.get("repo") for row in _rows)
+        named = bool(getattr(args, "repo", None))
+        if own_row is None and has_rows and not named and prefix:
+            print(f"[중단] areas.md 에 이 폴더 이름({repo_name})의 행이 없다. 카테고리를 줄 행을 "
+                  f"--repo <행 이름> 으로 지정하라(등록된 repo 행: {_registered_repo_names(_rows)}). "
+                  "등록·conf 어떤 것도 쓰지 않았다.", file=sys.stderr)
+            return 1
+        if own_row is None and has_rows and not named:
+            area_message = _unregistered_clone_notice(home, repo_name, _rows)
+        elif own_row is None:
             if prefix and not args.area:
                 print(f"새 prefix {prefix!r} 등록엔 --area <설명> 필요.", file=sys.stderr)
                 return 1
@@ -206,11 +235,11 @@ def cmd_init(home, args: argparse.Namespace) -> int:
             # `--owner` > `--task` > 빈 칼럼(미상) 순이고 환경변수·단일 대여에서 유도하지 않는다.
             owner = args.owner or owner_task or ""
             area_owner = lease_store.user_name(home, getattr(args, "user", None))
-            # 자기 행(폴더 이름 등록)이면 git·base 를 함께 싣는다 — 안내 명령(`pm-config worktree
-            # add <repo>`)이 base 와 clone 원 주소를 이 행에서 읽는다. `--repo` 로 폴더와 다른 이름을
-            # 등록하면 싣지 않는다(PM 홈 주소가 제품 행에 적히는 일 방지).
-            self_row = repo_name == (home.root).name
-            coordinates = areas_registry.self_repo_coordinates(home) if self_row else None
+            # 첫 등록(repo 행 0개)이 홈 폴더 이름 행이면 git·base 를 함께 싣는다 — 안내 명령(`pm-config
+            # worktree add <repo>`)이 base 와 clone 원 주소를 이 행에서 읽는다. `--repo` 로 폴더와 다른 이름을
+            # 더하는 행과 이미 행이 있는 등록부에 더하는 행에는 싣지 않는다(PM 홈 주소가 제품 행에 적히는 일 방지).
+            first_row = not has_rows and repo_name == home.root.name
+            coordinates = areas_registry.self_repo_coordinates(home) if first_row else None
             git, base = coordinates or ("", "")
             areas_store._areas_append_locked(home, prefix or "", owner, repo=repo_name, area_owner=area_owner,
                                  git=git, base=base)
@@ -221,7 +250,7 @@ def cmd_init(home, args: argparse.Namespace) -> int:
                             f"prefix={prefix or '(빈 칼럼 · none 카테고리)'} | "
                             f"owner={owner or '(미상 — --owner·--task 미지정)'} | "
                             f"area_owner={ao_surface} | git={git or '(없음)'} | base={base or '(없음)'}")
-            if self_row and coordinates is None:
+            if first_row and coordinates is None:
                 print(areas_rules._SELF_COORDINATES_UNKNOWN, file=sys.stderr)
         elif not prefix:
             area_message = (f"repo {repo_name!r} 이미 등록됨 (areas.md) — 행 추가 없음 "

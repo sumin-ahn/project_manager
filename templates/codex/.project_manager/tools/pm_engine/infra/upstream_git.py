@@ -120,6 +120,31 @@ def derive_origin_url(checkout_root: Path, *, git_runner: install_git.GitRunner 
     return url
 
 
+def release_origin(checkout_root: Path, *,
+                   git_runner: install_git.GitRunner | None = None) -> tuple[str | None, str | None]:
+    """설치가 upstream 으로 적을 origin 주소 — (주소, None) 또는 (None, 소스 폴더를 적는 사유).
+
+    origin 주소는 설치한 내용을 담은 판을 돌려줄 때만 적는다: 값이 URL(`classify_upstream`)이고 소스 HEAD 가
+    origin 기본 브랜치(`refs/remotes/origin/HEAD`)에 있어야 한다. URL 갱신은 그 기본 브랜치를 따르므로, 기능
+    브랜치·로컬 커밋 위에서 설치했거나 origin 이 로컬 경로(bare·묶음 파일·다른 판 폴더)면 소스 폴더를 적는다.
+    사유는 `origin 이 로컬 경로다` · `이 clone 이 origin 기본 브랜치(origin/HEAD)를 모른다` ·
+    `소스 HEAD 가 origin 기본 브랜치(origin/HEAD)에 없다` 가운데 하나다. origin 이 없으면(또는 쓸 수 없는
+    값이면) 사유도 None 이다."""
+    runner = git_runner if git_runner is not None else _real_upstream_git_runner()
+    url = derive_origin_url(checkout_root, git_runner=runner)
+    if url is None:
+        return None, None
+    if upstream_rules.classify_upstream(url) != "url":
+        return None, "origin 이 로컬 경로다"
+    # `merge-base --is-ancestor` 는 조상이면 0, 아니면 1, 기준을 풀지 못하면(origin/HEAD 없음) 그 밖의 값이다.
+    rc, _out = runner(["-C", str(checkout_root), "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/HEAD"])
+    if rc == 0:
+        return url, None
+    if rc == 1:
+        return None, "소스 HEAD 가 origin 기본 브랜치(origin/HEAD)에 없다"
+    return None, "이 clone 이 origin 기본 브랜치(origin/HEAD)를 모른다"
+
+
 def read_upstream_rev(checkout_root: Path, *, git_runner: install_git.GitRunner | None = None) -> str | None:
     """로컬 git checkout 의 `git rev-parse HEAD` 를 읽는다 — drift baseline.
 

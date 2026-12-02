@@ -116,7 +116,7 @@ _CODEX_CARD_SECTION = "\n".join(
     (
         "# codex 하네스 (실행모델·위임 — 정적 진입 doc 없음)",
         "- **위임** — 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다. codex 의 native 위임은 `.codex/agents/{architect,code-reviewer,developer,researcher}` 를 codex 가 이 세션 안에서 스폰한다(부모 sandbox 상속·`codex exec --agent` 플래그 부재).",
-        "- **trust 2단계** — 대화형 `codex` 1회 열어 프로젝트 trust 수락 `/hooks` 로 hook trust 승인. `-c projects.<path>.trust_level=trusted` CLI override 는 안 먹음(실측).",
+        "- **trust 2단계** — 대화형 `codex` 1회 열어 프로젝트 trust 수락 `/hooks` 로 hook trust 승인.",
         "- **방법론 소재** — 공통 코어 `AGENTS.md`(codex 자동 로드) + 이 카드 + `.agents/skills`(`$<스킬명>` 멘션(예 `$pm-bootstrap`)·auto-trigger). `CLAUDE.md` 는 codex 미로드.",
     )
 )

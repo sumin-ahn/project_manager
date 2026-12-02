@@ -59,6 +59,7 @@ CODEX_MANIFEST = REPO / "templates" / "codex" / ".project_manager" / "engine.man
 #   update 로 *전파*된다(engine-mirror·frozen 근절). 대칭으로 claude 는 ctx 훅·relay 드라이버를 등재.
 #   settings.json·opencode.jsonc·루트 doc(CLAUDE/AGENTS)·local.conf 는 여전히 instance-owned(미등재).
 OPENCODE_ONLY_PATHS = {
+    ".opencode/.gitignore",
     ".opencode/agents",
     ".opencode/command/pm-adr.md",
     ".opencode/command/pm-bootstrap.md",
@@ -864,18 +865,14 @@ def test_safe_write_removal_retires_its_files_in_all_manifests():
     assert shipped and named == [], named
 
 
-RETIRED_OPENCODE_GITIGNORE = ".opencode/.gitignore"
+OPENCODE_GITIGNORE = ".opencode/.gitignore"
 
 
-def test_opencode_gitignore_retirement_is_declared_in_all_manifests():
-    """opencode 1.x 산출물 무시 규칙(`.opencode/.gitignore`)은 4 manifest 모두 퇴역 지시로만 남는다.
-
-    opencode 2.x 는 `.opencode/` 에 npm 산출물을 만들지 않는다. 출하 트리와 제품 루트에 그 파일이 없다.
-    """
+def test_opencode_gitignore_ships_only_in_the_opencode_template():
+    """OpenCode 무시 규칙(`.opencode/.gitignore`, PC 전용 `opencode.json` 을 git 에서 뺀다)은 opencode 출하 manifest 의
+    `@source` 행 하나로 싣는다. 어느 manifest 도 그 경로를 퇴역 지시로 두지 않는다."""
     for manifest in (ROOT_MANIFEST, CC_MANIFEST, OC_MANIFEST, CODEX_MANIFEST):
         declared = retired_paths.parse_retired_path_directives(manifest)
-        assert (RETIRED_OPENCODE_GITIGNORE, RETIRED_STALL_WATCHDOG_NEW) in declared, manifest
-        assert RETIRED_OPENCODE_GITIGNORE not in _manifest_path_set(manifest), manifest
-        retired_paths.validated_retired_path_directives(REPO, [manifest])
-    for root in (REPO, *TEMPLATE_ROOTS.values()):
-        assert not (root / RETIRED_OPENCODE_GITIGNORE).exists(), root
+        assert all(old != OPENCODE_GITIGNORE for old, _new in declared), manifest
+        assert (OPENCODE_GITIGNORE in _manifest_path_set(manifest)) == (manifest == OC_MANIFEST), manifest
+    assert (TEMPLATE_ROOTS["opencode"] / OPENCODE_GITIGNORE).read_text(encoding="utf-8").splitlines()[-1] == "/opencode.json"

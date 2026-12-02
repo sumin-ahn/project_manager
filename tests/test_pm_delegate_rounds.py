@@ -440,6 +440,40 @@ def test_prepare_lays_one_writable_round_and_read_only_inputs(pd, rounds_env):
     assert (pm_home / row["board_rel"]) == plan.board_path
 
 
+def test_rounds_record_append_holds_the_record_lock(pd, rounds_env, monkeypatch):
+    """위임 라운드 기록 한 행 덧붙이기는 기록 옆 `.lock` 배타 락 안에서 돈다 — 준비·돌려받기가 나란히 와도 줄을 잃지 않는다.
+
+    O_APPEND 는 POSIX 에서만 프로세스 사이 원자다(Windows 는 끝으로 옮기기와 쓰기가 따로)."""
+    pm_home, slot, tickets, _sync = rounds_env
+    _write_spec(tickets, "T-7031")
+    events: list[tuple[str, str]] = []
+    real_lock, real_append = delegate_copy_store.fs.exclusive_file_lock, delegate_copy_store.fs.append_atomic
+
+    @contextlib.contextmanager
+    def recording_lock(lock_path, **kwargs):
+        with real_lock(lock_path, **kwargs):
+            events.append(("lock", Path(lock_path).name))
+            yield
+            events.append(("unlock", Path(lock_path).name))
+
+    def recording_append(path, text, **kwargs):
+        events.append(("append", Path(path).name))
+        real_append(path, text, **kwargs)
+
+    monkeypatch.setattr(delegate_copy_store.fs, "exclusive_file_lock", recording_lock)
+    monkeypatch.setattr(delegate_copy_store.fs, "append_atomic", recording_append)
+    delegate_prepare.prepare_ticket_copy(
+        pm_paths.home_at(Path(pm_home).resolve()), ticket="T-7031", role="developer", cwd=slot, )
+
+    record = delegate_copy_store.delegate_records.DELEGATE_ROUNDS_RECORD_REL_PATH.name
+    appends = [index for index, event in enumerate(events) if event == ("append", record)]
+    assert appends, events
+    for index in appends:
+        assert events[index - 1] == ("lock", record + ".lock")
+        assert events[index + 1] == ("unlock", record + ".lock")
+    assert _record_rows(pm_home)[-1]["ticket"] == "T-7031"
+
+
 def test_collect_replaces_board_round_and_closes_the_run(pd, rounds_env):
     pm_home, slot, tickets, sync_log = rounds_env
     _write_spec(tickets, "T-7002")

@@ -47,7 +47,10 @@ def _write_exclusive_file(
 
 
 def _append_delegate_rounds_record(home, row: dict) -> None:
-    """공유 atomic-append 함수로 0600 기록에 한 행을 덧붙인다(기존 bytes 불변)."""
+    """0600 기록에 한 행을 덧붙인다(기존 bytes 불변).
+
+    위임 준비·돌려받기가 나란히 같은 기록에 쓰므로 기록 옆 `.lock` 배타 락 안에서 덧붙인다 — O_APPEND 는
+    POSIX 에서만 프로세스 사이 원자이고 Windows 에서는 줄을 잃는다."""
     pm_home_root = home.local_dir.parent.parent
     delegate_records._delegate_rounds_record_row(row, line_number=0)
     local_dir, local_fd = _secure_machine_dir(
@@ -66,7 +69,8 @@ def _append_delegate_rounds_record(home, row: dict) -> None:
             json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             + "\n"
         )
-        fs.append_atomic(path, payload, mode=0o600)
+        with fs.exclusive_file_lock(path.with_name(path.name + ".lock"), mode=0o600):
+            fs.append_atomic(path, payload, mode=0o600)
     except OSError as exc:
         raise delegate_errors.DelegateError(f"위임 라운드 기록 append 실패: {path}: {exc}") from exc
     finally:

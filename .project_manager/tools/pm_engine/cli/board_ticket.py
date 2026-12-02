@@ -781,10 +781,10 @@ def cmd_new(home, args: argparse.Namespace) -> int:
         label = "draft 격리 기록" if is_draft else "기록"
         print(f"  ⚠ board-git {label} 보류: local-only/uncommitted", file=sys.stderr)
     # 발행 시점 판단 재료 — 겹침 0 이면 전부 침묵. 차단 없음(rc 불변).
-    # 슬롯 재료의 repo 는 이 발행의 위치 인자 `--repo` 다 — REPO.name(물리 폴더명)과 다른
-    # 등록명을 공식 지원하므로 그 값을 재사용한다(첫 줄의 실행 명령 판정 함수가 이미 검증한 args).
-    new_repo = identity_args.parse_identity(args).repo
-    for line in cluster_binding._publish_overlap_material(home, tid, fm.get('touches'), new_repo or (home.root).name):
+    # 슬롯 재료의 repo — `--repo` → `--task` 세션의 대여 기록 → 하나뿐인 등록 repo 행(`slot_material_repo`).
+    new_identity = identity_args.parse_identity(args)
+    new_repo = cluster_binding.slot_material_repo(home, new_identity.repo, new_identity.task)
+    for line in cluster_binding._publish_overlap_material(home, tid, fm.get('touches'), new_repo):
         print(line, file=sys.stderr)
     return 0
 
@@ -874,12 +874,10 @@ def cmd_promote(home, args: argparse.Namespace) -> int:
     # 발행 시점 판단 재료 — 성공 경로 세 갈래(홈 git board/승격 완료/기록 보류) 공통 뒤,
     # `_board_git_enabled()` 조건 분기 밖(솔로/legacy 구성에서도 나온다). 겹침 0 이면 침묵.
     # `promote` 는 `--repo`/`--slot` 인자가 없다 — 슬롯 재료의 repo 는 이 티켓의 provenance
-    # (`created_by`)에서 세션 토큰을 뽑아(`_created_by_session` — 기존 세션-뷰 공용 함수) 슬롯 대여 기록
-    # 등록 repo 로 재해소한다(`lease_store.session_coordinates` — 행이 있으면 행의 repo,
-    # 없으면 세션명 키 분해로 대체). 둘 다 기존 공용 함수 재사용 — 새 해소 기준 아님.
-    promote_repo, _promote_slot_number = lease_store.session_coordinates(
-        ticket_rules._created_by_session(fm.get("created_by")), (pm_paths.leases_file(home)))
-    for line in cluster_binding._publish_overlap_material(home, args.id, fm.get('touches'), promote_repo or (home.root).name):
+    # (`created_by`)의 세션으로 `slot_material_repo` 가 정한다(대여 기록 → 하나뿐인 등록 repo 행).
+    promote_repo = cluster_binding.slot_material_repo(
+        home, None, ticket_rules._created_by_session(fm.get("created_by")))
+    for line in cluster_binding._publish_overlap_material(home, args.id, fm.get('touches'), promote_repo):
         print(line, file=sys.stderr)
     return 0
 

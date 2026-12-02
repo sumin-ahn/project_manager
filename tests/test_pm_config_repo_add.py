@@ -936,6 +936,36 @@ def test_repo_add_creates_the_exclude_file_when_the_bare_has_none(pc, tmp_path, 
         config_repo.TICKET_COPY_POOL_IGNORE_RULE]
 
 
+def test_ticket_copy_exclude_append_holds_a_lock(tmp_path, monkeypatch):
+    """`info/exclude` 의 읽기·확인·덧붙이기는 bare 의 `info/pm-exclude.lock` 배타 락 한 구간 안에서 돈다 — 슬롯 할당과
+    repo 등록이 같은 bare 에 나란히 와도 규칙 줄이 둘이 되거나 사라지지 않는다."""
+    import contextlib
+
+    bare = tmp_path / "svc.git"
+    (bare / "info").mkdir(parents=True)
+    exclude = bare / "info" / "exclude"
+    exclude.write_text("# git default\n", encoding="utf-8", newline="\n")
+    events: list[str] = []
+    real_lock, real_read = config_repo.fs.exclusive_file_lock, config_repo.fs.read_text_shared
+
+    @contextlib.contextmanager
+    def recording_lock(lock_path, **kwargs):
+        with real_lock(lock_path, **kwargs):
+            events.append(f"lock {Path(lock_path).relative_to(bare).as_posix()}")
+            yield
+            events.append(f"unlock rule_lines={exclude.read_text(encoding='utf-8').count(config_repo.TICKET_COPY_POOL_IGNORE_RULE)}")
+
+    def recording_read(path, **kwargs):
+        events.append("read")
+        return real_read(path, **kwargs)
+
+    monkeypatch.setattr(config_repo.fs, "exclusive_file_lock", recording_lock)
+    monkeypatch.setattr(config_repo.fs, "read_text_shared", recording_read)
+    assert config_repo._ensure_bare_ticket_copy_exclude(bare) is True
+    assert config_repo._ensure_bare_ticket_copy_exclude(bare) is True
+    assert events == ["lock info/pm-exclude.lock", "read", "unlock rule_lines=1"] * 2
+
+
 def test_missing_bare_warns_and_keeps_repo_add_green(pc, tmp_path, capsys, monkeypatch):
     """bare 부재는 no-op + 경고다 — 없는 자리에 `<repo>.git` 을 만들면 나중 clone 이 죽는다.
 

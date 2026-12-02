@@ -107,10 +107,11 @@ def pm_config():
 
 # 출하 template 의 압축 지점 관리 키 값 — 수용 뒤 반영(`harness_ctx.apply_harness_ctx`)은 기본
 #   local.conf 에서 이 값을 그대로 두므로, 합성 settings 도 같은 값을 실어 "수용 결과 == template"
-#   대조가 훅 세트만 재게 한다.
+#   대조가 훅 세트만 재게 한다. 사용 한도(`autoCompactWindow`)는 추적 파일이 아니라 PC 전용
+#   `.claude/settings.local.json` 에 쓰이므로 여기 없다.
 _TEMPLATE_SETTINGS = json.loads(
     (REPO / "templates" / "claude_code" / _SETTINGS_REL).read_text(encoding="utf-8"))
-_MANAGED_SETTINGS = {key: _TEMPLATE_SETTINGS[key] for key in ("autoCompactWindow", "idleCompaction")}
+_MANAGED_SETTINGS = {key: _TEMPLATE_SETTINGS[key] for key in ("idleCompaction",)}
 
 
 def _settings(*, git_anchor: bool, wrapper_rel: str = _WRAPPER_REL,
@@ -1257,6 +1258,26 @@ def test_unreadable_hook_file_is_lenient_for_report_but_blocks_mutation(
     assert "수용 거부" in capsys.readouterr().err
 
 
+def test_accept_of_entry_document_says_it_has_no_channel(pm_config, tmp_path, capsys):
+    """진입 문서(`CLAUDE.md`)의 `--accept` 는 훅 버전 안내 대신 받는 길이 없다는 한 줄로 멈춘다 — 대상 확인이 버전
+    판정보다 먼저다(훅 세트가 어긋난 홈에서도 엔진 파일을 먼저 받으라는 엉뚱한 안내를 내지 않는다)."""
+    dest, source = _make_case(
+        tmp_path, dest_settings=_settings(git_anchor=True),
+        dest_wrapper=_WRAPPER_NEW, dest_driver=_DRIVER_OLD)
+    (dest / "CLAUDE.md").write_text("# 채택자 진입 문서\n", encoding="utf-8")
+    before = (dest / "CLAUDE.md").read_bytes()
+
+    rc = config_adapter.cmd_sync_adapter_config(pm_paths.home_at(pm_config.REPO),
+        _accept_args(source, accept="CLAUDE.md"), dest_root=dest)
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "어댑터 config 채널 대상이 아니다: CLAUDE.md. 진입 문서는 받는 길이 없다" in err, err
+    assert "출하본의 바뀐 부분을 손으로 옮긴다" in err
+    assert "훅 파일이 아직 dest 에 설치돼 있지 않다" not in err and "pm-update 로 엔진 파일을 먼저" not in err
+    assert (dest / "CLAUDE.md").read_bytes() == before
+
+
 def test_check_reports_hook_set_generation_mismatch(pm_config, tmp_path, capsys):
     """`--check` 가 훅 세트 버전 불일치를 red 로 낸다 — pm-update 와 같은 검사를 본다.
 
@@ -2324,7 +2345,8 @@ def test_accept_all_takes_every_harness_settings_file_in_one_run(pm_config, tmp_
     assert "# 세트 수용 결과: 2/2 수용" in out, out
     assert "판정 뒤 파일이 바뀌었다" not in err, err
     assert "model_auto_compact_token_limit = 170000" in (dest / ".codex/config.toml").read_text(encoding="utf-8")
-    assert json.loads((dest / _SETTINGS_REL).read_text(encoding="utf-8"))["autoCompactWindow"] == 170000
+    assert json.loads((dest / ".claude/settings.local.json").read_text(encoding="utf-8"))["autoCompactWindow"] == 170000
+    assert "autoCompactWindow" not in json.loads((dest / _SETTINGS_REL).read_text(encoding="utf-8"))
 
 
 def test_accept_all_still_refuses_a_file_edited_after_the_listing(pm_config, tmp_path, capsys, monkeypatch):
@@ -2364,6 +2386,16 @@ def test_accept_all_counts_a_settings_file_the_reflection_brought_back_to_upstre
     kept = [line for line in conf.read_text(encoding="utf-8").splitlines()
             if not line.startswith("ctx.compact_at_pct=")]
     conf.write_text("\n".join([*kept, "ctx.compact_at_pct=90"]) + "\n", encoding="utf-8")
+    # 사용 한도는 PC 전용 파일로 가 claude 추적 설정은 첫 수용 뒤 상류와 같다 — 다시 옛 상류 판으로 되돌려
+    #   claude 가 세트의 앞 차례로 남게 한다(그 수용 뒤 반영이 codex 설정을 상류 값으로 되돌린다).
+    record_path = dest / ".project_manager" / "adapter_baseline.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    settings = dest / _SETTINGS_REL
+    document = json.loads(settings.read_text(encoding="utf-8"))
+    document["t1068OldUpstream"] = True
+    settings.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    record["files"][_SETTINGS_REL]["sha256"] = adapter_baseline.content_sha256(settings)
+    record_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     capsys.readouterr()
 
     rc = config_adapter.cmd_sync_adapter_config(

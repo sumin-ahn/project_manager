@@ -79,7 +79,6 @@ DELEGATE_ENABLED_VALUES: tuple[str, ...] = ("true", "1", "yes", "on")
 OPERATIONAL_CONF_KEYS: dict[str, str] = {
     "PROJECT_NAME": "project.name",
     "PROJECT_TAGLINE": "project.tagline",
-    "PROJECT_ROOT": "project.root",
     "DATE": "project.date",
     "OPENCODE_PRO_MODEL": "harness.opencode.pro_model",
 }
@@ -152,7 +151,9 @@ LEGACY_KEY_MAP: dict[str, str | None] = {
     # operational (렌더 토큰 재유도)
     "project_name": "project.name",
     "project_tagline": "project.tagline",
-    "project_root": "project.root",
+    # 제거 — 안내 문서의 기준 경로 토큰(`{{PROJECT_ROOT}}`)을 받는 출하 파일이 없어 값을 쓰는 곳이 없다(대체 키 없음).
+    "project_root": None,
+    "project.root": None,
     "date": "project.date",
     "py": "runtime.py",
     # 정체성
@@ -172,7 +173,7 @@ LEGACY_KEY_MAP: dict[str, str | None] = {
 # **안내만 하고 막지는 않는 구키** — 읽는 코드가 이미 0인 키다(대체 동작이 먼저 폐지됐다).
 # 값을 공급하지 않으므로 잔존해도 조용히 기본값으로 낮아지는 설정이 없고(불변식 6 의 대상이 아니다), 여기서
 # 막으면 무해한 잔존 한 줄이 기존 채택자의 전 명령을 세운다. 교체 안내는 이 키들도 지목한다.
-NON_BLOCKING_LEGACY_KEYS: frozenset[str] = frozenset({"session", "prefix"})
+NON_BLOCKING_LEGACY_KEYS: frozenset[str] = frozenset({"session", "prefix", "project_root", "project.root"})
 
 # suffix per-harness 표기(`ctx_window_tokens_<harness>`)는 접두 패턴으로 판정한다 — 구표기는
 # 하네스명이 f-string 으로 붙는 **열린 집합**이었고, 신표기 `harness.<name>.ctx_window_tokens`
@@ -333,10 +334,6 @@ KEY_REGISTRY: dict[str, KeySpec] = {
     "project.tagline": KeySpec(
         "한 줄 소개",
         "안내 문서 첫머리에 들어갈 소개입니다.",
-        default=None, unset=_RENDER_ONLY_UNSET, required=False, group="project"),
-    "project.root": KeySpec(
-        "기준 경로",
-        "안내 문서에 적을 경로의 기준입니다.",
         default=None, unset=_RENDER_ONLY_UNSET, required=False, group="project"),
     "project.date": KeySpec(
         "기준 날짜",
@@ -865,11 +862,18 @@ def migration_notice(result: ConfResult) -> list[str]:
             f"local.conf 키 이름이 바뀌었습니다{where} — 갱신이 새 이름으로 옮깁니다(남은 % 는 "
             "쓴 % 로, 공통 사용 한도는 하네스마다 같은 값으로).")
         lines.extend(migration_lines(renamed))
-    if retired:
+    stopping = blocking_legacy(retired)
+    if stopping:
         lines.append(
             f"아래 키는 대체가 없어 갱신이 옮기지 못합니다{where} — 지울지는 직접 정하세요. "
-            "남아 있는 동안 그 값을 소비하는 명령은 fail-loud 로 멈춥니다.")
-        lines.extend(migration_lines(retired))
+            "남아 있는 동안 local.conf 값을 읽는 명령(부트스트랩 등)은 멈춥니다.")
+        lines.extend(migration_lines(stopping))
+    idle = {key: value for key, value in retired.items() if key not in stopping}
+    if idle:
+        lines.append(
+            f"아래 키는 대체도 값을 읽는 곳도 없습니다{where} — 남아 있어도 멈추는 명령은 없습니다. "
+            "지울지는 직접 정하세요.")
+        lines.extend(migration_lines(idle))
     lines.extend(adopter_pointer_lines())
     return lines
 

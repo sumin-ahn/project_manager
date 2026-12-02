@@ -162,7 +162,6 @@ ADAPTER_HOOK_SET = {
 OPERATIONAL_TOKENS = (
     "{{PROJECT_NAME}}",
     "{{PROJECT_TAGLINE}}",
-    "{{PROJECT_ROOT}}",
     "{{DATE}}",
 )
 

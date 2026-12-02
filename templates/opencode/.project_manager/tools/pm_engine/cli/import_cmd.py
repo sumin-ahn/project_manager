@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 import argparse
 import datetime
+import functools
 import sys
 import pm_engine
 from pm_engine.app import adapter_accept
@@ -19,6 +20,7 @@ from pm_engine.app import install_plan
 from pm_engine.app import update_finish
 from pm_engine.cli import import_args
 from pm_engine.domain import install_rules
+from pm_engine.domain import render_rules
 from pm_engine.domain import upstream_rules
 from pm_engine.infra import adapter_baseline
 from pm_engine.infra import conf_store
@@ -32,6 +34,22 @@ from pm_engine.infra import skill_inventory
 from pm_engine.infra import upstream_git
 
 
+def _stop_on_render_failure(func):
+    """CLI 경계: 렌더 실패(`RenderLeakError` · 빈 local.conf 값·허용 밖 추론 값 등)를 `[중단]` 한 줄과 rc 1 로 낸다.
+
+    렌더는 복사 뒤에 돌아 반쯤 쓴 상태가 남을 수 있다. 원인을 고친 뒤 같은 명령을 다시 실행하면 맞춰진다. 본문을
+    별도 함수로 쪼개지 않고 데코레이터로 감싼다(`install_board._translate_dest_safety_errors` 와 같은 이유)."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs) -> int:
+        try:
+            return func(*args, **kwargs)
+        except render_rules.RenderLeakError as exc:
+            print(f"[중단] 설치를 마치지 못했습니다: {exc} 고친 뒤 같은 명령을 다시 실행하십시오.", file=sys.stderr)
+            return 1
+    return wrapper
+
+
+@_stop_on_render_failure
 @install_board._translate_dest_safety_errors
 def main(home, argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
@@ -531,7 +549,7 @@ def main(home, argv: list[str] | None = None) -> int:
     # MF1: 치환 범위 = 이번 run 이 **실제로 복사한** 파일만(복사 안 한 사용자 파일 불가침·
     #      적용 단계에서 제외된 파일도 범위 밖).
     copied_relpaths = set(copy_outcome.copied)
-    subs = import_render._substitution_map(project_name, dest_root, today)
+    subs = import_render._substitution_map(project_name, today)
     n_subst = import_render.substitute_placeholders(dest_root, subs, copied_relpaths,
                                       root_identity=root_identity)
     print(f"✓ {len(copied_relpaths)} 파일 복사 · {n_subst} 파일 placeholder 치환")
@@ -659,14 +677,15 @@ def main(home, argv: list[str] | None = None) -> int:
     #
     #   --from(파일 소스)↔--upstream(update 기록) 디커플:
     #     --upstream 명시      → 그 값(URL|경로·이미 입구에서 검증됨).
-    #     생략 + --from 이 로컬 git clone → origin URL 자동도출(릴리스 추적 기본).
-    #     생략 + 도출 실패(git repo 아님·origin 부재) → --from 경로(기존 동작 회귀 보존).
+    #     생략 → origin 주소가 설치한 판을 돌려줄 때만 그 주소(`release_origin`), 아니면 --from 폴더.
     upstream_value = args.upstream
+    instead_reason = None
     if upstream_value is None:
-        derived = upstream_git.derive_origin_url(source_root)
-        upstream_value = derived if derived is not None else str(source_root)
+        released, instead_reason = upstream_git.release_origin(source_root)
+        upstream_value = released if released is not None else str(source_root)
     if install_conf.record_upstream(dest_root, upstream_value):
-        print(f"✓ local.conf upstream.path 기록 (pm_update --from 기본값): {upstream_value}")
+        reason_text = f" (origin 대신 소스 폴더: {instead_reason})" if instead_reason else ""
+        print(f"✓ local.conf upstream.path 기록 (pm_update --from 기본값): {upstream_value}{reason_text}")
 
     # upstream.rev baseline 기록 — --from 이 로컬 git checkout
     # 이면 그 HEAD commit 을 baseline 으로 박는다("마지막 동기 이후 변경" 의 기준점). git repo
@@ -685,11 +704,6 @@ def main(home, argv: list[str] | None = None) -> int:
             and model_result.model:
         if install_conf.record_opencode_model(dest_root, model_result.model):
             print(f"✓ local.conf harness.opencode.pro_model 기록 ({model_result.model})")
-
-    # 카드는 local.conf 가 다 찬 뒤(board init·키 보존·모델 기록 뒤) init 과 같은 함수로 다시 그린다 —
-    #   설치 중 init 의 그리기는 opencode 모델 기록 앞이다. 쓰기는 대상 루트 확인 뒤에만.
-    install_files.assert_dest_root_unchanged(dest_root, root_identity)
-    agent_cards.draw_agent_cards(home, dest_root)
 
     # ── 설치 기록(install receipt): 이번 선택 ∪ dest 에 이미 설치돼 있던 하네스(=
     #    `notation_harnesses`·복사 전에 산출한 그 독자 집합)를 인스턴스 메타에 기록한다. 이후
@@ -711,6 +725,12 @@ def main(home, argv: list[str] | None = None) -> int:
             template_coordinates=template_coordinates):
         print(f"✓ 설치 기록 갱신 ({install_receipt.INSTALL_RECEIPT_RELPATH.as_posix()}): "
               f"{', '.join(recordable)}")
+
+    # 카드는 local.conf 가 다 찬 뒤(board init·키 보존·모델 기록 뒤) init 과 같은 함수로 다시 그린다 —
+    #   설치 중 init 의 그리기는 opencode 모델 기록 앞이다. 설치 기록 뒤(그리기는 기록의 하네스를 본다).
+    #   쓰기는 대상 루트 확인 뒤에만.
+    install_files.assert_dest_root_unchanged(dest_root, root_identity)
+    drawn_cards = agent_cards.draw_agent_cards(home, dest_root)
 
     # instance-owned config 의 어댑터 설정 기록 — add-harness 와 같은 기록 시점·같은 규칙(레이다운/일치 확인분만).
     #   이게 있어야 다음 pm_update 가 "채택자가 손댔는가" 를 판정해 상류 동작 fix 를 안전히 나른다.
@@ -770,5 +790,9 @@ def main(home, argv: list[str] | None = None) -> int:
     # codex 어댑터는 laydown 후 trusted project + hook trust 2단계 승인이 있어야 돈다.
     if "codex" in args.harness:
         add_harness._print_codex_trust_guidance()
+    # 복사·렌더한 카드와 그린 카드를 합쳐 한 번 — 열린 Claude·Codex 세션은 바뀐 카드를 쓰지 않는다.
+    reopen = agent_cards.session_reopen_notice([*copied_relpaths, *drawn_cards])
+    if reopen:
+        print(reopen)
     add_harness._print_kept_notice(kept_lacking)
     return 0

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from pm_engine.app import adapter_accept
+from pm_engine.app import agent_cards
 from pm_engine.app import harness_ctx
 from pm_engine.app import import_fill
 from pm_engine.app import import_render
@@ -36,8 +37,7 @@ import sys
 
 # codex 어댑터(`​.codex/agents/*.toml`·`config.toml`·hooks)는 **trusted project + hook trust 승인
 # 후에만** 돈다. import/add-harness 직후 신선 인스턴스는 이 2단계가
-# 미승인 상태 — 조용히 두면 위임 subagent 스폰·PreCompact ctx checkpoint 안내가 안 뜬다. `-c projects.<path>.
-# trust_level` CLI override 는 **안 먹으므로** 대화형 승인이 유일 경로다.
+# 미승인 상태 — 조용히 두면 위임 subagent 스폰·PreCompact ctx checkpoint 안내가 안 뜬다.
 def _print_codex_trust_guidance() -> None:
     """codex 어댑터 laydown 후 loud 2단계 trust 안내.
 
@@ -51,8 +51,6 @@ def _print_codex_trust_guidance() -> None:
     print("  2) codex 안에서 `/hooks` 로 hook trust 를 승인한다 (PreCompact ctx checkpoint 안내가 실행되려면 필요).")
     print("  검증: 대화형 codex 에서 위임 역할 4개(architect/developer/code-reviewer/researcher)가 "
           "스폰 목록에 뜨는지 확인한다.")
-    print("  ⚠️ `-c projects.<path>.trust_level=trusted` CLI override 는 안 먹는다(실측) — "
-          "위 1) 대화형 승인이 필수다.")
 
 
 def _print_claude_trust_guidance() -> None:
@@ -662,7 +660,7 @@ def add_harness(
     # 이 홈 local.conf — 이름(없으면 폴더 이름)과 렌더 값을 `--into` 와 같은 규칙으로 쓴다(추가 하네스 카드도 갱신과 같은 값).
     installed_conf = install_conf._read_local_conf(dest_root / ".project_manager" / "local.conf")
     project_name = installed_conf.get("project.name", "").strip() or dest_root.name
-    subs = import_render._substitution_map(project_name, dest_root, today)
+    subs = import_render._substitution_map(project_name, today)
     n_subst = import_render.substitute_placeholders(dest_root, subs, proc_relpaths,
                                       root_identity=root_identity)
     # opencode 모델 토큰 결정적 해소(claude-only 는 inactive) — main 흐름과 동일.
@@ -724,6 +722,9 @@ def add_harness(
     # codex 는 laydown 만으로 활성화되지 않는다 — trusted project + hook trust 2단계 안내.
     if harness == "codex":
         _print_codex_trust_guidance()
+    reopen = agent_cards.session_reopen_notice(copied_relpaths)
+    if reopen:
+        print(reopen)
     _print_kept_notice(kept_lacking)
     return plan
 
@@ -755,7 +756,8 @@ def add_harness_cli(
     복사 *중*(`CopyAction.run` 의 fd 가드 — 계획 뒤 조상·목적지 교체)에도 나올 수 있다**: 그때는
     그 시점까지의 복사가 남지만 저장소 밖 쓰기는 0이고, 사람이 정리한 뒤 재실행하면 된다.
     `DestRootSwappedError` 도 적용 중에 나올 수 있으며 그 중단은 부분 적용이 아니라 **오염
-    차단**이다(대상 트리가 이미 바꿔치기됐다). 성공은 add_harness 가 자체 plan/summary 를 출력하고
+    차단**이다(대상 트리가 이미 바꿔치기됐다). 렌더 실패(`RenderLeakError`)는 복사 뒤에 나므로 `[중단]` 한 줄과
+    rc 1 이고, 원인을 고쳐 같은 명령을 다시 실행하면 맞춰진다. 성공은 add_harness 가 자체 plan/summary 를 출력하고
     여기선 rc 0 만 돌려준다(위임 verbatim·중복 출력 0).
 
     dry_run/source_root 는 add_harness 로 그대로 전달한다(투명 위임). 반환: 0(성공)·1(인터페이스 예외).
@@ -773,5 +775,8 @@ def add_harness_cli(
         install_source.EmptyTemplateShippingInventoryError,
     ) as exc:
         print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    except render_rules.RenderLeakError as exc:
+        print(f"[중단] 하네스 추가를 마치지 못했습니다: {exc} 고친 뒤 같은 명령을 다시 실행하십시오.", file=sys.stderr)
         return 1
     return 0

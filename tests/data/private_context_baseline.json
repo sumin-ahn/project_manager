@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 402,
+  "count": 401,
   "paths": {
     ".claude/agents/code-reviewer.md": [
       {
@@ -1296,11 +1296,6 @@
       }
     ],
     "templates/codex/README.md": [
-      {
-        "kind": "circled_marker",
-        "hash": "c7954b0c1495a72a7db3d11072e7cb500f9643f72ca63fdb1ad05745fbd7edcb",
-        "count": 1
-      },
       {
         "kind": "decision_label",
         "hash": "07808432bf8238ea04055a49e4eec3c4ddd0ee77fa9bf33fab8a07708783c836",

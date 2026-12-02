@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 from pathlib import Path
 from collections.abc import Sequence
+from pm_engine.infra import areas_store
 from pm_engine.infra import branch_store
 from pm_engine.domain import cluster_rules
 from pm_engine.infra import cluster_store
@@ -131,11 +132,26 @@ def _format_publish_overlap_material(per_path: dict[str, set[str]], idle_count: 
         lines.append(slot_line)
     return lines
 
-def _publish_overlap_material(home, tid: str, touches: object, repo: str) -> list[str]:
+def slot_material_repo(home, explicit_repo: str | None, session: object) -> str | None:
+    """발행 재료의 가용 슬롯 수를 셀 등록 repo — 정할 수 없으면 None(슬롯 줄을 내지 않는다).
+
+    차례: 명시 repo(`new` 의 `--repo`, 묶음 발행의 `--repo`) → 세션의 슬롯 대여 기록 좌표의 repo
+    (`lease_store.session_coordinates`) → areas.md 의 등록 repo 행이 하나뿐이면 그 이름. 홈 폴더 이름은
+    등록 repo 이름이 아니라(다른 이름 clone) 쓰지 않는다."""
+    if explicit_repo:
+        return explicit_repo
+    session_repo, _number = lease_store.session_coordinates(session, pm_paths.leases_file(home))
+    if session_repo:
+        return session_repo
+    registered = areas_store.registered_repos(home)
+    return next(iter(registered)) if len(registered) == 1 else None
+
+
+def _publish_overlap_material(home, tid: str, touches: object, repo: str | None) -> list[str]:
     """`new`/`promote` 공용 진입점 — touches 겹침 + 가용 슬롯 재료를 stderr 줄 목록으로 렌더.
 
-    `repo` 는 슬롯 재료(`_publish_idle_slot_count`)가 슬롯 대여 기록을 조회할 canonical 정체성 —
-    호출부가 이미 해소한 값을 그대로 받는다(이 함수 안에서 유도하지 않는다).
+    `repo` 는 슬롯 재료(`_publish_idle_slot_count`)가 슬롯 대여 기록을 조회할 등록 repo 다
+    (`slot_material_repo`). None 이면 슬롯 수를 세지 않고 슬롯 줄을 내지 않는다.
 
     touches 형식 불명은
     이 기준 전체를 판정불능으로 세어 침묵한다(통과로 위장하지 않되 차단도 하지 않는다 — 부분
@@ -160,7 +176,8 @@ def _publish_overlap_material(home, tid: str, touches: object, repo: str) -> lis
             if any((ticket_rules._touch_paths_overlap(own_path, other_path) for other_path in other_folded)):
                 per_path[own_path].add(other_id)
     nonzero = {path: ids for path, ids in per_path.items() if ids}
-    return _format_publish_overlap_material(nonzero, _publish_idle_slot_count(home, repo))
+    return _format_publish_overlap_material(
+        nonzero, None if repo is None else _publish_idle_slot_count(home, repo))
 
 def cluster_complete_binding_problem(home, tid: str, ticket_fm: dict[str, Any], cluster_close: str | None) -> str | None:
     """완료 호출이 티켓의 정확한 cluster에 연결되지 않은 이유를 돌려준다.

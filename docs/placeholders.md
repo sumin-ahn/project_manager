@@ -9,7 +9,6 @@
 |---|---|---|
 | `{{PROJECT_NAME}}` | 프로젝트 표시 이름 | `My Project` |
 | `{{PROJECT_TAGLINE}}` | 한 줄 프로젝트 설명 | `한 줄 프로젝트 설명` |
-| `{{PROJECT_ROOT}}` | 프로젝트 루트 절대경로 | `/home/user/workspace/myproject` |
 | `{{DATE}}` | 초기화 날짜 (wiki frontmatter) | `2026-05-22` |
 
 > ⚠️ `{{PROJECT_NAME}}` 은 **엔진 문서(`pm_role.md`)에선 치환하지 않는다** — `local.conf` 의 `project.name`(설치 `pm-import` 가 기록하고 clone 의 `board.py init` 은 기록하지 않는다)이 해소하고 pm_update 동기화 대상이라 치환하면 되돌아간다. 출하 문서의 엔진 명령은 토큰이 아니라 `python3` 고정 표기다 — 실제 런처는 부트스트랩 `현재 환경` 줄의 `python=` 값(clone 마다 다른 `local.conf` 의 `runtime.py=`)이다. 검증 명령은 토큰이 아니다 — 저장소마다 `pm-config verify <repo>` 로 정한다.

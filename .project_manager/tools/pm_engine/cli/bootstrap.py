@@ -1,5 +1,6 @@
 """부트스트랩 수집 순서와 task 진입 조정."""
 from __future__ import annotations
+from pm_engine.infra import pre_push_hook
 from pm_engine.app import agent_cards
 import datetime
 import argparse
@@ -719,6 +720,11 @@ class PmBootstrap:
         card_notice = agent_cards.refresh_agent_cards(self._home, self._home.root)
         if card_notice:
             print(card_notice, file=sys.stderr)
+        # 카드와 같은 처지다 — pull 로 판이 오른 clone 도 lint 앞에서 서명 있는 현행 아닌 훅을 다시 쓴다.
+        if (pre_push_hook.pm_hook_to_rewrite(self._home)
+                and pre_push_hook.install_pre_push_hook(self._home)):
+            print(f"✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 썼다"
+                  "(설치된 훅이 현행 본문과 달랐다).", file=sys.stderr)
         if (
             self._validate_task_slot_set(task_info["name"], leases=task_slot_leases)
             != 0

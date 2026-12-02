@@ -33,12 +33,16 @@ def _hooks_dir_resolution(home) -> tuple[Path | None, str | None]:
         만들었다(가드가 없는 것과 같다).
       · `(None, None)` — **git 을 부르지 못했다**(바이너리 부재·spawn 실패). 이 트리에서는 훅
         자체가 실행되지 않으므로 판정 대상이 없다(종전 '위치 해소 불가 = 무영향'과 같은 결론).
+
+    git 은 이 트리의 저장소만 답한다(`GIT_CEILING_DIRECTORIES` 를 트리의 부모로 둬 조상 저장소로
+    올라가지 않는다). `.git` 이 저장소가 아닌 트리에서는 조상 저장소의 훅 폴더 대신 rc≠0 이 된다.
     """
     # encoding 명시 — git path 출력(Korean 경로 가능)을 cp949 로 디코딩하지 않도록 utf-8 고정.
     try:
         r = subprocess.run(["git", "-C", str(home.root), "rev-parse", "--git-path", "hooks"],
                            capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace",
+                           env={**os.environ, "GIT_CEILING_DIRECTORIES": str(home.root.parent)})
     except OSError:
         return None, None                      # git 부재·spawn 실패 — 훅 실행도 없는 환경.
     if r.returncode != 0:
@@ -115,7 +119,7 @@ def _legacy_pre_push_hook_bodies(py: str) -> tuple[str, ...]:
         f"{py} .project_manager/tools/board.py lint --gate || exit 1\n",
         # rev 2 — 회귀 통과 조건이 트리를 보지 않고 **항상** 돌던 본문. 코드가 없는 분리 구성 PM 홈
         # 에서도 회귀를 요구해, 슬롯 스위트 전량이 board/wiki push 의 조건이 됐다(채택자 제보).
-        # 이 훅이 남아 있으면 push 가 막히고 해결 방법은 `board.py init` 재실행 1회다.
+        # 이 훅이 남아 있으면 갱신·부트스트랩이 현행 본문으로 다시 쓴다(`pm-config init` 도 다시 쓴다).
         "#!/bin/sh\n"
         "# pm pre-push gate — green 회귀 AND lint 게이트만 push. board.py init 이 설치.\n"
         f"{_PM_HOOK_REV_PREFIX}2\n"
@@ -123,7 +127,7 @@ def _legacy_pre_push_hook_bodies(py: str) -> tuple[str, ...]:
         f"  {py} .project_manager/tools/board.py regression run --final || exit 1\n"
         f"{py} .project_manager/tools/board.py lint --gate || exit 1\n",
         # rev 3: lint 줄이 지금의 `--blocking` 대신 옛 플래그(아래 리터럴)를 쓰던 본문. 그 이름이 없어져 이 훅의 lint 줄은
-        # argparse 가 거부한다. 해결 방법은 `board.py init` 재실행 1회다.
+        # argparse 가 거부한다. 갱신·부트스트랩이 현행 본문으로 다시 쓴다(`pm-config init` 도 다시 쓴다).
         "#!/bin/sh\n"
         "# pm pre-push gate — 회귀 게이트(tests/ 있는 트리만) AND lint 게이트(항상). "
         "board.py init 이 설치.\n"
@@ -136,8 +140,8 @@ def _legacy_pre_push_hook_bodies(py: str) -> tuple[str, ...]:
         "fi\n"
         f"{py} .project_manager/tools/board.py lint --gate || exit 1\n",
         # rev 4: 회귀 줄이 `[ -d tests ]` 블록 안에서 `regression run --final` 을 부르던 본문. `--final` 이
-        # 없어져 그 줄은 argparse 가 거부하고, 시험 폴더 이름으로 PM 홈을 가렸다. 해결 방법은 `board.py init`
-        # 재실행 1회다.
+        # 없어져 그 줄은 argparse 가 거부하고, 시험 폴더 이름으로 PM 홈을 가렸다. 갱신·부트스트랩이 현행
+        # 본문으로 다시 쓴다(`pm-config init` 도 다시 쓴다).
         "#!/bin/sh\n"
         "# pm pre-push gate — 회귀 통과 조건(tests/ 있는 트리만) AND lint 통과 조건(항상). "
         "board.py init 이 설치.\n"
@@ -150,6 +154,11 @@ def _legacy_pre_push_hook_bodies(py: str) -> tuple[str, ...]:
         "fi\n"
         f"{py} .project_manager/tools/board.py lint --blocking || exit 1\n",
     )
+
+
+def _normalized(path: Path) -> Path:
+    """대소문자·심볼릭 링크·`..` 를 걷어낸 경로(자기 `.git` 안인지 견줄 때 쓴다)."""
+    return Path(os.path.normcase(str(path.resolve(strict=False))))
 
 
 def install_pre_push_hook(home) -> bool:
@@ -165,9 +174,10 @@ def install_pre_push_hook(home) -> bool:
     **쓰는 자리는 `REPO/.git` 아래 하나다.** git 은 훅 위치를 물으면 트리를 걸어올라가 답하므로
     (비-git 폴더에서 물으면 상위 저장소의 훅 폴더를, `core.hooksPath` 가 선언돼 있으면 그 폴더를
     돌려준다), 그 답을 그대로 쓰면 남의 저장소 pre-push 를 덮는다(실측: `pm_import --into <남의
-    저장소의 비-git 하위>` 가 그 저장소의 훅을 교체 · 원본 소실). 판정 입력은 자기 `.git`
-    디렉터리와 git 이 해소한 훅 폴더 두 값뿐이고, 셋 중 어느 관문에서 멈추든 사유가 stderr 에
-    1줄 남는다(침묵 False 없음). `board.py init` 가 (재)설치하므로 멱등·재설치 안전.
+    저장소의 비-git 하위>` 가 그 저장소의 훅을 교체 · 원본 소실). 판정 입력은 세 값(자기 `.git`,
+    해소한 훅 폴더, 이미 있는 pre-push 의 서명 바이트)이고, 넷 중 어느 관문에서 멈추든 사유가 stderr 에
+    1줄 남는다(침묵 False 없음). 서명 없는 남의 훅은 덮지 않는다(lint 판정과 같은 `_is_pm_hook`). 그 훅을
+    읽지 못하면 예외가 그대로 올라간다. `pm-config init` 이 (재)설치하므로 멱등·재설치 안전.
     """
     # 자기 `.git` 이 디렉터리인 트리만 plain 훅의 대상이다 — 비-git 폴더·linked worktree
     # (`.git` 이 gitfile)는 여기서 멈춘다(슬롯의 보호훅은 worktree_pool 이 설치한다).
@@ -183,15 +193,24 @@ def install_pre_push_hook(home) -> bool:
         return False
     # 대소문자·심볼릭 링크·`..` 를 걷어낸 뒤 비교한다(`Path.is_relative_to` 는 문자열 비교라
     # 정규화 전 경로로는 같은 자리를 다른 자리로 읽는다 · `app.session_snapshot._wip_probe_targets` 와 같은 관용구).
-    own_resolved = Path(os.path.normcase(str(own.resolve(strict=False))))
-    hooks_resolved = Path(os.path.normcase(str(hooks.resolve(strict=False))))
+    own_resolved = _normalized(own)
+    hooks_resolved = _normalized(hooks)
     if not hooks_resolved.is_relative_to(own_resolved):
         print(f"{PM_HOOK_NOTICE_PREFIX}설치 생략 — 해소된 훅 폴더가 자기 `.git` 밖입니다 "
               f"(훅 폴더 {hooks_resolved} · 자기 .git {own_resolved}).", file=sys.stderr)
         return False
+    hook = hooks / "pre-push"
+    if hook.is_file() and not _is_pm_hook(fs.read_bytes_shared(hook)):
+        print(_FOREIGN_HOOK_KEPT.format(hook=hook), file=sys.stderr)
+        return False
     hooks.mkdir(parents=True, exist_ok=True)
-    _write_hook_atomic(hooks / "pre-push", pre_push_hook_body())
+    _write_hook_atomic(hook, pre_push_hook_body())
     return True
+
+
+def _is_pm_hook(data: bytes) -> bool:
+    """훅 바이트에 PM 서명이 있는가 — 서명 바이트를 견주는 곳은 여기 하나다(lint 판정·설치 공용)."""
+    return _PM_HOOK_SIGNATURE.encode("utf-8") in data
 
 
 def _write_hook_atomic(hook: Path, body: str) -> None:
@@ -331,7 +350,7 @@ def _pure_hooks_dir(home) -> Path | None:
 
     회귀 통과 조건 진입은 hot path 라 여기에 subprocess 를 더하지 않는다 — `_hooks_dir()`(git
     `rev-parse --git-path`)는 설치 경로가 계속 쓰고, 버전 판정은 이 순수 해소를 먼저 쓴다
-    (권위 해소는 이 자리에서 훅을 못 찾았을 때만·`_stale_pre_push_hook_refusal`). 규칙:
+    (권위 해소는 이 자리에서 훅을 못 찾았거나 이 자리의 훅이 거절로 갈 때만·`_pre_push_hook_verdict`). 규칙:
       · `REPO/.git`(디렉토리·linked worktree 파일) → 공용 git 디렉토리 아래 `hooks/`.
       · repo config 에 `core.hooksPath` 선언이 있으면 **그 값을 파싱해** 훅 위치로 쓴다. 상대
         경로는 git 과 같이 worktree 루트(`REPO`) 기준이고 `~` 는 확장한다(확장 규칙은
@@ -377,20 +396,39 @@ def _installed_hook_interpreter(body: str) -> str | None:
 # 훅 버전 안내의 **호출 경로 중립 접두** — 이 판정은 `regression`(스위트 있는 트리)과
 # `lint --blocking`(두 구성 모두) 두 진입에서 나온다. 접두가 한 채널 이름(`regression:`)이면 다른
 # 채널의 소비자가 그 출력을 자기 채널 산출로 읽다가 파싱에 실패한다(pm_bootstrap 의 lint dump
-# 가 `check error (unparsed)` 로 저하되던 자리). 접두를 여기서 소유해 소비자가 사본 없이 짚는다.
+# 가 `check error (unparsed)` 로 저하되던 자리). 부트스트랩은 이 접두가 아니라 아래 거절 줄 접두로
+# 거절을 가린다(이 접두는 해소 실패 알림·설치 생략 줄에도 붙는다).
 PM_HOOK_NOTICE_PREFIX = "pre-push 훅: "
 
-# 차단 안내 — 해결 방법은 `init` 재실행 하나뿐이라 두 사유(옛 버전·미상 본문)가 같은 문장을 쓴다.
-# 인터프리터 표기는 채택자 문서와 같은 규칙이다(Linux/macOS `python3` · Windows 런처 `py -3`).
+# 거절 줄의 접두 — lint·회귀가 훅 판정에서 막을 때 내는 세 줄만 이것으로 시작한다(해소 실패 알림·설치
+# 생략 줄은 아님). 부트스트랩(`bootstrap_report._hook_generation_notice`)이 lint 출력에서 거절 줄을
+# 가릴 때 이 값을 쓴다 — 사본을 두면 문구를 바꿀 때 조용히 어긋난다.
+PM_HOOK_REFUSAL_PREFIX = f"{PM_HOOK_NOTICE_PREFIX}설치된 pre-push 훅"
+
+# 거절 줄 셋 — 안내는 따르면 풀리는 방법만 적는다.
+#   · 자기 `.git` 안의 현행 아닌 PM 훅: `pm-config init` 이 현행 본문으로 다시 쓴다(갱신·부트스트랩도 다시 쓴다).
+#   · 자기 `.git` 밖 훅 폴더(core.hooksPath)의 현행 아닌 PM 훅: 엔진은 거기 쓰지 않는다. 사용자가 설정을
+#     지우고 init 하거나 그 파일을 지운다.
+#   · 읽지 못한 훅: 서명 유무를 모른다. 읽게 하면 다음 판정이 서명 바이트로 갈린다.
 _STALE_HOOK_REFUSAL = (
-    f"{PM_HOOK_NOTICE_PREFIX}설치된 pre-push 훅이 {{kind}}입니다 ({{hook}}) — "
-    "`python3 .project_manager/tools/board.py init` 재실행 후 다시 시도"
-    "(Windows 는 py -3)."
+    f"{PM_HOOK_REFUSAL_PREFIX}이 {{kind}}입니다 ({{hook}}) — "
+    "pm-config init 을 실행한 뒤 다시 시도하십시오."
+)
+_OUTSIDE_HOOK_REFUSAL = (
+    f"{PM_HOOK_REFUSAL_PREFIX}이 {{kind}}입니다 ({{hook}}) — 이 훅 폴더는 자기 .git 밖이라 "
+    "엔진이 다시 쓰지 않습니다(pm-config init 도 쓰지 않음). core.hooksPath 설정을 지우고 "
+    "pm-config init 을 실행하거나, 이 파일을 지운 뒤 다시 시도하십시오."
 )
 _UNREADABLE_HOOK_REFUSAL = (
-    f"{PM_HOOK_NOTICE_PREFIX}설치된 pre-push 훅을 읽지 못해 버전을 판정할 수 없습니다 "
-    "({hook}: {error}) — `python3 .project_manager/tools/board.py init` 재실행 후 "
-    "다시 시도(Windows 는 py -3)."
+    f"{PM_HOOK_REFUSAL_PREFIX}을 읽지 못해 버전을 판정할 수 없습니다 "
+    "({hook}: {error}) — 이 파일을 읽을 수 있게 한 뒤 다시 시도하십시오."
+)
+
+# 설치가 남의 훅(서명 없음)을 만났을 때의 생략 줄 — 덮지 않고, 검사가 돌지 않는다는 사실과 켜는 방법을 적는다.
+_FOREIGN_HOOK_KEPT = (
+    f"{PM_HOOK_NOTICE_PREFIX}설치 생략 — 이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다({{hook}}). "
+    "이 상태로는 push 때 PM 의 회귀·lint 검사가 돌지 않습니다. 검사를 쓰려면 그 파일을 다른 곳으로 옮긴 뒤 "
+    "pm-config init 을 다시 실행하십시오."
 )
 
 # git 이 훅 위치 자체를 답하지 못한 경우 — **사유를 실어 알린다**(침묵 no-op 금지). 차단이
@@ -409,6 +447,60 @@ _UNRESOLVED_HOOKS_NOTICE = (
 )
 
 
+def _pre_push_hook_verdict(home) -> tuple[str | None, bool]:
+    """(거절 줄, 다시 쓸 대상인가). 판정 대상은 git 이 실행하는 pre-push 다.
+
+    순수 해소 자리에 훅이 있으면 그 파일로 판정한다. 통과(현행·남의 훅)면 git 을 부르지 않는다.
+    거절로 가는 길에서만 git 의 권위 해소를 한 번 묻고, 훅 폴더가 다르면 순수 자리의 파일은 git 이
+    실행하지 않는 남은 파일이라 권위 자리의 훅으로 판정한다(없으면 무영향). git 이 답하지 못하면
+    순수 자리 판정을 그대로 쓴다. 남은 파일은 지우지 않는다."""
+    if _repo_git_dir(home) is None:
+        return None, False                            # 비-repo 트리 — 판정 대상 밖(git 호출 0).
+    hooks = _pure_hooks_dir(home)
+    if hooks is not None and _has_pre_push(hooks):
+        verdict = _hook_file_verdict(home, hooks)
+        if verdict[0] is None:
+            return verdict                            # 현행·남의 훅 — git 호출 0(지금과 같음).
+        authoritative = _hooks_dir_resolution(home)[0]
+        if authoritative is None or _normalized(authoritative) == _normalized(hooks):
+            return verdict
+        return _hook_file_verdict(home, authoritative)
+    authoritative, unresolved_reason = _hooks_dir_resolution(home)
+    if unresolved_reason is not None:
+        # git 이 훅 위치를 답하지 못했다 — 판정을 생략하되 **사유를 남긴다**. 침묵하면
+        # "판정이 돌아서 통과"와 "판정이 아예 안 돎"이 같은 결과로 보인다(Windows 실측에서
+        # 가드가 통째로 no-op 이었는데도 green 이던 자리).
+        print(_UNRESOLVED_HOOKS_NOTICE.format(reason=unresolved_reason), file=sys.stderr)
+    hooks = authoritative or hooks
+    if hooks is None:
+        return None, False                            # 위치 해소 불가 — 비-훅 상태 차단 금지.
+    return _hook_file_verdict(home, hooks)
+
+
+def _hook_file_verdict(home, hooks: Path) -> tuple[str | None, bool]:
+    """훅 폴더 하나의 pre-push 를 바이트로 한 번 읽어 (거절 줄, 다시 쓸 대상인가)."""
+    hook = hooks / "pre-push"
+    try:
+        if not hook.is_file():
+            return None, False                        # 미설치 — 무영향.
+        data = fs.read_bytes_shared(hook)
+    except OSError as exc:
+        return _UNREADABLE_HOOK_REFUSAL.format(hook=hook, error=exc), False
+    if not _is_pm_hook(data):
+        return None, False                            # 남의 훅(인코딩 무관) — 대상 아님.
+    interpreter = (_installed_hook_interpreter(data.decode("utf-8", errors="replace"))
+                   or python_env._detect_py())
+    # 본문 비교는 줄 끝을 맞춘 바이트로 한다 — 줄 끝 표기(CRLF·LF)는 판의 차이가 아니다. 서명 유무는 그대로 바이트로 본다.
+    body = data.replace(b"\r\n", b"\n")
+    if body == pre_push_hook_body(interpreter).encode("utf-8"):
+        return None, False                            # 현행 버전 — 무소음 통과.
+    legacy = {known.encode("utf-8") for known in _legacy_pre_push_hook_bodies(interpreter)}
+    kind = "구버전" if body in legacy else "엔진이 모르는 본문"
+    if not _normalized(hooks).is_relative_to(_normalized(home.root / ".git")):
+        return _OUTSIDE_HOOK_REFUSAL.format(kind=kind, hook=hook), False
+    return _STALE_HOOK_REFUSAL.format(kind=kind, hook=hook), True
+
+
 def _stale_pre_push_hook_refusal(home) -> str | None:
     """설치된 pre-push 훅이 **현행 버전이 아니면** 차단 안내 1줄, 아니면 None.
 
@@ -417,7 +509,7 @@ def _stale_pre_push_hook_refusal(home) -> str | None:
     지금은 커스터마이즈 본문도 "이 통과 조건이 무엇을 강제하는지 확정할 수 없는 훅"이라 같은 결론이다.
     registry 는 남아서 안내의 사유 낱말만 가른다(구버전인지, 엔진이 모르는 본문인지).
 
-    **무영향으로 두는 경우 셋**: 훅 미설치 · 서명 없는 남의 훅 · 훅 위치 해소 불가. 셋 다
+    **무영향으로 두는 경우 셋**: 훅 미설치 · 서명 바이트 없는 훅(인코딩 무관) · 훅 위치 해소 불가. 셋 다
     "이 트리에 엔진 push 통과 조건이 없다"는 뜻이라, 차단하면 훅을 안 쓰는 정상 경우까지 막는다.
     다만 셋째는 **조용히 두지 않는다** — git 이 훅 위치를 답하지 못하면(rc≠0) 사유를 stderr 에
     남기고 판정을 생략한다(`_UNRESOLVED_HOOKS_NOTICE`). 침묵하면 "판정이 돌아서 통과"와 "판정이
@@ -425,55 +517,31 @@ def _stale_pre_push_hook_refusal(home) -> str | None:
     (Windows 실측: global config 의 `hooksPath = C:\\Users\\…` 미이스케이프 → 그 repo 의 모든
     git 호출 rc=128 → 버전 판정 전면 no-op).
 
-    나머지 판정 실패는 **차단 방향**이다: 훅 파일이 있는데 읽지 못하면 버전을 확정할 수 없고,
-    확정 못 한 훅을 통과시키는 것이 곧 옛 통과 조건이 조용히 사는 채널이다(git 도 읽지 못하는 훅은
-    실행하지 못한다).
+    서명은 ASCII 바이트라 git 이 실행하는 셸 스크립트라면 인코딩과 무관하게 바이트에 그대로 있다.
+    서명 바이트가 없는 파일은 엔진의 통과 조건일 수 없어 남의 훅과 같다. 파일을 읽지 못할 때만
+    서명 유무를 몰라 **차단 방향**이고, 안내는 파일을 읽게 하는 것이다. 자기 `.git` 밖 훅 폴더의
+    현행 아닌 PM 훅은 엔진이 쓰지 않는 자리라 다시 쓰지 않고, 사용자가 할 일을 거절 줄로 낸다.
 
     인터프리터는 **설치된 훅의 것**으로 대조한다 — 채택자의 런처 선택(`py -3.12`)이 버전 판정을
     뒤집지 않게.
 
-    위치 해소는 두 단계다:
-      1. 순수 해소(`_pure_hooks_dir`)가 찾은 자리에 `pre-push` 가 **실재하면** 그 파일로 판정한다
-         — 이미 판정 대상을 손에 쥐었으므로 git 을 부를 이유가 없다(회귀 진입에 subprocess 0).
-      2. 그 자리에 훅이 없거나 순수 해소가 확정에 실패하면 **git 의 권위 해소**
-         (`_hooks_dir_resolution`)를 묻는다. repo config 밖(global/system/worktree)에서
-         `core.hooksPath` 가 선언된 경우가 정확히 이 경우다 — 훅은 그 경로에 설치돼 실행되는데
-         순수 해소는 `.git/hooks` 를 보고 "미설치"로 읽어 버전 차단이 우회됐다. git 이 **답을
-         못 하면 사유를 stderr 에 남기고**, 부르지 못하면(부재·대역) 조용히 — 어느 쪽이든 현행
-         순수 해소 결과를 그대로 쓴다(기존 판정 유지).
+    판정 대상은 git 이 실행하는 pre-push 다. 훅 위치는 세 갈래다:
+      1. 순수 해소(`_pure_hooks_dir`) 자리에 `pre-push` 가 **실재하고 통과**(현행·남의 훅)면 그대로
+         끝낸다 — git 을 부르지 않는다(회귀 진입에 subprocess 0).
+      2. 그 파일이 거절로 가면 그때만 **git 의 권위 해소**(`_hooks_dir_resolution`)를 한 번 묻는다.
+         폴더가 같거나 git 이 답하지 못하면 그 판정을 쓴다. 폴더가 다르면(repo config 밖
+         global/system 의 `core.hooksPath`) 순수 자리의 파일은 git 이 실행하지 않는 남은 파일이라
+         권위 자리의 훅으로 판정한다(없으면 무영향). 남은 파일은 판정을 막지 않으며, 지우는 것은
+         사용자 몫이다.
+      3. 순수 자리에 훅이 없으면 권위 해소를 묻는다. 훅은 그 경로에 설치돼 실행되는데 순수 해소는
+         `.git/hooks` 를 보고 "미설치"로 읽는 경우다. git 이 **답을 못 하면 사유를 stderr 에
+         남기고**, 부르지 못하면(부재·대역) 조용히 순수 해소 결과를 쓴다.
 
     `REPO` 가 repo 루트가 아닌 트리(`.git` 부재)는 그 앞에서 끝낸다 — 조상 repo 의 훅을 이 트리의
-    판정으로 끌어오지 않는다(종전 '위치 해소 불가 = 무영향'과 같은 결론·git 호출 0).
+    판정으로 끌어오지 않는다(종전 '위치 해소 불가 = 무영향'과 같은 결론·git 호출 0)."""
+    return _pre_push_hook_verdict(home)[0]
 
-    남는 놓치는 곳은 하나다: repo config 밖 `hooksPath` 인 경우에 `.git/hooks/pre-push` 잔재가 남아
-    있으면 1단계가 그 잔재를 판정한다(git 이 실행하지 않는 파일). 잔재가 옛 버전 엔진 훅이면
-    차단(안전 방향)이고, 남의 훅/현행 본문이면 권위 경로를 못 본다 — 잔재 파일이 있어야 성립하는
-    좁은 경우라, 회귀 진입 비용(모든 실행에 git 1회)과 맞바꾸지 않는다."""
-    if _repo_git_dir(home) is None:
-        return None                                   # 비-repo 트리 — 판정 대상 밖(git 호출 0).
-    hooks = _pure_hooks_dir(home)
-    if hooks is None or not _has_pre_push(hooks):
-        authoritative, unresolved_reason = _hooks_dir_resolution(home)
-        if unresolved_reason is not None:
-            # git 이 훅 위치를 답하지 못했다 — 판정을 생략하되 **사유를 남긴다**. 침묵하면
-            # "판정이 돌아서 통과"와 "판정이 아예 안 돎"이 같은 결과로 보인다(Windows 실측에서
-            # 가드가 통째로 no-op 이었는데도 green 이던 자리).
-            print(_UNRESOLVED_HOOKS_NOTICE.format(reason=unresolved_reason), file=sys.stderr)
-        hooks = authoritative or hooks
-    if hooks is None:
-        return None                                   # 위치 해소 불가 — 비-훅 상태 차단 금지.
-    hook = hooks / "pre-push"
-    try:
-        if not hook.is_file():
-            return None                               # 미설치 — 무영향.
-        current = fs.read_text_shared(hook, encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        return _UNREADABLE_HOOK_REFUSAL.format(hook=hook, error=exc)
-    if _PM_HOOK_SIGNATURE not in current:
-        return None                                   # 남의 훅 — 대상 아님.
-    interpreter = _installed_hook_interpreter(current) or python_env._detect_py()
-    if current == pre_push_hook_body(interpreter):
-        return None                                   # 현행 버전 — 무소음 통과.
-    kind = ("구버전" if current in _legacy_pre_push_hook_bodies(interpreter)
-            else "엔진이 모르는 본문")
-    return _STALE_HOOK_REFUSAL.format(kind=kind, hook=hook)
+
+def pm_hook_to_rewrite(home) -> bool:
+    """서명 있는 현행 아닌 훅인가(갱신 완료·부트스트랩이 다시 쓸 대상). 훅을 다시 읽지 않는다."""
+    return _pre_push_hook_verdict(home)[1]

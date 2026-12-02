@@ -50,3 +50,15 @@ def test_dashboard_write_uses_the_selected_home(tmp_path):
     assert 'only-a' in (a.root / '.project_manager/wiki/board.md').read_text(encoding='utf-8')
     assert not (b.root / '.project_manager/wiki/board.md').exists()
     assert not (code / '.project_manager/wiki/board.md').exists()
+
+
+def test_ticket_with_bom_loads_like_plain_ticket(tmp_path):
+    """맨 앞에 BOM 이 붙은 티켓 파일도 BOM 없는 파일과 같은 frontmatter·본문으로 읽힌다. 읽기는 파일을 바꾸지 않는다."""
+    text = "---\nid: T-0001\ntitle: x\nstatus: open\n---\n# T-0001 x\n\n본문\n"
+    plain = tmp_path / 'T-0001-plain.md'
+    plain.write_bytes(text.encode('utf-8'))
+    bom = tmp_path / 'T-0001-bom.md'
+    raw = b'\xef\xbb\xbf' + text.encode('utf-8')
+    bom.write_bytes(raw)
+    assert ticket_store.load_ticket(bom) == ticket_store.load_ticket(plain)
+    assert bom.read_bytes() == raw

@@ -5899,7 +5899,7 @@ def test_real_git_adopter_self_test_reuses_a_green_record_of_the_same_head(proj,
 @_git_required
 @pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX sh 부재(훅 실행 불가)")
 def test_real_git_adopter_self_test_refuses_while_the_pm_home_hook_is_stale(proj, tmp_path):
-    """PM 홈 훅이 rev 4 인 동안 그 PM 홈 슬롯의 self-test 보호 push 도 거부되고 `board.py init` 을 안내한다.
+    """PM 홈 훅이 rev 4 인 동안 그 PM 홈 슬롯의 self-test 보호 push 도 거부되고 `pm-config init` 을 안내한다.
 
     엔진 `regression` 의 첫 판정(낡은 훅 거부)이 PM 홈 `.git/hooks/pre-push` 를 보므로, 보호 훅은
     그 rc 를 받아 push 를 막는다(PM 결정 1). 저장소 값이 green 명령이어도 실행 전에 막힌다.
@@ -5920,7 +5920,7 @@ def test_real_git_adopter_self_test_refuses_while_the_pm_home_hook_is_stale(proj
 
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
-    assert "구버전" in output and "board.py init" in output
+    assert "구버전" in output and "pm-config init" in output
     assert "채택자 자기 검증 통과 못 함(rc=1)" in output
     assert _git(server, "rev-parse", "main").stdout.strip() == before
 

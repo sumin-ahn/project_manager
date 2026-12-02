@@ -70,7 +70,7 @@ CARD_HARNESS_BY_ADAPTER_DIR: dict[str, str] = {
 # OPENCODE_PRO_MODEL(opencode 채택자 local.conf 만 보유·claude tree 엔 토큰 부재 → no-op).
 #
 # ⚠️ forward-flag (@render 활성화 시점): local.conf(board.py init 산출)는 이 중
-#    일부만 보유한다 — DATE·PROJECT_ROOT·PROJECT_TAGLINE 는 init 이 채우지 않을 수 있어
+#    일부만 보유한다 — DATE·PROJECT_TAGLINE 는 init 이 채우지 않을 수 있어
 #    app.update_render._operational_from_local_conf 가 그 token-key 를 dict 에 안 넣는다. 엄격 가드
 #    (_assert_no_leak·토큰 0) 하에선, @render 활성화된 어댑터 파일이 그런 미보유 operational
 #    토큰을 *담고 있으면 렌더가 실패한다 — 그게 옳다*(미해소를 침묵 출하 대신 드러낸다). 현재
@@ -79,7 +79,6 @@ CARD_HARNESS_BY_ADAPTER_DIR: dict[str, str] = {
 OPERATIONAL_KEYS: tuple[str, ...] = (
     "PROJECT_NAME",
     "PROJECT_TAGLINE",
-    "PROJECT_ROOT",
     "DATE",
     # opencode 어댑터 전용 — pm_import 가 local.conf 에 harness.opencode.pro_model 을 기록.
     # local.conf 에 해소돼 있으면 여기 operational 채널로 plain replace(정상 치환). *미해소*(채택자가

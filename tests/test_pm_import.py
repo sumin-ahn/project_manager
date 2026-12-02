@@ -528,15 +528,17 @@ def test_local_conf_sync_idempotent(pm_import, tmp_path):
 
 
 def test_into_reimport_applies_ctx_values(pm_import, tmp_path, capsys):
-    """T-0923 AT-014 — 설치 직후 반영은 고정점이고, `--into` 재적용은 보존된 conf 값을 반영한다.
+    """T-0923 AT-014 — 설치 직후 반영은 추적 설정 파일에는 고정점이고 사용 한도만 PC 전용 파일에 처음 쓴다.
+    `--into` 재적용은 보존된 conf 값을 반영한다.
 
-    출하 템플릿은 기본값(사용 한도 200000·압축 90%)의 고정점이라 `--new` 직후 바뀐 줄이 없고,
-    기록에 settings.json 항목이 선다. 같은 프로젝트에 `ctx.compact_at_pct=85` 를 둔 채 재적용하면
-    설정 파일의 압축 지점이 170000 이 된다(기록 쓰기 뒤 반영 · 보존 conf 재병합 뒤 값)."""
+    출하 템플릿은 추적 관리 키 기본값의 고정점이라 `--new` 직후 `settings.json` 에 바뀐 줄이 없고, 사용 한도는
+    `settings.local.json` 에 새로 선다. 기록에 settings.json 항목이 선다. 같은 프로젝트에 `ctx.compact_at_pct=85`
+    를 둔 채 재적용하면 압축 지점이 170000 이 된다(기록 쓰기 뒤 반영 · 보존 conf 재병합 뒤 값)."""
     dest = tmp_path / "ctxinto"
     assert import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", "claude", "--name", "Ctx"]) == 0
     installed = capsys.readouterr().out
-    assert "하네스 설정 반영" not in installed, "고정점인데 설치 직후 반영 줄이 나왔다"
+    reflected = [line.strip() for line in installed.splitlines() if "하네스 설정 반영" in line]
+    assert reflected == ["✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow (없음) → 180000"], installed
     records = json.loads((dest / ".project_manager" / "adapter_baseline.json").read_text(
         encoding="utf-8"))
     assert ".claude/settings.json" in records["files"]
@@ -547,9 +549,9 @@ def test_into_reimport_applies_ctx_values(pm_import, tmp_path, capsys):
     assert import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--into", str(dest), "--harness", "claude", "--name", "Ctx"]) == 0
 
     out = capsys.readouterr().out
-    settings = json.loads((dest / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    settings = json.loads((dest / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     assert settings["autoCompactWindow"] == 170000
-    assert ".claude/settings.json autoCompactWindow 180000 → 170000" in out
+    assert ".claude/settings.local.json autoCompactWindow 180000 → 170000" in out
     assert "ctx.compact_at_pct=85" in conf.read_text(encoding="utf-8")
 
 
@@ -749,9 +751,10 @@ def test_bad_upstream_rejected_before_import(pm_import, tmp_path):
 
 
 def test_origin_url_auto_derived_when_from_is_clone(pm_import, tmp_path, monkeypatch):
-    """--upstream 생략 + --from 이 로컬 clone 이면 origin URL 을 자동도출해 기록(릴리스 추적·T-0145)."""
+    """--upstream 생략 + --from 이 origin 기본 브랜치 위의 로컬 clone 이면 origin URL 을 기록(릴리스 추적·T-0145).
+    판정(`release_origin`)은 아래 실제 git 시험들이 잰다 — 여기서는 그 결과가 기록되는 길만 본다."""
     derived_url = "git@github.com:owner/repo.git"
-    monkeypatch.setattr(upstream_git, "derive_origin_url", lambda *a, **k: derived_url)
+    monkeypatch.setattr(upstream_git, "release_origin", lambda *a, **k: (derived_url, None))
     dest = tmp_path / "up_origin"
     rc = import_cmd.main(pm_paths.home_at(pm_import.REPO), ["--new", str(dest), "--harness", "claude", "--name", "O",
                          "--from", str(REPO)])
@@ -1495,7 +1498,8 @@ def test_codex_scaffold_no_unresolved_token_leak(pm_import, tmp_path):
 
 
 def test_codex_import_prints_trust_guidance(pm_import, tmp_path, capsys):
-    """codex import 완료 출력에 loud 2단계 trust 안내(대화형 trust + hook trust + trust_level 미작동).
+    """codex import 완료 출력에 loud 2단계 trust 안내(대화형 trust + hook trust). `-c` 신뢰 지정이 안 먹는다는 틀린
+    문장은 없다(인라인 표 꼴은 먹는다 — codex 출하 README 가 그 꼴을 적는다).
 
     (안내 고유 prose 로 단언 — 스캐폴드 copy 로그의 `.project_manager/hooks/` 파일 경로와 충돌 회피.)"""
     dest = tmp_path / "cxproj_trust"
@@ -1504,7 +1508,7 @@ def test_codex_import_prints_trust_guidance(pm_import, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "2단계 trust 승인" in out              # loud 헤더
     assert "hook trust" in out                   # ② /hooks 승인 단계
-    assert "trust_level" in out                  # -c override 안 먹음 명시(실측)
+    assert "trust_level" not in out and "안 먹는다" not in out
     assert "codex" in out.lower()
     # T-0818 값 단언 — circled 단계 마커(①·②)가 실 CLI stdout 에 없다(안내는 ASCII 번호 매김
     # `1)`·`2)` 로 표시돼 채택자에게 뜻이 선다).
@@ -4732,7 +4736,7 @@ def test_add_harness_added_harness_registration_within_namespace_or_variant_rend
 #   `delegate_channel_guard_hook.sh` 7(압축 전 훅 스크립트는 T-0953 퇴역). 구조 단언과 별개로
 #   **수**를 못박아, 새로 얹을 때 그것이 추가 하네스 채널을 타는지 사람이 한 번 확인하게 만든다
 #   (등재 누락 = 그 하네스의 영구 동결). codex 의 2번째가 T-0584 로 편입된 execpolicy rules 다.
-_ADDED_HARNESS_ENGINE_ROW_COUNT = {"codex": 2, "opencode": 3, "claude": 7}
+_ADDED_HARNESS_ENGINE_ROW_COUNT = {"codex": 2, "opencode": 4, "claude": 7}
 
 
 @pytest.mark.parametrize("base,added", _ADD_HARNESS_APPLY_PAIRS)
@@ -6398,3 +6402,188 @@ def test_opencode_only_install_draws_no_claude_cards(pm_import, tmp_path):
                      "researcher.md"]
     assert (dest / ".claude" / "skills").is_dir()
     assert not (dest / ".claude" / "agents").exists()
+
+
+# ── 설치 렌더 실패의 멈춤 · 설치가 적는 upstream · 줄 끝 · 다시 열기 알림 ─────────────────────────────
+
+_RENDER_STOP_PREFIX = "[중단] 설치를 마치지 못했습니다: "
+
+
+def _conf_with(dest: Path, key: str, value: str) -> None:
+    conf = dest / ".project_manager" / "local.conf"
+    lines = [line for line in conf.read_text(encoding="utf-8").splitlines() if not line.startswith(f"{key}=")]
+    conf.write_text("\n".join([*lines, f"{key}={value}"]) + "\n", encoding="utf-8")
+
+
+def _card_tokens(dest: Path) -> list[str]:
+    return sorted(path.name for path in (dest / ".claude" / "agents").glob("*.md")
+                  if "{{" in path.read_text(encoding="utf-8"))
+
+
+def test_into_render_failure_stops_with_one_line_and_rerun_converges(pm_import, tmp_path, capsys):
+    """허용 밖 추론 값으로 렌더가 멈춘 `--into` 는 traceback 대신 `[중단]` 한 줄과 rc 1 로 끝나고, 값을 고쳐 같은 명령을
+    다시 실행하면 카드에 토큰이 남지 않는다."""
+    dest = tmp_path / "into-render"
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--harness", "claude", "--name", "R"]) == 0
+    _conf_with(dest, "delegate.architect.reasoning", "bogus")
+    capsys.readouterr()
+
+    rc = import_cmd.main(ENGINE_HOME, ["--into", str(dest), "--harness", "claude", "--name", "R"])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    stop = [line for line in err.splitlines() if line.startswith(_RENDER_STOP_PREFIX)]
+    assert len(stop) == 1, err
+    assert "`delegate.architect.reasoning=bogus`" in stop[0] and stop[0].endswith(
+        "고친 뒤 같은 명령을 다시 실행하십시오."), stop[0]
+    assert "Traceback" not in err
+
+    _conf_with(dest, "delegate.architect.reasoning", "high")
+    assert import_cmd.main(ENGINE_HOME, ["--into", str(dest), "--harness", "claude", "--name", "R"]) == 0
+    assert _card_tokens(dest) == []
+
+
+def test_into_with_empty_delegate_model_stops_like_update(pm_import, tmp_path, capsys):
+    """빈 `delegate.architect.model=` 의 `--into` 는 갱신과 같은 빈값 원인 글로 `[중단]` 한 줄을 내고 rc 1 이다 — 카드에
+    TODO 줄을 그린 뒤 다른 단계에서 실패하지 않는다."""
+    dest = tmp_path / "into-empty"
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--harness", "claude", "--name", "E"]) == 0
+    _conf_with(dest, "delegate.architect.model", "")
+    capsys.readouterr()
+
+    rc = import_cmd.main(ENGINE_HOME, ["--into", str(dest), "--harness", "claude", "--name", "E"])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    stop = [line for line in err.splitlines() if line.startswith(_RENDER_STOP_PREFIX)]
+    assert len(stop) == 1, err
+    assert "`delegate.architect.model=` 가 빈값" in stop[0], stop[0]
+    assert "import 미완" not in err and "Traceback" not in err
+
+
+@pytest.fixture(scope="module")
+def committed_source(tmp_path_factory):
+    """이 트리의 작업 트리를 한 커밋으로 담은 소스 저장소(설치 소스의 clone 원본)."""
+    from _manager_home import make_committed_source
+    return make_committed_source(tmp_path_factory.mktemp("committed"))
+
+
+def _source_clone(origin: str, clone: Path) -> Path:
+    from _manager_home import _git
+    _git("clone", "-q", origin, str(clone))
+    return clone.resolve()
+
+
+def _install_upstream(dest: Path, source: Path, capsys) -> tuple[str, str]:
+    """`--from <소스 clone>` 설치 — (기록된 upstream.path, 기록 줄)."""
+    capsys.readouterr()
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--harness", "claude", "--name", "U",
+                                         "--from", str(source)]) == 0
+    out = capsys.readouterr().out
+    recorded = next(line.strip() for line in out.splitlines() if "local.conf upstream.path 기록" in line)
+    return _parse_conf(dest / ".project_manager" / "local.conf")["upstream.path"], recorded
+
+
+def test_install_records_source_folder_when_origin_is_local_path(committed_source, tmp_path, capsys):
+    """origin 이 로컬 bare 경로인 소스 clone 의 설치는 그 bare 경로 대신 소스 폴더를 적고 사유를 붙인다."""
+    from _manager_home import _git
+    bare = tmp_path / "local.git"
+    _git("clone", "-q", "--bare", str(committed_source), str(bare))
+    source = _source_clone(str(bare), tmp_path / "src")
+
+    upstream, recorded = _install_upstream(tmp_path / "home", source, capsys)
+
+    assert upstream == str(source)
+    assert recorded.endswith(f"{source} (origin 대신 소스 폴더: origin 이 로컬 경로다)"), recorded
+
+
+def test_install_records_source_folder_when_head_is_not_on_origin_default_branch(
+        committed_source, tmp_path, capsys):
+    """origin/HEAD 에 없는 로컬 커밋 위에서 설치하면 origin 주소 대신 소스 폴더를 적는다(URL 갱신은 기본 브랜치를 따른다)."""
+    from _manager_home import _git
+    bare = tmp_path / "url.git"
+    _git("clone", "-q", "--bare", str(committed_source), str(bare))
+    source = _source_clone(bare.as_uri(), tmp_path / "src")
+    _git("-C", str(source), "commit", "-q", "--allow-empty", "-m", "로컬 커밋")
+
+    upstream, recorded = _install_upstream(tmp_path / "home", source, capsys)
+
+    assert upstream == str(source)
+    assert recorded.endswith("(origin 대신 소스 폴더: 소스 HEAD 가 origin 기본 브랜치(origin/HEAD)에 없다)"), recorded
+
+
+def test_install_records_origin_url_when_head_is_on_origin_default_branch(committed_source, tmp_path, capsys):
+    """origin 이 주소(`file://`)이고 소스 HEAD 가 origin 기본 브랜치 위면 그 주소를 적는다(사유 없음)."""
+    from _manager_home import _git
+    bare = tmp_path / "url.git"
+    _git("clone", "-q", "--bare", str(committed_source), str(bare))
+    source = _source_clone(bare.as_uri(), tmp_path / "src")
+
+    upstream, recorded = _install_upstream(tmp_path / "home", source, capsys)
+
+    assert upstream == bare.as_uri()
+    assert "origin 대신" not in recorded, recorded
+
+
+def test_install_keeps_crlf_in_substituted_and_marked_files(pm_import, tmp_path):
+    """설치의 토큰 치환·opencode 모델 쓰기·자유서술 TODO 표시는 CRLF 파일의 줄 끝을 그대로 둔다."""
+    dest = tmp_path / "crlf"
+    dest.mkdir()
+    rel = Path("CLAUDE.md")
+    lines = ["# {{PROJECT_NAME}}", "", "model: " + install_rules.OPENCODE_MODEL_TOKEN,
+             "제약: {{PROJECT_CONSTRAINTS}}", "끝"]
+    (dest / rel).write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
+
+    assert import_render.substitute_placeholders(dest, {"{{PROJECT_NAME}}": "Acme"}, {rel}) == 1
+    assert import_fill._substitute_model_token(dest, "ollama/m", {rel}) == 1
+    assert import_fill._mark_todos(dest, ["{{PROJECT_CONSTRAINTS}}"], {rel})
+
+    data = (dest / rel).read_bytes()
+    assert data.count(b"\r\n") == len(lines) and data.count(b"\n") == len(lines), data
+    text = data.decode("utf-8")
+    assert "# Acme\r\n" in text and "model: ollama/m\r\n" in text
+    assert "{{PROJECT_CONSTRAINTS}}" in text and "TODO" in text
+
+
+def test_install_says_to_reopen_sessions_once(pm_import, tmp_path, capsys):
+    """설치 출력은 카드를 렌더한 단계와 그린 단계가 함께 카드를 써도 다시 열기 알림 문장을 한 번 낸다."""
+    from pm_engine.app import agent_cards
+    capsys.readouterr()
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(tmp_path / "reopen"), "--harness", "claude,codex",
+                                         "--name", "S"]) == 0
+    out = capsys.readouterr().out
+    assert out.count(agent_cards.SESSION_REOPEN_NOTICE) == 1, out
+
+
+def test_reopen_notice_ignores_the_card_folder_ignore_file():
+    """카드 폴더의 무시 규칙 파일(`.gitignore`)은 카드가 아니다 — 그것만 쓴 실행은 다시 열기 알림을 내지 않는다."""
+    from pm_engine.app import agent_cards
+    assert agent_cards.session_reopen_notice([".claude/agents/.gitignore", ".codex/agents/.gitignore"]) is None
+    assert agent_cards.session_reopen_notice([".codex/agents/architect.toml"]) == agent_cards.SESSION_REOPEN_NOTICE
+
+
+def test_new_install_draws_the_cards_of_the_installed_harnesses(pm_import, tmp_path):
+    """새 설치는 고른 하네스의 카드를 그린다(그리기는 설치 기록 뒤라 기록의 하네스를 본다)."""
+    dest = tmp_path / "cards"
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--harness", "claude,codex", "--name", "S"]) == 0
+    assert (dest / ".claude" / "agents" / "architect.md").is_file()
+    assert (dest / ".codex" / "agents" / "architect.toml").is_file()
+
+
+def test_into_keeps_the_repository_pre_push_hook(pm_import, tmp_path, capfd):
+    """PM 서명이 없는 pre-push 가 있는 기존 저장소에 `--into` 로 깔아도 그 훅은 바이트 그대로다(덮지 않고 한 줄로 알린다)."""
+    dest = tmp_path / "repo"
+    dest.mkdir()
+    init_git_repo(dest)
+    hooks = dest / ".git" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    foreign = b"#!/bin/sh\necho user-pre-push\n"
+    (hooks / "pre-push").write_bytes(foreign)
+    capfd.readouterr()
+
+    assert import_cmd.main(ENGINE_HOME, ["--into", str(dest), "--harness", "claude", "--name", "P"]) == 0
+
+    out, err = capfd.readouterr()
+    assert (hooks / "pre-push").read_bytes() == foreign
+    assert "이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다" in err, err
+    assert "✓ pre-push 훅 설치" not in out
