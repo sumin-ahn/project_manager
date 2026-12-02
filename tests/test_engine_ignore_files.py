@@ -6,8 +6,11 @@
 """
 from __future__ import annotations
 
+import argparse
 import datetime
 import os
+import stat
+import types
 import re
 import subprocess
 import sys
@@ -24,6 +27,7 @@ TOOLS = REPO / ".project_manager" / "tools"
 # 엔진 줄이 하나도 없는 사용자 루트 무시 파일(코드 저장소의 흔한 꼴).
 USER_IGNORE = "node_modules/\n"
 requires_symlink = pytest.mark.skipif(not _can_symlink(), reason="symlink 를 만들 수 없는 환경")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="디렉터리 정션은 Windows 에만 있다")
 
 
 @pytest.fixture(scope="module")
@@ -117,6 +121,24 @@ def test_into_install_keeps_the_projects_gitignore_and_hides_pc_settings(tmp_pat
     assert _status(tmp_path, project) == ""
 
 
+def test_into_install_prints_no_keep_line_for_the_projects_gitignore(tmp_path, committed_source):
+    """자기 `.gitignore` 가 있는 저장소에 `--into` 로 깔면 그 파일을 두고 간다는 `[keep]` 줄도, 출하본 내용이 없다는
+    안내도 나오지 않는다 — 설치는 루트 `.gitignore` 를 출하하지 않는다."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".gitignore").write_text(USER_IGNORE, encoding="utf-8")
+    _git(tmp_path, project, "init", "-q")
+    _commit_all(tmp_path, project, "existing project")
+
+    run = _engine(tmp_path, tmp_path, str(TOOLS / "pm_import.py"), "--into", str(project), "--harness", "claude",
+                  "--fill", "manual", "--from", str(committed_source))
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    output = run.stdout + run.stderr
+    assert "[keep] .gitignore" not in output, output
+    assert "(.gitignore)" not in output, output
+
+
 def _pool_home(tmp_path: Path, source: Path) -> Path:
     """엔진 줄 없는 루트 무시 파일로 커밋한 claude 홈 + 원본 저장소 하나를 `repo add`·`worktree add` 한 상태."""
     home = tmp_path / "home"
@@ -169,11 +191,23 @@ def test_update_hides_pool_folders_made_before_the_ignore_files(tmp_path, commit
     assert _status(tmp_path, home) == ""
 
 
-def test_claude_ignore_file_arrives_only_with_the_claude_harness(tmp_path, committed_source):
-    """Claude 를 깔지 않은 홈에는 `.claude/.gitignore` 가 없고, 하네스 추가로 Claude 를 얹을 때 함께 깔린다."""
+def test_claude_ignore_file_arrives_only_with_the_claude_harness(tmp_path, committed_source, monkeypatch):
+    """Claude 를 깔지 않은 홈에는 `.claude/.gitignore` 가 없고, 하네스 추가로 Claude 를 얹을 때 함께 깔린다.
+
+    opencode 설치는 같은 프로세스에서 모델 목록 조회 교체 지점(`import_fill._real_models_runner`)을 고정해 돌린다 —
+    다른 opencode 설치 시험과 같은 방법이고, PATH 의 opencode(가짜·실제)를 실행하지 않는다."""
+    from _manager_home import install_known_ctx_io
+    from pm_engine.app import import_fill
+    from pm_engine.cli import import_cmd
+    from pm_engine.infra import pm_paths
+    for key, value in _git_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    install_known_ctx_io(monkeypatch)
+    monkeypatch.setattr(import_fill, "_real_models_runner", lambda source, root: (True, [SHIPPED_MODEL]))
     home = tmp_path / "home"
-    _install(tmp_path, committed_source, home, "--new", str(home), "--harness", "opencode", "--name", "Home",
-             "--opencode-model", SHIPPED_MODEL)
+    assert import_cmd.main(pm_paths.home_at(REPO), [
+        "--new", str(home), "--harness", "opencode", "--name", "Home", "--fill", "manual",
+        "--opencode-model", SHIPPED_MODEL, "--from", str(committed_source)]) == 0
     assert not (home / ".claude" / ".gitignore").exists()
     (home / ".gitignore").write_text(USER_IGNORE, encoding="utf-8")
     _commit_all(tmp_path, home, "base")
@@ -309,8 +343,129 @@ def test_install_backup_plan_line_names_the_path_actually_written(tmp_path, comm
                   "--fill", "manual", "--from", str(committed_source))
 
     assert run.returncode == 0, run.stdout + run.stderr
-    shown = re.findall(r"^  \[backup\+copy\] \S*\.claude/\.gitignore  \(→ (\S+)\)$", run.stdout, re.MULTILINE)
+    # 계획 줄의 대상은 이 OS 의 절대 경로다(Windows 는 역슬래시) — 구분자에 기대지 않고 경로로 견주어 줄을 고른다.
+    target = (home / ".claude" / ".gitignore").resolve()
+    shown = [shown_path for planned, shown_path
+             in re.findall(r"^  \[backup\+copy\] (.+?)  \(→ (\S+)\)$", run.stdout, re.MULTILINE)
+             if Path(planned).resolve() == target]
     assert len(shown) == 1, run.stdout
     assert shown[0].endswith("/.claude/.gitignore.1"), shown
     assert (home / shown[0]).read_text(encoding="utf-8") == "scratch/\n"
     assert earlier.read_text(encoding="utf-8") == "earlier backup\n"
+
+
+def test_update_does_not_back_up_the_board_ticket_template_it_already_owns(tmp_path, committed_source):
+    """board 를 분리한 홈의 티켓 틀(`board/tickets/_template.md`)은 홈 manifest 의 `wiki/tickets/_template.md` 행이 이미
+    소유한다 — 갱신은 커밋하지 않은 줄이 있어도 백업 없이 출하본으로 덮는다(이미 소유한 다른 경로와 같다)."""
+    home = tmp_path / "home"
+    _install(tmp_path, committed_source, home, "--new", str(home), "--harness", "claude", "--name", "Home")
+    shipped = (committed_source / ".project_manager" / "wiki" / "tickets" / "_template.md").read_bytes()
+    board_template = home / ".project_manager" / "board" / "tickets" / "_template.md"
+    board_template.parent.mkdir(parents=True, exist_ok=True)
+    board_template.write_bytes(shipped)
+    _commit_all(tmp_path, home, "base with a separated board")
+    with board_template.open("a", encoding="utf-8") as handle:
+        handle.write("uncommitted local line\n")
+
+    run = _engine(tmp_path, home, str(home / ".project_manager/tools/pm_config.py"), "update")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "  [update] .project_manager/board/tickets/_template.md" in run.stdout, run.stdout
+    assert "백업:" not in run.stdout, run.stdout
+    assert not list((home / ".pm_import_backups").glob("*/.project_manager/board/tickets/_template.md*"))
+    assert board_template.read_bytes() == shipped
+
+
+def _bare_origin(tmp_path: Path) -> Path:
+    origin = tmp_path / "origin-src"
+    origin.mkdir()
+    (origin / "app.py").write_text("print(1)\n", encoding="utf-8")
+    _git(tmp_path, origin, "init", "-q")
+    _commit_all(tmp_path, origin, "init")
+    bare = tmp_path / "origin.git"
+    _git(tmp_path, tmp_path, "clone", "-q", "--bare", str(origin), str(bare))
+    return bare
+
+
+@windows_only
+def test_pool_folder_that_is_a_windows_junction_gets_no_ignore_file(tmp_path, committed_source):
+    """`.repos`·`work` 가 홈 밖 폴더를 가리키는 디렉터리 정션이면 `repo add`·`worktree add`·갱신은 전처럼 돌고
+    정션 너머에 무시 파일을 쓰지 않는다(정션은 `is_symlink()` 가 거짓인 링크 폴더다)."""
+    home = tmp_path / "home"
+    _install(tmp_path, committed_source, home, "--new", str(home), "--harness", "claude", "--name", "Home")
+    _git(tmp_path, home, "config", "user.email", "t@example.invalid")
+    _commit_all(tmp_path, home, "base")
+    bare = _bare_origin(tmp_path)
+    outside = {name: tmp_path / f"other-disk{name}" for name in (".repos", "work")}
+    for name, target in outside.items():
+        target.mkdir()
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(home / name), str(target)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert made.returncode == 0, made.stdout + made.stderr
+    tool = str(home / ".project_manager/tools/pm_config.py")
+
+    added = _engine(tmp_path, home, tool, "repo", "add", "app", "--git", str(bare))
+    assert added.returncode == 0, added.stdout + added.stderr
+    slot = _engine(tmp_path, home, tool, "worktree", "add", "app", "--user-ack", "app")
+    assert slot.returncode == 0, slot.stdout + slot.stderr
+    _git(tmp_path, home, "add", ".project_manager/areas.md")
+    _git(tmp_path, home, "commit", "-q", "-m", "register app")
+    updated = _engine(tmp_path, home, tool, "update")
+
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (outside["work"] / "app_1").is_dir()
+    assert (outside[".repos"] / "app.git").is_dir()
+    assert not (outside["work"] / ".gitignore").exists()
+    assert not (outside[".repos"] / ".gitignore").exists()
+
+
+def test_repo_add_reports_an_unsafe_ignore_path_in_one_line(tmp_path, committed_source, monkeypatch, capsys):
+    """`.repos/.gitignore` 자리를 안전하게 열 수 없으면(경로 안전 오류) `repo add` 는 traceback 없이 `[중단]` 한 줄과
+    rc 1 이다. 링크 폴더는 건너뛰므로 그 오류는 계획 뒤 경로가 바뀐 경우에만 나 실제 경로로 만들 수 없어, 무시 파일
+    쓰기가 그 오류를 내게 한다."""
+    from pm_engine.cli import config_repo
+    from pm_engine.infra import install_files, pm_paths
+    home = tmp_path / "home"
+    _install(tmp_path, committed_source, home, "--new", str(home), "--harness", "claude", "--name", "Home")
+    _git(tmp_path, home, "config", "user.email", "t@example.invalid")
+    _commit_all(tmp_path, home, "base")
+    bare = _bare_origin(tmp_path)
+
+    def unsafe(dest_root, dirname, **_kwargs):
+        raise install_files.UnsafeDestPathError(f"경로가 안전하지 않습니다: {dirname}/.gitignore")
+
+    monkeypatch.setattr(install_files, "ensure_dir_ignored", unsafe)
+    monkeypatch.chdir(home)
+    for key, value in _git_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    rc = config_repo.cmd_repo_add(pm_paths.home_at(home), argparse.Namespace(
+        name="app", git=str(bare), owner="t@example.invalid", base=None, protected=None, user=None))
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "Traceback" not in captured.err
+    assert [line for line in captured.err.splitlines() if line.startswith("[중단]")] == [
+        "[중단] repo 'app' 등록 실패: 경로가 안전하지 않습니다: .repos/.gitignore"]
+
+
+def test_reparse_point_folder_counts_as_a_link(tmp_path, monkeypatch):
+    """`lstat` 이 재분석 지점 속성(Windows 디렉터리 정션)을 보이는 폴더에는 무시 파일을 쓰지 않고, 같은 폴더가 일반
+    폴더로 보이면 쓴다 — 정션 판정을 Windows 밖에서도 고정한다."""
+    from pm_engine.infra import install_files
+    (tmp_path / "work").mkdir()
+    real_lstat = os.lstat
+    junction = types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755,
+                                     st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    def fake_lstat(path, *args, **kwargs):
+        if Path(path) == tmp_path / "work":
+            return junction
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    install_files.ensure_pool_dir_ignored(tmp_path, "work")
+    assert not (tmp_path / "work" / ".gitignore").exists()
+
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    install_files.ensure_pool_dir_ignored(tmp_path, "work")
+    assert (tmp_path / "work" / ".gitignore").read_text(encoding="utf-8") == "*\n"

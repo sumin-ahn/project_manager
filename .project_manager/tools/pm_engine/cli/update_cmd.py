@@ -549,8 +549,8 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                 return 1
             if not update_finish.untrack_agent_cards(effective_dest, write=not args.dry_run):
                 return 1
-            if not args.dry_run:
-                update_finish.ignore_pool_dirs(effective_dest)
+            if not args.dry_run and not update_finish.ignore_pool_dirs(effective_dest):
+                return 1
         if do_reinstall:
             # **업그레이드 배달 다음 실행이 여기로 온다**(dest 는 신 엔진·changes 0) — 훅이
             # 실제로 깔리는 지점이므로 migrate 와 같은 방식으로 write 한다(일치하면 무출력).
@@ -681,7 +681,8 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
             return 1
         if not update_finish.untrack_agent_cards(effective_dest, write=True):
             return 1
-        update_finish.ignore_pool_dirs(effective_dest)
+        if not update_finish.ignore_pool_dirs(effective_dest):
+            return 1
 
     if do_reinstall:
         # apply 이후 — 방금 착지한 *새* 엔진 사본에서 훅 본문을 읽어 배포한다. 단

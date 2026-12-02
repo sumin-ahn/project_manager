@@ -6,6 +6,7 @@ from pathlib import Path
 from pm_engine.domain import install_rules
 from pm_engine.infra import fs
 from pm_engine.infra import install_source
+from pm_engine.infra import native_agent_card
 from typing import NamedTuple
 from typing import NoReturn
 import os
@@ -219,8 +220,13 @@ def ensure_dir_ignored(dest_root: Path, dirname: str, *, root_identity: tuple | 
 def ensure_pool_dir_ignored(dest_root: Path, dirname: str) -> None:
     """bare 저장소 폴더·작업 폴더(`dirname`)가 홈 안의 실제 폴더면 그 안에 `.gitignore`(`*`)를 둔다(`ensure_dir_ignored`).
 
-    심볼릭 링크면 아무것도 하지 않는다 — git 은 링크 너머의 무시 파일을 읽지 않고, 링크 너머는 홈 밖일 수 있다."""
-    if not (Path(dest_root) / dirname).is_symlink():
+    링크 폴더(심볼릭 링크, Windows 디렉터리 정션 같은 재분석 지점)면 아무것도 하지 않는다 — git 은 링크 너머의
+    무시 파일을 읽지 않고, 링크 너머는 홈 밖일 수 있다. 정션은 `is_symlink()` 가 거짓이라 `lstat` 속성으로 본다."""
+    try:
+        metadata = os.lstat(Path(dest_root) / dirname)
+    except FileNotFoundError:
+        metadata = None
+    if metadata is None or not native_agent_card._metadata_is_linklike(metadata):
         ensure_dir_ignored(dest_root, dirname)
 
 
