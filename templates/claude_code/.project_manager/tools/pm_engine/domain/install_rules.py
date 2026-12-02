@@ -423,3 +423,8 @@ def _in_adapter_namespace(
 # `<dest>/.pm_import_backups/<DATE>/` 에 relpath 미러링으로 모은다. git 이 추적 중이고
 # 미변경인 파일은 git 이 내용을 보존하므로 백업 없이 덮는다(git-safe skip).
 BACKUP_DIR_NAME = ".pm_import_backups"
+
+
+# 프로젝트 시작 파일 — 설치가 없을 때만 깔고 이미 있으면 그대로 둔다(인스턴스 소유, 갱신 대상 아님). 출하본은 새
+#   프로젝트의 출발점일 뿐 PM 지침·설정이 없어, 다시 깔기의 "출하본 내용이 들어 있지 않다" 안내에 세지 않는다.
+STARTER_FILES = frozenset({".gitignore"})

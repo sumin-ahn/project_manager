@@ -178,12 +178,13 @@ def instance_owned_existing(
     """재설치(`pm-import --into`·`pm-config add-harness`)가 그대로 두는 기존 파일과, 그중 출하본이 들어 있지 않은 것.
 
     재설치가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(pm-update 가 덮는 것)뿐이다. 그 밖의
-    출하 파일(wiki 의 상태 문서, 진입 문서, 하네스 설정, 루트 forwarder, `hooks/README.md`)은
+    출하 파일(wiki 의 상태 문서, 진입 문서, 하네스 설정, 루트 forwarder, `hooks/README.md`, 루트 `.gitignore`)은
     이 홈의 것이라 없을 때만 깐다. 소유 판정은 선택 트리 engine.manifest 들의 합집합이다(설치가 쓰는
     manifest 와 같다). 첫째 집합을 ``plan_copy(skip_existing_relpaths=…)`` 로 넘기면 계획에 들어가지 않는다.
 
     둘째 값은 그대로 두는 파일 가운데 이 홈의 이전 설치가 깐 것(``laid_relpaths``)이 아니고 출하본과 바이트가
-    다른 것 → 그 출하본이 있는 판 폴더다. 이 파일들에는 출하본의 PM 지침·설정이 들어 있지 않다. 이전 설치가
+    다른 것 → 그 출하본이 있는 판 폴더다. 이 파일들에는 출하본의 PM 지침·설정이 들어 있지 않다. 프로젝트 시작 파일
+    (`install_rules.STARTER_FILES`)은 출하본에 PM 지침·설정이 없어 둘째 값에 넣지 않는다. 이전 설치가
     깐 파일은 빼는데, 설치가 프로젝트 이름·날짜·하네스 설정 값을 채워 넣어 출하본과 늘 다르기 때문이다(바이트
     비교로는 사용자가 고친 것과 가를 수 없다. 출하본이 바뀐 것은 pm-update 와 sync-adapter-config 가 알린다)."""
     owned = {
@@ -205,7 +206,7 @@ def instance_owned_existing(
             if not (dst.exists() or dst.is_symlink()):
                 continue
             kept.add(rel)
-            if rel in laid_relpaths:
+            if rel in laid_relpaths or rel.as_posix() in install_rules.STARTER_FILES:
                 continue
             shipped = overrides.get((root, rel), src)
             if dst.is_symlink() or not _same_bytes(shipped, dst):
