@@ -549,6 +549,8 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                 return 1
             if not update_finish.untrack_agent_cards(effective_dest, write=not args.dry_run):
                 return 1
+            if not args.dry_run:
+                update_finish.ignore_pool_dirs(effective_dest)
         if do_reinstall:
             # **업그레이드 배달 다음 실행이 여기로 온다**(dest 는 신 엔진·changes 0) — 훅이
             # 실제로 깔리는 지점이므로 migrate 와 같은 방식으로 write 한다(일치하면 무출력).
@@ -637,6 +639,10 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
         print_instance_owned_change()
         return 0
 
+    # 이번 갱신이 처음 소유하는 자리의 기존 파일은 덮기 전에 백업한다. 자기 갱신만 — 내보내기(`--target`)의
+    #   대상은 제품 저장소의 템플릿 폴더라 사용자 파일이 없다.
+    if not args.target and not update_finish.back_up_newly_owned(effective_dest, changes):
+        return 1
     # 훅 세트 판정자는 **상류 버전**으로 미리 해소해 넘긴다 — 이번 실행이 엔진 package 를
     #   갱신하면 dest 사본의 선언은 옛 버전이라, 이번 버전이 추가한 훅 경로가 바로 이 실행에서
     #   비원자 copy2 로 떨어진다(원자 write 가 영영 한 버전 늦게 도착).
@@ -675,6 +681,7 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
             return 1
         if not update_finish.untrack_agent_cards(effective_dest, write=True):
             return 1
+        update_finish.ignore_pool_dirs(effective_dest)
 
     if do_reinstall:
         # apply 이후 — 방금 착지한 *새* 엔진 사본에서 훅 본문을 읽어 배포한다. 단

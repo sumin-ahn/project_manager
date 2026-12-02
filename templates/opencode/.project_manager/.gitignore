@@ -28,3 +28,6 @@ review_context.local.md
 tools/.pm-engine-transfer.lock
 tools/.pm-engine-stage-*/
 tools/.pm-engine-backup-*/
+
+# 엔진 패키지(tools/pm_engine)를 import 할 때 Python 이 만드는 바이트코드 — clone 마다 생긴다.
+__pycache__/

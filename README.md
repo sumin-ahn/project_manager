@@ -467,7 +467,7 @@ flowchart LR
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
 [`docs/manual-import.md`](docs/manual-import.md)를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.
 
-`--into` 와 `pm-config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm-update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·`.gitignore`·하네스 설정·wiki 상태 문서·`pm-config`·`pm-update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다. 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
+`--into` 와 `pm-config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm-update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·하네스 설정·wiki 상태 문서·`pm-config`·`pm-update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다. 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
 
 이미 도입된 프로젝트에 다른 하네스를 붙일 때는 변경 계획을 먼저 확인한다:
 
@@ -641,7 +641,8 @@ C 조회 방법은 도구마다 다르다. Claude Code는 모델 답변 없이 �
 
 적용값은 Claude Code의 `autoCompactWindow`(P + 압축 예약), Codex의 `model_auto_compact_token_limit`(P),
 OpenCode의 모델별 `limit.input`(E) 및 `compaction.reserved`(E − P)에 쓴다. PC 마다 다른 값이라 Claude Code는
-`.claude/settings.local.json`, OpenCode는 `.opencode/opencode.json`(둘 다 git 무시)에 쓰고, 추적 설정 파일
+`.claude/settings.local.json`, OpenCode는 `.opencode/opencode.json` 에 쓰고(엔진이 놓는 `.claude/.gitignore`·`.opencode/.gitignore` 가
+git 에서 뺀다), 추적 설정 파일
 (`.claude/settings.json`·`.opencode/opencode.jsonc`)에 남은 같은 키는 같은 반영 단계에서 지운다. Codex는 PC 전용
 설정 파일이 없어 추적 파일 `.codex/config.toml` 에 쓴다. OpenCode 원본 모델 목록과
 전역 설정 파일은 읽기 전용이다. 훅·상태줄·relay는 기록만 읽는다. 실행 중인 세션 모델이 기록 모델과

@@ -316,7 +316,7 @@ def retire_manifest_paths(
                 dest_root, source_root, manifest, declarations,
             )
             if plan:
-                install_files.ensure_backup_dir_ignored(dest_root)
+                install_files.ensure_dir_ignored(dest_root, RETIRED_PATH_BACKUP_ROOT_REL)
             for old, _new, backup in plan:
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 # overwrite 금지: 위에서 고른 좌표가 락 구간에서도 비어 있다.

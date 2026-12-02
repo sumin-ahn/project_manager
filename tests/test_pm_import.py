@@ -4733,10 +4733,10 @@ def test_add_harness_added_harness_registration_within_namespace_or_variant_rend
 # 출하 하네스별 판 manifest 가 지금 들고 있는 **어댑터 네임스페이스 엔진 파일**(비-`@render`) 수 —
 #   codex `.codex/{pm_orch_codex.py,rules/default.rules}` 2 · opencode `.opencode/{lib,plugins,
 #   pm_orch_opencode.py,.gitignore}` 4 · claude ctx 가드 5종 + `pm_orch_claude.py` +
-#   `delegate_channel_guard_hook.sh` 7(압축 전 훅 스크립트는 T-0953 퇴역). 구조 단언과 별개로
+#   `delegate_channel_guard_hook.sh` + `.gitignore` 8(압축 전 훅 스크립트는 T-0953 퇴역). 구조 단언과 별개로
 #   **수**를 못박아, 새로 얹을 때 그것이 추가 하네스 채널을 타는지 사람이 한 번 확인하게 만든다
 #   (등재 누락 = 그 하네스의 영구 동결). codex 의 2번째가 T-0584 로 편입된 execpolicy rules 다.
-_ADDED_HARNESS_ENGINE_ROW_COUNT = {"codex": 2, "opencode": 4, "claude": 7}
+_ADDED_HARNESS_ENGINE_ROW_COUNT = {"codex": 2, "opencode": 4, "claude": 8}
 
 
 @pytest.mark.parametrize("base,added", _ADD_HARNESS_APPLY_PAIRS)

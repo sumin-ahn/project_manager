@@ -90,6 +90,7 @@ CLAUDE_ONLY_PATHS = {
     ".claude/ctx_statusline.py", ".claude/ctx_statusline.sh",
     ".claude/pm_orch_claude.py",
     ".claude/delegate_channel_guard_hook.sh",
+    ".claude/.gitignore",
 }
 # codex 트리(ADR-0070)의 정당한 manifest 차이(3-way·화이트리스트). claude_code 대비:
 #   codex 가 추가: .codex/agents(TOML 4종 custom agent·claude .claude/agents 대응) · .agents/skills
@@ -876,3 +877,15 @@ def test_opencode_gitignore_ships_only_in_the_opencode_template():
         assert all(old != OPENCODE_GITIGNORE for old, _new in declared), manifest
         assert (OPENCODE_GITIGNORE in _manifest_path_set(manifest)) == (manifest == OC_MANIFEST), manifest
     assert (TEMPLATE_ROOTS["opencode"] / OPENCODE_GITIGNORE).read_text(encoding="utf-8").splitlines()[-1] == "/opencode.json"
+
+
+def test_claude_manifests_register_the_claude_ignore_file():
+    """`.claude/.gitignore`(PC 전용 설정 파일·훅 바이트코드의 무시 규칙)는 루트·claude_code manifest 에만 있고 출처는
+    claude_code 템플릿이다 — Claude 를 깔지 않은 홈(opencode·codex 판)에는 실리지 않는다."""
+    rel = ".claude/.gitignore"
+    for manifest in (ROOT_MANIFEST, CC_MANIFEST):
+        assert _entry_source_rel(manifest, rel) == f"templates/claude_code/{rel}", manifest
+    for manifest in (OC_MANIFEST, CODEX_MANIFEST):
+        assert rel not in _manifest_path_set(manifest), manifest
+    lines = (TEMPLATE_ROOTS["claude_code"] / rel).read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line and not line.startswith("#")] == ["/settings.local.json", "/__pycache__/"]

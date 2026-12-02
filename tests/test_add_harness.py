@@ -465,6 +465,7 @@ def test_add_harness_backup_gitignores_backup_dir(pm_import, tmp_path):
     dest = _build_live_instance(pm_import, tmp_path / "oc_gi", "opencode")
     (dest / ".codex" / "agents").mkdir(parents=True, exist_ok=True)
     (dest / ".codex" / "agents" / "researcher.toml").write_text("LOCAL ENGINE-MANAGED EDIT\n", encoding="utf-8")
+    (dest / ".gitignore").write_text("node_modules/\n", encoding="utf-8")   # 사용자 루트 무시 파일
     _git_commit_paths(dest, ".gitignore")            # .gitignore=git-safe·researcher=fresh
     _set_conf_upstream(dest, str(REPO))
     today = datetime.date.today().isoformat()
@@ -483,6 +484,7 @@ def test_add_harness_backup_gitignores_backup_dir(pm_import, tmp_path):
 def test_add_harness_no_backup_leaves_gitignore_untouched(pm_import, tmp_path):
     """② 백업 미발생(전부 커밋 → instance-owned AGENTS.md skip) → .gitignore 무변."""
     dest = _build_live_instance(pm_import, tmp_path / "oc_nobk", "opencode")
+    (dest / ".gitignore").write_text("node_modules/\n", encoding="utf-8")   # 사용자 루트 무시 파일
     _git_commit_all(dest)                            # AGENTS.md·.gitignore 전부 git-safe
     _set_conf_upstream(dest, str(REPO))              # (local.conf 만 dirty·AGENTS.md 는 clean)
     # 생성 산출물 pm_state.md 는 git-ignored(per-clone·버려도 되는 로컬)라 git-safe 가 아니고,

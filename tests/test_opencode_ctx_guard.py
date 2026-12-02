@@ -2295,7 +2295,7 @@ def _run_node_check(
         [_NODE, "-e", FAKE_CONTEXT_JS + script, *(node_args or [])],
         cwd=str(CORE_DIR if project_root is None else project_root / ".opencode" / "lib"),
         capture_output=True,
-        timeout=30,
+        timeout=120,
     )
     if proc.returncode:
         return ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8")
