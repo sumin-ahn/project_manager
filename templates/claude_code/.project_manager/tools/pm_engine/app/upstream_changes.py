@@ -362,7 +362,25 @@ def _resolve_source(args, effective_dest: Path) -> tuple:
               else f"local.conf upstream.path= ({effective_dest}/.project_manager/local.conf)")
     if not _source_is_checkout(source_root, origin):
         return 1, None
+    # 이 dest 가 받는 출하 판 manifest(자기 행의 `@source`)가 상류에 없으면 상류는 이 dest 의 출하 원본이 아니다
+    #   (다른 PM 홈 폴더 등) — 같은 한 줄로 멈춘다. 자기 행에 출처가 없는 dest 는 루트 manifest 를 받는다.
+    shipped_rel = _dest_shipped_manifest_rel(effective_dest)
+    if shipped_rel is not None and not (source_root / shipped_rel).is_file():
+        _print_not_checkout(source_root, origin, missing=shipped_rel)
+        return 1, None
     return 0, source_root
+
+
+def _dest_shipped_manifest_rel(effective_dest: Path) -> str | None:
+    """dest manifest 자기 행(`.project_manager/engine.manifest`)의 출처(`@source`) — 없으면(manifest·자기 행·출처
+    중 하나라도) None."""
+    manifest = Path(effective_dest) / manifest_rules._MANIFEST_SELF_REL
+    if not manifest.is_file():
+        return None
+    for entry in manifest_store.read_manifest(manifest):
+        if entry == manifest_rules._MANIFEST_SELF_REL:
+            return entry.source_rel
+    return None
 
 
 # 프로젝트 checkout 의 표지 — 루트 manifest(제품 checkout·내보내기 원본) 또는 출하 판 manifest.
@@ -377,14 +395,20 @@ def _source_is_checkout(source_root: Path, origin: str) -> bool:
     묶음 파일·옮겨진 폴더가 여기서 걸린다."""
     if source_root.is_dir() and any(any(source_root.glob(pattern)) for pattern in _CHECKOUT_MANIFESTS):
         return True
+    _print_not_checkout(source_root, origin)
+    return False
+
+
+def _print_not_checkout(source_root: Path, origin: str, *, missing: str | None = None) -> None:
+    """상류가 checkout 이 아니라는 한 줄. `missing` 은 이 dest 가 받는 출하 판 manifest 가 상류에 없을 때 그 경로다."""
+    lack = f" · 이 홈이 받는 출하 판 manifest {missing} 없음" if missing else ""
     print(
         "오류: upstream 경로가 프로젝트 checkout 이 아니다(디렉토리가 아니거나 "
-        f"{' · '.join(_CHECKOUT_MANIFESTS)} 가 없다): {source_root} "
+        f"{' · '.join(_CHECKOUT_MANIFESTS)} 가 없다{lack}): {source_root} "
         f"(출처: {origin}). 체크아웃이 이동/삭제됐다면 --from 으로 올바른 경로를 주거나 "
         "local.conf 의 upstream.path= 을 갱신하라.",
         file=sys.stderr,
     )
-    return False
 
 
 def _resolve_dest_source(home, args) -> tuple:

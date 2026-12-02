@@ -188,11 +188,12 @@ def self_row_path_to_origin(home, *, write: bool) -> str | None:
     return name
 
 
-def _without_clone_rows(text: str) -> tuple[str, list[str]]:
-    """areas.md 글에서 앞 행과 같은 저장소(git 좌표)를 가리키고 prefix·verify·protected 가 모두 빈 뒤 행을 뺀
-    (새 글, 뺀 행 이름). 줄 끝·주석·표 밖 줄·다른 행은 그대로 둔다."""
+def _without_clone_rows(text: str, home_identities: set) -> tuple[str, list[str]]:
+    """areas.md 글에서 이 홈을 가리키는(git 좌표 identity 가 `home_identities` 안) 첫 행 뒤의 행 가운데
+    prefix·verify·protected 가 모두 빈 행을 뺀 (새 글, 뺀 행 이름). 다른 저장소를 가리키는 행끼리의 중복,
+    줄 끝·주석·표 밖 줄은 그대로 둔다."""
     header: list[str] | None = None
-    seen: set = set()
+    kept_home_row = False
     dropped: list[str] = []
     out: list[str] = []
     for line in text.splitlines(keepends=True):
@@ -209,22 +210,30 @@ def _without_clone_rows(text: str) -> tuple[str, list[str]]:
         if not git_cell:
             out.append(line)
             continue
-        identity = git._git_remote_identity(git_cell)
+        if git._git_remote_identity(git_cell) not in home_identities:
+            out.append(line)
+            continue
         filled = any((row.get(column) or "").strip() for column in ("prefix", "verify", "protected"))
-        if identity in seen and not filled:
+        if kept_home_row and not filled:
             dropped.append(row.get("repo", ""))
             continue
-        seen.add(identity)
+        kept_home_row = True
         out.append(line)
     return "".join(out), dropped
 
 
 def drop_clone_rows(home, *, write: bool) -> list[str]:
-    """갱신 이관 — 폴더 이름이 다른 clone 의 init 이 더한 행(같은 저장소를 가리키는 뒤 행, 빈 prefix·verify·protected)을 지운다.
+    """갱신 이관 — 폴더 이름이 다른 clone 의 init 이 더한 행(이 홈을 가리키는 첫 행 뒤의 행, 빈 prefix·verify·protected)을 지운다.
 
-    지운 행이 남으면 검증 대상 판정이 "행이 둘 이상" 으로 멈춘다. 칸이 찬 중복은 사용자가 쓴 값이라
-    두고, 그 판정의 중단이 알린다. `write=False` 는 판정만 한다. 반환 = 지운(지울) 행 이름들.
+    이 홈을 가리키는 행은 git 칸이 이 홈의 origin 주소나 이 홈의 경로인 행이다(자기 행 git 칸을 경로에서 origin
+    으로 바꾸기 전의 미리보기도 같은 행을 말한다). 다른 저장소를 가리키는 행은 같은 원격끼리여도 사용자가 쓴
+    행이라 두고, 칸이 찬 중복도 둔다(검증 대상 판정의 중단이 알린다). 이 홈의 git 좌표를 정하지 못하면 아무것도
+    지우지 않는다. `write=False` 는 판정만 한다. 반환 = 지운(지울) 행 이름들.
     """
+    home_git = self_repo_git(home)
+    if home_git is None:
+        return []
+    home_identities = {git._git_remote_identity(home_git), git._git_remote_identity(str(home.root))}
     path = pm_paths.areas_file(home)
     with fs.board_lock(home) if write else contextlib.nullcontext():
         if not path.is_file():
@@ -232,7 +241,7 @@ def drop_clone_rows(home, *, write: bool) -> list[str]:
         # `newline=""` 로 읽고 쓴다 — CRLF 파일을 LF 로 바꾸지 않는다(`_areas_set_cell_locked` 와 같은 관용구).
         with fs.open_shared(path, binary=False, encoding="utf-8", newline="") as fh:
             text = fh.read()
-        new_text, dropped = _without_clone_rows(text)
+        new_text, dropped = _without_clone_rows(text, home_identities)
         if write and dropped:
             tmp = path.with_suffix(path.suffix + ".tmp")
             try:

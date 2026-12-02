@@ -1121,6 +1121,19 @@ def test_project_root_key_is_retired_without_blocking(conf_module, tmp_path):
     assert "`project.root` → 제거(대체 키 없음)" in notice
 
 
+def test_retired_key_notice_separates_keys_that_stop_nothing(conf_module, tmp_path):
+    """대체 없는 폐지 키 안내는 막는 키와 막지 않는 키를 다른 머리줄로 나누고 각 머리줄이 사실대로 말한다."""
+    path = _write_conf(tmp_path, "runtime.py=python3\nproject.root=/home/u/proj\ndiff_cap.small=10\n")
+    lines = conf_module.migration_notice(conf_store.load(path))
+    stop_head = next(index for index, line in enumerate(lines) if "대체가 없어 갱신이 옮기지 못합니다" in line)
+    idle_head = next(index for index, line in enumerate(lines) if "대체도 값을 읽는 곳도 없습니다" in line)
+    assert lines[stop_head + 1].strip() == "· `diff_cap.small` → 제거(대체 키 없음)", lines
+    assert lines[idle_head + 1].strip() == "· `project.root` → 제거(대체 키 없음)", lines
+    assert lines[stop_head].endswith("남아 있는 동안 local.conf 값을 읽는 명령(부트스트랩 등)은 멈춥니다."), lines
+    assert lines[idle_head].endswith("남아 있어도 멈추는 명령은 없습니다. 지울지는 직접 정하세요."), lines
+    assert not any("fail-loud" in line for line in lines), lines
+
+
 def _assert_blocking_removed_key(conf_module, key: str) -> None:
     """대체 없는 차단 구키 — 표에 None 으로 있고 비차단 집합 밖이며 키 표에 없다."""
     assert key in conf_module.LEGACY_KEY_MAP and conf_module.LEGACY_KEY_MAP[key] is None, key

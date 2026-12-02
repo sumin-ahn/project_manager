@@ -862,11 +862,18 @@ def migration_notice(result: ConfResult) -> list[str]:
             f"local.conf 키 이름이 바뀌었습니다{where} — 갱신이 새 이름으로 옮깁니다(남은 % 는 "
             "쓴 % 로, 공통 사용 한도는 하네스마다 같은 값으로).")
         lines.extend(migration_lines(renamed))
-    if retired:
+    stopping = blocking_legacy(retired)
+    if stopping:
         lines.append(
             f"아래 키는 대체가 없어 갱신이 옮기지 못합니다{where} — 지울지는 직접 정하세요. "
-            "남아 있는 동안 그 값을 소비하는 명령은 fail-loud 로 멈춥니다.")
-        lines.extend(migration_lines(retired))
+            "남아 있는 동안 local.conf 값을 읽는 명령(부트스트랩 등)은 멈춥니다.")
+        lines.extend(migration_lines(stopping))
+    idle = {key: value for key, value in retired.items() if key not in stopping}
+    if idle:
+        lines.append(
+            f"아래 키는 대체도 값을 읽는 곳도 없습니다{where} — 남아 있어도 멈추는 명령은 없습니다. "
+            "지울지는 직접 정하세요.")
+        lines.extend(migration_lines(idle))
     lines.extend(adopter_pointer_lines())
     return lines
 

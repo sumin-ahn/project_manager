@@ -571,3 +571,23 @@ def test_apply_right_after_url_upstream_install_needs_no_cache(tmp_path, monkeyp
     assert "✓ 반영: .claude/agents/architect.md 다시 그림" in captured.out, captured.out
     assert "렌더 원본 폴더가 없습니다" not in captured.err
     assert not _cache_root(dest).exists(), "apply 가 upstream 캐시를 만들었다"
+
+
+def test_update_from_a_pm_home_folder_stops_with_one_line(pm_update, tmp_path, monkeypatch, capsys):
+    """upstream 이 다른 PM 홈 폴더(루트 manifest 만 있고 이 홈이 받는 출하 판 manifest 가 없음)면 갱신은 파일 경로
+    오류 대신 checkout 이 아니라는 한 줄과 rc 1 로 멈춘다."""
+    from _manager_home import install_known_ctx_io
+    from pm_engine.cli import import_cmd
+    install_known_ctx_io(monkeypatch)
+    engine = pm_paths.home_at(Path(__file__).resolve().parents[1])
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    for home in (home_a, home_b):
+        assert import_cmd.main(engine, ["--new", str(home), "--harness", "claude", "--name", home.name]) == 0
+    monkeypatch.setattr(pm_update, "REPO", home_a)
+    capsys.readouterr()
+
+    assert update_cmd.main(pm_paths.home_at(home_a), ["--from", str(home_b)]) == 1
+
+    err = capsys.readouterr().err
+    assert "프로젝트 checkout 이 아니다" in err, err
+    assert "Errno 2" not in err

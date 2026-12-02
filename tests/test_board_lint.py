@@ -729,6 +729,22 @@ def _own_git_hooks(board, monkeypatch, root: Path) -> Path:
     return hooks
 
 
+def test_install_leaves_a_hook_without_the_pm_signature(board, monkeypatch, tmp_path, capsys):
+    """설치는 PM 서명이 없는 기존 pre-push(남의 훅, 인코딩 무관)를 덮지 않고, 검사가 돌지 않는다는 사실과 켜는 방법을
+    한 줄로 알린다 — lint 판정의 "남의 훅은 무영향" 과 같은 규칙이다."""
+    hooks = _own_git_hooks(board, monkeypatch, tmp_path)
+    hooks.mkdir(parents=True)
+    foreign = "#!/bin/sh\n# 팀 훅\necho push\n".encode("cp949")
+    (hooks / "pre-push").write_bytes(foreign)
+    capsys.readouterr()
+
+    assert pre_push_hook.install_pre_push_hook(pm_paths.home_at(board.REPO)) is False
+
+    assert (hooks / "pre-push").read_bytes() == foreign
+    err = capsys.readouterr().err
+    assert err.splitlines() == [pre_push_hook._FOREIGN_HOOK_KEPT.format(hook=hooks / "pre-push")], err
+
+
 def test_pre_push_hook_includes_lint_check(board, monkeypatch, tmp_path):
     hooks = _own_git_hooks(board, monkeypatch, tmp_path)
     monkeypatch.setattr(python_env, "_detect_py", lambda: "python3")

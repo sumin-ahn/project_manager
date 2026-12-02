@@ -2661,6 +2661,50 @@ def test_update_replaces_self_row_path_with_new_origin(pm_update, tmp_path, monk
     assert verification.home_rows(pm_paths.home_at(home)) == ["home"]
 
 
+def test_update_keeps_same_remote_rows_of_other_repos(pm_update, tmp_path, monkeypatch, capsys):
+    """다른 저장소를 가리키는 행끼리 같은 원격이어도(사용자가 손으로 더한 행) 갱신은 지우지 않는다 — 지우는 것은 이
+    홈을 가리키는 clone 자동 등록 행뿐이다."""
+    home = _committed_delegate_home(tmp_path)
+    areas = pm_paths.areas_file(pm_paths.home_at(home))
+    with areas.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("| svc |  | https://example.invalid/team/svc.git |  |  | main |  | me@example.invalid |\n")
+        handle.write("| svc-lts |  | https://example.invalid/team/svc.git |  |  | lts |  | me@example.invalid |\n")
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "user rows")
+    capsys.readouterr()
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+
+    assert "clone 자동 등록 행" not in capsys.readouterr().out
+    rows = _areas_rows(home)
+    assert set(rows) == {"home", "svc", "svc-lts"}
+    assert rows["svc-lts"]["base"] == "lts"
+
+
+def test_update_drops_clone_row_after_self_row_gets_origin_in_one_run(pm_update, tmp_path, monkeypatch, capsys):
+    """자기 행 git 칸이 홈 경로이고 origin 주소로 더해진 clone 행이 있는 홈은 갱신 한 번에 자기 행을 origin 으로 바꾸고
+    그 clone 행을 지운다 — 검증 대상 판정이 '행이 둘 이상' 으로 멈추지 않는다."""
+    from pm_engine.app import verification
+    home = _committed_delegate_home(tmp_path)
+    assert _areas_rows(home)["home"]["git"] == str(home)
+    origin = "https://example.invalid/team/home.git"
+    _git_cmd(home, "remote", "add", "origin", origin)
+    areas = pm_paths.areas_file(pm_paths.home_at(home))
+    with areas.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(f"| other |  | {origin} |  |  | main |  | me@example.invalid |\n")
+    _git_cmd(home, "add", "-A")
+    _git_cmd(home, "commit", "-qm", "clone row")
+    capsys.readouterr()
+
+    assert _update_in_process(pm_update, monkeypatch, home) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "  ✓ areas.md 자기 행 git 칸을 이 홈의 경로에서 origin 주소로 바꿨다: home" in lines, lines
+    assert "  ✓ areas.md 에서 같은 저장소를 가리키는 clone 자동 등록 행을 지웠다: other" in lines, lines
+    assert set(_areas_rows(home)) == {"home"}
+    assert verification.home_rows(pm_paths.home_at(home)) == ["home"]
+
+
 def test_clones_with_different_usage_limits_keep_tracked_files(tmp_path):
     """사용 한도가 다른 두 clone 에서 `pm-config apply` 가 추적 설정 파일을 바꾸지 않는다(`git status` 가 비어 있다).
 

@@ -71,12 +71,13 @@ def plan_agent_cards(home, dest_root: Path, conf: Mapping[str, str]) -> list[upd
 
 
 def session_reopen_notice(relpaths) -> str | None:
-    """쓴 경로 가운데 Claude·Codex 카드(`<어댑터>/agents/<파일>`)가 하나라도 있으면 다시 열기 알림 문장, 아니면 None.
+    """쓴 경로 가운데 Claude·Codex 카드(`<어댑터>/agents/<파일>`, 점으로 시작하는 카드 폴더 무시 규칙 파일은 카드가
+    아니다)가 하나라도 있으면 다시 열기 알림 문장, 아니면 None.
 
     카드 폴더는 `render_rules.CARD_HARNESS_BY_ADAPTER_DIR` 가 정한다. 같은 카드를 두 단계가 써도 문장은 한 번이다."""
     for relpath in relpaths:
         parts = Path(relpath).parts
-        if (len(parts) == 3 and parts[1] == "agents"
+        if (len(parts) == 3 and parts[1] == "agents" and not parts[2].startswith(".")
                 and render_rules.CARD_HARNESS_BY_ADAPTER_DIR.get(parts[0]) in _REOPEN_HARNESSES):
             return SESSION_REOPEN_NOTICE
     return None

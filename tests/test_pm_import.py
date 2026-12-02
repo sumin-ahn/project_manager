@@ -6553,3 +6553,37 @@ def test_install_says_to_reopen_sessions_once(pm_import, tmp_path, capsys):
                                          "--name", "S"]) == 0
     out = capsys.readouterr().out
     assert out.count(agent_cards.SESSION_REOPEN_NOTICE) == 1, out
+
+
+def test_reopen_notice_ignores_the_card_folder_ignore_file():
+    """카드 폴더의 무시 규칙 파일(`.gitignore`)은 카드가 아니다 — 그것만 쓴 실행은 다시 열기 알림을 내지 않는다."""
+    from pm_engine.app import agent_cards
+    assert agent_cards.session_reopen_notice([".claude/agents/.gitignore", ".codex/agents/.gitignore"]) is None
+    assert agent_cards.session_reopen_notice([".codex/agents/architect.toml"]) == agent_cards.SESSION_REOPEN_NOTICE
+
+
+def test_new_install_draws_the_cards_of_the_installed_harnesses(pm_import, tmp_path):
+    """새 설치는 고른 하네스의 카드를 그린다(그리기는 설치 기록 뒤라 기록의 하네스를 본다)."""
+    dest = tmp_path / "cards"
+    assert import_cmd.main(ENGINE_HOME, ["--new", str(dest), "--harness", "claude,codex", "--name", "S"]) == 0
+    assert (dest / ".claude" / "agents" / "architect.md").is_file()
+    assert (dest / ".codex" / "agents" / "architect.toml").is_file()
+
+
+def test_into_keeps_the_repository_pre_push_hook(pm_import, tmp_path, capfd):
+    """PM 서명이 없는 pre-push 가 있는 기존 저장소에 `--into` 로 깔아도 그 훅은 바이트 그대로다(덮지 않고 한 줄로 알린다)."""
+    dest = tmp_path / "repo"
+    dest.mkdir()
+    init_git_repo(dest)
+    hooks = dest / ".git" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    foreign = b"#!/bin/sh\necho user-pre-push\n"
+    (hooks / "pre-push").write_bytes(foreign)
+    capfd.readouterr()
+
+    assert import_cmd.main(ENGINE_HOME, ["--into", str(dest), "--harness", "claude", "--name", "P"]) == 0
+
+    out, err = capfd.readouterr()
+    assert (hooks / "pre-push").read_bytes() == foreign
+    assert "이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다" in err, err
+    assert "✓ pre-push 훅 설치" not in out

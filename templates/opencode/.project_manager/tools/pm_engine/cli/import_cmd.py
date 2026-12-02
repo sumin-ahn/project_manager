@@ -705,11 +705,6 @@ def main(home, argv: list[str] | None = None) -> int:
         if install_conf.record_opencode_model(dest_root, model_result.model):
             print(f"✓ local.conf harness.opencode.pro_model 기록 ({model_result.model})")
 
-    # 카드는 local.conf 가 다 찬 뒤(board init·키 보존·모델 기록 뒤) init 과 같은 함수로 다시 그린다 —
-    #   설치 중 init 의 그리기는 opencode 모델 기록 앞이다. 쓰기는 대상 루트 확인 뒤에만.
-    install_files.assert_dest_root_unchanged(dest_root, root_identity)
-    drawn_cards = agent_cards.draw_agent_cards(home, dest_root)
-
     # ── 설치 기록(install receipt): 이번 선택 ∪ dest 에 이미 설치돼 있던 하네스(=
     #    `notation_harnesses`·복사 전에 산출한 그 독자 집합)를 인스턴스 메타에 기록한다. 이후
     #    `installed_harnesses`(pm_import 판정·pm_update 표기 독자)는 증거 추론 대신 이 기록을 읽으므로
@@ -730,6 +725,12 @@ def main(home, argv: list[str] | None = None) -> int:
             template_coordinates=template_coordinates):
         print(f"✓ 설치 기록 갱신 ({install_receipt.INSTALL_RECEIPT_RELPATH.as_posix()}): "
               f"{', '.join(recordable)}")
+
+    # 카드는 local.conf 가 다 찬 뒤(board init·키 보존·모델 기록 뒤) init 과 같은 함수로 다시 그린다 —
+    #   설치 중 init 의 그리기는 opencode 모델 기록 앞이다. 설치 기록 뒤(그리기는 기록의 하네스를 본다).
+    #   쓰기는 대상 루트 확인 뒤에만.
+    install_files.assert_dest_root_unchanged(dest_root, root_identity)
+    drawn_cards = agent_cards.draw_agent_cards(home, dest_root)
 
     # instance-owned config 의 어댑터 설정 기록 — add-harness 와 같은 기록 시점·같은 규칙(레이다운/일치 확인분만).
     #   이게 있어야 다음 pm_update 가 "채택자가 손댔는가" 를 판정해 상류 동작 fix 를 안전히 나른다.

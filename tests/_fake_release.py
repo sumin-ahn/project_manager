@@ -44,6 +44,7 @@ MISSING_LINES = ("[중단] 창을 열 웹뷰가 없다 (PyGObject, WebKitGTK 4.1
                  "  sudo apt install -y python3-gi gir1.2-webkit2-4.1")
 # Windows 가짜가 띄울 때·끝날 때 자기 기록 파일(`<pid>-<time_ns>.json`) 하나를 만드는 두 폴더와, 생기면 스스로
 # 끝나는 파일. 프로세스마다 파일을 따로 만든다 — 공유 파일 덧붙이기는 Windows 에서 프로세스 사이 원자가 아니다.
+# 기록은 임시 이름(`.json.tmp`)에 다 쓴 뒤 `.json` 이름으로 올린다 — 읽는 쪽이 쓰다 만 빈 파일을 보지 않는다.
 WINDOWS_STARTED = "fake-manager-started"
 WINDOWS_ENDED = "fake-manager-ended"
 WINDOWS_STOP = "fake-manager-stop"
@@ -230,9 +231,10 @@ def wait(seconds):
 mode, lines = {mode!r}, {lines!r}
 def record(folder, entry):
     os.makedirs(os.path.join(here, folder), exist_ok=True)
-    name = str(os.getpid()) + "-" + str(time.time_ns()) + ".json"
-    with open(os.path.join(here, folder, name), "x", encoding="utf-8") as out:
+    name = os.path.join(here, folder, str(os.getpid()) + "-" + str(time.time_ns()) + ".json")
+    with open(name + ".tmp", "x", encoding="utf-8") as out:
         out.write(json.dumps(entry))
+    os.replace(name + ".tmp", name)
 if mode in ("ready", "silent"):
     record({started!r}, {{"pid": os.getpid(), "printed": time.time()}})
 def ended():

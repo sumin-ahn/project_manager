@@ -993,6 +993,25 @@ def test_a_current_hook_is_judged_without_calling_git(board, monkeypatch, tmp_pa
     assert pre_push_hook._stale_pre_push_hook_refusal(home) is None
 
 
+def test_a_hook_written_with_crlf_is_judged_like_lf(board, monkeypatch, tmp_path):
+    """줄 끝만 CRLF 인 훅은 LF 훅과 같게 판정한다 — 현행 본문은 git 을 부르지 않고 통과, 옛 판 본문은 `구버전` 거절."""
+    home = pm_paths.home_at(board.REPO)
+    rev2 = next(body for body in pre_push_hook._legacy_pre_push_hook_bodies("python3")
+                if f"{pre_push_hook._PM_HOOK_REV_PREFIX}2" in body)
+    hook = _hooked_repo(board, monkeypatch, tmp_path, None)
+    hook.write_bytes(rev2.replace("\n", "\r\n").encode("utf-8"))
+    refusal = pre_push_hook._stale_pre_push_hook_refusal(home)
+    assert refusal is not None and "구버전" in refusal, refusal
+
+    def _forbidden(_home):
+        raise AssertionError("git 조회 금지")
+
+    monkeypatch.setattr(pre_push_hook, "_hooks_dir", _forbidden)
+    monkeypatch.setattr(pre_push_hook, "_hooks_dir_resolution", _forbidden)
+    hook.write_bytes(pre_push_hook.pre_push_hook_body("python3").replace("\n", "\r\n").encode("utf-8"))
+    assert pre_push_hook._stale_pre_push_hook_refusal(home) is None
+
+
 def test_non_git_trees_are_left_alone(board, monkeypatch):
     """`.git` 없는 트리는 해소 자체가 None — 판정 밖(비-훅 구성을 차단하지 않는다)."""
     monkeypatch.setattr(pre_push_hook, "_hooks_dir",

@@ -236,6 +236,15 @@ def test_windows_fake_managers_stop_by_their_end_records(tmp_path):
         other.wait()
 
 
+def test_windows_fake_manager_record_is_published_by_rename(tmp_path):
+    """가짜 관리자 기록은 임시 이름에 다 쓴 뒤 `.json` 이름으로 올린다 — 쓰다 만 임시 파일은 읽는 쪽에 보이지 않는다."""
+    assert "os.replace(" in fake.WINDOWS_SCRIPT
+    ended = tmp_path / fake.WINDOWS_ENDED
+    ended.mkdir()
+    (ended / "1-1.json.tmp").write_text("", encoding="utf-8")
+    assert fake.windows_ends(tmp_path) == []
+
+
 def test_windows_fake_managers_record_each_start_and_end_in_own_file(tmp_path):
     """Windows 가짜는 띄울 때·끝날 때 기록 폴더에 자기 파일(`<pid>-<time_ns>.json`) 하나씩을 만든다 — 공유 파일에 덧붙이지
     않아 함께 뜬 가짜들의 기록이 겹치거나 사라지지 않는다(가짜 스크립트는 파이썬이라 어느 OS 에서나 돈다)."""

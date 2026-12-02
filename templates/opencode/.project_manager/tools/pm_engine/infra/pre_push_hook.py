@@ -174,9 +174,10 @@ def install_pre_push_hook(home) -> bool:
     **쓰는 자리는 `REPO/.git` 아래 하나다.** git 은 훅 위치를 물으면 트리를 걸어올라가 답하므로
     (비-git 폴더에서 물으면 상위 저장소의 훅 폴더를, `core.hooksPath` 가 선언돼 있으면 그 폴더를
     돌려준다), 그 답을 그대로 쓰면 남의 저장소 pre-push 를 덮는다(실측: `pm_import --into <남의
-    저장소의 비-git 하위>` 가 그 저장소의 훅을 교체 · 원본 소실). 판정 입력은 자기 `.git`
-    디렉터리와 git 이 해소한 훅 폴더 두 값뿐이고, 셋 중 어느 관문에서 멈추든 사유가 stderr 에
-    1줄 남는다(침묵 False 없음). `pm-config init` 이 (재)설치하므로 멱등·재설치 안전.
+    저장소의 비-git 하위>` 가 그 저장소의 훅을 교체 · 원본 소실). 판정 입력은 세 값(자기 `.git`,
+    해소한 훅 폴더, 이미 있는 pre-push 의 서명 바이트)이고, 넷 중 어느 관문에서 멈추든 사유가 stderr 에
+    1줄 남는다(침묵 False 없음). 서명 없는 남의 훅은 덮지 않는다(lint 판정과 같은 `_is_pm_hook`). 그 훅을
+    읽지 못하면 예외가 그대로 올라간다. `pm-config init` 이 (재)설치하므로 멱등·재설치 안전.
     """
     # 자기 `.git` 이 디렉터리인 트리만 plain 훅의 대상이다 — 비-git 폴더·linked worktree
     # (`.git` 이 gitfile)는 여기서 멈춘다(슬롯의 보호훅은 worktree_pool 이 설치한다).
@@ -198,9 +199,18 @@ def install_pre_push_hook(home) -> bool:
         print(f"{PM_HOOK_NOTICE_PREFIX}설치 생략 — 해소된 훅 폴더가 자기 `.git` 밖입니다 "
               f"(훅 폴더 {hooks_resolved} · 자기 .git {own_resolved}).", file=sys.stderr)
         return False
+    hook = hooks / "pre-push"
+    if hook.is_file() and not _is_pm_hook(fs.read_bytes_shared(hook)):
+        print(_FOREIGN_HOOK_KEPT.format(hook=hook), file=sys.stderr)
+        return False
     hooks.mkdir(parents=True, exist_ok=True)
-    _write_hook_atomic(hooks / "pre-push", pre_push_hook_body())
+    _write_hook_atomic(hook, pre_push_hook_body())
     return True
+
+
+def _is_pm_hook(data: bytes) -> bool:
+    """훅 바이트에 PM 서명이 있는가 — 서명 바이트를 견주는 곳은 여기 하나다(lint 판정·설치 공용)."""
+    return _PM_HOOK_SIGNATURE.encode("utf-8") in data
 
 
 def _write_hook_atomic(hook: Path, body: str) -> None:
@@ -414,6 +424,13 @@ _UNREADABLE_HOOK_REFUSAL = (
     "({hook}: {error}) — 이 파일을 읽을 수 있게 한 뒤 다시 시도하십시오."
 )
 
+# 설치가 남의 훅(서명 없음)을 만났을 때의 생략 줄 — 덮지 않고, 검사가 돌지 않는다는 사실과 켜는 방법을 적는다.
+_FOREIGN_HOOK_KEPT = (
+    f"{PM_HOOK_NOTICE_PREFIX}설치 생략 — 이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다({{hook}}). "
+    "이 상태로는 push 때 PM 의 회귀·lint 검사가 돌지 않습니다. 검사를 쓰려면 그 파일을 다른 곳으로 옮긴 뒤 "
+    "pm-config init 을 다시 실행하십시오."
+)
+
 # git 이 훅 위치 자체를 답하지 못한 경우 — **사유를 실어 알린다**(침묵 no-op 금지). 차단이
 # 아니라 경고인 이유는 이 rc≠0 이 두 경우를 합치기 때문이다: (1) config 파싱 실패(실측 원인 —
 # git config 는 값의 백슬래시를 이스케이프로 읽으므로 `C:\path\to\hooks` 는 파싱 실패고
@@ -469,14 +486,16 @@ def _hook_file_verdict(home, hooks: Path) -> tuple[str | None, bool]:
         data = fs.read_bytes_shared(hook)
     except OSError as exc:
         return _UNREADABLE_HOOK_REFUSAL.format(hook=hook, error=exc), False
-    if _PM_HOOK_SIGNATURE.encode("utf-8") not in data:
+    if not _is_pm_hook(data):
         return None, False                            # 남의 훅(인코딩 무관) — 대상 아님.
     interpreter = (_installed_hook_interpreter(data.decode("utf-8", errors="replace"))
                    or python_env._detect_py())
-    if data == pre_push_hook_body(interpreter).encode("utf-8"):
+    # 본문 비교는 줄 끝을 맞춘 바이트로 한다 — 줄 끝 표기(CRLF·LF)는 판의 차이가 아니다. 서명 유무는 그대로 바이트로 본다.
+    body = data.replace(b"\r\n", b"\n")
+    if body == pre_push_hook_body(interpreter).encode("utf-8"):
         return None, False                            # 현행 버전 — 무소음 통과.
-    legacy = {body.encode("utf-8") for body in _legacy_pre_push_hook_bodies(interpreter)}
-    kind = "구버전" if data in legacy else "엔진이 모르는 본문"
+    legacy = {known.encode("utf-8") for known in _legacy_pre_push_hook_bodies(interpreter)}
+    kind = "구버전" if body in legacy else "엔진이 모르는 본문"
     if not _normalized(hooks).is_relative_to(_normalized(home.root / ".git")):
         return _OUTSIDE_HOOK_REFUSAL.format(kind=kind, hook=hook), False
     return _STALE_HOOK_REFUSAL.format(kind=kind, hook=hook), True

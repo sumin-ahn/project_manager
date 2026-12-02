@@ -58,7 +58,7 @@
 - 카드가 없는 clone 에서 Claude 위임 준비·Claude Agent 가드의 오류 끝줄이 카드 경로와 `pm-config init` 을 말한다(`에이전트 카드 .claude/agents/<역할>.md 가 없다 — pm-config init 으로 이 PC 의 local.conf 값으로 그린다`). 위임은 지금처럼 막힌다.
 - 하네스 사용 한도 값(Claude Code `autoCompactWindow`, OpenCode `compaction.reserved` 와 모델별 `limit.input`)을 PC 전용 파일(`.claude/settings.local.json`, `.opencode/opencode.json`)에 쓴다. 같은 반영 단계(설치·`pm-update`·`pm-config apply`·관리자 저장·`sync-adapter-config --accept`)가 추적 설정 파일(`.claude/settings.json`·`.opencode/opencode.jsonc`)에 남은 같은 키를 지우고 `<파일> <키> <옛 값> → (지움)` 줄을 낸다. 비교와 상태 JSON 의 `settings_mismatch` 도 그 키를 PC 전용 파일에서 읽는다. 출하 템플릿에서 두 키를 뺐고, OpenCode 템플릿에 `opencode.json` 을 git 에서 빼는 `.opencode/.gitignore` 를 더했다(옛 1.x 무시 규칙 파일은 갱신이 출하본으로 바꾼다). Codex 는 그대로 `.codex/config.toml` 에 쓴다.
 - `pm-config init` 이 areas.md 에 이 폴더 이름의 행이 없고 다른 repo 행이 있으면 행을 더하지 않는다. 이 홈과 같은 저장소(git 주소)를 가리키는 행이 있으면 그 행 이름을, 없으면 등록된 행과 `pm-config init --repo <이름>` 을 알리는 한 줄을 내고 나머지 init 은 그대로 돈다. 이때 `--repo` 없이 `--prefix` 를 주면 아무것도 쓰지 않고 `[중단]` 과 rc 1 이다. git·base 좌표는 등록부가 빈 첫 등록이 홈 폴더 이름 행일 때만 싣는다.
-- 갱신 완료 단계가 areas.md 에서 같은 저장소를 가리키는 clone 자동 등록 행(git 좌표가 앞 행과 같고 prefix·verify·protected 가 빈 뒤 행)을 지우고, 자기 행 git 칸이 이 홈의 절대경로면 origin 주소로 바꾼다. `--dry-run` 은 `[dry-run] … 지울 예정`·`… 바꿀 예정` 을 보인다.
+- 갱신 완료 단계가 areas.md 자기 행 git 칸이 이 홈의 절대경로면 origin 주소로 바꾼 뒤, 같은 저장소를 가리키는 clone 자동 등록 행(이 홈과 같은 저장소를 가리키는 첫 행 뒤의 행 가운데 prefix·verify·protected 가 빈 행)을 지운다. 다른 저장소를 가리키는 행은 같은 원격끼리여도 지우지 않는다. `--dry-run` 은 `[dry-run] … 지울 예정`·`… 바꿀 예정` 을 보인다.
 - 설치(`pm-import`)가 `--upstream` 없이 적는 upstream 은 소스 clone 의 origin 이 주소이고 소스 HEAD 가 origin 기본 브랜치(`origin/HEAD`)에 있을 때만 그 주소다. 아니면 소스 폴더를 적고 기록 줄 끝에 `(origin 대신 소스 폴더: <사유>)` 를 붙인다.
 - `pm-update` 는 upstream 이 프로젝트 checkout(디렉토리이고 루트나 출하 판 폴더에 engine.manifest 가 있음)이 아니면 `오류: upstream 경로가 프로젝트 checkout 이 아니다(…)` 한 줄과 rc 1 로 멈춘다(bare 저장소가 `[Errno 2]` 로 끝나던 자리). 출하 판 manifest 를 싣고 manifest 자기 행에 출처(`@source`)가 없는 폴더(제품 checkout)의 자기 갱신은 미리보기를 포함해 쓰기 전에 `[중단]` 과 rc 1 이다. 출하 사본 내보내기는 `pm_update.py --from . --all-targets` 다.
 - 렌더 값 `project.root`(토큰 `{{PROJECT_ROOT}}`)를 폐지했다. 받는 출하 파일이 없었다. 남은 `project.root=`·`project_root=` 줄은 읽기를 막지 않고 폐지 안내만 받는다.
@@ -67,6 +67,7 @@
 - `board.py new`·`promote`·`cluster new` 발행 재료의 가용 슬롯 수를 홈 폴더 이름이 아니라 `--repo`, 그 task 세션의 대여 기록 repo, 하나뿐인 등록 repo 행 차례로 정한 repo 로 센다. 정할 수 없으면 슬롯 줄을 내지 않는다.
 - `sync-adapter-config --accept CLAUDE.md`(진입 문서)는 훅 버전 안내 대신 `어댑터 config 채널 대상이 아니다: CLAUDE.md. 진입 문서는 받는 길이 없다(출하본의 바뀐 부분을 손으로 옮긴다).` 로 rc 1 이다.
 - Codex 신뢰 안내(설치·하네스 추가 출력, 부트스트랩 카드 codex 절, codex README)에서 "`-c` 신뢰 지정은 먹지 않는다" 를 지웠다. codex README 는 한 실행에만 신뢰를 주는 인라인 표 꼴 `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 을 적는다(codex-cli 0.166.0 실측, 훅 신뢰는 대신하지 않음).
+- `pm-config init` 과 설치(`pm-import --new`·`--into`)가 PM 서명이 없는 기존 pre-push(자기 `.git/hooks/pre-push`)를 덮지 않는다. 그 파일을 그대로 두고 `pre-push 훅: 설치 생략 — 이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다(<경로>). 이 상태로는 push 때 PM 의 회귀·lint 검사가 돌지 않습니다. …` 한 줄을 표준 오류에 내며 종료 코드는 0 이다. 전에는 그 훅을 PM 훅으로 바꾸고 원본을 남기지 않았다.
 
 ### Fixed
 
@@ -132,10 +133,11 @@
 - 이미 깐 홈의 진입 문서(`CLAUDE.md`·`AGENTS.md`)는 설치 때 그 PC 의 인터프리터 이름이 들어간 채 그대로다(인스턴스 소유라 갱신이 쓰지 않는다). 갱신·다시 깔기가 더는 바꾸지 않으므로 clone 사이에 파일 변화는 생기지 않는다.
 - 사용 한도 값을 PC 전용 파일로 옮기는 반영을 처음 지나는 clone(갱신·`pm-config apply`)에서 `.claude/settings.json`·`.opencode/opencode.jsonc` 의 diff 가 한 번 난다. 한 clone 에서 커밋하고 다른 clone 은 pull 한다. 새로 clone 한 PC 는 `./pm-config.sh apply`(Windows 는 `.\pm-config.cmd apply`)를 한 번 실행해야 PC 전용 파일이 생긴다. 그 전에는 Claude Code·OpenCode 기본 압축으로 돈다.
 - 갱신이 areas.md 의 clone 자동 등록 행을 지우거나 자기 행 git 칸을 origin 주소로 바꾸면 board 커밋으로 반영된다. 칸이 찬 중복 행은 두므로 기존 `행이 둘 이상` 안내를 따라 손으로 정리한다.
-- 이미 설치한 홈의 upstream 이 다른 판 폴더나 bare 저장소로 적혀 있으면 기계가 가를 수 없다. `./pm-config.sh upstream show` 로 확인하고 다르면 `./pm-config.sh upstream set <url|path>` 로 소스 폴더나 주소를 적는다(`set` 은 bare 경로를 받지 않는다).
+- 이미 설치한 홈의 upstream 이 다른 판 폴더나 bare 저장소로 적혀 있으면 기계가 가를 수 없다. `./pm-config.sh upstream show` 로 확인하고 다르면 `./pm-config.sh upstream set <url|path>` 로 소스 폴더나 주소를 적는다. set 뒤 `./pm-update.sh --dry-run` 이 `오류: upstream 경로가 프로젝트 checkout 이 아니다` 로 멈추면 소스 폴더나 주소를 다시 적는다.
 - `local.conf` 의 `project.root=` 줄은 지워도 된다(남아 있어도 막지 않는다).
 - 판 올림 pull 뒤 첫 부트스트랩이 PM 홈 pre-push 훅을 다시 쓰고 한 줄로 알린다. `core.hooksPath` 로 `.git` 밖 훅 폴더를 쓰는 홈은 안내대로 그 설정을 지우고 `pm-config init` 을 실행하거나 그 파일을 지운다.
 - 카드를 다시 그렸다는 알림이 나오면 열린 Claude·Codex 세션을 새로 연다. 열린 세션은 시작 때 읽은 카드로 위임한다.
+- 자기 pre-push 훅이 있는 저장소에는 PM 의 push 검사(회귀·lint)가 걸리지 않는다(init·설치가 `설치 생략` 한 줄을 낸다). 검사를 쓰려면 그 훅 파일을 다른 곳으로 옮긴 뒤 `./pm-config.sh init`(Windows 는 `.\pm-config.cmd init`)을 다시 실행한다.
 
 ## [1.9.0] - 2026-11-19
 
