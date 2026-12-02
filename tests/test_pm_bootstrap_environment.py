@@ -10,9 +10,12 @@ from pm_engine.infra import pm_paths
 from pm_engine.infra import process
 from pm_engine.infra import python_env
 
+import datetime
 import importlib.util
 import os
 from pathlib import Path
+import re
+import types
 
 import pytest
 
@@ -262,6 +265,23 @@ def _bootstrap_home(home: Path, capsys):
     return rc, capsys.readouterr()
 
 
+class _MinuteSteppingClock:
+    """부를 때마다 1분 뒤를 돌려주는 시계 — 두 실행의 머리 줄 시각이 달라도 견줌이 서는지 본다."""
+
+    def __init__(self) -> None:
+        self._calls = 0
+
+    def now(self, tz=None) -> datetime.datetime:
+        self._calls += 1
+        return datetime.datetime(2026, 1, 1, 9, self._calls, tzinfo=tz)
+
+
+def _section_headings(out: str) -> list[str]:
+    """`#` 줄에서 머리 줄의 실행 시각을 뺀 것 — 시각은 실행마다 다르다."""
+    return [re.sub(r" \(\d{4}-\d{2}-\d{2} \d{2}:\d{2} KST\)$", "", line)
+            for line in out.splitlines() if line.startswith("#")]
+
+
 def _card_stats(home: Path) -> dict:
     """카드 폴더 파일마다 (바이트, mtime) — 쓰지 않았는지 본다."""
     return {path.relative_to(home).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
@@ -304,6 +324,7 @@ def test_bootstrap_reports_card_render_failure_without_stopping(tmp_path, monkey
         return contract.ModelListing((SHIPPED_MODEL,), {SHIPPED_MODEL: ("low", "medium", "high")}, None)
 
     monkeypatch.setattr(contract, "model_listing", listing)
+    monkeypatch.setattr(bootstrap_cli, "datetime", types.SimpleNamespace(datetime=_MinuteSteppingClock()))
     agent_cards.draw_agent_cards(pm_paths.home_at(home), home)
     assert 'variant: "high"' in (home / ".opencode" / "agents" / "researcher.md").read_text(encoding="utf-8")
     rc, quiet = _bootstrap_home(home, capsys)
@@ -323,8 +344,7 @@ def test_bootstrap_reports_card_render_failure_without_stopping(tmp_path, monkey
     notices = [line for line in captured.err.splitlines() if "에이전트 카드" in line]
     assert len(notices) == 1 and notices[0].startswith(_RENDER_FAILURE_NOTICE), captured.err
     assert notices[0].endswith(" 다시 그리는 명령: pm-config init"), notices[0]
-    assert [line for line in captured.out.splitlines() if line.startswith("#")] == [
-        line for line in quiet.out.splitlines() if line.startswith("#")]
+    assert _section_headings(captured.out) == _section_headings(quiet.out)
     assert {path: path.read_bytes() for path in cards} == cards
 
 
