@@ -570,6 +570,16 @@ def test_t1086_expected_match_judges_counts_by_zero_or_not(expected, output, gro
         assert match.group() == group
 
 
+def test_commit_hash_expected_value_is_matched_literally():
+    """ASCII 글자가 붙은 수(커밋 해시)는 개수가 아니라 글자 그대로 맞추고, 띄어 쓴 낱말·한글 단위의 개수는 그대로 개수다."""
+    assert review_form.expected_match("34b234d7", "HEAD 99b234d7") is None
+    assert review_form.expected_match("7d7ff8e6 대비", "1d7ff8e6 대비") is None
+    assert review_form.expected_match("34b234d7", "HEAD 34b234d7").group() == "34b234d7"
+    assert review_form.expected_match("3 passed", "12 passed").group() == "12 passed"
+    assert review_form.expected_match("3건", "남은 지적 5건").group() == "5건"
+    assert review_form.expected_match("38경로를", "40경로를").group() == "40경로를"
+
+
 def test_t1086_resolved_confirmation_with_a_count_drift_round_trips_through_the_parser(pd):
     """엔진이 개수만 달라 resolved 로 적은 확인 기록을 판독이 받고, 낱말이 다르면 거부한다."""
     spec, rounds = _basic_ticket(

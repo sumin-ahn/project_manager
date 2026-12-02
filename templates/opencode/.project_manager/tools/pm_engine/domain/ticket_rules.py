@@ -122,10 +122,10 @@ def _parse_ticket_text(text: str, source: Path | str) -> tuple[dict[str, Any], s
 
     파일 I/O와 파서를 분리해, 쓰기 전 변환 결과도 런타임 소비자와 완전히 같은 문법으로
     검증할 수 있게 한다. `source`는 오류 메시지의 파일 식별자일 뿐 파싱에는 관여하지 않는다.
-    개행 표기(CRLF·CR)는 여기서 LF 로 읽는다. 명세를 바이트로 읽는 자리(위임 준비)와 글로 읽는 자리(board)가
-    같은 판정을 내게 하는 한 곳이다. 파일 바이트는 바꾸지 않는다.
+    맨 앞 BOM 은 떼고 개행 표기(CRLF·CR)는 LF 로 읽는다. 명세를 바이트로 읽는 자리(위임 준비)와 글로 읽는
+    자리(board)가 같은 판정을 내게 하는 한 곳이다. 파일 바이트는 바꾸지 않는다.
     """
-    text = markdown_text._normalized_newlines(text)
+    text = markdown_text._normalized_newlines(markdown_text._without_bom(text))
     if not text.startswith("---\n"):
         raise ValueError(f"missing frontmatter: {source}")
     # Split on the FIRST closing '---' after the opener

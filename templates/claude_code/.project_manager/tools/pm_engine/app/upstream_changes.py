@@ -360,19 +360,26 @@ def _resolve_source(args, effective_dest: Path) -> tuple:
 
     origin = ("--from" if args.source
               else f"local.conf upstream.path= ({effective_dest}/.project_manager/local.conf)")
-    if not _source_dir_exists(source_root, origin):
+    if not _source_is_checkout(source_root, origin):
         return 1, None
     return 0, source_root
 
 
-def _source_dir_exists(source_root: Path, origin: str) -> bool:
-    """stale 가드 — 해소된 upstream 이 부재/디렉토리 아님이면 명확한 에러를 내고 False.
+# 프로젝트 checkout 의 표지 — 루트 manifest(제품 checkout·내보내기 원본) 또는 출하 판 manifest.
+_CHECKOUT_MANIFESTS = (".project_manager/engine.manifest", "templates/*/.project_manager/engine.manifest")
 
-    기존 missing-manifest(rc 2)와 구분되는 메시지·rc(=1)로 "upstream 자체가 잘못됐다"를 알린다."""
-    if source_root.is_dir():
+
+def _source_is_checkout(source_root: Path, origin: str) -> bool:
+    """stale 가드 — 해소된 upstream 이 프로젝트 checkout(디렉토리이고 engine.manifest 가 루트나 출하 판 폴더에
+    하나 이상)이 아니면 명확한 에러를 내고 False.
+
+    기존 missing-manifest(rc 2)와 구분되는 메시지·rc(=1)로 "upstream 자체가 잘못됐다"를 알린다. bare 저장소·
+    묶음 파일·옮겨진 폴더가 여기서 걸린다."""
+    if source_root.is_dir() and any(any(source_root.glob(pattern)) for pattern in _CHECKOUT_MANIFESTS):
         return True
     print(
-        f"오류: upstream 경로가 디렉토리가 아니거나 존재하지 않음: {source_root} "
+        "오류: upstream 경로가 프로젝트 checkout 이 아니다(디렉토리가 아니거나 "
+        f"{' · '.join(_CHECKOUT_MANIFESTS)} 가 없다): {source_root} "
         f"(출처: {origin}). 체크아웃이 이동/삭제됐다면 --from 으로 올바른 경로를 주거나 "
         "local.conf 의 upstream.path= 을 갱신하라.",
         file=sys.stderr,

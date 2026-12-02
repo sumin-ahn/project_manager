@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pm_engine.infra import pm_paths
 import re
+from pm_engine.domain import markdown_text
 from pm_engine.domain import ticket_rules
 from pm_engine.infra import ticket_store
 
@@ -275,7 +276,9 @@ def _split_ticket_frontmatter(text: str, *, source: Path) -> tuple[str | None, s
     ticket_store.load_ticket을 재사용하지 않는 이유는 본문을 YAML 재직렬화나 strip 없이 byte-for-byte
     보존해야 하고, touches의 경량 파서도 YAML 의존 없이 같은 원문을 소비하기 때문이다. opener가
     있으면 closer도 반드시 있어야 하며 두 소비자 모두 같은 TargetRepoResolutionError로 fail-loud 한다.
+    맨 앞 BOM 은 내용이 아니라 떼고 판정한다(다시 쓰는 티켓은 BOM 없이 남는다).
     """
+    text = markdown_text._without_bom(text)
     if not text.startswith("---\n"):
         return None, text
     after_open = text[4:]

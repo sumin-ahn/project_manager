@@ -190,9 +190,9 @@ import/add-harness 직후 1회 수동으로 밟는다:
 격리 `CODEX_HOME`에서 hook 실행만 재현할 때는 `--dangerously-bypass-hook-trust`로 훅 신뢰 승인을 건너뛸 수
 있다. 이는 개인 설정을 건드리지 않는 실측용 절차이며, 실제 채택 환경의 `/hooks` 승인을 대신하지 않는다.
 
-> ⚠️ `-c projects.<path>.trust_level=trusted` CLI override 는 **먹지 않는다**(실측) — user config
-> `[projects]` 영속 trust 가 있어야 project-level `.codex/agents`·hooks 가 로드된다. 위 ① 대화형
-> 수락이 유일 경로다.
+> ⚠️ 대화형 승인 없이 한 실행에만 프로젝트 신뢰를 주려면 인라인 표 꼴
+> `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측, 역할 카드를 읽음).
+> 따옴표 키 꼴 `-c 'projects."<경로>".trust_level="trusted"'` 은 효과가 없다. 훅 신뢰(`/hooks`)는 대신하지 않는다.
 
 ## PM 시작
 
@@ -289,8 +289,9 @@ spike-new … 전체는 `.agents/skills/` 디렉토리)은 codex 가 `.agents/sk
 
 - **`CLAUDE.md` 미로드** — codex 는 `AGENTS.md` 를 진입으로 읽고 `CLAUDE.md` 는 기본 로드하지 않는다.
   PM 방법론·프로젝트 정체성은 전부 `AGENTS.md`(+ 부트스트랩 카드 codex 절 + 스킬 + TOML)로 전달된다.
-- **`-c` trust override 무효** — `-c projects.<path>.trust_level=trusted` CLI 플래그는 먹지 않는다
-  (실측). project-level `.codex/*` 로드는 user config `[projects]` 영속 trust 가 필요하다(위 §trust 선행).
+- **`-c` 로 한 실행에만 신뢰 주기** — 대화형 승인 없이 한 실행에만 프로젝트 신뢰를 주려면 인라인 표 꼴
+  `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측, 역할 카드를 읽음).
+  따옴표 키 꼴 `-c 'projects."<경로>".trust_level="trusted"'` 은 효과가 없다. 훅 신뢰(`/hooks`)는 대신하지 않는다.
 
 ## 엔진 동기화 (메인테이너 · 루트 → 이 타깃)
 

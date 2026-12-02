@@ -711,7 +711,7 @@ def test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card(tmp_path, m
     assert "trust 2단계" in card, "codex 절에 trust 2단계 힌트 미기재"
 
     # (4) trust loud 안내 — import 출력에 2단계 trust 승인 loud 안내(미승인 시 위임 spawn·PreCompact 훅
-    #     死·D5). `-c` CLI override 는 안 먹어 대화형 승인이 유일 경로 — 안내가 눈에 띄어야(loud) 한다.
+    #     死·D5). 안내가 눈에 띄어야(loud) 한다.
     assert "trust" in import_out and "/hooks" in import_out, (
         f"codex import 출력에 loud trust 2단계 안내 부재 (D5·_print_codex_trust_guidance):\n"
         f"--- import 출력(tail) ---\n{import_out[-800:]}")

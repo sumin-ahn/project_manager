@@ -347,8 +347,8 @@ def test_add_harness_applies_ctx_values(pm_import, tmp_path, capsys):
     assert "model_context_window" not in document
     out = capsys.readouterr().out
     assert ".codex/config.toml model_auto_compact_token_limit 180000 → 170000" in out
-    # 이미 있던 claude 설정 파일도 같은 conf 로 맞춰진다(반영은 있는 하네스 전부다).
-    settings = json.loads((dest / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    # 이미 있던 claude 설정(사용 한도는 PC 전용 파일)도 같은 conf 로 맞춰진다(반영은 있는 하네스 전부다).
+    settings = json.loads((dest / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     assert settings["autoCompactWindow"] == 170000
 
 
@@ -402,6 +402,25 @@ def test_add_harness_codex_onto_opencode_host_agents_md_git_safe_skip(pm_import,
     assert any(r.startswith(".agents/skills/") for r in rels), rels
 
 
+def test_add_harness_render_failure_stops_with_one_line(pm_import, tmp_path, capsys):
+    """허용 밖 추론 값으로 카드 렌더가 멈춘 하네스 추가는 traceback 대신 `[중단]` 한 줄과 rc 1 로 끝난다."""
+    dest = _build_live_instance(pm_import, tmp_path / "render_stop", "claude")
+    _set_conf_upstream(dest, str(REPO))
+    conf = dest / ".project_manager" / "local.conf"
+    conf.write_text(conf.read_text(encoding="utf-8") + "delegate.architect.reasoning=bogus\n", encoding="utf-8")
+    capsys.readouterr()
+
+    rc = add_harness.add_harness_cli(ENGINE_HOME, dest, "codex", dry_run=False)
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    stop = [line for line in err.splitlines() if line.startswith("[중단] 하네스 추가를 마치지 못했습니다: ")]
+    assert len(stop) == 1, err
+    assert "`delegate.architect.reasoning=bogus`" in stop[0]
+    assert stop[0].endswith("고친 뒤 같은 명령을 다시 실행하십시오."), stop[0]
+    assert "Traceback" not in err
+
+
 def test_add_harness_codex_apply_prints_trust_guidance(pm_import, tmp_path, capsys):
     """codex add-harness 실적용 완료 출력에 loud 2단계 trust 안내(D5) + 실제 laydown sanity."""
     dest = _build_live_instance(pm_import, tmp_path / "cl_host_apply", "claude")
@@ -410,7 +429,7 @@ def test_add_harness_codex_apply_prints_trust_guidance(pm_import, tmp_path, caps
     out = capsys.readouterr().out
     assert "2단계 trust 승인" in out              # loud 헤더(copy 로그 `.../hooks/` 경로와 충돌 회피)
     assert "hook trust" in out
-    assert "trust_level" in out
+    assert "trust_level" not in out and "안 먹는다" not in out   # `-c` 신뢰 지정이 안 먹는다는 틀린 문장 없음
     # 실제로 laydown 됐는지 sanity.
     assert (dest / "AGENTS.md").is_file()
     assert (dest / ".codex" / "agents").is_dir()

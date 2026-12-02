@@ -42,9 +42,10 @@ LAUNCHER = "pm-manager.sh"
 # 관리자의 rc 3(설치하면 풀리는 부족) 모양 — 두 OS 가짜가 같은 두 줄을 낸다.
 MISSING_LINES = ("[중단] 창을 열 웹뷰가 없다 (PyGObject, WebKitGTK 4.1). 이 배포판에서는 다음 한 줄로 설치한다:",
                  "  sudo apt install -y python3-gi gir1.2-webkit2-4.1")
-# Windows 가짜가 띄울 때마다 한 줄(JSON: pid, 주소 줄을 찍은 시각)을 더하는 기록과, 생기면 스스로 끝나는 파일.
-WINDOWS_STARTED = "fake-manager-started.jsonl"
-WINDOWS_ENDED = "fake-manager-ended.jsonl"
+# Windows 가짜가 띄울 때·끝날 때 자기 기록 파일(`<pid>-<time_ns>.json`) 하나를 만드는 두 폴더와, 생기면 스스로
+# 끝나는 파일. 프로세스마다 파일을 따로 만든다 — 공유 파일 덧붙이기는 Windows 에서 프로세스 사이 원자가 아니다.
+WINDOWS_STARTED = "fake-manager-started"
+WINDOWS_ENDED = "fake-manager-ended"
 WINDOWS_STOP = "fake-manager-stop"
 # 멈춤 파일을 만든 뒤 Windows 가짜가 모두 끝나기를 기다리는 상한.
 STOP_WAIT_SECONDS = 10
@@ -227,12 +228,15 @@ def wait(seconds):
     while time.monotonic() < end and not os.path.exists(os.path.join(here, {stop!r})):
         time.sleep(0.1)
 mode, lines = {mode!r}, {lines!r}
+def record(folder, entry):
+    os.makedirs(os.path.join(here, folder), exist_ok=True)
+    name = str(os.getpid()) + "-" + str(time.time_ns()) + ".json"
+    with open(os.path.join(here, folder, name), "x", encoding="utf-8") as out:
+        out.write(json.dumps(entry))
 if mode in ("ready", "silent"):
-    with open(os.path.join(here, {started!r}), "a", encoding="utf-8") as out:
-        out.write(json.dumps({{"pid": os.getpid(), "printed": time.time()}}) + "\\n")
+    record({started!r}, {{"pid": os.getpid(), "printed": time.time()}})
 def ended():
-    with open(os.path.join(here, {ended!r}), "a", encoding="utf-8") as out:
-        out.write(json.dumps({{"pid": os.getpid(), "ended": time.time()}}) + "\\n")
+    record({ended!r}, {{"pid": os.getpid(), "ended": time.time()}})
 if mode == "ready":
     say({ready!r})
     wait({seconds})
@@ -252,8 +256,8 @@ elif mode == "silent":
 def windows_manager(mode: str, ready_prefix: str, seconds: float = FAKE_MANAGER_SECONDS) -> bytes:
     """Windows 가짜 관리자 실행 파일의 바이트 — mode: ready(기록·주소 줄 뒤 서 있음), rc3, early0, silent.
 
-    ready·silent 는 띄워질 때 기록(`WINDOWS_STARTED`)에 한 줄을 더하고 `seconds` 동안 서 있다가 끝난다. 그 전에 같은
-    폴더에 `WINDOWS_STOP` 이 생기면 곧 끝난다. 끝날 때 끝 기록(`WINDOWS_ENDED`)에 한 줄을 더한다.
+    ready·silent 는 띄워질 때 기록 폴더(`WINDOWS_STARTED`)에 자기 파일 하나를 만들고 `seconds` 동안 서 있다가 끝난다.
+    그 전에 같은 폴더에 `WINDOWS_STOP` 이 생기면 곧 끝난다. 끝날 때 끝 기록 폴더(`WINDOWS_ENDED`)에 자기 파일을 만든다.
     """
     script = WINDOWS_SCRIPT.format(mode=mode, lines=MISSING_LINES, stop=WINDOWS_STOP, started=WINDOWS_STARTED,
                                    ended=WINDOWS_ENDED, ready=f"{ready_prefix}{FAKE_ADDRESS}", seconds=seconds)
@@ -266,12 +270,17 @@ def windows_manager(mode: str, ready_prefix: str, seconds: float = FAKE_MANAGER_
     return launcher + f'#!"{sys.executable}"\n'.encode("utf-8") + archive.getvalue()
 
 
-def windows_starts(folder: Path) -> list[dict]:
-    """그 폴더의 Windows 가짜가 띄워질 때마다 남긴 기록(pid, 주소 줄을 찍은 시각) — 없으면 빈 목록."""
-    record = folder / WINDOWS_STARTED
-    if not record.is_file():
+def _windows_records(folder: Path, key: str) -> list[dict]:
+    """기록 폴더의 파일마다 한 기록 — `key` 시각 순. 폴더가 없으면 빈 목록."""
+    if not folder.is_dir():
         return []
-    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    entries = [json.loads(path.read_text(encoding="utf-8")) for path in folder.glob("*.json")]
+    return sorted(entries, key=lambda entry: entry[key])
+
+
+def windows_starts(folder: Path) -> list[dict]:
+    """그 폴더의 Windows 가짜가 띄워질 때마다 남긴 기록(pid, 주소 줄을 찍은 시각) — 찍은 시각 순, 없으면 빈 목록."""
+    return _windows_records(folder / WINDOWS_STARTED, "printed")
 
 
 def alive(pid: int) -> bool:
@@ -300,11 +309,8 @@ def alive(pid: int) -> bool:
 
 
 def windows_ends(folder: Path) -> list[dict]:
-    """그 폴더의 Windows 가짜가 끝날 때마다 남긴 기록(pid, 끝난 시각) — 없으면 빈 목록."""
-    record = folder / WINDOWS_ENDED
-    if not record.is_file():
-        return []
-    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    """그 폴더의 Windows 가짜가 끝날 때마다 남긴 기록(pid, 끝난 시각) — 끝난 시각 순, 없으면 빈 목록."""
+    return _windows_records(folder / WINDOWS_ENDED, "ended")
 
 
 def stop_windows_managers(folder: Path) -> None:

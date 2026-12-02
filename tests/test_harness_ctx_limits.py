@@ -67,6 +67,16 @@ TEMPLATE_FILES = {
                  ".opencode/opencode.jsonc"),
 }
 GLM = ("provider", "ollama", "models", SHIPPED_MODEL_ID, "limit")
+# PC 마다 다른 값(사용 한도에서 나온 값)을 쓰는 PC 전용 파일 — git 이 추적하지 않는다.
+LOCAL_FILES = {"claude": ".claude/settings.local.json", "opencode": ".opencode/opencode.json"}
+
+
+def _old_generation_claude_settings() -> str:
+    """옛 판 설치의 추적 설정 파일 — PC 값 `autoCompactWindow` 가 추적 파일에 있던 꼴."""
+    shipped = TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8")
+    anchor = '  "autoCompactEnabled": true,\n'
+    assert shipped.count(anchor) == 1
+    return shipped.replace(anchor, anchor + '  "autoCompactWindow": 180000,\n', 1)
 
 
 def _load(name: str):
@@ -213,6 +223,49 @@ def test_validate_harness_specific_limits():
 # ── AT-003 목표값 ────────────────────────────────────────────────────────────
 
 
+def _old_generation_opencode_config() -> str:
+    """옛 판 설치의 추적 opencode 설정 — PC 값 `compaction.reserved`·모델 `limit.input` 이 추적 파일에 있던 꼴."""
+    shipped = TEMPLATE_FILES["opencode"][0].read_text(encoding="utf-8")
+    provider, context = '  "provider": {\n', '            "context": 200000,\n'
+    assert shipped.count(provider) == 1 and shipped.count(context) == 1
+    return (shipped.replace(provider, '  "compaction": {\n    "reserved": 20000\n  },\n' + provider, 1)
+            .replace(context, context + '            "input": 200000,\n', 1))
+
+
+def test_apply_moves_pc_usage_limits_out_of_tracked_settings(tmp_path):
+    """옛 판 설치의 반영은 PC 값(Claude `autoCompactWindow`, opencode `compaction.reserved`·`limit.input`)을 PC 전용
+    파일에 쓰고 추적 파일에서 지운다. PC 마다 같은 값(`idleCompaction`)과 모델 `context`·`output` 은 추적 파일에
+    남는다. 두 파일에 같은 키가 이미 있어도 추적 파일 쪽만 지우고 PC 전용 파일 값을 고친다."""
+    root = _project(tmp_path, conf="ctx.compact_at_pct=85\n", texts={
+        ".claude/settings.json": _old_generation_claude_settings(),
+        ".opencode/opencode.jsonc": _old_generation_opencode_config()})
+    (root / LOCAL_FILES["claude"]).write_text('{\n  "autoCompactWindow": 150000\n}\n', encoding="utf-8")
+    config_dir = _global_dir(tmp_path)
+
+    lines = _apply(root, config_dir)
+
+    assert lines == (
+        ".claude/settings.json autoCompactWindow 180000 → (지움)",
+        ".codex/config.toml model_auto_compact_token_limit 180000 → 170000",
+        f'.opencode/opencode.jsonc provider.ollama.models."{SHIPPED_MODEL_ID}".limit.input 200000 → (지움)',
+        ".opencode/opencode.jsonc compaction.reserved 20000 → (지움)",
+        ".claude/settings.local.json autoCompactWindow 150000 → 170000",
+        f'.opencode/opencode.json provider.ollama.models."{SHIPPED_MODEL_ID}".limit.input (없음) → 200000',
+        ".opencode/opencode.json compaction.reserved (없음) → 30000")
+    claude = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert "autoCompactWindow" not in claude and claude["idleCompaction"] is False
+    assert (root / ".claude" / "settings.json").read_text(encoding="utf-8") == (
+        TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8"))
+    opencode = _jsonc(root / ".opencode" / "opencode.jsonc")
+    assert opencode["compaction"] == {}
+    assert opencode["provider"]["ollama"]["models"][SHIPPED_MODEL_ID]["limit"] == {"context": 200000, "output": 32768}
+    assert json.loads((root / LOCAL_FILES["claude"]).read_text(encoding="utf-8")) == {"autoCompactWindow": 170000}
+    assert _jsonc(root / LOCAL_FILES["opencode"]) == {
+        "provider": {"ollama": {"models": {SHIPPED_MODEL_ID: {"limit": {"input": 200000}}}}},
+        "compaction": {"reserved": 30000}}
+    assert _apply(root, config_dir) == ()
+
+
 def test_targets_floor_and_reserved():
     """설정값은 도구 기록 항목(E·P·모델 행)에서 나온다 — Claude 창 = P + d, opencode reserved = E − P."""
     def entries(effective):
@@ -227,46 +280,54 @@ def test_targets_floor_and_reserved():
                          "C": 400000, "basis": {"context": 1000000, "output": 32000, "source": "fixture"}}]}}
     targets = harness_ctx.harness_ctx_targets(entries(200000))
 
-    assert targets[".claude/settings.json"] == {("autoCompactWindow",): 213000, ("idleCompaction",): False}
+    # PC 값은 PC 전용 파일 쪽, PC 마다 같은 값(idleCompaction)과 Codex 는 추적 파일 쪽이다.
+    assert targets[".claude/settings.json"] == {("idleCompaction",): False}
+    assert targets[".claude/settings.local.json"] == {("autoCompactWindow",): 213000}
     assert targets[".codex/config.toml"] == {
         ("model_auto_compact_token_limit",): 180000}
-    assert targets[".opencode/opencode.jsonc"] == {(*GLM, "input"): 200000, ("compaction", "reserved"): 20000}
+    assert targets[".opencode/opencode.jsonc"] == {}
+    assert targets[".opencode/opencode.json"] == {(*GLM, "input"): 200000, ("compaction", "reserved"): 20000}
+    assert harness_ctx.harness_ctx_removals(targets) == {
+        ".claude/settings.json": (("autoCompactWindow",),),
+        ".opencode/opencode.jsonc": ((*GLM, "input"), ("compaction", "reserved"))}
 
     odd = harness_ctx.harness_ctx_targets(entries(333333))
-    assert odd[".claude/settings.json"][("autoCompactWindow",)] == 299999 + 33000   # 내림(반올림 300000 아님)
+    assert odd[".claude/settings.local.json"][("autoCompactWindow",)] == 299999 + 33000   # 내림(반올림 300000 아님)
     assert odd[".codex/config.toml"][("model_auto_compact_token_limit",)] == 299999
-    assert odd[".opencode/opencode.jsonc"][("compaction", "reserved")] == 33334
+    assert odd[".opencode/opencode.json"][("compaction", "reserved")] == 33334
 
 
 # ── AT-004 · AT-005 · AT-006 파일 형식별 반영 ─────────────────────────────────
 
 
 def test_apply_claude_settings_keeps_other_bytes(tmp_path):
-    """재직렬화하지 않는다 — 4칸 들여쓰기 파일에 키를 넣어도 나머지 바이트는 그대로다."""
-    shipped = json.loads(TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8"))
-    shipped.pop("autoCompactWindow")
-    four_space = json.dumps(shipped, ensure_ascii=False, indent=4) + "\n"
-    root = _project(tmp_path, harnesses=("claude",),
-                    texts={".claude/settings.json": four_space})
+    """재직렬화하지 않는다 — PC 전용 파일의 사용자 키·4칸 들여쓰기는 그대로이고 관리 키만 넣는다. 추적 설정
+    파일은 쓰지 않는다."""
+    four_space = json.dumps({"permissions": {"allow": ["Bash(make *)"]}}, indent=4) + "\n"
+    root = _project(tmp_path, harnesses=("claude",))
+    local = root / LOCAL_FILES["claude"]
+    local.write_text(four_space, encoding="utf-8")
+    tracked = root / ".claude" / "settings.json"
+    tracked_before = tracked.read_bytes()
     config_dir = _global_dir(tmp_path)
-    path = root / ".claude" / "settings.json"
 
     assert _apply(root, config_dir) == (
-        ".claude/settings.json autoCompactWindow (없음) → 180000",)
-    after = path.read_text(encoding="utf-8")
+        ".claude/settings.local.json autoCompactWindow (없음) → 180000",)
+    after = local.read_text(encoding="utf-8")
     inserted = ',\n    "autoCompactWindow": 180000'
     assert after.count(inserted) == 1
     assert after.replace(inserted, "", 1) == four_space, "관리 키 밖 바이트가 바뀌었다"
     assert json.loads(after)["autoCompactWindow"] == 180000
+    assert tracked.read_bytes() == tracked_before
     assert _apply(root, config_dir) == (), "두 번째 반영이 또 바꿨다(멱등 아님)"
 
-    # 값만 다른 기존 키 — 값 자리만 바뀐다(출하 템플릿 그대로의 2칸 파일).
-    shipped_text = TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8")
+    # 값만 다른 기존 키 — 값 자리만 바뀐다.
     root2 = _project(tmp_path / "second", harnesses=("claude",), conf="ctx.compact_at_pct=85\n")
+    local2 = root2 / LOCAL_FILES["claude"]
+    local2.write_text('{\n  "autoCompactWindow": 180000\n}\n', encoding="utf-8")
     assert _apply(root2, config_dir) == (
-        ".claude/settings.json autoCompactWindow 180000 → 170000",)
-    assert (root2 / ".claude" / "settings.json").read_text(encoding="utf-8") == shipped_text.replace(
-        '"autoCompactWindow": 180000', '"autoCompactWindow": 170000', 1)
+        ".claude/settings.local.json autoCompactWindow 180000 → 170000",)
+    assert local2.read_text(encoding="utf-8") == '{\n  "autoCompactWindow": 170000\n}\n'
     assert _apply(root2, config_dir) == ()
 
 
@@ -380,22 +441,21 @@ def test_apply_opencode_writes_input_for_every_config_model(tmp_path):
     global_before = {name: _sha(config_dir / name) for name in ("opencode.jsonc", "opencode.json")}
     root = _project(tmp_path, harnesses=("opencode",))
     path = root / ".opencode" / "opencode.jsonc"
-    before = path.read_text(encoding="utf-8")
+    before = path.read_bytes()
 
     lines = _apply(root, config_dir)
 
-    after = path.read_text(encoding="utf-8")
-    assert _only_insertions(before, after), "주석·다른 멤버 바이트를 지우거나 바꿨다"
-    document = _jsonc(path)
+    assert path.read_bytes() == before, "추적 설정 파일을 썼다"
+    document = _jsonc(root / LOCAL_FILES["opencode"])
     ollama = document["provider"]["ollama"]["models"]
-    assert ollama[SHIPPED_MODEL_ID]["limit"] == {"context": 200000, "input": 200000, "output": 32768}
+    assert ollama[SHIPPED_MODEL_ID]["limit"] == {"input": 200000}
     assert ollama["qwen3.8:27b-unc"]["limit"] == {"input": 200000}
     openrouter = document["provider"]["openrouter"]["models"]
     assert openrouter["anthropic/claude-x"]["limit"] == {"input": 200000}
     assert set(openrouter) == {"anthropic/claude-x"}, "모델 id 를 슬래시에서 갈랐다"
     assert document["compaction"]["reserved"] == 20000
-    assert '.opencode/opencode.jsonc provider.ollama.models."qwen3.8:27b-unc".limit.input (없음) → 200000' in lines
-    assert ".opencode/opencode.jsonc provider.openrouter.models.anthropic/claude-x.limit.input (없음) → 200000" in lines
+    assert '.opencode/opencode.json provider.ollama.models."qwen3.8:27b-unc".limit.input (없음) → 200000' in lines
+    assert ".opencode/opencode.json provider.openrouter.models.anthropic/claude-x.limit.input (없음) → 200000" in lines
     assert not [line for line in lines if ".limit.context" in line or ".limit.output" in line], lines
     assert {name: _sha(config_dir / name) for name in global_before} == global_before, (
         "opencode 전역 설정을 썼다")
@@ -451,22 +511,30 @@ def test_opencode_global_dir_resolution_and_isolation(tmp_path, monkeypatch,
 
 
 def test_shipped_defaults_and_resolved_native_fixed_point(tmp_path):
+    """출하 기본값의 반영은 추적 설정 파일을 바꾸지 않고, PC 값은 PC 전용 파일에만 생긴다. 다시 반영하면 그대로다."""
     root = _project(tmp_path)
     config_dir = _global_dir(tmp_path)
     before = {relpath: (root / relpath).read_bytes() for _template, relpath in TEMPLATE_FILES.values()}
 
-    assert _apply(root, config_dir, write=False) == ()
+    assert _apply(root, config_dir, write=False) == (
+        ".claude/settings.local.json autoCompactWindow (없음) → 180000",
+        f'.opencode/opencode.json provider.ollama.models."{SHIPPED_MODEL_ID}".limit.input (없음) → 200000',
+        ".opencode/opencode.json compaction.reserved (없음) → 20000")
+    assert _apply(root, config_dir)
     assert _apply(root, config_dir) == ()
     assert {relpath: (root / relpath).read_bytes() for relpath in before} == before
+    assert json.loads((root / LOCAL_FILES["claude"]).read_text(encoding="utf-8")) == {"autoCompactWindow": 180000}
+    assert _jsonc(root / LOCAL_FILES["opencode"]) == {
+        "compaction": {"reserved": 20000},
+        "provider": {"ollama": {"models": {SHIPPED_MODEL_ID: {"limit": {"input": 200000}}}}}}
 
     document = _jsonc(TEMPLATE_FILES["opencode"][0])
     assert document["provider"]["ollama"]["models"][SHIPPED_MODEL_ID]["limit"] == {
-        "context": 200000, "input": 200000, "output": 32768}
-    assert document["compaction"] == {"reserved": 20000}
+        "context": 200000, "output": 32768}
+    assert "compaction" not in document
     assert tomllib.loads(TEMPLATE_FILES["codex"][0].read_text(encoding="utf-8"))[
         "model_auto_compact_token_limit"] == 180000
-    assert json.loads(TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8"))[
-        "autoCompactWindow"] == 180000
+    assert "autoCompactWindow" not in json.loads(TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8"))
     assert json.loads(TEMPLATE_FILES["claude"][0].read_text(encoding="utf-8"))["idleCompaction"] is False
 
 
@@ -555,19 +623,24 @@ def test_report_skips_managed_keys_and_record_follows_apply(tmp_path):
         if row.name == "provider"]
     assert [row.verdict for row in provider_rows] == ["differs"]
 
-    # 기록이 증언하던 파일 — 반영 뒤 sha256 만 새 내용 해시, template_rev·recorded_at 은 그대로.
-    root = _project(tmp_path, harnesses=("claude",), conf="ctx.compact_at_pct=85\n")
+    # 기록이 증언하던 옛 판 파일 — 반영이 PC 값을 지운 뒤 sha256 만 새 내용 해시, template_rev·recorded_at 은
+    # 그대로. 지운 뒤의 파일은 출하본과 같다.
+    old_generation = {".claude/settings.json": _old_generation_claude_settings()}
+    root = _project(tmp_path, harnesses=("claude",), conf="ctx.compact_at_pct=85\n", texts=old_generation)
     settings = root / ".claude" / "settings.json"
     records = _records(root, ".claude/settings.json", adapter_baseline.content_sha256(settings))
+    before = settings.read_bytes()
     _apply(root, _global_dir(tmp_path))
+    assert settings.read_bytes() != before
     entry = json.loads(records.read_text(encoding="utf-8"))["files"][".claude/settings.json"]
     assert entry == {"sha256": adapter_baseline.content_sha256(settings),
                      "recorded_at": "2026-09-01T00:00:00+09:00", "template_rev": "rev-at-install"}
     judged = adapter_report.judge_adapter_configs(root, REPO, harnesses=["claude"])
-    assert [(item.relpath, item.status) for item in judged] == [(".claude/settings.json", "unedited")]
+    assert [(item.relpath, item.status) for item in judged] == [(".claude/settings.json", "in-sync")]
 
     # 편집된 파일 — 기록 항목을 건드리지 않는다.
-    edited_root = _project(tmp_path / "edited", harnesses=("claude",), conf="ctx.compact_at_pct=85\n")
+    edited_root = _project(tmp_path / "edited", harnesses=("claude",), conf="ctx.compact_at_pct=85\n",
+                           texts=old_generation)
     edited_records = _records(edited_root, ".claude/settings.json", "0" * 64)
     record_before = edited_records.read_bytes()
     _apply(edited_root, _global_dir(tmp_path))
@@ -577,10 +650,11 @@ def test_report_skips_managed_keys_and_record_follows_apply(tmp_path):
 def test_partial_write_failure_keeps_record_for_written_files(tmp_path, monkeypatch):
     """한 파일을 교체하지 못해도 이미 교체한 파일의 기록은 남긴다 (T-0923 리뷰 F-002).
 
-    기록이 무편집을 증언하던 settings.json 은 교체 뒤에도 무편집으로 판정되고(편집됨이면 세트 수용에서
-    빠진다), 예외 문구는 교체한 파일과 못 한 파일을 나눠 적는다. 못 쓴 config.toml 과 그 기록 항목은
-    그대로이고, 쓰기가 되살아난 다음 반영이 남은 파일만 바꾼다."""
-    root = _project(tmp_path, harnesses=("claude", "codex"), conf="ctx.compact_at_pct=85\n")
+    기록이 무편집을 증언하던 옛 판 settings.json 은 PC 값을 지운 교체 뒤에도 편집됨으로 판정되지 않고(편집됨이면
+    세트 수용에서 빠진다), 예외 문구는 교체한 파일과 못 한 파일을 나눠 적는다. 못 쓴 config.toml 과 그 기록
+    항목은 그대로이고, 쓰기가 되살아난 다음 반영이 남은 파일만 바꾼다."""
+    root = _project(tmp_path, harnesses=("claude", "codex"), conf="ctx.compact_at_pct=85\n",
+                    texts={".claude/settings.json": _old_generation_claude_settings()})
     settings, config = root / ".claude" / "settings.json", root / ".codex" / "config.toml"
     records = root / ".project_manager" / "adapter_baseline.json"
     recorded = {"recorded_at": "2026-09-01T00:00:00+09:00", "template_rev": "rev-at-install"}
@@ -600,23 +674,24 @@ def test_partial_write_failure_keeps_record_for_written_files(tmp_path, monkeypa
     with pytest.raises(harness_ctx.HarnessCtxError) as caught:
         _apply(root, _global_dir(tmp_path))
     message = str(caught.value)
-    assert message.startswith("사용 한도·압축 비율을 .claude/settings.json 에 반영한 뒤 멈췄습니다"), message
+    assert message.startswith(
+        "사용 한도·압축 비율을 .claude/settings.json, .claude/settings.local.json 에 반영한 뒤 멈췄습니다"), message
     assert ".codex/config.toml 를 쓰지 못했습니다" in message and "반영하지 않았습니다" not in message
 
-    assert json.loads(settings.read_text(encoding="utf-8"))["autoCompactWindow"] == 170000
+    assert json.loads((root / LOCAL_FILES["claude"]).read_text(encoding="utf-8"))["autoCompactWindow"] == 170000
     entries = json.loads(records.read_text(encoding="utf-8"))["files"]
     assert entries[".claude/settings.json"] == {"sha256": adapter_baseline.content_sha256(settings), **recorded}
     assert config.read_bytes() == config_before and entries[".codex/config.toml"] == config_entry
     judged = {item.relpath: item.status
               for item in adapter_report.judge_adapter_configs(root, REPO, harnesses=["claude", "codex"])}
-    assert judged[".claude/settings.json"] == "unedited", judged
+    assert judged[".claude/settings.json"] == "in-sync", judged      # PC 값을 지우면 출하본과 같다
 
     monkeypatch.setattr(adapter_baseline, "_atomic_write_dest_bytes", replace)
     assert _apply(root, _global_dir(tmp_path)) == (
         ".codex/config.toml model_auto_compact_token_limit 180000 → 170000",)
     judged = {item.relpath: item.status
               for item in adapter_report.judge_adapter_configs(root, REPO, harnesses=["claude", "codex"])}
-    assert (judged[".claude/settings.json"], judged[".codex/config.toml"]) == ("unedited", "unedited")
+    assert (judged[".claude/settings.json"], judged[".codex/config.toml"]) == ("in-sync", "unedited")
 
 
 # ── AT-023 opencode 전역 읽기 실패 ───────────────────────────────────────────
@@ -627,7 +702,7 @@ def test_opencode_global_read_errors_stop_apply(tmp_path):
     opencode 2.x 가 읽지 않는 `config.json` 은 엔진도 읽지 않는다(풀 수 없는 내용이어도 반영이 끝난다)."""
     root = _project(tmp_path / "config-json", harnesses=("opencode",))
     _apply(root, _global_dir(tmp_path / "legacy", {"config.json": '{"provider": {"ollama": '}))
-    assert _jsonc(root / ".opencode" / "opencode.jsonc")["compaction"] == {"reserved": 20000}
+    assert _jsonc(root / LOCAL_FILES["opencode"])["compaction"] == {"reserved": 20000}
 
     for folder, name in (("broken-json", "opencode.json"), ("broken-jsonc", "opencode.jsonc")):
         broken_dir = _global_dir(tmp_path / folder, {name: '{"provider": {"ollama": '})
@@ -652,7 +727,7 @@ def test_object_slots_are_checked_only_in_opencode_documents(tmp_path):
     root = _project(tmp_path / "claude", harnesses=("claude",), conf="ctx.compact_at_pct=85\n",
                     texts={".claude/settings.json": claude_text})
     _apply(root, _global_dir(tmp_path))
-    assert _jsonc(root / ".claude" / "settings.json")["autoCompactWindow"] == 170000
+    assert _jsonc(root / LOCAL_FILES["claude"])["autoCompactWindow"] == 170000
 
     broken_dir = _global_dir(tmp_path / "non-object", {"opencode.json": '{"provider": "x"}'})
     root = _project(tmp_path / "opencode", harnesses=("opencode",))
@@ -742,6 +817,7 @@ def _t0943_applied(local_conf, tmp_path, monkeypatch):
 
 def _t0943_watched(root: Path) -> dict:
     paths = [root / relpath for _template, relpath in TEMPLATE_FILES.values()]
+    paths += [root / relpath for relpath in LOCAL_FILES.values()]
     paths += [root / ".project_manager" / "local.conf", root / ".project_manager" / ".local" / "ctx-budget.json"]
     return {path: path.read_bytes() if path.exists() else None for path in paths}
 
@@ -770,13 +846,12 @@ def test_t0943_record_three_tools_fields_and_values(local_conf, tmp_path, monkey
         "compaction.reserved": 12000, f'provider.ollama.models."{SHIPPED_MODEL_ID}".limit.input': 200000}
     assert not [field for field in T0943_RETIRED_FIELDS if field in text]
 
-    assert json.loads((root / ".claude/settings.json").read_text(encoding="utf-8"))["autoCompactWindow"] == 597000
+    assert json.loads((root / LOCAL_FILES["claude"]).read_text(encoding="utf-8"))["autoCompactWindow"] == 597000
     assert tomllib.loads((root / ".codex/config.toml").read_text(encoding="utf-8"))[
         "model_auto_compact_token_limit"] == 535800
-    opencode = _jsonc(root / ".opencode/opencode.jsonc")
+    opencode = _jsonc(root / LOCAL_FILES["opencode"])
     assert opencode["compaction"]["reserved"] == 12000
-    assert opencode["provider"]["ollama"]["models"][SHIPPED_MODEL_ID]["limit"] == {
-        "context": 200000, "input": 200000, "output": 32768}
+    assert opencode["provider"]["ollama"]["models"][SHIPPED_MODEL_ID]["limit"] == {"input": 200000}
     assert _apply(root, _global_dir(tmp_path)) == ()
     # 같은 값의 재적용은 기록도 다시 쓰지 않는다(적용 시각만 바뀌는 재기록 없음).
     assert (root / local_conf.CTX_BUDGET_RELPATH).read_text(encoding="utf-8") == text
@@ -927,7 +1002,7 @@ def test_t0943_claude_default_window_and_confirm_query(local_conf, tmp_path, mon
     monkeypatch.setattr(harness_ctx, "_ctx_native_protocol", _t0943_claude_protocol(calls))
     root = _project(tmp_path, harnesses=("claude",), conf=T0943_CONF)
     assert _apply(root, _global_dir(tmp_path)) == (
-        ".claude/settings.json autoCompactWindow 180000 → 597000",)
+        ".claude/settings.local.json autoCompactWindow (없음) → 597000",)
     assert calls == ["auto", "597000"]
     entry = json.loads((root / local_conf.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))["harnesses"]["claude"]
     assert entry["models"] == [T0943_CLAUDE_ROW]
@@ -1075,7 +1150,7 @@ def test_t0943_opencode_target_minimum_and_output_cap(local_conf, tmp_path, monk
         "openrouter/anthropic/claude-x": 272000, "openrouter/z-ai/glm-x": 300000 - 64000,
         "opencode/big-pickle": 1000000 - 256000}
     assert entry["C"] == 262144 - 32000 and (entry["E"], entry["P"]) == (200000, 188000)
-    document = _jsonc(path=root / ".opencode/opencode.jsonc")
+    document = _jsonc(path=root / LOCAL_FILES["opencode"])
     assert document["compaction"]["reserved"] == 12000
     limits = [model["limit"] for provider in document["provider"].values() for model in provider["models"].values()]
     assert len(limits) == 5 and all(limit["input"] == 200000 for limit in limits)
@@ -1104,7 +1179,7 @@ def test_t0943_opencode_target_minimum_and_output_cap(local_conf, tmp_path, monk
 
 T0955_EXCLUDED = "opencode 사용 한도 대상에서 뺀 모델(opencode 모델 목록에 없음)"
 T0955_NOT_APPLIED = "opencode 사용 한도를 반영하지 않았습니다 (쓸 수 있는 모델 없음)"
-T0955_SHIPPED_LIMIT = {"context": 200000, "input": 200000, "output": 32768}
+T0955_SHIPPED_LIMIT = {"context": 200000, "output": 32768}
 
 
 def _t0955_record(root: Path, local_conf) -> dict:
@@ -1201,7 +1276,7 @@ def _t0955_install(tmp_path: Path, path: str):
 @_needs_posix_fake
 def test_t0955_opencode_install_with_unlisted_shipped_model(local_conf, tmp_path):
     """AT-004 — 출하 모델이 목록에 없는 opencode 에서 실제 `pm_import --new --harness opencode` 자식 프로세스가
-    rc 0 으로 끝난다. 템플릿 `limit`·`compaction.reserved` 가 그대로이고 기록에 opencode 가 없으며 표준오류가 그
+    rc 0 으로 끝난다. 템플릿 `limit` 가 그대로이고 PC 전용 파일·기록에 opencode 가 없으며 표준오류가 그
     모델을 알린다."""
     fakebin = install_fake_opencode(tmp_path / "fakebin", listing_for(
         {"opencode/big-pickle": ()}, {"opencode/big-pickle": {"context": 200000, "output": 32000}}))
@@ -1209,7 +1284,8 @@ def test_t0955_opencode_install_with_unlisted_shipped_model(local_conf, tmp_path
     assert completed.returncode == 0, output
     document = _jsonc(path=dest / ".opencode/opencode.jsonc")
     assert document["provider"]["ollama"]["models"][SHIPPED_MODEL_ID]["limit"] == T0955_SHIPPED_LIMIT
-    assert document["compaction"]["reserved"] == 20000
+    assert "compaction" not in document
+    assert not (dest / LOCAL_FILES["opencode"]).exists()
     assert "opencode" not in _t0955_record(dest, local_conf)["harnesses"]
     assert f"{T0955_EXCLUDED}: {SHIPPED_MODEL}" in completed.stderr, output
 
@@ -1268,11 +1344,11 @@ def _t0949_status(root: Path, values) -> dict:
 
 
 @pytest.mark.parametrize("harness, relpath, old, new, path, file_value, record_value", [
-    ("claude", ".claude/settings.json", '"autoCompactWindow": 597000', '"autoCompactWindow": 600000',
+    ("claude", ".claude/settings.local.json", '"autoCompactWindow": 597000', '"autoCompactWindow": 600000',
      "autoCompactWindow", 600000, 597000),
     ("codex", ".codex/config.toml", "model_auto_compact_token_limit = 535800",
      "model_auto_compact_token_limit = 600000", "model_auto_compact_token_limit", 600000, 535800),
-    ("opencode", ".opencode/opencode.jsonc", '"input": 200000', '"input": 210000',
+    ("opencode", ".opencode/opencode.json", '"input": 200000', '"input": 210000',
      T0949_GLM_INPUT, 210000, 200000),
 ])
 def test_t0949_settings_mismatch_each_tool(local_conf, tmp_path, monkeypatch, harness, relpath, old, new,
@@ -1301,7 +1377,7 @@ def test_t0949_absent_bool_and_unreadable(local_conf, tmp_path, monkeypatch):
     root, values = _t0943_applied(local_conf, tmp_path, monkeypatch)
     _t0949_no_lookup(monkeypatch)
     _t0949_rewrite(root, ".codex/config.toml", "model_auto_compact_token_limit = 535800\n", "")
-    _t0949_rewrite(root, ".claude/settings.json", '"autoCompactWindow": 597000', '"autoCompactWindow": true')
+    _t0949_rewrite(root, LOCAL_FILES["claude"], '"autoCompactWindow": 597000', '"autoCompactWindow": true')
     status = _t0949_status(root, values)
     assert status["codex"]["settings_mismatch"] == [
         {"path": "model_auto_compact_token_limit", "file": None, "record": 535800}]
@@ -1358,7 +1434,8 @@ def test_t0952_apply_manages_idle_compaction_false(local_conf, tmp_path):
     config_dir = _global_dir(tmp_path)
     path = root / ".claude" / "settings.json"
 
-    assert _apply(root, config_dir) == (".claude/settings.json idleCompaction (없음) → false",)
+    assert _apply(root, config_dir) == (".claude/settings.json idleCompaction (없음) → false",
+                                        ".claude/settings.local.json autoCompactWindow (없음) → 180000")
     after = path.read_text(encoding="utf-8")
     assert _only_insertions(without_idle, after)
     assert after.count('"idleCompaction": false') == 1
@@ -1391,13 +1468,13 @@ def test_t0949_file_state_matrix(local_conf, tmp_path, monkeypatch, case):
     비교하지 않고, 판독 실패는 차이 없음으로 바뀌지 않는다. 기록 오류이면 설정 파일을 읽지 않는다."""
     root, values = _t0943_applied(local_conf, tmp_path, monkeypatch)
     _t0949_no_lookup(monkeypatch)
-    claude, opencode = ".claude/settings.json", ".opencode/opencode.jsonc"
+    claude, opencode = ".claude/settings.json", LOCAL_FILES["opencode"]
     expected_claude: object = []
     if case == "string":
-        _t0949_rewrite(root, claude, '"autoCompactWindow": 597000', '"autoCompactWindow": "597000"')
+        _t0949_rewrite(root, LOCAL_FILES["claude"], '"autoCompactWindow": 597000', '"autoCompactWindow": "597000"')
         expected_claude = [{"path": "autoCompactWindow", "file": "597000", "record": 597000}]
     elif case == "float-equal":
-        _t0949_rewrite(root, claude, '"autoCompactWindow": 597000', '"autoCompactWindow": 597000.0')
+        _t0949_rewrite(root, LOCAL_FILES["claude"], '"autoCompactWindow": 597000', '"autoCompactWindow": 597000.0')
     elif case == "other-key":
         _t0949_set_jsonc(root, claude, ("env", "UNRELATED_KEY"), "1")
     elif case == "unrecorded-model":
@@ -1475,7 +1552,8 @@ def test_apply_writes_the_planned_values_into_the_settings_text_of_that_moment(t
 
     계획 뒤 같은 실행의 앞 단계가 관리 키 밖을 바꿨으면(갱신의 진입 문서 이관이 opencode `instructions` 를 더하는
     것과 같은 경우) 그 내용은 남고 관리 키만 계획 값이 된다."""
-    root = _project(tmp_path, harnesses=("claude",), conf="ctx.compact_at_pct=85\n")
+    root = _project(tmp_path, harnesses=("claude",), conf="ctx.compact_at_pct=85\n",
+                    texts={".claude/settings.json": _old_generation_claude_settings()})
     conf_path = root / ".project_manager" / "local.conf"
     planned = harness_ctx.plan_harness_ctx(root, conf_store.load(conf_path).values, {})
     settings = root / ".claude" / "settings.json"
@@ -1488,9 +1566,11 @@ def test_apply_writes_the_planned_values_into_the_settings_text_of_that_moment(t
 
     after = json.loads(settings.read_text(encoding="utf-8"))
     assert after["env"]["ADDED_AFTER_PLAN"] == "1"
-    assert after["autoCompactWindow"] == 170000
-    assert ".claude/settings.json" in written
-    assert ".claude/settings.json autoCompactWindow 180000 → 170000" in lines
+    assert "autoCompactWindow" not in after
+    assert json.loads((root / LOCAL_FILES["claude"]).read_text(encoding="utf-8"))["autoCompactWindow"] == 170000
+    assert {".claude/settings.json", LOCAL_FILES["claude"]} <= set(written)
+    assert lines == (".claude/settings.json autoCompactWindow 180000 → (지움)",
+                     ".claude/settings.local.json autoCompactWindow (없음) → 170000")
 
 
 def test_update_plan_lookup_failure_lists_moved_keys_without_value_instruction(tmp_path, monkeypatch):
@@ -1525,7 +1605,7 @@ def test_apply_skips_a_planned_harness_whose_settings_file_is_gone(tmp_path):
     with fs.local_conf_write_lock(conf_path):
         written, _lines = harness_ctx.apply_harness_ctx(root, planned)
 
-    assert ".claude/settings.json" in written
+    assert LOCAL_FILES["claude"] in written
     assert ".codex/config.toml" not in written
     assert not codex_config.exists()
     record = json.loads((root / conf_store.CTX_BUDGET_RELPATH).read_text(encoding="utf-8"))

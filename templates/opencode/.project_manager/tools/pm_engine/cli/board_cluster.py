@@ -78,13 +78,14 @@ def _cluster_release_member(home, cluster: str, tid: str) -> Path | None:
         return path
     return cluster_store.dump_cluster(home, fm)
 
-def _cluster_overlap_material(home, members: Sequence[tuple[str, object]], repo: str) -> list[str]:
+def _cluster_overlap_material(home, members: Sequence[tuple[str, object]], repo: str | None) -> list[str]:
     """`cluster new` 판단 재료 — 묶음 **밖** 겹침 + 가용 슬롯 + 묶음 **안** 겹침 1줄.
 
     후보에서 멤버 전부를 뺀다 — 멤버끼리의 겹침은 묶음을 반대할 근거가 아니라 묶음의 근거라
     별도 줄로 표기한다(침묵시키면 재료가 준다). 좌표 정규화·비교 규칙 소유자는 발행 재료와
     같다(`repo_coordinates`·`ticket_rules` · 사본 0). 판정불능(형식 불명)은
     이 기준 전체를 침묵으로 바꾼다 — 차단하지 않되 통과로 위장하지도 않는다(재료 기준 그대로).
+    `repo` 가 None 이면 슬롯 줄을 내지 않는다(`cluster_binding.slot_material_repo`).
     """
     folded: dict[str, tuple[str, ...]] = {}
     for tid, touches in members:
@@ -104,7 +105,7 @@ def _cluster_overlap_material(home, members: Sequence[tuple[str, object]], repo:
         for own_path in own_paths:
             if any((ticket_rules._touch_paths_overlap(own_path, other_path) for other_path in other_folded)):
                 per_path[own_path].add(other_id)
-    lines = cluster_binding._format_publish_overlap_material({path: ids for path, ids in per_path.items() if ids}, cluster_binding._publish_idle_slot_count(home, repo))
+    lines = cluster_binding._format_publish_overlap_material({path: ids for path, ids in per_path.items() if ids}, None if repo is None else cluster_binding._publish_idle_slot_count(home, repo))
     internal: dict[str, list[str]] = {}
     for path in own_paths:
         sharing = sorted((tid for tid, paths in folded.items() if any((ticket_rules._touch_paths_overlap(path, item) for item in paths))))
@@ -216,7 +217,7 @@ def _cmd_cluster_new(home, args: argparse.Namespace) -> int:
         print('  ⚠ board-git 기록 보류: local-only/uncommitted', file=sys.stderr)
     if drafts:
         print(f'  ⚠ draft 멤버 {len(drafts)}건({", ".join(drafts)}) — 묶음 기록은 공유 board 에 있으나 draft 명세는 승격 전까지 공유되지 않는다(다른 클론에서 멤버 부재 advisory). `promote` 로 승격하라.', file=sys.stderr)
-    material = _cluster_overlap_material(home, [(tid, fm.get('touches')) for tid, _path, fm, _body, _owner in resolved], identity.repo or home.root.name)
+    material = _cluster_overlap_material(home, [(tid, fm.get('touches')) for tid, _path, fm, _body, _owner in resolved], cluster_binding.slot_material_repo(home, identity.repo, identity.task))
     for line in material:
         print(line, file=sys.stderr)
     return 0

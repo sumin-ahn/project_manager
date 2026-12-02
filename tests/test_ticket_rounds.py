@@ -1017,3 +1017,14 @@ def _umask() -> int:
     current = os.umask(0)
     os.umask(current)
     return current
+
+
+def test_bom_ticket_touches_read_like_plain_ticket(tmp_path):
+    """맨 앞에 BOM 이 붙은 티켓의 touches 도 BOM 없는 티켓과 같게 읽힌다(조용한 빈 목록이 아니다)."""
+    text = "---\nid: T-0001\ntitle: x\ntouches:\n  - src/a.py\n  - src/b.py\n---\n# T-0001 x\n"
+    plain = tmp_path / "plain.md"
+    plain.write_bytes(text.encode("utf-8"))
+    bom = tmp_path / "bom.md"
+    bom.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+    assert round_store._parse_touches_from_file(plain) == ["src/a.py", "src/b.py"]
+    assert round_store._parse_touches_from_file(bom) == ["src/a.py", "src/b.py"]

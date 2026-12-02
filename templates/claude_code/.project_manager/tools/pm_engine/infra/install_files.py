@@ -580,26 +580,14 @@ def write_dest_text_keeping_newlines(
 def read_dest_text(dest_root: Path, rel: Path, root_identity: tuple | None = None) -> str:
     """`Path.read_text(encoding="utf-8")` 의 TOCTOU 안전 짝 — symlink 미추종 fd + universal newline.
 
-    복사분 채널(치환·모델 해소·fill)용이다. 줄끝 의미를 옛 경로 IO 와 **동일하게** 두고 여는
-    방식만 바꾼다 — 여기서 줄끝 보존으로 바꾸면 `_mark_todos` 의 줄 단위 마커 삽입이 CRLF 를
-    깨뜨린다(의도치 않은 동작 변경)."""
+    읽기만 하는 판정용이다. 읽은 글을 다시 쓰는 자리는 줄 끝을 지키는 짝
+    (`read_dest_text_keeping_newlines`·`write_dest_text_keeping_newlines`)을 쓴다."""
     with _fdopen_text(
             _open_dest_relative_nofollow(
                 dest_root, rel, os.O_RDONLY, root_identity=root_identity,
                 regular_only=True),
             "r", newline=None) as handle:
         return handle.read()
-
-
-def write_dest_text(dest_root: Path, rel: Path, text: str,
-                    root_identity: tuple | None = None) -> None:
-    """LF 고정 텍스트 쓰기의 TOCTOU 안전 짝 — 제자리 덮어쓰기 전용(생성 안 함)."""
-    with _fdopen_text(
-            _open_dest_relative_nofollow(
-                dest_root, rel, os.O_WRONLY | os.O_TRUNC, root_identity=root_identity,
-                regular_only=True),
-            "w", newline="\n") as handle:
-        handle.write(text)
 
 
 def _ensure_dest_dir_nofollow(dest_root: Path, rel_dir: Path,

@@ -219,8 +219,8 @@ def test_a_failed_update_comes_back_word_for_word(api, pm_home, tmp_path):
     response = api.update_apply(str(pm_home))
 
     assert response["rc"] == 1
-    assert response["stderr"].startswith(
-        f"오류: upstream 경로가 디렉토리가 아니거나 존재하지 않음: {missing}")
+    assert response["stderr"].startswith("오류: upstream 경로가 프로젝트 checkout 이 아니다(디렉토리가 아니거나 ")
+    assert f"): {missing} (출처: " in response["stderr"]
 
 
 def test_a_failed_update_keeps_the_last_status_value(api, pm_home, tmp_path):

@@ -1189,14 +1189,14 @@ def test_mark_todos_does_not_report_excluded_token_as_marked(
     dest.mkdir()
     rel = Path("doc.md")
     (dest / rel).write_text(f"제약: {token}\n", encoding="utf-8")
-    original_read = install_files.read_dest_text
+    original_read = install_files.read_dest_text_keeping_newlines
 
     def read_then_delete(dest_root, read_rel, **kwargs):
         text = original_read(dest_root, read_rel, **kwargs)
         (Path(dest_root) / read_rel).unlink()  # 읽기↔쓰기 사이 삭제 경쟁.
         return text
 
-    monkeypatch.setattr(install_files, "read_dest_text", read_then_delete)
+    monkeypatch.setattr(install_files, "read_dest_text_keeping_newlines", read_then_delete)
     capsys.readouterr()
 
     marked = import_fill._mark_todos(dest, [token], {rel})

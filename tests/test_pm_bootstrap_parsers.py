@@ -1517,7 +1517,7 @@ def _repo_scope_git_fn(repo_dir, *, behind, ahead=0, dirty=False, pull_rc=0):
 def test_collect_board_names_the_hook_generation_block_instead_of_unparsed(tmp_path):
     """`lint --blocking` 이 훅 버전 차단으로 끝난 출력은 '파싱 실패'가 아니라 그 사실로 출력된다.
 
-    받아 반영한 직후~`board.py init` 전 창에서 채택자가 실제로 만나는 상태다 — dump 가
+    받아 반영한 직후~`pm-config init` 전 창에서 채택자가 실제로 만나는 상태다 — dump 가
     `check error (unparsed)` 로 뭉뚱그리면 원인(옛 버전 훅)과 해결 방법이 가려진다. 접두 문자열은
     board.py 가 소유하므로 여기서도 그 상수로 조립한다(사본 금지).
     """
@@ -1535,7 +1535,7 @@ def test_collect_board_names_the_hook_generation_block_instead_of_unparsed(tmp_p
 
     board = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=board_fn)._collect_board()
     assert board["lint"] == bootstrap_rules._LINT_HOOK_GENERATION_RESULT
-    assert "board.py init" in board["lint_blocking_output"]
+    assert "pm-config init" in board["lint_blocking_output"]
     assert board["lint_blocking"] is True          # 차단 신호는 그대로다
     assert board["lint_parse_failed"] is True      # lint 수치는 여전히 미상
 
@@ -1553,3 +1553,34 @@ def test_collect_board_keeps_unparsed_for_a_non_hook_lint_failure(tmp_path):
 
     board = bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=board_fn)._collect_board()
     assert board["lint"] == "check error (unparsed)"
+
+
+def test_bootstrap_lint_warning_names_the_pre_push_hook_refusal(tmp_path):
+    """lint 가 훅 거절로 끝나면 stderr 경고는 원인 한 줄이다. 실제 실행 실패의 머리는 그대로다."""
+    _load_module()
+    long_hook = "/" + "/".join(["d" * 40] * 6) + "/.git/hooks/pre-push"
+    refusal = pre_push_hook._UNREADABLE_HOOK_REFUSAL.format(
+        hook=long_hook, error=f"[Errno 13] Permission denied: '{long_hook}'")
+    refused = f"대상 저장소: /tmp/home (PM 홈)\n{refusal}\n"
+    traceback = "Traceback (most recent call last):\nRuntimeError: boom\n"
+    unresolved = pre_push_hook._UNRESOLVED_HOOKS_NOTICE.format(reason="git rev-parse --git-path hooks rc=128")
+    crashed_after_notice = f"{unresolved}\n{traceback}"
+
+    def board_with(lint_output):
+        def board_fn(args):
+            if args[0] == "list":
+                return (0, "  [open   ] T-0010  x  -  adapter\n")
+            if args == ["lint", "--blocking"]:
+                return (1, lint_output)
+            raise AssertionError(f"예상치 못한 board 호출: {args}")
+        return bootstrap_cli.PmBootstrap(pm_paths.home_at(tmp_path), run_board_fn=board_fn)._collect_board()
+
+    warning = bootstrap_report.format_blocking_lint_warning(refused, lint_rc=1)
+    assert warning == ("[경고] board lint 통과 조건이 pre-push 훅 버전 판정에서 멈춤 (rc=1, lint 이슈는 세지 않음): "
+                       + refusal[len(pre_push_hook.PM_HOOK_NOTICE_PREFIX):])
+    assert board_with(refused)["lint"] == bootstrap_rules._LINT_HOOK_GENERATION_RESULT
+
+    for output in (traceback, crashed_after_notice):
+        kept = bootstrap_report.format_blocking_lint_warning(output, lint_rc=1)
+        assert kept.splitlines()[0] == "[경고] board lint 통과 조건 실행/출력 파싱 실패 (rc=1) — blocking 비0 신호는 유지됨"
+        assert board_with(output)["lint"] == "check error (unparsed)"

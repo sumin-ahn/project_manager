@@ -336,11 +336,13 @@ ADAPTER_CONFIG_REAPPROVAL_NOTE = {
 # 훅 등록(`hooks.<이벤트>`)은 여기 없다 — 그 쪽은 문서의 `hooks` 매핑과
 # `ADAPTER_HOOK_SET[...].entrypoints` 에서 파생한다(선언 중복 0).
 #
-# 하네스 사용 한도 반영(`apply_harness_ctx`)이 쓰는 관리 키는 이 표에 두지 않는다 — 값이 local.conf
-# 에서 오므로 템플릿과의 차이는 채택자 편집이 아니다(claude `autoCompactWindow`·`idleCompaction`·codex
-# `model_context_window`·`model_auto_compact_token_limit`·opencode `compaction`). opencode 는 모델
-# 항목의 `limit` 이 `provider` 안에 있어 행을 지우지 않고 비교 전에 `limit` 만 뺀다
-# (`_provider_without_model_limits`).
+# 하네스 사용 한도 반영(`apply_harness_ctx`)이 쓰거나 지우는 관리 키는 이 표에 두지 않는다 — 값이
+# local.conf 에서 오므로 템플릿과의 차이는 채택자 편집이 아니다. PC 마다 다른 값(claude
+# `autoCompactWindow`·opencode `compaction.reserved`·모델 `limit.input`)은 PC 전용 파일
+# (`.claude/settings.local.json`·`.opencode/opencode.json`)에 쓰고 추적 파일에서는 지운다. 추적 파일에 남는
+# 관리 키는 claude `idleCompaction`·codex `model_context_window`·`model_auto_compact_token_limit` 이고,
+# opencode `compaction` 은 옛 판 설치에서 지운 키가 남긴 자리다. opencode 는 모델 항목의 `limit` 이
+# `provider` 안에 있어 행을 지우지 않고 비교 전에 `limit` 만 뺀다(`_provider_without_model_limits`).
 ADAPTER_SETTINGS_KEYS: dict[str, tuple[str, ...]] = {
     ".claude/settings.json": (
         "autoCompactEnabled", "env", "permissions.allow", "permissions.deny", "statusLine",

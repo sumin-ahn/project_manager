@@ -326,3 +326,45 @@ def test_bootstrap_reports_card_render_failure_without_stopping(tmp_path, monkey
     assert [line for line in captured.out.splitlines() if line.startswith("#")] == [
         line for line in quiet.out.splitlines() if line.startswith("#")]
     assert {path: path.read_bytes() for path in cards} == cards
+
+
+@pytest.mark.usefixtures("known_ctx_io")
+def test_bootstrap_rewrites_stale_pm_pre_push_hook(tmp_path, monkeypatch, capsys):
+    """pull 로 판이 오른 clone 의 옛 판 서명 훅을 부트스트랩이 lint 앞에서 현행 본문으로 다시 쓴다."""
+    from pm_engine.infra import pre_push_hook
+    home = _installed_home(tmp_path, monkeypatch)
+    hook = home / ".git" / "hooks" / "pre-push"
+    current = hook.read_bytes()
+    interpreter = pre_push_hook._installed_hook_interpreter(current.decode("utf-8"))
+    rev4 = next(body for body in pre_push_hook._legacy_pre_push_hook_bodies(interpreter)
+                if f"{pre_push_hook._PM_HOOK_REV_PREFIX}4" in body)
+    hook.write_text(rev4, encoding="utf-8", newline="\n")
+
+    rc, captured = _bootstrap_home(home, capsys)
+
+    assert rc == 0, captured.err
+    assert (f"✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 썼다(설치된 훅이 현행 본문과 달랐다)."
+            in captured.err.splitlines()), captured.err
+    assert "pre-push 훅 버전 차단" not in captured.out
+    assert hook.read_bytes() == current
+
+    rc, captured = _bootstrap_home(home, capsys)
+    assert rc == 0, captured.err
+    assert "pre-push 훅을 판" not in captured.err
+
+
+@pytest.mark.usefixtures("known_ctx_io")
+def test_bootstrap_rewrites_a_signed_non_utf8_pm_hook(tmp_path, monkeypatch, capsys):
+    """서명 바이트가 있고 UTF-8 이 아닌 PM 훅도 부트스트랩이 lint 앞에서 현행 본문으로 다시 쓴다."""
+    from pm_engine.infra import pre_push_hook
+    home = _installed_home(tmp_path, monkeypatch)
+    hook = home / ".git" / "hooks" / "pre-push"
+    current = hook.read_bytes()
+    hook.write_bytes(current + "# 사내 메모\n".encode("cp949"))
+
+    rc, captured = _bootstrap_home(home, capsys)
+
+    assert rc == 0, captured.err
+    assert (f"✓ PM 홈 pre-push 훅을 판 {pre_push_hook.PM_HOOK_REV} 로 다시 썼다(설치된 훅이 현행 본문과 달랐다)."
+            in captured.err.splitlines()), captured.err
+    assert hook.read_bytes() == current

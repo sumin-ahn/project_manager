@@ -646,3 +646,40 @@ def test_completion_surface_still_issues_the_bare_format_when_unambiguous(board,
     assert "--prefix <PFX>" not in out
     ensure_product_slot(board, task=_TASK)                       # 발행은 task 폴더가 필요하다(T-0962)
     assert board_ticket.cmd_new(pm_paths.home_at(board.REPO), _new_args(task=_TASK)) == 0             # 안내대로 무prefix 발행이 실제로 된다
+
+
+# ── 폴더 이름이 다른 clone 의 init 은 공유 등록부에 행을 더하지 않는다 ──────────────────────
+# areas.md 에 행을 더하는 init 의 길은 첫 등록(repo 행 0개)과 이름을 명시한 등록(`--repo`) 둘뿐이다.
+
+def test_prefix_in_other_folder_clone_without_own_row_stops(board, capsys):
+    """repo 행이 이미 있는 홈에서 폴더 이름 행 없이 `--prefix` 만 주면 아무것도 쓰지 않고 rc 1 로 멈춘다."""
+    home = pm_paths.home_at(board.REPO)
+    areas_registry.areas_append(home, "", "", "me", repo="home")
+    before = pm_paths.areas_file(home).read_bytes()
+    capsys.readouterr()
+
+    assert board_init.cmd_init(home, _init_args(prefix="acct", area="회계", user_ack="acct")) == 1
+
+    assert capsys.readouterr().err.splitlines() == [
+        "[중단] areas.md 에 이 폴더 이름(proj)의 행이 없다. 카테고리를 줄 행을 --repo <행 이름> 으로 "
+        "지정하라(등록된 repo 행: home). 등록·conf 어떤 것도 쓰지 않았다."]
+    assert pm_paths.areas_file(home).read_bytes() == before
+    assert not home.local_conf.exists()
+
+
+def test_init_in_multi_repo_home_without_own_row_writes_nothing_and_says_so(board, capsys):
+    """폴더 이름 행이 없는 멀티 repo 홈의 init 은 행을 더하지 않고, 같은 git 행이 없다는 말과 등록 행 이름을 낸다."""
+    home = pm_paths.home_at(board.REPO)
+    areas_registry.areas_append(home, "", "", "me", repo="svc", git="https://example.invalid/svc.git")
+    areas_registry.areas_append(home, "", "", "me", repo="web", git="https://example.invalid/web.git")
+    before = pm_paths.areas_file(home).read_bytes()
+    capsys.readouterr()
+
+    assert board_init.cmd_init(home, _init_args()) == 0
+
+    out = capsys.readouterr().out
+    assert ("repo 'proj' 행이 areas.md 에 없고 이 홈과 같은 저장소(git 주소)를 가리키는 행도 없다. "
+            "행을 더하지 않았다(등록된 repo 행: svc, web). 이 홈을 저장소로 등록하려면 "
+            "pm-config init --repo <이름> 을 실행한다.") in out.splitlines()
+    assert pm_paths.areas_file(home).read_bytes() == before
+    assert home.local_conf.is_file()                       # init 의 나머지는 그대로 돈다

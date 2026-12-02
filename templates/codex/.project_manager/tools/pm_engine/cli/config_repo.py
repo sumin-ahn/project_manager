@@ -217,19 +217,21 @@ def _ensure_bare_ticket_copy_exclude(bare_path: Path) -> bool:
         )
         return False
     try:
-        existing = (
-            fs.read_text_shared(exclude, encoding="utf-8")
-            if exclude.is_file() else ""
-        )
-        if any(line.strip() == TICKET_COPY_POOL_IGNORE_RULE
-               for line in existing.splitlines()):
-            return True
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        lead = "" if (not existing or existing.endswith("\n")) else "\n"
-        with exclude.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(
-                f"{lead}{_TICKET_COPY_EXCLUDE_COMMENT}\n{TICKET_COPY_POOL_IGNORE_RULE}\n"
+        # 슬롯 할당·repo 등록이 같은 bare 에 나란히 올 수 있다 — 읽기·확인·덧붙이기를 한 락 안에서 한다.
+        #   락 이름은 git 이 쓰는 `*.lock` 과 겹치지 않게 둔다.
+        with fs.exclusive_file_lock(exclude.with_name("pm-exclude.lock")):
+            existing = (
+                fs.read_text_shared(exclude, encoding="utf-8")
+                if exclude.is_file() else ""
             )
+            if any(line.strip() == TICKET_COPY_POOL_IGNORE_RULE
+                   for line in existing.splitlines()):
+                return True
+            lead = "" if (not existing or existing.endswith("\n")) else "\n"
+            with exclude.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(
+                    f"{lead}{_TICKET_COPY_EXCLUDE_COMMENT}\n{TICKET_COPY_POOL_IGNORE_RULE}\n"
+                )
     except OSError as exc:
         print(
             f"[경고] 사본 루트 ignore 규칙 설치 실패: {exclude} — {exc}. 이 풀의 슬롯에서 위임 "

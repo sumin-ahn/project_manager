@@ -263,8 +263,15 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                   f"({effective_dest})와 다르다.", file=sys.stderr)
             return 1
         source_root = Path(handoff["source"])
-        if not upstream_changes._source_dir_exists(source_root, f"완료 단계 인계 값 {engine_transfer.COMPLETION_ENV}"):
+        if not upstream_changes._source_is_checkout(
+                source_root, f"완료 단계 인계 값 {engine_transfer.COMPLETION_ENV}"):
             return 1
+    # 제품 checkout(manifest 자기 행에 출처가 없다)은 자기 자신이 출하 원본이라 자기 갱신의 대상이 아니다 —
+    #   돌리면 카드 원본을 색인에서 빼고 설정 파일을 바꾼다. 어떤 쓰기보다 먼저 멈춘다(미리보기·경로 스코프 포함).
+    if not args.target and update_manifest.is_product_checkout(effective_dest):
+        print("[중단] 이 폴더는 제품 checkout 이라 자기 갱신을 하지 않는다(manifest 자기 행에 출처가 없다). "
+              "출하 사본 내보내기는 pm_update.py --from . --all-targets 다.", file=sys.stderr)
+        return 1
     # ── 옛 표기 이관(local.conf 키 이름·추가 하네스 구획 표시) — 이 갱신의 단 한 자리다. 상류 해소
     #    (`upstream.path`)·계획·렌더는 새 표기만 읽으므로 그 어느 것보다 먼저다. 두 프로세스가 모두
     #    이 자리를 지난다: 전달 프로세스가 옮기면 완료 프로세스에서는 옮길 것이 없고, 전달 프로세스가
@@ -637,6 +644,12 @@ def _main(home, argv: list[str] | None = None, *, prog: str = "pm_update.py") ->
                         is_hook_set_path=hook_sets.resolve_hook_set_predicate(home, source_root),
                         package_plan=package_plan)
     print(f"✓ {transferred + change_files} 파일 동기화")
+    if not args.target:
+        # 다시 그린 카드가 Claude·Codex 카드면 한 번 — 열린 세션은 바뀐 카드를 쓰지 않는다.
+        reopen = agent_cards.session_reopen_notice(
+            [rel for rel, _source, _dst, kind in changes if kind != "replace-dir"])
+        if reopen:
+            print(reopen)
 
     # apply 완료를 관측한 뒤에만 구 경로를 옮긴다. 이 검사가 실패하면
     # 아래 instance migration·upstream.rev baseline 모두에 도달하지 않는다.

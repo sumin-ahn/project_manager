@@ -26,11 +26,10 @@ def _install_selected_manifest_union(merged: dict | None, dest_root: Path) -> in
 
 # ── placeholder 치환 ───────────────────────────────────────────────────────
 
-def _substitution_map(project_name: str, project_root: Path, today: str) -> dict[str, str]:
+def _substitution_map(project_name: str, today: str) -> dict[str, str]:
     return {
         "{{PROJECT_NAME}}": project_name,
         "{{PROJECT_TAGLINE}}": install_rules.DEFAULT_TAGLINE,
-        "{{PROJECT_ROOT}}": str(project_root),
         "{{DATE}}": today,
     }
 
@@ -76,7 +75,7 @@ def substitute_placeholders(
             swapped.append(rel.as_posix())
             continue
         try:
-            text = install_files.read_dest_text(dest_root, rel, root_identity=root_identity)
+            text = install_files.read_dest_text_keeping_newlines(dest_root, rel, root_identity=root_identity)
         except install_files.UnsafeDestPathError:
             swapped.append(rel.as_posix())
             continue
@@ -107,7 +106,7 @@ def substitute_placeholders(
                 new_text = new_text.replace(token, value)
         if new_text != text:
             try:
-                install_files.write_dest_text(dest_root, rel, new_text, root_identity=root_identity)
+                install_files.write_dest_text_keeping_newlines(dest_root, rel, new_text, root_identity=root_identity)
             except install_files.UnsafeDestPathError:
                 swapped.append(rel.as_posix())
                 continue
@@ -209,8 +208,9 @@ def render_managed_files(
         return 0
     # subs 는 `{{KEY}}`→value — adapter_render는 bare KEY 를 기대하므로 변환.
     # 렌더 값은 갱신과 같은 함수로 이 홈 local.conf 에서 만든다(위임 모델·추론·하네스, opencode 모델). 이번 설치의
-    #   치환 값(이름·인터프리터·날짜)이 그 위에 온다. 빈 값 키는 넣지 않아 TODO 줄로 그린다(설치는 멈추지 않는다).
-    conf_operational, _empty = update_render._operational_from_local_conf(conf)
+    #   치환 값(이름·인터프리터·날짜)이 그 위에 온다. 빈 값 키는 갱신과 같이 렌더에 넘겨 원인 글과 함께 멈춘다
+    #   (키가 아예 없으면 TODO 줄로 그린다).
+    conf_operational, empty_keys = update_render._operational_from_local_conf(conf)
     operational = {
         **conf_operational,
         **{token.strip("{}"): value for token, value in subs.items()},
@@ -282,6 +282,7 @@ def render_managed_files(
                 home,
                 text,
                 operational=operational,
+                empty_keys=empty_keys,
                 template_dir=context,
                 delegate_harness=delegate_harness,
                 card_path=rel_posix,

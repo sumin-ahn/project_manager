@@ -541,7 +541,7 @@ transport를 쓰고, 다르면 `pm_delegate.py` cross transport를 쓴다. `dele
 역할 spawn(deny)이다 — 훅 등록은 채택자 소유 파일이라 훅을 깔지 않은 구성의 ad-hoc native
 spawn까지 막지는 못한다. 역할 설정이 일부만 있거나(`harness`·`model` 중 하나만 있음) 하네스 이름이
 지원 목록에 없으면 훅이 깔린 하네스의 그 역할 spawn 을 `pm_delegate` 와 같은 오류 문구로 거부한다.
-그 역할의 설정이 아예 없으면 하네스 기본 모델로 띄운다. Claude native agent 카드의 `model:`이 설정과
+그 역할의 설정이 아예 없으면 카드에 모델 줄을 그리지 않아 하네스가 모델을 정한다(Codex 는 위임한 세션의 모델을 쓴다. codex-cli 실측). Claude native agent 카드의 `model:`이 설정과
 어긋나거나 카드가 지금 설정으로 렌더되지 않았으면 가드가 비차단 경고를 내고, 카드를 읽지 못하면(파일 없음·
 형식 오류·훅 실행기에 PyYAML 없음) 그 위임을 막는다. 설정이나 카드를 자동으로 고치지 않는다.
 
@@ -640,7 +640,10 @@ C 조회 방법은 도구마다 다르다. Claude Code는 모델 답변 없이 �
 바로 다시 그린다.
 
 적용값은 Claude Code의 `autoCompactWindow`(P + 압축 예약), Codex의 `model_auto_compact_token_limit`(P),
-OpenCode의 모델별 `limit`(`input`은 E) 및 `compaction.reserved`(E − P)에 쓴다. OpenCode 원본 모델 목록과
+OpenCode의 모델별 `limit.input`(E) 및 `compaction.reserved`(E − P)에 쓴다. PC 마다 다른 값이라 Claude Code는
+`.claude/settings.local.json`, OpenCode는 `.opencode/opencode.json`(둘 다 git 무시)에 쓰고, 추적 설정 파일
+(`.claude/settings.json`·`.opencode/opencode.jsonc`)에 남은 같은 키는 같은 반영 단계에서 지운다. Codex는 PC 전용
+설정 파일이 없어 추적 파일 `.codex/config.toml` 에 쓴다. OpenCode 원본 모델 목록과
 전역 설정 파일은 읽기 전용이다. 훅·상태줄·relay는 기록만 읽는다. 실행 중인 세션 모델이 기록 모델과
 다르면 경고하고 기록 값을 그대로 쓴다. 기록이 없거나 손상됐거나 이전 형식이거나 local.conf 입력이
 기록과 다르면 오류로 알리고 `pm-config apply` 재실행을 안내한다. 엔진 갱신에서 완료된 파일 배달과

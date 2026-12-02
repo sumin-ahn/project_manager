@@ -116,6 +116,26 @@ class AdapterConfigAcceptResult(NamedTuple):
     detail: str = ""
 
 
+def accept_target_template(dest_root: Path, source_root: Path, relpath: str) -> Path:
+    """수용 대상 config 의 상류 template 경로 — 어댑터 config 채널 밖이면 ValueError.
+
+    진입 문서(채널 표의 `ADAPTER_CONFIG_NO_CHANNEL`)는 받는 길이 없다는 안내를 붙인다. 수용(CLI)이 버전
+    판정보다 먼저 부르고 `accept_adapter_config` 도 같은 판정으로 시작한다."""
+    targets = {rel: template for rel, _h, _m, template in adapter_report.adapter_config_targets(
+        Path(dest_root), source_root)}
+    template = targets.get(relpath)
+    if template is not None:
+        return template
+    listed = ", ".join(sorted(targets)) or "없음"
+    entry_document = any(channel.get(relpath) == install_rules.ADAPTER_CONFIG_NO_CHANNEL
+                         for channel in install_rules.ADAPTER_CONFIG_CHANNEL.values())
+    if entry_document:
+        raise ValueError(
+            f"어댑터 config 채널 대상이 아니다: {relpath}. 진입 문서는 받는 길이 없다"
+            f"(출하본의 바뀐 부분을 손으로 옮긴다). 대상: {listed}")
+    raise ValueError(f"어댑터 config 채널 대상이 아니다: {relpath} (대상: {listed})")
+
+
 def accept_adapter_config(dest_root: Path, source_root: Path, relpath: str, *,
                           expected_sha256: str | None = None,
                           expected_template_sha256: str | None = None,
@@ -139,13 +159,7 @@ def accept_adapter_config(dest_root: Path, source_root: Path, relpath: str, *,
       5) 교체 결과 해시 + 어댑터 설정 기록 항목을 다시 읽어 확인 — 확인 못 하면 비정상 상태로 반환한다.
     대상이 채널 밖이거나 dest 파일이 없으면 ValueError(호출 오류·조용한 무동작 금지)."""
     dest_root = Path(dest_root)
-    targets = {rel: template for rel, _h, _m, template in adapter_report.adapter_config_targets(
-        dest_root, source_root)}
-    template = targets.get(relpath)
-    if template is None:
-        raise ValueError(
-            f"어댑터 config 채널 대상이 아니다: {relpath} "
-            f"(대상: {', '.join(sorted(targets)) or '없음'})")
+    template = accept_target_template(dest_root, source_root, relpath)
     dest_path = dest_root / relpath
     if not dest_path.is_file():
         raise ValueError(f"채택자 트리에 그 파일이 없다: {dest_path}")

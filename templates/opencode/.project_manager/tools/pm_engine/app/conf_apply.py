@@ -46,9 +46,12 @@ class ConfApplyError(ValueError):
 
 
 class ConfApplyResult(NamedTuple):
-    """`apply_conf` 결과 — local.conf 가 바뀌었나, 파생 파일에 반영한 줄."""
+    """`apply_conf` 결과 — local.conf 가 바뀌었나, 파생 파일에 반영한 줄, Claude·Codex 카드를 다시 그렸으면 다시 열기
+    알림 문장(`agent_cards.session_reopen_notice`, 아니면 None). CLI 는 반영 줄들 뒤에 그 문장을 한 줄로, 관리자 저장
+    응답은 결과 줄 끝에 한 번 싣는다(`cli.config_install.cmd_apply`)."""
     changed: bool
     applied: tuple[str, ...]
+    reopen_notice: str | None = None
 
 
 def render_input_conf_keys() -> frozenset[str]:
@@ -241,7 +244,7 @@ def apply_conf(home, dest_root: Path, *, updates: Mapping[str, str | None] | Non
                                      write_stage=True) from exc
             applied.extend(lines)
             written.extend(step_written)
-    return ConfApplyResult(bool(changed), tuple(applied))
+    return ConfApplyResult(bool(changed), tuple(applied), agent_cards.session_reopen_notice(written))
 
 
 class ReasoningPruneError(RuntimeError):

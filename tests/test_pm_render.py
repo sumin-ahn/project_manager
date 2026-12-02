@@ -86,9 +86,9 @@ def test_operational_plain_replace_no_omit(render_home, pm_render):
 
 def test_operational_token_alone_not_dropped(render_home, pm_render):
     """operational 토큰 단독 행은 drop 대상 아님(plain replace·host 행 유지)."""
-    tpl = "{{PROJECT_ROOT}}\n"
-    out = adapter_render.render_adapter(render_home, tpl, operational={"PROJECT_ROOT": "/repo"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
-    assert out == "/repo\n"
+    tpl = "{{PROJECT_TAGLINE}}\n"
+    out = adapter_render.render_adapter(render_home, tpl, operational={"PROJECT_TAGLINE": "한 줄"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
+    assert out == "한 줄\n"
 
 
 def test_operational_missing_key_leaks_not_silently_emptied(render_home, pm_render):
@@ -99,9 +99,9 @@ def test_operational_missing_key_leaks_not_silently_emptied(render_home, pm_rend
     탐지 신호가 사라졌다. 미보유 키는 잔존→leak 으로 드러내야 한다. (OPENCODE_PRO_MODEL 은
     intentional-TODO 예외라 별도 — test_opencode_pro_model_missing_graceful_todo_not_leak 참조.)
     """
-    tpl = "root: {{PROJECT_ROOT}}\n"
+    tpl = "tagline: {{PROJECT_TAGLINE}}\n"
     with pytest.raises(render_rules.RenderLeakError):
-        # operational 에 다른 키만 보유·PROJECT_ROOT 부재 → 빈 치환 아닌 leak.
+        # operational 에 다른 키만 보유·PROJECT_TAGLINE 부재 → 빈 치환 아닌 leak.
         adapter_render.render_adapter(render_home, tpl, operational={"PROJECT_NAME": "acme"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
 
 
@@ -126,26 +126,26 @@ def test_operational_empty_value_leaks_not_silently_emptied(render_home, pm_rend
 def test_operational_empty_value_hint_only_for_leaked_token(render_home, pm_render):
     """빈값 키라도 그 토큰이 텍스트에 없으면 힌트에 등장하지 않는다(스퓨리어스 힌트 0).
 
-    PROJECT_ROOT 가 빈값이지만 템플릿엔 `{{PROJECT_ROOT}}` 가 없다 → leak 아님. 반면 UNKNOWN 은
+    PROJECT_TAGLINE 이 빈값이지만 템플릿엔 `{{PROJECT_TAGLINE}}` 이 없다 → leak 아님. 반면 UNKNOWN 은
     다른 원인의 leak. 힌트는 *빈값이라 leak 된* 토큰에만 붙어야 한다(_assert_no_leak 정밀도).
     """
     tpl = "value: {{UNKNOWN}}\n"
     with pytest.raises(render_rules.RenderLeakError) as exc:
         adapter_render.render_adapter(render_home,
-            tpl, operational={"PROJECT_NAME": "acme", "PROJECT_ROOT": ""}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
+            tpl, operational={"PROJECT_NAME": "acme", "PROJECT_TAGLINE": ""}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
     msg = str(exc.value)
     assert "{{UNKNOWN}}" in msg
-    # PROJECT_ROOT 는 빈값이나 텍스트에 없어 leak 아님 → 빈값 힌트 부재.
-    assert "project.root" not in msg
+    # PROJECT_TAGLINE 은 빈값이나 텍스트에 없어 leak 아님 → 빈값 힌트 부재.
+    assert "project.tagline" not in msg
     assert "빈값" not in msg
 
 
 def test_multiple_operational_tokens_one_line_both_resolved(render_home, pm_render):
     """한 행의 operational 토큰 2개 모두 plain replace 로 해소(whole-text 패스·남은 토큰 0)."""
-    tpl = "{{PROJECT_NAME}}: {{PROJECT_ROOT}}\n"
+    tpl = "{{PROJECT_NAME}}: {{PROJECT_TAGLINE}}\n"
     out = adapter_render.render_adapter(render_home,
-        tpl, operational={"PROJECT_NAME": "acme", "PROJECT_ROOT": "/r"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
-    assert out == "acme: /r\n"
+        tpl, operational={"PROJECT_NAME": "acme", "PROJECT_TAGLINE": "한 줄"}, skill_names=skill_inventory._installed_skill_entry_names(render_home))
+    assert out == "acme: 한 줄\n"
     assert "{{" not in out
 
 
@@ -507,9 +507,9 @@ def test_apply_render_writes_rendered_output(pm_update, tmp_path):
     dst = tmp_path / "dst"
     rel = ".claude/agents/developer.md"
     (src / ".claude/agents").mkdir(parents=True)
-    (src / rel).write_text("- {{PROJECT_NAME}}\n- {{PROJECT_ROOT}}\nbody\n",
+    (src / rel).write_text("- {{PROJECT_NAME}}\n- {{PROJECT_TAGLINE}}\nbody\n",
                            encoding="utf-8")
-    _seed_render_dest(dst, local_conf="project.name=acme\nproject.root=/r\n")
+    _seed_render_dest(dst, local_conf="project.name=acme\nproject.tagline=한 줄\n")
     manifest = manifest_store.read_manifest(
         _write_manifest(src, [".claude/agents @render"]))
     _track_source_tree(src)
@@ -517,7 +517,7 @@ def test_apply_render_writes_rendered_output(pm_update, tmp_path):
     update_render.apply(pm_paths.home_at(pm_update.REPO), changes)
     written = (dst / rel).read_text(encoding="utf-8")
     # operational 토큰 둘 다 해소·남은 토큰 0.
-    assert written == "- acme\n- /r\nbody\n"
+    assert written == "- acme\n- 한 줄\nbody\n"
     assert "{{" not in written
 
 

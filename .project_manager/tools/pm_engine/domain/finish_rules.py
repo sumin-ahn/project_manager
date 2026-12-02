@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+from pm_engine.domain import markdown_text
 from pm_engine.domain import review_diff_rules
 
 
@@ -115,7 +116,8 @@ def pm_direct_finish_warnings(
 
 
 def _frontmatter_head(text: str) -> str:
-    """티켓 원문에서 frontmatter 블록만 잘라낸다 (본문 제외 · YAML 파싱 없음)."""
+    """티켓 원문에서 frontmatter 블록만 잘라낸다 (본문 제외 · YAML 파싱 없음). 맨 앞 BOM 은 떼고 본다."""
+    text = markdown_text._without_bom(text)
     if not text.startswith("---"):
         return ""
     end = text.find("\n---", len("---"))

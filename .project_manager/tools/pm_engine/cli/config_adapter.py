@@ -73,7 +73,13 @@ def _accept_adapter_config_one(home, dest: Path, source_root: Path,
                                relpath: str, judgments) -> int:
     """config 한 개 수용 — 선행조건 검사 → 원자 교체 → rc·안내 (단건·세트 공용 경로).
 
-    단건과 세트가 이 함수 하나만 호출하므로 검사·백업·경쟁 판정·안내가 갈릴 수 없다."""
+    단건과 세트가 이 함수 하나만 호출하므로 검사·백업·경쟁 판정·안내가 갈릴 수 없다. 대상 확인(채널 밖·진입
+    문서)은 버전 판정보다 먼저다 — 받을 수 없는 경로에 버전 안내를 내지 않는다."""
+    try:
+        adapter_accept.accept_target_template(dest, source_root, relpath)
+    except ValueError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
     decision = _adapter_accept_decision(home, dest, source_root, relpath)
     if _adapter_accept_order_blocked(decision, relpath):
         return 1

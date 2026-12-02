@@ -24,40 +24,54 @@ import tomllib
 # 적용 경로(pm-config apply·설치·add-harness·pm_update·어댑터 수용)가 local.conf 쓰기 락 안에서 도구마다
 # 모델 한도 C 를 한 번 조회하고 적용 한도 E = min(W, C)·압축 지점 P = floor(E × compact_at / 100) 를
 # 하네스 설정 파일과 압축 한도 기록(`conf_store.CTX_BUDGET_RELPATH`)에 쓴다. 런타임은 기록만 읽는다.
-#   claude   `.claude/settings.json`     autoCompactWindow = P + d (d = 모델 창 − 기본 압축 기준) ·
-#            idleCompaction = false (유휴 압축 끔 — 압축이 압축 지점에서만 나야 압축 전 안내가 성립한다)
+#   claude   `.claude/settings.local.json` autoCompactWindow = P + d (d = 모델 창 − 기본 압축 기준) ·
+#            `.claude/settings.json` idleCompaction = false (유휴 압축 끔 — 압축이 압축 지점에서만 나야 압축
+#            전 안내가 성립한다)
 #   codex    `.codex/config.toml`        model_auto_compact_token_limit = P
-#   opencode `.opencode/opencode.jsonc`  대상 모델마다 limit.input = E · 최상위 compaction.reserved = E − P
+#   opencode `.opencode/opencode.json`   대상 모델마다 limit.input = E · 최상위 compaction.reserved = E − P
+# PC 마다 다른 값(사용 한도에서 나온 값)은 git 이 추적하지 않는 PC 전용 파일에 쓰고, 추적 설정 파일에 남은
+# 같은 키는 같은 쓰기 단계에서 지운다(clone 마다 추적 파일이 바뀌지 않게). 두 하네스는 PC 전용 파일이
+# 추적 파일 값을 덮는다(Claude 는 settings.local.json 이 settings.json 위, opencode 는 같은 키가 두 파일에
+# 있으면 opencode.jsonc 가 이기므로 추적 파일에 키가 남으면 안 된다). Codex 는 프로젝트 안에 PC 전용 설정
+# 층이 없어(프로젝트·사용자·시스템 층뿐) 추적 파일에 쓴다.
 # 쓰는 바이트는 이 관리 키의 값 자리(없어서 넣는 멤버·구분 쉼표 포함)뿐이다 — 재직렬화하지 않는다.
 # opencode 전역 설정은 읽기만 한다.
 class _HarnessCtxRule(NamedTuple):
-    """설정 파일 하나의 반영 규칙 — `keys` 는 (관리 키 경로, 값 식(도구 기록 항목)), `model_limits` 는 모델마다
-    `limit` 을 쓰는 형식인가, `capacity_reader` 는 모델 한도 C 조회, `check` 는 쓰기 전 설정 형식 확인이다."""
+    """설정 파일 하나의 반영 규칙 — `keys` 는 (관리 키 경로, 값 식(도구 기록 항목), PC 값인가), `model_limits` 는
+    모델마다 `limit.input` 을 쓰는 형식인가(그 값은 PC 값이다), `capacity_reader` 는 모델 한도 C 조회, `check` 는
+    쓰기 전 설정 형식 확인, `local_relpath` 는 PC 값을 쓰는 PC 전용 파일(없으면 None)이다."""
     label: str
-    keys: tuple[tuple[tuple[str, ...], Callable[[dict], int | bool]], ...]
+    keys: tuple[tuple[tuple[str, ...], Callable[[dict], int | bool], bool], ...]
     model_limits: bool
     capacity_reader: Callable[[Path, list, dict], list]
     check: Callable[[Path, dict], None]
+    local_relpath: str | None
 
 
 # 설정 파일 relpath → 반영 규칙. 어느 하네스가 그 파일을 갖는지는 어댑터 config 채널
 # (`ADAPTER_CONFIG_CHANNEL`)이 정한다 — 하네스 이름 표를 여기 두 번째로 두지 않는다.
 HARNESS_CTX_RULES: dict[str, _HarnessCtxRule] = {
     ".claude/settings.json": _HarnessCtxRule(
-        "Claude Code", ((("autoCompactWindow",), lambda entry: _ctx_claude_window(entry)),
-                        (("idleCompaction",), lambda entry: False)),
-        False, lambda *args: _ctx_claude_capacity(*args), lambda *args: _ctx_claude_check(*args)),
+        "Claude Code", ((("autoCompactWindow",), lambda entry: _ctx_claude_window(entry), True),
+                        (("idleCompaction",), lambda entry: False, False)),
+        False, lambda *args: _ctx_claude_capacity(*args), lambda *args: _ctx_claude_check(*args),
+        ".claude/settings.local.json"),
     ".codex/config.toml": _HarnessCtxRule(
-        "Codex", ((("model_auto_compact_token_limit",), lambda entry: entry["P"]),),
-        False, lambda *args: _ctx_codex_capacity(*args), lambda *args: _ctx_codex_check(*args)),
+        "Codex", ((("model_auto_compact_token_limit",), lambda entry: entry["P"], False),),
+        False, lambda *args: _ctx_codex_capacity(*args), lambda *args: _ctx_codex_check(*args), None),
     # opencode 2.3.0: 압축 지점 = min(limit.input, limit.context) − compaction.reserved(2.x 이름 buffer).
     ".opencode/opencode.jsonc": _HarnessCtxRule(
-        "opencode", ((("compaction", "reserved"), lambda entry: entry["E"] - entry["P"]),),
-        True, lambda *args: _ctx_opencode_capacity(*args), lambda root, entry: None),
+        "opencode", ((("compaction", "reserved"), lambda entry: entry["E"] - entry["P"], True),),
+        True, lambda *args: _ctx_opencode_capacity(*args), lambda root, entry: None,
+        ".opencode/opencode.json"),
 }
 
 
-# 하네스 이름 → 반영 대상 설정 파일(규칙 표 순서).
+# PC 전용 파일이 아직 없을 때 관리 키를 넣기 시작하는 빈 문서.
+_EMPTY_LOCAL_SETTINGS = "{\n}\n"
+
+
+# 하네스 이름 → 반영 대상 설정 파일(규칙 표 순서). 하네스 설치 판정과 어댑터 config 채널의 키라 추적 설정 파일이다.
 HARNESS_CTX_FILES: dict[str, str] = {
     harness: relpath
     for relpath in HARNESS_CTX_RULES
@@ -207,21 +221,39 @@ def validate_harness_ctx(values, present: frozenset) -> None:
 def harness_ctx_targets(entries) -> dict[str, dict[tuple[str, ...], int | bool]]:
     """설정 파일 relpath → {관리 키 경로 조각 튜플: 값} — 도구 기록 항목(`entries`)에서 만든다.
 
-    opencode 는 기록 항목의 모델 행마다 `limit.input` = E 를 쓴다(context·output 은 쓰지 않는다. opencode
-    2.x 는 limit 의 세 값을 따로 받는다). 모델 id 는 문서 키 그대로 쓴다(점·슬래시·콜론에서 가르지 않는다)."""
+    PC 값은 그 하네스의 PC 전용 파일(`local_relpath`) 쪽에 담는다. 반영하는 하네스의 추적 설정 파일은 쓸 키가
+    없어도 빈 표로 담는다(PC 값 지우기의 대상이다). opencode 는 기록 항목의 모델 행마다 `limit.input` = E 를
+    쓴다(context·output 은 쓰지 않는다. opencode 2.x 는 limit 의 세 값을 따로 받는다). 모델 id 는 문서 키
+    그대로 쓴다(점·슬래시·콜론에서 가르지 않는다)."""
     targets: dict[str, dict[tuple[str, ...], int | bool]] = {}
     for harness, relpath in HARNESS_CTX_FILES.items():
         if harness not in entries:
             continue
         rule, entry = HARNESS_CTX_RULES[relpath], entries[harness]
-        values: dict[tuple[str, ...], int | bool] = {}
+        tracked = targets.setdefault(relpath, {})
+        local = targets.setdefault(rule.local_relpath, {}) if rule.local_relpath else tracked
         if rule.model_limits:
             for row in entry["models"]:
-                values[("provider", row["provider"], "models", row["id"], "limit", "input")] = entry["E"]
-        for path, formula in rule.keys:
-            values[path] = formula(entry)
-        targets[relpath] = values
+                local[("provider", row["provider"], "models", row["id"], "limit", "input")] = entry["E"]
+        for path, formula, pc_value in rule.keys:
+            (local if pc_value else tracked)[path] = formula(entry)
     return targets
+
+
+def harness_ctx_removals(targets) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """추적 설정 파일 relpath → 지울 키 경로 — 같은 하네스의 PC 전용 파일에 쓰는 키다(이관: 옛 판이 추적
+    파일에 쓴 값이 PC 전용 파일 값을 덮지 않게)."""
+    return {relpath: tuple(targets[rule.local_relpath])
+            for relpath, rule in HARNESS_CTX_RULES.items()
+            if rule.local_relpath and rule.local_relpath in targets}
+
+
+def _settings_relpath(harness: str, path: tuple[str, ...]) -> str:
+    """하네스의 관리 키 경로가 쓰이는 설정 파일 — PC 값이면 PC 전용 파일, 아니면 추적 설정 파일."""
+    relpath = HARNESS_CTX_FILES[harness]
+    rule = HARNESS_CTX_RULES[relpath]
+    pc_value = next((pc for key_path, _formula, pc in rule.keys if key_path == path), rule.model_limits)
+    return rule.local_relpath if pc_value and rule.local_relpath else relpath
 
 
 class HarnessCtxPlan(NamedTuple):
@@ -274,6 +306,9 @@ def apply_harness_ctx(dest_root: Path, planned: HarnessCtxPlan) -> tuple[tuple[s
     "<relpath> <경로> <옛 값> → <새 값>"(없던 키는 `(없음)`, 점이 든 경로 조각은 큰따옴표:
     `provider.ollama.models."glm-5.2:cloud"…`).
 
+    PC 값은 PC 전용 파일(`local_relpath`)에 쓰고(없으면 관리 키만 담은 JSON 으로 만든다) 추적 설정 파일에 남은
+    같은 키는 지운다(바뀐 줄 "<relpath> <경로> <옛 값> → (지움)").
+
     기록 규칙: 반영 직전 파일을 기록이 증언하면(`_baseline_attests_dest`) 그 항목의 `sha256` 만 새 내용 해시로
     바꾸고 `recorded_at`·`template_rev` 는 둔다 — 무편집 판정이 반영 뒤에도 유지된다. 편집됨·기록 없음은 기록을
     건드리지 않는다. 쓰기 단계에서 멈추면 `HarnessCtxError.written` 이 바꾼 파일을 적고 `write_stage` 가 참이다
@@ -286,8 +321,7 @@ def apply_harness_ctx(dest_root: Path, planned: HarnessCtxPlan) -> tuple[tuple[s
     payload = (json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
     record_relpath = conf_store.CTX_BUDGET_RELPATH.as_posix()
     try:
-        texts = {HARNESS_CTX_FILES[harness]: _harness_ctx_read_text(dest_root / HARNESS_CTX_FILES[harness],
-                                                                    HARNESS_CTX_FILES[harness]) for harness in entries}
+        texts = _harness_ctx_texts(dest_root, entries, {})
         changed, lines = _harness_ctx_edits(texts, planned.targets)
         if changed:
             _harness_ctx_write(dest_root, changed)
@@ -302,14 +336,32 @@ def apply_harness_ctx(dest_root: Path, planned: HarnessCtxPlan) -> tuple[tuple[s
     return (*changed, record_relpath), lines
 
 
+def _harness_ctx_texts(dest_root: Path, harnesses, laid_down) -> dict[str, str]:
+    """반영할 하네스의 설정 텍스트 — 추적 설정 파일(`laid_down` 에 있으면 이번 실행이 깔 원본)과 PC 전용 파일
+    (대상의 파일, 없으면 빈 문서). 추적 파일을 앞에 둔다(바뀐 줄의 차례)."""
+    texts: dict[str, str] = {}
+    for harness in harnesses:
+        relpath = HARNESS_CTX_FILES[harness]
+        texts[relpath] = _harness_ctx_read_text(Path(laid_down.get(relpath, dest_root / relpath)), relpath)
+    for harness in harnesses:
+        local_relpath = HARNESS_CTX_RULES[HARNESS_CTX_FILES[harness]].local_relpath
+        if local_relpath:
+            local = dest_root / local_relpath
+            texts[local_relpath] = (_harness_ctx_read_text(local, local_relpath) if local.is_file()
+                                    else _EMPTY_LOCAL_SETTINGS)
+    return texts
+
+
 def _harness_ctx_edits(texts, targets) -> tuple[dict[str, tuple[str, str]], tuple[str, ...]]:
-    """설정 텍스트에 관리 키 목표값을 넣은 결과 — (바뀐 파일 relpath → (옛 텍스트, 새 텍스트), 바뀐 줄)."""
+    """설정 텍스트에 관리 키 목표값을 넣고 추적 파일에 남은 PC 값을 지운 결과 — (바뀐 파일 relpath → (옛 텍스트,
+    새 텍스트), 바뀐 줄). 없던 PC 전용 파일의 옛 텍스트는 빈 문서다."""
+    removals = harness_ctx_removals(targets)
     changed: dict[str, tuple[str, str]] = {}
     lines: list[str] = []
     for relpath, text in texts.items():
         if relpath not in targets:  # 반영하지 않는 도구의 설정 파일은 그대로 둔다
             continue
-        new_text, file_lines = _harness_ctx_edit(relpath, text, targets[relpath])
+        new_text, file_lines = _harness_ctx_edit(relpath, text, targets[relpath], removals.get(relpath, ()))
         lines.extend(file_lines)
         if new_text != text:
             changed[relpath] = (text, new_text)
@@ -335,18 +387,22 @@ def _harness_ctx_plan(dest_root: Path, values, opencode_config_dir: Path, laid_d
         notices.append(f"사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): {', '.join(skipped)}. "
                        f"실행 파일을 설치한 뒤 {conf_schema._CTX_RERUN}.")
 
-    texts = {relpath: _harness_ctx_read_text(sources[relpath], relpath)
-             for harness, relpath in HARNESS_CTX_FILES.items() if harness in present}
+    texts = _harness_ctx_texts(dest_root, [harness for harness in HARNESS_CTX_FILES if harness in present], laid_down)
     documents = {relpath: _harness_ctx_parse(relpath, text) for relpath, text in texts.items()}
     documents_by_harness: dict[str, list[dict]] = {}
     models: tuple[tuple[str, str], ...] = ()
     for harness, relpath in HARNESS_CTX_FILES.items():
         if harness not in present:
             continue
-        documents_by_harness[harness] = [documents[relpath]]
-        if HARNESS_CTX_RULES[relpath].model_limits:
+        rule = HARNESS_CTX_RULES[relpath]
+        project = [(relpath, documents[relpath])]
+        if rule.local_relpath:
+            project.append((rule.local_relpath, documents[rule.local_relpath]))
+        # 하네스가 보는 프로젝트 설정은 두 파일을 합친 것이다(같은 키는 추적 파일이 이긴다).
+        documents_by_harness[harness] = [_merged_document(*(document for _label, document in reversed(project)))]
+        if rule.model_limits:
             global_documents = _opencode_global_documents(opencode_config_dir)
-            models = _opencode_target_models(documents[relpath], relpath, global_documents)
+            models = _opencode_target_models(project, global_documents)
     entries: dict[str, dict] = {}
     for harness, relpath in HARNESS_CTX_FILES.items():
         if harness not in present:
@@ -358,8 +414,9 @@ def _harness_ctx_plan(dest_root: Path, values, opencode_config_dir: Path, laid_d
     targets = harness_ctx_targets(entries)
     changed, lines = _harness_ctx_edits(texts, targets)
     for harness, entry in entries.items():
-        entry["settings"] = {_harness_ctx_dotted(path): value
-                             for path, value in targets[HARNESS_CTX_FILES[harness]].items()}
+        rule = HARNESS_CTX_RULES[HARNESS_CTX_FILES[harness]]
+        written = {**targets[HARNESS_CTX_FILES[harness]], **(targets[rule.local_relpath] if rule.local_relpath else {})}
+        entry["settings"] = {_harness_ctx_dotted(path): value for path, value in written.items()}
     if changed:
         _harness_ctx_baseline_writable(dest_root)
     return HarnessCtxPlan((), dict(values), entries, targets, lines, tuple(notices))
@@ -393,7 +450,8 @@ def ctx_budget_status(dest_root, values) -> dict:
     """상태 조회·관리자 표시 — 도구마다 `{"status": "ok", …}` 또는 `{"status": "error", "reason"}`.
 
     ok 항목의 `settings_mismatch` 는 기록 `settings` 중 설정 파일 값이 다른 경로의 `{"path", "file",
-    "record"}` 목록이다(키가 없으면 `file` 은 None, 모두 같으면 빈 목록 · 순서는 기록 순서). 설정 파일은
+    "record"}` 목록이다(키가 없으면 `file` 은 None, 모두 같으면 빈 목록 · 순서는 기록 순서). PC 값은 PC 전용
+    파일에서 읽는다(없으면 빈 문서). 설정 파일은
     반영과 같은 판독으로 읽고 같음 규칙도 반영 재판독과 같다(`_harness_ctx_same`). 모델 한도를 조회하지
     않고 파일을 쓰지 않는다. 기록 오류는 설정 파일을 읽지 않은 error, 설정 파일을 읽거나 풀지 못하면
     그 도구만 error(사유는 그 파일과 원인)다. 기록 오류의 사유는 다시 반영해도 이 PC 에서 바뀌지 않는 두
@@ -419,14 +477,14 @@ def ctx_budget_status(dest_root, values) -> dict:
             result[harness] = {"status": "error", "reason": reason}
             continue
         try:
-            document = _harness_ctx_parse(
-                relpath, _harness_ctx_read_text(Path(dest_root) / relpath, relpath))
+            documents = _settings_documents(Path(dest_root), harness)
         except HarnessCtxError as exc:
             result[harness] = {"status": "error", "reason": " ".join(exc.violations)}
             continue
         mismatch = []
         for dotted, value in entry["settings"].items():
-            present, actual = _document_key_value_path(document, _harness_ctx_path(dotted))
+            path = _harness_ctx_path(dotted)
+            present, actual = _document_key_value_path(documents[_settings_relpath(harness, path)], path)
             if not _harness_ctx_same(present, actual, value):
                 mismatch.append({"path": dotted, "file": actual if present else None, "record": value})
         smallest = min(entry["models"], key=lambda model: model["C"])
@@ -434,6 +492,30 @@ def ctx_budget_status(dest_root, values) -> dict:
                            "C": entry["C"], "basis_text": _ctx_basis_text(smallest),
                            "settings_mismatch": mismatch}
     return result
+
+
+def _settings_documents(dest_root: Path, harness: str) -> dict[str, dict]:
+    """하네스의 설정 문서 — 추적 설정 파일과 PC 전용 파일(없으면 빈 문서). 못 읽거나 풀지 못하면 `HarnessCtxError`."""
+    relpath = HARNESS_CTX_FILES[harness]
+    documents = {relpath: _harness_ctx_parse(relpath, _harness_ctx_read_text(dest_root / relpath, relpath))}
+    local_relpath = HARNESS_CTX_RULES[relpath].local_relpath
+    if local_relpath:
+        local = dest_root / local_relpath
+        documents[local_relpath] = (_harness_ctx_parse(local_relpath, _harness_ctx_read_text(local, local_relpath))
+                                    if local.is_file() else {})
+    return documents
+
+
+def _merged_document(*documents: dict) -> dict:
+    """문서를 깊게 합친 사본 — 뒤 문서가 이긴다(객체는 키마다 합치고 그 밖 값은 바꾼다)."""
+    merged: dict = {}
+    for document in documents:
+        for key, value in document.items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key] = _merged_document(merged[key], value)
+            else:
+                merged[key] = json.loads(json.dumps(value))
+    return merged
 
 
 def _opencode_rows_left(models, rows: list, notices: list) -> bool:
@@ -794,13 +876,14 @@ def _opencode_global_documents(config_dir: Path) -> list[tuple[str, dict]]:
     return documents
 
 
-def _opencode_target_models(project_document: dict, project_label: str,
+def _opencode_target_models(project_documents: list,
                             global_documents: list) -> tuple[tuple[str, str], ...]:
-    """opencode 대상 모델 `(provider, 모델 id)` — 프로젝트 파일과 전역 설정에 적힌 모델과 실제 선택 모델의 합집합.
+    """opencode 대상 모델 `(provider, 모델 id)` — 프로젝트 파일(추적 파일, PC 전용 파일 차례)과 전역 설정에 적힌
+    모델과 실제 선택 모델의 합집합.
 
     순서는 프로젝트 파일 등장 순, 그다음 전역 파일을 병합 순서대로 본 등장 순, 마지막으로 선택 모델이다."""
     order: list[tuple[str, str]] = []
-    sources = [(project_label, project_document), *global_documents]
+    sources = [*project_documents, *global_documents]
     for label, document in sources:
         _harness_ctx_check_objects(label, document)
         for provider, entry in (document.get("provider") or {}).items():
@@ -808,7 +891,8 @@ def _opencode_target_models(project_document: dict, project_label: str,
                 if (provider, model) not in order:
                     order.append((provider, model))
     selected = None
-    for _label, document in [*sources[1:], sources[0]]:  # 프로젝트 파일이 전역 설정을 이긴다
+    # 프로젝트 파일이 전역 설정을 이기고, 프로젝트 안에서는 추적 파일(opencode.jsonc)이 이긴다.
+    for _label, document in [*global_documents, *reversed(project_documents)]:
         selected = document.get("model", selected)
     if selected is not None:
         if not isinstance(selected, str):
@@ -836,9 +920,17 @@ def _harness_ctx_path(dotted: str) -> tuple[str, ...]:
     return tuple(quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|([^.]+)', dotted))
 
 
-def _harness_ctx_edit(relpath: str, text: str, entries: dict[tuple[str, ...], int | bool]) -> tuple[str, list[str]]:
-    """관리 키를 목표값으로 고친 텍스트와 바뀐 줄 — 결과를 다시 읽어 값을 확인한다."""
+def _harness_ctx_edit(relpath: str, text: str, entries: dict[tuple[str, ...], int | bool],
+                      removals: tuple[tuple[str, ...], ...] = ()) -> tuple[str, list[str]]:
+    """관리 키를 목표값으로 고치고 `removals` 키를 지운 텍스트와 바뀐 줄 — 결과를 다시 읽어 확인한다."""
     lines: list[str] = []
+    for path in removals:
+        try:
+            text, old = _jsonc_remove_member(text, path)
+        except ValueError as exc:
+            raise HarnessCtxError([f"{relpath}: {exc}"]) from exc
+        if old is not None:
+            lines.append(f"{relpath} {_harness_ctx_dotted(path)} {old} → (지움)")
     for path, value in entries.items():
         try:
             if relpath.endswith(".toml"):
@@ -858,7 +950,75 @@ def _harness_ctx_edit(relpath: str, text: str, entries: dict[tuple[str, ...], in
             raise HarnessCtxError([
                 f"{relpath}: 반영 결과를 다시 읽었더니 `{_harness_ctx_dotted(path)}` 가 {json.dumps(value)} 가 "
                 "아닙니다 — 파일을 쓰지 않았습니다."])
+    for path in removals:
+        if _document_key_value_path(document, path)[0]:
+            raise HarnessCtxError([
+                f"{relpath}: 반영 결과를 다시 읽었더니 `{_harness_ctx_dotted(path)}` 가 남아 있습니다 — "
+                "파일을 쓰지 않았습니다."])
     return text, lines
+
+
+def _jsonc_remove_member(text: str, path: tuple[str, ...]) -> tuple[str, str | None]:
+    """jsonc 텍스트에서 키 경로의 멤버를 지운다 — (새 텍스트, 지운 값 리터럴 또는 None(없음)).
+
+    `jsonc._jsonc_set_value` 와 같은 규칙으로 위치를 찾는다(주석을 가린 사본, 재직렬화 없음). 같은 키가
+    여럿이면 모두 지운다(읽는 쪽이 어느 것도 쓰지 않게). 멤버가 한 줄을 차지하면 그 줄(같은 줄 끝 주석
+    포함)을 지우고, 한 줄에 여럿이면 멤버와 구분 쉼표만 지운다. 비게 된 부모 객체는 둔다. 경로 중간이
+    없거나 객체가 아니면 지울 것이 없다."""
+    masked = jsonc._mask_jsonc_comments(text)
+    open_index = jsonc._jsonc_skip_whitespace(masked, 0)
+    if open_index >= len(masked) or masked[open_index] != "{":
+        raise ValueError("jsonc 최상위가 객체가 아니다")
+    for depth, key in enumerate(path):
+        members, _close = jsonc._jsonc_object_members(masked, open_index)
+        found = [member for member in members if member.key == key]
+        if not found:
+            return text, None
+        if depth < len(path) - 1:
+            open_index = found[-1].value_start
+            if masked[open_index] != "{":
+                return text, None
+            continue
+        old = text[found[-1].value_start:found[-1].value_end]
+        while found:
+            text = _jsonc_cut_member(text, masked, members, members.index(found[-1]))
+            masked = jsonc._mask_jsonc_comments(text)
+            members, _close = jsonc._jsonc_object_members(masked, open_index)
+            found = [member for member in members if member.key == key]
+        return text, old
+    raise AssertionError("unreachable")
+
+
+def _jsonc_cut_member(text: str, masked: str, members: list, index: int) -> str:
+    """객체 멤버 `members[index]` 와 그 구분 쉼표를 뺀 텍스트."""
+    member = members[index]
+    line_start = text.rfind("\n", 0, member.key_start) + 1
+    own_line = not masked[line_start:member.key_start].strip()
+    after = member.value_end
+    while after < len(masked) and masked[after] in " \t":
+        after += 1
+    has_comma = after < len(masked) and masked[after] == ","
+    if has_comma:
+        after += 1
+    if own_line:
+        line_end = masked.find("\n", after)
+        rest_blank = not masked[after:line_end if line_end >= 0 else len(masked)].strip()
+        if rest_blank:
+            start, end = line_start, (line_end + 1 if line_end >= 0 else len(text))
+        else:
+            start, end = member.key_start, jsonc._jsonc_skip_whitespace(masked, after)
+    else:
+        start, end = member.key_start, after
+        while end < len(masked) and masked[end] in " \t":
+            end += 1
+    if not has_comma and index > 0:
+        # 마지막 멤버 — 앞 멤버 뒤의 쉼표를 지운다(한 줄에 여럿이면 앞 멤버 끝부터 지운다).
+        previous_end = members[index - 1].value_end
+        if not own_line:
+            return text[:previous_end] + text[member.value_end:]
+        comma = masked.index(",", previous_end)
+        return text[:comma] + text[comma + 1:start] + text[end:]
+    return text[:start] + text[end:]
 
 
 def _harness_ctx_same(present: bool, actual: object, value: int | bool) -> bool:

@@ -156,7 +156,7 @@ def _substitute_model_token(
             swapped.append(rel.as_posix())
             continue
         try:
-            text = install_files.read_dest_text(dest_root, rel, root_identity=root_identity)
+            text = install_files.read_dest_text_keeping_newlines(dest_root, rel, root_identity=root_identity)
         except install_files.UnsafeDestPathError:
             swapped.append(rel.as_posix())
             continue
@@ -168,8 +168,8 @@ def _substitute_model_token(
         if install_rules.OPENCODE_MODEL_TOKEN not in text:
             continue
         try:
-            install_files.write_dest_text(dest_root, rel, text.replace(install_rules.OPENCODE_MODEL_TOKEN, model),
-                            root_identity=root_identity)
+            install_files.write_dest_text_keeping_newlines(
+                dest_root, rel, text.replace(install_rules.OPENCODE_MODEL_TOKEN, model), root_identity=root_identity)
         except install_files.UnsafeDestPathError:
             swapped.append(rel.as_posix())
             continue
@@ -888,7 +888,7 @@ def _mark_todos(
         if install_source._is_engine_source(_rel):  # 엔진 소스(.py)에 TODO 마커 주입 금지 — verbatim
             continue
         try:
-            text = install_files.read_dest_text(dest_root, _rel, root_identity=root_identity)
+            text = install_files.read_dest_text_keeping_newlines(dest_root, _rel, root_identity=root_identity)
         except install_files.UnsafeDestPathError:
             swapped.append(_rel.as_posix())
             continue
@@ -905,13 +905,15 @@ def _mark_todos(
         for line in text.splitlines(keepends=True):
             for token in tokens:
                 if token in line and "TODO" not in line:
-                    replacement = line.replace("\n", "") + marker + ("\n" if line.endswith("\n") else "")
-                    new_text = new_text.replace(line, replacement, 1)
+                    # 줄 끝(LF·CRLF)은 그 줄의 것을 그대로 둔다 — 마커는 줄 본문 뒤에 붙는다.
+                    body = line.rstrip("\r\n")
+                    ending = line[len(body):]
+                    new_text = new_text.replace(line, body + marker + ending, 1)
                     pending.add(token)
                     changed = True
         if changed and new_text != text:
             try:
-                install_files.write_dest_text(dest_root, _rel, new_text, root_identity=root_identity)
+                install_files.write_dest_text_keeping_newlines(dest_root, _rel, new_text, root_identity=root_identity)
             except install_files.UnsafeDestPathError:
                 swapped.append(_rel.as_posix())
                 continue

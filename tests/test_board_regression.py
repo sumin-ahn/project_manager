@@ -800,7 +800,7 @@ def test_pre_push_hook_runs_the_engine_judgement(board, monkeypatch):
 # ── 구형 서명 훅 = 차단 (fail-closed) ───────────────────────────────────────
 # 훅 본문은 설치 시점에 고정되므로, 엔진이 통과 조건 명령을 바꿔도 이미 설치된 훅은 옛 명령을 돈다.
 # 실측 클래스: `--final` 없는 구버전 훅이 수준을 낮춘 실행의 rc0 을 push 허가로 읽어 FULL 플래그 없이
-# push 가 열린다. 통과 조건은 그 훅을 고치지 않고 **막는다** — 해결 방법은 `board.py init` 재실행 1회다.
+# push 가 열린다. 통과 조건은 그 훅을 고치지 않고 **막는다** — 안내는 `pm-config init` 이다(갱신·부트스트랩도 다시 쓴다).
 #
 # 이 군은 옛 자기치유 테스트 군을 **차단 의미로 대체**한 것이다. 케이스 수가 준 만큼 커버리지가
 # 준 게 아니라 검증할 대상이 없어졌다: 표시 TTL·일회성 소비·표시 탈취·치유 실패 fail-soft 는
@@ -847,7 +847,7 @@ def test_regression_run_refuses_a_legacy_hook(board, monkeypatch, tmp_path, caps
     assert fake.calls == []                                     # 회귀 미실행
     assert not pm_paths.regression_flag(pm_paths.home_at(board.REPO)).exists()                   # 기록 없음
     err = capsys.readouterr().err
-    assert "구버전" in err and "board.py init" in err and "py -3" in err
+    assert "구버전" in err and "pm-config init" in err and "board.py init" not in err
 
 
 def test_regression_check_refuses_a_legacy_hook_too(board, monkeypatch, tmp_path, capsys):
@@ -858,7 +858,7 @@ def test_regression_check_refuses_a_legacy_hook_too(board, monkeypatch, tmp_path
     assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _check_args()) == 1
 
     assert hook.read_text(encoding="utf-8") == _legacy_hook()
-    assert "board.py init" in capsys.readouterr().err
+    assert "pm-config init" in capsys.readouterr().err
 
 
 
@@ -874,7 +874,7 @@ def test_the_check_then_run_sequence_stays_blocked(board, monkeypatch, tmp_path,
     assert fake.calls == []
     assert not pm_paths.regression_flag(pm_paths.home_at(board.REPO)).exists()
     err = capsys.readouterr().err
-    assert err.count("board.py init") == 2      # 두 단계 모두 같은 해결 방법을 말한다
+    assert err.count("pm-config init") == 2     # 두 단계 모두 같은 해결 방법을 말한다
 
 
 def test_an_unknown_pm_hook_body_is_refused_too(board, monkeypatch, tmp_path, capsys):
@@ -892,7 +892,8 @@ def test_an_unknown_pm_hook_body_is_refused_too(board, monkeypatch, tmp_path, ca
     assert hook.read_text(encoding="utf-8") == custom           # 미접촉
     assert fake.calls == []
     err = capsys.readouterr().err
-    assert "엔진이 모르는 본문" in err and "board.py init" in err
+    assert "엔진이 모르는 본문" in err and "pm-config init 을 실행한 뒤 다시 시도하십시오." in err
+    assert "board.py init" not in err
 
 
 
@@ -947,38 +948,49 @@ def test_a_missing_hook_is_not_our_business(board, monkeypatch, tmp_path):
 
 
 def test_an_unreadable_hook_is_refused(board, monkeypatch, tmp_path, capsys):
-    """훅 파일은 있는데 읽지 못하면 **차단**이다 — 판정 실패도 차단 방향(조용한 통과 0).
+    """훅 파일을 읽지 못하면(OSError) 차단이고, 안내는 파일을 읽을 수 있게 하라는 것이다. 다시 쓸 대상이 아니다.
 
-    버전을 확정하지 못한 훅을 통과시키는 것이 곧 옛 통과 조건이 조용히 사는 채널이다."""
+    판정은 훅을 바이트로 한 번 읽는다 — 주입도 그 공유 읽기 함수에 건다."""
     hook = _hooked_repo(board, monkeypatch, tmp_path, _legacy_hook())
-    # 훅 판독은 공유 읽기 함수를 지난다(T-0729) — 주입도 그 자리에 건다. `Path.read_text` 에
-    # 걸면 엔진이 그 호출을 더는 하지 않아 이 회귀가 공허해진다.
-    real_read_text = fs.read_text_shared
+    real_read_bytes = fs.read_bytes_shared
+    reads = []
 
-    def _boom(target, *args, **kwargs):
+    def _denied(target, *args, **kwargs):
         if Path(target) == hook:
-            raise OSError("읽기 실패")
-        return real_read_text(target, *args, **kwargs)
+            reads.append(target)
+            raise PermissionError(13, "Permission denied", str(hook))
+        return real_read_bytes(target, *args, **kwargs)
 
-    monkeypatch.setattr(fs, "read_text_shared", _boom)
+    monkeypatch.setattr(fs, "read_bytes_shared", _denied)
     fake = _install_core(monkeypatch, rc=0)
+    home = pm_paths.home_at(board.REPO)
 
-    assert regression_cmd.cmd_regression(pm_paths.home_at(board.REPO), _run_args()) == 1
+    assert regression_cmd.cmd_regression(home, _run_args()) == 1
 
     assert fake.calls == []
+    expected = pre_push_hook._UNREADABLE_HOOK_REFUSAL.format(
+        hook=hook, error=PermissionError(13, "Permission denied", str(hook)))
     err = capsys.readouterr().err
-    assert "버전을 판정할 수 없습니다" in err and "board.py init" in err
+    assert expected in err and expected.endswith("이 파일을 읽을 수 있게 한 뒤 다시 시도하십시오.")
+    assert "pm-config init" not in err
+    reads.clear()
+    assert pre_push_hook.pm_hook_to_rewrite(home) is False
+    assert len(reads) == 1
 
 
-def test_the_refusal_resolves_a_present_hook_without_calling_git(board, monkeypatch, tmp_path):
-    """순수 해소 자리에 훅이 **실재하면** 그 파일로 판정한다 — 회귀 진입에 subprocess 0.
+def test_a_current_hook_is_judged_without_calling_git(board, monkeypatch, tmp_path):
+    """순수 해소 자리의 훅이 **현행이면** git 을 부르지 않는다 — 회귀 진입에 subprocess 0.
 
-    `_hooks_dir`(git `rev-parse`)를 호출하면 실패하도록 두고, 그래도 판정이 성립함을 단언한다.
-    (훅을 못 찾은 구성에서만 git 권위 해소를 묻는다 — 아래 hooksPath 절.)"""
-    monkeypatch.setattr(pre_push_hook, "_hooks_dir",
-                        lambda _home: (_ for _ in ()).throw(AssertionError("git 조회 금지")))
-    _hooked_repo(board, monkeypatch, tmp_path, _legacy_hook())
-    assert pre_push_hook._stale_pre_push_hook_refusal(pm_paths.home_at(board.REPO)) is not None
+    git 을 부르는 지점(`_hooks_dir_resolution`)과 그 얇은 입구(`_hooks_dir`)를 둘 다 막는다.
+    현행이 아닌 훅만 git 의 권위 해소를 한 번 묻는다(아래 전역 hooksPath 절)."""
+    def _forbidden(_home):
+        raise AssertionError("git 조회 금지")
+
+    monkeypatch.setattr(pre_push_hook, "_hooks_dir", _forbidden)
+    monkeypatch.setattr(pre_push_hook, "_hooks_dir_resolution", _forbidden)
+    _hooked_repo(board, monkeypatch, tmp_path, pre_push_hook.pre_push_hook_body("python3"))
+    home = pm_paths.home_at(board.REPO)
+    assert pre_push_hook._stale_pre_push_hook_refusal(home) is None
 
 
 def test_non_git_trees_are_left_alone(board, monkeypatch):
@@ -1259,7 +1271,7 @@ def test_a_failed_git_resolution_keeps_the_pure_verdict(board, monkeypatch, tmp_
     스텁 대상은 **git 을 부르는 그 지점**(`_hooks_dir_resolution`)이다 — 얇은 wrapper 만 막으면
     실제 호출 경로가 스텁을 지나쳐 이 테스트가 아무 것도 주입하지 못한다."""
     monkeypatch.setattr(pre_push_hook, "_hooks_dir_resolution",
-                        lambda _home: (_ for _ in ()).throw(OSError("git 없음")))
+                        lambda _home: (None, "git rev-parse --git-path hooks rc=128: fatal: not a git repository"))
     _write_git_config(board, "[core]\n\thooksPath = .githooks\n")
     custom = board.REPO / ".githooks"
     custom.mkdir(parents=True)
@@ -1478,7 +1490,7 @@ def test_the_previous_generation_is_registered_as_legacy(board):
 
 
 def test_a_rev4_hook_is_refused_with_the_init_prescription(board, monkeypatch, tmp_path, capsys):
-    """rev 4 훅이 깔린 트리는 `regression run` 이 실행·기록 없이 rc 1 로 막고 `board.py init` 을 안내한다."""
+    """rev 4 훅이 깔린 트리는 `regression run` 이 실행·기록 없이 rc 1 로 막고 `pm-config init` 을 안내한다."""
     rev4 = next(b for b in pre_push_hook._legacy_pre_push_hook_bodies("python3")
                 if f"{pre_push_hook._PM_HOOK_REV_PREFIX}4" in b)
     hook = _hooked_repo(board, monkeypatch, tmp_path, rev4)
@@ -1490,7 +1502,7 @@ def test_a_rev4_hook_is_refused_with_the_init_prescription(board, monkeypatch, t
     assert fake.calls == []                              # 회귀 미실행
     assert not pm_paths.regression_flag(pm_paths.home_at(board.REPO)).exists()   # 기록 없음
     err = capsys.readouterr().err
-    assert "구버전" in err and "board.py init" in err
+    assert "구버전" in err and "pm-config init" in err
 
 
 def test_the_installed_launcher_survives_the_indented_check_line(board):
@@ -1506,7 +1518,7 @@ def test_the_installed_launcher_survives_the_indented_check_line(board):
 
 def test_a_previous_generation_hook_is_refused_with_the_init_prescription(
         board, monkeypatch, tmp_path, capsys):
-    """직전 버전(rev 2) 훅이 깔린 트리는 차단된다 — 해결 방법은 `board.py init` 재실행 1회.
+    """직전 버전(rev 2) 훅이 깔린 트리는 차단된다 — 안내는 `pm-config init` 이다.
 
     이것이 이미 배포된 훅의 유일한 교체 경로다(엔진은 남의 훅도, 옛 훅도 손대지 않는다).
     """
@@ -1521,7 +1533,7 @@ def test_a_previous_generation_hook_is_refused_with_the_init_prescription(
     assert fake.calls == []                              # 회귀 미실행
     assert not pm_paths.regression_flag(pm_paths.home_at(board.REPO)).exists()            # 기록 없음
     err = capsys.readouterr().err
-    assert "구버전" in err and "board.py init" in err
+    assert "구버전" in err and "pm-config init" in err
 
 
 # ── 버전 판정은 항상 도는 통과 조건 줄에도 붙는다 (T-0733 R2 · F-010) ──────────
@@ -1544,7 +1556,7 @@ def test_a_previous_generation_hook_also_blocks_the_lint_check(
 
     assert hook.read_text(encoding="utf-8") == rev2  # 고치지 않는다
     err = capsys.readouterr().err
-    assert "구버전" in err and "board.py init" in err
+    assert "구버전" in err and "pm-config init" in err
     # 보고 전용 `lint`(무 `--blocking`)는 차단 명령이 아니다 — 부착은 차단 모드에만.
     assert board_lint.cmd_lint(pm_paths.home_at(board.REPO), argparse.Namespace(blocking=False)) == 0
     assert "구버전" not in capsys.readouterr().err
@@ -1992,4 +2004,59 @@ def test_t0983_unicode_workspace_names_have_distinct_flags(board, monkeypatch):
     assert _t0983_flag(board,rows[0])!=_t0983_flag(board,rows[1])
 
 
+def test_a_non_utf8_hook_without_the_pm_signature_does_not_block(board, monkeypatch, tmp_path, capsys):
+    """서명 바이트가 없는 훅은 UTF-8 이 아니어도 남의 훅이다 — lint 통과 조건을 막지 않고 손대지 않는다."""
+    hook = _hooked_repo(board, monkeypatch, tmp_path, None)
+    body = "#!/bin/sh\n# 배포 전 검사\nexit 0\n".encode("cp949")
+    hook.write_bytes(body)
+    shutil.rmtree(board.REPO / "tests")
+    (board.REPO / ".project_manager" / "areas.md").unlink()
+    monkeypatch.setattr(areas_lint, "lint_areas_repo_unregistered", lambda home: [])
+    home = pm_paths.home_at(board.REPO)
 
+    assert board_lint.cmd_lint(home, argparse.Namespace(blocking=True)) == 0
+
+    assert pre_push_hook.PM_HOOK_NOTICE_PREFIX not in capsys.readouterr().err
+    assert pre_push_hook.pm_hook_to_rewrite(home) is False
+    assert hook.read_bytes() == body
+
+
+def test_a_stale_hook_outside_own_git_names_what_the_user_does(board, monkeypatch, tmp_path):
+    """자기 `.git` 밖 훅 폴더(core.hooksPath)의 옛 서명 훅: 엔진이 쓰지 않는 자리임과 사용자가 할 일을 말한다."""
+    shared = tmp_path / "shared-hooks"
+    shared.mkdir()
+    _write_git_config(board, f"[core]\n\thooksPath = {shared}\n")
+    monkeypatch.setattr(python_env, "_detect_py", lambda: "python3")
+    hook = shared / "pre-push"
+    hook.write_text(_legacy_hook(), encoding="utf-8")
+    home = pm_paths.home_at(board.REPO)
+
+    refusal = pre_push_hook._stale_pre_push_hook_refusal(home)
+
+    assert refusal == pre_push_hook._OUTSIDE_HOOK_REFUSAL.format(kind="구버전", hook=shared.resolve() / "pre-push")
+    assert "자기 .git 밖이라 엔진이 다시 쓰지 않습니다" in refusal and "core.hooksPath" in refusal
+    assert pre_push_hook.pm_hook_to_rewrite(home) is False
+    assert hook.read_text(encoding="utf-8") == _legacy_hook()
+
+
+@requires_git
+def test_a_leftover_hook_under_a_global_hooks_path_does_not_block(board, monkeypatch, tmp_path, capsys):
+    """전역 hooksPath 가 자기 `.git` 밖을 가리키면 `.git/hooks` 의 옛 서명 훅은 git 이 실행하지 않는 남은 파일이다.
+
+    판정은 git 이 실행하는 자리(권위 해소)의 훅으로 하므로 그 남은 파일로 막지 않고, 지우지도 않는다."""
+    _real_git_repo(board, monkeypatch, tmp_path)
+    hooks = tmp_path / "company-hooks"
+    hooks.mkdir()
+    _declare_global_hooks_path(tmp_path, hooks)
+    leftover = board.REPO / ".git" / "hooks" / "pre-push"
+    leftover.write_text(_legacy_hook(), encoding="utf-8")
+    shutil.rmtree(board.REPO / "tests")
+    (board.REPO / ".project_manager" / "areas.md").unlink()
+    monkeypatch.setattr(areas_lint, "lint_areas_repo_unregistered", lambda home: [])
+    home = pm_paths.home_at(board.REPO)
+
+    assert board_lint.cmd_lint(home, argparse.Namespace(blocking=True)) == 0
+
+    assert pre_push_hook.PM_HOOK_NOTICE_PREFIX not in capsys.readouterr().err
+    assert pre_push_hook.pm_hook_to_rewrite(home) is False
+    assert leftover.read_text(encoding="utf-8") == _legacy_hook()

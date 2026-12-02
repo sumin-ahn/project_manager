@@ -74,23 +74,6 @@
       "readonly": false
     },
     {
-      "key": "project.root",
-      "group": "project",
-      "label": "기준 경로",
-      "description": "안내 문서에 적을 경로의 기준입니다.",
-      "default": null,
-      "unset": "평소에는 영향이 없습니다. 안내 문서를 다시 그릴 때 이 자리가 남아 있으면 채우라며 멈춥니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": null,
-      "readonly": false
-    },
-    {
       "key": "project.date",
       "group": "project",
       "label": "기준 날짜",

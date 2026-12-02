@@ -17,6 +17,7 @@ import http.server
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -223,14 +224,43 @@ def test_windows_fake_managers_stop_by_their_end_records(tmp_path):
     reused.mkdir()
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
-        (reused / fake.WINDOWS_STARTED).write_text(json.dumps({"pid": other.pid}) + "\n", encoding="utf-8")
-        (reused / fake.WINDOWS_ENDED).write_text(json.dumps({"pid": other.pid}) + "\n", encoding="utf-8")
+        for folder, entry in ((fake.WINDOWS_STARTED, {"pid": other.pid, "printed": 1.0}),
+                              (fake.WINDOWS_ENDED, {"pid": other.pid, "ended": 2.0})):
+            (reused / folder).mkdir()
+            (reused / folder / f"{other.pid}-1.json").write_text(json.dumps(entry), encoding="utf-8")
         started = time.monotonic()
         fake.stop_windows_managers(reused)
         assert time.monotonic() - started < 1
     finally:
         other.kill()
         other.wait()
+
+
+def test_windows_fake_managers_record_each_start_and_end_in_own_file(tmp_path):
+    """Windows 가짜는 띄울 때·끝날 때 기록 폴더에 자기 파일(`<pid>-<time_ns>.json`) 하나씩을 만든다 — 공유 파일에 덧붙이지
+    않아 함께 뜬 가짜들의 기록이 겹치거나 사라지지 않는다(가짜 스크립트는 파이썬이라 어느 OS 에서나 돈다)."""
+    script = tmp_path / "__main__.py"
+    script.write_text(fake.WINDOWS_SCRIPT.format(
+        mode="ready", lines=fake.MISSING_LINES, stop=fake.WINDOWS_STOP, started=fake.WINDOWS_STARTED,
+        ended=fake.WINDOWS_ENDED, ready=f"관리자 주소: {fake.FAKE_ADDRESS}", seconds=900), encoding="utf-8")
+    procs = [subprocess.Popen([sys.executable, str(script)], stdout=subprocess.DEVNULL) for _ in range(3)]
+    deadline = time.monotonic() + fake.STOP_WAIT_SECONDS
+    while len(fake.windows_starts(tmp_path)) < len(procs) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    fake.stop_windows_managers(tmp_path)
+    assert [proc.wait(timeout=fake.STOP_WAIT_SECONDS) for proc in procs] == [0, 0, 0]
+
+    pids = sorted(proc.pid for proc in procs)
+    for folder, key in ((fake.WINDOWS_STARTED, "printed"), (fake.WINDOWS_ENDED, "ended")):
+        files = sorted((tmp_path / folder).iterdir())
+        assert sorted(int(path.name.split("-", 1)[0]) for path in files) == pids, files
+        assert all(re.fullmatch(r"\d+-\d+\.json", path.name) for path in files), files
+        entries = [json.loads(path.read_text(encoding="utf-8")) for path in files]
+        assert all(set(entry) == {"pid", key} for entry in entries), entries
+    starts = fake.windows_starts(tmp_path)
+    assert [start["printed"] for start in starts] == sorted(start["printed"] for start in starts)
+    assert sorted(start["pid"] for start in starts) == pids
+    assert sorted(end["pid"] for end in fake.windows_ends(tmp_path)) == pids
 
 
 @fake_asset_os

@@ -14,6 +14,22 @@ from pm_engine.infra import repo_files
 from pm_engine.infra import retired_paths
 
 
+def is_product_checkout(effective_dest: Path) -> bool:
+    """dest 가 제품 checkout 인가 — 출하 판 manifest(`templates/*/.project_manager/engine.manifest`)를 싣고 dest
+    manifest 의 자기 행(`.project_manager/engine.manifest`)에 출처(`@source`)가 없으면 참이다. 출하·설치 manifest 의
+    자기 행은 `@source=templates/<판>/…` 를 단다(출처 표기 전의 옛 설치는 출하 판 폴더가 없어 거짓이다).
+    manifest 가 없거나 자기 행이 없으면 거짓이다(그 경우는 갱신의 다른 판정이 다룬다)."""
+    dest = Path(effective_dest)
+    manifest = dest / manifest_rules._MANIFEST_SELF_REL
+    if not manifest.is_file() or not any(dest.glob("templates/*/.project_manager/engine.manifest")):
+        return False
+    for line in fs.read_text_shared(manifest, encoding="utf-8").splitlines():
+        entry = manifest_rules._parse_manifest_line(line)
+        if entry == manifest_rules._MANIFEST_SELF_REL:
+            return entry.source_rel is None
+    return False
+
+
 def shipped_manifest(effective_dest: Path, source_root: Path) -> dict:
     """이번 갱신이 계획하고 사본에 쓰는 manifest — 사본에 설치된 하네스의 출하 manifest 그대로다.
 

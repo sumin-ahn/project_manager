@@ -489,7 +489,7 @@ _KEYS_BEFORE_THE_REGISTRY = frozenset({
     "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct",
     "qa.platforms", "qa.live.cmd",
     "upstream.path", "upstream.rev", "upstream.seen_rev",
-    "project.name", "project.tagline", "project.root", "project.date",
+    "project.name", "project.tagline", "project.date",
     "runtime.py", "identity.user",
 })
 
@@ -512,7 +512,7 @@ def test_live_test_command_key_is_registered_without_a_default(conf_module, keys
 
 
 def test_every_registered_key_declares_description_default_and_required(conf_module):
-    """실명 27키 전부가 설명·기본값 표현·필수 bool·표시 묶음을 갖는다 (완전성)."""
+    """실명 26키 전부가 설명·기본값 표현·필수 bool·표시 묶음을 갖는다 (완전성)."""
     for key, spec in conf_module.KEY_REGISTRY.items():
         assert spec.description.strip(), key
         assert spec.default is None or isinstance(spec.default, str), key
@@ -691,7 +691,7 @@ def test_nonstandard_compares_only_keys_that_declare_a_default(conf_module):
 
 
 def test_keys_cli_lists_all_keys(conf_module):
-    """`local_conf.py --keys` 가 실명 27키·패턴 군·기본값을 사람이 읽는 출력 하나로 낸다."""
+    """`local_conf.py --keys` 가 실명 26키·패턴 군·기본값을 사람이 읽는 출력 하나로 낸다."""
     proc = subprocess.run(
         [sys.executable, str(LOCAL_CONF_PY), "--keys"],
         capture_output=True, text=True, encoding="utf-8", env=utf8_child_env(),
@@ -895,7 +895,7 @@ def test_every_row_carries_the_choices_and_recommended_keys(keys_document):
     """모든 행의 모양이 같다 — 화면이 행마다 분기하지 않게 두 키를 항상 싣는다(없으면 null)."""
     rows = _rows(keys_document)
 
-    assert len(rows) == 27 + 4 + 10 + 30      # 실명 27 · 군 4 · 하네스 10 · 위임 30
+    assert len(rows) == 26 + 4 + 10 + 30      # 실명 26 · 군 4 · 하네스 10 · 위임 30
     for row in rows:
         assert "choices" in row and "recommended" in row, row["key"]
 
@@ -1102,6 +1102,23 @@ def test_harness_window_member_label_default_and_rule(conf_module, keys_document
         assert pattern_row["unit_labels"][key] == f"{harness} 사용 한도 (토큰)", key
         spec = conf_module.key_spec(key)
         assert rule in spec.description and "컨텍스트 크기" not in spec.description, key
+
+
+def test_project_root_key_is_retired_without_blocking(conf_module, tmp_path):
+    """`project.root`(와 옛 `project_root`)는 받는 출하 파일이 없어 폐지된 키다 — 읽기를 막지 않고 안내만 받는다."""
+    from pm_engine.domain import adapter_specs, render_rules
+
+    for key in ("project.root", "project_root"):
+        assert conf_module.LEGACY_KEY_MAP[key] is None, key
+        assert key in conf_module.NON_BLOCKING_LEGACY_KEYS, key
+        assert key not in conf_module.KEY_REGISTRY and conf_module.key_spec(key) is None, key
+    assert "PROJECT_ROOT" not in render_rules.OPERATIONAL_KEYS
+    assert "{{PROJECT_ROOT}}" not in adapter_specs.OPERATIONAL_TOKENS
+    assert "PROJECT_ROOT" not in conf_module.OPERATIONAL_CONF_KEYS
+    path = _write_conf(tmp_path, "runtime.py=python3\nproject.root=/home/u/proj\n")
+    assert conf_store.load_checked_readable(path)["runtime.py"] == "python3"
+    notice = "\n".join(conf_module.migration_notice(conf_store.load(path)))
+    assert "`project.root` → 제거(대체 키 없음)" in notice
 
 
 def _assert_blocking_removed_key(conf_module, key: str) -> None:

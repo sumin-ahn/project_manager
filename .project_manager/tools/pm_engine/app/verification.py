@@ -54,15 +54,16 @@ def effective_for(lease, repo_text: str | None) -> verify_rules.Resolved:
         raise exc.with_target(target) from exc
 
 
-def _home_target(home) -> tuple[str, None] | None:
-    """PM 홈이 담은 등록 저장소 — 맞는 행이 하나면 `(행 이름, None)`, 없으면 None, 둘 이상이면 오류.
+def home_rows(home) -> list[str]:
+    """이 PM 홈과 같은 저장소(git 좌표)를 가리키는 areas.md 행 이름들 — 엔진이 "이 홈의 행" 을 고르는 규칙.
 
-    입력은 PM 홈 git 좌표(origin 주소, 없으면 PM 홈 절대경로), areas.md 의 git 칸, `.repos/*.git` 셋뿐이다.
-    폴더 이름으로 행을 고르지 않는다. 좌표 값은 오류 문구에 싣지 않는다(자격증명이 섞일 수 있다).
+    입력은 PM 홈 git 좌표(origin 주소, 없으면 PM 홈 절대경로), areas.md 의 git 칸, `.repos/*.git` 셋뿐이다
+    (bare 가 있으면 bare 이름으로 좁힌다). 폴더 이름으로 행을 고르지 않는다. 검증 대상 판정
+    (`_home_target`)과 init 의 알림이 같이 쓴다.
     """
     coordinate = areas_registry.self_repo_git(home)
     if coordinate is None:
-        return None
+        return []
     identity = git._git_remote_identity(coordinate)
     _header, rows = areas_store._parse_areas(home)
     matched = [
@@ -73,6 +74,15 @@ def _home_target(home) -> tuple[str, None] | None:
     bares = {name for name, _path in worktree_git._discover_bares(home)}
     if bares:
         matched = [name for name in matched if name in bares]
+    return matched
+
+
+def _home_target(home) -> tuple[str, None] | None:
+    """PM 홈이 담은 등록 저장소 — 맞는 행(`home_rows`)이 하나면 `(행 이름, None)`, 없으면 None, 둘 이상이면 오류.
+
+    좌표 값은 오류 문구에 싣지 않는다(자격증명이 섞일 수 있다).
+    """
+    matched = home_rows(home)
     if not matched:
         return None
     if len(matched) > 1:

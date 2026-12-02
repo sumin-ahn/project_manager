@@ -374,9 +374,10 @@ def test_ctx_save_is_checked_before_write_and_reports_applied_lines(api, pm_home
     """T-0923 AT-020 — 사용 한도·압축 비율 저장은 그 사본의 `apply` 한 번이다.
 
     검사를 통과하지 못한 값은 local.conf·설정 파일 어디에도 쓰이지 않고 오류 종류
-    `invalid-value` 로 온다. 통과하면 설정 파일에서 바뀐 줄이 응답의 `applied` 로 온다.
+    `invalid-value` 로 온다. 통과하면 설정 파일에서 바뀐 줄이 응답의 `applied` 로 온다. 사용 한도 값은 PC 전용
+    파일(`.claude/settings.local.json`)에 쓰인다.
     """
-    settings = pm_home / ".claude" / "settings.json"
+    settings = pm_home / ".claude" / "settings.local.json"
     conf_before, settings_before = conf_path(pm_home).read_bytes(), settings.read_bytes()
 
     refused = api.conf_save(str(pm_home), {"ctx.precompact_at_pct": "90"})  # 90 ≮ 압축 90
@@ -392,18 +393,18 @@ def test_ctx_save_is_checked_before_write_and_reports_applied_lines(api, pm_home
     saved = api.conf_save(str(pm_home), {"ctx.compact_at_pct": "85"})
 
     assert saved["changed"] is True
-    assert ".claude/settings.json autoCompactWindow 180000 → 170000" in saved["applied"]
+    assert ".claude/settings.local.json autoCompactWindow 180000 → 170000" in saved["applied"]
     assert _values(pm_home)["ctx.compact_at_pct"] == "85"
     assert '"autoCompactWindow": 170000' in settings.read_text(encoding="utf-8")
     assert saved["conf"] == api.status(str(pm_home))["conf"]       # 직후 재조회 판정
     after = tree_snapshot(pm_home)
     changed = {name for name in set(before) | set(after) if before.get(name) != after.get(name)}
-    assert changed == {".project_manager/local.conf", ".claude/settings.json",
-                       ".project_manager/adapter_baseline.json", ".project_manager/.local/ctx-budget.json"}, changed
+    assert changed == {".project_manager/local.conf", ".claude/settings.local.json",
+                       ".project_manager/.local/ctx-budget.json"}, changed
 
     # [기본값으로] 도 같은 사본 명령을 지난다.
     reset = api.conf_reset(str(pm_home), "ctx.compact_at_pct")
-    assert reset["applied"] == [".claude/settings.json autoCompactWindow 170000 → 180000"]
+    assert reset["applied"] == [".claude/settings.local.json autoCompactWindow 170000 → 180000"]
 
     # 어느 반영 묶음에도 없는 키의 저장은 local.conf 만 바꾼다.
     before = tree_snapshot(pm_home)
@@ -690,7 +691,8 @@ def test_delegate_save_rerenders_cards_through_copy(api, committed_home):
         "delegate.architect.reasoning": "high"})
 
     assert "error" not in saved, saved
-    assert saved["applied"] == [".claude/agents/architect.md 다시 그림"], saved["applied"]
+    assert saved["applied"] == [".claude/agents/architect.md 다시 그림",
+                                "Claude·Codex 세션은 새로 열면 새 카드를 쓴다."], saved["applied"]
     lines = _card_lines(committed_home)
     assert 'effort: "high"' in lines and 'model: "opus"' in lines, "\n".join(lines[:8])
     assert _values(committed_home)["delegate.architect.reasoning"] == "high"
@@ -715,10 +717,11 @@ def test_mixed_ctx_and_render_save_applies_both(api, committed_home):
                                                 "delegate.architect.reasoning": "high"})
 
     assert "error" not in saved, saved
-    assert saved["applied"] == [".claude/settings.json autoCompactWindow 180000 → 170000",
-                                ".claude/agents/architect.md 다시 그림"], saved["applied"]
+    assert saved["applied"] == [".claude/settings.local.json autoCompactWindow 180000 → 170000",
+                                ".claude/agents/architect.md 다시 그림",
+                                "Claude·Codex 세션은 새로 열면 새 카드를 쓴다."], saved["applied"]
     assert 'effort: "high"' in _card_lines(committed_home)
-    settings = (committed_home / ".claude" / "settings.json").read_text(encoding="utf-8")
+    settings = (committed_home / ".claude" / "settings.local.json").read_text(encoding="utf-8")
     assert '"autoCompactWindow": 170000' in settings
     values = _values(committed_home)
     assert (values["ctx.compact_at_pct"], values["delegate.architect.reasoning"]) == ("85", "high")
@@ -730,7 +733,7 @@ def test_mixed_ctx_and_render_save_applies_both(api, committed_home):
 def test_t0949_settings_file_mismatch_shown_and_cleared(api, committed_home):
     """AT-005 — 다른 머신의 반영 값이 들어온 설정 파일을 현황이 기록 settings 와의 차이로 보이고(조회는 쓰지
     않는다), 사용 한도 저장(`pm-config apply`) 한 번 뒤에는 이 머신 값으로 돌아와 차이가 없다."""
-    settings = committed_home / ".claude" / "settings.json"
+    settings = committed_home / ".claude" / "settings.local.json"   # 사용 한도는 PC 전용 파일
     record = committed_home / ".project_manager" / ".local" / "ctx-budget.json"
     first = api.status(str(committed_home))["conf"]["ctx_budget"]["claude"]
     assert first["status"] == "ok" and first["settings_mismatch"] == [], first
@@ -749,6 +752,6 @@ def test_t0949_settings_file_mismatch_shown_and_cleared(api, committed_home):
     saved = api.conf_save(str(committed_home), {"ctx.compact_at_pct": _values(committed_home)["ctx.compact_at_pct"]})
 
     assert "error" not in saved, saved
-    assert saved["applied"] == [".claude/settings.json autoCompactWindow 190000 → 180000"], saved["applied"]
+    assert saved["applied"] == [".claude/settings.local.json autoCompactWindow 190000 → 180000"], saved["applied"]
     assert saved["conf"]["ctx_budget"]["claude"]["settings_mismatch"] == []
     assert '"autoCompactWindow": 180000' in settings.read_text(encoding="utf-8")

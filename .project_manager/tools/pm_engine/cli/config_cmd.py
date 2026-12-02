@@ -127,10 +127,13 @@ def cmd_init(home: home.Home, forward_args: list[str]) -> int:
     #   그릴 수 없는 값이면 계획 단계에서 멈춰 카드는 하나도 쓰지 않는다. 원인 글이 고칠 곳을 말하므로 꼬리는
     #   다시 그리는 명령만 적는다.
     try:
-        agent_cards.draw_agent_cards(home, home.root)
+        drawn = agent_cards.draw_agent_cards(home, home.root)
     except render_rules.RenderLeakError as exc:
         print(f"[중단] 에이전트 카드를 그리지 못했습니다: {exc} 다시 그리는 명령: pm-config init", file=sys.stderr)
         return 1
+    reopen = agent_cards.session_reopen_notice(drawn)
+    if reopen:
+        print(reopen)
     return 0
 
 

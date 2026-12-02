@@ -25,6 +25,10 @@ from pm_engine.infra import skill_inventory
 CARD_SOURCE_RELPATH = Path(".project_manager/tools/pm_engine/agent_cards")
 # 부트스트랩 알림 줄에 적는 카드 경로 수 — 넘으면 ` …` 로 줄인다.
 _NOTICE_PATH_LIMIT = 3
+# 카드를 쓴 실행의 다시 열기 알림 — 이 문장은 여기 한 곳에서만 나온다.
+SESSION_REOPEN_NOTICE = "Claude·Codex 세션은 새로 열면 새 카드를 쓴다."
+# 열린 세션이 시작 때 읽은 카드로 위임하는 하네스. OpenCode 는 떠 있는 서버가 카드 변경을 곧바로 읽는다.
+_REOPEN_HARNESSES = frozenset({"claude", "codex"})
 
 
 def _card_sources(dest_root: Path) -> list[tuple[str, tuple[str, ...], Path]]:
@@ -66,6 +70,18 @@ def plan_agent_cards(home, dest_root: Path, conf: Mapping[str, str]) -> list[upd
     return outputs
 
 
+def session_reopen_notice(relpaths) -> str | None:
+    """쓴 경로 가운데 Claude·Codex 카드(`<어댑터>/agents/<파일>`)가 하나라도 있으면 다시 열기 알림 문장, 아니면 None.
+
+    카드 폴더는 `render_rules.CARD_HARNESS_BY_ADAPTER_DIR` 가 정한다. 같은 카드를 두 단계가 써도 문장은 한 번이다."""
+    for relpath in relpaths:
+        parts = Path(relpath).parts
+        if (len(parts) == 3 and parts[1] == "agents"
+                and render_rules.CARD_HARNESS_BY_ADAPTER_DIR.get(parts[0]) in _REOPEN_HARNESSES):
+            return SESSION_REOPEN_NOTICE
+    return None
+
+
 def _local_conf(dest_root: Path) -> dict[str, str]:
     return conf_schema.renamed_values(conf_store.load(Path(dest_root) / ".project_manager" / "local.conf"))
 
@@ -94,8 +110,10 @@ def refresh_agent_cards(home, dest_root: Path) -> str | None:
     update_render._write_render_outputs(outputs)
     shown = ", ".join(output.relpath for output in outputs[:_NOTICE_PATH_LIMIT])
     more = " …" if len(outputs) > _NOTICE_PATH_LIMIT else ""
-    return (f"✓ 에이전트 카드 {len(outputs)}개를 엔진 원본과 이 PC 의 local.conf 로 다시 그렸다 "
-            f"({shown}{more}). Claude·Codex 세션은 새로 열면 새 카드를 쓴다.")
+    notice = (f"✓ 에이전트 카드 {len(outputs)}개를 엔진 원본과 이 PC 의 local.conf 로 다시 그렸다 "
+              f"({shown}{more}).")
+    reopen = session_reopen_notice([output.relpath for output in outputs])
+    return f"{notice} {reopen}" if reopen else notice
 
 
 def _card_source_dir(product_root: Path, adapter: str, harness: str) -> Path | None:

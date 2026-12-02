@@ -581,7 +581,7 @@ def test_apply_checks_before_writing_and_reports_json(pc, tmp_path, capsys):
     assert current == 0
     assert json.loads(capsys.readouterr().out) == {
         "changed": False,
-        "applied": [".claude/settings.json autoCompactWindow 180000 → 170000"]}
+        "applied": [".claude/settings.local.json autoCompactWindow (없음) → 170000"]}
     assert _ctx_budget_record(dest)["harnesses"]["claude"]["E"] == 200000
     assert conf.read_bytes() == conf_before
 
@@ -593,7 +593,7 @@ def test_apply_checks_before_writing_and_reports_json(pc, tmp_path, capsys):
     assert applied == 0, captured.err
     assert json.loads(captured.out) == {
         "changed": True,
-        "applied": [".claude/settings.json autoCompactWindow 170000 → 180000"]}
+        "applied": [".claude/settings.local.json autoCompactWindow 170000 → 180000"]}
     assert _ctx_budget_record(dest)["harnesses"]["claude"]["P"] == 180000
     text = conf.read_text(encoding="utf-8")
     assert "ctx.compact_at_pct" not in text and "identity.user=me@example.invalid" in text

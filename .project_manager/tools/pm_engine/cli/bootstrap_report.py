@@ -35,12 +35,12 @@ def _render_task_pm_state_pointer(path) -> str:
 
 
 def _hook_generation_notice(lint_output: str) -> str | None:
-    """lint --blocking 출력이 훅 버전 차단이면 그 줄, 아니면 None.
+    """lint --blocking 출력에 훅 판정의 거절 줄이 있으면 그 줄, 아니면 None.
 
-    판정 접두는 `pre_push_hook.PM_HOOK_NOTICE_PREFIX` 가 소유한다 — 여기 사본을 두면 엔진이
-    문구를 바꿀 때 조용히 어긋난다.
+    거절 줄 접두는 `pre_push_hook.PM_HOOK_REFUSAL_PREFIX` 가 소유한다 — 여기 사본을 두면 엔진이
+    문구를 바꿀 때 조용히 어긋난다. 해소 실패 알림·설치 생략 줄은 거절이 아니라 고르지 않는다.
     """
-    prefix = pre_push_hook.PM_HOOK_NOTICE_PREFIX
+    prefix = pre_push_hook.PM_HOOK_REFUSAL_PREFIX
     for line in lint_output.splitlines():
         if line.startswith(prefix):
             return line.strip()
@@ -64,13 +64,19 @@ def format_blocking_lint_warning(
     counts = bootstrap_rules.parse_lint_counts(lint_output)
     opt_in = "전체 진단(opt-in): `python3 .project_manager/tools/board.py lint --blocking`"
     if counts is None:
+        rc_label = str(lint_rc) if lint_rc is not None else "nonzero"
+        refusal = _hook_generation_notice(lint_output)
+        if refusal is not None:
+            # 원인과 안내가 거절 줄 하나에 다 있다 — 줄 자르기를 지나면 끝의 안내가 잘린다.
+            return ("[경고] board lint 통과 조건이 pre-push 훅 버전 판정에서 멈춤 "
+                    f"(rc={rc_label}, lint 이슈는 세지 않음): "
+                    f"{refusal[len(pre_push_hook.PM_HOOK_NOTICE_PREFIX):]}")
         raw_nonblank = [
             f"  {line}" for line in lint_output.splitlines() if line.strip()
         ]
         raw_excerpt = raw_nonblank[: bootstrap_rules._LINT_ERROR_EXCERPT_LIMIT]
         if not raw_excerpt:
             raw_excerpt = ["  <출력 없음>"]
-        rc_label = str(lint_rc) if lint_rc is not None else "nonzero"
 
         def build_error_lines(selected: list[str]) -> list[str]:
             omitted = max(len(raw_nonblank) - len(selected), 0)

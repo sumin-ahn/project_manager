@@ -174,7 +174,7 @@ def _operational_tokens(pm_import) -> tuple[str, ...]:
 
 
 def _substitution_map(pm_import) -> dict[str, str]:
-    return import_render._substitution_map(PROJECT_NAME, REPO, "2026-01-01")
+    return import_render._substitution_map(PROJECT_NAME, "2026-01-01")
 
 
 def _ownership_violation(pm_import, dest_rel: str, token: str, sed_exclude) -> str | None:

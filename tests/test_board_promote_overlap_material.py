@@ -513,6 +513,55 @@ def test_cmd_promote_reports_registered_repo_idle_count_from_ticket_provenance(
 
 
 @requires_git
+def test_cmd_new_in_other_folder_clone_counts_idle_slots_of_the_task_repo(board_git, capsys):
+    """홈 폴더 이름이 등록 repo 이름과 다른 clone 에서 `--task` 만 준 `new` 는 그 task 세션의 대여 기록 repo 로 idle
+    슬롯을 센다(폴더 이름으로 세면 기록이 없어 0개)."""
+    assert board_git.REPO.name != "canonical"
+    board_dir = board_git._board_dir
+    ticket_store.dump_ticket(board_dir / "tickets" / "open" / "T-0002-x.md", {
+        "id": "T-0002", "title": "x", "status": "open", "touches": ["tools/x.py"],
+        "depends_on": [], "blocks": [], "tags": [],
+    }, _FILLED_BODY.replace("T-NNNN", "T-0002"))
+    _write_records(
+        board_git,
+        _lease_row(slot="work/canonical_1", repo="canonical", session=_TASK, state="leased"),
+        _lease_row(slot="work/canonical_2", repo="canonical", session="canonical_2", state="idle"))
+    ensure_product_slot(board_git, repo="canonical", task=_TASK)
+
+    assert board_ticket.cmd_new(pm_paths.home_at(board_git.REPO), _new_args(touches="tools/x.py")) == 0
+    err = capsys.readouterr().err
+    assert cluster_binding._PUBLISH_OVERLAP_HEADER in err
+    assert "idle) 슬롯 1개" in err, err
+
+
+@requires_git
+def test_cmd_new_without_task_slot_in_multi_repo_home_omits_slot_line(board_git, capsys):
+    """task 가 슬롯을 빌리지 않았고 areas.md 의 등록 repo 행이 둘이면 어느 repo 의 슬롯인지 정할 수 없다 — 슬롯 줄을
+    내지 않는다(폴더 이름으로 세어 '0개' 를 내지 않는다). 겹침 재료는 그대로 나온다."""
+    from pm_engine.infra import areas_store
+
+    board_dir = board_git._board_dir
+    ticket_store.dump_ticket(board_dir / "tickets" / "open" / "T-0002-x.md", {
+        "id": "T-0002", "title": "x", "status": "open", "touches": ["tools/x.py"],
+        "depends_on": [], "blocks": [], "tags": [],
+    }, _FILLED_BODY.replace("T-NNNN", "T-0002"))
+    home = pm_paths.home_at(board_git.REPO)
+    for repo in ("alpha", "beta"):
+        areas_store._areas_append_locked(home, "", "owner", repo=repo)
+    assert areas_store.registered_repos(home) == {"alpha", "beta"}
+    _write_records(board_git, _lease_row(slot=f"work/{board_git.REPO.name}_1", repo=board_git.REPO.name,
+                                         session="someone-else", state="idle"))
+    _write_records_task = json.loads(pm_paths.leases_file(home).read_text(encoding="utf-8"))
+    _write_records_task["tasks"] = [{"name": _TASK}]
+    pm_paths.leases_file(home).write_text(json.dumps(_write_records_task), encoding="utf-8")
+
+    assert board_ticket.cmd_new(home, _new_args(touches="tools/x.py")) == 0
+    err = capsys.readouterr().err
+    assert cluster_binding._PUBLISH_OVERLAP_HEADER in err and "T-0002" in err
+    assert "슬롯" not in err, err
+
+
+@requires_git
 def test_cmd_new_material_total_lines_stay_within_budget_with_slot_and_many_candidates(
         board_git, capsys):
     """F-003 재현 — idle 기록이 해소된 상태에서 겹침 경로 12개(각 20건 이상 겹침·후보 수백)를
@@ -533,8 +582,9 @@ def test_cmd_new_material_total_lines_stay_within_budget_with_slot_and_many_cand
                 "depends_on": [], "blocks": [], "tags": [],
             }, _FILLED_BODY.replace("T-NNNN", other_id))
     assert total_candidates >= 200, "이 회귀의 전제(후보 수백)가 성립하지 않는다."
-    _write_records(board_git, _lease_row(
-        slot="work/A_1", repo=board_git.REPO.name, state="idle"))
+    # 슬롯 수는 `--task` 세션의 대여 기록 repo 로 센다(홈 폴더 이름이 아니다).
+    _write_records(board_git, _lease_row(slot="work/demo_1", repo="demo", session=_TASK),
+                   _lease_row(slot="work/demo_2", repo="demo", state="idle"))
 
     rc = board_ticket.cmd_new(pm_paths.home_at(board_git.REPO), _new_args(touches=",".join(own_touches)))
     assert rc == 0

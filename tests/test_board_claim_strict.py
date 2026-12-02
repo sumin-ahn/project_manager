@@ -1230,10 +1230,11 @@ def test_ticket_mutations_pass_scoped_paths():
     # 12 = ticket mutation 9(new·promote·complete·discard·reopen·block·unclaim·unblock +
     # section-add/tier 공용 helper) + `init` 의 areas repo 행 등록(T-0779 — 등록 행도 board git
     # 의 공유 파일이라 같은 스코프 채널로 기록한다) + `cluster new`(묶음 기록·멤버 명세)
-    # + 갱신 이관 `fill_self_repo_row`(T-0956 — 자기 행 git·base 채움·areas.md 만).
-    # `cluster replan`은 고정 5단계 계약에서 폐지됐다.
-    assert len(calls) == 12, \
-        f"best-effort sync 호출이 12곳이 아님(신규/삭제 시 이 가드를 함께 갱신): {len(calls)}"
+    # + 갱신 이관 `fill_self_repo_row`(T-0956 — 자기 행 git·base 채움·areas.md 만)
+    # + 갱신 이관 `self_row_path_to_origin`(자기 행 git 칸 경로 → origin 주소)·`drop_clone_rows`(clone 자동 등록
+    # 행 지움, 둘 다 areas.md 만). `cluster replan`은 고정 5단계 계약에서 폐지됐다.
+    assert len(calls) == 14, \
+        f"best-effort sync 호출이 14곳이 아님(신규/삭제 시 이 가드를 함께 갱신): {len(calls)}"
     for call in calls:
         has_paths = len(call.args) >= 3 or any(kw.arg == "paths" for kw in call.keywords)
         assert has_paths, \
