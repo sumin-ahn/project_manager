@@ -727,7 +727,11 @@ def release_count_problem(markexpr: str, release_only: bool, exitstatus: int, pa
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """주 프로세스에서만 판정한다 — 사유가 있으면 한 줄을 내고 종료 코드를 1 로 바꾼다."""
+    """프로세스마다 대역 슬롯 뿌리를 지우고, release 수 판정은 주 프로세스에서만 한다 — 사유가 있으면
+    한 줄을 내고 종료 코드를 1 로 바꾼다."""
+    slot_seed = sys.modules.get("_slot_seed")
+    if slot_seed is not None:
+        slot_seed.remove_fake_slot_root()
     if hasattr(session.config, "workerinput") or session.config.option.collectonly:
         return
     problem = release_count_problem(session.config.getoption("markexpr"), not _NON_RELEASE_REPORTED,

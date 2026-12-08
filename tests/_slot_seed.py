@@ -77,3 +77,13 @@ def fake_slot_path(slot: str) -> Path:
     path = _FAKE_SLOT_ROOT / slot
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def remove_fake_slot_root() -> None:
+    """이 프로세스가 만든 대역 슬롯 뿌리를 지운다 — 시험 세션이 끝날 때 conftest 가 부른다."""
+    global _FAKE_SLOT_ROOT
+    if _FAKE_SLOT_ROOT is None:
+        return
+    from pm_engine.infra import fs
+    fs.force_rmtree(_FAKE_SLOT_ROOT)
+    _FAKE_SLOT_ROOT = None
