@@ -163,12 +163,14 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 ```
 
 > Windows 는 `pm-import.cmd`. `.codex/agents/*.toml` 의 `model`·`model_reasoning_effort` 는 렌더 토큰
-> (`{{DELEGATE_MODEL_<ROLE>}}`·`{{DELEGATE_REASONING_<ROLE>}}`)이고 import·update 가 local.conf
-> `delegate.<role>.model`·`delegate.<role>.reasoning` 값으로 채운다(developer-hard 는
-> `delegate.developer.hard.model`·`delegate.developer.hard.reasoning`). 값이 없으면 그 줄이 주석(TODO)으로
-> 바뀌어 사용자 config 기본 모델을 상속한다. opencode 의 `{{OPENCODE_PRO_MODEL}}` 조회 단계는 codex 에
-> 없다. 기존 인스턴스에 codex 를 얹으려면 `add-harness codex`(opencode 공존 시 공통 코어 `AGENTS.md` 가
-> byte-identical → git-safe skip·무충돌).
+> (`{{DELEGATE_MODEL_<ROLE>}}`·`{{DELEGATE_REASONING_<ROLE>}}`)이다. 설치한 홈에서 이 카드들은 git 이
+> 추적하지 않는 파일이고, clone 마다 그 PC 의 local.conf `delegate.<role>.model`·`delegate.<role>.reasoning`
+> 값으로 그린다(developer-hard 는 `delegate.developer.hard.model`·`delegate.developer.hard.reasoning`).
+> 그리는 실행은 설치·`add-harness`·`./pm-update.sh`·`pm-config init`·`pm-config apply`·부트스트랩이고, 새로 받은
+> clone 은 `pm-config init` 으로 그린다. 값이 없으면 그 줄이 주석(TODO)으로 바뀌어 사용자 config 기본 모델을
+> 상속한다. 값은 `pm-config apply --set <키>=<값>` 으로 정한다(카드를 손으로 고치면 다음 그리기가 되돌린다).
+> opencode 의 `{{OPENCODE_PRO_MODEL}}` 조회 단계는 codex 에 없다. 기존 인스턴스에 codex 를 얹으려면
+> `add-harness codex`(이미 있는 `AGENTS.md` 는 덮지 않고 그대로 둔다).
 
 ## trust 선행 (codex 고유·2단계·import 직후 1회)
 
