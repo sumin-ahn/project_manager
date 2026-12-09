@@ -65,6 +65,13 @@ impl std::fmt::Display for ReadError {
     }
 }
 
+/// 읽기 실패는 Python 이 잡지 않는 예외 — 예외 이름과 문구의 엔진 오류다.
+impl From<ReadError> for pm_core::exit::EngineError {
+    fn from(error: ReadError) -> Self {
+        pm_core::exit::EngineError::new(error.type_name(), error.to_string())
+    }
+}
+
 /// `read_text_shared(path, encoding="utf-8", newline="")` — 개행 번역 없이.
 pub fn read_text_keep_newlines(path: &Path) -> Result<String, ReadError> {
     let bytes = std::fs::read(path).map_err(|e| ReadError::Io(e, path.to_string_lossy().into_owned()))?;

@@ -51,7 +51,8 @@ impl Proj {
     /// (rc, stdout, stderr). session=None 이면 무바인딩.
     fn run(&self, args: &[&str], session: Option<&str>) -> (i32, String, String) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
-        cmd.arg("board").arg("list").args(args).current_dir(&self.0);
+        // 홈은 언제나 `--home` 으로 준다(슬롯이 PM 홈 안이라 위로 찾기가 실제 PM 홈을 잡는다).
+        cmd.arg("--home").arg(&self.0).arg("board").arg("list").args(args).current_dir(&self.0);
         cmd.env_remove("CLAUDE_SESSION_NAME").env_remove("PM_SESSION_NAME");
         cmd.env("GIT_CONFIG_GLOBAL", self.0.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
         // 시험 임시 뿌리 위의 저장소(작업공간 checkout)와 그 설정을 읽지 않게 git 탐색을 여기서 멈춘다.

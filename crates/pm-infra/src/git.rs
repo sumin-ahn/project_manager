@@ -1,5 +1,7 @@
 //! git 실행 (Python `infra/git.py` 의 `_board_git` 와 `subprocess.run(..., timeout=)` 대응).
 
+use crate::env::Env;
+use pm_core::exit::EngineError;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,23 +30,33 @@ pub trait GitRunner {
 /// 실제 git 프로세스.
 pub struct RealGit;
 
-/// `shutil.which(name)`.
-pub fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+/// Windows 에서 `PATHEXT` 가 없거나 빈 값일 때의 실행 파일 확장자 (Python 3.12 `shutil._WIN_DEFAULT_PATHEXT`).
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC";
+const PATHEXT_SEPARATOR: char = ';';
+
+/// `PATHEXT` 값을 확장자 목록으로 (`shutil.which`: 없거나 빈 값이면 기본값, 빈 항목은 버린다).
+fn pathext_suffixes(value: Option<&str>) -> Vec<String> {
+    let source = value.filter(|v| !v.is_empty()).unwrap_or(DEFAULT_PATHEXT);
+    source.split(PATHEXT_SEPARATOR).filter(|ext| !ext.is_empty()).map(str::to_string).collect()
+}
+
+/// `shutil.which(name)` — `PATH`·`PATHEXT` 는 환경 변수 표에서 읽는다. `PATHEXT` 가 UTF-8 이 아니면 엔진 오류.
+pub fn which(name: &str, env: &Env) -> Result<Option<PathBuf>, EngineError> {
+    let Some(path) = env.get_os("PATH") else { return Ok(None) };
     let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()).split(';').map(str::to_string).collect()
+        pathext_suffixes(env.get("PATHEXT")?)
     } else {
         vec![String::new()]
     };
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(path) {
         for ext in &exts {
             let candidate = dir.join(format!("{name}{ext}"));
             if is_executable(&candidate) {
-                return Some(candidate);
+                return Ok(Some(candidate));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -110,5 +122,19 @@ impl GitRunner for RealGit {
             // errors="replace"
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pathext_suffixes_follow_python_shutil_which() {
+        let default = [".COM", ".EXE", ".BAT", ".CMD", ".VBS", ".JS", ".WS", ".MSC"];
+        assert_eq!(pathext_suffixes(None), default);
+        assert_eq!(pathext_suffixes(Some("")), default);
+        assert_eq!(pathext_suffixes(Some(".EXE;;.CMD;")), [".EXE", ".CMD"]);
+        assert_eq!(pathext_suffixes(Some(".py")), [".py"]);
     }
 }

@@ -9,7 +9,7 @@ use crate::review::{
     PM_REVIEW_VERIFY_FORM_VALUE_KEYS, REVIEW_ROLES,
 };
 use crate::round_rules::round_header_matches;
-use crate::ticket_rules::normalized_newlines;
+use crate::markdown_text::normalized_newlines;
 use regex::Regex;
 use std::sync::OnceLock;
 

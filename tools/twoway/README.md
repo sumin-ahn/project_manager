@@ -19,8 +19,8 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙 3개(줄 끝, YAML 오류 문구, 엔진 오류 줄). 규칙은 이 파일에만 둔다 |
-| `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개) |
+| `rules.py` | 알려진 차이 규칙 4개(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구). 규칙은 이 파일에만 둔다 |
+| `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 넷(인자 18, 홈 찾기, 닫힌 표준 출력 2, PowerShell) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
@@ -37,12 +37,23 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.toml`, `crates/`, `tools/twoway/`,
 `.github/workflows/rust.yml`)와 `.rs` 파일이 없는지 확인한다(출하 확인).
 
+## 사례 묶음
+
+| 묶음 | 내용 |
+|---|---|
+| 목록·조회 | `list` 37개, 홈의 티켓마다 `show`, 이상한 ID 8개. 현재 폴더 = 홈, Rust 판은 위로 찾기로 홈을 정한다 |
+| 인자 | 해석 오류 10개와 해석은 되지만 갈리기 쉬운 8개(홈마다 18) |
+| 홈 찾기 | 현재 폴더 = 작업 폴더(Rust 판만 `--home <홈>`) 2개, `<홈>/.project_manager/tools/pm_engine` 1개, `<홈>/work/code_1` 1개(그 폴더가 있는 홈만). Python 판은 언제나 홈의 `board.py` 를 절대 경로로 부른다 |
+| 닫힌 표준 출력 | 읽는 쪽을 먼저 닫은 파이프를 표준 출력으로 주고 종료 코드와 표준 오류만 비교한다(홈마다 2) |
+| PowerShell | Windows 에서만, 생성 홈 A·B·S. 두 판 모두 PowerShell 5.1 을 거쳐 돌리고 `PYTHONUTF8`·`PYTHONIOENCODING` 을 뺀다. 종료 코드, 표준 출력 줄, 표준 오류 줄(규칙 2·3 적용)을 비교한다 |
+
 ## 판정
 
-- 사례마다 종료 코드는 언제나 같아야 한다. 표준 출력은 규칙 1 만, 표준 오류는 규칙 1~3 을 적용한 뒤 같아야 한다.
+- 사례마다 종료 코드는 언제나 같아야 한다. 표준 출력은 규칙 1 만, 표준 오류는 규칙 1~4 를 적용한 뒤 같아야 한다.
 - 머리말 왕복은 홈마다 1건으로 세고, 두 판의 결과 트리가 바이트로 같아야 한다.
 - 보고는 `<작업 폴더>/report/`(`results.json` 과 다른 사례의 출력 4종). 표준 출력 마지막 줄은
-  `대조 결과: 홈 <N>, 사례 <N>, 같음 <N>, 알려진 차이 <N>, 설명 안 된 차이 <N>` 이다.
+  `대조 결과: 홈 <N>, 사례 <N>, 같음 <N>, 알려진 차이 <N>, 설명 안 된 차이 <N>` 이다. Windows 에서는 그 앞에
+  `PowerShell 받아 가기: 사례 <N>, 표준 출력 줄 <N>, 표준 오류 줄 <N>`(줄 수는 Python 판 기준) 줄이 있다.
 - 종료 코드 0 은 명령 사례 1개 이상, 설명 안 된 차이 0, 출하 확인 통과일 때뿐이다.
 - 장치가 띄우는 프로세스는 작업 폴더 안 git 설정(`GIT_CONFIG_GLOBAL`)과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로
   돈다. 설치가 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(바로 rc 91,

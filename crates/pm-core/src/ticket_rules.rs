@@ -1,5 +1,6 @@
-//! 티켓 상태 디렉터리·ID 문법·머리말 문법·귀속 토큰 (Python `domain/ticket_rules.py`·`markdown_text.py` 일부).
+//! 티켓 상태 디렉터리·ID 문법·머리말 문법·귀속 토큰 (Python `domain/ticket_rules.py` 일부).
 
+use crate::markdown_text::{normalized_newlines, without_bom};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyyaml::{safe_load, LoadError, Value};
 use regex::Regex;
@@ -9,16 +10,6 @@ pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "disca
 pub const TERMINAL_STATUS_DIRS: [&str; 2] = ["done", "discarded"];
 /// 기본 `list` 뷰가 보는 상태 (Python `cluster_binding._LIST_ACTIVE_STATUSES` = ACTIVE_STATUS_DIRS).
 pub const ACTIVE_STATUS_DIRS: [&str; 3] = ["open", "claimed", "blocked"];
-
-/// 맨 앞 BOM 하나를 뗀다 (`markdown_text._without_bom`).
-pub fn without_bom(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
-}
-
-/// 개행 표기를 LF 로 (`markdown_text._normalized_newlines`).
-pub fn normalized_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
 
 /// 머리말 문법 실패 — 파이썬 예외 이름과 문구.
 #[derive(Debug, Clone, PartialEq)]

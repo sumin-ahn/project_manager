@@ -1,10 +1,15 @@
-//! 파일·git·저장 (Python `pm_engine.infra` 대응).
+//! 파일·git·저장·환경·출력 (Python `pm_engine.infra` 대응).
 
 pub mod board_git;
-pub mod diag;
+pub mod console;
+pub mod ctx;
+pub mod env;
+pub mod exit_report;
 pub mod fnmatch;
 pub mod fs;
 pub mod git;
+pub mod home_lookup;
+pub mod out;
 pub mod paths;
 pub mod stores;
 pub mod ticket_store;

@@ -11,6 +11,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENGINE = REPO_ROOT / ".project_manager" / "tools"
 DEFAULT_OUT = REPO_ROOT / "crates" / "pm-core" / "tests" / "fixtures" / "round_form_cases.hex"
 
+# 표준 출력·표준 오류를 UTF-8 로 다시 세운다(PC 로케일과 물려받은 PYTHONIOENCODING 에 기대지 않는다).
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--engine", type=Path, default=DEFAULT_ENGINE)
 parser.add_argument("--out", type=Path, default=DEFAULT_OUT)

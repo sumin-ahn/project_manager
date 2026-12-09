@@ -46,10 +46,11 @@ struct Run {
     err: String,
 }
 
-/// 실행 파일을 돌린다 — 사용자 git 설정·세션 환경을 끊어 hermetic 하게.
+/// 실행 파일을 돌린다 — 사용자 git 설정·세션 환경을 끊어 hermetic 하게. 홈은 언제나 `--home <cwd>` 로 준다
+/// (슬롯이 PM 홈 안이라 위로 찾기가 실제 PM 홈을 잡는다).
 fn pm(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
-    cmd.arg("board").args(args).current_dir(cwd);
+    cmd.arg("--home").arg(cwd).arg("board").args(args).current_dir(cwd);
     cmd.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
     cmd.env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
     // 시험 임시 뿌리 위의 저장소(작업공간 checkout)와 그 설정을 읽지 않게 git 탐색을 여기서 멈춘다.
@@ -140,7 +141,8 @@ fn list_slot_and_repo_lenses_are_rejected_rc2() {
     for argv in [vec!["list", "--slot", "3"], vec!["list", "--mine", "--repo", "a"], vec!["list", "--repo", "proj"]] {
         let r = pm(&proj, &argv, &[]);
         assert_eq!(r.code, 2, "{argv:?}");
-        assert!(r.err.contains("unrecognized arguments"), "{}", r.err);
+        // clap 해석 오류 꼴(문구는 Python 판과 맞추지 않는다, 종료 코드만 맞춘다).
+        assert!(r.err.starts_with("error: unexpected argument"), "{}", r.err);
     }
 }
 
@@ -184,8 +186,8 @@ fn show_usage_uses_t_nnnn_metavar() {
     let proj = legacy_project(&tmp);
     let r = pm(&proj, &["show", "--help"], &[]);
     let usage = r.out.lines().next().unwrap();
-    assert!(usage.contains("T-NNNN"));
-    assert!(!usage.rsplit_once("[-h]").unwrap().1.contains(" id"));
+    assert!(usage.contains("<T-NNNN>"), "{usage}");
+    assert!(!usage.contains("<id>"), "{usage}");
 }
 
 #[test]

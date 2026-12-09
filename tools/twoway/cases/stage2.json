@@ -40,5 +40,32 @@
   {"argv": ["list", "--mine", "--status", "all"], "env": {"PM_SESSION_NAME": "code_1"}}
  ],
  "show_status_dirs": ["open", "claimed", "blocked", "done", "discarded", ".drafts"],
- "show_odd_ids": ["T-9999", "T-000", "T-9003", "T-100", "T-10*", "a/b", "T-NOPE-001", ""]
+ "show_odd_ids": ["T-9999", "T-000", "T-9003", "T-100", "T-10*", "a/b", "T-NOPE-001", ""],
+ "argument": [
+  ["list", "--bogus"],
+  ["list", "--status", "nope"],
+  ["list", "--status"],
+  ["list", "--t", "x"],
+  ["list", "--all=1"],
+  ["show"],
+  ["show", "T-0001", "T-0002"],
+  ["bogus"],
+  ["help"],
+  [],
+  ["list", "--all", "--status", "all", "--tag", "-1"],
+  ["list", "--task", "-1"],
+  ["show", "-1"],
+  ["list", "--status", "done", "--status", "open"],
+  ["list", "--mine", "--mine"],
+  ["list", "--task=t1", "--status", "all"],
+  ["show", "--", "T-0001"],
+  ["list", "--all", "--status", "all", "--tag="]
+ ],
+ "home_lookup": {
+  "work_folder": [["list", "--all", "--status", "all"], ["list", "--task", "a b"]],
+  "engine_folder": [["list", "--all", "--status", "all"]],
+  "code_slot": [["list", "--status", "all"]]
+ },
+ "closed_stdout": [["list", "--all", "--status", "all"], ["show", "T-9999"]],
+ "powershell": [["list", "--all", "--status", "all"], ["list", "--status", "all"], ["list", "--task", "a b"], ["show", "T-9999"]]
 }

@@ -199,33 +199,3 @@ mod tests {
     }
 }
 
-/// `identity_args.validate_task_name` — 위반이면 파이썬 `InvalidTaskName` 문구.
-pub fn validate_task_name(name: &str, registered_repos: &[String]) -> Result<(), String> {
-    let fail = |reason: &str| Err(format!("부적합 task 명 {} — {reason}", pm_pycompat::pyfmt::py_repr_str(name)));
-    if name.is_empty() || pm_pycompat::pyfmt::py_strip(name).is_empty() {
-        return fail("빈 이름(공백 포함)");
-    }
-    if name.chars().any(pm_pycompat::pyfmt::py_isspace) {
-        return fail("공백·탭 등 whitespace 불가 (CLI/relay `--task <task>` 인자 경계 파손 방지)");
-    }
-    if name.contains('(') || name.contains(')') {
-        return fail("괄호 `(`·`)` 불가 (log 헤더 태그 `(task:<task>)` delimiter 파손 방지)");
-    }
-    if name.contains('/') || name.contains('\\') {
-        return fail("path separator(`/`·`\\`) 불가 — 단일 이름이어야");
-    }
-    if name.starts_with('.') {
-        return fail("선행 `.` 불가(숨김/`.`/`..` 상대경로 traversal 방지)");
-    }
-    // `Path(name).name != name` — 구분자를 이미 걸렀으므로 Windows 드라이브 접두(`C:x`)만 남는다.
-    if cfg!(windows) && name.chars().nth(1) == Some(':') {
-        return fail("단일 path 컴포넌트가 아님");
-    }
-    for repo in registered_repos {
-        let re = regex::Regex::new(&format!(r"^{}_\d+$", regex::escape(repo))).expect("예약 패턴");
-        if re.is_match(name) || name.strip_suffix('\n').is_some_and(|n| re.is_match(n)) {
-            return fail("슬롯 폴더 이름 패턴(<repo>_<N>)");
-        }
-    }
-    Ok(())
-}

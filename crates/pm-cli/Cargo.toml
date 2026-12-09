@@ -12,3 +12,4 @@ path = "src/main.rs"
 pm-pycompat.workspace = true
 pm-core.workspace = true
 pm-infra.workspace = true
+clap.workspace = true
