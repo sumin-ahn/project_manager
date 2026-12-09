@@ -1,9 +1,34 @@
-//! 파일 읽기 (Python `infra/fs.py` 의 `read_text_shared` 대응).
+//! 파일 읽기·쓰기·잠금 (Python `infra/fs.py` 의 2단계 명령이 쓰는 부분).
 //!
-//! Windows 의 공유 모드 열기(`CreateFileW` + FILE_SHARE_*)는 옮기지 않았다 — `std::fs::read` 는 Windows 에서
-//! FILE_SHARE_READ|FILE_SHARE_WRITE 로 열고 FILE_SHARE_DELETE 는 주지 않는다(원자 교체와 겹치면 실패할 수 있다).
+//! 읽기는 `std::fs::read` 로 연다. Windows 에서 std 의 기본 공유 모드는 FILE_SHARE_READ, FILE_SHARE_WRITE,
+//! FILE_SHARE_DELETE 셋이라(`OpenOptionsExt::share_mode` 문서) 읽는 동안에도 원자 교체와 지우기가 된다.
+//! 잠금은 std `File::lock`(Linux flock, Windows LockFileEx)이고 잠금을 못 잡으면 몸통을 돌리지 않는다.
+//! Windows 원자 교체는 POSIX 의미 이름 바꾸기(`SetFileInformationByHandle`, 아래 `win` 모듈)다.
 
-use std::path::Path;
+use pm_core::exit::{EngineError, PmError};
+use pm_core::home::Home;
+use pm_core::platform::Os;
+use pm_pycompat::pyfmt::py_repr_str;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Python `DEFAULT_LOCK_MODE` — 잠금 파일을 새로 만들 때의 권한(umask 적용).
+pub const DEFAULT_LOCK_MODE: u32 = 0o644;
+/// Python `DEFAULT_APPEND_MODE` — 덧붙이기가 파일을 새로 만들 때의 권한(umask 적용).
+pub const DEFAULT_APPEND_MODE: u32 = 0o644;
+/// `board_lock` 의 잠금 파일 이름(`home.local_dir` 아래).
+pub const BOARD_LOCK_NAME: &str = "board.lock";
+/// 원자 쓰기의 임시 파일 꼬리(같은 폴더의 `파일이름.tmp`).
+pub const TEMP_SUFFIX: &str = ".tmp";
+/// 강제 지우기의 시도 횟수.
+pub const FORCE_DELETE_RETRIES: u32 = 3;
+/// 강제 지우기 시도 사이 대기(남이 잡은 짧은 핸들이 닫힐 시간).
+pub const FORCE_DELETE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Win32 `ERROR_INVALID_PARAMETER` — POSIX 의미 이름 바꾸기를 모르는 환경.
+const ERROR_INVALID_PARAMETER: i32 = 87;
+/// Python `_atomic_replace_failure` 가 87 에 붙이는 글(앞 공백 포함).
+const UNSUPPORTED_RENAME_TAIL: &str = " (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). `os.replace` 로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 WinError 5 로 막혀 락-free 읽기 보장을 내지 못한다";
 
 /// 파이썬 `UnicodeDecodeError` 문구 (`'utf-8' codec can't decode ...`).
 pub fn utf8_error_message(bytes: &[u8], err: &std::str::Utf8Error) -> String {
@@ -29,71 +54,547 @@ pub fn utf8_error_message(bytes: &[u8], err: &std::str::Utf8Error) -> String {
     }
 }
 
+/// 파일 함수의 실패. 표시 글은 Python `str(exc)`, `type_name` 은 Python 예외 클래스 이름이다.
 #[derive(Debug)]
-pub enum ReadError {
-    /// (오류, 경로) — 표시는 파이썬 `OSError` 문구(`[Errno N] 설명: '경로'`).
-    Io(std::io::Error, String),
+pub enum FsError {
+    /// OS 오류. 경로는 없음(write·sync), 하나(열기·읽기·지우기), 둘(Linux 교체) 가운데 하나다.
+    Io { error: std::io::Error, path: Option<String>, path2: Option<String> },
     Decode(String),
+    /// 잠금(`release` 거짓)이나 해제(참) 실패.
+    Lock { release: bool, error: std::io::Error },
+    /// Windows POSIX 의미 이름 바꾸기 실패(Win32 번호).
+    Replace { src: String, dst: String, code: i32 },
+    /// 덧붙이기의 짧은 쓰기(Rust 판만).
+    ShortWrite { path: String, written: usize, expected: usize },
+    /// 강제 지우기가 시도를 다 썼다. `clear_failures` 는 권한 풀기 실패다.
+    Cleanup { path: String, attempts: u32, last: Box<FsError>, clear_failures: Vec<FsError> },
+    /// 원자 쓰기가 실패한 뒤 임시 파일 지우기도 실패했다. 표시는 원래 오류다.
+    TempLeft { error: Box<FsError>, temp: String, cleanup: Box<FsError> },
 }
 
-impl ReadError {
+impl FsError {
+    fn io(error: std::io::Error, path: &Path) -> FsError {
+        FsError::Io { error, path: Some(crate::paths::display(path)), path2: None }
+    }
+
+    fn io_without_path(error: std::io::Error) -> FsError {
+        FsError::Io { error, path: None, path2: None }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
-            ReadError::Io(e, _) => match e.kind() {
-                std::io::ErrorKind::NotFound => "FileNotFoundError",
-                std::io::ErrorKind::PermissionDenied => "PermissionError",
-                _ => "OSError",
+            FsError::Io { error, .. } => io_type_name(error),
+            FsError::Decode(_) => "UnicodeDecodeError",
+            FsError::Lock { error, .. } => match Os::CURRENT {
+                Os::Windows => "OSError",
+                Os::Other => io_type_name(error),
             },
-            ReadError::Decode(_) => "UnicodeDecodeError",
+            FsError::Replace { .. } => "AtomicReplaceError",
+            FsError::ShortWrite { .. } | FsError::Cleanup { .. } => "OSError",
+            FsError::TempLeft { error, .. } => error.type_name(),
         }
     }
 }
 
-impl std::fmt::Display for ReadError {
+impl std::fmt::Display for FsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ReadError::Io(e, path) => {
-                let text = e.to_string();
-                let text = text.split(" (os error").next().unwrap_or(&text).to_string();
-                match e.raw_os_error() {
-                    Some(n) => write!(f, "[Errno {n}] {text}: {}", pm_pycompat::pyfmt::py_repr_str(path)),
-                    None => f.write_str(&text),
+            FsError::Io { error, path, path2 } => {
+                let text = os_error_text(error);
+                match (error.raw_os_error(), path, path2) {
+                    (Some(_), Some(path), Some(path2)) => {
+                        write!(f, "{text}: {} -> {}", py_repr_str(path), py_repr_str(path2))
+                    }
+                    (Some(_), Some(path), None) => write!(f, "{text}: {}", py_repr_str(path)),
+                    _ => f.write_str(&text),
                 }
             }
-            ReadError::Decode(m) => f.write_str(m),
+            FsError::Decode(message) => f.write_str(message),
+            FsError::Lock { release, error } => f.write_str(&lock_failure_text(Os::CURRENT, *release, error)),
+            FsError::Replace { src, dst, code } => f.write_str(&replace_failure_text(src, dst, *code)),
+            FsError::ShortWrite { path, written, expected } => {
+                write!(f, "덧붙이기가 일부만 쓰였습니다: {path} ({written}/{expected} 바이트)")
+            }
+            FsError::Cleanup { path, attempts, last, .. } => write!(
+                f,
+                "파일 정리 실패 — {attempts}회 시도 후에도 남아 있습니다: {path} ({}: {last})",
+                last.type_name()
+            ),
+            FsError::TempLeft { error, .. } => write!(f, "{error}"),
         }
     }
 }
 
-/// 읽기 실패는 Python 이 잡지 않는 예외 — 예외 이름과 문구의 엔진 오류다.
-impl From<ReadError> for pm_core::exit::EngineError {
-    fn from(error: ReadError) -> Self {
-        pm_core::exit::EngineError::new(error.type_name(), error.to_string())
+/// 처리하지 못한 파일 실패 — 예외 이름과 문구의 엔진 오류. 권한 풀기 실패와 남은 임시 파일은 원인 줄이다.
+impl From<FsError> for EngineError {
+    fn from(error: FsError) -> Self {
+        let mut engine = EngineError::new(error.type_name(), error.to_string());
+        match error {
+            FsError::Cleanup { clear_failures, .. } => {
+                for failure in clear_failures {
+                    engine = engine.caused_by(format!("{}: {failure}", failure.type_name()));
+                }
+                engine
+            }
+            FsError::TempLeft { error, temp, cleanup } => {
+                let mut inner = EngineError::from(*error);
+                inner.causes.push(format!("임시 파일을 지우지 못했습니다: {temp} ({}: {cleanup})", cleanup.type_name()));
+                inner
+            }
+            _ => engine,
+        }
     }
+}
+
+/// Python 이 OS 오류 번호로 고르는 `OSError` 하위 클래스 이름.
+fn io_type_name(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => "FileNotFoundError",
+        ErrorKind::PermissionDenied => "PermissionError",
+        ErrorKind::AlreadyExists => "FileExistsError",
+        ErrorKind::IsADirectory => "IsADirectoryError",
+        ErrorKind::NotADirectory => "NotADirectoryError",
+        ErrorKind::Interrupted => "InterruptedError",
+        ErrorKind::WouldBlock => "BlockingIOError",
+        _ => "OSError",
+    }
+}
+
+/// `[Errno N] 설명`(OS 번호가 있을 때) 또는 `설명` — std 표시 글에서 ` (os error N)` 을 뗀다.
+fn os_error_text(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    let description = text.split(" (os error").next().unwrap_or(&text);
+    match error.raw_os_error() {
+        Some(number) => format!("[Errno {number}] {description}"),
+        None => description.to_string(),
+    }
+}
+
+/// 잠금·해제 실패 글. Windows 는 Python 판의 LockFileEx·UnlockFileEx 글, 그 밖은 fcntl 꼴(경로 없음).
+fn lock_failure_text(os: Os, release: bool, error: &std::io::Error) -> String {
+    match os {
+        Os::Windows => {
+            let (step, call) = if release { ("해제", "UnlockFileEx") } else { ("획득", "LockFileEx") };
+            match error.raw_os_error() {
+                Some(code) => format!("Windows 배타 파일락 {step} 실패 — {call} WinError {code}"),
+                None => format!("Windows 배타 파일락 {step} 실패 — {call} {error}"),
+            }
+        }
+        Os::Other => os_error_text(error),
+    }
+}
+
+/// Python `_atomic_replace_failure` 의 `str(exc)`.
+fn replace_failure_text(src: &str, dst: &str, code: i32) -> String {
+    let mut text =
+        format!("[WinError {code}] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError {code}: {src} → {dst}");
+    if code == ERROR_INVALID_PARAMETER {
+        text.push_str(UNSUPPORTED_RENAME_TAIL);
+    }
+    text
+}
+
+/// 몸통 실패의 한 줄 글(해제 실패의 원인 줄).
+fn body_failure_line(error: &PmError) -> String {
+    match error {
+        PmError::Reject(message) => message.clone(),
+        PmError::Engine(engine) => format!("{}: {}", engine.kind, engine.detail),
+    }
+}
+
+// ── 읽기 ────────────────────────────────────────────────────────────────
+
+/// `read_bytes_shared(path)`.
+pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FsError> {
+    std::fs::read(path).map_err(|e| FsError::io(e, path))
 }
 
 /// `read_text_shared(path, encoding="utf-8", newline="")` — 개행 번역 없이.
-pub fn read_text_keep_newlines(path: &Path) -> Result<String, ReadError> {
-    let bytes = std::fs::read(path).map_err(|e| ReadError::Io(e, path.to_string_lossy().into_owned()))?;
+pub fn read_text_keep_newlines(path: &Path) -> Result<String, FsError> {
+    let bytes = read_bytes(path)?;
     match std::str::from_utf8(&bytes) {
         Ok(_) => Ok(String::from_utf8(bytes).expect("검증됨")),
-        Err(e) => Err(ReadError::Decode(utf8_error_message(&bytes, &e))),
+        Err(e) => Err(FsError::Decode(utf8_error_message(&bytes, &e))),
     }
 }
 
 /// `read_text_shared(path, encoding="utf-8")` — 범용 개행(`\r\n`·`\r` → `\n`).
-pub fn read_text(path: &Path) -> Result<String, ReadError> {
-    let text = read_text_keep_newlines(path)?;
-    Ok(if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text })
+pub fn read_text(path: &Path) -> Result<String, FsError> {
+    Ok(universal_newlines(read_text_keep_newlines(path)?))
+}
+
+/// `read_text_shared(path, encoding="utf-8", errors="replace")` — 깨진 바이트는 U+FFFD, 범용 개행.
+pub fn read_text_lossy(path: &Path) -> Result<String, FsError> {
+    let bytes = read_bytes(path)?;
+    Ok(universal_newlines(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn universal_newlines(text: String) -> String {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text }
+}
+
+// ── 잠금 ────────────────────────────────────────────────────────────────
+
+/// `exclusive_file_lock(lock_path, mode=mode)` — 배타 잠금을 잡은 동안 `body` 를 돌린다.
+///
+/// 부모 폴더를 만들고 잠금 파일을 연다(unix 는 `mode`, umask 적용). 다른 핸들이 잡고 있으면 시간 제한 없이
+/// 기다린다. 열기나 잠금이 실패하면 몸통을 돌리지 않는다. 잠금 파일은 지우지 않는다. 같은 프로세스가 같은
+/// 잠금을 겹쳐 잡으면 두 번째가 첫 번째를 기다려 멈춘다(겹쳐 잡지 않는 것은 호출부 규칙이다).
+pub fn exclusive_file_lock<T>(
+    lock_path: &Path,
+    mode: u32,
+    body: impl FnOnce() -> Result<T, PmError>,
+) -> Result<T, PmError> {
+    let file = open_lock_file(lock_path, mode).map_err(EngineError::from)?;
+    file.lock().map_err(|error| EngineError::from(FsError::Lock { release: false, error }))?;
+    let result = body();
+    if let Err(error) = file.unlock() {
+        let release = EngineError::from(FsError::Lock { release: true, error });
+        return Err(match &result {
+            Ok(_) => release,
+            Err(body_error) => release.caused_by(body_failure_line(body_error)),
+        }
+        .into());
+    }
+    result
+}
+
+fn open_lock_file(lock_path: &Path, mode: u32) -> Result<std::fs::File, FsError> {
+    if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| FsError::io(e, parent))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    #[cfg(not(unix))]
+    let _unused_on_this_platform = mode;
+    options.open(lock_path).map_err(|e| FsError::io(e, lock_path))
+}
+
+/// `board_lock(home)` — 티켓 쓰기 명령의 직렬화 잠금(`home.local_dir/board.lock`).
+pub fn board_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+    exclusive_file_lock(&home.local_dir.join(BOARD_LOCK_NAME), DEFAULT_LOCK_MODE, body)
+}
+
+// ── 덧붙이기 ────────────────────────────────────────────────────────────
+
+/// `append_atomic(path, text)` — `O_APPEND` 로 한 번 쓰고 같은 핸들에서 sync 한다. 부모 폴더는 만들지 않는다.
+pub fn append_atomic(path: &Path, text: &str) -> Result<(), FsError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, DEFAULT_APPEND_MODE);
+    let mut file = options.open(path).map_err(|e| FsError::io(e, path))?;
+    write_once(&mut file, text.as_bytes(), path)?;
+    file.sync_all().map_err(FsError::io_without_path)
+}
+
+/// `write` 를 한 번만 부른다. 쓴 길이가 짧으면 오류다(나머지를 이어 쓰면 다른 writer 와 섞인다).
+fn write_once(writer: &mut impl Write, bytes: &[u8], path: &Path) -> Result<(), FsError> {
+    let written = writer.write(bytes).map_err(FsError::io_without_path)?;
+    if written < bytes.len() {
+        return Err(FsError::ShortWrite { path: crate::paths::display(path), written, expected: bytes.len() });
+    }
+    Ok(())
+}
+
+// ── 교체와 원자 쓰기 ────────────────────────────────────────────────────
+
+/// `atomic_replace(src, dst)` — `src` 를 `dst` 자리로 원자 교체한다. 두 경로는 절대 경로여야 한다.
+///
+/// Windows 는 POSIX 의미 이름 바꾸기라 std 기본 공유로 대상을 연 리더가 있어도 바뀌고 그 리더는 옛 내용을
+/// 끝까지 읽는다. 실패하면 대상은 그대로이고, 되풀이하거나 다른 수단으로 내려가지 않는다.
+pub fn atomic_replace(src: &Path, dst: &Path) -> Result<(), FsError> {
+    assert!(src.is_absolute(), "atomic_replace 는 절대 경로만 받는다: {}", crate::paths::display(src));
+    assert!(dst.is_absolute(), "atomic_replace 는 절대 경로만 받는다: {}", crate::paths::display(dst));
+    replace_on_platform(src, dst)
+}
+
+#[cfg(not(windows))]
+fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
+    std::fs::rename(src, dst).map_err(|error| FsError::Io {
+        error,
+        path: Some(crate::paths::display(src)),
+        path2: Some(crate::paths::display(dst)),
+    })
+}
+
+#[cfg(windows)]
+fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
+    // GetFullPathNameW — `/` 구분자와 `.`·`..` 를 정규화한다(`\\?\` 접두를 붙이면 정규화가 꺼진다).
+    let target = std::path::absolute(dst).map_err(|e| FsError::io(e, dst))?;
+    win::rename_posix(src, &target).map_err(|failure| match failure {
+        win::RenameFailure::Open(error) => FsError::io(error, src),
+        win::RenameFailure::Rename(code) => FsError::Replace {
+            src: crate::paths::display(src),
+            dst: crate::paths::display(&target),
+            code,
+        },
+    })
+}
+
+/// 같은 폴더의 `파일이름.tmp`(Python `path.with_suffix(path.suffix + ".tmp")`).
+fn temp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(TEMP_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// 임시 파일에 다 쓰고 `atomic_replace` 로 바꿔 끼운다. 실패하면 임시 파일을 지운다. 부모 폴더는 만들지 않는다.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let temp = temp_path(path);
+    let mut file = std::fs::File::create(&temp).map_err(|e| FsError::io(e, &temp))?;
+    let written = file.write_all(bytes).map_err(FsError::io_without_path);
+    drop(file);
+    match written.and_then(|()| atomic_replace(&temp, path)) {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_file(&temp) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(FsError::TempLeft {
+                error: Box::new(error),
+                temp: crate::paths::display(&temp),
+                cleanup: Box::new(FsError::io(cleanup, &temp)),
+            }),
+        },
+    }
+}
+
+// ── 강제 지우기 ─────────────────────────────────────────────────────────
+
+/// `force_unlink(path, missing_ok=...)` — 지우거나 `FORCE_DELETE_RETRIES` 회 시도 뒤 오류다.
+///
+/// unix 는 시도가 실패할 때마다 대상과 부모의 쓰기 권한을 푼다. Windows 는 std `remove_file` 이 읽기 전용
+/// 파일을 지운다. 없는 파일은 `missing_ok` 가 참일 때만 성공이다.
+pub fn force_unlink(path: &Path, missing_ok: bool) -> Result<(), FsError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let error = match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return if missing_ok { Ok(()) } else { Err(FsError::io(e, path)) };
+            }
+            Err(e) => e,
+        };
+        // 마지막 시도의 권한 풀기 실패만 싣는다(`last` 와 같은 시도).
+        #[cfg(unix)]
+        let clear_failures = clear_delete_block(path);
+        #[cfg(not(unix))]
+        let clear_failures = Vec::new();
+        if attempt >= FORCE_DELETE_RETRIES {
+            return Err(FsError::Cleanup {
+                path: crate::paths::display(path),
+                attempts: FORCE_DELETE_RETRIES,
+                last: Box::new(FsError::io(error, path)),
+                clear_failures,
+            });
+        }
+        std::thread::sleep(FORCE_DELETE_RETRY_WAIT);
+    }
+}
+
+/// `_clear_delete_block` — 부모와 대상의 권한에 사용자 읽기·쓰기(폴더는 탐색도)를 더한다. 심볼릭 링크는
+/// 건너뛴다. 읽기·바꾸기 실패는 모아 돌려준다(지우기가 끝내 실패하면 원인 줄이 된다).
+#[cfg(unix)]
+fn clear_delete_block(path: &Path) -> Vec<FsError> {
+    use std::os::unix::fs::PermissionsExt;
+    const PERMISSION_BITS: u32 = 0o7777;
+    const OWNER_READ_WRITE: u32 = 0o600;
+    const OWNER_SEARCH: u32 = 0o100;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut failures = Vec::new();
+    for target in [parent, path] {
+        let metadata = match std::fs::symlink_metadata(target) {
+            Ok(metadata) => metadata,
+            Err(e) => {
+                failures.push(FsError::io(e, target));
+                continue;
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mut mode = (metadata.permissions().mode() & PERMISSION_BITS) | OWNER_READ_WRITE;
+        if metadata.is_dir() {
+            mode |= OWNER_SEARCH;
+        }
+        if let Err(e) = std::fs::set_permissions(target, std::fs::Permissions::from_mode(mode)) {
+            failures.push(FsError::io(e, target));
+        }
+    }
+    failures
+}
+
+// ── Windows ─────────────────────────────────────────────────────────────
+
+/// UTF-16 경로에 `\\?\` 접두를 붙인다. 이미 `\\?\`·`\\.\` 면 그대로, UNC(`\\서버\…`)는 `\\?\UNC\서버\…`.
+#[cfg(any(windows, test))]
+fn to_verbatim(wide: &[u16]) -> Vec<u16> {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let verbatim = units(r"\\?\");
+    if wide.starts_with(&verbatim) || wide.starts_with(&units(r"\\.\")) {
+        return wide.to_vec();
+    }
+    let mut out = if wide.starts_with(&units(r"\\")) {
+        let mut out = units(r"\\?\UNC\");
+        out.extend_from_slice(&wide[2..]);
+        out
+    } else {
+        let mut out = verbatim;
+        out.extend_from_slice(wide);
+        out
+    };
+    out.shrink_to_fit();
+    out
+}
+
+#[cfg(windows)]
+mod win {
+    //! 손으로 적은 kernel32 선언(의존 없음). `windows-sys` 최신 판은 고정 도구(gnu 1.95.0)에서 빌드되지 않는다.
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    type Handle = *mut c_void;
+    const DELETE: u32 = 0x0001_0000; // winnt.h
+    const SYNCHRONIZE: u32 = 0x0010_0000; // winnt.h
+    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4; // READ, WRITE, DELETE
+    const FILE_RENAME_INFO_EX: i32 = 22; // FILE_INFO_BY_HANDLE_CLASS::FileRenameInfoEx
+    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
+    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
+
+    #[repr(C)]
+    pub(super) struct FileRenameInfo {
+        pub(super) flags: u32,             // union { BOOLEAN ReplaceIfExists; DWORD Flags; }
+        pub(super) root_directory: Handle, // null 이면 file_name 은 완전 수식 경로
+        pub(super) file_name_length: u32,  // 바이트 수, 끝 NUL 제외
+        pub(super) file_name: [u16; 1],    // 가변 길이
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(file: Handle, class: i32, info: *const c_void, size: u32) -> i32;
+    }
+
+    pub(super) enum RenameFailure {
+        Open(io::Error),
+        Rename(i32),
+    }
+
+    /// `target` 은 `std::path::absolute` 를 거친 경로다. 버퍼에는 `\\?\` 접두를 붙인 꼴을 넣는다.
+    pub(super) fn rename_posix(src: &Path, target: &Path) -> Result<(), RenameFailure> {
+        let source = std::fs::OpenOptions::new()
+            .access_mode(DELETE | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_ALL)
+            .open(src)
+            .map_err(RenameFailure::Open)?;
+        let wide = super::to_verbatim(&target.as_os_str().encode_wide().collect::<Vec<u16>>());
+        let name_offset = std::mem::offset_of!(FileRenameInfo, file_name);
+        let size = (name_offset + (wide.len() + 1) * 2).max(std::mem::size_of::<FileRenameInfo>());
+        let mut buf = vec![0u64; size.div_ceil(8)]; // 8바이트 정렬, 0 으로 채워 끝 NUL 이 들어간다
+        let info = buf.as_mut_ptr() as *mut FileRenameInfo;
+        // SAFETY: buf 는 size 바이트 이상이고 8바이트 정렬이라 FileRenameInfo 머리를 담는다. 이름은
+        // name_offset 부터 wide.len() 개만 쓰고 그 뒤 한 칸(끝 NUL)도 buf 안이다. source 핸들은 호출 동안 산다.
+        let ok = unsafe {
+            (*info).flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+            (*info).root_directory = std::ptr::null_mut();
+            (*info).file_name_length = (wide.len() * 2) as u32;
+            let name = (buf.as_mut_ptr() as *mut u8).add(name_offset) as *mut u16;
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), name, wide.len());
+            SetFileInformationByHandle(
+                source.as_raw_handle() as Handle,
+                FILE_RENAME_INFO_EX,
+                buf.as_ptr() as *const c_void,
+                size as u32,
+            )
+        };
+        if ok == 0 {
+            // 원본 핸들을 닫기 전에 읽는다(CloseHandle 이 마지막 오류 번호를 바꿀 수 있다).
+            let code = io::Error::last_os_error().raw_os_error().expect("last_os_error 는 OS 번호를 갖는다");
+            return Err(RenameFailure::Rename(code));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tempdir::TempDir;
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 다른 스레드가 끝나지 않았음을 보는 시간.
+    const STILL_WAITING: Duration = Duration::from_millis(300);
+    const FINISH_LIMIT: Duration = Duration::from_secs(10);
+    const POLL: Duration = Duration::from_millis(50);
 
     fn msg(bytes: &[u8]) -> String {
         let e = std::str::from_utf8(bytes).unwrap_err();
         utf8_error_message(bytes, &e)
+    }
+
+    fn shown(path: &Path) -> String {
+        crate::paths::display(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn quoted(path: &Path) -> String {
+        py_repr_str(&shown(path))
+    }
+
+    /// Windows 시험의 TempDir 은 `canonicalize` 로 `\\?\` 접두가 붙는다. 접두 없는 경로가 필요한 시험이 뗀다.
+    #[cfg(windows)]
+    fn plain(path: &Path) -> PathBuf {
+        let text = shown(path);
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// 이 프로세스의 umask — 권한 0o777 로 만든 파일의 권한에서 얻는다.
+    #[cfg(unix)]
+    fn umask(dir: &Path) -> u32 {
+        use std::os::unix::fs::OpenOptionsExt;
+        let probe = dir.join("umask-probe");
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o777).open(&probe).unwrap();
+        let mask = !mode_of(&probe) & 0o777;
+        std::fs::remove_file(&probe).unwrap();
+        mask
+    }
+
+    fn wait_finished<T>(handle: &std::thread::JoinHandle<T>) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < FINISH_LIMIT {
+            if handle.is_finished() {
+                return true;
+            }
+            std::thread::sleep(POLL);
+        }
+        false
+    }
+
+    fn engine_of(error: PmError) -> EngineError {
+        match error {
+            PmError::Engine(engine) => engine,
+            PmError::Reject(message) => panic!("엔진 오류가 아니라 거절이다: {message}"),
+        }
     }
 
     // 기대 문구는 CPython 3.12 `bytes.decode("utf-8")` 실측값이다.
@@ -103,5 +604,696 @@ mod tests {
         assert_eq!(msg(b"a\xe2\x28\xa1"), "'utf-8' codec can't decode byte 0xe2 in position 1: invalid continuation byte");
         assert_eq!(msg(b"a\xe2\x82"), "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data");
         assert_eq!(msg(b"a\xe2"), "'utf-8' codec can't decode byte 0xe2 in position 1: unexpected end of data");
+    }
+
+    // ── 잠금 ──
+
+    #[test]
+    fn lock_creates_parent_and_file_with_mode() {
+        let d = TempDir::new();
+        let restricted = d.path().join("nested/dir/r.lock");
+        let default = d.path().join("other/d.lock");
+        exclusive_file_lock(&restricted, 0o600, || Ok(())).unwrap();
+        exclusive_file_lock(&default, DEFAULT_LOCK_MODE, || Ok(())).unwrap();
+        assert!(d.path().join("nested/dir").is_dir());
+        assert_eq!(std::fs::metadata(&restricted).unwrap().len(), 0);
+        assert_eq!(std::fs::metadata(&default).unwrap().len(), 0);
+        #[cfg(unix)]
+        {
+            let mask = umask(d.path());
+            assert_eq!(mode_of(&restricted), 0o600 & !mask);
+            assert_eq!(mode_of(&default), 0o644 & !mask);
+        }
+    }
+
+    #[test]
+    fn lock_releases_after_body_ok_and_err() {
+        let d = TempDir::new();
+        let lock = d.path().join("x.lock");
+        let probe = || {
+            let other = std::fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
+            other.try_lock().unwrap();
+            other.unlock().unwrap();
+        };
+        assert_eq!(exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || Ok(7)).unwrap(), 7);
+        probe();
+        let refused = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || -> Result<(), PmError> {
+            Err(PmError::Reject("[중단] 몸통 거절".into()))
+        });
+        match refused {
+            Err(PmError::Reject(message)) => assert_eq!(message, "[중단] 몸통 거절"),
+            other => panic!("거절이 그대로 와야 한다: {other:?}"),
+        }
+        probe();
+    }
+
+    #[test]
+    fn lock_open_failure_skips_body() {
+        let d = TempDir::new();
+        let lock = d.path().join("adir");
+        std::fs::create_dir(&lock).unwrap();
+        let mut ran = false;
+        let error = engine_of(
+            exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
+                ran = true;
+                Ok(())
+            })
+            .unwrap_err(),
+        );
+        assert!(!ran, "잠금을 못 잡으면 몸통이 돌지 않는다");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(error.kind, "IsADirectoryError");
+            assert_eq!(error.detail, format!("[Errno 21] Is a directory: {}", quoted(&lock)));
+        }
+        #[cfg(windows)]
+        assert_eq!(error.kind, "PermissionError");
+    }
+
+    #[test]
+    fn lock_file_survives() {
+        let d = TempDir::new();
+        let lock = d.path().join("keep.lock");
+        exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || Ok(())).unwrap();
+        assert!(lock.is_file());
+    }
+
+    #[test]
+    fn lock_excludes_other_handle_in_process() {
+        let d = TempDir::new();
+        let lock = d.path().join("x.lock");
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder_path = lock.clone();
+        let holder = std::thread::spawn(move || {
+            exclusive_file_lock(&holder_path, DEFAULT_LOCK_MODE, || {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .unwrap()
+        });
+        held_rx.recv().unwrap();
+        let other = std::fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(other);
+        let waiter_path = lock.clone();
+        let waiter = std::thread::spawn(move || exclusive_file_lock(&waiter_path, DEFAULT_LOCK_MODE, || Ok(())).unwrap());
+        std::thread::sleep(STILL_WAITING);
+        assert!(!waiter.is_finished(), "다른 핸들이 잡은 동안 기다려야 한다");
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(wait_finished(&waiter), "놓은 뒤에는 잡아야 한다");
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn lock_failure_text_matches_python() {
+        let error = |n| std::io::Error::from_raw_os_error(n);
+        assert_eq!(
+            lock_failure_text(Os::Windows, false, &error(33)),
+            "Windows 배타 파일락 획득 실패 — LockFileEx WinError 33"
+        );
+        assert_eq!(
+            lock_failure_text(Os::Windows, true, &error(158)),
+            "Windows 배타 파일락 해제 실패 — UnlockFileEx WinError 158"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(lock_failure_text(Os::Other, false, &error(37)), "[Errno 37] No locks available");
+    }
+
+    #[test]
+    fn lock_board_lock_uses_local_dir() {
+        let d = TempDir::new();
+        let home = crate::paths::home_at(d.path(), None, None);
+        assert!(!home.local_dir.exists());
+        assert_eq!(board_lock(&home, || Ok("몸통")).unwrap(), "몸통");
+        assert!(home.local_dir.join(BOARD_LOCK_NAME).is_file());
+    }
+
+    // ── 덧붙이기 ──
+
+    #[test]
+    fn append_creates_and_appends() {
+        let d = TempDir::new();
+        let p = d.path().join("log.txt");
+        append_atomic(&p, "line1\n").unwrap();
+        append_atomic(&p, "line2\n").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"line1\nline2\n");
+    }
+
+    #[test]
+    fn append_keeps_exact_bytes() {
+        let d = TempDir::new();
+        let attributes = d.path().join(".gitattributes");
+        std::fs::write(&attributes, b"*.md text eol=lf\n").unwrap();
+        append_atomic(&attributes, "# 블록\n*.json -text\n").unwrap();
+        assert_eq!(std::fs::read(&attributes).unwrap(), "*.md text eol=lf\n# 블록\n*.json -text\n".as_bytes());
+        let mixed = d.path().join("mixed.txt");
+        append_atomic(&mixed, "a\nb\n").unwrap();
+        append_atomic(&mixed, "c\r\nd\n").unwrap();
+        assert_eq!(std::fs::read(&mixed).unwrap(), b"a\nb\nc\r\nd\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_file_mode_is_default_minus_umask() {
+        let d = TempDir::new();
+        let fresh = d.path().join("fresh.txt");
+        append_atomic(&fresh, "x").unwrap();
+        assert_eq!(mode_of(&fresh), DEFAULT_APPEND_MODE & !umask(d.path()));
+        let existing = d.path().join("existing.txt");
+        std::fs::write(&existing, "a").unwrap();
+        set_mode(&existing, 0o600);
+        append_atomic(&existing, "b").unwrap();
+        assert_eq!(mode_of(&existing), 0o600);
+    }
+
+    #[test]
+    fn append_short_write_is_an_error() {
+        struct Short {
+            calls: usize,
+        }
+        impl Write for Short {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                Ok(bytes.len() - 1)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut short = Short { calls: 0 };
+        let error = write_once(&mut short, b"abcd", Path::new("/x/log.txt")).unwrap_err();
+        assert_eq!(short.calls, 1, "write 는 한 번만 부른다");
+        assert!(matches!(error, FsError::ShortWrite { written: 3, expected: 4, .. }), "{error:?}");
+        assert_eq!(error.to_string(), format!("덧붙이기가 일부만 쓰였습니다: {} (3/4 바이트)", shown(Path::new("/x/log.txt"))));
+        assert_eq!(error.type_name(), "OSError");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn append_write_failure_propagates() {
+        let error = append_atomic(Path::new("/dev/full"), "x\n").unwrap_err();
+        assert_eq!(error.to_string(), "[Errno 28] No space left on device");
+        assert_eq!(error.type_name(), "OSError");
+    }
+
+    #[test]
+    fn append_missing_parent_is_not_created() {
+        let d = TempDir::new();
+        let p = d.path().join("nodir/x.md");
+        let error = append_atomic(&p, "x").unwrap_err();
+        assert_eq!(error.type_name(), "FileNotFoundError");
+        #[cfg(target_os = "linux")]
+        assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
+        assert!(!d.path().join("nodir").exists());
+    }
+
+    // ── 교체 ──
+
+    #[test]
+    fn replace_moves_content_and_removes_source() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("x.json.tmp"), d.path().join("x.json"));
+        std::fs::write(&dst, "OLD").unwrap();
+        std::fs::write(&src, "NEW").unwrap();
+        atomic_replace(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "NEW");
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn replace_creates_absent_target() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("n.tmp"), d.path().join("n"));
+        std::fs::write(&src, "NEW").unwrap();
+        atomic_replace(&src, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "NEW");
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn replace_with_open_reader_keeps_old_view() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("t.tmp"), d.path().join("t"));
+        std::fs::write(&dst, "OLD-CONTENT").unwrap();
+        std::fs::write(&src, "NEW-CONTENT").unwrap();
+        let mut reader = std::fs::File::open(&dst).unwrap();
+        let mut head = [0u8; 3];
+        reader.read_exact(&mut head).unwrap();
+        atomic_replace(&src, &dst).unwrap();
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert_eq!([head.as_slice(), rest.as_slice()].concat(), b"OLD-CONTENT");
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "NEW-CONTENT");
+    }
+
+    #[test]
+    fn replace_target_is_directory_fails() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("src.tmp"), d.path().join("tdir"));
+        std::fs::write(&src, "NEW").unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        let error = atomic_replace(&src, &dst).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "NEW");
+        assert!(dst.is_dir());
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(error.type_name(), "IsADirectoryError");
+            assert_eq!(error.to_string(), format!("[Errno 21] Is a directory: {} -> {}", quoted(&src), quoted(&dst)));
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(error.type_name(), "AtomicReplaceError");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "[WinError 5] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 5: {} → {}",
+                    shown(&src),
+                    shown(&dst)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn replace_missing_source_fails() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("absent.tmp"), d.path().join("absent.json"));
+        std::fs::write(&dst, "OLD").unwrap();
+        let error = atomic_replace(&src, &dst).unwrap_err();
+        assert_eq!(error.type_name(), "FileNotFoundError");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            error.to_string(),
+            format!("[Errno 2] No such file or directory: {} -> {}", quoted(&src), quoted(&dst))
+        );
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "OLD");
+    }
+
+    #[test]
+    fn replace_failure_text_matches_python() {
+        let busy = FsError::Replace { src: r"C:\w\a.json.tmp".into(), dst: r"C:\w\a.json".into(), code: 32 };
+        assert_eq!(
+            busy.to_string(),
+            r"[WinError 32] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 32: C:\w\a.json.tmp → C:\w\a.json"
+        );
+        assert_eq!(busy.type_name(), "AtomicReplaceError");
+        let unsupported = FsError::Replace { src: r"C:\a.tmp".into(), dst: r"C:\a".into(), code: 87 };
+        assert_eq!(
+            unsupported.to_string(),
+            "[WinError 87] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 87: C:\\a.tmp → C:\\a (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). `os.replace` 로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 WinError 5 로 막혀 락-free 읽기 보장을 내지 못한다"
+        );
+        let engine = EngineError::from(unsupported);
+        assert_eq!(engine.kind, "AtomicReplaceError");
+    }
+
+    #[test]
+    fn replace_verbatim_forms() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let verbatim = |text: &str| String::from_utf16(&to_verbatim(&wide(text))).unwrap();
+        assert_eq!(verbatim(r"C:\w\a.json"), r"\\?\C:\w\a.json");
+        assert_eq!(verbatim(r"\\server\share\a"), r"\\?\UNC\server\share\a");
+        assert_eq!(verbatim(r"\\?\C:\w\a"), r"\\?\C:\w\a");
+        assert_eq!(verbatim(r"\\?\UNC\server\share\a"), r"\\?\UNC\server\share\a");
+        assert_eq!(verbatim(r"\\.\C:\w\a"), r"\\.\C:\w\a");
+        // 짝 없는 대리 문자도 잃지 않는다.
+        let lone = [u16::from(b'C'), u16::from(b':'), u16::from(b'\\'), 0xD800];
+        assert_eq!(&to_verbatim(&lone)[4..], &lone);
+    }
+
+    #[cfg(windows)]
+    fn share_read_write_only() -> std::fs::OpenOptions {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).share_mode(FILE_SHARE_READ_WRITE);
+        options
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_win_reader_without_share_delete_fails() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("t.tmp"), d.path().join("t"));
+        std::fs::write(&dst, "OLD").unwrap();
+        std::fs::write(&src, "NEW").unwrap();
+        let reader = share_read_write_only().open(&dst).unwrap();
+        let error = atomic_replace(&src, &dst).unwrap_err();
+        assert!(matches!(error, FsError::Replace { code: 32, .. }), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "[WinError 32] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 32: {} → {}",
+                shown(&src),
+                shown(&dst)
+            )
+        );
+        assert_eq!(error.type_name(), "AtomicReplaceError");
+        drop(reader);
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "OLD");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_win_source_held_open() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("s.tmp"), d.path().join("s"));
+        std::fs::write(&src, "NEW").unwrap();
+        let holder = std::fs::File::open(&src).unwrap();
+        atomic_replace(&src, &dst).unwrap();
+        drop(holder);
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "NEW");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_win_target_forms() {
+        const LONG_TARGET_CHARS: usize = 300;
+        let d = TempDir::new();
+        let base = plain(d.path());
+        let mut deep = base.clone();
+        while shown(&deep).chars().count() < LONG_TARGET_CHARS {
+            deep.push("abcdefghijklmnopqrstuvwxyz0123456789");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let long_target = deep.join("long-target.json");
+        assert!(shown(&long_target).chars().count() > LONG_TARGET_CHARS);
+        let src = base.join("long.tmp");
+        std::fs::write(&src, "LONG").unwrap();
+        atomic_replace(&src, &long_target).unwrap();
+        assert_eq!(std::fs::read_to_string(&long_target).unwrap(), "LONG");
+        std::fs::create_dir(base.join("sub")).unwrap();
+        let slashed = PathBuf::from(format!("{}/sub/slashed.json", shown(&base)));
+        let src = base.join("slash.tmp");
+        std::fs::write(&src, "SLASH").unwrap();
+        atomic_replace(&src, &slashed).unwrap();
+        assert_eq!(std::fs::read_to_string(base.join("sub").join("slashed.json")).unwrap(), "SLASH");
+    }
+
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    #[test]
+    fn replace_win_struct_layout() {
+        assert_eq!(std::mem::size_of::<win::FileRenameInfo>(), 24);
+        assert_eq!(std::mem::offset_of!(win::FileRenameInfo, root_directory), 8);
+        assert_eq!(std::mem::offset_of!(win::FileRenameInfo, file_name_length), 16);
+        assert_eq!(std::mem::offset_of!(win::FileRenameInfo, file_name), 20);
+    }
+
+    // ── 원자 쓰기 ──
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp() {
+        let d = TempDir::new();
+        let p = d.path().join("T-1-x.md");
+        let temp = d.path().join("T-1-x.md.tmp");
+        std::fs::write(&p, "OLD").unwrap();
+        std::fs::write(&temp, "남은 임시 파일의 다른 내용").unwrap();
+        write_atomic(&p, "NEW\r\n".as_bytes()).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"NEW\r\n");
+        assert!(!temp.exists());
+    }
+
+    #[test]
+    fn write_atomic_replace_failure_removes_temp() {
+        let d = TempDir::new();
+        let p = d.path().join("adir");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("inside"), "x").unwrap();
+        let error = write_atomic(&p, b"NEW").unwrap_err();
+        #[cfg(target_os = "linux")]
+        assert_eq!(error.type_name(), "IsADirectoryError");
+        #[cfg(windows)]
+        assert_eq!(error.type_name(), "AtomicReplaceError");
+        assert!(!d.path().join("adir.tmp").exists(), "실패 뒤 임시 파일이 남지 않는다");
+        assert_eq!(std::fs::read_to_string(p.join("inside")).unwrap(), "x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_unwritable_dir_fails_without_temp() {
+        let d = TempDir::new();
+        let dir = d.path().join("ro");
+        std::fs::create_dir(&dir).unwrap();
+        let p = dir.join("x.md");
+        std::fs::write(&p, "OLD").unwrap();
+        set_mode(&dir, 0o555);
+        let error = write_atomic(&p, b"NEW").unwrap_err();
+        let temp = dir.join("x.md.tmp");
+        let temp_exists = temp.exists();
+        let content = std::fs::read_to_string(&p).unwrap();
+        set_mode(&dir, 0o755);
+        assert_eq!(error.type_name(), "PermissionError");
+        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {}", quoted(&temp)));
+        assert_eq!(content, "OLD");
+        assert!(!temp_exists);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_atomic_win_locked_target_keeps_old_content() {
+        let d = TempDir::new();
+        let p = d.path().join("locked.md");
+        std::fs::write(&p, "OLD").unwrap();
+        let reader = share_read_write_only().open(&p).unwrap();
+        let error = write_atomic(&p, b"NEW").unwrap_err();
+        assert!(matches!(error, FsError::Replace { code: 32, .. }), "{error:?}");
+        assert!(!d.path().join("locked.md.tmp").exists());
+        drop(reader);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "OLD");
+    }
+
+    /// 쓰기 금지 폴더에 미리 있던 임시 파일: 줄여 쓰기는 되지만 교체와 지우기가 모두 실패한다.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_atomic_cleanup_failure_is_reported() {
+        let d = TempDir::new();
+        let dir = d.path().join("ro");
+        std::fs::create_dir(&dir).unwrap();
+        let p = dir.join("x.md");
+        let temp = dir.join("x.md.tmp");
+        std::fs::write(&p, "OLD").unwrap();
+        std::fs::write(&temp, "STALE").unwrap();
+        set_mode(&dir, 0o555);
+        let error = write_atomic(&p, b"NEW").unwrap_err();
+        let content = std::fs::read_to_string(&p).unwrap();
+        set_mode(&dir, 0o755);
+        assert!(matches!(error, FsError::TempLeft { .. }), "{error:?}");
+        assert_eq!(error.type_name(), "PermissionError");
+        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {} -> {}", quoted(&temp), quoted(&p)));
+        let engine = EngineError::from(error);
+        assert_eq!(
+            engine.causes,
+            [format!(
+                "임시 파일을 지우지 못했습니다: {} (PermissionError: [Errno 13] Permission denied: {})",
+                shown(&temp),
+                quoted(&temp)
+            )]
+        );
+        assert_eq!(content, "OLD");
+    }
+
+    // ── 강제 지우기 ──
+
+    #[test]
+    fn unlink_missing_follows_missing_ok() {
+        let d = TempDir::new();
+        let p = d.path().join("missing");
+        force_unlink(&p, true).unwrap();
+        let error = force_unlink(&p, false).unwrap_err();
+        assert_eq!(error.type_name(), "FileNotFoundError");
+        #[cfg(target_os = "linux")]
+        assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
+    }
+
+    #[test]
+    fn unlink_removes_readonly_file() {
+        let d = TempDir::new();
+        let p = d.path().join("ro.txt");
+        std::fs::write(&p, "x").unwrap();
+        let mut permissions = std::fs::metadata(&p).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&p, permissions).unwrap();
+        force_unlink(&p, false).unwrap();
+        assert!(!p.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlink_removes_in_readonly_dir() {
+        let d = TempDir::new();
+        let dir = d.path().join("ro");
+        std::fs::create_dir(&dir).unwrap();
+        let p = dir.join("f.txt");
+        std::fs::write(&p, "x").unwrap();
+        set_mode(&p, 0o444);
+        set_mode(&dir, 0o555);
+        let plain_failure = std::fs::remove_file(&p);
+        let result = force_unlink(&p, false);
+        let dir_mode = mode_of(&dir);
+        set_mode(&dir, 0o755);
+        assert_eq!(plain_failure.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "전제: 그냥 지우기는 실패");
+        result.unwrap();
+        assert!(!p.exists());
+        assert_eq!(dir_mode & 0o200, 0o200);
+    }
+
+    #[test]
+    fn unlink_directory_fails_after_retries() {
+        let d = TempDir::new();
+        let p = d.path().join("adir");
+        std::fs::create_dir(&p).unwrap();
+        let start = Instant::now();
+        let error = force_unlink(&p, false).unwrap_err();
+        let elapsed = start.elapsed();
+        assert!(elapsed >= FORCE_DELETE_RETRY_WAIT * (FORCE_DELETE_RETRIES - 1), "{elapsed:?}");
+        assert!(matches!(error, FsError::Cleanup { attempts: 3, .. }), "{error:?}");
+        assert_eq!(error.type_name(), "OSError");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "파일 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (IsADirectoryError: [Errno 21] Is a directory: {})",
+                shown(&p),
+                quoted(&p)
+            )
+        );
+        assert!(p.is_dir());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unlink_win_held_without_share_delete_fails() {
+        let d = TempDir::new();
+        let p = d.path().join("held.txt");
+        std::fs::write(&p, "x").unwrap();
+        let reader = share_read_write_only().open(&p).unwrap();
+        let error = force_unlink(&p, false).unwrap_err();
+        match &error {
+            FsError::Cleanup { last, .. } => match last.as_ref() {
+                FsError::Io { error, .. } => assert_eq!(error.raw_os_error(), Some(32)),
+                other => panic!("마지막 오류가 OS 오류가 아니다: {other:?}"),
+            },
+            other => panic!("Cleanup 이 아니다: {other:?}"),
+        }
+        assert!(p.exists());
+        drop(reader);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unlink_win_held_by_default_reader_succeeds() {
+        let d = TempDir::new();
+        let p = d.path().join("shared.txt");
+        std::fs::write(&p, "x").unwrap();
+        let reader = std::fs::File::open(&p).unwrap();
+        force_unlink(&p, false).unwrap();
+        assert!(!p.exists());
+        drop(reader);
+    }
+
+    /// 탐색 권한 없는 폴더 아래 파일: 지우기와 권한 풀기(부모·대상 읽기)가 모두 실패한다.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unlink_clear_failures_become_causes() {
+        let d = TempDir::new();
+        let closed = d.path().join("closed");
+        let inner = closed.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let p = inner.join("f.txt");
+        std::fs::write(&p, "x").unwrap();
+        set_mode(&closed, 0o600);
+        let error = force_unlink(&p, false).unwrap_err();
+        set_mode(&closed, 0o755);
+        assert!(matches!(error, FsError::Cleanup { .. }), "{error:?}");
+        assert!(p.exists(), "지우지 못한 파일은 남는다");
+        let engine = EngineError::from(error);
+        for target in [&inner, &p] {
+            let line = format!("PermissionError: [Errno 13] Permission denied: {}", quoted(target));
+            assert!(engine.causes.contains(&line), "{line} / {:?}", engine.causes);
+        }
+        assert_eq!(engine.causes.len(), 2, "마지막 시도의 권한 풀기 실패만 싣는다: {:?}", engine.causes);
+    }
+
+    // ── 읽기 ──
+
+    #[test]
+    fn read_newline_modes_match_python() {
+        let d = TempDir::new();
+        let p = d.path().join("n.txt");
+        let cases: [(&[u8], &str, &str); 5] = [
+            (b"a\nb", "a\nb", "a\nb"),
+            (b"a\r\nb", "a\nb", "a\r\nb"),
+            (b"a\rb", "a\nb", "a\rb"),
+            (b"a\r\n\r\nb\r", "a\n\nb\n", "a\r\n\r\nb\r"),
+            (b"", "", ""),
+        ];
+        for (bytes, universal, kept) in cases {
+            std::fs::write(&p, bytes).unwrap();
+            assert_eq!(read_text(&p).unwrap(), universal, "{bytes:?}");
+            assert_eq!(read_text_keep_newlines(&p).unwrap(), kept, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn read_utf8_and_decode_error() {
+        let d = TempDir::new();
+        let p = d.path().join("u.txt");
+        std::fs::write(&p, "한글\n").unwrap();
+        assert_eq!(read_text(&p).unwrap(), "한글\n");
+        std::fs::write(&p, b"ok \xff\xfe tail\n").unwrap();
+        let error = read_text(&p).unwrap_err();
+        assert_eq!(error.type_name(), "UnicodeDecodeError");
+        assert_eq!(error.to_string(), "'utf-8' codec can't decode byte 0xff in position 3: invalid start byte");
+    }
+
+    #[test]
+    fn read_lossy_matches_python_replace() {
+        let d = TempDir::new();
+        let p = d.path().join("l.txt");
+        // (바이트, Python `decode("utf-8", "replace")` 의 코드 포인트)
+        let cases: [(&[u8], &[u32]); 13] = [
+            (b"\x6f\x6b\xff\xfe", &[0x6f, 0x6b, 0xfffd, 0xfffd]),
+            (b"\xe2\x28\xa1", &[0xfffd, 0x28, 0xfffd]),
+            (b"\xe2\x82", &[0xfffd]),
+            (b"\xf0\x9f\x98", &[0xfffd]),
+            (b"\xf0\x9f\x98\x00", &[0xfffd, 0x0]),
+            (b"\xc0\xaf", &[0xfffd, 0xfffd]),
+            (b"\x61\xe2\x82\x61\x62", &[0x61, 0xfffd, 0x61, 0x62]),
+            (b"\xed\xa0\x80", &[0xfffd, 0xfffd, 0xfffd]),
+            (b"\xf4\x90\x80\x80", &[0xfffd, 0xfffd, 0xfffd, 0xfffd]),
+            (b"\x80", &[0xfffd]),
+            (b"\xff\x41", &[0xfffd, 0x41]),
+            (b"\xe0\xa0", &[0xfffd]),
+            (b"\xf0", &[0xfffd]),
+        ];
+        for (bytes, points) in cases {
+            std::fs::write(&p, bytes).unwrap();
+            let got: Vec<u32> = read_text_lossy(&p).unwrap().chars().map(u32::from).collect();
+            assert_eq!(got, points, "{bytes:?}");
+        }
+        std::fs::write(&p, b"a\r\nb\xff\rc").unwrap();
+        assert_eq!(read_text_lossy(&p).unwrap(), "a\nb\u{fffd}\nc");
+    }
+
+    #[test]
+    fn read_bytes_exact() {
+        let d = TempDir::new();
+        let p = d.path().join("b.bin");
+        let bytes = b"a\x00b\xff\r\nc".to_vec();
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(read_bytes(&p).unwrap(), bytes);
+    }
+
+    #[test]
+    fn read_missing_file_text() {
+        let d = TempDir::new();
+        let p = d.path().join("missing.md");
+        for error in [read_text(&p).unwrap_err(), read_bytes(&p).unwrap_err(), read_text_lossy(&p).unwrap_err()] {
+            assert_eq!(error.type_name(), "FileNotFoundError");
+            #[cfg(target_os = "linux")]
+            assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
+        }
     }
 }

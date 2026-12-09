@@ -1,7 +1,7 @@
 //! 티켓 파일 조회·읽기·쓰기 (Python `infra/ticket_store.py` 일부).
 
 use crate::fnmatch::glob_names;
-use crate::fs::{read_text, read_text_keep_newlines, ReadError};
+use crate::fs::{read_text, read_text_keep_newlines, FsError};
 use crate::out::Out;
 use crate::paths::{drafts_dir, rel_to_repo, tickets_dir};
 use pm_core::home::Home;
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub enum LoadError {
-    Read(ReadError),
+    Read(FsError),
     Parse(TicketParseError),
 }
 
