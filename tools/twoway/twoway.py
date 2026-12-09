@@ -39,6 +39,7 @@ CASES_FILE = TWOWAY_DIR / "cases" / "stage2.json"
 EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 RUST_PM = REPO_ROOT / "target" / "release" / f"pm{EXECUTABLE_SUFFIX}"
 RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtrip{EXECUTABLE_SUFFIX}"
+RUST_REVIEW_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_records{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -369,6 +370,7 @@ def overlay_synthetic_state(home: Path, issued: list[str], environment: dict[str
     bad_round = tickets / "rounds" / issued[0] / "1-developer.md"
     bad_round.parent.mkdir(parents=True, exist_ok=True)
     bad_round.write_bytes(b"x\n")
+    overlay_round_files(home, issued)
 
 
 def copy_real_home(source: Path, work: Path, environment: dict[str, str]) -> Path:
@@ -648,6 +650,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     compare_frontmatter_roundtrip(name, home, work, environment, comparison)
     if generated:
         run_owning_home_cases(name, home, work, environment, comparison)
+    compare_review_records(name, home, work, environment, comparison)
 
 
 def engine_copy(place: Path) -> None:
@@ -706,6 +709,84 @@ def run_owning_home_reject_cases(work: Path, environment: dict[str, str], compar
                          [*rust_board(place), *argv], place, environment, comparison)
     comparison.require_cases("거절", "소유 홈 거절", len(places) * len(spec["argv"]))
     print(f"  소유 홈 거절 사례 {len(places) * len(spec['argv'])}")
+
+
+# 합성 홈의 code-reviewer 라운드 본문(must-fix finding 하나, 판 3 블록).
+SYNTH_REVIEW_FINDING = {
+    "id": "F-001", "class": "implementation-defect", "severity": "must-fix", "authority": "티켓 완료 조건",
+    "evidence": "x.py 의 값이 틀린다", "recommendation": "값을 고친다",
+    "fix_contract": {"location": "x.py:1", "failure": "값이 틀린다", "design": "값을 고친다", "test": "tests/test_x.py",
+                     "command": "python3 -m pytest tests/test_x.py -q", "expected": "1 passed"},
+    "design_change": False,
+}
+SYNTH_ROUND_DATE = "2026-12-10"
+
+
+def overlay_round_files(home: Path, issued: list[str]) -> None:
+    """막힌 티켓(`issued[2]`)의 rounds 폴더에 그 홈 엔진으로 만든 라운드 파일 셋을 커밋하지 않고 둔다.
+
+    01-architect 는 빈 양식 그대로(대기), 02-developer 는 빈 양식 뒤에 산출 한 줄, 03-code-reviewer 는 must-fix 절과
+    판정 줄과 판 3 `pm-review-v1` 블록이다.
+    """
+    engine = str(home / ".project_manager" / "tools")
+    sys.path.insert(0, engine)
+    try:
+        from pm_engine.app import round_form
+        from pm_engine.domain import review_form, round_rules
+    finally:
+        sys.path.remove(engine)
+
+    def header(role: str) -> str:
+        return round_rules.render_round_header(role, today=SYNTH_ROUND_DATE) + "\n\n"
+
+    payload = {"version": review_form.PM_REVIEW_VERSION, "findings": [SYNTH_REVIEW_FINDING], "confirmations": []}
+    review_body = (
+        "## must-fix\n- F-001 x.py 의 값이 틀린다\n\n판정: 반려\n\n"
+        f"```{review_form.PM_REVIEW_BLOCK}\n{json.dumps(payload, ensure_ascii=False)}\n```\n"
+    )
+    files = (
+        ("01-architect.md", header("architect") + round_form.render_ticket_growth_section_form("architect", "")),
+        ("02-developer.md", header("developer") + round_form._render_developer_round_form_body((), None) + "\n실산출\n"),
+        ("03-code-reviewer.md", header("code-reviewer") + review_body),
+    )
+    rounds = tickets_dir(home) / "rounds" / issued[2]
+    rounds.mkdir(parents=True, exist_ok=True)
+    for name, text in files:
+        (rounds / name).write_bytes(text.encode("utf-8"))
+
+
+def compare_review_records(name: str, home: Path, work: Path, environment: dict[str, str],
+                           comparison: Comparison) -> None:
+    """홈의 tickets 아래 `.md` 마다 리뷰 기록 해석(블록 읽기·행 해석·판정)을 두 판으로 적어 비교한다.
+
+    Python 쪽은 저장소 엔진의 `gen_review_cases.py --tickets`(비교 대상은 옮기는 Python 코드다), Rust 쪽은
+    `review_records` 예제가 같은 줄 순서로 적는다. 줄 수가 다르면 그 자리에서 실패로 끝난다.
+    """
+    python_out = work / f"{name}-review.hex"
+    rust_out = work / f"{name}-review-rs.hex"
+    run_checked([sys.executable, str(TWOWAY_DIR / "gen_review_cases.py"), "--tickets", str(tickets_dir(home)),
+                 "--out", str(python_out)], home, environment)
+    run_checked([str(RUST_REVIEW_RECORDS), str(python_out), str(rust_out)], home, environment)
+    python_lines = python_out.read_text(encoding="utf-8").splitlines()
+    rust_lines = rust_out.read_text(encoding="utf-8").splitlines()
+    if len(python_lines) != len(rust_lines):
+        raise RuntimeError(f"리뷰 기록 줄 수가 다릅니다({name}): Python {len(python_lines)}, Rust {len(rust_lines)}")
+    differing = 0
+    for python_line, rust_line in zip(python_lines, rust_lines):
+        group, input_hex, python_record = python_line.split("\t")
+        relative = json.loads(bytes.fromhex(input_hex).decode("utf-8"))[0]
+        row = {"home": name, "case": f"리뷰 기록: {relative}"}
+        # 묶음·입력·기록 세 칸이 모두 같아야 같음이다.
+        if group == "real" and rust_line == python_line:
+            row["verdict"] = "같음"
+            comparison.add(row, None)
+            continue
+        differing += 1
+        row.update(verdict="설명 안 된 차이", detail="기록 다름")
+        rust_record = rust_line.split("\t")[-1]
+        comparison.add(row, (bytes.fromhex(python_record), b"", bytes.fromhex(rust_record), b""))
+    comparison.require_cases(name, "리뷰 기록", len(python_lines))
+    print(f"  홈 {name}: 리뷰 기록 파일 {len(python_lines)}개, 다른 기록 {differing}개")
 
 
 def remove_tree(path: Path) -> None:

@@ -25,6 +25,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_rule_cases.py` | `crates/pm-core/tests/fixtures/rule_cases.hex` 를 다시 만든다(티켓·설계·묶음 순수 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다) |
+| `gen_review_cases.py` | `crates/pm-core/tests/fixtures/review_cases.hex` 를 다시 만든다(리뷰 기록 읽기의 Python 기록. 대상 함수마다 지나지 않은 줄을 찍는다). `--tickets <폴더>` 를 주면 리뷰 기록 묶음의 Python 쪽 기록을 쓴다(Rust 쪽은 `crates/pm-core/examples/review_records/`) |
 
 ## 홈
 
@@ -32,7 +33,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 |---|---|
 | A | `pm_import.py --new --harness all` 뒤 Python 판 명령으로 코드 저장소 등록, 슬롯, task, 티켓 6개와 상태(open 2, claimed 2, blocked 1, discarded 1) |
 | B | `pm_import.py --new --harness codex --board-submodule` 로 보드 git 을 분리한 홈. 초안 본문을 채우고 묶음 기록을 만든 뒤 promote, 상태는 A 와 같다 |
-| S | B 의 대조 뒤 B 위에 끝난 티켓·다른 사용자 claim(보드 git 커밋, 원격보다 1 앞섬)과 커밋하지 않는 손상 파일 5개, 이름 규칙을 어긴 라운드 파일 1개를 덧씌운 홈 |
+| S | B 의 대조 뒤 B 위에 끝난 티켓·다른 사용자 claim(보드 git 커밋, 원격보다 1 앞섬)과 커밋하지 않는 손상 파일 5개, 이름 규칙을 어긴 라운드 파일 1개를 덧씌운 홈. 막힌 티켓의 rounds 폴더에 그 홈 엔진으로 만든 라운드 파일 3개(`01-architect.md` 빈 양식 그대로, `02-developer.md` 산출 한 줄, `03-code-reviewer.md` must-fix finding 하나의 판 3 블록)도 커밋하지 않고 둔다 |
 | real | `--real-home` 을 줄 때만. 보드 git 의 원격은 작업 폴더 안 bare 로 바꾼다 |
 
 A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.toml`, `crates/`, `tools/twoway/`,
@@ -47,6 +48,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 홈 찾기 | 현재 폴더 = 작업 폴더(Rust 판만 `--home <홈>`) 2개, `<홈>/.project_manager/tools/pm_engine` 1개, `<홈>/work/code_1` 1개(그 폴더가 있는 홈만). Python 판은 언제나 홈의 `board.py` 를 절대 경로로 부른다 |
 | 닫힌 표준 출력 | 읽는 쪽을 먼저 닫은 파이프를 표준 출력으로 주고 종료 코드와 표준 오류만 비교한다(홈마다 2) |
 | PowerShell | Windows 에서만, 생성 홈 A·B·S. 두 판 모두 PowerShell 5.1 을 거쳐 돌리고 `PYTHONUTF8`·`PYTHONIOENCODING` 을 뺀다. 종료 코드, 표준 출력 줄, 표준 오류 줄(규칙 2·3 적용)을 비교한다 |
+| 리뷰 기록 | 홈마다(A, B, S, real) tickets 아래 `.md` 전부. 블록 읽기·행 해석·판정을 두 판이 같은 기록 꼴(JSON 한 줄)로 적어 파일마다 비교한다(사례 이름 `리뷰 기록: <상대 경로>`). 기록 줄 수가 다르면 그 자리에서 실패로 끝난다 |
 | 소유 홈 | 생성 홈 A·B·S 마다 홈 git 의 연결 작업 폴더(`git worktree add --detach`, 커밋된 엔진)와 `.repos/code.git` 의 두 번째 작업 폴더(홈 밖 자리, 엔진 사본)에서 `list --all --status all` 과 `show <첫 티켓>`(홈마다 4). 거절 자리 3개(`.repos` 밖 공용 저장소의 작업 폴더, `.git` 내용이 포인터가 아닌 폴더, `.project_manager` 없는 홈의 `.repos/code.git` 작업 폴더, 셋 다 엔진 사본)에서 `list --all --status all` 하나씩. Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `pm --home <자리> board` 로 부른다 |
 
 ## 판정

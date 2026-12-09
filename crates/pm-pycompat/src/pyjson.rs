@@ -3,8 +3,15 @@
 //!
 //! 리뷰 블록의 손상 사유가 `show` 출력에 그대로 나오므로(“JSON 파싱 실패: <파이썬 오류 문구>”) 오류
 //! 위치와 문구까지 CPython 3.12 `_json.c` 를 따른다. 위치는 코드 포인트 기준이다.
+//!
+//! 배열·객체 겹침은 [`JSON_MAX_NESTING_DEPTH`] 까지만 읽는다. 파서와 읽은 값을 다루는 함수가 모두 되부름이라
+//! 깊은 글이 스택을 넘겨 프로세스를 죽이지 않게 읽는 자리에서 막는다(Python 은 약 9,997 까지 읽는다. 알려진 차이).
 
 use crate::pyfmt::py_repr_str;
+use std::cell::Cell;
+
+/// 배열·객체 겹침 깊이 상한. 넘으면 그 여는 괄호 자리의 디코드 오류로 끝난다.
+pub const JSON_MAX_NESTING_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum JValue {
@@ -44,13 +51,31 @@ impl JValue {
     }
 }
 
-/// `json.loads` 실패 — 파이썬 `str(exc)` 그대로의 문구.
+/// `json.loads` 실패의 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonErrorKind {
+    /// 파이썬도 같은 글로 거부하는 입력(디코드 오류, 중복 키, 짝 없는 대리 코드).
+    Invalid,
+    /// 겹침 깊이가 [`JSON_MAX_NESTING_DEPTH`] 를 넘었다 — Rust 판만 읽지 못하는 입력이다(파이썬은 약 9,997 까지 읽는다).
+    TooDeep,
+}
+
+/// `json.loads` 실패 — `message` 는 파이썬 `str(exc)` 그대로의 문구.
 #[derive(Debug, Clone, PartialEq)]
-pub struct JsonError(pub String);
+pub struct JsonError {
+    pub message: String,
+    pub kind: JsonErrorKind,
+}
+
+impl JsonError {
+    fn invalid(message: String) -> Self {
+        JsonError { message, kind: JsonErrorKind::Invalid }
+    }
+}
 
 impl std::fmt::Display for JsonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -58,6 +83,8 @@ struct Scanner<'a> {
     s: &'a [char],
     /// true 면 object_pairs_hook 처럼 중복 키를 거부, false 면 `dict(pairs)`(뒤 값이 첫 자리에 남는다).
     reject_duplicates: bool,
+    /// 지금 들어가 있는 배열·객체 수.
+    depth: Cell<usize>,
 }
 
 enum Fail {
@@ -67,6 +94,8 @@ enum Fail {
     Stop(usize),
     /// object_pairs_hook 의 ValueError — 문구 그대로.
     Hook(String),
+    /// 겹침 깊이 상한을 넘은 여는 괄호의 자리.
+    TooDeep(usize),
 }
 
 fn is_ws(c: char) -> bool {
@@ -80,7 +109,7 @@ fn decode_error(s: &[char], msg: &str, pos: usize) -> JsonError {
         Some(nl) => pos - nl,
         None => pos + 1,
     };
-    JsonError(format!("{msg}: line {lineno} column {colno} (char {pos})"))
+    JsonError::invalid(format!("{msg}: line {lineno} column {colno} (char {pos})"))
 }
 
 /// `json.loads(text, object_pairs_hook=_pm_review_json_object)` — 모든 깊이에서 중복 키를 거부한다.
@@ -98,7 +127,7 @@ fn loads_impl(text: &str, reject_duplicates: bool) -> Result<JValue, JsonError> 
     if chars.first() == Some(&'\u{feff}') {
         return Err(decode_error(&chars, "Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
     }
-    let sc = Scanner { s: &chars, reject_duplicates };
+    let sc = Scanner { s: &chars, reject_duplicates, depth: Cell::new(0) };
     let mut idx = 0;
     while idx < chars.len() && is_ws(chars[idx]) {
         idx += 1;
@@ -107,7 +136,11 @@ fn loads_impl(text: &str, reject_duplicates: bool) -> Result<JValue, JsonError> 
         Ok(v) => v,
         Err(Fail::Decode(msg, pos)) => return Err(decode_error(&chars, msg, pos)),
         Err(Fail::Stop(pos)) => return Err(decode_error(&chars, "Expecting value", pos)),
-        Err(Fail::Hook(msg)) => return Err(JsonError(msg)),
+        Err(Fail::Hook(msg)) => return Err(JsonError::invalid(msg)),
+        Err(Fail::TooDeep(pos)) => {
+            let msg = format!("JSON 겹침 깊이가 {JSON_MAX_NESTING_DEPTH} 을 넘는다");
+            return Err(JsonError { kind: JsonErrorKind::TooDeep, ..decode_error(&chars, &msg, pos) });
+        }
     };
     while end < chars.len() && is_ws(chars[end]) {
         end += 1;
@@ -132,8 +165,8 @@ impl Scanner<'_> {
         let Some(c) = self.at(idx) else { return Err(Fail::Stop(idx)) };
         match c {
             '"' => self.scanstring(idx + 1).map(|(s, e)| (JValue::Str(s), e)),
-            '{' => self.parse_object(idx + 1),
-            '[' => self.parse_array(idx + 1),
+            '{' => self.nested(idx, Self::parse_object),
+            '[' => self.nested(idx, Self::parse_array),
             'n' if self.starts(idx, "null") => Ok((JValue::Null, idx + 4)),
             't' if self.starts(idx, "true") => Ok((JValue::Bool(true), idx + 4)),
             'f' if self.starts(idx, "false") => Ok((JValue::Bool(false), idx + 5)),
@@ -142,6 +175,18 @@ impl Scanner<'_> {
             '-' if self.starts(idx, "-Infinity") => Ok((JValue::Float(f64::NEG_INFINITY), idx + 9)),
             _ => self.match_number(idx),
         }
+    }
+
+    /// 배열·객체 하나에 들어간다. `open` 은 여는 괄호 자리.
+    fn nested(&self, open: usize, parse: fn(&Self, usize) -> Result<(JValue, usize), Fail>) -> Result<(JValue, usize), Fail> {
+        let depth = self.depth.get() + 1;
+        if depth > JSON_MAX_NESTING_DEPTH {
+            return Err(Fail::TooDeep(open));
+        }
+        self.depth.set(depth);
+        let result = parse(self, open + 1);
+        self.depth.set(depth - 1);
+        result
     }
 
     fn match_number(&self, start: usize) -> Result<(JValue, usize), Fail> {
@@ -388,7 +433,7 @@ mod tests {
     use super::*;
 
     fn err(text: &str) -> String {
-        loads_rejecting_duplicates(text).unwrap_err().0
+        loads_rejecting_duplicates(text).unwrap_err().message
     }
 
     #[test]
@@ -431,6 +476,44 @@ mod tests {
         assert_eq!(err("1e"), "Extra data: line 1 column 2 (char 1)");
         assert_eq!(err("{\"a\":1}{\"b\":2}"), "Extra data: line 1 column 8 (char 7)");
         assert_eq!(err("\u{feff}{}"), "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)");
+    }
+
+    fn nested_arrays(depth: usize) -> String {
+        format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    #[test]
+    fn json_depth_limit_rejects_without_overflow() {
+        // 상한 깊이는 두 함수 모두 읽는다(객체 겹침도).
+        assert!(loads_rejecting_duplicates(&nested_arrays(JSON_MAX_NESTING_DEPTH)).is_ok());
+        assert!(loads(&nested_arrays(JSON_MAX_NESTING_DEPTH)).is_ok());
+        let objects = format!("{}1{}", "{\"a\":".repeat(JSON_MAX_NESTING_DEPTH), "}".repeat(JSON_MAX_NESTING_DEPTH));
+        assert!(loads_rejecting_duplicates(&objects).is_ok());
+        // 129번째 여는 괄호 자리(코드 포인트 128)의 오류다.
+        assert_eq!(
+            err(&nested_arrays(JSON_MAX_NESTING_DEPTH + 1)),
+            "JSON 겹침 깊이가 128 을 넘는다: line 1 column 129 (char 128)"
+        );
+        assert_eq!(
+            loads(&format!("\n {}", nested_arrays(JSON_MAX_NESTING_DEPTH + 1))).unwrap_err().message,
+            "JSON 겹침 깊이가 128 을 넘는다: line 2 column 130 (char 130)"
+        );
+        // 깊이 초과만 따로 구분된다(부르는 쪽이 형식 실패와 다르게 다룬다).
+        assert_eq!(loads(&nested_arrays(JSON_MAX_NESTING_DEPTH + 1)).unwrap_err().kind, JsonErrorKind::TooDeep);
+        for invalid in ["{\"a\": }", "{\"a\": 1, \"a\": 2}", "\"\\ud800\"", "[1,]"] {
+            assert_eq!(loads_rejecting_duplicates(invalid).unwrap_err().kind, JsonErrorKind::Invalid, "{invalid}");
+        }
+        // 상한을 한참 넘는 깊이도 스택을 넘지 않고 같은 오류로 끝난다. 스택은 Windows 주 스레드 크기(1 MiB)로 둔다.
+        // 상한이 없어지면 위 129 단언이 먼저 실패하므로 스택 넘침(프로세스 중단)에 이르지 않고 시험 실패로 드러난다.
+        let deep = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| loads_rejecting_duplicates(&nested_arrays(100_000)).map(|_| ()).map_err(|e| e.message))
+            .expect("시험 스레드")
+            .join();
+        assert_eq!(
+            deep.ok(),
+            Some(Err("JSON 겹침 깊이가 128 을 넘는다: line 1 column 129 (char 128)".to_string()))
+        );
     }
 
     #[test]

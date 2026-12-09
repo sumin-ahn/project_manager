@@ -15,7 +15,7 @@ fn pending_judgment_matches_python_on_rendered_forms() {
         let parts: Vec<&str> = line.split('\t').collect();
         let (role, text, want) = (parts[0], unhex(parts[1]), parts[2] == "1");
         pending += want as usize;
-        if text_is_pending(role, &text) != want {
+        if text_is_pending(role, &text) != Ok(want) {
             failures.push(format!("role={role} want={want}\n{text}"));
         }
     }

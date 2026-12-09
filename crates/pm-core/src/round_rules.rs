@@ -93,7 +93,26 @@ pub fn parse_round_filename(name: &str) -> Option<(u64, String)> {
     Some((ordinal, role.to_string()))
 }
 
-/// `_round_stem`.
+/// `_require_role` — 라운드 역할이 아니면 거부한다.
+pub fn require_role(role: &str) -> Result<&str, RoundsError> {
+    if is_role(role) {
+        return Ok(role);
+    }
+    let allowed: Vec<&str> = ROLE_LABELS.iter().map(|(r, _)| *r).collect();
+    Err(RoundsError(format!("라운드 역할이 아니다: {} (허용: {})", py_repr_str(role), allowed.join(", "))))
+}
+
+/// `round_filename` — `NN-<role>.md`. 순번은 2자리 zero-pad(100 이상은 자릿수가 늘어난다).
+/// 검사 순서는 `_round_stem` 과 같다(순번, 역할).
+pub fn round_filename(ordinal: u64, role: &str) -> Result<String, RoundsError> {
+    if ordinal < 1 {
+        return Err(RoundsError(format!("라운드 순번은 1 이상의 정수여야 한다: {ordinal}")));
+    }
+    require_role(role)?;
+    Ok(format!("{}.md", round_stem(ordinal, role)))
+}
+
+/// `_round_stem` 의 글 만들기 — 이름 검사를 지난 라운드의 구분선 그리기 전용(검사는 `round_filename`).
 pub fn round_stem(ordinal: u64, role: &str) -> String {
     format!("{ordinal:02}-{role}")
 }
@@ -137,6 +156,27 @@ mod tests {
         assert_eq!(parse_round_filename("01-dev.md"), None);
         assert_eq!(parse_round_filename("01-developer.txt"), None);
         assert_eq!(parse_round_filename("00-developer.md"), None);
+    }
+
+    #[test]
+    fn round_filename_formats_and_rejects() {
+        assert_eq!(round_filename(1, "developer").unwrap(), "01-developer.md");
+        assert_eq!(round_filename(12, "additional-reviewer").unwrap(), "12-additional-reviewer.md");
+        assert_eq!(round_filename(100, "architect").unwrap(), "100-architect.md");
+        assert_eq!(
+            round_filename(1, "dev").unwrap_err().0,
+            "라운드 역할이 아니다: 'dev' (허용: architect, developer, code-reviewer, researcher, additional-reviewer)"
+        );
+        assert_eq!(round_filename(0, "developer").unwrap_err().0, "라운드 순번은 1 이상의 정수여야 한다: 0");
+        // 순번을 먼저 본다.
+        assert_eq!(round_filename(0, "dev").unwrap_err().0, "라운드 순번은 1 이상의 정수여야 한다: 0");
+        assert_eq!(require_role("code-reviewer").unwrap(), "code-reviewer");
+        assert_eq!(
+            require_role("x'y").unwrap_err().0,
+            "라운드 역할이 아니다: \"x'y\" (허용: architect, developer, code-reviewer, researcher, additional-reviewer)"
+        );
+        // 만든 이름은 읽는 쪽 문법과 왕복한다.
+        assert_eq!(parse_round_filename(&round_filename(7, "code-reviewer").unwrap()), Some((7, "code-reviewer".into())));
     }
 
     #[test]
