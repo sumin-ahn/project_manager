@@ -12,6 +12,7 @@ pub mod identity_args;
 pub mod markdown_text;
 pub mod platform;
 pub mod review;
+pub mod review_verdict;
 pub mod round_form;
 pub mod round_rules;
 pub mod ticket_access;
