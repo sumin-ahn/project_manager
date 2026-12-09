@@ -7,6 +7,8 @@
 `parse_areas`, `registered_repos`, `row_for_prefix`)의 첫 인자는 파일 바이트의 hex 글이고 null 이면 파일이 없다. 결과는 반환값의
 JSON(튜플은 목록, dict 는 [키, 값] 목록, set 은 정렬한 목록, None 은 null)이고, 파이썬이 예외로 끝나면
 `{"raise": 예외 이름, "text": str(예외)}` 다(파일 경로는 `{path}` 로 바꿔 적는다). 끝에 대상 함수마다 지나지 않은 줄 수를 찍는다.
+OS 오류 번호의 예외 이름 줄(`os_error_scan`, `os_error_name`)은 linux·windows 몫이 따로이고, 도는 OS 몫만 새로 만들며
+다른 OS 몫은 저장소 자료(기본 출력 파일)에 있던 줄을 그대로 옮긴다(찍는 줄 수는 도는 OS 몫만 센다).
 """
 import argparse
 import json
@@ -237,11 +239,71 @@ def traced(run):
     return result, missed
 
 
+# ── OS 오류 번호 → 예외 이름 ──────────────────────────────────────────────
+# 그 OS 의 Python 에서만 잴 수 있다. 도는 OS 몫만 새로 만들고 다른 OS 몫은 기존 자료의 줄을 그대로 둔다.
+# `os_error_scan` 줄은 잰 범위 전체에서 이름이 `OSError` 가 아닌 번호 전부, `os_error_name` 줄은 그 번호들과
+# 이름이 바뀌는 자리의 앞뒤 번호, 범위 양 끝이다.
+
+OS_ERROR_ROWS = ("os_error_scan", "os_error_name")
+OS_ERROR_RANGES = {"linux": 4095, "windows": 65535}
+
+
+def current_os() -> str:
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    sys.exit(f"OS 오류 이름 자료는 linux·windows 에서만 만든다: {sys.platform}")
+
+
+def os_error_name(os_name: str, number: int) -> str:
+    # Windows 는 Win32 번호를 넷째 인자로 준다(Python 이 errno 로 바꾼 뒤 이름을 고른다).
+    error = OSError(None, "m", None, number) if os_name == "windows" else OSError(number, "m")
+    return type(error).__name__
+
+
+def os_error_rows(os_name: str):
+    last = OS_ERROR_RANGES[os_name]
+    names = [os_error_name(os_name, number) for number in range(last + 1)]
+    named = [[number, name] for number, name in enumerate(names) if name != "OSError"]
+    picked = {0, last}
+    for number in range(last):
+        if names[number] != names[number + 1]:
+            picked |= {number, number + 1}
+    rows = [("os_error_scan", [os_name, 0, last], named)]
+    rows += [("os_error_name", [os_name, number], names[number]) for number in sorted(picked)]
+    return rows
+
+
+def kept_os_error_lines(os_name: str) -> list[str]:
+    """저장소 자료(`DEFAULT_OUT`)에서 다른 OS 몫 줄. `--out` 을 다른 곳에 줘도 같은 줄을 가져온다."""
+    if not DEFAULT_OUT.exists():
+        return []
+    kept = []
+    for line in DEFAULT_OUT.read_text(encoding="utf-8").splitlines():
+        name, args_hex, _ = line.split("\t")
+        if name in OS_ERROR_ROWS and json.loads(bytes.fromhex(args_hex))[0] != os_name:
+            kept.append(line)
+    return kept
+
+
+dumps = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))  # noqa: E731
+
+
+def lines_of(rows) -> list[str]:
+    return [f"{name}\t{dumps(args).encode('utf-8').hex()}\t{dumps(result).encode('utf-8').hex()}"
+            for name, args, result in rows]
+
+
 with tempfile.TemporaryDirectory(prefix="gen-conf-") as temporary:
     rows, missed = traced(lambda: run_all(Path(temporary)))
-dumps = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))  # noqa: E731
-out = [f"{name}\t{dumps(args).encode('utf-8').hex()}\t{dumps(result).encode('utf-8').hex()}"
-       for name, args, result in rows]
+this_os = current_os()
+os_rows = os_error_rows(this_os)
+# 줄 순서: 공통 줄, linux 몫, windows 몫. 어느 OS 에서 만들어도 같은 자리에 같은 바이트가 온다.
+os_lines = sorted(lines_of(os_rows) + kept_os_error_lines(this_os),
+                  key=lambda line: json.loads(bytes.fromhex(line.split("\t")[1]))[0])
+out = lines_of(rows) + os_lines
+rows += os_rows
 arguments.out.parent.mkdir(parents=True, exist_ok=True)
 arguments.out.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
 print("cases", len(rows))

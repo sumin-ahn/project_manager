@@ -25,7 +25,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
-| `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다) |
+| `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |
 | `gen_rule_cases.py` | `crates/pm-core/tests/fixtures/rule_cases.hex` 를 다시 만든다(티켓·설계·묶음 순수 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다) |
 | `gen_review_cases.py` | `crates/pm-core/tests/fixtures/review_cases.hex` 를 다시 만든다(리뷰 기록 읽기의 Python 기록. 대상 함수마다 지나지 않은 줄을 찍는다). `--tickets <폴더>` 를 주면 리뷰 기록 묶음의 Python 쪽 기록을 쓴다(Rust 쪽은 `crates/pm-core/examples/review_records/`) |
 

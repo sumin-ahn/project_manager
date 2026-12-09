@@ -152,8 +152,42 @@ impl From<FsError> for EngineError {
 
 /// Python 이 OS 오류 번호로 고르는 `OSError` 하위 클래스 이름.
 pub(crate) fn io_type_name(error: &std::io::Error) -> &'static str {
+    io_type_name_for(ErrorNumbering::CURRENT, error.kind(), error.raw_os_error())
+}
+
+/// OS 오류 번호의 틀. Windows 는 Win32 번호, Unix 는 errno 이고 errno 값은 Linux 와 그 밖의 Unix 가 일부 다르다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorNumbering {
+    Windows,
+    Linux,
+    OtherUnix,
+}
+
+impl ErrorNumbering {
+    pub const CURRENT: ErrorNumbering = if cfg!(windows) {
+        ErrorNumbering::Windows
+    } else if cfg!(target_os = "linux") {
+        ErrorNumbering::Linux
+    } else {
+        ErrorNumbering::OtherUnix
+    };
+}
+
+/// `io_type_name` 의 판정. Windows 는 Win32 번호가 있으면 번호 표, 없으면 오류 종류로 고른다. Unix 는 오류 종류(std 가
+/// 그 OS 의 errno 상수로 정한다)로 고르고, std 가 종류를 주지 않는데 Python 이 이름을 두는 errno 만 번호로 고른다. Python 3.12
+/// 실측 자료(`tests/fixtures/conf_cases.hex` 의 `os_error_*` 줄)와 Windows 0~65535, Linux 0~4095 전부가 같다.
+pub fn io_type_name_for(numbering: ErrorNumbering, kind: std::io::ErrorKind, raw: Option<i32>) -> &'static str {
+    match (numbering, raw) {
+        (ErrorNumbering::Windows, Some(code)) => win32_error_name(code),
+        (ErrorNumbering::Windows, None) => kind_name(kind).unwrap_or("OSError"),
+        (unix, _) => kind_name(kind).unwrap_or_else(|| unix_errno_name(unix, raw)),
+    }
+}
+
+/// Python 이 이름을 따로 두는 오류 종류.
+fn kind_name(kind: std::io::ErrorKind) -> Option<&'static str> {
     use std::io::ErrorKind;
-    match error.kind() {
+    Some(match kind {
         ErrorKind::NotFound => "FileNotFoundError",
         ErrorKind::PermissionDenied => "PermissionError",
         ErrorKind::AlreadyExists => "FileExistsError",
@@ -161,6 +195,42 @@ pub(crate) fn io_type_name(error: &std::io::Error) -> &'static str {
         ErrorKind::NotADirectory => "NotADirectoryError",
         ErrorKind::Interrupted => "InterruptedError",
         ErrorKind::WouldBlock => "BlockingIOError",
+        ErrorKind::BrokenPipe => "BrokenPipeError",
+        ErrorKind::ConnectionReset => "ConnectionResetError",
+        ErrorKind::ConnectionAborted => "ConnectionAbortedError",
+        ErrorKind::ConnectionRefused => "ConnectionRefusedError",
+        ErrorKind::TimedOut => "TimeoutError",
+        _ => return None,
+    })
+}
+
+/// std 가 종류를 주지 않는데 Python 이 이름을 두는 errno. ESRCH·ECHILD 는 Unix 공통 번호, ESHUTDOWN·EALREADY·EINPROGRESS 는
+/// Linux 번호다(다른 Unix 는 번호가 달라 `OSError`).
+fn unix_errno_name(numbering: ErrorNumbering, raw: Option<i32>) -> &'static str {
+    match (raw, numbering) {
+        (Some(3), _) => "ProcessLookupError",
+        (Some(10), _) => "ChildProcessError",
+        (Some(108), ErrorNumbering::Linux) => "BrokenPipeError",
+        (Some(114 | 115), ErrorNumbering::Linux) => "BlockingIOError",
+        _ => "OSError",
+    }
+}
+
+/// Python 3.12(Windows)의 `OSError(None, 글, None, Win32 번호)` 이름.
+fn win32_error_name(code: i32) -> &'static str {
+    match code {
+        2 | 3 | 15 | 18 | 53 | 67 | 161 | 206 => "FileNotFoundError",
+        5 | 16 | 19..=36 | 65 | 82 | 83 | 108 | 132 | 158 | 167 | 10013 => "PermissionError",
+        80 | 183 => "FileExistsError",
+        89 | 164 | 215 | 10035..=10037 => "BlockingIOError",
+        109 | 232 | 10058 => "BrokenPipeError",
+        128 | 129 => "ChildProcessError",
+        267 => "NotADirectoryError",
+        10004 => "InterruptedError",
+        10053 => "ConnectionAbortedError",
+        10054 => "ConnectionResetError",
+        10060 => "TimeoutError",
+        10061 => "ConnectionRefusedError",
         _ => "OSError",
     }
 }
@@ -788,6 +858,38 @@ mod tests {
         );
         #[cfg(target_os = "linux")]
         assert_eq!(lock_failure_text(Os::Other, false, &error(37)), "[Errno 37] No locks available");
+    }
+
+    #[test]
+    fn windows_sharing_and_lock_violations_are_permission_errors() {
+        use std::io::ErrorKind;
+        use ErrorNumbering::{Linux, Windows};
+        // 기대 이름은 Python 3.12 실측(번호 전 범위는 conf_parity 의 os_error_* 자료가 본다).
+        assert_eq!(io_type_name_for(Windows, ErrorKind::Other, Some(32)), "PermissionError");
+        assert_eq!(io_type_name_for(Windows, ErrorKind::Other, Some(33)), "PermissionError");
+        assert_eq!(io_type_name_for(Windows, ErrorKind::PermissionDenied, Some(5)), "PermissionError");
+        assert_eq!(io_type_name_for(Windows, ErrorKind::NotFound, Some(2)), "FileNotFoundError");
+        assert_eq!(io_type_name_for(Linux, ErrorKind::BrokenPipe, Some(32)), "BrokenPipeError");
+    }
+
+    #[test]
+    fn other_unix_errno_names_follow_error_kinds() {
+        use std::io::ErrorKind;
+        use ErrorNumbering::{Linux, OtherUnix};
+        // macOS 의 EAGAIN 35·ECONNRESET 54·ETIMEDOUT 60 은 std 가 종류를 준다. Python 3.12 는 각 하위 클래스다.
+        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::WouldBlock, Some(35)), "BlockingIOError");
+        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::ConnectionReset, Some(54)), "ConnectionResetError");
+        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::TimedOut, Some(60)), "TimeoutError");
+        // 종류가 없는 ESRCH·ECHILD 는 Unix 공통 번호다.
+        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::Other, Some(3)), "ProcessLookupError");
+        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::Other, Some(10)), "ChildProcessError");
+        // ESHUTDOWN 108·EALREADY 114·EINPROGRESS 115 는 Linux 번호라 다른 Unix 에서는 이름을 바꾸지 않는다.
+        for errno in [108, 114, 115] {
+            assert_eq!(io_type_name_for(OtherUnix, ErrorKind::Other, Some(errno)), "OSError", "{errno}");
+        }
+        assert_eq!(io_type_name_for(Linux, ErrorKind::Other, Some(108)), "BrokenPipeError");
+        assert_eq!(io_type_name_for(Linux, ErrorKind::Other, Some(114)), "BlockingIOError");
+        assert_eq!(io_type_name_for(Linux, ErrorKind::Other, Some(115)), "BlockingIOError");
     }
 
     #[test]

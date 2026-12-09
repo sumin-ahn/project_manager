@@ -9,6 +9,7 @@ use pm_core::conf_schema::{
     adopter_pointer_lines, blocking_legacy, is_legacy_key, legacy_error_message, legacy_keys, legacy_replacement,
     migration_lines, parse, ADOPTER_OWNED_POINTERS, LEGACY_KEY_MAP, LEGACY_SUFFIX_PREFIX, NON_BLOCKING_LEGACY_KEYS,
 };
+use pm_infra::fs::{io_type_name_for, ErrorNumbering};
 use pm_infra::paths::{display, home_at};
 use pm_infra::stores::{areas_rows, load_strict, local_config};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
@@ -32,6 +33,7 @@ fn unhex(s: &str) -> String {
 enum J {
     Null,
     Bool(bool),
+    Int(i32),
     Str(String),
     List(Vec<J>),
     Obj(Vec<(&'static str, J)>),
@@ -42,6 +44,7 @@ impl J {
         match self {
             J::Null => "null".into(),
             J::Bool(b) => (if *b { "true" } else { "false" }).into(),
+            J::Int(n) => n.to_string(),
             J::Str(s) => dumps_str(s),
             J::List(items) => format!("[{}]", items.iter().map(J::dump).collect::<Vec<_>>().join(",")),
             J::Obj(items) => format!(
@@ -102,6 +105,48 @@ fn arg_legacy(arg: &JValue) -> Vec<(String, Option<String>)> {
             (arg_str(&arg_list(p)[0]).to_string(), new)
         })
         .collect()
+}
+
+/// OS 오류 자료의 OS 몫. `windows` 는 Win32 번호를 어느 OS 에서나 번호로 맞대고, `linux` 는 실제 OS 오류 값
+/// (`from_raw_os_error`)을 만들어 std 가 준 종류까지 지나 맞댄다.
+#[derive(Clone, Copy)]
+enum ErrorRows {
+    Windows,
+    Linux,
+}
+
+fn arg_os(arg: &JValue) -> ErrorRows {
+    match arg_str(arg) {
+        "linux" => ErrorRows::Linux,
+        "windows" => ErrorRows::Windows,
+        other => panic!("모르는 OS: {other}"),
+    }
+}
+
+/// 이 OS 에서 확인하지 않는 묶음. `linux` 몫은 Linux 에서만 실제 오류 값으로 확인할 수 있다(다른 OS 에서는 같은 번호가
+/// 다른 오류다). 그 OS 에서는 이 묶음만 "모든 줄 대조" 에서 빼고 수를 밝힌다.
+const NOT_CHECKED_HERE: Option<&str> = if cfg!(target_os = "linux") { None } else { Some("linux") };
+
+fn not_checked_here(name: &str, a: &[JValue]) -> bool {
+    name.starts_with("os_error_") && Some(arg_str(&a[0])) == NOT_CHECKED_HERE
+}
+
+fn arg_int(arg: &JValue) -> i32 {
+    match arg {
+        JValue::Int(n) => i32::try_from(*n).expect("i32 범위 번호"),
+        other => panic!("정수 인자가 아니다: {other:?}"),
+    }
+}
+
+/// 번호의 예외 이름. Linux 몫은 Linux 에서 `io_type_name` 이 받는 것과 같은 실제 오류 값(종류, 번호)을 넣는다.
+fn os_error_name(rows: ErrorRows, number: i32) -> &'static str {
+    match rows {
+        ErrorRows::Windows => io_type_name_for(ErrorNumbering::Windows, std::io::ErrorKind::Other, Some(number)),
+        ErrorRows::Linux => {
+            let error = std::io::Error::from_raw_os_error(number);
+            io_type_name_for(ErrorNumbering::Linux, error.kind(), error.raw_os_error())
+        }
+    }
 }
 
 fn arg_strs(arg: &JValue) -> Vec<String> {
@@ -183,6 +228,18 @@ fn pure_rule(name: &str, a: &[JValue]) -> Option<J> {
             None => J::Null,
         },
         "areas_row_dict" => pairs(&areas_row_dict(&arg_strs(&a[0]), &arg_strs(&a[1]))),
+        name if not_checked_here(name, a) => return None,
+        "os_error_name" => s(os_error_name(arg_os(&a[0]), arg_int(&a[1]))),
+        "os_error_scan" => {
+            let os = arg_os(&a[0]);
+            J::List(
+                (arg_int(&a[1])..=arg_int(&a[2]))
+                    .map(|number| (number, os_error_name(os, number)))
+                    .filter(|(_, name)| *name != "OSError")
+                    .map(|(number, name)| J::List(vec![J::Int(number), s(name)]))
+                    .collect(),
+            )
+        }
         _ => return None,
     })
 }
@@ -245,6 +302,10 @@ fn constants_match_python() {
 fn pure_rules_match_python() {
     let (owned, failures) = check(pure_rule);
     assert!(!owned.is_empty());
+    // OS 오류 이름 자료는 두 OS 몫이 다 있어야 한다(어느 OS 에서 돌든 두 표를 모두 본다).
+    let scanned: Vec<String> =
+        rows().iter().filter(|row| row.1 == "os_error_scan").map(|row| arg_str(&row.2[0]).to_string()).collect();
+    assert_eq!(scanned, ["linux", "windows"], "os_error_scan 줄");
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -265,6 +326,16 @@ fn every_fixture_row_is_checked() {
         })
         .collect();
     owned.extend(rows().iter().filter(|(_, name, _, _)| FILE_RULES.contains(name)).map(|row| row.0));
+    let skipped: Vec<usize> =
+        rows().iter().filter(|(_, name, args, _)| not_checked_here(name, args)).map(|row| row.0).collect();
+    match NOT_CHECKED_HERE {
+        None => assert!(skipped.is_empty()),
+        Some(group) => {
+            assert!(!skipped.is_empty(), "이 OS 에서 확인하지 않는 묶음 {group} 이 자료에 없다");
+            println!("이 OS 에서 확인하지 않는 묶음 {group}: {}줄", skipped.len());
+            owned.extend(&skipped);
+        }
+    }
     owned.sort();
     let before = owned.len();
     owned.dedup();

@@ -951,7 +951,7 @@ mod tests {
             let spawn = GitError::Spawn { program: PathBuf::from("/x/git"), error: std::io::Error::from_raw_os_error(13) };
             assert_eq!(spawn.to_string(), "[Errno 13] Permission denied: '/x/git'");
             let io = GitError::Io(std::io::Error::from_raw_os_error(32));
-            assert_eq!((io.type_name(), io.to_string().as_str()), ("OSError", "[Errno 32] Broken pipe"));
+            assert_eq!((io.type_name(), io.to_string().as_str()), ("BrokenPipeError", "[Errno 32] Broken pipe"));
         }
         let engine = EngineError::from(GitError::Missing);
         assert_eq!(engine.lines(), ["[엔진 오류] FileNotFoundError: [Errno 2] No such file or directory: 'git'"]);
