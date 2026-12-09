@@ -84,6 +84,41 @@ pub struct SlotRow {
     pub stashes: i64,
     pub dirty: bool,
     pub remote: Option<SlotRemote>,
+    /// 슬롯에 따로 정한 검증 값 원문 — 없으면 None(저장소 값을 물려받는다).
+    pub verify: Option<String>,
+    pub verify_effective: VerifyEffective,
+}
+
+/// 슬롯 검증 값의 출처 — 엔진 `verify_rules` 의 층 이름 그대로다. 표에 없는 이름이 오면 문서 읽기가 실패한다.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifySource {
+    Slot,
+    Repo,
+}
+
+/// 슬롯에 적용되는 검증 값과 출처 — 값이 없으면 둘 다 None.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct VerifyEffective {
+    pub value: Option<String>,
+    pub source: Option<VerifySource>,
+}
+
+/// 슬롯 없는 보존 브랜치 (`api.ts` 의 `PreservedBranchRow`) — 슬롯 제거 때 삭제 판정이 남긴 브랜치.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PreservedBranchRow {
+    pub repo: String,
+    pub name: String,
+    /// 보존 직전 이 브랜치를 쓰던 슬롯.
+    pub slot: String,
+    /// 보존 시각 (UTC ISO).
+    pub preserved_at: String,
+    /// 삭제 판정 사유 코드 (엔진 `BRANCH_REASON_*` 값 그대로).
+    pub reason: String,
+    /// 부모 브랜치 이름 — 부모 기록이 없으면 None.
+    pub parent: Option<String>,
+    /// 부모에 합쳐지지 않은 커밋 수 — 부모 기록이 없거나 부모 브랜치가 지워졌으면 None.
+    pub unmerged: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -118,10 +153,18 @@ pub struct BoardSection {
     pub live_test: Option<Map<String, Value>>,
 }
 
-/// 등록 repo 한 행 (`api.ts` 의 `RepoRow`) — 화면은 이름만 쓴다(대여할 repo 고르기).
+/// 등록 repo 한 행 (`api.ts` 의 `RepoRow`) — 대여할 repo 고르기와 구성 탭 repo 표. 화면이 쓰지 않는 칸(prefix,
+/// area_owner)은 읽지 않는다. 빈 칸은 엔진이 null 로 싣는다.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct RepoRow {
     pub repo: String,
+    /// 등록된 원격 주소.
+    pub git: Option<String>,
+    pub base: Option<String>,
+    /// 보호 브랜치 칸 원문 — 비어 있으면 엔진 기본값(main, master, develop)을 쓴다.
+    pub protected: Option<String>,
+    /// 검증 값 원문(`none`·`command: …`) — 정하지 않았으면 None.
+    pub verify: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -130,8 +173,11 @@ pub struct StatusDocument {
     pub engine_rev: String,
     pub pm_home: String,
     pub slots: Vec<SlotRow>,
+    pub preserved_branches: Vec<PreservedBranchRow>,
     pub tasks: Vec<TaskRow>,
     pub repos: Vec<RepoRow>,
+    /// 설치된 하네스 이름.
+    pub harnesses: Vec<String>,
     pub board: Option<BoardSection>,
 }
 
@@ -166,7 +212,7 @@ pub enum Call {
     ListProjects,
     Status { path: String, with_board: bool, with_adapters: bool, with_remote: bool },
     LatestTags,
-    /// 그 사본의 `pm-config <argv…>` 한 번 (현황 탭 행 동작).
+    /// 그 사본의 `pm-config <argv…>` 한 번 (현황 탭 행 동작, 구성 탭).
     Run { path: String, argv: Vec<String> },
 }
 

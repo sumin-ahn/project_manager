@@ -1,5 +1,5 @@
 {
-  "note": "UI-2 범위: 현황 탭 행 동작, todo, 명령 산출 칸, 확인 대화. 시험 홈 A 에 실제로 쓴다(compare.py 가 뽑기마다 홈을 처음 상태로 되돌린다).",
+  "note": "UI-2 범위: 현황 탭 행 동작, todo, 명령 산출 칸, 확인 대화. 시험 홈 A 에 실제로 쓴다(compare.py 가 뽑기마다 홈을 처음 상태로 되돌린다). t1 에 입력 값·산출 칸·열린 대화를 둔 채 t2 탭으로 갔다 오면 두 화면 모두 t1 탭을 새로 그린다.",
   "wait_for": "[data-testid=\"board-counts\"]",
   "settle_ms": 500,
   "calls_out_of_scope": ["conf_keys", "conf_values", "delegate_models"],
@@ -17,6 +17,10 @@
     {"click": "confirm-approve"},
     {"select": "t1 에 대여할 repo", "value": "code"},
     {"click": "task-alloc-t1"},
+    {"click": "prefix-t1"},
+    {"type": "t1 todo", "text": "남길 글"},
+    {"click": "task-tab-t2"},
+    {"click": "task-tab-t1"},
     {"click": "task-tab-shared"},
     {"click": "release-work/code_2"},
     {"click": "refresh-work/code_3"},

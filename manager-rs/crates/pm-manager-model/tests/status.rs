@@ -106,6 +106,7 @@ fn row(patch: impl FnOnce(&mut SlotRow)) -> SlotRow {
         session: Some("main".to_string()), alive: true, role: "work".to_string(), task: Some("main".to_string()),
         branch: Some("task/x".to_string()), head: Some("0af3782a1111111111111111111111111111111".to_string()),
         parent: None, children: Vec::new(), stashes: 0, dirty: false, remote: None,
+        verify: None, verify_effective: VerifyEffective { value: None, source: None },
     };
     patch(&mut row);
     row
