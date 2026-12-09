@@ -1,0 +1,163 @@
+//! 파이썬 `repr()`·`str()` 표기 — 오류 문구와 목록 출력이 파이썬 값 표기를 그대로 싣는다.
+
+use crate::pyyaml::{py_float_repr, Value};
+
+/// `str.isprintable()` 근사 — 유니코드 데이터베이스 없이 Cc·Zs·Zl·Zp·흔한 Cf·사용자 영역·비문자를 거른다.
+/// 미할당 코드 포인트(Cn)는 구별하지 못한다(알려진 근사).
+pub fn py_isprintable(c: char) -> bool {
+    let u = c as u32;
+    if c == ' ' {
+        return true;
+    }
+    if u < 0x20 || (0x7f..=0xa0).contains(&u) {
+        return false;
+    }
+    !matches!(
+        u,
+        0xad | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x1680 | 0x180e | 0x2000..=0x200f
+            | 0x2028..=0x202f | 0x205f..=0x2064 | 0x2066..=0x206f | 0x3000 | 0xd800..=0xf8ff
+            | 0xfeff | 0xfff9..=0xfffb | 0xfffe | 0xffff | 0xf0000..=0x10ffff
+    )
+}
+
+/// `repr(str)`.
+pub fn py_repr_str(s: &str) -> String {
+    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            c if c == quote || c == '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x7f => out.push(c),
+            c if py_isprintable(c) => out.push(c),
+            c if (c as u32) <= 0xff => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) <= 0xffff => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// `repr(list_of_str)` — `['a', 'b']`.
+pub fn py_repr_str_list<S: AsRef<str>>(items: &[S]) -> String {
+    let inner: Vec<String> = items.iter().map(|s| py_repr_str(s.as_ref())).collect();
+    format!("[{}]", inner.join(", "))
+}
+
+/// `repr(value)` — YAML 로 읽은 값.
+pub fn py_repr(v: &Value) -> String {
+    match v {
+        Value::Str(s) => py_repr_str(s),
+        Value::Seq(items) => format!("[{}]", items.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
+        Value::Map(entries) => format!(
+            "{{{}}}",
+            entries
+                .iter()
+                .map(|(k, x)| format!("{}: {}", py_repr(k), py_repr(x)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Date { year, month, day } => format!("datetime.date({year}, {month}, {day})"),
+        other => py_str(other),
+    }
+}
+
+/// `str(value)`.
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(b) => (if *b { "True" } else { "False" }).into(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) if f.is_nan() => "nan".into(),
+        Value::Float(f) if f.is_infinite() => (if *f > 0.0 { "inf" } else { "-inf" }).into(),
+        Value::Float(f) => py_float_repr(*f),
+        Value::Str(s) => s.clone(),
+        Value::Date { year, month, day } => format!("{year:04}-{month:02}-{day:02}"),
+        Value::DateTime(dt) => {
+            let mut s = format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+            );
+            if dt.microsecond != 0 {
+                s.push_str(&format!(".{:06}", dt.microsecond));
+            }
+            if let Some(off) = dt.tz_offset_minutes {
+                let a = off.unsigned_abs();
+                s.push_str(&format!("{}{:02}:{:02}", if off < 0 { '-' } else { '+' }, a / 60, a % 60));
+            }
+            s
+        }
+        Value::Seq(_) | Value::Map(_) => py_repr(v),
+    }
+}
+
+/// 파이썬 `str.isspace()` 글자 — `rstrip()`·`strip()` 이 떼는 집합.
+pub fn py_isspace(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x09..=0x0d | 0x1c..=0x20 | 0x85 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f
+            | 0x205f | 0x3000
+    )
+}
+
+pub fn py_rstrip(s: &str) -> &str {
+    s.trim_end_matches(py_isspace)
+}
+
+pub fn py_strip(s: &str) -> &str {
+    s.trim_matches(py_isspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repr_matches_python() {
+        assert_eq!(py_repr_str("a"), "'a'");
+        assert_eq!(py_repr_str("it's"), "\"it's\"");
+        assert_eq!(py_repr_str("a'b\"c"), "'a\\'b\"c'");
+        assert_eq!(py_repr_str("가\n\t\u{7f}\u{a0}"), "'가\\n\\t\\x7f\\xa0'");
+        assert_eq!(py_repr_str_list(&["b", "c"]), "['b', 'c']");
+        assert_eq!(py_repr_str_list::<&str>(&[]), "[]");
+    }
+}
+
+/// 파이썬 `str.splitlines(keepends)` — `\n`·`\r`·`\r\n`·`\v`·`\f`·`\x1c`~`\x1e`·NEL·LS·PS 에서 자른다.
+pub fn py_splitlines(text: &str, keepends: bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes: Vec<(usize, char)> = text.char_indices().collect();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let (pos, c) = bytes[i];
+        let is_break = matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        if is_break {
+            let mut end = pos + c.len_utf8();
+            if c == '\r' && bytes.get(i + 1).is_some_and(|(_, n)| *n == '\n') {
+                end += 1;
+                i += 1;
+            }
+            out.push(if keepends { &text[start..end] } else { &text[start..pos] });
+            start = end;
+        }
+        i += 1;
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// 파이썬 `str.lstrip()`.
+pub fn py_lstrip(s: &str) -> &str {
+    s.trim_start_matches(py_isspace)
+}

@@ -1,0 +1,145 @@
+//! 설정·등록부·대여 기록·라운드 읽기 (Python `infra/conf_store.py`·`areas_store.py`·`lease_store.py`·
+//! `round_store.py`·`app/round_form.load_rounds` 일부).
+
+use crate::fs::{read_text, read_text_keep_newlines, ReadError};
+use crate::git::{which, GitRunner};
+use crate::paths::{areas_file, leases_file, Home};
+use pm_core::areas_rules::parse_areas_text;
+use pm_core::conf_schema;
+use pm_pycompat::pyjson::{loads, JValue};
+use pm_pycompat::pyfmt::py_strip;
+use pm_core::round_form::text_is_pending;
+use pm_core::round_rules::{parse_round_filename, safe_ticket_id, Round, RoundsError};
+use pm_core::ticket_access::AreaRow;
+use std::path::Path;
+use std::time::Duration;
+
+/// 파이썬에서 잡지 않는 예외 — 원본은 traceback 과 rc 1 로 끝난다.
+#[derive(Debug)]
+pub struct Uncaught(pub String);
+
+impl From<ReadError> for Uncaught {
+    fn from(e: ReadError) -> Self {
+        Uncaught(format!("{}: {e}", e.type_name()))
+    }
+}
+
+/// `conf_store.local_config(home)` — 없으면 빈 값, 못 읽거나 구표기 키가 있으면 실패.
+pub fn local_config(home: &Home) -> Result<Vec<(String, String)>, Uncaught> {
+    if !home.local_conf.exists() {
+        return Ok(Vec::new());
+    }
+    let values = conf_schema::parse(&read_text(&home.local_conf)?);
+    let blocking = conf_schema::blocking_legacy_keys(&values);
+    if !blocking.is_empty() {
+        return Err(Uncaught(format!(
+            "LegacyConfKeyError: local.conf 에 구표기 키가 남아 있습니다 ({}) — {}",
+            crate::paths::display(&home.local_conf),
+            blocking.join(", ")
+        )));
+    }
+    Ok(values)
+}
+
+/// `areas_store._parse_areas(home)` 의 행 목록.
+pub fn areas_rows(home: &Home) -> Result<Vec<AreaRow>, Uncaught> {
+    let af = areas_file(home);
+    if !af.exists() {
+        return Ok(Vec::new());
+    }
+    Ok(parse_areas_text(&read_text(&af)?).1)
+}
+
+/// `lease_store.leased_sessions` — 읽기·형식 실패는 빈 목록.
+fn leased_sessions(path: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let Ok(text) = String::from_utf8(bytes) else { return Vec::new() };
+    let Ok(JValue::Obj(data)) = loads(&text) else { return Vec::new() };
+    let rows: &[JValue] = match data.iter().find(|(k, _)| k == "leases").map(|(_, v)| v) {
+        None => &[],
+        Some(JValue::Arr(rows)) => rows,
+        Some(_) => return Vec::new(),
+    };
+    rows.iter()
+        .filter(|row| row.get("state") == Some(&JValue::Str("leased".into())))
+        .filter_map(|row| match row.get("session") {
+            Some(JValue::Str(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `lease_store.session_name(home)` — env > 대여 기록 단일 행 > None.
+pub fn session_name(home: &Home) -> Option<String> {
+    for key in ["PM_SESSION_NAME", "CLAUDE_SESSION_NAME"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    let leased = leased_sessions(&leases_file(home));
+    if leased.len() == 1 {
+        return leased.into_iter().next();
+    }
+    None
+}
+
+/// `lease_store.user_name(home)` — local.conf `identity.user` > `git config user.email` > None.
+pub fn user_name(home: &Home, runner: &dyn GitRunner) -> Result<Option<String>, Uncaught> {
+    let conf = local_config(home)?;
+    if let Some(user) = conf_schema::get(&conf, "identity.user").filter(|u| !u.is_empty()) {
+        return Ok(Some(user.to_string()));
+    }
+    if which("git").is_none() {
+        return Ok(None);
+    }
+    match runner.run(&home.root, &["config", "user.email"], Duration::from_secs(5)) {
+        Ok(o) if o.code == 0 => Ok(Some(py_strip(&o.stdout).to_string()).filter(|s| !s.is_empty())),
+        _ => Ok(None),
+    }
+}
+
+/// 라운드 읽기 실패 — 규약 위반(RoundsError: 조회는 계속)과 그 밖(잡지 않는 예외).
+pub enum RoundsLoadError {
+    Rounds(RoundsError),
+    Uncaught(Uncaught),
+}
+
+/// `round_form.load_rounds(tickets_dir, ticket_id)`.
+pub fn load_rounds(tickets_dir: &Path, ticket_id: &str) -> Result<Vec<Round>, RoundsLoadError> {
+    let id = safe_ticket_id(ticket_id).map_err(RoundsLoadError::Rounds)?;
+    let directory = tickets_dir.join("rounds").join(id);
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(&directory)
+        .map_err(|e| RoundsLoadError::Uncaught(Uncaught(format!("OSError: {e}"))))?;
+    let mut names: Vec<(String, std::path::PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    names.sort();
+    let mut found = Vec::new();
+    for (name, path) in names {
+        if name.starts_with('.') {
+            continue;
+        }
+        let parsed = if path.is_file() { parse_round_filename(&name) } else { None };
+        let Some((ordinal, role)) = parsed else {
+            return Err(RoundsLoadError::Rounds(RoundsError(format!(
+                "라운드 디렉터리에 이름 문법을 벗어난 항목: {} (라운드 파일은 `NN-<role>.md` 뿐이다)",
+                crate::paths::display(&path)
+            ))));
+        };
+        found.push((ordinal, role, name, path));
+    }
+    found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut rounds = Vec::new();
+    for (ordinal, role, file_name, path) in found {
+        let text = read_text_keep_newlines(&path).map_err(|e| RoundsLoadError::Uncaught(e.into()))?;
+        let pending = text_is_pending(&role, &text);
+        rounds.push(Round { ordinal, role, file_name, text, pending });
+    }
+    Ok(rounds)
+}

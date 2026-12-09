@@ -1,0 +1,51 @@
+# 두 판 대조 장치 (전환 기간 전용)
+
+Python 판(`board.py`)과 Rust 판(`pm board`)을 같은 홈에서 실행해 종료 코드, 표준 출력, 표준 오류와
+머리말 왕복 결과를 비교한다. 교체 단계에서 Python 판과 함께 지운다.
+
+## 실행
+
+```bash
+python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
+```
+
+- Windows: `py -3.12 tools\twoway\twoway.py …`
+- 첫 단계로 저장소 뿌리에서 `cargo build --release --locked --bins --examples` 를 돌린다.
+- `--work` 를 주지 않으면 임시 폴더를 쓰고, 종료 코드 0 이면 지우고 1 이면 남긴 뒤 경로를 표준 오류에 적는다.
+- `--real-home` 은 PM 홈의 `.project_manager` 사본으로 대조를 한 번 더 돈다(PM 로컬 전용, 저장소·CI 에서는 쓰지 않는다).
+
+## 구성
+
+| 파일 | 내용 |
+|---|---|
+| `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
+| `rules.py` | 알려진 차이 규칙 3개(줄 끝, YAML 오류 문구, 엔진 오류 줄). 규칙은 이 파일에만 둔다 |
+| `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개) |
+| `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
+| `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
+| `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
+
+## 홈
+
+| 이름 | 만드는 법 |
+|---|---|
+| A | `pm_import.py --new --harness all` 뒤 Python 판 명령으로 코드 저장소 등록, 슬롯, task, 티켓 6개와 상태(open 2, claimed 2, blocked 1, discarded 1) |
+| B | `pm_import.py --new --harness codex --board-submodule` 로 보드 git 을 분리한 홈. 초안 본문을 채우고 묶음 기록을 만든 뒤 promote, 상태는 A 와 같다 |
+| S | B 의 대조 뒤 B 위에 끝난 티켓·다른 사용자 claim(보드 git 커밋, 원격보다 1 앞섬)과 커밋하지 않는 손상 파일 5개, 이름 규칙을 어긴 라운드 파일 1개를 덧씌운 홈 |
+| real | `--real-home` 을 줄 때만. 보드 git 의 원격은 작업 폴더 안 bare 로 바꾼다 |
+
+A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.toml`, `crates/`, `tools/twoway/`,
+`.github/workflows/rust.yml`)와 `.rs` 파일이 없는지 확인한다(출하 확인).
+
+## 판정
+
+- 사례마다 종료 코드는 언제나 같아야 한다. 표준 출력은 규칙 1 만, 표준 오류는 규칙 1~3 을 적용한 뒤 같아야 한다.
+- 머리말 왕복은 홈마다 1건으로 세고, 두 판의 결과 트리가 바이트로 같아야 한다.
+- 보고는 `<작업 폴더>/report/`(`results.json` 과 다른 사례의 출력 4종). 표준 출력 마지막 줄은
+  `대조 결과: 홈 <N>, 사례 <N>, 같음 <N>, 알려진 차이 <N>, 설명 안 된 차이 <N>` 이다.
+- 종료 코드 0 은 명령 사례 1개 이상, 설명 안 된 차이 0, 출하 확인 통과일 때뿐이다.
+- 장치가 띄우는 프로세스는 작업 폴더 안 git 설정(`GIT_CONFIG_GLOBAL`)과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로
+  돈다. 설치가 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(바로 rc 91,
+  Windows 는 `.cmd`)가 받고, 모델 한도 조회는 `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site` 가 고정 값으로 바꾸며,
+  opencode 전역 설정은 작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 본다(물려받은 `OPENCODE_CONFIG_DIR` 은 지운다).
+  원본 PM 홈에는 쓰지 않고 실제 하네스와 네트워크를 쓰지 않는다.

@@ -1,0 +1,14 @@
+[package]
+name = "pm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pm"
+path = "src/main.rs"
+
+[dependencies]
+pm-pycompat.workspace = true
+pm-core.workspace = true
+pm-infra.workspace = true

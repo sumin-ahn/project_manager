@@ -26,3 +26,6 @@ manager/ui/dist/
 /build/
 manager/_build_info.py
 *.tsbuildinfo
+
+# Rust 작업공간 빌드 산출물 (v2.0.0 전환).
+/target/
