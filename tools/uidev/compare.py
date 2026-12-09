@@ -14,7 +14,7 @@
 
 마지막 줄은 `구조 비교 결과: 같음` 또는 `구조 비교 결과: 다름` 이다. 종료 코드 0 은 모든 각본·단계·호출이 같을
 때뿐이다. 0 이고 --work 가 없으면 작업 폴더를 지우고, 그 밖에는 남긴다(다름이면 경로를 표준 오류에 적는다).
-창을 띄우지 않고(headless) 작업 폴더 안의 임시 프로필·npm 캐시·등록부만 쓴다.
+창을 띄우지 않고(headless) 작업 폴더 안의 임시 프로필·npm 설정 파일·npm 캐시·등록부만 쓴다.
 """
 import argparse
 import json
@@ -33,8 +33,11 @@ NODE_SOURCES = UIDEV / "node"
 NODE_FILES = ("package.json", "package-lock.json", "dump.mjs")
 DEFAULT_CHROME = "/usr/bin/google-chrome"
 NPM_FLAGS = ("--no-audit", "--no-fund", "--no-update-notifier")
-# 하위 프로세스에 물려주지 않는 인코딩 환경 변수.
-ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
+# 하위 프로세스(npm, node, Chrome, serve.py)에 물려주지 않는 환경 변수: 인코딩, Node 실행 설정, 빌드 방식(Vite 의
+# NODE_ENV), puppeteer 설정, CSS 대상 브라우저, npm 설정(이름의 대소문자를 가리지 않는다).
+DROPPED_NAMES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO", "NODE_OPTIONS", "NODE_ENV")
+DROPPED_PREFIXES = ("PUPPETEER_", "BROWSERSLIST")
+NPM_CONFIG_PREFIX = "npm_config_"
 # 시각 글(브라우저 로케일 두 꼴)은 실행마다 달라 가린다.
 CLOCK = re.compile(r"\d{1,2}시 \d{1,2}분 \d{1,2}초|\d{1,2}:\d{2}:\d{2}")
 CLOCK_MASK = "<시각>"
@@ -56,10 +59,19 @@ def log(message: str) -> None:
 
 
 def child_environment(work: Path) -> dict[str, str]:
-    """두 판 대조 장치의 격리 환경(작업 폴더 안 git 설정·XDG_CONFIG_HOME·가짜 하네스)에서 인코딩 변수를 뺀 것."""
-    environment = twoway.isolated_environment(work)
-    for name in ENCODING_VARIABLES:
-        environment.pop(name, None)
+    """두 판 대조 장치의 격리 환경(작업 폴더 안 git 설정·XDG_CONFIG_HOME·가짜 하네스)에서 PC 마다 다른 변수를 빼고
+    npm 설정을 작업 폴더 안으로 정한 것. npm 은 사용자·전역 설정 파일 대신 작업 폴더의 빈 파일을 읽고, 새 판 조회를
+    하지 않으며, 캐시를 작업 폴더에 둔다. 모든 하위 프로세스가 이 한 벌을 쓴다."""
+    environment = {name: value for name, value in ui.without_variables(
+                       twoway.isolated_environment(work), DROPPED_NAMES, DROPPED_PREFIXES).items()
+                   if not name.lower().startswith(NPM_CONFIG_PREFIX)}
+    npm_folder = work / "npm"
+    npm_folder.mkdir()
+    user_config, global_config = npm_folder / "user-npmrc", npm_folder / "global-npmrc"
+    user_config.write_text("", encoding="utf-8")
+    global_config.write_text("", encoding="utf-8")
+    environment.update(npm_config_userconfig=str(user_config), npm_config_globalconfig=str(global_config),
+                       npm_config_cache=str(npm_folder / "cache"), npm_config_update_notifier="false")
     return environment
 
 
@@ -96,9 +108,8 @@ def build_react(work: Path, environment: dict[str, str]) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / relative, target)
     ui_root = root / "manager" / "ui"
-    npm_environment = dict(environment, npm_config_cache=str(work / "npm-cache"))
-    timed("React npm ci", ["npm", "ci", *NPM_FLAGS], ui_root, npm_environment)
-    timed("React npm run build", ["npm", "run", "build"], ui_root, npm_environment)
+    timed("React npm ci", ["npm", "ci", *NPM_FLAGS], ui_root, environment)
+    timed("React npm run build", ["npm", "run", "build"], ui_root, environment)
     return ui_root / "dist"
 
 
@@ -107,8 +118,7 @@ def install_dump(work: Path, environment: dict[str, str]) -> Path:
     node.mkdir()
     for name in NODE_FILES:
         shutil.copyfile(NODE_SOURCES / name, node / name)
-    timed("구조 뽑기 npm ci", ["npm", "ci", *NPM_FLAGS], node,
-          dict(environment, npm_config_cache=str(work / "npm-cache")))
+    timed("구조 뽑기 npm ci", ["npm", "ci", *NPM_FLAGS], node, environment)
     return node
 
 
@@ -154,7 +164,22 @@ def distinct_calls(document: dict, skipped: set) -> list:
                    for call in document["calls"] if call["name"] not in skipped})
 
 
+def require_material(document: dict, screen: str, scenario: dict, skipped: set) -> None:
+    """비교할 것이 없으면(단계 수가 각본과 다름, 요소 0개인 단계, 범위 안 호출 0개) 같음으로 넘어가지 않고 끝낸다."""
+    expected_stages = 1 + len(scenario["clicks"])
+    if len(document["stages"]) != expected_stages:
+        raise RuntimeError(f"{screen} 단계 수가 각본과 다르다: 기대 {expected_stages}, 받은 {len(document['stages'])}")
+    for stage in document["stages"]:
+        if not stage["elements"]:
+            raise RuntimeError(f"{screen} [{stage['name']}] 단계에 비교할 요소가 없다")
+    if not distinct_calls(document, skipped):
+        raise RuntimeError(f"{screen} 화면이 보낸 범위 안 /api 호출이 없다")
+
+
 def compare(react: dict, rust: dict, scenario: dict) -> bool:
+    skipped = set(scenario["calls_out_of_scope"])
+    for screen, document in zip(SCREENS, (react, rust)):
+        require_material(document, screen, scenario, skipped)
     same = True
     for base, other in zip(react["stages"], rust["stages"], strict=True):
         left, right = normalized(base["elements"]), normalized(other["elements"])
@@ -175,7 +200,6 @@ def compare(react: dict, rust: dict, scenario: dict) -> bool:
             same = False
             log(f"  React 탭: {base['tabs']}")
             log(f"  Rust 탭: {other['tabs']}")
-    skipped = set(scenario["calls_out_of_scope"])
     react_calls, rust_calls = distinct_calls(react, skipped), distinct_calls(rust, skipped)
     log(f"서로 다른 호출 React {len(react_calls)}가지, Rust {len(rust_calls)}가지 "
         f"(전체 React {len(react['calls'])}건, Rust {len(rust['calls'])}건)")
@@ -202,6 +226,9 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     use_utf8_console()
     arguments = parse_arguments(argv)
+    scenario_files = sorted(SCENARIOS.glob("*.json"))
+    if not scenario_files:
+        raise RuntimeError(f"비교 각본이 없다: {SCENARIOS}/*.json")
     ui.build()
     keep_work = arguments.work is not None
     if keep_work:
@@ -215,7 +242,7 @@ def main(argv: list[str]) -> int:
     dists = {"react": build_react(work, environment), "rust": ui.DIST}
     node = install_dump(work, environment)
     same = True
-    for scenario_file in sorted(SCENARIOS.glob("*.json")):
+    for scenario_file in scenario_files:
         scenario = json.loads(scenario_file.read_text(encoding="utf-8"))
         log(f"각본 {scenario_file.name}")
         dumps = {screen: dump(scenario_file, screen, dists[screen], registry, node, arguments.chrome, work,

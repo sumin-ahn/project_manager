@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -35,10 +36,23 @@ ICON = REPO_ROOT / "manager" / "assets" / "icon.svg"
 DOWNLOAD_TIMEOUT_SECONDS = 120
 DOWNLOAD_CHUNK_BYTES = 1 << 20
 EXECUTABLE_MODE = 0o755
-# 하위 프로세스에 물려주지 않는 인코딩 환경 변수(PC 마다 달라 출력 해석이 바뀐다).
-ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
-# 브라우저 시험이 창을 띄우지 않도록 지우는 화면 환경 변수.
-DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
+# 하위 프로세스에 물려주지 않는 환경 변수. PC 마다 달라 결과를 바꾸는 것만 다룬다: 출력 해석(인코딩), cargo 의
+# 빌드 폴더·대상·플래그·컴파일러·프로필, wasm-bindgen 의 출력 설정, Tailwind 가 읽는 CSS 대상 브라우저(browserslist).
+# RUSTUP_*·CARGO_HOME·PATH·HOME 처럼 도구가 돌기 위해 필요한 것은 그대로 둔다.
+DROPPED_NAMES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER",
+                 "RUSTC_WORKSPACE_WRAPPER")
+DROPPED_PREFIXES = ("CARGO_TARGET_", "CARGO_BUILD_", "CARGO_PROFILE_", "WASM_BINDGEN_", "BROWSERSLIST")
+# 장치가 정하는 cargo 환경: 빌드 폴더(산출물을 읽는 자리와 같게)와 rustc 플래그 없음(빈 값은 RUSTFLAGS 와
+# cargo 설정 파일의 rustflags 보다 앞선다).
+BUILD_VARIABLES = {"CARGO_TARGET_DIR": str(TARGET), "CARGO_ENCODED_RUSTFLAGS": ""}
+# 브라우저 시험에서 더 지우는 변수: 창(화면), 실행기의 대화형 모드·서버 주소(WASM_BINDGEN_ 은 위에서 지운다),
+# GECKODRIVER 밖의 driver 선택(경로·원격 주소·인자). driver 는 GECKODRIVER, 없으면 PATH 의 geckodriver 다.
+DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY", "NO_HEADLESS")
+DRIVER_SUFFIXES = ("DRIVER", "DRIVER_REMOTE", "DRIVER_ARGS")
+KEPT_DRIVER = "GECKODRIVER"
+TEST_RUNNER_VARIABLE = "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"
+# 시험 실행기 요약 줄. 통과한 시험이 0개면 실패로 본다.
+TEST_RESULT = re.compile(r"test result: ok\. (\d+) passed")
 # 묶음이 아닌 내려받기(실행 파일 하나)의 꺼낼 파일 자리.
 WHOLE_FILE = ""
 
@@ -73,10 +87,16 @@ def log(message: str) -> None:
     print(f"[uidev] {message}", flush=True)
 
 
+def without_variables(environment: dict[str, str], names: tuple[str, ...],
+                      prefixes: tuple[str, ...] = ()) -> dict[str, str]:
+    """이름이 `names` 에 있거나 `prefixes` 로 시작하는 변수를 뺀 환경."""
+    return {name: value for name, value in environment.items()
+            if name not in names and not name.startswith(prefixes)}
+
+
 def child_environment() -> dict[str, str]:
-    environment = dict(os.environ)
-    for name in ENCODING_VARIABLES:
-        environment.pop(name, None)
+    environment = without_variables(dict(os.environ), DROPPED_NAMES, DROPPED_PREFIXES)
+    environment.update(BUILD_VARIABLES)
     return environment
 
 
@@ -168,15 +188,28 @@ def build() -> None:
     print(f"화면 산출물: {relative_to_repository(DIST)} (파일 {len(files)}개, {total} 바이트)", flush=True)
 
 
+def run_tests(argv: list, cwd: Path, environment: dict[str, str]) -> None:
+    """시험 명령을 돌려 출력을 그대로 보이고, 실패하거나 통과한 시험이 0개면 예외로 끝난다."""
+    started = time.monotonic()
+    completed = subprocess.run([str(part) for part in argv], cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+    sys.stdout.write(completed.stdout)
+    sys.stdout.flush()
+    completed.check_returncode()
+    passed = sum(int(count) for count in TEST_RESULT.findall(completed.stdout))
+    if passed == 0:
+        raise RuntimeError("브라우저 시험이 하나도 돌지 않았다(통과 0개)")
+    log(f"{Path(str(argv[0])).name} {argv[1]}: 통과 {passed}개, {time.monotonic() - started:.1f}초")
+
+
 def browser_test() -> None:
     """wasm 시험(tests/browser.rs)을 화면 없는 Firefox 에서 돌린다. driver 는 실행기가 GECKODRIVER 나 PATH 에서 찾는다."""
     paths = tools()
-    environment = child_environment()
-    for name in DISPLAY_VARIABLES:
-        environment.pop(name, None)
-    environment["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"] = str(paths["wasm-bindgen-test-runner"])
-    run(["cargo", "test", "--locked", "--target", WASM_TARGET, "-p", UI_PACKAGE, "--test", "browser"],
-        WORKSPACE, environment)
+    environment = {name: value for name, value in without_variables(child_environment(), DISPLAY_VARIABLES).items()
+                   if name == KEPT_DRIVER or not name.endswith(DRIVER_SUFFIXES)}
+    environment[TEST_RUNNER_VARIABLE] = str(paths["wasm-bindgen-test-runner"])
+    run_tests(["cargo", "test", "--locked", "--target", WASM_TARGET, "-p", UI_PACKAGE, "--test", "browser"],
+              WORKSPACE, environment)
 
 
 COMMANDS = {"build": build, "browser-test": browser_test}
