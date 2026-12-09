@@ -39,8 +39,9 @@ fn search_upward(cwd: &Path) -> Result<PathBuf, PmError> {
     )))
 }
 
-/// `path` 가 있고 `kind` 를 만족하는가. 없음(`NotFound`)·중간이 폴더 아님(`NotADirectory`)은 거짓, 그 밖의 오류는
-/// 엔진 오류다(Python 3.12 `Path.is_file`·`is_dir` 이 거짓으로 보는 범위).
+/// `path` 가 있고 `kind` 를 만족하는가. 없음(`NotFound`)·중간이 폴더 아님(`NotADirectory`)만 거짓이고 그 밖의 오류는
+/// 엔진 오류다. Python 3.12 `Path.is_file`·`is_dir` 보다 좁다: 그쪽은 `EBADF`·`ELOOP`(고리 심볼릭 링크)와 Windows
+/// 오류 21·123·1921 도 거짓으로 보지만, 여기서는 처리하지 못하는 실패를 없음으로 바꾸지 않는다.
 fn is_kind(path: &Path, kind: impl Fn(&std::fs::Metadata) -> bool) -> Result<bool, EngineError> {
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(kind(&metadata)),

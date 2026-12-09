@@ -5,6 +5,7 @@
 """
 import argparse
 import random
+import sys
 from pathlib import Path
 
 import yaml
@@ -76,4 +77,7 @@ def main():
     print("cases", len(out), "skipped(PyYAML 자기 왕복 불가)", skipped)
 
 if __name__ == "__main__":
+    # 표준 출력·표준 오류를 UTF-8 로 다시 세운다(PC 로케일과 물려받은 PYTHONIOENCODING 에 기대지 않는다).
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

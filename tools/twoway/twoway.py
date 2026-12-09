@@ -38,6 +38,9 @@ EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 RUST_PM = REPO_ROOT / "target" / "release" / f"pm{EXECUTABLE_SUFFIX}"
 RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtrip{EXECUTABLE_SUFFIX}"
 
+# 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
+INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
+
 # 저장소에서 Rust 쪽으로 치는 경로(출하 확인 대상).
 RUST_SIDE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/rust.yml")
 RUST_SIDE_DIRS = ("crates/", "tools/twoway/")
@@ -134,6 +137,8 @@ def isolated_environment(work: Path) -> dict[str, str]:
         key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key not in SESSION_VARIABLES
     }
     environment.pop("OPENCODE_CONFIG_DIR", None)
+    for name in INHERITED_STDIO_ENCODING_VARIABLES:
+        environment.pop(name, None)
     opencode_global_config = work / "xdg-config-home"
     opencode_global_config.mkdir()
     environment.update(
@@ -680,4 +685,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # 표준 출력·표준 오류를 UTF-8 로 다시 세운다(PC 로케일과 물려받은 PYTHONIOENCODING 에 기대지 않는다).
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))
