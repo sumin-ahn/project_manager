@@ -1,0 +1,32 @@
+# 관리자 앱 Rust 작업공간 (v2.0.0 전환). 엔진 작업공간(저장소 뿌리 Cargo.toml)과 따로 둔다.
+# crate 구성과 의존 방향: pm-manager-ui -> pm-manager-model. 엔진 crate 는 쓰지 않는다.
+[workspace]
+resolver = "2"
+members = ["crates/pm-manager-model", "crates/pm-manager-ui"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+pm-manager-model = { path = "crates/pm-manager-model" }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: 보드 counts 를 엔진 JSON 순서대로 잇는다.
+serde_json = { version = "1", features = ["preserve_order"] }
+dioxus = { version = "=0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks", "launch", "web"] }
+dioxus-ssr = "=0.7.10"
+futures = "0.3"
+# 화면 빌드 명령(tools/uidev/ui.py)이 받는 wasm-bindgen CLI 판과 같아야 한다.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-test = "0.3"
+js-sys = "0.3"
+web-sys = "0.3"
+gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

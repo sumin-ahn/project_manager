@@ -1,0 +1,97 @@
+//! 왼쪽 2단의 왼칸 (`ProjectList.tsx`) — 등록 프로젝트 전부(가벼운 절의 대상).
+//! 머리의 단추 셋(전체 보기·새 프로젝트·추가)과 행의 등록 해제 단추는 자리만 있고 동작은 뒤 화면 티켓이 붙인다.
+
+use crate::error_detail;
+use crate::icons::{Plus, X};
+use crate::status_dot::StatusDot;
+use dioxus::prelude::*;
+use pm_manager_model::{latest_tag_of, project_dot, update_available, BridgeError, Dot, Entry, Project, StatusRow,
+                       TagsResponse};
+use std::collections::HashMap;
+
+const HEAD_BUTTON: &str = "rounded border border-slate-200 px-1 text-[11px] hover:bg-slate-100";
+const ROW: &str = "flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-slate-50";
+
+#[component]
+pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: Option<TagsResponse>,
+                   selected: Option<String>, list_error: Option<BridgeError>,
+                   on_select: EventHandler<String>) -> Element {
+    rsx! {
+        aside { class: "flex w-72 shrink-0 flex-col border-r border-slate-200",
+            div { class: "flex items-center justify-between px-3 py-2 border-b border-slate-200",
+                span { class: "font-medium", "Projects" }
+                span { class: "flex items-center gap-1",
+                    button { r#type: "button", class: HEAD_BUTTON, "전체 보기" }
+                    button { r#type: "button", class: HEAD_BUTTON, "새 프로젝트" }
+                    button { r#type: "button", "aria-label": "프로젝트 추가", class: "rounded p-1 hover:bg-slate-100",
+                        Plus { size: 14 }
+                    }
+                }
+            }
+            if let Some(error) = list_error {
+                p { role: "alert", class: "px-3 py-2 text-red-600", "등록부를 읽지 못했다 — {error.message}" }
+            }
+            ul { class: "flex-1 overflow-y-auto",
+                for project in projects {
+                    ProjectRow {
+                        key: "{project.path}",
+                        entry: light.get(&project.path).cloned(),
+                        latest: latest_tag_of(tags.as_ref(), &project.path),
+                        selected: selected.as_deref() == Some(project.path.as_str()),
+                        project: project.clone(),
+                        on_select,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, selected: bool,
+              on_select: EventHandler<String>) -> Element {
+    let document = entry.as_ref().and_then(|last| last.status.as_ref());
+    let (dot, label) = match document {
+        Some(document) => {
+            let rows: Vec<&dyn StatusRow> = document.slots.iter().map(|row| row as &dyn StatusRow)
+                .chain(document.tasks.iter().map(|row| row as &dyn StatusRow))
+                .collect();
+            (project_dot(&rows), String::new())
+        }
+        None => (Dot::Gray, "현황 없음".to_string()),
+    };
+    let engine_rev = document.map(|document| document.engine_rev.clone());
+    let update = update_available(engine_rev.as_deref(), latest.as_deref());
+    let error = entry.as_ref().and_then(|last| last.error.clone());
+    let path = project.path.clone();
+    let row_class = if selected { format!("{ROW} bg-slate-100") } else { format!("{ROW} ") };
+    rsx! {
+        li {
+            div { "data-testid": "project-{project.name}", class: "{row_class}",
+                  onclick: move |_| on_select.call(path.clone()),
+                StatusDot { dot, label, testid: format!("dot-{}", project.name) }
+                div { class: "min-w-0 flex-1",
+                    div { class: "truncate", "{project.name}" }
+                    div { class: "truncate font-mono text-[11px] text-slate-500", "{project.path}" }
+                    div { class: "flex items-center gap-1",
+                        span { class: "font-mono text-[11px] text-slate-600",
+                            {engine_rev.unwrap_or_else(|| "알 수 없음".to_string())}
+                        }
+                        if update {
+                            span { class: "rounded bg-amber-100 px-1 text-[11px] text-amber-700", "갱신 있음 ↑" }
+                        }
+                        if let Some(error) = error {
+                            span { role: "alert", title: error_detail(&error),
+                                   class: "rounded bg-red-100 px-1 text-[11px] text-red-700", "먼저 갱신" }
+                        }
+                    }
+                }
+                button { r#type: "button", "aria-label": "{project.name} 등록 해제",
+                         class: "rounded p-1 text-slate-400 hover:bg-slate-100",
+                         onclick: move |event: MouseEvent| event.stop_propagation(),
+                    X { size: 12 }
+                }
+            }
+        }
+    }
+}

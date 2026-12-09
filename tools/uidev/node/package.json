@@ -1,0 +1,8 @@
+{
+  "name": "pm-uidev-dump",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "puppeteer-core": "26.0.0"
+  }
+}
