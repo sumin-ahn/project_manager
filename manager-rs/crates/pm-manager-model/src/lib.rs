@@ -1,0 +1,19 @@
+//! 관리자 화면의 자료형과 판정. 화면 프레임워크·파일·네트워크와 무관하다.
+//!
+//! - `api`: 뒤쪽 호출 이름·인자와 세 응답의 자료형 (`api.ts` 일부)
+//! - `entry`: 영역별 마지막 값 (`App.tsx` 의 `Entry`·`merged`)
+//! - `status`: 상태 점·판 비교·슬롯 요약 (`lib/status.ts`, `lib/status-dots.json`)
+//! - `slot_lines`: 슬롯 관계·원격 줄 (`SlotRemote.tsx`)
+//! - `records`: 현황 탭의 기록 줄·보드 줄·보유자 줄 (`StatusTab.tsx`, `StatusRowActions.tsx` 의 `holderLabel`)
+
+pub mod api;
+pub mod entry;
+pub mod records;
+pub mod slot_lines;
+pub mod status;
+
+pub use api::*;
+pub use entry::*;
+pub use records::*;
+pub use slot_lines::*;
+pub use status::*;

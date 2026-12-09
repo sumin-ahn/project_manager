@@ -1,0 +1,32 @@
+[package]
+name = "pm-manager-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# 관리자 화면 (Dioxus 웹 방식, wasm). 컴포넌트는 네이티브에서도 빌드되어 문자열 그리기 시험이 돈다.
+# 뒤쪽 호출·시계·시작은 wasm 에서만 빌드한다.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pm-manager-model = { workspace = true }
+dioxus = { workspace = true }
+futures = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde = { workspace = true }
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = ["Window", "Location", "UrlSearchParams"] }
+gloo-net = { workspace = true }
+gloo-timers = { workspace = true }
+console_error_panic_hook = { workspace = true }
+
+[dev-dependencies]
+dioxus-ssr = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "MouseEvent", "MouseEventInit", "EventTarget", "Window"] }

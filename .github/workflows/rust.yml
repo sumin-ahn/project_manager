@@ -1,4 +1,4 @@
-# Rust 판 빌드·시험과 두 판 대조 (v2.0.0 전환 기간). task/v2.0.0 에서만 돈다.
+# Rust 판 빌드·시험과 두 판 대조, 관리자 화면 빌드·시험 (v2.0.0 전환 기간). task/v2.0.0 에서만 돈다.
 name: rust
 on:
   push:
@@ -30,3 +30,15 @@ jobs:
         with:
           name: twoway-${{ matrix.os }}
           path: ${{ runner.temp }}/twoway/report
+  manager-ui:
+    name: manager-ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install
+      - run: cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked
+      - run: python tools/uidev/ui.py build
+      - run: python tools/uidev/ui.py browser-test

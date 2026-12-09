@@ -1,0 +1,10 @@
+[package]
+name = "pm-manager-model"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# 뒤쪽 호출 이름·인자·응답 자료형과 판정. 네이티브와 wasm 둘 다 빌드한다. 파일·네트워크·화면을 쓰지 않는다.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

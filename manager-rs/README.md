@@ -1,0 +1,62 @@
+# 관리자 앱 Rust 작업공간 (v2.0.0 전환)
+
+관리자 앱 화면을 Rust(Dioxus 0.7.10, 웹 방식, wasm)로 옮기는 Cargo 작업공간이다. 엔진 작업공간(저장소 뿌리
+`Cargo.toml`)과 따로 두어 엔진 시험(`cargo test --workspace`)이 화면 crate 를 빌드하지 않는다. 지금은 Linux x86_64
+에서만 화면 빌드와 브라우저 시험이 된다.
+
+## 구성
+
+| crate | 내용 | 빌드 대상 |
+|---|---|---|
+| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄 | 네이티브, wasm |
+| `crates/pm-manager-ui` | 화면 컴포넌트, 뒤쪽 호출, wasm 진입 | wasm (컴포넌트는 네이티브 시험에서도 빌드) |
+
+의존 방향은 `pm-manager-ui -> pm-manager-model` 이고 엔진 crate 는 쓰지 않는다. `Cargo.lock` 을 추적하고 모든 명령에
+`--locked` 를 준다. 상태 점 판정표(`manager/ui/src/lib/status-dots.json`), 시험 자료
+(`manager/ui/src/fixtures/status.sample.json`), Tailwind 설정(`manager/ui/tailwind.config.js`), 전역 CSS
+(`manager/ui/src/index.css`), 아이콘(`manager/assets/icon.svg`)은 TypeScript 화면의 파일을 읽기만 한다.
+
+## 개발 PC 에 필요한 것
+
+| 도구 | 쓰는 곳 | 얻는 법 |
+|---|---|---|
+| Rust 1.95.0 과 `wasm32-unknown-unknown` 대상 | 모든 명령 | 저장소 뿌리 `rust-toolchain.toml` 이 정한다. 처음이면 저장소 뿌리에서 `rustup toolchain install` 을 한 번 실행한다 |
+| Python 3.11 이상 | 화면 빌드, 브라우저 시험, 시험용 진입, 구조 비교 | 표준 라이브러리만 쓴다 |
+| Firefox, geckodriver | 브라우저 시험 | 시스템 꾸러미. geckodriver 는 `GECKODRIVER` 환경 변수나 PATH 에서 찾는다 |
+| Node 22, npm, Google Chrome | 구조 비교 | 시스템 꾸러미. Chrome 자리는 `--chrome` 으로 바꾼다(기본 `/usr/bin/google-chrome`) |
+
+화면 빌드 도구 셋(wasm-bindgen CLI, binaryen 의 wasm-opt, Tailwind 독립 실행 파일)은 화면 빌드·브라우저 시험 명령이
+처음 실행될 때 GitHub 릴리즈에서 받아 sha256 을 확인한 뒤 `manager-rs/target/uidev-tools/<도구>-<판>/` 에 둔다.
+판·주소·체크섬은 `tools/uidev/ui.py` 의 `TOOLS` 표 한 곳에만 있다. 체크섬이 다르거나 표에 없는 플랫폼이면 그 자리에서
+실패한다. wasm-bindgen CLI 판은 `Cargo.toml` 의 `wasm-bindgen` crate 판과 같아야 한다.
+
+## 명령 (저장소 뿌리에서)
+
+```bash
+cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked   # 판정 단위 시험, 문자열 그리기 시험
+python3 tools/uidev/ui.py build          # 화면 산출물 manager-rs/target/ui-dist/ (매번 지우고 다시 만든다)
+python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 탭 누름 시험 (tests/browser.rs)
+python3 tools/uidev/compare.py           # React 화면과의 구조 비교 (로컬 전용, 마지막 줄 "구조 비교 결과: 같음")
+```
+
+구조 비교는 화면 빌드를 먼저 하고, 임시 작업 폴더(`--work <없는 폴더>` 로 자리를 정하면 끝나도 남는다)에 시험 홈 둘과
+그 둘만 적힌 등록부를 만든 뒤, 같은 Python 뒤쪽에서 React 화면과 Rust 화면의 `data-testid` 요소, 탭 상태, `/api`
+호출을 각본(`tools/uidev/scenarios/*.json`)의 단계마다 비교한다. 창을 띄우지 않고 작업 폴더 안의 임시 프로필과 npm
+캐시만 쓴다.
+
+## 시험용 진입
+
+```bash
+python3 tools/uidev/serve.py --dist <화면 산출물 폴더> --registry <등록부 파일> [--port <번호>]
+```
+
+관리자 Python 뒤쪽(`manager/server.py`, `manager/bridge.py`)을 창 없이 띄운다. 등록부는 `--registry` 로 준 파일만
+쓰므로 사용자 등록부를 건드리지 않는다. 표준 출력 첫 줄이 `관리자 주소: http://127.0.0.1:<포트>` 이고 SIGTERM·SIGINT
+로 끝난다(Linux·macOS 전용). 사람이 화면을 볼 때는 `compare.py --work <폴더>` 로 시험 홈과 등록부를 남긴 뒤
+`serve.py --dist manager-rs/target/ui-dist --registry <폴더>/registry/projects.json` 을 띄우고 주소를 브라우저로 연다.
+
+## 전환 기간 파일
+
+TypeScript 화면을 지우는 화면 티켓(UI-6)에서 함께 지운다: `tools/uidev/serve.py`, `tools/uidev/compare.py`,
+`tools/uidev/scenarios/`, `tools/uidev/node/`(구조 뽑기 Node 스크립트, puppeteer-core 26.0.0). 그때 판정표 JSON·시험
+자료·Tailwind 설정·전역 CSS 는 이 작업공간으로 옮긴다.
