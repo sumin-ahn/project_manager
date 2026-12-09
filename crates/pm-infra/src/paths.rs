@@ -1,31 +1,53 @@
-//! PM 홈 경로 해소 (Python `infra/pm_paths.py` 일부).
+//! PM 홈 경로 해소 (Python `infra/pm_paths.py` 의 2단계 명령이 닿는 부분).
+//!
+//! 존재 확인은 `fs::is_dir`·`fs::is_file` 로만 한다 — 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는 엔진 오류다.
+//! 경로 해석(`resolve_lenient`)은 Python `Path.resolve(strict=False)` 의 알고리즘을 옮겼다.
 
+use crate::fs::{is_absent, is_dir, is_file, read_text, FsError};
+use pm_core::exit::EngineError;
 use pm_core::home::Home;
-use std::path::{Component, Path, PathBuf};
+use pm_pycompat::pyfmt::py_strip;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
-/// `_board_root_at`.
-pub fn board_root_at(repo: &Path) -> PathBuf {
-    let base = repo.join(".project_manager");
-    if base.join("board").join("tickets").is_dir() {
-        base.join("board")
-    } else {
-        base.join("wiki")
-    }
+const PM_DIR_NAME: &str = ".project_manager";
+const GIT_DIR_NAME: &str = ".git";
+const GIT_SUFFIX: &str = "git";
+const BARE_REPOS_DIR_NAME: &str = ".repos";
+const COMMONDIR_NAME: &str = "commondir";
+const GITDIR_POINTER_PREFIX: &str = "gitdir:";
+const BOARD_DIR_NAME: &str = "board";
+const TICKETS_DIR_NAME: &str = "tickets";
+const WIKI_DIR_NAME: &str = "wiki";
+
+fn engine(error: FsError) -> EngineError {
+    error.into()
+}
+
+/// `_board_root_at` — `board/tickets` 가 폴더면 `board`, 아니면 `wiki`.
+pub fn board_root_at(repo: &Path) -> Result<PathBuf, EngineError> {
+    let base = repo.join(PM_DIR_NAME);
+    let board = base.join(BOARD_DIR_NAME);
+    Ok(if is_dir(&board.join(TICKETS_DIR_NAME)).map_err(engine)? { board } else { base.join(WIKI_DIR_NAME) })
 }
 
 /// `home_at(root, pm_home, board_root)`.
-pub fn home_at(root: &Path, pm_home: Option<&Path>, board_root: Option<&Path>) -> Home {
-    let pm_dir = pm_home.unwrap_or(root).join(".project_manager");
-    Home {
-        root: root.to_path_buf(),
-        board_root: board_root.map(Path::to_path_buf).unwrap_or_else(|| board_root_at(root)),
-        local_dir: pm_dir.join(".local"),
-        local_conf: pm_dir.join("local.conf"),
-    }
+pub fn home_at(root: &Path, pm_home: Option<&Path>, board_root: Option<&Path>) -> Result<Home, EngineError> {
+    let pm_dir = pm_home.unwrap_or(root).join(PM_DIR_NAME);
+    let board_root = match board_root {
+        Some(board_root) => board_root.to_path_buf(),
+        None => board_root_at(root)?,
+    };
+    Ok(Home { root: root.to_path_buf(), board_root, local_dir: pm_dir.join(".local"), local_conf: pm_dir.join("local.conf") })
 }
 
 pub fn tickets_dir(home: &Home) -> PathBuf {
-    home.board_root.join("tickets")
+    home.board_root.join(TICKETS_DIR_NAME)
+}
+
+/// `template_file` — 티켓 본문 틀.
+pub fn template_file(home: &Home) -> PathBuf {
+    tickets_dir(home).join("_template.md")
 }
 
 pub fn drafts_dir(home: &Home) -> PathBuf {
@@ -37,13 +59,61 @@ pub fn leases_file(home: &Home) -> PathBuf {
 }
 
 /// `areas_file` — board/ 분리면 board 안, 아니면 board 루트의 부모.
-pub fn areas_file(home: &Home) -> PathBuf {
+pub fn areas_file(home: &Home) -> Result<PathBuf, EngineError> {
     let root = &home.board_root;
-    if root.file_name().is_some_and(|n| n == "board") && root.join("tickets").is_dir() {
-        root.join("areas.md")
-    } else {
-        root.parent().unwrap_or(root).join("areas.md")
+    if root.file_name().is_some_and(|n| n == BOARD_DIR_NAME) && is_dir(&root.join(TICKETS_DIR_NAME)).map_err(engine)? {
+        return Ok(root.join("areas.md"));
     }
+    Ok(root.parent().unwrap_or(root).join("areas.md"))
+}
+
+/// PM 입력을 읽는 `.project_manager` 폴더(`local_dir` 의 부모).
+fn pm_dir(home: &Home) -> &Path {
+    home.local_dir.parent().expect("home_at 이 local_dir 을 .project_manager 아래에 둔다")
+}
+
+/// `wiki_dir` — PM 운영 wiki 뿌리(`local_dir` 과 같은 `.project_manager` 아래).
+pub fn wiki_dir(home: &Home) -> PathBuf {
+    pm_dir(home).join(WIKI_DIR_NAME)
+}
+
+pub fn decisions_dir(home: &Home) -> PathBuf {
+    wiki_dir(home).join("decisions")
+}
+
+pub fn specs_dir(home: &Home) -> PathBuf {
+    wiki_dir(home).join("specs")
+}
+
+pub fn ideas_dir(home: &Home) -> PathBuf {
+    wiki_dir(home).join("ideas")
+}
+
+pub fn status_file(home: &Home) -> PathBuf {
+    wiki_dir(home).join("status.md")
+}
+
+pub fn architecture_file(home: &Home) -> PathBuf {
+    wiki_dir(home).join("architecture.md")
+}
+
+pub fn domain_dir(home: &Home) -> PathBuf {
+    wiki_dir(home).join("domain")
+}
+
+/// `engine_manifest` — 엔진 출하 목록(wiki 와 같은 PM 홈).
+pub fn engine_manifest(home: &Home) -> PathBuf {
+    pm_dir(home).join("engine.manifest")
+}
+
+/// `hooks_dir` — 채택자 lint 훅 폴더(wiki 와 같은 PM 홈).
+pub fn hooks_dir(home: &Home) -> PathBuf {
+    pm_dir(home).join("hooks")
+}
+
+/// `slot_path` — 슬롯 식별자(`work/<repo>_<N>`) → 홈 뿌리 기준 경로.
+pub fn slot_path(home: &Home, slot: &str) -> PathBuf {
+    home.root.join(slot)
 }
 
 /// `_rel_to_repo` — root 아래면 상대 경로, 아니면 그대로.
@@ -62,148 +132,825 @@ pub fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// `Path.resolve(strict=False)` — 실재하는 앞부분까지 정규화하고 나머지는 이어 붙인다.
-/// Windows 의 `\\?\` 접두는 떼어 파이썬 표기와 맞춘다. 절대 경로만 받는다(현재 폴더는 `main` 만 읽는다).
-pub fn resolve_lenient(path: &Path) -> PathBuf {
+// ── 경로 해석 ────────────────────────────────────────────────────────────
+
+/// `Path.resolve(strict=False)`. 절대 경로만 받는다(현재 폴더는 `main` 만 읽는다).
+///
+/// Unix 는 `posixpath.realpath` 의 `_joinrealpath`(마디마다 링크를 따라가고 `..` 는 이미 푼 경로에서 뗀다), Windows 는
+/// `ntpath.realpath` 의 접두 규칙이다. 걸어 올라가거나 이름을 그대로 두는 것은 없음·중간이 폴더 아님일 때뿐이고 그 밖의
+/// OS 오류는 엔진 오류다(Python 은 계속한다). 고리 링크는 `RuntimeError: Symlink loop from '경로'` 엔진 오류다.
+pub fn resolve_lenient(path: &Path) -> Result<PathBuf, EngineError> {
     assert!(path.is_absolute(), "resolve_lenient 는 절대 경로만 받는다: {}", display(path));
-    let absolute = path.to_path_buf();
-    let mut existing = absolute.clone();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(canon) = std::fs::canonicalize(&existing) {
-            let mut out = strip_verbatim(canon);
-            for part in rest.iter().rev() {
-                if part == ".." {
-                    out.pop();
-                } else if part != "." {
-                    out.push(part);
-                }
-            }
-            return out;
+    platform::resolve(path)
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use pm_pycompat::pyfmt::py_repr_str;
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    /// Linux `ELOOP`.
+    const SYMLINK_LOOP_ERRNO: i32 = 40;
+    const SEP: u8 = b'/';
+
+    fn as_path(bytes: &[u8]) -> &Path {
+        Path::new(OsStr::from_bytes(bytes))
+    }
+
+    /// `posixpath.join(a, b)` — `b` 가 절대면 `b`, 아니면 `/` 로 잇는다(`b` 가 비면 끝에 `/`).
+    fn join(a: &[u8], b: &[u8]) -> Vec<u8> {
+        if b.first() == Some(&SEP) {
+            return b.to_vec();
         }
-        match existing.file_name() {
-            Some(name) => {
-                rest.push(name.to_os_string());
-                existing.pop();
+        let mut out = a.to_vec();
+        if !out.is_empty() && out.last() != Some(&SEP) {
+            out.push(SEP);
+        }
+        out.extend_from_slice(b);
+        out
+    }
+
+    /// `posixpath.split(p)` — (머리, 꼬리). 머리는 끝 `/` 를 떼되 `/` 만으로 된 머리는 그대로 둔다.
+    fn split(p: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let index = p.iter().rposition(|b| *b == SEP).map_or(0, |i| i + 1);
+        let (head, tail) = p.split_at(index);
+        let mut head = head.to_vec();
+        if !head.is_empty() && head.iter().any(|b| *b != SEP) {
+            while head.last() == Some(&SEP) {
+                head.pop();
             }
-            None => {
-                // `..` 로 끝나는 경로 — 구성 요소를 그대로 둔다.
-                let mut out = PathBuf::new();
-                for c in absolute.components() {
-                    match c {
-                        Component::ParentDir => {
-                            out.pop();
-                        }
-                        Component::CurDir => {}
-                        other => out.push(other.as_os_str()),
+        }
+        (head, tail.to_vec())
+    }
+
+    /// `posixpath.normpath` (절대 경로). 맨 앞 `/` 가 정확히 둘이면 둘로 둔다.
+    fn normpath(p: &[u8]) -> Vec<u8> {
+        let leading = p.iter().take_while(|b| **b == SEP).count();
+        let mut parts: Vec<&[u8]> = Vec::new();
+        for part in p.split(|b| *b == SEP) {
+            match part {
+                b"" | b"." => {}
+                b".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        let mut out = if leading == 2 { b"//".to_vec() } else { b"/".to_vec() };
+        out.extend_from_slice(&parts.join(&SEP));
+        out
+    }
+
+    fn os_failure(error: std::io::Error, path: &[u8]) -> EngineError {
+        FsError::io(error, as_path(path)).into()
+    }
+
+    /// 마디가 심볼릭 링크인가. 없음·중간이 폴더 아님은 링크가 아니다(그 이름을 그대로 둔다).
+    fn is_link(path: &[u8]) -> Result<bool, EngineError> {
+        match std::fs::symlink_metadata(as_path(path)) {
+            Ok(metadata) => Ok(metadata.file_type().is_symlink()),
+            Err(error) if is_absent(&error) => Ok(false),
+            Err(error) => Err(os_failure(error, path)),
+        }
+    }
+
+    /// `_joinrealpath(path, rest, strict=False, seen)` — (푼 경로, 끝까지 풀었는가).
+    fn join_real(
+        mut path: Vec<u8>,
+        rest: &[u8],
+        seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
+    ) -> Result<(Vec<u8>, bool), EngineError> {
+        let mut rest = rest;
+        if rest.first() == Some(&SEP) {
+            rest = &rest[1..];
+            path = vec![SEP];
+        }
+        while !rest.is_empty() {
+            let (name, tail) = match rest.iter().position(|b| *b == SEP) {
+                Some(index) => (&rest[..index], &rest[index + 1..]),
+                None => (rest, &rest[rest.len()..]),
+            };
+            rest = tail;
+            if name.is_empty() || name == b"." {
+                continue;
+            }
+            if name == b".." {
+                if path.is_empty() {
+                    path = b"..".to_vec();
+                } else {
+                    let (head, last) = split(&path);
+                    path = if last == b".." { join(&join(&head, b".."), b"..") } else { head };
+                }
+                continue;
+            }
+            let new_path = join(&path, name);
+            if !is_link(&new_path)? {
+                path = new_path;
+                continue;
+            }
+            if let Some(remembered) = seen.get(&new_path) {
+                match remembered {
+                    Some(resolved) => {
+                        path = resolved.clone();
+                        continue;
                     }
+                    // 아직 풀지 못한 링크를 다시 만났다 — 고리다. 푼 앞부분과 남은 경로를 그대로 돌려준다.
+                    None => return Ok((join(&new_path, rest), false)),
                 }
-                return out;
             }
+            seen.insert(new_path.clone(), None);
+            let target = std::fs::read_link(as_path(&new_path)).map_err(|error| os_failure(error, &new_path))?;
+            let (resolved, done) = join_real(path, target.as_os_str().as_bytes(), seen)?;
+            if !done {
+                return Ok((join(&resolved, rest), false));
+            }
+            path = resolved;
+            seen.insert(new_path, Some(path.clone()));
         }
+        Ok((path, true))
+    }
+
+    pub(super) fn resolve(path: &Path) -> Result<PathBuf, EngineError> {
+        let (resolved, _) = join_real(Vec::new(), path.as_os_str().as_bytes(), &mut HashMap::new())?;
+        let resolved = normpath(&resolved);
+        // 고리는 끝까지 풀지 못한 경로로 돌아온다. `pathlib` 처럼 마지막에 stat 해 ELOOP 를 고리 오류로 바꾼다.
+        match std::fs::metadata(as_path(&resolved)) {
+            Ok(_) => {}
+            Err(error) if error.raw_os_error() == Some(SYMLINK_LOOP_ERRNO) => {
+                return Err(EngineError::new(
+                    "RuntimeError",
+                    format!("Symlink loop from {}", py_repr_str(&display(as_path(&resolved)))),
+                ));
+            }
+            Err(error) if is_absent(&error) => {}
+            Err(error) => return Err(os_failure(error, &resolved)),
+        }
+        Ok(PathBuf::from(OsString::from_vec(resolved)))
     }
 }
 
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let s = p.to_string_lossy();
-        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::path::Component;
+
+    const VERBATIM_PREFIX: &str = r"\\?\";
+    const VERBATIM_UNC_PREFIX: &str = r"\\?\UNC\";
+    const UNC_PREFIX: &str = r"\\";
+
+    /// `ntpath.normpath` — 구분자를 모으고 `.` 을 버리고 `..` 을 앞 마디와 지운다(뿌리 위로는 가지 않는다).
+    fn normpath(path: &Path) -> PathBuf {
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if out.file_name().is_some() {
+                        out.pop();
+                    }
+                }
+                other => out.push(other.as_os_str()),
+            }
         }
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
+        out
+    }
+
+    /// `_getfinalpathname_nonstrict` — 있는 가장 긴 앞부분을 canonicalize 하고 나머지를 붙인다. 걸어 올라가는 것은
+    /// 없음·중간이 폴더 아님일 때뿐이다.
+    fn final_path_nonstrict(path: &Path) -> Result<PathBuf, EngineError> {
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            match std::fs::canonicalize(&existing) {
+                Ok(mut found) => {
+                    for name in tail.iter().rev() {
+                        found.push(name);
+                    }
+                    return Ok(found);
+                }
+                Err(error) if is_absent(&error) => match existing.file_name() {
+                    Some(name) => {
+                        tail.push(name.to_os_string());
+                        existing.pop();
+                    }
+                    None => {
+                        for name in tail.iter().rev() {
+                            existing.push(name);
+                        }
+                        return Ok(existing);
+                    }
+                },
+                Err(error) => return Err(FsError::io(error, &existing).into()),
+            }
         }
     }
-    p
+
+    pub(super) fn resolve(path: &Path) -> Result<PathBuf, EngineError> {
+        let text = display(path);
+        let had_prefix = text.starts_with(VERBATIM_PREFIX);
+        // ntpath.realpath 처럼 접두가 있어도 먼저 정리한다. `had_prefix` 는 접두를 뗄지만 정한다.
+        let path = normpath(path);
+        let (resolved, initial_error) = match std::fs::canonicalize(&path) {
+            Ok(found) => (found, None),
+            Err(error) if is_absent(&error) => (final_path_nonstrict(&path)?, error.raw_os_error()),
+            Err(error) => return Err(FsError::io(error, &path).into()),
+        };
+        let resolved_text = display(&resolved);
+        if had_prefix || !resolved_text.starts_with(VERBATIM_PREFIX) {
+            return Ok(resolved);
+        }
+        let stripped = match resolved_text.strip_prefix(VERBATIM_UNC_PREFIX) {
+            Some(rest) => format!("{UNC_PREFIX}{rest}"),
+            None => resolved_text[VERBATIM_PREFIX.len()..].to_string(),
+        };
+        // 뗀 경로가 같은 곳으로 풀리거나, 처음과 같은 오류로 없을 때만 뗀다(ntpath.realpath).
+        let keep_stripped = match std::fs::canonicalize(&stripped) {
+            Ok(again) => again.as_os_str() == resolved.as_os_str(),
+            Err(error) => initial_error.is_some() && error.raw_os_error() == initial_error,
+        };
+        Ok(if keep_stripped { PathBuf::from(stripped) } else { resolved })
+    }
 }
+
+// ── 소유 PM 홈 ───────────────────────────────────────────────────────────
 
 /// `PmHomeResolutionError`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PmHomeResolutionError(pub String);
 
-/// `_git_common_dir_from_files`.
-fn git_common_dir_from_files(repo: &Path) -> Option<PathBuf> {
-    let repo = resolve_lenient(repo);
-    let dot_git = repo.join(".git");
-    let git_dir = if dot_git.is_dir() {
-        dot_git
-    } else if dot_git.is_file() {
-        let pointer = crate::fs::read_text(&dot_git).ok()?;
-        let pointer = pm_pycompat::pyfmt::py_strip(&pointer);
-        let target = pointer.strip_prefix("gitdir:")?;
-        let target = PathBuf::from(pm_pycompat::pyfmt::py_strip(target));
-        if target.is_absolute() { target } else { repo.join(target) }
-    } else {
-        return None;
-    };
-    let common_pointer = git_dir.join("commondir");
-    if !common_pointer.is_file() {
-        return Some(resolve_lenient(&git_dir));
-    }
-    let raw = crate::fs::read_text(&common_pointer).ok()?;
-    let raw = pm_pycompat::pyfmt::py_strip(&raw);
-    if raw.is_empty() {
-        return None;
-    }
-    let common = PathBuf::from(raw);
-    Some(resolve_lenient(&if common.is_absolute() { common } else { git_dir.join(common) }))
+/// `TargetRepoResolutionError` — 명시 대상 저장소의 PM 홈을 정하지 못했다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetRepoResolutionError(pub String);
+
+/// 경로 해소 실패 — Python 이 이름으로 잡는 두 예외와 그 밖의 엔진 오류.
+#[derive(Debug)]
+pub enum PathError {
+    PmHome(PmHomeResolutionError),
+    TargetRepo(TargetRepoResolutionError),
+    Engine(EngineError),
 }
 
-/// `_pm_home_from_common_dir`.
+impl PathError {
+    /// Python 예외 이름.
+    pub fn type_name(&self) -> &str {
+        match self {
+            PathError::PmHome(_) => "PmHomeResolutionError",
+            PathError::TargetRepo(_) => "TargetRepoResolutionError",
+            PathError::Engine(error) => &error.kind,
+        }
+    }
+}
+
+impl From<EngineError> for PathError {
+    fn from(error: EngineError) -> Self {
+        PathError::Engine(error)
+    }
+}
+
+/// `_git_common_dir_from_files` — `.git` 포인터만으로 공용 Git 폴더를 푼다. 포인터 내용 문제(UTF-8 아님, `gitdir:`
+/// 없음, 빈 `commondir`, NUL 이 든 경로)는 None 이고, 읽기의 OS 실패는 엔진 오류다.
+fn git_common_dir_from_files(repo: &Path) -> Result<Option<PathBuf>, EngineError> {
+    let repo = resolve_lenient(repo)?;
+    let dot_git = repo.join(GIT_DIR_NAME);
+    let git_dir = if is_dir(&dot_git).map_err(engine)? {
+        dot_git
+    } else if is_file(&dot_git).map_err(engine)? {
+        let Some(pointer) = read_pointer(&dot_git)? else { return Ok(None) };
+        let Some(target) = pointer.strip_prefix(GITDIR_POINTER_PREFIX) else { return Ok(None) };
+        let target = py_strip(target);
+        if target.contains('\0') {
+            return Ok(None);
+        }
+        let target = PathBuf::from(target);
+        if target.is_absolute() { target } else { repo.join(target) }
+    } else {
+        return Ok(None);
+    };
+    let common_pointer = git_dir.join(COMMONDIR_NAME);
+    if !is_file(&common_pointer).map_err(engine)? {
+        return resolve_lenient(&git_dir).map(Some);
+    }
+    let Some(raw) = read_pointer(&common_pointer)? else { return Ok(None) };
+    if raw.is_empty() || raw.contains('\0') {
+        return Ok(None);
+    }
+    let common = PathBuf::from(raw);
+    resolve_lenient(&if common.is_absolute() { common } else { git_dir.join(common) }).map(Some)
+}
+
+/// 포인터 파일 내용(앞뒤 공백을 뗀 글). UTF-8 이 아니면 None, OS 읽기 실패는 엔진 오류.
+fn read_pointer(path: &Path) -> Result<Option<String>, EngineError> {
+    match read_text(path) {
+        Ok(text) => Ok(Some(py_strip(&text).to_string())),
+        Err(FsError::Decode(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `_pm_home_from_common_dir` — `<X>/.git` 이면 X, `<X>/.repos/<repo>.git` 이면 X.
 fn pm_home_from_common_dir(common: &Path) -> Option<PathBuf> {
-    let name = common.file_name()?.to_string_lossy();
-    if name == ".git" {
+    let name = common.file_name()?;
+    if name == GIT_DIR_NAME {
         return common.parent().map(Path::to_path_buf);
     }
     let parent = common.parent()?;
-    if common.extension().is_some_and(|e| e == "git") && parent.file_name().is_some_and(|n| n == ".repos") {
+    if common.extension() == Some(OsStr::new(GIT_SUFFIX)) && parent.file_name() == Some(OsStr::new(BARE_REPOS_DIR_NAME)) {
         return parent.parent().map(Path::to_path_buf);
     }
     None
 }
 
 /// `owning_pm_home` — 대상 저장소 `.git` 선언이 지목하는 소유 PM 홈.
-pub fn owning_pm_home(target_repo: &Path) -> Result<PathBuf, PmHomeResolutionError> {
-    let target = resolve_lenient(target_repo);
-    if !target.join(".git").is_file() {
+pub fn owning_pm_home(target_repo: &Path) -> Result<PathBuf, PathError> {
+    let target = resolve_lenient(target_repo)?;
+    if !is_file(&target.join(GIT_DIR_NAME)).map_err(engine)? {
         return Ok(target);
     }
-    let Some(common) = git_common_dir_from_files(&target) else {
-        return Err(PmHomeResolutionError(format!(
-            "{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.",
-            display(&target)
-        )));
+    let reject = |text: String| Err(PathError::PmHome(PmHomeResolutionError(text)));
+    let Some(common) = git_common_dir_from_files(&target)? else {
+        return reject(format!("{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.", display(&target)));
     };
     let Some(pm_home) = pm_home_from_common_dir(&common) else {
-        return Err(PmHomeResolutionError(format!(
+        return reject(format!(
             "{}: 공용 Git 저장소 {} 구성에서 소유 PM 홈을 찾지 못했습니다.",
             display(&target),
             display(&common)
-        )));
+        ));
     };
-    let pm_home = resolve_lenient(&pm_home);
-    if !pm_home.join(".project_manager").is_dir() {
-        return Err(PmHomeResolutionError(format!(
+    let pm_home = resolve_lenient(&pm_home)?;
+    if !is_dir(&pm_home.join(PM_DIR_NAME)).map_err(engine)? {
+        return reject(format!(
             "{}: 공용 Git 저장소 {} 의 소유 PM 홈을 찾지 못했습니다 — {} 에 .project_manager 가 없습니다.",
             display(&target),
             display(&common),
             display(&pm_home)
-        )));
+        ));
     }
     Ok(pm_home)
 }
 
+/// `resolve_pm_home_for_repo` — 명시 대상 저장소의 소유 PM 홈. 정하지 못하면 `TargetRepoResolutionError`(같은 글).
+pub fn resolve_pm_home_for_repo(target_repo: &Path) -> Result<PathBuf, PathError> {
+    let target = resolve_lenient(target_repo)?;
+    owning_pm_home(&target).map_err(|error| match error {
+        PathError::PmHome(PmHomeResolutionError(text)) => PathError::TargetRepo(TargetRepoResolutionError(text)),
+        other => other,
+    })
+}
+
+/// `_pm_home_worktree_wrong_repo` — 홈 뿌리가 다른 PM 홈의 작업 폴더면 그 PM 홈, 아니면 None.
+pub fn pm_home_worktree_wrong_repo(home: &Home) -> Result<Option<PathBuf>, PathError> {
+    let pm_home = owning_pm_home(&home.root)?;
+    Ok(if pm_home == resolve_lenient(&home.root)? { None } else { Some(pm_home) })
+}
+
 /// `_has_area_registry`.
-pub fn has_area_registry(root: &Path) -> bool {
-    areas_file(&home_at(root, None, None)).is_file()
+pub fn has_area_registry(root: &Path) -> Result<bool, EngineError> {
+    let areas = areas_file(&home_at(root, None, None)?)?;
+    is_file(&areas).map_err(engine)
 }
 
 /// `_resolve_read_board` — (board 루트, 다른 소유 홈이면 그 홈).
-pub fn resolve_read_board(home: &Home) -> Result<(PathBuf, Option<PathBuf>), PmHomeResolutionError> {
+pub fn resolve_read_board(home: &Home) -> Result<(PathBuf, Option<PathBuf>), PathError> {
     let data_home = owning_pm_home(&home.root)?;
-    if data_home == resolve_lenient(&home.root) {
-        return Ok((board_root_at(&home.root), None));
+    if data_home == resolve_lenient(&home.root)? {
+        return Ok((board_root_at(&home.root)?, None));
     }
-    Ok((board_root_at(&data_home), Some(data_home)))
+    Ok((board_root_at(&data_home)?, Some(data_home)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tempdir::TempDir;
+    #[cfg(unix)]
+    use pm_pycompat::pyfmt::py_repr_str;
+    use std::fs;
+    use std::process::Command;
+
+    /// 시험 임시 폴더 — Windows `canonicalize` 의 `\\?\` 접두를 뗀 사람 표기(git 은 그 접두를 읽지 못한다).
+    fn plain(dir: &TempDir) -> PathBuf {
+        let text = display(dir.path());
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    }
+
+    /// 격리한 실제 git — 사용자·시스템 설정을 읽지 않고, 시험 폴더 위로 저장소를 찾지 않는다.
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// 커밋 하나가 있는 저장소. `pm` 이면 `.project_manager` 를 둔다.
+    fn repository(path: &Path, pm: bool) -> PathBuf {
+        fs::create_dir_all(path).unwrap();
+        git(path, &["init", "-q"]);
+        if pm {
+            fs::create_dir_all(path.join(PM_DIR_NAME)).unwrap();
+            fs::write(path.join(PM_DIR_NAME).join("install.json"), "{}").unwrap();
+        }
+        fs::write(path.join("README"), "x").unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "init"]);
+        path.to_path_buf()
+    }
+
+    /// `<home>/.repos/code.git` bare 공용 저장소(main 커밋 하나).
+    fn bare_repository(home: &Path, scratch: &Path) -> PathBuf {
+        let source = repository(&scratch.join("source"), false);
+        let bare = home.join(BARE_REPOS_DIR_NAME).join("code.git");
+        fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        git(scratch, &["clone", "-q", "--bare", &display(&source), &display(&bare)]);
+        bare
+    }
+
+    fn rejection(result: Result<PathBuf, PathError>) -> String {
+        match result {
+            Err(PathError::PmHome(PmHomeResolutionError(text))) => text,
+            other => panic!("PmHomeResolutionError 가 아니다: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn engine_error(result: Result<PathBuf, PathError>) -> EngineError {
+        match result {
+            Err(PathError::Engine(error)) => error,
+            other => panic!("엔진 오류가 아니다: {other:?}"),
+        }
+    }
+
+    // ── test_board_root.py ───────────────────────────────────────────────
+
+    fn make_board_dir(root: &Path) {
+        for status in ["open", "claimed", "blocked", "done"] {
+            fs::create_dir_all(root.join(".project_manager/board/tickets").join(status)).unwrap();
+        }
+    }
+
+    #[test]
+    fn board_root_legacy_layout_resolves_under_wiki() {
+        let d = TempDir::new();
+        let home = home_at(d.path(), None, None).unwrap();
+        let pm = d.path().join(".project_manager");
+        assert_eq!(home.board_root, pm.join("wiki"));
+        assert_eq!(tickets_dir(&home), pm.join("wiki").join("tickets"));
+        assert_eq!(template_file(&home), pm.join("wiki").join("tickets").join("_template.md"));
+        assert_eq!(areas_file(&home).unwrap(), pm.join("areas.md"));
+    }
+
+    #[test]
+    fn board_root_board_dir_layout_resolves_under_board() {
+        let d = TempDir::new();
+        make_board_dir(d.path());
+        let home = home_at(d.path(), None, None).unwrap();
+        let board = d.path().join(".project_manager").join("board");
+        assert_eq!(home.board_root, board);
+        assert_eq!(tickets_dir(&home), board.join("tickets"));
+        assert_eq!(template_file(&home), board.join("tickets").join("_template.md"));
+        assert_eq!(areas_file(&home).unwrap(), board.join("areas.md"));
+    }
+
+    #[test]
+    fn board_root_board_dir_without_tickets_stays_legacy() {
+        let d = TempDir::new();
+        fs::create_dir_all(d.path().join(".project_manager").join("board")).unwrap();
+        let home = home_at(d.path(), None, None).unwrap();
+        assert_eq!(home.board_root, d.path().join(".project_manager").join("wiki"));
+        assert_eq!(areas_file(&home).unwrap(), d.path().join(".project_manager").join("areas.md"));
+    }
+
+    #[test]
+    fn board_root_follows_directory_created_between_calls() {
+        let d = TempDir::new();
+        assert_eq!(home_at(d.path(), None, None).unwrap().board_root.file_name().unwrap(), "wiki");
+        make_board_dir(d.path());
+        assert_eq!(home_at(d.path(), None, None).unwrap().board_root.file_name().unwrap(), "board");
+    }
+
+    #[test]
+    fn wiki_side_paths_follow_pm_home() {
+        let d = TempDir::new();
+        let root = d.path().join("slot");
+        let other = d.path().join("pm-home");
+        let home = home_at(&root, Some(&other), None).unwrap();
+        let pm = other.join(".project_manager");
+        let wiki = pm.join("wiki");
+        assert_eq!(wiki_dir(&home), wiki);
+        assert_eq!(decisions_dir(&home), wiki.join("decisions"));
+        assert_eq!(specs_dir(&home), wiki.join("specs"));
+        assert_eq!(ideas_dir(&home), wiki.join("ideas"));
+        assert_eq!(status_file(&home), wiki.join("status.md"));
+        assert_eq!(architecture_file(&home), wiki.join("architecture.md"));
+        assert_eq!(domain_dir(&home), wiki.join("domain"));
+        assert_eq!(engine_manifest(&home), pm.join("engine.manifest"));
+        assert_eq!(hooks_dir(&home), pm.join("hooks"));
+        assert_eq!(slot_path(&home, "work/code_1"), root.join("work/code_1"));
+        // board 는 root 쪽에 남는다.
+        assert_eq!(home.board_root, root.join(".project_manager").join("wiki"));
+    }
+
+    // ── 경로 해석 ────────────────────────────────────────────────────────
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_follows_python_realpath() {
+        let d = TempDir::new();
+        let w = d.path();
+        fs::create_dir_all(w.join("exists/sub")).unwrap();
+        fs::write(w.join("exists/file.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(w.join("exists"), w.join("link")).unwrap();
+        std::os::unix::fs::symlink(w.join("gone"), w.join("dangling")).unwrap();
+        // 기대값은 CPython 3.12 `Path(입력).resolve()` (설계 실측 9 의 Linux 사례에서 고리 둘을 뺀 17).
+        let cases: [(&str, &str); 15] = [
+            ("exists", "exists"),
+            ("exists/", "exists"),
+            ("exists/nope/x", "exists/nope/x"),
+            ("nope/../exists", "exists"),
+            ("exists/../exists/sub", "exists/sub"),
+            ("exists/sub/../../exists/file.txt", "exists/file.txt"),
+            ("exists/nope/../../exists", "exists"),
+            ("exists/file.txt/under-a-file", "exists/file.txt/under-a-file"),
+            ("exists/./sub", "exists/sub"),
+            ("link", "exists"),
+            ("link/sub", "exists/sub"),
+            ("link/../exists", "exists"),
+            ("link/nope/../sub", "exists/sub"),
+            ("dangling", "gone"),
+            ("dangling/x", "gone/x"),
+        ];
+        for (input, want) in cases {
+            let input = PathBuf::from(format!("{}/{input}", display(w)));
+            assert_eq!(resolve_lenient(&input).unwrap(), w.join(want), "{}", display(&input));
+        }
+        assert_eq!(resolve_lenient(Path::new("/")).unwrap(), PathBuf::from("/"));
+        assert_eq!(resolve_lenient(Path::new("//")).unwrap(), PathBuf::from("/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_symlink_loop_is_runtime_error() {
+        let d = TempDir::new();
+        let w = d.path();
+        std::os::unix::fs::symlink(w.join("loop2"), w.join("loop1")).unwrap();
+        std::os::unix::fs::symlink(w.join("loop1"), w.join("loop2")).unwrap();
+        for tail in ["loop1", "loop1/x"] {
+            let error = resolve_lenient(&w.join(tail)).unwrap_err();
+            assert_eq!(error.kind, "RuntimeError");
+            assert_eq!(error.detail, format!("Symlink loop from {}", py_repr_str(&display(&w.join(tail)))));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_windows_forms() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        fs::create_dir_all(w.join("exists").join("sub")).unwrap();
+        let text = display(&w);
+        let (drive, rest) = text.split_at(2);
+        let want = |tail: &str| PathBuf::from(format!("{text}\\{tail}"));
+        let cases: [(String, PathBuf); 8] = [
+            (format!("{}{rest}\\exists", drive.to_lowercase()), want("exists")),
+            (format!("{}/exists/sub", text.replace('\\', "/")), want("exists\\sub")),
+            (format!("{text}\\exists."), want("exists")),
+            (format!("{text}\\exists "), want("exists")),
+            (format!("{text}\\exists\\sub."), want("exists\\sub")),
+            (format!("{text}\\exists\\nope\\x"), want("exists\\nope\\x")),
+            (format!("{text}\\nope\\..\\exists"), want("exists")),
+            (format!("{text}\\exists\\sub\\..\\.\\sub"), want("exists\\sub")),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(resolve_lenient(Path::new(&input)).unwrap(), expected, "{input}");
+        }
+        assert_eq!(resolve_lenient(Path::new(&format!("{drive}\\"))).unwrap(), PathBuf::from(format!("{}\\", drive.to_uppercase())));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_keeps_verbatim_prefix_only_when_given() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        fs::create_dir_all(w.join("exists")).unwrap();
+        let text = display(&w);
+        assert!(!display(&resolve_lenient(&w.join("exists")).unwrap()).starts_with(r"\\?\"));
+        assert!(!display(&resolve_lenient(&w.join("nope")).unwrap()).starts_with(r"\\?\"));
+        assert_eq!(
+            resolve_lenient(Path::new(&format!(r"\\?\{text}\exists"))).unwrap(),
+            PathBuf::from(format!(r"\\?\{text}\exists"))
+        );
+        assert_eq!(
+            resolve_lenient(Path::new(&format!(r"\\?\{text}\exists\nope"))).unwrap(),
+            PathBuf::from(format!(r"\\?\{text}\exists\nope"))
+        );
+        // 접두가 있어도 `..` 을 먼저 정리한다(Python 3.12 ntpath.realpath).
+        assert_eq!(
+            resolve_lenient(Path::new(&format!(r"\\?\{text}\exists\..\exists"))).unwrap(),
+            PathBuf::from(format!(r"\\?\{text}\exists"))
+        );
+        assert_eq!(
+            resolve_lenient(Path::new(&format!(r"\\?\{text}\nope\..\exists"))).unwrap(),
+            PathBuf::from(format!(r"\\?\{text}\exists"))
+        );
+    }
+
+    // ── 소유 PM 홈 ───────────────────────────────────────────────────────
+
+    #[test]
+    fn owning_home_plain_repository_is_itself() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = repository(&w.join("H"), true);
+        assert_eq!(owning_pm_home(&home).unwrap(), home);
+        let other = w.join("plain");
+        fs::create_dir_all(&other).unwrap();
+        assert_eq!(owning_pm_home(&other).unwrap(), other);
+        assert_eq!(owning_pm_home(&w.join("missing")).unwrap(), w.join("missing"));
+        let (board, data_home) = resolve_read_board(&home_at(&home, None, None).unwrap()).unwrap();
+        assert_eq!((board, data_home), (home.join(".project_manager").join("wiki"), None));
+    }
+
+    #[test]
+    fn owning_home_linked_worktree_is_main_checkout() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = repository(&w.join("H"), true);
+        let linked = w.join("W3");
+        git(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
+        assert_eq!(owning_pm_home(&linked).unwrap(), home);
+        let (board, data_home) = resolve_read_board(&home_at(&linked, None, None).unwrap()).unwrap();
+        assert_eq!((board, data_home), (home.join(".project_manager").join("wiki"), Some(home.clone())));
+        // 상대 gitdir, CRLF 포인터.
+        let admin = home.join(".git").join("worktrees").join("W3");
+        fs::write(linked.join(".git"), "gitdir: ../H/.git/worktrees/W3\n").unwrap();
+        assert_eq!(owning_pm_home(&linked).unwrap(), home);
+        fs::write(linked.join(".git"), format!("gitdir: {}\r\n", display(&admin))).unwrap();
+        assert_eq!(owning_pm_home(&linked).unwrap(), home);
+        #[cfg(unix)]
+        {
+            let entry = w.join("via-link");
+            std::os::unix::fs::symlink(&linked, &entry).unwrap();
+            assert_eq!(owning_pm_home(&entry).unwrap(), home);
+        }
+    }
+
+    #[test]
+    fn owning_home_repos_slot_is_pm_home() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = w.join("X");
+        fs::create_dir_all(home.join(PM_DIR_NAME)).unwrap();
+        let bare = bare_repository(&home, &w);
+        let slot = home.join("work").join("code_1");
+        git(&w, &["-C", &display(&bare), "worktree", "add", "-q", "--detach", &display(&slot), "main"]);
+        assert_eq!(owning_pm_home(&slot).unwrap(), home);
+        let outside = w.join("outside-slot");
+        git(&w, &["-C", &display(&bare), "worktree", "add", "-q", "--detach", &display(&outside), "main"]);
+        assert_eq!(owning_pm_home(&outside).unwrap(), home);
+    }
+
+    #[test]
+    fn owning_home_rejections_keep_python_text() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        // `.repos` 밖 공용 저장소.
+        let source = repository(&w.join("src-out"), false);
+        let foreign = w.join("other.git");
+        git(&w, &["clone", "-q", "--bare", &display(&source), &display(&foreign)]);
+        let foreign_slot = w.join("foreign-slot");
+        git(&w, &["-C", &display(&foreign), "worktree", "add", "-q", "--detach", &display(&foreign_slot), "main"]);
+        assert_eq!(
+            rejection(owning_pm_home(&foreign_slot)),
+            format!("{}: 공용 Git 저장소 {} 구성에서 소유 PM 홈을 찾지 못했습니다.", display(&foreign_slot), display(&foreign))
+        );
+        // `.project_manager` 없는 홈.
+        let homeless = w.join("Z");
+        let bare = bare_repository(&homeless, &w.join("scratch-z"));
+        let slot = homeless.join("work").join("code_1");
+        git(&w, &["-C", &display(&bare), "worktree", "add", "-q", "--detach", &display(&slot), "main"]);
+        assert_eq!(
+            rejection(owning_pm_home(&slot)),
+            format!(
+                "{}: 공용 Git 저장소 {} 의 소유 PM 홈을 찾지 못했습니다 — {} 에 .project_manager 가 없습니다.",
+                display(&slot),
+                display(&bare),
+                display(&homeless)
+            )
+        );
+        // 포인터 내용 문제 — 모두 같은 글.
+        let unreadable = |name: &str, bytes: &[u8]| {
+            let place = w.join(name);
+            fs::create_dir_all(&place).unwrap();
+            fs::write(place.join(".git"), bytes).unwrap();
+            assert_eq!(
+                rejection(owning_pm_home(&place)),
+                format!("{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.", display(&place)),
+                "{name}"
+            );
+        };
+        unreadable("not-pointer", b"not a pointer\n");
+        unreadable("not-utf8", b"gitdir: \xff\n");
+        unreadable("bom", "\u{feff}gitdir: /x\n".as_bytes());
+        let empty_common = w.join("empty-common-admin");
+        fs::create_dir_all(&empty_common).unwrap();
+        fs::write(empty_common.join(COMMONDIR_NAME), "  \n").unwrap();
+        unreadable("empty-common", format!("gitdir: {}\n", display(&empty_common)).as_bytes());
+        unreadable("nul-byte", b"gitdir: /a\x00b\n");
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owning_home_unreadable_pointer_is_engine_error() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = repository(&w.join("H"), true);
+        let linked = w.join("W");
+        git(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
+        let pointer = linked.join(".git");
+        set_mode(&pointer, 0o000);
+        let error = engine_error(owning_pm_home(&linked));
+        set_mode(&pointer, 0o644);
+        assert_eq!((error.kind.as_str(), error.detail.clone()), (
+            "PermissionError",
+            format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&pointer)))
+        ));
+        let commondir = home.join(".git").join("worktrees").join("W").join(COMMONDIR_NAME);
+        set_mode(&commondir, 0o000);
+        let error = engine_error(owning_pm_home(&linked));
+        set_mode(&commondir, 0o644);
+        assert_eq!(error.kind, "PermissionError");
+        assert_eq!(error.detail, format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&commondir))));
+        assert_eq!(owning_pm_home(&linked).unwrap(), home, "권한을 되돌리면 다시 풀린다");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existence_check_fails_on_unreadable_folder() {
+        let d = TempDir::new();
+        let pm = d.path().join(".project_manager");
+        make_board_dir(d.path());
+        set_mode(&pm, 0o000);
+        let result = board_root_at(d.path());
+        let areas = home_at(d.path(), None, Some(&pm.join("board"))).map(|home| areas_file(&home));
+        set_mode(&pm, 0o755);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, "PermissionError", "wiki 로 내려앉지 않는다");
+        assert_eq!(
+            error.detail,
+            format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&pm.join("board").join("tickets"))))
+        );
+        assert_eq!(areas.unwrap().unwrap_err().kind, "PermissionError");
+    }
+
+    #[test]
+    fn pm_home_worktree_wrong_repo_flags_registered_slot() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = repository(&w.join("H"), true);
+        let linked = w.join("W");
+        git(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
+        assert_eq!(pm_home_worktree_wrong_repo(&home_at(&linked, None, None).unwrap()).unwrap(), Some(home.clone()));
+        assert_eq!(pm_home_worktree_wrong_repo(&home_at(&home, None, None).unwrap()).unwrap(), None);
+        assert!(!has_area_registry(&home).unwrap());
+        fs::write(home.join(".project_manager").join("areas.md"), "# areas\n").unwrap();
+        assert!(has_area_registry(&home).unwrap());
+    }
+
+    #[test]
+    fn resolve_pm_home_for_repo_wraps_resolution_error() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = repository(&w.join("H"), true);
+        let linked = w.join("W");
+        git(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
+        assert_eq!(resolve_pm_home_for_repo(&linked).unwrap(), home);
+        let broken = w.join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(".git"), "not a pointer\n").unwrap();
+        let error = resolve_pm_home_for_repo(&broken).unwrap_err();
+        assert_eq!(error.type_name(), "TargetRepoResolutionError");
+        match error {
+            PathError::TargetRepo(TargetRepoResolutionError(text)) => assert_eq!(
+                text,
+                format!("{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.", display(&broken))
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
 }

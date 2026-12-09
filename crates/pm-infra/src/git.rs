@@ -1,34 +1,107 @@
-//! git 실행 (Python `infra/git.py` 의 `_board_git` 와 `subprocess.run(..., timeout=)` 대응).
+//! git 실행 (Python `infra/git.py` 의 실행 꼴 `_board_git`·`_git_run`·`_git_head_at`·`_cluster_current_branch`·
+//! `_git_scope_run`, `infra/repo_files.real_git_runner`, `infra/worktree_git._real_git_runner` 대응).
+//!
+//! 실행기는 `GitRunner` 하나다. 실제 실행기(`RealGit`)는 시작 때 복사한 환경 변수 표와 호출이 덧붙인 값만으로 자식을
+//! 띄우고, 종료 코드·표준 출력·표준 오류를 함께 돌려준다. `CachingGit` 은 한 프로세스 안에서 읽기 조회의 답을 다시 쓴다.
 
 use crate::env::Env;
+use crate::fs::{io_type_name, os_error_text};
+use crate::paths::display;
 use pm_core::exit::EngineError;
+use pm_pycompat::pyfmt::{py_int, py_repr_str, py_repr_str_list, py_strip};
+use pm_pycompat::pyyaml::py_float_repr;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+pub const GIT_PROGRAM: &str = "git";
+/// board git·`_git_run`·`_git_scope_run` 의 시간 제한(`_BOARD_GIT_TIMEOUT_SECONDS`).
 pub const BOARD_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// worktree 계열 captured 실행의 기본 상한(`worktree_git._GIT_TIMEOUT_DEFAULT`).
+pub const WORKTREE_GIT_TIMEOUT_DEFAULT: Duration = Duration::from_secs(1800);
+/// `real_git_runner` 가 git 이 없을 때 돌려주는 글.
+pub const GIT_MISSING_TEXT: &str = "git 바이너리를 찾을 수 없음 (PATH).";
 
-#[derive(Debug, Clone, PartialEq)]
+/// `PM_GIT_TIMEOUT` 에서 "제한 없음" 으로 읽는 값(앞뒤 공백을 떼고 소문자로 바꾼 뒤).
+const UNLIMITED_TIMEOUT_WORDS: [&str; 4] = ["0", "none", "unlimited", ""];
+/// 자식이 끝나기를 기다리는 확인 간격(시간 제한이 있을 때).
+const EXIT_POLL: Duration = Duration::from_millis(1);
+/// `real_git_runner(force_c_locale=True)` 가 덧붙이는 환경 변수.
+const C_LOCALE_ADDITIONS: [(&str, &str); 2] = [("LC_ALL", "C"), ("LANGUAGE", "")];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitOutput {
     pub code: i32,
     pub stdout: String,
+    pub stderr: String,
 }
 
-/// git 호출 실패 — 바이너리 이상·시간 초과 (파이썬 OSError·SubprocessError).
+/// git 호출 실패.
 #[derive(Debug)]
 pub enum GitError {
-    Spawn(std::io::Error),
-    Timeout,
+    /// 환경 표 PATH 에 git 이 없다.
+    Missing,
+    /// 찾은 git 을 띄우지 못했다.
+    Spawn { program: PathBuf, error: std::io::Error },
+    /// 시간 초과. 자식은 죽이고 거둔 뒤다.
+    Timeout { argv: Vec<String>, after: Duration },
+    /// 파이프 읽기·자식 거두기 실패.
+    Io(std::io::Error),
 }
 
-/// `git -C <cwd> <args>` 실행기. 시험이 가짜로 바꿔 끼우는 자리다.
+impl GitError {
+    /// Python 예외 이름.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            GitError::Missing => "FileNotFoundError",
+            GitError::Spawn { error, .. } | GitError::Io(error) => io_type_name(error),
+            GitError::Timeout { .. } => "TimeoutExpired",
+        }
+    }
+}
+
+/// 초 표기 — 정수면 정수, 아니면 Python float 표기.
+fn seconds_text(after: Duration) -> String {
+    if after.subsec_nanos() == 0 {
+        after.as_secs().to_string()
+    } else {
+        py_float_repr(after.as_secs_f64())
+    }
+}
+
+impl std::fmt::Display for GitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GitError::Missing => write!(f, "[Errno 2] No such file or directory: {}", py_repr_str(GIT_PROGRAM)),
+            GitError::Spawn { program, error } => match error.raw_os_error() {
+                Some(_) => write!(f, "{}: {}", os_error_text(error), py_repr_str(&display(program))),
+                None => f.write_str(&os_error_text(error)),
+            },
+            GitError::Timeout { argv, after } => {
+                write!(f, "Command '{}' timed out after {} seconds", py_repr_str_list(argv), seconds_text(*after))
+            }
+            GitError::Io(error) => f.write_str(&os_error_text(error)),
+        }
+    }
+}
+
+impl From<GitError> for EngineError {
+    fn from(error: GitError) -> Self {
+        EngineError::new(error.type_name(), error.to_string())
+    }
+}
+
+/// `git -C <cwd> <args>` 실행기. `env_add` 는 환경 표 위에 덧붙일 값, `timeout` 이 None 이면 끝까지 기다린다.
 pub trait GitRunner {
-    fn run(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, GitError>;
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
+        -> Result<GitOutput, GitError>;
 }
 
-/// 실제 git 프로세스.
-pub struct RealGit;
+// ── git 찾기 ─────────────────────────────────────────────────────────────
 
 /// Windows 에서 `PATHEXT` 가 없거나 빈 값일 때의 실행 파일 확장자 (Python 3.12 `shutil._WIN_DEFAULT_PATHEXT`).
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC";
@@ -59,6 +132,8 @@ pub fn which(name: &str, env: &Env) -> Result<Option<PathBuf>, EngineError> {
     Ok(None)
 }
 
+/// PATH 후보 하나가 실행 파일인가. 여러 후보에서 찾는 탐색이라 읽을 수 없는 후보는 그 자리에 없는 것으로 본다
+/// (Python `shutil.which` 와 같다). "실패를 다른 값으로 바꾸지 않는다" 규칙의 명시 예외다(T-1100 PM 확인 6).
 fn is_executable(p: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -71,63 +146,335 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
-impl GitRunner for RealGit {
-    fn run(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, GitError> {
-        let mut child = Command::new("git")
+// ── 실제 실행기 ──────────────────────────────────────────────────────────
+
+/// Python `text=True, encoding="utf-8", errors="replace"` 와 같은 해석 — 깨진 바이트는 U+FFFD, 줄 끝은 `\n`.
+fn decode_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Python `returncode` — Unix 에서 신호로 끝나면 음수 신호 번호.
+fn exit_code(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return -signal;
+        }
+    }
+    status.code().expect("신호로 끝나지 않은 프로세스는 종료 코드를 갖는다")
+}
+
+/// 실제 git 프로세스. git 위치는 만들 때 환경 표 PATH 로 한 번 찾는다.
+pub struct RealGit<'a> {
+    env: &'a Env,
+    program: Option<PathBuf>,
+}
+
+impl<'a> RealGit<'a> {
+    pub fn new(env: &'a Env) -> Result<RealGit<'a>, EngineError> {
+        Ok(RealGit { env, program: which(GIT_PROGRAM, env)? })
+    }
+}
+
+/// 시간 초과 — 자식을 죽이고 거둔다.
+fn time_out(child: &mut Child, cwd: &Path, args: &[&str], after: Duration) -> GitError {
+    if let Err(error) = child.kill().and_then(|()| child.wait().map(|_| ())) {
+        return GitError::Io(error);
+    }
+    let mut argv = vec![GIT_PROGRAM.to_string(), "-C".to_string(), display(cwd)];
+    argv.extend(args.iter().map(|arg| arg.to_string()));
+    GitError::Timeout { argv, after }
+}
+
+impl GitRunner for RealGit<'_> {
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
+        -> Result<GitOutput, GitError> {
+        let Some(program) = &self.program else { return Err(GitError::Missing) };
+        let mut child = Command::new(program)
             .arg("-C")
             .arg(cwd)
             .args(args)
+            .env_clear()
+            .envs(self.env.iter())
+            .envs(env_add.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(GitError::Spawn)?;
-        // 출력 파이프가 차서 멈추지 않게 읽기는 별도 스레드가 맡는다. stdout 이 닫히는(=대개 종료) 순간을
-        // 채널로 받아 폴링 지연 없이 기다린다.
-        let mut out_pipe = child.stdout.take().expect("stdout");
-        let mut err_pipe = child.stderr.take().expect("stderr");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = out_pipe.read_to_end(&mut buf);
-            let _ = tx.send(buf);
-        });
-        let err_reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = err_pipe.read_to_end(&mut buf);
-        });
-        let started = Instant::now();
-        let stdout = match rx.recv_timeout(timeout) {
-            Ok(buf) => buf,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(GitError::Timeout);
-            }
-        };
-        let status = loop {
-            match child.try_wait().map_err(GitError::Spawn)? {
-                Some(status) => break status,
-                None if started.elapsed() >= timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(GitError::Timeout);
+            .map_err(|error| GitError::Spawn { program: program.clone(), error })?;
+        // 파이프가 차서 멈추지 않게 두 파이프를 스레드 둘이 끝까지 읽는다.
+        let (sender, receiver) = mpsc::channel::<(usize, std::io::Result<Vec<u8>>)>();
+        let stdout: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("표준 출력 파이프"));
+        let stderr: Box<dyn Read + Send> = Box::new(child.stderr.take().expect("표준 오류 파이프"));
+        for (index, mut pipe) in [stdout, stderr].into_iter().enumerate() {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let result = pipe.read_to_end(&mut buffer).map(|_| buffer);
+                // 받는 쪽이 시간 초과로 떠났으면 보낼 곳이 없다 — 버리는 유일한 실패다.
+                let _ = sender.send((index, result));
+            });
+        }
+        drop(sender);
+        let deadline = timeout.map(|after| Instant::now() + after);
+        let mut outputs: [Option<Vec<u8>>; 2] = [None, None];
+        for _ in 0..outputs.len() {
+            let received = match deadline {
+                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(deadline) => receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            };
+            let (index, result) = match received {
+                Ok(received) => received,
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(time_out(&mut child, cwd, args, timeout.expect("시간 제한이 있을 때만 시간 초과다")));
                 }
-                None => std::thread::sleep(Duration::from_millis(1)),
-            }
+                Err(RecvTimeoutError::Disconnected) => unreachable!("읽기 스레드는 끝나기 전에 결과를 보낸다"),
+            };
+            outputs[index] = Some(result.map_err(GitError::Io)?);
+        }
+        let status = match deadline {
+            None => child.wait().map_err(GitError::Io)?,
+            Some(deadline) => loop {
+                match child.try_wait().map_err(GitError::Io)? {
+                    Some(status) => break status,
+                    None if Instant::now() >= deadline => {
+                        return Err(time_out(&mut child, cwd, args, timeout.expect("시간 제한")));
+                    }
+                    None => std::thread::sleep(EXIT_POLL),
+                }
+            },
         };
-        let _ = err_reader.join();
-        Ok(GitOutput {
-            code: status.code().unwrap_or(-1),
-            // errors="replace"
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        let [stdout, stderr] = outputs.map(|output| decode_output(&output.expect("두 파이프를 다 읽었다")));
+        Ok(GitOutput { code: exit_code(status), stdout, stderr })
+    }
+}
+
+// ── 조회 결과 재사용 ─────────────────────────────────────────────────────
+
+/// `symbolic-ref` 읽기 꼴이 받는 옵션.
+const SYMBOLIC_REF_READ_OPTIONS: [&str; 3] = ["-q", "--quiet", "--short"];
+/// `config` 읽기 꼴의 첫 인자.
+const CONFIG_READ_OPTIONS: [&str; 3] = ["--get", "--get-all", "--get-regexp"];
+
+/// 다시 써도 되는 조회인가 — ref·객체·설정만 읽고 작업 트리·index 를 읽지 않는 허용 목록의 꼴.
+fn is_cacheable(args: &[&str]) -> bool {
+    let Some((subcommand, rest)) = args.split_first() else { return false };
+    let positional = rest.iter().filter(|arg| !arg.starts_with('-')).count();
+    match *subcommand {
+        "rev-parse" | "rev-list" | "ls-tree" | "show-ref" | "merge-base" => true,
+        "symbolic-ref" => {
+            rest.iter().all(|arg| !arg.starts_with('-') || SYMBOLIC_REF_READ_OPTIONS.contains(arg)) && positional == 1
+        }
+        "config" => match rest.first() {
+            // 읽기 옵션 뒤는 위치 인자뿐이어야 한다(`--file`·`--blob`·`--global` 등은 읽는 대상을 바꾼다).
+            Some(first) if CONFIG_READ_OPTIONS.contains(first) => rest[1..].iter().all(|arg| !arg.starts_with('-')),
+            _ => rest.len() == 1 && positional == 1,
+        },
+        _ => false,
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct CacheKey {
+    cwd: PathBuf,
+    args: Vec<String>,
+    env_add: Vec<(String, String)>,
+}
+
+/// 감싼 실행기의 읽기 조회 답을 한 프로세스 안에서 다시 쓴다. 허용 목록 밖 호출은 실행 전에 기억을 모두 버린다.
+/// 실패(`Err`)는 기억하지 않는다. 키는 (작업 폴더 표기 그대로, argv, 덧붙임) 이고 시간 제한은 키가 아니다.
+pub struct CachingGit<'a> {
+    inner: &'a dyn GitRunner,
+    memory: RefCell<HashMap<CacheKey, GitOutput>>,
+}
+
+impl<'a> CachingGit<'a> {
+    pub fn new(inner: &'a dyn GitRunner) -> CachingGit<'a> {
+        CachingGit { inner, memory: RefCell::new(HashMap::new()) }
+    }
+}
+
+impl GitRunner for CachingGit<'_> {
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
+        -> Result<GitOutput, GitError> {
+        if !is_cacheable(args) {
+            self.memory.borrow_mut().clear();
+            return self.inner.run(cwd, args, env_add, timeout);
+        }
+        let key = CacheKey {
+            cwd: cwd.to_path_buf(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            env_add: env_add.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+        };
+        if let Some(remembered) = self.memory.borrow().get(&key) {
+            return Ok(remembered.clone());
+        }
+        let output = self.inner.run(cwd, args, env_add, timeout)?;
+        self.memory.borrow_mut().insert(key, output.clone());
+        Ok(output)
+    }
+}
+
+// ── Python 실행 꼴 ───────────────────────────────────────────────────────
+
+/// `_git_run(argv, repo=)` — `(종료 코드, 표준 출력)`, git 이 없으면 None. 시간 제한 30초.
+pub fn git_run(runner: &dyn GitRunner, repo: &Path, argv: &[&str]) -> Result<Option<(i32, String)>, GitError> {
+    match runner.run(repo, argv, &[], Some(BOARD_GIT_TIMEOUT)) {
+        Ok(output) => Ok(Some((output.code, output.stdout))),
+        Err(GitError::Missing) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `_git_head_at(cwd)` — HEAD sha, 실패·저장소 밖이면 빈 글. 시간 제한 없음(Python 과 같다). git 이 없으면 오류.
+pub fn git_head_at(runner: &dyn GitRunner, cwd: &Path) -> Result<String, GitError> {
+    let output = runner.run(cwd, &["rev-parse", "HEAD"], &[], None)?;
+    Ok(if output.code == 0 { py_strip(&output.stdout).to_string() } else { String::new() })
+}
+
+/// `_cluster_current_branch(tree)` — 현재 브랜치. 분리된 HEAD·저장소 밖·git 없음은 None.
+pub fn cluster_current_branch(runner: &dyn GitRunner, tree: &Path) -> Result<Option<String>, GitError> {
+    let Some((code, stdout)) = git_run(runner, tree, &["symbolic-ref", "--quiet", "--short", "HEAD"])? else {
+        return Ok(None);
+    };
+    let name = py_strip(&stdout);
+    Ok((code == 0 && !name.is_empty()).then(|| name.to_string()))
+}
+
+/// `_git_scope_run(repo, args)` — `(종료 코드, 표준 출력)`. 시간 제한 30초, git 이 없으면 오류.
+pub fn git_scope_run(runner: &dyn GitRunner, repo: &Path, args: &[&str]) -> Result<(i32, String), GitError> {
+    let output = runner.run(repo, args, &[], Some(BOARD_GIT_TIMEOUT))?;
+    Ok((output.code, output.stdout))
+}
+
+/// `real_git_runner` 의 출력 방식(`GitOutputMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    /// 표준 출력.
+    Stdout,
+    /// 표준 출력 뒤에 표준 오류.
+    StdoutStderr,
+    /// 성공이면 표준 출력, 실패면 표준 오류(비었으면 표준 출력).
+    StdoutOrError,
+}
+
+/// `real_git_runner` 의 정책 묶음.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Captured {
+    /// git 이 없을 때의 종료 코드.
+    pub missing_rc: i32,
+    pub timeout: Duration,
+    pub output: OutputMode,
+    /// `LC_ALL=C`, `LANGUAGE=` 를 덧붙인다.
+    pub c_locale: bool,
+}
+
+impl Captured {
+    /// `worktree_git._real_git_runner` — git 없음 1, `PM_GIT_TIMEOUT`(제한 없음이면 1800초), 표준 출력과 오류.
+    pub fn worktree(env: &Env) -> Result<Captured, EngineError> {
+        Ok(Captured {
+            missing_rc: 1,
+            timeout: worktree_git_timeout(env)?.unwrap_or(WORKTREE_GIT_TIMEOUT_DEFAULT),
+            output: OutputMode::StdoutStderr,
+            c_locale: false,
         })
+    }
+}
+
+/// `real_git_runner(cwd, ...)(argv)` — `(종료 코드, 출력)`. git 이 없거나 찾은 git 이 사라졌으면 `missing_rc` 와 그 글이고,
+/// 그 밖의 실행 실패(시간 초과 등)는 오류다.
+pub fn run_captured(runner: &dyn GitRunner, cwd: &Path, argv: &[&str], how: &Captured) -> Result<(i32, String), GitError> {
+    let additions: &[(&str, &str)] = if how.c_locale { &C_LOCALE_ADDITIONS } else { &[] };
+    let output = match runner.run(cwd, argv, additions, Some(how.timeout)) {
+        Ok(output) => output,
+        Err(GitError::Missing) => return Ok((how.missing_rc, GIT_MISSING_TEXT.to_string())),
+        Err(GitError::Spawn { program, error }) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((how.missing_rc, GitError::Spawn { program, error }.to_string()));
+        }
+        Err(error) => return Err(error),
+    };
+    let text = match how.output {
+        OutputMode::Stdout => output.stdout,
+        OutputMode::StdoutStderr => output.stdout + &output.stderr,
+        OutputMode::StdoutOrError if output.code == 0 || output.stderr.is_empty() => output.stdout,
+        OutputMode::StdoutOrError => output.stderr,
+    };
+    Ok((output.code, text))
+}
+
+/// `_resolve_git_timeout` — `PM_GIT_TIMEOUT` 이 없으면 1800초, 제한 없음 낱말이면 None, 양의 정수면 그 초, 0 이하면 None,
+/// 읽지 못하면 1800초. 값이 UTF-8 이 아니면 엔진 오류.
+pub fn worktree_git_timeout(env: &Env) -> Result<Option<Duration>, EngineError> {
+    let Some(raw) = env.get("PM_GIT_TIMEOUT")? else { return Ok(Some(WORKTREE_GIT_TIMEOUT_DEFAULT)) };
+    let raw = py_strip(raw).to_lowercase();
+    if UNLIMITED_TIMEOUT_WORDS.contains(&raw.as_str()) {
+        return Ok(None);
+    }
+    Ok(match py_int(&raw) {
+        Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds.unsigned_abs())),
+        Some(_) => None,
+        None => Some(WORKTREE_GIT_TIMEOUT_DEFAULT),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod scripted {
+    //! 시험용 가짜 실행기 — argv 하나마다 정한 답, 표 밖 호출은 패닉, 호출을 기록한다.
+    use super::*;
+
+    pub type Call = (PathBuf, Vec<String>, Vec<(String, String)>, Option<Duration>);
+    type Answer = Box<dyn Fn() -> Result<GitOutput, GitError>>;
+
+    pub struct ScriptedGit {
+        answers: Vec<(Vec<String>, Answer)>,
+        pub calls: RefCell<Vec<Call>>,
+    }
+
+    impl ScriptedGit {
+        pub fn new() -> ScriptedGit {
+            ScriptedGit { answers: Vec::new(), calls: RefCell::new(Vec::new()) }
+        }
+
+        pub fn answer(mut self, argv: &[&str], answer: impl Fn() -> Result<GitOutput, GitError> + 'static) -> Self {
+            self.answers.push((argv.iter().map(|arg| arg.to_string()).collect(), Box::new(answer)));
+            self
+        }
+
+        pub fn count(&self, argv: &[&str]) -> usize {
+            self.calls.borrow().iter().filter(|(_, args, _, _)| args == argv).count()
+        }
+    }
+
+    pub fn ok(code: i32, stdout: &str, stderr: &str) -> Result<GitOutput, GitError> {
+        Ok(GitOutput { code, stdout: stdout.to_string(), stderr: stderr.to_string() })
+    }
+
+    impl GitRunner for ScriptedGit {
+        fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
+            -> Result<GitOutput, GitError> {
+            self.calls.borrow_mut().push((
+                cwd.to_path_buf(),
+                args.iter().map(|arg| arg.to_string()).collect(),
+                env_add.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+                timeout,
+            ));
+            let (_, answer) = self
+                .answers
+                .iter()
+                .find(|(argv, _)| argv == args)
+                .unwrap_or_else(|| panic!("표에 없는 git 호출: {args:?}"));
+            answer()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::scripted::{ok, ScriptedGit};
     use super::*;
+    use crate::tempdir::TempDir;
+    use std::ffi::OsString;
 
     #[test]
     fn pathext_suffixes_follow_python_shutil_which() {
@@ -136,5 +483,477 @@ mod tests {
         assert_eq!(pathext_suffixes(Some("")), default);
         assert_eq!(pathext_suffixes(Some(".EXE;;.CMD;")), [".EXE", ".CMD"]);
         assert_eq!(pathext_suffixes(Some(".py")), [".py"]);
+    }
+
+    // ── 실제 git 과 가짜 git 스크립트 ─────────────────────────────────────
+
+    /// 프로세스 환경에만 있고 환경 표에는 넣지 않는 변수.
+    const PROCESS_ONLY: &str = "CARGO_PKG_NAME";
+
+    /// 시험 프로세스 환경에서 git 설정·탐색에 닿는 값을 끊은 환경 표. 덧붙인 값이 앞의 같은 이름을 덮는다.
+    fn hermetic_env(dir: &Path, extra: &[(&str, OsString)]) -> Env {
+        let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
+            .filter(|(name, _)| {
+                let name = name.to_string_lossy().to_ascii_uppercase();
+                !name.starts_with("GIT_") && name != PROCESS_ONLY
+            })
+            .collect();
+        let fixed: [(&str, OsString); 7] = [
+            ("GIT_CONFIG_GLOBAL", dir.join("no-gitconfig").into_os_string()),
+            ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_CEILING_DIRECTORIES", dir.as_os_str().to_os_string()),
+            ("LC_ALL", "C".into()),
+            ("LANGUAGE", "".into()),
+            ("GIT_AUTHOR_NAME", "t".into()),
+            ("GIT_COMMITTER_NAME", "t".into()),
+        ];
+        for (name, value) in fixed.into_iter().chain(extra.iter().cloned()) {
+            pairs.retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(name));
+            pairs.push((name.into(), value));
+        }
+        Env::from_pairs(pairs)
+    }
+
+    /// 시험이 저장소를 꾸미는 git — 같은 격리 환경으로 돌리고 실패하면 시험 실패.
+    fn setup_git(env: &Env, cwd: &Path, args: &[&str]) -> String {
+        let git = RealGit::new(env).unwrap();
+        let mut full = vec!["-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false"];
+        full.extend(args);
+        let output = git.run(cwd, &full, &[], None).unwrap();
+        assert_eq!(output.code, 0, "git {args:?}: {}", output.stderr);
+        output.stdout
+    }
+
+    /// 파일 하나를 커밋한 임시 저장소(브랜치 main).
+    fn repository(dir: &Path, env: &Env, files: &[(&str, &[u8])]) -> PathBuf {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        setup_git(env, &repo, &["init", "-q", "-b", "main"]);
+        for (name, bytes) in files {
+            std::fs::write(repo.join(name), bytes).unwrap();
+        }
+        setup_git(env, &repo, &["add", "-A"]);
+        setup_git(env, &repo, &["commit", "-q", "-m", "init"]);
+        repo
+    }
+
+    /// 임시 폴더에 가짜 `git` 을 둔다(Unix `sh`, Windows `git.cmd`). 돌려주는 값은 그 폴더다.
+    fn fake_git(dir: &Path, unix_body: &str, windows_body: &str) -> PathBuf {
+        let bin = dir.join("fake-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        if cfg!(windows) {
+            std::fs::write(bin.join("git.cmd"), format!("@echo off\r\n{windows_body}\r\n")).unwrap();
+        } else {
+            // 이 프로세스가 쓰기로 연 파일을 다른 시험 스레드의 fork 가 물려받으면 실행이 ETXTBSY 로 막힌다.
+            // 내용은 다른 이름에 쓰고 실행 파일 자리는 자식 프로세스(cp)가 만든다.
+            let source = dir.join("fake-git-source");
+            std::fs::write(&source, format!("#!/bin/sh\n{unix_body}\n")).unwrap();
+            let script = bin.join("git");
+            assert!(std::process::Command::new("cp").arg(&source).arg(&script).status().unwrap().success());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        bin
+    }
+
+    /// PATH 를 `bin` 하나로 둔 환경 표(git 없음 시험).
+    fn env_with_only_path(dir: &Path, bin: &Path) -> Env {
+        hermetic_env(dir, &[("PATH", bin.as_os_str().to_os_string())])
+    }
+
+    /// PATH 맨 앞에 `bin` 을 둔 환경 표(가짜 git 시험. 스크립트가 쓰는 sleep·ping 은 원래 PATH 에서 찾는다).
+    fn env_with_path(dir: &Path, bin: &Path, extra: &[(&str, OsString)]) -> Env {
+        let mut paths = vec![bin.to_path_buf()];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        let mut all: Vec<(&str, OsString)> = vec![("PATH", std::env::join_paths(paths).unwrap())];
+        all.extend(extra.iter().cloned());
+        hermetic_env(dir, &all)
+    }
+
+    #[test]
+    fn real_git_reports_code_stdout_stderr() {
+        let d = TempDir::new();
+        let env = hermetic_env(d.path(), &[]);
+        let repo = repository(d.path(), &env, &[("a.txt", b"a\n")]);
+        let git = RealGit::new(&env).unwrap();
+        let missing = git.run(&repo, &["rev-parse", "--verify", "nope"], &[], Some(BOARD_GIT_TIMEOUT)).unwrap();
+        assert_eq!((missing.code, missing.stdout.as_str()), (128, ""));
+        assert_eq!(missing.stderr, "fatal: Needed a single revision\n");
+        let quiet = git.run(&repo, &["rev-parse", "--verify", "--quiet", "nope"], &[], None).unwrap();
+        assert_eq!(quiet, GitOutput { code: 1, stdout: String::new(), stderr: String::new() });
+        let branch = git.run(&repo, &["rev-parse", "--abbrev-ref", "HEAD"], &[], None).unwrap();
+        assert_eq!(branch, GitOutput { code: 0, stdout: "main\n".into(), stderr: String::new() });
+    }
+
+    #[test]
+    fn real_git_turns_crlf_and_cr_into_lf() {
+        let d = TempDir::new();
+        let env = hermetic_env(d.path(), &[]);
+        let repo = repository(
+            d.path(),
+            &env,
+            &[("crlf.txt", b"a\r\nb\r\n"), ("cr.txt", b"a\rb\r"), ("bad.txt", b"ok \xff\xfe \xed\xa0\x80 \xc3 end\n")],
+        );
+        let git = RealGit::new(&env).unwrap();
+        let show = |name: &str| git.run(&repo, &["show", &format!("HEAD:{name}")], &[], None).unwrap().stdout;
+        assert_eq!(show("crlf.txt"), "a\nb\n");
+        assert_eq!(show("cr.txt"), "a\nb\n");
+        // CPython 3.12 `decode("utf-8", errors="replace")` 결과(설계 실측 6).
+        assert_eq!(show("bad.txt"), "ok \u{fffd}\u{fffd} \u{fffd}\u{fffd}\u{fffd} \u{fffd} end\n");
+    }
+
+    #[test]
+    fn real_git_passes_env_table_and_additions() {
+        // cargo 는 시험 프로세스에 CARGO_PKG_NAME 을 준다. 환경 표에서는 뺀다 — 자식이 그 값을 받으면 프로세스 환경을 쓴 것이다.
+        assert!(std::env::var_os(PROCESS_ONLY).is_some(), "시험 전제: {PROCESS_ONLY} 가 프로세스 환경에 있다");
+        let d = TempDir::new();
+        let bin = fake_git(
+            d.path(),
+            &format!("printf '%s|%s|%s' \"$PM_PROBE\" \"$LC_ALL\" \"${{{PROCESS_ONLY}-unset}}\""),
+            &format!("echo %PM_PROBE%^|%LC_ALL%^|%{PROCESS_ONLY}%"),
+        );
+        let env = env_with_path(d.path(), &bin, &[("PM_PROBE", "from-table".into())]);
+        let git = RealGit::new(&env).unwrap();
+        let output = git.run(d.path(), &["x"], &[("LC_ALL", "C.UTF-8")], None).unwrap();
+        let shown = output.stdout.trim_end();
+        if cfg!(windows) {
+            // 배치 파일 안에서 정의되지 않은 `%이름%` 은 빈 글로 펼쳐진다.
+            assert_eq!(shown, "from-table|C.UTF-8|");
+        } else {
+            assert_eq!(shown, "from-table|C.UTF-8|unset");
+        }
+    }
+
+    #[test]
+    fn real_git_missing_from_path_is_missing() {
+        let d = TempDir::new();
+        let empty = d.path().join("empty-bin");
+        std::fs::create_dir_all(&empty).unwrap();
+        let env = env_with_only_path(d.path(), &empty);
+        let git = RealGit::new(&env).unwrap();
+        assert!(matches!(git.run(d.path(), &["--version"], &[], None), Err(GitError::Missing)));
+    }
+
+    #[test]
+    fn real_git_times_out_and_reaps() {
+        let d = TempDir::new();
+        let bin = fake_git(d.path(), "exec sleep 5", "ping -n 6 127.0.0.1 >nul");
+        let env = env_with_path(d.path(), &bin, &[]);
+        let git = RealGit::new(&env).unwrap();
+        let started = Instant::now();
+        let result = git.run(d.path(), &["fetch", "origin"], &[], Some(Duration::from_millis(200)));
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        match result {
+            Err(GitError::Timeout { argv, after }) => {
+                assert_eq!(argv, ["git".to_string(), "-C".into(), display(d.path()), "fetch".into(), "origin".into()]);
+                assert_eq!(after, Duration::from_millis(200));
+            }
+            other => panic!("시간 초과가 아니다: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_git_signal_exit_is_negative() {
+        let d = TempDir::new();
+        let bin = fake_git(d.path(), "kill -9 $$", "");
+        let env = env_with_path(d.path(), &bin, &[]);
+        let output = RealGit::new(&env).unwrap().run(d.path(), &["x"], &[], Some(BOARD_GIT_TIMEOUT)).unwrap();
+        assert_eq!(output.code, -9);
+    }
+
+    // ── 재사용 ───────────────────────────────────────────────────────────
+
+    fn counting() -> ScriptedGit {
+        ScriptedGit::new()
+            .answer(&["rev-parse", "--abbrev-ref", "HEAD"], || ok(0, "main\n", ""))
+            .answer(&["config", "--get", "branch.main.remote"], || ok(0, "origin\n", ""))
+            .answer(&["config", "--get", "no.such"], || ok(1, "", ""))
+            .answer(&["fetch", "origin"], || ok(0, "", ""))
+            .answer(&["status", "--porcelain"], || ok(0, "", ""))
+    }
+
+    #[test]
+    fn cache_reuses_read_queries() {
+        let inner = counting();
+        let git = CachingGit::new(&inner);
+        let cwd = Path::new("/board");
+        for _ in 0..3 {
+            assert_eq!(git.run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"], &[], None).unwrap().stdout, "main\n");
+            assert_eq!(git.run(cwd, &["config", "--get", "no.such"], &[], Some(BOARD_GIT_TIMEOUT)).unwrap().code, 1);
+        }
+        assert_eq!(inner.count(&["rev-parse", "--abbrev-ref", "HEAD"]), 1);
+        assert_eq!(inner.count(&["config", "--get", "no.such"]), 1, "0 이 아닌 종료 코드도 답이라 기억한다");
+    }
+
+    #[test]
+    fn cache_clears_after_other_commands() {
+        let inner = counting();
+        let git = CachingGit::new(&inner);
+        let cwd = Path::new("/board");
+        let read = ["rev-parse", "--abbrev-ref", "HEAD"];
+        git.run(cwd, &read, &[], None).unwrap();
+        git.run(cwd, &["fetch", "origin"], &[], None).unwrap();
+        git.run(cwd, &read, &[], None).unwrap();
+        assert_eq!(inner.count(&read), 2, "fetch 뒤에는 다시 돈다");
+        git.run(cwd, &["status", "--porcelain"], &[], None).unwrap();
+        git.run(cwd, &["status", "--porcelain"], &[], None).unwrap();
+        git.run(cwd, &read, &[], None).unwrap();
+        assert_eq!(inner.count(&["status", "--porcelain"]), 2, "작업 트리를 읽는 꼴은 기억하지 않는다");
+        assert_eq!(inner.count(&read), 3, "status 도 기억을 버린다");
+    }
+
+    #[test]
+    fn cache_keys_include_cwd_and_env_additions() {
+        let inner = counting();
+        let git = CachingGit::new(&inner);
+        let read = ["rev-parse", "--abbrev-ref", "HEAD"];
+        git.run(Path::new("/a"), &read, &[], None).unwrap();
+        git.run(Path::new("/b"), &read, &[], None).unwrap();
+        git.run(Path::new("/a"), &read, &[("LC_ALL", "C")], None).unwrap();
+        git.run(Path::new("/a"), &read, &[("LC_ALL", "C")], Some(BOARD_GIT_TIMEOUT)).unwrap();
+        git.run(Path::new("/a"), &read, &[], Some(BOARD_GIT_TIMEOUT)).unwrap();
+        assert_eq!(inner.count(&read), 3, "폴더·덧붙임이 다르면 따로, 시간 제한은 키가 아니다");
+    }
+
+    #[test]
+    fn cache_does_not_keep_errors() {
+        let first = std::rc::Rc::new(std::cell::Cell::new(true));
+        let inner = ScriptedGit::new().answer(&["rev-list", "--count", "HEAD"], move || {
+            if first.replace(false) { Err(GitError::Io(std::io::Error::other("읽기 실패"))) } else { ok(0, "3\n", "") }
+        });
+        let git = CachingGit::new(&inner);
+        let read = ["rev-list", "--count", "HEAD"];
+        assert!(git.run(Path::new("/b"), &read, &[], None).is_err());
+        assert_eq!(git.run(Path::new("/b"), &read, &[], None).unwrap().stdout, "3\n");
+        assert_eq!(git.run(Path::new("/b"), &read, &[], None).unwrap().stdout, "3\n");
+        assert_eq!(inner.count(&read), 2);
+    }
+
+    #[test]
+    fn cache_allow_list_is_read_only() {
+        let cacheable: [&[&str]; 12] = [
+            &["rev-parse", "--git-path", "FETCH_HEAD"],
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+            &["ls-tree", "-r", "-z", "--name-only", "refs/remotes/origin/main", "--", "tickets/"],
+            &["show-ref", "--verify", "refs/heads/main"],
+            &["merge-base", "HEAD", "origin/main"],
+            &["symbolic-ref", "-q", "HEAD"],
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            &["config", "--get", "branch.main.remote"],
+            &["config", "--get-all", "remote.origin.url"],
+            &["config", "--get-regexp", "^branch"],
+            &["config", "user.email"],
+            &["rev-parse"],
+        ];
+        let not_cacheable: [&[&str]; 17] = [
+            &["status", "--porcelain"],
+            &["diff", "--quiet"],
+            &["ls-files"],
+            &["check-ignore", "x"],
+            &["config", "--unset", "a.b"],
+            &["config", "a.b", "c"],
+            &["config", "--file", "f", "--get", "a.b"],
+            &["config", "--get", "--file", "f", "a.b"],
+            &["config", "--get", "--global", "a.b"],
+            &["config", "--get", "--blob", "HEAD:x", "a.b"],
+            &["config"],
+            &["symbolic-ref", "HEAD", "refs/heads/x"],
+            &["symbolic-ref", "-d", "HEAD"],
+            &["symbolic-ref", "-q"],
+            &["fetch", "origin"],
+            &["commit", "-m", "x"],
+            &[],
+        ];
+        for args in cacheable {
+            assert!(is_cacheable(args), "{args:?}");
+        }
+        for args in not_cacheable {
+            assert!(!is_cacheable(args), "{args:?}");
+        }
+    }
+
+    // ── real_git_runner 꼴 ───────────────────────────────────────────────
+
+    fn captured(output: OutputMode) -> Captured {
+        Captured { missing_rc: 127, timeout: Duration::from_secs(120), output, c_locale: false }
+    }
+
+    #[test]
+    fn captured_output_modes() {
+        let inner = ScriptedGit::new()
+            .answer(&["ok"], || ok(0, "out\n", "warn\n"))
+            .answer(&["fail"], || ok(2, "partial\n", "fatal: x\n"))
+            .answer(&["quiet-fail"], || ok(1, "only-out\n", ""));
+        let cwd = Path::new("/repo");
+        let run = |argv: &[&str], mode| run_captured(&inner, cwd, argv, &captured(mode)).unwrap();
+        assert_eq!(run(&["ok"], OutputMode::Stdout), (0, "out\n".into()));
+        assert_eq!(run(&["fail"], OutputMode::Stdout), (2, "partial\n".into()));
+        assert_eq!(run(&["ok"], OutputMode::StdoutStderr), (0, "out\nwarn\n".into()));
+        assert_eq!(run(&["fail"], OutputMode::StdoutStderr), (2, "partial\nfatal: x\n".into()));
+        assert_eq!(run(&["ok"], OutputMode::StdoutOrError), (0, "out\n".into()));
+        assert_eq!(run(&["fail"], OutputMode::StdoutOrError), (2, "fatal: x\n".into()));
+        assert_eq!(run(&["quiet-fail"], OutputMode::StdoutOrError), (1, "only-out\n".into()));
+        assert!(inner.calls.borrow().iter().all(|(_, _, _, timeout)| *timeout == Some(Duration::from_secs(120))));
+        let timing_out = ScriptedGit::new()
+            .answer(&["slow"], || Err(GitError::Timeout { argv: vec!["git".into()], after: Duration::from_secs(1) }));
+        assert!(matches!(run_captured(&timing_out, cwd, &["slow"], &captured(OutputMode::Stdout)), Err(GitError::Timeout { .. })));
+    }
+
+    #[test]
+    fn captured_missing_git_gives_missing_rc() {
+        let d = TempDir::new();
+        let empty = d.path().join("empty-bin");
+        std::fs::create_dir_all(&empty).unwrap();
+        let env = env_with_only_path(d.path(), &empty);
+        let git = RealGit::new(&env).unwrap();
+        assert_eq!(
+            run_captured(&git, d.path(), &["status"], &captured(OutputMode::StdoutOrError)).unwrap(),
+            (127, GIT_MISSING_TEXT.to_string())
+        );
+        assert_eq!(run_captured(&git, d.path(), &["status"], &Captured::worktree(&env).unwrap()).unwrap().0, 1);
+        // 찾은 뒤 사라진 git: 띄우기의 NotFound 도 git 없음 종료 코드다.
+        let vanished = ScriptedGit::new().answer(&["status"], || {
+            Err(GitError::Spawn {
+                program: PathBuf::from("/gone/git"),
+                error: std::io::Error::from_raw_os_error(2),
+            })
+        });
+        let (code, text) = run_captured(&vanished, d.path(), &["status"], &captured(OutputMode::Stdout)).unwrap();
+        assert_eq!(code, 127);
+        if cfg!(unix) {
+            assert_eq!(text, "[Errno 2] No such file or directory: '/gone/git'");
+        }
+    }
+
+    #[test]
+    fn captured_c_locale_adds_lc_all() {
+        let inner = ScriptedGit::new().answer(&["ls-files"], || ok(0, "", ""));
+        let mut how = captured(OutputMode::StdoutOrError);
+        run_captured(&inner, Path::new("/r"), &["ls-files"], &how).unwrap();
+        how.c_locale = true;
+        run_captured(&inner, Path::new("/r"), &["ls-files"], &how).unwrap();
+        let calls = inner.calls.borrow();
+        assert!(calls[0].2.is_empty());
+        assert_eq!(calls[1].2, [("LC_ALL".to_string(), "C".to_string()), ("LANGUAGE".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn captured_worktree_timeout_follows_pm_git_timeout() {
+        let with = |value: Option<&str>| {
+            let env = match value {
+                Some(value) => Env::from_pairs([("PM_GIT_TIMEOUT", value)]),
+                None => Env::from_pairs(Vec::<(String, String)>::new()),
+            };
+            worktree_git_timeout(&env).unwrap()
+        };
+        let secs = |n| Some(Duration::from_secs(n));
+        assert_eq!(with(None), secs(1800));
+        for unlimited in ["0", "none", " UNLIMITED ", "", "  "] {
+            assert_eq!(with(Some(unlimited)), None, "{unlimited:?}");
+        }
+        assert_eq!(with(Some("45")), secs(45));
+        assert_eq!(with(Some("-3")), None);
+        assert_eq!(with(Some("abc")), secs(1800));
+        assert_eq!(with(Some("1_0")), secs(10));
+        assert_eq!(with(Some("+5")), secs(5));
+        assert_eq!(with(Some(" 7 ")), secs(7));
+        let none = Env::from_pairs([("PM_GIT_TIMEOUT", "none")]);
+        assert_eq!(Captured::worktree(&none).unwrap().timeout, WORKTREE_GIT_TIMEOUT_DEFAULT);
+        let five = Env::from_pairs([("PM_GIT_TIMEOUT", "5")]);
+        assert_eq!(
+            Captured::worktree(&five).unwrap(),
+            Captured { missing_rc: 1, timeout: Duration::from_secs(5), output: OutputMode::StdoutStderr, c_locale: false }
+        );
+    }
+
+    // ── 실행 꼴 함수 ─────────────────────────────────────────────────────
+
+    #[test]
+    fn wrapper_git_run_none_without_git() {
+        let d = TempDir::new();
+        let empty = d.path().join("empty-bin");
+        std::fs::create_dir_all(&empty).unwrap();
+        let env = env_with_only_path(d.path(), &empty);
+        let git = RealGit::new(&env).unwrap();
+        assert_eq!(git_run(&git, d.path(), &["rev-parse", "HEAD"]).unwrap(), None);
+        assert_eq!(cluster_current_branch(&git, d.path()).unwrap(), None);
+        assert!(matches!(git_head_at(&git, d.path()), Err(GitError::Missing)));
+        assert!(matches!(git_scope_run(&git, d.path(), &["status"]), Err(GitError::Missing)));
+        let real_env = hermetic_env(d.path(), &[]);
+        let repo = repository(d.path(), &real_env, &[("a", b"a")]);
+        let real = RealGit::new(&real_env).unwrap();
+        let (code, stdout) = git_run(&real, &repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap().unwrap();
+        assert_eq!((code, stdout.as_str()), (0, "main\n"));
+    }
+
+    #[test]
+    fn wrapper_git_head_at_reads_head_or_empty() {
+        let d = TempDir::new();
+        let env = hermetic_env(d.path(), &[]);
+        let repo = repository(d.path(), &env, &[("a", b"a")]);
+        let git = RealGit::new(&env).unwrap();
+        let sha = setup_git(&env, &repo, &["rev-parse", "HEAD"]);
+        assert_eq!(git_head_at(&git, &repo).unwrap(), sha.trim());
+        assert_eq!(sha.trim().len(), 40);
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(git_head_at(&git, &outside).unwrap(), "");
+    }
+
+    #[test]
+    fn wrapper_cluster_current_branch_none_when_detached() {
+        let d = TempDir::new();
+        let env = hermetic_env(d.path(), &[]);
+        let repo = repository(d.path(), &env, &[("a", b"a")]);
+        let git = RealGit::new(&env).unwrap();
+        assert_eq!(cluster_current_branch(&git, &repo).unwrap().as_deref(), Some("main"));
+        setup_git(&env, &repo, &["checkout", "-q", "--detach"]);
+        assert_eq!(cluster_current_branch(&git, &repo).unwrap(), None);
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(cluster_current_branch(&git, &outside).unwrap(), None);
+    }
+
+    #[test]
+    fn wrapper_git_scope_run_reports_code_and_stdout() {
+        let d = TempDir::new();
+        let env = hermetic_env(d.path(), &[]);
+        let repo = repository(d.path(), &env, &[("a.txt", b"a")]);
+        std::fs::write(repo.join("b.txt"), "b").unwrap();
+        let git = RealGit::new(&env).unwrap();
+        assert_eq!(git_scope_run(&git, &repo, &["status", "--porcelain"]).unwrap(), (0, "?? b.txt\n".to_string()));
+        let (code, stdout) = git_scope_run(&git, &repo, &["rev-parse", "--verify", "nope"]).unwrap();
+        assert_eq!((code, stdout.as_str()), (128, ""));
+    }
+
+    #[test]
+    fn error_texts_follow_python() {
+        let missing = GitError::Missing;
+        assert_eq!((missing.type_name(), missing.to_string().as_str()), ("FileNotFoundError", "[Errno 2] No such file or directory: 'git'"));
+        let timeout = GitError::Timeout {
+            argv: vec!["git".into(), "-C".into(), "/b".into(), "fetch".into(), "origin".into()],
+            after: Duration::from_secs(5),
+        };
+        assert_eq!(timeout.type_name(), "TimeoutExpired");
+        assert_eq!(timeout.to_string(), "Command '['git', '-C', '/b', 'fetch', 'origin']' timed out after 5 seconds");
+        let fractional = GitError::Timeout { argv: vec!["git".into()], after: Duration::from_millis(200) };
+        assert_eq!(fractional.to_string(), "Command '['git']' timed out after 0.2 seconds");
+        let denied = GitError::Spawn {
+            program: PathBuf::from("/x/git"),
+            error: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        assert_eq!(denied.type_name(), "PermissionError");
+        if cfg!(unix) {
+            let spawn = GitError::Spawn { program: PathBuf::from("/x/git"), error: std::io::Error::from_raw_os_error(13) };
+            assert_eq!(spawn.to_string(), "[Errno 13] Permission denied: '/x/git'");
+            let io = GitError::Io(std::io::Error::from_raw_os_error(32));
+            assert_eq!((io.type_name(), io.to_string().as_str()), ("OSError", "[Errno 32] Broken pipe"));
+        }
+        let engine = EngineError::from(GitError::Missing);
+        assert_eq!(engine.lines(), ["[엔진 오류] FileNotFoundError: [Errno 2] No such file or directory: 'git'"]);
     }
 }

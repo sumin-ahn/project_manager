@@ -1,5 +1,7 @@
 //! git freshness 판정과 표시 (Python `domain/git_freshness.py` 일부).
 
+use pm_pycompat::pyfmt::py_int;
+
 /// `parse_git_ahead_behind` — `"<ahead>\t<behind>"`.
 pub fn parse_git_ahead_behind(output: &str) -> Option<(i64, i64)> {
     let parts: Vec<&str> = pm_pycompat::pyfmt::py_strip(output).split_whitespace().collect();
@@ -7,15 +9,6 @@ pub fn parse_git_ahead_behind(output: &str) -> Option<(i64, i64)> {
         return None;
     }
     Some((py_int(parts[0])?, py_int(parts[1])?))
-}
-
-/// 파이썬 `int(str)` — 부호·밑줄 구분 허용.
-fn py_int(s: &str) -> Option<i64> {
-    let t = s.strip_prefix('+').unwrap_or(s);
-    if t.starts_with('_') || t.ends_with('_') || t.contains("__") {
-        return None;
-    }
-    t.replace('_', "").parse().ok()
 }
 
 #[derive(Debug, Clone, Default)]

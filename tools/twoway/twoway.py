@@ -7,11 +7,13 @@
    덧씌운 합성 홈 S, `--real-home` 을 주면 그 PM 홈의 `.project_manager` 사본.
 3. 홈마다 `cases/stage2.json` 의 사례를 두 판으로 실행해 종료 코드·표준 출력·표준 오류를 비교하고,
    보드 폴더의 머리말 왕복 결과 트리를 비교한다. 사례 묶음: 목록·조회, 인자, 홈(현재 폴더를 바꿔 Rust 판의
-   홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만 PowerShell 5.1 받아 가기(생성 홈 A·B·S).
+   홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만 PowerShell 5.1 받아 가기(생성 홈 A·B·S), 소유 홈(생성 홈의
+   연결 작업 폴더와 공용 저장소 작업 폴더에서 소유 PM 홈 해석을 본다)과 소유 홈 거절 자리 3개.
 4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 머리말 왕복 1건도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
+사례 파일의 사례 목록 가운데 빈 것이 있으면 비교를 시작하지 않고, 사례를 0건 만든 묶음이 있으면 끝에 종료 코드 1 이다.
 장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고, PATH 맨 앞의
 가짜 claude·codex·opencode(바로 rc 91), `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site`(모델 한도 조회 고정 값),
 작업 폴더 안 빈 `XDG_CONFIG_HOME`(물려받은 `OPENCODE_CONFIG_DIR` 은 지움)을 쓴다. 원본 PM 홈에는 쓰지 않으며
@@ -102,6 +104,13 @@ class Comparison:
         self.shipping_ok = True
         # PowerShell 받아 가기 합계(Python 판 기준): 사례, 표준 출력 줄, 표준 오류 줄.
         self.powershell = {"cases": 0, "stdout_lines": 0, "stderr_lines": 0}
+        # 사례를 0건 만든 사례 묶음("홈 이름: 묶음 이름"). 하나라도 있으면 종료 코드 1 이다.
+        self.empty_groups: list[str] = []
+
+    def require_cases(self, home: str, group: str, count: int) -> None:
+        if count == 0:
+            self.empty_groups.append(f"{home}: {group}")
+            sys.stderr.write(f"[twoway] 사례 0건인 묶음: {home}: {group}\n")
 
     def add(self, row: dict, outputs: tuple[bytes, bytes, bytes, bytes] | None) -> None:
         if row["verdict"] != "같음" and outputs is not None:
@@ -125,7 +134,8 @@ class Comparison:
 
     def exit_code(self) -> int:
         command_cases = sum(row["case"] != ROUNDTRIP_CASE for row in self.rows)
-        ok = command_cases > 0 and self.count("설명 안 된 차이") == 0 and self.shipping_ok
+        ok = (command_cases > 0 and not self.empty_groups and self.count("설명 안 된 차이") == 0
+              and self.shipping_ok)
         return 0 if ok else 1
 
 
@@ -422,6 +432,25 @@ def check_shipping(home: Path, environment: dict[str, str], comparison: Comparis
         print(f"  출하 확인 통과: 설치 파일 {len(installed)}개, Rust 쪽 경로 {len(rust_paths)}개와 겹침 없음")
 
 
+# 사례 파일에서 사례를 만드는 목록(키 경로). 하나라도 비면 비교를 시작하지 않고 종료 코드 1 이다.
+CASE_GROUP_KEYS = (("list",), ("show_status_dirs",), ("show_odd_ids",), ("argument",), ("home_lookup", "work_folder"),
+                   ("home_lookup", "engine_folder"), ("home_lookup", "code_slot"), ("closed_stdout",), ("powershell",),
+                   ("owning_home", "argv"))
+
+
+def empty_case_definitions() -> list[str]:
+    """사례 파일에서 빈 사례 목록의 키 경로."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    empty = []
+    for keys in CASE_GROUP_KEYS:
+        value = spec
+        for key in keys:
+            value = value[key]
+        if not value:
+            empty.append(".".join(keys))
+    return empty
+
+
 def load_cases(home: Path) -> list[tuple[str, list[str], dict[str, str]]]:
     spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
     cases = []
@@ -493,6 +522,7 @@ def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Co
     for case, argv, session in cases:
         compare_case(name, case, [*python_board(home), *argv], [*rust_board(None), *argv], home,
                      dict(environment, **session), comparison)
+    comparison.require_cases(name, "목록·조회", len(cases))
     print(f"  홈 {name}: 사례 {len(cases)}")
 
 
@@ -501,6 +531,7 @@ def run_argument_cases(name: str, home: Path, environment: dict[str, str], compa
     for argv in spec["argument"]:
         compare_case(name, "인자: " + (" ".join(argv) or "(없음)"), [*python_board(home), *argv],
                      [*rust_board(None), *argv], home, environment, comparison)
+    comparison.require_cases(name, "인자", len(spec["argument"]))
     print(f"  홈 {name}: 인자 사례 {len(spec['argument'])}")
 
 
@@ -519,6 +550,7 @@ def run_home_lookup_cases(name: str, home: Path, work: Path, environment: dict[s
             compare_case(name, f"홈({label}): {' '.join(argv)}", [*python_board(home), *argv],
                          [*rust_board(rust_home), *argv], cwd, environment, comparison)
             count += 1
+    comparison.require_cases(name, "홈 찾기", count)
     print(f"  홈 {name}: 홈 찾기 사례 {count}")
 
 
@@ -527,6 +559,7 @@ def run_closed_stdout_cases(name: str, home: Path, environment: dict[str, str], 
     for argv in cases:
         compare_case(name, f"닫힌 표준 출력: {' '.join(argv)}", [*python_board(home), *argv],
                      [*rust_board(None), *argv], home, environment, comparison, closed_stdout=True)
+    comparison.require_cases(name, "닫힌 표준 출력", len(cases))
     print(f"  홈 {name}: 닫힌 표준 출력 사례 {len(cases)}")
 
 
@@ -570,6 +603,7 @@ def run_powershell_cases(name: str, home: Path, work: Path, environment: dict[st
         comparison.powershell["cases"] += 1
         comparison.powershell["stdout_lines"] += len(python_out)
         comparison.powershell["stderr_lines"] += len(python_err)
+    comparison.require_cases(name, "PowerShell", len(argv_list))
     print(f"  홈 {name}: PowerShell 받아 가기 사례 {len(argv_list)}")
 
 
@@ -612,6 +646,66 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     if generated and os.name == "nt":
         run_powershell_cases(name, home, work, environment, comparison)
     compare_frontmatter_roundtrip(name, home, work, environment, comparison)
+    if generated:
+        run_owning_home_cases(name, home, work, environment, comparison)
+
+
+def engine_copy(place: Path) -> None:
+    """그 자리에 엔진 사본을 둔다(추적하지 않는 파일). Python 판을 그 자리 기준으로 부르기 위해서다."""
+    shutil.copytree(REPO_ROOT / ".project_manager" / "tools", place / ".project_manager" / "tools",
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+
+
+def run_owning_home_cases(name: str, home: Path, work: Path, environment: dict[str, str],
+                          comparison: Comparison) -> None:
+    """소유 PM 홈 해석. Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `--home <자리>`."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))["owning_home"]
+    base = work / f"{name}-owning"
+    base.mkdir()
+    linked = base / "linked"
+    run_checked(["git", "-C", str(home), "worktree", "add", "-q", "--detach", str(linked)], work, environment)
+    slot = base / "slot"
+    bare = home / ".repos" / f"{CODE_REPO_NAME}.git"
+    run_checked(["git", "-C", str(bare), "worktree", "add", "-q", "--detach", str(slot), "main"], work, environment)
+    engine_copy(slot)
+    first = ticket_ids(home)[0][1]
+    count = 0
+    for label, place in (("홈 git 의 연결 작업 폴더", linked), ("공용 저장소 작업 폴더", slot)):
+        for argv in [*spec["argv"], ["show", first]]:
+            compare_case(name, f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
+                         [*rust_board(place), *argv], place, environment, comparison)
+            count += 1
+    comparison.require_cases(name, "소유 홈", count)
+    print(f"  홈 {name}: 소유 홈 사례 {count}")
+
+
+def run_owning_home_reject_cases(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """소유 PM 홈을 정하지 못하는 자리 셋. 두 판 모두 `[중단]` 과 종료 코드 1 이어야 한다."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))["owning_home"]
+    base = work / "owning-reject"
+    base.mkdir()
+    outside = base / "outside"
+    run_checked(["git", "-C", str(make_code_repository(base, "outside", environment)), "worktree", "add", "-q",
+                 "--detach", str(outside), "main"], work, environment)
+    broken = base / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("not a pointer\n", encoding="utf-8")
+    homeless = base / "homeless"
+    homeless_bare = homeless / ".repos" / f"{CODE_REPO_NAME}.git"
+    homeless_bare.parent.mkdir(parents=True)
+    run_checked(["git", "clone", "-q", "--bare", str(make_code_repository(base, "homeless", environment)),
+                 str(homeless_bare)], work, environment)
+    homeless_slot = homeless / "work" / "code_1"
+    run_checked(["git", "-C", str(homeless_bare), "worktree", "add", "-q", "--detach", str(homeless_slot), "main"],
+                work, environment)
+    places = (("공용 저장소가 .repos 밖", outside), ("깨진 .git 포인터", broken), (".project_manager 없는 홈", homeless_slot))
+    for label, place in places:
+        engine_copy(place)
+        for argv in spec["argv"]:
+            compare_case("거절", f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
+                         [*rust_board(place), *argv], place, environment, comparison)
+    comparison.require_cases("거절", "소유 홈 거절", len(places) * len(spec["argv"]))
+    print(f"  소유 홈 거절 사례 {len(places) * len(spec['argv'])}")
 
 
 def remove_tree(path: Path) -> None:
@@ -640,6 +734,10 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
+    empty = empty_case_definitions()
+    if empty:
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {CASES_FILE.name}): {', '.join(empty)}\n")
+        return 1
     build_rust()
     keep_work = arguments.work is not None
     if keep_work:
@@ -659,6 +757,7 @@ def main(argv: list[str]) -> int:
     compare_home("B", home_b, work, environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)
     compare_home("S", home_b, work, environment, comparison)
+    run_owning_home_reject_cases(work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False)

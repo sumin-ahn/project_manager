@@ -14,7 +14,7 @@ pub const FRESHNESS_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAFT_PATHSPEC: [&str; 2] = [".", ":!tickets/.drafts"];
 
 fn board_git(runner: &dyn GitRunner, home: &Home, args: &[&str], timeout: Duration) -> Result<GitOutput, GitError> {
-    runner.run(&home.board_root, args, timeout)
+    runner.run(&home.board_root, args, &[], Some(timeout))
 }
 
 /// `_board_git_enabled` — git 바이너리 + `board_root/.git`.
@@ -176,9 +176,11 @@ pub(crate) mod fake {
     }
 
     impl GitRunner for FakeGit {
-        fn run(&self, _cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, GitError> {
+        fn run(&self, _cwd: &Path, args: &[&str], _env_add: &[(&str, &str)], timeout: Option<Duration>)
+            -> Result<GitOutput, GitError> {
+            let timeout = timeout.expect("board git 호출은 언제나 시간 제한이 있다");
             self.calls.borrow_mut().push((args.iter().map(|s| s.to_string()).collect(), timeout));
-            let out = |code: i32, stdout: &str| Ok(GitOutput { code, stdout: stdout.to_string() });
+            let out = |code: i32, stdout: &str| Ok(GitOutput { code, stdout: stdout.to_string(), stderr: String::new() });
             match args[0] {
                 "fetch" => out(self.fetch_code, ""),
                 "rev-list" => out(self.ab_code, &self.ab_out),
@@ -207,7 +209,7 @@ mod tests {
         let board = dir.path().join(".project_manager").join("board");
         fs::create_dir_all(board.join("tickets")).unwrap();
         fs::create_dir_all(board.join(".git")).unwrap();
-        let home = home_at(dir.path(), None, None);
+        let home = home_at(dir.path(), None, None).unwrap();
         (dir, home)
     }
 
@@ -247,7 +249,7 @@ mod tests {
     fn freshness_line_solo_non_git_omitted() {
         let dir = crate::tempdir::TempDir::new();
         fs::create_dir_all(dir.path().join(".project_manager/board/tickets")).unwrap();
-        let home = home_at(dir.path(), None, None);
+        let home = home_at(dir.path(), None, None).unwrap();
         let git = FakeGit::new();
         assert_eq!(freshness(&git, &home, &Env::capture()).unwrap(), (None, false));
         assert!(git.calls.borrow().is_empty());

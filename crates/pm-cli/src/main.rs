@@ -12,7 +12,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
 use pm_infra::exit_report::run_guarded;
-use pm_infra::git::{GitRunner, RealGit};
+use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::home_lookup::locate_root;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
@@ -32,17 +32,19 @@ fn main() -> ExitCode {
         Err(error) => return fail_early(error),
     };
     let argv: Vec<OsString> = std::env::args_os().collect();
-    let git = RealGit;
-    ExitCode::from(run_guarded(&out, || run(argv, &cwd, &env, &git, &out)))
+    ExitCode::from(run_guarded(&out, || run(argv, &cwd, &env, &out)))
 }
 
-fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, git: &dyn GitRunner, out: &Out) -> Result<Exit, PmError> {
+fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out) -> Result<Exit, PmError> {
     let Invocation { home, command } = match cli::parse(argv) {
         Ok(invocation) => invocation,
         Err(error) => return Ok(report_parse_error(&error, out)),
     };
     let root = locate_root(cwd, home.as_deref())?;
-    let ctx = Ctx { home: home_at(&root, None, None), cwd, env, git, out };
+    // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
+    let real = RealGit::new(env)?;
+    let git = CachingGit::new(&real);
+    let ctx = Ctx { home: home_at(&root, None, None)?, cwd, env, git: &git, out };
     match &command {
         BoardCommand::List(args) => board::cmd_list(&ctx, args),
         BoardCommand::Show(args) => board::cmd_show(&ctx, args),

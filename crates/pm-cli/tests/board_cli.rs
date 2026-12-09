@@ -446,17 +446,67 @@ fn show_runs_fetch_when_fetch_head_stale() {
 #[test]
 fn board_git_behind_is_real_zero_one_or_unknown() {
     use pm_infra::board_git::{behind, upstream};
+    use pm_infra::env::Env;
     use pm_infra::git::RealGit;
     use pm_infra::paths::home_at;
     let tmp = Tmp::new("behindn");
     let remote = bare(&tmp, "bare");
     let root = tmp.0.join("home");
     let board = make_board_git(&root, &remote, "T-0001");
-    let home = home_at(&root, None, None);
-    let up = upstream(&RealGit, &home).unwrap();
-    assert_eq!(behind(&RealGit, &home, &up.tracking()), Some(0));
+    let home = home_at(&root, None, None).unwrap();
+    let env = Env::from_pairs([
+        ("PATH", std::env::var_os("PATH").unwrap()),
+        ("GIT_CONFIG_GLOBAL", tmp.0.join("no-gitconfig").into_os_string()),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        ("GIT_CEILING_DIRECTORIES", Path::new(env!("CARGO_TARGET_TMPDIR")).as_os_str().to_os_string()),
+    ]);
+    let real = RealGit::new(&env).unwrap();
+    let up = upstream(&real, &home).unwrap();
+    assert_eq!(behind(&real, &home, &up.tracking()), Some(0));
     advance_other_clone(&tmp, &remote, "done");
     git(&["fetch", "origin"], &board);
-    assert_eq!(behind(&RealGit, &home, &up.tracking()), Some(1));
-    assert_eq!(behind(&RealGit, &home, "refs/remotes/origin/no-such-branch"), None);
+    assert_eq!(behind(&real, &home, &up.tracking()), Some(1));
+    assert_eq!(behind(&real, &home, "refs/remotes/origin/no-such-branch"), None);
+}
+
+// ── 조회 결과 재사용 (T-1100) ─────────────────────────────────────────────
+
+/// `GIT_TRACE2_EVENT` 기록에서 직접 git 호출(부모가 git 이 아닌 git 프로세스, sid 에 `/` 가 없음)의 argv 목록.
+fn direct_git_calls(trace: &Path) -> Vec<Vec<String>> {
+    use pm_pycompat::pyjson::{loads, JValue};
+    let text = std::fs::read_to_string(trace).unwrap();
+    text.lines()
+        .filter_map(|line| {
+            let event = loads(line).unwrap();
+            let is_start = event.get("event").and_then(JValue::as_str) == Some("start");
+            let sid = event.get("sid").and_then(JValue::as_str).unwrap_or("/");
+            if !is_start || sid.contains('/') {
+                return None;
+            }
+            let Some(JValue::Arr(argv)) = event.get("argv") else { panic!("start 사건에 argv 가 없다: {line}") };
+            Some(argv.iter().skip(1).map(|a| a.as_str().unwrap().to_string()).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn show_runs_each_read_query_once() {
+    let tmp = Tmp::new("reuse");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    git(&["fetch", "-q", "origin"], &board);
+    age_fetch_head(&board, 1); // TTL(60초) 안 — fetch 를 건너뛴다.
+    let trace = tmp.0.join("trace2.json");
+    let r = pm(&root, &["show", "T-0001"], &[("GIT_TRACE2_EVENT", trace.to_str().unwrap())]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.err, "board-git: 최신\n");
+    let calls = direct_git_calls(&trace);
+    let shown: Vec<String> = calls.iter().map(|argv| argv.join(" ")).collect();
+    assert_eq!(calls.len(), 7, "직접 git 호출:\n{}", shown.join("\n"));
+    let mut unique = shown.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), shown.len(), "같은 argv 가 다시 돌았다:\n{}", shown.join("\n"));
+    assert!(shown.iter().all(|argv| !argv.contains(" fetch ")), "{}", shown.join("\n"));
 }

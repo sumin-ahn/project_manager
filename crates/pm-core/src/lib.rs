@@ -2,7 +2,9 @@
 
 pub mod areas_rules;
 pub mod board_command_rules;
+pub mod cluster_rules;
 pub mod conf_schema;
+pub mod design_rules;
 pub mod exit;
 pub mod git_freshness;
 pub mod home;
