@@ -139,6 +139,7 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>)
                 }
             } else if let Some(task) = task {
                 TaskPanel {
+                    key: "{task.name}",
                     held: slots.iter().filter(|row| row.task.as_deref() == Some(task.name.as_str())).cloned().collect::<Vec<_>>(),
                     task,
                     remote,

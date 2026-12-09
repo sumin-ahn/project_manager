@@ -447,6 +447,26 @@ async fn each_row_gets_one_action_place_and_one_table_allocate() {
     assert!(disabled(&root, "release-."));
 }
 
+/// task 탭을 다른 task 로 바꾸면 앞 task 의 입력 칸 값·산출 칸·열린 확인 대화가 남지 않는다(React 는 task 마다 탭 내용을 따로 둔다).
+#[wasm_bindgen_test]
+async fn switching_task_tab_leaves_previous_task_state_behind() {
+    reset(Ok(CommandResult { rc: 1, stdout: String::new(), stderr: "종료 거부".to_string() }));
+    let root = mount(fixture_tabs);
+    settle().await;
+    change(&root, r#"input[aria-label="demo todo"]"#, "demo 할 일", "input").await;
+    click(&root, "end-demo").await;
+    change(&root, r#"input[aria-label="demo prefix"]"#, "dm", "input").await;
+    click(&root, "prefix-demo").await;
+    assert!(has(&root, "command-failed") && has(&root, "confirm-dialog"), "{}", root.inner_html());
+    press_testid(&root, "task-tab-live").await;
+    assert!(has(&root, "todos-live"), "{}", root.inner_html());
+    let value = |selector: &str| js_sys::Reflect::get(&find(&root, selector), &"value".into()).expect("값").as_string().expect("글");
+    assert_eq!(value(r#"input[aria-label="live prefix"]"#), "");
+    assert_eq!(value(r#"input[aria-label="live todo"]"#), "");
+    assert!(!has(&root, "command-failed"));
+    assert!(!has(&root, "confirm-dialog"));
+}
+
 // ── 새 시험: 실행 중 표시와 Enter 등록 ───────────────────────────────────────
 
 /// 명령이 끝나기 전에는 그 부품의 단추가 꺼져 있고, 끝나면 켜지고 다시 읽기를 부른다.
