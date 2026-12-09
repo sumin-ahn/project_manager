@@ -368,8 +368,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
 /// unix 는 시도가 실패할 때마다 대상과 부모의 쓰기 권한을 푼다. Windows 는 std `remove_file` 이 읽기 전용
 /// 파일을 지운다. 없는 파일은 `missing_ok` 가 참일 때만 성공이다.
 pub fn force_unlink(path: &Path, missing_ok: bool) -> Result<(), FsError> {
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut clear_failures = Vec::new();
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -380,8 +378,11 @@ pub fn force_unlink(path: &Path, missing_ok: bool) -> Result<(), FsError> {
             }
             Err(e) => e,
         };
+        // 마지막 시도의 권한 풀기 실패만 싣는다(`last` 와 같은 시도).
         #[cfg(unix)]
-        clear_failures.extend(clear_delete_block(path));
+        let clear_failures = clear_delete_block(path);
+        #[cfg(not(unix))]
+        let clear_failures = Vec::new();
         if attempt >= FORCE_DELETE_RETRIES {
             return Err(FsError::Cleanup {
                 path: crate::paths::display(path),
@@ -1063,23 +1064,34 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "OLD");
     }
 
+    /// 쓰기 금지 폴더에 미리 있던 임시 파일: 줄여 쓰기는 되지만 교체와 지우기가 모두 실패한다.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn write_atomic_temp_left_reports_both() {
-        let left = FsError::TempLeft {
-            error: Box::new(FsError::Replace { src: "a.tmp".into(), dst: "a".into(), code: 32 }),
-            temp: "a.tmp".into(),
-            cleanup: Box::new(FsError::Io {
-                error: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-                path: Some("a.tmp".into()),
-                path2: None,
-            }),
-        };
-        assert_eq!(left.type_name(), "AtomicReplaceError");
-        assert!(left.to_string().starts_with("[WinError 32] 원자 교체 실패"));
-        let engine = EngineError::from(left);
-        assert_eq!(engine.kind, "AtomicReplaceError");
-        assert_eq!(engine.causes.len(), 1);
-        assert_eq!(engine.causes, ["임시 파일을 지우지 못했습니다: a.tmp (PermissionError: permission denied)"]);
+    fn write_atomic_cleanup_failure_is_reported() {
+        let d = TempDir::new();
+        let dir = d.path().join("ro");
+        std::fs::create_dir(&dir).unwrap();
+        let p = dir.join("x.md");
+        let temp = dir.join("x.md.tmp");
+        std::fs::write(&p, "OLD").unwrap();
+        std::fs::write(&temp, "STALE").unwrap();
+        set_mode(&dir, 0o555);
+        let error = write_atomic(&p, b"NEW").unwrap_err();
+        let content = std::fs::read_to_string(&p).unwrap();
+        set_mode(&dir, 0o755);
+        assert!(matches!(error, FsError::TempLeft { .. }), "{error:?}");
+        assert_eq!(error.type_name(), "PermissionError");
+        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {} -> {}", quoted(&temp), quoted(&p)));
+        let engine = EngineError::from(error);
+        assert_eq!(
+            engine.causes,
+            [format!(
+                "임시 파일을 지우지 못했습니다: {} (PermissionError: [Errno 13] Permission denied: {})",
+                shown(&temp),
+                quoted(&temp)
+            )]
+        );
+        assert_eq!(content, "OLD");
     }
 
     // ── 강제 지우기 ──
@@ -1181,22 +1193,27 @@ mod tests {
         drop(reader);
     }
 
+    /// 탐색 권한 없는 폴더 아래 파일: 지우기와 권한 풀기(부모·대상 읽기)가 모두 실패한다.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn unlink_cleanup_causes_become_engine_causes() {
-        let cleanup = FsError::Cleanup {
-            path: "p".into(),
-            attempts: 3,
-            last: Box::new(FsError::Io { error: std::io::Error::from_raw_os_error(13), path: Some("p".into()), path2: None }),
-            clear_failures: vec![FsError::Io {
-                error: std::io::Error::from_raw_os_error(1),
-                path: Some("d".into()),
-                path2: None,
-            }],
-        };
-        let engine = EngineError::from(cleanup);
-        assert_eq!(engine.kind, "OSError");
-        assert_eq!(engine.causes.len(), 1);
-        assert!(engine.causes[0].ends_with(": 'd'"), "{:?}", engine.causes);
+    fn unlink_clear_failures_become_causes() {
+        let d = TempDir::new();
+        let closed = d.path().join("closed");
+        let inner = closed.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let p = inner.join("f.txt");
+        std::fs::write(&p, "x").unwrap();
+        set_mode(&closed, 0o600);
+        let error = force_unlink(&p, false).unwrap_err();
+        set_mode(&closed, 0o755);
+        assert!(matches!(error, FsError::Cleanup { .. }), "{error:?}");
+        assert!(p.exists(), "지우지 못한 파일은 남는다");
+        let engine = EngineError::from(error);
+        for target in [&inner, &p] {
+            let line = format!("PermissionError: [Errno 13] Permission denied: {}", quoted(target));
+            assert!(engine.causes.contains(&line), "{line} / {:?}", engine.causes);
+        }
+        assert_eq!(engine.causes.len(), 2, "마지막 시도의 권한 풀기 실패만 싣는다: {:?}", engine.causes);
     }
 
     // ── 읽기 ──
