@@ -1,0 +1,19 @@
+# Rust 판 작업공간 (v2.0.0 전환). crate 구성과 의존 방향: pm-cli -> pm-infra -> pm-core -> pm-pycompat.
+[workspace]
+resolver = "2"
+members = ["crates/pm-pycompat", "crates/pm-core", "crates/pm-infra", "crates/pm-cli"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+pm-pycompat = { path = "crates/pm-pycompat" }
+pm-core = { path = "crates/pm-core" }
+pm-infra = { path = "crates/pm-infra" }
+yaml-rust2 = { version = "=0.13.2", default-features = false }
+regex = "1.13"
+
+[profile.release]
+strip = true

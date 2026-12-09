@@ -1,0 +1,32 @@
+# Rust 판 빌드·시험과 두 판 대조 (v2.0.0 전환 기간). task/v2.0.0 에서만 돈다.
+name: rust
+on:
+  push:
+    branches: ["task/v2.0.0"]
+  pull_request:
+    branches: ["task/v2.0.0"]
+defaults:
+  run:
+    shell: bash
+jobs:
+  build-test-compare:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: rustup toolchain install
+      - run: cargo test --workspace --locked
+      - run: python tools/twoway/twoway.py --work "$RUNNER_TEMP/twoway"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twoway-${{ matrix.os }}
+          path: ${{ runner.temp }}/twoway/report

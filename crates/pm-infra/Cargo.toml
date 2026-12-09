@@ -1,0 +1,10 @@
+[package]
+name = "pm-infra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pm-pycompat.workspace = true
+pm-core.workspace = true
+regex.workspace = true

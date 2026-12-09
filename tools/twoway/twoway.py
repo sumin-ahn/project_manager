@@ -1,0 +1,515 @@
+"""두 판 대조 장치 — 같은 홈에서 Python 판 `board.py` 와 Rust 판 `pm board` 를 실행해 비교한다.
+
+사용: python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
+
+1. 저장소 뿌리에서 `cargo build --release --locked --bins --examples` 로 Rust 판을 만든다.
+2. 작업 폴더 안에 홈을 만든다: 생성 홈 A(보드 폴더 그대로), 생성 홈 B(보드 git 분리), B 위에 상태를
+   덧씌운 합성 홈 S, `--real-home` 을 주면 그 PM 홈의 `.project_manager` 사본.
+3. 홈마다 `cases/stage2.json` 의 사례를 두 판으로 실행해 종료 코드·표준 출력·표준 오류를 비교하고,
+   보드 폴더의 머리말 왕복 결과 트리를 비교한다.
+4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
+
+알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
+통과일 때뿐이다. 홈마다 머리말 왕복 1건도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
+장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고,
+원본 PM 홈에는 쓰지 않으며 네트워크를 쓰지 않는다.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import rules
+
+TWOWAY_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TWOWAY_DIR.parents[1]
+CASES_FILE = TWOWAY_DIR / "cases" / "stage2.json"
+EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
+RUST_PM = REPO_ROOT / "target" / "release" / f"pm{EXECUTABLE_SUFFIX}"
+RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtrip{EXECUTABLE_SUFFIX}"
+
+# 저장소에서 Rust 쪽으로 치는 경로(출하 확인 대상).
+RUST_SIDE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/rust.yml")
+RUST_SIDE_DIRS = ("crates/", "tools/twoway/")
+
+SESSION_VARIABLES = ("PM_SESSION_NAME", "CLAUDE_SESSION_NAME")
+GIT_CONFIG_TEXT = (
+    "[user]\n\tname = synth\n\temail = synth@example.com\n"
+    "[init]\n\tdefaultBranch = main\n"
+    "[core]\n\tlongpaths = true\n"
+    "[protocol \"file\"]\n\tallow = always\n"
+)
+TASK_NAME = "t1"
+CODE_REPO_NAME = "code"
+CODE_SLOT = "work/code_1"
+CLUSTER_NAME = "gen"
+TICKET_TITLES = ("열린 티켓 하나", "잡을 티켓", "막을 티켓", "잡아 둘 티켓", "버릴 티켓", "남겨 둘 티켓")
+TICKET_TAGS = "a,2026"
+TICKET_TOUCHES = "x.py"
+STATE_REASON = "대조 상태"
+OTHER_USER_CLAIM = "bob@example.com/other"
+DONE_COMPLETED_AT = "'2026-01-02T00:00:00+00:00'"
+ROUNDTRIP_CASE = "머리말 왕복"
+TICKET_STATUS_DIRS = ("open", "claimed", "blocked", "done", "discarded", ".drafts")
+TICKET_ID_RE = re.compile(r"^(T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+))(?=-|\.md$)")
+DRAFT_BODY = (
+    "\n# {title}\n\n## 목표\n생성 홈 상태 확인용 티켓.\n\n## 인터페이스\n없음.\n\n## 결정\n없음.\n\n"
+    "## 설계\n해당 없음.\n\n## 완료 조건 (Definition of Done)\n- [ ] 상태가 보인다\n\n## 참고\n- 없음\n\n## 메모\n없음.\n"
+)
+# 합성 홈에 커밋하지 않고 두는 손상 파일 (상태 폴더 기준 상대 경로, 내용).
+SYNTH_DAMAGED_FILES = (
+    ("open/T-9001-broken.md", '---\nid: T-9001\ntitle: "깨진: 머리말\n---\n본문\n'),
+    ("open/T-9002-list-fm.md", "---\n- 목록\n- 머리말\n---\n본문\n"),
+    ("open/T-9003-001-prefixed.md", "---\nid: T-9003-001\ntitle: prefixed 와 legacy 번호 겹침\nstatus: open\ntags: [2026, x]\n---\n본문\n"),
+    (".drafts/T-9004-draft.md", "---\nid: T-9004\ntitle: 초안\nstatus: open\n---\n초안 본문\n"),
+    ("blocked/T-9005-legacy-noid.md", "---\ntitle: id 없는 옛 티켓\nstatus: open\nclaimed_by: pm\n---\n본문\r\n둘째 줄\r\n"),
+)
+
+
+class Comparison:
+    """홈별 사례 결과와 합계."""
+
+    def __init__(self, report_dir: Path):
+        self.report_dir = report_dir
+        self.rows: list[dict] = []
+        self.homes: list[str] = []
+        self.shipping_ok = True
+
+    def add(self, row: dict, outputs: tuple[bytes, bytes, bytes, bytes] | None) -> None:
+        if row["verdict"] != "같음" and outputs is not None:
+            slug = f"{len(self.rows):04d}-{row['home']}-" + re.sub(r"[^A-Za-z0-9_.-]+", "_", row["case"])[:80]
+            for suffix, data in zip(("py.out", "py.err", "rs.out", "rs.err"), outputs):
+                (self.report_dir / f"{slug}.{suffix}").write_bytes(data)
+            row["files"] = slug
+        if row["verdict"] == "설명 안 된 차이":
+            print(f"  설명 안 된 차이: [{row['home']}] {row['case']} {row.get('detail', '')}")
+        self.rows.append(row)
+
+    def count(self, verdict: str) -> int:
+        return sum(row["verdict"] == verdict for row in self.rows)
+
+    def known_by_rule(self) -> dict[str, int]:
+        counts = {name: 0 for name in rules.RULE_NAMES}
+        for row in self.rows:
+            for name in row.get("rules", ()):
+                counts[name] += 1
+        return counts
+
+    def exit_code(self) -> int:
+        command_cases = sum(row["case"] != ROUNDTRIP_CASE for row in self.rows)
+        ok = command_cases > 0 and self.count("설명 안 된 차이") == 0 and self.shipping_ok
+        return 0 if ok else 1
+
+
+def isolated_environment(work: Path) -> dict[str, str]:
+    """장치가 띄우는 모든 프로세스의 환경. 사용자·시스템 git 설정과 작업 폴더 위의 저장소를 읽지 않는다."""
+    config = work / "gitconfig"
+    config.write_text(GIT_CONFIG_TEXT, encoding="utf-8", newline="\n")
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key not in SESSION_VARIABLES
+    }
+    environment.update(
+        GIT_CONFIG_GLOBAL=str(config),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CEILING_DIRECTORIES=str(work),
+        PYTHONUTF8="1",
+        PM_NONINTERACTIVE="1",
+    )
+    return environment
+
+
+def run_checked(argv: list[str], cwd: Path, environment: dict[str, str]) -> str:
+    """홈 만들기 명령. 실패하면 출력을 표준 오류에 남기고 그 자리에서 예외로 끝난다."""
+    completed = subprocess.run(argv, cwd=cwd, env=environment, capture_output=True, stdin=subprocess.DEVNULL)
+    if completed.returncode != 0:
+        sys.stderr.write(f"[twoway] 명령 실패 rc={completed.returncode}: {argv} (cwd={cwd})\n")
+        sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
+        sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
+        raise subprocess.CalledProcessError(completed.returncode, argv, completed.stdout, completed.stderr)
+    return completed.stdout.decode("utf-8", "replace")
+
+
+def engine_tool(home: Path, name: str) -> str:
+    return str(home / ".project_manager" / "tools" / name)
+
+
+def build_rust() -> None:
+    subprocess.run(
+        ["cargo", "build", "--release", "--locked", "--bins", "--examples"], cwd=REPO_ROOT, check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    for executable in (RUST_PM, RUST_FM_ROUNDTRIP):
+        if not executable.is_file():
+            raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
+
+
+def tickets_dir(home: Path) -> Path:
+    board_tickets = home / ".project_manager" / "board" / "tickets"
+    return board_tickets if board_tickets.is_dir() else home / ".project_manager" / "wiki" / "tickets"
+
+
+def board_dir(home: Path) -> Path:
+    return tickets_dir(home).parent if (home / ".project_manager" / "board" / "tickets").is_dir() else tickets_dir(home)
+
+
+def ticket_ids(home: Path) -> list[tuple[str, str]]:
+    found = []
+    for status in TICKET_STATUS_DIRS:
+        for path in sorted((tickets_dir(home) / status).glob("T-*.md")):
+            match = TICKET_ID_RE.match(path.name)
+            if match:
+                found.append((status, match.group(1)))
+    return found
+
+
+def make_code_repository(work: Path, name: str, environment: dict[str, str]) -> Path:
+    bare = work / f"{name}-code.git"
+    source = work / f"{name}-code-src"
+    run_checked(["git", "init", "-q", "--bare", str(bare)], work, environment)
+    run_checked(["git", "init", "-q", str(source)], work, environment)
+    run_checked(["git", "commit", "-q", "--allow-empty", "-m", "init"], source, environment)
+    run_checked(["git", "push", "-q", str(bare), "HEAD:main"], source, environment)
+    return bare
+
+
+def register_code_slot(home: Path, bare: Path, environment: dict[str, str]) -> None:
+    config = [sys.executable, engine_tool(home, "pm_config.py")]
+    run_checked(["git", "add", "-A"], home, environment)
+    run_checked(["git", "commit", "-q", "-m", "생성 홈"], home, environment)
+    run_checked([*config, "repo", "add", CODE_REPO_NAME, "--git", str(bare)], home, environment)
+    run_checked([*config, "worktree", "add", CODE_REPO_NAME, "--user-ack", CODE_REPO_NAME], home, environment)
+    run_checked([*config, "task", "new", TASK_NAME], home, environment)
+    run_checked([*config, "alloc", CODE_REPO_NAME, "--task", TASK_NAME], home, environment)
+    run_checked([*config, "task", "branch", TASK_NAME, CODE_SLOT, TASK_NAME, "--from", "main"], home, environment)
+
+
+def issue_tickets(home: Path, environment: dict[str, str]) -> list[str]:
+    """`board.py new` 를 제목 수만큼 돌리고 발행 순서대로 ID 를 돌려준다."""
+    issued: list[str] = []
+    for title in TICKET_TITLES:
+        before = {ticket_id for _, ticket_id in ticket_ids(home)}
+        run_checked(
+            [sys.executable, engine_tool(home, "board.py"), "new", title, "--task", TASK_NAME, "--tag", TICKET_TAGS,
+             "--touches", TICKET_TOUCHES],
+            home, environment,
+        )
+        added = sorted({ticket_id for _, ticket_id in ticket_ids(home)} - before)
+        if len(added) != 1:
+            raise RuntimeError(f"`new {title}` 뒤 새 티켓이 1개가 아닙니다: {added}")
+        issued.append(added[0])
+    return issued
+
+
+def apply_states(home: Path, issued: list[str], environment: dict[str, str]) -> None:
+    """open 2, claimed 2, blocked 1, discarded 1 과 tier 하나를 만든다.
+
+    라운드 파일은 만들지 않는다. 발행한 티켓마다 묶음 기록이 라운드 순서를 갖고 있어 `section-add` 가 거절된다.
+    """
+    board = [sys.executable, engine_tool(home, "board.py")]
+    run_checked([*board, "claim", issued[1], "--task", TASK_NAME], home, environment)
+    run_checked([*board, "block", issued[2], "--reason", STATE_REASON, "--task", TASK_NAME], home, environment)
+    run_checked([*board, "claim", issued[3], "--task", TASK_NAME], home, environment)
+    run_checked([*board, "discard", issued[4], "dropped", "--reason", STATE_REASON, "--task", TASK_NAME], home, environment)
+    run_checked([*board, "tier", issued[1], "hard"], home, environment)
+
+
+def make_home_a(work: Path, environment: dict[str, str]) -> tuple[Path, list[str]]:
+    home = work / "A"
+    run_checked(
+        [sys.executable, engine_tool(REPO_ROOT, "pm_import.py"), "--new", str(home), "--harness", "all",
+         "--from", str(REPO_ROOT)],
+        work, environment,
+    )
+    register_code_slot(home, make_code_repository(work, "A", environment), environment)
+    issued = issue_tickets(home, environment)
+    apply_states(home, issued, environment)
+    return home, issued
+
+
+def fill_draft_bodies(home: Path, issued: list[str], titles: tuple[str, ...]) -> None:
+    """초안의 머리말은 두고 본문만 채운다(promote 가 본문 미충전 초안을 거절한다)."""
+    drafts = tickets_dir(home) / ".drafts"
+    for ticket_id, title in zip(issued, titles):
+        (path,) = sorted(drafts.glob(f"{ticket_id}-*.md"))
+        head, separator, _ = path.read_text(encoding="utf-8").partition("\n---\n")
+        if not separator:
+            raise RuntimeError(f"초안 머리말 끝을 찾지 못했습니다: {path}")
+        path.write_text(head + separator + DRAFT_BODY.format(title=title), encoding="utf-8", newline="\n")
+
+
+def make_home_b(work: Path, environment: dict[str, str]) -> tuple[Path, list[str]]:
+    home = work / "B"
+    board_remote = work / "B-board.git"
+    run_checked(["git", "init", "-q", "--bare", str(board_remote)], work, environment)
+    run_checked(
+        [sys.executable, engine_tool(REPO_ROOT, "pm_import.py"), "--new", str(home), "--harness", "codex",
+         "--from", str(REPO_ROOT), "--board-submodule", "--board-remote", str(board_remote)],
+        work, environment,
+    )
+    register_code_slot(home, make_code_repository(work, "B", environment), environment)
+    issued = issue_tickets(home, environment)
+    fill_draft_bodies(home, issued, TICKET_TITLES)
+    board = [sys.executable, engine_tool(home, "board.py")]
+    run_checked([*board, "cluster", "new", CLUSTER_NAME, "--tickets", ",".join(issued), "--task", TASK_NAME],
+                home, environment)
+    for ticket_id in issued:
+        run_checked([*board, "promote", ticket_id], home, environment)
+    apply_states(home, issued, environment)
+    return home, issued
+
+
+def replace_frontmatter_line(path: Path, key: str, value: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    pattern = re.compile(rf"^{re.escape(key)}: .*$", re.M)
+    new_text, replaced = pattern.subn(f"{key}: {value}", text, count=1)
+    if replaced != 1:
+        raise RuntimeError(f"머리말 `{key}` 줄을 찾지 못했습니다: {path}")
+    path.write_bytes(new_text.encode("utf-8"))
+
+
+def overlay_synthetic_state(home: Path, issued: list[str], environment: dict[str, str]) -> None:
+    """B 위에 끝난 티켓·다른 사용자 claim(보드 git 커밋, 원격보다 1 앞섬)과 커밋하지 않는 손상 파일을 덧씌운다."""
+    board = board_dir(home)
+    tickets = tickets_dir(home)
+    (claimed_path,) = sorted((tickets / "claimed").glob(f"{issued[3]}-*.md"))
+    done_relative = f"{tickets.name}/done/{claimed_path.name}"
+    run_checked(["git", "mv", f"{tickets.name}/claimed/{claimed_path.name}", done_relative], board, environment)
+    done_path = board / done_relative
+    replace_frontmatter_line(done_path, "status", "done")
+    replace_frontmatter_line(done_path, "completed_at", DONE_COMPLETED_AT)
+    (other_claim,) = sorted((tickets / "claimed").glob(f"{issued[1]}-*.md"))
+    replace_frontmatter_line(other_claim, "claimed_by", OTHER_USER_CLAIM)
+    run_checked(["git", "add", "-A", tickets.name], board, environment)
+    run_checked(["git", "commit", "-q", "-m", "synth: 상태"], board, environment)
+    for relative, content in SYNTH_DAMAGED_FILES:
+        target = tickets / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode("utf-8"))
+    bad_round = tickets / "rounds" / issued[0] / "1-developer.md"
+    bad_round.parent.mkdir(parents=True, exist_ok=True)
+    bad_round.write_bytes(b"x\n")
+
+
+def copy_real_home(source: Path, work: Path, environment: dict[str, str]) -> Path:
+    """PM 홈의 `.project_manager` 를 작업 폴더로 복사하고 보드 git 의 원격을 작업 폴더 안 bare 로 바꾼다."""
+    home = work / "real"
+    shutil.copytree(source / ".project_manager", home / ".project_manager", symlinks=True)
+    board = home / ".project_manager" / "board"
+    dot_git = board / ".git"
+    if dot_git.is_file():
+        pointer = (source / ".project_manager" / "board" / ".git").read_text(encoding="utf-8").strip()
+        if not pointer.startswith("gitdir:"):
+            raise RuntimeError(f"보드 .git 파일 형식이 아닙니다: {pointer!r}")
+        module_dir = Path(pointer[len("gitdir:"):].strip())
+        if not module_dir.is_absolute():
+            module_dir = source / ".project_manager" / "board" / module_dir
+        dot_git.unlink()
+        shutil.copytree(module_dir, dot_git, symlinks=True)
+        # 모듈 git 의 core.worktree 는 원본 자리를 가리켜 사본에서는 git 이 열리지 않는다. 설정 파일을 직접 고친다.
+        module_config = ["git", "config", "--file", str(dot_git / "config")]
+        has_worktree = subprocess.run(
+            [*module_config, "--get", "core.worktree"], cwd=work, env=environment, capture_output=True,
+            stdin=subprocess.DEVNULL,
+        ).returncode == 0
+        if has_worktree:
+            run_checked([*module_config, "--unset", "core.worktree"], work, environment)
+    if dot_git.is_dir():
+        has_origin = subprocess.run(
+            ["git", "config", "--get", "remote.origin.url"], cwd=board, env=environment, capture_output=True,
+            stdin=subprocess.DEVNULL,
+        ).returncode == 0
+        if has_origin:
+            origin = work / "real-board-origin.git"
+            run_checked(["git", "init", "-q", "--bare", str(origin)], work, environment)
+            refs = run_checked(["git", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"], board, environment)
+            for ref in refs.split():
+                if ref != "refs/remotes/origin/HEAD":
+                    branch = ref[len("refs/remotes/origin/"):]
+                    run_checked(["git", "push", "-q", str(origin), f"{ref}:refs/heads/{branch}"], board, environment)
+            run_checked(["git", "remote", "set-url", "origin", str(origin)], board, environment)
+    return home
+
+
+def rust_side_paths(environment: dict[str, str]) -> set[str]:
+    listed = run_checked(["git", "ls-files", "--cached", "--others", "--exclude-standard"], REPO_ROOT, environment)
+    return {
+        path for path in listed.splitlines()
+        if path in RUST_SIDE_FILES or path.startswith(RUST_SIDE_DIRS)
+    }
+
+
+def installed_paths(home: Path) -> set[str]:
+    paths = set()
+    for root, directories, files in os.walk(home):
+        directories[:] = [d for d in directories if d != ".git"]
+        for name in files:
+            paths.add((Path(root) / name).relative_to(home).as_posix())
+    return paths
+
+
+def check_shipping(home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    rust_paths = rust_side_paths(environment)
+    installed = installed_paths(home)
+    overlap = sorted(rust_paths & installed)
+    rust_sources = sorted(path for path in installed if path.endswith(".rs"))
+    if overlap or rust_sources:
+        comparison.shipping_ok = False
+        print(f"  출하 확인 실패: Rust 쪽 경로 {overlap}, .rs 파일 {rust_sources}")
+    else:
+        print(f"  출하 확인 통과: 설치 파일 {len(installed)}개, Rust 쪽 경로 {len(rust_paths)}개와 겹침 없음")
+
+
+def load_cases(home: Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    cases = []
+    for entry in spec["list"]:
+        session = entry.get("env", {})
+        label = " ".join(f"{key}={value}" for key, value in session.items())
+        cases.append(((label + " " if label else "") + " ".join(entry["argv"]), entry["argv"], session))
+    for status in spec["show_status_dirs"]:
+        for path in sorted((tickets_dir(home) / status).glob("T-*.md")):
+            match = TICKET_ID_RE.match(path.name)
+            if match:
+                cases.append((f"show {match.group(1)}", ["show", match.group(1)], {}))
+    for odd in spec["show_odd_ids"]:
+        cases.append((f"show {odd!r}", ["show", odd], {}))
+    return cases
+
+
+def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    cases = load_cases(home)
+    for case, argv, session in cases:
+        case_environment = dict(environment, **session)
+        python = subprocess.run(
+            [sys.executable, engine_tool(home, "board.py"), *argv], cwd=home, env=case_environment,
+            capture_output=True, stdin=subprocess.DEVNULL,
+        )
+        rust = subprocess.run(
+            [str(RUST_PM), "board", *argv], cwd=home, env=case_environment, capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        row = {"home": name, "case": case, "rc": [python.returncode, rust.returncode]}
+        outputs = (python.stdout, python.stderr, rust.stdout, rust.stderr)
+        if (python.returncode, python.stdout, python.stderr) == (rust.returncode, rust.stdout, rust.stderr):
+            row["verdict"] = "같음"
+        elif python.returncode != rust.returncode:
+            row.update(verdict="설명 안 된 차이", detail=f"rc {python.returncode} != {rust.returncode}")
+        else:
+            applied = rules.explain(python.stdout, python.stderr, rust.stdout, rust.stderr)
+            if applied is None:
+                row.update(verdict="설명 안 된 차이", detail="출력 다름")
+            else:
+                row.update(verdict="알려진 차이", rules=applied)
+        comparison.add(row, outputs)
+    print(f"  홈 {name}: 사례 {len(cases)}")
+
+
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    if not root.is_dir():
+        return {}
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment: dict[str, str],
+                                  comparison: Comparison) -> None:
+    source = board_dir(home)
+    python_out = work / "roundtrip" / name / "py"
+    rust_out = work / "roundtrip" / name / "rs"
+    python_summary = run_checked(
+        [sys.executable, str(TWOWAY_DIR / "fm_roundtrip.py"), str(home / ".project_manager" / "tools"), str(source),
+         str(python_out)],
+        home, environment,
+    )
+    run_checked([str(RUST_FM_ROUNDTRIP), str(source), str(rust_out)], home, environment)
+    python_tree, rust_tree = tree_bytes(python_out), tree_bytes(rust_out)
+    differing = sorted(path for path in python_tree.keys() | rust_tree.keys()
+                       if python_tree.get(path) != rust_tree.get(path))
+    row = {"home": name, "case": ROUNDTRIP_CASE, "summary": python_summary.splitlines()[0] if python_summary else ""}
+    if differing:
+        row.update(verdict="설명 안 된 차이", detail=f"다른 파일 {differing}")
+    else:
+        row["verdict"] = "같음"
+    comparison.add(row, None)
+    print(f"  홈 {name}: 머리말 왕복 파일 {len(python_tree)}개, 다른 파일 {len(differing)}개")
+
+
+def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    comparison.homes.append(name)
+    run_cases(name, home, environment, comparison)
+    compare_frontmatter_roundtrip(name, home, work, environment, comparison)
+
+
+def remove_tree(path: Path) -> None:
+    def make_writable_and_retry(function, target, _error):
+        # Windows 의 git 객체 파일은 읽기 전용이라 지우기 전에 쓰기 권한을 준다.
+        os.chmod(target, stat.S_IWRITE)
+        function(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=make_writable_and_retry)
+    else:
+        shutil.rmtree(path, onerror=make_writable_and_retry)
+
+
+def parse_arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Python 판과 Rust 판의 board list·show 대조")
+    parser.add_argument("--work", type=Path, help="작업 폴더(없는 자리). 주면 끝나도 남긴다")
+    parser.add_argument("--real-home", type=Path, help="PM 홈. 그 .project_manager 사본으로 대조를 더 돈다")
+    arguments = parser.parse_args(argv)
+    if arguments.work is not None and arguments.work.exists():
+        parser.error(f"--work 자리가 이미 있습니다: {arguments.work}")
+    if arguments.real_home is not None and not (arguments.real_home / ".project_manager").is_dir():
+        parser.error(f"--real-home 에 .project_manager 가 없습니다: {arguments.real_home}")
+    return arguments
+
+
+def main(argv: list[str]) -> int:
+    arguments = parse_arguments(argv)
+    build_rust()
+    keep_work = arguments.work is not None
+    if keep_work:
+        arguments.work.mkdir(parents=True)
+        work = arguments.work.resolve()
+    else:
+        work = Path(tempfile.mkdtemp(prefix="twoway-")).resolve()
+    report_dir = work / "report"
+    report_dir.mkdir()
+    environment = isolated_environment(work)
+    comparison = Comparison(report_dir)
+
+    home_a, _ = make_home_a(work, environment)
+    check_shipping(home_a, environment, comparison)
+    compare_home("A", home_a, work, environment, comparison)
+    home_b, issued_b = make_home_b(work, environment)
+    compare_home("B", home_b, work, environment, comparison)
+    overlay_synthetic_state(home_b, issued_b, environment)
+    compare_home("S", home_b, work, environment, comparison)
+    if arguments.real_home is not None:
+        real = copy_real_home(arguments.real_home.resolve(), work, environment)
+        compare_home("real", real, work, environment, comparison)
+
+    (report_dir / "results.json").write_text(
+        json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"
+    )
+    rc = comparison.exit_code()
+    known = ", ".join(f"{name} {count}" for name, count in comparison.known_by_rule().items())
+    print(f"  알려진 차이 규칙별 사례 수: {known}")
+    if rc == 0 and not keep_work:
+        remove_tree(work)
+    else:
+        sys.stderr.write(f"[twoway] 작업 폴더: {work}\n")
+    print(
+        f"대조 결과: 홈 {len(comparison.homes)}, 사례 {len(comparison.rows)}, 같음 {comparison.count('같음')}, "
+        f"알려진 차이 {comparison.count('알려진 차이')}, 설명 안 된 차이 {comparison.count('설명 안 된 차이')}"
+    )
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

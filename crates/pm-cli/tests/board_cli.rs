@@ -1,0 +1,460 @@
+//! `pm board list`·`pm board show` 통합 시험 — 실행 파일을 실제로 돌린다.
+//!
+//! Python `tests/test_board_list_scope.py`·`test_board_list_freshness.py`(명령 수준)·
+//! `test_board_show_freshness.py`(실 git 2-클론 픽스처) 가운데 이 조각 범위의 시험을 옮겼다.
+//! Python 시험은 `cmd_list`/`cmd_show` 를 직접 불러 첫 줄(대상 저장소 안내)이 없지만, 여기서는 실행 파일
+//! 출력이라 그 줄을 기대값 앞에 붙인다.
+
+use pm_pycompat::pyyaml::Value;
+use pm_infra::ticket_store::dump_ticket;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+struct Tmp(PathBuf);
+
+impl Tmp {
+    fn new(tag: &str) -> Tmp {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(plain_path(p.canonicalize().unwrap()))
+    }
+}
+
+/// Windows `canonicalize` 는 `\\?\D:\…` 꼴을 준다. git 은 이 꼴을 원격 경로로 읽지 못하고, 실행 파일이
+/// 현재 폴더로 받는 경로(`D:\…`)와도 표기가 다르다. 사람이 쓰는 `D:\…` 꼴로 되돌린다.
+fn plain_path(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Run {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+/// 실행 파일을 돌린다 — 사용자 git 설정·세션 환경을 끊어 hermetic 하게.
+fn pm(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
+    cmd.arg("board").args(args).current_dir(cwd);
+    cmd.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
+    cmd.env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
+    // 시험 임시 뿌리 위의 저장소(작업공간 checkout)와 그 설정을 읽지 않게 git 탐색을 여기서 멈춘다.
+    cmd.env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let o = cmd.output().unwrap();
+    Run {
+        code: o.status.code().unwrap(),
+        out: String::from_utf8(o.stdout).unwrap(),
+        err: String::from_utf8(o.stderr).unwrap(),
+    }
+}
+
+fn git(args: &[&str], cwd: &Path) -> String {
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn s(v: &str) -> Value {
+    Value::Str(v.into())
+}
+
+fn opt(v: Option<&str>) -> Value {
+    v.map(s).unwrap_or(Value::Null)
+}
+
+// ── test_board_list_scope.py ─────────────────────────────────────────────
+
+/// `_make_project` + `_seed` — legacy `wiki/tickets` 배치(board git 없음).
+fn legacy_project(tmp: &Tmp) -> PathBuf {
+    let proj = tmp.0.join("proj");
+    for st in ["open", "claimed", "blocked", "done"] {
+        std::fs::create_dir_all(proj.join(".project_manager/wiki/tickets").join(st)).unwrap();
+    }
+    std::fs::create_dir_all(proj.join(".project_manager/.local")).unwrap();
+    proj
+}
+
+fn seed(proj: &Path, tid: &str, status: &str, claimed_by: Option<&str>, created_by: Option<&str>) {
+    let path = proj.join(".project_manager/wiki/tickets").join(status).join(format!("{tid}-seed.md"));
+    let fm = Value::Map(vec![
+        (s("id"), s(tid)),
+        (s("title"), s("t")),
+        (s("status"), s(status)),
+        (s("created_by"), opt(created_by)),
+        (s("claimed_by"), opt(claimed_by)),
+        (s("depends_on"), Value::Seq(vec![])),
+        (s("tags"), Value::Seq(vec![])),
+    ]);
+    dump_ticket(&path, &fm, "# seed\n").unwrap();
+}
+
+fn list_ids(proj: &Path, args: &[&str]) -> Vec<String> {
+    let r = pm(proj, &[&["list"], args].concat(), &[]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    r.out
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('[') && l.contains(']'))
+        .map(|l| l.split_once(']').unwrap().1.split_whitespace().next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn list_status_all_flag_parses_without_error() {
+    let tmp = Tmp::new("parse");
+    let proj = legacy_project(&tmp);
+    assert_eq!(pm(&proj, &["list", "--status", "all"], &[]).code, 0);
+}
+
+#[test]
+fn list_slot_and_repo_lenses_are_rejected_rc2() {
+    let tmp = Tmp::new("slot");
+    let proj = legacy_project(&tmp);
+    for argv in [vec!["list", "--slot", "3"], vec!["list", "--mine", "--repo", "a"], vec!["list", "--repo", "proj"]] {
+        let r = pm(&proj, &argv, &[]);
+        assert_eq!(r.code, 2, "{argv:?}");
+        assert!(r.err.contains("unrecognized arguments"), "{}", r.err);
+    }
+}
+
+#[test]
+fn all_view_hides_done() {
+    let tmp = Tmp::new("hide");
+    let proj = legacy_project(&tmp);
+    seed(&proj, "T-0010", "open", None, None);
+    seed(&proj, "T-0011", "claimed", Some("a/b"), None);
+    seed(&proj, "T-0012", "blocked", None, None);
+    seed(&proj, "T-0013", "done", Some("a/b"), None);
+    let mut ids = list_ids(&proj, &["--all"]);
+    ids.sort();
+    assert_eq!(ids, ["T-0010", "T-0011", "T-0012"]);
+}
+
+#[test]
+fn status_all_shows_done_and_specific_status_still_works() {
+    let tmp = Tmp::new("status");
+    let proj = legacy_project(&tmp);
+    seed(&proj, "T-0014", "open", None, None);
+    seed(&proj, "T-0015", "done", Some("a/b"), None);
+    let mut ids = list_ids(&proj, &["--all", "--status", "all"]);
+    ids.sort();
+    assert_eq!(ids, ["T-0014", "T-0015"]);
+    assert_eq!(list_ids(&proj, &["--all", "--status", "done"]), ["T-0015"]);
+}
+
+#[test]
+fn all_view_empty_when_only_done() {
+    let tmp = Tmp::new("empty");
+    let proj = legacy_project(&tmp);
+    seed(&proj, "T-0018", "done", Some("a/b"), None);
+    assert!(list_ids(&proj, &["--all"]).is_empty());
+    assert!(pm(&proj, &["list", "--all"], &[]).out.ends_with("(no tickets)\n"));
+}
+
+#[test]
+fn show_usage_uses_t_nnnn_metavar() {
+    let tmp = Tmp::new("usage");
+    let proj = legacy_project(&tmp);
+    let r = pm(&proj, &["show", "--help"], &[]);
+    let usage = r.out.lines().next().unwrap();
+    assert!(usage.contains("T-NNNN"));
+    assert!(!usage.rsplit_once("[-h]").unwrap().1.contains(" id"));
+}
+
+#[test]
+fn t0962_task_lens_lists_only_my_claims_in_that_task() {
+    let tmp = Tmp::new("task");
+    let proj = legacy_project(&tmp);
+    std::fs::write(proj.join(".project_manager/local.conf"), "identity.user=alice\n").unwrap();
+    seed(&proj, "T-0001", "claimed", Some("alice/mytask"), Some("alice/mytask"));
+    seed(&proj, "T-0002", "claimed", Some("bob/other"), Some("bob/other"));
+    let ids = list_ids(&proj, &["--task", "mytask"]);
+    assert!(ids.contains(&"T-0001".to_string()));
+    assert!(!ids.contains(&"T-0002".to_string()));
+}
+
+// ── test_board_list_freshness.py (명령 수준) ──────────────────────────────
+
+const TICKET_TEXT: &str = "---\nid: {tid}\ntitle: t\nstatus: open\nclaimed_by: null\nclaimed_at: null\ncompleted_at: null\ndepends_on: []\nblocks: []\ntouches: []\nestimate: small\ntags: []\n---\n\n# {tid} — t\n\n## 목표\nx\n";
+
+fn ticket_text(tid: &str) -> String {
+    TICKET_TEXT.replace("{tid}", tid)
+}
+
+fn bare(tmp: &Tmp, name: &str) -> PathBuf {
+    let p = tmp.0.join(name);
+    git(&["init", "--bare", "-q", "-b", "main", p.to_str().unwrap()], &tmp.0);
+    p
+}
+
+/// `_make_board_git` — open 티켓 1건 + remote push.
+fn make_board_git(root: &Path, remote: &Path, tid: &str) -> PathBuf {
+    let board = root.join(".project_manager/board");
+    for st in ["open", "claimed", "blocked", "done"] {
+        std::fs::create_dir_all(board.join("tickets").join(st)).unwrap();
+    }
+    std::fs::write(board.join("tickets/open").join(format!("{tid}-t.md")), ticket_text(tid)).unwrap();
+    git(&["init", "-q", "-b", "main"], &board);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()], &board);
+    git(&["add", "-A"], &board);
+    git(&["commit", "-qm", "board init"], &board);
+    git(&["push", "-q", "-u", "origin", "main"], &board);
+    board
+}
+
+/// `_advance_other_clone` — 다른 클론이 티켓을 옮겨 push.
+fn advance_other_clone(tmp: &Tmp, remote: &Path, dest: &str) {
+    let other = tmp.0.join("other-clone");
+    git(&["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()], &tmp.0);
+    std::fs::create_dir_all(other.join("tickets").join(dest)).unwrap();
+    std::fs::rename(other.join("tickets/open/T-0001-t.md"), other.join("tickets").join(dest).join("T-0001-t.md")).unwrap();
+    git(&["add", "-A"], &other);
+    git(&["commit", "-qm", "other moves"], &other);
+    git(&["push", "-q", "origin", "main"], &other);
+}
+
+fn expected_show_stdout(root: &Path, ticket: &Path, tid: &str, status: &str) -> String {
+    let body = std::fs::read_to_string(ticket).unwrap();
+    format!("대상 저장소: {} (역할 미상)\n-- {tid} ({status}/) --\n\n{body}\n", root.display())
+}
+
+#[test]
+fn cmd_list_surfaces_freshness_on_stderr_and_covers_no_tickets_path() {
+    let tmp = Tmp::new("lf");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    make_board_git(&root, &remote, "T-0001");
+    let r = pm(&root, &["list", "--all"], &[]);
+    assert_eq!(r.code, 0);
+    assert_eq!(r.err, "board-git: 최신\n");
+    assert!(!r.out.contains("board-git"));
+    let r = pm(&root, &["list", "--all", "--status", "done"], &[]);
+    assert!(r.out.ends_with("(no tickets)\n"));
+    assert_eq!(r.err, "board-git: 최신\n");
+}
+
+#[test]
+fn cmd_list_solo_no_freshness_line() {
+    let tmp = Tmp::new("solo");
+    let proj = legacy_project(&tmp);
+    seed(&proj, "T-0001", "open", None, None);
+    let r = pm(&proj, &["list", "--all"], &[]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+}
+
+// ── test_board_show_freshness.py (실 git) ─────────────────────────────────
+
+#[test]
+fn show_surfaces_ticket_local_remote_status_mismatch() {
+    let tmp = Tmp::new("mismatch");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    advance_other_clone(&tmp, &remote, "done");
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(r.code, 0);
+    for needle in ["board-git:", "T-0001", "로컬 status=open", "원격-추적 status=done", "behind", "로컬 사본 stale"] {
+        assert!(r.err.contains(needle), "{needle}: {}", r.err);
+    }
+    assert_eq!(r.out, expected_show_stdout(&root, &board.join("tickets/open/T-0001-t.md"), "T-0001", "open"));
+}
+
+#[test]
+fn show_silent_when_local_matches_remote() {
+    let tmp = Tmp::new("match");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    make_board_git(&root, &remote, "T-0001");
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(r.code, 0);
+    assert!(!r.err.contains("로컬 사본 stale"));
+}
+
+#[test]
+fn list_behind_line_on_real_multi_clone() {
+    let tmp = Tmp::new("behind");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    make_board_git(&root, &remote, "T-0001");
+    advance_other_clone(&tmp, &remote, "claimed");
+    let r = pm(&root, &["list"], &[]);
+    assert_eq!(r.code, 0);
+    assert!(r.err.contains("board-git:") && r.err.contains("behind"), "{}", r.err);
+}
+
+#[test]
+fn show_does_not_mutate_board_working_tree() {
+    let tmp = Tmp::new("noop");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    advance_other_clone(&tmp, &remote, "done");
+    let ticket = board.join("tickets/open/T-0001-t.md");
+    let before = (std::fs::read(&ticket).unwrap(), git(&["rev-parse", "HEAD"], &board), git(&["status", "--porcelain"], &board));
+    pm(&root, &["show", "T-0001"], &[]);
+    let after = (std::fs::read(&ticket).unwrap(), git(&["rev-parse", "HEAD"], &board), git(&["status", "--porcelain"], &board));
+    assert_eq!(before, after);
+}
+
+#[test]
+fn show_offline_degrades_without_false_currency_claim() {
+    let tmp = Tmp::new("offline");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    std::fs::remove_dir_all(&remote).unwrap();
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(r.code, 0);
+    assert_eq!(r.out, expected_show_stdout(&root, &board.join("tickets/open/T-0001-t.md"), "T-0001", "open"));
+    assert!(r.err.contains("판정불가") || r.err.contains("fetch 실패"));
+    assert!(!r.err.contains("board-git: 최신") && !r.err.contains("로컬 사본 stale"));
+}
+
+fn age_fetch_head(board: &Path, secs: u64) {
+    let fh = board.join(".git/FETCH_HEAD");
+    let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    std::fs::File::options().write(true).open(fh).unwrap().set_modified(t).unwrap();
+}
+
+#[test]
+fn show_withholds_mismatch_verdict_when_remote_snapshot_unverified() {
+    let tmp = Tmp::new("unverified");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    advance_other_clone(&tmp, &remote, "done");
+    git(&["fetch", "origin"], &board);
+    assert!(git(&["ls-tree", "-r", "--name-only", "refs/remotes/origin/main", "--", "tickets/"], &board)
+        .contains("tickets/done/T-0001-t.md"));
+    age_fetch_head(&board, 120);
+    std::fs::remove_dir_all(&remote).unwrap();
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(r.code, 0);
+    assert_eq!(r.out, expected_show_stdout(&root, &board.join("tickets/open/T-0001-t.md"), "T-0001", "open"));
+    assert!(r.err.contains("판정불가") || r.err.contains("fetch 실패"));
+    assert!(!r.err.contains("로컬 사본 stale") && !r.err.contains("원격-추적 status"));
+}
+
+#[test]
+fn show_silent_when_ticket_absent_from_remote_tracking() {
+    let tmp = Tmp::new("absent");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0002");
+    std::fs::write(board.join("tickets/open/T-0001-t.md"), ticket_text("T-0001")).unwrap();
+    git(&["add", "-A"], &board);
+    git(&["commit", "-qm", "local-only T-0001"], &board);
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(r.code, 0);
+    assert_eq!(r.out, expected_show_stdout(&root, &board.join("tickets/open/T-0001-t.md"), "T-0001", "open"));
+    assert!(r.err.contains("board-git:") && !r.err.contains("로컬 사본 stale"));
+}
+
+#[test]
+fn show_non_git_board_no_freshness_output() {
+    let tmp = Tmp::new("nongit");
+    let root = tmp.0.join("home");
+    let tickets = root.join(".project_manager/wiki/tickets");
+    for st in ["open", "claimed", "blocked", "done"] {
+        std::fs::create_dir_all(tickets.join(st)).unwrap();
+    }
+    std::fs::write(tickets.join("open/T-0001-t.md"), ticket_text("T-0001")).unwrap();
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    assert_eq!(r.out, expected_show_stdout(&root, &tickets.join("open/T-0001-t.md"), "T-0001", "open"));
+}
+
+#[test]
+fn show_board_git_without_upstream_is_silent() {
+    let tmp = Tmp::new("noupstream");
+    let root = tmp.0.join("home");
+    let board = root.join(".project_manager/board");
+    for st in ["open", "claimed", "blocked", "done"] {
+        std::fs::create_dir_all(board.join("tickets").join(st)).unwrap();
+    }
+    std::fs::write(board.join("tickets/open/T-0001-t.md"), ticket_text("T-0001")).unwrap();
+    git(&["init", "-q", "-b", "main"], &board);
+    git(&["add", "-A"], &board);
+    git(&["commit", "-qm", "board init (no remote)"], &board);
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    assert_eq!(r.out, expected_show_stdout(&root, &board.join("tickets/open/T-0001-t.md"), "T-0001", "open"));
+}
+
+fn fetch_head_mtime(board: &Path) -> std::time::SystemTime {
+    board.join(".git/FETCH_HEAD").metadata().unwrap().modified().unwrap()
+}
+
+#[test]
+fn show_skips_fetch_when_fetch_head_within_ttl() {
+    let tmp = Tmp::new("ttlfresh");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    advance_other_clone(&tmp, &remote, "claimed");
+    git(&["fetch", "origin"], &board);
+    age_fetch_head(&board, 5); // TTL(60초) 안 — 실행 파일이 fetch 하면 mtime 이 지금으로 바뀐다.
+    let before = fetch_head_mtime(&board);
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(fetch_head_mtime(&board), before, "TTL 이내인데 fetch 가 돌았다");
+    assert!(r.err.contains("로컬 사본 stale"), "{}", r.err);
+}
+
+#[test]
+fn show_runs_fetch_when_fetch_head_stale() {
+    let tmp = Tmp::new("ttlstale");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    advance_other_clone(&tmp, &remote, "claimed");
+    git(&["fetch", "origin"], &board);
+    age_fetch_head(&board, 120);
+    let before = fetch_head_mtime(&board);
+    pm(&root, &["show", "T-0001"], &[]);
+    assert!(fetch_head_mtime(&board) > before, "TTL 밖인데 fetch 를 하지 않았다");
+}
+
+#[test]
+fn board_git_behind_is_real_zero_one_or_unknown() {
+    use pm_infra::board_git::{behind, upstream};
+    use pm_infra::git::RealGit;
+    use pm_infra::paths::home_at;
+    let tmp = Tmp::new("behindn");
+    let remote = bare(&tmp, "bare");
+    let root = tmp.0.join("home");
+    let board = make_board_git(&root, &remote, "T-0001");
+    let home = home_at(&root, None, None);
+    let up = upstream(&RealGit, &home).unwrap();
+    assert_eq!(behind(&RealGit, &home, &up.tracking()), Some(0));
+    advance_other_clone(&tmp, &remote, "done");
+    git(&["fetch", "origin"], &board);
+    assert_eq!(behind(&RealGit, &home, &up.tracking()), Some(1));
+    assert_eq!(behind(&RealGit, &home, "refs/remotes/origin/no-such-branch"), None);
+}

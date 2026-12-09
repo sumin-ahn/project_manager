@@ -1,0 +1,440 @@
+//! 파이썬 `json.loads(s, object_pairs_hook=...)`(CPython C 스캐너)와 같은 값·오류 문구를 내는 JSON 파서와
+//! `json.dumps(ensure_ascii=False, separators=(",", ":"))` 문자열 표기.
+//!
+//! 리뷰 블록의 손상 사유가 `show` 출력에 그대로 나오므로(“JSON 파싱 실패: <파이썬 오류 문구>”) 오류
+//! 위치와 문구까지 CPython 3.12 `_json.c` 를 따른다. 위치는 코드 포인트 기준이다.
+
+use crate::pyfmt::py_repr_str;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JValue {
+    Null,
+    Bool(bool),
+    Int(i128),
+    /// i128 을 넘는 정수 — 파이썬은 임의 정밀도라 값을 글자로 보존한다.
+    BigInt(String),
+    Float(f64),
+    Str(String),
+    Arr(Vec<JValue>),
+    Obj(Vec<(String, JValue)>),
+}
+
+impl JValue {
+    pub fn get(&self, key: &str) -> Option<&JValue> {
+        match self {
+            JValue::Obj(m) => m.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JValue::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    /// 파이썬 `isinstance(v, int) and not isinstance(v, bool)` 이면 그 값.
+    pub fn as_int(&self) -> Option<i128> {
+        match self {
+            JValue::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+    pub fn is_int(&self) -> bool {
+        matches!(self, JValue::Int(_) | JValue::BigInt(_))
+    }
+}
+
+/// `json.loads` 실패 — 파이썬 `str(exc)` 그대로의 문구.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonError(pub String);
+
+impl std::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+struct Scanner<'a> {
+    s: &'a [char],
+    /// true 면 object_pairs_hook 처럼 중복 키를 거부, false 면 `dict(pairs)`(뒤 값이 첫 자리에 남는다).
+    reject_duplicates: bool,
+}
+
+enum Fail {
+    /// `raise_errmsg(msg, pystr, pos)` → JSONDecodeError
+    Decode(&'static str, usize),
+    /// `StopIteration(idx)` → raw_decode 가 "Expecting value" 로 바꾼다.
+    Stop(usize),
+    /// object_pairs_hook 의 ValueError — 문구 그대로.
+    Hook(String),
+}
+
+fn is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+fn decode_error(s: &[char], msg: &str, pos: usize) -> JsonError {
+    let before = &s[..pos.min(s.len())];
+    let lineno = before.iter().filter(|c| **c == '\n').count() + 1;
+    let colno = match before.iter().rposition(|c| *c == '\n') {
+        Some(nl) => pos - nl,
+        None => pos + 1,
+    };
+    JsonError(format!("{msg}: line {lineno} column {colno} (char {pos})"))
+}
+
+/// `json.loads(text, object_pairs_hook=_pm_review_json_object)` — 모든 깊이에서 중복 키를 거부한다.
+pub fn loads_rejecting_duplicates(text: &str) -> Result<JValue, JsonError> {
+    loads_impl(text, true)
+}
+
+/// `json.loads(text)` — 중복 키는 뒤 값이 첫 자리에 남는다.
+pub fn loads(text: &str) -> Result<JValue, JsonError> {
+    loads_impl(text, false)
+}
+
+fn loads_impl(text: &str, reject_duplicates: bool) -> Result<JValue, JsonError> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.first() == Some(&'\u{feff}') {
+        return Err(decode_error(&chars, "Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
+    }
+    let sc = Scanner { s: &chars, reject_duplicates };
+    let mut idx = 0;
+    while idx < chars.len() && is_ws(chars[idx]) {
+        idx += 1;
+    }
+    let (value, mut end) = match sc.scan_once(idx) {
+        Ok(v) => v,
+        Err(Fail::Decode(msg, pos)) => return Err(decode_error(&chars, msg, pos)),
+        Err(Fail::Stop(pos)) => return Err(decode_error(&chars, "Expecting value", pos)),
+        Err(Fail::Hook(msg)) => return Err(JsonError(msg)),
+    };
+    while end < chars.len() && is_ws(chars[end]) {
+        end += 1;
+    }
+    if end != chars.len() {
+        return Err(decode_error(&chars, "Extra data", end));
+    }
+    Ok(value)
+}
+
+impl Scanner<'_> {
+    fn at(&self, i: usize) -> Option<char> {
+        self.s.get(i).copied()
+    }
+
+    fn starts(&self, i: usize, word: &str) -> bool {
+        let w: Vec<char> = word.chars().collect();
+        self.s.len() >= i + w.len() && self.s[i..i + w.len()] == w[..]
+    }
+
+    fn scan_once(&self, idx: usize) -> Result<(JValue, usize), Fail> {
+        let Some(c) = self.at(idx) else { return Err(Fail::Stop(idx)) };
+        match c {
+            '"' => self.scanstring(idx + 1).map(|(s, e)| (JValue::Str(s), e)),
+            '{' => self.parse_object(idx + 1),
+            '[' => self.parse_array(idx + 1),
+            'n' if self.starts(idx, "null") => Ok((JValue::Null, idx + 4)),
+            't' if self.starts(idx, "true") => Ok((JValue::Bool(true), idx + 4)),
+            'f' if self.starts(idx, "false") => Ok((JValue::Bool(false), idx + 5)),
+            'N' if self.starts(idx, "NaN") => Ok((JValue::Float(f64::NAN), idx + 3)),
+            'I' if self.starts(idx, "Infinity") => Ok((JValue::Float(f64::INFINITY), idx + 8)),
+            '-' if self.starts(idx, "-Infinity") => Ok((JValue::Float(f64::NEG_INFINITY), idx + 9)),
+            _ => self.match_number(idx),
+        }
+    }
+
+    fn match_number(&self, start: usize) -> Result<(JValue, usize), Fail> {
+        let s = self.s;
+        let end_idx = s.len() as isize - 1;
+        let mut idx = start;
+        if s[idx] == '-' {
+            idx += 1;
+            if idx as isize > end_idx {
+                return Err(Fail::Stop(start));
+            }
+        }
+        let digit = |i: usize| s.get(i).is_some_and(|c| c.is_ascii_digit());
+        match s[idx] {
+            '1'..='9' => {
+                idx += 1;
+                while digit(idx) {
+                    idx += 1;
+                }
+            }
+            '0' => idx += 1,
+            _ => return Err(Fail::Stop(start)),
+        }
+        let mut is_float = false;
+        if (idx as isize) < end_idx && s[idx] == '.' && digit(idx + 1) {
+            is_float = true;
+            idx += 2;
+            while digit(idx) {
+                idx += 1;
+            }
+        }
+        if (idx as isize) < end_idx && (s[idx] == 'e' || s[idx] == 'E') {
+            let e_start = idx;
+            idx += 1;
+            if (idx as isize) < end_idx && (s[idx] == '-' || s[idx] == '+') {
+                idx += 1;
+            }
+            while digit(idx) {
+                idx += 1;
+            }
+            if s[idx - 1].is_ascii_digit() {
+                is_float = true;
+            } else {
+                idx = e_start;
+            }
+        }
+        let text: String = s[start..idx].iter().collect();
+        let value = if is_float {
+            JValue::Float(text.parse().unwrap_or(f64::NAN))
+        } else {
+            match text.parse::<i128>() {
+                Ok(i) => JValue::Int(i),
+                Err(_) => JValue::BigInt(text),
+            }
+        };
+        Ok((value, idx))
+    }
+
+    fn scanstring(&self, mut end: usize) -> Result<(String, usize), Fail> {
+        let s = self.s;
+        let len = s.len();
+        let begin = end - 1;
+        let mut out = String::new();
+        loop {
+            let mut c = '\0';
+            let mut next = end;
+            while next < len {
+                c = s[next];
+                if c == '"' || c == '\\' {
+                    break;
+                } else if (c as u32) <= 0x1f {
+                    return Err(Fail::Decode("Invalid control character at", next));
+                }
+                next += 1;
+            }
+            if next >= len || !(c == '"' || c == '\\') {
+                return Err(Fail::Decode("Unterminated string starting at", begin));
+            }
+            out.extend(&s[end..next]);
+            next += 1;
+            if c == '"' {
+                end = next;
+                break;
+            }
+            if next == len {
+                return Err(Fail::Decode("Unterminated string starting at", begin));
+            }
+            let esc = s[next];
+            if esc != 'u' {
+                end = next + 1;
+                let ch = match esc {
+                    '"' => '"',
+                    '\\' => '\\',
+                    '/' => '/',
+                    'b' => '\x08',
+                    'f' => '\x0c',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    _ => return Err(Fail::Decode("Invalid \\escape", end - 2)),
+                };
+                out.push(ch);
+            } else {
+                next += 1;
+                end = next + 4;
+                if end >= len {
+                    return Err(Fail::Decode("Invalid \\uXXXX escape", next - 1));
+                }
+                let hex4 = |from: usize| -> Option<u32> {
+                    let t: String = s[from..from + 4].iter().collect();
+                    if t.chars().all(|c| c.is_ascii_hexdigit()) {
+                        u32::from_str_radix(&t, 16).ok()
+                    } else {
+                        None
+                    }
+                };
+                let Some(mut code) = hex4(next) else {
+                    return Err(Fail::Decode("Invalid \\uXXXX escape", end - 5));
+                };
+                next = end;
+                if (0xd800..=0xdbff).contains(&code)
+                    && end + 6 < len
+                    && s[next] == '\\'
+                    && s[next + 1] == 'u'
+                {
+                    end += 6;
+                    let Some(low) = hex4(next + 2) else {
+                        return Err(Fail::Decode("Invalid \\uXXXX escape", end - 5));
+                    };
+                    if (0xdc00..=0xdfff).contains(&low) {
+                        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                    } else {
+                        end -= 6;
+                    }
+                }
+                match char::from_u32(code) {
+                    Some(ch) => out.push(ch),
+                    // 파이썬 str 은 짝 없는 대리 코드를 담지만 Rust String 은 담지 못한다(알려진 차이).
+                    None => return Err(Fail::Hook(format!("짝 없는 대리 코드 \\u{code:04x} 는 지원하지 않는다"))),
+                }
+            }
+        }
+        Ok((out, end))
+    }
+
+    fn skip_ws(&self, mut idx: usize) -> usize {
+        while idx < self.s.len() && is_ws(self.s[idx]) {
+            idx += 1;
+        }
+        idx
+    }
+
+    fn parse_object(&self, idx: usize) -> Result<(JValue, usize), Fail> {
+        let mut idx = self.skip_ws(idx);
+        let mut pairs: Vec<(String, JValue)> = Vec::new();
+        if self.at(idx) != Some('}') {
+            loop {
+                if self.at(idx) != Some('"') {
+                    return Err(Fail::Decode("Expecting property name enclosed in double quotes", idx));
+                }
+                let (key, next) = self.scanstring(idx + 1)?;
+                idx = self.skip_ws(next);
+                if self.at(idx) != Some(':') {
+                    return Err(Fail::Decode("Expecting ':' delimiter", idx));
+                }
+                idx = self.skip_ws(idx + 1);
+                let (value, next) = self.scan_once(idx)?;
+                pairs.push((key, value));
+                idx = self.skip_ws(next);
+                if self.at(idx) == Some('}') {
+                    break;
+                }
+                if self.at(idx) != Some(',') {
+                    return Err(Fail::Decode("Expecting ',' delimiter", idx));
+                }
+                idx = self.skip_ws(idx + 1);
+            }
+        }
+        if self.reject_duplicates {
+            // object_pairs_hook: 같은 키가 다시 나오면 ValueError.
+            let mut seen: Vec<&str> = Vec::new();
+            for (key, _) in &pairs {
+                if seen.contains(&key.as_str()) {
+                    return Err(Fail::Hook(format!("duplicate JSON member: {}", py_repr_str(key))));
+                }
+                seen.push(key);
+            }
+            return Ok((JValue::Obj(pairs), idx + 1));
+        }
+        let mut merged: Vec<(String, JValue)> = Vec::new();
+        for (key, value) in pairs {
+            match merged.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = value,
+                None => merged.push((key, value)),
+            }
+        }
+        Ok((JValue::Obj(merged), idx + 1))
+    }
+
+    fn parse_array(&self, idx: usize) -> Result<(JValue, usize), Fail> {
+        let mut idx = self.skip_ws(idx);
+        let mut items = Vec::new();
+        if self.at(idx) != Some(']') {
+            loop {
+                let (value, next) = self.scan_once(idx)?;
+                items.push(value);
+                idx = self.skip_ws(next);
+                if self.at(idx) == Some(']') {
+                    break;
+                }
+                if self.at(idx) != Some(',') {
+                    return Err(Fail::Decode("Expecting ',' delimiter", idx));
+                }
+                idx = self.skip_ws(idx + 1);
+            }
+        }
+        Ok((JValue::Arr(items), idx + 1))
+    }
+}
+
+/// `json.dumps(s, ensure_ascii=False)` — 문자열 하나의 JSON 표기.
+pub fn dumps_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err(text: &str) -> String {
+        loads_rejecting_duplicates(text).unwrap_err().0
+    }
+
+    #[test]
+    fn parses_objects_in_order() {
+        let v = loads_rejecting_duplicates("{\"b\": 1, \"a\": [true, null, \"x\", 1.5]}").unwrap();
+        assert_eq!(
+            v,
+            JValue::Obj(vec![
+                ("b".into(), JValue::Int(1)),
+                (
+                    "a".into(),
+                    JValue::Arr(vec![
+                        JValue::Bool(true),
+                        JValue::Null,
+                        JValue::Str("x".into()),
+                        JValue::Float(1.5)
+                    ])
+                ),
+            ])
+        );
+    }
+
+    // 기대 문구는 CPython 3.12 `json.loads` 실측값이다.
+    #[test]
+    fn error_messages_match_cpython() {
+        assert_eq!(err(""), "Expecting value: line 1 column 1 (char 0)");
+        assert_eq!(err("{\"a\": }"), "Expecting value: line 1 column 7 (char 6)");
+        assert_eq!(err("{\"a\" 1}"), "Expecting ':' delimiter: line 1 column 6 (char 5)");
+        assert_eq!(err("{\"a\": 1 \"b\": 2}"), "Expecting ',' delimiter: line 1 column 9 (char 8)");
+        assert_eq!(err("{\"a\": 1,}"), "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)");
+        assert_eq!(err("[1,]"), "Expecting value: line 1 column 4 (char 3)");
+        assert_eq!(err("{\n  \"a\": \"x\n\"}"), "Invalid control character at: line 2 column 10 (char 11)");
+        assert_eq!(err("\"abc"), "Unterminated string starting at: line 1 column 1 (char 0)");
+        assert_eq!(err("\"a\\qb\""), "Invalid \\escape: line 1 column 3 (char 2)");
+        assert_eq!(err("{} x"), "Extra data: line 1 column 4 (char 3)");
+        assert_eq!(err("{\"a\": 1, \"a\": 2}"), "duplicate JSON member: 'a'");
+        assert_eq!(err("\"\\u12\""), "Invalid \\uXXXX escape: line 1 column 3 (char 2)");
+        assert_eq!(err("[1 2]"), "Expecting ',' delimiter: line 1 column 4 (char 3)");
+        assert_eq!(err("-"), "Expecting value: line 1 column 1 (char 0)");
+        assert_eq!(err("1e"), "Extra data: line 1 column 2 (char 1)");
+        assert_eq!(err("{\"a\":1}{\"b\":2}"), "Extra data: line 1 column 8 (char 7)");
+        assert_eq!(err("\u{feff}{}"), "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)");
+    }
+
+    #[test]
+    fn dumps_matches_ensure_ascii_false() {
+        assert_eq!(dumps_str("가\"\\\n\x01"), "\"가\\\"\\\\\\n\\u0001\"");
+    }
+}
