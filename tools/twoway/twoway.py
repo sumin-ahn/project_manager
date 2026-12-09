@@ -6,7 +6,8 @@
 2. 작업 폴더 안에 홈을 만든다: 생성 홈 A(보드 폴더 그대로), 생성 홈 B(보드 git 분리), B 위에 상태를
    덧씌운 합성 홈 S, `--real-home` 을 주면 그 PM 홈의 `.project_manager` 사본.
 3. 홈마다 `cases/stage2.json` 의 사례를 두 판으로 실행해 종료 코드·표준 출력·표준 오류를 비교하고,
-   보드 폴더의 머리말 왕복 결과 트리를 비교한다.
+   보드 폴더의 머리말 왕복 결과 트리를 비교한다. 사례 묶음: 목록·조회, 인자, 홈(현재 폴더를 바꿔 Rust 판의
+   홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만 PowerShell 5.1 받아 가기(생성 홈 A·B·S).
 4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
@@ -17,6 +18,7 @@
 실제 하네스와 네트워크를 쓰지 않는다.
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -62,6 +64,15 @@ STATE_REASON = "대조 상태"
 OTHER_USER_CLAIM = "bob@example.com/other"
 DONE_COMPLETED_AT = "'2026-01-02T00:00:00+00:00'"
 ROUNDTRIP_CASE = "머리말 왕복"
+# PowerShell 이 받아 가는 사례에서 지우는 환경 변수(Python 판이 UTF-8 로 쓰게 만드는 값).
+PYTHON_UTF8_VARIABLES = ("PYTHONUTF8", "PYTHONIOENCODING")
+ENGINE_FOLDER = Path(".project_manager") / "tools" / "pm_engine"
+POWERSHELL_SCRIPT = (
+    "$all = & {command} 2>&1; $rc = $LASTEXITCODE; "
+    "$o = @($all | Where-Object {{ $_ -isnot [System.Management.Automation.ErrorRecord] }} | ForEach-Object {{ \"$_\" }}); "
+    "$e = @($all | Where-Object {{ $_ -is [System.Management.Automation.ErrorRecord] }} | ForEach-Object {{ $_.ToString() }}); "
+    "$o | Out-File -Encoding utf8 {stdout_file}; $e | Out-File -Encoding utf8 {stderr_file}; exit $rc"
+)
 TICKET_STATUS_DIRS = ("open", "claimed", "blocked", "done", "discarded", ".drafts")
 TICKET_ID_RE = re.compile(r"^(T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+))(?=-|\.md$)")
 DRAFT_BODY = (
@@ -86,6 +97,8 @@ class Comparison:
         self.rows: list[dict] = []
         self.homes: list[str] = []
         self.shipping_ok = True
+        # PowerShell 받아 가기 합계(Python 판 기준): 사례, 표준 출력 줄, 표준 오류 줄.
+        self.powershell = {"cases": 0, "stdout_lines": 0, "stderr_lines": 0}
 
     def add(self, row: dict, outputs: tuple[bytes, bytes, bytes, bytes] | None) -> None:
         if row["verdict"] != "같음" and outputs is not None:
@@ -421,32 +434,138 @@ def load_cases(home: Path) -> list[tuple[str, list[str], dict[str, str]]]:
     return cases
 
 
+def python_board(home: Path) -> list[str]:
+    return [sys.executable, engine_tool(home, "board.py")]
+
+
+def rust_board(home: Path | None) -> list[str]:
+    """Rust 판 `pm board`. `home` 을 주면 `--home <홈>` 을 붙인다(주지 않으면 현재 폴더에서 위로 찾는다)."""
+    return [str(RUST_PM), *(["--home", str(home)] if home is not None else []), "board"]
+
+
+def run_case(argv: list[str], cwd: Path, environment: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=cwd, env=environment, capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def run_with_closed_stdout(argv: list[str], cwd: Path, environment: dict[str, str]) -> subprocess.CompletedProcess:
+    """읽는 쪽을 먼저 닫은 파이프를 표준 출력으로 주고 돌린다. 표준 출력은 빈 값으로 돌려준다."""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        completed = subprocess.run(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=write_end,
+                                   stderr=subprocess.PIPE)
+    finally:
+        os.close(write_end)
+    return subprocess.CompletedProcess(argv, completed.returncode, b"", completed.stderr)
+
+
+def judge(row: dict, python: subprocess.CompletedProcess, rust: subprocess.CompletedProcess) -> None:
+    """종료 코드는 언제나 같아야 하고, 출력은 같거나 알려진 차이 규칙으로 설명되어야 한다."""
+    if (python.returncode, python.stdout, python.stderr) == (rust.returncode, rust.stdout, rust.stderr):
+        row["verdict"] = "같음"
+    elif python.returncode != rust.returncode:
+        row.update(verdict="설명 안 된 차이", detail=f"rc {python.returncode} != {rust.returncode}")
+    else:
+        applied = rules.explain(python.stdout, python.stderr, rust.stdout, rust.stderr, python.returncode)
+        if applied is None:
+            row.update(verdict="설명 안 된 차이", detail="출력 다름")
+        else:
+            row.update(verdict="알려진 차이", rules=applied)
+
+
+def compare_case(name: str, case: str, python_argv: list[str], rust_argv: list[str], cwd: Path,
+                 environment: dict[str, str], comparison: Comparison, closed_stdout: bool = False) -> None:
+    run = run_with_closed_stdout if closed_stdout else run_case
+    python = run(python_argv, cwd, environment)
+    rust = run(rust_argv, cwd, environment)
+    row = {"home": name, "case": case, "rc": [python.returncode, rust.returncode]}
+    judge(row, python, rust)
+    comparison.add(row, (python.stdout, python.stderr, rust.stdout, rust.stderr))
+
+
 def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
     cases = load_cases(home)
     for case, argv, session in cases:
-        case_environment = dict(environment, **session)
-        python = subprocess.run(
-            [sys.executable, engine_tool(home, "board.py"), *argv], cwd=home, env=case_environment,
-            capture_output=True, stdin=subprocess.DEVNULL,
-        )
-        rust = subprocess.run(
-            [str(RUST_PM), "board", *argv], cwd=home, env=case_environment, capture_output=True,
-            stdin=subprocess.DEVNULL,
-        )
-        row = {"home": name, "case": case, "rc": [python.returncode, rust.returncode]}
-        outputs = (python.stdout, python.stderr, rust.stdout, rust.stderr)
-        if (python.returncode, python.stdout, python.stderr) == (rust.returncode, rust.stdout, rust.stderr):
-            row["verdict"] = "같음"
-        elif python.returncode != rust.returncode:
-            row.update(verdict="설명 안 된 차이", detail=f"rc {python.returncode} != {rust.returncode}")
-        else:
-            applied = rules.explain(python.stdout, python.stderr, rust.stdout, rust.stderr)
-            if applied is None:
-                row.update(verdict="설명 안 된 차이", detail="출력 다름")
-            else:
-                row.update(verdict="알려진 차이", rules=applied)
-        comparison.add(row, outputs)
+        compare_case(name, case, [*python_board(home), *argv], [*rust_board(None), *argv], home,
+                     dict(environment, **session), comparison)
     print(f"  홈 {name}: 사례 {len(cases)}")
+
+
+def run_argument_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    for argv in spec["argument"]:
+        compare_case(name, "인자: " + (" ".join(argv) or "(없음)"), [*python_board(home), *argv],
+                     [*rust_board(None), *argv], home, environment, comparison)
+    print(f"  홈 {name}: 인자 사례 {len(spec['argument'])}")
+
+
+def run_home_lookup_cases(name: str, home: Path, work: Path, environment: dict[str, str],
+                          comparison: Comparison) -> None:
+    """현재 폴더를 바꿔 Rust 판의 홈 찾기를 본다. Python 판은 언제나 홈의 board.py 를 절대 경로로 부른다."""
+    lookup = json.loads(CASES_FILE.read_text(encoding="utf-8"))["home_lookup"]
+    places = [("작업 폴더", work, home, lookup["work_folder"]),
+              ("엔진 폴더", home / ENGINE_FOLDER, None, lookup["engine_folder"])]
+    code_slot = home / CODE_SLOT
+    if code_slot.is_dir():
+        places.append(("코드 슬롯", code_slot, None, lookup["code_slot"]))
+    count = 0
+    for label, cwd, rust_home, cases in places:
+        for argv in cases:
+            compare_case(name, f"홈({label}): {' '.join(argv)}", [*python_board(home), *argv],
+                         [*rust_board(rust_home), *argv], cwd, environment, comparison)
+            count += 1
+    print(f"  홈 {name}: 홈 찾기 사례 {count}")
+
+
+def run_closed_stdout_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    cases = json.loads(CASES_FILE.read_text(encoding="utf-8"))["closed_stdout"]
+    for argv in cases:
+        compare_case(name, f"닫힌 표준 출력: {' '.join(argv)}", [*python_board(home), *argv],
+                     [*rust_board(None), *argv], home, environment, comparison, closed_stdout=True)
+    print(f"  홈 {name}: 닫힌 표준 출력 사례 {len(cases)}")
+
+
+def powershell_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def run_in_powershell(argv: list[str], cwd: Path, environment: dict[str, str], stem: Path) -> tuple[int, list[str], list[str]]:
+    """PowerShell 5.1 이 하위 명령의 출력을 받아 가게 해 (종료 코드, 표준 출력 줄, 표준 오류 줄)."""
+    stdout_file, stderr_file = stem.with_suffix(".out"), stem.with_suffix(".err")
+    script = POWERSHELL_SCRIPT.format(command=" ".join(powershell_quote(part) for part in argv),
+                                      stdout_file=powershell_quote(str(stdout_file)),
+                                      stderr_file=powershell_quote(str(stderr_file)))
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    completed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], cwd=cwd,
+                               env=environment, capture_output=True, stdin=subprocess.DEVNULL)
+    lines = [path.read_bytes().decode("utf-8-sig").splitlines() for path in (stdout_file, stderr_file)]
+    return completed.returncode, lines[0], lines[1]
+
+
+def run_powershell_cases(name: str, home: Path, work: Path, environment: dict[str, str],
+                         comparison: Comparison) -> None:
+    """Windows 에서 PowerShell 5.1 이 받아 가는 출력. 두 판 모두 `PYTHONUTF8`·`PYTHONIOENCODING` 없이 돈다."""
+    folder = work / "powershell" / name
+    folder.mkdir(parents=True)
+    case_environment = {key: value for key, value in environment.items() if key not in PYTHON_UTF8_VARIABLES}
+    argv_list = json.loads(CASES_FILE.read_text(encoding="utf-8"))["powershell"]
+    argv_list = [*argv_list, *(["show", ticket_id] for _, ticket_id in ticket_ids(home))]
+    for number, argv in enumerate(argv_list):
+        python_rc, python_out, python_err = run_in_powershell(
+            [*python_board(home), *argv], home, case_environment, folder / f"{number:03d}-py")
+        rust_rc, rust_out, rust_err = run_in_powershell(
+            [*rust_board(None), *argv], home, case_environment, folder / f"{number:03d}-rs")
+        python_stderr = "".join(line + "\n" for line in python_err).encode("utf-8")
+        rust_stderr = "".join(line + "\n" for line in rust_err).encode("utf-8")
+        row = {"home": name, "case": f"PowerShell: {' '.join(argv)}", "rc": [python_rc, rust_rc]}
+        judge(row,
+              subprocess.CompletedProcess(argv, python_rc, "\n".join(python_out).encode("utf-8"), python_stderr),
+              subprocess.CompletedProcess(argv, rust_rc, "\n".join(rust_out).encode("utf-8"), rust_stderr))
+        comparison.add(row, None)
+        comparison.powershell["cases"] += 1
+        comparison.powershell["stdout_lines"] += len(python_out)
+        comparison.powershell["stderr_lines"] += len(python_err)
+    print(f"  홈 {name}: PowerShell 받아 가기 사례 {len(argv_list)}")
 
 
 def tree_bytes(root: Path) -> dict[str, bytes]:
@@ -478,9 +597,15 @@ def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment
     print(f"  홈 {name}: 머리말 왕복 파일 {len(python_tree)}개, 다른 파일 {len(differing)}개")
 
 
-def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
+                 generated: bool = True) -> None:
     comparison.homes.append(name)
     run_cases(name, home, environment, comparison)
+    run_argument_cases(name, home, environment, comparison)
+    run_home_lookup_cases(name, home, work, environment, comparison)
+    run_closed_stdout_cases(name, home, environment, comparison)
+    if generated and os.name == "nt":
+        run_powershell_cases(name, home, work, environment, comparison)
     compare_frontmatter_roundtrip(name, home, work, environment, comparison)
 
 
@@ -531,7 +656,7 @@ def main(argv: list[str]) -> int:
     compare_home("S", home_b, work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
-        compare_home("real", real, work, environment, comparison)
+        compare_home("real", real, work, environment, comparison, generated=False)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"
@@ -539,6 +664,10 @@ def main(argv: list[str]) -> int:
     rc = comparison.exit_code()
     known = ", ".join(f"{name} {count}" for name, count in comparison.known_by_rule().items())
     print(f"  알려진 차이 규칙별 사례 수: {known}")
+    if os.name == "nt":
+        totals = comparison.powershell
+        print(f"  PowerShell 받아 가기: 사례 {totals['cases']}, 표준 출력 줄 {totals['stdout_lines']}, "
+              f"표준 오류 줄 {totals['stderr_lines']}")
     if rc == 0 and not keep_work:
         remove_tree(work)
     else:

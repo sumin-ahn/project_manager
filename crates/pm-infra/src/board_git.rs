@@ -1,7 +1,9 @@
 //! board 저장소 git 상태 (Python `infra/board_git.py` 중 `list`·`show` 가 쓰는 부분).
 
+use crate::env::Env;
 use crate::git::{which, GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
-use crate::paths::Home;
+use pm_core::exit::EngineError;
+use pm_core::home::Home;
 use pm_core::git_freshness::{behind_warning, format_freshness, parse_git_ahead_behind, Scope};
 use pm_pycompat::pyfmt::py_strip;
 use pm_core::ticket_rules::STATUS_DIRS;
@@ -16,8 +18,8 @@ fn board_git(runner: &dyn GitRunner, home: &Home, args: &[&str], timeout: Durati
 }
 
 /// `_board_git_enabled` — git 바이너리 + `board_root/.git`.
-pub fn enabled(home: &Home) -> bool {
-    which("git").is_some() && home.board_root.join(".git").exists()
+pub fn enabled(home: &Home, env: &Env) -> Result<bool, EngineError> {
+    Ok(which("git", env)?.is_some() && home.board_root.join(".git").exists())
 }
 
 /// `_board_git_head_detached` — `symbolic-ref -q HEAD` 의 rc 1 만 detached.
@@ -119,9 +121,9 @@ pub fn fetch_head_fresh(runner: &dyn GitRunner, home: &Home, ttl: Duration) -> b
 }
 
 /// `_board_git_freshness` — (stderr 한 줄, 원격-추적 상태 검증 여부).
-pub fn freshness(runner: &dyn GitRunner, home: &Home) -> (Option<String>, bool) {
-    if !enabled(home) {
-        return (None, false);
+pub fn freshness(runner: &dyn GitRunner, home: &Home, env: &Env) -> Result<(Option<String>, bool), EngineError> {
+    if !enabled(home, env)? {
+        return Ok((None, false));
     }
     let fetched = if fetch_head_fresh(runner, home, FRESHNESS_FETCH_TTL) {
         true
@@ -143,7 +145,7 @@ pub fn freshness(runner: &dyn GitRunner, home: &Home) -> (Option<String>, bool) 
         scope.dirty = Some(!py_strip(&status_porcelain(runner, home)).is_empty());
         scope.note = Some(behind_warning(&scope));
     }
-    (Some(format!("board-git: {}", format_freshness(&scope))), fetched)
+    Ok((Some(format!("board-git: {}", format_freshness(&scope))), fetched))
 }
 
 #[cfg(test)]
@@ -220,14 +222,14 @@ mod tests {
     #[test]
     fn freshness_line_online_up_to_date() {
         let (_d, home) = git_board();
-        assert_eq!(freshness(&FakeGit::new(), &home), (Some("board-git: 최신".into()), true));
+        assert_eq!(freshness(&FakeGit::new(), &home, &Env::capture()).unwrap(), (Some("board-git: 최신".into()), true));
     }
 
     #[test]
     fn freshness_line_offline_undetermined() {
         let (_d, home) = git_board();
         let git = FakeGit { fetch_code: 1, ..FakeGit::new() };
-        let (line, verified) = freshness(&git, &home);
+        let (line, verified) = freshness(&git, &home, &Env::capture()).unwrap();
         let line = line.unwrap();
         assert!(line.contains("판정불가 — 옛 복사본일 수 있음") && !line.contains("최신"));
         assert!(!verified);
@@ -237,7 +239,7 @@ mod tests {
     fn freshness_line_behind_warns() {
         let (_d, home) = git_board();
         let git = FakeGit { ab_out: "0\t3".into(), ..FakeGit::new() };
-        let line = freshness(&git, &home).0.unwrap();
+        let line = freshness(&git, &home, &Env::capture()).unwrap().0.unwrap();
         assert!(line.contains("behind 3") && line.contains("수동 동기 필요"));
     }
 
@@ -247,7 +249,7 @@ mod tests {
         fs::create_dir_all(dir.path().join(".project_manager/board/tickets")).unwrap();
         let home = home_at(dir.path(), None, None);
         let git = FakeGit::new();
-        assert_eq!(freshness(&git, &home), (None, false));
+        assert_eq!(freshness(&git, &home, &Env::capture()).unwrap(), (None, false));
         assert!(git.calls.borrow().is_empty());
     }
 
@@ -266,10 +268,10 @@ mod tests {
     fn freshness_skips_fetch_when_fetch_head_fresh_and_uses_5s_timeout_otherwise() {
         let (d, home) = git_board();
         let fresh = FakeGit { fetch_head_path: Some(fetch_head(d.path(), Duration::from_secs(1))), ..FakeGit::new() };
-        assert_eq!(freshness(&fresh, &home).0.as_deref(), Some("board-git: 최신"));
+        assert_eq!(freshness(&fresh, &home, &Env::capture()).unwrap().0.as_deref(), Some("board-git: 최신"));
         assert!(fresh.called("fetch").is_empty());
         let stale = FakeGit { fetch_head_path: Some(fetch_head(d.path(), Duration::from_secs(600))), ..FakeGit::new() };
-        freshness(&stale, &home);
+        freshness(&stale, &home, &Env::capture()).unwrap();
         let fetches = stale.called("fetch");
         assert_eq!(fetches.len(), 1);
         assert_eq!(fetches[0].1, Duration::from_secs(5));

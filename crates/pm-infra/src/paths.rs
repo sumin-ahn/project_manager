@@ -1,15 +1,7 @@
-//! PM 홈 경로 해소 (Python `infra/pm_paths.py`·`domain/home.py` 일부).
+//! PM 홈 경로 해소 (Python `infra/pm_paths.py` 일부).
 
+use pm_core::home::Home;
 use std::path::{Component, Path, PathBuf};
-
-/// 한 실행이 기준으로 삼는 경로 묶음 (`Home`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Home {
-    pub root: PathBuf,
-    pub board_root: PathBuf,
-    pub local_dir: PathBuf,
-    pub local_conf: PathBuf,
-}
 
 /// `_board_root_at`.
 pub fn board_root_at(repo: &Path) -> PathBuf {
@@ -71,13 +63,10 @@ pub fn display(path: &Path) -> String {
 }
 
 /// `Path.resolve(strict=False)` — 실재하는 앞부분까지 정규화하고 나머지는 이어 붙인다.
-/// Windows 의 `\\?\` 접두는 떼어 파이썬 표기와 맞춘다.
+/// Windows 의 `\\?\` 접두는 떼어 파이썬 표기와 맞춘다. 절대 경로만 받는다(현재 폴더는 `main` 만 읽는다).
 pub fn resolve_lenient(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
-    };
+    assert!(path.is_absolute(), "resolve_lenient 는 절대 경로만 받는다: {}", display(path));
+    let absolute = path.to_path_buf();
     let mut existing = absolute.clone();
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {

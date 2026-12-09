@@ -1,9 +1,10 @@
 //! 티켓 파일 조회·읽기·쓰기 (Python `infra/ticket_store.py` 일부).
 
-use crate::diag::eprint_line;
 use crate::fnmatch::glob_names;
 use crate::fs::{read_text, read_text_keep_newlines, ReadError};
-use crate::paths::{drafts_dir, rel_to_repo, tickets_dir, Home};
+use crate::out::Out;
+use crate::paths::{drafts_dir, rel_to_repo, tickets_dir};
+use pm_core::home::Home;
 use pm_pycompat::pyfmt::py_rstrip;
 use pm_pycompat::pyyaml::{safe_dump, Value};
 use pm_core::ticket_rules::{parse_ticket_text, ticket_id_from_filename, TicketParseError, STATUS_DIRS};
@@ -40,10 +41,10 @@ pub fn load_ticket(path: &Path) -> Result<(Value, String), LoadError> {
 }
 
 /// `load_ticket_soft` — 순회용. 읽기·문법 실패와 매핑이 아닌 머리말은 경고 한 줄 뒤 None.
-pub fn load_ticket_soft(home: &Home, path: &Path) -> Option<(Value, String)> {
+pub fn load_ticket_soft(home: &Home, path: &Path, out: &Out) -> Option<(Value, String)> {
     match load_ticket(path) {
         Err(e) => {
-            eprint_line(&format!(
+            out.err_line(&format!(
                 "경고: 티켓을 읽지 못해 건너뜁니다 — {} ({}: {e})\n  · frontmatter YAML 문법을 확인하세요 (콜론 포함 값은 인용 필요 — title: \"a: b\").",
                 rel_to_repo(home, path),
                 e.type_name()
@@ -51,7 +52,7 @@ pub fn load_ticket_soft(home: &Home, path: &Path) -> Option<(Value, String)> {
             None
         }
         Ok((fm, _)) if !matches!(fm, Value::Map(_)) => {
-            eprint_line(&format!(
+            out.err_line(&format!(
                 "경고: 티켓 frontmatter 가 매핑이 아니라 건너뜁니다 — {} ({})",
                 rel_to_repo(home, path),
                 fm.type_name()
@@ -101,14 +102,14 @@ pub fn find_ticket_exact(home: &Home, tid: &str) -> Option<(String, PathBuf)> {
 }
 
 /// `find_ticket` — 정확 일치 우선, 없으면 첫 매칭 대체(경고), 그다음 draft. 실패 문구는 FileNotFoundError.
-pub fn find_ticket(home: &Home, tid: &str) -> Result<(String, PathBuf), String> {
+pub fn find_ticket(home: &Home, tid: &str, out: &Out) -> Result<(String, PathBuf), String> {
     if let Some(found) = find_ticket_exact(home, tid) {
         return Ok(found);
     }
     let loud = |status: String, path: PathBuf| {
         if let Some(canonical) = canonical_ticket_id(&path) {
             if canonical != tid {
-                eprint_line(&format!(
+                out.err_line(&format!(
                     "⚠ 정확 일치 티켓 없음 — {} (canonical {canonical}) 로 대체",
                     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
                 ));
@@ -173,6 +174,7 @@ pub fn dump_ticket(path: &Path, fm: &Value, body: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::paths::home_at;
+    use crate::out::Out;
     use crate::tempdir::TempDir;
 
     fn seed(home: &Home, status: &str, name: &str, text: &str) -> PathBuf {
@@ -190,7 +192,9 @@ mod tests {
         seed(&home, "open", "T-0036-001-x.md", "---\nid: T-0036-001\n---\n");
         let real = seed(&home, "done", "T-0036-y.md", "---\nid: T-0036\n---\n");
         assert_eq!(find_ticket_exact(&home, "T-0036"), Some(("done".into(), real)));
-        assert_eq!(find_ticket(&home, "T-9999"), Err("ticket not found: T-9999".into()));
+        let memory = |terminal| crate::out::Sink { writer: Box::new(Vec::new()), terminal, encoding: crate::out::Encoding::Utf8 };
+        let out = Out::new(memory(false), memory(false));
+        assert_eq!(find_ticket(&home, "T-9999", &out), Err("ticket not found: T-9999".into()));
     }
 
     #[test]
