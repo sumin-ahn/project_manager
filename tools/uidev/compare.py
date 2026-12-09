@@ -5,12 +5,12 @@
 
 1. 화면 빌드 명령(ui.py build)과 같은 일을 먼저 한다.
 2. 작업 폴더에 시험 홈 둘(두 판 대조 장치의 생성 홈 A, B. A 에는 아이들·readonly 슬롯을 더한다)과 그 둘만 적힌
-   등록부를 만든다.
+   등록부를 만들고, 처음 상태를 복사해 둔다.
 3. React 화면: manager/ui 와 manager/assets 의 추적 파일을 작업 폴더로 복사해 npm ci, npm run build.
-4. 각본(scenarios/*.json)마다, 화면마다 serve.py 로 Python 뒤쪽을 띄우고 node/dump.mjs 로 각본대로 눌러 구조를
-   뽑은 뒤 서버를 끈다.
-5. 단계마다 data-testid 요소(태그·data-dot·글, 시각 가림)와 탭 상태, 화면이 보낸 /api 호출(이름·인자·손님)의
-   집합을 비교한다.
+4. 각본(scenarios/*.json)마다, 화면마다 시험 홈을 처음 상태로 되돌리고 serve.py 로 Python 뒤쪽을 띄워
+   node/dump.mjs 로 각본대로 누른 뒤(행 동작은 시험 홈에 실제로 쓴다) 구조를 뽑고 서버를 끈다.
+5. 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·글, 시각 가림), 탭 상태, 이름표 단 입력 칸, 화면이 보낸 /api
+   호출(이름·인자·손님)의 집합을 비교한다. 쓰기 호출(run)은 부른 순서까지 비교한다.
 
 마지막 줄은 `구조 비교 결과: 같음` 또는 `구조 비교 결과: 다름` 이다. 종료 코드 0 은 모든 각본·단계·호출이 같을
 때뿐이다. 0 이고 --work 가 없으면 작업 폴더를 지우고, 그 밖에는 남긴다(다름이면 경로를 표준 오류에 적는다).
@@ -43,6 +43,14 @@ CLOCK = re.compile(r"\d{1,2}시 \d{1,2}분 \d{1,2}초|\d{1,2}:\d{2}:\d{2}")
 CLOCK_MASK = "<시각>"
 SERVER_STOP_TIMEOUT_SECONDS = 30
 SCREENS = ("react", "rust")
+# 쓰기 호출 — 각본의 동작마다 한 번이라 집합이 아니라 순서와 횟수까지 비교한다.
+ORDERED_CALLS = ("run",)
+# 시험 홈 자리와 그 처음 상태 복사본 — 행 동작이 홈에 쓰므로 뽑기마다 되돌린다.
+HOMES = "homes"
+HOMES_INITIAL = "homes-initial"
+# 각본의 키와 동작 꼴(click: data-testid, select: 이름표와 고를 값, type: 이름표와 넣을 글). 그 밖의 꼴은 받지 않는다.
+SCENARIO_KEYS = {"note", "wait_for", "settle_ms", "calls_out_of_scope", "steps"}
+STEP_KEYS = ({"click"}, {"select", "value"}, {"type", "text"})
 
 sys.path.insert(0, str(REPO_ROOT / "tools" / "twoway"))
 import twoway  # noqa: E402
@@ -83,10 +91,13 @@ def timed(label: str, argv: list, cwd: Path, environment: dict[str, str]) -> Non
 
 
 def make_homes(work: Path, environment: dict[str, str]) -> Path:
-    """시험 홈 A·B 와 그 둘만 적힌 등록부를 만들고 등록부 경로를 돌려준다."""
+    """시험 홈 A·B 를 <작업 폴더>/homes 에, 처음 상태 복사본을 <작업 폴더>/homes-initial 에 두고, 그 둘만 적힌 등록부를
+    만들어 등록부 경로를 돌려준다."""
     started = time.monotonic()
-    home_a, _ = twoway.make_home_a(work, environment)
-    home_b, _ = twoway.make_home_b(work, environment)
+    homes = work / HOMES
+    homes.mkdir()
+    home_a, _ = twoway.make_home_a(homes, environment)
+    home_b, _ = twoway.make_home_b(homes, environment)
     # 공용 탭에 설 슬롯 둘(아이들, readonly)을 A 에 더한다 — 점 세 색과 공용 탭 행이 비교에 들어온다.
     config = [sys.executable, twoway.engine_tool(home_a, "pm_config.py")]
     twoway.run_checked([*config, "worktree", "add", "code", "--user-ack", "code"], home_a, environment)
@@ -94,8 +105,15 @@ def make_homes(work: Path, environment: dict[str, str]) -> Path:
     registry = work / "registry" / "projects.json"
     registry.parent.mkdir()
     registry.write_text(json.dumps([str(home_a), str(home_b)]), encoding="utf-8")
+    shutil.copytree(homes, work / HOMES_INITIAL, symlinks=True)
     log(f"시험 홈 A, B: {time.monotonic() - started:.1f}초")
     return registry
+
+
+def restore_homes(work: Path) -> None:
+    """시험 홈을 처음 상태로 되돌린다(같은 자리라 git 작업 폴더 연결과 화면에 보이는 경로가 그대로다)."""
+    shutil.rmtree(work / HOMES)
+    shutil.copytree(work / HOMES_INITIAL, work / HOMES, symlinks=True)
 
 
 def build_react(work: Path, environment: dict[str, str]) -> Path:
@@ -137,6 +155,7 @@ def dump(scenario: Path, screen: str, dist: Path, registry: Path, node: Path, ch
     if profile.exists():
         shutil.rmtree(profile)
     out = work / f"dump-{scenario.stem}-{screen}.json"
+    restore_homes(work)
     server = subprocess.Popen(
         [sys.executable, str(UIDEV / "serve.py"), "--dist", str(dist), "--registry", str(registry)],
         cwd=work, env=environment, stdout=subprocess.PIPE, encoding="utf-8", stdin=subprocess.DEVNULL)
@@ -154,8 +173,8 @@ def dump(scenario: Path, screen: str, dist: Path, registry: Path, node: Path, ch
 
 
 def normalized(elements: list) -> list:
-    return [(element["testid"], element["tag"], element["dot"], CLOCK.sub(CLOCK_MASK, element["text"]))
-            for element in elements]
+    return [(element["testid"], element["tag"], element["dot"], element["disabled"],
+             CLOCK.sub(CLOCK_MASK, element["text"])) for element in elements]
 
 
 def distinct_calls(document: dict, skipped: set) -> list:
@@ -164,9 +183,15 @@ def distinct_calls(document: dict, skipped: set) -> list:
                    for call in document["calls"] if call["name"] not in skipped})
 
 
+def ordered_calls(document: dict) -> list:
+    """쓰기 호출 (이름, 인자 JSON, 손님) 을 부른 순서대로."""
+    return [(call["name"], json.dumps(call["args"], ensure_ascii=False), call["client"])
+            for call in document["calls"] if call["name"] in ORDERED_CALLS]
+
+
 def require_material(document: dict, screen: str, scenario: dict, skipped: set) -> None:
     """비교할 것이 없으면(단계 수가 각본과 다름, 요소 0개인 단계, 범위 안 호출 0개) 같음으로 넘어가지 않고 끝낸다."""
-    expected_stages = 1 + len(scenario["clicks"])
+    expected_stages = 1 + len(scenario["steps"])
     if len(document["stages"]) != expected_stages:
         raise RuntimeError(f"{screen} 단계 수가 각본과 다르다: 기대 {expected_stages}, 받은 {len(document['stages'])}")
     for stage in document["stages"]:
@@ -184,8 +209,9 @@ def compare(react: dict, rust: dict, scenario: dict) -> bool:
     for base, other in zip(react["stages"], rust["stages"], strict=True):
         left, right = normalized(base["elements"]), normalized(other["elements"])
         elements_same, tabs_same = left == right, base["tabs"] == other["tabs"]
+        controls_same = base["controls"] == other["controls"]
         log(f"[{base['name']}] 요소 React {len(left)}개, Rust {len(right)}개, 요소 같음={elements_same}, "
-            f"탭 상태 같음={tabs_same}")
+            f"탭 상태 같음={tabs_same}, 입력 칸 같음={controls_same}")
         if not elements_same:
             same = False
             for item in left:
@@ -200,6 +226,10 @@ def compare(react: dict, rust: dict, scenario: dict) -> bool:
             same = False
             log(f"  React 탭: {base['tabs']}")
             log(f"  Rust 탭: {other['tabs']}")
+        if not controls_same:
+            same = False
+            log(f"  React 입력 칸: {base['controls']}")
+            log(f"  Rust 입력 칸: {other['controls']}")
     react_calls, rust_calls = distinct_calls(react, skipped), distinct_calls(rust, skipped)
     log(f"서로 다른 호출 React {len(react_calls)}가지, Rust {len(rust_calls)}가지 "
         f"(전체 React {len(react['calls'])}건, Rust {len(rust['calls'])}건)")
@@ -209,11 +239,30 @@ def compare(react: dict, rust: dict, scenario: dict) -> bool:
         same = False
         log(f"  React 에만: {sorted(set(react_calls) - set(rust_calls))}")
         log(f"  Rust 에만: {sorted(set(rust_calls) - set(react_calls))}")
+    react_writes, rust_writes = ordered_calls(react), ordered_calls(rust)
+    log(f"쓰기 호출 React {len(react_writes)}건, Rust {len(rust_writes)}건, 순서까지 같음={react_writes == rust_writes}")
+    if react_writes != rust_writes:
+        same = False
+        log(f"  React 쓰기 호출: {react_writes}")
+        log(f"  Rust 쓰기 호출: {rust_writes}")
     log(f"콘솔 오류 React {len(react['errors'])}건, Rust {len(rust['errors'])}건")
     for screen, document in zip(SCREENS, (react, rust)):
         for error in document["errors"]:
             log(f"  {screen} 콘솔 오류: {error}")
     return same
+
+
+def load_scenario(path: Path) -> dict:
+    """각본 하나를 읽는다. 키가 다르거나, 동작이 0개이거나, 꼴을 모르는 동작이 있으면 비교 전에 끝낸다."""
+    scenario = json.loads(path.read_text(encoding="utf-8"))
+    if set(scenario) != SCENARIO_KEYS:
+        raise RuntimeError(f"각본 {path.name} 의 키가 다르다: 기대 {sorted(SCENARIO_KEYS)}, 받은 {sorted(scenario)}")
+    if not scenario["steps"]:
+        raise RuntimeError(f"각본 {path.name} 에 동작이 없다")
+    for step in scenario["steps"]:
+        if set(step) not in STEP_KEYS:
+            raise RuntimeError(f"각본 {path.name} 의 동작 꼴을 모른다: {step}")
+    return scenario
 
 
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
@@ -229,6 +278,7 @@ def main(argv: list[str]) -> int:
     scenario_files = sorted(SCENARIOS.glob("*.json"))
     if not scenario_files:
         raise RuntimeError(f"비교 각본이 없다: {SCENARIOS}/*.json")
+    scenarios = {path: load_scenario(path) for path in scenario_files}
     ui.build()
     keep_work = arguments.work is not None
     if keep_work:
@@ -242,8 +292,7 @@ def main(argv: list[str]) -> int:
     dists = {"react": build_react(work, environment), "rust": ui.DIST}
     node = install_dump(work, environment)
     same = True
-    for scenario_file in scenario_files:
-        scenario = json.loads(scenario_file.read_text(encoding="utf-8"))
+    for scenario_file, scenario in scenarios.items():
         log(f"각본 {scenario_file.name}")
         dumps = {screen: dump(scenario_file, screen, dists[screen], registry, node, arguments.chrome, work,
                               environment) for screen in SCREENS}

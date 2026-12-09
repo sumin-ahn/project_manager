@@ -8,7 +8,7 @@
 
 | crate | 내용 | 빌드 대상 |
 |---|---|---|
-| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄 | 네이티브, wasm |
+| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄, 행 동작 문구(비활성 사유, 강제 닫기 설명, todo 줄) | 네이티브, wasm |
 | `crates/pm-manager-ui` | 화면 컴포넌트, 뒤쪽 호출, wasm 진입 | wasm (컴포넌트는 네이티브 시험에서도 빌드) |
 
 의존 방향은 `pm-manager-ui -> pm-manager-model` 이고 엔진 crate 는 쓰지 않는다. `Cargo.lock` 을 추적하고 모든 명령에
@@ -35,14 +35,16 @@
 ```bash
 cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked   # 판정 단위 시험, 문자열 그리기 시험
 python3 tools/uidev/ui.py build          # 화면 산출물 manager-rs/target/ui-dist/ (매번 지우고 다시 만든다)
-python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 탭 누름 시험 (tests/browser.rs)
+python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 탭·행 동작 누름 시험 (tests/browser.rs)
 python3 tools/uidev/compare.py           # React 화면과의 구조 비교 (로컬 전용, 마지막 줄 "구조 비교 결과: 같음")
 ```
 
-구조 비교는 화면 빌드를 먼저 하고, 임시 작업 폴더(`--work <없는 폴더>` 로 자리를 정하면 끝나도 남는다)에 시험 홈 둘과
-그 둘만 적힌 등록부를 만든 뒤, 같은 Python 뒤쪽에서 React 화면과 Rust 화면의 `data-testid` 요소, 탭 상태, `/api`
-호출을 각본(`tools/uidev/scenarios/*.json`)의 단계마다 비교한다. 창을 띄우지 않고 작업 폴더 안의 임시 프로필과 npm
-캐시만 쓴다.
+구조 비교는 화면 빌드를 먼저 하고, 임시 작업 폴더(`--work <없는 폴더>` 로 자리를 정하면 끝나도 남는다)에 시험 홈 둘
+(`homes/`)과 그 둘만 적힌 등록부를 만든 뒤 홈의 처음 상태를 `homes-initial/` 에 복사해 둔다. 각본
+(`tools/uidev/scenarios/*.json`)마다, 화면마다 시험 홈을 처음 상태로 되돌리고(같은 자리라 화면에 보이는 경로가 같다)
+같은 Python 뒤쪽에서 각본의 동작(누름, 고르기, 입력)을 한 뒤, 단계마다 React 화면과 Rust 화면의 `data-testid`
+요소(단추 꺼짐 포함), 탭 상태, 이름표를 단 입력 칸, `/api` 호출을 비교한다. 쓰기 호출(`run`)은 순서까지 비교한다.
+행 동작 각본은 시험 홈에 실제로 쓴다. 창을 띄우지 않고 작업 폴더 안의 임시 프로필, npm 설정 파일, npm 캐시만 쓴다.
 
 ## 시험용 진입
 
@@ -54,6 +56,7 @@ python3 tools/uidev/serve.py --dist <화면 산출물 폴더> --registry <등록
 쓰므로 사용자 등록부를 건드리지 않는다. 표준 출력 첫 줄이 `관리자 주소: http://127.0.0.1:<포트>` 이고 SIGTERM·SIGINT
 로 끝난다(Linux·macOS 전용). 사람이 화면을 볼 때는 `compare.py --work <폴더>` 로 시험 홈과 등록부를 남긴 뒤
 `serve.py --dist manager-rs/target/ui-dist --registry <폴더>/registry/projects.json` 을 띄우고 주소를 브라우저로 연다.
+남긴 시험 홈은 마지막 각본을 누른 뒤의 상태이고, 처음 상태는 `<폴더>/homes-initial/` 에 있다.
 
 ## 전환 기간 파일
 

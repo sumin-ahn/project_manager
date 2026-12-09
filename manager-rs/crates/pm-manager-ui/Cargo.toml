@@ -29,4 +29,4 @@ dioxus-ssr = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "MouseEvent", "MouseEventInit", "EventTarget", "Window"] }
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "MouseEvent", "MouseEventInit", "EventTarget", "Window", "Event", "EventInit", "KeyboardEvent", "KeyboardEventInit"] }

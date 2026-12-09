@@ -1,6 +1,6 @@
-//! 현황 탭의 읽기 부분 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · lint 수 · task 별 탭 · 슬롯 표.
-//! 행 동작·대여·todo 목록(UI-2)은 자리를 두지 않는다. 슬롯 행의 동작 칸은 빈 칸이다.
+//! 현황 탭 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · lint 수 · task 별 탭 · 슬롯 표와 행 동작.
 
+use crate::row_actions::{SlotRowActions, SlotTableAllocate, TaskRowActions, TaskSlotAllocate, TaskTodoList};
 use crate::slot_remote::SlotRemote;
 use crate::status_dot::StatusDot;
 use crate::tabs::TabTrigger;
@@ -76,7 +76,7 @@ pub fn SlotLine(row: SlotRow, remote: Option<Entry>) -> Element {
                 {slot_holder_line(&row)}
                 SlotRemote { row: row.clone(), remote }
             }
-            td { class: "py-0.5 text-right" }
+            td { class: "py-0.5 text-right", SlotRowActions { row: row.clone() } }
         }
     }
 }
@@ -128,6 +128,7 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>)
                     section { class: "space-y-1",
                         div { class: "flex items-center gap-2",
                             h2 { class: "font-medium", "어느 task 도 쥐지 않은 슬롯" }
+                            SlotTableAllocate {}
                         }
                         if shared.is_empty() {
                             p { class: "text-slate-500", "모든 슬롯을 task 가 쥐고 있습니다." }
@@ -165,11 +166,13 @@ fn TaskPanel(task: TaskRow, held: Vec<SlotRow>, remote: Option<Entry>) -> Elemen
                         span { class: "font-mono text-[11px] text-slate-500", "{state}{prefix}" }
                     }
                 }
+                TaskRowActions { row: task.clone() }
             }
             div { class: "mt-4 space-y-4",
                 section { class: "space-y-1",
                     div { class: "flex items-center gap-2",
                         h2 { class: "font-medium", "data-testid": "held-count-{task.name}", "쥔 슬롯 {held.len()}개" }
+                        TaskSlotAllocate { task: task.name.clone() }
                     }
                     if held.is_empty() {
                         p { class: "text-slate-500", "이 task 가 쥔 슬롯이 없습니다 — 위에서 repo 를 골라 대여합니다." }
@@ -177,6 +180,7 @@ fn TaskPanel(task: TaskRow, held: Vec<SlotRow>, remote: Option<Entry>) -> Elemen
                         SlotTable { rows: held, remote }
                     }
                 }
+                TaskTodoList { row: task.clone() }
             }
         }
     }

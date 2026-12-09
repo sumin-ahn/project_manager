@@ -2,6 +2,7 @@
 //! Radix Tabs 대신 직접 만든 단추다. 역할·`aria-selected`·`data-state` 와 누름(왼쪽 단추 mousedown)은 Radix 와 같고
 //! 화살표 키 이동은 없다. 설정·구성·갱신 탭의 내용은 뒤 화면 티켓(UI-3~UI-5)이 채운다.
 
+use crate::run::{ProjectRun, ProjectRunProvider};
 use crate::status_tab::StatusTab;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
@@ -32,7 +33,7 @@ pub(crate) fn TabTrigger(active: bool, label: String, testid: Option<String>, on
 }
 
 #[component]
-pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>,
+pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>, run: Option<ProjectRun>,
                 on_open_update: EventHandler<()>) -> Element {
     let mut tab = use_signal(|| STATUS_TAB);
     let current = tab();
@@ -57,9 +58,11 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
                 }
             }
             div { class: "min-h-0 flex-1 overflow-y-auto",
-                div { role: "tabpanel", "data-state": "active",
-                    if current == STATUS_TAB {
-                        StatusTab { light, heavy, remote }
+                ProjectRunProvider { run,
+                    div { role: "tabpanel", "data-state": "active",
+                        if current == STATUS_TAB {
+                            StatusTab { light, heavy, remote }
+                        }
                     }
                 }
             }
