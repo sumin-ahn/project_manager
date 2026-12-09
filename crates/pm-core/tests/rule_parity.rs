@@ -194,12 +194,22 @@ fn quiet_panics() {
     ONCE.call_once(|| std::panic::set_hook(Box::new(|_| {})));
 }
 
-/// `rule` 이 맡는 줄을 모두 돌려 (본 줄 수, 불일치 글) 을 돌려준다.
-fn check(rule: fn(&str, &[JValue]) -> Option<J>) -> (usize, Vec<String>) {
+/// 패닉 글(`panic!` 의 String 이나 `expect` 의 글).
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    match (payload.downcast_ref::<String>(), payload.downcast_ref::<&str>()) {
+        (Some(text), _) => text.clone(),
+        (None, Some(text)) => (*text).to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+/// `rule` 이 맡는 줄을 모두 돌려 (맡은 줄 번호, 불일치 글) 을 돌려준다. 맡지 않은 줄은 번호에 넣지 않는다 —
+/// 모든 줄이 어느 한 규칙에 맡겨졌는지는 `every_fixture_row_is_checked` 가 본다.
+fn check(rule: fn(&str, &[JValue]) -> Option<J>) -> (Vec<usize>, Vec<String>) {
     quiet_panics();
-    let mut seen = 0;
+    let mut owned = Vec::new();
     let mut failures = Vec::new();
-    for line in FIXTURE.lines() {
+    for (index, line) in FIXTURE.lines().enumerate() {
         let parts: Vec<&str> = line.split('\t').collect();
         let (name, input, want) = (parts[0], unhex(parts[1]), unhex(parts[2]));
         let JValue::Arr(args) = loads(&input).expect("입력 JSON") else { panic!("입력은 목록") };
@@ -208,12 +218,13 @@ fn check(rule: fn(&str, &[JValue]) -> Option<J>) -> (usize, Vec<String>) {
         let got = match outcome {
             Ok(None) => continue,
             Ok(Some(got)) => Ok(got),
-            Err(_) => Err(()),
+            Err(payload) => Err(panic_text(&*payload)),
         };
-        seen += 1;
+        owned.push(index);
         let verdict = match (expected.get("raise"), expected.get("around"), &got) {
-            (Some(_), _, Err(())) => true,
-            (Some(_), _, Ok(_)) => false,
+            // Python 이 예외로 끝난 자리 — 같은 예외 이름으로 시작하는 패닉이어야 한다.
+            (Some(JValue::Str(exception)), _, Err(text)) => text.starts_with(&format!("{exception}:")),
+            (Some(_), _, _) => false,
             (None, Some(JValue::Arr(around)), Ok(J::Str(text))) => {
                 text.starts_with(arg_str(&around[0])) && text.ends_with(arg_str(&around[1]))
             }
@@ -223,12 +234,12 @@ fn check(rule: fn(&str, &[JValue]) -> Option<J>) -> (usize, Vec<String>) {
         if !verdict {
             let shown = match &got {
                 Ok(got) => got.dump(),
-                Err(()) => "패닉".into(),
+                Err(text) => format!("패닉: {text}"),
             };
             failures.push(format!("{name} {input}\n  Python: {want}\n  Rust:   {shown}"));
         }
     }
-    (seen, failures)
+    (owned, failures)
 }
 
 #[test]
@@ -243,8 +254,7 @@ fn ticket_rules_match_python() {
     assert_eq!(as_list(&values[2]), ID_SCAN_STATUSES);
     assert_eq!(as_list(&values[3]), tiers);
     assert_eq!(arg_str(&values[4]), ENGINE_PACKAGE);
-    let (seen, failures) = check(ticket_rule);
-    assert!(seen > 250, "대조 줄 {seen}");
+    let (_, failures) = check(ticket_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -255,8 +265,7 @@ fn design_rules_match_python() {
     assert_eq!(arg_str(&values[5]), DESIGN_VALUE_FORMS);
     assert_eq!(arg_str(&values[6]), DESIGN_REQUIRED_ESTIMATE);
     // `_DESIGN_EVIDENCE_FIX` 는 거부 글 꼬리로 비교된다(아래 design_evidence_problem 줄).
-    let (seen, failures) = check(design_rule);
-    assert!(seen > 200, "대조 줄 {seen}");
+    let (_, failures) = check(design_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -265,7 +274,27 @@ fn cluster_rules_match_python() {
     let constants = FIXTURE.lines().find(|l| l.starts_with("const\t")).expect("상수 줄");
     let JValue::Arr(values) = loads(&unhex(constants.split('\t').nth(2).unwrap())).unwrap() else { panic!("상수 꼴") };
     assert_eq!(arg_str(&values[7]), CLUSTER_ID_PREFIX);
-    let (seen, failures) = check(cluster_rule);
-    assert!(seen >= 20, "대조 줄 {seen}");
+    let (_, failures) = check(cluster_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn every_fixture_row_is_checked() {
+    let rows: Vec<usize> =
+        FIXTURE.lines().enumerate().filter(|(_, line)| !line.starts_with("const\t")).map(|(index, _)| index).collect();
+    let mut owned: Vec<usize> = Vec::new();
+    for rule in [ticket_rule as fn(&str, &[JValue]) -> Option<J>, design_rule, cluster_rule] {
+        owned.extend(check(rule).0);
+    }
+    owned.sort();
+    let before = owned.len();
+    owned.dedup();
+    assert_eq!(owned.len(), before, "두 규칙이 같은 줄을 맡았다");
+    let unowned: Vec<&str> = rows
+        .iter()
+        .filter(|index| owned.binary_search(index).is_err())
+        .map(|index| FIXTURE.lines().nth(*index).unwrap().split('\t').next().unwrap())
+        .collect();
+    assert!(unowned.is_empty(), "어느 규칙도 대조하지 않은 줄 {}개: {unowned:?}", unowned.len());
+    assert_eq!(owned, rows);
 }

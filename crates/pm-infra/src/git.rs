@@ -267,7 +267,8 @@ fn is_cacheable(args: &[&str]) -> bool {
             rest.iter().all(|arg| !arg.starts_with('-') || SYMBOLIC_REF_READ_OPTIONS.contains(arg)) && positional == 1
         }
         "config" => match rest.first() {
-            Some(first) if CONFIG_READ_OPTIONS.contains(first) => true,
+            // 읽기 옵션 뒤는 위치 인자뿐이어야 한다(`--file`·`--blob`·`--global` 등은 읽는 대상을 바꾼다).
+            Some(first) if CONFIG_READ_OPTIONS.contains(first) => rest[1..].iter().all(|arg| !arg.starts_with('-')),
             _ => rest.len() == 1 && positional == 1,
         },
         _ => false,
@@ -748,7 +749,7 @@ mod tests {
             &["config", "user.email"],
             &["rev-parse"],
         ];
-        let not_cacheable: [&[&str]; 14] = [
+        let not_cacheable: [&[&str]; 17] = [
             &["status", "--porcelain"],
             &["diff", "--quiet"],
             &["ls-files"],
@@ -756,6 +757,9 @@ mod tests {
             &["config", "--unset", "a.b"],
             &["config", "a.b", "c"],
             &["config", "--file", "f", "--get", "a.b"],
+            &["config", "--get", "--file", "f", "a.b"],
+            &["config", "--get", "--global", "a.b"],
+            &["config", "--get", "--blob", "HEAD:x", "a.b"],
             &["config"],
             &["symbolic-ref", "HEAD", "refs/heads/x"],
             &["symbolic-ref", "-d", "HEAD"],

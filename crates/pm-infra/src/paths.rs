@@ -351,7 +351,8 @@ mod platform {
     pub(super) fn resolve(path: &Path) -> Result<PathBuf, EngineError> {
         let text = display(path);
         let had_prefix = text.starts_with(VERBATIM_PREFIX);
-        let path = if had_prefix { path.to_path_buf() } else { normpath(path) };
+        // ntpath.realpath 처럼 접두가 있어도 먼저 정리한다. `had_prefix` 는 접두를 뗄지만 정한다.
+        let path = normpath(path);
         let (resolved, initial_error) = match std::fs::canonicalize(&path) {
             Ok(found) => (found, None),
             Err(error) if is_absent(&error) => (final_path_nonstrict(&path)?, error.raw_os_error()),
@@ -751,6 +752,15 @@ mod tests {
         assert_eq!(
             resolve_lenient(Path::new(&format!(r"\\?\{text}\exists\nope"))).unwrap(),
             PathBuf::from(format!(r"\\?\{text}\exists\nope"))
+        );
+        // 접두가 있어도 `..` 을 먼저 정리한다(Python 3.12 ntpath.realpath).
+        assert_eq!(
+            resolve_lenient(Path::new(&format!(r"\\?\{text}\exists\..\exists"))).unwrap(),
+            PathBuf::from(format!(r"\\?\{text}\exists"))
+        );
+        assert_eq!(
+            resolve_lenient(Path::new(&format!(r"\\?\{text}\nope\..\exists"))).unwrap(),
+            PathBuf::from(format!(r"\\?\{text}\exists"))
         );
     }
 

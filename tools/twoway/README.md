@@ -57,6 +57,9 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
   `대조 결과: 홈 <N>, 사례 <N>, 같음 <N>, 알려진 차이 <N>, 설명 안 된 차이 <N>` 이다. Windows 에서는 그 앞에
   `PowerShell 받아 가기: 사례 <N>, 표준 출력 줄 <N>, 표준 오류 줄 <N>`(줄 수는 Python 판 기준) 줄이 있다.
 - 종료 코드 0 은 명령 사례 1개 이상, 설명 안 된 차이 0, 출하 확인 통과일 때뿐이다.
+- 사례 파일의 사례 목록(`list`, `show_status_dirs`, `show_odd_ids`, `argument`, `home_lookup` 셋, `closed_stdout`, `powershell`, `owning_home.argv`)
+  가운데 빈 것이 있으면 비교를 시작하기 전에 `[twoway] 사례 0건인 묶음…` 을 표준 오류에 쓰고 종료 코드 1 이다. 돌린 뒤 사례를
+  0건 만든 묶음(홈마다 목록·조회, 인자, 홈 찾기, 닫힌 표준 출력, PowerShell, 소유 홈과 소유 홈 거절)이 있어도 종료 코드 1 이다.
 - 장치가 띄우는 프로세스는 작업 폴더 안 git 설정(`GIT_CONFIG_GLOBAL`)과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로
   돈다. 설치가 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(바로 rc 91,
   Windows 는 `.cmd`)가 받고, 모델 한도 조회는 `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site` 가 고정 값으로 바꾸며,

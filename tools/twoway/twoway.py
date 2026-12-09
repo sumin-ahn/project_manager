@@ -13,6 +13,7 @@
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 머리말 왕복 1건도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
+사례 파일의 사례 목록 가운데 빈 것이 있으면 비교를 시작하지 않고, 사례를 0건 만든 묶음이 있으면 끝에 종료 코드 1 이다.
 장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고, PATH 맨 앞의
 가짜 claude·codex·opencode(바로 rc 91), `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site`(모델 한도 조회 고정 값),
 작업 폴더 안 빈 `XDG_CONFIG_HOME`(물려받은 `OPENCODE_CONFIG_DIR` 은 지움)을 쓴다. 원본 PM 홈에는 쓰지 않으며
@@ -103,6 +104,13 @@ class Comparison:
         self.shipping_ok = True
         # PowerShell 받아 가기 합계(Python 판 기준): 사례, 표준 출력 줄, 표준 오류 줄.
         self.powershell = {"cases": 0, "stdout_lines": 0, "stderr_lines": 0}
+        # 사례를 0건 만든 사례 묶음("홈 이름: 묶음 이름"). 하나라도 있으면 종료 코드 1 이다.
+        self.empty_groups: list[str] = []
+
+    def require_cases(self, home: str, group: str, count: int) -> None:
+        if count == 0:
+            self.empty_groups.append(f"{home}: {group}")
+            sys.stderr.write(f"[twoway] 사례 0건인 묶음: {home}: {group}\n")
 
     def add(self, row: dict, outputs: tuple[bytes, bytes, bytes, bytes] | None) -> None:
         if row["verdict"] != "같음" and outputs is not None:
@@ -126,7 +134,8 @@ class Comparison:
 
     def exit_code(self) -> int:
         command_cases = sum(row["case"] != ROUNDTRIP_CASE for row in self.rows)
-        ok = command_cases > 0 and self.count("설명 안 된 차이") == 0 and self.shipping_ok
+        ok = (command_cases > 0 and not self.empty_groups and self.count("설명 안 된 차이") == 0
+              and self.shipping_ok)
         return 0 if ok else 1
 
 
@@ -423,6 +432,25 @@ def check_shipping(home: Path, environment: dict[str, str], comparison: Comparis
         print(f"  출하 확인 통과: 설치 파일 {len(installed)}개, Rust 쪽 경로 {len(rust_paths)}개와 겹침 없음")
 
 
+# 사례 파일에서 사례를 만드는 목록(키 경로). 하나라도 비면 비교를 시작하지 않고 종료 코드 1 이다.
+CASE_GROUP_KEYS = (("list",), ("show_status_dirs",), ("show_odd_ids",), ("argument",), ("home_lookup", "work_folder"),
+                   ("home_lookup", "engine_folder"), ("home_lookup", "code_slot"), ("closed_stdout",), ("powershell",),
+                   ("owning_home", "argv"))
+
+
+def empty_case_definitions() -> list[str]:
+    """사례 파일에서 빈 사례 목록의 키 경로."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    empty = []
+    for keys in CASE_GROUP_KEYS:
+        value = spec
+        for key in keys:
+            value = value[key]
+        if not value:
+            empty.append(".".join(keys))
+    return empty
+
+
 def load_cases(home: Path) -> list[tuple[str, list[str], dict[str, str]]]:
     spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
     cases = []
@@ -494,6 +522,7 @@ def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Co
     for case, argv, session in cases:
         compare_case(name, case, [*python_board(home), *argv], [*rust_board(None), *argv], home,
                      dict(environment, **session), comparison)
+    comparison.require_cases(name, "목록·조회", len(cases))
     print(f"  홈 {name}: 사례 {len(cases)}")
 
 
@@ -502,6 +531,7 @@ def run_argument_cases(name: str, home: Path, environment: dict[str, str], compa
     for argv in spec["argument"]:
         compare_case(name, "인자: " + (" ".join(argv) or "(없음)"), [*python_board(home), *argv],
                      [*rust_board(None), *argv], home, environment, comparison)
+    comparison.require_cases(name, "인자", len(spec["argument"]))
     print(f"  홈 {name}: 인자 사례 {len(spec['argument'])}")
 
 
@@ -520,6 +550,7 @@ def run_home_lookup_cases(name: str, home: Path, work: Path, environment: dict[s
             compare_case(name, f"홈({label}): {' '.join(argv)}", [*python_board(home), *argv],
                          [*rust_board(rust_home), *argv], cwd, environment, comparison)
             count += 1
+    comparison.require_cases(name, "홈 찾기", count)
     print(f"  홈 {name}: 홈 찾기 사례 {count}")
 
 
@@ -528,6 +559,7 @@ def run_closed_stdout_cases(name: str, home: Path, environment: dict[str, str], 
     for argv in cases:
         compare_case(name, f"닫힌 표준 출력: {' '.join(argv)}", [*python_board(home), *argv],
                      [*rust_board(None), *argv], home, environment, comparison, closed_stdout=True)
+    comparison.require_cases(name, "닫힌 표준 출력", len(cases))
     print(f"  홈 {name}: 닫힌 표준 출력 사례 {len(cases)}")
 
 
@@ -571,6 +603,7 @@ def run_powershell_cases(name: str, home: Path, work: Path, environment: dict[st
         comparison.powershell["cases"] += 1
         comparison.powershell["stdout_lines"] += len(python_out)
         comparison.powershell["stderr_lines"] += len(python_err)
+    comparison.require_cases(name, "PowerShell", len(argv_list))
     print(f"  홈 {name}: PowerShell 받아 가기 사례 {len(argv_list)}")
 
 
@@ -642,6 +675,7 @@ def run_owning_home_cases(name: str, home: Path, work: Path, environment: dict[s
             compare_case(name, f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
                          [*rust_board(place), *argv], place, environment, comparison)
             count += 1
+    comparison.require_cases(name, "소유 홈", count)
     print(f"  홈 {name}: 소유 홈 사례 {count}")
 
 
@@ -670,6 +704,7 @@ def run_owning_home_reject_cases(work: Path, environment: dict[str, str], compar
         for argv in spec["argv"]:
             compare_case("거절", f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
                          [*rust_board(place), *argv], place, environment, comparison)
+    comparison.require_cases("거절", "소유 홈 거절", len(places) * len(spec["argv"]))
     print(f"  소유 홈 거절 사례 {len(places) * len(spec['argv'])}")
 
 
@@ -699,6 +734,10 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
+    empty = empty_case_definitions()
+    if empty:
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {CASES_FILE.name}): {', '.join(empty)}\n")
+        return 1
     build_rust()
     keep_work = arguments.work is not None
     if keep_work:
