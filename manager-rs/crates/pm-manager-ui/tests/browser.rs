@@ -901,3 +901,209 @@ async fn switching_project_clears_the_config_tab_and_keeps_the_main_tab() {
     assert!(!has(&root, "verify-editor"));
     assert_eq!(calls(), one_call(&["worktree", "prune-stale"]));
 }
+
+// ── 실행 중 꺼짐과 앞뒤 공백 빼기 (구성 탭) ───────────────────────────────
+
+/// 명령이 도는 동안 구성 탭의 동작 단추는 모두 꺼지고 정하기 칸 취소와 확인 대화 단추는 켜져 있다. 끝나면 다시 켜진다.
+#[wasm_bindgen_test]
+async fn config_buttons_stay_off_while_the_command_runs() {
+    reset(ok("끝"));
+    let (open, gate) = oneshot::channel();
+    GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    let root = mount(config_verify);
+    settle().await;
+    change(&root, r#"input[aria-label="app 보호 브랜치"]"#, "main", "input").await;
+    change(&root, r#"input[aria-label="repo 이름"]"#, "lib", "input").await;
+    change(&root, r#"select[aria-label="슬롯을 만들 repo"]"#, "app", "change").await;
+    change(&root, r#"input[aria-label="추가할 하네스"]"#, "codex", "input").await;
+    change(&root, r#"input[aria-label="task 이름"]"#, "t9", "input").await;
+    click(&root, "verify-edit-app").await;
+    change(&root, r#"input[aria-label="검증 명령"]"#, "make x", "input").await;
+    click(&root, "slot-add").await;
+    let actions = ["protected-set-app", "protected-show-app", "verify-edit-app", "verify-edit-work/app_3",
+                   "verify-inherit-work/app_1", "slot-remove-work/app_3", "repo-add", "repo-list", "slot-add",
+                   "slot-add-readonly", "slot-prune", "harness-add", "task-new", "task-reopen", "verify-apply"];
+    for testid in actions {
+        assert!(!disabled(&root, testid), "누르기 전 {testid}");
+    }
+    click(&root, "repo-list").await;
+    for testid in actions {
+        assert!(disabled(&root, testid), "도는 중 {testid}");
+    }
+    for testid in ["verify-cancel", "confirm-approve", "confirm-cancel"] {
+        assert!(!disabled(&root, testid), "도는 중 {testid}");
+    }
+    assert!(changed().is_empty());
+    open.send(()).expect("문 열기");
+    settle().await;
+    for testid in actions {
+        assert!(!disabled(&root, testid), "끝난 뒤 {testid}");
+    }
+    assert!(has(&root, "command-ok"));
+    assert_eq!(changed(), vec![DEMO.to_string()]);
+}
+
+/// 사람이 친 글은 앞뒤 공백을 빼고 argv 한 칸으로 가고, 공백뿐인 글이나 고르지 않은 repo 는 그 단추를 끈다.
+#[wasm_bindgen_test]
+async fn config_texts_go_out_trimmed_and_blank_keeps_buttons_off() {
+    reset(ok(""));
+    let root = mount(config_tab);
+    settle().await;
+    assert!(disabled(&root, "slot-add") && disabled(&root, "slot-add-readonly"));
+    change(&root, r#"select[aria-label="슬롯을 만들 repo"]"#, "app", "change").await;
+    assert!(!disabled(&root, "slot-add") && !disabled(&root, "slot-add-readonly"));
+    let blank: [(&str, &[&str]); 4] = [("app 보호 브랜치", &["protected-set-app"]), ("repo 이름", &["repo-add"]),
+                                       ("추가할 하네스", &["harness-add"]), ("task 이름", &["task-new", "task-reopen"])];
+    for (field, testids) in blank {
+        change(&root, &format!(r#"input[aria-label="{field}"]"#), "   ", "input").await;
+        for testid in testids {
+            assert!(disabled(&root, testid), "공백뿐인 {field}: {testid}");
+        }
+    }
+    click(&root, "verify-edit-app").await;
+    change(&root, r#"input[aria-label="검증 명령"]"#, "   ", "input").await;
+    assert!(disabled(&root, "verify-apply"), "공백뿐인 검증 명령");
+    click(&root, "verify-cancel").await;
+    change(&root, r#"input[aria-label="app 보호 브랜치"]"#, " main,dev ", "input").await;
+    click(&root, "protected-set-app").await;
+    change(&root, r#"input[aria-label="repo 이름"]"#, " lib ", "input").await;
+    change(&root, r#"input[aria-label="repo --git"]"#, " /tmp/lib.git ", "input").await;
+    change(&root, r#"input[aria-label="repo --base"]"#, "   ", "input").await;
+    click(&root, "repo-add").await;
+    change(&root, r#"input[aria-label="추가할 하네스"]"#, " codex ", "input").await;
+    click(&root, "harness-add").await;
+    change(&root, r#"input[aria-label="task 이름"]"#, " t9 ", "input").await;
+    click(&root, "task-new").await;
+    click(&root, "task-reopen").await;
+    assert_eq!(calls(), vec![
+        (DEMO.to_string(), strings(&["repo", "protected", "app", "main,dev"])),
+        (DEMO.to_string(), strings(&["repo", "add", "lib", "--git", "/tmp/lib.git"])),
+        (DEMO.to_string(), strings(&["add-harness", "codex"])),
+        (DEMO.to_string(), strings(&["task", "new", "t9"])),
+        (DEMO.to_string(), strings(&["task", "reopen", "t9"])),
+    ]);
+}
+
+// ── 실행 중 꺼짐과 앞뒤 공백 빼기 (현황 탭 행 동작) ──────────────────────────
+
+/// 가짜 뒤쪽이 다음 명령의 답을 문을 열 때까지 미룬다. 돌려받은 쪽으로 문을 연다.
+fn hold_next_reply() -> oneshot::Sender<()> {
+    let (open, gate) = oneshot::channel();
+    GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    open
+}
+
+/// 현황 탭 행 동작마다 그 부품의 명령이 도는 동안 단추가 꺼지고, 끝나면 다시 켜진다(React `disabled={busy || …}`).
+#[wasm_bindgen_test]
+async fn status_row_buttons_stay_off_while_their_command_runs() {
+    reset(ok(""));
+    let open = hold_next_reply();
+    let root = mount(table_allocate);
+    settle().await;
+    change(&root, r#"select[aria-label="대여할 repo"]"#, "app", "change").await;
+    change(&root, r#"select[aria-label="대여 task"]"#, "demo", "change").await;
+    click(&root, "alloc").await;
+    assert!(disabled(&root, "alloc"), "도는 중 alloc");
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "alloc"), "끝난 뒤 alloc");
+
+    reset(ok(""));
+    let open = hold_next_reply();
+    let root = mount(fixture_tabs);
+    settle().await;
+    press_testid(&root, "task-tab-demo").await;
+    change(&root, r#"select[aria-label="demo 에 대여할 repo"]"#, "app", "change").await;
+    click(&root, "task-alloc-demo").await;
+    assert!(disabled(&root, "task-alloc-demo"), "도는 중 task-alloc-demo");
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "task-alloc-demo"), "끝난 뒤 task-alloc-demo");
+
+    reset(ok(""));
+    let open = hold_next_reply();
+    let root = mount(slot_idle);
+    settle().await;
+    click(&root, "release-work/app_3").await;
+    assert!(disabled(&root, "release-work/app_3"), "도는 중 release");
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "release-work/app_3"), "끝난 뒤 release");
+
+    reset(ok(""));
+    let open = hold_next_reply();
+    let root = mount(slot_dot);
+    settle().await;
+    click(&root, "force-close-.").await;
+    click(&root, "confirm-approve").await;
+    assert!(disabled(&root, "force-close-."), "도는 중 force-close");
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "force-close-."), "끝난 뒤 force-close");
+
+    reset(ok(""));
+    let open = hold_next_reply();
+    let root = mount(task_demo);
+    settle().await;
+    change(&root, r#"input[aria-label="demo prefix"]"#, "dm", "input").await;
+    assert!(!disabled(&root, "prefix-demo"));
+    click(&root, "end-demo").await;
+    assert!(disabled(&root, "prefix-demo"), "도는 중 prefix");
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "prefix-demo"), "끝난 뒤 prefix");
+
+    reset(ok(""));
+    let open = hold_next_reply();
+    let root = mount(todo_live);
+    settle().await;
+    change(&root, r#"input[aria-label="live todo"]"#, "새 할 일", "input").await;
+    assert!(!disabled(&root, "todo-add-live") && !disabled(&root, "todo-done-live-1"));
+    click(&root, "todo-done-live-1").await;
+    assert!(disabled(&root, "todo-done-live-1"), "도는 중 todo-done");
+    assert!(disabled(&root, "todo-add-live"), "도는 중 todo-add");
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "todo-done-live-1") && !disabled(&root, "todo-add-live"), "끝난 뒤 todo");
+}
+
+/// 현황 탭의 prefix·todo 글은 앞뒤 공백을 빼고 argv 한 칸으로 가고, 공백뿐이면 단추와 Enter 가 아무것도 부르지 않는다.
+/// task 대여는 repo 를 고르기 전에 꺼져 있다.
+#[wasm_bindgen_test]
+async fn status_texts_go_out_trimmed_and_blank_keeps_buttons_off() {
+    reset(ok(""));
+    let root = mount(task_demo);
+    settle().await;
+    change(&root, r#"input[aria-label="demo prefix"]"#, "   ", "input").await;
+    assert!(disabled(&root, "prefix-demo"), "공백뿐인 prefix");
+    change(&root, r#"input[aria-label="demo prefix"]"#, " dm ", "input").await;
+    click(&root, "prefix-demo").await;
+    assert!(text_of(&root, "confirm-value").contains("--user-ack dm"));
+    click(&root, "confirm-approve").await;
+    assert_eq!(calls(), one_call(&["task", "prefix", "demo", "dm", "--user-ack", "dm"]));
+
+    reset(ok(""));
+    let root = mount(todo_live);
+    settle().await;
+    change(&root, r#"input[aria-label="live todo"]"#, "   ", "input").await;
+    assert!(disabled(&root, "todo-add-live"), "공백뿐인 todo");
+    let field = find(&root, r#"input[aria-label="live todo"]"#);
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_bubbles(true);
+    init.set_key("Enter");
+    field.dispatch_event(&web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).expect("사건"))
+        .expect("보내기");
+    settle().await;
+    assert!(calls().is_empty(), "공백뿐인 todo 의 Enter");
+    change(&root, r#"input[aria-label="live todo"]"#, " 새 할 일 ", "input").await;
+    click(&root, "todo-add-live").await;
+    assert_eq!(calls(), one_call(&["task", "todo", "add", "live", "새 할 일"]));
+
+    reset(ok(""));
+    let root = mount(fixture_tabs);
+    settle().await;
+    press_testid(&root, "task-tab-demo").await;
+    assert!(disabled(&root, "task-alloc-demo"), "repo 를 고르기 전 task-alloc-demo");
+    change(&root, r#"select[aria-label="demo 에 대여할 repo"]"#, "app", "change").await;
+    assert!(!disabled(&root, "task-alloc-demo"));
+}

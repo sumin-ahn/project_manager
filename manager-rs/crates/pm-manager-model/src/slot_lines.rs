@@ -33,7 +33,11 @@ pub fn lineage_lines(row: &SlotRow) -> Vec<String> {
             }
         }
         Some(parent) => {
-            let named = format!("부모 {}@{}", parent.name, short(&parent.fork));
+            // 갈라진 커밋이 기록에 없으면(readonly 슬롯의 옛 기준 기록) 부모 이름만 쓴다.
+            let named = match &parent.fork {
+                Some(fork) => format!("부모 {}@{}", parent.name, short(fork)),
+                None => format!("부모 {}", parent.name),
+            };
             lines.push(match parent.r#ref {
                 None => format!("{named} · 부모 브랜치 없음"),
                 Some(_) => format!("{named} · {}", relation(parent.ahead, parent.behind)),

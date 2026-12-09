@@ -63,3 +63,21 @@ fn status_document_reads_config_fields_and_rejects_unknown_source() {
     let error = serde_json::from_value::<StatusDocument>(value).expect_err("표에 없는 출처");
     assert!(error.to_string().contains("unknown variant `area`"), "{error}");
 }
+
+/// 구성 탭이 읽는 칸은 값이 null 이어도 키는 늘 있다. 키가 빠진 문서는 None 으로 읽지 않고 실패한다.
+#[test]
+fn status_document_fails_when_a_config_key_is_missing() {
+    let keys = [("/repos/0", "git"), ("/repos/0", "base"), ("/repos/0", "protected"), ("/repos/0", "verify"),
+                ("/slots/0", "verify"), ("/slots/0/verify_effective", "value"), ("/slots/0/verify_effective", "source"),
+                ("/preserved_branches/0", "parent"), ("/preserved_branches/0", "unmerged")];
+    for (pointer, key) in keys {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+        value.pointer_mut(pointer).and_then(|row| row.as_object_mut()).expect(pointer).remove(key)
+            .unwrap_or_else(|| panic!("시험 자료에 {pointer}/{key} 키가 있다"));
+        let error = serde_json::from_value::<StatusDocument>(value).expect_err(key);
+        assert!(error.to_string().contains(&format!("missing field `{key}`")), "{pointer}/{key}: {error}");
+    }
+    // 값이 null 인 키는 그대로 None 으로 읽는다(시험 자료의 repos·slots 칸은 null 이다).
+    assert_eq!(fixture().repos[1].protected, None);
+}

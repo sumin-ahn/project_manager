@@ -106,7 +106,7 @@ fn slot_row(name: &str) -> pm_manager_model::SlotRow {
 fn slot_row_shows_its_lineage_and_remote_below() {
     let document = fixture();
     let mut row = document.slots[0].clone();
-    row.parent = Some(SlotParent { name: "main".to_string(), fork: "e4f2436f55d79f70147d19fd65187f88fd3650be".to_string(),
+    row.parent = Some(SlotParent { name: "main".to_string(), fork: Some("e4f2436f55d79f70147d19fd65187f88fd3650be".to_string()),
                                    r#ref: Some("origin/main".to_string()), ahead: Some(0), behind: Some(1) });
     let mut remote_document = document.clone();
     remote_document.slots[0].remote = Some(SlotRemoteValue { url: "git@example.invalid:app.git".to_string(), upstream: None });
@@ -378,4 +378,46 @@ fn slot_verify_cell_shows_value_and_source() {
     assert!(text(&element(&html, "slot-verify-work/app_2").expect("app_2"))
         .contains("command: make test (저장소 값 물려받음)"));
     assert!(text(&element(&html, "slot-verify-work/app_3").expect("app_3")).contains("정하지 않음"));
+}
+
+// ── 갈라진 커밋이 없는 readonly 슬롯 ─────────────────────────────────────────
+
+/// 시험 자료에 시험 홈의 readonly 슬롯 행(엔진 응답 그대로, `parent.fork` 가 null)을 더한 문서.
+fn with_readonly_slot_without_fork() -> StatusDocument {
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+    let row: Value = serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/readonly-slot-without-fork.json"))
+        .expect("readonly 행");
+    value["slots"].as_array_mut().expect("슬롯 목록").push(row);
+    serde_json::from_value(value).expect("fork 가 null 인 문서")
+}
+
+/// 갈라진 커밋이 없는 readonly 슬롯도 현황 탭 행(파란 점, 새로고침만)과 구성 탭 행(제거 단추 없음)으로 그려지고, 부모 줄은
+/// 커밋 없이 부모 이름과 관계다. 현황 탭 전체와 구성 탭 전체가 그 문서로 그려진다.
+#[test]
+fn readonly_slot_without_fork_draws_in_status_and_config_tabs() {
+    let document = with_readonly_slot_without_fork();
+    let row = document.slots.iter().find(|row| row.slot == "work/code_3").expect("work/code_3").clone();
+    let line = dioxus_ssr::render_element(rsx! {
+        WithRun { document: document.clone(), table { tbody { SlotLine { row, remote: None } } } }
+    });
+    assert!(element(&line, "slot-dot-work/code_3").expect("점").contains(r#"data-dot="blue""#), "{line}");
+    assert!(element(&line, "refresh-work/code_3").is_some(), "{line}");
+    assert!(element(&line, "release-work/code_3").is_none());
+    let lineage = text(&element(&line, "slot-remote-work/code_3").expect("슬롯 대조 칸"));
+    assert!(lineage.contains("부모 main · 같음"), "{lineage}");
+    assert!(!lineage.contains("부모 main@"), "{lineage}");
+
+    let light = entry(document.clone());
+    let status = dioxus_ssr::render_element(rsx! {
+        WithRun { document: document.clone(), StatusTab { light: light.clone(), heavy: light, remote: None } }
+    });
+    assert!(element(&status, "task-tab-shared").is_some(), "{status}");
+
+    let config = config_tab(document, None);
+    let slot = element(&config, "config-slot-work/code_3").expect("구성 탭 readonly 행");
+    assert!(text(&slot).contains("브랜치 없음 @1a857e55"), "{slot}");
+    assert!(text(&slot).contains("부모 main · 같음"), "{slot}");
+    assert!(element(&config, "verify-edit-work/code_3").is_some());
+    assert!(element(&config, "slot-remove-work/code_3").is_none());
 }
