@@ -6,12 +6,11 @@ use crate::cli::{ListArgs, ShowArgs};
 use pm_core::board_command_rules::read_pm_inputs;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
-use pm_core::identity_args::validate_task_name;
 use pm_core::platform::Os;
 use pm_core::review::render_pm_review_summary;
 use pm_core::round_rules::render_rounds_for_show;
 use pm_core::ticket_access::{
-    area_owner_in_use, distinct_area_owners, in_default_view, str_or_empty, ticket_is_mine, ticket_users, ViewInputs,
+    area_owner_in_use, distinct_area_owners, in_default_view, str_or_empty, ticket_is_mine, ViewInputs,
 };
 use pm_core::ticket_rules::{tag_values, PyTypeError, ACTIVE_STATUS_DIRS, STATUS_DIRS};
 use pm_infra::board_git;
@@ -24,11 +23,13 @@ use pm_infra::paths::{
     board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir, PathError, PmHomeResolutionError,
     TargetRepoResolutionError,
 };
-use pm_infra::stores::{areas_rows, load_rounds, session_name, user_name, RoundsLoadError};
-use pm_infra::ticket_store::{find_ticket, load_ticket_soft, FindTicketError};
+use pm_infra::lease_store::{session_name, user_name};
+use pm_infra::stores::{areas_rows, load_rounds, RoundsLoadError};
+use pm_infra::ticket_access::{distinct_ticket_users, validate_actor_task};
+use pm_infra::ticket_store::{find_ticket, load_ticket_soft, name_order, FindTicketError};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyyaml::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Python 이 잡지 않는 `TypeError` — traceback 대신 엔진 오류 한 줄.
 fn type_error(error: PyTypeError) -> PmError {
@@ -72,27 +73,16 @@ fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, PmError> 
     Ok(home_at(&base.root, Some(&base.root), Some(&root))?)
 }
 
-/// `sorted(Path.glob("T-*.md"))`.
+/// `sorted(Path.glob("T-*.md"))` — Path 정렬이라 이 OS 의 이름 순서(`name_order`)를 따른다.
 fn ticket_paths(home: &Home, status: &str) -> Result<Vec<PathBuf>, PmError> {
-    let dir = tickets_dir(home).join(status);
-    let mut names = glob_names(&dir, "T-*.md")?;
-    names.sort();
-    Ok(names.into_iter().map(|n| dir.join(n)).collect())
+    ticket_paths_in(Os::CURRENT, &tickets_dir(home).join(status))
 }
 
-/// `_distinct_ticket_users` — 디렉터리 읽기 순서(정렬 없음)로 훑는다(경고 순서도 같다).
-fn distinct_ticket_users(home: &Home, out: &Out) -> Result<usize, PmError> {
-    let mut users: Vec<String> = Vec::new();
-    for status in STATUS_DIRS {
-        let dir = tickets_dir(home).join(status);
-        for name in glob_names(&dir, "T-*.md")? {
-            let Some((fm, _)) = load_ticket_soft(home, &dir.join(name), out) else { continue };
-            users.extend(ticket_users(&fm).map_err(type_error)?);
-        }
-    }
-    users.sort();
-    users.dedup();
-    Ok(users.len())
+/// `ticket_paths` 의 본체 — `os` 의 Path 순서로 `dir` 안 `T-*.md` 를 늘어놓는다.
+fn ticket_paths_in(os: Os, dir: &Path) -> Result<Vec<PathBuf>, PmError> {
+    let mut names = glob_names(dir, "T-*.md")?;
+    names.sort_by_key(|name| name_order(os, name));
+    Ok(names.into_iter().map(|n| dir.join(n)).collect())
 }
 
 /// `cmd_list`.
@@ -110,14 +100,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         Ok(cache.clone().unwrap())
     };
     if let Some(task) = task_lens {
-        let registered: Vec<String> =
-            pm_core::areas_rules::registered_repos(&areas(&mut areas_cache)?).into_iter().collect();
-        if let Err(e) = validate_task_name(task, &registered, Os::CURRENT) {
-            out.err_line(&format!(
-                "[중단] {e} — `--task` 는 안전한 단일 이름이어야 하고 슬롯 예약패턴(`<repo>_<N>`)은 쓸 수 없다."
-            ));
-            return Ok(Exit::Rejected);
-        }
+        validate_actor_task(home, task)?;
     }
     if task_lens.is_some() && explicit_mine {
         out.err_line("[중단] --task 는 --mine 과 함께 쓸 수 없다 — 뷰 스코프는 하나만 지정하라.");
@@ -132,11 +115,11 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
     let session_view = default_view;
     let slot_scoped = task_lens.is_some();
     let (my_user, my_slot): (Option<String>, Option<String>) = if let Some(task) = task_lens {
-        (user_name(home, env, git)?, Some(task.to_string()))
+        (user_name(home, git, None)?, Some(task.to_string()))
     } else {
         let resolve_identity = mine || default_view;
-        let my_user = if resolve_identity { user_name(home, env, git)? } else { None };
-        let my_slot = if resolve_identity { session_name(home, env)? } else { Some(String::new()) };
+        let my_user = if resolve_identity { user_name(home, git, None)? } else { None };
+        let my_slot = if resolve_identity { session_name(home, env, None)? } else { Some(String::new()) };
         if mine && my_slot.is_none() {
             out.err_line("(비바인딩 — 세션 미해소·claim 필터 비활성; `--task <task>` 로 지정)");
         }
@@ -304,4 +287,32 @@ fn print_ticket_remote_mismatch(
         "⚠ {ticket_id} 로컬 사본 stale — 로컬 status={local_status} · 원격-추적 status={remote_status}({gap}). `board.py list` 로 board-git freshness 를 확인하거나 board pull 후 재조회하라."
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 대소문자만 다른 접두 ID 티켓 — Windows 는 소문자 글 순, 그 밖은 글자 순(대문자가 먼저).
+    #[test]
+    fn ticket_paths_follow_each_os_path_order() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("cli-ticket-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = ["T-pay-002-b.md", "T-PAY-001-a.md", "T-Pay-003-c.md", "T-0001-x.md", "note.md"];
+        for name in written {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let listed = |os| -> Vec<String> {
+            let paths = ticket_paths_in(os, &dir).unwrap();
+            paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        let windows = listed(Os::Windows);
+        let other = listed(Os::Other);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(windows, ["T-0001-x.md", "T-PAY-001-a.md", "T-pay-002-b.md", "T-Pay-003-c.md"]);
+        assert_eq!(other, ["T-0001-x.md", "T-PAY-001-a.md", "T-Pay-003-c.md", "T-pay-002-b.md"]);
+    }
 }

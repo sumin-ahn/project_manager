@@ -54,10 +54,12 @@ impl JValue {
 /// `json.loads` 실패의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonErrorKind {
-    /// 파이썬도 같은 글로 거부하는 입력(디코드 오류, 중복 키, 짝 없는 대리 코드).
+    /// 파이썬도 같은 글로 거부하는 입력(디코드 오류, 중복 키).
     Invalid,
     /// 겹침 깊이가 [`JSON_MAX_NESTING_DEPTH`] 를 넘었다 — Rust 판만 읽지 못하는 입력이다(파이썬은 약 9,997 까지 읽는다).
     TooDeep,
+    /// 짝 없는 대리 코드 escape(`\ud800`) — Rust 판만 읽지 못하는 입력이다(파이썬 str 은 담는다).
+    LoneSurrogate,
 }
 
 /// `json.loads` 실패 — `message` 는 파이썬 `str(exc)` 그대로의 문구.
@@ -96,6 +98,8 @@ enum Fail {
     Hook(String),
     /// 겹침 깊이 상한을 넘은 여는 괄호의 자리.
     TooDeep(usize),
+    /// 짝 없는 대리 코드(값).
+    LoneSurrogate(u32),
 }
 
 fn is_ws(c: char) -> bool {
@@ -137,6 +141,12 @@ fn loads_impl(text: &str, reject_duplicates: bool) -> Result<JValue, JsonError> 
         Err(Fail::Decode(msg, pos)) => return Err(decode_error(&chars, msg, pos)),
         Err(Fail::Stop(pos)) => return Err(decode_error(&chars, "Expecting value", pos)),
         Err(Fail::Hook(msg)) => return Err(JsonError::invalid(msg)),
+        Err(Fail::LoneSurrogate(code)) => {
+            return Err(JsonError {
+                message: format!("짝 없는 대리 코드 \\u{code:04x} 는 지원하지 않는다"),
+                kind: JsonErrorKind::LoneSurrogate,
+            })
+        }
         Err(Fail::TooDeep(pos)) => {
             let msg = format!("JSON 겹침 깊이가 {JSON_MAX_NESTING_DEPTH} 을 넘는다");
             return Err(JsonError { kind: JsonErrorKind::TooDeep, ..decode_error(&chars, &msg, pos) });
@@ -325,7 +335,7 @@ impl Scanner<'_> {
                 match char::from_u32(code) {
                     Some(ch) => out.push(ch),
                     // 파이썬 str 은 짝 없는 대리 코드를 담지만 Rust String 은 담지 못한다(알려진 차이).
-                    None => return Err(Fail::Hook(format!("짝 없는 대리 코드 \\u{code:04x} 는 지원하지 않는다"))),
+                    None => return Err(Fail::LoneSurrogate(code)),
                 }
             }
         }
@@ -500,9 +510,14 @@ mod tests {
         );
         // 깊이 초과만 따로 구분된다(부르는 쪽이 형식 실패와 다르게 다룬다).
         assert_eq!(loads(&nested_arrays(JSON_MAX_NESTING_DEPTH + 1)).unwrap_err().kind, JsonErrorKind::TooDeep);
-        for invalid in ["{\"a\": }", "{\"a\": 1, \"a\": 2}", "\"\\ud800\"", "[1,]"] {
+        for invalid in ["{\"a\": }", "{\"a\": 1, \"a\": 2}", "[1,]"] {
             assert_eq!(loads_rejecting_duplicates(invalid).unwrap_err().kind, JsonErrorKind::Invalid, "{invalid}");
         }
+        // 짝 없는 대리 코드는 따로 구분되고 글은 그대로다(두 함수 모두).
+        for lone in [loads("\"\\ud800\"").unwrap_err(), loads_rejecting_duplicates("[\"a\\udc00\"]").unwrap_err()] {
+            assert_eq!(lone.kind, JsonErrorKind::LoneSurrogate);
+        }
+        assert_eq!(loads("\"\\ud800\"").unwrap_err().message, "짝 없는 대리 코드 \\ud800 는 지원하지 않는다");
         // 상한을 한참 넘는 깊이도 스택을 넘지 않고 같은 오류로 끝난다. 스택은 Windows 주 스레드 크기(1 MiB)로 둔다.
         // 상한이 없어지면 위 129 단언이 먼저 실패하므로 스택 넘침(프로세스 중단)에 이르지 않고 시험 실패로 드러난다.
         let deep = std::thread::Builder::new()

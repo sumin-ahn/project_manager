@@ -1,7 +1,7 @@
 # 두 판 대조 장치 (전환 기간 전용)
 
 Python 판(`board.py`)과 Rust 판(`pm board`)을 같은 홈에서 실행해 종료 코드, 표준 출력, 표준 오류와
-머리말 왕복 결과를 비교한다. 교체 단계에서 Python 판과 함께 지운다.
+머리말 왕복 결과, 설정·등록부·대여 기록 읽기 결과를 비교한다. 교체 단계에서 Python 판과 함께 지운다.
 
 ## 실행
 
@@ -23,9 +23,11 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 18, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
+| `lease_read.py` | Python 판 대여 기록 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/lease_read.rs`, 형식이 같다). 기록 경로, 행 수, leased_sessions, session_name, user_name, identity_tag, 행마다 `<slot>/x` 의 normalize_repo_path 결과 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |
+| `gen_store_cases.py` | `crates/pm-infra/tests/fixtures/store_cases.hex` 를 다시 만든다(좌표 정규화, 대여 기록·세션 읽기, 개행, 머리말 글, canonical ID, 묶음 멤버, `ls-files --stage` 해석의 Python 결과. Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다. 어느 OS 에서 만들어도 같은 바이트다) |
 | `gen_rule_cases.py` | `crates/pm-core/tests/fixtures/rule_cases.hex` 를 다시 만든다(티켓·설계·묶음 순수 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다) |
 | `gen_review_cases.py` | `crates/pm-core/tests/fixtures/review_cases.hex` 를 다시 만든다(리뷰 기록 읽기의 Python 기록. 대상 함수마다 지나지 않은 줄을 찍는다). `--tickets <폴더>` 를 주면 리뷰 기록 묶음의 Python 쪽 기록을 쓴다(Rust 쪽은 `crates/pm-core/examples/review_records/`) |
 
@@ -51,6 +53,9 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 닫힌 표준 출력 | 읽는 쪽을 먼저 닫은 파이프를 표준 출력으로 주고 종료 코드와 표준 오류만 비교한다(홈마다 2) |
 | PowerShell | Windows 에서만, 생성 홈 A·B·S. 두 판 모두 PowerShell 5.1 을 거쳐 돌리고 `PYTHONUTF8`·`PYTHONIOENCODING` 을 뺀다. 종료 코드, 표준 출력 줄, 표준 오류 줄(규칙 2·3 적용)을 비교한다 |
 | 리뷰 기록 | 홈마다(A, B, S, real) tickets 아래 `.md` 전부. 블록 읽기·행 해석·판정을 두 판이 같은 기록 꼴(JSON 한 줄)로 적어 파일마다 비교한다(사례 이름 `리뷰 기록: <상대 경로>`). 기록 줄 수가 다르면 그 자리에서 실패로 끝난다 |
+| 머리말 왕복(CRLF) | 홈마다 1건. 보드 폴더의 `.md` 를 줄 끝 CRLF 로 바꿔 작업 폴더에 복사하고 머리말 왕복과 같은 방법으로 두 판의 결과 트리를 바이트로 비교한다 |
+| 대여 기록 읽기 | 홈마다 1건. 두 판(`lease_read.py` 와 `lease_read` 예제)이 그 홈의 `worktree-leases.json` 을 읽은 결과 글이 바이트로 같아야 한다 |
+| 대소문자만 다른 티켓 순서 | 생성 홈 A 의 사례가 모두 끝난 뒤 1번. open 폴더에 대소문자만 다른 접두 ID 티켓 3개(`T-PAY-001`, `T-pay-002`, `T-Pay-003`)를 커밋하지 않고 더해 `list --all`, `list --all --status all` 을 비교한다(2). Windows 의 Python `sorted(Path)` 는 대소문자를 접어 글자 순과 줄 순서가 갈린다 |
 | 소유 홈 | 생성 홈 A·B·S 마다 홈 git 의 연결 작업 폴더(`git worktree add --detach`, 커밋된 엔진)와 `.repos/code.git` 의 두 번째 작업 폴더(홈 밖 자리, 엔진 사본)에서 `list --all --status all`, `list --mine --status all`, `show <첫 티켓>`(홈마다 6). 두 자리에는 막는 구표기 키 한 줄(`user=decoy`)의 `.project_manager/local.conf` 를 두므로 어느 판이든 그 자리의 local.conf 를 읽으면 rc 1 로 갈린다. 거절 자리 3개(`.repos` 밖 공용 저장소의 작업 폴더, `.git` 내용이 포인터가 아닌 폴더, `.project_manager` 없는 홈의 `.repos/code.git` 작업 폴더, 셋 다 엔진 사본)에서 `owning_home.argv` 의 두 꼴(자리마다 2). Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `pm --home <자리> board` 로 부른다 |
 
 ## 판정
@@ -58,13 +63,15 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 - 사례마다 종료 코드는 언제나 같아야 한다. 표준 출력은 규칙 1 만, 표준 오류는 규칙 1~4 를 적용한 뒤 같아야 한다.
 - 머리말 왕복은 홈마다 1건으로 세고, 두 판의 결과 트리가 바이트로 같아야 한다.
 - 설정·등록부 읽기는 홈마다 1건으로 세고, 두 판(`conf_read.py` 와 `conf_read` 예제)의 출력이 바이트로 같아야 한다.
+- 명령이 아닌 사례(머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기, 대여 기록 읽기)는 `twoway.py` 의 `NON_COMMAND_CASES`
+  집합에 사례 이름 옆에서 등록한다. 이 사례들은 "명령 사례 1개 이상" 판정에서 빠진다.
 - 보고는 `<작업 폴더>/report/`(`results.json` 과 다른 사례의 출력 4종). 표준 출력 마지막 줄은
   `대조 결과: 홈 <N>, 사례 <N>, 같음 <N>, 알려진 차이 <N>, 설명 안 된 차이 <N>` 이다. Windows 에서는 그 앞에
   `PowerShell 받아 가기: 사례 <N>, 표준 출력 줄 <N>, 표준 오류 줄 <N>`(줄 수는 Python 판 기준) 줄이 있다.
 - 종료 코드 0 은 명령 사례 1개 이상, 설명 안 된 차이 0, 출하 확인 통과일 때뿐이다.
 - 사례 파일의 사례 목록(`list`, `show_status_dirs`, `show_odd_ids`, `argument`, `home_lookup` 셋, `closed_stdout`, `powershell`, `owning_home.argv`)
   가운데 빈 것이 있으면 비교를 시작하기 전에 `[twoway] 사례 0건인 묶음…` 을 표준 오류에 쓰고 종료 코드 1 이다. 돌린 뒤 사례를
-  0건 만든 묶음(홈마다 목록·조회, 인자, 홈 찾기, 닫힌 표준 출력, PowerShell, 소유 홈과 소유 홈 거절)이 있어도 종료 코드 1 이다.
+  0건 만든 묶음(홈마다 목록·조회, 인자, 홈 찾기, 닫힌 표준 출력, PowerShell, 소유 홈과 소유 홈 거절, A 의 대소문자만 다른 티켓 순서, 복사한 `.md` 가 0개인 머리말 왕복(CRLF), 출력 줄이 0인 대여 기록 읽기)이 있어도 종료 코드 1 이다.
 - 장치가 띄우는 프로세스는 작업 폴더 안 git 설정(`GIT_CONFIG_GLOBAL`)과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로
   돈다. 설치가 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(바로 rc 91,
   Windows 는 `.cmd`)가 받고, 모델 한도 조회는 `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site` 가 고정 값으로 바꾸며,

@@ -24,7 +24,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (src, dst) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
+    // 원자 쓰기는 절대 경로만 받는다 — 손으로 상대 경로를 줘도 돌게 출력 폴더를 절대 경로로 바꾼다.
+    let (src, dst) = (PathBuf::from(&args[0]), std::path::absolute(&args[1]).expect("출력 폴더의 절대 경로"));
     let mut files = Vec::new();
     walk(&src, &mut files);
     files.sort();
