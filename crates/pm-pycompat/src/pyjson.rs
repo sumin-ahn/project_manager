@@ -51,13 +51,31 @@ impl JValue {
     }
 }
 
-/// `json.loads` 실패 — 파이썬 `str(exc)` 그대로의 문구.
+/// `json.loads` 실패의 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonErrorKind {
+    /// 파이썬도 같은 글로 거부하는 입력(디코드 오류, 중복 키, 짝 없는 대리 코드).
+    Invalid,
+    /// 겹침 깊이가 [`JSON_MAX_NESTING_DEPTH`] 를 넘었다 — Rust 판만 읽지 못하는 입력이다(파이썬은 약 9,997 까지 읽는다).
+    TooDeep,
+}
+
+/// `json.loads` 실패 — `message` 는 파이썬 `str(exc)` 그대로의 문구.
 #[derive(Debug, Clone, PartialEq)]
-pub struct JsonError(pub String);
+pub struct JsonError {
+    pub message: String,
+    pub kind: JsonErrorKind,
+}
+
+impl JsonError {
+    fn invalid(message: String) -> Self {
+        JsonError { message, kind: JsonErrorKind::Invalid }
+    }
+}
 
 impl std::fmt::Display for JsonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -91,7 +109,7 @@ fn decode_error(s: &[char], msg: &str, pos: usize) -> JsonError {
         Some(nl) => pos - nl,
         None => pos + 1,
     };
-    JsonError(format!("{msg}: line {lineno} column {colno} (char {pos})"))
+    JsonError::invalid(format!("{msg}: line {lineno} column {colno} (char {pos})"))
 }
 
 /// `json.loads(text, object_pairs_hook=_pm_review_json_object)` — 모든 깊이에서 중복 키를 거부한다.
@@ -118,10 +136,10 @@ fn loads_impl(text: &str, reject_duplicates: bool) -> Result<JValue, JsonError> 
         Ok(v) => v,
         Err(Fail::Decode(msg, pos)) => return Err(decode_error(&chars, msg, pos)),
         Err(Fail::Stop(pos)) => return Err(decode_error(&chars, "Expecting value", pos)),
-        Err(Fail::Hook(msg)) => return Err(JsonError(msg)),
+        Err(Fail::Hook(msg)) => return Err(JsonError::invalid(msg)),
         Err(Fail::TooDeep(pos)) => {
             let msg = format!("JSON 겹침 깊이가 {JSON_MAX_NESTING_DEPTH} 을 넘는다");
-            return Err(decode_error(&chars, &msg, pos));
+            return Err(JsonError { kind: JsonErrorKind::TooDeep, ..decode_error(&chars, &msg, pos) });
         }
     };
     while end < chars.len() && is_ws(chars[end]) {
@@ -415,7 +433,7 @@ mod tests {
     use super::*;
 
     fn err(text: &str) -> String {
-        loads_rejecting_duplicates(text).unwrap_err().0
+        loads_rejecting_duplicates(text).unwrap_err().message
     }
 
     #[test]
@@ -477,14 +495,19 @@ mod tests {
             "JSON 겹침 깊이가 128 을 넘는다: line 1 column 129 (char 128)"
         );
         assert_eq!(
-            loads(&format!("\n {}", nested_arrays(JSON_MAX_NESTING_DEPTH + 1))).unwrap_err().0,
+            loads(&format!("\n {}", nested_arrays(JSON_MAX_NESTING_DEPTH + 1))).unwrap_err().message,
             "JSON 겹침 깊이가 128 을 넘는다: line 2 column 130 (char 130)"
         );
+        // 깊이 초과만 따로 구분된다(부르는 쪽이 형식 실패와 다르게 다룬다).
+        assert_eq!(loads(&nested_arrays(JSON_MAX_NESTING_DEPTH + 1)).unwrap_err().kind, JsonErrorKind::TooDeep);
+        for invalid in ["{\"a\": }", "{\"a\": 1, \"a\": 2}", "\"\\ud800\"", "[1,]"] {
+            assert_eq!(loads_rejecting_duplicates(invalid).unwrap_err().kind, JsonErrorKind::Invalid, "{invalid}");
+        }
         // 상한을 한참 넘는 깊이도 스택을 넘지 않고 같은 오류로 끝난다. 스택은 Windows 주 스레드 크기(1 MiB)로 둔다.
         // 상한이 없어지면 위 129 단언이 먼저 실패하므로 스택 넘침(프로세스 중단)에 이르지 않고 시험 실패로 드러난다.
         let deep = std::thread::Builder::new()
             .stack_size(1024 * 1024)
-            .spawn(|| loads_rejecting_duplicates(&nested_arrays(100_000)).map(|_| ()).map_err(|e| e.0))
+            .spawn(|| loads_rejecting_duplicates(&nested_arrays(100_000)).map(|_| ()).map_err(|e| e.message))
             .expect("시험 스레드")
             .join();
         assert_eq!(

@@ -134,7 +134,11 @@ pub fn load_rounds(tickets_dir: &Path, ticket_id: &str) -> Result<Vec<Round>, Ro
     let mut rounds = Vec::new();
     for (ordinal, role, file_name, path) in found {
         let text = read_text_keep_newlines(&path).map_err(|e| RoundsLoadError::Engine(e.into()))?;
-        let pending = text_is_pending(&role, &text);
+        // 블록 JSON 깊이 초과는 Rust 판만 읽지 못하는 입력이라 엔진 오류다(이름은 파이썬이 자기 한계에서 내는 것).
+        let pending = text_is_pending(&role, &text).map_err(|e| {
+            let shown = pm_pycompat::pyfmt::py_repr_str(&crate::paths::display(&path));
+            RoundsLoadError::Engine(EngineError::new("RecursionError", format!("{e}: {shown}")))
+        })?;
         rounds.push(Round { ordinal, role, file_name, text, pending });
     }
     Ok(rounds)

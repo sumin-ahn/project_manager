@@ -510,3 +510,42 @@ fn show_runs_each_read_query_once() {
     assert_eq!(unique.len(), shown.len(), "같은 argv 가 다시 돌았다:\n{}", shown.join("\n"));
     assert!(shown.iter().all(|argv| !argv.contains(" fetch ")), "{}", shown.join("\n"));
 }
+
+// ── 라운드 본문의 JSON 겹침 깊이 (T-1103 F-004) ─────────────────────────────
+
+/// 손대지 않은 developer 빈 양식 본문(검증 명령·verify 행 없음) 뒤에 HTML 주석 안 `pm-review-disposition-v1` 울타리를 둔
+/// 라운드 파일. 블록 JSON 의 전체 깊이는 `depth`(객체 1 + 배열).
+fn developer_round_with_commented_block(depth: usize) -> String {
+    let arrays = depth - 1;
+    format!(
+        "## 구현 보충 (developer · 2026-12-10)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n<!--\n```pm-review-disposition-v1\n{{\"a\":{}{}}}\n```\n-->\n",
+        "[".repeat(arrays),
+        "]".repeat(arrays)
+    )
+}
+
+#[test]
+fn show_deep_round_json_is_engine_error() {
+    let tmp = Tmp::new("deep-round");
+    let root = tmp.0.join("home");
+    let tickets = root.join(".project_manager/wiki/tickets");
+    for st in ["open", "claimed", "blocked", "done"] {
+        std::fs::create_dir_all(tickets.join(st)).unwrap();
+    }
+    std::fs::write(tickets.join("open/T-0001-t.md"), ticket_text("T-0001")).unwrap();
+    let rounds = tickets.join("rounds/T-0001");
+    std::fs::create_dir_all(&rounds).unwrap();
+    // 깊이 128 까지는 읽고, 주석 안 블록은 맞댐에서 빠지므로 "산출 없음" 이다(파이썬과 같다).
+    std::fs::write(rounds.join("02-developer.md"), developer_round_with_commented_block(128)).unwrap();
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    assert!(r.out.contains("--- 02-developer (산출 없음) ---"), "{}", r.out);
+    // 129 부터는 "산출 있음" 으로 접지 않고 엔진 오류(rc 1)로 끝난다.
+    std::fs::write(rounds.join("02-developer.md"), developer_round_with_commented_block(129)).unwrap();
+    let r = pm(&root, &["show", "T-0001"], &[]);
+    assert_eq!(r.code, 1, "{}", r.err);
+    let line = r.err.lines().find(|l| l.starts_with("[엔진 오류]")).unwrap_or_else(|| panic!("엔진 오류 줄 없음: {}", r.err));
+    assert!(line.starts_with("[엔진 오류] RecursionError: JSON 겹침 깊이가 128 을 넘는다: '"), "{line}");
+    assert!(line.ends_with("02-developer.md'"), "{line}");
+    assert!(!r.out.contains("02-developer"), "{}", r.out);
+}

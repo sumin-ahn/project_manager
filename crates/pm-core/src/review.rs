@@ -2,7 +2,7 @@
 //! `domain/review_state.py` 중 `board show` 가 쓰는 부분).
 
 use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_repr_str_list, py_splitlines, py_strip};
-use pm_pycompat::pyjson::{dumps_str, loads_rejecting_duplicates, JValue};
+use pm_pycompat::pyjson::{dumps_str, loads_rejecting_duplicates, JValue, JsonErrorKind};
 use crate::round_rules::Round;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -111,12 +111,14 @@ impl ReviewErrorCode {
 }
 
 /// `PMReviewError` — 표시 글은 `str(exc)`(`message`). `channels` 는 "pending" 에서만 채워지는
-/// (리뷰 역할, 순번) 목록이다.
+/// (리뷰 역할, 순번) 목록이다. `json_too_deep` 은 블록 JSON 이 겹침 깊이 상한을 넘어 실패했을 때만 참이다
+/// (Rust 판만 읽지 못하는 입력. 손상 글은 그대로 두고, 형식 실패를 접는 자리가 이 경우를 오류로 올린다).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewError {
     pub code: ReviewErrorCode,
     pub message: String,
     pub channels: Vec<(String, u64)>,
+    pub json_too_deep: bool,
 }
 
 impl std::fmt::Display for ReviewError {
@@ -126,7 +128,7 @@ impl std::fmt::Display for ReviewError {
 }
 
 pub(crate) fn malformed(message: impl Into<String>) -> ReviewError {
-    ReviewError { code: ReviewErrorCode::Malformed, message: message.into(), channels: Vec::new() }
+    ReviewError { code: ReviewErrorCode::Malformed, message: message.into(), channels: Vec::new(), json_too_deep: false }
 }
 
 /// 파이썬 `repr()` — JSON 으로 읽은 값.
@@ -197,8 +199,10 @@ pub fn json_blocks(text: &str) -> Result<Vec<Block>, ReviewError> {
             return Err(malformed(format!("{candidate} block 종료 fence 누락")));
         }
         let payload: String = lines[index + 1..closing].concat();
-        let value = loads_rejecting_duplicates(&payload)
-            .map_err(|e| malformed(format!("{candidate} JSON 파싱 실패: {e}")))?;
+        let value = loads_rejecting_duplicates(&payload).map_err(|e| ReviewError {
+            json_too_deep: e.kind == JsonErrorKind::TooDeep,
+            ..malformed(format!("{candidate} JSON 파싱 실패: {e}"))
+        })?;
         let JValue::Obj(value) = value else {
             return Err(malformed(format!("{candidate} payload는 JSON object여야 합니다")));
         };
@@ -1096,6 +1100,18 @@ mod tests {
         assert_eq!(error.code, ReviewErrorCode::Malformed);
         assert_eq!(error.code.as_str(), "malformed");
         assert!(error.channels.is_empty());
+        assert!(!error.json_too_deep);
+        // 깊이 초과(객체 1 + 배열 128 = 129)는 손상 글은 그대로이고 표시만 더해진다(형식 실패를 접는 자리가 이 표시로
+        // 오류를 올린다). 전체 깊이 128 은 읽는다.
+        let deep = format!("```pm-review-v1\n{{\"a\":{}{}}}\n```\n", "[".repeat(128), "]".repeat(128));
+        let deep_error = json_blocks(&deep).err().expect("깊이 초과");
+        assert_eq!(deep_error.code, ReviewErrorCode::Malformed);
+        assert!(deep_error.json_too_deep);
+        assert_eq!(deep_error.message, "pm-review-v1 JSON 파싱 실패: JSON 겹침 깊이가 128 을 넘는다: line 1 column 133 (char 132)");
+        let shallow = format!("```pm-review-v1\n{{\"a\":{}{}}}\n```\n", "[".repeat(127), "]".repeat(127));
+        assert!(json_blocks(&shallow).is_ok());
+        let broken = json_blocks("```pm-review-v1\n{\"a\":}\n```\n").err().expect("디코드 오류");
+        assert!(!broken.json_too_deep);
         // 표시 글은 Python `str(exc)` 와 같이 글만이다.
         assert_eq!(error.to_string(), "pm-review-v1 block 종료 fence 누락");
         let codes = [
