@@ -118,6 +118,12 @@ pub struct BoardSection {
     pub live_test: Option<Map<String, Value>>,
 }
 
+/// 등록 repo 한 행 (`api.ts` 의 `RepoRow`) — 화면은 이름만 쓴다(대여할 repo 고르기).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RepoRow {
+    pub repo: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct StatusDocument {
     pub schema: i64,
@@ -125,7 +131,16 @@ pub struct StatusDocument {
     pub pm_home: String,
     pub slots: Vec<SlotRow>,
     pub tasks: Vec<TaskRow>,
+    pub repos: Vec<RepoRow>,
     pub board: Option<BoardSection>,
+}
+
+/// 사본 명령 하나의 산출 (`api.ts` 의 `CommandResult`) — 거부 문구는 엔진 원문이라 화면이 다시 쓰지 않는다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CommandResult {
+    pub rc: i64,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -151,6 +166,8 @@ pub enum Call {
     ListProjects,
     Status { path: String, with_board: bool, with_adapters: bool, with_remote: bool },
     LatestTags,
+    /// 그 사본의 `pm-config <argv…>` 한 번 (현황 탭 행 동작).
+    Run { path: String, argv: Vec<String> },
 }
 
 impl Call {
@@ -159,16 +176,18 @@ impl Call {
             Call::ListProjects => "list_projects",
             Call::Status { .. } => "status",
             Call::LatestTags => "latest_tags",
+            Call::Run { .. } => "run",
         }
     }
 
-    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]` 다.
+    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 은 `[path, argv]` 다.
     pub fn args(&self) -> Value {
         match self {
             Call::ListProjects | Call::LatestTags => Value::Array(Vec::new()),
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }
+            Call::Run { path, argv } => serde_json::json!([path, argv]),
         }
     }
 }

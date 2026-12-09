@@ -1,12 +1,16 @@
 // 화면 없는 Chrome 으로 관리자 화면을 열어 구조를 뽑는다 (전환 기간 전용, tools/uidev/compare.py 가 부른다).
 //   node dump.mjs <주소> <출력 파일> <Chrome 실행 파일> <빈 프로필 폴더> <각본 파일>
-// 출력: data-testid 요소(태그·data-dot·글), 탭 상태, 각본의 누름마다 같은 값, 화면이 보낸 /api 호출, 콘솔 오류.
+// 출력: 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·글), 탭 상태, 이름표 단 입력 칸(값·꺼짐·고를 값),
+// 화면이 보낸 /api 호출, 콘솔 오류. 단계는 처음 하나와 각본의 동작마다 하나다.
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 
 const [url, out, chrome, profile, scenarioFile] = process.argv.slice(2);
 const scenario = JSON.parse(fs.readFileSync(scenarioFile, "utf8"));
 fs.mkdirSync(profile, { recursive: true });
+// 동작 뒤 /api 호출이 이만큼 없으면 끝난 것으로 본다(동작 → 명령 → 다시 읽기가 이어 붙는다).
+const API_IDLE_MS = 500;
+const API_IDLE_TIMEOUT_MS = 60000;
 
 const env = { ...process.env };
 delete env.DISPLAY;
@@ -21,42 +25,80 @@ const browser = await puppeteer.launch({
 try {
   const page = await browser.newPage();
   const calls = [];
+  let inflight = 0;
+  let lastActivity = Date.now();
+  const isApi = (request) => new URL(request.url()).pathname.startsWith("/api/");
   page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (path.startsWith("/api/")) {
-      calls.push({ name: path.slice(5), args: JSON.parse(request.postData() ?? "{}").args ?? [],
-                   client: request.headers()["x-manager-client"] ?? null });
-    }
+    if (!isApi(request)) return;
+    inflight += 1;
+    lastActivity = Date.now();
+    calls.push({ name: new URL(request.url()).pathname.slice(5), args: JSON.parse(request.postData() ?? "{}").args ?? [],
+                 client: request.headers()["x-manager-client"] ?? null });
   });
+  const settled = (request) => {
+    if (!isApi(request)) return;
+    inflight -= 1;
+    lastActivity = Date.now();
+  };
+  page.on("requestfinished", settled);
+  page.on("requestfailed", settled);
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const apiIdle = async () => {
+    const deadline = Date.now() + API_IDLE_TIMEOUT_MS;
+    while (inflight > 0 || Date.now() - lastActivity < API_IDLE_MS) {
+      if (Date.now() > deadline) throw new Error(`/api 호출이 ${API_IDLE_TIMEOUT_MS}ms 안에 끝나지 않았다`);
+      await sleep(50);
+    }
+  };
 
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(scenario.wait_for, { timeout: 30000 });
-  await new Promise((resolve) => setTimeout(resolve, scenario.settle_ms));
+  await apiIdle();
+  await sleep(scenario.settle_ms);
 
-  // 범위 밖 요소(뒤 티켓 몫)는 빼고, 남은 요소의 글에서도 그 자손을 뺀다.
-  const elements = () => page.evaluate((pattern) => {
-    const skip = new RegExp(pattern);
-    const outside = (el) => skip.test(el.getAttribute("data-testid"));
-    return [...document.querySelectorAll("[data-testid]")].filter((el) => !outside(el)).map((el) => {
-      const copy = el.cloneNode(true);
-      copy.querySelectorAll("[data-testid]").forEach((child) => { if (outside(child)) child.remove(); });
-      return { testid: el.getAttribute("data-testid"), tag: el.tagName.toLowerCase(),
-               dot: el.getAttribute("data-dot"), text: (copy.textContent ?? "").replace(/\s+/g, " ").trim() };
-    });
-  }, scenario.out_of_scope);
+  const elements = () => page.evaluate(() => [...document.querySelectorAll("[data-testid]")].map((el) => ({
+    testid: el.getAttribute("data-testid"), tag: el.tagName.toLowerCase(), dot: el.getAttribute("data-dot"),
+    disabled: "disabled" in el ? el.disabled : null, text: (el.textContent ?? "").replace(/\s+/g, " ").trim() })));
   const tabs = () => page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map((el) => ({
     text: el.textContent.trim(), selected: el.getAttribute("aria-selected"), state: el.getAttribute("data-state") })));
+  const controls = () => page.evaluate(() => [...document.querySelectorAll("select[aria-label], input[aria-label]")]
+    .map((el) => ({ label: el.getAttribute("aria-label"), tag: el.tagName.toLowerCase(), value: el.value,
+                    disabled: el.disabled,
+                    options: el.tagName === "SELECT" ? [...el.options].map((option) => `${option.value}=${option.text}`) : null })));
+  const stage = async (name) => ({ name, elements: await elements(), tabs: await tabs(), controls: await controls() });
 
-  const stages = [{ name: "처음", elements: await elements(), tabs: await tabs() }];
-  for (const testid of scenario.clicks) {
-    const element = await page.$(`[data-testid="${testid}"]`);
-    if (element === null) throw new Error(`각본의 요소가 없다: ${testid}`);
-    await element.click();
-    await new Promise((resolve) => setTimeout(resolve, scenario.settle_ms));
-    stages.push({ name: `${testid} 누른 뒤`, elements: await elements(), tabs: await tabs() });
+  // 각본의 대상 — 없거나 꺼져 있으면 끝낸다(꺼진 대상을 누르면 아무 일도 없이 다음 단계가 같은 그림으로 뽑힌다).
+  const target = async (selector, label) => {
+    const element = await page.$(selector);
+    if (element === null) throw new Error(`각본의 요소가 없다: ${label}`);
+    if (await element.evaluate((el) => el.disabled === true)) throw new Error(`각본의 대상이 꺼져 있다: ${label}`);
+    return element;
+  };
+
+  const stages = [await stage("처음")];
+  for (const step of scenario.steps) {
+    let name;
+    if (step.click !== undefined) {
+      await (await target(`[data-testid="${step.click}"]`, step.click)).click();
+      name = `${step.click} 누른 뒤`;
+    } else if (step.select !== undefined) {
+      const chosen = await (await target(`select[aria-label="${step.select}"]`, step.select)).select(step.value);
+      if (chosen.length !== 1 || chosen[0] !== step.value) throw new Error(`각본의 값을 고르지 못했다: ${step.select}=${step.value}`);
+      name = `${step.select} 에서 ${step.value} 고른 뒤`;
+    } else if (step.type !== undefined) {
+      await (await target(`input[aria-label="${step.type}"]`, step.type)).type(step.text);
+      name = `${step.type} 에 입력한 뒤`;
+    } else {
+      throw new Error(`각본의 동작을 모른다: ${JSON.stringify(step)}`);
+    }
+    // 동작 자체를 활동으로 친다 — 동작이 낸 /api 요청이 보이기 전에 기다림이 끝나지 않게 한다.
+    lastActivity = Date.now();
+    await apiIdle();
+    await sleep(scenario.settle_ms);
+    stages.push(await stage(name));
   }
   fs.writeFileSync(out, JSON.stringify({ url, stages, calls, errors }, null, 1));
 } finally {

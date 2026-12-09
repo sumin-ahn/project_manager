@@ -1,7 +1,7 @@
 //! 화면이 뒤쪽을 부르는 유일한 자리 — `POST /api/<이름>` (`api.ts` 의 `httpBridge`). wasm 전용.
 //! 호출 이름과 인자 순서는 `pm_manager_model::Call` 한 곳에서 정한다.
 
-use pm_manager_model::{BridgeError, Call, ProjectsResponse, Reply, StatusDocument, TagsResponse};
+use pm_manager_model::{BridgeError, Call, CommandResult, ProjectsResponse, Reply, StatusDocument, TagsResponse};
 use serde::de::DeserializeOwned;
 
 /// 창이 자기를 밝히는 표시 — 창이 여는 주소의 질의 하나다(그 밖의 손님은 브라우저다).
@@ -48,4 +48,8 @@ pub async fn status(path: &str, with_board: bool, with_adapters: bool, with_remo
 
 pub async fn latest_tags() -> Result<TagsResponse, BridgeError> {
     call(Call::LatestTags).await
+}
+
+pub async fn run(path: String, argv: Vec<String>) -> Result<CommandResult, BridgeError> {
+    call(Call::Run { path, argv }).await
 }

@@ -4,7 +4,7 @@
 //! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·최신 태그·원격 대조, 갱신 탭을 열면 최신 태그다.
 //! 주기 조회는 앞 조회가 끝난 뒤 `LIGHT_INTERVAL_MS` 를 기다려 가벼운 절을 부르는 배경 조회다.
 
-use crate::{api, AreaState, Header, MainTabs, ProjectList, RefreshBar};
+use crate::{api, AreaState, Header, MainTabs, ProjectList, ProjectRun, RefreshBar, Runner};
 use dioxus::prelude::*;
 use futures::future::join_all;
 use pm_manager_model::{latest_tag_of, merged, BridgeError, Entry, Project, TagsResponse};
@@ -136,6 +136,11 @@ impl State {
         self.busy.write().tags = false;
     }
 
+    /// 관리자가 그 프로젝트에 쓰기 동작을 한 직후 — 가벼운 절과 무거운 절 둘만 다시 읽는다(최신 태그는 네트워크라 뺀다).
+    async fn refresh_after_action(self, path: String) {
+        futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path, true));
+    }
+
     async fn refresh_selected(self) {
         let Some(path) = self.selected.peek().clone() else { return };
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path.clone(), true),
@@ -180,6 +185,17 @@ pub fn App() -> Element {
     let latest = selected.as_ref().and_then(|path| latest_tag_of(state.tags.read().as_ref(), path));
     let busy = (state.busy)();
     let mut chosen = state.selected;
+    let runner = use_hook(|| Runner::new(|path, argv| Box::pin(api::run(path, argv))));
+    let on_changed = use_callback(move |path: String| {
+        spawn(state.refresh_after_action(path));
+    });
+    let run = selected.clone().map(|path| ProjectRun {
+        runner: runner.clone(),
+        path,
+        status: light.as_ref().and_then(|last| last.status.clone()),
+        on_changed: on_changed.into(),
+        now: now_ms(),
+    });
 
     rsx! {
         div { class: "flex h-screen bg-white text-[13px] text-slate-800",
@@ -204,7 +220,7 @@ pub fn App() -> Element {
                     tags: AreaState { clock: clock((state.tags_at)()), error: (state.tags_error)(), busy: busy.tags },
                     on_refresh: move |_| { spawn(state.refresh_selected()); },
                 }
-                MainTabs { light, heavy, remote, on_open_update: move |_| { spawn(state.refresh_tags()); } }
+                MainTabs { light, heavy, remote, run, on_open_update: move |_| { spawn(state.refresh_tags()); } }
             }
         }
     }
