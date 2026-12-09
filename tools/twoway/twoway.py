@@ -134,7 +134,7 @@ class Comparison:
         return counts
 
     def exit_code(self) -> int:
-        command_cases = sum(row["case"] != ROUNDTRIP_CASE for row in self.rows)
+        command_cases = sum(row["case"] not in (ROUNDTRIP_CASE, CONF_READ_CASE) for row in self.rows)
         ok = (command_cases > 0 and not self.empty_groups and self.count("설명 안 된 차이") == 0
               and self.shipping_ok)
         return 0 if ok else 1
@@ -638,6 +638,24 @@ def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment
     print(f"  홈 {name}: 머리말 왕복 파일 {len(python_tree)}개, 다른 파일 {len(differing)}개")
 
 
+CONF_READ_CASE = "설정·등록부 읽기"
+
+
+def compare_conf_read(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """설정·등록부 읽기. 두 판이 그 홈의 local.conf·areas.md 를 읽은 결과 글(`conf_read`)이 바이트로 같아야 한다."""
+    rust_conf_read = REPO_ROOT / "target" / "release" / "examples" / f"conf_read{EXECUTABLE_SUFFIX}"
+    python_text = run_checked([sys.executable, str(TWOWAY_DIR / "conf_read.py"), str(home / ".project_manager" / "tools"),
+                               str(home)], home, environment)
+    rust_text = run_checked([str(rust_conf_read), str(home)], home, environment)
+    row = {"home": name, "case": CONF_READ_CASE, "summary": f"줄 {len(python_text.splitlines())}"}
+    if python_text == rust_text:
+        row["verdict"] = "같음"
+    else:
+        row.update(verdict="설명 안 된 차이", detail="읽은 결과 글이 다름")
+    comparison.add(row, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
+    print(f"  홈 {name}: 설정·등록부 읽기 {len(python_text.splitlines())}줄, {row['verdict']}")
+
+
 def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
                  generated: bool = True) -> None:
     comparison.homes.append(name)
@@ -651,6 +669,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     if generated:
         run_owning_home_cases(name, home, work, environment, comparison)
     compare_review_records(name, home, work, environment, comparison)
+    compare_conf_read(name, home, environment, comparison)
 
 
 def engine_copy(place: Path) -> None:
@@ -671,6 +690,9 @@ def run_owning_home_cases(name: str, home: Path, work: Path, environment: dict[s
     bare = home / ".repos" / f"{CODE_REPO_NAME}.git"
     run_checked(["git", "-C", str(bare), "worktree", "add", "-q", "--detach", str(slot), "main"], work, environment)
     engine_copy(slot)
+    # 두 자리의 local.conf 는 막는 구표기 키라 어느 판이 읽으면 실패한다. 두 판 모두 소유 PM 홈의 것을 읽어야 같다.
+    for place in (linked, slot):
+        (place / ".project_manager" / "local.conf").write_text("user=decoy\n", encoding="utf-8", newline="\n")
     first = ticket_ids(home)[0][1]
     count = 0
     for label, place in (("홈 git 의 연결 작업 폴더", linked), ("공용 저장소 작업 폴더", slot)):

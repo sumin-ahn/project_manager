@@ -110,10 +110,8 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         Ok(cache.clone().unwrap())
     };
     if let Some(task) = task_lens {
-        let registered: Vec<String> = areas(&mut areas_cache)?
-            .iter()
-            .filter_map(|row| pm_core::areas_rules::row_get(row, "repo").filter(|r| !r.is_empty()).map(str::to_string))
-            .collect();
+        let registered: Vec<String> =
+            pm_core::areas_rules::registered_repos(&areas(&mut areas_cache)?).into_iter().collect();
         if let Err(e) = validate_task_name(task, &registered, Os::CURRENT) {
             out.err_line(&format!(
                 "[중단] {e} — `--task` 는 안전한 단일 이름이어야 하고 슬롯 예약패턴(`<repo>_<N>`)은 쓸 수 없다."

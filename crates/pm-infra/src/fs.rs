@@ -43,6 +43,10 @@ pub fn utf8_error_message(bytes: &[u8], err: &std::str::Utf8Error) -> String {
                 format!("'utf-8' codec can't decode bytes in position {pos}-{end}: unexpected end of data")
             }
         }
+        Some(len) if len > 1 => format!(
+            "'utf-8' codec can't decode bytes in position {pos}-{}: invalid continuation byte",
+            pos + len - 1
+        ),
         Some(_) => {
             let reason = if (0x80..=0xc1).contains(&first) || first >= 0xf5 {
                 "invalid start byte"
@@ -162,12 +166,14 @@ pub(crate) fn io_type_name(error: &std::io::Error) -> &'static str {
 }
 
 /// `[Errno N] 설명`(OS 번호가 있을 때) 또는 `설명` — std 표시 글에서 ` (os error N)` 을 뗀다.
+/// Windows 의 OS 번호는 Win32 오류 번호라 Python 처럼 `[WinError N] 설명` 이다.
 pub(crate) fn os_error_text(error: &std::io::Error) -> String {
     let text = error.to_string();
     let description = text.split(" (os error").next().unwrap_or(&text);
-    match error.raw_os_error() {
-        Some(number) => format!("[Errno {number}] {description}"),
-        None => description.to_string(),
+    match (error.raw_os_error(), Os::CURRENT) {
+        (Some(number), Os::Windows) => format!("[WinError {number}] {description}"),
+        (Some(number), Os::Other) => format!("[Errno {number}] {description}"),
+        (None, _) => description.to_string(),
     }
 }
 
@@ -664,6 +670,8 @@ mod tests {
         assert_eq!(msg(b"a\xe2\x28\xa1"), "'utf-8' codec can't decode byte 0xe2 in position 1: invalid continuation byte");
         assert_eq!(msg(b"a\xe2\x82"), "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data");
         assert_eq!(msg(b"a\xe2"), "'utf-8' codec can't decode byte 0xe2 in position 1: unexpected end of data");
+        assert_eq!(msg(b"a\xe2\x82\x28"), "'utf-8' codec can't decode bytes in position 1-2: invalid continuation byte");
+        assert_eq!(msg(b"\xf0\x9f\x98\x00"), "'utf-8' codec can't decode bytes in position 0-2: invalid continuation byte");
     }
 
     // ── 잠금 ──

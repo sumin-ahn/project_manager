@@ -243,3 +243,21 @@ fn all_mutually_exclusive_with_mine_task_and_repo() {
     assert_eq!(p.run(&["--all", "--repo", "proj", "--slot", "1"], PM1).0, 2);
     assert_eq!(p.run(&["--all"], PM1).0, 0);
 }
+
+#[test]
+fn blocking_legacy_conf_key_stops_with_the_python_message() {
+    // 기대 글은 Python 판 `board.py list` 의 traceback 마지막 예외 글(CPython 3.12 실측)과 같다.
+    let p = Proj::new(None);
+    let conf = p.0.join(".project_manager/local.conf");
+    std::fs::write(&conf, "identity.user=alice\nsession=s\nuser=old\nctx_window_tokens_claude=1\n").unwrap();
+    p.seed("T-0001", "open", None, None);
+    let (rc, _out, err) = p.run(&["--mine"], PM1);
+    assert_eq!(rc, 1);
+    assert_eq!(
+        err,
+        format!(
+            "[엔진 오류] LegacyConfKeyError: local.conf 에 구표기 키가 남아 있습니다 ({}) — 값이 조용히 엔진 기본값으로 떨어지지 않도록 여기서 멈춥니다.\n  · `user` → `identity.user`\n  · `ctx_window_tokens_claude` → `harness.claude.ctx_window_tokens`\n모델 값은 자동으로 옮기지 않습니다 — 하네스·모델 조합은 환경마다 다르므로 PM 과 합의해 수동으로 설정하십시오.\n.codex/config.toml 는 채택자 소유라 갱신되지 않습니다 — `delegate.enabled` 문구(위임 허용 스위치 서술) 를 직접 고치세요.\n",
+            conf.display()
+        )
+    );
+}

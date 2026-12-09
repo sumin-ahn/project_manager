@@ -3,7 +3,7 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
-const AREAS_COLUMNS: [&str; 8] = ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner"];
+pub const AREAS_COLUMNS: [&str; 8] = ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner"];
 
 fn sep_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -29,11 +29,16 @@ pub fn areas_row_dict(header: &[String], cells: &[String]) -> Vec<(String, Strin
             .map(|(i, c)| (AREAS_COLUMNS.get(i).map(|s| s.to_string()).unwrap_or(format!("col{i}")), c.clone()))
             .collect();
     }
-    header
-        .iter()
-        .enumerate()
-        .map(|(i, h)| (h.clone(), cells.get(i).cloned().unwrap_or_default()))
-        .collect()
+    // dict 컴프리헨션: 같은 칼럼명이 두 번이면 첫 자리에 뒤 값이 남는다.
+    let mut row: Vec<(String, String)> = Vec::new();
+    for (i, h) in header.iter().enumerate() {
+        let value = cells.get(i).cloned().unwrap_or_default();
+        match row.iter_mut().find(|(k, _)| k == h) {
+            Some(slot) => slot.1 = value,
+            None => row.push((h.clone(), value)),
+        }
+    }
+    row
 }
 
 /// `_parse_areas` 의 글 처리 — (헤더, 행 목록).
@@ -52,8 +57,17 @@ pub fn parse_areas_text(text: &str) -> (Vec<String>, Vec<Vec<(String, String)>>)
 }
 
 pub fn row_get<'a>(row: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    // dict 컴프리헨션: 같은 칼럼명이 두 번이면 뒤 값이 남는다.
-    row.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    row.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// `registered_repos` 의 행 부분 — `repo` 칸이 빈 글이 아닌 값의 집합.
+pub fn registered_repos(rows: &[Vec<(String, String)>]) -> std::collections::BTreeSet<String> {
+    rows.iter().filter_map(|row| row_get(row, "repo").filter(|r| !r.is_empty()).map(str::to_string)).collect()
+}
+
+/// `_areas_row_for_prefix` 의 행 부분 — `prefix` 칸이 `prefix` 와 같은 첫 행.
+pub fn row_for_prefix<'a>(rows: &'a [Vec<(String, String)>], prefix: &str) -> Option<&'a Vec<(String, String)>> {
+    rows.iter().find(|row| row_get(row, "prefix") == Some(prefix))
 }
 
 #[cfg(test)]
@@ -69,5 +83,8 @@ mod tests {
         assert_eq!(row_get(&rows[0], "prefix"), Some(""));
         // 헤더보다 넓은 행은 canonical 순서로 읽는다.
         assert_eq!(row_get(&rows[1], "git"), Some("c"));
+        // 같은 칸 이름은 Python dict 처럼 첫 자리에 뒤 값 하나다.
+        let (_, dup) = parse_areas_text("| repo | repo | prefix |\n|---|---|---|\n| x | y | P |\n");
+        assert_eq!(dup[0], vec![("repo".to_string(), "y".to_string()), ("prefix".to_string(), "P".to_string())]);
     }
 }

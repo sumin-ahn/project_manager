@@ -1,6 +1,6 @@
 //! `board list` 뷰 멤버십 판정 (Python `app/ticket_access.py` 의 판정 부분 — 입력은 이미 읽은 값).
 
-use crate::areas_rules::row_get;
+use crate::areas_rules::{row_for_prefix, row_get};
 use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use crate::ticket_rules::{claimed_by_user, created_by_session, created_by_user, slot_matches, ticket_prefix, PyTypeError};
@@ -68,10 +68,7 @@ fn ticket_area_owner(inputs: &ViewInputs, tid: &str) -> Option<String> {
                 None
             }
         }
-        Some(prefix) => inputs
-            .areas
-            .iter()
-            .find(|row| row_get(row, "prefix") == Some(prefix.as_str()))
+        Some(prefix) => row_for_prefix(inputs.areas, &prefix)
             .and_then(|row| row_get(row, "area_owner"))
             .filter(|o| !o.is_empty())
             .map(str::to_string),

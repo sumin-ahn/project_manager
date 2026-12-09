@@ -19,33 +19,66 @@ use std::time::Duration;
 
 // 실패는 Python 이 잡지 않는 예외(traceback, rc 1)에 대응하는 엔진 오류다.
 
-/// `conf_store.local_config(home)` — 없으면 빈 값, 못 읽거나 구표기 키가 있으면 실패.
-pub fn local_config(home: &Home) -> Result<Vec<(String, String)>, EngineError> {
-    if !home.local_conf.exists() {
-        return Ok(Vec::new());
-    }
-    let values = conf_schema::parse(&read_text(&home.local_conf)?);
-    let blocking = conf_schema::blocking_legacy_keys(&values);
-    if !blocking.is_empty() {
-        return Err(EngineError::new(
-            "LegacyConfKeyError",
-            format!(
-                "local.conf 에 구표기 키가 남아 있습니다 ({}) — {}",
-                crate::paths::display(&home.local_conf),
-                blocking.join(", ")
-            ),
-        ));
-    }
-    Ok(values)
+/// 설정 읽기 실패 — 파일을 읽지 못함(`OSError`·`UnicodeDecodeError`)과 막는 구표기 키(`LegacyConfKeyError`).
+#[derive(Debug)]
+pub enum ConfError {
+    Fs(crate::fs::FsError),
+    Legacy(conf_schema::LegacyConfKeyError),
 }
 
-/// `areas_store._parse_areas(home)` 의 행 목록.
+impl ConfError {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            ConfError::Fs(error) => error.type_name(),
+            ConfError::Legacy(_) => conf_schema::LegacyConfKeyError::TYPE_NAME,
+        }
+    }
+}
+
+impl std::fmt::Display for ConfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfError::Fs(error) => write!(f, "{error}"),
+            ConfError::Legacy(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl From<ConfError> for EngineError {
+    fn from(error: ConfError) -> Self {
+        match error {
+            ConfError::Fs(error) => error.into(),
+            ConfError::Legacy(error) => error.into(),
+        }
+    }
+}
+
+/// `conf_store.load_strict(path)` — 읽기 실패(없음 포함)를 그대로 올린다.
+pub fn load_strict(path: &Path) -> Result<conf_schema::ConfResult, crate::fs::FsError> {
+    let values = conf_schema::parse(&read_text(path)?);
+    let legacy = conf_schema::legacy_keys(&values);
+    Ok(conf_schema::ConfResult { values, legacy, path: Some(crate::paths::display(path)) })
+}
+
+/// `conf_store.local_config(home)` — 없음·중간이 폴더 아님은 빈 값, 그 밖의 읽기 실패와 막는 구표기 키는 오류.
+pub fn local_config(home: &Home) -> Result<Vec<(String, String)>, ConfError> {
+    let result = match load_strict(&home.local_conf) {
+        Ok(result) => result,
+        Err(crate::fs::FsError::Io { error, .. }) if crate::fs::is_absent(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(ConfError::Fs(error)),
+    };
+    conf_schema::assert_no_legacy(&result).map_err(ConfError::Legacy)?;
+    Ok(result.values)
+}
+
+/// `areas_store._parse_areas(home)` 의 행 목록 — 없음·중간이 폴더 아님은 빈 목록, 그 밖의 읽기 실패는 엔진 오류.
 pub fn areas_rows(home: &Home) -> Result<Vec<AreaRow>, EngineError> {
     let af = areas_file(home)?;
-    if !af.exists() {
-        return Ok(Vec::new());
+    match read_text(&af) {
+        Ok(text) => Ok(parse_areas_text(&text).1),
+        Err(crate::fs::FsError::Io { error, .. }) if crate::fs::is_absent(&error) => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
     }
-    Ok(parse_areas_text(&read_text(&af)?).1)
 }
 
 /// `lease_store.leased_sessions` — 읽기·형식 실패는 빈 목록.
