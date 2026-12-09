@@ -11,8 +11,10 @@
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 머리말 왕복 1건도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
-장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고,
-원본 PM 홈에는 쓰지 않으며 네트워크를 쓰지 않는다.
+장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고, PATH 맨 앞의
+가짜 claude·codex·opencode(바로 rc 91), `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site`(모델 한도 조회 고정 값),
+작업 폴더 안 빈 `XDG_CONFIG_HOME`(물려받은 `OPENCODE_CONFIG_DIR` 은 지움)을 쓴다. 원본 PM 홈에는 쓰지 않으며
+실제 하네스와 네트워크를 쓰지 않는다.
 """
 import argparse
 import json
@@ -38,6 +40,10 @@ RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtr
 RUST_SIDE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/rust.yml")
 RUST_SIDE_DIRS = ("crates/", "tools/twoway/")
 
+KNOWN_CTX_SITE = REPO_ROOT / "tests" / "_known_ctx_site"
+FAKE_HARNESS_COMMANDS = ("claude", "codex", "opencode")
+FAKE_HARNESS_EXIT_CODE = 91
+GIT_CONFIG_KEY_MISSING = 1
 SESSION_VARIABLES = ("PM_SESSION_NAME", "CLAUDE_SESSION_NAME")
 GIT_CONFIG_TEXT = (
     "[user]\n\tname = synth\n\temail = synth@example.com\n"
@@ -114,25 +120,61 @@ def isolated_environment(work: Path) -> dict[str, str]:
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key not in SESSION_VARIABLES
     }
+    environment.pop("OPENCODE_CONFIG_DIR", None)
+    opencode_global_config = work / "xdg-config-home"
+    opencode_global_config.mkdir()
     environment.update(
         GIT_CONFIG_GLOBAL=str(config),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CEILING_DIRECTORIES=str(work),
         PYTHONUTF8="1",
         PM_NONINTERACTIVE="1",
+        # 설치가 띄우는 하네스 자리에 바로 끝나는 가짜를 먼저 두고, 모델 한도 조회는 시험과 같은 고정 값으로
+        # 바꾸며(`tests/_known_ctx_site/sitecustomize.py`), opencode 전역 설정은 빈 폴더로 둔다.
+        PATH=str(write_fake_harness_commands(work / "harness-bin")) + os.pathsep + environment.get("PATH", ""),
+        PYTHONPATH=os.pathsep.join([str(KNOWN_CTX_SITE), *filter(None, [environment.get("PYTHONPATH")])]),
+        XDG_CONFIG_HOME=str(opencode_global_config),
     )
     return environment
+
+
+def write_fake_harness_commands(folder: Path) -> Path:
+    """claude·codex·opencode 자리에 바로 rc 91 로 끝나는 실행 파일을 만든다(실제 하네스·네트워크를 쓰지 않는다)."""
+    folder.mkdir()
+    for harness in FAKE_HARNESS_COMMANDS:
+        if os.name == "nt":
+            (folder / f"{harness}.cmd").write_text(f"@exit /b {FAKE_HARNESS_EXIT_CODE}\r\n", encoding="ascii")
+        else:
+            command = folder / harness
+            command.write_text(f"#!/bin/sh\nexit {FAKE_HARNESS_EXIT_CODE}\n", encoding="ascii")
+            command.chmod(0o755)
+    return folder
+
+
+def raise_command_failure(argv: list[str], cwd: Path, completed: subprocess.CompletedProcess) -> None:
+    sys.stderr.write(f"[twoway] 명령 실패 rc={completed.returncode}: {argv} (cwd={cwd})\n")
+    sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
+    sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
+    raise subprocess.CalledProcessError(completed.returncode, argv, completed.stdout, completed.stderr)
 
 
 def run_checked(argv: list[str], cwd: Path, environment: dict[str, str]) -> str:
     """홈 만들기 명령. 실패하면 출력을 표준 오류에 남기고 그 자리에서 예외로 끝난다."""
     completed = subprocess.run(argv, cwd=cwd, env=environment, capture_output=True, stdin=subprocess.DEVNULL)
     if completed.returncode != 0:
-        sys.stderr.write(f"[twoway] 명령 실패 rc={completed.returncode}: {argv} (cwd={cwd})\n")
-        sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
-        sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
-        raise subprocess.CalledProcessError(completed.returncode, argv, completed.stdout, completed.stderr)
+        raise_command_failure(argv, cwd, completed)
     return completed.stdout.decode("utf-8", "replace")
+
+
+def git_config_value(config_file: Path, key: str, work: Path, environment: dict[str, str]) -> str | None:
+    """설정 파일 하나에서 키 값을 읽는다. rc 0 은 값, rc 1 은 키 없음, 그 밖의 rc 는 그 자리에서 실패로 끝난다."""
+    argv = ["git", "config", "--file", str(config_file), "--get", key]
+    completed = subprocess.run(argv, cwd=work, env=environment, capture_output=True, stdin=subprocess.DEVNULL)
+    if completed.returncode == GIT_CONFIG_KEY_MISSING:
+        return None
+    if completed.returncode != 0:
+        raise_command_failure(argv, work, completed)
+    return completed.stdout.decode("utf-8", "replace").strip()
 
 
 def engine_tool(home: Path, name: str) -> str:
@@ -151,7 +193,12 @@ def build_rust() -> None:
 
 def tickets_dir(home: Path) -> Path:
     board_tickets = home / ".project_manager" / "board" / "tickets"
-    return board_tickets if board_tickets.is_dir() else home / ".project_manager" / "wiki" / "tickets"
+    wiki_tickets = home / ".project_manager" / "wiki" / "tickets"
+    if board_tickets.is_dir():
+        return board_tickets
+    if wiki_tickets.is_dir():
+        return wiki_tickets
+    raise RuntimeError(f"보드 자리를 찾지 못했습니다(두 자리 모두 없음): {board_tickets}, {wiki_tickets}")
 
 
 def board_dir(home: Path) -> Path:
@@ -312,19 +359,11 @@ def copy_real_home(source: Path, work: Path, environment: dict[str, str]) -> Pat
         dot_git.unlink()
         shutil.copytree(module_dir, dot_git, symlinks=True)
         # 모듈 git 의 core.worktree 는 원본 자리를 가리켜 사본에서는 git 이 열리지 않는다. 설정 파일을 직접 고친다.
-        module_config = ["git", "config", "--file", str(dot_git / "config")]
-        has_worktree = subprocess.run(
-            [*module_config, "--get", "core.worktree"], cwd=work, env=environment, capture_output=True,
-            stdin=subprocess.DEVNULL,
-        ).returncode == 0
-        if has_worktree:
-            run_checked([*module_config, "--unset", "core.worktree"], work, environment)
+        if git_config_value(dot_git / "config", "core.worktree", work, environment) is not None:
+            run_checked(["git", "config", "--file", str(dot_git / "config"), "--unset", "core.worktree"],
+                        work, environment)
     if dot_git.is_dir():
-        has_origin = subprocess.run(
-            ["git", "config", "--get", "remote.origin.url"], cwd=board, env=environment, capture_output=True,
-            stdin=subprocess.DEVNULL,
-        ).returncode == 0
-        if has_origin:
+        if git_config_value(dot_git / "config", "remote.origin.url", work, environment) is not None:
             origin = work / "real-board-origin.git"
             run_checked(["git", "init", "-q", "--bare", str(origin)], work, environment)
             refs = run_checked(["git", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"], board, environment)

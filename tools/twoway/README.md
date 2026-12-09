@@ -45,4 +45,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
   `대조 결과: 홈 <N>, 사례 <N>, 같음 <N>, 알려진 차이 <N>, 설명 안 된 차이 <N>` 이다.
 - 종료 코드 0 은 명령 사례 1개 이상, 설명 안 된 차이 0, 출하 확인 통과일 때뿐이다.
 - 장치가 띄우는 프로세스는 작업 폴더 안 git 설정(`GIT_CONFIG_GLOBAL`)과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로
-  돈다. 원본 PM 홈에는 쓰지 않고 네트워크를 쓰지 않는다.
+  돈다. 설치가 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(바로 rc 91,
+  Windows 는 `.cmd`)가 받고, 모델 한도 조회는 `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site` 가 고정 값으로 바꾸며,
+  opencode 전역 설정은 작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 본다(물려받은 `OPENCODE_CONFIG_DIR` 은 지운다).
+  원본 PM 홈에는 쓰지 않고 실제 하네스와 네트워크를 쓰지 않는다.
