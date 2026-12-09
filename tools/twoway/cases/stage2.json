@@ -68,5 +68,5 @@
  },
  "closed_stdout": [["list", "--all", "--status", "all"], ["show", "T-9999"]],
  "powershell": [["list", "--all", "--status", "all"], ["list", "--status", "all"], ["list", "--task", "a b"], ["show", "T-9999"]],
- "owning_home": {"argv": [["list", "--all", "--status", "all"]]}
+ "owning_home": {"argv": [["list", "--all", "--status", "all"], ["list", "--mine", "--status", "all"]]}
 }
