@@ -55,11 +55,17 @@ pub fn ProjectRunProvider(run: Option<ProjectRun>, children: Element) -> Element
     children
 }
 
-/// 고른 프로젝트의 실행 값 (`useProjectRun`). 없으면 멈춘다 — 빈 값으로 내려가면 단추가 조용히 아무것도 안 하는 화면이 된다.
-pub fn use_project_run() -> ProjectRun {
+/// 고른 프로젝트의 실행 값, 프로젝트를 고르기 전이면 None (`useContext(ProjectRunContext)`). 실행 값 자리
+/// (`ProjectRunProvider`) 밖에서 부르면 멈춘다.
+pub(crate) fn use_optional_project_run() -> Option<ProjectRun> {
     let shared = use_context::<Signal<Option<ProjectRun>>>();
     let value = shared.read().clone();
-    value.expect("프로젝트 실행 값이 없다 — ProjectRunProvider 안에서 고른 프로젝트가 있을 때 그린다")
+    value
+}
+
+/// 고른 프로젝트의 실행 값 (`useProjectRun`). 없으면 멈춘다 — 빈 값으로 내려가면 단추가 조용히 아무것도 안 하는 화면이 된다.
+pub fn use_project_run() -> ProjectRun {
+    use_optional_project_run().expect("프로젝트 실행 값이 없다 — ProjectRunProvider 안에서 고른 프로젝트가 있을 때 그린다")
 }
 
 /// 명령 한 번의 상태 (`useCommand`) — 마지막 산출 하나만 들고, 부른 뒤에는 언제나 그 프로젝트를 다시 읽는다.

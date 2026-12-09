@@ -1,12 +1,13 @@
-//! 문자열 그리기 시험 (네이티브) — `StatusTab.test.tsx`·`StatusRowActions.test.tsx` 의 그리기만 보는 단언. 누름이 있는 시험은
+//! 문자열 그리기 시험 (네이티브) — `StatusTab.test.tsx`·`StatusRowActions.test.tsx`·`ConfigTab.test.tsx` 의 그리기만 보는 단언. 누름이 있는 시험은
 //! `browser.rs` 다. 행 동작은 실행 값 컨텍스트가 있어야 그려지므로 모든 그림을 `WithRun` 안에서 그린다(컨텍스트가 빠지면
 //! Dioxus 가 그 부품의 panic 을 빈 그림으로 바꿔 부재 단언이 거짓으로 통과한다).
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{Entry, SlotParent, SlotRemote as SlotRemoteValue, StatusDocument};
-use pm_manager_ui::{ProjectRun, ProjectRunProvider, Runner, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab,
-                    TaskRowActions};
+use pm_manager_model::{Entry, SlotParent, SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective,
+                       VerifySource};
+use pm_manager_ui::{ConfigTab, ProjectRun, ProjectRunProvider, Runner, SlotLine, SlotRowActions, SlotTableAllocate,
+                    StatusTab, TaskRowActions};
 use serde_json::{json, Map, Value};
 
 const DEMO: &str = "/projects/demo";
@@ -105,7 +106,7 @@ fn slot_row(name: &str) -> pm_manager_model::SlotRow {
 fn slot_row_shows_its_lineage_and_remote_below() {
     let document = fixture();
     let mut row = document.slots[0].clone();
-    row.parent = Some(SlotParent { name: "main".to_string(), fork: "e4f2436f55d79f70147d19fd65187f88fd3650be".to_string(),
+    row.parent = Some(SlotParent { name: "main".to_string(), fork: Some("e4f2436f55d79f70147d19fd65187f88fd3650be".to_string()),
                                    r#ref: Some("origin/main".to_string()), ahead: Some(0), behind: Some(1) });
     let mut remote_document = document.clone();
     remote_document.slots[0].remote = Some(SlotRemoteValue { url: "git@example.invalid:app.git".to_string(), upstream: None });
@@ -266,4 +267,157 @@ fn task_tab_allocates_more_with_repo_only() {
     let html = status_tab(entry(fixture()), entry(fixture()));
     assert!(has_attribute(&element(&html, "task-alloc-demo").expect("task 대여 단추"), "disabled"), "{html}");
     assert!(element(&html, "alloc").is_none());
+}
+
+// ── ConfigTab.test.tsx (그리기만 보는 단언) ──────────────────────────────────
+
+fn config_tab(document: StatusDocument, remote: Option<Entry>) -> String {
+    dioxus_ssr::render_element(rsx! { WithRun { document, ConfigTab { remote } } })
+}
+
+/// `ConfigTab.test.tsx` 의 `verifyDocument` — 저장소 app 은 명령 실행, work/app_1 은 슬롯 값 none, work/app_2 는 저장소 값 물려받음.
+fn verify_document() -> StatusDocument {
+    let mut document = fixture();
+    for repo in document.repos.iter_mut().filter(|repo| repo.repo == "app") {
+        repo.verify = Some("command: make test".to_string());
+    }
+    for slot in document.slots.iter_mut() {
+        if slot.slot == "work/app_1" {
+            slot.verify = Some("none".to_string());
+            slot.verify_effective = VerifyEffective { value: Some("none".to_string()), source: Some(VerifySource::Slot) };
+        } else if slot.slot == "work/app_2" {
+            slot.verify_effective =
+                VerifyEffective { value: Some("command: make test".to_string()), source: Some(VerifySource::Repo) };
+        }
+    }
+    document
+}
+
+/// ConfigTab 1 — repo 행에 등록된 git 주소, 슬롯 행에 브랜치와 원격 대조가 선다.
+#[test]
+fn config_rows_show_repo_git_and_slot_branch_with_remote() {
+    let mut remote_document = fixture();
+    for slot in remote_document.slots.iter_mut().filter(|slot| slot.slot == "work/app_2") {
+        slot.remote = Some(SlotRemoteValue {
+            url: "/projects/remote/app.git".to_string(),
+            upstream: Some(SlotUpstream { name: "origin/app_2".to_string(),
+                                          head: Some("ea647d3cd6aadae80919108ac6315487c5b0c9b2".to_string()),
+                                          ahead: Some(0), behind: Some(0) }),
+        });
+    }
+    let html = config_tab(fixture(), entry(remote_document));
+    assert!(text(&element(&html, "repo-app").expect("repo-app")).contains("/projects/remote/app.git"), "{html}");
+    assert!(text(&element(&html, "repo-proj1").expect("repo-proj1")).contains("git 주소 없음"));
+    let slot = text(&element(&html, "config-slot-work/app_2").expect("config-slot-work/app_2"));
+    assert!(slot.contains("app_2 @ea647d3c"), "{slot}");
+    assert!(slot.contains("부모 기록 없음"), "{slot}");
+    assert!(slot.contains("추적 원격 브랜치 origin/app_2@ea647d3c · 같음"), "{slot}");
+    assert!(text(&element(&html, "config-slot-work/app_1").expect("config-slot-work/app_1")).contains("브랜치 없음"));
+}
+
+/// ConfigTab 3 — 등록 폼에 시험 명령 칸이 없다.
+#[test]
+fn repo_form_has_no_test_command_field() {
+    let html = config_tab(fixture(), None);
+    assert!(html.contains(r#"aria-label="repo --git""#), "{html}");
+    assert!(!html.contains(r#"aria-label="repo --test""#));
+}
+
+/// ConfigTab 12 — 보존 브랜치는 이름·쓰던 슬롯·보존 시각·사유·합쳐지지 않은 커밋 수를 보이고 단추가 없다.
+#[test]
+fn preserved_branches_show_name_slot_time_reason_and_count_without_buttons() {
+    let html = config_tab(fixture(), None);
+    let kept = element(&html, "preserved-app:app_6").expect("preserved-app:app_6");
+    let kept_text = text(&kept);
+    for part in ["app_6", "work/app_6", "2026-09-15T01:02:03+00:00", "합쳐지지 않은 커밋 있음", "합쳐지지 않은 커밋 2개"] {
+        assert!(kept_text.contains(part), "{part}: {kept_text}");
+    }
+    assert!(!kept.contains("<button"), "{kept}");
+    let loose = element(&html, "preserved-app:task/old").expect("preserved-app:task/old");
+    assert!(text(&loose).contains("work/app_7"));
+    assert!(text(&loose).contains("부모 기록 없음 · 판정 불가"));
+    assert!(!loose.contains("<button"), "{loose}");
+    assert!(element(&html, "preserved-empty").is_none());
+}
+
+/// ConfigTab 13 — 보존 브랜치가 없으면 (없음) 한 줄이다.
+#[test]
+fn no_preserved_branch_is_one_none_line() {
+    let mut document = fixture();
+    document.preserved_branches.clear();
+    let html = config_tab(document, None);
+    assert_eq!(text(&element(&html, "preserved-empty").expect("preserved-empty")), "(없음)");
+    assert!(element(&html, "preserved-app:app_6").is_none());
+}
+
+/// ConfigTab 18 — 프로젝트를 고르기 전에는 안내만 있다(실행 값 자리는 있고 값이 없다).
+#[test]
+fn before_a_project_is_picked_only_the_notice_shows() {
+    let html = dioxus_ssr::render_element(rsx! { ProjectRunProvider { run: None, ConfigTab { remote: None } } });
+    assert!(text(&element(&html, "ConfigTab").expect("ConfigTab")).contains("프로젝트를 고르면"), "{html}");
+    assert!(element(&html, "repo-add").is_none());
+}
+
+/// ConfigTab 19 — 저장소 검증 칸은 원문이고 없으면 경고 색 "정하지 않음" 이다.
+#[test]
+fn repo_verify_cell_is_raw_or_amber_unset() {
+    let html = config_tab(verify_document(), None);
+    assert!(text(&element(&html, "repo-verify-app").expect("repo-verify-app")).contains("command: make test"));
+    let unset = element(&html, "repo-verify-proj1").expect("repo-verify-proj1");
+    assert!(text(&unset).contains("정하지 않음"), "{unset}");
+    let badge = &unset[unset.find("<span").expect("표시 span")..];
+    let opening = &badge[..badge.find('>').expect("여는 태그")];
+    assert!(opening.contains("bg-amber-100") && opening.contains("text-amber-700"), "{opening}");
+}
+
+/// ConfigTab 20 — 슬롯 검증 칸은 적용 값과 출처를 보인다.
+#[test]
+fn slot_verify_cell_shows_value_and_source() {
+    let html = config_tab(verify_document(), None);
+    assert!(text(&element(&html, "slot-verify-work/app_1").expect("app_1")).contains("none (슬롯 값)"));
+    assert!(text(&element(&html, "slot-verify-work/app_2").expect("app_2"))
+        .contains("command: make test (저장소 값 물려받음)"));
+    assert!(text(&element(&html, "slot-verify-work/app_3").expect("app_3")).contains("정하지 않음"));
+}
+
+// ── 갈라진 커밋이 없는 readonly 슬롯 ─────────────────────────────────────────
+
+/// 시험 자료에 시험 홈의 readonly 슬롯 행(엔진 응답 그대로, `parent.fork` 가 null)을 더한 문서.
+fn with_readonly_slot_without_fork() -> StatusDocument {
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+    let row: Value = serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/readonly-slot-without-fork.json"))
+        .expect("readonly 행");
+    value["slots"].as_array_mut().expect("슬롯 목록").push(row);
+    serde_json::from_value(value).expect("fork 가 null 인 문서")
+}
+
+/// 갈라진 커밋이 없는 readonly 슬롯도 현황 탭 행(파란 점, 새로고침만)과 구성 탭 행(제거 단추 없음)으로 그려지고, 부모 줄은
+/// 커밋 없이 부모 이름과 관계다. 현황 탭 전체와 구성 탭 전체가 그 문서로 그려진다.
+#[test]
+fn readonly_slot_without_fork_draws_in_status_and_config_tabs() {
+    let document = with_readonly_slot_without_fork();
+    let row = document.slots.iter().find(|row| row.slot == "work/code_3").expect("work/code_3").clone();
+    let line = dioxus_ssr::render_element(rsx! {
+        WithRun { document: document.clone(), table { tbody { SlotLine { row, remote: None } } } }
+    });
+    assert!(element(&line, "slot-dot-work/code_3").expect("점").contains(r#"data-dot="blue""#), "{line}");
+    assert!(element(&line, "refresh-work/code_3").is_some(), "{line}");
+    assert!(element(&line, "release-work/code_3").is_none());
+    let lineage = text(&element(&line, "slot-remote-work/code_3").expect("슬롯 대조 칸"));
+    assert!(lineage.contains("부모 main · 같음"), "{lineage}");
+    assert!(!lineage.contains("부모 main@"), "{lineage}");
+
+    let light = entry(document.clone());
+    let status = dioxus_ssr::render_element(rsx! {
+        WithRun { document: document.clone(), StatusTab { light: light.clone(), heavy: light, remote: None } }
+    });
+    assert!(element(&status, "task-tab-shared").is_some(), "{status}");
+
+    let config = config_tab(document, None);
+    let slot = element(&config, "config-slot-work/code_3").expect("구성 탭 readonly 행");
+    assert!(text(&slot).contains("브랜치 없음 @1a857e55"), "{slot}");
+    assert!(text(&slot).contains("부모 main · 같음"), "{slot}");
+    assert!(element(&config, "verify-edit-work/code_3").is_some());
+    assert!(element(&config, "slot-remove-work/code_3").is_none());
 }

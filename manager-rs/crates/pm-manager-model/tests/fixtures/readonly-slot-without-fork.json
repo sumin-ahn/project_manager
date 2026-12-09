@@ -1,0 +1,28 @@
+{
+  "slot": "work/code_3",
+  "repo": "code",
+  "state": "leased",
+  "session": null,
+  "alive": false,
+  "role": "readonly",
+  "task": null,
+  "branch": null,
+  "head": "1a857e55d3e72fbb215de4e9664a387c8105cde8",
+  "parent": {
+    "name": "main",
+    "fork": null,
+    "ref": "origin/main",
+    "ahead": 0,
+    "behind": 0
+  },
+  "children": [],
+  "stashes": 0,
+  "dirty": false,
+  "folders": null,
+  "remote": null,
+  "verify": null,
+  "verify_effective": {
+    "value": null,
+    "source": null
+  }
+}

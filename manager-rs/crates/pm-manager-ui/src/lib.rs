@@ -1,9 +1,10 @@
-//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 읽기 부분.
+//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 구성 탭.
 //!
 //! 컴포넌트는 값만 받아 그린다(네이티브 문자열 그리기 시험이 돈다). 브라우저 API(뒤쪽 호출·시각·타이머·주소)는
 //! wasm 에서만 빌드되는 `app`·`api` 모듈과 `start()` 에만 있다.
 
 mod command_output;
+mod config_tab;
 mod confirm_dialog;
 mod header;
 mod icons;
@@ -22,6 +23,7 @@ mod api;
 mod app;
 
 pub use command_output::CommandOutput;
+pub use config_tab::ConfigTab;
 pub use confirm_dialog::ConfirmDialog;
 pub use header::Header;
 pub use project_list::ProjectList;

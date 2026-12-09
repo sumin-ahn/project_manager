@@ -106,13 +106,14 @@ fn row(patch: impl FnOnce(&mut SlotRow)) -> SlotRow {
         session: Some("main".to_string()), alive: true, role: "work".to_string(), task: Some("main".to_string()),
         branch: Some("task/x".to_string()), head: Some("0af3782a1111111111111111111111111111111".to_string()),
         parent: None, children: Vec::new(), stashes: 0, dirty: false, remote: None,
+        verify: None, verify_effective: VerifyEffective { value: None, source: None },
     };
     patch(&mut row);
     row
 }
 
 fn parent() -> SlotParent {
-    SlotParent { name: "main".to_string(), fork: "e4f2436f55d79f70147d19fd65187f88fd3650be".to_string(),
+    SlotParent { name: "main".to_string(), fork: Some("e4f2436f55d79f70147d19fd65187f88fd3650be".to_string()),
                  r#ref: Some("origin/main".to_string()), ahead: Some(3), behind: Some(0) }
 }
 
@@ -174,4 +175,71 @@ fn calls_keep_names_and_argument_order() {
     assert_eq!((status.name(), status.args()), ("status", json!(["/p", true, false, false])));
     assert_eq!((Call::ListProjects.name(), Call::ListProjects.args()), ("list_projects", json!([])));
     assert_eq!((Call::LatestTags.name(), Call::LatestTags.args()), ("latest_tags", json!([])));
+}
+
+// ── 늘 싣는 키 (값이 null 이어도 키는 있다) ──
+
+/// 시험 자료에 부모 기록·원격 대조가 든 슬롯 하나를 더한 문서 — 값은 모두 null 이 될 수 있는 칸이다.
+fn document_with_parent_and_remote() -> serde_json::Value {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+    value["slots"][0]["parent"] = json!({"name": "main", "fork": "0af3782a", "ref": null, "ahead": null, "behind": null});
+    value["slots"][0]["remote"] =
+        json!({"url": "/r.git", "upstream": {"name": "origin/x", "head": null, "ahead": null, "behind": null}});
+    value
+}
+
+/// 현황 문서의 칸 가운데 엔진이 null 로라도 늘 싣는 것은 키가 빠지면 읽기가 실패한다(None 으로 채우지 않는다).
+/// null 은 None 으로 읽는다. 뒤쪽 오류의 stderr·rc, 최신 태그의 upstream 도 같다. upstream 별 결과만 tag·error 가 갈린다.
+#[test]
+fn documents_fail_when_an_always_sent_key_is_missing() {
+    let read = serde_json::from_value::<StatusDocument>(document_with_parent_and_remote()).expect("null 칸");
+    assert_eq!(read.slots[0].parent.as_ref().map(|parent| (parent.r#ref.clone(), parent.ahead)), Some((None, None)));
+    let keys = [("/slots/0", "session"), ("/slots/0", "task"), ("/slots/0", "branch"), ("/slots/0", "head"),
+                ("/slots/0", "parent"), ("/slots/0", "remote"), ("/slots/0/parent", "fork"), ("/slots/0/parent", "ref"), ("/slots/0/parent", "ahead"),
+                ("/slots/0/parent", "behind"), ("/slots/0/remote", "upstream"), ("/slots/0/remote/upstream", "head"),
+                ("/slots/0/remote/upstream", "ahead"), ("/slots/0/remote/upstream", "behind"), ("/tasks/0", "prefix"),
+                ("/tasks/0", "started"), ("", "board"), ("/board", "regression"), ("/board", "live_test")];
+    for (pointer, key) in keys {
+        let mut value = document_with_parent_and_remote();
+        value.pointer_mut(pointer).and_then(|row| row.as_object_mut()).expect(pointer).remove(key)
+            .unwrap_or_else(|| panic!("시험 문서에 {pointer}/{key} 키가 있다"));
+        let error = serde_json::from_value::<StatusDocument>(value).expect_err(key);
+        assert!(error.to_string().contains(&format!("missing field `{key}`")), "{pointer}/{key}: {error}");
+    }
+
+    let error = json!({"kind": "timeout", "message": "m", "stderr": "", "rc": null});
+    assert_eq!(serde_json::from_value::<BridgeError>(error.clone()).expect("rc null").rc, None);
+    for key in ["stderr", "rc"] {
+        let mut missing = error.clone();
+        missing.as_object_mut().expect("객체").remove(key);
+        let failure = serde_json::from_value::<BridgeError>(missing).expect_err(key);
+        assert!(failure.to_string().contains(&format!("missing field `{key}`")), "{key}: {failure}");
+    }
+
+    let tags = |project: serde_json::Value| json!({"projects": {"/p": project},
+                                                  "upstreams": {"/u": {"tag": "v1"}, "/w": {"error": error}}});
+    let read = serde_json::from_value::<TagsResponse>(tags(json!({"upstream": null}))).expect("upstream null");
+    assert_eq!((read.projects["/p"].upstream.clone(), read.upstreams["/u"].error.clone(), read.upstreams["/w"].tag.clone()),
+               (None, None, None));
+    let failure = serde_json::from_value::<TagsResponse>(tags(json!({}))).expect_err("upstream 키 없음");
+    assert!(failure.to_string().contains("missing field `upstream`"), "{failure}");
+}
+
+/// 시험 홈의 readonly 슬롯 행(엔진 응답 그대로) — 옛 기준 기록이라 갈라진 커밋이 없어 `parent.fork` 가 null 이다.
+const READONLY_SLOT_WITHOUT_FORK: &str = include_str!("fixtures/readonly-slot-without-fork.json");
+
+/// 갈라진 커밋이 null 인 readonly 슬롯이 든 문서도 읽히고, 부모 줄은 커밋 없이 부모 이름과 관계를 말한다.
+#[test]
+fn readonly_slot_without_fork_reads_and_names_the_parent_only() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+    let row: serde_json::Value = serde_json::from_str(READONLY_SLOT_WITHOUT_FORK).expect("readonly 행");
+    assert_eq!(row["parent"]["fork"], serde_json::Value::Null);
+    value["slots"].as_array_mut().expect("슬롯 목록").push(row);
+    let document: StatusDocument = serde_json::from_value(value).expect("fork 가 null 인 문서");
+    let slot = slot_of(&document, "work/code_3");
+    assert_eq!(slot.parent.as_ref().map(|parent| parent.fork.clone()), Some(None));
+    assert_eq!(row_dot(slot).label, "readonly");
+    assert_eq!(lineage_lines(slot), vec!["부모 main · 같음"]);
 }
