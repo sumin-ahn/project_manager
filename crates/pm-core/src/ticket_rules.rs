@@ -1,7 +1,10 @@
-//! 티켓 상태 디렉터리·ID 문법·머리말 문법·귀속 토큰 (Python `domain/ticket_rules.py` 일부).
+//! 티켓 상태 디렉터리·ID 문법·머리말 문법·귀속 토큰·touches·prefix·tier 신호 (Python `domain/ticket_rules.py`).
+//!
+//! Python `re` 의 `$` 는 문자열 끝과 끝의 개행 하나 앞에서 맞는다. `$` 로 끝나는 정규식은 그 규칙을 따로 옮겼다.
 
+use crate::exit::EngineError;
 use crate::markdown_text::{normalized_newlines, without_bom};
-use pm_pycompat::pyfmt::py_str;
+use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::{safe_load, LoadError, Value};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -10,6 +13,33 @@ pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "disca
 pub const TERMINAL_STATUS_DIRS: [&str; 2] = ["done", "discarded"];
 /// 기본 `list` 뷰가 보는 상태 (Python `cluster_binding._LIST_ACTIVE_STATUSES` = ACTIVE_STATUS_DIRS).
 pub const ACTIVE_STATUS_DIRS: [&str; 3] = ["open", "claimed", "blocked"];
+
+/// 처분 종류(frontmatter `disposition`).
+pub const DISPOSITION_MERGED: &str = "merged";
+pub const DISPOSITION_DROPPED: &str = "dropped";
+pub const DISPOSITION_KINDS: [&str; 2] = [DISPOSITION_MERGED, DISPOSITION_DROPPED];
+
+/// 아이디어 상태 폴더.
+pub const IDEA_STATUS_DIRS: [&str; 3] = ["open", "promoted", "killed"];
+
+/// ID 스캔이 도는 폴더 — 상태 폴더와 draft 격리 폴더(`_ID_SCAN_STATUSES`).
+pub const ID_SCAN_STATUSES: [&str; 6] = ["open", "claimed", "blocked", "done", "discarded", ".drafts"];
+
+/// 티켓 등급(`TICKET_TIERS`). Python 은 frozenset 이라 순서가 없다.
+pub const TICKET_TIERS: [&str; 3] = ["pm-direct", "normal", "hard"];
+
+/// tier 판정에서 엔진 패키지 이름(`_ENGINE_PACKAGE`).
+pub const ENGINE_PACKAGE: &str = "pm_engine";
+
+/// 명시 `--prefix` 의 예약어(`_PREFIX_RESERVED`, 대소문자 무관).
+const PREFIX_RESERVED: [&str; 1] = ["none"];
+
+/// slug 최대 길이(글자 수).
+const SLUG_MAX_CHARS: usize = 40;
+const SLUG_FALLBACK: &str = "ticket";
+
+/// tier 판정의 도구 모듈 위치.
+const TIER_TOOL_PREFIX: &str = ".project_manager/tools/";
 
 /// 머리말 문법 실패 — 파이썬 예외 이름과 문구.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +208,307 @@ pub fn tag_values(fm: &Value) -> Result<Vec<String>, PyTypeError> {
         Value::Str(s) => Ok(s.chars().map(|c| c.to_string()).collect()),
         Value::Map(entries) => Ok(entries.iter().map(|(k, _)| py_str(k)).collect()),
         other => Err(PyTypeError(format!("'{}' object is not iterable", other.type_name()))),
+    }
+}
+
+/// Python `pattern.match(text)` 에서 `$` 로 끝나는 정규식 — 끝의 개행 하나 앞에서도 맞는다.
+fn py_dollar_match<'t>(re: &Regex, text: &'t str) -> Option<regex::Captures<'t>> {
+    re.captures(text).or_else(|| text.strip_suffix('\n').and_then(|t| re.captures(t)))
+}
+
+fn full_ticket_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\AT-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+)\z").unwrap())
+}
+
+/// `_is_valid_ticket_id` — 발행 규칙 ID 문법에 완전 일치(`\A…\Z`, 끝 개행 불허).
+pub fn is_valid_ticket_id(tid: &str) -> bool {
+    full_ticket_id_re().is_match(tid)
+}
+
+/// `_fold_lookup` — 소문자 fold 로 같은 항목. 후보는 (소문자, 원문) 순으로 정렬해 첫 항목을 고른다.
+pub fn fold_lookup<'a>(prefix: &str, pool: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let fold = prefix.to_lowercase();
+    let mut candidates: Vec<(String, &'a str)> = pool.into_iter().map(|p| (p.to_lowercase(), p)).collect();
+    candidates.sort();
+    candidates.into_iter().find(|(lowered, _)| *lowered == fold).map(|(_, original)| original)
+}
+
+/// `_normalized_touches` — 목록이면 공백을 걷은 비지 않은 경로, 없음이면 빈 목록, 형식 불명이면 None.
+pub fn normalized_touches(raw: &Value) -> Option<Vec<String>> {
+    match raw {
+        Value::Null => Some(Vec::new()),
+        Value::Seq(items) => {
+            let mut normalized = Vec::new();
+            for item in items {
+                let Value::Str(text) = item else { return None };
+                let text = py_strip(text);
+                if !text.is_empty() {
+                    normalized.push(text.to_string());
+                }
+            }
+            Some(normalized)
+        }
+        _ => None,
+    }
+}
+
+/// `_touch_notation` — 공백과 끝 `/` 를 뗀 접두 비교 표기(빈 항목은 None).
+pub fn touch_notation(item: &str) -> Option<String> {
+    let value = py_strip(item).trim_end_matches('/');
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// `_touch_paths_overlap` — 폴더 접두를 양방향으로 본다.
+pub fn touch_paths_overlap(left: &str, right: &str) -> bool {
+    left == right || left.starts_with(&format!("{right}/")) || right.starts_with(&format!("{left}/"))
+}
+
+fn legacy_ticket_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^T-(\d+)$").unwrap())
+}
+
+/// 파이썬 `\d` 한 글자의 10진 값. 유니코드 10진 숫자는 0 부터 9 까지 이어진 열로 놓인다(Unicode 안정성 정책).
+fn py_decimal_value(c: char) -> Option<u32> {
+    if let Some(value) = c.to_digit(10) {
+        return Some(value);
+    }
+    if !is_py_digit(c) {
+        return None;
+    }
+    let mut run = 0u32;
+    let mut code = c as u32;
+    while let Some(previous) = code.checked_sub(1).and_then(char::from_u32) {
+        if !is_py_digit(previous) {
+            break;
+        }
+        run += 1;
+        code -= 1;
+    }
+    Some(run % 10)
+}
+
+/// 파이썬 `int(text)` 로 `\d` 열(앞뒤 공백 허용)을 읽는다. u64 를 넘으면 `OverflowError` 엔진 오류(Rust 판만).
+fn decimal_number(tid: &str, text: &str) -> Result<u64, EngineError> {
+    let mut number: u64 = 0;
+    for c in py_strip(text).chars() {
+        let digit = py_decimal_value(c).expect("정규식이 고른 숫자 마디");
+        number = number
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(u64::from(digit)))
+            .ok_or_else(|| EngineError::new("OverflowError", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))?;
+    }
+    Ok(number)
+}
+
+/// `_ticket_id_number` — `T-NNNN` → NNNN, `T-<p>-NNN` → NNN, 그 밖은 None.
+pub fn ticket_id_number(tid: &str) -> Result<Option<u64>, EngineError> {
+    if py_dollar_match(prefix_re(), tid).is_some() {
+        let last = tid.rsplit_once('-').expect("prefixed ID 는 `-` 를 품는다").1;
+        return decimal_number(tid, last).map(Some);
+    }
+    match py_dollar_match(legacy_ticket_id_re(), tid) {
+        Some(caps) => decimal_number(tid, &caps[1]).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn prefix_format_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_]*$").unwrap())
+}
+
+/// `_validate_prefix` — 위반 사유, 정상이면 None.
+pub fn validate_prefix(prefix: &str) -> Option<String> {
+    if PREFIX_RESERVED.contains(&prefix.to_lowercase().as_str()) {
+        return Some(format!(
+            "prefix {} 은 예약어 — 무prefix(T-NNNN) 네임스페이스의 1급 인자다(rename/merge·`none` 은 case-insensitive). 실 prefix 로 쓸 수 없다.",
+            py_repr_str(prefix)
+        ));
+    }
+    if py_dollar_match(prefix_format_re(), prefix).is_none() {
+        return Some(format!(
+            "prefix {} 형식 위반 — 작업 카테고리는 `[A-Za-z0-9][A-Za-z0-9_]*`(첫 글자 영숫자·이후 영숫자/`_`·대소문자 허용·). 하이픈·특수문자·공백·빈 문자열은 금지(하이픈은 `T-{{prefix}}-NNN` ID 구분자와 충돌).",
+            py_repr_str(prefix)
+        ));
+    }
+    None
+}
+
+/// `_fold_key` — 문자열은 소문자, None 은 None.
+pub fn fold_key(prefix: Option<&str>) -> Option<String> {
+    prefix.map(str::to_lowercase)
+}
+
+/// `_OwnershipVerdict` — 소유 대조 판정과 그 이유.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnershipVerdict {
+    pub ok: bool,
+    pub owner: Option<String>,
+    pub session: Option<String>,
+    pub unresolved: bool,
+}
+
+/// `_owner_session_fix` — 소유 토큰을 `--task` 로 싣는 해결 문장.
+pub fn owner_session_fix(claimed_by: &str) -> String {
+    let owner_token = claimed_by.rsplit('/').next().unwrap_or("");
+    format!(
+        "소유 task 에서 `--task {owner_token}` 로 재실행하라(소유 표기가 옛 슬롯 이름이면 소유자가 먼저 `board.py migrate-identity --task <task>` 로 옮긴다)"
+    )
+}
+
+/// `_ownership_rejection` — 소유 불일치 거부 문구(세 줄).
+pub fn ownership_rejection(action: &str, tid: &str, verdict: &OwnershipVerdict) -> String {
+    let owner = verdict.owner.as_deref().unwrap_or("");
+    let fix = owner_session_fix(owner);
+    let head = if verdict.unresolved {
+        format!("[중단] {action} {tid}: 세션 미해소 — 이 티켓은 `{owner}` 소유다")
+    } else {
+        // f-string 의 None 은 `None` 으로 찍힌다.
+        let session = verdict.session.as_deref().unwrap_or("None");
+        format!("[중단] {action} {tid}: 이 티켓은 `{owner}` 소유다(현재 세션 `{session}`)")
+    };
+    let mut lines = vec![format!("{head}.")];
+    if verdict.unresolved {
+        lines.push(format!("  → {fix}."));
+    } else {
+        lines.push(format!("  → 이동: {fix} — `board.py unclaim {tid}` 후 이 세션에서 `board.py claim {tid} --task <task>`."));
+    }
+    lines.push(format!(
+        "  → 소유 세션이 없으면: `board.py unclaim {tid} --takeover --reason <사유> --task <task>` (소유만 해제·사유는 티켓 본문과 board-git 에 남는다)."
+    ));
+    lines.join("\n")
+}
+
+fn slug_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[^a-z0-9가-힣-]+").unwrap())
+}
+
+/// `_slugify` — 소문자로 바꾸고 허용 밖 글자 묶음을 `-` 로, 40 글자에서 자른다.
+pub fn slugify(text: &str) -> String {
+    let replaced = slug_re().replace_all(&text.to_lowercase(), "-").into_owned();
+    let trimmed = replaced.trim_matches('-');
+    let cut: String = trimmed.chars().take(SLUG_MAX_CHARS).collect();
+    let cut = cut.trim_end_matches('-');
+    if cut.is_empty() { SLUG_FALLBACK.to_string() } else { cut.to_string() }
+}
+
+/// `_table_cell` — 공백 묶음을 공백 하나로, `|` 를 `\|` 로, 빈 값은 `—`.
+pub fn table_cell(value: &Value) -> String {
+    let text = if value.truthy() { py_str(value) } else { String::new() };
+    let joined = text.split(py_isspace).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    if joined.is_empty() { "—".to_string() } else { joined.replace('|', "\\|") }
+}
+
+/// `TierSignals` — touches 에서 기계로 정해지는 tier 보조 신호.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TierSignals {
+    pub tool_modules: Vec<String>,
+    pub shared_code: Vec<String>,
+    pub docs_only: bool,
+    pub unresolved_directories: Vec<String>,
+}
+
+impl TierSignals {
+    /// 두 모듈 이상이거나 파일 수를 정하지 못한 선언이 있다(상향 기본값).
+    pub fn h1(&self) -> bool {
+        self.tool_modules.len() >= 2 || !self.unresolved_directories.is_empty()
+    }
+}
+
+/// `TouchFileExpansion` — 폴더 touches 를 파일로 편 결과와 정하지 못한 선언.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TouchFileExpansion {
+    pub paths: Vec<String>,
+    pub unresolved_directories: Vec<String>,
+}
+
+/// `_canonical_tier_touch` — 저장소 기준 POSIX 표기.
+pub fn canonical_tier_touch(value: &str) -> String {
+    let mut value = py_strip(value).replace('\\', "/");
+    while let Some(rest) = value.strip_prefix("./") {
+        value = rest.to_string();
+    }
+    value.trim_end_matches('/').to_string()
+}
+
+/// `PurePosixPath(path).parts` — 빈 마디와 `.` 마디를 버리고, 맨 앞 `/` 는 `/`(정확히 둘이면 `//`) 마디다.
+fn posix_parts(path: &str) -> Vec<&str> {
+    let leading = path.len() - path.trim_start_matches('/').len();
+    let mut parts = Vec::new();
+    match leading {
+        0 => {}
+        2 => parts.push("//"),
+        _ => parts.push("/"),
+    }
+    parts.extend(path.split('/').filter(|part| !part.is_empty() && *part != "."));
+    parts
+}
+
+/// `PurePath.suffix` (Python 3.12) — 마지막 마디의 마지막 `.` 부터. 맨 앞 점과 끝 점은 확장자가 아니다.
+fn posix_suffix(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(index) if index > 0 && index < name.len() - 1 => &name[index..],
+        _ => "",
+    }
+}
+
+/// `_is_tool_test_file` — tools 안의 시험 파일.
+pub fn is_tool_test_file(path: &str) -> bool {
+    let parts = posix_parts(path);
+    let name = parts.last().copied().unwrap_or("");
+    parts.contains(&"tests") || name.starts_with("test_") || name.ends_with("_test.py")
+}
+
+/// `_tier_tool_module_touches` — 도구 모듈 touches(시험 파일 제외), 정렬.
+pub fn tier_tool_module_touches(touches: &[String]) -> Vec<String> {
+    let mut modules: Vec<String> = touches
+        .iter()
+        .map(|raw| canonical_tier_touch(raw))
+        .filter(|path| {
+            path.starts_with(TIER_TOOL_PREFIX)
+                && path.ends_with(".py")
+                && !is_tool_test_file(&path[TIER_TOOL_PREFIX.len()..])
+        })
+        .collect();
+    modules.sort();
+    modules.dedup();
+    modules
+}
+
+/// `_is_tier_document` — tier 판정에서 문서로 보는 경로.
+///
+/// 정리한 경로가 `.` 처럼 마디가 없으면 Python 은 `IndexError` 로 끝난다. 이 함수도 같은 자리에서 패닉한다.
+pub fn is_tier_document(path: &str) -> bool {
+    let path = canonical_tier_touch(path);
+    if path.is_empty() {
+        return false;
+    }
+    let parts = posix_parts(&path);
+    let last = *parts.last().expect("IndexError: tuple index out of range");
+    let name = last.to_uppercase();
+    if ["README", "README.MD", "CHANGELOG", "CHANGELOG.MD"].contains(&name.as_str()) {
+        return true;
+    }
+    if path == ".project_manager/wiki" || path.starts_with(".project_manager/wiki/") {
+        return true;
+    }
+    if parts.contains(&"skills") && last == "SKILL.md" {
+        return true;
+    }
+    if name == "AGENTS.MD" {
+        return true;
+    }
+    parts.contains(&"agents") && [".md", ".toml"].contains(&posix_suffix(last).to_lowercase().as_str())
+}
+
+/// Python `dict.get(key)` — 매핑이 아닌 값은 Python 이 `AttributeError` 로 끝나는 자리라 패닉한다.
+pub(crate) fn py_dict_get<'v>(mapping: &'v Value, key: &str) -> Option<&'v Value> {
+    match mapping {
+        Value::Map(_) => mapping.get(key),
+        other => panic!("AttributeError: '{}' object has no attribute 'get'", other.type_name()),
     }
 }
 

@@ -20,9 +20,12 @@ use pm_infra::env::Env;
 use pm_infra::fnmatch::glob_names;
 use pm_infra::git::GitRunner;
 use pm_infra::out::Out;
-use pm_infra::paths::{board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir};
+use pm_infra::paths::{
+    board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir, PathError, PmHomeResolutionError,
+    TargetRepoResolutionError,
+};
 use pm_infra::stores::{areas_rows, load_rounds, session_name, user_name, RoundsLoadError};
-use pm_infra::ticket_store::{find_ticket, load_ticket_soft};
+use pm_infra::ticket_store::{find_ticket, load_ticket_soft, FindTicketError};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyyaml::Value;
 use std::path::PathBuf;
@@ -32,12 +35,23 @@ fn type_error(error: PyTypeError) -> PmError {
     EngineError::new("TypeError", error.0).into()
 }
 
-/// `_read_home` — 읽기 명령의 Home 과 첫 줄 대상 저장소 안내. 소유 PM 홈을 못 정하면 그 문구(Err).
-fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, String> {
-    let (root, data_home) = resolve_read_board(base).map_err(|e| e.0)?;
+/// 소유 PM 홈을 정하지 못한 읽기 명령 (`board_cmd.main` 이 `PmHomeResolutionError` 만 잡아 `[중단]` 줄과 rc 1).
+fn read_failure(error: PathError) -> PmError {
+    match error {
+        PathError::PmHome(PmHomeResolutionError(text)) => {
+            PmError::Reject(format!("[중단] 소유 PM 홈을 확정할 수 없습니다: {text}"))
+        }
+        PathError::TargetRepo(TargetRepoResolutionError(text)) => EngineError::new("TargetRepoResolutionError", text).into(),
+        PathError::Engine(error) => error.into(),
+    }
+}
+
+/// `_read_home` — 읽기 명령의 Home 과 첫 줄 대상 저장소 안내.
+fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, PmError> {
+    let (root, data_home) = resolve_read_board(base).map_err(read_failure)?;
     let role = if data_home.is_some() {
         "worktree"
-    } else if has_area_registry(&base.root) {
+    } else if has_area_registry(&base.root)? {
         "PM 홈"
     } else {
         "역할 미상"
@@ -50,20 +64,20 @@ fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, String> {
     out.line(&text);
     out.flush();
     if let Some(pm_home) = data_home {
-        return Ok(home_at(&base.root, Some(&pm_home), Some(&root)));
+        return Ok(home_at(&base.root, Some(&pm_home), Some(&root))?);
     }
-    if root == board_root_at(&base.root) {
+    if root == board_root_at(&base.root)? {
         return Ok(base.clone());
     }
-    Ok(home_at(&base.root, Some(&base.root), Some(&root)))
+    Ok(home_at(&base.root, Some(&base.root), Some(&root))?)
 }
 
 /// `sorted(Path.glob("T-*.md"))`.
-fn ticket_paths(home: &Home, status: &str) -> Vec<PathBuf> {
+fn ticket_paths(home: &Home, status: &str) -> Result<Vec<PathBuf>, PmError> {
     let dir = tickets_dir(home).join(status);
-    let mut names = glob_names(&dir, "T-*.md");
+    let mut names = glob_names(&dir, "T-*.md")?;
     names.sort();
-    names.into_iter().map(|n| dir.join(n)).collect()
+    Ok(names.into_iter().map(|n| dir.join(n)).collect())
 }
 
 /// `_distinct_ticket_users` — 디렉터리 읽기 순서(정렬 없음)로 훑는다(경고 순서도 같다).
@@ -71,7 +85,7 @@ fn distinct_ticket_users(home: &Home, out: &Out) -> Result<usize, PmError> {
     let mut users: Vec<String> = Vec::new();
     for status in STATUS_DIRS {
         let dir = tickets_dir(home).join(status);
-        for name in glob_names(&dir, "T-*.md") {
+        for name in glob_names(&dir, "T-*.md")? {
             let Some((fm, _)) = load_ticket_soft(home, &dir.join(name), out) else { continue };
             users.extend(ticket_users(&fm).map_err(type_error)?);
         }
@@ -83,10 +97,7 @@ fn distinct_ticket_users(home: &Home, out: &Out) -> Result<usize, PmError> {
 
 /// `cmd_list`.
 pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
-    let home = &match read_home(&ctx.home, "list", ctx.out) {
-        Ok(home) => home,
-        Err(text) => return Ok(reject_owner(ctx.out, &text)),
-    };
+    let home = &read_home(&ctx.home, "list", ctx.out)?;
     let (out, env, git) = (ctx.out, ctx.env, ctx.git);
     let explicit_mine = args.mine;
     let task_lens = args.task.as_deref();
@@ -155,7 +166,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         if !allowed.contains(&status) {
             continue;
         }
-        for path in ticket_paths(home, status) {
+        for path in ticket_paths(home, status)? {
             let Some((fm, _)) = load_ticket_soft(home, &path, out) else { continue };
             if let Some(tag) = args.tag.as_deref().filter(|t| !t.is_empty()) {
                 if !tag_values(&fm).map_err(type_error)?.iter().any(|t| t == tag) {
@@ -228,17 +239,15 @@ fn print_board_freshness(home: &Home, env: &Env, git: &dyn GitRunner, out: &Out)
 
 /// `cmd_show`. 티켓이 없으면 `ticket not found: <ID>` 와 인자 오류(2).
 pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
-    let home = &match read_home(&ctx.home, "show", ctx.out) {
-        Ok(home) => home,
-        Err(text) => return Ok(reject_owner(ctx.out, &text)),
-    };
+    let home = &read_home(&ctx.home, "show", ctx.out)?;
     let (out, env, git, id) = (ctx.out, ctx.env, ctx.git, args.id.as_str());
     let (status, path) = match find_ticket(home, id, out) {
         Ok(found) => found,
-        Err(msg) => {
+        Err(FindTicketError::NotFound(msg)) => {
             out.err_line(&msg);
             return Ok(Exit::UsageError);
         }
+        Err(FindTicketError::Engine(error)) => return Err(error.into()),
     };
     if board_git::enabled(home, env)? && board_git::upstream(git, home).is_some() {
         let verified = print_board_freshness(home, env, git, out)?;
@@ -297,10 +306,4 @@ fn print_ticket_remote_mismatch(
         "⚠ {ticket_id} 로컬 사본 stale — 로컬 status={local_status} · 원격-추적 status={remote_status}({gap}). `board.py list` 로 board-git freshness 를 확인하거나 board pull 후 재조회하라."
     ));
     Ok(())
-}
-
-/// 소유 PM 홈을 정하지 못한 읽기 명령 (`board_cmd.main` 의 `[중단]` 줄과 rc 1).
-fn reject_owner(out: &Out, text: &str) -> Exit {
-    out.err_line(&format!("[중단] 소유 PM 홈을 확정할 수 없습니다: {text}"));
-    Exit::Rejected
 }

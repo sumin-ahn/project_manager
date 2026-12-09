@@ -41,7 +41,7 @@ pub fn local_config(home: &Home) -> Result<Vec<(String, String)>, EngineError> {
 
 /// `areas_store._parse_areas(home)` 의 행 목록.
 pub fn areas_rows(home: &Home) -> Result<Vec<AreaRow>, EngineError> {
-    let af = areas_file(home);
+    let af = areas_file(home)?;
     if !af.exists() {
         return Ok(Vec::new());
     }
@@ -90,7 +90,7 @@ pub fn user_name(home: &Home, env: &Env, runner: &dyn GitRunner) -> Result<Optio
     if which("git", env)?.is_none() {
         return Ok(None);
     }
-    match runner.run(&home.root, &["config", "user.email"], Duration::from_secs(5)) {
+    match runner.run(&home.root, &["config", "user.email"], &[], Some(Duration::from_secs(5))) {
         Ok(o) if o.code == 0 => Ok(Some(py_strip(&o.stdout).to_string()).filter(|s| !s.is_empty())),
         _ => Ok(None),
     }

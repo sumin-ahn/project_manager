@@ -22,6 +22,11 @@ impl Env {
         self.pairs.iter().find(|(key, _)| same_name(key, name)).map(|(_, value)| value.as_os_str())
     }
 
+    /// 표 전체(이름, 값) — 하위 프로세스 환경을 이 표로 세울 때 쓴다.
+    pub fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.pairs.iter().map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+    }
+
     /// UTF-8 값. UTF-8 이 아닌 값은 엔진 오류다(없는 값으로 삼키지 않는다).
     pub fn get(&self, name: &str) -> Result<Option<&str>, EngineError> {
         match self.get_os(name) {

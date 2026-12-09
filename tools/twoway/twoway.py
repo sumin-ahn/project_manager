@@ -7,7 +7,8 @@
    덧씌운 합성 홈 S, `--real-home` 을 주면 그 PM 홈의 `.project_manager` 사본.
 3. 홈마다 `cases/stage2.json` 의 사례를 두 판으로 실행해 종료 코드·표준 출력·표준 오류를 비교하고,
    보드 폴더의 머리말 왕복 결과 트리를 비교한다. 사례 묶음: 목록·조회, 인자, 홈(현재 폴더를 바꿔 Rust 판의
-   홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만 PowerShell 5.1 받아 가기(생성 홈 A·B·S).
+   홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만 PowerShell 5.1 받아 가기(생성 홈 A·B·S), 소유 홈(생성 홈의
+   연결 작업 폴더와 공용 저장소 작업 폴더에서 소유 PM 홈 해석을 본다)과 소유 홈 거절 자리 3개.
 4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
@@ -612,6 +613,64 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     if generated and os.name == "nt":
         run_powershell_cases(name, home, work, environment, comparison)
     compare_frontmatter_roundtrip(name, home, work, environment, comparison)
+    if generated:
+        run_owning_home_cases(name, home, work, environment, comparison)
+
+
+def engine_copy(place: Path) -> None:
+    """그 자리에 엔진 사본을 둔다(추적하지 않는 파일). Python 판을 그 자리 기준으로 부르기 위해서다."""
+    shutil.copytree(REPO_ROOT / ".project_manager" / "tools", place / ".project_manager" / "tools",
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+
+
+def run_owning_home_cases(name: str, home: Path, work: Path, environment: dict[str, str],
+                          comparison: Comparison) -> None:
+    """소유 PM 홈 해석. Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `--home <자리>`."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))["owning_home"]
+    base = work / f"{name}-owning"
+    base.mkdir()
+    linked = base / "linked"
+    run_checked(["git", "-C", str(home), "worktree", "add", "-q", "--detach", str(linked)], work, environment)
+    slot = base / "slot"
+    bare = home / ".repos" / f"{CODE_REPO_NAME}.git"
+    run_checked(["git", "-C", str(bare), "worktree", "add", "-q", "--detach", str(slot), "main"], work, environment)
+    engine_copy(slot)
+    first = ticket_ids(home)[0][1]
+    count = 0
+    for label, place in (("홈 git 의 연결 작업 폴더", linked), ("공용 저장소 작업 폴더", slot)):
+        for argv in [*spec["argv"], ["show", first]]:
+            compare_case(name, f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
+                         [*rust_board(place), *argv], place, environment, comparison)
+            count += 1
+    print(f"  홈 {name}: 소유 홈 사례 {count}")
+
+
+def run_owning_home_reject_cases(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """소유 PM 홈을 정하지 못하는 자리 셋. 두 판 모두 `[중단]` 과 종료 코드 1 이어야 한다."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))["owning_home"]
+    base = work / "owning-reject"
+    base.mkdir()
+    outside = base / "outside"
+    run_checked(["git", "-C", str(make_code_repository(base, "outside", environment)), "worktree", "add", "-q",
+                 "--detach", str(outside), "main"], work, environment)
+    broken = base / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("not a pointer\n", encoding="utf-8")
+    homeless = base / "homeless"
+    homeless_bare = homeless / ".repos" / f"{CODE_REPO_NAME}.git"
+    homeless_bare.parent.mkdir(parents=True)
+    run_checked(["git", "clone", "-q", "--bare", str(make_code_repository(base, "homeless", environment)),
+                 str(homeless_bare)], work, environment)
+    homeless_slot = homeless / "work" / "code_1"
+    run_checked(["git", "-C", str(homeless_bare), "worktree", "add", "-q", "--detach", str(homeless_slot), "main"],
+                work, environment)
+    places = (("공용 저장소가 .repos 밖", outside), ("깨진 .git 포인터", broken), (".project_manager 없는 홈", homeless_slot))
+    for label, place in places:
+        engine_copy(place)
+        for argv in spec["argv"]:
+            compare_case("거절", f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
+                         [*rust_board(place), *argv], place, environment, comparison)
+    print(f"  소유 홈 거절 사례 {len(places) * len(spec['argv'])}")
 
 
 def remove_tree(path: Path) -> None:
@@ -659,6 +718,7 @@ def main(argv: list[str]) -> int:
     compare_home("B", home_b, work, environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)
     compare_home("S", home_b, work, environment, comparison)
+    run_owning_home_reject_cases(work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False)

@@ -1,8 +1,8 @@
 //! 홈 뿌리 찾기 — `--home <경로>`, 없으면 현재 폴더에서 위로 `.project_manager/install.json` 이 파일인 첫 폴더.
 
+use crate::fs::{is_dir, is_file};
 use crate::paths::{display, resolve_lenient};
 use pm_core::exit::{EngineError, PmError};
-use std::io;
 use std::path::{Path, PathBuf};
 
 const PM_DIR: &str = ".project_manager";
@@ -17,8 +17,8 @@ pub fn locate_root(cwd: &Path, home_arg: Option<&Path>) -> Result<PathBuf, PmErr
 }
 
 fn given_root(cwd: &Path, given: &Path) -> Result<PathBuf, PmError> {
-    let root = resolve_lenient(&cwd.join(given));
-    if is_kind(&root.join(PM_DIR), |metadata| metadata.is_dir())? {
+    let root = resolve_lenient(&cwd.join(given))?;
+    if is_dir(&root.join(PM_DIR)).map_err(EngineError::from)? {
         return Ok(root);
     }
     Err(PmError::Reject(format!(
@@ -29,25 +29,14 @@ fn given_root(cwd: &Path, given: &Path) -> Result<PathBuf, PmError> {
 
 fn search_upward(cwd: &Path) -> Result<PathBuf, PmError> {
     for folder in cwd.ancestors() {
-        if is_kind(&folder.join(PM_DIR).join(HOME_MARKER), |metadata| metadata.is_file())? {
-            return Ok(resolve_lenient(folder));
+        if is_file(&folder.join(PM_DIR).join(HOME_MARKER)).map_err(EngineError::from)? {
+            return Ok(resolve_lenient(folder)?);
         }
     }
     Err(PmError::Reject(format!(
         "[중단] PM 홈을 찾지 못했다: {} 에서 위로 .project_manager/install.json 이 없다. --home 으로 지정하라",
         display(cwd)
     )))
-}
-
-/// `path` 가 있고 `kind` 를 만족하는가. 없음(`NotFound`)·중간이 폴더 아님(`NotADirectory`)만 거짓이고 그 밖의 오류는
-/// 엔진 오류다. Python 3.12 `Path.is_file`·`is_dir` 보다 좁다: 그쪽은 `EBADF`·`ELOOP`(고리 심볼릭 링크)와 Windows
-/// 오류 21·123·1921 도 거짓으로 보지만, 여기서는 처리하지 못하는 실패를 없음으로 바꾸지 않는다.
-fn is_kind(path: &Path, kind: impl Fn(&std::fs::Metadata) -> bool) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
-        Ok(metadata) => Ok(kind(&metadata)),
-        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
-        Err(error) => Err(EngineError::new("홈 찾기", format!("{} 를 읽지 못했다", display(path))).caused_by(error)),
-    }
 }
 
 #[cfg(test)]
@@ -61,7 +50,7 @@ mod tests {
         let home = dir.join("home");
         fs::create_dir_all(home.join(PM_DIR)).unwrap();
         fs::write(home.join(PM_DIR).join(HOME_MARKER), "{}").unwrap();
-        resolve_lenient(&home)
+        resolve_lenient(&home).unwrap()
     }
 
     fn rejected(result: Result<PathBuf, PmError>) -> String {
@@ -85,7 +74,7 @@ mod tests {
         let dir = TempDir::new();
         let plain = dir.path().join("plain");
         fs::create_dir_all(&plain).unwrap();
-        let plain = resolve_lenient(&plain);
+        let plain = resolve_lenient(&plain).unwrap();
         assert_eq!(
             rejected(locate_root(dir.path(), Some(Path::new("plain")))),
             format!("[중단] PM 홈이 아니다: {} 에 .project_manager 가 없다. --home 에는 PM 홈을 지정하라", display(&plain))
@@ -97,7 +86,7 @@ mod tests {
         let dir = TempDir::new();
         let slot = dir.path().join("slot");
         fs::create_dir_all(slot.join(PM_DIR)).unwrap();
-        let slot = resolve_lenient(&slot);
+        let slot = resolve_lenient(&slot).unwrap();
         assert_eq!(locate_root(dir.path(), Some(&slot)).unwrap(), slot);
     }
 

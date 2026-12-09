@@ -99,6 +99,28 @@ pub fn py_str(v: &Value) -> String {
     }
 }
 
+/// 파이썬 `int(str)` 의 10진 정수 읽기 — 앞뒤 공백, 부호 하나, 숫자 사이 밑줄 하나씩을 받는다.
+/// ASCII 숫자만 읽는다(파이썬은 전각 숫자 등 유니코드 10진 숫자도 받는다). `i64` 를 넘으면 읽지 못한 값이다.
+pub fn py_int(s: &str) -> Option<i64> {
+    let text = py_strip(s);
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'+') => (false, &text[1..]),
+        Some(b'-') => (true, &text[1..]),
+        _ => (false, text),
+    };
+    let well_formed = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        && !digits.starts_with('_')
+        && !digits.ends_with('_')
+        && !digits.contains("__");
+    if !well_formed {
+        return None;
+    }
+    let joined: String = digits.chars().filter(|c| *c != '_').collect();
+    let signed = if negative { format!("-{joined}") } else { joined };
+    signed.parse().ok()
+}
+
 /// 파이썬 `str.isspace()` 글자 — `rstrip()`·`strip()` 이 떼는 집합.
 pub fn py_isspace(c: char) -> bool {
     matches!(
@@ -128,6 +150,36 @@ mod tests {
         assert_eq!(py_repr_str("가\n\t\u{7f}\u{a0}"), "'가\\n\\t\\x7f\\xa0'");
         assert_eq!(py_repr_str_list(&["b", "c"]), "['b', 'c']");
         assert_eq!(py_repr_str_list::<&str>(&[]), "[]");
+    }
+
+    #[test]
+    fn py_int_follows_python_int() {
+        // 기대값은 CPython 3.12 `int(s)` 이고 None 은 ValueError 다.
+        let cases: [(&str, Option<i64>); 17] = [
+            ("+5", Some(5)),
+            ("-3", Some(-3)),
+            ("1_000", Some(1000)),
+            ("1_0", Some(10)),
+            ("_1", None),
+            ("1__0", None),
+            ("1_", None),
+            ("+-5", None),
+            ("-", None),
+            ("", None),
+            (" 45\n", Some(45)),
+            ("010", Some(10)),
+            ("-0", Some(0)),
+            ("0x10", None),
+            ("1 0", None),
+            ("abc", None),
+            ("+_1", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(py_int(text), want, "{text:?}");
+        }
+        // git_freshness 가 읽던 값.
+        assert_eq!(py_int("3"), Some(3));
+        assert_eq!(py_int("x"), None);
     }
 }
 

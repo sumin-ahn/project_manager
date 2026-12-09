@@ -73,7 +73,7 @@ pub enum FsError {
 }
 
 impl FsError {
-    fn io(error: std::io::Error, path: &Path) -> FsError {
+    pub(crate) fn io(error: std::io::Error, path: &Path) -> FsError {
         FsError::Io { error, path: Some(crate::paths::display(path)), path2: None }
     }
 
@@ -147,7 +147,7 @@ impl From<FsError> for EngineError {
 }
 
 /// Python 이 OS 오류 번호로 고르는 `OSError` 하위 클래스 이름.
-fn io_type_name(error: &std::io::Error) -> &'static str {
+pub(crate) fn io_type_name(error: &std::io::Error) -> &'static str {
     use std::io::ErrorKind;
     match error.kind() {
         ErrorKind::NotFound => "FileNotFoundError",
@@ -162,7 +162,7 @@ fn io_type_name(error: &std::io::Error) -> &'static str {
 }
 
 /// `[Errno N] 설명`(OS 번호가 있을 때) 또는 `설명` — std 표시 글에서 ` (os error N)` 을 뗀다.
-fn os_error_text(error: &std::io::Error) -> String {
+pub(crate) fn os_error_text(error: &std::io::Error) -> String {
     let text = error.to_string();
     let description = text.split(" (os error").next().unwrap_or(&text);
     match error.raw_os_error() {
@@ -201,6 +201,34 @@ fn body_failure_line(error: &PmError) -> String {
         PmError::Reject(message) => message.clone(),
         PmError::Engine(engine) => format!("{}: {}", engine.kind, engine.detail),
     }
+}
+
+// ── 존재 확인 ────────────────────────────────────────────────────────────
+
+/// 존재 확인에서 "없음" 으로 보는 OS 오류 — 없는 경로와 중간이 폴더가 아닌 경로뿐이다.
+pub(crate) fn is_absent(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
+/// `path` 가 있고 `kind` 를 만족하는가(심볼릭 링크는 따라간다). 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는
+/// `FsError::Io` 다. Python 3.12 `Path.is_dir`·`is_file` 보다 좁다: 그쪽은 `EBADF`·`ELOOP` 와 Windows 오류 21·123·1921
+/// 도 거짓으로 보지만, 여기서는 처리하지 못하는 실패를 없음으로 바꾸지 않는다.
+fn is_kind(path: &Path, kind: fn(&std::fs::Metadata) -> bool) -> Result<bool, FsError> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(kind(&metadata)),
+        Err(error) if is_absent(&error) => Ok(false),
+        Err(error) => Err(FsError::io(error, path)),
+    }
+}
+
+/// 엄격한 `Path.is_dir()`.
+pub fn is_dir(path: &Path) -> Result<bool, FsError> {
+    is_kind(path, std::fs::Metadata::is_dir)
+}
+
+/// 엄격한 `Path.is_file()`.
+pub fn is_file(path: &Path) -> Result<bool, FsError> {
+    is_kind(path, std::fs::Metadata::is_file)
 }
 
 // ── 읽기 ────────────────────────────────────────────────────────────────
@@ -597,6 +625,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn exists_missing_and_under_file_are_false() {
+        let d = TempDir::new();
+        let file = d.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::create_dir(d.path().join("dir")).unwrap();
+        assert!(is_file(&file).unwrap() && !is_dir(&file).unwrap());
+        assert!(is_dir(&d.path().join("dir")).unwrap() && !is_file(&d.path().join("dir")).unwrap());
+        for absent in [d.path().join("nope"), d.path().join("nope/deeper"), file.join("under-file")] {
+            assert!(!is_dir(&absent).unwrap(), "{}", shown(&absent));
+            assert!(!is_file(&absent).unwrap(), "{}", shown(&absent));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exists_unreadable_parent_is_permission_error() {
+        let d = TempDir::new();
+        let locked = d.path().join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        set_mode(&locked, 0o000);
+        let result = (is_dir(&locked.join("inner")), is_file(&locked.join("inner")));
+        set_mode(&locked, 0o755);
+        for error in [result.0.unwrap_err(), result.1.unwrap_err()] {
+            assert_eq!(error.type_name(), "PermissionError");
+            assert_eq!(
+                error.to_string(),
+                format!("[Errno 13] Permission denied: {}", py_repr_str(&shown(&locked.join("inner"))))
+            );
+        }
+    }
+
     // 기대 문구는 CPython 3.12 `bytes.decode("utf-8")` 실측값이다.
     #[test]
     fn decode_messages_match_python() {
@@ -725,7 +785,7 @@ mod tests {
     #[test]
     fn lock_board_lock_uses_local_dir() {
         let d = TempDir::new();
-        let home = crate::paths::home_at(d.path(), None, None);
+        let home = crate::paths::home_at(d.path(), None, None).unwrap();
         assert!(!home.local_dir.exists());
         assert_eq!(board_lock(&home, || Ok("몸통")).unwrap(), "몸통");
         assert!(home.local_dir.join(BOARD_LOCK_NAME).is_file());
