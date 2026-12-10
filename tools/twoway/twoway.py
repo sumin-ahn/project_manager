@@ -583,6 +583,21 @@ def run_closed_stdout_cases(name: str, home: Path, environment: dict[str, str], 
     print(f"  홈 {name}: 닫힌 표준 출력 사례 {len(cases)}")
 
 
+import board_sync_cases  # noqa: E402 — "board git 동기" 사례(명령 아닌 사례, 생성 홈 B 차례에 한 번)
+
+BOARD_SYNC_HOME = "B"
+NON_COMMAND_CASES.update(f"board git 동기: {group}: {case}" for group, case, *_ in board_sync_cases.CASES)
+
+
+def compare_board_sync(name: str, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """board git 동기. 사례 폴더 안의 최소 홈 두 벌에서 두 판 드라이버의 출력과 끝 상태가 같아야 한다(생성 홈 B 차례에만)."""
+    if name != BOARD_SYNC_HOME:
+        return
+    count = board_sync_cases.compare_cases(work, environment, judge, comparison.add, name)
+    comparison.require_cases(name, "board git 동기", count)
+    print(f"  홈 {name}: board git 동기 사례 {count}")
+
+
 def powershell_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
@@ -892,6 +907,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     run_argument_cases(name, home, environment, comparison)
     run_home_lookup_cases(name, home, work, environment, comparison)
     run_closed_stdout_cases(name, home, environment, comparison)
+    compare_board_sync(name, work, environment, comparison)
     if generated and os.name == "nt":
         run_powershell_cases(name, home, work, environment, comparison)
     compare_frontmatter_roundtrip(name, home, work, environment, comparison)

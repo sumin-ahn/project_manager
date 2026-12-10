@@ -25,6 +25,9 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
 | `conf_write.py` | Python 판 설정·등록부 쓰기를 홈 사본에 돌린 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_write.rs`, 형식이 같다). init 병합, 행 더하기, 칸 고치기 셋, 저장소별 보호 목록·base·verify, 쓴 뒤 local.conf·areas.md 의 줄, `.project_manager` 아래 파일 목록(`.git` 아래 뺌). 인터프리터 탐지는 `twoway-runtime` 으로 고정한다 |
 | `lease_read.py` | Python 판 대여 기록 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/lease_read.rs`, 형식이 같다). 기록 경로, 행 수, leased_sessions, session_name, user_name, identity_tag, 행마다 `<slot>/x` 의 normalize_repo_path 결과 |
+| `gen_board_git_cases.py` | Python 판 board git 동기의 순수 규칙(.gitattributes·.gitignore 판정, 상태 출력 해석, 안내 글)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/board_git_cases.hex` 로 적는다. 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 0건인 묶음이 있으면 실패로 끝난다 |
+| `board_sync_drive.py` | Python 판 board git 동기 드라이버(Rust 쪽은 `crates/pm-infra/examples/board_sync_drive.rs`, 출력이 같다). `claim`(board git 조립), `sync`(티켓 하나를 옮긴 뒤 best-effort), `freshness`(받기 줄) |
+| `board_sync_cases.py` | "board git 동기" 사례 29개. 사례마다 사례 폴더 안 bare 원격과 최소 홈 두 벌을 같은 절차·고정 커밋 시각으로 만들고, 두 드라이버의 출력(홈 경로는 `{홈}`)과 끝 상태(board HEAD, 상태 출력, rebase 진행, 원격 HEAD, 상태 폴더별 티켓, 루트 파일 바이트)를 비교한다 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |
@@ -68,6 +71,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 기록 다시 쓰기 | 홈마다 1건. 그 홈의 `worktree-leases.json` 과 `tasks/*/todo.json` 을 작업 폴더의 사본 홈 둘(py, rs)에 복사하고 두 판(`record_rewrite.py` 와 `record_rewrite` 예제)이 읽어 그대로 다시 쓴 뒤 출력 줄, `.local` 파일 목록(잠금 파일 포함), 기록 파일 바이트를 비교한다. 비교한 기록 파일이 0개면 0건 묶음이다 |
 | 시계 | 장치 실행마다 1번(생성 홈 비교 뒤). TZ 값 7개(없음, `UTC`, `Asia/Seoul`, `America/New_York`, `EST5EDT`, `XXX-5:30:15`, `XXX+5:30:15`)마다 2026년 일광 절약 경계 앞뒤와 하루 간격 순간 385개를 두 판(`clock_read.py` 와 `clock_read` 예제)에 주고 찍은 글을 비교한다(사례 7) |
 | 시계(하루 경계 TZ) | 시계 사례의 TZ 값 7개에 더해 오프셋이 하루 경계 양쪽인 TZ 값 6개(`XXX-23:59:59`, `XXX+23:59:59`, `XXX-24`, `XXX+24`, `XXX-24:30`, `XXX+24:00:01`)를 같은 순간으로 돌린다. 오프셋이 하루 이상이면 Python 은 현지 시각에서 `ValueError` 이고 두 판 모두 그 줄에 `오류<TAB>ValueError: <글>` 을 찍는다(시계 사례는 모두 13) |
+| board git 동기 | 생성 홈 B 차례에 29건(원격이 있는 홈 21, 원격 없는 홈 3, 인라인 홈 2, 받기 줄 3). 명령이 아닌 사례로 센다. 두 드라이버의 종료 코드·출력이 같거나 알려진 차이 규칙으로 설명되고 끝 상태가 같아야 같음이다. 원격 없는 홈의 claim 은 두 판 결과가 달라(로컬 claim) 넣지 않는다 |
 | 대소문자만 다른 티켓 순서 | 생성 홈 A 의 사례가 모두 끝난 뒤 1번. open 폴더에 대소문자만 다른 접두 ID 티켓 3개(`T-PAY-001`, `T-pay-002`, `T-Pay-003`)를 커밋하지 않고 더해 `list --all`, `list --all --status all` 을 비교한다(2). Windows 의 Python `sorted(Path)` 는 대소문자를 접어 글자 순과 줄 순서가 갈린다 |
 | 소유 홈 | 생성 홈 A·B·S 마다 홈 git 의 연결 작업 폴더(`git worktree add --detach`, 커밋된 엔진)와 `.repos/code.git` 의 두 번째 작업 폴더(홈 밖 자리, 엔진 사본)에서 `list --all --status all`, `list --mine --status all`, `show <첫 티켓>`(홈마다 6). 두 자리에는 막는 구표기 키 한 줄(`user=decoy`)의 `.project_manager/local.conf` 를 두므로 어느 판이든 그 자리의 local.conf 를 읽으면 rc 1 로 갈린다. 거절 자리 3개(`.repos` 밖 공용 저장소의 작업 폴더, `.git` 내용이 포인터가 아닌 폴더, `.project_manager` 없는 홈의 `.repos/code.git` 작업 폴더, 셋 다 엔진 사본)에서 `owning_home.argv` 의 두 꼴(자리마다 2). Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `pm --home <자리> board` 로 부른다 |
 

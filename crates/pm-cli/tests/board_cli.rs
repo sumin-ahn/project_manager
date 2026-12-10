@@ -461,12 +461,12 @@ fn board_git_behind_is_real_zero_one_or_unknown() {
         ("GIT_CEILING_DIRECTORIES", Path::new(env!("CARGO_TARGET_TMPDIR")).as_os_str().to_os_string()),
     ]);
     let real = RealGit::new(&env).unwrap();
-    let up = upstream(&real, &home).unwrap();
-    assert_eq!(behind(&real, &home, &up.tracking()), Some(0));
+    let up = upstream(&real, &home).unwrap().unwrap();
+    assert_eq!(behind(&real, &home, &up.tracking()).unwrap(), Some(0));
     advance_other_clone(&tmp, &remote, "done");
     git(&["fetch", "origin"], &board);
-    assert_eq!(behind(&real, &home, &up.tracking()), Some(1));
-    assert_eq!(behind(&real, &home, "refs/remotes/origin/no-such-branch"), None);
+    assert_eq!(behind(&real, &home, &up.tracking()).unwrap(), Some(1));
+    assert_eq!(behind(&real, &home, "refs/remotes/origin/no-such-branch").unwrap(), None);
 }
 
 // ── 조회 결과 재사용 (T-1100) ─────────────────────────────────────────────
@@ -503,7 +503,7 @@ fn show_runs_each_read_query_once() {
     assert_eq!(r.err, "board-git: 최신\n");
     let calls = direct_git_calls(&trace);
     let shown: Vec<String> = calls.iter().map(|argv| argv.join(" ")).collect();
-    assert_eq!(calls.len(), 7, "직접 git 호출:\n{}", shown.join("\n"));
+    assert_eq!(calls.len(), 6, "직접 git 호출:\n{}", shown.join("\n"));
     let mut unique = shown.clone();
     unique.sort();
     unique.dedup();
