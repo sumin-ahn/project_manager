@@ -14,13 +14,13 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 /// must-fix 0건 항목 낱말. 첫 항목이 표준형이다.
-const NONE_ITEM_TOKENS: [&str; 5] = ["없음", "해당 없음", "n/a", "na", "none"];
+pub(crate) const NONE_ITEM_TOKENS: [&str; 5] = ["없음", "해당 없음", "n/a", "na", "none"];
 /// 표준 선언을 고르는 선호 순서(`_REJECT_TOKENS`·`_PASS_TOKENS`).
-const REJECT_TOKENS: [&str; 7] = ["must-fix", "must fix", "MUST-FIX", "MUST FIX", "반려", "REJECT", "reject"];
+pub(crate) const REJECT_TOKENS: [&str; 7] = ["must-fix", "must fix", "MUST-FIX", "MUST FIX", "반려", "REJECT", "reject"];
 const PASS_TOKENS: [&str; 8] = ["통과", "PASS", "pass", "승인", "APPROVE", "approve", "lgtm", "LGTM"];
 /// 판정값 허용 낱말 — 정확일치다.
-const PASS_VERDICT_TOKENS: [&str; 8] = ["통과", "PASS", "pass", "승인", "APPROVE", "approve", "LGTM", "lgtm"];
-const REJECT_VERDICT_TOKENS: [&str; 3] = ["반려", "REJECT", "reject"];
+pub(crate) const PASS_VERDICT_TOKENS: [&str; 8] = ["통과", "PASS", "pass", "승인", "APPROVE", "approve", "LGTM", "lgtm"];
+pub(crate) const REJECT_VERDICT_TOKENS: [&str; 3] = ["반려", "REJECT", "reject"];
 /// 정확일치 전에 양끝에서 떼는 강조·문장부호.
 const VERDICT_WORD_TRIM: &str = "*_`.,!;:";
 
@@ -170,7 +170,7 @@ fn none_item_re() -> &'static Regex {
 }
 
 /// `_internal_canonical_verdict_forms` — 선호 순서에서 허용 집합에 든 첫 낱말의 표준 선언(통과, 반려).
-fn canonical_verdict_forms() -> (String, String) {
+pub(crate) fn canonical_verdict_forms() -> (String, String) {
     fn canonical(preferred: &[&str], allowed: &[&str]) -> String {
         let token = preferred.iter().find(|word| allowed.contains(word)).expect("선호 낱말 가운데 허용 낱말이 있다");
         format!("판정: {token}")

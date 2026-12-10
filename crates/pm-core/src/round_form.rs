@@ -8,11 +8,19 @@ use crate::review::{
     requote_verify_placeholder, CONFIRM_ROUND_SCOPE_RULE, PM_REVIEW_BLOCK, PM_REVIEW_VERIFY_BLOCK,
     PM_REVIEW_VERIFY_FORM_VALUE_KEYS, REVIEW_ROLES,
 };
-use crate::round_rules::round_header_matches;
+use crate::delegate_errors::DelegateError;
+use crate::design_rules::design_evidence_problem;
+use crate::exit::EngineError;
+use crate::review::{malformed, pm_review_prescription, ReviewError};
+use crate::review_contract::ContractError;
+use crate::review_state::{next_review_finding_id, parse_pm_review_accepted, pm_review_verify_template, rejected_finding_ids, round_ids};
+use crate::round_rules::{latest_round_of_role, render_round_header, round_filename, round_header_matches, Round, RoundsError};
 use crate::markdown_text::normalized_newlines;
 use regex::Regex;
 use std::sync::OnceLock;
 
+/// 라운드 규약 위반의 Python 예외 이름(빈 양식 안에서 이름을 만들 수 없는 순번).
+const ROUNDS_ERROR_NAME: &str = "RoundsError";
 const DEVELOPER_REGRESSION_RULE: &str = "이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 그대로 두고 결과는 rc=0 을 포함한다.";
 pub(crate) const DEVELOPER_REGRESSION_HEADING: &str = "## 회귀";
 pub(crate) const DEVELOPER_REGRESSION_COMMAND_PREFIX: &str = "- 커맨드: `";
@@ -242,11 +250,267 @@ fn form_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+// ── 빈 양식 그리기 (Python `render_round_form`, `render_ticket_growth_section_form`) ─────────────────
+
+/// 리뷰 라운드가 딛고 서는 발판 역할 — 리뷰어가 읽는 dev 증거는 이 역할의 라운드에서만 온다.
+pub const REVIEW_SUBJECT_ROLE: &str = "developer";
+/// developer 빈 양식의 설계 근거 판정에 넘기는 티켓 자리.
+const FORM_TICKET_PLACEHOLDER: &str = "<T-NNNN>";
+
+/// 그린 빈 양식과 그리는 동안 낸 경고(Python 이 표준 오류에 찍던 줄, 끝 줄바꿈 없이, 나온 차례). 부르는 쪽이 경고를 한 줄씩
+/// 표준 오류에 찍는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundForm {
+    pub text: String,
+    pub warnings: Vec<String>,
+}
+
+/// `render_round_form` 의 실패 — 라운드 규약 거부(머리 줄, 본문 계약 거부를 옮긴 것)와 엔진 오류(깊이 초과 등).
+#[derive(Debug)]
+pub enum RoundFormError {
+    Rounds(RoundsError),
+    Engine(EngineError),
+}
+
+impl std::fmt::Display for RoundFormError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RoundFormError::Rounds(error) => write!(f, "{error}"),
+            RoundFormError::Engine(error) => f.write_str(&error.detail),
+        }
+    }
+}
+
+/// `render_round_form(role, ticket_text, today, previous_round, rounds, regression_command)` — 라운드 파일 빈 양식(머리 줄 + 빈 줄 +
+/// 역할 본문). 본문의 계약 거부(리뷰·위임 오류)는 `RoundsError` 로 옮긴다(Python `_render_round_form_body`).
+pub fn render_round_form(
+    role: &str,
+    ticket_text: &str,
+    today: &str,
+    previous_round: Option<(u64, &str)>,
+    rounds: &[Round],
+    regression_command: Option<&str>,
+) -> Result<RoundForm, RoundFormError> {
+    let header = render_round_header(role, today).map_err(RoundFormError::Rounds)?;
+    let body = render_ticket_growth_section_form(role, ticket_text, previous_round, rounds, regression_command).map_err(|error| match error {
+        ContractError::Engine(error) => RoundFormError::Engine(error),
+        other => RoundFormError::Rounds(RoundsError(other.message().to_string())),
+    })?;
+    Ok(RoundForm { text: format!("{header}\n\n{}", body.text), warnings: body.warnings })
+}
+
+/// `uncollected_developer_round(rounds)` — 마지막 developer 라운드가 빈 양식 그대로면 그 라운드(developer 라운드가 없거나 산출이
+/// 있으면 None). 순번이 같으면 먼저 나온 라운드다(Python `max`).
+pub fn uncollected_developer_round(rounds: &[Round]) -> Option<&Round> {
+    let mut latest: Option<&Round> = None;
+    for item in rounds.iter().filter(|item| item.role == REVIEW_SUBJECT_ROLE) {
+        if latest.is_none_or(|current| item.ordinal > current.ordinal) {
+            latest = Some(item);
+        }
+    }
+    latest.filter(|item| item.pending)
+}
+
+/// `_warn_uncollected_developer_round(rounds)` 의 경고 글(경고가 없으면 None). 라운드 이름을 만들 수 없는 순번(0)은 Python 처럼
+/// `RoundsError` 다.
+pub fn uncollected_developer_round_warning(rounds: &[Round]) -> Result<Option<String>, RoundsError> {
+    let Some(stale) = uncollected_developer_round(rounds) else { return Ok(None) };
+    let name = round_filename(stale.ordinal, &stale.role)?;
+    let latest_name = match latest_round_of_role(rounds, REVIEW_SUBJECT_ROLE) {
+        Some(latest) => round_filename(latest.ordinal, &latest.role)?,
+        None => "없음".to_string(),
+    };
+    Ok(Some(format!(
+        "경고: 리뷰 라운드를 산출 없는 developer 라운드 위에서 준비합니다 — {name} 이 빈 양식 그대로입니다. 리뷰어 입력(`rounds/`)에 실리는 developer 산출 라운드: {latest_name}. 결함 클래스 전수·검증 근거·빈틈 보고를 이번 라운드에도 실으려면 먼저 `ticket collect` 로 돌려받은 뒤 다시 준비하세요."
+    )))
+}
+
+/// developer 빈 양식의 verify 행 — 수락한 지적이 있으면 그 확인 대상 분류의 프리필 행.
+fn developer_verify_rows(ticket_text: &str, rounds: &[Round]) -> Result<Vec<(String, Vec<(String, String)>)>, ReviewError> {
+    let review_accepted = parse_pm_review_accepted(ticket_text, rounds)?;
+    let missing_contracts: Vec<&str> = review_accepted
+        .accepted
+        .iter()
+        .filter(|(finding, _)| finding.fix_contract.is_none())
+        .map(|(finding, _)| finding.id.as_str())
+        .collect();
+    if !missing_contracts.is_empty() {
+        return Err(malformed(format!("fix 입력 reviewer 수정·테스트 계약 누락: {}", missing_contracts.join(", "))));
+    }
+    Ok(pm_review_verify_template(ticket_text, rounds, None)?.form_prefill_rows())
+}
+
+fn developer_form(
+    ticket_text: &str,
+    rounds: &[Round],
+    regression_command: Option<&str>,
+) -> Result<RoundForm, ContractError> {
+    if let Some(problem) = design_evidence_problem(FORM_TICKET_PLACEHOLDER, ticket_text, rounds) {
+        return Err(DelegateError::new(problem).into());
+    }
+    let mut warnings = Vec::new();
+    let mut verify_rows = Vec::new();
+    if !rounds.is_empty() {
+        match developer_verify_rows(ticket_text, rounds) {
+            Ok(rows) => verify_rows = rows,
+            Err(error) if error.json_too_deep => return Err(error.into()),
+            Err(error) if error.code.blocks_developer_form() => {
+                // 판정을 세우지 못한 두 상태는 낮추지 않고 거부한다(예약 전이라 남는 것이 없다).
+                let code = error.code;
+                let message = format!(
+                    "판정을 세우지 못해 developer 라운드 빈 양식을 만들 수 없습니다[{}]: {}\n  · {}",
+                    code.as_str(),
+                    error.message,
+                    pm_review_prescription(code, FORM_TICKET_PLACEHOLDER, &error.channels)
+                );
+                return Err(ContractError::Review(ReviewError { code, ..malformed(message) }));
+            }
+            Err(error) => warnings.push(format!("경고: 수락한 리뷰 지적을 해소할 수 없어 verify 블록 없는 빈 양식을 만듭니다: {}", error.message)),
+        }
+    }
+    Ok(RoundForm { text: render_developer_round_form_body(&verify_rows, regression_command), warnings })
+}
+
+fn review_form(
+    role: &str,
+    ticket_text: &str,
+    previous_round: Option<(u64, &str)>,
+    rounds: &[Round],
+) -> Result<RoundForm, ContractError> {
+    let mut warnings: Vec<String> = Vec::new();
+    let warning = uncollected_developer_round_warning(rounds)
+        .map_err(|error| ContractError::Engine(EngineError::new(ROUNDS_ERROR_NAME, error.0)))?;
+    warnings.extend(warning);
+    let placeholder_id = finding_placeholder_id(role)?;
+    let mut confirmation_ids = vec![placeholder_id.clone()];
+    if let Some((previous_ordinal, previous_text)) = previous_round {
+        if !refused_marker_present(previous_text) {
+            let prefilled = round_ids(role, previous_ordinal, previous_text).and_then(|ids| {
+                let rejected = rejected_finding_ids(ticket_text, role, previous_ordinal)?;
+                Ok(ids.into_iter().filter(|id| !rejected.contains(id)).collect::<Vec<_>>())
+            });
+            match prefilled {
+                Ok(ids) => confirmation_ids = ids,
+                Err(error) if error.json_too_deep => return Err(error.into()),
+                Err(error) => warnings.push(format!(
+                    "경고: 직전 {role} 라운드의 finding ID prefill을 해소할 수 없어 {placeholder_id} 자리표시 빈 양식으로 낮춰 만듭니다: ordinal={previous_ordinal} · {}",
+                    error.message
+                )),
+            }
+        }
+    }
+    let next_finding_id = next_review_finding_id(ticket_text, role, rounds)?;
+    let text = render_review_round_form_body(role, &confirmation_ids, Some(&next_finding_id))?;
+    Ok(RoundForm { text, warnings })
+}
+
+/// `render_ticket_growth_section_form(role, ticket_text, previous_round, rounds, regression_command)` — 라운드 예약이 넣을 역할별
+/// 본문 빈 양식. developer 는 설계 근거가 없으면 위임 오류, 판정을 세우지 못한 두 상태(PM 미판정·선행 결정 필요)는 리뷰 오류,
+/// 그 밖의 수락 지적 판독 실패는 경고 뒤 verify 블록 없는 빈 양식이다. 리뷰 역할은 직전 라운드 ID 를 미리 채우고 해소하지
+/// 못하면 경고 뒤 자리표시 빈 양식이다. 블록 JSON 깊이 초과는 엔진 오류다.
+pub fn render_ticket_growth_section_form(
+    role: &str,
+    ticket_text: &str,
+    previous_round: Option<(u64, &str)>,
+    rounds: &[Round],
+    regression_command: Option<&str>,
+) -> Result<RoundForm, ContractError> {
+    if role == REVIEW_SUBJECT_ROLE {
+        return developer_form(ticket_text, rounds, regression_command);
+    }
+    if let Some(text) = render_plain_role_form(role) {
+        return Ok(RoundForm { text, warnings: Vec::new() });
+    }
+    if !REVIEW_ROLES.contains(&role) {
+        return Err(DelegateError::new(format!("역할별 라운드 빈 양식 미지원: {role}")).into());
+    }
+    review_form(role, ticket_text, previous_round, rounds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HEADER_DEV: &str = "## 구현 보충 (developer · 2026-12-01)\n\n";
+    /// 설계 근거를 푼 명세(설계 완료 선언과 설계 절).
+    const DESIGN_DONE_TICKET: &str = "---\nid: T-XXXX\ndesign: done\n---\n## 설계\n- **경계 실측**: 기계 테스트 픽스처\n- **불변식**: 이 파일의 기준 밖\n- **표면 상한**: 픽스처 1건\n- **테스트 전략**: 정상·실패 경로\n\n";
+    const DEVELOPER_FORM_NO_REGRESSION: &str = "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n";
+
+    fn round(ordinal: u64, role: &str, text: &str) -> Round {
+        Round { ordinal, role: role.into(), file_name: format!("{ordinal:02}-{role}.md"), text: text.into(), pending: false }
+    }
+
+    /// 빈 양식 글의 `pm-review-v1` 블록 confirmation ID.
+    fn confirmation_ids(form: &str) -> Vec<String> {
+        let block = json_blocks(form).unwrap().into_iter().find(|block| block.kind == PM_REVIEW_BLOCK).expect("리뷰 블록");
+        let Some(JValue::Arr(items)) = block.get("confirmations") else { panic!("confirmations") };
+        items.iter().map(|item| item.get("id").and_then(JValue::as_str).unwrap().to_string()).collect()
+    }
+
+    /// `test_legacy_previous_round_prefill_degrades_to_placeholder` — 블록 없는 옛 직전 라운드는 경고 뒤 자리표시로 낮춘다.
+    #[test]
+    fn rvrules_legacy_previous_round_prefill_degrades_to_placeholder() {
+        let previous = "## 리뷰 (code-reviewer · 2026-08-17)\n\n판정: 통과\n\n## must-fix\n- 없음\n\nlegacy reviewer ordinal 1\n";
+        let form = render_ticket_growth_section_form("code-reviewer", "", Some((1, previous)), &[], None).unwrap();
+        assert_eq!(confirmation_ids(&form.text), ["F-NNN"]);
+        assert_eq!(form.warnings.len(), 1);
+        assert!(form.warnings[0].contains("F-NNN 자리표시 빈 양식으로 낮춰 만듭니다"), "{:?}", form.warnings);
+    }
+
+    /// `test_refused_previous_round_is_not_a_prefill_source`(표 9-4) — 거부 표시가 있는 직전 라운드는 확인 대상을 공급하지 않는다.
+    #[test]
+    fn rvrules_refused_previous_round_is_not_a_prefill_source() {
+        let refused_line = crate::review_contract::pm_review_refused_line("additional-reviewer");
+        let previous = format!(
+            "## 추가 리뷰 (additional-reviewer · 2026-08-17)\n\n{refused_line}\n\n판정: 반려\n\n```pm-review-v1\n{{\"version\":3,\"findings\":[],\"confirmations\":[{{\"id\":\"X-001\",\"status\":\"resolved\",\"evidence\":\"e\"}}]}}\n```\n"
+        );
+        let form = render_ticket_growth_section_form("additional-reviewer", "", Some((1, &previous)), &[], None).unwrap();
+        assert_eq!(confirmation_ids(&form.text), ["X-NNN"]);
+        assert!(form.warnings.is_empty());
+    }
+
+    /// `test_seed_has_no_fence_when_accepted_is_empty` — 라운드가 없으면 verify 블록도 `## 회귀` 절도 없다.
+    #[test]
+    fn rvrules_seed_has_no_fence_when_accepted_is_empty() {
+        let form = render_ticket_growth_section_form("developer", DESIGN_DONE_TICKET, None, &[], None).unwrap();
+        assert_eq!(form, RoundForm { text: DEVELOPER_FORM_NO_REGRESSION.into(), warnings: Vec::new() });
+        assert!(!form.text.contains(PM_REVIEW_VERIFY_BLOCK));
+    }
+
+    /// `test_seed_degrades_without_fence_when_review_output_is_malformed` — 깨진 리뷰 산출은 경고 뒤 verify 블록 없는 빈 양식이다.
+    #[test]
+    fn rvrules_seed_degrades_without_fence_when_review_output_is_malformed() {
+        let broken = round(1, "code-reviewer", "## 리뷰 (code-reviewer · 2026-08-22)\n\n```pm-review-v1\nnot json\n```\n");
+        let form = render_ticket_growth_section_form("developer", DESIGN_DONE_TICKET, None, &[broken], None).unwrap();
+        assert_eq!(form.text, DEVELOPER_FORM_NO_REGRESSION);
+        assert_eq!(form.warnings.len(), 1);
+        assert!(form.warnings[0].starts_with("경고: 수락한 리뷰 지적을 해소할 수 없어"), "{:?}", form.warnings);
+    }
+
+    /// `test_accepted_zero_developer_seed_bytes_are_pinned` — 검증 명령이 있으면 `## 회귀` 커맨드 줄에 실린다.
+    #[test]
+    fn rvrules_accepted_zero_developer_seed_bytes_are_pinned() {
+        let want = "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n<!-- 이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 그대로 두고 결과는 rc=0 을 포함한다. -->\n## 회귀\n- 커맨드: `make check`\n- 결과: <rc=0 · 실행 결과 요약>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n";
+        assert_eq!(render_ticket_growth_section_form("developer", DESIGN_DONE_TICKET, None, &[], Some("make check")).unwrap().text, want);
+    }
+
+    /// `test_round_seed_is_the_role_header_plus_the_delegate_skeleton`.
+    #[test]
+    fn rvrules_round_seed_is_the_role_header_plus_the_delegate_skeleton() {
+        let seed = render_round_form("developer", DESIGN_DONE_TICKET, "2026-01-02", None, &[], None).unwrap();
+        let body = render_ticket_growth_section_form("developer", DESIGN_DONE_TICKET, None, &[], None).unwrap();
+        assert_eq!(seed.text, format!("## 구현 보충 (developer · 2026-01-02)\n\n{}", body.text));
+    }
+
+    /// `test_review_round_seed_carries_the_review_block_skeleton`.
+    #[test]
+    fn rvrules_review_round_seed_carries_the_review_block_skeleton() {
+        let seed = render_round_form("code-reviewer", DESIGN_DONE_TICKET, "2026-01-02", None, &[], None).unwrap();
+        assert!(seed.text.starts_with("## 리뷰 (code-reviewer · 2026-01-02)\n\n"));
+        let body = render_ticket_growth_section_form("code-reviewer", DESIGN_DONE_TICKET, None, &[], None).unwrap();
+        assert!(seed.text.contains(&body.text));
+        assert!(body.text.contains("```pm-review-v1\n"));
+    }
 
     #[test]
     fn untouched_developer_form_is_pending() {
