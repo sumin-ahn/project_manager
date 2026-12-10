@@ -337,6 +337,112 @@ pub fn all_clusters(home: &Home, out: &Out) -> Result<Vec<Value>, EngineError> {
     Ok(found)
 }
 
+/// 머리말이 매핑인지 — 아니면 변경 없이 엔진 오류(다른 동작 2). 쓰는 명령과 `tier-signals` 가 `load_ticket` 바로 뒤에 부른다.
+pub fn require_mapping(home: &Home, path: &Path, fm: &Value) -> Result<(), EngineError> {
+    if matches!(fm, Value::Map(_)) {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        "TypeError",
+        format!("티켓 frontmatter 가 매핑이 아닙니다 — {} ({})", rel_to_repo(home, path), fm.type_name()),
+    ))
+}
+
+/// `load_ticket` 의 읽기·문법 실패를 엔진 오류로(Python 이 잡지 않는 예외).
+pub fn load_error(error: LoadError) -> EngineError {
+    match error {
+        LoadError::Read(error) => error.into(),
+        other => EngineError::new(other.type_name(), other.to_string()),
+    }
+}
+
+/// `load_ticket` 뒤 매핑 확인까지 — 쓰는 명령과 `tier-signals` 의 엄격 읽기.
+pub fn load_ticket_mapping(home: &Home, path: &Path) -> Result<(Value, String), EngineError> {
+    let (fm, body) = load_ticket(path).map_err(load_error)?;
+    require_mapping(home, path, &fm)?;
+    Ok((fm, body))
+}
+
+/// `cluster_record_path(home, cluster)` — 이름·id 어느 표기로 불러도 같은 파일.
+pub fn cluster_record_path(home: &Home, cluster: &str) -> PathBuf {
+    clusters_dir(home).join(format!("{}.md", pm_core::cluster_rules::cluster_id_for_name(cluster)))
+}
+
+/// `load_cluster(home, cluster)` — 파일이 아니면 None(엄격 판정), 손상은 경고 한 줄 뒤 None.
+pub fn load_cluster(home: &Home, cluster: &str, out: &Out) -> Result<Option<Value>, EngineError> {
+    let path = cluster_record_path(home, cluster);
+    if !crate::fs::is_file(&path)? {
+        return Ok(None);
+    }
+    Ok(load_ticket_soft(home, &path, out).map(|(fm, _)| fm))
+}
+
+/// `all_clusters_strict(home)` — 묶음 기록 전체, 또는 판독 불능 사유(손상·id 없음은 정지 사유). 폴더가 없으면 빈 목록.
+pub fn all_clusters_strict(home: &Home, out: &Out) -> Result<Result<Vec<Value>, String>, EngineError> {
+    let directory = clusters_dir(home);
+    if !is_dir(&directory)? {
+        return Ok(Ok(Vec::new()));
+    }
+    let mut found = Vec::new();
+    for path in sorted_glob(&directory, &format!("{CLUSTER_ID_PREFIX}*.md"))? {
+        let Some((fm, _)) = load_ticket_soft(home, &path, out) else {
+            return Ok(Err(format!(
+                "묶음 기록 파일을 읽지 못했다: {} — 귀속 유일성을 전수 확인할 수 없어 정지한다(묶음 기록 파일을 고친 뒤 다시 실행하라)",
+                rel_to_repo(home, &path)
+            )));
+        };
+        if record_id(&fm).is_empty() {
+            return Ok(Err(format!(
+                "묶음 기록 파일에 id 선언이 없다: {} — 귀속 유일성을 전수 확인할 수 없어 정지한다(묶음 기록 파일을 고친 뒤 다시 실행하라)",
+                rel_to_repo(home, &path)
+            )));
+        }
+        found.push(fm);
+    }
+    Ok(Ok(found))
+}
+
+/// `str(fm.get('id') or '').strip()`.
+pub fn record_id(fm: &Value) -> String {
+    match fm.get("id") {
+        Some(value) if value.truthy() => py_strip(&py_str(value)).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `_cluster_of_record(home, tid)` — 묶음 기록 파일이 이 티켓을 멤버로 담은 첫 기록의 id.
+pub fn cluster_of_record(home: &Home, tid: &str, out: &Out) -> Result<Option<String>, EngineError> {
+    for fm in all_clusters(home, out)? {
+        if cluster_tickets(&fm).iter().any(|member| member == tid) {
+            let id = record_id(&fm);
+            return Ok((!id.is_empty()).then_some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// `dump_cluster(home, fm)` — 키 선언 순서로 본문 없이 쓴다. 기록 경로를 돌려준다.
+pub fn dump_cluster(home: &Home, fm: &Value) -> Result<PathBuf, FsError> {
+    let Value::Map(entries) = fm else { panic!("묶음 기록 머리말은 매핑이다(부르는 쪽이 만든다)") };
+    let mut ordered: Vec<(Value, Value)> = pm_core::cluster_rules::CLUSTER_RECORD_KEYS
+        .iter()
+        .map(|key| (Value::Str(key.to_string()), fm.get(key).cloned().unwrap_or(Value::Null)))
+        .collect();
+    for (key, value) in entries {
+        if !ordered.iter().any(|(name, _)| name == key) {
+            ordered.push((key.clone(), value.clone()));
+        }
+    }
+    let ordered = Value::Map(ordered);
+    let id = match ordered.get("id") {
+        Some(value) if value.truthy() => py_str(value),
+        _ => String::new(),
+    };
+    let path = cluster_record_path(home, &id);
+    dump_ticket(&path, &ordered, "")?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

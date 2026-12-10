@@ -3,7 +3,9 @@
 //! 인자 해석은 `cli.rs`(clap)가 한다. 명령 함수는 실행 맥락을 받아 `Result<Exit, PmError>` 를 돌려준다.
 
 use crate::cli::{ListArgs, ShowArgs};
+use crate::dispatch::path_failure;
 use pm_core::board_command_rules::read_pm_inputs;
+use pm_core::board_dashboard::file_ticket_id;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
@@ -20,8 +22,7 @@ use pm_infra::fnmatch::glob_names;
 use pm_infra::git::GitRunner;
 use pm_infra::out::Out;
 use pm_infra::paths::{
-    board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir, PathError, PmHomeResolutionError,
-    TargetRepoResolutionError,
+    board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir,
 };
 use pm_infra::lease_store::{session_name, user_name};
 use pm_infra::stores::{areas_rows, load_rounds, RoundsLoadError};
@@ -36,20 +37,9 @@ fn type_error(error: PyTypeError) -> PmError {
     EngineError::new("TypeError", error.0).into()
 }
 
-/// 소유 PM 홈을 정하지 못한 읽기 명령 (`board_cmd.main` 이 `PmHomeResolutionError` 만 잡아 `[중단]` 줄과 rc 1).
-fn read_failure(error: PathError) -> PmError {
-    match error {
-        PathError::PmHome(PmHomeResolutionError(text)) => {
-            PmError::Reject(format!("[중단] 소유 PM 홈을 확정할 수 없습니다: {text}"))
-        }
-        PathError::TargetRepo(TargetRepoResolutionError(text)) => EngineError::new("TargetRepoResolutionError", text).into(),
-        PathError::Engine(error) => error.into(),
-    }
-}
-
 /// `_read_home` — 읽기 명령의 Home 과 첫 줄 대상 저장소 안내.
-fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, PmError> {
-    let (root, data_home) = resolve_read_board(base).map_err(read_failure)?;
+pub(crate) fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, PmError> {
+    let (root, data_home) = resolve_read_board(base).map_err(path_failure)?;
     let role = if data_home.is_some() {
         "worktree"
     } else if has_area_registry(&base.root)? {
@@ -141,7 +131,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         area_owner_in_use: area_in_use,
         multi_user,
     };
-    let mut rows: Vec<(&str, Value)> = Vec::new();
+    let mut rows: Vec<(&str, Value, PathBuf)> = Vec::new();
     let mut strict_exclude_fired = false;
     for status in STATUS_DIRS {
         if !allowed.contains(&status) {
@@ -156,7 +146,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
             }
             if session_view {
                 if in_default_view(&inputs, status, &fm, my_user.as_deref(), multi_user).map_err(type_error)? {
-                    rows.push((status, fm));
+                    rows.push((status, fm, path));
                 } else if multi_user && !strict_exclude_fired {
                     strict_exclude_fired =
                         in_default_view(&inputs, status, &fm, my_user.as_deref(), false).map_err(type_error)?
@@ -177,7 +167,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
                 }
                 continue;
             }
-            rows.push((status, fm));
+            rows.push((status, fm, path));
         }
     }
     if (mine || session_view) && multi_user && (strict_exclude_fired || my_user.is_none()) {
@@ -190,7 +180,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         out.line("(no tickets)");
         return Ok(Exit::Success);
     }
-    for (status, fm) in &rows {
+    for (status, fm, path) in &rows {
         let tags = tag_values(fm).map_err(type_error)?.join(",");
         let claimed = str_or_empty(fm, "claimed_by").map_err(type_error)?;
         let title = match fm.get("title") {
@@ -201,10 +191,12 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
                 return Err(EngineError::new("TypeError", format!("'{}' object is not subscriptable", other.type_name())).into())
             }
         };
-        let Some(id) = fm.get("id") else {
-            return Err(EngineError::new("KeyError", "'id'").into());
+        // 머리말에 id 키가 없으면 파일 이름 ID(Python 판은 `KeyError: 'id'`, 다른 동작 1).
+        let id = match fm.get("id") {
+            Some(id) => py_str(id),
+            None => file_ticket_id(&path.file_name().expect("glob 이 돌려준 이름").to_string_lossy()),
         };
-        out.line(&format!("  [{status:<7}] {}  {title:<60}  {claimed:<18}  {tags}", py_str(id)));
+        out.line(&format!("  [{status:<7}] {id}  {title:<60}  {claimed:<18}  {tags}"));
     }
     Ok(Exit::Success)
 }

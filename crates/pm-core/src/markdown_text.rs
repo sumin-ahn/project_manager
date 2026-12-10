@@ -29,6 +29,11 @@ fn inline_code_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"`[^`\n]*`").expect("inline 정규식"))
 }
 
+/// `_FENCED_CODE_RE.sub("", text)` — 펜스 코드를 지운 글.
+pub fn without_fenced_code(text: &str) -> String {
+    fenced_code_re().replace_all(text, "").into_owned()
+}
+
 /// `_section_text(body, heading, exact=)` — 첫 절 본문, 없으면 None.
 pub fn section_text(body: &str, heading: &str, exact: bool) -> Option<String> {
     section_texts(body, heading, exact).into_iter().next()

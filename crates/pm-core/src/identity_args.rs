@@ -216,6 +216,130 @@ pub struct Workspace {
     pub readonly: bool,
 }
 
+/// `_LEASE_ROLE_READONLY` — 무소유가 정상인 공유 슬롯 역할.
+const LEASE_ROLE_READONLY: &str = "readonly";
+/// 대여 기록 행 역할의 기본값.
+const LEASE_ROLE_WORK: &str = "work";
+/// 대여 기록 행 상태의 기본값과 보유 상태.
+const LEASE_STATE_LEASED: &str = "leased";
+
+/// `WorkspaceResolutionError` — 작업공간 해소 실패(미보유·모호·모순). 부르는 쪽이 `[중단] {글}` 로 낸다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceResolutionError(pub String);
+
+impl fmt::Display for WorkspaceResolutionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn field<'a>(row: &'a JValue, key: &str) -> Option<&'a JValue> {
+    row.get(key)
+}
+
+fn is_str(value: Option<&JValue>, text: &str) -> bool {
+    matches!(value, Some(JValue::Str(found)) if found == text)
+}
+
+/// Python `{row}` — 대여 기록 행(객체)의 repr.
+fn row_repr(row: &JValue) -> String {
+    match row {
+        JValue::Obj(pairs) if pairs.is_empty() => "{}".to_string(),
+        other => py_str_or_empty(Some(other)),
+    }
+}
+
+/// `lease_store.resolve_task_workspace` 의 순수 몫 — 읽은 대여 기록 행(객체)과 상태로 task 의 작업공간 하나를 고른다.
+/// `leases_file` 은 표시용 경로, `skill_entry` 는 이 하네스의 `pm-env` 스킬 표기다.
+pub fn resolve_workspace_rows(
+    identity: &Identity,
+    status: RecordStatus,
+    rows: &[JValue],
+    leases_file: &str,
+    skill_entry: &str,
+) -> Result<Result<Workspace, WorkspaceResolutionError>, EngineError> {
+    let task = identity.task.as_deref().unwrap_or("");
+    let task_repr = py_repr_str(task);
+    let reject = |text: String| Ok(Err(WorkspaceResolutionError(text)));
+    if status != RecordStatus::Ok {
+        return reject(format!("task {task_repr} 슬롯 대여 기록을 읽을 수 없다: {leases_file} ({})", status.as_str()));
+    }
+    let active: Vec<&JValue> = rows
+        .iter()
+        .filter(|row| match field(row, "state") {
+            None => true,
+            state => is_str(state, LEASE_STATE_LEASED),
+        })
+        .collect();
+    let held = |row: &&JValue| is_str(field(row, "session"), task);
+    let repo = identity.repo.as_deref().unwrap_or("");
+    let mut candidates: Vec<&JValue> = Vec::new();
+    for row in &active {
+        let chosen = match identity.kind {
+            // Python `and` 의 짧은 평가 — repo 가 같은 행만 번호를 푼다(번호 넘침은 엔진 오류).
+            IdentityKind::Slot if is_str(field(row, "repo"), repo) => {
+                let numbers = row_slot_numbers(repo, field(row, "slot"), field(row, "session"))?;
+                identity.slot.and_then(|slot| u64::try_from(slot).ok()).is_some_and(|slot| numbers.contains(&slot))
+            }
+            IdentityKind::Slot => false,
+            IdentityKind::Repo => held(row) && is_str(field(row, "repo"), repo),
+            IdentityKind::None => held(row),
+        };
+        if chosen {
+            candidates.push(row);
+        }
+    }
+    if candidates.is_empty() {
+        return reject(format!(
+            "선택 작업공간은 task {task_repr} 보유가 아니거나 보유 작업공간이 없다. 기존 leased 슬롯의 --repo <repo> --slot <N>을 지정하거나 {skill_entry} alloc으로 먼저 대여하라."
+        ));
+    }
+    if candidates.len() != 1 {
+        return reject(format!(
+            "task {task_repr} 작업공간 {}개가 해소돼 모호하다. 암묵 선택 없이 --repo <repo> --slot <N>으로 기존 슬롯을 명시하라.",
+            candidates.len()
+        ));
+    }
+    let row = candidates[0];
+    let raw_slot = field(row, "slot");
+    let slot = normalize_slot_value(&py_str_or_empty(raw_slot));
+    let row_repo = match field(row, "repo") {
+        Some(JValue::Str(text)) if !text.is_empty() => Some(text.as_str()),
+        _ => None,
+    };
+    let role = match field(row, "role") {
+        None => Some(LEASE_ROLE_WORK),
+        Some(JValue::Str(text)) if text == LEASE_ROLE_WORK || text == LEASE_ROLE_READONLY => Some(text.as_str()),
+        Some(_) => None,
+    };
+    let (Some(row_repo), Some(role)) = (row_repo, role) else {
+        return reject(format!("task {task_repr} 작업공간의 경로·repo·role을 해소할 수 없다: {}", row_repr(row)));
+    };
+    if !matches!(raw_slot, Some(JValue::Str(_))) || slot.is_empty() {
+        return reject(format!("task {task_repr} 작업공간의 경로·repo·role을 해소할 수 없다: {}", row_repr(row)));
+    }
+    let same_slot = rows.iter().filter(|other| normalize_slot_value(&py_str_or_empty(field(other, "slot"))) == slot).count();
+    if same_slot != 1 {
+        return reject(format!("작업공간 {slot}의 기록 행이 중복돼 소유·좌표를 확정할 수 없다"));
+    }
+    let numbers = row_slot_numbers(row_repo, raw_slot, field(row, "session"))?;
+    if identity.kind == IdentityKind::Slot {
+        let wanted: BTreeSet<u64> = identity.slot.and_then(|slot| u64::try_from(slot).ok()).into_iter().collect();
+        if numbers != wanted {
+            return reject(format!("작업공간 {slot}의 repo/slot 번호가 서로 일치하지 않는다"));
+        }
+    }
+    let readonly = role == LEASE_ROLE_READONLY;
+    if !readonly && !held(&row) {
+        return reject(format!("작업공간 {slot}은 task {task_repr} 보유가 아니다, 소유검사 거부"));
+    }
+    let session = match field(row, "session") {
+        Some(value) if pm_pycompat::pyjson::py_truthy(value) => Some(py_str_or_empty(Some(value))),
+        _ => None,
+    };
+    Ok(Ok(Workspace { slot, repo: Some(row_repo.to_string()), session, readonly }))
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `tests/test_identity_args.py` 의 옮김 15개(설계 라운드 시험 대응표).

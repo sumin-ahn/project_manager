@@ -14,6 +14,10 @@
 4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
 5. 홈마다 기록 다시 쓰기(대여 기록·할 일 문서를 두 판이 읽어 그대로 다시 쓴 바이트)를, 생성 홈 비교 뒤 한 번 시계(TZ 값 7개의
    현지 시각·현지 날짜)를 비교한다(둘 다 명령이 아닌 사례).
+6. 쓰는 명령(`board_cmd_cases.py`): 명령 드라이버(`board_cmd_drive.py`, Rust 예제 `pm_drive`)로 시나리오 1~6(A·B·원격 없는
+   홈), 세션 환경 변수 조합(A), S 거절, board git 동기 사례 38개(B 차례), 실제 홈 사본의 쓰는 명령 7단계(안전 조건 넷을
+   확인한 뒤)를 돌려 단계마다 출력·파일 트리·board git 커밋·원격 참조를 맞댄다. 홈마다 `tier-signals` 읽기 사례를 더하고,
+   엔진 tools 아래 `.py` 전부의 import 읽기(Python `ast` 기준 함수와 Rust 예제 `py_imports`)를 한 번 맞댄다.
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 명령이 아닌 사례(`NON_COMMAND_CASES`: 머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기,
@@ -36,6 +40,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import board_cmd_cases
+import py_imports_reference
+import real_copy_safety_check
 import rules
 
 TWOWAY_DIR = Path(__file__).resolve().parent
@@ -49,6 +56,7 @@ RUST_REVIEW_STATE_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"re
 RUST_LEASE_READ = REPO_ROOT / "target" / "release" / "examples" / f"lease_read{EXECUTABLE_SUFFIX}"
 RUST_RECORD_REWRITE = REPO_ROOT / "target" / "release" / "examples" / f"record_rewrite{EXECUTABLE_SUFFIX}"
 RUST_CLOCK_READ = REPO_ROOT / "target" / "release" / "examples" / f"clock_read{EXECUTABLE_SUFFIX}"
+RUST_PY_IMPORTS = REPO_ROOT / "target" / "release" / "examples" / f"py_imports{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -229,7 +237,8 @@ def build_rust() -> None:
         ["cargo", "build", "--release", "--locked", "--bins", "--examples"], cwd=REPO_ROOT, check=True,
         stdin=subprocess.DEVNULL,
     )
-    for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ):
+    for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
+                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -515,7 +524,12 @@ def judge(row: dict, python: subprocess.CompletedProcess, rust: subprocess.Compl
     if (python.returncode, python.stdout, python.stderr) == (rust.returncode, rust.stdout, rust.stderr):
         row["verdict"] = "같음"
     elif python.returncode != rust.returncode:
-        row.update(verdict="설명 안 된 차이", detail=f"rc {python.returncode} != {rust.returncode}")
+        applied = rules.explain_exit(python.stdout, python.stderr, rust.stdout, rust.stderr, python.returncode,
+                                     rust.returncode)
+        if applied is None:
+            row.update(verdict="설명 안 된 차이", detail=f"rc {python.returncode} != {rust.returncode}")
+        else:
+            row.update(verdict="알려진 차이", rules=applied)
     else:
         applied = rules.explain(python.stdout, python.stderr, rust.stdout, rust.stderr, python.returncode)
         if applied is None:
@@ -583,19 +597,82 @@ def run_closed_stdout_cases(name: str, home: Path, environment: dict[str, str], 
     print(f"  홈 {name}: 닫힌 표준 출력 사례 {len(cases)}")
 
 
-import board_sync_cases  # noqa: E402 — "board git 동기" 사례(명령 아닌 사례, 생성 홈 B 차례에 한 번)
-
 BOARD_SYNC_HOME = "B"
-NON_COMMAND_CASES.update(f"board git 동기: {group}: {case}" for group, case, *_ in board_sync_cases.CASES)
 
 
 def compare_board_sync(name: str, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
-    """board git 동기. 사례 폴더 안의 최소 홈 두 벌에서 두 판 드라이버의 출력과 끝 상태가 같아야 한다(생성 홈 B 차례에만)."""
+    """board git 동기 사례 38개(명령). 사례 폴더 안의 PM 홈 꼴 최소 홈 두 벌에서 출력과 끝 상태가 같아야 한다(생성 홈 B 차례)."""
     if name != BOARD_SYNC_HOME:
         return
-    count = board_sync_cases.compare_cases(work, environment, judge, comparison.add, name)
+    count = board_cmd_cases.compare_sync_cases(work, environment, judge, comparison.add, name)
     comparison.require_cases(name, "board git 동기", count)
     print(f"  홈 {name}: board git 동기 사례 {count}")
+
+
+def run_tier_signals_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison,
+                           real: bool = False) -> None:
+    """`tier-signals` 읽기 — 생성 홈은 티켓 전부, 실제 홈 사본은 touches 에 엔진 tools 가 든 티켓 ID 순 앞 20개, 둘 다 없는 ID 하나."""
+    ids = sorted({ticket_id for _, ticket_id in ticket_ids(home)})
+    if real:
+        tools = []
+        for ticket_id in ids:
+            paths = [p for status in TICKET_STATUS_DIRS for p in (tickets_dir(home) / status).glob(f"{ticket_id}-*.md")]
+            if any(".project_manager/tools" in p.read_text(encoding="utf-8", errors="replace") for p in paths):
+                tools.append(ticket_id)
+        ids = tools[:REAL_TIER_SIGNALS_LIMIT]
+    argvs = [["tier-signals", ticket_id] for ticket_id in ids] + [["tier-signals", "T-9999"]]
+    for argv in argvs:
+        compare_case(name, " ".join(argv), [*python_board(home), *argv], [*rust_board(None), *argv], home, environment,
+                     comparison)
+    comparison.require_cases(name, "tier-signals", len(ids))
+    print(f"  홈 {name}: tier-signals 사례 {len(argvs)}")
+
+
+REAL_TIER_SIGNALS_LIMIT = 20
+
+
+def run_command_scenarios(name: str, home: Path, work: Path, places: list[Path], bares: list[Path],
+                          scenarios: list[tuple[str, list[dict]]], environment: dict[str, str],
+                          comparison: Comparison) -> None:
+    """쓰는 명령 시나리오 — 홈 묶음을 떠 두고 시나리오마다 두 판을 같은 자리에서 돌린 뒤 떠 둔 상태로 되놓는다."""
+    bundle = board_cmd_cases.Bundle(work, name, places)
+    try:
+        for scenario, steps in scenarios:
+            count = board_cmd_cases.run_scenario(name, scenario, steps, bundle, home, bares, environment, judge,
+                                                 comparison.add)
+            comparison.require_cases(name, scenario, count)
+            print(f"  홈 {name}: {scenario} 단계 {count}")
+    finally:
+        bundle.restore()
+        bundle.discard()
+
+
+IMPORT_READ_CASE = "import 읽기"
+
+
+def compare_import_reading(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """엔진 tools 아래 `.py` 전부를 Python `ast` 기준 함수와 Rust 예제 `py_imports` 로 읽어 파일마다 맞댄다(0개면 실패)."""
+    listed = run_checked(["git", "ls-files", "--", ".project_manager/tools"], REPO_ROOT, environment)
+    paths = [REPO_ROOT / line for line in listed.splitlines() if line.endswith(".py")]
+    rust_lines = run_with_input([str(RUST_PY_IMPORTS)], environment, "".join(f"{p}\n" for p in paths)).splitlines()
+    if len(rust_lines) != len(paths):
+        raise RuntimeError(f"import 읽기 줄 수가 다릅니다: 파일 {len(paths)}, Rust {len(rust_lines)}")
+    differing = 0
+    for path, rust_line in zip(paths, rust_lines):
+        try:
+            names, targets = py_imports_reference.scan(path.read_text(encoding="utf-8"))
+            python = {"names": names, "targets": targets}
+        except SyntaxError as error:
+            python = {"skip": str(error)}
+        row = {"home": "-", "case": f"{IMPORT_READ_CASE}: {path.relative_to(REPO_ROOT).as_posix()}"}
+        if json.loads(rust_line) == python:
+            row["verdict"] = "같음"
+        else:
+            differing += 1
+            row.update(verdict="설명 안 된 차이", detail="import 다름")
+        comparison.add(row, None)
+    comparison.require_cases("-", IMPORT_READ_CASE, len(paths))
+    print(f"  {IMPORT_READ_CASE}: 파일 {len(paths)}개, 다른 파일 {differing}개")
 
 
 def powershell_quote(text: str) -> str:
@@ -1012,6 +1089,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
                  generated: bool = True) -> None:
     comparison.homes.append(name)
     run_cases(name, home, environment, comparison)
+    run_tier_signals_cases(name, home, environment, comparison, real=not generated)
     run_argument_cases(name, home, environment, comparison)
     run_home_lookup_cases(name, home, work, environment, comparison)
     run_closed_stdout_cases(name, home, environment, comparison)
@@ -1355,6 +1433,18 @@ def remove_tree(path: Path) -> None:
         shutil.rmtree(path, onerror=make_writable_and_retry)
 
 
+def compare_real_writes(real: Path, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """실제 홈 사본에서 슬롯이 필요 없는 쓰는 명령 7단계. 안전 확인의 자체 시험과 안전 조건 넷을 모두 확인한 뒤에만 돌리고 어긋나면
+    그 자리에서 실패로 끝난다(쓰는 단계 0, 종료 코드 1)."""
+    count = real_copy_safety_check.run_self_check(copy_real_home, isolated_environment)
+    print(f"  {real_copy_safety_check.PASS_LINE}: 갈래 {count}")
+    board_cmd_cases.ensure_real_copy_safe(real, work, environment)
+    origin = work / "real-board-origin.git"
+    bares = [origin] if origin.exists() else []
+    run_command_scenarios("real", real, work, [real, *bares], bares,
+                          [("실제 홈 쓰기", board_cmd_cases.real_write_steps(real))], environment, comparison)
+
+
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Python 판과 Rust 판의 board list·show 대조")
     parser.add_argument("--work", type=Path, help="작업 폴더(없는 자리). 주면 끝나도 남긴다")
@@ -1384,23 +1474,45 @@ def main(argv: list[str]) -> int:
     report_dir.mkdir()
     environment = isolated_environment(work)
     comparison = Comparison(report_dir)
+    print(f"  규칙 자체 시험: {rules.self_check()}쌍")
 
     home_a, _ = make_home_a(work, environment)
     check_shipping(home_a, environment, comparison)
     compare_home("A", home_a, work, environment, comparison)
+    cases = board_cmd_cases
+    run_command_scenarios("A", home_a, work, [home_a, work / "A-cmd-linked"], [], [
+        ("시나리오 1", cases.scenario_one(home_a, "C-T-0006", cases.A_DOD_OPEN)),
+        ("시나리오 2", cases.scenario_two(home_a)),
+        ("시나리오 5", cases.scenario_five(home_a, "../A-cmd-linked")),
+        *cases.session_steps(),
+    ], environment, comparison)
     compare_mixed_case_order("A", home_a, environment, comparison)
     home_b, issued_b = make_home_b(work, environment)
     compare_home("B", home_b, work, environment, comparison)
+    b_remote = work / "B-board.git"
+    run_command_scenarios("B", home_b, work, [home_b, b_remote, work / "B-cmd-linked"], [b_remote], [
+        ("시나리오 1", cases.scenario_one(home_b, "C-gen", cases.B_DOD_OPEN)),
+        ("시나리오 2", cases.scenario_two(home_b)),
+        ("시나리오 4", cases.scenario_four()),
+        ("시나리오 5", cases.scenario_five(home_b, "../B-cmd-linked")),
+        ("시나리오 6", cases.scenario_six(home_b, "C-gen")),
+    ], environment, comparison)
+    run_command_scenarios("원격 없는 홈", home_b, work, [home_b, b_remote], [b_remote],
+                          [("시나리오 3", cases.scenario_three())], environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)
     compare_home("S", home_b, work, environment, comparison)
     compare_review_state("S", home_b, work, environment, comparison)
+    run_command_scenarios("S", home_b, work, [home_b, b_remote], [b_remote], [("S 거절", cases.s_reject_steps())],
+                          environment, comparison)
     run_owning_home_reject_cases(work, environment, comparison)
     compare_clock(environment, comparison)
     compare_slot_git_drive(work, environment, comparison)
+    compare_import_reading(work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False)
         compare_review_state("real", real, work, environment, comparison)
+        compare_real_writes(real, work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

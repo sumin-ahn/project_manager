@@ -2,8 +2,11 @@
 
 pub mod areas_rules;
 pub mod board_command_rules;
+pub mod board_dashboard;
 pub mod board_git_rules;
+pub mod bootstrap_rules;
 pub mod cluster_rules;
+pub mod completion_rules;
 pub mod conf_schema;
 pub mod design_rules;
 pub mod exit;
@@ -13,6 +16,7 @@ pub mod home;
 pub mod identity_args;
 pub mod markdown_text;
 pub mod platform;
+pub mod py_imports;
 pub mod review;
 pub mod review_state;
 pub mod review_verdict;

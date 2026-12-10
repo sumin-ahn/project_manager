@@ -12,7 +12,7 @@ use crate::stores::local_config;
 use pm_core::conf_schema;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
-use pm_core::identity_args::RecordStatus;
+use pm_core::identity_args::{resolve_workspace_rows, Identity, RecordStatus, Workspace, WorkspaceResolutionError};
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonError, JsonErrorKind};
 use std::path::Path;
@@ -226,6 +226,24 @@ pub fn read_lease_rows_status(path: &Path) -> Result<(RecordStatus, Vec<JValue>)
 /// `_lease_dict_rows(leases_file)` — 객체 행만. 파일이 없으면 빈 목록, 읽기·형식 실패는 오류다.
 pub fn lease_dict_rows(path: &Path) -> Result<Vec<JValue>, LeaseReadError> {
     Ok(load_lease_rows(path)?.map(object_rows).unwrap_or_default())
+}
+
+/// `resolve_task_workspace` 실패 — 해소 거절(`[중단]`)과 대여 기록 읽기 실패(엔진 오류), 번호 넘침 같은 엔진 오류.
+#[derive(Debug)]
+pub enum WorkspaceLookupError {
+    Resolution(WorkspaceResolutionError),
+    Read(LeaseReadError),
+    Engine(EngineError),
+}
+
+/// `resolve_task_workspace(identity, leases_file)` — task 보유 집합과 명시 repo/slot 좌표를 조인한다. 대여 기록 읽기 실패는
+/// 엔진 오류다(Python 판의 `ledger-unreadable` 거절 갈래가 없다, 다른 동작 6).
+pub fn resolve_task_workspace(identity: &Identity, leases_file: &Path, env: &Env) -> Result<Workspace, WorkspaceLookupError> {
+    let (status, rows) = read_lease_rows_status(leases_file).map_err(WorkspaceLookupError::Read)?;
+    let skill = runtime_skill_entry(env, "pm-env");
+    resolve_workspace_rows(identity, status, &rows, &display(leases_file), &skill)
+        .map_err(WorkspaceLookupError::Engine)?
+        .map_err(WorkspaceLookupError::Resolution)
 }
 
 #[cfg(test)]

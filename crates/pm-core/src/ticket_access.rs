@@ -59,7 +59,7 @@ pub fn ticket_users(fm: &Value) -> Result<Vec<String>, PyTypeError> {
 }
 
 /// `_ticket_area_owner`.
-fn ticket_area_owner(inputs: &ViewInputs, tid: &str) -> Option<String> {
+pub fn ticket_area_owner(inputs: &ViewInputs, tid: &str) -> Option<String> {
     match ticket_prefix(tid) {
         None => {
             if inputs.areas.len() == 1 {
@@ -76,7 +76,7 @@ fn ticket_area_owner(inputs: &ViewInputs, tid: &str) -> Option<String> {
 }
 
 /// `_ticket_owner`.
-fn ticket_owner(inputs: &ViewInputs, fm: &Value) -> Option<String> {
+pub fn ticket_owner(inputs: &ViewInputs, fm: &Value) -> Option<String> {
     let tid = match fm.get("id") {
         Some(v) if v.truthy() => py_str(v),
         _ => String::new(),

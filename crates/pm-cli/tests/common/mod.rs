@@ -1,0 +1,404 @@
+//! 명령 단위 시험의 공통 틀 — 임시 홈을 만들고 실제 실행 파일 `pm` 을 돌린다.
+//!
+//! - 임시 폴더는 `Tmp` 가 갖고 버려질 때(시험이 실패해 풀릴 때도) 지운다.
+//! - git 과 `pm` 은 작업 폴더 안 설정 파일만 읽는다(`GIT_CONFIG_GLOBAL`·`GIT_CONFIG_NOSYSTEM`·탐색 경계). 사용자 전역 설정,
+//!   세션·하네스 환경 변수(`PM_*`·`CLAUDE_*`·`CODEX_*`·`OPENCODE*`·`GIT_*`)는 지우고 시작한다. 시간대는 `TZ=UTC` 로 둔다.
+//! - 커밋 작성자는 `t <t@t>` 환경 변수로 준다(설정 파일에 사용자 이름이 없어 엔진의 git 이메일 조회는 없음이다).
+#![allow(dead_code)]
+
+use pm_pycompat::pyyaml::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "discarded"];
+const CLEARED_PREFIXES: [&str; 5] = ["PM_", "CLAUDE_", "CODEX_", "OPENCODE", "GIT_"];
+const GIT_IDENTITY: [(&str, &str); 4] =
+    [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
+const GITCONFIG_TEXT: &str = "[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n";
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// 시험 하나의 임시 뿌리. 버려질 때 지운다.
+pub struct Tmp(pub PathBuf);
+
+impl Tmp {
+    pub fn new(tag: &str) -> Tmp {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pmcli-{tag}-{}-{n}", std::process::id()));
+        if path.exists() {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        std::fs::create_dir_all(&path).unwrap();
+        let root = plain_path(path.canonicalize().unwrap());
+        std::fs::write(root.join("gitconfig"), GITCONFIG_TEXT).unwrap();
+        Tmp(root)
+    }
+
+    pub fn gitconfig(&self) -> PathBuf {
+        self.0.join("gitconfig")
+    }
+
+    /// git 탐색 경계 — 임시 뿌리의 부모. git 은 그 안으로 올라가지 않으므로 임시 뿌리 자신까지만 본다(작업공간 저장소를 잡지 않는다).
+    pub fn ceiling(&self) -> PathBuf {
+        self.0.parent().unwrap().to_path_buf()
+    }
+
+    /// 작업 폴더 안 git 설정에 `user.email` 을 둔다(엔진의 `git config user.email` 대체 조회 입력).
+    pub fn set_git_email(&self, email: &str) {
+        std::fs::write(self.gitconfig(), format!("{GITCONFIG_TEXT}[user]\n\temail = {email}\n")).unwrap();
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        // 지우기 실패는 시험 결과가 아니다(Windows 에서 남은 핸들). 다음 실행의 `new` 가 같은 이름을 지운다.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Windows `canonicalize` 의 `\\?\D:\…` 꼴을 사람이 쓰는 `D:\…` 꼴로 되돌린다(git 이 원격 경로로 읽지 못한다).
+pub fn plain_path(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+#[derive(Debug)]
+pub struct Run {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+/// 엔진·하네스·git 환경 변수를 지우고 작업 폴더 안 git 설정과 고정 작성자를 둔 명령.
+pub fn hermetic(program: &str, tmp: &Tmp) -> Command {
+    let mut cmd = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        let Some(name) = key.to_str() else { continue };
+        if CLEARED_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.env("GIT_CONFIG_GLOBAL", tmp.gitconfig()).env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CEILING_DIRECTORIES", tmp.ceiling()).env("TZ", "UTC");
+    for (key, value) in GIT_IDENTITY {
+        cmd.env(key, value);
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+/// 라이브러리 함수를 직접 부를 때의 엔진 환경 — git 을 찾고 띄우는 데 필요한 OS 변수와 작업 폴더 안 git 설정만.
+pub fn engine_env(tmp: &Tmp) -> pm_infra::env::Env {
+    let mut pairs: Vec<(String, std::ffi::OsString)> = ["PATH", "PATHEXT", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name.to_string(), value)))
+        .collect();
+    pairs.push(("GIT_CONFIG_GLOBAL".into(), tmp.gitconfig().into_os_string()));
+    pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    pairs.push(("GIT_CEILING_DIRECTORIES".into(), tmp.ceiling().into_os_string()));
+    for (key, value) in GIT_IDENTITY {
+        pairs.push((key.into(), value.into()));
+    }
+    pm_infra::env::Env::from_pairs(pairs)
+}
+
+/// 출력을 버리는 엔진 출력기.
+pub fn null_out() -> pm_infra::out::Out {
+    let sink = || pm_infra::out::Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: pm_infra::out::Encoding::Utf8 };
+    pm_infra::out::Out::new(sink(), sink())
+}
+
+/// `pm --home <home> board <args…>` 를 `cwd` 에서 돌린다.
+pub fn pm_in(tmp: &Tmp, home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), tmp);
+    cmd.arg("--home").arg(home).arg("board").args(args).current_dir(cwd);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    finish(cmd)
+}
+
+/// `pm board <args…>` 를 `--home` 없이 `cwd` 에서 돌린다(홈 찾기·틀린 저장소 가드 시험).
+pub fn pm_bare(tmp: &Tmp, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), tmp);
+    cmd.arg("board").args(args).current_dir(cwd);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    finish(cmd)
+}
+
+fn finish(mut cmd: Command) -> Run {
+    let output = cmd.output().unwrap();
+    Run {
+        code: output.status.code().expect("종료 코드"),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// 실패하면 멈추는 git.
+pub fn git(tmp: &Tmp, cwd: &Path, args: &[&str]) -> String {
+    let run = git_run(tmp, cwd, args);
+    assert_eq!(run.code, 0, "git {args:?}: {}", run.err);
+    run.out
+}
+
+/// 결과를 돌려주는 git.
+pub fn git_run(tmp: &Tmp, cwd: &Path, args: &[&str]) -> Run {
+    let mut cmd = hermetic("git", tmp);
+    cmd.arg("-C").arg(cwd).args(args);
+    finish(cmd)
+}
+
+pub fn s(text: &str) -> Value {
+    Value::Str(text.into())
+}
+
+pub fn opt(text: Option<&str>) -> Value {
+    text.map(s).unwrap_or(Value::Null)
+}
+
+pub fn seq(items: &[&str]) -> Value {
+    Value::Seq(items.iter().map(|item| s(item)).collect())
+}
+
+/// 키 순서를 지키는 매핑.
+pub fn map(entries: Vec<(&str, Value)>) -> Value {
+    Value::Map(entries.into_iter().map(|(key, value)| (s(key), value)).collect())
+}
+
+/// 매핑에서 키 값을 바꾸거나 끝에 더한다(Python `dict.update` 와 같은 자리).
+pub fn set(fm: &mut Value, key: &str, value: Value) {
+    let Value::Map(entries) = fm else { panic!("매핑이 아님") };
+    match entries.iter_mut().find(|(name, _)| name.as_str() == Some(key)) {
+        Some(entry) => entry.1 = value,
+        None => entries.push((s(key), value)),
+    }
+}
+
+pub fn get_str(fm: &Value, key: &str) -> Option<String> {
+    fm.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+pub fn has_key(fm: &Value, key: &str) -> bool {
+    fm.get(key).is_some()
+}
+
+/// 머리말과 본문.
+pub fn load(path: &Path) -> (Value, String) {
+    pm_infra::ticket_store::load_ticket(path).unwrap()
+}
+
+pub fn dump(path: &Path, fm: &Value, body: &str) {
+    pm_infra::ticket_store::dump_ticket(path, fm, body).unwrap();
+}
+
+/// 임시 PM 홈 — `<tmp>/proj`. 티켓 자리는 `board_root/tickets`(인라인은 `.project_manager/wiki`, board git 은
+/// `.project_manager/board`).
+pub struct Home {
+    pub tmp: Tmp,
+    pub root: PathBuf,
+    pub board_root: PathBuf,
+}
+
+impl Home {
+    /// 인라인 홈 — `wiki/tickets/<상태>`, `wiki/log`, `.local`, `local.conf`(`identity.user=<user>`).
+    pub fn inline(tag: &str, user: Option<&str>) -> Home {
+        let tmp = Tmp::new(tag);
+        let root = tmp.0.join("proj");
+        let pm = root.join(".project_manager");
+        let board_root = pm.join("wiki");
+        for status in STATUS_DIRS {
+            std::fs::create_dir_all(board_root.join("tickets").join(status)).unwrap();
+        }
+        std::fs::create_dir_all(board_root.join("log")).unwrap();
+        std::fs::create_dir_all(pm.join(".local")).unwrap();
+        if let Some(user) = user {
+            std::fs::write(pm.join("local.conf"), format!("identity.user={user}\n")).unwrap();
+        }
+        Home { tmp, root, board_root }
+    }
+
+    /// 뿌리만 있는 홈 — `.project_manager/.local` 과 `local.conf`. 티켓 자리는 `.project_manager/board` 로 두고 시험이 만든다.
+    pub fn empty(tag: &str, user: Option<&str>) -> Home {
+        let tmp = Tmp::new(tag);
+        let root = tmp.0.join("proj");
+        let pm = root.join(".project_manager");
+        std::fs::create_dir_all(pm.join(".local")).unwrap();
+        if let Some(user) = user {
+            std::fs::write(pm.join("local.conf"), format!("identity.user={user}\n")).unwrap();
+        }
+        Home { tmp, board_root: pm.join("board"), root }
+    }
+
+    /// 홈 뿌리의 엔진 모양 값(`paths::home_at`) — 잠금 함수를 시험이 직접 잡을 때 쓴다.
+    pub fn engine_home(&self) -> pm_core::home::Home {
+        pm_infra::paths::home_at(&self.root, None, None).unwrap()
+    }
+
+    /// board git 홈 — 인라인 홈 위에 `.project_manager/board/tickets/<상태>` 와 `areas.md` 를 두고 bare 원격
+    /// `<tmp>/remote.git` 으로 처음 커밋을 올린다(`remote` 가 참일 때). 원격이 없으면 로컬 저장소만 만든다.
+    pub fn board_git(tag: &str, user: Option<&str>, remote: bool) -> Home {
+        let mut home = Home::inline(tag, user);
+        let board = home.root.join(".project_manager/board");
+        for status in STATUS_DIRS {
+            std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();
+            std::fs::write(board.join("tickets").join(status).join(".gitkeep"), "").unwrap();
+        }
+        std::fs::write(board.join("areas.md"), "# Area Registry\n").unwrap();
+        home.board_root = board.clone();
+        git(&home.tmp, &board, &["init", "-q", "-b", "main"]);
+        git(&home.tmp, &board, &["add", "-A"]);
+        git(&home.tmp, &board, &["commit", "-qm", "board init"]);
+        if remote {
+            let bare = home.remote();
+            git(&home.tmp, &home.tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+            git(&home.tmp, &board, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git(&home.tmp, &board, &["push", "-q", "-u", "origin", "main"]);
+        }
+        home
+    }
+
+    pub fn remote(&self) -> PathBuf {
+        self.tmp.0.join("remote.git")
+    }
+
+    pub fn pm_dir(&self) -> PathBuf {
+        self.root.join(".project_manager")
+    }
+
+    pub fn tickets(&self) -> PathBuf {
+        self.board_root.join("tickets")
+    }
+
+    pub fn leases_file(&self) -> PathBuf {
+        self.pm_dir().join(".local/worktree-leases.json")
+    }
+
+    /// `<상태>/<tid>-t.md` 에 머리말·본문을 쓴다.
+    pub fn put(&self, tid: &str, status: &str, fm: &Value, body: &str) -> PathBuf {
+        let path = self.tickets().join(status).join(format!("{tid}-t.md"));
+        dump(&path, fm, body);
+        path
+    }
+
+    /// 그 상태 폴더의 `<tid>-*.md` 파일(하나여야 한다).
+    pub fn find(&self, tid: &str, status: &str) -> Option<PathBuf> {
+        let dir = self.tickets().join(status);
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+            .unwrap_or_default();
+        found.retain(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with(&format!("{tid}-")) && name.ends_with(".md")
+        });
+        assert!(found.len() <= 1, "{found:?}");
+        found.pop()
+    }
+
+    pub fn at(&self, tid: &str, status: &str) -> PathBuf {
+        self.find(tid, status).unwrap_or_else(|| panic!("{tid} 가 {status}/ 에 없다"))
+    }
+
+    pub fn write(&self, rel: &str, text: &str) -> PathBuf {
+        let path = self.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    pub fn pm(&self, args: &[&str]) -> Run {
+        pm_in(&self.tmp, &self.root, &self.root, args, &[])
+    }
+
+    pub fn pm_env(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
+        pm_in(&self.tmp, &self.root, &self.root, args, env)
+    }
+
+    pub fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        git(&self.tmp, cwd, args)
+    }
+
+    /// conftest `ensure_product_slot` — `work/<repo>_<number>` 에 커밋 하나인 git 과 task 가 그 폴더를 대여한 기록.
+    pub fn product_slot(&self, repo: &str, number: u32, task: &str) -> PathBuf {
+        let slot_rel = format!("work/{repo}_{number}");
+        let path = self.root.join(&slot_rel);
+        if !path.join(".git").exists() {
+            std::fs::create_dir_all(&path).unwrap();
+            git(&self.tmp, &path, &["init", "-q", "-b", "main"]);
+            std::fs::write(path.join("README.md"), "fixture\n").unwrap();
+            git(&self.tmp, &path, &["add", "-A"]);
+            git(&self.tmp, &path, &["commit", "-qm", "product binding fixture"]);
+        }
+        self.add_lease(&slot_rel, repo, task, Some("leased"), Some("work"));
+        path
+    }
+
+    /// 대여 기록에 task 이름과 행 하나를 더한다(같은 슬롯 행이 있으면 그대로).
+    pub fn add_lease(&self, slot: &str, repo: &str, session: &str, state: Option<&str>, role: Option<&str>) {
+        let file = self.leases_file();
+        let mut data = if file.exists() { std::fs::read_to_string(&file).unwrap() } else { String::new() };
+        if data.is_empty() {
+            data = "{\"leases\": [], \"tasks\": []}".into();
+        }
+        let mut rows = json_rows(&data, "leases");
+        let mut tasks = json_rows(&data, "tasks");
+        let task_row = format!("{{\"name\": \"{session}\"}}");
+        if !tasks.contains(&task_row) {
+            tasks.push(task_row);
+        }
+        if !rows.iter().any(|row| row.contains(&format!("\"slot\": \"{slot}\""))) {
+            let mut row = format!("{{\"slot\": \"{slot}\", \"repo\": \"{repo}\", \"session\": \"{session}\"");
+            if let Some(state) = state {
+                row.push_str(&format!(", \"state\": \"{state}\""));
+            }
+            if let Some(role) = role {
+                row.push_str(&format!(", \"role\": \"{role}\""));
+            }
+            row.push('}');
+            rows.push(row);
+        }
+        std::fs::write(&file, format!("{{\"leases\": [{}], \"tasks\": [{}]}}", rows.join(", "), tasks.join(", "))).unwrap();
+    }
+
+    /// 대여 기록 전체를 그대로 쓴다.
+    pub fn write_leases(&self, json: &str) {
+        std::fs::create_dir_all(self.leases_file().parent().unwrap()).unwrap();
+        std::fs::write(self.leases_file(), json).unwrap();
+    }
+
+    /// 묶음 기록 `tickets/clusters/<id>.md` 의 머리말.
+    pub fn cluster(&self, id: &str) -> Option<Value> {
+        let path = self.tickets().join("clusters").join(format!("{id}.md"));
+        path.exists().then(|| load(&path).0)
+    }
+
+    /// 묶음 기록의 `status` 를 바꾼다(종결 엔진의 진행 기록과 같은 쓰기 — 키 순서는 그대로).
+    pub fn set_cluster_status(&self, id: &str, status: &str) {
+        let path = self.tickets().join("clusters").join(format!("{id}.md"));
+        let (mut fm, body) = load(&path);
+        set(&mut fm, "status", s(status));
+        dump(&path, &fm, &body);
+    }
+
+    pub fn board_md(&self) -> String {
+        std::fs::read_to_string(self.pm_dir().join("wiki/board.md")).unwrap()
+    }
+}
+
+/// 이 틀이 쓴 꼴(`{"leases": [..], "tasks": [..]}`, 행에 중첩 없음)의 배열 원소 글.
+fn json_rows(data: &str, key: &str) -> Vec<String> {
+    let marker = format!("\"{key}\": [");
+    let Some(start) = data.find(&marker) else { return Vec::new() };
+    let rest = &data[start + marker.len()..];
+    let end = rest.find(']').unwrap();
+    let inner = rest[..end].trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    inner.split("}, {").map(|part| format!("{{{}}}", part.trim_start_matches('{').trim_end_matches('}'))).collect()
+}
