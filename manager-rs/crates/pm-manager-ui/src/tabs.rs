@@ -1,14 +1,16 @@
 //! 탭 틀 (`Tabs.tsx`) — 가운데 칸 탭 넷(현황·설정·구성·갱신)과 탭 단추.
 //! Radix Tabs 대신 직접 만든 단추다. 역할·`aria-selected`·`data-state` 와 누름(왼쪽 단추 mousedown)은 Radix 와 같고
-//! 화살표 키 이동은 없다. 갱신 탭의 내용은 뒤 화면 티켓(UI-5)이 채운다.
+//! 화살표 키 이동은 없다. 탭 내용은 고른 프로젝트마다 새로 만드는 부품(`ProjectPanel`) 안에 있고, 설정 탭 어댑터 절이 받아 온 판정
+//! (설정 탭 배너·행 표시와 갱신 탭 한 줄이 함께 보는 값)도 그 부품이 든다.
 
 use crate::config_tab::ConfigTab;
 use crate::run::{ProjectRun, ProjectRunProvider};
 use crate::settings_tab::{SettingsBridge, SettingsTab};
 use crate::status_tab::StatusTab;
+use crate::update_tab::{UpdateBridge, UpdateTab};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use pm_manager_model::{Entry, SettingsEntry};
+use pm_manager_model::{ConfSection, Entry, SettingsEntry};
 
 const TRIGGER: &str = "px-3 py-1 border-b-2 border-transparent data-[state=active]:border-slate-800";
 
@@ -39,11 +41,13 @@ pub(crate) fn TabTrigger(active: bool, label: String, testid: Option<String>, on
 #[component]
 pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>, run: Option<ProjectRun>,
                 settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
+                latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>,
                 on_open_update: EventHandler<()>) -> Element {
     let mut tab = use_signal(|| STATUS_TAB);
     let current = tab();
-    // 탭 내용은 고른 프로젝트마다 새로 만든다 — 프로젝트를 바꾸면 앞 프로젝트의 입력 값·산출 칸·열린 확인 대화·고른 task 탭이
-    // 남지 않는다. 고른 가운데 탭(`tab`)은 이 부품의 상태라 그대로다.
+    // 탭 내용은 고른 프로젝트마다 새로 만든다 — 프로젝트를 바꾸면 앞 프로젝트의 입력 값·산출 칸·열린 확인 대화·고른 task 탭·어댑터
+    // 판정이 남지 않고, 도는 호출의 답도 새 화면에 들어가지 않는다(쓰는 호출이 성공하면 호출한 프로젝트를 다시 읽는 일만 남는다).
+    // 고른 가운데 탭(`tab`)은 이 부품의 상태라 그대로다.
     let project = run.as_ref().map(|run| run.path.clone()).unwrap_or_default();
     rsx! {
         div { class: "flex min-h-0 flex-1 flex-col",
@@ -68,16 +72,35 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
             div { class: "min-h-0 flex-1 overflow-y-auto",
                 ProjectRunProvider { run,
                     div { role: "tabpanel", "data-state": "active",
-                        if current == STATUS_TAB {
-                            StatusTab { key: "{project}", light, heavy, remote }
-                        } else if current == SETTINGS_TAB {
-                            SettingsTab { key: "{project}", light, settings, bridge: settings_bridge, on_reload: on_reload_settings }
-                        } else if current == CONFIG_TAB {
-                            ConfigTab { key: "{project}", remote }
-                        }
+                        // Dioxus 는 목록 자리(`{…}`·`if`·`for`)의 key 만 본다. 부품 그림의 뿌리에 단 key 는 무시되므로(dioxus-core
+                        // 0.7.10 `diff/node.rs`) 묶음 부품을 식 자리에 둔다.
+                        {rsx! {
+                            ProjectPanel { key: "{project}", current, light, heavy, remote, settings, settings_bridge,
+                                           on_reload_settings, latest, update_bridge, on_applied }
+                        }}
                     }
                 }
             }
+        }
+    }
+}
+
+/// 고른 프로젝트 하나의 탭 내용. 설정 탭 [불러오기] 가 받아 온 판정을 들고, 탭을 바꿔도 남기며 프로젝트를 바꾸면 버린다.
+#[component]
+fn ProjectPanel(current: &'static str, light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>,
+                settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
+                latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>) -> Element {
+    let mut adapter_conf = use_signal(|| None::<ConfSection>);
+    rsx! {
+        if current == STATUS_TAB {
+            StatusTab { light, heavy, remote }
+        } else if current == SETTINGS_TAB {
+            SettingsTab { light, settings, bridge: settings_bridge, on_reload: on_reload_settings, update_bridge,
+                          adapter_conf: adapter_conf(), on_adapter_conf: move |conf: ConfSection| adapter_conf.set(Some(conf)) }
+        } else if current == CONFIG_TAB {
+            ConfigTab { remote }
+        } else {
+            UpdateTab { light, latest, adapter_conf: adapter_conf(), bridge: update_bridge, on_applied }
         }
     }
 }

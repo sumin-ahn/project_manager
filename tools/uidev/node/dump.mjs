@@ -1,8 +1,8 @@
 // 화면 없는 Chrome 으로 관리자 화면을 열어 구조를 뽑는다 (전환 기간 전용, tools/uidev/compare.py 가 부른다).
 //   node dump.mjs <주소> <출력 파일> <Chrome 실행 파일> <빈 프로필 폴더> <각본 파일>
 // 출력: 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·체크 여부·글), 탭 상태, 이름표 단 입력 칸(값·꺼짐·체크 여부·고를 값),
-// 화면이 보낸 /api 호출, 콘솔 오류. 단계는 처음 하나와 각본의 동작(누름·고르기·입력·가운데 탭 고르기·글로 찾은 단추 누름·
-// 이름표로 찾은 체크 칸 누름)마다 하나다. 입력은 칸의 글을 모두 고른 뒤 쳐서 바꾼다.
+// 화면이 보낸 /api 호출, 콘솔 오류. 단계는 처음 하나와 각본의 동작(누름·고르기·입력·가운데 탭 고르기·글이나 이름표로 찾은
+// 단추 누름·이름표로 찾은 체크 칸 누름)마다 하나다. 입력은 칸의 글을 모두 고른 뒤 쳐서 바꾼다.
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 
@@ -98,17 +98,21 @@ try {
       await field.type(step.text);
       name = `${step.type} 에 입력한 뒤`;
     } else if (step.press !== undefined) {
-      // data-testid 가 없는 단추는 글로 찾는다 — 그 글(공백을 접고 앞뒤를 뺀 것)의 단추가 하나여야 한다.
+      // data-testid 가 없는 단추는 글(공백을 접고 앞뒤를 뺀 것)이나 이름표(aria-label)로 찾는다 — 그런 단추가 하나여야 한다.
+      // in 이 있으면 그 data-testid 요소(같은 글의 단추가 행마다 있는 표의 한 행) 안에서만 찾는다.
+      const scope = step.in === undefined ? page : await target(`[data-testid="${step.in}"]`, step.in);
+      const place = step.in === undefined ? "" : `${step.in} 의 `;
       const buttons = [];
-      for (const handle of await page.$$("button")) {
-        if (await handle.evaluate((el, label) => el.textContent.replace(/\s+/g, " ").trim() === label, step.press)) {
+      for (const handle of await scope.$$("button")) {
+        if (await handle.evaluate((el, label) => el.textContent.replace(/\s+/g, " ").trim() === label
+                                               || el.getAttribute("aria-label") === label, step.press)) {
           buttons.push(handle);
         }
       }
-      if (buttons.length !== 1) throw new Error(`각본의 단추가 하나가 아니다: ${step.press} (${buttons.length}개)`);
-      if (await buttons[0].evaluate((el) => el.disabled === true)) throw new Error(`각본의 대상이 꺼져 있다: ${step.press}`);
+      if (buttons.length !== 1) throw new Error(`각본의 단추가 하나가 아니다: ${place}${step.press} (${buttons.length}개)`);
+      if (await buttons[0].evaluate((el) => el.disabled === true)) throw new Error(`각본의 대상이 꺼져 있다: ${place}${step.press}`);
       await buttons[0].click();
-      name = `${step.press} 단추를 누른 뒤`;
+      name = `${place}${step.press} 단추를 누른 뒤`;
     } else if (step.check !== undefined) {
       await (await target(`input[type="checkbox"][aria-label="${step.check}"]`, step.check)).click();
       name = `${step.check} 체크 칸을 누른 뒤`;

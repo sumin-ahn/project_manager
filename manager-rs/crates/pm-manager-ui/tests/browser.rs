@@ -4,10 +4,12 @@
 
 use dioxus::prelude::*;
 use futures::channel::oneshot;
-use pm_manager_model::{BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
-                       DelegateModelsDocument, Edits, Entry, SettingsEntry, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{ConfigTab, MainTabs, Outcome, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge,
-                    SettingsCalls, SettingsTab, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, TaskTabs};
+use pm_manager_model::{AdapterMatrixDocument, AdapterResponse, BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult,
+                       ConfSection, ConfValues, DelegateModelsDocument, Edits, Entry, SettingsEntry, StatusDocument,
+                       VerifyEffective, VerifySource};
+use pm_manager_ui::{AdapterMatrix, AdapterSection, ConfigTab, MainTabs, Outcome, ProjectList, ProjectRun, ProjectRunProvider,
+                    QuestionMode, Runner, SettingsBridge, SettingsCalls, SettingsTab, SlotRowActions, SlotTableAllocate,
+                    StatusTab, TaskRowActions, TaskTabs, UpdateBridge, UpdateCalls, UpdateTab};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wasm_bindgen::JsCast;
@@ -133,9 +135,10 @@ static UPDATE_OPENED: AtomicUsize = AtomicUsize::new(0);
 
 fn main_tabs() -> Element {
     let settings_bridge = use_hook(fake_settings_bridge);
+    let update_bridge = use_hook(fake_update_bridge);
     rsx! {
         MainTabs { light: None, heavy: None, remote: None, run: None, settings: None, settings_bridge,
-                   on_reload_settings: move |_| {},
+                   on_reload_settings: move |_| {}, latest: None, update_bridge, on_applied: move |_| {},
                    on_open_update: move |_| { UPDATE_OPENED.fetch_add(1, Ordering::SeqCst); } }
     }
 }
@@ -839,12 +842,15 @@ fn two_projects() -> Element {
     light_document.conf = demo_conf();
     let entry = Some(Entry { status: Some(light_document), ..Default::default() });
     let settings_bridge = use_hook(fake_settings_bridge);
+    let update_bridge = use_hook(fake_update_bridge);
     let settings = Some(settings_entry(demo_values()));
     rsx! {
         button { r#type: "button", "data-testid": "switch-project", onclick: move |_| path.set("/projects/other".to_string()),
                  "다른 프로젝트" }
         MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings, settings_bridge,
                    on_reload_settings: move |path: String| RELOADED.with(|reloaded| reloaded.borrow_mut().push(path)),
+                   latest: Some("v2.0.0".to_string()), update_bridge,
+                   on_applied: move |path: String| APPLIED.with(|applied| applied.borrow_mut().push(path)),
                    on_open_update: move |_| {} }
     }
 }
@@ -1249,11 +1255,16 @@ fn fake_settings_bridge() -> SettingsBridge {
     })
 }
 
+fn no_adapter_conf(_: ConfSection) {
+    panic!("설정 탭 시험은 어댑터 절을 부르지 않는다");
+}
+
 /// 설정 탭 하나 — 실행 값 자리 안에서 띄우고, on_reload 는 App 처럼 그 경로를 적고 다시 읽은 값으로 바꾼다.
 fn settings_app() -> Element {
     let start = use_hook(|| SCENE.with(|slot| slot.borrow().clone()).expect("시험 준비(reset_settings)가 값을 정한다"));
     let mut settings = use_signal(|| Some(settings_entry(start.values.clone())));
     let bridge = use_hook(fake_settings_bridge);
+    let update_bridge = use_hook(fake_update_bridge);
     let run = use_fake_run(fixture());
     let mut document = fixture();
     document.conf = start.conf.clone();
@@ -1262,7 +1273,8 @@ fn settings_app() -> Element {
     let after = start.after_reload.clone();
     rsx! {
         ProjectRunProvider { run: Some(run),
-            SettingsTab { light, settings: settings(), bridge,
+            SettingsTab { light, settings: settings(), bridge, update_bridge, adapter_conf: None,
+                          on_adapter_conf: no_adapter_conf,
                           on_reload: move |path: String| {
                               RELOADED.with(|reloaded| reloaded.borrow_mut().push(path));
                               if let Some(values) = after.clone() {
@@ -2504,12 +2516,14 @@ fn one_project_tabs() -> Element {
     let start = use_hook(|| SCENE.with(|slot| slot.borrow().clone()).expect("시험 준비(reset_settings)가 값을 정한다"));
     let mut settings = use_signal(|| Some(settings_entry(start.values.clone())));
     let settings_bridge = use_hook(fake_settings_bridge);
+    let update_bridge = use_hook(fake_update_bridge);
     let run = use_fake_run(fixture());
     let mut document = fixture();
     document.conf = start.conf.clone();
     let entry = Some(Entry { status: Some(document), ..Default::default() });
     rsx! {
         MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings: settings(), settings_bridge,
+                   latest: None, update_bridge, on_applied: move |_| {},
                    on_reload_settings: move |path: String| {
                        RELOADED.with(|reloaded| reloaded.borrow_mut().push(path));
                        if let Some(values) = SCENE.with(|slot| slot.borrow().as_ref().and_then(|scene| scene.after_reload.clone())) {
@@ -2606,13 +2620,19 @@ async fn question_mode_moves_only_on_enter() {
 /// F-007 의 앱 — App 이 받아 둔 claude 모델 목록이 든 설정.
 fn prefetched_app() -> Element {
     let bridge = use_hook(fake_settings_bridge);
+    let update_bridge = use_hook(fake_update_bridge);
     let run = use_fake_run(fixture());
     let mut document = fixture();
     document.conf = demo_conf();
     let light = Some(Entry { status: Some(document), ..Default::default() });
     let mut entry = settings_entry(demo_values());
     entry.models.insert("claude".to_string(), DelegateModelsDocument { models: strings(&["model-a", "model-b"]), variants: None });
-    rsx! { ProjectRunProvider { run: Some(run), SettingsTab { light, settings: Some(entry), bridge, on_reload: move |_: String| {} } } }
+    rsx! {
+        ProjectRunProvider { run: Some(run),
+            SettingsTab { light, settings: Some(entry), bridge, on_reload: move |_: String| {}, update_bridge, adapter_conf: None,
+                          on_adapter_conf: no_adapter_conf }
+        }
+    }
 }
 
 /// F-007 — App 이 받아 둔 모델 목록이 있으면 누르지 않아도 모델 칸이 고르기이고 뒤쪽을 부르지 않는다.
@@ -2690,4 +2710,856 @@ async fn later_success_clears_alert_marks_and_manual_entry() {
     assert!(!text_of(&root, "conf-delegate.developer.model").contains("모델 목록 실패"), "성공 뒤 모델 오류 줄");
     click(&root, "models-delegate.developer.model").await;
     assert_eq!(options(&root, select), strings(&["", "model-a", "model-b", "직접 입력"]));
+}
+
+// ── 갱신 탭·어댑터 절·전체 보기 (UI-5) ──────────────────────────────────────
+
+type Answer<T> = Result<T, BridgeError>;
+
+thread_local! {
+    /// 갱신·어댑터 호출 (이름, 인자 JSON).
+    static UPDATE_CALLS: RefCell<Vec<(String, serde_json::Value)>> = const { RefCell::new(Vec::new()) };
+    static PREVIEW_REPLY: RefCell<Option<Answer<CommandResult>>> = const { RefCell::new(None) };
+    static APPLY_REPLY: RefCell<Option<Answer<CommandResult>>> = const { RefCell::new(None) };
+    static ADAPTERS_REPLY: RefCell<Option<Answer<AdapterResponse>>> = const { RefCell::new(None) };
+    static ACCEPT_REPLY: RefCell<Option<Answer<CommandResult>>> = const { RefCell::new(None) };
+    static MATRIX_REPLY: RefCell<Option<Answer<AdapterMatrixDocument>>> = const { RefCell::new(None) };
+    static UPDATE_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    static APPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static CONF_LOADED: RefCell<Vec<ConfSection>> = const { RefCell::new(Vec::new()) };
+    static CLOSED: Cell<usize> = const { Cell::new(0) };
+    static UPDATE_DOCUMENT: RefCell<Option<StatusDocument>> = const { RefCell::new(None) };
+}
+
+/// 실측한 미리 보기 출력 — 강조할 두 줄이 들어 있다(화면은 이 글을 해석하지 않는다).
+const DRY_RUN: &str = "[pm_update] 위임 기본값이 허용으로 바뀝니다 — 위임을 원치 않으면 local.conf 에 …\n  [update] .project_manager/tools/engine_rev.py\n[dry-run] 1 파일 변경 예정 (적용 안 함).\n→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄\n⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm-config sync-adapter-config --accept";
+
+fn adapter_json() -> serde_json::Value {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+    fixture["adapters"].clone()
+}
+
+/// 어댑터 절 응답의 판정 — 시험 자료의 판정 절에 "갱신하면 필요" 목록만 바꾼다.
+fn latest_conf(missing: serde_json::Value) -> serde_json::Value {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+    let mut conf = fixture["conf"].clone();
+    conf["missing_for_latest"] = missing;
+    conf
+}
+
+/// 채택자가 고친 채널 행 — 기능 넷(없음·다름·폐지됨·같음), 거리 3, 편집 +1/-15 (vitest 의 EDITED).
+fn edited_row() -> serde_json::Value {
+    let mut row = adapter_json()["files"][0].clone();
+    row["status"] = "edited".into();
+    row["diff_lines"] = serde_json::json!({"added": 1, "removed": 15});
+    row["diff_vs_baseline"] = "--- .claude/settings.json@6b8d8f74\n+++ .claude/settings.json\n-옛 줄".into();
+    row["diff_vs_latest"] = "--- .claude/settings.json\n+++ .claude/settings.json@latest\n+새 줄".into();
+    row["features"] = serde_json::json!([
+        {"name": "autoCompactEnabled", "project": null, "latest": true, "verdict": "missing"},
+        {"name": "permissions.allow", "project": 51, "latest": 42, "verdict": "differs"},
+        {"name": "hooks.PostToolUse", "project": ".claude/run_tests_hook.sh", "latest": null, "verdict": "retired"},
+        {"name": "statusLine", "project": 3, "latest": 3, "verdict": "same"}]);
+    row["distance"] = 3.into();
+    row
+}
+
+/// 선언된 대상인데 판정이 없는 행 — 파일이 없어 판정 칸이 null·빈 값이다(vitest 의 UNJUDGED, 실측 꼴).
+fn unjudged_row() -> serde_json::Value {
+    serde_json::json!({"path": ".claude/settings.local.json", "harness": "claude", "mode": "report", "status": null,
+                       "template_rev": null, "diff_lines": {"added": null, "removed": null}, "diff_vs_baseline": null,
+                       "diff_vs_latest": "", "features": [], "distance": 0})
+}
+
+fn document_row() -> serde_json::Value {
+    adapter_json()["files"][1].clone()
+}
+
+fn adapter_reply(files: Vec<serde_json::Value>) -> AdapterResponse {
+    serde_json::from_value(serde_json::json!({"source": "/projects/framework", "files": files,
+                                              "conf": latest_conf(serde_json::json!(["qa.platforms"]))}))
+        .expect("어댑터 절 응답")
+}
+
+fn edited_document() -> AdapterResponse {
+    adapter_reply(vec![edited_row(), document_row()])
+}
+
+fn failure(kind: &str, message: &str, stderr: &str) -> BridgeError {
+    BridgeError { kind: kind.to_string(), message: message.to_string(), stderr: stderr.to_string(), rc: Some(1) }
+}
+
+/// 갱신·어댑터 시험 하나의 준비 — 가짜 뒤쪽 답을 vitest 의 makeBridge 기본값으로 정하고 기록과 답 미루기 문을 비운다(앞
+/// 시험이 실패해 남긴 문이 다음 시험의 호출을 멈추지 않게 한다).
+fn reset_update(document: StatusDocument) {
+    UPDATE_GATE.with(|gate| gate.borrow_mut().take());
+    UPDATE_CALLS.with(|calls| calls.borrow_mut().clear());
+    APPLIED.with(|applied| applied.borrow_mut().clear());
+    CONF_LOADED.with(|loaded| loaded.borrow_mut().clear());
+    CLOSED.with(|closed| closed.set(0));
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult { rc: 0, stdout: DRY_RUN.to_string(), stderr: String::new() })));
+    APPLY_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult { rc: 0, stdout: "✓ 29 파일 동기화\n".to_string(),
+                                                                          stderr: String::new() })));
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(edited_document())));
+    ACCEPT_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 0, stdout: "✓ 어댑터 config 수용: .claude/settings.json (백업 …)".to_string(), stderr: String::new() })));
+    let matrix: AdapterMatrixDocument = serde_json::from_value(serde_json::json!({
+        DEMO: {"source": "/projects/framework", "files": [adapter_json()["files"][0].clone(), document_row()],
+               "conf": latest_conf(serde_json::json!(["qa.platforms"]))},
+        "/projects/other": {"source": "/projects/framework", "files": [edited_row(), document_row()],
+                            "conf": latest_conf(serde_json::json!(["qa.platforms"]))}})).expect("전체 보기");
+    MATRIX_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(matrix)));
+    UPDATE_DOCUMENT.with(|slot| *slot.borrow_mut() = Some(document));
+}
+
+fn update_calls() -> Vec<(String, serde_json::Value)> {
+    UPDATE_CALLS.with(|calls| calls.borrow().clone())
+}
+
+fn applied() -> Vec<String> {
+    APPLIED.with(|applied| applied.borrow().clone())
+}
+
+fn record_update(call: Call) {
+    UPDATE_CALLS.with(|calls| calls.borrow_mut().push((call.name().to_string(), call.args())));
+}
+
+/// 다음 갱신·어댑터 호출의 답을 문을 열 때까지 미룬다.
+fn hold_next_update_reply() -> oneshot::Sender<()> {
+    let (open, gate) = oneshot::channel();
+    UPDATE_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    open
+}
+
+async fn update_gated<T>(reply: T) -> T {
+    let gate = UPDATE_GATE.with(|gate| gate.borrow_mut().take());
+    if let Some(gate) = gate {
+        gate.await.expect("시험이 문을 연다");
+    }
+    reply
+}
+
+fn fake_update_bridge() -> UpdateBridge {
+    UpdateBridge::new(UpdateCalls {
+        update_preview: Box::new(|path| {
+            record_update(Call::UpdatePreview { path });
+            Box::pin(update_gated(PREVIEW_REPLY.with(|slot| slot.borrow().clone()).expect("미리 보기 답")))
+        }),
+        update_apply: Box::new(|path| {
+            record_update(Call::UpdateApply { path });
+            Box::pin(update_gated(APPLY_REPLY.with(|slot| slot.borrow().clone()).expect("적용 답")))
+        }),
+        adapters: Box::new(|path| {
+            record_update(Call::Adapters { path });
+            Box::pin(update_gated(ADAPTERS_REPLY.with(|slot| slot.borrow().clone()).expect("어댑터 답")))
+        }),
+        adapter_accept: Box::new(|path, relpath| {
+            record_update(Call::AdapterAccept { path, relpath });
+            Box::pin(update_gated(ACCEPT_REPLY.with(|slot| slot.borrow().clone()).expect("수용 답")))
+        }),
+        adapter_matrix: Box::new(|| {
+            record_update(Call::AdapterMatrix);
+            Box::pin(update_gated(MATRIX_REPLY.with(|slot| slot.borrow().clone()).expect("전체 보기 답")))
+        }),
+    })
+}
+
+/// 갱신 탭 하나 — 실행 값 자리 안에서 띄운다. 최신 태그는 v2.0.0 이고 적용 뒤 다시 읽기는 경로를 적는다.
+fn update_app() -> Element {
+    let document = use_hook(|| UPDATE_DOCUMENT.with(|slot| slot.borrow().clone()).expect("시험 준비(reset_update)가 문서를 정한다"));
+    let bridge = use_hook(fake_update_bridge);
+    let run = use_fake_run(document.clone());
+    let light = Some(Entry { status: Some(document), ..Default::default() });
+    rsx! {
+        ProjectRunProvider { run: Some(run),
+            UpdateTab { light, latest: Some("v2.0.0".to_string()), adapter_conf: None, bridge,
+                        on_applied: move |path: String| APPLIED.with(|applied| applied.borrow_mut().push(path)) }
+        }
+    }
+}
+
+/// 어댑터 절 하나 — 받아 온 판정은 적어 둔다.
+fn adapter_app() -> Element {
+    let bridge = use_hook(fake_update_bridge);
+    rsx! {
+        AdapterSection { path: DEMO.to_string(), bridge,
+                         on_conf_loaded: move |conf: ConfSection| CONF_LOADED.with(|loaded| loaded.borrow_mut().push(conf)) }
+    }
+}
+
+fn matrix_app() -> Element {
+    let bridge = use_hook(fake_update_bridge);
+    rsx! { AdapterMatrix { bridge, on_close: move |_| CLOSED.with(|closed| closed.set(closed.get() + 1)) } }
+}
+
+fn quiet_document() -> StatusDocument {
+    let mut document = fixture();
+    document.slots.retain(|row| !row.alive);
+    document
+}
+
+/// 강조된 줄(호박색 span)의 글.
+fn marked_lines(root: &web_sys::HtmlElement) -> Vec<String> {
+    let spans = by_testid(root, "update-output").query_selector_all("span.text-amber-700").expect("선택자");
+    (0..spans.length()).map(|index| spans.item(index).expect("span").text_content().expect("글")).collect()
+}
+
+fn alert_text(root: &web_sys::HtmlElement) -> Option<String> {
+    root.query_selector(r#"[role="alert"]"#).expect("선택자").map(|alert| alert.text_content().expect("글"))
+}
+
+/// UpdateTab 5·6 — 미리 보기는 엔진 출력을 줄 하나 빼지 않고 그대로 보이고, 어댑터 drift 줄과 경고 줄만 눈에 띄게 한다.
+#[wasm_bindgen_test]
+async fn preview_shows_every_engine_line_and_marks_two() {
+    reset_update(fixture());
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-preview").await;
+    assert_eq!(update_calls(), [("update_preview".to_string(), serde_json::json!([DEMO]))]);
+    assert_eq!(text_of(&root, "update-output"), DRY_RUN);
+    assert_eq!(marked_lines(&root), ["→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄",
+                                     "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm-config sync-adapter-config --accept"]);
+    assert_eq!(text_of(&root, "update-rc"), "rc 0");
+    assert!(by_testid(&root, "update-rc").class_name().contains("text-slate-600"));
+    assert!(!by_testid(&root, "update-rc").class_name().contains("text-red-600"));
+    assert!(applied().is_empty());
+}
+
+/// UpdateTab 7 — 실패는 rc 와 원문 그대로다.
+#[wasm_bindgen_test]
+async fn failed_update_shows_rc_and_stderr_verbatim() {
+    reset_update(fixture());
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 1, stdout: String::new(), stderr: "오류: upstream 경로가 디렉토리가 아니거나 존재하지 않음: /x".to_string() })));
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-preview").await;
+    assert_eq!(text_of(&root, "update-rc"), "rc 1");
+    assert!(by_testid(&root, "update-rc").class_name().contains("text-red-600"));
+    assert!(text_of(&root, "update-output").contains("upstream 경로가 디렉토리가"));
+}
+
+/// UpdateTab 8 — 뒤쪽 실패는 경고 한 줄이고 화면은 남는다.
+#[wasm_bindgen_test]
+async fn bridge_failure_is_one_alert_and_the_tab_stays() {
+    reset_update(fixture());
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("invalid-path", "PM 홈이 아니다", ""))));
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-preview").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("갱신 호출이 실패했다 — PM 홈이 아니다"));
+    assert!(!has(&root, "update-output") && has(&root, "update-preview"));
+    // 다음 호출이 답을 받으면 알림은 걷힌다.
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult { rc: 0, stdout: DRY_RUN.to_string(), stderr: String::new() })));
+    click(&root, "update-preview").await;
+    assert!(alert_text(&root).is_none() && has(&root, "update-output"));
+}
+
+/// UpdateTab 9 — 진행 중인 세션이 없으면 묻지 않고 바로 부르고, 끝나면 그 프로젝트를 다시 읽는다.
+#[wasm_bindgen_test]
+async fn apply_without_live_sessions_runs_at_once_then_rereads() {
+    reset_update(quiet_document());
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-apply").await;
+    assert_eq!(update_calls(), [("update_apply".to_string(), serde_json::json!([DEMO]))]);
+    assert!(!has(&root, "busy-confirm"));
+    assert_eq!(applied(), [DEMO]);
+    assert_eq!(text_of(&root, "update-output"), "✓ 29 파일 동기화\n");
+}
+
+/// UpdateTab 10 — 진행 중인 세션이 있으면 한 번 묻고, [계속] 이 실제로 적용한다.
+#[wasm_bindgen_test]
+async fn apply_with_live_sessions_asks_once_then_continues() {
+    reset_update(fixture());
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-apply").await;
+    assert!(text_of(&root, "busy-confirm").contains("진행 중인 세션 2 — 계속?"));
+    assert!(update_calls().is_empty());
+    click(&root, "busy-continue").await;
+    assert_eq!(update_calls(), [("update_apply".to_string(), serde_json::json!([DEMO]))]);
+    assert_eq!(applied(), [DEMO]);
+    assert!(!has(&root, "busy-confirm"));
+}
+
+/// UpdateTab 11 — [취소] 는 부르지 않고 대화만 닫는다(막는 것이 아니라 되묻는 것이다).
+#[wasm_bindgen_test]
+async fn cancel_closes_the_question_without_calling() {
+    reset_update(fixture());
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-apply").await;
+    click(&root, "busy-cancel").await;
+    assert!(!has(&root, "busy-confirm"));
+    assert!(update_calls().is_empty());
+    assert!(!disabled(&root, "update-apply"));
+}
+
+/// 미리 보기·적용이 도는 동안 두 단추가 꺼지고, [계속] 을 누르면 묻는 대화가 닫힌다. 끝나면 다시 켜진다.
+#[wasm_bindgen_test]
+async fn buttons_stay_off_while_an_update_runs() {
+    reset_update(fixture());
+    let root = mount(update_app);
+    settle().await;
+    let open = hold_next_update_reply();
+    click(&root, "update-preview").await;
+    assert!(disabled(&root, "update-preview") && disabled(&root, "update-apply"));
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "update-preview") && !disabled(&root, "update-apply"));
+    click(&root, "update-apply").await;
+    let open = hold_next_update_reply();
+    click(&root, "busy-continue").await;
+    assert!(!has(&root, "busy-confirm"));
+    assert!(disabled(&root, "update-preview") && disabled(&root, "update-apply"));
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "update-apply"));
+    assert_eq!(applied(), [DEMO]);
+}
+
+/// 프로젝트를 바꾸면 갱신 탭의 산출·묻는 대화·실행 중 표시가 남지 않고, 앞 프로젝트에서 도는 적용의 답은 새 프로젝트에 닿지 않는다.
+/// 적용은 이미 썼으므로 그 답이 오면 적용한 앞 프로젝트를 다시 읽는다(새 프로젝트가 아니다).
+#[wasm_bindgen_test]
+async fn switching_project_clears_the_update_tab_and_drops_a_late_apply() {
+    reset_update(fixture());
+    reset_settings(scene(demo_values()));
+    let root = mount(two_projects);
+    settle().await;
+    press_main_tab(&root, "갱신").await;
+    click(&root, "update-preview").await;
+    assert!(has(&root, "update-output"));
+    click(&root, "update-apply").await;
+    let open = hold_next_update_reply();
+    click(&root, "busy-continue").await;
+    assert!(disabled(&root, "update-apply"));
+    click(&root, "switch-project").await;
+    assert!(!has(&root, "update-output") && !has(&root, "update-rc") && !has(&root, "busy-confirm"));
+    assert!(!disabled(&root, "update-apply") && !disabled(&root, "update-preview"));
+    assert!(applied().is_empty());
+    open.send(()).expect("앞 프로젝트의 적용 작업은 답을 기다린다");
+    settle().await;
+    assert!(!has(&root, "update-output") && !has(&root, "update-rc") && alert_text(&root).is_none());
+    assert!(has(&root, "update-apply") && !disabled(&root, "update-apply"));
+    assert_eq!(applied(), [DEMO]);
+}
+
+/// 같은 프로젝트에서 적용 답을 기다리는 동안 갱신 탭을 떠나도, 답이 뒤쪽 오류가 아니면(rc 무관) 그 프로젝트를 다시 읽는다. 뒤쪽
+/// 오류면 다시 읽지 않는다. 돌아온 갱신 탭에는 앞 산출·알림이 없고 단추가 켜져 있다.
+#[wasm_bindgen_test]
+async fn leaving_the_update_tab_during_an_apply_still_rereads_the_project() {
+    reset_update(fixture());
+    reset_settings(scene(demo_values()));
+    let root = mount(two_projects);
+    settle().await;
+    let apply_away = |reply: Answer<CommandResult>| {
+        let root = root.clone();
+        async move {
+            APPLY_REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
+            press_main_tab(&root, "갱신").await;
+            click(&root, "update-apply").await;
+            let open = hold_next_update_reply();
+            click(&root, "busy-continue").await;
+            assert!(disabled(&root, "update-apply"));
+            press_main_tab(&root, "현황").await;
+            assert!(!has(&root, "update-apply"));
+            open.send(()).expect("적용 작업은 탭을 떠나도 답을 기다린다");
+            settle().await;
+            press_main_tab(&root, "갱신").await;
+            assert!(!has(&root, "update-output") && !has(&root, "update-rc") && alert_text(&root).is_none());
+            assert!(has(&root, "update-apply") && !disabled(&root, "update-apply"));
+        }
+    };
+    apply_away(Ok(CommandResult { rc: 0, stdout: "✓ 29 파일 동기화\n".to_string(), stderr: String::new() })).await;
+    assert_eq!(applied(), [DEMO]);
+    apply_away(Ok(CommandResult { rc: 1, stdout: String::new(), stderr: "오류".to_string() })).await;
+    assert_eq!(applied(), [DEMO, DEMO]);
+    apply_away(Err(failure("timeout", "시간 초과", ""))).await;
+    assert_eq!(applied(), [DEMO, DEMO]);
+    assert_eq!(update_calls().iter().filter(|(name, _)| name == "update_apply").count(), 3);
+}
+
+/// AdapterSection 1 — 절을 여는 것만으로는 조회하지 않는다. [불러오기] 가 유일한 방아쇠다.
+#[wasm_bindgen_test]
+async fn adapter_section_reads_only_on_load() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    assert!(update_calls().is_empty());
+    assert!(by_testid(&root, "adapter-section").text_content().expect("글")
+        .contains("[불러오기]를 누르면 판정을 가져옵니다. 원본을 찾는 데 시간이 걸립니다."));
+    click(&root, "adapter-load").await;
+    assert_eq!(update_calls(), [("adapters".to_string(), serde_json::json!([DEMO]))]);
+    assert_eq!(CONF_LOADED.with(|loaded| loaded.borrow().len()), 1);
+    assert!(text_of(&root, "adapter-section").contains("소스 /projects/framework"));
+}
+
+/// AdapterSection 2 — 인스턴스 소유 문서는 소유와 상태만 보인다(거리 칸이 없다).
+#[wasm_bindgen_test]
+async fn instance_rows_show_ownership_and_status_only() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    let row = text_of(&root, "adapter-CLAUDE.md");
+    assert!(row.contains("인스턴스 소유 · 검사 없음"), "{row}");
+    assert!(!row.contains("최신과"));
+}
+
+/// AdapterSection 3·13 — 채널 있는 파일은 하네스·방식·상태·기준 버전·거리·편집 줄 수를 한 줄로 보이고, 경로·거리 칸은 칸 너비에서
+/// 줄을 바꾸고 단추 칸만 한 줄로 둔다.
+#[wasm_bindgen_test]
+async fn channel_row_shows_status_rev_distance_and_edits_in_one_line() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    let row = by_testid(&root, "adapter-.claude/settings.json");
+    let text = row.text_content().expect("글");
+    for part in ["claude", "인스턴스", "채택자 편집", "6b8d8f74", "최신과 3개 다름 · 편집 +1/-15"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let cells = row.query_selector_all("td").expect("칸");
+    let cell = |index: u32| -> web_sys::Element { cells.item(index).expect("칸").unchecked_into() };
+    assert!(cell(0).class_name().contains("break-all") && !cell(0).class_name().contains("whitespace-nowrap"));
+    assert!(!cell(0).has_attribute("title"));
+    assert!(!cell(5).class_name().contains("whitespace-nowrap"));
+    assert!(cell(6).class_name().contains("whitespace-nowrap"));
+}
+
+/// AdapterSection 4 — 판정 없는 행은 null 을 글로 세우지 않고 [수용] 을 끈다.
+#[wasm_bindgen_test]
+async fn missing_file_row_draws_no_null_and_turns_accept_off() {
+    reset_update(fixture());
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(adapter_reply(vec![unjudged_row()]))));
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    let row = text_of(&root, "adapter-.claude/settings.local.json");
+    assert!(row.contains("파일 없음"), "{row}");
+    assert!(!row.contains("편집") && !row.contains("null"));
+    assert!(button_off(&root, "수용"));
+}
+
+/// AdapterSection 5 — [기능 보기] 는 같음·없음·다름·폐지됨 넷을 그대로 보인다.
+#[wasm_bindgen_test]
+async fn features_show_the_four_verdicts() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    press(&root, "기능 보기").await;
+    let table = text_of(&root, "features-.claude/settings.json");
+    for part in ["autoCompactEnabled", "없음 → true", "51 → 42", ".claude/run_tests_hook.sh → 없음", "같음", "다름", "폐지됨"] {
+        assert!(table.contains(part), "{part}: {table}");
+    }
+}
+
+/// AdapterSection 6 — [차이] 는 unified diff 둘(설치 기준 ↔ 현재, 현재 ↔ 최신)을 보인다.
+#[wasm_bindgen_test]
+async fn diff_shows_both_unified_diffs() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    press(&root, "차이").await;
+    let panel = text_of(&root, "diff-.claude/settings.json");
+    for part in ["설치 기준 ↔ 현재", "현재 ↔ 최신", "--- .claude/settings.json@6b8d8f74\n+++ .claude/settings.json\n-옛 줄",
+                 "--- .claude/settings.json\n+++ .claude/settings.json@latest\n+새 줄"] {
+        assert!(panel.contains(part), "{part}: {panel}");
+    }
+}
+
+/// 설치 기준을 찾지 못한 행(null)은 "차이 없음" 이 아니라 비교하지 못했다고 말한다(React 화면과 다른 점). 빈 글은 차이 없음이다.
+#[wasm_bindgen_test]
+async fn unknown_baseline_is_not_called_no_difference() {
+    reset_update(fixture());
+    let mut unknown = edited_row();
+    unknown["diff_vs_baseline"] = serde_json::Value::Null;
+    unknown["diff_vs_latest"] = "".into();
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(adapter_reply(vec![unknown]))));
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    press(&root, "차이").await;
+    let panel = text_of(&root, "diff-.claude/settings.json");
+    assert!(panel.contains("설치 기준 ↔ 현재설치 기준을 찾지 못해 비교하지 못했습니다현재 ↔ 최신차이 없음"), "{panel}");
+}
+
+/// 펼침은 파일마다 하나다 — 같은 단추를 다시 누르면 닫히고 다른 단추는 바꾼다. 기능 표는 모두 차이보다 앞에 선다.
+#[wasm_bindgen_test]
+async fn panels_toggle_per_file_and_features_come_before_diffs() {
+    reset_update(fixture());
+    let mut second = edited_row();
+    second["path"] = ".codex/config.toml".into();
+    second["harness"] = "codex".into();
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(adapter_reply(vec![edited_row(), second]))));
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    let in_row = |testid: &str, label: &str| -> web_sys::HtmlElement {
+        let buttons = by_testid(&root, testid).query_selector_all("button").expect("단추");
+        (0..buttons.length()).map(|index| buttons.item(index).expect("단추").unchecked_into::<web_sys::HtmlElement>())
+            .find(|button| button.text_content().as_deref() == Some(label)).expect(label)
+    };
+    in_row("adapter-.codex/config.toml", "차이").click();
+    settle().await;
+    in_row("adapter-.claude/settings.json", "기능 보기").click();
+    settle().await;
+    let section = by_testid(&root, "adapter-section").inner_html();
+    let features = section.find(r#"data-testid="features-.claude/settings.json""#).expect("기능 표");
+    let diff = section.find(r#"data-testid="diff-.codex/config.toml""#).expect("차이");
+    assert!(features < diff);
+    in_row("adapter-.claude/settings.json", "차이").click();
+    settle().await;
+    assert!(!has(&root, "features-.claude/settings.json") && has(&root, "diff-.claude/settings.json"));
+    in_row("adapter-.claude/settings.json", "차이").click();
+    settle().await;
+    assert!(!has(&root, "diff-.claude/settings.json") && has(&root, "diff-.codex/config.toml"));
+}
+
+/// AdapterSection 7 — [수용] 은 사본 명령을 부르고 그 산출을 보인 뒤 다시 조회한다.
+#[wasm_bindgen_test]
+async fn accept_runs_the_copy_command_shows_its_words_and_rereads() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    press(&root, "수용").await;
+    assert_eq!(update_calls(), [("adapters".to_string(), serde_json::json!([DEMO])),
+                                ("adapter_accept".to_string(), serde_json::json!([DEMO, ".claude/settings.json"])),
+                                ("adapters".to_string(), serde_json::json!([DEMO]))]);
+    assert!(text_of(&root, "adapter-outcome").contains("어댑터 config 수용"));
+}
+
+/// AdapterSection 8 — 수용 거부는 사본의 문구 그대로 남고 다시 조회하지 않는다.
+#[wasm_bindgen_test]
+async fn refused_accept_keeps_the_words_and_does_not_reread() {
+    reset_update(fixture());
+    ACCEPT_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 1, stdout: String::new(), stderr: "[중단] 어댑터 config 수용 거부 (.claude/settings.json)".to_string() })));
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    press(&root, "수용").await;
+    assert!(text_of(&root, "adapter-outcome").contains("[중단] 어댑터 config 수용 거부"));
+    assert_eq!(update_calls().iter().filter(|(name, _)| name == "adapters").count(), 1);
+}
+
+/// AdapterSection 9 — 원본을 해소하지 못하면 사유(표준 오류 원문)를 그대로 보인다.
+#[wasm_bindgen_test]
+async fn unresolved_source_shows_the_reason_verbatim() {
+    reset_update(fixture());
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("old-generation", "먼저 갱신하라.",
+                                                                     "[중단] 어댑터 config 소스 미해소"))));
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("어댑터 판정을 읽지 못했습니다. 먼저 갱신하라.[중단] 어댑터 config 소스 미해소"));
+    assert!(!text_of(&root, "adapter-section").contains("[불러오기]를 누르면"));
+    assert!(CONF_LOADED.with(|loaded| loaded.borrow().is_empty()));
+    // 다음 판정 읽기가 답을 받으면 알림은 걷히고 판정이 선다.
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(edited_document())));
+    click(&root, "adapter-load").await;
+    assert!(alert_text(&root).is_none() && has(&root, "adapter-.claude/settings.json"));
+}
+
+/// [불러오기] 와 [수용] 은 판정 읽기·수용이 도는 동안 꺼진다(기능 보기·차이는 그대로 켜짐).
+#[wasm_bindgen_test]
+async fn adapter_buttons_stay_off_while_a_call_runs() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    let open = hold_next_update_reply();
+    click(&root, "adapter-load").await;
+    assert!(disabled(&root, "adapter-load"));
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "adapter-load") && !button_off(&root, "수용"));
+    let open = hold_next_update_reply();
+    press(&root, "수용").await;
+    assert!(disabled(&root, "adapter-load") && button_off(&root, "수용") && !button_off(&root, "기능 보기"));
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "adapter-load") && !button_off(&root, "수용"));
+}
+
+/// AdapterSection 11 — 전체 보기는 [불러오기] 로만 돌고 파일 × 프로젝트 칸을 채운다.
+#[wasm_bindgen_test]
+async fn matrix_reads_only_on_press_and_fills_file_by_project_cells() {
+    reset_update(fixture());
+    let root = mount(matrix_app);
+    settle().await;
+    assert!(update_calls().is_empty());
+    click(&root, "matrix-load").await;
+    assert_eq!(update_calls(), [("adapter_matrix".to_string(), serde_json::json!([]))]);
+    assert_eq!(text_of(&root, "cell-demo-.claude/settings.json"), "0");
+    assert_eq!(text_of(&root, "cell-other-.claude/settings.json"), "3");
+    assert_eq!(text_of(&root, "cell-demo-CLAUDE.md"), "검사 없음");
+    assert_eq!(count(&root, "matrix-row-.claude/settings.json"), 1);
+}
+
+/// AdapterSection 12 — 프로젝트 하나가 실패해도 나머지 칸은 그대로 온다.
+#[wasm_bindgen_test]
+async fn one_failed_project_leaves_the_other_cells() {
+    reset_update(fixture());
+    let matrix: AdapterMatrixDocument = serde_json::from_value(serde_json::json!({
+        DEMO: {"source": "/projects/framework", "files": [adapter_json()["files"][0].clone(), document_row()],
+               "conf": latest_conf(serde_json::json!(["qa.platforms"]))},
+        "/projects/other": {"error": {"kind": "old-generation", "message": "먼저 갱신하라.", "stderr": "", "rc": 2}}}))
+        .expect("전체 보기");
+    MATRIX_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(matrix)));
+    let root = mount(matrix_app);
+    settle().await;
+    click(&root, "matrix-load").await;
+    assert_eq!(text_of(&root, "cell-other-.claude/settings.json"), "오류");
+    assert_eq!(find(&root, r#"[data-testid="cell-other-.claude/settings.json"] span"#).get_attribute("title").as_deref(),
+               Some("먼저 갱신하라."));
+    assert_eq!(text_of(&root, "cell-demo-.claude/settings.json"), "0");
+}
+
+/// 전체 보기의 [불러오기] 는 도는 동안 꺼지고, 닫기 단추는 닫으라고 알린다. 등록부를 읽지 못하면 경고 한 줄이다.
+#[wasm_bindgen_test]
+async fn matrix_load_stays_off_while_loading_and_close_calls_back() {
+    reset_update(fixture());
+    let root = mount(matrix_app);
+    settle().await;
+    assert!(text_of(&root, "adapter-matrix").contains("[불러오기] 를 누르면 등록 프로젝트 전부를 한 번 조회한다"));
+    let open = hold_next_update_reply();
+    click(&root, "matrix-load").await;
+    assert!(disabled(&root, "matrix-load"));
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "matrix-load"));
+    MATRIX_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("invalid-path", "등록부가 JSON 이 아니다", ""))));
+    click(&root, "matrix-load").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("등록부를 읽지 못했다 — 등록부가 JSON 이 아니다"));
+    assert!(has(&root, "cell-demo-.claude/settings.json"));
+    // 다음 읽기가 답을 받으면 알림은 걷힌다. 프로젝트 오류 칸의 안내는 표준 오류가 있으면 그것이다.
+    let matrix: AdapterMatrixDocument = serde_json::from_value(serde_json::json!({
+        DEMO: {"source": "/projects/framework", "files": [adapter_json()["files"][0].clone()],
+               "conf": latest_conf(serde_json::json!([]))},
+        "/projects/other": {"error": {"kind": "old-generation", "message": "먼저 갱신하라.", "stderr": "[중단] 소스 미해소", "rc": 2}}}))
+        .expect("전체 보기");
+    MATRIX_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(matrix)));
+    click(&root, "matrix-load").await;
+    assert!(alert_text(&root).is_none() && has(&root, "cell-demo-.claude/settings.json"));
+    assert_eq!(find(&root, r#"[data-testid="cell-other-.claude/settings.json"] span"#).get_attribute("title").as_deref(),
+               Some("[중단] 소스 미해소"));
+    find(&root, r#"button[aria-label="전체 보기 닫기"]"#).click();
+    settle().await;
+    assert_eq!(CLOSED.with(Cell::get), 1);
+}
+
+fn project_list_app() -> Element {
+    rsx! {
+        ProjectList { projects: Vec::new(), light: Default::default(), tags: None, selected: None, list_error: None,
+                      on_select: move |_| {}, on_open_matrix: move |_| CLOSED.with(|opened| opened.set(opened.get() + 1)) }
+    }
+}
+
+/// 프로젝트 목록의 [전체 보기] 는 전체 보기를 열라고 알린다.
+#[wasm_bindgen_test]
+async fn project_list_opens_the_matrix() {
+    reset_update(fixture());
+    let root = mount(project_list_app);
+    settle().await;
+    press(&root, "전체 보기").await;
+    assert_eq!(CLOSED.with(Cell::get), 1);
+}
+
+/// SettingsTab 9 — 어댑터 절 [불러오기] 가 받아 온 판정이 설정 탭 다섯 번째 목록과 갱신 탭 한 줄을 채운다. 설정 조회는 새로 없다.
+#[wasm_bindgen_test]
+async fn adapter_load_fills_the_fifth_list_without_new_reads() {
+    reset_update(fixture());
+    reset_settings(scene(demo_values()));
+    let root = mount(two_projects);
+    settle().await;
+    press_main_tab(&root, "설정").await;
+    assert!(text_of(&root, "settings-banner").ends_with("갱신하면 필요 모름"));
+    click(&root, "nav-어댑터 파일").await;
+    assert!(update_calls().is_empty());
+    click(&root, "adapter-load").await;
+    assert_eq!(update_calls(), [("adapters".to_string(), serde_json::json!([DEMO]))]);
+    assert!(text_of(&root, "settings-banner").ends_with("갱신하면 필요 1"));
+    assert!(settings_calls().is_empty());
+    press_main_tab(&root, "갱신").await;
+    assert_eq!(text_of(&root, "missing-for-latest"), "갱신하면 필요한 설정 1");
+}
+
+/// 어댑터 판정은 탭을 바꿔도 남고 프로젝트를 바꾸면 버려진다. 앞 프로젝트에서 도는 판정 읽기의 답은 새 프로젝트에 닿지 않는다.
+#[wasm_bindgen_test]
+async fn adapter_conf_is_dropped_on_project_switch_and_late_replies_do_not_land() {
+    reset_update(fixture());
+    reset_settings(scene(demo_values()));
+    let root = mount(two_projects);
+    settle().await;
+    press_main_tab(&root, "설정").await;
+    click(&root, "nav-어댑터 파일").await;
+    let open = hold_next_update_reply();
+    click(&root, "adapter-load").await;
+    click(&root, "switch-project").await;
+    let _ = open.send(());
+    settle().await;
+    assert!(text_of(&root, "settings-banner").ends_with("갱신하면 필요 모름"));
+    press_main_tab(&root, "갱신").await;
+    assert!(!has(&root, "missing-for-latest") && has(&root, "update-apply"));
+}
+
+/// 같은 프로젝트에서 수용 답을 기다리는 동안 설정 탭을 떠나도, rc 0 이면 그 프로젝트의 판정을 다시 읽는다. rc 0 이 아니면 다시
+/// 읽지 않는다. 돌아온 어댑터 절에는 앞 산출이 없고 안내부터다.
+#[wasm_bindgen_test]
+async fn leaving_the_adapter_section_during_an_accept_still_rereads_the_project() {
+    reset_update(fixture());
+    reset_settings(scene(demo_values()));
+    let root = mount(two_projects);
+    settle().await;
+    let accept_away = |reply: Answer<CommandResult>| {
+        let root = root.clone();
+        async move {
+            ACCEPT_REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
+            press_main_tab(&root, "설정").await;
+            click(&root, "nav-어댑터 파일").await;
+            click(&root, "adapter-load").await;
+            let open = hold_next_update_reply();
+            press(&root, "수용").await;
+            assert!(button_off(&root, "수용"));
+            press_main_tab(&root, "갱신").await;
+            assert!(!has(&root, "adapter-section") && has(&root, "update-apply"));
+            open.send(()).expect("수용 작업은 절을 떠나도 답을 기다린다");
+            settle().await;
+            press_main_tab(&root, "설정").await;
+            click(&root, "nav-어댑터 파일").await;
+            assert!(!has(&root, "adapter-outcome"));
+            assert!(text_of(&root, "adapter-section").contains("[불러오기]를 누르면 판정을 가져옵니다."));
+        }
+    };
+    let load = ("adapters".to_string(), serde_json::json!([DEMO]));
+    let accept = ("adapter_accept".to_string(), serde_json::json!([DEMO, ".claude/settings.json"]));
+    accept_away(Ok(CommandResult { rc: 0, stdout: "✓ 수용".to_string(), stderr: String::new() })).await;
+    assert_eq!(update_calls(), [load.clone(), accept.clone(), load.clone()]);
+    accept_away(Ok(CommandResult { rc: 1, stdout: String::new(), stderr: "[중단] 수용 거부".to_string() })).await;
+    assert_eq!(update_calls(), [load.clone(), accept.clone(), load.clone(), load.clone(), accept.clone()]);
+    accept_away(Err(failure("timeout", "시간 초과", ""))).await;
+    assert_eq!(update_calls(), [load.clone(), accept.clone(), load.clone(), load.clone(), accept.clone(), load.clone(),
+                                accept.clone()]);
+}
+
+/// 수용 답을 기다리는 동안 프로젝트를 바꾸면, 답이 rc 0 일 때 수용한 앞 프로젝트의 판정을 다시 읽되 그 산출과 판정은 새 프로젝트
+/// 화면(어댑터 절, 설정 탭 배너, 갱신 탭 한 줄)에 들어가지 않는다.
+#[wasm_bindgen_test]
+async fn an_accept_in_flight_rereads_its_project_and_lands_nothing_on_the_next() {
+    reset_update(fixture());
+    reset_settings(scene(demo_values()));
+    let root = mount(two_projects);
+    settle().await;
+    press_main_tab(&root, "설정").await;
+    click(&root, "nav-어댑터 파일").await;
+    click(&root, "adapter-load").await;
+    assert!(text_of(&root, "settings-banner").ends_with("갱신하면 필요 1"));
+    let open = hold_next_update_reply();
+    press(&root, "수용").await;
+    click(&root, "switch-project").await;
+    assert!(text_of(&root, "settings-banner").ends_with("갱신하면 필요 모름"));
+    open.send(()).expect("앞 프로젝트의 수용 작업은 답을 기다린다");
+    settle().await;
+    assert_eq!(update_calls().last(), Some(&("adapters".to_string(), serde_json::json!([DEMO]))));
+    assert_eq!(update_calls().len(), 3);
+    assert!(text_of(&root, "settings-banner").ends_with("갱신하면 필요 모름"));
+    click(&root, "nav-어댑터 파일").await;
+    assert!(has(&root, "adapter-section") && !has(&root, "adapter-outcome"));
+    press_main_tab(&root, "갱신").await;
+    assert!(!has(&root, "missing-for-latest") && has(&root, "update-apply"));
+}
+
+/// 수용 뒤 다시 읽은 판정에서 앞 파일이 빠져 행·펼침의 자리가 당겨져도 행과 펼침은 파일 경로로 찾는다 — 같은 파일의 행·기능 표·
+/// 차이 칸은 같은 요소로 남고 다시 읽은 글을 보인다(세 목록의 key 가 실제로 쓰인다).
+#[wasm_bindgen_test]
+async fn rows_and_panels_keep_their_element_when_a_reread_drops_files() {
+    reset_update(fixture());
+    let row_at = |path: &str| {
+        let mut row = edited_row();
+        row["path"] = path.into();
+        row
+    };
+    let paths = [".a/one.json", ".b/two.json", ".c/three.json", ".d/four.json"];
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(adapter_reply(paths.iter().map(|path| row_at(path)).collect()))));
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    let in_row = |path: &str, label: &str| -> web_sys::HtmlElement {
+        let buttons = by_testid(&root, &format!("adapter-{path}")).query_selector_all("button").expect("단추");
+        (0..buttons.length()).map(|index| buttons.item(index).expect("단추").unchecked_into::<web_sys::HtmlElement>())
+            .find(|button| button.text_content().as_deref() == Some(label)).expect(label)
+    };
+    for (path, label) in [(".a/one.json", "기능 보기"), (".b/two.json", "차이"), (".c/three.json", "기능 보기"), (".d/four.json", "차이")] {
+        in_row(path, label).click();
+        settle().await;
+    }
+    let row_c = by_testid(&root, "adapter-.c/three.json");
+    let features_c = by_testid(&root, "features-.c/three.json");
+    let diff_d = by_testid(&root, "diff-.d/four.json");
+    let mut accepted = row_at(".c/three.json");
+    accepted["status"] = "in-sync".into();
+    accepted["features"] = serde_json::json!([{"name": "statusLine", "project": 3, "latest": 3, "verdict": "same"}]);
+    accepted["distance"] = 0.into();
+    let mut changed = row_at(".d/four.json");
+    changed["diff_vs_latest"] = "".into();
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(adapter_reply(vec![accepted, changed]))));
+    in_row(".c/three.json", "수용").click();
+    settle().await;
+    assert!(!has(&root, "adapter-.a/one.json") && !has(&root, "diff-.b/two.json") && has(&root, "adapter-.c/three.json"));
+    assert!(by_testid(&root, "adapter-.c/three.json").is_same_node(Some(&row_c)), "행 요소가 바뀌었다");
+    assert!(by_testid(&root, "features-.c/three.json").is_same_node(Some(&features_c)), "기능 표 요소가 바뀌었다");
+    assert!(by_testid(&root, "diff-.d/four.json").is_same_node(Some(&diff_d)), "차이 칸 요소가 바뀌었다");
+    assert!(text_of(&root, "adapter-.c/three.json").contains("최신과 0개 다름"));
+    assert_eq!(text_of(&root, "features-.c/three.json"), "▸ statusLine3 → 3같음");
+    assert!(text_of(&root, "diff-.d/four.json").contains("현재 ↔ 최신차이 없음"));
+}
+
+/// 전체 보기의 첫 읽기가 실패하면 안내 줄 대신 경고만 선다.
+#[wasm_bindgen_test]
+async fn matrix_failure_replaces_the_guide_line() {
+    reset_update(fixture());
+    MATRIX_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("invalid-path", "등록부가 JSON 이 아니다", ""))));
+    let root = mount(matrix_app);
+    settle().await;
+    assert!(text_of(&root, "adapter-matrix").contains("[불러오기] 를 누르면"));
+    click(&root, "matrix-load").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("등록부를 읽지 못했다 — 등록부가 JSON 이 아니다"));
+    assert!(!text_of(&root, "adapter-matrix").contains("[불러오기] 를 누르면"));
+}
+
+/// 앞 호출이 결과를 남긴 뒤 다음 호출이 뒤쪽 오류면 알림만 서고 마지막 결과(rc·출력)는 남는다(F-006).
+#[wasm_bindgen_test]
+async fn later_bridge_failure_keeps_the_last_update_result() {
+    reset_update(fixture());
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-preview").await;
+    assert_eq!(text_of(&root, "update-output"), DRY_RUN);
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("timeout", "시간 초과", ""))));
+    click(&root, "update-preview").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("갱신 호출이 실패했다 — 시간 초과"));
+    assert_eq!(text_of(&root, "update-rc"), "rc 0");
+    assert_eq!(text_of(&root, "update-output"), DRY_RUN);
+}
+
+/// 판정을 읽은 뒤 다음 [불러오기] 가 뒤쪽 오류면 알림만 서고 마지막 판정(소스·행)은 남는다. 표준 오류가 빈 오류의 알림에는
+/// 표준 오류 칸이 서지 않는다(F-006).
+#[wasm_bindgen_test]
+async fn later_load_failure_keeps_the_last_adapter_reading() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    assert!(has(&root, "adapter-.claude/settings.json"));
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("timeout", "시간 초과", ""))));
+    click(&root, "adapter-load").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("어댑터 판정을 읽지 못했습니다. 시간 초과"));
+    let alert = find(&root, r#"[role="alert"]"#);
+    assert!(alert.query_selector("span").expect("선택자").is_none(), "빈 표준 오류 칸이 섰다");
+    assert!(has(&root, "adapter-.claude/settings.json") && text_of(&root, "adapter-section").contains("소스 /projects/framework"));
 }

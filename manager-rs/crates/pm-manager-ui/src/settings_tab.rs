@@ -3,13 +3,15 @@
 //! 항목 목록의 정본은 그 사본의 키 레지스트리이고 판정은 그 사본의 `status --json` 의 `conf` 절이다. 화면은 둘을 겹쳐 그릴 뿐
 //! 값을 스스로 판정하지 않는다. 두 조회(`conf_keys`·`conf_values`)는 이 탭이 부르지 않는다 — 프로젝트를 고를 때 App 이 받아
 //! 프로젝트별로 들고 있다. 저장·되돌리기·원본 위치 전환 뒤에는 App 이 설정 두 조회와 가벼운 절을 다시 읽는다(낙관적 갱신 없음).
-//! 왼쪽 목록의 "어댑터 파일" 절 내용은 UI-5 가 채운다.
+//! 왼쪽 목록의 "어댑터 파일" 을 고르면 오른쪽에 어댑터 절이 선다. 그 절이 받아 온 판정의 "갱신하면 필요" 목록이 배너·행 표시의
+//! 다섯 번째 목록을 채운다(가벼운 절은 원본을 해소하지 않아 그 목록이 늘 null 이다).
 
-use crate::error_detail;
+use crate::adapter_section::AdapterSection;
+use crate::{call_and_reread, error_detail};
 use crate::question_mode::QuestionMode;
 use crate::run::use_optional_project_run;
+use crate::update_tab::UpdateBridge;
 use dioxus::prelude::*;
-use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{
     applied_text, banner_text, budget_harness, build_items, build_sections, field_blocked, field_of, field_view, foldable,
@@ -62,34 +64,15 @@ impl PartialEq for SettingsBridge {
     }
 }
 
-/// 쓰는 설정 호출 하나를 탭 몸체보다 오래 사는 작업에서 끝까지 부른다. 답이 `reread` 를 만족하면(성공) 그 작업이 호출한
-/// 프로젝트를 다시 읽게 한다 — 답을 기다리는 동안 가운데 탭이나 프로젝트를 바꿔 몸체가 내려가도 뒤쪽은 이미 썼으므로 다시
-/// 읽는다(React 의 `await` 뒤 `onReload`). 답 자체(결과 칸·알림·편집 비움·실행 중 표시)는 돌려준 받는 쪽으로만 가고, 그
-/// 받는 쪽은 몸체의 작업이 기다리므로 몸체가 내려가면 함께 버려진다.
-fn call_and_reread<T: 'static>(call: LocalBoxFuture<'static, T>, path: String, on_reload: EventHandler<String>,
-                               reread: fn(&T) -> bool) -> oneshot::Receiver<T> {
-    let (deliver, delivered) = oneshot::channel();
-    dioxus::core::spawn_forever(async move {
-        let reply = call.await;
-        if reread(&reply) {
-            on_reload.call(path);
-        }
-        // 받는 쪽이 없으면(몸체가 내려감) 답은 여기서 끝난다 — 화면에 넣을 자리가 없다.
-        if deliver.send(reply).is_err() {
-            return;
-        }
-    });
-    delivered
-}
-
-/// 설정 탭. 프로젝트를 고르기 전에는 안내만 낸다.
+/// 설정 탭. 프로젝트를 고르기 전에는 안내만 낸다. `adapter_conf` 는 어댑터 절이 받아 온 판정이다(전이면 None).
 #[component]
 pub fn SettingsTab(light: Option<Entry>, settings: Option<SettingsEntry>, bridge: SettingsBridge,
-                   on_reload: EventHandler<String>) -> Element {
+                   on_reload: EventHandler<String>, update_bridge: UpdateBridge, adapter_conf: Option<ConfSection>,
+                   on_adapter_conf: EventHandler<ConfSection>) -> Element {
     let Some(run) = use_optional_project_run() else {
         return rsx! { p { class: "px-4 py-3 text-slate-500", "프로젝트를 고르면 설정이 나타납니다." } };
     };
-    rsx! { SettingsTabBody { path: run.path, light, settings, bridge, on_reload } }
+    rsx! { SettingsTabBody { path: run.path, light, settings, bridge, on_reload, update_bridge, adapter_conf, on_adapter_conf } }
 }
 
 /// 행 하나의 표식 — 필수 누락·폐지·모르는 항목·갱신하면 필요.
@@ -212,7 +195,8 @@ fn name_cell(label: &str, key: &str, description: &str) -> Element {
 
 #[component]
 fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<SettingsEntry>, bridge: SettingsBridge,
-                   on_reload: EventHandler<String>) -> Element {
+                   on_reload: EventHandler<String>, update_bridge: UpdateBridge, adapter_conf: Option<ConfSection>,
+                   on_adapter_conf: EventHandler<ConfSection>) -> Element {
     let mut error = use_signal(|| None::<BridgeError>);
     let mut edits = use_signal(Edits::default);
     let mut new_key = use_signal(String::new);
@@ -319,7 +303,11 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
             }
         };
     };
-    let conf = status.conf.clone();
+    // 다섯 번째 목록(`missing_for_latest`)만 어댑터 절이 받아 온 값으로 바꾼다. 나머지 넷은 가벼운 절이 더 새 값이다.
+    let mut conf = status.conf.clone();
+    if let Some(adapter) = adapter_conf {
+        conf.missing_for_latest = adapter.missing_for_latest;
+    }
     let edits_now = edits();
     let sections = build_sections(&keys, &value_names(&values, &edits_now));
     let changed_count = edits_now.len();
@@ -653,7 +641,9 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                         }
                     }
                     div { class: "min-w-0 flex-1 overflow-y-auto px-4 py-2",
-                        if let Some(chosen) = chosen.filter(|_| current.as_deref() != Some(ADAPTER_NAV)) {
+                        if current.as_deref() == Some(ADAPTER_NAV) {
+                            AdapterSection { path: path.clone(), bridge: update_bridge.clone(), on_conf_loaded: on_adapter_conf }
+                        } else if let Some(chosen) = chosen {
                             section { "data-testid": "group-{chosen.group}",
                                 for reason in off_reasons {
                                     p { key: "{reason}", "data-testid": "switched-off-{chosen.group}", class: "mb-1 text-[11px] text-slate-500",

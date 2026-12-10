@@ -1,8 +1,8 @@
 //! 화면이 뒤쪽을 부르는 유일한 자리 — `POST /api/<이름>` (`api.ts` 의 `httpBridge`). wasm 전용.
 //! 호출 이름과 인자 순서는 `pm_manager_model::Call` 한 곳에서 정한다.
 
-use pm_manager_model::{BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfValuesDocument,
-                       DelegateModelsDocument, Edits, ProjectsResponse, Reply, StatusDocument, TagsResponse};
+use pm_manager_model::{AdapterMatrixDocument, AdapterResponse, BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult,
+                       ConfValuesDocument, DelegateModelsDocument, Edits, ProjectsResponse, Reply, StatusDocument, TagsResponse};
 use serde::de::DeserializeOwned;
 
 /// 창이 자기를 밝히는 표시 — 창이 여는 주소의 질의 하나다(그 밖의 손님은 브라우저다).
@@ -77,4 +77,24 @@ pub async fn delegate_models(path: String, harness: String) -> Result<DelegateMo
 
 pub async fn upstream_set(path: String, value: String) -> Result<CommandResult, BridgeError> {
     call(Call::UpstreamSet { path, value }).await
+}
+
+pub async fn update_preview(path: String) -> Result<CommandResult, BridgeError> {
+    call(Call::UpdatePreview { path }).await
+}
+
+pub async fn update_apply(path: String) -> Result<CommandResult, BridgeError> {
+    call(Call::UpdateApply { path }).await
+}
+
+pub async fn adapters(path: String) -> Result<AdapterResponse, BridgeError> {
+    call(Call::Adapters { path }).await
+}
+
+pub async fn adapter_accept(path: String, relpath: String) -> Result<CommandResult, BridgeError> {
+    call(Call::AdapterAccept { path, relpath }).await
+}
+
+pub async fn adapter_matrix() -> Result<AdapterMatrixDocument, BridgeError> {
+    call(Call::AdapterMatrix).await
 }

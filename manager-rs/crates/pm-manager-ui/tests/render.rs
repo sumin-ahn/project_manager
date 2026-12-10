@@ -7,7 +7,8 @@ use dioxus::prelude::*;
 use pm_manager_model::{BridgeError, ConfKeysDocument, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{ConfigTab, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
-                    SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions};
+                    SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
+                    UpdateCalls, UpdateTab};
 use serde_json::{json, Map, Value};
 
 const DEMO: &str = "/projects/demo";
@@ -466,18 +467,38 @@ fn no_reload(_: String) {
     panic!("문자열 그리기 시험은 다시 읽기를 부르지 않는다");
 }
 
+/// 문자열 그리기 시험의 갱신·어댑터 바깥 — 누르지 않으므로 불리면 멈춘다.
+fn still_update_bridge() -> UpdateBridge {
+    UpdateBridge::new(UpdateCalls {
+        update_preview: Box::new(|_| panic!("문자열 그리기 시험은 미리 보기를 부르지 않는다")),
+        update_apply: Box::new(|_| panic!("문자열 그리기 시험은 적용을 부르지 않는다")),
+        adapters: Box::new(|_| panic!("문자열 그리기 시험은 어댑터 판정을 부르지 않는다")),
+        adapter_accept: Box::new(|_, _| panic!("문자열 그리기 시험은 수용을 부르지 않는다")),
+        adapter_matrix: Box::new(|| panic!("문자열 그리기 시험은 전체 보기를 부르지 않는다")),
+    })
+}
+
+fn no_adapter_conf(_: ConfSection) {
+    panic!("문자열 그리기 시험은 어댑터 판정을 받지 않는다");
+}
+
 #[component]
-fn SettingsIn(light: Option<Entry>, settings: Option<SettingsEntry>, show_unset: bool) -> Element {
+fn SettingsIn(light: Option<Entry>, settings: Option<SettingsEntry>, show_unset: bool, adapter_conf: Option<ConfSection>) -> Element {
     let bridge = use_hook(|| still_bridge(show_unset));
-    rsx! { SettingsTab { light, settings, bridge, on_reload: no_reload } }
+    let update_bridge = use_hook(still_update_bridge);
+    rsx! { SettingsTab { light, settings, bridge, on_reload: no_reload, update_bridge, adapter_conf, on_adapter_conf: no_adapter_conf } }
 }
 
 fn settings_tab(conf: ConfSection, values: ConfValues, show_unset: bool) -> String {
+    settings_tab_with(conf, values, show_unset, None)
+}
+
+fn settings_tab_with(conf: ConfSection, values: ConfValues, show_unset: bool, adapter_conf: Option<ConfSection>) -> String {
     let mut document = fixture();
     document.conf = conf;
     let light = entry(document);
     let settings = Some(SettingsEntry { keys: Some(settings_keys()), values: Some(values), ..Default::default() });
-    in_run(rsx! { SettingsIn { light, settings, show_unset } })
+    in_run(rsx! { SettingsIn { light, settings, show_unset, adapter_conf } })
 }
 
 /// SettingsTab 5·6·8·10 — 첫 진입은 배지가 있는 첫 절(runtime)이고 그 절의 행만 선다. 왼쪽 목록은 레지스트리 그룹 순서 + 그 밖의
@@ -528,18 +549,18 @@ fn failed_or_missing_reads_show_the_reason_only() {
     let failure = |message: &str| BridgeError { kind: "old-generation".to_string(), message: message.to_string(),
                                                 stderr: String::new(), rc: Some(2) };
     let settings = Some(SettingsEntry { error: Some(failure("먼저 갱신하라.")), ..Default::default() });
-    let html = in_run(rsx! { SettingsIn { light: entry(fixture()), settings, show_unset: false } });
+    let html = in_run(rsx! { SettingsIn { light: entry(fixture()), settings, show_unset: false, adapter_conf: None } });
     assert!(text(&html).contains("설정을 읽지 못했습니다. 먼저 갱신하라."), "{html}");
     assert!(element(&html, "settings-banner").is_none());
     let light = Some(Entry { error: Some(failure("10초 안에 응답이 없다")), ..Default::default() });
     let settings = Some(SettingsEntry { keys: Some(settings_keys()), values: Some(demo_values()), ..Default::default() });
-    let html = in_run(rsx! { SettingsIn { light, settings, show_unset: false } });
+    let html = in_run(rsx! { SettingsIn { light, settings, show_unset: false, adapter_conf: None } });
     assert!(text(&html).contains("설정을 읽지 못했습니다. 10초 안에 응답이 없다"), "{html}");
     assert!(element(&html, "settings-nav").is_none());
-    let html = in_run(rsx! { SettingsIn { light: None, settings: None, show_unset: false } });
+    let html = in_run(rsx! { SettingsIn { light: None, settings: None, show_unset: false, adapter_conf: None } });
     assert!(text(&html).contains("설정을 불러오는 중입니다."), "{html}");
     let html = dioxus_ssr::render_element(rsx! { ProjectRunProvider { run: None,
-        SettingsIn { light: None, settings: None, show_unset: false } } });
+        SettingsIn { light: None, settings: None, show_unset: false, adapter_conf: None } } });
     assert!(text(&html).contains("프로젝트를 고르면 설정이 나타납니다."), "{html}");
 }
 
@@ -565,4 +586,73 @@ fn question_mode_prefills_recommended_and_titles_by_label() {
     assert_eq!(text(&title), rows[0].label);
     assert!(title.contains(&format!(r#"title="{}""#, rows[0].key)));
     assert!(text(&element(&html, "fill-recommended").expect("권장값 채우기")).contains(&format!("({}개)", recommended.len())));
+}
+
+// ── 갱신 탭과 어댑터 절 (UI-5) ──────────────────────────────────────────
+
+#[component]
+fn UpdateIn(light: Option<Entry>, latest: Option<String>, adapter_conf: Option<ConfSection>) -> Element {
+    let bridge = use_hook(still_update_bridge);
+    rsx! { UpdateTab { light, latest, adapter_conf, bridge, on_applied: no_reload } }
+}
+
+fn update_tab(latest: Option<&str>, adapter_conf: Option<ConfSection>) -> String {
+    in_run(rsx! { UpdateIn { light: entry(fixture()), latest: latest.map(str::to_string), adapter_conf } })
+}
+
+/// UpdateTab 2·3 — 최신 태그가 높으면 "갱신 있음 ↑", 같으면 "최신", 모르면 배지가 없고 "최신 태그 모름" 이 선다.
+#[test]
+fn update_badge_tells_update_latest_or_nothing() {
+    let newer = update_tab(Some("v2.0.0"), None);
+    assert_eq!(text(&element(&newer, "update-badge").expect("배지")), "갱신 있음 ↑");
+    let same = update_tab(Some("v1.7.13"), None);
+    assert_eq!(text(&element(&same, "update-badge").expect("배지")), "최신");
+    let unknown = update_tab(None, None);
+    assert!(element(&unknown, "update-badge").is_none());
+    assert!(text(&element(&unknown, "UpdateTab").expect("갱신 탭")).contains("v1.7.13↔최신 태그 모름"), "{unknown}");
+}
+
+/// UpdateTab 4 — "갱신하면 필요한 설정" 줄은 어댑터 절이 받아 온 판정이 목록일 때만 선다(가벼운 절의 목록은 보지 않는다).
+#[test]
+fn missing_for_latest_line_comes_only_from_the_adapter_reply() {
+    assert_eq!(fixture().conf.missing_for_latest, Some(Vec::new()));
+    let without = update_tab(Some("v2.0.0"), None);
+    assert!(element(&without, "missing-for-latest").is_none() && element(&without, "update-preview").is_some());
+    let loaded = update_tab(Some("v2.0.0"), Some(settings_conf(&[], json!(["qa.platforms"]))));
+    assert_eq!(text(&element(&loaded, "missing-for-latest").expect("줄")), "갱신하면 필요한 설정 1");
+    let unknown = update_tab(Some("v2.0.0"), Some(settings_conf(&[], Value::Null)));
+    assert!(element(&unknown, "missing-for-latest").is_none() && element(&unknown, "update-apply").is_some());
+}
+
+/// 진행 중인 세션 수 글은 세션이 있을 때만 [적용] 옆에 선다(시험 자료는 열린 기록 둘).
+#[test]
+fn live_session_count_shows_only_while_sessions_run() {
+    let busy = update_tab(Some("v2.0.0"), None);
+    assert!(text(&element(&busy, "UpdateTab").expect("갱신 탭")).contains("적용진행 중인 세션 2"), "{busy}");
+    let mut document = fixture();
+    document.slots.retain(|row| !row.alive);
+    let quiet = in_run(rsx! { UpdateIn { light: entry(document), latest: Some("v2.0.0".to_string()), adapter_conf: None } });
+    assert!(element(&quiet, "update-apply").is_some() && !quiet.contains("진행 중인 세션"), "{quiet}");
+}
+
+/// UpdateTab 12 — 고른 프로젝트가 없으면 안내만 있고 단추가 없다.
+#[test]
+fn update_tab_without_project_has_no_buttons() {
+    let html = dioxus_ssr::render_element(rsx! {
+        ProjectRunProvider { run: None, UpdateIn { light: None, latest: None, adapter_conf: None } }
+    });
+    assert_eq!(text(&element(&html, "UpdateTab").expect("갱신 탭")), "프로젝트를 고르면 갱신 상태가 온다");
+    assert!(element(&html, "update-apply").is_none() && element(&html, "update-preview").is_none());
+}
+
+/// 설정 탭의 다섯 번째 목록은 어댑터 절이 받아 온 판정으로 바뀐다 — 가벼운 절의 null(모름)을 목록이 덮고 행 표시가 선다.
+#[test]
+fn settings_banner_takes_the_fifth_list_from_the_adapter_reply() {
+    let before = settings_tab(settings_conf(&["runtime.py"], Value::Null), demo_values(), false);
+    assert!(text(&element(&before, "settings-banner").expect("배너")).ends_with("갱신하면 필요 모름"));
+    let after = settings_tab_with(settings_conf(&["runtime.py"], Value::Null), demo_values(), false,
+                                  Some(settings_conf(&[], json!(["runtime.py"]))));
+    assert_eq!(text(&element(&after, "settings-banner").expect("배너")),
+               "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
+    assert!(text(&element(&after, "conf-runtime.py").expect("행")).contains("갱신하면 필요"), "{after}");
 }

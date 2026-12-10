@@ -8,7 +8,7 @@
 
 | crate | 내용 | 빌드 대상 |
 |---|---|---|
-| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄, 행 동작 문구(비활성 사유, 강제 닫기 설명, todo 줄), 구성 탭 글 줄(슬롯 브랜치 줄, 검증 칸, 보존 브랜치 사유), 설정 탭 행 만들기와 판정(접기, 스위치, 값 칸 꼴, 압축 한도 글), 질문형 순서, 설정 두 조회 합치기 | 네이티브, wasm |
+| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄, 행 동작 문구(비활성 사유, 강제 닫기 설명, todo 줄), 구성 탭 글 줄(슬롯 브랜치 줄, 검증 칸, 보존 브랜치 사유), 설정 탭 행 만들기와 판정(접기, 스위치, 값 칸 꼴, 압축 한도 글), 질문형 순서, 설정 두 조회 합치기, 갱신 탭 출력 줄 강조와 진행 중 세션 수, 어댑터 파일 상태 이름과 칸 글, 전체 보기 행과 칸 | 네이티브, wasm |
 | `crates/pm-manager-ui` | 화면 컴포넌트, 뒤쪽 호출, wasm 진입 | wasm (컴포넌트는 네이티브 시험에서도 빌드) |
 
 의존 방향은 `pm-manager-ui -> pm-manager-model` 이고 엔진 crate 는 쓰지 않는다. `Cargo.lock` 을 추적하고 모든 명령에
@@ -37,19 +37,21 @@
 ```bash
 cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked   # 판정 단위 시험, 문자열 그리기 시험
 python3 tools/uidev/ui.py build          # 화면 산출물 manager-rs/target/ui-dist/ (매번 지우고 다시 만든다)
-python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 탭·행 동작·구성 탭·설정 탭·질문형 누름 시험 (tests/browser.rs)
+python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 탭·행 동작·구성 탭·설정 탭·질문형·갱신 탭·어댑터 절·전체 보기 누름 시험 (tests/browser.rs)
 python3 tools/uidev/compare.py           # React 화면과의 구조 비교 (로컬 전용, 마지막 줄 "구조 비교 결과: 같음")
 ```
 
 구조 비교는 화면 빌드를 먼저 하고, 임시 작업 폴더(`--work <없는 폴더>` 로 자리를 정하면 끝나도 남는다)에 시험 홈 둘
-(`homes/`, 홈 A 에는 아이들·readonly 슬롯과 둘째 task `t2` 를 더한다)과 그 둘만 적힌 등록부를 만든 뒤 홈의 처음 상태를
-`homes-initial/` 에 복사해 둔다. 각본(`tools/uidev/scenarios/*.json`)마다, 화면마다 시험 홈을 처음 상태로 되돌리고(같은
-자리라 화면에 보이는 경로가 같다) 같은 Python 뒤쪽에서 각본의 동작(누름, 고르기, 입력, 가운데 탭 고르기, 글로 찾은 단추
-누름, 체크 칸 누름. 입력은 칸의 글을 바꾼다)을 한 뒤, 단계마다 React 화면과 Rust 화면의 `data-testid` 요소(단추 꺼짐과
-체크 여부 포함), 탭 상태, 이름표를 단 입력 칸, `/api` 호출을 비교한다. 쓰기 호출(`run`, `conf_save`, `conf_reset`,
-`upstream_set`)은 순서까지 비교한다. 행 동작·구성 탭·설정 탭 각본은 시험 홈에 실제로 쓰고, repo 추가는 시험 홈 A 옆의
-원본 저장소(`homes/A-code.git`)를 쓴다(네트워크 너머 저장소를 쓰지 않는다). 창을 띄우지 않고 작업 폴더 안의 임시 프로필,
-npm 설정 파일, npm 캐시만 쓴다.
+(`homes/`, 홈 A 에는 아이들·readonly 슬롯과 둘째 task `t2` 를 더한다)과 그 둘만 적힌 등록부를 만든다. 두 홈이 받는
+원본은 작업 폴더 안 저장소(`upstream/`. 이 저장소 HEAD 를 clone 해 엔진 판 하나 올림과 codex 설정 한 줄 바꿈을 커밋하고
+그 판으로 태그를 단 것)로 돌린 뒤 홈의 처음 상태를 `homes-initial/` 에 복사해 둔다. 각본(`tools/uidev/scenarios/*.json`)
+마다, 화면마다 시험 홈을 처음 상태로 되돌리고(같은 자리라 화면에 보이는 경로가 같다) 같은 Python 뒤쪽에서 각본의
+동작(누름, 고르기, 입력, 가운데 탭 고르기, 글이나 이름표로 찾은 단추 누름(표의 한 행 안으로 좁힐 수 있다), 체크 칸
+누름. 입력은 칸의 글을 바꾼다)을 한 뒤, 단계마다 React 화면과 Rust 화면의 `data-testid` 요소(단추 꺼짐과 체크 여부
+포함), 탭 상태, 이름표를 단 입력 칸, `/api` 호출을 비교한다. 쓰기 호출(`run`, `conf_save`, `conf_reset`,
+`upstream_set`, `update_apply`, `adapter_accept`)은 순서까지 비교한다. 행 동작·구성 탭·설정 탭·갱신 탭 각본은 시험 홈에
+실제로 쓰고, repo 추가는 시험 홈 A 옆의 원본 저장소(`homes/A-code.git`)를, 갱신은 작업 폴더 안 원본(`upstream/`)을
+쓴다(네트워크 너머 저장소를 쓰지 않는다). 창을 띄우지 않고 작업 폴더 안의 임시 프로필, npm 설정 파일, npm 캐시만 쓴다.
 
 ## 시험용 진입
 
