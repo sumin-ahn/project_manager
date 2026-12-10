@@ -4,12 +4,14 @@
 //! 잠금을 잡고, 조회는 잠금을 잡지 않으며 아무것도 만들지 않는다. 없는 파일만 빈 문서이고, 그 자리가 폴더이거나 그 밖의
 //! OS 오류이면 오류다(Python 판은 `is_file()` 이 거짓인 모든 경우를 빈 문서로 본다. 설계 "Python 판과 다른 동작" 4·5).
 
-use crate::fs::{exclusive_file_lock, is_absent, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
-use crate::paths::{display, task_todo_file, task_todo_lock_file};
+use crate::clock::{today_local, utc_date_digits, Clock};
+use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
+use crate::paths::{display, task_pm_state_file, task_pm_state_template_file, task_todo_file, task_todo_lock_file, tasks_dir};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
-use pm_core::task_rules::{validate_task_name, validate_todo_doc};
+use pm_core::task_rules::{archive_candidate_name, render_initial_task_pm_state, validate_task_name, validate_todo_doc};
+use std::path::{Path, PathBuf};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonErrorKind, JsonLayout};
 
 const TODOS_KEY: &str = "todos";
@@ -66,6 +68,96 @@ pub fn read_task_todos(home: &Home, name: &str) -> Result<Vec<JValue>, EngineErr
         Some(JValue::Arr(todos)) => Ok(todos.clone()),
         _ => unreachable!("validate_todo_doc 가 todos 배열을 확인했다"),
     }
+}
+
+// ── task 보관 폴더와 첫 pm_state (R3-04) ─────────────────────────────────
+
+/// `_ENDED_DIR_NAME` — 끝낸 task 서술 폴더의 보관 뿌리(`.local/tasks/_ended/`).
+pub const ENDED_DIR_NAME: &str = "_ended";
+/// 같은 날 같은 이름의 둘째 보관 폴더 순번.
+const SECOND_ARCHIVE_ORDINAL: u32 = 2;
+
+/// task 이름 검사(등록 저장소 없이)의 실패를 Python `InvalidTaskName` 엔진 오류로.
+fn check_task_name(name: &str) -> Result<(), EngineError> {
+    validate_task_name(name, &[], Os::CURRENT).map_err(|error| EngineError::new("InvalidTaskName", error.to_string()))
+}
+
+/// 링크가 아닌 실제 폴더인가(Python `is_dir() and not is_symlink()`). 없음·중간이 폴더 아님은 거짓, 그 밖의 OS 오류는 엔진
+/// 오류다(Python 은 거짓).
+fn real_dir(path: &Path) -> Result<bool, EngineError> {
+    if !is_dir(path)? {
+        return Ok(false);
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| FsError::io(error, path))?;
+    Ok(!metadata.file_type().is_symlink())
+}
+
+/// `task_archive_candidates(home, name)` — `_ended/<name>-YYYYMMDD[-N]` 꼴의 실제 폴더(링크·파일 제외)를 이름 순으로.
+pub fn task_archive_candidates(home: &Home, name: &str) -> Result<Vec<PathBuf>, EngineError> {
+    check_task_name(name)?;
+    let ended_root = tasks_dir(home).join(ENDED_DIR_NAME);
+    if !real_dir(&ended_root)? {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(&ended_root).map_err(|error| FsError::io(error, &ended_root))?;
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| FsError::io(error, &ended_root))?;
+        let file_name = entry.file_name();
+        let Some(entry_name) = file_name.to_str() else { continue };
+        let path = entry.path();
+        if archive_candidate_name(name, entry_name) && real_dir(&path)? {
+            candidates.push((entry_name.to_string(), path));
+        }
+    }
+    candidates.sort();
+    Ok(candidates.into_iter().map(|(_, path)| path).collect())
+}
+
+/// `_archive_dest(home, name)` — `_ended/<name>-<UTC 날짜>`, 이미 있으면 `-2`·`-3`… 을 붙인다. 있음 확인의 OS 오류는 엔진
+/// 오류다(Python 은 없음).
+pub fn archive_dest(home: &Home, name: &str, clock: &dyn Clock) -> Result<PathBuf, EngineError> {
+    let date = utc_date_digits(clock);
+    let ended_root = tasks_dir(home).join(ENDED_DIR_NAME);
+    let mut dest = ended_root.join(format!("{name}-{date}"));
+    let mut ordinal = SECOND_ARCHIVE_ORDINAL;
+    while exists(&dest)? {
+        dest = ended_root.join(format!("{name}-{date}-{ordinal}"));
+        ordinal += 1;
+    }
+    Ok(dest)
+}
+
+/// Python `Path.exists()`(링크는 따라간다) — 없음·중간이 폴더 아님만 거짓, 그 밖의 OS 오류는 엔진 오류.
+fn exists(path: &Path) -> Result<bool, EngineError> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if is_absent(&error) => Ok(false),
+        Err(error) => Err(FsError::io(error, path).into()),
+    }
+}
+
+/// `ensure_task_pm_state(home, name)` — task pm_state 가 있으면 그대로, 없으면 공용 틀을 task 첫 세션 꼴로 바꿔 원자 교체로
+/// 쓴다(날짜는 현지 오늘). 틀이 없으면 `FileNotFoundError`, 틀 형식이 어긋나면 `ValueError` 엔진 오류.
+pub fn ensure_task_pm_state(home: &Home, name: &str, clock: &dyn Clock) -> Result<PathBuf, EngineError> {
+    check_task_name(name)?;
+    let target = task_pm_state_file(home, name);
+    if exists(&target)? {
+        return Ok(target);
+    }
+    let template = task_pm_state_template_file(home);
+    if !exists(&template)? {
+        return Err(EngineError::new(
+            "FileNotFoundError",
+            format!("task pm_state template 부재: {} — task state를 만들 수 없다", display(&template)),
+        ));
+    }
+    let rendered = render_initial_task_pm_state(&read_text(&template)?, &today_local(clock)?)
+        .map_err(|detail| EngineError::new("ValueError", detail))?;
+    let parent = target.parent().expect("pm_state 는 task 폴더 안에 있다");
+    std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
+    write_atomic(&target, rendered.as_bytes())?;
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -184,5 +276,63 @@ mod tests {
         assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "UnicodeEncodeError");
         put_todo(&home, "job", b"{\"todos\": [], \"next_id\": 1, \"x\": \"\xff\"}");
         assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "UnicodeDecodeError");
+    }
+
+    use crate::worktree_git::slot_fixture::FIXED_CLOCK;
+
+    /// Python `test_task_archive_candidates_only_exact_real_directories` — 정확한 꼴의 실제 폴더만, 이름 순.
+    #[test]
+    fn task_archive_candidates_only_exact_real_directories() {
+        let (_d, home) = home();
+        let ended = tasks_dir(&home).join(ENDED_DIR_NAME);
+        for name in ["job-20260827", "job-20260827-2", "job-20260827.txt", "other-20260827"] {
+            std::fs::create_dir_all(ended.join(name)).unwrap();
+        }
+        std::fs::write(ended.join("job-20260828"), "file").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(ended.join("job-20260827"), ended.join("job-20260829")).unwrap();
+        let names: Vec<String> = task_archive_candidates(&home, "job")
+            .unwrap()
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["job-20260827", "job-20260827-2"]);
+        assert_eq!(task_archive_candidates(&home, "none").unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(task_archive_candidates(&home, "a b").unwrap_err().kind, "InvalidTaskName");
+    }
+
+    /// 같은 날 둘째 종료는 `-2`, 셋째는 `-3`. 날짜는 시계의 UTC 날짜다.
+    #[test]
+    fn archive_dest_adds_ordinal_on_same_day() {
+        let (_d, home) = home();
+        let first = archive_dest(&home, "job", &FIXED_CLOCK).unwrap();
+        assert_eq!(first, tasks_dir(&home).join("_ended/job-20261210"));
+        std::fs::create_dir_all(&first).unwrap();
+        let second = archive_dest(&home, "job", &FIXED_CLOCK).unwrap();
+        assert_eq!(second, tasks_dir(&home).join("_ended/job-20261210-2"));
+        std::fs::create_dir_all(&second).unwrap();
+        assert_eq!(archive_dest(&home, "job", &FIXED_CLOCK).unwrap(), tasks_dir(&home).join("_ended/job-20261210-3"));
+    }
+
+    /// 있으면 바이트 그대로, 없으면 틀로 만든다(현지 날짜). 틀이 없으면 `FileNotFoundError`.
+    #[test]
+    fn ensure_task_pm_state_renders_once() {
+        let (_d, home) = home();
+        let missing = ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap_err();
+        assert_eq!(missing.kind, "FileNotFoundError");
+        assert!(!task_dir(&home, "job").exists());
+        let template = task_pm_state_template_file(&home);
+        std::fs::create_dir_all(template.parent().unwrap()).unwrap();
+        std::fs::write(&template, "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n").unwrap();
+        let target = ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "2026-12-10\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n"
+        );
+        std::fs::write(&target, "손댄 글").unwrap();
+        ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "손댄 글");
+        std::fs::write(&template, "절 없음").unwrap();
+        assert_eq!(ensure_task_pm_state(&home, "other", &FIXED_CLOCK).unwrap_err().kind, "ValueError");
     }
 }

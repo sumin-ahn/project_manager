@@ -6,7 +6,9 @@
 use crate::fs::{is_absent, is_dir, is_file, read_text, FsError};
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
-use pm_pycompat::pyfmt::py_strip;
+use pm_core::identity_args::path_component_rejection;
+use pm_core::worktree_records::SlotResolutionError;
+use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -621,6 +623,95 @@ pub fn dashboard_lock_file(home: &Home) -> PathBuf {
     home.local_dir.join("dashboard.lock")
 }
 
+// ── 슬롯 값 (R3-04, Python `infra/worktree_paths.py` 의 슬롯 값 판정) ──────────
+
+/// `_SLOT_VALUE_ALT_SEPARATOR` — OS 마다 해석이 갈리는 백슬래시 구분자.
+const SLOT_VALUE_ALT_SEPARATOR: char = '\\';
+/// `_SLOT_HOME_VALUE` — PM 홈 자신을 가리키는 슬롯 값.
+pub const SLOT_HOME_VALUE: &str = ".";
+/// 슬롯 자리의 첫 마디.
+const WORK_SEGMENT: &str = "work";
+/// 슬롯 자리의 마디 수(`work/<이름>`).
+const SLOT_SEGMENTS: usize = 2;
+
+/// `_is_pool_worktree_slot(home, slot)` — 슬롯 값의 실제 경로가 `work/` 바로 아래 한 마디인가. 경로 해석의 OS 오류는 엔진
+/// 오류다(Python 은 거짓, 설계 G26).
+pub fn is_pool_worktree_slot(home: &Home, slot: &str) -> Result<bool, EngineError> {
+    let resolved = resolve_lenient(&home.root.join(slot))?;
+    let work = resolve_lenient(&work_dir(home))?;
+    Ok(resolved.strip_prefix(&work).is_ok_and(|relative| relative.components().count() == 1))
+}
+
+/// `normalize_slot` 의 실패 — 값 거절(Python `SlotResolutionError`)과 경로 해석의 OS 오류.
+#[derive(Debug)]
+pub enum SlotValueError {
+    Refused(SlotResolutionError),
+    Engine(EngineError),
+}
+
+impl From<EngineError> for SlotValueError {
+    fn from(error: EngineError) -> Self {
+        SlotValueError::Engine(error)
+    }
+}
+
+fn slot_refused(text: String) -> SlotValueError {
+    SlotValueError::Refused(SlotResolutionError(text))
+}
+
+/// `_normalize_slot(home, slot_arg)` — `--slot` 값을 PM 홈 상대 슬롯 값으로(접두 없는 이름은 `work/` 를 붙인다). 구문(빈 값,
+/// 백슬래시, 절대 경로, 마디 안전), 자리(`.` 또는 `work/` 바로 아래 한 마디), 해석(실제 경로가 홈 안)을 확인한다.
+pub fn normalize_slot(home: &Home, text: &str) -> Result<String, SlotValueError> {
+    let quoted = py_repr_str(text);
+    let value = py_strip(text);
+    if value.is_empty() {
+        return Err(slot_refused(
+            "슬롯 값 형식 오류 — 빈값. PM 홈 안의 슬롯 경로(`work/<repo>_<N>` 또는 접두 생략 `<repo>_<N>`)를 지정하라(슬롯 경계 보호)."
+                .to_string(),
+        ));
+    }
+    if value.contains(SLOT_VALUE_ALT_SEPARATOR) || value.starts_with(SLOT_ID_SEPARATOR) {
+        return Err(slot_refused(format!(
+            "슬롯 값 {quoted} 형식 오류 — 절대경로·백슬래시 구분자는 PM 홈 상대 슬롯 경로가 아니다(경로구분자·절대경로 거부·슬롯 경계 보호)."
+        )));
+    }
+    let slot =
+        if value.contains(SLOT_ID_SEPARATOR) || value == SLOT_HOME_VALUE { value.to_string() } else { format!("{WORK_SEGMENT}/{value}") };
+    let parts: Vec<&str> = slot.split(SLOT_ID_SEPARATOR).filter(|part| !part.is_empty() && *part != SLOT_HOME_VALUE).collect();
+    for part in &parts {
+        if let Some(reason) = path_component_rejection(part) {
+            return Err(slot_refused(format!(
+                "슬롯 값 {quoted} 형식 오류 — 마디 {reason}(POSIX·Windows 공통 안전 마디만·슬롯 경계 보호)."
+            )));
+        }
+    }
+    let normalized = if parts.is_empty() { SLOT_HOME_VALUE.to_string() } else { parts.join("/") };
+    if normalized != SLOT_HOME_VALUE && (parts.len() != SLOT_SEGMENTS || parts[0] != WORK_SEGMENT) {
+        return Err(slot_refused(format!(
+            "슬롯 값 {quoted} 형식 오류 — 슬롯 자리는 PM 홈 자신(`.`) 또는 `work/` 직계 하위 한 마디다(`work/` 단독·슬롯 하위 경로 거부·슬롯 경계 보호)."
+        )));
+    }
+    let resolved_home = resolve_lenient(&home.root)?;
+    let resolved = resolve_lenient(&slot_folder(&home.root, &normalized))?;
+    if resolved != resolved_home && !resolved.starts_with(&resolved_home) {
+        return Err(slot_refused(format!(
+            "슬롯 값 {quoted} 형식 오류 — 해소 경로 {} 가 PM 홈({}) 밖이다(symlink 탈출 거부·슬롯 경계 보호).",
+            display(&resolved),
+            display(&resolved_home)
+        )));
+    }
+    Ok(normalized)
+}
+
+/// `_slot_from_cwd(home)` — `cwd` 가 `work/<이름>[/…]` 안이면 `work/<이름>`, 밖이면 None. 경로 해석의 OS 오류는 엔진 오류다
+/// (Python 은 None, 설계 G25).
+pub fn slot_from_cwd(home: &Home, cwd: &Path) -> Result<Option<String>, EngineError> {
+    let resolved = resolve_lenient(cwd)?;
+    let work = resolve_lenient(&work_dir(home))?;
+    let Ok(relative) = resolved.strip_prefix(&work) else { return Ok(None) };
+    Ok(relative.components().next().map(|first| format!("{WORK_SEGMENT}/{}", first.as_os_str().to_string_lossy())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1147,5 +1238,63 @@ mod tests {
         if cfg!(windows) {
             assert!(!shown.contains('/'), "{shown}");
         }
+    }
+
+    fn slot_home(dir: &TempDir) -> Home {
+        let root = plain(dir);
+        fs::create_dir_all(root.join("work")).unwrap();
+        home_at(&root, None, None).unwrap()
+    }
+
+    /// Python `test_slot_from_cwd_derives_slot_when_inside_worktree` — 슬롯 아래 깊은 폴더도 그 슬롯, 밖이면 None.
+    #[test]
+    fn slot_from_cwd_derives_slot_when_inside_worktree() {
+        let dir = TempDir::new();
+        let home = slot_home(&dir);
+        let deep = home.root.join("work/A_1/vendor/sub");
+        fs::create_dir_all(&deep).unwrap();
+        assert_eq!(slot_from_cwd(&home, &deep).unwrap().as_deref(), Some("work/A_1"));
+        assert_eq!(slot_from_cwd(&home, &home.root).unwrap(), None);
+        assert_eq!(slot_from_cwd(&home, &home.root.join("work")).unwrap(), None);
+    }
+
+    /// Python `test_existing_traversal_and_symlink_defenses_stay_green` — 밖으로 나가는 값과 링크 탈출은 거절.
+    #[test]
+    fn existing_traversal_and_symlink_defenses_stay_green() {
+        let dir = TempDir::new();
+        let home = slot_home(&dir);
+        for value in ["", "../x", "work/../x", "work/x/../y", "/etc", "work\\A_1", "work/", "work/A_1/sub"] {
+            assert!(matches!(normalize_slot(&home, value), Err(SlotValueError::Refused(_))), "{value:?}");
+        }
+        assert_eq!(normalize_slot(&home, " A_1 ").unwrap(), "work/A_1");
+        assert_eq!(normalize_slot(&home, "work/./A_1").unwrap(), "work/A_1");
+        assert_eq!(normalize_slot(&home, ".").unwrap(), ".");
+        let outside = TempDir::new();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), home.root.join("work/escape")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(outside.path(), home.root.join("work/escape")).unwrap();
+        let Err(SlotValueError::Refused(refused)) = normalize_slot(&home, "work/escape") else { panic!("링크 탈출을 받았다") };
+        assert!(refused.0.contains("symlink 탈출 거부"), "{refused}");
+        let Err(SlotValueError::Refused(refused)) = normalize_slot(&home, "work/C:x") else { panic!("드라이브 표기를 받았다") };
+        assert_eq!(
+            refused.0,
+            "슬롯 값 'work/C:x' 형식 오류 — 마디 'C:x' — Windows 금지 문자(:)를 포함한다(드라이브 표기 `C:` 포함)(POSIX·Windows 공통 안전 마디만·슬롯 경계 보호)."
+        );
+    }
+
+    /// 다른 동작 D13(G25·G26): 경로 해석의 OS 오류(고리 링크)는 None·거짓이 아니라 엔진 오류.
+    #[cfg(unix)]
+    #[test]
+    fn resolution_errors_are_engine_errors() {
+        let dir = TempDir::new();
+        let home = slot_home(&dir);
+        std::os::unix::fs::symlink(home.root.join("work/loop"), home.root.join("work/loop")).unwrap();
+        assert_eq!(slot_from_cwd(&home, &home.root.join("work/loop/x")).unwrap_err().kind, "RuntimeError");
+        assert_eq!(is_pool_worktree_slot(&home, "work/loop").unwrap_err().kind, "RuntimeError");
+        assert!(matches!(normalize_slot(&home, "work/loop"), Err(SlotValueError::Engine(_))));
+        assert!(is_pool_worktree_slot(&home, "work/legacy-dir").unwrap());
+        assert!(!is_pool_worktree_slot(&home, ".").unwrap());
+        assert!(!is_pool_worktree_slot(&home, "work/A_1/sub").unwrap());
     }
 }

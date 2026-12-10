@@ -4,7 +4,7 @@
 
 use crate::identity_args::{
     task_name_problem, InvalidTaskName, TaskNameProblem, TASK_NAME_EMPTY, TASK_NAME_LEADING_DOT, TASK_NAME_NOT_SINGLE_COMPONENT,
-    TASK_NAME_PAREN, TASK_NAME_SEPARATOR,
+    TASK_NAME_PAREN, TASK_NAME_SEPARATOR, TASK_PM_STATE_EMPTY_MARKER,
 };
 use crate::platform::Os;
 use pm_pycompat::pyjson::JValue;
@@ -103,6 +103,84 @@ pub fn validate_todo_doc(path: &str, doc: &JValue) -> Result<(), String> {
     Ok(())
 }
 
+/// pm_state 틀에서 바꾸는 머리 글과 그 자리 글.
+const TEMPLATE_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 `pm-init` 이 생성.";
+const TASK_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 task 생성/재개 시 자동 생성.";
+/// 세션 식별 절 제목.
+const SESSION_SECTION_MARKER: &str = "## 세션 식별 (현재까지 사용된 이름)";
+/// 세션 항목이 없을 때 표시를 넣을 목록 머리 글.
+const SESSION_LIST_LINE: &str = "최근 N 차 (sliding window, 기본 3 차):";
+/// 날짜 자리.
+const DATE_PLACEHOLDER: &str = "{{DATE}}";
+
+/// `_render_initial_task_pm_state(template_text, date_str)` — 공용 pm_state 틀을 task 첫 세션용으로 바꾼다(세션 항목·이전 차
+/// 줄을 지우고 빈 표시를 둔다). 절 제목이나 목록 머리 글이 없으면 Python `ValueError` 글.
+pub fn render_initial_task_pm_state(template: &str, today: &str) -> Result<String, String> {
+    let rendered = template.replace(DATE_PLACEHOLDER, today).replacen(TEMPLATE_ORIGIN_LINE, TASK_ORIGIN_LINE, 1);
+    let Some(start) = rendered.find(SESSION_SECTION_MARKER) else {
+        return Err(format!("pm_state template에 세션 식별 절 제목이 없다: {SESSION_SECTION_MARKER}"));
+    };
+    let after_marker = start + SESSION_SECTION_MARKER.len();
+    // Python `^##(?!#) ` — `##` 뒤가 공백이면 `#` 가 아님은 저절로 맞다.
+    let next_header = regex::Regex::new(r"(?m)^## ").expect("절 제목 식");
+    let end = next_header.find(&rendered[after_marker..]).map_or(rendered.len(), |found| after_marker + found.start());
+    let mut section = rendered[start..end].to_string();
+    let session_entry = regex::Regex::new(r"(?m)^  - \*\*\d+차\*\*.*(?:\n|$)").expect("세션 항목 식");
+    if let Some(first) = session_entry.find(&section) {
+        section = format!("{}{}\n{}", &section[..first.start()], TASK_PM_STATE_EMPTY_MARKER, &section[first.end()..]);
+    } else {
+        let Some(marker_at) = section.find(SESSION_LIST_LINE) else {
+            return Err(format!("pm_state template에 세션 목록 문구가 없다: {SESSION_LIST_LINE}"));
+        };
+        let insert_at = marker_at + SESSION_LIST_LINE.len();
+        section = format!("{}\n{}{}", &section[..insert_at], TASK_PM_STATE_EMPTY_MARKER, &section[insert_at..]);
+    }
+    let section = session_entry.replace_all(&section, "");
+    let previous = regex::Regex::new(r"(?m)^  - 이전 차 .*?(?:\n|$)").expect("이전 차 식");
+    let section = previous.replace_all(&section, "");
+    Ok(format!("{}{}{}", &rendered[..start], section, &rendered[end..]))
+}
+
+/// 보관 이름의 날짜 자릿수(`YYYYMMDD`).
+const ARCHIVE_DATE_DIGITS: usize = 8;
+/// `%Y` 가 네 자리로 되돌아오는 가장 작은 해(Linux `strftime` 은 앞 0 을 붙이지 않는다).
+const FOUR_DIGIT_YEAR_MIN: u32 = 1000;
+
+/// `YYYYMMDD` 가 달력에 있는 날짜이고 `strptime`·`strftime("%Y%m%d")` 으로 같은 글로 돌아오는가(ASCII 숫자만).
+fn calendar_date_digits(text: &str) -> bool {
+    if text.len() != ARCHIVE_DATE_DIGITS || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| text[range].parse::<u32>().expect("ASCII 숫자");
+    let (year, month, day) = (number(0..4), number(4..6), number(6..8));
+    if year < FOUR_DIGIT_YEAR_MIN || !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    day <= days
+}
+
+/// `task_archive_candidates` 의 이름 판정 — `entry` 가 `<name>-YYYYMMDD[-N]` 이고 날짜가 달력에 있으며, 순번 N 이 8자리이면서
+/// 달력 날짜가 아닌가(그 꼴은 짧은 이름의 재종료와 긴 이름의 보관 양쪽으로 읽혀 받지 않는다).
+pub fn archive_candidate_name(name: &str, entry: &str) -> bool {
+    let pattern = regex::Regex::new(&format!(r"\A{}-(?P<date>\d{{8}})(?:-(?P<ordinal>\d+))?\z", regex::escape(name)))
+        .expect("보관 이름 식");
+    let Some(found) = pattern.captures(entry) else { return false };
+    if !calendar_date_digits(&found["date"]) {
+        return false;
+    }
+    match found.name("ordinal") {
+        Some(ordinal) if ordinal.as_str().chars().count() == ARCHIVE_DATE_DIGITS => !calendar_date_digits(ordinal.as_str()),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +244,28 @@ mod tests {
             format!("할 일 파일의 next_id(5)가 이미 쓴 ID({big}) 이하다 — 그대로 두면 한 번 쓴 번호를 다시 내준다: P")
         );
         assert_eq!(check(&format!(r#"{{"todos": [{{"id": -{big}, "text": "t", "created": "c"}}], "next_id": 1}}"#)), Ok(()));
+    }
+
+    /// 보관 이름: 달력 날짜만, 8자리 달력 날짜 순번은 거부, 해 1~999 는 Linux `strftime` 꼴로 거부(Windows Python 은 받는다).
+    #[test]
+    fn archive_candidate_names() {
+        assert!(archive_candidate_name("t1", "t1-20261210"));
+        assert!(archive_candidate_name("t1", "t1-20240229-3"));
+        assert!(!archive_candidate_name("t1", "t1-20260229"));
+        assert!(!archive_candidate_name("t1", "t1-20261210-20261211"));
+        assert!(archive_candidate_name("t1", "t1-20261210-20261332"));
+        assert!(!archive_candidate_name("t1", "t1-09991210"));
+        assert!(!archive_candidate_name("t1", "t1x-20261210"));
+        assert!(!archive_candidate_name("t.1", "tx1-20261210"));
+    }
+
+    #[test]
+    fn render_requires_section_and_list() {
+        let template = "머리 {{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - **1차** a\n  - 이전 차 b\n## 끝\n";
+        assert_eq!(
+            render_initial_task_pm_state(template, "2026-12-10").unwrap(),
+            "머리 2026-12-10\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n## 끝\n"
+        );
+        assert!(render_initial_task_pm_state("없음", "d").unwrap_err().contains("세션 식별 절 제목이 없다"));
     }
 }

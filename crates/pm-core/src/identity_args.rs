@@ -151,6 +151,59 @@ pub fn validate_task_name(name: &str, registered_repos: &[String], os: Os) -> Re
     Err(InvalidTaskName { name: name.to_string(), reason: reason.to_string() })
 }
 
+/// `_PATH_COMPONENT_SEPARATORS`.
+const PATH_COMPONENT_SEPARATORS: [char; 2] = ['/', '\\'];
+/// `_PATH_COMPONENT_FORBIDDEN_CHARS` — Windows 파일 이름 금지 문자(드라이브 표기의 `:` 포함).
+const PATH_COMPONENT_FORBIDDEN_CHARS: &str = "<>:\"|?*";
+/// `_PATH_COMPONENT_DOT_NAMES`.
+const PATH_COMPONENT_DOT_NAMES: [&str; 2] = [".", ".."];
+/// 제어 문자의 끝(이 값 미만).
+const CONTROL_CHAR_END: u32 = 32;
+
+/// `_PATH_COMPONENT_RESERVED_NAMES` — Windows 예약 장치 이름(`COM1`~`COM9`·`LPT1`~`LPT9` 포함).
+fn reserved_device_name(stem: &str) -> bool {
+    if matches!(stem, "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let digits = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    matches!(digits, Some(digit) if digit.len() == 1 && ('1'..='9').contains(&digit.chars().next().unwrap_or('0')))
+}
+
+/// `path_component_rejection(value)` — POSIX·Windows 공통으로 안전한 단일 경로 마디가 아니면 사유 글.
+pub fn path_component_rejection(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some("빈 값(경로 마디가 아니다)".to_string());
+    }
+    let quoted = py_repr_str(value);
+    if value != py_strip(value) {
+        return Some(format!("{quoted} — 앞뒤 공백은 경로 마디로 안전하지 않다"));
+    }
+    for separator in PATH_COMPONENT_SEPARATORS {
+        if value.contains(separator) {
+            return Some(format!("{quoted} — 경로구분자({})를 포함한 값은 단일 마디가 아니다", py_repr_str(&separator.to_string())));
+        }
+    }
+    let bad: BTreeSet<char> = value.chars().filter(|c| PATH_COMPONENT_FORBIDDEN_CHARS.contains(*c)).collect();
+    if !bad.is_empty() {
+        let joined: String = bad.into_iter().collect();
+        return Some(format!("{quoted} — Windows 금지 문자({joined})를 포함한다(드라이브 표기 `C:` 포함)"));
+    }
+    if value.chars().any(|c| (c as u32) < CONTROL_CHAR_END) {
+        return Some(format!("{quoted} — 제어문자를 포함한다"));
+    }
+    if PATH_COMPONENT_DOT_NAMES.contains(&value) {
+        return Some(format!("{quoted} — 현재/상위 마디는 이름이 아니다"));
+    }
+    if value.ends_with('.') || value.ends_with(' ') {
+        return Some(format!("{quoted} — 끝의 `.`/공백은 Windows 가 잘라 다른 마디가 된다"));
+    }
+    let stem = value.split('.').next().unwrap_or_default();
+    if reserved_device_name(&stem.to_uppercase()) {
+        return Some(format!("{quoted} — Windows 예약 장치 이름이다"));
+    }
+    None
+}
+
 /// 대여 기록 읽기의 판정값(`RECORD_OK`·`RECORD_MISSING`). 읽기·형식 실패는 엔진 오류라 값이 없다(Python `RECORD_UNREADABLE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordStatus {
@@ -525,5 +578,17 @@ mod tests {
     fn no_work_folder_fix_text() {
         assert_eq!(no_work_folder_fix(), "작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.");
         assert_eq!(NO_WORK_FOLDER_FIX, format!("이 홈의 슬롯 대여 기록에 행이 하나도 없으면 {}", no_work_folder_fix()));
+    }
+
+    #[test]
+    fn path_component_rejection_reasons() {
+        assert_eq!(path_component_rejection("code_1"), None);
+        assert_eq!(path_component_rejection(""), Some("빈 값(경로 마디가 아니다)".to_string()));
+        assert_eq!(path_component_rejection("a/b").unwrap(), "'a/b' — 경로구분자('/')를 포함한 값은 단일 마디가 아니다");
+        assert_eq!(path_component_rejection("a\\b").unwrap(), "'a\\\\b' — 경로구분자('\\\\')를 포함한 값은 단일 마디가 아니다");
+        assert_eq!(path_component_rejection("*a:").unwrap(), "'*a:' — Windows 금지 문자(*:)를 포함한다(드라이브 표기 `C:` 포함)");
+        assert_eq!(path_component_rejection("nul.txt").unwrap(), "'nul.txt' — Windows 예약 장치 이름이다");
+        assert_eq!(path_component_rejection("COM0"), None);
+        assert_eq!(path_component_rejection("..").unwrap(), "'..' — 현재/상위 마디는 이름이 아니다");
     }
 }

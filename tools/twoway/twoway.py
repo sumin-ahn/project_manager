@@ -44,6 +44,7 @@ import board_cmd_cases
 import py_imports_reference
 import real_copy_safety_check
 import rules
+import stage3
 
 TWOWAY_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TWOWAY_DIR.parents[1]
@@ -58,6 +59,7 @@ RUST_RECORD_REWRITE = REPO_ROOT / "target" / "release" / "examples" / f"record_r
 RUST_CLOCK_READ = REPO_ROOT / "target" / "release" / "examples" / f"clock_read{EXECUTABLE_SUFFIX}"
 RUST_PY_IMPORTS = REPO_ROOT / "target" / "release" / "examples" / f"py_imports{EXECUTABLE_SUFFIX}"
 RUST_DOC_FRESHNESS = REPO_ROOT / "target" / "release" / "examples" / f"doc_freshness{EXECUTABLE_SUFFIX}"
+RUST_SLOT_OPS = stage3.RUST_SLOT_OPS
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -239,7 +241,7 @@ def build_rust() -> None:
         stdin=subprocess.DEVNULL,
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
-                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS):
+                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1562,6 +1564,8 @@ def main(argv: list[str]) -> int:
         compare_home("real", real, work, environment, comparison, generated=False, require_findings=True)
         compare_review_state("real", real, work, environment, comparison)
         compare_real_writes(real, work, environment, comparison)
+    # 3단계 슬롯·task 조작(T-1116, `stage3.py`·`cases/stage3.json`). 실제 홈 사본이 있으면 그 사본에서도 돈다.
+    stage3.compare_slot_ops(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

@@ -7,12 +7,14 @@
 //! 없는 파일만 빈 기록이고 읽기 실패·형식 실패는 오류다. Python 판은 관대한 읽기(`_read_records`·`_read_tasks`)에서
 //! 그것을 빈 목록으로 접고 객체가 아니거나 이름 없는 task 행을 조용히 뺀다(설계 "Python 판과 다른 동작" 1·2).
 
+use crate::env::Env;
 use crate::fs::{exclusive_file_lock, write_atomic, FsError, DEFAULT_LOCK_MODE};
-use crate::lease_store::{load_lease_record, load_lease_rows, LeaseReadError};
+use crate::lease_store::{load_lease_record, load_lease_rows, runtime_skill_entry, LeaseReadError};
 use crate::paths::{display, leases_file, leases_lock};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::worktree_records::{Lease, Task, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
+use pm_core::worktree_records::{Lease, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
+use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 
 const LEASES_KEY: &str = "leases";
@@ -123,6 +125,80 @@ pub fn find_task(home: &Home, name: &str) -> Result<Option<Task>, PmError> {
 /// `lease_owned_by_task_strict(home, slot, task)` — 그 슬롯의 첫 행이 지금도 `task` 의 leased 행인가(잠금 안 엄격 읽기).
 pub fn lease_owned_by_task(home: &Home, slot: &str, task: &str) -> Result<bool, PmError> {
     Ok(read_lease(home, slot)?.is_some_and(|lease| lease.state == LEASE_STATE_LEASED && lease.session == task))
+}
+
+// ── readonly 슬롯 거절 (R3-04) ───────────────────────────────────────────
+
+/// `ReadonlySlotMutation` — readonly 공유 슬롯에 git 상태를 바꾸는 작업(rebase·switch·task branch·dev·sync)을 시도했다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadonlySlotMutation {
+    pub slot: String,
+    pub op: String,
+    /// 이 하네스의 `pm-worktree` 스킬 표기(`runtime_skill_entry`).
+    pub skill_entry: String,
+}
+
+/// `ReadonlySlotNotLeasable` — readonly 공유 슬롯에 대여·반납(release·force_release)을 시도했다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadonlySlotNotLeasable {
+    pub slot: String,
+    pub op: String,
+    pub skill_entry: String,
+}
+
+/// 거절에 실을 `pm-worktree` 스킬 표기.
+const WORKTREE_SKILL: &str = "pm-worktree";
+
+impl ReadonlySlotMutation {
+    pub const TYPE_NAME: &'static str = "ReadonlySlotMutation";
+
+    pub fn new(env: &Env, slot: &str, op: &str) -> ReadonlySlotMutation {
+        ReadonlySlotMutation { slot: slot.to_string(), op: op.to_string(), skill_entry: runtime_skill_entry(env, WORKTREE_SKILL) }
+    }
+}
+
+impl ReadonlySlotNotLeasable {
+    pub const TYPE_NAME: &'static str = "ReadonlySlotNotLeasable";
+
+    pub fn new(env: &Env, slot: &str, op: &str) -> ReadonlySlotNotLeasable {
+        ReadonlySlotNotLeasable { slot: slot.to_string(), op: op.to_string(), skill_entry: runtime_skill_entry(env, WORKTREE_SKILL) }
+    }
+}
+
+impl std::fmt::Display for ReadonlySlotMutation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "슬롯 {} 은 readonly 공유 슬롯(role=readonly)이라 `{}` 를 거부한다 — 문서 검증 기준면(released base·detached)이라 git \
+             상태를 바꾸는 op 은 불가하다. 갱신은 `{} refresh {} [--onto <branch>]`(fetch→detach 이동)로만 한다.",
+            py_repr_str(&self.slot),
+            self.op,
+            self.skill_entry,
+            self.slot
+        )
+    }
+}
+
+impl std::fmt::Display for ReadonlySlotNotLeasable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "슬롯 {} 은 readonly 공유 슬롯(role=readonly)이라 `{}`(대여/반납) 대상이 아니다 — 무소유 공유 자산(배타 대여 없음·session \
+             없음). 제거하려면 `worktree remove {} --force`, 최신 갱신은 `{} refresh {}`.",
+            py_repr_str(&self.slot),
+            self.op,
+            self.slot,
+            self.skill_entry,
+            self.slot
+        )
+    }
+}
+
+/// `_reject_readonly_mutation(home, slot, op)` — 그 행의 role 이 readonly 면 거절 값(부르는 쪽이 거절로 올린다). 잠금을 스스로
+/// 잡으므로 잠금 안에서 부르지 않는다.
+pub fn readonly_mutation(home: &Home, env: &Env, slot: &str, op: &str) -> Result<Option<ReadonlySlotMutation>, PmError> {
+    let readonly = read_lease(home, slot)?.is_some_and(|lease| lease.role == LEASE_ROLE_READONLY);
+    Ok(readonly.then(|| ReadonlySlotMutation::new(env, slot, op)))
 }
 
 #[cfg(test)]
@@ -464,5 +540,43 @@ mod tests {
         let error = engine(lease_owned_by_task(&home, "work/A_1", "job").unwrap_err());
         assert_eq!(error.kind, "대여 기록");
         assert!(error.detail.starts_with("대여 기록 형식 오류: "), "{}", error.detail);
+    }
+
+    /// readonly 행이면 거절 값(Python 글과 형 이름), 일반 행·행 없음이면 None. 스킬 표기는 하네스 표지를 따른다.
+    #[test]
+    fn readonly_mutation_refuses_only_readonly_rows() {
+        let dir = TempDir::new();
+        let home = home_at(dir.path(), None, None).unwrap();
+        std::fs::create_dir_all(&home.local_dir).unwrap();
+        let row = |slot: &str, role: &str| Lease {
+            slot: slot.into(),
+            repo: "R".into(),
+            session: String::new(),
+            started: "t".into(),
+            state: "idle".into(),
+            git: None,
+            role: role.into(),
+            bound: false,
+            verify: None,
+            extra: Vec::new(),
+        };
+        with_lease_lock(&home, || Ok(write_leases(&home, &[row("work/R_1", LEASE_ROLE_READONLY), row("work/R_2", LEASE_ROLE_WORK)])?))
+            .unwrap();
+        let env = Env::from_pairs(Vec::<(&str, &str)>::new());
+        let refused = readonly_mutation(&home, &env, "work/R_1", "switch").unwrap().unwrap();
+        assert_eq!(ReadonlySlotMutation::TYPE_NAME, "ReadonlySlotMutation");
+        assert_eq!(
+            refused.to_string(),
+            "슬롯 'work/R_1' 은 readonly 공유 슬롯(role=readonly)이라 `switch` 를 거부한다 — 문서 검증 기준면(released base·detached)이라 \
+             git 상태를 바꾸는 op 은 불가하다. 갱신은 `/pm-worktree refresh work/R_1 [--onto <branch>]`(fetch→detach 이동)로만 한다."
+        );
+        assert_eq!(readonly_mutation(&home, &env, "work/R_2", "switch").unwrap(), None);
+        assert_eq!(readonly_mutation(&home, &env, "work/R_9", "switch").unwrap(), None);
+        let codex = Env::from_pairs(vec![("CODEX_CI", "1")]);
+        assert_eq!(
+            ReadonlySlotNotLeasable::new(&codex, "work/R_1", "release").to_string(),
+            "슬롯 'work/R_1' 은 readonly 공유 슬롯(role=readonly)이라 `release`(대여/반납) 대상이 아니다 — 무소유 공유 자산(배타 대여 \
+             없음·session 없음). 제거하려면 `worktree remove work/R_1 --force`, 최신 갱신은 `$pm-worktree refresh work/R_1`."
+        );
     }
 }
