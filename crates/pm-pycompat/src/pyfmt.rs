@@ -160,6 +160,28 @@ pub fn py_int(s: &str) -> Option<i64> {
     signed.parse().ok()
 }
 
+/// 파이썬 `float(str)` 의 10진 실수 읽기 — 앞뒤 공백, 부호, 소수점·지수, 숫자 사이 밑줄 하나씩, `inf`·`infinity`·`nan`
+/// (대소문자 무시)을 받는다. ASCII 만 읽는다(파이썬은 유니코드 10진 숫자도 받는다, `py_int` 와 같은 범위). 넘치는 지수는
+/// 파이썬처럼 무한대다.
+pub fn py_float(s: &str) -> Option<f64> {
+    let text = py_strip(s);
+    if !text.is_ascii() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let underscores_between_digits = bytes.iter().enumerate().all(|(index, byte)| {
+        *byte != b'_'
+            || (index > 0
+                && bytes[index - 1].is_ascii_digit()
+                && bytes.get(index + 1).is_some_and(u8::is_ascii_digit))
+    });
+    if !underscores_between_digits {
+        return None;
+    }
+    let joined: String = text.chars().filter(|c| *c != '_').collect();
+    joined.parse().ok()
+}
+
 /// 파이썬 `str.isspace()` 글자 — `rstrip()`·`strip()` 이 떼는 집합.
 pub fn py_isspace(c: char) -> bool {
     matches!(
@@ -257,6 +279,44 @@ mod tests {
         // git_freshness 가 읽던 값.
         assert_eq!(py_int("3"), Some(3));
         assert_eq!(py_int("x"), None);
+    }
+
+    #[test]
+    fn py_float_follows_python_float() {
+        // 기대값은 CPython 3.12 `float(s)` 이고 None 은 ValueError 다.
+        let cases: [(&str, Option<f64>); 24] = [
+            ("1.5", Some(1.5)),
+            (" 90\n", Some(90.0)),
+            ("\u{3000}7\u{a0}", Some(7.0)),
+            ("+2", Some(2.0)),
+            ("-0.5", Some(-0.5)),
+            ("1_000.5", Some(1000.5)),
+            ("1e1_0", Some(1e10)),
+            ("1_0e2", Some(1000.0)),
+            (".5", Some(0.5)),
+            ("5.", Some(5.0)),
+            ("1E+3", Some(1000.0)),
+            ("_1", None),
+            ("1_", None),
+            ("1__0", None),
+            ("1._5", None),
+            ("1_.5", None),
+            ("", None),
+            ("abc", None),
+            ("0x10", None),
+            ("1 0", None),
+            ("\u{663}", None), // 파이썬은 3.0(아랍 숫자). ASCII 범위만 읽는 알려진 차이
+            ("1e400", Some(f64::INFINITY)),
+            ("-InFinity", Some(f64::NEG_INFINITY)),
+            ("iNF", Some(f64::INFINITY)),
+        ];
+        for (text, want) in cases {
+            assert_eq!(py_float(text), want, "{text:?}");
+        }
+        assert!(py_float("nan").is_some_and(f64::is_nan));
+        assert!(py_float(" -NaN ").is_some_and(f64::is_nan));
+        assert_eq!(py_float("."), None);
+        assert_eq!(py_float("e5"), None);
     }
 }
 

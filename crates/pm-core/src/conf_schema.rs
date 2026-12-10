@@ -266,6 +266,12 @@ const PLATFORM_NAME_RESERVED: &str = "core";
 const QA_PLATFORMS_KEY: &str = "qa.platforms";
 const QA_PLATFORMS_SEPARATOR: char = ',';
 
+/// 추론 강도 허용값(`REASONING_ALLOWED`, 선언 순서). opencode 는 표에 없다(모델 목록 조회의 variants 에서 얻는다).
+pub const REASONING_ALLOWED: [(&str, [&str; 5]); 2] = [
+    ("codex", ["low", "medium", "high", "xhigh", "max"]),
+    ("claude", ["low", "medium", "high", "xhigh", "max"]),
+];
+
 /// 하네스 진행 신호 종류(`PROGRESS_SIGNAL_*`): 줄 단위 이벤트, 평문 증분, 종료 때 한 덩어리.
 pub const PROGRESS_SIGNAL_EVENT_STREAM: &str = "event-stream";
 pub const PROGRESS_SIGNAL_PLAINTEXT: &str = "plaintext";

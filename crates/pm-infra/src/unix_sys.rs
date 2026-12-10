@@ -141,6 +141,71 @@ pub(crate) fn passwd_home_of_current_user() -> io::Result<Option<std::ffi::OsStr
     passwd_home(|entry, buffer, size, result| unsafe { libc::getpwuid_r(uid, entry, buffer, size, result) })
 }
 
+// ── 하네스 프로세스 트리와 Ctrl+C (R4-05) ─────────────────────────────────────
+
+/// 대상 프로세스·그룹이 없다(`killpg` 의 "끊을 것 없음").
+pub const ESRCH: i32 = libc::ESRCH;
+
+/// 자식 쪽 `pre_exec` 에서 새 세션을 연다(Python `start_new_session=True`). 비동기 신호 안전 함수 하나만 부른다.
+pub fn setsid_in_child() -> io::Result<()> {
+    // SAFETY: setsid 는 인자가 없고 fork 와 exec 사이에 불러도 되는 함수다.
+    if unsafe { libc::setsid() } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 프로세스 그룹 `pgid` 전체에 SIGKILL 을 보낸다. 그룹이 없으면 `ESRCH` 오류다(판정은 부르는 쪽).
+pub fn killpg_sigkill(pgid: u32) -> io::Result<()> {
+    let pgid = libc::pid_t::try_from(pgid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: killpg 는 값 인자만 받는다.
+    if unsafe { libc::killpg(pgid, libc::SIGKILL) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// SIGINT 가 왔다는 깃발. 처리기는 이 값을 세우기만 한다(비동기 신호 안전).
+static SIGINT_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_sigint(_signal: libc::c_int) {
+    SIGINT_FLAG.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 앞 SIGINT 처리기(되돌릴 때 쓴다).
+pub struct SavedSigint(libc::sigaction);
+
+/// SIGINT 처리기를 깃발 세우기로 바꾸고 앞 처리기를 돌려준다. 깃발은 내린다. 읽기·쓰기는 다시 돈다(`SA_RESTART`).
+pub fn install_sigint_flag() -> io::Result<SavedSigint> {
+    SIGINT_FLAG.store(false, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: sigaction 은 C 구조체라 0 바이트가 빈 값이다. 처리기 주소는 'static 함수이고 두 포인터는 지역 값을 가리킨다.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        let mut previous: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGINT, &action, &mut previous) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(SavedSigint(previous))
+    }
+}
+
+/// 앞 SIGINT 처리기를 되돌린다.
+pub fn restore_sigint(saved: &SavedSigint) -> io::Result<()> {
+    // SAFETY: saved 는 install_sigint_flag 가 받은 앞 처리기다.
+    if unsafe { libc::sigaction(libc::SIGINT, &saved.0, std::ptr::null_mut()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 처리기를 건 뒤 SIGINT 가 왔는가.
+pub fn sigint_raised() -> bool {
+    SIGINT_FLAG.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
