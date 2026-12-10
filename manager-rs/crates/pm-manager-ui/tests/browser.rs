@@ -3531,3 +3531,35 @@ async fn matrix_failure_replaces_the_guide_line() {
     assert_eq!(alert_text(&root).as_deref(), Some("등록부를 읽지 못했다 — 등록부가 JSON 이 아니다"));
     assert!(!text_of(&root, "adapter-matrix").contains("[불러오기] 를 누르면"));
 }
+
+/// 앞 호출이 결과를 남긴 뒤 다음 호출이 뒤쪽 오류면 알림만 서고 마지막 결과(rc·출력)는 남는다(F-006).
+#[wasm_bindgen_test]
+async fn later_bridge_failure_keeps_the_last_update_result() {
+    reset_update(fixture());
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-preview").await;
+    assert_eq!(text_of(&root, "update-output"), DRY_RUN);
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("timeout", "시간 초과", ""))));
+    click(&root, "update-preview").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("갱신 호출이 실패했다 — 시간 초과"));
+    assert_eq!(text_of(&root, "update-rc"), "rc 0");
+    assert_eq!(text_of(&root, "update-output"), DRY_RUN);
+}
+
+/// 판정을 읽은 뒤 다음 [불러오기] 가 뒤쪽 오류면 알림만 서고 마지막 판정(소스·행)은 남는다. 표준 오류가 빈 오류의 알림에는
+/// 표준 오류 칸이 서지 않는다(F-006).
+#[wasm_bindgen_test]
+async fn later_load_failure_keeps_the_last_adapter_reading() {
+    reset_update(fixture());
+    let root = mount(adapter_app);
+    settle().await;
+    click(&root, "adapter-load").await;
+    assert!(has(&root, "adapter-.claude/settings.json"));
+    ADAPTERS_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("timeout", "시간 초과", ""))));
+    click(&root, "adapter-load").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("어댑터 판정을 읽지 못했습니다. 시간 초과"));
+    let alert = find(&root, r#"[role="alert"]"#);
+    assert!(alert.query_selector("span").expect("선택자").is_none(), "빈 표준 오류 칸이 섰다");
+    assert!(has(&root, "adapter-.claude/settings.json") && text_of(&root, "adapter-section").contains("소스 /projects/framework"));
+}
