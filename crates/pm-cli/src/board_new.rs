@@ -165,7 +165,8 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     };
     let draft_body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &draft_lint_id).replace(TEMPLATE_TITLE_TOKEN, &args.title);
     let draft_first = board_git_on && !format_issues(&draft_lint_id, &draft_body, true, Some(&design_value)).is_empty();
-    let positional = args.repo.is_some() || args.slot.is_some();
+    // Python `args.repo or args.slot` — 빈 `--repo`·`--slot 0` 은 위치 인자가 아니다. 잠금 안 판정도 이 값을 쓴다.
+    let positional = args.repo.as_deref().is_some_and(|repo| !repo.is_empty()) || args.slot.is_some_and(|slot| slot != 0);
     let mut basis: Option<(Option<PathBuf>, Option<String>)> = None;
     if !draft_first || positional {
         let found = publish_base_branch(ctx, Some(&identity))?;
@@ -398,6 +399,8 @@ pub(crate) fn cmd_promote_scope(ctx: &Ctx, args: &PromoteScopeArgs) -> Result<Ex
     }
     let target = Path::new(&args.file);
     let joined = if target.is_absolute() { target.to_path_buf() } else { ctx.home.root.join(target) };
+    // Windows 의 드라이브 상대 경로(`C:foo`)는 붙여도 절대 경로가 아니다 — Python `resolve()` 처럼 그 드라이브의 현재 폴더로 푼다.
+    let joined = std::path::absolute(&joined).map_err(|error| fs_error(FsError::Io { error, path: Some(display(&joined)), path2: None }))?;
     let path = resolve_lenient(&joined)?;
     let shown = rel_to_repo(&ctx.home, &path);
     if !in_scope_aware_dir(ctx, &path)? {

@@ -11,7 +11,7 @@ use crate::board_git::{self, board_git_lock, stage_and_commit};
 use crate::ctx::Ctx;
 use crate::fs::{board_lock, is_absent, read_text_keep_newlines, write_atomic, FsError};
 use crate::git::BOARD_GIT_TIMEOUT;
-use crate::paths::{display, drafts_dir, tickets_dir};
+use crate::paths::{display, drafts_dir, rel_to_repo, tickets_dir};
 use crate::stores::rounds_dir_for_ticket;
 use crate::ticket_store::{canonical_ticket_id, rename_refusing_existing, sorted_glob};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -57,9 +57,10 @@ fn fs_engine(error: FsError) -> EngineError {
     error.into()
 }
 
-/// 있는가 — 없음은 `NotFound`·`NotADirectory` 뿐(링크를 따라간다).
-fn exists(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
+/// 그 이름에 무엇이든(끊긴 링크 포함) 있는가 — 링크를 따라가지 않는다(이름 바꾸기 `rename_refusing_existing` 과 같은 기준). 없음은
+/// `NotFound`·`NotADirectory` 뿐.
+fn occupied(path: &Path) -> Result<bool, EngineError> {
+    match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if is_absent(&error) => Ok(false),
         Err(error) => Err(FsError::Io { error, path: Some(display(path)), path2: None }.into()),
@@ -205,11 +206,15 @@ fn plan_rounds_dir_renames(home: &Home, renames: &[Rename]) -> Result<Vec<Rename
     Ok(plans)
 }
 
+/// 첫 단계 임시 이름 — `i` 번째 원본 옆의 `.relabel-{i}.tmp`. 이름 바꾸기와 점유 확인이 함께 쓴다.
+fn staged_names(renames: &[Rename]) -> Vec<PathBuf> {
+    renames.iter().enumerate().map(|(i, (src, _))| src.with_file_name(format!(".relabel-{i}.tmp"))).collect()
+}
+
 /// `_apply_file_renames` — 모두 `.relabel-{i}.tmp` 로 옮긴 뒤 대상으로(번호 맞바꿈에서도 잃지 않는다). 두 단계 모두 대상이 있으면 거절한다.
 fn apply_renames(renames: &[Rename]) -> Result<(), EngineError> {
     let mut staged = Vec::with_capacity(renames.len());
-    for (i, (src, dst)) in renames.iter().enumerate() {
-        let tmp = src.with_file_name(format!(".relabel-{i}.tmp"));
+    for ((src, dst), tmp) in renames.iter().zip(staged_names(renames)) {
         rename_refusing_existing(src, &tmp).map_err(fs_engine)?;
         staged.push((tmp, dst));
     }
@@ -289,6 +294,39 @@ pub fn prefix_relabel(
     }
 }
 
+/// 점유 확인 — 계획 밖의 무엇이 최종 대상이나 첫 단계 임시 이름을 차지하면 거절 글. 최종 대상만 걸리면 Python 과 같은 글(이름 앞 다섯),
+/// 임시 이름이 걸리면 걸린 경로를 모두 적고 앞선 실패의 잔여일 수 있다는 안내를 붙인다(Python 은 덮어쓴다, 다른 동작).
+fn occupied_rejection(ctx: &Ctx, all: &[Rename]) -> Result<Option<String>, EngineError> {
+    let planned: Vec<&PathBuf> = all.iter().map(|(src, _)| src).collect();
+    let mut targets = Vec::new();
+    for (_, dst) in all {
+        if occupied(dst)? && !planned.contains(&dst) {
+            targets.push(dst.clone());
+        }
+    }
+    let mut temps = Vec::new();
+    for tmp in staged_names(all) {
+        if occupied(&tmp)? && !planned.contains(&&tmp) {
+            temps.push(tmp);
+        }
+    }
+    if temps.is_empty() {
+        if targets.is_empty() {
+            return Ok(None);
+        }
+        let names: Vec<String> = targets.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        let sample = names.iter().take(OCCUPIED_SAMPLE).cloned().collect::<Vec<_>>().join(", ");
+        return Ok(Some(format!(
+            "[중단] rename 대상 경로가 이미 존재({sample}) — 덮어쓰기 방지 위해 적용 전 abort(쓰기 0). 보드 상태 재확인 후 재시도."
+        )));
+    }
+    let shown: Vec<String> = targets.iter().chain(&temps).map(|path| rel_to_repo(&ctx.home, path)).collect();
+    Ok(Some(format!(
+        "[중단] rename 대상 경로가 이미 존재({}) — 덮어쓰기 방지 위해 적용 전 abort(쓰기 0). 임시 이름(.relabel-N.tmp)은 앞선 실패가 남긴 파일일 수 있다 — 내용을 확인한 뒤 지우고(티켓이면 제 이름으로 되돌리고) 다시 실행하라.",
+        shown.join(", ")
+    )))
+}
+
 /// 잠금 안 적용 — board git 잠금과 board 잠금 보유 전제.
 fn apply_locked(
     ctx: &Ctx,
@@ -309,18 +347,9 @@ fn apply_locked(
     let mut renames = plan_file_renames(ctx, &id_map)?;
     renames.sort();
     let rounds = plan_rounds_dir_renames(&ctx.home, &renames)?;
-    let planned: Vec<&PathBuf> = renames.iter().chain(&rounds).map(|(src, _)| src).collect();
-    let mut occupied = Vec::new();
-    for (_, dst) in renames.iter().chain(&rounds) {
-        if exists(dst)? && !planned.contains(&dst) {
-            occupied.push(dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        }
-    }
-    if !occupied.is_empty() {
-        let sample = occupied.iter().take(OCCUPIED_SAMPLE).cloned().collect::<Vec<_>>().join(", ");
-        ctx.out.err_line(&format!(
-            "[중단] rename 대상 경로가 이미 존재({sample}) — 덮어쓰기 방지 위해 적용 전 abort(쓰기 0). 보드 상태 재확인 후 재시도."
-        ));
+    let all: Vec<Rename> = renames.iter().chain(&rounds).cloned().collect();
+    if let Some(text) = occupied_rejection(ctx, &all)? {
+        ctx.out.err_line(&text);
         return Ok(Applied::Stop(Exit::Rejected));
     }
     // 되돌리는 법은 첫 쓰기 전에 낸다 — 도중 실패에도 화면에 있다.
@@ -329,7 +358,6 @@ fn apply_locked(
     }
     let mut touched = Vec::new();
     let scale = rewrite_refs(ctx, &collect_rewrite_targets(pm_dir)?, &id_map, false, &mut touched)?;
-    let all: Vec<Rename> = renames.iter().chain(&rounds).cloned().collect();
     apply_renames(&all)?;
     for (src, dst) in all {
         touched.push(src);

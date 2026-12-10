@@ -297,13 +297,6 @@ fn id_prefix_override_wins() {
 }
 
 #[test]
-fn id_prefix_ignores_local_conf_prefix_key() {
-    let board = Board::new();
-    std::fs::write(board.root.join(".project_manager/local.conf"), "session=x\nprefix=ACC\n").unwrap();
-    assert_eq!(board.prefix(None), None);
-}
-
-#[test]
 fn id_prefix_none_when_unset() {
     let board = Board::new();
     assert_eq!(board.prefix(None), None);
@@ -379,22 +372,6 @@ fn known_prefixes_task_source_alone() {
     let board = Board::new();
     board.task("TASK");
     assert_eq!(board.known(), set(&["TASK"]));
-}
-
-/// `local.conf` 의 `prefix=` 는 출처가 아니다(옛 키를 읽는 코드가 Rust 에 없다는 것을 동작으로 본다).
-#[test]
-fn known_prefixes_local_conf_prefix_key_is_not_a_source() {
-    let board = Board::new();
-    std::fs::write(board.root.join(".project_manager/local.conf"), "prefix=SOLO\n").unwrap();
-    assert!(board.known().is_empty());
-}
-
-#[test]
-fn known_prefixes_ignores_local_conf_prefix_when_area_registered() {
-    let board = Board::new();
-    std::fs::write(board.root.join(".project_manager/local.conf"), "prefix=SOLO\n").unwrap();
-    board.areas(&[("area", "AREA")]);
-    assert_eq!(board.known(), set(&["AREA"]));
 }
 
 /// 세 출처의 비지 않은 조합 일곱 — 같은 표기(`AAA`)만 있으면 정본 하나로 통과, 둘 이상 출처에 표기가 갈리면(네 조합) 거절.

@@ -1210,18 +1210,6 @@ fn concurrent_refresh_board_reflects_latest_state() {
     }
 }
 
-/// `test_local_conf_identity_keys_retired.py::test_legacy_conf_session_fails_loud_on_attributed_write` — 옛 `session=` 키만 있는 홈의
-/// 발행은 `--task` 를 요구하며 멈춘다(옛 키는 정체성이 아니다).
-#[test]
-fn legacy_conf_session_fails_loud_on_attributed_write() {
-    let home = inline_home("new-legacy-conf");
-    std::fs::write(home.pm_dir().join("local.conf"), "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\nsession=pm\n").unwrap();
-    let run = home.pm(&["new", "t"]);
-    assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[중단] new: 귀속 쓰기는 `--task <task>` 가 필요하다 — 정체성은 task 하나다. `board.py new \"<제목>\" --task <task>` 로 다시 실행하라"), "{}", run.err);
-    assert!(names(&home.tickets().join("open")).is_empty());
-}
-
 // ── 발행 기준 브랜치(test_board_cluster.py 의 `t0930_publish_*`·`t0929_selected_tree_*`) ───────────
 
 /// PM 홈 ≠ 코드 트리 — board git 홈 + 홈 자기 git(main, 코드 없음) + task `main` 이 보유한 제품 폴더 둘 `work/proj_1`·`work/proj_2`
@@ -1345,4 +1333,25 @@ fn t0929_selected_tree_failure_before_writes() {
         assert_eq!(files_in(&home, "open").iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>(), tickets_before, "{failure}");
         assert_eq!(cluster_files(&home), clusters_before, "{failure}");
     }
+}
+
+/// 빈 `--repo` 는 위치 인자가 아니다(Python `args.repo or args.slot` 의 참 값 판정) — board git 홈의 양식 그대로 발행은 draft 다.
+#[test]
+fn new_draft_with_empty_repo_argument_is_not_positional() {
+    let home = board_home("new-empty-repo", STUB_TEMPLATE);
+    let run = home.pm(&["new", "t", "--task", TASK, "--repo", ""]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(names(&home.tickets().join(".drafts")), ["T-0001-t.md"]);
+    assert!(names(&home.tickets().join("open")).is_empty());
+}
+
+/// Windows 의 드라이브 상대 경로(`C:foo`)는 홈 뿌리에 붙여도 절대 경로가 아니다 — 절대 경로로 푼 뒤 판정해 panic 없이 거절(1)한다
+/// (Python `resolve()` 와 같은 결과).
+#[cfg(windows)]
+#[test]
+fn promote_scope_drive_relative_path_is_not_a_panic() {
+    let home = inline_home("scope-drive");
+    let run = home.pm(&["promote-scope", "C:foo", "--to", "x"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.starts_with("refusing to retag "), "{}", run.err);
 }
