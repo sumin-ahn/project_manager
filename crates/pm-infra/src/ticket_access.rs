@@ -173,6 +173,11 @@ mod tests {
         assert_eq!(verdict(&v), (true, Some("alice/job"), Some("job"), false));
         let v = ticket_ownership(&home, &session("job"), &email("bob\n"), &quiet(), &claimed("alice/job"), None, None).unwrap();
         assert!(!v.ok, "다른 user");
+        // user 를 풀지 못함(git config user.email 종료 코드 1, local.conf 의 user 없음, user 인자 없음) — 소유가 아니다.
+        let no_user = ScriptedGit::new().answer(&["config", "user.email"], || ok(1, "", ""));
+        let v = ticket_ownership(&home, &session("job"), &no_user, &quiet(), &claimed("alice/job"), None, None).unwrap();
+        assert_eq!(verdict(&v), (false, Some("alice/job"), Some("job"), false), "user 미상");
+        assert_eq!(no_user.calls.borrow().len(), 1, "user 를 한 번 물었다");
         let v = ticket_ownership(&home, &session("other"), &ScriptedGit::new(), &quiet(), &claimed("alice/job"), None, Some("alice"))
             .unwrap();
         assert_eq!(verdict(&v), (false, Some("alice/job"), Some("other"), false), "다른 슬롯");
@@ -188,6 +193,8 @@ mod tests {
         seed_ticket(&home, "T-0001", "alice/job");
         let v = ticket_ownership(&home, &session("job"), &ScriptedGit::new(), &quiet(), &claimed("job"), None, None).unwrap();
         assert!(v.ok, "단일 사용자");
+        let v = ticket_ownership(&home, &session("other"), &ScriptedGit::new(), &quiet(), &claimed("job"), None, None).unwrap();
+        assert_eq!(verdict(&v), (false, Some("job"), Some("other"), false), "단일 사용자라도 다른 슬롯");
         seed_ticket(&home, "T-0002", "bob/other");
         let v = ticket_ownership(&home, &session("job"), &ScriptedGit::new(), &quiet(), &claimed("job"), None, None).unwrap();
         assert_eq!(verdict(&v), (false, Some("job"), Some("job"), false), "다중 사용자");
@@ -216,6 +223,9 @@ mod tests {
         assert!(validate_actor_task(&home, "job").is_ok());
         let v = ticket_ownership(&home, &no_env(), &ScriptedGit::new(), &quiet(), &claimed("job"), Some("code_1"), None);
         assert!(matches!(v, Err(PmError::Reject(_))));
+        // 빈 `--task` 는 주지 않은 것과 같다(Python `if task:`) — 검사하지 않고 세션을 풀지 못해 미해소다.
+        let v = ticket_ownership(&home, &no_env(), &ScriptedGit::new(), &quiet(), &claimed("job"), Some(""), None).unwrap();
+        assert_eq!(verdict(&v), (false, Some("job"), None, true), "빈 task");
     }
 
     #[test]

@@ -155,6 +155,7 @@ mod tests {
     use super::*;
     use crate::paths::display;
     use crate::tempdir::TempDir;
+    #[cfg(unix)]
     use pm_pycompat::pyfmt::py_repr_str;
 
     /// `tickets/rounds/T-1/` 에 이름마다 빈 파일을 둔 tickets 폴더.
@@ -177,6 +178,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn engine(result: Result<Vec<Round>, RoundsLoadError>) -> EngineError {
         match result {
             Err(RoundsLoadError::Engine(error)) => error,

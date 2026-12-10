@@ -20,8 +20,10 @@ const DEFAULT_TEXT_NEWLINE: &str = "\n";
 /// draft 격리 폴더의 상태 이름(pseudo-status).
 const DRAFT_STATUS: &str = "draft";
 /// Python `FileExistsError` 의 OS 번호 — Linux·macOS errno EEXIST, Windows ERROR_ALREADY_EXISTS.
-const ALREADY_EXISTS_ERRNO: i32 = 17;
-const ALREADY_EXISTS_WINERROR: i32 = 183;
+#[cfg(not(windows))]
+const ALREADY_EXISTS: i32 = 17;
+#[cfg(windows)]
+const ALREADY_EXISTS: i32 = 183;
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -249,28 +251,45 @@ pub fn dump_ticket(path: &Path, fm: &Value, body: &str) -> Result<(), FsError> {
     write_atomic(path, doc.as_bytes())
 }
 
-/// "이미 있음" OS 오류 — Python `os.rename` 이 Windows 에서 내는 것과 같은 번호다.
-fn already_exists(os: Os) -> std::io::Error {
-    std::io::Error::from_raw_os_error(match os {
-        Os::Windows => ALREADY_EXISTS_WINERROR,
-        Os::Other => ALREADY_EXISTS_ERRNO,
-    })
-}
-
 /// `move_item(base_dir, src, dst_status)` — 형제 상태 폴더로 이름을 바꿔 옮긴다. 대상 이름이 이미 있으면(대소문자만 다른 이름을
 /// 같게 보는 파일 시스템 포함) 모든 OS 에서 `FileExistsError` 로 거절하고 두 파일을 건드리지 않는다(Python 판은 Linux·macOS 에서 덮는다).
+/// 원본과 대상이 같은 경로여도 거절한다. Unix 의 한계: 확인과 이름 바꾸기가 따로라, board 잠금 밖의 쓰기가 그 사이에 같은 이름을
+/// 만들면 덮인다(Windows 는 다른 경로면 OS 호출 하나).
 pub fn move_item(base_dir: &Path, src: &Path, dst_status: &str) -> Result<PathBuf, FsError> {
     let dst_dir = base_dir.join(dst_status);
     std::fs::create_dir_all(&dst_dir).map_err(|error| FsError::io(error, &dst_dir))?;
     let dst = dst_dir.join(src.file_name().expect("항목 경로는 파일 이름으로 끝난다"));
-    let pair = |error| FsError::Io { error, path: Some(display(src)), path2: Some(display(&dst)) };
-    match std::fs::symlink_metadata(&dst) {
-        Ok(_) => return Err(pair(already_exists(Os::CURRENT))),
-        Err(error) if is_absent(&error) => {}
-        Err(error) => return Err(FsError::io(error, &dst)),
-    }
-    std::fs::rename(src, &dst).map_err(pair)?;
+    rename_refusing_existing(src, &dst)?;
     Ok(dst)
+}
+
+fn move_error(error: std::io::Error, src: &Path, dst: &Path) -> FsError {
+    FsError::Io { error, path: Some(display(src)), path2: Some(display(dst)) }
+}
+
+/// 대상을 확인한 뒤 이름을 바꾼다(대상이 있으면 `FileExistsError`).
+fn rename_after_check(src: &Path, dst: &Path) -> Result<(), FsError> {
+    match std::fs::symlink_metadata(dst) {
+        Ok(_) => return Err(move_error(std::io::Error::from_raw_os_error(ALREADY_EXISTS), src, dst)),
+        Err(error) if is_absent(&error) => {}
+        Err(error) => return Err(FsError::io(error, dst)),
+    }
+    std::fs::rename(src, dst).map_err(|error| move_error(error, src, dst))
+}
+
+/// Windows — 받은 두 경로 값이 같으면 확인 뒤 이름 바꾸기(덮일 다른 파일이 없다), 다르면 확인과 이동이 OS 호출 하나다
+/// (대상이 있으면 `[WinError 183]`). 대소문자나 표기만 다른 같은 파일은 OS 호출로 가고 결과는 Python Windows `os.rename` 과 같다.
+#[cfg(windows)]
+fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
+    if src == dst {
+        return rename_after_check(src, dst);
+    }
+    crate::fs::rename_no_replace(src, dst).map_err(|error| move_error(error, src, dst))
+}
+
+#[cfg(not(windows))]
+fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
+    rename_after_check(src, dst)
 }
 
 /// `move_ticket(home, src, dst_status)`.
@@ -590,6 +609,36 @@ mod tests {
         assert_eq!(moved, root.join("blocked").join("T-1-x.md"));
         assert_eq!(std::fs::read_to_string(&moved).unwrap(), "a");
         assert!(!src.exists());
+    }
+
+    /// Windows 는 대상 확인을 따로 하지 않는다. 대상이 있으면 OS 호출(`rename_no_replace`)이 183 으로 거절하고, 원본이 없으면
+    /// 대상이 있어도 원본 오류 `[WinError 2]` 다(Python Windows `os.rename` 과 같다. 먼저 확인하는 구현이면 183 이 된다).
+    #[cfg(windows)]
+    #[test]
+    fn windows_move_checks_and_moves_in_one_os_call() {
+        let d = TempDir::new();
+        let root = d.path();
+        std::fs::create_dir_all(root.join("open")).unwrap();
+        std::fs::create_dir_all(root.join("claimed")).unwrap();
+        let src = root.join("open").join("T-1-x.md");
+        let dst = root.join("claimed").join("T-1-x.md");
+        std::fs::write(&src, "a").unwrap();
+        std::fs::write(&dst, "b").unwrap();
+        let error = crate::fs::rename_no_replace(&src, &dst).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(183), "{error}");
+        assert_eq!((std::fs::read_to_string(&src).unwrap(), std::fs::read_to_string(&dst).unwrap()), ("a".into(), "b".into()));
+        let missing = root.join("open").join("T-9-x.md");
+        let taken = root.join("claimed").join("T-9-x.md");
+        std::fs::write(&taken, "c").unwrap();
+        let error = move_item(root, &missing, "claimed").unwrap_err();
+        let quote = |path: &Path| pm_pycompat::pyfmt::py_repr_str(&display(path));
+        assert_eq!(error.type_name(), "FileNotFoundError", "{error}");
+        assert!(error.to_string().starts_with("[WinError 2] ") && error.to_string().ends_with(&format!(": {} -> {}", quote(&missing), quote(&taken))), "{error}");
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "c");
+        // 같은 경로는 Windows 에서도 거절한다(파일 그대로).
+        let error = move_item(root, &src, "open").unwrap_err();
+        assert!(error.type_name() == "FileExistsError" && error.to_string().starts_with("[WinError 183] "), "{error}");
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "a");
     }
 
     #[test]

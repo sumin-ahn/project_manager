@@ -519,13 +519,16 @@ def judge(row: dict, python: subprocess.CompletedProcess, rust: subprocess.Compl
 
 
 def compare_case(name: str, case: str, python_argv: list[str], rust_argv: list[str], cwd: Path,
-                 environment: dict[str, str], comparison: Comparison, closed_stdout: bool = False) -> None:
+                 environment: dict[str, str], comparison: Comparison,
+                 closed_stdout: bool = False) -> subprocess.CompletedProcess:
+    """두 판을 돌려 판정을 더하고 Python 판 실행 결과를 돌려준다."""
     run = run_with_closed_stdout if closed_stdout else run_case
     python = run(python_argv, cwd, environment)
     rust = run(rust_argv, cwd, environment)
     row = {"home": name, "case": case, "rc": [python.returncode, rust.returncode]}
     judge(row, python, rust)
     comparison.add(row, (python.stdout, python.stderr, rust.stdout, rust.stderr))
+    return python
 
 
 def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
@@ -626,8 +629,11 @@ def tree_bytes(root: Path) -> dict[str, bytes]:
 
 def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment: dict[str, str],
                                   comparison: Comparison, source: Path | None = None,
-                                  case: str = ROUNDTRIP_CASE) -> None:
-    """보드 폴더(또는 `source`)의 `.md` 를 두 판의 머리말 왕복 도구로 다시 쓰고 결과 트리를 바이트로 비교한다."""
+                                  case: str = ROUNDTRIP_CASE) -> int:
+    """보드 폴더(또는 `source`)의 `.md` 를 두 판의 머리말 왕복 도구로 다시 쓰고 결과 트리를 바이트로 비교한다.
+
+    비교한 파일 수(Python 판 결과 트리의 파일, 곧 머리말이 있는 `.md` 수)를 돌려준다.
+    """
     source = board_dir(home) if source is None else source
     python_out = work / "roundtrip" / name / case / "py"
     rust_out = work / "roundtrip" / name / case / "rs"
@@ -647,11 +653,15 @@ def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment
         row["verdict"] = "같음"
     comparison.add(row, None)
     print(f"  홈 {name}: {case} 파일 {len(python_tree)}개, 다른 파일 {len(differing)}개")
+    return len(python_tree)
 
 
 def compare_frontmatter_roundtrip_crlf(name: str, home: Path, work: Path, environment: dict[str, str],
                                        comparison: Comparison) -> None:
-    """보드 폴더의 `.md` 를 줄 끝 CRLF 로 바꿔 작업 폴더에 복사하고 그 사본으로 머리말 왕복을 비교한다."""
+    """보드 폴더의 `.md` 를 줄 끝 CRLF 로 바꿔 작업 폴더에 복사하고 그 사본으로 머리말 왕복을 비교한다.
+
+    0건 기준은 비교한 파일 수(사본 가운데 머리말이 있는 `.md`)다.
+    """
     source = board_dir(home)
     copy = work / "roundtrip-crlf" / name
     copied = 0
@@ -663,8 +673,9 @@ def compare_frontmatter_roundtrip_crlf(name: str, home: Path, work: Path, enviro
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         copied += 1
-    comparison.require_cases(name, ROUNDTRIP_CRLF_CASE, copied)
-    compare_frontmatter_roundtrip(name, home, work, environment, comparison, source=copy, case=ROUNDTRIP_CRLF_CASE)
+    compared = compare_frontmatter_roundtrip(name, home, work, environment, comparison, source=copy,
+                                             case=ROUNDTRIP_CRLF_CASE)
+    comparison.require_cases(name, ROUNDTRIP_CRLF_CASE, compared)
 
 
 CONF_READ_CASE = "설정·등록부 읽기"
@@ -688,6 +699,15 @@ def compare_conf_read(name: str, home: Path, environment: dict[str, str], compar
 
 LEASE_READ_CASE = "대여 기록 읽기"
 NON_COMMAND_CASES.add(LEASE_READ_CASE)
+LEASE_ROW_COUNT_LABEL = "  행 수: "
+LEASE_RECORD_ABSENT = "없음"
+
+
+def lease_row_count(python_text: str) -> int:
+    """`lease_read.py` 출력의 행 수 줄 — Python 판이 읽은 그 홈 대여 기록의 행 수(기록이 없으면 0)."""
+    (line,) = [line for line in python_text.splitlines() if line.startswith(LEASE_ROW_COUNT_LABEL)]
+    value = line[len(LEASE_ROW_COUNT_LABEL):]
+    return 0 if value == LEASE_RECORD_ABSENT else int(value)
 
 
 def compare_lease_read(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
@@ -695,14 +715,15 @@ def compare_lease_read(name: str, home: Path, environment: dict[str, str], compa
     python_text = run_checked([sys.executable, str(TWOWAY_DIR / "lease_read.py"), str(home / ".project_manager" / "tools"),
                                str(home)], home, environment)
     rust_text = run_checked([str(RUST_LEASE_READ), str(home)], home, environment)
-    comparison.require_cases(name, LEASE_READ_CASE, len(python_text.splitlines()))
-    row = {"home": name, "case": LEASE_READ_CASE, "summary": f"줄 {len(python_text.splitlines())}"}
+    rows = lease_row_count(python_text)
+    comparison.require_cases(name, LEASE_READ_CASE, rows)
+    row = {"home": name, "case": LEASE_READ_CASE, "summary": f"줄 {len(python_text.splitlines())}, 행 {rows}"}
     if python_text == rust_text:
         row["verdict"] = "같음"
     else:
         row.update(verdict="설명 안 된 차이", detail="읽은 결과 글이 다름")
     comparison.add(row, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
-    print(f"  홈 {name}: 대여 기록 읽기 {len(python_text.splitlines())}줄, {row['verdict']}")
+    print(f"  홈 {name}: 대여 기록 읽기 {len(python_text.splitlines())}줄(대여 기록 행 {rows}), {row['verdict']}")
 
 
 def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
@@ -733,17 +754,22 @@ MIXED_CASE_ORDER_ARGV = (["list", "--all"], ["list", "--all", "--status", "all"]
 def compare_mixed_case_order(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
     """대소문자만 다른 접두 ID 티켓을 open 폴더에 커밋하지 않고 더한 뒤 목록 줄 순서를 비교한다.
 
-    그 홈의 다른 사례가 모두 끝난 뒤에 부른다(더한 티켓이 앞선 사례 결과를 바꾸지 않게).
+    그 홈의 다른 사례가 모두 끝난 뒤에 부른다(더한 티켓이 앞선 사례 결과를 바꾸지 않게). 0건 기준은 Python 판
+    목록에 나온 더한 티켓 줄 수(사례 전체 합)다.
     """
     for file_name, ticket_id in MIXED_CASE_TICKETS:
         text = (f"---\nid: {ticket_id}\ntitle: 대소문자 {ticket_id}\nstatus: open\nclaimed_by: null\n"
                 "depends_on: []\ntouches: []\ntags: []\n---\n본문\n")
         (tickets_dir(home) / "open" / file_name).write_bytes(text.encode("utf-8"))
+    listed = 0
     for argv in MIXED_CASE_ORDER_ARGV:
-        compare_case(name, f"{MIXED_CASE_ORDER_CASE}: {' '.join(argv)}", [*python_board(home), *argv],
-                     [*rust_board(None), *argv], home, environment, comparison)
-    comparison.require_cases(name, MIXED_CASE_ORDER_CASE, len(MIXED_CASE_ORDER_ARGV))
-    print(f"  홈 {name}: {MIXED_CASE_ORDER_CASE} 사례 {len(MIXED_CASE_ORDER_ARGV)}")
+        python = compare_case(name, f"{MIXED_CASE_ORDER_CASE}: {' '.join(argv)}", [*python_board(home), *argv],
+                              [*rust_board(None), *argv], home, environment, comparison)
+        lines = python.stdout.decode("utf-8").splitlines()
+        listed += sum(bool(re.search(rf"\] {re.escape(ticket_id)}\s", line))
+                      for line in lines for _, ticket_id in MIXED_CASE_TICKETS)
+    comparison.require_cases(name, MIXED_CASE_ORDER_CASE, listed)
+    print(f"  홈 {name}: {MIXED_CASE_ORDER_CASE} 사례 {len(MIXED_CASE_ORDER_ARGV)}, 목록에 나온 더한 티켓 줄 {listed}")
 
 
 def engine_copy(place: Path) -> None:

@@ -8,6 +8,7 @@ use crate::fs::{is_dir, FsError};
 use crate::git::{run_captured, Captured, GitRunner, OutputMode};
 use crate::out::Out;
 use crate::paths::display;
+use crate::ticket_store::name_order;
 use pm_core::exit::EngineError;
 use pm_core::platform::Os;
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
@@ -73,9 +74,9 @@ fn py_split(text: &str) -> Vec<&str> {
     text.split(py_isspace).filter(|part| !part.is_empty()).collect()
 }
 
-/// `sorted(set(Path))` 의 열쇠 — 경로 마디 단위 비교, Windows 는 마디를 소문자로 바꿔 비교한다.
+/// `sorted(set(Path))` 의 열쇠 — 경로 마디 단위 비교, 마디마다 이름 순서 열쇠(`ticket_store::name_order`)다.
 fn path_order(os: Os, path: &str) -> Vec<String> {
-    path.split('/').map(|part| if os == Os::Windows { part.to_lowercase() } else { part.to_string() }).collect()
+    path.split('/').map(|part| name_order(os, part)).collect()
 }
 
 /// unmerged 경로 목록의 Python 순서.
