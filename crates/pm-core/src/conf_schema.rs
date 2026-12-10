@@ -3,7 +3,7 @@
 //! 값은 모두 글이다. 키는 앞뒤 공백만 떼고(대소문자·점은 그대로) 같은 키는 뒤 값이 이긴다(첫 자리 유지).
 //! 구표기 키 가운데 막는 키가 남으면 값을 쓰는 자리가 `LegacyConfKeyError` 로 멈춘다.
 
-use pm_pycompat::pyfmt::{py_lstrip, py_splitlines, py_strip};
+use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_splitlines, py_strip};
 
 /// `parse` — `키=값` 줄. 뒤 값이 이긴다(파이썬 dict 대입: 첫 자리 유지).
 pub fn parse(text: &str) -> Vec<(String, String)> {
@@ -205,6 +205,31 @@ mod tests {
         assert!(is_legacy_key("ctx_window_tokens_claude"));
         assert!(!is_legacy_key("ctx_window_tokens_"));
     }
+
+    fn conf(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
+    }
+
+    #[test]
+    fn platform_test_commands_errors() {
+        let error = |pairs: &[(&str, &str)]| platform_test_commands(&conf(pairs)).unwrap_err().to_string();
+        assert_eq!(
+            error(&[("qa.platforms", "core"), ("test.core.cmd", "x")]),
+            "qa.platforms 이름은 [a-z0-9][a-z0-9_-]{0,31} 이어야 하며 `core`는 예약어다: 'core'"
+        );
+        assert_eq!(error(&[("qa.platforms", "a,a"), ("test.a.cmd", "x")]), "qa.platforms 중복 선언: 'a,a'");
+        // 미선언 명령 키는 local.conf 의 키 순서 그대로 잇는다(정렬하지 않는다).
+        assert_eq!(
+            error(&[("test.z.cmd", "y"), ("qa.platforms", "a"), ("test.a.cmd", "x"), ("test.y.cmd", "q")]),
+            "qa.platforms 미선언 platform command: test.z.cmd, test.y.cmd"
+        );
+        assert_eq!(error(&[("qa.platforms", "a"), ("test.a.cmd", "   ")]), "qa.platforms 선언에 필요한 `test.a.cmd`가 없거나 비어 있다");
+        assert_eq!(PlatformCommandsError::TYPE_NAME, "ValueError");
+        // 이름과 명령은 Python strip 으로 다듬는다(U+001C~U+001F 포함).
+        let resolved = platform_test_commands(&conf(&[("qa.platforms", "\x1fa\x1f, b"), ("test.a.cmd", "x"), ("test.b.cmd", "\x1cy\x1f")])).unwrap();
+        assert_eq!(resolved, conf(&[("a", "x"), ("b", "y")]));
+        assert!(platform_test_commands(&conf(&[("qa.platforms", "  ")])).unwrap().is_empty());
+    }
 }
 
 // ── 설정 키 표 (Python `conf_schema.py` 의 키 표와 `_set_conf_keys`) ──────────
@@ -240,6 +265,13 @@ const PLATFORM_NAME_RESERVED: &str = "core";
 /// 운영체제 목록 키(`qa.platforms`)와 그 구분자.
 const QA_PLATFORMS_KEY: &str = "qa.platforms";
 const QA_PLATFORMS_SEPARATOR: char = ',';
+
+/// 하네스 진행 신호 종류(`PROGRESS_SIGNAL_*`): 줄 단위 이벤트, 평문 증분, 종료 때 한 덩어리.
+pub const PROGRESS_SIGNAL_EVENT_STREAM: &str = "event-stream";
+pub const PROGRESS_SIGNAL_PLAINTEXT: &str = "plaintext";
+pub const PROGRESS_SIGNAL_NONE: &str = "none";
+/// `PROGRESS_SIGNAL_KINDS` — Python frozenset 을 `sorted()` 로 보이는 자리와 같은 정렬 순서.
+pub const PROGRESS_SIGNAL_KINDS: [&str; 3] = [PROGRESS_SIGNAL_EVENT_STREAM, PROGRESS_SIGNAL_NONE, PROGRESS_SIGNAL_PLAINTEXT];
 
 /// 기본 시간을 도구마다 따로 가진 키가 안 채워졌을 때.
 const TOOL_DEFAULT_TIME: &str = "도구마다 정해진 기본 시간을 씁니다.";
@@ -644,6 +676,60 @@ pub fn pattern_for(key: &str) -> Option<&'static str> {
     }
 }
 
+/// `platform_test_commands` 가 던지는 Python `ValueError`. 표시 글은 Python 글 그대로다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatformCommandsError(String);
+
+impl PlatformCommandsError {
+    pub const TYPE_NAME: &'static str = "ValueError";
+}
+
+impl std::fmt::Display for PlatformCommandsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PlatformCommandsError {}
+
+/// `platform_test_commands(values)` — `qa.platforms` 선언을 선언 순서의 `(이름, 명령)` 으로 푼다. 선언이 없거나 빈칸이면 빈
+/// 목록이고, 선언이 있으면 이름 규칙·중복·미선언 명령 키·빈 명령을 오류로 올린다.
+pub fn platform_test_commands(values: &[(String, String)]) -> Result<Vec<(String, String)>, PlatformCommandsError> {
+    let Some(raw) = get(values, QA_PLATFORMS_KEY) else { return Ok(Vec::new()) };
+    if py_strip(raw).is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<&str> = raw.split(QA_PLATFORMS_SEPARATOR).map(py_strip).collect();
+    if let Some(name) = names.iter().find(|name| !is_platform_name(name) || **name == PLATFORM_NAME_RESERVED) {
+        return Err(PlatformCommandsError(format!(
+            "qa.platforms 이름은 [a-z0-9][a-z0-9_-]{{0,31}} 이어야 하며 `core`는 예약어다: {}",
+            py_repr_str(name)
+        )));
+    }
+    let distinct: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+    if distinct.len() != names.len() {
+        return Err(PlatformCommandsError(format!("qa.platforms 중복 선언: {}", py_repr_str(raw))));
+    }
+    let orphaned: Vec<&str> = values
+        .iter()
+        .filter(|(key, _)| platform_command_name(key).is_some_and(|name| !distinct.contains(name)))
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if !orphaned.is_empty() {
+        return Err(PlatformCommandsError(format!("qa.platforms 미선언 platform command: {}", orphaned.join(", "))));
+    }
+    let mut resolved = Vec::with_capacity(names.len());
+    for name in names {
+        let key = format!("test.{name}.cmd");
+        let command = py_strip(get(values, &key).unwrap_or(""));
+        if command.is_empty() {
+            return Err(PlatformCommandsError(format!("qa.platforms 선언에 필요한 `{key}`가 없거나 비어 있다")));
+        }
+        resolved.push((name.to_string(), command.to_string()));
+    }
+    Ok(resolved)
+}
+
 /// `_PLATFORM_NAME_RE` 전체 일치 — 1~32 글자, 첫 글자 ASCII 소문자·숫자, 나머지는 거기에 `_`·`-`.
 fn is_platform_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -796,4 +882,5 @@ mod key_table_tests {
         assert_eq!(set_conf_keys("a=1\r\nb=2", &[("a", Some("X")), ("c", Some("3"))]), "a=X\r\nb=2\r\nc=3\r\n");
         assert_eq!(set_conf_keys("a=1\na=2\nb=3\n", &[("a", None)]), "b=3\n");
     }
+
 }
