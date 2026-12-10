@@ -699,6 +699,42 @@ def compare_conf_read(name: str, home: Path, environment: dict[str, str], compar
     print(f"  홈 {name}: 설정·등록부 읽기 {len(python_text.splitlines())}줄, {row['verdict']}")
 
 
+CONF_WRITE_CASE = "설정·등록부 쓰기"
+NON_COMMAND_CASES.add(CONF_WRITE_CASE)
+# 규칙 12(Rust 판은 `runtime.py` 를 쓰지 않는다): Python 쪽 출력에서 빼는 local.conf 줄(`conf_write.py` 의 고정 탐지 값).
+CONF_WRITE_RUNTIME_LINE = "  runtime.py=twoway-runtime\\n"
+
+
+def compare_conf_write(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """설정·등록부 쓰기. 홈의 `.project_manager`(맨 위 `tools` 뺌) 사본 두 벌에 두 판이 같은 쓰기를 하고 찍은 글이 같아야 한다.
+
+    Python 쪽 글에서 규칙 12 의 `runtime.py=` 줄만 빼고 비교한다. 0건 기준은 비교한 줄 수다.
+    """
+    source = home / ".project_manager"
+    copies = {}
+    for side in ("py", "rs"):
+        copy = work / "conf-write" / name / side
+        shutil.copytree(source, copy / ".project_manager", symlinks=True,
+                        ignore=lambda folder, names: ["tools"] if Path(folder) == source else [])
+        copies[side] = copy
+    python_text = run_checked([sys.executable, str(TWOWAY_DIR / "conf_write.py"), str(source / "tools"),
+                               str(copies["py"])], home, environment)
+    rust_conf_write = REPO_ROOT / "target" / "release" / "examples" / f"conf_write{EXECUTABLE_SUFFIX}"
+    rust_text = run_checked([str(rust_conf_write), str(copies["rs"])], home, environment)
+    python_lines = python_text.splitlines(keepends=True)
+    kept = [line for line in python_lines if line.rstrip("\n") != CONF_WRITE_RUNTIME_LINE]
+    dropped = len(python_lines) - len(kept)
+    compared = "".join(kept)
+    comparison.require_cases(name, CONF_WRITE_CASE, len(kept))
+    row = {"home": name, "case": CONF_WRITE_CASE, "summary": f"줄 {len(kept)}, 규칙 12 로 뺀 줄 {dropped}"}
+    if compared == rust_text:
+        row["verdict"] = "같음"
+    else:
+        row.update(verdict="설명 안 된 차이", detail="쓴 결과 글이 다름")
+    comparison.add(row, (compared.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
+    print(f"  홈 {name}: 설정·등록부 쓰기 {len(kept)}줄(규칙 12 로 뺀 줄 {dropped}), {row['verdict']}")
+
+
 LEASE_READ_CASE = "대여 기록 읽기"
 NON_COMMAND_CASES.add(LEASE_READ_CASE)
 LEASE_ROW_COUNT_LABEL = "  행 수: "
@@ -743,6 +779,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
         run_owning_home_cases(name, home, work, environment, comparison)
     compare_review_records(name, home, work, environment, comparison)
     compare_conf_read(name, home, environment, comparison)
+    compare_conf_write(name, home, work, environment, comparison)
     compare_lease_read(name, home, environment, comparison)
 
 

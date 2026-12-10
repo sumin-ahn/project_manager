@@ -23,10 +23,12 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 18, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
+| `conf_write.py` | Python 판 설정·등록부 쓰기를 홈 사본에 돌린 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_write.rs`, 형식이 같다). init 병합, 행 더하기, 칸 고치기 셋, 저장소별 보호 목록·base·verify, 쓴 뒤 local.conf·areas.md 의 줄, `.project_manager` 아래 파일 목록(`.git` 아래 뺌). 인터프리터 탐지는 `twoway-runtime` 으로 고정한다 |
 | `lease_read.py` | Python 판 대여 기록 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/lease_read.rs`, 형식이 같다). 기록 경로, 행 수, leased_sessions, session_name, user_name, identity_tag, 행마다 `<slot>/x` 의 normalize_repo_path 결과 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |
+| `gen_conf_write_cases.py` | `crates/pm-infra/tests/fixtures/conf_write_cases.hex` 를 다시 만든다(설정 키 표·`_set_conf_keys`, local.conf 읽기와 init 쓰기, areas.md 행 더하기·칸 고치기·저장소별 읽기, 보호 목록 검사, origin 사용자 정보 판정, 검증 값 표기의 Python 결과, 묶음 16개). 키 표와 init 에서 `runtime.py` 를 뺀다(3단계 설계 P4). Python 판과 다르게 가는 입력과 Rust 에 꼴이 없는 입력은 파이썬으로만 돌려 수를 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다. 묶음이 0건이면 rc 1. 어느 OS 에서 만들어도 같은 바이트다 |
 | `gen_store_cases.py` | `crates/pm-infra/tests/fixtures/store_cases.hex` 를 다시 만든다(좌표 정규화, 대여 기록·세션 읽기, 개행, 머리말 글, canonical ID, 묶음 멤버, `ls-files --stage` 해석의 Python 결과. Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다. 어느 OS 에서 만들어도 같은 바이트다) |
 | `gen_rule_cases.py` | `crates/pm-core/tests/fixtures/rule_cases.hex` 를 다시 만든다(티켓·설계·묶음 순수 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다) |
 | `gen_review_cases.py` | `crates/pm-core/tests/fixtures/review_cases.hex` 를 다시 만든다(리뷰 기록 읽기의 Python 기록. 대상 함수마다 지나지 않은 줄을 찍는다). `--tickets <폴더>` 를 주면 리뷰 기록 묶음의 Python 쪽 기록을 쓴다(Rust 쪽은 `crates/pm-core/examples/review_records/`) |
@@ -57,6 +59,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 리뷰 기록 | 홈마다(A, B, S, real) tickets 아래 `.md` 전부. 블록 읽기·행 해석·판정을 두 판이 같은 기록 꼴(JSON 한 줄)로 적어 파일마다 비교한다(사례 이름 `리뷰 기록: <상대 경로>`). 기록 줄 수가 다르면 그 자리에서 실패로 끝난다 |
 | 리뷰 상태 | 홈 S 와 real 에서만. 라운드가 있고 읽기 오류가 없는 티켓마다 리뷰 요약, 수락한 지적, 선언 수집, 남은 리뷰 건수, 완료 판정 사유, pm-verified 증거를 두 판이 같은 기록 꼴로 적어 비교한다(사례 이름 `리뷰 상태: <상대 경로>`). S 는 덧씌우기 때 open 티켓(`issued[5]`)에 라운드 9개, done 티켓(`issued[3]`)에 라운드 3개와 두 티켓 파일 끝의 판정·확인 블록을 커밋하지 않고 더하고, 요약 줄 종류 열 가지가 모두 나오는지 확인한다. 기록 줄 수가 다르면 그 자리에서 실패로 끝난다 |
 | 머리말 왕복(CRLF) | 홈마다 1건. 보드 폴더의 `.md` 를 줄 끝 CRLF 로 바꿔 작업 폴더에 복사하고 머리말 왕복과 같은 방법으로 두 판의 결과 트리를 바이트로 비교한다 |
+| 설정·등록부 쓰기 | 홈마다 1건. 그 홈의 `.project_manager`(맨 위 `tools` 뺌)를 두 벌 복사해 두 판(`conf_write.py` 와 `conf_write` 예제)이 같은 쓰기를 하고 찍은 글이 바이트로 같아야 한다. Python 쪽 글에서 규칙 12(Rust 판은 `runtime.py` 를 쓰지 않는다)의 `runtime.py=twoway-runtime` 줄만 빼고 비교하고 뺀 줄 수를 행 요약에 적는다 |
 | 대여 기록 읽기 | 홈마다 1건. 두 판(`lease_read.py` 와 `lease_read` 예제)이 그 홈의 `worktree-leases.json` 을 읽은 결과 글이 바이트로 같아야 한다 |
 | 대소문자만 다른 티켓 순서 | 생성 홈 A 의 사례가 모두 끝난 뒤 1번. open 폴더에 대소문자만 다른 접두 ID 티켓 3개(`T-PAY-001`, `T-pay-002`, `T-Pay-003`)를 커밋하지 않고 더해 `list --all`, `list --all --status all` 을 비교한다(2). Windows 의 Python `sorted(Path)` 는 대소문자를 접어 글자 순과 줄 순서가 갈린다 |
 | 소유 홈 | 생성 홈 A·B·S 마다 홈 git 의 연결 작업 폴더(`git worktree add --detach`, 커밋된 엔진)와 `.repos/code.git` 의 두 번째 작업 폴더(홈 밖 자리, 엔진 사본)에서 `list --all --status all`, `list --mine --status all`, `show <첫 티켓>`(홈마다 6). 두 자리에는 막는 구표기 키 한 줄(`user=decoy`)의 `.project_manager/local.conf` 를 두므로 어느 판이든 그 자리의 local.conf 를 읽으면 rc 1 로 갈린다. 거절 자리 3개(`.repos` 밖 공용 저장소의 작업 폴더, `.git` 내용이 포인터가 아닌 폴더, `.project_manager` 없는 홈의 `.repos/code.git` 작업 폴더, 셋 다 엔진 사본)에서 `owning_home.argv` 의 두 꼴(자리마다 2). Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `pm --home <자리> board` 로 부른다 |
@@ -66,6 +69,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 - 사례마다 종료 코드는 언제나 같아야 한다. 표준 출력은 규칙 1 만, 표준 오류는 규칙 1~4 를 적용한 뒤 같아야 한다.
 - 머리말 왕복은 홈마다 1건으로 세고, 두 판의 결과 트리가 바이트로 같아야 한다.
 - 설정·등록부 읽기는 홈마다 1건으로 세고, 두 판(`conf_read.py` 와 `conf_read` 예제)의 출력이 바이트로 같아야 한다.
+- 설정·등록부 쓰기는 홈마다 1건으로 세고 명령이 아닌 사례(`NON_COMMAND_CASES`)로 등록한다. 비교한 줄이 0이면 종료 코드 1 이다.
 - 명령이 아닌 사례(머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기, 대여 기록 읽기)는 `twoway.py` 의 `NON_COMMAND_CASES`
   집합에 사례 이름 옆에서 등록한다. 이 사례들은 "명령 사례 1개 이상" 판정에서 빠진다.
 - 보고는 `<작업 폴더>/report/`(`results.json` 과 다른 사례의 출력 4종). 표준 출력 마지막 줄은
