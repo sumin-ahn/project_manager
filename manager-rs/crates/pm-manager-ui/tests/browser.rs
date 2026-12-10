@@ -4,18 +4,21 @@
 
 use dioxus::prelude::*;
 use futures::channel::oneshot;
-use pm_manager_model::{BridgeError, CommandResult, Entry, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{ConfigTab, MainTabs, Outcome, ProjectRun, ProjectRunProvider, Runner, SlotRowActions,
-                    SlotTableAllocate, StatusTab, TaskRowActions, TaskTabs};
-use std::cell::RefCell;
+use pm_manager_model::{BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
+                       DelegateModelsDocument, Edits, Entry, SettingsEntry, StatusDocument, VerifyEffective, VerifySource};
+use pm_manager_ui::{ConfigTab, MainTabs, Outcome, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge,
+                    SettingsCalls, SettingsTab, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, TaskTabs};
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
 
-/// 누른 뒤 그림이 바뀌기를 기다리는 시간 (밀리초).
-const SETTLE_MS: u32 = 50;
+/// 누른 뒤 그림이 바뀌기를 기다리는 시간 (밀리초). Dioxus 웹은 사건 처리·그리기·효과·가짜 뒤쪽 답을 모두 마이크로태스크로
+/// 돌리므로 타이머 한 번이면 그림이 끝나 있다. 시험 실행기의 전체 상한(`WASM_BINDGEN_TEST_TIMEOUT` 기본 20초, `ui.py` 는 이
+/// 변수를 넘기지 않는다) 안에 시험 전부가 들어가도록 짧게 둔다.
+const SETTLE_MS: u32 = 10;
 const DEMO: &str = "/projects/demo";
 /// todo 나이를 재는 시각 — 2026-09-18T00:00:00Z (밀리초).
 const NOW_MS: f64 = 1_789_689_600_000.0;
@@ -129,8 +132,10 @@ fn many_tabs() -> Element { task_tabs(held_by_live(2)) }
 static UPDATE_OPENED: AtomicUsize = AtomicUsize::new(0);
 
 fn main_tabs() -> Element {
+    let settings_bridge = use_hook(fake_settings_bridge);
     rsx! {
-        MainTabs { light: None, heavy: None, remote: None, run: None,
+        MainTabs { light: None, heavy: None, remote: None, run: None, settings: None, settings_bridge,
+                   on_reload_settings: move |_| {},
                    on_open_update: move |_| { UPDATE_OPENED.fetch_add(1, Ordering::SeqCst); } }
     }
 }
@@ -830,11 +835,17 @@ fn two_projects() -> Element {
     let on_changed = use_callback(|path: String| CHANGED.with(|changed| changed.borrow_mut().push(path)));
     let runner = use_hook(fake_runner);
     let run = ProjectRun { runner, path: path(), status: Some(document.clone()), on_changed, now: NOW_MS };
-    let entry = Some(Entry { status: Some(document), ..Default::default() });
+    let mut light_document = document;
+    light_document.conf = demo_conf();
+    let entry = Some(Entry { status: Some(light_document), ..Default::default() });
+    let settings_bridge = use_hook(fake_settings_bridge);
+    let settings = Some(settings_entry(demo_values()));
     rsx! {
         button { r#type: "button", "data-testid": "switch-project", onclick: move |_| path.set("/projects/other".to_string()),
                  "다른 프로젝트" }
-        MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), on_open_update: move |_| {} }
+        MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings, settings_bridge,
+                   on_reload_settings: move |path: String| RELOADED.with(|reloaded| reloaded.borrow_mut().push(path)),
+                   on_open_update: move |_| {} }
     }
 }
 
@@ -1106,4 +1117,1365 @@ async fn status_texts_go_out_trimmed_and_blank_keeps_buttons_off() {
     assert!(disabled(&root, "task-alloc-demo"), "repo 를 고르기 전 task-alloc-demo");
     change(&root, r#"select[aria-label="demo 에 대여할 repo"]"#, "app", "change").await;
     assert!(!disabled(&root, "task-alloc-demo"));
+}
+
+// ── 설정 탭과 질문형 (UI-4) ─────────────────────────────────────────────
+
+fn settings_keys() -> ConfKeysDocument {
+    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/conf-keys.sample.json"))
+        .expect("시험 자료 conf-keys.sample.json")
+}
+
+fn conf_values(pairs: &[(&str, &str)]) -> ConfValues {
+    ConfValues::new(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect())
+}
+
+/// `SettingsTab.test.tsx` 의 VALUES.
+fn demo_values() -> ConfValues {
+    conf_values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"),
+                  ("nope.nope", "1"), ("upstream.path", "/projects/framework"), ("delegate.developer.harness", "claude")])
+}
+
+/// `SettingsTab.test.tsx` 의 CONF (+ 엔진이 늘 싣는 압축 한도 기록).
+fn demo_conf() -> ConfSection {
+    serde_json::from_value(serde_json::json!({
+        "ctx_budget": {"claude": {"status": "error", "reason": "claude 기록 없음"}},
+        "missing_required": ["runtime.py"],
+        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
+        "unknown": ["nope.nope"],
+        "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
+        "missing_for_latest": null,
+    })).expect("판정 절")
+}
+
+fn settings_entry(values: ConfValues) -> SettingsEntry {
+    SettingsEntry { keys: Some(settings_keys()), values: Some(values), ..Default::default() }
+}
+
+type SaveReply = Result<ConfSaveResult, BridgeError>;
+
+thread_local! {
+    /// 설정 탭이 부른 뒤쪽 호출 (이름, 인자 JSON).
+    static SETTINGS_CALLS: RefCell<Vec<(String, serde_json::Value)>> = const { RefCell::new(Vec::new()) };
+    static SAVE_REPLY: RefCell<Option<SaveReply>> = const { RefCell::new(None) };
+    static MODELS_REPLY: RefCell<Option<Result<DelegateModelsDocument, BridgeError>>> = const { RefCell::new(None) };
+    static UPSTREAM_REPLY: RefCell<Option<Outcome>> = const { RefCell::new(None) };
+    static SETTINGS_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    /// 가짜 브라우저 저장소의 "설정 안 함 항목 보기".
+    static SHOW_UNSET: Cell<bool> = const { Cell::new(false) };
+    static RELOADED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// 띄울 설정 탭의 값·판정과 다시 읽기가 줄 값.
+    static SCENE: RefCell<Option<Scene>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone)]
+struct Scene {
+    values: ConfValues,
+    conf: ConfSection,
+    harnesses: Vec<String>,
+    /// on_reload 가 불리면 App 의 다시 읽기처럼 이 값으로 바꾼다.
+    after_reload: Option<ConfValues>,
+}
+
+fn scene(values: ConfValues) -> Scene {
+    Scene { values, conf: demo_conf(), harnesses: vec!["claude".to_string()], after_reload: None }
+}
+
+/// 설정 시험 하나의 준비 — 가짜 뒤쪽 답과 띄울 값을 정하고 기록을 비운다. 저장소 값은 꺼짐이다.
+fn reset_settings(scene: Scene) {
+    SETTINGS_CALLS.with(|calls| calls.borrow_mut().clear());
+    RELOADED.with(|reloaded| reloaded.borrow_mut().clear());
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(DelegateModelsDocument {
+        models: vec!["model-a".to_string(), "model-b".to_string()], variants: None })));
+    UPSTREAM_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 1, stdout: String::new(), stderr: "[중단] upstream 값 거부".to_string() })));
+    SHOW_UNSET.with(|store| store.set(false));
+    SCENE.with(|slot| *slot.borrow_mut() = Some(scene));
+}
+
+fn settings_calls() -> Vec<(String, serde_json::Value)> {
+    SETTINGS_CALLS.with(|calls| calls.borrow().clone())
+}
+
+fn reloaded() -> Vec<String> {
+    RELOADED.with(|reloaded| reloaded.borrow().clone())
+}
+
+fn record_call(call: Call) {
+    SETTINGS_CALLS.with(|calls| calls.borrow_mut().push((call.name().to_string(), call.args())));
+}
+
+/// 다음 설정 호출의 답을 문을 열 때까지 미룬다.
+fn hold_next_settings_reply() -> oneshot::Sender<()> {
+    let (open, gate) = oneshot::channel();
+    SETTINGS_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    open
+}
+
+async fn gated<T>(reply: T) -> T {
+    let gate = SETTINGS_GATE.with(|gate| gate.borrow_mut().take());
+    if let Some(gate) = gate {
+        gate.await.expect("시험이 문을 연다");
+    }
+    reply
+}
+
+fn fake_settings_bridge() -> SettingsBridge {
+    SettingsBridge::new(SettingsCalls {
+        conf_save: Box::new(|path, updates| {
+            record_call(Call::ConfSave { path, updates });
+            let reply = SAVE_REPLY.with(|slot| slot.borrow().clone()).expect("저장 답");
+            Box::pin(gated(reply))
+        }),
+        conf_reset: Box::new(|path, key| {
+            record_call(Call::ConfReset { path, key });
+            let reply = SAVE_REPLY.with(|slot| slot.borrow().clone()).expect("저장 답");
+            Box::pin(gated(reply))
+        }),
+        delegate_models: Box::new(|path, harness| {
+            record_call(Call::DelegateModels { path, harness });
+            let reply = MODELS_REPLY.with(|slot| slot.borrow().clone()).expect("모델 답");
+            Box::pin(gated(reply))
+        }),
+        upstream_set: Box::new(|path, value| {
+            record_call(Call::UpstreamSet { path, value });
+            let reply = UPSTREAM_REPLY.with(|slot| slot.borrow().clone()).expect("원본 위치 답");
+            Box::pin(gated(reply))
+        }),
+        load_show_unset: Box::new(|| SHOW_UNSET.with(Cell::get)),
+        save_show_unset: Box::new(|value| SHOW_UNSET.with(|store| store.set(value))),
+        local_time: Box::new(|iso| format!("현지 {iso}")),
+    })
+}
+
+/// 설정 탭 하나 — 실행 값 자리 안에서 띄우고, on_reload 는 App 처럼 그 경로를 적고 다시 읽은 값으로 바꾼다.
+fn settings_app() -> Element {
+    let start = use_hook(|| SCENE.with(|slot| slot.borrow().clone()).expect("시험 준비(reset_settings)가 값을 정한다"));
+    let mut settings = use_signal(|| Some(settings_entry(start.values.clone())));
+    let bridge = use_hook(fake_settings_bridge);
+    let run = use_fake_run(fixture());
+    let mut document = fixture();
+    document.conf = start.conf.clone();
+    document.harnesses = start.harnesses.clone();
+    let light = Some(Entry { status: Some(document), ..Default::default() });
+    let after = start.after_reload.clone();
+    rsx! {
+        ProjectRunProvider { run: Some(run),
+            SettingsTab { light, settings: settings(), bridge,
+                          on_reload: move |path: String| {
+                              RELOADED.with(|reloaded| reloaded.borrow_mut().push(path));
+                              if let Some(values) = after.clone() {
+                                  settings.set(Some(settings_entry(values)));
+                              }
+                          } }
+        }
+    }
+}
+
+/// 글이 `label` 인 단추 하나를 누른다(하나여야 한다).
+async fn press(root: &web_sys::HtmlElement, label: &str) {
+    button_with(root, label).click();
+    settle().await;
+}
+
+fn button_with(root: &web_sys::HtmlElement, label: &str) -> web_sys::HtmlElement {
+    let buttons = root.query_selector_all("button").expect("선택자");
+    let found: Vec<web_sys::HtmlElement> = (0..buttons.length())
+        .map(|index| buttons.item(index).expect("단추").unchecked_into::<web_sys::HtmlElement>())
+        .filter(|button| button.text_content().map(|text| text.trim().to_string()).as_deref() == Some(label))
+        .collect();
+    assert_eq!(found.len(), 1, "{label} 단추 수: {}", root.inner_html());
+    found[0].clone()
+}
+
+fn button_off(root: &web_sys::HtmlElement, label: &str) -> bool {
+    button_with(root, label).has_attribute("disabled")
+}
+
+async fn toggle(root: &web_sys::HtmlElement, flag: &str) {
+    find(root, &format!(r#"input[type="checkbox"][aria-label="{flag} 직접 정함"]"#)).click();
+    settle().await;
+}
+
+fn checked(root: &web_sys::HtmlElement, selector: &str) -> bool {
+    js_sys::Reflect::get(&find(root, selector), &"checked".into()).expect("checked").as_bool().expect("참거짓")
+}
+
+fn options(root: &web_sys::HtmlElement, selector: &str) -> Vec<String> {
+    let list = find(root, selector).query_selector_all("option").expect("선택자");
+    (0..list.length()).map(|index| {
+        let option = list.item(index).expect("항목");
+        js_sys::Reflect::get(&option, &"value".into()).expect("값").as_string().expect("글")
+    }).collect()
+}
+
+async fn enter(root: &web_sys::HtmlElement, selector: &str) {
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_bubbles(true);
+    init.set_key("Enter");
+    find(root, selector)
+        .dispatch_event(&web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).expect("사건"))
+        .expect("보내기");
+    settle().await;
+}
+
+fn save_call(updates: serde_json::Value) -> (String, serde_json::Value) {
+    ("conf_save".to_string(), serde_json::json!([DEMO, updates]))
+}
+
+/// SettingsTab 15 — 변경 수를 세고 바뀐 키만 보낸 뒤 다시 읽은 값을 보인다(낙관적 갱신 없음). 탭은 설정 두 조회를 부르지 않는다.
+#[wasm_bindgen_test]
+async fn save_sends_changed_keys_then_shows_the_reread_value() {
+    let mut start = scene(demo_values());
+    start.after_reload = Some(conf_values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "77")]));
+    reset_settings(start);
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    assert!(disabled(&root, "save"));
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    assert_eq!(text_of(&root, "save").trim(), "저장 (1 변경)");
+    click(&root, "save").await;
+    assert_eq!(settings_calls(), vec![save_call(serde_json::json!({"ctx.checkpoint_at_pct": "76"}))]);
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    assert_eq!(value_of(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#), "77");
+    assert!(disabled(&root, "save"));
+}
+
+/// 저장이 도는 동안 저장·되돌리기·직접 정함·기본값으로가 꺼지고, 끝나면 켜진다(편집이 남은 실패 답).
+#[wasm_bindgen_test]
+async fn buttons_stay_off_while_a_save_runs() {
+    reset_settings(scene(demo_values()));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "invalid-value".to_string(), message: "값 거부".to_string(), stderr: "값 거부".to_string(), rc: Some(3) })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    let open = hold_next_settings_reply();
+    click(&root, "save").await;
+    assert!(disabled(&root, "save") && button_off(&root, "되돌리기") && button_off(&root, "기본값으로"));
+    assert!(field_disabled(&root, r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#));
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "save") && !button_off(&root, "되돌리기") && !button_off(&root, "기본값으로"));
+    assert!(!field_disabled(&root, r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#));
+    assert_eq!(text_of(&root, "save").trim(), "저장 (1 변경)");
+    assert!(reloaded().is_empty());
+}
+
+/// SettingsTab 19 — 직접 정함을 끄면 칸이 회색 한 줄이 되고 저장이 그 줄을 지운다(null). 체크 칸 표시도 꺼진다.
+#[wasm_bindgen_test]
+async fn turning_a_key_off_deletes_its_line() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    let flag = r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#;
+    assert!(checked(&root, flag));
+    toggle(&root, "ctx.checkpoint_at_pct").await;
+    assert!(!checked(&root, flag));
+    assert!(root.query_selector(r#"input[aria-label="ctx.checkpoint_at_pct"]"#).expect("선택자").is_none());
+    assert!(text_of(&root, "conf-ctx.checkpoint_at_pct").contains("기본값: 70"));
+    click(&root, "save").await;
+    assert_eq!(settings_calls(), vec![save_call(serde_json::json!({"ctx.checkpoint_at_pct": null}))]);
+}
+
+/// SettingsTab 32 — 모델 칸은 누르기 전 조회하지 않고, 받은 목록이 고르기가 된다(끝에 직접 입력). 직접 입력을 고르면 글 칸과
+/// [목록 불러오기] 로 돌아가고, 고른 값은 고르기에 선다.
+#[wasm_bindgen_test]
+async fn model_list_is_fetched_on_press_and_becomes_the_choices() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    assert!(settings_calls().is_empty());
+    click(&root, "models-delegate.developer.model").await;
+    assert_eq!(settings_calls(), vec![("delegate_models".to_string(), serde_json::json!([DEMO, "claude"]))]);
+    let select = r#"select[aria-label="delegate.developer.model"]"#;
+    assert_eq!(options(&root, select), strings(&["", "model-a", "model-b", "직접 입력"]));
+    change(&root, select, "model-b", "change").await;
+    assert_eq!(value_of(&root, select), "model-b");
+    assert!(text_of(&root, "save").contains("저장 (1 변경)"));
+    change(&root, select, "직접 입력", "change").await;
+    assert_eq!(value_of(&root, r#"input[aria-label="delegate.developer.model"]"#), "model-b");
+    assert!(has(&root, "models-delegate.developer.model"));
+}
+
+/// SettingsTab 28 — 변형이 없는 모델이면 없음을 보이고 그 값을 지움으로 둔다(저장하면 null).
+#[wasm_bindgen_test]
+async fn model_without_variants_clears_the_reasoning_value() {
+    reset_settings(scene(conf_values(&[("runtime.py", "python3"), ("delegate.developer.harness", "opencode"),
+                                       ("delegate.developer.model", "glm"), ("delegate.developer.reasoning", "high")])));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(DelegateModelsDocument {
+        models: vec!["glm".to_string(), "ornith".to_string()],
+        variants: Some([("glm".to_string(), vec![]), ("ornith".to_string(), strings(&["low", "high"]))].into()) })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    assert!(text_of(&root, "conf-delegate.developer.reasoning").contains("high"));
+    click(&root, "models-delegate.developer.reasoning").await;
+    assert!(text_of(&root, "conf-delegate.developer.reasoning").contains("없음"), "{}", root.inner_html());
+    click(&root, "save").await;
+    assert_eq!(settings_calls().last().cloned(), Some(save_call(serde_json::json!({"delegate.developer.reasoning": null}))));
+}
+
+/// 항목 추가 — 앞뒤 공백을 뺀 이름으로 키를 만들고(공백뿐이면 꺼짐), `=` 가 든 이름은 꺼진다. 만든 행은 그 밖의 키 절에 선다.
+#[wasm_bindgen_test]
+async fn new_platform_key_is_trimmed_and_refuses_blank_or_separator() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    let field = r#"input[data-testid="new-key-input"]"#;
+    assert!(button_off(&root, "항목 추가"));
+    change(&root, field, "   ", "input").await;
+    assert!(button_off(&root, "항목 추가"));
+    change(&root, field, "a=b", "input").await;
+    assert!(button_off(&root, "항목 추가"));
+    change(&root, field, " windows ", "input").await;
+    press(&root, "항목 추가").await;
+    assert!(has(&root, &format!("group-{}", pm_manager_model::EXTRA_GROUP)));
+    assert!(has(&root, "conf-test.windows.cmd"));
+    change(&root, r#"input[aria-label="test.windows.cmd"]"#, "make win", "input").await;
+    click(&root, "nav-runtime").await;
+    assert_eq!(value_of(&root, field), "");
+    assert!(button_off(&root, "항목 추가"));
+    click(&root, "save").await;
+    assert_eq!(settings_calls(), vec![save_call(serde_json::json!({"test.windows.cmd": "make win"}))]);
+}
+
+/// SettingsTab 42 — 보기 선택은 저장소에 남아 다음에 띄울 때도 켜져 있다.
+#[wasm_bindgen_test]
+async fn show_unset_choice_is_kept_for_the_next_mount() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    assert!(has(&root, "folded-delegate"));
+    click(&root, "show-unset").await;
+    assert!(SHOW_UNSET.with(Cell::get));
+    let again = mount(settings_app);
+    settle().await;
+    click(&again, "nav-delegate").await;
+    assert!(checked(&again, r#"[data-testid="show-unset"]"#));
+    assert!(!has(&again, "folded-delegate"));
+}
+
+/// SettingsTab 43 — 질문형은 같은 목록을 순서대로 묻고(Enter) 바뀐 답만 같은 저장 경로로 한 번에 보낸다. 끝나면 편집형이다.
+#[wasm_bindgen_test]
+async fn question_mode_asks_in_order_and_saves_changed_answers_once() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    press(&root, "질문형으로").await;
+    assert!(!has(&root, "show-unset") && !has(&root, "save"));
+    assert_eq!(by_testid(&root, "question-key").get_attribute("title").as_deref(), Some("project.name"));
+    change(&root, r#"input[aria-label="project.name 값"]"#, "새 이름", "input").await;
+    enter(&root, r#"input[aria-label="project.name 값"]"#).await;
+    let asked = ask_to_the_end(&root).await;
+    assert_eq!(asked.first().map(String::as_str), Some("project.tagline"));
+    // QuestionMode 7 — 엔진이 적는 키와 원본 위치는 묻지 않는다.
+    for key in ["upstream.rev", "upstream.seen_rev", "upstream.path"] {
+        assert!(!asked.iter().any(|title| title == key), "{key}: {asked:?}");
+    }
+    // 같은 물음 목록에 원본 위치 절 앞뒤의 키는 있다.
+    for key in ["identity.user", "ctx.checkpoint_at_pct"] {
+        assert!(asked.iter().any(|title| title == key), "{key}: {asked:?}");
+    }
+    let calls = settings_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1[1]["project.name"], "새 이름");
+    assert!(calls[0].1[1].get("upstream.rev").is_none());
+    assert!(has(&root, "save"));
+}
+
+/// 질문형을 Enter 로 끝까지 넘기며 물은 키(제목의 툴팁)를 순서대로 모은다. 끝은 질문형이 내려간 때다.
+async fn ask_to_the_end(root: &web_sys::HtmlElement) -> Vec<String> {
+    let mut asked = Vec::new();
+    while has(root, "question-mode") {
+        asked.push(question_title(root));
+        enter(root, r#"[data-testid="question-mode"] input"#).await;
+        assert!(asked.len() < 80, "질문형이 끝나지 않는다");
+    }
+    asked
+}
+
+fn question_title(root: &web_sys::HtmlElement) -> String {
+    by_testid(root, "question-key").get_attribute("title").expect("질문 제목의 툴팁")
+}
+
+/// 질문형의 칸 — 다시 읽은 값이 같으면 친 글이 남고, 지금 항목의 값이 바뀌면 그 값으로 돌아간다.
+fn question_app() -> Element {
+    let mut values = use_signal(|| conf_values(&[("project.name", "A")]));
+    let rows = pm_manager_model::question_rows(&pm_manager_model::build_sections(&settings_keys(), &[]));
+    rsx! {
+        button { r#type: "button", "data-testid": "same-values", onclick: move |_| values.set(values().clone()), "같은 값" }
+        button { r#type: "button", "data-testid": "new-values", onclick: move |_| values.set(conf_values(&[("project.name", "B")])),
+                 "바뀐 값" }
+        QuestionMode { rows, values: values(), on_finish: move |_: Edits| {} }
+    }
+}
+
+#[wasm_bindgen_test]
+async fn question_draft_follows_the_row_and_its_values() {
+    let root = mount(question_app);
+    settle().await;
+    let field = r#"input[aria-label="project.name 값"]"#;
+    assert_eq!(value_of(&root, field), "A");
+    change(&root, field, "친 글", "input").await;
+    click(&root, "same-values").await;
+    assert_eq!(value_of(&root, field), "친 글");
+    click(&root, "new-values").await;
+    assert_eq!(value_of(&root, field), "B");
+}
+
+/// 프로젝트를 바꾸면 설정 탭의 편집·새 키 이름·고른 절·질문형 진행·결과 칸이 남지 않고 설정 탭은 고른 채다.
+#[wasm_bindgen_test]
+async fn switching_project_clears_the_settings_tab_and_keeps_the_main_tab() {
+    reset(ok(""));
+    reset_settings(scene(demo_values()));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: strings(&["a 다시 그림"]) })));
+    let root = mount(two_projects);
+    settle().await;
+    press_main_tab(&root, "설정").await;
+    change(&root, r#"input[data-testid="new-key-input"]"#, "win", "input").await;
+    click(&root, "nav-ctx").await;
+    toggle(&root, "ctx.compact_at_pct").await;
+    change(&root, r#"input[aria-label="ctx.compact_at_pct"]"#, "88", "input").await;
+    click(&root, "save").await;
+    assert!(has(&root, "settings-command"));
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    click(&root, "switch-project").await;
+    assert_eq!(main_tab(&root, "설정").get_attribute("aria-selected").as_deref(), Some("true"));
+    assert!(has(&root, "group-runtime"), "{}", root.inner_html());
+    assert_eq!(value_of(&root, r#"input[data-testid="new-key-input"]"#), "");
+    assert!(!has(&root, "settings-command"));
+    assert!(disabled(&root, "save"));
+    assert_eq!(text_of(&root, "save").trim(), "저장 (0 변경)");
+}
+
+/// 저장이 도는 중에 프로젝트를 바꾸면 앞 프로젝트의 답이 새 프로젝트 화면에 서지 않고, 단추도 꺼진 채 남지 않는다.
+#[wasm_bindgen_test]
+async fn a_save_in_flight_does_not_land_on_the_next_project() {
+    reset(ok(""));
+    reset_settings(scene(demo_values()));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: strings(&["a 다시 그림"]) })));
+    let root = mount(two_projects);
+    settle().await;
+    press_main_tab(&root, "설정").await;
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    let open = hold_next_settings_reply();
+    click(&root, "save").await;
+    click(&root, "switch-project").await;
+    click(&root, "nav-ctx").await;
+    assert!(!button_off(&root, "기본값으로"));
+    // 앞 프로젝트의 저장 기다림은 그 탭 몸체와 함께 버려졌다 — 답을 받을 쪽이 없다.
+    assert!(open.send(()).is_err(), "앞 프로젝트의 저장 기다림이 남아 있다");
+    settle().await;
+    assert!(!has(&root, "settings-command"), "{}", root.inner_html());
+    assert!(reloaded().is_empty());
+    assert!(!button_off(&root, "기본값으로"));
+}
+
+/// 고르기 칸과 체크 칸은 지금 값을 보이고, 되돌리기 뒤에는 파일 값으로 돌아간다(브라우저가 남긴 선택이 남지 않는다).
+#[wasm_bindgen_test]
+async fn select_and_checkbox_show_the_current_value_and_follow_revert() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    let harness = r#"select[aria-label="delegate.developer.harness"]"#;
+    assert_eq!(value_of(&root, harness), "claude");
+    change(&root, harness, "codex", "change").await;
+    assert_eq!(value_of(&root, harness), "codex");
+    assert_eq!(options(&root, r#"select[aria-label="delegate.developer.reasoning"]"#),
+               strings(&["", "low", "medium", "high", "xhigh", "max"]));
+    press(&root, "되돌리기").await;
+    assert_eq!(value_of(&root, harness), "claude");
+    let flag = r#"input[aria-label="delegate.developer 직접 정함"]"#;
+    assert!(checked(&root, flag));
+    toggle(&root, "delegate.developer").await;
+    assert!(!checked(&root, flag));
+    press(&root, "되돌리기").await;
+    assert!(checked(&root, flag));
+    assert_eq!(value_of(&root, harness), "claude");
+}
+
+// ── 설정 탭: 왼쪽 목록·배지·안 정함 칸 (SettingsTab 2·6·7·11·12·13) ─────────────
+
+/// 키 레지스트리 행 하나(시험 자료에서 꺼낸다).
+fn registry_row(key: &str) -> pm_manager_model::SettingRow {
+    pm_manager_model::build_sections(&settings_keys(), &[]).into_iter().flat_map(|section| section.rows)
+        .find(|row| row.key == key).unwrap_or_else(|| panic!("행 {key}"))
+}
+
+/// 레지스트리 실명 키·군 하나의 설명(시험 자료에서 꺼낸다).
+fn registry_description(key: &str) -> String {
+    settings_keys().keys.into_iter().find(|entry| entry.key == key).unwrap_or_else(|| panic!("{key}")).description
+}
+
+fn all(scope: &web_sys::HtmlElement, selector: &str) -> Vec<web_sys::HtmlElement> {
+    let list = scope.query_selector_all(selector).expect("선택자");
+    (0..list.length()).map(|index| list.item(index).expect("요소").unchecked_into()).collect()
+}
+
+/// `scope` 안에서 글(앞뒤 공백 뺌)이 `text` 인 `selector` 요소 하나(하나여야 한다).
+fn element_with_text(scope: &web_sys::HtmlElement, selector: &str, text: &str) -> web_sys::HtmlElement {
+    let found: Vec<web_sys::HtmlElement> = all(scope, selector).into_iter()
+        .filter(|element| element.text_content().map(|content| content.trim().to_string()).as_deref() == Some(text))
+        .collect();
+    assert_eq!(found.len(), 1, "{text} 요소 수: {}", scope.inner_html());
+    found[0].clone()
+}
+
+fn classes(element: &web_sys::Element) -> Vec<String> {
+    element.class_name().split_whitespace().map(str::to_string).collect()
+}
+
+fn has_class(element: &web_sys::Element, name: &str) -> bool {
+    classes(element).iter().any(|class| class == name)
+}
+
+fn parent(element: &web_sys::Element) -> web_sys::Element {
+    element.parent_element().expect("부모 요소")
+}
+
+fn buttons_named(root: &web_sys::HtmlElement, label: &str) -> usize {
+    all(root, "button").into_iter()
+        .filter(|button| button.text_content().map(|text| text.trim().to_string()).as_deref() == Some(label)).count()
+}
+
+fn conf_section(value: serde_json::Value) -> ConfSection {
+    serde_json::from_value(value).expect("판정 절")
+}
+
+/// `demo_conf` 에 압축 한도 기록만 바꾼 판정 절.
+fn conf_with_budget(ctx_budget: serde_json::Value) -> ConfSection {
+    let mut value = serde_json::json!({
+        "missing_required": ["runtime.py"],
+        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
+        "unknown": ["nope.nope"],
+        "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
+        "missing_for_latest": null,
+    });
+    value["ctx_budget"] = ctx_budget;
+    conf_section(value)
+}
+
+fn demo_with(extra: &[(&str, &str)]) -> ConfValues {
+    let mut pairs: Vec<(String, String)> = demo_values().keys()
+        .map(|key| (key.to_string(), demo_values().get(key).expect("값").to_string())).collect();
+    for (key, value) in extra {
+        match pairs.iter_mut().find(|(name, _)| name == key) {
+            Some(slot) => slot.1 = value.to_string(),
+            None => pairs.push((key.to_string(), value.to_string())),
+        }
+    }
+    ConfValues::new(pairs)
+}
+
+/// SettingsTab 2·6·7 — 왼쪽 목록은 레지스트리 그룹 순서 + 그 밖의 키 + 어댑터 파일이고 배지 수가 붙는다. 첫 진입은 배지가 있는
+/// 첫 절이고 고른 절의 행만 선다. 원본 위치는 표 행이 없고 그 절 아래 칸 하나다. 절을 옮겨도 뒤쪽을 부르지 않는다.
+#[wasm_bindgen_test]
+async fn nav_shows_one_group_and_upstream_has_its_own_section() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    let labels: Vec<String> = all(&by_testid(&root, "settings-nav"), "button").iter()
+        .map(|button| button.text_content().expect("글").trim_end_matches(|c: char| c.is_ascii_digit()).to_string())
+        .collect();
+    assert_eq!(labels, strings(&["프로젝트 정보", "실행·테스트", "사용자", "업데이트", "컨텍스트 한도", "도구별 설정", "작업 위임",
+                                 "교차 검토", pm_manager_model::EXTRA_GROUP, pm_manager_model::ADAPTER_NAV]));
+    assert_eq!(text_of(&root, "nav-marks-runtime"), "1");
+    assert_eq!(text_of(&root, &format!("nav-marks-{}", pm_manager_model::EXTRA_GROUP)), "2");
+    assert!(!has(&root, "nav-marks-ctx") && has(&root, "nav-ctx"));
+    assert!(has(&root, "group-runtime") && has(&root, "conf-runtime.py"));
+    assert!(!has(&root, "conf-ctx.checkpoint_at_pct"));
+    assert!(has_class(&by_testid(&root, "nav-runtime"), "bg-slate-100"));
+    click(&root, "nav-ctx").await;
+    assert!(!has(&root, "group-runtime") && has(&root, "conf-ctx.checkpoint_at_pct"));
+    assert!(has_class(&by_testid(&root, "nav-ctx"), "bg-slate-100") && !has_class(&by_testid(&root, "nav-runtime"), "bg-slate-100"));
+    click(&root, "nav-upstream").await;
+    assert!(has(&root, "group-upstream"));
+    assert!(!has(&root, "conf-upstream.path"));
+    assert!(root.query_selector(r#"[aria-label="upstream.path"]"#).expect("선택자").is_none());
+    assert_eq!(value_of(&root, r#"input[aria-label="원본 위치"]"#), "/projects/framework");
+    click(&root, &format!("nav-{}", pm_manager_model::EXTRA_GROUP)).await;
+    assert!(has(&root, "conf-nope.nope"));
+    click(&root, &format!("nav-{}", pm_manager_model::ADAPTER_NAV)).await;
+    assert!(has(&root, "settings-nav") && !has(&root, "group-upstream"));
+    assert!(settings_calls().is_empty(), "{:?}", settings_calls());
+}
+
+/// SettingsTab 11 — [기본값으로] 는 표준과 다른 값 행에만 있고, 누르면 그 키로 되돌리고 다시 읽는다.
+#[wasm_bindgen_test]
+async fn reset_button_stands_on_nonstandard_rows_only() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    assert!(has(&root, "conf-runtime.py"));
+    assert_eq!(buttons_named(&root, "기본값으로"), 0);
+    click(&root, "nav-ctx").await;
+    assert_eq!(buttons_named(&root, "기본값으로"), 1);
+    assert!(by_testid(&root, "conf-ctx.checkpoint_at_pct").inner_html().contains("기본값으로"));
+    press(&root, "기본값으로").await;
+    assert_eq!(settings_calls(), vec![("conf_reset".to_string(), serde_json::json!([DEMO, "ctx.checkpoint_at_pct"]))]);
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    assert_eq!(buttons_named(&root, "기본값으로"), 1);
+}
+
+/// SettingsTab 12 — 직접 정하지 않은 칸은 입력이 아니라 안 정했을 때 일어나는 일(기본값 또는 엔진 문장) 한 줄이다.
+#[wasm_bindgen_test]
+async fn unset_cells_say_what_happens_instead_of_inputs() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    assert!(root.query_selector(r#"input[aria-label="ctx.compact_at_pct"]"#).expect("선택자").is_none());
+    assert!(root.query_selector(r#"input[aria-label="ctx.checkpoint_at_pct"]"#).expect("선택자").is_some());
+    assert!(text_of(&root, "conf-ctx.compact_at_pct").contains("기본값: 90"));
+    click(&root, "nav-project").await;
+    click(&root, "show-unset").await;
+    let unset = registry_row("project.name").unset.expect("엔진 문장");
+    assert!(text_of(&root, "conf-project.name").contains(&format!("기본 동작: {unset}")));
+    assert!(root.query_selector(r#"input[aria-label="project.name"]"#).expect("선택자").is_none());
+}
+
+/// SettingsTab 13 — 하네스 군의 행은 군 이름 하나가 아니라 엔진이 준 행마다의 이름이다.
+#[wasm_bindgen_test]
+async fn harness_rows_have_distinct_names() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-harness").await;
+    click(&root, "show-unset").await;
+    let names: Vec<String> = ["claude", "codex", "opencode"].iter()
+        .map(|harness| text_of(&root, &format!("conf-harness.{harness}.ctx_window_tokens"))).collect();
+    assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "{names:?}");
+    assert!(names[0].contains("claude 사용 한도 (토큰)"), "{names:?}");
+}
+
+// ── 설정 탭: 저장·되돌리기·결과 칸 (SettingsTab 16·17·18·20·21) ─────────────────
+
+/// SettingsTab 16 — [되돌리기] 는 편집이 있을 때만 켜지고, 누르면 저장을 부르지 않고 편집을 지운다.
+#[wasm_bindgen_test]
+async fn revert_clears_edits_without_saving() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    assert!(button_off(&root, "되돌리기"));
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    assert!(!button_off(&root, "되돌리기"));
+    press(&root, "되돌리기").await;
+    assert_eq!(value_of(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#), "75");
+    assert!(button_off(&root, "되돌리기") && disabled(&root, "save"));
+    assert!(settings_calls().is_empty());
+}
+
+/// SettingsTab 17·21 — 저장 응답의 반영 줄은 결과 칸 하나에 서고 알림은 없다. 반영 줄이 없는 저장은 결과 칸을 지운다.
+#[wasm_bindgen_test]
+async fn applied_lines_fill_one_result_box_without_alert() {
+    reset_settings(scene(demo_values()));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult {
+        applied: strings(&[".claude/settings.json autoCompactWindow 180000 → 170000"]) })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    click(&root, "save").await;
+    assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/settings.json autoCompactWindow 180000 → 170000");
+    assert!(root.query_selector(r#"[role="alert"]"#).expect("선택자").is_none());
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult {
+        applied: strings(&[".claude/agents/architect.md 다시 그림"]) })));
+    click(&root, "nav-runtime").await;
+    change(&root, r#"input[aria-label="runtime.py"]"#, "python3.12", "input").await;
+    click(&root, "save").await;
+    assert_eq!(count(&root, "settings-command"), 1);
+    assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/agents/architect.md 다시 그림");
+    assert!(!has(&root, "settings-note"));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
+    change(&root, r#"input[aria-label="runtime.py"]"#, "python3.13", "input").await;
+    click(&root, "save").await;
+    assert!(!has(&root, "settings-command") && has(&root, "save"));
+    assert_eq!(settings_calls().len(), 3);
+    assert_eq!(reloaded().len(), 3);
+}
+
+/// SettingsTab 18 — 사본이 거부한 값은 알림에 사본의 문구로 서고 결과 칸은 없으며 편집이 남는다. 다시 읽지 않는다.
+#[wasm_bindgen_test]
+async fn refused_value_shows_the_alert_and_keeps_edits() {
+    let message = "  - `ctx.precompact_at_pct=90` 는 `ctx.compact_at_pct=90` 보다 작아야 합니다";
+    reset_settings(scene(demo_values()));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "invalid-value".to_string(), message: message.to_string(), stderr: message.to_string(), rc: Some(3) })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    click(&root, "save").await;
+    let alert = find(&root, r#"[role="alert"]"#).text_content().expect("알림 글");
+    assert_eq!(alert, format!("설정 호출이 실패했습니다. {message}"));
+    assert!(!has(&root, "settings-command"));
+    assert!(reloaded().is_empty());
+    assert_eq!(text_of(&root, "save").trim(), "저장 (1 변경)");
+    assert_eq!(value_of(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#), "76");
+}
+
+/// SettingsTab 20 — 기본값 없는 키를 켜면 빈 칸만 열리고 편집 값이 생기지 않는다(저장 꺼짐).
+#[wasm_bindgen_test]
+async fn turning_on_a_key_without_default_opens_an_empty_field() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "show-unset").await;
+    let flag = r#"input[aria-label="qa.platforms 직접 정함"]"#;
+    assert!(!checked(&root, flag));
+    assert!(root.query_selector(r#"input[aria-label="qa.platforms"]"#).expect("선택자").is_none());
+    toggle(&root, "qa.platforms").await;
+    assert!(checked(&root, flag));
+    assert_eq!(value_of(&root, r#"input[aria-label="qa.platforms"]"#), "");
+    assert!(disabled(&root, "save"));
+    assert_eq!(text_of(&root, "save").trim(), "저장 (0 변경)");
+}
+
+// ── 위임 절과 모델 목록 (SettingsTab 23~27·29~31·33) ────────────────────────────
+
+/// SettingsTab 23·24·25 — 위임 세트는 한 줄이고 체크 칸은 하나, 칸 순서는 엔진 순서다. 세트 줄 수는 엔진이 전개한 묶음 수다.
+#[wasm_bindgen_test]
+async fn delegate_unit_row_is_one_line_with_one_checkbox_in_engine_order() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    let row = by_testid(&root, "unit-delegate.developer");
+    let line = row.text_content().expect("글");
+    assert!(line.contains("구현(보통)") && !line.contains("delegate.developer"), "{line}");
+    let labels: Vec<String> = all(&row, "input:not([type=checkbox]),select").iter()
+        .map(|field| field.get_attribute("aria-label").expect("이름표")).collect();
+    assert_eq!(labels, strings(&["delegate.developer.harness", "delegate.developer.model", "delegate.developer.reasoning"]));
+    assert_eq!(all(&row, r#"input[type="checkbox"]"#).len(), 1);
+    click(&root, "show-unset").await;
+    let units = all(&by_testid(&root, "group-delegate"), r#"[data-testid^="unit-"]"#).len();
+    let engine_units = settings_keys().units.keys().filter(|unit| unit.starts_with("delegate.")).count();
+    assert_eq!((units, engine_units), (10, 10));
+}
+
+/// 생각 깊이 칸의 항목(빈 항목 뺌).
+fn reasoning_options(root: &web_sys::HtmlElement) -> Vec<String> {
+    options(root, r#"select[aria-label="delegate.developer.reasoning"]"#).into_iter().filter(|value| !value.is_empty()).collect()
+}
+
+/// SettingsTab 26 — 정적 목록이 있는 도구의 생각 깊이는 그 도구의 목록에서 고르고 조회하지 않는다.
+#[wasm_bindgen_test]
+async fn static_reasoning_choices_follow_the_harness() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    let buckets = registry_row("delegate.developer.reasoning").choices.expect("생각 깊이 선택지").values;
+    assert_eq!(reasoning_options(&root), buckets["claude"]);
+    assert!(!has(&root, "models-delegate.developer.reasoning") && has(&root, "models-delegate.developer.model"));
+    for harness in buckets.keys() {
+        change(&root, r#"select[aria-label="delegate.developer.harness"]"#, harness, "change").await;
+        assert_eq!(&reasoning_options(&root), &buckets[harness], "{harness}");
+    }
+    assert!(settings_calls().is_empty());
+}
+
+const NO_VARIANT_MODEL: &str = "ollama/glm-5.2:cloud";
+const VARIANT_MODEL: &str = "ollama/ornith1.5:35b-a3b";
+
+/// 모델별 변형을 싣는 사본 응답 (`SettingsTab.test.tsx` 의 LIVE_MODELS).
+fn live_models() -> DelegateModelsDocument {
+    DelegateModelsDocument {
+        models: strings(&[NO_VARIANT_MODEL, VARIANT_MODEL]),
+        variants: Some([(NO_VARIANT_MODEL.to_string(), vec![]), (VARIANT_MODEL.to_string(), strings(&["low", "medium", "high"]))].into()),
+    }
+}
+
+/// 생각 깊이를 모델별로 받는 도구(opencode)와 모델(+ 생각 깊이) 값.
+fn per_model_values(model: &str, reasoning: Option<&str>) -> ConfValues {
+    let mut extra = vec![("delegate.developer.harness", "opencode"), ("delegate.developer.model", model)];
+    if let Some(reasoning) = reasoning {
+        extra.push(("delegate.developer.reasoning", reasoning));
+    }
+    demo_with(&extra)
+}
+
+/// SettingsTab 27 — 모델마다 값이 다른 도구의 생각 깊이는 받은 응답의 그 모델 변형에서 고른다.
+#[wasm_bindgen_test]
+async fn per_model_reasoning_comes_from_the_fetched_variants() {
+    reset_settings(scene(per_model_values(VARIANT_MODEL, None)));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(live_models())));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    click(&root, "models-delegate.developer.reasoning").await;
+    let cell = by_testid(&root, "conf-delegate.developer.reasoning");
+    assert_eq!(find(&cell, r#"[aria-label="delegate.developer.reasoning"]"#).tag_name(), "SELECT");
+    assert_eq!(options(&cell, r#"select[aria-label="delegate.developer.reasoning"]"#), strings(&["", "low", "medium", "high"]));
+    assert_eq!(settings_calls(), vec![("delegate_models".to_string(), serde_json::json!([DEMO, "opencode"]))]);
+}
+
+/// SettingsTab 29 — 목록을 받기 전에는 생각 깊이를 칠 칸이 없고 지금 값과 [목록 불러오기] 가 선다.
+#[wasm_bindgen_test]
+async fn reasoning_waits_for_the_list_and_shows_the_value() {
+    reset_settings(scene(per_model_values(VARIANT_MODEL, Some("high"))));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(live_models())));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    let cell = by_testid(&root, "conf-delegate.developer.reasoning");
+    assert!(cell.query_selector(r#"[aria-label="delegate.developer.reasoning"]"#).expect("선택자").is_none());
+    assert!(cell.text_content().expect("글").contains("high"));
+    assert!(has(&root, "models-delegate.developer.reasoning"));
+    assert!(settings_calls().is_empty());
+}
+
+/// SettingsTab 30 — 응답에 없는 모델이면 값을 지우지 않고 알린다(편집 값이 생기지 않는다). 글은 자르지 않는다.
+#[wasm_bindgen_test]
+async fn unlisted_model_keeps_its_value_and_says_so() {
+    reset_settings(scene(per_model_values("ollama/qwen3.8:27b-unc", Some("high"))));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(live_models())));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    click(&root, "models-delegate.developer.reasoning").await;
+    let cell = by_testid(&root, "conf-delegate.developer.reasoning");
+    let not_listed = element_with_text(&cell, "span", "목록에 이 모델이 없습니다");
+    assert!(!has_class(&not_listed, "truncate") && has_class(&parent(&not_listed), "flex-wrap"));
+    let current = element_with_text(&cell, "span", "high");
+    assert!(has_class(&current, "min-w-0") && has_class(&current, "break-words") && !current.has_attribute("title"));
+    assert!(disabled(&root, "save"));
+}
+
+/// SettingsTab 31 — 값이 하나도 없는 사본에서 세트를 켜도 도구가 비면 고를 목록이 없고 무엇을 먼저 고를지 나온다.
+#[wasm_bindgen_test]
+async fn empty_harness_leaves_nothing_to_pick_and_says_what_first() {
+    reset_settings(scene(conf_values(&[])));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    click(&root, "show-unset").await;
+    assert!(has(&root, "unit-delegate.developer"));
+    assert!(root.query_selector(r#"[aria-label="delegate.developer.reasoning"]"#).expect("선택자").is_none());
+    toggle(&root, "delegate.developer").await;
+    assert!(reasoning_options(&root).is_empty());
+    let hint = "먼저 도구 를 고르세요";
+    let hints: Vec<web_sys::HtmlElement> = all(&root, "span").into_iter()
+        .filter(|span| span.text_content().as_deref() == Some(hint)).collect();
+    assert!(!hints.is_empty(), "{}", root.inner_html());
+    for span in &hints {
+        assert!(!has_class(span, "truncate") && has_class(&parent(span), "flex-wrap"));
+    }
+    assert!(disabled(&root, "models-delegate.developer.model"));
+    assert_eq!(by_testid(&root, "models-delegate.developer.model").get_attribute("title").as_deref(), Some(hint));
+    assert!(disabled(&root, "save"));
+}
+
+/// SettingsTab 33 — 모델 목록 조회 실패는 사본의 사유를 그대로 보이고 그 칸은 직접 칠 수 있는 글 칸으로 남는다.
+#[wasm_bindgen_test]
+async fn model_list_failure_shows_the_reason_and_keeps_a_text_field() {
+    reset_settings(scene(demo_values()));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "old-generation".to_string(), message: "모델 목록을 내지 못했다".to_string(),
+        stderr: "[중단] opencode 조회 실패".to_string(), rc: Some(3) })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    click(&root, "models-delegate.developer.model").await;
+    let cell = by_testid(&root, "conf-delegate.developer.model");
+    let failure = element_with_text(&cell, "span", "모델 목록을 내지 못했다 — [중단] opencode 조회 실패");
+    assert!(has_class(&failure, "min-w-0") && has_class(&failure, "break-words") && !has_class(&failure, "truncate"));
+    assert!(!failure.has_attribute("title") && has_class(&parent(&failure), "flex-wrap"));
+    assert_eq!(find(&cell, r#"[aria-label="delegate.developer.model"]"#).tag_name(), "INPUT");
+    assert_eq!(settings_calls(), vec![("delegate_models".to_string(), serde_json::json!([DEMO, "claude"]))]);
+}
+
+// ── 교차 검토 세트와 절 스위치, 엔진이 적는 키 (SettingsTab 34~38) ─────────────────
+
+/// 교차 검토 세트에 도구·모델을 적은 값.
+fn reviewer_tuple() -> ConfValues {
+    demo_with(&[("additional_reviewer.harness", "claude"), ("additional_reviewer.model", "model-a")])
+}
+
+/// SettingsTab 34 — 세트를 끄면 적혀 있던 줄만 함께 지운다(없던 생각 깊이 줄은 건드리지 않는다).
+#[wasm_bindgen_test]
+async fn turning_a_unit_off_deletes_only_present_lines() {
+    reset_settings(scene(reviewer_tuple()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-additional_reviewer").await;
+    assert_eq!(all(&by_testid(&root, "unit-additional_reviewer"), r#"input[type="checkbox"]"#).len(), 1);
+    toggle(&root, "additional_reviewer").await;
+    click(&root, "save").await;
+    let calls = settings_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(serde_json::to_string(&calls[0].1).expect("글"),
+               format!(r#"["{DEMO}",{{"additional_reviewer.harness":null,"additional_reviewer.model":null}}]"#));
+}
+
+/// SettingsTab 35 — 교차 검토 도구가 없으면 그 절의 나머지 칸이 잠기고 까닭 한 줄이 선다. 세트 자체는 잠기지 않는다.
+#[wasm_bindgen_test]
+async fn reviewer_switch_off_locks_the_rest_of_the_group() {
+    let reason = registry_row("additional_reviewer.rounds_max").governed_by.expect("스위치").reason;
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-additional_reviewer").await;
+    assert!(text_of(&root, "switched-off-additional_reviewer").contains(&reason));
+    assert!(field_disabled(&root, r#"input[aria-label="additional_reviewer.rounds_max 직접 정함"]"#));
+    assert!(root.query_selector(r#"input[aria-label="additional_reviewer.rounds_max"]"#).expect("선택자").is_none());
+    assert!(!field_disabled(&root, r#"input[aria-label="additional_reviewer 직접 정함"]"#));
+    reset_settings(scene(reviewer_tuple()));
+    let again = mount(settings_app);
+    settle().await;
+    click(&again, "nav-additional_reviewer").await;
+    assert!(!has(&again, "switched-off-additional_reviewer") && has(&again, "group-additional_reviewer"));
+    assert!(!field_disabled(&again, r#"input[aria-label="additional_reviewer.rounds_max 직접 정함"]"#));
+}
+
+/// SettingsTab 36·37 — 위임 사용을 끄면 역할 세트가 잠기고 값은 회색으로 남는다. 줄이 없으면 기본값(켜짐)이라 잠기지 않는다.
+#[wasm_bindgen_test]
+async fn delegate_switch_locks_role_units_only_when_off() {
+    let reason = registry_row("delegate.timeout").governed_by.expect("스위치").reason;
+    reset_settings(scene(demo_with(&[("delegate.enabled", "false")])));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    assert!(text_of(&root, "switched-off-delegate").contains(&reason));
+    assert!(field_disabled(&root, r#"input[aria-label="delegate.developer 직접 정함"]"#));
+    assert!(root.query_selector(r#"[aria-label="delegate.developer.harness"]"#).expect("선택자").is_none());
+    assert!(text_of(&root, "conf-delegate.developer.harness").contains("claude"));
+    assert!(!field_disabled(&root, r#"input[aria-label="delegate.enabled 직접 정함"]"#));
+    assert!(disabled(&root, "save"));
+    reset_settings(scene(demo_values()));
+    let again = mount(settings_app);
+    settle().await;
+    click(&again, "nav-delegate").await;
+    assert!(!has(&again, "switched-off-delegate") && has(&again, "group-delegate"));
+    assert!(!field_disabled(&again, r#"input[aria-label="delegate.developer 직접 정함"]"#));
+}
+
+/// SettingsTab 38 — 엔진이 적는 키는 체크 칸도 입력도 없고 값이나 아직 없다는 한 줄만 선다.
+#[wasm_bindgen_test]
+async fn engine_written_keys_have_no_checkbox() {
+    reset_settings(scene(demo_with(&[("upstream.rev", "abc123")])));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-upstream").await;
+    click(&root, "show-unset").await;
+    for key in ["upstream.rev", "upstream.seen_rev"] {
+        assert!(by_testid(&root, &format!("conf-{key}")).query_selector("input").expect("선택자").is_none(), "{key}");
+    }
+    assert!(text_of(&root, "conf-upstream.rev").contains("abc123"));
+    let unset = registry_row("upstream.seen_rev").unset.expect("엔진 문장");
+    assert!(text_of(&root, "conf-upstream.seen_rev").contains(&unset));
+    assert!(!text_of(&root, "conf-upstream.seen_rev").contains("기본 동작"));
+}
+
+// ── 접기와 원본 위치 (SettingsTab 40·41·44) ──────────────────────────────────
+
+/// SettingsTab 40·41 — 설정 안 함 항목은 절 끝 한 줄로 접히고 값이 있는 세트는 그대로다. 보기를 켜면 접혔던 행이 나오고
+/// 다른 절로 옮겨도 켠 채다. 접혔던 행이 앞에 끼어도 칸은 제 키의 행에 남는다(초점을 둔 칸이 다른 키로 넘어가지 않는다).
+#[wasm_bindgen_test]
+async fn unset_rows_fold_into_one_line_until_shown() {
+    reset_settings(scene(demo_with(&[("qa.live.cmd", "make live")])));
+    let root = mount(settings_app);
+    settle().await;
+    assert!(has(&root, "conf-runtime.py") && has(&root, "conf-qa.live.cmd") && !has(&root, "conf-qa.platforms"));
+    assert_eq!(text_of(&root, "folded-runtime"), "설정 안 함 1개 숨김");
+    let live = r#"input[aria-label="qa.live.cmd"]"#;
+    find(&root, live).focus().expect("초점");
+    click(&root, "show-unset").await;
+    assert!(has(&root, "conf-qa.platforms") && !has(&root, "folded-runtime"));
+    let active = web_sys::window().expect("창").document().expect("문서").active_element().expect("초점 요소");
+    assert_eq!(active.get_attribute("aria-label").as_deref(), Some("qa.live.cmd"), "{}", root.inner_html());
+    assert_eq!(value_of(&root, live), "make live");
+    click(&root, "show-unset").await;
+    click(&root, "nav-delegate").await;
+    assert!(has(&root, "unit-delegate.developer"));
+    assert!(!has(&root, "unit-delegate.developer.hard"));
+    assert!(text_of(&root, "folded-delegate").contains("설정 안 함"));
+    click(&root, "show-unset").await;
+    assert!(has(&root, "unit-delegate.developer.hard"));
+    assert!(!has(&root, "folded-delegate") && has(&root, "group-delegate"));
+    click(&root, "nav-project").await;
+    assert!(!has(&root, "folded-project") && has(&root, "conf-project.name"));
+}
+
+/// SettingsTab 44 — 원본 위치는 사본 명령이고 칸 글을 그대로 보낸다(앞뒤 공백·빈 글 포함). 결과 칸은 rc 0 이면 stdout,
+/// 아니면 stderr, 호출 오류면 stderr(비면 message)이고 rc 0 일 때만 다시 읽는다. 알림과 저장은 건드리지 않는다.
+#[wasm_bindgen_test]
+async fn upstream_change_runs_the_copy_command_and_shows_its_words() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-upstream").await;
+    let field = r#"input[aria-label="원본 위치"]"#;
+    change(&root, field, " /nowhere ", "input").await;
+    press(&root, "확인하고 저장").await;
+    assert_eq!(text_of(&root, "settings-command"), "[중단] upstream 값 거부");
+    assert!(reloaded().is_empty());
+    UPSTREAM_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "timeout".to_string(), message: "응답이 없다".to_string(), stderr: String::new(), rc: None })));
+    change(&root, field, "", "input").await;
+    assert!(!button_off(&root, "확인하고 저장"));
+    press(&root, "확인하고 저장").await;
+    assert_eq!(text_of(&root, "settings-command"), "응답이 없다");
+    assert!(root.query_selector(r#"[role="alert"]"#).expect("선택자").is_none());
+    UPSTREAM_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 0, stdout: "upstream.path = /projects/next".to_string(), stderr: "무시".to_string() })));
+    change(&root, field, "/projects/next", "input").await;
+    press(&root, "확인하고 저장").await;
+    assert_eq!(text_of(&root, "settings-command"), "upstream.path = /projects/next");
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    let expected: Vec<(String, serde_json::Value)> = [" /nowhere ", "", "/projects/next"].iter()
+        .map(|value| ("upstream_set".to_string(), serde_json::json!([DEMO, value]))).collect();
+    assert_eq!(settings_calls(), expected);
+}
+
+// ── 압축 한도 기록 (SettingsTab 47~52) ────────────────────────────────────────
+
+/// `SettingsTab.test.tsx` 의 BUDGET — claude 기록 ok, codex·opencode 는 기록 없음.
+fn budget_conf() -> ConfSection {
+    conf_with_budget(serde_json::json!({
+        "claude": {"status": "ok", "models": ["claude-opus-5-5"], "C": 967000, "E": 600000, "P": 564000,
+                   "applied_at": "2026-10-07T03:00:00+00:00",
+                   "basis_text": "Claude Code 조회 · 모델 창 1,000,000 − 압축 예약 33,000", "settings_mismatch": []},
+        "codex": {"status": "error", "reason": "codex 압축 한도 기록이 없습니다"},
+        "opencode": {"status": "error", "reason": "opencode 압축 한도 기록이 없습니다"},
+    }))
+}
+
+fn budget_scene(harnesses: &[&str]) -> Scene {
+    Scene { values: demo_with(&[("harness.claude.ctx_window_tokens", "600000")]), conf: budget_conf(),
+            harnesses: strings(harnesses), after_reload: None }
+}
+
+fn budget_button(root: &web_sys::HtmlElement, harness: &str) -> web_sys::HtmlElement {
+    let block = by_testid(root, &format!("budget-{harness}"));
+    element_with_text(&block, "button", "한도 다시 읽고 적용")
+}
+
+/// SettingsTab 47 — 기록 블록은 모델·한도·근거·기록 시각을 보이고, 편집이 없으면 [한도 다시 읽고 적용] 이 저장된 값으로 저장
+/// 경로를 한 번 탄 뒤 다시 읽는다.
+#[wasm_bindgen_test]
+async fn budget_block_shows_record_and_reapplies_saved_value() {
+    reset_settings(budget_scene(&["claude", "codex"]));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-harness").await;
+    let claude = text_of(&root, "budget-claude");
+    assert!(claude.contains("claude-opus-5-5 · 모델 가용 한도 967000 (Claude Code 조회 · 모델 창 1,000,000 − 압축 예약 33,000)"),
+            "{claude}");
+    assert!(claude.contains("적용 한도 600000 · 압축 지점 564000"));
+    assert!(claude.contains("기록 시각 현지 2026-10-07T03:00:00+00:00"), "{claude}");
+    assert!(!claude.contains("적용 시각") && !claude.contains("firstParty"));
+    let codex = text_of(&root, "budget-codex");
+    assert!(codex.contains("압축 한도 확인 불가 (codex 압축 한도 기록이 없습니다)"));
+    assert!(!has(&root, "budget-mismatch-claude") && !has(&root, "budget-mismatch-codex"));
+    for word in ["verification", "physical", "receipt", "native", "metadata", "evidence", "schema", "unknown", "자동 재검증",
+                 "자동 재시도"] {
+        assert!(!format!("{claude}{codex}").contains(word), "{word}");
+    }
+    assert!(settings_calls().is_empty());
+    assert!(!budget_button(&root, "claude").has_attribute("disabled"));
+    budget_button(&root, "claude").click();
+    settle().await;
+    assert_eq!(settings_calls(), vec![save_call(serde_json::json!({"harness.claude.ctx_window_tokens": "600000"}))]);
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+}
+
+/// SettingsTab 48 — 저장하지 않은 편집이 있으면 기록 블록 단추가 모두 잠기고 안내가 서며 편집이 그대로 남는다.
+#[wasm_bindgen_test]
+async fn budget_button_waits_while_edits_remain() {
+    reset_settings(budget_scene(&["claude", "codex"]));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-harness").await;
+    assert!(!budget_button(&root, "claude").has_attribute("disabled"));
+    assert!(!text_of(&root, "budget-claude").contains("편집 내용을 저장한 뒤"));
+    change(&root, r#"input[aria-label="harness.claude.ctx_window_tokens"]"#, "300000", "input").await;
+    assert!(budget_button(&root, "claude").has_attribute("disabled"));
+    assert!(budget_button(&root, "codex").has_attribute("disabled"));
+    assert!(text_of(&root, "budget-claude").contains("편집 내용을 저장한 뒤 한도를 다시 읽으십시오."));
+    budget_button(&root, "claude").click();
+    settle().await;
+    assert!(settings_calls().is_empty());
+    assert_eq!(value_of(&root, r#"input[aria-label="harness.claude.ctx_window_tokens"]"#), "300000");
+}
+
+/// SettingsTab 49 — 설치되지 않은 도구 행에는 기록 블록이 없다.
+#[wasm_bindgen_test]
+async fn budget_block_only_for_installed_harnesses() {
+    reset_settings(budget_scene(&["claude"]));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-harness").await;
+    assert!(text_of(&root, "budget-claude").contains("적용 한도 600000"));
+    assert!(!has(&root, "budget-codex") && !has(&root, "budget-opencode"));
+    assert!(has(&root, "conf-harness.codex.ctx_window_tokens"));
+}
+
+fn mismatch_scene(ctx_budget: serde_json::Value) -> Scene {
+    Scene { values: demo_with(&[("harness.claude.ctx_window_tokens", "200000")]), conf: conf_with_budget(ctx_budget),
+            harnesses: strings(&["claude", "codex", "opencode"]), after_reload: None }
+}
+
+fn ok_budget(mismatch: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"status": "ok", "models": ["fixture-model"], "C": 200000, "E": 200000, "P": 180000,
+                       "applied_at": "2026-10-08T03:00:00+00:00",
+                       "basis_text": "Claude Code 조회 · 모델 창 200,000 − 압축 예약 0", "settings_mismatch": mismatch})
+}
+
+/// SettingsTab 50·51·52 — 설정 파일 값이 기록과 다르면 기록 블록에 한 줄(경로·설정 파일 값·이 머신 값·단추 안내)이 서고, 여러
+/// 항목은 한 줄에 잇는다. 차이가 없거나 오류 행이면 그 줄이 없다.
+#[wasm_bindgen_test]
+async fn budget_mismatch_line_and_error_rows() {
+    reset_settings(mismatch_scene(serde_json::json!({
+        "claude": ok_budget(serde_json::json!([{"path": "autoCompactWindow", "file": 190000, "record": 180000}])),
+        "codex": ok_budget(serde_json::json!([])),
+        "opencode": {"status": "error", "reason": ".opencode/opencode.jsonc 를 읽지 못했습니다"},
+    })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-harness").await;
+    assert_eq!(text_of(&root, "budget-mismatch-claude"),
+               "autoCompactWindow 설정 파일 값 190000 · 이 머신 값 180000 · [한도 다시 읽고 적용]으로 이 머신 값에 맞춥니다");
+    assert!(!budget_button(&root, "claude").has_attribute("disabled"));
+    assert!(text_of(&root, "budget-opencode").contains("압축 한도 확인 불가 (.opencode/opencode.jsonc 를 읽지 못했습니다)"));
+    assert!(!has(&root, "budget-mismatch-codex") && !has(&root, "budget-mismatch-opencode"));
+
+    reset_settings(mismatch_scene(serde_json::json!({
+        "claude": ok_budget(serde_json::json!([])),
+        "codex": ok_budget(serde_json::json!([{"path": "model_auto_compact_token_limit", "file": "535800", "record": 535800}])),
+        "opencode": ok_budget(serde_json::json!([
+            {"path": "compaction.reserved", "file": 13000, "record": 12000},
+            {"path": "provider.ollama.models.\"glm-5.2:cloud\".limit.input", "file": null, "record": 200000}])),
+    })));
+    let again = mount(settings_app);
+    settle().await;
+    click(&again, "nav-harness").await;
+    assert_eq!(text_of(&again, "budget-mismatch-opencode"),
+               "compaction.reserved 설정 파일 값 13000 · 이 머신 값 12000, provider.ollama.models.\"glm-5.2:cloud\".limit.input \
+                설정 파일 값 없음 · 이 머신 값 200000 · [한도 다시 읽고 적용]으로 이 머신 값에 맞춥니다");
+    assert_eq!(text_of(&again, "budget-mismatch-codex"),
+               "model_auto_compact_token_limit 설정 파일 값 \"535800\" · 이 머신 값 535800 · [한도 다시 읽고 적용]으로 이 머신 값에 맞춥니다");
+    let opencode = by_testid(&again, "budget-opencode");
+    assert_eq!(all(&opencode, "span").iter().filter(|span| span.text_content().is_some_and(|text| text.contains("설정 파일 값")))
+                   .count(), 1);
+
+    reset_settings(mismatch_scene(serde_json::json!({
+        "claude": ok_budget(serde_json::json!([])),
+        "codex": {"status": "error", "reason": ".codex/config.toml 를 풀지 못했습니다 (Invalid statement)"},
+        "opencode": ok_budget(serde_json::json!([])),
+    })));
+    let third = mount(settings_app);
+    settle().await;
+    click(&third, "nav-harness").await;
+    for harness in ["claude", "codex", "opencode"] {
+        assert!(!has(&third, &format!("budget-mismatch-{harness}")), "{harness}");
+        assert!(!text_of(&third, &format!("budget-{harness}")).contains("설정 파일 값"), "{harness}");
+    }
+    assert!(text_of(&third, "budget-claude").contains("적용 한도 200000 · 압축 지점 180000"));
+    assert!(settings_calls().is_empty());
+}
+
+// ── 잘리는 글 없음 (SettingsTab 53·54) ───────────────────────────────────────
+
+/// SettingsTab 53·54 — 이름·설명은 칸 너비에서 줄을 바꾸고 설명 줄의 마우스 올림 안내는 설정 키 하나다. 회색 글·배지 칸·왼쪽
+/// 메뉴·세트 표 설명은 자르지 않는다.
+#[wasm_bindgen_test]
+async fn names_wrap_and_nothing_is_truncated() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-harness").await;
+    click(&root, "show-unset").await;
+    let row = by_testid(&root, "conf-harness.claude.wall_timeout");
+    let label = element_with_text(&row, "div", "claude 최대 실행 시간 (초)");
+    let description = element_with_text(&row, "div",
+                                        &registry_description("harness.<name>.{idle_timeout,wall_timeout,ctx_window_tokens,pro_model}"));
+    for element in [&label, &description] {
+        assert!(!has_class(element, "truncate") && has_class(element, "break-words"));
+    }
+    assert!(!label.has_attribute("title"));
+    assert_eq!(description.get_attribute("title").as_deref(), Some("harness.claude.wall_timeout"));
+    assert!(has_class(&description.closest("td").expect("선택자").expect("칸"), "w-2/5"));
+
+    click(&root, "nav-runtime").await;
+    let unset = registry_row("qa.platforms").unset.expect("엔진 문장");
+    let grey = element_with_text(&by_testid(&root, "conf-qa.platforms"), "span", &format!("기본 동작: {unset}"));
+    assert!(!has_class(&grey, "truncate") && has_class(&grey, "min-w-0") && has_class(&grey, "break-words"));
+    assert!(!grey.has_attribute("title"));
+
+    click(&root, "nav-ctx").await;
+    let marks = parent(&element_with_text(&by_testid(&root, "conf-ctx.checkpoint_at_pct"), "button", "기본값으로"));
+    assert!(has_class(&marks, "flex-wrap") && has_class(&marks, "break-all"));
+    assert!(!has_class(&marks, "overflow-hidden") && !has_class(&marks, "whitespace-nowrap"));
+    let first = by_testid(&root, "nav-ctx").first_element_child().expect("이름 칸");
+    assert!(!has_class(&first, "truncate") && first.text_content().as_deref() == Some("컨텍스트 한도"));
+
+    click(&root, "nav-delegate").await;
+    let caption = element_with_text(&root, "caption",
+                                    &registry_description("delegate.<role>[.hard][.fallback].{harness,model,reasoning}"));
+    assert_eq!(caption.tag_name(), "CAPTION");
+    assert!(!has_class(&caption, "truncate"));
+    let head = caption.closest("table").expect("선택자").expect("표").query_selector("th").expect("선택자").expect("머리 칸");
+    assert!(has_class(&head, "w-2/5"));
+}
+
+// ── 질문형 (QuestionMode 3·5·6, 진행 버림) ───────────────────────────────────
+
+/// 질문형이 묻는 행(값이 없는 홈 기준).
+fn asked_rows() -> Vec<pm_manager_model::SettingRow> {
+    pm_manager_model::question_rows(&pm_manager_model::build_sections(&settings_keys(), &[]))
+}
+
+/// QuestionMode 3 — [권장값으로 모두 채우기] 는 첫 자리에서만 서고, 값이 없던 권장 행 전부(행 순서·권장값)를 저장 한 번으로
+/// 보낸다. 사람이 정한 값은 덮지 않는다. 채울 것이 없으면 첫 자리에도 없다.
+#[wasm_bindgen_test]
+async fn fill_recommended_saves_once_and_shows_only_on_the_first_question() {
+    let recommended: Vec<pm_manager_model::SettingRow> =
+        asked_rows().into_iter().filter(|row| row.recommended.is_some()).collect();
+    assert_eq!(recommended.len(), 15);
+    let kept = "delegate.developer.harness";
+    reset_settings(scene(conf_values(&[(kept, "사람이 정한 값")])));
+    let root = mount(settings_app);
+    settle().await;
+    press(&root, "질문형으로").await;
+    assert_eq!(text_of(&root, "fill-recommended").trim(), "권장값으로 모두 채우기 (14개)");
+    click(&root, "fill-recommended").await;
+    let mut expected = serde_json::Map::new();
+    for row in recommended.iter().filter(|row| row.key != kept) {
+        expected.insert(row.key.clone(), serde_json::Value::String(row.recommended.clone().expect("권장값")));
+    }
+    let calls = settings_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(serde_json::to_string(&calls[0].1).expect("글"),
+               serde_json::to_string(&serde_json::json!([DEMO, expected])).expect("글"));
+    assert!(!has(&root, "question-mode") && has(&root, "save"));
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+
+    reset_settings(scene(conf_values(&[(kept, "사람이 정한 값")])));
+    let again = mount(settings_app);
+    settle().await;
+    press(&again, "질문형으로").await;
+    assert!(has(&again, "fill-recommended"));
+    enter(&again, r#"[data-testid="question-mode"] input"#).await;
+    assert!(has(&again, "question-mode") && !has(&again, "fill-recommended"));
+
+    let filled: Vec<(String, String)> = recommended.iter()
+        .map(|row| (row.key.clone(), row.recommended.clone().expect("권장값"))).collect();
+    reset_settings(scene(ConfValues::new(filled)));
+    let third = mount(settings_app);
+    settle().await;
+    press(&third, "질문형으로").await;
+    assert!(has(&third, "question-mode") && !has(&third, "fill-recommended"));
+    assert!(by_testid(&third, "question-mode").text_content().expect("글").starts_with("1 / "));
+    assert!(settings_calls().is_empty());
+}
+
+/// QuestionMode 5·6 — 스위치를 끈 값이면 그 스위치가 잠그는 항목은 묻지 않고, 기본값(켜짐)이면 묻는다. 질문 중에 끄는 답을 하면
+/// 그 뒤의 잠긴 항목을 건너뛴다. 바뀐 답이 없으면 저장을 부르지 않는다.
+#[wasm_bindgen_test]
+async fn question_mode_skips_rows_switched_off_by_answers() {
+    let governed: Vec<String> = asked_rows().into_iter()
+        .filter(|row| row.governed_by.as_ref().is_some_and(|governor| governor.on.is_some())).map(|row| row.key).collect();
+    assert!(!governed.is_empty());
+    reset_settings(scene(conf_values(&[("delegate.enabled", "false")])));
+    let root = mount(settings_app);
+    settle().await;
+    press(&root, "질문형으로").await;
+    let asked = ask_to_the_end(&root).await;
+    assert!(asked.iter().any(|key| key == "delegate.enabled"), "{asked:?}");
+    assert!(governed.iter().all(|key| !asked.contains(key)), "{asked:?}");
+    assert!(settings_calls().is_empty());
+
+    reset_settings(scene(conf_values(&[])));
+    let again = mount(settings_app);
+    settle().await;
+    press(&again, "질문형으로").await;
+    let asked = ask_to_the_end(&again).await;
+    assert!(governed.iter().all(|key| asked.contains(key)), "{asked:?}");
+    assert_eq!(settings_calls().len(), 1);
+
+    reset_settings(scene(conf_values(&[])));
+    let third = mount(settings_app);
+    settle().await;
+    press(&third, "질문형으로").await;
+    while question_title(&third) != "delegate.enabled" {
+        enter(&third, r#"[data-testid="question-mode"] input"#).await;
+    }
+    change(&third, r#"input[aria-label="delegate.enabled 값"]"#, "false", "input").await;
+    enter(&third, r#"input[aria-label="delegate.enabled 값"]"#).await;
+    assert_eq!(question_title(&third), "additional_reviewer.harness");
+    let rest = ask_to_the_end(&third).await;
+    assert!(governed.iter().all(|key| !rest.contains(key)), "{rest:?}");
+    let calls = settings_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1[1]["delegate.enabled"], "false");
+    assert!(calls[0].1[1].get("delegate.developer.harness").is_none());
+}
+
+/// [편집형으로] 로 질문형을 떠나면 자리·답이 버려지고, 다시 [질문형으로] 는 첫 자리부터다. 저장하지 않는다.
+#[wasm_bindgen_test]
+async fn question_progress_resets_when_leaving_question_mode() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    press(&root, "질문형으로").await;
+    let first = question_title(&root);
+    assert!(by_testid(&root, "question-mode").text_content().expect("글").starts_with("1 / "));
+    change(&root, &format!(r#"input[aria-label="{first} 값"]"#), "버릴 답", "input").await;
+    enter(&root, &format!(r#"input[aria-label="{first} 값"]"#)).await;
+    assert!(by_testid(&root, "question-mode").text_content().expect("글").starts_with("2 / "));
+    press(&root, "편집형으로").await;
+    assert!(!has(&root, "question-mode") && has(&root, "save"));
+    assert_eq!(text_of(&root, "save").trim(), "저장 (0 변경)");
+    press(&root, "질문형으로").await;
+    assert!(by_testid(&root, "question-mode").text_content().expect("글").starts_with("1 / "));
+    assert_eq!(question_title(&root), first);
+    assert_eq!(value_of(&root, &format!(r#"input[aria-label="{first} 값"]"#)), "");
+    assert!(settings_calls().is_empty());
+}
+
+// ── 실행 중 꺼짐: 기본값으로 (새) ───────────────────────────────────────────
+
+/// [기본값으로] 가 도는 동안 편집이 0개여도 기본값으로·직접 정함·한도 다시 읽고 적용·확인하고 저장·목록 불러오기가 모두 꺼지고,
+/// 답이 오면 모두 켜지며 다시 읽기는 한 번이다.
+#[wasm_bindgen_test]
+async fn buttons_stay_off_while_a_reset_runs() {
+    reset_settings(budget_scene(&["claude"]));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    let open = hold_next_settings_reply();
+    press(&root, "기본값으로").await;
+    assert_eq!(text_of(&root, "save").trim(), "저장 (0 변경)");
+    assert!(button_off(&root, "기본값으로"));
+    assert!(field_disabled(&root, r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#));
+    click(&root, "nav-harness").await;
+    assert!(budget_button(&root, "claude").has_attribute("disabled"));
+    click(&root, "nav-upstream").await;
+    assert!(button_off(&root, "확인하고 저장"));
+    click(&root, "nav-delegate").await;
+    assert!(disabled(&root, "models-delegate.developer.model"));
+    assert!(reloaded().is_empty());
+    open.send(()).expect("문 열기");
+    settle().await;
+    assert!(!disabled(&root, "models-delegate.developer.model"));
+    click(&root, "nav-upstream").await;
+    assert!(!button_off(&root, "확인하고 저장"));
+    click(&root, "nav-harness").await;
+    assert!(!budget_button(&root, "claude").has_attribute("disabled"));
+    click(&root, "nav-ctx").await;
+    assert!(!button_off(&root, "기본값으로"));
+    assert!(!field_disabled(&root, r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#));
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    assert_eq!(settings_calls(), vec![("conf_reset".to_string(), serde_json::json!([DEMO, "ctx.checkpoint_at_pct"]))]);
 }

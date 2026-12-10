@@ -199,7 +199,7 @@ fn documents_fail_when_an_always_sent_key_is_missing() {
                 ("/slots/0", "parent"), ("/slots/0", "remote"), ("/slots/0/parent", "fork"), ("/slots/0/parent", "ref"), ("/slots/0/parent", "ahead"),
                 ("/slots/0/parent", "behind"), ("/slots/0/remote", "upstream"), ("/slots/0/remote/upstream", "head"),
                 ("/slots/0/remote/upstream", "ahead"), ("/slots/0/remote/upstream", "behind"), ("/tasks/0", "prefix"),
-                ("/tasks/0", "started"), ("", "board"), ("/board", "regression"), ("/board", "live_test")];
+                ("/tasks/0", "started"), ("", "board"), ("", "conf"), ("/board", "regression"), ("/board", "live_test")];
     for (pointer, key) in keys {
         let mut value = document_with_parent_and_remote();
         value.pointer_mut(pointer).and_then(|row| row.as_object_mut()).expect(pointer).remove(key)

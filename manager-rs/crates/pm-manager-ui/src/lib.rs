@@ -1,4 +1,4 @@
-//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 구성 탭.
+//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 설정 탭 · 구성 탭.
 //!
 //! 컴포넌트는 값만 받아 그린다(네이티브 문자열 그리기 시험이 돈다). 브라우저 API(뒤쪽 호출·시각·타이머·주소)는
 //! wasm 에서만 빌드되는 `app`·`api` 모듈과 `start()` 에만 있다.
@@ -9,9 +9,11 @@ mod confirm_dialog;
 mod header;
 mod icons;
 mod project_list;
+mod question_mode;
 mod refresh_bar;
 mod row_actions;
 mod run;
+mod settings_tab;
 mod slot_remote;
 mod status_dot;
 mod status_tab;
@@ -27,9 +29,11 @@ pub use config_tab::ConfigTab;
 pub use confirm_dialog::ConfirmDialog;
 pub use header::Header;
 pub use project_list::ProjectList;
+pub use question_mode::QuestionMode;
 pub use refresh_bar::{AreaState, RefreshBar};
 pub use row_actions::{SlotRowActions, SlotTableAllocate, TaskRowActions, TaskSlotAllocate, TaskTodoList};
 pub use run::{use_command, use_project_run, Command, Outcome, ProjectRun, ProjectRunProvider, Runner};
+pub use settings_tab::{SettingsBridge, SettingsCalls, SettingsTab};
 pub use slot_remote::SlotRemote;
 pub use status_dot::StatusDot;
 pub use status_tab::{SlotLine, StatusTab, TaskTabs};

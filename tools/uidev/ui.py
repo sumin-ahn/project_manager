@@ -51,6 +51,11 @@ DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY", "NO_HEADLESS")
 DRIVER_SUFFIXES = ("DRIVER", "DRIVER_REMOTE", "DRIVER_ARGS")
 KEPT_DRIVER = "GECKODRIVER"
 TEST_RUNNER_VARIABLE = "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER"
+# 시험 실행기(wasm-bindgen-test-runner)가 브라우저 시험 전부에 거는 시간 상한(초). 실행기 기본값은 20초이고 이 변수로만
+# 바뀐다. 사용자 환경의 같은 변수는 위 WASM_BINDGEN_ 지우기로 빠지고 이 값만 넘긴다. 시험 87개가 6.8초(CPU 하나로
+# 묶으면 10.6초) 걸리는 데 여유를 둔 값이다.
+TEST_TIMEOUT_VARIABLE = "WASM_BINDGEN_TEST_TIMEOUT"
+TEST_TIMEOUT_SECONDS = 120
 # 시험 실행기 요약 줄. 통과한 시험이 0개면 실패로 본다.
 TEST_RESULT = re.compile(r"test result: ok\. (\d+) passed")
 # 묶음이 아닌 내려받기(실행 파일 하나)의 꺼낼 파일 자리.
@@ -203,11 +208,13 @@ def run_tests(argv: list, cwd: Path, environment: dict[str, str]) -> None:
 
 
 def browser_test() -> None:
-    """wasm 시험(tests/browser.rs)을 화면 없는 Firefox 에서 돌린다. driver 는 실행기가 GECKODRIVER 나 PATH 에서 찾는다."""
+    """wasm 시험(tests/browser.rs)을 화면 없는 Firefox 에서 돌린다. driver 는 실행기가 GECKODRIVER 나 PATH 에서 찾는다.
+    시험 전부의 시간 상한은 장치가 정한다(TEST_TIMEOUT_SECONDS)."""
     paths = tools()
     environment = {name: value for name, value in without_variables(child_environment(), DISPLAY_VARIABLES).items()
                    if name == KEPT_DRIVER or not name.endswith(DRIVER_SUFFIXES)}
     environment[TEST_RUNNER_VARIABLE] = str(paths["wasm-bindgen-test-runner"])
+    environment[TEST_TIMEOUT_VARIABLE] = str(TEST_TIMEOUT_SECONDS)
     run_tests(["cargo", "test", "--locked", "--target", WASM_TARGET, "-p", UI_PACKAGE, "--test", "browser"],
               WORKSPACE, environment)
 

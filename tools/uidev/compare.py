@@ -9,8 +9,8 @@
 3. React 화면: manager/ui 와 manager/assets 의 추적 파일을 작업 폴더로 복사해 npm ci, npm run build.
 4. 각본(scenarios/*.json)마다, 화면마다 시험 홈을 처음 상태로 되돌리고 serve.py 로 Python 뒤쪽을 띄워
    node/dump.mjs 로 각본대로 누른 뒤(행 동작·구성 탭 동작은 시험 홈에 실제로 쓴다) 구조를 뽑고 서버를 끈다.
-5. 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·글, 시각 가림), 탭 상태, 이름표 단 입력 칸, 화면이 보낸 /api
-   호출(이름·인자·손님)의 집합을 비교한다. 쓰기 호출(run)은 부른 순서까지 비교한다.
+5. 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·체크 여부·글, 시각 가림), 탭 상태, 이름표 단 입력 칸, 화면이 보낸
+   /api 호출(이름·인자·손님)의 집합을 비교한다. 쓰기 호출(run, conf_save, conf_reset, upstream_set)은 부른 순서까지 비교한다.
 
 마지막 줄은 `구조 비교 결과: 같음` 또는 `구조 비교 결과: 다름` 이다. 종료 코드 0 은 모든 각본·단계·호출이 같을
 때뿐이다. 0 이고 --work 가 없으면 작업 폴더를 지우고, 그 밖에는 남긴다(다름이면 경로를 표준 오류에 적는다).
@@ -44,14 +44,14 @@ CLOCK_MASK = "<시각>"
 SERVER_STOP_TIMEOUT_SECONDS = 30
 SCREENS = ("react", "rust")
 # 쓰기 호출 — 각본의 동작마다 한 번이라 집합이 아니라 순서와 횟수까지 비교한다.
-ORDERED_CALLS = ("run",)
+ORDERED_CALLS = ("run", "conf_save", "conf_reset", "upstream_set")
 # 시험 홈 자리와 그 처음 상태 복사본 — 행 동작이 홈에 쓰므로 뽑기마다 되돌린다.
 HOMES = "homes"
 HOMES_INITIAL = "homes-initial"
-# 각본의 키와 동작 꼴(click: data-testid, select: 이름표와 고를 값, type: 이름표와 넣을 글, tab: 가운데 탭 단추의 글).
-# 그 밖의 꼴은 받지 않는다.
+# 각본의 키와 동작 꼴(click: data-testid, select: 이름표와 고를 값, type: 이름표와 바꿀 글, tab: 가운데 탭 단추의 글,
+# press: data-testid 가 없는 단추의 글, check: 체크 칸의 이름표). 그 밖의 꼴은 받지 않는다.
 SCENARIO_KEYS = {"note", "wait_for", "settle_ms", "calls_out_of_scope", "steps"}
-STEP_KEYS = ({"click"}, {"select", "value"}, {"type", "text"}, {"tab"})
+STEP_KEYS = ({"click"}, {"select", "value"}, {"type", "text"}, {"tab"}, {"press"}, {"check"})
 
 sys.path.insert(0, str(REPO_ROOT / "tools" / "twoway"))
 import twoway  # noqa: E402
@@ -175,7 +175,7 @@ def dump(scenario: Path, screen: str, dist: Path, registry: Path, node: Path, ch
 
 
 def normalized(elements: list) -> list:
-    return [(element["testid"], element["tag"], element["dot"], element["disabled"],
+    return [(element["testid"], element["tag"], element["dot"], element["disabled"], element["checked"],
              CLOCK.sub(CLOCK_MASK, element["text"])) for element in elements]
 
 

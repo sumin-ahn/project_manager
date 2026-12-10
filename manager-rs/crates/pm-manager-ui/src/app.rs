@@ -1,19 +1,25 @@
 //! 화면 조립과 조회 (`App.tsx` 의 이 티켓 범위). wasm 전용.
 //!
-//! 시작 때 목록 1회 뒤 가벼운 절·최신 태그·원격 대조를 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회,
-//! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·최신 태그·원격 대조, 갱신 탭을 열면 최신 태그다.
+//! 시작 때 목록 1회 뒤 가벼운 절·최신 태그·원격 대조를 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회와 설정 두 조회,
+//! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·최신 태그·설정 두 조회·원격 대조, 갱신 탭을 열면 최신 태그다.
+//! 설정 두 조회가 성공하면 위임 칸의 하네스 값마다 모델 목록을 배경으로 받아 둔다(실패는 말하지 않는다). 설정을 저장한
+//! 뒤에는 그 프로젝트의 설정 두 조회와 가벼운 절을 다시 읽는다.
 //! 주기 조회는 앞 조회가 끝난 뒤 `LIGHT_INTERVAL_MS` 를 기다려 가벼운 절을 부르는 배경 조회다.
 
-use crate::{api, AreaState, Header, MainTabs, ProjectList, ProjectRun, RefreshBar, Runner};
+use crate::{api, AreaState, Header, MainTabs, ProjectList, ProjectRun, RefreshBar, Runner, SettingsBridge, SettingsCalls};
 use dioxus::prelude::*;
 use futures::future::join_all;
-use pm_manager_model::{latest_tag_of, merged, BridgeError, Entry, Project, TagsResponse};
+use pm_manager_model::{latest_tag_of, merged, merged_settings, prefetch_harnesses, BridgeError, ConfKeysDocument, ConfValues,
+                       Entry, Project, SettingsEntry, TagsResponse};
+use wasm_bindgen::JsCast;
 use std::collections::HashMap;
 
 /// 가벼운 절 주기 (밀리초).
 const LIGHT_INTERVAL_MS: u32 = 5000;
 /// 시각 글의 로케일 (`toLocaleTimeString("ko-KR", { hour12: false })`).
 const CLOCK_LOCALE: &str = "ko-KR";
+/// "설정 안 함 항목 보기" 를 남기는 브라우저 저장소 키 — 값은 "1" 또는 "0".
+const SHOW_UNSET_KEY: &str = "pm.settings.showUnset";
 
 fn now_ms() -> f64 {
     js_sys::Date::now()
@@ -24,6 +30,30 @@ fn clock(at: Option<f64>) -> String {
     let options = js_sys::Object::new();
     js_sys::Reflect::set(&options, &"hour12".into(), &false.into()).expect("시각 글 설정(hour12)을 넣지 못했다");
     js_sys::Date::new(&at.into()).to_locale_time_string_with_options(CLOCK_LOCALE, &options).into()
+}
+
+/// 브라우저 저장소의 함수 하나를 부른다(`localStorage.<name>(...)`).
+fn storage_call(name: &str, args: &[wasm_bindgen::JsValue]) -> wasm_bindgen::JsValue {
+    let storage = js_sys::Reflect::get(&js_sys::global(), &"localStorage".into()).expect("브라우저 저장소를 읽지 못했다");
+    let function: js_sys::Function = js_sys::Reflect::get(&storage, &name.into()).expect("브라우저 저장소 함수가 없다")
+        .dyn_into().expect("브라우저 저장소 함수가 함수가 아니다");
+    function.apply(&storage, &args.iter().cloned().collect()).expect("브라우저 저장소 함수가 실패했다")
+}
+
+fn load_show_unset() -> bool {
+    storage_call("getItem", &[SHOW_UNSET_KEY.into()]).as_string().as_deref() == Some("1")
+}
+
+fn save_show_unset(value: bool) {
+    storage_call("setItem", &[SHOW_UNSET_KEY.into(), if value { "1" } else { "0" }.into()]);
+}
+
+/// 시각 글 (`new Date(iso).toLocaleString()`, 브라우저 기본 로케일).
+fn local_time(iso: &str) -> String {
+    let date = js_sys::Date::new(&iso.into());
+    let function: js_sys::Function = js_sys::Reflect::get(&date, &"toLocaleString".into()).expect("toLocaleString 이 없다")
+        .dyn_into().expect("toLocaleString 이 함수가 아니다");
+    function.call0(&date).expect("시각 글을 만들지 못했다").as_string().expect("시각 글이 글이 아니다")
 }
 
 /// 영역별 조회 중 표시.
@@ -47,6 +77,8 @@ struct State {
     tags_at: Signal<Option<f64>>,
     busy: Signal<Busy>,
     selected: Signal<Option<String>>,
+    /// 프로젝트별 설정 두 조회의 마지막 값.
+    settings: Signal<HashMap<String, SettingsEntry>>,
 }
 
 impl State {
@@ -62,6 +94,7 @@ impl State {
             tags_at: use_signal(|| None),
             busy: use_signal(Busy::default),
             selected: use_signal(|| None),
+            settings: use_signal(HashMap::new),
         }
     }
 
@@ -136,6 +169,42 @@ impl State {
         self.busy.write().tags = false;
     }
 
+    /// 설정 두 조회 — 키 레지스트리와 값 파일이다(판정은 가벼운 절의 `conf` 절이다). 둘 다 성공하면 모델 목록을 배경으로 받는다.
+    async fn refresh_settings(mut self, path: String) {
+        let (keys, values) = futures::join!(api::conf_keys(path.clone()), api::conf_values(path.clone()));
+        let ready = match (&keys, &values) {
+            (Ok(keys), Ok(values)) => Some((keys.clone(), values.values.clone())),
+            _ => None,
+        };
+        {
+            let mut map = self.settings.write();
+            let next = merged_settings(map.get(&path), keys, values);
+            map.insert(path.clone(), next);
+        }
+        if let Some((keys, values)) = ready {
+            self.prefetch_models(path, &keys, &values);
+        }
+    }
+
+    /// 모델 목록 배경 선읽기 — 기다리지 않는다. 실패는 말하지 않는다(그 칸의 [목록 불러오기] 가 사유를 보인다).
+    fn prefetch_models(self, path: String, keys: &ConfKeysDocument, values: &ConfValues) {
+        for harness in prefetch_harnesses(keys, values) {
+            let (mut settings, path) = (self.settings, path.clone());
+            spawn(async move {
+                if let Ok(document) = api::delegate_models(path.clone(), harness.clone()).await {
+                    if let Some(entry) = settings.write().get_mut(&path) {
+                        entry.models.insert(harness, document);
+                    }
+                }
+            });
+        }
+    }
+
+    /// 설정을 저장한 직후 — 설정 두 조회와 가벼운 절을 다시 읽는다(낙관적 갱신 없음).
+    async fn reload_settings(self, path: String) {
+        futures::join!(self.refresh_settings(path.clone()), self.refresh_light(vec![path], true));
+    }
+
     /// 관리자가 그 프로젝트에 쓰기 동작을 한 직후 — 가벼운 절과 무거운 절 둘만 다시 읽는다(최신 태그는 네트워크라 뺀다).
     async fn refresh_after_action(self, path: String) {
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path, true));
@@ -144,7 +213,7 @@ impl State {
     async fn refresh_selected(self) {
         let Some(path) = self.selected.peek().clone() else { return };
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path.clone(), true),
-                       self.refresh_tags(), self.refresh_remote(vec![path]));
+                       self.refresh_tags(), self.refresh_settings(path.clone()), self.refresh_remote(vec![path]));
     }
 }
 
@@ -169,7 +238,8 @@ pub fn App() -> Element {
     });
     use_effect(move || {
         if let Some(path) = (state.selected)() {
-            spawn(state.refresh_heavy(path, true));
+            spawn(state.refresh_heavy(path.clone(), true));
+            spawn(state.refresh_settings(path));
         }
     });
 
@@ -189,6 +259,19 @@ pub fn App() -> Element {
     let on_changed = use_callback(move |path: String| {
         spawn(state.refresh_after_action(path));
     });
+    let settings_bridge = use_hook(|| SettingsBridge::new(SettingsCalls {
+        conf_save: Box::new(|path, updates| Box::pin(api::conf_save(path, updates))),
+        conf_reset: Box::new(|path, key| Box::pin(api::conf_reset(path, key))),
+        delegate_models: Box::new(|path, harness| Box::pin(api::delegate_models(path, harness))),
+        upstream_set: Box::new(|path, value| Box::pin(api::upstream_set(path, value))),
+        load_show_unset: Box::new(load_show_unset),
+        save_show_unset: Box::new(save_show_unset),
+        local_time: Box::new(local_time),
+    }));
+    let on_reload_settings = use_callback(move |path: String| {
+        spawn(state.reload_settings(path));
+    });
+    let settings = selected.as_ref().and_then(|path| state.settings.read().get(path).cloned());
     let run = selected.clone().map(|path| ProjectRun {
         runner: runner.clone(),
         path,
@@ -220,7 +303,8 @@ pub fn App() -> Element {
                     tags: AreaState { clock: clock((state.tags_at)()), error: (state.tags_error)(), busy: busy.tags },
                     on_refresh: move |_| { spawn(state.refresh_selected()); },
                 }
-                MainTabs { light, heavy, remote, run, on_open_update: move |_| { spawn(state.refresh_tags()); } }
+                MainTabs { light, heavy, remote, run, settings, settings_bridge, on_reload_settings,
+                           on_open_update: move |_| { spawn(state.refresh_tags()); } }
             }
         }
     }

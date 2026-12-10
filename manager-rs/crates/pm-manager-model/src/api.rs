@@ -208,6 +208,8 @@ pub struct StatusDocument {
     pub repos: Vec<RepoRow>,
     /// 설치된 하네스 이름.
     pub harnesses: Vec<String>,
+    /// 설정 완전성 판정(설정 탭의 배너·배지·압축 한도 기록).
+    pub conf: ConfSection,
     #[serde(deserialize_with = "Option::deserialize")]
     pub board: Option<BoardSection>,
 }
@@ -239,6 +241,267 @@ pub struct TagsResponse {
     pub upstreams: BTreeMap<String, UpstreamTag>,
 }
 
+/// 설정 완전성 다섯 목록과 압축 한도 기록 (`api.ts` 의 `ConfSection`). `missing_for_latest` 는 소스가 해소된 조회에서만 목록이고
+/// 가벼운 절·무거운 절에서는 null(모름)이다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfSection {
+    /// 하네스 이름 → 기록. 엔진은 아는 하네스 셋을 늘 싣는다.
+    pub ctx_budget: BTreeMap<String, CtxBudget>,
+    pub missing_required: Vec<String>,
+    pub legacy: Vec<LegacyKey>,
+    pub unknown: Vec<String>,
+    pub nonstandard: Vec<NonstandardKey>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub missing_for_latest: Option<Vec<String>>,
+}
+
+/// 폐지된 키와 그 대체 키(대체 없이 없어진 키는 None).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LegacyKey {
+    pub key: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub replacement: Option<String>,
+}
+
+/// 기본값과 다른 값이 적힌 키. 화면은 키만 쓴다([기본값으로] 단추 자리).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NonstandardKey {
+    pub key: String,
+}
+
+/// 압축 한도 기록 한 도구 (`harness_ctx.ctx_budget_status`) — 기록과 설정 파일을 읽었으면 ok, 아니면 그 사유. 표에 없는
+/// `status` 가 오면 문서 읽기가 실패한다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum CtxBudget {
+    Ok {
+        models: Vec<String>,
+        /// 모델 가용 한도.
+        #[serde(rename = "C")]
+        c: i64,
+        /// 적용 한도.
+        #[serde(rename = "E")]
+        e: i64,
+        /// 압축 지점.
+        #[serde(rename = "P")]
+        p: i64,
+        /// 지금 기록 값이 처음 쓰인 시각(ISO).
+        applied_at: String,
+        basis_text: String,
+        settings_mismatch: Vec<CtxBudgetMismatch>,
+    },
+    Error { reason: String },
+}
+
+/// 설정 파일 값이 이 PC 기록 값과 다른 경로 하나 — `file` 은 설정 파일 값 그대로(키가 없으면 null), `record` 는 기록 값.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CtxBudgetMismatch {
+    pub path: String,
+    pub file: Value,
+    pub record: Value,
+}
+
+/// 키 레지스트리 (`local_conf.py --keys --json`, schema 6). 화면이 쓰는 칸만 읽는다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfKeysDocument {
+    /// 절 순서.
+    pub groups: Vec<String>,
+    /// 절 이름의 사람 말.
+    pub group_labels: BTreeMap<String, String>,
+    /// 한 줄로 묶는 세트 이름 → 줄 이름.
+    pub units: BTreeMap<String, String>,
+    /// 세트 칸 접미사 → 칸 이름.
+    pub unit_fields: BTreeMap<String, String>,
+    pub keys: Vec<ConfKeyRow>,
+}
+
+/// 레지스트리 한 행의 종류 — 실명 키 또는 패턴 키군. 표에 없는 종류가 오면 문서 읽기가 실패한다.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfKeyKind {
+    Key,
+    Pattern,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfKeyRow {
+    pub key: String,
+    pub group: String,
+    pub label: String,
+    pub description: String,
+    /// 군 안에서 행마다 갈리는 이름(갈리지 않는 군은 빈 표).
+    pub unit_labels: BTreeMap<String, String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub default: Option<String>,
+    /// 안 채웠을 때 일어나는 일 한 문장 — 기본값이 있으면 None.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub unset: Option<String>,
+    pub required: bool,
+    pub kind: ConfKeyKind,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub choices: Option<ConfChoices>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub recommended: Option<String>,
+    /// 패턴 키군의 전개된 실명(실명 키는 None).
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub members: Option<Vec<ConfKeyMember>>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub unit: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub governed_by: Option<ConfGovernor>,
+    pub readonly: bool,
+}
+
+/// 패턴 키군에서 전개된 실명 한 행.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfKeyMember {
+    pub key: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub default: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub unset: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub choices: Option<ConfChoices>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub recommended: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub unit: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub governed_by: Option<ConfGovernor>,
+    pub readonly: bool,
+}
+
+/// 그 키에 고를 수 있는 값 — `values` 는 버킷 표(`depends_on` 이 없으면 `""` 한 칸, 있으면 그 키의 값이 버킷 이름).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfChoices {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub depends_on: Option<String>,
+    pub values: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub fetch: Option<ConfFetch>,
+    pub free_text: bool,
+}
+
+/// 모델 목록 조회 — `value` 는 조회할 하네스가 키에 박힌 군, `variants_of` 는 모델별 변형을 고를 모델 키. 둘은 그 경우에만
+/// 키가 있다(엔진이 키째 뺀다).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfFetch {
+    pub value: Option<String>,
+    pub variants_of: Option<String>,
+}
+
+/// 그 절을 켜는 스위치 — `on` 은 켜짐으로 치는 값 목록이고 None 이면 "값이 있으면 켜짐".
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfGovernor {
+    pub key: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub on: Option<Vec<String>>,
+    pub reason: String,
+}
+
+/// local.conf 값 — 키 순서는 파일 순서다(그 밖의 키 절의 행 순서). 값이 글이 아니면 문서 읽기가 실패한다.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(try_from = "Map<String, Value>")]
+pub struct ConfValues(Vec<(String, String)>);
+
+impl ConfValues {
+    pub fn new(pairs: Vec<(String, String)>) -> Self {
+        Self(pairs)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.iter().any(|(name, _)| name == key)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
+    }
+}
+
+impl TryFrom<Map<String, Value>> for ConfValues {
+    type Error = String;
+
+    fn try_from(map: Map<String, Value>) -> Result<Self, String> {
+        map.into_iter()
+            .map(|(key, value)| match value {
+                Value::String(text) => Ok((key, text)),
+                other => Err(format!("설정 값 {key} 가 글이 아니다: {other}")),
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map(Self)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfValuesDocument {
+    pub values: ConfValues,
+}
+
+/// 저장 결과 — `applied` 는 하네스 설정 파일·렌더 산출물에 반영한 줄(그 밖의 저장은 빈 목록).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConfSaveResult {
+    pub applied: Vec<String>,
+}
+
+/// 모델 목록 — `variants` 는 모델별 변형(추론 강도) 목록이고 그것을 내는 원천만 채운다(나머지는 null).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DelegateModelsDocument {
+    pub models: Vec<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub variants: Option<BTreeMap<String, Vec<String>>>,
+}
+
+/// 고치는 중인 값 — 키 순서는 처음 고친 순서이고(JS 객체와 같다) None 은 저장할 때 그 줄을 지운다.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edits(Vec<(String, Option<String>)>);
+
+impl Edits {
+    /// 그 키를 고쳤으면 고친 값(None 은 지움).
+    pub fn get(&self, key: &str) -> Option<&Option<String>> {
+        self.0.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.iter().any(|(name, _)| name == key)
+    }
+
+    /// 있던 키는 그 자리에서 값만 바꾸고, 없던 키는 끝에 붙인다.
+    pub fn set(&mut self, key: &str, value: Option<String>) {
+        match self.0.iter_mut().find(|(name, _)| name == key) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((key.to_string(), value)),
+        }
+    }
+
+    /// 그 키를 뺀다. 나머지 순서는 그대로다.
+    pub fn remove(&mut self, key: &str) {
+        self.0.retain(|(name, _)| name != key);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.0.iter().map(|(name, value)| (name.as_str(), value.as_deref()))
+    }
+
+    /// `conf_save` 인자 꼴 — 고친 순서의 JSON 객체(지움은 null).
+    pub fn to_json(&self) -> Value {
+        Value::Object(self.0.iter().map(|(name, value)| {
+            (name.clone(), value.clone().map(Value::String).unwrap_or(Value::Null))
+        }).collect())
+    }
+}
+
 /// 화면이 부르는 뒤쪽 이름과 인자 순서의 한 곳. 요청 본문은 `{"args": args()}` 다.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -247,6 +510,18 @@ pub enum Call {
     LatestTags,
     /// 그 사본의 `pm-config <argv…>` 한 번 (현황 탭 행 동작, 구성 탭).
     Run { path: String, argv: Vec<String> },
+    /// 그 사본의 키 레지스트리 (`local_conf.py --keys --json`).
+    ConfKeys { path: String },
+    /// 그 사본의 local.conf 값.
+    ConfValues { path: String },
+    /// 바뀐 키만 저장한다(`pm-config apply --json --set 키=값 …`). 값이 None 인 키는 그 줄을 지운다.
+    ConfSave { path: String, updates: Edits },
+    /// 레지스트리 기본값으로 되돌린다.
+    ConfReset { path: String, key: String },
+    /// 그 하네스의 모델 목록 (`pm-config delegate models --harness <h> --json`).
+    DelegateModels { path: String, harness: String },
+    /// 원본 위치 전환 (`pm-config upstream set <값>`, 받아올 수 있는지는 사본이 확인한다).
+    UpstreamSet { path: String, value: String },
 }
 
 impl Call {
@@ -256,10 +531,17 @@ impl Call {
             Call::Status { .. } => "status",
             Call::LatestTags => "latest_tags",
             Call::Run { .. } => "run",
+            Call::ConfKeys { .. } => "conf_keys",
+            Call::ConfValues { .. } => "conf_values",
+            Call::ConfSave { .. } => "conf_save",
+            Call::ConfReset { .. } => "conf_reset",
+            Call::DelegateModels { .. } => "delegate_models",
+            Call::UpstreamSet { .. } => "upstream_set",
         }
     }
 
-    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 은 `[path, argv]` 다.
+    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 은 `[path, argv]`, `conf_save` 는
+    /// `[path, {키: 값 또는 null}]`(키 순서는 고친 순서), 나머지 설정 호출은 `[path, 글 하나]` 또는 `[path]` 다.
     pub fn args(&self) -> Value {
         match self {
             Call::ListProjects | Call::LatestTags => Value::Array(Vec::new()),
@@ -267,6 +549,11 @@ impl Call {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }
             Call::Run { path, argv } => serde_json::json!([path, argv]),
+            Call::ConfKeys { path } | Call::ConfValues { path } => serde_json::json!([path]),
+            Call::ConfSave { path, updates } => serde_json::json!([path, updates.to_json()]),
+            Call::ConfReset { path, key } => serde_json::json!([path, key]),
+            Call::DelegateModels { path, harness } => serde_json::json!([path, harness]),
+            Call::UpstreamSet { path, value } => serde_json::json!([path, value]),
         }
     }
 }
