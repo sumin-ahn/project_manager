@@ -1,0 +1,530 @@
+//! 대여 기록(`worktree-leases.json`) 읽기와 세션·사용자 해소 (Python `infra/lease_store.py` 일부).
+//!
+//! 대여 기록은 3단계 `pool_store` 가 원자 교체로 쓰는 파일이고 2단계는 잠금 없이 읽기만 한다.
+//! "없음" 은 없는 경로와 중간이 폴더가 아닌 경로뿐이고, 그 밖의 읽기 실패와 형식 실패는 값으로 접지 않고 오류로 올린다
+//! (Python 판은 빈 값으로 접는다).
+
+use crate::env::Env;
+use crate::fs::{is_absent, read_text, FsError};
+use crate::git::{GitError, GitRunner};
+use crate::paths::{display, leases_file};
+use crate::stores::local_config;
+use pm_core::conf_schema;
+use pm_core::exit::EngineError;
+use pm_core::home::Home;
+use pm_pycompat::pyfmt::py_strip;
+use pm_pycompat::pyjson::{loads, JValue, JsonError, JsonErrorKind};
+use std::path::Path;
+use std::time::Duration;
+
+/// `_GIT_USER_TIMEOUT_SECONDS`.
+pub const GIT_USER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 대여 기록 형식 실패와 Rust 판만 읽지 못하는 글의 엔진 오류 이름(Rust 판에만 있는 오류).
+const LEASE_RECORD_ERROR: &str = "대여 기록";
+/// 겹침 깊이 초과의 엔진 오류 이름 — Python 이 자기 한계에서 내는 것과 같은 이름(리뷰 기록 블록과 같다).
+const TOO_DEEP_ERROR: &str = "RecursionError";
+/// `git config user.email` 이 키 없음으로 끝날 때의 종료 코드.
+const GIT_CONFIG_KEY_ABSENT: i32 = 1;
+/// `git config user.email` 이 0·1 밖으로 끝났을 때의 엔진 오류 이름(Rust 판에만 있는 오류).
+const GIT_CONFIG_ERROR: &str = "git 설정";
+
+/// 대여 기록 읽기 실패.
+#[derive(Debug)]
+pub enum LeaseReadError {
+    /// 없음·중간이 폴더 아님 밖의 OS 오류, UTF-8 이 아닌 글.
+    Fs(FsError),
+    /// Python 도 읽지 못하는 글 — JSON 디코드 오류(CPython 글), 최상위가 객체가 아님, `leases` 가 배열이 아님,
+    /// `leased` 행의 참인 session 이 글이 아님.
+    Format { path: String, detail: String },
+    /// Rust 판만 읽지 못하는 글 — 겹침 깊이 128 초과, 짝 없는 대리 코드.
+    Unsupported { path: String, error: JsonError },
+}
+
+impl LeaseReadError {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            LeaseReadError::Fs(error) => error.type_name(),
+            LeaseReadError::Format { .. } => LEASE_RECORD_ERROR,
+            LeaseReadError::Unsupported { error, .. } => match error.kind {
+                JsonErrorKind::TooDeep => TOO_DEEP_ERROR,
+                JsonErrorKind::LoneSurrogate | JsonErrorKind::Invalid => LEASE_RECORD_ERROR,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for LeaseReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LeaseReadError::Fs(error) => write!(f, "{error}"),
+            LeaseReadError::Format { path, detail } => write!(f, "대여 기록 형식 오류: {path}: {detail}"),
+            LeaseReadError::Unsupported { path, error } => write!(f, "대여 기록을 읽지 못했다: {path}: {error}"),
+        }
+    }
+}
+
+impl From<LeaseReadError> for EngineError {
+    fn from(error: LeaseReadError) -> Self {
+        match error {
+            LeaseReadError::Fs(error) => error.into(),
+            other => EngineError::new(other.type_name(), other.to_string()),
+        }
+    }
+}
+
+/// `_load_lease_rows(leases_file)` — `leases` 배열의 행(거르지 않는다). 파일이 없으면 None, `leases` 키가 없으면 빈 목록.
+pub fn load_lease_rows(path: &Path) -> Result<Option<Vec<JValue>>, LeaseReadError> {
+    let text = match read_text(path) {
+        Ok(text) => text,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
+        Err(error) => return Err(LeaseReadError::Fs(error)),
+    };
+    let shown = display(path);
+    let data = loads(&text).map_err(|error| match error.kind {
+        JsonErrorKind::Invalid => LeaseReadError::Format { path: shown.clone(), detail: error.message },
+        JsonErrorKind::TooDeep | JsonErrorKind::LoneSurrogate => LeaseReadError::Unsupported { path: shown.clone(), error },
+    })?;
+    let JValue::Obj(top) = data else {
+        return Err(LeaseReadError::Format { path: shown, detail: "최상위 값이 객체가 아니다".into() });
+    };
+    match top.into_iter().find(|(key, _)| key == "leases").map(|(_, value)| value) {
+        None => Ok(Some(Vec::new())),
+        Some(JValue::Arr(rows)) => Ok(Some(rows)),
+        Some(_) => Err(LeaseReadError::Format { path: shown, detail: "leases 가 배열이 아니다".into() }),
+    }
+}
+
+/// Python 참·거짓(`if sess:`).
+fn truthy(value: &JValue) -> bool {
+    match value {
+        JValue::Null => false,
+        JValue::Bool(flag) => *flag,
+        JValue::Int(number) => *number != 0,
+        JValue::BigInt(_) => true,
+        JValue::Float(number) => *number != 0.0,
+        JValue::Str(text) => !text.is_empty(),
+        JValue::Arr(items) => !items.is_empty(),
+        JValue::Obj(items) => !items.is_empty(),
+    }
+}
+
+/// `leased_sessions(leases_file)` — `state` 가 정확히 `"leased"` 인 행의 비지 않은 session. 파일이 없으면 빈 목록.
+/// 참인 session 이 글이 아니면 형식 오류다(Python 판은 그 값을 그대로 세션으로 돌려준다).
+pub fn leased_sessions(path: &Path) -> Result<Vec<String>, LeaseReadError> {
+    let Some(rows) = load_lease_rows(path)? else { return Ok(Vec::new()) };
+    let mut sessions = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.get("state") != Some(&JValue::Str("leased".into())) {
+            continue;
+        }
+        match row.get("session") {
+            Some(JValue::Str(session)) if !session.is_empty() => sessions.push(session.clone()),
+            Some(value) if truthy(value) => {
+                return Err(LeaseReadError::Format {
+                    path: display(path),
+                    detail: format!("leases[{index}].session 이 글이 아니다"),
+                })
+            }
+            _ => {}
+        }
+    }
+    Ok(sessions)
+}
+
+/// `session_name(home, override)` — 비지 않은 override > `PM_SESSION_NAME` > `CLAUDE_SESSION_NAME` > 대여 기록의
+/// leased 행이 정확히 하나면 그 session > None.
+pub fn session_name(home: &Home, env: &Env, override_: Option<&str>) -> Result<Option<String>, EngineError> {
+    if let Some(value) = override_.filter(|value| !value.is_empty()) {
+        return Ok(Some(value.to_string()));
+    }
+    for key in ["PM_SESSION_NAME", "CLAUDE_SESSION_NAME"] {
+        if let Some(value) = env.get(key)?.filter(|value| !value.is_empty()) {
+            return Ok(Some(value.to_string()));
+        }
+    }
+    let leased = leased_sessions(&leases_file(home))?;
+    Ok(if leased.len() == 1 { leased.into_iter().next() } else { None })
+}
+
+/// `_git_config_email(home)` — `git -C <홈 뿌리> config user.email`. git 이 없거나(PATH 에 없음, 찾은 뒤 사라짐) 키가 없으면
+/// (종료 코드 1) None, 값이 비면 None. 그 밖의 종료 코드와 실행 실패(시간 초과 등)는 엔진 오류다.
+pub fn git_config_email(home: &Home, git: &dyn GitRunner) -> Result<Option<String>, EngineError> {
+    let output = match git.run(&home.root, &["config", "user.email"], &[], Some(GIT_USER_TIMEOUT)) {
+        Ok(output) => output,
+        Err(GitError::Missing) => return Ok(None),
+        Err(GitError::Spawn { error, .. }) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    match output.code {
+        0 => Ok(Some(py_strip(&output.stdout).to_string()).filter(|email| !email.is_empty())),
+        GIT_CONFIG_KEY_ABSENT => Ok(None),
+        code => {
+            let error = EngineError::new(
+                GIT_CONFIG_ERROR,
+                format!("git config user.email 이 종료 코드 {code} 으로 끝났다 (폴더: {})", display(&home.root)),
+            );
+            let cause = py_strip(&output.stderr);
+            Err(if cause.is_empty() { error } else { error.caused_by(cause) })
+        }
+    }
+}
+
+/// `user_name(home, override)` — 비지 않은 override > local.conf 의 비지 않은 `identity.user` > `git config user.email` > None.
+pub fn user_name(home: &Home, git: &dyn GitRunner, override_: Option<&str>) -> Result<Option<String>, EngineError> {
+    if let Some(value) = override_.filter(|value| !value.is_empty()) {
+        return Ok(Some(value.to_string()));
+    }
+    let conf = local_config(home)?;
+    if let Some(user) = conf_schema::get(&conf, "identity.user").filter(|user| !user.is_empty()) {
+        return Ok(Some(user.to_string()));
+    }
+    git_config_email(home, git)
+}
+
+/// `identity_tag(home, session_override, user_override)` — `<user>/<pm>`, user 미상이면 `<pm>`, pm 미상이면 user.
+pub fn identity_tag(
+    home: &Home,
+    env: &Env,
+    git: &dyn GitRunner,
+    session_override: Option<&str>,
+    user_override: Option<&str>,
+) -> Result<Option<String>, EngineError> {
+    let pm = session_name(home, env, session_override)?;
+    let user = user_name(home, git, user_override)?;
+    Ok(match (pm, user) {
+        (None, user) => user,
+        (Some(pm), Some(user)) => Some(format!("{user}/{pm}")),
+        (Some(pm), None) => Some(pm),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::scripted::{ok, ScriptedGit};
+    use crate::git::RealGit;
+    use crate::paths::home_at;
+    use crate::tempdir::TempDir;
+    use std::path::PathBuf;
+
+    const EMAIL_ARGV: [&str; 2] = ["config", "user.email"];
+
+    fn record(text: &[u8]) -> (TempDir, PathBuf) {
+        let d = TempDir::new();
+        let p = d.path().join("worktree-leases.json");
+        std::fs::write(&p, text).unwrap();
+        (d, p)
+    }
+
+    fn rows_json(rows: &[&str]) -> Vec<u8> {
+        format!("{{\"leases\": [{}]}}", rows.join(", ")).into_bytes()
+    }
+
+    /// 홈 하나(local.conf 내용, 대여 기록 바이트). None 이면 그 파일을 두지 않는다.
+    fn home_with(conf: Option<&str>, leases: Option<&[u8]>) -> (TempDir, Home) {
+        let d = TempDir::new();
+        std::fs::create_dir_all(d.path().join(".project_manager/.local")).unwrap();
+        let home = home_at(d.path(), None, None).unwrap();
+        if let Some(conf) = conf {
+            std::fs::write(&home.local_conf, conf).unwrap();
+        }
+        if let Some(leases) = leases {
+            std::fs::write(leases_file(&home), leases).unwrap();
+        }
+        (d, home)
+    }
+
+    fn no_env() -> Env {
+        Env::from_pairs(Vec::<(String, String)>::new())
+    }
+
+    fn email(answer: Result<crate::git::GitOutput, GitError>) -> ScriptedGit {
+        let answer = std::cell::RefCell::new(Some(answer));
+        ScriptedGit::new().answer(&EMAIL_ARGV, move || answer.borrow_mut().take().expect("한 번만 부른다"))
+    }
+
+    // ── test_identity_args.py 의 leased_sessions_* (옮김 4, 바꿔 옮김 2) ──
+
+    #[test]
+    fn leased_sessions_returns_only_leased_state() {
+        let (_d, p) = record(&rows_json(&[
+            r#"{"slot": "work/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#,
+            r#"{"slot": "work/A_2", "repo": "A", "session": "A_2", "state": "idle"}"#,
+            r#"{"slot": "work/B_1", "repo": "B", "session": "B_1", "state": "leased"}"#,
+        ]));
+        assert_eq!(leased_sessions(&p).unwrap(), ["A_1", "B_1"]);
+    }
+
+    #[test]
+    fn leased_sessions_excludes_empty_or_missing_session() {
+        let (_d, p) = record(&rows_json(&[
+            r#"{"slot": "work/A_1", "repo": "A", "session": "", "state": "leased"}"#,
+            r#"{"slot": "work/A_2", "repo": "A", "state": "leased"}"#,
+            r#"{"slot": "work/A_3", "repo": "A", "session": null, "state": "leased"}"#,
+        ]));
+        assert_eq!(leased_sessions(&p).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn leased_sessions_missing_state_key_is_excluded() {
+        let (_d, p) = record(&rows_json(&[r#"{"slot": "work/A_1", "repo": "A", "session": "A_1"}"#]));
+        assert_eq!(leased_sessions(&p).unwrap(), Vec::<String>::new());
+        let (_d, p) = record(&rows_json(&[r#"{"session": "A_1", "state": "LEASED"}"#, "1", "\"x\"", "null"]));
+        assert_eq!(leased_sessions(&p).unwrap(), Vec::<String>::new(), "대문자 state 와 객체 아닌 행");
+    }
+
+    #[test]
+    fn leased_sessions_missing_file_returns_empty() {
+        let d = TempDir::new();
+        assert_eq!(leased_sessions(&d.path().join("absent.json")).unwrap(), Vec::<String>::new());
+        assert!(load_lease_rows(&d.path().join("absent.json")).unwrap().is_none());
+    }
+
+    /// Python 판은 빈 목록으로 접는다(다른 동작 2). Rust 판은 형식 오류다.
+    #[test]
+    fn leased_sessions_corrupt_json_is_a_format_error() {
+        let (_d, p) = record(b"{not valid json");
+        let error = leased_sessions(&p).unwrap_err();
+        assert!(matches!(error, LeaseReadError::Format { .. }));
+        assert_eq!(error.type_name(), "대여 기록");
+        assert_eq!(
+            error.to_string(),
+            format!("대여 기록 형식 오류: {}: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", display(&p))
+        );
+    }
+
+    /// Python 판은 빈 목록으로 접는다(다른 동작 2). Rust 판은 형식 오류다.
+    #[test]
+    fn leased_sessions_schema_mismatch_is_a_format_error() {
+        let (_d, p) = record(br#"["not", "a", "dict"]"#);
+        let error = leased_sessions(&p).unwrap_err();
+        assert_eq!(error.to_string(), format!("대여 기록 형식 오류: {}: 최상위 값이 객체가 아니다", display(&p)));
+    }
+
+    // ── 형식 실패, OS 오류, Rust 한계 ──
+
+    #[test]
+    fn every_format_failure_is_an_error_not_an_empty_list() {
+        let cases: [(&[u8], &str); 6] = [
+            (b"", "Expecting value: line 1 column 1 (char 0)"),
+            (b"\xef\xbb\xbf{\"leases\": []}", "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)"),
+            (br#"{"leases": {}}"#, "leases 가 배열이 아니다"),
+            (br#"{"leases": [{"state": "leased", "session": 5}]}"#, "leases[0].session 이 글이 아니다"),
+            (br#"{"leases": [{"state": "idle"}, {"state": "leased", "session": ["a"]}]}"#, "leases[1].session 이 글이 아니다"),
+            (br#"{"leases": [{"state": "leased", "session": true}]}"#, "leases[0].session 이 글이 아니다"),
+        ];
+        for (bytes, detail) in cases {
+            let (_d, p) = record(bytes);
+            let error = leased_sessions(&p).unwrap_err();
+            assert!(matches!(error, LeaseReadError::Format { .. }), "{bytes:?}");
+            assert_eq!(error.to_string(), format!("대여 기록 형식 오류: {}: {detail}", display(&p)));
+            let engine = EngineError::from(error);
+            assert_eq!(engine.kind, "대여 기록");
+        }
+        // 거짓인 session 과 leased 가 아닌 행의 글 아닌 session 은 건너뛴다(Python 과 같다).
+        let (_d, p) = record(br#"{"leases": [{"state": "leased", "session": 0}, {"state": "leased", "session": false},
+            {"state": "leased", "session": []}, {"state": "leased", "session": {}}, {"state": "idle", "session": 5}]}"#);
+        assert_eq!(leased_sessions(&p).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rust_limits_are_errors_with_their_own_names() {
+        let deep = format!(r#"{{"leases": [], "x": {}{}}}"#, "[".repeat(129), "]".repeat(129));
+        let (_d, p) = record(deep.as_bytes());
+        let error = leased_sessions(&p).unwrap_err();
+        assert!(matches!(error, LeaseReadError::Unsupported { .. }));
+        assert_eq!(error.type_name(), "RecursionError");
+        assert_eq!(
+            error.to_string(),
+            format!("대여 기록을 읽지 못했다: {}: JSON 겹침 깊이가 128 을 넘는다: line 1 column 148 (char 147)", display(&p))
+        );
+        let deep_ok = format!(r#"{{"leases": [{{"state": "leased", "session": "s"}}], "x": {}{}}}"#, "[".repeat(127), "]".repeat(127));
+        let (_d, p) = record(deep_ok.as_bytes());
+        assert_eq!(leased_sessions(&p).unwrap(), ["s"], "깊이 128 은 읽는다");
+        for text in [r#"{"leases": [], "x": "\ud800"}"#, r#"{"leases": [{"state": "leased", "session": "\udc00"}]}"#] {
+            let (_d, p) = record(text.as_bytes());
+            let error = leased_sessions(&p).unwrap_err();
+            assert!(matches!(error, LeaseReadError::Unsupported { .. }), "{text}");
+            assert_eq!(error.type_name(), "대여 기록");
+            assert!(error.to_string().starts_with(&format!("대여 기록을 읽지 못했다: {}: 짝 없는 대리 코드 \\u", display(&p))));
+        }
+    }
+
+    #[test]
+    fn non_utf8_record_is_a_decode_error() {
+        let (_d, p) = record(b"{\"leases\": [{\"state\": \"leased\", \"session\": \"\xff\"}]}");
+        let error = EngineError::from(leased_sessions(&p).unwrap_err());
+        assert_eq!(error.kind, "UnicodeDecodeError");
+    }
+
+    #[test]
+    fn duplicate_keys_crlf_and_nan_read_like_python() {
+        let (_d, p) = record(b"{\r\n \"leases\": [{\"state\": \"leased\", \"session\": \"s1\"}],\r\n \"x\": NaN, \"tasks\": {}}\r\n");
+        assert_eq!(leased_sessions(&p).unwrap(), ["s1"]);
+        let (_d, p) = record(br#"{"leases": [{"state": "leased", "session": "s1"}], "leases": []}"#);
+        assert_eq!(leased_sessions(&p).unwrap(), Vec::<String>::new(), "중복 키는 뒤 값");
+    }
+
+    #[test]
+    fn folder_in_place_is_an_os_error() {
+        let d = TempDir::new();
+        let p = d.path().join("worktree-leases.json");
+        std::fs::create_dir(&p).unwrap();
+        let error = leased_sessions(&p).unwrap_err();
+        assert!(matches!(error, LeaseReadError::Fs(_)));
+        #[cfg(unix)]
+        assert_eq!((error.type_name(), error.to_string()),
+                   ("IsADirectoryError", format!("[Errno 21] Is a directory: {}", pm_pycompat::pyfmt::py_repr_str(&display(&p)))));
+        #[cfg(windows)]
+        assert_eq!(error.type_name(), "PermissionError");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_record_is_a_permission_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, p) = record(br#"{"leases": []}"#);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = leased_sessions(&p);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.type_name(), "PermissionError");
+        assert!(error.to_string().starts_with("[Errno 13] Permission denied: "), "{error}");
+    }
+
+    #[test]
+    fn middle_of_the_path_being_a_file_is_absent() {
+        let d = TempDir::new();
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        let p = d.path().join("file").join("worktree-leases.json");
+        assert!(load_lease_rows(&p).unwrap().is_none());
+        assert_eq!(leased_sessions(&p).unwrap(), Vec::<String>::new());
+    }
+
+    // ── session_name 순서 ──
+
+    #[test]
+    fn session_name_order() {
+        let one = rows_json(&[r#"{"state": "leased", "session": "s1"}"#]);
+        let two = rows_json(&[r#"{"state": "leased", "session": "s1"}"#, r#"{"state": "leased", "session": "s2"}"#]);
+        let (_d, home) = home_with(None, Some(&one));
+        let both = Env::from_pairs([("PM_SESSION_NAME", "pm"), ("CLAUDE_SESSION_NAME", "claude")]);
+        let claude = Env::from_pairs([("PM_SESSION_NAME", ""), ("CLAUDE_SESSION_NAME", "claude")]);
+        assert_eq!(session_name(&home, &both, Some("task")).unwrap().as_deref(), Some("task"));
+        assert_eq!(session_name(&home, &both, Some("")).unwrap().as_deref(), Some("pm"));
+        assert_eq!(session_name(&home, &both, None).unwrap().as_deref(), Some("pm"));
+        assert_eq!(session_name(&home, &claude, None).unwrap().as_deref(), Some("claude"));
+        assert_eq!(session_name(&home, &no_env(), None).unwrap().as_deref(), Some("s1"), "단일 행");
+        let (_d, home) = home_with(None, Some(&two));
+        assert_eq!(session_name(&home, &no_env(), None).unwrap(), None, "두 행");
+        let (_d, home) = home_with(None, None);
+        assert_eq!(session_name(&home, &no_env(), None).unwrap(), None, "기록 없음");
+        let (_d, home) = home_with(None, Some(b"{broken"));
+        assert_eq!(session_name(&home, &both, None).unwrap().as_deref(), Some("pm"), "환경 변수가 있으면 기록을 읽지 않는다");
+        let error = session_name(&home, &no_env(), None).unwrap_err();
+        assert_eq!(error.kind, "대여 기록");
+    }
+
+    // ── git config user.email ──
+
+    #[test]
+    fn git_config_email_exit_codes() {
+        let (_d, home) = home_with(None, None);
+        assert_eq!(git_config_email(&home, &email(ok(0, "  dev@example.com \n", ""))).unwrap().as_deref(), Some("dev@example.com"));
+        assert_eq!(git_config_email(&home, &email(ok(0, " \n", ""))).unwrap(), None, "빈 값");
+        assert_eq!(git_config_email(&home, &email(ok(1, "", ""))).unwrap(), None, "키 없음");
+        let error = git_config_email(&home, &email(ok(128, "", "fatal: bad config line 1 in file x\n"))).unwrap_err();
+        assert_eq!(error.kind, "git 설정");
+        assert_eq!(error.detail, format!("git config user.email 이 종료 코드 128 으로 끝났다 (폴더: {})", display(&home.root)));
+        assert_eq!(error.causes, ["fatal: bad config line 1 in file x"]);
+        let silent = git_config_email(&home, &email(ok(3, "", ""))).unwrap_err();
+        assert!(silent.causes.is_empty(), "표준 오류가 비면 원인 줄이 없다");
+        let git = email(ok(1, "", ""));
+        git_config_email(&home, &git).unwrap();
+        let calls = git.calls.borrow();
+        assert_eq!((&calls[0].0, calls[0].3), (&home.root, Some(GIT_USER_TIMEOUT)), "홈 뿌리에서 5초 제한");
+    }
+
+    #[test]
+    fn git_config_email_missing_git_is_none_and_timeout_is_an_error() {
+        let (_d, home) = home_with(None, None);
+        assert_eq!(git_config_email(&home, &email(Err(GitError::Missing))).unwrap(), None);
+        let vanished = GitError::Spawn { program: PathBuf::from("/vanished/git"), error: std::io::ErrorKind::NotFound.into() };
+        assert_eq!(git_config_email(&home, &email(Err(vanished))).unwrap(), None);
+        let timeout = GitError::Timeout { argv: vec!["git".into()], after: GIT_USER_TIMEOUT };
+        let error = git_config_email(&home, &email(Err(timeout))).unwrap_err();
+        assert_eq!(error.kind, "TimeoutExpired");
+    }
+
+    // ── test_board_identity.py 의 함수 시험 9개 ──
+
+    /// git 을 부르면 패닉하는 실행기(표에 없는 호출).
+    fn no_git() -> ScriptedGit {
+        ScriptedGit::new()
+    }
+
+    #[test]
+    fn user_name_local_conf_wins() {
+        let (_d, home) = home_with(Some("identity.user=alice\n"), None);
+        let git = email(ok(0, "bob@x.com\n", ""));
+        assert_eq!(user_name(&home, &git, None).unwrap().as_deref(), Some("alice"));
+        assert!(git.calls.borrow().is_empty(), "git 대체 조회를 부르지 않는다");
+    }
+
+    #[test]
+    fn user_name_override_wins() {
+        let (_d, home) = home_with(Some("identity.user=alice\n"), None);
+        assert_eq!(user_name(&home, &no_git(), Some("carol")).unwrap().as_deref(), Some("carol"));
+    }
+
+    #[test]
+    fn user_name_falls_back_to_git_email() {
+        let (_d, home) = home_with(None, None);
+        assert_eq!(user_name(&home, &email(ok(0, "dev@example.com\n", "")), None).unwrap().as_deref(), Some("dev@example.com"));
+    }
+
+    #[test]
+    fn user_name_none_when_neither() {
+        let (_d, home) = home_with(None, None);
+        assert_eq!(user_name(&home, &email(ok(1, "", "")), None).unwrap(), None);
+    }
+
+    #[test]
+    fn user_name_empty_conf_value_ignored() {
+        let (_d, home) = home_with(Some("identity.user=\n"), None);
+        assert_eq!(user_name(&home, &email(ok(0, "fallback@x.com\n", "")), None).unwrap().as_deref(), Some("fallback@x.com"));
+    }
+
+    /// 실제 실행기 — PATH 에 git 이 없으면 None.
+    #[test]
+    fn git_config_email_fail_soft_when_git_absent() {
+        let (d, home) = home_with(None, None);
+        let env = Env::from_pairs([("PATH", d.path().join("empty-bin").into_os_string())]);
+        let git = RealGit::new(&env).unwrap();
+        assert_eq!(git_config_email(&home, &git).unwrap(), None);
+    }
+
+    #[test]
+    fn identity_tag_user_slash_slot() {
+        let (_d, home) = home_with(Some("identity.user=alice\n"), None);
+        let env = Env::from_pairs([("PM_SESSION_NAME", "pm-1")]);
+        assert_eq!(identity_tag(&home, &env, &no_git(), None, None).unwrap().as_deref(), Some("alice/pm-1"));
+    }
+
+    #[test]
+    fn identity_tag_slot_only_when_user_unknown() {
+        let (_d, home) = home_with(Some(""), None);
+        let env = Env::from_pairs([("PM_SESSION_NAME", "pm-1")]);
+        assert_eq!(identity_tag(&home, &env, &email(ok(1, "", "")), None, None).unwrap().as_deref(), Some("pm-1"));
+        assert_eq!(identity_tag(&home, &no_env(), &email(ok(0, "u@x\n", "")), None, None).unwrap().as_deref(), Some("u@x"),
+                   "세션이 없으면 user 만");
+    }
+
+    #[test]
+    fn identity_tag_honors_overrides() {
+        let (_d, home) = home_with(None, None);
+        let env = Env::from_pairs([("PM_SESSION_NAME", "pm-1")]);
+        assert_eq!(identity_tag(&home, &env, &no_git(), Some("s2"), Some("u2")).unwrap().as_deref(), Some("u2/s2"));
+    }
+}

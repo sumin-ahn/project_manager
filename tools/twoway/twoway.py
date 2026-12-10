@@ -6,13 +6,16 @@
 2. 작업 폴더 안에 홈을 만든다: 생성 홈 A(보드 폴더 그대로), 생성 홈 B(보드 git 분리), B 위에 상태를
    덧씌운 합성 홈 S, `--real-home` 을 주면 그 PM 홈의 `.project_manager` 사본.
 3. 홈마다 `cases/stage2.json` 의 사례를 두 판으로 실행해 종료 코드·표준 출력·표준 오류를 비교하고,
-   보드 폴더의 머리말 왕복 결과 트리를 비교한다. 사례 묶음: 목록·조회, 인자, 홈(현재 폴더를 바꿔 Rust 판의
-   홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만 PowerShell 5.1 받아 가기(생성 홈 A·B·S), 소유 홈(생성 홈의
-   연결 작업 폴더와 공용 저장소 작업 폴더에서 소유 PM 홈 해석을 본다)과 소유 홈 거절 자리 3개.
+   보드 폴더의 머리말 왕복 결과 트리(원본과 줄 끝을 CRLF 로 바꾼 사본)와 대여 기록 읽기 결과 글을 비교한다.
+   사례 묶음: 목록·조회, 인자, 홈(현재 폴더를 바꿔 Rust 판의 홈 찾기를 본다), 닫힌 표준 출력, Windows 에서만
+   PowerShell 5.1 받아 가기(생성 홈 A·B·S), 소유 홈(생성 홈의 연결 작업 폴더와 공용 저장소 작업 폴더에서 소유 PM 홈
+   해석을 본다)과 소유 홈 거절 자리 3개. A 의 사례가 모두 끝난 뒤 대소문자만 다른 접두 ID 티켓을 더해 목록 줄
+   순서를 한 번 더 본다(Windows 의 Path 정렬은 대소문자를 접는다).
 4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
-통과일 때뿐이다. 홈마다 머리말 왕복 1건도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
+통과일 때뿐이다. 홈마다 명령이 아닌 사례(`NON_COMMAND_CASES`: 머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기,
+대여 기록 읽기)도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
 사례 파일의 사례 목록 가운데 빈 것이 있으면 비교를 시작하지 않고, 사례를 0건 만든 묶음이 있으면 끝에 종료 코드 1 이다.
 장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고, PATH 맨 앞의
 가짜 claude·codex·opencode(바로 rc 91), `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site`(모델 한도 조회 고정 값),
@@ -40,6 +43,7 @@ EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 RUST_PM = REPO_ROOT / "target" / "release" / f"pm{EXECUTABLE_SUFFIX}"
 RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtrip{EXECUTABLE_SUFFIX}"
 RUST_REVIEW_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_records{EXECUTABLE_SUFFIX}"
+RUST_LEASE_READ = REPO_ROOT / "target" / "release" / "examples" / f"lease_read{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -69,7 +73,12 @@ TICKET_TOUCHES = "x.py"
 STATE_REASON = "대조 상태"
 OTHER_USER_CLAIM = "bob@example.com/other"
 DONE_COMPLETED_AT = "'2026-01-02T00:00:00+00:00'"
+# 명령이 아닌 사례(홈마다 1건) 이름. 사례 수 판정의 명령 사례에서 빠진다. 사례 이름 옆에서 등록한다.
+NON_COMMAND_CASES: set[str] = set()
 ROUNDTRIP_CASE = "머리말 왕복"
+NON_COMMAND_CASES.add(ROUNDTRIP_CASE)
+ROUNDTRIP_CRLF_CASE = "머리말 왕복(CRLF)"
+NON_COMMAND_CASES.add(ROUNDTRIP_CRLF_CASE)
 # PowerShell 이 받아 가는 사례에서 지우는 환경 변수(Python 판이 UTF-8 로 쓰게 만드는 값).
 PYTHON_UTF8_VARIABLES = ("PYTHONUTF8", "PYTHONIOENCODING")
 ENGINE_FOLDER = Path(".project_manager") / "tools" / "pm_engine"
@@ -134,7 +143,7 @@ class Comparison:
         return counts
 
     def exit_code(self) -> int:
-        command_cases = sum(row["case"] not in (ROUNDTRIP_CASE, CONF_READ_CASE) for row in self.rows)
+        command_cases = sum(row["case"] not in NON_COMMAND_CASES for row in self.rows)
         ok = (command_cases > 0 and not self.empty_groups and self.count("설명 안 된 차이") == 0
               and self.shipping_ok)
         return 0 if ok else 1
@@ -215,7 +224,7 @@ def build_rust() -> None:
         ["cargo", "build", "--release", "--locked", "--bins", "--examples"], cwd=REPO_ROOT, check=True,
         stdin=subprocess.DEVNULL,
     )
-    for executable in (RUST_PM, RUST_FM_ROUNDTRIP):
+    for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -510,13 +519,16 @@ def judge(row: dict, python: subprocess.CompletedProcess, rust: subprocess.Compl
 
 
 def compare_case(name: str, case: str, python_argv: list[str], rust_argv: list[str], cwd: Path,
-                 environment: dict[str, str], comparison: Comparison, closed_stdout: bool = False) -> None:
+                 environment: dict[str, str], comparison: Comparison,
+                 closed_stdout: bool = False) -> subprocess.CompletedProcess:
+    """두 판을 돌려 판정을 더하고 Python 판 실행 결과를 돌려준다."""
     run = run_with_closed_stdout if closed_stdout else run_case
     python = run(python_argv, cwd, environment)
     rust = run(rust_argv, cwd, environment)
     row = {"home": name, "case": case, "rc": [python.returncode, rust.returncode]}
     judge(row, python, rust)
     comparison.add(row, (python.stdout, python.stderr, rust.stdout, rust.stderr))
+    return python
 
 
 def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
@@ -616,10 +628,15 @@ def tree_bytes(root: Path) -> dict[str, bytes]:
 
 
 def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment: dict[str, str],
-                                  comparison: Comparison) -> None:
-    source = board_dir(home)
-    python_out = work / "roundtrip" / name / "py"
-    rust_out = work / "roundtrip" / name / "rs"
+                                  comparison: Comparison, source: Path | None = None,
+                                  case: str = ROUNDTRIP_CASE) -> int:
+    """보드 폴더(또는 `source`)의 `.md` 를 두 판의 머리말 왕복 도구로 다시 쓰고 결과 트리를 바이트로 비교한다.
+
+    비교한 파일 수(Python 판 결과 트리의 파일, 곧 머리말이 있는 `.md` 수)를 돌려준다.
+    """
+    source = board_dir(home) if source is None else source
+    python_out = work / "roundtrip" / name / case / "py"
+    rust_out = work / "roundtrip" / name / case / "rs"
     python_summary = run_checked(
         [sys.executable, str(TWOWAY_DIR / "fm_roundtrip.py"), str(home / ".project_manager" / "tools"), str(source),
          str(python_out)],
@@ -629,16 +646,40 @@ def compare_frontmatter_roundtrip(name: str, home: Path, work: Path, environment
     python_tree, rust_tree = tree_bytes(python_out), tree_bytes(rust_out)
     differing = sorted(path for path in python_tree.keys() | rust_tree.keys()
                        if python_tree.get(path) != rust_tree.get(path))
-    row = {"home": name, "case": ROUNDTRIP_CASE, "summary": python_summary.splitlines()[0] if python_summary else ""}
+    row = {"home": name, "case": case, "summary": python_summary.splitlines()[0] if python_summary else ""}
     if differing:
         row.update(verdict="설명 안 된 차이", detail=f"다른 파일 {differing}")
     else:
         row["verdict"] = "같음"
     comparison.add(row, None)
-    print(f"  홈 {name}: 머리말 왕복 파일 {len(python_tree)}개, 다른 파일 {len(differing)}개")
+    print(f"  홈 {name}: {case} 파일 {len(python_tree)}개, 다른 파일 {len(differing)}개")
+    return len(python_tree)
+
+
+def compare_frontmatter_roundtrip_crlf(name: str, home: Path, work: Path, environment: dict[str, str],
+                                       comparison: Comparison) -> None:
+    """보드 폴더의 `.md` 를 줄 끝 CRLF 로 바꿔 작업 폴더에 복사하고 그 사본으로 머리말 왕복을 비교한다.
+
+    0건 기준은 비교한 파일 수(사본 가운데 머리말이 있는 `.md`)다.
+    """
+    source = board_dir(home)
+    copy = work / "roundtrip-crlf" / name
+    copied = 0
+    for path in sorted(source.rglob("*.md")):
+        relative = path.relative_to(source)
+        if ".git" in relative.parts:
+            continue
+        target = copy / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        copied += 1
+    compared = compare_frontmatter_roundtrip(name, home, work, environment, comparison, source=copy,
+                                             case=ROUNDTRIP_CRLF_CASE)
+    comparison.require_cases(name, ROUNDTRIP_CRLF_CASE, compared)
 
 
 CONF_READ_CASE = "설정·등록부 읽기"
+NON_COMMAND_CASES.add(CONF_READ_CASE)
 
 
 def compare_conf_read(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
@@ -656,6 +697,35 @@ def compare_conf_read(name: str, home: Path, environment: dict[str, str], compar
     print(f"  홈 {name}: 설정·등록부 읽기 {len(python_text.splitlines())}줄, {row['verdict']}")
 
 
+LEASE_READ_CASE = "대여 기록 읽기"
+NON_COMMAND_CASES.add(LEASE_READ_CASE)
+LEASE_ROW_COUNT_LABEL = "  행 수: "
+LEASE_RECORD_ABSENT = "없음"
+
+
+def lease_row_count(python_text: str) -> int:
+    """`lease_read.py` 출력의 행 수 줄 — Python 판이 읽은 그 홈 대여 기록의 행 수(기록이 없으면 0)."""
+    (line,) = [line for line in python_text.splitlines() if line.startswith(LEASE_ROW_COUNT_LABEL)]
+    value = line[len(LEASE_ROW_COUNT_LABEL):]
+    return 0 if value == LEASE_RECORD_ABSENT else int(value)
+
+
+def compare_lease_read(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """대여 기록 읽기. 두 판이 그 홈의 worktree-leases.json 을 읽은 결과 글(`lease_read`)이 바이트로 같아야 한다."""
+    python_text = run_checked([sys.executable, str(TWOWAY_DIR / "lease_read.py"), str(home / ".project_manager" / "tools"),
+                               str(home)], home, environment)
+    rust_text = run_checked([str(RUST_LEASE_READ), str(home)], home, environment)
+    rows = lease_row_count(python_text)
+    comparison.require_cases(name, LEASE_READ_CASE, rows)
+    row = {"home": name, "case": LEASE_READ_CASE, "summary": f"줄 {len(python_text.splitlines())}, 행 {rows}"}
+    if python_text == rust_text:
+        row["verdict"] = "같음"
+    else:
+        row.update(verdict="설명 안 된 차이", detail="읽은 결과 글이 다름")
+    comparison.add(row, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
+    print(f"  홈 {name}: 대여 기록 읽기 {len(python_text.splitlines())}줄(대여 기록 행 {rows}), {row['verdict']}")
+
+
 def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
                  generated: bool = True) -> None:
     comparison.homes.append(name)
@@ -666,10 +736,40 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     if generated and os.name == "nt":
         run_powershell_cases(name, home, work, environment, comparison)
     compare_frontmatter_roundtrip(name, home, work, environment, comparison)
+    compare_frontmatter_roundtrip_crlf(name, home, work, environment, comparison)
     if generated:
         run_owning_home_cases(name, home, work, environment, comparison)
     compare_review_records(name, home, work, environment, comparison)
     compare_conf_read(name, home, environment, comparison)
+    compare_lease_read(name, home, environment, comparison)
+
+
+MIXED_CASE_ORDER_CASE = "대소문자만 다른 티켓 순서"
+# 대소문자만 다른 접두 ID 티켓(open 폴더 기준 파일 이름, ID). Windows 의 Python `sorted(Path)` 는 소문자 글 순
+# (PAY-001, pay-002, Pay-003), 글자 순이면 PAY-001, Pay-003, pay-002 라 Windows 에서만 줄 순서가 갈린다.
+MIXED_CASE_TICKETS = (("T-pay-002-b.md", "T-pay-002"), ("T-PAY-001-a.md", "T-PAY-001"), ("T-Pay-003-c.md", "T-Pay-003"))
+MIXED_CASE_ORDER_ARGV = (["list", "--all"], ["list", "--all", "--status", "all"])
+
+
+def compare_mixed_case_order(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """대소문자만 다른 접두 ID 티켓을 open 폴더에 커밋하지 않고 더한 뒤 목록 줄 순서를 비교한다.
+
+    그 홈의 다른 사례가 모두 끝난 뒤에 부른다(더한 티켓이 앞선 사례 결과를 바꾸지 않게). 0건 기준은 Python 판
+    목록에 나온 더한 티켓 줄 수(사례 전체 합)다.
+    """
+    for file_name, ticket_id in MIXED_CASE_TICKETS:
+        text = (f"---\nid: {ticket_id}\ntitle: 대소문자 {ticket_id}\nstatus: open\nclaimed_by: null\n"
+                "depends_on: []\ntouches: []\ntags: []\n---\n본문\n")
+        (tickets_dir(home) / "open" / file_name).write_bytes(text.encode("utf-8"))
+    listed = 0
+    for argv in MIXED_CASE_ORDER_ARGV:
+        python = compare_case(name, f"{MIXED_CASE_ORDER_CASE}: {' '.join(argv)}", [*python_board(home), *argv],
+                              [*rust_board(None), *argv], home, environment, comparison)
+        lines = python.stdout.decode("utf-8").splitlines()
+        listed += sum(bool(re.search(rf"\] {re.escape(ticket_id)}\s", line))
+                      for line in lines for _, ticket_id in MIXED_CASE_TICKETS)
+    comparison.require_cases(name, MIXED_CASE_ORDER_CASE, listed)
+    print(f"  홈 {name}: {MIXED_CASE_ORDER_CASE} 사례 {len(MIXED_CASE_ORDER_ARGV)}, 목록에 나온 더한 티켓 줄 {listed}")
 
 
 def engine_copy(place: Path) -> None:
@@ -856,6 +956,7 @@ def main(argv: list[str]) -> int:
     home_a, _ = make_home_a(work, environment)
     check_shipping(home_a, environment, comparison)
     compare_home("A", home_a, work, environment, comparison)
+    compare_mixed_case_order("A", home_a, environment, comparison)
     home_b, issued_b = make_home_b(work, environment)
     compare_home("B", home_b, work, environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)

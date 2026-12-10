@@ -236,15 +236,21 @@ fn win32_error_name(code: i32) -> &'static str {
 }
 
 /// `[Errno N] 설명`(OS 번호가 있을 때) 또는 `설명` — std 표시 글에서 ` (os error N)` 을 뗀다.
-/// Windows 의 OS 번호는 Win32 오류 번호라 Python 처럼 `[WinError N] 설명` 이다.
+/// Windows 의 OS 번호는 Win32 오류 번호라 Python 처럼 `[WinError N] 설명` 이고, 설명은 `win32_message` 규칙으로 끝을 정리한다.
 pub(crate) fn os_error_text(error: &std::io::Error) -> String {
     let text = error.to_string();
     let description = text.split(" (os error").next().unwrap_or(&text);
     match (error.raw_os_error(), Os::CURRENT) {
-        (Some(number), Os::Windows) => format!("[WinError {number}] {description}"),
+        (Some(number), Os::Windows) => format!("[WinError {number}] {}", win32_message(description)),
         (Some(number), Os::Other) => format!("[Errno {number}] {description}"),
         (None, _) => description.to_string(),
     }
+}
+
+/// Windows 시스템 글(FormatMessageW)의 끝 정리 — CPython `PyErr_SetExcFromWindowsErr` 처럼 끝에서 공백 이하 글자(U+0020 이하)와
+/// 마침표를 뗀다.
+fn win32_message(description: &str) -> &str {
+    description.trim_end_matches(|c: char| c <= ' ' || c == '.')
 }
 
 /// 잠금·해제 실패 글. Windows 는 Python 판의 LockFileEx·UnlockFileEx 글, 그 밖은 fcntl 꼴(경로 없음).
@@ -429,13 +435,25 @@ fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
 fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
     // GetFullPathNameW — `/` 구분자와 `.`·`..` 를 정규화한다(`\\?\` 접두를 붙이면 정규화가 꺼진다).
     let target = std::path::absolute(dst).map_err(|e| FsError::io(e, dst))?;
-    win::rename_posix(src, &target).map_err(|failure| match failure {
+    win::rename_posix(src, &target, win::RenameMode::Replace).map_err(|failure| match failure {
         win::RenameFailure::Open(error) => FsError::io(error, src),
         win::RenameFailure::Rename(code) => FsError::Replace {
             src: crate::paths::display(src),
             dst: crate::paths::display(&target),
             code,
         },
+    })
+}
+
+/// 이미 있는 대상을 덮지 않는 이름 바꾸기 — 대상 확인과 이동이 OS 호출 하나다(Python Windows `os.rename` 의
+/// `MoveFileExW(src, dst, 0)` 처럼 대상 이름이 있으면 OS 가 `ERROR_ALREADY_EXISTS`(183)로 거절한다). 원본을 먼저 열므로
+/// 원본이 없으면 대상과 상관없이 그 OS 오류다. 폴더와 링크는 그 자체를 옮긴다.
+#[cfg(windows)]
+pub(crate) fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let target = std::path::absolute(dst)?;
+    win::rename_posix(src, &target, win::RenameMode::NoReplace).map_err(|failure| match failure {
+        win::RenameFailure::Open(error) => error,
+        win::RenameFailure::Rename(code) => std::io::Error::from_raw_os_error(code),
     })
 }
 
@@ -571,6 +589,15 @@ mod win {
     const FILE_RENAME_INFO_EX: i32 = 22; // FILE_INFO_BY_HANDLE_CLASS::FileRenameInfoEx
     const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
     const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // 폴더도 연다
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // 링크를 따라가지 않는다
+
+    /// `Replace` 는 대상이 있으면 바꿔 끼우고(원자 쓰기), `NoReplace` 는 대상이 있으면 OS 가 거절하며 폴더·링크도 그 자체를 옮긴다.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum RenameMode {
+        Replace,
+        NoReplace,
+    }
 
     #[repr(C)]
     pub(super) struct FileRenameInfo {
@@ -591,10 +618,15 @@ mod win {
     }
 
     /// `target` 은 `std::path::absolute` 를 거친 경로다. 버퍼에는 `\\?\` 접두를 붙인 꼴을 넣는다.
-    pub(super) fn rename_posix(src: &Path, target: &Path) -> Result<(), RenameFailure> {
+    pub(super) fn rename_posix(src: &Path, target: &Path, mode: RenameMode) -> Result<(), RenameFailure> {
+        let (open_flags, rename_flags) = match mode {
+            RenameMode::Replace => (0, FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS),
+            RenameMode::NoReplace => (FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_FLAG_POSIX_SEMANTICS),
+        };
         let source = std::fs::OpenOptions::new()
             .access_mode(DELETE | SYNCHRONIZE)
             .share_mode(FILE_SHARE_ALL)
+            .custom_flags(open_flags)
             .open(src)
             .map_err(RenameFailure::Open)?;
         let wide = super::to_verbatim(&target.as_os_str().encode_wide().collect::<Vec<u16>>());
@@ -605,7 +637,7 @@ mod win {
         // SAFETY: buf 는 size 바이트 이상이고 8바이트 정렬이라 FileRenameInfo 머리를 담는다. 이름은
         // name_offset 부터 wide.len() 개만 쓰고 그 뒤 한 칸(끝 NUL)도 buf 안이다. source 핸들은 호출 동안 산다.
         let ok = unsafe {
-            (*info).flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+            (*info).flags = rename_flags;
             (*info).root_directory = std::ptr::null_mut();
             (*info).file_name_length = (wide.len() * 2) as u32;
             let name = (buf.as_mut_ptr() as *mut u8).add(name_offset) as *mut u16;
@@ -698,6 +730,32 @@ mod tests {
         match error {
             PmError::Engine(engine) => engine,
             PmError::Reject(message) => panic!("엔진 오류가 아니라 거절이다: {message}"),
+        }
+    }
+
+    /// Windows 시스템 글의 끝 정리는 CPython 규칙(끝의 U+0020 이하 글자와 마침표를 뗌)이다. 언어에 기대지 않게 꼴만 본다.
+    #[test]
+    fn win32_message_drops_trailing_dots_and_blanks_like_python() {
+        assert_eq!(win32_message("Access is denied.\r\n"), "Access is denied");
+        assert_eq!(win32_message("파일이 이미 있으므로 만들 수 없습니다."), "파일이 이미 있으므로 만들 수 없습니다");
+        assert_eq!(win32_message("끝. . \t\u{1}"), "끝");
+        assert_eq!(win32_message("가운데. 마침표는 둔다"), "가운데. 마침표는 둔다");
+        assert_eq!(win32_message("...\n"), "");
+        assert_eq!(win32_message("끝 공백 아님\u{a0}"), "끝 공백 아님\u{a0}", "U+00A0 은 U+0020 보다 커서 둔다");
+    }
+
+    /// Windows 의 실제 시스템 글(번호 2, 3, 5, 183) — `[WinError N] ` 뒤 글은 std 글에서 끝 정리만 한 것이고 마침표·공백으로 끝나지 않는다.
+    #[cfg(windows)]
+    #[test]
+    fn windows_error_text_ends_like_python() {
+        for code in [2, 3, 5, 183] {
+            let error = std::io::Error::from_raw_os_error(code);
+            let text = os_error_text(&error);
+            let std_text = error.to_string();
+            let description = std_text.split(" (os error").next().unwrap();
+            assert_eq!(text, format!("[WinError {code}] {}", win32_message(description)));
+            let last = text.chars().last().unwrap();
+            assert!(last != '.' && last > ' ', "{code}: {text:?}");
         }
     }
 
