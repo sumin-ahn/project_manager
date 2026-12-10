@@ -153,10 +153,6 @@ mod tests {
         format!("budget: {{{}}}", body.join(", "))
     }
 
-    fn round(ordinal: u64, role: &str) -> Round {
-        Round { ordinal, role: role.to_string(), file_name: format!("{ordinal:02}-{role}.md"), text: String::new(), pending: false }
-    }
-
     /// Python `test_round_budget.py::test_budget_values_expand_into_the_role_sequence` 앞 절.
     #[test]
     fn budget_default_expands_to_fixed_cycle() {
@@ -200,19 +196,6 @@ mod tests {
     fn budget_beyond_i64_stops_at_yaml_read() {
         let error = safe_load(&with_budget(&[("fix", "1000000000000000000000000000000")])).unwrap_err();
         assert_eq!(error.kind, "ConstructorError");
-    }
-
-    #[test]
-    fn refusal_follows_order_and_ends_after_fix() {
-        let sequence = ["architect", "developer", "code-reviewer", "developer"];
-        assert_eq!(cluster_budget_refusal("C-x", "T-1", "architect", &[], &sequence), None);
-        let order = cluster_budget_refusal("C-x", "T-1", "developer", &[], &sequence).unwrap();
-        assert!(order.starts_with("묶음 라운드 순서 밖 역할 — C-x · T-1 다음 라운드는 architect 인데 developer 을 요청했습니다\n  고정 수열: (없음)"));
-        let full = [round(1, "architect"), round(2, "developer"), round(3, "code-reviewer"), round(4, "developer")];
-        let over = cluster_budget_refusal("C-x", "T-1", "developer", &full, &sequence).unwrap();
-        assert!(over.contains("라운드 4건(예산 4건)\n  고정 수열: architect → developer → code-reviewer → developer"), "{over}");
-        // 수열 밖 역할은 자리를 먹지 않는다.
-        assert_eq!(cluster_budget_refusal("C-x", "T-1", "developer", &[round(1, "architect"), round(2, "additional-reviewer")], &sequence), None);
     }
 
     /// Python `test_round_budget.py::test_developer_regression_record_rejects_wrong_command_and_red_result`.

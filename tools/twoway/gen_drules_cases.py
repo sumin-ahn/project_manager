@@ -253,11 +253,13 @@ py_only("run", "select_attached_raw_record", _attach,
         J([{"id": "s1", "ticket": "T-5", "finished_at": "x", "started_at": 5}, {"id": "s2", "ticket": "T-5", "finished_at": "y", "started_at": "2026"}]), "T-5")
 for sel in ["T-1", "T-2", "T-9", "r1", "r2", "r9", "T-3", "r5", "T-4"]:
     case("run", "select_attached_raw_record", _attach, J(RAWROWS), sel)
+case("run", "select_attached_raw_record", _attach, J([{"id": "r10", "finished_at": None}, {"id": "r10", "finished_at": "t"}]), "r10")
 for content in ["h\n## stdout\nout\n\n## stderr\nerr", "h\n## stdout\na\n\n## stderr\nb\n\n## stderr\nc", "no markers", "h\n## stdout\nonly"]:
     case("run", "_delegate_raw_stdout", lambda c: delegate_run_rules._delegate_raw_stdout(c, Path("raw.txt")), content)
 for content in ["# additional_reviewer raw 출력 (감사)\n# reviewer: claude\n\n판정: 통과\n\n[stderr]\nprogress\n",
                 "plain answer\n[stderr]\nx", "plain answer only", "# additional_reviewer raw 출력 (감사)\n#a\n#b\nbody",
-                "# additional_reviewer raw 출력 (감사)\n# x\n  \nbody\n[stderr]\nz\n[stderr]\nw"]:
+                "# additional_reviewer raw 출력 (감사)\n# x\n  \nbody\n[stderr]\nz\n[stderr]\nw",
+                "# additional_reviewer raw 출력 (감사)\n# reviewer: claude\n"]:
     case("run", "_additional_reviewer_raw_answer", delegate_run_rules._additional_reviewer_raw_answer, content)
 def cand(**kw):
     base = {"surface": "delegate", "id": "c", "ticket": "T-7", "role": "code-reviewer", "harness": "claude", "rc": 0,
@@ -286,6 +288,8 @@ for legacy in [cand(id="L1", reply_extracted=..., started_at="2026-08-30"), cand
                cand(id="L3", rc=False, started_at="2026-08-30"), cand(id="L4", started_at=None), cand(id="L5", started_at=5)]:
     py_only("run", "resume_selection_matrix", lambda rows_: _resume_matrix(rows_.value, ["T-7"], [("code-reviewer", "claude")]), J(RESUME + [legacy]))
 case("run", "resume_selection_matrix", lambda rows_, sels, pairs: _resume_matrix(rows_.value, sels, pairs), J(RESUME), SELECTORS, ROLE_HARNESS)
+case("run", "resume_selection_matrix", lambda rows_, sels, pairs: _resume_matrix(rows_.value, sels, pairs),
+     J([cand(id="s", resume_matched=False, reply_extracted=False)]), ["T-7"], [("code-reviewer", "claude")])
 for items, base, task in [(["항목 1", "  ", "항목 2"], "rev-1", "본문"), ((), None, "본문"), (["x"], "", "t\n"), (["a"], "r", "")]:
     case("run", "build_resume_change_payload", lambda **kw: delegate_run_rules.build_resume_change_payload(**kw), must_fix_items=items, base_rev=base, task_text=task)
 
@@ -316,7 +320,8 @@ for t in ["T-1", "T-*", "T-1/2", "T-[1]", "T\\1", "T?"]:
 for v in ["2026-12-10T10:10:10+00:00", "2026-12-10T10:10:10Z", "2026-12-10T10:10:10.5Z", "2026-02-30T10:10:10Z", "2026-12-10T24:00:00Z",
           "2026-12-10T10:10:60Z", "0000-01-01T00:00:00Z", "２０２６-12-10T10:10:10Z", "2026-12-10T10:10:10+00:00\n", "2026-12-10 10:10:10+00:00",
           "2026-12-10T10:10:10+09:00", "2024-02-29T00:00:00Z", "2023-02-29T00:00:00Z", "2026-12-10T10:10:10.1234567Z",
-          "2026-12-10T10:10:10.000001+00:00", "2026-12-10T10:10:10.123456Z", "9999-12-31T23:59:59.999999Z", "2026-13-01T00:00:00Z", "2026-04-31T00:00:00Z", "1900-02-29T00:00:00Z", "2000-02-29T00:00:00Z"]:
+          "2026-12-10T10:10:10.000001+00:00", "2026-12-10T10:10:10.123456Z", "9999-12-31T23:59:59.999999Z", "2026-13-01T00:00:00Z", "2026-04-31T00:00:00Z", "1900-02-29T00:00:00Z", "2000-02-29T00:00:00Z",
+          "Z", "2026Z", "+00:00"]:
     case("finish", "_parse_utc_iso", finish_rules._parse_utc_iso, v)
 def _touches(doc):
     return finish_rules._clean_touches((yaml.safe_load(doc.text) or {}).get("touches"))
@@ -336,7 +341,8 @@ for t in ["---\nid: x\n---\nbody", "\ufeff---\nid: x\n---\n", "no fm", "---\nid:
     case("finish", "_frontmatter_head", finish_rules._frontmatter_head, t)
 for t, k in [("completed_at: '2026'\n", "completed_at"), ("completed_at:  \"x\" # c\n", "completed_at"), ("completed_at: a # b\n", "completed_at"),
              ("completed_at:\n", "completed_at"), ("completed_at: ''\n", "completed_at"), ("x: 1\ncompleted_at : v  \r\n", "completed_at"),
-             ("completed_at\n: v\n", "completed_at"), ("pre_completed_at: v\n", "completed_at"), ("completed_at: 'a\n", "completed_at"), ("a.b: v", "a.b"), ("axb: v", "a.b")]:
+             ("completed_at\n: v\n", "completed_at"), ("pre_completed_at: v\n", "completed_at"), ("completed_at: 'a\n", "completed_at"), ("a.b: v", "a.b"), ("axb: v", "a.b"),
+             ("completed_at: '\n", "completed_at"), ("completed_at: \"\n", "completed_at")]:
     case("finish", "_fallback_frontmatter_scalar", finish_rules._fallback_frontmatter_scalar, t, k)
 for p in ["work/a_1", "work/a_1/x", "./work/a_1/x", ".\\work\\a_1", "work/a_x/y", "work/_1", "work/a_1\n", "work/a_1\nx", "work/a/b_1", "work/a_١", "xwork/a_1",
           "work/a_1_2", "work/a_1x", "work/a_1/\n", "././work/a_1", "work/a_1\n\n"]:

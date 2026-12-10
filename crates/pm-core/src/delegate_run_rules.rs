@@ -578,20 +578,4 @@ mod tests {
         assert_eq!(select_attached_raw_record(&rows, "T-2").unwrap_err().to_string(), "--attach-raw 'T-2'의 완료 레코드가 없음 (티켓 기록 미존재)");
         assert_eq!(delegate_raw_stdout("h\n## stdout\nonly", "raw.txt").unwrap_err().to_string(), "첨부 raw의 stderr 경계가 없음: raw.txt");
     }
-
-    #[test]
-    fn contract_paths_follow_lookaround_spec() {
-        assert_eq!(contract_target_path("tests/a.py에서"), Some("tests/a.py"));
-        assert_eq!(contract_target_path("C:x"), Some("C:x"));
-        assert_eq!(contract_target_path("a::b"), Some("a"));
-        assert_eq!(contract_target_path("x/y："), None);
-        assert_eq!(contract_target_path("a/b가나"), None);
-        assert_eq!(contract_target_path("a/b에x"), None);
-        assert_eq!(contract_repo_paths("/abs/x.py 와 rel/y.py"), ["rel/y.py"]);
-        assert!(contract_repo_paths("a//b").is_empty() && contract_repo_paths("a/b/").is_empty());
-        assert_eq!(contract_repo_paths("C:\\x\\y.py"), ["C"]);
-        assert_eq!(contract_repo_paths("한글/경로.md"), [".md"]);
-        assert_eq!(contract_repo_paths("x/y.py:: z"), ["x/y.py", "z"]);
-        assert!(is_architect_test_id("AT-001") && !is_architect_test_id("AT-01") && !is_architect_test_id("AT-٠٠١"));
-    }
 }

@@ -492,14 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn worktree_prefix_accepts_one_trailing_newline_like_python_dollar() {
-        assert!(has_worktree_touch_prefix("work/a_1\n"));
-        assert!(!has_worktree_touch_prefix("work/a_1\n\n"));
-        assert!(!has_worktree_touch_prefix("work/a_1\nx"));
-        assert!(has_worktree_touch_prefix(".\\work\\a_1"));
-    }
-
-    #[test]
     fn cut_points_follow_character_boundaries() {
         assert_eq!(dirty_entry_path("한글 경로"), "경로");
         assert_eq!(dirty_entry_path("M"), "");
