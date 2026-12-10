@@ -340,6 +340,15 @@ pub fn resolve_workspace_rows(
     Ok(Ok(Workspace { slot, repo: Some(row_repo.to_string()), session, readonly }))
 }
 
+/// `no_work_folder_fix()` — 작업 폴더가 없는 홈에 붙이는 해결 방법 한 줄(모든 소비자가 같은 글을 쓴다).
+pub fn no_work_folder_fix() -> &'static str {
+    "작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라."
+}
+
+/// `NO_WORK_FOLDER_FIX` — 대여 기록에 행이 없을 때의 안내(앞말 + [`no_work_folder_fix`]).
+pub const NO_WORK_FOLDER_FIX: &str =
+    "이 홈의 슬롯 대여 기록에 행이 하나도 없으면 작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.";
+
 #[cfg(test)]
 mod tests {
     //! Python `tests/test_identity_args.py` 의 옮김 15개(설계 라운드 시험 대응표).
@@ -507,5 +516,11 @@ mod tests {
         assert_eq!(numbers(None, Some(&JValue::Bool(true))), Vec::<u64>::new());
         assert_eq!(RecordStatus::Ok.as_str(), "ok");
         assert_eq!(RecordStatus::Missing.as_str(), "ledger-missing");
+    }
+
+    #[test]
+    fn no_work_folder_fix_text() {
+        assert_eq!(no_work_folder_fix(), "작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.");
+        assert_eq!(NO_WORK_FOLDER_FIX, format!("이 홈의 슬롯 대여 기록에 행이 하나도 없으면 {}", no_work_folder_fix()));
     }
 }

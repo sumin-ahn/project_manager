@@ -14,9 +14,9 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 const DEVELOPER_REGRESSION_RULE: &str = "이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 그대로 두고 결과는 rc=0 을 포함한다.";
-const DEVELOPER_REGRESSION_HEADING: &str = "## 회귀";
-const DEVELOPER_REGRESSION_COMMAND_PREFIX: &str = "- 커맨드: `";
-const DEVELOPER_REGRESSION_RESULT_PREFIX: &str = "- 결과: ";
+pub(crate) const DEVELOPER_REGRESSION_HEADING: &str = "## 회귀";
+pub(crate) const DEVELOPER_REGRESSION_COMMAND_PREFIX: &str = "- 커맨드: `";
+pub(crate) const DEVELOPER_REGRESSION_RESULT_PREFIX: &str = "- 결과: ";
 
 /// 라운드 본문의 블록 JSON 이 겹침 깊이 상한을 넘었다 — Rust 판만 읽지 못하는 입력이라 "빈 양식 아님" 으로 접지
 /// 않고 부르는 쪽이 엔진 오류로 올린다(파이썬은 약 9,997 까지 읽고 그 위는 `RecursionError` 로 끝난다).

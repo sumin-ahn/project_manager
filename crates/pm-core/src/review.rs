@@ -264,7 +264,7 @@ fn nonempty_string(value: Option<&JValue>, field: &str) -> Result<String, Review
     }
 }
 
-fn contract_placeholder_re() -> &'static Regex {
+pub(crate) fn contract_placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         let words: Vec<String> = CONTRACT_PLACEHOLDER_WORDS.iter().map(|w| regex::escape(w)).collect();
