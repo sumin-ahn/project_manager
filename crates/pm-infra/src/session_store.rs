@@ -2,7 +2,7 @@
 //! 대여 행 읽기는 `lease_store::lease_dict_rows`, task 폴더 읽기는 `session_identity` 가 한다.
 
 use crate::fnmatch::glob_names;
-use crate::fs::{exclusive_file_lock, is_dir, read_text, DEFAULT_LOCK_MODE};
+use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, FsError, DEFAULT_LOCK_MODE};
 use crate::paths::{dashboard_lock_file, tickets_dir};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
@@ -61,7 +61,12 @@ pub fn claimed_tickets_for_session(home: &Home, session: &str) -> Result<Vec<Str
     }
     let mut found = Vec::new();
     for name in glob_names(&claimed, TICKET_GLOB)? {
-        let text = read_text(&claimed.join(&name))?;
+        // 나열 뒤 사라진 파일(다른 세션이 옮김, 끊어진 링크)은 더는 claim 이 아니라 건너뛴다. 그 밖의 읽기 실패는 엔진 오류다.
+        let text = match read_text(&claimed.join(&name)) {
+            Ok(text) => text,
+            Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
+            Err(error) => return Err(error.into()),
+        };
         let head: String = text.chars().take(TICKET_HEAD_CHARS).collect();
         let Some(claimed_by) = ticket_claimed_by_re().captures(&head) else { continue };
         let owner = strip_yaml_scalar(&claimed_by[1]);
@@ -104,6 +109,8 @@ mod tests {
 
     #[test]
     fn handoff_dashboard_lock_keeps_its_path_and_permission_convention() {
+        #[cfg(unix)]
+        crate::log_store::tests::rerun_under_umask_0002("session_store::tests::handoff_dashboard_lock_keeps_its_path_and_permission_convention");
         let (d, home) = home();
         let lock = d.path().join(".project_manager").join(".local").join("dashboard.lock");
         assert!(!lock.exists());
@@ -112,10 +119,8 @@ mod tests {
         assert_eq!(dashboard_lock_file(&home), lock);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let probe = d.path().join("probe");
-            std::fs::OpenOptions::new().write(true).create(true).mode(0o777).open(&probe).unwrap();
-            let umask = 0o777 & !(std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777);
+            use std::os::unix::fs::PermissionsExt;
+            let umask = crate::log_store::tests::current_umask();
             assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o644 & !umask);
         }
     }
@@ -202,6 +207,17 @@ mod tests {
         std::fs::remove_dir(dir.join("T-0301.md")).unwrap();
         std::fs::write(dir.join("T-0302.md"), b"---\nid: T-0302\n\xff\n").unwrap();
         assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "UnicodeDecodeError");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claimed_ticket_vanished_after_listing_is_skipped() {
+        // 나열 뒤 사라진 티켓(끊어진 링크로 재현)은 건너뛴다(Python 과 같다). 권한·폴더·UTF-8 실패는 그대로 엔진 오류(D3).
+        let (d, home) = home();
+        let dir = claimed(&home);
+        ticket(&dir.join("T-0001.md"), "T-0001", "claimed", "a/s1");
+        std::os::unix::fs::symlink(d.path().join("moved").join("T-0002.md"), dir.join("T-0002.md")).unwrap();
+        assert_eq!(claimed_tickets_for_session(&home, "s1").unwrap(), ["T-0001"]);
     }
 
     #[cfg(windows)]

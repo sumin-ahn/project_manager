@@ -91,27 +91,8 @@ mod tests {
         freshness_decision(&Scope { fetched, detached, dirty, ahead, behind, note: None })
     }
 
-    // Python `test_pm_bootstrap_parsers.py` 의 freshness_decision 시험 10개.
-    #[test]
-    fn freshness_decision_latest_no_pull() {
-        assert_eq!(decision(true, false, Some(false), Some(0), Some(0)), ("최신", false));
-    }
-
-    #[test]
-    fn freshness_decision_behind_clean_ff_pulls() {
-        assert_eq!(decision(true, false, Some(false), Some(0), Some(3)), ("동기", true));
-    }
-
-    #[test]
-    fn freshness_decision_fetch_failed_no_pull() {
-        assert_eq!(decision(false, false, Some(false), Some(0), Some(3)), ("수동 동기 필요", false));
-    }
-
-    #[test]
-    fn freshness_decision_status_unknown_no_pull() {
-        assert_eq!(decision(true, false, None, Some(0), Some(3)), ("수동 동기 필요", false));
-    }
-
+    // Python `test_pm_bootstrap_parsers.py` 의 freshness_decision 시험 10개 가운데 입력이 비교 자료 `freshness` 묶음(격자 ahead·behind
+    // ∈ {없음, 0, 2}·{없음, 0, 3})에 없는 넷. 나머지 여섯은 같은 입력·같은 값이 자료에 있어 지웠다(T2).
     #[test]
     fn freshness_decision_ahead_unknown_no_pull() {
         assert_eq!(decision(true, false, Some(false), None, Some(2)), ("수동 동기 필요", false));
@@ -130,16 +111,6 @@ mod tests {
     #[test]
     fn freshness_decision_detached_no_pull() {
         assert_eq!(decision(true, true, Some(false), Some(0), Some(5)), ("detached", false));
-    }
-
-    #[test]
-    fn freshness_decision_no_upstream_no_pull() {
-        assert_eq!(decision(true, false, Some(false), None, None), ("upstream 없음", false));
-    }
-
-    #[test]
-    fn freshness_decision_ahead_only_no_pull() {
-        assert_eq!(decision(true, false, Some(false), Some(2), Some(0)), ("ahead-only", false));
     }
 
     #[test]

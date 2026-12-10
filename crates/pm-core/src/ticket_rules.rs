@@ -216,9 +216,13 @@ fn py_dollar_match<'t>(re: &Regex, text: &'t str) -> Option<regex::Captures<'t>>
     re.captures(text).or_else(|| text.strip_suffix('\n').and_then(|t| re.captures(t)))
 }
 
+/// 발행 규칙 티켓 ID 조각(`T-<접두>-<번호>` 또는 `T-<번호>`, Python `_TICKET_ID_BODY`). board 발행 검사·핸드오프 완료 머리 수집·
+/// 부트스트랩 open 목록이 이 하나로 정규식을 짓는다.
+pub const TICKET_ID_PATTERN: &str = r"T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+)";
+
 fn full_ticket_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\AT-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+)\z").unwrap())
+    RE.get_or_init(|| Regex::new(&format!(r"\A{TICKET_ID_PATTERN}\z")).unwrap())
 }
 
 /// `_is_valid_ticket_id` — 발행 규칙 ID 문법에 완전 일치(`\A…\Z`, 끝 개행 불허).

@@ -79,7 +79,7 @@ pub fn replace_atomic(path: &Path, text: &str) -> Result<(), FsError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Python `test_pm_log.py` 의 보관 순번 시험 3개와 교체의 바이트·권한·남은 임시·실패(저장 측정 `measure_store.json` 값).
     use super::*;
     use crate::tempdir::TempDir;
@@ -165,10 +165,38 @@ mod tests {
         assert!(!d.path().join("none").exists());
     }
 
+    /// 자식 프로세스 표시 환경 변수(있으면 이 프로세스가 umask 0002 자식이다).
+    #[cfg(unix)]
+    const UMASK_CHILD_VAR: &str = "PM_TEST_UMASK_0002_CHILD";
+    /// 자식의 umask. 흔한 0022 에서는 권한을 주지 않고 만든 파일(0o666 - 0022)도 0o644 라 권한 지정이 빠져도 드러나지 않는다.
+    #[cfg(unix)]
+    const CHILD_UMASK: &str = "0002";
+
+    /// 이 시험 실행 파일의 시험 `test` 하나를 umask 0002 자식 프로세스로 다시 돌린다. 이 프로세스의 umask 는 바꾸지 않는다(다른
+    /// 시험 스레드가 같은 umask 를 쓴다). 이미 자식이면 아무것도 하지 않는다. 자식이 그 시험 하나를 통과해야 한다.
+    #[cfg(unix)]
+    pub(crate) fn rerun_under_umask_0002(test: &str) {
+        if std::env::var_os(UMASK_CHILD_VAR).is_some() {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("umask {CHILD_UMASK} && exec \"$0\" --exact \"$1\" --test-threads=1"))
+            .arg(&exe)
+            .arg(test)
+            .env(UMASK_CHILD_VAR, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("test result: ok. 1 passed"), "umask {CHILD_UMASK} 자식: {stdout}{}", String::from_utf8_lossy(&output.stderr));
+    }
+
     #[cfg(unix)]
     #[test]
     fn replace_atomic_permission_is_0644_minus_umask() {
         use std::os::unix::fs::PermissionsExt;
+        rerun_under_umask_0002("log_store::tests::replace_atomic_permission_is_0644_minus_umask");
         let d = TempDir::new();
         let target = d.path().join("current.md");
         let expected = REPLACE_MODE & !current_umask();
@@ -194,7 +222,22 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn current_umask() -> u32 {
+    #[test]
+    fn replace_atomic_failure_after_temp_removes_temp() {
+        // 임시 파일을 쓴 뒤 교체가 실패하는 갈래(대상 자리가 폴더): 오류, 남은 임시 0, 대상 폴더와 그 안은 그대로.
+        let d = TempDir::new();
+        let target = d.path().join("current.md");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), "k").unwrap();
+        let error = EngineError::from(replace_atomic(&target, "new").unwrap_err());
+        assert_eq!(error.kind, "IsADirectoryError", "{}", error.detail);
+        assert_eq!(names(d.path()), ["current.md"]);
+        assert_eq!(names(&target), ["keep"]);
+        assert_eq!(std::fs::read_to_string(target.join("keep")).unwrap(), "k");
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn current_umask() -> u32 {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let d = TempDir::new();
         let probe = d.path().join("probe");

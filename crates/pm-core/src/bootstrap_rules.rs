@@ -4,7 +4,7 @@
 
 use crate::exit::EngineError;
 use crate::handoff_text::TASK_TAG_PREFIX;
-use crate::ticket_rules::{py_decimal_u64, STATUS_DIRS};
+use crate::ticket_rules::{py_decimal_u64, STATUS_DIRS, TICKET_ID_PATTERN};
 use crate::worktree_records::{GitCompareResult, Lease};
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use pm_pycompat::pyjson::py_str_value;
@@ -37,7 +37,7 @@ fn board_line_re() -> &'static Regex {
 
 fn open_ticket_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    regex(&RE, r"^\s+\[open\s*\]\s+(T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+))\b")
+    regex(&RE, &format!(r"^\s+\[open\s*\]\s+({TICKET_ID_PATTERN})\b"))
 }
 
 fn lint_header_re() -> &'static Regex {

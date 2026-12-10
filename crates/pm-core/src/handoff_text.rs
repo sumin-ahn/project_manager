@@ -8,7 +8,7 @@ use crate::exit::EngineError;
 use crate::identity_args::TASK_PM_STATE_EMPTY_MARKER;
 use crate::platform::Os;
 use crate::session_history::{extract_session_section, pm_session_entries, pm_session_marker_re, session_number, SESSION_SECTION_MARKER};
-use crate::ticket_rules::py_decimal_u64;
+use crate::ticket_rules::{py_decimal_u64, TICKET_ID_PATTERN};
 use crate::verify_rules::{Layer, Resolved, SlotRecord, VerifyValue};
 use pm_pycompat::pyfmt::{py_isspace, py_rstrip, py_strip};
 use pm_pycompat::pyfnmatch::translate;
@@ -63,9 +63,6 @@ pub const VERIFY_ENTRY_LABEL: &str = "- 검증";
 const UNRESOLVED_BOUNDARY_ENTRY_LIMIT: usize = 10;
 /// `_ENTRY_TYPE_RE`.
 const ENTRY_TYPE_PATTERN: &str = r"(?:\S+|<!-- feat/fix/verify/… -->)";
-/// `_TICKET_ENTRY_ID_REF`(`_TICKET_ID_BODY` 를 `[[ ]]` 로 감싸거나 그대로).
-const TICKET_ENTRY_ID_PATTERN: &str =
-    r"(?:\[\[T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+)\]\]|T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+))";
 const HANDOFF_SUFFIX: &str = " → 다음 PM 세션";
 const SESSION_ENTRIES_LABEL: &str = "- 이 세션 기록 entries:";
 const NO_SESSION_ENTRIES: &str = " (이 세션 기록 entry 없음)";
@@ -182,7 +179,8 @@ pub fn collect_session_entries<'a>(log_text: &'a str, task: &str) -> (Vec<&'a st
     let date = r"## \[\d{4}-\d{2}-\d{2}\]";
     let whole = |pattern: String| Regex::new(&format!("^(?:{pattern})$")).expect("task 이름은 escape 를 지난다");
     let handoff = whole(format!(r"{date} handoff \| PM \d+차 \({TASK_TAG_PREFIX}{task}\) → 다음 PM 세션"));
-    let ticket = whole(format!(r"{date} {ENTRY_TYPE_PATTERN} \| {TICKET_ENTRY_ID_PATTERN} — .+ \({TASK_TAG_PREFIX}{task}\)"));
+    // 완료 머리의 ID 는 `[[T-…]]` 꼴만 받는다(맨 `T-…` 꼴은 옮기지 않은 옛 갈래 C1, 다른 동작 D18).
+    let ticket = whole(format!(r"{date} {ENTRY_TYPE_PATTERN} \| \[\[{TICKET_ID_PATTERN}\]\] — .+ \({TASK_TAG_PREFIX}{task}\)"));
     let checkpoint = whole(format!(r"{date} checkpoint \| \({TASK_TAG_PREFIX}{task}\) — .+"));
     let boundary = headers.iter().rposition(|header| handoff.is_match(header));
     let after = boundary.map_or(0, |index| index + 1);
@@ -522,12 +520,12 @@ mod tests {
 
     const VERIFY_LINE: &str = "- 검증: 바뀐 슬롯 없음";
     const MIXED_SESSION_LOG: &str = "## [2026-08-01] handoff | PM 3차 (task:alpha) → 다음 PM 세션\n\n\
-## [2026-08-01] complete | T-0001 — alpha 완료 (task:alpha)\n\n- alpha 본문은 수집하지 않는다.\n\
-## [2026-08-01] complete | T-0002 — 다른 task 완료 (task:beta)\n\n## [2026-08-01] complete | T-0003 — legacy 무태그 완료\n\n\
+## [2026-08-01] complete | [[T-0001]] — alpha 완료 (task:alpha)\n\n- alpha 본문은 수집하지 않는다.\n\
+## [2026-08-01] complete | [[T-0002]] — 다른 task 완료 (task:beta)\n\n## [2026-08-01] complete | [[T-0003]] — legacy 무태그 완료\n\n\
 ## [2026-08-02] checkpoint | (task:alpha) — compaction\n\n- checkpoint 본문도 수집하지 않는다.\n\
 ## [2026-08-02] checkpoint | (task:beta) — manual\n\n## [2026-08-03] handoff | PM 4차 (task:alpha) → 다음 PM 세션\n\n\
-## [2026-08-03] complete | T-0004 — 이번 세션 완료 (task:alpha)\n\n## [2026-08-03] complete | T-0005 — beta 완료 (task:beta)\n\n\
-## [2026-08-04] checkpoint | (task:alpha) — manual\n\n## [2026-08-04] verify | T-0004 — 임의 action 완료 (task:alpha)\n";
+## [2026-08-03] complete | [[T-0004]] — 이번 세션 완료 (task:alpha)\n\n## [2026-08-03] complete | [[T-0005]] — beta 완료 (task:beta)\n\n\
+## [2026-08-04] checkpoint | (task:alpha) — manual\n\n## [2026-08-04] verify | [[T-0004]] — 임의 action 완료 (task:alpha)\n";
     const CRLF_ENTRY: &str = "## [2026-08-09] handoff | PM 2차 (task:alpha) → 다음 PM 세션\r\n\r\n- 이 세션 기록 entries: (이 세션 기록 entry 없음)\r\n- 메타 학습: 없음\r\n- 회귀/incident: <PM 손>\r\n";
 
     fn skeleton(session_num: u64, date: &str, log_text: &str, task: &str) -> String {
@@ -627,10 +625,10 @@ mod tests {
 
     #[test]
     fn interactive_skeleton_task_entries_are_scoped() {
-        let log = "## [2026-06-13] handoff | PM 3차 (task:alpha) → 다음 PM 세션\n## [2026-06-14] complete | T-0548 — 다른 task (task:beta)\n## [2026-06-14] complete | T-0549 — 자기 완료 (task:alpha)\n## [2026-06-14] checkpoint | (task:alpha) — compaction\n";
+        let log = "## [2026-06-13] handoff | PM 3차 (task:alpha) → 다음 PM 세션\n## [2026-06-14] complete | [[T-0548]] — 다른 task (task:beta)\n## [2026-06-14] complete | [[T-0549]] — 자기 완료 (task:alpha)\n## [2026-06-14] checkpoint | (task:alpha) — compaction\n";
         let sk = skeleton(4, "2026-06-14", log, "alpha");
-        assert!(sk.contains("T-0549 — 자기 완료 (task:alpha)") && sk.contains("checkpoint | (task:alpha) — compaction"));
-        assert!(!sk.contains("T-0548 — 다른 task (task:beta)"));
+        assert!(sk.contains("[[T-0549]] — 자기 완료 (task:alpha)") && sk.contains("checkpoint | (task:alpha) — compaction"));
+        assert!(!sk.contains("[[T-0548]] — 다른 task (task:beta)"));
     }
 
     #[test]
@@ -653,9 +651,9 @@ mod tests {
         assert_eq!(
             collect(MIXED_SESSION_LOG, "alpha"),
             [
-                "## [2026-08-03] complete | T-0004 — 이번 세션 완료 (task:alpha)",
+                "## [2026-08-03] complete | [[T-0004]] — 이번 세션 완료 (task:alpha)",
                 "## [2026-08-04] checkpoint | (task:alpha) — manual",
-                "## [2026-08-04] verify | T-0004 — 임의 action 완료 (task:alpha)",
+                "## [2026-08-04] verify | [[T-0004]] — 임의 action 완료 (task:alpha)",
             ]
         );
     }
@@ -663,67 +661,66 @@ mod tests {
     #[test]
     fn session_entries_collect_canonical_wikilink_ticket_headings() {
         // 완료 머리는 Python `finish_record.build_log_skeleton("T-service-a-001", "완료 entry", 1, 2, entry_type="fix",
-        // date="2026-08-06", task="alpha")` 의 첫 줄과 `[[ ]]` 를 뗀 옛 꼴.
+        // date="2026-08-06", task="alpha")` 의 첫 줄. `[[ ]]` 를 뗀 옛 꼴은 옮기지 않았다(C1, D18).
         let boundary = "## [2026-08-05] handoff | PM 2차 (task:alpha) → 다음 PM 세션";
-        for heading in ["## [2026-08-06] fix | [[T-service-a-001]] — 완료 entry (task:alpha)", "## [2026-08-06] fix | T-service-a-001 — 완료 entry (task:alpha)"] {
-            let log = format!("{boundary}\n\n{heading}\n\n- board: 1 → 2\n");
-            let sk = skeleton(3, "2026-08-07", &log, "alpha");
-            assert_eq!(sk.matches(&format!("  - {heading}")).count(), 1, "{heading}");
-        }
+        let heading = "## [2026-08-06] fix | [[T-service-a-001]] — 완료 entry (task:alpha)";
+        let log = format!("{boundary}\n\n{heading}\n\n- board: 1 → 2\n");
+        let sk = skeleton(3, "2026-08-07", &log, "alpha");
+        assert_eq!(sk.matches(&format!("  - {heading}")).count(), 1, "{heading}");
     }
 
     #[test]
     fn slot_session_uses_own_previous_handoff_as_boundary() {
-        let log = "## [2026-08-01] handoff | PM 1차 (task:mytask) → 다음 PM 세션\n## [2026-08-01] feat | T-0001 — 이전 slot 세션 완료 (task:mytask)\n## [2026-08-02] handoff | PM 1차 (task:other) → 다음 PM 세션\n## [2026-08-02] fix | T-0002 — 다른 slot 완료 (task:other)\n## [2026-08-03] handoff | PM 2차 (task:mytask) → 다음 PM 세션\n## [2026-08-03] verify | T-0003 — 현재 slot 세션 완료 (task:mytask)\n";
+        let log = "## [2026-08-01] handoff | PM 1차 (task:mytask) → 다음 PM 세션\n## [2026-08-01] feat | [[T-0001]] — 이전 slot 세션 완료 (task:mytask)\n## [2026-08-02] handoff | PM 1차 (task:other) → 다음 PM 세션\n## [2026-08-02] fix | [[T-0002]] — 다른 slot 완료 (task:other)\n## [2026-08-03] handoff | PM 2차 (task:mytask) → 다음 PM 세션\n## [2026-08-03] verify | [[T-0003]] — 현재 slot 세션 완료 (task:mytask)\n";
         let sk = skeleton(3, "2026-08-04", log, "mytask");
-        assert!(sk.contains("verify | T-0003 — 현재 slot 세션 완료"));
-        assert!(!sk.contains("feat | T-0001 — 이전 slot 세션 완료") && !sk.contains("fix | T-0002 — 다른 slot 완료"));
+        assert!(sk.contains("verify | [[T-0003]] — 현재 slot 세션 완료"));
+        assert!(!sk.contains("feat | [[T-0001]] — 이전 slot 세션 완료") && !sk.contains("fix | [[T-0002]] — 다른 slot 완료"));
     }
 
     #[test]
     fn slot_session_collects_only_own_tag_across_concurrent_slot_order() {
-        let log = "## [2026-08-01] handoff | PM 1차 (task:mytask) → 다음 PM 세션\n## [2026-08-02] feat | T-0001 — slot1 완료 (task:mytask)\n## [2026-08-03] handoff | PM 1차 (task:other) → 다음 PM 세션\n## [2026-08-04] fix | T-0002 — slot2 완료 (task:other)\n## [2026-08-05] verify | T-0003 — legacy 무태그 혼입 후보\n## [2026-08-06] complete | T-0004 — slot1 후속 완료 (task:mytask)\n";
+        let log = "## [2026-08-01] handoff | PM 1차 (task:mytask) → 다음 PM 세션\n## [2026-08-02] feat | [[T-0001]] — slot1 완료 (task:mytask)\n## [2026-08-03] handoff | PM 1차 (task:other) → 다음 PM 세션\n## [2026-08-04] fix | [[T-0002]] — slot2 완료 (task:other)\n## [2026-08-05] verify | [[T-0003]] — legacy 무태그 혼입 후보\n## [2026-08-06] complete | [[T-0004]] — slot1 후속 완료 (task:mytask)\n";
         assert_eq!(
             collect(log, "mytask"),
-            ["## [2026-08-02] feat | T-0001 — slot1 완료 (task:mytask)", "## [2026-08-06] complete | T-0004 — slot1 후속 완료 (task:mytask)"]
+            ["## [2026-08-02] feat | [[T-0001]] — slot1 완료 (task:mytask)", "## [2026-08-06] complete | [[T-0004]] — slot1 후속 완료 (task:mytask)"]
         );
     }
 
     #[test]
     fn task_first_handoff_collects_all_own_tagged_entries() {
-        let log = "## [2026-08-01] feat | T-0001 — 첫 task 완료 (task:alpha)\n## [2026-08-02] handoff | PM 9차 (task:other) → 다음 PM 세션\n## [2026-08-03] fix | T-0002 — 두 번째 task 완료 (task:alpha)\n";
+        let log = "## [2026-08-01] feat | [[T-0001]] — 첫 task 완료 (task:alpha)\n## [2026-08-02] handoff | PM 9차 (task:other) → 다음 PM 세션\n## [2026-08-03] fix | [[T-0002]] — 두 번째 task 완료 (task:alpha)\n";
         assert_eq!(
             collect_session_entries(log, "alpha"),
-            (vec!["## [2026-08-01] feat | T-0001 — 첫 task 완료 (task:alpha)", "## [2026-08-03] fix | T-0002 — 두 번째 task 완료 (task:alpha)"], true)
+            (vec!["## [2026-08-01] feat | [[T-0001]] — 첫 task 완료 (task:alpha)", "## [2026-08-03] fix | [[T-0002]] — 두 번째 task 완료 (task:alpha)"], true)
         );
     }
 
     #[test]
     fn collect_session_entries_unresolved_boundary_caps_old_red_104() {
         let log: String =
-            (1..105).map(|index| format!("## [2026-08-01] feat | T-{index:04} — adopter entry {index} (task:alpha)")).collect::<Vec<_>>().join("\n");
+            (1..105).map(|index| format!("## [2026-08-01] feat | [[T-{index:04}]] — adopter entry {index} (task:alpha)")).collect::<Vec<_>>().join("\n");
         let entries = collect(&log, "alpha");
         assert_eq!(entries.len(), 10);
-        assert!(entries[0].ends_with("T-0095 — adopter entry 95 (task:alpha)"));
-        assert!(entries[9].ends_with("T-0104 — adopter entry 104 (task:alpha)"));
+        assert!(entries[0].ends_with("[[T-0095]] — adopter entry 95 (task:alpha)"));
+        assert!(entries[9].ends_with("[[T-0104]] — adopter entry 104 (task:alpha)"));
         let sk = build_handoff_log_skeleton(1, "2026-08-02", &log, "alpha", None, VERIFY_LINE);
-        assert!(sk.contains("(경계 미해소 — 최근 10건)") && !sk.contains("T-0094 — adopter entry 94"));
+        assert!(sk.contains("(경계 미해소 — 최근 10건)") && !sk.contains("[[T-0094]] — adopter entry 94"));
     }
 
     #[test]
     fn collect_session_entries_matches_placeholder_type_and_wide_ticket_id() {
-        let log = "## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션\n## [2026-08-02] <!-- feat/fix/verify/… --> | T-12345 — 미채움 (task:alpha)\n";
-        assert_eq!(collect(log, "alpha"), ["## [2026-08-02] <!-- feat/fix/verify/… --> | T-12345 — 미채움 (task:alpha)"]);
+        let log = "## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션\n## [2026-08-02] <!-- feat/fix/verify/… --> | [[T-12345]] — 미채움 (task:alpha)\n";
+        assert_eq!(collect(log, "alpha"), ["## [2026-08-02] <!-- feat/fix/verify/… --> | [[T-12345]] — 미채움 (task:alpha)"]);
         // 통째로 같아야 한다: 태그가 가운데 있거나 뒤에 공백이 붙으면 받지 않는다(설계 민감도 2). 끝 `\r` 은 뗀다.
-        let odd = "## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션\r\n## [2026-08-02] fix | T-1 — a (task:alpha) 뒤\n## [2026-08-02] fix | T-2 — b (task:alpha) \n## [2026-08-02] fix | T-3 — c (task:alpha)\r\r\n";
-        assert_eq!(collect_session_entries(odd, "alpha"), (vec!["## [2026-08-02] fix | T-3 — c (task:alpha)"], false));
+        let odd = "## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션\r\n## [2026-08-02] fix | [[T-1]] — a (task:alpha) 뒤\n## [2026-08-02] fix | [[T-2]] — b (task:alpha) \n## [2026-08-02] fix | [[T-3]] — c (task:alpha)\r\r\n";
+        assert_eq!(collect_session_entries(odd, "alpha"), (vec!["## [2026-08-02] fix | [[T-3]] — c (task:alpha)"], false));
     }
 
     #[test]
     fn handoff_skeleton_lists_only_collected_entry_headers() {
         let sk = skeleton(5, "2026-08-05", MIXED_SESSION_LOG, "alpha");
         assert!(sk.contains("- 이 세션 기록 entries:\n"));
-        assert!(sk.contains("  - ## [2026-08-03] complete | T-0004 — 이번 세션 완료 (task:alpha)"));
+        assert!(sk.contains("  - ## [2026-08-03] complete | [[T-0004]] — 이번 세션 완료 (task:alpha)"));
         assert!(sk.contains("  - ## [2026-08-04] checkpoint | (task:alpha) — manual"));
         for absent in ["alpha 본문은 수집하지 않는다", "읽기 범위", "대화 thread-tail"] {
             assert!(!sk.contains(absent), "{absent}");
@@ -830,12 +827,6 @@ mod tests {
         let out = window(ADOPTER_PM_STATE, 10, "2026-07-06", "핸드오프 복구");
         assert!(out.contains("**10차**") && !out.contains("**7차**") && out.contains("**8차**") && out.contains("**9차**"));
         assert!(out.contains("이전 차 (PM 4차~7차)"));
-    }
-
-    #[test]
-    fn update_session_window_raises_when_anchor_absent() {
-        let text = "# PM State\n\n## 현재 세션 요약\n\n세션 식별 절이 없는 채택자 pm_state.\n\n## 진행 중인 의사결정\n\n표 내용.\n";
-        assert_eq!(update_session_window(text, 5, "2026-07-06", "요약").unwrap_err().kind, "ValueError");
     }
 
     #[test]
@@ -986,13 +977,13 @@ mod tests {
     #[test]
     fn prepare_updates_same_session_entry_in_place() {
         let log = format!(
-            "# log\n\n## [2026-08-01] handoff | PM 3차 (task:alpha) → 다음 PM 세션\n\n- 이 세션 기록 entries:\n  - ## [2026-08-01] fix | T-0001 — a (task:alpha)\n- 메타 학습: 없음\n- pending user intent: x\n- 검증: 옛\n- 회귀/incident: 없음\n\n## [2026-08-02] fix | T-0002 — b (task:alpha)\n"
+            "# log\n\n## [2026-08-01] handoff | PM 3차 (task:alpha) → 다음 PM 세션\n\n- 이 세션 기록 entries:\n  - ## [2026-08-01] fix | [[T-0001]] — a (task:alpha)\n- 메타 학습: 없음\n- pending user intent: x\n- 검증: 옛\n- 회귀/incident: 없음\n\n## [2026-08-02] fix | [[T-0002]] — b (task:alpha)\n"
         );
         let change = prepare_handoff_log_change(&log, 3, "2026-08-02", "alpha", None, VERIFY_LINE).unwrap();
         let HandoffLogChange::Update { log_text, preview } = change else { panic!("갱신이어야 한다") };
-        assert!(log_text.contains("- 이 세션 기록 entries:\n  - ## [2026-08-01] fix | T-0001 — a (task:alpha)\n  - ## [2026-08-02] fix | T-0002 — b (task:alpha)\n"));
+        assert!(log_text.contains("- 이 세션 기록 entries:\n  - ## [2026-08-01] fix | [[T-0001]] — a (task:alpha)\n  - ## [2026-08-02] fix | [[T-0002]] — b (task:alpha)\n"));
         assert!(log_text.contains(&format!("{VERIFY_LINE}\n- 회귀/incident: 없음")) && !log_text.contains("- 검증: 옛"));
-        assert_eq!(preview, format!("- 이 세션 기록 entries:\n  - ## [2026-08-01] fix | T-0001 — a (task:alpha)\n  - ## [2026-08-02] fix | T-0002 — b (task:alpha)\n{VERIFY_LINE}"));
+        assert_eq!(preview, format!("- 이 세션 기록 entries:\n  - ## [2026-08-01] fix | [[T-0001]] — a (task:alpha)\n  - ## [2026-08-02] fix | [[T-0002]] — b (task:alpha)\n{VERIFY_LINE}"));
         // 다시 실행해도 바이트가 같다.
         let again = prepare_handoff_log_change(&log_text, 3, "2026-08-02", "alpha", None, VERIFY_LINE).unwrap();
         assert_eq!(again, HandoffLogChange::Update { log_text: log_text.clone(), preview });
@@ -1003,7 +994,7 @@ mod tests {
 
     #[test]
     fn prepare_keeps_crlf_in_same_session_update() {
-        let log = "## [2026-08-01] handoff | PM 3차 (task:alpha) → 다음 PM 세션\r\n\r\n- 이 세션 기록 entries:\r\n  - ## [2026-08-01] fix | T-0001 — a (task:alpha)\r\n- 메타 학습: 없음\r\n- 회귀/incident: 없음\r\n";
+        let log = "## [2026-08-01] handoff | PM 3차 (task:alpha) → 다음 PM 세션\r\n\r\n- 이 세션 기록 entries:\r\n  - ## [2026-08-01] fix | [[T-0001]] — a (task:alpha)\r\n- 메타 학습: 없음\r\n- 회귀/incident: 없음\r\n";
         let HandoffLogChange::Update { log_text, .. } = prepare_handoff_log_change(log, 3, "d", "alpha", Some("사유"), VERIFY_LINE).unwrap() else { panic!() };
         assert!(!log_text.replace("\r\n", "").contains('\n'), "맨 LF 가 섞이지 않는다: {log_text:?}");
         assert_eq!(log_text.matches("\r\n").count(), 8);

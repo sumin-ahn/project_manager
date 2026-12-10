@@ -6,7 +6,7 @@
 한 줄은 `묶음 이름<TAB>입력 hex<TAB>결과 hex` 다. 입력은 인자 목록의 JSON 이고 결과는 반환값의 JSON(튜플은 목록, None 은
 null) 또는 `{"raise": 예외 이름, "text": 글}` 이다. 세션 정체성은 늘 `task:<task>` 로 부른다(솔로·슬롯 세션 갈래는 옮기지 않는다).
 날짜는 모두 인자로 넘기고 시계·파일·환경을 읽지 않으며, 출하 경로 입력은 소문자와 `/` 만 써서(대문자·역슬래시가 있으면 실패)
-어느 OS 에서 만들어도 같은 바이트다. Rust 판이 다르게 가는 입력(D1 역슬래시 포인터, D2 u64 넘침, D12 옛 포인터)은 파이썬으로만
+어느 OS 에서 만들어도 같은 바이트다. Rust 판이 다르게 가는 입력(D1 역슬래시 포인터, D2 u64 넘침, D12 옛 포인터, D18 맨 ID 꼴 완료 머리)은 파이썬으로만
 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍는다. 끝에 묶음별 줄 수, 대상 함수마다 옮기지 않는 줄 범위(설계 4.1절)를 뺀
 지나지 않은 줄, 마지막 줄 "지나지 않은 줄 합계 N" 을 찍는다. 묶음이 0줄이거나 지나지 않은 줄이 있으면 종료 코드 1 이다.
 """
@@ -60,12 +60,28 @@ def plain(value):
     raise TypeError(f"JSON 으로 적을 수 없는 값: {value!r}")
 
 
-def case(group, args, call):
-    """`call()` 의 결과(예외는 이름과 글)를 한 줄로 적는다."""
+def outcome(call):
+    """`call()` 의 결과(예외는 이름과 글)."""
     try:
-        result = plain(call())
+        return plain(call())
     except Exception as exc:  # noqa: BLE001 — Python 이 예외로 끝나는 자리를 그대로 적는다
-        result = {"raise": type(exc).__name__, "text": str(exc)}
+        return {"raise": type(exc).__name__, "text": str(exc)}
+
+
+# 완료 머리 ID 를 `[[T-…]]` 꼴만 받는 Rust 판 규칙(맨 `T-…` 꼴은 옮기지 않음, D18). 이 묶음들은 그 규칙으로 바꿔 돌린 결과가
+# 다르면 다른 동작으로 뺀다.
+BRACKET_ONLY_ENTRY_ID = rf"\[\[{handoff_text._TICKET_ID_BODY}\]\]"
+D18_GROUPS = ("collect", "entries_text", "skeleton", "prepare")
+
+
+def case(group, args, call):
+    """`call()` 의 결과를 한 줄로 적는다. D18 묶음에서 맨 ID 꼴 완료 머리 때문에 결과가 갈리면 적지 않고 다른 동작으로 센다."""
+    result = outcome(call)
+    if group in D18_GROUPS:
+        with unittest.mock.patch.object(handoff_text, "_TICKET_ENTRY_ID_REF", BRACKET_ONLY_ENTRY_ID):
+            if outcome(call) != result:
+                deferred.append((group, "D18", lambda: None))
+                return
     rows.append((group, plain(args), result))
 
 
@@ -128,6 +144,21 @@ LOGS = {
     "wikilink_finish": "## [2026-08-05] handoff | PM 2차 (task:alpha) → 다음 PM 세션\n\n"
                        "## [2026-08-06] fix | [[T-service-a-001]] — 완료 entry (task:alpha)\n\n- board: 1 → 2\n",
 }
+# 맨 ID 꼴 완료 머리(`| T-… —`)를 `[[T-…]]` 꼴로 바꾼 글. 맨 꼴 입력은 D18 로 빠지므로 같은 입력의 대괄호 꼴을 따로 둔다.
+BARE_ENTRY_ID_RE = re.compile(r"(^|[\r\n])(## \[[^\]\r\n]*\] (?:<!-- feat/fix/verify/… -->|\S+) \| )(T-[^\s\]]+)( — )")
+
+
+def bracket_ids(text):
+    return BARE_ENTRY_ID_RE.sub(r"\1\2[[\3]]\4", text)
+
+
+def with_bracket_variants(inputs):
+    """맨 ID 꼴 머리가 있는 입력마다 대괄호 꼴 사본(`<이름>[[]]`)을 뒤에 더한다."""
+    extra = {f"{name}[[]]": bracket_ids(text) for name, text in inputs.items() if bracket_ids(text) != text}
+    return {**inputs, **extra}
+
+
+LOGS = with_bracket_variants(LOGS)
 TASKS = ["alpha", "beta", "a.b", "a+b", "[x]", "$y", "a#b", "한글작업", "a|b", "alpha2", "x\\y"]
 
 
@@ -140,9 +171,10 @@ def run_handoff_text():
             case("entries_text", [log, task], lambda: handoff_text._session_entries_text(
                 *handoff_text._collect_session_entries(log, task, f"task:{task}", boundary_task=task)))
     for task in TASKS:
-        log = handoff(1, 1, task) + f"\n## [2026-08-02] fix | T-0001 — 특수 (task:{task})\n"
-        case("collect", [log, task], lambda: handoff_text._collect_session_entries(
-            log, task, f"task:{task}", boundary_task=task))
+        for log in [handoff(1, 1, task) + f"\n## [2026-08-02] fix | {ticket} — 특수 (task:{task})\n"
+                    for ticket in ["T-0001", "[[T-0001]]"]]:
+            case("collect", [log, task], lambda: handoff_text._collect_session_entries(
+                log, task, f"task:{task}", boundary_task=task))
     for name, log in LOGS.items():
         for note in [None, "", "사유 (미커밋 2건 — `--ack-dirty` override)."]:
             case("skeleton", [7, DATE, log, "alpha", note, VERIFY], lambda: handoff_text.build_handoff_log_skeleton(
@@ -173,8 +205,9 @@ def run_handoff_text():
         "huge_num_head": "# Log\n\n" + base.replace("PM 3차", "PM 99999999999999999999999차"),
         "blank_lines_after_head": "# Log\n\n" + base.replace("세션\n\n", "세션\n \n\n", 1),
     }
+    preps = with_bracket_variants(preps)
     for name, log in preps.items():
-        for note in [None, "새 사유"]:
+        for note in [None, "", "새 사유"]:
             for num in [3, 4]:
                 case("prepare", [log, num, DATE, "alpha", note, "- 검증: work/a_1 정하지 않음"],
                      lambda: handoff_text._prepare_handoff_log_change(
