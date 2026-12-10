@@ -43,6 +43,7 @@ EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 RUST_PM = REPO_ROOT / "target" / "release" / f"pm{EXECUTABLE_SUFFIX}"
 RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtrip{EXECUTABLE_SUFFIX}"
 RUST_REVIEW_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_records{EXECUTABLE_SUFFIX}"
+RUST_REVIEW_STATE_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_state_records{EXECUTABLE_SUFFIX}"
 RUST_LEASE_READ = REPO_ROOT / "target" / "release" / "examples" / f"lease_read{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
@@ -380,6 +381,7 @@ def overlay_synthetic_state(home: Path, issued: list[str], environment: dict[str
     bad_round.parent.mkdir(parents=True, exist_ok=True)
     bad_round.write_bytes(b"x\n")
     overlay_round_files(home, issued)
+    overlay_review_state_rounds(home, issued)
 
 
 def copy_real_home(source: Path, work: Path, environment: dict[str, str]) -> Path:
@@ -877,6 +879,117 @@ def overlay_round_files(home: Path, issued: list[str]) -> None:
         (rounds / name).write_bytes(text.encode("utf-8"))
 
 
+# 리뷰 상태 덧씌우기가 S 의 요약에 만들어야 하는 줄 종류(하나라도 없으면 덧씌우기가 실패로 끝난다).
+REVIEW_SUMMARY_LINE_KINDS = (
+    "돌려받기 거부(판정 범위 제외)", "PM=accepted", "PM=rejected", "PM=decision-required", "PM=미판정",
+    "severity=미기재", "확인=", "versioned block 없음", "finding 0건", "⚠ 요약 불가",
+)
+
+
+def overlay_review_state_rounds(home: Path, issued: list[str]) -> None:
+    """S 의 open 티켓(`issued[5]`)과 done 티켓(`issued[3]`)에 판정·확인 블록 라운드를 커밋하지 않고 둔다.
+
+    라운드는 그 홈 엔진의 헤더·빈 양식·거부 표시로 만들고, 두 티켓 파일 끝에 판정 블록(accepted, rejected,
+    decision-required, finding_zero)과 기계 확인 블록을 덧붙인다. 덧씌운 뒤 그 홈 엔진의 요약에 줄 종류
+    `REVIEW_SUMMARY_LINE_KINDS` 가 모두 있는지 확인한다(갈래가 조용히 빠지지 않게).
+    """
+    engine = str(home / ".project_manager" / "tools")
+    sys.path.insert(0, engine)
+    try:
+        from pm_engine.app import round_form
+        from pm_engine.domain import review_contract, review_form, review_state, round_rules
+    finally:
+        sys.path.remove(engine)
+
+    def header(role: str) -> str:
+        return round_rules.render_round_header(role, today=SYNTH_ROUND_DATE) + "\n\n"
+
+    def fence(kind: str, payload: dict) -> str:
+        return f"```{kind}\n{json.dumps(payload, ensure_ascii=False)}\n```\n"
+
+    def finding(finding_id: str, severity: str | None, version: int = 3) -> dict:
+        value = dict(SYNTH_REVIEW_FINDING, id=finding_id)
+        if severity is None:
+            del value["severity"]
+        else:
+            value["severity"] = severity
+        if version < 3:
+            del value["fix_contract"]
+        return value
+
+    def review(payload_findings: list, confirmations: list, version: int = 3) -> dict:
+        return {"version": version, "findings": payload_findings, "confirmations": confirmations}
+
+    def verify(finding_id: str) -> str:
+        row = {"id": finding_id, "machine_verifiable": True, "command": SYNTH_REVIEW_FINDING["fix_contract"]["command"],
+               "expected": "1 passed", "before": "1 failed", "reason": ""}
+        return fence(review_form.PM_REVIEW_VERIFY_BLOCK, {"version": 1, "verifications": [row]})
+
+    def decision(finding_id: str, verdict: str, prerequisite: str = "") -> dict:
+        return {"id": finding_id, "decision": verdict, "reason": "대조", "scope": "x.py" if verdict == "accepted" else "",
+                "prerequisite": prerequisite}
+
+    resolved = {"id": "F-001", "status": "resolved", "evidence": "다시 돌려 통과"}
+    machine = {"id": "F-001", "status": "resolved", "command": SYNTH_REVIEW_FINDING["fix_contract"]["command"],
+               "observed": "1 passed in 0.10s"}
+    reject = "## must-fix\n- F-001 x.py 의 값이 틀린다\n\n판정: 반려\n\n"
+    passed = "## must-fix\n- 없음\n\n판정: 통과\n\n"
+    open_rounds = (
+        ("01-code-reviewer.md", header("code-reviewer") + "거부한 산출\n"
+         + review_contract.pm_review_refused_line("code-reviewer") + "\n"),
+        ("02-code-reviewer.md", header("code-reviewer") + reject + fence(review_form.PM_REVIEW_BLOCK, review(
+            [finding("F-001", "must-fix"), finding("F-002", "should-fix"), finding("F-003", "suggestion"),
+             finding("F-004", "must-fix")], []))),
+        ("03-developer.md", header("developer") + "구현 산출\n\n" + verify("F-001")),
+        ("04-code-reviewer.md", header("code-reviewer") + passed + fence(review_form.PM_REVIEW_BLOCK,
+                                                                           review([], [resolved]))),
+        ("05-additional-reviewer.md", header("additional-reviewer") + fence(review_form.PM_REVIEW_BLOCK, review(
+            [finding("X-001", None, version=1)], [], version=1))),
+        ("06-code-reviewer.md", header("code-reviewer") + "산문만 남긴 리뷰\n"),
+        ("07-additional-reviewer.md", header("additional-reviewer") + passed + fence(review_form.PM_REVIEW_BLOCK,
+                                                                                       review([], []))),
+        ("08-code-reviewer.md", header("code-reviewer") + reject
+         + fence(review_form.PM_REVIEW_BLOCK, review([], [])) + fence(review_form.PM_REVIEW_BLOCK, review([], []))),
+        ("09-developer.md", header("developer") + round_form._render_developer_round_form_body((), None)),
+    )
+    open_tail = (
+        fence(review_form.PM_REVIEW_DISPOSITION_BLOCK, {"version": 1, "reviewer_ordinal": 2, "dispositions": [
+            decision("F-001", "accepted"), decision("F-002", "rejected"),
+            decision("F-003", "decision-required", "[[ADR-0001]] 결정 대기")]})
+        + fence(review_form.PM_REVIEW_DISPOSITION_BLOCK, {"version": 1, "reviewer_role": "additional-reviewer",
+                                                          "reviewer_ordinal": 7, "finding_zero": "accepted"})
+        + fence(review_form.PM_REVIEW_CONFIRMATION_BLOCK, {"version": 1, "round": 3, "confirmations": [machine]})
+    )
+    done_rounds = (
+        ("01-code-reviewer.md", header("code-reviewer") + reject + fence(review_form.PM_REVIEW_BLOCK, review(
+            [finding("F-001", "must-fix")], []))),
+        ("02-developer.md", header("developer") + "구현 산출\n\n" + verify("F-001")),
+        ("03-code-reviewer.md", header("code-reviewer") + passed + fence(review_form.PM_REVIEW_BLOCK,
+                                                                           review([], [resolved]))),
+    )
+    done_tail = (
+        fence(review_form.PM_REVIEW_DISPOSITION_BLOCK, {"version": 1, "reviewer_ordinal": 1, "dispositions": [
+            decision("F-001", "accepted")]})
+        + fence(review_form.PM_REVIEW_CONFIRMATION_BLOCK, {"version": 1, "round": 2, "confirmations": [machine]})
+    )
+    tickets = tickets_dir(home)
+    summaries = []
+    for ticket_id, status, rounds, tail in ((issued[5], "open", open_rounds, open_tail),
+                                            (issued[3], "done", done_rounds, done_tail)):
+        (ticket_path,) = sorted((tickets / status).glob(f"{ticket_id}-*.md"))
+        ticket_text = ticket_path.read_text(encoding="utf-8")
+        ticket_path.write_bytes((ticket_text + "\n" + tail).encode("utf-8"))
+        folder = tickets / "rounds" / ticket_id
+        folder.mkdir(parents=True, exist_ok=True)
+        for file_name, text in rounds:
+            (folder / file_name).write_bytes(text.encode("utf-8"))
+        summaries.append(review_state.render_pm_review_summary(
+            ticket_path.read_text(encoding="utf-8"), round_form.load_rounds(tickets, ticket_id)))
+    missing = [kind for kind in REVIEW_SUMMARY_LINE_KINDS if not any(kind in summary for summary in summaries)]
+    if missing:
+        raise RuntimeError(f"리뷰 상태 덧씌우기가 만들지 못한 요약 줄 종류: {missing}")
+
+
 def compare_review_records(name: str, home: Path, work: Path, environment: dict[str, str],
                            comparison: Comparison) -> None:
     """홈의 tickets 아래 `.md` 마다 리뷰 기록 해석(블록 읽기·행 해석·판정)을 두 판으로 적어 비교한다.
@@ -909,6 +1022,40 @@ def compare_review_records(name: str, home: Path, work: Path, environment: dict[
         comparison.add(row, (bytes.fromhex(python_record), b"", bytes.fromhex(rust_record), b""))
     comparison.require_cases(name, "리뷰 기록", len(python_lines))
     print(f"  홈 {name}: 리뷰 기록 파일 {len(python_lines)}개, 다른 기록 {differing}개")
+
+
+def compare_review_state(name: str, home: Path, work: Path, environment: dict[str, str],
+                         comparison: Comparison) -> None:
+    """라운드가 있는 티켓마다 리뷰 상태(요약, 수락한 지적, 선언, 남은 건수, 완료 판정 사유, 증거)를 두 판으로 적어 비교한다.
+
+    Python 쪽은 저장소 엔진의 `gen_review_state_cases.py --tickets`, Rust 쪽은 `review_state_records` 예제가 같은 줄
+    순서로 적는다. 줄 수가 다르면 그 자리에서 실패로 끝난다. 라운드가 있는 홈(S, real)에서만 부른다.
+    """
+    python_out = work / f"{name}-review-state.hex"
+    rust_out = work / f"{name}-review-state-rs.hex"
+    run_checked([sys.executable, str(TWOWAY_DIR / "gen_review_state_cases.py"), "--tickets", str(tickets_dir(home)),
+                 "--out", str(python_out)], home, environment)
+    run_checked([str(RUST_REVIEW_STATE_RECORDS), str(python_out), str(rust_out)], home, environment)
+    python_lines = python_out.read_text(encoding="utf-8").splitlines()
+    rust_lines = rust_out.read_text(encoding="utf-8").splitlines()
+    if len(python_lines) != len(rust_lines):
+        raise RuntimeError(f"리뷰 상태 줄 수가 다릅니다({name}): Python {len(python_lines)}, Rust {len(rust_lines)}")
+    differing = 0
+    for python_line, rust_line in zip(python_lines, rust_lines):
+        group, input_hex, python_record = python_line.split("\t")
+        relative = json.loads(bytes.fromhex(input_hex).decode("utf-8"))[0]
+        row = {"home": name, "case": f"리뷰 상태: {relative}"}
+        # 묶음·입력·기록 세 칸이 모두 같아야 같음이다.
+        if group == "real" and rust_line == python_line:
+            row["verdict"] = "같음"
+            comparison.add(row, None)
+            continue
+        differing += 1
+        row.update(verdict="설명 안 된 차이", detail="기록 다름")
+        rust_record = rust_line.split("\t")[-1]
+        comparison.add(row, (bytes.fromhex(python_record), b"", bytes.fromhex(rust_record), b""))
+    comparison.require_cases(name, "리뷰 상태", len(python_lines))
+    print(f"  홈 {name}: 리뷰 상태 티켓 {len(python_lines)}개, 다른 기록 {differing}개")
 
 
 def remove_tree(path: Path) -> None:
@@ -961,10 +1108,12 @@ def main(argv: list[str]) -> int:
     compare_home("B", home_b, work, environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)
     compare_home("S", home_b, work, environment, comparison)
+    compare_review_state("S", home_b, work, environment, comparison)
     run_owning_home_reject_cases(work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False)
+        compare_review_state("real", real, work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

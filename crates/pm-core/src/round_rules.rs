@@ -25,6 +25,19 @@ impl std::fmt::Display for RoundsError {
     }
 }
 
+/// `verify_rounds` 문제 코드 — 파일 이름 문법·역할 위반, 순번 빈틈, 순번 중복, 빈 양식 그대로.
+pub const PROBLEM_NAME: &str = "round-name";
+pub const PROBLEM_GAP: &str = "round-gap";
+pub const PROBLEM_DUPLICATE: &str = "round-dup";
+pub const PROBLEM_PENDING: &str = "round-pending";
+
+/// `RoundProblem` — 라운드 검증 한 건(코드와 사람용 상세).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundProblem {
+    pub code: &'static str,
+    pub detail: String,
+}
+
 /// 라운드 파일 하나 (`Round`).
 #[derive(Debug, Clone)]
 pub struct Round {
@@ -143,6 +156,51 @@ pub fn render_rounds_for_show(rounds: &[Round]) -> String {
     blocks.join("\n")
 }
 
+/// `round_form.verify_rounds` 의 판정(폴더를 읽은 뒤). `entries` 는 점 접두를 뺀 폴더 항목의 (이름, 파일인가)를 이름
+/// 글자 순으로 정렬한 것이다. `is_pending(이름, 역할)` 은 이름 문법을 지난 라운드마다 (순번, 역할) 순으로 한 번씩
+/// 부른다. 문제 순서는 이름(항목 차례), 중복, 빈틈, 대기다.
+pub fn round_problems<E>(
+    entries: &[(String, bool)],
+    mut is_pending: impl FnMut(&str, &str) -> Result<bool, E>,
+) -> Result<Vec<RoundProblem>, E> {
+    let mut problems = Vec::new();
+    let mut valid: Vec<(u64, String, &str)> = Vec::new();
+    for (name, is_file) in entries {
+        let parsed = if *is_file { parse_round_filename(name) } else { None };
+        match parsed {
+            Some((ordinal, role)) => valid.push((ordinal, role, name.as_str())),
+            None => problems.push(RoundProblem { code: PROBLEM_NAME, detail: format!("라운드 파일 이름 문법 위반: {name}") }),
+        }
+    }
+    valid.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut roles_by_ordinal: std::collections::BTreeMap<u64, Vec<&str>> = std::collections::BTreeMap::new();
+    for (ordinal, role, _) in &valid {
+        roles_by_ordinal.entry(*ordinal).or_default().push(role);
+    }
+    // 한 순번의 역할은 `valid` 를 (순번, 역할)로 정렬한 차례라 이미 글자 순이다(Python 의 `sorted(roles)` 와 같다).
+    for (ordinal, roles) in &roles_by_ordinal {
+        if roles.len() > 1 {
+            problems.push(RoundProblem { code: PROBLEM_DUPLICATE, detail: format!("순번 중복 {ordinal:02}: {}", roles.join(", ")) });
+        }
+    }
+    if let Some(&highest) = roles_by_ordinal.keys().next_back() {
+        let missing: Vec<String> =
+            (1..=highest).filter(|number| !roles_by_ordinal.contains_key(number)).map(|number| format!("{number:02}")).collect();
+        if !missing.is_empty() {
+            problems.push(RoundProblem { code: PROBLEM_GAP, detail: format!("순번 빈틈(삭제 의심): {}", missing.join(", ")) });
+        }
+    }
+    for (ordinal, role, name) in &valid {
+        if is_pending(name, role)? {
+            problems.push(RoundProblem {
+                code: PROBLEM_PENDING,
+                detail: format!("산출 없음(빈 양식 그대로): {}.md", round_stem(*ordinal, role)),
+            });
+        }
+    }
+    Ok(problems)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +254,93 @@ mod tests {
         assert!(round_header_matches("developer", "## 구현 보충 (developer · 2026-12-01)"));
         assert!(round_header_matches("developer", "## 재작업 (developer · 2026-12-01)"));
         assert!(!round_header_matches("developer", "## 구현 (architect · 2026-12-01)"));
+    }
+
+    fn entries(items: &[(&str, bool)]) -> Vec<(String, bool)> {
+        items.iter().map(|(name, is_file)| (name.to_string(), *is_file)).collect()
+    }
+
+    fn codes(problems: &[RoundProblem]) -> Vec<&str> {
+        problems.iter().map(|problem| problem.code).collect()
+    }
+
+    /// 네 코드는 서로 다른 값이다(Python `test_verify_problem_codes_are_four_distinct_values`).
+    #[test]
+    fn problem_codes_are_four_distinct_values() {
+        let mut values = vec![PROBLEM_NAME, PROBLEM_GAP, PROBLEM_DUPLICATE, PROBLEM_PENDING];
+        values.sort();
+        assert_eq!(values, ["round-dup", "round-gap", "round-name", "round-pending"]);
+    }
+
+    /// 문제 순서는 이름(항목 차례) → 중복 → 빈틈 → 대기이고, 대기 판정은 (순번, 역할) 순으로 한 번씩 부른다.
+    #[test]
+    fn round_problems_order_and_details() {
+        let items = entries(&[
+            ("01-researcher.md", true),
+            ("01-architect.md", true),
+            ("02-developer.md", false),
+            ("05-developer.md", true),
+            ("notes.md", true),
+            ("01-developer.md", true),
+        ]);
+        let mut asked: Vec<(String, String)> = Vec::new();
+        let problems = round_problems(&items, |name, role| {
+            asked.push((name.to_string(), role.to_string()));
+            Ok::<bool, ()>(role != "researcher")
+        })
+        .unwrap();
+        assert_eq!(
+            asked,
+            [("01-architect.md", "architect"), ("01-developer.md", "developer"), ("01-researcher.md", "researcher"), ("05-developer.md", "developer")]
+                .map(|(name, role)| (name.to_string(), role.to_string()))
+        );
+        let details: Vec<(&str, &str)> = problems.iter().map(|problem| (problem.code, problem.detail.as_str())).collect();
+        assert_eq!(
+            details,
+            [
+                (PROBLEM_NAME, "라운드 파일 이름 문법 위반: 02-developer.md"),
+                (PROBLEM_NAME, "라운드 파일 이름 문법 위반: notes.md"),
+                (PROBLEM_DUPLICATE, "순번 중복 01: architect, developer, researcher"),
+                (PROBLEM_GAP, "순번 빈틈(삭제 의심): 02, 03, 04"),
+                (PROBLEM_PENDING, "산출 없음(빈 양식 그대로): 01-architect.md"),
+                (PROBLEM_PENDING, "산출 없음(빈 양식 그대로): 01-developer.md"),
+                (PROBLEM_PENDING, "산출 없음(빈 양식 그대로): 05-developer.md"),
+            ]
+        );
+    }
+
+    /// 빈틈은 1 부터 센다. 마지막 라운드가 대기여도 뒤 빈틈은 없다(Python 942). 빈 목록은 문제 0.
+    #[test]
+    fn round_problems_gap_counts_from_one() {
+        let problems = round_problems(&entries(&[("03-architect.md", true)]), |_, _| Ok::<bool, ()>(false)).unwrap();
+        assert_eq!(problems, [RoundProblem { code: PROBLEM_GAP, detail: "순번 빈틈(삭제 의심): 01, 02".into() }]);
+        let pending_last = round_problems(&entries(&[("01-architect.md", true), ("02-code-reviewer.md", true)]), |_, role| {
+            Ok::<bool, ()>(role == "code-reviewer")
+        })
+        .unwrap();
+        assert_eq!(codes(&pending_last), [PROBLEM_PENDING]);
+        assert!(round_problems(&[], |_, _| Ok::<bool, ()>(true)).unwrap().is_empty());
+        // 대기 판정의 실패는 그대로 올린다.
+        assert_eq!(round_problems(&entries(&[("01-architect.md", true)]), |_, _| Err::<bool, &str>("읽기 실패")), Err("읽기 실패"));
+    }
+
+    fn shown(ordinal: u64, role: &str, text: &str, pending: bool) -> Round {
+        Round { ordinal, role: role.into(), file_name: format!("{ordinal:02}-{role}.md"), text: text.into(), pending }
+    }
+
+    /// `render_rounds_for_show`: 순번 순, 대기 표시, 빈 목록은 빈 글, 끝 줄바꿈 없는 라운드는 줄바꿈을 붙인다
+    /// (Python 955, 970, 974).
+    #[test]
+    fn rounds_for_show_order_marker_and_newline() {
+        let rendered = render_rounds_for_show(&[
+            shown(2, "developer", "## 구현 보충 (developer · 2026-01-02)\n\n빈 양식\n", true),
+            shown(1, "architect", "## 설계 (architect · 2026-01-03)\n\n설계 산출\n", false),
+        ]);
+        assert!(rendered.starts_with("--- 01-architect ---\n## 설계 (architect · 2026-01-03)"), "{rendered}");
+        assert!(rendered.contains("--- 02-developer (산출 없음) ---\n"));
+        assert!(rendered.find("01-architect") < rendered.find("02-developer"));
+        assert_eq!(render_rounds_for_show(&[]), "");
+        let unterminated = render_rounds_for_show(&[shown(1, "developer", "## 구현 보충 (developer · 2026-01-03)\n\n마지막 줄", false)]);
+        assert!(unterminated.ends_with("마지막 줄\n"));
     }
 }

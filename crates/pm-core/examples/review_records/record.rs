@@ -290,8 +290,15 @@ fn text_record(text: &str, role: &str, round_ordinal: u64, group: &str) -> J {
     // 산문 판정은 값(`reply_outcome`)과 진단(`reply_assessment`)을 따로 지나게 적는다.
     let reply = ReplyAssessment { outcome: reply_outcome(text), diagnostic: reply_assessment(text).diagnostic };
     out.push(("reply", assessment_record(&reply)));
-    out.push(("block", assessment_record(&block_assessment(text))));
-    let verdict = round_verdict(text);
+    // 깊이 초과(Rust 판만 Err)는 손상 기록 꼴로 적는다. Python 기록과 달라 대조에서 다른 기록으로 드러난다.
+    out.push(("block", guard(block_assessment(text), |a| assessment_record(&a))));
+    let verdict = match round_verdict(text) {
+        Ok(verdict) => verdict,
+        Err(failure) => {
+            out.push(("round", error(&failure)));
+            return J::Obj(out);
+        }
+    };
     out.push((
         "round",
         J::List(vec![

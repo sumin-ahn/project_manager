@@ -30,6 +30,8 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `gen_store_cases.py` | `crates/pm-infra/tests/fixtures/store_cases.hex` 를 다시 만든다(좌표 정규화, 대여 기록·세션 읽기, 개행, 머리말 글, canonical ID, 묶음 멤버, `ls-files --stage` 해석의 Python 결과. Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다. 어느 OS 에서 만들어도 같은 바이트다) |
 | `gen_rule_cases.py` | `crates/pm-core/tests/fixtures/rule_cases.hex` 를 다시 만든다(티켓·설계·묶음 순수 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다) |
 | `gen_review_cases.py` | `crates/pm-core/tests/fixtures/review_cases.hex` 를 다시 만든다(리뷰 기록 읽기의 Python 기록. 대상 함수마다 지나지 않은 줄을 찍는다). `--tickets <폴더>` 를 주면 리뷰 기록 묶음의 Python 쪽 기록을 쓴다(Rust 쪽은 `crates/pm-core/examples/review_records/`) |
+| `gen_review_state_cases.py` | `crates/pm-core/tests/fixtures/review_state_cases.hex` 를 다시 만든다(리뷰 상태와 라운드 검증 판정의 Python 기록. 묶음 `tests` 는 Python 시험 6개 파일을 기록 장치와 함께 돌려 모은 입력, `branch` 는 손 입력, `rounds` 는 라운드 폴더. 대상 함수마다 지나지 않은 줄과 합계를 찍는다). `--tickets <폴더>` 를 주면 리뷰 상태 묶음의 Python 쪽 기록을 쓴다(Rust 쪽은 `crates/pm-core/examples/review_state_records/`) |
+| `review_state_inputs.py` | `gen_review_state_cases.py` 가 pytest 에 싣는 기록 장치. 리뷰 상태 함수 10개를 감싸 들어간 (명세 글, 라운드)를 모은다 |
 
 ## 홈
 
@@ -53,6 +55,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 닫힌 표준 출력 | 읽는 쪽을 먼저 닫은 파이프를 표준 출력으로 주고 종료 코드와 표준 오류만 비교한다(홈마다 2) |
 | PowerShell | Windows 에서만, 생성 홈 A·B·S. 두 판 모두 PowerShell 5.1 을 거쳐 돌리고 `PYTHONUTF8`·`PYTHONIOENCODING` 을 뺀다. 종료 코드, 표준 출력 줄, 표준 오류 줄(규칙 2·3 적용)을 비교한다 |
 | 리뷰 기록 | 홈마다(A, B, S, real) tickets 아래 `.md` 전부. 블록 읽기·행 해석·판정을 두 판이 같은 기록 꼴(JSON 한 줄)로 적어 파일마다 비교한다(사례 이름 `리뷰 기록: <상대 경로>`). 기록 줄 수가 다르면 그 자리에서 실패로 끝난다 |
+| 리뷰 상태 | 홈 S 와 real 에서만. 라운드가 있고 읽기 오류가 없는 티켓마다 리뷰 요약, 수락한 지적, 선언 수집, 남은 리뷰 건수, 완료 판정 사유, pm-verified 증거를 두 판이 같은 기록 꼴로 적어 비교한다(사례 이름 `리뷰 상태: <상대 경로>`). S 는 덧씌우기 때 open 티켓(`issued[5]`)에 라운드 9개, done 티켓(`issued[3]`)에 라운드 3개와 두 티켓 파일 끝의 판정·확인 블록을 커밋하지 않고 더하고, 요약 줄 종류 열 가지가 모두 나오는지 확인한다. 기록 줄 수가 다르면 그 자리에서 실패로 끝난다 |
 | 머리말 왕복(CRLF) | 홈마다 1건. 보드 폴더의 `.md` 를 줄 끝 CRLF 로 바꿔 작업 폴더에 복사하고 머리말 왕복과 같은 방법으로 두 판의 결과 트리를 바이트로 비교한다 |
 | 대여 기록 읽기 | 홈마다 1건. 두 판(`lease_read.py` 와 `lease_read` 예제)이 그 홈의 `worktree-leases.json` 을 읽은 결과 글이 바이트로 같아야 한다 |
 | 대소문자만 다른 티켓 순서 | 생성 홈 A 의 사례가 모두 끝난 뒤 1번. open 폴더에 대소문자만 다른 접두 ID 티켓 3개(`T-PAY-001`, `T-pay-002`, `T-Pay-003`)를 커밋하지 않고 더해 `list --all`, `list --all --status all` 을 비교한다(2). Windows 의 Python `sorted(Path)` 는 대소문자를 접어 글자 순과 줄 순서가 갈린다 |

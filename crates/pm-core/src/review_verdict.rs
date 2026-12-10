@@ -471,20 +471,22 @@ fn block_outcome(text: &str) -> Result<ReplyOutcome, ReviewError> {
 
 /// `_internal_block_assessment` — `pm-review-v1` 블록만으로 판정한다. must-fix 는 must-fix finding 과 해소되지 않은
 /// 확인의 합이다. 블록이 판정을 세우지 못하면(부재·손상·severity 미기재) 그 사유 글이 든 진단이다(Python 규칙).
-pub fn block_assessment(text: &str) -> ReplyAssessment {
+/// 블록 JSON 의 깊이 초과만 Err 다(Rust 판만 읽지 못하는 입력이라 판정 불능 진단으로 접지 않는다).
+pub fn block_assessment(text: &str) -> Result<ReplyAssessment, ReviewError> {
     let reason = if py_strip(text).is_empty() {
         NO_OUTPUT_REASON.to_string()
     } else {
         match block_outcome(text) {
-            Ok(outcome) => return ReplyAssessment { outcome, diagnostic: None },
+            Ok(outcome) => return Ok(ReplyAssessment { outcome, diagnostic: None }),
+            Err(error) if error.json_too_deep => return Err(error),
             Err(error) => error.message,
         }
     };
-    unknown_with(ReplyDiagnostic {
+    Ok(unknown_with(ReplyDiagnostic {
         code: DiagnosticCode::BlockSourceUnusable,
         reason: format!("기계 블록 기준 판정 불능({reason})"),
         repair: block_unusable_repair(),
-    })
+    }))
 }
 
 fn verdict_label(verdict: u8, outcome: &ReplyOutcome) -> String {
@@ -502,10 +504,11 @@ fn undecided(diagnostic: ReplyDiagnostic) -> RoundVerdict {
 }
 
 /// `_internal_round_verdict` — 같은 글의 기계 블록 출처와 산문 출처를 결합한다. 반려는 한 출처로 서고 통과는 두
-/// 출처가 모두 통과일 때만 선다. 두 출처가 서로 다른 값을 세우면 판정하지 않는다.
-pub fn round_verdict(text: &str) -> RoundVerdict {
+/// 출처가 모두 통과일 때만 선다. 두 출처가 서로 다른 값을 세우면 판정하지 않는다. Err 는 `block_assessment` 의
+/// 깊이 초과뿐이다.
+pub fn round_verdict(text: &str) -> Result<RoundVerdict, ReviewError> {
     let reply_side = reply_assessment(text);
-    let block_side = block_assessment(text);
+    let block_side = block_assessment(text)?;
     let (block, reply) = (&block_side.outcome, &reply_side.outcome);
     let (canonical_pass, _) = canonical_verdict_forms();
 
@@ -520,43 +523,43 @@ pub fn round_verdict(text: &str) -> RoundVerdict {
                 reason: format!("두 판정 기준 상충 — 기계 블록 {} · 산문 {}", conflict[0].1, conflict[1].1),
                 repair: VERDICT_CONFLICT_REPAIR.into(),
             };
-            return RoundVerdict { conflict: Some(conflict), ..undecided(diagnostic) };
+            return Ok(RoundVerdict { conflict: Some(conflict), ..undecided(diagnostic) });
         }
         // 두 출처 합의 — 항목은 블록 한 출처에서 만든다.
-        return decided(block_side.outcome, VerdictSource::Block, None);
+        return Ok(decided(block_side.outcome, VerdictSource::Block, None));
     }
     if block.verdict.is_some_and(|verdict| verdict != 0) {
-        return decided(block_side.outcome, VerdictSource::Block, None);
+        return Ok(decided(block_side.outcome, VerdictSource::Block, None));
     }
     let reply_diagnostic = reply_side.diagnostic.clone().unwrap_or_else(missing_verdict_diagnostic);
     if block.verdict.is_some() {
         // 블록만 통과 — 통과는 두 출처 합의가 필요하다.
-        return undecided(ReplyDiagnostic {
+        return Ok(undecided(ReplyDiagnostic {
             reason: format!("{} · 기계 블록은 {canonical_pass}(must-fix {}건)", reply_diagnostic.reason, block.item_count()),
             repair: pass_needs_both_sources_repair(),
             ..reply_diagnostic
-        });
+        }));
     }
     if let Some(reply_verdict) = reply.verdict {
         // 이 갈래의 블록 출처는 판정을 세우지 못했으므로 진단이 있다.
         let block_diagnostic = block_side.diagnostic.as_ref().expect("판정이 없는 블록 출처의 진단");
         if reply_verdict == 0 {
             // 산문만 통과 — 채울 출처는 기계 블록이다.
-            return undecided(ReplyDiagnostic {
+            return Ok(undecided(ReplyDiagnostic {
                 code: DiagnosticCode::BlockSourceUnusable,
                 reason: format!("{} · 산문은 {canonical_pass}(must-fix {}건)", block_diagnostic.reason, reply.item_count()),
                 repair: pass_needs_block_source_repair(),
-            });
+            }));
         }
         // 산문만 반려 — 값을 기록하고 블록 출처가 못 선 사유는 알림으로만 남긴다.
-        return decided(reply_side.outcome, VerdictSource::Reply, Some(block_diagnostic.message()));
+        return Ok(decided(reply_side.outcome, VerdictSource::Reply, Some(block_diagnostic.message())));
     }
     let mut reason = reply_diagnostic.reason.clone();
     if let Some(block_diagnostic) = &block_side.diagnostic {
         reason = format!("{reason} · {}", block_diagnostic.reason);
     }
     let repair = format!("{REREVIEW_LAST_RESORT} {}", reply_diagnostic.repair);
-    undecided(ReplyDiagnostic { reason, repair, ..reply_diagnostic })
+    Ok(undecided(ReplyDiagnostic { reason, repair, ..reply_diagnostic }))
 }
 
 #[cfg(test)]
@@ -576,19 +579,50 @@ mod tests {
     fn round_verdict_needs_both_sources_for_pass() {
         let block = "```pm-review-v1\n{\"version\":3,\"findings\":[],\"confirmations\":[]}\n```\n";
         let both = format!("판정: 통과\n\n## must-fix\n- 없음\n\n{block}");
-        let verdict = round_verdict(&both);
+        let verdict = round_verdict(&both).unwrap();
         assert_eq!(verdict.outcome, ReplyOutcome { verdict: Some(0), must_fix_items: Some(Vec::new()) });
         assert_eq!(verdict.source, Some(VerdictSource::Block));
-        let block_only = round_verdict(block);
+        let block_only = round_verdict(block).unwrap();
         assert_eq!(block_only.outcome, UNKNOWN);
         assert_eq!(block_only.diagnostic.as_ref().map(|d| d.code), Some(DiagnosticCode::MissingVerdictWord));
-        let prose_only = round_verdict("판정: 통과\n\n## must-fix\n- 없음\n");
+        let prose_only = round_verdict("판정: 통과\n\n## must-fix\n- 없음\n").unwrap();
         assert_eq!(prose_only.diagnostic.as_ref().map(|d| d.code), Some(DiagnosticCode::BlockSourceUnusable));
-        let prose_reject = round_verdict("판정: 반려\n\n## must-fix\n- 하나\n");
+        let prose_reject = round_verdict("판정: 반려\n\n## must-fix\n- 하나\n").unwrap();
         assert_eq!(prose_reject.source, Some(VerdictSource::Reply));
         assert_eq!(
             prose_reject.note.as_deref().map(|n| n.starts_with("기계 블록 기준 판정 불능(pm-review-v1 block이 정확히 하나여야 합니다(발견 0건))")),
             Some(true)
         );
+    }
+
+    /// 깊이 129 블록(객체 1 + 배열 128)은 판정 불능 진단으로 접지 않고 Err 다. 깊이 128 은 지금 판정 그대로다.
+    #[test]
+    fn deep_block_is_an_error_not_a_diagnostic() {
+        let block = |arrays: usize| {
+            format!(
+                "판정: 반려\n\n## must-fix\n- 하나\n\n```pm-review-v1\n{{\"version\":3,\"findings\":[],\"confirmations\":[],\"x\":{}{}}}\n```\n",
+                "[".repeat(arrays),
+                "]".repeat(arrays)
+            )
+        };
+        let deep = block(128);
+        let error = block_assessment(&deep).expect_err("깊이 129 는 Err");
+        assert!(error.json_too_deep);
+        assert_eq!(error.message, "pm-review-v1 JSON 파싱 실패: JSON 겹침 깊이가 128 을 넘는다: line 1 column 178 (char 177)");
+        assert_eq!(round_verdict(&deep).expect_err("round_verdict 도 Err"), error);
+        // 깊이 128 은 읽어 스키마 손상(extra 키) 진단이고, 산문 반려가 판정을 세운다.
+        let shallow = block(127);
+        let assessment = block_assessment(&shallow).expect("깊이 128 은 읽는다");
+        assert_eq!(assessment.outcome, UNKNOWN);
+        assert_eq!(
+            assessment.diagnostic.as_ref().map(|d| d.reason.as_str()),
+            Some("기계 블록 기준 판정 불능(pm-review-v1 schema 불일치(missing=[], extra=['x']))")
+        );
+        let verdict = round_verdict(&shallow).expect("깊이 128 판정");
+        assert_eq!(verdict.source, Some(VerdictSource::Reply));
+        assert_eq!(verdict.outcome.verdict, Some(1));
+        // 깊이 밖 블록 실패(JSON 손상)는 지금처럼 진단이다.
+        let broken = block_assessment("```pm-review-v1\n{\"a\":}\n```\n").expect("손상은 진단");
+        assert_eq!(broken.diagnostic.map(|d| d.code), Some(DiagnosticCode::BlockSourceUnusable));
     }
 }
