@@ -1987,6 +1987,7 @@ def main(argv: list[str]) -> int:
     # 4단계 위임·리뷰·회귀 기록(R4-03). 다시 쓰기 대상은 대조 홈 A·B 와 실제 홈 사본이다.
     record_homes = [("A", home_a), ("B", home_b)] + ([("real", work / "real")] if arguments.real_home is not None else [])
     compare_drecords(work, Path(engine_tool(home_a, "")), record_homes, environment, comparison)
+    stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

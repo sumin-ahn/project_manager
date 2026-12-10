@@ -305,6 +305,8 @@ pub enum FetchFallback<'a> {
     Refresh { slot: &'a str, base: &'a str },
     /// 재배치.
     Rebase { slot: &'a str, parent: &'a str },
+    /// 저장소 등록(`repo add`)의 bare 설정(R3-05, PM 확인 P1).
+    RepoAdd { bare: &'a Path },
 }
 
 /// 받은 글(표준 출력 뒤 표준 오류)의 앞뒤 공백을 떼고 앞 200 글자.
@@ -345,6 +347,11 @@ pub fn fetch_origin_or_warn(ctx: &Ctx, git: &SlotGit, fallback: FetchFallback) -
             "[경고] 슬롯 {slot} `git fetch origin` 실패 (rc={code}): {excerpt}\n  {}로 rebase 를 시도한다 — 네트워크 복구 후 재시도 권장 \
              (fail-soft).",
             frozen_fallback_label(parent)
+        ),
+        FetchFallback::RepoAdd { bare } => format!(
+            "[경고] bare `git -C {} fetch origin` 실패 (rc={code}): {excerpt}\n  refspec 은 설정됨 — 네트워크 복구 후 `git -C <bare> fetch \
+             origin` 으로 origin/* 채우면 라이브 시험 통과 조건의 baseline(origin/main)이 해소된다.",
+            display(bare)
         ),
     };
     ctx.out.err_line(&warning);

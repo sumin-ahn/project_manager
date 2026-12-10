@@ -1,0 +1,59 @@
+//! 실제 실행 파일 `pm --home <홈> config …` 의 슬롯 명령 시험(설계 11.4절): `worktree add`·`alloc`·`release`·`worktree remove`·
+//! `worktree prune-stale` 의 실제 git 흐름, 승인 인자, 닫힌 표준 출력(설계 D2). 출력 글과 거절
+//! 갈래는 단위 시험 `config_slots::tests` 가 본다.
+
+mod common;
+mod slot_home;
+
+use slot_home::{Layout, SlotHome};
+use std::process::Stdio;
+
+/// 실행 파일 경로의 승인(인자 `--user-ack` 가 승인 확인까지 가는지): 값이 없으면 슬롯·대여 행이 생기지 않고, 맞는 값이면 생긴다.
+/// 제거도 같다. 승인 글과 값 대조 갈래는 `config_slots::tests::worktree_add_requires_the_repo_ack`·`worktree_remove_flow` 가 본다.
+#[test]
+fn ack_gates_creation_and_removal() {
+    let home = SlotHome::new("slots-ack", Layout::N);
+    home.registered("code");
+    let run = home.pm(&["config", "worktree", "add", "code"]);
+    assert_eq!(run.code, 1);
+    assert!(!home.slot("work/code_1").exists() && !home.leases().contains("work/code_1"));
+    home.ok(&["config", "worktree", "add", "code", "--user-ack", "code"]);
+    assert!(home.slot("work/code_1/top.txt").exists() && home.leases().contains("\"work/code_1\""));
+    let run = home.pm(&["config", "worktree", "remove", "work/code_1"]);
+    assert_eq!(run.code, 1);
+    assert!(home.slot("work/code_1").exists());
+}
+
+/// 슬롯 한 생애: 만들기 → task 대여 → 반납 → 제거(대여 행과 작업 폴더, bare 의 worktree 등록이 사라진다) → 사라진 폴더의 행 정리.
+#[test]
+fn slot_life_cycle_with_real_git() {
+    let home = SlotHome::new("slots-life", Layout::N);
+    home.registered("code");
+    home.task("t1");
+    home.ok(&["config", "worktree", "add", "code", "--user-ack", "code"]);
+    home.ok(&["config", "worktree", "add", "code", "--user-ack", "code"]);
+    let run = home.ok(&["config", "alloc", "code", "--task", "t1"]);
+    assert!(run.out.starts_with("✓ 슬롯 대여: work/code_1 (repo=code · task=t1) → "), "{}", run.out);
+    home.ok(&["config", "release", "work/code_1", "--task", "t1"]);
+    let run = home.ok(&["config", "worktree", "remove", "work/code_1", "--user-ack", "work/code_1"]);
+    assert!(run.out.contains("✓ 슬롯 'work/code_1' 제거"), "{}", run.out);
+    assert!(!home.slot("work/code_1").exists() && !home.leases().contains("\"work/code_1\""));
+    let worktrees = home.git(&home.bare("code"), &["worktree", "list", "--porcelain"]);
+    assert!(!worktrees.contains("work/code_1") && worktrees.contains("work/code_2"), "{worktrees}");
+    std::fs::remove_dir_all(home.slot("work/code_2")).unwrap();
+    let run = home.ok(&["config", "worktree", "prune-stale"]);
+    assert_eq!(run.out, "✓ dangling 기록 항목 1개 정리 (worktree 부재·이미 사라진 기록): work/code_2\n");
+    assert!(!home.leases().contains("work/code_2"));
+}
+
+/// 설계 D2(대조 알려진 차이): 표준 출력이 닫힌 `worktree add` 는 Rust 에서 슬롯을 만들고 0 이다(출력 쓰기 실패는 버린다).
+#[test]
+fn closed_stdout_still_creates_the_slot() {
+    let home = SlotHome::new("slots-closed", Layout::N);
+    home.registered("code");
+    let mut child = home.command(&["config", "worktree", "add", "code", "--user-ack", "code"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert!(home.slot("work/code_1/top.txt").exists() && home.leases().contains("\"work/code_1\""));
+}

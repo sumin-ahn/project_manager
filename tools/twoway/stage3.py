@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import board_cmd_cases
+import rules
 
 TWOWAY_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TWOWAY_DIR.parents[1]
@@ -275,3 +276,301 @@ def compare_slot_ops(work: Path, environment: dict[str, str], comparison, real_h
     run_both(CASE, root, home, spec["slot_ops"], fixed, comparison)
     if real_home is not None:
         compare_real(real_home, work, spec, fixed, comparison)
+
+
+# ── `pm config`·`pm worktree` 명령(T-1118 설계 12장) ──────────────────────
+
+CONFIG_CASE = "설정 명령"
+CONFIG_GROUPS = ("config_repo", "config_slots", "config_fail", "config_mixed", "config_args", "config_powershell",
+                 "config_real", "config_real_writes")
+PYTHON_CMD_DRIVE = TWOWAY_DIR / "stage3_cmd_drive.py"
+CLOSED_PREFIX = "@closed"
+CONFIG_TOOLS = ("config", "worktree")
+# 미룬 훅 설치(설계 D1): Python 판만 쓰는 보호 훅 자리와 bare 설정 키는 끝 상태에서 뺀다.
+HOOKS_PART = ".project_manager/.local/repo-hooks/"
+HOOKS_CONFIG_KEY = "core.hookspath="
+# 섞인 시나리오에서 앞 판이 도는 명령 단계 수(`repo add` 와 설계 12.7절의 앞 넷).
+MIXED_SPLIT = 5
+REMOTE_NAMES = ("code-remote", "other-remote", "devhead-remote")
+
+
+def make_config_root(root: Path, layout: str, environment: dict[str, str]) -> Path:
+    """원본(`sub-src`, `code-src`), 원격(`code-remote.git`, 커밋 없는 `empty-remote.git`, 같은 내용 `other-remote.git`, HEAD 가
+    develop 인 `devhead-remote.git`), 홈(`home`, 저장소 등록 없음)을 만든다. 홈 B 는 board submodule 과 board 원격, N 은 B 에서 board
+    원격을 지운 것, A 는 board 가 wiki 안이고 board git 이 없다(설계 1장 용어)."""
+    root.mkdir()
+    sub_source, code_source = root / "sub-src", root / "code-src"
+    for source in (sub_source, code_source):
+        checked(["git", "init", "-q", "-b", "main", str(source)], root, environment)
+    write_text(sub_source / "s.txt", "s\n")
+    checked(["git", "add", "-A"], sub_source, environment)
+    checked(["git", "commit", "-q", "-m", "sub"], sub_source, environment)
+    for relative in CODE_FILES:
+        write_text(code_source / relative, relative + "\n")
+    checked(["git", "add", "-A"], code_source, environment)
+    checked(["git", "commit", "-q", "-m", "init"], code_source, environment)
+    checked(["git", "submodule", "add", "-q", str(sub_source), SUBMODULE_PATH], code_source, environment)
+    checked(["git", "commit", "-q", "-m", "sub"], code_source, environment)
+    for branch in CODE_BRANCHES:
+        checked(["git", "branch", branch], code_source, environment)
+    remote = root / "code-remote.git"
+    checked(["git", "init", "-q", "--bare", str(remote)], root, environment)
+    checked(["git", "push", "-q", str(remote), "main", *CODE_BRANCHES], code_source, environment)
+    checked(["git", "init", "-q", "--bare", str(root / "empty-remote.git")], root, environment)
+    for name in ("other-remote", "devhead-remote"):
+        checked(["git", "clone", "-q", "--bare", str(remote), str(root / f"{name}.git")], root, environment)
+    checked(["git", "symbolic-ref", "HEAD", "refs/heads/develop"], root / "devhead-remote.git", environment)
+    home = root / "home"
+    importer = [sys.executable, str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(home),
+                "--harness", "codex", "--from", str(REPO_ROOT)]
+    if layout in ("B", "N"):
+        board_remote = root / "board-remote.git"
+        checked(["git", "init", "-q", "--bare", str(board_remote)], root, environment)
+        importer += ["--board-submodule", "--board-remote", str(board_remote)]
+    checked(importer, root, environment)
+    checked(["git", "add", "-A"], home, environment)
+    checked(["git", "commit", "-q", "-m", "생성 홈"], home, environment)
+    if layout == "N":
+        checked(["git", "remote", "remove", "origin"], home / ".project_manager" / "board", environment)
+    return home
+
+
+def config_prepare(step: list[str], root: Path, home: Path, environment: dict[str, str]) -> None:
+    """준비 동작 — 두 판에 같게 한다. `@task-new` 는 Python 드라이버(고정 시계)로 task 를 만든다(`task new` 는 R3-06 몫)."""
+    kind, *rest = step
+    if kind == "@rmtree":
+        # git 객체 파일은 Windows 에서 읽기 전용이라 쓰기 권한을 주고 지운다.
+        board_cmd_cases.remove_tree(root / rest[0])
+    elif kind == "@mkdir":
+        (root / rest[0]).mkdir(parents=True)
+    elif kind == "@task-new":
+        checked(config_argv("py", home, ["config", "task", "new", rest[0]]), home, environment)
+    else:
+        prepare(step, root, environment)
+
+
+def config_argv(side: str, home: Path, step: list[str]) -> list[str]:
+    if side == "py":
+        return [sys.executable, str(PYTHON_CMD_DRIVE), str(home / ".project_manager" / "tools"), str(home), "--", *step]
+    return [str(board_cmd_cases.RUST_DRIVER), "--", *step]
+
+
+def config_end_state(home: Path, environment: dict[str, str]) -> dict:
+    """R3-04 끝 상태에 `.project_manager` 트리, board git, bare `info/exclude`·`.repos/.gitignore` 를 더한다. 보호 훅 자리와 bare 의
+    `core.hookspath` 는 뺀다(규칙 '미룬 훅 설치'의 상태 몫)."""
+    state = end_state(home, environment)
+    if "bare" in state:
+        config_list = state["bare"][2]
+        config_list[1] = "".join(line + "\n" for line in config_list[1].splitlines()
+                                 if not line.lower().startswith(HOOKS_CONFIG_KEY))
+    repos = home / ".repos"
+    state["repos"] = {
+        path.relative_to(repos).as_posix(): path.read_bytes().hex()
+        for path in [repos / ".gitignore", *sorted(repos.glob("*.git/info/exclude"))] if path.is_file()
+    }
+    state["bares"] = sorted(path.name for path in repos.glob("*.git")) if repos.is_dir() else []
+    state["tree"] = {name: digest for name, digest in board_cmd_cases.tree_digest(home / ".project_manager").items()
+                     if not (".project_manager/" + name).startswith(HOOKS_PART) and not name.startswith("tools/")
+                     and not (name.startswith(".local/") and name.endswith(".lock"))}
+    state["home_git"] = board_cmd_cases.git_state(environment, home)
+    board = board_cmd_cases.board_folder(home)
+    state["board"] = board_cmd_cases.git_state(environment, board)
+    remote = home.parent / "board-remote.git"
+    state["board_remote"] = board_cmd_cases.bare_refs(environment, remote) if remote.is_dir() else None
+    return state
+
+
+def config_run_step(side: str, root: Path, home: Path, step: list[str], environment: dict[str, str]) -> tuple:
+    """명령 한 단계 — (이름, 결과, 끝 상태, 닫힌 표준 출력 여부, 돈 판)."""
+    closed = step[0] == CLOSED_PREFIX
+    command = step[1:] if closed else step
+    argv = config_argv(side, home, [item.replace(ROOT_MARK, str(root)) for item in command])
+    run = twoway_runner("closed") if closed else twoway_runner("open")
+    completed = board_cmd_cases.mask(run(argv, home, environment), home)
+    return " ".join(step), completed, config_end_state(home, environment), closed, side
+
+
+def twoway_runner(kind: str):
+    """`twoway.py` 의 실행 도우미(닫힌 표준 출력 포함)를 쓴다. 장치 본문을 다시 불러도 `main` 은 돌지 않는다."""
+    import twoway
+    return twoway.run_with_closed_stdout if kind == "closed" else twoway.run_case
+
+
+def config_run_side(side: str, root: Path, home: Path, steps: list[list[str]], environment: dict[str, str],
+                    switch_at: int | None = None) -> list:
+    """단계마다 결과. `switch_at` 이면 그 번째 명령 단계부터 다른 판으로 돈다(섞인 시나리오)."""
+    rows, commands = [], 0
+    other = "rs" if side == "py" else "py"
+    for step in steps:
+        if step[0].startswith(PREP_PREFIX) and step[0] != CLOSED_PREFIX:
+            config_prepare(step, root, home, environment)
+            continue
+        current = other if switch_at is not None and commands >= switch_at else side
+        rows.append(config_run_step(current, root, home, step, environment))
+        commands += 1
+    return rows
+
+
+def config_judge(row: dict, python: tuple, rust: tuple) -> None:
+    """종료 코드·출력은 규칙으로, 끝 상태는 그대로 맞댄다. 닫힌 표준 출력 사례는 규칙 '닫힌 표준 출력 슬롯 만들기' 를 먼저 본다."""
+    import twoway
+    _, python_run, python_state, closed, _ = python
+    _, rust_run, rust_state, _, rust_side = rust
+    if closed and rust_side == "rs" and rules.explain_closed_stdout_slot(
+            python_run.returncode, python_run.stderr, rust_run.returncode, rust_state_has_new_slot(python_state, rust_state)):
+        row.update(verdict="알려진 차이", rules=[rules.RULE_CLOSED_STDOUT_SLOT])
+        return
+    # 섞인 시나리오에서는 맞대는 쪽도 Python 판일 수 있다. 훅 줄은 Python 판이 낸 출력에서만 지운다.
+    stdout, stderr, hooks = rules.strip_deferred_hooks(python_run.stdout, python_run.stderr)
+    trimmed = subprocess.CompletedProcess(python_run.args, python_run.returncode, stdout, stderr)
+    other = rust_run
+    if rust_side == "py":
+        other_stdout, other_stderr, _ = rules.strip_deferred_hooks(rust_run.stdout, rust_run.stderr)
+        other = subprocess.CompletedProcess(rust_run.args, rust_run.returncode, other_stdout, other_stderr)
+    twoway.judge(row, trimmed, other)
+    if hooks and rust_side == "py" and row["verdict"] == "같음":
+        hooks = False
+    if hooks and row["verdict"] != "설명 안 된 차이":
+        row.update(verdict="알려진 차이", rules=[*row.get("rules", []), rules.RULE_DEFERRED_HOOKS])
+    if python_state != rust_state and row["verdict"] != "설명 안 된 차이":
+        row.update(verdict="설명 안 된 차이", detail="끝 상태 다름")
+
+
+def rust_state_has_new_slot(python_state: dict, rust_state: dict) -> bool:
+    """Rust 끝 상태에만 있는 슬롯 작업 폴더가 있고 그 행이 대여 기록에 있다."""
+    new = set(rust_state["slots"]) - set(python_state["slots"])
+    leases = bytes.fromhex(rust_state["leases"] or "").decode("utf-8")
+    return bool(new) and all(f'"work/{name}"' in leases for name in new)
+
+
+def config_compare_rows(case: str, python_rows: list, rust_rows: list, comparison) -> int:
+    same = 0
+    for python, rust in zip(python_rows, rust_rows):
+        row = {"home": case, "case": f"{case}: {python[0]}", "summary": python[0],
+               "rc": [python[1].returncode, rust[1].returncode]}
+        config_judge(row, python, rust)
+        state_note = b""
+        if row.get("detail") == "끝 상태 다름":
+            state_note = json.dumps([python[2], rust[2]], ensure_ascii=False).encode("utf-8")
+        comparison.add(row, (python[1].stdout, python[1].stderr + state_note, rust[1].stdout, rust[1].stderr))
+        same += row["verdict"] == "같음"
+    if len(python_rows) != len(rust_rows):
+        comparison.add({"home": case, "case": case, "summary": "단계 수", "verdict": "설명 안 된 차이",
+                        "detail": f"단계 수 {len(python_rows)} 대 {len(rust_rows)}"}, None)
+    return len(python_rows)
+
+
+def config_run_both(case: str, root: Path, home: Path, steps: list[list[str]], environment: dict[str, str], comparison,
+                    sides: tuple = (("py", None), ("rs", None))) -> int:
+    """`root` 를 사본으로 떠 두고 첫 판을 돈 뒤 사본을 같은 자리에 되돌려 다음 판을 돈다. 첫 판과 다음 판을 맞댄다."""
+    pristine = root.with_name(root.name + ".orig")
+    shutil.copytree(root, pristine, symlinks=True)
+    runs = []
+    for number, (side, switch_at) in enumerate(sides):
+        if number > 0:
+            root.rename(root.with_name(f"{root.name}.run{number}"))
+            shutil.copytree(pristine, root, symlinks=True)
+        runs.append(config_run_side(side, root, home, steps, environment, switch_at))
+    count = 0
+    for number in range(1, len(runs)):
+        label = case if len(runs) == 2 else f"{case} (앞 {MIXED_SPLIT}단계 {sides[number][0]})"
+        count += config_compare_rows(label, runs[0], runs[number], comparison)
+    comparison.require_cases(case, case, count)
+    print(f"  {case}: 단계 {len(runs[0])}개")
+    return count
+
+
+def config_powershell(home: Path, work: Path, environment: dict[str, str], argv_list: list, comparison) -> None:
+    """Windows PowerShell 5.1 이 받아 가는 `repo list`(설계 12.6절). 두 판 모두 `PYTHONUTF8`·`PYTHONIOENCODING` 없이 돈다."""
+    import twoway
+    folder = work / "powershell" / "config"
+    folder.mkdir(parents=True)
+    case_environment = {key: value for key, value in environment.items() if key not in twoway.PYTHON_UTF8_VARIABLES}
+    rust_pm = [str(twoway.RUST_PM), "config"]
+    python_pm = [sys.executable, str(home / ".project_manager" / "tools" / "pm_config.py")]
+    for number, argv in enumerate(argv_list):
+        python_rc, python_out, python_err = twoway.run_in_powershell([*python_pm, *argv], home, case_environment,
+                                                                     folder / f"{number:03d}-py")
+        rust_rc, rust_out, rust_err = twoway.run_in_powershell([*rust_pm, *argv], home, case_environment,
+                                                               folder / f"{number:03d}-rs")
+        row = {"home": CONFIG_CASE, "case": f"PowerShell: {' '.join(argv)}", "rc": [python_rc, rust_rc]}
+        twoway.judge(row,
+                     subprocess.CompletedProcess(argv, python_rc, "\n".join(python_out).encode("utf-8"),
+                                                 "".join(line + "\n" for line in python_err).encode("utf-8")),
+                     subprocess.CompletedProcess(argv, rust_rc, "\n".join(rust_out).encode("utf-8"),
+                                                 "".join(line + "\n" for line in rust_err).encode("utf-8")))
+        comparison.add(row, None)
+        comparison.powershell["cases"] += 1
+        comparison.powershell["stdout_lines"] += len(python_out)
+        comparison.powershell["stderr_lines"] += len(python_err)
+    comparison.require_cases(CONFIG_CASE, "config_powershell", len(argv_list))
+
+
+def expand_config_real(template: list[list[str]], home: Path) -> list[list[str]]:
+    """실제 홈 단계의 자리 표시를 등록부의 저장소와 대여 행으로 펼친다."""
+    records = real_records(home)
+    slots = [row["slot"] for row in records.get("leases", [])]
+    areas = home / ".project_manager" / "board" / "areas.md"
+    if not areas.is_file():
+        areas = home / ".project_manager" / "areas.md"
+    repos = []
+    if areas.is_file():
+        for line in areas.read_text(encoding="utf-8").splitlines():
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if line.lstrip().startswith("|") and cells and cells[0] not in ("repo", "") and not set(cells[0]) <= set("-:"):
+                repos.append(cells[0])
+    steps = []
+    for step in template:
+        joined = " ".join(step)
+        if "{each_repo}" in joined:
+            steps += [[item.replace("{each_repo}", name) for item in step] for name in repos]
+        elif "{each_row_slot}" in joined:
+            steps += [[item.replace("{each_row_slot}", slot) for item in step] for slot in slots]
+        else:
+            steps.append(step)
+    return steps
+
+
+def compare_config_real(real: Path, work: Path, spec: dict, environment: dict[str, str], comparison) -> None:
+    """실제 홈 사본: 읽기 단계와, 사본을 다시 뜬 자리의 `worktree prune-stale`(대여 기록만 쓴다)."""
+    for absent in (".repos", "work"):
+        if (real / absent).exists():
+            raise RuntimeError(f"실제 홈 사본에 {absent}/ 가 있다(공용 저장소·원격에 닿을 수 있음)")
+    board_cmd_cases.ensure_real_copy_safe(real, work, environment)
+    reads = expand_config_real(spec["config_real"], real)
+    python_rows = [config_run_step("py", real, real, step, environment) for step in reads]
+    rust_rows = [config_run_step("rs", real, real, step, environment) for step in reads]
+    count = config_compare_rows(CONFIG_CASE + "(실제 홈)", python_rows, rust_rows, comparison)
+    comparison.require_cases(CONFIG_CASE, "config_real", count)
+    writes_root = work / "real-config"
+    shutil.copytree(real, writes_root, symlinks=True)
+    config_run_both(CONFIG_CASE + "(실제 홈 쓰기)", writes_root, writes_root, spec["config_real_writes"], environment,
+                    comparison)
+
+
+def compare_config_commands(work: Path, environment: dict[str, str], comparison, real_home: Path | None) -> None:
+    """R3-05 명령 묶음 일곱을 홈 B·N·A 에서 두 판으로 돈다(설계 12장)."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    for group in CONFIG_GROUPS:
+        if not spec.get(group):
+            comparison.require_cases(CONFIG_CASE, f"사례 파일 묶음 {group}", 0)
+            return
+    inherited = {name for name in os.environ if name.upper().startswith(INHERITED_PREFIX)} - set(KEPT_VARIABLES)
+    fixed = {**{name: value for name, value in environment.items() if name not in inherited}, **FIXED_DATES,
+             **board_cmd_cases.FIXED_IDENTITY, board_cmd_cases.NOW_VARIABLE: board_cmd_cases.FIXED_NOW}
+    plans = (("B", ("config_repo", "config_slots", "config_fail", "config_args")),
+             ("N", ("config_repo", "config_slots", "config_fail", "config_args", "config_mixed")),
+             ("A", ("config_repo",)))
+    for layout, groups in plans:
+        for group in groups:
+            root = work / f"config-{layout}-{group}"
+            home = make_config_root(root, layout, fixed)
+            sides = ((("py", None), ("rs", None)) if group != "config_mixed" else
+                     (("py", None), ("py", MIXED_SPLIT), ("rs", MIXED_SPLIT)))
+            config_run_both(f"{CONFIG_CASE} 홈 {layout} {group}", root, home, spec[group], fixed, comparison, sides)
+    if os.name == "nt":
+        root = work / "config-B-powershell"
+        home = make_config_root(root, "B", fixed)
+        config_powershell(home, work, fixed, spec["config_powershell"], comparison)
+    if real_home is not None:
+        compare_config_real(real_home, work, spec, fixed, comparison)

@@ -245,6 +245,33 @@ pub fn normalize_slot_value(text: &str) -> String {
     text
 }
 
+/// `slot_path_name(value)` — 슬롯 경로 값의 마지막 마디(OS 무관). `work/A_1` → `A_1`, `.` → `.`, 빈 값 → 빈 글.
+pub fn slot_path_name(text: &str) -> String {
+    let normalized = normalize_slot_value(text);
+    normalized.rsplit('/').next().unwrap_or_default().to_string()
+}
+
+/// `slot_path_resolution` 의 판정. Python 의 "읽을 수 없음"(`SLOT_PATH_RECORD_UNREADABLE`)은 없다(읽기 실패는 엔진 오류).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotPathStatus {
+    /// 활성 행 하나가 그 번호를 점유한다(경로가 있다).
+    Ok,
+    /// 정상 대여 기록에 그 번호를 점유한 활성 행이 없다.
+    RowAbsent,
+    /// 같은 번호를 서로 다른 경로가 주장한다.
+    Conflict,
+    /// 대여 기록 파일이 없다.
+    RecordMissing,
+}
+
+/// `SlotPathResolution` — 번호 → 경로 해소 결과와 판정 사유.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotPathResolution {
+    pub status: SlotPathStatus,
+    pub path: Option<String>,
+    pub detail: String,
+}
+
 /// 슬롯 경로 값의 접두(`work/`).
 const WORK_PREFIX: &str = "work/";
 
@@ -625,5 +652,23 @@ mod tests {
         assert_eq!(path_component_rejection("nul.txt").unwrap(), "'nul.txt' — Windows 예약 장치 이름이다");
         assert_eq!(path_component_rejection("COM0"), None);
         assert_eq!(path_component_rejection("..").unwrap(), "'..' — 현재/상위 마디는 이름이 아니다");
+    }
+
+    /// `slot_path_name` — 끝 빗금·백슬래시·앞뒤 공백을 정규화한 뒤 마지막 마디.
+    #[test]
+    fn slot_path_name_takes_the_last_component() {
+        for (value, want) in [
+            ("work/A_1", "A_1"),
+            ("work/A_1/", "A_1"),
+            ("work\\A_1", "A_1"),
+            (" work/A_1 ", "A_1"),
+            ("D:/x/A_1", "A_1"),
+            ("A_1", "A_1"),
+            (".", "."),
+            ("/", ""),
+            ("", ""),
+        ] {
+            assert_eq!(slot_path_name(value), want, "{value:?}");
+        }
     }
 }

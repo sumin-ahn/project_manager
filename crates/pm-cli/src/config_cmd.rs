@@ -1,0 +1,91 @@
+//! `pm config`·`pm worktree` 분기와 거절 글 고르기 도우미 (Python `cli/config_cmd._main` 의 R3-05 갈래, `worktree_cmd.main` 의 분기).
+//!
+//! 처리 함수는 출력과 `Exit` 를 돌려준다. Python CLI 가 잡지 않던 거절은 `uncaught` 로 엔진 오류(`[엔진 오류] 형: 글`, Python
+//! traceback 끝 줄과 같은 꼴)가 된다.
+
+use crate::config_cli::{ConfigCommand, WorktreeCommand};
+use crate::{config_repo, config_slots, config_verify, worktree_cmd};
+use pm_core::exit::{EngineError, Exit, PmError};
+use pm_infra::ctx::Ctx;
+use pm_infra::worktree_pool::{SlotOpError, SlotRefusal};
+
+pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmError> {
+    match command {
+        ConfigCommand::RepoAdd(args) => config_repo::repo_add(ctx, args),
+        ConfigCommand::RepoProtected { name, value } => config_repo::repo_protected(ctx, name, value.as_deref()),
+        ConfigCommand::RepoList => config_repo::repo_list(ctx),
+        ConfigCommand::WorktreeAdd(args) => config_slots::worktree_add(ctx, args),
+        ConfigCommand::WorktreePruneStale => config_slots::worktree_prune_stale(ctx),
+        ConfigCommand::WorktreeRemove { slot, user_ack, force } => config_slots::worktree_remove(ctx, slot, user_ack, *force),
+        ConfigCommand::Verify { target, value } => config_verify::verify(ctx, target, value.as_deref()),
+        ConfigCommand::Alloc { repo, task, folders } => config_slots::alloc(ctx, repo, task, folders.as_deref()),
+        ConfigCommand::Release { slot, task, force } => config_slots::release(ctx, slot, task.as_deref(), *force),
+    }
+}
+
+pub(crate) fn run_worktree(ctx: &Ctx, command: &WorktreeCommand) -> Result<Exit, PmError> {
+    match command {
+        WorktreeCommand::Status { slot, task } => worktree_cmd::status(ctx, slot.as_deref(), task.as_deref()),
+        WorktreeCommand::Rebase { slot, task, onto } => worktree_cmd::rebase(ctx, slot.as_deref(), task.as_deref(), onto.as_deref()),
+        WorktreeCommand::Refresh { slot, onto } => worktree_cmd::refresh(ctx, slot, onto.as_deref()),
+        WorktreeCommand::Record { slot } => worktree_cmd::record(ctx, slot),
+        WorktreeCommand::Switch { slot, branch } => worktree_cmd::switch(ctx, slot, branch),
+        WorktreeCommand::Dev { submodule, branch, identity } => worktree_cmd::dev(ctx, submodule, branch, identity),
+        WorktreeCommand::Sync(identity) => worktree_cmd::sync(ctx, identity),
+    }
+}
+
+/// Python 에서 `RuntimeError` 하위인 거절(명령이 `except RuntimeError` 로 잡는 것).
+pub(crate) fn is_python_runtime_error(refusal: &SlotRefusal) -> bool {
+    matches!(
+        refusal,
+        SlotRefusal::BareRepoMissing(_)
+            | SlotRefusal::BranchParent(_)
+            | SlotRefusal::Runtime(_)
+            | SlotRefusal::ReadonlySlotMutation(_)
+            | SlotRefusal::ReadonlySlotNotLeasable(_)
+            | SlotRefusal::RefreshRefused(_)
+            | SlotRefusal::SwitchRefused(_)
+            | SlotRefusal::TaskBranchRefused(_)
+            | SlotRefusal::SlotResolution(_)
+            | SlotRefusal::Folders(_)
+    )
+}
+
+/// Python CLI 가 잡지 않던 거절 → 엔진 오류(형 이름, 글).
+pub(crate) fn uncaught(refusal: SlotRefusal) -> PmError {
+    PmError::Engine(EngineError::new(refusal.type_name(), refusal.to_string()))
+}
+
+/// 거절은 잡지 않은 것으로(엔진 오류), 그 밖은 그대로.
+pub(crate) fn unhandled(error: SlotOpError) -> PmError {
+    match error {
+        SlotOpError::Refused(refusal) => uncaught(refusal),
+        SlotOpError::Pm(error) => error,
+    }
+}
+
+/// `[중단] {글}` 을 표준 오류에 쓰고 종료 코드 1.
+pub(crate) fn refuse(ctx: &Ctx, text: &str) -> Exit {
+    ctx.out.err_line(&format!("[중단] {text}"));
+    Exit::Rejected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pm_core::worktree_records::{NeedsCreate, SlotResolutionError};
+
+    /// `RuntimeError` 하위만 고르고, 잡지 않은 거절은 형 이름과 글의 엔진 오류다.
+    #[test]
+    fn runtime_error_family_and_uncaught_engine_line() {
+        assert!(is_python_runtime_error(&SlotRefusal::Runtime("x".into())));
+        assert!(is_python_runtime_error(&SlotRefusal::SlotResolution(SlotResolutionError("x".into()))));
+        assert!(!is_python_runtime_error(&SlotRefusal::NeedsCreate(NeedsCreate { repo: "R".into() })));
+        assert!(!is_python_runtime_error(&SlotRefusal::Value("x".into())));
+        match uncaught(SlotRefusal::Value("값 오류".into())) {
+            PmError::Engine(error) => assert_eq!(error.lines(), ["[엔진 오류] ValueError: 값 오류"]),
+            PmError::Reject(_) => panic!("엔진 오류여야 한다"),
+        }
+    }
+}

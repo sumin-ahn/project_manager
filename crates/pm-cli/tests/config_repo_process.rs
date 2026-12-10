@@ -1,0 +1,140 @@
+//! 실제 실행 파일 `pm --home <홈> config …` 의 `repo add`·`repo list`·`repo protected`·`verify` 시험(설계 11.4절). 홈 B·N·A 는
+//! `slot_home` 이 만든다. 단위 시험(`config_repo::tests`, `config_verify::tests`)이 출력 글과 거절을 보고, 여기서는 프로세스 경계에서만
+//! 보이는 것(board 커밋과 올리기, 원격 없는 홈, board 폴더 없는 홈, 홈 찾기 앞의 도움말, 두 홈, 다른 프로세스의 잠금)을 본다.
+
+mod common;
+mod slot_home;
+
+use common::{hermetic, Tmp};
+use slot_home::{Layout, SlotHome};
+use std::io::{BufRead, BufReader};
+use std::process::Stdio;
+
+/// 홈 밖에서 인자 없는 `pm config` 는 홈을 찾기 전에 도움말과 1, 그룹만 준 `pm config repo` 는 도움말과 0(설계 D9, PM 확인 P2).
+#[test]
+fn help_comes_before_home_lookup() {
+    let tmp = Tmp::new("cfg-help");
+    let outside = tmp.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for (args, code) in [(&["config"][..], 1), (&["config", "repo"], 0), (&["worktree", "--help"], 0)] {
+        let output = hermetic(env!("CARGO_BIN_EXE_pm"), &tmp).args(args).current_dir(&outside).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(String::from_utf8(output.stdout).unwrap().starts_with("Usage: pm "), "{args:?}");
+    }
+}
+
+/// 홈 B: 실제 clone 으로 등록(`test_pm_config_repo_add_*` 의 실제 git 갈래), `repo protected` 쓰기와 `verify <저장소> <값>` 은
+/// board 커밋 하나씩을 만들어 원격에 올린다. `repo add` 는 board 동기를 부르지 않아 등록부가 커밋되지 않은 채 남고(설계 6.2절)
+/// 다음 동기가 함께 담는다. 보호 훅 폴더는 만들지 않는다(설계 D1).
+#[test]
+fn board_sync_after_registry_writes_on_home_b() {
+    let home = SlotHome::new("cfg-b", Layout::B);
+    home.registered("code");
+    assert_eq!(home.board_commits(), 1);
+    assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "?? areas.md\n");
+    let run = home.ok(&["config", "repo", "protected", "code", "main,develop"]);
+    assert_eq!(run.err, "");
+    assert_eq!(home.board_commits(), 2);
+    let run = home.ok(&["config", "verify", "code", "command: make check"]);
+    assert_eq!(run.out, "✓ areas.md verify 갱신: code  (정하지 않음) → command: make check\n");
+    assert_eq!(home.board_commits(), 3);
+    assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "");
+    let remote_head = home.git(&home.tmp.0.join("board-remote.git"), &["rev-parse", "main"]);
+    assert_eq!(remote_head, home.git(&home.board(), &["rev-parse", "HEAD"]));
+    let list = home.ok(&["config", "repo", "list"]);
+    assert!(list.out.contains("code  ") && list.out.contains("main,develop") && list.out.contains("command: make check"), "{}", list.out);
+    assert!(!home.home.join(".project_manager/.local/repo-hooks").exists());
+}
+
+/// 홈 N(board 원격 없음): 쓰기는 로컬 커밋을 남기고 동기 보류 한 줄과 함께 0(사용자 결정 2026-12-10, 대조 시나리오 6).
+#[test]
+fn home_without_board_remote_keeps_the_local_commit() {
+    let home = SlotHome::new("cfg-n", Layout::N);
+    home.registered("code");
+    let run = home.pm(&["config", "repo", "protected", "code", "main"]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.err, "  ⚠ board sync 보류 — pull --rebase 실패(offline/conflict). 로컬 commit 은 보존되며 다음 mutation 이 catch-up 한다.\n");
+    assert_eq!(home.board_commits(), 2);
+}
+
+/// `test_pm_config_repo_add_writes_board_resolved_areas_legacy`(홈 A): board 폴더가 없으면 등록부는 `.project_manager/areas.md` 다.
+/// board git 이 없어 쓰기는 동기 없이 끝난다.
+#[test]
+fn board_less_home_writes_the_legacy_registry() {
+    let home = SlotHome::new("cfg-a", Layout::A);
+    home.registered("code");
+    assert!(home.areas().exists() && !home.home.join(".project_manager/wiki/areas.md").exists());
+    let run = home.ok(&["config", "repo", "protected", "code", "main"]);
+    assert_eq!(run.err, "");
+    assert!(std::fs::read_to_string(home.areas()).unwrap().contains("| code |  | "));
+}
+
+/// `test_s8c_two_homes_repo_list_reads_each_registry` — 홈마다 자기 등록부만 읽고 바꾸지 않는다.
+#[test]
+fn two_homes_list_their_own_registry() {
+    let homes = [SlotHome::new("cfg-two-a", Layout::N), SlotHome::new("cfg-two-b", Layout::N)];
+    for (home, name) in homes.iter().zip(["alpha", "beta"]) {
+        std::fs::write(
+            home.areas(),
+            format!("| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| {name} | | | | | main | | |\n"),
+        )
+        .unwrap();
+    }
+    for (index, name, other) in [(0, "alpha", "beta"), (1, "beta", "alpha"), (1, "beta", "alpha"), (0, "alpha", "beta")] {
+        let before = std::fs::read(homes[index].areas()).unwrap();
+        let run = homes[index].ok(&["config", "repo", "list"]);
+        assert!(run.out.contains(name) && !run.out.contains(other), "{}", run.out);
+        assert_eq!(std::fs::read(homes[index].areas()).unwrap(), before);
+    }
+}
+
+/// `test_ticket_copy_exclude_append_holds_a_lock`: 제외 규칙 쓰기는 bare 의 `info/pm-exclude.lock` 을 잡는다. 시험 프로세스가 잠금을
+/// 쥔 동안 띄운 `repo add`(이미 등록·bare 있음, 원격을 치워 fetch 경고가 표준 오류에 먼저 나온다)는 경고 뒤 잠금에서 기다리고,
+/// 잠금을 놓으면 규칙 한 줄로 끝난다. 잠금 자리가 폴더면 잠그지 못해 엔진 오류다(잠금을 거치지 않는 구현은 이 갈래에서 0 이 된다).
+#[test]
+fn ticket_copy_exclude_waits_for_the_bare_lock() {
+    let home = SlotHome::new("cfg-lock", Layout::N);
+    let remote = home.registered("code");
+    let exclude = home.bare("code").join("info/exclude");
+    std::fs::write(&exclude, "# git default\n").unwrap();
+    let moved = home.tmp.0.join("moved-remote");
+    std::fs::rename(&remote, &moved).unwrap();
+    let lock = home.bare("code").join("info/pm-exclude.lock");
+    let (sender, receiver) = std::sync::mpsc::channel::<()>();
+    let (held_sender, held_receiver) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let lock = lock.clone();
+        std::thread::spawn(move || {
+            pm_infra::fs::exclusive_file_lock(&lock, pm_infra::fs::DEFAULT_LOCK_MODE, || {
+                held_sender.send(()).unwrap();
+                receiver.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        })
+    };
+    held_receiver.recv().unwrap();
+    let mut child = home.command(&["config", "repo", "add", "code"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    stderr.read_line(&mut first).unwrap();
+    assert!(first.starts_with("[경고] bare `git -C ") && first.contains(" fetch origin` 실패"), "{first}");
+    assert_eq!(std::fs::read_to_string(&exclude).unwrap(), "# git default\n", "잠금을 쥔 동안은 쓰지 않는다");
+    sender.send(()).unwrap();
+    holder.join().unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(&exclude).unwrap(),
+        "# git default\n# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
+    );
+    std::fs::rename(&moved, &remote).unwrap();
+    std::fs::write(&exclude, "").unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir_all(&lock).unwrap();
+    let run = home.pm(&["config", "repo", "add", "code"]);
+    assert_eq!(run.code, 1, "{}{}", run.out, run.err);
+    // 폴더를 파일로 여는 오류의 이름은 OS 를 따른다(Linux `IsADirectoryError`, Windows `PermissionError` 의 WinError 5).
+    assert!(run.err.starts_with("[엔진 오류] ") && run.err.contains("pm-exclude.lock"), "{}", run.err);
+    assert_eq!(std::fs::read_to_string(&exclude).unwrap(), "");
+}

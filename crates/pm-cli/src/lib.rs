@@ -13,10 +13,18 @@ mod board_new;
 mod board_prefix;
 mod board_round;
 mod board_ticket;
+pub mod config_cli;
+mod config_cmd;
+mod config_repo;
+mod config_slots;
+mod config_verify;
 mod dispatch;
 mod task_args;
+#[cfg(test)]
+mod test_git;
+mod worktree_cmd;
 
-use cli::{BoardCommand, Invocation};
+use cli::{BoardCommand, Invocation, PmCommand};
 use pm_core::board_command_rules::MUTATION_SUBCOMMANDS;
 use pm_core::exit::{Exit, PmError};
 use pm_infra::clock::Clock;
@@ -44,11 +52,24 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         Ok(invocation) => invocation,
         Err(error) => return Ok(report_parse_error(&error, out)),
     };
+    // 하위 명령이 빠진 `pm config`·그룹 도움말은 홈을 찾지 않는다(Python `pm-config` 는 어느 폴더에서나 도움말이다).
+    if let PmCommand::Help { text, exit } = &command {
+        for line in text.lines() {
+            out.line(line);
+        }
+        return Ok(*exit);
+    }
     let root = locate_root(cwd, home.as_deref())?;
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let runner = wrap_git(RealGit::new(env)?);
     let git = CachingGit::new(runner.as_ref());
     let ctx = Ctx { home: home_at(&root, None, None)?, cwd, env, git: &git, out, clock };
+    let command = match command {
+        PmCommand::Board(command) => command,
+        PmCommand::Config(command) => return config_cmd::run_config(&ctx, &command),
+        PmCommand::Worktree(command) => return config_cmd::run_worktree(&ctx, &command),
+        PmCommand::Help { .. } => unreachable!("홈을 찾기 전에 끝났다"),
+    };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.
     let name = command.name();
     if MUTATION_SUBCOMMANDS.contains(&name) && dispatch::guard_worktree_wrong_repo(&ctx, name)? {

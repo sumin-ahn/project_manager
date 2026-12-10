@@ -152,6 +152,19 @@ pub fn prefix_registered(home: &Home, prefix: &str) -> Result<bool, EngineError>
     Ok(row_for_prefix(&areas_rows(home)?, prefix).is_some())
 }
 
+/// `_areas_git_url(home, repo)` — 그 저장소의 `git` 칸(bare 를 다시 받을 주소). 행 없음·칸 없음·빈 값이면 None, 같은 저장소의
+/// 행이 여럿이면 첫 행.
+pub fn areas_git_url(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
+    repo_cell(home, repo, "git")
+}
+
+/// `_areas_protected_cell(home, repo)` — 그 저장소 행의 `protected` 칸 원문(출처 판정용). 행 없음은 None, 칸 없음·빈 칸은
+/// `Some("")`.
+pub fn repo_protected_cell(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
+    let rows = areas_rows(home)?;
+    Ok(row_for_repo(&rows, repo).map(|row| row_get(row, "protected").unwrap_or_default().to_string()))
+}
+
 // ── PM 홈 자기 행 좌표 ───────────────────────────────────────────────────
 
 /// 홈 git 을 묻다 멈춘 까닭. 앞 셋은 `[중단]` 글(종료 코드 1), `Git`·`Resolve` 는 엔진 오류다.
@@ -480,6 +493,42 @@ mod tests {
             let lower = crate::paths::home_at(&PathBuf::from(display(&repo).to_lowercase()), None, None).unwrap();
             assert_eq!(self_repo_git(&git, &lower).unwrap(), "git@h:me/a.git");
         }
+    }
+
+    /// `test_board_per_repo.py` 의 `test_areas_git_url_resolves_from_areas`, `test_areas_git_url_absent_repo_is_none`,
+    /// `test_areas_git_url_no_registry_is_none`, `test_areas_git_url_empty_column_is_none`, `test_areas_git_url_duplicate_rows_first_match` —
+    /// 등록 주소, 미등록·파일 없음·빈 칸은 None, 중복 행은 첫 행.
+    #[test]
+    fn areas_git_url_reads_the_first_registered_row() {
+        let d = TempDir::new();
+        let home = home_in(d.path());
+        assert_eq!(areas_git_url(&home, "service-a").unwrap(), None);
+        let af = areas_file(&home).unwrap();
+        std::fs::write(
+            &af,
+            "# Area Registry\n\n| repo | prefix | git | verify | owner |\n|---|---|---|---|---|\n\
+             | service-a | PAY | git@h:first/a.git | command: pytest -q | alice |\n\
+             | service-a | PAY | git@h:second/a.git | | alice |\n| service-b | B | git@h:me/b.git | | bob |\n| empty | E |  | | c |\n",
+        )
+        .unwrap();
+        assert_eq!(areas_git_url(&home, "service-a").unwrap().as_deref(), Some("git@h:first/a.git"));
+        assert_eq!(areas_git_url(&home, "service-b").unwrap().as_deref(), Some("git@h:me/b.git"));
+        assert_eq!(areas_git_url(&home, "nope").unwrap(), None);
+        assert_eq!(areas_git_url(&home, "empty").unwrap(), None);
+    }
+
+    /// `repo_protected_cell` 은 행 없음(None)과 빈 칸(`Some("")`)과 칸 없는 표(`Some("")`)를 가른다.
+    #[test]
+    fn protected_cell_separates_missing_row_from_empty_cell() {
+        let d = TempDir::new();
+        let home = home_in(d.path());
+        areas_append(&home, &NewAreaRow { protected: "main,rel", ..row("a", "") }).unwrap();
+        areas_append(&home, &row("b", "")).unwrap();
+        assert_eq!(repo_protected_cell(&home, "a").unwrap().as_deref(), Some("main,rel"));
+        assert_eq!(repo_protected_cell(&home, "b").unwrap().as_deref(), Some(""));
+        assert_eq!(repo_protected_cell(&home, "c").unwrap(), None);
+        std::fs::write(areas_file(&home).unwrap(), "| repo | prefix |\n|---|---|\n| a | A |\n").unwrap();
+        assert_eq!(repo_protected_cell(&home, "a").unwrap().as_deref(), Some(""));
     }
 
     use std::path::PathBuf;

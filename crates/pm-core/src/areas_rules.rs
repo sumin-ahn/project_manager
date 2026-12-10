@@ -105,6 +105,14 @@ pub const SYMREF_BRANCH_PREFIX: &str = "refs/heads/";
 const CELL_SEPARATOR: &str = " | ";
 const PROTECTED_SEPARATOR: char = ',';
 
+/// `_validate_repo_name(name)` — `^[A-Za-z0-9][A-Za-z0-9_-]*$` 를 글 전체에 맞춘다(Python `fullmatch`, ASCII 만). 폴더 탈출·
+/// 경로 구분자·공백·`.`·앞 `-`·빈 이름·끝 줄바꿈을 막는다.
+pub fn validate_repo_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// `_validate_protected_tokens(value)` — 브랜치 목록 또는 거절 사유 글. 형식만 본다(브랜치 실재는 보지 않는다).
 pub fn validate_protected_tokens(value: &str) -> Result<Vec<String>, String> {
     use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
@@ -381,5 +389,16 @@ mod write_tests {
             AreasCellError::HeaderNotCanonical
         );
         assert_eq!(protected_branches(None), DEFAULT_PROTECTED);
+    }
+
+    /// `test_validate_repo_name_helper` — 허용 패턴과 위반 표(끝 줄바꿈 포함).
+    #[test]
+    fn validate_repo_name_matches_the_whole_text() {
+        for ok in ["billing", "web_api", "svc-1", "A", "9", "a1_b-2"] {
+            assert!(validate_repo_name(ok), "{ok:?}");
+        }
+        for bad in ["../x", "a/b", "a b", "", "-x", ".", "..", "a.b", "a\tb", "a\nb", "_x", "billing\n", "x\n", "한글", "ａ"] {
+            assert!(!validate_repo_name(bad), "{bad:?}");
+        }
     }
 }

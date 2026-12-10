@@ -424,7 +424,10 @@ fn mutation_argv_list_covers_all_mutations() {
         .iter()
         .map(|argv| {
             let full: Vec<std::ffi::OsString> = ["pm", "board"].iter().chain(argv.iter()).map(|part| part.into()).collect();
-            pm_cli::cli::parse(full).unwrap().command.name().to_string()
+            match pm_cli::cli::parse(full).unwrap().command {
+                pm_cli::cli::PmCommand::Board(command) => command.name().to_string(),
+                _ => panic!("board 명령이 아니다"),
+            }
         })
         .collect();
     let registered_mutations: BTreeSet<String> = registered_subcommands().into_iter().filter(|name| MUTATION_SUBCOMMANDS.contains(&name.as_str())).collect();
