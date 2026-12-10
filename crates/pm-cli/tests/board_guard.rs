@@ -101,7 +101,17 @@ fn worktree_anchor(worktree: &Path, pm_home: &Path, subcommand: &str) -> String 
 fn registered_subcommands() -> BTreeSet<String> {
     let command = pm_cli::cli::command();
     let board = command.get_subcommands().find(|sub| sub.get_name() == "board").expect("board 하위 명령");
-    board.get_subcommands().map(|sub| sub.get_name().to_string()).collect()
+    // 묶음 명령(`idea`·`prefix`)은 잎 이름 `<묶음> <잎>` 으로 편다(Python 분류 키와 같은 꼴).
+    let mut names = BTreeSet::new();
+    for sub in board.get_subcommands() {
+        let leaves: Vec<String> = sub.get_subcommands().map(|leaf| format!("{} {}", sub.get_name(), leaf.get_name())).collect();
+        if leaves.is_empty() {
+            names.insert(sub.get_name().to_string());
+        } else {
+            names.extend(leaves);
+        }
+    }
+    names
 }
 
 fn read_argv(subcommand: &str) -> Vec<&str> {
@@ -113,7 +123,9 @@ fn read_argv(subcommand: &str) -> Vec<&str> {
 }
 
 /// 이 실행 파일에 등록된 쓰는 명령의 최소 인자(Python `_MUTATION_ARGVS` 가운데 등록된 몫).
-const MUTATION_ARGVS: [&[&str]; 9] = [
+const MUTATION_ARGVS: [&[&str]; 20] = [
+    &["new", "stray 유발"],
+    &["promote", "T-0100"],
     &["claim", "T-0100"],
     &["complete", "T-0100"],
     &["discard", "T-0100", "merged", "--reason", "T-0101 로 병합"],
@@ -123,6 +135,15 @@ const MUTATION_ARGVS: [&[&str]; 9] = [
     &["unblock", "T-0100"],
     &["tier", "T-0100", "hard"],
     &["design", "T-0100", "required"],
+    &["promote-scope", "somedoc.md", "--to", "shared"],
+    &["reid", "T-0100", "T-0101"],
+    &["idea", "new", "아이디어"],
+    &["idea", "promote", "0001"],
+    &["idea", "kill", "0001"],
+    &["prefix", "rename", "AAA", "BBB"],
+    &["prefix", "strip", "AAA"],
+    &["prefix", "merge", "AAA", "--into", "BBB"],
+    &["prefix", "delete", "AAA"],
 ];
 
 fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
@@ -138,7 +159,7 @@ fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
 fn every_read_subcommand_surfaces_real_worktree_anchor() {
     let (tmp, pm_home, worktree) = fixture();
     let reads: Vec<String> = registered_subcommands().into_iter().filter(|name| READ_SUBCOMMANDS.contains(&name.as_str())).collect();
-    assert_eq!(reads, ["list", "show", "tier-signals"]);
+    assert_eq!(reads, ["idea list", "list", "prefix list", "show", "tier-signals"]);
     for subcommand in &reads {
         let run = run_at(&tmp, &worktree, &read_argv(subcommand));
         assert_eq!(first_line(&run), worktree_anchor(&worktree, &pm_home, subcommand), "{subcommand}: {run:?}");
@@ -405,10 +426,10 @@ fn mutation_dispatch_fails_loud_from_worktree() {
 
 #[test]
 fn new_from_worktree_creates_no_stray_ticket() {
-    // `new` 는 R2-10 의 하위 명령이라 이 실행 파일에 없다(인자 오류 2). 작업 폴더에서 불러도 티켓·대시보드가 생기지 않는지 본다.
+    // 작업 폴더에서 부른 `new` 는 가드가 거절하고(1) 티켓·대시보드가 생기지 않는다.
     let (tmp, _pm_home, worktree) = fixture();
     let run = run_at(&tmp, &worktree, &["new", "stray 유발"]);
-    assert_ne!(run.code, 0);
+    assert_eq!(run.code, 1, "{run:?}");
     assert!(stray_tickets(&worktree).is_empty());
     assert!(!worktree.join(".project_manager/wiki/board.md").exists());
 }
@@ -429,7 +450,7 @@ fn lint_falsealarm_root_detected_but_read_paths_ungated() {
 fn every_subcommand_is_classified() {
     // 이 실행 파일의 등록 하위 명령은 모두 분류돼 있다. 분류 표의 나머지(뒤 티켓 몫)는 그 티켓이 등록할 때 같은 시험이 본다.
     let registered = registered_subcommands();
-    assert_eq!(registered.len(), 12, "{registered:?}");
+    assert_eq!(registered.len(), 25, "{registered:?}");
     for name in &registered {
         let classified = MUTATION_SUBCOMMANDS.contains(&name.as_str()) || READ_SUBCOMMANDS.contains(&name.as_str()) || SIDECAR_SUBCOMMANDS.contains(&name.as_str());
         assert!(classified, "미분류 하위 명령 {name}");
@@ -476,7 +497,7 @@ fn read_board_resolution_opens_only_read_dispatch() {
         let argv: Vec<&str> = if READ_SUBCOMMANDS.contains(&name.as_str()) {
             read_argv(&name)
         } else {
-            MUTATION_ARGVS.iter().find(|argv| argv[0] == name).unwrap().to_vec()
+            MUTATION_ARGVS.iter().find(|argv| name.split(' ').eq(argv.iter().copied().take(name.split(' ').count()))).unwrap().to_vec()
         };
         let run = run_at(&tmp, &worktree, &argv);
         let opened = run.out.contains(&format!("PM 입력 대상 저장소: {}", display(&pm_home)));
@@ -633,4 +654,45 @@ fn external_tickets_dir_present_is_board_tickets() {
     assert_eq!(tickets_dir_of(&tmp.0), tmp.0.join(".project_manager/board/tickets"));
     std::fs::write(tmp.0.join(".project_manager/board/tickets/done/T-0100-x.md"), "---\nid: T-0100\n---\n# x\n").unwrap();
     assert!(run_at(&tmp, &tmp.0, &["show", "T-0100"]).out.contains("-- T-0100 (done/) --"));
+}
+
+/// PM 홈에서의 `new` 는 가드를 지나 실제로 발행한다(오탐 0).
+#[test]
+fn pm_home_cwd_new_proceeds_past_guard() {
+    let tmp = Tmp::new("guard");
+    let pm_home = tmp.0.join("pmhome");
+    let pm_dir = pm_home.join(".project_manager");
+    make_real_board(&pm_dir, true);
+    std::fs::create_dir_all(pm_dir.join(".local")).unwrap();
+    std::fs::write(pm_dir.join("local.conf"), "identity.user=alice\n").unwrap();
+    std::fs::write(pm_dir.join("board/tickets/_template.md"), "---\nid: T-NNNN\ntitle: <제목>\ntouches: []\n---\n# T-NNNN — <제목>\n\n## 목표\n채움.\n").unwrap();
+    seed_repo(&tmp, &pm_home.join("work/code_1"));
+    std::fs::write(
+        pm_dir.join(".local/worktree-leases.json"),
+        r#"{"leases": [{"slot": "work/code_1", "repo": "code", "session": "pm-home-task", "state": "leased", "role": "work"}], "tasks": [{"name": "pm-home-task"}]}"#,
+    )
+    .unwrap();
+    let run = run_at(&tmp, &pm_home, &["new", "정상 발행", "--task", "pm-home-task"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!run.err.contains("worktree(코드 전용) 트리에서 실행") && !run.out.contains("worktree(코드 전용) 트리에서 실행"), "{run:?}");
+    let open: Vec<_> = std::fs::read_dir(pm_dir.join("board/tickets/open"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("T-"))
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+}
+
+/// 작업 폴더의 `idea list` 는 빈 작업 폴더가 아니라 같은 PM 홈의 idea 를 읽는다(첫 줄은 대체 입력 표시).
+#[test]
+fn worktree_idea_list_reads_pm_home_idea_content() {
+    let (tmp, pm_home, worktree) = fixture();
+    let ideas = pm_home.join(".project_manager/wiki/ideas/open");
+    std::fs::create_dir_all(&ideas).unwrap();
+    std::fs::write(ideas.join("0001-anchor.md"), "---\nid: '0001'\ntitle: PM home idea\nstatus: open\ntags: []\n---\n# idea\n").unwrap();
+    assert!(!worktree.join(".project_manager/wiki/ideas").exists());
+    let run = run_at(&tmp, &worktree, &["idea", "list"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.contains("PM home idea") && !run.out.contains("(no ideas)"), "{}", run.out);
+    assert!(first_line(&run).ends_with("(PM 홈 대체 입력: ideas)"), "{}", run.out);
 }

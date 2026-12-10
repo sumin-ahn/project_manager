@@ -5,13 +5,19 @@
 use crate::fnmatch::glob_names;
 use crate::fs::{is_absent, is_dir, read_text, read_text_keep_newlines, write_atomic, FsError};
 use crate::out::Out;
-use crate::paths::{display, drafts_dir, rel_to_repo, tickets_dir};
+use crate::paths::{display, drafts_dir, ideas_dir, rel_to_repo, tickets_dir};
 use pm_core::cluster_rules::CLUSTER_ID_PREFIX;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::platform::Os;
-use pm_core::ticket_rules::{parse_ticket_text, ticket_id_from_filename, TicketParseError, STATUS_DIRS};
-use pm_pycompat::pyfmt::{py_rstrip, py_str, py_strip};
+use pm_core::prefix_rules::format_ticket_id;
+use pm_core::ticket_rules::{
+    parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_prefix, TicketParseError, ID_SCAN_STATUSES,
+    IDEA_STATUS_DIRS, STATUS_DIRS,
+};
+use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_str, py_strip};
+use regex::Regex;
+use std::sync::OnceLock;
 use pm_pycompat::pyyaml::{safe_dump, Value};
 use std::path::{Path, PathBuf};
 
@@ -113,7 +119,7 @@ pub fn name_order(os: Os, name: &str) -> String {
 }
 
 /// 파이썬 `sorted(Path(dir).glob(pattern))` — 이름 순서 열쇠로 정렬한다(같은 열쇠는 디렉터리 읽기 순서).
-fn sorted_glob(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, EngineError> {
+pub fn sorted_glob(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, EngineError> {
     let mut names = glob_names(dir, pattern)?;
     names.sort_by_key(|name| name_order(Os::CURRENT, name));
     Ok(names.into_iter().map(|n| dir.join(n)).collect())
@@ -280,7 +286,7 @@ fn rename_after_check(src: &Path, dst: &Path) -> Result<(), FsError> {
 /// Windows — 받은 두 경로 값이 같으면 확인 뒤 이름 바꾸기(덮일 다른 파일이 없다), 다르면 확인과 이동이 OS 호출 하나다
 /// (대상이 있으면 `[WinError 183]`). 대소문자나 표기만 다른 같은 파일은 OS 호출로 가고 결과는 Python Windows `os.rename` 과 같다.
 #[cfg(windows)]
-fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
+pub(crate) fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
     if src == dst {
         return rename_after_check(src, dst);
     }
@@ -288,13 +294,122 @@ fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
 }
 
 #[cfg(not(windows))]
-fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
+pub(crate) fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
     rename_after_check(src, dst)
 }
 
 /// `move_ticket(home, src, dst_status)`.
 pub fn move_ticket(home: &Home, src: &Path, dst_status: &str) -> Result<PathBuf, FsError> {
     move_item(&tickets_dir(home), src, dst_status)
+}
+
+/// `move_idea(home, src, dst_status)` — idea 상태 폴더로 옮긴다(잠금 없음, Python 과 같다).
+pub fn move_idea(home: &Home, src: &Path, dst_status: &str) -> Result<PathBuf, FsError> {
+    move_item(&ideas_dir(home), src, dst_status)
+}
+
+/// `find_idea(home, iid)` — `(상태, 경로)`, 없으면 None(부르는 쪽이 `idea not found: {iid}` 를 낸다).
+pub fn find_idea(home: &Home, iid: &str) -> Result<Option<(String, PathBuf)>, EngineError> {
+    find_item(&ideas_dir(home), &IDEA_STATUS_DIRS, iid)
+}
+
+/// `_issued_ticket_id(home, path, fm)` 의 판정 — 머리말 `id`(Python `str(값).strip()`)가 ID 문법이면 그 값, 아니면(없음, 읽지 못함,
+/// 문법 밖) 파일 이름의 ID. `fm` 이 None 이면 머리말을 얻지 못한 파일이다.
+pub fn issued_id_from(path: &Path, fm: Option<&Value>) -> Result<Option<String>, EngineError> {
+    let raw = fm.and_then(|fm| fm.get("id")).filter(|value| **value != Value::Null);
+    let mut tid = raw.map(|value| py_strip(&py_str(value)).to_string()).unwrap_or_default();
+    if !tid.is_empty() && ticket_id_number(&tid)?.is_none() {
+        tid.clear();
+    }
+    if !tid.is_empty() {
+        return Ok(Some(tid));
+    }
+    Ok(path.file_name().and_then(|name| ticket_id_from_filename(&name.to_string_lossy())))
+}
+
+/// `_issued_ticket_id(home, path)` — 머리말을 `load_ticket_soft` 로 읽는다(못 읽으면 경고 한 줄 뒤 파일 이름).
+pub fn issued_ticket_id(home: &Home, path: &Path, out: &Out) -> Result<Option<String>, EngineError> {
+    let loaded = load_ticket_soft(home, path, out);
+    issued_id_from(path, loaded.as_ref().map(|(fm, _)| fm))
+}
+
+/// 이름 머리의 `\d+` 를 Python `int` 로 읽는다(u64 를 넘으면 `OverflowError` 엔진 오류, Rust 판만).
+fn leading_number(name: &str, digits: &str) -> Result<u64, EngineError> {
+    let mut number: u64 = 0;
+    for c in digits.chars() {
+        let digit = py_decimal_value(c).expect("정규식이 고른 숫자");
+        number = number.checked_mul(10).and_then(|n| n.checked_add(u64::from(digit))).ok_or_else(|| {
+            EngineError::new("OverflowError", format!("파일 이름의 번호가 u64 범위를 넘는다: {}", py_repr_str(name)))
+        })?;
+    }
+    Ok(number)
+}
+
+/// `next_numeric_id(base_dir, statuses, glob_pat, id_re)` — 상태 폴더마다 `glob` 에 걸린 파일 이름 머리를 `id_re`(`re.match`)로 읽어
+/// 가장 큰 값 + 1.
+pub fn next_numeric_id(base_dir: &Path, statuses: &[&str], glob_pattern: &str, id_re: &Regex) -> Result<u64, EngineError> {
+    let mut max_id: u64 = 0;
+    for status in statuses {
+        for name in glob_names(&base_dir.join(status), glob_pattern)? {
+            if let Some(found) = id_re.captures(&name) {
+                max_id = max_id.max(leading_number(&name, &found[1])?);
+            }
+        }
+    }
+    max_id.checked_add(1).ok_or_else(|| EngineError::new("OverflowError", "다음 번호가 u64 범위를 넘는다".to_string()))
+}
+
+fn legacy_name_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^T-(\d+)-").expect("티켓 이름 번호 정규식"))
+}
+
+fn idea_name_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(\d+)-").expect("idea 이름 번호 정규식"))
+}
+
+/// `_next_prefixed_id(home, prefix)` — 발행 ID 의 접두를 대소문자 접어 같은 시리즈의 최대 번호 + 1. 정본 대소문자는 가장 낮은
+/// `(번호, ID)` 티켓의 것이고 시리즈가 없으면 입력 표기다.
+pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, EngineError> {
+    let fold = prefix.to_lowercase();
+    let mut max_num: u64 = 0;
+    let mut lowest: Option<(u64, String)> = None;
+    for status in ID_SCAN_STATUSES {
+        let dir = tickets_dir(home).join(status);
+        for name in glob_names(&dir, "T-*.md")? {
+            let Some(tid) = issued_ticket_id(home, &dir.join(&name), out)? else { continue };
+            let Some(tid_prefix) = ticket_prefix(&tid) else { continue };
+            if tid_prefix.to_lowercase() != fold {
+                continue;
+            }
+            let Some(num) = ticket_id_number(&tid)? else { continue };
+            max_num = max_num.max(num);
+            if lowest.as_ref().is_none_or(|current| (num, &tid) < (current.0, &current.1)) {
+                lowest = Some((num, tid));
+            }
+        }
+    }
+    let canonical = match &lowest {
+        Some((_, tid)) => ticket_prefix(tid).expect("접두를 가진 ID"),
+        None => prefix.to_string(),
+    };
+    let next = max_num.checked_add(1).ok_or_else(|| EngineError::new("OverflowError", "다음 번호가 u64 범위를 넘는다".to_string()))?;
+    Ok(format_ticket_id(Some(&canonical), next))
+}
+
+/// `_next_id(home, prefix)` — 접두가 있으면 그 시리즈, 없으면 파일 이름 `T-(\d+)-` 의 최대 + 1 을 `T-NNNN` 으로.
+pub fn next_id(home: &Home, out: &Out, prefix: Option<&str>) -> Result<String, EngineError> {
+    match prefix.filter(|p| !p.is_empty()) {
+        Some(prefix) => next_prefixed_id(home, out, prefix),
+        None => Ok(format_ticket_id(None, next_numeric_id(&tickets_dir(home), &ID_SCAN_STATUSES, "T-*.md", legacy_name_re())?)),
+    }
+}
+
+/// `_next_idea_id(home)` — idea 파일 이름 `(\d+)-` 의 최대 + 1 을 네 자리로.
+pub fn next_idea_id(home: &Home) -> Result<String, EngineError> {
+    let n = next_numeric_id(&ideas_dir(home), &IDEA_STATUS_DIRS, "[0-9]*.md", idea_name_re())?;
+    Ok(format!("{n:04}"))
 }
 
 /// `CLUSTERS_DIRNAME`.
@@ -807,6 +922,31 @@ mod tests {
         let warnings = String::from_utf8(memory.0.borrow().clone()).unwrap();
         assert!(warnings.starts_with("경고: 티켓을 읽지 못해 건너뜁니다 — "), "{warnings}");
         assert!(warnings.contains("C-d.md"));
+    }
+
+    /// `test_s4b_board_flow.py::test_cluster_record_does_not_cross_homes` — 묶음 기록은 쓴 홈에서만 읽힌다.
+    #[test]
+    fn cluster_record_does_not_cross_homes() {
+        let d = TempDir::new();
+        let a = home_at(&d.path().join("a"), None, None).unwrap();
+        let b = home_at(&d.path().join("b"), None, None).unwrap();
+        dump_cluster(&a, &map(&[("id", s("C-unit")), ("tickets", Value::Seq(vec![s("T-0042")])), ("status", s("open"))])).unwrap();
+        let found = load_cluster(&a, "unit", &quiet()).unwrap().expect("a 의 기록");
+        assert_eq!(found.get("tickets"), Some(&Value::Seq(vec![s("T-0042")])));
+        assert_eq!(load_cluster(&b, "unit", &quiet()).unwrap(), None);
+    }
+
+    /// `test_s4b_board_flow.py::test_strict_cluster_read_does_not_turn_corruption_into_empty` — 엄격 읽기는 손상 기록을 빈 목록이 아니라
+    /// 정지 사유로 돌려준다.
+    #[test]
+    fn strict_cluster_read_does_not_turn_corruption_into_empty() {
+        let d = TempDir::new();
+        let home = home_at(&d.path().join("a"), None, None).unwrap();
+        let path = cluster_record_path(&home, "unit");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "---\nid: [unterminated\n---\n").unwrap();
+        let reason = all_clusters_strict(&home, &quiet()).unwrap().expect_err("손상 기록은 정지 사유");
+        assert!(reason.contains("전수 확인"), "{reason}");
     }
 
     #[cfg(unix)]

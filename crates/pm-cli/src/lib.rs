@@ -7,6 +7,9 @@
 pub mod cli;
 
 mod board;
+mod board_idea;
+mod board_new;
+mod board_prefix;
 mod board_round;
 mod board_ticket;
 mod dispatch;
@@ -63,6 +66,12 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         BoardCommand::Unblock(args) => board_ticket::cmd_unblock(&ctx, args),
         BoardCommand::Tier(args) => board_round::cmd_tier(&ctx, args),
         BoardCommand::Design(args) => board_round::cmd_design(&ctx, args),
+        BoardCommand::New(args) => board_new::cmd_new(&ctx, args),
+        BoardCommand::Promote(args) => board_new::cmd_promote(&ctx, args),
+        BoardCommand::PromoteScope(args) => board_new::cmd_promote_scope(&ctx, args),
+        BoardCommand::Idea(command) => board_idea::cmd_idea(&ctx, command),
+        BoardCommand::Reid(args) => board_prefix::cmd_reid(&ctx, args),
+        BoardCommand::Prefix(command) => board_prefix::cmd_prefix(&ctx, command),
     }
 }
 

@@ -60,6 +60,7 @@ RUST_CLOCK_READ = REPO_ROOT / "target" / "release" / "examples" / f"clock_read{E
 RUST_PY_IMPORTS = REPO_ROOT / "target" / "release" / "examples" / f"py_imports{EXECUTABLE_SUFFIX}"
 RUST_DOC_FRESHNESS = REPO_ROOT / "target" / "release" / "examples" / f"doc_freshness{EXECUTABLE_SUFFIX}"
 RUST_SLOT_OPS = stage3.RUST_SLOT_OPS
+RUST_BODY_LINT_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"body_lint_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -241,7 +242,7 @@ def build_rust() -> None:
         stdin=subprocess.DEVNULL,
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
-                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS):
+                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -651,6 +652,23 @@ def run_command_scenarios(name: str, home: Path, work: Path, places: list[Path],
         bundle.discard()
 
 
+def run_mixed_scenarios(name: str, home: Path, work: Path, places: list[Path], bares: list[Path],
+                        scenarios: list[tuple[str, list[dict], int]], environment: dict[str, str],
+                        comparison: Comparison) -> None:
+    """섞인 시나리오 — 시나리오마다 Python→Rust, Rust→Python 두 순서로 `switch_at` 에서 판을 바꿔 Python 만의 실행과 맞댄다."""
+    bundle = board_cmd_cases.Bundle(work, f"{name}-mixed", places)
+    try:
+        for scenario, steps, switch_at in scenarios:
+            for first in board_cmd_cases.SIDES:
+                count = board_cmd_cases.run_mixed_scenario(name, scenario, steps, bundle, home, bares, environment, judge,
+                                                           comparison.add, switch_at, first)
+                comparison.require_cases(name, f"{scenario} 섞임 {first}", count)
+                print(f"  홈 {name}: {scenario} 섞임({first} 먼저) 단계 {count}")
+    finally:
+        bundle.restore()
+        bundle.discard()
+
+
 IMPORT_READ_CASE = "import 읽기"
 
 
@@ -862,6 +880,58 @@ def compare_lease_read(name: str, home: Path, environment: dict[str, str], compa
         row.update(verdict="설명 안 된 차이", detail="읽은 결과 글이 다름")
     comparison.add(row, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
     print(f"  홈 {name}: 대여 기록 읽기 {len(python_text.splitlines())}줄(대여 기록 행 {rows}), {row['verdict']}")
+
+
+BODY_LINT_CASE = "본문 검사"
+NON_COMMAND_CASES.add(BODY_LINT_CASE)
+# Python `_ticket_id_from_filename` 의 ID 문법.
+TICKET_FILE_ID = re.compile(r"^(T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+))(?=-|\.md$)")
+
+
+def body_lint_targets(home: Path) -> list[tuple[str, Path]]:
+    """홈의 티켓 전부(상태 폴더와 `.drafts`)를 파일 경로 순으로. ID 는 파일 이름에서."""
+    found = []
+    for path in sorted(tickets_dir(home).glob("*/T-*.md")):
+        match = TICKET_FILE_ID.match(path.name)
+        if match:
+            found.append((match.group(1), path))
+    return found
+
+
+def lines_by_ticket(text: str) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        grouped.setdefault(line.split("\t", 1)[0], []).append(line)
+    return grouped
+
+
+def compare_body_lint(name: str, home: Path, environment: dict[str, str], comparison: Comparison, real: bool) -> None:
+    """본문 검사(승격 통과 조건). 두 구동기(`body_lint_drive`)가 홈의 티켓 전부를 검사한 issue 줄이 티켓마다 같아야 한다.
+    열거 경고(표준 오류)는 비교하지 않는다. 실제 홈 사본은 `.project_manager` 만 옮겨 git 저장소가 아닌데 실제 홈은 git 저장소다.
+    파일 열거가 git 을 쓰므로(비 git 홈은 Rust 엔진 오류, 다른 동작 E) 사본을 git 저장소로 만든 뒤 비교한다. 실제 홈 사본에서만
+    하고 홈의 마지막 단계라 앞 단계는 바뀌지 않은 사본을 본다(생성 홈은 뒤 시나리오가 다시 쓰므로 그대로 둔다)."""
+    if real and not (home / ".git").exists():
+        for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "home"]):
+            run_checked(["git", *argv], home, environment)
+    targets = body_lint_targets(home)
+    comparison.require_cases(name, BODY_LINT_CASE, len(targets))
+    listing = "".join(f"{tid}\t{path}\n" for tid, path in targets)
+    python_text = run_with_input([sys.executable, str(TWOWAY_DIR / "body_lint_drive.py"),
+                                  str(home / ".project_manager" / "tools"), str(home)], environment, listing)
+    rust_text = run_with_input([str(RUST_BODY_LINT_DRIVE), str(home)], environment, listing)
+    python_lines, rust_lines = lines_by_ticket(python_text), lines_by_ticket(rust_text)
+    same = issues = 0
+    for tid, _ in targets:
+        left, right = python_lines.get(tid, []), rust_lines.get(tid, [])
+        issues += len(left)
+        row = {"home": name, "case": f"{BODY_LINT_CASE} {tid}", "summary": f"issue {len(left)}"}
+        if left == right:
+            row["verdict"] = "같음"
+            same += 1
+        else:
+            row.update(verdict="설명 안 된 차이", detail="issue 줄이 다름")
+        comparison.add(row, ("\n".join(left).encode("utf-8"), b"", "\n".join(right).encode("utf-8"), b""))
+    print(f"  홈 {name}: 본문 검사 티켓 {len(targets)}개(issue {issues}줄), 같은 티켓 {same}개")
 
 
 RECORD_REWRITE_CASE = "기록 다시 쓰기"
@@ -1152,6 +1222,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     compare_lease_read(name, home, environment, comparison)
     compare_record_rewrite(name, home, work, environment, comparison)
     compare_doc_freshness(name, home, work, environment, comparison, require_findings=require_findings)
+    compare_body_lint(name, home, environment, comparison, real=not generated)
 
 
 MIXED_CASE_ORDER_CASE = "대소문자만 다른 티켓 순서"
@@ -1504,6 +1575,26 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     return arguments
 
 
+def r210_scenarios(home: Path, drafts: bool) -> list[tuple[str, list[dict]]]:
+    """R2-10 시나리오(설계 표 11-2) — 만들기 앞부분과 거절, idea, 접두, promote-scope."""
+    cases = board_cmd_cases
+    return [("R2-10 시나리오 1 앞부분", cases.r210_scenario_one(home, drafts)),
+            ("R2-10 시나리오 1 거절", cases.r210_rejects(home, drafts)),
+            ("R2-10 시나리오 3 idea", cases.r210_idea()),
+            ("R2-10 시나리오 4 접두", cases.r210_prefix(home)),
+            ("R2-10 시나리오 5 promote-scope", cases.r210_promote_scope())]
+
+
+def r210_mixed(home: Path, drafts: bool) -> list[tuple[str, list[dict], int]]:
+    """섞인 시나리오 — 시나리오 1 앞부분은 claim 까지, 접두 시나리오는 승인한 rename 까지 앞 판으로 돈다."""
+    cases = board_cmd_cases
+    one = cases.r210_scenario_one(home, drafts)
+    prefix = cases.r210_prefix(home)
+    claim_at = next(index for index, one_step in enumerate(one) if one_step["argv"][0] == "claim") + 1
+    rename_at = next(index for index, one_step in enumerate(prefix) if one_step["label"] == "rename 승인") + 1
+    return [("R2-10 섞인 시나리오 1", one, claim_at), ("R2-10 섞인 시나리오 4", prefix, rename_at)]
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -1532,7 +1623,9 @@ def main(argv: list[str]) -> int:
         ("시나리오 2", cases.scenario_two(home_a)),
         ("시나리오 5", cases.scenario_five(home_a, "../A-cmd-linked")),
         *cases.session_steps(),
+        *r210_scenarios(home_a, drafts=False),
     ], environment, comparison)
+    run_mixed_scenarios("A", home_a, work, [home_a], [], r210_mixed(home_a, drafts=False), environment, comparison)
     compare_mixed_case_order("A", home_a, environment, comparison)
     home_b, issued_b = make_home_b(work, environment)
     compare_home("B", home_b, work, environment, comparison)
@@ -1543,7 +1636,10 @@ def main(argv: list[str]) -> int:
         ("시나리오 4", cases.scenario_four()),
         ("시나리오 5", cases.scenario_five(home_b, "../B-cmd-linked")),
         ("시나리오 6", cases.scenario_six(home_b, "C-gen")),
+        *r210_scenarios(home_b, drafts=True),
     ], environment, comparison)
+    run_mixed_scenarios("B", home_b, work, [home_b, b_remote], [b_remote], r210_mixed(home_b, drafts=True), environment,
+                        comparison)
     run_command_scenarios("원격 없는 홈", home_b, work, [home_b, b_remote], [b_remote],
                           [("시나리오 3", cases.scenario_three())], environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)

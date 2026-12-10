@@ -103,6 +103,13 @@ fn resolve_task_workspace_cwd(ctx: &Ctx, identity: &Identity, task: &str) -> Res
     Ok(tree)
 }
 
+/// `_claim_code_tree` — 실행 정체성이 있으면 task 가 보유한 작업 폴더(경로·git·HEAD·브랜치 확인, 실패는 거절), 없으면 None.
+pub(crate) fn claim_code_tree(ctx: &Ctx, identity: Option<&Identity>) -> Result<Option<PathBuf>, PmError> {
+    let Some(identity) = identity else { return Ok(None) };
+    let task = identity.task.as_deref().expect("실행 정체성은 task 를 가진다");
+    Ok(Some(resolve_task_workspace_cwd(ctx, identity, task)?))
+}
+
 /// `_claim_head_rev` — claim 시점 task 작업 폴더의 HEAD(읽지 못하면 거절).
 pub(crate) fn claim_head_rev(ctx: &Ctx, identity: &Identity) -> Result<String, PmError> {
     let task = identity.task.as_deref().expect("실행 정체성은 task 를 가진다");

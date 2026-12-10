@@ -70,6 +70,11 @@ pub fn strip_code(text: &str) -> String {
     inline_code_re().replace_all(&without_fences, " ").into_owned()
 }
 
+/// `_FENCED_CODE_RE.sub(" ", text)` — 펜스 코드만 공백 하나로 바꾼 글(본문 인용 찾기의 입력, 인라인 코드는 남긴다).
+pub fn strip_fenced(text: &str) -> String {
+    fenced_code_re().replace_all(text, " ").into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

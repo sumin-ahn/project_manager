@@ -402,3 +402,18 @@ fn json_rows(data: &str, key: &str) -> Vec<String> {
     }
     inner.split("}, {").map(|part| format!("{{{}}}", part.trim_start_matches('{').trim_end_matches('}'))).collect()
 }
+
+/// 지금의 UTC 날짜 `YYYY-MM-DD`(일 수에서 달력 날짜로, Howard Hinnant 의 civil_from_days).
+pub fn today_utc() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}

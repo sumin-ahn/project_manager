@@ -274,7 +274,7 @@ fn legacy_ticket_id_re() -> &'static Regex {
 }
 
 /// 파이썬 `\d` 한 글자의 10진 값. 유니코드 10진 숫자는 0 부터 9 까지 이어진 열로 놓인다(Unicode 안정성 정책).
-pub(crate) fn py_decimal_value(c: char) -> Option<u32> {
+pub fn py_decimal_value(c: char) -> Option<u32> {
     if let Some(value) = c.to_digit(10) {
         return Some(value);
     }
@@ -522,6 +522,24 @@ pub(crate) fn py_dict_get<'v>(mapping: &'v Value, key: &str) -> Option<&'v Value
 
 #[cfg(test)]
 mod tests {
+
+    /// Python `test_board_reid.py` 의 문법 시험 둘(매개변수 8·14 개 그대로).
+    #[test]
+    fn is_valid_ticket_id_accepts_issue_grammar() {
+        for tid in ["T-0036", "T-0250", "T-1", "T-PAY-001", "T-finance-036", "T-service-a-001", "T-123-001", "T-x_y-009"] {
+            assert!(is_valid_ticket_id(tid), "{tid}");
+        }
+    }
+
+    #[test]
+    fn is_valid_ticket_id_rejects_non_ids() {
+        for tid in [
+            "", "foo", "T-", "T-PAY", "PAY-1", "T-0036-slug", "0036", "T-PAY-", "tT-0001", "T-0250\n", "T-0250\r\n", "T-finance-036\n",
+            "\nT-0250", "T-025\n0",
+        ] {
+            assert!(!is_valid_ticket_id(tid), "{tid:?}");
+        }
+    }
     use super::*;
 
     #[test]
