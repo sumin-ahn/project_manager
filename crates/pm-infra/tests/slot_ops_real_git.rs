@@ -1,7 +1,7 @@
 //! 슬롯 작업과 실제 git (설계 12.3절, Python `real_git` 시험을 옮긴 것).
 //!
 //! 임시 폴더에 원격(일반 저장소)·홈(그 자체가 git 저장소, Python `_init_repo(proj)`)·공용 저장소(`.repos/<이름>.git`, `clone --bare`
-//! 와 origin 받기 설정)를 만들고 엔진 함수를 실제 git 으로 부른다. 상속한 `GIT_*` 를 걸러 내고 격리 전역 설정·시간대·언어를 둔다.
+//! 와 origin 받기 설정)를 만들고 엔진 함수를 실제 git 으로 부른다. 상속한 `GIT_*`·`PM_*` 를 걸러 내고 격리 전역 설정·시간대·언어를 둔다.
 //! 시험 폴더는 실패해도 Drop 에서 지운다. 시각은 고정 시계다.
 
 use pm_core::exit::EngineError;
@@ -69,11 +69,14 @@ impl Drop for Rig {
     }
 }
 
+/// 물려받으면 지우는 변수 접두(git 설정·위치와 하네스 세션의 엔진 설정, 예: `PM_GIT_TIMEOUT`·`PM_SESSION_NAME`).
+const INHERITED_PREFIXES: [&str; 2] = ["GIT_", "PM_"];
+
 fn isolated_env(dir: &Path) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !upper.starts_with("GIT_") && !["LC_ALL", "LANGUAGE", "TZ", "PM_SESSION_NAME"].contains(&upper.as_str())
+            !INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) && !["LC_ALL", "LANGUAGE", "TZ"].contains(&upper.as_str())
         })
         .collect();
     let config = dir.join("gitconfig");

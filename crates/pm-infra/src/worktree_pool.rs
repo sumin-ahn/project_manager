@@ -551,6 +551,8 @@ pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet
             })
             .into());
         }
+        // 등록은 있어도 `.git` 이 없는 폴더에서는 git 이 위 폴더의 저장소를 읽으므로 슬롯 git 을 만들기 전에 멈춘다(E1).
+        slot_worktree(ctx, slot)?;
         let slot_git = SlotGit::new(ctx.git, ctx.env, &path)?;
         if is_dirty(&slot_git)? {
             return Err(SlotRefusal::RemoveRefused(RemoveRefused {
@@ -1518,6 +1520,25 @@ mod tests {
             assert_eq!(error.to_string(), "refusing to remove slot 'work/R_1' — dirty");
         }
         assert!(!git.did(&["worktree", "remove"]));
+    }
+
+    /// 다른 동작 D2·E1(리뷰 F-001): 등록은 있는데 슬롯 폴더에 `.git` 이 없으면 슬롯 폴더에서 git 을 돌리지 않고 엔진 오류다. 행·폴더·
+    /// 등록은 그대로다.
+    #[test]
+    fn remove_slot_on_folder_without_git_marker_is_engine_error() {
+        let home = PoolHome::new();
+        let path = slot_path(&home.home, "work/R_1");
+        std::fs::create_dir_all(&path).unwrap();
+        home.seed(&[lease("work/R_1", "R", "", "idle")]);
+        let git = FakeGit::new();
+        *git.worktree_list.borrow_mut() = home.porcelain("R", &["work/R_1"]);
+        let error = engine(remove_slot(&home.ctx(&git), "work/R_1", false, &no_ack()).unwrap_err());
+        assert_eq!(error.kind, "RuntimeError");
+        assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
+        assert_eq!(git.calls.borrow().iter().filter(|call| call.cwd == path).count(), 0, "{:?}", git.argvs());
+        assert!(!git.did(&["worktree", "remove"]) && !git.did(&["worktree", "prune"]));
+        assert_eq!(home.lease("work/R_1").unwrap().state, "idle");
+        assert!(path.is_dir());
     }
 
     /// 민감도 S7: `worktree remove` 실패 뒤 등록이 남아 있으면 `RuntimeError` 이고 아무것도 바꾸지 않는다.

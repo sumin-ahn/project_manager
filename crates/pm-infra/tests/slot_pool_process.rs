@@ -2,7 +2,7 @@
 //!
 //! 부모 시험이 자기 시험 실행 파일을 무시 표시된 도우미 시험 하나만 돌도록 띄워 다른 프로세스 역할을 시킨다. 홈 뿌리는 환경 변수
 //! `PM_SLOT_TEST_HOME`, 도우미 몫(저장소 이름이나 task 이름)은 `PM_SLOT_TEST_TAG`, 함께 시작할 신호 파일은 `PM_SLOT_TEST_GO`,
-//! 대여 표식 폴더는 `PM_SLOT_TEST_MARKS` 로 넘긴다. 실제 git 은 상속한 `GIT_*` 변수를 걸러 낸 격리 설정으로 돈다.
+//! 대여 표식 폴더는 `PM_SLOT_TEST_MARKS` 로 넘긴다. 실제 git 은 상속한 `GIT_*`·`PM_*` 변수를 걸러 낸 격리 설정으로 돈다(도우미 자식도 둘을 지운 뒤 띄운다).
 
 use pm_core::exit::EngineError;
 use pm_core::worktree_records::Lease;
@@ -77,12 +77,15 @@ impl Drop for WorkDir {
     }
 }
 
-/// 상속한 `GIT_*` 를 걸러 내고 격리 전역 설정·시간대·언어를 둔 환경. 설정 파일은 `dir/gitconfig`.
+/// 상속한 `GIT_*`·`PM_*` 를 걸러 내고 격리 전역 설정·시간대·언어를 둔 환경. 설정 파일은 `dir/gitconfig`.
+/// 물려받으면 지우는 변수 접두(git 설정·위치와 하네스 세션의 엔진 설정, 예: `PM_GIT_TIMEOUT`·`PM_SESSION_NAME`).
+const INHERITED_PREFIXES: [&str; 2] = ["GIT_", "PM_"];
+
 fn isolated_env(dir: &Path) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !upper.starts_with("GIT_") && !["LC_ALL", "LANGUAGE", "TZ", "PM_SESSION_NAME"].contains(&upper.as_str())
+            !INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) && !["LC_ALL", "LANGUAGE", "TZ"].contains(&upper.as_str())
         })
         .collect();
     let config = dir.join("gitconfig");
@@ -137,7 +140,14 @@ fn quiet() -> Out {
 
 /// 도우미 하나만 도는 자식 프로세스.
 fn spawn_helper(helper: &str, home: &Path, tag: &str, go: &Path, marks: &Path) -> (Child, BufReader<ChildStdout>) {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) {
+            command.env_remove(&name);
+        }
+    }
+    let mut child = command
         .args(["--ignored", "--exact", helper, "--nocapture", "--test-threads", "1"])
         .env(HOME_VARIABLE, home)
         .env(TAG_VARIABLE, tag)

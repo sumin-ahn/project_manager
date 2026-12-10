@@ -33,6 +33,8 @@ CODE_BRANCHES = ("develop", "feat-x")
 SUBMODULE_PATH = "vendor/sub"
 REPO_NAME = "code"
 PREP_PREFIX = "@"
+INHERITED_PREFIX = "PM_"
+KEPT_VARIABLES = ("PM_NONINTERACTIVE",)
 ROOT_MARK = "{root}"
 
 
@@ -265,7 +267,9 @@ def compare_slot_ops(work: Path, environment: dict[str, str], comparison, real_h
             return
     if not RUST_SLOT_OPS.is_file():
         raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {RUST_SLOT_OPS}")
-    fixed = {**environment, **FIXED_DATES}
+    # 장치 환경에 남은 물려받은 `PM_*`(예: `PM_GIT_TIMEOUT`)는 예제에 넘기지 않는다. 장치가 정한 값(`PM_NONINTERACTIVE`)은 둔다.
+    inherited = {name for name in os.environ if name.upper().startswith(INHERITED_PREFIX)} - set(KEPT_VARIABLES)
+    fixed = {**{name: value for name, value in environment.items() if name not in inherited}, **FIXED_DATES}
     root = work / "slot-home"
     home = make_slot_home(root, fixed)
     run_both(CASE, root, home, spec["slot_ops"], fixed, comparison)

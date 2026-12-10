@@ -93,7 +93,19 @@ pub struct TaskTicketScan {
     pub prefix_open: Vec<JValue>,
 }
 
-/// 머리말 칸의 글(Python `fm.get(key) or ""`). 거짓 값은 빈 글, 글이 아닌 참 값은 엔진 오류(Python 은 다음 판정에서 멈춘다).
+/// 행에 싣는 칸(`id`·`title`, Python `fm.get(key) or ""`)의 글. 글이면 그 글, 거짓 값은 빈 글, 글이 아닌 참 값은 Python `str` 글이다
+/// (Python 은 값 그대로 싣는다. 다른 동작 D18).
+fn front_cell(fm: &Value, key: &str) -> String {
+    match fm.get(key) {
+        None => String::new(),
+        Some(Value::Str(text)) => text.clone(),
+        Some(other) if !other.truthy() => String::new(),
+        Some(other) => py_str(other),
+    }
+}
+
+/// 판정에 쓰는 칸(`claimed_by`)의 글(Python `fm.get(key) or ""`). 거짓 값은 빈 글, 글이 아닌 참 값은 엔진 오류(Python 은 다음
+/// 판정에서 멈춘다).
 fn front_text(fm: &Value, key: &str, path: &Path) -> Result<String, EngineError> {
     match fm.get(key) {
         None | Some(Value::Null) => Ok(String::new()),
@@ -119,13 +131,13 @@ pub fn scan_task_tickets(home: &Home, out: &Out, user: Option<&str>, task: &str,
             let path = dir.join(&name);
             let Some((fm, _)) = load_ticket_soft(home, &path, out) else { continue };
             let stem = name.strip_suffix(".md").unwrap_or(&name).to_string();
-            let tid = match front_text(&fm, "id", &path)? {
+            let tid = match front_cell(&fm, "id") {
                 id if id.is_empty() => stem,
                 id => id,
             };
             let row = JValue::Obj(vec![
                 ("id".to_string(), JValue::Str(tid.clone())),
-                ("title".to_string(), JValue::Str(front_text(&fm, "title", &path)?)),
+                ("title".to_string(), JValue::Str(front_cell(&fm, "title"))),
                 ("status".to_string(), JValue::Str(status.to_string())),
             ]);
             let claimed_by = front_text(&fm, "claimed_by", &path)?;
@@ -342,6 +354,21 @@ mod tests {
         let any_user = scan_task_tickets(&home, &quiet(), None, "job", None).unwrap();
         assert_eq!(ids(&any_user.claimed), ["T-0001", "T-0003", "T-0004", "T-0002"]);
         assert!(scan_task_tickets(&home, &quiet(), None, "none", None).unwrap().claimed.is_empty());
+    }
+
+    /// 리뷰 F-003: `title` 이 YAML 수나 참 값이어도 훑기가 멈추지 않고 Python `str` 글로 싣는다(Python 은 값 그대로, 다른 동작 D18).
+    #[test]
+    fn scan_task_tickets_non_string_title_is_text() {
+        let (_d, home) = scan_home();
+        let tickets = crate::paths::tickets_dir(&home);
+        std::fs::create_dir_all(tickets.join("claimed")).unwrap();
+        std::fs::write(tickets.join("claimed/T-0001-x.md"), "---\nid: T-0001\ntitle: 2026\nclaimed_by: alice/job\n---\n본문\n").unwrap();
+        std::fs::write(tickets.join("open/T-0002-x.md"), "---\nid: T-0002\ntitle: true\n---\n본문\n").unwrap();
+        let scan = scan_task_tickets(&home, &quiet(), None, "job", None).unwrap();
+        assert_eq!(ids(&scan.claimed), ["T-0001"]);
+        assert_eq!(scan.claimed[0].get("title"), Some(&JValue::Str("2026".into())));
+        let open = scan_task_tickets(&home, &quiet(), None, "job", Some("T")).unwrap();
+        assert!(open.prefix_open.is_empty());
     }
 
     /// prefix 의 open 티켓은 정보 표시뿐(claimed 와 따로), prefix 가 없으면 빈 목록. 읽지 못하는 티켓은 경고 뒤 건너뛴다(G19).

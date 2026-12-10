@@ -820,6 +820,22 @@ mod tests {
         assert_eq!(git.argvs(), [vec!["submodule", "status"]]);
     }
 
+    /// 다른 동작 D17(리뷰 F-002): 대여 행은 있고 슬롯 폴더가 없으면 git 을 부르지 않고 엔진 오류다(Python 은 `submodule status`
+    /// 1회 뒤 정상 끝). 대여 기록은 바뀌지 않는다.
+    #[test]
+    fn sync_missing_slot_folder_is_engine_error() {
+        let home = PoolHome::new();
+        home.seed(&[owned("work/R_1")]);
+        let before = std::fs::read(crate::paths::leases_file(&home.home)).unwrap();
+        let git = FakeGit::new();
+        let failure = sync(&home.ctx(&git), "work/R_1").unwrap_err();
+        let error = failure.engine_error().expect("엔진 오류");
+        assert_eq!(error.kind, "RuntimeError");
+        assert!(error.detail.contains("가 없다"), "{}", error.detail);
+        assert!(git.calls.borrow().is_empty(), "{:?}", git.argvs());
+        assert_eq!(std::fs::read(crate::paths::leases_file(&home.home)).unwrap(), before);
+    }
+
     // ── 체크아웃·submodule 재동기(Python `_SubmoduleGit` 꼴) ──
 
     const OLD_SHA: &str = "0ld0000000000000000000000000000000000000";
