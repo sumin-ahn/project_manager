@@ -502,29 +502,31 @@ pub fn restore_index(
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageCommit {
     pub committed: bool,
-    pub wrote_root_files: Vec<&'static str>,
     pub head: Option<String>,
 }
 
 /// `_board_git_stage_and_commit` — 루트 파일 보강 뒤 이 쓰기가 만진 경로(와 이번에 쓴 루트 파일)만 stage·commit 한다.
-/// 새 커밋은 종료 코드가 아니라 HEAD 전진으로 판정한다. `record` 가 있으면 보강 목록과 stage 직후의 루트 파일 index 를
-/// 적는다(claim 되돌리기의 소유 경계).
+/// 새 커밋은 종료 코드가 아니라 HEAD 전진으로 판정한다. 이번에 쓴 루트 파일은 보강 직후 `written` 에 더한다(뒤 단계가
+/// 실패해도 부르는 쪽이 안내에 쓴다, Python `root_files_written`). `record` 가 있으면 보강 목록과 stage 직후의 루트 파일
+/// index 를 적는다(claim 되돌리기의 소유 경계).
 pub fn stage_and_commit(
     runner: &dyn GitRunner,
     home: &Home,
     out: &Out,
     message: &str,
     paths: &[PathBuf],
+    written: &mut Vec<&'static str>,
     mut record: Option<&mut RootFilesRecord>,
 ) -> Result<StageCommit, StepError> {
     let wrote = ensure_root_files(runner, home, out)?;
+    written.extend(wrote.iter().copied());
     if let Some(record) = record.as_deref_mut() {
         record.backfilled.extend(wrote.iter().copied());
     }
     let before = step_head(runner, home)?;
     let pathspec = git_scope::stageable(runner, &home.board_root, &scope_pathspec(home, paths, &wrote)?)?;
     if pathspec.is_empty() {
-        return Ok(StageCommit { committed: false, wrote_root_files: wrote, head: before });
+        return Ok(StageCommit { committed: false, head: before });
     }
     let mut capture = || -> Result<(), StepError> {
         if let Some(record) = record.as_deref_mut() {
@@ -534,7 +536,7 @@ pub fn stage_and_commit(
     };
     git_scope::stage_and_commit(runner, &home.board_root, message, &pathspec, &mut capture)?;
     let after = step_head(runner, home)?;
-    Ok(StageCommit { committed: after != before, wrote_root_files: wrote, head: after })
+    Ok(StageCommit { committed: after != before, head: after })
 }
 
 /// local commit 실패 진단에 쓰는 이번 쓰기 경로의 남은 변경(`_BoardGitUncommittedScope`).

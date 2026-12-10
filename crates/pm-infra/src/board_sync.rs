@@ -65,9 +65,7 @@ fn sync_locked(
     let mut committed = false;
     let mut wrote: Vec<&'static str> = Vec::new();
     let section = (|| -> Result<Section, StepError> {
-        let result = stage_and_commit(runner, home, out, message, paths, None)?;
-        committed = result.committed;
-        wrote = result.wrote_root_files;
+        committed = stage_and_commit(runner, home, out, message, paths, &mut wrote, None)?.committed;
         if !committed {
             let scope = uncommitted_scope(runner, home, paths, &wrote)?;
             if !scope.entries.is_empty() {
@@ -221,6 +219,19 @@ mod tests {
     }
 
     #[test]
+    fn commit_timeout_after_backfill_lists_root_files() {
+        // 보강한 루트 파일은 커밋 구간이 시간 초과해도 안내의 상태·복구 줄에 함께 실린다(Python `root_files_written`).
+        let h = GitHome::with(false);
+        let changed = new_ticket(&h, "T-0002-t.md");
+        let base = RealGit::new(&h.env).unwrap();
+        let git = Intercept::new(&base).on(&["commit"], |_, cwd, args| timed_out(cwd, args, BOARD_GIT_TIMEOUT));
+        let (ready, err) = sync_with(&git, &h, "new T-0002", &[changed]);
+        assert!(!ready);
+        assert!(err.contains("\n    상태: A  .gitattributes, A  .gitignore, A  tickets/open/T-0002-t.md\n"), "{err}");
+        assert!(err.contains("add -A -- tickets/open/T-0002-t.md .gitattributes .gitignore`"), "{err}");
+    }
+
+    #[test]
     fn commit_section_timeout_without_change_warns_and_is_not_ready() {
         let h = GitHome::new();
         let base = RealGit::new(&h.env).unwrap();
@@ -300,6 +311,8 @@ mod tests {
         let git = Intercept::new(&base);
         sync_with(&git, &h, "new T-0007", &[path]);
         assert_eq!(git.count_prefix(&["pull"]), 0);
+        assert!(git.count_prefix(&["commit"]) == 1 && git.count_prefix(&["push"]) == 1);
+        assert!(git.calls.borrow().iter().all(|(_, env)| env.is_empty()), "{:?}", git.calls.borrow());
         assert!(remote_files(&h).contains("tickets/open/T-0007-t.md"));
         assert_eq!(std::fs::read_to_string(h.board().join("notes.md")).unwrap(), "original\nmy edit\n");
     }

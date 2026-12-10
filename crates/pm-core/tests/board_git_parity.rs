@@ -15,6 +15,32 @@ use pm_core::gitattributes_rules::{areas_union_declared, gitattributes_merge_att
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 
 const FIXTURE: &str = include_str!("fixtures/board_git_cases.hex");
+/// 판정·해석 규칙 묶음(`rule` 이 맡는다).
+const RULE_GROUPS: [&str; 13] = [
+    "gitattributes_pattern_matches",
+    "gitattributes_merge_attr",
+    "areas_union_declared",
+    "gitattributes_text_eol_attrs",
+    "board_gitattributes_declared",
+    "board_text_attr_targets",
+    "gitignore_pattern_targets_drafts",
+    "drafts_ignore_declared",
+    "expected_backfill_state",
+    "parse_porcelain_z",
+    "parse_dirty_entries",
+    "dirty_has_tracked",
+    "ticket_status_in_tree",
+];
+/// 안내 글 묶음(`text` 가 맡는다).
+const TEXT_GROUPS: [&str; 7] = [
+    "dirty_hint",
+    "claim_block_message",
+    "pull_failure_detail",
+    "stale_view_lines",
+    "local_commit_failed_lines",
+    "mutation_state_suffix",
+    "blocks",
+];
 /// 라운드 폴더 이름(pm-infra `stores::ROUNDS_DIRNAME`, Python `round_store.ROUNDS_DIRNAME`).
 const ROUNDS_DIRNAME: &str = "rounds";
 
@@ -228,4 +254,7 @@ fn every_fixture_row_is_checked() {
         .collect();
     assert!(unowned.is_empty(), "어느 대조도 맡지 않은 줄 {}개: {unowned:?}", unowned.len());
     assert_eq!(owned, rows);
+    for group in RULE_GROUPS.iter().chain(TEXT_GROUPS.iter()) {
+        assert!(FIXTURE.lines().any(|line| line.split('\t').next() == Some(*group)), "자료에 0건인 묶음: {group}");
+    }
 }

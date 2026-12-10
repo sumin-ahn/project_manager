@@ -7,6 +7,10 @@
 //! claim 은 "동작 규칙" 1 의 조립(board git 잠금 → board 잠금 → 미리 받기 → 티켓 이동·머리말 쓰기 → 확인)이고 `claim` 명령과
 //! 같은 출력·종료 코드를 낸다. sync 는 티켓 하나를 옛 경로에서 새 경로로 옮긴 뒤 best-effort 동기를 돌린다. freshness 는 받기
 //! 줄을 표준 오류에 찍는다. 엔진 오류는 `[엔진 오류] …` 줄과 종료 코드 1 이다. 두 프로세스 시험이 이 조립을 함께 쓴다.
+//!
+//! 환경 변수 `PM_DRIVE_TIMEOUT_AT="<인자 앞부분>@<몇 번째>"`(예: `commit@1`, `rev-parse HEAD@2`)가 있으면 board git 호출 가운데
+//! 인자가 그 앞부분으로 시작하는 그 번째 호출을 띄우지 않고 30초 시간 초과로 답한다(Python 드라이버와 같은 규칙, 시간 초과
+//! 갈래 대조용).
 
 use pm_core::board_git_rules::{claim_block_message, mutation_state_suffix};
 use pm_core::exit::{EngineError, PmError};
@@ -16,12 +20,45 @@ use pm_infra::board_git::{board_git_lock, freshness};
 use pm_infra::board_sync::sync_best_effort;
 use pm_infra::env::Env;
 use pm_infra::fs::{board_lock, read_bytes};
-use pm_infra::git::{GitRunner, RealGit};
+use pm_infra::git::{shown_argv, GitError, GitOutput, GitRunner, RealGit, BOARD_GIT_TIMEOUT};
 use pm_infra::out::Out;
 use pm_infra::paths::home_at;
 use pm_infra::ticket_store::{dump_ticket, find_ticket_for_mutation, load_ticket, move_ticket, FindTicketError};
 use pm_pycompat::pyyaml::Value;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 시간 초과를 꾸밀 호출을 정하는 환경 변수.
+const TIMEOUT_AT_VARIABLE: &str = "PM_DRIVE_TIMEOUT_AT";
+
+/// 정한 번째 호출 하나를 시간 초과로 답하는 실행기.
+struct TimeoutAt<'a> {
+    inner: &'a dyn GitRunner,
+    prefix: Vec<String>,
+    nth: usize,
+    seen: Cell<usize>,
+}
+
+impl<'a> TimeoutAt<'a> {
+    fn parse(inner: &'a dyn GitRunner, spec: &str) -> TimeoutAt<'a> {
+        let (prefix, nth) = spec.rsplit_once('@').expect("<인자 앞부분>@<몇 번째>");
+        let prefix = prefix.split(' ').map(str::to_string).collect();
+        TimeoutAt { inner, prefix, nth: nth.parse().expect("몇 번째"), seen: Cell::new(0) }
+    }
+}
+
+impl GitRunner for TimeoutAt<'_> {
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+        if args.len() >= self.prefix.len() && self.prefix.iter().zip(args).all(|(want, arg)| want == arg) {
+            self.seen.set(self.seen.get() + 1);
+            if self.seen.get() == self.nth {
+                return Err(GitError::Timeout { argv: shown_argv(cwd, args), after: timeout.unwrap_or(BOARD_GIT_TIMEOUT) });
+            }
+        }
+        self.inner.run(cwd, args, env_add, timeout)
+    }
+}
 
 /// 머리말 매핑의 키 하나를 바꾸거나 더한다(Python `fm[key] = value`).
 fn set_key(fm: &mut Value, key: &str, value: &str) {
@@ -96,12 +133,17 @@ fn sync(runner: &dyn GitRunner, home: &Home, env: &Env, out: &Out, message: &str
 
 fn run(args: &[String], out: &Out, env: &Env) -> Result<u8, PmError> {
     let home = home_at(Path::new(&args[0]), None, None)?;
-    let git = RealGit::new(env)?;
+    let real = RealGit::new(env)?;
+    let injected = env.get(TIMEOUT_AT_VARIABLE)?.map(|spec| TimeoutAt::parse(&real, spec));
+    let git: &dyn GitRunner = match &injected {
+        Some(injected) => injected,
+        None => &real,
+    };
     match args[1].as_str() {
-        "claim" => claim(&git, &home, env, out, &args[2], &args[3], &args[4]),
-        "sync" => sync(&git, &home, env, out, &args[2], &PathBuf::from(&args[3]), &PathBuf::from(&args[4])),
+        "claim" => claim(git, &home, env, out, &args[2], &args[3], &args[4]),
+        "sync" => sync(git, &home, env, out, &args[2], &PathBuf::from(&args[3]), &PathBuf::from(&args[4])),
         "freshness" => {
-            if let (Some(line), _) = freshness(&git, &home, env)? {
+            if let (Some(line), _) = freshness(git, &home, env)? {
                 out.err_line(&line);
             }
             Ok(0)

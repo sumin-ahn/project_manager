@@ -268,8 +268,8 @@ fn concurrent_claim_only_one_wins() {
     let mut results: Vec<&str> = outcomes.iter().map(|o| o.result.as_str()).collect();
     results.sort();
     // 늦은 쪽은 board git 잠금을 기다린 뒤 미리 받기에서 원격의 claim 을 보고 막힌다(원격이 있는 홈이라 티켓 상태 확인보다
-    // 앞선다). 원격 받기를 건너뛰는 경로가 생기면 티켓 상태 확인에서 막힌다 — 어느 쪽이든 로컬 변경 0 이다.
-    assert!(results == ["claimed", "race-lost:prefetch"] || results == ["claimed", "rejected:claimed"], "{results:?}");
+    // 앞선다, Python 판과 같은 결과).
+    assert_eq!(results, ["claimed", "race-lost:prefetch"]);
     assert_eq!(git(&vars, &board(&home), &["status", "--porcelain"]), "");
     assert_eq!(claimed_files(&dir, &vars, &bare), (1, 0));
     std::fs::remove_dir_all(&dir).unwrap();

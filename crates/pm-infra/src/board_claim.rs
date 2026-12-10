@@ -241,7 +241,7 @@ pub fn claim_confirm(
         };
         claim_rollback(runner, home, out, &inputs)
     };
-    let committed = match stage_and_commit(runner, home, out, "claim", &paths, Some(&mut record)) {
+    let committed = match stage_and_commit(runner, home, out, "claim", &paths, &mut Vec::new(), Some(&mut record)) {
         Ok(committed) => committed,
         Err(error) => {
             let error = error.into_engine();
@@ -737,6 +737,9 @@ pub(crate) mod tests {
             _ => Intercept::new(&base).on(&["push"], |_, cwd, args| timed_out(cwd, args, BOARD_GIT_TIMEOUT)),
         };
         assert_eq!(claim_with(&git, &h, "T-0001").0, 1, "{failure}");
+        // 되돌리기의 호출(reset 포함)도 추가 환경 없이 돈다.
+        assert_eq!(git.count_prefix(&["reset"]), usize::from(failure != "commit"), "{failure}");
+        assert!(git.calls.borrow().iter().all(|(_, env)| env.is_empty()), "{failure}: {:?}", git.calls.borrow());
         for name in ROOT_FILES {
             assert!(!h.board().join(name).exists(), "{failure}: {name} 남음");
         }
@@ -849,9 +852,6 @@ pub(crate) mod tests {
         let h = GitHome::new();
         let attrs = h.board().join(".gitattributes");
         std::fs::set_permissions(&attrs, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&attrs).is_ok() {
-            return; // root 로 도는 환경.
-        }
         let head_before = h.head();
         let (out, _) = captured();
         let result = assemble(&real(&h), &h.home, &h.env, &out, "T-0001");
@@ -1153,7 +1153,7 @@ my edit
         for network in ["fetch", "pull", "push", "ls-remote"] {
             assert_eq!(git.count_prefix(&[network]), 0, "로컬 claim 이 {network} 를 불렀다");
         }
-        let calls: Vec<String> = git.calls.borrow().iter().map(|args| args[0].clone()).collect();
+        let calls: Vec<String> = git.calls.borrow().iter().map(|(args, _)| args[0].clone()).collect();
         assert_eq!(calls.len(), 13, "{calls:?}");
     }
 
@@ -1163,7 +1163,7 @@ my edit
         let base = real(&h);
         let git = Intercept::new(&base);
         assert_eq!(claim_with(&git, &h, "T-0001").0, 0);
-        let calls: Vec<String> = git.calls.borrow().iter().map(|args| args[..args.len().min(2)].join(" ")).collect();
+        let calls: Vec<String> = git.calls.borrow().iter().map(|(args, _)| args[..args.len().min(2)].join(" ")).collect();
         assert_eq!(
             calls,
             [
@@ -1172,6 +1172,7 @@ my edit
                 "ls-files -z", "check-ignore --", "add -A", "commit -m", "rev-parse HEAD", "push",
             ]
         );
-        assert!(git.calls.borrow().iter().all(|args| args.iter().all(|arg| !arg.starts_with("LC_ALL"))));
+        // board git 호출에 표시 언어(`LC_ALL`)나 그 밖의 추가 환경을 정하지 않는다(PM 확인 5).
+        assert!(git.calls.borrow().iter().all(|(_, env)| env.is_empty()), "{:?}", git.calls.borrow());
     }
 }

@@ -577,12 +577,16 @@ pub(crate) mod scripted {
     }
 
     /// 실제 git 위의 시험용 감싸개 — `prefix` 로 시작하는 argv 만 `answer` 가 답하고(감싼 실행기를 받아 먼저 돌릴 수도
-    /// 있다) 나머지는 감싼 실행기로 보낸다. 실제 git 으로 만들 수 없는 실패(시간 초과, 띄우기 실패)를 흉내낸다.
+    /// 있다) 나머지는 감싼 실행기로 보낸다. 실제 git 으로 만들 수 없는 실패(시간 초과, 띄우기 실패)를 흉내낸다. 호출마다
+    /// 인자와 부르는 쪽이 넘긴 추가 환경을 기록한다.
     pub struct Intercept<'a> {
         inner: &'a dyn GitRunner,
         rules: Vec<(Vec<String>, InterceptAnswer)>,
-        pub calls: RefCell<Vec<Vec<String>>>,
+        pub calls: RefCell<Vec<InterceptCall>>,
     }
+
+    /// `Intercept` 가 기록한 호출 하나(인자, 추가 환경).
+    pub type InterceptCall = (Vec<String>, Vec<(String, String)>);
 
     type InterceptAnswer = Box<dyn Fn(&dyn GitRunner, &Path, &[&str]) -> Result<GitOutput, GitError>>;
 
@@ -601,14 +605,17 @@ pub(crate) mod scripted {
         }
 
         pub fn count_prefix(&self, prefix: &[&str]) -> usize {
-            self.calls.borrow().iter().filter(|args| args.len() >= prefix.len() && args[..prefix.len()] == *prefix).count()
+            self.calls.borrow().iter().filter(|(args, _)| args.len() >= prefix.len() && args[..prefix.len()] == *prefix).count()
         }
     }
 
     impl GitRunner for Intercept<'_> {
         fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
             -> Result<GitOutput, GitError> {
-            self.calls.borrow_mut().push(args.iter().map(|arg| arg.to_string()).collect());
+            self.calls.borrow_mut().push((
+                args.iter().map(|arg| arg.to_string()).collect(),
+                env_add.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            ));
             let matched = self
                 .rules
                 .iter()

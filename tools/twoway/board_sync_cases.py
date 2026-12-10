@@ -34,6 +34,10 @@ GROUP_REMOTE = "원격이 있는 홈"
 GROUP_NO_REMOTE = "원격 없는 홈"
 GROUP_INLINE = "인라인 홈"
 GROUP_FRESHNESS = "받기 줄"
+GROUP_TIMEOUT = "시간 초과·실패 안내"
+# 사례 홈 만들기 인자 가운데 홈이 아니라 드라이버 환경으로 가는 것(`board_sync_drive` 의 시간 초과 꾸미기).
+TIMEOUT_AT_OPTION = "timeout_at"
+TIMEOUT_AT_VARIABLE = "PM_DRIVE_TIMEOUT_AT"
 
 
 def git(env: dict, cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -247,6 +251,20 @@ CASES = [
     (GROUP_INLINE, "sync", {"inline": True}, nothing,
      lambda s: ("sync", "block T-0002", str(s.board / "tickets" / "open" / "T-0002-b.md"),
                 str(s.board / "tickets" / "blocked" / "T-0002-b.md"))),
+    (GROUP_TIMEOUT, "sync 보강 뒤 commit 시간 초과", {"root_files": False, TIMEOUT_AT_OPTION: "commit@1"}, nothing, sync_args),
+    (GROUP_TIMEOUT, "sync 보강 뒤 add 시간 초과", {"root_files": False, TIMEOUT_AT_OPTION: "add@1"}, nothing, sync_args),
+    (GROUP_TIMEOUT, "sync 보강 뒤 stage 대상 확인 시간 초과", {"root_files": False, TIMEOUT_AT_OPTION: "ls-files -z@1"}, nothing,
+     sync_args),
+    (GROUP_TIMEOUT, "sync 커밋 뒤 HEAD 확인 시간 초과", {"root_files": False, TIMEOUT_AT_OPTION: "rev-parse HEAD@2"}, nothing,
+     sync_args),
+    (GROUP_TIMEOUT, "sync 보강 중 시간 초과", {"root_files": False, TIMEOUT_AT_OPTION: "ls-files --error-unmatch@1"}, nothing,
+     sync_args),
+    (GROUP_TIMEOUT, "sync 루트 파일 있음 commit 시간 초과", {TIMEOUT_AT_OPTION: "commit@1"}, nothing, sync_args),
+    (GROUP_TIMEOUT, "sync pull 시간 초과", {TIMEOUT_AT_OPTION: "pull@1"},
+     lambda s: s.other_commit(append_in_other("tickets/open/T-0001-a.md", "원격\n"), "remote edit"), sync_args),
+    (GROUP_TIMEOUT, "sync 보강 뒤 local commit 실패(pre-commit 훅)", {"root_files": False},
+     lambda s: hook(s.board_hooks(), "pre-commit", "exit 1"), sync_args),
+    (GROUP_TIMEOUT, "claim push 시간 초과", {TIMEOUT_AT_OPTION: "push@1"}, nothing, CLAIM),
     (GROUP_FRESHNESS, "freshness 원격 있음", {}, nothing, ("freshness",)),
     (GROUP_FRESHNESS, "freshness upstream 없음", {}, lambda s: s.run("branch", "--unset-upstream"), ("freshness",)),
     (GROUP_FRESHNESS, "freshness 닿지 않는 원격", {},
@@ -261,18 +279,27 @@ def driver_argv(side_name: str, home: Path, args: tuple) -> list[str]:
 
 
 def masked(completed: subprocess.CompletedProcess, home: Path) -> subprocess.CompletedProcess:
+    # 홈 경로는 그대로 나오거나, 시간 초과 글의 git argv repr 안에서 역슬래시가 겹친 꼴로 나온다(Windows).
+    forms = [repr(str(home))[1:-1], str(home)]
+
     def mask(data: bytes) -> bytes:
-        return data.replace(str(home).encode("utf-8"), HOME_MARK.encode("utf-8"))
+        for form in forms:
+            data = data.replace(form.encode("utf-8"), HOME_MARK.encode("utf-8"))
+        return data
     return subprocess.CompletedProcess(completed.args, completed.returncode, mask(completed.stdout), mask(completed.stderr))
 
 
 def run_case(folder: Path, environment: dict, options: dict, prepare, args) -> tuple:
     results = {}
+    options = dict(options)
+    timeout_at = options.pop(TIMEOUT_AT_OPTION, None)
+    driver_environment = environment if timeout_at is None else dict(environment, **{TIMEOUT_AT_VARIABLE: timeout_at})
     for side_name in SIDES:
         side = Side(folder / side_name, environment, **options)
         prepare(side)
         argv = driver_argv(side_name, side.home, args(side) if callable(args) else args)
-        completed = subprocess.run(argv, cwd=side.home, env=environment, capture_output=True, stdin=subprocess.DEVNULL)
+        completed = subprocess.run(argv, cwd=side.home, env=driver_environment, capture_output=True,
+                                   stdin=subprocess.DEVNULL)
         results[side_name] = (masked(completed, side.home), side.state())
     return results["py"], results["rs"]
 

@@ -253,7 +253,7 @@ mod tests {
         let ticket = h.ticket("open", "T-0001-a.md");
         std::fs::write(&ticket, format!("{}\nedited\n", std::fs::read_to_string(&ticket).unwrap())).unwrap();
         let (out, err) = captured();
-        let sc = stage_and_commit(&RealGit::new(&h.env).unwrap(), &h.home, &out, "mutation", &[ticket], None)
+        let sc = stage_and_commit(&RealGit::new(&h.env).unwrap(), &h.home, &out, "mutation", &[ticket], &mut Vec::new(), None)
             .map_err(StepError::into_engine)
             .unwrap();
         (sc.committed, err.text())
@@ -500,13 +500,10 @@ mod tests {
         let ignore = h.board().join(".gitignore");
         std::fs::write(&ignore, "*.local\n").unwrap();
         std::fs::set_permissions(&ignore, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&ignore).is_ok() {
-            return; // root 로 도는 환경은 권한으로 막을 수 없다.
-        }
         let (out, _) = captured();
-        let error = ensure_root_files(&RealGit::new(&h.env).unwrap(), &h.home, &out).unwrap_err().into_engine();
-        assert_eq!(error.kind, "PermissionError");
+        let result = ensure_root_files(&RealGit::new(&h.env).unwrap(), &h.home, &out);
         std::fs::set_permissions(&ignore, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(result.unwrap_err().into_engine().kind, "PermissionError");
     }
 
     #[cfg(unix)]
@@ -516,13 +513,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let h = GitHome::with(false);
         std::fs::set_permissions(h.board(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let writable = std::fs::write(h.board().join("probe"), "x").is_ok();
         let (out, _) = captured();
         let result = ensure_gitignore(&RealGit::new(&h.env).unwrap(), &h.home, &out);
         std::fs::set_permissions(h.board(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        if writable {
-            return; // root 로 도는 환경은 권한으로 막을 수 없다.
-        }
         match result {
             Err(StepError::Failed(error)) => assert_eq!(error.kind, "PermissionError"),
             other => panic!("엔진 오류여야 한다: {other:?}"),
