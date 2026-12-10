@@ -845,6 +845,114 @@ def compare_record_rewrite(name: str, home: Path, work: Path, environment: dict[
     print(f"  홈 {name}: 기록 다시 쓰기 파일 {len(relatives)}개(원본과 같은 파일 {unchanged}), 다른 것 {len(differing)}개")
 
 
+SLOT_GIT_CASE = "슬롯 git 조작"
+NON_COMMAND_CASES.add(SLOT_GIT_CASE)
+RUST_SLOT_GIT_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"slot_git_drive{EXECUTABLE_SUFFIX}"
+SLOT_GIT_REPO = "R"
+SLOT_GIT_HOME_MARK = "{홈}"
+# 원본 저장소(폴더 이름에 공백·한글)와 submodule 둘(경로에 공백·한글), 커밋 시각 고정.
+SLOT_GIT_ORIGIN_FILES = ("a/x.txt", "b/y.txt", "한글 폴더/z.txt", "sp ace/w.txt", "top.txt")
+SLOT_GIT_SUBMODULES = ("vendor/sub", "libs/한 글")
+SLOT_GIT_FIXED_DATES = {"GIT_AUTHOR_DATE": "2026-12-10T00:00:00+0000", "GIT_COMMITTER_DATE": "2026-12-10T00:00:00+0000"}
+# 끝 상태 조회(공용 저장소에서).
+SLOT_GIT_END_STATE = (("worktree", "list", "--porcelain"), ("config", "--get-regexp", r"^branch\."),
+                      ("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"))
+
+
+def slot_git_origin(work: Path, environment: dict[str, str]) -> Path:
+    """submodule 원본과 원본(파일 5개, submodule 둘, 브랜치 release)."""
+    sub = work / "suborigin"
+    origin = work / "origin"
+    for repo in (sub, origin):
+        repo.mkdir()
+        run_checked(["git", "-C", str(repo), "init", "-q", "-b", "main"], work, environment)
+    (sub / "s.txt").write_text("s\n", encoding="utf-8", newline="\n")
+    run_checked(["git", "-C", str(sub), "add", "-A"], work, environment)
+    run_checked(["git", "-C", str(sub), "commit", "-q", "-m", "sub init"], work, environment)
+    for relative in SLOT_GIT_ORIGIN_FILES:
+        path = origin / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(relative + "\n", encoding="utf-8", newline="\n")
+    run_checked(["git", "-C", str(origin), "add", "-A"], work, environment)
+    run_checked(["git", "-C", str(origin), "commit", "-q", "-m", "init 한글"], work, environment)
+    for path in SLOT_GIT_SUBMODULES:
+        run_checked(["git", "-C", str(origin), "submodule", "add", "-q", str(sub), path], work, environment)
+    run_checked(["git", "-C", str(origin), "commit", "-q", "-m", "subs"], work, environment)
+    run_checked(["git", "-C", str(origin), "branch", "release"], work, environment)
+    return origin
+
+
+def slot_git_home(folder: Path, origin: Path, environment: dict[str, str]) -> Path:
+    """한 쪽의 홈 — `.project_manager/.local`, `.repos/<repo>.git`(bare clone, origin 추적 받기), 빈 `work`."""
+    for relative in (".project_manager/.local", ".project_manager/wiki", "work", ".repos"):
+        (folder / relative).mkdir(parents=True)
+    bare = folder / ".repos" / f"{SLOT_GIT_REPO}.git"
+    run_checked(["git", "clone", "-q", "--bare", str(origin), str(bare)], folder, environment)
+    run_checked(["git", "-C", str(bare), "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+                folder, environment)
+    run_checked(["git", "-C", str(bare), "fetch", "-q", "origin"], folder, environment)
+    return folder.resolve()
+
+
+def slot_git_masked(text: str, home: Path) -> str:
+    """홈 경로(그대로, `/` 꼴, JSON 안의 escape 꼴)를 `{홈}` 으로 바꾼다."""
+    for shown in (str(home), home.as_posix()):
+        text = text.replace(json.dumps(shown, ensure_ascii=False)[1:-1], SLOT_GIT_HOME_MARK)
+        text = text.replace(shown, SLOT_GIT_HOME_MARK)
+    return text
+
+
+def slot_git_end_state(home: Path, environment: dict[str, str]) -> str:
+    bare = home / ".repos" / f"{SLOT_GIT_REPO}.git"
+    parts = [run_checked(["git", "-C", str(bare), *args], home, environment) for args in SLOT_GIT_END_STATE]
+    parts.append((home / ".project_manager" / ".local" / "worktree-leases.json").read_text(encoding="utf-8"))
+    return slot_git_masked("\n".join(parts), home)
+
+
+def compare_slot_git_drive(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """슬롯 git 조작(T-1114 설계 13장). 같은 원본에서 두 홈을 따로 만들고 Python 구동기(`slot_git_drive.py`)와 Rust 구동기
+    (`slot_git_drive` 예제)를 돌린다. 단계 결과 줄(홈 경로는 `{홈}`)을 단계마다, 끝 상태(공용 저장소의 작업 폴더 목록·브랜치
+    설정·브랜치 끝, 대여 기록)를 한 번 맞댄다. 시각은 두 구동기가 같은 값으로 고정한다. 맞댄 단계가 0개면 0건 묶음이다.
+    """
+    if not RUST_SLOT_GIT_DRIVE.is_file():
+        raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {RUST_SLOT_GIT_DRIVE}")
+    folder = work / "slot-git"
+    folder.mkdir()
+    drive_environment = {**environment, **SLOT_GIT_FIXED_DATES}
+    origin = slot_git_origin(folder, drive_environment)
+    texts = {}
+    for side in ("py", "rs"):
+        home = slot_git_home(folder / side, origin, drive_environment)
+        out = folder / f"{side}.jsonl"
+        if side == "py":
+            argv = [sys.executable, str(TWOWAY_DIR / "slot_git_drive.py"), str(REPO_ROOT / ".project_manager" / "tools")]
+        else:
+            argv = [str(RUST_SLOT_GIT_DRIVE)]
+        run_checked([*argv, "--home", str(home), "--repo", SLOT_GIT_REPO, "--out", str(out)], folder, drive_environment)
+        texts[side] = (slot_git_masked(out.read_text(encoding="utf-8"), home).splitlines(), slot_git_end_state(home, drive_environment))
+    python_lines, rust_lines = texts["py"][0], texts["rs"][0]
+    compared = 0
+    for index in range(max(len(python_lines), len(rust_lines))):
+        python_line = python_lines[index] if index < len(python_lines) else ""
+        rust_line = rust_lines[index] if index < len(rust_lines) else ""
+        step = json.loads(python_line or rust_line)["step"]
+        row = {"home": SLOT_GIT_CASE, "case": SLOT_GIT_CASE, "summary": step}
+        if python_line == rust_line:
+            row["verdict"] = "같음"
+            compared += 1
+        else:
+            row.update(verdict="설명 안 된 차이", detail=f"단계 {step} 의 결과가 다름")
+        comparison.add(row, (python_line.encode("utf-8"), b"", rust_line.encode("utf-8"), b""))
+    row = {"home": SLOT_GIT_CASE, "case": SLOT_GIT_CASE, "summary": "끝 상태"}
+    if texts["py"][1] == texts["rs"][1]:
+        row["verdict"] = "같음"
+    else:
+        row.update(verdict="설명 안 된 차이", detail="끝 상태가 다름")
+    comparison.add(row, (texts["py"][1].encode("utf-8"), b"", texts["rs"][1].encode("utf-8"), b""))
+    comparison.require_cases(SLOT_GIT_CASE, SLOT_GIT_CASE, compared)
+    print(f"  슬롯 git 조작: 단계 {len(python_lines)}개(같음 {compared}), 끝 상태 {row['verdict']}")
+
+
 CLOCK_CASE = "시계"
 NON_COMMAND_CASES.add(CLOCK_CASE)
 # 두 OS 에서 Python 과 같음을 잰 TZ 값(None 은 TZ 없음, 곧 시스템 시간대).
@@ -1288,6 +1396,7 @@ def main(argv: list[str]) -> int:
     compare_review_state("S", home_b, work, environment, comparison)
     run_owning_home_reject_cases(work, environment, comparison)
     compare_clock(environment, comparison)
+    compare_slot_git_drive(work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False)

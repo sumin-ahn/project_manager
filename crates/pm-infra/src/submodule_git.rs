@@ -1,0 +1,339 @@
+//! submodule 조회와 선택적 재동기, 브랜치 전환 (Python `infra/submodule_git.py`).
+//!
+//! submodule 안 조회는 슬롯에 묶인 갇힌 git 에 `-C <sub>` 를 붙여 부른다(Python 과 같은 인자). `submodule status` 의 실패는 엔진
+//! 오류다(F1·F2, 저장소가 깨졌을 때만 난다). 재동기는 checkout 뒤 단계라 submodule 하나의 받기 실패·분류 거부·dirty 는 경고 뒤
+//! 계속한다(K1~K3).
+
+use crate::ctx::Ctx;
+use crate::sparse_checkout::index_gitlink_tags;
+use crate::worktree_git::{received, SlotGit, SlotGitError, SYMBOLIC_REF_DETACHED_RC};
+use crate::git::{called_process_error, GitOutput};
+use crate::paths::display;
+use pm_core::slot_git_rules::{excerpt, parse_submodule_entries, porcelain_status_lines, SKIP_WORKTREE_TAG};
+use pm_core::worktree_records::SubmoduleStatus;
+use pm_pycompat::pyfmt::{py_repr_str, py_strip};
+
+/// 분류 결과(`_classify_unset_submodules` 의 값).
+const KIND_OUTSIDE: &str = "outside";
+const KIND_POPULATED: &str = "populated";
+const KIND_UNINITIALIZED: &str = "uninitialized";
+/// 역할(`SubmoduleStatus.kind`).
+const KIND_DEV_AHEAD: &str = "dev-ahead";
+const KIND_PINNED: &str = "pinned";
+const KIND_DRIFT: &str = "drift";
+/// `submodule status` 의 표시: 미초기화, 고정(pin 과 같음).
+const FLAG_UNINITIALIZED: char = '-';
+const FLAG_PINNED: char = ' ';
+
+/// `_checkout` — `checkout --no-recurse-submodules <branch>` 하나(만들기·리셋 없음). 종료 코드와 받은 글은 부르는 쪽이 판정한다.
+pub fn checkout(git: &SlotGit, branch: &str) -> Result<GitOutput, SlotGitError> {
+    Ok(git.run(&["checkout", "--no-recurse-submodules", branch])?)
+}
+
+/// submodule 이 브랜치 위에 있는가 — `-C <sub> symbolic-ref -q HEAD` 의 0 참, 1(분리 HEAD) 거짓, 그 밖은 엔진 오류(F8 과 같은 규칙).
+fn on_branch(git: &SlotGit, sub: &str) -> Result<bool, SlotGitError> {
+    let args = ["-C", sub, "symbolic-ref", "-q", "HEAD"];
+    let output = git.run(&args)?;
+    match output.code {
+        0 => Ok(true),
+        SYMBOLIC_REF_DETACHED_RC => Ok(false),
+        _ => Err(called_process_error(&git.cwd, &args, &output).into()),
+    }
+}
+
+/// `_submodule_dirty` — `-C <sub> status --porcelain` 의 항목 줄이 있으면 dirty. 종료 코드 실패는 엔진 오류(F5).
+pub fn submodule_dirty(git: &SlotGit, sub: &str) -> Result<bool, SlotGitError> {
+    let output = git.run_checked(&["-C", sub, "status", "--porcelain"])?;
+    Ok(!porcelain_status_lines(&output.stdout).is_empty())
+}
+
+/// `_classify_unset_submodules` — 표시 `-` 항목을 폴더 밖(`S` 태그), 채워짐(`-C <sub> rev-parse --show-prefix` 가 0 이고 받은 글이
+/// 빔), 초기화 안 됨으로 가른다. 빈 폴더에서 git 은 상위 저장소를 읽어 접두를 내고, 폴더가 없으면 git 이 들어가지 못해 0 이 아니다.
+pub fn classify_unset_submodules(
+    git: &SlotGit,
+    entries: &[(char, String)],
+    target: &str,
+) -> Result<Vec<(String, &'static str)>, SlotGitError> {
+    let unset: Vec<String> = entries.iter().filter(|(flag, _)| *flag == FLAG_UNINITIALIZED).map(|(_, path)| path.clone()).collect();
+    if unset.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tags = index_gitlink_tags(git, target, Some(&unset))?;
+    let mut result: Vec<(String, &'static str)> = Vec::new();
+    for sub in unset {
+        let kind = if tags.iter().any(|(path, tag)| *path == sub && tag == SKIP_WORKTREE_TAG) {
+            KIND_OUTSIDE
+        } else {
+            let output = git.run(&["-C", &sub, "rev-parse", "--show-prefix"])?;
+            if output.code == 0 && py_strip(&received(&output)).is_empty() { KIND_POPULATED } else { KIND_UNINITIALIZED }
+        };
+        match result.iter_mut().find(|(path, _)| *path == sub) {
+            Some((_, existing)) => *existing = kind,
+            None => result.push((sub, kind)),
+        }
+    }
+    Ok(result)
+}
+
+fn kind_of<'k>(classified: &'k [(String, &'static str)], sub: &str) -> Option<&'k str> {
+    classified.iter().find(|(path, _)| path == sub).map(|(_, kind)| *kind)
+}
+
+/// `_submodule_statuses` — submodule 마다 역할(`dev-ahead`·`pinned`·`drift`·`uninitialized`)과 경고·dirty. 폴더 밖 항목은 뺀다.
+/// `submodule status` 의 실패는 엔진 오류다(F1, submodule 이 없으면 0 과 빈 출력).
+pub fn submodule_statuses(git: &SlotGit, target: &str) -> Result<Vec<SubmoduleStatus>, SlotGitError> {
+    let output = git.run_checked(&["submodule", "status"])?;
+    let entries = parse_submodule_entries(&output.stdout);
+    let classified = classify_unset_submodules(git, &entries, target)?;
+    let mut statuses = Vec::new();
+    for (flag, sub) in &entries {
+        match kind_of(&classified, sub) {
+            Some(KIND_OUTSIDE) => continue,
+            Some(KIND_UNINITIALIZED) => {
+                statuses.push(SubmoduleStatus { path: sub.clone(), kind: KIND_UNINITIALIZED.into(), warning: true, dirty: false });
+                continue;
+            }
+            _ => {}
+        }
+        let kind = if on_branch(git, sub)? {
+            KIND_DEV_AHEAD
+        } else if *flag == FLAG_UNINITIALIZED {
+            let pin = git.run(&["rev-parse", &format!("HEAD:{sub}")])?;
+            let work = git.run(&["-C", sub, "rev-parse", "HEAD"])?;
+            let same = pin.code == 0 && work.code == 0 && py_strip(&pin.stdout) == py_strip(&work.stdout);
+            if same { KIND_PINNED } else { KIND_DRIFT }
+        } else if *flag == FLAG_PINNED {
+            KIND_PINNED
+        } else {
+            KIND_DRIFT
+        };
+        let dirty = submodule_dirty(git, sub)?;
+        statuses.push(SubmoduleStatus { path: sub.clone(), kind: kind.into(), warning: kind == KIND_DRIFT, dirty });
+    }
+    Ok(statuses)
+}
+
+/// `_resync_submodules_selective` — 브랜치 전환 뒤 분리 HEAD 이고 깨끗한 submodule 만 `submodule update --init --recursive --force
+/// -- <sub>` 로 pin 에 맞춘다. 브랜치 위 submodule 은 건너뛰고, dirty 면 경고 뒤 건너뛰며(K3), 받기 실패는 경고 뒤 다음으로 간다
+/// (K2). 분류 거부는 경고 뒤 끝낸다(K1). `submodule status` 실패는 엔진 오류다(F2).
+pub fn resync_submodules_selective(ctx: &Ctx, git: &SlotGit) -> Result<(), SlotGitError> {
+    let output = git.run_checked(&["submodule", "status"])?;
+    let entries = parse_submodule_entries(&output.stdout);
+    let classified = match classify_unset_submodules(git, &entries, &display(&git.cwd)) {
+        Ok(classified) => classified,
+        Err(SlotGitError::Refused(refused)) => {
+            ctx.out.err_line(&format!("[경고] submodule 분류 실패: {refused}"));
+            return Ok(());
+        }
+        Err(other) => return Err(other),
+    };
+    for (_, sub) in &entries {
+        let kind = kind_of(&classified, sub);
+        if matches!(kind, Some(KIND_OUTSIDE | KIND_POPULATED)) {
+            continue;
+        }
+        let uninitialized = kind == Some(KIND_UNINITIALIZED);
+        if !uninitialized && on_branch(git, sub)? {
+            continue;
+        }
+        if !uninitialized && submodule_dirty(git, sub)? {
+            ctx.out.err_line(&format!(
+                "[경고] submodule {} 이 detached 이나 미커밋 변경으로 dirty — pin 재동기 skip (작업 보호). 정리 후 재-alloc 하면 재동기된다.",
+                py_repr_str(sub)
+            ));
+            continue;
+        }
+        let updated = git.run(&["submodule", "update", "--init", "--recursive", "--force", "--", sub])?;
+        if updated.code != 0 {
+            ctx.out.err_line(&format!(
+                "[경고] submodule {} pin 재동기 실패 (rc={}): {} — drift 잔존 가능(fail-soft·checkout 은 성공).",
+                py_repr_str(sub),
+                updated.code,
+                excerpt(&received(&updated))
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Python 시험 7개(설계 12.2절 8·42~47)와 실제 저장소에서 설계 5.2절 호출 순서(재동기 깨끗함 7, dirty·브랜치 4, 조회 5),
+    //! F1·F2·F5 와 브랜치 위 submodule 조회의 0·1 밖 종료 코드.
+    use super::*;
+    use crate::git::{GitError, GitRunner, RealGit};
+    use crate::worktree_git::slot_fixture::*;
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// Python `_SubmoduleGit` — submodule 마다 (브랜치 위인가, dirty 인가). `submodule status` 는 ` <sha> <경로>` 줄들.
+    struct SubmoduleGit {
+        subs: Vec<(&'static str, bool, bool)>,
+        status_rc: i32,
+        calls: RefCell<Vec<Vec<String>>>,
+    }
+
+    impl SubmoduleGit {
+        fn new(subs: &[(&'static str, bool, bool)], status_rc: i32) -> SubmoduleGit {
+            SubmoduleGit { subs: subs.to_vec(), status_rc, calls: RefCell::new(Vec::new()) }
+        }
+
+        fn resynced(&self) -> Vec<String> {
+            self.calls.borrow().iter().filter(|args| args[..2] == ["submodule", "update"]).map(|args| args.last().unwrap().clone()).collect()
+        }
+
+        fn sub(&self, path: &str) -> (bool, bool) {
+            let (_, on_branch, dirty) = self.subs.iter().find(|(sub, _, _)| *sub == path).unwrap();
+            (*on_branch, *dirty)
+        }
+    }
+
+    impl GitRunner for SubmoduleGit {
+        fn run(&self, _cwd: &Path, args: &[&str], _env: &[(&str, &str)], _timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+            self.calls.borrow_mut().push(args.iter().map(|arg| arg.to_string()).collect());
+            let answer = |code: i32, stdout: &str| Ok(GitOutput { code, stdout: stdout.to_string(), stderr: String::new() });
+            match args {
+                ["submodule", "status"] if self.status_rc != 0 => answer(self.status_rc, ""),
+                ["submodule", "status"] => answer(0, &self.subs.iter().map(|(sub, _, _)| format!(" {} {sub}\n", "1".repeat(40))).collect::<String>()),
+                ["submodule", "update", ..] => answer(0, ""),
+                ["-C", sub, "symbolic-ref", "-q", "HEAD"] => answer(if self.sub(sub).0 { 0 } else { 1 }, ""),
+                ["-C", sub, "status", "--porcelain"] => answer(0, if self.sub(sub).1 { " M x\n" } else { "" }),
+                other => panic!("모르는 호출: {other:?}"),
+            }
+        }
+    }
+
+    fn resync(model: &SubmoduleGit) -> (Result<(), SlotGitError>, String) {
+        let home = SlotHome::bare_only();
+        let (out, stderr) = home.out();
+        let ctx = home.ctx(model, &out);
+        let git = SlotGit::new(model, &home.env, &home.slot).unwrap();
+        let result = resync_submodules_selective(&ctx, &git);
+        (result, stderr.text())
+    }
+
+    #[test]
+    fn resync_is_selective_by_role_and_dirtiness() {
+        // 12.2절 42·43·44·46: 분리 HEAD 이고 깨끗한 것만 받는다, 브랜치 위는 건너뛰고, dirty 는 경고 뒤 건너뛴다.
+        let clean = SubmoduleGit::new(&[("vendor/sub", false, false)], 0);
+        assert!(resync(&clean).0.is_ok());
+        assert_eq!(clean.resynced(), ["vendor/sub"]);
+        assert!(clean.calls.borrow().contains(&["submodule", "update", "--init", "--recursive", "--force", "--", "vendor/sub"].map(String::from).to_vec()));
+        let on_branch = SubmoduleGit::new(&[("vendor/sub", true, false)], 0);
+        resync(&on_branch).0.unwrap();
+        assert!(on_branch.resynced().is_empty());
+        let dirty = SubmoduleGit::new(&[("vendor/sub", false, true)], 0);
+        let (result, stderr) = resync(&dirty);
+        result.unwrap();
+        assert!(dirty.resynced().is_empty());
+        assert_eq!(
+            stderr,
+            "[경고] submodule 'vendor/sub' 이 detached 이나 미커밋 변경으로 dirty — pin 재동기 skip (작업 보호). 정리 후 재-alloc 하면 재동기된다.\n"
+        );
+        let mixed = SubmoduleGit::new(&[("vendor/consume", false, false), ("libs/dev", true, false), ("vendor/wip", false, true)], 0);
+        let (result, stderr) = resync(&mixed);
+        result.unwrap();
+        assert_eq!(mixed.resynced(), ["vendor/consume"]);
+        assert!(stderr.contains("vendor/wip"));
+    }
+
+    #[test]
+    fn resync_without_submodules_and_status_failure() {
+        // 12.2절 45: submodule 없음은 아무것도 하지 않는다. 47: 조회 실패는 Rust 에서 엔진 오류(F2, D5), submodule 별 조회 없음.
+        let none = SubmoduleGit::new(&[], 0);
+        resync(&none).0.unwrap();
+        assert_eq!(*none.calls.borrow(), [vec!["submodule".to_string(), "status".to_string()]]);
+        let failing = SubmoduleGit::new(&[("vendor/sub", false, false)], 1);
+        let (result, _) = resync(&failing);
+        assert_eq!(result.unwrap_err().type_name(), "CalledProcessError");
+        assert!(!failing.calls.borrow().iter().any(|args| args[0] == "-C"));
+    }
+
+    #[test]
+    fn checkout_is_plain_only() {
+        // 12.2절 8: 없는 브랜치는 0 아님, `-b`·`-B` 로 만들지 않는다(실제 git).
+        let home = SlotHome::new();
+        let real = RealGit::new(&home.env).unwrap();
+        let recorder = Recorder::new(&real);
+        let git = SlotGit::new(&recorder, &home.env, &home.slot).unwrap();
+        let output = checkout(&git, "brand-new").unwrap();
+        assert_ne!(output.code, 0);
+        assert_eq!(home.call_lines(&recorder.take()), ["cap {slot} | checkout --no-recurse-submodules brand-new | 1800"]);
+        assert_eq!(home.git_code(&home.slot, &["show-ref", "--verify", "--quiet", "refs/heads/brand-new"]), 1, "만들지 않았다");
+        home.git(&home.slot, &["branch", "t3"]);
+        assert_eq!(checkout(&git, "t3").unwrap().code, 0);
+    }
+
+    #[test]
+    fn real_statuses_and_resync_follow_measured_calls() {
+        let home = SlotHome::new();
+        let real = RealGit::new(&home.env).unwrap();
+        let recorder = Recorder::new(&real);
+        let (out, stderr) = home.out();
+        let ctx = home.ctx(&recorder, &out);
+        let git = SlotGit::new(&recorder, &home.env, &home.slot).unwrap();
+        let slot_text = crate::paths::display(&home.slot);
+        let pinned = |path: &str, kind: &str, dirty: bool| SubmoduleStatus { path: path.into(), kind: kind.into(), warning: false, dirty };
+        assert_eq!(submodule_statuses(&git, &slot_text).unwrap(), [pinned("libs/한 글", "pinned", false), pinned("vendor/sub", "pinned", false)]);
+        assert_eq!(
+            home.call_lines(&recorder.take()),
+            [
+                "cap {slot} | submodule status | 1800",
+                "cap {slot} | -C libs/한 글 symbolic-ref -q HEAD | 1800",
+                "cap {slot} | -C libs/한 글 status --porcelain | 1800",
+                "cap {slot} | -C vendor/sub symbolic-ref -q HEAD | 1800",
+                "cap {slot} | -C vendor/sub status --porcelain | 1800",
+            ]
+        );
+        resync_submodules_selective(&ctx, &git).unwrap();
+        assert_eq!(
+            home.call_lines(&recorder.take()),
+            [
+                "cap {slot} | submodule status | 1800",
+                "cap {slot} | -C libs/한 글 symbolic-ref -q HEAD | 1800",
+                "cap {slot} | -C libs/한 글 status --porcelain | 1800",
+                "cap {slot} | submodule update --init --recursive --force -- libs/한 글 | 1800",
+                "cap {slot} | -C vendor/sub symbolic-ref -q HEAD | 1800",
+                "cap {slot} | -C vendor/sub status --porcelain | 1800",
+                "cap {slot} | submodule update --init --recursive --force -- vendor/sub | 1800",
+            ]
+        );
+        std::fs::write(home.slot.join("vendor/sub/s.txt"), "dirty\n").unwrap();
+        home.git(&home.slot.join("libs/한 글"), &["checkout", "-q", "-b", "dev"]);
+        resync_submodules_selective(&ctx, &git).unwrap();
+        assert_eq!(
+            home.call_lines(&recorder.take()),
+            [
+                "cap {slot} | submodule status | 1800",
+                "cap {slot} | -C libs/한 글 symbolic-ref -q HEAD | 1800",
+                "cap {slot} | -C vendor/sub symbolic-ref -q HEAD | 1800",
+                "cap {slot} | -C vendor/sub status --porcelain | 1800",
+            ]
+        );
+        assert!(stderr.text().contains("'vendor/sub' 이 detached 이나 미커밋 변경으로 dirty"), "{}", stderr.text());
+        let statuses = submodule_statuses(&git, &slot_text).unwrap();
+        assert_eq!(
+            statuses,
+            [SubmoduleStatus { path: "libs/한 글".into(), kind: "dev-ahead".into(), warning: false, dirty: false }, pinned("vendor/sub", "pinned", true)]
+        );
+        assert_eq!(std::fs::read_to_string(home.slot.join("vendor/sub/s.txt")).unwrap(), "dirty\n", "끝 상태: dirty 는 그대로");
+    }
+
+    #[test]
+    fn statuses_failures_are_engine_errors() {
+        // F1: 조회 실패는 빈 목록이 아니라 엔진 오류. F5: submodule dirty 조회 실패도 엔진 오류. 브랜치 확인의 0·1 밖도 엔진 오류.
+        let home = SlotHome::bare_only();
+        let failing = SubmoduleGit::new(&[("vendor/sub", false, false)], 128);
+        let git = SlotGit::new(&failing, &home.env, &home.slot).unwrap();
+        assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
+        let sha = "1".repeat(40);
+        let odd = crate::git::scripted::ScriptedGit::new()
+            .answer(&["submodule", "status"], move || crate::git::scripted::ok(0, &format!(" {sha} a\n"), ""))
+            .answer(&["-C", "a", "symbolic-ref", "-q", "HEAD"], || crate::git::scripted::ok(128, "", "fatal: not a git repository\n"))
+            .answer(&["-C", "b", "status", "--porcelain"], || crate::git::scripted::ok(128, "", "fatal\n"));
+        let git = SlotGit::new(&odd, &home.env, &home.slot).unwrap();
+        assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(submodule_dirty(&git, "b").unwrap_err().type_name(), "CalledProcessError");
+    }
+}

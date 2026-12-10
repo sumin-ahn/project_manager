@@ -572,6 +572,24 @@ pub fn bare_repo_path(home: &Home, repo: &str) -> PathBuf {
     repos_dir(home).join(format!("{repo}.{GIT_SUFFIX}"))
 }
 
+/// `_slot_from_worktree_path(home, path)` — 작업 폴더 경로 → 슬롯 식별자 `work/<이름>`(`work/` 바로 아래 한 마디만). 두 경로를
+/// `resolve_lenient` 로 풀어 맞댄다(없음·중간이 폴더 아님만 걸어 올라가고 그 밖의 OS 오류는 엔진 오류, F11). `work/` 밖이거나
+/// 여러 마디면 None(K13). git 이 상대 경로를 내는 일은 없지만, 상대 경로는 현재 폴더를 읽지 않고 슬롯 아님(None)으로 본다.
+pub fn slot_from_worktree_path(home: &Home, path: &str) -> Result<Option<String>, EngineError> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Ok(None);
+    }
+    let resolved = resolve_lenient(path)?;
+    let work = resolve_lenient(&work_dir(home))?;
+    let Ok(relative) = resolved.strip_prefix(&work) else { return Ok(None) };
+    let mut parts = relative.components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(name)), None) => Ok(Some(format!("work/{}", name.to_string_lossy()))),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,5 +1044,33 @@ mod tests {
         assert_eq!(work_dir(&home), PathBuf::from("R").join("work"));
         assert_eq!(repos_dir(&home), PathBuf::from("R").join(".repos"));
         assert_eq!(bare_repo_path(&home, "code"), PathBuf::from("R").join(".repos").join("code.git"));
+    }
+
+    /// `_slot_from_worktree_path` — `work/` 바로 아래 한 마디만 슬롯, 없는 경로도 이름으로 맞대고, 걸어 올라가지 못하는 OS 오류는
+    /// 엔진 오류(F11).
+    #[test]
+    fn slot_from_worktree_path_single_component_under_work() {
+        let dir = TempDir::new();
+        let root = plain(&dir);
+        let home = Home {
+            root: root.clone(),
+            board_root: root.join("b"),
+            local_dir: root.join(".project_manager/.local"),
+            local_conf: root.join(".project_manager/local.conf"),
+        };
+        fs::create_dir_all(root.join("work/R_1")).unwrap();
+        let slot = |path: &Path| slot_from_worktree_path(&home, &display(path)).unwrap();
+        assert_eq!(slot(&root.join("work/R_1")).as_deref(), Some("work/R_1"));
+        assert_eq!(slot(&root.join("work/없는 슬롯 2")).as_deref(), Some("work/없는 슬롯 2"));
+        assert_eq!(slot(&root.join("work/R_1/sub")), None);
+        assert_eq!(slot(&root.join("work")), None);
+        assert_eq!(slot(&root.join(".repos/R.git")), None);
+        assert_eq!(slot(Path::new("work/R_1")), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("work/loop"), root.join("work/loop")).unwrap();
+            let error = slot_from_worktree_path(&home, &display(&root.join("work/loop"))).unwrap_err();
+            assert_eq!(error.kind, "RuntimeError", "{error:?}");
+        }
     }
 }

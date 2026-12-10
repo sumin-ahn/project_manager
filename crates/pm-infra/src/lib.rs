@@ -5,6 +5,7 @@ pub mod board_claim;
 pub mod board_git;
 pub mod board_root_files;
 pub mod board_sync;
+pub mod branch_store;
 pub mod clock;
 pub mod conf_store;
 pub mod console;
@@ -23,10 +24,14 @@ pub mod paths;
 pub mod pool_store;
 pub mod repo_coordinates;
 pub mod repo_files;
+pub mod slot_snapshot;
+pub mod sparse_checkout;
 pub mod stores;
+pub mod submodule_git;
 pub mod task_store;
 pub mod ticket_access;
 pub mod ticket_store;
+pub mod worktree_git;
 #[cfg(unix)]
 mod unix_sys;
 

@@ -187,6 +187,112 @@ impl Task {
     }
 }
 
+// ── 슬롯 git 조작의 키·사유·종료 코드와 자료형 (R3-03) ──────────────────────
+
+/// `BRANCH_PARENT_KEY` — `branch.<브랜치>.pm-parent` = 부모 브랜치 이름.
+pub const BRANCH_PARENT_KEY: &str = "pm-parent";
+/// `BRANCH_FORK_KEY` — `branch.<브랜치>.pm-fork` = 갈라진 커밋 sha.
+pub const BRANCH_FORK_KEY: &str = "pm-fork";
+/// `_GIT_CONFIG_MISSING_RC` — `git config --get`·`--get-regexp` 의 "값 없음" 종료 코드.
+pub const GIT_CONFIG_MISSING_RC: i32 = 1;
+/// `_BRANCH_CONFIG_PREFIX`.
+pub const BRANCH_CONFIG_PREFIX: &str = "branch.";
+/// `_PARENT_RECORDS_PATTERN` — 부모 기록 두 키를 한 번에 읽는 식.
+pub const PARENT_RECORDS_PATTERN: &str = r"^branch\..*\.pm-(parent|fork)$";
+/// `_STASH_SUBJECT_PREFIXES` — `stash list --format=%gs` 제목 꼴(`{branch}` 자리에 브랜치 이름).
+pub const STASH_SUBJECT_PREFIXES: [&str; 2] = ["WIP on {branch}:", "On {branch}:"];
+/// `BRANCH_DELETED`.
+pub const BRANCH_DELETED: &str = "deleted";
+/// `BRANCH_PRESERVED`.
+pub const BRANCH_PRESERVED: &str = "preserved";
+/// `BRANCH_REASON_PROTECTED` — repo 보호 브랜치.
+pub const BRANCH_REASON_PROTECTED: &str = "protected";
+/// `BRANCH_REASON_DEFAULT` — 공용 저장소 기본 브랜치.
+pub const BRANCH_REASON_DEFAULT: &str = "default-branch";
+/// `BRANCH_REASON_CHILDREN` — 자식 브랜치가 있다.
+pub const BRANCH_REASON_CHILDREN: &str = "children";
+/// `BRANCH_REASON_NO_PARENT` — 부모 기록 없음.
+pub const BRANCH_REASON_NO_PARENT: &str = "no-parent";
+/// `BRANCH_REASON_PARENT_GONE` — 부모 브랜치가 지워져 합쳐짐을 잴 수 없다.
+pub const BRANCH_REASON_PARENT_GONE: &str = "parent-gone";
+/// `BRANCH_REASON_UNMERGED` — 합쳐지지 않은 커밋이 있고 승인값이 없다.
+pub const BRANCH_REASON_UNMERGED: &str = "unmerged";
+/// `BRANCH_REASON_TIP_MOVED` — 판정 뒤 끝 커밋이 바뀌었다.
+pub const BRANCH_REASON_TIP_MOVED: &str = "tip-moved";
+/// `BRANCH_REASON_DELETE_REFUSED` — `git branch -D` 종료 코드가 0 이 아니다.
+pub const BRANCH_REASON_DELETE_REFUSED: &str = "delete-refused";
+/// `BRANCH_REASON_MERGED` — 삭제 근거, 부모에 다 합쳐짐.
+pub const BRANCH_REASON_MERGED: &str = "merged";
+/// `BRANCH_REASON_ACKED` — 삭제 근거, 합쳐지지 않았으나 사용자 승인값.
+pub const BRANCH_REASON_ACKED: &str = "acked";
+/// `ORIGIN_NO_BRANCH` — `refs/remotes/origin/<브랜치>` 없음.
+pub const ORIGIN_NO_BRANCH: &str = "no-branch";
+/// `ORIGIN_CONTAINS_TIP` — origin 브랜치가 끝 커밋을 담고 있다.
+pub const ORIGIN_CONTAINS_TIP: &str = "contains-tip";
+/// `ORIGIN_MISSING_TIP` — origin 브랜치는 있으나 끝 커밋이 없다.
+pub const ORIGIN_MISSING_TIP: &str = "missing-tip";
+/// `_IS_ANCESTOR_FALSE_RC` — `merge-base --is-ancestor` 의 "조상 아님" 종료 코드.
+pub const IS_ANCESTOR_FALSE_RC: i32 = 1;
+/// `_REV_PARSE_MISSING_RC` — `rev-parse --verify --quiet` 의 "그런 ref 없음" 종료 코드.
+pub const REV_PARSE_MISSING_RC: i32 = 1;
+/// `_ORIGIN_BRANCH_PREFIX`.
+pub const ORIGIN_BRANCH_PREFIX: &str = "refs/remotes/origin/";
+/// `BRANCH_SLOT_KEY` — 보존 직전 쓰던 슬롯.
+pub const BRANCH_SLOT_KEY: &str = "pm-slot";
+/// `BRANCH_PRESERVED_AT_KEY` — 보존 시각(UTC ISO).
+pub const BRANCH_PRESERVED_AT_KEY: &str = "pm-preserved-at";
+/// `BRANCH_PRESERVED_REASON_KEY` — 보존 사유(`BRANCH_REASON_*`).
+pub const BRANCH_PRESERVED_REASON_KEY: &str = "pm-preserved-reason";
+/// `_PRESERVED_RECORD_KEYS`.
+pub const PRESERVED_RECORD_KEYS: [&str; 3] = [BRANCH_SLOT_KEY, BRANCH_PRESERVED_AT_KEY, BRANCH_PRESERVED_REASON_KEY];
+/// `_PRESERVED_RECORD_PATTERN`.
+pub const PRESERVED_RECORD_PATTERN: &str = r"^branch\..*\.pm-(slot|preserved-at|preserved-reason)$";
+/// `_GIT_CONFIG_UNSET_MISSING_RC` — `git config --unset` 의 "그런 키 없음" 종료 코드.
+pub const GIT_CONFIG_UNSET_MISSING_RC: i32 = 5;
+
+/// `SlotFoldersRefused(target, reason)` — 슬롯 폴더 제한을 걸거나 읽지 못했다(Python `RuntimeError` 하위, 파사드 `[중단]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotFoldersRefused {
+    /// 슬롯 또는 repo 표기.
+    pub target: String,
+    pub reason: String,
+}
+
+impl SlotFoldersRefused {
+    /// Python 예외 이름.
+    pub const TYPE_NAME: &'static str = "SlotFoldersRefused";
+
+    pub fn new(target: impl Into<String>, reason: impl Into<String>) -> SlotFoldersRefused {
+        SlotFoldersRefused { target: target.into(), reason: reason.into() }
+    }
+}
+
+impl std::fmt::Display for SlotFoldersRefused {
+    /// `{target} 폴더 제한 거부. {reason}`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} 폴더 제한 거부. {}", self.target, self.reason)
+    }
+}
+
+/// `SubmoduleStatus` — 슬롯 한 submodule 의 역할(`dev-ahead`·`drift`·`pinned`·`uninitialized`)과 경고·dirty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmoduleStatus {
+    pub path: String,
+    pub kind: String,
+    pub warning: bool,
+    pub dirty: bool,
+}
+
+/// `GitWorktree` — `git worktree list --porcelain` 한 항목. `slot` 은 `work/` 바로 아래 한 마디일 때의 슬롯 식별자다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitWorktree {
+    pub path: String,
+    pub slot: Option<String>,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `tests/test_worktree_pool.py` 의 Lease·Task 시험 15개와 `test_session_alive_from_records.py` 1개(설계 시험 대응표).
@@ -417,5 +523,15 @@ mod tests {
         assert_eq!(one_line(&read.to_row()), r#"{"slot": "s", "repo": "A", "session": "", "started": "", "state": "leased", "bound": true}"#);
         let falsy = lease(r#"{"slot": "s", "repo": "A", "bound": 0.0, "git": false}"#);
         assert_eq!(one_line(&falsy.to_row()), r#"{"slot": "s", "repo": "A", "session": "", "started": "", "state": "leased", "git": false}"#);
+    }
+
+    /// `SlotFoldersRefused` 의 글 꼴과 형 이름(Python `str(exc)`·`type(exc).__name__`).
+    #[test]
+    fn slot_folders_refused_text_and_type_name() {
+        let refused = SlotFoldersRefused::new("work/R_2", "'a/': 빈 항목이다");
+        assert_eq!(refused.to_string(), "work/R_2 폴더 제한 거부. 'a/': 빈 항목이다");
+        assert_eq!(SlotFoldersRefused::TYPE_NAME, "SlotFoldersRefused");
+        assert_eq!(PRESERVED_RECORD_KEYS, ["pm-slot", "pm-preserved-at", "pm-preserved-reason"]);
+        assert_eq!(PARENT_RECORDS_PATTERN, "^branch\\..*\\.pm-(parent|fork)$");
     }
 }
