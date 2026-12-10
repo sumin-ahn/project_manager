@@ -57,6 +57,7 @@ RUST_LEASE_READ = REPO_ROOT / "target" / "release" / "examples" / f"lease_read{E
 RUST_RECORD_REWRITE = REPO_ROOT / "target" / "release" / "examples" / f"record_rewrite{EXECUTABLE_SUFFIX}"
 RUST_CLOCK_READ = REPO_ROOT / "target" / "release" / "examples" / f"clock_read{EXECUTABLE_SUFFIX}"
 RUST_PY_IMPORTS = REPO_ROOT / "target" / "release" / "examples" / f"py_imports{EXECUTABLE_SUFFIX}"
+RUST_DOC_FRESHNESS = REPO_ROOT / "target" / "release" / "examples" / f"doc_freshness{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -238,7 +239,7 @@ def build_rust() -> None:
         stdin=subprocess.DEVNULL,
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
-                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS):
+                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -426,6 +427,7 @@ def copy_real_home(source: Path, work: Path, environment: dict[str, str]) -> Pat
                     branch = ref[len("refs/remotes/origin/"):]
                     run_checked(["git", "push", "-q", str(origin), f"{ref}:refs/heads/{branch}"], board, environment)
             run_checked(["git", "remote", "set-url", "origin", str(origin)], board, environment)
+    print(f"  실제 홈 사본 뿌리 저장소: {doc_home.make_real_root_repository(source, home, work, environment)}")
     return home
 
 
@@ -1085,8 +1087,50 @@ def compare_clock(environment: dict[str, str], comparison: Comparison) -> None:
     print(f"  시계: TZ 값 {compared}개, 순간 {instants.count(chr(10))}개, 같은 TZ {same}개")
 
 
+import doc_home  # noqa: E402 — 문서 신선도 사례의 홈(생성 홈 D, 실패 홈, 실제 홈 사본 뿌리 저장소)
+
+DOC_FRESHNESS_CASE = "문서 신선도"
+NON_COMMAND_CASES.add(DOC_FRESHNESS_CASE)
+DOC_FRESHNESS_HEADER = "## "
+DOC_NON_PAGE_FILES = ("README.md", "_template.md")
+
+
+def read_counts(path: Path) -> dict[str, float]:
+    """드라이버 수 파일(`이름 값` 줄들)."""
+    return {name: float(value) for name, value in (line.split() for line in path.read_text(encoding="utf-8").splitlines())}
+
+
+def compare_doc_freshness(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
+                          require_findings: bool = False) -> None:
+    """문서 신선도. 두 판 드라이버(`doc_freshness.py`·`doc_freshness` 예제)가 문서 검사 함수 넷을 board `lint` 차례로 부른
+    표준 출력·표준 오류·종료 코드를 `judge` 로 비교한다. Rust 판의 git 호출 수가 Python 판보다 많으면 설명 안 된 차이다.
+    `require_findings` 홈(생성 홈 D, 실제 홈 사본)은 Python finding 수와 페이지 수의 합이 0 이면 사례 0건으로 친다.
+    """
+    folder = work / "doc-freshness" / name
+    folder.mkdir(parents=True)
+    python_counts, rust_counts = folder / "py.counts", folder / "rs.counts"
+    python = run_case([sys.executable, str(TWOWAY_DIR / "doc_freshness.py"), str(home / ".project_manager" / "tools"),
+                       str(home), str(python_counts)], home, environment)
+    rust = run_case([str(RUST_DOC_FRESHNESS), str(home), str(rust_counts)], home, environment)
+    counts = {"py": read_counts(python_counts), "rs": read_counts(rust_counts)}
+    lines = python.stdout.decode("utf-8", "replace").splitlines()
+    findings = sum(not line.startswith(DOC_FRESHNESS_HEADER) for line in lines)
+    domain = home / ".project_manager" / "wiki" / "domain"
+    pages = sum(path.name not in DOC_NON_PAGE_FILES for path in domain.rglob("*.md")) if domain.is_dir() else 0
+    row = {"home": name, "case": DOC_FRESHNESS_CASE, "rc": [python.returncode, rust.returncode],
+           "summary": f"finding {findings}, 페이지 {pages}"}
+    judge(row, python, rust)
+    if counts["rs"]["calls"] > counts["py"]["calls"] and row["verdict"] != "설명 안 된 차이":
+        row.update(verdict="설명 안 된 차이", detail=f"git 호출 수 Rust {counts['rs']['calls']:.0f} > Python {counts['py']['calls']:.0f}")
+    comparison.add(row, (python.stdout, python.stderr, rust.stdout, rust.stderr))
+    if require_findings:
+        comparison.require_cases(name, DOC_FRESHNESS_CASE, findings + pages)
+    print(f"  문서 신선도: 홈 {name} git 호출 Python {counts['py']['calls']:.0f}, Rust {counts['rs']['calls']:.0f}, "
+          f"시간 {counts['py']['seconds']:.3f}, {counts['rs']['seconds']:.3f} (finding {findings}, 페이지 {pages}, {row['verdict']})")
+
+
 def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
-                 generated: bool = True) -> None:
+                 generated: bool = True, require_findings: bool = False) -> None:
     comparison.homes.append(name)
     run_cases(name, home, environment, comparison)
     run_tier_signals_cases(name, home, environment, comparison, real=not generated)
@@ -1105,6 +1149,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     compare_conf_write(name, home, work, environment, comparison)
     compare_lease_read(name, home, environment, comparison)
     compare_record_rewrite(name, home, work, environment, comparison)
+    compare_doc_freshness(name, home, work, environment, comparison, require_findings=require_findings)
 
 
 MIXED_CASE_ORDER_CASE = "대소문자만 다른 티켓 순서"
@@ -1508,9 +1553,13 @@ def main(argv: list[str]) -> int:
     compare_clock(environment, comparison)
     compare_slot_git_drive(work, environment, comparison)
     compare_import_reading(work, environment, comparison)
+    home_d = doc_home.make_home_d(work, environment, REPO_ROOT, engine_tool)
+    compare_doc_freshness("D", home_d, work, environment, comparison, require_findings=True)
+    for name, failure_home in doc_home.make_failure_homes(work, home_d, environment):
+        compare_doc_freshness(name, failure_home, work, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
-        compare_home("real", real, work, environment, comparison, generated=False)
+        compare_home("real", real, work, environment, comparison, generated=False, require_findings=True)
         compare_review_state("real", real, work, environment, comparison)
         compare_real_writes(real, work, environment, comparison)
 

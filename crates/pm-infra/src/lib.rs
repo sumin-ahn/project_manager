@@ -15,15 +15,23 @@ pub mod conf_store;
 pub mod console;
 pub mod ctx;
 pub mod delegate_records;
+pub mod doc_affected;
+pub mod doc_coverage;
+pub mod doc_git;
+pub mod doc_lint;
+pub mod doc_page_store;
+pub mod doc_staleness;
 pub mod env;
 pub mod exit_report;
 pub mod fnmatch;
+pub mod freshness_lint;
 pub mod fs;
 pub mod git;
 pub mod git_scope;
 pub mod home_lookup;
 pub mod install_files;
 pub mod lease_store;
+pub mod manifest_store;
 pub mod out;
 pub mod paths;
 pub mod pool_store;
@@ -41,6 +49,7 @@ pub mod tier_signals;
 pub mod worktree_git;
 #[cfg(unix)]
 mod unix_sys;
+pub mod user_home;
 
 #[cfg(test)]
 pub(crate) mod tempdir;

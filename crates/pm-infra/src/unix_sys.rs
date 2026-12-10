@@ -89,10 +89,78 @@ pub fn reader_gone(fd: std::os::fd::RawFd) -> io::Result<bool> {
     }
 }
 
+/// passwd 조회 버퍼의 처음 크기와 상한(`ERANGE` 면 두 배로 늘려 다시 부른다).
+const PASSWD_BUFFER_START: usize = 1024;
+const PASSWD_BUFFER_LIMIT: usize = 1 << 20;
+
+/// `getpw*_r` 의 "그런 항목 없음" 결과 — 결과 포인터가 NULL 이거나, 구현에 따라 이 번호들을 낸다(getpwnam_r(3) 의
+/// "The given name or uid was not found" 목록).
+fn passwd_not_found(code: libc::c_int) -> bool {
+    [0, libc::ENOENT, libc::ESRCH, libc::EBADF, libc::EPERM].contains(&code)
+}
+
+/// `getpw*_r` 하나를 부르는 꼴 — (항목 자리, 버퍼, 버퍼 길이, 결과 자리) 를 받아 오류 번호를 돌려준다.
+fn passwd_home(call: impl Fn(*mut libc::passwd, *mut libc::c_char, libc::size_t, *mut *mut libc::passwd) -> libc::c_int)
+    -> io::Result<Option<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut size = PASSWD_BUFFER_START;
+    loop {
+        let mut buffer = vec![0 as libc::c_char; size];
+        // SAFETY: passwd 는 C 구조체라 0 바이트가 올바른 빈 값이다(포인터는 NULL).
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let code = call(&mut entry, buffer.as_mut_ptr(), buffer.len(), &mut result);
+        if code == libc::ERANGE && size < PASSWD_BUFFER_LIMIT {
+            size *= 2;
+            continue;
+        }
+        if result.is_null() {
+            return if passwd_not_found(code) { Ok(None) } else { Err(io::Error::from_raw_os_error(code)) };
+        }
+        if entry.pw_dir.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: 성공한 호출의 pw_dir 은 buffer 안의 NUL 로 끝나는 글이고 buffer 는 아직 살아 있다.
+        let home = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+        return Ok(Some(std::ffi::OsString::from_vec(home.to_bytes().to_vec())));
+    }
+}
+
+/// `pwd.getpwnam(name).pw_dir` — 없는 사용자는 None, 그 밖의 조회 실패는 OS 오류다(Python 은 모두 KeyError 로 본다).
+/// 이름에 NUL 이 있으면 없는 사용자다.
+pub(crate) fn passwd_home_by_name(name: &OsStr) -> io::Result<Option<std::ffi::OsString>> {
+    let Ok(name) = CString::new(name.as_bytes()) else { return Ok(None) };
+    // SAFETY: name 은 NUL 로 끝나는 글이고 나머지 포인터는 passwd_home 이 살아 있는 자리를 준다.
+    passwd_home(|entry, buffer, size, result| unsafe { libc::getpwnam_r(name.as_ptr(), entry, buffer, size, result) })
+}
+
+/// `pwd.getpwuid(os.getuid()).pw_dir` — 항목이 없으면 None.
+pub(crate) fn passwd_home_of_current_user() -> io::Result<Option<std::ffi::OsString>> {
+    // SAFETY: getuid 는 실패하지 않는다. 나머지 포인터는 passwd_home 이 살아 있는 자리를 준다.
+    let uid = unsafe { libc::getuid() };
+    passwd_home(|entry, buffer, size, result| unsafe { libc::getpwuid_r(uid, entry, buffer, size, result) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tempdir::TempDir;
+
+    /// 현재 사용자의 항목은 있고(시험을 도는 사용자), 없는 이름·NUL 이 든 이름은 None 이다. 같은 이름으로 다시 찾으면 같은 홈이다.
+    #[test]
+    fn passwd_lookups() {
+        let current = passwd_home_of_current_user().unwrap();
+        assert!(current.as_ref().is_some_and(|home| !home.is_empty()), "{current:?}");
+        assert_eq!(passwd_home_by_name(OsStr::new("pm-no-such-user-t1111")).unwrap(), None);
+        assert_eq!(passwd_home_by_name(OsStr::new("a\0b")).unwrap(), None);
+        // SAFETY: getuid·getpwuid 는 시험 안에서만 부른다(다른 스레드가 같은 정적 자리를 쓰지 않는 읽기).
+        let name = unsafe {
+            let entry = libc::getpwuid(libc::getuid());
+            assert!(!entry.is_null());
+            std::ffi::CStr::from_ptr((*entry).pw_name).to_bytes().to_vec()
+        };
+        assert_eq!(passwd_home_by_name(OsStr::from_bytes(&name)).unwrap(), current);
+    }
 
     /// 상수는 이 대상의 OS 가 실제로 내는 번호다(고리 링크 열기가 `ELOOP`, 있는 이름 만들기가 `EEXIST`, 폴더 아닌 성분이
     /// `ENOTDIR`). Linux x86_64·aarch64 에서는 40·17·20 이다.

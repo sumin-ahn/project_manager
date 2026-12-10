@@ -66,8 +66,47 @@ pub fn py_repr(v: &Value) -> String {
                 .join(", ")
         ),
         Value::Date { year, month, day } => format!("datetime.date({year}, {month}, {day})"),
+        Value::DateTime(dt) => py_repr_datetime(dt),
         other => py_str(other),
     }
+}
+
+/// 하루의 초.
+const SECONDS_PER_DAY: i64 = 86_400;
+
+/// `repr(datetime.datetime)` — 초·마이크로초는 0 이 아닐 때만(마이크로초가 있으면 초도) 적는다. 시간대는 PyYAML 이
+/// 만드는 `datetime.timezone` 이다(차이 0 은 `datetime.timezone.utc`, 그 밖은 `timedelta` 의 정규형 days·seconds).
+fn py_repr_datetime(dt: &crate::pyyaml::DateTime) -> String {
+    let mut fields = vec![
+        dt.year.to_string(),
+        dt.month.to_string(),
+        dt.day.to_string(),
+        dt.hour.to_string(),
+        dt.minute.to_string(),
+    ];
+    if dt.second != 0 || dt.microsecond != 0 {
+        fields.push(dt.second.to_string());
+    }
+    if dt.microsecond != 0 {
+        fields.push(dt.microsecond.to_string());
+    }
+    match dt.tz_offset_minutes {
+        None => {}
+        Some(0) => fields.push("tzinfo=datetime.timezone.utc".into()),
+        Some(minutes) => {
+            let total = i64::from(minutes) * 60;
+            let (days, seconds) = (total.div_euclid(SECONDS_PER_DAY), total.rem_euclid(SECONDS_PER_DAY));
+            let mut delta = Vec::new();
+            if days != 0 {
+                delta.push(format!("days={days}"));
+            }
+            if seconds != 0 {
+                delta.push(format!("seconds={seconds}"));
+            }
+            fields.push(format!("tzinfo=datetime.timezone(datetime.timedelta({}))", delta.join(", ")));
+        }
+    }
+    format!("datetime.datetime({})", fields.join(", "))
 }
 
 /// `str(value)`.
@@ -150,6 +189,44 @@ mod tests {
         assert_eq!(py_repr_str("가\n\t\u{7f}\u{a0}"), "'가\\n\\t\\x7f\\xa0'");
         assert_eq!(py_repr_str_list(&["b", "c"]), "['b', 'c']");
         assert_eq!(py_repr_str_list::<&str>(&[]), "[]");
+    }
+
+    /// `repr(yaml.safe_load(...))` 의 datetime(CPython 3.12, PyYAML 6). 목록 안의 datetime 도 repr 이다(`str(list)`).
+    #[test]
+    fn datetime_repr_matches_python() {
+        use crate::pyyaml::safe_load;
+        let cases = [
+            ("2026-01-01 10:00:00", "datetime.datetime(2026, 1, 1, 10, 0)"),
+            ("2026-01-01 10:00:05", "datetime.datetime(2026, 1, 1, 10, 0, 5)"),
+            ("2026-01-01T10:00:00.5", "datetime.datetime(2026, 1, 1, 10, 0, 0, 500000)"),
+            ("2026-01-01 10:00:00Z", "datetime.datetime(2026, 1, 1, 10, 0, tzinfo=datetime.timezone.utc)"),
+            ("2026-01-01 10:00:00+00:00", "datetime.datetime(2026, 1, 1, 10, 0, tzinfo=datetime.timezone.utc)"),
+            (
+                "2026-01-01 10:00:00+09:00",
+                "datetime.datetime(2026, 1, 1, 10, 0, tzinfo=datetime.timezone(datetime.timedelta(seconds=32400)))",
+            ),
+            (
+                "2026-01-01 10:00:00-05:30",
+                "datetime.datetime(2026, 1, 1, 10, 0, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=66600)))",
+            ),
+            (
+                "2026-01-01 10:00:00.000001-00:00",
+                "datetime.datetime(2026, 1, 1, 10, 0, 0, 1, tzinfo=datetime.timezone.utc)",
+            ),
+            (
+                "2026-01-01 00:00:00 +1",
+                "datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(seconds=3600)))",
+            ),
+        ];
+        for (text, want) in cases {
+            let value = safe_load(&format!("a: {text}")).unwrap();
+            let value = value.get("a").unwrap();
+            assert_eq!(py_repr(value), want, "{text}");
+            assert_eq!(py_str(&Value::Seq(vec![value.clone()])), format!("[{want}]"));
+        }
+        // str 은 그대로다.
+        let value = safe_load("a: 2026-01-01 10:00:00+09:00").unwrap();
+        assert_eq!(py_str(value.get("a").unwrap()), "2026-01-01 10:00:00+09:00");
     }
 
     #[test]

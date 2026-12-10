@@ -32,10 +32,12 @@ def _git(environment: dict, cwd: Path, *args: str) -> None:
 
 
 def _source_home(base: Path, environment: dict, outside: Path) -> Path:
-    """작업 폴더 밖의 가짜 PM 홈 — board git 의 origin 은 작업 폴더 밖 bare 이고 main 을 올려 둔다."""
+    """작업 폴더 밖의 가짜 PM 홈 — 뿌리는 git 저장소이고(PM 홈은 git 저장소다. 사본 뜨기가 뿌리의 추적 목록을 읽는다)
+    board git 의 origin 은 작업 폴더 밖 bare 이며 main 을 올려 둔다."""
     source = base / "source"
     board = source / ".project_manager" / "board"
     (board / "tickets" / "open").mkdir(parents=True)
+    _git(environment, source, "init", "-q", "-b", "main")
     (board / "tickets" / "open" / "T-0001-a.md").write_text("---\nid: T-0001\ntitle: a\nstatus: open\n---\n본문\n",
                                                               encoding="utf-8", newline="\n")
     _git(environment, base, "init", "-q", "--bare", str(outside))
