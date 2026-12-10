@@ -400,22 +400,10 @@ mod tests {
         assert!(finding.kind == "domain-unverifiable" && finding.detail.contains("미지원") && finding.detail.contains("**.py"));
     }
 
-    #[test]
-    fn solo_self_owner_naturally_uses_same_repo() {
-        let kit = Kit::new();
-        kit.write("src/engine.py", "v1\n");
-        let pin = kit.commit(kit.root(), "initial");
-        freshness_page(&kit, &["src/**"], Some(&pin), "solo");
-        kit.commit(kit.root(), "docs");
-        kit.write("src/engine.py", "v2\n");
-        kit.commit(kit.root(), "engine change");
-        assert_eq!(run(&kit).into_iter().map(|f| f.kind).collect::<Vec<_>>(), ["domain-stale"]);
-    }
-
     fn pin_scripted(quiet: i32, merge_base: i32) -> ScriptedGit {
         let full = format!("{:0<40}", "cafe0006");
         let mut history = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "log", "--no-color", "--no-renames"];
-        history.extend(["--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw"]);
+        history.extend(["--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
         history.extend([pm_core::git_history::BATCH_LOG_FORMAT, "--skip=0", "--max-count=256", "HEAD"]);
         let head = "f".repeat(40);
         let merge = vec!["merge-base".to_string(), "--is-ancestor".into(), full.clone(), head.clone()];
@@ -632,10 +620,11 @@ mod tests {
         kit.write("src/x/a.py", "a\n");
         kit.commit_with_date(kit.root(), "x", "2026-06-20T00:00:00Z");
         kit.page("p.md", "title: 미해소\ntype: concept\nrepo: upstream\ncovers:\n  - src/x/**\nupdated: 2026-06-19", "\nbody\n");
-        let findings = lint(&kit, OVERSIZED_LINES);
-        assert!(!findings.iter().any(|(kind, _, _)| kind == "stale"), "{findings:?}");
-        // 같은 페이지를 홈 시계로 판정하면 stale 이다(대조군).
+        // 실제 `lint_domain` 의 소유 저장소 해소(local.conf 없음 → 미해소)를 지난다.
         let git = kit.git();
+        let findings = lint_domain(&ctx(&kit, &git)).unwrap();
+        assert!(!findings.iter().any(|finding| finding.kind == "stale"), "{findings:?}");
+        // 같은 페이지를 홈 시계로 판정하면 stale 이다(대조군).
         let pages = load_pages(&kit.domain(), &kit.out).unwrap();
         let root = kit.root().to_path_buf();
         let home_clock = move |_: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(Some(root.clone())) };

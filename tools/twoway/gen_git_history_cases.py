@@ -39,7 +39,7 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 GITLINK_MODE = b"160000"
 # Rust `doc_git::HISTORY_ARGS`(일괄 조회 이력 조각의 인자)와 같다. 조각 인자(`--skip`·`--max-count`)만 뺐다.
 HISTORY_ARGS = ["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "log", "--no-color", "--no-renames",
-                "--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw",
+                "--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t",
                 "--format=%x01%H %T %ct %cI%x01%P", "HEAD"]
 PATHS = [b"a.txt", b"b.txt", b"d1/x.py", b"d1/y.py", b"d1/sub/z.py", b"d2/w.md", b"d2/v.md", b"e", b"g",
          "한글/파일.md".encode(), b"sp ace/q\"x.txt", b"[x]/y", b"tab\there", b"nl\nname", b"raw/\xff.bin", b"back\\slash"]

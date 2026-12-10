@@ -105,6 +105,8 @@ impl Rng {
 fn git_env() -> Vec<(&'static str, String)> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     vec![
+        // 임시 폴더 위로 저장소를 찾지 않는다.
+        ("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR").into()),
         ("GIT_CONFIG_GLOBAL", null.into()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("TZ", "UTC".into()),
@@ -113,9 +115,23 @@ fn git_env() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// 물려받은 환경에서 `GIT_` 로 시작하는 변수(`GIT_DIR`·`GIT_INDEX_FILE`·`GIT_WORK_TREE` 등)를 지우고 시험 git 환경을 더한
+/// 표(`board_git::testhome::hermetic_env` 와 같은 규칙).
+fn clean_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+        .chain(git_env().into_iter().map(|(name, value)| (name.into(), value.into())))
+        .collect()
+}
+
 fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Vec<u8> {
+    git_with(repo, args, input, &[])
+}
+
+/// `extra` 환경을 더한 git(날짜를 정한 `commit-tree` 등).
+fn git_with(repo: &Path, args: &[&str], input: Option<&[u8]>, extra: &[(&str, String)]) -> Vec<u8> {
     let mut command = Command::new("git");
-    command.arg("-C").arg(repo).args(args).envs(git_env());
+    command.env_clear().envs(clean_env()).envs(extra.iter().map(|(k, v)| (*k, v.as_str()))).arg("-C").arg(repo).args(args);
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().expect("git 실행");
@@ -287,7 +303,7 @@ impl GitRunner for Recording<'_> {
 
 /// 시험 git 환경을 더한 프로세스 환경.
 fn runner_env() -> Env {
-    Env::from_pairs(std::env::vars_os().chain(git_env().into_iter().map(|(k, v)| (k.into(), v.into()))))
+    Env::from_pairs(clean_env())
 }
 
 fn recorder(env: &Env) -> Recording<'_> {
@@ -519,4 +535,143 @@ fn unborn_and_orphan_heads() {
     // 커밋 없는 저장소 확인은 첫 조각이 실패했을 때 한 번뿐이다.
     let calls = recording.calls.borrow();
     assert_eq!(calls.iter().filter(|call| *call == "ls-tree").count(), 0, "{calls:?}");
+}
+
+/// 맨 위 항목 표(이름 → `ls-tree` 꼴 줄)로 트리를 만든다(`mktree` 가 차례를 맞춘다).
+fn make_tree(repo: &Path, entries: &std::collections::BTreeMap<&str, String>) -> String {
+    let listing: String = entries.iter().map(|(name, line)| format!("{line}\t{name}\n")).collect();
+    text(git(repo, &["mktree"], Some(listing.as_bytes()))).trim().to_string()
+}
+
+fn blob(repo: &Path, content: &str) -> String {
+    text(git(repo, &["hash-object", "-w", "--stdin"], Some(content.as_bytes()))).trim().to_string()
+}
+
+/// 날짜를 정한 `commit-tree`(`at` 은 고정 시각에서 더할 초).
+fn commit_tree(repo: &Path, tree: &str, parents: &[&str], at: i64) -> String {
+    let date = format!("{} +0000", FIXED_EPOCH + at);
+    let mut args = vec!["commit-tree", tree, "-m", "c"];
+    for parent in parents {
+        args.extend(["-p", parent]);
+    }
+    let extra = [
+        ("GIT_AUTHOR_NAME", "t".to_string()),
+        ("GIT_AUTHOR_EMAIL", "t@t".to_string()),
+        ("GIT_COMMITTER_NAME", "t".to_string()),
+        ("GIT_COMMITTER_EMAIL", "t@t".to_string()),
+        ("GIT_AUTHOR_DATE", date.clone()),
+        ("GIT_COMMITTER_DATE", date),
+    ];
+    text(git_with(repo, &args, None, &extra)).trim().to_string()
+}
+
+/// 빈 하위 트리만 더하거나 지운 커밋, 빈 하위 트리만 다른 첫 부모를 둔 병합, 빈 커밋, mode 만 바뀐 커밋, 트리와 파일이 자리를
+/// 바꾼 커밋, gitlink 만 바뀐 커밋, 하위 폴더 안에 빈 하위 트리를 더한 커밋, 마지막 커밋이 빈 하위 트리를 더한 이력(`mktree`·
+/// `commit-tree` 로 만든다. fast-import 는 빈 트리 항목을 지운다): 일괄 조회(`-t` 트리 줄로 부모별 묶음을 맞춤)가 문서별 git 과
+/// 같은 답이다(T-1111 수정 F-001).
+#[test]
+fn empty_subtree_commit_answers_like_git() {
+    let root = TempRoot::new("empty-subtree");
+    let repo = root.0.join("repo");
+    init(&repo, false);
+    let empty = empty_tree(&repo);
+    let empty_line = format!("040000 tree {empty}");
+    let file = |content: &str, mode: &str| format!("{mode} blob {}", blob(&repo, content));
+    let link = |digit: char| format!("160000 commit {}", digit.to_string().repeat(40));
+    let mut dir_entries = std::collections::BTreeMap::new();
+    dir_entries.insert("f", file("f\n", "100644"));
+    let dir_tree = format!("040000 tree {}", make_tree(&repo, &dir_entries));
+    let mut nested = std::collections::BTreeMap::new();
+    nested.insert("e", empty_line.clone());
+    let d1_tree = format!("040000 tree {}", make_tree(&repo, &nested));
+    let mut entries = std::collections::BTreeMap::new();
+    entries.insert("a.txt", file("1\n", "100644"));
+    entries.insert("dir", dir_tree);
+    entries.insert("mod", link('1'));
+    let mut main: Vec<String> = Vec::new();
+    let mut at = 0i64;
+    let mut step = |entries: &std::collections::BTreeMap<&str, String>, main: &mut Vec<String>| {
+        at += 60;
+        let tree = make_tree(&repo, entries);
+        let parents: Vec<&str> = main.last().map(String::as_str).into_iter().collect();
+        let oid = commit_tree(&repo, &tree, &parents, at);
+        main.push(oid);
+    };
+    step(&entries, &mut main); // 1 처음
+    entries.insert("zz", empty_line.clone());
+    step(&entries, &mut main); // 2 빈 하위 트리 더함
+    entries.insert("a.txt", file("2\n", "100644"));
+    step(&entries, &mut main); // 3
+    let side_base = main[2].clone();
+    entries.remove("zz");
+    step(&entries, &mut main); // 4 빈 하위 트리 지움
+    step(&entries, &mut main); // 5 빈 커밋
+    entries.insert("a.txt", file("2\n", "100755"));
+    step(&entries, &mut main); // 6 mode 만
+    entries.insert("dir", file("now a file\n", "100644"));
+    step(&entries, &mut main); // 7 트리 → 파일
+    entries.insert("mod", link('2'));
+    step(&entries, &mut main); // 8 gitlink 만
+    entries.insert("d1", d1_tree);
+    step(&entries, &mut main); // 9 하위 폴더 안 빈 하위 트리
+    // 옆 가지(3번 위에 파일 하나)와 병합: 병합 트리는 첫 부모에 빈 하위 트리 `mz` 만 더한 꼴이다.
+    let mut side_entries = std::collections::BTreeMap::new();
+    side_entries.insert("side.txt", file("s\n", "100644"));
+    let side_listing = text(git(&repo, &["ls-tree", &side_base], None));
+    let side_tree = text(git(&repo, &["mktree"], Some(format!("{side_listing}{}\tside.txt\n", side_entries["side.txt"]).as_bytes())))
+        .trim()
+        .to_string();
+    let side = commit_tree(&repo, &side_tree, &[&side_base], 300);
+    entries.insert("mz", empty_line.clone());
+    let merge_tree = make_tree(&repo, &entries);
+    let merge = commit_tree(&repo, &merge_tree, &[main.last().unwrap(), &side], 700);
+    main.push(merge);
+    entries.insert("last", empty_line.clone());
+    step(&entries, &mut main); // 마지막 커밋이 빈 하위 트리를 더함
+    git(&repo, &["update-ref", "refs/heads/main", main.last().unwrap()], None);
+    git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"], None);
+    // git 은 이 저장소를 손상으로 보지 않고, 빈 하위 트리 줄은 `-t` 에서만 나온다.
+    git(&repo, &["fsck", "--no-progress"], None);
+    let range = format!("{}..{}", main[0], main[1]);
+    let with_trees = text(git(&repo, &["log", "-m", "--raw", "-t", "--format=", &range], None));
+    let without_trees = text(git(&repo, &["log", "-m", "--raw", "--format=", &range], None));
+    assert!(with_trees.starts_with(":000000 040000 ") && with_trees.contains(" A\tzz") && without_trees.trim().is_empty(), "{with_trees:?} {without_trees:?}");
+    let globs = ["a.txt", "zz/**", "zz", "d1/**", "**", "*.txt", "dir", "dir/**", "mod/", "side.txt", "mz", "last"];
+    let kinds = compare(&repo, &main, &globs, &FEW_CHUNK_SIZES, "빈 하위 트리");
+    assert!(kinds[0] > 10 && kinds[1] > 10, "{kinds:?}");
+}
+
+/// 이름에 `*`·역사선·`?`·대괄호가 든 하위 폴더 홈(Unix, NTFS 는 그 이름을 만들지 못함): 접두는 글자 그대로라 이웃 폴더(`aXb`
+/// 등)만 바뀐 커밋은 범위·날짜·관찰 답에 들지 않는다(T-1111 수정 F-002).
+#[cfg(unix)]
+#[test]
+fn glob_character_prefix_home_answers_like_git() {
+    let root = TempRoot::new("glob-prefix");
+    let repo = root.0.join("repo");
+    let homes: [&[u8]; 4] = [b"a*b", b"a\\b", b"a?c", b"a[x]"];
+    let neighbours: [&[u8]; 4] = [b"aXb", b"ab", b"aZc", b"ax"];
+    let path = |folder: &[u8], rest: &[u8]| [folder, rest].concat();
+    let first: String = homes
+        .iter()
+        .chain(&neighbours)
+        .flat_map(|folder| [inline_file(&path(folder, b"/src/x.py"), "1\n"), inline_file(&path(folder, b"/src/n/y.py"), "1\n")])
+        .collect();
+    let mut commits = vec![first];
+    for (index, folder) in neighbours.iter().enumerate() {
+        commits.push(inline_file(&path(folder, b"/src/x.py"), &format!("{}\n", index + 2)));
+    }
+    commits.push(inline_file(&path(homes[0], b"/src/n/y.py"), "home\n"));
+    for folder in &neighbours {
+        commits.push(inline_file(&path(folder, b"/src/n/y.py"), "late\n"));
+    }
+    let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+    let main = build_listed(&repo, &commits);
+    git(&repo, &["checkout", "-q", "-f", "main"], None);
+    let mut kinds = [0usize; 3];
+    for home in homes {
+        let folder = repo.join(std::str::from_utf8(home).unwrap());
+        let answers = compare(&folder, &main, &["src/x.py", "src/*.py", "src/**", "src", "src/", "src/n/*.py"], &FEW_CHUNK_SIZES, "접두");
+        kinds.iter_mut().zip(answers).for_each(|(sum, count)| *sum += count);
+    }
+    assert!(kinds[0] > 20 && kinds[1] > 5, "{kinds:?}");
 }

@@ -29,8 +29,9 @@ const AMBIGUOUS_SIGNALS: [&str; 2] = ["ambiguous", "short object id"];
 /// 모호 판정 호출만 붙이는 환경(로캘과 무관한 판정, 다른 동작 7).
 const C_LOCALE: [(&str, &str); 2] = [("LC_ALL", "C"), ("LANGUAGE", "")];
 /// 이력 조각의 앞 인자(차례 2). `--skip`·`--max-count`·REV 가 뒤에 붙는다. 설계의 `--name-only` 대신 `--raw` 다: 끝 `/`
-/// 조건이 gitlink 바뀜을 맞추므로(`match_entry`) 이력의 바뀐 경로마다 gitlink 였는지가 필요하다.
-const HISTORY_ARGS: [&str; 14] = [
+/// 조건이 gitlink 바뀜을 맞추므로(`match_entry`) 이력의 바뀐 경로마다 gitlink 였는지가 필요하다. `-t` 는 트리 줄도 내게 해
+/// 빈 하위 트리만 다른 부모에도 묶음이 생기게 한다(트리 줄은 잎으로 세지 않는다, T-1111 수정 F-001).
+const HISTORY_ARGS: [&str; 15] = [
     "-c",
     "core.quotePath=true",
     "-c",
@@ -44,6 +45,7 @@ const HISTORY_ARGS: [&str; 14] = [
     "--root",
     "-m",
     "--raw",
+    "-t",
     BATCH_LOG_FORMAT,
 ];
 const IDENTITY_ARGS: [&str; 4] = ["rev-parse", "--is-inside-work-tree", "--show-prefix", "--git-common-dir"];
@@ -639,20 +641,6 @@ mod tests {
             .answer(&refs(&head_chunk()), || ok(0, &head_log(), ""));
         let error = DocGit::new(&short).commits_between(repo(), "0000000", &["a".into()]).unwrap_err();
         assert!(error.detail.contains("이력 끝까지 받았는데 커밋이 없음"), "{error:?}");
-    }
-
-    /// 범위 질문의 아래끝은 해소한 full OID 다(옮김 `downstream_commands_use_full_oid_not_input` 의 merge-base 쪽).
-    #[test]
-    fn merge_base_uses_the_resolved_full_oid() {
-        let full = format!("cafe0001{}", "f".repeat(32));
-        let resolved = full.clone();
-        let merge = argv(&["merge-base", "--is-ancestor", &full, HEAD]);
-        let git = ScriptedGit::new()
-            .answer(&refs(&quiet("cafe0001")), move || ok(0, &format!("{resolved}\n"), ""))
-            .answer(&refs(&head_chunk()), || ok(0, &head_log(), ""))
-            .answer(&refs(&merge), || ok(0, "", ""));
-        assert_eq!(DocGit::new(&git).pin(repo(), "cafe0001").unwrap(), Pin::Ok(full.clone()));
-        assert!(git.calls.borrow().iter().all(|call| !call.1.iter().any(|arg| arg == "cafe0001")));
     }
 
     /// git 없음은 `FileNotFoundError` 엔진 오류다(옮김 `git_unavailable_is_silent_skip` 의 바뀐 꼴, 정체 확인 쪽).

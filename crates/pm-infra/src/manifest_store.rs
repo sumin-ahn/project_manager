@@ -269,7 +269,7 @@ pub fn manifest_entry_shipping_inventory(
     let entry = &manifest[index];
     let source_rel = source_root_rel(entry);
     let target_owned = entry.target_owned;
-    if !lstat_follow_exists(&source_root.join(source_rel))? {
+    if !strict_exists(&source_root.join(source_rel))? {
         return Ok(Shipping { files: Vec::new(), missing: true, target_owned });
     }
     let board_separated = is_board_separated(dest_root)?;
@@ -285,8 +285,8 @@ pub fn manifest_entry_shipping_inventory(
     Ok(Shipping { files, missing: false, target_owned })
 }
 
-/// 엄격한 `Path.exists()`(링크를 따라간다) — 없음·중간이 폴더 아님만 거짓.
-pub fn lstat_follow_exists(path: &Path) -> Result<bool, FsError> {
+/// 엄격한 `Path.exists()`(링크를 따라간다) — 없음·중간이 폴더 아님만 거짓, 그 밖의 OS 오류는 엔진 오류.
+pub fn strict_exists(path: &Path) -> Result<bool, FsError> {
     match std::fs::metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if crate::fs::is_absent(&error) => Ok(false),

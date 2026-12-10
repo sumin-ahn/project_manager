@@ -195,7 +195,12 @@ impl GlobSpec {
         let pathspec = covers_glob_pathspec(glob)?;
         let body = pathspec.strip_prefix(GLOB_MAGIC).expect("covers_glob_pathspec 은 :(glob) 을 붙인다");
         let normalized = normalize(format!("{prefix}{body}").as_bytes())?;
-        let simple = normalized.iter().position(|byte| GLOB_SPECIAL.contains(byte)).unwrap_or(normalized.len());
+        // 접두(`--show-prefix`)는 글자 그대로다(git 의 `nowildcard_len` 은 접두 길이 이상). 와일드카드는 그 뒤에서만 찾는다.
+        let literal_prefix = normalized.iter().zip(prefix.as_bytes()).take_while(|(a, b)| a == b).count();
+        let simple = normalized[literal_prefix..]
+            .iter()
+            .position(|byte| GLOB_SPECIAL.contains(byte))
+            .map_or(normalized.len(), |offset| literal_prefix + offset);
         let wildcard = if simple < normalized.len() {
             pieces(&normalized[simple..], simple.checked_sub(1).map(|index| normalized[index]))
         } else {
@@ -286,5 +291,40 @@ mod tests {
         assert!(!LiteralSpec::new(".project_manager/tools", "").unwrap().matches(b".project_manager/toolsx", false));
         assert_eq!(LiteralSpec::new("../x", ""), None);
         assert!(LiteralSpec::new(".", "").unwrap().matches(b"any", false));
+    }
+
+    /// 접두(`--show-prefix`) 안의 `*`·역사선·`?`·대괄호는 글자 그대로다: 하위 폴더 홈 `a*b/` 의 조건은 이웃 `aXb/` 를 맞추지
+    /// 않는다. 기대값은 같은 꼴의 저장소에서 git 2.43 `ls-files -- :(glob)…`·`:(literal)…` 로 잰 답이고, 실제 git 과 맞대는
+    /// 시험은 `doc_git_equivalence::glob_character_prefix_home_answers_like_git`(Unix)다(T-1111 수정 F-002).
+    #[test]
+    fn prefix_with_glob_characters_is_literal() {
+        let folders = ["a*b", "aXb", r"a\b", "ab", "a?c", "aZc", "a[x]", "ax"];
+        let leaves: Vec<String> =
+            folders.iter().flat_map(|folder| [format!("{folder}/src/x.py"), format!("{folder}/src/n/y.py")]).collect();
+        for home in ["a*b", r"a\b", "a?c", "a[x]"] {
+            let prefix = format!("{home}/");
+            let own = |names: &[&str]| -> Vec<String> { names.iter().map(|name| format!("{home}/{name}")).collect() };
+            let cases: [(&str, Vec<String>); 4] = [
+                ("src/x.py", own(&["src/x.py"])),
+                ("src/*.py", own(&["src/x.py"])),
+                ("src/**", own(&["src/x.py", "src/n/y.py"])),
+                ("src", own(&["src/x.py", "src/n/y.py"])),
+            ];
+            for (glob, want) in cases {
+                let spec = GlobSpec::from_covers(glob, &prefix).unwrap();
+                let got: Vec<String> = leaves.iter().filter(|leaf| spec.matches(leaf.as_bytes(), false)).cloned().collect();
+                assert_eq!(got, want, "홈 {home} 조건 {glob}");
+            }
+            // 끝 사선 조건과 글자 그대로 조건도 접두 폴더만.
+            let slash = GlobSpec::from_covers("src/", &prefix).unwrap();
+            let literal = LiteralSpec::new("src", &prefix).unwrap();
+            for leaf in &leaves {
+                let inside = leaf.starts_with(&format!("{home}/src/"));
+                assert_eq!(slash.matches(leaf.as_bytes(), false), inside, "홈 {home} src/ {leaf}");
+                assert_eq!(literal.matches(leaf.as_bytes(), false), inside, "홈 {home} literal src {leaf}");
+            }
+        }
+        // 접두가 없으면 그대로 와일드카드다.
+        assert!(GlobSpec::from_covers("a*b/src/x.py", "").unwrap().matches(b"aXb/src/x.py", false));
     }
 }

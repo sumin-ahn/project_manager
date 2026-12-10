@@ -8,7 +8,7 @@ use crate::doc_affected::uncovered_paths;
 use crate::doc_page_store::Page;
 use crate::freshness_lint::DocCtx;
 use crate::fs::{is_dir, is_file, read_text, FsError};
-use crate::manifest_store::{listed_by_git, lstat_follow_exists, manifest_entry_shipping_inventory, read_manifest, ShippingError, ShippingListing};
+use crate::manifest_store::{listed_by_git, strict_exists, manifest_entry_shipping_inventory, read_manifest, ShippingError, ShippingListing};
 use crate::paths::{display, resolve_lenient};
 use pm_core::doc_coverage_rules::{
     claim_intent_count, claim_values, numeric_coverage_prose, COVERAGE_COMMAND,
@@ -182,7 +182,7 @@ pub fn engine_tool_paths(ctx: &DocCtx, manifest_path: &Path) -> Result<Vec<Strin
     let mut subtrees = Vec::new();
     for index in &candidates {
         let source = source_root_rel(&manifest[*index]);
-        if lstat_follow_exists(&repo_root.join(source))? && listed_by_git(&repo_root, source)? {
+        if strict_exists(&repo_root.join(source))? && listed_by_git(&repo_root, source)? {
             subtrees.push(source.to_string());
         }
     }
@@ -230,15 +230,16 @@ fn coverage_skip_reason(domain_dir: &Path, pages: &[Page]) -> Result<Option<Stri
     if entries.is_empty() {
         return Ok(Some("정식 domain 페이지 0장 (domain/ 디렉토리 비어 있음)".into()));
     }
-    let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    // 이름은 바이트로 견준다(UTF-8 아닌 이름은 어느 것과도 같지 않다).
+    let non_page = |path: &PathBuf| NON_PAGE_FILES.iter().any(|known| path.file_name() == Some(std::ffi::OsStr::new(known)));
     let mut only_non_pages = true;
     for path in &entries {
-        if !(is_file(path)? && NON_PAGE_FILES.contains(&name(path).as_str())) {
+        if !(is_file(path)? && non_page(path)) {
             only_non_pages = false;
             break;
         }
     }
-    if only_non_pages && entries.iter().any(|path| name(path) == TEMPLATE_NAME) {
+    if only_non_pages && entries.iter().any(|path| path.file_name() == Some(std::ffi::OsStr::new(TEMPLATE_NAME))) {
         return Ok(Some("정식 domain 페이지 0장 (_template.md만 존재)".into()));
     }
     Ok(Some("정식 domain 페이지 0장 (파싱 실패·초안·비페이지 제외 후)".into()))
@@ -415,7 +416,6 @@ mod tests {
     use crate::doc_page_store::load_pages;
     use crate::freshness_lint::testkit::{ctx, Kit};
     use crate::git::scripted::ScriptedGit;
-    use crate::paths::display;
 
     const MARKER: &str = "<!-- domain-coverage-claim: complete -->";
 
@@ -669,23 +669,32 @@ mod tests {
         assert_eq!((report.status, report.tools), (CoverageStatus::Complete, vec![".project_manager/tools/alpha.py".to_string()]));
     }
 
-    /// 출하 템플릿 셋의 manifest 분모가 저장소 manifest 분모와 같다(이 저장소를 읽기만 한다: `ls-files`).
+    /// 하네스별 판의 manifest(그 판에만 있는 upstream `@source` 항목이 있음)의 분모가 기준 manifest 분모와 같다. 시험 홈 하나에
+    /// 기준(`.project_manager/engine.manifest`)과 판(`templates/v/.project_manager/engine.manifest`)을 두고 출하 도구를 커밋한다
+    /// (작업공간 저장소를 읽지 않는다, T-1111 수정 F-007).
     #[test]
     fn variant_manifest_engine_tool_paths_ignore_unrelated_upstream_sources() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-        let repo = PathBuf::from(display(&repo).trim_start_matches(r"\\?\"));
-        let kit = Kit::bare();
+        let kit = Kit::new();
+        for base in ["", "templates/v/"] {
+            for tool in ["alpha.py", "beta.py"] {
+                kit.write(&format!("{base}.project_manager/tools/{tool}"), "# tool\n");
+            }
+        }
+        let canonical_manifest = kit.write(
+            ".project_manager/engine.manifest",
+            ".project_manager/tools/\n.claude/hook.py    @source=templates/claude_code/.claude/hook.py\n",
+        );
+        let variant_manifest = kit.write(
+            "templates/v/.project_manager/engine.manifest",
+            ".project_manager/tools/\n.agents/skills    @render @source=.claude/skills\n\
+             .agents/skills/x/SKILL.md    @render @source=templates/v/.agents/skills/x/SKILL.md\n",
+        );
+        kit.commit(kit.root(), "manifests");
         let git = kit.git();
         let ctx = ctx(&kit, &git);
-        let paths = |manifest: PathBuf| match engine_tool_paths(&ctx, &manifest) {
-            Ok(paths) => paths,
-            Err(error) => panic!("{}: {error:?}", display(&manifest)),
-        };
-        let canonical = paths(repo.join(".project_manager/engine.manifest"));
-        assert!(!canonical.is_empty());
-        for variant in ["claude_code", "codex", "opencode"] {
-            assert_eq!(paths(repo.join("templates").join(variant).join(".project_manager/engine.manifest")), canonical, "{variant}");
-        }
+        let canonical = engine_tool_paths(&ctx, &canonical_manifest).unwrap();
+        assert_eq!(canonical, [".project_manager/tools/alpha.py", ".project_manager/tools/beta.py"]);
+        assert_eq!(engine_tool_paths(&ctx, &variant_manifest).unwrap(), canonical);
     }
 
     #[test]

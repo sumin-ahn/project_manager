@@ -8,8 +8,9 @@
 use crate::doc_git::{DocGit, Identity, Pin};
 use crate::doc_page_store::{attribute_error, load_error, Owner, OWNER_SELF};
 use crate::env::Env;
-use crate::fs::{is_dir, FsError};
+use crate::fs::is_dir;
 use crate::git::GitRunner;
+use crate::manifest_store::strict_exists;
 use crate::out::Out;
 use crate::paths::{architecture_file, display, resolve_lenient, status_file};
 use crate::stores::local_config;
@@ -125,15 +126,6 @@ pub fn owner_value_reason(owner: &Owner) -> Option<Result<(), String>> {
     }
 }
 
-/// 엄격한 `Path.exists()` — 없음·중간이 폴더 아님만 거짓.
-fn exists(path: &Path) -> Result<bool, FsError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if crate::fs::is_absent(&error) => Ok(false),
-        Err(error) => Err(FsError::io(error, path)),
-    }
-}
-
 /// `_freshness_owner_repo(home, owner)` — 바깥 Err 는 엔진 오류, 안쪽 Err 는 사유 글(Python 과 바이트로 같음).
 pub fn freshness_owner_repo(ctx: &DocCtx, owner: &Owner) -> Result<Result<PathBuf, String>, EngineError> {
     if let Some((_, known)) = ctx.owners.borrow().iter().find(|(seen, _)| seen == owner) {
@@ -174,7 +166,7 @@ fn resolve_owner(ctx: &DocCtx, owner: &Owner) -> Result<Result<PathBuf, String>,
     if !is_dir(&candidate)? {
         return Ok(Err(format!("upstream 경로 부재/이동({})", display(&candidate))));
     }
-    if !exists(&candidate.join(".git"))? {
+    if !strict_exists(&candidate.join(".git"))? {
         return Ok(Err(format!("upstream 경로가 git checkout 아님({})", display(&candidate))));
     }
     match ctx.git.identity(&candidate)? {
@@ -209,7 +201,7 @@ pub fn short_sha(sha: &str) -> &str {
 
 /// 현재-진실 문서의 머리말 — 문서 없음·머리말 없음은 None, 그 밖의 읽기·해석 실패는 엔진 오류.
 fn current_truth_frontmatter(doc_file: &Path) -> Result<Option<Value>, EngineError> {
-    if !exists(doc_file)? {
+    if !strict_exists(doc_file)? {
         return Ok(None);
     }
     match load_ticket(doc_file) {

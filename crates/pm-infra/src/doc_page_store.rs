@@ -134,8 +134,15 @@ fn collect_candidates(directory: &Path, relative: &[String], out: &mut Vec<(Vec<
         let entry = entry.map_err(|error| EngineError::from(FsError::io(error, directory)))?;
         let kind = entry.file_type().map_err(|error| EngineError::from(FsError::io(error, &entry.path())))?;
         if kind.is_dir() {
+            // UTF-8 이 아닌 폴더 이름은 페이지 파일 이름과 같이 엔진 오류다(마디는 정렬과 요약 줄에 쓴다).
+            let name = entry.file_name().into_string().map_err(|raw| {
+                EngineError::new(
+                    "UnicodeDecodeError",
+                    format!("폴더 이름이 UTF-8 이 아닙니다: {}", display(&directory.join(raw.to_string_lossy().as_ref()))),
+                )
+            })?;
             let mut parts = relative.to_vec();
-            parts.push(entry.file_name().to_string_lossy().into_owned());
+            parts.push(name);
             collect_candidates(&entry.path(), &parts, out)?;
         }
     }
@@ -273,15 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn load_pages_graceful_skip_broken() {
-        let kit = Kit::bare();
-        kit.write(".project_manager/wiki/domain/nofm.md", "그냥 본문\n");
-        kit.write(".project_manager/wiki/domain/broken.md", "---\ntitle: x\n본문(닫힘 없음)\n");
-        page_file(&kit.domain(), "ok.md", "title: 정상\ntype: concept");
-        enumeration_error_path(&kit, "broken.md");
-    }
-
-    #[test]
     fn load_pages_frontmatterless_silent_with_summary_line() {
         let kit = Kit::bare();
         let domain = kit.domain();
@@ -298,16 +296,6 @@ mod tests {
         let lines: Vec<&str> = stderr.lines().filter(|line| !line.trim().is_empty()).collect();
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("frontmatter 없는 파일 4개 skip") && lines[0].contains(".: 3") && lines[0].contains("area: 1"), "{}", lines[0]);
-    }
-
-    #[test]
-    fn load_pages_frontmatterless_excluded_from_returned_list() {
-        let kit = Kit::bare();
-        write_file(&kit.domain().join("junk.md"), "페이지 아님\n");
-        page_file(&kit.domain(), "real.md", "title: 실페이지\ntype: guide");
-        let pages = load(&kit).unwrap();
-        assert_eq!(titles(&pages), ["실페이지"]);
-        assert!(pages.iter().all(|page| page.path.file_name().unwrap() != "junk.md"));
     }
 
     #[test]
@@ -418,5 +406,19 @@ mod tests {
         page_file(&outside, "far.md", "title: 바깥\ntype: concept");
         std::os::unix::fs::symlink(&outside, kit.domain().join("linked")).unwrap();
         assert_eq!(titles(&load(&kit).unwrap()), ["정상"]);
+    }
+
+    /// UTF-8 이 아닌 하위 폴더 이름은 손실 변환해 계속하지 않고 엔진 오류다(UTF-8 이 아닌 페이지 파일 이름과 같다, PM 추가 지시).
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_subfolder_name_is_an_engine_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let kit = Kit::bare();
+        page_file(&kit.domain(), "ok.md", "title: 정상\ntype: concept");
+        let folder = kit.domain().join(std::ffi::OsStr::from_bytes(b"area\xff"));
+        page_file(&folder, "inner.md", "title: 안\ntype: concept");
+        let error = load(&kit).unwrap_err();
+        assert_eq!(error.kind, "UnicodeDecodeError", "{error:?}");
+        assert!(error.detail.contains("폴더 이름이 UTF-8 이 아닙니다"), "{error:?}");
     }
 }

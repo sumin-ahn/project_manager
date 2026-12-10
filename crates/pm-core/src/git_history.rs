@@ -20,6 +20,9 @@ const HEADER_FIELDS: usize = 4;
 const RAW_FIELDS: usize = 5;
 const RAW_MARK: char = ':';
 const GITLINK_MODE: &str = "160000";
+/// 트리 mode 와 없음 mode(`-t` 가 내는 트리 줄의 양쪽).
+const TREE_MODE: &str = "040000";
+const ABSENT_MODE: &str = "000000";
 
 /// 바뀐 잎 하나(경로 바이트, 부모나 커밋 쪽에서 gitlink 였는가).
 pub type ChangedLeaf = (Vec<u8>, bool);
@@ -90,8 +93,9 @@ pub fn unquote_c(name: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// `--raw` 줄 하나 — `:<옛 mode> <새 mode> <옛 oid> <새 oid> <상태>\t<경로>`.
-fn parse_raw_line(line: &str) -> Result<ChangedLeaf, String> {
+/// `--raw` 줄 하나 — `:<옛 mode> <새 mode> <옛 oid> <새 oid> <상태>\t<경로>`. 트리 줄(양쪽이 트리이거나 한쪽이 트리이고 다른
+/// 쪽이 없음, `-t` 가 냄)은 잎이 아니라 None 이다.
+fn parse_raw_line(line: &str) -> Result<Option<ChangedLeaf>, String> {
     if line.is_empty() {
         return Err("빈 이름 줄".into());
     }
@@ -100,7 +104,12 @@ fn parse_raw_line(line: &str) -> Result<ChangedLeaf, String> {
     if fields.len() != RAW_FIELDS || name.contains('\t') {
         return Err(format!("raw 줄 칸 수가 다름: {line:?}"));
     }
-    Ok((unquote_c(name)?, fields[0] == GITLINK_MODE || fields[1] == GITLINK_MODE))
+    let name = unquote_c(name)?;
+    let tree_side = |mode: &str| mode == TREE_MODE || mode == ABSENT_MODE;
+    if (fields[0] == TREE_MODE || fields[1] == TREE_MODE) && tree_side(fields[0]) && tree_side(fields[1]) {
+        return Ok(None);
+    }
+    Ok(Some((name, fields[0] == GITLINK_MODE || fields[1] == GITLINK_MODE)))
 }
 
 impl History {
@@ -158,12 +167,15 @@ impl History {
             i += 1;
             if lines.get(i) == Some(&"") {
                 i += 1;
+                // 줄이 하나라도 있으면 묶음이다(트리 줄만 있으면 잎 없는 묶음).
                 let mut names = Vec::new();
+                let mut has_lines = false;
                 while i < lines.len() && !lines[i].starts_with(HEADER_MARK) {
-                    names.push(parse_raw_line(lines[i])?);
+                    has_lines = true;
+                    names.extend(parse_raw_line(lines[i])?);
                     i += 1;
                 }
-                if !names.is_empty() {
+                if has_lines {
                     entry.blocks.push(names);
                 }
             }

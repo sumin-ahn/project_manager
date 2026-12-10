@@ -45,6 +45,11 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `clock_read.py` | Python 판 시각 글(Rust 쪽은 `crates/pm-infra/examples/clock_read.rs`, 형식이 같다). 표준 입력의 순간마다 현지 시각, 현지 날짜, UTC 시각, UTC 8자리 |
 | `gen_json_cases.py` | `crates/pm-pycompat/tests/fixtures/json_dump_cases.txt` 를 다시 만든다(`json.dumps(ensure_ascii=False[, indent=2])` 두 꼴의 Python 결과. 값 종류, 글 escape, 겹침, 키 순서, 실수 표기(17자리 반올림 경계 포함), 큰 정수. 빈 묶음이 있으면 실패로 끝난다. 어느 OS 에서 만들어도 같은 바이트다) |
 | `gen_record_cases.py` | `crates/pm-infra/tests/fixtures/record_cases.txt` 를 다시 만든다(대여 기록 다시 쓰기, 할 일 문서, task 이름, 슬롯 번호, 시각 글의 Python 결과. Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다. 자료에 이 PC 의 경로가 들어가면 실패로 끝난다. 어느 OS 에서 만들어도 같은 바이트다) |
+| `doc_freshness.py` | Python 판 문서 검사 함수 넷(`lint_domain`, `lint_architecture_freshness`, `lint_status_freshness`, `lint_domain_freshness`)을 board `lint` 차례로 부른 finding 글(Rust 쪽은 `crates/pm-infra/examples/doc_freshness.rs`, 형식이 같다). 경고는 `이름: 글` 한 줄로 찍고, git 호출 수와 걸린 시간을 수 파일에 적는다 |
+| `doc_home.py` | 문서 신선도 사례의 홈: 생성 홈 D(`pm_import --new` 뒤 domain 페이지 33장·현재-진실 문서·manifest 항목을 덧씌우고 뿌리를 git 저장소로 만듦, upstream `D-upstream` 은 fast-import 이력 약 600커밋), 실패 홈 둘(정수 제목 페이지, 목록 머리말 architecture.md), 실제 홈 사본의 뿌리를 저장소로 만드는 단계(`ls-files` 로 받은 추적 목록만 커밋하고 upstream 은 `clone --shared --no-checkout` 뒤 원격을 지움). Windows 에서는 Git for Windows 가 받지 않는 이름(`?`, 역사선)을 upstream 이력에서 뺀다 |
+| `gen_doc_rules_cases.py` | `crates/pm-core/tests/fixtures/doc_rules_cases.hex` 를 다시 만든다(covers 글롭, 날짜, 본문 이력 lead-in, coverage 산문, manifest 줄, 고정 커밋 사유, `repo:` 사유, upstream 분류, `~` 펼치기의 Python 결과, 묶음 25개). 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 입력에 정해 둔 글자 집합 밖 글자가 있거나 묶음이 0건이면 실패로 끝난다. `--check` 는 다시 만들어 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
+| `gen_git_pathspec_cases.py` | `crates/pm-core/tests/fixtures/git_pathspec_cases.hex` 를 다시 만든다(실제 git 의 `:(glob)`·`:(literal)` 경로 조건 맞추기 답, 묶음 5개). `--check` 는 바이트 비교. Linux 전용(Windows 의 대괄호·역사선 뜻이 달라 Windows 에서는 거절하고 끝난다) |
+| `gen_git_history_cases.py` | `crates/pm-core/tests/fixtures/git_history_cases.hex` 를 다시 만든다(무작위 저장소 24개의 일괄 조회 이력 출력 전체와 범위·날짜·부모별 바뀐 잎에 대한 git 의 답, 묶음 5개). 이력 인자는 Rust `doc_git::HISTORY_ARGS` 와 같다. 범위 답이 한쪽뿐이거나 분포가 0 이면 실패로 끝난다. `--check` 는 바이트 비교. Linux 전용 |
 
 ## 홈
 
@@ -79,6 +84,7 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 슬롯 git 조작 | 장치 실행마다 1번(시계 뒤). 같은 원본(파일 이름에 공백·한글, submodule `vendor/sub`·`libs/한 글`, 커밋 시각 고정)에서 홈 두 벌(`.repos/R.git` bare clone)을 만들고 두 구동기(`slot_git_drive.py` 와 `slot_git_drive` 예제)를 돌린다. 단계 결과 줄(홈 경로는 `{홈}`)을 단계마다, 끝 상태(공용 저장소의 `worktree list --porcelain`, 브랜치 설정, 브랜치 끝, 대여 기록)를 한 번 비교한다. 명령이 아닌 사례로 세고, 같은 단계가 0개면 0건 묶음이다 |
 | 대소문자만 다른 티켓 순서 | 생성 홈 A 의 사례가 모두 끝난 뒤 1번. open 폴더에 대소문자만 다른 접두 ID 티켓 3개(`T-PAY-001`, `T-pay-002`, `T-Pay-003`)를 커밋하지 않고 더해 `list --all`, `list --all --status all` 을 비교한다(2). Windows 의 Python `sorted(Path)` 는 대소문자를 접어 글자 순과 줄 순서가 갈린다 |
 | 소유 홈 | 생성 홈 A·B·S 마다 홈 git 의 연결 작업 폴더(`git worktree add --detach`, 커밋된 엔진)와 `.repos/code.git` 의 두 번째 작업 폴더(홈 밖 자리, 엔진 사본)에서 `list --all --status all`, `list --mine --status all`, `show <첫 티켓>`(홈마다 6). 두 자리에는 막는 구표기 키 한 줄(`user=decoy`)의 `.project_manager/local.conf` 를 두므로 어느 판이든 그 자리의 local.conf 를 읽으면 rc 1 로 갈린다. 거절 자리 3개(`.repos` 밖 공용 저장소의 작업 폴더, `.git` 내용이 포인터가 아닌 폴더, `.project_manager` 없는 홈의 `.repos/code.git` 작업 폴더, 셋 다 엔진 사본)에서 `owning_home.argv` 의 두 꼴(자리마다 2). Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `pm --home <자리> board` 로 부른다 |
+| 문서 신선도 | 홈마다 1건(A, B, S, 생성 홈 D, 실패 홈 둘 `D-title`·`D-architecture`, real). 두 드라이버(`doc_freshness.py` 와 `doc_freshness` 예제)의 종료 코드·출력을 규칙 1~4 로 비교하고 `문서 신선도: 홈 <이름> git 호출 Python <수>, Rust <수>, 시간 <초>, <초>` 를 찍는다. Rust git 호출 수가 Python 보다 많으면 설명 안 된 차이다. 생성 홈 D 와 real 은 Python finding 과 페이지 합이 0 이면 0건 묶음이다. real 은 사본 뿌리를 저장소로 만든 뒤 돈다(`doc_home.py`) |
 
 ## 판정
 
