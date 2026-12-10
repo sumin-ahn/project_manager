@@ -216,9 +216,13 @@ fn py_dollar_match<'t>(re: &Regex, text: &'t str) -> Option<regex::Captures<'t>>
     re.captures(text).or_else(|| text.strip_suffix('\n').and_then(|t| re.captures(t)))
 }
 
+/// 발행 규칙 티켓 ID 조각(`T-<접두>-<번호>` 또는 `T-<번호>`, Python `_TICKET_ID_BODY`). board 발행 검사·핸드오프 완료 머리 수집·
+/// 부트스트랩 open 목록이 이 하나로 정규식을 짓는다.
+pub const TICKET_ID_PATTERN: &str = r"T-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+)";
+
 fn full_ticket_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\AT-(?:[A-Za-z0-9][A-Za-z0-9_-]*-\d+|\d+)\z").unwrap())
+    RE.get_or_init(|| Regex::new(&format!(r"\A{TICKET_ID_PATTERN}\z")).unwrap())
 }
 
 /// `_is_valid_ticket_id` — 발행 규칙 ID 문법에 완전 일치(`\A…\Z`, 끝 개행 불허).
@@ -289,17 +293,21 @@ pub(crate) fn py_decimal_value(c: char) -> Option<u32> {
     Some(run % 10)
 }
 
+/// 파이썬 `int(digits)` — 정규식 `\d` 가 고른 숫자 열의 값. u64 를 넘으면 None(부르는 쪽이 넘침 오류나 "다름" 으로 읽는다).
+/// 숫자 아닌 글자는 부르는 쪽 계약 위반이다(정규식이 고른 열만 넘긴다).
+pub(crate) fn py_decimal_u64(digits: &str) -> Option<u64> {
+    let mut number: u64 = 0;
+    for c in digits.chars() {
+        let digit = py_decimal_value(c).expect("정규식이 고른 숫자 열");
+        number = number.checked_mul(10)?.checked_add(u64::from(digit))?;
+    }
+    Some(number)
+}
+
 /// 파이썬 `int(text)` 로 `\d` 열(앞뒤 공백 허용)을 읽는다. u64 를 넘으면 `OverflowError` 엔진 오류(Rust 판만).
 fn decimal_number(tid: &str, text: &str) -> Result<u64, EngineError> {
-    let mut number: u64 = 0;
-    for c in py_strip(text).chars() {
-        let digit = py_decimal_value(c).expect("정규식이 고른 숫자 마디");
-        number = number
-            .checked_mul(10)
-            .and_then(|n| n.checked_add(u64::from(digit)))
-            .ok_or_else(|| EngineError::new("OverflowError", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))?;
-    }
-    Ok(number)
+    py_decimal_u64(py_strip(text))
+        .ok_or_else(|| EngineError::new("OverflowError", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))
 }
 
 /// `_ticket_id_number` — `T-NNNN` → NNNN, `T-<p>-NNN` → NNN, 그 밖은 None.

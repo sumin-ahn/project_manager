@@ -10,6 +10,9 @@ use pm_pycompat::pyjson::{py_str_or_empty, JValue};
 use std::collections::BTreeSet;
 use std::fmt;
 
+/// `TASK_PM_STATE_EMPTY_MARKER` — 완료 세션이 아직 없는 task pm_state 의 세션 식별 절 표식(첫 핸드오프가 1차 entry 로 바꾼다).
+pub const TASK_PM_STATE_EMPTY_MARKER: &str = "  - (아직 완료된 task 세션 없음)";
+
 /// `Identity.kind` — 위치 인자가 무엇을 지목하는가.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdentityKind {

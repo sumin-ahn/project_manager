@@ -4,6 +4,7 @@
 //! (빈 값·칸 없음), 없음(`none`), 명령 실행(`command: <명령>`). 첫 `:` 앞이 방법 이름(소문자)이고 뒤가 명령이다.
 
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
+use pm_pycompat::pyjson::JValue;
 
 /// 검증 값의 층(Python `LAYER_SLOT`·`LAYER_REPO`). 모르는 층은 열거형이라 생기지 않는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +161,16 @@ pub fn effective(slot_text: Option<&str>, repo_text: Option<&str>) -> Result<Res
         return Ok(Resolved { value: Some(value), source: Some(Layer::Repo) });
     }
     Ok(Resolved { value: None, source: None })
+}
+
+/// 슬롯 하나의 최근 회귀 기록 판정(Python `regression.SlotRecord`, 값 꼴만). R4-04 `slot_record_state` 가 채운다.
+/// `rc` 는 기록의 JSON 값 그대로다(표시는 Python `str()`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SlotRecord {
+    Green { rc: JValue, head: String },
+    Red { rc: JValue, head: String },
+    Stale { rc: JValue, reason: String, head: Option<String> },
+    Missing,
 }
 
 #[cfg(test)]

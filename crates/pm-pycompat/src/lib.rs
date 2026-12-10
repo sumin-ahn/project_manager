@@ -2,5 +2,6 @@
 
 pub mod pyfmt;
 pub mod pydate;
+pub mod pyfnmatch;
 pub mod pyjson;
 pub mod pyyaml;

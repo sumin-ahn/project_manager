@@ -1,5 +1,5 @@
 //! 슬롯 git 상태 기록 (Python `infra/slot_snapshot.py` 의 `_slot_head`·`_snapshot_submodule_pins`·`_snapshot_slot_git`·
-//! `record_git_snapshot`, 적용 규칙은 `pm_core::slot_git_rules::apply_git_snapshot`).
+//! `record_git_snapshot`, 적용 규칙은 `pm_core::slot_git_rules::apply_git_snapshot`)와 기록·live 대조(`compare_slot_git`·`_is_ancestor`).
 //!
 //! 상태 기록 `{branch, head, submodules: [{path, pin}], recorded_at}` 의 시각은 맥락의 시계에서 온다. 조회 실패는 엔진 오류다(F3·F4,
 //! Python 은 None·빈 목록을 실제 상태처럼 기록한다). 커밋 없는 브랜치의 HEAD 는 실패가 아니라 값 없음이다(head null).
@@ -7,14 +7,15 @@
 use crate::board_git::path_exists;
 use crate::clock::now_local;
 use crate::ctx::Ctx;
-use crate::paths::slot_path;
-use crate::pool_store::{read_leases, with_lease_lock, write_leases};
 use crate::git::called_process_error;
+use crate::lease_store::LeaseReadError;
+use crate::paths::{display, leases_file, slot_path};
+use crate::pool_store::{read_lease, read_leases, with_lease_lock, write_leases};
 use crate::worktree_git::{current_branch_at, SlotGit, SlotGitError};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::slot_git_rules::{apply_git_snapshot, stripped_value, submodule_pins};
-use pm_core::worktree_records::{Lease, REV_PARSE_MISSING_RC};
-use pm_pycompat::pyjson::JValue;
+use pm_core::worktree_records::{head_relation, GitCompareResult, HeadRelation, Lease, IS_ANCESTOR_FALSE_RC, REV_PARSE_MISSING_RC};
+use pm_pycompat::pyjson::{py_truthy, JValue};
 
 /// `_slot_head` — `rev-parse -q --verify HEAD` 의 커밋. 종료 코드 0 은 그 값(빈 출력은 None), 1 은 커밋 없는 브랜치라 None, 그 밖은
 /// 엔진 오류(F4). Python 은 `rev-parse HEAD` 의 모든 실패를 None 으로 기록한다(인자가 다른 자리, `symbolic-ref -q` 다음 둘째).
@@ -67,6 +68,69 @@ pub fn record_git_snapshot(ctx: &Ctx, slot: &str, base_branch: Option<&str>) -> 
         apply_git_snapshot(&mut leases[index], snapshot, base_branch);
         write_leases(&ctx.home, &leases)?;
         Ok(Some(leases[index].clone()))
+    })
+}
+
+/// `merge-base --is-ancestor` 가 조상 판정을 못 하는 상태(기록 커밋이 저장소에 없음 등)로 알리는 종료 코드.
+const IS_ANCESTOR_UNKNOWN_COMMIT_RC: i32 = 128;
+
+/// `_is_ancestor` — `merge-base --is-ancestor <ancestor> <descendant>`. 종료 코드 0 참, 1 거짓, 128(커밋을 모름)도 거짓이다(K3, 후손이
+/// 아니라 FAIL-LOUD 쪽). 그 밖은 엔진 오류(D6, Python 은 거짓).
+pub fn is_ancestor(git: &SlotGit, ancestor: &str, descendant: &str) -> Result<bool, SlotGitError> {
+    let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+    let output = git.run(&args)?;
+    match output.code {
+        0 => Ok(true),
+        IS_ANCESTOR_FALSE_RC | IS_ANCESTOR_UNKNOWN_COMMIT_RC => Ok(false),
+        _ => Err(called_process_error(&git.cwd, &args, &output).into()),
+    }
+}
+
+/// 기록 `git` 칸의 head — 없음·null·거짓 값은 None, 글은 그 값, 참인 글 아닌 값은 대여 기록 형식 오류(Python 은 git 인자에서 TypeError).
+fn recorded_head<'a>(ctx: &Ctx, slot: &str, recorded: &'a JValue) -> Result<Option<&'a str>, EngineError> {
+    match recorded.get("head") {
+        Some(JValue::Str(head)) => Ok(Some(head)),
+        Some(value) if py_truthy(value) => Err(LeaseReadError::Format {
+            path: display(&leases_file(&ctx.home)),
+            detail: format!("{slot} 의 git.head 가 글이 아니다"),
+        }
+        .into()),
+        _ => Ok(None),
+    }
+}
+
+/// `compare_slot_git` — 대여 기록의 `git`(기대)과 슬롯 live 상태의 대조. 대여 기록은 잠금 안 엄격 읽기다(깨짐은 엔진 오류, D5). 행이
+/// 없거나 `git` 이 객체가 아니면 기록 없음이고 git 을 부르지 않는다(D14). 슬롯 폴더가 없으면 live 는 빈 값이다. head 관계는
+/// `merge-base --is-ancestor` 로 완화한다(crash 뒤 재개를 경보로 만들지 않는다).
+pub fn compare_slot_git(ctx: &Ctx, slot: &str) -> Result<GitCompareResult, PmError> {
+    let recorded = read_lease(&ctx.home, slot)?.and_then(|lease| lease.git).filter(|git| matches!(git, JValue::Obj(_)));
+    let Some(recorded) = recorded else {
+        return Ok(GitCompareResult {
+            slot: slot.to_string(),
+            unrecorded: true,
+            recorded_branch: JValue::Null,
+            live_branch: JValue::Null,
+            branch_match: false,
+            head_relation: HeadRelation::Unknown,
+        });
+    };
+    let live = snapshot_slot_git(ctx, slot)?;
+    let field = |value: Option<&JValue>, key: &str| value.and_then(|value| value.get(key)).cloned().unwrap_or(JValue::Null);
+    let recorded_branch = field(Some(&recorded), "branch");
+    let live_branch = field(live.as_ref(), "branch");
+    let live_head = live.as_ref().and_then(|live| live.get("head")).and_then(JValue::as_str);
+    let recorded_head = recorded_head(ctx, slot, &recorded)?;
+    let path = slot_path(&ctx.home, slot);
+    let relation = head_relation(&recorded_branch, recorded_head, &live_branch, live_head, |ancestor: &str, descendant: &str| {
+        is_ancestor(&SlotGit::new(ctx.git, ctx.env, &path)?, ancestor, descendant)
+    })?;
+    Ok(GitCompareResult {
+        slot: slot.to_string(),
+        unrecorded: false,
+        branch_match: recorded_branch == live_branch,
+        recorded_branch,
+        live_branch,
+        head_relation: relation,
     })
 }
 
@@ -279,5 +343,227 @@ mod tests {
                 "cap {slot} | submodule status | 1800",
             ]
         );
+    }
+
+    // ── 기록·live 대조 (T-1121): Python `test_worktree_pool.py` 의 `_is_ancestor`·`compare_slot_git` 시험 10개와 실제 git·K3·D5·D6·D14 ──
+
+    /// Python `FakeGit(head, head_sha, ancestor_ok)` — 상태 기록 셋과 조상 검사 하나(종료 코드).
+    fn compare_git(head: Option<&'static str>, head_sha: &'static str, ancestor_rc: i32) -> ScriptedGit {
+        ScriptedGit::new()
+            .answer(&["symbolic-ref", "-q", "HEAD"], move || match head {
+                Some(head) => ok(0, &format!("refs/heads/{head}\n"), ""),
+                None => ok(1, "", ""),
+            })
+            .answer(&["rev-parse", "-q", "--verify", "HEAD"], move || ok(0, &format!("{head_sha}\n"), ""))
+            .answer(&["submodule", "status"], || ok(0, "", ""))
+            .answer(&["merge-base", "--is-ancestor", OLD_SHA, NEW_SHA], move || ok(ancestor_rc, "", ""))
+    }
+
+    /// Python `_seed_git_lease(branch, head)` — git 칸이 있는 leased 행.
+    fn seed_git(home: &SlotHome, branch: &str, head: &str) {
+        let git = format!(r#"{{"branch": "{branch}", "head": "{head}", "submodules": [], "recorded_at": "t"}}"#);
+        seed(home, &[lease(LEASE_ROLE_WORK, Some(&git))]);
+    }
+
+    fn compared(home: &SlotHome, git: &ScriptedGit) -> GitCompareResult {
+        let (out, _) = home.out();
+        compare_slot_git(&home.ctx(git, &out), SLOT).unwrap()
+    }
+
+    fn scripted_home() -> SlotHome {
+        let home = SlotHome::bare_only();
+        std::fs::create_dir_all(&home.slot).unwrap();
+        home
+    }
+
+    fn engine_error(error: PmError) -> EngineError {
+        match error {
+            PmError::Engine(error) => error,
+            PmError::Reject(text) => panic!("거절이 아니다: {text}"),
+        }
+    }
+
+    #[test]
+    fn is_ancestor_rc0_true_rc1_false() {
+        // K3: 128(커밋을 모름)도 거짓, 그 밖(129)은 엔진 오류(D6, Python 은 거짓).
+        let home = scripted_home();
+        for (code, expected) in [(0, Some(true)), (1, Some(false)), (128, Some(false)), (129, None)] {
+            let git = ScriptedGit::new().answer(&["merge-base", "--is-ancestor", OLD_SHA, NEW_SHA], move || ok(code, "", "fatal: x\n"));
+            let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
+            match expected {
+                Some(answer) => assert_eq!(is_ancestor(&slot_git, OLD_SHA, NEW_SHA).unwrap(), answer, "{code}"),
+                None => assert_eq!(is_ancestor(&slot_git, OLD_SHA, NEW_SHA).unwrap_err().type_name(), "CalledProcessError"),
+            }
+        }
+    }
+
+    #[test]
+    fn compare_slot_git_unrecorded_when_no_git_field() {
+        // D14: 기록 없는 행(그리고 행 없음, git 칸이 글)은 git 을 부르지 않는다 — 표가 빈 실행기라 부르면 패닉이다.
+        let home = scripted_home();
+        let silent = ScriptedGit::new();
+        for git in [None, Some(r#""옛 글""#)] {
+            seed(&home, &[lease(LEASE_ROLE_WORK, git)]);
+            let result = compared(&home, &silent);
+            assert!(result.unrecorded && !result.fail_loud() && !result.branch_match, "{git:?}");
+            assert_eq!(result.head_relation, HeadRelation::Unknown);
+        }
+        seed(&home, &[]);
+        assert!(compared(&home, &silent).unrecorded);
+        assert!(silent.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn compare_slot_git_match_passes() {
+        let home = scripted_home();
+        seed_git(&home, "a1", OLD_SHA);
+        let result = compared(&home, &compare_git(Some("a1"), OLD_SHA, 0));
+        assert!(result.branch_match && result.head_relation == HeadRelation::Match);
+        assert!(!result.unrecorded && !result.fail_loud());
+    }
+
+    #[test]
+    fn compare_slot_git_head_descendant_is_notice_not_fail() {
+        let home = scripted_home();
+        seed_git(&home, "a1", OLD_SHA);
+        let result = compared(&home, &compare_git(Some("a1"), NEW_SHA, 0));
+        assert_eq!(result.head_relation, HeadRelation::Descendant);
+        assert!(!result.fail_loud());
+    }
+
+    #[test]
+    fn compare_slot_git_branch_change_is_fail_loud() {
+        let home = scripted_home();
+        seed_git(&home, "a1", OLD_SHA);
+        let result = compared(&home, &compare_git(Some("a2"), OLD_SHA, 0));
+        assert!(!result.branch_match && result.fail_loud());
+        assert_eq!((result.recorded_branch, result.live_branch), (JValue::Str("a1".into()), JValue::Str("a2".into())));
+    }
+
+    #[test]
+    fn compare_slot_git_head_nonancestor_is_fail_loud() {
+        let home = scripted_home();
+        seed_git(&home, "a1", OLD_SHA);
+        let result = compared(&home, &compare_git(Some("a1"), NEW_SHA, 1));
+        assert_eq!(result.head_relation, HeadRelation::Diverged);
+        assert!(result.fail_loud());
+        // D6: 종료 코드 129 는 엔진 오류다(Python 은 diverged).
+        let (out, _) = home.out();
+        let git = compare_git(Some("a1"), NEW_SHA, 129);
+        let error = engine_error(compare_slot_git(&home.ctx(&git, &out), SLOT).unwrap_err());
+        assert_eq!(error.kind, "CalledProcessError");
+    }
+
+    #[test]
+    fn compare_slot_git_tag_collision_branch_is_not_fail_loud() {
+        let home = scripted_home();
+        seed_git(&home, "v1.3.0", OLD_SHA);
+        let result = compared(&home, &compare_git(Some("v1.3.0"), OLD_SHA, 0));
+        assert!(result.branch_match && result.head_relation == HeadRelation::Match && !result.fail_loud());
+    }
+
+    #[test]
+    fn compare_slot_git_polluted_recorded_heads_prefix_stays_mismatch() {
+        let home = scripted_home();
+        seed_git(&home, "heads/v1.3.0", OLD_SHA);
+        let result = compared(&home, &compare_git(Some("v1.3.0"), OLD_SHA, 0));
+        assert!(!result.branch_match && result.fail_loud());
+    }
+
+    #[test]
+    fn compare_slot_git_broken_records_are_engine_errors() {
+        // D5: Python 은 깨진 대여 기록을 기록 없음으로 읽는다. 참인 글 아닌 head 도 형식 오류다.
+        let home = scripted_home();
+        let (out, _) = home.out();
+        let silent = ScriptedGit::new();
+        std::fs::create_dir_all(&home.home.local_dir).unwrap();
+        std::fs::write(leases_file(&home.home), "{broken").unwrap();
+        let error = engine_error(compare_slot_git(&home.ctx(&silent, &out), SLOT).unwrap_err());
+        assert_eq!(error.kind, "대여 기록");
+        std::fs::write(leases_file(&home.home), "{}").unwrap();
+        let git = compare_git(Some("a1"), OLD_SHA, 0);
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(r#"{"branch": "a1", "head": 5}"#))]);
+        let error = engine_error(compare_slot_git(&home.ctx(&git, &out), SLOT).unwrap_err());
+        assert_eq!(error.detail, format!("대여 기록 형식 오류: {}: {SLOT} 의 git.head 가 글이 아니다", display(&leases_file(&home.home))));
+        // 거짓 값 head(빈 글·null)는 unknown 이다.
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(r#"{"branch": "a1", "head": ""}"#))]);
+        assert_eq!(compare_slot_git(&home.ctx(&git, &out), SLOT).unwrap().head_relation, HeadRelation::Unknown);
+    }
+
+    /// 실제 저장소 슬롯의 대조(설계 표 6-6). 기록은 `record_git_snapshot` 으로 남긴다.
+    fn real_compare(home: &SlotHome) -> GitCompareResult {
+        let real = RealGit::new(&home.env).unwrap();
+        let (out, _) = home.out();
+        compare_slot_git(&home.ctx(&real, &out), SLOT).unwrap()
+    }
+
+    fn real_record(home: &SlotHome) {
+        let real = RealGit::new(&home.env).unwrap();
+        let (out, _) = home.out();
+        record_git_snapshot(&home.ctx(&real, &out), SLOT, None).unwrap().unwrap();
+    }
+
+    #[test]
+    fn switch_then_phase0_compare_is_clean() {
+        // 바꿔 옮김: 실제 git 으로 브랜치를 바꾼 뒤 상태를 기록하면 대조는 match 다.
+        let home = SlotHome::new();
+        seed(&home, &[lease(LEASE_ROLE_WORK, None)]);
+        home.git(&home.slot, &["checkout", "-q", "-b", "task/main"]);
+        real_record(&home);
+        let result = real_compare(&home);
+        assert!(result.branch_match && result.head_relation == HeadRelation::Match && !result.fail_loud());
+        // 기록 뒤 커밋: descendant.
+        home.git(&home.slot, &["commit", "-q", "--allow-empty", "-m", "다음"]);
+        assert_eq!(real_compare(&home).head_relation, HeadRelation::Descendant);
+    }
+
+    #[test]
+    fn raw_git_switch_still_diverges() {
+        let home = SlotHome::new();
+        seed(&home, &[lease(LEASE_ROLE_WORK, None)]);
+        home.git(&home.slot, &["checkout", "-q", "-b", "a1"]);
+        real_record(&home);
+        home.git(&home.slot, &["checkout", "-q", "-b", "a2"]);
+        let result = real_compare(&home);
+        assert!(!result.branch_match && result.head_relation == HeadRelation::Diverged && result.fail_loud());
+    }
+
+    #[test]
+    fn real_compare_covers_measured_cases() {
+        // 저장 측정 `compare.*`: 관계없는 커밋 diverged, 기록 커밋이 저장소에 없음(128) diverged, 기록 head null unknown,
+        // 분리 HEAD 는 branch None, 커밋 없는 브랜치 unknown, 슬롯 폴더 없음은 live 빈 값.
+        let home = SlotHome::new();
+        seed(&home, &[lease(LEASE_ROLE_WORK, None)]);
+        home.git(&home.slot, &["checkout", "-q", "-b", "a1"]);
+        real_record(&home);
+        home.git(&home.slot, &["checkout", "-q", "--orphan", "tmp"]);
+        home.git(&home.slot, &["commit", "-q", "--allow-empty", "-m", "관계없음"]);
+        home.git(&home.slot, &["branch", "-q", "-f", "a1", "tmp"]);
+        home.git(&home.slot, &["checkout", "-q", "a1"]);
+        let unrelated = real_compare(&home);
+        assert!(unrelated.branch_match && unrelated.head_relation == HeadRelation::Diverged && unrelated.fail_loud());
+        let missing = r#"{"branch": "a1", "head": "1234567890123456789012345678901234567890", "submodules": [], "recorded_at": "t"}"#;
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(missing))]);
+        assert_eq!(real_compare(&home).head_relation, HeadRelation::Diverged, "merge-base 128");
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(r#"{"branch": "a1", "head": null}"#))]);
+        let null_head = real_compare(&home);
+        assert!(null_head.branch_match && null_head.head_relation == HeadRelation::Unknown && !null_head.fail_loud());
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(r#"{"branch": "a1", "head": "abc"}"#))]);
+        home.git(&home.slot, &["checkout", "-q", "--detach"]);
+        let detached = real_compare(&home);
+        assert_eq!((detached.live_branch.clone(), detached.branch_match, detached.head_relation), (JValue::Null, false, HeadRelation::Diverged));
+        assert_eq!(
+            pm_core::bootstrap_rules::phase0_diverge_reason(&detached),
+            "기록 branch `a1` ≠ live branch `None` — 브랜치가 바뀜(세션 중 checkout 또는 외부 개입)"
+        );
+        home.git(&home.slot, &["checkout", "-q", "--orphan", "fresh"]);
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(r#"{"branch": "fresh", "head": "abc"}"#))]);
+        let unborn = real_compare(&home);
+        assert!(unborn.branch_match && unborn.head_relation == HeadRelation::Unknown && !unborn.fail_loud());
+        std::fs::remove_dir_all(&home.slot).unwrap();
+        seed(&home, &[lease(LEASE_ROLE_WORK, Some(r#"{"branch": "a1", "head": "abc"}"#))]);
+        let gone = real_compare(&home);
+        assert_eq!((gone.live_branch.clone(), gone.branch_match, gone.head_relation), (JValue::Null, false, HeadRelation::Unknown));
+        assert!(gone.fail_loud());
     }
 }
