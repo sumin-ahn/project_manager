@@ -165,6 +165,18 @@ pub fn killpg_sigkill(pgid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// 시험용: 그 pid 의 자식을 이 프로세스가 먼저 거둔다(std `Child` 밖 경로, 상태 읽기 실패 재현).
+#[cfg(test)]
+pub(crate) fn reap_for_test(pid: u32) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut status: libc::c_int = 0;
+    // SAFETY: 지역 정수 포인터를 넘긴다.
+    if unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// SIGINT 가 왔다는 깃발. 처리기는 이 값을 세우기만 한다(비동기 신호 안전).
 static SIGINT_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

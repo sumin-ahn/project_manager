@@ -70,7 +70,7 @@ impl MonotonicClock for SystemClock {
 }
 
 /// 초 → `Duration`. 음수·NaN 은 0, 넘침은 `Duration::MAX`(panic 하지 않는다).
-pub fn seconds_to_duration(seconds: f64) -> Duration {
+fn seconds_to_duration(seconds: f64) -> Duration {
     if seconds.is_nan() || seconds <= 0.0 {
         return Duration::ZERO;
     }
@@ -634,12 +634,13 @@ impl ProcessTree {
         }
     }
 
-    /// 읽기·쓰기 스레드와 부모가 끝나기를 실제 시간 `limit`(grace 이하) 안에 기다려 두 흐름의 바이트를 돌려준다.
-    pub fn drain_bytes(&mut self, limit: Duration) -> Result<(Vec<u8>, Vec<u8>), DrainTimedOut> {
+    /// 읽기·쓰기 스레드와 부모가 끝나기를 실제 시간 `limit`(grace 이하) 안에 기다려 두 흐름의 바이트를 돌려준다. 기다리는 중
+    /// 부모 상태 읽기가 실패하면 그 글을 `Status` 로 싣는다.
+    fn drain_bytes(&mut self, limit: Duration) -> Result<(Vec<u8>, Vec<u8>), DrainError> {
         let limit = limit.min(self.grace);
-        let done = self.wait_until(limit, |tree| Ok(tree.poll_exit()? && tree.threads_done())).map_err(|_| DrainTimedOut)?;
+        let done = self.wait_until(limit, |tree| Ok(tree.poll_exit()? && tree.threads_done())).map_err(DrainError::Status)?;
         if !done {
-            return Err(DrainTimedOut);
+            return Err(DrainError::TimedOut);
         }
         for handle in self.threads.drain(..) {
             // 끝난 스레드다. 읽기 스레드는 panic 할 코드가 없다.
@@ -650,9 +651,14 @@ impl ProcessTree {
     }
 }
 
-/// 거두기 시간 초과(읽기 스레드가 아직 살아 있다).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DrainTimedOut;
+/// 거두기 실패.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrainError {
+    /// 기한 안에 부모·읽기·쓰기가 끝나지 않았다.
+    TimedOut,
+    /// 기다리는 중 부모 상태 읽기 실패(그 글, 예 `하네스 상태 읽기 실패: [Errno 10] No child processes`).
+    Status(String),
+}
 
 /// 감시가 보는 띄운 자식(Python `_WatchedPopen` 의 메서드와 1:1). 시험은 대본 가짜를 끼운다.
 pub trait WatchedProcess {
@@ -665,7 +671,7 @@ pub trait WatchedProcess {
     /// 트리 끊기 + 부모 대기(grace). Err 글은 정리 실패 글이다.
     fn kill_tree(&mut self) -> Result<(), String>;
     /// 읽기 끝까지 기다려 (stdout, stderr). `timeout` 은 초.
-    fn drain(&mut self, timeout: f64) -> Result<(String, String), DrainTimedOut>;
+    fn drain(&mut self, timeout: f64) -> Result<(String, String), DrainError>;
     fn partial_output(&self) -> (String, String);
     fn returncode(&self) -> Option<i32>;
 }
@@ -699,7 +705,7 @@ impl WatchedProcess for ProcessTree {
         Ok(())
     }
 
-    fn drain(&mut self, timeout: f64) -> Result<(String, String), DrainTimedOut> {
+    fn drain(&mut self, timeout: f64) -> Result<(String, String), DrainError> {
         let (stdout, stderr) = self.drain_bytes(seconds_to_duration(timeout))?;
         Ok((decode_stream(&Stream { bytes: stdout, eof: true }), decode_stream(&Stream { bytes: stderr, eof: true })))
     }
@@ -752,11 +758,22 @@ pub enum CaptureError {
     Cleanup(String),
     /// 읽기·쓰기·상태 읽기 오류(트리는 끊었다).
     Io(String),
+    /// Ctrl+C 깃발이 서서 트리를 끊었다(감시 고리의 `Interrupted` 와 같은 끊김, 종류 이름 `INTERRUPTED_TYPE_NAME`).
+    Interrupted,
 }
 
-/// 띄워서 끝까지 기다려 출력을 받는다. `timeout`(시계 초)을 넘기면 트리째 끊고 `TimedOut`.
-pub fn run_captured(spec: &SpawnSpec, search: &ExecSearch, timeout: Duration, clock: Arc<dyn MonotonicClock>)
-    -> Result<Captured, CaptureError> {
+/// Ctrl+C 로 끊긴 실행의 종류 이름(Python `KeyboardInterrupt`).
+pub const INTERRUPTED_TYPE_NAME: &str = "KeyboardInterrupt";
+
+/// 띄워서 끝까지 기다려 출력을 받는다. `timeout`(시계 초)을 넘기면 트리째 끊고 `TimedOut`. `interrupt` 는 호출부가 명령마다
+/// 건 Ctrl+C 처리기다(여기서 따로 걸지 않는다). 확인 간격마다 잠자기 앞에서 깃발을 보고, 서 있으면 트리째 끊고 `Interrupted`.
+pub fn run_captured(
+    spec: &SpawnSpec,
+    search: &ExecSearch,
+    timeout: Duration,
+    clock: Arc<dyn MonotonicClock>,
+    interrupt: Option<&InterruptGuard>,
+) -> Result<Captured, CaptureError> {
     let started = clock.now();
     let mut tree = ProcessTree::spawn(spec, search, Arc::clone(&clock)).map_err(CaptureError::Launch)?;
     let failure = loop {
@@ -768,20 +785,27 @@ pub fn run_captured(spec: &SpawnSpec, search: &ExecSearch, timeout: Duration, cl
         if clock.now() - started >= timeout.as_secs_f64() {
             break Some(CaptureError::TimedOut);
         }
+        if interrupt.is_some_and(InterruptGuard::interrupted) {
+            break Some(CaptureError::Interrupted);
+        }
         clock.sleep(CAPTURE_POLL_SEC);
     };
     if let Some(failure) = failure {
         tree.kill_tree().map_err(CaptureError::Cleanup)?;
-        tree.drain_bytes(KILL_GRACE).map_err(|DrainTimedOut| {
-            CaptureError::Cleanup(format!(
+        tree.drain_bytes(KILL_GRACE).map_err(|error| match error {
+            DrainError::TimedOut => CaptureError::Cleanup(format!(
                 "프로세스 그룹 kill 후 파이프가 {}s 안에 닫히지 않음: {}",
                 KILL_GRACE.as_secs(),
                 pm_pycompat::pyfmt::py_repr_str_list(&tree.argv)
-            ))
+            )),
+            DrainError::Status(message) => CaptureError::Cleanup(message),
         })?;
         return Err(failure);
     }
-    let (stdout, stderr) = tree.drain_bytes(KILL_GRACE).map_err(|DrainTimedOut| CaptureError::Io("끝난 자식의 파이프를 거두지 못했다".into()))?;
+    let (stdout, stderr) = tree.drain_bytes(KILL_GRACE).map_err(|error| match error {
+        DrainError::TimedOut => CaptureError::Io("끝난 자식의 파이프를 거두지 못했다".into()),
+        DrainError::Status(message) => CaptureError::Io(message),
+    })?;
     let returncode = tree.returncode.expect("끝난 자식은 종료 코드가 있다");
     Ok(Captured { returncode, stdout, stderr })
 }
@@ -814,16 +838,17 @@ pub struct InterruptGuard {
 }
 
 impl InterruptGuard {
+    /// 처리기를 건다. 실패는 설계 표 3-3 E5 글(`Ctrl+C 처리기를 걸지 못했다: <OS 오류 글>`, OSError)이고 띄우기 전이다.
     pub fn install() -> io::Result<InterruptGuard> {
         let mut install = interrupt_install().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if install.count == 0 {
             #[cfg(unix)]
             {
-                install.saved = Some(crate::unix_sys::install_sigint_flag()?);
+                install.saved = Some(crate::unix_sys::install_sigint_flag().map_err(handler_install_failed)?);
             }
             #[cfg(windows)]
             {
-                win::install_ctrl_handler()?;
+                win::install_ctrl_handler().map_err(handler_install_failed)?;
             }
         }
         install.count += 1;
@@ -842,6 +867,11 @@ impl InterruptGuard {
             None => os_interrupt_raised(),
         }
     }
+}
+
+/// E5: 처리기 걸기 실패 글.
+fn handler_install_failed(error: io::Error) -> io::Error {
+    io::Error::other(format!("Ctrl+C 처리기를 걸지 못했다: {}", os_error_text(&error)))
 }
 
 fn os_interrupt_raised() -> bool {
@@ -1225,6 +1255,38 @@ mod tests {
         assert_eq!(decode_stream(&broken), "a\u{fffd}b\r\n");
         assert_eq!(incomplete_tail(b"\xf0\x9f\x98"), 3);
         assert_eq!(incomplete_tail(b"\xe0\x80"), 0);
+    }
+
+    /// F-001: 거두기 중 상태 읽기 실패는 시간 초과가 아니라 그 글(`Status`)이다. 자식을 std 밖 경로로 먼저 거둬 `try_wait` 가
+    /// ECHILD 를 내게 한다.
+    #[cfg(unix)]
+    #[test]
+    fn drain_reports_status_read_failure() {
+        let d = TempDir::new();
+        let quick = d.path().join("quick");
+        std::fs::write(&quick, "#!/bin/sh\nexit 0\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let spec = SpawnSpec { argv: vec![quick.to_string_lossy().into_owned()], cwd: None, env: Vec::new(), stdin: None, grace: KILL_GRACE };
+        let search = ExecSearch { path: None, pathext: None, base: d.path() };
+        let mut tree = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).unwrap();
+        crate::unix_sys::reap_for_test(tree.pid()).unwrap();
+        let started = Instant::now();
+        let error = tree.drain_bytes(Duration::from_secs(1)).unwrap_err();
+        let DrainError::Status(message) = error else { panic!("상태 읽기 실패가 아니다: {error:?}") };
+        assert!(message.starts_with("하네스 상태 읽기 실패: [Errno 10]"), "{message}");
+        assert!(started.elapsed() < Duration::from_millis(900), "기다리지 않고 돌려준다: {:?}", started.elapsed());
+    }
+
+    /// E5: 처리기 걸기 실패는 설계 글(OSError)이다. OS 호출 실패는 꾸며 낼 수 없어 글 만들기만 본다.
+    #[test]
+    fn handler_install_failure_uses_the_design_message() {
+        let error = handler_install_failed(io::Error::from_raw_os_error(22));
+        assert!(error.to_string().starts_with("Ctrl+C 처리기를 걸지 못했다: "), "{error}");
+        assert_eq!(error.to_string(), format!("Ctrl+C 처리기를 걸지 못했다: {}", os_error_text(&io::Error::from_raw_os_error(22))));
+        assert_eq!(io_type_name(&error), "OSError");
     }
 
     #[test]

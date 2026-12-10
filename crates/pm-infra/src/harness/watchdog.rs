@@ -6,7 +6,7 @@
 
 use crate::env::Env;
 use crate::harness::contract::HarnessContractError;
-use crate::process::{InterruptGuard, LaunchError, Launcher, MonotonicClock, WatchedProcess, KILL_GRACE};
+use crate::process::{DrainError, InterruptGuard, INTERRUPTED_TYPE_NAME, LaunchError, Launcher, MonotonicClock, WatchedProcess, KILL_GRACE};
 use pm_core::conf_schema::{PROGRESS_SIGNAL_EVENT_STREAM, PROGRESS_SIGNAL_KINDS, PROGRESS_SIGNAL_NONE};
 use pm_pycompat::pyfmt::{py_float, py_int, py_repr_str, py_repr_str_list, py_rstrip, py_strip};
 use pm_pycompat::pyyaml::py_float_repr;
@@ -32,11 +32,19 @@ pub const LOCAL_GPU_WALL_TIMEOUT_SEC: f64 = 14400.0;
 /// 프로필 표 값 가운데 가장 관대한 쪽(시험 `defaults_are_the_most_permissive_profile` 이 표와 맞댄다).
 pub const DEFAULT_IDLE_TIMEOUT_SEC: f64 = LOCAL_GPU_IDLE_TIMEOUT_SEC;
 pub const DEFAULT_WALL_TIMEOUT_SEC: f64 = LOCAL_GPU_WALL_TIMEOUT_SEC;
-/// 호출층 Bash 상한을 볼 수 있는 세션 표시 변수(선언 순서).
-pub const HARNESS_SESSION_MARKERS: [(&str, &[&str]); 3] =
-    [("codex", &["CODEX_THREAD_ID", "CODEX_CI"]), ("claude", &["CLAUDECODE"]), ("opencode", &["OPENCODE", "OPENCODE_PID"])];
-/// 호출층 상한 변수(없으면 안내 대상이 아니다).
-pub const HARNESS_CAP_ENV: [(&str, Option<&str>); 3] = [("codex", None), ("claude", Some("BASH_MAX_TIMEOUT_MS")), ("opencode", None)];
+/// 하네스 세션 표 — 세션 감지 변수(비지 않은 값이 하나라도 있으면 그 하네스 안)와 호출층 상한 변수(없으면 안내 대상이 아니다).
+/// Python 은 `HARNESS_SESSION_MARKERS`·`HARNESS_CAP_ENV` 두 표라 어긋나면 상한 안내를 조용히 건너뛰었다. 한 표라 어긋날 수 없다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HarnessSession {
+    pub markers: &'static [&'static str],
+    pub cap_env: Option<&'static str>,
+}
+
+pub const HARNESS_SESSIONS: [(&str, HarnessSession); 3] = [
+    ("codex", HarnessSession { markers: &["CODEX_THREAD_ID", "CODEX_CI"], cap_env: None }),
+    ("claude", HarnessSession { markers: &["CLAUDECODE"], cap_env: Some("BASH_MAX_TIMEOUT_MS") }),
+    ("opencode", HarnessSession { markers: &["OPENCODE", "OPENCODE_PID"], cap_env: None }),
+];
 /// 감시 기록 줄 머리.
 const LOG_PREFIX: &str = "[pm-orch]";
 
@@ -254,11 +262,11 @@ pub struct CapAdvisoryText<'a> {
 pub fn harness_cap_advisory(env: &Env, execution_budget: f64, text: &CapAdvisoryText) -> Option<String> {
     let required = harness_cap_required_budget(execution_budget) as i64;
     let mut warnings = Vec::new();
-    for (harness, markers) in HARNESS_SESSION_MARKERS {
-        if !markers.iter().any(|marker| env.get_os(marker).is_some_and(|value| !value.is_empty())) {
+    for (harness, session) in HARNESS_SESSIONS {
+        if !session.markers.iter().any(|marker| env.get_os(marker).is_some_and(|value| !value.is_empty())) {
             continue;
         }
-        let Some(cap_key) = HARNESS_CAP_ENV.iter().find(|(name, _)| *name == harness).and_then(|(_, key)| *key) else { continue };
+        let Some(cap_key) = session.cap_env else { continue };
         let raw = env.get_os(cap_key).map(|value| value.to_string_lossy().into_owned());
         if let (None, Some(missing)) = (&raw, text.missing) {
             warnings.push(missing(harness, cap_key, required));
@@ -363,7 +371,7 @@ impl WatchdogError {
             WatchdogFailure::Stall { .. } => "StallWatchdogError",
             WatchdogFailure::Cleanup(_) => "ProcessCleanupError",
             WatchdogFailure::Io(_) => "OSError",
-            WatchdogFailure::Interrupted => "KeyboardInterrupt",
+            WatchdogFailure::Interrupted => INTERRUPTED_TYPE_NAME,
         }
     }
 }
@@ -417,8 +425,13 @@ fn terminate_and_drain(proc: &mut dyn WatchedProcess, argv: &[String]) -> Result
     if let Err(message) = proc.kill_tree() {
         return Err(cleanup(proc, message));
     }
-    proc.drain(KILL_GRACE.as_secs_f64()).map_err(|_| {
-        let message = format!("프로세스 그룹 kill 후 파이프가 {}s 안에 닫히지 않음: {}", KILL_GRACE.as_secs(), py_repr_str_list(argv));
+    proc.drain(KILL_GRACE.as_secs_f64()).map_err(|error| {
+        let message = match error {
+            DrainError::TimedOut => {
+                format!("프로세스 그룹 kill 후 파이프가 {}s 안에 닫히지 않음: {}", KILL_GRACE.as_secs(), py_repr_str_list(argv))
+            }
+            DrainError::Status(message) => message,
+        };
         cleanup(proc, message)
     })
 }
@@ -539,8 +552,11 @@ fn run_attempt(
         }
     }
     let remaining = (overall_deadline - clock.now()).max(0.0);
-    let (stdout, stderr) = proc.drain(remaining).map_err(|_| {
-        let message = format!("끝난 자식의 파이프를 거두지 못했다: {}", py_repr_str_list(argv));
+    let (stdout, stderr) = proc.drain(remaining).map_err(|error| {
+        let message = match error {
+            DrainError::TimedOut => format!("끝난 자식의 파이프를 거두지 못했다: {}", py_repr_str_list(argv)),
+            DrainError::Status(message) => message,
+        };
         fail_body(proc, WatchdogFailure::Io(message))
     })?;
     let Some(returncode) = proc.returncode() else {
@@ -614,7 +630,7 @@ pub fn run_with_first_event_watchdog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::{DrainTimedOut, ExecSearch, RealLauncher, SpawnSpec};
+    use crate::process::{ExecSearch, RealLauncher, SpawnSpec};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -644,7 +660,7 @@ mod tests {
         /// 이 시각부터 상태 읽기가 실패한다.
         state_error_at: Option<f64>,
         kill_error: Option<&'static str>,
-        drain_hangs: bool,
+        drain_error: Option<DrainError>,
         killed: bool,
         kills: Arc<AtomicUsize>,
     }
@@ -661,7 +677,7 @@ mod tests {
                 stderr_only: false,
                 state_error_at: None,
                 kill_error: None,
-                drain_hangs: false,
+                drain_error: None,
                 killed: false,
                 kills: Arc::new(AtomicUsize::new(0)),
             }
@@ -709,9 +725,9 @@ mod tests {
             self.state_error_at = None;
             Ok(())
         }
-        fn drain(&mut self, _timeout: f64) -> Result<(String, String), DrainTimedOut> {
-            if self.drain_hangs {
-                return Err(DrainTimedOut);
+        fn drain(&mut self, _timeout: f64) -> Result<(String, String), DrainError> {
+            if let Some(error) = &self.drain_error {
+                return Err(error.clone());
             }
             Ok(self.partial_output())
         }
@@ -1178,12 +1194,33 @@ mod tests {
         // 거두기 시간 초과도 정리 실패다(부분 출력 실음).
         let clock = Arc::new(FakeClock::default());
         let mut proc = ScriptedProc::new(&clock, &[0.0], None);
-        proc.drain_hangs = true;
+        proc.drain_error = Some(DrainError::TimedOut);
         let error = run_with(&run_of(&argv, None, 100.0, 0, Some(10.0), 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
             .result
             .unwrap_err();
         assert_eq!(error.to_string(), "프로세스 그룹 kill 후 파이프가 5s 안에 닫히지 않음: ['drv']");
         assert_eq!(error.stdout, "EVENT\n");
+    }
+
+    /// 거두기 중 상태 읽기 실패는 그 글을 그대로 싣는다(F-001): 끊은 뒤 거두기는 정리 실패, 끝난 자식 거두기는 `Io`.
+    #[test]
+    fn drain_status_failure_keeps_its_message() {
+        const STATUS: &str = "하네스 상태 읽기 실패: [Errno 10] No child processes";
+        let argv = argv();
+        let clock = Arc::new(FakeClock::default());
+        let mut proc = ScriptedProc::new(&clock, &[0.0], None);
+        proc.drain_error = Some(DrainError::Status(STATUS.into()));
+        let error = run_with(&run_of(&argv, None, 100.0, 0, Some(10.0), 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
+            .result
+            .unwrap_err();
+        assert_eq!((error.type_name(), error.to_string().as_str()), ("ProcessCleanupError", STATUS));
+        let clock = Arc::new(FakeClock::default());
+        let mut proc = ScriptedProc::new(&clock, &[0.0], Some(1.0));
+        proc.drain_error = Some(DrainError::Status(STATUS.into()));
+        let error = run_with(&run_of(&argv, None, 100.0, 0, None, 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
+            .result
+            .unwrap_err();
+        assert_eq!((error.type_name(), error.to_string().as_str(), error.child_existed), ("OSError", STATUS, true));
     }
 
     /// 읽기·쓰기·상태 읽기 오류는 트리를 끊고 `Io`(자식 있었음)다(D13). 첫 이벤트 창·거두기 고리 어느 쪽이든 같다.
@@ -1301,6 +1338,16 @@ mod tests {
         }
         let wall = vec![("delegate.timeout".to_string(), "x".to_string())];
         assert!(resolve_harness_profile("codex", &wall, None, None, Some("delegate.timeout")).is_err());
+    }
+
+    /// 세션 표가 지원 하네스를 모두 갖고 각 하네스에 감지 변수가 있다(Python `test_runtime_harness_cap_table_matches_session_markers`,
+    /// 두 표가 한 표가 되어 감지 표와 상한 표의 어긋남은 꼴로 막힌다).
+    #[test]
+    fn session_table_covers_every_harness() {
+        let mut names: Vec<&str> = HARNESS_SESSIONS.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        assert_eq!(names, pm_core::conf_schema::HARNESS_CHOICES);
+        assert!(HARNESS_SESSIONS.iter().all(|(_, session)| !session.markers.is_empty()));
     }
 
     #[test]

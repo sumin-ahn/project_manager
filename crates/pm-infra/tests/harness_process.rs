@@ -48,7 +48,38 @@ impl MonotonicClock for ScaledClock {
     }
 }
 
-fn work(tag: &str) -> PathBuf {
+/// 시험 작업 폴더. 시험이 끝까지 쥐고 끝날 때(실패 길 포함) 지운다. 정상 끝의 지우기 실패는 시험 실패이고 panic 중에는 결과를
+/// 보지 않는다. 시험이 띄운 프로세스 정리(`Leftovers`, Windows 이름 사본 확인)는 이 값보다 뒤에 선언해 먼저 끝나게 한다.
+struct Scratch(PathBuf);
+
+/// Windows 에서 막 끝난 프로세스가 실행 파일 사본을 놓기까지의 짧은 틈을 기다리는 상한.
+const REMOVE_RETRY: Duration = Duration::from_secs(5);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let started = Instant::now();
+        let removed = loop {
+            match std::fs::remove_dir_all(&self.0) {
+                Err(_) if cfg!(windows) && started.elapsed() < REMOVE_RETRY => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                other => break other,
+            }
+        };
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn work(tag: &str) -> Scratch {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("harness-process-{tag}-{}-{n}", std::process::id()));
     if dir.exists() {
@@ -56,11 +87,7 @@ fn work(tag: &str) -> PathBuf {
     }
     std::fs::create_dir_all(&dir).unwrap();
     // Windows 의 canonicalize 는 `\\?\` 붙은 경로를 주고 cmd.exe 는 그것을 작업 폴더로 받지 않는다.
-    if cfg!(windows) {
-        dir
-    } else {
-        dir.canonicalize().unwrap()
-    }
+    Scratch(if cfg!(windows) { dir } else { dir.canonicalize().unwrap() })
 }
 
 /// 가짜 하네스 스크립트를 `dir/name`(Windows 는 `.cmd`)로 쓰고 그 절대 경로를 돌려준다.
@@ -250,11 +277,12 @@ fn unread_large_stdin_is_not_a_failure() {
     assert_eq!(done.returncode, 0);
 }
 
-/// 입력을 읽지 않고 멈춘 자식은 쓰기가 막혀도 무진행으로 끊긴다(Python `test_large_stdin_writer_keeps_run_open_and_live_child_is_killed`).
+/// 부모만 rc 0 으로 끝나고 손자가 읽지 않는 표준 입력을 쥐어 입력 쓰기가 막힌 실행은 성공이 아니다 — 무진행으로 트리를 끊고 손자도
+/// 끝난다(Python `test_large_stdin_writer_keeps_run_open_and_live_child_is_killed`).
 #[test]
 fn blocked_stdin_writer_is_killed_with_the_tree() {
     let dir = work("stdinblock");
-    let stuck = script(&dir, "stuck", "echo $$ > pid\nexec sleep 30", "ping -n 30 127.0.0.1 >nul");
+    let stuck = script(&dir, "stuck", "exec 3<&0\nsleep 30 <&3 >/dev/null 2>&1 &\necho $! > pid\nexit 0", "ping -n 30 127.0.0.1 >nul");
     let mut big = spec(&[&stuck], &dir, GRACE);
     big.stdin = Some("x".repeat(4 << 20));
     let watched = watch(big, None, 300.0, 0, Some(1.0), ScaledClock::new(KILL_FACTOR));
@@ -526,7 +554,7 @@ fn lister_env(bin: &Path) -> ChildEnv {
 
 fn get_listing(harness: &str, bin: &Path, cwd: &Path, ctx_env: &Env, listings: &mut ModelListings) -> Result<contract::ModelListing, ListingError> {
     let source = contract::model_source(harness).unwrap();
-    listings.get(source, cwd, &lister_env(bin), ctx_env, cwd, ScaledClock::new(1.0))
+    listings.get(source, cwd, &lister_env(bin), ctx_env, cwd, ScaledClock::new(1.0), None)
 }
 
 fn contract_message(error: ListingError) -> String {
@@ -551,7 +579,7 @@ fn model_listing_reads_models_variants_and_limits() {
     assert_eq!(again, listing);
     let calls = std::fs::read_to_string(bin.join("calls")).unwrap().replace("\r\n", "\n");
     assert_eq!(calls, format!("{}\tapi GET /api/model --standalone\t1\n", dir.display()));
-    let alias = listings.get(contract::model_source("claude").unwrap(), &dir, &Vec::new(), &env, &dir, ScaledClock::new(1.0)).unwrap();
+    let alias = listings.get(contract::model_source("claude").unwrap(), &dir, &Vec::new(), &env, &dir, ScaledClock::new(1.0), None).unwrap();
     assert_eq!((alias.models.len(), alias.variants), (3, None));
 }
 
@@ -572,7 +600,7 @@ fn model_listing_stops_on_lookup_failure() {
     assert!(message.starts_with("codex debug models 실패 rc=1: ") && message.ends_with(&"x".repeat(200)) && !message.contains(&"x".repeat(201)));
     let empty = dir.join("empty-bin");
     std::fs::create_dir(&empty).unwrap();
-    let missing = listings.get(contract::model_source("codex").unwrap(), &dir, &vec![(OsString::from("PATH"), empty.into_os_string())], &env, &dir, ScaledClock::new(1.0));
+    let missing = listings.get(contract::model_source("codex").unwrap(), &dir, &vec![(OsString::from("PATH"), empty.into_os_string())], &env, &dir, ScaledClock::new(1.0), None);
     assert_eq!(
         contract_message(missing.unwrap_err()),
         "codex 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못해 모델 목록과 variant 를 확인할 수 없다. codex 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다"
@@ -603,7 +631,7 @@ fn model_listing_timeout_kills_the_tree() {
     let started = Instant::now();
     let mut leftovers = Leftovers::default();
     let source = contract::model_source("codex").unwrap();
-    let error = ModelListings::new().get(source, &dir, &child_env(&bin), &env, &dir, ScaledClock::new(10.0)).unwrap_err();
+    let error = ModelListings::new().get(source, &dir, &child_env(&bin), &env, &dir, ScaledClock::new(10.0), None).unwrap_err();
     let pid = leftovers.read(&dir.join("pid"));
     assert_eq!(contract_message(error), "codex debug models 1s timeout 초과 — PM_OPENCODE_MODELS_TIMEOUT 로 늘린다");
     assert!(wait_dead(pid), "조회 손자가 남았다");
@@ -624,7 +652,7 @@ fn model_listing_timeout_kills_the_tree_on_windows() {
     let env = Env::from_pairs([("PM_OPENCODE_MODELS_TIMEOUT", "1")]);
     let started = Instant::now();
     let source = contract::model_source("codex").unwrap();
-    let error = ModelListings::new().get(source, &dir, &child_env(&bin), &env, &dir, ScaledClock::new(10.0)).unwrap_err();
+    let error = ModelListings::new().get(source, &dir, &child_env(&bin), &env, &dir, ScaledClock::new(10.0), None).unwrap_err();
     let gone = wait_image_gone(&name);
     if !gone {
         kill_image(&name);

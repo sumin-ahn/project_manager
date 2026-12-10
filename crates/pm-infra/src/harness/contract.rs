@@ -4,12 +4,15 @@
 //! 검증을 위임·추가 리뷰어 공용으로 한 번 소유한다. 글과 값은 Python 원문 그대로다(대조 자료 `hrun_cases.hex`).
 
 use crate::env::Env;
-use crate::process::{child_path, run_captured, CaptureError, Captured, ChildEnv, ExecSearch, LaunchError, MonotonicClock, SpawnSpec};
+use crate::process::{
+    child_path, run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, LaunchError, MonotonicClock, SpawnSpec,
+    INTERRUPTED_TYPE_NAME,
+};
 use pm_core::conf_schema::{HARNESS_CHOICES, REASONING_ALLOWED};
 use pm_core::delegate_run_rules::WRITE_ROLES;
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
-use pm_pycompat::pyjson::{dumps_str, loads, py_repr_json, py_str_json, JValue};
+use pm_pycompat::pyjson::{dumps_str, loads, py_repr_value, py_str_value, JValue};
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fmt;
@@ -714,7 +717,7 @@ impl ListingParse {
                 for entry in entries {
                     match entry.get("slug").and_then(JValue::as_str) {
                         Some(slug) if !py_strip(slug).is_empty() => slugs.push(slug.to_string()),
-                        _ => return Err(HarnessContractError::new(format!("slug 형식이 아닌 항목 {}", py_repr_json(entry)))),
+                        _ => return Err(HarnessContractError::new(format!("slug 형식이 아닌 항목 {}", py_repr_value(entry)))),
                     }
                 }
                 Ok(ModelListing { models: slugs, variants: None, limits: None })
@@ -733,7 +736,7 @@ impl ListingParse {
                     };
                     let limit = entry.get("limit").filter(|limit| matches!(limit, JValue::Obj(_)));
                     let (Some(provider), Some(model_id), Some(named), Some(limit)) = (provider, model_id, named, limit) else {
-                        let shown: String = py_str_json(entry).chars().take(LISTING_ENTRY_CHARS).collect();
+                        let shown: String = py_str_value(Some(entry)).chars().take(LISTING_ENTRY_CHARS).collect();
                         return Err(HarnessContractError::new(format!("모델 항목 형식이 아니다: {shown}")));
                     };
                     let name = format!("{provider}/{model_id}");
@@ -827,7 +830,8 @@ impl ModelListings {
     }
 
     /// 원천 한 행의 모델 목록. 조회는 `run_captured`(시간을 넘기면 트리째 끊는다, D2)로 작업 폴더·자식 환경에서 돌린다.
-    /// `cwd` 와 `base` 는 절대 경로다. `ctx_env` 는 이 프로세스 환경(조회 시간 상한과 PATHEXT).
+    /// `cwd` 와 `base` 는 절대 경로다. `ctx_env` 는 이 프로세스 환경(조회 시간 상한과 PATHEXT). `interrupt` 는 호출부가 명령마다
+    /// 건 Ctrl+C 처리기다. 조회 중 깃발이 서면 트리를 끊고 `ListingError::Engine`(종류 `KeyboardInterrupt`)이다.
     pub fn get(
         &mut self,
         source: &ModelSource,
@@ -836,6 +840,7 @@ impl ModelListings {
         ctx_env: &Env,
         base: &Path,
         clock: Arc<dyn MonotonicClock>,
+        interrupt: Option<&InterruptGuard>,
     ) -> Result<ModelListing, ListingError> {
         let command = match source.kind {
             ModelSourceKind::Alias(values) => return Ok(ModelListing { models: strings(values), variants: None, limits: None }),
@@ -859,7 +864,7 @@ impl ModelListings {
             stdin: None,
             grace: crate::process::KILL_GRACE,
         };
-        let captured = run_captured(&spec, &search, Duration::from_secs(timeout), clock).map_err(|error| match error {
+        let captured = run_captured(&spec, &search, Duration::from_secs(timeout), clock, interrupt).map_err(|error| match error {
             CaptureError::Launch(LaunchError::NotFound { name }) if name == command[0] => ListingError::Contract(HarnessContractError::new(format!(
                 "{name} 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못해 모델 목록과 variant 를 확인할 수 없다. {name} 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다"
             ))),
@@ -869,6 +874,7 @@ impl ModelListings {
             }
             CaptureError::Cleanup(message) => ListingError::Engine(EngineError::new("ProcessCleanupError", message)),
             CaptureError::Io(message) => ListingError::Engine(EngineError::new("OSError", message)),
+            CaptureError::Interrupted => ListingError::Engine(EngineError::new(INTERRUPTED_TYPE_NAME, "")),
         })?;
         let listing = read_listing(source, &captured)?;
         self.memo.push((key, listing.clone()));
@@ -882,6 +888,8 @@ pub struct ListingCtx<'a> {
     pub env: &'a Env,
     pub base: &'a Path,
     pub clock: Arc<dyn MonotonicClock>,
+    /// 호출부가 명령마다 건 Ctrl+C 처리기(없으면 조회가 깃발을 보지 않는다).
+    pub interrupt: Option<&'a InterruptGuard>,
 }
 
 /// 그 하네스·모델이 받는 추론 강도 — 정적 표가 있으면 그 값, 없으면 모델 목록 조회의 variants.
@@ -899,7 +907,7 @@ pub fn reasoning_allowed(harness: &str, model: Option<&str>, cwd: &Path, child_e
         ))
         .into());
     }
-    let listing = ctx.listings.borrow_mut().get(source, cwd, child_env, ctx.env, ctx.base, Arc::clone(&ctx.clock))?;
+    let listing = ctx.listings.borrow_mut().get(source, cwd, child_env, ctx.env, ctx.base, Arc::clone(&ctx.clock), ctx.interrupt)?;
     let Some(variants) = listing.variants else {
         return Err(HarnessContractError::new(format!(
             "{harness} 모델 원천({})은 모델별 추론 강도를 내지 않는다 — MODEL_SOURCE 선언과 이 판정이 갈렸다.",
@@ -1056,6 +1064,29 @@ mod tests {
             ModelSourceKind::Live { command: &["codex", "debug", "models"], parse: ListingParse::JsonSlug }
         );
         assert_eq!(ListingParse::JsonSlug.name(), "json-slug");
+    }
+
+    /// F-003: 조회 중 Ctrl+C 깃발이 서 있으면 조회 트리를 끊고 종류 `KeyboardInterrupt` 엔진 오류로 올린다(기억에 남기지 않는다).
+    #[cfg(unix)]
+    #[test]
+    fn listing_interrupt_is_a_keyboard_interrupt() {
+        use crate::process::SystemClock;
+        use crate::tempdir::TempDir;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::AtomicBool;
+        let d = TempDir::new();
+        let codex = d.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let child_env = vec![(OsString::from("PATH"), d.path().as_os_str().to_os_string())];
+        let guard = InterruptGuard::with_flag(Arc::new(AtomicBool::new(true)));
+        let mut listings = ModelListings::new();
+        let env = Env::from_pairs(Vec::<(String, String)>::new());
+        let error = listings
+            .get(model_source("codex").unwrap(), d.path(), &child_env, &env, d.path(), Arc::new(SystemClock), Some(&guard))
+            .unwrap_err();
+        assert!(matches!(&error, ListingError::Engine(engine) if engine.kind == INTERRUPTED_TYPE_NAME), "{error}");
+        assert!(listings.memo.is_empty());
     }
 
     #[test]

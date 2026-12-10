@@ -437,7 +437,7 @@ fn partial() {
 // ── scenario: 대본 가짜 프로세스(생성기 `ScriptProc` 과 같은 규칙)와 가짜 시계 ──
 
 use pm_infra::harness::watchdog::{run_with_first_event_watchdog, WatchdogFailure, WatchdogRun};
-use pm_infra::process::{DrainTimedOut, LaunchError, Launcher, MonotonicClock, WatchedProcess};
+use pm_infra::process::{DrainError, LaunchError, Launcher, MonotonicClock, WatchedProcess};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -514,7 +514,7 @@ impl WatchedProcess for ScriptProc {
         self.state_error_at = None;
         Ok(())
     }
-    fn drain(&mut self, _timeout: f64) -> Result<(String, String), DrainTimedOut> {
+    fn drain(&mut self, _timeout: f64) -> Result<(String, String), DrainError> {
         Ok(self.partial_output())
     }
     fn partial_output(&self) -> (String, String) {
@@ -718,6 +718,7 @@ fn listing_row(row: &Row) -> JValue {
                 env: &env,
                 base: &base,
                 clock: Arc::new(pm_infra::process::SystemClock),
+                interrupt: None,
             };
             let result = if row.name == "contract::validate_reasoning" {
                 contract::validate_reasoning(text(row, 0), opt_text(row, 1), opt_text(row, 2), &base, &Vec::new(), &ctx).map(opt_s)
