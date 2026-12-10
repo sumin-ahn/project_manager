@@ -33,8 +33,6 @@ pub struct NewAreaRow<'a> {
 /// 칸 고치기의 결과 — (옛 값, 새 값) 또는 표 판정 거절. 바깥 `Result` 는 잠금·읽기·쓰기 실패다.
 pub type CellOutcome = Result<(String, String), AreasCellError>;
 
-/// 칸 값에 쓸 수 없는 글자(칸 구분자와 줄바꿈).
-const CELL_VALUE_BREAKERS: [char; 3] = ['|', '\n', '\r'];
 /// `git remote get-url origin` 의 "origin 없음" 종료 코드.
 const ORIGIN_MISSING_CODE: i32 = 2;
 /// `git symbolic-ref -q HEAD` 의 "분리된 HEAD" 종료 코드.
@@ -47,15 +45,6 @@ const HOME_GIT_RULE: &str = "PM 홈은 자기 git 저장소의 최상위여야 �
 
 fn fs_engine(error: FsError) -> EngineError {
     error.into()
-}
-
-/// 있으면 true, 없음(`NotFound`·`NotADirectory`)이면 false, 그 밖의 OS 오류는 오류다(링크는 따라간다).
-fn exists(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if is_absent(&error) => Ok(false),
-        Err(error) => Err(FsError::io(error, path).into()),
-    }
 }
 
 /// `areas_append(home, …)` — 보드 잠금 안에서 행 하나를 더한다(파일이 없으면 머리와 함께 만든다).
@@ -71,10 +60,13 @@ pub fn areas_append_locked(home: &Home, row: &NewAreaRow) -> Result<(), EngineEr
         "| {} | {} | {} |  | {} | {} | {} | {} |\n",
         row.repo, row.prefix, row.git, row.owner, row.base, row.protected, row.area_owner
     );
-    if !exists(&af)? {
-        return write_atomic(&af, format!("{}{line}", areas_new_file_text()).as_bytes()).map_err(fs_engine);
-    }
-    let current = read_bytes(&af).map_err(fs_engine)?;
+    let current = match read_bytes(&af) {
+        Ok(current) => current,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => {
+            return write_atomic(&af, format!("{}{line}", areas_new_file_text()).as_bytes()).map_err(fs_engine);
+        }
+        Err(error) => return Err(fs_engine(error)),
+    };
     let text = match current.last() {
         Some(last) if *last != b'\n' => format!("\n{line}"),
         _ => line,
@@ -93,7 +85,7 @@ pub fn areas_set_cell_locked(home: &Home, repo: &str, column: &str, value: &str)
     if !AREAS_COLUMNS.contains(&column) {
         return Ok(Err(AreasCellError::UnknownColumn(column.to_string())));
     }
-    if value.contains(CELL_VALUE_BREAKERS) {
+    if value.contains(AREAS_CELL_BREAKERS) {
         return Ok(Err(AreasCellError::BadValue(value.to_string())));
     }
     let value = py_strip(value);
@@ -206,9 +198,11 @@ pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, Home
         return Err(HomeGitError::NotRepository { home: display(&home.root), git_message: first_stderr_line(&toplevel) });
     }
     let top = py_strip(&toplevel.stdout);
-    let resolved_top = resolve_lenient(Path::new(top)).map_err(HomeGitError::Resolve)?;
-    let resolved_home = resolve_lenient(&home.root).map_err(HomeGitError::Resolve)?;
-    if resolved_top != resolved_home {
+    // 최상위 = 절대 경로이고 풀린 경로가 홈과 같음. 절대 경로가 아닌 출력(빈 줄, Windows 에서 Cygwin·MSYS2 git 의 꼴)은 풀지 않는다.
+    let is_top = Path::new(top).is_absolute()
+        && resolve_lenient(Path::new(top)).map_err(HomeGitError::Resolve)?
+            == resolve_lenient(&home.root).map_err(HomeGitError::Resolve)?;
+    if !is_top {
         return Err(HomeGitError::NotTop { home: display(&home.root), top: top.to_string() });
     }
     let origin = run_home_git(runner, home, &ORIGIN_ARGS)?;
@@ -329,6 +323,22 @@ mod tests {
         assert!(areas_append(&home, &row("a", "A")).is_err());
     }
 
+    /// areas.md 가 끊긴 링크면 링크를 따라가지 않고 일반 파일(머리와 행)로 바꾼다. 링크 대상(홈 밖)은 생기지 않는다(Python 판은
+    /// 링크를 따라 대상에 쓴다, 수정 라운드 F-003 의 다른 동작 행).
+    #[cfg(unix)]
+    #[test]
+    fn dangling_link_areas_file_is_replaced_not_followed() {
+        let d = TempDir::new();
+        let home = home_in(&d.path().join("home"));
+        let af = areas_file(&home).unwrap();
+        let outside = d.path().join("outside.md");
+        std::os::unix::fs::symlink(&outside, &af).unwrap();
+        areas_append(&home, &row("a", "A")).unwrap();
+        assert!(!std::fs::symlink_metadata(&af).unwrap().file_type().is_symlink(), "링크가 남았다");
+        assert_eq!(areas_text(&home), format!("{}| a | A |  |  | me |  |  |  |\n", areas_new_file_text()));
+        assert!(std::fs::symlink_metadata(&outside).is_err(), "링크 대상이 생겼다");
+    }
+
     fn scripted_home() -> (TempDir, Home) {
         let d = TempDir::new();
         let home = home_in(d.path());
@@ -381,6 +391,21 @@ mod tests {
         assert_eq!(coordinates("https://u:p@h/x", 0, "refs/heads/main\n").unwrap(), None);
         assert_eq!(coordinates("git@h:me/x.git", 0, "refs/heads/a|b\n").unwrap(), None);
         assert!(matches!(coordinates("git@h:me/x.git", 128, "").unwrap_err(), HomeGitError::Command { code: 128, .. }));
+    }
+
+    /// git 이 종료 코드 0 과 절대 경로가 아닌 최상위(빈 줄, 앞 `/` 없는 경로, Windows 에서 Cygwin·MSYS2 git 이 찍는 꼴)를
+    /// 주면 경로를 풀지 않고 최상위 아님으로 멈춘다(panic 하지 않는다).
+    #[test]
+    fn relative_toplevel_output_is_not_top() {
+        let (_d, home) = scripted_home();
+        // 뒤 둘은 Windows 에서 절대 경로가 아니고 그 밖의 OS 에서는 홈이 아닌 절대 경로다. 두 OS 모두 최상위 아님이다.
+        for stdout in ["\n", "c/Users/me/home\n", "  \n", "/c/Users/me/home\n", "/cygdrive/c/Users/me/home\n"] {
+            let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, move || ok(0, stdout, ""));
+            match self_repo_git(&runner, &home).unwrap_err() {
+                HomeGitError::NotTop { top, .. } => assert_eq!(top, py_strip(stdout), "{stdout:?}"),
+                other => panic!("{stdout:?}: {other:?}"),
+            }
+        }
     }
 
     /// 실제 git: 평범한 폴더는 저장소 아님, 다른 저장소 안 폴더는 최상위 아님, origin 없는 최상위는 홈 경로와 브랜치

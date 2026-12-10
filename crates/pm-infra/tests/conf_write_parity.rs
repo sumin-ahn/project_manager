@@ -6,7 +6,7 @@
 //! `{"raise": 이름, "text": 글}` 이면 Python 이 예외로 끝난 자리라 Rust 는 같은 이름·같은 글의 오류여야 한다(경로는 `{conf}`·
 //! `{home}` 으로 바꿔 비교한다). Python 판과 다르게 가는 입력(설계 D11~D13·D15·D16)은 자료에 없다(단위 시험이 본다).
 
-use pm_core::areas_rules::{origin_has_secret_userinfo, validate_protected_tokens};
+use pm_core::areas_rules::validate_protected_tokens;
 use pm_core::conf_schema::{
     default_for, key_spec, missing_required, pattern_for, required_keys, set_conf_keys, unknown_keys, HARNESS_CHOICES,
     KEY_REGISTRY, OPERATIONAL_CONF_KEYS, PATTERN_REGISTRY, ROLE_CHOICES, TIERED_ROLES,
@@ -14,7 +14,10 @@ use pm_core::conf_schema::{
 use pm_core::exit::PmError;
 use pm_core::home::Home;
 use pm_core::verify_rules::{effective, parse, render, Layer, VerifyNotationError, VerifyValue};
-use pm_infra::areas_store::{areas_append, areas_set_cell, repo_base, repo_protected, repo_verify, NewAreaRow};
+use pm_infra::areas_store::{
+    areas_append, areas_set_cell, repo_base, repo_protected, repo_verify, self_repo_coordinates, NewAreaRow,
+};
+use pm_infra::git::{GitError, GitOutput, GitRunner};
 use pm_infra::conf_store::{load, write_init_local_conf};
 use pm_infra::paths::{areas_file, display, home_at};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
@@ -179,7 +182,6 @@ fn pure_rule(name: &str, a: &[JValue]) -> Option<J> {
             Ok(tokens) => J::List(vec![strs(tokens), s("")]),
             Err(reason) => J::List(vec![J::Null, s(reason)]),
         },
-        "origin_secret" => J::Bool(origin_has_secret_userinfo(arg_str(&a[0]))),
         "verify_parse" => match parse(arg_opt(&a[0]), arg_layer(&a[1])) {
             Ok(value) => verify_value(value),
             Err(error) => notation_error(error),
@@ -217,8 +219,21 @@ fn pure_rule(name: &str, a: &[JValue]) -> Option<J> {
 
 // ── 파일 쓰기 ────────────────────────────────────────────────────────────
 
+/// 시험 작업 폴더 — 시험이 끝나면(실패로 끝나도) 지운다. 정상 끝에서 지우기 실패는 시험 실패다. 실패로 풀리는 중에는 두 번째
+/// panic 이 프로세스를 멈추므로 지우기 결과를 보지 않는다.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
 /// 파일 사례 하나의 시험 홈 — `<뿌리>/.project_manager/board/tickets/`.
-fn fresh_home() -> (PathBuf, Home) {
+fn fresh_home() -> (Scratch, Home) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("conf-write-parity-{}-{n}", std::process::id()));
     if dir.exists() {
@@ -226,7 +241,7 @@ fn fresh_home() -> (PathBuf, Home) {
     }
     std::fs::create_dir_all(dir.join(".project_manager/board/tickets")).unwrap();
     let home = home_at(&dir, None, None).unwrap();
-    (dir, home)
+    (Scratch(dir), home)
 }
 
 /// `.project_manager` 아래 파일 목록(`/` 로 이은 상대 경로, 정렬).
@@ -267,12 +282,12 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
     if !FILE_BUNDLES.contains(&name) {
         return None;
     }
-    let (root, home) = fresh_home();
+    let (_scratch, home) = fresh_home();
     let target = match name {
         "load" | "write_init_local_conf" => home.local_conf.clone(),
         _ => areas_file(&home).unwrap(),
     };
-    if let JValue::Str(data) = &a[0] {
+    if let (false, JValue::Str(data)) = (name == "origin_secret", &a[0]) {
         std::fs::write(&target, unhex_bytes(data)).unwrap();
     }
     let result = match name {
@@ -324,6 +339,13 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
             Ok(Err(refused)) => raised(refused.type_name(), refused.to_string()),
             Err(error) => pm_raised(error, &home),
         },
+        "origin_secret" => {
+            let runner = OriginGit { top: display(&home.root), origin: arg_str(&a[0]).to_string() };
+            match self_repo_coordinates(&runner, &home).unwrap() {
+                Some((git, base)) => strs([masked(&git, &home), base]),
+                None => J::Null,
+            }
+        }
         "repo_readers" => {
             let repo = arg_str(&a[1]);
             J::List(vec![
@@ -334,11 +356,28 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
         }
         _ => unreachable!(),
     };
-    std::fs::remove_dir_all(&root).unwrap();
     Some(result)
 }
 
-const FILE_BUNDLES: [&str; 5] = ["load", "write_init_local_conf", "areas_append", "areas_set_cell", "repo_readers"];
+/// origin 묶음의 가짜 git(생성기 `coordinates_with_origin` 와 같은 답): 최상위 = 홈, origin = 자료의 주소, HEAD = main 브랜치.
+struct OriginGit {
+    top: String,
+    origin: String,
+}
+
+impl GitRunner for OriginGit {
+    fn run(&self, _cwd: &Path, args: &[&str], _env: &[(&str, &str)], _timeout: Option<std::time::Duration>) -> Result<GitOutput, GitError> {
+        let stdout = match args[0] {
+            "rev-parse" => self.top.clone(),
+            "remote" => self.origin.clone(),
+            "symbolic-ref" => "refs/heads/main".to_string(),
+            other => panic!("모르는 git 명령: {other}"),
+        };
+        Ok(GitOutput { code: 0, stdout, stderr: String::new() })
+    }
+}
+
+const FILE_BUNDLES: [&str; 6] = ["load", "write_init_local_conf", "areas_append", "areas_set_cell", "repo_readers", "origin_secret"];
 
 // ── 대조 ─────────────────────────────────────────────────────────────────
 

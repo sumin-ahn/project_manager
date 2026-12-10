@@ -218,12 +218,6 @@ pub fn areas_column_index(header_cells: &[String], column: &str) -> Result<usize
     header_cells.iter().position(|cell| cell == column).ok_or_else(|| AreasCellError::UnknownColumn(column.to_string()))
 }
 
-/// `str.splitlines(keepends=True)` 한 줄을 (몸, 줄 끝)으로 가른다.
-fn split_line_ending(line: &str) -> (&str, &str) {
-    let body = pm_pycompat::pyfmt::py_splitlines(line, false).into_iter().next().unwrap_or("");
-    (body, &line[body.len()..])
-}
-
 /// `_areas_set_cell_text(text, repo, column, value)` — (새 글, 옛 값). 대상 행만 `| 칸 | … |` 로 다시 짓고(빈 칸은 공백 둘,
 /// 모자란 칸은 빈 칸으로 채움) 원래 줄 끝을 둔다(Python 판은 `\r\n`·`\n` 밖의 줄 끝을 버린다, D12). 다른 줄은 바이트 그대로다.
 pub fn areas_set_cell_text(text: &str, repo: &str, column: &str, value: &str) -> Result<(String, String), AreasCellError> {
@@ -232,7 +226,8 @@ pub fn areas_set_cell_text(text: &str, repo: &str, column: &str, value: &str) ->
     let mut old_value = String::new();
     let mut out = String::with_capacity(text.len());
     for line in pm_pycompat::pyfmt::py_splitlines(text, true) {
-        let (body, ending) = split_line_ending(line);
+        let ending = crate::conf_schema::line_ending(line);
+        let body = &line[..line.len() - ending.len()];
         let Some(mut cells) = split_areas_row(body) else {
             out.push_str(line);
             continue;

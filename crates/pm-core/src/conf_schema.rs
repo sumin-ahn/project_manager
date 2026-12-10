@@ -702,8 +702,9 @@ impl ConfResult {
     }
 }
 
-/// `str.splitlines(keepends=True)` 한 줄의 끝 표기(없으면 빈 글).
-fn line_ending(line: &str) -> &str {
+/// `str.splitlines(keepends=True)` 한 줄의 끝 표기(없으면 빈 글). `set_conf_keys`(D11)와 `areas_rules::areas_set_cell_text`(D12)가
+/// 함께 쓴다.
+pub(crate) fn line_ending(line: &str) -> &str {
     if line.ends_with("\r\n") {
         return &line[line.len() - 2..];
     }

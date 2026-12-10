@@ -189,6 +189,32 @@ mod tests {
         assert_eq!(std::fs::read(&home.local_conf).unwrap(), b"k=\xff\n");
     }
 
+    /// 읽기 전용(0444) local.conf 도 원자 교체로 덮이고 권한은 새 파일 권한(0o666 에서 umask 를 뺀 값)이 된다. Python 판은
+    /// 제자리 쓰기라 PermissionError 로 멈춘다(설계 D8, PM 판단 1). 이 시험은 쓰기 권한 검사에 기대지 않아 root 에서도 같은 것을 본다.
+    #[cfg(unix)]
+    #[test]
+    fn read_only_conf_is_replaced_with_the_new_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        const READ_ONLY: u32 = 0o444;
+        const MODE_BITS: u32 = 0o777;
+        let d = TempDir::new();
+        let home = home_in(d.path());
+        std::fs::write(&home.local_conf, "identity.user=a\n").unwrap();
+        std::fs::set_permissions(&home.local_conf, std::fs::Permissions::from_mode(READ_ONLY)).unwrap();
+        // 새 파일 권한의 기준: 같은 폴더에 std 가 0o666 으로 만든 파일(umask 를 뺀 값).
+        let probe = d.path().join(".project_manager/probe");
+        std::fs::write(&probe, "").unwrap();
+        let new_file_mode = std::fs::metadata(&probe).unwrap().permissions().mode() & MODE_BITS;
+        write_init_local_conf(&home).unwrap();
+        let mode = std::fs::metadata(&home.local_conf).unwrap().permissions().mode() & MODE_BITS;
+        assert_eq!(mode, new_file_mode);
+        assert_ne!(mode, READ_ONLY, "읽기 전용 권한이 남았다");
+        assert_eq!(
+            std::fs::read_to_string(&home.local_conf).unwrap(),
+            "identity.user=a\nctx.checkpoint_at_pct=70\nctx.precompact_at_pct=80\nctx.compact_at_pct=90\n"
+        );
+    }
+
     /// 쓰기 실패(교체 자리가 폴더)면 원본 자리가 그대로이고 임시 파일이 남지 않는다.
     #[test]
     fn write_failure_keeps_the_original_and_leaves_no_temp() {

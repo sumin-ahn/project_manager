@@ -7,6 +7,8 @@ areas_rules, verify_rules)를 입력마다 돌린 결과를 hex 로 적는다 (R
 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다(`gen_conf_cases.py` 와 같은 꼴). 결과의 튜플은 목록, None 은 null,
 예외는 `{"raise": 이름, "text": 글}` 이다. 파일 묶음은 작업 폴더에 `.project_manager/board/tickets/` 를 둔 홈을 만들어 Python 함수를
 부르고, 파일 첫 인자는 파일 바이트의 hex(null 은 파일 없음)다. 경로는 `{conf}`(local.conf), `{home}`(홈 뿌리)로 바꿔 적는다.
+`origin_secret` 묶음은 git 답(최상위 = 홈, origin = 입력 주소, HEAD = main 브랜치)만 바꿔 `areas_registry.self_repo_coordinates` 를
+부른 결과다. 모든 행은 엔진 함수가 낸 값이고, 생성기가 고치는 것은 P4 의 `runtime.py=` 줄 빼기와 경로 바꿔 적기뿐이다.
 
 Rust 판과 맞추는 조정(3단계 설계 P4): 시작할 때 키 표와 `KNOWN_KEYS` 에서 `runtime.py` 를 빼고, init 의 인터프리터 탐지를 고정 글로
 바꾼 뒤 결과에서 그 `runtime.py=` 줄을 뺀다. Python 판과 다르게 가는 입력(설계 D11·D12·D13·D15·D16)과 Rust 에 꼴이 없는 입력(모르는
@@ -27,6 +29,8 @@ HOME_MARK = "{home}"
 # init 의 인터프리터 탐지를 바꿔 넣는 고정 글. 결과에서 이 값의 `runtime.py=` 줄을 뺀다(P4).
 FIXED_RUNTIME = "twoway-gen-runtime"
 RUNTIME_KEY = "runtime.py"
+# origin 묶음에서 가짜 git 이 주는 HEAD(브랜치 main).
+SYMREF_MAIN = "refs/heads/main"
 BUNDLES = ("set_conf_keys", "key_spec", "registry", "unknown_keys", "missing_required", "load", "write_init_local_conf",
            "areas_append", "areas_set_cell", "repo_readers", "validate_protected_tokens", "origin_secret", "verify_parse",
            "verify_render", "verify_effective", "verify_with_target")
@@ -41,7 +45,6 @@ sys.path.insert(0, str(arguments.engine))
 from pm_engine.app import areas_registry  # noqa: E402
 from pm_engine.domain import areas_rules, conf_schema, verify_rules  # noqa: E402
 from pm_engine.infra import areas_store, conf_store, pm_paths, python_env  # noqa: E402
-import urllib.parse  # noqa: E402
 
 # P4: Rust 키 표에는 `runtime.py` 가 없다. 바꾸는 자리는 여기 한 곳이다.
 del conf_schema.KEY_REGISTRY[RUNTIME_KEY]
@@ -270,7 +273,7 @@ def run_all(work: Path):
         rows.append((name, list(args), result))
 
     def run_only(kind, func, *args):
-        """자료에 적지 않고 돌린다(지나지 않은 줄을 없애려고). 예외도 삼키지 않고 이름만 확인한다."""
+        """자료에 적지 않고 돌린다(지나지 않은 줄을 없애려고). 결과를 적지 않고 예외도 버린다."""
         excluded[kind] += 1
         try:
             func(*args)
@@ -348,7 +351,8 @@ def run_all(work: Path):
         run_only("Python 판과 다른 동작", conf_store.load, home.local_conf)
 
     def init_row(home, target):
-        had_runtime = target.exists() and RUNTIME_KEY in conf_schema.parse(target.read_bytes().decode("utf-8"))
+        # UTF-8 이 아닌 입력도 엔진까지 가서 엔진이 디코드 오류를 내게 한다(판정용 디코드는 바꿔 읽기로 실패하지 않는다).
+        had_runtime = target.exists() and RUNTIME_KEY in conf_schema.parse(target.read_bytes().decode("utf-8", "replace"))
         conf_store._write_init_local_conf(home)
         data = target.read_bytes()
         added = f"{RUNTIME_KEY}={FIXED_RUNTIME}\n".encode("utf-8")
@@ -403,13 +407,23 @@ def run_all(work: Path):
     # 순수 규칙 — 보호 목록·주소·검증 값
     for value in PROTECTED_VALUES:
         case("validate_protected_tokens", areas_rules._validate_protected_tokens, [value])
+    def coordinates_with_origin(url):
+        """`areas_registry.self_repo_coordinates` 를 git 답만 바꿔 부른다: 최상위 = 홈, origin = url, HEAD = main 브랜치."""
+        home = fresh_home()
+        answers = {"rev-parse": str(home.root), "remote": url, "symbolic-ref": SYMREF_MAIN}
+        real_run = areas_registry.git._git_scope_run
+        areas_registry.git._git_scope_run = lambda repo, args: (0, answers[args[0]])
+        try:
+            result = areas_registry.self_repo_coordinates(home)
+        finally:
+            areas_registry.git._git_scope_run = real_run
+        return None if result is None else [masked(value, home) for value in result]
+
     for url in ORIGINS:
         # 예외를 잡지 않는다 — ValueError 꼴이 여기 섞이면 생성기가 멈춘다(그 꼴은 ORIGINS_D15 에 둔다).
-        address = urllib.parse.urlsplit(url)
-        rows.append(("origin_secret", [url], address.scheme in areas_rules._ORIGIN_SCHEMES_WITH_SECRET_USERINFO
-                     and "@" in address.netloc))
+        rows.append(("origin_secret", [url], coordinates_with_origin(url)))
     for url in ORIGINS_D15:
-        run_only("Python 판과 다른 동작", urllib.parse.urlsplit, url)
+        run_only("Python 판과 다른 동작", coordinates_with_origin, url)
 
     def parsed(value):
         return None if value is None else {"method": value.method, "command": value.command}

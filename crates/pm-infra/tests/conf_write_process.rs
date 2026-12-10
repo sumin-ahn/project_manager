@@ -31,8 +31,21 @@ const POLL: Duration = Duration::from_millis(50);
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// 시험 작업 폴더 — 시험이 끝나면(실패로 끝나도) 지운다. 정상 끝에서 지우기 실패는 시험 실패다. 실패로 풀리는 중에는 두 번째
+/// panic 이 프로세스를 멈추므로 지우기 결과를 보지 않는다.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
 /// 보드 폴더가 있는 시험 홈(`<작업>/home`).
-fn work_home(tag: &str) -> (PathBuf, Home) {
+fn work_home(tag: &str) -> (Scratch, Home) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("conf-write-{tag}-{}-{n}", std::process::id()));
     if dir.exists() {
@@ -41,7 +54,7 @@ fn work_home(tag: &str) -> (PathBuf, Home) {
     let root = dir.join("home");
     std::fs::create_dir_all(root.join(".project_manager/board/tickets")).unwrap();
     let home = home_at(&root, None, None).unwrap();
-    (dir, home)
+    (Scratch(dir), home)
 }
 
 fn helper_home() -> Option<Home> {
@@ -170,7 +183,7 @@ fn child_hold_conf_reader() {
 /// 최초 생성도 같은 잠금 안이다).
 #[test]
 fn init_write_waits_for_the_conf_lock() {
-    let (dir, home) = work_home("wait");
+    let (_scratch, home) = work_home("wait");
     let (mut child, mut stdout) = spawn_helper("child_hold_conf_lock", &home, "");
     wait_mark(&mut stdout, HELD_MARK);
     let writer_home = home.clone();
@@ -184,14 +197,13 @@ fn init_write_waits_for_the_conf_lock() {
     assert!(child.wait().unwrap().success());
     let text = std::fs::read_to_string(&home.local_conf).unwrap();
     assert!(text.contains("ctx.compact_at_pct=90\n"), "{text}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 잠금을 쥔 다른 프로세스가 놓기 전에 더한 줄이 기다리던 init 병합 결과에 남는다 — 병합은 잠금 안에서 읽는다
 /// (test_local_conf_writer_serialization 옮김).
 #[test]
 fn init_merge_reads_the_conf_inside_the_lock() {
-    let (dir, home) = work_home("merge");
+    let (_scratch, home) = work_home("merge");
     std::fs::write(&home.local_conf, "session=pm\n").unwrap();
     let (mut child, mut stdout) = spawn_helper("child_hold_conf_lock_then_append", &home, "");
     wait_mark(&mut stdout, HELD_MARK);
@@ -207,13 +219,12 @@ fn init_merge_reads_the_conf_inside_the_lock() {
         std::fs::read_to_string(&home.local_conf).unwrap(),
         format!("session=pm\n{LATE_LINE}ctx.checkpoint_at_pct=70\nctx.precompact_at_pct=80\nctx.compact_at_pct=90\n")
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 다른 프로세스가 보드 잠금을 쥔 동안 칸 고치기는 끝나지 않는다(test_board_per_repo 옮김: 쓰기는 보드 잠금 안이다).
 #[test]
 fn set_cell_waits_for_the_board_lock() {
-    let (dir, home) = work_home("cell");
+    let (_scratch, home) = work_home("cell");
     areas_append(&home, &NewAreaRow { repo: "service-a", prefix: "", git: "", owner: "me", base: "", protected: "", area_owner: "" })
         .unwrap();
     let before = std::fs::read_to_string(areas_file(&home).unwrap()).unwrap();
@@ -228,13 +239,12 @@ fn set_cell_waits_for_the_board_lock() {
     assert!(child.wait().unwrap().success());
     assert!(wait_finished(&writer));
     assert_eq!(writer.join().unwrap().unwrap(), Ok((String::new(), "release".to_string())));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 프로세스 넷이 없는 areas.md 에 동시에 행을 더해도 머리는 한 번, 행은 넷 모두 남는다(test_board_concurrency 옮김).
 #[test]
 fn concurrent_appends_keep_one_header_and_every_row() {
-    let (dir, home) = work_home("append");
+    let (_scratch, home) = work_home("append");
     let mut children: Vec<(Child, BufReader<ChildStdout>)> =
         (0..APPENDERS).map(|n| spawn_helper("child_append_row", &home, &format!("p{n}"))).collect();
     for (_, stdout) in children.iter_mut() {
@@ -252,13 +262,12 @@ fn concurrent_appends_keep_one_header_and_every_row() {
         assert_eq!(text.matches(&format!("| p{n} | p{n} |  |  | w |  |  |  |\n")).count(), 1, "{text}");
     }
     assert_eq!(text.lines().filter(|line| line.starts_with("| p")).count(), APPENDERS);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 다른 프로세스가 읽는 중에 init 쓰기가 원자 교체하면 그 프로세스는 옛 내용을 끝까지 읽는다(잘린 파일이 보이지 않는다).
 #[test]
 fn reader_never_sees_a_truncated_conf() {
-    let (dir, home) = work_home("reader");
+    let (_scratch, home) = work_home("reader");
     let old = "identity.user=a\nproject.name=x\n";
     std::fs::write(&home.local_conf, old).unwrap();
     let (mut child, mut stdout) = spawn_helper("child_hold_conf_reader", &home, "");
@@ -268,5 +277,4 @@ fn reader_never_sees_a_truncated_conf() {
     tell_child(&mut child);
     assert_eq!(wait_mark(&mut stdout, SEEN_MARK), old.replace('\n', "\\n"));
     assert!(child.wait().unwrap().success());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
