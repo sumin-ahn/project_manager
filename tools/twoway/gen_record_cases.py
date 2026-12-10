@@ -384,8 +384,9 @@ with tempfile.TemporaryDirectory(prefix="gen-record-") as temporary:
     lines = [f"{group}\t{dumps(args).encode('utf-8').hex()}\t{dumps(result).encode('utf-8').hex()}"
              for group, args, result in run.rows]
     # 자료에 OS 마다 달라지는 값(이 PC 의 임시 폴더, 인터프리터 경로)이 들어가지 않았는가.
-    leaked = [(group, args) for group, args, result in run.rows
-              if any(marker in dumps([args, result]) for marker in (str(work), temporary, sys.executable, str(arguments.engine)))]
+    # 자료 글은 JSON 이라 표지도 JSON 글 꼴로 찾는다(Windows 경로의 역사선은 JSON 에서 두 번 적힌다).
+    markers = [dumps(marker)[1:-1] for marker in (str(work), temporary, sys.executable, str(arguments.engine))]
+    leaked = [(group, args) for group, args, result in run.rows if any(marker in dumps([args, result]) for marker in markers)]
     if leaked:
         sys.exit(f"자료에 이 PC 의 경로가 들어갔다: {leaked[:3]}")
 empty = [group for group in GROUPS if not any(row[0] == group for row in run.rows)]

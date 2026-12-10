@@ -63,7 +63,7 @@ fn os_local_offset(secs: i64) -> Result<i32, EngineError> {
     if result.is_null() {
         return Err(EngineError::new("OSError", crate::fs::os_error_text(&std::io::Error::last_os_error())));
     }
-    Ok(i32::try_from(tm.tm_gmtoff).expect("현지 오프셋은 하루 안이다"))
+    Ok(i32::try_from(tm.tm_gmtoff).expect("현지 오프셋은 i32 초 안이다(tzfile 오프셋은 32비트이고 glibc 는 TZ 규칙의 시를 24 로 자른다)"))
 }
 
 /// C 런타임 `_localtime64_s(&tm, &t)` 의 현지 벽시계에서 UTC 벽시계를 뺀 초(Python 이 쓰는 같은 함수).
@@ -99,7 +99,7 @@ fn os_local_offset(secs: i64) -> Result<i32, EngineError> {
         + i64::from(tm.hour) * SECONDS_PER_HOUR
         + i64::from(tm.min) * SECONDS_PER_MINUTE
         + i64::from(tm.sec);
-    Ok(i32::try_from(local - secs).expect("현지 오프셋은 하루 안이다"))
+    Ok(i32::try_from(local - secs).expect("현지 오프셋은 i32 초 안이다(C 런타임의 _timezone 과 _dstbias 는 long 이다)"))
 }
 
 /// 1970-01-01 부터의 날 수 → (년, 월, 일). 그레고리력 그대로(Howard Hinnant `civil_from_days`).
@@ -152,15 +152,36 @@ pub fn now_utc(clock: &dyn Clock) -> String {
     iso_seconds(clock.now(), 0)
 }
 
-/// `clock._now_local()` — `datetime.now().astimezone().isoformat(timespec="seconds")`.
+/// `clock._now_local()` — `datetime.now().astimezone().isoformat(timespec="seconds")`. 오프셋의 크기가 하루 이상이면(TZ 규칙의
+/// 시가 24 이상) Python `timezone` 처럼 `ValueError` 로 끝난다.
 pub fn now_local(clock: &dyn Clock) -> Result<String, EngineError> {
     let now = clock.now();
-    Ok(iso_seconds(now, clock.local_offset(now)?))
+    let offset = clock.local_offset(now)?;
+    if i64::from(offset).abs() >= SECONDS_PER_DAY {
+        return Err(EngineError::new(
+            "ValueError",
+            format!(
+                "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not {}.",
+                py_timedelta_repr(offset)
+            ),
+        ));
+    }
+    Ok(iso_seconds(now, offset))
 }
 
-/// `date.today().isoformat()`.
+/// Python `repr(timedelta(seconds=초))` — 날 수와 하루 안 초(0 이상)로 나누고 0 인 칸은 적지 않는다.
+fn py_timedelta_repr(seconds: i32) -> String {
+    let seconds = i64::from(seconds);
+    let (days, rest) = (seconds.div_euclid(SECONDS_PER_DAY), seconds.rem_euclid(SECONDS_PER_DAY));
+    let parts: Vec<String> =
+        [("days", days), ("seconds", rest)].iter().filter(|(_, value)| *value != 0).map(|(name, value)| format!("{name}={value}")).collect();
+    if parts.is_empty() { "datetime.timedelta(0)".to_string() } else { format!("datetime.timedelta({})", parts.join(", ")) }
+}
+
+/// `date.today().isoformat()`. Python `date.today` 는 `timezone` 을 만들지 않으므로 오프셋이 하루 이상이어도 날짜를 낸다.
 pub fn today_local(clock: &dyn Clock) -> Result<String, EngineError> {
-    let mut text = now_local(clock)?;
+    let now = clock.now();
+    let mut text = iso_seconds(now, clock.local_offset(now)?);
     text.truncate(DATE_TEXT_LENGTH);
     Ok(text)
 }
@@ -250,6 +271,28 @@ mod tests {
         assert_eq!((today_local(&behind).unwrap(), utc_date_digits(&behind)), ("2026-06-09".to_string(), "20260610".to_string()));
         let error = now_local(&FailingClock).unwrap_err();
         assert_eq!(error.kind, "OSError");
+        // 하루 경계의 오프셋. 기대 글은 두 OS 의 Python 3.12 `datetime.fromtimestamp(1781000000).astimezone()` 과
+        // `date.fromtimestamp(1781000000)` 실측이다(TZ=XXX-23:59:59, XXX+23:59:59, XXX-24, XXX+24, XXX-24:30, XXX+24:00:01).
+        let within = [(86_399, "2026-06-10T10:13:19+23:59:59"), (-86_399, "2026-06-08T10:13:21-23:59:59")];
+        for (offset, text) in within {
+            let clock = FixedClock { at: at(1_781_000_000), offset };
+            assert_eq!(now_local(&clock).unwrap(), text);
+            assert_eq!(today_local(&clock).unwrap(), &text[..DATE_TEXT_LENGTH]);
+        }
+        let beyond = [
+            (86_400, "datetime.timedelta(days=1)", "2026-06-10"),
+            (-86_400, "datetime.timedelta(days=-1)", "2026-06-08"),
+            (88_200, "datetime.timedelta(days=1, seconds=1800)", "2026-06-10"),
+            (-86_401, "datetime.timedelta(days=-2, seconds=86399)", "2026-06-08"),
+        ];
+        for (offset, delta, date) in beyond {
+            let clock = FixedClock { at: at(1_781_000_000), offset };
+            let error = now_local(&clock).unwrap_err();
+            assert_eq!((error.kind, error.detail), ("ValueError".to_string(), format!(
+                "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not {delta}."
+            )));
+            assert_eq!(today_local(&clock).unwrap(), date);
+        }
         assert_eq!(today_local(&FailingClock).unwrap_err().kind, "OSError");
     }
 

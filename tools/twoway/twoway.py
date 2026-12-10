@@ -834,6 +834,8 @@ CLOCK_CASE = "시계"
 NON_COMMAND_CASES.add(CLOCK_CASE)
 # 두 OS 에서 Python 과 같음을 잰 TZ 값(None 은 TZ 없음, 곧 시스템 시간대).
 CLOCK_TZ_VALUES = (None, "UTC", "Asia/Seoul", "America/New_York", "EST5EDT", "XXX-5:30:15", "XXX+5:30:15")
+# 오프셋이 하루 경계 양쪽인 TZ 값(하루 이상이면 두 판 모두 현지 시각에서 ValueError 오류 줄을 찍는다).
+CLOCK_TZ_VALUES += ("XXX-23:59:59", "XXX+23:59:59", "XXX-24", "XXX+24", "XXX-24:30", "XXX+24:00:01")
 # 2026년 일광 절약 경계(UTC 초): 미국 3월·11월, 유럽 3월·10월.
 CLOCK_DST_BOUNDARIES = (1772953200, 1793512800, 1774746000, 1792890000)
 CLOCK_BOUNDARY_STEPS = (-3600, -1, 0, 1, 3600)

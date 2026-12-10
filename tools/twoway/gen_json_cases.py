@@ -4,7 +4,8 @@
 기본 출력은 `crates/pm-pycompat/tests/fixtures/json_dump_cases.txt` 다.
 
 한 줄은 `묶음 이름<TAB>입력 JSON 글 hex<TAB>들여쓰기 2 결과 hex<TAB>한 줄 결과 hex` 다. 묶음은 값 종류, 글 escape, 겹침, 키 순서와
-같은 키, 실수 표기(고정 씨앗의 무작위 실수와 17자리 반올림 경계 300개), 큰 정수다. Rust 판만 읽지 못하는 입력(겹침 깊이 129,
+같은 키, 실수 표기(고정 씨앗의 무작위 실수, 17자리 반올림 경계 300개, 2^-1074 부터 2^1023 까지 2의 거듭제곱과 그 양옆 실수), 큰
+정수다. Rust 판만 읽지 못하는 입력(겹침 깊이 129,
 짝 없는 대리 코드, 공통 규칙)은 파이썬으로 돌리되 자료에 적지 않고 "다른 동작으로 뺀 입력 N" 을 찍는다. 자료에 0건인 묶음이
 있으면 실패로 끝난다. 자료에는 OS 마다 달라지는 값이 들어가지 않는다(입력은 이 파일의 글과 고정 씨앗뿐이다).
 """
@@ -102,13 +103,26 @@ def rounding_ties(rng: random.Random) -> list[str]:
     return [text for value in found for text in (repr(value), str(decimal.Decimal(value)))]
 
 
+def powers_of_two() -> list[str]:
+    """2^-1074 부터 2^1023 까지 거듭제곱마다 `[바로 아래 실수, 2^e, 바로 위 실수]` 배열 글 하나.
+
+    2의 거듭제곱은 아래쪽 반올림 간격이 위쪽의 절반이라 가장 짧은 표기의 마지막 자리 고르기가 어긋나기 쉽다(예: 2^-24).
+    """
+    texts = []
+    for exponent in range(-1074, 1024):
+        bits = struct.unpack("<Q", struct.pack("<d", 2.0**exponent))[0]
+        neighbours = [struct.unpack("<d", struct.pack("<Q", bits + step))[0] for step in (-1, 0, 1)]
+        texts.append("[" + ", ".join(repr(value) for value in neighbours if value != 0.0) + "]")
+    return texts
+
+
 def cases() -> tuple[list[tuple[str, str]], int]:
     rng = random.Random(RANDOM_STATE)
     rows = [("kinds", text) for text in KINDS]
     rows += [("strings", text) for text in STRINGS]
     rows += [("nesting", text) for text in NESTING]
     rows += [("keys", text) for text in KEYS]
-    rows += [("floats", text) for text in FLOAT_SPELLINGS + random_floats(rng) + rounding_ties(rng)]
+    rows += [("floats", text) for text in FLOAT_SPELLINGS + random_floats(rng) + rounding_ties(rng) + powers_of_two()]
     rows += [("integers", text) for text in INTEGERS]
     divergent = len(NESTING_DIVERGENT) + len(STRINGS_DIVERGENT)
     for text in NESTING_DIVERGENT + STRINGS_DIVERGENT:

@@ -60,7 +60,8 @@ fn local_offset_follows_child_tz() {
     for (tz, expected) in cases {
         assert_eq!(child_local_time(Some(tz)), expected, "TZ={tz}");
     }
-    // TZ 가 없으면 시스템 시간대다(값은 PC 마다 다르니 꼴만 본다).
+    // TZ 가 없으면 시스템 시간대다(값은 PC 마다 다르니 날짜만 본다). tzdata 오프셋 -12:00 ~ +14:00 에서 대조 순간의 현지 날짜는
+    // 2026-06-08(-10:14 보다 서쪽) ~ 2026-06-10(+13:47 보다 동쪽)이다.
     let system = child_local_time(None);
-    assert!(system.starts_with("2026-06-09T") || system.starts_with("2026-06-10T"), "{system}");
+    assert!(["2026-06-08T", "2026-06-09T", "2026-06-10T"].iter().any(|date| system.starts_with(date)), "{system}");
 }
