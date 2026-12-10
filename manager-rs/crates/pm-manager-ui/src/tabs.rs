@@ -1,7 +1,8 @@
 //! 탭 틀 (`Tabs.tsx`) — 가운데 칸 탭 넷(현황·설정·구성·갱신)과 탭 단추.
 //! Radix Tabs 대신 직접 만든 단추다. 역할·`aria-selected`·`data-state` 와 누름(왼쪽 단추 mousedown)은 Radix 와 같고
 //! 화살표 키 이동은 없다. 탭 내용은 고른 프로젝트마다 새로 만드는 부품(`ProjectPanel`) 안에 있고, 설정 탭 어댑터 절이 받아 온 판정
-//! (설정 탭 배너·행 표시와 갱신 탭 한 줄이 함께 보는 값)도 그 부품이 든다.
+//! (설정 탭 배너·행 표시와 갱신 탭 한 줄이 함께 보는 값)도 그 부품이 든다. `start_asking`(갓 적용한 프로젝트)이 참이 되면
+//! 설정 탭을 고르고 설정 탭을 질문형으로 연다.
 
 use crate::config_tab::ConfigTab;
 use crate::run::{ProjectRun, ProjectRunProvider};
@@ -42,8 +43,14 @@ pub(crate) fn TabTrigger(active: bool, label: String, testid: Option<String>, on
 pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>, run: Option<ProjectRun>,
                 settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
                 latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>,
-                on_open_update: EventHandler<()>) -> Element {
+                on_open_update: EventHandler<()>, start_asking: bool) -> Element {
     let mut tab = use_signal(|| STATUS_TAB);
+    // 새 프로젝트를 적용하면 그 프로젝트의 설정 탭이 열린다(처음 그릴 때와 거짓에서 참이 될 때. 참에서 거짓이 되면 탭은 그대로다).
+    use_effect(use_reactive!(|start_asking| {
+        if start_asking {
+            tab.set(SETTINGS_TAB);
+        }
+    }));
     let current = tab();
     // 탭 내용은 고른 프로젝트마다 새로 만든다 — 프로젝트를 바꾸면 앞 프로젝트의 입력 값·산출 칸·열린 확인 대화·고른 task 탭·어댑터
     // 판정이 남지 않고, 도는 호출의 답도 새 화면에 들어가지 않는다(쓰는 호출이 성공하면 호출한 프로젝트를 다시 읽는 일만 남는다).
@@ -76,7 +83,7 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
                         // 0.7.10 `diff/node.rs`) 묶음 부품을 식 자리에 둔다.
                         {rsx! {
                             ProjectPanel { key: "{project}", current, light, heavy, remote, settings, settings_bridge,
-                                           on_reload_settings, latest, update_bridge, on_applied }
+                                           on_reload_settings, latest, update_bridge, on_applied, start_asking }
                         }}
                     }
                 }
@@ -89,14 +96,16 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
 #[component]
 fn ProjectPanel(current: &'static str, light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>,
                 settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
-                latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>) -> Element {
+                latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>,
+                start_asking: bool) -> Element {
     let mut adapter_conf = use_signal(|| None::<ConfSection>);
     rsx! {
         if current == STATUS_TAB {
             StatusTab { light, heavy, remote }
         } else if current == SETTINGS_TAB {
             SettingsTab { light, settings, bridge: settings_bridge, on_reload: on_reload_settings, update_bridge,
-                          adapter_conf: adapter_conf(), on_adapter_conf: move |conf: ConfSection| adapter_conf.set(Some(conf)) }
+                          adapter_conf: adapter_conf(), on_adapter_conf: move |conf: ConfSection| adapter_conf.set(Some(conf)),
+                          start_asking }
         } else if current == CONFIG_TAB {
             ConfigTab { remote }
         } else {

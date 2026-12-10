@@ -1,4 +1,4 @@
-"""관리자 Python 뒤쪽을 창 없이 띄우는 시험용 진입 (전환 기간 전용).
+"""관리자 Python 뒤쪽을 창 없이 띄워 Rust 화면을 붙이는 시험용 진입 (뒤쪽을 Rust 로 옮기는 티켓 BE-1 전까지).
 
 사용 (저장소 뿌리에서):
     python3 tools/uidev/serve.py --dist <화면 산출물 폴더> --registry <등록부 파일> [--port <번호>]

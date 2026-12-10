@@ -9,7 +9,7 @@ use pm_manager_model::{
 use serde_json::{json, Value};
 
 fn fixture() -> StatusDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료")
+    serde_json::from_str(include_str!("fixtures/status.sample.json")).expect("시험 자료")
 }
 
 fn conf() -> Value {

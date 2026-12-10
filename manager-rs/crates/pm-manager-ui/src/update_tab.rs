@@ -65,7 +65,9 @@ fn UpdateTabBody(path: String, light: Option<Entry>, latest: Option<String>, ada
         // 적용은 쓰는 호출이라 몸체보다 오래 사는 작업이 끝까지 부르고, 뒤쪽 오류가 아니면(rc 무관) 그 프로젝트를 다시
         // 읽게 한다. 미리 보기는 읽기만 하므로 몸체가 내려가면 답을 버린다.
         let reply: LocalBoxFuture<'static, Reply<CommandResult>> = if apply {
-            let delivered = call_and_reread((bridge.0.update_apply)(path.clone()), path.clone(), on_applied, Result::is_ok);
+            let reread = path.clone();
+            let delivered = call_and_reread((bridge.0.update_apply)(path.clone()), on_applied,
+                                            move |reply| reply.is_ok().then_some(reread));
             Box::pin(async move { delivered.await.expect("적용 작업은 답을 보낸다") })
         } else {
             (bridge.0.update_preview)(path.clone())

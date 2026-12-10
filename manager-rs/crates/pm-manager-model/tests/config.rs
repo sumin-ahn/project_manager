@@ -4,7 +4,7 @@
 use pm_manager_model::*;
 
 fn fixture() -> StatusDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json"))
+    serde_json::from_str(include_str!("fixtures/status.sample.json"))
         .expect("시험 자료 status.sample.json")
 }
 
@@ -58,7 +58,7 @@ fn status_document_reads_config_fields_and_rejects_unknown_source() {
                (Some("/projects/remote/app.git"), Some("master"), None, None));
     assert_eq!(document.slots[0].verify_effective, effective(None, None));
     let mut value: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+        serde_json::from_str(include_str!("fixtures/status.sample.json")).expect("시험 자료");
     value["slots"][0]["verify_effective"] = serde_json::json!({"value": "none", "source": "area"});
     let error = serde_json::from_value::<StatusDocument>(value).expect_err("표에 없는 출처");
     assert!(error.to_string().contains("unknown variant `area`"), "{error}");
@@ -72,7 +72,7 @@ fn status_document_fails_when_a_config_key_is_missing() {
                 ("/preserved_branches/0", "parent"), ("/preserved_branches/0", "unmerged")];
     for (pointer, key) in keys {
         let mut value: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+            serde_json::from_str(include_str!("fixtures/status.sample.json")).expect("시험 자료");
         value.pointer_mut(pointer).and_then(|row| row.as_object_mut()).expect(pointer).remove(key)
             .unwrap_or_else(|| panic!("시험 자료에 {pointer}/{key} 키가 있다"));
         let error = serde_json::from_value::<StatusDocument>(value).expect_err(key);

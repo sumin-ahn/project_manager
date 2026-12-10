@@ -1,6 +1,6 @@
 """아이들 규칙 — 어느 행에서 변경 동작이 열리나 (T-0913 AT-003).
 
-판정표는 화면과 이 테스트가 **같은 파일**(`manager/ui/src/lib/status-dots.json`)을 읽는다. 점과
+판정표는 화면과 이 테스트가 **같은 파일**(`manager-rs/crates/pm-manager-model/src/status-dots.json`)을 읽는다. 점과
 변경 동작 가부가 같은 한 줄에서 나오고, 위에서부터 첫 일치가 이긴다.
 
 행은 실 명령이 만든 것을 실 `status --json` 으로 읽는다: 아이들 work 슬롯 · 대여된 채 pid 가
@@ -26,11 +26,13 @@ from pm_engine.infra import pm_paths
 from pm_engine.app import worktree_pool
 
 REPO = Path(__file__).resolve().parents[1]
-RULES_FILE = REPO / "manager" / "ui" / "src" / "lib" / "status-dots.json"
-# 동작 가부를 스스로 계산하면 안 되는 자리 — 판정 네 필드를 직접 읽지 않는다.
+RULES_FILE = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "status-dots.json"
+# 판정표를 읽는 화면 자리 — 모델 crate 의 상태 점 판정(`include_str!`).
+RULE_READER = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "status.rs"
+# 동작 가부를 스스로 계산하면 안 되는 자리(현황 탭 행 동작·구성 탭) — 판정 네 필드를 직접 읽지 않는다.
 ACTION_SOURCES = (
-    REPO / "manager" / "ui" / "src" / "components" / "StatusRowActions.tsx",
-    REPO / "manager" / "ui" / "src" / "tabs" / "ConfigTab.tsx",
+    REPO / "manager-rs" / "crates" / "pm-manager-ui" / "src" / "row_actions.rs",
+    REPO / "manager-rs" / "crates" / "pm-manager-ui" / "src" / "config_tab.rs",
 )
 JUDGEMENT_FIELDS = (".alive", ".pid", ".state", ".role")
 REPO_NAME = "app"
@@ -170,16 +172,17 @@ def test_the_manager_never_looks_up_pid_liveness_itself():
 
 
 def test_the_action_components_do_not_read_the_judgement_fields():
-    """가부는 `rowDot` 한 줄에서 온다 — 행 컴포넌트가 네 필드를 직접 보면 판정이 두 벌이 된다."""
+    """가부는 `row_dot` 한 줄에서 온다 — 행 컴포넌트가 네 필드를 직접 보면 판정이 두 벌이 된다."""
     for source in ACTION_SOURCES:
         text = source.read_text(encoding="utf-8")
-        assert "rowDot" in text
+        assert "row_dot(" in text
         for field in JUDGEMENT_FIELDS:
             assert field not in text, f"{source.name} 이 판정 필드를 직접 읽는다: {field}"
 
 
 def test_the_screen_reads_the_same_rule_file():
-    source = (REPO / "manager" / "ui" / "src" / "lib" / "status.ts").read_text(encoding="utf-8")
+    source = RULE_READER.read_text(encoding="utf-8")
 
-    assert 'from "./status-dots.json"' in source
-    assert "rule.actions as RowActionMode" in source
+    assert 'include_str!("status-dots.json")' in source
+    assert RULE_READER.parent == RULES_FILE.parent
+    assert "rule_action(&rule.actions)" in source

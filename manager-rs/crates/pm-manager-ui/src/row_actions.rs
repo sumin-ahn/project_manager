@@ -7,8 +7,8 @@ use crate::command_output::CommandOutput;
 use crate::confirm_dialog::ConfirmDialog;
 use crate::run::{use_command, use_project_run};
 use dioxus::prelude::*;
-use pm_manager_model::{force_close_note, row_dot, slot_disabled_reason, task_disabled_reason, todo_line, RowAction,
-                       SlotRow, TaskRow};
+use pm_manager_model::{force_close_note, row_dot, slot_disabled_reason, task_disabled_reason, todo_line, trim_input,
+                       RowAction, SlotRow, TaskRow};
 
 const BUTTON: &str = "rounded border border-slate-200 px-2 py-0.5 disabled:opacity-40";
 const FIELD: &str = "w-24 rounded border border-slate-200 px-1 font-mono text-[11px]";
@@ -134,7 +134,8 @@ fn SlotActions(row: SlotRow) -> Element {
                 ConfirmDialog {
                     title: "{row.slot} 의 열린 기록을 닫는다 — 계속?",
                     note: force_close_note(&row),
-                    value: row.slot.clone(),
+                    // 강제 닫기 명령에는 승인 값이 붙지 않는다 — 값 줄을 보이지 않는다.
+                    value: None,
                     on_confirm: move |_| {
                         closing.set(false);
                         command.call(force.clone());
@@ -155,7 +156,7 @@ fn TaskActions(row: TaskRow) -> Element {
     let mut asking = use_signal(|| false);
     let reason = task_disabled_reason(&row, &verdict);
     let frozen = verdict.actions != RowAction::Change;
-    let value = prefix().trim().to_string();
+    let value = trim_input(&prefix()).to_string();
     let busy = (command.busy)();
     let name = row.name.clone();
     let end = argv(&["task", "end", &row.name]);
@@ -176,9 +177,10 @@ fn TaskActions(row: TaskRow) -> Element {
                 ConfirmDialog {
                     title: "task {row.name} 의 prefix 를 {value} 로 —  승인?",
                     note: "엔진은 새 prefix 신설에 사용자 승인을 요구한다. 승인은 이 값에만 연결된다.",
-                    value: value.clone(),
-                    on_confirm: move |ack: String| {
+                    value: Some(value.clone()),
+                    on_confirm: move |ack: Option<String>| {
                         asking.set(false);
+                        let ack = ack.expect("prefix 확인 대화는 승인 값을 돌려준다");
                         // `ack` 는 대화가 돌려준 값이다 — 이 자리에서 만들어 붙이는 글이 아니다.
                         command.call(vec!["task".to_string(), "prefix".to_string(), name.clone(), confirmed.clone(),
                                           "--user-ack".to_string(), ack]);
@@ -198,7 +200,7 @@ pub fn TaskTodoList(row: TaskRow) -> Element {
     let run = use_project_run();
     let command = use_command();
     let mut draft = use_signal(String::new);
-    let value = draft().trim().to_string();
+    let value = trim_input(&draft()).to_string();
     let busy = (command.busy)();
     let name = row.name.clone();
     let mut add = {

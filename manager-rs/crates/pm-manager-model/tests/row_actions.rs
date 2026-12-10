@@ -4,7 +4,7 @@ use pm_manager_model::{force_close_note, todo_line, BridgeError, Call, CommandRe
                        TaskTodo};
 
 fn fixture() -> StatusDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json"))
+    serde_json::from_str(include_str!("fixtures/status.sample.json"))
         .expect("시험 자료 status.sample.json")
 }
 

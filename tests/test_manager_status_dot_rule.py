@@ -1,6 +1,6 @@
 """상태 점 판정 순서 — 실 슬롯이 만든 JSON 으로 잰다 (T-0910 AT-006).
 
-판정표는 화면과 이 테스트가 **같은 파일**(`manager/ui/src/lib/status-dots.json`)을 읽는다 —
+판정표는 화면과 이 테스트가 **같은 파일**(`manager-rs/crates/pm-manager-model/src/status-dots.json`)을 읽는다 —
 위에서부터 첫 일치가 이긴다. 실 `worktree add --readonly` 슬롯은 `leased`+세션 없음이라
 `alive false`(닫힘)로 읽히는데, readonly 가 맨 앞이 아니면 공유 슬롯이 그냥 닫힘으로 뭉뚱그려진다.
 """
@@ -23,7 +23,9 @@ from pm_engine.app import task_lifecycle
 from pm_engine.app import worktree_pool
 
 REPO = Path(__file__).resolve().parents[1]
-RULES_FILE = REPO / "manager" / "ui" / "src" / "lib" / "status-dots.json"
+RULES_FILE = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "status-dots.json"
+# 판정표를 읽는 화면 자리 — 모델 crate 의 상태 점 판정(`include_str!`).
+RULE_READER = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "status.rs"
 
 pytestmark = git_required
 
@@ -127,7 +129,8 @@ def test_a_row_without_a_matching_rule_stops_instead_of_defaulting(slots):
 
 def test_the_screen_reads_the_same_rule_file():
     """규칙표가 두 벌이 되면 화면과 이 테스트가 갈린다."""
-    source = (REPO / "manager" / "ui" / "src" / "lib" / "status.ts").read_text(encoding="utf-8")
+    source = RULE_READER.read_text(encoding="utf-8")
 
-    assert 'from "./status-dots.json"' in source
+    assert 'include_str!("status-dots.json")' in source
+    assert RULE_READER.parent == RULES_FILE.parent
     assert [rule["dot"] for rule in _rules()] == ["blue", "gray", "orange", "gray"]

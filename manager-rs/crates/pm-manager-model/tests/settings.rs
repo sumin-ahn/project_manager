@@ -6,7 +6,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 fn keys() -> ConfKeysDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/conf-keys.sample.json"))
+    serde_json::from_str(include_str!("fixtures/conf-keys.sample.json"))
         .expect("시험 자료 conf-keys.sample.json")
 }
 
@@ -146,6 +146,15 @@ fn off_reason_reads_switch_value_or_its_default() {
     assert_eq!(off_reason(None, "", None), None);
 }
 
+/// 스위치 값의 앞뒤 공백도 JS `trim` 과 같은 글자 집합으로 뺀다 — U+FEFF 만 있는 값은 빈 값(기본값)으로 읽는다.
+#[test]
+fn off_reason_trims_the_javascript_set() {
+    let delegate = row("delegate.timeout").governed_by.expect("위임 사용 스위치");
+    assert_eq!(off_reason(Some(&delegate), "\u{feff}TRUE\u{3000}", Some("false")), None);
+    assert_eq!(off_reason(Some(&delegate), "\u{feff}", Some("true")), None);
+    assert_eq!(off_reason(Some(&delegate), "\u{85}true", Some("true")), Some(delegate.reason.clone()));
+}
+
 /// "직접 정함" 끄기는 파일에 있던 줄만 지움으로 두고, 켜기는 파일에 없고 기본값이 있는 키만 그 값을 넣는다. 다시 넣은 키는
 /// 끝으로 간다(JS 객체에서 지운 뒤 넣은 키와 같다).
 #[test]
@@ -256,12 +265,16 @@ fn mismatch_text_joins_paths_and_marks_missing_or_text_values() {
                "model_auto_compact_token_limit 설정 파일 값 \"535800\" · 이 머신 값 535800 · [한도 다시 읽고 적용]으로 이 머신 값에 맞춥니다");
 }
 
+/// 압축 한도 블록의 하네스는 키에서 읽는다(화면에 이름 목록이 없다). 블록이 서는지는 판정의 `ctx_budget` 과 설치된 하네스가
+/// 정한다(설정 탭 시험).
 #[test]
-fn budget_block_stands_only_on_three_window_keys() {
+fn budget_block_reads_the_harness_from_the_window_key() {
     assert_eq!(budget_harness("harness.claude.ctx_window_tokens"), Some("claude"));
     assert_eq!(budget_harness("harness.opencode.ctx_window_tokens"), Some("opencode"));
-    assert_eq!(budget_harness("harness.other.ctx_window_tokens"), None);
+    assert_eq!(budget_harness("harness.other.ctx_window_tokens"), Some("other"));
     assert_eq!(budget_harness("harness.claude.wall_timeout"), None);
+    assert_eq!(budget_harness("harness..ctx_window_tokens"), None);
+    assert_eq!(budget_harness("harness.a.b.ctx_window_tokens"), None);
 }
 
 // ── 새 키 ──
@@ -273,6 +286,14 @@ fn new_platform_key_trims_and_refuses_empty_or_separator() {
     assert_eq!(new_platform_key("   "), None);
     assert_eq!(new_platform_key("a=b"), None);
     assert_eq!(new_platform_key("win dows").as_deref(), Some("test.win dows.cmd"));
+}
+
+/// 사람이 친 이름의 앞뒤 공백은 JS `trim` 과 같은 글자 집합으로 뺀다 — U+FEFF 는 빠지고 U+0085 는 이름에 남는다.
+#[test]
+fn new_platform_key_trims_the_javascript_set() {
+    assert_eq!(new_platform_key("\u{feff}windows\u{3000}").as_deref(), Some("test.windows.cmd"));
+    assert_eq!(new_platform_key("\u{feff} \u{feff}"), None);
+    assert_eq!(new_platform_key("\u{85}win").as_deref(), Some("test.\u{85}win.cmd"));
 }
 
 // ── 질문형 ──
@@ -345,15 +366,48 @@ fn failure(message: &str) -> BridgeError {
 /// 두 조회가 성공하면 그 값, 실패한 쪽은 마지막 값을 두고 오류를 붙인다(키 레지스트리 오류가 먼저). 받아 둔 모델 목록은 남는다.
 #[test]
 fn merged_settings_keep_last_values_and_attach_the_error() {
-    let fresh = merged_settings(None, Ok(keys()), Ok(ConfValuesDocument { values: values(&[("a", "1")]) }));
+    let fresh = merged_settings(None, Ok(keys()), Ok(ConfValuesDocument { values: values(&[("a", "1")]) }), true);
     assert_eq!((fresh.values.clone(), fresh.error.clone()), (Some(values(&[("a", "1")])), None));
     let mut last = fresh.clone();
     last.models.insert("claude".to_string(), DelegateModelsDocument { models: vec!["opus".to_string()], variants: None });
-    let failed = merged_settings(Some(&last), Err(failure("키")), Err(failure("값")));
+    let failed = merged_settings(Some(&last), Err(failure("키")), Err(failure("값")), true);
     assert_eq!((failed.keys.is_some(), failed.values.clone(), failed.error.map(|error| error.message), failed.models.len()),
                (true, Some(values(&[("a", "1")])), Some("키".to_string()), 1));
-    let none = merged_settings(None, Ok(keys()), Err(failure("값")));
+    let none = merged_settings(None, Ok(keys()), Err(failure("값")), true);
     assert_eq!((none.keys.is_some(), none.values, none.error.map(|error| error.message)), (true, None, Some("값".to_string())));
+}
+
+/// 배경 조회(서버 알림)의 실패는 말하지 않는다 — 두 조회가 모두 실패해도 마지막 값(오류·모델 목록 포함)이 그대로다.
+#[test]
+fn merged_settings_background_failure_keeps_the_last_entry() {
+    let mut last = merged_settings(None, Ok(keys()), Ok(ConfValuesDocument { values: values(&[("a", "1")]) }), true);
+    last.models.insert("claude".to_string(), DelegateModelsDocument { models: vec!["opus".to_string()], variants: None });
+    assert_eq!(merged_settings(Some(&last), Err(failure("키")), Err(failure("값")), false), last);
+}
+
+/// 한쪽만 실패한 배경 조회도 성공한 쪽을 넣지 않는다 — 판정이 어긋난 두 조회를 섞지 않는다(React 의 `return previous`).
+#[test]
+fn merged_settings_background_failure_of_one_side_keeps_both() {
+    let last = merged_settings(None, Ok(keys()), Ok(ConfValuesDocument { values: values(&[("a", "1")]) }), true);
+    let mut newer = keys();
+    newer.keys.truncate(1);
+    let next = merged_settings(Some(&last), Ok(newer), Err(failure("값")), false);
+    assert_eq!(next, last);
+}
+
+/// 마지막 값이 없을 때 배경 조회가 실패하면 빈 값이다(오류를 붙이지 않는다).
+#[test]
+fn merged_settings_background_failure_without_previous_is_empty() {
+    assert_eq!(merged_settings(None, Err(failure("키")), Ok(ConfValuesDocument { values: values(&[]) }), false),
+               SettingsEntry::default());
+}
+
+/// 배경 조회도 성공하면 새 값으로 바꾸고 앞 오류를 지운다.
+#[test]
+fn merged_settings_background_success_replaces_the_values() {
+    let failed = merged_settings(None, Ok(keys()), Err(failure("값")), true);
+    let next = merged_settings(Some(&failed), Ok(keys()), Ok(ConfValuesDocument { values: values(&[("a", "2")]) }), false);
+    assert_eq!((next.values, next.error), (Some(values(&[("a", "2")])), None));
 }
 
 /// 배경으로 받아 둘 모델 목록 — 조회가 있고 종속 키가 있는 행의 종속 키 값(빈 값은 뺌·처음 나온 순서·중복 없음).
@@ -419,7 +473,7 @@ fn settings_documents_read_measured_shapes() {
 #[test]
 fn settings_documents_fail_when_an_always_sent_key_is_missing() {
     let base_keys: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/conf-keys.sample.json")).expect("시험 자료");
+        serde_json::from_str(include_str!("fixtures/conf-keys.sample.json")).expect("시험 자료");
     let reasoning = base_keys["keys"].as_array().expect("행").iter()
         .position(|entry| entry["key"] == "additional_reviewer.reasoning").expect("교차 검토 생각 깊이");
     let rounds = base_keys["keys"].as_array().expect("행").iter()

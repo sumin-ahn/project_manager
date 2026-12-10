@@ -83,7 +83,7 @@ pub fn slot_disabled_reason(row: &SlotRow, verdict: &DotVerdict) -> Option<Strin
     Some(format!("{} 사용 중", holder_label(row).unwrap_or_else(|| row.slot.clone())))
 }
 
-/// 비활성 사유 한 줄 — 판정표가 `disabled` 인 task 행에만 "task <이름> 사용 중".
+/// 비활성 사유 한 줄 — 판정표가 `disabled` 인 task 행에만 "task <task> 사용 중".
 pub fn task_disabled_reason(row: &TaskRow, verdict: &DotVerdict) -> Option<String> {
     if verdict.actions != RowAction::Disabled {
         return None;
