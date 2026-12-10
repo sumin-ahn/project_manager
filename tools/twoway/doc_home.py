@@ -254,7 +254,6 @@ def make_upstream(work: Path, environment: dict) -> dict:
 
 
 PAGE_HEADER = "---\n{fields}---\n"
-PAGE_TITLE = "D 페이지 {name}"
 
 
 def page(fields: dict, body: str) -> str:

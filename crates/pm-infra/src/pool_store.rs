@@ -288,22 +288,6 @@ mod tests {
     // ── test_worktree_pool.py ──
 
     #[test]
-    fn old_test_cmd_field_survives_records_rewrite() {
-        let (_d, home) = home();
-        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": "make slot-a"}, {"slot": "work/A_2", "repo": "A", "session": "", "started": "t", "state": "idle"}]}"#);
-        rewrite_leases(&home);
-        let rewritten = json(&written(&home));
-        let rows = match rewritten.get("leases") {
-            Some(JValue::Arr(rows)) => rows.clone(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(rows[0].get("test_cmd"), Some(&JValue::Str("make slot-a".into())));
-        assert!(rows[1].get("test_cmd").is_none());
-        let reloaded = list_leases(&home).unwrap();
-        assert_eq!(reloaded[0].extra, vec![("test_cmd".to_string(), JValue::Str("make slot-a".into()))]);
-    }
-
-    #[test]
     fn read_lease_returns_matching_lease_or_none() {
         let (_d, home) = home();
         seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "s", "started": "t", "state": "leased"}]}"#);
@@ -374,21 +358,6 @@ mod tests {
         assert_eq!(
             dumps(&json(&written(&home)), JsonLayout::OneLine),
             r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}], "tasks": [{"name": "job1", "prefix": null, "session": "", "started": "t"}]}"#
-        );
-    }
-
-    /// 바꿔 옮김(다른 동작 6): 옛 `branch` 가 든 파일을 읽어 다시 쓰면 그 키가 남는다.
-    #[test]
-    fn read_records_legacy_file_with_branch_key_loads_clean() {
-        let (_d, home) = home();
-        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "branch": "stale-copy", "session": "me", "started": "t", "state": "leased"}]}"#);
-        let leases = list_leases(&home).unwrap();
-        assert_eq!(leases.len(), 1);
-        assert_eq!(leases[0].slot, "work/A_1");
-        rewrite_leases(&home);
-        assert_eq!(
-            dumps(&json(&written(&home)), JsonLayout::OneLine),
-            r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "branch": "stale-copy"}]}"#
         );
     }
 

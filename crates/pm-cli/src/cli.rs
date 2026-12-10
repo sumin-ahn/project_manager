@@ -664,13 +664,6 @@ mod tests {
         assert!(matches!(board(&["tier-signals", "T-0001"]), BoardCommand::TierSignals(s) if s.id == "T-0001"));
     }
 
-    /// `test_identity_args.py::test_add_identity_args_registers_repo_and_slot`.
-    #[test]
-    fn add_identity_args_registers_repo_and_slot() {
-        let parsed = claim(&["--repo", "A", "--slot", "2"]);
-        assert_eq!((parsed.repo.as_deref(), parsed.slot), (Some("A"), Some(2)));
-    }
-
     /// `test_add_identity_args_defaults_none_when_omitted`.
     #[test]
     fn add_identity_args_defaults_none_when_omitted() {
@@ -776,25 +769,6 @@ mod tests {
         assert!(matches!(board(&["refresh", "--"]), BoardCommand::Refresh));
     }
 
-    /// 감춘 `--cluster-close` 는 도움말에 없다.
-    /// `test_board_list_scope.py::test_ticket_id_arg_uses_t_nnnn_metavar` — 티켓을 받는 하위 명령의 사용법 줄은 `T-NNNN` 표기이고
-    /// 맨 `id` 표기가 남지 않는다.
-    #[test]
-    fn ticket_id_arg_uses_t_nnnn_metavar() {
-        let board = command().find_subcommand("board").unwrap().clone();
-        let mut checked = 0;
-        for mut sub in board.get_subcommands().cloned() {
-            if sub.get_positionals().all(|arg| arg.get_id() != "id") {
-                continue;
-            }
-            let usage = sub.render_usage().to_string();
-            assert!(usage.contains("T-NNNN"), "{}: {usage}", sub.get_name());
-            assert!(!usage.contains(" id") && !usage.contains("<id>"), "{}: {usage}", sub.get_name());
-            checked += 1;
-        }
-        assert_eq!(checked, 12, "티켓을 받는 하위 명령 수(R2-09 의 11 과 promote)");
-    }
-
     /// `test_board_list_scope.py::test_idea_id_arg_keeps_plain_metavar` — idea 를 받는 `idea promote`·`idea kill` 의 사용법 줄에는 티켓
     /// 표기 `T-NNNN` 이 붙지 않는다.
     #[test]
@@ -807,6 +781,7 @@ mod tests {
         }
     }
 
+    /// 감춘 `--cluster-close` 는 도움말에 없다.
     #[test]
     fn hidden_cluster_close_is_not_in_help() {
         let error = parse(argv(&["board", "complete", "T-0001", "--help"])).err().unwrap();

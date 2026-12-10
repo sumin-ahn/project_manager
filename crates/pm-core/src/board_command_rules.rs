@@ -2,7 +2,7 @@
 
 pub const MUTATION_SUBCOMMANDS: &[&str] = &[
     "new", "promote", "claim", "complete", "discard", "reopen", "block", "unclaim", "unblock", "section-add", "tier",
-    "design", "init", "migrate-identity", "promote-scope", "reid", "refresh", "verified-at-repin", "idea new",
+    "design", "init", "promote-scope", "reid", "refresh", "verified-at-repin", "idea new",
     "idea promote", "idea kill", "prefix rename", "prefix strip", "prefix merge", "prefix delete", "cluster new",
 ];
 
@@ -21,18 +21,11 @@ const READ_PM_INPUTS_BY_SUBCOMMAND: &[(&str, &str)] = &[
     ("cluster show", "board"),
 ];
 
-/// `_SUBCOMMAND_GROUP_DESTS`.
-const SUBCOMMAND_GROUP_DESTS: &[(&str, &str)] = &[("idea", "idea_cmd"), ("prefix", "prefix_cmd"), ("cluster", "cluster_cmd")];
-
 /// 두 단어 분류 키를 만드는 묶음 명령 (`_board_mutation_subcommand` 의 `{'idea', 'prefix'}`).
 const TWO_WORD_MUTATION_GROUPS: &[&str] = &["idea", "prefix"];
 
 pub fn read_pm_inputs(subcommand: &str) -> Option<&'static str> {
     READ_PM_INPUTS_BY_SUBCOMMAND.iter().find(|(name, _)| *name == subcommand).map(|(_, inputs)| *inputs)
-}
-
-pub fn subcommand_group_dest(group: &str) -> Option<&'static str> {
-    SUBCOMMAND_GROUP_DESTS.iter().find(|(name, _)| *name == group).map(|(_, dest)| *dest)
 }
 
 /// `_board_mutation_subcommand(args)` — argv 에서 변경 명령 분류 키, 변경 명령이 아니면 빈 문자열.
@@ -66,12 +59,10 @@ mod tests {
     }
 
     #[test]
-    fn read_inputs_and_group_dests() {
+    fn read_inputs_and_table_sizes() {
         assert_eq!(read_pm_inputs("list"), Some("board·areas·local.conf·lease"));
         assert_eq!(read_pm_inputs("show"), Some("board"));
         assert_eq!(read_pm_inputs("claim"), None);
-        assert_eq!(subcommand_group_dest("cluster"), Some("cluster_cmd"));
-        assert_eq!(subcommand_group_dest("list"), None);
-        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (26, 7, 5));
+        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 7, 5));
     }
 }

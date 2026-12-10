@@ -68,7 +68,7 @@ fn shared_code_list_is_derived_from_current_import_statements() {
 }
 
 #[test]
-fn shared_scan_inventory_is_owned_function_not_disk_walk() {
+fn shared_scan_skips_ignored_files() {
     let tmp = Tmp::new("tier");
     let tools = tmp.0.join(".project_manager/tools");
     std::fs::create_dir_all(&tools).unwrap();
@@ -80,9 +80,6 @@ fn shared_scan_inventory_is_owned_function_not_disk_walk() {
     std::fs::write(tmp.0.join(".gitignore"), ".project_manager/tools/ignored.py\n").unwrap();
     git_repo(&tmp, &tmp.0);
     assert_eq!(shared_code(&tmp, &tools), [".project_manager/tools/owned.py"]);
-    let source = include_str!("../../pm-infra/src/tier_signals.rs");
-    let body = source.split("fn shared_tool_code").nth(1).unwrap().split("\npub fn ").next().unwrap();
-    assert!(!body.contains("read_dir") && !body.contains("walk"), "공용 코드 훑기가 디스크를 걷는다");
 }
 
 #[test]

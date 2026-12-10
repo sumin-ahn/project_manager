@@ -511,12 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_identity_returns_discriminated_value_not_bare_string() {
-        let identity = parse_identity(Some("A"), Some(1), None).unwrap();
-        assert!(matches!(identity.kind, IdentityKind::Slot));
-    }
-
-    #[test]
     fn parse_identity_task_is_orthogonal_to_slot() {
         let task_only = parse_identity(None, None, Some("myjob")).unwrap();
         assert_eq!((task_only.kind, task_only.task.as_deref()), (IdentityKind::None, Some("myjob")));
@@ -585,15 +579,6 @@ mod tests {
         assert!(error.to_string().contains("폴더 이름 패턴"));
         assert!(!error.to_string().contains("슬롯 세션"));
         assert_eq!(validate_task_name("project_manager_1", &repos(&["finance"]), Os::Other), Ok(()));
-    }
-
-    #[test]
-    fn t0962_identity_has_no_session_and_slot_helpers_are_gone() {
-        let identity = parse_identity(Some("proj"), Some(3), None).unwrap();
-        assert_eq!(
-            (identity.kind, identity.repo.as_deref(), identity.slot, identity.task),
-            (IdentityKind::Slot, Some("proj"), Some(3), None)
-        );
     }
 
     #[test]

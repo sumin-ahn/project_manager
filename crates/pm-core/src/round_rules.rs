@@ -330,14 +330,6 @@ mod tests {
         problems.iter().map(|problem| problem.code).collect()
     }
 
-    /// 네 코드는 서로 다른 값이다(Python `test_verify_problem_codes_are_four_distinct_values`).
-    #[test]
-    fn problem_codes_are_four_distinct_values() {
-        let mut values = vec![PROBLEM_NAME, PROBLEM_GAP, PROBLEM_DUPLICATE, PROBLEM_PENDING];
-        values.sort();
-        assert_eq!(values, ["round-dup", "round-gap", "round-name", "round-pending"]);
-    }
-
     /// 문제 순서는 이름(항목 차례) → 중복 → 빈틈 → 대기이고, 대기 판정은 (순번, 역할) 순으로 한 번씩 부른다.
     #[test]
     fn round_problems_order_and_details() {

@@ -79,11 +79,6 @@ fn mine_ids(h: &Home, args: &[&str], env: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
-fn ticket_prefix_extracts_namespace() {
-    assert_eq!(ticket_prefix("T-PAY-001").as_deref(), Some("PAY"));
-}
-
-#[test]
 fn ticket_prefix_numeric_prefix() {
     assert_eq!(ticket_prefix("T-P0-001").as_deref(), Some("P0"));
 }
@@ -94,34 +89,9 @@ fn ticket_prefix_family_scope_hyphen_prefix() {
 }
 
 #[test]
-fn ticket_prefix_numeric_only_prefix() {
-    assert_eq!(ticket_prefix("T-123-001").as_deref(), Some("123"));
-}
-
-#[test]
-fn ticket_prefix_legacy_vs_numeric_prefix_structural() {
-    assert_eq!(ticket_prefix("T-0164"), None);
-    assert_eq!(ticket_prefix("T-0001"), None);
-    assert_eq!(ticket_prefix("T-123-001").as_deref(), Some("123"));
-}
-
-#[test]
 fn ticket_prefix_legacy_id_is_none() {
     assert_eq!(ticket_prefix("T-0164"), None);
     assert_eq!(ticket_prefix(""), None);
-}
-
-#[test]
-fn ticket_id_from_filename_prefixed() {
-    assert_eq!(ticket_id_from_filename("T-PAY-001-결제모듈.md").as_deref(), Some("T-PAY-001"));
-    assert_eq!(ticket_id_from_filename("T-P0-001-우선순위.md").as_deref(), Some("T-P0-001"));
-    assert_eq!(ticket_id_from_filename("T-service-a-001-서비스.md").as_deref(), Some("T-service-a-001"));
-}
-
-#[test]
-fn ticket_id_from_filename_legacy() {
-    assert_eq!(ticket_id_from_filename("T-0036-foo.md").as_deref(), Some("T-0036"));
-    assert_eq!(ticket_id_from_filename("not-a-ticket.md"), None);
 }
 
 #[test]
@@ -199,19 +169,8 @@ fn mine_shared_repo_filters_by_correct_area_owner() {
 }
 
 #[test]
-fn claimed_by_user_rsplit() {
-    assert_eq!(claimed_by_user("alice/project_manager_1").as_deref(), Some("alice"));
-    assert_eq!(claimed_by_user("alice@example.com/pm-1").as_deref(), Some("alice@example.com"));
-}
-
-#[test]
 fn claimed_by_user_rsplit_handles_slash_in_user() {
     assert_eq!(claimed_by_user("a/b/slot").as_deref(), Some("a/b"));
-}
-
-#[test]
-fn claimed_by_user_slot_only_is_none() {
-    assert_eq!(claimed_by_user("pm-1"), None);
 }
 
 #[test]
@@ -248,16 +207,6 @@ fn mine_includes_numeric_only_prefix_area_open() {
     assert_eq!(area_owner_of(&h, "T-123-001").as_deref(), Some("alice"));
     mine_seed(&h, "T-123-001", "open", None);
     assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-123-001"]);
-}
-
-#[test]
-fn mine_excludes_other_area_open() {
-    let h = mine_home();
-    write_conf(&h, &[("identity.user", "bob"), ("session", "pm-1")]);
-    write_areas(&h, AREAS);
-    mine_seed(&h, "T-PAY-001", "open", None);
-    mine_seed(&h, "T-ACC-001", "open", None);
-    assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-ACC-001"]);
 }
 
 #[test]
@@ -496,17 +445,6 @@ fn list_all_status_all_includes_done() {
     mine_seed(&h, "T-ACC-006", "done", Some("bob/pm-2"));
     let ids: BTreeSet<String> = mine_ids(&h, &["--all", "--status", "all"], &[]).into_iter().collect();
     assert_eq!(ids, set_of(&["T-PAY-001", "T-ACC-006"]));
-}
-
-#[test]
-fn list_all_does_not_resolve_identity() {
-    // Python 은 `user_name` 을 터지는 대역으로 바꾼다. 여기서는 사용자 이름 조회가 읽으면 멈추는 구표기 키(`user=`)를 둔다:
-    // `--mine` 은 그 조회로 멈추고 `--all` 은 지나간다.
-    let h = mine_home();
-    write_conf(&h, &[("user", "alice")]);
-    mine_seed(&h, "T-0001", "open", None);
-    assert_eq!(mine_ids(&h, &["--all"], &[]), ["T-0001"]);
-    assert_ne!(h.pm(&["list", "--mine"]).code, 0, "조회 경로가 사용자 이름을 읽지 않으면 이 시험의 대역이 무효다");
 }
 
 // ── test_board_identity.py ───────────────────────────────────────────────

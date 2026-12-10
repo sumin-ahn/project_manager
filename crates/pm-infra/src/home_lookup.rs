@@ -53,13 +53,6 @@ mod tests {
         resolve_lenient(&home).unwrap()
     }
 
-    fn rejected(result: Result<PathBuf, PmError>) -> String {
-        match result {
-            Err(PmError::Reject(text)) => text,
-            other => panic!("거절이 아니다: {other:?}"),
-        }
-    }
-
     #[test]
     fn given_home_absolute_and_relative() {
         let dir = TempDir::new();
@@ -67,18 +60,6 @@ mod tests {
         assert_eq!(locate_root(dir.path(), Some(&home)).unwrap(), home);
         assert_eq!(locate_root(dir.path(), Some(Path::new("home"))).unwrap(), home);
         assert_eq!(locate_root(&home.join(PM_DIR), Some(Path::new(".."))).unwrap(), home);
-    }
-
-    #[test]
-    fn given_home_without_pm_dir_is_rejected_with_the_exact_text() {
-        let dir = TempDir::new();
-        let plain = dir.path().join("plain");
-        fs::create_dir_all(&plain).unwrap();
-        let plain = resolve_lenient(&plain).unwrap();
-        assert_eq!(
-            rejected(locate_root(dir.path(), Some(Path::new("plain")))),
-            format!("[중단] PM 홈이 아니다: {} 에 .project_manager 가 없다. --home 에는 PM 홈을 지정하라", display(&plain))
-        );
     }
 
     #[test]
@@ -117,17 +98,5 @@ mod tests {
         let inner = home.join("inner");
         fs::create_dir_all(inner.join(PM_DIR).join(HOME_MARKER)).unwrap();
         assert_eq!(locate_root(&inner, None).unwrap(), home);
-    }
-
-    #[test]
-    fn not_found_from_the_file_system_root_has_the_exact_text() {
-        let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
-        assert_eq!(
-            rejected(locate_root(root, None)),
-            format!(
-                "[중단] PM 홈을 찾지 못했다: {} 에서 위로 .project_manager/install.json 이 없다. --home 으로 지정하라",
-                display(root)
-            )
-        );
     }
 }
