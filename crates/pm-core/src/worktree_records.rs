@@ -4,7 +4,13 @@
 //! (대여 행 `branch`·`pid`, task 행 `open`·`pid`·`todos`)을 읽을 때 버리지만 Rust 판은 모르는 키로 남긴다(옛 판에서
 //! 올라오는 다리가 지운다). 글이어야 하는 칸이 글이 아니면 형식 실패다(Python 판은 그 값을 그대로 다시 쓴다).
 
+use crate::exit::EngineError;
+use crate::identity_args::row_slot_numbers;
+use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
 use pm_pycompat::pyjson::{py_truthy, JValue};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// `_LEASE_ROLE_READONLY` — 무소유 공유 슬롯의 role.
 pub const LEASE_ROLE_READONLY: &str = "readonly";
@@ -389,6 +395,483 @@ pub fn head_relation<E>(
     Ok(if is_ancestor(recorded, live)? { HeadRelation::Descendant } else { HeadRelation::Diverged })
 }
 
+// ── 슬롯·task 작업의 상수·순수 함수·거절 형·결과 형 (R3-04) ───────────────
+
+/// `REBASE_REBASED` — 재배치 성공(기록 갱신 끝).
+pub const REBASE_REBASED: &str = "rebased";
+/// `REBASE_SKIPPED` — 앞 확인·거절로 건너뜀(사유는 `reason`).
+pub const REBASE_SKIPPED: &str = "skipped";
+/// `REBASE_CONFLICT` — `rebase` 종료 코드가 0 이 아님(그 상태 그대로, 기록 그대로).
+pub const REBASE_CONFLICT: &str = "conflict";
+/// `_REMOTE_TRACKING_PREFIX` — fetch 실패 때 대신 쓰는 기준이 원격 추적 ref 인가를 가르는 접두.
+pub const REMOTE_TRACKING_PREFIX: &str = "origin/";
+/// `_TASK_BRANCH_FIX` — 새 브랜치를 만드는 명령 안내.
+pub const TASK_BRANCH_FIX: &str = "`pm-config task branch <task> <슬롯> <브랜치> --from <부모>`";
+/// `_UNRECORDED_PRESERVED_REASONS` — 보존이어도 보존 기록을 남기지 않는 판정 사유.
+pub const UNRECORDED_PRESERVED_REASONS: [&str; 2] = [BRANCH_REASON_PROTECTED, BRANCH_REASON_DEFAULT];
+
+/// 대여 행의 slot·session 글 값.
+fn row_values(lease: &Lease) -> (JValue, JValue) {
+    (JValue::Str(lease.slot.clone()), JValue::Str(lease.session.clone()))
+}
+
+/// `_existing_slot_numbers(repo, leases)` — 행 전부의 slot 경로·session 에서 읽은 이 repo 의 슬롯 번호.
+pub fn existing_slot_numbers(repo: &str, leases: &[Lease]) -> Result<BTreeSet<u64>, EngineError> {
+    let mut numbers = BTreeSet::new();
+    for lease in leases {
+        let (slot, session) = row_values(lease);
+        numbers.extend(row_slot_numbers(repo, Some(&slot), Some(&session))?);
+    }
+    Ok(numbers)
+}
+
+/// `_slot_for(repo, n)` — `work/<repo>_<N>`.
+pub fn slot_for(repo: &str, number: u64) -> String {
+    format!("work/{repo}_{number}")
+}
+
+/// `_slot_number(repo, lease)` — 행이 이 repo 에서 쓰는 가장 작은 번호. 번호가 없으면 None(Python `inf`, 정렬에서 맨 뒤).
+pub fn slot_number_key(repo: &str, lease: &Lease) -> Result<Option<u64>, EngineError> {
+    let (slot, session) = row_values(lease);
+    Ok(row_slot_numbers(repo, Some(&slot), Some(&session))?.into_iter().next())
+}
+
+/// `_frozen_fallback_label(ref)` — fetch 실패 때 대신 쓰는 기준의 표기(로컬 브랜치와 멈춘 원격 추적 ref 를 가른다).
+pub fn frozen_fallback_label(git_ref: &str) -> String {
+    if git_ref.starts_with(REMOTE_TRACKING_PREFIX) {
+        format!("stale remote-tracking `{git_ref}`(직전 fetch 시점 동결)")
+    } else {
+        format!("로컬 `{git_ref}`(동결 head)")
+    }
+}
+
+/// Python `str(Path)`.
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// 거절 형마다 Python 예외 이름 상수(`TYPE_NAME`)를 붙인다.
+macro_rules! refusal_type_name {
+    ($($name:ident),* $(,)?) => {
+        $(impl $name {
+            /// Python 예외 이름.
+            pub const TYPE_NAME: &'static str = stringify!($name);
+        })*
+    };
+}
+
+refusal_type_name!(
+    NeedsCreate, ReleaseRefused, NotTaskOwner, RemoveRefused, BareRepoMissing, CheckoutFailed, RefreshRefused, SwitchRefused,
+    TaskBranchRefused, SubmoduleNotInSlot, TaskArchived, TaskEndRefused, TaskReopenRefused,
+);
+
+impl SlotResolutionError {
+    /// Python 예외 이름.
+    pub const TYPE_NAME: &'static str = "SlotResolutionError";
+}
+
+/// `NeedsCreate` — 빈 슬롯이 없어 새 슬롯을 만들어야 한다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsCreate {
+    pub repo: String,
+}
+
+impl fmt::Display for NeedsCreate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "worktree pool exhausted for repo {} — needs `git worktree add`", py_repr_str(&self.repo))
+    }
+}
+
+/// `ReleaseRefused` — 커밋 안 한 변경이 있는 슬롯은 반납하지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseRefused {
+    pub slot: String,
+}
+
+impl fmt::Display for ReleaseRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "refusing to release slot {} — uncommitted changes", py_repr_str(&self.slot))
+    }
+}
+
+/// `NotTaskOwner` — 그 task 명의가 아닌 슬롯의 반납.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotTaskOwner {
+    pub slot: String,
+    pub task: String,
+    /// 빈 글이면 미점유.
+    pub holder: String,
+}
+
+impl fmt::Display for NotTaskOwner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let held = if self.holder.is_empty() { "미점유(idle)".to_string() } else { format!("session {}", py_repr_str(&self.holder)) };
+        write!(f, "슬롯 {} 은 task {} 소유가 아님 — {held} 이(가) 보유 중", py_repr_str(&self.slot), py_repr_str(&self.task))
+    }
+}
+
+/// `RemoveRefused` — 사유는 `active-lease`·`dirty`·`unregistered-tree`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveRefused {
+    pub slot: String,
+    pub reason: String,
+    /// active-lease 때 슬롯 state.
+    pub state: Option<String>,
+    /// unregistered-tree 때 사용자가 확인할 경로.
+    pub path: Option<PathBuf>,
+}
+
+impl fmt::Display for RemoveRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "refusing to remove slot {} — {}", py_repr_str(&self.slot), self.reason)?;
+        if let Some(state) = self.state.as_deref().filter(|state| !state.is_empty()) {
+            write!(f, " (state={state})")?;
+        }
+        if let Some(path) = &self.path {
+            write!(f, " (path={})", path_text(path))?;
+        }
+        Ok(())
+    }
+}
+
+/// `BareRepoMissing` — 공용 bare 저장소가 없거나(`broken` 거짓) 있으나 쓸 수 없다(`broken` 참).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BareRepoMissing {
+    pub repo: String,
+    pub bare_path: PathBuf,
+    pub broken: bool,
+}
+
+impl fmt::Display for BareRepoMissing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let repo = &self.repo;
+        let (quoted_repo, quoted_path) = (py_repr_str(repo), py_repr_str(&path_text(&self.bare_path)));
+        if self.broken {
+            write!(
+                f,
+                "bare mirror for {quoted_repo} at {quoted_path} exists but is not a valid bare git repo — 부분/깨진 bare (중단된 \
+                 `git clone --bare` 잔존 가능성·하네스 타임아웃/Ctrl-C). `.repos/{repo}.git` 경로는 있으나 `git worktree add` 의 \
+                 base 로 못 써 나중 날 git 에러로 죽는다. 자동 삭제는 하지 않는다(사용자 데이터 오판 위험·삭제는 사용자 위임) — \
+                 `.repos/{repo}.git` 를 수동 삭제 후 `pm-config repo add {repo}`(--git 불요·areas 등록 URL 로 재hydrate·미등록이면 \
+                 `--git <url>`)로 재생성하라 "
+            )
+        } else {
+            write!(
+                f,
+                "bare mirror for {quoted_repo} not found at {quoted_path} — `.repos/{repo}.git`(worktree 공유 .git 원)가 없다. \
+                 areas.md 에 이미 등록됐으면 (multi-user: `.repos/` 는 gitignore·per-clone 이라 공유 안 됨) `pm-config repo add \
+                 {repo}`(--git 불요)가 areas 등록 URL 로 mirror 를 hydrate 한다; 미등록 신규 repo 면 `pm-config repo add {repo} \
+                 --git <url>` "
+            )
+        }
+    }
+}
+
+/// `CheckoutFailed` — 슬롯 작업 폴더의 브랜치 전환 실패.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutFailed {
+    pub slot: String,
+    pub branch: String,
+    pub output: String,
+}
+
+impl fmt::Display for CheckoutFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "git checkout {} failed for slot {}: {}",
+            py_repr_str(&self.branch),
+            py_repr_str(&self.slot),
+            py_repr_str(&self.output)
+        )
+    }
+}
+
+/// 사유 글 뒤의 ` — <detail>`(detail 이 빈 글이면 없음).
+fn detail_tail(detail: &str) -> String {
+    if detail.is_empty() { String::new() } else { format!(" — {detail}") }
+}
+
+/// `RefreshRefused` — readonly 슬롯 갱신 거절. 사유는 `dirty`·`no-base`·`not-readonly`·`git-error`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshRefused {
+    pub slot: String,
+    pub reason: String,
+    pub detail: String,
+}
+
+impl fmt::Display for RefreshRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let slot = py_repr_str(&self.slot);
+        let message = match self.reason.as_str() {
+            "dirty" => format!(
+                "슬롯 {slot} 에 미커밋 변경이 있어 refresh 를 거부한다 — read-only 슬롯의 dirty 는 '누군가 여기 썼다'는 신호다(조용히 \
+                 reset 안 함). 변경을 확인·정리한 뒤 재시도하라"
+            ),
+            "no-base" => format!(
+                "슬롯 {slot} 의 기준점(base)이 미기록이고 `--onto` 도 없어 어디로 refresh 할지 불명이다(추론 금지) — `--onto \
+                 <branch>` 로 갱신 기준을 명시하라"
+            ),
+            "not-readonly" => format!(
+                "슬롯 {slot} 은 readonly 공유 슬롯이 아니다 — refresh 는 detached read-only 슬롯 전용이다(작업 슬롯을 detach \
+                 이동하면 브랜치 위치를 잃는다)"
+            ),
+            "git-error" => format!("슬롯 {slot} refresh 중 git 오류"),
+            other => format!("슬롯 {slot} refresh 거부({other})"),
+        };
+        write!(f, "{message}{}", detail_tail(&self.detail))
+    }
+}
+
+/// `SwitchRefused` — 기존 브랜치 전환 거절.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchRefused {
+    pub slot: String,
+    pub reason: String,
+    pub detail: String,
+}
+
+impl fmt::Display for SwitchRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let raw = &self.slot;
+        let slot = py_repr_str(raw);
+        let message = match self.reason.as_str() {
+            "unregistered" => format!("슬롯 {slot} 이 대여 기록에 없다 — switch 는 등록된 슬롯에만 (전환+상태 다시 기록을) 수행한다"),
+            "protected" => format!(
+                "슬롯 {slot} 을 보호 브랜치로 전환하는 것은 거부한다 — 이 커맨드는 main-참조 상태를 *벗어나는* 전환용이다(보호목록=\
+                 areas.md `protected`)"
+            ),
+            "protected-upstream" => format!(
+                "슬롯 {slot} 을 **보호브랜치 원격을 추적하는** 브랜치로 전환하는 것은 거부한다 — 전환은 되지만 다음 부트스트랩 0단계가 \
+                 다시 main-참조(origin-추적)로 막는다. upstream 이 없는 작업 브랜치로 전환하라(새 작업 브랜치는 {TASK_BRANCH_FIX})"
+            ),
+            "checked-out-elsewhere" => format!(
+                "슬롯 {slot} 을 **다른 worktree 가 이미 checkout 중인** 브랜치로 전환하는 것은 거부한다 — 전환을 강행하면 그 브랜치 \
+                 ref 가 이 슬롯 HEAD 로 리셋된다(공유 브랜치 clobber). 우회 플래그는 없다"
+            ),
+            "no-worktree" => format!("슬롯 {slot} 의 worktree 경로가 없다 — 전환할 트리가 없다"),
+            "dirty" => format!("슬롯 {slot} 에 미커밋 변경이 있어 switch 를 거부한다 — 브랜치 전환이 WIP 를 흔든다(커밋/stash 후 재시도)"),
+            "rebase-in-progress" => format!(
+                "슬롯 {slot} 에 rebase 가 진행 중이라 switch 를 거부한다 — 먼저 슬롯에서 `git rebase --continue`(충돌 해결 후) 또는 \
+                 `git rebase --abort`(취소)로 해소하라(rebase 선-검사와 같은 구조)"
+            ),
+            "invalid-ref" => format!(
+                "슬롯 {slot} 에 지정한 브랜치명이 git ref 규칙에 어긋나거나 실 브랜치명으로 정규화할 수 없다(`git check-ref-format \
+                 --branch`) — 다른 이름을 지정하라"
+            ),
+            "not-found" => format!(
+                "슬롯 {slot} 에 지정한 브랜치가 없다 — switch 는 기존 브랜치 전환만 한다. 새 브랜치는 {TASK_BRANCH_FIX} 로 만든다"
+            ),
+            "git-error" => format!("슬롯 {slot} 브랜치 전환 중 git 오류"),
+            "record-failed" => format!(
+                "슬롯 {slot} 브랜치 전환은 됐으나 기록(보존 기록 지우기 또는 대여 기록의 git 상태 재기록)에 실패했다 — 이대로면 다음 \
+                 0단계가 '기록↔live diverged' 로 막는다. `worktree_pool.py record {raw}` 로 git 상태를 다시 기록하라(보존 기록 지우기 \
+                 실패였다면 원인을 해소한 뒤 같은 switch 를 다시 실행한다)"
+            ),
+            other => format!("슬롯 {slot} switch 거부({other})"),
+        };
+        write!(f, "{message}{}", detail_tail(&self.detail))
+    }
+}
+
+/// `TaskBranchRefused` — task 브랜치 만들기 거절.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskBranchRefused {
+    pub slot: String,
+    pub reason: String,
+    pub detail: String,
+}
+
+impl fmt::Display for TaskBranchRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let raw = &self.slot;
+        let slot = py_repr_str(raw);
+        let message = match self.reason.as_str() {
+            "unregistered" => format!("슬롯 {slot} 이 대여 기록에 없다 — task branch 는 등록된 슬롯에만 브랜치를 만든다"),
+            "not-owner" => format!("슬롯 {slot} 은 이 task 가 대여 중인 슬롯이 아니다 — 새 브랜치는 task 소유 슬롯에서만 만든다"),
+            "no-worktree" => format!("슬롯 {slot} 의 worktree 경로가 없다 — 브랜치를 만들 트리가 없다"),
+            "dirty" => format!("슬롯 {slot} 에 커밋 안 한 변경이 있어 새 브랜치를 만들지 않는다 — 변경을 커밋한 뒤 다시 실행하라"),
+            "rebase-in-progress" => format!(
+                "슬롯 {slot} 에 rebase 가 진행 중이라 새 브랜치를 만들지 않는다 — 먼저 슬롯에서 `git rebase --continue`(충돌 해결 후) \
+                 또는 `git rebase --abort`(취소)로 해소하라"
+            ),
+            "invalid-ref" => format!(
+                "슬롯 {slot} 에 만들 브랜치명이 git ref 규칙에 어긋나거나 실 브랜치명으로 정규화할 수 없다(`git check-ref-format \
+                 --branch`) — 다른 이름을 지정하라"
+            ),
+            "protected" => format!("슬롯 {slot} 에 보호 브랜치 이름으로 새 브랜치를 만들지 않는다(보호목록=areas.md `protected`)"),
+            "exists" => format!(
+                "슬롯 {slot} 에 만들 브랜치가 이미 로컬 브랜치로 있다 — 기존 브랜치로 옮기려면 `switch {raw} <브랜치>` 를 쓴다"
+            ),
+            "ambiguous-ref" => format!(
+                "슬롯 {slot} 에 만들 브랜치명이 로컬 브랜치가 아닌 다른 ref(remote-tracking·태그)를 가리킨다 — 새 로컬 브랜치명을 \
+                 지정하라(예 `task/<작업이름>`)"
+            ),
+            "df-conflict" => format!(
+                "슬롯 {slot} 에 만들 브랜치명이 기존 브랜치와 D/F 충돌한다 (접두 부모 ref 가 이미 브랜치로 존재 → `checkout -b` 가 \
+                 `cannot lock ref` 로 실패) — 다른 이름을 지정하라"
+            ),
+            "parent-missing" => format!(
+                "슬롯 {slot} 에 새 브랜치를 만들 부모 브랜치가 로컬에도 origin 에도 없다 — 실재하는 부모 브랜치를 지정하라"
+            ),
+            "git-error" => format!("슬롯 {slot} 새 브랜치 생성 중 git 오류"),
+            "record-failed" => format!(
+                "슬롯 {slot} 에 브랜치는 만들어졌으나 기록(부모 기록 또는 대여 기록의 git 상태)에 실패했다 — 이대로면 부모 기록이 \
+                 빠지거나 다음 0단계가 '기록↔live diverged' 로 막는다"
+            ),
+            other => format!("슬롯 {slot} task branch 거부({other})"),
+        };
+        write!(f, "{message}{}", detail_tail(&self.detail))
+    }
+}
+
+/// `SubmoduleNotInSlot` — dev 대상 submodule 이 슬롯의 submodule 목록에 없다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmoduleNotInSlot {
+    pub slot: String,
+    pub sub: String,
+    pub known: Vec<String>,
+}
+
+impl fmt::Display for SubmoduleNotInSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let known = if self.known.is_empty() { "(없음/조회 실패)".to_string() } else { py_repr_str_list(&self.known) };
+        write!(
+            f,
+            "submodule {} 이 슬롯 {} 의 submodule 목록에 없다 (등록: {known}) — 슬롯 밖 경로·오타 거부(경계 보호).",
+            py_repr_str(&self.sub),
+            self.slot
+        )
+    }
+}
+
+/// `SlotResolutionError` — 현재 슬롯을 정하지 못했다(글은 부르는 쪽이 만든다).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotResolutionError(pub String);
+
+impl fmt::Display for SlotResolutionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `TaskArchived` — 같은 이름의 종료 보관 폴더가 있어 새 task 를 만들지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskArchived {
+    pub name: String,
+    pub archives: Vec<PathBuf>,
+}
+
+impl fmt::Display for TaskArchived {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<String> =
+            self.archives.iter().map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        write!(f, "task {} 은(는) 종료 archive로 보관됨 ({}) — task reopen 필요", py_repr_str(&self.name), names.join(", "))
+    }
+}
+
+/// `TaskEndRefused`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskEndRefused {
+    pub name: String,
+    pub reason: String,
+}
+
+impl fmt::Display for TaskEndRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "task {} 종료 거부 — {}", py_repr_str(&self.name), self.reason)
+    }
+}
+
+/// `TaskReopenRefused` — 보관 폴더 복원을 끝낼 수 없다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskReopenRefused {
+    pub name: String,
+    pub reason: String,
+    pub archives: Vec<PathBuf>,
+    pub moved_from: Option<PathBuf>,
+    pub moved_to: Option<PathBuf>,
+}
+
+impl fmt::Display for TaskReopenRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "task {} reopen 거부 — {}", py_repr_str(&self.name), self.reason)?;
+        if self.moved_from.is_some() || self.moved_to.is_some() {
+            let shown = |path: &Option<PathBuf>| path.as_deref().map_or_else(|| "None".to_string(), path_text);
+            write!(f, " (archive={}, active={})", shown(&self.moved_from), shown(&self.moved_to))?;
+        }
+        Ok(())
+    }
+}
+
+/// `RebaseSlotResult` — 재배치한 슬롯 하나의 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseSlotResult {
+    pub slot: String,
+    /// `REBASE_REBASED`·`REBASE_SKIPPED`·`REBASE_CONFLICT`.
+    pub outcome: &'static str,
+    pub reason: Option<String>,
+    pub base: Option<String>,
+    pub new_head: Option<String>,
+}
+
+impl RebaseSlotResult {
+    pub fn ok(&self) -> bool {
+        self.outcome == REBASE_REBASED
+    }
+}
+
+/// `SwitchResult` — `switch`·`create_task_branch` 성공 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchResult {
+    pub slot: String,
+    /// 정규화한 브랜치 이름.
+    pub branch: String,
+    pub head: Option<String>,
+    /// 사용자 원문.
+    pub requested: String,
+}
+
+impl SwitchResult {
+    /// 원문이 다른 이름으로 펼쳐졌는가(`@{-1}` → `main`).
+    pub fn expanded(&self) -> bool {
+        self.requested != self.branch
+    }
+}
+
+/// `EndTaskResult` — `dirty` 가 비지 않으면 거절(아무것도 바꾸지 않음).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndTaskResult {
+    pub name: String,
+    pub released: Vec<String>,
+    pub dirty: Vec<String>,
+    pub moved_from: Option<PathBuf>,
+    pub moved_to: Option<PathBuf>,
+}
+
+impl EndTaskResult {
+    pub fn refused(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+}
+
+/// `ReopenTaskResult`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReopenTaskResult {
+    pub name: String,
+    pub moved_from: PathBuf,
+    pub moved_to: PathBuf,
+    pub task: Task,
+}
+
+/// `ReconcileResult` — 대여 기록과 git 작업 폴더 목록의 어긋남.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReconcileResult {
+    pub orphans: Vec<GitWorktree>,
+    pub stale: Vec<Lease>,
+    pub incomplete: Vec<Lease>,
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `tests/test_worktree_pool.py` 의 Lease·Task 시험 15개와 `test_session_alive_from_records.py` 1개(설계 시험 대응표).
@@ -695,5 +1178,24 @@ mod tests {
         let elsewhere = TaskActiveElsewhere { name: "job".into(), started: "2026-12-10T09:00:00+09:00".into() };
         assert_eq!(elsewhere.to_string(), "task 'job' 에 열린 세션 기록이 있습니다 (task 시작: 2026-12-10T09:00:00+09:00)");
         assert_eq!(TaskActiveElsewhere { started: String::new(), ..elsewhere }.to_string(), "task 'job' 에 열린 세션 기록이 있습니다");
+    }
+
+    /// 번호 없는 행은 정렬 열쇠가 None(맨 뒤), 번호는 slot·session 가운데 작은 것. fetch 대체 표기는 origin/ 접두로 가른다.
+    #[test]
+    fn slot_number_key_and_fallback_label() {
+        let row = |slot: &str, session: &str| Lease { slot: slot.into(), session: session.into(), ..plain("", "idle") };
+        assert_eq!(slot_number_key("code", &row("work/code_3", "code_2")).unwrap(), Some(2));
+        assert_eq!(slot_number_key("code", &row("custom", "")).unwrap(), None);
+        let mut leases = vec![row("custom", ""), row("work/code_9", ""), row("work/code_1", "")];
+        leases.sort_by_key(|lease| {
+            let key = slot_number_key("code", lease).unwrap();
+            (key.is_none(), key)
+        });
+        assert_eq!(leases.iter().map(|lease| lease.slot.as_str()).collect::<Vec<_>>(), ["work/code_1", "work/code_9", "custom"]);
+        assert_eq!(existing_slot_numbers("code", &leases).unwrap().into_iter().collect::<Vec<_>>(), [1, 9]);
+        assert_eq!(frozen_fallback_label("origin/main"), "stale remote-tracking `origin/main`(직전 fetch 시점 동결)");
+        assert_eq!(frozen_fallback_label("main"), "로컬 `main`(동결 head)");
+        assert_eq!(slot_for("code", 4), "work/code_4");
+        assert_eq!(UNRECORDED_PRESERVED_REASONS, ["protected", "default-branch"]);
     }
 }
