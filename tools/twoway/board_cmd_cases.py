@@ -54,6 +54,11 @@ GROUP_FRESHNESS = "받기 줄"
 GROUP_TIMEOUT = "시간 초과·실패 안내"
 TIMEOUT_AT_OPTION = "timeout_at"
 SKIPPED_PARTS = {".git", "__pycache__"}
+# 되놓은 묶음의 git `FETCH_HEAD` 수정 시각. board 받기 줄은 그 시각이 60초 창 안이면 받기를 건너뛰므로, 떠 둔 시각 그대로 두면
+# 두 판이 차례로 도는 사이 창을 넘겨 한 판만 받기를 시도한다. 창 밖의 같은 옛 시각(2000-01-01T00:00:00Z)으로 맞춰 두 판이
+# 같은 조건(받기 시도)에서 돈다.
+RESTORED_FETCH_HEAD_TIME = 946684800
+FETCH_HEAD_NAME = "FETCH_HEAD"
 
 
 # ── 공용 ────────────────────────────────────────────────────────────────
@@ -174,6 +179,9 @@ class Bundle:
                 archive.extractall(self.work, filter="fully_trusted")
             else:
                 archive.extractall(self.work)
+        for place in [place for place in self.places if place.is_dir()]:
+            for fetch_head in place.rglob(FETCH_HEAD_NAME):
+                os.utime(fetch_head, (RESTORED_FETCH_HEAD_TIME, RESTORED_FETCH_HEAD_TIME))
 
     def discard(self) -> None:
         self.archive.unlink()

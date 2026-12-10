@@ -123,7 +123,7 @@ fn state_record(ticket_text: &str, rounds: &[Round]) -> J {
     };
     let declared = REVIEW_ROLES
         .iter()
-        .map(|role| guard(collect_review_finding_declarations(role, rounds), |ids| J::List(ids.iter().map(|id| s(id)).collect())))
+        .map(|role| guard(collect_review_finding_declarations(role, rounds, None), |ids| J::List(ids.iter().map(|id| s(id)).collect())))
         .collect();
     let residual = match review_residual(rounds) {
         Ok(None) => J::Null,

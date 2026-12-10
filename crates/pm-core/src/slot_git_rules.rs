@@ -90,7 +90,7 @@ fn py_slice_between(text: &str, start: usize, end: usize) -> &str {
 }
 
 /// Python `str.split(maxsplit=1)` — 앞 공백을 건너뛴 첫 조각과, 그 뒤 공백을 건너뛴 나머지(나머지가 없으면 None).
-fn py_split_first_whitespace(text: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn py_split_first_whitespace(text: &str) -> Option<(&str, Option<&str>)> {
     let trimmed = text.trim_start_matches(py_isspace);
     if trimmed.is_empty() {
         return None;

@@ -1,6 +1,7 @@
 //! 라운드 파일 이름·헤더 규약과 조회용 이어붙이기 (Python `domain/round_rules.py` 일부).
 
-use pm_pycompat::pyfmt::py_repr_str;
+use crate::review::refused_marker_present;
+use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use regex::Regex;
 
 pub const ROLE_LABELS: [(&str, &str); 5] = [
@@ -111,8 +112,12 @@ pub fn require_role(role: &str) -> Result<&str, RoundsError> {
     if is_role(role) {
         return Ok(role);
     }
+    Err(not_a_role_error(role))
+}
+
+fn not_a_role_error(role: &str) -> RoundsError {
     let allowed: Vec<&str> = ROLE_LABELS.iter().map(|(r, _)| *r).collect();
-    Err(RoundsError(format!("라운드 역할이 아니다: {} (허용: {})", py_repr_str(role), allowed.join(", "))))
+    RoundsError(format!("라운드 역할이 아니다: {} (허용: {})", py_repr_str(role), allowed.join(", ")))
 }
 
 /// `round_filename` — `NN-<role>.md`. 순번은 2자리 zero-pad(100 이상은 자릿수가 늘어난다).
@@ -135,6 +140,67 @@ pub fn round_header_matches(role: &str, line: &str) -> bool {
     let re = Regex::new(&format!(r"\A## [^\r\n]+ \({} · \d{{4}}-\d{{2}}-\d{{2}}\)\z", regex::escape(role)))
         .expect("헤더 정규식");
     re.is_match(line)
+}
+
+/// 라운드 머리 줄 날짜 꼴(`_HEADER_DATE_RE`). `$` 는 글 끝만 받아 끝 줄바꿈도 거절한다(Python `\Z`).
+fn header_date_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap())
+}
+
+/// 그 역할의 사람용 라벨(역할 표에 있어야 한다).
+fn role_label(role: &str) -> Result<&'static str, RoundsError> {
+    ROLE_LABELS.iter().find(|(name, _)| *name == role).map(|(_, label)| *label).ok_or_else(|| not_a_role_error(role))
+}
+
+/// `render_round_header(role, today)` — 라운드 파일 첫 줄 `## <라벨> (<role> · <YYYY-MM-DD>)`. 역할을 먼저 본다.
+pub fn render_round_header(role: &str, today: &str) -> Result<String, RoundsError> {
+    let label = role_label(role)?;
+    if !header_date_re().is_match(today) {
+        return Err(RoundsError(format!("라운드 헤더 날짜는 YYYY-MM-DD 형식이어야 한다: {}", py_repr_str(today))));
+    }
+    Ok(format!("## {label} ({role} · {today})"))
+}
+
+/// `latest_round_of_role(rounds, role)` — 그 역할의 마지막 산출 라운드. 빈 양식 그대로인 라운드와 거부 표시 라운드는 뺀다.
+/// 순번이 같으면 먼저 나온 라운드다(Python `max`).
+pub fn latest_round_of_role<'a>(rounds: &'a [Round], role: &str) -> Option<&'a Round> {
+    let mut latest: Option<&Round> = None;
+    for item in rounds {
+        if item.role != role || item.pending || refused_marker_present(&item.text) {
+            continue;
+        }
+        if latest.is_none_or(|current| item.ordinal > current.ordinal) {
+            latest = Some(item);
+        }
+    }
+    latest
+}
+
+/// `previous_round_of_role(rounds, role)` — 같은 역할 직전 산출 라운드의 (순번, 본문).
+pub fn previous_round_of_role<'a>(rounds: &'a [Round], role: &str) -> Option<(u64, &'a str)> {
+    latest_round_of_role(rounds, role).map(|item| (item.ordinal, item.text.as_str()))
+}
+
+/// `_section_label(role, override)` — 사람용 절 이름. 다듬은 값이 비거나 줄바꿈을 담으면 None. 라운드 역할이 아니면
+/// 오류다(Python 은 `KeyError` traceback, 다른 동작 D3).
+pub fn section_label(role: &str, override_label: Option<&str>) -> Result<Option<String>, RoundsError> {
+    let default_label = role_label(role)?;
+    let label = py_strip(override_label.unwrap_or(default_label));
+    if label.is_empty() || label.contains(['\n', '\r']) {
+        return Ok(None);
+    }
+    Ok(Some(label.to_string()))
+}
+
+/// `_round_form_header_override(form, label, role, today)` — 빈 양식 첫 줄의 라벨만 바꾼다. 줄바꿈이 없거나 이미 같은 줄이면
+/// 그대로다.
+pub fn round_form_header_override(form: &str, label: &str, role: &str, today: &str) -> String {
+    let replacement = format!("## {label} ({role} · {today})");
+    match form.split_once('\n') {
+        Some((header, rest)) if header != replacement => format!("{replacement}\n{rest}"),
+        _ => form.to_string(),
+    }
 }
 
 /// `render_rounds_for_show`.
@@ -322,6 +388,74 @@ mod tests {
         assert!(round_problems(&[], |_, _| Ok::<bool, ()>(true)).unwrap().is_empty());
         // 대기 판정의 실패는 그대로 올린다.
         assert_eq!(round_problems(&entries(&[("01-architect.md", true)]), |_, _| Err::<bool, &str>("읽기 실패")), Err("읽기 실패"));
+    }
+
+    /// `test_a_marked_round_leaves_the_surface_whatever_its_role` — 거부 표시가 붙은 라운드는 판정 범위·직전 라운드·미리 채우기
+    /// 공급원에서 빠진다(낮춤 경고 없이).
+    #[test]
+    fn rvrules_marked_round_leaves_the_surface_whatever_its_role() {
+        use crate::review_contract::{pm_review_refused_line, render_pm_review_disposition_template};
+        use crate::review_state::{parse_pm_review_accepted, refused_rounds, surface_rounds};
+        let landed = "## 리뷰 (code-reviewer · 2026-01-02)\n\n판정: 반려\n\n```pm-review-v1\n{\"version\":3,\"findings\":[{\"id\":\"F-001\",\"class\":\"implementation-defect\",\"severity\":\"must-fix\",\"authority\":\"설계\",\"evidence\":\"e\",\"recommendation\":\"r\",\"fix_contract\":{\"location\":\"src/a.py:1\",\"failure\":\"f\",\"design\":\"d\",\"test\":\"tests/test_a.py\",\"command\":\"make check\",\"expected\":\"ok\"},\"design_change\":false}],\"confirmations\":[]}\n```\n";
+        let form = crate::round_form::render_round_form("code-reviewer", "", "2026-08-17", None, &[], None).unwrap();
+        let marked_text = format!("{}{}\n", form.text, pm_review_refused_line("code-reviewer"));
+        let rounds = [shown(1, "code-reviewer", landed, false), shown(2, "code-reviewer", &marked_text, false)];
+        assert_eq!(refused_rounds(&rounds).into_iter().collect::<Vec<_>>(), [("code-reviewer", 2)]);
+        assert_eq!(surface_rounds(&rounds).iter().map(|item| item.ordinal).collect::<Vec<_>>(), [1]);
+        assert_eq!(latest_round_of_role(&rounds, "code-reviewer").map(|item| item.ordinal), Some(1));
+        assert!(render_pm_review_disposition_template("", &rounds, None, None).unwrap().contains("F-001"));
+        let pending = parse_pm_review_accepted("", &rounds).unwrap_err();
+        assert!(pending.message.contains("F-001") && !pending.message.contains("finding.class"), "{}", pending.message);
+        let seed = crate::round_form::render_ticket_growth_section_form("code-reviewer", "", Some((2, &marked_text)), &[], None).unwrap();
+        assert!(seed.text.contains("\"confirmations\":[{\"id\":\"F-NNN\""));
+        assert!(seed.warnings.is_empty());
+    }
+
+    /// `test_round_seed_refuses_a_header_date_outside_the_fixed_format`(4 사례. `None` 은 Rust 형이 막는다, T5).
+    #[test]
+    fn rvrules_round_seed_refuses_a_header_date_outside_the_fixed_format() {
+        for today in ["2026-1-2", "20260102", "오늘", ""] {
+            let error = crate::round_form::render_round_form("developer", "", today, None, &[], None).unwrap_err();
+            assert!(matches!(error, crate::round_form::RoundFormError::Rounds(_)), "{today:?}");
+        }
+    }
+
+    /// `test_round_seed_refuses_roles_outside_the_round_role_set`.
+    #[test]
+    fn rvrules_round_seed_refuses_roles_outside_the_round_role_set() {
+        let error = crate::round_form::render_round_form("dev", "", "2026-01-02", None, &[], None).unwrap_err();
+        assert!(matches!(error, crate::round_form::RoundFormError::Rounds(_)));
+    }
+
+    /// D3: 라운드 역할이 아닌 값의 절 이름은 `RoundsError` 다(Python 은 `KeyError` traceback). 덮어쓴 라벨이 있어도 같다.
+    #[test]
+    fn rvrules_section_label_rejects_unknown_role() {
+        let want = "라운드 역할이 아니다: 'dev' (허용: architect, developer, code-reviewer, researcher, additional-reviewer)";
+        assert_eq!(section_label("dev", None).unwrap_err().0, want);
+        assert_eq!(section_label("dev", Some("재설계")).unwrap_err().0, want);
+        assert_eq!(section_label("architect", None).unwrap(), Some("설계".to_string()));
+        assert_eq!(section_label("architect", Some("  재설계 ")).unwrap(), Some("재설계".to_string()));
+        for empty in ["", " ", "a\rb", "a\nb"] {
+            assert_eq!(section_label("architect", Some(empty)).unwrap(), None, "{empty:?}");
+        }
+    }
+
+    /// D7: 머리 날짜의 `\d` 는 regex crate 표라 Unicode 16 숫자(U+10D40)도 받는다(Python 은 거절). 전각 숫자는 두 판 모두 받고,
+    /// 끝 줄바꿈과 자릿수가 다른 날짜는 거절한다.
+    #[test]
+    fn rvrules_header_date_digit_class_follows_regex_crate() {
+        let unicode16 = format!("{}-01-02", "\u{10D40}".repeat(4));
+        assert_eq!(render_round_header("developer", &unicode16).unwrap(), format!("## 구현 보충 (developer · {unicode16})"));
+        assert_eq!(render_round_header("researcher", "２０２６-０１-０２").unwrap(), "## 조사 (researcher · ２０２６-０１-０２)");
+        assert_eq!(render_round_header("architect", "2026-01-02").unwrap(), "## 설계 (architect · 2026-01-02)");
+        for bad in ["2026-01-02\n", "2026-1-2", ""] {
+            assert_eq!(
+                render_round_header("developer", bad).unwrap_err().0,
+                format!("라운드 헤더 날짜는 YYYY-MM-DD 형식이어야 한다: {}", py_repr_str(bad))
+            );
+        }
+        // 역할을 날짜보다 먼저 본다.
+        assert!(render_round_header("dev", "x").unwrap_err().0.starts_with("라운드 역할이 아니다: 'dev'"));
     }
 
     fn shown(ordinal: u64, role: &str, text: &str, pending: bool) -> Round {

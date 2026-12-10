@@ -17,9 +17,12 @@ use crate::review::{
     PM_REVIEW_SUPPORTED_VERSIONS, PM_REVIEW_VERIFY_BLOCK, PM_REVIEW_VERIFY_PAYLOAD_KEYS, PM_REVIEW_VERIFY_PM_OWNED_REASON,
     PM_REVIEW_VERIFY_VERSION, REVIEW_ROLES,
 };
+use crate::review::{verify_form_values, PM_REVIEW_VERIFY_GAP_REASON};
 use crate::review_verdict::{reply_outcome, round_verdict, ReplyOutcome};
 use crate::round_rules::Round;
-use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
+use crate::ticket_rules::parse_ticket_text;
+use pm_pycompat::pyyaml::Value;
+use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_strip};
 use pm_pycompat::pyjson::JValue;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,11 +37,25 @@ const UNRESOLVED_STATES: [&str; 2] = ["unresolved", "regressed"];
 /// 같은 accepted finding 의 연속 미해소·퇴행이 이 수에 이르면 반복 미해소다.
 const REPEATED_UNRESOLVED_LIMIT: usize = 2;
 
-/// `PMReviewAccepted`: accepted 판정만 남은 지적. Python 의 `finding_zero`(부르는 곳 없음)와 `confirmation_cursor`
-/// (4단계 `pm_review_verify_template` 만 읽음)는 옮기지 않는다(쓰는 티켓이 옮긴다).
+/// 위임 라운드 없이 PM 이 직접 편집하는 티켓 등급 — 리뷰 라운드가 없으면 종결이 리뷰를 요구하지 않는다.
+pub const PM_DIRECT_TIER: &str = "pm-direct";
+/// 이어 시키는 단계를 같은 순번에 다시 여는 준비 인자 — 값은 그 라운드의 순번이다.
+pub const PREPARE_REOPEN_ORDINAL_FLAG: &str = "--reopen-ordinal";
+/// 명세 머리말의 등급 키.
+const TIER_KEY: &str = "tier";
+/// 명세 머리말을 읽을 때의 출처 이름(오류 글).
+const TICKET_TEXT_SOURCE: &str = "<티켓 명세>";
+/// finding ID 숫자 자릿수 상한(`collect_review_finding_ids` 의 `\d{1,6}`).
+const FINDING_ID_MAX_DIGITS: usize = 6;
+/// 다음 finding ID 숫자의 최소 자릿수(`{:03d}`).
+const FINDING_ID_MIN_WIDTH: usize = 3;
+
+/// `PMReviewAccepted`: accepted 판정만 남은 지적과 확인 커서. Python 의 `finding_zero`(부르는 곳 없음)는 옮기지 않는다.
+/// `confirmation_cursor` 는 finding 마다(나온 차례) 다음 기계 확인이 넘어서야 하는 developer 라운드 순번이다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewAccepted {
     pub accepted: Vec<(Finding, Disposition)>,
+    pub confirmation_cursor: Vec<(String, u64)>,
 }
 
 /// `ReviewResidual`: 판정 범위 마지막 code-reviewer 라운드의 남은 must-fix 건수(None 은 판정 불능).
@@ -74,19 +91,19 @@ fn is_pm_owned_binding(disposition: Option<&Disposition>, verify_row: &VerifyRow
 }
 
 /// `_pm_review_refused_rounds` — 엔진 표시가 붙은 라운드의 (역할, 순번).
-fn refused_rounds(rounds: &[Round]) -> BTreeSet<(&str, u64)> {
+pub(crate) fn refused_rounds(rounds: &[Round]) -> BTreeSet<(&str, u64)> {
     rounds.iter().filter(|item| refused_marker_present(&item.text)).map(|item| (item.role.as_str(), item.ordinal)).collect()
 }
 
 /// 순번으로 안정 정렬한 라운드(같은 순번은 입력 차례).
-fn sorted_by_ordinal(rounds: &[Round]) -> Vec<&Round> {
+pub(crate) fn sorted_by_ordinal(rounds: &[Round]) -> Vec<&Round> {
     let mut sorted: Vec<&Round> = rounds.iter().collect();
     sorted.sort_by_key(|item| item.ordinal);
     sorted
 }
 
 /// `_pm_review_surface_rounds` — 판정 범위 리뷰 라운드(순번 순, 거부 표시·빈 양식 그대로 제외).
-fn surface_rounds(rounds: &[Round]) -> Vec<&Round> {
+pub(crate) fn surface_rounds(rounds: &[Round]) -> Vec<&Round> {
     let refused = refused_rounds(rounds);
     sorted_by_ordinal(rounds)
         .into_iter()
@@ -101,13 +118,17 @@ fn section_review_blocks(round: &Round) -> Result<Vec<Block>, ReviewError> {
     Ok(json_blocks(&round.text)?.into_iter().filter(|block| block.kind == PM_REVIEW_BLOCK).collect())
 }
 
-/// `collect_review_finding_declarations(_, reviewer_role, rounds)` — 판정 범위에 실재하는 그 채널 finding ID.
-/// 읽지 못한 라운드는 건너뛰고(Python 과 같음) 깊이 초과만 Err.
-pub fn collect_review_finding_declarations(reviewer_role: &str, rounds: &[Round]) -> Result<BTreeSet<String>, ReviewError> {
+/// `collect_review_finding_declarations(_, reviewer_role, rounds, before_ordinal)` — 판정 범위에 실재하는 그 채널 finding ID.
+/// `before_ordinal` 을 주면 그 순번 앞 라운드만 센다. 읽지 못한 라운드는 건너뛰고(Python 과 같음) 깊이 초과만 Err.
+pub fn collect_review_finding_declarations(
+    reviewer_role: &str,
+    rounds: &[Round],
+    before_ordinal: Option<u64>,
+) -> Result<BTreeSet<String>, ReviewError> {
     let prefix = format!("{}-", finding_id_prefix(reviewer_role)?);
     let mut declared = BTreeSet::new();
     for item in surface_rounds(rounds) {
-        if item.role != reviewer_role {
+        if item.role != reviewer_role || before_ordinal.is_some_and(|before| item.ordinal >= before) {
             continue;
         }
         let blocks = match section_review_blocks(item) {
@@ -128,37 +149,48 @@ pub fn collect_review_finding_declarations(reviewer_role: &str, rounds: &[Round]
     Ok(declared)
 }
 
-/// `_pm_review_verify_rows_for_round`(`_pm_review_verify_round_declarations` 의 채워진 행 몫) — 그 developer 라운드의
-/// 채워진 verify 행. 자리표시자 그대로인 행은 선언이 아니라 건너뛴다(그 ID 목록은 누적 기록을 세우는 4단계 몫).
-fn verify_rows_for_round(round: &Round) -> Result<Vec<VerifyRow>, ReviewError> {
-    let blocks: Vec<Block> = json_blocks(&requote_verify_placeholder(&round.text))?
+/// `_pm_review_verify_round_declarations` — 그 developer 라운드(순번 `ordinal`, 글 `text`)가 남긴 (채워진 verify 행, 자리표시자
+/// 그대로인 ID). 블록이 없으면 둘 다 비고, 자리표시자 ID 는 나온 차례로 겹침 없이 채워진 행이 없는 것만이다.
+pub fn verify_round_declarations(ordinal: u64, text: &str) -> Result<(BTreeMap<String, VerifyRow>, Vec<String>), ReviewError> {
+    let blocks: Vec<Block> = json_blocks(&requote_verify_placeholder(text))?
         .into_iter()
         .filter(|block| block.kind == PM_REVIEW_VERIFY_BLOCK)
         .collect();
-    if blocks.is_empty() {
-        return Ok(Vec::new());
-    }
+    let Some(block) = blocks.first() else { return Ok((BTreeMap::new(), Vec::new())) };
     if blocks.len() != 1 {
-        return Err(malformed(format!(
-            "developer ordinal={}에는 {PM_REVIEW_VERIFY_BLOCK} block이 최대 하나여야 합니다",
-            round.ordinal
-        )));
+        return Err(malformed(format!("developer ordinal={ordinal}에는 {PM_REVIEW_VERIFY_BLOCK} block이 최대 하나여야 합니다")));
     }
-    let value = &blocks[0].value;
+    let value = &block.value;
     exact_keys(value, &PM_REVIEW_VERIFY_PAYLOAD_KEYS, PM_REVIEW_VERIFY_BLOCK)?;
     version(value, PM_REVIEW_VERIFY_BLOCK, &[PM_REVIEW_VERIFY_VERSION])?;
-    let Some(JValue::Arr(verifications)) = blocks[0].get("verifications") else {
+    let Some(JValue::Arr(verifications)) = block.get("verifications") else {
         return Err(malformed("verifications는 JSON array여야 합니다"));
     };
-    let mut rows: Vec<VerifyRow> = Vec::new();
-    for item in verifications.iter().filter(|item| !verify_row_is_unfilled(item)) {
-        let row = parse_verify_row(item)?;
-        if rows.iter().any(|existing| existing.id == row.id) {
-            return Err(malformed(format!("developer ordinal={} verify ID 중복: {}", round.ordinal, row.id)));
+    let mut rows: BTreeMap<String, VerifyRow> = BTreeMap::new();
+    let mut unfilled: Vec<String> = Vec::new();
+    for item in verifications {
+        if verify_row_is_unfilled(item) {
+            if let Some(JValue::Str(finding_id)) = item.get("id") {
+                let finding_id = py_strip(finding_id);
+                if !finding_id.is_empty() && !unfilled.iter().any(|seen| seen == finding_id) {
+                    unfilled.push(finding_id.to_string());
+                }
+            }
+            continue;
         }
-        rows.push(row);
+        let row = parse_verify_row(item)?;
+        if rows.contains_key(&row.id) {
+            return Err(malformed(format!("developer ordinal={ordinal} verify ID 중복: {}", row.id)));
+        }
+        rows.insert(row.id.clone(), row);
     }
-    Ok(rows)
+    unfilled.retain(|finding_id| !rows.contains_key(finding_id));
+    Ok((rows, unfilled))
+}
+
+/// `_pm_review_verify_rows_for_round` — 그 developer 라운드의 채워진 verify 행(기계 확인 연결의 검사 범위).
+pub(crate) fn verify_rows_for_round(round: &Round) -> Result<BTreeMap<String, VerifyRow>, ReviewError> {
+    Ok(verify_round_declarations(round.ordinal, &round.text)?.0)
 }
 
 /// `_pm_review_confirmation_floor` — 그 finding 의 다음 확인이 넘어서야 하는 순번.
@@ -174,11 +206,16 @@ fn confirmation_floor(finding: &Finding, reviewer_confirmations: &[Confirmation]
 }
 
 /// `_pm_review_rejected_finding_ids` — 그 채널·순번에서 PM 이 rejected 로 판정한 finding ID.
-fn rejected_finding_ids(ticket_text: &str, reviewer_role: &str, reviewer_ordinal: u64) -> Result<BTreeSet<String>, ReviewError> {
+pub(crate) fn rejected_finding_ids(
+    ticket_text: &str,
+    reviewer_role: &str,
+    reviewer_ordinal: u64,
+) -> Result<BTreeSet<String>, ReviewError> {
     Ok(disposition_rows_for_ordinal(ticket_text, reviewer_ordinal, reviewer_role)?
+        .1
         .into_iter()
-        .filter(|row| row.decision == "rejected")
-        .map(|row| row.id)
+        .filter(|(row, _)| row.decision == "rejected")
+        .map(|(row, _)| row.id)
         .collect())
 }
 
@@ -193,8 +230,12 @@ fn disposition_ordinal(block: &Block) -> Option<(String, Option<u64>)> {
 
 const DISPOSITION_ORDINAL_ERROR: &str = "disposition reviewer_ordinal은 0 이상 정수여야 합니다";
 
-/// `_pm_review_disposition_rows_for_ordinal` — 그 채널·순번의 유일한 PM 판정 블록의 판정 행.
-fn disposition_rows_for_ordinal(ticket_text: &str, ordinal: u64, role: &str) -> Result<Vec<Disposition>, ReviewError> {
+/// 판정 블록 하나와 검증한 판정 행·그 행의 원래 값.
+pub(crate) type DispositionRows = (Option<Block>, Vec<(Disposition, Vec<(String, JValue)>)>);
+
+/// `_pm_review_disposition_rows_for_ordinal` — 그 채널·순번의 유일한 PM 판정 블록과 검증한 판정 행(원래 값과 함께). 블록이
+/// 없으면 (None, 빈 목록).
+pub(crate) fn disposition_rows_for_ordinal(ticket_text: &str, ordinal: u64, role: &str) -> Result<DispositionRows, ReviewError> {
     let label = format!("reviewer {role} ordinal={ordinal}");
     let mut matches: Vec<Block> = Vec::new();
     for block in json_blocks(ticket_text)? {
@@ -212,7 +253,7 @@ fn disposition_rows_for_ordinal(ticket_text: &str, ordinal: u64, role: &str) -> 
     if matches.len() > 1 {
         return Err(malformed(format!("{label} disposition block 중복")));
     }
-    let Some(block) = matches.pop() else { return Ok(Vec::new()) };
+    let Some(block) = matches.pop() else { return Ok((None, Vec::new())) };
     version(&block.value, PM_REVIEW_DISPOSITION_BLOCK, &[PM_REVIEW_DISPOSITION_VERSION])?;
     if block.has("finding_zero") {
         exact_keys(
@@ -223,7 +264,7 @@ fn disposition_rows_for_ordinal(ticket_text: &str, ordinal: u64, role: &str) -> 
         if block.get("finding_zero") != Some(&JValue::Str("accepted".into())) {
             return Err(malformed(format!("{label} finding_zero disposition 불일치")));
         }
-        return Ok(Vec::new());
+        return Ok((Some(block), Vec::new()));
     }
     exact_keys(&block.value, &disposition_payload_keys(&block, &PM_REVIEW_DISPOSITION_PAYLOAD_KEYS), PM_REVIEW_DISPOSITION_BLOCK)?;
     let Some(JValue::Arr(raw_rows)) = block.get("dispositions") else {
@@ -231,12 +272,15 @@ fn disposition_rows_for_ordinal(ticket_text: &str, ordinal: u64, role: &str) -> 
     };
     let mut rows = Vec::new();
     for raw in raw_rows {
-        rows.push(parse_disposition(raw, ordinal, role)?);
+        let parsed = parse_disposition(raw, ordinal, role)?;
+        // 판정 행 판독이 바로 위에서 객체 꼴을 확인했다.
+        let JValue::Obj(entries) = raw else { return Err(malformed("disposition은 JSON object여야 합니다")) };
+        rows.push((parsed, entries.clone()));
     }
-    if has_duplicate(rows.iter().map(|row| row.id.as_str())) {
+    if has_duplicate(rows.iter().map(|(row, _)| row.id.as_str())) {
         return Err(malformed(format!("{label} disposition ID 중복")));
     }
-    Ok(rows)
+    Ok((Some(block), rows))
 }
 
 fn has_duplicate<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
@@ -485,7 +529,7 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
 
     let mut machine_confirmations: Vec<(String, Vec<MachineConfirmation>)> = Vec::new();
     let mut last_confirmation_round: Option<u64> = None;
-    let mut verify_rows_cache: BTreeMap<u64, Vec<VerifyRow>> = BTreeMap::new();
+    let mut verify_rows_cache: BTreeMap<u64, BTreeMap<String, VerifyRow>> = BTreeMap::new();
     for block in &confirmation_blocks {
         exact_keys(&block.value, &PM_REVIEW_MACHINE_CONFIRMATION_PAYLOAD_KEYS, PM_REVIEW_CONFIRMATION_BLOCK)?;
         version(&block.value, PM_REVIEW_CONFIRMATION_BLOCK, &[PM_REVIEW_MACHINE_CONFIRMATION_VERSION])?;
@@ -511,11 +555,10 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
             return Err(malformed(format!("{PM_REVIEW_CONFIRMATION_BLOCK} round={}는 {reason}", round.text)));
         };
         last_confirmation_round = Some(round_ordinal);
-        if !verify_rows_cache.contains_key(&round_ordinal) {
-            let rows = verify_rows_for_round(target)?;
-            verify_rows_cache.insert(round_ordinal, rows);
-        }
-        let verify_rows = &verify_rows_cache[&round_ordinal];
+        let verify_rows = match verify_rows_cache.entry(round_ordinal) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(verify_rows_for_round(target)?),
+        };
         let Some(JValue::Arr(raw_rows)) = block.get("confirmations") else {
             return Err(malformed("confirmations는 JSON array여야 합니다"));
         };
@@ -540,7 +583,7 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
                     row.id
                 )));
             }
-            let Some(verify_row) = verify_rows.iter().find(|verify| verify.id == row.id) else {
+            let Some(verify_row) = verify_rows.get(&row.id) else {
                 return Err(malformed(format!(
                     "{PM_REVIEW_CONFIRMATION_BLOCK} id={}가 round={round_ordinal}의 verify 행과 연결되지 않습니다(id 없음)",
                     row.id
@@ -664,7 +707,20 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
             ..malformed(format!("동일 accepted finding 2회 연속 미해소/퇴행: {}", py_repr_str_list(&repeated)))
         });
     }
-    Ok(ReviewAccepted { accepted })
+    // 확인 커서 = max(이 ID 의 인과 하한, 명세 전역 단조 커서). 새 확인 블록은 명세 끝에 붙어 두 제약을 다 넘어야 한다.
+    let baseline = last_confirmation_round.unwrap_or(0);
+    let confirmation_cursor = findings
+        .iter()
+        .map(|finding| {
+            let floor = confirmation_floor(
+                finding,
+                keyed(&confirmations, &finding.id),
+                keyed(&machine_confirmations, &finding.id),
+            );
+            (finding.id.clone(), baseline.max(floor))
+        })
+        .collect();
+    Ok(ReviewAccepted { accepted, confirmation_cursor })
 }
 
 /// `_pm_review_machine_confirmation_count` — 그 채널 접두의 기계·PM-owned 확인 행 수(관용 카운트).
@@ -710,7 +766,7 @@ pub fn pm_verified_evidence_problem(
     if !channel_accepted.is_empty() {
         return Ok(Some(format!("{reviewer_role} 채널 PM 판정 accepted 남은 지적이 있습니다: {}", channel_accepted.join(", "))));
     }
-    let declared = collect_review_finding_declarations(reviewer_role, rounds)?;
+    let declared = collect_review_finding_declarations(reviewer_role, rounds, None)?;
     let Some(surface_floor) = surface_floor else {
         return Ok(Some(format!("{reviewer_role} 채널 판정 범위의 남은 지적 하한을 확인할 수 없어 차단합니다(미상)")));
     };
@@ -763,7 +819,8 @@ fn summary_section_rows(round: &Round, label: &str, pm_area: &str) -> Result<Vec
         confirmations.push(parse_confirmation(item, round.ordinal, &round.role)?);
     }
     // 판정 블록 해석이 finding 0건 확인보다 먼저다(판정 블록이 깨지면 finding 0건 라운드도 요약 불가).
-    let dispositions = disposition_rows_for_ordinal(pm_area, round.ordinal, &round.role)?;
+    let dispositions: Vec<Disposition> =
+        disposition_rows_for_ordinal(pm_area, round.ordinal, &round.role)?.1.into_iter().map(|(row, _)| row).collect();
     if findings.is_empty() && confirmations.is_empty() {
         return Ok(vec![format!("  {label} finding 0건")]);
     }
@@ -857,9 +914,363 @@ pub fn review_completion_problem(ticket_text: &str, rounds: &[Round]) -> Result<
     Ok(problem.map(|problem| review_residual_problem(&residual, &problem)))
 }
 
+// ── finding ID 채번 ──────────────────────────────────────────────────────
+
+/// `[A-Za-z0-9_-]` — finding ID 둘러보기의 낱말 글자(ASCII).
+fn is_finding_id_neighbor(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+/// `(?<![A-Za-z0-9_-]){접두}-(\d{1,6})(?![A-Za-z0-9_-])` 의 손 검사 — 일치마다 (ID 글, 숫자 값). 숫자는 ASCII 만 받는다(다른 동작
+/// D2). 나눔 글자가 모두 ASCII 라 바이트로 걸어도 글자 경계를 넘지 않는다.
+fn finding_id_matches<'a>(text: &'a str, prefix: &str) -> Vec<(&'a str, u32)> {
+    let bytes = text.as_bytes();
+    let head = format!("{prefix}-");
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let starts_here = bytes[index..].starts_with(head.as_bytes())
+            && (index == 0 || !is_finding_id_neighbor(bytes[index - 1]));
+        if starts_here {
+            let digits_start = index + head.len();
+            let mut end = digits_start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let length = end - digits_start;
+            if (1..=FINDING_ID_MAX_DIGITS).contains(&length) && (end == bytes.len() || !is_finding_id_neighbor(bytes[end])) {
+                // 6자리 이하 ASCII 숫자라 u32 를 넘지 않는다.
+                let number = bytes[digits_start..end].iter().fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0'));
+                found.push((&text[index..end], number));
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    found
+}
+
+/// `collect_review_finding_ids(text, reviewer_role)` — 본문에 이미 나온 그 채널 finding ID 전부(산문 인용 포함 관용 스캔).
+pub fn collect_review_finding_ids(text: &str, reviewer_role: &str) -> Result<BTreeSet<String>, ReviewError> {
+    let prefix = finding_id_prefix(reviewer_role)?;
+    Ok(finding_id_matches(text, prefix).into_iter().map(|(id, _)| id.to_string()).collect())
+}
+
+/// `next_review_finding_id(ticket_text, reviewer_role, rounds)` — 명세와 거부 표시 없는 라운드에 나온 가장 큰 번호 + 1
+/// (`{접두}-{:03}`).
+pub fn next_review_finding_id(ticket_text: &str, reviewer_role: &str, rounds: &[Round]) -> Result<String, ReviewError> {
+    let prefix = finding_id_prefix(reviewer_role)?;
+    let texts = std::iter::once(ticket_text)
+        .chain(rounds.iter().filter(|item| !refused_marker_present(&item.text)).map(|item| item.text.as_str()));
+    let highest = texts.flat_map(|text| finding_id_matches(text, prefix)).map(|(_, number)| u64::from(number)).max();
+    let next = highest.map_or(1, |number| number + 1);
+    Ok(format!("{prefix}-{next:0width$}", width = FINDING_ID_MIN_WIDTH))
+}
+
+// ── 한 리뷰 라운드의 블록 ──────────────────────────────────────────────────
+
+/// `_pm_review_block_for_round` — 그 라운드 글의 유일한 리뷰 블록. 없거나 둘 이상이면 malformed.
+pub(crate) fn block_for_round(ordinal: u64, text: &str) -> Result<Block, ReviewError> {
+    let mut matches: Vec<Block> = json_blocks(text)?.into_iter().filter(|block| block.kind == PM_REVIEW_BLOCK).collect();
+    match matches.pop() {
+        Some(block) if matches.is_empty() => Ok(block),
+        _ => Err(malformed(format!("reviewer ordinal={ordinal}에는 {PM_REVIEW_BLOCK} block이 정확히 하나여야 합니다"))),
+    }
+}
+
+/// 리뷰 블록의 finding·confirmation 판독(`_pm_review_round_ids` 와 판정 빈 양식이 같은 차례로 검사한다).
+pub(crate) fn parse_review_block(block: &Block, ordinal: u64, role: &str) -> Result<(Vec<Finding>, Vec<Confirmation>), ReviewError> {
+    let value = &block.value;
+    exact_keys(value, &PM_REVIEW_PAYLOAD_KEYS, PM_REVIEW_BLOCK)?;
+    let block_version = version(value, PM_REVIEW_BLOCK, &PM_REVIEW_SUPPORTED_VERSIONS)?;
+    let (Some(JValue::Arr(raw_findings)), Some(JValue::Arr(raw_confirmations))) = (block.get("findings"), block.get("confirmations"))
+    else {
+        return Err(malformed("findings/confirmations는 JSON array여야 합니다"));
+    };
+    let findings = raw_findings.iter().map(|item| parse_finding(item, ordinal, role, block_version)).collect::<Result<Vec<_>, _>>()?;
+    let confirmations = raw_confirmations.iter().map(|item| parse_confirmation(item, ordinal, role)).collect::<Result<Vec<_>, _>>()?;
+    Ok((findings, confirmations))
+}
+
+/// `_pm_review_round_ids` — 그 리뷰 라운드(역할 `role`, 순번 `ordinal`, 글 `text`) 블록의 finding·confirmation ID(나온 차례).
+pub fn round_ids(role: &str, ordinal: u64, text: &str) -> Result<Vec<String>, ReviewError> {
+    let (findings, confirmations) = parse_review_block(&block_for_round(ordinal, text)?, ordinal, role)?;
+    let ids: Vec<String> = findings.into_iter().map(|item| item.id).chain(confirmations.into_iter().map(|item| item.id)).collect();
+    if has_duplicate(ids.iter().map(String::as_str)) {
+        return Err(malformed(format!("reviewer ordinal={ordinal} finding/confirmation ID 중복")));
+    }
+    Ok(ids)
+}
+
+// ── verify 빈 양식 분류 ────────────────────────────────────────────────────
+
+/// `_pm_review_latest_verify_rows` — ID 별 최신 verify 행과 그 행이 실린 developer 라운드 순번(누적). 자리표시자 그대로인 행은 앞
+/// 선언을 지운다. `through_ordinal` 은 그 순번까지로 자른다.
+pub fn latest_verify_rows(rounds: &[Round], through_ordinal: Option<u64>) -> Result<BTreeMap<String, (u64, VerifyRow)>, ReviewError> {
+    let mut latest: BTreeMap<String, (u64, VerifyRow)> = BTreeMap::new();
+    for item in sorted_by_ordinal(rounds) {
+        if item.role != "developer" || item.pending || through_ordinal.is_some_and(|through| item.ordinal > through) {
+            continue;
+        }
+        let (rows, unfilled) = verify_round_declarations(item.ordinal, &item.text)?;
+        for finding_id in unfilled {
+            latest.remove(&finding_id);
+        }
+        for (finding_id, row) in rows {
+            latest.insert(finding_id, (item.ordinal, row));
+        }
+    }
+    Ok(latest)
+}
+
+/// `PMReviewVerifyTemplate` — accepted finding 을 다섯 갈래로 나눈 결과와 다음 빈 양식의 verify 행.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifyTemplate {
+    /// (source round, 확인 가능 행) — source round 오름차순, 같은 라운드는 나온 차례.
+    pub machine_rows: Vec<(u64, VerifyRow)>,
+    /// (id, source round, 사유).
+    pub reviewer_required: Vec<(String, u64, String)>,
+    /// (id, source round, 빈틈 요지).
+    pub gap: Vec<(String, u64, String)>,
+    /// (id, source round, 확인 커서).
+    pub stale: Vec<(String, u64, u64)>,
+    pub missing: Vec<String>,
+    /// 열린 accepted 전건 × (그 ID 의 최신 선언 값 또는 None).
+    pub prefill_rows: Vec<(String, Option<Vec<(String, String)>>)>,
+    pub pm_owned_rows: Vec<(u64, VerifyRow)>,
+}
+
+impl VerifyTemplate {
+    /// 다음 developer 빈 양식이 실을 verify 행. 값이 없는 행(None)은 빈 목록이고 빈 양식이 안내 글을 낸다.
+    pub fn form_prefill_rows(&self) -> Vec<(String, Vec<(String, String)>)> {
+        self.prefill_rows.iter().map(|(id, values)| (id.clone(), values.clone().unwrap_or_default())).collect()
+    }
+}
+
+/// `pm_review_verify_template(ticket_text, rounds, round_ordinal)` — accepted finding 의 확인 대상 분류. `round_ordinal` 을 주면
+/// 그 developer 라운드까지의 누적으로 판정한다.
+pub fn pm_review_verify_template(ticket_text: &str, rounds: &[Round], round_ordinal: Option<u64>) -> Result<VerifyTemplate, ReviewError> {
+    let review_accepted = parse_pm_review_accepted(ticket_text, rounds)?;
+    if let Some(ordinal) = round_ordinal {
+        if !rounds.iter().any(|item| item.role == "developer" && item.ordinal == ordinal) {
+            return Err(malformed(format!("developer ordinal={ordinal} 라운드가 없습니다")));
+        }
+    }
+    let latest_rows = latest_verify_rows(rounds, round_ordinal)?;
+    let accepted_ids: BTreeSet<&str> = review_accepted.accepted.iter().map(|(finding, _)| finding.id.as_str()).collect();
+    let accepted_rows: BTreeMap<String, VerifyRow> = latest_rows
+        .iter()
+        .filter(|(finding_id, _)| accepted_ids.contains(finding_id.as_str()))
+        .map(|(finding_id, (_, row))| (finding_id.clone(), row.clone()))
+        .collect();
+    let pm_owned_ids = pm_owned_contract_ids(&review_accepted, &accepted_rows, false)?;
+    let cursor_of = |finding_id: &str| {
+        review_accepted.confirmation_cursor.iter().find(|(id, _)| id == finding_id).map_or(0, |(_, cursor)| *cursor)
+    };
+    let mut template = VerifyTemplate {
+        machine_rows: Vec::new(),
+        reviewer_required: Vec::new(),
+        gap: Vec::new(),
+        stale: Vec::new(),
+        missing: Vec::new(),
+        prefill_rows: Vec::new(),
+        pm_owned_rows: Vec::new(),
+    };
+    for (finding, _) in &review_accepted.accepted {
+        let entry = latest_rows.get(&finding.id);
+        let contract_prefill = finding.fix_contract.as_ref().map(|contract| {
+            let field = |key: &str| contract.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()).unwrap_or_default();
+            vec![
+                ("command".to_string(), field("command")),
+                ("expected".to_string(), field("expected")),
+                ("before".to_string(), field("failure")),
+                ("reason".to_string(), String::new()),
+            ]
+        });
+        let prefill = match entry {
+            None => contract_prefill,
+            Some((_, row)) => Some(verify_form_values(row)),
+        };
+        template.prefill_rows.push((finding.id.clone(), prefill));
+        let Some((source_round, row)) = entry else {
+            template.missing.push(finding.id.clone());
+            continue;
+        };
+        let source_round = *source_round;
+        if row.reason == PM_REVIEW_VERIFY_GAP_REASON {
+            template.gap.push((finding.id.clone(), source_round, row.expected.clone()));
+        } else if pm_owned_ids.contains(&finding.id) {
+            template.pm_owned_rows.push((source_round, row.clone()));
+        } else if !row.machine_verifiable {
+            template.reviewer_required.push((
+                finding.id.clone(),
+                source_round,
+                format!("dev 선언 기계 판정 불가({}) — reviewer 확인 전용", row.reason),
+            ));
+        } else if source_round <= cursor_of(&finding.id) {
+            template.stale.push((finding.id.clone(), source_round, cursor_of(&finding.id)));
+        } else {
+            template.machine_rows.push((source_round, row.clone()));
+        }
+    }
+    template.machine_rows.sort_by_key(|(source_round, _)| *source_round);
+    Ok(template)
+}
+
+/// `_pm_review_pm_owned_contract_ids(review_accepted, verify_rows, require_marked)` — PM 몫 이중 연결(판정 scope 의 `pm-owned:` 와
+/// verify 행의 `pm-owned` 선언)이 같은 ID 에 함께 있는 것. 한쪽만 있으면 malformed(`require_marked` 가 거짓이면 표시만 있는
+/// 쪽은 본다).
+pub fn pm_owned_contract_ids(
+    accepted: &ReviewAccepted,
+    verify_rows: &BTreeMap<String, VerifyRow>,
+    require_marked: bool,
+) -> Result<BTreeSet<String>, ReviewError> {
+    let marked: BTreeSet<&str> = accepted
+        .accepted
+        .iter()
+        .filter(|(_, disposition)| disposition.scope.starts_with(PM_REVIEW_PM_OWNED_SCOPE_PREFIX))
+        .map(|(finding, _)| finding.id.as_str())
+        .collect();
+    let declared: BTreeSet<&str> = verify_rows
+        .iter()
+        .filter(|(_, row)| !row.machine_verifiable && row.reason == PM_REVIEW_VERIFY_PM_OWNED_REASON && !row.expected.is_empty())
+        .map(|(finding_id, _)| finding_id.as_str())
+        .collect();
+    if require_marked {
+        let undeclared: Vec<&str> = marked.difference(&declared).copied().collect();
+        if !undeclared.is_empty() {
+            return Err(malformed(format!(
+                "PM-owned accepted scope와 developer verify 선언이 일치하지 않습니다: {} — machine_verifiable=false · reason={PM_REVIEW_VERIFY_PM_OWNED_REASON} · expected 실값이 필요합니다",
+                undeclared.join(", ")
+            )));
+        }
+    }
+    let impostors: Vec<&str> = declared.difference(&marked).copied().collect();
+    if !impostors.is_empty() {
+        return Err(malformed(format!(
+            "developer verify가 PM-owned를 선언했지만 accepted scope 표시가 없습니다: {} — scope는 {} prefix로 시작해야 합니다",
+            impostors.join(", "),
+            py_repr_str(PM_REVIEW_PM_OWNED_SCOPE_PREFIX)
+        )));
+    }
+    Ok(marked.intersection(&declared).map(|finding_id| finding_id.to_string()).collect())
+}
+
+// ── 종결 입력 판정 ───────────────────────────────────────────────────────
+
+/// `pm_verified_resolution_input_problem` — resolve 전 확인 입력 판정. 준비가 끝났으면 None, 아니면 사유 글. Err 는 리뷰 역할이
+/// 아닌 `reviewer_role` 과 깊이 초과뿐이다(그 밖의 판독 실패는 사유 글로 접는다 · 함수 계약).
+pub fn pm_verified_resolution_input_problem(
+    ticket_text: &str,
+    rounds: &[Round],
+    reviewer_role: &str,
+    surface_floor: Option<usize>,
+) -> Result<Option<String>, ReviewError> {
+    if !is_review_role(reviewer_role) {
+        return Err(malformed(format!("pm-verified preflight 채널이 review 채널이 아닙니다: {}", py_repr_str(reviewer_role))));
+    }
+    let parsed = parse_pm_review_accepted(ticket_text, rounds)
+        .and_then(|accepted| pm_review_verify_template(ticket_text, rounds, None).map(|template| (accepted, template)));
+    let (review_accepted, template) = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) if error.json_too_deep => return Err(error),
+        Err(error) => return Ok(Some(format!("수락한 지적/verify 입력 파싱 실패[{}]: {}", error.code.as_str(), error.message))),
+    };
+    let accepted_ids: BTreeSet<&str> = review_accepted
+        .accepted
+        .iter()
+        .filter(|(finding, _)| finding.reviewer_role == reviewer_role)
+        .map(|(finding, _)| finding.id.as_str())
+        .collect();
+    let Some(surface_floor) = surface_floor else {
+        return Ok(Some(format!("{reviewer_role} 채널 판정 범위의 남은 지적 하한을 확인할 수 없어 차단합니다(미상)")));
+    };
+    let declared = collect_review_finding_declarations(reviewer_role, rounds, None)?;
+    if declared.len() < surface_floor {
+        return Ok(Some(format!(
+            "{reviewer_role} 채널 판정 범위 finding {}건이 남은 지적 {surface_floor}건에 못 미칩니다 — 전건 처분 후 다시 preflight 하세요",
+            declared.len()
+        )));
+    }
+    if accepted_ids.is_empty() {
+        return pm_verified_evidence_problem(ticket_text, rounds, reviewer_role, Some(surface_floor));
+    }
+    let in_channel = |ids: &mut dyn Iterator<Item = &str>| -> Vec<String> {
+        let mut found: Vec<String> = ids.filter(|id| accepted_ids.contains(id)).map(str::to_string).collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    let missing = in_channel(&mut template.missing.iter().map(String::as_str));
+    if !missing.is_empty() {
+        return Ok(Some(format!("final-fix verify 선언이 없습니다: {}", missing.join(", "))));
+    }
+    let gaps = in_channel(&mut template.gap.iter().map(|(id, _, _)| id.as_str()));
+    if !gaps.is_empty() {
+        return Ok(Some(format!("수정 방법에 빈틈이 있는 finding은 terminal 확인할 수 없습니다: {}", gaps.join(", "))));
+    }
+    let reviewer_only = in_channel(&mut template.reviewer_required.iter().map(|(id, _, _)| id.as_str()));
+    if !reviewer_only.is_empty() {
+        return Ok(Some(format!("임의 machine_verifiable=false finding은 terminal 확인할 수 없습니다: {}", reviewer_only.join(", "))));
+    }
+    let stale = in_channel(&mut template.stale.iter().map(|(id, _, _)| id.as_str()));
+    if !stale.is_empty() {
+        return Ok(Some(format!("final-fix verify 선언이 stale입니다: {}", stale.join(", "))));
+    }
+    let ready: BTreeSet<&str> =
+        template.machine_rows.iter().chain(&template.pm_owned_rows).map(|(_, row)| row.id.as_str()).collect();
+    // 앞 네 갈래가 수락 ID 를 모두 나눈 뒤라 입력이 닿지 않지만 종결 판정의 안전 확인이라 둔다(설계 7장).
+    let uncovered: Vec<&str> = accepted_ids.difference(&ready).copied().collect();
+    if !uncovered.is_empty() {
+        return Ok(Some(format!("terminal 확인 입력으로 분류되지 않은 finding: {}", uncovered.join(", "))));
+    }
+    Ok(None)
+}
+
+/// `review_resolution_input_problem` — 종결의 확인·처분 입력 선검사(남은 것이 없으면 None, 아니면 사유와 해결 방법). 명세 머리말
+/// 판독 실패와 깊이 초과는 엔진 오류다.
+pub fn review_resolution_input_problem(ticket_text: &str, rounds: &[Round]) -> Result<Option<String>, EngineError> {
+    let Some(last) = sorted_by_ordinal(rounds).into_iter().rev().find(|item| item.role == INTERNAL_REVIEW_ROLE) else {
+        return review_absence_problem(ticket_text);
+    };
+    if last.pending {
+        return Ok(Some(format!(
+            "code-reviewer 리뷰 라운드 {:02} 를 돌려받지 않았습니다(빈 양식 그대로) — `pm_delegate.py ticket collect --copy <run-dir> --cwd <슬롯>` 로 돌려받으세요(`pm_delegate.py ticket copies --uncollected` 가 사본 경로를 냅니다)",
+            last.ordinal
+        )));
+    }
+    let Some(residual) = review_residual(rounds).map_err(review_engine_error)? else {
+        return Ok(Some(format!(
+            "판정 범위에 오른 code-reviewer 리뷰 라운드가 없습니다(전부 폐기) — `pm_delegate.py ticket prepare --cluster C-<ticket-group> --role code-reviewer {PREPARE_REOPEN_ORDINAL_FLAG} {} --cwd <슬롯>` 로 재개방해 리뷰를 다시 돌려받으세요",
+            last.ordinal
+        )));
+    };
+    if residual.must_fix == Some(0) {
+        return Ok(None);
+    }
+    let problem = pm_verified_resolution_input_problem(ticket_text, rounds, INTERNAL_REVIEW_ROLE, residual.must_fix)
+        .map_err(review_engine_error)?;
+    Ok(problem.map(|problem| review_residual_problem(&residual, &problem)))
+}
+
+/// code-reviewer 라운드가 없을 때 — 명세 머리말 `tier` 가 pm-direct 면 None, 아니면 리뷰 없음 사유.
+fn review_absence_problem(ticket_text: &str) -> Result<Option<String>, EngineError> {
+    let (frontmatter, _) =
+        parse_ticket_text(ticket_text, TICKET_TEXT_SOURCE).map_err(|error| EngineError::new(error.type_name(), error.to_string()))?;
+    let Value::Map(_) = &frontmatter else {
+        return Err(EngineError::new("AttributeError", format!("'{}' object has no attribute 'get'", frontmatter.type_name())));
+    };
+    if frontmatter.get(TIER_KEY) == Some(&Value::Str(PM_DIRECT_TIER.to_string())) {
+        return Ok(None);
+    }
+    Ok(Some("code-reviewer 리뷰 라운드가 없습니다 — 묶음 종결은 돌려받은 리뷰가 있어야 진행합니다. 같은 하네스면 `pm_delegate.py ticket prepare --cluster C-<ticket-group> --role code-reviewer --cwd <슬롯>` 로 준비해 서브에이전트로, 다르면 `pm_delegate.py --role code-reviewer --cluster C-<ticket-group> --cwd <슬롯>` 로 리뷰하세요".to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::review::ADDITIONAL_REVIEWER_ROLE;
 
     fn round(role: &str, ordinal: u64, text: &str) -> Round {
         Round { ordinal, role: role.into(), file_name: format!("{ordinal:02}-{role}.md"), text: text.into(), pending: false }
@@ -939,10 +1350,10 @@ mod tests {
     fn declarations_skip_broken_rounds_but_not_depth_overflow() {
         let broken = "```pm-review-v1\n{\"a\":1}\n";
         let declared =
-            collect_review_finding_declarations(INTERNAL_REVIEW_ROLE, &[round("code-reviewer", 1, broken), round("code-reviewer", 2, MUST_FIX_REVIEW)]);
+            collect_review_finding_declarations(INTERNAL_REVIEW_ROLE, &[round("code-reviewer", 1, broken), round("code-reviewer", 2, MUST_FIX_REVIEW)], None);
         assert_eq!(declared.unwrap().into_iter().collect::<Vec<_>>(), ["F-001"]);
         let deep = nested_block(PM_REVIEW_BLOCK, REVIEW_FIELDS, TOO_DEEP_ARRAYS);
-        let error = collect_review_finding_declarations(INTERNAL_REVIEW_ROLE, &[round("code-reviewer", 1, &deep)])
+        let error = collect_review_finding_declarations(INTERNAL_REVIEW_ROLE, &[round("code-reviewer", 1, &deep)], None)
             .expect_err("깊이 초과는 건너뛰지 않는다");
         assert_too_deep(error, PM_REVIEW_BLOCK);
     }
@@ -976,6 +1387,65 @@ mod tests {
         assert_eq!(error.code, ReviewErrorCode::Malformed);
         assert_eq!(error.message, "pm-verified 증거 판정 채널이 review 채널이 아닙니다: 'developer'");
         assert!(!error.json_too_deep);
+    }
+
+    /// 추가 리뷰어 라운드 글 — 판 3 블록에 finding ID 들(`head` 는 블록 앞 글).
+    fn external_round_text(head: &str, ids: &[&str]) -> String {
+        let findings: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    "{{\"id\":\"{id}\",\"class\":\"implementation-defect\",\"severity\":\"must-fix\",\"authority\":\"설계\",\"evidence\":\"e\",\"recommendation\":\"r\",\"fix_contract\":{{\"location\":\"src/a.py:1\",\"failure\":\"f\",\"design\":\"d\",\"test\":\"tests/test_a.py\",\"command\":\"make check\",\"expected\":\"ok\"}},\"design_change\":false}}"
+                )
+            })
+            .collect();
+        format!(
+            "## 추가 리뷰 (additional-reviewer · 2026-01-02)\n\n{head}판정: 반려\n\n```pm-review-v1\n{{\"version\":3,\"findings\":[{}],\"confirmations\":[]}}\n```\n",
+            findings.join(",")
+        )
+    }
+
+    /// `test_next_finding_id_sees_the_round_files_not_only_the_spec` — 다음 ID 는 명세와 모든 라운드를 본다.
+    #[test]
+    fn rvrules_next_finding_id_sees_the_round_files_not_only_the_spec() {
+        let rounds = [
+            round(ADDITIONAL_REVIEWER_ROLE, 1, &external_round_text("", &["X-001"])),
+            round(ADDITIONAL_REVIEWER_ROLE, 2, &external_round_text("", &["X-004"])),
+        ];
+        assert_eq!(next_review_finding_id("명세에는 ID 가 없다", ADDITIONAL_REVIEWER_ROLE, &rounds).unwrap(), "X-005");
+        // 999 다음은 자릿수가 늘고, 리뷰 역할이 아니면 malformed 다.
+        assert_eq!(next_review_finding_id("X-999", ADDITIONAL_REVIEWER_ROLE, &[]).unwrap(), "X-1000");
+        assert_eq!(next_review_finding_id("", "developer", &[]).unwrap_err().message, "review 채널이 아닌 역할: developer");
+    }
+
+    /// `test_declarations_count_only_the_surface_rounds`(표 9-4, 옛 상수 대신 `pm_review_refused_line`) — 선언 집합은 거부 표시
+    /// 라운드·산문 인용을 세지 않고, 다음 ID 는 산문 인용까지 넓게 본다.
+    #[test]
+    fn rvrules_declarations_count_only_the_surface_rounds() {
+        let refused_line = crate::review_contract::pm_review_refused_line(ADDITIONAL_REVIEWER_ROLE);
+        let rounds = [
+            round(ADDITIONAL_REVIEWER_ROLE, 1, &external_round_text("", &["X-001"])),
+            round(ADDITIONAL_REVIEWER_ROLE, 2, &external_round_text(&format!("{refused_line}\n\n"), &["X-002"])),
+        ];
+        let spec = "\n산문에서 X-050 을 인용한다.\n";
+        let declared = collect_review_finding_declarations(ADDITIONAL_REVIEWER_ROLE, &rounds, None).unwrap();
+        assert_eq!(declared.into_iter().collect::<Vec<_>>(), ["X-001"]);
+        assert_eq!(next_review_finding_id(spec, ADDITIONAL_REVIEWER_ROLE, &rounds).unwrap(), "X-051");
+        // 앞 순번만 세는 자리(판정 빈 양식의 재선언 판정).
+        assert!(collect_review_finding_declarations(ADDITIONAL_REVIEWER_ROLE, &rounds, Some(1)).unwrap().is_empty());
+    }
+
+    /// D2: finding ID 숫자는 ASCII 만 받는다(Python `\d`·`int()` 는 ASCII 밖 숫자도 받는다). 둘러보기 고정 사례도 본다.
+    #[test]
+    fn rvrules_finding_ids_take_ascii_digits_only() {
+        let ids = |text: &str| collect_review_finding_ids(text, INTERNAL_REVIEW_ROLE).unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!(ids("F-12\u{663}"), ["F-12"]);
+        assert_eq!(next_review_finding_id("F-\u{661}\u{662}\u{663}", INTERNAL_REVIEW_ROLE, &[]).unwrap(), "F-001");
+        assert_eq!(ids("F-001에서 (F-007) F-001"), ["F-001", "F-007"]);
+        for none in ["AF-001", "F-001_x", "F-1234567", "F-F-002", "X-000", "F-", "F-a"] {
+            assert!(ids(none).is_empty(), "{none:?}");
+        }
+        assert_eq!(ids("F-123456"), ["F-123456"]);
     }
 
     #[test]

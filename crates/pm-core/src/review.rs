@@ -14,6 +14,15 @@ pub const PM_REVIEW_DISPOSITION_BLOCK: &str = "pm-review-disposition-v1";
 pub const PM_REVIEW_VERIFY_BLOCK: &str = "pm-review-verify-v1";
 pub const PM_REVIEW_CONFIRMATION_BLOCK: &str = "pm-review-confirmation-v1";
 pub const ARCHITECT_TEST_BLOCK: &str = "pm-architect-tests-v1";
+pub(crate) const ARCHITECT_TEST_VERSION: i128 = 1;
+pub(crate) const ARCHITECT_TEST_PAYLOAD_KEYS: [&str; 2] = ["version", "tests"];
+pub(crate) const ARCHITECT_TEST_ROW_KEYS: [&str; 5] = ["id", "target", "command", "expected", "negative"];
+/// 붙일 시험이 없는 설계의 사유 칸 — `tests` 가 빈 배열일 때만 쓰고 그때는 구체값이 필수다.
+pub const ARCHITECT_TEST_NO_TESTS_REASON_KEY: &str = "no_tests_reason";
+/// 기존 시험 재실행을 뜻하는 계약 대상 접두.
+pub(crate) const PM_REVIEW_EXISTING_TEST_PREFIX: &str = "existing:";
+/// 엔진이 라운드에 붙이는 거부 표시의 이름.
+pub(crate) const PM_REVIEW_REFUSED_MARKER: &str = "pm-review-refused";
 pub const PM_REVIEW_VERSION: i128 = 3;
 pub const PM_REVIEW_SUPPORTED_VERSIONS: [i128; 3] = [1, 2, 3];
 pub const PM_REVIEW_SEVERITY_MIN_VERSION: i128 = 2;
@@ -75,13 +84,13 @@ const COMMAND_FORBIDDEN_TOKENS: [(&str, &str); 9] = [
     ("`", "백틱"),
     ("$(", "`$(`"),
 ];
-const CONTRACT_PLACEHOLDER_WORDS: [&str; 8] = ["todo", "tbd", "placeholder", "n/a", "na", "none", "미정", "미기재"];
+pub(crate) const CONTRACT_PLACEHOLDER_WORDS: [&str; 8] = ["todo", "tbd", "placeholder", "n/a", "na", "none", "미정", "미기재"];
 
 pub const CONFIRM_ROUND_SCOPE_RULE: &str = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다. 기존 finding 은 `confirmations` 로만 참조하고 `findings` 에는 신규 ID 만 쓴다 — 같은 ID 를 양쪽에 실으면 돌려받기가 그 라운드를 거부한다.";
 const NEXT_FINDING_ID_RULE_HEAD: &str = "이번 라운드의 새 finding 은 `";
 const NEXT_FINDING_ID_RULE_TAIL: &str = "` 부터 연번으로 매긴다 — finding ID 는 티켓 전역 유일이라 명세·앞 라운드에 이미 있는 번호를 다시 선언하면 이 라운드를 돌려받지 못한다.";
 const PM_REVIEW_VERIFY_VALUE_RULES: &str = "reason 은 machine_verifiable=false 일 때만 채운다. expected 는 그 커맨드 output 에 그대로 나오는 짧은 부분 문자열만 적는다(수치·핵심 토큰 — 산문 설명은 이 자리가 아니라 라운드 본문에 쓴다). 확인은 rc 0 이고 expected 가 출력에 포함돼야 통과다 — 부재 단언은 `grep -L`/`-c 0` 이 rc 1 이라 통과할 수 없으니 실제 남은 건수를 기대값으로 쓴다.";
-const PM_REVIEW_FIX_TEST_RULE: &str = "fix_contract.test는 새 시험 추가·수정이면 그 시험 파일 경로로 시작한다(구분자 / 가 든 경로, 최상위 파일은 ./이름). 기존 시험 재실행은 existing: 다음 공백 뒤에 그 경로를 적는다. 경로 뒤 설명에 적은 다른 파일은 연결하지 않는다. 트리 안 경로는 새 시험이면 그 파일의 변경을, 기존 시험이면 실재 파일과 location 수정 경로 변경을 요구한다. 절대 경로와 트리 밖 경로는 파일을 보지 않는다. command는 실제 실행한다. 시험 경로가 없는 지적은 location 수정 경로 변경을 요구한다.";
+pub(crate) const PM_REVIEW_FIX_TEST_RULE: &str = "fix_contract.test는 새 시험 추가·수정이면 그 시험 파일 경로로 시작한다(구분자 / 가 든 경로, 최상위 파일은 ./이름). 기존 시험 재실행은 existing: 다음 공백 뒤에 그 경로를 적는다. 경로 뒤 설명에 적은 다른 파일은 연결하지 않는다. 트리 안 경로는 새 시험이면 그 파일의 변경을, 기존 시험이면 실재 파일과 location 수정 경로 변경을 요구한다. 절대 경로와 트리 밖 경로는 파일을 보지 않는다. command는 실제 실행한다. 시험 경로가 없는 지적은 location 수정 경로 변경을 요구한다.";
 
 fn concrete_fix_contract_rule() -> String {
     format!(
@@ -110,6 +119,37 @@ impl ReviewErrorCode {
             ReviewErrorCode::DecisionRequired => "decision-required",
             ReviewErrorCode::RepeatedUnresolved => "repeated-unresolved",
         }
+    }
+
+    /// `PM_REVIEW_FORM_BLOCKING_CODES` — developer 빈 양식을 낮추지 않고 거부하는 코드(판정을 세우지 못한 두 상태).
+    pub fn blocks_developer_form(self) -> bool {
+        matches!(self, ReviewErrorCode::Pending | ReviewErrorCode::DecisionRequired)
+    }
+}
+
+/// `_pm_review_prescription(code, ticket, channels)` — 판정 거부 코드별 해결 방법. "pending" 이고 채널이 있으면 채널마다
+/// 실행할 명령을 낸다.
+pub fn pm_review_prescription(code: ReviewErrorCode, ticket: &str, channels: &[(String, u64)]) -> String {
+    if code == ReviewErrorCode::Pending && !channels.is_empty() {
+        let commands: Vec<String> = channels
+            .iter()
+            .map(|(role, ordinal)| {
+                format!(
+                    "`python3 .project_manager/tools/pm_delegate.py review disposition-template --ticket {ticket} --reviewer-role {role} --ordinal {ordinal}`"
+                )
+            })
+            .collect();
+        return format!("다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition하세요: {}", commands.join("; "));
+    }
+    match code {
+        ReviewErrorCode::Unsealed => "라운드 순번이 깨졌다 — `tickets/rounds/<ticket>/` 의 빠진 순번을 board git 이력에서 복원하라(라운드 파일은 돌려받은 뒤 불변이다)".to_string(),
+        ReviewErrorCode::Malformed => "오류 문구가 가리키는 블록(리뷰 라운드의 pm-review-v1 블록 또는 명세의 PM 판정 블록)을 versioned block 계약에 맞춰 보정한 뒤 다시 판정하세요".to_string(),
+        ReviewErrorCode::Pending => format!(
+            "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: `python3 .project_manager/tools/pm_delegate.py review disposition-template --ticket {ticket}` (오류의 대상 채널이 여러 개면 채널마다 `--reviewer-role <{}>`를 붙여 반복하세요)",
+            REVIEW_ROLES.join("|")
+        ),
+        ReviewErrorCode::DecisionRequired => "현재 티켓을 정지하고 필요한 사용자 결정을 요청하세요".to_string(),
+        ReviewErrorCode::RepeatedUnresolved => "추가 fix/review loop를 열지 말고 현재 티켓을 정지해 사용자에게 보고하세요".to_string(),
     }
 }
 
@@ -158,6 +198,9 @@ pub fn jrepr(v: &JValue) -> String {
 pub struct Block {
     pub kind: String,
     pub value: Vec<(String, JValue)>,
+    /// 여는 펜스 줄의 시작과 닫는 펜스 줄(줄 끝 포함)의 끝 — 같은 글의 바이트 자리다(합치기가 그 자리를 바꿔 끼운다).
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Block {
@@ -177,6 +220,12 @@ fn fence_candidate_re() -> &'static Regex {
 /// `_pm_review_json_blocks` — 정확한 versioned fence 만 읽고 손상·미종결·중첩은 거부.
 pub fn json_blocks(text: &str) -> Result<Vec<Block>, ReviewError> {
     let lines = py_splitlines(text, true);
+    let mut offsets = Vec::with_capacity(lines.len());
+    let mut offset = 0;
+    for line in &lines {
+        offsets.push(offset);
+        offset += line.len();
+    }
     let supported = [PM_REVIEW_BLOCK, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_VERIFY_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK];
     let mut blocks = Vec::new();
     let mut index = 0;
@@ -209,7 +258,7 @@ pub fn json_blocks(text: &str) -> Result<Vec<Block>, ReviewError> {
         let JValue::Obj(value) = value else {
             return Err(malformed(format!("{candidate} payload는 JSON object여야 합니다")));
         };
-        blocks.push(Block { kind: candidate, value });
+        blocks.push(Block { kind: candidate, value, start: offsets[index], end: offsets[closing] + lines[closing].len() });
         index = closing + 1;
     }
     Ok(blocks)
@@ -233,7 +282,7 @@ pub fn exact_keys(value: &[(String, JValue)], expected: &[&str], label: &str) ->
     )))
 }
 
-fn get<'a>(value: &'a [(String, JValue)], key: &str) -> Option<&'a JValue> {
+pub(crate) fn get<'a>(value: &'a [(String, JValue)], key: &str) -> Option<&'a JValue> {
     value.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
@@ -272,7 +321,7 @@ pub(crate) fn contract_placeholder_re() -> &'static Regex {
     })
 }
 
-fn contract_string(value: Option<&JValue>, field: &str) -> Result<String, ReviewError> {
+pub(crate) fn contract_string(value: Option<&JValue>, field: &str) -> Result<String, ReviewError> {
     let text = nonempty_string(value, field)?;
     if contract_placeholder_re().is_match(&text) {
         return Err(malformed(format!("{field}를 placeholder가 아닌 실값으로 채워야 합니다")));
@@ -280,7 +329,7 @@ fn contract_string(value: Option<&JValue>, field: &str) -> Result<String, Review
     Ok(text)
 }
 
-fn command_shape_hint() -> String {
+pub(crate) fn command_shape_hint() -> String {
     let mut labels: Vec<&str> = Vec::new();
     for (_, label) in COMMAND_FORBIDDEN_TOKENS {
         if !labels.contains(&label) {
@@ -734,10 +783,11 @@ pub fn refused_marker_present(text: &str) -> bool {
 // ── 빈 양식 렌더 (무편집 판정이 같은 렌더와 견준다) ─────────────────────────
 
 /// `_pm_review_render_json` 의 입력 — `Raw` 는 따옴표 없이 낸다(`_PMReviewRawPlaceholder`).
+#[derive(Clone)]
 pub enum FormJson {
     Raw(String),
     Str(String),
-    Int(i64),
+    Int(i128),
     Bool(bool),
     Arr(Vec<FormJson>),
     Obj(Vec<(String, FormJson)>),
@@ -757,11 +807,11 @@ pub fn render_json(v: &FormJson) -> String {
     }
 }
 
-fn s(v: &str) -> FormJson {
+pub(crate) fn s(v: &str) -> FormJson {
     FormJson::Str(v.to_string())
 }
 
-fn obj(entries: Vec<(&str, FormJson)>) -> FormJson {
+pub(crate) fn obj(entries: Vec<(&str, FormJson)>) -> FormJson {
     FormJson::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
@@ -816,14 +866,30 @@ pub fn render_pm_review_block_skeleton(
         })
         .collect();
     let payload = obj(vec![
-        ("version", FormJson::Int(PM_REVIEW_VERSION as i64)),
+        ("version", FormJson::Int(PM_REVIEW_VERSION)),
         ("findings", FormJson::Arr(vec![finding])),
         ("confirmations", FormJson::Arr(confirmations)),
     ]);
     Ok(format!("```{PM_REVIEW_BLOCK}\n{}\n```\n", render_json(&payload)))
 }
 
-/// `render_pm_review_verify_skeleton(rows)` — 행 값은 본문에서 되읽은 4칸(프리필).
+/// 프리필 값이 없는 verify 행의 값 자리 안내(`render_pm_review_verify_skeleton` 의 `hints`).
+fn verify_value_hint(key: &str) -> String {
+    match key {
+        "command" => format!(
+            "<machine_verifiable=true 면 {}(cwd 무관하게 대상을 절대경로로 쓰고 `cd X &&` 는 쓰지 않는다 — `&`가 금지 문자다), 아니면 빈 문자열>",
+            command_shape_hint()
+        ),
+        "expected" => format!(
+            "<machine_verifiable=true 면 fix 후 그 커맨드 output 의 기대값, false 면 무엇이 참이어야 하는지 한 줄, reason={PM_REVIEW_VERIFY_GAP_REASON} 이면 빈틈 요지 한 줄>"
+        ),
+        "before" => "<machine_verifiable=true 면 fix 전 실값, 아니면 빈 문자열>".to_string(),
+        _ => format!("<{} 중 하나 또는 빈 문자열>", PM_REVIEW_VERIFY_REASONS.join("|")),
+    }
+}
+
+/// `render_pm_review_verify_skeleton(rows)` — 행 값은 그 ID 의 최신 선언 4칸(프리필)이다. 프리필이 빈 목록인 행(Python `None`)은
+/// 값 자리마다 안내 글을 낸다.
 pub fn render_pm_review_verify_skeleton(rows: &[(String, Vec<(String, String)>)]) -> String {
     let form_rows: Vec<FormJson> = rows
         .iter()
@@ -833,6 +899,7 @@ pub fn render_pm_review_verify_skeleton(rows: &[(String, Vec<(String, String)>)]
                 let value = match key {
                     "id" => s(id),
                     "machine_verifiable" => FormJson::Raw(MACHINE_VERIFIABLE_PLACEHOLDER.into()),
+                    other if prefill.is_empty() => FormJson::Str(verify_value_hint(other)),
                     other => s(prefill.iter().find(|(k, _)| k == other).map(|(_, v)| v.as_str()).unwrap_or("")),
                 };
                 entries.push((key.to_string(), value));
@@ -904,6 +971,22 @@ fn sub_not_after_backslash(line: &str) -> String {
     }
     out.push_str(&line[last..]);
     out
+}
+
+/// `_pm_review_verify_form_values(row)` — 선언 행에서 빈 양식이 다시 실을 값(`PM_REVIEW_VERIFY_FORM_VALUE_KEYS` 차례).
+pub fn verify_form_values(row: &VerifyRow) -> Vec<(String, String)> {
+    PM_REVIEW_VERIFY_FORM_VALUE_KEYS
+        .iter()
+        .map(|key| {
+            let value = match *key {
+                "command" => &row.command,
+                "expected" => &row.expected,
+                "before" => &row.before,
+                _ => &row.reason,
+            };
+            (key.to_string(), value.clone())
+        })
+        .collect()
 }
 
 pub fn concrete_fix_contract_notice() -> String {
