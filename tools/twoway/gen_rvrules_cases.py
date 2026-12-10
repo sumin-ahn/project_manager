@@ -727,7 +727,8 @@ for args in rec_args("review_contract", "_pm_review_observed_excerpt"):
 limit = rc.PM_REVIEW_CONFIRMATION_OBSERVED_LIMIT
 for text, expected in (("짧음", "x"), ("a" * limit, "zz"), ("a" * (limit + 1), "zz"), ("가" * 3000 + "찾음" + "나" * 10, "찾음"),
                        ("찾음" + "x" * 3000, "찾음"), ("x" * 3000 + "찾음", "찾음"), ("x" * 1500 + " 12 passed " + "y" * 1500, "3 passed"),
-                       ("x" * 2500, ""), ("\U0001F600" * 2500, "\U0001F600")):
+                       ("x" * 2500, ""), ("\U0001F600" * 2500, "\U0001F600"),
+                       ("x" + "찾" + "y" * 1999, "찾")):  # 창 시작이 1(앞 줄임표만)
     case("contract", "review_contract::pm_review_observed_excerpt", [text, expected], rc._pm_review_observed_excerpt, text, expected)
 for role in ("code-reviewer", "additional-reviewer", "x"):
     case("contract", "review_contract::pm_review_refused_line", [role], rc.pm_review_refused_line, role)

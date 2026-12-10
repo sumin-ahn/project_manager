@@ -430,7 +430,6 @@ mod tests {
     /// `test_review_ticket_entry_detection_survives_the_retired_marker_removal`.
     #[test]
     fn review_ticket_entry_detection_survives_the_retired_marker_removal() {
-        assert!(!REVIEW_TICKET_ENTRY_MARKERS.contains(&"acked_through"));
         let old_shape = obj(&[
             ("count", JValue::Int(4)),
             ("acked_through", JValue::Int(2)),

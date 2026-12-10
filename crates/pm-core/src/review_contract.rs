@@ -26,7 +26,8 @@ use crate::review_state::{
 };
 use crate::review_verdict::{canonical_verdict_forms, NONE_ITEM_TOKENS, PASS_VERDICT_TOKENS, REJECT_VERDICT_TOKENS};
 use crate::round_rules::Round;
-use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_repr_str_list, py_rstrip, py_splitlines};
+use crate::slot_git_rules::py_split_first_whitespace;
+use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_rstrip, py_splitlines};
 use pm_pycompat::pyjson::{dumps, loads_rejecting_duplicates, JValue, JsonErrorKind, JsonLayout};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -290,66 +291,36 @@ pub enum ContractTestRequirement {
     Location,
 }
 
-/// Python `value.split(maxsplit=1)` — 첫 토큰과(있으면) 앞 공백을 뗀 나머지. 공백은 Python `isspace`.
-fn split_first_token(value: &str) -> Vec<&str> {
-    let trimmed = value.trim_start_matches(py_isspace);
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    match trimmed.find(py_isspace) {
-        None => vec![trimmed],
-        Some(end) => {
-            let rest = trimmed[end..].trim_start_matches(py_isspace);
-            if rest.is_empty() {
-                vec![&trimmed[..end]]
-            } else {
-                vec![&trimmed[..end], rest]
-            }
-        }
-    }
-}
-
 /// `_CONTRACT_DRIVE_ABSOLUTE_RE.match` — `\` 를 `/` 로 바꾼 뒤의 드라이브 절대 경로(`C:/…`).
 fn drive_absolute_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^[A-Za-z]:/").unwrap())
 }
 
-/// Python `posixpath.normpath(path)`.
-fn posix_normpath(path: &str) -> String {
-    if path.is_empty() {
-        return ".".to_string();
-    }
-    let initial_slashes = if path.starts_with("//") && !path.starts_with("///") {
-        2
-    } else if path.starts_with('/') {
-        1
-    } else {
-        0
-    };
+/// Python `posixpath.normpath(path)` 의 상대 경로 몫 — 부르는 곳(`first_token_target`)이 `/` 로 시작하는 경로를 먼저 트리 밖
+/// 대상으로 돌려보내므로 상대 경로만 받는다.
+fn normalize_relative_posix_path(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part != ".." || (initial_slashes == 0 && parts.is_empty()) || parts.last() == Some(&"..") {
+        if part != ".." || parts.is_empty() || parts.last() == Some(&"..") {
             parts.push(part);
-        } else if !parts.is_empty() {
+        } else {
             parts.pop();
         }
     }
-    let joined = format!("{}{}", "/".repeat(initial_slashes), parts.join("/"));
-    if joined.is_empty() {
+    if parts.is_empty() {
         ".".to_string()
     } else {
-        joined
+        parts.join("/")
     }
 }
 
 /// 값의 첫 토큰 경로 — 구분자(`/`·`\`)가 없으면 None.
 fn first_token_target(value: &str) -> Option<ContractTarget> {
-    let head = split_first_token(value);
-    let raw = head.first().and_then(|token| contract_target_path(token)).map_or("", |path| path.trim_end_matches('.'));
+    let raw = py_split_first_whitespace(value).and_then(|(token, _)| contract_target_path(token)).map_or("", |path| path.trim_end_matches('.'));
     if !raw.contains(['/', '\\']) {
         return None;
     }
@@ -357,7 +328,7 @@ fn first_token_target(value: &str) -> Option<ContractTarget> {
     if posix.starts_with('/') || drive_absolute_re().is_match(&posix) {
         return Some(ContractTarget { path: raw.to_string(), in_tree: false });
     }
-    let normalized = posix_normpath(&posix);
+    let normalized = normalize_relative_posix_path(&posix);
     if normalized == ".." || normalized.starts_with("../") {
         return Some(ContractTarget { path: raw.to_string(), in_tree: false });
     }
@@ -379,10 +350,9 @@ pub fn contract_target(value: &str, field: &str, required: bool) -> Result<Optio
 
 /// `_contract_test_requirement(value, field, required)` — 계약 대상 칸이 이번 라운드에 요구하는 것.
 pub fn contract_test_requirement(value: &str, field: &str, required: bool) -> Result<ContractTestRequirement, DelegateError> {
-    let parts = split_first_token(value);
-    if let Some(first) = parts.first().filter(|first| first.starts_with(PM_REVIEW_EXISTING_TEST_PREFIX)) {
-        let path = match parts.as_slice() {
-            [_, path] if *first == PM_REVIEW_EXISTING_TEST_PREFIX => *path,
+    if let Some((first, rest)) = py_split_first_whitespace(value).filter(|(first, _)| first.starts_with(PM_REVIEW_EXISTING_TEST_PREFIX)) {
+        let path = match rest {
+            Some(path) if first == PM_REVIEW_EXISTING_TEST_PREFIX => path,
             _ => {
                 return Err(DelegateError::new(format!(
                     "{field}는 {PM_REVIEW_EXISTING_TEST_PREFIX} 다음에 공백과 테스트 경로가 필요합니다"
@@ -545,22 +515,11 @@ fn form_object(keys: &[&str], values: &[(String, FormJson)]) -> FormJson {
     FormJson::Obj(
         keys.iter()
             .map(|key| {
-                let value = values.iter().find(|(name, _)| name == key).map_or_else(|| s(""), |(_, value)| clone_form(value));
+                let value = values.iter().find(|(name, _)| name == key).map_or_else(|| s(""), |(_, value)| value.clone());
                 (key.to_string(), value)
             })
             .collect(),
     )
-}
-
-fn clone_form(value: &FormJson) -> FormJson {
-    match value {
-        FormJson::Raw(text) => FormJson::Raw(text.clone()),
-        FormJson::Str(text) => FormJson::Str(text.clone()),
-        FormJson::Int(number) => FormJson::Int(*number),
-        FormJson::Bool(flag) => FormJson::Bool(*flag),
-        FormJson::Arr(items) => FormJson::Arr(items.iter().map(clone_form).collect()),
-        FormJson::Obj(entries) => FormJson::Obj(entries.iter().map(|(key, item)| (key.clone(), clone_form(item))).collect()),
-    }
 }
 
 fn pair(key: &str, value: FormJson) -> (String, FormJson) {

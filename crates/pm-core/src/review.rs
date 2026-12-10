@@ -783,6 +783,7 @@ pub fn refused_marker_present(text: &str) -> bool {
 // ── 빈 양식 렌더 (무편집 판정이 같은 렌더와 견준다) ─────────────────────────
 
 /// `_pm_review_render_json` 의 입력 — `Raw` 는 따옴표 없이 낸다(`_PMReviewRawPlaceholder`).
+#[derive(Clone)]
 pub enum FormJson {
     Raw(String),
     Str(String),
