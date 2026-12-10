@@ -1,0 +1,214 @@
+//! PM 운영 log 저장 (Python `infra/log_store.py` 의 `next_archive_index`·`_replace_atomic`). log 잠금과 덧붙이기는 R4-03 이 이 파일에
+//! 더한다. 글자 그대로 읽기(`_read_text_exact`)는 `fs::read_text_keep_newlines` 다.
+
+use crate::fnmatch::glob_names;
+use crate::fs::{atomic_replace, is_absent, FsError};
+use pm_core::exit::EngineError;
+use regex::Regex;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// 보관 조각 이름 `NNNN-*.md`(숫자 넷과 `-` 로 시작).
+const ARCHIVE_SLICE_PATTERN: &str = "[0-9][0-9][0-9][0-9]-*.md";
+/// 새 log 교체 파일의 권한(Python `os.open(…, 0o644)`, unix 는 umask 적용).
+#[cfg(unix)]
+const REPLACE_MODE: u32 = 0o644;
+
+fn archive_index_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(\d{4})-").expect("상수 정규식"))
+}
+
+/// `next_archive_index` — 보관 폴더의 다음 조각 번호(조각 번호 최대 + 1, 최소 1. 0000 은 옛 판 몫). 폴더가 없거나 파일이면 1.
+/// 폴더 읽기 실패는 엔진 오류다(Python 은 순번 1 로 넘어간다, D10).
+pub fn next_archive_index(archive_dir: &Path) -> Result<u32, EngineError> {
+    let mut highest = 0;
+    for name in glob_names(archive_dir, ARCHIVE_SLICE_PATTERN)? {
+        if let Some(caps) = archive_index_re().captures(&name) {
+            // glob 이 ASCII 숫자 넷을 이미 골랐다.
+            highest = highest.max(caps[1].parse::<u32>().expect("ASCII 숫자 넷"));
+        }
+    }
+    Ok(highest + 1)
+}
+
+/// 같은 폴더의 교체 임시 파일 `.<이름>.tmp`(K10, D11).
+fn replace_temp_path(path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().expect("교체 대상은 파일 이름을 가진다"));
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+/// 임시 파일을 새로 만들어(남은 것은 먼저 지운다) 글을 바이트 그대로 쓴다.
+fn write_new_temp(temp: &Path, text: &str) -> Result<(), FsError> {
+    match std::fs::remove_file(temp) {
+        Ok(()) => {}
+        Err(error) if is_absent(&error) => {}
+        Err(error) => return Err(FsError::io(error, temp)),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, REPLACE_MODE);
+    let mut file = options.open(temp).map_err(|error| FsError::io(error, temp))?;
+    file.write_all(text.as_bytes()).map_err(|error| FsError::io(error, temp))
+}
+
+/// `_replace_atomic` — 같은 폴더의 임시 파일 `.<이름>.tmp` 에 글을 바이트 그대로(개행 번역 없음) 쓰고 `fs::atomic_replace` 로 바꿔
+/// 끼운다. 결과 권한은 unix 0o644 에서 umask 를 뺀 값이고(기존 파일 권한을 잇지 않는다), 부모 폴더는 만들지 않는다. 실패하면 임시
+/// 파일을 지우고, 그것도 실패하면 `TempLeft` 다. 절대 경로만 받는다.
+///
+/// 부르는 쪽이 log 잠금을 쥔 채로 부른다(임시 이름이 고정이라 잠금 밖 동시 교체는 서로의 임시 파일을 지운다).
+pub fn replace_atomic(path: &Path, text: &str) -> Result<(), FsError> {
+    assert!(path.is_absolute(), "replace_atomic 은 절대 경로만 받는다: {}", crate::paths::display(path));
+    let temp = replace_temp_path(path);
+    match write_new_temp(&temp, text).and_then(|()| atomic_replace(&temp, path)) {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_file(&temp) {
+            Ok(()) => Err(error),
+            Err(cleanup) if is_absent(&cleanup) => Err(error),
+            Err(cleanup) => Err(FsError::TempLeft {
+                error: Box::new(error),
+                temp: crate::paths::display(&temp),
+                cleanup: Box::new(FsError::io(cleanup, &temp)),
+            }),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Python `test_pm_log.py` 의 보관 순번 시험 3개와 교체의 바이트·권한·남은 임시·실패(저장 측정 `measure_store.json` 값).
+    use super::*;
+    use crate::tempdir::TempDir;
+
+    fn touch(dir: &Path, names: &[&str]) {
+        std::fs::create_dir_all(dir).unwrap();
+        for name in names {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn next_archive_index_empty_dir_reserves_legacy() {
+        let d = TempDir::new();
+        let archive = d.path().join("archive");
+        assert_eq!(next_archive_index(&archive).unwrap(), 1, "없음");
+        std::fs::create_dir(&archive).unwrap();
+        assert_eq!(next_archive_index(&archive).unwrap(), 1, "빈 폴더");
+        let file = d.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(next_archive_index(&file).unwrap(), 1, "파일");
+    }
+
+    #[test]
+    fn next_archive_index_after_existing() {
+        let d = TempDir::new();
+        let archive = d.path().join("archive");
+        touch(&archive, &["0000-legacy.md", "0001-2026-06-01_to_2026-06-05.md", "0002-2026-06-06_to_2026-06-10.md"]);
+        assert_eq!(next_archive_index(&archive).unwrap(), 3);
+    }
+
+    #[test]
+    fn next_archive_index_handles_gaps() {
+        let d = TempDir::new();
+        let archive = d.path().join("archive");
+        touch(&archive, &["0001-a.md", "0005-b.md", "current.md", "README.md"]);
+        assert_eq!(next_archive_index(&archive).unwrap(), 6);
+        // 저장 측정 `mixed`: `0004-.md`, 폴더 `0006-dir.md`, 다섯 자리·아라비아 숫자·숨은 이름은 조각이 아니다. `0010-x.MD` 는 Windows 만 받는다.
+        touch(&archive, &["0004-.md", "12345-x.md", "٠٠٠٩-x.md", ".0008-h.md", "0010-x.MD"]);
+        std::fs::create_dir(archive.join("0006-dir.md")).unwrap();
+        assert_eq!(next_archive_index(&archive).unwrap(), if cfg!(windows) { 11 } else { 7 });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn next_archive_index_unreadable_folder_is_engine_error() {
+        // D10: Python 은 glob 이 권한 오류를 삼켜 1 이다.
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new();
+        let archive = d.path().join("archive");
+        touch(&archive, &["0001-a.md"]);
+        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = next_archive_index(&archive);
+        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.unwrap_err().kind, "PermissionError");
+        let looped = d.path().join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        assert_eq!(next_archive_index(&looped).unwrap_err().kind, "OSError", "고리 링크(ELOOP)");
+    }
+
+    #[test]
+    fn replace_atomic_keeps_bytes_and_leaves_no_temp() {
+        let d = TempDir::new();
+        let target = d.path().join("current.md");
+        replace_atomic(&target, "a\r\nb\nc\r").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"a\r\nb\nc\r");
+        assert_eq!(names(d.path()), ["current.md"]);
+        // 남은 임시 파일은 지우고 새로 만든다.
+        std::fs::write(d.path().join(".current.md.tmp"), "옛 찌꺼기").unwrap();
+        replace_atomic(&target, "새 글\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "새 글\n");
+        assert_eq!(names(d.path()), ["current.md"]);
+        // 부모 폴더는 만들지 않는다.
+        let missing = d.path().join("none").join("current.md");
+        let error = EngineError::from(replace_atomic(&missing, "x").unwrap_err());
+        assert_eq!(error.kind, "FileNotFoundError");
+        assert!(!d.path().join("none").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_atomic_permission_is_0644_minus_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new();
+        let target = d.path().join("current.md");
+        let expected = REPLACE_MODE & !current_umask();
+        replace_atomic(&target, "x").unwrap();
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, expected);
+        // 기존 0o600 파일도 교체 뒤에는 새 권한이다. 남은 임시 파일의 권한도 잇지 않는다.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let temp = d.path().join(".current.md.tmp");
+        std::fs::write(&temp, "").unwrap();
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600)).unwrap();
+        replace_atomic(&target, "y").unwrap();
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, expected);
+        // 읽기 전용 폴더: PermissionError, 대상은 그대로.
+        let ro = d.path().join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::write(ro.join("current.md"), "old").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = replace_atomic(&ro.join("current.md"), "new");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(EngineError::from(result.unwrap_err()).kind, "PermissionError");
+        assert_eq!(std::fs::read_to_string(ro.join("current.md")).unwrap(), "old");
+        assert_eq!(names(&ro), ["current.md"]);
+    }
+
+    #[cfg(unix)]
+    fn current_umask() -> u32 {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let d = TempDir::new();
+        let probe = d.path().join("probe");
+        std::fs::OpenOptions::new().write(true).create(true).mode(0o777).open(&probe).unwrap();
+        0o777 & !(std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_atomic_windows_has_no_readonly_attribute() {
+        let d = TempDir::new();
+        let target = d.path().join("current.md");
+        replace_atomic(&target, "a\r\nb\n").unwrap();
+        assert!(!std::fs::metadata(&target).unwrap().permissions().readonly());
+        assert_eq!(names(d.path()), ["current.md"]);
+    }
+}

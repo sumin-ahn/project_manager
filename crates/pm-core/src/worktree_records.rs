@@ -293,6 +293,102 @@ pub struct GitWorktree {
     pub bare: bool,
 }
 
+/// `TaskActiveElsewhere` — 같은 task 에 다른 하네스 세션의 열린 기록이 있다(동시 세션 거부). 판정은 부르는 쪽(R5-04 `bind_task`)이 한다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskActiveElsewhere {
+    pub name: String,
+    /// 그 기록의 시작 시각(없으면 "").
+    pub started: String,
+}
+
+impl TaskActiveElsewhere {
+    pub const TYPE_NAME: &'static str = "TaskActiveElsewhere";
+}
+
+impl std::fmt::Display for TaskActiveElsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "task {} 에 열린 세션 기록이 있습니다", pm_pycompat::pyfmt::py_repr_str(&self.name))?;
+        if !self.started.is_empty() {
+            write!(f, " (task 시작: {})", self.started)?;
+        }
+        Ok(())
+    }
+}
+
+/// `SlotStatus` — 슬롯 한 줄 상태(branch, `@{upstream}` 해소, submodule 역할). 빈 `submodules` 는 submodule 없는 슬롯이다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotStatus {
+    pub slot: String,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub upstream_ok: bool,
+    pub submodules: Vec<SubmoduleStatus>,
+}
+
+/// 기록 head 와 live head 의 관계(`HEAD_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadRelation {
+    /// 같은 branch, 같은 head.
+    Match,
+    /// 같은 branch, live 가 기록 head 의 후손(crash 뒤 재개).
+    Descendant,
+    /// branch 가 바뀜, 또는 후손이 아님.
+    Diverged,
+    /// 기록·live head 가운데 하나가 없음.
+    Unknown,
+}
+
+impl HeadRelation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HeadRelation::Match => "match",
+            HeadRelation::Descendant => "descendant",
+            HeadRelation::Diverged => "diverged",
+            HeadRelation::Unknown => "unknown",
+        }
+    }
+}
+
+/// `GitCompareResult` — 기록된 `lease.git`(기대)과 live 슬롯 상태의 대조. branch 는 JSON 값 그대로(없는 칸은 null)다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitCompareResult {
+    pub slot: String,
+    /// 대여 행이 없거나 `git` 칸이 객체가 아니다(대조를 하지 않는다).
+    pub unrecorded: bool,
+    pub recorded_branch: JValue,
+    pub live_branch: JValue,
+    pub branch_match: bool,
+    pub head_relation: HeadRelation,
+}
+
+impl GitCompareResult {
+    /// branch 가 바뀌었거나 head 가 diverged. 기록이 없으면 거짓이다.
+    pub fn fail_loud(&self) -> bool {
+        !self.unrecorded && (!self.branch_match || self.head_relation == HeadRelation::Diverged)
+    }
+}
+
+/// `_head_relation` — head 가운데 하나라도 없거나 빈 글이면 unknown, branch 가 다르면 diverged, head 가 같으면 match, 그 밖은
+/// `is_ancestor(기록, live)` 참이면 descendant, 거짓이면 diverged. `is_ancestor` 의 오류는 그대로 올린다.
+pub fn head_relation<E>(
+    recorded_branch: &JValue,
+    recorded_head: Option<&str>,
+    live_branch: &JValue,
+    live_head: Option<&str>,
+    is_ancestor: impl FnOnce(&str, &str) -> Result<bool, E>,
+) -> Result<HeadRelation, E> {
+    let (Some(recorded), Some(live)) = (recorded_head.filter(|h| !h.is_empty()), live_head.filter(|h| !h.is_empty())) else {
+        return Ok(HeadRelation::Unknown);
+    };
+    if recorded_branch != live_branch {
+        return Ok(HeadRelation::Diverged);
+    }
+    if recorded == live {
+        return Ok(HeadRelation::Match);
+    }
+    Ok(if is_ancestor(recorded, live)? { HeadRelation::Descendant } else { HeadRelation::Diverged })
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `tests/test_worktree_pool.py` 의 Lease·Task 시험 15개와 `test_session_alive_from_records.py` 1개(설계 시험 대응표).
@@ -533,5 +629,71 @@ mod tests {
         assert_eq!(SlotFoldersRefused::TYPE_NAME, "SlotFoldersRefused");
         assert_eq!(PRESERVED_RECORD_KEYS, ["pm-slot", "pm-preserved-at", "pm-preserved-reason"]);
         assert_eq!(PARENT_RECORDS_PATTERN, "^branch\\..*\\.pm-(parent|fork)$");
+    }
+
+    // Python `test_worktree_pool.py` 의 `_head_relation` 시험 5개. 조상 검사는 부른 횟수와 인자를 본다.
+    const OLD_SHA: &str = "0000000000000000000000000000000000000000";
+    const NEW_SHA: &str = "1111111111111111111111111111111111111111";
+
+    fn branch(name: &str) -> JValue {
+        JValue::Str(name.into())
+    }
+
+    fn relation(recorded: (&str, Option<&str>), live: (&str, Option<&str>), ancestor: Option<bool>) -> (HeadRelation, Vec<(String, String)>) {
+        let mut calls = Vec::new();
+        let result = head_relation(&branch(recorded.0), recorded.1, &branch(live.0), live.1, |a: &str, d: &str| {
+            calls.push((a.to_string(), d.to_string()));
+            Ok::<bool, ()>(ancestor.expect("조상 검사를 부르지 않아야 한다"))
+        })
+        .unwrap();
+        (result, calls)
+    }
+
+    #[test]
+    fn head_relation_match_same_head() {
+        assert_eq!(relation(("a1", Some(OLD_SHA)), ("a1", Some(OLD_SHA)), None).0, HeadRelation::Match);
+    }
+
+    #[test]
+    fn head_relation_unknown_when_head_missing() {
+        assert_eq!(relation(("a1", None), ("a1", Some(OLD_SHA)), None).0, HeadRelation::Unknown);
+        assert_eq!(relation(("a1", Some(OLD_SHA)), ("a1", None), None).0, HeadRelation::Unknown);
+        assert_eq!(relation(("a1", Some("")), ("a2", Some(OLD_SHA)), None).0, HeadRelation::Unknown, "빈 head 는 없음과 같다");
+    }
+
+    #[test]
+    fn head_relation_branch_change_is_diverged() {
+        // 브랜치가 바뀌면 조상 검사를 부르지 않는다.
+        assert_eq!(relation(("a1", Some(OLD_SHA)), ("a2", Some(NEW_SHA)), None), (HeadRelation::Diverged, vec![]));
+    }
+
+    #[test]
+    fn head_relation_descendant_is_notice() {
+        let (result, calls) = relation(("a1", Some(OLD_SHA)), ("a1", Some(NEW_SHA)), Some(true));
+        assert_eq!(result, HeadRelation::Descendant);
+        assert_eq!(calls, [(OLD_SHA.to_string(), NEW_SHA.to_string())]);
+        let failed = head_relation(&branch("a1"), Some(OLD_SHA), &branch("a1"), Some(NEW_SHA), |_: &str, _: &str| Err::<bool, &str>("git"));
+        assert_eq!(failed, Err("git"), "조상 검사 오류는 값으로 바뀌지 않는다");
+    }
+
+    #[test]
+    fn head_relation_nonancestor_is_diverged() {
+        let result = relation(("a1", Some(OLD_SHA)), ("a1", Some(NEW_SHA)), Some(false)).0;
+        assert_eq!(result, HeadRelation::Diverged);
+        let compared = GitCompareResult {
+            slot: "work/A_1".into(),
+            unrecorded: false,
+            recorded_branch: branch("a1"),
+            live_branch: branch("a1"),
+            branch_match: true,
+            head_relation: result,
+        };
+        assert!(compared.fail_loud());
+        assert!(!GitCompareResult { unrecorded: true, branch_match: false, ..compared.clone() }.fail_loud());
+        assert!(!GitCompareResult { head_relation: HeadRelation::Descendant, ..compared }.fail_loud());
+        assert_eq!(HeadRelation::Descendant.as_str(), "descendant");
+        let elsewhere = TaskActiveElsewhere { name: "job".into(), started: "2026-12-10T09:00:00+09:00".into() };
+        assert_eq!(elsewhere.to_string(), "task 'job' 에 열린 세션 기록이 있습니다 (task 시작: 2026-12-10T09:00:00+09:00)");
+        assert_eq!(TaskActiveElsewhere { started: String::new(), ..elsewhere }.to_string(), "task 'job' 에 열린 세션 기록이 있습니다");
     }
 }

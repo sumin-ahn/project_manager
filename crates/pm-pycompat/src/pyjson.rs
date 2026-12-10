@@ -544,6 +544,15 @@ pub fn py_str_or_empty(value: Option<&JValue>) -> String {
     }
 }
 
+/// Python `str(value)` — 없음·null 은 `None`, 글은 그대로, 그 밖은 Python 표기(`True`, 정수, 실수 repr, 배열·객체는 repr).
+pub fn py_str_value(value: Option<&JValue>) -> String {
+    match value {
+        None => "None".into(),
+        Some(JValue::Str(text)) => text.clone(),
+        Some(other) => py_repr_value(other),
+    }
+}
+
 /// Python `repr(value)`(`str` 과 같은 값은 그 글). 안쪽 글은 `py_repr_str`.
 fn py_repr_value(value: &JValue) -> String {
     match value {
@@ -566,6 +575,21 @@ fn py_repr_value(value: &JValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn py_str_value_follows_python_str() {
+        // 기대값은 CPython 3.12 `str(v)`.
+        assert_eq!(py_str_value(None), "None");
+        assert_eq!(py_str_value(Some(&JValue::Null)), "None");
+        assert_eq!(py_str_value(Some(&JValue::Str("2".into()))), "2");
+        assert_eq!(py_str_value(Some(&JValue::Str(String::new()))), "");
+        assert_eq!(py_str_value(Some(&JValue::Str("it's".into()))), "it's");
+        assert_eq!(py_str_value(Some(&JValue::Int(5))), "5");
+        assert_eq!(py_str_value(Some(&JValue::Int(0))), "0");
+        assert_eq!(py_str_value(Some(&JValue::Bool(false))), "False");
+        assert_eq!(py_str_value(Some(&JValue::Float(1.0))), "1.0");
+        assert_eq!(py_str_value(Some(&JValue::Arr(vec![JValue::Str("a".into())]))), "['a']");
+    }
 
     fn err(text: &str) -> String {
         loads_rejecting_duplicates(text).unwrap_err().message

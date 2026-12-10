@@ -289,17 +289,21 @@ pub(crate) fn py_decimal_value(c: char) -> Option<u32> {
     Some(run % 10)
 }
 
+/// 파이썬 `int(digits)` — 정규식 `\d` 가 고른 숫자 열의 값. u64 를 넘으면 None(부르는 쪽이 넘침 오류나 "다름" 으로 읽는다).
+/// 숫자 아닌 글자는 부르는 쪽 계약 위반이다(정규식이 고른 열만 넘긴다).
+pub(crate) fn py_decimal_u64(digits: &str) -> Option<u64> {
+    let mut number: u64 = 0;
+    for c in digits.chars() {
+        let digit = py_decimal_value(c).expect("정규식이 고른 숫자 열");
+        number = number.checked_mul(10)?.checked_add(u64::from(digit))?;
+    }
+    Some(number)
+}
+
 /// 파이썬 `int(text)` 로 `\d` 열(앞뒤 공백 허용)을 읽는다. u64 를 넘으면 `OverflowError` 엔진 오류(Rust 판만).
 fn decimal_number(tid: &str, text: &str) -> Result<u64, EngineError> {
-    let mut number: u64 = 0;
-    for c in py_strip(text).chars() {
-        let digit = py_decimal_value(c).expect("정규식이 고른 숫자 마디");
-        number = number
-            .checked_mul(10)
-            .and_then(|n| n.checked_add(u64::from(digit)))
-            .ok_or_else(|| EngineError::new("OverflowError", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))?;
-    }
-    Ok(number)
+    py_decimal_u64(py_strip(text))
+        .ok_or_else(|| EngineError::new("OverflowError", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))
 }
 
 /// `_ticket_id_number` — `T-NNNN` → NNNN, `T-<p>-NNN` → NNN, 그 밖은 None.

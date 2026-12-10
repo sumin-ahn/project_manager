@@ -25,6 +25,24 @@ const KIND_DRIFT: &str = "drift";
 const FLAG_UNINITIALIZED: char = '-';
 const FLAG_PINNED: char = ' ';
 
+/// `@{upstream}` 이 풀리지 않는 상태(추적 없음, 추적 ref 사라짐, 분리 HEAD)로 git 이 알리는 종료 코드.
+const UPSTREAM_UNRESOLVED_RC: i32 = 128;
+
+/// `_upstream_status` — `rev-parse --abbrev-ref @{upstream}`. 종료 코드 0 이면 표준 출력의 앞뒤 공백을 뗀 이름(빈 이름은 미해소),
+/// 128 은 미해소 (None, 거짓)(K3), 그 밖은 엔진 오류(D7, Python 은 미해소).
+pub fn upstream_status(git: &SlotGit) -> Result<(Option<String>, bool), SlotGitError> {
+    let args = ["rev-parse", "--abbrev-ref", "@{upstream}"];
+    let output = git.run(&args)?;
+    match output.code {
+        0 => {
+            let name = py_strip(&output.stdout);
+            Ok(if name.is_empty() { (None, false) } else { (Some(name.to_string()), true) })
+        }
+        UPSTREAM_UNRESOLVED_RC => Ok((None, false)),
+        _ => Err(called_process_error(&git.cwd, &args, &output).into()),
+    }
+}
+
 /// `_checkout` — `checkout --no-recurse-submodules <branch>` 하나(만들기·리셋 없음). 종료 코드와 받은 글은 부르는 쪽이 판정한다.
 pub fn checkout(git: &SlotGit, branch: &str) -> Result<GitOutput, SlotGitError> {
     Ok(git.run(&["checkout", "--no-recurse-submodules", branch])?)
@@ -445,5 +463,39 @@ mod tests {
         let git = SlotGit::new(&odd, &home.env, &home.slot).unwrap();
         assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
         assert_eq!(submodule_dirty(&git, "b").unwrap_err().type_name(), "CalledProcessError");
+    }
+
+    // ── upstream 해소 (T-1121, 저장 측정 `upstream.*`, K3·D7) ──
+
+    #[test]
+    fn upstream_status_reads_exit_code_128_as_unresolved() {
+        let home = SlotHome::new();
+        let real = RealGit::new(&home.env).unwrap();
+        let git = SlotGit::new(&real, &home.env, &home.slot).unwrap();
+        assert_eq!(upstream_status(&git).unwrap(), (None, false), "분리 HEAD");
+        home.git(&home.slot, &["checkout", "-q", "-b", "a1"]);
+        assert_eq!(upstream_status(&git).unwrap(), (None, false), "추적 없음");
+        home.git(&home.slot, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        assert_eq!(upstream_status(&git).unwrap(), (Some("origin/main".into()), true), "설정됨");
+        home.git(&home.bare, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert_eq!(upstream_status(&git).unwrap(), (None, false), "추적 ref 사라짐");
+        let not_repo = home.cwd.join("not-repo");
+        std::fs::create_dir_all(&not_repo).unwrap();
+        assert_eq!(upstream_status(&SlotGit::new(&real, &home.env, &not_repo).unwrap()).unwrap(), (None, false), "저장소 아님");
+    }
+
+    #[test]
+    fn upstream_status_other_exit_codes_are_engine_errors() {
+        // D7: 0·128 밖은 엔진 오류(Python 은 미해소). 종료 코드 0 의 빈 이름은 미해소, 이름은 표준 출력만 읽는다.
+        let home = SlotHome::bare_only();
+        let args = ["rev-parse", "--abbrev-ref", "@{upstream}"];
+        for (code, stdout, expected) in [(0, "  \n", Some((None, false))), (0, "origin/a5\n", Some((Some("origin/a5".to_string()), true))), (129, "", None)] {
+            let git = ScriptedGit::new().answer(&args, move || ok(code, stdout, "warning: x\n"));
+            let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
+            match expected {
+                Some(value) => assert_eq!(upstream_status(&slot_git).unwrap(), value),
+                None => assert_eq!(upstream_status(&slot_git).unwrap_err().type_name(), "CalledProcessError"),
+            }
+        }
     }
 }

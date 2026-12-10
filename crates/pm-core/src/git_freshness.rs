@@ -68,9 +68,79 @@ pub fn format_freshness(scope: &Scope) -> String {
     parts.join(" · ")
 }
 
+/// `freshness_decision` — fetch 뒤 상태 글과 자동 ff-pull 여부. 자동 동기는 fetch 성공·확정 clean·ahead 확정 0 일 때만이다.
+pub fn freshness_decision(scope: &Scope) -> (&'static str, bool) {
+    if scope.detached {
+        return ("detached", false);
+    }
+    let Some(behind) = scope.behind else { return ("upstream 없음", false) };
+    if behind == 0 {
+        return if scope.ahead.unwrap_or(0) > 0 { ("ahead-only", false) } else { ("최신", false) };
+    }
+    if scope.fetched && scope.dirty == Some(false) && scope.ahead == Some(0) {
+        return ("동기", true);
+    }
+    ("수동 동기 필요", false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decision(fetched: bool, detached: bool, dirty: Option<bool>, ahead: Option<i64>, behind: Option<i64>) -> (&'static str, bool) {
+        freshness_decision(&Scope { fetched, detached, dirty, ahead, behind, note: None })
+    }
+
+    // Python `test_pm_bootstrap_parsers.py` 의 freshness_decision 시험 10개.
+    #[test]
+    fn freshness_decision_latest_no_pull() {
+        assert_eq!(decision(true, false, Some(false), Some(0), Some(0)), ("최신", false));
+    }
+
+    #[test]
+    fn freshness_decision_behind_clean_ff_pulls() {
+        assert_eq!(decision(true, false, Some(false), Some(0), Some(3)), ("동기", true));
+    }
+
+    #[test]
+    fn freshness_decision_fetch_failed_no_pull() {
+        assert_eq!(decision(false, false, Some(false), Some(0), Some(3)), ("수동 동기 필요", false));
+    }
+
+    #[test]
+    fn freshness_decision_status_unknown_no_pull() {
+        assert_eq!(decision(true, false, None, Some(0), Some(3)), ("수동 동기 필요", false));
+    }
+
+    #[test]
+    fn freshness_decision_ahead_unknown_no_pull() {
+        assert_eq!(decision(true, false, Some(false), None, Some(2)), ("수동 동기 필요", false));
+    }
+
+    #[test]
+    fn freshness_decision_behind_dirty_no_pull() {
+        assert_eq!(decision(true, false, Some(true), Some(0), Some(2)), ("수동 동기 필요", false));
+    }
+
+    #[test]
+    fn freshness_decision_diverged_no_pull() {
+        assert_eq!(decision(true, false, Some(false), Some(1), Some(2)), ("수동 동기 필요", false));
+    }
+
+    #[test]
+    fn freshness_decision_detached_no_pull() {
+        assert_eq!(decision(true, true, Some(false), Some(0), Some(5)), ("detached", false));
+    }
+
+    #[test]
+    fn freshness_decision_no_upstream_no_pull() {
+        assert_eq!(decision(true, false, Some(false), None, None), ("upstream 없음", false));
+    }
+
+    #[test]
+    fn freshness_decision_ahead_only_no_pull() {
+        assert_eq!(decision(true, false, Some(false), Some(2), Some(0)), ("ahead-only", false));
+    }
 
     #[test]
     fn freshness_lines() {

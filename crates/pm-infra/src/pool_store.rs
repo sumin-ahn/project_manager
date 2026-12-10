@@ -120,6 +120,11 @@ pub fn find_task(home: &Home, name: &str) -> Result<Option<Task>, PmError> {
     Ok(locked_tasks(home)?.into_iter().find(|task| task.name == name))
 }
 
+/// `lease_owned_by_task_strict(home, slot, task)` — 그 슬롯의 첫 행이 지금도 `task` 의 leased 행인가(잠금 안 엄격 읽기).
+pub fn lease_owned_by_task(home: &Home, slot: &str, task: &str) -> Result<bool, PmError> {
+    Ok(read_lease(home, slot)?.is_some_and(|lease| lease.state == LEASE_STATE_LEASED && lease.session == task))
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `test_worktree_pool.py` 의 기록 왕복 8개와 바꿔 옮김 1개, `test_file_lock.py` 1개,
@@ -441,5 +446,23 @@ mod tests {
         write_records_raw(&home, &[]).unwrap();
         assert_eq!(written(&home), "{}\n");
         assert!(!home.local_dir.join("worktree-leases.json.tmp").exists());
+    }
+
+    // ── lease_owned_by_task (T-1121, 저장 측정 `lease_owned.*`) ──
+
+    #[test]
+    fn lease_owned_by_task_needs_the_leased_row_of_that_task() {
+        let (_d, home) = home();
+        assert!(!lease_owned_by_task(&home, "work/A_1", "job").unwrap(), "기록 파일 없음");
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "job", "started": "t", "state": "leased"}, {"slot": "work/A_2", "repo": "A", "session": "", "started": "t", "state": "free"}, {"slot": "work/A_3", "repo": "A", "session": "other", "started": "t", "state": "leased"}, {"slot": "work/A_1", "repo": "A", "session": "late", "started": "t", "state": "leased"}]}"#);
+        assert!(lease_owned_by_task(&home, "work/A_1", "job").unwrap());
+        assert!(!lease_owned_by_task(&home, "work/A_1", "late").unwrap(), "첫 행만 본다");
+        assert!(!lease_owned_by_task(&home, "work/A_2", "").unwrap(), "free 행");
+        assert!(!lease_owned_by_task(&home, "work/A_3", "job").unwrap(), "다른 task");
+        assert!(!lease_owned_by_task(&home, "work/A_9", "job").unwrap(), "없는 슬롯");
+        seed(&home, "{broken");
+        let error = engine(lease_owned_by_task(&home, "work/A_1", "job").unwrap_err());
+        assert_eq!(error.kind, "대여 기록");
+        assert!(error.detail.starts_with("대여 기록 형식 오류: "), "{}", error.detail);
     }
 }

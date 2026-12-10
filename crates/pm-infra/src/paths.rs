@@ -598,6 +598,29 @@ pub fn slot_from_worktree_path(home: &Home, path: &str) -> Result<Option<String>
     }
 }
 
+/// `TASK_SESSION_CLAIMS_DIRNAME` — 세션 기록(task 를 연 하네스 세션) 파일 폴더 이름.
+pub const TASK_SESSION_CLAIMS_DIRNAME: &str = "task-session-claims";
+
+/// `_task_session_claim_path(home, name)` — `.local/task-session-claims/<name>.json`.
+pub fn task_session_claim_file(home: &Home, name: &str) -> PathBuf {
+    home.local_dir.join(TASK_SESSION_CLAIMS_DIRNAME).join(format!("{name}.json"))
+}
+
+/// `_resolve_log_file` — PM 운영 log(`wiki/log/current.md`). 슬롯 안 엔진 사본의 공유 log 갈래는 옮기지 않았다(설계 C2, D17).
+pub fn log_file(home: &Home) -> PathBuf {
+    wiki_dir(home).join("log").join("current.md")
+}
+
+/// `_dashboard_file` — 슬롯 대시보드(`wiki/log/dashboard.md`).
+pub fn dashboard_file(home: &Home) -> PathBuf {
+    wiki_dir(home).join("log").join("dashboard.md")
+}
+
+/// `_dashboard_lock_file` — 대시보드 읽기·고치기·쓰기 잠금(`.local/dashboard.lock`).
+pub fn dashboard_lock_file(home: &Home) -> PathBuf {
+    home.local_dir.join("dashboard.lock")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1102,6 +1125,27 @@ mod tests {
             std::os::unix::fs::symlink(root.join("work/loop"), root.join("work/loop")).unwrap();
             let error = slot_from_worktree_path(&home, &display(&root.join("work/loop"))).unwrap_err();
             assert_eq!(error.kind, "RuntimeError", "{error:?}");
+        }
+    }
+
+    // ── log·대시보드·세션 기록 자리 (T-1121) ──
+
+    #[test]
+    fn log_and_dashboard_paths_follow_the_home_wiki() {
+        // Python `test_resolve_log_file_standalone_uses_repo_anchor` 바꿔 옮김과 저장 측정 `paths`. Windows 경로 글은 `\` 로만 잇는다.
+        let d = TempDir::new();
+        let repo = d.path().join("myrepo");
+        let home = home_at(&repo, None, None).unwrap();
+        let pm = repo.join(PM_DIR_NAME);
+        assert_eq!(log_file(&home), pm.join("wiki").join("log").join("current.md"));
+        assert_eq!(dashboard_file(&home), pm.join("wiki").join("log").join("dashboard.md"));
+        assert_eq!(dashboard_lock_file(&home), pm.join(".local").join("dashboard.lock"));
+        assert_eq!(task_session_claim_file(&home, "job"), pm.join(".local").join("task-session-claims").join("job.json"));
+        let shown = display(&dashboard_file(&home));
+        let tail = if cfg!(windows) { r".project_manager\wiki\log\dashboard.md" } else { ".project_manager/wiki/log/dashboard.md" };
+        assert!(shown.ends_with(tail), "{shown}");
+        if cfg!(windows) {
+            assert!(!shown.contains('/'), "{shown}");
         }
     }
 }
