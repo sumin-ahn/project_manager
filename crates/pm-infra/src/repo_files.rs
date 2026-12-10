@@ -10,6 +10,7 @@ use crate::out::Out;
 use crate::paths::display;
 use crate::ticket_store::name_order;
 use pm_core::exit::EngineError;
+use pm_core::git_pathspec::LiteralSpec;
 use pm_core::platform::Os;
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
 use std::path::Path;
@@ -27,6 +28,8 @@ const EMPTY_WARNING: &str = "RepoFilesEmptyWarning";
 const STAGE_FIELDS: usize = 3;
 /// 병합이 끝난 index 항목의 stage.
 const MERGED_STAGE: &str = "0";
+/// gitlink 의 index mode.
+const GITLINK_INDEX_MODE: &str = "160000";
 
 /// `_real_git_runner` — git 없음 127, 120초, 성공이면 표준 출력·실패면 표준 오류, C 로캘.
 pub const REPO_FILES_GIT: Captured =
@@ -141,23 +144,32 @@ fn warn_if_disk_subtree_is_nonempty(directory: &Path, place: &str, out: &Out) ->
     Ok(())
 }
 
-/// `list_repo_owned_entries(checkout, subtree, mode=)` — 경로 글자 순으로 정렬하고 같은 항목은 하나로 둔다.
-pub fn list_repo_owned_entries(
-    git: &dyn GitRunner,
-    checkout: &Path,
-    subtree: &str,
-    mode: RepoFileMode,
-    out: &Out,
-) -> Result<Vec<RepoOwnedEntry>, EngineError> {
-    let norm = match subtree.replace('\\', "/").trim_end_matches('/') {
+/// subtree 표기 — 역사선을 `/` 로, 끝 `/` 를 떼고, 빈 글은 `.`.
+fn subtree_norm(subtree: &str) -> String {
+    match subtree.replace('\\', "/").trim_end_matches('/') {
         "" => ".".to_string(),
         trimmed => trimmed.to_string(),
-    };
-    let pathspec = format!(":(literal){norm}");
+    }
+}
+
+fn place_text(checkout: &Path, norm: &str) -> String {
+    format!("checkout={}, subtree={}", display(checkout), py_repr_str(norm))
+}
+
+/// TrackedOnly 열거가 빈 결과일 때의 경고(`list_repo_owned_entries` 의 빈 결과 안내). 디스크 하위 폴더가 비었거나 없으면 내지 않는다.
+pub fn warn_empty_tracked_subtree(checkout: &Path, subtree: &str, out: &Out) -> Result<(), EngineError> {
+    let norm = subtree_norm(subtree);
+    Ok(warn_if_disk_subtree_is_nonempty(&checkout.join(&norm), &place_text(checkout, &norm), out)?)
+}
+
+/// `ls-files` 한 번으로 여러 `:(literal)` 조건을 열거한다(정렬·중복 제거 전). `norms` 의 첫 항목이 오류 글의 이름이다.
+fn ls_files(git: &dyn GitRunner, checkout: &Path, norms: &[String], mode: RepoFileMode) -> Result<Vec<RepoOwnedEntry>, EngineError> {
+    let pathspecs: Vec<String> = norms.iter().map(|norm| format!(":(literal){norm}")).collect();
     let mut argv = vec!["ls-files", "-z"];
     argv.extend_from_slice(mode.git_args());
-    argv.extend_from_slice(&["--", &pathspec]);
-    let place = format!("checkout={}, subtree={}", display(checkout), py_repr_str(&norm));
+    argv.push("--");
+    argv.extend(pathspecs.iter().map(String::as_str));
+    let place = place_text(checkout, &norms[0]);
     let (rc, text) = run_captured(git, checkout, &argv, &REPO_FILES_GIT).map_err(|error| {
         git_error(format!("repo-owned git ls-files 호출 실패 ({place}, mode={})", mode.name()))
             .caused_by(format!("{}: {error}", error.type_name()))
@@ -167,19 +179,62 @@ pub fn list_repo_owned_entries(
         let suffix = if detail.is_empty() { String::new() } else { format!(": {detail}") };
         return Err(git_error(format!("repo-owned {} git ls-files 실패 ({place}, rc={rc}){suffix}", mode.name())));
     }
-    let mut entries = match mode {
+    Ok(match mode {
         RepoFileMode::TrackedOnly => parse_staged_entries(&text).map_err(git_error)?,
         RepoFileMode::Owned => text
             .split('\0')
             .filter(|path| !path.is_empty())
             .map(|path| RepoOwnedEntry { path: path.to_string(), index_mode: None })
             .collect(),
-    };
-    if mode == RepoFileMode::TrackedOnly && entries.is_empty() {
-        warn_if_disk_subtree_is_nonempty(&checkout.join(&norm), &place, out)?;
-    }
+    })
+}
+
+fn sorted_unique(mut entries: Vec<RepoOwnedEntry>) -> Vec<RepoOwnedEntry> {
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries.dedup();
+    entries
+}
+
+/// 여러 subtree 를 `ls-files` 한 번으로 받아 subtree 마다 `list_repo_owned_entries` 와 같은 목록(경로 글자 순, 중복 하나)으로
+/// 나눈다. 나누기는 `ls-files` 출력(checkout 폴더 기준)에 `:(literal)` 조건 규칙(`LiteralSpec`)을 맞춘다. 정규화가 checkout
+/// 위로 가는 subtree(`..`)는 합집합에 넣지 않고 그 자리에서 따로 부른다. 경고는 내지 않는다(`warn_empty_tracked_subtree`).
+pub fn list_repo_owned_entries_many(
+    git: &dyn GitRunner,
+    checkout: &Path,
+    subtrees: &[String],
+    mode: RepoFileMode,
+) -> Result<Vec<Vec<RepoOwnedEntry>>, EngineError> {
+    let norms: Vec<String> = subtrees.iter().map(|subtree| subtree_norm(subtree)).collect();
+    let specs: Vec<Option<LiteralSpec>> = norms.iter().map(|norm| LiteralSpec::new(norm, "")).collect();
+    let union: Vec<String> = norms.iter().zip(&specs).filter(|(_, spec)| spec.is_some()).map(|(norm, _)| norm.clone()).collect();
+    let listed = if union.is_empty() { Vec::new() } else { ls_files(git, checkout, &union, mode)? };
+    let mut out = Vec::with_capacity(norms.len());
+    for (norm, spec) in norms.iter().zip(&specs) {
+        let entries = match spec {
+            Some(spec) => listed
+                .iter()
+                .filter(|entry| spec.matches(entry.path.as_bytes(), entry.index_mode.as_deref() == Some(GITLINK_INDEX_MODE)))
+                .cloned()
+                .collect(),
+            None => ls_files(git, checkout, std::slice::from_ref(norm), mode)?,
+        };
+        out.push(sorted_unique(entries));
+    }
+    Ok(out)
+}
+
+/// `list_repo_owned_entries(checkout, subtree, mode=)` — 경로 글자 순으로 정렬하고 같은 항목은 하나로 둔다.
+pub fn list_repo_owned_entries(
+    git: &dyn GitRunner,
+    checkout: &Path,
+    subtree: &str,
+    mode: RepoFileMode,
+    out: &Out,
+) -> Result<Vec<RepoOwnedEntry>, EngineError> {
+    let entries = list_repo_owned_entries_many(git, checkout, &[subtree.to_string()], mode)?.pop().expect("subtree 하나");
+    if mode == RepoFileMode::TrackedOnly && entries.is_empty() {
+        warn_empty_tracked_subtree(checkout, subtree, out)?;
+    }
     Ok(entries)
 }
 
