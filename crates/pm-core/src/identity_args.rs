@@ -405,6 +405,29 @@ pub fn no_work_folder_fix() -> &'static str {
 pub const NO_WORK_FOLDER_FIX: &str =
     "이 홈의 슬롯 대여 기록에 행이 하나도 없으면 작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.";
 
+/// `_identity_coordinates(key, rows)` — 정체성 키의 재접속 좌표 `(repo, 번호)`. 행이 있으면 행 값이 먼저이고, 행이 없으면 키를
+/// `rpartition("_")` 로 나눈다(꼬리가 10진 숫자일 때만). 행의 repo 가 하나가 아니면 둘 다 None, 번호가 하나가 아니면 번호만 None.
+/// 꼬리의 숫자는 유니코드 10진(`\d`)만 받는다. u64 를 넘으면 `OverflowError` 엔진 오류(Rust 판만).
+pub fn identity_coordinates(key: &str, rows: &[JValue]) -> Result<(Option<String>, Option<u64>), EngineError> {
+    if rows.is_empty() {
+        let Some((head, tail)) = key.rsplit_once('_') else { return Ok((None, None)) };
+        if head.is_empty() || tail.is_empty() || !tail.chars().all(|c| py_decimal_value(c).is_some()) {
+            return Ok((None, None));
+        }
+        return Ok(slot_number_for_repo(head, key)?.map_or((None, None), |number| (Some(head.to_string()), Some(number))));
+    }
+    let mut repos: Vec<&str> = rows.iter().filter_map(|row| row.get("repo").and_then(JValue::as_str)).filter(|repo| !repo.is_empty()).collect();
+    repos.sort_unstable();
+    repos.dedup();
+    let [repo] = repos[..] else { return Ok((None, None)) };
+    let mut numbers = BTreeSet::new();
+    for row in rows {
+        numbers.extend(row_slot_numbers(repo, row.get("slot"), row.get("session"))?);
+    }
+    let number = if numbers.len() == 1 { numbers.into_iter().next() } else { None };
+    Ok((Some(repo.to_string()), number))
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `tests/test_identity_args.py` 의 옮김 15개(설계 라운드 시험 대응표).
@@ -412,6 +435,18 @@ mod tests {
 
     fn repos(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// 다른 동작 — 행 없는 키의 꼬리 번호는 슬롯 폴더 번호와 같은 규칙(Python `\d`, 유니코드 10진)이다. Python `isdigit` 은
+    /// 위 첨자·동그라미 숫자도 참이라 `int()` 가 `ValueError` 로 터지지만, Rust 는 번호 아님(좌표 없음)이다. 10진 숫자는 같다.
+    #[test]
+    fn identity_coordinates_tail_uses_slot_number_rule() {
+        for (key, want) in [("code_3", Some(3)), ("code_\u{663}", Some(3)), ("code_\u{ff13}", Some(3))] {
+            assert_eq!(identity_coordinates(key, &[]).unwrap(), (Some("code".to_string()), want), "{key}");
+        }
+        for key in ["code_\u{b2}", "code_\u{2460}", "code_", "_3", "code"] {
+            assert_eq!(identity_coordinates(key, &[]).unwrap(), (None, None), "{key}");
+        }
     }
 
     #[test]

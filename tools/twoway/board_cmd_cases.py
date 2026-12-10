@@ -24,6 +24,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+import rules
+
 TWOWAY_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TWOWAY_DIR.parents[1]
 ENGINE_TOOLS = REPO_ROOT / ".project_manager" / "tools"
@@ -232,6 +234,19 @@ def snapshot_difference(python: dict, rust: dict) -> str | None:
     return "; ".join(parts)
 
 
+def judge_state(row: dict, step: dict, python_state: dict, rust_state: dict) -> None:
+    """끝 상태 판정 — 다르면 설명 안 된 차이. 단 단계가 끝 상태 규칙을 갖고, 다름이 board git 커밋뿐(작업 트리·원격 같음)이면
+    그 규칙의 알려진 차이다(출력 판정이 이미 설명 안 된 차이면 그대로 둔다)."""
+    difference = snapshot_difference(python_state, rust_state)
+    if not difference:
+        return
+    commit_only = python_state["tree"] == rust_state["tree"] and python_state["remotes"] == rust_state["remotes"]
+    if step.get("known_state") and commit_only and row["verdict"] != "설명 안 된 차이":
+        row.update(verdict="알려진 차이", rules=[*row.get("rules", []), step["known_state"]])
+    else:
+        row.update(verdict="설명 안 된 차이", detail=difference)
+
+
 def run_scenario(home_name: str, scenario: str, steps: list[dict], bundle: Bundle, home: Path, bares: list[Path],
                  environment: dict, judge, add_row) -> int:
     """시나리오 하나를 두 판으로 돌려 단계마다 행을 더한다. 단계 수를 돌려준다."""
@@ -255,16 +270,45 @@ def run_scenario(home_name: str, scenario: str, steps: list[dict], bundle: Bundl
     for step, (python, python_state), (rust, rust_state) in zip(steps, results["py"], results["rs"]):
         row = {"home": home_name, "case": f"{scenario}: {step['label']}", "rc": [python.returncode, rust.returncode]}
         judge(row, python, rust)
-        difference = snapshot_difference(python_state, rust_state)
-        if difference:
-            row.update(verdict="설명 안 된 차이", detail=difference)
+        judge_state(row, step, python_state, rust_state)
         add_row(row, (python.stdout, python.stderr, rust.stdout, rust.stderr))
     return len(steps)
 
 
+def run_mixed_scenario(home_name: str, scenario: str, steps: list[dict], bundle: Bundle, home: Path, bares: list[Path],
+                       environment: dict, judge, add_row, switch_at: int, first: str) -> int:
+    """섞인 시나리오 — Python 만으로 돈 결과를 기준으로, `switch_at` 단계 앞은 `first` 판, 그 뒤는 다른 판으로 돈 결과를 단계마다
+    맞댄다(같은 홈에서 두 판이 서로의 결과를 이어 받는가). 단계 수를 돌려준다."""
+    tools = home / ".project_manager" / "tools"
+    other = "rs" if first == "py" else "py"
+    plans = {"base": ["py"] * len(steps), "mixed": [first if index < switch_at else other for index in range(len(steps))]}
+    results = {}
+    env = dict(environment, **FIXED_IDENTITY)
+    for key, sides in plans.items():
+        bundle.restore()
+        rows = []
+        for one, side in zip(steps, sides):
+            for action in one.get("before", []):
+                apply_action(action, home, bares, env)
+            completed = drive(side, tools, home, one["argv"], environment, cwd=home, extra=one.get("env"))
+            rows.append((completed, snapshot(home, bares, env)))
+        results[key] = rows
+    bundle.restore()
+    for index, (one, (base, base_state), (mixed, mixed_state)) in enumerate(zip(steps, results["base"], results["mixed"])):
+        side = plans["mixed"][index]
+        row = {"home": home_name, "case": f"{scenario}({first}→{other} @{switch_at}): {one['label']} [{side}]",
+               "rc": [base.returncode, mixed.returncode]}
+        judge(row, base, mixed)
+        judge_state(row, one, base_state, mixed_state)
+        add_row(row, (base.stdout, base.stderr, mixed.stdout, mixed.stderr))
+    return len(steps)
+
+
 def step(label: str, *argv: str, before: list | None = None, env: dict | None = None, at: str | None = None,
-         timeout_at: str | None = None) -> dict:
+         timeout_at: str | None = None, known_state: str | None = None) -> dict:
     found = {"label": label, "argv": list(argv)}
+    if known_state:
+        found["known_state"] = known_state
     if before:
         found["before"] = before
     if env:
@@ -440,6 +484,161 @@ def session_steps() -> list[tuple[str, list[dict]]]:
 def s_reject_steps() -> list[dict]:
     return [step("block T-9002", "block", "T-9002", "--reason", "r", "--task", TASK),
             step("tier T-9002", "tier", "T-9002", "normal")]
+
+
+# ── R2-10 시나리오(만들기·idea·접두·promote-scope) ─────────────────────
+
+R210_FILLED_BODY = """
+# {tid} — {title}
+
+## 목표
+두 판 대조 티켓.
+
+## 인터페이스
+`pm board promote`.
+
+## 결정
+설계대로 옮긴다. `board.py:3` 는 파일 이름만 적은 인용이다.
+
+## 완료 조건 (Definition of Done)
+- [ ] 상태가 보인다
+
+## 참고
+- ADR-0114
+
+## 메모
+"""
+
+
+def r210_ticket_text(tid: str, title: str, status: str, cluster: str | None) -> str:
+    cluster_line = f"cluster: {cluster}\n" if cluster else "cluster: null\n"
+    return (f"---\nid: {tid}\ntitle: {title}\nstatus: {status}\ncreated: '2026-12-10'\ncreated_by: u/{TASK}\n"
+            "claimed_by: null\nclaimed_at: null\ncompleted_at: null\ndepends_on: []\nblocks: []\ntouches:\n- a.py\n"
+            f"estimate: large\ndesign: n/a\n{cluster_line}tags: []\n---\n" + R210_FILLED_BODY.format(tid=tid, title=title))
+
+
+R210_CLUSTER_TEXT = ("---\nid: C-g7\ntickets:\n- T-0007\nbase_branch: main\nbranch: {branch}\nspike: null\n"
+                     "budget:\n  architect: 1\n  developer_per_ticket: 1\n  code-reviewer: 1\n  fix: 1\nstatus: open\n---\n")
+
+
+def areas_rel(home: Path) -> str:
+    """등록부 자리 — board git 이면 board 뿌리, 인라인이면 `.project_manager/areas.md`(엔진이 읽는 자리)."""
+    in_board = board_folder(home) / "areas.md"
+    return (in_board if in_board.is_file() else home / ".project_manager" / "areas.md").relative_to(home).as_posix()
+
+
+def r210_scenario_one(home: Path, drafts: bool) -> list[dict]:
+    """시나리오 1 앞부분 — 발행 둘, (B 는 초안을 채우고 묶음 기록을 써서) 승격, 그 티켓 claim.
+
+    B(board git)는 양식 그대로인 발행이 draft 라 먼저 승격 거절을 보고, 본문을 채우고 `C-g7` 묶음 기록(제품 브랜치 t1, 기준 main)을
+    써 둔 뒤 승격한다. A 는 발행이 open 이라 승격이 "open/ 그대로" 다."""
+    t = tickets_rel(home)
+    steps = [
+        step("new 제목 touches tag", "new", "제목", "--task", TASK, "--touches", "a.py,b.py", "--tag", "x,y"),
+        step("new 큰 estimate large", "new", "큰", "--task", TASK, "--estimate", "large"),
+        step("promote T-0008", "promote", "T-0008"),
+    ]
+    if drafts:
+        steps.append(step("promote T-0008 채움(묶음 기록 C-g7)", "promote", "T-0008", before=[
+            ["write", f"{t}/.drafts/T-0008-큰.md", r210_ticket_text("T-0008", "큰", "draft", "C-g7")],
+            ["write", f"{t}/clusters/C-g7.md", R210_CLUSTER_TEXT.format(branch=TASK).replace("T-0007", "T-0008")],
+        ]))
+    claimed = "T-0008" if drafts else "T-0007"
+    steps += [
+        step(f"claim {claimed}", "claim", claimed, "--task", TASK),
+        step("list --all --status all", "list", "--all", "--status", "all"),
+    ]
+    return steps
+
+
+def r210_rejects(home: Path, drafts: bool) -> list[dict]:
+    """시나리오 1 거절 — new 의 task 없음·설계 값·접두(승인 없음, 예약어, 형식)·등록 접두 둘, promote 의 없음·claimed·미충전·연결 없음."""
+    t = tickets_rel(home)
+    steps = [
+        step("new --task 없음", "new", "제목"),
+        step("new 설계 값 오류", "new", "제목", "--task", TASK, "--design", "exempt"),
+        step("new 새 접두 승인 없음", "new", "제목", "--task", TASK, "--prefix", "abc"),
+        step("new 새 접두 다른 승인", "new", "제목", "--task", TASK, "--prefix", "abc", "--user-ack", "ABC"),
+        step("new 접두 예약어", "new", "제목", "--task", TASK, "--prefix", "none"),
+        step("new 접두 형식", "new", "제목", "--task", TASK, "--prefix", "a-b"),
+        step("new --repo 만", "new", "제목", "--repo", "code"),
+        step("promote 없는 티켓", "promote", "T-0099"),
+        step("promote claimed", "promote", "T-0002"),
+        step("promote 접두만 맞는 ID", "promote", "T-000"),
+    ]
+    if drafts:
+        steps += [
+            step("new 초안", "new", "초안", "--task", TASK),
+            step("promote 미충전", "promote", "T-0007"),
+            step("promote 연결 없음", "promote", "T-0007", before=[
+                ["write", f"{t}/.drafts/T-0007-초안.md", r210_ticket_text("T-0007", "초안", "draft", None)]]),
+        ]
+    steps.append(step("new 등록 접두 둘", "new", "제목", "--task", TASK, before=[
+        ["append", areas_rel(home), "| p1 | p1 |  |  |  |  |  |  |\n| p2 | p2 |  |  |  |  |  |  |\n"]]))
+    return steps
+
+
+def r210_idea() -> list[dict]:
+    steps = [
+        step("idea new 하나", "idea", "new", "하나", "--tag", "x,y"),
+        step("idea new 둘", "idea", "new", "둘"),
+        step("idea list", "idea", "list"),
+        step("idea list open x", "idea", "list", "--status", "open", "--tag", "x"),
+        step("idea promote 0001", "idea", "promote", "0001"),
+        step("idea kill 0002", "idea", "kill", "0002"),
+        step("idea promote 0001 거절", "idea", "promote", "0001"),
+        step("idea kill 9999", "idea", "kill", "9999"),
+        step("idea list promoted", "idea", "list", "--status", "promoted"),
+    ]
+    odd = ".project_manager/wiki/ideas/open/0009-odd.md"
+    for label, value in (("수", "123"), ("목록", "[a, b]"), ("매핑", "{a: 1}"), ("날짜", "2026-01-02")):
+        steps.append(step(f"idea list 글 아닌 제목 {label}", "idea", "list",
+                          before=[["write", odd, f"---\nid: 0009\ntitle: {value}\nstatus: open\n---\n"]]))
+    return steps
+
+
+def r210_prefix(home: Path) -> list[dict]:
+    return [
+        step("new 접두 abc 승인", "new", "에이 하나", "--task", TASK, "--prefix", "abc", "--user-ack", "abc"),
+        step("new 접두 abc", "new", "에이 둘", "--task", TASK, "--prefix", "abc"),
+        step("new 접두 def 승인", "new", "디 하나", "--task", TASK, "--prefix", "def", "--user-ack", "def"),
+        step("prefix list", "prefix", "list"),
+        step("delete 티켓 있는 접두", "prefix", "delete", "abc"),
+        step("rename dry-run", "prefix", "rename", "abc", "xyz", "--dry-run"),
+        step("rename 승인 없음", "prefix", "rename", "abc", "xyz"),
+        step("rename 승인", "prefix", "rename", "abc", "xyz", "--user-ack", "xyz", before=[
+            ["write", ".project_manager/wiki/log/r210-note.md", "참조 T-abc-001 와 [[T-abc-002]]\r\nT-def-001x 는 그대로\r\n"]]),
+        step("merge def --into xyz", "prefix", "merge", "def", "--into", "xyz"),
+        step("merge xyz --into none", "prefix", "merge", "xyz", "--into", "none"),
+        step("reid T-0007 T-qq-201", "reid", "T-0007", "T-qq-201", "--task", TASK, "--user-ack", "qq"),
+        step("strip qq", "prefix", "strip", "qq"),
+        step("delete none", "prefix", "delete", "none"),
+        step("reid 남의 claim", "reid", "T-0002", "T-0300", "--task", "other"),
+        step("reid 같은 값", "reid", "T-0001", "T-0001"),
+        step("reid OLD 없음", "reid", "T-0099", "T-0300"),
+        step("merge 자기", "prefix", "merge", "abc", "--into", "ABC"),
+        step("rename 충돌", "prefix", "rename", "none", "zz", "--user-ack", "zz", before=[
+            ["write", f"{tickets_rel(home)}/open/T-zz-0001-x.md",
+             "---\nid: T-zz-0001\ntitle: x\nstatus: open\n---\n\n# x\n"]]),
+        step("prefix list 끝", "prefix", "list"),
+        # 끝에 둔다 — board git 홈에서 Rust 만 커밋해 그 뒤 단계의 board git 커밋이 모두 갈린다.
+        step("delete zzz dry-run", "prefix", "delete", "zzz", "--dry-run", before=[
+            ["append", areas_rel(home), "| zrepo | zzz |  |  |  |  |  |  |\n"]]),
+        step("delete zzz", "prefix", "delete", "zzz", known_state=rules.RULE_PREFIX_DELETE_COMMIT),
+    ]
+
+
+def r210_promote_scope() -> list[dict]:
+    decision = ".project_manager/wiki/decisions/0001-r210.md"
+    return [
+        step("promote-scope --to fam", "promote-scope", decision, "--to", " fam ",
+             before=[["write", decision, "---\nid: ADR-0001\ntitle: x\n---\n\n# x\n"]]),
+        step("promote-scope 같은 값", "promote-scope", decision, "--to", "fam"),
+        step("promote-scope 형식 오류", "promote-scope", decision, "--to", "a b"),
+        step("promote-scope 대상 밖", "promote-scope", ".project_manager/wiki/log/current.md", "--to", "fam"),
+        step("promote-scope 없는 파일", "promote-scope", ".project_manager/wiki/decisions/9999-none.md", "--to", "fam"),
+        step("promote-scope shared", "promote-scope", decision, "--to", "shared"),
+    ]
 
 
 # ── board git 동기 사례(명령) ────────────────────────────────────────────

@@ -226,6 +226,40 @@ fn restore_one(path: &Path, before: &RootFileState, expected: &RootFileState) ->
     Ok(true)
 }
 
+/// `_board_git_root_files_need_backfill` — draft 만 쓴 명령이 동기를 열어 루트 파일을 보강해야 하는가. board git 이 아니면 거짓.
+/// 없음·정규 파일 아님·UTF-8 아님·규칙 빠짐은 참(보강 쪽이 쓰거나 경고한다). 그 밖의 OS 오류는 엔진 오류다(Python 은 참으로
+/// 접는다, 다른 동작 9).
+pub fn root_files_need_backfill(home: &Home) -> Result<bool, EngineError> {
+    let root = &home.board_root;
+    if !path_exists(&root.join(".git"))? {
+        return Ok(false);
+    }
+    let targets = board_text_attr_targets(ROUNDS_DIRNAME);
+    for name in ROOT_FILES {
+        let path = root.join(name);
+        match lstat(&path)? {
+            Some(metadata) if metadata.file_type().is_file() => {}
+            _ => return Ok(true),
+        }
+        let bytes = match read_bytes(&path) {
+            Ok(bytes) => bytes,
+            Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(true),
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(text) = String::from_utf8(bytes) else { return Ok(true) };
+        let text = universal_newlines(text);
+        let declared = match name {
+            ".gitattributes" => board_gitattributes_declared(&text, &targets),
+            ".gitignore" => drafts_ignore_declared(&text),
+            other => unreachable!("board 루트 파일 목록 밖의 이름: {other}"),
+        };
+        if !declared {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     //! `test_board_draft_gitignore.py` 와 `test_board_claim_strict.py` 의 루트 파일 시험.

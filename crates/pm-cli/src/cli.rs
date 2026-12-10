@@ -5,7 +5,7 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::design_rules::DESIGN_VALUE_FORMS;
-use pm_core::ticket_rules::{DISPOSITION_KINDS, STATUS_DIRS};
+use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -18,6 +18,11 @@ const USER_VALUE_NAME: &str = "USER";
 const TIER_VALUE_NAME: &str = "pm-direct|normal|hard";
 /// 처분 종류 위치 인자의 표기(`"|".join(DISPOSITION_KINDS)`, 시험이 같은지 본다).
 const DISPOSITION_VALUE_NAME: &str = "merged|dropped";
+/// `new --estimate` 의 가능한 값과 기본값.
+const ESTIMATE_VALUES: [&str; 3] = ["small", "medium", "large"];
+const ESTIMATE_DEFAULT: &str = "small";
+const DESIGN_VALUE_NAME: &str = "값";
+const USER_ACK_VALUE_NAME: &str = "<prefix>";
 
 pub struct ListArgs {
     pub status: Option<String>,
@@ -88,6 +93,49 @@ pub struct DesignArgs {
     pub value: String,
 }
 
+pub struct NewArgs {
+    pub title: String,
+    pub touches: Option<String>,
+    pub depends: Option<String>,
+    pub tag: Option<String>,
+    pub estimate: String,
+    pub design: Option<String>,
+    pub prefix: Option<String>,
+    pub user_ack: Option<String>,
+    pub user: Option<String>,
+    pub repo: Option<String>,
+    pub slot: Option<i64>,
+    pub task: Option<String>,
+}
+
+pub struct PromoteScopeArgs {
+    pub file: String,
+    pub to: String,
+}
+
+pub enum IdeaCommand {
+    List { status: Option<String>, tag: Option<String> },
+    New { title: String, tag: Option<String> },
+    Promote { id: String },
+    Kill { id: String },
+}
+
+pub struct ReidArgs {
+    pub old_id: String,
+    pub new_id: String,
+    pub task: Option<String>,
+    pub user_ack: Option<String>,
+    pub dry_run: bool,
+}
+
+pub enum PrefixCommand {
+    List,
+    Rename { src: String, dst: String, user_ack: Option<String>, dry_run: bool },
+    Strip { prefix: String, dry_run: bool },
+    Merge { sources: Vec<String>, into: String, user_ack: Option<String>, reorder_chronological: bool, dry_run: bool },
+    Delete { prefix: String, dry_run: bool },
+}
+
 pub enum BoardCommand {
     List(ListArgs),
     Show(ShowArgs),
@@ -101,6 +149,12 @@ pub enum BoardCommand {
     Tier(TierArgs),
     Design(DesignArgs),
     TierSignals(ShowArgs),
+    New(NewArgs),
+    Promote(ShowArgs),
+    PromoteScope(PromoteScopeArgs),
+    Idea(IdeaCommand),
+    Reid(ReidArgs),
+    Prefix(PrefixCommand),
 }
 
 impl BoardCommand {
@@ -119,6 +173,19 @@ impl BoardCommand {
             BoardCommand::Tier(_) => "tier",
             BoardCommand::Design(_) => "design",
             BoardCommand::TierSignals(_) => "tier-signals",
+            BoardCommand::New(_) => "new",
+            BoardCommand::Promote(_) => "promote",
+            BoardCommand::PromoteScope(_) => "promote-scope",
+            BoardCommand::Idea(IdeaCommand::List { .. }) => "idea list",
+            BoardCommand::Idea(IdeaCommand::New { .. }) => "idea new",
+            BoardCommand::Idea(IdeaCommand::Promote { .. }) => "idea promote",
+            BoardCommand::Idea(IdeaCommand::Kill { .. }) => "idea kill",
+            BoardCommand::Reid(_) => "reid",
+            BoardCommand::Prefix(PrefixCommand::List) => "prefix list",
+            BoardCommand::Prefix(PrefixCommand::Rename { .. }) => "prefix rename",
+            BoardCommand::Prefix(PrefixCommand::Strip { .. }) => "prefix strip",
+            BoardCommand::Prefix(PrefixCommand::Merge { .. }) => "prefix merge",
+            BoardCommand::Prefix(PrefixCommand::Delete { .. }) => "prefix delete",
         }
     }
 }
@@ -196,7 +263,135 @@ fn board_subcommands() -> Vec<Command> {
     let tier = Command::new("tier").arg(ticket_id()).arg(value("tier").value_name(TIER_VALUE_NAME).required(true));
     let design = Command::new("design").arg(ticket_id()).arg(value("value").value_name(DESIGN_VALUE_FORMS).required(true));
     let tier_signals = Command::new("tier-signals").arg(ticket_id());
-    vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, design, tier_signals]
+    let mut commands = vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, design, tier_signals];
+    commands.extend(r210_subcommands());
+    commands
+}
+
+fn user_ack() -> Arg {
+    value("user_ack").long("user-ack").value_name(USER_ACK_VALUE_NAME)
+}
+
+fn dry_run() -> Arg {
+    flag("dry_run", "dry-run")
+}
+
+/// 안쪽 하위 명령이 필수인 묶음(`idea`·`prefix`) — 도움말 하위 명령은 끈다.
+fn group(name: &'static str, subcommands: Vec<Command>) -> Command {
+    Command::new(name).subcommand_required(true).disable_help_subcommand(true).subcommands(subcommands)
+}
+
+/// R2-10 하위 명령 — 만들기(`new`·`promote`·`promote-scope`), idea, 접두(`reid`·`prefix`).
+fn r210_subcommands() -> Vec<Command> {
+    let new = Command::new("new")
+        .arg(value("title").required(true))
+        .arg(value("touches").long("touches"))
+        .arg(value("depends").long("depends"))
+        .arg(value("tag").long("tag"))
+        .arg(value("estimate").long("estimate").value_parser(ESTIMATE_VALUES).default_value(ESTIMATE_DEFAULT))
+        .arg(value("design").long("design").value_name(DESIGN_VALUE_NAME))
+        .arg(value("prefix").long("prefix"))
+        .arg(user_ack())
+        .arg(value("user").long("user"))
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
+        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value))
+        .arg(task());
+    let promote = Command::new("promote").arg(ticket_id());
+    let promote_scope = Command::new("promote-scope").arg(value("file").required(true)).arg(value("to").long("to").required(true));
+    let idea = group(
+        "idea",
+        vec![
+            Command::new("list").arg(value("status").long("status").value_parser(IDEA_STATUS_DIRS)).arg(value("tag").long("tag")),
+            Command::new("new").arg(value("title").required(true)).arg(value("tag").long("tag")),
+            Command::new("promote").arg(value("id").required(true)),
+            Command::new("kill").arg(value("id").required(true)),
+        ],
+    );
+    let reid = Command::new("reid")
+        .arg(value("old_id").value_name("OLD-ID").required(true))
+        .arg(value("new_id").value_name("NEW-ID").required(true))
+        .arg(task())
+        .arg(user_ack())
+        .arg(dry_run());
+    let prefix = group(
+        "prefix",
+        vec![
+            Command::new("list"),
+            Command::new("rename").arg(value("src").required(true)).arg(value("dst").required(true)).arg(user_ack()).arg(dry_run()),
+            Command::new("strip").arg(value("prefix").required(true)).arg(dry_run()),
+            Command::new("merge")
+                .arg(value("sources").required(true).num_args(1..).action(ArgAction::Append))
+                .arg(value("into").long("into").required(true))
+                .arg(user_ack())
+                .arg(flag("reorder_chronological", "reorder-chronological"))
+                .arg(dry_run()),
+            Command::new("delete").arg(value("prefix").required(true)).arg(dry_run()),
+        ],
+    );
+    vec![new, promote, promote_scope, idea, reid, prefix]
+}
+
+/// R2-10 하위 명령의 해석 값.
+fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
+    let id = || required(m, "id");
+    Some(match name {
+        "new" => BoardCommand::New(NewArgs {
+            title: required(m, "title"),
+            touches: text(m, "touches"),
+            depends: text(m, "depends"),
+            tag: text(m, "tag"),
+            estimate: required(m, "estimate"),
+            design: text(m, "design"),
+            prefix: text(m, "prefix"),
+            user_ack: text(m, "user_ack"),
+            user: text(m, "user"),
+            repo: text(m, "repo"),
+            slot: m.get_one::<i64>("slot").copied(),
+            task: text(m, "task"),
+        }),
+        "promote" => BoardCommand::Promote(ShowArgs { id: id() }),
+        "promote-scope" => BoardCommand::PromoteScope(PromoteScopeArgs { file: required(m, "file"), to: required(m, "to") }),
+        "idea" => {
+            let (leaf, m) = m.subcommand().expect("idea 의 하위 명령은 필수");
+            BoardCommand::Idea(match leaf {
+                "list" => IdeaCommand::List { status: text(m, "status"), tag: text(m, "tag") },
+                "new" => IdeaCommand::New { title: required(m, "title"), tag: text(m, "tag") },
+                "promote" => IdeaCommand::Promote { id: required(m, "id") },
+                "kill" => IdeaCommand::Kill { id: required(m, "id") },
+                other => unreachable!("정의하지 않은 idea 하위 명령: {other}"),
+            })
+        }
+        "reid" => BoardCommand::Reid(ReidArgs {
+            old_id: required(m, "old_id"),
+            new_id: required(m, "new_id"),
+            task: text(m, "task"),
+            user_ack: text(m, "user_ack"),
+            dry_run: m.get_flag("dry_run"),
+        }),
+        "prefix" => {
+            let (leaf, m) = m.subcommand().expect("prefix 의 하위 명령은 필수");
+            BoardCommand::Prefix(match leaf {
+                "list" => PrefixCommand::List,
+                "rename" => PrefixCommand::Rename {
+                    src: required(m, "src"),
+                    dst: required(m, "dst"),
+                    user_ack: text(m, "user_ack"),
+                    dry_run: m.get_flag("dry_run"),
+                },
+                "strip" => PrefixCommand::Strip { prefix: required(m, "prefix"), dry_run: m.get_flag("dry_run") },
+                "merge" => PrefixCommand::Merge {
+                    sources: m.get_many::<String>("sources").expect("clap 이 확인한 필수 인자").cloned().collect(),
+                    into: required(m, "into"),
+                    user_ack: text(m, "user_ack"),
+                    reorder_chronological: m.get_flag("reorder_chronological"),
+                    dry_run: m.get_flag("dry_run"),
+                },
+                "delete" => PrefixCommand::Delete { prefix: required(m, "prefix"), dry_run: m.get_flag("dry_run") },
+                other => unreachable!("정의하지 않은 prefix 하위 명령: {other}"),
+            })
+        }
+        _ => return None,
+    })
 }
 
 /// `pm [--home <경로>] board <하위 명령>`. `--home` 은 뿌리에만 둔다(하위 명령 안에 두면 `--h` 가 `--help` 와 모호하다).
@@ -261,7 +456,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "tier" => BoardCommand::Tier(TierArgs { id: id(), tier: required(m, "tier") }),
         "design" => BoardCommand::Design(DesignArgs { id: id(), value: required(m, "value") }),
         "tier-signals" => BoardCommand::TierSignals(ShowArgs { id: id() }),
-        other => unreachable!("정의하지 않은 하위 명령: {other}"),
+        other => parse_r210(other, m).unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command })
 }
@@ -323,7 +518,7 @@ mod tests {
     }
 
     fn positionals(name: &str) -> Vec<String> {
-        subcommand(name).get_positionals().map(|arg| arg.get_value_names().unwrap()[0].to_string()).collect()
+        subcommand(name).get_positionals().map(|arg| arg.get_value_names().map_or(arg.get_id().to_string(), |v| v[0].to_string())).collect()
     }
 
     #[test]
@@ -331,7 +526,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 12] = [
+        let table: [(&str, &[&str], &[&str]); 18] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -344,6 +539,12 @@ mod tests {
             ("tier", &[], &["T-NNNN", "pm-direct|normal|hard"]),
             ("design", &[], &["T-NNNN", "required | done | n/a"]),
             ("tier-signals", &[], &["T-NNNN"]),
+            ("new", &["depends", "design", "estimate", "prefix", "repo", "slot", "tag", "task", "touches", "user", "user-ack"], &["title"]),
+            ("promote", &[], &["T-NNNN"]),
+            ("promote-scope", &["to"], &["file"]),
+            ("idea", &[], &[]),
+            ("reid", &["dry-run", "task", "user-ack"], &["OLD-ID", "NEW-ID"]),
+            ("prefix", &[], &[]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
@@ -357,7 +558,8 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
-        for (name, _, positional) in table.iter().filter(|(name, _, _)| *name != "list") {
+        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix"];
+        for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }
     }
@@ -525,7 +727,19 @@ mod tests {
             assert!(!usage.contains(" id") && !usage.contains("<id>"), "{}: {usage}", sub.get_name());
             checked += 1;
         }
-        assert_eq!(checked, 11, "티켓을 받는 하위 명령 수(list 를 뺀 11)");
+        assert_eq!(checked, 12, "티켓을 받는 하위 명령 수(R2-09 의 11 과 promote)");
+    }
+
+    /// `test_board_list_scope.py::test_idea_id_arg_keeps_plain_metavar` — idea 를 받는 `idea promote`·`idea kill` 의 사용법 줄에는 티켓
+    /// 표기 `T-NNNN` 이 붙지 않는다.
+    #[test]
+    fn idea_id_arg_keeps_plain_metavar() {
+        let board = command().find_subcommand("board").unwrap().clone();
+        let idea = board.find_subcommand("idea").unwrap().clone();
+        for verb in ["promote", "kill"] {
+            let usage = idea.find_subcommand(verb).unwrap().clone().render_usage().to_string();
+            assert!(!usage.contains("T-NNNN"), "idea {verb}: {usage}");
+        }
     }
 
     #[test]
@@ -534,5 +748,270 @@ mod tests {
         let help = error.render().to_string();
         assert!(help.starts_with("Usage: pm board complete [OPTIONS] <T-NNNN>"), "{help}");
         assert!(help.contains("--tests-pass") && !help.contains("cluster-close"), "{help}");
+    }
+    // ── R2-10 하위 명령(설계 "인자 해석" 절, 실측 6 의 Python 값) ──
+
+    const R210_OK: [(&[&str], &str); 53] = [
+        (&["new", "제목", "--task", "t1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=\"t1\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--to", "a.py"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=\"a.py\";user=null;user_ack=null"),
+        (&["new", "제목", "--des", "done"], "cmd=\"new\";depends=null;design=\"done\";estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--dep", "T-1"], "cmd=\"new\";depends=\"T-1\";design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--p", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=\"abc\";repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--user-a", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=\"abc\""),
+        (&["new", "제목", "--user", "me", "--user-ack", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=\"me\";user_ack=\"abc\""),
+        (&["new", "제목", "--e", "large"], "cmd=\"new\";depends=null;design=null;estimate=\"large\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--estimate=medium"], "cmd=\"new\";depends=null;design=null;estimate=\"medium\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--slot", " 2 "], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=2;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--slot", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=-1;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--r", "code"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=\"code\";slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"-1\";touches=null;user=null;user_ack=null"),
+        (&["new", "--", "-x"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"-x\";touches=null;user=null;user_ack=null"),
+        (&["new", ""], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--tag", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=\"-1\";task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--prefix="], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=\"\";repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--tag", "a", "--tag", "b"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=\"b\";task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["promote", "T-0001"], "cmd=\"promote\";id=\"T-0001\""),
+        (&["promote", "-1"], "cmd=\"promote\";id=\"-1\""),
+        (&["promote", "--", "T-0001"], "cmd=\"promote\";id=\"T-0001\""),
+        (&["promote-scope", "a.md", "--to", "fam"], "cmd=\"promote-scope\";file=\"a.md\";to=\"fam\""),
+        (&["promote-scope", "a.md", "--t", "fam"], "cmd=\"promote-scope\";file=\"a.md\";to=\"fam\""),
+        (&["promote-scope", "a.md", "--to="], "cmd=\"promote-scope\";file=\"a.md\";to=\"\""),
+        (&["promote-scope", "a.md", "--to", "a", "--to", "b"], "cmd=\"promote-scope\";file=\"a.md\";to=\"b\""),
+        (&["idea", "list"], "cmd=\"idea\";idea_cmd=\"list\";status=null;tag=null"),
+        (&["idea", "list", "--s", "open"], "cmd=\"idea\";idea_cmd=\"list\";status=\"open\";tag=null"),
+        (&["idea", "list", "--status", "promoted"], "cmd=\"idea\";idea_cmd=\"list\";status=\"promoted\";tag=null"),
+        (&["idea", "list", "--t", "x"], "cmd=\"idea\";idea_cmd=\"list\";status=null;tag=\"x\""),
+        (&["idea", "new", "제목"], "cmd=\"idea\";idea_cmd=\"new\";tag=null;title=\"제목\""),
+        (&["idea", "new", "제목", "--tag", "x,y"], "cmd=\"idea\";idea_cmd=\"new\";tag=\"x,y\";title=\"제목\""),
+        (&["idea", "promote", "0001"], "cmd=\"idea\";id=\"0001\";idea_cmd=\"promote\""),
+        (&["idea", "kill", "-1"], "cmd=\"idea\";id=\"-1\";idea_cmd=\"kill\""),
+        (&["reid", "T-0001", "T-0100"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=null"),
+        (&["reid", "T-0001", "T-0100", "--t", "t1"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=\"t1\";user_ack=null"),
+        (&["reid", "T-0001", "T-0100", "--u", "abc"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=\"abc\""),
+        (&["reid", "T-0001", "T-0100", "--d"], "cmd=\"reid\";dry_run=true;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=null"),
+        (&["reid", "T-0001", "-1"], "cmd=\"reid\";dry_run=false;new_id=\"-1\";old_id=\"T-0001\";task=null;user_ack=null"),
+        (&["prefix", "list"], "cmd=\"prefix\";prefix_cmd=\"list\""),
+        (&["prefix", "rename", "abc", "xyz"], "cmd=\"prefix\";dry_run=false;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
+        (&["prefix", "rename", "abc", "xyz", "--d"], "cmd=\"prefix\";dry_run=true;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
+        (&["prefix", "rename", "abc", "xyz", "--u", "xyz"], "cmd=\"prefix\";dry_run=false;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=\"xyz\""),
+        (&["prefix", "strip", "abc"], "cmd=\"prefix\";dry_run=false;prefix=\"abc\";prefix_cmd=\"strip\""),
+        (&["prefix", "merge", "a", "--into", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "b", "c", "--into", "d"], "cmd=\"prefix\";dry_run=false;into=\"d\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\",\"b\",\"c\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--i", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--into", "b", "--r"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=true;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--into", "b", "--re"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=true;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--into", "b", "--into", "c"], "cmd=\"prefix\";dry_run=false;into=\"c\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "-1", "--into", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"-1\"];user_ack=null"),
+        (&["prefix", "delete", "abc"], "cmd=\"prefix\";dry_run=false;prefix=\"abc\";prefix_cmd=\"delete\""),
+        (&["prefix", "delete", "abc", "--dry-run"], "cmd=\"prefix\";dry_run=true;prefix=\"abc\";prefix_cmd=\"delete\""),
+        (&["prefix", "rename", "abc", "xyz", "--dry-run", "--dry-run"], "cmd=\"prefix\";dry_run=true;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
+    ];
+    const R210_ERRORS: [&[&str]; 51] = [
+        &["new", "제목", "--t", "t1"],
+        &["new", "제목", "--ta", "t1"],
+        &["new", "제목", "--de", "T-0001"],
+        &["new", "제목", "--d", "x"],
+        &["new", "제목", "--u", "me"],
+        &["new", "제목", "--us", "me"],
+        &["new", "제목", "--estimate", "huge"],
+        &["new", "제목", "--estimate", "Large"],
+        &["new", "제목", "--slot", "x"],
+        &["new"],
+        &["new", "a", "b"],
+        &["new", "-x"],
+        &["new", "제목", "--tag", "-a,b"],
+        &["new", "제목", "--design", "-x"],
+        &["new", "제목", "--task"],
+        &["promote"],
+        &["promote", "T-0001", "T-0002"],
+        &["promote", "T-0001", "--task", "t1"],
+        &["promote-scope", "a.md"],
+        &["promote-scope", "--to", "fam"],
+        &["promote-scope", "a.md", "--to", "-x"],
+        &["promote-scope", "-a.md", "--to", "x"],
+        &["promote-sc", "a.md", "--to", "x"],
+        &["idea"],
+        &["idea", "list", "--status", "done"],
+        &["idea", "list", "--status", "Open"],
+        &["idea", "list", "extra"],
+        &["idea", "new"],
+        &["idea", "new", "-x"],
+        &["idea", "promote"],
+        &["idea", "kill", "0001", "0002"],
+        &["idea", "show", "0001"],
+        &["idea", "pro", "0001"],
+        &["idea", "new", "제목", "--task", "t1"],
+        &["reid", "T-0001"],
+        &["reid"],
+        &["reid", "T-0001", "T-0100", "--dry-run=1"],
+        &["reid", "T-0001", "T-0100", "--repo", "code"],
+        &["reid", "T-0001", "T-0100", "--slot", "1"],
+        &["reid", "T-0001", "T-0100", "x"],
+        &["prefix"],
+        &["prefix", "list", "x"],
+        &["prefix", "rename", "abc"],
+        &["prefix", "rename", "abc", "-x"],
+        &["prefix", "strip", "abc", "--user-ack", "x"],
+        &["prefix", "strip"],
+        &["prefix", "merge", "--into", "b"],
+        &["prefix", "merge", "a"],
+        &["prefix", "merge", "a", "--into", "-x"],
+        &["prefix", "delete"],
+        &["prefix", "del", "abc"],
+    ];
+
+    fn json(value: Option<&str>) -> String {
+        value.map_or("null".to_string(), pm_pycompat::pyjson::dumps_str)
+    }
+
+    fn flag_text(value: bool) -> String {
+        value.to_string()
+    }
+
+    /// 해석 값을 Python 실측과 같은 `키=값` 꼴로(키 이름 순).
+    fn r210_values(command: &BoardCommand) -> String {
+        let mut pairs: Vec<(&str, String)> = match command {
+            BoardCommand::New(a) => vec![
+                ("cmd", json(Some("new"))),
+                ("title", json(Some(&a.title))),
+                ("touches", json(a.touches.as_deref())),
+                ("depends", json(a.depends.as_deref())),
+                ("tag", json(a.tag.as_deref())),
+                ("estimate", json(Some(&a.estimate))),
+                ("design", json(a.design.as_deref())),
+                ("prefix", json(a.prefix.as_deref())),
+                ("user_ack", json(a.user_ack.as_deref())),
+                ("user", json(a.user.as_deref())),
+                ("repo", json(a.repo.as_deref())),
+                ("slot", a.slot.map_or("null".to_string(), |n| n.to_string())),
+                ("task", json(a.task.as_deref())),
+            ],
+            BoardCommand::Promote(a) => vec![("cmd", json(Some("promote"))), ("id", json(Some(&a.id)))],
+            BoardCommand::PromoteScope(a) => vec![("cmd", json(Some("promote-scope"))), ("file", json(Some(&a.file))), ("to", json(Some(&a.to)))],
+            BoardCommand::Idea(idea) => {
+                let mut pairs = vec![("cmd", json(Some("idea")))];
+                match idea {
+                    IdeaCommand::List { status, tag } => pairs.extend([
+                        ("idea_cmd", json(Some("list"))),
+                        ("status", json(status.as_deref())),
+                        ("tag", json(tag.as_deref())),
+                    ]),
+                    IdeaCommand::New { title, tag } => {
+                        pairs.extend([("idea_cmd", json(Some("new"))), ("title", json(Some(title))), ("tag", json(tag.as_deref()))])
+                    }
+                    IdeaCommand::Promote { id } => pairs.extend([("idea_cmd", json(Some("promote"))), ("id", json(Some(id)))]),
+                    IdeaCommand::Kill { id } => pairs.extend([("idea_cmd", json(Some("kill"))), ("id", json(Some(id)))]),
+                }
+                pairs
+            }
+            BoardCommand::Reid(a) => vec![
+                ("cmd", json(Some("reid"))),
+                ("old_id", json(Some(&a.old_id))),
+                ("new_id", json(Some(&a.new_id))),
+                ("task", json(a.task.as_deref())),
+                ("user_ack", json(a.user_ack.as_deref())),
+                ("dry_run", flag_text(a.dry_run)),
+            ],
+            BoardCommand::Prefix(prefix) => {
+                let mut pairs = vec![("cmd", json(Some("prefix")))];
+                match prefix {
+                    PrefixCommand::List => pairs.push(("prefix_cmd", json(Some("list")))),
+                    PrefixCommand::Rename { src, dst, user_ack, dry_run } => pairs.extend([
+                        ("prefix_cmd", json(Some("rename"))),
+                        ("src", json(Some(src))),
+                        ("dst", json(Some(dst))),
+                        ("user_ack", json(user_ack.as_deref())),
+                        ("dry_run", flag_text(*dry_run)),
+                    ]),
+                    PrefixCommand::Strip { prefix, dry_run } => pairs.extend([
+                        ("prefix_cmd", json(Some("strip"))),
+                        ("prefix", json(Some(prefix))),
+                        ("dry_run", flag_text(*dry_run)),
+                    ]),
+                    PrefixCommand::Merge { sources, into, user_ack, reorder_chronological, dry_run } => pairs.extend([
+                        ("prefix_cmd", json(Some("merge"))),
+                        ("sources", format!("[{}]", sources.iter().map(|s| json(Some(s))).collect::<Vec<_>>().join(","))),
+                        ("into", json(Some(into))),
+                        ("user_ack", json(user_ack.as_deref())),
+                        ("reorder_chronological", flag_text(*reorder_chronological)),
+                        ("dry_run", flag_text(*dry_run)),
+                    ]),
+                    PrefixCommand::Delete { prefix, dry_run } => pairs.extend([
+                        ("prefix_cmd", json(Some("delete"))),
+                        ("prefix", json(Some(prefix))),
+                        ("dry_run", flag_text(*dry_run)),
+                    ]),
+                }
+                pairs
+            }
+            _ => panic!("R2-10 하위 명령이 아니다"),
+        };
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";")
+    }
+
+    /// 해석이 성공하는 실측 사례 53개 — 값이 Python argparse 와 같다(앞부분 일치, 반복은 마지막 값, 빈 값, `-` 로 시작하는 수).
+    #[test]
+    fn r210_values_match_python_measurements() {
+        for (args, want) in R210_OK {
+            assert_eq!(r210_values(&board(args)), want, "{args:?}");
+        }
+    }
+
+    /// 두 판 모두 해석 오류(종료 코드 2)인 실측 사례 51개와 묶음 단독·도움말(종료 코드 0).
+    #[test]
+    fn r210_parse_errors_are_2_and_help_is_0() {
+        for args in R210_ERRORS {
+            let mut full = vec!["board"];
+            full.extend(args.iter().copied());
+            assert_eq!(error_code(&full), 2, "{args:?}");
+        }
+        for args in [&["board", "new", "제목", "--h"][..], &["board", "idea", "--help"], &["board", "prefix", "merge", "-h"]] {
+            assert_eq!(error_code(args), 0, "{args:?}");
+        }
+    }
+
+    /// 다른 동작 1·2·3 — 전각 숫자 `--slot`, `-` 로 시작하고 공백을 품은 제목은 해석 오류, merge 의 옵션 뒤 위치 인자는 원본에 더한다.
+    #[test]
+    fn r210_differences_from_argparse() {
+        assert_eq!(error_code(&["board", "new", "제목", "--slot", "７"]), 2);
+        assert_eq!(error_code(&["board", "new", "-x y"]), 2);
+        match board(&["prefix", "merge", "a", "--into", "b", "c"]) {
+            BoardCommand::Prefix(PrefixCommand::Merge { sources, into, .. }) => assert_eq!((sources, into.as_str()), (vec!["a".to_string(), "c".to_string()], "b")),
+            _ => panic!("merge 가 아니다"),
+        }
+    }
+
+    /// `idea`·`prefix` 안쪽 하위 명령의 인자(이름·값 이름)가 Python 파서와 같다.
+    #[test]
+    fn r210_group_options_match_the_python_parser() {
+        let leaf = |group: &str, name: &str| -> Command {
+            command().find_subcommand("board").unwrap().find_subcommand(group).unwrap().find_subcommand(name).unwrap().clone()
+        };
+        let table: [(&str, &str, &[&str], &[&str]); 9] = [
+            ("idea", "list", &["status", "tag"], &[]),
+            ("idea", "new", &["tag"], &["title"]),
+            ("idea", "promote", &[], &["id"]),
+            ("idea", "kill", &[], &["id"]),
+            ("prefix", "list", &[], &[]),
+            ("prefix", "rename", &["dry-run", "user-ack"], &["src", "dst"]),
+            ("prefix", "strip", &["dry-run"], &["prefix"]),
+            ("prefix", "merge", &["dry-run", "into", "reorder-chronological", "user-ack"], &["sources"]),
+            ("prefix", "delete", &["dry-run"], &["prefix"]),
+        ];
+        for (group, name, options, positional) in table {
+            let sub = leaf(group, name);
+            let mut longs: Vec<String> = sub.get_arguments().filter_map(|arg| arg.get_long().map(str::to_string)).collect();
+            longs.sort_unstable();
+            assert_eq!(longs, options, "{group} {name}");
+            let names: Vec<String> = sub.get_positionals().map(|arg| arg.get_value_names().map_or(arg.get_id().to_string(), |v| v[0].to_string())).collect();
+            assert_eq!(names, positional, "{group} {name}");
+        }
+        let status = leaf("idea", "list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
+        let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
+        assert_eq!(values, IDEA_STATUS_DIRS);
+        let estimate = subcommand("new").get_arguments().find(|arg| arg.get_id() == "estimate").unwrap().clone();
+        let values: Vec<String> = estimate.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
+        assert_eq!(values, ESTIMATE_VALUES);
     }
 }

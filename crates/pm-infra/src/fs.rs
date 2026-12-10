@@ -289,7 +289,7 @@ fn body_failure_line(error: &PmError) -> String {
 // ── 존재 확인 ────────────────────────────────────────────────────────────
 
 /// 존재 확인에서 "없음" 으로 보는 OS 오류 — 없는 경로와 중간이 폴더가 아닌 경로뿐이다.
-pub(crate) fn is_absent(error: &std::io::Error) -> bool {
+pub fn is_absent(error: &std::io::Error) -> bool {
     matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
 }
 

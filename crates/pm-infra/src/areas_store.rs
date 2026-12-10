@@ -10,12 +10,14 @@ use crate::git::{GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::{areas_file, display, resolve_lenient};
 use crate::stores::areas_rows;
 use pm_core::areas_rules::{
-    areas_new_file_text, areas_set_cell_text, origin_has_secret_userinfo, protected_branches, row_for_repo, row_get,
-    AreasCellError, AREAS_CELL_BREAKERS, AREAS_COLUMNS, SYMREF_BRANCH_PREFIX,
+    areas_new_file_text, areas_set_cell_text, origin_has_secret_userinfo, protected_branches, registered_repos, row_for_prefix,
+    row_for_repo, row_get, AreasCellError, AREAS_CELL_BREAKERS, AREAS_COLUMNS, SYMREF_BRANCH_PREFIX,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
+use pm_core::ticket_rules::fold_lookup;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// 새 행의 칸. 빈 글은 빈 칸이다. `verify` 칸은 늘 비운다(검증 값을 쓰는 길은 `pm-config verify` 하나다).
@@ -123,6 +125,31 @@ pub fn repo_base(home: &Home, repo: &str) -> Result<Option<String>, EngineError>
 /// `_repo_verify(home, repo)` — 그 저장소의 `verify` 칸 원문(행 없음·칸 없음·빈 값이면 None). 표기 판정은 하지 않는다.
 pub fn repo_verify(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
     repo_cell(home, repo, "verify")
+}
+
+/// `registered_prefixes(home)` — 접두 칸이 빈 글이 아닌 행의 접두 집합(이름 순). 등록부가 없으면 빈 집합.
+pub fn registered_prefixes(home: &Home) -> Result<BTreeSet<String>, EngineError> {
+    Ok(areas_rows(home)?.iter().filter_map(|row| row_get(row, "prefix")).filter(|p| !p.is_empty()).map(str::to_string).collect())
+}
+
+/// `registered_repos(home)` — 저장소 칸이 빈 글이 아닌 행의 저장소 이름 집합.
+pub fn registered_repo_names(home: &Home) -> Result<BTreeSet<String>, EngineError> {
+    Ok(registered_repos(&areas_rows(home)?))
+}
+
+/// `id_prefix(home, override)` — 명시값은 등록 접두에 대소문자 접어 맞으면 그 표기, 없으면 명시값. 명시값이 없고 등록 접두가
+/// 정확히 하나면 그것, 아니면 None.
+pub fn id_prefix(home: &Home, override_: Option<&str>) -> Result<Option<String>, EngineError> {
+    let registered = registered_prefixes(home)?;
+    if let Some(explicit) = override_.filter(|value| !value.is_empty()) {
+        return Ok(Some(fold_lookup(explicit, registered.iter().map(String::as_str)).unwrap_or(explicit).to_string()));
+    }
+    Ok(if registered.len() == 1 { registered.into_iter().next() } else { None })
+}
+
+/// `_areas_row_for_prefix(home, prefix) is not None` — 접두 칸이 정확히 같은 행이 있는가.
+pub fn prefix_registered(home: &Home, prefix: &str) -> Result<bool, EngineError> {
+    Ok(row_for_prefix(&areas_rows(home)?, prefix).is_some())
 }
 
 // ── PM 홈 자기 행 좌표 ───────────────────────────────────────────────────

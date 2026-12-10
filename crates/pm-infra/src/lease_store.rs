@@ -12,9 +12,10 @@ use crate::stores::local_config;
 use pm_core::conf_schema;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
-use pm_core::identity_args::{resolve_workspace_rows, Identity, RecordStatus, Workspace, WorkspaceResolutionError};
+use pm_core::identity_args::{identity_coordinates, resolve_workspace_rows, Identity, RecordStatus, Workspace, WorkspaceResolutionError};
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonError, JsonErrorKind};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -244,6 +245,56 @@ pub fn resolve_task_workspace(identity: &Identity, leases_file: &Path, env: &Env
     resolve_workspace_rows(identity, status, &rows, &display(leases_file), &skill)
         .map_err(WorkspaceLookupError::Engine)?
         .map_err(WorkspaceLookupError::Resolution)
+}
+
+/// 명령 처음에 한 번 읽은 대여 기록의 `leases` 행(파일이 없으면 None). 손상은 읽을 때 오류로 끝나 쓰기 전에 드러난다.
+/// Python 은 같은 기록을 쓰기 뒤에 여러 번 실패 열기로 읽는다(다른 동작 4·5·6).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LeaseRows(pub Option<Vec<JValue>>);
+
+impl LeaseRows {
+    /// 객체 행만(`_lease_dict_rows`).
+    pub fn dict_rows(&self) -> impl Iterator<Item = &JValue> {
+        self.0.iter().flatten().filter(|row| matches!(row, JValue::Obj(_)))
+    }
+
+    /// 기록 파일이 있었는가.
+    pub fn present(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// 대여 기록 `leases` 행을 한 번 읽는다 — 파일이 없으면 빈 기록, 그 밖의 읽기·형식 실패는 오류.
+pub fn read_lease_rows_once(home: &Home) -> Result<LeaseRows, LeaseReadError> {
+    Ok(LeaseRows(load_lease_rows(&leases_file(home))?))
+}
+
+/// `task_prefix(name, leases_file)` — `tasks` 에서 그 이름 task 의 접두(빈 글·null 은 None). 파일이 없으면 None, 손상은 오류
+/// (Python 은 None 으로 접는다, 다른 동작 4).
+pub fn task_prefix(home: &Home, name: &str) -> Result<Option<String>, LeaseReadError> {
+    let tasks = crate::pool_store::read_tasks(home)?;
+    Ok(tasks.into_iter().find(|task| task.name == name).and_then(|task| task.prefix).filter(|prefix| !prefix.is_empty()))
+}
+
+/// `session_coordinates(session, leases_file)` — 그 session 을 가진 행의 좌표 `(repo, 번호)`, 행이 없으면 이름 나누기.
+pub fn session_coordinates(rows: &LeaseRows, session: Option<&str>) -> Result<(Option<String>, Option<u64>), EngineError> {
+    let Some(session) = session.filter(|session| !session.is_empty()) else { return Ok((None, None)) };
+    let matching: Vec<JValue> =
+        rows.dict_rows().filter(|row| row.get("session").and_then(JValue::as_str) == Some(session)).cloned().collect();
+    identity_coordinates(session, &matching)
+}
+
+/// `repo_slot_state_counts(repo, leases_file)` — 그 저장소 행을 `state` 값별로 센다(없거나 빈 글·글 아님은 `leased`).
+/// 기록 파일이 없으면 None(슬롯 줄을 내지 않는다).
+pub fn repo_slot_state_counts(rows: &LeaseRows, repo: &str) -> Option<BTreeMap<String, usize>> {
+    rows.present().then(|| {
+        let mut counts = BTreeMap::new();
+        for row in rows.dict_rows().filter(|row| row.get("repo").and_then(JValue::as_str) == Some(repo)) {
+            let state = row.get("state").and_then(JValue::as_str).filter(|state| !state.is_empty()).unwrap_or("leased");
+            *counts.entry(state.to_string()).or_insert(0) += 1;
+        }
+        counts
+    })
 }
 
 #[cfg(test)]

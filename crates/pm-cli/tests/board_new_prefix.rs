@@ -1,0 +1,174 @@
+//! 접두 발행·접두 목록 — Python `test_board_multipm.py` 의 명령 시험(이름 그대로)과 `test_user_ack_creation_checks.py` 의 발행 몫.
+//!
+//! 인라인 홈, task `t1` 이 제품 폴더를 보유한다(Python `_publish` 의 `ensure_product_slot`).
+
+mod common;
+
+use common::{dump, load, map, s, Home};
+use std::path::PathBuf;
+
+const TASK: &str = "t1";
+const TEMPLATE: &str = "---\nid: T-NNNN\ntitle: <한 줄 제목>\nstatus: open\ncreated: YYYY-MM-DD\ncreated_by: null\nclaimed_by: null\ndepends_on: []\nblocks: []\ntouches: []\nestimate: small\ndesign: n/a\ncluster: null\ntags: []\n---\n\n# T-NNNN — 채운 제목\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n";
+const AREAS_HEAD: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+
+fn board() -> Home {
+    let home = Home::inline("newprefix", Some("alice"));
+    std::fs::write(home.tickets().join("_template.md"), TEMPLATE).unwrap();
+    home.product_slot("code", 1, TASK);
+    home
+}
+
+fn areas(home: &Home, rows: &[(&str, &str)]) {
+    let body: String = rows.iter().map(|(repo, prefix)| format!("| {repo} | {prefix} |  |  | alice |  |  |  |\n")).collect();
+    std::fs::write(home.pm_dir().join("areas.md"), format!("{AREAS_HEAD}{body}")).unwrap();
+}
+
+fn publish(home: &Home, extra: &[&str]) -> common::Run {
+    let mut args = vec!["new", "t", "--task", TASK];
+    args.extend_from_slice(extra);
+    home.pm(&args)
+}
+
+fn opened(home: &Home, prefix: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(home.tickets().join("open"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(prefix))
+        .collect();
+    found.sort();
+    found
+}
+
+fn seed(home: &Home, tid: &str, status: &str) {
+    dump(&home.tickets().join(status).join(format!("{tid}-slug.md")), &map(vec![("id", s(tid)), ("title", s("t")), ("status", s(status))]), "# t\n");
+}
+
+#[test]
+fn cmd_new_allows_user_approved_unregistered_prefix() {
+    let home = board();
+    areas(&home, &[("pay", "pay")]);
+    assert_eq!(publish(&home, &["--prefix", "acc", "--user-ack", "acc"]).code, 0);
+    let created = opened(&home, "T-acc-001-");
+    assert_eq!(created.len(), 1);
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-acc-001")));
+}
+
+#[test]
+fn cmd_new_guard_rejects_missing_prefix_in_multi_mode() {
+    let home = board();
+    areas(&home, &[("PAY", "PAY"), ("ACC", "ACC")]);
+    let run = publish(&home, &[]);
+    assert_ne!(run.code, 0);
+    for needle in ["prefix 필요", "1순위로 사용자에게", "승인을 요청", "승인한 사용자만", "--user-ack <PFX>", "세션 자동 부착 금지"] {
+        assert!(run.err.contains(needle), "{needle}: {}", run.err);
+    }
+}
+
+#[test]
+fn cmd_new_guard_allows_registered_prefix() {
+    let home = board();
+    areas(&home, &[("pay", "pay")]);
+    assert_eq!(publish(&home, &["--prefix", "pay"]).code, 0);
+    let created = opened(&home, "T-pay-001-");
+    assert_eq!(created.len(), 1);
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-pay-001")));
+}
+
+#[test]
+fn cmd_new_solo_no_registry_emits_legacy_id() {
+    let home = board();
+    assert_eq!(publish(&home, &[]).code, 0);
+    assert_eq!(opened(&home, "T-0001-").len(), 1);
+}
+
+#[test]
+fn cmd_new_single_registered_repo_derives_prefix() {
+    let home = board();
+    areas(&home, &[("PAY", "PAY")]);
+    let run = publish(&home, &[]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    let created = opened(&home, "T-PAY-001-");
+    assert_eq!(created.len(), 1);
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-PAY-001")));
+}
+
+#[test]
+fn cmd_new_single_registered_repo_honors_explicit_prefix() {
+    let home = board();
+    areas(&home, &[("pay", "pay")]);
+    assert_eq!(publish(&home, &["--prefix", "pay"]).code, 0);
+    assert_eq!(opened(&home, "T-pay-001-").len(), 1);
+}
+
+#[test]
+fn cmd_new_rejects_reserved_prefix_none() {
+    let home = board();
+    let run = publish(&home, &["--prefix", "none"]);
+    assert_eq!(run.code, 1);
+    assert!(run.err.contains("예약어"), "{}", run.err);
+    for status in ["open", "claimed", "blocked", "done"] {
+        assert!(home.find("T-0001", status).is_none());
+    }
+}
+
+#[test]
+fn cmd_new_accepts_uppercase_prefix() {
+    let home = board();
+    assert_eq!(publish(&home, &["--prefix", "AAA", "--user-ack", "AAA"]).code, 0);
+    let created = opened(&home, "T-AAA-001-");
+    assert_eq!(created.len(), 1);
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-AAA-001")));
+}
+
+#[test]
+fn cmd_new_accepts_valid_lowercase_prefix() {
+    let home = board();
+    assert_eq!(publish(&home, &["--prefix", "pay", "--user-ack", "pay"]).code, 0);
+    assert_eq!(opened(&home, "T-pay-001-").len(), 1);
+}
+
+#[test]
+fn cmd_new_lowercase_input_continues_uppercase_series() {
+    let home = board();
+    seed(&home, "T-AAA-001", "open");
+    assert_eq!(publish(&home, &["--prefix", "aaa"]).code, 0);
+    assert_eq!(opened(&home, "T-AAA-002-").len(), 1);
+    assert!(opened(&home, "T-aaa-").is_empty());
+}
+
+#[test]
+fn cmd_prefix_list_mixed_fixture() {
+    let home = board();
+    seed(&home, "T-0001", "open");
+    seed(&home, "T-0005", "done");
+    seed(&home, "T-pay-001", "claimed");
+    seed(&home, "T-pay-003", "open");
+    let run = home.pm(&["prefix", "list"]);
+    assert_eq!(run.code, 0);
+    let lines: Vec<&str> = run.out.lines().filter(|line| !line.trim().is_empty()).collect();
+    let none_line = lines.iter().find(|line| line.split_whitespace().next() == Some("none")).unwrap();
+    let pay_line = lines.iter().find(|line| line.split_whitespace().next() == Some("pay")).unwrap();
+    assert_eq!(none_line.split_whitespace().nth(1), Some("2"));
+    assert!(none_line.contains("T-0001") && none_line.contains("T-0005"));
+    assert_eq!(pay_line.split_whitespace().nth(1), Some("2"));
+    assert!(pay_line.contains("T-pay-001") && pay_line.contains("T-pay-003"));
+}
+
+#[test]
+fn cmd_prefix_list_single_ticket_range_collapses() {
+    let home = board();
+    seed(&home, "T-pay-007", "open");
+    let run = home.pm(&["prefix", "list"]);
+    let pay_line = run.out.lines().find(|line| line.split_whitespace().next() == Some("pay")).unwrap();
+    assert_eq!(pay_line.split_whitespace().nth(1), Some("1"));
+    assert_eq!(pay_line.matches("T-pay-007").count(), 1);
+    assert!(!pay_line.contains('~'));
+}
+
+#[test]
+fn cmd_prefix_list_empty_board() {
+    let home = board();
+    let run = home.pm(&["prefix", "list"]);
+    assert_eq!(run.code, 0);
+    assert!(run.out.contains("(no tickets)"));
+}

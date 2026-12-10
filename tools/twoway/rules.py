@@ -31,8 +31,14 @@ RULE_ENGINE_ERROR_LINE = "엔진 오류 줄"
 RULE_PARSE_ERROR_TEXT = "인자 해석 오류 문구"
 RULE_NO_ID = "id 없는 티켓"
 RULE_NON_MAPPING = "머리말이 매핑이 아님"
+# 쓰는 명령 시나리오의 끝 상태 규칙 — Rust `prefix delete` 는 비운 등록부를 board git 에 커밋한다(Python 은 커밋하지 않아
+# 다음 동기에도 원격에 오르지 않는다, T-1115 설계와 다른 점). 작업 트리와 원격이 같고 board git 커밋만 다를 때만 맞는다.
+RULE_PREFIX_DELETE_COMMIT = "prefix delete 커밋"
+# `idea list` 의 글 아닌 title — Python 은 값 꼴마다 다른 traceback(`'int' object is not subscriptable`, list 는 format 오류,
+# dict 는 `KeyError: slice(…)`), Rust 는 칸·파일·형 이름을 말하는 엔진 오류 한 줄. 형 이름이 같을 때만 맞는다.
+RULE_IDEA_TITLE = "idea 제목 꼴"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
-              RULE_NON_MAPPING)
+              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -65,6 +71,13 @@ _NON_MAPPING_PYTHON_RES = (
 )
 _NON_MAPPING_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: 티켓 frontmatter 가 매핑이 아닙니다 — [^\n]* \(([a-z]+)\)\n\Z")
 _NON_MAPPING_PLACEHOLDER = "<머리말 매핑 아님 {}>\n"
+_IDEA_TITLE_PYTHON_RES = (
+    (re.compile(r"\ATypeError: '([a-z.]+)' object is not subscriptable\Z"), None),
+    (re.compile(r"\ATypeError: unsupported format string passed to list\.__format__\Z"), "list"),
+    (re.compile(r"\AKeyError: slice\(None, 60, None\)\Z"), "dict"),
+)
+_IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
+_IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?board\.py(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -84,6 +97,24 @@ def _yaml_traceback(python_text: str, rust_text: str) -> tuple[str, str] | None:
     if python_block is None or rust_line is None or python_block.group(1) != rust_line.group(1):
         return None
     placeholder = _YAML_TRACEBACK_PLACEHOLDER.format(python_block.group(1))
+    return python_text[:python_block.start()] + placeholder, rust_text[:rust_line.start()] + placeholder
+
+
+def _idea_title(python_text: str, rust_text: str) -> tuple[str, str] | None:
+    """규칙 8 — 두 표준 오류 끝의 오류 덩어리를 같은 자리 표시로 바꾼다(형 이름이 같을 때)."""
+    python_block = _TRACEBACK_BLOCK_RE.search(python_text)
+    rust_line = _IDEA_TITLE_RUST_RE.search(rust_text)
+    if python_block is None or rust_line is None:
+        return None
+    python_type = None
+    for pattern, fixed in _IDEA_TITLE_PYTHON_RES:
+        found = pattern.match(python_block.group(1))
+        if found:
+            python_type = fixed or found.group(1)
+            break
+    if python_type is None or python_type != rust_line.group(1):
+        return None
+    placeholder = _IDEA_TITLE_PLACEHOLDER.format(python_type)
     return python_text[:python_block.start()] + placeholder, rust_text[:rust_line.start()] + placeholder
 
 
@@ -149,6 +180,10 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
         if replaced is not None:
             applied.add(RULE_NON_MAPPING)
             python_text, rust_text = replaced
+        replaced = _idea_title(python_text, rust_text)
+        if replaced is not None:
+            applied.add(RULE_IDEA_TITLE)
+            python_text, rust_text = replaced
         replaced = _yaml_traceback(python_text, rust_text)
         if replaced is not None:
             applied.add(RULE_YAML_ERROR_TEXT)
@@ -174,7 +209,20 @@ def self_check() -> int:
     rust_yaml = "[엔진 오류] ScannerError: while scanning a quoted scalar, found unexpected end of stream\n"
     noid_py = (b"  [open   ] T-1\n", ("앞\n" + tb + "KeyError: 'id'\n").encode())
     noid_rs = (b"  [open   ] T-1\n  [blocked] T-9\n", "앞\n뒤\n".encode())
+    idea_rs = "[엔진 오류] TypeError: idea 머리말 title 이 글이 아닙니다 — w/ideas/open/0001-x.md ({})\n"
     cases = [
+        (explain(b"a\n", (tb + "TypeError: 'int' object is not subscriptable\n").encode(), b"a\n",
+                 idea_rs.format("int").encode(), 1), [RULE_IDEA_TITLE]),
+        (explain(b"", (tb + "KeyError: slice(None, 60, None)\n").encode(), b"", idea_rs.format("dict").encode(), 1),
+         [RULE_IDEA_TITLE]),
+        (explain(b"", (tb + "TypeError: unsupported format string passed to list.__format__\n").encode(), b"",
+                 idea_rs.format("list").encode(), 1), [RULE_IDEA_TITLE]),
+        (explain(b"", (tb + "TypeError: 'int' object is not subscriptable\n").encode(), b"", idea_rs.format("float").encode(), 1),
+         None),
+        (explain(b"", (tb + "TypeError: 'int' object is not subscriptable\n").encode(), b"", idea_rs.format("int").encode(), 2),
+         None),
+        (explain(b"x", (tb + "TypeError: 'int' object is not subscriptable\n").encode(), b"y", idea_rs.format("int").encode(), 1),
+         None),
         (explain_exit(*noid_py, *noid_rs, 1, 0), [RULE_NO_ID]),
         (explain_exit(noid_py[0], ("경고: x (ScannerError: 파이썬 글)\n  · 안내\n" + tb + "KeyError: 'id'\n").encode(), noid_rs[0],
                       "경고: x (ScannerError: 러스트 글)\n  · 안내\n뒤\n".encode(), 1, 0), [RULE_YAML_ERROR_TEXT, RULE_NO_ID]),
