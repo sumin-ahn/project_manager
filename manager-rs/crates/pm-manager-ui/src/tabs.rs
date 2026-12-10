@@ -1,19 +1,21 @@
 //! 탭 틀 (`Tabs.tsx`) — 가운데 칸 탭 넷(현황·설정·구성·갱신)과 탭 단추.
 //! Radix Tabs 대신 직접 만든 단추다. 역할·`aria-selected`·`data-state` 와 누름(왼쪽 단추 mousedown)은 Radix 와 같고
-//! 화살표 키 이동은 없다. 설정·갱신 탭의 내용은 뒤 화면 티켓(UI-4, UI-5)이 채운다.
+//! 화살표 키 이동은 없다. 갱신 탭의 내용은 뒤 화면 티켓(UI-5)이 채운다.
 
 use crate::config_tab::ConfigTab;
 use crate::run::{ProjectRun, ProjectRunProvider};
+use crate::settings_tab::{SettingsBridge, SettingsTab};
 use crate::status_tab::StatusTab;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use pm_manager_model::Entry;
+use pm_manager_model::{Entry, SettingsEntry};
 
 const TRIGGER: &str = "px-3 py-1 border-b-2 border-transparent data-[state=active]:border-slate-800";
 
 /// 가운데 탭 넷의 값과 이름. 갱신 탭을 열면 최신 태그를 다시 읽는다.
 const MAIN_TABS: [(&str, &str); 4] = [("status", "현황"), ("settings", "설정"), ("config", "구성"), ("update", "갱신")];
 const STATUS_TAB: &str = "status";
+const SETTINGS_TAB: &str = "settings";
 const CONFIG_TAB: &str = "config";
 const UPDATE_TAB: &str = "update";
 
@@ -36,6 +38,7 @@ pub(crate) fn TabTrigger(active: bool, label: String, testid: Option<String>, on
 
 #[component]
 pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>, run: Option<ProjectRun>,
+                settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
                 on_open_update: EventHandler<()>) -> Element {
     let mut tab = use_signal(|| STATUS_TAB);
     let current = tab();
@@ -67,6 +70,8 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
                     div { role: "tabpanel", "data-state": "active",
                         if current == STATUS_TAB {
                             StatusTab { key: "{project}", light, heavy, remote }
+                        } else if current == SETTINGS_TAB {
+                            SettingsTab { key: "{project}", light, settings, bridge: settings_bridge, on_reload: on_reload_settings }
                         } else if current == CONFIG_TAB {
                             ConfigTab { key: "{project}", remote }
                         }

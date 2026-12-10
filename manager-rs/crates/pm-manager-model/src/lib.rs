@@ -7,11 +7,14 @@
 //! - `slot_lines`: 슬롯 관계·원격 줄 (`SlotRemote.tsx`)
 //! - `records`: 현황 탭의 기록 줄·보드 줄·보유자 줄과 행 동작 문구(비활성 사유·강제 닫기 설명·todo 줄)
 //!   (`StatusTab.tsx`, `StatusRowActions.tsx` 의 `holderLabel`·`disabledReason`·`forceCloseNote`·`todoLine`)
+//! - `settings`: 설정 탭의 행 만들기·접기·스위치·값 칸 꼴 판정과 질문형 순서 (`SettingsTab.tsx`, `QuestionMode.tsx`,
+//!   `lib/settings-rows.ts`, `App.tsx` 의 설정 두 조회 합치기)
 
 pub mod api;
 pub mod config;
 pub mod entry;
 pub mod records;
+pub mod settings;
 pub mod slot_lines;
 pub mod status;
 
@@ -19,5 +22,6 @@ pub use api::*;
 pub use config::*;
 pub use entry::*;
 pub use records::*;
+pub use settings::*;
 pub use slot_lines::*;
 pub use status::*;

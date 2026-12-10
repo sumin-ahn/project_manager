@@ -2,6 +2,6 @@
   "note": "UI-1 범위: 프로젝트 목록, 머리글, 새로고침 줄, 탭 틀, 현황 탭 읽기 부분. 행 동작 요소도 그대로 비교한다(UI-2).",
   "wait_for": "[data-testid=\"board-counts\"]",
   "settle_ms": 500,
-  "calls_out_of_scope": ["conf_keys", "conf_values", "delegate_models"],
+  "calls_out_of_scope": [],
   "steps": [{"click": "task-tab-shared"}, {"click": "task-tab-t1"}]
 }

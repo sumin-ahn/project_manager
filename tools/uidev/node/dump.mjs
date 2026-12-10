@@ -1,7 +1,8 @@
 // 화면 없는 Chrome 으로 관리자 화면을 열어 구조를 뽑는다 (전환 기간 전용, tools/uidev/compare.py 가 부른다).
 //   node dump.mjs <주소> <출력 파일> <Chrome 실행 파일> <빈 프로필 폴더> <각본 파일>
-// 출력: 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·글), 탭 상태, 이름표 단 입력 칸(값·꺼짐·고를 값),
-// 화면이 보낸 /api 호출, 콘솔 오류. 단계는 처음 하나와 각본의 동작(누름·고르기·입력·가운데 탭 고르기)마다 하나다.
+// 출력: 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·체크 여부·글), 탭 상태, 이름표 단 입력 칸(값·꺼짐·체크 여부·고를 값),
+// 화면이 보낸 /api 호출, 콘솔 오류. 단계는 처음 하나와 각본의 동작(누름·고르기·입력·가운데 탭 고르기·글로 찾은 단추 누름·
+// 이름표로 찾은 체크 칸 누름)마다 하나다. 입력은 칸의 글을 모두 고른 뒤 쳐서 바꾼다.
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 
@@ -61,12 +62,14 @@ try {
 
   const elements = () => page.evaluate(() => [...document.querySelectorAll("[data-testid]")].map((el) => ({
     testid: el.getAttribute("data-testid"), tag: el.tagName.toLowerCase(), dot: el.getAttribute("data-dot"),
-    disabled: "disabled" in el ? el.disabled : null, text: (el.textContent ?? "").replace(/\s+/g, " ").trim() })));
+    disabled: "disabled" in el ? el.disabled : null,
+    checked: el instanceof HTMLInputElement && el.type === "checkbox" ? el.checked : null,
+    text: (el.textContent ?? "").replace(/\s+/g, " ").trim() })));
   const tabs = () => page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map((el) => ({
     text: el.textContent.trim(), selected: el.getAttribute("aria-selected"), state: el.getAttribute("data-state") })));
   const controls = () => page.evaluate(() => [...document.querySelectorAll("select[aria-label], input[aria-label]")]
     .map((el) => ({ label: el.getAttribute("aria-label"), tag: el.tagName.toLowerCase(), value: el.value,
-                    disabled: el.disabled,
+                    disabled: el.disabled, checked: el.type === "checkbox" ? el.checked : null,
                     options: el.tagName === "SELECT" ? [...el.options].map((option) => `${option.value}=${option.text}`) : null })));
   const stage = async (name) => ({ name, elements: await elements(), tabs: await tabs(), controls: await controls() });
 
@@ -89,8 +92,26 @@ try {
       if (chosen.length !== 1 || chosen[0] !== step.value) throw new Error(`각본의 값을 고르지 못했다: ${step.select}=${step.value}`);
       name = `${step.select} 에서 ${step.value} 고른 뒤`;
     } else if (step.type !== undefined) {
-      await (await target(`input[aria-label="${step.type}"]`, step.type)).type(step.text);
+      // 칸의 글을 모두 고른 뒤 친다 — 처음 값이 있는 칸도 각본의 글로 바뀐다(빈 칸은 그냥 치는 것과 같다).
+      const field = await target(`input[aria-label="${step.type}"]`, step.type);
+      await field.evaluate((el) => el.select());
+      await field.type(step.text);
       name = `${step.type} 에 입력한 뒤`;
+    } else if (step.press !== undefined) {
+      // data-testid 가 없는 단추는 글로 찾는다 — 그 글(공백을 접고 앞뒤를 뺀 것)의 단추가 하나여야 한다.
+      const buttons = [];
+      for (const handle of await page.$$("button")) {
+        if (await handle.evaluate((el, label) => el.textContent.replace(/\s+/g, " ").trim() === label, step.press)) {
+          buttons.push(handle);
+        }
+      }
+      if (buttons.length !== 1) throw new Error(`각본의 단추가 하나가 아니다: ${step.press} (${buttons.length}개)`);
+      if (await buttons[0].evaluate((el) => el.disabled === true)) throw new Error(`각본의 대상이 꺼져 있다: ${step.press}`);
+      await buttons[0].click();
+      name = `${step.press} 단추를 누른 뒤`;
+    } else if (step.check !== undefined) {
+      await (await target(`input[type="checkbox"][aria-label="${step.check}"]`, step.check)).click();
+      name = `${step.check} 체크 칸을 누른 뒤`;
     } else if (step.tab !== undefined) {
       // 가운데 탭 단추는 data-testid 가 없어 글로 찾는다 — 그 글의 탭 단추가 하나여야 한다.
       const tabs = [];

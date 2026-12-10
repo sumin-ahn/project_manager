@@ -4,10 +4,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{Entry, SlotParent, SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective,
-                       VerifySource};
-use pm_manager_ui::{ConfigTab, ProjectRun, ProjectRunProvider, Runner, SlotLine, SlotRowActions, SlotTableAllocate,
-                    StatusTab, TaskRowActions};
+use pm_manager_model::{BridgeError, ConfKeysDocument, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
+                       SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
+use pm_manager_ui::{ConfigTab, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
+                    SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions};
 use serde_json::{json, Map, Value};
 
 const DEMO: &str = "/projects/demo";
@@ -420,4 +420,149 @@ fn readonly_slot_without_fork_draws_in_status_and_config_tabs() {
     assert!(text(&slot).contains("부모 main · 같음"), "{slot}");
     assert!(element(&config, "verify-edit-work/code_3").is_some());
     assert!(element(&config, "slot-remove-work/code_3").is_none());
+}
+
+// ── 설정 탭과 질문형 (UI-4) ─────────────────────────────────────────────
+
+fn settings_keys() -> ConfKeysDocument {
+    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/conf-keys.sample.json"))
+        .expect("시험 자료 conf-keys.sample.json")
+}
+
+fn conf_values(pairs: &[(&str, &str)]) -> ConfValues {
+    ConfValues::new(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect())
+}
+
+fn demo_values() -> ConfValues {
+    conf_values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"),
+                  ("nope.nope", "1"), ("upstream.path", "/projects/framework"), ("delegate.developer.harness", "claude")])
+}
+
+fn settings_conf(missing_required: &[&str], missing_for_latest: Value) -> ConfSection {
+    serde_json::from_value(json!({
+        "ctx_budget": {"claude": {"status": "error", "reason": "claude 기록 없음"}},
+        "missing_required": missing_required,
+        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
+        "unknown": ["nope.nope"],
+        "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
+        "missing_for_latest": missing_for_latest,
+    })).expect("판정 절")
+}
+
+/// 문자열 그리기 시험의 설정 바깥 — 누르지 않으므로 뒤쪽은 불리면 멈춘다. 보기 선택 저장소 값만 정한다.
+fn still_bridge(show_unset: bool) -> SettingsBridge {
+    SettingsBridge::new(SettingsCalls {
+        conf_save: Box::new(|_, _| panic!("문자열 그리기 시험은 저장을 부르지 않는다")),
+        conf_reset: Box::new(|_, _| panic!("문자열 그리기 시험은 되돌리기를 부르지 않는다")),
+        delegate_models: Box::new(|_, _| panic!("문자열 그리기 시험은 모델 목록을 부르지 않는다")),
+        upstream_set: Box::new(|_, _| panic!("문자열 그리기 시험은 원본 위치를 바꾸지 않는다")),
+        load_show_unset: Box::new(move || show_unset),
+        save_show_unset: Box::new(|_| panic!("문자열 그리기 시험은 보기 선택을 적지 않는다")),
+        local_time: Box::new(|iso| format!("현지 {iso}")),
+    })
+}
+
+fn no_reload(_: String) {
+    panic!("문자열 그리기 시험은 다시 읽기를 부르지 않는다");
+}
+
+#[component]
+fn SettingsIn(light: Option<Entry>, settings: Option<SettingsEntry>, show_unset: bool) -> Element {
+    let bridge = use_hook(|| still_bridge(show_unset));
+    rsx! { SettingsTab { light, settings, bridge, on_reload: no_reload } }
+}
+
+fn settings_tab(conf: ConfSection, values: ConfValues, show_unset: bool) -> String {
+    let mut document = fixture();
+    document.conf = conf;
+    let light = entry(document);
+    let settings = Some(SettingsEntry { keys: Some(settings_keys()), values: Some(values), ..Default::default() });
+    in_run(rsx! { SettingsIn { light, settings, show_unset } })
+}
+
+/// SettingsTab 5·6·8·10 — 첫 진입은 배지가 있는 첫 절(runtime)이고 그 절의 행만 선다. 왼쪽 목록은 레지스트리 그룹 순서 + 그 밖의
+/// 키 + 어댑터 파일이고 배지 수가 붙는다. 배너는 넷을 세고 모름을 말한다. 필수 누락 행에 표시가 선다.
+#[test]
+fn first_view_is_the_first_marked_group_with_nav_marks_and_banner() {
+    let html = settings_tab(settings_conf(&["runtime.py"], Value::Null), demo_values(), false);
+    let nav = text(&element(&html, "settings-nav").expect("settings-nav"));
+    assert_eq!(nav, "프로젝트 정보실행·테스트1사용자업데이트컨텍스트 한도도구별 설정작업 위임교차 검토그 밖의 키2어댑터 파일");
+    assert_eq!(text(&element(&html, "nav-marks-runtime").expect("배지 수")), "1");
+    assert!(element(&html, "nav-marks-ctx").is_none());
+    assert!(element(&html, "group-runtime").is_some() && element(&html, "conf-runtime.py").is_some(), "{html}");
+    assert!(element(&html, "conf-ctx.checkpoint_at_pct").is_none());
+    assert!(text(&element(&html, "conf-runtime.py").expect("runtime.py")).contains("! 필수 누락"));
+    assert_eq!(text(&element(&html, "settings-banner").expect("배너")),
+               "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 모름");
+    assert!(element(&html, "settings-command").is_none() && !html.contains(r#"role="alert""#));
+}
+
+/// SettingsTab 10 — 앞 절에 배지가 없으면 첫 진입은 그 밖의 키 절이고, 폐지(대체 키)·모르는 항목 표시가 선다. 갱신하면 필요 목록이
+/// 있으면 그 행에 표시가 선다.
+#[test]
+fn extra_keys_show_legacy_and_unknown_marks() {
+    let html = settings_tab(settings_conf(&[], json!(["qa.platforms"])), demo_values(), true);
+    assert!(text(&element(&html, "conf-qa.platforms").expect("qa.platforms")).contains("갱신하면 필요"), "{html}");
+    let html = settings_tab(settings_conf(&[], Value::Null), demo_values(), false);
+    assert!(element(&html, "group-그 밖의 키").is_some(), "{html}");
+    assert!(text(&element(&html, "conf-delegate_enabled").expect("폐지 행")).contains("폐지 · 대체 delegate.enabled"));
+    assert!(text(&element(&html, "conf-nope.nope").expect("모르는 행")).contains("모르는 항목"));
+}
+
+/// SettingsTab 14·22 — 행은 키 문자열을 글자로 세우지 않고(설명 줄 툴팁에만), 새 키 칸은 runtime 절 하나에만 군 이름과 선다.
+#[test]
+fn rows_hide_key_strings_and_one_free_input_stands_in_runtime() {
+    let html = settings_tab(settings_conf(&["runtime.py"], Value::Null), demo_values(), true);
+    for key in ["runtime.py", "qa.platforms"] {
+        let row = element(&html, &format!("conf-{key}")).expect(key);
+        assert!(!text(&row).contains(key), "{key}: {row}");
+        assert!(row.contains(&format!(r#"title="{key}""#)), "{key}: {row}");
+    }
+    assert_eq!(html.matches(r#"data-testid="new-key-input""#).count(), 1);
+    assert!(text(&element(&html, "new-key-runtime").expect("새 키 자리")).contains("운영체제별 테스트 명령"));
+}
+
+/// SettingsTab 45·46 — 설정 조회가 실패했거나 판정을 나르는 가벼운 절이 없으면 사유만 서고 배지·표는 없다. 읽기 전에는 불러오는 중이다.
+#[test]
+fn failed_or_missing_reads_show_the_reason_only() {
+    let failure = |message: &str| BridgeError { kind: "old-generation".to_string(), message: message.to_string(),
+                                                stderr: String::new(), rc: Some(2) };
+    let settings = Some(SettingsEntry { error: Some(failure("먼저 갱신하라.")), ..Default::default() });
+    let html = in_run(rsx! { SettingsIn { light: entry(fixture()), settings, show_unset: false } });
+    assert!(text(&html).contains("설정을 읽지 못했습니다. 먼저 갱신하라."), "{html}");
+    assert!(element(&html, "settings-banner").is_none());
+    let light = Some(Entry { error: Some(failure("10초 안에 응답이 없다")), ..Default::default() });
+    let settings = Some(SettingsEntry { keys: Some(settings_keys()), values: Some(demo_values()), ..Default::default() });
+    let html = in_run(rsx! { SettingsIn { light, settings, show_unset: false } });
+    assert!(text(&html).contains("설정을 읽지 못했습니다. 10초 안에 응답이 없다"), "{html}");
+    assert!(element(&html, "settings-nav").is_none());
+    let html = in_run(rsx! { SettingsIn { light: None, settings: None, show_unset: false } });
+    assert!(text(&html).contains("설정을 불러오는 중입니다."), "{html}");
+    let html = dioxus_ssr::render_element(rsx! { ProjectRunProvider { run: None,
+        SettingsIn { light: None, settings: None, show_unset: false } } });
+    assert!(text(&html).contains("프로젝트를 고르면 설정이 나타납니다."), "{html}");
+}
+
+/// 질문형 하나 — 끝내기 처리기는 부품 안에서 만든다(런타임 밖에서 만들면 Dioxus 가 멈춘다).
+#[component]
+fn QuestionIn(rows: Vec<pm_manager_model::SettingRow>, values: ConfValues) -> Element {
+    rsx! { QuestionMode { rows, values, on_finish: move |_: Edits| {} } }
+}
+
+/// QuestionMode 1·2·4 — 권장값이 있는 항목은 미리 채우고 사람 값은 덮지 않는다. 제목은 사람 말 이름이고 키는 툴팁에만 있다.
+#[test]
+fn question_mode_prefills_recommended_and_titles_by_label() {
+    let rows = pm_manager_model::question_rows(&pm_manager_model::build_sections(&settings_keys(), &[]));
+    let recommended: Vec<_> = rows.iter().filter(|row| row.recommended.is_some()).cloned().collect();
+    let row = recommended[0].clone();
+    let html = dioxus_ssr::render_element(rsx! { QuestionIn { rows: vec![row.clone()], values: conf_values(&[]) } });
+    assert!(html.contains(&format!(r#"value="{}""#, row.recommended.clone().expect("권장값"))), "{html}");
+    let html = dioxus_ssr::render_element(rsx! {
+        QuestionIn { rows: vec![row.clone()], values: conf_values(&[(&row.key, "사람이 정한 값")]) } });
+    assert!(html.contains(r#"value="사람이 정한 값""#), "{html}");
+    let html = dioxus_ssr::render_element(rsx! { QuestionIn { rows: rows.clone(), values: conf_values(&[]) } });
+    let title = element(&html, "question-key").expect("question-key");
+    assert_eq!(text(&title), rows[0].label);
+    assert!(title.contains(&format!(r#"title="{}""#, rows[0].key)));
+    assert!(text(&element(&html, "fill-recommended").expect("권장값 채우기")).contains(&format!("({}개)", recommended.len())));
 }
