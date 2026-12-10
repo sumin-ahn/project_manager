@@ -3622,10 +3622,12 @@ struct FakeApp {
     generation: usize,
     log: RefCell<Vec<(String, serde_json::Value)>>,
     registered: RefCell<Vec<Project>>,
+    list_failures: Cell<usize>,
     add_answer: RefCell<Option<Answer<Vec<Project>>>>,
     remove_answer: RefCell<Option<Answer<Vec<Project>>>>,
     status: RefCell<StatusAnswer>,
-    settings_fail_after_first: Cell<bool>,
+    /// 키 조회가 이 번째 호출(0 부터)부터 거절된다.
+    settings_fail_from: Cell<Option<usize>>,
     stored: RefCell<Vec<(String, String)>>,
     defaults: RefCell<Answer<ApplyDefaults>>,
     apply: RefCell<Result<ApplyResult, ApplyFailure>>,
@@ -3650,10 +3652,11 @@ impl FakeApp {
             generation,
             log: RefCell::new(Vec::new()),
             registered: RefCell::new(listed(&[DEMO])),
+            list_failures: Cell::new(0),
             add_answer: RefCell::new(None),
             remove_answer: RefCell::new(None),
             status: RefCell::new(Rc::new(|_, _, _, _| Ok(fixture()))),
-            settings_fail_after_first: Cell::new(false),
+            settings_fail_from: Cell::new(None),
             stored: RefCell::new(Vec::new()),
             defaults: RefCell::new(Ok(defaults)),
             apply: RefCell::new(Ok(ApplyResult { steps: three_steps(NEW_DEST), ok: true, path: Some(NEW_DEST.to_string()) })),
@@ -3742,7 +3745,14 @@ fn app_calls(shared: &Rc<FakeApp>) -> AppCalls {
                     return forever();
                 }
                 fake.record_call(&Call::ListProjects);
-                fake.answer("list_projects", Ok(ProjectsResponse { projects: fake.registered.borrow().clone() }))
+                let failures = fake.list_failures.get();
+                let answer = if failures > 0 {
+                    fake.list_failures.set(failures - 1);
+                    Err(bridge_error("invalid-path", "등록부가 JSON 이 아니다", None))
+                } else {
+                    Ok(ProjectsResponse { projects: fake.registered.borrow().clone() })
+                };
+                fake.answer("list_projects", answer)
             }
         }),
         add_project: Box::new({
@@ -3806,7 +3816,7 @@ fn app_calls(shared: &Rc<FakeApp>) -> AppCalls {
                 if !fake.alive() {
                     return forever();
                 }
-                let failing = fake.settings_fail_after_first.get() && fake.count("conf_keys") > 0;
+                let failing = fake.settings_fail_from.get().is_some_and(|from| fake.count("conf_keys") >= from);
                 fake.record_call(&Call::ConfKeys { path });
                 let answer = if failing { Err(bridge_error("not-allowed", "도는 중", Some(2))) } else { Ok(settings_keys()) };
                 fake.answer("conf_keys", answer)
@@ -4259,6 +4269,44 @@ async fn new_project_pre_call_refusal_is_one_alert_line() {
     assert!(fake.handed.borrow().is_empty());
 }
 
+/// 부르기 전 거부로 경고가 선 뒤 다시 [적용] 해 결과 쪽 답(ok 거짓, import rc 1)이 오면 경고가 걷히고 그 단계 로그가 선다.
+#[wasm_bindgen_test]
+async fn new_project_result_after_a_refusal_clears_the_alert() {
+    let fake = FakeApp::new();
+    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "upstream 이 비어 있다", Some(2)),
+                                                  steps: Vec::new() });
+    let root = mount_dialog(&fake).await;
+    press_app(&root, "폴더 선택").await;
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert_eq!(alerts(&root), ["적용이 거부됐다 — upstream 이 비어 있다"]);
+    *fake.apply.borrow_mut() = Ok(ApplyResult { steps: vec![refused_step()], ok: false, path: None });
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert_eq!(fake.count("apply_new"), 2);
+    assert!(has(&root, "step-import"), "{}", root.inner_html());
+    assert!(alerts(&root).is_empty(), "{:?}", alerts(&root));
+    assert!(fake.handed.borrow().is_empty());
+}
+
+/// 결과 쪽 답으로 로그가 선 뒤 다시 [적용] 해 부르기 전 거부(단계 없음)가 오면 로그가 걷히고 경고만 남는다.
+#[wasm_bindgen_test]
+async fn new_project_refusal_after_a_result_clears_the_log() {
+    let fake = FakeApp::new();
+    *fake.apply.borrow_mut() = Ok(ApplyResult { steps: vec![refused_step()], ok: false, path: None });
+    let root = mount_dialog(&fake).await;
+    press_app(&root, "폴더 선택").await;
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert!(has(&root, "step-import") && alerts(&root).is_empty());
+    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "upstream 이 비어 있다", Some(2)),
+                                                  steps: Vec::new() });
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert_eq!(alerts(&root), ["적용이 거부됐다 — upstream 이 비어 있다"]);
+    assert!(!has(&root, "new-log"), "{}", root.inner_html());
+}
+
 /// 기본값 조회가 실패하면 경고가 서고 하네스 라디오가 없으며 upstream 은 빈 칸이다.
 #[wasm_bindgen_test]
 async fn new_project_defaults_failure_shows_the_alert() {
@@ -4483,7 +4531,7 @@ async fn app_background_failure_shows_no_alert_and_keeps_last_value() {
     *fake.status.borrow_mut() = Rc::new(move |_, _, remote, earlier| {
         if earlier >= 1 && !remote { Err(busy.clone()) } else { Ok(fixture()) }
     });
-    fake.settings_fail_after_first.set(true);
+    fake.settings_fail_from.set(Some(1));
     let root = mount_app(&fake).await;
     assert!(root.text_content().expect("글").contains("v1.7.13"));
     tick(&fake).await;
@@ -4667,6 +4715,38 @@ async fn app_remove_error_shows_the_list_error() {
     assert!(find(&root, r#"[data-testid="project-demo"]"#).class_name().contains("bg-slate-100"));
 }
 
+/// 해제가 실패해 목록 오류 줄이 선 뒤 다음 해제가 성공하면 오류 줄이 걷히고 행이 빠진다.
+#[wasm_bindgen_test]
+async fn app_remove_success_clears_the_list_error() {
+    let fake = FakeApp::new();
+    *fake.remove_answer.borrow_mut() = Some(Err(bridge_error("invalid-path", "등록부를 쓰지 못했다", None)));
+    let root = mount_app(&fake).await;
+    press_app(&root, "demo 등록 해제").await;
+    assert_eq!(alerts(&root), ["등록부를 읽지 못했다 — 등록부를 쓰지 못했다"]);
+    *fake.remove_answer.borrow_mut() = None;
+    press_app(&root, "demo 등록 해제").await;
+    assert_eq!(fake.count("remove_project"), 2);
+    assert!(!has(&root, "project-demo"), "{}", root.inner_html());
+    assert!(alerts(&root).is_empty(), "{:?}", alerts(&root));
+}
+
+/// 시작의 목록 읽기가 실패하면 목록 오류 줄이 서고 행이 없다. 적용 성공 뒤 목록 다시 읽기가 성공하면 오류 줄이 걷히고 행이 선다.
+#[wasm_bindgen_test]
+async fn app_list_read_error_shows_and_a_later_read_clears_it() {
+    let fake = FakeApp::new();
+    fake.list_failures.set(1);
+    let root = mount_app(&fake).await;
+    assert_eq!(alerts(&root), ["등록부를 읽지 못했다 — 등록부가 JSON 이 아니다"]);
+    assert!(!has(&root, "project-demo"));
+    press_app(&root, "새 프로젝트").await;
+    press_app(&root, "폴더 선택").await;
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert_eq!(fake.count("list_projects"), 2);
+    assert!(has(&root, "project-demo") && has(&root, "project-new-thing"), "{}", root.inner_html());
+    assert!(alerts(&root).is_empty(), "{:?}", alerts(&root));
+}
+
 /// 추가의 폴더 고르기가 실패하면 조용히 넘어가지 않고 목록 오류 줄이 서며 등록을 부르지 않는다(React 와 다른 점 4).
 #[wasm_bindgen_test]
 async fn app_choose_folder_error_shows_the_list_error() {
@@ -4687,6 +4767,157 @@ async fn app_choose_cancel_adds_nothing() {
     press_app(&root, "프로젝트 추가").await;
     assert_eq!((fake.count("choose_folder"), fake.count("add_project")), (1, 0));
     assert!(alerts(&root).is_empty());
+}
+
+/// 창 복귀 조회는 배경이고(거절돼도 경고 없이 마지막 값), 추가 뒤·적용 뒤 새 행 조회는 명시다(실패하면 그 행에 '먼저 갱신').
+#[wasm_bindgen_test]
+async fn app_window_return_is_background_and_reads_after_writes_are_explicit() {
+    let fake = FakeApp::new();
+    let busy = bridge_error("not-allowed", "/projects/demo 에 저장·적용(update_apply)이 도는 중이라 이 요청은 부르지 않았다.", Some(2));
+    let old = bridge_error("old-generation", "먼저 갱신하라", Some(2));
+    *fake.status.borrow_mut() = Rc::new(move |path, board, remote, earlier| {
+        let light = !board && !remote;
+        match path {
+            DEMO if light && earlier >= 1 => Err(busy.clone()),
+            FRESH | NEW_DEST if light => Err(old.clone()),
+            _ => Ok(fixture()),
+        }
+    });
+    *fake.chosen.borrow_mut() = Ok(Some(FRESH.to_string()));
+    *fake.add_answer.borrow_mut() = Some(Ok(listed(&[DEMO, FRESH])));
+    let root = mount_app(&fake).await;
+    assert!(text_of(&root, "project-demo").contains("v1.7.13"));
+
+    set_visible(&fake, false).await;
+    set_visible(&fake, true).await;
+    assert_eq!(fake.light_reads(DEMO), 2);
+    let text = root.text_content().expect("글");
+    assert!(text_of(&root, "project-demo").contains("v1.7.13"));
+    assert!(!text_of(&root, "project-demo").contains("먼저 갱신") && !text.contains("조회 실패 (마지막 값 유지)"), "{text}");
+    assert!(alerts(&root).is_empty(), "{:?}", alerts(&root));
+
+    press_app(&root, "프로젝트 추가").await;
+    assert_eq!(fake.light_reads(FRESH), 1);
+    assert!(text_of(&root, "project-fresh").contains("먼저 갱신"), "{}", text_of(&root, "project-fresh"));
+
+    *fake.chosen.borrow_mut() = Ok(Some(NEW_DEST.to_string()));
+    press_app(&root, "새 프로젝트").await;
+    press_app(&root, "폴더 선택").await;
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert!(!has(&root, "new-project"));
+    assert_eq!(fake.light_reads(NEW_DEST), 1);
+    assert!(text_of(&root, "project-new-thing").contains("먼저 갱신"), "{}", text_of(&root, "project-new-thing"));
+}
+
+/// 시작과 고르기의 조회(무거운 절·설정 두 조회·원격 대조)는 명시다 — 마지막 값이 없을 때 실패하면 그 자리에 실패가 보인다.
+#[wasm_bindgen_test]
+async fn app_start_reads_are_explicit() {
+    let fake = FakeApp::new();
+    *fake.status.borrow_mut() = Rc::new(|_, board, remote, _| {
+        if board {
+            Err(bridge_error("old-generation", "먼저 갱신하라", Some(2)))
+        } else if remote {
+            Err(bridge_error("timeout", "원격이 응답하지 않았다", None))
+        } else {
+            Ok(fixture())
+        }
+    });
+    fake.settings_fail_from.set(Some(0));
+    let root = mount_app(&fake).await;
+    assert_eq!((fake.heavy_reads(DEMO), fake.status_reads(DEMO, false, true), fake.count("conf_keys")), (1, 1, 1));
+    assert!(text_of(&root, "area-heavy").contains("조회 실패 (마지막 값 유지)"), "{}", text_of(&root, "area-heavy"));
+    press_main_tab(&root, "설정").await;
+    assert!(root.text_content().expect("글").contains("설정을 읽지 못했습니다. 도는 중"), "{}", root.inner_html());
+    press_main_tab(&root, "구성").await;
+    let remote = root.query_selector(r#"[data-testid^="slot-remote-"]"#).expect("선택자").expect("슬롯 원격 줄")
+        .text_content().expect("글");
+    assert!(remote.contains("원격 확인 실패 — 원격이 응답하지 않았다"), "{remote}");
+}
+
+/// 서버 알림의 조회는 마지막 값이 없을 때도 배경이다 — 고른 프로젝트의 설정 조회가 실패해도 실패를 보이지 않고(불러오는 중),
+/// 고른 것이 없을 때의 가벼운 절이 실패해도 행에 배지가 서지 않는다.
+#[wasm_bindgen_test]
+async fn app_event_reads_are_background_without_a_last_value() {
+    let fake = FakeApp::new();
+    drop(hold(&fake, "conf_keys"));
+    fake.settings_fail_from.set(Some(1));
+    let root = mount_app(&fake).await;
+    emit(&fake).await;
+    assert_eq!(fake.count("conf_keys"), 2);
+    press_main_tab(&root, "설정").await;
+    let text = root.text_content().expect("글");
+    assert!(text.contains("설정을 불러오는 중입니다.") && !text.contains("설정을 읽지 못했습니다"), "{text}");
+
+    let unselected = FakeApp::new();
+    *unselected.registered.borrow_mut() = Vec::new();
+    *unselected.chosen.borrow_mut() = Ok(Some(FRESH.to_string()));
+    *unselected.add_answer.borrow_mut() = Some(Ok(listed(&[FRESH])));
+    *unselected.status.borrow_mut() = Rc::new(|_, _, _, earlier| {
+        if earlier >= 1 { Err(bridge_error("old-generation", "먼저 갱신하라", Some(2))) } else { Ok(fixture()) }
+    });
+    let root = mount_app(&unselected).await;
+    press_app(&root, "프로젝트 추가").await;
+    emit(&unselected).await;
+    assert_eq!(unselected.light_reads(FRESH), 2);
+    let row = text_of(&root, "project-fresh");
+    assert!(row.contains("v1.7.13") && !row.contains("먼저 갱신"), "{row}");
+}
+
+/// 새로고침 단추의 무거운 절과 설정 두 조회는 명시다 — 무거운 절이 실패하면 보드 칸에 실패가 서고, 마지막 값이 없는 설정 조회가
+/// 실패하면 설정 탭이 실패를 보인다.
+#[wasm_bindgen_test]
+async fn app_refresh_button_reads_heavy_and_settings_explicitly() {
+    let fake = FakeApp::new();
+    *fake.status.borrow_mut() = Rc::new(|_, board, _, earlier| {
+        if board && earlier >= 1 { Err(bridge_error("old-generation", "먼저 갱신하라", Some(2))) } else { Ok(fixture()) }
+    });
+    drop(hold(&fake, "conf_keys"));
+    fake.settings_fail_from.set(Some(1));
+    let root = mount_app(&fake).await;
+    assert!(!text_of(&root, "area-heavy").contains("조회 실패"));
+    press_app(&root, "새로고침").await;
+    assert_eq!((fake.heavy_reads(DEMO), fake.count("conf_keys")), (2, 2));
+    assert!(text_of(&root, "area-heavy").contains("조회 실패 (마지막 값 유지)"), "{}", text_of(&root, "area-heavy"));
+    press_main_tab(&root, "설정").await;
+    assert!(root.text_content().expect("글").contains("설정을 읽지 못했습니다. 도는 중"), "{}", root.inner_html());
+}
+
+/// 설정을 저장한 뒤 가벼운 절 조회는 명시다 — 실패하면 현황 칸에 실패가 선다.
+#[wasm_bindgen_test]
+async fn app_save_rereads_light_explicitly() {
+    let fake = FakeApp::new();
+    *fake.status.borrow_mut() = Rc::new(|_, board, remote, earlier| {
+        if !board && !remote && earlier >= 1 { Err(bridge_error("old-generation", "먼저 갱신하라", Some(2))) } else { Ok(fixture()) }
+    });
+    let root = mount_app(&fake).await;
+    press_main_tab(&root, "설정").await;
+    click(&root, "nav-ctx").await;
+    find(&root, r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#).click();
+    settle().await;
+    type_into(&root, "ctx.checkpoint_at_pct", "76").await;
+    assert!(!text_of(&root, "area-light").contains("조회 실패"));
+    click(&root, "save").await;
+    settle_app().await;
+    assert_eq!(fake.light_reads(DEMO), 2);
+    assert!(text_of(&root, "area-light").contains("조회 실패 (마지막 값 유지)"), "{}", text_of(&root, "area-light"));
+}
+
+/// 행 동작 뒤(공용 탭 readonly 행의 [새로고침]) 가벼운 절·무거운 절 조회는 명시다 — 실패하면 두 칸에 실패가 선다.
+#[wasm_bindgen_test]
+async fn app_row_refresh_reads_light_and_heavy_explicitly() {
+    let fake = FakeApp::new();
+    *fake.status.borrow_mut() = Rc::new(|_, _, remote, earlier| {
+        if !remote && earlier >= 1 { Err(bridge_error("old-generation", "먼저 갱신하라", Some(2))) } else { Ok(fixture()) }
+    });
+    let root = mount_app(&fake).await;
+    press_testid(&root, "task-tab-shared").await;
+    assert!(!text_of(&root, "area-light").contains("조회 실패") && !text_of(&root, "area-heavy").contains("조회 실패"));
+    click(&root, "refresh-work/app_1").await;
+    settle_app().await;
+    assert_eq!((fake.light_reads(DEMO), fake.heavy_reads(DEMO)), (2, 2));
+    assert!(text_of(&root, "area-light").contains("조회 실패 (마지막 값 유지)"), "{}", text_of(&root, "area-light"));
+    assert!(text_of(&root, "area-heavy").contains("조회 실패 (마지막 값 유지)"), "{}", text_of(&root, "area-heavy"));
 }
 
 /// 다시 읽는 동안 온 알림 셋은 끝난 뒤 한 번으로 합쳐진다(React 와 다른 점 3).
