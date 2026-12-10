@@ -554,7 +554,7 @@ pub fn py_str_value(value: Option<&JValue>) -> String {
 }
 
 /// Python `repr(value)`(`str` 과 같은 값은 그 글). 안쪽 글은 `py_repr_str`.
-fn py_repr_value(value: &JValue) -> String {
+pub fn py_repr_value(value: &JValue) -> String {
     match value {
         JValue::Null => "None".into(),
         JValue::Bool(flag) => (if *flag { "True" } else { "False" }).into(),
@@ -589,6 +589,29 @@ mod tests {
         assert_eq!(py_str_value(Some(&JValue::Bool(false))), "False");
         assert_eq!(py_str_value(Some(&JValue::Float(1.0))), "1.0");
         assert_eq!(py_str_value(Some(&JValue::Arr(vec![JValue::Str("a".into())]))), "['a']");
+    }
+
+    /// `str(value)`·`repr(value)` — 기대값은 CPython 3.12 의 `str(json.loads(text))`·`repr(...)`.
+    #[test]
+    fn py_repr_value_follows_python_repr() {
+        let cases = [
+            ("{}", "{}", "{}"),
+            ("[]", "[]", "[]"),
+            ("null", "None", "None"),
+            ("false", "False", "False"),
+            ("0", "0", "0"),
+            ("\"\"", "", "''"),
+            ("\"a'b\"", "a'b", "\"a'b\""),
+            ("\"가\\n\"", "가\n", "'가\\n'"),
+            ("1e16", "1e+16", "1e+16"),
+            (r#"{"providerID": "p", "id": 3, "v": [null, 1.5]}"#, "{'providerID': 'p', 'id': 3, 'v': [None, 1.5]}",
+             "{'providerID': 'p', 'id': 3, 'v': [None, 1.5]}"),
+        ];
+        for (text, str_form, repr_form) in cases {
+            let value = loads(text).unwrap();
+            assert_eq!(py_str_value(Some(&value)), str_form, "{text}");
+            assert_eq!(py_repr_value(&value), repr_form, "{text}");
+        }
     }
 
     fn err(text: &str) -> String {

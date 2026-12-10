@@ -43,6 +43,7 @@ pub mod round_form;
 pub mod round_rules;
 pub mod session_history;
 pub mod session_identity;
+pub mod shell_policy;
 pub mod slot_dashboard;
 pub mod slot_git_rules;
 pub mod task_rules;

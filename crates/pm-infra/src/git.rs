@@ -167,8 +167,8 @@ fn decode_output(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Python `returncode` — Unix 에서 신호로 끝나면 음수 신호 번호.
-fn exit_code(status: ExitStatus) -> i32 {
+/// Python `returncode` — Unix 에서 신호로 끝나면 음수 신호 번호. 하네스 실행(`process`)도 쓴다.
+pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -247,72 +247,7 @@ impl ChildJob {
 }
 
 #[cfg(windows)]
-use job::ChildJob;
-
-#[cfg(windows)]
-mod job {
-    //! 손으로 적은 kernel32 작업 개체 선언(의존 없음, `fs.rs` 의 `win` 모듈과 같은 방식).
-    use std::ffi::c_void;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
-
-    type Handle = *mut c_void;
-    /// 작업 개체를 끝낼 때 프로세스들이 받는 종료 코드.
-    const TERMINATED_EXIT_CODE: u32 = 1;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
-        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
-        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
-        fn CloseHandle(handle: Handle) -> i32;
-    }
-
-    /// 이름 없는 작업 개체. 정상 경로는 `close` 로 닫고 결과를 돌려준다. 오류로 일찍 돌아가는 경로만 `Drop` 이 닫는다.
-    pub(super) struct ChildJob(Option<Handle>);
-
-    fn checked(ok: i32) -> io::Result<()> {
-        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-    }
-
-    impl ChildJob {
-        pub(super) fn create() -> io::Result<ChildJob> {
-            // 보안 특성·이름 없음.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
-            if handle.is_null() { Err(io::Error::last_os_error()) } else { Ok(ChildJob(Some(handle))) }
-        }
-
-        fn handle(&self) -> Handle {
-            self.0.expect("닫기 전의 작업 개체")
-        }
-
-        /// 띄운 직후 넣는다. git 껍데기가 진짜 git 을 띄우기 전에 들어가야 자손이 함께 묶인다.
-        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
-            checked(unsafe { AssignProcessToJobObject(self.handle(), child.as_raw_handle()) })
-        }
-
-        /// 작업 개체 안의 모든 프로세스를 끝낸다.
-        pub(super) fn terminate(&self, _child: &mut Child) -> io::Result<()> {
-            checked(unsafe { TerminateJobObject(self.handle(), TERMINATED_EXIT_CODE) })
-        }
-
-        /// 핸들만 닫는다(끝내기 표지가 없어 남은 프로세스는 그대로다).
-        pub(super) fn close(mut self) -> io::Result<()> {
-            let handle = self.0.take().expect("한 번만 닫는다");
-            checked(unsafe { CloseHandle(handle) })
-        }
-    }
-
-    impl Drop for ChildJob {
-        fn drop(&mut self) {
-            if let Some(handle) = self.0.take() {
-                // 이미 다른 오류로 돌아가는 경로라 닫기 실패를 올릴 자리가 없다(돌려줄 오류는 앞의 것이다).
-                unsafe { CloseHandle(handle) };
-            }
-        }
-    }
-}
+use crate::process::win::ChildJob;
 
 impl GitRunner for RealGit<'_> {
     fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)

@@ -53,6 +53,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `gen_doc_rules_cases.py` | `crates/pm-core/tests/fixtures/doc_rules_cases.hex` 를 다시 만든다(covers 글롭, 날짜, 본문 이력 lead-in, coverage 산문, manifest 줄, 고정 커밋 사유, `repo:` 사유, upstream 분류, `~` 펼치기의 Python 결과, 묶음 25개). 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 입력에 정해 둔 글자 집합 밖 글자가 있거나 묶음이 0건이면 실패로 끝난다. `--check` 는 다시 만들어 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
 | `gen_git_pathspec_cases.py` | `crates/pm-core/tests/fixtures/git_pathspec_cases.hex` 를 다시 만든다(실제 git 의 `:(glob)`·`:(literal)` 경로 조건 맞추기 답, 묶음 5개). `--check` 는 바이트 비교. Linux 전용(Windows 의 대괄호·역사선 뜻이 달라 Windows 에서는 거절하고 끝난다) |
 | `gen_git_history_cases.py` | `crates/pm-core/tests/fixtures/git_history_cases.hex` 를 다시 만든다(무작위 저장소 24개의 일괄 조회 이력 출력 전체와 범위·날짜·부모별 바뀐 잎에 대한 git 의 답, 묶음 5개). 이력 인자는 Rust `doc_git::HISTORY_ARGS` 와 같다. 범위 답이 한쪽뿐이거나 분포가 0 이면 실패로 끝난다. `--check` 는 바이트 비교. Linux 전용 |
+| `gen_hrun_cases.py` | `crates/pm-infra/tests/fixtures/hrun_cases.hex` 를 다시 만든다(하네스 실행 바탕의 Python 결과, 묶음 14개: 명령 줄 쪼개기(무작위 글 1,000 포함), 하네스 명령 줄, 역할 설정, 세션 재사용, 하네스 출력 읽기, codex·opencode·claude 판독, 모델 목록 판독과 조회 뒤 판정, 시간 값, 프로필, 예산, 부분 출력, 가짜 시계·대본 프로세스로 돈 감시 시나리오). Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다(옮기지 않는 갈래의 줄은 `NOT_PORTED` 로 뺀다). 묶음이 0건이면 rc 1. 실제 하네스를 부르지 않으며 어느 OS 에서 만들어도 같은 바이트다 |
 
 ## 홈
 

@@ -154,6 +154,11 @@ pub fn resolve_lenient(path: &Path) -> Result<PathBuf, EngineError> {
     platform::resolve(path)
 }
 
+/// 절대 경로의 글자 정리(Python `os.path.abspath` = `normpath`). 링크를 풀지 않는다. 자식 `PWD` 값에 쓴다.
+pub(crate) fn normalize_absolute(path: &Path) -> PathBuf {
+    platform::normalize(path)
+}
+
 #[cfg(unix)]
 mod platform {
     use super::*;
@@ -212,6 +217,10 @@ mod platform {
         let mut out = if leading == 2 { b"//".to_vec() } else { b"/".to_vec() };
         out.extend_from_slice(&parts.join(&SEP));
         out
+    }
+
+    pub(super) fn normalize(path: &Path) -> PathBuf {
+        PathBuf::from(OsString::from_vec(normpath(path.as_os_str().as_bytes())))
     }
 
     fn os_failure(error: std::io::Error, path: &[u8]) -> EngineError {
@@ -310,6 +319,10 @@ mod platform {
     const VERBATIM_PREFIX: &str = r"\\?\";
     const VERBATIM_UNC_PREFIX: &str = r"\\?\UNC\";
     const UNC_PREFIX: &str = r"\\";
+
+    pub(super) fn normalize(path: &Path) -> PathBuf {
+        normpath(path)
+    }
 
     /// `ntpath.normpath` — 구분자를 모으고 `.` 을 버리고 `..` 을 앞 마디와 지운다(뿌리 위로는 가지 않는다).
     fn normpath(path: &Path) -> PathBuf {
