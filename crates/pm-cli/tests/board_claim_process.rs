@@ -21,14 +21,30 @@ const TICKET_TEXT: &str = "---\nid: T-0001\ntitle: 잡을 티켓\nstatus: open\n
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-fn work_dir(tag: &str) -> PathBuf {
+/// 시험 하나의 작업 폴더 — 버려질 때(단언 실패로 풀릴 때 포함) 지운다.
+struct WorkDir(PathBuf);
+
+impl std::ops::Deref for WorkDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn work_dir(tag: &str) -> WorkDir {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("claim-process-{tag}-{}-{n}", std::process::id()));
     if dir.exists() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    WorkDir(dir)
 }
 
 /// 작업 폴더 안 git 설정(이름·기본 브랜치·줄 끝 그대로)과 git 탐색 경계.
@@ -186,7 +202,6 @@ fn two_clones_claim_race_arbitrated_by_remote_push() {
         assert_eq!(loser_head, remote_head, "되돌린 뒤 원격(승자)을 받아 와야 한다");
     }
     assert_eq!(claimed_files(&dir, &vars, &bare), (1, 0));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -203,7 +218,6 @@ fn concurrent_claim_only_one_wins() {
     assert_eq!(results, ["claimed", "race-lost:prefetch"]);
     assert_eq!(git(&vars, &board(&home), &["status", "--porcelain"]), "");
     assert_eq!(claimed_files(&dir, &vars, &bare), (1, 0));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -221,5 +235,4 @@ fn no_remote_home_two_processes_commit_locally_once() {
     let after: usize = git(&vars, &board(&home), &["rev-list", "--count", "HEAD"]).trim().parse().unwrap();
     assert_eq!(after, before + 1, "로컬 커밋이 정확히 하나 늘어야 한다");
     assert_eq!(git(&vars, &board(&home), &["status", "--porcelain"]), "");
-    std::fs::remove_dir_all(&dir).unwrap();
 }

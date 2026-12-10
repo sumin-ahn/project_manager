@@ -689,43 +689,106 @@ class UnsafeRealCopy(RuntimeError):
     """실제 홈 사본에서 쓰는 명령을 돌릴 안전 조건이 어긋났다."""
 
 
-def config_entries(env: dict, config_file: Path, pattern: str) -> list[tuple[str, str]]:
-    completed = subprocess.run(["git", "config", "--file", str(config_file), "--get-regexp", pattern], env=env,
+# 올리기·받기의 목적지를 원격 주소 밖에서 정하거나 다른 설정을 들여오는 키 — 있으면 멈춘다(값은 남기지 않는다).
+_FORBIDDEN_CONFIG_KEY_RE = re.compile(r"^(include\..*|includeif\..*|remote\.pushdefault|branch\..*\.pushremote)$")
+_URL_REWRITE_KEY_RE = re.compile(r"^url\..*\.(insteadof|pushinsteadof)$")
+_REMOTE_ADDRESS_KEY_RE = re.compile(r"^remote\.(.+)\.(url|pushurl)$")
+_BRANCH_REMOTE_KEY_RE = re.compile(r"^branch\..+\.remote$")
+
+
+def shown_key(key: str) -> str:
+    """멈춤 글에 적는 키 — `url.<주소>.insteadof`·`includeif.<조건>.path` 는 키 안에 주소·경로가 있으므로 그 칸을 `*` 로 적는다."""
+    if _URL_REWRITE_KEY_RE.match(key):
+        return "url.*." + key.rsplit(".", 1)[1]
+    if key.startswith("includeif."):
+        return "includeif.*." + key.rsplit(".", 1)[1]
+    return key
+
+
+def config_list(env: dict, config_file: Path) -> list[tuple[str, str]]:
+    """설정 파일의 (키, 값) 전부 — include 로 들여온 것까지(`--includes`). 키는 git 이 소문자로 맞춘 꼴."""
+    completed = subprocess.run(["git", "config", "--file", str(config_file), "--includes", "--null", "--list"], env=env,
                                capture_output=True, stdin=subprocess.DEVNULL)
-    if completed.returncode not in (0, 1):
-        raise UnsafeRealCopy(f"설정을 읽지 못했다: {config_file}: {completed.stderr.decode('utf-8', 'replace')}")
-    found = []
-    for line in completed.stdout.decode("utf-8", "replace").splitlines():
-        key, _, value = line.partition(" ")
-        found.append((key, value))
-    return found
+    if completed.returncode != 0:
+        raise UnsafeRealCopy(f"설정을 읽지 못했다: {config_file}")
+    entries = []
+    for record in completed.stdout.decode("utf-8", "replace").split("\0"):
+        if record:
+            key, _, value = record.partition("\n")
+            entries.append((key, value))
+    return entries
+
+
+def touched_repositories(home: Path) -> list[tuple[str, Path]]:
+    """실제 홈 쓰기 단계가 git 을 부르는 저장소 — board git(쓰기·동기)과, 홈 뿌리가 git 저장소면 그 저장소(정체성 읽기). 이름은
+    멈춤 글에 쓰는 이름이다(실제 홈의 폴더 이름을 글에 남기지 않는다)."""
+    board = board_folder(home)
+    if not (board / ".git").exists():
+        raise UnsafeRealCopy("복사한 board git 이 없다")
+    touched = [("board git", board)]
+    if (home / ".git").exists():
+        touched.append(("홈 뿌리 저장소", home))
+    return touched
+
+
+def inside(work_root: Path, address: str) -> bool:
+    target = Path(address)
+    return target.is_absolute() and work_root in target.resolve().parents
+
+
+def ensure_repository_safe(shown: str, repository: Path, work_root: Path, environment: dict) -> None:
+    """저장소 하나의 원격 안전 — 설정(include 포함)에 목적지를 따로 정하는 키가 없고, branch 의 remote 는 설정된 원격 이름이며,
+    원격 주소와 git 이 주소 바꿔 쓰기를 적용한 실제 받기·올리기 주소가 모두 작업 폴더 안이다."""
+    dot_git = repository / ".git"
+    if not dot_git.is_dir():
+        raise UnsafeRealCopy(f"사본의 .git 이 폴더가 아니다(사본 밖 저장소를 가리킬 수 있다): {shown}")
+    config = dot_git / "config"
+    if not config.is_file():
+        raise UnsafeRealCopy(f"복사한 git 설정이 없다: {shown}")
+    entries = config_list(environment, config)
+    for key, _value in entries:
+        if _FORBIDDEN_CONFIG_KEY_RE.match(key) or _URL_REWRITE_KEY_RE.match(key):
+            raise UnsafeRealCopy(f"목적지를 정하거나 설정을 들여오는 키가 있다: {shown}: {shown_key(key)}")
+    remotes = set()
+    for key, value in entries:
+        address = _REMOTE_ADDRESS_KEY_RE.match(key)
+        if address:
+            remotes.add(address.group(1))
+            if not inside(work_root, value):
+                raise UnsafeRealCopy(f"원격 주소가 작업 폴더 밖이다: {shown}: {key}")
+    for key, value in entries:
+        if _BRANCH_REMOTE_KEY_RE.match(key) and value not in remotes:
+            raise UnsafeRealCopy(f"branch 의 remote 가 설정된 원격 이름이 아니다: {shown}: {key}")
+    for name in sorted(remotes):
+        for direction in (("--all",), ("--push", "--all")):
+            completed = git(environment, repository, "remote", "get-url", *direction, name, check=False)
+            if completed.returncode != 0:
+                raise UnsafeRealCopy(f"원격 주소를 읽지 못했다: {shown}: {name} {' '.join(direction)}")
+            for address in completed.stdout.decode("utf-8", "replace").splitlines():
+                if not inside(work_root, address):
+                    raise UnsafeRealCopy(f"실제 {'올리기' if '--push' in direction else '받기'} 주소가 작업 폴더 밖이다: "
+                                         f"{shown}: {name}")
 
 
 def ensure_real_copy_safe(home: Path, work: Path, environment: dict) -> None:
-    """안전 조건 넷 — (1) 원격 주소가 모두 작업 폴더 안 (2) insteadOf 없음 (3) 훅 자리를 빈 폴더로 (4) 격리 환경."""
-    board = board_folder(home)
-    config = board / ".git" / "config"
-    if not config.is_file():
-        raise UnsafeRealCopy(f"복사한 board git 설정이 없다: {config}")
+    """안전 조건 넷 — (1) 쓰는 단계가 닿는 git 저장소(`touched_repositories`)마다 원격 안전(`ensure_repository_safe`) (2) 장치 전역 설정에 include·주소 바꿔 쓰기
+    없음 (3) 훅 자리를 빈 폴더로 (4) 격리 환경. 하나라도 어긋나면 `UnsafeRealCopy` 이고 쓰는 단계는 돌지 않는다."""
     work_root = work.resolve()
-    urls = config_entries(environment, config, r"^remote\..*\.(url|pushurl)$")
-    for key, value in urls:
-        target = Path(value)
-        if not target.is_absolute() or work_root not in target.resolve().parents:
-            raise UnsafeRealCopy(f"원격 주소가 작업 폴더 밖이다: {key}")
     global_config = Path(environment["GIT_CONFIG_GLOBAL"])
-    for place in (config, global_config):
-        if config_entries(environment, place, r"^url\..*\.(insteadof|pushinsteadof)$"):
-            raise UnsafeRealCopy(f"주소 바꾸기 설정이 있다: {place}")
-    hooks = work / "real-empty-hooks"
-    hooks.mkdir(exist_ok=True)
-    git(environment, board, "config", "core.hooksPath", str(hooks))
-    if git(environment, board, "config", "--get", "core.hooksPath").stdout.decode().strip() != str(hooks):
-        raise UnsafeRealCopy("core.hooksPath 를 빈 폴더로 두지 못했다")
     isolated = (environment.get("GIT_CONFIG_NOSYSTEM") == "1" and work_root in global_config.resolve().parents
                 and Path(environment.get("GIT_CEILING_DIRECTORIES", "")).resolve() == work_root)
     if not isolated:
         raise UnsafeRealCopy("격리 환경이 아니다")
+    for key, _value in config_list(environment, global_config):
+        if _URL_REWRITE_KEY_RE.match(key) or key.startswith(("include.", "includeif.")):
+            raise UnsafeRealCopy(f"장치 전역 설정에 주소 바꿔 쓰기나 include 가 있다: {shown_key(key)}")
+    hooks = work / "real-empty-hooks"
+    hooks.mkdir(exist_ok=True)
+    for shown, repository in touched_repositories(home):
+        ensure_repository_safe(shown, repository, work_root, environment)
+        git(environment, repository, "config", "core.hooksPath", str(hooks))
+        if git(environment, repository, "config", "--get", "core.hooksPath").stdout.decode().strip() != str(hooks):
+            raise UnsafeRealCopy("core.hooksPath 를 빈 폴더로 두지 못했다")
 
 
 def first_ticket(home: Path, status: str) -> str:

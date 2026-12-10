@@ -1033,3 +1033,77 @@ fn read_only_ticket_follows_each_os_rule() {
         assert!(String::from_utf8(after).unwrap().contains("## Blocked"));
     }
 }
+
+/// 이동 뒤 처음 시각을 읽는 순간 board 잠금이 잡혀 있는지 엿보는 시계. 도착 폴더에 티켓이 생긴 뒤 첫 `now` 에서 다른 스레드가
+/// board 잠금을 잡으려 하고, 정한 시간 안에 잡지 못하면 "잠금 안" 으로 적는다.
+struct LockPeekClock {
+    home: pm_core::home::Home,
+    destination: PathBuf,
+    verdict: std::cell::RefCell<Option<bool>>,
+    probes: std::cell::RefCell<Vec<std::thread::JoinHandle<()>>>,
+}
+
+const PEEK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl pm_infra::clock::Clock for LockPeekClock {
+    fn now(&self) -> pm_infra::clock::UtcInstant {
+        if self.verdict.borrow().is_none() && self.destination.exists() {
+            let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+            let home = self.home.clone();
+            self.probes.borrow_mut().push(std::thread::spawn(move || {
+                pm_infra::fs::board_lock(&home, || {
+                    let _ = taken_tx.send(());
+                    Ok(())
+                })
+                .unwrap();
+            }));
+            *self.verdict.borrow_mut() = Some(taken_rx.recv_timeout(PEEK_WAIT).is_err());
+        }
+        pm_infra::clock::UtcInstant { secs: 1_786_000_000, micros: 0 }
+    }
+
+    fn local_offset(&self, _at: pm_infra::clock::UtcInstant) -> Result<i32, pm_core::exit::EngineError> {
+        Ok(0)
+    }
+}
+
+/// 실제 git 실행기를 그대로 쓴다.
+fn real_git(real: pm_infra::git::RealGit<'_>) -> Box<dyn pm_infra::git::GitRunner + '_> {
+    Box::new(real)
+}
+
+/// block·complete·discard·reopen·unclaim --takeover 의 이동·쓰기가 board 잠금 안인지 — 이동 뒤 첫 시각 읽기(노트·완료 시각)에서
+/// 잠금이 잡혀 있어야 한다. 시각을 읽지 않는 unblock·`--takeover` 없는 unclaim·tier·design 은 이 방법으로 볼 수 없다(라운드 파일).
+#[test]
+fn write_commands_move_and_write_inside_the_board_lock() {
+    let cases: [(&str, &str, Option<&str>, &[&str], &str); 5] = [
+        ("block", "claimed", Some("alice/pm_1"), &["--reason", "r"], "blocked"),
+        ("complete", "claimed", Some("alice/pm_1"), &["--tests-pass", "--allow-missing-log"], "done"),
+        ("discard", "claimed", Some("alice/pm_1"), &["merged", "--reason", "r"], "discarded"),
+        ("reopen", "done", Some("alice/pm_1"), &["--reason", "r"], "open"),
+        ("unclaim", "claimed", Some("bob/other_1"), &["--takeover", "--reason", "r", "--task", TASK], "open"),
+    ];
+    for (command, source, owner, args, dest) in cases {
+        let h = owner_home();
+        let path = seed_with(&h, "T-0001", source, owner, "alice/pm_1", DOD_DONE, &[]);
+        let clock = LockPeekClock {
+            home: h.engine_home(),
+            destination: h.tickets().join(dest).join(path.file_name().unwrap()),
+            verdict: std::cell::RefCell::new(None),
+            probes: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut argv: Vec<std::ffi::OsString> = vec!["pm".into(), "--home".into(), h.root.clone().into_os_string(), "board".into(), command.into(), "T-0001".into()];
+        argv.extend(args.iter().map(std::ffi::OsString::from));
+        let mut pairs: Vec<(String, std::ffi::OsString)> = common::engine_env(&h.tmp).iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_os_string())).collect();
+        pairs.push((SESSION.0.into(), SESSION.1.into()));
+        let env = pm_infra::env::Env::from_pairs(pairs);
+        let out = common::null_out();
+        let code = pm_cli::main_with(argv, &h.root, &env, &out, &clock, &real_git);
+        for probe in clock.probes.take() {
+            probe.join().unwrap();
+        }
+        assert_eq!(code, std::process::ExitCode::SUCCESS, "{command}");
+        assert!(clock.destination.exists(), "{command}: {dest}/ 로 옮겨지지 않았다");
+        assert_eq!(*clock.verdict.borrow(), Some(true), "{command}: 이동 뒤 시각 읽기 때 board 잠금이 풀려 있었다(None 은 이동 뒤 시각 읽기 없음)");
+    }
+}

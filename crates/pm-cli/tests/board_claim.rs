@@ -29,7 +29,7 @@ fn set_of(items: &[&str]) -> BTreeSet<String> {
 // ── test_board_mine_view.py ──────────────────────────────────────────────
 
 const AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main | bob |\n";
-const SOLO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| project_manager | project_manager | g:pm | command: pytest -q | reg | main | main | sumin |\n";
+const SOLO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| project_manager | project_manager | g:pm | command: pytest -q | reg | main | main | alice |\n";
 const SHARED_REPO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| monorepo | PAY | g:m | command: pytest -q | reg | develop | main | alice |\n| monorepo | ACC | g:m | command: pytest -q | reg | develop | main | bob |\n";
 const SOLO_TWO_AREA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main | alice |\n";
 const EMPTY_OWNER_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main |  |\n";
@@ -169,14 +169,14 @@ fn ticket_area_owner_legacy_id_multi_area_is_none() {
 fn ticket_area_owner_solo_no_prefix_resolves_sole_area() {
     let h = mine_home();
     write_areas(&h, SOLO_AREAS);
-    assert_eq!(area_owner_of(&h, "T-0162").as_deref(), Some("sumin"));
+    assert_eq!(area_owner_of(&h, "T-0162").as_deref(), Some("alice"));
 }
 
 #[test]
 fn ticket_area_owner_prefix_ticket_not_intercepted_by_sole_area() {
     let h = mine_home();
     write_areas(&h, SOLO_AREAS);
-    assert_eq!(area_owner_of(&h, "T-project_manager-001").as_deref(), Some("sumin"));
+    assert_eq!(area_owner_of(&h, "T-project_manager-001").as_deref(), Some("alice"));
     assert_eq!(area_owner_of(&h, "T-PAY-001"), None);
 }
 
@@ -201,7 +201,7 @@ fn mine_shared_repo_filters_by_correct_area_owner() {
 #[test]
 fn claimed_by_user_rsplit() {
     assert_eq!(claimed_by_user("alice/project_manager_1").as_deref(), Some("alice"));
-    assert_eq!(claimed_by_user("sumin.ahn.89@gmail.com/pm-1").as_deref(), Some("sumin.ahn.89@gmail.com"));
+    assert_eq!(claimed_by_user("alice@example.com/pm-1").as_deref(), Some("alice@example.com"));
 }
 
 #[test]
@@ -293,9 +293,9 @@ fn mine_excludes_others_claim() {
 #[test]
 fn mine_claim_uses_rsplit_user() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "sumin.ahn.89@gmail.com"), ("session", "project_manager_1")]);
+    write_conf(&h, &[("identity.user", "alice@example.com"), ("session", "project_manager_1")]);
     write_areas(&h, AREAS);
-    mine_seed(&h, "T-ACC-009", "claimed", Some("sumin.ahn.89@gmail.com/project_manager_1"));
+    mine_seed(&h, "T-ACC-009", "claimed", Some("alice@example.com/project_manager_1"));
     assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-ACC-009"]);
 }
 
@@ -453,7 +453,7 @@ fn mine_user_with_owned_area_still_filters() {
 #[test]
 fn mine_solo_no_prefix_open_included_when_migrated() {
     let h = mine_home();
-    h.tmp.set_git_email("sumin");
+    h.tmp.set_git_email("alice");
     write_conf(&h, &[("session", "project_manager_1")]);
     write_areas(&h, SOLO_AREAS);
     mine_seed(&h, "T-0162", "open", None);
@@ -1296,4 +1296,101 @@ fn t0929_workspace_inactive_readonly_is_not_a_reference() {
         let row = format!(r#"{{"slot": "work/A_5", "repo": "A", "session": "", "role": "readonly", "state": "{state}"}}"#);
         assert!(workspace(&h, &row, "main", Some("A"), Some(5)).is_err(), "{state}");
     }
+}
+
+/// 시간이 다 된 시험이 남긴 자식 프로세스를 끝낸다(단언 실패로 풀릴 때 포함).
+#[cfg(unix)]
+struct KillOnDrop(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// claim 의 대시보드 다시 쓰기가 board git 잠금과 board 잠금 안인지 — `board.md` 자리에 FIFO 를 두면 claim 은 원격에 올린 뒤
+/// 대시보드를 쓰는 자리(FIFO 열기)에서 멈춘다. 멈춘 동안 다른 스레드가 두 잠금을 잡으려 해 1.5초 동안 잡지 못해야 한다. 그 뒤
+/// FIFO 를 읽어 claim 을 끝낸다. 시간 상한마다 자식을 끝내고 FIFO 를 풀어 시험이 멈춰 서지 않게 한다.
+#[cfg(unix)]
+#[test]
+fn claim_rewrites_the_dashboard_inside_both_locks() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+    const LIMIT: Duration = Duration::from_secs(60);
+    let h = strict_home();
+    strict_board_git(&h);
+    let fifo = h.pm_dir().join("wiki/board.md");
+    std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo");
+    let remote_before = h.git(&h.remote(), &["rev-parse", "main"]);
+    let mut child = KillOnDrop(
+        common::hermetic(env!("CARGO_BIN_EXE_pm"), &h.tmp)
+            .arg("--home").arg(&h.root).args(["board", "claim", "T-0001", "--task", STRICT_TASK, "--user", "me"])
+            .current_dir(&h.root)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    // 올리기가 끝날 때까지(원격 main 이 바뀜) 기다린다. 그 뒤 claim 은 대시보드 쓰기에서 FIFO 를 열며 멈춘다.
+    let started = Instant::now();
+    while h.git(&h.remote(), &["rev-parse", "main"]) == remote_before {
+        assert!(child.0.try_wait().unwrap().is_none(), "claim 이 올리기 전에 끝났다");
+        assert!(started.elapsed() < LIMIT, "claim 이 {LIMIT:?} 안에 원격에 올리지 않았다");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let engine_home = h.engine_home();
+    let (board_tx, board_rx) = channel();
+    let board_home = engine_home.clone();
+    let board_probe = std::thread::spawn(move || {
+        pm_infra::fs::board_lock(&board_home, || {
+            board_tx.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    });
+    let (git_tx, git_rx) = channel();
+    let git_home = engine_home.clone();
+    let git_probe = std::thread::spawn(move || {
+        pm_infra::board_git::board_git_lock(&git_home, &path_env(), || {
+            git_tx.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    });
+    std::thread::sleep(LOCK_PROBE);
+    let board_taken = board_rx.try_recv().is_ok();
+    let git_taken = git_rx.try_recv().is_ok();
+    // FIFO 를 읽어 claim 의 대시보드 쓰기를 풀어 준다.
+    let (text_tx, text_rx) = channel();
+    let reader_path = fifo.clone();
+    std::thread::spawn(move || {
+        let _ = text_tx.send(std::fs::read_to_string(&reader_path));
+    });
+    let board_text = match text_rx.recv_timeout(LIMIT) {
+        Ok(read) => read.unwrap(),
+        Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
+            let _ = child.0.kill();
+            // 자식이 FIFO 를 열지 않았다면 읽는 쪽이 열기에서 멈춰 있다 — 이쪽에서 쓰기로 열어 풀어 준다.
+            std::thread::spawn(move || drop(std::fs::OpenOptions::new().write(true).open(&fifo)));
+            panic!("claim 이 {LIMIT:?} 안에 대시보드를 쓰지 않았다");
+        }
+    };
+    let deadline = Instant::now() + LIMIT;
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "claim 이 대시보드를 쓴 뒤 {LIMIT:?} 안에 끝나지 않았다");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let code = child.0.wait().unwrap().code();
+    assert!(board_rx.recv_timeout(LIMIT).is_ok() || board_taken, "claim 이 끝난 뒤에도 board 잠금을 잡지 못했다");
+    assert!(git_rx.recv_timeout(LIMIT).is_ok() || git_taken, "claim 이 끝난 뒤에도 board git 잠금을 잡지 못했다");
+    board_probe.join().unwrap();
+    git_probe.join().unwrap();
+    assert!(!board_taken, "claim 이 대시보드를 쓰기 전에 board 잠금을 놓았다");
+    assert!(!git_taken, "claim 이 대시보드를 쓰기 전에 board git 잠금을 놓았다");
+    assert_eq!(code, Some(0));
+    assert!(board_text.contains("T-0001"), "{board_text}");
 }

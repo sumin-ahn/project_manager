@@ -91,6 +91,13 @@ fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), String>, Eng
         return Ok(Err(format!("위임 라운드 기록 schema 불일치: line={line_number}")));
     }
     let get = |key: &str| row.get(key).expect("필수 키를 확인했다");
+    let mismatch = || Ok(Err(format!("위임 라운드 기록 값 형식 불일치: line={line_number}")));
+    // Python 의 `or` 사슬은 ticket 을 먼저 본다 — ticket 이 틀리면 role 을 보지 않아 해시할 수 없는 role 도 TypeError 가 아니다.
+    // 사슬에서 예외를 낼 수 있는 자리는 role 의 `in frozenset` 하나뿐이고 나머지는 참거짓만 낸다.
+    let ticket_ok = matches!(get("ticket"), JValue::Str(ticket) if is_valid_ticket_id(ticket));
+    if !ticket_ok {
+        return mismatch();
+    }
     let role_ok = match get("role") {
         JValue::Arr(_) | JValue::Obj(_) => {
             let kind = if matches!(get("role"), JValue::Arr(_)) { "list" } else { "dict" };
@@ -99,15 +106,13 @@ fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), String>, Eng
         JValue::Str(role) => TICKET_COPY_ROLES.contains(&role.as_str()),
         _ => false,
     };
-    let ticket_ok = matches!(get("ticket"), JValue::Str(ticket) if is_valid_ticket_id(ticket));
     let run_id_ok = matches!(get("run_id"), JValue::Str(run_id) if run_id_re().is_match(run_id));
     let copy_ok = matches!(get("copy"), JValue::Str(copy) if Path::new(copy).is_absolute());
     let board_rel_ok = matches!(get("board_rel"),
         JValue::Str(rel) if !rel.is_empty() && !Path::new(rel).is_absolute() && !has_parent_part(rel));
     let collected_ok = matches!(get("collected_at"), JValue::Null) || non_empty_str(get("collected_at"));
     let optional_ok = |key: &str, check: &dyn Fn(&JValue) -> bool| row.get(key).is_none_or(check);
-    let valid = ticket_ok
-        && role_ok
+    let valid = role_ok
         && positive_int(get("ordinal"))
         && run_id_ok
         && copy_ok
@@ -119,7 +124,7 @@ fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), String>, Eng
         && optional_ok("superseded_by_ordinal", &positive_int)
         && optional_ok("discard_reason", &valid_discard_reason)
         && optional_ok("cluster", &|value| matches!(value, JValue::Str(text) if cluster_id_re().is_match(text)));
-    Ok(if valid { Ok(()) } else { Err(format!("위임 라운드 기록 값 형식 불일치: line={line_number}")) })
+    if valid { Ok(Ok(())) } else { mismatch() }
 }
 
 /// `_delegate_rounds_records(pm_home)` — 쓴 순서대로의 형식이 맞는 행.
@@ -246,6 +251,13 @@ mod tests {
         assert!(check_row(&loads(&extra).unwrap(), 3).unwrap().unwrap_err().contains("schema 불일치"));
         let list_role = good.replace("\"developer\"", "[1]");
         assert_eq!(check_row(&loads(&list_role).unwrap(), 4).unwrap_err().detail, "unhashable type: 'list'");
+        // ticket 이 틀린 행은 role 이 목록·사전이어도 값 형식 불일치다(Python: DelegateError, 경고 뒤 그 행 건너뜀).
+        for role in ["[1]", "{\"a\":1}"] {
+            let broken = good.replace("\"T-0001\"", "123").replace("\"developer\"", role);
+            assert_eq!(check_row(&loads(&broken).unwrap(), 5).unwrap(), Err("위임 라운드 기록 값 형식 불일치: line=5".to_string()));
+        }
+        let dict_role = good.replace("\"developer\"", "{\"a\":1}");
+        assert_eq!(check_row(&loads(&dict_role).unwrap(), 6).unwrap_err().detail, "unhashable type: 'dict'");
         assert!(has_parent_part("a/../b") && !has_parent_part("a/..b"));
     }
 }

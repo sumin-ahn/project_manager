@@ -42,6 +42,7 @@ from pathlib import Path
 
 import board_cmd_cases
 import py_imports_reference
+import real_copy_safety_check
 import rules
 
 TWOWAY_DIR = Path(__file__).resolve().parent
@@ -1433,7 +1434,10 @@ def remove_tree(path: Path) -> None:
 
 
 def compare_real_writes(real: Path, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
-    """실제 홈 사본에서 슬롯이 필요 없는 쓰는 명령 7단계. 안전 조건 넷을 모두 확인한 뒤에만 돌리고 어긋나면 그 자리에서 실패로 끝난다."""
+    """실제 홈 사본에서 슬롯이 필요 없는 쓰는 명령 7단계. 안전 확인의 자체 시험과 안전 조건 넷을 모두 확인한 뒤에만 돌리고 어긋나면
+    그 자리에서 실패로 끝난다(쓰는 단계 0, 종료 코드 1)."""
+    count = real_copy_safety_check.run_self_check(copy_real_home, isolated_environment)
+    print(f"  {real_copy_safety_check.PASS_LINE}: 갈래 {count}")
     board_cmd_cases.ensure_real_copy_safe(real, work, environment)
     origin = work / "real-board-origin.git"
     bares = [origin] if origin.exists() else []
