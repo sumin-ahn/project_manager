@@ -146,6 +146,25 @@ fn list_slot_and_repo_lenses_are_rejected_rc2() {
     }
 }
 
+/// 머리말에 `id` 키가 없는 티켓(T-1113 다른 동작 1) — Python 판은 `KeyError: 'id'` traceback 으로 끝나지만 Rust 판은 파일 이름
+/// ID 로 줄을 내고 끝까지 간다(종료 코드 0, 경고 없음).
+#[test]
+fn list_shows_a_ticket_without_id_by_its_file_name() {
+    let tmp = Tmp::new("noid");
+    let proj = legacy_project(&tmp);
+    seed(&proj, "T-0010", "open", None, None);
+    let noid = proj.join(".project_manager/wiki/tickets/blocked/T-0042-noid.md");
+    std::fs::write(&noid, "---\ntitle: 이름 없는 머리말\nstatus: blocked\n---\n본문\n").unwrap();
+    for args in [&["--all"][..], &["--all", "--status", "all"][..], &["--all", "--status", "blocked"][..]] {
+        let r = pm(&proj, &[&["list"], args].concat(), &[]);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.err);
+        assert!(!r.err.contains("KeyError"), "{}", r.err);
+        let line = r.out.lines().find(|line| line.contains("T-0042")).unwrap_or_else(|| panic!("{args:?}: {}", r.out));
+        assert!(line.trim_start().starts_with("[blocked] T-0042"), "{line}");
+        assert!(line.contains("이름 없는 머리말"), "{line}");
+    }
+}
+
 #[test]
 fn all_view_hides_done() {
     let tmp = Tmp::new("hide");

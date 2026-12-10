@@ -19,17 +19,19 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙 4개(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구). 규칙은 이 파일에만 둔다 |
-| `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 18, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
+| `rules.py` | 알려진 차이 규칙 6개(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다 |
+| `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
 | `conf_write.py` | Python 판 설정·등록부 쓰기를 홈 사본에 돌린 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_write.rs`, 형식이 같다). init 병합, 행 더하기, 칸 고치기 셋, 저장소별 보호 목록·base·verify, 쓴 뒤 local.conf·areas.md 의 줄, `.project_manager` 아래 파일 목록(`.git` 아래 뺌). 인터프리터 탐지는 `twoway-runtime` 으로 고정한다 |
 | `lease_read.py` | Python 판 대여 기록 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/lease_read.rs`, 형식이 같다). 기록 경로, 행 수, leased_sessions, session_name, user_name, identity_tag, 행마다 `<slot>/x` 의 normalize_repo_path 결과 |
 | `gen_board_git_cases.py` | Python 판 board git 동기의 순수 규칙(.gitattributes·.gitignore 판정, 상태 출력 해석, 안내 글)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/board_git_cases.hex` 로 적는다. 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 0건인 묶음이 있으면 실패로 끝난다 |
 | `gen_git_parse_cases.py` | Python 판 슬롯 git 조작의 git 출력 해석·검사 규칙(작업 폴더 목록, submodule 상태, 상태 줄, 폴더 목록 검사, git 판, 트리 폴더, 폴더 목록 읽기, gitlink 표시, 부모·보존 기록, stash, 앞뒤 개수, 현재 브랜치, 원격 정체, submodule 시간 제한, git 상태 적용, 표준 오류 섞임)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/git_parse_cases.hex` 로 적는다(묶음 18개). 실측 git 출력은 상수로 옮겨 git 을 부르지 않으며 어느 OS 에서 만들어도 같은 바이트다. 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 0건인 묶음이 있으면 실패로 끝난다 |
-| `board_sync_drive.py` | Python 판 board git 동기 드라이버(Rust 쪽은 `crates/pm-infra/examples/board_sync_drive.rs`, 출력이 같다). `claim`(board git 조립), `sync`(티켓 하나를 옮긴 뒤 best-effort), `freshness`(받기 줄) |
-| `board_sync_cases.py` | "board git 동기" 사례 38개. 사례마다 사례 폴더 안 bare 원격과 최소 홈 두 벌을 같은 절차·고정 커밋 시각으로 만들고, 두 드라이버의 출력(홈 경로는 `{홈}`)과 끝 상태(board HEAD, 상태 출력, rebase 진행, 원격 HEAD, 상태 폴더별 티켓, 루트 파일 바이트)를 비교한다. 시간 초과 갈래는 두 드라이버가 환경 변수 `PM_DRIVE_TIMEOUT_AT`(`<인자 앞부분>@<몇 번째>`)로 정한 board git 호출 하나를 시간 초과로 답해 만든다 |
 | `slot_git_drive.py` | Python 판 슬롯 git 조작 구동기(Rust 쪽은 `crates/pm-infra/examples/slot_git_drive.rs`, 출력이 같다). `--home <홈> --repo <이름> --out <파일>` 로 bare 검사, 대화형 작업 폴더 더하기와 submodule 받기, 작업 폴더 목록·현재 브랜치·dirty·submodule 상태, git 상태 기록, 부모 기록·비교 ref·기준 커밋·부모 상태, 지우기 판정 아홉 갈래, 보존 기록, 재동기, 폴더 제한 슬롯, 되돌리기를 차례로 돌려 단계마다 JSON 한 줄을 쓴다. 시각은 두 판 모두 고정한다 |
+| `board_cmd_drive.py` | Python 판 명령 드라이버(Rust 쪽은 `crates/pm-cli/examples/pm_drive.rs`). 시계를 `PM_DRIVE_NOW` 값으로 고정하고 `board.py` 와 같은 진입으로 board 하위 명령을 돌린다. `PM_DRIVE_TIMEOUT_AT`(`<인자 앞부분>@<몇 번째>`)이 있으면 그 board git 호출 하나를 시간 초과로 답한다 |
+| `board_cmd_cases.py` | 쓰는 명령 사례. 시나리오 1~6·세션 환경 변수·S 거절(홈 묶음을 tar 로 떠 두고 같은 자리에 되놓아 단계마다 출력·파일 트리·board git 커밋·원격 참조 비교), board git 동기 사례 38개(사례마다 PM 홈 꼴 최소 홈 두 벌에서 명령으로 돌려 출력(홈 경로는 `{홈}`)과 끝 상태 비교), 실제 홈 사본의 쓰는 명령 7단계(안전 조건 넷 확인 뒤) |
+| `py_imports_reference.py` | import 읽기의 Python 기준(`ast.walk` 순회, 엔진 `_shared_tool_code` 와 같은 규칙). 대조 장치의 import 읽기 단계와 생성기가 쓴다 |
+| `gen_board_cmd_cases.py` | 대시보드·완료 조건·import 읽기·묶음 기록의 Python 결과를 `crates/pm-infra/tests/fixtures/board_cmd_cases.hex` 로 적는 생성기(대상 함수마다 지나지 않은 줄 0 이 아니면 종료 코드 1) |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |

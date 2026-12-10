@@ -1,0 +1,83 @@
+//! `pm` 명령 코드 (Python `board.py`·`cli/board_cmd.py`·`cli/board_dispatch.py` 대응).
+//!
+//! 흐름: 인자 해석 → 홈 찾기 → git 실행기 → 실행 맥락 → 틀린 저장소 가드(쓰는 명령) → 명령 함수. 인자 해석이 홈 찾기보다
+//! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 명령 드라이버(`examples/pm_drive.rs`)가 함께 부르는
+//! 진입은 `main_with` 하나다. 둘이 다른 것은 시계와 git 실행기 감싸기뿐이다.
+
+pub mod cli;
+
+mod board;
+mod board_round;
+mod board_ticket;
+mod dispatch;
+mod task_args;
+
+use cli::{BoardCommand, Invocation};
+use pm_core::board_command_rules::MUTATION_SUBCOMMANDS;
+use pm_core::exit::{Exit, PmError};
+use pm_infra::clock::Clock;
+use pm_infra::ctx::Ctx;
+use pm_infra::env::Env;
+use pm_infra::exit_report::run_guarded;
+use pm_infra::git::{CachingGit, GitRunner, RealGit};
+use pm_infra::home_lookup::locate_root;
+use pm_infra::out::Out;
+use pm_infra::paths::home_at;
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::ExitCode;
+
+/// 홈을 찾은 뒤 만든 실제 git 실행기를 감싸는 함수(실행 파일은 그대로, 드라이버는 시간 초과 꾸밈).
+pub type WrapGit<'w> = dyn for<'a> Fn(RealGit<'a>) -> Box<dyn GitRunner + 'a> + 'w;
+
+/// 실행 파일과 명령 드라이버의 진입. 종료 코드는 0·1·2·3 이고 패닉은 1 이다.
+pub fn main_with(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock, wrap_git: &WrapGit) -> ExitCode {
+    ExitCode::from(run_guarded(out, || run(argv, cwd, env, out, clock, wrap_git)))
+}
+
+fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock, wrap_git: &WrapGit) -> Result<Exit, PmError> {
+    let Invocation { home, command } = match cli::parse(argv) {
+        Ok(invocation) => invocation,
+        Err(error) => return Ok(report_parse_error(&error, out)),
+    };
+    let root = locate_root(cwd, home.as_deref())?;
+    // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
+    let runner = wrap_git(RealGit::new(env)?);
+    let git = CachingGit::new(runner.as_ref());
+    let ctx = Ctx { home: home_at(&root, None, None)?, cwd, env, git: &git, out, clock };
+    // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.
+    let name = command.name();
+    if MUTATION_SUBCOMMANDS.contains(&name) && dispatch::guard_worktree_wrong_repo(&ctx, name)? {
+        return Ok(Exit::Rejected);
+    }
+    match &command {
+        BoardCommand::List(args) => board::cmd_list(&ctx, args),
+        BoardCommand::Show(args) => board::cmd_show(&ctx, args),
+        BoardCommand::TierSignals(args) => board_round::cmd_tier_signals(&ctx, args),
+        BoardCommand::Claim(args) => board_ticket::cmd_claim(&ctx, args),
+        BoardCommand::Complete(args) => board_ticket::cmd_complete(&ctx, args),
+        BoardCommand::Discard(args) => board_ticket::cmd_discard(&ctx, args),
+        BoardCommand::Reopen(args) => board_ticket::cmd_reopen(&ctx, args),
+        BoardCommand::Block(args) => board_ticket::cmd_block(&ctx, args),
+        BoardCommand::Unclaim(args) => board_ticket::cmd_unclaim(&ctx, args),
+        BoardCommand::Unblock(args) => board_ticket::cmd_unblock(&ctx, args),
+        BoardCommand::Tier(args) => board_round::cmd_tier(&ctx, args),
+        BoardCommand::Design(args) => board_round::cmd_design(&ctx, args),
+    }
+}
+
+/// clap 의 해석 오류는 표준 오류에, 도움말은 표준 출력에 줄 단위로 쓴다.
+fn report_parse_error(error: &clap::Error, out: &Out) -> Exit {
+    let rendered = error.render().to_string();
+    for line in rendered.lines() {
+        if error.use_stderr() {
+            out.err_line(line);
+        } else {
+            out.line(line);
+        }
+    }
+    match error.exit_code() {
+        0 => Exit::Success,
+        _ => Exit::UsageError,
+    }
+}
