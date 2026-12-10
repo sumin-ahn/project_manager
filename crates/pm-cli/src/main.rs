@@ -9,6 +9,7 @@ mod cli;
 
 use cli::{BoardCommand, Invocation};
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_infra::clock::SystemClock;
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
 use pm_infra::exit_report::run_guarded;
@@ -44,7 +45,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out) -> Result<Exit, Pm
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let real = RealGit::new(env)?;
     let git = CachingGit::new(&real);
-    let ctx = Ctx { home: home_at(&root, None, None)?, cwd, env, git: &git, out };
+    let ctx = Ctx { home: home_at(&root, None, None)?, cwd, env, git: &git, out, clock: &SystemClock };
     match &command {
         BoardCommand::List(args) => board::cmd_list(&ctx, args),
         BoardCommand::Show(args) => board::cmd_show(&ctx, args),

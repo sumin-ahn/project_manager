@@ -438,6 +438,131 @@ pub fn dumps_str(s: &str) -> String {
     out
 }
 
+/// `json.dumps(value, ensure_ascii=False, ...)` 의 꼴.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonLayout {
+    /// `indent=2` — 원소마다 줄을 바꾸고 겹침마다 두 칸 들여 쓴다. 원소 사이는 `,`, 키 뒤는 `: `. 빈 배열·객체는 `[]`·`{}`.
+    Indent2,
+    /// 들여쓰기 없음 — 한 줄. 원소 사이는 `, `, 키 뒤는 `: `.
+    OneLine,
+}
+
+/// 한 단계 들여쓰기(`indent=2`).
+const INDENT_UNIT: &str = "  ";
+
+/// `json.dumps(value, ensure_ascii=False[, indent=2])` — 키는 넣은 순서, 실수는 Python `repr`, NaN·무한은 `NaN`·`Infinity`·
+/// `-Infinity`. 끝 줄바꿈은 붙이지 않는다(파일 쓰기가 붙인다).
+pub fn dumps(value: &JValue, layout: JsonLayout) -> String {
+    let mut out = String::new();
+    write_value(&mut out, value, layout, 0);
+    out
+}
+
+fn write_value(out: &mut String, value: &JValue, layout: JsonLayout, level: usize) {
+    match value {
+        JValue::Null => out.push_str("null"),
+        JValue::Bool(true) => out.push_str("true"),
+        JValue::Bool(false) => out.push_str("false"),
+        JValue::Int(number) => out.push_str(&number.to_string()),
+        JValue::BigInt(text) => out.push_str(text),
+        JValue::Float(number) if number.is_nan() => out.push_str("NaN"),
+        JValue::Float(number) if number.is_infinite() => out.push_str(if *number > 0.0 { "Infinity" } else { "-Infinity" }),
+        JValue::Float(number) => out.push_str(&crate::pyyaml::py_float_repr(*number)),
+        JValue::Str(text) => out.push_str(&dumps_str(text)),
+        JValue::Arr(items) if items.is_empty() => out.push_str("[]"),
+        JValue::Obj(pairs) if pairs.is_empty() => out.push_str("{}"),
+        JValue::Arr(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                separate(out, layout, level + 1, index == 0);
+                write_value(out, item, layout, level + 1);
+            }
+            close(out, layout, level, ']');
+        }
+        JValue::Obj(pairs) => {
+            out.push('{');
+            for (index, (key, item)) in pairs.iter().enumerate() {
+                separate(out, layout, level + 1, index == 0);
+                out.push_str(&dumps_str(key));
+                out.push_str(": ");
+                write_value(out, item, layout, level + 1);
+            }
+            close(out, layout, level, '}');
+        }
+    }
+}
+
+/// 원소 앞 — 첫 원소가 아니면 구분, 들여쓰기 2 면 줄바꿈과 `level` 단계 들여쓰기.
+fn separate(out: &mut String, layout: JsonLayout, level: usize, first: bool) {
+    match layout {
+        JsonLayout::Indent2 => {
+            if !first {
+                out.push(',');
+            }
+            out.push('\n');
+            out.push_str(&INDENT_UNIT.repeat(level));
+        }
+        JsonLayout::OneLine => {
+            if !first {
+                out.push_str(", ");
+            }
+        }
+    }
+}
+
+/// 닫는 괄호 — 들여쓰기 2 면 줄바꿈과 `level` 단계 들여쓰기 뒤.
+fn close(out: &mut String, layout: JsonLayout, level: usize, bracket: char) {
+    if layout == JsonLayout::Indent2 {
+        out.push('\n');
+        out.push_str(&INDENT_UNIT.repeat(level));
+    }
+    out.push(bracket);
+}
+
+/// Python `bool(value)`.
+pub fn py_truthy(value: &JValue) -> bool {
+    match value {
+        JValue::Null => false,
+        JValue::Bool(flag) => *flag,
+        JValue::Int(number) => *number != 0,
+        JValue::BigInt(_) => true,
+        JValue::Float(number) => *number != 0.0,
+        JValue::Str(text) => !text.is_empty(),
+        JValue::Arr(items) => !items.is_empty(),
+        JValue::Obj(items) => !items.is_empty(),
+    }
+}
+
+/// Python `str(value or "")` — 없음·거짓 값은 빈 글, 글은 그대로, 그 밖은 Python 표기(`True`, 정수, 실수 repr, `inf`·`nan`,
+/// 배열·객체는 repr).
+pub fn py_str_or_empty(value: Option<&JValue>) -> String {
+    match value {
+        None => String::new(),
+        Some(value) if !py_truthy(value) => String::new(),
+        Some(JValue::Str(text)) => text.clone(),
+        Some(other) => py_repr_value(other),
+    }
+}
+
+/// Python `repr(value)`(`str` 과 같은 값은 그 글). 안쪽 글은 `py_repr_str`.
+fn py_repr_value(value: &JValue) -> String {
+    match value {
+        JValue::Null => "None".into(),
+        JValue::Bool(flag) => (if *flag { "True" } else { "False" }).into(),
+        JValue::Int(number) => number.to_string(),
+        JValue::BigInt(text) => text.clone(),
+        JValue::Float(number) if number.is_nan() => "nan".into(),
+        JValue::Float(number) if number.is_infinite() => (if *number > 0.0 { "inf" } else { "-inf" }).into(),
+        JValue::Float(number) => crate::pyyaml::py_float_repr(*number),
+        JValue::Str(text) => py_repr_str(text),
+        JValue::Arr(items) => format!("[{}]", items.iter().map(py_repr_value).collect::<Vec<_>>().join(", ")),
+        JValue::Obj(pairs) => format!(
+            "{{{}}}",
+            pairs.iter().map(|(key, item)| format!("{}: {}", py_repr_str(key), py_repr_value(item))).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +659,55 @@ mod tests {
     #[test]
     fn dumps_matches_ensure_ascii_false() {
         assert_eq!(dumps_str("가\"\\\n\x01"), "\"가\\\"\\\\\\n\\u0001\"");
+    }
+
+    #[test]
+    fn dumps_layouts_empty_and_nested() {
+        let value = loads(r#"{"a": [], "b": {}, "c": [1, {"d": [true, null]}], "e": "가"}"#).unwrap();
+        assert_eq!(
+            dumps(&value, JsonLayout::Indent2),
+            "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {\n      \"d\": [\n        true,\n        null\n      ]\n    }\n  ],\n  \"e\": \"가\"\n}"
+        );
+        assert_eq!(dumps(&value, JsonLayout::OneLine), r#"{"a": [], "b": {}, "c": [1, {"d": [true, null]}], "e": "가"}"#);
+        for layout in [JsonLayout::Indent2, JsonLayout::OneLine] {
+            assert_eq!(dumps(&JValue::Arr(vec![]), layout), "[]");
+            assert_eq!(dumps(&JValue::Obj(vec![]), layout), "{}");
+            assert_eq!(dumps(&JValue::Float(f64::NAN), layout), "NaN");
+            assert_eq!(dumps(&JValue::Float(f64::NEG_INFINITY), layout), "-Infinity");
+            assert_eq!(dumps(&JValue::Float(-0.0), layout), "-0.0");
+            assert_eq!(dumps(&JValue::BigInt("-123456789012345678901234567890123456789012".into()), layout),
+                       "-123456789012345678901234567890123456789012");
+        }
+    }
+
+    #[test]
+    fn py_truthy_and_str_or_empty_follow_python() {
+        let falsy = ["null", "false", "0", "0.0", "-0.0", "\"\"", "[]", "{}"];
+        for text in falsy {
+            let value = loads(text).unwrap();
+            assert!(!py_truthy(&value), "{text}");
+            assert_eq!(py_str_or_empty(Some(&value)), "", "{text}");
+        }
+        assert_eq!(py_str_or_empty(None), "");
+        let cases = [
+            ("true", "True"),
+            ("5", "5"),
+            ("-7", "-7"),
+            ("123456789012345678901234567890123456789012", "123456789012345678901234567890123456789012"),
+            ("1.5", "1.5"),
+            ("1e16", "1e+16"),
+            ("NaN", "nan"),
+            ("Infinity", "inf"),
+            ("-Infinity", "-inf"),
+            ("\"work/A_1\"", "work/A_1"),
+            ("\" 가 \"", " 가 "),
+            (r#"["a", 1, true, null, 2.5, {"k": "v'"}, []]"#, r#"['a', 1, True, None, 2.5, {'k': "v'"}, []]"#),
+            (r#"{"k": [false], "j": {}}"#, "{'k': [False], 'j': {}}"),
+        ];
+        for (text, expected) in cases {
+            let value = loads(text).unwrap();
+            assert!(py_truthy(&value), "{text}");
+            assert_eq!(py_str_or_empty(Some(&value)), expected, "{text}");
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod areas_store;
 pub mod board_git;
+pub mod clock;
 pub mod conf_store;
 pub mod console;
 pub mod ctx;
@@ -15,9 +16,11 @@ pub mod install_files;
 pub mod lease_store;
 pub mod out;
 pub mod paths;
+pub mod pool_store;
 pub mod repo_coordinates;
 pub mod repo_files;
 pub mod stores;
+pub mod task_store;
 pub mod ticket_access;
 pub mod ticket_store;
 #[cfg(unix)]

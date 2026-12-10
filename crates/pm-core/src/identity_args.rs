@@ -2,8 +2,12 @@
 //!
 //! 슬롯·작업 폴더 해석(173~542행)은 R2-06 이 `lease_store` 와 함께 옮긴다. clap `--repo`·`--slot` 정의는 R2-09.
 
+use crate::exit::EngineError;
 use crate::platform::Os;
+use crate::ticket_rules::py_decimal_value;
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
+use pm_pycompat::pyjson::{py_str_or_empty, JValue};
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// `Identity.kind` — 위치 인자가 무엇을 지목하는가.
@@ -58,17 +62,25 @@ pub fn parse_identity(repo: Option<&str>, slot: Option<i64>, task: Option<&str>)
 
 /// `is_reserved_task_name` — 등록 repo `R` 마다 `^R_\d+$`(Python `re.match`, `$` 는 끝 줄바꿈 앞도 받는다).
 pub fn is_reserved_task_name(name: &str, registered_repos: &[String]) -> bool {
-    registered_repos.iter().any(|repo| {
-        let pattern = regex::Regex::new(&format!(r"^{}_\d+$", regex::escape(repo))).expect("예약 패턴");
-        pattern.is_match(name) || name.strip_suffix('\n').is_some_and(|stripped| pattern.is_match(stripped))
-    })
+    reserved_by(name, registered_repos).is_some()
+}
+
+/// 예약 패턴에 맞은 첫 등록 repo(Python 두 검사 함수가 등록 순서대로 본다).
+fn reserved_by<'a>(name: &str, registered_repos: &'a [String]) -> Option<&'a str> {
+    registered_repos
+        .iter()
+        .find(|repo| {
+            let pattern = regex::Regex::new(&format!(r"^{}_\d+$", regex::escape(repo))).expect("예약 패턴");
+            pattern.is_match(name) || name.strip_suffix('\n').is_some_and(|stripped| pattern.is_match(stripped))
+        })
+        .map(String::as_str)
 }
 
 /// `InvalidTaskName` — 표시는 `부적합 task 명 <repr> — <reason>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidTaskName {
     pub name: String,
-    pub reason: &'static str,
+    pub reason: String,
 }
 
 impl fmt::Display for InvalidTaskName {
@@ -77,32 +89,131 @@ impl fmt::Display for InvalidTaskName {
     }
 }
 
-/// `validate_task_name(name, registered_repos)`. `os` 는 `Path(name).name != name` 판정의 경로 규칙이다.
-pub fn validate_task_name(name: &str, registered_repos: &[String], os: Os) -> Result<(), InvalidTaskName> {
-    let fail = |reason: &'static str| Err(InvalidTaskName { name: name.to_string(), reason });
+/// task 이름 검사가 걸린 자리. 검사 순서는 Python `validate_task_name`·`task_rules._validate_task_name` 이 같고 이유 글만 다르다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TaskNameProblem {
+    Empty,
+    Whitespace,
+    Paren,
+    Separator,
+    LeadingDot,
+    NotSingleComponent,
+    /// 예약 패턴에 맞은 등록 repo.
+    Reserved(String),
+}
+
+/// 두 task 이름 검사의 공통 순서. `os` 는 `Path(name).name != name` 판정의 경로 규칙이다.
+pub(crate) fn task_name_problem(name: &str, registered_repos: &[String], os: Os) -> Option<TaskNameProblem> {
     if name.is_empty() || py_strip(name).is_empty() {
-        return fail("빈 이름(공백 포함)");
+        return Some(TaskNameProblem::Empty);
     }
     if name.chars().any(py_isspace) {
-        return fail("공백·탭 등 whitespace 불가 (CLI/relay `--task <task>` 인자 경계 파손 방지)");
+        return Some(TaskNameProblem::Whitespace);
     }
     if name.contains('(') || name.contains(')') {
-        return fail("괄호 `(`·`)` 불가 (log 헤더 태그 `(task:<task>)` delimiter 파손 방지)");
+        return Some(TaskNameProblem::Paren);
     }
     if name.contains('/') || name.contains('\\') {
-        return fail("path separator(`/`·`\\`) 불가 — 단일 이름이어야");
+        return Some(TaskNameProblem::Separator);
     }
     if name.starts_with('.') {
-        return fail("선행 `.` 불가(숨김/`.`/`..` 상대경로 traversal 방지)");
+        return Some(TaskNameProblem::LeadingDot);
     }
     // 구분자·선행 `.` 를 이미 걸렀으므로 `Path(name).name != name` 은 Windows 드라이브 접두(`C:x`)뿐이다.
     if os == Os::Windows && name.chars().nth(1) == Some(':') {
-        return fail("단일 path 컴포넌트가 아님");
+        return Some(TaskNameProblem::NotSingleComponent);
     }
-    if !registered_repos.is_empty() && is_reserved_task_name(name, registered_repos) {
-        return fail("슬롯 폴더 이름 패턴(<repo>_<N>)");
+    reserved_by(name, registered_repos).map(|repo| TaskNameProblem::Reserved(repo.to_string()))
+}
+
+/// 두 검사에 같은 이유 글.
+pub(crate) const TASK_NAME_EMPTY: &str = "빈 이름(공백 포함)";
+pub(crate) const TASK_NAME_PAREN: &str = "괄호 `(`·`)` 불가 (log 헤더 태그 `(task:<task>)` delimiter 파손 방지)";
+pub(crate) const TASK_NAME_SEPARATOR: &str = "path separator(`/`·`\\`) 불가 — 단일 이름이어야";
+pub(crate) const TASK_NAME_LEADING_DOT: &str = "선행 `.` 불가(숨김/`.`/`..` 상대경로 traversal 방지)";
+pub(crate) const TASK_NAME_NOT_SINGLE_COMPONENT: &str = "단일 path 컴포넌트가 아님";
+
+/// `validate_task_name(name, registered_repos)`. `os` 는 `Path(name).name != name` 판정의 경로 규칙이다.
+pub fn validate_task_name(name: &str, registered_repos: &[String], os: Os) -> Result<(), InvalidTaskName> {
+    let Some(problem) = task_name_problem(name, registered_repos, os) else { return Ok(()) };
+    let reason = match problem {
+        TaskNameProblem::Empty => TASK_NAME_EMPTY,
+        TaskNameProblem::Whitespace => "공백·탭 등 whitespace 불가 (CLI/relay `--task <task>` 인자 경계 파손 방지)",
+        TaskNameProblem::Paren => TASK_NAME_PAREN,
+        TaskNameProblem::Separator => TASK_NAME_SEPARATOR,
+        TaskNameProblem::LeadingDot => TASK_NAME_LEADING_DOT,
+        TaskNameProblem::NotSingleComponent => TASK_NAME_NOT_SINGLE_COMPONENT,
+        TaskNameProblem::Reserved(_) => "슬롯 폴더 이름 패턴(<repo>_<N>)",
+    };
+    Err(InvalidTaskName { name: name.to_string(), reason: reason.to_string() })
+}
+
+/// 대여 기록 읽기의 판정값(`RECORD_OK`·`RECORD_MISSING`). 읽기·형식 실패는 엔진 오류라 값이 없다(Python `RECORD_UNREADABLE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordStatus {
+    Ok,
+    Missing,
+}
+
+impl RecordStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecordStatus::Ok => "ok",
+            RecordStatus::Missing => "ledger-missing",
+        }
     }
-    Ok(())
+}
+
+/// `slot_number_for_repo(repo, value)` — 글 전체가 `<repo>_<N>` 이면 N(`\d` 는 유니코드 10진, 값은 Python `int`).
+/// u64 를 넘으면 `OverflowError` 엔진 오류(Rust 판만).
+pub fn slot_number_for_repo(repo: &str, text: &str) -> Result<Option<u64>, EngineError> {
+    let pattern = regex::Regex::new(&format!(r"\A{}_(\d+)\z", regex::escape(repo))).expect("슬롯 번호 패턴");
+    let Some(found) = pattern.captures(text) else { return Ok(None) };
+    let mut number: u64 = 0;
+    for c in found[1].chars() {
+        let digit = py_decimal_value(c).expect("정규식이 고른 숫자");
+        number = number
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(u64::from(digit)))
+            .ok_or_else(|| EngineError::new("OverflowError", format!("슬롯 번호가 u64 범위를 넘는다: {}", py_repr_str(text))))?;
+    }
+    Ok(Some(number))
+}
+
+/// `normalize_slot_value(value)` 의 글 몫 — 앞뒤 공백을 떼고(Python `strip`) `\` 를 `/` 로, 끝 `/` 를 뗀다(한 글자는 남김).
+pub fn normalize_slot_value(text: &str) -> String {
+    let mut text = py_strip(text).replace('\\', "/");
+    while text.chars().count() > 1 && text.ends_with('/') {
+        text.pop();
+    }
+    text
+}
+
+/// 슬롯 경로 값의 접두(`work/`).
+const WORK_PREFIX: &str = "work/";
+
+/// `_row_slot_numbers(repo, slot, session)` — 대여 기록 행 하나가 이 repo 에서 점유한 슬롯 번호(경로 값 ∪ session 값).
+pub fn row_slot_numbers(repo: &str, slot: Option<&JValue>, session: Option<&JValue>) -> Result<BTreeSet<u64>, EngineError> {
+    let mut numbers = BTreeSet::new();
+    let slot_text = normalize_slot_value(&py_str_or_empty(slot));
+    if slot_text.starts_with(&format!("{WORK_PREFIX}{repo}_")) {
+        if let Some(number) = slot_number_for_repo(repo, &slot_text[WORK_PREFIX.len()..])? {
+            numbers.insert(number);
+        }
+    }
+    if let Some(number) = slot_number_for_repo(repo, &py_str_or_empty(session))? {
+        numbers.insert(number);
+    }
+    Ok(numbers)
+}
+
+/// 작업공간 해소 결과(Python `Workspace`). `slot` 은 `work/<repo>_<N>` 꼴의 상대 경로다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub slot: String,
+    pub repo: Option<String>,
+    pub session: Option<String>,
+    pub readonly: bool,
 }
 
 #[cfg(test)]
@@ -238,5 +349,39 @@ mod tests {
     fn windows_drive_prefix_is_not_a_single_component() {
         assert_eq!(validate_task_name("C:x", &[], Os::Windows).unwrap_err().reason, "단일 path 컴포넌트가 아님");
         assert_eq!(validate_task_name("C:x", &[], Os::Other), Ok(()));
+    }
+
+    #[test]
+    fn slot_numbers_follow_python_and_overflow_is_an_error() {
+        assert_eq!(slot_number_for_repo("A", "A_3").unwrap(), Some(3));
+        assert_eq!(slot_number_for_repo("A", "A_007").unwrap(), Some(7));
+        assert_eq!(slot_number_for_repo("A", "A_\u{ff11}\u{0663}").unwrap(), Some(13), "유니코드 10진");
+        assert_eq!(slot_number_for_repo("a.b", "a.b_1").unwrap(), Some(1));
+        for text in ["axb_1", "A_", "A_1\n", "A_1x", " A_1", "B_1", "A__1"] {
+            assert_eq!(slot_number_for_repo(if text == "axb_1" { "a.b" } else { "A" }, text).unwrap(), None, "{text:?}");
+        }
+        assert_eq!(slot_number_for_repo("A", &format!("A_{}", u64::MAX)).unwrap(), Some(u64::MAX));
+        let error = slot_number_for_repo("A", &format!("A_{}", "9".repeat(20))).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OverflowError", "슬롯 번호가 u64 범위를 넘는다: 'A_99999999999999999999'"));
+        let row = row_slot_numbers("A", Some(&JValue::Str(format!("work/A_{}", "9".repeat(20)))), None).unwrap_err();
+        assert_eq!(row.kind, "OverflowError");
+    }
+
+    #[test]
+    fn normalize_slot_value_and_row_numbers() {
+        assert_eq!(normalize_slot_value("  work\\A_1\\ "), "work/A_1");
+        assert_eq!(normalize_slot_value("work/A_1///"), "work/A_1");
+        assert_eq!(normalize_slot_value("/"), "/");
+        assert_eq!(normalize_slot_value("//"), "/");
+        assert_eq!(normalize_slot_value(""), "");
+        let text = |value: &str| JValue::Str(value.to_string());
+        let numbers = |slot: Option<&JValue>, session: Option<&JValue>| row_slot_numbers("A", slot, session).unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!(numbers(Some(&text("work/A_2/")), Some(&text("A_5"))), [2, 5]);
+        assert_eq!(numbers(Some(&text(".")), Some(&text("A_1"))), [1]);
+        assert_eq!(numbers(Some(&text("work/B_2")), Some(&JValue::Null)), Vec::<u64>::new());
+        assert_eq!(numbers(Some(&JValue::Int(3)), None), Vec::<u64>::new());
+        assert_eq!(numbers(None, Some(&JValue::Bool(true))), Vec::<u64>::new());
+        assert_eq!(RecordStatus::Ok.as_str(), "ok");
+        assert_eq!(RecordStatus::Missing.as_str(), "ledger-missing");
     }
 }

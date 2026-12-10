@@ -122,7 +122,11 @@ pub fn py_float_repr(f: f64) -> String {
     if a == 0.0 {
         return format!("{sign}0.0");
     }
-    let sci = format!("{a:e}"); // 예: "1.5e-5", "1e16"
+    // 자릿수는 최단 표기(`{a:e}`)에서 세고, 숫자는 그 자릿수로 정확히 반올림한 표기에서 가져온다(최단 표기의 마지막 자리는
+    // Python repr 과 다르게 고를 때가 있다. 예: 1993382510735221.2).
+    let shortest = format!("{a:e}");
+    let n = shortest.split_once('e').expect("LowerExp 는 e 를 낸다").0.chars().filter(char::is_ascii_digit).count();
+    let sci = format!("{a:.*e}", n - 1); // 예: "1.5e-5", "1e16"
     let (mantissa, exp) = sci.split_once('e').expect("LowerExp 는 e 를 낸다");
     let exp: i32 = exp.parse().expect("지수");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
@@ -680,6 +684,7 @@ mod tests {
         assert_eq!(py_float_repr(0.00001), "1e-05");
         assert_eq!(py_float_repr(1.5), "1.5");
         assert_eq!(py_float_repr(-0.0), "-0.0");
+        assert_eq!(py_float_repr(1993382510735221.2), "1993382510735221.2");
         assert_eq!(represent_float(1e16), "1.0e+16");
     }
 }

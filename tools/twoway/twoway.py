@@ -12,6 +12,8 @@
    해석을 본다)과 소유 홈 거절 자리 3개. A 의 사례가 모두 끝난 뒤 대소문자만 다른 접두 ID 티켓을 더해 목록 줄
    순서를 한 번 더 본다(Windows 의 Path 정렬은 대소문자를 접는다).
 4. A 를 만든 직후 설치 결과에 Rust 쪽 경로가 없는지 확인한다(출하 확인).
+5. 홈마다 기록 다시 쓰기(대여 기록·할 일 문서를 두 판이 읽어 그대로 다시 쓴 바이트)를, 생성 홈 비교 뒤 한 번 시계(TZ 값 7개의
+   현지 시각·현지 날짜)를 비교한다(둘 다 명령이 아닌 사례).
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 명령이 아닌 사례(`NON_COMMAND_CASES`: 머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기,
@@ -45,6 +47,8 @@ RUST_FM_ROUNDTRIP = REPO_ROOT / "target" / "release" / "examples" / f"fm_roundtr
 RUST_REVIEW_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_records{EXECUTABLE_SUFFIX}"
 RUST_REVIEW_STATE_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_state_records{EXECUTABLE_SUFFIX}"
 RUST_LEASE_READ = REPO_ROOT / "target" / "release" / "examples" / f"lease_read{EXECUTABLE_SUFFIX}"
+RUST_RECORD_REWRITE = REPO_ROOT / "target" / "release" / "examples" / f"record_rewrite{EXECUTABLE_SUFFIX}"
+RUST_CLOCK_READ = REPO_ROOT / "target" / "release" / "examples" / f"clock_read{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -225,7 +229,7 @@ def build_rust() -> None:
         ["cargo", "build", "--release", "--locked", "--bins", "--examples"], cwd=REPO_ROOT, check=True,
         stdin=subprocess.DEVNULL,
     )
-    for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ):
+    for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -764,6 +768,121 @@ def compare_lease_read(name: str, home: Path, environment: dict[str, str], compa
     print(f"  홈 {name}: 대여 기록 읽기 {len(python_text.splitlines())}줄(대여 기록 행 {rows}), {row['verdict']}")
 
 
+RECORD_REWRITE_CASE = "기록 다시 쓰기"
+NON_COMMAND_CASES.add(RECORD_REWRITE_CASE)
+LEASES_RELATIVE = "worktree-leases.json"
+TODO_GLOB = "tasks/*/todo.json"
+
+
+def record_files(local: Path) -> list[str]:
+    """`.local` 아래 기록 파일(대여 기록과 task 할 일 문서)의 상대 경로."""
+    found = [LEASES_RELATIVE] if (local / LEASES_RELATIVE).is_file() else []
+    return found + sorted(path.relative_to(local).as_posix() for path in local.glob(TODO_GLOB) if path.is_file())
+
+
+def compare_record_files(python_local: Path, rust_local: Path, relatives: list[str]) -> list[str]:
+    """두 판이 쓴 `.local` 의 파일 이름 목록(잠금 파일 포함)과 `relatives` 파일 바이트를 비교해 다른 것을 돌려준다.
+
+    3단계 쓰기 명령 시나리오가 기록 파일을 비교할 때도 이 함수를 쓴다(홈 두 개의 `.local` 과 상대 경로 목록).
+    """
+    python_names, rust_names = tree_bytes(python_local).keys(), tree_bytes(rust_local).keys()
+    differing = [f"파일 목록: Python 만 {sorted(python_names - rust_names)}, Rust 만 {sorted(rust_names - python_names)}"
+                 ] if python_names != rust_names else []
+    for relative in relatives:
+        python_file, rust_file = python_local / relative, rust_local / relative
+        if not python_file.is_file() or not rust_file.is_file() or python_file.read_bytes() != rust_file.read_bytes():
+            differing.append(relative)
+    return differing
+
+
+def compare_record_rewrite(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """기록 다시 쓰기. 그 홈의 대여 기록과 할 일 문서를 사본 홈 둘에 복사하고, 두 판(`record_rewrite.py`·`record_rewrite` 예제)이
+    읽어 그대로 다시 쓴 결과(출력 줄, `.local` 파일 목록, 기록 파일 바이트)를 비교한다. 원 홈은 고치지 않는다.
+
+    0건 기준은 비교한 기록 파일 수(대여 기록 1 과 할 일 문서 수)다.
+    """
+    source = home / ".project_manager" / ".local"
+    relatives = record_files(source)
+    copies = {}
+    for side in ("py", "rs"):
+        local = work / "record-rewrite" / name / side / ".project_manager" / ".local"
+        for relative in relatives:
+            (local / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / relative, local / relative)
+        copies[side] = local
+    tasks = [Path(relative).parent.name for relative in relatives if relative != LEASES_RELATIVE]
+    python_text = run_checked([sys.executable, str(TWOWAY_DIR / "record_rewrite.py"), str(home / ".project_manager" / "tools"),
+                               str(copies["py"].parents[1]), *tasks], home, environment)
+    rust_text = run_checked([str(RUST_RECORD_REWRITE), str(copies["rs"].parents[1]), *tasks], home, environment)
+    differing = compare_record_files(copies["py"], copies["rs"], relatives)
+    if python_text != rust_text:
+        differing.append("출력 줄")
+    unchanged = sum((copies["py"] / relative).read_bytes() == (source / relative).read_bytes() for relative in relatives)
+    comparison.require_cases(name, RECORD_REWRITE_CASE, len(relatives))
+    row = {"home": name, "case": RECORD_REWRITE_CASE,
+           "summary": f"기록 파일 {len(relatives)}, 원본과 같은 파일 {unchanged}, 출력 줄 {len(python_text.splitlines())}, "
+                      f"오류 줄 {python_text.count(': 오류')}"}
+    if differing:
+        row.update(verdict="설명 안 된 차이", detail=f"다른 것 {differing}")
+    else:
+        row["verdict"] = "같음"
+    comparison.add(row, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
+    print(f"  홈 {name}: 기록 다시 쓰기 파일 {len(relatives)}개(원본과 같은 파일 {unchanged}), 다른 것 {len(differing)}개")
+
+
+CLOCK_CASE = "시계"
+NON_COMMAND_CASES.add(CLOCK_CASE)
+# 두 OS 에서 Python 과 같음을 잰 TZ 값(None 은 TZ 없음, 곧 시스템 시간대).
+CLOCK_TZ_VALUES = (None, "UTC", "Asia/Seoul", "America/New_York", "EST5EDT", "XXX-5:30:15", "XXX+5:30:15")
+# 2026년 일광 절약 경계(UTC 초): 미국 3월·11월, 유럽 3월·10월.
+CLOCK_DST_BOUNDARIES = (1772953200, 1793512800, 1774746000, 1792890000)
+CLOCK_BOUNDARY_STEPS = (-3600, -1, 0, 1, 3600)
+CLOCK_YEAR_START = 1767225600  # 2026-01-01T00:00:00Z
+CLOCK_DAYS = 365
+SECONDS_PER_DAY = 86400
+CLOCK_TIME_OF_DAY_STEP = 3607  # 날마다 다른 하루 안 시각
+
+
+def clock_instants() -> list[int]:
+    """경계 초의 앞뒤 1초·1시간과 2026년 하루 간격(하루 안 시각을 바꿔 가며) 순간."""
+    instants = [boundary + step for boundary in CLOCK_DST_BOUNDARIES for step in CLOCK_BOUNDARY_STEPS]
+    instants += [CLOCK_YEAR_START + day * SECONDS_PER_DAY + day * CLOCK_TIME_OF_DAY_STEP % SECONDS_PER_DAY
+                 for day in range(CLOCK_DAYS)]
+    return instants
+
+
+def run_with_input(argv: list[str], environment: dict[str, str], text: str) -> str:
+    completed = subprocess.run(argv, cwd=REPO_ROOT, env=environment, input=text.encode("utf-8"), capture_output=True)
+    if completed.returncode != 0:
+        raise_command_failure(argv, REPO_ROOT, completed)
+    return completed.stdout.decode("utf-8", "replace")
+
+
+def compare_clock(environment: dict[str, str], comparison: Comparison) -> None:
+    """시계. TZ 값마다 두 판(`clock_read.py`·`clock_read` 예제)이 같은 순간 목록의 현지 시각·현지 날짜·UTC 시각·UTC 8자리를
+    찍은 글이 바이트로 같아야 한다. 장치 실행마다 한 번, 0건 기준은 돌린 TZ 값 수다.
+    """
+    instants = "".join(f"{instant}\n" for instant in clock_instants())
+    compared = 0
+    for tz in CLOCK_TZ_VALUES:
+        run_environment = {key: value for key, value in environment.items() if key != "TZ"}
+        if tz is not None:
+            run_environment["TZ"] = tz
+        python_text = run_with_input([sys.executable, str(TWOWAY_DIR / "clock_read.py")], run_environment, instants)
+        rust_text = run_with_input([str(RUST_CLOCK_READ)], run_environment, instants)
+        compared += 1
+        shown = "없음" if tz is None else tz
+        row = {"home": CLOCK_CASE, "case": CLOCK_CASE, "summary": f"TZ {shown}, 줄 {len(python_text.splitlines())}"}
+        if python_text == rust_text and python_text.count("\n") == instants.count("\n"):
+            row["verdict"] = "같음"
+        else:
+            row.update(verdict="설명 안 된 차이", detail=f"TZ {shown} 의 시각 글이 다름")
+        comparison.add(row, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
+    comparison.require_cases(CLOCK_CASE, CLOCK_CASE, compared)
+    same = sum(row["case"] == CLOCK_CASE and row["verdict"] == "같음" for row in comparison.rows)
+    print(f"  시계: TZ 값 {compared}개, 순간 {instants.count(chr(10))}개, 같은 TZ {same}개")
+
+
 def compare_home(name: str, home: Path, work: Path, environment: dict[str, str], comparison: Comparison,
                  generated: bool = True) -> None:
     comparison.homes.append(name)
@@ -781,6 +900,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     compare_conf_read(name, home, environment, comparison)
     compare_conf_write(name, home, work, environment, comparison)
     compare_lease_read(name, home, environment, comparison)
+    compare_record_rewrite(name, home, work, environment, comparison)
 
 
 MIXED_CASE_ORDER_CASE = "대소문자만 다른 티켓 순서"
@@ -1149,6 +1269,7 @@ def main(argv: list[str]) -> int:
     compare_home("S", home_b, work, environment, comparison)
     compare_review_state("S", home_b, work, environment, comparison)
     run_owning_home_reject_cases(work, environment, comparison)
+    compare_clock(environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False)
