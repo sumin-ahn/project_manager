@@ -118,8 +118,6 @@ fn state_record(ticket_text: &str, rounds: &[Round]) -> J {
             J::List(
                 accepted.accepted.iter().map(|(f, d)| J::List(vec![finding_record(f), disposition_record(d)])).collect(),
             ),
-            J::Bool(accepted.finding_zero),
-            J::List(accepted.confirmation_cursor.iter().map(|(id, cursor)| J::List(vec![s(id), int(*cursor)])).collect()),
         ]),
         Err(error) => error_record(&error),
     };

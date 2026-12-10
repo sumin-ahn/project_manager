@@ -161,10 +161,10 @@ pub struct Block {
 }
 
 impl Block {
-    pub fn get(&self, key: &str) -> Option<&JValue> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JValue> {
         self.value.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
-    pub fn has(&self, key: &str) -> bool {
+    pub(crate) fn has(&self, key: &str) -> bool {
         self.value.iter().any(|(k, _)| k == key)
     }
 }

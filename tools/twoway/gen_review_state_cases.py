@@ -99,8 +99,8 @@ def accepted_record(ticket_text, rounds):
         accepted = rs.parse_pm_review_accepted(ticket_text, rounds)
     except rf.PMReviewError as exc:
         return error_record(exc)
-    return ["ok", [[finding_record(f), disposition_record(d)] for f, d in accepted.accepted], accepted.finding_zero,
-            [[finding_id, cursor] for finding_id, cursor in accepted.confirmation_cursor]]
+    # `finding_zero`·`confirmation_cursor` 는 Rust 에 옮기지 않는다(앞의 것은 부르는 곳 없음, 뒤의 것은 4단계 몫).
+    return ["ok", [[finding_record(f), disposition_record(d)] for f, d in accepted.accepted]]
 
 
 def state_record(ticket_text, rows):
@@ -337,6 +337,11 @@ def branch_inputs():
         add(f"확인 블록 {name}", *fix_cycle([decision("F-001")], machine_confirmation(value, [machine_row("F-001")]), rows))
     add("확인 블록 round u64 밖", *fix_cycle([decision("F-001")], machine_confirmation(2 ** 64, [machine_row("F-001")])
                                         + machine_confirmation(2 ** 130, []), rows))
+    # 앞 확인(round 2) 뒤에 오는 u64 밖 round: 단조 검사가 그 값을 앞 확인보다 크다고 보고 developer 라운드 조회로
+    # 간다(i128 안 정수와 i128 밖 정수 둘).
+    for big in (2 ** 64, 2 ** 130):
+        add(f"확인 블록 round 2 뒤 round {big}", *fix_cycle([decision("F-001")], machine_confirmation(
+            2, [machine_row("F-001")]) + machine_confirmation(big, [machine_row("F-001")]), rows))
     add("확인 블록 round 역순", *fix_cycle([decision("F-001")], machine_confirmation(2, [machine_row("F-001")])
                                      + machine_confirmation(2, [machine_row("F-001")]), rows))
     add("확인 블록 confirmations 배열 아님", *fix_cycle([decision("F-001")], fence(
@@ -513,7 +518,7 @@ UNCOUNTED_LINES = (
     # 선언 수집의 before_ordinal 건너뜀: 4단계(`review_contract`)만 그 인자를 넘긴다.
     ("collect_review_finding_declarations", 120, "continue"),
     # 확인 블록 한 round 안의 ID 중복: 같은 ID 의 둘째 행은 첫 행이 올린 확인 하한(= 그 round)에 먼저 막혀 닿지 않는다
-    # (Rust 도 같은 확인을 둔다).
+    # (Rust 에는 옮기지 않는다).
     ("parse_pm_review_accepted", 704, "raise review_form.PMReviewError("),
     ("parse_pm_review_accepted", 705,
      '"malformed", f"{review_form.PM_REVIEW_CONFIRMATION_BLOCK} round={round_ordinal} ID 중복",'),

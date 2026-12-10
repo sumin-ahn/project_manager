@@ -19,7 +19,7 @@ use crate::review::{
 };
 use crate::review_verdict::{reply_outcome, round_verdict, ReplyOutcome};
 use crate::round_rules::Round;
-use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_strip};
+use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
 use pm_pycompat::pyjson::JValue;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,13 +34,11 @@ const UNRESOLVED_STATES: [&str; 2] = ["unresolved", "regressed"];
 /// 같은 accepted finding 의 연속 미해소·퇴행이 이 수에 이르면 반복 미해소다.
 const REPEATED_UNRESOLVED_LIMIT: usize = 2;
 
-/// `PMReviewAccepted`: accepted 판정만 남은 지적과 확인 커서.
+/// `PMReviewAccepted`: accepted 판정만 남은 지적. Python 의 `finding_zero`(부르는 곳 없음)와 `confirmation_cursor`
+/// (4단계 `pm_review_verify_template` 만 읽음)는 옮기지 않는다(쓰는 티켓이 옮긴다).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewAccepted {
     pub accepted: Vec<(Finding, Disposition)>,
-    pub finding_zero: bool,
-    /// finding ID 마다 다음 기계 확인이 넘어서야 하는 developer 라운드 순번(Python 튜플 순서 그대로).
-    pub confirmation_cursor: Vec<(String, u64)>,
 }
 
 /// `ReviewResidual`: 판정 범위 마지막 code-reviewer 라운드의 남은 must-fix 건수(None 은 판정 불능).
@@ -130,14 +128,15 @@ pub fn collect_review_finding_declarations(reviewer_role: &str, rounds: &[Round]
     Ok(declared)
 }
 
-/// `_pm_review_verify_round_declarations` — 그 developer 라운드의 (채워진 verify 행, 자리표시자 그대로인 ID).
-fn verify_round_declarations(round: &Round) -> Result<(Vec<VerifyRow>, Vec<String>), ReviewError> {
+/// `_pm_review_verify_rows_for_round`(`_pm_review_verify_round_declarations` 의 채워진 행 몫) — 그 developer 라운드의
+/// 채워진 verify 행. 자리표시자 그대로인 행은 선언이 아니라 건너뛴다(그 ID 목록은 누적 기록을 세우는 4단계 몫).
+fn verify_rows_for_round(round: &Round) -> Result<Vec<VerifyRow>, ReviewError> {
     let blocks: Vec<Block> = json_blocks(&requote_verify_placeholder(&round.text))?
         .into_iter()
         .filter(|block| block.kind == PM_REVIEW_VERIFY_BLOCK)
         .collect();
     if blocks.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Vec::new());
     }
     if blocks.len() != 1 {
         return Err(malformed(format!(
@@ -152,35 +151,14 @@ fn verify_round_declarations(round: &Round) -> Result<(Vec<VerifyRow>, Vec<Strin
         return Err(malformed("verifications는 JSON array여야 합니다"));
     };
     let mut rows: Vec<VerifyRow> = Vec::new();
-    let mut unfilled: Vec<String> = Vec::new();
-    for item in verifications {
-        if verify_row_is_unfilled(item) {
-            if let Some(JValue::Str(finding_id)) = item.get("id") {
-                let finding_id = py_strip(finding_id);
-                if !finding_id.is_empty() {
-                    unfilled.push(finding_id.to_string());
-                }
-            }
-            continue;
-        }
+    for item in verifications.iter().filter(|item| !verify_row_is_unfilled(item)) {
         let row = parse_verify_row(item)?;
         if rows.iter().any(|existing| existing.id == row.id) {
             return Err(malformed(format!("developer ordinal={} verify ID 중복: {}", round.ordinal, row.id)));
         }
         rows.push(row);
     }
-    let mut placeholders: Vec<String> = Vec::new();
-    for finding_id in unfilled {
-        if !placeholders.contains(&finding_id) && !rows.iter().any(|row| row.id == finding_id) {
-            placeholders.push(finding_id);
-        }
-    }
-    Ok((rows, placeholders))
-}
-
-/// `_pm_review_verify_rows_for_round` — 그 developer 라운드의 채워진 verify 행.
-fn verify_rows_for_round(round: &Round) -> Result<Vec<VerifyRow>, ReviewError> {
-    Ok(verify_round_declarations(round)?.0)
+    Ok(rows)
 }
 
 /// `_pm_review_confirmation_floor` — 그 finding 의 다음 확인이 넘어서야 하는 순번.
@@ -541,10 +519,10 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
         let Some(JValue::Arr(raw_rows)) = block.get("confirmations") else {
             return Err(malformed("confirmations는 JSON array여야 합니다"));
         };
-        let mut local_ids: Vec<String> = Vec::new();
+        // 같은 블록 안 같은 ID 의 둘째 행은 첫 행이 올린 확인 하한(= 이 round)에 아래 하한 검사로 먼저 막힌다.
+        // 그래서 Python 의 블록 안 ID 중복 검사(704~705행)는 닿지 않아 옮기지 않는다.
         for raw in raw_rows {
             let row = parse_machine_confirmation_row(raw, round_ordinal)?;
-            local_ids.push(row.id.clone());
             let Some(source_finding) = findings.iter().find(|finding| finding.id == row.id) else {
                 return Err(malformed(format!(
                     "{PM_REVIEW_CONFIRMATION_BLOCK} id={}가 알려진 finding ID를 참조하지 않습니다",
@@ -602,9 +580,6 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
             }
             let id = row.id.clone();
             push_keyed(&mut machine_confirmations, &id, row);
-        }
-        if has_duplicate(local_ids.iter().map(String::as_str)) {
-            return Err(malformed(format!("{PM_REVIEW_CONFIRMATION_BLOCK} round={round_ordinal} ID 중복")));
         }
     }
 
@@ -689,16 +664,7 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
             ..malformed(format!("동일 accepted finding 2회 연속 미해소/퇴행: {}", py_repr_str_list(&repeated)))
         });
     }
-    let cursor_baseline = last_confirmation_round.unwrap_or(0);
-    let confirmation_cursor = findings
-        .iter()
-        .map(|finding| {
-            let floor =
-                confirmation_floor(finding, keyed(&confirmations, &finding.id), keyed(&machine_confirmations, &finding.id));
-            (finding.id.clone(), cursor_baseline.max(floor))
-        })
-        .collect();
-    Ok(ReviewAccepted { accepted, finding_zero: !zero_channels.is_empty(), confirmation_cursor })
+    Ok(ReviewAccepted { accepted })
 }
 
 /// `_pm_review_machine_confirmation_count` — 그 채널 접두의 기계·PM-owned 확인 행 수(관용 카운트).

@@ -967,11 +967,10 @@ def overlay_review_state_rounds(home: Path, issued: list[str]) -> None:
         ("03-code-reviewer.md", header("code-reviewer") + passed + fence(review_form.PM_REVIEW_BLOCK,
                                                                            review([], [resolved]))),
     )
-    done_tail = (
-        fence(review_form.PM_REVIEW_DISPOSITION_BLOCK, {"version": 1, "reviewer_ordinal": 1, "dispositions": [
-            decision("F-001", "accepted")]})
-        + fence(review_form.PM_REVIEW_CONFIRMATION_BLOCK, {"version": 1, "round": 2, "confirmations": [machine]})
-    )
+    # done 티켓은 03 리뷰의 해소 확인으로 닫는다(수락한 지적이 정상으로 읽히는 갈래). 기계 확인 블록을 두면 03 확인이
+    # 올린 확인 하한(3) 뒤가 아닌 round 2 라 손상이 된다.
+    done_tail = fence(review_form.PM_REVIEW_DISPOSITION_BLOCK, {"version": 1, "reviewer_ordinal": 1, "dispositions": [
+        decision("F-001", "accepted")]})
     tickets = tickets_dir(home)
     summaries = []
     for ticket_id, status, rounds, tail in ((issued[5], "open", open_rounds, open_tail),
@@ -988,6 +987,9 @@ def overlay_review_state_rounds(home: Path, issued: list[str]) -> None:
     missing = [kind for kind in REVIEW_SUMMARY_LINE_KINDS if not any(kind in summary for summary in summaries)]
     if missing:
         raise RuntimeError(f"리뷰 상태 덧씌우기가 만들지 못한 요약 줄 종류: {missing}")
+    # done 티켓은 수락한 지적이 정상으로 읽혀야 한다(리뷰 상태 비교에 정상 갈래가 있게). 손상이면 여기서 실패로 끝난다.
+    (done_path,) = sorted((tickets / "done").glob(f"{issued[3]}-*.md"))
+    review_state.parse_pm_review_accepted(done_path.read_text(encoding="utf-8"), round_form.load_rounds(tickets, issued[3]))
 
 
 def compare_review_records(name: str, home: Path, work: Path, environment: dict[str, str],
