@@ -86,7 +86,8 @@ fn blocks_of_kind(body: &str, kind: &str) -> Result<Option<Vec<Block>>, JsonDept
     }
 }
 
-fn render_plain_role_form(role: &str) -> Option<String> {
+/// `render_ticket_growth_section_form` 의 architect·researcher 빈 양식 본문. 그 밖의 역할은 None.
+pub fn render_plain_role_form(role: &str) -> Option<String> {
     match role {
         "architect" => Some(format!(
             "## 경계 실측\n- <관측한 경계와 근거>\n\n## 불변식\n- <보존할 불변식>\n\n## 표면 상한\n- <허용 인터페이스와 비목표>\n\n## 테스트 전략\n- <검증할 정상·실패 경로>\n\n{}\n검토 판정: <설계 통과|수정 후 통과|반려>\n",

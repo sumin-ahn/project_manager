@@ -7,7 +7,7 @@ use pm_core::board_command_rules::read_pm_inputs;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
-use pm_core::review::render_pm_review_summary;
+use pm_core::review_state::{render_pm_review_summary, review_engine_error};
 use pm_core::round_rules::render_rounds_for_show;
 use pm_core::ticket_access::{
     area_owner_in_use, distinct_area_owners, in_default_view, str_or_empty, ticket_is_mine, ViewInputs,
@@ -248,7 +248,7 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
     if !rounds.is_empty() {
         out.line(&format!("-- 라운드 {}건 --\n", rounds.len()));
         out.line(&render_rounds_for_show(&rounds));
-        let summary = render_pm_review_summary(&body, &rounds);
+        let summary = render_pm_review_summary(&body, &rounds).map_err(review_engine_error)?;
         if !summary.is_empty() {
             out.line(&summary);
         }

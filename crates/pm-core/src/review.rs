@@ -1,9 +1,8 @@
-//! 리뷰 블록 판독·행 해석·기대값 대조·요약과 빈 양식 렌더 (Python `domain/review_form.py` 의 읽기 쪽과
-//! `domain/review_state.py` 중 `board show` 가 쓰는 부분).
+//! 리뷰 블록 판독·행 해석·기대값 대조와 빈 양식 렌더 (Python `domain/review_form.py` 의 읽기 쪽).
+//! 여러 라운드를 묶는 리뷰 상태는 `review_state` 에 있다.
 
 use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_repr_str_list, py_splitlines, py_strip};
 use pm_pycompat::pyjson::{dumps_str, loads_rejecting_duplicates, JValue, JsonErrorKind};
-use crate::round_rules::Round;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -48,6 +47,10 @@ pub const PM_REVIEW_VERIFY_ROW_KEYS: [&str; 6] = ["id", "machine_verifiable", "c
 pub const PM_REVIEW_VERIFY_GAP_REASON: &str = "prescription-gap";
 /// PM 이 같은 fix 단계에서 직접 닫는 finding 의 표시.
 pub const PM_REVIEW_VERIFY_PM_OWNED_REASON: &str = "pm-owned";
+/// PM-owned 이중 연결의 판정 scope 접두.
+pub const PM_REVIEW_PM_OWNED_SCOPE_PREFIX: &str = "pm-owned:";
+/// PM-owned terminal 확인 행의 command 값.
+pub const PM_REVIEW_PM_OWNED_CONFIRMATION_COMMAND: &str = "pm-owned";
 /// `machine_verifiable=false` 일 때만 쓰는 닫힌 사유.
 pub const PM_REVIEW_VERIFY_REASONS: [&str; 5] = [
     "design-judgment",
@@ -158,10 +161,10 @@ pub struct Block {
 }
 
 impl Block {
-    fn get(&self, key: &str) -> Option<&JValue> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JValue> {
         self.value.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
-    fn has(&self, key: &str) -> bool {
+    pub(crate) fn has(&self, key: &str) -> bool {
         self.value.iter().any(|(k, _)| k == key)
     }
 }
@@ -245,7 +248,8 @@ pub fn version(value: &[(String, JValue)], label: &str, allowed: &[i128]) -> Res
     }
 }
 
-fn finding_id_prefix(role: &str) -> Result<&'static str, ReviewError> {
+/// `_pm_review_finding_id_prefix` — 채널의 finding ID 접두. 리뷰 채널이 아닌 역할은 손상.
+pub(crate) fn finding_id_prefix(role: &str) -> Result<&'static str, ReviewError> {
     match role {
         INTERNAL_REVIEW_ROLE => Ok("F"),
         ADDITIONAL_REVIEWER_ROLE => Ok("X"),
@@ -323,7 +327,8 @@ pub fn assert_any_channel_id(finding_id: &str, field: &str) -> Result<(), Review
     )))
 }
 
-fn review_id_re() -> &'static Regex {
+/// `_PM_REVIEW_ID_RE`(전체 일치로 쓴다).
+pub(crate) fn review_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\A[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\z").unwrap())
 }
@@ -714,60 +719,6 @@ pub fn expected_match(expected: &str, output: &str) -> Option<(usize, usize)> {
     Some((char_offset(start), char_offset(whole.end())))
 }
 
-/// `_pm_review_disposition_rows_for_ordinal` — 그 채널·순번의 PM 판정 (finding ID, 결정) 목록.
-fn disposition_rows_for_ordinal(ticket_text: &str, ordinal: u64, role: &str) -> Result<Vec<Disposition>, ReviewError> {
-    let label = format!("reviewer {role} ordinal={ordinal}");
-    let mut matches: Vec<Block> = Vec::new();
-    for block in json_blocks(ticket_text)? {
-        if block.kind != PM_REVIEW_DISPOSITION_BLOCK {
-            continue;
-        }
-        let block_ordinal = match block.get("reviewer_ordinal") {
-            Some(JValue::Int(i)) if *i >= 0 => Some(*i),
-            Some(JValue::BigInt(s)) if !s.starts_with('-') => None,
-            _ => return Err(malformed("disposition reviewer_ordinal은 0 이상 정수여야 합니다")),
-        };
-        let block_role = disposition_role(&block)?;
-        if block_ordinal == Some(ordinal as i128) && block_role == role {
-            matches.push(block);
-        }
-    }
-    if matches.len() > 1 {
-        return Err(malformed(format!("{label} disposition block 중복")));
-    }
-    let Some(block) = matches.pop() else { return Ok(Vec::new()) };
-    version(&block.value, PM_REVIEW_DISPOSITION_BLOCK, &[PM_REVIEW_DISPOSITION_VERSION])?;
-    if block.has("finding_zero") {
-        exact_keys(
-            &block.value,
-            &disposition_payload_keys(&block, &PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS),
-            PM_REVIEW_DISPOSITION_BLOCK,
-        )?;
-        if block.get("finding_zero") != Some(&JValue::Str("accepted".into())) {
-            return Err(malformed(format!("{label} finding_zero disposition 불일치")));
-        }
-        return Ok(Vec::new());
-    }
-    exact_keys(
-        &block.value,
-        &disposition_payload_keys(&block, &PM_REVIEW_DISPOSITION_PAYLOAD_KEYS),
-        PM_REVIEW_DISPOSITION_BLOCK,
-    )?;
-    let Some(JValue::Arr(raw_rows)) = block.get("dispositions") else {
-        return Err(malformed("dispositions는 JSON array여야 합니다"));
-    };
-    let mut rows = Vec::new();
-    for raw in raw_rows {
-        rows.push(parse_disposition(raw, ordinal, role)?);
-    }
-    let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    ids.sort();
-    if ids.windows(2).any(|w| w[0] == w[1]) {
-        return Err(malformed(format!("{label} disposition ID 중복")));
-    }
-    Ok(rows)
-}
-
 // ── 표시 ────────────────────────────────────────────────────────────────
 
 fn refused_line_re() -> &'static Regex {
@@ -778,82 +729,6 @@ fn refused_line_re() -> &'static Regex {
 /// `pm_review_refused_marker_present`.
 pub fn refused_marker_present(text: &str) -> bool {
     py_splitlines(text, false).iter().any(|line| refused_line_re().is_match(line))
-}
-
-fn summary_section_rows(round: &Round, label: &str, pm_area: &str) -> Result<Vec<String>, ReviewError> {
-    let blocks: Vec<Block> = json_blocks(&round.text)?.into_iter().filter(|b| b.kind == PM_REVIEW_BLOCK).collect();
-    if blocks.is_empty() {
-        return Ok(vec![format!("  {label} versioned block 없음")]);
-    }
-    if blocks.len() != 1 {
-        return Err(malformed(format!(
-            "reviewer ordinal={}에는 {PM_REVIEW_BLOCK} block이 정확히 하나여야 합니다",
-            round.ordinal
-        )));
-    }
-    let value = &blocks[0].value;
-    exact_keys(value, &PM_REVIEW_PAYLOAD_KEYS, PM_REVIEW_BLOCK)?;
-    let ver = version(value, PM_REVIEW_BLOCK, &PM_REVIEW_SUPPORTED_VERSIONS)?;
-    let (Some(JValue::Arr(raw_findings)), Some(JValue::Arr(raw_confirmations))) =
-        (get(value, "findings"), get(value, "confirmations"))
-    else {
-        return Err(malformed("findings/confirmations는 JSON array여야 합니다"));
-    };
-    let mut findings = Vec::new();
-    for item in raw_findings {
-        findings.push(parse_finding(item, round.ordinal, &round.role, ver)?);
-    }
-    let mut confirmations = Vec::new();
-    for item in raw_confirmations {
-        confirmations.push(parse_confirmation(item, round.ordinal, &round.role)?);
-    }
-    let dispositions = disposition_rows_for_ordinal(pm_area, round.ordinal, &round.role)?;
-    if findings.is_empty() && confirmations.is_empty() {
-        return Ok(vec![format!("  {label} finding 0건")]);
-    }
-    // dict 컴프리헨션: 같은 ID 는 마지막 값이 남는다.
-    let decision = |id: &str| {
-        dispositions.iter().rev().find(|d| d.id == id).map(|d| d.decision.clone()).unwrap_or_else(|| "미판정".into())
-    };
-    let mut rows: Vec<String> = findings
-        .iter()
-        .map(|f| {
-            let severity = if f.severity.is_empty() { PM_REVIEW_SEVERITY_UNSPECIFIED_LABEL } else { &f.severity };
-            format!("  {label} {} severity={severity} class={} PM={}", f.id, f.classification, decision(&f.id))
-        })
-        .collect();
-    rows.extend(confirmations.iter().map(|c| format!("  {label} {} 확인={}", c.id, c.status)));
-    Ok(rows)
-}
-
-/// `render_pm_review_summary` — `board show` 끝의 리뷰 finding 요약(없으면 빈 문자열).
-pub fn render_pm_review_summary(ticket_text: &str, rounds: &[Round]) -> String {
-    let refused: Vec<(&str, u64)> = rounds
-        .iter()
-        .filter(|r| refused_marker_present(&r.text))
-        .map(|r| (r.role.as_str(), r.ordinal))
-        .collect();
-    let mut sorted: Vec<&Round> = rounds.iter().collect();
-    sorted.sort_by_key(|r| r.ordinal);
-    let mut rows = Vec::new();
-    for item in sorted {
-        if !REVIEW_ROLES.contains(&item.role.as_str()) {
-            continue;
-        }
-        let label = format!("{}[{}]", item.role, item.ordinal);
-        if refused.contains(&(item.role.as_str(), item.ordinal)) {
-            rows.push(format!("  {label} 돌려받기 거부(판정 범위 제외)"));
-            continue;
-        }
-        match summary_section_rows(item, &label, ticket_text) {
-            Ok(r) => rows.extend(r),
-            Err(e) => rows.push(format!("  {label} ⚠ 요약 불가: {e}")),
-        }
-    }
-    if rows.is_empty() {
-        return String::new();
-    }
-    format!("-- 리뷰 finding 요약 --\n{}\n", rows.join("\n"))
 }
 
 // ── 빈 양식 렌더 (무편집 판정이 같은 렌더와 견준다) ─────────────────────────
@@ -1046,37 +921,6 @@ pub fn finding_placeholder_id(role: &str) -> Result<String, ReviewError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn round(role: &str, ordinal: u64, text: &str) -> Round {
-        Round {
-            ordinal,
-            role: role.into(),
-            file_name: format!("{ordinal:02}-{role}.md"),
-            text: text.into(),
-            pending: false,
-        }
-    }
-
-    #[test]
-    fn summary_lists_findings_with_pm_decision() {
-        let review = "## 리뷰 (code-reviewer · 2026-12-01)\n\n```pm-review-v1\n{\"version\":2,\"findings\":[{\"id\":\"F-001\",\"class\":\"implementation-defect\",\"severity\":\"must-fix\",\"authority\":\"a\",\"evidence\":\"e\",\"recommendation\":\"r\",\"design_change\":false}],\"confirmations\":[]}\n```\n";
-        let ticket = "---\nid: T-1\n---\n```pm-review-disposition-v1\n{\"version\":1,\"reviewer_ordinal\":2,\"dispositions\":[{\"id\":\"F-001\",\"decision\":\"accepted\",\"reason\":\"x\",\"scope\":\"s\",\"prerequisite\":\"\"}]}\n```\n";
-        let out = render_pm_review_summary(ticket, &[round("developer", 1, "d"), round("code-reviewer", 2, review)]);
-        assert_eq!(
-            out,
-            "-- 리뷰 finding 요약 --\n  code-reviewer[2] F-001 severity=must-fix class=implementation-defect PM=accepted\n"
-        );
-    }
-
-    #[test]
-    fn summary_reports_block_errors_per_round() {
-        let bad = "```pm-review-v1\n{\"version\": 2, \"findings\": [], \"confirmations\": [], \"x\": 1}\n```\n";
-        let out = render_pm_review_summary("", &[round("code-reviewer", 1, bad), round("code-reviewer", 2, "no block")]);
-        assert_eq!(
-            out,
-            "-- 리뷰 finding 요약 --\n  code-reviewer[1] ⚠ 요약 불가: pm-review-v1 schema 불일치(missing=[], extra=['x'])\n  code-reviewer[2] versioned block 없음\n"
-        );
-    }
 
     #[test]
     fn fence_errors() {
