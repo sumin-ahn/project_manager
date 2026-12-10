@@ -5,7 +5,7 @@
 
 use crate::fs::{is_dir, FsError};
 use crate::lease_store::{load_lease_rows, LeaseReadError};
-use crate::paths::{display, resolve_lenient};
+use crate::paths::{display, resolve_lenient, slot_folder};
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::JValue;
@@ -116,11 +116,6 @@ fn registered_lease_slot(slot: &str, repo: &str, leases: &Path) -> Result<Option
     let slot_value = JValue::Str(slot.to_string());
     let matches: Vec<&JValue> = rows.iter().filter(|row| row.get("slot") == Some(&slot_value)).collect();
     Ok(Some(matches.len() == 1 && matches[0].get("repo") == Some(&JValue::Str(repo.to_string()))))
-}
-
-/// 홈 뿌리에 슬롯(`work/<repo>_<N>`)을 마디마다 붙인다(Python `root / slot` 처럼 OS 구분자로 표시된다).
-fn slot_folder(root: &Path, slot: &str) -> PathBuf {
-    slot.split(SLOT_SEPARATOR).fold(root.to_path_buf(), |path, segment| path.join(segment))
 }
 
 /// `normalize_repo_path(path, pm_root=)` — 접두가 없으면 그대로, 있으면 대여 기록과 폴더로 확인한 뒤 뗀다.

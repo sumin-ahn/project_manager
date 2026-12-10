@@ -18,6 +18,8 @@ const COMMONDIR_NAME: &str = "commondir";
 const GITDIR_POINTER_PREFIX: &str = "gitdir:";
 const BOARD_DIR_NAME: &str = "board";
 const TICKETS_DIR_NAME: &str = "tickets";
+/// 슬롯 식별자(`work/<repo>_<N>`)의 마디 구분자.
+const SLOT_ID_SEPARATOR: char = '/';
 const WIKI_DIR_NAME: &str = "wiki";
 
 fn engine(error: FsError) -> EngineError {
@@ -113,7 +115,13 @@ pub fn hooks_dir(home: &Home) -> PathBuf {
 
 /// `slot_path` — 슬롯 식별자(`work/<repo>_<N>`) → 홈 뿌리 기준 경로.
 pub fn slot_path(home: &Home, slot: &str) -> PathBuf {
-    home.root.join(slot)
+    slot_folder(&home.root, slot)
+}
+
+/// 뿌리에 슬롯 식별자를 `/` 마디마다 붙인다. Python `root / slot` 처럼 Windows 에서도 OS 구분자로 표시된다(한 번에 붙이면
+/// `root\work/R_1` 이 된다).
+pub fn slot_folder(root: &Path, slot: &str) -> PathBuf {
+    slot.split(SLOT_ID_SEPARATOR).fold(root.to_path_buf(), |path, segment| path.join(segment))
 }
 
 /// `_rel_to_repo` — root 아래면 상대 경로, 아니면 그대로.
@@ -706,6 +714,22 @@ mod tests {
         assert_eq!(home_at(d.path(), None, None).unwrap().board_root.file_name().unwrap(), "board");
     }
 
+    /// Python `str(root / "work/R_1")` 은 Windows 에서도 `root\work\R_1` 이다. Linux 에서는 두 글이 같아 통과하고, Windows 에서
+    /// 한 번에 붙이면(`root\work/R_1`) 실패한다. 뿌리는 `canonicalize` 하지 않은 꼴이다(Windows 의 `\\?\` 꼴 뿌리는 `join` 이
+    /// 구분자를 스스로 고쳐 차이가 보이지 않는다).
+    #[test]
+    fn slot_path_uses_os_separator_per_segment() {
+        let root = PathBuf::from("pm-home");
+        let home = Home {
+            root: root.clone(),
+            board_root: root.join("b"),
+            local_dir: root.join(".local"),
+            local_conf: root.join("local.conf"),
+        };
+        assert_eq!(display(&slot_path(&home, "work/R_1")), display(&home.root.join("work").join("R_1")));
+        assert_eq!(display(&slot_folder(&root, "work/R_1")), display(&root.join("work").join("R_1")));
+    }
+
     #[test]
     fn wiki_side_paths_follow_pm_home() {
         let d = TempDir::new();
@@ -723,7 +747,7 @@ mod tests {
         assert_eq!(domain_dir(&home), wiki.join("domain"));
         assert_eq!(engine_manifest(&home), pm.join("engine.manifest"));
         assert_eq!(hooks_dir(&home), pm.join("hooks"));
-        assert_eq!(slot_path(&home, "work/code_1"), root.join("work/code_1"));
+        assert_eq!(display(&slot_path(&home, "work/code_1")), display(&root.join("work").join("code_1")));
         // board 는 root 쪽에 남는다.
         assert_eq!(home.board_root, root.join(".project_manager").join("wiki"));
     }

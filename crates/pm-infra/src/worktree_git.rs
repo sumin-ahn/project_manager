@@ -731,6 +731,12 @@ mod tests {
         let bare_git = SlotGit::new(&git, &home.env, &home.bare).unwrap();
         let error = worktree_registered(&home.home, &bare_git, &home.slot).unwrap_err();
         assert_eq!(error.type_name(), "RuntimeError", "{error}");
+        // 같은 해석을 쓰는 `branch_checked_out_elsewhere` 도 그 브랜치를 쥔 항목의 경로 해석 오류는 엔진 오류다.
+        let held = format!("worktree {}\nbare\n\nworktree {}\nHEAD {}\nbranch refs/heads/x\n", display(&home.bare), display(&looped), "1".repeat(40));
+        let git = ScriptedGit::new().answer(&["worktree", "list", "--porcelain"], move || ok(0, &held, ""));
+        let bare_git = SlotGit::new(&git, &home.env, &home.bare).unwrap();
+        let error = crate::branch_store::branch_checked_out_elsewhere(&home.home, &bare_git, "x", SLOT).unwrap_err();
+        assert_eq!(error.type_name(), "RuntimeError", "{error}");
     }
 
     #[test]

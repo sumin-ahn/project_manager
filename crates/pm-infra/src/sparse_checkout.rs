@@ -4,7 +4,7 @@
 //! 대화형 git(`PM_GIT_TIMEOUT`, 닫힌 스트림만 null 장치)이다.
 
 use crate::ctx::Ctx;
-use crate::git::worktree_git_timeout;
+use crate::git::{env_git_timeout, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT};
 use crate::paths::slot_path;
 use crate::worktree_git::{is_dirty, received, SlotGit, SlotGitError};
 use pm_core::slot_git_rules::{
@@ -65,7 +65,7 @@ pub fn checkout_folders(ctx: &Ctx, slot: &str, path: &Path, folders: &[String]) 
     let mut args = vec!["set", "--cone", "--"];
     args.extend(folders.iter().map(String::as_str));
     run_sparse_checkout(&git, &args, slot)?;
-    let code = ctx.git.run_interactive(path, &["checkout", "--no-recurse-submodules"], ctx.out.child_streams()?, worktree_git_timeout(ctx.env)?)?;
+    let code = ctx.git.run_interactive(path, &["checkout", "--no-recurse-submodules"], ctx.out.child_streams()?, env_git_timeout(ctx.env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?)?;
     if code != 0 {
         return Err(SlotFoldersRefused::new(slot, format!("`git checkout` 실패 (rc={code}): ")).into());
     }
@@ -112,6 +112,24 @@ mod tests {
     }
 
     #[test]
+    fn checkout_folders_failure_is_a_refusal() {
+        // 대화형 checkout 이 0 아니면 거부(R3-04 가 폴더 제한 슬롯 만들기를 되돌리는 근거). 가짜 실행기의 기본 `run_interactive` 는
+        // `run` 의 종료 코드를 준다. 글은 Python `_checkout_folders` 와 같다(끝 공백 포함).
+        let home = SlotHome::bare_only();
+        let (out, _) = home.out();
+        let git = ScriptedGit::new()
+            .answer(&["sparse-checkout", "set", "--cone", "--", "a"], || ok(0, "", ""))
+            .answer(&["checkout", "--no-recurse-submodules"], || ok(1, "", "error: x\n"));
+        let result = checkout_folders(&home.ctx(&git, &out), "work/R_2", &home.slot, &["a".to_string()]);
+        assert_eq!(refused(result), "work/R_2 폴더 제한 거부. `git checkout` 실패 (rc=1): ");
+        assert_eq!(git.count(&["checkout", "--no-recurse-submodules"]), 1);
+        // 앞 단계 `sparse-checkout set` 의 실패도 거부이고 checkout 을 부르지 않는다.
+        let set_fails = ScriptedGit::new().answer(&["sparse-checkout", "set", "--cone", "--", "a"], || ok(1, "", "fatal: x\n"));
+        let result = checkout_folders(&home.ctx(&set_fails, &out), "work/R_2", &home.slot, &["a".to_string()]);
+        assert_eq!(refused(result), "work/R_2 폴더 제한 거부. `git sparse-checkout set --cone -- a` 실패 (rc=1): fatal: x");
+    }
+
+    #[test]
     fn sparse_slot_follows_measured_calls_and_end_state() {
         let home = SlotHome::new();
         let real = RealGit::new(&home.env).unwrap();
@@ -122,7 +140,7 @@ mod tests {
         let slot2_path = slot_path(&home.home, slot2);
         let add = ["worktree", "add", "--no-checkout", "--detach", &display(&slot2_path), "origin/main"].map(String::from);
         let add: Vec<&str> = add.iter().map(String::as_str).collect();
-        let timeout = crate::git::worktree_git_timeout(&home.env).unwrap();
+        let timeout = env_git_timeout(&home.env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT).unwrap();
         assert_eq!(recorder.run_interactive(&home.bare, &add, out.child_streams().unwrap(), timeout).unwrap(), 0);
         let bare = SlotGit::new(&recorder, &home.env, &home.bare).unwrap();
         require_sparse_git(&bare, slot2).unwrap();

@@ -9,9 +9,10 @@
 
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
+use pm_core::slot_git_rules::branch_stash_count;
 use pm_core::worktree_records::{GitWorktree, Lease, SubmoduleStatus};
 use pm_infra::branch_store::{
-    branch_checked_out_elsewhere, branch_children, branch_df_conflict, branch_protected_upstream, branch_stash_count,
+    branch_checked_out_elsewhere, branch_children, branch_df_conflict, branch_protected_upstream,
     clear_preserved_branch, delete_branch_by_rule, local_branch_exists, non_branch_ref_kind, origin_or_local_base_ref,
     parent_ref, preserved_branches, read_branch_parent, record_branch_parent, record_preserved_branch, resolve_base_commit,
     slot_parent_status, stash_subjects, BranchDeletion, SharedLookups,
@@ -19,7 +20,7 @@ use pm_infra::branch_store::{
 use pm_infra::clock::{Clock, UtcInstant};
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
-use pm_infra::git::{submodule_git_timeout, worktree_git_timeout, GitRunner, RealGit, CLONE_GIT_TIMEOUT};
+use pm_infra::git::{env_git_timeout, GIT_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT, SUBMODULE_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT, GitRunner, RealGit, CLONE_GIT_TIMEOUT};
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::{bare_repo_path, display, home_at, slot_path};
 use pm_infra::pool_store::{with_lease_lock, write_leases};
@@ -213,7 +214,7 @@ fn run(root: &Path, repo: &str) -> Result<Vec<String>, PmError> {
     let sparse_slot = format!("work/{repo}_2");
     let sparse_dir = slot_path(&home, &sparse_slot);
     let bare_git = SlotGit::new(&git, &env, &bare)?;
-    let worktree_timeout = worktree_git_timeout(&env)?;
+    let worktree_timeout = env_git_timeout(&env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?;
 
     drive.step("is_valid_bare", is_valid_bare(&git, &bare, &bare, bare_git.timeout).map(JValue::Bool))?;
     drive.step("is_valid_bare(clone)", is_valid_bare(&git, &cwd, &bare, CLONE_GIT_TIMEOUT).map(JValue::Bool))?;
@@ -223,7 +224,7 @@ fn run(root: &Path, repo: &str) -> Result<Vec<String>, PmError> {
     let add = git.run_interactive(&bare, &["worktree", "add", "--detach", &slot_text, "origin/main"], out.child_streams()?, worktree_timeout);
     drive.step("worktree add", add.map(|code| JValue::Int(code.into())).map_err(SlotGitError::from))?;
     let update =
-        git.run_interactive(&slot_dir, &["submodule", "update", "--init", "--recursive", "--force"], out.child_streams()?, submodule_git_timeout(&env)?);
+        git.run_interactive(&slot_dir, &["submodule", "update", "--init", "--recursive", "--force"], out.child_streams()?, env_git_timeout(&env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT)?);
     drive.step("submodule update", update.map(|code| JValue::Int(code.into())).map_err(SlotGitError::from))?;
     drive.step("list_git_worktrees(repo)", list_git_worktrees(&ctx, Some(repo)).map(worktrees))?;
     drive.step("list_git_worktrees", list_git_worktrees(&ctx, None).map(worktrees))?;
@@ -278,7 +279,7 @@ fn run(root: &Path, repo: &str) -> Result<Vec<String>, PmError> {
         })
     });
     drive.step("slot_parent_status", status)?;
-    drive.step("branch_stash_count", stash_subjects(&slot_git).map(|subjects| int(branch_stash_count("t1", &subjects) as u64)))?;
+    drive.step("branch_stash_count", stash_subjects(&slot_git).map(|subjects| int(branch_stash_count(&subjects, "t1") as u64)))?;
     drive.step("local_branch_exists", local_branch_exists(&slot_git, "t1").map(JValue::Bool))?;
     drive.step("branch_protected_upstream", branch_protected_upstream(&slot_git, "t1", &["main".to_string()]).map(opt))?;
     drive.step("non_branch_ref_kind", non_branch_ref_kind(&slot_git, "origin/main").map(|kind| kind.map_or(JValue::Null, s)))?;

@@ -9,7 +9,7 @@ use crate::fs::{io_type_name, os_error_text};
 use crate::paths::display;
 use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::{timeout_setting, TimeoutSetting};
-use pm_pycompat::pyfmt::{py_int, py_repr_str, py_repr_str_list, py_strip};
+use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_strip};
 use pm_pycompat::pyyaml::py_float_repr;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,8 +27,8 @@ pub const WORKTREE_GIT_TIMEOUT_DEFAULT: Duration = Duration::from_secs(1800);
 /// `real_git_runner` 가 git 이 없을 때 돌려주는 글.
 pub const GIT_MISSING_TEXT: &str = "git 바이너리를 찾을 수 없음 (PATH).";
 
-/// `PM_GIT_TIMEOUT` 에서 "제한 없음" 으로 읽는 값(앞뒤 공백을 떼고 소문자로 바꾼 뒤).
-const UNLIMITED_TIMEOUT_WORDS: [&str; 4] = ["0", "none", "unlimited", ""];
+/// 갇힌 git·대화형 worktree 계열 git 의 시간 제한 환경 변수(`worktree_git._resolve_git_timeout`).
+pub const GIT_TIMEOUT_VAR: &str = "PM_GIT_TIMEOUT";
 /// 자식이 끝나기를 기다리는 확인 간격(시간 제한이 있을 때).
 const EXIT_POLL: Duration = Duration::from_millis(1);
 /// `real_git_runner(force_c_locale=True)` 가 덧붙이는 환경 변수.
@@ -527,7 +527,7 @@ impl Captured {
     pub fn worktree(env: &Env) -> Result<Captured, EngineError> {
         Ok(Captured {
             missing_rc: 1,
-            timeout: worktree_git_timeout(env)?.unwrap_or(WORKTREE_GIT_TIMEOUT_DEFAULT),
+            timeout: env_git_timeout(env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?.unwrap_or(WORKTREE_GIT_TIMEOUT_DEFAULT),
             output: OutputMode::StdoutStderr,
             c_locale: false,
         })
@@ -555,18 +555,13 @@ pub fn run_captured(runner: &dyn GitRunner, cwd: &Path, argv: &[&str], how: &Cap
     Ok((output.code, text))
 }
 
-/// `_resolve_git_timeout` — `PM_GIT_TIMEOUT` 이 없으면 1800초, 제한 없음 낱말이면 None, 양의 정수면 그 초, 0 이하면 None,
-/// 읽지 못하면 1800초. 값이 UTF-8 이 아니면 엔진 오류.
-pub fn worktree_git_timeout(env: &Env) -> Result<Option<Duration>, EngineError> {
-    let Some(raw) = env.get("PM_GIT_TIMEOUT")? else { return Ok(Some(WORKTREE_GIT_TIMEOUT_DEFAULT)) };
-    let raw = py_strip(raw).to_lowercase();
-    if UNLIMITED_TIMEOUT_WORDS.contains(&raw.as_str()) {
-        return Ok(None);
-    }
-    Ok(match py_int(&raw) {
-        Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds.unsigned_abs())),
-        Some(_) => None,
-        None => Some(WORKTREE_GIT_TIMEOUT_DEFAULT),
+/// `_resolve_git_timeout`·`_resolve_submodule_timeout` — 변수가 없으면 `default`, 제한 없음 낱말·0 이하면 None, 양의 정수(Python
+/// `int` 규칙: 유니코드 10진 숫자, `_`, 앞뒤 공백)면 그 초, 읽지 못하면 `default`(규칙은 `slot_git_rules::timeout_setting`, 비교
+/// 자료 묶음 `submodule_timeout`). u64 초를 넘는 값은 `Duration::MAX`(끝까지 기다림)다. 값이 UTF-8 이 아니면 엔진 오류.
+pub fn env_git_timeout(env: &Env, name: &str, default: Duration) -> Result<Option<Duration>, EngineError> {
+    Ok(match timeout_setting(env.get(name)?, default.as_secs()) {
+        TimeoutSetting::Unlimited => None,
+        TimeoutSetting::Seconds(digits) => Some(digits.parse().map_or(Duration::MAX, Duration::from_secs)),
     })
 }
 
@@ -574,7 +569,8 @@ pub fn worktree_git_timeout(env: &Env) -> Result<Option<Duration>, EngineError> 
 
 /// clone 실행의 시간 제한(`git.GIT_TIMEOUT_SECONDS`).
 pub const CLONE_GIT_TIMEOUT: Duration = Duration::from_secs(600);
-/// `PM_SUBMODULE_TIMEOUT` 기본값(`worktree_git._resolve_submodule_timeout`).
+/// submodule 받기의 시간 제한 환경 변수와 기본값(`worktree_git._resolve_submodule_timeout`).
+pub const SUBMODULE_TIMEOUT_VAR: &str = "PM_SUBMODULE_TIMEOUT";
 pub const SUBMODULE_GIT_TIMEOUT_DEFAULT: Duration = Duration::from_secs(3600);
 
 /// 대화형 git 에 줄 스트림 하나 — 물려주기, 또는 닫힌 스트림 대신 null 장치.
@@ -673,17 +669,6 @@ impl Captured {
     pub fn clone_runner() -> Captured {
         Captured { missing_rc: 1, timeout: CLONE_GIT_TIMEOUT, output: OutputMode::StdoutStderr, c_locale: false }
     }
-}
-
-/// `_resolve_submodule_timeout` — `PM_SUBMODULE_TIMEOUT` 이 없으면 3600초, 제한 없음 낱말·0 이하면 None, 양의 정수면 그 초,
-/// 읽지 못하면 3600초(규칙은 `slot_git_rules::timeout_setting`, 비교 자료 묶음 `submodule_timeout`). u64 초를 넘는 값은
-/// `Duration::MAX`(끝까지 기다림)다. 값이 UTF-8 이 아니면 엔진 오류.
-pub fn submodule_git_timeout(env: &Env) -> Result<Option<Duration>, EngineError> {
-    let raw = env.get("PM_SUBMODULE_TIMEOUT")?;
-    Ok(match timeout_setting(raw, SUBMODULE_GIT_TIMEOUT_DEFAULT.as_secs()) {
-        TimeoutSetting::Unlimited => None,
-        TimeoutSetting::Seconds(digits) => Some(digits.parse().map_or(Duration::MAX, Duration::from_secs)),
-    })
 }
 
 #[cfg(test)]
@@ -1198,7 +1183,7 @@ mod tests {
                 Some(value) => Env::from_pairs([("PM_GIT_TIMEOUT", value)]),
                 None => Env::from_pairs(Vec::<(String, String)>::new()),
             };
-            worktree_git_timeout(&env).unwrap()
+            env_git_timeout(&env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT).unwrap()
         };
         let secs = |n| Some(Duration::from_secs(n));
         assert_eq!(with(None), secs(1800));
@@ -1366,7 +1351,7 @@ mod tests {
                 Some(value) => Env::from_pairs([("PM_SUBMODULE_TIMEOUT", value)]),
                 None => Env::from_pairs(Vec::<(String, String)>::new()),
             };
-            submodule_git_timeout(&env).unwrap()
+            env_git_timeout(&env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT).unwrap()
         };
         assert_eq!(with(None), Some(SUBMODULE_GIT_TIMEOUT_DEFAULT));
         assert_eq!(with(Some("none")), None);
@@ -1380,8 +1365,27 @@ mod tests {
         {
             use std::os::unix::ffi::OsStringExt;
             let env = Env::from_pairs([(OsString::from("PM_SUBMODULE_TIMEOUT"), OsString::from_vec(vec![0xff]))]);
-            assert_eq!(submodule_git_timeout(&env).unwrap_err().kind, "환경 변수");
+            assert_eq!(env_git_timeout(&env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT).unwrap_err().kind, "환경 변수");
         }
+    }
+
+    #[test]
+    fn git_and_submodule_timeouts_share_python_int_rule() {
+        // Python `_resolve_git_timeout`·`_resolve_submodule_timeout` 은 변수 이름과 기본값만 다르고 `int()` 규칙이 같다.
+        for (name, default) in [(GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT), (SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT)] {
+            let with = |value: &str| env_git_timeout(&Env::from_pairs([(name, value)]), name, default).unwrap();
+            assert_eq!(with("\u{665}"), Some(Duration::from_secs(5)), "{name} 유니코드 10진");
+            assert_eq!(with("1_0"), Some(Duration::from_secs(10)), "{name}");
+            assert_eq!(with(" 90 "), Some(Duration::from_secs(90)), "{name}");
+            for unlimited in ["-1", "0", "unlimited"] {
+                assert_eq!(with(unlimited), None, "{name} {unlimited:?}");
+            }
+            assert_eq!(with("abc"), Some(default), "{name}");
+            assert_eq!(with("99999999999999999999"), Some(Duration::MAX), "{name}");
+            assert_eq!(env_git_timeout(&Env::from_pairs(Vec::<(String, String)>::new()), name, default).unwrap(), Some(default));
+        }
+        assert_eq!(WORKTREE_GIT_TIMEOUT_DEFAULT, Duration::from_secs(1800));
+        assert_eq!(SUBMODULE_GIT_TIMEOUT_DEFAULT, Duration::from_secs(3600));
     }
 
     #[test]

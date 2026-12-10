@@ -11,7 +11,7 @@ use crate::paths::{resolve_lenient, slot_path};
 use crate::worktree_git::{discover_bares, received, same_resolved, worktree_entries, SlotGit, SlotGitError};
 use pm_core::home::Home;
 use pm_core::slot_git_rules::{
-    branch_config_key, branch_stash_count as stash_count_rule, children_of, excerpt, left_right_counts, parent_record,
+    branch_config_key, children_of, excerpt, left_right_counts, parent_record,
     parent_records, preserved_records, record_value, stash_subjects as stash_subjects_rule, stripped_value, BranchRecords, ParentRecord,
     SYMREF_BRANCH_PREFIX,
 };
@@ -198,25 +198,26 @@ pub fn shared_default_branch(git: &SlotGit) -> Result<String, SlotGitError> {
     }
 }
 
-/// `_branch_tip` — `refs/heads/<branch>` 의 끝 커밋. 종료 코드 1 이고 받은 글이 비면 없음(K7), 그 밖의 실패는 `BranchParentError`.
+/// `_branch_tip` — `refs/heads/<branch>` 의 끝 커밋. 종료 코드 1 이고 표준 출력이 비면 없음(K7), 그 밖의 실패는 `BranchParentError`.
+/// Python 은 받은 글(표준 출력 뒤 표준 오류)이 비었는지로 보아 표준 오류에 줄이 섞이면 없는 브랜치도 오류다(표준 오류가 섞였을 때만
+/// 다르다).
 /// `fresh` 면 기억한 답을 쓰지 않는다(지우기 직전 다시 읽기).
 fn branch_tip(git: &SlotGit, branch: &str, fresh: bool) -> Result<Option<String>, SlotGitError> {
     let reference = format!("{SYMREF_BRANCH_PREFIX}{branch}^{{commit}}");
     let args = ["rev-parse", "--verify", "--quiet", reference.as_str()];
     let output = if fresh { git.run_fresh(&args)? } else { git.run(&args)? };
     let value = py_strip(&output.stdout);
-    let all = received(&output);
     if output.code == 0 && !value.is_empty() {
         return Ok(Some(value.to_string()));
     }
-    if output.code == REV_PARSE_MISSING_RC && py_strip(&all).is_empty() {
+    if output.code == REV_PARSE_MISSING_RC && value.is_empty() {
         return Ok(None);
     }
     Err(parent_error(format!(
         "브랜치 {} 끝 커밋 조회 실패 — `git rev-parse --verify` (rc={}): {}",
         py_repr_str(branch),
         output.code,
-        excerpt(&all)
+        excerpt(&received(&output))
     )))
 }
 
@@ -544,11 +545,6 @@ pub fn stash_subjects(git: &SlotGit) -> Result<Vec<String>, SlotGitError> {
     stash_subjects_rule(output.code, &output.stdout, &received(&output)).map_err(parent_error)
 }
 
-/// `_branch_stash_count`.
-pub fn branch_stash_count(branch: &str, subjects: &[String]) -> usize {
-    stash_count_rule(subjects, branch)
-}
-
 // ── 브랜치 선-검사 ────────────────────────────────────────────────────────
 
 /// `_local_branch_exists` — `refs/heads/<branch>` 가 있는가(F10: 1 없음, 그 밖의 실패는 엔진 오류).
@@ -673,7 +669,7 @@ mod tests {
             status,
             ParentStatus { name: "main".into(), fork: JValue::Str(fork.clone()), reference: Some("origin/main".into()), ahead: Some(0), behind: Some(0) }
         );
-        assert_eq!(branch_stash_count("t1", &stash_subjects(&slot).unwrap()), 0);
+        assert_eq!(pm_core::slot_git_rules::branch_stash_count(&stash_subjects(&slot).unwrap(), "t1"), 0);
         assert!(local_branch_exists(&slot, "t1").unwrap());
         assert_eq!(branch_protected_upstream(&slot, "t1", &["main".to_string()]).unwrap().as_deref(), Some("origin/main"));
         assert_eq!(non_branch_ref_kind(&slot, "origin/main").unwrap(), Some("remote-tracking ref"));
@@ -894,6 +890,107 @@ mod tests {
         assert_eq!(error.type_name(), "BranchParentError");
         assert_eq!(error.to_string(), "`git merge-base --is-ancestor abc origin/develop` 실패 (rc=128): fatal: Not a valid commit name");
         assert_eq!(git.count(&["branch", "-D", "A_1"]), 0);
+    }
+
+    #[test]
+    fn deletion_origin_states_local_ahead_parent_and_missing_tip() {
+        // 기대값은 Python `branch_store` 판의 값과 글(같은 저장소 꼴에서 Python 판을 돌려 맞췄다).
+        let home = SlotHome::new();
+        let real = RealGit::new(&home.env).unwrap();
+        let (out, stderr) = home.out();
+        let ctx = home.ctx(&real, &out);
+        let slot = SlotGit::new(&real, &home.env, &home.slot).unwrap();
+        let bare = SlotGit::new(&real, &home.env, &home.bare).unwrap();
+        let fork = home.sha(&home.bare, "refs/heads/main");
+        home.git(&home.slot, &["checkout", "-q", "-b", "t2", "origin/main"]);
+        home.git(&home.slot, &["commit", "-q", "--allow-empty", "-m", "t2 커밋"]);
+        let tip = home.sha(&home.slot, "HEAD");
+        record_branch_parent(&slot, "t2", "main", &fork).unwrap();
+        // (1) 합쳐지지 않은 t2 의 origin 칸: origin/t2 가 끝 커밋을 품으면 contains-tip, 갈라진 커밋이면 missing-tip.
+        home.git(&home.bare, &["update-ref", "refs/remotes/origin/t2", &tip]);
+        let contains = deletion(&home, &bare, "t2", &[]);
+        assert_eq!((contains.reason.as_str(), contains.origin.as_deref()), (BRANCH_REASON_UNMERGED, Some(ORIGIN_CONTAINS_TIP)));
+        assert_eq!(contains.summary(), "브랜치 t2 보존 (부모 origin/main 에 합쳐지지 않은 커밋 1개 · origin 에 끝 커밋까지 있음)");
+        home.git(&home.bare, &["update-ref", "refs/remotes/origin/t2", &fork]);
+        let missing = deletion(&home, &bare, "t2", &[]);
+        assert_eq!(missing.origin.as_deref(), Some(ORIGIN_MISSING_TIP));
+        assert_eq!(missing.summary(), "브랜치 t2 보존 (부모 origin/main 에 합쳐지지 않은 커밋 1개 · origin 브랜치에 끝 커밋 없음)");
+        // (2) 로컬 main 이 origin/main 보다 앞서면 비교 ref 는 로컬이고, 기준 ref 를 고를 때 알림 한 줄을 쓴다.
+        home.git(&home.bare, &["update-ref", "refs/heads/main", &tip]);
+        assert_eq!(parent_ref(&slot, "main").unwrap().as_deref(), Some("main"));
+        assert_eq!(stderr.text(), "");
+        assert_eq!(origin_or_local_base_ref(&ctx, &slot, "main", SLOT).unwrap(), "main");
+        assert_eq!(
+            stderr.text(),
+            "[정보] 슬롯 work/R_1 로컬 브랜치 `main` 이 `origin/main` 보다 앞서 있다(origin 전용 0커밋 · 로컬 전용 1커밋) — origin 대체를 건너뛰고 로컬 tip 을 쓴다.\n"
+        );
+        // (3) 부모 기록만 있고 브랜치가 없으면 보존이 아니라 판정 거절이다.
+        record_branch_parent(&bare, "ghost", "main", &fork).unwrap();
+        let acked = BTreeSet::new();
+        let error = delete_branch_by_rule(&home.home, &bare, "ghost", "R", &acked).unwrap_err();
+        assert_eq!(error.type_name(), "BranchParentError");
+        assert_eq!(error.to_string(), "브랜치 'ghost' 가 없다(`refs/heads/ghost`) — 끝 커밋을 읽지 못해 판정하지 않았다.");
+        // (4) 끝 커밋 조회의 종료 코드 1 은 표준 출력이 빌 때만 없음이다. 표준 오류에 섞인 줄은 판정을 바꾸지 않는다(F-006, Python 은
+        // 받은 글로 보아 오류).
+        let tip_query = ["rev-parse", "--verify", "--quiet", "refs/heads/x^{commit}"];
+        let noisy = ScriptedGit::new().answer(&tip_query, || ok(1, "", "trace: 잡음\n"));
+        assert_eq!(branch_tip(&SlotGit::new(&noisy, &home.env, &home.bare).unwrap(), "x", false).unwrap(), None);
+        let odd = ScriptedGit::new().answer(&tip_query, || ok(1, "junk\n", ""));
+        let error = branch_tip(&SlotGit::new(&odd, &home.env, &home.bare).unwrap(), "x", false).unwrap_err();
+        assert_eq!(error.type_name(), "BranchParentError");
+        assert_eq!(error.to_string(), "브랜치 'x' 끝 커밋 조회 실패 — `git rev-parse --verify` (rc=1): junk");
+        // (5) 보존 목록은 기록 순서가 아니라 브랜치 이름 순이다.
+        for branch in ["t9", "t5"] {
+            home.git(&home.bare, &["branch", branch, &fork]);
+            record_preserved_branch(&bare, &FIXED_CLOCK, branch, SLOT, BRANCH_REASON_UNMERGED).unwrap();
+        }
+        let rows: Vec<(String, Option<String>, Option<u64>)> =
+            preserved_branches(&ctx).unwrap().into_iter().map(|row| (row.name, row.parent, row.unmerged)).collect();
+        assert_eq!(rows, [("t5".to_string(), None, None), ("t9".to_string(), None, None)], "부모 기록이 없으면 합쳐지지 않은 수도 None");
+        // 보존 기록 세 키 가운데 일부만 있으면 기록 손상이다.
+        home.git(&home.bare, &["branch", "t7", &fork]);
+        home.git(&home.bare, &["config", "branch.t7.pm-slot", SLOT]);
+        let error = preserved_branches(&ctx).unwrap_err();
+        assert_eq!(error.to_string(), "repo 'R' 브랜치 't7' 보존 기록 손상 — pm-preserved-at, pm-preserved-reason 가 없다");
+        // (6) 끝 커밋 조회의 종료 코드 0 과 빈 표준 출력은 오류다.
+        let empty = ScriptedGit::new().answer(&tip_query, || ok(0, "", ""));
+        let error = branch_tip(&SlotGit::new(&empty, &home.env, &home.bare).unwrap(), "x", false).unwrap_err();
+        assert_eq!(error.to_string(), "브랜치 'x' 끝 커밋 조회 실패 — `git rev-parse --verify` (rc=0): ");
+    }
+
+    #[test]
+    fn parent_ref_single_side_default_branch_and_config_write_failures() {
+        // F-009 민감도에서 살아남은 조건: 비교 ref 한쪽만 있음, 공용 기본 브랜치 조회의 빈 출력·종료 코드, 설정 쓰기 실패, upstream
+        // 해소 실패(K6). 기대값은 Python `branch_store` 의 값과 글.
+        let home = SlotHome::bare_only();
+        let refs = |origin: i32, local: i32| {
+            ScriptedGit::new()
+                .answer(&["show-ref", "--verify", "--quiet", "refs/remotes/origin/p"], move || ok(origin, "", ""))
+                .answer(&["show-ref", "--verify", "--quiet", "refs/heads/p"], move || ok(local, "", ""))
+        };
+        for (origin, local, expected) in [(0, 1, Some("origin/p")), (1, 0, Some("p")), (1, 1, None)] {
+            let git = refs(origin, local);
+            assert_eq!(parent_ref(&SlotGit::new(&git, &home.env, &home.bare).unwrap(), "p").unwrap().as_deref(), expected);
+        }
+        let common = |code: i32, stdout: &'static str| ScriptedGit::new().answer(&["rev-parse", "--git-common-dir"], move || ok(code, stdout, ""));
+        let empty = common(0, "\n");
+        let error = shared_default_branch(&SlotGit::new(&empty, &home.env, &home.bare).unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), "`git rev-parse --git-common-dir` 실패 (rc=0):  — 공용 저장소 기본 브랜치를 읽지 못해 브랜치를 지우지 않았다.");
+        let failing_head = common(0, ".\n")
+            .answer(&["--git-dir", ".", "rev-parse", "--symbolic-full-name", "HEAD"], || ok(128, "refs/heads/main\n", ""));
+        let error = shared_default_branch(&SlotGit::new(&failing_head, &home.env, &home.bare).unwrap()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`git --git-dir . rev-parse --symbolic-full-name HEAD` 실패 (rc=128): refs/heads/main — 공용 저장소 기본 브랜치를 읽지 못해 브랜치를 지우지 않았다."
+        );
+        let write = ScriptedGit::new().answer(&["config", "branch.t.pm-parent", "main"], || ok(1, "", "error: x\n"));
+        let error = record_branch_parent(&SlotGit::new(&write, &home.env, &home.bare).unwrap(), "t", "main", "abc").unwrap_err();
+        assert_eq!(error.type_name(), "BranchParentError");
+        assert_eq!(error.to_string(), "브랜치 't' 부모 기록 쓰기 실패 — `git config branch.t.pm-parent main` (rc=1): error: x");
+        assert_eq!(write.count(&["config", "branch.t.pm-fork", "abc"]), 0, "첫 키 실패 뒤 멈춘다");
+        let upstream = ScriptedGit::new().answer(&["rev-parse", "--abbrev-ref", "t@{upstream}"], || ok(128, "origin/main\n", ""));
+        let protected = ["main".to_string()];
+        assert_eq!(branch_protected_upstream(&SlotGit::new(&upstream, &home.env, &home.bare).unwrap(), "t", &protected).unwrap(), None);
     }
 
     #[test]

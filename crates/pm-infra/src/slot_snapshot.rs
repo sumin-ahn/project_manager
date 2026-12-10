@@ -2,22 +2,30 @@
 //! `record_git_snapshot`, 적용 규칙은 `pm_core::slot_git_rules::apply_git_snapshot`).
 //!
 //! 상태 기록 `{branch, head, submodules: [{path, pin}], recorded_at}` 의 시각은 맥락의 시계에서 온다. 조회 실패는 엔진 오류다(F3·F4,
-//! Python 은 None·빈 목록을 실제 상태처럼 기록한다).
+//! Python 은 None·빈 목록을 실제 상태처럼 기록한다). 커밋 없는 브랜치의 HEAD 는 실패가 아니라 값 없음이다(head null).
 
 use crate::board_git::path_exists;
 use crate::clock::now_local;
 use crate::ctx::Ctx;
 use crate::paths::slot_path;
 use crate::pool_store::{read_leases, with_lease_lock, write_leases};
+use crate::git::called_process_error;
 use crate::worktree_git::{current_branch_at, SlotGit, SlotGitError};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::slot_git_rules::{apply_git_snapshot, stripped_value, submodule_pins};
-use pm_core::worktree_records::Lease;
+use pm_core::worktree_records::{Lease, REV_PARSE_MISSING_RC};
 use pm_pycompat::pyjson::JValue;
 
-/// `_slot_head` — `rev-parse HEAD` 의 커밋(빈 출력은 None). 종료 코드 실패는 엔진 오류(F4).
+/// `_slot_head` — `rev-parse -q --verify HEAD` 의 커밋. 종료 코드 0 은 그 값(빈 출력은 None), 1 은 커밋 없는 브랜치라 None, 그 밖은
+/// 엔진 오류(F4). Python 은 `rev-parse HEAD` 의 모든 실패를 None 으로 기록한다(인자가 다른 자리, `symbolic-ref -q` 다음 둘째).
 pub fn slot_head(git: &SlotGit) -> Result<Option<String>, SlotGitError> {
-    Ok(stripped_value(&git.run_checked(&["rev-parse", "HEAD"])?.stdout))
+    let args = ["rev-parse", "-q", "--verify", "HEAD"];
+    let output = git.run(&args)?;
+    match output.code {
+        0 => Ok(stripped_value(&output.stdout)),
+        REV_PARSE_MISSING_RC => Ok(None),
+        _ => Err(called_process_error(&git.cwd, &args, &output).into()),
+    }
 }
 
 /// `_snapshot_submodule_pins` — `submodule status` 의 (경로, pin). 종료 코드 실패는 엔진 오류(F3).
@@ -26,7 +34,7 @@ pub fn snapshot_submodule_pins(git: &SlotGit) -> Result<Vec<(String, String)>, S
     Ok(submodule_pins(&output.stdout))
 }
 
-/// `_snapshot_slot_git` — 슬롯 폴더가 없으면 None(K11). 있으면 `symbolic-ref -q HEAD`(D3), `rev-parse HEAD`, `submodule status` 로
+/// `_snapshot_slot_git` — 슬롯 폴더가 없으면 None(K11). 있으면 `symbolic-ref -q HEAD`(D3), `rev-parse -q --verify HEAD`, `submodule status` 로
 /// `{branch, head, submodules, recorded_at}`.
 pub fn snapshot_slot_git(ctx: &Ctx, slot: &str) -> Result<Option<JValue>, SlotGitError> {
     let path = slot_path(&ctx.home, slot);
@@ -83,7 +91,7 @@ mod tests {
                 Some(head) => ok(0, &format!("refs/heads/{head}\n"), ""),
                 None => ok(1, "", ""),
             })
-            .answer(&["rev-parse", "HEAD"], || ok(0, &format!("{NEW_SHA}\n"), ""))
+            .answer(&["rev-parse", "-q", "--verify", "HEAD"], || ok(0, &format!("{NEW_SHA}\n"), ""))
             .answer(&["submodule", "status"], move || ok(0, submodules, ""))
     }
 
@@ -149,11 +157,35 @@ mod tests {
         // F3·F4: Python 은 None·빈 목록을 실제 상태처럼 기록한다.
         let home = SlotHome::bare_only();
         let git = ScriptedGit::new()
-            .answer(&["rev-parse", "HEAD"], || ok(128, "", "fatal: bad\n"))
+            .answer(&["rev-parse", "-q", "--verify", "HEAD"], || ok(128, "", "fatal: bad\n"))
             .answer(&["submodule", "status"], || ok(128, "", "fatal: bad\n"));
         let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
         assert_eq!(slot_head(&slot_git).unwrap_err().type_name(), "CalledProcessError");
         assert_eq!(snapshot_submodule_pins(&slot_git).unwrap_err().type_name(), "CalledProcessError");
+    }
+
+    #[test]
+    fn unborn_branch_slot_snapshot_records_null_head() {
+        // 커밋 없는 브랜치(`checkout --orphan`)의 슬롯: Python `_snapshot_slot_git` 처럼 branch 는 그 이름, head 는 null 이다. HEAD 를
+        // 읽는 다른 자리(기준 커밋, 끝 커밋)도 Python 과 같이 값 없음이다. 깨진 `.git` 파일 슬롯은 지금처럼 엔진 오류다.
+        let home = SlotHome::new();
+        home.git(&home.slot, &["checkout", "-q", "--orphan", "fresh"]);
+        let real = RealGit::new(&home.env).unwrap();
+        let recorder = Recorder::new(&real);
+        let (out, _) = home.out();
+        let ctx = home.ctx(&recorder, &out);
+        let snapshot = snapshot_slot_git(&ctx, SLOT).unwrap().unwrap();
+        assert_eq!(snapshot.get("branch"), Some(&JValue::Str("fresh".into())));
+        assert_eq!(snapshot.get("head"), Some(&JValue::Null));
+        assert_eq!(home.call_lines(&recorder.take())[1], "cap {slot} | rev-parse -q --verify HEAD | 1800");
+        assert_eq!(crate::branch_store::resolve_base_commit(&ctx, SLOT, "HEAD").unwrap(), None, "기준 커밋: Python 도 None");
+        assert!(!crate::branch_store::local_branch_exists(&SlotGit::new(&real, &home.env, &home.slot).unwrap(), "fresh").unwrap(), "끝 커밋 없음");
+        std::fs::remove_dir_all(&home.slot).unwrap();
+        std::fs::create_dir_all(&home.slot).unwrap();
+        std::fs::write(home.slot.join(".git"), "gitdir: 없는 곳\n").unwrap();
+        let broken = SlotGit::new(&real, &home.env, &home.slot).unwrap();
+        assert_eq!(slot_head(&broken).unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(snapshot_slot_git(&home.ctx(&real, &out), SLOT).unwrap_err().type_name(), "CalledProcessError");
     }
 
     #[test]
@@ -221,10 +253,10 @@ mod tests {
         let ctx = home.ctx(&recorder, &out);
         let slot = crate::paths::display(&home.slot);
         let streams = out.child_streams().unwrap();
-        let add_timeout = crate::git::worktree_git_timeout(&home.env).unwrap();
+        let add_timeout = crate::git::env_git_timeout(&home.env, crate::git::GIT_TIMEOUT_VAR, crate::git::WORKTREE_GIT_TIMEOUT_DEFAULT).unwrap();
         let code = recorder.run_interactive(&home.bare, &["worktree", "add", "--detach", &slot, "origin/main"], streams, add_timeout).unwrap();
         assert_eq!(code, 0);
-        let sub_timeout = crate::git::submodule_git_timeout(&home.env).unwrap();
+        let sub_timeout = crate::git::env_git_timeout(&home.env, crate::git::SUBMODULE_TIMEOUT_VAR, crate::git::SUBMODULE_GIT_TIMEOUT_DEFAULT).unwrap();
         let code = recorder.run_interactive(&home.slot, &["submodule", "update", "--init", "--recursive", "--force"], streams, sub_timeout).unwrap();
         assert_eq!(code, 0);
         seed(&home, &[lease(LEASE_ROLE_WORK, None)]);
@@ -243,7 +275,7 @@ mod tests {
                 "int {bare} | worktree add --detach {slot} origin/main | 1800",
                 "int {slot} | submodule update --init --recursive --force | 3600",
                 "cap {slot} | symbolic-ref -q HEAD | 1800",
-                "cap {slot} | rev-parse HEAD | 1800",
+                "cap {slot} | rev-parse -q --verify HEAD | 1800",
                 "cap {slot} | submodule status | 1800",
             ]
         );

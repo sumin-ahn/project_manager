@@ -7,7 +7,7 @@
 //! 쓰지 않는다). 기대값은 두 OS 모두 종료 코드 0·0 과 슬롯 있음이다(Python 판은 Linux 에서 git 이 141 로 죽는다, 설계 실측).
 
 use pm_infra::env::Env;
-use pm_infra::git::{submodule_git_timeout, worktree_git_timeout, GitRunner, RealGit};
+use pm_infra::git::{env_git_timeout, GIT_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT, SUBMODULE_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT, GitRunner, RealGit};
 use pm_infra::out::Out;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -138,13 +138,13 @@ fn child_run_interactive_git() {
     }
     let slot_text = slot.to_string_lossy().into_owned();
     let add = git
-        .run_interactive(&bare, &["worktree", "add", "--detach", &slot_text, "main"], out.child_streams().unwrap(), worktree_git_timeout(&env).unwrap())
+        .run_interactive(&bare, &["worktree", "add", "--detach", &slot_text, "main"], out.child_streams().unwrap(), env_git_timeout(&env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT).unwrap())
         .unwrap();
     if case == CASE_CLOSE_AFTER_FIRST_GIT_LINE {
         wait_for(&marker);
     }
     let submodule = git
-        .run_interactive(&slot, &["submodule", "update", "--init", "--recursive", "--force"], out.child_streams().unwrap(), submodule_git_timeout(&env).unwrap())
+        .run_interactive(&slot, &["submodule", "update", "--init", "--recursive", "--force"], out.child_streams().unwrap(), env_git_timeout(&env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT).unwrap())
         .unwrap();
     out.finish().unwrap();
     let populated = slot.join("vendor").join("sub").join("s.txt").is_file();
