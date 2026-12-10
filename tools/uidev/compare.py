@@ -5,12 +5,14 @@
 
 1. 화면 빌드 명령(ui.py build)과 같은 일을 먼저 한다.
 2. 작업 폴더에 시험 홈 둘(두 판 대조 장치의 생성 홈 A, B. A 에는 아이들·readonly 슬롯과 둘째 task t2 를 더한다)과 그
-   둘만 적힌 등록부를 만들고, 처음 상태를 복사해 둔다.
+   둘만 적힌 등록부를 만든다. 두 홈이 받는 원본은 작업 폴더 안 저장소(이 저장소 HEAD 를 clone 하고 엔진 판 하나 올림과
+   codex 설정 한 줄 바꿈을 커밋해 그 판으로 태그를 단 것)로 돌린다. 그 뒤 처음 상태를 복사해 둔다.
 3. React 화면: manager/ui 와 manager/assets 의 추적 파일을 작업 폴더로 복사해 npm ci, npm run build.
 4. 각본(scenarios/*.json)마다, 화면마다 시험 홈을 처음 상태로 되돌리고 serve.py 로 Python 뒤쪽을 띄워
    node/dump.mjs 로 각본대로 누른 뒤(행 동작·구성 탭 동작은 시험 홈에 실제로 쓴다) 구조를 뽑고 서버를 끈다.
 5. 단계마다 data-testid 요소(태그·data-dot·단추 꺼짐·체크 여부·글, 시각 가림), 탭 상태, 이름표 단 입력 칸, 화면이 보낸
-   /api 호출(이름·인자·손님)의 집합을 비교한다. 쓰기 호출(run, conf_save, conf_reset, upstream_set)은 부른 순서까지 비교한다.
+   /api 호출(이름·인자·손님)의 집합을 비교한다. 쓰기 호출(run, conf_save, conf_reset, upstream_set, update_apply,
+   adapter_accept)은 부른 순서까지 비교한다.
 
 마지막 줄은 `구조 비교 결과: 같음` 또는 `구조 비교 결과: 다름` 이다. 종료 코드 0 은 모든 각본·단계·호출이 같을
 때뿐이다. 0 이고 --work 가 없으면 작업 폴더를 지우고, 그 밖에는 남긴다(다름이면 경로를 표준 오류에 적는다).
@@ -44,14 +46,20 @@ CLOCK_MASK = "<시각>"
 SERVER_STOP_TIMEOUT_SECONDS = 30
 SCREENS = ("react", "rust")
 # 쓰기 호출 — 각본의 동작마다 한 번이라 집합이 아니라 순서와 횟수까지 비교한다.
-ORDERED_CALLS = ("run", "conf_save", "conf_reset", "upstream_set")
+ORDERED_CALLS = ("run", "conf_save", "conf_reset", "upstream_set", "update_apply", "adapter_accept")
 # 시험 홈 자리와 그 처음 상태 복사본 — 행 동작이 홈에 쓰므로 뽑기마다 되돌린다.
 HOMES = "homes"
 HOMES_INITIAL = "homes-initial"
 # 각본의 키와 동작 꼴(click: data-testid, select: 이름표와 고를 값, type: 이름표와 바꿀 글, tab: 가운데 탭 단추의 글,
-# press: data-testid 가 없는 단추의 글, check: 체크 칸의 이름표). 그 밖의 꼴은 받지 않는다.
+# press: data-testid 가 없는 단추의 글이나 이름표(in 이 있으면 그 data-testid 요소 안에서만 찾는다), check: 체크 칸의
+# 이름표). 그 밖의 꼴은 받지 않는다.
 SCENARIO_KEYS = {"note", "wait_for", "settle_ms", "calls_out_of_scope", "steps"}
-STEP_KEYS = ({"click"}, {"select", "value"}, {"type", "text"}, {"tab"}, {"press"}, {"check"})
+STEP_KEYS = ({"click"}, {"select", "value"}, {"type", "text"}, {"tab"}, {"press"}, {"press", "in"}, {"check"})
+# 시험 홈이 받는 원본에서 바꾸는 두 곳 — 엔진 판(끝 수 하나 올림)과 codex 설정 한 줄(무편집 파일에 상류 변경을 만든다).
+ENGINE_INIT = Path(".project_manager/tools/pm_engine/__init__.py")
+ENGINE_REV_LINE = re.compile(r'^ENGINE_REV = "v(\d+)\.(\d+)\.(\d+)"$', re.M)
+CODEX_CONFIG = Path("templates/codex/.codex/config.toml")
+CODEX_LINE = ('approval_policy = "on-request"', 'approval_policy = "never"')
 
 sys.path.insert(0, str(REPO_ROOT / "tools" / "twoway"))
 import twoway  # noqa: E402
@@ -104,12 +112,39 @@ def make_homes(work: Path, environment: dict[str, str]) -> Path:
     twoway.run_checked([*config, "worktree", "add", "code", "--user-ack", "code"], home_a, environment)
     twoway.run_checked([*config, "worktree", "add", "code", "--readonly", "--user-ack", "code"], home_a, environment)
     twoway.run_checked([*config, "task", "new", "t2"], home_a, environment)
+    make_upstream(work, (home_a, home_b), environment)
     registry = work / "registry" / "projects.json"
     registry.parent.mkdir()
     registry.write_text(json.dumps([str(home_a), str(home_b)]), encoding="utf-8")
     shutil.copytree(homes, work / HOMES_INITIAL, symlinks=True)
     log(f"시험 홈 A, B: {time.monotonic() - started:.1f}초")
     return registry
+
+
+def make_upstream(work: Path, homes: tuple[Path, Path], environment: dict[str, str]) -> None:
+    """두 홈이 받는 원본을 <작업 폴더>/upstream 에 만든다. 이 저장소 HEAD 를 clone 해(이 저장소에는 쓰지 않는다) 엔진 판을
+    하나 올리고 codex 설정 한 줄을 바꿔 커밋하고 그 판으로 태그를 단 뒤 두 홈의 원본 위치를 거기로 바꾼다. 원본이 로컬
+    저장소라 미리 보기·적용·수용이 네트워크 없이 실행마다 같은 결과를 낸다. 바꿀 줄이 없으면 끝낸다."""
+    source = work / "upstream"
+    twoway.run_checked(["git", "clone", "-q", "--shared", "--no-tags", str(REPO_ROOT), str(source)], work, environment)
+    engine = source / ENGINE_INIT
+    text = engine.read_bytes().decode("utf-8")
+    current = ENGINE_REV_LINE.search(text)
+    if current is None:
+        raise RuntimeError(f"엔진 판 줄을 찾지 못했다: {ENGINE_INIT}")
+    bumped = f"v{current[1]}.{current[2]}.{int(current[3]) + 1}"
+    engine.write_bytes(text.replace(current[0], f'ENGINE_REV = "{bumped}"', 1).encode("utf-8"))
+    config = source / CODEX_CONFIG
+    body = config.read_bytes().decode("utf-8")
+    old, new = CODEX_LINE
+    if body.count(old) != 1:
+        raise RuntimeError(f"{CODEX_CONFIG} 에 바꿀 줄이 하나가 아니다: {old}")
+    config.write_bytes(body.replace(old, new).encode("utf-8"))
+    twoway.run_checked(["git", "commit", "-q", "-am", f"시험 원본 {bumped}"], source, environment)
+    twoway.run_checked(["git", "tag", bumped], source, environment)
+    for home in homes:
+        twoway.run_checked([sys.executable, twoway.engine_tool(home, "pm_config.py"), "upstream", "set", str(source)], home,
+                           environment)
 
 
 def restore_homes(work: Path) -> None:

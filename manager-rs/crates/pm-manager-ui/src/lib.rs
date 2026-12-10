@@ -1,8 +1,11 @@
-//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 설정 탭 · 구성 탭.
+//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 설정 탭(어댑터 절) · 구성 탭 ·
+//! 갱신 탭 · 어댑터 전체 보기.
 //!
 //! 컴포넌트는 값만 받아 그린다(네이티브 문자열 그리기 시험이 돈다). 브라우저 API(뒤쪽 호출·시각·타이머·주소)는
 //! wasm 에서만 빌드되는 `app`·`api` 모듈과 `start()` 에만 있다.
 
+mod adapter_matrix;
+mod adapter_section;
 mod command_output;
 mod config_tab;
 mod confirm_dialog;
@@ -18,12 +21,15 @@ mod slot_remote;
 mod status_dot;
 mod status_tab;
 mod tabs;
+mod update_tab;
 
 #[cfg(target_arch = "wasm32")]
 mod api;
 #[cfg(target_arch = "wasm32")]
 mod app;
 
+pub use adapter_matrix::AdapterMatrix;
+pub use adapter_section::AdapterSection;
 pub use command_output::CommandOutput;
 pub use config_tab::ConfigTab;
 pub use confirm_dialog::ConfirmDialog;
@@ -38,10 +44,33 @@ pub use slot_remote::SlotRemote;
 pub use status_dot::StatusDot;
 pub use status_tab::{SlotLine, StatusTab, TaskTabs};
 pub use tabs::MainTabs;
+pub use update_tab::{UpdateBridge, UpdateCalls, UpdateTab};
 
 /// 오류 글의 자세한 쪽 — 표준 오류가 있으면 그것, 없으면 메시지 (`stderr || message`).
 pub(crate) fn error_detail(error: &pm_manager_model::BridgeError) -> String {
     if error.stderr.is_empty() { error.message.clone() } else { error.stderr.clone() }
+}
+
+/// 쓰는 호출 하나(설정 저장·되돌리기·원본 위치, 갱신 적용)를 탭 몸체보다 오래 사는 작업에서 끝까지 부른다. 답이 `reread` 를
+/// 만족하면(성공) 그 작업이 호출한 프로젝트를 다시 읽게 한다 — 답을 기다리는 동안 가운데 탭이나 프로젝트를 바꿔 몸체가
+/// 내려가도 뒤쪽은 이미 썼으므로 다시 읽는다(React 의 `await` 뒤 `onReload`·`onApplied`). `on_reload` 는 App 이 만든
+/// 처리기라 몸체가 내려가도 부를 수 있다. 답 자체(결과 칸·알림·편집 비움·실행 중 표시)는 돌려준 받는 쪽으로만 가고, 그
+/// 받는 쪽은 몸체의 작업이 기다리므로 몸체가 내려가면 함께 버려진다.
+pub(crate) fn call_and_reread<T: 'static>(call: futures::future::LocalBoxFuture<'static, T>, path: String,
+                                          on_reload: dioxus::prelude::EventHandler<String>,
+                                          reread: fn(&T) -> bool) -> futures::channel::oneshot::Receiver<T> {
+    let (deliver, delivered) = futures::channel::oneshot::channel();
+    dioxus::core::spawn_forever(async move {
+        let reply = call.await;
+        if reread(&reply) {
+            on_reload.call(path);
+        }
+        // 받는 쪽이 없으면(몸체가 내려감) 답은 여기서 끝난다 — 화면에 넣을 자리가 없다.
+        if deliver.send(reply).is_err() {
+            return;
+        }
+    });
+    delivered
 }
 
 /// wasm 진입 — `index.html` 의 `init()` 이 부른다. 붙는 자리는 지금 화면과 같은 `#root` 다.

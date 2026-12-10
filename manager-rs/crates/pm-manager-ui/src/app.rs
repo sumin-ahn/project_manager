@@ -3,10 +3,12 @@
 //! 시작 때 목록 1회 뒤 가벼운 절·최신 태그·원격 대조를 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회와 설정 두 조회,
 //! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·최신 태그·설정 두 조회·원격 대조, 갱신 탭을 열면 최신 태그다.
 //! 설정 두 조회가 성공하면 위임 칸의 하네스 값마다 모델 목록을 배경으로 받아 둔다(실패는 말하지 않는다). 설정을 저장한
-//! 뒤에는 그 프로젝트의 설정 두 조회와 가벼운 절을 다시 읽는다.
+//! 뒤에는 그 프로젝트의 설정 두 조회와 가벼운 절을 다시 읽는다. 갱신을 적용한 뒤에는 그 프로젝트를 새로고침 단추와 같이 다시
+//! 읽는다(적용 답을 기다리는 동안 탭이나 프로젝트를 바꿔도 적용한 프로젝트다). 어댑터 전체 보기는 프로젝트 목록의 [전체 보기] 로 열고 닫기 단추로 닫는다(닫으면 그 표를 버린다).
 //! 주기 조회는 앞 조회가 끝난 뒤 `LIGHT_INTERVAL_MS` 를 기다려 가벼운 절을 부르는 배경 조회다.
 
-use crate::{api, AreaState, Header, MainTabs, ProjectList, ProjectRun, RefreshBar, Runner, SettingsBridge, SettingsCalls};
+use crate::{api, AdapterMatrix, AreaState, Header, MainTabs, ProjectList, ProjectRun, RefreshBar, Runner, SettingsBridge,
+            SettingsCalls, UpdateBridge, UpdateCalls};
 use dioxus::prelude::*;
 use futures::future::join_all;
 use pm_manager_model::{latest_tag_of, merged, merged_settings, prefetch_harnesses, BridgeError, ConfKeysDocument, ConfValues,
@@ -212,6 +214,11 @@ impl State {
 
     async fn refresh_selected(self) {
         let Some(path) = self.selected.peek().clone() else { return };
+        self.refresh_project(path).await;
+    }
+
+    /// 새로고침 단추와 갱신 적용 뒤 — 그 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조와 최신 태그를 다시 읽는다.
+    async fn refresh_project(self, path: String) {
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path.clone(), true),
                        self.refresh_tags(), self.refresh_settings(path.clone()), self.refresh_remote(vec![path]));
     }
@@ -271,6 +278,17 @@ pub fn App() -> Element {
     let on_reload_settings = use_callback(move |path: String| {
         spawn(state.reload_settings(path));
     });
+    let update_bridge = use_hook(|| UpdateBridge::new(UpdateCalls {
+        update_preview: Box::new(|path| Box::pin(api::update_preview(path))),
+        update_apply: Box::new(|path| Box::pin(api::update_apply(path))),
+        adapters: Box::new(|path| Box::pin(api::adapters(path))),
+        adapter_accept: Box::new(|path, relpath| Box::pin(api::adapter_accept(path, relpath))),
+        adapter_matrix: Box::new(|| Box::pin(api::adapter_matrix())),
+    }));
+    let on_applied = use_callback(move |path: String| {
+        spawn(state.refresh_project(path));
+    });
+    let mut matrix_open = use_signal(|| false);
     let settings = selected.as_ref().and_then(|path| state.settings.read().get(path).cloned());
     let run = selected.clone().map(|path| ProjectRun {
         runner: runner.clone(),
@@ -294,17 +312,22 @@ pub fn App() -> Element {
                         chosen.set(Some(path));
                     }
                 },
+                on_open_matrix: move |_| matrix_open.set(true),
             }
             main { class: "relative flex min-w-0 flex-1 flex-col",
-                Header { name, entry: light.clone(), latest }
+                Header { name, entry: light.clone(), latest: latest.clone() }
                 RefreshBar {
                     light: area(light.as_ref(), busy.light),
                     heavy: area(heavy.as_ref(), busy.heavy),
                     tags: AreaState { clock: clock((state.tags_at)()), error: (state.tags_error)(), busy: busy.tags },
                     on_refresh: move |_| { spawn(state.refresh_selected()); },
                 }
-                MainTabs { light, heavy, remote, run, settings, settings_bridge, on_reload_settings,
+                MainTabs { light, heavy, remote, run, settings, settings_bridge, on_reload_settings, latest,
+                           update_bridge: update_bridge.clone(), on_applied,
                            on_open_update: move |_| { spawn(state.refresh_tags()); } }
+                if matrix_open() {
+                    AdapterMatrix { bridge: update_bridge, on_close: move |_| matrix_open.set(false) }
+                }
             }
         }
     }

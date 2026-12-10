@@ -455,6 +455,148 @@ pub struct DelegateModelsDocument {
     pub variants: Option<BTreeMap<String, Vec<String>>>,
 }
 
+/// 어댑터 기능 표 한 행의 판정 — 엔진 어휘 넷뿐이다(`adapter_report.ADAPTER_FEATURE_*`). 표에 없는 값이면 문서 읽기가 실패한다.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FeatureVerdict {
+    Same,
+    Missing,
+    Differs,
+    Retired,
+}
+
+/// 기능 표의 값 요약 — 엔진 `_feature_value_summary` 가 내는 JSON 스칼라(모음은 원소 수). 모음·객체가 오면 문서 읽기가 실패한다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum FeatureValue {
+    Flag(bool),
+    Number(serde_json::Number),
+    Text(String),
+}
+
+/// 기능 표 한 행 — `project`·`latest` 는 표시용 요약이고 그쪽에 없으면 null 이다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AdapterFeature {
+    pub name: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub project: Option<FeatureValue>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub latest: Option<FeatureValue>,
+    pub verdict: FeatureVerdict,
+}
+
+/// 채널의 동기 방식 — 엔진이 덮는 파일(managed)과 보고만 하는 파일(report). 표에 없는 값이면 문서 읽기가 실패한다.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterMode {
+    Managed,
+    Report,
+}
+
+/// 설치 기준과 현재 파일 사이의 줄 수 — 잴 기준이 없으면 둘 다 null 이다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DiffLines {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub added: Option<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub removed: Option<i64>,
+}
+
+/// 채널 있는 어댑터 파일 한 행. `status` 가 null 이면 선언된 대상인데 파일이 없다(나머지 판정 칸도 null·빈 값이다).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ChannelFile {
+    pub path: String,
+    pub harness: String,
+    pub mode: AdapterMode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub status: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub template_rev: Option<String>,
+    pub diff_lines: DiffLines,
+    /// 설치 기준 → 현재 파일. 기준을 찾지 못하면 null 이다(빈 글은 차이 없음).
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub diff_vs_baseline: Option<String>,
+    /// 현재 파일 → 최신 template.
+    pub diff_vs_latest: String,
+    pub features: Vec<AdapterFeature>,
+    pub distance: i64,
+}
+
+/// 채널 없는 인스턴스 소유 문서 한 행(`CLAUDE.md`·`AGENTS.md`) — 검사 대상이 아니라 소유와 상태만 싣는다. `ownership` 은
+/// 그리지 않지만 이 모양의 표지라 읽는다(`mode` 가 빠진 채널 행이 이 모양으로 읽히지 않게 한다).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct InstanceFile {
+    pub path: String,
+    pub ownership: String,
+    pub status: String,
+}
+
+/// 어댑터 파일 한 행의 두 모양. 엔진은 채널 없는 문서에 `mode` 키를 싣지 않으므로 그 키로 가른다(`api.ts` 의 `"mode" in file`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(try_from = "Map<String, Value>")]
+pub enum AdapterFile {
+    Channel(ChannelFile),
+    Instance(InstanceFile),
+}
+
+impl AdapterFile {
+    pub fn path(&self) -> &str {
+        match self {
+            AdapterFile::Channel(file) => &file.path,
+            AdapterFile::Instance(file) => &file.path,
+        }
+    }
+}
+
+impl TryFrom<Map<String, Value>> for AdapterFile {
+    type Error = serde_json::Error;
+
+    fn try_from(map: Map<String, Value>) -> Result<Self, Self::Error> {
+        let channel = map.contains_key("mode");
+        let value = Value::Object(map);
+        if channel {
+            serde_json::from_value(value).map(AdapterFile::Channel)
+        } else {
+            serde_json::from_value(value).map(AdapterFile::Instance)
+        }
+    }
+}
+
+/// 어댑터 절 응답 (`adapters`) — 엔진 `status --json --with-adapters` 의 `adapters` 절과 같은 호출의 `conf` 절. 소스가 해소된
+/// 호출이라 `conf.missing_for_latest` 가 목록으로 오는 자리다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AdapterResponse {
+    pub source: String,
+    pub files: Vec<AdapterFile>,
+    pub conf: ConfSection,
+}
+
+/// 전체 보기 응답 (`adapter_matrix`) — 등록 프로젝트마다 어댑터 절 응답 또는 그 프로젝트의 오류. 순서는 등록부 순서다.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(try_from = "Map<String, Value>")]
+pub struct AdapterMatrixDocument(Vec<(String, Reply<AdapterResponse>)>);
+
+impl AdapterMatrixDocument {
+    pub fn new(entries: Vec<(String, Reply<AdapterResponse>)>) -> Self {
+        Self(entries)
+    }
+
+    pub fn entries(&self) -> &[(String, Reply<AdapterResponse>)] {
+        &self.0
+    }
+}
+
+impl TryFrom<Map<String, Value>> for AdapterMatrixDocument {
+    type Error = serde_json::Error;
+
+    fn try_from(map: Map<String, Value>) -> Result<Self, Self::Error> {
+        map.into_iter()
+            .map(|(path, value)| serde_json::from_value(value).map(|reply| (path, reply)))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+}
+
 /// 고치는 중인 값 — 키 순서는 처음 고친 순서이고(JS 객체와 같다) None 은 저장할 때 그 줄을 지운다.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Edits(Vec<(String, Option<String>)>);
@@ -522,6 +664,16 @@ pub enum Call {
     DelegateModels { path: String, harness: String },
     /// 원본 위치 전환 (`pm-config upstream set <값>`, 받아올 수 있는지는 사본이 확인한다).
     UpstreamSet { path: String, value: String },
+    /// 번들 갱신기의 미리 보기 (`pm_update.py --into <사본> --dry-run`).
+    UpdatePreview { path: String },
+    /// 번들 갱신기로 갱신한 뒤 사본 자신의 `pm-config update` 로 확인한다.
+    UpdateApply { path: String },
+    /// 어댑터 파일 판정과 같은 호출의 설정 판정 (`status --json --with-adapters`).
+    Adapters { path: String },
+    /// 상류 값 수용 (`pm-config sync-adapter-config --accept <경로>`).
+    AdapterAccept { path: String, relpath: String },
+    /// 등록 프로젝트 전부의 어댑터 판정.
+    AdapterMatrix,
 }
 
 impl Call {
@@ -537,6 +689,11 @@ impl Call {
             Call::ConfReset { .. } => "conf_reset",
             Call::DelegateModels { .. } => "delegate_models",
             Call::UpstreamSet { .. } => "upstream_set",
+            Call::UpdatePreview { .. } => "update_preview",
+            Call::UpdateApply { .. } => "update_apply",
+            Call::Adapters { .. } => "adapters",
+            Call::AdapterAccept { .. } => "adapter_accept",
+            Call::AdapterMatrix => "adapter_matrix",
         }
     }
 
@@ -544,16 +701,18 @@ impl Call {
     /// `[path, {키: 값 또는 null}]`(키 순서는 고친 순서), 나머지 설정 호출은 `[path, 글 하나]` 또는 `[path]` 다.
     pub fn args(&self) -> Value {
         match self {
-            Call::ListProjects | Call::LatestTags => Value::Array(Vec::new()),
+            Call::ListProjects | Call::LatestTags | Call::AdapterMatrix => Value::Array(Vec::new()),
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }
             Call::Run { path, argv } => serde_json::json!([path, argv]),
-            Call::ConfKeys { path } | Call::ConfValues { path } => serde_json::json!([path]),
+            Call::ConfKeys { path } | Call::ConfValues { path } | Call::UpdatePreview { path } | Call::UpdateApply { path }
+            | Call::Adapters { path } => serde_json::json!([path]),
             Call::ConfSave { path, updates } => serde_json::json!([path, updates.to_json()]),
             Call::ConfReset { path, key } => serde_json::json!([path, key]),
             Call::DelegateModels { path, harness } => serde_json::json!([path, harness]),
             Call::UpstreamSet { path, value } => serde_json::json!([path, value]),
+            Call::AdapterAccept { path, relpath } => serde_json::json!([path, relpath]),
         }
     }
 }

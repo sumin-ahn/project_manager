@@ -9,6 +9,8 @@
 //!   (`StatusTab.tsx`, `StatusRowActions.tsx` 의 `holderLabel`·`disabledReason`·`forceCloseNote`·`todoLine`)
 //! - `settings`: 설정 탭의 행 만들기·접기·스위치·값 칸 꼴 판정과 질문형 순서 (`SettingsTab.tsx`, `QuestionMode.tsx`,
 //!   `lib/settings-rows.ts`, `App.tsx` 의 설정 두 조회 합치기)
+//! - `update`: 갱신 탭의 진행 중 세션 수·출력 줄 강조, 어댑터 절·전체 보기의 상태 이름·칸 글 (`UpdateTab.tsx`,
+//!   `AdapterSection.tsx`, `AdapterMatrix.tsx`)
 
 pub mod api;
 pub mod config;
@@ -17,6 +19,7 @@ pub mod records;
 pub mod settings;
 pub mod slot_lines;
 pub mod status;
+pub mod update;
 
 pub use api::*;
 pub use config::*;
@@ -25,3 +28,4 @@ pub use records::*;
 pub use settings::*;
 pub use slot_lines::*;
 pub use status::*;
+pub use update::*;
