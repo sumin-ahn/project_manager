@@ -70,6 +70,25 @@ pub fn create_new_file_at(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<
     Ok(File::from(fd))
 }
 
+/// 쓰기 기술자 `fd` 의 읽는 쪽이 사라졌는가 — `poll`(기다리지 않음)의 결과에 `POLLERR` 또는 `POLLHUP` 이 있으면 참이다.
+/// 열려 있지 않은 기술자(`POLLNVAL`)는 거짓이다(그 스트림은 출력기가 쓸 때 스스로 실패를 기록한다). `EINTR` 은 다시 부르고 그
+/// 밖의 실패는 오류다. 대화형 git 을 띄우기 전에 닫힌 표준 출력·오류를 알아내는 데 쓴다(T-1114 설계 7.3절).
+pub fn reader_gone(fd: std::os::fd::RawFd) -> io::Result<bool> {
+    const NO_WAIT: libc::c_int = 0;
+    let mut entry = libc::pollfd { fd, events: 0, revents: 0 };
+    loop {
+        // SAFETY: entry 는 이 함수의 지역 값 하나이고 개수 1 과 맞다.
+        let ready = unsafe { libc::poll(&mut entry, 1, NO_WAIT) };
+        if ready >= 0 {
+            return Ok(entry.revents & (libc::POLLERR | libc::POLLHUP) != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

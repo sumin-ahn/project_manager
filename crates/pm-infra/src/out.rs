@@ -9,6 +9,8 @@
 
 use crate::console;
 use crate::env::Env;
+use crate::fs::{io_type_name, os_error_text};
+use crate::git::{ChildStream, ChildStreams};
 use pm_core::exit::EngineError;
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -103,6 +105,25 @@ impl Stream {
         }
     }
 
+    /// 대화형 git 에 줄 이 스트림 — 닫힘을 기록했으면 null 장치. `probe` 가 읽는 쪽이 사라졌다고 하면 닫힘을 기록하고(뒤 출력은
+    /// 버린다) null 장치를 준다. 모아 둔 출력은 비우지 않는다.
+    fn child_stream(&mut self, probe: Option<&dyn Fn() -> io::Result<bool>>) -> Result<ChildStream, EngineError> {
+        if self.closed {
+            return Ok(ChildStream::Null);
+        }
+        if let Some(probe) = probe {
+            let gone = probe().map_err(|error| {
+                EngineError::new(io_type_name(&error), format!("{}의 읽는 쪽을 살피지 못했다: {}", self.name, os_error_text(&error)))
+            })?;
+            if gone {
+                self.pending.clear();
+                self.closed = true;
+                return Ok(ChildStream::Null);
+            }
+        }
+        Ok(ChildStream::Inherit)
+    }
+
     fn take_failure(&mut self) -> Option<EngineError> {
         self.failure.take().map(|error| EngineError::new("출력", format!("{}에 쓰지 못했다: {error}", self.name)))
     }
@@ -112,6 +133,8 @@ impl Stream {
 pub struct Out {
     stdout: RefCell<Stream>,
     stderr: RefCell<Stream>,
+    /// 대화형 git 을 띄우기 전에 fd 1·2 의 읽는 쪽을 살피는가(Unix 의 `Out::console` 만).
+    probe_fds: bool,
 }
 
 impl Out {
@@ -122,13 +145,15 @@ impl Out {
         let stdout_terminal = io::stdout().is_terminal();
         let stderr_terminal = io::stderr().is_terminal();
         let capture = capture_codepage(stdout_terminal && stderr_terminal)?;
-        Ok(Out::assemble(
+        let mut out = Out::assemble(
             (Box::new(io::stdout()), stdout_terminal),
             (Box::new(io::stderr()), stderr_terminal),
             capture,
             EXACT_ENCODER,
             env,
-        ))
+        );
+        out.probe_fds = cfg!(unix);
+        Ok(out)
     }
 
     /// 스트림별 인코딩을 정하고, 변환하는 스트림이 있으면 안내 줄을 한 번 쓴다.
@@ -158,7 +183,17 @@ impl Out {
         Out {
             stdout: RefCell::new(Stream::new(stdout, buffered, "표준 출력")),
             stderr: RefCell::new(Stream::new(stderr, false, "표준 오류")),
+            probe_fds: false,
         }
+    }
+
+    /// 대화형 git 에 줄 표준 출력·오류. 닫힘을 기록한 스트림은 null 장치다. Unix 에서 `Out::console` 이 만든 출력기는 fd 1·2 의
+    /// 읽는 쪽이 사라졌는지 살펴(`unix_sys::reader_gone`) 사라졌으면 그 스트림의 닫힘을 기록하고 null 장치를 준다. Windows 는
+    /// 살피지 않는다(git 이 닫힌 파이프에서도 끝까지 돈다, 설계 실측). 모아 둔 표준 출력은 비우지 않는다. 살피기 실패는 엔진 오류다.
+    pub fn child_streams(&self) -> Result<ChildStreams, EngineError> {
+        let stdout = self.stdout.borrow_mut().child_stream(fd_probe(self.probe_fds, STDOUT_FD).as_ref().map(|probe| probe as _))?;
+        let stderr = self.stderr.borrow_mut().child_stream(fd_probe(self.probe_fds, STDERR_FD).as_ref().map(|probe| probe as _))?;
+        Ok(ChildStreams { stdout, stderr })
     }
 
     /// `print(text)`.
@@ -192,6 +227,21 @@ impl Out {
             None => Ok(()),
         }
     }
+}
+
+/// 표준 출력·오류의 파일 기술자 번호.
+const STDOUT_FD: i32 = 1;
+const STDERR_FD: i32 = 2;
+
+/// 기술자 하나의 읽는 쪽 살피기(살피지 않는 출력기는 None).
+#[cfg(unix)]
+fn fd_probe(enabled: bool, fd: i32) -> Option<impl Fn() -> io::Result<bool>> {
+    enabled.then_some(move || crate::unix_sys::reader_gone(fd))
+}
+
+#[cfg(not(unix))]
+fn fd_probe(_enabled: bool, _fd: i32) -> Option<fn() -> io::Result<bool>> {
+    None
 }
 
 /// 받아 가는 쪽 코드페이지. 두 스트림이 모두 단말이면 부모 목록을 읽지 않는다(판정 결과는 같다).
@@ -417,5 +467,56 @@ mod tests {
             out.line(&line);
         }
         assert_eq!(stdout.bytes.borrow().len(), STDOUT_BUFFER_BYTES);
+    }
+
+    #[test]
+    fn child_streams_follow_recorded_closure_without_draining() {
+        let stdout = Recorder::failing(io::ErrorKind::BrokenPipe, 1);
+        let stderr = Recorder::default();
+        let out = Out::new(sink(&stdout, false, Encoding::Utf8), sink(&stderr, false, Encoding::Utf8));
+        out.line("모아 둔 줄");
+        let both_open = ChildStreams { stdout: ChildStream::Inherit, stderr: ChildStream::Inherit };
+        assert_eq!(out.child_streams().unwrap(), both_open);
+        assert_eq!(*stdout.writes.borrow(), 0, "띄우기 전에 모아 둔 출력을 비우지 않는다");
+        out.flush();
+        assert_eq!(
+            out.child_streams().unwrap(),
+            ChildStreams { stdout: ChildStream::Null, stderr: ChildStream::Inherit },
+            "쓰기로 알게 된 닫힘은 null 장치"
+        );
+        let stderr_closed = Recorder::failing(io::ErrorKind::BrokenPipe, 1);
+        let out = Out::new(sink(&Recorder::default(), true, Encoding::Utf8), sink(&stderr_closed, true, Encoding::Utf8));
+        out.err_line("x");
+        assert_eq!(out.child_streams().unwrap(), ChildStreams { stdout: ChildStream::Inherit, stderr: ChildStream::Null });
+    }
+
+    /// 살피기 함수가 사라짐을 알리면 그 스트림의 닫힘을 기록하고(모아 둔 출력은 버린다) null 장치, 살피기 실패는 엔진 오류.
+    #[test]
+    fn probed_stream_records_closure_and_probe_failure_is_an_engine_error() {
+        let stdout = Recorder::default();
+        let mut stream = Stream::new(sink(&stdout, false, Encoding::Utf8), true, "표준 출력");
+        stream.line("버릴 줄");
+        assert_eq!(stream.child_stream(Some(&|| Ok(false))).unwrap(), ChildStream::Inherit);
+        assert_eq!(stream.child_stream(Some(&|| Ok(true))).unwrap(), ChildStream::Null);
+        stream.line("닫힌 뒤 줄");
+        stream.drain();
+        assert!(stdout.bytes.borrow().is_empty());
+        let mut failing = Stream::new(sink(&Recorder::default(), true, Encoding::Utf8), false, "표준 오류");
+        let error = failing.child_stream(Some(&|| Err(io::Error::from_raw_os_error(9)))).unwrap_err();
+        assert!(error.lines()[0].starts_with("[엔진 오류] "), "{:?}", error.lines());
+        assert!(error.detail.starts_with("표준 오류의 읽는 쪽을 살피지 못했다"), "{}", error.detail);
+    }
+
+    /// `unix_sys::reader_gone` — 읽는 쪽을 닫기 전에는 거짓, 닫은 뒤에는 참, 열려 있지 않은 기술자는 거짓.
+    #[cfg(unix)]
+    #[test]
+    fn reader_gone_follows_the_pipe_reader() {
+        use std::os::fd::AsRawFd;
+        let (reader, writer) = io::pipe().unwrap();
+        let fd = writer.as_raw_fd();
+        assert!(!crate::unix_sys::reader_gone(fd).unwrap());
+        drop(reader);
+        assert!(crate::unix_sys::reader_gone(fd).unwrap());
+        assert!(!crate::unix_sys::reader_gone(i32::MAX - 1).unwrap());
     }
 }
