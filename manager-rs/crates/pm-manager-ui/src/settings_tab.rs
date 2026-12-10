@@ -9,6 +9,7 @@ use crate::error_detail;
 use crate::question_mode::QuestionMode;
 use crate::run::use_optional_project_run;
 use dioxus::prelude::*;
+use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{
     applied_text, banner_text, budget_harness, build_items, build_sections, field_blocked, field_of, field_view, foldable,
@@ -59,6 +60,26 @@ impl PartialEq for SettingsBridge {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// 쓰는 설정 호출 하나를 탭 몸체보다 오래 사는 작업에서 끝까지 부른다. 답이 `reread` 를 만족하면(성공) 그 작업이 호출한
+/// 프로젝트를 다시 읽게 한다 — 답을 기다리는 동안 가운데 탭이나 프로젝트를 바꿔 몸체가 내려가도 뒤쪽은 이미 썼으므로 다시
+/// 읽는다(React 의 `await` 뒤 `onReload`). 답 자체(결과 칸·알림·편집 비움·실행 중 표시)는 돌려준 받는 쪽으로만 가고, 그
+/// 받는 쪽은 몸체의 작업이 기다리므로 몸체가 내려가면 함께 버려진다.
+fn call_and_reread<T: 'static>(call: LocalBoxFuture<'static, T>, path: String, on_reload: EventHandler<String>,
+                               reread: fn(&T) -> bool) -> oneshot::Receiver<T> {
+    let (deliver, delivered) = oneshot::channel();
+    dioxus::core::spawn_forever(async move {
+        let reply = call.await;
+        if reread(&reply) {
+            on_reload.call(path);
+        }
+        // 받는 쪽이 없으면(몸체가 내려감) 답은 여기서 끝난다 — 화면에 넣을 자리가 없다.
+        if deliver.send(reply).is_err() {
+            return;
+        }
+    });
+    delivered
 }
 
 /// 설정 탭. 프로젝트를 고르기 전에는 안내만 낸다.
@@ -218,16 +239,15 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                 return;
             }
             busy.set(true);
-            let (bridge, path) = (bridge.clone(), path.clone());
+            let reply = call_and_reread((bridge.0.conf_save)(path.clone(), updates), path.clone(), on_reload, Result::is_ok);
             spawn(async move {
-                match (bridge.0.conf_save)(path.clone(), updates).await {
+                match reply.await.expect("설정 호출 작업은 답을 보낸다") {
                     Err(failure) => error.set(Some(failure)),
                     Ok(result) => {
                         error.set(None);
                         edits.set(Edits::default());
                         set_keys.set(BTreeMap::new());
                         command.set(applied_text(&result.applied));
-                        on_reload.call(path);
                     }
                 }
                 busy.set(false);
@@ -238,14 +258,13 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
         let (bridge, path) = (bridge.clone(), path.clone());
         move |key: String| {
             busy.set(true);
-            let (bridge, path) = (bridge.clone(), path.clone());
+            let reply = call_and_reread((bridge.0.conf_reset)(path.clone(), key), path.clone(), on_reload, Result::is_ok);
             spawn(async move {
-                match (bridge.0.conf_reset)(path.clone(), key).await {
+                match reply.await.expect("설정 호출 작업은 답을 보낸다") {
                     Err(failure) => error.set(Some(failure)),
                     Ok(result) => {
                         error.set(None);
                         command.set(applied_text(&result.applied));
-                        on_reload.call(path);
                     }
                 }
                 busy.set(false);
@@ -256,17 +275,15 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
         let (bridge, path) = (bridge.clone(), path.clone());
         move |value: String| {
             busy.set(true);
-            let (bridge, path) = (bridge.clone(), path.clone());
+            let reply = call_and_reread((bridge.0.upstream_set)(path.clone(), value), path.clone(), on_reload,
+                                        |response| matches!(response, Ok(result) if result.rc == 0));
             spawn(async move {
-                let response = (bridge.0.upstream_set)(path.clone(), value).await;
+                let response = reply.await.expect("설정 호출 작업은 답을 보낸다");
                 command.set(Some(match &response {
                     Err(failure) => error_detail(failure),
                     Ok(result) if result.rc == 0 => result.stdout.clone(),
                     Ok(result) => result.stderr.clone(),
                 }));
-                if matches!(&response, Ok(result) if result.rc == 0) {
-                    on_reload.call(path);
-                }
                 busy.set(false);
             });
         }

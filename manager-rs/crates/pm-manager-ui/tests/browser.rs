@@ -1419,6 +1419,18 @@ async fn model_without_variants_clears_the_reasoning_value() {
     assert!(text_of(&root, "conf-delegate.developer.reasoning").contains("없음"), "{}", root.inner_html());
     click(&root, "save").await;
     assert_eq!(settings_calls().last().cloned(), Some(save_call(serde_json::json!({"delegate.developer.reasoning": null}))));
+    // 지울 값이 없으면(생각 깊이 줄 없음) 없음만 서고 편집 값이 생기지 않는다.
+    reset_settings(scene(conf_values(&[("runtime.py", "python3"), ("delegate.developer.harness", "opencode"),
+                                       ("delegate.developer.model", "glm")])));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(DelegateModelsDocument {
+        models: vec!["glm".to_string(), "ornith".to_string()],
+        variants: Some([("glm".to_string(), vec![]), ("ornith".to_string(), strings(&["low", "high"]))].into()) })));
+    let again = mount(settings_app);
+    settle().await;
+    click(&again, "nav-delegate").await;
+    click(&again, "models-delegate.developer.reasoning").await;
+    assert!(text_of(&again, "conf-delegate.developer.reasoning").contains("없음"), "{}", again.inner_html());
+    assert_eq!(text_of(&again, "save").trim(), "저장 (0 변경)");
 }
 
 /// 항목 추가 — 앞뒤 공백을 뺀 이름으로 키를 만들고(공백뿐이면 꺼짐), `=` 가 든 이름은 꺼진다. 만든 행은 그 밖의 키 절에 선다.
@@ -1555,7 +1567,8 @@ async fn switching_project_clears_the_settings_tab_and_keeps_the_main_tab() {
     assert_eq!(text_of(&root, "save").trim(), "저장 (0 변경)");
 }
 
-/// 저장이 도는 중에 프로젝트를 바꾸면 앞 프로젝트의 답이 새 프로젝트 화면에 서지 않고, 단추도 꺼진 채 남지 않는다.
+/// 저장이 도는 중에 프로젝트를 바꾸면 앞 프로젝트의 답(결과 칸·알림)이 새 프로젝트 화면에 서지 않고 단추도 꺼진 채 남지
+/// 않는다. 저장은 끝까지 가서 호출한 앞 프로젝트를 한 번 다시 읽는다(App 의 설정은 경로마다 따로 든다).
 #[wasm_bindgen_test]
 async fn a_save_in_flight_does_not_land_on_the_next_project() {
     reset(ok(""));
@@ -1571,12 +1584,13 @@ async fn a_save_in_flight_does_not_land_on_the_next_project() {
     click(&root, "switch-project").await;
     click(&root, "nav-ctx").await;
     assert!(!button_off(&root, "기본값으로"));
-    // 앞 프로젝트의 저장 기다림은 그 탭 몸체와 함께 버려졌다 — 답을 받을 쪽이 없다.
-    assert!(open.send(()).is_err(), "앞 프로젝트의 저장 기다림이 남아 있다");
+    // 앞 프로젝트의 저장은 탭 몸체보다 오래 사는 작업이 끝까지 기다린다.
+    assert!(open.send(()).is_ok(), "앞 프로젝트의 저장 기다림이 버려졌다");
     settle().await;
     assert!(!has(&root, "settings-command"), "{}", root.inner_html());
-    assert!(reloaded().is_empty());
-    assert!(!button_off(&root, "기본값으로"));
+    assert!(root.query_selector(r#"[role="alert"]"#).expect("선택자").is_none());
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    assert!(has(&root, "group-ctx") && !button_off(&root, "기본값으로"));
 }
 
 /// 고르기 칸과 체크 칸은 지금 값을 보이고, 되돌리기 뒤에는 파일 값으로 돌아간다(브라우저가 남긴 선택이 남지 않는다).
@@ -1709,10 +1723,11 @@ async fn nav_shows_one_group_and_upstream_has_its_own_section() {
     assert!(settings_calls().is_empty(), "{:?}", settings_calls());
 }
 
-/// SettingsTab 11 — [기본값으로] 는 표준과 다른 값 행에만 있고, 누르면 그 키로 되돌리고 다시 읽는다.
+/// SettingsTab 11 — [기본값으로] 는 표준과 다른 값 행에만 있고, 누르면 그 키로 되돌리고 다시 읽는다. 반영 줄은 결과 칸에 선다.
 #[wasm_bindgen_test]
 async fn reset_button_stands_on_nonstandard_rows_only() {
     reset_settings(scene(demo_values()));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: strings(&[".claude/settings.json 다시 그림"]) })));
     let root = mount(settings_app);
     settle().await;
     assert!(has(&root, "conf-runtime.py"));
@@ -1723,6 +1738,7 @@ async fn reset_button_stands_on_nonstandard_rows_only() {
     press(&root, "기본값으로").await;
     assert_eq!(settings_calls(), vec![("conf_reset".to_string(), serde_json::json!([DEMO, "ctx.checkpoint_at_pct"]))]);
     assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/settings.json 다시 그림");
     assert_eq!(buttons_named(&root, "기본값으로"), 1);
 }
 
@@ -2108,7 +2124,8 @@ async fn unset_rows_fold_into_one_line_until_shown() {
 }
 
 /// SettingsTab 44 — 원본 위치는 사본 명령이고 칸 글을 그대로 보낸다(앞뒤 공백·빈 글 포함). 결과 칸은 rc 0 이면 stdout,
-/// 아니면 stderr, 호출 오류면 stderr(비면 message)이고 rc 0 일 때만 다시 읽는다. 알림과 저장은 건드리지 않는다.
+/// 아니면 stderr 이고, stderr 가 빈 호출 오류는 message 다(stderr 가 있는 호출 오류는
+/// `upstream_call_error_shows_stderr_before_message`). rc 0 일 때만 다시 읽는다. 알림과 저장은 건드리지 않는다.
 #[wasm_bindgen_test]
 async fn upstream_change_runs_the_copy_command_and_shows_its_words() {
     reset_settings(scene(demo_values()));
@@ -2478,4 +2495,199 @@ async fn buttons_stay_off_while_a_reset_runs() {
     assert!(!field_disabled(&root, r#"input[aria-label="ctx.checkpoint_at_pct 직접 정함"]"#));
     assert_eq!(reloaded(), vec![DEMO.to_string()]);
     assert_eq!(settings_calls(), vec![("conf_reset".to_string(), serde_json::json!([DEMO, "ctx.checkpoint_at_pct"]))]);
+}
+
+// ── 리뷰 수정 (F-005 ~ F-009) ─────────────────────────────────────────────
+
+/// 한 프로젝트의 가운데 탭 — 설정은 App 처럼 들고 있다가 다시 읽기가 불리면 장면의 다시 읽은 값으로 바꾼다.
+fn one_project_tabs() -> Element {
+    let start = use_hook(|| SCENE.with(|slot| slot.borrow().clone()).expect("시험 준비(reset_settings)가 값을 정한다"));
+    let mut settings = use_signal(|| Some(settings_entry(start.values.clone())));
+    let settings_bridge = use_hook(fake_settings_bridge);
+    let run = use_fake_run(fixture());
+    let mut document = fixture();
+    document.conf = start.conf.clone();
+    let entry = Some(Entry { status: Some(document), ..Default::default() });
+    rsx! {
+        MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings: settings(), settings_bridge,
+                   on_reload_settings: move |path: String| {
+                       RELOADED.with(|reloaded| reloaded.borrow_mut().push(path));
+                       if let Some(values) = SCENE.with(|slot| slot.borrow().as_ref().and_then(|scene| scene.after_reload.clone())) {
+                           settings.set(Some(settings_entry(values)));
+                       }
+                   },
+                   on_open_update: move |_| {} }
+    }
+}
+
+/// 답을 미룬 채 누르고, 가운데 탭을 구성으로 바꾼 뒤 답을 보내고, 설정 탭으로 돌아온다.
+async fn answer_while_away(root: &web_sys::HtmlElement, open: oneshot::Sender<()>) {
+    press_main_tab(root, "구성").await;
+    assert!(has(root, "ConfigTab") && !has(root, "settings-nav"));
+    open.send(()).expect("설정 호출 작업이 답을 기다린다");
+    settle().await;
+    press_main_tab(root, "설정").await;
+}
+
+/// F-005 — 저장·기본값으로·원본 위치(rc 0)의 답을 기다리는 동안 가운데 탭을 바꿔도 성공 뒤 다시 읽기는 끝까지 돌아, 돌아온
+/// 설정 탭은 다시 읽은 값을 보인다. 실패 답(저장 거부, 원본 위치 rc 1)은 탭을 바꿔도 다시 읽지 않는다.
+#[wasm_bindgen_test]
+async fn save_in_flight_then_tab_switch_rereads_settings() {
+    reset(ok(""));
+    let mut start = scene(demo_values());
+    start.after_reload = Some(demo_with(&[("ctx.checkpoint_at_pct", "76")]));
+    reset_settings(start);
+    UPSTREAM_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 0, stdout: "upstream.path = /projects/framework".to_string(), stderr: String::new() })));
+    let root = mount(one_project_tabs);
+    settle().await;
+    press_main_tab(&root, "설정").await;
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    let open = hold_next_settings_reply();
+    click(&root, "save").await;
+    answer_while_away(&root, open).await;
+    assert_eq!(reloaded(), vec![DEMO.to_string()]);
+    click(&root, "nav-ctx").await;
+    assert_eq!(value_of(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#), "76");
+    assert_eq!(text_of(&root, "save").trim(), "저장 (0 변경)");
+
+    let open = hold_next_settings_reply();
+    press(&root, "기본값으로").await;
+    answer_while_away(&root, open).await;
+    assert_eq!(reloaded().len(), 2);
+    click(&root, "nav-upstream").await;
+    let open = hold_next_settings_reply();
+    press(&root, "확인하고 저장").await;
+    answer_while_away(&root, open).await;
+    assert_eq!(reloaded().len(), 3);
+
+    UPSTREAM_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
+        rc: 1, stdout: String::new(), stderr: "[중단] upstream 값 거부".to_string() })));
+    click(&root, "nav-upstream").await;
+    let open = hold_next_settings_reply();
+    press(&root, "확인하고 저장").await;
+    answer_while_away(&root, open).await;
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "invalid-value".to_string(), message: "값 거부".to_string(), stderr: "값 거부".to_string(), rc: Some(3) })));
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "77", "input").await;
+    let open = hold_next_settings_reply();
+    click(&root, "save").await;
+    answer_while_away(&root, open).await;
+    assert_eq!(reloaded().len(), 3, "실패 답 뒤에 다시 읽었다");
+    let names: Vec<String> = settings_calls().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, strings(&["conf_save", "conf_reset", "upstream_set", "upstream_set", "conf_save"]));
+    assert!(has(&root, "settings-nav"));
+}
+
+/// F-006 — 질문 칸은 Enter 에만 다음 항목으로 간다(다른 키는 자리를 바꾸지 않는다).
+#[wasm_bindgen_test]
+async fn question_mode_moves_only_on_enter() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    press(&root, "질문형으로").await;
+    let first = question_title(&root);
+    let field = format!(r#"input[aria-label="{first} 값"]"#);
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_bubbles(true);
+    init.set_key("a");
+    find(&root, &field)
+        .dispatch_event(&web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).expect("사건"))
+        .expect("보내기");
+    settle().await;
+    assert!(by_testid(&root, "question-mode").text_content().expect("글").starts_with("1 / "));
+    assert_eq!(question_title(&root), first);
+    enter(&root, &field).await;
+    assert!(by_testid(&root, "question-mode").text_content().expect("글").starts_with("2 / "));
+}
+
+/// F-007 의 앱 — App 이 받아 둔 claude 모델 목록이 든 설정.
+fn prefetched_app() -> Element {
+    let bridge = use_hook(fake_settings_bridge);
+    let run = use_fake_run(fixture());
+    let mut document = fixture();
+    document.conf = demo_conf();
+    let light = Some(Entry { status: Some(document), ..Default::default() });
+    let mut entry = settings_entry(demo_values());
+    entry.models.insert("claude".to_string(), DelegateModelsDocument { models: strings(&["model-a", "model-b"]), variants: None });
+    rsx! { ProjectRunProvider { run: Some(run), SettingsTab { light, settings: Some(entry), bridge, on_reload: move |_: String| {} } } }
+}
+
+/// F-007 — App 이 받아 둔 모델 목록이 있으면 누르지 않아도 모델 칸이 고르기이고 뒤쪽을 부르지 않는다.
+#[wasm_bindgen_test]
+async fn prefetched_models_become_choices_without_a_call() {
+    reset_settings(scene(demo_values()));
+    let root = mount(prefetched_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    assert_eq!(options(&root, r#"select[aria-label="delegate.developer.model"]"#), strings(&["", "model-a", "model-b", "직접 입력"]));
+    assert!(!has(&root, "models-delegate.developer.model") && has(&root, "conf-delegate.developer.model"));
+    assert!(settings_calls().is_empty());
+}
+
+/// F-008 — 원본 위치 호출 오류는 stderr 가 있으면 stderr 를 보이고 다시 읽지 않는다.
+#[wasm_bindgen_test]
+async fn upstream_call_error_shows_stderr_before_message() {
+    reset_settings(scene(demo_values()));
+    UPSTREAM_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "old-generation".to_string(), message: "원본 위치를 바꾸지 못했다".to_string(),
+        stderr: "[중단] 사본 오류".to_string(), rc: Some(1) })));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-upstream").await;
+    press(&root, "확인하고 저장").await;
+    assert_eq!(text_of(&root, "settings-command"), "[중단] 사본 오류");
+    assert!(reloaded().is_empty());
+}
+
+fn alert_shown(root: &web_sys::HtmlElement) -> bool {
+    root.query_selector(r#"[role="alert"]"#).expect("선택자").is_some()
+}
+
+/// F-009 — 성공한 호출은 앞 실패의 알림·모델 오류 줄을 지우고, 저장 성공은 직접 정함 표를 비우며, [목록 불러오기] 는
+/// 직접 입력을 푼다.
+#[wasm_bindgen_test]
+async fn later_success_clears_alert_marks_and_manual_entry() {
+    reset_settings(scene(demo_values()));
+    let refused = BridgeError { kind: "invalid-value".to_string(), message: "값 거부".to_string(), stderr: "값 거부".to_string(),
+                                rc: Some(3) };
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(refused.clone())));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-ctx").await;
+    change(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#, "76", "input").await;
+    click(&root, "save").await;
+    assert!(alert_shown(&root));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
+    click(&root, "save").await;
+    assert!(!alert_shown(&root), "저장 성공 뒤 알림");
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(refused.clone())));
+    press(&root, "기본값으로").await;
+    assert!(alert_shown(&root));
+    SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
+    press(&root, "기본값으로").await;
+    assert!(!alert_shown(&root), "기본값으로 성공 뒤 알림");
+    click(&root, "nav-runtime").await;
+    click(&root, "show-unset").await;
+    let flag = r#"input[aria-label="qa.platforms 직접 정함"]"#;
+    toggle(&root, "qa.platforms").await;
+    assert!(checked(&root, flag));
+    change(&root, r#"input[aria-label="runtime.py"]"#, "python3.12", "input").await;
+    click(&root, "save").await;
+    assert!(!checked(&root, flag), "저장 성공 뒤 직접 정함 표");
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "old-generation".to_string(), message: "모델 목록 실패".to_string(), stderr: String::new(), rc: Some(3) })));
+    click(&root, "nav-delegate").await;
+    click(&root, "models-delegate.developer.model").await;
+    assert!(text_of(&root, "conf-delegate.developer.model").contains("모델 목록 실패"));
+    MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(DelegateModelsDocument {
+        models: strings(&["model-a", "model-b"]), variants: None })));
+    click(&root, "models-delegate.developer.model").await;
+    let select = r#"select[aria-label="delegate.developer.model"]"#;
+    change(&root, select, "직접 입력", "change").await;
+    assert!(!text_of(&root, "conf-delegate.developer.model").contains("모델 목록 실패"), "성공 뒤 모델 오류 줄");
+    click(&root, "models-delegate.developer.model").await;
+    assert_eq!(options(&root, select), strings(&["", "model-a", "model-b", "직접 입력"]));
 }
