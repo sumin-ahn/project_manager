@@ -3,6 +3,7 @@
 //! `nextAsked`, `lib/settings-rows.ts` 의 접기·안 정함 글·스위치 판정, `App.tsx` 의 설정 두 조회 합치기와 모델 목록 선읽기 대상).
 //! 값은 엔진 레지스트리·판정 그대로이고 화면이 새로 판정하지 않는다. 접기 규칙은 TypeScript 화면과 같은 파일 하나다.
 
+use crate::app::trim_input;
 use crate::api::{BridgeError, ConfChoices, ConfGovernor, ConfKeyKind, ConfKeysDocument, ConfSection, ConfValues,
                  ConfValuesDocument, CtxBudgetMismatch, DelegateModelsDocument, Edits};
 use serde::Deserialize;
@@ -10,8 +11,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-/// 접기·안 정함 규칙표는 TypeScript 화면과 같은 파일 하나다(사본을 두지 않는다).
-const RULES_JSON: &str = include_str!("../../../../manager/ui/src/lib/settings-rows.json");
+/// 접기·안 정함 규칙표는 Python 시험(`tests/test_manager_settings_rule.py`)과 같은 파일 하나다(사본을 두지 않는다).
+const RULES_JSON: &str = include_str!("settings-rows.json");
 
 /// 표에도 질문형에도 행이 없는 키 — 그 자리는 원본 위치 절(`upstream_set`) 하나다.
 pub const UPSTREAM_PATH_KEY: &str = "upstream.path";
@@ -25,8 +26,6 @@ pub const EXTRA_GROUP: &str = "그 밖의 키";
 pub const ADAPTER_NAV: &str = "어댑터 파일";
 /// 압축 한도 블록의 다시 적용 단추 글.
 pub const REAPPLY_LABEL: &str = "한도 다시 읽고 적용";
-/// 압축 한도 기록 블록이 서는 하네스(`harness.<이름>.ctx_window_tokens`).
-const BUDGET_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
 
 #[derive(Deserialize)]
 struct FoldRule {
@@ -161,7 +160,7 @@ pub fn build_sections(keys: &ConfKeysDocument, names: &[String]) -> Vec<SettingS
 /// [항목 추가] 가 만들 키 — 친 이름의 앞뒤 공백을 빼고 군의 이름 자리에 넣는다. 빈 이름과 `=` 가 든 이름은 None 이다
 /// (`=` 는 저장 명령 `--set 키=값` 의 가름표라 다른 키가 적힌다).
 pub fn new_platform_key(typed: &str) -> Option<String> {
-    let name = typed.trim();
+    let name = trim_input(typed);
     (!name.is_empty() && !name.contains('=')).then(|| FREE_INPUT_FAMILY.replace(FREE_INPUT_SLOT, name))
 }
 
@@ -242,8 +241,8 @@ pub fn unset_hint(row: &SettingRow) -> String {
 /// 대소문자는 무시한다(엔진 `pm_delegate._is_enabled` 와 같다).
 pub fn off_reason(governor: Option<&ConfGovernor>, value: &str, fallback: Option<&str>) -> Option<String> {
     let governor = governor?;
-    let chosen = if value.trim().is_empty() { fallback.unwrap_or("") } else { value };
-    let effective = chosen.trim().to_lowercase();
+    let chosen = if trim_input(value).is_empty() { fallback.unwrap_or("") } else { value };
+    let effective = trim_input(chosen).to_lowercase();
     let on = match &governor.on {
         None => !effective.is_empty(),
         Some(list) => list.iter().any(|item| *item == effective),
@@ -304,10 +303,12 @@ pub fn mismatch_text(rows: &[CtxBudgetMismatch]) -> String {
     format!("{} · [{REAPPLY_LABEL}]으로 이 머신 값에 맞춥니다", items.join(", "))
 }
 
-/// 압축 한도 기록 블록이 서는 키면 그 하네스(`harness.<claude|codex|opencode>.ctx_window_tokens`).
+/// 압축 한도 기록 블록이 설 수 있는 키면 그 하네스(`harness.<하네스>.ctx_window_tokens` 의 가운데 한 조각). 하네스 이름의
+/// 주인은 키 레지스트리라 화면이 이름 목록을 들지 않는다 — 블록은 판정의 `ctx_budget` 에 그 하네스가 있고 설치된 하네스일
+/// 때만 선다(설정 탭).
 pub fn budget_harness(key: &str) -> Option<&str> {
     let middle = key.strip_prefix("harness.")?.strip_suffix(".ctx_window_tokens")?;
-    BUDGET_HARNESSES.contains(&middle).then_some(middle)
+    (!middle.is_empty() && !middle.contains('.')).then_some(middle)
 }
 
 /// 질문형이 미리 채울 값 — 값이 없을 때만 권장값이 들어간다.
@@ -431,13 +432,17 @@ pub struct SettingsEntry {
 }
 
 /// 설정 두 조회의 결과를 마지막 값에 합친다 — 실패한 쪽은 마지막 값을 두고 오류를 붙인다(키 레지스트리 오류가 먼저).
-/// 모델 목록은 그대로 둔다.
+/// 모델 목록은 그대로 둔다. 배경 조회(`explicit` 거짓: 서버 알림)의 실패는 말하지 않고 마지막 값을 그대로 둔다(없으면 빈 값,
+/// `entry::merged` 와 같은 규칙).
 pub fn merged_settings(previous: Option<&SettingsEntry>, keys: Result<ConfKeysDocument, BridgeError>,
-                       values: Result<ConfValuesDocument, BridgeError>) -> SettingsEntry {
+                       values: Result<ConfValuesDocument, BridgeError>, explicit: bool) -> SettingsEntry {
     let error = match (&keys, &values) {
         (Err(error), _) | (Ok(_), Err(error)) => Some(error.clone()),
         _ => None,
     };
+    if error.is_some() && !explicit {
+        return previous.cloned().unwrap_or_default();
+    }
     SettingsEntry {
         keys: keys.ok().or_else(|| previous.and_then(|last| last.keys.clone())),
         values: values.ok().map(|document| document.values).or_else(|| previous.and_then(|last| last.values.clone())),

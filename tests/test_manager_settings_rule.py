@@ -1,6 +1,6 @@
 """설정 행 접기 규칙 — 화면과 이 테스트가 **같은 규칙표**를 읽는지 (T-0917 AT-001).
 
-접기 판정표는 `manager/ui/src/lib/settings-rows.json` 하나다. 네 기준(값 없음 · 필수 아님 ·
+접기 판정표는 `manager-rs/crates/pm-manager-model/src/settings-rows.json` 하나다. 네 기준(값 없음 · 필수 아님 ·
 기본값 없음 · 배지 없음)이 전부 참인 행만 접히고, 그 판정이 화면 소스에 다시 박히면 두 벌이
 되어 한쪽만 고쳐지는 날 갈린다. 한 줄로 묶는 세트(역할 묶음·교차 검토 묶음)는 엔진이 행마다 준
 `unit` 에서만 나오므로 화면에 역할·티어 목록이 필요 없다.
@@ -21,10 +21,11 @@ import pytest
 from _manager_home import git_required, make_pm_home
 
 REPO = Path(__file__).resolve().parents[1]
-UI = REPO / "manager" / "ui" / "src"
-RULES_FILE = UI / "lib" / "settings-rows.json"
-RULE_READER = UI / "lib" / "settings-rows.ts"
-SCREENS = (UI / "tabs" / "SettingsTab.tsx", UI / "components" / "QuestionMode.tsx")
+UI = REPO / "manager-rs" / "crates" / "pm-manager-ui" / "src"
+RULES_FILE = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "settings-rows.json"
+# 판정표를 읽고 접기·배지·세트를 정하는 자리 — 모델 crate 의 설정 판정(React 의 `settings-rows.ts` 자리).
+RULE_READER = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "settings.rs"
+SCREENS = (UI / "settings_tab.rs", UI / "question_mode.rs")
 
 pytestmark = git_required
 
@@ -85,28 +86,29 @@ def _foldable(row: dict, value: str, marked: set[str]) -> bool:
 
 def test_the_screen_reads_the_same_rule_file():
     """판정표가 두 벌이 되면 화면과 이 테스트가 갈린다."""
-    assert 'from "./settings-rows.json"' in _source(RULE_READER)
+    assert 'include_str!("settings-rows.json")' in _source(RULE_READER)
+    assert RULE_READER.parent == RULES_FILE.parent
     screen = _source(SCREENS[0])
-    assert 'from "../lib/settings-rows"' in screen
-    assert "foldable(" in screen and "markedKeys(" in screen
+    assert "settings-rows.json" not in screen
+    assert "foldable(" in screen and "marked_keys(" in screen
 
 
 def test_the_fold_verdict_is_not_written_again_in_the_screen():
     """네 기준을 화면이 다시 적으면 규칙표를 고쳐도 화면이 따라오지 않는다."""
-    screen = _source(SCREENS[0])
-
-    assert "function foldable" not in screen
-    assert "required === false" not in screen and "required === true" not in screen
-    assert "default === null" not in screen
-    for name in _rule()["fold"]["marks"]:
-        assert f'"{name}"' not in screen, f"배지 목록 이름을 화면이 들고 있다: {name}"
+    for path in SCREENS:
+        screen = _source(path)
+        assert "fn foldable" not in screen, path.name
+        assert "required ==" not in screen and "required !=" not in screen, path.name
+        assert "default.is_none()" not in screen and "default == None" not in screen, path.name
+        for name in _rule()["fold"]["marks"]:
+            assert f'"{name}"' not in screen, f"배지 목록 이름을 {path.name} 이 들고 있다: {name}"
 
 
 def test_the_rule_counts_the_same_badges_the_screen_draws():
     """접기의 '배지 없음' 은 행에 그려지는 배지와 같은 집합이어야 한다."""
     screen = _source(SCREENS[0])
-    assert "function RowMarks" in screen, "행 배지를 그리는 자리를 못 찾았다"
-    marks = screen.split("function RowMarks", 1)[1].split("\n}\n", 1)[0]
+    assert "fn RowMarks" in screen, "행 배지를 그리는 자리를 못 찾았다"
+    marks = screen.split("fn RowMarks", 1)[1].split("\n}\n", 1)[0]
     drawn = sorted(set(re.findall(r"conf\.([a-z_]+)", marks)))
 
     assert set(_rule()["fold"]) == {"value", "required", "default", "marks"}
@@ -157,12 +159,12 @@ def test_every_unit_is_named_and_has_the_same_cells(registry):
 
 def test_the_screen_groups_rows_by_the_engine_unit_only(registry):
     """화면이 키 모양으로 세트를 짐작하면 엔진이 세트를 바꿔도 따라오지 않는다."""
-    screen = _source(SCREENS[0])
-
-    assert "row.unit" in screen
+    assert "row.unit" in _source(RULE_READER)
     assert "row_unit_family" not in _rule(), "옛 규칙표 키가 남았다"
-    for unit in registry["units"]:
-        assert unit not in screen, f"세트 이름이 화면에 박혔다: {unit}"
+    for path in SCREENS + (RULE_READER,):
+        source = _source(path)
+        for unit in registry["units"]:
+            assert unit not in source, f"세트 이름이 {path.name} 에 박혔다: {unit}"
 
 
 def test_a_unit_row_folds_as_a_whole(registry):

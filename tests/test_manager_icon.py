@@ -1,4 +1,4 @@
-"""앱 아이콘이 네 자리(창·실행 파일·화면 탭·Linux 독 등록)에 실제로 연결돼 있는지.
+"""앱 아이콘이 네 자리(창·실행 파일·화면 탭·Linux 독 등록)에 실제로 연결돼 있는지. 화면 탭은 Rust 화면이다.
 
 아이콘 원본은 `manager/assets` 한 자리다. 소비자가 각자 자기 파일을 들고 있으면 하나만
 바뀌는 날 서로 다른 그림이 나온다 — 그래서 이 테스트는 파일의 존재가 아니라 **자리가 하나임**을
@@ -56,13 +56,14 @@ def test_the_three_consumers_read_the_same_place():
     assert "icon=str(window_icon())" in window, "창이 아이콘 없이 뜬다"
     assert 'PACKAGE_ROOT / "assets" / name' in window, "창 아이콘이 자산 자리 밖을 본다"
 
-    page = (MANAGER / "ui" / "index.html").read_text(encoding="utf-8")
-    assert 'rel="icon"' in page and "/icon.svg" in page, "화면 탭에 아이콘이 없다"
+    page = (REPO / "manager-rs" / "crates" / "pm-manager-ui" / "index.html").read_text(encoding="utf-8")
+    assert 'rel="icon"' in page and 'href="./icon.svg"' in page, "화면 탭에 아이콘이 없다"
     assert (MANAGER / "assets" / "icon.svg").is_file(), "탭 아이콘 원본이 없다"
 
-    config = (MANAGER / "ui" / "vite.config.ts").read_text(encoding="utf-8")
-    assert 'publicDir: "../assets"' in config, \
+    builder = (REPO / "tools" / "uidev" / "ui.py").read_text(encoding="utf-8")
+    assert 'ICON = REPO_ROOT / "manager" / "assets" / "icon.svg"' in builder, \
         "화면이 아이콘 사본을 따로 들고 있다 — 자리는 manager/assets 하나다"
+    assert 'shutil.copyfile(ICON, DIST / "icon.svg")' in builder, "화면 산출물에 탭 아이콘이 실리지 않는다"
 
 
 def test_the_window_icon_is_an_ico_on_windows():

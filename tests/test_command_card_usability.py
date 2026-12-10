@@ -1298,7 +1298,7 @@ _PLACEHOLDER_SOURCES = (
     (".claude/skills", "**/*.md"),
     (".project_manager/wiki", "**/*.md"),
     ("manager", "*.py"),
-    ("manager/ui/src", "**/*.ts*"),
+    ("manager-rs/crates", "*/src/*.rs"),
 )
 
 

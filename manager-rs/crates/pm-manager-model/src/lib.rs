@@ -1,6 +1,8 @@
 //! 관리자 화면의 자료형과 판정. 화면 프레임워크·파일·네트워크와 무관하다.
 //!
-//! - `api`: 뒤쪽 호출 이름·인자와 네 응답의 자료형 (`api.ts` 일부)
+//! - `api`: 뒤쪽 호출 이름·인자와 응답 자료형 (`api.ts`)
+//! - `app`: 등록·해제 뒤 조회 대상과 고른 프로젝트, 새 프로젝트 대화의 폴더명·prefix 확인 여부, 입력 글 앞뒤 공백 빼기
+//!   (`App.tsx`, `NewProjectDialog.tsx`, 화면 칸의 `trim`)
 //! - `config`: 구성 탭의 브랜치 줄·검증 칸·보존 브랜치 줄 (`ConfigTab.tsx`)
 //! - `entry`: 영역별 마지막 값 (`App.tsx` 의 `Entry`·`merged`)
 //! - `status`: 상태 점·판 비교·슬롯 요약 (`lib/status.ts`, `lib/status-dots.json`)
@@ -13,6 +15,7 @@
 //!   `AdapterSection.tsx`, `AdapterMatrix.tsx`)
 
 pub mod api;
+pub mod app;
 pub mod config;
 pub mod entry;
 pub mod records;
@@ -22,6 +25,7 @@ pub mod status;
 pub mod update;
 
 pub use api::*;
+pub use app::*;
 pub use config::*;
 pub use entry::*;
 pub use records::*;

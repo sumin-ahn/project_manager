@@ -49,7 +49,7 @@ pub struct SettingsCalls {
 }
 
 #[derive(Clone)]
-pub struct SettingsBridge(Rc<SettingsCalls>);
+pub struct SettingsBridge(pub(crate) Rc<SettingsCalls>);
 
 impl SettingsBridge {
     pub fn new(calls: SettingsCalls) -> Self {
@@ -65,14 +65,18 @@ impl PartialEq for SettingsBridge {
 }
 
 /// 설정 탭. 프로젝트를 고르기 전에는 안내만 낸다. `adapter_conf` 는 어댑터 절이 받아 온 판정이다(전이면 None).
+/// `start_asking` 이 참이면 질문형으로 열리고, 값이 바뀌면 표시 모드가 그 값을 따라간다(갓 적용한 프로젝트).
 #[component]
 pub fn SettingsTab(light: Option<Entry>, settings: Option<SettingsEntry>, bridge: SettingsBridge,
                    on_reload: EventHandler<String>, update_bridge: UpdateBridge, adapter_conf: Option<ConfSection>,
-                   on_adapter_conf: EventHandler<ConfSection>) -> Element {
+                   on_adapter_conf: EventHandler<ConfSection>, start_asking: bool) -> Element {
     let Some(run) = use_optional_project_run() else {
         return rsx! { p { class: "px-4 py-3 text-slate-500", "프로젝트를 고르면 설정이 나타납니다." } };
     };
-    rsx! { SettingsTabBody { path: run.path, light, settings, bridge, on_reload, update_bridge, adapter_conf, on_adapter_conf } }
+    rsx! {
+        SettingsTabBody { path: run.path, light, settings, bridge, on_reload, update_bridge, adapter_conf, on_adapter_conf,
+                          start_asking }
+    }
 }
 
 /// 행 하나의 표식 — 필수 누락·폐지·모르는 항목·갱신하면 필요.
@@ -196,14 +200,17 @@ fn name_cell(label: &str, key: &str, description: &str) -> Element {
 #[component]
 fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<SettingsEntry>, bridge: SettingsBridge,
                    on_reload: EventHandler<String>, update_bridge: UpdateBridge, adapter_conf: Option<ConfSection>,
-                   on_adapter_conf: EventHandler<ConfSection>) -> Element {
+                   on_adapter_conf: EventHandler<ConfSection>, start_asking: bool) -> Element {
     let mut error = use_signal(|| None::<BridgeError>);
     let mut edits = use_signal(Edits::default);
     let mut new_key = use_signal(String::new);
     let mut upstream_draft = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
     let mut command = use_signal(|| None::<String>);
-    let mut asking = use_signal(|| false);
+    let mut asking = use_signal(|| start_asking);
+    // 갓 적용한 프로젝트는 질문형으로 열린다 — 값이 바뀌면 표시 모드가 따라간다(React `useEffect([path, startAsking])`, 프로젝트는
+    // 이 몸체를 새로 만든다).
+    use_effect(use_reactive!(|start_asking| asking.set(start_asking)));
     // [목록 불러오기] 가 받아 온 것 — 하네스별 최근 응답 하나.
     let mut models = use_signal(BTreeMap::<String, DelegateModelsDocument>::new);
     // "직접 정함" 을 이 화면에서 껐다 켠 행·세트 — 판정의 기본은 conf 에 그 줄이 있느냐이고 이 표는 그 위의 명시 조작이다.
@@ -223,7 +230,9 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                 return;
             }
             busy.set(true);
-            let reply = call_and_reread((bridge.0.conf_save)(path.clone(), updates), path.clone(), on_reload, Result::is_ok);
+            let reread = path.clone();
+            let reply = call_and_reread((bridge.0.conf_save)(path.clone(), updates), on_reload,
+                                        move |reply| reply.is_ok().then_some(reread));
             spawn(async move {
                 match reply.await.expect("설정 호출 작업은 답을 보낸다") {
                     Err(failure) => error.set(Some(failure)),
@@ -242,7 +251,9 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
         let (bridge, path) = (bridge.clone(), path.clone());
         move |key: String| {
             busy.set(true);
-            let reply = call_and_reread((bridge.0.conf_reset)(path.clone(), key), path.clone(), on_reload, Result::is_ok);
+            let reread = path.clone();
+            let reply = call_and_reread((bridge.0.conf_reset)(path.clone(), key), on_reload,
+                                        move |reply| reply.is_ok().then_some(reread));
             spawn(async move {
                 match reply.await.expect("설정 호출 작업은 답을 보낸다") {
                     Err(failure) => error.set(Some(failure)),
@@ -259,8 +270,9 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
         let (bridge, path) = (bridge.clone(), path.clone());
         move |value: String| {
             busy.set(true);
-            let reply = call_and_reread((bridge.0.upstream_set)(path.clone(), value), path.clone(), on_reload,
-                                        |response| matches!(response, Ok(result) if result.rc == 0));
+            let reread = path.clone();
+            let reply = call_and_reread((bridge.0.upstream_set)(path.clone(), value), on_reload,
+                                        move |response| matches!(response, Ok(result) if result.rc == 0).then_some(reread));
             spawn(async move {
                 let response = reply.await.expect("설정 호출 작업은 답을 보낸다");
                 command.set(Some(match &response {

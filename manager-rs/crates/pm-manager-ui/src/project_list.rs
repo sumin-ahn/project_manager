@@ -1,6 +1,6 @@
 //! 왼쪽 2단의 왼칸 (`ProjectList.tsx`) — 등록 프로젝트 전부(가벼운 절의 대상).
-//! 머리의 [전체 보기] 는 어댑터 전체 보기를 연다. 나머지 단추 둘(새 프로젝트·추가)과 행의 등록 해제 단추는 자리만 있고 동작은
-//! 뒤 화면 티켓(UI-6)이 붙인다.
+//! 머리의 [전체 보기] 는 어댑터 전체 보기를, [새 프로젝트] 는 새 프로젝트 대화를 열고, [+] 는 폴더를 골라 등록한다. 행의 [x] 는
+//! 등록을 해제한다(누름이 행 고르기로 번지지 않는다). 동작은 App 이 한다.
 
 use crate::error_detail;
 use crate::icons::{Plus, X};
@@ -16,15 +16,17 @@ const ROW: &str = "flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-sl
 #[component]
 pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: Option<TagsResponse>,
                    selected: Option<String>, list_error: Option<BridgeError>,
-                   on_select: EventHandler<String>, on_open_matrix: EventHandler<()>) -> Element {
+                   on_select: EventHandler<String>, on_open_matrix: EventHandler<()>, on_new: EventHandler<()>,
+                   on_add: EventHandler<()>, on_remove: EventHandler<String>) -> Element {
     rsx! {
         aside { class: "flex w-72 shrink-0 flex-col border-r border-slate-200",
             div { class: "flex items-center justify-between px-3 py-2 border-b border-slate-200",
                 span { class: "font-medium", "Projects" }
                 span { class: "flex items-center gap-1",
                     button { r#type: "button", class: HEAD_BUTTON, onclick: move |_| on_open_matrix.call(()), "전체 보기" }
-                    button { r#type: "button", class: HEAD_BUTTON, "새 프로젝트" }
+                    button { r#type: "button", class: HEAD_BUTTON, onclick: move |_| on_new.call(()), "새 프로젝트" }
                     button { r#type: "button", "aria-label": "프로젝트 추가", class: "rounded p-1 hover:bg-slate-100",
+                             onclick: move |_| on_add.call(()),
                         Plus { size: 14 }
                     }
                 }
@@ -41,6 +43,7 @@ pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: 
                         selected: selected.as_deref() == Some(project.path.as_str()),
                         project: project.clone(),
                         on_select,
+                        on_remove,
                     }
                 }
             }
@@ -50,7 +53,7 @@ pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: 
 
 #[component]
 fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, selected: bool,
-              on_select: EventHandler<String>) -> Element {
+              on_select: EventHandler<String>, on_remove: EventHandler<String>) -> Element {
     let document = entry.as_ref().and_then(|last| last.status.as_ref());
     let (dot, label) = match document {
         Some(document) => {
@@ -65,6 +68,7 @@ fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, se
     let update = update_available(engine_rev.as_deref(), latest.as_deref());
     let error = entry.as_ref().and_then(|last| last.error.clone());
     let path = project.path.clone();
+    let removed = project.path.clone();
     let row_class = if selected { format!("{ROW} bg-slate-100") } else { format!("{ROW} ") };
     rsx! {
         li {
@@ -89,7 +93,10 @@ fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, se
                 }
                 button { r#type: "button", "aria-label": "{project.name} 등록 해제",
                          class: "rounded p-1 text-slate-400 hover:bg-slate-100",
-                         onclick: move |event: MouseEvent| event.stop_propagation(),
+                         onclick: move |event: MouseEvent| {
+                             event.stop_propagation();
+                             on_remove.call(removed.clone());
+                         },
                     X { size: 12 }
                 }
             }

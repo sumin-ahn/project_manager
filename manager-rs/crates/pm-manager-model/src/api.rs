@@ -644,6 +644,77 @@ impl Edits {
     }
 }
 
+/// 새 프로젝트 대화가 미리 채울 값 (`apply_defaults`) — 하네스 이름 목록과 빌드 각인 upstream(없으면 빈 글).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ApplyDefaults {
+    pub harnesses: Vec<String>,
+    pub upstream: String,
+}
+
+/// 새 프로젝트 적용의 단계 하나 — 이름은 import·init·register 이고 rc·출력은 엔진 원문이다(등록 단계는 관리자가 낸 한 줄).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ApplyStep {
+    pub name: String,
+    pub rc: i64,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// 적용 결과 — 중간에 실패해도 그때까지의 단계가 실려 온다. `path` 는 성공일 때만 등록한 경로이고 아니면 null 이다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ApplyResult {
+    pub steps: Vec<ApplyStep>,
+    pub ok: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub path: Option<String>,
+}
+
+/// 적용 거부·실패 — 부르기 전 거부(폴더 없음, 승인 값 불일치, 빈 upstream)는 `steps` 키가 없고, 띄우기 실패·시간 초과는
+/// 그때까지의 단계를 싣는다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ApplyFailure {
+    pub error: BridgeError,
+    #[serde(default)]
+    pub steps: Vec<ApplyStep>,
+}
+
+/// `apply_new` 응답의 두 모양.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum ApplyReply {
+    Failed(ApplyFailure),
+    Done(ApplyResult),
+}
+
+impl ApplyReply {
+    pub fn into_result(self) -> Result<ApplyResult, ApplyFailure> {
+        match self {
+            ApplyReply::Done(result) => Ok(result),
+            ApplyReply::Failed(failure) => Err(failure),
+        }
+    }
+}
+
+/// 창의 폴더 고르기 (`pick_folder`) — 취소하면 null.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PickedFolder {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub path: Option<String>,
+}
+
+/// 새 프로젝트 적용의 인자 여덟 (`apply_new`). `prefix_ack` 는 확인 대화가 돌려준 값이다(prefix 가 없으면 빈 글).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewProject {
+    pub dest: String,
+    pub harness: String,
+    pub name: String,
+    pub prefix: String,
+    pub area: String,
+    pub owner: String,
+    pub upstream: String,
+    pub prefix_ack: String,
+}
+
 /// 화면이 부르는 뒤쪽 이름과 인자 순서의 한 곳. 요청 본문은 `{"args": args()}` 다.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -674,6 +745,16 @@ pub enum Call {
     AdapterAccept { path: String, relpath: String },
     /// 등록 프로젝트 전부의 어댑터 판정.
     AdapterMatrix,
+    /// 등록부에 PM 홈 하나를 더한다(뒤쪽이 경로를 풀어 적고 목록을 돌려준다).
+    AddProject { path: String },
+    /// 등록을 해제한다(프로젝트 폴더는 건드리지 않는다).
+    RemoveProject { path: String },
+    /// 창의 OS 폴더 고르기(브라우저 손님은 뒤쪽이 거절한다).
+    PickFolder,
+    /// 새 프로젝트 대화의 기본값.
+    ApplyDefaults,
+    /// 새 프로젝트 적용 — `pm_import.py --new` → `pm-config init` → 등록.
+    ApplyNew(NewProject),
 }
 
 impl Call {
@@ -694,6 +775,11 @@ impl Call {
             Call::Adapters { .. } => "adapters",
             Call::AdapterAccept { .. } => "adapter_accept",
             Call::AdapterMatrix => "adapter_matrix",
+            Call::AddProject { .. } => "add_project",
+            Call::RemoveProject { .. } => "remove_project",
+            Call::PickFolder => "pick_folder",
+            Call::ApplyDefaults => "apply_defaults",
+            Call::ApplyNew(_) => "apply_new",
         }
     }
 
@@ -701,7 +787,12 @@ impl Call {
     /// `[path, {키: 값 또는 null}]`(키 순서는 고친 순서), 나머지 설정 호출은 `[path, 글 하나]` 또는 `[path]` 다.
     pub fn args(&self) -> Value {
         match self {
-            Call::ListProjects | Call::LatestTags | Call::AdapterMatrix => Value::Array(Vec::new()),
+            Call::ListProjects | Call::LatestTags | Call::AdapterMatrix | Call::PickFolder | Call::ApplyDefaults => {
+                Value::Array(Vec::new())
+            }
+            Call::AddProject { path } | Call::RemoveProject { path } => serde_json::json!([path]),
+            Call::ApplyNew(new) => serde_json::json!([new.dest, new.harness, new.name, new.prefix, new.area, new.owner,
+                                                      new.upstream, new.prefix_ack]),
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }

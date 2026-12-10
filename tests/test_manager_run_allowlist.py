@@ -191,8 +191,8 @@ def test_the_screen_writes_the_force_flag_only_to_close_an_open_record():
     자리가 있어야 한다는 사용자 결정의 짝이라, 여기서도 "노출 0" 이 아니라 "그 한 자리뿐"을
     잰다. 다른 명령에 이 토큰이 붙으면 red 다(설명 문장은 인용부호 밖이라 세지 않는다).
     """
-    sources = [path for path in repo_owned_paths(REPO, "manager/ui/src", mode=OWNED)
-               if path.suffix in {".ts", ".tsx"} and "__tests__" not in path.parts]
+    sources = [path for path in repo_owned_paths(REPO, "manager-rs/crates/pm-manager-ui/src", mode=OWNED)
+               if path.suffix == ".rs"]
 
     assert sources
     carriers = []

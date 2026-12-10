@@ -12,7 +12,7 @@ use crate::run::{use_command, use_optional_project_run, use_project_run};
 use crate::slot_remote::SlotRemote;
 use dioxus::prelude::*;
 use pm_manager_model::{preserved_reason_label, row_dot, slot_branch_line, slot_disabled_reason, slot_verify_text,
-                       unmerged_text, Entry, RepoRow, RowAction};
+                       trim_input, unmerged_text, Entry, RepoRow, RowAction};
 use std::collections::HashMap;
 
 const BUTTON: &str = "rounded border border-slate-200 px-2 py-0.5 disabled:opacity-40";
@@ -88,7 +88,7 @@ fn Section(title: &'static str, children: Element) -> Element {
 #[component]
 fn VerifyEditor(name: String, method: &'static str, command: String, busy: bool, on_method: EventHandler<String>,
                 on_command: EventHandler<String>, on_apply: EventHandler<()>, on_cancel: EventHandler<()>) -> Element {
-    let apply_disabled = busy || (method == METHOD_COMMAND && command.trim().is_empty());
+    let apply_disabled = busy || (method == METHOD_COMMAND && trim_input(&command).is_empty());
     rsx! {
         div { "data-testid": "verify-editor", class: "flex flex-wrap items-center gap-1",
             span { class: "font-medium", "검증 정하기: {name}" }
@@ -165,7 +165,7 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
                     let value = if verify_method() == METHOD_NONE {
                         METHOD_NONE.to_string()
                     } else {
-                        format!("command: {}", verify_command().trim())
+                        format!("command: {}", trim_input(&verify_command()))
                     };
                     verify_target.set(None);
                     command.call(vec!["verify".to_string(), name.clone(), value]);
@@ -175,9 +175,9 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
         }
     };
     let repo_add_argv = move || {
-        let mut argv = vec!["repo".to_string(), "add".to_string(), repo_name().trim().to_string()];
+        let mut argv = vec!["repo".to_string(), "add".to_string(), trim_input(&repo_name()).to_string()];
         for (flag, _) in REPO_ADD_FLAGS {
-            let value = repo_flags.read().get(flag).map(|value| value.trim().to_string()).unwrap_or_default();
+            let value = repo_flags.read().get(flag).map(|value| trim_input(value).to_string()).unwrap_or_default();
             if !value.is_empty() {
                 argv.extend([flag.to_string(), value]);
             }
@@ -189,7 +189,7 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
         // 보호목록 칸의 값 — 사람이 고치기 전에는 기록된 값이다. [설정] 가부와 명령에는 앞뒤 공백을 뺀 값을 쓴다
         // (빈 값은 엔진이 거부하고, 칸 비움은 `default` 낱말이다).
         let shown = protected_draft.read().get(&repo.repo).cloned().or_else(|| repo.protected.clone()).unwrap_or_default();
-        let value = shown.trim().to_string();
+        let value = trim_input(&shown).to_string();
         let set = words(&["repo", "protected", &repo.repo, &value]);
         let show = words(&["repo", "protected", &repo.repo]);
         let (draft_key, edit_name) = (repo.repo.clone(), repo.repo.clone());
@@ -271,9 +271,10 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
                            draft.repo, base_of(&repos, &draft.repo));
         let value = draft.repo.clone();
         rsx! {
-            ConfirmDialog { title, note, value,
-                on_confirm: move |ack: String| {
+            ConfirmDialog { title, note, value: Some(value),
+                on_confirm: move |ack: Option<String>| {
                     slot_draft.set(None);
+                    let ack = ack.expect("슬롯 생성 확인 대화는 승인 값을 돌려준다");
                     // `ack` 는 대화가 돌려준 값이다 — 이 자리에서 repo 이름을 복사해 붙이지 않는다.
                     let mut argv = words(&["worktree", "add", &draft.repo]);
                     if draft.readonly {
@@ -290,9 +291,10 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
         let title = format!("슬롯 {target} 을 제거한다 — 승인?");
         let value = target.clone();
         rsx! {
-            ConfirmDialog { title, note: REMOVE_NOTE, value,
-                on_confirm: move |ack: String| {
+            ConfirmDialog { title, note: REMOVE_NOTE, value: Some(value),
+                on_confirm: move |ack: Option<String>| {
                     remove_target.set(None);
+                    let ack = ack.expect("슬롯 제거 확인 대화는 승인 값을 돌려준다");
                     // `ack` 는 대화가 돌려준 값이다 — 이 자리에서 슬롯 이름을 복사해 붙이지 않는다.
                     command.call(vec!["worktree".to_string(), "remove".to_string(), target.clone(), "--user-ack".to_string(),
                                       ack]);
@@ -317,7 +319,7 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
                                 value: repo_flags.read().get(flag).cloned().unwrap_or_default(), class: "{FIELD} w-40",
                                 oninput: move |event: FormEvent| { repo_flags.write().insert(flag, event.value()); } }
                     }
-                    button { r#type: "button", "data-testid": "repo-add", disabled: busy || repo_name().trim().is_empty(),
+                    button { r#type: "button", "data-testid": "repo-add", disabled: busy || trim_input(&repo_name()).is_empty(),
                              class: PRIMARY, onclick: move |_| command.call(repo_add_argv()), "repo 추가" }
                     button { r#type: "button", "data-testid": "repo-list", disabled: busy, class: BUTTON,
                              onclick: move |_| command.call(words(&["repo", "list"])), "목록 보기" }
@@ -380,9 +382,9 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
                 div { class: "flex items-center gap-1",
                     input { "aria-label": "추가할 하네스", value: "{harness}", placeholder: "claude|codex|opencode",
                             class: "{FIELD} w-40", oninput: move |event: FormEvent| harness.set(event.value()) }
-                    button { r#type: "button", "data-testid": "harness-add", disabled: busy || harness().trim().is_empty(),
+                    button { r#type: "button", "data-testid": "harness-add", disabled: busy || trim_input(&harness()).is_empty(),
                              class: PRIMARY,
-                             onclick: move |_| command.call(vec!["add-harness".to_string(), harness().trim().to_string()]),
+                             onclick: move |_| command.call(vec!["add-harness".to_string(), trim_input(&harness()).to_string()]),
                              "하네스 추가" }
                 }
             }
@@ -390,12 +392,12 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
                 div { class: "flex items-center gap-1",
                     input { "aria-label": "task 이름", value: "{task_name}", placeholder: "이름", class: "{FIELD} w-40",
                             oninput: move |event: FormEvent| task_name.set(event.value()) }
-                    button { r#type: "button", "data-testid": "task-new", disabled: busy || task_name().trim().is_empty(),
+                    button { r#type: "button", "data-testid": "task-new", disabled: busy || trim_input(&task_name()).is_empty(),
                              class: PRIMARY,
-                             onclick: move |_| command.call(words(&["task", "new", task_name().trim()])), "+ task 만들기" }
-                    button { r#type: "button", "data-testid": "task-reopen", disabled: busy || task_name().trim().is_empty(),
+                             onclick: move |_| command.call(words(&["task", "new", trim_input(&task_name())])), "+ task 만들기" }
+                    button { r#type: "button", "data-testid": "task-reopen", disabled: busy || trim_input(&task_name()).is_empty(),
                              class: BUTTON,
-                             onclick: move |_| command.call(words(&["task", "reopen", task_name().trim()])), "되살리기" }
+                             onclick: move |_| command.call(words(&["task", "reopen", trim_input(&task_name())])), "되살리기" }
                 }
             }
             CommandOutput { outcome: (command.outcome)() }

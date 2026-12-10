@@ -30,8 +30,8 @@ UI_CRATE = WORKSPACE / "crates" / "pm-manager-ui"
 UI_PACKAGE = "pm-manager-ui"
 WASM_TARGET = "wasm32-unknown-unknown"
 WASM_NAME = "pm_manager_ui"
-TAILWIND_CONFIG = REPO_ROOT / "manager" / "ui" / "tailwind.config.js"
-GLOBAL_CSS = REPO_ROOT / "manager" / "ui" / "src" / "index.css"
+TAILWIND_CONFIG = UI_CRATE / "tailwind.config.js"
+GLOBAL_CSS = UI_CRATE / "global.css"
 ICON = REPO_ROOT / "manager" / "assets" / "icon.svg"
 DOWNLOAD_TIMEOUT_SECONDS = 120
 DOWNLOAD_CHUNK_BYTES = 1 << 20
@@ -186,7 +186,7 @@ def build() -> None:
          "-o", bindgen_wasm, bindgen_wasm], WORKSPACE, environment)
     shutil.copyfile(UI_CRATE / "index.html", DIST / "index.html")
     shutil.copyfile(ICON, DIST / "icon.svg")
-    run([paths["tailwindcss"], "-c", TAILWIND_CONFIG, "--content", f"{UI_CRATE.as_posix()}/src/**/*.rs",
+    run([paths["tailwindcss"], "-c", TAILWIND_CONFIG,
          "-i", GLOBAL_CSS, "-o", DIST / "style.css", "--minify"], REPO_ROOT, environment)
     files = [path for path in DIST.rglob("*") if path.is_file()]
     total = sum(path.stat().st_size for path in files)

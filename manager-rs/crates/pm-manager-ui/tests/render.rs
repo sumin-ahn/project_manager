@@ -6,7 +6,7 @@
 use dioxus::prelude::*;
 use pm_manager_model::{BridgeError, ConfKeysDocument, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{ConfigTab, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
+use pm_manager_ui::{AppBridge, AppCalls, ConfigTab, ConfirmDialog, NewProjectDialog, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
 use serde_json::{json, Map, Value};
@@ -24,7 +24,7 @@ fn WithRun(document: StatusDocument, children: Element) -> Element {
 }
 
 fn fixture() -> StatusDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json"))
+    serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/status.sample.json"))
         .expect("시험 자료 status.sample.json")
 }
 
@@ -386,7 +386,7 @@ fn slot_verify_cell_shows_value_and_source() {
 /// 시험 자료에 시험 홈의 readonly 슬롯 행(엔진 응답 그대로, `parent.fork` 가 null)을 더한 문서.
 fn with_readonly_slot_without_fork() -> StatusDocument {
     let mut value: Value =
-        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+        serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/status.sample.json")).expect("시험 자료");
     let row: Value = serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/readonly-slot-without-fork.json"))
         .expect("readonly 행");
     value["slots"].as_array_mut().expect("슬롯 목록").push(row);
@@ -426,7 +426,7 @@ fn readonly_slot_without_fork_draws_in_status_and_config_tabs() {
 // ── 설정 탭과 질문형 (UI-4) ─────────────────────────────────────────────
 
 fn settings_keys() -> ConfKeysDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/conf-keys.sample.json"))
+    serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/conf-keys.sample.json"))
         .expect("시험 자료 conf-keys.sample.json")
 }
 
@@ -486,7 +486,8 @@ fn no_adapter_conf(_: ConfSection) {
 fn SettingsIn(light: Option<Entry>, settings: Option<SettingsEntry>, show_unset: bool, adapter_conf: Option<ConfSection>) -> Element {
     let bridge = use_hook(|| still_bridge(show_unset));
     let update_bridge = use_hook(still_update_bridge);
-    rsx! { SettingsTab { light, settings, bridge, on_reload: no_reload, update_bridge, adapter_conf, on_adapter_conf: no_adapter_conf } }
+    rsx! { SettingsTab { light, settings, bridge, on_reload: no_reload, update_bridge, adapter_conf, on_adapter_conf: no_adapter_conf,
+                         start_asking: false } }
 }
 
 fn settings_tab(conf: ConfSection, values: ConfValues, show_unset: bool) -> String {
@@ -655,4 +656,71 @@ fn settings_banner_takes_the_fifth_list_from_the_adapter_reply() {
     assert_eq!(text(&element(&after, "settings-banner").expect("배너")),
                "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
     assert!(text(&element(&after, "conf-runtime.py").expect("행")).contains("갱신하면 필요"), "{after}");
+}
+
+// ── 새 프로젝트 대화와 확인 대화 (T-1112) ──
+
+/// 그리기만 보는 앱 묶음 — 기본값 조회는 답하지 않고(대화의 첫 그림), 나머지는 불리면 멈춘다.
+fn still_app_bridge() -> AppBridge {
+    AppBridge::new(AppCalls {
+        list_projects: Box::new(|| panic!("그리기 시험은 목록을 부르지 않는다")),
+        add_project: Box::new(|_| panic!("그리기 시험은 등록하지 않는다")),
+        remove_project: Box::new(|_| panic!("그리기 시험은 해제하지 않는다")),
+        status: Box::new(|_, _, _, _| panic!("그리기 시험은 현황을 부르지 않는다")),
+        latest_tags: Box::new(|| panic!("그리기 시험은 태그를 부르지 않는다")),
+        conf_keys: Box::new(|_| panic!("그리기 시험은 설정을 부르지 않는다")),
+        conf_values: Box::new(|_| panic!("그리기 시험은 설정을 부르지 않는다")),
+        apply_defaults: Box::new(|| Box::pin(futures::future::pending())),
+        apply_new: Box::new(|_| panic!("그리기 시험은 적용하지 않는다")),
+        choose_folder: Box::new(|| panic!("그리기 시험은 폴더를 고르지 않는다")),
+        subscribe_changes: Box::new(|_| panic!("그리기 시험은 알림을 듣지 않는다")),
+        visible: Box::new(|| panic!("그리기 시험은 창 보임을 묻지 않는다")),
+        on_visibility: Box::new(|_| panic!("그리기 시험은 창 보임을 듣지 않는다")),
+        sleep: Box::new(|_| panic!("그리기 시험은 기다리지 않는다")),
+    })
+}
+
+#[component]
+fn NewProjectIn() -> Element {
+    let bridge = use_hook(still_app_bridge);
+    rsx! { NewProjectDialog { bridge, on_close: move |_| {}, on_applied: move |_: String| {} } }
+}
+
+/// NewProjectDialog 첫 그림 — 제목·닫기 이름표·`(고르지 않음)`·[폴더 선택]·이름표 다섯·안내 글이 React 와 같고, 폴더를 고르기 전에는
+/// [적용] 이 꺼져 있다. 기본값이 오기 전이라 하네스 라디오와 경고·로그·확인 대화는 없다.
+#[test]
+fn new_project_first_render_matches_react() {
+    let html = dioxus_ssr::render_element(rsx! { NewProjectIn {} });
+    let dialog = element(&html, "new-project").expect("대화");
+    assert!(dialog.contains("<h2 class=\"font-medium\">새 프로젝트 적용</h2>"), "{dialog}");
+    assert!(dialog.contains(r#"aria-label="새 프로젝트 닫기""#), "{dialog}");
+    assert_eq!(text(&element(&html, "new-dest").expect("폴더 칸")), "(고르지 않음)");
+    assert_eq!(text(&dialog), "새 프로젝트 적용폴더(고르지 않음)폴더 선택하네스이름prefixareaownerupstream\
+                               upstream 은 이 관리자가 만들어진 자리에서 온다 — 사내 미러를 쓰면 여기서 바꾼다.적용");
+    for label in ["이름", "prefix", "area", "owner", "upstream"] {
+        assert!(dialog.contains(&format!(r#"aria-label="{label}""#)), "{label}");
+    }
+    let apply = element(&html, "new-apply").expect("적용 단추");
+    assert!(has_attribute(&apply, "disabled") && text(&apply) == "적용", "{apply}");
+    assert!(!dialog.contains(r#"type="radio""#) && !dialog.contains("role=\"alert\""), "{dialog}");
+    assert!(element(&html, "new-log").is_none() && element(&html, "prefix-confirm").is_none());
+}
+
+/// 강제 닫기 대화(`value` 없음)는 승인 값 줄을 그리지 않는다 — 그 명령에는 `--user-ack` 가 붙지 않는다. 승인 값을 쓰는 대화는
+/// 같은 부품에서 값 줄을 그린다.
+#[component]
+fn ConfirmIn(title: String, value: Option<String>) -> Element {
+    rsx! { ConfirmDialog { title, note: "설명", value, on_confirm: move |_| {}, on_cancel: move |_| {} } }
+}
+
+#[test]
+fn force_close_dialog_has_no_ack_value_line() {
+    let without = dioxus_ssr::render_element(rsx! { ConfirmIn { title: "work/app_3 의 열린 기록을 닫는다 — 계속?", value: None } });
+    let dialog = element(&without, "confirm-dialog").expect("확인 대화");
+    assert_eq!(text(&dialog), "work/app_3 의 열린 기록을 닫는다 — 계속?설명승인취소");
+    assert!(element(&without, "confirm-value").is_none(), "{without}");
+    let with = dioxus_ssr::render_element(rsx! {
+        ConfirmIn { title: "슬롯 work/app_3 을 제거한다 — 승인?", value: Some("work/app_3".to_string()) }
+    });
+    assert_eq!(text(&element(&with, "confirm-value").expect("값 줄")), "--user-ack work/app_3");
 }

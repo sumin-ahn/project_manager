@@ -1,16 +1,18 @@
 //! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 설정 탭(어댑터 절) · 구성 탭 ·
-//! 갱신 탭 · 어댑터 전체 보기.
+//! 갱신 탭 · 어댑터 전체 보기 · 새 프로젝트 대화.
 //!
-//! 컴포넌트는 값만 받아 그린다(네이티브 문자열 그리기 시험이 돈다). 브라우저 API(뒤쪽 호출·시각·타이머·주소)는
-//! wasm 에서만 빌드되는 `app`·`api` 모듈과 `start()` 에만 있다.
+//! 컴포넌트는 값만 받아 그린다(네이티브 문자열 그리기 시험이 돈다). 브라우저 API(뒤쪽 호출·시각·타이머·주소·서버 알림·창 보임·
+//! 경로 입력 창)는 wasm 에서만 빌드되는 `app`·`api`·`browser_env` 모듈과 `start()` 에만 있다.
 
 mod adapter_matrix;
 mod adapter_section;
+mod app_bridge;
 mod command_output;
 mod config_tab;
 mod confirm_dialog;
 mod header;
 mod icons;
+mod new_project;
 mod project_list;
 mod question_mode;
 mod refresh_bar;
@@ -24,16 +26,23 @@ mod tabs;
 mod update_tab;
 
 #[cfg(target_arch = "wasm32")]
-mod api;
+pub mod api;
+#[cfg(target_arch = "wasm32")]
+pub mod browser_env;
 #[cfg(target_arch = "wasm32")]
 mod app;
 
+#[cfg(target_arch = "wasm32")]
+pub use app::{App, AppView};
+
 pub use adapter_matrix::AdapterMatrix;
 pub use adapter_section::AdapterSection;
+pub use app_bridge::{AppBridge, AppCalls, Subscription};
 pub use command_output::CommandOutput;
 pub use config_tab::ConfigTab;
 pub use confirm_dialog::ConfirmDialog;
 pub use header::Header;
+pub use new_project::NewProjectDialog;
 pub use project_list::ProjectList;
 pub use question_mode::QuestionMode;
 pub use refresh_bar::{AreaState, RefreshBar};
@@ -51,18 +60,19 @@ pub(crate) fn error_detail(error: &pm_manager_model::BridgeError) -> String {
     if error.stderr.is_empty() { error.message.clone() } else { error.stderr.clone() }
 }
 
-/// 쓰는 호출 하나(설정 저장·되돌리기·원본 위치, 갱신 적용)를 탭 몸체보다 오래 사는 작업에서 끝까지 부른다. 답이 `reread` 를
-/// 만족하면(성공) 그 작업이 호출한 프로젝트를 다시 읽게 한다 — 답을 기다리는 동안 가운데 탭이나 프로젝트를 바꿔 몸체가
-/// 내려가도 뒤쪽은 이미 썼으므로 다시 읽는다(React 의 `await` 뒤 `onReload`·`onApplied`). `on_reload` 는 App 이 만든
-/// 처리기라 몸체가 내려가도 부를 수 있다. 답 자체(결과 칸·알림·편집 비움·실행 중 표시)는 돌려준 받는 쪽으로만 가고, 그
-/// 받는 쪽은 몸체의 작업이 기다리므로 몸체가 내려가면 함께 버려진다.
-pub(crate) fn call_and_reread<T: 'static>(call: futures::future::LocalBoxFuture<'static, T>, path: String,
+/// 쓰는 호출 하나(설정 저장·되돌리기·원본 위치, 갱신 적용, 새 프로젝트 적용)를 부른 화면 조각보다 오래 사는 작업에서 끝까지
+/// 부른다. `reread` 가 답에서 다시 읽을 경로를 내면(성공) `on_reload` 에 그 경로를 넘긴다 — 답을 기다리는 동안 가운데 탭이나
+/// 프로젝트를 바꾸거나 대화를 닫아 조각이 내려가도 뒤쪽은 이미 썼으므로 다시 읽는다(React 의 `await` 뒤 `onReload`·
+/// `onApplied`). `on_reload` 는 App 이 만든 처리기라 조각이 내려가도 부를 수 있다. 답 자체(결과 칸·알림·편집 비움·실행 중
+/// 표시·단계 로그)는 돌려준 받는 쪽으로만 가고, 그 받는 쪽은 조각의 작업이 기다리므로 조각이 내려가면 함께 버려진다.
+pub(crate) fn call_and_reread<T: 'static>(call: futures::future::LocalBoxFuture<'static, T>,
                                           on_reload: dioxus::prelude::EventHandler<String>,
-                                          reread: fn(&T) -> bool) -> futures::channel::oneshot::Receiver<T> {
+                                          reread: impl FnOnce(&T) -> Option<String> + 'static)
+                                          -> futures::channel::oneshot::Receiver<T> {
     let (deliver, delivered) = futures::channel::oneshot::channel();
     dioxus::core::spawn_forever(async move {
         let reply = call.await;
-        if reread(&reply) {
+        if let Some(path) = reread(&reply) {
             on_reload.call(path);
         }
         // 받는 쪽이 없으면(몸체가 내려감) 답은 여기서 끝난다 — 화면에 넣을 자리가 없다.

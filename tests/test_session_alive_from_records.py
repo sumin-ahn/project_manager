@@ -170,7 +170,7 @@ def test_the_status_json_rows_have_no_pid_key(wp, tmp_path, monkeypatch):
 def test_the_screen_rule_table_has_no_pid_row():
     """화면 판정표에도 `pid` 를 보는 규칙이 없다(영원히 안 맞는 규칙을 남기지 않는다)."""
     rules = json.loads(
-        (REPO / "manager" / "ui" / "src" / "lib" / "status-dots.json").read_text(encoding="utf-8")
+        (REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "status-dots.json").read_text(encoding="utf-8")
     )["rules"]
 
     assert [rule for rule in rules if rule["field"] == "pid"] == []

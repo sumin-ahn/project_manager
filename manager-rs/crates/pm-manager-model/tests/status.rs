@@ -5,7 +5,7 @@ use pm_manager_model::*;
 use serde_json::json;
 
 fn fixture() -> StatusDocument {
-    serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json"))
+    serde_json::from_str(include_str!("fixtures/status.sample.json"))
         .expect("시험 자료 status.sample.json")
 }
 
@@ -182,7 +182,7 @@ fn calls_keep_names_and_argument_order() {
 /// 시험 자료에 부모 기록·원격 대조가 든 슬롯 하나를 더한 문서 — 값은 모두 null 이 될 수 있는 칸이다.
 fn document_with_parent_and_remote() -> serde_json::Value {
     let mut value: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+        serde_json::from_str(include_str!("fixtures/status.sample.json")).expect("시험 자료");
     value["slots"][0]["parent"] = json!({"name": "main", "fork": "0af3782a", "ref": null, "ahead": null, "behind": null});
     value["slots"][0]["remote"] =
         json!({"url": "/r.git", "upstream": {"name": "origin/x", "head": null, "ahead": null, "behind": null}});
@@ -233,7 +233,7 @@ const READONLY_SLOT_WITHOUT_FORK: &str = include_str!("fixtures/readonly-slot-wi
 #[test]
 fn readonly_slot_without_fork_reads_and_names_the_parent_only() {
     let mut value: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../manager/ui/src/fixtures/status.sample.json")).expect("시험 자료");
+        serde_json::from_str(include_str!("fixtures/status.sample.json")).expect("시험 자료");
     let row: serde_json::Value = serde_json::from_str(READONLY_SLOT_WITHOUT_FORK).expect("readonly 행");
     assert_eq!(row["parent"]["fork"], serde_json::Value::Null);
     value["slots"].as_array_mut().expect("슬롯 목록").push(row);

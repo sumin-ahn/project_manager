@@ -19,7 +19,7 @@ import pytest
 from _manager_home import git_required, make_bare_with_tags, make_pm_home, pm_config
 
 REPO = Path(__file__).resolve().parents[1]
-FIXTURES = REPO / "manager" / "ui" / "src" / "fixtures"
+FIXTURES = REPO / "manager-rs" / "crates" / "pm-manager-model" / "tests" / "fixtures"
 FIXTURE = FIXTURES / "status.sample.json"
 KEYS_FIXTURE = FIXTURES / "conf-keys.sample.json"
 

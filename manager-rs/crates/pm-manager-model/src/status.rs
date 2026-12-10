@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// 판정표는 TypeScript 화면과 같은 파일 하나다(사본을 두지 않는다).
-const RULES_JSON: &str = include_str!("../../../../manager/ui/src/lib/status-dots.json");
+/// 판정표는 Python 시험(`tests/test_manager_status_dot_rule.py` 등)과 같은 파일 하나다(사본을 두지 않는다).
+const RULES_JSON: &str = include_str!("status-dots.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dot {
