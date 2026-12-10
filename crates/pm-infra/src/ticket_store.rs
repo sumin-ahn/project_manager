@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 const DEFAULT_TEXT_NEWLINE: &str = "\n";
 /// draft 격리 폴더의 상태 이름(pseudo-status).
 const DRAFT_STATUS: &str = "draft";
-/// Python `FileExistsError` 의 OS 번호 — Linux·macOS errno EEXIST, Windows ERROR_ALREADY_EXISTS.
-#[cfg(not(windows))]
-const ALREADY_EXISTS: i32 = 17;
+/// Python `FileExistsError` 의 OS 번호 — Unix errno EEXIST(이 대상 OS 의 값), Windows ERROR_ALREADY_EXISTS.
+#[cfg(unix)]
+const ALREADY_EXISTS: i32 = crate::unix_sys::EEXIST;
 #[cfg(windows)]
 const ALREADY_EXISTS: i32 = 183;
 

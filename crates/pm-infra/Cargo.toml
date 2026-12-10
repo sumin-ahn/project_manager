@@ -8,3 +8,6 @@ license.workspace = true
 pm-pycompat.workspace = true
 pm-core.workspace = true
 regex.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -152,8 +152,8 @@ mod platform {
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-    /// Linux `ELOOP`.
-    const SYMLINK_LOOP_ERRNO: i32 = 40;
+    /// `ELOOP` — 이 대상 OS 의 값(Linux 40, macOS·BSD 62, `unix_sys` 참조).
+    const SYMLINK_LOOP_ERRNO: i32 = crate::unix_sys::ELOOP;
     const SEP: u8 = b'/';
 
     fn as_path(bytes: &[u8]) -> &Path {

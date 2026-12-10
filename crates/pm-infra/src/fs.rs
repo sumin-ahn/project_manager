@@ -70,8 +70,8 @@ pub enum FsError {
     Replace { src: String, dst: String, code: i32 },
     /// 덧붙이기의 짧은 쓰기(Rust 판만).
     ShortWrite { path: String, written: usize, expected: usize },
-    /// 강제 지우기가 시도를 다 썼다. `clear_failures` 는 권한 풀기 실패다.
-    Cleanup { path: String, attempts: u32, last: Box<FsError>, clear_failures: Vec<FsError> },
+    /// 강제 지우기가 시도를 다 썼다. `tree` 는 트리 지우기(글의 "디렉토리"), `clear_failures` 는 권한 풀기 실패다.
+    Cleanup { path: String, tree: bool, attempts: u32, last: Box<FsError>, clear_failures: Vec<FsError> },
     /// 원자 쓰기가 실패한 뒤 임시 파일 지우기도 실패했다. 표시는 원래 오류다.
     TempLeft { error: Box<FsError>, temp: String, cleanup: Box<FsError> },
 }
@@ -119,9 +119,10 @@ impl std::fmt::Display for FsError {
             FsError::ShortWrite { path, written, expected } => {
                 write!(f, "덧붙이기가 일부만 쓰였습니다: {path} ({written}/{expected} 바이트)")
             }
-            FsError::Cleanup { path, attempts, last, .. } => write!(
+            FsError::Cleanup { path, tree, attempts, last, .. } => write!(
                 f,
-                "파일 정리 실패 — {attempts}회 시도 후에도 남아 있습니다: {path} ({}: {last})",
+                "{} 정리 실패 — {attempts}회 시도 후에도 남아 있습니다: {path} ({}: {last})",
+                if *tree { CLEANUP_TREE_WORD } else { CLEANUP_FILE_WORD },
                 last.type_name()
             ),
             FsError::TempLeft { error, .. } => write!(f, "{error}"),
@@ -508,6 +509,7 @@ pub fn force_unlink(path: &Path, missing_ok: bool) -> Result<(), FsError> {
         if attempt >= FORCE_DELETE_RETRIES {
             return Err(FsError::Cleanup {
                 path: crate::paths::display(path),
+                tree: false,
                 attempts: FORCE_DELETE_RETRIES,
                 last: Box::new(FsError::io(error, path)),
                 clear_failures,
@@ -1523,5 +1525,380 @@ mod tests {
             #[cfg(target_os = "linux")]
             assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
         }
+    }
+}
+
+// ── 설정 잠금 (Python `fs.conf_lock_path`·`local_conf_write_lock`) ─────────
+
+/// 설정 잠금 파일 이름. 자리는 `conf_lock_path` 가 대상 conf 에서 정한다.
+pub const LOCAL_CONF_LOCK_NAME: &str = "local-conf.lock";
+/// 설정 잠금 파일을 두는 폴더(대상 conf 의 부모 아래).
+const LOCAL_CONF_LOCK_DIR: &str = ".local";
+
+/// `conf_lock_path(conf)` — `<conf 의 부모>/.local/local-conf.lock`(남의 트리 conf 도 같은 규칙).
+pub fn conf_lock_path(conf_path: &Path) -> PathBuf {
+    conf_path.parent().unwrap_or(conf_path).join(LOCAL_CONF_LOCK_DIR).join(LOCAL_CONF_LOCK_NAME)
+}
+
+/// `local_conf_write_lock(conf)` — 그 conf 를 읽고 쓰는 구간의 배타 잠금. 잠금 순서는 보드 잠금 → 설정 잠금 하나뿐이다:
+/// 보드 잠금 안에서 잡을 수 있고(board init), 이 잠금 안에서 보드 잠금·대여 잠금을 잡지 않는다.
+pub fn local_conf_write_lock<T>(conf_path: &Path, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+    exclusive_file_lock(&conf_lock_path(conf_path), DEFAULT_LOCK_MODE, body)
+}
+
+// ── 트리 지우기 (Python `fs.force_rmtree`) ──────────────────────────────
+
+/// `Cleanup` 글의 대상 이름(트리, 파일).
+const CLEANUP_TREE_WORD: &str = "디렉토리";
+const CLEANUP_FILE_WORD: &str = "파일";
+/// 링크 뿌리를 지우지 않을 때의 글(Python `shutil.rmtree` 의 `OSError`).
+const SYMLINK_ROOT_TEXT: &str = "Cannot call rmtree on a symbolic link";
+
+/// `force_rmtree(path)` — 트리를 지우거나 `FORCE_DELETE_RETRIES` 회 시도 뒤 `Cleanup { tree: true }` 다. 없음은 성공이다.
+///
+/// 시도마다 뿌리를 `symlink_metadata` 로 본다. 없음(`NotFound`·`NotADirectory`)은 성공, 그 밖의 실패는 바로 OS 오류다(Python 은
+/// 어떤 실패든 성공으로 끝낸다). 링크(Windows 정션 포함) 뿌리는 지우지 않는다. 폴더면 std `remove_dir_all` 한 번이다(unix 는
+/// 폴더 기술자 기준으로 링크를 따라가지 않고, Windows 는 읽기 전용 속성을 무시하고 지운다). 실패하면 unix 는 다음 시도 전에
+/// 뿌리와 그 부모, 트리 안 폴더의 사용자 쓰기·탐색 권한을 푼다. `dir_fd` 갈래(Python 의 부모 폴더 기술자 기준 지우기)는 없다.
+pub fn force_rmtree(path: &Path) -> Result<(), FsError> {
+    force_rmtree_with(path, &mut |target| std::fs::remove_dir_all(target))
+}
+
+/// 한 시도의 실패와 그 시도의 권한 풀기 실패.
+type TreeAttemptFailure = (FsError, Vec<FsError>);
+
+/// `remove` 는 시험이 실패를 넣는 자리다(실제는 std `remove_dir_all`). 폴더 뿌리의 시도마다 한 번 부른다.
+fn force_rmtree_with(path: &Path, remove: &mut dyn FnMut(&Path) -> std::io::Result<()>) -> Result<(), FsError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if is_absent(&error) => return Ok(()),
+            Err(error) => return Err(FsError::io(error, path)),
+        };
+        let outcome = if metadata.file_type().is_symlink() {
+            Err((FsError::io_without_path(std::io::Error::other(SYMLINK_ROOT_TEXT)), Vec::new()))
+        } else if metadata.is_dir() {
+            remove_tree_once(path, remove)
+        } else {
+            match std::fs::read_dir(path) {
+                Err(error) => Err((FsError::io(error, path), Vec::new())),
+                // 판정 뒤 폴더로 바뀌었다 — 폴더로 지운다.
+                Ok(_) => remove_tree_once(path, remove),
+            }
+        };
+        let (last, clear_failures) = match outcome {
+            Ok(()) => return Ok(()),
+            Err(failure) => failure,
+        };
+        if attempt >= FORCE_DELETE_RETRIES {
+            return Err(FsError::Cleanup {
+                path: crate::paths::display(path),
+                tree: true,
+                attempts: FORCE_DELETE_RETRIES,
+                last: Box::new(last),
+                clear_failures,
+            });
+        }
+        std::thread::sleep(FORCE_DELETE_RETRY_WAIT);
+    }
+}
+
+/// 폴더 뿌리를 한 번 지운다. 지우는 도중의 `NotFound`(경쟁 삭제)는 성공이다.
+fn remove_tree_once(path: &Path, remove: &mut dyn FnMut(&Path) -> std::io::Result<()>) -> Result<(), TreeAttemptFailure> {
+    match remove(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err((FsError::io_without_path(error), clear_tree_blocks(path))),
+    }
+}
+
+/// 트리 안 모든 폴더(링크는 따라가지 않음)와 뿌리·그 부모에 `clear_delete_block` 을 부르고 실패를 모은다.
+#[cfg(unix)]
+fn clear_tree_blocks(root: &Path) -> Vec<FsError> {
+    let mut failures = clear_delete_block(root);
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                failures.push(FsError::io(error, &dir));
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    failures.push(FsError::io(error, &dir));
+                    continue;
+                }
+            };
+            let child = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    failures.extend(clear_delete_block(&child));
+                    pending.push(child);
+                }
+                Ok(_) => {}
+                Err(error) => failures.push(FsError::io(error, &child)),
+            }
+        }
+    }
+    failures
+}
+
+/// Windows 는 std `remove_dir_all` 이 읽기 전용 속성을 무시하고 지우므로 풀 권한이 없다.
+#[cfg(not(unix))]
+fn clear_tree_blocks(_root: &Path) -> Vec<FsError> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+    use crate::tempdir::TempDir;
+    use std::time::Instant;
+
+    fn shown(path: &Path) -> String {
+        crate::paths::display(path)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// 쓰기 금지 폴더가 그 안 항목의 지우기를 막는가(root 로 도는 unix 는 막지 않는다). 막지 않으면 권한 시험이 아무것도
+    /// 보지 못하므로 그 시험은 실패로 끝낸다(건너뛰지 않는다).
+    #[cfg(unix)]
+    fn assert_permissions_are_enforced(scratch: &Path) {
+        let probe = scratch.join("enforce-probe");
+        std::fs::create_dir_all(probe.join("inner")).unwrap();
+        set_mode(&probe, 0o500);
+        let removed = std::fs::remove_dir(probe.join("inner"));
+        set_mode(&probe, 0o700);
+        std::fs::remove_dir_all(&probe).unwrap();
+        assert!(removed.is_err(), "권한이 지우기를 막지 않는 환경이다(root 등) — 권한 시험이 아무것도 보지 못한다");
+    }
+
+    /// 읽기 전용 파일과 쓰기 금지·권한 000 폴더가 든 트리. 맨 `remove_dir_all` 로는 지워지지 않는다.
+    #[cfg(unix)]
+    fn read_only_tree(at: &Path) -> PathBuf {
+        let objects = at.join("objects/10");
+        std::fs::create_dir_all(&objects).unwrap();
+        std::fs::write(objects.join("a9500e"), b"packed object\n").unwrap();
+        set_mode(&objects.join("a9500e"), 0o400);
+        set_mode(&objects, 0o500);
+        std::fs::create_dir_all(at.join("locked/inner")).unwrap();
+        set_mode(&at.join("locked"), 0o000);
+        at.to_path_buf()
+    }
+
+    #[test]
+    fn conf_lock_path_derives_from_the_target_conf() {
+        let d = TempDir::new();
+        let conf = d.path().join("dest/.project_manager/local.conf");
+        let expected = d.path().join("dest/.project_manager/.local").join(LOCAL_CONF_LOCK_NAME);
+        assert_eq!(conf_lock_path(&conf), expected);
+        local_conf_write_lock(&conf, || {
+            assert!(expected.is_file(), "부모 폴더까지 만들고 잠금 파일이 있다");
+            Ok(())
+        })
+        .unwrap();
+        assert!(expected.is_file(), "구간 뒤에도 남는다");
+        assert!(!conf.exists(), "잠금이 conf 자체를 만들지 않는다");
+        // PM 홈이면 보드 잠금과 같은 폴더다.
+        let home = crate::paths::home_at(d.path(), None, None).unwrap();
+        assert_eq!(conf_lock_path(&home.local_conf).parent(), Some(home.local_dir.as_path()));
+    }
+
+    #[test]
+    fn absence_is_success() {
+        let d = TempDir::new();
+        force_rmtree(&d.path().join("never-existed")).unwrap();
+        let file = d.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        force_rmtree(&file.join("under-file")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_tree_is_removed_on_the_second_attempt() {
+        let d = TempDir::new();
+        assert_permissions_are_enforced(d.path());
+        let swallowed = read_only_tree(&d.path().join("swallowed"));
+        assert!(std::fs::remove_dir_all(&swallowed).is_err(), "전제: 맨 remove_dir_all 은 실패한다");
+        let target = read_only_tree(&d.path().join("target"));
+        let started = Instant::now();
+        force_rmtree(&target).unwrap();
+        assert!(!target.exists());
+        assert!(started.elapsed() >= FORCE_DELETE_RETRY_WAIT, "두 번째 시도에서 지운다");
+        for dir in [swallowed.join("objects/10"), swallowed.join("locked")] {
+            set_mode(&dir, 0o700);
+        }
+    }
+
+    #[test]
+    fn file_root_raises_instead_of_leaving_a_silent_leftover() {
+        let d = TempDir::new();
+        let not_a_tree = d.path().join("regular.txt");
+        std::fs::write(&not_a_tree, "x").unwrap();
+        let error = force_rmtree(&not_a_tree).unwrap_err();
+        assert!(matches!(error, FsError::Cleanup { tree: true, attempts: 3, .. }), "{error:?}");
+        assert_eq!(error.type_name(), "OSError");
+        assert!(error.to_string().contains(&shown(&not_a_tree)), "{error}");
+        assert!(not_a_tree.exists());
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (NotADirectoryError: [Errno 20] Not a directory: {})",
+                shown(&not_a_tree),
+                py_repr_str(&shown(&not_a_tree))
+            )
+        );
+    }
+
+    #[test]
+    fn retries_then_gives_up_with_the_last_error() {
+        let d = TempDir::new();
+        let target = d.path().join("locked");
+        std::fs::create_dir(&target).unwrap();
+        let mut calls = 0;
+        let started = Instant::now();
+        let error = force_rmtree_with(&target, &mut |_| {
+            calls += 1;
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "다른 프로세스가 파일을 사용 중"))
+        })
+        .unwrap_err();
+        let waited = started.elapsed();
+        assert_eq!(calls, 3, "시도 상한");
+        assert!(waited >= FORCE_DELETE_RETRY_WAIT * 2, "시도 사이 두 번 기다린다: {waited:?}");
+        assert_eq!(
+            error.to_string(),
+            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (PermissionError: 다른 프로세스가 파일을 사용 중)", shown(&target))
+        );
+        assert!(target.is_dir());
+    }
+
+    /// D1: 부모 권한 000 이면 lstat 이 권한 오류다 — Python 은 성공으로 끝내고 트리를 남긴다.
+    #[cfg(unix)]
+    #[test]
+    fn unreachable_parent_is_a_permission_error() {
+        let d = TempDir::new();
+        assert_permissions_are_enforced(d.path());
+        let tree = d.path().join("closed/tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        set_mode(&d.path().join("closed"), 0o000);
+        let result = force_rmtree(&tree);
+        set_mode(&d.path().join("closed"), 0o700);
+        let error = result.unwrap_err();
+        assert!(matches!(error, FsError::Io { .. }), "{error:?}");
+        assert_eq!(error.type_name(), "PermissionError");
+        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {}", py_repr_str(&shown(&tree))));
+        assert!(tree.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_root_is_refused_and_inner_links_are_not_followed() {
+        let d = TempDir::new();
+        let outside = d.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"k").unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let error = force_rmtree(&link).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OSError: Cannot call rmtree on a symbolic link)", shown(&link))
+        );
+        assert!(link.symlink_metadata().is_ok() && outside.join("keep").exists());
+        let tree = d.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("inner-link")).unwrap();
+        force_rmtree(&tree).unwrap();
+        assert!(!tree.exists() && outside.join("keep").exists(), "트리 안 링크를 따라가지 않는다");
+    }
+
+    /// Windows: 읽기 전용 파일과 `attrib +R` 폴더와 트리 안 정션이 든 트리를 지우고 정션 너머는 남긴다. 정션 뿌리는 거절한다.
+    #[cfg(windows)]
+    #[test]
+    fn windows_read_only_tree_and_junctions() {
+        let d = TempDir::new();
+        let base = d.path();
+        let tree = base.join("tree");
+        std::fs::create_dir_all(tree.join("objects/10")).unwrap();
+        let object = tree.join("objects/10/a9500e");
+        std::fs::write(&object, b"packed\n").unwrap();
+        let mut permissions = std::fs::metadata(&object).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&object, permissions).unwrap();
+        let attrib = std::process::Command::new("attrib").arg("+R").arg(plain(&tree.join("objects/10"))).output().unwrap();
+        assert!(attrib.status.success(), "{attrib:?}");
+        let outside = base.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"k").unwrap();
+        junction(&tree.join("j"), &outside);
+        force_rmtree(&tree).unwrap();
+        assert!(!tree.exists());
+        assert!(outside.join("keep.txt").exists(), "정션 너머를 지웠다");
+        let root = base.join("jroot");
+        junction(&root, &outside);
+        let error = force_rmtree(&root).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OSError: Cannot call rmtree on a symbolic link)", shown(&root))
+        );
+        assert!(outside.join("keep.txt").exists());
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    /// Windows: 지우기 공유 없이 열린 파일이 있으면 시도 3번 뒤 `[WinError 32]` 다.
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_held_without_share_delete_fails_after_retries() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        let d = TempDir::new();
+        let tree = d.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join("held.txt"), b"x").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(tree.join("held.txt")).unwrap();
+        let started = Instant::now();
+        let error = force_rmtree(&tree).unwrap_err();
+        assert!(started.elapsed() >= FORCE_DELETE_RETRY_WAIT * 2);
+        match &error {
+            FsError::Cleanup { tree: true, last, .. } => match last.as_ref() {
+                FsError::Io { error, path: None, .. } => assert_eq!(error.raw_os_error(), Some(32)),
+                other => panic!("마지막 오류가 경로 없는 OS 오류가 아니다: {other:?}"),
+            },
+            other => panic!("Cleanup 이 아니다: {other:?}"),
+        }
+        assert!(error.to_string().contains("(PermissionError: [WinError 32] "), "{error}");
+        drop(held);
+        force_rmtree(&tree).unwrap();
+        assert!(!tree.exists());
+    }
+
+    /// `TempDir` 의 `\\?\` 접두를 뗀 경로(`attrib`·`mklink` 는 접두 경로를 받지 않는다).
+    #[cfg(windows)]
+    fn plain(path: &Path) -> PathBuf {
+        let text = shown(path);
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    }
+
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(plain(link))
+            .arg(plain(target))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
     }
 }
