@@ -177,20 +177,134 @@ impl<'a> RealGit<'a> {
     }
 }
 
-/// 시간 초과 — 자식을 죽이고 거둔다.
-fn time_out(child: &mut Child, cwd: &Path, args: &[&str], after: Duration) -> GitError {
-    if let Err(error) = child.kill().and_then(|()| child.wait().map(|_| ())) {
-        return GitError::Io(error);
-    }
+/// Python 이 보이는 argv — `git -C <cwd> <args>`.
+pub fn shown_argv(cwd: &Path, args: &[&str]) -> Vec<String> {
     let mut argv = vec![GIT_PROGRAM.to_string(), "-C".to_string(), display(cwd)];
     argv.extend(args.iter().map(|arg| arg.to_string()));
-    GitError::Timeout { argv, after }
+    argv
+}
+
+/// 뜻이 정해지지 않은 종료 코드 — Python `subprocess.CalledProcessError` 글 꼴의 엔진 오류. git 표준 오류의 마지막 빈 아닌
+/// 줄이 있으면 원인 줄로 붙인다.
+pub fn called_process_error(cwd: &Path, args: &[&str], output: &GitOutput) -> EngineError {
+    let error = EngineError::new(
+        "CalledProcessError",
+        format!(
+            "Command '{}' returned non-zero exit status {}.",
+            py_repr_str_list(&shown_argv(cwd, args)),
+            output.code
+        ),
+    );
+    match output.stderr.lines().rev().map(py_strip).find(|line| !line.is_empty()) {
+        Some(line) => error.caused_by(line),
+        None => error,
+    }
+}
+
+/// 시간 초과 — 자식(Windows 는 작업 개체 안의 자손까지)을 끝내고 거둔다.
+fn time_out(child: &mut Child, job: &ChildJob, cwd: &Path, args: &[&str], after: Duration) -> GitError {
+    if let Err(error) = job.terminate(child).and_then(|()| child.wait().map(|_| ())) {
+        return GitError::Io(error);
+    }
+    GitError::Timeout { argv: shown_argv(cwd, args), after }
+}
+
+/// 띄운 git 과 그 자손의 묶음. Windows 는 작업 개체이고 그 밖의 OS 는 직접 자식 하나다(자손은 끝내지 않는다).
+#[cfg(not(windows))]
+struct ChildJob;
+
+#[cfg(not(windows))]
+impl ChildJob {
+    fn create() -> std::io::Result<ChildJob> {
+        Ok(ChildJob)
+    }
+
+    fn assign(&self, _child: &Child) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn terminate(&self, child: &mut Child) -> std::io::Result<()> {
+        child.kill()
+    }
+
+    fn close(self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+use job::ChildJob;
+
+#[cfg(windows)]
+mod job {
+    //! 손으로 적은 kernel32 작업 개체 선언(의존 없음, `fs.rs` 의 `win` 모듈과 같은 방식).
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    type Handle = *mut c_void;
+    /// 작업 개체를 끝낼 때 프로세스들이 받는 종료 코드.
+    const TERMINATED_EXIT_CODE: u32 = 1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    /// 이름 없는 작업 개체. 정상 경로는 `close` 로 닫고 결과를 돌려준다. 오류로 일찍 돌아가는 경로만 `Drop` 이 닫는다.
+    pub(super) struct ChildJob(Option<Handle>);
+
+    fn checked(ok: i32) -> io::Result<()> {
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    impl ChildJob {
+        pub(super) fn create() -> io::Result<ChildJob> {
+            // 보안 특성·이름 없음.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+            if handle.is_null() { Err(io::Error::last_os_error()) } else { Ok(ChildJob(Some(handle))) }
+        }
+
+        fn handle(&self) -> Handle {
+            self.0.expect("닫기 전의 작업 개체")
+        }
+
+        /// 띄운 직후 넣는다. git 껍데기가 진짜 git 을 띄우기 전에 들어가야 자손이 함께 묶인다.
+        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
+            checked(unsafe { AssignProcessToJobObject(self.handle(), child.as_raw_handle()) })
+        }
+
+        /// 작업 개체 안의 모든 프로세스를 끝낸다.
+        pub(super) fn terminate(&self, _child: &mut Child) -> io::Result<()> {
+            checked(unsafe { TerminateJobObject(self.handle(), TERMINATED_EXIT_CODE) })
+        }
+
+        /// 핸들만 닫는다(끝내기 표지가 없어 남은 프로세스는 그대로다).
+        pub(super) fn close(mut self) -> io::Result<()> {
+            let handle = self.0.take().expect("한 번만 닫는다");
+            checked(unsafe { CloseHandle(handle) })
+        }
+    }
+
+    impl Drop for ChildJob {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                // 이미 다른 오류로 돌아가는 경로라 닫기 실패를 올릴 자리가 없다(돌려줄 오류는 앞의 것이다).
+                unsafe { CloseHandle(handle) };
+            }
+        }
+    }
 }
 
 impl GitRunner for RealGit<'_> {
     fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
         -> Result<GitOutput, GitError> {
         let Some(program) = &self.program else { return Err(GitError::Missing) };
+        let job = ChildJob::create().map_err(GitError::Io)?;
         let mut child = Command::new(program)
             .arg("-C")
             .arg(cwd)
@@ -203,6 +317,10 @@ impl GitRunner for RealGit<'_> {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| GitError::Spawn { program: program.clone(), error })?;
+        if let Err(error) = job.assign(&child) {
+            // 넣지 못한 자식은 직접 끝내고 거둔 뒤 넣기 실패를 올린다.
+            return Err(GitError::Io(child.kill().and_then(|()| child.wait().map(|_| ())).err().unwrap_or(error)));
+        }
         // 파이프가 차서 멈추지 않게 두 파이프를 스레드 둘이 끝까지 읽는다.
         let (sender, receiver) = mpsc::channel::<(usize, std::io::Result<Vec<u8>>)>();
         let stdout: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("표준 출력 파이프"));
@@ -227,7 +345,9 @@ impl GitRunner for RealGit<'_> {
             let (index, result) = match received {
                 Ok(received) => received,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(time_out(&mut child, cwd, args, timeout.expect("시간 제한이 있을 때만 시간 초과다")));
+                    let after = timeout.expect("시간 제한이 있을 때만 시간 초과다");
+                    let error = time_out(&mut child, &job, cwd, args, after);
+                    return Err(job.close().err().map_or(error, GitError::Io));
                 }
                 Err(RecvTimeoutError::Disconnected) => unreachable!("읽기 스레드는 끝나기 전에 결과를 보낸다"),
             };
@@ -239,12 +359,14 @@ impl GitRunner for RealGit<'_> {
                 match child.try_wait().map_err(GitError::Io)? {
                     Some(status) => break status,
                     None if Instant::now() >= deadline => {
-                        return Err(time_out(&mut child, cwd, args, timeout.expect("시간 제한")));
+                        let error = time_out(&mut child, &job, cwd, args, timeout.expect("시간 제한"));
+                        return Err(job.close().err().map_or(error, GitError::Io));
                     }
                     None => std::thread::sleep(EXIT_POLL),
                 }
             },
         };
+        job.close().map_err(GitError::Io)?;
         let [stdout, stderr] = outputs.map(|output| decode_output(&output.expect("두 파이프를 다 읽었다")));
         Ok(GitOutput { code: exit_code(status), stdout, stderr })
     }
@@ -256,6 +378,8 @@ impl GitRunner for RealGit<'_> {
 const SYMBOLIC_REF_READ_OPTIONS: [&str; 3] = ["-q", "--quiet", "--short"];
 /// `config` 읽기 꼴의 첫 인자.
 const CONFIG_READ_OPTIONS: [&str; 3] = ["--get", "--get-all", "--get-regexp"];
+/// `config` 읽기 꼴에서 출력 꼴만 바꾸는 옵션(읽는 대상은 그대로다).
+const CONFIG_OUTPUT_OPTIONS: [&str; 2] = ["-z", "--null"];
 
 /// 다시 써도 되는 조회인가 — ref·객체·설정만 읽고 작업 트리·index 를 읽지 않는 허용 목록의 꼴.
 fn is_cacheable(args: &[&str]) -> bool {
@@ -268,7 +392,9 @@ fn is_cacheable(args: &[&str]) -> bool {
         }
         "config" => match rest.first() {
             // 읽기 옵션 뒤는 위치 인자뿐이어야 한다(`--file`·`--blob`·`--global` 등은 읽는 대상을 바꾼다).
-            Some(first) if CONFIG_READ_OPTIONS.contains(first) => rest[1..].iter().all(|arg| !arg.starts_with('-')),
+            Some(first) if CONFIG_READ_OPTIONS.contains(first) => {
+                rest[1..].iter().all(|arg| !arg.starts_with('-') || CONFIG_OUTPUT_OPTIONS.contains(arg))
+            }
             _ => rest.len() == 1 && positional == 1,
         },
         _ => false,
@@ -448,6 +574,62 @@ pub(crate) mod scripted {
 
     pub fn ok(code: i32, stdout: &str, stderr: &str) -> Result<GitOutput, GitError> {
         Ok(GitOutput { code, stdout: stdout.to_string(), stderr: stderr.to_string() })
+    }
+
+    /// 실제 git 위의 시험용 감싸개 — `prefix` 로 시작하는 argv 만 `answer` 가 답하고(감싼 실행기를 받아 먼저 돌릴 수도
+    /// 있다) 나머지는 감싼 실행기로 보낸다. 실제 git 으로 만들 수 없는 실패(시간 초과, 띄우기 실패)를 흉내낸다. 호출마다
+    /// 인자와 부르는 쪽이 넘긴 추가 환경을 기록한다.
+    pub struct Intercept<'a> {
+        inner: &'a dyn GitRunner,
+        rules: Vec<(Vec<String>, InterceptAnswer)>,
+        pub calls: RefCell<Vec<InterceptCall>>,
+    }
+
+    /// `Intercept` 가 기록한 호출 하나(인자, 추가 환경).
+    pub type InterceptCall = (Vec<String>, Vec<(String, String)>);
+
+    type InterceptAnswer = Box<dyn Fn(&dyn GitRunner, &Path, &[&str]) -> Result<GitOutput, GitError>>;
+
+    impl<'a> Intercept<'a> {
+        pub fn new(inner: &'a dyn GitRunner) -> Intercept<'a> {
+            Intercept { inner, rules: Vec::new(), calls: RefCell::new(Vec::new()) }
+        }
+
+        pub fn on(
+            mut self,
+            prefix: &[&str],
+            answer: impl Fn(&dyn GitRunner, &Path, &[&str]) -> Result<GitOutput, GitError> + 'static,
+        ) -> Self {
+            self.rules.push((prefix.iter().map(|arg| arg.to_string()).collect(), Box::new(answer)));
+            self
+        }
+
+        pub fn count_prefix(&self, prefix: &[&str]) -> usize {
+            self.calls.borrow().iter().filter(|(args, _)| args.len() >= prefix.len() && args[..prefix.len()] == *prefix).count()
+        }
+    }
+
+    impl GitRunner for Intercept<'_> {
+        fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
+            -> Result<GitOutput, GitError> {
+            self.calls.borrow_mut().push((
+                args.iter().map(|arg| arg.to_string()).collect(),
+                env_add.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            ));
+            let matched = self
+                .rules
+                .iter()
+                .find(|(prefix, _)| args.len() >= prefix.len() && args[..prefix.len()].iter().zip(prefix).all(|(a, p)| a == p));
+            match matched {
+                Some((_, answer)) => answer(self.inner, cwd, args),
+                None => self.inner.run(cwd, args, env_add, timeout),
+            }
+        }
+    }
+
+    /// 시간 초과 오류(시험용).
+    pub fn timed_out(cwd: &Path, args: &[&str], after: Duration) -> Result<GitOutput, GitError> {
+        Err(GitError::Timeout { argv: shown_argv(cwd, args), after })
     }
 
     impl GitRunner for ScriptedGit {
@@ -655,6 +837,28 @@ mod tests {
         }
     }
 
+    /// Windows 는 시간 초과 때 작업 개체로 git 과 그 자손(별칭이 띄운 sh·sleep)을 함께 끝낸다. 자손이 살아 있으면 3초 뒤
+    /// 표지 파일을 쓴다.
+    #[cfg(windows)]
+    #[test]
+    fn real_git_timeout_ends_descendants() {
+        let d = TempDir::new();
+        let env = hermetic_env(d.path(), &[]);
+        let git = RealGit::new(&env).unwrap();
+        let marker = d.path().join("marker");
+        let alias = "alias.slow=!sh -c 'sleep 3; echo done > marker'";
+        let started = Instant::now();
+        let result = git.run(d.path(), &["-c", alias, "slow"], &[], Some(Duration::from_secs(1)));
+        assert!(matches!(result, Err(GitError::Timeout { .. })), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!marker.exists(), "시간 초과 뒤에도 자손이 남아 표지 파일을 썼다");
+        // 시간 안에 끝난 호출은 작업 개체와 상관없이 출력·종료 코드가 그대로다.
+        let quick = git.run(d.path(), &["-c", "alias.quick=!sh -c 'echo ok; exit 3'", "quick"], &[], Some(BOARD_GIT_TIMEOUT));
+        let quick = quick.unwrap();
+        assert_eq!((quick.code, quick.stdout.as_str()), (3, "ok\n"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn real_git_signal_exit_is_negative() {
@@ -735,7 +939,7 @@ mod tests {
 
     #[test]
     fn cache_allow_list_is_read_only() {
-        let cacheable: [&[&str]; 12] = [
+        let cacheable: [&[&str]; 14] = [
             &["rev-parse", "--git-path", "FETCH_HEAD"],
             &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
             &["ls-tree", "-r", "-z", "--name-only", "refs/remotes/origin/main", "--", "tickets/"],
@@ -746,10 +950,12 @@ mod tests {
             &["config", "--get", "branch.main.remote"],
             &["config", "--get-all", "remote.origin.url"],
             &["config", "--get-regexp", "^branch"],
+            &["config", "--get-regexp", "-z", "^(branch|remote)\\."],
+            &["config", "--get", "--null", "branch.main.remote"],
             &["config", "user.email"],
             &["rev-parse"],
         ];
-        let not_cacheable: [&[&str]; 17] = [
+        let not_cacheable: [&[&str]; 19] = [
             &["status", "--porcelain"],
             &["diff", "--quiet"],
             &["ls-files"],
@@ -760,6 +966,8 @@ mod tests {
             &["config", "--get", "--file", "f", "a.b"],
             &["config", "--get", "--global", "a.b"],
             &["config", "--get", "--blob", "HEAD:x", "a.b"],
+            &["config", "--get-regexp", "-z", "--file", "f", "^branch"],
+            &["config", "-z", "--file", "f", "--get", "a.b"],
             &["config"],
             &["symbolic-ref", "HEAD", "refs/heads/x"],
             &["symbolic-ref", "-d", "HEAD"],

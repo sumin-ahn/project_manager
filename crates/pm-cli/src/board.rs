@@ -230,7 +230,7 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
         }
         Err(FindTicketError::Engine(error)) => return Err(error.into()),
     };
-    if board_git::enabled(home, env)? && board_git::upstream(git, home).is_some() {
+    if board_git::enabled(home, env)? && board_git::upstream(git, home)?.is_some() {
         let verified = print_board_freshness(home, env, git, out)?;
         print_ticket_remote_mismatch(home, env, git, out, id, &status, verified)?;
     }
@@ -273,13 +273,13 @@ fn print_ticket_remote_mismatch(
     if !snapshot_verified || !STATUS_DIRS.contains(&local_status) || !board_git::enabled(home, env)? {
         return Ok(());
     }
-    let Some(upstream) = board_git::upstream(git, home) else { return Ok(()) };
+    let Some(upstream) = board_git::upstream(git, home)? else { return Ok(()) };
     let tracking = upstream.tracking();
-    let Some(remote_status) = board_git::remote_ticket_status(git, home, &tracking, ticket_id) else { return Ok(()) };
+    let Some(remote_status) = board_git::remote_ticket_status(git, home, &tracking, ticket_id)? else { return Ok(()) };
     if remote_status == local_status {
         return Ok(());
     }
-    let gap = match board_git::behind(git, home, &tracking) {
+    let gap = match board_git::behind(git, home, &tracking)? {
         Some(n) => format!("behind {n}"),
         None => "behind 판정불가".into(),
     };
