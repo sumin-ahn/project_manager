@@ -1,0 +1,445 @@
+//! 슬롯·task 기록 읽기·쓰기와 대여 기록 잠금 (Python `infra/pool_store.py` 의 기록 층).
+//!
+//! 대여 기록의 모든 읽기·고치기·쓰기는 대여 기록 잠금(`.local/worktree-leases.lock`) 한 구간 안에서 일어난다. 이 잠금은
+//! 가장 안쪽이고 다시 들어가지 않는다(같은 프로세스가 겹쳐 잡으면 멈춘다. 겹쳐 잡지 않는 것은 부르는 쪽 규칙이다).
+//! `read_*`·`write_*` 는 잠금 보유 전제이고, 조회 여섯은 스스로 잠금을 잡는다(Python 과 같다).
+//!
+//! 없는 파일만 빈 기록이고 읽기 실패·형식 실패는 오류다. Python 판은 관대한 읽기(`_read_records`·`_read_tasks`)에서
+//! 그것을 빈 목록으로 접고 객체가 아니거나 이름 없는 task 행을 조용히 뺀다(설계 "Python 판과 다른 동작" 1·2).
+
+use crate::fs::{exclusive_file_lock, write_atomic, FsError, DEFAULT_LOCK_MODE};
+use crate::lease_store::{load_lease_record, load_lease_rows, LeaseReadError};
+use crate::paths::{display, leases_file, leases_lock};
+use pm_core::exit::{EngineError, PmError};
+use pm_core::home::Home;
+use pm_core::worktree_records::{Lease, Task, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
+use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
+
+const LEASES_KEY: &str = "leases";
+const TASKS_KEY: &str = "tasks";
+
+/// `_lease_lock(home)` — 대여 기록 잠금(`fs::DEFAULT_LOCK_MODE`)을 잡은 동안 `body` 를 돌린다.
+pub fn with_lease_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+    exclusive_file_lock(&leases_lock(home), DEFAULT_LOCK_MODE, body)
+}
+
+/// `_read_records_raw_strict(home)` — 최상위 객체의 키·값(순서 그대로). 파일이 없으면 빈 목록. 잠금 보유 전제.
+pub fn read_records_raw(home: &Home) -> Result<Vec<(String, JValue)>, LeaseReadError> {
+    Ok(load_lease_record(&leases_file(home))?.unwrap_or_default())
+}
+
+/// `_write_records_raw(home, data)` — 부모 폴더를 만들고 `json.dumps(indent=2, ensure_ascii=False) + "\n"` 을 원자 교체로
+/// 쓴다. 잠금 보유 전제.
+pub fn write_records_raw(home: &Home, top: &[(String, JValue)]) -> Result<(), EngineError> {
+    let path = leases_file(home);
+    let parent = path.parent().expect("대여 기록은 .local 아래에 있다");
+    std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
+    let text = dumps(&JValue::Obj(top.to_vec()), JsonLayout::Indent2) + "\n";
+    Ok(write_atomic(&path, text.as_bytes())?)
+}
+
+/// 행 하나의 형식 실패를 그 기록 파일의 형식 오류로.
+fn row_format(home: &Home) -> impl Fn(String) -> LeaseReadError + '_ {
+    move |detail| LeaseReadError::Format { path: display(&leases_file(home)), detail }
+}
+
+/// `_read_records_strict(home)` — `leases` 의 행. 파일이나 키가 없으면 빈 목록. 잠금 보유 전제.
+pub fn read_leases(home: &Home) -> Result<Vec<Lease>, LeaseReadError> {
+    let rows = load_lease_rows(&leases_file(home))?.unwrap_or_default();
+    rows.iter().enumerate().map(|(index, row)| Lease::from_row(index, row).map_err(row_format(home))).collect()
+}
+
+/// `_read_tasks_strict(home)` — `tasks` 의 행. 파일이나 키가 없으면 빈 목록. 잠금 보유 전제.
+pub fn read_tasks(home: &Home) -> Result<Vec<Task>, LeaseReadError> {
+    let top = read_records_raw(home)?;
+    let rows = match top.iter().find(|(key, _)| key == TASKS_KEY).map(|(_, value)| value) {
+        None => return Ok(Vec::new()),
+        Some(JValue::Arr(rows)) => rows,
+        Some(_) => return Err(row_format(home)("tasks 가 배열이 아니다".into())),
+    };
+    rows.iter().enumerate().map(|(index, row)| Task::from_row(index, row).map_err(row_format(home))).collect()
+}
+
+/// 다시 읽은 최상위에서 `key` 의 값만 바꿔 쓴다(그 자리 그대로, 없으면 끝에 더한다. 다른 키는 그대로).
+fn write_collection(home: &Home, key: &str, rows: Vec<JValue>) -> Result<(), EngineError> {
+    let mut top = read_records_raw(home)?;
+    match top.iter_mut().find(|(existing, _)| existing == key) {
+        Some((_, value)) => *value = JValue::Arr(rows),
+        None => top.push((key.to_string(), JValue::Arr(rows))),
+    }
+    write_records_raw(home, &top)
+}
+
+/// `_write_records(home, leases)` — `leases` 만 바꿔 쓴다. 잠금 보유 전제.
+pub fn write_leases(home: &Home, leases: &[Lease]) -> Result<(), EngineError> {
+    write_collection(home, LEASES_KEY, leases.iter().map(Lease::to_row).collect())
+}
+
+/// `_write_tasks(home, tasks)` — `tasks` 만 바꿔 쓴다. 잠금 보유 전제.
+pub fn write_tasks(home: &Home, tasks: &[Task]) -> Result<(), EngineError> {
+    write_collection(home, TASKS_KEY, tasks.iter().map(Task::to_row).collect())
+}
+
+/// 잠금 안에서 대여 행을 읽는다.
+fn locked_leases(home: &Home) -> Result<Vec<Lease>, PmError> {
+    with_lease_lock(home, || Ok(read_leases(home).map_err(EngineError::from)?))
+}
+
+/// 잠금 안에서 task 행을 읽는다.
+fn locked_tasks(home: &Home) -> Result<Vec<Task>, PmError> {
+    with_lease_lock(home, || Ok(read_tasks(home).map_err(EngineError::from)?))
+}
+
+/// `list_leases(home)` — 대여 기록 전체.
+pub fn list_leases(home: &Home) -> Result<Vec<Lease>, PmError> {
+    locked_leases(home)
+}
+
+/// `read_lease(home, slot)`·`read_lease_strict` — `slot` 이 같은 첫 행.
+pub fn read_lease(home: &Home, slot: &str) -> Result<Option<Lease>, PmError> {
+    Ok(locked_leases(home)?.into_iter().find(|lease| lease.slot == slot))
+}
+
+/// `slots_for_task(home, name)` — state 가 "leased" 이고 session 이 `name` 인 행, 파일 순서.
+pub fn slots_for_task(home: &Home, name: &str) -> Result<Vec<Lease>, PmError> {
+    Ok(locked_leases(home)?.into_iter().filter(|lease| lease.state == LEASE_STATE_LEASED && lease.session == name).collect())
+}
+
+/// `_slot_role(home, slot)` — 그 행의 role, 행이 없으면 "work".
+pub fn slot_role(home: &Home, slot: &str) -> Result<String, PmError> {
+    Ok(read_lease(home, slot)?.map_or_else(|| LEASE_ROLE_WORK.to_string(), |lease| lease.role))
+}
+
+/// `list_tasks(home)` — task 행 전체.
+pub fn list_tasks(home: &Home) -> Result<Vec<Task>, PmError> {
+    locked_tasks(home)
+}
+
+/// `find_task(home, name)` — `name` 이 같은 첫 행.
+pub fn find_task(home: &Home, name: &str) -> Result<Option<Task>, PmError> {
+    Ok(locked_tasks(home)?.into_iter().find(|task| task.name == name))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Python `test_worktree_pool.py` 의 기록 왕복 8개와 바꿔 옮김 1개, `test_file_lock.py` 1개,
+    //! `test_pm_bootstrap_phase0.py` 1개(설계 시험 대응표)와 이 층의 오류·잠금 시험.
+    use super::*;
+    use crate::paths::home_at;
+    use crate::tempdir::TempDir;
+    use pm_core::worktree_records::LEASE_ROLE_READONLY;
+    use pm_pycompat::pyjson::loads;
+
+    fn home() -> (TempDir, Home) {
+        let d = TempDir::new();
+        let home = home_at(d.path(), None, None).unwrap();
+        (d, home)
+    }
+
+    fn seed(home: &Home, text: &str) {
+        std::fs::create_dir_all(&home.local_dir).unwrap();
+        std::fs::write(leases_file(home), text).unwrap();
+    }
+
+    fn written(home: &Home) -> String {
+        std::fs::read_to_string(leases_file(home)).unwrap()
+    }
+
+    fn json(text: &str) -> JValue {
+        loads(text).unwrap()
+    }
+
+    /// 잠금 안에서 `leases` 를 읽어 그대로 다시 쓴다(Python `_write_records(home, _read_records(home))`).
+    fn rewrite_leases(home: &Home) {
+        with_lease_lock(home, || Ok(write_leases(home, &read_leases(home).map_err(EngineError::from)?)?)).unwrap();
+    }
+
+    fn engine(error: PmError) -> EngineError {
+        match error {
+            PmError::Engine(error) => error,
+            PmError::Reject(text) => panic!("거절이 아니다: {text}"),
+        }
+    }
+
+    // ── test_worktree_pool.py ──
+
+    #[test]
+    fn old_test_cmd_field_survives_records_rewrite() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": "make slot-a"}, {"slot": "work/A_2", "repo": "A", "session": "", "started": "t", "state": "idle"}]}"#);
+        rewrite_leases(&home);
+        let rewritten = json(&written(&home));
+        let rows = match rewritten.get("leases") {
+            Some(JValue::Arr(rows)) => rows.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(rows[0].get("test_cmd"), Some(&JValue::Str("make slot-a".into())));
+        assert!(rows[1].get("test_cmd").is_none());
+        let reloaded = list_leases(&home).unwrap();
+        assert_eq!(reloaded[0].extra, vec![("test_cmd".to_string(), JValue::Str("make slot-a".into()))]);
+    }
+
+    #[test]
+    fn read_lease_returns_matching_lease_or_none() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "s", "started": "t", "state": "leased"}]}"#);
+        assert_eq!(read_lease(&home, "work/A_1").unwrap().unwrap().slot, "work/A_1");
+        assert_eq!(read_lease(&home, "work/A_9").unwrap(), None);
+    }
+
+    #[test]
+    fn read_records_old_file_without_git_rewrite_lossless() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
+        rewrite_leases(&home);
+        assert_eq!(
+            written(&home),
+            "{\n  \"leases\": [\n    {\n      \"slot\": \"work/A_1\",\n      \"repo\": \"A\",\n      \"session\": \"me\",\n      \"started\": \"t\",\n      \"state\": \"leased\"\n    }\n  ]\n}\n"
+        );
+    }
+
+    #[test]
+    fn read_records_preserves_unknown_keys_through_rewrite() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "git": {"branch": "A_1", "head": "def", "submodules": [], "recorded_at": "t"}, "task": "myjob"}]}"#);
+        rewrite_leases(&home);
+        let rewritten = json(&written(&home));
+        let JValue::Arr(rows) = rewritten.get("leases").unwrap() else { panic!() };
+        assert_eq!(rows[0].get("task"), Some(&JValue::Str("myjob".into())));
+        assert_eq!(rows[0].get("git").and_then(|git| git.get("head")), Some(&JValue::Str("def".into())));
+    }
+
+    #[test]
+    fn slot_role_helper_defaults_work_for_absent() {
+        let (_d, home) = home();
+        assert_eq!(slot_role(&home, "work/absent_9").unwrap(), "work");
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
+        assert_eq!(slot_role(&home, "work/A_1").unwrap(), "work");
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "", "started": "t", "state": "leased", "role": "readonly"}]}"#);
+        assert_eq!(slot_role(&home, "work/A_1").unwrap(), LEASE_ROLE_READONLY);
+    }
+
+    #[test]
+    fn slots_for_task_returns_only_leased_owned() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [
+            {"slot": "work/A_1", "repo": "A", "session": "job", "started": "t", "state": "leased"},
+            {"slot": "work/A_2", "repo": "A", "session": "job", "started": "t", "state": "idle"},
+            {"slot": "work/B_1", "repo": "B", "session": "other", "started": "t", "state": "leased"}]}"#);
+        let slots: Vec<String> = slots_for_task(&home, "job").unwrap().into_iter().map(|lease| lease.slot).collect();
+        assert_eq!(slots, ["work/A_1"]);
+    }
+
+    #[test]
+    fn write_records_preserves_sibling_tasks_collection() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}], "tasks": [{"name": "job1", "prefix": "PAY", "started": "t"}], "future_top_level": {"x": 1}}"#);
+        rewrite_leases(&home);
+        assert_eq!(
+            dumps(&json(&written(&home)), JsonLayout::OneLine),
+            r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}], "tasks": [{"name": "job1", "prefix": "PAY", "started": "t"}], "future_top_level": {"x": 1}}"#
+        );
+    }
+
+    #[test]
+    fn write_tasks_preserves_sibling_leases_collection() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
+        let task = Task { name: "job1".into(), prefix: None, session: String::new(), started: "t".into(), extra: Vec::new() };
+        with_lease_lock(&home, || Ok(write_tasks(&home, &[task])?)).unwrap();
+        assert_eq!(
+            dumps(&json(&written(&home)), JsonLayout::OneLine),
+            r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}], "tasks": [{"name": "job1", "prefix": null, "session": "", "started": "t"}]}"#
+        );
+    }
+
+    /// 바꿔 옮김(다른 동작 6): 옛 `branch` 가 든 파일을 읽어 다시 쓰면 그 키가 남는다.
+    #[test]
+    fn read_records_legacy_file_with_branch_key_loads_clean() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "branch": "stale-copy", "session": "me", "started": "t", "state": "leased"}]}"#);
+        let leases = list_leases(&home).unwrap();
+        assert_eq!(leases.len(), 1);
+        assert_eq!(leases[0].slot, "work/A_1");
+        rewrite_leases(&home);
+        assert_eq!(
+            dumps(&json(&written(&home)), JsonLayout::OneLine),
+            r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "branch": "stale-copy"}]}"#
+        );
+    }
+
+    // ── test_file_lock.py, test_pm_bootstrap_phase0.py ──
+
+    #[test]
+    fn worktree_pool_lease_lock_keeps_its_path_and_permission_convention() {
+        let (d, home) = home();
+        let lock = d.path().join(".project_manager").join(".local").join("worktree-leases.lock");
+        assert!(!lock.exists());
+        with_lease_lock(&home, || Ok(())).unwrap();
+        assert!(lock.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let umask_applied = 0o644 & !current_umask();
+            assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, umask_applied);
+        }
+    }
+
+    /// 지금 umask(바꾸지 않고 읽는다 — 시험용 파일 하나를 0o777 로 만들어 본다).
+    #[cfg(unix)]
+    fn current_umask() -> u32 {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let d = TempDir::new();
+        let probe = d.path().join("probe");
+        std::fs::OpenOptions::new().write(true).create(true).mode(0o777).open(&probe).unwrap();
+        0o777 & !(std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777)
+    }
+
+    #[test]
+    fn readonly_slot_never_enters_the_task_slot_set() {
+        let (_d, home) = home();
+        seed(&home, r#"{"leases": [
+            {"slot": "work/A_1", "repo": "A", "session": "mytask", "started": "2026-08-22T00:00:00+00:00", "state": "leased", "bound": true},
+            {"slot": "work/A_9", "repo": "A", "session": "", "started": "2026-08-22T00:00:00+00:00", "state": "leased", "role": "readonly"}],
+            "tasks": []}"#);
+        let held: Vec<String> = slots_for_task(&home, "mytask").unwrap().into_iter().map(|lease| lease.slot).collect();
+        assert_eq!(held, ["work/A_1"]);
+        let roles: Vec<(String, String)> = list_leases(&home).unwrap().into_iter().map(|lease| (lease.slot, lease.role)).collect();
+        assert_eq!(roles, [("work/A_1".to_string(), "work".to_string()), ("work/A_9".to_string(), "readonly".to_string())]);
+    }
+
+    // ── 이 층의 동작 ──
+
+    /// 파일이 없으면 빈 기록이고, 조회는 잠금 파일(과 `.local`)을 만든다. 쓰기는 `{"leases": [...]}` 를 만든다.
+    #[test]
+    fn missing_record_reads_empty_and_queries_create_the_lock_file() {
+        let queries: [(&str, fn(&Home) -> Result<usize, PmError>); 6] = [
+            ("list_leases", |home| list_leases(home).map(|rows| rows.len())),
+            ("read_lease", |home| read_lease(home, "work/A_1").map(|row| usize::from(row.is_some()))),
+            ("slots_for_task", |home| slots_for_task(home, "job").map(|rows| rows.len())),
+            ("slot_role", |home| slot_role(home, "work/A_1").map(|role| usize::from(role != "work"))),
+            ("list_tasks", |home| list_tasks(home).map(|rows| rows.len())),
+            ("find_task", |home| find_task(home, "job").map(|row| usize::from(row.is_some()))),
+        ];
+        for (name, query) in queries {
+            let (_d, home) = home();
+            assert!(!home.local_dir.exists());
+            assert_eq!(query(&home).unwrap(), 0, "{name}");
+            assert!(leases_lock(&home).is_file(), "{name} 이 잠금을 잡았다");
+            assert!(!leases_file(&home).exists(), "{name} 은 기록을 만들지 않는다");
+        }
+        let (_d, home) = home();
+        assert!(read_records_raw(&home).unwrap().is_empty());
+        assert!(read_leases(&home).unwrap().is_empty() && read_tasks(&home).unwrap().is_empty());
+        let lease = Lease::from_row(0, &json(r#"{"slot": "work/A_1", "repo": "A"}"#)).unwrap();
+        write_leases(&home, &[lease]).unwrap();
+        assert_eq!(
+            written(&home),
+            "{\n  \"leases\": [\n    {\n      \"slot\": \"work/A_1\",\n      \"repo\": \"A\",\n      \"session\": \"\",\n      \"started\": \"\",\n      \"state\": \"leased\"\n    }\n  ]\n}\n"
+        );
+    }
+
+    /// 없는 키는 끝에 더하고, 있는 키는 그 자리에서 바꾼다(Python dict 대입).
+    #[test]
+    fn missing_collection_key_is_appended_at_the_end() {
+        let (_d, home) = home();
+        seed(&home, r#"{"tasks": [], "z": 1}"#);
+        write_leases(&home, &[]).unwrap();
+        assert_eq!(dumps(&json(&written(&home)), JsonLayout::OneLine), r#"{"tasks": [], "z": 1, "leases": []}"#);
+        seed(&home, r#"{"z": 1, "leases": [], "a": 2}"#);
+        let task = Task { name: "가".into(), prefix: Some("P".into()), session: "s".into(), started: "t".into(), extra: Vec::new() };
+        write_tasks(&home, &[task]).unwrap();
+        write_leases(&home, &[]).unwrap();
+        assert_eq!(
+            written(&home),
+            "{\n  \"z\": 1,\n  \"leases\": [],\n  \"a\": 2,\n  \"tasks\": [\n    {\n      \"name\": \"가\",\n      \"prefix\": \"P\",\n      \"session\": \"s\",\n      \"started\": \"t\"\n    }\n  ]\n}\n"
+        );
+    }
+
+    /// 다른 동작 1·2·7: 손상·형식 실패 기록은 조회 여섯 모두에서 엔진 오류다(Python 판은 빈 값으로 접는다).
+    #[test]
+    fn damaged_records_are_errors_in_every_query() {
+        let damaged = [
+            ("{", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", true, true),
+            ("[]", "최상위 값이 객체가 아니다", true, true),
+            (r#"{"leases": {}}"#, "leases 가 배열이 아니다", true, false),
+            (r#"{"leases": [1]}"#, "leases[0] 가 객체가 아니다", true, false),
+            (r#"{"leases": [{"slot": "s", "repo": "A", "session": null}]}"#, "leases[0].session 가 글이 아니다", true, false),
+            (r#"{"tasks": {}}"#, "tasks 가 배열이 아니다", false, true),
+            (r#"{"tasks": [1, {"name": ""}]}"#, "tasks[0] 가 이름 있는 객체가 아니다", false, true),
+            (r#"{"tasks": [{"name": "j"}, {"name": ""}]}"#, "tasks[1] 가 이름 있는 객체가 아니다", false, true),
+        ];
+        let lease_queries: [fn(&Home) -> Result<(), PmError>; 4] = [
+            |home| list_leases(home).map(drop),
+            |home| read_lease(home, "s").map(drop),
+            |home| slots_for_task(home, "job").map(drop),
+            |home| slot_role(home, "s").map(drop),
+        ];
+        let task_queries: [fn(&Home) -> Result<(), PmError>; 2] = [|home| list_tasks(home).map(drop), |home| find_task(home, "j").map(drop)];
+        for (text, detail, breaks_leases, breaks_tasks) in damaged {
+            let (_d, home) = home();
+            seed(&home, text);
+            let expected = format!("대여 기록 형식 오류: {}: {detail}", display(&leases_file(&home)));
+            for (queries, breaks) in [(&lease_queries[..], breaks_leases), (&task_queries[..], breaks_tasks)] {
+                for query in queries {
+                    match query(&home) {
+                        Err(error) => {
+                            assert!(breaks, "{text}");
+                            let error = engine(error);
+                            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("대여 기록", expected.as_str()), "{text}");
+                        }
+                        Ok(()) => assert!(!breaks, "{text} 를 빈 값으로 읽었다"),
+                    }
+                }
+            }
+            // 쓰기도 다시 읽기에서 같은 오류로 멈추고 파일을 바꾸지 않는다(최상위가 깨진 경우).
+            if breaks_leases && breaks_tasks {
+                assert_eq!(write_leases(&home, &[]).unwrap_err().detail, expected);
+                assert_eq!(write_tasks(&home, &[]).unwrap_err().detail, expected);
+                assert_eq!(written(&home), text);
+            }
+        }
+    }
+
+    /// 다른 동작 5: 기록 자리가 자기를 가리키는 링크(ELOOP)면 없음이 아니라 OS 오류다.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loop_in_place_is_an_os_error() {
+        let (_d, home) = home();
+        std::fs::create_dir_all(&home.local_dir).unwrap();
+        std::os::unix::fs::symlink(leases_file(&home), leases_file(&home)).unwrap();
+        let error = engine(list_leases(&home).unwrap_err());
+        assert_eq!(error.kind, "OSError");
+        assert!(error.detail.starts_with("[Errno 40] Too many levels of symbolic links: ") || error.detail.starts_with("[Errno 62] "), "{}", error.detail);
+        assert_eq!(engine(list_tasks(&home).unwrap_err()).kind, "OSError");
+    }
+
+    /// 다른 동작 8: 쓰기가 교체에서 실패하면 원본(여기서는 비지 않은 폴더)이 그대로이고 임시 파일이 남지 않는다.
+    #[test]
+    fn failed_replace_leaves_original_and_no_temp_file() {
+        let (_d, home) = home();
+        let place = leases_file(&home);
+        std::fs::create_dir_all(place.join("inside")).unwrap();
+        let error = write_records_raw(&home, &[("leases".to_string(), JValue::Arr(Vec::new()))]).unwrap_err();
+        #[cfg(unix)]
+        assert_eq!(error.kind, "IsADirectoryError");
+        #[cfg(windows)]
+        assert!(!error.kind.is_empty());
+        assert!(place.join("inside").is_dir(), "원본 폴더 그대로");
+        let temp = home.local_dir.join("worktree-leases.json.tmp");
+        assert!(!temp.exists(), "임시 파일이 남지 않는다");
+        let names: Vec<_> = std::fs::read_dir(&home.local_dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, [std::ffi::OsString::from("worktree-leases.json")]);
+    }
+
+    /// 앞서 죽은 쓰기가 남긴 임시 파일은 다음 쓰기가 덮는다.
+    #[test]
+    fn leftover_temp_file_is_overwritten() {
+        let (_d, home) = home();
+        std::fs::create_dir_all(&home.local_dir).unwrap();
+        std::fs::write(home.local_dir.join("worktree-leases.json.tmp"), "x".repeat(4096)).unwrap();
+        write_records_raw(&home, &[]).unwrap();
+        assert_eq!(written(&home), "{}\n");
+        assert!(!home.local_dir.join("worktree-leases.json.tmp").exists());
+    }
+}

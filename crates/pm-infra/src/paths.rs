@@ -522,6 +522,56 @@ pub fn resolve_read_board(home: &Home) -> Result<(PathBuf, Option<PathBuf>), Pat
     Ok((board_root_at(&data_home)?, Some(data_home)))
 }
 
+/// `leases_lock` — 대여 기록 잠금 파일.
+pub fn leases_lock(home: &Home) -> PathBuf {
+    home.local_dir.join("worktree-leases.lock")
+}
+
+/// `tasks_dir` — task 서술 폴더들의 뿌리.
+pub fn tasks_dir(home: &Home) -> PathBuf {
+    home.local_dir.join("tasks")
+}
+
+/// `task_dir(home, name)` — 이름을 검사하지 않고 붙인다(Python 과 같다. 검사는 부르는 쪽).
+pub fn task_dir(home: &Home, name: &str) -> PathBuf {
+    tasks_dir(home).join(name)
+}
+
+/// `task_todo_file` — task 의 열린 할 일 문서.
+pub fn task_todo_file(home: &Home, name: &str) -> PathBuf {
+    task_dir(home, name).join("todo.json")
+}
+
+/// `_task_todo_lock_file` — 할 일 문서의 배타 잠금.
+pub fn task_todo_lock_file(home: &Home, name: &str) -> PathBuf {
+    task_dir(home, name).join("todo.lock")
+}
+
+/// `task_pm_state_file` — task 연속성 문서.
+pub fn task_pm_state_file(home: &Home, name: &str) -> PathBuf {
+    task_dir(home, name).join("pm_state.md")
+}
+
+/// `_task_pm_state_template_file` — task 연속성 문서의 틀(홈 뿌리의 wiki).
+pub fn task_pm_state_template_file(home: &Home) -> PathBuf {
+    home.root.join(PM_DIR_NAME).join(WIKI_DIR_NAME).join("pm_state.template.md")
+}
+
+/// `work_dir` — 슬롯 작업 폴더의 뿌리.
+pub fn work_dir(home: &Home) -> PathBuf {
+    home.root.join("work")
+}
+
+/// `repos_dir` — 공용 bare 저장소 폴더.
+pub fn repos_dir(home: &Home) -> PathBuf {
+    home.root.join(BARE_REPOS_DIR_NAME)
+}
+
+/// `bare_repo_path(home, repo)` — `.repos/<repo>.git`.
+pub fn bare_repo_path(home: &Home, repo: &str) -> PathBuf {
+    repos_dir(home).join(format!("{repo}.{GIT_SUFFIX}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,5 +1002,29 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn slot_and_task_record_paths() {
+        let home = Home {
+            root: PathBuf::from("R"),
+            board_root: PathBuf::from("R/b"),
+            local_dir: PathBuf::from("P").join(".project_manager").join(".local"),
+            local_conf: PathBuf::from("P/.project_manager/local.conf"),
+        };
+        let local = PathBuf::from("P").join(".project_manager").join(".local");
+        assert_eq!(leases_lock(&home), local.join("worktree-leases.lock"));
+        assert_eq!(tasks_dir(&home), local.join("tasks"));
+        assert_eq!(task_dir(&home, "job"), local.join("tasks").join("job"));
+        assert_eq!(task_todo_file(&home, "job"), local.join("tasks").join("job").join("todo.json"));
+        assert_eq!(task_todo_lock_file(&home, "job"), local.join("tasks").join("job").join("todo.lock"));
+        assert_eq!(task_pm_state_file(&home, "job"), local.join("tasks").join("job").join("pm_state.md"));
+        assert_eq!(
+            task_pm_state_template_file(&home),
+            PathBuf::from("R").join(".project_manager").join("wiki").join("pm_state.template.md")
+        );
+        assert_eq!(work_dir(&home), PathBuf::from("R").join("work"));
+        assert_eq!(repos_dir(&home), PathBuf::from("R").join(".repos"));
+        assert_eq!(bare_repo_path(&home, "code"), PathBuf::from("R").join(".repos").join("code.git"));
     }
 }

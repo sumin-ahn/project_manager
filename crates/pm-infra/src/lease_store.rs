@@ -12,8 +12,9 @@ use crate::stores::local_config;
 use pm_core::conf_schema;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
+use pm_core::identity_args::RecordStatus;
 use pm_pycompat::pyfmt::py_strip;
-use pm_pycompat::pyjson::{loads, JValue, JsonError, JsonErrorKind};
+use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonError, JsonErrorKind};
 use std::path::Path;
 use std::time::Duration;
 
@@ -73,8 +74,8 @@ impl From<LeaseReadError> for EngineError {
     }
 }
 
-/// `_load_lease_rows(leases_file)` — `leases` 배열의 행(거르지 않는다). 파일이 없으면 None, `leases` 키가 없으면 빈 목록.
-pub fn load_lease_rows(path: &Path) -> Result<Option<Vec<JValue>>, LeaseReadError> {
+/// 대여 기록 최상위 객체의 키·값(순서 그대로). 파일이 없으면 None. `_read_records_raw_strict` 와 `_load_lease_rows` 의 읽기 몫.
+pub(crate) fn load_lease_record(path: &Path) -> Result<Option<Vec<(String, JValue)>>, LeaseReadError> {
     let text = match read_text(path) {
         Ok(text) => text,
         Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
@@ -85,27 +86,19 @@ pub fn load_lease_rows(path: &Path) -> Result<Option<Vec<JValue>>, LeaseReadErro
         JsonErrorKind::Invalid => LeaseReadError::Format { path: shown.clone(), detail: error.message },
         JsonErrorKind::TooDeep | JsonErrorKind::LoneSurrogate => LeaseReadError::Unsupported { path: shown.clone(), error },
     })?;
-    let JValue::Obj(top) = data else {
-        return Err(LeaseReadError::Format { path: shown, detail: "최상위 값이 객체가 아니다".into() });
-    };
-    match top.into_iter().find(|(key, _)| key == "leases").map(|(_, value)| value) {
-        None => Ok(Some(Vec::new())),
-        Some(JValue::Arr(rows)) => Ok(Some(rows)),
-        Some(_) => Err(LeaseReadError::Format { path: shown, detail: "leases 가 배열이 아니다".into() }),
+    match data {
+        JValue::Obj(top) => Ok(Some(top)),
+        _ => Err(LeaseReadError::Format { path: shown, detail: "최상위 값이 객체가 아니다".into() }),
     }
 }
 
-/// Python 참·거짓(`if sess:`).
-fn truthy(value: &JValue) -> bool {
-    match value {
-        JValue::Null => false,
-        JValue::Bool(flag) => *flag,
-        JValue::Int(number) => *number != 0,
-        JValue::BigInt(_) => true,
-        JValue::Float(number) => *number != 0.0,
-        JValue::Str(text) => !text.is_empty(),
-        JValue::Arr(items) => !items.is_empty(),
-        JValue::Obj(items) => !items.is_empty(),
+/// `_load_lease_rows(leases_file)` — `leases` 배열의 행(거르지 않는다). 파일이 없으면 None, `leases` 키가 없으면 빈 목록.
+pub fn load_lease_rows(path: &Path) -> Result<Option<Vec<JValue>>, LeaseReadError> {
+    let Some(top) = load_lease_record(path)? else { return Ok(None) };
+    match top.into_iter().find(|(key, _)| key == "leases").map(|(_, value)| value) {
+        None => Ok(Some(Vec::new())),
+        Some(JValue::Arr(rows)) => Ok(Some(rows)),
+        Some(_) => Err(LeaseReadError::Format { path: display(path), detail: "leases 가 배열이 아니다".into() }),
     }
 }
 
@@ -120,7 +113,7 @@ pub fn leased_sessions(path: &Path) -> Result<Vec<String>, LeaseReadError> {
         }
         match row.get("session") {
             Some(JValue::Str(session)) if !session.is_empty() => sessions.push(session.clone()),
-            Some(value) if truthy(value) => {
+            Some(value) if py_truthy(value) => {
                 return Err(LeaseReadError::Format {
                     path: display(path),
                     detail: format!("leases[{index}].session 이 글이 아니다"),
@@ -197,6 +190,42 @@ pub fn identity_tag(
         (Some(pm), Some(user)) => Some(format!("{user}/{pm}")),
         (Some(pm), None) => Some(pm),
     })
+}
+
+/// `_CODEX_HARNESS_SESSION_MARKERS` — 값이 비지 않으면 Codex 하네스 안이다.
+const CODEX_HARNESS_SESSION_MARKERS: [&str; 2] = ["CODEX_THREAD_ID", "CODEX_CI"];
+/// Codex 의 스킬 진입 접두와 그 밖(slash)의 접두.
+const CODEX_SKILL_PREFIX: &str = "$";
+const SLASH_SKILL_PREFIX: &str = "/";
+
+/// `_runtime_skill_entry_prefix()` — Codex 표지 변수 가운데 비지 않은 값이 있으면 `$`, 아니면 `/`.
+pub fn runtime_skill_entry_prefix(env: &Env) -> &'static str {
+    let codex = CODEX_HARNESS_SESSION_MARKERS.iter().any(|key| env.get_os(key).is_some_and(|value| !value.is_empty()));
+    if codex { CODEX_SKILL_PREFIX } else { SLASH_SKILL_PREFIX }
+}
+
+/// `_runtime_skill_entry(skill)` — 사용자에게 보일 이 하네스의 PM 스킬 호출 표기.
+pub fn runtime_skill_entry(env: &Env, skill: &str) -> String {
+    format!("{}{skill}", runtime_skill_entry_prefix(env))
+}
+
+/// 객체 행만(Python `isinstance(row, dict)`).
+fn object_rows(rows: Vec<JValue>) -> Vec<JValue> {
+    rows.into_iter().filter(|row| matches!(row, JValue::Obj(_))).collect()
+}
+
+/// `_read_lease_rows_status(leases_file)` — 파일이 없으면 (Missing, 빈 목록), 읽으면 (Ok, 객체 행). 읽기·형식 실패는 오류다
+/// (Python 판의 `ledger-unreadable` 상태가 없다).
+pub fn read_lease_rows_status(path: &Path) -> Result<(RecordStatus, Vec<JValue>), LeaseReadError> {
+    Ok(match load_lease_rows(path)? {
+        None => (RecordStatus::Missing, Vec::new()),
+        Some(rows) => (RecordStatus::Ok, object_rows(rows)),
+    })
+}
+
+/// `_lease_dict_rows(leases_file)` — 객체 행만. 파일이 없으면 빈 목록, 읽기·형식 실패는 오류다.
+pub fn lease_dict_rows(path: &Path) -> Result<Vec<JValue>, LeaseReadError> {
+    Ok(load_lease_rows(path)?.map(object_rows).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -526,5 +555,44 @@ mod tests {
         let (_d, home) = home_with(None, None);
         let env = Env::from_pairs([("PM_SESSION_NAME", "pm-1")]);
         assert_eq!(identity_tag(&home, &env, &no_git(), Some("s2"), Some("u2")).unwrap().as_deref(), Some("u2/s2"));
+    }
+
+    // ── 기록 상태 읽기와 스킬 표기(이 티켓이 옮김) ──
+
+    /// 다른 동작 3: 손상 기록은 "읽을 수 없음" 상태가 아니라 오류다.
+    #[test]
+    fn read_lease_rows_status_missing_ok_and_damaged() {
+        let d = TempDir::new();
+        let absent = d.path().join("absent.json");
+        assert_eq!(read_lease_rows_status(&absent).unwrap(), (RecordStatus::Missing, Vec::new()));
+        assert_eq!(lease_dict_rows(&absent).unwrap(), Vec::<JValue>::new());
+        let (_d, p) = record(br#"{"leases": [1, "x", {"slot": "work/A_1"}, null, {}], "tasks": 3}"#);
+        let objects = vec![loads(r#"{"slot": "work/A_1"}"#).unwrap(), JValue::Obj(Vec::new())];
+        assert_eq!(read_lease_rows_status(&p).unwrap(), (RecordStatus::Ok, objects.clone()));
+        assert_eq!(lease_dict_rows(&p).unwrap(), objects);
+        let (_d, p) = record(b"{}");
+        assert_eq!(read_lease_rows_status(&p).unwrap(), (RecordStatus::Ok, Vec::new()), "leases 키 없음은 읽힌 빈 기록");
+        for (bytes, detail) in [(&b"[]"[..], "최상위 값이 객체가 아니다"), (b"{\"leases\": {}}", "leases 가 배열이 아니다")] {
+            let (_d, p) = record(bytes);
+            let expected = format!("대여 기록 형식 오류: {}: {detail}", display(&p));
+            assert_eq!(read_lease_rows_status(&p).unwrap_err().to_string(), expected);
+            assert_eq!(lease_dict_rows(&p).unwrap_err().to_string(), expected);
+        }
+        let folder = d.path().join("folder.json");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(read_lease_rows_status(&folder).unwrap_err(), LeaseReadError::Fs(_)));
+        assert!(matches!(lease_dict_rows(&folder).unwrap_err(), LeaseReadError::Fs(_)));
+    }
+
+    #[test]
+    fn runtime_skill_entry_prefix_follows_codex_markers() {
+        assert_eq!(runtime_skill_entry_prefix(&no_env()), "/");
+        assert_eq!(runtime_skill_entry(&no_env(), "pm-worktree"), "/pm-worktree");
+        for key in ["CODEX_THREAD_ID", "CODEX_CI"] {
+            assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([(key, "1")])), "$", "{key}");
+            assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([(key, "")])), "/", "빈 {key}");
+        }
+        assert_eq!(runtime_skill_entry(&Env::from_pairs([("CODEX_CI", ""), ("CODEX_THREAD_ID", "t")]), "pm-bootstrap"), "$pm-bootstrap");
+        assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([("CODEX_SESSION", "x")])), "/");
     }
 }

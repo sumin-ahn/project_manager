@@ -16,6 +16,8 @@ pub mod review_state;
 pub mod review_verdict;
 pub mod round_form;
 pub mod round_rules;
+pub mod task_rules;
 pub mod ticket_access;
 pub mod ticket_rules;
 pub mod verify_rules;
+pub mod worktree_records;

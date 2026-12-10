@@ -270,7 +270,7 @@ fn legacy_ticket_id_re() -> &'static Regex {
 }
 
 /// 파이썬 `\d` 한 글자의 10진 값. 유니코드 10진 숫자는 0 부터 9 까지 이어진 열로 놓인다(Unicode 안정성 정책).
-fn py_decimal_value(c: char) -> Option<u32> {
+pub(crate) fn py_decimal_value(c: char) -> Option<u32> {
     if let Some(value) = c.to_digit(10) {
         return Some(value);
     }
