@@ -613,9 +613,16 @@ mod tests {
         PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
     }
 
-    /// 격리한 실제 git — 사용자·시스템 설정을 읽지 않고, 시험 폴더 위로 저장소를 찾지 않는다.
+    /// 격리한 실제 git — 사용자·시스템 설정을 읽지 않고, 시험 폴더 위로 저장소를 찾지 않고, 물려받은 `GIT_` 접두
+    /// 변수(`GIT_DIR` 등)를 지운다.
     fn git(cwd: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let output = command
             .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
             .args(args)
             .current_dir(cwd)

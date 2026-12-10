@@ -52,6 +52,7 @@ fn pm(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
     cmd.arg("--home").arg(cwd).arg("board").args(args).current_dir(cwd);
     cmd.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
+    drop_inherited_git_env(&mut cmd);
     cmd.env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
     // 시험 임시 뿌리 위의 저장소(작업공간 checkout)와 그 설정을 읽지 않게 git 탐색을 여기서 멈춘다.
     cmd.env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"));
@@ -66,8 +67,20 @@ fn pm(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     }
 }
 
+/// 물려받은 환경의 `GIT_` 접두 변수(`GIT_DIR`·`GIT_INDEX_FILE`·`GIT_WORK_TREE` 등)를 지운다 — 시험을 부른 셸의 git 환경에
+/// 기대지 않는다.
+fn drop_inherited_git_env(cmd: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+            cmd.env_remove(name);
+        }
+    }
+}
+
 fn git(args: &[&str], cwd: &Path) -> String {
-    let o = Command::new("git")
+    let mut cmd = Command::new("git");
+    drop_inherited_git_env(&mut cmd);
+    let o = cmd
         .args(args)
         .current_dir(cwd)
         .env("GIT_CONFIG_GLOBAL", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig"))
