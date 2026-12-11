@@ -74,10 +74,11 @@ pub fn record_git_snapshot(ctx: &Ctx, slot: &str, base_branch: Option<&str>) -> 
 /// `merge-base --is-ancestor` 가 조상 판정을 못 하는 상태(기록 커밋이 저장소에 없음 등)로 알리는 종료 코드.
 const IS_ANCESTOR_UNKNOWN_COMMIT_RC: i32 = 128;
 
-/// `_is_ancestor` — `merge-base --is-ancestor <ancestor> <descendant>`. 종료 코드 0 참, 1 거짓, 128(커밋을 모름)도 거짓이다(K3, 후손이
+/// `_is_ancestor` — `merge-base --is-ancestor -- <ancestor> <descendant>`. 종료 코드 0 참, 1 거짓, 128(커밋을 모름)도 거짓이다(K3, 후손이
 /// 아니라 FAIL-LOUD 쪽). 그 밖은 엔진 오류(D6, Python 은 거짓).
 pub fn is_ancestor(git: &SlotGit, ancestor: &str, descendant: &str) -> Result<bool, SlotGitError> {
-    let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+    // 기록 head(대여 기록 칸)가 위치 인자로 가므로 `--` 뒤에 둔다.
+    let args = ["merge-base", "--is-ancestor", "--", ancestor, descendant];
     let output = git.run(&args)?;
     match output.code {
         0 => Ok(true),
@@ -356,7 +357,7 @@ mod tests {
             })
             .answer(&["rev-parse", "-q", "--verify", "HEAD"], move || ok(0, &format!("{head_sha}\n"), ""))
             .answer(&["submodule", "status"], || ok(0, "", ""))
-            .answer(&["merge-base", "--is-ancestor", OLD_SHA, NEW_SHA], move || ok(ancestor_rc, "", ""))
+            .answer(&["merge-base", "--is-ancestor", "--", OLD_SHA, NEW_SHA], move || ok(ancestor_rc, "", ""))
     }
 
     /// Python `_seed_git_lease(branch, head)` — git 칸이 있는 leased 행.
@@ -388,7 +389,7 @@ mod tests {
         // K3: 128(커밋을 모름)도 거짓, 그 밖(129)은 엔진 오류(D6, Python 은 거짓).
         let home = scripted_home();
         for (code, expected) in [(0, Some(true)), (1, Some(false)), (128, Some(false)), (129, None)] {
-            let git = ScriptedGit::new().answer(&["merge-base", "--is-ancestor", OLD_SHA, NEW_SHA], move || ok(code, "", "fatal: x\n"));
+            let git = ScriptedGit::new().answer(&["merge-base", "--is-ancestor", "--", OLD_SHA, NEW_SHA], move || ok(code, "", "fatal: x\n"));
             let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
             match expected {
                 Some(answer) => assert_eq!(is_ancestor(&slot_git, OLD_SHA, NEW_SHA).unwrap(), answer, "{code}"),
@@ -565,5 +566,17 @@ mod tests {
         let gone = real_compare(&home);
         assert_eq!((gone.live_branch.clone(), gone.branch_match, gone.head_relation), (JValue::Null, false, HeadRelation::Unknown));
         assert!(gone.fail_loud());
+    }
+
+    /// 리뷰 F-001: 기록 head(대여 기록 칸)는 `--` 뒤에 가서 `-` 로 시작해도 옵션이 아니다(실제 git 은 객체 이름 오류 128 → 거짓).
+    #[test]
+    fn is_ancestor_passes_recorded_heads_after_end_of_options() {
+        let home = SlotHome::new();
+        let real = crate::git::RealGit::new(&home.env).unwrap();
+        let slot_git = SlotGit::new(&real, &home.env, &home.slot).unwrap();
+        let mark = home.slot.join("MARK");
+        let evil = format!("--output={}", crate::paths::display(&mark));
+        assert!(!is_ancestor(&slot_git, &evil, "HEAD").unwrap());
+        assert!(!mark.exists());
     }
 }

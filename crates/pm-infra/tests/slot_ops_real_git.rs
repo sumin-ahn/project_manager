@@ -1714,9 +1714,9 @@ fn alloc_folder_validation_precedes_any_change() {
     let calls = spy.calls.borrow();
     let first = |prefix: &[&str]| calls.iter().position(|call| call.len() >= prefix.len() && call[..prefix.len()] == *prefix).unwrap();
     let rule = first(&["sparse-checkout"]);
-    assert!(first(&["version"]) < rule && first(&["ls-tree", "-z", "HEAD", "--", "a"]) < rule && first(&["status"]) < rule, "{calls:?}");
+    assert!(first(&["version"]) < rule && first(&["ls-tree", "-z", "--", "HEAD", "a"]) < rule && first(&["status"]) < rule, "{calls:?}");
     assert_eq!(calls.iter().filter(|call| *call == &["version"]).count(), 1);
-    assert_eq!(calls.iter().filter(|call| *call == &["ls-tree", "-z", "HEAD", "--", "a"]).count(), 1);
+    assert_eq!(calls.iter().filter(|call| *call == &["ls-tree", "-z", "--", "HEAD", "a"]).count(), 1);
 }
 
 // ── 폴더 지정과 submodule ──

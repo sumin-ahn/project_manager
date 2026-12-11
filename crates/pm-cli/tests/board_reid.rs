@@ -562,7 +562,10 @@ fn cli_reid_dispatches_to_cmd_reid() {
     let argv: Vec<std::ffi::OsString> =
         ["pm", "board", "reid", "T-0036", "T-finance-036", "--user-ack", "finance", "--dry-run"].iter().map(Into::into).collect();
     let parsed = pm_cli::cli::parse(argv).unwrap();
-    assert_eq!(parsed.command.name(), "reid");
+    match parsed.command {
+        pm_cli::cli::PmCommand::Board(command) => assert_eq!(command.name(), "reid"),
+        _ => panic!("board 명령이 아니다"),
+    }
     let home = board();
     seed_ticket(&home, "T-0036");
     let result = reid(&home, &["T-0036", "T-finance-036", "--user-ack", "finance", "--dry-run"]);

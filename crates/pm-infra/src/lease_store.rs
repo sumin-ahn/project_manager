@@ -7,14 +7,18 @@
 use crate::env::Env;
 use crate::fs::{is_absent, read_text, FsError};
 use crate::git::{GitError, GitRunner};
-use crate::paths::{display, leases_file};
+use crate::paths::{display, leases_file, SlotValueError};
 use crate::stores::local_config;
 use pm_core::conf_schema;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
-use pm_core::identity_args::{identity_coordinates, resolve_workspace_rows, Identity, RecordStatus, Workspace, WorkspaceResolutionError};
-use pm_pycompat::pyfmt::py_strip;
-use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonError, JsonErrorKind};
+use pm_core::identity_args::{
+    identity_coordinates, normalize_slot_value, resolve_workspace_rows, row_slot_numbers, slot_number_for_repo, slot_path_name, Identity,
+    RecordStatus, SlotPathResolution, SlotPathStatus, Workspace, WorkspaceResolutionError,
+};
+use pm_core::worktree_records::SlotResolutionError;
+use pm_pycompat::pyfmt::{py_repr_str, py_strip};
+use pm_pycompat::pyjson::{loads, py_str_or_empty, py_str_value, py_truthy, JValue, JsonError, JsonErrorKind};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -331,6 +335,125 @@ pub fn registered_worktrees(pm_home: &Path) -> Result<Vec<std::path::PathBuf>, c
         found.insert(candidate);
     }
     Ok(found.into_iter().collect())
+}
+
+/// 대여 행이 활성(leased)인가 — `state` 키가 없으면 활성(Python `row.get("state", "leased") == "leased"`).
+fn row_is_active(row: &JValue) -> bool {
+    match row.get("state") {
+        None => true,
+        Some(JValue::Str(state)) => state == LEASED_STATE,
+        Some(_) => false,
+    }
+}
+
+fn row_repo_is(row: &JValue, repo: &str) -> bool {
+    matches!(row.get("repo"), Some(JValue::Str(found)) if found == repo)
+}
+
+/// 대여 행 보유 상태.
+const LEASED_STATE: &str = "leased";
+
+/// `slot_path_resolution(repo, number, leases_file)` — `repo` 의 슬롯 번호 `number` 를 점유한 활성 행의 slot 경로 값과 판정.
+/// 번호 점유는 `_row_slot_numbers`(경로 값 ∪ session 값). 같은 번호를 서로 다른 경로가 주장하면 `Conflict`. 대여 기록 읽기·
+/// 형식 실패는 오류다(Python 의 "읽을 수 없음" 판정이 없다).
+pub fn slot_path_resolution(repo: &str, number: u64, leases_file: &Path) -> Result<SlotPathResolution, EngineError> {
+    let (status, rows) = read_lease_rows_status(leases_file).map_err(EngineError::from)?;
+    if status == RecordStatus::Missing {
+        return Ok(SlotPathResolution {
+            status: SlotPathStatus::RecordMissing,
+            path: None,
+            detail: format!("슬롯 대여 기록을 읽을 수 없다({})", display(leases_file)),
+        });
+    }
+    let mut slots = std::collections::BTreeSet::new();
+    for row in rows.iter().filter(|row| row_repo_is(row, repo) && row_is_active(row)) {
+        if row_slot_numbers(repo, row.get("slot"), row.get("session"))?.contains(&number) {
+            let slot = normalize_slot_value(&py_str_or_empty(row.get("slot")));
+            if !slot.is_empty() {
+                slots.insert(slot);
+            }
+        }
+    }
+    let quoted = py_repr_str(repo);
+    Ok(match slots.len() {
+        1 => SlotPathResolution { status: SlotPathStatus::Ok, path: slots.into_iter().next(), detail: String::new() },
+        0 => SlotPathResolution {
+            status: SlotPathStatus::RowAbsent,
+            path: None,
+            detail: format!("repo {quoted} 의 활성 행 중 슬롯 번호 {number} 를 점유한 행이 없다"),
+        },
+        count => SlotPathResolution {
+            status: SlotPathStatus::Conflict,
+            path: None,
+            detail: format!(
+                "repo {quoted} 슬롯 번호 {number} 를 서로 다른 경로 {count}개({})가 주장한다 — 기록이 서로 어긋나 임의로 고르지 않는다",
+                slots.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        },
+    })
+}
+
+/// `resolve_actor_workspace(repo, leases_file)` — `repo` 의 활성 슬롯이 하나면 그 행(정체성은 행의 session, 경로는 행의 slot).
+/// 활성 슬롯이 없거나 대여 기록 파일이 없으면 None. 둘 이상이거나 같은 슬롯 행들의 session 이 서로 다르면 거절. 대여 기록
+/// 읽기·형식 실패는 엔진 오류다(Python 은 None, 설계 W8).
+pub fn resolve_actor_workspace(repo: &str, leases_file: &Path) -> Result<Option<Workspace>, SlotValueError> {
+    let mut by_slot: Vec<(String, Vec<JValue>)> = Vec::new();
+    for row in lease_dict_rows(leases_file).map_err(EngineError::from)?.into_iter().filter(|row| row_repo_is(row, repo) && row_is_active(row)) {
+        let slot = normalize_slot_value(&py_str_or_empty(row.get("slot")));
+        if slot.is_empty() {
+            continue;
+        }
+        match by_slot.iter_mut().find(|(known, _)| *known == slot) {
+            Some((_, rows)) => rows.push(row),
+            None => by_slot.push((slot, vec![row])),
+        }
+    }
+    let quoted = py_repr_str(repo);
+    if by_slot.len() > 1 {
+        let mut keyed = Vec::new();
+        for (slot, _) in &by_slot {
+            keyed.push((slot_number_for_repo(repo, &slot_path_name(slot))?.unwrap_or(0), slot.clone()));
+        }
+        keyed.sort();
+        let listing: Vec<String> = keyed.into_iter().map(|(_, slot)| slot).collect();
+        return Err(SlotValueError::Refused(SlotResolutionError(format!(
+            "repo {quoted} 활성 슬롯 {}개({}) 중 하나로 특정할 수 없다 — `--slot <N>` 으로 명시하라.",
+            by_slot.len(),
+            listing.join(", ")
+        ))));
+    }
+    let Some((_, rows)) = by_slot.into_iter().next() else { return Ok(None) };
+    let mut sessions: Vec<String> = rows.iter().map(|row| py_repr_str(&py_str_or_empty(row.get("session")))).collect();
+    sessions.sort();
+    sessions.dedup();
+    if sessions.len() > 1 {
+        return Err(SlotValueError::Refused(SlotResolutionError(format!(
+            "repo {quoted} 슬롯 {} 에 session 이 서로 다른 기록 행이 {}개({}) — 기록이 서로 어긋나 임의로 고르지 않는다. `--slot <N>` 으로 \
+             명시하거나 슬롯 대여 기록을 정리하라.",
+            json_repr(rows[0].get("slot")),
+            sessions.len(),
+            sessions.join(", ")
+        ))));
+    }
+    let row = &rows[0];
+    let repo_value = match row.get("repo") {
+        Some(value) if py_truthy(value) => py_str_value(Some(value)),
+        _ => repo.to_string(),
+    };
+    Ok(Some(Workspace {
+        slot: py_str_value(row.get("slot")),
+        repo: Some(repo_value),
+        session: row.get("session").filter(|value| py_truthy(value)).map(|value| py_str_value(Some(value))),
+        readonly: matches!(row.get("role"), Some(JValue::Str(role)) if role == "readonly"),
+    }))
+}
+
+/// 대여 행 값의 Python `repr`(글이면 따옴표 꼴, 그 밖은 `str`).
+fn json_repr(value: Option<&JValue>) -> String {
+    match value {
+        Some(JValue::Str(text)) => py_repr_str(text),
+        other => py_str_value(other),
+    }
 }
 
 #[cfg(test)]
@@ -748,5 +871,95 @@ mod tests {
             let Err(crate::paths::PathError::TargetRepo(error)) = registered_worktrees(&pm_home) else { panic!("{body}") };
             assert_eq!(error.0, text);
         }
+    }
+
+    // ── R3-05 가 받은 정의: slot_path_resolution·resolve_actor_workspace ──
+
+    /// 바꿔 옮김 `test_slot_path_resolution_distinguishes_four_judgments` — 기록 없음·행 없음·모순·정상 넷을 가르고, 손상 기록은
+    /// 판정 값이 아니라 엔진 오류다(설계 W8, 다른 동작 D6).
+    #[test]
+    fn slot_path_resolution_distinguishes_judgments_and_fails_on_corruption() {
+        let d = TempDir::new();
+        let p = d.path().join("worktree-leases.json");
+        assert_eq!(slot_path_resolution("A", 1, &p).unwrap().status, SlotPathStatus::RecordMissing);
+        std::fs::write(&p, "{not valid json").unwrap();
+        let error = slot_path_resolution("A", 1, &p).unwrap_err();
+        assert_eq!(error.kind, "대여 기록", "{error:?}");
+        std::fs::write(&p, rows_json(&[r#"{"slot": "work/A_2", "repo": "A", "session": "A_2", "state": "leased"}"#])).unwrap();
+        let absent = slot_path_resolution("A", 1, &p).unwrap();
+        assert_eq!((absent.status, absent.path), (SlotPathStatus::RowAbsent, None));
+        assert_eq!(absent.detail, "repo 'A' 의 활성 행 중 슬롯 번호 1 를 점유한 행이 없다");
+        std::fs::write(
+            &p,
+            rows_json(&[
+                r#"{"slot": "work/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#,
+                r#"{"slot": "nested/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#,
+            ]),
+        )
+        .unwrap();
+        let conflict = slot_path_resolution("A", 1, &p).unwrap();
+        assert_eq!((conflict.status, conflict.path), (SlotPathStatus::Conflict, None));
+        assert_eq!(
+            conflict.detail,
+            "repo 'A' 슬롯 번호 1 를 서로 다른 경로 2개(nested/A_1, work/A_1)가 주장한다 — 기록이 서로 어긋나 임의로 고르지 않는다"
+        );
+        // 홈 자신을 가리키는 행(`.`)은 session 값으로 번호를 점유한다. idle 행과 다른 저장소 행은 보지 않는다.
+        std::fs::write(
+            &p,
+            rows_json(&[
+                r#"{"slot": ".", "repo": "A", "session": "A_1"}"#,
+                r#"{"slot": "work/A_1", "repo": "A", "session": "", "state": "idle"}"#,
+                r#"{"slot": "work/B_1", "repo": "B", "session": "A_1", "state": "leased"}"#,
+            ]),
+        )
+        .unwrap();
+        let ok = slot_path_resolution("A", 1, &p).unwrap();
+        assert_eq!((ok.status, ok.path.as_deref()), (SlotPathStatus::Ok, Some(".")));
+    }
+
+    fn actor(rows: &[&str]) -> Result<Option<Workspace>, SlotValueError> {
+        let (_d, p) = record(&rows_json(rows));
+        resolve_actor_workspace("A", &p)
+    }
+
+    fn refused(result: Result<Option<Workspace>, SlotValueError>) -> String {
+        match result {
+            Err(SlotValueError::Refused(refused)) => refused.0,
+            other => panic!("거절이 아니다: {other:?}"),
+        }
+    }
+
+    /// `test_actor_resolution_returns_task_name_session` — 행의 session(task 이름)과 slot 을 그대로 낸다. 활성 행이 없으면 None,
+    /// 둘 이상이면 번호 순 목록의 거절, 같은 슬롯 행의 session 이 다르면 거절, 손상 기록은 엔진 오류(설계 W8).
+    #[test]
+    fn actor_workspace_uses_row_values_and_refuses_ambiguity() {
+        let one = actor(&[r#"{"slot": "work/A_1", "repo": "A", "session": "pay-task", "state": "leased", "role": "readonly"}"#])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            one,
+            Workspace { slot: "work/A_1".into(), repo: Some("A".into()), session: Some("pay-task".into()), readonly: true }
+        );
+        assert_eq!(actor(&[r#"{"slot": "work/A_1", "repo": "A", "session": "", "state": "idle"}"#]).unwrap(), None);
+        let (_d, missing) = record(b"");
+        let missing = missing.with_file_name("absent.json");
+        assert_eq!(resolve_actor_workspace("A", &missing).unwrap(), None);
+        assert_eq!(
+            refused(actor(&[
+                r#"{"slot": "work/A_10", "repo": "A", "session": "x", "state": "leased"}"#,
+                r#"{"slot": "work/A_2", "repo": "A", "session": "y"}"#,
+            ])),
+            "repo 'A' 활성 슬롯 2개(work/A_2, work/A_10) 중 하나로 특정할 수 없다 — `--slot <N>` 으로 명시하라."
+        );
+        assert_eq!(
+            refused(actor(&[
+                r#"{"slot": "work/A_1", "repo": "A", "session": "x", "state": "leased"}"#,
+                r#"{"slot": "work/A_1/", "repo": "A", "session": "y", "state": "leased"}"#,
+            ])),
+            "repo 'A' 슬롯 'work/A_1' 에 session 이 서로 다른 기록 행이 2개('x', 'y') — 기록이 서로 어긋나 임의로 고르지 않는다. \
+             `--slot <N>` 으로 명시하거나 슬롯 대여 기록을 정리하라."
+        );
+        let (_d, corrupt) = record(b"{\"leases\": [");
+        assert!(matches!(resolve_actor_workspace("A", &corrupt), Err(SlotValueError::Engine(_))));
     }
 }

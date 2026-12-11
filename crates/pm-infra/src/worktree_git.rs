@@ -103,6 +103,24 @@ impl From<SlotGitError> for PmError {
     }
 }
 
+// ── 옵션 꼴 값 ───────────────────────────────────────────────────────────
+
+/// 위치 인자 거절의 오류 종류.
+const OPTION_LIKE_KIND: &str = "ValueError";
+
+/// 바깥 값(명령 인자·등록부 칸·대여 기록 칸·설정 값)이 git 의 위치 인자로 가는데 그 하위 명령이 `--` 로 값을 가르지 못하는 자리에서
+/// `-` 로 시작하는 값을 git 을 부르기 전에 엔진 오류로 거절한다. git 은 그런 값을 옵션으로 읽는다(`--upload-pack=…` 는 명령을 실행한다).
+/// `what` 은 값의 이름(오류 글에 쓴다).
+pub fn positional<'v>(value: &'v str, what: &str) -> Result<&'v str, EngineError> {
+    if value.starts_with('-') {
+        return Err(EngineError::new(
+            OPTION_LIKE_KIND,
+            format!("{what} {} 이 `-` 로 시작한다 — git 이 옵션으로 읽으므로 넘기지 않는다", pm_pycompat::pyfmt::py_repr_str(value)),
+        ));
+    }
+    Ok(value)
+}
+
 // ── 갇힌 git ─────────────────────────────────────────────────────────────
 
 /// Python `_real_git_runner(cwd)` 자리 — 한 작업 폴더에 묶인 갇힌 git.
@@ -851,5 +869,18 @@ mod tests {
         assert_eq!(names, expected);
         std::fs::remove_dir_all(home.home.root.join(".repos")).unwrap();
         assert!(discover_bares(&home.home).unwrap().is_empty());
+    }
+
+    /// 리뷰 F-001: 위치 인자 검사 — `-` 로 시작하면 `ValueError` 엔진 오류(값과 이름이 글에 든다), 그 밖은 값 그대로.
+    #[test]
+    fn positional_rejects_option_like_values() {
+        for value in ["main", "origin/main", "a-b", "", "@{-1}"] {
+            assert_eq!(positional(value, "기준").unwrap(), value);
+        }
+        for value in ["-x", "--upload-pack=touch MARK", "-"] {
+            let error = positional(value, "기준").unwrap_err();
+            assert_eq!(error.kind, "ValueError");
+            assert!(error.detail.starts_with("기준 '") && error.detail.contains("`-` 로 시작한다"), "{}", error.detail);
+        }
     }
 }

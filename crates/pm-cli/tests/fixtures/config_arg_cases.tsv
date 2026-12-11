@@ -1,0 +1,150 @@
+틀	config	[]	1	null
+틀	config	["bogus"]	2	null
+틀	config	["rep", "list"]	2	null
+틀	config	["help"]	2	null
+틀	config	["-h"]	0	null
+틀	config	["--help"]	0	null
+틀	config	["--version"]	2	null
+틀	config	["repo"]	0	null
+틀	config	["worktree"]	0	null
+틀	config	["repo", "bogus"]	2	null
+틀	config	["worktree", "bogus"]	2	null
+틀	config	["repo", "-h"]	0	null
+틀	config	["--hel"]	0	null
+틀	config	["verify", "--h"]	0	null
+repo add	config	["repo", "add", "code", "--git", "u"]	ok	{"base": null, "command": "repo", "git": "u", "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--g", "u"]	ok	{"base": null, "command": "repo", "git": "u", "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--git=u"]	ok	{"base": null, "command": "repo", "git": "u", "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add"]	2	null
+repo add	config	["repo", "add", "a", "b"]	2	null
+repo add	config	["repo", "add", "code", "--git"]	2	null
+repo add	config	["repo", "add", "code", "--protected", "main,develop"]	ok	{"base": null, "command": "repo", "git": null, "name": "code", "owner": null, "protected": "main,develop", "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--p", "x"]	ok	{"base": null, "command": "repo", "git": null, "name": "code", "owner": null, "protected": "x", "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--o", "me"]	ok	{"base": null, "command": "repo", "git": null, "name": "code", "owner": "me", "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--u", "me"]	ok	{"base": null, "command": "repo", "git": null, "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": "me"}
+repo add	config	["repo", "add", "code", "--b", "dev"]	ok	{"base": "dev", "command": "repo", "git": null, "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "-x"]	2	null
+repo add	config	["repo", "add", "code", "--git", "-u"]	2	null
+repo add	config	["repo", "add", "code", "--git", "-u v"]	ok	{"base": null, "command": "repo", "git": "-u v", "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--protected", "-1"]	ok	{"base": null, "command": "repo", "git": null, "name": "code", "owner": null, "protected": "-1", "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--git", "a", "--git", "b"]	ok	{"base": null, "command": "repo", "git": "b", "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--home", "x"]	2	null
+repo add	config	["repo", "add", "--", "-x"]	ok	{"base": null, "command": "repo", "git": null, "name": "-x", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--git", ""]	ok	{"base": null, "command": "repo", "git": "", "name": "code", "owner": null, "protected": null, "repo_command": "add", "user": null}
+repo add	config	["repo", "add", "code", "--git", "u", "--"]	2	null
+repo add	config	["repo", "add", "code", "--owner=", "--user="]	ok	{"base": null, "command": "repo", "git": null, "name": "code", "owner": "", "protected": null, "repo_command": "add", "user": ""}
+repo protected	config	["repo", "protected", "code"]	ok	{"command": "repo", "name": "code", "repo_command": "protected", "value": null}
+repo protected	config	["repo", "protected", "code", "main,release"]	ok	{"command": "repo", "name": "code", "repo_command": "protected", "value": "main,release"}
+repo protected	config	["repo", "protected", "code", "default"]	ok	{"command": "repo", "name": "code", "repo_command": "protected", "value": "default"}
+repo protected	config	["repo", "protected"]	2	null
+repo protected	config	["repo", "protected", "code", "a", "b"]	2	null
+repo protected	config	["repo", "protected", "code", "-x"]	2	null
+repo protected	config	["repo", "protected", "code", ""]	ok	{"command": "repo", "name": "code", "repo_command": "protected", "value": ""}
+repo protected	config	["repo", "pro", "code"]	2	null
+repo protected	config	["repo", "protected", "code", "--", "-x"]	ok	{"command": "repo", "name": "code", "repo_command": "protected", "value": "-x"}
+repo list	config	["repo", "list"]	ok	{"command": "repo", "repo_command": "list"}
+repo list	config	["repo", "list", "x"]	2	null
+repo list	config	["repo", "list", "--x"]	2	null
+worktree add	config	["worktree", "add", "code", "--user-ack", "code"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": null, "user_ack": "code", "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": null, "user_ack": null, "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--user", "code"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": null, "user_ack": "code", "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--u", "code"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": null, "user_ack": "code", "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--readonly"]	ok	{"command": "worktree", "folders": null, "readonly": true, "repo": "code", "task": null, "user_ack": null, "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--readonly=1"]	2	null
+worktree add	config	["worktree", "add", "code", "--r"]	ok	{"command": "worktree", "folders": null, "readonly": true, "repo": "code", "task": null, "user_ack": null, "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--task", "t1", "--user-ack", "code"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": "t1", "user_ack": "code", "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--t", "t1"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": "t1", "user_ack": null, "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--folders", "a,b"]	ok	{"command": "worktree", "folders": "a,b", "readonly": false, "repo": "code", "task": null, "user_ack": null, "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--f", "a"]	ok	{"command": "worktree", "folders": "a", "readonly": false, "repo": "code", "task": null, "user_ack": null, "worktree_command": "add"}
+worktree add	config	["worktree", "add", "code", "--user-ack", "a", "--user-ack", "b"]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": null, "user_ack": "b", "worktree_command": "add"}
+worktree add	config	["worktree", "add"]	2	null
+worktree add	config	["worktree", "add", "code", "--folders", "-a"]	2	null
+worktree add	config	["worktree", "add", "code", "--user-ack="]	ok	{"command": "worktree", "folders": null, "readonly": false, "repo": "code", "task": null, "user_ack": "", "worktree_command": "add"}
+worktree remove	config	["worktree", "remove", "work/code_1", "--user-ack", "work/code_1"]	ok	{"command": "worktree", "force": false, "slot": "work/code_1", "user_ack": ["work/code_1"], "worktree_command": "remove"}
+worktree remove	config	["worktree", "remove", "work/code_1", "--user-ack", "a", "--user-ack", "b"]	ok	{"command": "worktree", "force": false, "slot": "work/code_1", "user_ack": ["a", "b"], "worktree_command": "remove"}
+worktree remove	config	["worktree", "remove", "work/code_1", "--force"]	ok	{"command": "worktree", "force": true, "slot": "work/code_1", "user_ack": [], "worktree_command": "remove"}
+worktree remove	config	["worktree", "remove", "work/code_1", "--f"]	ok	{"command": "worktree", "force": true, "slot": "work/code_1", "user_ack": [], "worktree_command": "remove"}
+worktree remove	config	["worktree", "remove"]	2	null
+worktree remove	config	["worktree", "remove", "a", "b"]	2	null
+worktree remove	config	["worktree", "remove", "work/code_1", "--user-ack"]	2	null
+worktree remove	config	["worktree", "remove", "work/code_1", "--user-ack", "-x"]	2	null
+worktree remove	config	["worktree", "remove", "work/code_1", "--force", "--force"]	ok	{"command": "worktree", "force": true, "slot": "work/code_1", "user_ack": [], "worktree_command": "remove"}
+worktree prune-stale	config	["worktree", "prune-stale"]	ok	{"command": "worktree", "worktree_command": "prune-stale"}
+worktree prune-stale	config	["worktree", "prune-stale", "x"]	2	null
+worktree prune-stale	config	["worktree", "prune"]	2	null
+verify	config	["verify", "code"]	ok	{"command": "verify", "target": "code", "value": null}
+verify	config	["verify", "code", "none"]	ok	{"command": "verify", "target": "code", "value": "none"}
+verify	config	["verify", "code", "command: x"]	ok	{"command": "verify", "target": "code", "value": "command: x"}
+verify	config	["verify"]	2	null
+verify	config	["verify", "a", "b", "c"]	2	null
+verify	config	["verify", "work/code_1", "inherit"]	ok	{"command": "verify", "target": "work/code_1", "value": "inherit"}
+verify	config	["verify", "code", "-x"]	2	null
+verify	config	["verify", "code", "--", "-x"]	ok	{"command": "verify", "target": "code", "value": "-x"}
+verify	config	["verify", "code", "-x y"]	ok	{"command": "verify", "target": "code", "value": "-x y"}
+alloc	config	["alloc", "code", "--task", "t1"]	ok	{"command": "alloc", "folders": null, "repo": "code", "task": "t1"}
+alloc	config	["alloc", "code"]	2	null
+alloc	config	["alloc", "--task", "t1"]	2	null
+alloc	config	["alloc", "code", "--t", "t1"]	ok	{"command": "alloc", "folders": null, "repo": "code", "task": "t1"}
+alloc	config	["alloc", "code", "--task", "t1", "--folders", "a"]	ok	{"command": "alloc", "folders": "a", "repo": "code", "task": "t1"}
+alloc	config	["alloc", "code", "--task"]	2	null
+alloc	config	["alloc", "code", "--task=t1"]	ok	{"command": "alloc", "folders": null, "repo": "code", "task": "t1"}
+alloc	config	["alloc", "code", "--task", "-t"]	2	null
+alloc	config	["alloc", "code", "--task", "a", "--task", "b"]	ok	{"command": "alloc", "folders": null, "repo": "code", "task": "b"}
+release	config	["release", "work/code_1"]	ok	{"command": "release", "force": false, "slot": "work/code_1", "task": null}
+release	config	["release", "work/code_1", "--task", "t1"]	ok	{"command": "release", "force": false, "slot": "work/code_1", "task": "t1"}
+release	config	["release", "work/code_1", "--force"]	ok	{"command": "release", "force": true, "slot": "work/code_1", "task": null}
+release	config	["release", "work/code_1", "--f"]	ok	{"command": "release", "force": true, "slot": "work/code_1", "task": null}
+release	config	["release"]	2	null
+release	config	["release", "work/code_1", "--force=yes"]	2	null
+release	config	["release", "work/code_1", "--t", "t1"]	ok	{"command": "release", "force": false, "slot": "work/code_1", "task": "t1"}
+틀	worktree	[]	2	null
+틀	worktree	["bogus"]	2	null
+틀	worktree	["-h"]	0	null
+틀	worktree	["stat"]	2	null
+틀	worktree	["help"]	2	null
+틀	worktree	["--version"]	2	null
+status	worktree	["status"]	ok	{"command": "status", "slot": null, "task": null}
+status	worktree	["status", "code_1"]	ok	{"command": "status", "slot": "code_1", "task": null}
+status	worktree	["status", "--task", "t1"]	ok	{"command": "status", "slot": null, "task": "t1"}
+status	worktree	["status", "code_1", "--task", "t1"]	ok	{"command": "status", "slot": "code_1", "task": "t1"}
+status	worktree	["status", "a", "b"]	2	null
+status	worktree	["status", "--t", "t1"]	ok	{"command": "status", "slot": null, "task": "t1"}
+status	worktree	["status", "-x"]	2	null
+rebase	worktree	["rebase"]	ok	{"command": "rebase", "onto": null, "slot": null, "task": null}
+rebase	worktree	["rebase", "code_1"]	ok	{"command": "rebase", "onto": null, "slot": "code_1", "task": null}
+rebase	worktree	["rebase", "--task", "t1"]	ok	{"command": "rebase", "onto": null, "slot": null, "task": "t1"}
+rebase	worktree	["rebase", "code_1", "--onto", "develop"]	ok	{"command": "rebase", "onto": "develop", "slot": "code_1", "task": null}
+rebase	worktree	["rebase", "--o", "develop"]	ok	{"command": "rebase", "onto": "develop", "slot": null, "task": null}
+rebase	worktree	["rebase", "--onto"]	2	null
+rebase	worktree	["rebase", "code_1", "--onto", "-x"]	2	null
+rebase	worktree	["rebase", "code_1", "--task", "a", "--task", "b"]	ok	{"command": "rebase", "onto": null, "slot": "code_1", "task": "b"}
+refresh	worktree	["refresh", "code_4"]	ok	{"command": "refresh", "onto": null, "slot": "code_4"}
+refresh	worktree	["refresh"]	2	null
+refresh	worktree	["refresh", "code_4", "--onto", "origin/main"]	ok	{"command": "refresh", "onto": "origin/main", "slot": "code_4"}
+refresh	worktree	["refresh", "code_4", "--o", "x"]	ok	{"command": "refresh", "onto": "x", "slot": "code_4"}
+record	worktree	["record", "code_1"]	ok	{"command": "record", "slot": "code_1"}
+record	worktree	["record"]	2	null
+record	worktree	["record", "a", "b"]	2	null
+switch	worktree	["switch", "code_1", "feat-x"]	ok	{"branch": "feat-x", "command": "switch", "slot": "code_1"}
+switch	worktree	["switch", "code_1"]	2	null
+switch	worktree	["switch", "code_1", "-b"]	2	null
+switch	worktree	["switch", "code_1", "--", "-b"]	ok	{"branch": "-b", "command": "switch", "slot": "code_1"}
+switch	worktree	["switch", "code_1", "@{-1}"]	ok	{"branch": "@{-1}", "command": "switch", "slot": "code_1"}
+dev	worktree	["dev", "vendor/sub", "devb", "--repo", "code", "--slot", "1"]	ok	{"branch": "devb", "command": "dev", "repo": "code", "slot": 1, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub"]	2	null
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", "x"]	2	null
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", " 7 "]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": 7, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", "７"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": 7, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", "1_0"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": 10, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", "-1"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": -1, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--task", "t1"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": null, "submodule": "vendor/sub", "task": "t1"}
+dev	worktree	["dev", "vendor/sub", "devb", "--r", "code"]	ok	{"branch": "devb", "command": "dev", "repo": "code", "slot": null, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--s", "1"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": 1, "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", "99999999999999999999"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": "큰 정수(20자리)", "submodule": "vendor/sub", "task": null}
+dev	worktree	["dev", "vendor/sub", "devb", "--slot", "+2"]	ok	{"branch": "devb", "command": "dev", "repo": null, "slot": 2, "submodule": "vendor/sub", "task": null}
+sync	worktree	["sync"]	ok	{"command": "sync", "repo": null, "slot": null, "task": null}
+sync	worktree	["sync", "--repo", "code"]	ok	{"command": "sync", "repo": "code", "slot": null, "task": null}
+sync	worktree	["sync", "--repo", "code", "--slot", "1"]	ok	{"command": "sync", "repo": "code", "slot": 1, "task": null}
+sync	worktree	["sync", "x"]	2	null
+sync	worktree	["sync", "--slot", "0"]	ok	{"command": "sync", "repo": null, "slot": 0, "task": null}
+sync	worktree	["sync", "--ta", "t"]	ok	{"command": "sync", "repo": null, "slot": null, "task": "t"}

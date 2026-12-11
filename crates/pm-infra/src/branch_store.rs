@@ -8,7 +8,7 @@ use crate::board_git::path_exists;
 use crate::clock::{now_utc, Clock};
 use crate::ctx::Ctx;
 use crate::paths::{resolve_lenient, slot_path};
-use crate::worktree_git::{discover_bares, received, same_resolved, worktree_entries, SlotGit, SlotGitError};
+use crate::worktree_git::{discover_bares, positional, received, same_resolved, worktree_entries, SlotGit, SlotGitError};
 use pm_core::home::Home;
 use pm_core::slot_git_rules::{
     branch_config_key, children_of, excerpt, left_right_counts, parent_record,
@@ -81,6 +81,8 @@ pub fn left_right(git: &SlotGit, left: &str, right: &str) -> Result<(u64, u64), 
 
 /// `_resolve_parent_ref` — (비교 ref, 원격·로컬이 둘 다 있을 때의 (origin 전용 수, 로컬 전용 수)).
 pub fn resolve_parent_ref(git: &SlotGit, parent: &str) -> Result<(Option<String>, Option<(u64, u64)>), SlotGitError> {
+    // 부모 이름(부모 기록, `task branch` 인자)은 비교 ref 로 `rev-list`·`merge-base`·`log`·`rev-parse` 의 위치 인자에 간다.
+    positional(parent, "부모 브랜치")?;
     let has_origin = git.ref_exists(&format!("refs/remotes/origin/{parent}"))?;
     let has_local = git.ref_exists(&format!("refs/heads/{parent}"))?;
     let origin = format!("origin/{parent}");
@@ -306,7 +308,7 @@ pub fn delete_branch_by_rule(
             ..BranchDeletion::preserved(branch, BRANCH_REASON_TIP_MOVED).judged(&parent, &compare_ref)
         });
     }
-    let output = git.run(&["branch", "-D", branch])?;
+    let output = git.run(&["branch", "-D", "--", branch])?;
     if output.code != 0 {
         let all = received(&output);
         let first_line = py_splitlines(&all, false).into_iter().map(py_strip).find(|line| !line.is_empty()).unwrap_or("");
@@ -440,6 +442,7 @@ pub fn origin_or_local_base_ref(ctx: &Ctx, git: &SlotGit, base_branch: &str, slo
 /// `_resolve_base_commit` — 슬롯에서 `rev-parse --verify <ref>^{commit}` 의 커밋. 슬롯 폴더가 없거나 종료 코드가 0 이 아니면
 /// None(K5, 객체 아님).
 pub fn resolve_base_commit(ctx: &Ctx, slot: &str, base_ref: &str) -> Result<Option<String>, SlotGitError> {
+    positional(base_ref, "기준 ref")?;
     let path = slot_path(&ctx.home, slot);
     if !path_exists(&path)? {
         return Ok(None);
@@ -716,7 +719,7 @@ mod tests {
                 "cap {bare} | rev-parse --verify --quiet refs/heads/t1^{commit} | 1800",
                 "cap {bare} | merge-base --is-ancestor {fork} origin/main | 1800",
                 "fresh {bare} | rev-parse --verify --quiet refs/heads/t1^{commit} | 1800",
-                "cap {bare} | branch -D t1 | 1800",
+                "cap {bare} | branch -D -- t1 | 1800",
             ])
         );
         assert_eq!(home.git_code(&home.bare, &["show-ref", "--verify", "--quiet", "refs/heads/t1"]), 1, "끝 상태: 지워짐");
@@ -747,7 +750,7 @@ mod tests {
         assert_eq!((acked.action.as_str(), acked.reason.as_str()), (BRANCH_DELETED, BRANCH_REASON_ACKED));
         let mut expected = with(judged_prefix(), &unmerged_tail);
         expected.push("fresh {bare} | rev-parse --verify --quiet refs/heads/t2^{commit} | 1800".into());
-        expected.push("cap {bare} | branch -D t2 | 1800".into());
+        expected.push("cap {bare} | branch -D -- t2 | 1800".into());
         assert_eq!(lines(&home, &recorder, &shas), expected);
 
         // 보호(호출 없음), 공용 기본 브랜치(2 호출).
@@ -795,7 +798,7 @@ mod tests {
                 "cap {bare} | rev-parse --verify --quiet refs/heads/t4^{commit} | 1800",
                 "cap {bare} | merge-base --is-ancestor {fork} origin/main | 1800",
                 "fresh {bare} | rev-parse --verify --quiet refs/heads/t4^{commit} | 1800",
-                "cap {bare} | branch -D t4 | 1800",
+                "cap {bare} | branch -D -- t4 | 1800",
             ])
         );
         home.git(&home.slot, &["checkout", "-q", "--detach"]);
@@ -889,7 +892,7 @@ mod tests {
         let error = delete_branch_by_rule(&home.home, &slot_git, "A_1", "A", &BTreeSet::new()).unwrap_err();
         assert_eq!(error.type_name(), "BranchParentError");
         assert_eq!(error.to_string(), "`git merge-base --is-ancestor abc origin/develop` 실패 (rc=128): fatal: Not a valid commit name");
-        assert_eq!(git.count(&["branch", "-D", "A_1"]), 0);
+        assert_eq!(git.count(&["branch", "-D", "--", "A_1"]), 0);
     }
 
     #[test]
@@ -1095,5 +1098,22 @@ mod tests {
         let odd = lease(Some(r#"{"base": {"branch": 5}}"#));
         assert_eq!(slot_parent_status(&slot, None, Some(&odd), &mut shared).unwrap_err().type_name(), "TypeError");
         assert_eq!(slot_parent_status(&slot, None, None, &mut shared).unwrap(), None);
+    }
+
+    /// 리뷰 F-001: 부모 이름(부모 기록·`task branch` 인자)과 기준 ref 가 `-` 로 시작하면 `show-ref`·`rev-list`·`rev-parse` 를 부르기
+    /// 전에 엔진 오류(대본에 없는 git 호출은 시험 실패). 바른 값의 인자는 그대로다(`resolve_base_commit_uses_rev_parse_verify`,
+    /// `parent_ref_single_side_default_branch_and_config_write_failures`).
+    #[test]
+    fn option_like_parent_and_base_never_reach_git() {
+        let home = SlotHome::bare_only();
+        std::fs::create_dir_all(&home.slot).unwrap();
+        let (out, _) = home.out();
+        let git = ScriptedGit::new();
+        let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
+        assert_eq!(resolve_parent_ref(&slot_git, "--exec=x").unwrap_err().type_name(), "ValueError");
+        assert_eq!(parent_ref(&slot_git, "-p").unwrap_err().type_name(), "ValueError");
+        let ctx = home.ctx(&git, &out);
+        assert_eq!(resolve_base_commit(&ctx, SLOT, "--output=x").unwrap_err().type_name(), "ValueError");
+        assert!(git.calls.borrow().is_empty());
     }
 }

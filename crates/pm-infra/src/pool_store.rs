@@ -10,9 +10,10 @@
 use crate::env::Env;
 use crate::fs::{exclusive_file_lock, write_atomic, FsError, DEFAULT_LOCK_MODE};
 use crate::lease_store::{load_lease_record, load_lease_rows, runtime_skill_entry, LeaseReadError};
-use crate::paths::{display, leases_file, leases_lock};
+use crate::paths::{display, leases_file, leases_lock, normalize_slot, SlotValueError};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
+use pm_core::identity_args::slot_path_name;
 use pm_core::worktree_records::{Lease, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
@@ -125,6 +126,48 @@ pub fn find_task(home: &Home, name: &str) -> Result<Option<Task>, PmError> {
 /// `lease_owned_by_task_strict(home, slot, task)` — 그 슬롯의 첫 행이 지금도 `task` 의 leased 행인가(잠금 안 엄격 읽기).
 pub fn lease_owned_by_task(home: &Home, slot: &str, task: &str) -> Result<bool, PmError> {
     Ok(read_lease(home, slot)?.is_some_and(|lease| lease.state == LEASE_STATE_LEASED && lease.session == task))
+}
+
+/// `slots_for_task_strict(home, name)` — `slots_for_task` 에 더해 각 행의 slot 이 정규화(`normalize_slot`)를 지나고, 슬롯 이름이
+/// 주장하는 저장소(`<repo>_<숫자>`)가 행의 repo 와 같아야 한다. 어긋나면 `ValueError` 엔진 오류(값이 git 작업 폴더로 이어지기
+/// 전의 경계).
+pub fn slots_for_task_strict(home: &Home, name: &str) -> Result<Vec<Lease>, PmError> {
+    let leases = slots_for_task(home, name)?;
+    let task = py_repr_str(name);
+    let value_error = |detail: String| PmError::Engine(EngineError::new("ValueError", detail));
+    for lease in &leases {
+        let slot = py_repr_str(&lease.slot);
+        match normalize_slot(home, &lease.slot) {
+            Ok(_) => {}
+            Err(SlotValueError::Refused(refused)) => {
+                return Err(value_error(format!("task {task} 보유 슬롯 식별자 {slot} 형식 오류 — {refused}")));
+            }
+            Err(SlotValueError::Engine(error)) => return Err(PmError::Engine(error)),
+        }
+        if lease.repo.is_empty() {
+            return Err(value_error(format!("task {task} 보유 슬롯 {slot}의 repo 값이 비었다 — 기록 행이 불완전하다")));
+        }
+        let name_part = slot_path_name(&lease.slot);
+        if let Some((claimed, number)) = name_part.rsplit_once('_') {
+            if is_py_digits(number) && claimed != lease.repo {
+                return Err(value_error(format!(
+                    "task {task} 보유 슬롯 {slot}의 repo {}가 슬롯 식별자의 repo와 일치하지 않음",
+                    py_repr_str(&lease.repo)
+                )));
+            }
+        }
+    }
+    Ok(leases)
+}
+
+/// Python `str.isdigit()` 대신 regex crate 의 `\d`(유니코드 Nd) 로 본다(공통 규칙. 위 첨자 같은 No 숫자는 Python 만 숫자로 본다).
+fn is_py_digits(text: &str) -> bool {
+    regex::Regex::new(r"\A\d+\z").expect("숫자 패턴").is_match(text)
+}
+
+/// `_is_registered_task(home, name)` — `name` 이 task 기록에 있는가. 잠금을 스스로 잡으므로 잠금 밖에서 부른다.
+pub fn is_registered_task(home: &Home, name: &str) -> Result<bool, PmError> {
+    Ok(find_task(home, name)?.is_some())
 }
 
 // ── readonly 슬롯 거절 (R3-04) ───────────────────────────────────────────
@@ -578,5 +621,37 @@ mod tests {
             "슬롯 'work/R_1' 은 readonly 공유 슬롯(role=readonly)이라 `release`(대여/반납) 대상이 아니다 — 무소유 공유 자산(배타 대여 \
              없음·session 없음). 제거하려면 `worktree remove work/R_1 --force`, 최신 갱신은 `$pm-worktree refresh work/R_1`."
         );
+    }
+
+    fn lease_row(slot: &str, repo: &str) -> String {
+        format!(r#"{{"slot": "{slot}", "repo": "{repo}", "session": "job", "started": "t", "state": "leased"}}"#)
+    }
+
+    /// `test_slots_for_task_strict_rejects_noncanonical_slot`(3펼침: 상위 탈출, 절대 경로, 저장소 어긋남) — `ValueError` 엔진 오류.
+    /// 바른 행과 이름이 저장소를 주장하지 않는 홈 행(`.`)은 통과한다(대조군).
+    #[test]
+    fn slots_for_task_strict_rejects_noncanonical_slot() {
+        let (_d, home) = home();
+        for (slot, repo) in [("../escape", "A"), ("/tmp/A_1", "A"), ("work/A_1", "B")] {
+            seed(&home, &format!(r#"{{"leases": [{}], "tasks": [{{"name": "job", "prefix": null, "started": "t"}}]}}"#, lease_row(slot, repo)));
+            let error = engine(slots_for_task_strict(&home, "job").unwrap_err());
+            assert_eq!(error.kind, "ValueError", "{slot}");
+            assert!(error.detail.starts_with("task 'job' 보유 슬롯"), "{slot}: {}", error.detail);
+        }
+        seed(&home, &format!(r#"{{"leases": [{}, {}]}}"#, lease_row("work/A_1", "A"), lease_row(".", "A")));
+        let slots: Vec<String> = slots_for_task_strict(&home, "job").unwrap().into_iter().map(|lease| lease.slot).collect();
+        assert_eq!(slots, ["work/A_1", "."]);
+        seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "job", "state": "leased"}"#);
+        assert_eq!(engine(slots_for_task_strict(&home, "job").unwrap_err()).kind, "대여 기록");
+    }
+
+    /// `_is_registered_task` — 닫힌 task 도 기록에 있으면 등록이다(열림 여부를 보지 않는다).
+    #[test]
+    fn is_registered_task_reads_the_task_rows() {
+        let (_d, home) = home();
+        assert!(!is_registered_task(&home, "job").unwrap());
+        seed(&home, r#"{"leases": [], "tasks": [{"name": "job", "prefix": null, "started": "t", "open": false}]}"#);
+        assert!(is_registered_task(&home, "job").unwrap());
+        assert!(!is_registered_task(&home, "other").unwrap());
     }
 }

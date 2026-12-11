@@ -3,7 +3,9 @@
 //! 도움말 글과 clap 오류 글은 Python 판과 맞추지 않는다. 종료 코드는 맞춘다(해석 오류 2, 도움말 0).
 //! 값을 받는 인자는 모두 `-` 로 시작하는 수를 값으로 받는다(공통 규칙). `--slot` 은 Python `int()` 처럼 읽는다(`py_int`).
 
+use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use pm_core::exit::Exit;
 use pm_core::design_rules::DESIGN_VALUE_FORMS;
 use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
@@ -199,10 +201,18 @@ impl BoardCommand {
     }
 }
 
-/// 해석 결과 — 뿌리의 `--home` 과 board 하위 명령.
+/// 최상위 명령. `Help` 는 하위 명령이 빠진 `pm config`(종료 코드 1)와 하위 동작이 빠진 `pm config repo`·`worktree`(0)다.
+pub enum PmCommand {
+    Board(BoardCommand),
+    Config(ConfigCommand),
+    Worktree(WorktreeCommand),
+    Help { text: String, exit: Exit },
+}
+
+/// 해석 결과 — 뿌리의 `--home` 과 최상위 명령.
 pub struct Invocation {
     pub home: Option<PathBuf>,
-    pub command: BoardCommand,
+    pub command: PmCommand,
 }
 
 fn status_values() -> Vec<&'static str> {
@@ -210,12 +220,12 @@ fn status_values() -> Vec<&'static str> {
 }
 
 /// Python `type=int` — 읽지 못하면 argparse 와 같은 뜻의 값 오류(종료 코드 2).
-fn slot_value(text: &str) -> Result<i64, String> {
+pub(crate) fn slot_value(text: &str) -> Result<i64, String> {
     py_int(text).ok_or_else(|| format!("invalid int value: {}", py_repr_str(text)))
 }
 
 /// 값을 받는 인자 — `-` 로 시작하는 수를 값으로 받는다.
-fn value(id: &'static str) -> Arg {
+pub(crate) fn value(id: &'static str) -> Arg {
     Arg::new(id).allow_negative_numbers(true)
 }
 
@@ -228,7 +238,7 @@ fn task() -> Arg {
     value("task").long("task").value_name(TASK_VALUE_NAME)
 }
 
-fn flag(id: &'static str, long: &'static str) -> Arg {
+pub(crate) fn flag(id: &'static str, long: &'static str) -> Arg {
     Arg::new(id).long(long).action(ArgAction::SetTrue)
 }
 
@@ -417,13 +427,20 @@ pub fn command() -> Command {
         .subcommand_required(true)
         .arg(value("home").long("home").value_name("경로").value_parser(clap::value_parser!(PathBuf)))
         .subcommand(board)
+        .subcommand(config_cli::config_command())
+        .subcommand(config_cli::worktree_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
 pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, clap::Error> {
     let matches = command().try_get_matches_from(argv)?;
     let home = matches.get_one::<PathBuf>("home").cloned();
-    let (_, board) = matches.subcommand().expect("board 는 필수 하위 명령");
+    let (top, board) = matches.subcommand().expect("하위 명령은 필수");
+    match top {
+        "config" => return Ok(Invocation { home, command: config_cli::parse_config(board) }),
+        "worktree" => return Ok(Invocation { home, command: config_cli::parse_worktree(board) }),
+        _ => {}
+    }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");
     let id = || required(m, "id");
     let command = match name {
@@ -472,7 +489,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "refresh" => BoardCommand::Refresh,
         other => parse_r210(other, m).unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
-    Ok(Invocation { home, command })
+    Ok(Invocation { home, command: PmCommand::Board(command) })
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -495,7 +512,10 @@ mod tests {
     fn board(args: &[&str]) -> BoardCommand {
         let mut full = vec!["board"];
         full.extend(args);
-        parse(argv(&full)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command
+        match parse(argv(&full)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command {
+            PmCommand::Board(command) => command,
+            _ => panic!("board 가 아니다"),
+        }
     }
 
     fn list(args: &[&str]) -> ListArgs {
@@ -1058,5 +1078,18 @@ mod tests {
         let estimate = subcommand("new").get_arguments().find(|arg| arg.get_id() == "estimate").unwrap().clone();
         let values: Vec<String> = estimate.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ESTIMATE_VALUES);
+    }
+
+    /// 최상위 앞 갈래: `config`·`worktree` 는 각자의 해석으로, `board` 는 그대로. 하위 명령이 빠진 `pm config` 는 도움말과 1.
+    #[test]
+    fn top_level_branches_route_config_and_worktree() {
+        let parsed = parse(argv(&["--home", "h", "config", "repo", "list"])).unwrap();
+        assert_eq!(parsed.home, Some(PathBuf::from("h")));
+        assert!(matches!(parsed.command, PmCommand::Config(ConfigCommand::RepoList)));
+        assert!(matches!(parse(argv(&["worktree", "record", "R_1"])).unwrap().command, PmCommand::Worktree(WorktreeCommand::Record { .. })));
+        assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::Help { exit: Exit::Rejected, .. }));
+        assert!(matches!(board(&["list"]), BoardCommand::List(_)));
+        assert_eq!(error_code(&["worktree"]), 2);
+        assert_eq!(error_code(&["config", "status"]), 2, "뒤 티켓 하위 명령은 아직 없다(설계 D10)");
     }
 }

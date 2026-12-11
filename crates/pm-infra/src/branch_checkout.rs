@@ -18,7 +18,7 @@ use crate::pool_store::{read_lease, readonly_mutation};
 use crate::slot_snapshot::{record_git_snapshot, slot_head};
 use crate::sparse_checkout::{require_clean_for_folders, run_sparse_checkout};
 use crate::submodule_git::{checkout, classify_unset_submodules, resync_submodules_selective};
-use crate::worktree_git::{current_branch_at, is_dirty, received, SlotGit, SlotGitError, SHOW_REF_MISSING_RC};
+use crate::worktree_git::{current_branch_at, is_dirty, positional, received, SlotGit, SlotGitError, SHOW_REF_MISSING_RC};
 use crate::worktree_pool::{fetch_origin_or_warn, received_excerpt, slot_worktree, FetchFallback, SlotOpError, SlotRefusal, STATE_LEASED};
 use pm_core::slot_git_rules::{config_bool, parse_submodule_entries, parse_submodule_paths};
 use pm_core::worktree_records::{
@@ -99,6 +99,8 @@ pub fn refresh(ctx: &Ctx, slot: &str, onto: Option<&str>) -> Result<(String, Str
         Some(_) => return Err(refresh_refused(slot, "no-base", String::new())),
         None => recorded_base_branch(&lease).ok_or_else(|| refresh_refused(slot, "no-base", String::new()))?,
     };
+    // 대여 기록의 기준 브랜치는 `checkout --detach <ref>` 로 간다(`--` 를 주면 git 이 경로로 읽는다).
+    positional(&base_branch, "기준 브랜치")?;
     let Some(path) = slot_worktree(ctx, slot)? else {
         let path = slot_path(&ctx.home, slot);
         return Err(refresh_refused(slot, "git-error", format!("슬롯 worktree 경로 {} 가 없다", display(&path))));
@@ -192,6 +194,8 @@ fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) ->
             None => return Ok(skipped(slot, "no-parent".to_string())),
         },
     };
+    // 부모 기록(설정 값)은 `rebase <ref>` 로 간다.
+    positional(&parent, "부모 브랜치")?;
     let fetched = fetch_origin_or_warn(ctx, &git, FetchFallback::Rebase { slot, parent: &parent })?;
     let target = if fetched && onto.is_none() { origin_or_local_base_ref(ctx, &git, &parent, slot)? } else { parent.clone() };
     let rebased = git.run(&["rebase", &target])?;
@@ -1224,4 +1228,37 @@ mod tests {
     }
 
     use std::cell::RefCell;
+
+    // ── 옵션 꼴 값(리뷰 F-001) ──
+
+    /// 대여 기록의 기준 브랜치나 `--onto=` 값이 `-` 로 시작하면 `checkout --detach` 를 부르기 전에 엔진 오류(`--` 는 그 자리를 경로로 바꾼다).
+    /// 바른 기준의 인자는 그대로다(`refresh_moves_to_recorded_base_and_rerecords`).
+    #[test]
+    fn refresh_refuses_option_like_recorded_base() {
+        let home = PoolHome::new();
+        home.make_slot("work/R_1");
+        home.seed(&[readonly("work/R_1", Some(r#"{"base": {"branch": "--upload-pack=touch MARK", "commit": "c"}}"#))]);
+        let git = FakeGit::new();
+        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", None).unwrap_err()), "ValueError");
+        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", Some("--orphan=x")).unwrap_err()), "ValueError", "`--onto=` 값");
+        assert!(git.calls.borrow().is_empty(), "{:?}", git.argvs());
+    }
+
+    /// 부모 기록(설정 값)이나 `--onto=` 값이 `-` 로 시작하면 `rebase <ref>`·`rev-parse` 를 부르기 전에 엔진 오류, 대여 기록 그대로.
+    #[test]
+    fn rebase_refuses_option_like_parent_record() {
+        let home = PoolHome::new();
+        home.make_slot("work/R_1");
+        home.seed(&[seeded_rebase_lease("work/R_1", "job")]);
+        let before = home.leases();
+        let git = rebase_git(vec![0]);
+        git.config.borrow_mut()[0].1 = "--exec=touch MARK".into();
+        let slots = ["work/R_1".to_string()];
+        assert_eq!(engine_kind(rebase(&home.ctx(&git), &slots, None, Some("job")).unwrap_err()), "ValueError");
+        assert!(!git.did(&["rebase"]) && !git.did(&["fetch"]), "{:?}", git.argvs());
+        let git = rebase_git(vec![0]);
+        assert_eq!(engine_kind(rebase(&home.ctx(&git), &slots, Some("--exec=x"), Some("job")).unwrap_err()), "ValueError", "`--onto=` 값");
+        assert!(!git.did(&["rebase"]) && !git.did(&["rev-parse", "--verify"]), "{:?}", git.argvs());
+        assert_eq!(home.leases(), before);
+    }
 }

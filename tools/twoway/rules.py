@@ -12,7 +12,8 @@
 - 규칙 3 엔진 오류 줄: Python 이 잡지 않은 예외의 traceback 을 Rust 의 `[엔진 오류] <예외>` 한 줄로 맞춘다. 예외 이름 앞의
   모듈 경로(`subprocess.`, `pm_engine.domain.delegate_errors.`)는 떼고 `…Error` 와 `TimeoutExpired` 를 받는다.
 - 규칙 4 인자 해석 오류 문구: 두 판 종료 코드가 모두 2 이고 표준 출력이 같으며, Python 표준 오류 전체가 argparse
-  오류 꼴(`usage: …` 로 시작해 `board.py …: error: …` 로 끝남)이고 Rust 표준 오류 전체가 clap 오류 꼴(`error: …` 로
+  오류 꼴(`usage: …` 로 시작해 `<프로그램> …: error: …` 로 끝남, 프로그램은 Python 파서에 박힌 `board.py`·`pm-config`·
+  `worktree_pool.py`)이고 Rust 표준 오류 전체가 clap 오류 꼴(`error: …` 로
   시작해 `For more information, try '--help'.` 로 끝남)일 때 두 표준 오류를 같은 자리 표시로 바꾼다.
 - 규칙 5 id 없는 티켓(T-1113 다른 동작 1): Python 종료 코드 1 이고 표준 오류 traceback 끝 줄이 `KeyError: 'id'`, Rust 종료
   코드 0, Python 표준 출력이 Rust 표준 출력의 앞부분, traceback 을 뗀 Python 표준 오류가 Rust 표준 오류의 앞부분일 때.
@@ -29,6 +30,13 @@
   출력의 `[local-conf-unknown-key]` 줄 키 목록에 `` `runtime.py` `` 가 더 있다. 그 키를 목록에서 빼고(목록이 비면 줄을 빼고 머리
   줄의 총수를 1 줄임) 비교한다. `refresh` 의 건수 줄은 장치가 같은 상태에서 Rust `lint` 를 한 번 더 돌려 모르는 키 줄이
   `runtime.py` 하나뿐일 때만 Rust 건수에서 1 을 뺀다(`refresh_count_adjust`).
+- 규칙 9 미룬 훅 설치(T-1118 설계 D1, 7단계까지): Python 판만 내는 보호 훅 줄을 Python 쪽에서만 지운다. 표준 출력의
+  `✓ 보호 브랜치 pre-push + pre-commit 훅 ` 으로 시작하는 줄, 표준 오류의 `[경고] 보호 브랜치 훅 sidecar 를 ` 으로 시작하는 줄과
+  그 뒤 `  → 재실행(멱등): ` 줄, 표준 출력(`repo protected` 보기)의 `  훅 sidecar: ` 로 시작하는 줄과 바로 뒤 `    → ` 로 시작하는
+  줄(있으면). Rust 가 그 줄을 내면 차이로 남는다.
+  끝 상태의 훅 자리(`.local/repo-hooks/`, bare 설정 `core.hookspath`)는 대조가 두 판 모두에서 뺀다.
+- 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
+  `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
 """
 import os
 import re
@@ -47,8 +55,11 @@ RULE_PREFIX_DELETE_COMMIT = "prefix delete 커밋"
 RULE_IDEA_TITLE = "idea 제목 꼴"
 RULE_DEFERRED_CHECK = "미룬 검사"
 RULE_UNPORTED_KEY = "옮기지 않는 키"
+RULE_DEFERRED_HOOKS = "미룬 훅 설치"
+RULE_CLOSED_STDOUT_SLOT = "닫힌 표준 출력 슬롯 만들기"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
-              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY)
+              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY,
+              RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -88,7 +99,8 @@ _IDEA_TITLE_PYTHON_RES = (
 )
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
-_ARGPARSE_ERROR_RE = re.compile(r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?board\.py(?: [a-z-]+)*: error: [^\n]*\n\Z")
+_ARGPARSE_ERROR_RE = re.compile(
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
 _LINT_HEAD_RE = re.compile(r"^⚠️  (\d+) lint issue\(s\)(.*)$", re.M)
@@ -96,6 +108,40 @@ _DEFERRED_CHECK_PREFIX = "pre-push 훅: "
 _UNPORTED_KEY = "`runtime.py`"
 _UNKNOWN_KEY_LINE_RE = re.compile(r"^(\s*(?:✗ )?\[local-conf-unknown-key\] [^\n]*?엔진이 모르는 local\.conf 키: )([^\n]*?)"
                                   r"( \(오타 또는 폐기 키[^\n]*)\n", re.M)
+
+
+_HOOK_STDOUT_PREFIX = "✓ 보호 브랜치 pre-push + pre-commit 훅 "
+_HOOK_PAIRS = (("[경고] 보호 브랜치 훅 sidecar 를 ", "  → 재실행(멱등): "), ("  훅 sidecar: ", "    → "))
+_CLOSED_STDOUT_MARKS = ("git worktree add failed for '", "(rc=141")
+
+
+def _without_hook_lines(data: bytes) -> bytes:
+    """보호 훅 줄(머리 줄과, 바로 뒤가 짝 줄이면 그 줄)을 지운다."""
+    kept, follow = [], None
+    for line in data.decode("utf-8", "replace").splitlines(keepends=True):
+        if follow is not None and line.startswith(follow):
+            follow = None
+            continue
+        follow = next((after for head, after in _HOOK_PAIRS if line.startswith(head)), None)
+        if follow is None and not line.startswith(_HOOK_STDOUT_PREFIX):
+            kept.append(line)
+    return "".join(kept).encode("utf-8")
+
+
+def strip_deferred_hooks(python_stdout: bytes, python_stderr: bytes) -> tuple[bytes, bytes, bool]:
+    """규칙 9 — Python 출력(두 흐름)에서 보호 훅 줄을 지운다. (표준 출력, 표준 오류, 지운 줄이 있었나)."""
+    stdout, stderr = _without_hook_lines(python_stdout), _without_hook_lines(python_stderr)
+    if (stdout, stderr) == (python_stdout, python_stderr):
+        return python_stdout, python_stderr, False
+    return stdout, stderr, True
+
+
+def explain_closed_stdout_slot(python_returncode: int, python_stderr: bytes, rust_returncode: int,
+                               rust_has_new_slot: bool) -> bool:
+    """규칙 10 — 닫힌 표준 출력의 `worktree add`: Python 은 git 이 SIGPIPE(141)로 죽어 1, Rust 는 슬롯을 만들고 0."""
+    text = python_stderr.decode("utf-8", "replace")
+    return (python_returncode == 1 and all(mark in text for mark in _CLOSED_STDOUT_MARKS) and rust_returncode == 0
+            and rust_has_new_slot)
 
 
 def _line_ending(python_bytes: bytes, applied: set[str]) -> bytes:
@@ -352,6 +398,24 @@ def self_check() -> int:
                         + "KeyError: 'x'\n").encode(), b"o", rust_yaml.encode(), 1), None),
         (explain(b"o", (tb + yaml_tail).encode(), b"o", rust_yaml.replace("ScannerError", "ParserError").encode(), 1), None),
         (explain(b"o", (tb + yaml_tail).encode(), b"p", rust_yaml.encode(), 1), None),
+    ]
+    hook_out = "✓ 등록\n✓ 보호 브랜치 pre-push + pre-commit 훅 설치: code.\n".encode()
+    hook_err = "[경고] 보호 브랜치 훅 sidecar 를 못 썼다\n  → 재실행(멱등): x\n뒤\n".encode()
+    closed_err = b"[\xec\xa4\x91\xeb\x8b\xa8] git worktree add failed for 'work/code_1' (rc=141): x\n"
+    cases += [
+        (strip_deferred_hooks(hook_out, hook_err), ("✓ 등록\n".encode(), "뒤\n".encode(), True)),
+        (strip_deferred_hooks("✓ 등록\n".encode(), "뒤\n".encode()), ("✓ 등록\n".encode(), "뒤\n".encode(), False)),
+        (strip_deferred_hooks(b"", "  훅 sidecar: a\n    → b\n    → c\n".encode()), (b"", "    → c\n".encode(), True)),
+        (explain_closed_stdout_slot(1, closed_err, 0, True), True),
+        (explain_closed_stdout_slot(1, closed_err, 1, True), False),
+        (explain_closed_stdout_slot(1, closed_err, 0, False), False),
+        (explain_closed_stdout_slot(1, closed_err.replace(b"141", b"128"), 0, True), False),
+        (explain(b"", "usage: pm-config repo add [-h]\npm-config repo add: error: the following arguments are required: name\n".encode(),
+                 b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: worktree_pool.py [-h]\nworktree_pool.py: error: x\n".encode(),
+                 b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
+                 b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
     ]
     for index, (got, want) in enumerate(cases):
         if got != want:

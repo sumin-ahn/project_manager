@@ -257,7 +257,10 @@ fn design_unrecognized_value_is_rc1_before_lookup_or_write() {
 fn parser_dispatch_keeps_existing_commands_and_classifies_growth_mutations() {
     let parse = |argv: &[&str]| {
         let full: Vec<std::ffi::OsString> = ["pm", "board"].iter().chain(argv).map(Into::into).collect();
-        pm_cli::cli::parse(full).unwrap().command.name().to_string()
+        match pm_cli::cli::parse(full).unwrap().command {
+            pm_cli::cli::PmCommand::Board(command) => command.name().to_string(),
+            _ => panic!("board 명령이 아니다"),
+        }
     };
     for (argv, name) in [(&["claim", "T-1"][..], "claim"), (&["promote", "T-1"], "promote"), (&["complete", "T-1"], "complete"), (&["tier", "T-1", "hard"], "tier"), (&["design", "T-1", "done"], "design")] {
         assert_eq!(parse(argv), name);

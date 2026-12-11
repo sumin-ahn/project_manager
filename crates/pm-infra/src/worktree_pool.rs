@@ -22,8 +22,8 @@ use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
 use crate::slot_snapshot::snapshot_slot_git;
 use crate::sparse_checkout::{checkout_folders, index_gitlink_tags, require_clean_for_folders, require_sparse_git, require_tree_folders};
 use crate::worktree_git::{
-    current_branch_at, git_slot_numbers, is_dirty, is_valid_bare, list_git_worktrees, received, rollback_worktree, worktree_registered,
-    SlotGit, SlotGitError,
+    current_branch_at, git_slot_numbers, is_dirty, is_valid_bare, list_git_worktrees, received, rollback_worktree,
+    worktree_registered, SlotGit, SlotGitError,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::identity_args::InvalidTaskName;
@@ -305,6 +305,8 @@ pub enum FetchFallback<'a> {
     Refresh { slot: &'a str, base: &'a str },
     /// 재배치.
     Rebase { slot: &'a str, parent: &'a str },
+    /// 저장소 등록(`repo add`)의 bare 설정(R3-05, PM 확인 P1).
+    RepoAdd { bare: &'a Path },
 }
 
 /// 받은 글(표준 출력 뒤 표준 오류)의 앞뒤 공백을 떼고 앞 200 글자.
@@ -345,6 +347,11 @@ pub fn fetch_origin_or_warn(ctx: &Ctx, git: &SlotGit, fallback: FetchFallback) -
             "[경고] 슬롯 {slot} `git fetch origin` 실패 (rc={code}): {excerpt}\n  {}로 rebase 를 시도한다 — 네트워크 복구 후 재시도 권장 \
              (fail-soft).",
             frozen_fallback_label(parent)
+        ),
+        FetchFallback::RepoAdd { bare } => format!(
+            "[경고] bare `git -C {} fetch origin` 실패 (rc={code}): {excerpt}\n  refspec 은 설정됨 — 네트워크 복구 후 `git -C <bare> fetch \
+             origin` 으로 origin/* 채우면 라이브 시험 통과 조건의 baseline(origin/main)이 해소된다.",
+            display(bare)
         ),
     };
     ctx.out.err_line(&warning);
@@ -704,7 +711,7 @@ impl CreateSteps<'_> {
         if self.folders.is_some() {
             add_args.push("--no-checkout");
         }
-        add_args.extend(["--detach", path_text.as_str(), git_ref.as_str()]);
+        add_args.extend(["--detach", "--", path_text.as_str(), git_ref.as_str()]);
         let git_timeout = env_git_timeout(ctx.env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?;
         let code = ctx.git.run_interactive(self.bare, &add_args, ctx.out.child_streams()?, git_timeout)?;
         if code != 0 {
@@ -1650,7 +1657,7 @@ mod tests {
                 (false, "bare", vec!["worktree", "list", "--porcelain"], POOL_TIMEOUT),
                 (false, "bare", vec!["fetch", "origin"], POOL_TIMEOUT),
                 (false, "bare", vec!["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"], POOL_TIMEOUT),
-                (true, "bare", vec!["worktree", "add", "--detach", path_text.as_str(), "origin/main"], POOL_TIMEOUT),
+                (true, "bare", vec!["worktree", "add", "--detach", "--", path_text.as_str(), "origin/main"], POOL_TIMEOUT),
                 (true, "slot", vec!["submodule", "update", "--init", "--recursive", "--force"], SUBMODULE_TIMEOUT),
                 (false, "slot", vec!["symbolic-ref", "-q", "HEAD"], POOL_TIMEOUT),
                 (false, "slot", vec!["rev-parse", "-q", "--verify", "HEAD"], POOL_TIMEOUT),
@@ -1689,7 +1696,7 @@ mod tests {
         create_slot(&home.ctx(&git), &create("R", "develop")).unwrap_err();
         assert!(!git.did(&["show-ref"]));
         let path = display(&slot_path(&home.home, "work/R_1"));
-        assert!(git.did(&["worktree", "add", "--detach", &path, "develop"]));
+        assert!(git.did(&["worktree", "add", "--detach", "--", &path, "develop"]));
         assert_eq!(
             home.stderr(),
             format!(
@@ -1706,7 +1713,7 @@ mod tests {
         let git = FakeGit { origin_has_base: false, ..FakeGit::new() }.on(|args| args.starts_with(&["worktree", "add"]).then(|| ok(1, "")));
         create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err();
         let path = display(&slot_path(&home.home, "work/R_1"));
-        assert!(git.did(&["worktree", "add", "--detach", &path, "main"]));
+        assert!(git.did(&["worktree", "add", "--detach", "--", &path, "main"]));
         assert_eq!(home.stderr(), "");
     }
 
@@ -1759,7 +1766,7 @@ mod tests {
         *git.worktree_list.borrow_mut() = home.porcelain("R", &["work/R_2"]);
         create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err();
         let path = display(&slot_path(&home.home, "work/R_4"));
-        assert!(git.did(&["worktree", "add", "--detach", &path, "origin/main"]), "{:?}", git.argvs());
+        assert!(git.did(&["worktree", "add", "--detach", "--", &path, "origin/main"]), "{:?}", git.argvs());
     }
 
     /// `worktree add` 실패: 되돌리기 없음(만든 것이 없다), 임시 행 지움, 안내는 상태 세 갈래(다른 동작 D1).
@@ -2018,7 +2025,7 @@ mod tests {
         let result = remove_slot(&home.ctx(&git), "work/R_1", false, &no_ack()).unwrap().unwrap();
         assert!(git.did(&["worktree", "remove", "--force", &path]));
         assert!(git.did(&["worktree", "prune"]));
-        assert!(git.did(&["branch", "-D", "R_1"]));
+        assert!(git.did(&["branch", "-D", "--", "R_1"]));
         let deletion = result.branch_deletion.unwrap();
         assert_eq!((deletion.action.as_str(), deletion.reason.as_str()), ("deleted", "merged"));
         assert_eq!((deletion.parent.as_deref(), deletion.parent_ref.as_deref()), (Some("develop"), Some("develop")));
@@ -2050,7 +2057,7 @@ mod tests {
         let gone = remove_slot(&home.ctx(&git), "work/R_1", false, &acked).unwrap().unwrap().branch_deletion.unwrap();
         assert_eq!((gone.action.as_str(), gone.reason.as_str()), ("deleted", "acked"));
         assert_eq!(gone.unmerged_commits, ["c0ffee0 wip"]);
-        assert!(git.did(&["branch", "-D", "R_1"]));
+        assert!(git.did(&["branch", "-D", "--", "R_1"]));
     }
 
     /// Python `test_remove_slot_branch_lookup_failure_raises_without_deleting`: 공용 저장소 기본 브랜치를 읽지 못하면 보존으로 바꾸지
@@ -2179,7 +2186,7 @@ mod tests {
         assert_eq!((created.slot.as_str(), created.state.as_str()), ("work/R_1", "idle"));
         let order = [
             call_index(&git, &["version"]),
-            call_index(&git, &["ls-tree", "-z", "origin/main", "--", "a"]),
+            call_index(&git, &["ls-tree", "-z", "--", "origin/main", "a"]),
             call_index(&git, &["worktree", "add", "--no-checkout"]),
             call_index(&git, &["sparse-checkout", "set", "--cone", "--", "a"]),
             call_index(&git, &["checkout", "--no-recurse-submodules"]),
@@ -2187,7 +2194,7 @@ mod tests {
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?} {:?}", git.argvs());
         let path = display(&slot_path(&home.home, "work/R_1"));
         let add = &git.calls.borrow()[order[2]];
-        assert_eq!(add.args, ["worktree", "add", "--no-checkout", "--detach", path.as_str(), "origin/main"]);
+        assert_eq!(add.args, ["worktree", "add", "--no-checkout", "--detach", "--", path.as_str(), "origin/main"]);
         assert!(add.interactive && git.calls.borrow()[order[4]].interactive);
         assert!(!git.did(&["submodule", "update"]), "꺼낸 gitlink 가 없으면 submodule 을 받지 않는다");
     }
@@ -2235,5 +2242,19 @@ mod tests {
             assert_eq!(home.leases(), Vec::<Lease>::new(), "{stage}");
             assert!(git.did(&["worktree", "remove"]), "{stage}: {:?}", git.argvs());
         }
+    }
+
+    /// 리뷰 F-001: 등록부 base 칸은 `worktree add` 와 `ls-tree` 에서 `--` 뒤에 간다. `-` 로 시작하는 base 도 git 옵션이 아니라 ref 로
+    /// 넘어가고(가짜 git 이 기록한 인자), 바른 base 의 인자는 `--` 말고 그대로다(`create_slot_pool_slot_call_order_and_idle_row`).
+    #[test]
+    fn create_slot_passes_base_after_end_of_options() {
+        let home = PoolHome::new();
+        let mut git = sparse_git(&home, "2.43.0");
+        git.origin_has_base = false;
+        let folders = ["a".to_string()];
+        create_slot(&home.ctx(&git), &CreateSlot { folders: Some(&folders), ..create("R", "--upload-pack=x") }).unwrap();
+        let path = display(&home.root().join("work/R_1"));
+        assert!(git.did(&["ls-tree", "-z", "--", "--upload-pack=x", "a"]), "{:?}", git.argvs());
+        assert!(git.did(&["worktree", "add", "--no-checkout", "--detach", "--", &path, "--upload-pack=x"]), "{:?}", git.argvs());
     }
 }
