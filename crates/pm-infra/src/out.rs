@@ -507,6 +507,11 @@ mod tests {
         assert!(error.detail.starts_with("표준 오류의 읽는 쪽을 살피지 못했다"), "{}", error.detail);
     }
 
+    #[cfg(unix)]
+    const READER_GONE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    #[cfg(unix)]
+    const READER_GONE_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+
     /// `unix_sys::reader_gone` — 읽는 쪽을 닫기 전에는 거짓, 닫은 뒤에는 참, 열려 있지 않은 기술자는 거짓.
     #[cfg(unix)]
     #[test]
@@ -516,7 +521,13 @@ mod tests {
         let fd = writer.as_raw_fd();
         assert!(!crate::unix_sys::reader_gone(fd).unwrap());
         drop(reader);
-        assert!(crate::unix_sys::reader_gone(fd).unwrap());
+        // 같은 실행 파일의 다른 시험이 프로세스를 띄우는 중(fork 와 exec 사이)이면 자식이 읽는 쪽 사본을 잠깐 쥐고 있어 닫힘이
+        // 늦게 보인다. 곧 참이 되므로 정해진 시간 안에 되풀이해 본다.
+        let deadline = std::time::Instant::now() + READER_GONE_WAIT;
+        while !crate::unix_sys::reader_gone(fd).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "읽는 쪽을 닫았는데 {READER_GONE_WAIT:?} 안에 닫힘이 보이지 않았다");
+            std::thread::sleep(READER_GONE_POLL);
+        }
         assert!(!crate::unix_sys::reader_gone(i32::MAX - 1).unwrap());
     }
 }
