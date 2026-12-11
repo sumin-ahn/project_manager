@@ -204,7 +204,7 @@ fn init_write_waits_for_the_conf_lock() {
 #[test]
 fn init_merge_reads_the_conf_inside_the_lock() {
     let (_scratch, home) = work_home("merge");
-    std::fs::write(&home.local_conf, "session=pm\n").unwrap();
+    std::fs::write(&home.local_conf, "project.name=pm\n").unwrap();
     let (mut child, mut stdout) = spawn_helper("child_hold_conf_lock_then_append", &home, "");
     wait_mark(&mut stdout, HELD_MARK);
     let writer_home = home.clone();
@@ -217,7 +217,7 @@ fn init_merge_reads_the_conf_inside_the_lock() {
     writer.join().unwrap().unwrap();
     assert_eq!(
         std::fs::read_to_string(&home.local_conf).unwrap(),
-        format!("session=pm\n{LATE_LINE}ctx.checkpoint_at_pct=70\nctx.precompact_at_pct=80\nctx.compact_at_pct=90\n")
+        format!("project.name=pm\n{LATE_LINE}ctx.checkpoint_at_pct=70\nctx.precompact_at_pct=80\nctx.compact_at_pct=90\n")
     );
 }
 

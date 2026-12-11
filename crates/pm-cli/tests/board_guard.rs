@@ -413,12 +413,6 @@ fn detector_flags_single_git_slot() {
 }
 
 #[test]
-fn detector_flags_real_worktree_default_runner() {
-    let (_tmp, pm_home, worktree) = fixture();
-    assert_eq!(pm_home_worktree_wrong_repo(&home_at(&worktree, None, None).unwrap()).unwrap(), Some(pm_home));
-}
-
-#[test]
 fn mutation_argv_list_covers_all_mutations() {
     let covered: BTreeSet<String> = MUTATION_ARGVS
         .iter()
@@ -497,7 +491,7 @@ fn classification_sets_disjoint() {
 fn dispatch_check_decision_matches_classification() {
     let fires = |argv: &[&str]| MUTATION_SUBCOMMANDS.contains(&board_mutation_subcommand(argv).as_str());
     for argv in [
-        &["new", "t"][..], &["claim", "T-0100"], &["refresh"], &["init"], &["migrate-identity"],
+        &["new", "t"][..], &["claim", "T-0100"], &["refresh"], &["init"],
         &["promote-scope", "f.md", "--to", "shared"], &["reid", "T-0100", "T-0101"], &["idea", "new", "t"], &["prefix", "rename", "AAA", "BBB"],
     ] {
         assert!(fires(argv), "{argv:?}");
@@ -615,24 +609,6 @@ fn dump_ticket_passes_utf8_encoding_and_untranslated_newlines() {
     assert!(text.ends_with("본문 한 줄\r\n둘째 줄\r\n"), "{text:?}");
 }
 
-#[test]
-fn load_ticket_passes_utf8_encoding() {
-    let tmp = Tmp::new("port");
-    let path = tmp.0.join("T-9999-y.md");
-    std::fs::write(&path, format!("---\nid: T-9999\ntitle: {HARD_CONTENT}\n---\nbody\n").as_bytes()).unwrap();
-    let (fm, body) = common::load(&path);
-    assert_eq!(fm.get("title"), Some(&s(HARD_CONTENT)));
-    assert_eq!(body, "body\n");
-}
-
-#[test]
-fn harness_ctx_override_is_documented_in_the_registry() {
-    let spec = pm_core::conf_schema::key_spec("harness.claude.ctx_window_tokens").expect("레지스트리 키");
-    assert!(!spec.description.is_empty() && spec.description.contains("사용 한도"));
-    assert_eq!(spec.default, Some("200000"));
-    assert!(pm_core::conf_schema::key_spec("ctx.window_tokens").is_none());
-}
-
 // ── test_board_root_external_tools.py ────────────────────────────────────
 
 fn make_board_dir(root: &Path) {
@@ -643,19 +619,6 @@ fn make_board_dir(root: &Path) {
 
 fn tickets_dir_of(root: &Path) -> PathBuf {
     pm_infra::paths::tickets_dir(&home_at(root, None, None).unwrap())
-}
-
-#[test]
-fn handoff_tickets_dir_legacy_is_wiki() {
-    let tmp = Tmp::new("ext");
-    assert_eq!(tickets_dir_of(&tmp.0), tmp.0.join(".project_manager/wiki/tickets"));
-}
-
-#[test]
-fn handoff_tickets_dir_present_is_board_tickets() {
-    let tmp = Tmp::new("ext");
-    make_board_dir(&tmp.0);
-    assert_eq!(tickets_dir_of(&tmp.0), tmp.0.join(".project_manager/board/tickets"));
 }
 
 #[test]

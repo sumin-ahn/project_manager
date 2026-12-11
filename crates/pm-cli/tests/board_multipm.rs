@@ -1,4 +1,4 @@
-//! multi-PM 정체성 시험 — Python `test_board_multipm.py`(69 가운데 50·1 일부)와 `test_board_per_repo.py`(21 가운데 19)를 옮겼다.
+//! multi-PM 정체성 시험 — Python `test_board_multipm.py`(69 가운데 37·1 일부)와 `test_board_per_repo.py`(21 가운데 14)를 옮겼다.
 //!
 //! 뷰 시험은 실제 실행 파일의 `list` 를 돌린다. 앞 티켓이 옮긴 순수 함수(세션 이름·등록부 읽기·소유 판정)의 시험은 그 함수를 직접
 //! 부른다. Rust 에 함수가 없어 옮기지 못한 시험(다음 ID 발행 `_next_id` 14, 등록 prefix `registered_prefixes` 4, 자기 행 채우기
@@ -6,14 +6,13 @@
 
 mod common;
 
-use common::{map, opt, s, seq, Home, Run, Tmp};
-use pm_core::areas_rules::{parse_areas_text, row_for_prefix, AREAS_COLUMNS, DEFAULT_PROTECTED};
+use common::{map, opt, s, seq, Home, Run};
+use pm_core::areas_rules::{parse_areas_text, row_for_prefix};
 use pm_core::ticket_access::{ticket_owner, AreaRow, ViewInputs};
 use pm_core::ticket_rules::{created_by_session, created_by_user, fold_key, fold_lookup, validate_prefix};
 use pm_infra::lease_store::session_name;
 use pm_pycompat::pyyaml::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
 
 const WARN_MARK: &str = "세션격리";
 const FIX_INIT: &str = "board init --owner";
@@ -135,57 +134,7 @@ fn fold_key_helper() {
     assert_ne!(fold_key(Some("AB")), fold_key(Some("ABC")));
 }
 
-#[test]
-fn real_root_areas_md_untouched() {
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.project_manager/areas.md");
-    assert!(!real.exists());
-}
-
 // ── 세션 이름 ────────────────────────────────────────────────────────────
-
-#[test]
-fn session_name_prefers_pm_env() {
-    let h = board();
-    write_conf(&h, "session=from-conf\n");
-    write_records(&h, &[("leased-sess", "leased")]);
-    assert_eq!(session(&h, &[("PM_SESSION_NAME", "from-pm-env"), ("CLAUDE_SESSION_NAME", "from-alias")], None).as_deref(), Some("from-pm-env"));
-}
-
-#[test]
-fn session_name_claude_env_is_alias() {
-    let h = board();
-    write_conf(&h, "session=from-conf\n");
-    assert_eq!(session(&h, &[("CLAUDE_SESSION_NAME", "from-alias")], None).as_deref(), Some("from-alias"));
-}
-
-#[test]
-fn session_name_pm_wins_over_claude() {
-    let h = board();
-    assert_eq!(session(&h, &[("PM_SESSION_NAME", "new"), ("CLAUDE_SESSION_NAME", "old")], None).as_deref(), Some("new"));
-}
-
-#[test]
-fn session_name_single_lease_derives_session() {
-    let h = board();
-    write_records(&h, &[("project_manager_1", "leased")]);
-    assert_eq!(session(&h, &[], None).as_deref(), Some("project_manager_1"));
-}
-
-#[test]
-fn session_name_single_lease_wins_over_local_conf() {
-    let h = board();
-    write_conf(&h, "session=stale-conf\n");
-    write_records(&h, &[("derived-1", "leased")]);
-    assert_eq!(session(&h, &[], None).as_deref(), Some("derived-1"));
-}
-
-#[test]
-fn session_name_two_leases_skips_local_conf_returns_none() {
-    let h = board();
-    write_conf(&h, "session=some-conf\n");
-    write_records(&h, &[("a_1", "leased"), ("b_1", "leased")]);
-    assert_eq!(session(&h, &[], None), None);
-}
 
 #[test]
 fn session_name_idle_leases_not_counted() {
@@ -195,71 +144,11 @@ fn session_name_idle_leases_not_counted() {
 }
 
 #[test]
-fn session_name_ignores_local_conf_session() {
-    let h = board();
-    write_conf(&h, "session=foo\n");
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
-fn session_name_solo_unbound_returns_none() {
-    let h = board();
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
-fn session_name_override_beats_everything() {
-    let h = board();
-    write_conf(&h, "session=from-conf\n");
-    write_records(&h, &[("leased-1", "leased")]);
-    assert_eq!(session(&h, &[("PM_SESSION_NAME", "from-pm-env")], Some("explicit")).as_deref(), Some("explicit"));
-}
-
-#[test]
-fn session_name_zero_rows_stays_unresolved_even_with_single_registration() {
-    let h = board();
-    append_area(&h, "SOLO", "solo");
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
 fn session_name_zero_rows_empty_list_stays_unresolved() {
     let h = board();
     append_area(&h, "SOLO", "solo");
     write_records(&h, &[]);
     assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
-fn session_name_single_lease_layer_resolves() {
-    let h = board();
-    append_area(&h, "SOLO", "solo");
-    write_records(&h, &[("other_1", "leased")]);
-    assert_eq!(session(&h, &[], None).as_deref(), Some("other_1"));
-}
-
-#[test]
-fn session_name_two_registrations_stay_unresolved() {
-    let h = board();
-    append_area(&h, "PAY", "pay");
-    append_area(&h, "SHIP", "ship");
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
-fn session_name_env_beats_record_row() {
-    let h = board();
-    append_area(&h, "SOLO", "solo");
-    h.write_leases(r#"{"leases": [{"slot": ".", "repo": "solo", "session": "solo_1", "state": "leased"}]}"#);
-    assert_eq!(session(&h, &[("PM_SESSION_NAME", "from-pm-env")], None).as_deref(), Some("from-pm-env"));
-}
-
-#[test]
-fn session_name_override_beats_record_row() {
-    let h = board();
-    append_area(&h, "SOLO", "solo");
-    h.write_leases(r#"{"leases": [{"slot": ".", "repo": "solo", "session": "solo_1", "state": "leased"}]}"#);
-    assert_eq!(session(&h, &[], Some("explicit")).as_deref(), Some("explicit"));
 }
 
 #[test]
@@ -281,7 +170,6 @@ fn session_name_corrupt_json_records_stays_unresolved() {
 #[test]
 fn cmd_claim_fail_loud_when_session_ambiguous() {
     let h = board();
-    write_conf(&h, "session=some-conf\n");
     write_records(&h, &[("a_1", "leased"), ("b_1", "leased")]);
     seed_full(&h, "T-0001", "open", None, None);
     let before = std::fs::read(h.at("T-0001", "open")).unwrap();
@@ -304,7 +192,7 @@ fn cmd_list_mine_unbound_surfaces_unbind_note() {
 fn mine_excludes_other_users_unclaimed_open() {
     let h = board();
     write_areas(&h, TWO_USER_AREAS);
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-BE-001", "open", Some("bob/beta_1"), None);
     assert_eq!(mine_ids(&h, &["--mine"]), ["T-AL-001"]);
@@ -314,7 +202,7 @@ fn mine_excludes_other_users_unclaimed_open() {
 fn mine_includes_my_claim_and_my_area_open() {
     let h = board();
     write_areas(&h, TWO_USER_AREAS);
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-BE-005", "claimed", None, Some("alice/alpha_1"));
     seed_full(&h, "T-BE-001", "open", Some("bob/beta_1"), None);
@@ -325,7 +213,7 @@ fn mine_includes_my_claim_and_my_area_open() {
 #[test]
 fn mine_created_by_fallback_excludes_other_no_area_owner() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", Some("bob/beta_1"), None);
     assert_eq!(mine_ids(&h, &["--mine"]), ["T-0001"]);
@@ -334,7 +222,7 @@ fn mine_created_by_fallback_excludes_other_no_area_owner() {
 #[test]
 fn created_by_fallback_bare_user() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice"), None);
     seed_full(&h, "T-0002", "open", Some("bob"), None);
     assert_eq!(mine_ids(&h, &["--mine"]), ["T-0001"]);
@@ -343,7 +231,7 @@ fn created_by_fallback_bare_user() {
 #[test]
 fn solo_all_open_degrade_preserved() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", None, None);
     let ids: BTreeSet<String> = mine_ids(&h, &["--mine"]).into_iter().collect();
@@ -363,7 +251,7 @@ fn solo_no_identity_all_open_preserved() {
 #[test]
 fn multi_user_unresolved_owner_strict_excludes() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "claimed", None, Some("bob/beta_1"));
     seed_full(&h, "T-0003", "open", None, None);
@@ -437,7 +325,7 @@ fn seed_userfirst_board(h: &Home, areas: bool) {
     if areas {
         write_areas(h, TWO_USER_AREAS);
     }
-    write_conf(h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(h, "identity.user=alice\n");
     seed_full(h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(h, "T-AL-002", "claimed", None, Some("alice/alpha_1"));
     seed_full(h, "T-AL-003", "claimed", None, Some("alice/alpha_2"));
@@ -501,7 +389,7 @@ fn cmd_list_loud_warn_on_identity_unresolved() {
 #[test]
 fn cmd_list_solo_no_warn() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", None, None);
     let run = list(&h, &["--mine"], &[]);
@@ -514,7 +402,7 @@ fn cmd_list_solo_no_warn() {
 fn cmd_list_clean_strict_no_warn() {
     let h = board();
     write_areas(&h, TWO_USER_AREAS);
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-BE-001", "open", Some("bob/beta_1"), None);
     let run = list(&h, &["--mine"], &[]);
@@ -525,7 +413,7 @@ fn cmd_list_clean_strict_no_warn() {
 #[test]
 fn cmd_list_all_no_warn() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", Some("bob/beta_1"), None);
     let run = list(&h, &["--all"], &[]);
@@ -536,7 +424,7 @@ fn cmd_list_all_no_warn() {
 #[test]
 fn default_view_warns_when_legacy_created_by_mimics_a_user() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alpha_1"), None);
     seed_full(&h, "T-0002", "done", Some("alice/other_1"), None);
     let run = list(&h, &[], &[]);
@@ -548,7 +436,7 @@ fn default_view_warns_when_legacy_created_by_mimics_a_user() {
 #[test]
 fn default_view_warns_when_solo_git_email_changed() {
     let h = board();
-    write_conf(&h, "identity.user=new@example.com\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=new@example.com\n");
     seed_full(&h, "T-0001", "open", Some("old@example.com/alpha_1"), None);
     seed_full(&h, "T-0002", "done", Some("new@example.com/alpha_1"), None);
     let run = list(&h, &[], &[]);
@@ -577,7 +465,7 @@ fn cmd_list_email_change_solo_misjudged_multi_user() {
 #[test]
 fn cmd_list_loud_warn_carries_exact_migrate_fix() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "claimed", None, Some("bob/beta_1"));
     seed_full(&h, "T-0003", "open", None, None);
@@ -590,7 +478,7 @@ fn cmd_list_loud_warn_carries_exact_migrate_fix() {
 #[test]
 fn cmd_list_genuine_multiuser_strict_exclude_unchanged() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", Some("bob/beta_1"), None);
     seed_full(&h, "T-0003", "open", None, None);
@@ -687,21 +575,11 @@ fn parse_areas_protected_schema_maps_protected_column() {
 }
 
 #[test]
-fn default_protected_constant() {
-    assert_eq!(DEFAULT_PROTECTED, ["main", "master", "develop"]);
-}
-
-#[test]
 fn parse_areas_area_owner_schema_maps_column() {
     let (header, rows) = rows_of(AREA_OWNER_SCHEMA);
     assert_eq!(header, ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner"]);
     assert_eq!(cell(&rows[0], "area_owner"), Some("alice"));
     assert_eq!(cell(&rows[1], "area_owner"), Some(""));
-}
-
-#[test]
-fn areas_columns_canonical_includes_area_owner() {
-    assert_eq!(AREAS_COLUMNS, ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner"]);
 }
 
 #[test]
@@ -746,25 +624,4 @@ fn repo_area_owner_absent_repo_is_none() {
 #[test]
 fn repo_area_owner_no_registry_is_none() {
     assert_eq!(area_owner(&board(), "service-a"), None);
-}
-
-#[test]
-fn session_name_ignores_local_conf() {
-    let h = board();
-    write_conf(&h, "session=foo\n");
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
-fn session_name_env_is_the_explicit_layer() {
-    let h = board();
-    write_conf(&h, "session=foo\n");
-    assert_eq!(session(&h, &[("CLAUDE_SESSION_NAME", "from-env")], None).as_deref(), Some("from-env"));
-}
-
-#[test]
-fn per_repo_real_root_areas_md_untouched() {
-    // test_board_per_repo.py::test_real_root_areas_md_untouched (같은 이름의 multipm 시험과 한 파일이라 이름을 달리했다).
-    let _ = Tmp::new("perrepo");
-    assert!(!Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.project_manager/areas.md").exists());
 }

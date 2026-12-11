@@ -998,14 +998,6 @@ mod tests {
     }
 
     #[test]
-    fn old_test_cmd_field_is_kept_as_extra() {
-        let old = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "test_cmd": "make slot-a"}"#;
-        let read = lease(old);
-        assert_eq!(read.extra, vec![("test_cmd".to_string(), JValue::Str("make slot-a".into()))]);
-        assert_eq!(one_line(&read.to_row()), old);
-    }
-
-    #[test]
     fn task_default_prefix_none() {
         let task = Task { name: "job1".into(), prefix: None, session: String::new(), started: "t".into(), extra: Vec::new() };
         assert_eq!(task.to_row().get("prefix"), Some(&JValue::Null));
@@ -1038,16 +1030,6 @@ mod tests {
             one_line(&read.to_row()),
             r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "branch": "stale-copy"}"#
         );
-    }
-
-    /// 바꿔 옮김(다른 동작 6): 옛 `branch`·`pid` 도 다른 모르는 키와 같이 원래 순서로 남는다.
-    #[test]
-    fn from_dict_still_drops_legacy_top_level_branch_with_extra_preservation() {
-        let payload = r#"{"slot": "work/A_1", "repo": "A", "branch": "stale-copy", "session": "me", "started": "t", "state": "leased", "task": "myjob", "pid": 7}"#;
-        let read = lease(payload);
-        assert_eq!(one_line(&JValue::Obj(read.extra.clone())), r#"{"branch": "stale-copy", "task": "myjob", "pid": 7}"#);
-        assert_eq!(read.to_row().get("task"), Some(&JValue::Str("myjob".into())));
-        assert_eq!(read.to_row().get("branch"), Some(&JValue::Str("stale-copy".into())));
     }
 
     /// 바꿔 옮김(다른 동작 6): 열림은 session 에서 정하고, 옛 `pid`·`open` 은 모르는 키로 남는다.

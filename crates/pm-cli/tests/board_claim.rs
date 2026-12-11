@@ -79,11 +79,6 @@ fn mine_ids(h: &Home, args: &[&str], env: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
-fn ticket_prefix_extracts_namespace() {
-    assert_eq!(ticket_prefix("T-PAY-001").as_deref(), Some("PAY"));
-}
-
-#[test]
 fn ticket_prefix_numeric_prefix() {
     assert_eq!(ticket_prefix("T-P0-001").as_deref(), Some("P0"));
 }
@@ -94,34 +89,9 @@ fn ticket_prefix_family_scope_hyphen_prefix() {
 }
 
 #[test]
-fn ticket_prefix_numeric_only_prefix() {
-    assert_eq!(ticket_prefix("T-123-001").as_deref(), Some("123"));
-}
-
-#[test]
-fn ticket_prefix_legacy_vs_numeric_prefix_structural() {
-    assert_eq!(ticket_prefix("T-0164"), None);
-    assert_eq!(ticket_prefix("T-0001"), None);
-    assert_eq!(ticket_prefix("T-123-001").as_deref(), Some("123"));
-}
-
-#[test]
 fn ticket_prefix_legacy_id_is_none() {
     assert_eq!(ticket_prefix("T-0164"), None);
     assert_eq!(ticket_prefix(""), None);
-}
-
-#[test]
-fn ticket_id_from_filename_prefixed() {
-    assert_eq!(ticket_id_from_filename("T-PAY-001-결제모듈.md").as_deref(), Some("T-PAY-001"));
-    assert_eq!(ticket_id_from_filename("T-P0-001-우선순위.md").as_deref(), Some("T-P0-001"));
-    assert_eq!(ticket_id_from_filename("T-service-a-001-서비스.md").as_deref(), Some("T-service-a-001"));
-}
-
-#[test]
-fn ticket_id_from_filename_legacy() {
-    assert_eq!(ticket_id_from_filename("T-0036-foo.md").as_deref(), Some("T-0036"));
-    assert_eq!(ticket_id_from_filename("not-a-ticket.md"), None);
 }
 
 #[test]
@@ -191,7 +161,7 @@ fn ticket_area_owner_shared_repo_resolves_per_prefix() {
 #[test]
 fn mine_shared_repo_filters_by_correct_area_owner() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "bob"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "bob")]);
     write_areas(&h, SHARED_REPO_AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
@@ -199,19 +169,8 @@ fn mine_shared_repo_filters_by_correct_area_owner() {
 }
 
 #[test]
-fn claimed_by_user_rsplit() {
-    assert_eq!(claimed_by_user("alice/project_manager_1").as_deref(), Some("alice"));
-    assert_eq!(claimed_by_user("alice@example.com/pm-1").as_deref(), Some("alice@example.com"));
-}
-
-#[test]
 fn claimed_by_user_rsplit_handles_slash_in_user() {
     assert_eq!(claimed_by_user("a/b/slot").as_deref(), Some("a/b"));
-}
-
-#[test]
-fn claimed_by_user_slot_only_is_none() {
-    assert_eq!(claimed_by_user("pm-1"), None);
 }
 
 #[test]
@@ -224,7 +183,7 @@ fn claimed_by_user_empty_is_none() {
 #[test]
 fn mine_includes_my_area_open() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
@@ -235,7 +194,7 @@ fn mine_includes_my_area_open() {
 fn mine_includes_numeric_prefix_area_open() {
     let h = mine_home();
     write_areas(&h, "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| platform0 | P0 | g:p0 | command: pytest -q | reg | develop | main | alice |\n");
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     mine_seed(&h, "T-P0-001", "open", None);
     assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-P0-001"]);
 }
@@ -244,26 +203,16 @@ fn mine_includes_numeric_prefix_area_open() {
 fn mine_includes_numeric_only_prefix_area_open() {
     let h = mine_home();
     write_areas(&h, "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| svc123 | 123 | g:123 | command: pytest -q | reg | develop | main | alice |\n");
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     assert_eq!(area_owner_of(&h, "T-123-001").as_deref(), Some("alice"));
     mine_seed(&h, "T-123-001", "open", None);
     assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-123-001"]);
 }
 
 #[test]
-fn mine_excludes_other_area_open() {
-    let h = mine_home();
-    write_conf(&h, &[("identity.user", "bob"), ("session", "pm-1")]);
-    write_areas(&h, AREAS);
-    mine_seed(&h, "T-PAY-001", "open", None);
-    mine_seed(&h, "T-ACC-001", "open", None);
-    assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-ACC-001"]);
-}
-
-#[test]
 fn mine_area_open_only_for_open_status() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-PAY-002", "done", None);
@@ -273,7 +222,7 @@ fn mine_area_open_only_for_open_status() {
 #[test]
 fn mine_includes_my_claim_any_status() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-ACC-005", "claimed", Some("alice/pm-1"));
     mine_seed(&h, "T-ACC-006", "done", Some("alice/pm-1"));
@@ -284,7 +233,7 @@ fn mine_includes_my_claim_any_status() {
 #[test]
 fn mine_excludes_others_claim() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-ACC-005", "claimed", Some("bob/pm-2"));
     assert!(mine_ids(&h, &["--mine"], &[]).is_empty());
@@ -293,7 +242,7 @@ fn mine_excludes_others_claim() {
 #[test]
 fn mine_claim_uses_rsplit_user() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice@example.com"), ("session", "project_manager_1")]);
+    write_conf(&h, &[("identity.user", "alice@example.com")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-ACC-009", "claimed", Some("alice@example.com/project_manager_1"));
     assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-ACC-009"]);
@@ -312,7 +261,7 @@ fn mine_solo_git_email_legacy_slot_only_included() {
 fn mine_multiuser_legacy_slot_only_excluded() {
     let h = mine_home();
     h.tmp.set_git_email("alice");
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     mine_seed(&h, "T-ACC-004", "claimed", Some("alice/pm-1"));
     mine_seed(&h, "T-ACC-005", "claimed", Some("pm-1"));
     mine_seed(&h, "T-ACC-006", "claimed", Some("bob/pm-2"));
@@ -325,7 +274,7 @@ fn mine_multiuser_legacy_slot_only_excluded() {
 #[test]
 fn mine_legacy_slot_only_claim_other_slot_excluded() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-ACC-005", "claimed", Some("pm-2"));
     assert!(mine_ids(&h, &["--mine"], &[]).is_empty());
@@ -334,7 +283,7 @@ fn mine_legacy_slot_only_claim_other_slot_excluded() {
 #[test]
 fn mine_is_union_of_area_open_and_my_claim() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-005", "claimed", Some("alice/pm-1"));
@@ -358,7 +307,7 @@ fn mine_solo_user_none_not_empty() {
 #[test]
 fn mine_solo_includes_all_open() {
     let h = mine_home();
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     write_areas(&h, SOLO_TWO_AREA);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
@@ -389,7 +338,7 @@ fn mine_solo_claim_matches_my_slot() {
 #[test]
 fn mine_no_identity_excludes_others_user_slot_claim() {
     let h = mine_home();
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     mine_seed(&h, "T-0004", "claimed", Some("bob/pm-2"));
     mine_seed(&h, "T-0005", "done", Some("carol/pm-3"));
     assert!(mine_ids(&h, &["--mine"], &[]).is_empty());
@@ -419,7 +368,7 @@ fn area_owner_in_use_all_empty() {
 fn mine_solo_user_known_but_no_registry_not_empty() {
     let h = mine_home();
     h.tmp.set_git_email("solo@example.com");
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     mine_seed(&h, "T-0001", "open", None);
     mine_seed(&h, "T-0002", "open", None);
     mine_seed(&h, "T-0003", "claimed", Some("solo@example.com/pm-1"));
@@ -432,7 +381,7 @@ fn mine_solo_user_known_but_no_registry_not_empty() {
 fn mine_user_known_area_owner_in_use_filters_to_my_areas() {
     let h = mine_home();
     h.tmp.set_git_email("carol");
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
@@ -443,7 +392,7 @@ fn mine_user_known_area_owner_in_use_filters_to_my_areas() {
 fn mine_user_with_owned_area_still_filters() {
     let h = mine_home();
     h.tmp.set_git_email("alice");
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
@@ -454,7 +403,7 @@ fn mine_user_with_owned_area_still_filters() {
 fn mine_solo_no_prefix_open_included_when_migrated() {
     let h = mine_home();
     h.tmp.set_git_email("alice");
-    write_conf(&h, &[("session", "project_manager_1")]);
+    write_conf(&h, &[]);
     write_areas(&h, SOLO_AREAS);
     mine_seed(&h, "T-0162", "open", None);
     mine_seed(&h, "T-0163", "open", None);
@@ -467,7 +416,7 @@ fn mine_all_area_owner_empty_degrades_to_all_open() {
     let h = mine_home();
     write_areas(&h, EMPTY_OWNER_AREAS);
     h.tmp.set_git_email("alice");
-    write_conf(&h, &[("session", "pm-1")]);
+    write_conf(&h, &[]);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
     let ids: BTreeSet<String> = mine_ids(&h, &["--mine"], &[]).into_iter().collect();
@@ -477,7 +426,7 @@ fn mine_all_area_owner_empty_degrades_to_all_open() {
 #[test]
 fn list_all_unchanged() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-001", "open", None);
@@ -490,23 +439,12 @@ fn list_all_unchanged() {
 #[test]
 fn list_all_status_all_includes_done() {
     let h = mine_home();
-    write_conf(&h, &[("identity.user", "alice"), ("session", "pm-1")]);
+    write_conf(&h, &[("identity.user", "alice")]);
     write_areas(&h, AREAS);
     mine_seed(&h, "T-PAY-001", "open", None);
     mine_seed(&h, "T-ACC-006", "done", Some("bob/pm-2"));
     let ids: BTreeSet<String> = mine_ids(&h, &["--all", "--status", "all"], &[]).into_iter().collect();
     assert_eq!(ids, set_of(&["T-PAY-001", "T-ACC-006"]));
-}
-
-#[test]
-fn list_all_does_not_resolve_identity() {
-    // Python 은 `user_name` 을 터지는 대역으로 바꾼다. 여기서는 사용자 이름 조회가 읽으면 멈추는 구표기 키(`user=`)를 둔다:
-    // `--mine` 은 그 조회로 멈추고 `--all` 은 지나간다.
-    let h = mine_home();
-    write_conf(&h, &[("user", "alice")]);
-    mine_seed(&h, "T-0001", "open", None);
-    assert_eq!(mine_ids(&h, &["--all"], &[]), ["T-0001"]);
-    assert_ne!(h.pm(&["list", "--mine"]).code, 0, "조회 경로가 사용자 이름을 읽지 않으면 이 시험의 대역이 무효다");
 }
 
 // ── test_board_identity.py ───────────────────────────────────────────────

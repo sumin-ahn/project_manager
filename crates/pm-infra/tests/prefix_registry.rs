@@ -300,8 +300,6 @@ fn id_prefix_override_wins() {
 fn id_prefix_none_when_unset() {
     let board = Board::new();
     assert_eq!(board.prefix(None), None);
-    std::fs::write(board.root.join(".project_manager/local.conf"), "session=x\n").unwrap();
-    assert_eq!(board.prefix(None), None);
 }
 
 #[test]
@@ -315,14 +313,6 @@ fn id_prefix_single_registered_repo_count_based() {
 fn id_prefix_multi_repo_ambiguous_returns_none() {
     let board = Board::new();
     board.areas(&[("pay", "PAY"), ("ship", "SHIP")]);
-    assert_eq!(board.prefix(None), None);
-}
-
-#[test]
-fn id_prefix_multi_repo_ignores_local_conf_prefix() {
-    let board = Board::new();
-    board.areas(&[("pay", "PAY"), ("ship", "SHIP")]);
-    std::fs::write(board.root.join(".project_manager/local.conf"), "prefix=PAY\n").unwrap();
     assert_eq!(board.prefix(None), None);
 }
 

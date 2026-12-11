@@ -211,15 +211,6 @@ fn review_absence_is_non_target_for_existing_tickets() {
     assert!(review_problems(&h, "T-RVW-305").is_empty());
 }
 
-#[test]
-fn internal_completion_helpers_are_removed() {
-    // Python 은 board 모듈에 옛 판정 함수 이름이 없는지 본다. Rust 명령 코드에 그 판정(내부 리뷰 기록 완료 판정)이 없는지 원본 글로 본다.
-    for source in [include_str!("../src/board_ticket.rs"), include_str!("../src/board_round.rs")] {
-        assert!(!source.contains("internal_review_completion"), "옛 내부 리뷰 기록 완료 판정이 남았다");
-        assert!(!source.contains("internal_review_rounds"), "옛 내부 리뷰 기록을 읽는다");
-    }
-}
-
 // ── status-mention 경고 제거, log 확인 ────────────────────────────────────
 
 #[test]

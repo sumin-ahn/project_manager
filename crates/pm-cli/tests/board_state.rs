@@ -601,8 +601,8 @@ impl Scope {
         Scope { h, next: std::cell::Cell::new(1) }
     }
 
-    fn write_conf(&self, user: &str, session: &str) {
-        std::fs::write(self.h.pm_dir().join("local.conf"), format!("identity.user={user}\nsession={session}\n")).unwrap();
+    fn write_conf(&self, user: &str) {
+        std::fs::write(self.h.pm_dir().join("local.conf"), format!("identity.user={user}\n")).unwrap();
     }
 
     /// `_new` — `work/<repo>_<N>` 을 task `<repo>-t<N>` 가 대여하고, 그 task 가 만든 open 티켓을 쓴다.
@@ -713,14 +713,14 @@ fn set_of(items: &[&String]) -> BTreeSet<String> {
 fn session_view_isolates_users_real_create_to_view() {
     let sc = Scope::new();
     let comp = seed_composite(&sc, true);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let alice_s1 = sc.view(&[], Some("alpha_1"));
     assert!(comp.bob_all().is_disjoint(&alice_s1), "alice 세션에 bob 티켓 유출");
     assert_eq!(alice_s1, set_of(&[&comp.al1_open, &comp.al1_claim]));
     let alice_mine = sc.view(&["--mine"], None);
     assert!(comp.bob_all().is_disjoint(&alice_mine));
     assert_eq!(alice_mine, comp.alice_all());
-    sc.write_conf("bob", "beta_2");
+    sc.write_conf("bob");
     let bob_s2 = sc.view(&[], Some("beta_2"));
     assert!(comp.alice_all().is_disjoint(&bob_s2));
     assert_eq!(bob_s2, set_of(&[&comp.be2_open, &comp.be2_claim]));
@@ -730,7 +730,7 @@ fn session_view_isolates_users_real_create_to_view() {
 fn mine_view_isolates_users_real_create_to_view() {
     let sc = Scope::new();
     let comp = seed_composite(&sc, true);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let alice_ids = sc.view(&["--mine"], None);
     assert!(comp.bob_all().is_disjoint(&alice_ids));
     assert_eq!(alice_ids, comp.alice_all());
@@ -749,7 +749,7 @@ fn seed_task_composite(sc: &Scope) -> (Composite, String, String) {
 fn task_lens_isolates_by_binding() {
     let sc = Scope::new();
     let (comp, al_refactor, be_docs) = seed_task_composite(&sc);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let ids = sc.view(&["--task", "refactor"], None);
     assert!(ids.contains(&al_refactor));
     assert!(!ids.contains(&comp.al1_claim) && !ids.contains(&comp.al2_claim));
@@ -762,7 +762,7 @@ fn task_lens_isolates_by_binding() {
 fn list_task_flag_is_consumed_not_silent_noop() {
     let sc = Scope::new();
     let (comp, al_refactor, _) = seed_task_composite(&sc);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let task_ids = sc.view(&["--task", "refactor"], None);
     let whole = sc.view(&["--all"], None);
     assert!(task_ids.is_subset(&whole) && task_ids != whole, "--task 가 silent no-op");
@@ -776,7 +776,7 @@ fn list_task_flag_is_consumed_not_silent_noop() {
 fn task_lens_rejects_reserved_slot_pattern() {
     let sc = Scope::new();
     seed_composite(&sc, true);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let run = sc.h.pm(&["list", "--task", "alpha_1"]);
     assert_ne!(run.code, 0);
     assert!(run.err.contains("예약") || run.err.contains("--task"), "{}", run.err);
@@ -786,7 +786,7 @@ fn task_lens_rejects_reserved_slot_pattern() {
 fn task_lens_mutually_exclusive_with_other_scopes() {
     let sc = Scope::new();
     seed_composite(&sc, true);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let run = sc.h.pm(&["list", "--task", "refactor", "--mine"]);
     assert_ne!(run.code, 0);
     assert!(run.err.contains("--task"), "{}", run.err);
@@ -802,7 +802,7 @@ fn bootstrap_collect_board_inherits_isolation() {
     // 부트스트랩 `_collect_board` 가 부르는 두 조회(`list --mine`, `list --status done --mine`)를 실행 파일로 돌려 같은 수를 본다.
     let sc = Scope::new();
     let comp = seed_composite(&sc, true);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let mine = sc.h.pm(&["list", "--mine"]);
     assert_eq!(mine.code, 0);
     let rows: Vec<(String, String)> = mine
@@ -829,7 +829,7 @@ fn pre_fix_mine_unmigrated_leaks_red_proof() {
     // 옛 판정이 내놓았을 bob open 이 실제로 보드에 있고(`--all`) 지금 판정의 `--mine` 에서만 빠짐을 본다.
     let sc = Scope::new();
     let comp = seed_composite(&sc, false);
-    sc.write_conf("alice", "alpha_1");
+    sc.write_conf("alice");
     let mine = sc.view(&["--mine"], None);
     assert!(comp.bob_open().is_disjoint(&mine));
     let whole = sc.view(&["--all"], None);
@@ -843,7 +843,7 @@ fn solo_single_user_fallback_preserves_all_open() {
     let o2 = sc.new_ticket(None, "home_1", "alice", "o2");
     let c1 = sc.new_ticket(None, "home_1", "alice", "c1");
     sc.claim(&c1, "home_1", "alice");
-    sc.write_conf("alice", "home_1");
+    sc.write_conf("alice");
     assert_eq!(sc.view(&["--mine"], None), set_of(&[&o1, &o2, &c1]));
 }
 
