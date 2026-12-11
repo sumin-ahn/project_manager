@@ -243,7 +243,10 @@ fn design_subcommand_is_registered_and_shown_in_help() {
     assert_eq!(help.code, 0);
     assert!(help.out.contains("design"), "{}", help.out);
     let argv: Vec<std::ffi::OsString> = ["pm", "board", "design", "T-0001", "done"].iter().map(Into::into).collect();
-    assert_eq!(pm_cli::cli::parse(argv).unwrap().command.name(), "design");
+    match pm_cli::cli::parse(argv).unwrap().command {
+        pm_cli::cli::PmCommand::Board(command) => assert_eq!(command.name(), "design"),
+        _ => panic!("board 명령이 아니다"),
+    }
 }
 
 // ── promote(board git) ──────────────────────────────────────────────────
