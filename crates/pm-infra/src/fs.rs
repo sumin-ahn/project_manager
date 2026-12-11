@@ -484,6 +484,60 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
     }
 }
 
+/// 잠금 안 기록 교체 — `temp` 를 새로 만들어(남은 것은 먼저 지운다) `bytes` 를 그대로 쓰고 `atomic_replace` 로 `target` 에 바꿔
+/// 끼운다. 새 파일 권한은 unix `unix_mode` 에서 umask 를 뺀 값이고(기존 파일 권한을 잇지 않는다), 부모 폴더는 만들지 않는다.
+/// 실패하면 임시 파일을 지우고, 지우기도 실패하면 `TempLeft` 다. 상대 경로는 현재 폴더 기준으로 절대 경로로 바꾼 뒤 쓴다
+/// (Python 판과 같다).
+///
+/// 임시 이름이 고정이라 부르는 쪽이 그 기록의 잠금을 쥔 채로 부른다(잠금 밖 동시 교체는 서로의 임시 파일을 지운다).
+/// log 교체(`log_store::replace_atomic`), raw 기록, 리뷰 라운드 기록이 함께 쓴다.
+pub fn replace_via_temp(target: &Path, temp: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), FsError> {
+    let target = absolute_path(target)?;
+    let temp = absolute_path(temp)?;
+    let temp = temp.as_path();
+    match write_new_temp(temp, bytes, unix_mode).and_then(|()| atomic_replace(temp, &target)) {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_file(temp) {
+            Ok(()) => Err(error),
+            Err(cleanup) if is_absent(&cleanup) => Err(error),
+            Err(cleanup) => Err(FsError::TempLeft {
+                error: Box::new(error),
+                temp: crate::paths::display(temp),
+                cleanup: Box::new(FsError::io(cleanup, temp)),
+            }),
+        },
+    }
+}
+
+/// 임시 파일을 새로 만들어(남은 것은 먼저 지운다) 바이트를 그대로 쓴다.
+fn write_new_temp(temp: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), FsError> {
+    match std::fs::remove_file(temp) {
+        Ok(()) => {}
+        Err(error) if is_absent(&error) => {}
+        Err(error) => return Err(FsError::io(error, temp)),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, unix_mode);
+    #[cfg(not(unix))]
+    let _unused_on_this_platform = unix_mode;
+    let mut file = options.open(temp).map_err(|error| FsError::io(error, temp))?;
+    file.write_all(bytes).map_err(|error| FsError::io(error, temp))
+}
+
+/// `write_json_atomic(path, data)` — `json.dumps(data)` 기본 꼴(한 줄, ASCII)을 `write_atomic` 으로 쓴다. 실패하면 임시 파일을
+/// 지운다(Python 판은 `<이름>.tmp` 를 남긴다, D5). 상대 경로는 현재 폴더 기준이다.
+pub fn write_json_atomic(path: &Path, data: &pm_pycompat::pyjson::JValue) -> Result<(), FsError> {
+    let text = pm_pycompat::pyjson::dumps_ascii(data, pm_pycompat::pyjson::JsonLayout::OneLine);
+    write_atomic(&absolute_path(path)?, text.as_bytes())
+}
+
+/// `std::path::absolute` — 상대 경로는 현재 폴더 기준(링크는 풀지 않는다). 실패는 그 경로의 OS 오류다.
+fn absolute_path(path: &Path) -> Result<PathBuf, FsError> {
+    std::path::absolute(path).map_err(|error| FsError::io(error, path))
+}
+
 // ── 강제 지우기 ─────────────────────────────────────────────────────────
 
 /// `force_unlink(path, missing_ok=...)` — 지우거나 `FORCE_DELETE_RETRIES` 회 시도 뒤 오류다.
@@ -1526,6 +1580,26 @@ mod tests {
             assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
         }
     }
+
+    /// `write_json_atomic` — `json.dumps` 기본 꼴(측정 `reg.bytes`). D5: 교체가 실패하면(대상이 폴더) 오류이고 `<이름>.tmp` 가 남지
+    /// 않는다(Python 은 남긴다, 측정 `reg.write_onto_dir.left`).
+    #[test]
+    fn write_json_atomic_leaves_no_temp_on_failure() {
+        use pm_pycompat::pyjson::JValue;
+        let d = TempDir::new();
+        let flag = d.path().join("regression.json");
+        let record = JValue::Obj(vec![("cmd".into(), JValue::Str("한 \x7f".into())), ("rc".into(), JValue::Int(0))]);
+        write_json_atomic(&flag, &record).unwrap();
+        assert_eq!(std::fs::read_to_string(&flag).unwrap(), r#"{"cmd": "\ud55c \u007f", "rc": 0}"#);
+        let blocked = d.path().join("regression-x.json");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("keep"), "k").unwrap();
+        let error = write_json_atomic(&blocked, &record).unwrap_err();
+        assert!(matches!(error.type_name(), "IsADirectoryError" | "PermissionError" | "AtomicReplaceError" | "OSError"), "{}", error.type_name());
+        let mut names: Vec<String> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["regression-x.json", "regression.json"]);
+    }
 }
 
 // ── 설정 잠금 (Python `fs.conf_lock_path`·`local_conf_write_lock`) ─────────
@@ -1900,5 +1974,438 @@ mod tree_tests {
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
+    }
+}
+
+// ── 소유자 전용 접근 (R4-03, Python `infra/fs.py` 의 ACL 묶음) ───────────────
+
+/// 소유자 전용 파일 권한(POSIX).
+pub const OWNER_ONLY_FILE_MODE: u32 = 0o600;
+/// 소유자 전용 폴더 권한(POSIX).
+pub const OWNER_ONLY_DIR_MODE: u32 = 0o700;
+/// ACL 도구 실행 시간 제한.
+const ACL_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// 자식이 끝나기를 기다리는 확인 간격.
+const ACL_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+/// 현재 계정 SID 조회(`"DOMAIN\user","S-1-5-21-…"` 한 줄).
+const OWNER_SID_COMMAND: [&str; 5] = ["whoami", "/user", "/fo", "csv", "/nh"];
+const SID_TOKEN_PATTERN: &str = r"S-1-\d+(?:-\d+)+";
+/// 파일·폴더에 주는 권한(폴더는 상속 ACE).
+const ACL_FILE_RIGHTS: &str = "(F)";
+const ACL_DIR_RIGHTS: &str = "(OI)(CI)(F)";
+/// SID 조회가 실패했을 때 쓰는 값(Python 의 `rc=1, ""`).
+const SID_LOOKUP_FAILED_RC: i32 = 1;
+
+/// 프로세스마다 한 번 조회한 현재 계정 SID(실제 실행기 값만).
+static CACHED_OWNER_SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// 소유자 전용 접근 제한을 걸지 못했다(Python `AccessRestrictionError`). 표시는 Python `str(exc)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRestrictionError(String);
+
+impl AccessRestrictionError {
+    pub const TYPE_NAME: &'static str = "AccessRestrictionError";
+}
+
+impl std::fmt::Display for AccessRestrictionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<AccessRestrictionError> for EngineError {
+    fn from(error: AccessRestrictionError) -> Self {
+        EngineError::new(AccessRestrictionError::TYPE_NAME, error.0)
+    }
+}
+
+/// ACL 도구 실행 실패 — 띄우지 못함과 시간 초과.
+#[derive(Debug)]
+enum AclRunError {
+    Os(std::io::Error),
+    Timeout(Vec<String>),
+}
+
+impl From<AclRunError> for EngineError {
+    fn from(error: AclRunError) -> Self {
+        match error {
+            AclRunError::Os(error) => EngineError::new(io_type_name(&error), os_error_text(&error)),
+            AclRunError::Timeout(argv) => EngineError::new(
+                "TimeoutExpired",
+                format!("Command '{}' timed out after {} seconds", pm_pycompat::pyfmt::py_repr_str_list(&argv), ACL_COMMAND_TIMEOUT.as_secs()),
+            ),
+        }
+    }
+}
+
+/// ACL 도구(`whoami`, `icacls`) 실행기 — `(종료 코드, 표준 출력 뒤 표준 오류)`.
+trait AclRunner {
+    fn run(&self, argv: &[&str]) -> Result<(i32, String), AclRunError>;
+}
+
+/// 실제 실행기 — 환경 변수 표로 띄우고 20초를 넘기면 끝낸다. 출력은 Windows ANSI 코드 페이지(`CP_ACP`)로 푼다.
+struct RealAclRunner<'a> {
+    env: &'a crate::env::Env,
+}
+
+impl AclRunner for RealAclRunner<'_> {
+    fn run(&self, argv: &[&str]) -> Result<(i32, String), AclRunError> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let Some((program, args)) = argv.split_first() else {
+            return Err(AclRunError::Os(std::io::Error::from(std::io::ErrorKind::InvalidInput)));
+        };
+        let mut child = Command::new(program)
+            .args(args)
+            .env_clear()
+            .envs(self.env.iter())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(AclRunError::Os)?;
+        let pipes: Vec<Box<dyn Read + Send>> = vec![
+            Box::new(child.stdout.take().ok_or_else(|| AclRunError::Os(std::io::Error::other("표준 출력 파이프 없음")))?),
+            Box::new(child.stderr.take().ok_or_else(|| AclRunError::Os(std::io::Error::other("표준 오류 파이프 없음")))?),
+        ];
+        let readers: Vec<std::thread::JoinHandle<std::io::Result<Vec<u8>>>> = pipes
+            .into_iter()
+            .map(|mut pipe| std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                pipe.read_to_end(&mut buffer).map(|_| buffer)
+            }))
+            .collect();
+        let deadline = std::time::Instant::now() + ACL_COMMAND_TIMEOUT;
+        let status = loop {
+            match child.try_wait().map_err(AclRunError::Os)? {
+                Some(status) => break status,
+                None if std::time::Instant::now() >= deadline => {
+                    child.kill().and_then(|()| child.wait().map(drop)).map_err(AclRunError::Os)?;
+                    return Err(AclRunError::Timeout(argv.iter().map(|arg| arg.to_string()).collect()));
+                }
+                None => std::thread::sleep(ACL_EXIT_POLL),
+            }
+        };
+        let mut payload = Vec::new();
+        for reader in readers {
+            let bytes = reader.join().map_err(|_| AclRunError::Os(std::io::Error::other("출력 읽기 스레드가 멈췄다")))?.map_err(AclRunError::Os)?;
+            payload.extend(bytes);
+        }
+        Ok((crate::git::exit_code(status), decode_console_output(&payload)))
+    }
+}
+
+/// 콘솔 도구 출력 — Windows 는 시스템 ANSI 코드 페이지(`MultiByteToWideChar(CP_ACP)`), 그 밖은 UTF-8(깨진 바이트는 U+FFFD).
+#[cfg(not(windows))]
+fn decode_console_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(windows)]
+fn decode_console_output(bytes: &[u8]) -> String {
+    const CP_ACP: u32 = 0;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(code_page: u32, flags: u32, source: *const u8, source_len: i32, wide: *mut u16, wide_len: i32) -> i32;
+    }
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let Ok(length) = i32::try_from(bytes.len()) else { return String::from_utf8_lossy(bytes).into_owned() };
+    // SAFETY: 입력 버퍼는 length 바이트이고, 첫 호출은 출력 버퍼 없이 필요한 길이만 묻는다.
+    let needed = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), length, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: 출력 버퍼는 needed 칸이다.
+    let written = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), length, wide.as_mut_ptr(), needed) };
+    String::from_utf16_lossy(&wide[..written.max(0) as usize])
+}
+
+/// `windows_acl_platform` — 이 플랫폼의 접근 제한 수단이 ACL 인가(POSIX 권한이 무효인가).
+pub fn windows_acl_platform() -> bool {
+    cfg!(windows)
+}
+
+/// `current_owner_principal` — `USERDOMAIN\USERNAME`(도메인이 없으면 사용자 이름). `USERNAME` 이 비면 Python `getpass.getuser()`
+/// 처럼 `LOGNAME`·`USER`·`LNAME`·`USERNAME` 차례로 찾고, 없으면 `OSError` 다(Unix 의 passwd 찾기는 옮기지 않았다: ACL 은 Windows
+/// 에서만 쓴다).
+pub fn current_owner_principal(env: &crate::env::Env) -> Result<String, EngineError> {
+    let value = |name: &str| -> Result<String, EngineError> { Ok(env.get(name)?.map(|text| pm_pycompat::pyfmt::py_strip(text).to_string()).unwrap_or_default()) };
+    let mut user = value("USERNAME")?;
+    if user.is_empty() {
+        let mut found = None;
+        for name in ["LOGNAME", "USER", "LNAME", "USERNAME"] {
+            if let Some(text) = env.get(name)?.filter(|text| !text.is_empty()) {
+                found = Some(text.to_string());
+                break;
+            }
+        }
+        user = found.ok_or_else(|| EngineError::new("OSError", "No username set in the environment"))?;
+    }
+    let domain = value("USERDOMAIN")?;
+    Ok(if domain.is_empty() || user.is_empty() { user } else { format!("{domain}\\{user}") })
+}
+
+/// `_parse_whoami_sid` — 출력의 마지막 SID 토큰(이름이 앞, SID 가 뒤).
+fn parse_whoami_sid(output: &str) -> Option<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(SID_TOKEN_PATTERN).expect("상수 정규식"));
+    re.find_iter(output).last().map(|found| found.as_str().to_string())
+}
+
+/// SID 조회 한 번 — `whoami` 를 띄우지 못하면 실패 값(rc 1)으로 보고 이름 대체로 넘긴다. 시간 초과는 엔진 오류다.
+fn owner_sid_with(runner: &dyn AclRunner) -> Result<Option<String>, EngineError> {
+    let (rc, output) = match runner.run(&OWNER_SID_COMMAND) {
+        Ok(result) => result,
+        Err(AclRunError::Os(_)) => (SID_LOOKUP_FAILED_RC, String::new()),
+        Err(timeout) => return Err(timeout.into()),
+    };
+    Ok(if rc == 0 { parse_whoami_sid(&output) } else { None })
+}
+
+/// 프로세스마다 한 번 조회하고 그 값을 다시 쓴다(조회 실패도 기억한다).
+fn cached_sid(cell: &std::sync::OnceLock<Option<String>>, lookup: impl FnOnce() -> Result<Option<String>, EngineError>) -> Result<Option<String>, EngineError> {
+    if let Some(sid) = cell.get() {
+        return Ok(sid.clone());
+    }
+    let sid = lookup()?;
+    Ok(cell.get_or_init(|| sid).clone())
+}
+
+/// `current_owner_sid` — 현재 계정 SID(조회 실패면 None). 실제 실행기 값을 프로세스마다 한 번 기억한다.
+pub fn current_owner_sid(env: &crate::env::Env) -> Result<Option<String>, EngineError> {
+    cached_sid(&CACHED_OWNER_SID, || owner_sid_with(&RealAclRunner { env }))
+}
+
+/// `*<SID>` 또는 계정 이름.
+fn grant_from(sid: Option<String>, env: &crate::env::Env) -> Result<String, EngineError> {
+    match sid {
+        Some(sid) => Ok(format!("*{sid}")),
+        None => current_owner_principal(env),
+    }
+}
+
+/// `owner_grant_principal` — `icacls /grant` 에 넘길 주체(SID 우선, 실패 시 계정 이름).
+pub fn owner_grant_principal(env: &crate::env::Env) -> Result<String, EngineError> {
+    grant_from(current_owner_sid(env)?, env)
+}
+
+/// Python `f"{type(exc).__name__}: {exc}"`.
+fn named_failure(error: &FsError) -> String {
+    format!("{}: {error}", error.type_name())
+}
+
+/// POSIX 수단 — 파일 0600, 폴더 0700(링크를 따라간다).
+fn restrict_posix(path: &Path) -> Result<(), AccessRestrictionError> {
+    let shown = crate::paths::display(path);
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| AccessRestrictionError(format!("접근 제한 대상 확인 실패: {shown} ({})", named_failure(&FsError::io(error, path)))))?;
+    let mode = if metadata.is_dir() { OWNER_ONLY_DIR_MODE } else { OWNER_ONLY_FILE_MODE };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|error| AccessRestrictionError(format!("접근 제한 실패: {shown} ({})", named_failure(&FsError::io(error, path)))))?;
+    }
+    #[cfg(not(unix))]
+    let _unused_on_this_platform = mode;
+    Ok(())
+}
+
+/// ACL 수단 — `icacls <경로> /inheritance:r /grant:r <주체>:<권한>`. 0 밖의 종료 코드와 실행 불가는 `AccessRestrictionError`(쓴 주체와
+/// 출력 글을 싣는다), 시간 초과는 엔진 오류다.
+fn restrict_acl(path: &Path, runner: &dyn AclRunner, grant: &str) -> Result<Result<(), AccessRestrictionError>, EngineError> {
+    let shown = crate::paths::display(path);
+    if grant.is_empty() {
+        return Ok(Err(AccessRestrictionError(format!("접근 제한 실패 — 현재 계정(SID·이름)을 확인하지 못했습니다: {shown}"))));
+    }
+    let rights = match is_dir(path) {
+        Ok(true) => ACL_DIR_RIGHTS,
+        Ok(false) => ACL_FILE_RIGHTS,
+        Err(error) => return Ok(Err(AccessRestrictionError(format!("접근 제한 대상 확인 실패: {shown} ({})", named_failure(&error))))),
+    };
+    let grant_arg = format!("{grant}:{rights}");
+    match runner.run(&["icacls", &shown, "/inheritance:r", "/grant:r", &grant_arg]) {
+        Ok((0, _)) => Ok(Ok(())),
+        Ok((rc, output)) => Ok(Err(AccessRestrictionError(format!(
+            "접근 제한 실패 — icacls rc={rc} (주체={grant}): {shown}\n{}",
+            pm_pycompat::pyfmt::py_strip(&output)
+        )))),
+        Err(AclRunError::Os(error)) => Ok(Err(AccessRestrictionError(format!(
+            "접근 제한 실패 — icacls 실행 불가: {shown} ({}: {})",
+            io_type_name(&error),
+            os_error_text(&error)
+        )))),
+        Err(timeout) => Err(timeout.into()),
+    }
+}
+
+/// `restrict_to_owner` — `path` 를 소유자 전용 접근으로 제한한다(POSIX 0600·0700, Windows SID 주체 `icacls`). 제한을 걸지 못하면
+/// 안쪽 `AccessRestrictionError`, 시간 초과·환경 변수 오류는 엔진 오류다.
+pub fn restrict_to_owner(path: &Path, env: &crate::env::Env) -> Result<Result<(), AccessRestrictionError>, EngineError> {
+    if !windows_acl_platform() {
+        return Ok(restrict_posix(path));
+    }
+    let grant = owner_grant_principal(env)?;
+    restrict_acl(path, &RealAclRunner { env }, &grant)
+}
+
+#[cfg(test)]
+mod acl_tests {
+    //! Python `test_file_lock.py` 의 ACL 시험 — 실행기를 바꿔 끼워 모든 OS 에서 argv·대체·오류 글을 본다.
+    use super::*;
+    use crate::env::Env;
+    use crate::tempdir::TempDir;
+    use std::cell::RefCell;
+
+    const PROBE_SID: &str = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+
+    /// 가짜 ACL 실행기 — `whoami` 와 `icacls` 를 정한 대로 답하고 호출을 기록한다.
+    struct FakeAcl {
+        whoami: Result<(i32, String), fn() -> AclRunError>,
+        icacls: Result<(i32, String), fn() -> AclRunError>,
+        calls: RefCell<Vec<Vec<String>>>,
+    }
+
+    impl FakeAcl {
+        fn new() -> FakeAcl {
+            FakeAcl { whoami: Ok((0, format!("\"HOST-1\\someone\",\"{PROBE_SID}\"\n"))), icacls: Ok((0, String::new())), calls: RefCell::new(Vec::new()) }
+        }
+    }
+
+    impl AclRunner for FakeAcl {
+        fn run(&self, argv: &[&str]) -> Result<(i32, String), AclRunError> {
+            self.calls.borrow_mut().push(argv.iter().map(|arg| arg.to_string()).collect());
+            let answer = if argv[0] == "whoami" { &self.whoami } else { &self.icacls };
+            answer.clone().map_err(|make| make())
+        }
+    }
+
+    fn env() -> Env {
+        Env::from_pairs([("USERDOMAIN", "HOST-1"), ("USERNAME", "someone")])
+    }
+
+    /// SID 조회부터 `icacls` 까지(실제 `restrict_to_owner` 의 ACL 갈래와 같은 차례).
+    fn restrict_with(path: &Path, acl: &FakeAcl) -> Result<Result<(), AccessRestrictionError>, EngineError> {
+        let grant = grant_from(owner_sid_with(acl)?, &env())?;
+        restrict_acl(path, acl, &grant)
+    }
+
+    #[test]
+    fn restrict_to_owner_applies_posix_owner_only_permissions() {
+        let d = TempDir::new();
+        let target = d.path().join("auth.json");
+        std::fs::write(&target, "{}").unwrap();
+        let directory = d.path().join("home");
+        std::fs::create_dir(&directory).unwrap();
+        restrict_posix(&target).unwrap();
+        restrict_posix(&directory).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, OWNER_ONLY_FILE_MODE);
+            assert_eq!(std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777, OWNER_ONLY_DIR_MODE);
+            assert!(restrict_to_owner(&target, &env()).unwrap().is_ok());
+        }
+        let missing = d.path().join("none");
+        let error = restrict_posix(&missing).unwrap_err();
+        assert!(error.to_string().starts_with(&format!("접근 제한 대상 확인 실패: {} (FileNotFoundError: ", crate::paths::display(&missing))), "{error}");
+        assert_eq!(EngineError::from(error).kind, "AccessRestrictionError");
+    }
+
+    #[test]
+    fn restrict_to_owner_grants_by_sid_on_platforms_where_chmod_is_inert() {
+        let d = TempDir::new();
+        let target = d.path().join("prompt.md");
+        std::fs::write(&target, "검토 diff").unwrap();
+        let directory = d.path().join("transport");
+        std::fs::create_dir(&directory).unwrap();
+        let acl = FakeAcl::new();
+        restrict_with(&target, &acl).unwrap().unwrap();
+        restrict_with(&directory, &acl).unwrap().unwrap();
+        let calls = acl.calls.borrow();
+        assert_eq!(calls[0], OWNER_SID_COMMAND);
+        let icacls: Vec<&Vec<String>> = calls.iter().filter(|argv| argv[0] == "icacls").collect();
+        assert_eq!(icacls[0], &["icacls", &crate::paths::display(&target), "/inheritance:r", "/grant:r", &format!("*{PROBE_SID}:(F)")]);
+        assert_eq!(icacls[1], &["icacls", &crate::paths::display(&directory), "/inheritance:r", "/grant:r", &format!("*{PROBE_SID}:(OI)(CI)(F)")]);
+    }
+
+    #[test]
+    fn restrict_to_owner_falls_back_to_the_account_name_without_a_sid() {
+        let d = TempDir::new();
+        let target = d.path().join("prompt.md");
+        std::fs::write(&target, "x").unwrap();
+        for whoami in [Ok((1, String::new())), Ok((0, "SID 없음".to_string())), Err((|| AclRunError::Os(std::io::Error::from(std::io::ErrorKind::NotFound))) as fn() -> AclRunError)] {
+            let acl = FakeAcl { whoami, ..FakeAcl::new() };
+            restrict_with(&target, &acl).unwrap().unwrap();
+            assert_eq!(acl.calls.borrow().last().unwrap()[4], "HOST-1\\someone:(F)");
+        }
+        assert_eq!(current_owner_principal(&Env::from_pairs([("USERNAME", " me ")])).unwrap(), "me");
+        assert_eq!(current_owner_principal(&Env::from_pairs([("USERNAME", ""), ("USER", "u2"), ("USERDOMAIN", "D")])).unwrap(), "D\\u2");
+        assert_eq!(current_owner_principal(&Env::from_pairs([("PATH", "x")])).unwrap_err().detail, "No username set in the environment");
+    }
+
+    #[test]
+    fn restrict_to_owner_raises_when_the_acl_tool_fails() {
+        let d = TempDir::new();
+        let target = d.path().join("prompt.md");
+        std::fs::write(&target, "x").unwrap();
+        let shown = crate::paths::display(&target);
+        let acl = FakeAcl { icacls: Ok((1332, "계정 이름과 보안 ID 간에 매핑이...\r\n".into())), ..FakeAcl::new() };
+        let error = restrict_with(&target, &acl).unwrap().unwrap_err();
+        assert_eq!(error.to_string(), format!("접근 제한 실패 — icacls rc=1332 (주체=*{PROBE_SID}): {shown}\n계정 이름과 보안 ID 간에 매핑이..."));
+        let missing_tool = FakeAcl { icacls: Err(|| AclRunError::Os(std::io::Error::from_raw_os_error(2))), ..FakeAcl::new() };
+        assert!(restrict_with(&target, &missing_tool).unwrap().unwrap_err().to_string().starts_with(&format!("접근 제한 실패 — icacls 실행 불가: {shown} (FileNotFoundError: ")));
+        let slow = FakeAcl { icacls: Err(|| AclRunError::Timeout(vec!["icacls".into(), "x".into()])), ..FakeAcl::new() };
+        let error = restrict_with(&target, &slow).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("TimeoutExpired", "Command '['icacls', 'x']' timed out after 20 seconds"));
+        let slow_whoami = FakeAcl { whoami: Err(|| AclRunError::Timeout(vec!["whoami".into()])), ..FakeAcl::new() };
+        assert_eq!(restrict_with(&target, &slow_whoami).unwrap_err().kind, "TimeoutExpired");
+        assert_eq!(restrict_acl(&target, &FakeAcl::new(), "").unwrap().unwrap_err().to_string(), format!("접근 제한 실패 — 현재 계정(SID·이름)을 확인하지 못했습니다: {shown}"));
+    }
+
+    /// 실제 조회는 프로세스마다 한 번이다(조회 실패도 기억한다). 바꿔 끼운 실행기는 기억에 닿지 않는다.
+    #[test]
+    fn owner_sid_lookup_is_cached_for_the_real_runner() {
+        let cell = std::sync::OnceLock::new();
+        let spawns = RefCell::new(0);
+        let lookup = || {
+            *spawns.borrow_mut() += 1;
+            owner_sid_with(&FakeAcl::new())
+        };
+        assert_eq!(cached_sid(&cell, lookup).unwrap().as_deref(), Some(PROBE_SID));
+        assert_eq!(cached_sid(&cell, lookup).unwrap().as_deref(), Some(PROBE_SID));
+        assert_eq!(*spawns.borrow(), 1);
+        assert_eq!(owner_sid_with(&FakeAcl { whoami: Ok((1, String::new())), ..FakeAcl::new() }).unwrap(), None);
+        let failed = std::sync::OnceLock::new();
+        assert_eq!(cached_sid(&failed, || Ok(None)).unwrap(), None);
+        assert_eq!(cached_sid(&failed, || panic!("다시 묻지 않는다")).unwrap(), None);
+    }
+
+    /// `whoami` 출력의 마지막 SID 토큰을 쓴다(표 형식이어도 같은 규칙).
+    #[test]
+    fn whoami_sid_is_the_last_token() {
+        assert_eq!(parse_whoami_sid(&format!("\"HOST-1\\S-1-5-21-9-9\",\"{PROBE_SID}\"\n")).as_deref(), Some(PROBE_SID));
+        assert_eq!(parse_whoami_sid("USER INFORMATION\n\nUser Name   SID\n=========== ========\nhost\\someone S-1-5-21-7-8-9\n").as_deref(), Some("S-1-5-21-7-8-9"));
+        assert_eq!(parse_whoami_sid("S-1-5 없음"), None);
+        assert_eq!(parse_whoami_sid(""), None);
+    }
+
+    /// Windows 실제 `icacls`: 제한 뒤 되읽은 ACE 는 하나이고 출력은 코드 페이지로 풀린다.
+    #[cfg(windows)]
+    #[test]
+    fn restrict_to_owner_real_icacls_leaves_one_entry() {
+        let d = TempDir::new();
+        let shown = crate::paths::display(d.path());
+        let plain = PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown));
+        let target = plain.join("secret.txt");
+        std::fs::write(&target, "x").unwrap();
+        let env = Env::capture();
+        restrict_to_owner(&target, &env).unwrap().unwrap();
+        let (rc, output) = RealAclRunner { env: &env }.run(&["icacls", &crate::paths::display(&target)]).unwrap();
+        assert_eq!(rc, 0, "{output}");
+        assert_eq!(output.lines().filter(|line| line.contains(":(")).count(), 1, "{output}");
     }
 }

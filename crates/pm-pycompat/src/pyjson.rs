@@ -454,11 +454,45 @@ const INDENT_UNIT: &str = "  ";
 /// `-Infinity`. 끝 줄바꿈은 붙이지 않는다(파일 쓰기가 붙인다).
 pub fn dumps(value: &JValue, layout: JsonLayout) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, layout, 0);
+    write_value(&mut out, value, layout, 0, dumps_str);
     out
 }
 
-fn write_value(out: &mut String, value: &JValue, layout: JsonLayout, level: usize) {
+/// `json.dumps(value[, indent=2])` 의 기본 `ensure_ascii=True` 꼴 — `dumps` 와 같고 글자만 ASCII 로 적는다(`dumps_str_ascii`).
+pub fn dumps_ascii(value: &JValue, layout: JsonLayout) -> String {
+    let mut out = String::new();
+    write_value(&mut out, value, layout, 0, dumps_str_ascii);
+    out
+}
+
+/// `json.dumps(s)`(ensure_ascii=True) — 글자 하나의 JSON 표기. `"`·`\\`·`\n`·`\r`·`\t`·`\b`·`\f` 는 짧은 꼴이고, 그 밖에 공백(0x20)~`~`(0x7e)
+/// 밖의 글자는 소문자 `\uXXXX`(U+10000 이상은 대리 쌍 둘)다. DEL(0x7f)도 이스케이프한다.
+pub fn dumps_str_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            ' '..='~' => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn write_value(out: &mut String, value: &JValue, layout: JsonLayout, level: usize, text: fn(&str) -> String) {
     match value {
         JValue::Null => out.push_str("null"),
         JValue::Bool(true) => out.push_str("true"),
@@ -468,14 +502,14 @@ fn write_value(out: &mut String, value: &JValue, layout: JsonLayout, level: usiz
         JValue::Float(number) if number.is_nan() => out.push_str("NaN"),
         JValue::Float(number) if number.is_infinite() => out.push_str(if *number > 0.0 { "Infinity" } else { "-Infinity" }),
         JValue::Float(number) => out.push_str(&crate::pyyaml::py_float_repr(*number)),
-        JValue::Str(text) => out.push_str(&dumps_str(text)),
+        JValue::Str(string) => out.push_str(&text(string)),
         JValue::Arr(items) if items.is_empty() => out.push_str("[]"),
         JValue::Obj(pairs) if pairs.is_empty() => out.push_str("{}"),
         JValue::Arr(items) => {
             out.push('[');
             for (index, item) in items.iter().enumerate() {
                 separate(out, layout, level + 1, index == 0);
-                write_value(out, item, layout, level + 1);
+                write_value(out, item, layout, level + 1, text);
             }
             close(out, layout, level, ']');
         }
@@ -483,9 +517,9 @@ fn write_value(out: &mut String, value: &JValue, layout: JsonLayout, level: usiz
             out.push('{');
             for (index, (key, item)) in pairs.iter().enumerate() {
                 separate(out, layout, level + 1, index == 0);
-                out.push_str(&dumps_str(key));
+                out.push_str(&text(key));
                 out.push_str(": ");
-                write_value(out, item, layout, level + 1);
+                write_value(out, item, layout, level + 1, text);
             }
             close(out, layout, level, '}');
         }
@@ -725,6 +759,43 @@ mod tests {
             assert_eq!(dumps(&JValue::BigInt("-123456789012345678901234567890123456789012".into()), layout),
                        "-123456789012345678901234567890123456789012");
         }
+    }
+
+    /// 기대 글은 CPython 3.12 `json.dumps(s)`(기본 ensure_ascii=True) 실측이다.
+    #[test]
+    fn dumps_ascii_escapes_like_json_dumps_default() {
+        let cases = [
+            ("", r#""""#),
+            ("plain ~", r#""plain ~""#),
+            ("한글", r#""\ud55c\uae00""#),
+            ("\u{1F600}", r#""\ud83d\ude00""#),
+            ("\x7f \x01 \"q\" \\ é\u{2028}", r#""\u007f \u0001 \"q\" \\ \u00e9\u2028""#),
+            ("\n\r\t\x08\x0c\x1f", r#""\n\r\t\b\f\u001f""#),
+            ("\u{FFFF}\u{10000}\u{10FFFF}", r#""\uffff\ud800\udc00\udbff\udfff""#),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(dumps_str_ascii(text), expected, "{text:?}");
+        }
+    }
+
+    /// 측정 `reg.bytes`(Python `json.dumps(record)`) — 한 줄, `, `·`: `, 키 차례 그대로, 키도 ASCII 로.
+    #[test]
+    fn dumps_ascii_matches_regression_record_bytes() {
+        let value = JValue::Obj(vec![
+            ("head".into(), JValue::Str("abc".into())),
+            ("status".into(), JValue::Str("pass".into())),
+            ("rc".into(), JValue::Int(0)),
+            ("cmd".into(), JValue::Str("한글 \u{1F600} \x7f \x01 \"q\" \\ é\u{2028}\u{1F600}".into())),
+            ("n".into(), JValue::Float(1.5)),
+            ("l".into(), JValue::Arr(vec![JValue::Int(1), JValue::Null, JValue::Bool(true)])),
+        ]);
+        assert_eq!(
+            dumps_ascii(&value, JsonLayout::OneLine),
+            r#"{"head": "abc", "status": "pass", "rc": 0, "cmd": "\ud55c\uae00 \ud83d\ude00 \u007f \u0001 \"q\" \\ \u00e9\u2028\ud83d\ude00", "n": 1.5, "l": [1, null, true]}"#
+        );
+        let keyed = JValue::Obj(vec![("키".into(), JValue::Arr(vec![]))]);
+        assert_eq!(dumps_ascii(&keyed, JsonLayout::OneLine), r#"{"\ud0a4": []}"#);
+        assert_eq!(dumps_ascii(&keyed, JsonLayout::Indent2), "{\n  \"\\ud0a4\": []\n}");
     }
 
     #[test]

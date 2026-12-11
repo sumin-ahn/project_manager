@@ -165,6 +165,18 @@ pub fn killpg_sigkill(pgid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// 신호 0 으로 `pid` 가 있는지만 묻는다(Python `os.kill(pid, 0)`). 판정은 부르는 쪽이 오류 번호로 한다.
+pub fn kill_probe(pid: libc::pid_t) -> io::Result<()> {
+    // SAFETY: kill 은 값 인자만 받고 신호 0 은 아무것도 보내지 않는다.
+    if unsafe { libc::kill(pid, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 권한 없음(`kill` 의 EPERM — 프로세스는 있다).
+pub const EPERM: i32 = libc::EPERM;
+
 /// 시험용: 그 pid 의 자식을 이 프로세스가 먼저 거둔다(std `Child` 밖 경로, 상태 읽기 실패 재현).
 #[cfg(test)]
 pub(crate) fn reap_for_test(pid: u32) -> io::Result<()> {

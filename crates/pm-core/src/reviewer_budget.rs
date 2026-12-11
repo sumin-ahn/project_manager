@@ -249,8 +249,8 @@ pub fn reserved_review_ticket_error(review_ticket: Option<&str>, flag: &str) -> 
     Some(format!("오류: `{flag} {review_ticket}` 는 라운드 기록의 예약 키라 리뷰 집계 티켓 이름으로 쓸 수 없습니다 (예약 키: {keys}).\n  · 그 키는 기록 최상위에서 세션 호출 예산 절이 씁니다 — 같은 이름의 리뷰 집계 티켓은 티켓별 집계와 세션 호출 예산이 서로 덮어써 라운드 상한·예산이 둘 다 조용히 무력화됩니다.\n  · 다른 리뷰 집계 티켓 이름으로 다시 실행하세요 (이름 형식 제약은 없습니다 — 예약 키만 거부)."))
 }
 
-/// Python `type(value).__name__`.
-fn python_type_name(value: &JValue) -> &'static str {
+/// Python `type(value).__name__`(JSON 값). 리뷰 라운드 기록 판정(`pm_infra::review_rounds`)도 쓴다.
+pub fn python_type_name(value: &JValue) -> &'static str {
     match value {
         JValue::Null => "NoneType",
         JValue::Bool(_) => "bool",
