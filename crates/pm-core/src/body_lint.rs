@@ -43,9 +43,6 @@ pub const OFF_TREE_CITATION_PREFIXES: [&str; 3] = ["/", "~", ".."];
 pub const CITATION_INDEX_PRUNE_DIRS: [&str; 8] =
     [".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules", ".venv", "venv"];
 
-/// 파이썬 정규식 `\s` 의 글자(`str.isspace`). Rust `\s` 는 `\x1c`~`\x1f` 를 빼므로 늘어놓는다.
-const PY_SPACE_CHARS: &str = r"\t-\r\x1c-\x20\x85\xa0\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}";
-
 /// 검사 결과 한 건 — Python `(tid, kind, detail)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LintIssue {
@@ -123,7 +120,7 @@ pub struct Citation {
 fn citation_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(&format!(r"`(?P<path>[^`{PY_SPACE_CHARS}]+?\.[A-Za-z0-9]{{1,6}}):(?P<line>\d+)`")).expect("인용 정규식")
+        Regex::new(r"`(?P<path>[^`\s]+?\.[A-Za-z0-9]{1,6}):(?P<line>\d+)`").expect("인용 정규식")
     })
 }
 
@@ -234,6 +231,14 @@ mod tests {
         assert_eq!(STRICT_REQUIRED_SECTIONS, ["## 목표", "## 인터페이스", "## 결정", "## 완료 조건", "## 참고"]);
         assert!(REQUIRED_SECTIONS.iter().all(|section| STRICT_REQUIRED_SECTIONS.contains(section)));
         assert!(PROMOTE_ADVISORY_KINDS.contains(&TOUCHES_MISSING_KIND) && !PROMOTE_ADVISORY_KINDS.contains(&"design-pending"));
+    }
+
+    /// 인용 경로 글자 집합의 공백은 regex crate 의 `\s` 다(공통 규칙). U+001C~U+001F 는 경로 글자라 Python 과 갈린다(다른 동작 16).
+    #[test]
+    fn unit_separator_is_a_path_character_in_citations() {
+        let found = citations("`src/a\x1fb.rs:3` 와 `src/a b.rs:4`");
+        assert_eq!(found.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["src/a\x1fb.rs:3"]);
+        assert_eq!(found[0].line, CitedLine::Number(3));
     }
 
     #[test]

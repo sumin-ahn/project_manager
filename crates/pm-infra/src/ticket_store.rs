@@ -61,27 +61,26 @@ pub fn load_ticket(path: &Path) -> Result<(Value, String), LoadError> {
     parse_ticket_text(&text, &crate::paths::display(path)).map_err(LoadError::Parse)
 }
 
+/// `load_ticket_soft` 의 판정 — (머리말 매핑, 본문), 또는 건너뛸 때 쓸 경고 글(읽기·문법 실패, 매핑이 아닌 머리말).
+pub fn soft_judgment(home: &Home, path: &Path) -> Result<(Value, String), String> {
+    match load_ticket(path) {
+        Err(e) => Err(format!(
+            "경고: 티켓을 읽지 못해 건너뜁니다 — {} ({}: {e})\n  · frontmatter YAML 문법을 확인하세요 (콜론 포함 값은 인용 필요 — title: \"a: b\").",
+            rel_to_repo(home, path),
+            e.type_name()
+        )),
+        Ok((fm, _)) if !matches!(fm, Value::Map(_)) => Err(format!(
+            "경고: 티켓 frontmatter 가 매핑이 아니라 건너뜁니다 — {} ({})",
+            rel_to_repo(home, path),
+            fm.type_name()
+        )),
+        Ok(loaded) => Ok(loaded),
+    }
+}
+
 /// `load_ticket_soft` — 순회용. 읽기·문법 실패와 매핑이 아닌 머리말은 경고 한 줄 뒤 None.
 pub fn load_ticket_soft(home: &Home, path: &Path, out: &Out) -> Option<(Value, String)> {
-    match load_ticket(path) {
-        Err(e) => {
-            out.err_line(&format!(
-                "경고: 티켓을 읽지 못해 건너뜁니다 — {} ({}: {e})\n  · frontmatter YAML 문법을 확인하세요 (콜론 포함 값은 인용 필요 — title: \"a: b\").",
-                rel_to_repo(home, path),
-                e.type_name()
-            ));
-            None
-        }
-        Ok((fm, _)) if !matches!(fm, Value::Map(_)) => {
-            out.err_line(&format!(
-                "경고: 티켓 frontmatter 가 매핑이 아니라 건너뜁니다 — {} ({})",
-                rel_to_repo(home, path),
-                fm.type_name()
-            ));
-            None
-        }
-        Ok(loaded) => Some(loaded),
-    }
+    soft_judgment(home, path).map_err(|warning| out.err_line(&warning)).ok()
 }
 
 /// `_canonical_ticket_id` — 머리말 `id`(비지 않은 글)가 진실이다. 머리말을 얻지 못하면(파일이 없음, UTF-8 아님, 머리말 문법·YAML

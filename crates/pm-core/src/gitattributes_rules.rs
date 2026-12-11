@@ -10,6 +10,8 @@ use pm_pycompat::pyfmt::{py_isspace, py_splitlines, py_strip};
 pub const AREAS_UNION_DRIVER: &str = "union";
 /// board git 의 `.gitattributes` 기준 areas.md 경로 표기.
 pub const BOARD_AREAS_ATTR_TARGETS: [&str; 2] = ["areas.md", "/areas.md"];
+/// 루트 `.gitattributes` 기준 areas.md 경로 표기(인라인 구성).
+pub const INLINE_AREAS_ATTR_TARGETS: [&str; 2] = [".project_manager/areas.md", "/.project_manager/areas.md"];
 
 /// Python `str.split()` — 공백(`str.isspace`)으로 가르고 빈 조각은 버린다.
 pub fn py_split_whitespace(text: &str) -> Vec<&str> {

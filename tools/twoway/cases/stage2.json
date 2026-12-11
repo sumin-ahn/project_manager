@@ -145,7 +145,29 @@
   ["prefix", "merge", "a"],
   ["prefix", "merge", "a", "--into", "-x"],
   ["prefix", "delete"],
-  ["prefix", "del", "abc"]
+  ["prefix", "del", "abc"],
+  ["lint", "--blocking=1"],
+  ["lint", "--blocking="],
+  ["lint", "x"],
+  ["lint", "-b"],
+  ["lint", "--no-blocking"],
+  ["lint", "--blockingx"],
+  ["lint", "-x"],
+  ["lint", "--blocking", "x"],
+  ["refresh", "x"],
+  ["refresh", "--blocking"],
+  ["refresh", "-x"],
+  ["refresh", "--b"],
+  ["lin"],
+  ["refres"],
+  ["LINT"],
+  ["lint", "--", "x"]
+ ],
+ "lint": [
+  ["lint"],
+  ["lint", "--blocking"],
+  ["lint", "--b"],
+  ["lint", "--blocking", "--blocking"]
  ],
  "home_lookup": {
   "work_folder": [["list", "--all", "--status", "all"], ["list", "--task", "a b"]],

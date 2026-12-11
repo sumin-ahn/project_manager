@@ -304,6 +304,21 @@ fn is_kind(path: &Path, kind: fn(&std::fs::Metadata) -> bool) -> Result<bool, Fs
     }
 }
 
+/// 폴더 항목 이름(읽기 순서, 이름은 표시용으로 손실 변환). 없으면 빈 목록, 그 밖의 읽기 실패는 `FsError::Io`.
+pub fn listed_names(dir: &Path) -> Result<Vec<String>, FsError> {
+    let listing = match std::fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(error) if is_absent(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(FsError::io(error, dir)),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        let entry = entry.map_err(|error| FsError::io(error, dir))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
 /// 엄격한 `Path.is_dir()`.
 pub fn is_dir(path: &Path) -> Result<bool, FsError> {
     is_kind(path, std::fs::Metadata::is_dir)

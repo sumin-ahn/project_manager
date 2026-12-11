@@ -31,9 +31,6 @@ const DESIGN_PLACEHOLDERS: [&str; 4] = [
 /// 항목 이름(`_DESIGN_PLACEHOLDER_LABELS`, 뼈대 문장과 같은 순서).
 const DESIGN_PLACEHOLDER_LABELS: [&str; 4] = ["경계 실측", "불변식", "표면 상한", "테스트 전략"];
 
-/// 파이썬 정규식 `\s`(str.isspace 글자). Rust `\s` 는 `\x1c`~`\x1f` 를 빼므로 글자를 늘어놓는다.
-const PY_SPACE_CLASS: &str = r"[\t-\r\x1c-\x20\x85\xa0\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]";
-
 /// 이 실행 파일의 판정 글 꼬리(`_DESIGN_EVIDENCE_FIX`).
 fn design_evidence_fix() -> String {
     format!(
@@ -63,9 +60,9 @@ pub fn design_state(design: &Value) -> &'static str {
 fn label_patterns() -> &'static [(&'static str, Regex); 4] {
     static RES: OnceLock<[(&'static str, Regex); 4]> = OnceLock::new();
     RES.get_or_init(|| {
+        // 문자 종류 `\s` 는 regex crate 의 뜻이다(공통 규칙. Python `\s` 와 달리 U+001C~U+001F 는 공백이 아니다).
         DESIGN_PLACEHOLDER_LABELS.map(|label| {
-            let s = PY_SPACE_CLASS;
-            let pattern = format!(r"^{s}*[-*+]{s}*\**{s}*{}{s}*\**{s}*[:：](?P<value>.*)$", regex::escape(label));
+            let pattern = format!(r"^\s*[-*+]\s*\**\s*{}\s*\**\s*[:：](?P<value>.*)$", regex::escape(label));
             (label, Regex::new(&pattern).expect("설계 항목 정규식"))
         })
     })
@@ -251,6 +248,13 @@ mod tests {
 
     fn opt(text: Option<&str>) -> Value {
         text.map_or(Value::Null, v)
+    }
+
+    /// 줄 머리의 단위 구분 글자(U+001F)는 regex crate `\s` 가 아니어서 그 줄은 항목 줄이 아니다(다른 동작 16).
+    #[test]
+    fn unit_separator_at_line_head_is_not_an_item_line() {
+        assert_eq!(design_item_values("\x1f- 경계 실측: 값"), Vec::<(String, String)>::new());
+        assert_eq!(design_item_values(" - 경계 실측: 값\x1f"), [("경계 실측".to_string(), "값".to_string())]);
     }
 
     #[test]

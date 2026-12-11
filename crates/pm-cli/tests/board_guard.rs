@@ -123,7 +123,7 @@ fn read_argv(subcommand: &str) -> Vec<&str> {
 }
 
 /// 이 실행 파일에 등록된 쓰는 명령의 최소 인자(Python `_MUTATION_ARGVS` 가운데 등록된 몫).
-const MUTATION_ARGVS: [&[&str]; 20] = [
+const MUTATION_ARGVS: [&[&str]; 21] = [
     &["new", "stray 유발"],
     &["promote", "T-0100"],
     &["claim", "T-0100"],
@@ -144,6 +144,7 @@ const MUTATION_ARGVS: [&[&str]; 20] = [
     &["prefix", "strip", "AAA"],
     &["prefix", "merge", "AAA", "--into", "BBB"],
     &["prefix", "delete", "AAA"],
+    &["refresh"],
 ];
 
 fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
@@ -159,7 +160,7 @@ fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
 fn every_read_subcommand_surfaces_real_worktree_anchor() {
     let (tmp, pm_home, worktree) = fixture();
     let reads: Vec<String> = registered_subcommands().into_iter().filter(|name| READ_SUBCOMMANDS.contains(&name.as_str())).collect();
-    assert_eq!(reads, ["idea list", "list", "prefix list", "show", "tier-signals"]);
+    assert_eq!(reads, ["idea list", "lint", "list", "prefix list", "show", "tier-signals"]);
     for subcommand in &reads {
         let run = run_at(&tmp, &worktree, &read_argv(subcommand));
         assert_eq!(first_line(&run), worktree_anchor(&worktree, &pm_home, subcommand), "{subcommand}: {run:?}");
@@ -194,6 +195,24 @@ fn read_dispatch_redirects_all_pm_owned_inputs_only_during_call() {
     assert_eq!(run.code, 0, "{run:?}");
     assert!(run.out.contains("T-0100"), "{}", run.out);
     assert_eq!(tree_names(&worktree.join(".project_manager")), before, "읽기가 작업 폴더에 썼다");
+}
+
+/// 작업 폴더에서 돌린 `lint` 는 PM 홈 board·wiki 를 읽어 PM 홈의 `lint` 와 첫 줄(대상 저장소 줄) 밖 출력·종료 코드가 같고, 작업
+/// 폴더에 없는 ADR 을 PM 홈 wiki 에서 찾는다(Python `test_worktree_lint_output_equals_pm_home_and_resolves_pm_wiki_targets`).
+#[test]
+fn worktree_lint_output_equals_pm_home_and_resolves_pm_wiki_targets() {
+    let (tmp, pm_home, worktree) = fixture();
+    let decisions = pm_home.join(".project_manager/wiki/decisions");
+    std::fs::create_dir_all(&decisions).unwrap();
+    std::fs::write(decisions.join("0001-a.md"), "---\nauthor: me/main\n---\n# a\n").unwrap();
+    std::fs::write(pm_home.join(".project_manager/board/tickets/done/T-0100-x.md"), "---\nid: T-0100\n---\n# x\n\n[[ADR-0001]] 참조\n").unwrap();
+    assert!(!worktree.join(".project_manager/wiki/decisions").exists());
+    let home_run = run_at(&tmp, &pm_home, &["lint"]);
+    let worktree_run = run_at(&tmp, &worktree, &["lint"]);
+    let rest = |run: &Run| run.out.lines().skip(1).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!((worktree_run.code, rest(&worktree_run), worktree_run.err.as_str()), (home_run.code, rest(&home_run), home_run.err.as_str()));
+    assert_eq!(first_line(&worktree_run), worktree_anchor(&worktree, &pm_home, "lint"));
+    assert!(!worktree_run.out.contains("ADR-0001"), "{worktree_run:?}");
 }
 
 fn tree_names(dir: &Path) -> BTreeSet<String> {
@@ -450,7 +469,7 @@ fn lint_falsealarm_root_detected_but_read_paths_ungated() {
 fn every_subcommand_is_classified() {
     // 이 실행 파일의 등록 하위 명령은 모두 분류돼 있다. 분류 표의 나머지(뒤 티켓 몫)는 그 티켓이 등록할 때 같은 시험이 본다.
     let registered = registered_subcommands();
-    assert_eq!(registered.len(), 25, "{registered:?}");
+    assert_eq!(registered.len(), 27, "{registered:?}");
     for name in &registered {
         let classified = MUTATION_SUBCOMMANDS.contains(&name.as_str()) || READ_SUBCOMMANDS.contains(&name.as_str()) || SIDECAR_SUBCOMMANDS.contains(&name.as_str());
         assert!(classified, "미분류 하위 명령 {name}");

@@ -36,6 +36,11 @@ pub struct ShowArgs {
     pub id: String,
 }
 
+/// `lint [--blocking]` — `--blocking` 은 종료 코드를 차단 종류에만 둔다.
+pub struct LintArgs {
+    pub blocking: bool,
+}
+
 pub struct ClaimArgs {
     pub id: String,
     pub repo: Option<String>,
@@ -155,6 +160,8 @@ pub enum BoardCommand {
     Idea(IdeaCommand),
     Reid(ReidArgs),
     Prefix(PrefixCommand),
+    Lint(LintArgs),
+    Refresh,
 }
 
 impl BoardCommand {
@@ -186,6 +193,8 @@ impl BoardCommand {
             BoardCommand::Prefix(PrefixCommand::Strip { .. }) => "prefix strip",
             BoardCommand::Prefix(PrefixCommand::Merge { .. }) => "prefix merge",
             BoardCommand::Prefix(PrefixCommand::Delete { .. }) => "prefix delete",
+            BoardCommand::Lint(_) => "lint",
+            BoardCommand::Refresh => "refresh",
         }
     }
 }
@@ -265,6 +274,9 @@ fn board_subcommands() -> Vec<Command> {
     let tier_signals = Command::new("tier-signals").arg(ticket_id());
     let mut commands = vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, design, tier_signals];
     commands.extend(r210_subcommands());
+    // R2-12 — `lint [--blocking]`, `refresh`(인자 없음).
+    commands.push(Command::new("lint").arg(flag("blocking", "blocking")));
+    commands.push(Command::new("refresh"));
     commands
 }
 
@@ -456,6 +468,8 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "tier" => BoardCommand::Tier(TierArgs { id: id(), tier: required(m, "tier") }),
         "design" => BoardCommand::Design(DesignArgs { id: id(), value: required(m, "value") }),
         "tier-signals" => BoardCommand::TierSignals(ShowArgs { id: id() }),
+        "lint" => BoardCommand::Lint(LintArgs { blocking: m.get_flag("blocking") }),
+        "refresh" => BoardCommand::Refresh,
         other => parse_r210(other, m).unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command })
@@ -526,7 +540,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 18] = [
+        let table: [(&str, &[&str], &[&str]); 20] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -545,6 +559,8 @@ mod tests {
             ("idea", &[], &[]),
             ("reid", &["dry-run", "task", "user-ack"], &["OLD-ID", "NEW-ID"]),
             ("prefix", &[], &[]),
+            ("lint", &["blocking"], &[]),
+            ("refresh", &[], &[]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
@@ -558,7 +574,7 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
-        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix"];
+        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }
@@ -709,6 +725,35 @@ mod tests {
         for args in [&["board", "list", "-h"][..], &["board", "list", "--h"], &["board", "claim", "--h"], &["board", "complete", "-h"]] {
             assert_eq!(error_code(args), 0, "{args:?}");
         }
+    }
+
+    /// `lint`·`refresh` 의 인자 사례(설계 3장). 해석 오류 16개는 Python 처럼 종료 2 이고, `lint --`·`refresh --` 는 clap 이 끝
+    /// 표시로 받아 해석이 성공한다(Python 은 종료 2, T-1096 PM 판단 4 의 `list --` 와 같은 예외).
+    #[test]
+    fn lint_and_refresh_arguments() {
+        for args in [
+            &["board", "lint", "--blocking=1"][..],
+            &["board", "lint", "--blocking="],
+            &["board", "lint", "x"],
+            &["board", "lint", "-b"],
+            &["board", "lint", "--no-blocking"],
+            &["board", "lint", "--blockingx"],
+            &["board", "lint", "-x"],
+            &["board", "lint", "--blocking", "x"],
+            &["board", "refresh", "x"],
+            &["board", "refresh", "--blocking"],
+            &["board", "refresh", "-x"],
+            &["board", "refresh", "--b"],
+            &["board", "lin"],
+            &["board", "refres"],
+            &["board", "LINT"],
+            &["board", "lint", "--", "x"],
+        ] {
+            assert_eq!(error_code(args), 2, "{args:?}");
+        }
+        assert!(matches!(board(&["lint", "--"]), BoardCommand::Lint(LintArgs { blocking: false })));
+        assert!(matches!(board(&["lint", "--b", "--blocking"]), BoardCommand::Lint(LintArgs { blocking: true })));
+        assert!(matches!(board(&["refresh", "--"]), BoardCommand::Refresh));
     }
 
     /// 감춘 `--cluster-close` 는 도움말에 없다.

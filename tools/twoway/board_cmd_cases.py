@@ -211,6 +211,9 @@ def apply_action(action: list, home: Path, bares: list[Path], env: dict) -> None
         if rest[1] not in text:
             raise RuntimeError(f"준비 대상 글이 없다: {paths[0]}: {rest[1]!r}")
         paths[0].write_bytes(text.replace(rest[1], rest[2], 1).encode("utf-8"))
+    elif kind == "prepend-hex":
+        path = home / rest[0]
+        path.write_bytes(bytes.fromhex(rest[1]) + path.read_bytes())
     elif kind == "board-git":
         git(env, board_folder(home), *rest)
     elif kind == "home-git":
@@ -272,15 +275,44 @@ def run_scenario(home_name: str, scenario: str, steps: list[dict], bundle: Bundl
             if step.get(TIMEOUT_AT_OPTION):
                 extra[TIMEOUT_AT_VARIABLE] = step[TIMEOUT_AT_OPTION]
             completed = drive(side, tools, place, step["argv"], environment, cwd=place, extra=extra)
+            if side == "rs" and step["argv"][:1] == [REFRESH_SUBCOMMAND]:
+                completed = refresh_unported_key(completed, drive(side, tools, place, ["lint"], environment, cwd=place))
             rows.append((completed, snapshot(home, bares, env)))
         results[side] = rows
     bundle.restore()
     for step, (python, python_state), (rust, rust_state) in zip(steps, results["py"], results["rs"]):
         row = {"home": home_name, "case": f"{scenario}: {step['label']}", "rc": [python.returncode, rust.returncode]}
         judge(row, python, rust)
+        adjusted = getattr(rust, "unported_key_adjusted", False)
+        if adjusted and row["verdict"] == "같음":
+            row.update(verdict="알려진 차이", rules=[rules.RULE_UNPORTED_KEY])
+        elif adjusted and row["verdict"] == "알려진 차이":
+            row["rules"] = [name for name in rules.RULE_NAMES if name in {*row["rules"], rules.RULE_UNPORTED_KEY}]
         judge_state(row, step, python_state, rust_state)
         add_row(row, (python.stdout, python.stderr, rust.stdout, rust.stderr))
     return len(steps)
+
+
+REFRESH_SUBCOMMAND = "refresh"
+_REFRESH_COUNT_RE = re.compile(rb"^\xe2\x9a\xa0\xef\xb8\x8f  (\d+) lint issue\(s\) \xe2\x80\x94 run `board\.py lint` for detail\n", re.M)
+
+
+def refresh_unported_key(completed: subprocess.CompletedProcess, rust_lint: subprocess.CompletedProcess
+                         ) -> subprocess.CompletedProcess:
+    """옮기지 않는 키의 `refresh` 갈래 — 같은 상태에서 돈 Rust `lint` 의 모르는 키 줄이 `runtime.py` 하나뿐이면(그 finding 이 Python
+    에는 없다) Rust 건수 줄에서 1 을 뺀다(0 이면 줄을 뺀다). 다른 모르는 키가 함께 있으면 finding 수가 같아 맞추지 않는다.
+
+    맞춘 실행 결과에는 `unported_key_adjusted` 표시를 붙여 판정 행에 규칙 이름을 남긴다."""
+    adjust = rules.refresh_count_adjust(rust_lint.stdout)
+    found = _REFRESH_COUNT_RE.search(completed.stderr)
+    if not adjust or found is None:
+        return completed
+    count = int(found.group(1)) - adjust
+    line = f"⚠️  {count} lint issue(s) — run `board.py lint` for detail\n".encode("utf-8") if count > 0 else b""
+    adjusted = subprocess.CompletedProcess(completed.args, completed.returncode, completed.stdout,
+                                           completed.stderr[:found.start()] + line + completed.stderr[found.end():])
+    adjusted.unported_key_adjusted = True
+    return adjusted
 
 
 def run_mixed_scenario(home_name: str, scenario: str, steps: list[dict], bundle: Bundle, home: Path, bares: list[Path],
@@ -376,6 +408,7 @@ def scenario_two(home: Path) -> list[dict]:
         step("reopen 옛 티켓(묶음 기록 없음)", "reopen", "T-0007", "--reason", "옛 티켓 복구",
              before=[["write", f"{t}/done/T-0007-old.md", old]]),
         step("list --all --status all", "list", "--all", "--status", "all"),
+        step("refresh", "refresh"),
     ]
 
 
@@ -1015,7 +1048,7 @@ def first_ticket(home: Path, status: str) -> str:
 
 
 def real_write_steps(home: Path) -> list[dict]:
-    """done 티켓 하나를 reopen 으로 소유 없는 open 으로 되돌린 뒤 그 티켓으로 나머지 여섯 단계를 돈다.
+    """done 티켓 하나를 reopen 으로 소유 없는 open 으로 되돌린 뒤 그 티켓으로 나머지 여섯 단계를 돌고 끝에 `refresh` 를 돈다.
 
     실제 홈에 소유 없는 open 티켓이 늘 있지는 않다(실측 2026-12-10: open 0개). done 은 홈이 쌓일수록 늘 있다."""
     done_id = first_ticket(home, "done")
@@ -1027,4 +1060,5 @@ def real_write_steps(home: Path) -> list[dict]:
         step("unblock", "unblock", done_id),
         step("discard", "discard", done_id, "dropped", "--reason", "r"),
         step("reopen", "reopen", done_id, "--reason", "r"),
+        step("refresh", "refresh"),
     ]

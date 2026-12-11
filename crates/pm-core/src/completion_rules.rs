@@ -15,21 +15,18 @@ const DOD_DEFERRED_MARK: &str = ">";
 /// `_DOD_VALUE_FORMS`.
 const DOD_VALUE_FORMS: &str = "`- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)`";
 
-/// Python `str` 정규식의 `\s`(`str.isspace` 글자) — Rust `\s` 에 없는 `\x1c`~`\x1f` 를 더한다.
-const PY_SPACE: &str = r"[\s\x1c-\x1f]";
-
 /// `_DOD_CHECKBOX_RE` — `^\s*[-*+]\s+\[(?P<mark>[^\[\]]*)\](?![\(\[])\s?(?P<text>.*)$`. 전방 부정 탐색은 표식 뒤 글자를 직접 본다.
 fn checkbox_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(&format!(r"\A{PY_SPACE}*[-*+]{PY_SPACE}+\[(?P<mark>[^\[\]]*)\](?P<rest>.*)\z")).expect("체크박스 정규식")
+        Regex::new(r"\A\s*[-*+]\s+\[(?P<mark>[^\[\]]*)\](?P<rest>.*)\z").expect("체크박스 정규식")
     })
 }
 
 /// `_DOD_DEFERRED_REASON_RE` — `\(이월:\s*\S[^)]*\)`.
 fn deferred_reason_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(&format!(r"\(이월:{PY_SPACE}*[^\s\x1c-\x1f][^)]*\)")).expect("이월 사유 정규식"))
+    RE.get_or_init(|| Regex::new(r"\(이월:\s*\S[^)]*\)").expect("이월 사유 정규식"))
 }
 
 /// 체크박스 한 줄의 (표식, 글). `](` 나 `][` 로 이어지는 링크 꼴은 체크박스가 아니다. 표식 뒤 공백 하나는 뗀다(`\s?`).
@@ -40,7 +37,8 @@ fn checkbox(line: &str) -> Option<(String, String)> {
         return None;
     }
     let text = match rest.chars().next() {
-        Some(first) if pm_pycompat::pyfmt::py_isspace(first) => &rest[first.len_utf8()..],
+        // `\s?` — regex crate 의 `\s` 와 같은 글자 종류(Unicode White_Space).
+        Some(first) if first.is_whitespace() => &rest[first.len_utf8()..],
         _ => rest,
     };
     Some((found["mark"].to_string(), text.to_string()))
@@ -129,6 +127,17 @@ mod tests {
         assert!(problems[0].starts_with("DoD 미체크: '안 됨'"));
         assert!(problems[1].starts_with("DoD 이월 사유 누락: '사유 없음'"));
         assert!(problems[2].contains("마커 `[?]`"));
+    }
+
+    /// 정규식 공백은 regex crate 의 `\s` 다(공통 규칙). U+001C~U+001F 는 공백이 아니라 Python 과 갈린다(다른 동작 16):
+    /// 줄 머리 `\x1f` 인 줄과 표식 뒤 `\x1f` 는 체크박스가 아니고, `(이월:\x1f)` 는 사유가 있다.
+    #[test]
+    fn unit_separators_are_not_whitespace() {
+        assert_eq!(checkbox("\x1f- [ ] 검사"), None);
+        assert_eq!(checkbox("-\x1f[ ] 검사"), None);
+        assert_eq!(checkbox("- [ ]\x1f검사"), Some((" ".to_string(), "\x1f검사".to_string())));
+        let body = "## 완료 조건\n- [x] a\n- [>] x (이월:\x1f)\n";
+        assert!(dod_open_items(body).is_empty(), "{:?}", dod_open_items(body));
     }
 
     #[test]

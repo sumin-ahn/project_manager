@@ -299,9 +299,6 @@ pub fn repo_slot_state_counts(rows: &LeaseRows, repo: &str) -> Option<BTreeMap<S
 
 // ── 대여 기록의 작업 트리 후보 (R4-03, Python `_registered_worktrees`) ────────────────
 
-/// 슬롯 폴더의 git 표지.
-const GIT_MARKER: &str = ".git";
-
 /// `_registered_worktrees(pm_home)` — 대여 기록 행의 슬롯 가운데 폴더와 `.git` 이 있는 것(링크를 푼 경로, 차례대로·중복 없음).
 /// 대여 기록이 없으면 빈 목록, 읽기·형식 실패는 `TargetRepoResolutionError`(Python 글 셋)다. 폴더가 없는 슬롯은 뺀다. 폴더는
 /// 있는데 `.git` 이 없는 슬롯은 조용히 빼지 않고 엔진 오류다(R3-04 `slot_worktree` 의 글, 그 폴더에서 git 을 부르지 않는다).
@@ -328,8 +325,8 @@ pub fn registered_worktrees(pm_home: &Path) -> Result<Vec<std::path::PathBuf>, c
         if !crate::fs::is_dir(&candidate).map_err(EngineError::from)? {
             continue;
         }
-        if !crate::board_git::path_exists(&candidate.join(GIT_MARKER)).map_err(EngineError::from)? {
-            return Err(EngineError::new("RuntimeError", crate::worktree_pool::slot_without_git_text(slot, &candidate)).into());
+        if !crate::board_git::path_exists(&candidate.join(crate::repo_coordinates::SLOT_GIT_MARKER)).map_err(EngineError::from)? {
+            return Err(EngineError::new("RuntimeError", crate::repo_coordinates::slot_without_git_detail(slot, &candidate)).into());
         }
         found.insert(candidate);
     }
@@ -736,7 +733,7 @@ mod tests {
         write_leases(&pm_home, r#"{"leases": [{"slot": "work/bare_3"}]}"#);
         let Err(crate::paths::PathError::Engine(error)) = registered_worktrees(&pm_home) else { panic!("엔진 오류여야 한다") };
         assert_eq!(error.kind, "RuntimeError");
-        assert_eq!(error.detail, crate::worktree_pool::slot_without_git_text("work/bare_3", &pm_home.join("work").join("bare_3")));
+        assert_eq!(error.detail, crate::repo_coordinates::slot_without_git_detail("work/bare_3", &pm_home.join("work").join("bare_3")));
         assert!(error.detail.starts_with("슬롯 'work/bare_3' 의 폴더 "));
         let records = display(&pm_home.join(".project_manager").join(".local").join("worktree-leases.json"));
         let cases = [

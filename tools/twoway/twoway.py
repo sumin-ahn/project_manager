@@ -20,6 +20,8 @@
    엔진 tools 아래 `.py` 전부의 import 읽기(Python `ast` 기준 함수와 Rust 예제 `py_imports`)를 한 번 맞댄다.
 7. 위임·리뷰·회귀 기록(`drecords_write.py`, Rust 예제 `drecords_write`): 기록 쓰기, git 관측, 두 판 동시 쓰기, 기록 다시 쓰기
    사례 넷을 슬롯 작업 뒤 한 번 돈다(uuid·pid·사본 홈 뿌리만 가린다).
+7. lint(T-1117): 홈마다 읽기 사례 묶음 `lint`, 시나리오 2·실제 홈 쓰기 끝의 `refresh` 단계, 생성 홈 A·B 의 손상 묶음(`lint_cases.py`,
+   표 12-2 종류가 Python 출력에 모두 있어야 한다), `rglob` 순서 사례(Rust 예제 `rglob_order`)를 맞댄다.
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 명령이 아닌 사례(`NON_COMMAND_CASES`: 머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기,
@@ -43,6 +45,7 @@ import tempfile
 from pathlib import Path
 
 import board_cmd_cases
+import lint_cases
 import py_imports_reference
 import real_copy_safety_check
 import rules
@@ -63,6 +66,7 @@ RUST_PY_IMPORTS = REPO_ROOT / "target" / "release" / "examples" / f"py_imports{E
 RUST_DOC_FRESHNESS = REPO_ROOT / "target" / "release" / "examples" / f"doc_freshness{EXECUTABLE_SUFFIX}"
 RUST_SLOT_OPS = stage3.RUST_SLOT_OPS
 RUST_BODY_LINT_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"body_lint_drive{EXECUTABLE_SUFFIX}"
+RUST_RGLOB_ORDER = REPO_ROOT / "target" / "release" / "examples" / f"rglob_order{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -245,7 +249,7 @@ def build_rust() -> None:
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
-                       RUST_DRECORDS_WRITE):
+                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -467,7 +471,7 @@ def check_shipping(home: Path, environment: dict[str, str], comparison: Comparis
 
 
 # 사례 파일에서 사례를 만드는 목록(키 경로). 하나라도 비면 비교를 시작하지 않고 종료 코드 1 이다.
-CASE_GROUP_KEYS = (("list",), ("show_status_dirs",), ("show_odd_ids",), ("argument",), ("home_lookup", "work_folder"),
+CASE_GROUP_KEYS = (("list",), ("show_status_dirs",), ("show_odd_ids",), ("argument",), ("lint",), ("home_lookup", "work_folder"),
                    ("home_lookup", "engine_folder"), ("home_lookup", "code_slot"), ("closed_stdout",), ("powershell",),
                    ("owning_home", "argv"))
 
@@ -566,6 +570,26 @@ def run_cases(name: str, home: Path, environment: dict[str, str], comparison: Co
                      dict(environment, **session), comparison)
     comparison.require_cases(name, "목록·조회", len(cases))
     print(f"  홈 {name}: 사례 {len(cases)}")
+
+
+def run_lint_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """읽기 사례 묶음 `lint`(T-1117) — 드라이버 없이 `board.py` 와 `pm board` 를 같은 홈에서 돌린다(lint 경로는 지금 시각을 읽지 않는다)."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    for argv in spec["lint"]:
+        compare_case(name, " ".join(argv), [*python_board(home), *argv], [*rust_board(None), *argv], home, environment,
+                     comparison)
+    comparison.require_cases(name, "lint", len(spec["lint"]))
+    print(f"  홈 {name}: lint 사례 {len(spec['lint'])}")
+
+
+def run_lint_damage(name: str, home: Path, work: Path, places: list[Path], bares: list[Path], environment: dict[str, str],
+                    comparison: Comparison) -> None:
+    """lint 손상 묶음(T-1117, `lint_cases.py`) — Python 출력에 없는 표 12-2 종류는 0건 묶음으로 센다(장치 종료 1)."""
+    count, missing = lint_cases.run_damage(name, home, work, places, bares, environment, judge, comparison.add)
+    comparison.require_cases(name, lint_cases.LINT_DAMAGE_SCENARIO, count)
+    for kind in missing:
+        comparison.require_cases(name, f"{lint_cases.LINT_DAMAGE_SCENARIO} 종류 {kind}", 0)
+    print(f"  홈 {name}: {lint_cases.LINT_DAMAGE_SCENARIO} 단계 {count}, 나오지 않은 종류 {len(missing)}")
 
 
 def run_argument_cases(name: str, home: Path, environment: dict[str, str], comparison: Comparison) -> None:
@@ -1210,6 +1234,7 @@ def compare_home(name: str, home: Path, work: Path, environment: dict[str, str],
     run_cases(name, home, environment, comparison)
     run_tier_signals_cases(name, home, environment, comparison, real=not generated)
     run_argument_cases(name, home, environment, comparison)
+    run_lint_cases(name, home, environment, comparison)
     run_home_lookup_cases(name, home, work, environment, comparison)
     run_closed_stdout_cases(name, home, environment, comparison)
     compare_board_sync(name, work, environment, comparison)
@@ -1915,6 +1940,7 @@ def main(argv: list[str]) -> int:
         *r210_scenarios(home_a, drafts=False),
     ], environment, comparison)
     run_mixed_scenarios("A", home_a, work, [home_a], [], r210_mixed(home_a, drafts=False), environment, comparison)
+    run_lint_damage("A", home_a, work, [home_a], [], environment, comparison)
     compare_mixed_case_order("A", home_a, environment, comparison)
     home_b, issued_b = make_home_b(work, environment)
     compare_home("B", home_b, work, environment, comparison)
@@ -1929,6 +1955,7 @@ def main(argv: list[str]) -> int:
     ], environment, comparison)
     run_mixed_scenarios("B", home_b, work, [home_b, b_remote], [b_remote], r210_mixed(home_b, drafts=True), environment,
                         comparison)
+    run_lint_damage("B", home_b, work, [home_b, b_remote], [b_remote], environment, comparison)
     run_command_scenarios("원격 없는 홈", home_b, work, [home_b, b_remote], [b_remote],
                           [("시나리오 3", cases.scenario_three())], environment, comparison)
     overlay_synthetic_state(home_b, issued_b, environment)
@@ -1940,10 +1967,16 @@ def main(argv: list[str]) -> int:
     compare_clock(environment, comparison)
     compare_slot_git_drive(work, environment, comparison)
     compare_import_reading(work, environment, comparison)
+    lint_cases.compare_rglob(work, environment, RUST_RGLOB_ORDER, comparison)
     home_d = doc_home.make_home_d(work, environment, REPO_ROOT, engine_tool)
     compare_doc_freshness("D", home_d, work, environment, comparison, require_findings=True)
     for name, failure_home in doc_home.make_failure_homes(work, home_d, environment):
         compare_doc_freshness(name, failure_home, work, environment, comparison)
+        # 문서 판정 실패 홈의 `pm board lint` 명령 대조(T-1117 F-010).
+        run_lint_cases(name, failure_home, environment, comparison)
+    # 문서 판정 넷이 finding 을 내는 홈의 `pm board lint` 명령 대조(T-1117 F-010). 실패 홈을 만든 뒤에 돌린다(`refresh` 가
+    # board.md 를 쓴다).
+    run_lint_cases("D", home_d, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False, require_findings=True)

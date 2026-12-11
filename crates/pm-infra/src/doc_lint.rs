@@ -6,7 +6,8 @@
 use crate::doc_coverage::{coverage_findings, coverage_readme_text, numeric_prose_finding, CoverageFinding};
 use crate::doc_page_store::{attribute_error, load_pages, page_body, Page};
 use crate::doc_staleness::{covers_pathspecs, page_stale};
-use crate::freshness_lint::{freshness_owner_repo, short_sha, unverifiable_sha_reason, DocCtx, LintFinding};
+use crate::freshness_lint::{freshness_owner_repo, short_sha, unverifiable_sha_reason, DocCtx};
+use pm_core::lint_report::LintFinding;
 use crate::doc_git::Pin;
 use crate::paths::{domain_dir, engine_manifest};
 use pm_core::doc_coverage_rules::{claim_intent_count, has_engine_coverage_context, numeric_coverage_prose};

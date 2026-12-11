@@ -9,7 +9,8 @@
 use pm_core::exit::{EngineError, PmError};
 use pm_infra::doc_lint::{lint_domain, lint_domain_freshness};
 use pm_infra::env::Env;
-use pm_infra::freshness_lint::{lint_architecture_freshness, lint_status_freshness, DocCtx, LintFinding};
+use pm_core::lint_report::LintFinding;
+use pm_infra::freshness_lint::{lint_architecture_freshness, lint_status_freshness, DocCtx};
 use pm_infra::git::{GitError, GitOutput, GitRunner, RealGit};
 use pm_infra::out::Out;
 use pm_infra::paths::home_at;

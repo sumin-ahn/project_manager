@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙 6개(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 미룬 검사, 옮기지 않는 키). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 셋은 아래 "lint 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -55,6 +55,9 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `doc_home.py` | 문서 신선도 사례의 홈: 생성 홈 D(`pm_import --new` 뒤 domain 페이지 33장·현재-진실 문서·manifest 항목을 덧씌우고 뿌리를 git 저장소로 만듦, upstream `D-upstream` 은 fast-import 이력 약 600커밋), 실패 홈 둘(정수 제목 페이지, 목록 머리말 architecture.md), 실제 홈 사본의 뿌리를 저장소로 만드는 단계(`ls-files` 로 받은 추적 목록만 커밋하고 upstream 은 `clone --shared --no-checkout` 뒤 원격을 지움). Windows 에서는 Git for Windows 가 받지 않는 이름(`?`, 역사선)을 upstream 이력에서 뺀다 |
 | `gen_doc_rules_cases.py` | `crates/pm-core/tests/fixtures/doc_rules_cases.hex` 를 다시 만든다(covers 글롭, 날짜, 본문 이력 lead-in, coverage 산문, manifest 줄, 고정 커밋 사유, `repo:` 사유, upstream 분류, `~` 펼치기의 Python 결과, 묶음 25개). 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 입력에 정해 둔 글자 집합 밖 글자가 있거나 묶음이 0건이면 실패로 끝난다. `--check` 는 다시 만들어 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
 | `gen_git_pathspec_cases.py` | `crates/pm-core/tests/fixtures/git_pathspec_cases.hex` 를 다시 만든다(실제 git 의 `:(glob)`·`:(literal)` 경로 조건 맞추기 답, 묶음 5개). `--check` 는 바이트 비교. Linux 전용(Windows 의 대괄호·역사선 뜻이 달라 Windows 에서는 거절하고 끝난다) |
+| `lint_cases.py` | lint 손상 묶음(생성 홈 A·B 에 설계 표 12-2 의 내용을 넣고 `lint`, `lint --blocking`, `refresh`, UTF-8 아닌 local.conf 뒤 `lint`. Python 출력에 표의 종류가 하나라도 없으면 0건 묶음)과 `rglob` 순서 사례(폴더 이름 `x.md`, 심볼릭 링크 폴더, 3단 하위 폴더, 대문자 `.MD` 를 섞은 나무를 Python `Path.rglob("*.md")` 와 Rust 예제 `rglob_order` 로 맞댐) |
+| `gen_lint_rules_cases.py` | `crates/pm-core/tests/fixtures/lint_rules_cases.hex` 를 다시 만든다(lint 순수 판정의 Python 결과, 묶음 25개: 권고 종류 표, 호출 표기 표, 순환, 의존, 소유 잔존, 구 역할 절, 링크 조각, 앞 숫자, scaffold 출처, wikilink·불안정 참조 모으기, status, id 목록, ADR 작성자 꼴, ADR 수명·작성자, scope, 위임 모델, 설정 주석 재진술, 어댑터 drift, render 토큰, 호출 표기 렌더, 등록부 중복, Codex 관측, `cmd_lint` 출력). 파일을 읽는 Python 함수는 그 자리를 입력 값으로 바꿔 끼운다. 대상 함수마다 지나지 않은 줄 수와 합계를 찍고 0 이 아니면 rc 1. 어느 OS 에서 만들어도 같은 바이트다 |
+| `gen_lint_home_cases.py` | `crates/pm-infra/tests/fixtures/lint_home_cases.hex` 를 다시 만든다(파일을 읽는 lint 검사 23개와 `lint_tickets` 전체를 홈 10개(손상, 깨끗, 경고 다시 내기, UTF-8 아닌 티켓, board 분리, 빈 홈, render 면제, 토큰 꼴 소스 트리, render 둘째, render 탈출 링크)에서 돌린 Python 결과. 홈 절대 경로는 `{홈}`, YAML 오류 경고의 괄호 안은 `YAML 오류`). 옮기지 않는 줄은 까닭과 함께 빼고 지나지 않은 줄이 0 이 아니면 rc 1. Linux 에서 만든다(경로 글이 OS 표기) |
 | `gen_git_history_cases.py` | `crates/pm-core/tests/fixtures/git_history_cases.hex` 를 다시 만든다(무작위 저장소 24개의 일괄 조회 이력 출력 전체와 범위·날짜·부모별 바뀐 잎에 대한 git 의 답, 묶음 5개). 이력 인자는 Rust `doc_git::HISTORY_ARGS` 와 같다. 범위 답이 한쪽뿐이거나 분포가 0 이면 실패로 끝난다. `--check` 는 바이트 비교. Linux 전용 |
 | `gen_hrun_cases.py` | `crates/pm-infra/tests/fixtures/hrun_cases.hex` 를 다시 만든다(하네스 실행 바탕의 Python 결과, 묶음 14개: 명령 줄 쪼개기(무작위 글 1,000 포함), 하네스 명령 줄, 역할 설정, 세션 재사용, 하네스 출력 읽기, codex·opencode·claude 판독, 모델 목록 판독과 조회 뒤 판정, 시간 값, 프로필, 예산, 부분 출력, 가짜 시계·대본 프로세스로 돈 감시 시나리오). Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다(옮기지 않는 갈래의 줄은 `NOT_PORTED` 로 뺀다). 묶음이 0건이면 rc 1. 실제 하네스를 부르지 않으며 어느 OS 에서 만들어도 같은 바이트다 |
 
@@ -93,7 +96,22 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 | 위임·리뷰·회귀 기록 | 장치 실행마다 1번(슬롯 작업 뒤), 사례 넷. 위임 기록 쓰기: 빈 홈 둘에서 두 구동기의 `write` 를 돌려 출력 줄, 파일 목록, 기록 바이트, Unix 권한을 비교한다. git 관측: 장치가 `drecords/observe/` 에 만든 저장소(남은 변경 여러 꼴, 빈 브랜치, 작업 트리 둘과 사라진 트리)·라이브 시험 자리 일곱·묶음 기록 홈 둘을 두 구동기가 읽은 출력 줄을 비교한다. 두 판 동시 쓰기: 한 홈에서 두 구동기의 `concurrent` 를 함께 띄워 라운드 파일 50개의 순번이 모두 다르고 raw 행 30개가 모두 남고 `.tmp` 가 남지 않아야 같음이다. 위임 기록 다시 쓰기: 위임 기록 쓰기의 Python 결과 홈과 생성 홈 A·B, `--real-home` 이면 실제 홈 사본의 `.local` 기록(raw 기록, 리뷰 라운드 기록, 회귀·라이브 시험 기록)을 사본 둘에 복사해 두 구동기의 `rewrite` 결과를 비교하고 원본과 같은 파일 수를 찍는다. 가리는 값은 16진 32자 토큰(처음 나온 차례로 `<uuid1>`…), 구동기 pid, 사본 홈 뿌리(JSON 이스케이프 꼴 포함)뿐이다. 명령이 아닌 사례로 세고, 단계·구동기·기록 파일이 0개인 사례는 0건 묶음이다 |
 | 대소문자만 다른 티켓 순서 | 생성 홈 A 의 사례가 모두 끝난 뒤 1번. open 폴더에 대소문자만 다른 접두 ID 티켓 3개(`T-PAY-001`, `T-pay-002`, `T-Pay-003`)를 커밋하지 않고 더해 `list --all`, `list --all --status all` 을 비교한다(2). Windows 의 Python `sorted(Path)` 는 대소문자를 접어 글자 순과 줄 순서가 갈린다 |
 | 소유 홈 | 생성 홈 A·B·S 마다 홈 git 의 연결 작업 폴더(`git worktree add --detach`, 커밋된 엔진)와 `.repos/code.git` 의 두 번째 작업 폴더(홈 밖 자리, 엔진 사본)에서 `list --all --status all`, `list --mine --status all`, `show <첫 티켓>`(홈마다 6). 두 자리에는 막는 구표기 키 한 줄(`user=decoy`)의 `.project_manager/local.conf` 를 두므로 어느 판이든 그 자리의 local.conf 를 읽으면 rc 1 로 갈린다. 거절 자리 3개(`.repos` 밖 공용 저장소의 작업 폴더, `.git` 내용이 포인터가 아닌 폴더, `.project_manager` 없는 홈의 `.repos/code.git` 작업 폴더, 셋 다 엔진 사본)에서 `owning_home.argv` 의 두 꼴(자리마다 2). Python 판은 그 자리의 엔진(`<자리>/.project_manager/tools/board.py`), Rust 판은 `pm --home <자리> board` 로 부른다 |
+| lint | 홈마다(A, B, S, real) `lint`, `lint --blocking`, `lint --b`, `lint --blocking --blocking`. 드라이버 없이 두 판을 같은 홈에서 돌린다. 인자 사례에는 `lint`·`refresh` 해석 오류 16개를 더했다(`lint --`·`refresh --` 는 T-1096 PM 판단 4 의 예외라 넣지 않는다). 쓰는 명령 시나리오 2(A·B)와 실제 홈 쓰기의 끝 단계로 `refresh` 를 돈다 |
+| lint 손상 묶음 | 생성 홈 A·B 마다 4단계(`lint_cases.py`). Python `lint` 출력의 종류를 세어 표 12-2 의 종류(A 는 `dangling-wikilink-scaffold` 포함)가 하나라도 0건이면 0건 묶음이다 |
+| rglob 순서 | 장치 실행마다 1번. Python 목록과 Rust 예제 목록이 바이트로 같아야 같음이다. 항목이 0개면 0건 묶음이다 |
 | 문서 신선도 | 홈마다 1건(A, B, S, 생성 홈 D, 실패 홈 둘 `D-title`·`D-architecture`, real). 두 드라이버(`doc_freshness.py` 와 `doc_freshness` 예제)의 종료 코드·출력을 규칙 1~4 로 비교하고 `문서 신선도: 홈 <이름> git 호출 Python <수>, Rust <수>, 시간 <초>, <초>` 를 찍는다. Rust git 호출 수가 Python 보다 많으면 설명 안 된 차이다. 생성 홈 D 와 real 은 Python finding 과 페이지 합이 0 이면 0건 묶음이다. real 은 사본 뿌리를 저장소로 만든 뒤 돈다(`doc_home.py`) |
+
+## lint 규칙 (T-1117)
+
+- id 없는 티켓의 lint 갈래: 종료 코드 (1, 1) 이고 Rust 표준 출력에 lint 머리 줄(`⚠️  N lint issue(s)`)이 있으면 규칙 5 와 같은 조건으로
+  설명한다(Rust 는 파일 이름 ID 로 끝까지 검사한다). 합성 홈 S 의 `lint` 가 이 갈래다.
+- 미룬 검사: Rust `lint --blocking` 은 pre-push 훅 낡음 검사를 하지 않는다(7단계). Python 표준 오류의 `pre-push 훅: ` 줄을 뺀 뒤
+  비교한다. 거절은 종료 코드·표준 출력이 달라 설명하지 않는다. 대조 홈에는 낡은 훅이 없어 지금 적용 0건이다(자체 시험 쌍이 지킨다).
+- 옮기지 않는 키의 lint 갈래: Rust 키 표에 `runtime.py` 가 없어 Rust `lint` 의 `[local-conf-unknown-key]` 줄 키 목록에
+  `` `runtime.py` `` 가 더 있다. 그 키를 빼고(목록이 비면 줄을 빼고 머리 줄 총수를 1 줄임) 비교한다. `refresh` 의 건수 줄은 같은
+  상태에서 Rust `lint` 를 한 번 더 돌려 모르는 키 줄의 목록이 `runtime.py` 하나뿐일 때만 Rust 건수에서 1 을 뺀다
+  (`board_cmd_cases.refresh_unported_key`, 다른 모르는 키가 함께 있으면 finding 수가 같다).
+  9단계 다리가 그 줄을 지우면 이 규칙도 지운다.
 
 ## 판정
 

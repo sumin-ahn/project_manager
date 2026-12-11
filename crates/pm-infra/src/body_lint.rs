@@ -9,7 +9,7 @@ use crate::git::GitRunner;
 use crate::lease_store::LeaseRows;
 use crate::out::Out;
 use crate::paths::tickets_dir;
-use crate::repo_coordinates::{normalize_repo_path, RepoCoordError, RepoPath};
+use crate::repo_coordinates::{normalize_repo_path, require_slot_git, RepoCoordError, RepoPath};
 use crate::repo_files::{list_repo_owned_files, RepoFileMode};
 use crate::stores::{load_rounds, RoundsLoadError};
 use pm_core::body_lint::{
@@ -61,6 +61,7 @@ fn exists(path: &Path) -> Result<bool, EngineError> {
 }
 
 /// `_content_search_roots` — PM 홈과, 대여 기록 행의 비지 않은 글 `slot` 가운데 폴더인 것(처음 나온 순서, 중복 없음).
+/// 인용 색인이 트리마다 git 으로 파일을 열거하므로 `.git` 이 없는 슬롯 폴더는 git 을 부르기 전에 엔진 오류다(touches 좌표와 같은 확인).
 pub fn content_search_roots(home: &Home, leases: &LeaseRows) -> Result<Vec<PathBuf>, EngineError> {
     let mut roots = vec![home.root.clone()];
     for row in leases.dict_rows() {
@@ -70,6 +71,7 @@ pub fn content_search_roots(home: &Home, leases: &LeaseRows) -> Result<Vec<PathB
         }
         let path = crate::paths::slot_path(home, slot);
         if is_dir(&path)? && !roots.contains(&path) {
+            require_slot_git(slot, &path)?;
             roots.push(path);
         }
     }
