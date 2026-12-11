@@ -486,12 +486,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
 
 /// 잠금 안 기록 교체 — `temp` 를 새로 만들어(남은 것은 먼저 지운다) `bytes` 를 그대로 쓰고 `atomic_replace` 로 `target` 에 바꿔
 /// 끼운다. 새 파일 권한은 unix `unix_mode` 에서 umask 를 뺀 값이고(기존 파일 권한을 잇지 않는다), 부모 폴더는 만들지 않는다.
-/// 실패하면 임시 파일을 지우고, 지우기도 실패하면 `TempLeft` 다. 두 경로는 절대 경로다.
+/// 실패하면 임시 파일을 지우고, 지우기도 실패하면 `TempLeft` 다. 상대 경로는 현재 폴더 기준으로 절대 경로로 바꾼 뒤 쓴다
+/// (Python 판과 같다).
 ///
 /// 임시 이름이 고정이라 부르는 쪽이 그 기록의 잠금을 쥔 채로 부른다(잠금 밖 동시 교체는 서로의 임시 파일을 지운다).
 /// log 교체(`log_store::replace_atomic`), raw 기록, 리뷰 라운드 기록이 함께 쓴다.
 pub fn replace_via_temp(target: &Path, temp: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), FsError> {
-    match write_new_temp(temp, bytes, unix_mode).and_then(|()| atomic_replace(temp, target)) {
+    let target = absolute_path(target)?;
+    let temp = absolute_path(temp)?;
+    let temp = temp.as_path();
+    match write_new_temp(temp, bytes, unix_mode).and_then(|()| atomic_replace(temp, &target)) {
         Ok(()) => Ok(()),
         Err(error) => match std::fs::remove_file(temp) {
             Ok(()) => Err(error),
@@ -523,10 +527,15 @@ fn write_new_temp(temp: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), FsErr
 }
 
 /// `write_json_atomic(path, data)` — `json.dumps(data)` 기본 꼴(한 줄, ASCII)을 `write_atomic` 으로 쓴다. 실패하면 임시 파일을
-/// 지운다(Python 판은 `<이름>.tmp` 를 남긴다, D5).
+/// 지운다(Python 판은 `<이름>.tmp` 를 남긴다, D5). 상대 경로는 현재 폴더 기준이다.
 pub fn write_json_atomic(path: &Path, data: &pm_pycompat::pyjson::JValue) -> Result<(), FsError> {
     let text = pm_pycompat::pyjson::dumps_ascii(data, pm_pycompat::pyjson::JsonLayout::OneLine);
-    write_atomic(path, text.as_bytes())
+    write_atomic(&absolute_path(path)?, text.as_bytes())
+}
+
+/// `std::path::absolute` — 상대 경로는 현재 폴더 기준(링크는 풀지 않는다). 실패는 그 경로의 OS 오류다.
+fn absolute_path(path: &Path) -> Result<PathBuf, FsError> {
+    std::path::absolute(path).map_err(|error| FsError::io(error, path))
 }
 
 // ── 강제 지우기 ─────────────────────────────────────────────────────────
@@ -2012,7 +2021,7 @@ impl From<AccessRestrictionError> for EngineError {
 
 /// ACL 도구 실행 실패 — 띄우지 못함과 시간 초과.
 #[derive(Debug)]
-pub enum AclRunError {
+enum AclRunError {
     Os(std::io::Error),
     Timeout(Vec<String>),
 }
@@ -2030,13 +2039,13 @@ impl From<AclRunError> for EngineError {
 }
 
 /// ACL 도구(`whoami`, `icacls`) 실행기 — `(종료 코드, 표준 출력 뒤 표준 오류)`.
-pub trait AclRunner {
+trait AclRunner {
     fn run(&self, argv: &[&str]) -> Result<(i32, String), AclRunError>;
 }
 
 /// 실제 실행기 — 환경 변수 표로 띄우고 20초를 넘기면 끝낸다. 출력은 Windows ANSI 코드 페이지(`CP_ACP`)로 푼다.
-pub struct RealAclRunner<'a> {
-    pub env: &'a crate::env::Env,
+struct RealAclRunner<'a> {
+    env: &'a crate::env::Env,
 }
 
 impl AclRunner for RealAclRunner<'_> {

@@ -229,7 +229,7 @@ pub fn instant_of(stamp: &pm_core::finish_rules::UtcStamp) -> UtcInstant {
 }
 
 /// `datetime + timedelta(seconds=delta)` — Python `datetime` 범위(1~9999년) 밖이면 Python 과 같은 `OverflowError` 다.
-pub fn shift_seconds(at: UtcInstant, delta: i64) -> Result<UtcInstant, EngineError> {
+pub(crate) fn shift_seconds(at: UtcInstant, delta: i64) -> Result<UtcInstant, EngineError> {
     match at.secs.checked_add(delta) {
         Some(secs) if (DATETIME_MIN_SECS..=DATETIME_MAX_SECS).contains(&secs) => Ok(UtcInstant { secs, micros: at.micros }),
         _ => Err(EngineError::new("OverflowError", "date value out of range")),

@@ -17,8 +17,8 @@ use pm_infra::log_store::append_log;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
 use pm_infra::raw_output::{
-    finish_raw_record, pid_is_alive, raw_records, raw_storage_paths, read_raw_records, reserve_raw_output, scan_orphan_raw_files, start_raw_record,
-    with_raw_lock, write_raw_records, write_reserved_raw, RawFinish, RawRecordError, RawStart,
+    finish_raw_record, pid_is_alive, raw_records, raw_storage_paths, reserve_raw_output, rewrite_raw_records, scan_orphan_raw_files, start_raw_record,
+    write_reserved_raw, RawFinish, RawRecordError, RawStart,
 };
 use pm_infra::regression_store::{regression_flag_for, resolve_live_test_flag, resolve_regression_flag, sidecar_document, write_regression_flag};
 use pm_infra::review_rounds as rr;
@@ -502,8 +502,7 @@ impl Driver {
         let home = self.home(&self.root);
         let (_base, record) = fatal(raw_storage_paths(&self.root, "delegate", None));
         if record.is_file() {
-            let again = with_raw_lock(&record, || Ok(write_raw_records(&record, &read_raw_records(&record)?)?));
-            step(&format!("다시 쓰기 {}", self.rel(&record)), again.map_err(raw_kind));
+            step(&format!("다시 쓰기 {}", self.rel(&record)), rewrite_raw_records(&record).map_err(raw_kind));
         }
         let path = rr::round_record_path(&home);
         if path.is_file() {

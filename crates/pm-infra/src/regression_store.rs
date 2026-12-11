@@ -23,6 +23,8 @@ const ENGINE_ROOT_SIDECAR: &str = "engine-root";
 const ENGINE_MARKER: [&str; 3] = [".project_manager", "tools", "board.py"];
 const LIVE_TEST_RECORD_NAME: &str = "live-test.json";
 const SINGLE_REGRESSION_NAME: &str = "regression.json";
+/// Rust 판만 읽지 못하는 JSON(짝 없는 대리 코드)의 오류 종류 이름(raw 기록의 "raw 출력 기록" 과 같은 꼴).
+const UNSUPPORTED_JSON_ERROR: &str = "기록 파일";
 /// 세션 이름에서 바꿀 글자(`[^A-Za-z0-9._-]+` → `_`).
 const SESSION_SLUG_PATTERN: &str = r"[^A-Za-z0-9._-]+";
 
@@ -125,7 +127,11 @@ pub fn sidecar_document(path: &Path) -> Result<Option<JValue>, EngineError> {
     };
     let shown = display(path);
     let data = loads(&text).map_err(|error| {
-        let kind = if error.kind == JsonErrorKind::Invalid { "JSONDecodeError" } else { "RecursionError" };
+        let kind = match error.kind {
+            JsonErrorKind::Invalid => "JSONDecodeError",
+            JsonErrorKind::TooDeep => "RecursionError",
+            JsonErrorKind::LoneSurrogate => UNSUPPORTED_JSON_ERROR,
+        };
         EngineError::new(kind, format!("기록 파일을 읽지 못했다: {shown}: {}", error.message))
     })?;
     match data {
@@ -290,6 +296,10 @@ mod tests {
             ("{", "JSONDecodeError", format!("기록 파일을 읽지 못했다: {shown}: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")),
             ("[]", "ValueError", format!("기록 파일 형식 오류: {shown} (최상위가 list 다)")),
             ("", "JSONDecodeError", format!("기록 파일을 읽지 못했다: {shown}: Expecting value: line 1 column 1 (char 0)")),
+            // 짝 없는 대리 코드: Python 은 읽지만 Rust 판은 글로 담지 못한다(raw 기록의 "raw 출력 기록" 과 같은 꼴의 종류).
+            (r#"{"a": "\ud800"}"#, "기록 파일", format!("기록 파일을 읽지 못했다: {shown}: {}", loads(r#"{"a": "\ud800"}"#).unwrap_err().message)),
+            // 겹침이 너무 깊음.
+            (&"[".repeat(100_000), "RecursionError", format!("기록 파일을 읽지 못했다: {shown}: {}", loads(&"[".repeat(100_000)).unwrap_err().message)),
         ];
         for (body, kind, detail) in cases {
             std::fs::write(&side, body).unwrap();

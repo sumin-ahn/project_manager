@@ -60,7 +60,7 @@ pub fn drafts_dir(home: &Home) -> PathBuf {
 
 /// `home.local_dir.parent.parent` — 기록을 가진 소유 PM 홈 뿌리(위임 원문·리뷰 라운드 기록의 기준). Python `Path.parent` 처럼 뿌리의
 /// 부모는 뿌리 자신이다.
-pub fn local_owner_root(home: &Home) -> PathBuf {
+pub(crate) fn local_owner_root(home: &Home) -> PathBuf {
     let parent = |path: &Path| path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| path.to_path_buf(), Path::to_path_buf);
     parent(&parent(&home.local_dir))
 }

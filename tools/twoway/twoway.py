@@ -1593,8 +1593,17 @@ def drecords_rust(job: str, out: Path, role: str = "rs") -> list[str]:
     return [str(RUST_DRECORDS_WRITE), job, "--out", str(out), "--role", role]
 
 
+def drecords_mask_pid(text: str, pid: str) -> str:
+    """구동기 pid 를 설계 10.5절의 자리에서만 가린다: 출력 첫 줄, JSON 칸 `"pid": <n>`, 원문 예약 이름의 `_<n>_`
+    (`pm_delegate_<하네스>_<n>_<uuid>`), 교체 임시 이름의 `.<n>.`(`.<라운드 이름>.<n>.<uuid>.tmp`). 그 밖의 같은 숫자는 두지 않는다."""
+    text = re.sub(rf"\Apid {pid}\n", "pid <pid>\n", text)
+    text = re.sub(rf'"pid": {pid}(?!\d)', '"pid": <pid>', text)
+    text = re.sub(rf"(pm_delegate_[A-Za-z0-9-]+_){pid}_(?=[0-9a-f]{{32}})", r"\g<1><pid>_", text)
+    return re.sub(rf"(\.md)\.{pid}\.(?=[0-9a-f]{{32}}\.tmp)", r"\g<1>.<pid>.", text)
+
+
 class DrecordsMask:
-    """한 판의 출력과 파일에서 uuid(처음 나온 차례), pid, 홈 뿌리를 가린다."""
+    """한 판의 출력과 파일에서 uuid(처음 나온 차례), pid(설계 10.5절의 자리), 홈 뿌리를 가린다."""
 
     def __init__(self, stdout: str, roots: list[Path]):
         found = DRECORDS_PID_RE.match(stdout)
@@ -1608,7 +1617,7 @@ class DrecordsMask:
         for root in self.roots:
             text = text.replace(root, "<HOME>")
         if self.pid is not None:
-            text = re.sub(rf"(?<!\d){self.pid}(?!\d)", "<pid>", text)
+            text = drecords_mask_pid(text, self.pid)
         return DRECORDS_UUID_RE.sub(lambda found: self.uuids.setdefault(found.group(0), f"<uuid{len(self.uuids) + 1}>"), text)
 
 
