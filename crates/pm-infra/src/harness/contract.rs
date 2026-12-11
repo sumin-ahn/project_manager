@@ -1072,12 +1072,9 @@ mod tests {
     fn listing_interrupt_is_a_keyboard_interrupt() {
         use crate::process::SystemClock;
         use crate::tempdir::TempDir;
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::AtomicBool;
         let d = TempDir::new();
-        let codex = d.path().join("codex");
-        std::fs::write(&codex, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::fake_exec::write_executable(&d.path().join("codex"), "#!/bin/sh\nexec sleep 30\n");
         let child_env = vec![(OsString::from("PATH"), d.path().as_os_str().to_os_string())];
         let guard = InterruptGuard::with_flag(Arc::new(AtomicBool::new(true)));
         let mut listings = ModelListings::new();

@@ -803,17 +803,7 @@ mod tests {
         if cfg!(windows) {
             std::fs::write(bin.join("git.cmd"), format!("@echo off\r\n{windows_body}\r\n")).unwrap();
         } else {
-            // 이 프로세스가 쓰기로 연 파일을 다른 시험 스레드의 fork 가 물려받으면 실행이 ETXTBSY 로 막힌다.
-            // 내용은 다른 이름에 쓰고 실행 파일 자리는 자식 프로세스(cp)가 만든다.
-            let source = dir.join("fake-git-source");
-            std::fs::write(&source, format!("#!/bin/sh\n{unix_body}\n")).unwrap();
-            let script = bin.join("git");
-            assert!(std::process::Command::new("cp").arg(&source).arg(&script).status().unwrap().success());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::fake_exec::write_executable(&bin.join("git"), &format!("#!/bin/sh\n{unix_body}\n"));
         }
         bin
     }

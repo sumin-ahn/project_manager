@@ -795,12 +795,7 @@ fn bind_cluster_main(home: &Home, path: &Path, tid: &str) {
 fn hook_fail(home: &Home, name: &str) {
     let hook = home.board_root.join(".git/hooks").join(name);
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n");
 }
 
 fn board_head(home: &Home) -> String {

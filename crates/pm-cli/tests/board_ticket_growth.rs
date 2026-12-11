@@ -148,12 +148,7 @@ fn growth_commands_commit_failure_preserves_local_mutation() {
     let path = seed_ticket(&home, "T-1006", "open", None);
     let hook = home.board_root.join(".git/hooks/pre-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n");
     let before_head = head(&home);
     let run = home.pm(&["tier", "T-1006", "hard"]);
     assert_eq!(run.code, 0, "{}", run.err);

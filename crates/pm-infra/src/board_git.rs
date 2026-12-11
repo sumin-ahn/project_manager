@@ -833,12 +833,7 @@ pub(crate) mod testhome {
         pub fn hook(&self, hooks: &Path, name: &str, body: &str) {
             std::fs::create_dir_all(hooks).unwrap();
             let path = hooks.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::fake_exec::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
         }
 
         pub fn board_hooks(&self) -> PathBuf {

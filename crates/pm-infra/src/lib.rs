@@ -85,3 +85,6 @@ pub mod user_home;
 
 #[cfg(test)]
 pub(crate) mod tempdir;
+#[cfg(test)]
+#[path = "../tests/support/fake_exec.rs"]
+pub(crate) mod fake_exec;

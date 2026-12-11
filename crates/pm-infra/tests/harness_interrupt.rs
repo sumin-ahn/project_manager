@@ -5,6 +5,9 @@
 //! 모델 목록 조회(`run_captured`)도 같은 처리기를 받아 끊긴다(F-003).
 #![cfg(unix)]
 
+#[path = "support/fake_exec.rs"]
+mod fake_exec;
+
 use pm_infra::harness::watchdog::{run_with_first_event_watchdog, WatchdogFailure, WatchdogRun};
 use pm_infra::process::{run_captured, CaptureError, ExecSearch, InterruptGuard, RealLauncher, SpawnSpec, SystemClock, KILL_GRACE};
 use std::ffi::OsString;
@@ -68,10 +71,8 @@ fn reap_leftovers(file: &Path) -> (Vec<u32>, Vec<u32>) {
 }
 
 fn script(dir: &Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_exec::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
     path.to_string_lossy().into_owned()
 }
 

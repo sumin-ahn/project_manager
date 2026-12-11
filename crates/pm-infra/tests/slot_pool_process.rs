@@ -4,6 +4,9 @@
 //! `PM_SLOT_TEST_HOME`, 도우미 몫(저장소 이름이나 task 이름)은 `PM_SLOT_TEST_TAG`, 함께 시작할 신호 파일은 `PM_SLOT_TEST_GO`,
 //! 대여 표식 폴더는 `PM_SLOT_TEST_MARKS` 로 넘긴다. 실제 git 은 상속한 `GIT_*`·`PM_*` 변수를 걸러 낸 격리 설정으로 돈다(도우미 자식도 둘을 지운 뒤 띄운다).
 
+#[path = "support/fake_exec.rs"]
+mod fake_exec;
+
 use pm_core::exit::EngineError;
 use pm_core::worktree_records::Lease;
 use pm_infra::clock::{Clock, UtcInstant};
@@ -386,7 +389,6 @@ fn create_slot_waits_for_lease_lock_holder() {
 #[test]
 fn interrupted_create_leaves_creating_row_until_forced_remove() {
     use pm_infra::worktree_pool::{reconcile_worktrees, remove_slot};
-    use std::os::unix::fs::PermissionsExt;
     let work = WorkDir::new("interrupt");
     let home = make_home(&work.0, &["R".to_string()]);
     let adding = work.0.join("adding");
@@ -394,17 +396,15 @@ fn interrupted_create_leaves_creating_row_until_forced_remove() {
     let done = work.0.join("hook-done");
     let hook = home.join(".repos/R.git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    fake_exec::write_executable(
         &hook,
-        format!(
+        &format!(
             "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\ntouch '{}'\n",
             display(&adding),
             display(&stop),
             display(&done)
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let go = work.0.join("go");
     std::fs::write(&go, "").unwrap();
     let (mut child, stdout) = spawn_helper("child_create_slot", &home, "R", &go, &work.0.join("marks"));

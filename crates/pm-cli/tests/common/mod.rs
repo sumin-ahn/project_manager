@@ -6,6 +6,9 @@
 //! - 커밋 작성자는 `t <t@t>` 환경 변수로 준다(설정 파일에 사용자 이름이 없어 엔진의 git 이메일 조회는 없음이다).
 #![allow(dead_code)]
 
+#[path = "../../../pm-infra/tests/support/fake_exec.rs"]
+pub mod fake_exec;
+
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

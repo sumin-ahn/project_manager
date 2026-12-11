@@ -5,6 +5,9 @@
 //! 를 줄인다. 시험이 띄운 손자는 pid 파일(Unix)이나 이 시험만 쓰는 실행 파일 이름(Windows)으로 찾아 살아 있지 않은지 보고, 시험이
 //! 실패해도 `Leftovers` 가 끝낼 때 그 pid 만 끊는다. 프로세스 전체 상태(신호 처리기·환경 변수)를 바꾸지 않는다.
 
+#[path = "support/fake_exec.rs"]
+mod fake_exec;
+
 use pm_infra::env::Env;
 use pm_infra::harness::contract::{self, ListingError, ModelListings};
 use pm_infra::harness::watchdog::{run_with_first_event_watchdog, Completed, TimeoutAxis, WatchdogError, WatchdogFailure, WatchdogRun};
@@ -96,12 +99,7 @@ fn script(dir: &Path, name: &str, unix: &str, windows: &str) -> String {
     if cfg!(windows) {
         std::fs::write(&path, format!("@echo off\r\n{}\r\n", windows.replace('\n', "\r\n"))).unwrap();
     } else {
-        std::fs::write(&path, format!("#!/bin/sh\n{unix}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        fake_exec::write_executable(&path, &format!("#!/bin/sh\n{unix}\n"));
     }
     path.to_string_lossy().into_owned()
 }
@@ -449,11 +447,9 @@ fn exit_code_and_output_decoding_follow_python() {
 #[cfg(target_os = "linux")]
 #[test]
 fn shebangless_executable_runs_through_bin_sh() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = work("noshebang");
     let path = dir.join("plain");
-    std::fs::write(&path, "printf 'ran\\n'\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_exec::write_executable(&path, "printf 'ran\\n'\n");
     let done = watch(spec(&[path.to_str().unwrap()], &dir, GRACE), None, 30.0, 0, None, ScaledClock::new(1.0)).result.unwrap();
     assert_eq!((done.returncode, done.stdout.as_str()), (0, "ran\n"));
 }

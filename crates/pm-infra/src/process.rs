@@ -1264,11 +1264,7 @@ mod tests {
     fn drain_reports_status_read_failure() {
         let d = TempDir::new();
         let quick = d.path().join("quick");
-        std::fs::write(&quick, "#!/bin/sh\nexit 0\n").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::fake_exec::write_executable(&quick, "#!/bin/sh\nexit 0\n");
         let spec = SpawnSpec { argv: vec![quick.to_string_lossy().into_owned()], cwd: None, env: Vec::new(), stdin: None, grace: KILL_GRACE };
         let search = ExecSearch { path: None, pathext: None, base: d.path() };
         let mut tree = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).unwrap();
