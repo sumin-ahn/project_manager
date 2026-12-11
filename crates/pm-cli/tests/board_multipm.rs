@@ -144,20 +144,6 @@ fn session_name_idle_leases_not_counted() {
 }
 
 #[test]
-fn session_name_ignores_local_conf_session() {
-    let h = board();
-    write_conf(&h, "session=foo\n");
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
-fn session_name_zero_rows_stays_unresolved_even_with_single_registration() {
-    let h = board();
-    append_area(&h, "SOLO", "solo");
-    assert_eq!(session(&h, &[], None), None);
-}
-
-#[test]
 fn session_name_zero_rows_empty_list_stays_unresolved() {
     let h = board();
     append_area(&h, "SOLO", "solo");
@@ -184,7 +170,6 @@ fn session_name_corrupt_json_records_stays_unresolved() {
 #[test]
 fn cmd_claim_fail_loud_when_session_ambiguous() {
     let h = board();
-    write_conf(&h, "session=some-conf\n");
     write_records(&h, &[("a_1", "leased"), ("b_1", "leased")]);
     seed_full(&h, "T-0001", "open", None, None);
     let before = std::fs::read(h.at("T-0001", "open")).unwrap();
@@ -207,7 +192,7 @@ fn cmd_list_mine_unbound_surfaces_unbind_note() {
 fn mine_excludes_other_users_unclaimed_open() {
     let h = board();
     write_areas(&h, TWO_USER_AREAS);
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-BE-001", "open", Some("bob/beta_1"), None);
     assert_eq!(mine_ids(&h, &["--mine"]), ["T-AL-001"]);
@@ -217,7 +202,7 @@ fn mine_excludes_other_users_unclaimed_open() {
 fn mine_includes_my_claim_and_my_area_open() {
     let h = board();
     write_areas(&h, TWO_USER_AREAS);
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-BE-005", "claimed", None, Some("alice/alpha_1"));
     seed_full(&h, "T-BE-001", "open", Some("bob/beta_1"), None);
@@ -228,7 +213,7 @@ fn mine_includes_my_claim_and_my_area_open() {
 #[test]
 fn mine_created_by_fallback_excludes_other_no_area_owner() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", Some("bob/beta_1"), None);
     assert_eq!(mine_ids(&h, &["--mine"]), ["T-0001"]);
@@ -237,7 +222,7 @@ fn mine_created_by_fallback_excludes_other_no_area_owner() {
 #[test]
 fn created_by_fallback_bare_user() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice"), None);
     seed_full(&h, "T-0002", "open", Some("bob"), None);
     assert_eq!(mine_ids(&h, &["--mine"]), ["T-0001"]);
@@ -246,7 +231,7 @@ fn created_by_fallback_bare_user() {
 #[test]
 fn solo_all_open_degrade_preserved() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", None, None);
     let ids: BTreeSet<String> = mine_ids(&h, &["--mine"]).into_iter().collect();
@@ -266,7 +251,7 @@ fn solo_no_identity_all_open_preserved() {
 #[test]
 fn multi_user_unresolved_owner_strict_excludes() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "claimed", None, Some("bob/beta_1"));
     seed_full(&h, "T-0003", "open", None, None);
@@ -340,7 +325,7 @@ fn seed_userfirst_board(h: &Home, areas: bool) {
     if areas {
         write_areas(h, TWO_USER_AREAS);
     }
-    write_conf(h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(h, "identity.user=alice\n");
     seed_full(h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(h, "T-AL-002", "claimed", None, Some("alice/alpha_1"));
     seed_full(h, "T-AL-003", "claimed", None, Some("alice/alpha_2"));
@@ -404,7 +389,7 @@ fn cmd_list_loud_warn_on_identity_unresolved() {
 #[test]
 fn cmd_list_solo_no_warn() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", None, None);
     let run = list(&h, &["--mine"], &[]);
@@ -417,7 +402,7 @@ fn cmd_list_solo_no_warn() {
 fn cmd_list_clean_strict_no_warn() {
     let h = board();
     write_areas(&h, TWO_USER_AREAS);
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-AL-001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-BE-001", "open", Some("bob/beta_1"), None);
     let run = list(&h, &["--mine"], &[]);
@@ -428,7 +413,7 @@ fn cmd_list_clean_strict_no_warn() {
 #[test]
 fn cmd_list_all_no_warn() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", Some("bob/beta_1"), None);
     let run = list(&h, &["--all"], &[]);
@@ -439,7 +424,7 @@ fn cmd_list_all_no_warn() {
 #[test]
 fn default_view_warns_when_legacy_created_by_mimics_a_user() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alpha_1"), None);
     seed_full(&h, "T-0002", "done", Some("alice/other_1"), None);
     let run = list(&h, &[], &[]);
@@ -451,7 +436,7 @@ fn default_view_warns_when_legacy_created_by_mimics_a_user() {
 #[test]
 fn default_view_warns_when_solo_git_email_changed() {
     let h = board();
-    write_conf(&h, "identity.user=new@example.com\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=new@example.com\n");
     seed_full(&h, "T-0001", "open", Some("old@example.com/alpha_1"), None);
     seed_full(&h, "T-0002", "done", Some("new@example.com/alpha_1"), None);
     let run = list(&h, &[], &[]);
@@ -480,7 +465,7 @@ fn cmd_list_email_change_solo_misjudged_multi_user() {
 #[test]
 fn cmd_list_loud_warn_carries_exact_migrate_fix() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "claimed", None, Some("bob/beta_1"));
     seed_full(&h, "T-0003", "open", None, None);
@@ -493,7 +478,7 @@ fn cmd_list_loud_warn_carries_exact_migrate_fix() {
 #[test]
 fn cmd_list_genuine_multiuser_strict_exclude_unchanged() {
     let h = board();
-    write_conf(&h, "identity.user=alice\nsession=alpha_1\n");
+    write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "open", Some("bob/beta_1"), None);
     seed_full(&h, "T-0003", "open", None, None);
