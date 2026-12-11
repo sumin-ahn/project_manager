@@ -2,14 +2,16 @@
 //! `pm_core::codex_observation` 이다.
 //!
 //! 돌린 파일(`codex-observations.*.jsonl`, 수정 시각과 이름 순서) 다음 본 파일을 읽는다. 잠금 파일이 있을 때만 잠그고 읽는다
-//! (읽기 명령이 잠금 파일을 만들지 않는다). UTF-8 이 아닌 파일은 건너뛰고, 없음 밖의 OS 실패는 엔진 오류다.
+//! (읽기 명령이 잠금 파일을 만들지 않는다). UTF-8 이 아닌 파일은 건너뛰고, 없음 밖의 OS 실패는 엔진 오류다. Python 이 읽는 줄을
+//! Rust 가 읽지 못하면(겹침 상한 초과, 짝 없는 대리 코드) 파일과 줄 번호를 담은 엔진 오류다(다른 동작 14).
 
 use crate::fnmatch::glob_names;
 use crate::fs::{exclusive_file_lock, is_absent, is_dir, is_file, read_text, FsError};
-use pm_core::codex_observation::observation_misses;
+use crate::paths::display;
+use pm_core::codex_observation::{observation_misses, UnreadableLine};
 use pm_core::exit::{EngineError, PmError};
 use pm_pycompat::pyfmt::py_splitlines;
-use pm_pycompat::pyjson::JValue;
+use pm_pycompat::pyjson::{JValue, JsonErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -53,15 +55,15 @@ fn audit_paths(target: &Path) -> Result<Vec<PathBuf>, EngineError> {
     Ok(paths)
 }
 
-/// 파일마다 줄 목록. 폴더·없음·UTF-8 아님은 건너뛴다.
-fn read_lines(paths: &[PathBuf]) -> Result<Vec<Vec<String>>, EngineError> {
+/// 읽은 파일마다 (경로, 줄 목록). 폴더·없음·UTF-8 아님은 건너뛴다.
+fn read_lines(paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<String>)>, EngineError> {
     let mut files = Vec::new();
     for path in paths {
         if is_dir(path)? {
             continue;
         }
         match read_text(path) {
-            Ok(text) => files.push(py_splitlines(&text, false).into_iter().map(str::to_string).collect()),
+            Ok(text) => files.push((path.clone(), py_splitlines(&text, false).into_iter().map(str::to_string).collect())),
             Err(FsError::Decode(_)) => {}
             Err(FsError::Io { error, .. }) if is_absent(&error) => {}
             Err(error) => return Err(error.into()),
@@ -70,11 +72,22 @@ fn read_lines(paths: &[PathBuf]) -> Result<Vec<Vec<String>>, EngineError> {
     Ok(files)
 }
 
+/// 읽은 파일들의 짝 없는 줄. Rust 판만 읽지 못하는 줄은 엔진 오류(겹침 초과는 `RecursionError`, 위임 라운드 기록 읽기와 같은 꼴).
+fn misses_in(files: Vec<(PathBuf, Vec<String>)>) -> Result<Vec<JValue>, EngineError> {
+    let (paths, lines): (Vec<PathBuf>, Vec<Vec<String>>) = files.into_iter().unzip();
+    observation_misses(&lines).map_err(|UnreadableLine { file, line, error }| {
+        EngineError::new(
+            if error.kind == JsonErrorKind::TooDeep { "RecursionError" } else { "Codex 관측 기록" },
+            format!("Codex 관측 기록을 읽지 못했다: {}: line={line}: {}", display(&paths[file]), error.message),
+        )
+    })
+}
+
 /// `scan_codex_observation_misses(home, state_dir=…)` — `state_dir` 의 관측 로그에서 짝 없는 `SubagentStart` 줄.
 pub fn scan_codex_observation_misses(state_dir: &Path) -> Result<Vec<JValue>, PmError> {
     let target = state_dir.join(OBSERVATION_FILE_NAME);
     let lock = state_dir.join(format!("{OBSERVATION_FILE_NAME}{LOCK_SUFFIX}"));
-    let scan = || -> Result<Vec<JValue>, PmError> { Ok(observation_misses(&read_lines(&audit_paths(&target)?)?)) };
+    let scan = || -> Result<Vec<JValue>, PmError> { Ok(misses_in(read_lines(&audit_paths(&target)?)?)?) };
     if !is_file(&lock).map_err(EngineError::from)? {
         return scan();
     }

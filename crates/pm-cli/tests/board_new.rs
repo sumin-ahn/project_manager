@@ -424,6 +424,18 @@ fn promote_scope_retags_decisions_only() {
     assert!(yaml.err.starts_with("cannot retag ") && !yaml.err.contains("[엔진 오류]"), "{}", yaml.err);
 }
 
+/// `promote-scope` 의 대상 폴더는 decisions 와 specs 다(Python `test_promote_scope_accepts_file_in_specs_dir`).
+#[test]
+fn promote_scope_accepts_file_in_specs_dir() {
+    let home = inline_home("scope-specs");
+    let rel = ".project_manager/wiki/specs/s.md";
+    home.write(rel, "---\ntitle: s\nfamily_scope: PAY\n---\n\n# s\n");
+    let run = home.pm(&["promote-scope", rel, "--to", "shared"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.starts_with("promoted scope 'PAY' → 'shared' ("), "{}", run.out);
+    assert_eq!(load(&home.root.join(rel)).0.get("family_scope"), Some(&s("shared")));
+}
+
 // ── 본문 사실 검사의 promote(test_board_promote_content_check.py) ────────
 
 fn content_body(extra: &str, design_section: &str) -> String {

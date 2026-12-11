@@ -197,6 +197,24 @@ fn read_dispatch_redirects_all_pm_owned_inputs_only_during_call() {
     assert_eq!(tree_names(&worktree.join(".project_manager")), before, "읽기가 작업 폴더에 썼다");
 }
 
+/// 작업 폴더에서 돌린 `lint` 는 PM 홈 board·wiki 를 읽어 PM 홈의 `lint` 와 첫 줄(대상 저장소 줄) 밖 출력·종료 코드가 같고, 작업
+/// 폴더에 없는 ADR 을 PM 홈 wiki 에서 찾는다(Python `test_worktree_lint_output_equals_pm_home_and_resolves_pm_wiki_targets`).
+#[test]
+fn worktree_lint_output_equals_pm_home_and_resolves_pm_wiki_targets() {
+    let (tmp, pm_home, worktree) = fixture();
+    let decisions = pm_home.join(".project_manager/wiki/decisions");
+    std::fs::create_dir_all(&decisions).unwrap();
+    std::fs::write(decisions.join("0001-a.md"), "---\nauthor: me/main\n---\n# a\n").unwrap();
+    std::fs::write(pm_home.join(".project_manager/board/tickets/done/T-0100-x.md"), "---\nid: T-0100\n---\n# x\n\n[[ADR-0001]] 참조\n").unwrap();
+    assert!(!worktree.join(".project_manager/wiki/decisions").exists());
+    let home_run = run_at(&tmp, &pm_home, &["lint"]);
+    let worktree_run = run_at(&tmp, &worktree, &["lint"]);
+    let rest = |run: &Run| run.out.lines().skip(1).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!((worktree_run.code, rest(&worktree_run), worktree_run.err.as_str()), (home_run.code, rest(&home_run), home_run.err.as_str()));
+    assert_eq!(first_line(&worktree_run), worktree_anchor(&worktree, &pm_home, "lint"));
+    assert!(!worktree_run.out.contains("ADR-0001"), "{worktree_run:?}");
+}
+
 fn tree_names(dir: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut stack = vec![dir.to_path_buf()];

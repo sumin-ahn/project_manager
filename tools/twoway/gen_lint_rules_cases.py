@@ -166,6 +166,9 @@ WIKILINK_CASES = [
      "tickets": [], "adrs": [], "ideas": []},
     {"files": [["wiki/t.md", "[[T-PAY-001]] [[T-pay-002]] [[T-0001-slug]]"]],
      "tickets": ["T-PAY-001"], "adrs": [], "ideas": []},
+    # 접두 티켓 ID 꼴(숫자 섞인 접두, 하이픈 둘, 소문자 접두)의 실재(통과)와 부재(차단).
+    {"files": [["wiki/p.md", "[[T-service-a-001]] [[T-P0-001]] [[T-finance-011]] [[T-nope-999]]"]],
+     "tickets": ["T-service-a-001", "T-P0-001", "T-finance-011"], "adrs": [], "ideas": []},
 ]
 
 UNSTABLE_CASES = [
@@ -183,6 +186,14 @@ UNSTABLE_CASES = [
      "adrs": ["1"], "ideas": [], "decisions": [], "tickets_exist": [], "ideas_exist": []},
     {"files": [["wiki/q.md", "`[x](decisions/0001.md)` [y](https://e/decisions/0001.md) [[0005-zz]] [o](other.md)"]],
      "adrs": [], "ideas": [], "decisions": [], "tickets_exist": [], "ideas_exist": []},
+    # 상태 폴더 다섯 모두의 실재 링크(권고)와 부재 링크(차단), `../` 로 시작하는 discarded 링크, 산문 경로 언급(링크 아님).
+    {"files": [["wiki/s.md", "".join(f"[a](tickets/{status}/T-0100-{status}-real.md) [b](tickets/{status}/T-0900-ghost.md) "
+                                     for status in ("open", "claimed", "blocked", "done", "discarded"))
+                + "[c](../tickets/discarded/T-0101-merged-away.md) [d](../tickets/discarded/T-0901-never-existed.md)\n"
+                "edit the file at decisions/0006-opencode-adapter-target.md by hand."]],
+     "adrs": [], "ideas": [], "decisions": [], "ideas_exist": [],
+     "tickets_exist": [f"T-0100-{status}-real.md" for status in ("open", "claimed", "blocked", "done", "discarded")]
+     + ["T-0101-merged-away.md"]},
 ]
 
 STATUS_TEXTS = [

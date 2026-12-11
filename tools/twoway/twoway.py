@@ -1972,6 +1972,11 @@ def main(argv: list[str]) -> int:
     compare_doc_freshness("D", home_d, work, environment, comparison, require_findings=True)
     for name, failure_home in doc_home.make_failure_homes(work, home_d, environment):
         compare_doc_freshness(name, failure_home, work, environment, comparison)
+        # 문서 판정 실패 홈의 `pm board lint` 명령 대조(T-1117 F-010).
+        run_lint_cases(name, failure_home, environment, comparison)
+    # 문서 판정 넷이 finding 을 내는 홈의 `pm board lint` 명령 대조(T-1117 F-010). 실패 홈을 만든 뒤에 돌린다(`refresh` 가
+    # board.md 를 쓴다).
+    run_lint_cases("D", home_d, environment, comparison)
     if arguments.real_home is not None:
         real = copy_real_home(arguments.real_home.resolve(), work, environment)
         compare_home("real", real, work, environment, comparison, generated=False, require_findings=True)

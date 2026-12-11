@@ -1,4 +1,4 @@
-//! 파이썬 대조: `tools/twoway/gen_lint_home_cases.py` 가 Python 판 lint 검사 24개와 `lint_tickets` 전체를 홈마다 돌려 적은 결과와
+//! 파이썬 대조: `tools/twoway/gen_lint_home_cases.py` 가 Python 판 lint 검사 23개와 `lint_tickets` 전체를 홈마다 돌려 적은 결과와
 //! Rust 결과가 같은가.
 //!
 //! 자료 한 줄은 `검사 이름<TAB>홈 JSON hex<TAB>결과 JSON hex` 다. 홈의 파일 목록은 그 홈의 첫 줄에만 있고, 줄마다 같은 파일로 새
@@ -12,7 +12,7 @@ use pm_core::exit::{EngineError, PmError};
 use pm_core::lint_report::LintFinding;
 use pm_infra::areas_lint::{lint_areas_duplicate_repo, lint_areas_merge_union, lint_areas_repo_unregistered};
 use pm_infra::conf_lint::{
-    lint_adapter_drift, lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, lint_local_conf_required,
+    lint_adapter_drift, lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable,
 };
 use pm_infra::env::Env;
 use pm_infra::git::{GitError, GitOutput, GitRunner};
@@ -72,7 +72,6 @@ fn checks() -> Vec<(&'static str, Check)> {
         ("lint_delegate", |c| engine(lint_delegate(c))),
         ("lint_local_conf", |c| engine(lint_local_conf(c))),
         ("lint_local_conf_keys", |c| engine(lint_local_conf_keys(c))),
-        ("lint_local_conf_required", |c| engine(lint_local_conf_required(c))),
         ("lint_local_conf_readable", |c| engine(lint_local_conf_readable(c))),
         ("lint_rounds", |c| engine(lint_rounds(c))),
         ("lint_clusters", |c| engine(lint_clusters(c))),
@@ -245,7 +244,7 @@ fn lint_checks_match_python_per_home() {
             failures.push(format!("줄 {} [{label}] {name}\nwant {want:?}\ngot  {got:?}", index + 1));
         }
     }
-    assert_eq!(homes.len() * table.len(), compared + skipped, "홈마다 검사 25개");
+    assert_eq!(homes.len() * table.len(), compared + skipped, "홈마다 검사 24개");
     assert!(compared > 0);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n----\n"));
 }

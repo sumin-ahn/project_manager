@@ -1,18 +1,18 @@
 //! 티켓 보드 lint 전체 (Python `app/ticket_lint.py` 의 `lint_tickets` 와 파일을 읽는 검사들).
 //!
-//! 검사 28개를 Python 순서대로 돌린다. 명령 하나의 맥락(`LintCtx`)이 티켓 머리말(`TicketScan`), 설정 판독, wikilink 대상 파일의
+//! 검사 27개를 Python 순서대로 돌린다(Python 의 필수 키 검사는 Rust 키 표에 필수 키가 없어 옮기지 않았다, C4). 명령 하나의 맥락(`LintCtx`)이 티켓 머리말(`TicketScan`), 설정 판독, wikilink 대상 파일의
 //! 링크 조각, 스킬 이름, ADR 머리말을 처음 쓸 때 한 번 만들어 검사들이 함께 쓴다. 이 모듈의 검사는 git 을 부르지 않는다(git 은
 //! 문서 신선도 검사의 `DocCtx` 만). 채택자 lint 훅 파일은 실행하지 않고 `removed_lint_hook_findings` 가 차단 finding 으로 알린다.
 
 use crate::areas_lint::{lint_areas_duplicate_repo, lint_areas_merge_union, lint_areas_repo_unregistered};
 use crate::codex_observation::scan_codex_observation_misses;
 use crate::conf_lint::{
-    lint_adapter_drift, lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, lint_local_conf_required, ConfRead,
+    lint_adapter_drift, lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, ConfRead,
 };
 use crate::doc_lint::{lint_domain, lint_domain_freshness};
 use crate::env::Env;
 use crate::freshness_lint::{lint_architecture_freshness, lint_status_freshness, DocCtx};
-use crate::fs::{is_dir, FsError};
+use crate::fs::{is_dir, listed_names};
 use crate::git::GitRunner;
 use crate::out::Out;
 use crate::paths::{hooks_dir, ideas_dir, rel_to_repo, tickets_dir};
@@ -41,7 +41,6 @@ use pm_pycompat::pyfmt::{py_repr, py_str};
 use pm_pycompat::pyyaml::Value;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// 본문 검사가 보는 상태(살아 있는 티켓).
 const BODY_STATUSES: [&str; 2] = ["open", "claimed"];
@@ -102,21 +101,6 @@ pub(crate) fn id_or_file_name(scanned: &Scanned) -> String {
 
 fn type_error(error: pm_core::ticket_rules::PyTypeError) -> EngineError {
     EngineError::new("TypeError", error.0)
-}
-
-/// 폴더 항목 이름(읽기 순서, 이름은 표시용으로 손실 변환). 없으면 빈 목록, 그 밖의 읽기 실패는 엔진 오류.
-pub(crate) fn listed_names(dir: &Path) -> Result<Vec<String>, EngineError> {
-    let listing = match std::fs::read_dir(dir) {
-        Ok(listing) => listing,
-        Err(error) if crate::fs::is_absent(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(FsError::io(error, dir).into()),
-    };
-    let mut names = Vec::new();
-    for entry in listing {
-        let entry = entry.map_err(|error| EngineError::from(FsError::io(error, dir)))?;
-        names.push(entry.file_name().to_string_lossy().into_owned());
-    }
-    Ok(names)
 }
 
 /// `lint_dependencies` — 키는 머리말 `id`, 없으면 파일 이름 ID(Python 은 `KeyError: 'id'`, 다른 동작 4).
@@ -259,7 +243,7 @@ pub fn lint_claim_identity(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineErro
         .collect())
 }
 
-/// `lint_tickets` — 검사 28개를 Python 순서대로.
+/// `lint_tickets` — 검사 27개를 Python 순서대로.
 pub fn lint_tickets(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
     let mut findings = lint_dependencies(ctx)?;
     findings.extend(lint_bodies(ctx)?);
@@ -282,7 +266,6 @@ pub fn lint_tickets(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
     findings.extend(lint_delegate(ctx)?);
     findings.extend(lint_local_conf(ctx)?);
     findings.extend(lint_local_conf_keys(ctx)?);
-    findings.extend(lint_local_conf_required(ctx)?);
     findings.extend(lint_local_conf_readable(ctx)?);
     findings.extend(lint_rounds(ctx)?);
     findings.extend(lint_clusters(ctx)?);

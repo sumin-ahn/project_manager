@@ -8,7 +8,7 @@
 use pm_infra::env::Env;
 use pm_infra::lease_store::{leased_sessions, session_name};
 use pm_infra::paths::{display, home_at, leases_file, resolve_lenient};
-use pm_infra::repo_coordinates::{canonicalize_path_notation, normalize_repo_path, RepoCoordError, RepoPath};
+use pm_infra::repo_coordinates::{canonicalize_path_notation, normalize_repo_path, RepoCoordError, RepoPath, SLOT_GIT_MARKER};
 use pm_infra::repo_files::parse_staged_entries;
 use pm_infra::ticket_store::{canonical_ticket_id, cluster_tickets, dominant_newline, ticket_document, ticket_newline};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
@@ -146,8 +146,12 @@ fn write_record(root: &Path, data: Option<Vec<u8>>) -> PathBuf {
 fn normalize_case(a: &[JValue]) -> J {
     let root = fresh_root();
     let JValue::Arr(slots) = &a[2] else { panic!("슬롯 목록") };
+    // 슬롯 폴더는 git 작업 폴더 꼴(`.git` 포인터)로 만든다. 자료를 만든 Python 판은 `.git` 을 보지 않고, Rust 판은 `.git` 이 없는
+    // 슬롯 폴더를 엔진 오류로 끝낸다(v1.10.1 의 확인, 그 갈래는 `repo_coordinates` 단위 시험이 본다).
     for slot in slots {
-        std::fs::create_dir_all(slot_folder(&root, arg_str(slot))).unwrap();
+        let folder = slot_folder(&root, arg_str(slot));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(SLOT_GIT_MARKER), "gitdir: x\n").unwrap();
     }
     let records = write_record(&root, arg_bytes(&a[1]));
     let path = arg_str(&a[0]);

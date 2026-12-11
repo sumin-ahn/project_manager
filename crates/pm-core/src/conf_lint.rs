@@ -9,7 +9,6 @@ use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 pub const KIND_ADAPTER_DRIFT: &str = "adapter-drift";
 pub const KIND_LOCAL_CONF: &str = "local-conf";
 pub const KIND_UNKNOWN_KEY: &str = "local-conf-unknown-key";
-pub const KIND_MISSING_REQUIRED: &str = "local-conf-missing-required";
 pub const KIND_UNREADABLE: &str = "local-conf-unreadable";
 pub const KIND_SAME_MODEL: &str = "delegate-same-model";
 
@@ -110,17 +109,6 @@ pub fn unknown_key_finding(where_: &str, unknown: &[String]) -> Option<LintFindi
             where_,
             KIND_UNKNOWN_KEY,
             format!("엔진이 모르는 local.conf 키: {} (오타 또는 폐기 키 — `{LOCAL_CONF_KEYS_CMD}` 로 이름을 대조하라)", backticked(unknown)),
-        )
-    })
-}
-
-/// `lint_local_conf_required` — 필수 키가 빠졌으면 한 줄.
-pub fn missing_required_finding(where_: &str, missing: &[&str]) -> Option<LintFinding> {
-    (!missing.is_empty()).then(|| {
-        LintFinding::new(
-            where_,
-            KIND_MISSING_REQUIRED,
-            format!("local.conf 필수 키 누락: {} (`board.py init` 이 채운다 — 설명·기본값은 `{LOCAL_CONF_KEYS_CMD}`)", backticked(missing)),
         )
     })
 }

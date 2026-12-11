@@ -118,8 +118,31 @@ fn registered_lease_slot(slot: &str, repo: &str, leases: &Path) -> Result<Option
     Ok(Some(matches.len() == 1 && matches[0].get("repo") == Some(&JValue::Str(repo.to_string()))))
 }
 
+/// 슬롯 폴더가 git 작업 폴더임을 보이는 항목.
+pub const SLOT_GIT_MARKER: &str = ".git";
+
+/// 슬롯 폴더에 `.git` 이 없을 때의 엔진 오류 글. 슬롯 폴더에서 git 을 부르기 전에 막는 자리(슬롯 조작, touches 좌표, promote
+/// 사실 검사)가 함께 쓴다. `.git` 이 없는 폴더에서 git 을 부르면 git 이 위 폴더(PM 홈)의 저장소를 슬롯 저장소로 읽는다.
+pub fn slot_without_git_detail(slot: &str, path: &Path) -> String {
+    format!(
+        "슬롯 {} 의 폴더 {} 에 `.git` 이 없다 — git 작업 폴더가 아니라 슬롯 git 을 돌리지 않는다(위 폴더의 저장소를 슬롯으로 \
+         읽게 된다). 폴더를 확인하고 사용자가 정리한다.",
+        py_repr_str(slot),
+        display(path)
+    )
+}
+
+/// `require_git_work_folder` — 있는 슬롯 폴더(`path`)에 `.git` 이 없으면 엔진 오류(`RuntimeError`). 없음 밖의 OS 오류도 엔진 오류.
+pub fn require_slot_git(slot: &str, path: &Path) -> Result<(), EngineError> {
+    match std::fs::metadata(path.join(SLOT_GIT_MARKER)) {
+        Ok(_) => Ok(()),
+        Err(error) if crate::fs::is_absent(&error) => Err(EngineError::new("RuntimeError", slot_without_git_detail(slot, path))),
+        Err(error) => Err(FsError::io(error, &path.join(SLOT_GIT_MARKER)).into()),
+    }
+}
+
 /// `normalize_repo_path(path, pm_root=)` — 접두가 없으면 그대로, 있으면 대여 기록과 폴더로 확인한 뒤 뗀다.
-/// `pm_root` 는 절대 경로다.
+/// `pm_root` 는 절대 경로다. 폴더가 있고 `.git` 이 없으면 git 을 부르기 전에 엔진 오류다(v1.10.1 Python 과 같음).
 pub fn normalize_repo_path(path: &str, pm_root: &Path) -> Result<RepoPath, RepoCoordError> {
     let canonical = canonicalize_path_notation(path);
     let Some(found) = worktree_prefix().captures(&canonical) else { return Ok(RepoPath::Plain(path.to_string())) };
@@ -150,6 +173,7 @@ pub fn normalize_repo_path(path: &str, pm_root: &Path) -> Result<RepoPath, RepoC
             display(&slot_path)
         )));
     }
+    require_slot_git(slot, &slot_path)?;
     Ok(RepoPath::Slot { relative, repo: repo.to_string(), workspace: resolve_lenient(&slot_path)? })
 }
 
@@ -171,9 +195,15 @@ mod tests {
         records
     }
 
+    /// git 작업 폴더 꼴의 슬롯 폴더(`.git` 포인터 파일).
+    fn make_slot(root: &Path, slot: &str) {
+        std::fs::create_dir_all(root.join(slot)).unwrap();
+        std::fs::write(root.join(slot).join(SLOT_GIT_MARKER), "gitdir: x\n").unwrap();
+    }
+
     fn slot_home() -> TempDir {
         let d = TempDir::new();
-        std::fs::create_dir_all(d.path().join(SLOT)).unwrap();
+        make_slot(d.path(), SLOT);
         write_lease(d.path(), SLOT, "leased");
         d
     }
@@ -219,7 +249,7 @@ mod tests {
     fn normalize_repo_path_idle_slot_keeps_persistent_repo_ownership() {
         let d = TempDir::new();
         let slot = "work/project_manager_2";
-        std::fs::create_dir_all(d.path().join(slot)).unwrap();
+        make_slot(d.path(), slot);
         write_lease(d.path(), slot, "idle");
         let normalized = normalize_repo_path(&format!("{slot}/src/change.py"), d.path()).unwrap();
         assert_eq!(
@@ -313,7 +343,7 @@ mod tests {
     #[test]
     fn trailing_newline_follows_python_dollar() {
         let d = TempDir::new();
-        std::fs::create_dir_all(d.path().join("work/code_1")).unwrap();
+        make_slot(d.path(), "work/code_1");
         write_lease(d.path(), "work/code_1", "leased");
         let records = d.path().join(".project_manager/.local/worktree-leases.json");
         std::fs::write(&records, r#"{"leases": [{"slot": "work/code_1", "repo": "code"}]}"#).unwrap();
@@ -340,6 +370,19 @@ mod tests {
         if cfg!(windows) {
             assert!(!text.contains('/'), "{text}");
         }
+    }
+
+    /// 대여 기록에 있고 폴더가 있어도 `.git` 이 없으면 엔진 오류(git 을 부르는 쪽이 위 폴더 저장소를 슬롯으로 읽지 않게).
+    /// 글은 슬롯 조작(`slot_worktree`)과 같은 한 곳에서 만든다.
+    #[test]
+    fn slot_folder_without_git_is_an_engine_error() {
+        let d = slot_home();
+        std::fs::remove_file(d.path().join(SLOT).join(SLOT_GIT_MARKER)).unwrap();
+        let error = engine(normalize_repo_path(&format!("{SLOT}/src/change.py"), d.path()));
+        assert_eq!(error.kind, "RuntimeError");
+        let workspace = resolve_lenient(d.path()).unwrap().join("work").join("project_manager_1");
+        assert_eq!(error.detail, slot_without_git_detail(SLOT, &workspace));
+        assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
     }
 
     #[cfg(unix)]

@@ -265,7 +265,7 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
                 .iter()
                 .filter_map(|file| file.as_str().map(|t| py_splitlines(t, false).into_iter().map(str::to_string).collect()))
                 .collect();
-            let misses = observation_misses(&files);
+            let misses = observation_misses(&files).expect("비교 자료의 관측 줄은 Rust 판이 읽는다");
             arr([arr(misses.clone()), findings(&matcher_miss_finding(&misses).into_iter().collect::<Vec<_>>())])
         }
         "report" => {

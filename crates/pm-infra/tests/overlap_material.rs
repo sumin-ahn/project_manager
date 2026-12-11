@@ -64,6 +64,8 @@ impl Fixture {
     fn register_slot(&self, slot: &str, repo: &str) {
         self.records(&[(slot, repo, "leased")]);
         std::fs::create_dir_all(self.root.join(slot)).unwrap();
+        // 슬롯은 git 작업 폴더다(`.git` 이 없으면 좌표 정규화가 엔진 오류).
+        std::fs::write(self.root.join(slot).join(".git"), "gitdir: x\n").unwrap();
     }
 
     fn material(&self, touches: Value) -> Vec<String> {

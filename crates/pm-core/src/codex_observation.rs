@@ -7,7 +7,7 @@
 use crate::delegate_channel_rules::CODEX_CORRELATION_FIELDS;
 use crate::lint_report::LintFinding;
 use pm_pycompat::pyfmt::py_strip;
-use pm_pycompat::pyjson::{loads, py_str_or_empty, JValue};
+use pm_pycompat::pyjson::{loads, py_str_or_empty, JValue, JsonError, JsonErrorKind};
 use std::collections::{HashMap, HashSet};
 
 pub const KIND_MATCHER_MISS: &str = "codex-delegate-matcher-miss";
@@ -32,14 +32,27 @@ fn identity(entry: &JValue) -> Option<[String; 3]> {
     values.iter().all(|value| !value.is_empty()).then_some(values)
 }
 
-/// 파일마다 줄 목록(읽는 순서)에서 짝 없는 `SubagentStart` 줄. JSON 이 아니거나 객체가 아닌 줄은 건너뛴다(깊이 상한을 넘는
-/// 줄도 같다).
-pub fn observation_misses(files: &[Vec<String>]) -> Vec<JValue> {
+/// Rust 판만 읽지 못하는 관측 줄(겹침 상한 초과, 짝 없는 대리 코드) — `file` 은 받은 목록의 차례, `line` 은 1 부터.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnreadableLine {
+    pub file: usize,
+    pub line: usize,
+    pub error: JsonError,
+}
+
+/// 파일마다 줄 목록(읽는 순서)에서 짝 없는 `SubagentStart` 줄. JSON 이 아닌 줄(Python 도 거부)과 객체가 아닌 줄은 건너뛴다.
+/// Python 이 읽는 줄을 Rust 가 읽지 못하면(`TooDeep`, `LoneSurrogate`) 건너뛰지 않고 그 줄로 끝낸다(다른 동작 14).
+pub fn observation_misses(files: &[Vec<String>]) -> Result<Vec<JValue>, UnreadableLine> {
     let mut available: HashMap<String, u64> = HashMap::new();
     let mut seen: HashSet<[String; 3]> = HashSet::new();
     let mut misses = Vec::new();
-    for line in files.iter().flatten() {
-        let Ok(entry) = loads(line) else { continue };
+    let lines = files.iter().enumerate().flat_map(|(file, lines)| lines.iter().enumerate().map(move |(at, line)| (file, at + 1, line)));
+    for (file, line_number, line) in lines {
+        let entry = match loads(line) {
+            Ok(entry) => entry,
+            Err(error) if error.kind == JsonErrorKind::Invalid => continue,
+            Err(error) => return Err(UnreadableLine { file, line: line_number, error }),
+        };
         if !matches!(entry, JValue::Obj(_)) {
             continue;
         }
@@ -64,7 +77,7 @@ pub fn observation_misses(files: &[Vec<String>]) -> Vec<JValue> {
             }
         }
     }
-    misses
+    Ok(misses)
 }
 
 /// `lint_codex_delegate_observations` — 놓친 줄이 있으면 한 건. 이름은 처음 나온 순서로 중복 없이 앞 3개와 나머지 수.
@@ -95,4 +108,27 @@ pub fn matcher_miss_finding(misses: &[JValue]) -> Option<LintFinding> {
             misses.len()
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nested(depth: usize, event: &str) -> String {
+        format!(r#"{{"hook_event_name":"{event}","status":"decision_allow","session_id":"s","turn_id":"t","agent_id":"a","x":{}{}}}"#, "[".repeat(depth), "]".repeat(depth))
+    }
+
+    /// JSON 이 아닌 줄(Python 도 거부)만 건너뛰고, Python 이 읽는 줄을 Rust 가 읽지 못하면 그 파일 차례와 줄 번호로 끝낸다.
+    /// 건너뛰면 결과가 양쪽으로 갈린다(겹침 200 `SubagentStart` 한 줄: Python 1건, 짝 `PreToolUse` 가 깊으면 Python 0건).
+    #[test]
+    fn only_invalid_lines_are_skipped() {
+        let start = r#"{"hook_event_name":"SubagentStart","session_id":"s","turn_id":"t","agent_id":"a"}"#.to_string();
+        assert_eq!(observation_misses(&[vec!["not json".into(), start.clone()]]).unwrap().len(), 1);
+        let deep = observation_misses(&[vec![], vec!["x".into(), nested(200, START_EVENT)]]).unwrap_err();
+        assert_eq!((deep.file, deep.line, deep.error.kind), (1, 2, JsonErrorKind::TooDeep));
+        let deep_spawn = observation_misses(&[vec![nested(200, SPAWN_EVENT), start]]).unwrap_err();
+        assert_eq!((deep_spawn.file, deep_spawn.line), (0, 1));
+        let surrogate = observation_misses(&[vec![r#"{"hook_event_name":"SubagentStart","session_id":"\ud800"}"#.into()]]).unwrap_err();
+        assert_eq!(surrogate.error.kind, JsonErrorKind::LoneSurrogate);
+    }
 }

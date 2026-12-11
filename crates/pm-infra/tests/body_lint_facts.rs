@@ -71,8 +71,16 @@ impl Fixture {
         write(&self.root, relative, text)
     }
 
-    /// 대여 기록 한 행(`work/demo_1`, repo demo)과 그 폴더.
+    /// 대여 기록 한 행(`work/demo_1`, repo demo)과 그 폴더(git 작업 폴더).
     fn register_slot(&self) -> PathBuf {
+        let slot = self.register_slot_folder();
+        let output = RealGit::new(&self.env).unwrap().run(&slot, &["init", "-q", "-b", "main"], &[], None).unwrap();
+        assert_eq!(output.code, 0, "git init: {}", output.stderr);
+        slot
+    }
+
+    /// 대여 기록 한 행과 `.git` 없는 그 폴더.
+    fn register_slot_folder(&self) -> PathBuf {
         self.write(".project_manager/.local/worktree-leases.json", "{\"leases\": [{\"slot\": \"work/demo_1\", \"repo\": \"demo\", \"state\": \"leased\"}]}");
         let slot = self.root.join("work/demo_1");
         std::fs::create_dir_all(&slot).unwrap();
@@ -431,4 +439,49 @@ fn unreadable_cited_file_is_engine_error() {
     let error = body_lint_issues(&sources, "T-0001", &body("- 근거 `.project_manager/tools/board.py:3`\n", ""), &opts).unwrap_err();
     std::fs::set_permissions(&cited, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(error.kind == "PermissionError" && error.detail.contains("board.py"), "{error:?}");
+}
+
+/// 부른 git 을 센다.
+struct CountingGit<'a> {
+    inner: RealGit<'a>,
+    calls: std::cell::Cell<usize>,
+}
+
+impl GitRunner for CountingGit<'_> {
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<std::time::Duration>)
+        -> Result<pm_infra::git::GitOutput, pm_infra::git::GitError> {
+        self.calls.set(self.calls.get() + 1);
+        self.inner.run(cwd, args, env_add, timeout)
+    }
+}
+
+/// 대여 기록에 있는 슬롯 폴더에 `.git` 이 없으면 사실 검사는 git 을 한 번도 부르지 않고 엔진 오류로 끝난다(F-005). 그 폴더에서
+/// git 을 부르면 git 이 위 폴더(PM 홈)의 저장소를 슬롯 저장소로 읽는다. 인용 색인(검색 뿌리)과 touches 좌표 두 길을 다 본다.
+#[test]
+fn slot_folder_without_git_stops_before_any_git_call() {
+    let fixture = Fixture::new();
+    fixture.write(".project_manager/tools/board.py", "a\n");
+    fixture.git(&["add", "-A"]);
+    fixture.git(&["commit", "-qm", "seed"]);
+    fixture.register_slot_folder();
+    // 엔진이 보이는 경로는 OS 구분자다(Windows 에서 `work/demo_1` 의 `/` 가 섞이지 않는다).
+    let slot = fixture.root.join("work").join("demo_1");
+    let head = |fixture: &Fixture| {
+        RealGit::new(&fixture.env).unwrap().run(&fixture.root, &["status", "--porcelain", "--ignored"], &[], None).unwrap().stdout
+    };
+    let before = head(&fixture);
+    let home = home_at(&fixture.root, None, None).unwrap();
+    let git = CountingGit { inner: RealGit::new(&fixture.env).unwrap(), calls: std::cell::Cell::new(0) };
+    let out = null_out();
+    let leases = read_lease_rows_once(&home).unwrap();
+    let sources = FactSources { git: &git, home: &home, leases: &leases, out: &out };
+    let touches = Value::Seq(vec![Value::Str("work/demo_1/src/a.rs".into())]);
+    for (body_text, touches) in [(body("- 근거 `src/missing.rs:3`\n", ""), None), (plain(), Some(&touches))] {
+        let opts = LintOptions { strict_sections: false, design: None, touches, content_facts: true };
+        let error = body_lint_issues(&sources, "T-0001", &body_text, &opts).unwrap_err();
+        assert_eq!(error.kind, "RuntimeError", "{error:?}");
+        assert_eq!(error.detail, pm_infra::repo_coordinates::slot_without_git_detail("work/demo_1", &slot), "{error:?}");
+    }
+    assert_eq!(git.calls.get(), 0, "git 을 불렀다");
+    assert_eq!(head(&fixture), before, "홈 저장소가 바뀌었다");
 }

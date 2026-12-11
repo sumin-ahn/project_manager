@@ -3,6 +3,7 @@
 //! - unix: 권한 000 인 파일·폴더를 두고 그 자리를 읽는 검사가 엔진 오류(`PermissionError`)로 끝나는지 본다. Python 은 이 자리들을
 //!   건너뛰거나 권고 finding 으로 바꾼다(다른 동작 6~9, 11~13, 15). root 로 돌면 권한이 막지 않아 실패로 드러난다.
 //! - Windows: 대문자 확장자 `X.MD` 문서의 dangling wikilink 가 잡힌다(Python `Path.rglob("*.md")` 와 같이 대소문자 무시).
+//! - unix: 라운드 폴더 이름 `CON` 의 라운드 규칙 오류는 그 티켓만 `round-unreadable` 이고 다른 티켓 판정은 이어 간다.
 //! - 두 OS 공통: ADR 머리말이 참인 비매핑 값이면 수명·작성자 검사가 그 파일을 건너뛴다(다른 동작 10, Python 은 `AttributeError`).
 
 use pm_core::exit::{EngineError, PmError};
@@ -135,6 +136,24 @@ fn check_denied() {
     assert_permission_error("8 local.conf 판독 검사", scratch.run(|ctx| engine(pm_infra::conf_lint::lint_local_conf_readable(ctx))));
 }
 
+/// 한 티켓의 라운드 판정 실패(라운드 규칙 오류)는 그 티켓만 `round-unreadable` 로 내고 다른 티켓 판정은 이어 간다
+/// (Python `test_lint_rounds_fail_soft_boundary_is_one_ticket`). 플랫폼 예약 장치 이름 `CON` 은 Windows 에서 폴더로 만들 수 없다.
+#[cfg(unix)]
+fn check_round_rule_error_is_one_ticket() {
+    // Python 시험은 developer 빈 양식이다. 빈 양식이면 역할과 무관하게 같은 판정이라 머리말 없이 만드는 architect 양식을 쓴다.
+    let architect = pm_core::round_form::render_plain_role_form("architect").unwrap();
+    let scratch = Scratch::new(&[
+        (".project_manager/wiki/tickets/claimed/T-3013-x.md", "---\nid: T-3013\ntitle: x\nstatus: claimed\n---\n# T-3013\n"),
+        (".project_manager/wiki/tickets/rounds/T-3013/01-architect.md", &format!("## 설계 (architect · 2026-01-02)\n\n{architect}")),
+    ]);
+    std::fs::create_dir_all(scratch.0.join(".project_manager/wiki/tickets/rounds/CON")).unwrap();
+    let found = scratch.run(|ctx| engine(pm_infra::ticket_lint::lint_rounds(ctx))).unwrap();
+    assert_eq!(
+        kinds(&found),
+        [("CON".to_string(), "round-unreadable".to_string()), ("T-3013".to_string(), pm_core::round_rules::PROBLEM_PENDING.to_string())]
+    );
+}
+
 #[cfg(windows)]
 fn check_upper_case_extension() {
     let scratch = Scratch::new(&[(".project_manager/wiki/X.MD", "[[ADR-0999]]")]);
@@ -159,6 +178,8 @@ fn check_non_mapping_adr_is_skipped() {
 fn lint_failure_places_are_engine_errors() {
     #[cfg(unix)]
     check_denied();
+    #[cfg(unix)]
+    check_round_rule_error_is_one_ticket();
     #[cfg(windows)]
     check_upper_case_extension();
     check_non_mapping_adr_is_skipped();

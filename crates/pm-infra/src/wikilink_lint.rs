@@ -11,6 +11,7 @@ use crate::paths::{decisions_dir, ideas_dir, rel_to_repo, tickets_dir, wiki_dir}
 use crate::py_glob::{rglob, GlobHit};
 use crate::ticket_lint::{cached, LintCtx};
 use pm_core::exit::EngineError;
+use pm_core::home::Home;
 use pm_core::lint_report::LintFinding;
 use pm_core::platform::Os;
 use pm_core::ticket_rules::{IDEA_STATUS_DIRS, STATUS_DIRS};
@@ -36,8 +37,7 @@ fn path_key(path: &Path) -> String {
 }
 
 /// `_collect_wikilink_files` — 대상 경로 차례(wiki 와 tickets 의 겹침은 처음 것만).
-pub fn collect_wikilink_files(ctx: &LintCtx) -> Result<Vec<GlobHit>, EngineError> {
-    let home = ctx.home;
+pub fn collect_wikilink_files(home: &Home) -> Result<Vec<GlobHit>, EngineError> {
     let mut files = rglob(&wiki_dir(home), MD_SUFFIX, Os::CURRENT)?;
     files.extend(rglob(&tickets_dir(home), MD_SUFFIX, Os::CURRENT)?);
     let mut seen = std::collections::HashSet::new();
@@ -58,7 +58,7 @@ pub fn collect_wikilink_files(ctx: &LintCtx) -> Result<Vec<GlobHit>, EngineError
 fn file_links<'c>(ctx: &'c LintCtx) -> Result<&'c Vec<FileLinks>, EngineError> {
     cached(&ctx.links, || {
         let mut links = Vec::new();
-        for hit in collect_wikilink_files(ctx)? {
+        for hit in collect_wikilink_files(ctx.home)? {
             if hit.is_dir {
                 continue;
             }

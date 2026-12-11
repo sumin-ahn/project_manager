@@ -1,4 +1,4 @@
-"""lint 의 파일을 읽는 검사 24개(문서 신선도 넷을 뺀 몫)와 `lint_tickets` 전체를 홈마다 돌린 결과를 hex 로 적는다 (Rust `pm-infra` 대조 입력).
+"""lint 의 파일을 읽는 검사 23개(문서 신선도 넷을 뺀 몫)와 `lint_tickets` 전체를 홈마다 돌린 결과를 hex 로 적는다 (Rust `pm-infra` 대조 입력).
 
 사용: python3 -B tools/twoway/gen_lint_home_cases.py [--engine <엔진 tools 폴더>] [--out <파일>]
 기본 엔진은 이 저장소의 `.project_manager/tools`, 기본 출력은 `crates/pm-infra/tests/fixtures/lint_home_cases.hex` 다.
@@ -54,7 +54,6 @@ CHECKS = [
     ("lint_areas_duplicate_repo", areas_lint.lint_areas_duplicate_repo),
     ("lint_areas_merge_union", areas_lint.lint_areas_merge_union), ("lint_delegate", conf_lint.lint_delegate),
     ("lint_local_conf", conf_lint.lint_local_conf), ("lint_local_conf_keys", conf_lint.lint_local_conf_keys),
-    ("lint_local_conf_required", conf_lint.lint_local_conf_required),
     ("lint_local_conf_readable", conf_lint.lint_local_conf_readable), ("lint_rounds", ticket_lint.lint_rounds),
     ("lint_clusters", ticket_lint.lint_clusters), ("lint_legacy_growth_sections", ticket_lint.lint_legacy_growth_sections),
     ("lint_codex_delegate_observations", ticket_lint.lint_codex_delegate_observations),
@@ -215,8 +214,44 @@ RENDER = {
     "templates/codex/README.md": "",
 }
 
+# 토큰 꼴 소스 트리: local.conf 가 없으면 `@render` 경로에 토큰이 남아도 render 검사 대상이 없다.
+SOURCE_TREE = {
+    f"{PM}/engine.manifest": ".claude/agents    @render\n",
+    ".claude/agents/architect.md": "# {{PROJECT_NAME}} architect · {{PY}}\n",
+}
+
+# render 갈래 둘째: 확장자 없는 텍스트와 비 md 확장자, 한글 파일 이름, 빈 폴더와 없는 경로의 `@render`, 출하 템플릿이 아닌
+# `templates/<이름>/`(manifest 없음)의 같은 바이트 사본(면제 아님), 두 타깃이 같은 경로를 선언하고 한쪽만 다른 사본(면제 아님, 전파 안내).
+RENDER_MORE = {
+    f"{PM}/local.conf": "project.name=acme\nruntime.py=python3\n",
+    f"{PM}/engine.manifest": (".claude/agents @render\n.claude/skills @render\n.claude/conf @render\n.claude/empty @render\n"
+                              ".claude/missing @render\n"),
+    ".claude/agents/same.md": "{{A}}\n",
+    "templates/emails/.claude/agents/same.md": "{{A}}\n",
+    ".claude/agents/한글 이름.md": "{{K}} 한글 내용\n",
+    ".claude/conf/a.toml": "name = \"{{T}}\"\n",
+    ".claude/conf/b.json": "{\"n\": \"{{J}}\"}\n",
+    ".claude/conf/c.yaml": "n: {{Y}}\n",
+    ".claude/conf/d": "{{N}}\n",
+    ".claude/conf/clean.toml": "name = \"acme\"\n",
+    ".claude/empty/.keep": "",
+    ".claude/skills/pm-adr/SKILL.md": "# {{PROJECT_NAME}} adr\n",
+    "templates/claude_code/.project_manager/engine.manifest": ".claude/skills @render\n",
+    "templates/claude_code/.claude/skills/pm-adr/SKILL.md": "# {{PROJECT_NAME}} adr\n",
+    "templates/opencode/.project_manager/engine.manifest": ".claude/skills @render\n",
+    "templates/opencode/.claude/skills/pm-adr/SKILL.md": "# {{PROJECT_NAME}} adr (옛 사본)\n",
+}
+
+# `templates/<별칭>` 이 `..` 을 가리키는 자기 참조 링크: 면제 후보 트리 해소가 거부하고 lint 가 실패로 끝난다.
+RENDER_ESCAPE = {
+    f"{PM}/local.conf": "project.name=acme\nruntime.py=python3\n",
+    f"{PM}/engine.manifest": ".claude/agents @render\n",
+    ".claude/agents/a.md": "{{A}}\n",
+    "templates/alias": ("link", ".."),
+}
+
 HOMES = [("손상", DAMAGED), ("깨끗", CLEAN), ("경고", WARNINGS), ("UTF-8 아님", UNDECODABLE), ("board 분리", SEPARATED), ("빈 홈", EMPTY),
-         ("render", RENDER)]
+         ("render", RENDER), ("소스 트리", SOURCE_TREE), ("render 둘", RENDER_MORE), ("render 탈출", RENDER_ESCAPE)]
 
 
 def as_bytes(value):
@@ -291,12 +326,6 @@ NOT_PORTED = [
      "있는 파일의 실경로 해소 실패(C4, 위와 같음)"),
     ("except OSError:", "_template_mirror_report", "위 두 갈래의 except 줄"),
     ("except (UnicodeDecodeError, OSError):", "lint_render_leak", "위 render 갈래의 except 줄"),
-    ("f\"local.conf 필수 키 누락:", "lint_local_conf_required", "같은 까닭(다른 동작 3)"),
-    ("f\"`{_LOCAL_CONF_KEYS_CMD}`)\")]", "lint_local_conf_required", "같은 까닭(다른 동작 3)"),
-    ("keys = \", \".join(f\"`{key}`\" for key in missing)", "lint_local_conf_required",
-     "Rust 키 표에 필수 키가 없다(필수 키 `runtime.py` 는 옮기지 않는 키, 다른 동작 3)"),
-    ("return [(pm_paths._rel_to_repo(home, home.local_conf), _LOCAL_CONF_MISSING_LINT_KIND,", "lint_local_conf_required",
-     "같은 까닭(다른 동작 3)"),
 ]
 
 

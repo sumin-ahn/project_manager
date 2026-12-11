@@ -1,6 +1,6 @@
 //! `pm board lint` / `pm board refresh` (Python `cli/board_lint.cmd_lint`·`cli/board_dispatch.cmd_refresh`).
 //!
-//! `lint` 는 읽기 명령이라 첫 줄 `대상 저장소: …` 를 쓰고 검사 28개 뒤에 남은 채택자 lint 훅 파일마다 차단 finding 을 더한다
+//! `lint` 는 읽기 명령이라 첫 줄 `대상 저장소: …` 를 쓰고 검사 27개 뒤에 남은 채택자 lint 훅 파일마다 차단 finding 을 더한다
 //! (훅은 실행하지 않는다). `--blocking` 의 pre-push 훅 낡음 검사는 7단계로 미뤘다. `refresh` 는 대시보드(`board.md`)를 다시
 //! 쓰고 lint 건수만 표준 오류 한 줄로 알린다(훅 파일은 세지 않는다).
 

@@ -1,6 +1,6 @@
 //! 클론별 설정 lint (Python `app/conf_lint.py` 의 파일 몫). 글과 판정은 `pm_core::conf_lint` 다.
 //!
-//! 다섯 검사(어댑터 어긋남, 구표기·재진술, 모르는 키, 필수 키, 읽지 못함)는 명령 하나에서 한 번 만든 판독 결과(`ConfRead`)를
+//! 네 검사(어댑터 어긋남, 구표기·재진술, 모르는 키, 읽지 못함)는 명령 하나에서 한 번 만든 판독 결과(`ConfRead`)를
 //! 함께 쓴다. 파일이 아니면 관측 없음, UTF-8 이 아니면 읽지 못함 한 건(다른 설정 검사는 0건), OS 읽기 실패(없음 제외)는
 //! 엔진 오류다(Python 은 읽지 못함 한 건, 다른 동작 8). 위임 모델 검사는 Python 처럼 `local_config` 를 따로 부른다.
 
@@ -9,9 +9,9 @@ use crate::paths::{display, rel_to_repo};
 use crate::stores::{local_config, ConfError};
 use crate::ticket_lint::{conf_read, LintCtx};
 use pm_core::conf_lint::{
-    adapter_drift_finding, local_conf_findings, missing_required_finding, unknown_key_finding, unreadable_finding, KIND_SAME_MODEL,
+    adapter_drift_finding, local_conf_findings, unknown_key_finding, unreadable_finding, KIND_SAME_MODEL,
 };
-use pm_core::conf_schema::{legacy_keys, missing_required, parse, ConfResult};
+use pm_core::conf_schema::{legacy_keys, parse, ConfResult};
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::lint_report::LintFinding;
@@ -82,12 +82,6 @@ pub fn lint_local_conf(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
 pub fn lint_local_conf_keys(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
     let where_ = where_(ctx);
     on_read(ctx, |result, _| unknown_key_finding(&where_, &result.unknown()).into_iter().collect())
-}
-
-/// `lint_local_conf_required` — 필수 키 누락(지금 키 표에 필수 키가 없어 0건이다).
-pub fn lint_local_conf_required(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
-    let where_ = where_(ctx);
-    on_read(ctx, |result, _| missing_required_finding(&where_, &missing_required(&result.values)).into_iter().collect())
 }
 
 /// `lint_local_conf_readable` — UTF-8 이 아닌 local.conf 한 건.

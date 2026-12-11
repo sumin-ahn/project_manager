@@ -1,6 +1,6 @@
 //! 실행 홈의 출하 템플릿 타깃 열거·해소 (Python `infra/shipping_targets.py`). render 누출 검사와 6단계(설치·갱신)가 쓴다.
 
-use crate::fs::{is_dir, FsError};
+use crate::fs::{is_dir, listed_names};
 use crate::paths::{display, resolve_lenient};
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
@@ -12,21 +12,10 @@ const PARENT_SEGMENT: &str = "..";
 const HIDDEN_PREFIX: char = '.';
 const NO_TARGETS: &str = "(없음)";
 
-/// 폴더의 항목 이름(읽기 순서). 폴더 읽기 실패는 엔진 오류다.
-fn entry_names(dir: &Path) -> Result<Vec<String>, EngineError> {
-    let listing = std::fs::read_dir(dir).map_err(|error| FsError::io(error, dir))?;
-    let mut names = Vec::new();
-    for entry in listing {
-        let entry = entry.map_err(|error| EngineError::from(FsError::io(error, dir)))?;
-        names.push(entry.file_name().to_string_lossy().into_owned());
-    }
-    Ok(names)
-}
-
 /// 폴더인 항목 이름의 글 정렬(`hidden` 이 거짓이면 점으로 시작하는 이름을 뺀다).
 fn directory_names(dir: &Path, hidden: bool) -> Result<Vec<String>, EngineError> {
     let mut names = Vec::new();
-    for name in entry_names(dir)? {
+    for name in listed_names(dir)? {
         if (hidden || !name.starts_with(HIDDEN_PREFIX)) && is_dir(&dir.join(&name))? {
             names.push(name);
         }
