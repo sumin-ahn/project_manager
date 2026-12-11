@@ -127,7 +127,7 @@ fn round_dir_entries(directory: &Path) -> Result<Vec<(String, PathBuf, bool)>, E
 }
 
 /// `_scan_round_files(directory)` — 순번·역할 순의 라운드 파일. 문법을 벗어난 항목은 `RoundsError`.
-fn scan_round_files(directory: &Path) -> Result<Vec<(u64, String, String, PathBuf)>, RoundsLoadError> {
+pub(crate) fn scan_round_files(directory: &Path) -> Result<Vec<(u64, String, String, PathBuf)>, RoundsLoadError> {
     let mut found = Vec::new();
     for (name, path, is_file) in round_dir_entries(directory).map_err(RoundsLoadError::Engine)? {
         let parsed = if is_file { parse_round_filename(&name) } else { None };

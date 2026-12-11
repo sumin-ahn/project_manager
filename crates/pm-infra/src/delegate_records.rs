@@ -6,6 +6,7 @@
 use crate::fs::{read_bytes, utf8_error_message, FsError};
 use crate::out::Out;
 use crate::paths::display;
+use pm_core::delegate_errors::DelegateError;
 use pm_core::exit::EngineError;
 use pm_core::ticket_rules::is_valid_ticket_id;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
@@ -23,17 +24,17 @@ const RECORD_REL_PATH: [&str; 3] = [".project_manager", ".local", "delegate-roun
 const REQUIRED_FIELDS: [&str; 8] = ["ticket", "role", "ordinal", "run_id", "copy", "board_rel", "prepared_at", "collected_at"];
 const OPTIONAL_FIELDS: [&str; 6] = ["abandoned_at", "owner_pid", "superseded_by_ordinal", "discard_reason", "cluster", "base_rev"];
 
-/// `DelegateError` 의 글과 그 밖의 엔진 오류.
+/// `DelegateError` 와 그 밖의 엔진 오류.
 #[derive(Debug)]
 pub enum DelegateRecordsError {
-    Delegate(String),
+    Delegate(DelegateError),
     Engine(EngineError),
 }
 
 impl From<DelegateRecordsError> for EngineError {
     fn from(error: DelegateRecordsError) -> Self {
         match error {
-            DelegateRecordsError::Delegate(text) => EngineError::new("DelegateError", text),
+            DelegateRecordsError::Delegate(error) => error.into(),
             DelegateRecordsError::Engine(error) => error,
         }
     }
@@ -134,10 +135,10 @@ fn records(pm_home: &Path, out: &Out) -> Result<Vec<JValue>, DelegateRecordsErro
     let raw = match read_bytes(&path) {
         Ok(raw) => raw,
         Err(FsError::Io { error, .. }) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(DelegateRecordsError::Delegate(format!("위임 라운드 기록 읽기 실패: {shown}: {error}"))),
+        Err(error) => return Err(DelegateRecordsError::Delegate(DelegateError::new(format!("위임 라운드 기록 읽기 실패: {shown}: {error}")))),
     };
     let text = std::str::from_utf8(&raw).map_err(|error| {
-        DelegateRecordsError::Delegate(format!("위임 라운드 기록 비-UTF8: {shown}: {}", utf8_error_message(&raw, &error)))
+        DelegateRecordsError::Delegate(DelegateError::new(format!("위임 라운드 기록 비-UTF8: {shown}: {}", utf8_error_message(&raw, &error))))
     })?;
     let mut rows = Vec::new();
     for (index, line) in py_splitlines(text, false).into_iter().enumerate() {

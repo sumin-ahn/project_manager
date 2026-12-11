@@ -435,6 +435,21 @@ pub fn git_scope_run(runner: &dyn GitRunner, repo: &Path, args: &[&str]) -> Resu
     Ok((output.code, output.stdout))
 }
 
+/// `git config --get` 의 "키 없음" 종료 코드.
+const CONFIG_KEY_ABSENT: i32 = 1;
+
+/// `_git_config_get(cwd, key)` — `git -C <cwd> config --get <key>` 의 값(여러 값이면 마지막, 앞뒤 공백을 뗀 값). 키 없음(1)과 빈
+/// 값은 None 이다. 그 밖의 종료 코드(폴더 없음·설정 파일 깨짐 128 등)와 git 없음은 엔진 오류다(Python 은 None, D6). 시간 제한 없음.
+pub fn git_config_get(runner: &dyn GitRunner, cwd: &Path, key: &str) -> Result<Option<String>, EngineError> {
+    let args = ["config", "--get", key];
+    let output = runner.run(cwd, &args, &[], None)?;
+    match output.code {
+        0 => Ok(Some(py_strip(&output.stdout).to_string()).filter(|value| !value.is_empty())),
+        CONFIG_KEY_ABSENT => Ok(None),
+        _ => Err(called_process_error(cwd, &args, &output)),
+    }
+}
+
 /// `real_git_runner` 의 출력 방식(`GitOutputMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {

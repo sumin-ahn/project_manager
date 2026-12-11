@@ -292,17 +292,19 @@ pub fn slot_worktree(ctx: &Ctx, slot: &str) -> Result<Option<PathBuf>, SlotOpErr
         return Ok(None);
     }
     if !path_exists(&path.join(GIT_MARKER))? {
-        return Err(SlotOpError::engine(
-            "RuntimeError",
-            format!(
-                "슬롯 {} 의 폴더 {} 에 `.git` 이 없다 — git 작업 폴더가 아니라 슬롯 git 을 돌리지 않는다(위 폴더의 저장소를 슬롯으로 \
-                 읽게 된다). 폴더를 확인하고 사용자가 정리한다.",
-                py_repr_str(slot),
-                display(&path)
-            ),
-        ));
+        return Err(SlotOpError::engine("RuntimeError", slot_without_git_text(slot, &path)));
     }
     Ok(Some(path))
+}
+
+/// 슬롯 폴더는 있는데 `.git` 이 없을 때의 엔진 오류 글(`slot_worktree` 와 대여 기록 후보 슬롯 `registered_worktrees` 가 함께 쓴다).
+pub(crate) fn slot_without_git_text(slot: &str, path: &Path) -> String {
+    format!(
+        "슬롯 {} 의 폴더 {} 에 `.git` 이 없다 — git 작업 폴더가 아니라 슬롯 git 을 돌리지 않는다(위 폴더의 저장소를 슬롯으로 \
+         읽게 된다). 폴더를 확인하고 사용자가 정리한다.",
+        py_repr_str(slot),
+        display(path)
+    )
 }
 
 /// `fetch origin` 실패 때 대신 쓰는 기준과 경고 꼬리.

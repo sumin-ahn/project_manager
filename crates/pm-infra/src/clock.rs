@@ -117,7 +117,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 /// (년, 월, 일) → 1970-01-01 부터의 날 수(`civil_from_days` 의 역).
-#[cfg(any(windows, test))]
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -189,6 +188,66 @@ pub fn today_local(clock: &dyn Clock) -> Result<String, EngineError> {
 /// `datetime.now(timezone.utc).strftime("%Y%m%d")`.
 pub fn utc_date_digits(clock: &dyn Clock) -> String {
     now_utc(clock)[..DATE_TEXT_LENGTH].replace('-', "")
+}
+
+// ── UTC 마이크로초 시각 글 (기록 쓰기) ─────────────────────────────────────
+
+/// Python `datetime` 이 담는 가장 이른 순간(0001-01-01T00:00:00 UTC)의 1970 기준 초.
+const DATETIME_MIN_SECS: i64 = -62_135_596_800;
+/// Python `datetime` 이 담는 가장 늦은 초(9999-12-31T23:59:59 UTC)의 1970 기준 초.
+const DATETIME_MAX_SECS: i64 = 253_402_300_799;
+
+/// 날짜·시각 부분 `YYYY-MM-DDTHH:MM:SS`.
+fn utc_wall_text(at: UtcInstant) -> String {
+    let mut text = iso_seconds(at, 0);
+    text.truncate("YYYY-MM-DDTHH:MM:SS".len());
+    text
+}
+
+/// `datetime.astimezone(timezone.utc).isoformat(timespec="microseconds")` — 소수 여섯 자리와 `+00:00`(마이크로초가 0 이어도).
+pub fn iso_utc_micros(at: UtcInstant) -> String {
+    format!("{}.{:06}+00:00", utc_wall_text(at), at.micros)
+}
+
+/// `datetime.now(timezone.utc).isoformat()` — 마이크로초가 0 이면 소수가 없고, 아니면 여섯 자리다.
+pub fn iso_utc_auto(at: UtcInstant) -> String {
+    if at.micros == 0 {
+        format!("{}+00:00", utc_wall_text(at))
+    } else {
+        iso_utc_micros(at)
+    }
+}
+
+/// writer 꼴 시각(`finish_rules::parse_utc_iso` 가 읽은 값)의 순간.
+pub fn instant_of(stamp: &pm_core::finish_rules::UtcStamp) -> UtcInstant {
+    let days = days_from_civil(i64::from(stamp.year), u32::from(stamp.month), u32::from(stamp.day));
+    let secs = days * SECONDS_PER_DAY
+        + i64::from(stamp.hour) * SECONDS_PER_HOUR
+        + i64::from(stamp.minute) * SECONDS_PER_MINUTE
+        + i64::from(stamp.second);
+    UtcInstant { secs, micros: stamp.microsecond }
+}
+
+/// `datetime + timedelta(seconds=delta)` — Python `datetime` 범위(1~9999년) 밖이면 Python 과 같은 `OverflowError` 다.
+pub fn shift_seconds(at: UtcInstant, delta: i64) -> Result<UtcInstant, EngineError> {
+    match at.secs.checked_add(delta) {
+        Some(secs) if (DATETIME_MIN_SECS..=DATETIME_MAX_SECS).contains(&secs) => Ok(UtcInstant { secs, micros: at.micros }),
+        _ => Err(EngineError::new("OverflowError", "date value out of range")),
+    }
+}
+
+/// 시험용 고정 UTC 시계(현지 오프셋 0).
+#[cfg(test)]
+pub(crate) struct FixedUtcClock(pub UtcInstant);
+
+#[cfg(test)]
+impl Clock for FixedUtcClock {
+    fn now(&self) -> UtcInstant {
+        self.0
+    }
+    fn local_offset(&self, _at: UtcInstant) -> Result<i32, EngineError> {
+        Ok(0)
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +353,36 @@ mod tests {
             assert_eq!(today_local(&clock).unwrap(), date);
         }
         assert_eq!(today_local(&FailingClock).unwrap_err().kind, "OSError");
+    }
+
+    /// 기대 글은 Python 3.12 `datetime.fromtimestamp(t, timezone.utc).isoformat(...)` 실측이다.
+    #[test]
+    fn utc_iso_micros_and_auto_follow_isoformat() {
+        let t0 = UtcInstant { secs: 1_796_950_923, micros: 0 };
+        let t1 = UtcInstant { secs: 1_796_950_924, micros: 500_000 };
+        assert_eq!(iso_utc_micros(t0), "2026-12-11T01:02:03.000000+00:00");
+        assert_eq!(iso_utc_micros(t1), "2026-12-11T01:02:04.500000+00:00");
+        assert_eq!(iso_utc_auto(t0), "2026-12-11T01:02:03+00:00");
+        assert_eq!(iso_utc_auto(t1), "2026-12-11T01:02:04.500000+00:00");
+        assert_eq!(iso_utc_auto(UtcInstant { secs: 1_767_225_600, micros: 0 }), "2026-01-01T00:00:00+00:00");
+        assert_eq!(iso_utc_micros(UtcInstant { secs: -62_135_596_800, micros: 7 }), "0001-01-01T00:00:00.000007+00:00");
+        assert_eq!(shift_seconds(t0, 600).unwrap(), UtcInstant { secs: 1_796_951_523, micros: 0 });
+        for delta in [i64::MAX, i64::MIN, 300_000_000_000, -300_000_000_000] {
+            let error = shift_seconds(t1, delta).unwrap_err();
+            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OverflowError", "date value out of range"), "{delta}");
+        }
+        assert!(shift_seconds(UtcInstant { secs: DATETIME_MAX_SECS, micros: 0 }, 0).is_ok());
+    }
+
+    #[test]
+    fn utc_iso_instant_of_round_trips_writer_stamps() {
+        for text in ["2026-12-11T01:02:03.000000+00:00", "2026-12-11T01:02:04.500000+00:00", "2000-02-29T23:59:59.999999+00:00",
+                     "0001-01-01T00:00:00.000000+00:00", "9999-12-31T23:59:59.999999+00:00", "1969-12-31T23:59:59.000001+00:00"] {
+            let stamp = pm_core::finish_rules::parse_utc_iso(text).unwrap();
+            assert_eq!(iso_utc_micros(instant_of(&stamp)), text);
+        }
+        let stamp = pm_core::finish_rules::parse_utc_iso("2026-12-10T00:00:00Z").unwrap();
+        assert_eq!(instant_of(&stamp), UtcInstant { secs: 1_796_860_800, micros: 0 });
     }
 
     #[test]

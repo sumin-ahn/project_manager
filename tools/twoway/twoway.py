@@ -18,6 +18,8 @@
    홈), 세션 환경 변수 조합(A), S 거절, board git 동기 사례 38개(B 차례), 실제 홈 사본의 쓰는 명령 7단계(안전 조건 넷을
    확인한 뒤)를 돌려 단계마다 출력·파일 트리·board git 커밋·원격 참조를 맞댄다. 홈마다 `tier-signals` 읽기 사례를 더하고,
    엔진 tools 아래 `.py` 전부의 import 읽기(Python `ast` 기준 함수와 Rust 예제 `py_imports`)를 한 번 맞댄다.
+7. 위임·리뷰·회귀 기록(`drecords_write.py`, Rust 예제 `drecords_write`): 기록 쓰기, git 관측, 두 판 동시 쓰기, 기록 다시 쓰기
+   사례 넷을 슬롯 작업 뒤 한 번 돈다(uuid·pid·사본 홈 뿌리만 가린다).
 
 알려진 차이 규칙은 `rules.py` 에만 있다. 종료 코드 0 은 사례 1개 이상, 설명 안 된 차이 0, 출하 확인
 통과일 때뿐이다. 홈마다 명령이 아닌 사례(`NON_COMMAND_CASES`: 머리말 왕복, 머리말 왕복(CRLF), 설정·등록부 읽기,
@@ -242,7 +244,8 @@ def build_rust() -> None:
         stdin=subprocess.DEVNULL,
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
-                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE):
+                       board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
+                       RUST_DRECORDS_WRITE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1563,6 +1566,283 @@ def compare_real_writes(real: Path, work: Path, environment: dict[str, str], com
                           [("실제 홈 쓰기", board_cmd_cases.real_write_steps(real))], environment, comparison)
 
 
+# ── 위임·리뷰·회귀 기록 쓰기 (R4-03, 구동기 `drecords_write.py`·Rust 예제 `drecords_write`) ──────────────
+DRECORDS_PYTHON = TWOWAY_DIR / "drecords_write.py"
+RUST_DRECORDS_WRITE = REPO_ROOT / "target" / "release" / "examples" / f"drecords_write{EXECUTABLE_SUFFIX}"
+DRECORDS_WRITE_CASE = "위임 기록 쓰기"
+DRECORDS_OBSERVE_CASE = "git 관측"
+DRECORDS_CONCURRENT_CASE = "두 판 동시 쓰기"
+DRECORDS_REWRITE_CASE = "위임 기록 다시 쓰기"
+NON_COMMAND_CASES.update({DRECORDS_WRITE_CASE, DRECORDS_OBSERVE_CASE, DRECORDS_CONCURRENT_CASE, DRECORDS_REWRITE_CASE})
+# 가리는 값: 16진 32자 토큰(uuid), 구동기 pid, 사본 홈 뿌리. 그 밖(시각·키 차례·이스케이프·권한)은 가리지 않는다.
+DRECORDS_UUID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
+DRECORDS_PID_RE = re.compile(r"\Apid (\d+)\n")
+# 두 판 동시 쓰기: 구동기마다 라운드 순번 예약 25번과 raw 기록 시작 15번(구동기 상수와 같다).
+DRECORDS_CONCURRENT_RESERVATIONS = 25
+DRECORDS_CONCURRENT_RAW_STARTS = 15
+DRECORDS_CONCURRENT_TICKET = "T-0002"
+# 다시 쓰기 대상(`.local` 기준): raw 기록, 리뷰 라운드 기록, 회귀·라이브 시험 기록.
+DRECORDS_REWRITE_PATTERNS = ("raw_outputs.json", "review_rounds.json", "regression*.json", "live-test.json")
+
+
+def drecords_python(job: str, tools: Path, out: Path, environment: dict[str, str], role: str = "py") -> list[str]:
+    return [sys.executable, "-B", str(DRECORDS_PYTHON), job, "--tools", str(tools), "--out", str(out), "--role", role]
+
+
+def drecords_rust(job: str, out: Path, role: str = "rs") -> list[str]:
+    return [str(RUST_DRECORDS_WRITE), job, "--out", str(out), "--role", role]
+
+
+class DrecordsMask:
+    """한 판의 출력과 파일에서 uuid(처음 나온 차례), pid, 홈 뿌리를 가린다."""
+
+    def __init__(self, stdout: str, roots: list[Path]):
+        found = DRECORDS_PID_RE.match(stdout)
+        self.pid = found.group(1) if found else None
+        texts = {str(root) for root in roots} | {str(root.resolve()) for root in roots}
+        # JSON 안의 이스케이프 꼴(Windows 역슬래시)을 먼저, 긴 뿌리를 먼저 바꾼다.
+        self.roots = sorted(texts | {json.dumps(text)[1:-1] for text in texts}, key=len, reverse=True)
+        self.uuids: dict[str, str] = {}
+
+    def __call__(self, text: str) -> str:
+        for root in self.roots:
+            text = text.replace(root, "<HOME>")
+        if self.pid is not None:
+            text = re.sub(rf"(?<!\d){self.pid}(?!\d)", "<pid>", text)
+        return DRECORDS_UUID_RE.sub(lambda found: self.uuids.setdefault(found.group(0), f"<uuid{len(self.uuids) + 1}>"), text)
+
+
+def drecords_snapshot(root: Path, stdout: str) -> tuple[str, list[tuple[str, str, int | None]]]:
+    """가린 출력과 `root` 아래 파일 (가린 상대 경로, 가린 내용, Unix 권한) 목록."""
+    mask = DrecordsMask(stdout, [root])
+    masked_stdout = mask(stdout)
+    files = sorted((path for path in root.rglob("*") if path.is_file()),
+                   key=lambda path: DRECORDS_UUID_RE.sub("U", path.relative_to(root).as_posix()))
+    entries = []
+    for path in files:
+        mode = None if os.name == "nt" else stat.S_IMODE(path.stat().st_mode)
+        relative = mask(path.relative_to(root).as_posix())
+        entries.append((relative, mask(path.read_bytes().decode("utf-8", "surrogateescape")), mode))
+    return masked_stdout, entries
+
+
+def drecords_differences(python: tuple, rust: tuple) -> list[str]:
+    differing = [] if python[0] == rust[0] else ["출력 줄"]
+    python_files, rust_files = {item[0]: item for item in python[1]}, {item[0]: item for item in rust[1]}
+    if python_files.keys() != rust_files.keys():
+        differing.append(f"파일 목록: Python 만 {sorted(python_files.keys() - rust_files.keys())}, "
+                         f"Rust 만 {sorted(rust_files.keys() - python_files.keys())}")
+    for name in sorted(python_files.keys() & rust_files.keys()):
+        if python_files[name][1] != rust_files[name][1]:
+            differing.append(f"{name} 바이트")
+        if python_files[name][2] != rust_files[name][2]:
+            differing.append(f"{name} 권한 {python_files[name][2]:o} {rust_files[name][2]:o}")
+    return differing
+
+
+def drecords_row(comparison: Comparison, case: str, count: int, summary: str, differing: list[str],
+                 outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+    comparison.require_cases("drecords", case, count)
+    row = {"home": "drecords", "case": case, "summary": summary}
+    if differing:
+        row.update(verdict="설명 안 된 차이", detail=f"다른 것 {differing}")
+    else:
+        row["verdict"] = "같음"
+    comparison.add(row, outputs)
+    print(f"  {case}: {summary}, 다른 것 {len(differing)}개")
+
+
+def compare_drecords_write(base: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> Path:
+    """묶음 1 — 빈 홈 둘에서 두 구동기의 `write` 를 돌려 출력 줄, 파일 목록, 기록 바이트, 권한을 맞댄다. 0건 기준은 단계 줄 수다."""
+    python_root, rust_root = base / "write-py", base / "write-rs"
+    python_text = run_checked(drecords_python("write", tools, python_root, environment), base, environment)
+    rust_text = run_checked(drecords_rust("write", rust_root), base, environment)
+    python, rust = drecords_snapshot(python_root, python_text), drecords_snapshot(rust_root, rust_text)
+    steps = sum(": ok" in line or ": 오류 " in line or " = " in line for line in python_text.splitlines())
+    drecords_row(comparison, DRECORDS_WRITE_CASE, steps, f"단계 {steps}, 파일 {len(python[1])}",
+                 drecords_differences(python, rust),
+                 (python[0].encode("utf-8"), b"", rust[0].encode("utf-8"), b""))
+    return python_root
+
+
+def drecords_git(folder: Path, args: list[str], work: Path, environment: dict[str, str]) -> None:
+    run_checked(["git", "-C", str(folder), *args], work, environment)
+
+
+def make_drecords_observe(root: Path, environment: dict[str, str]) -> None:
+    """묶음 2 의 저장소와 홈 — 커밋 있는 저장소(남은 변경 여러 꼴), 빈 브랜치, 작업 트리 둘과 사라진 트리, 라이브 시험 자리 일곱,
+    묶음 기록 홈 둘(대여 기록 정상·손상)."""
+    repos = root / "repos"
+    committed = repos / "c"
+    committed.mkdir(parents=True)
+    git = lambda folder, *args: drecords_git(folder, list(args), root, environment)  # noqa: E731 — 짧은 도우미
+    git(committed, "init", "-q", "-b", "main")
+    (committed / "a.txt").write_text("1\n2\n", encoding="utf-8", newline="\n")
+    (committed / "old.txt").write_text("o\n", encoding="utf-8", newline="\n")
+    git(committed, "add", "-A")
+    git(committed, "commit", "-qm", "c")
+    (committed / "a.txt").write_text("1\n2\nnew\n", encoding="utf-8", newline="\n")
+    git(committed, "mv", "old.txt", "new.txt")
+    (committed / "s.txt").write_text("s\n", encoding="utf-8", newline="\n")
+    git(committed, "add", "s.txt")
+    for relative in ("한글-파일.md", "a b.md", "raw/spikes/new.md"):
+        (committed / relative).parent.mkdir(parents=True, exist_ok=True)
+        (committed / relative).write_text("x\n", encoding="utf-8", newline="\n")
+    unborn = repos / "u"
+    unborn.mkdir()
+    git(unborn, "init", "-q", "-b", "main")
+    git(committed, "worktree", "add", "-q", "-b", "task/x", str(repos / "w2"))
+    git(committed, "worktree", "add", "-q", "--detach", str(repos / "gone"))
+    shutil.rmtree(repos / "gone")
+    (repos / "outside").mkdir()
+
+    live = root / "live"
+    (live / "engine" / ".project_manager" / "tools").mkdir(parents=True)
+    (live / "engine" / ".project_manager" / "tools" / "board.py").write_text("# 표지\n", encoding="utf-8")
+    (live / "noboard").mkdir()
+    sidecars = {"hooks-ok": f"{live / 'engine'}\n", "hooks-empty": "", "hooks-noboard": f"{live / 'noboard'}\n",
+                "hooks-none": None}
+    for name, text in sidecars.items():
+        (live / name).mkdir()
+        if text is not None:
+            (live / name / "engine-root").write_text(text, encoding="utf-8", newline="\n")
+    for name, hooks in (("wt-nohook", None), ("wt-ok", "hooks-ok"), ("wt-empty", "hooks-empty"),
+                        ("wt-noboard", "hooks-noboard"), ("wt-none", "hooks-none"), ("wt-rel", "myhooks")):
+        folder = live / name
+        folder.mkdir()
+        git(folder, "init", "-q", "-b", "main")
+        if hooks == "myhooks":
+            (folder / hooks).mkdir()
+            (folder / hooks / "engine-root").write_text(f"{live / 'engine'}\n", encoding="utf-8", newline="\n")
+            git(folder, "config", "core.hooksPath", hooks)
+        elif hooks is not None:
+            git(folder, "config", "core.hooksPath", str(live / hooks))
+    (live / "plain").mkdir()
+
+    homes = root / "homes"
+    seed = homes / "seed"
+    seed.mkdir(parents=True)
+    git(seed, "init", "-q", "-b", "main")
+    (seed / "a.txt").write_text("1\n", encoding="utf-8", newline="\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", "c")
+    other = homes / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "task/x")
+    (other / "o.txt").write_text("o\n", encoding="utf-8", newline="\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-qm", "o")
+    clusters = {"a": "branch: ' task/y '\n", "main": "branch: main\n", "gone": "branch: task/none\n",
+                "unlinked": "branch: '  '\n", "x": "branch: task/x\n"}
+    for home_name, leases in (("h", None), ("broken", "{")):
+        home = homes / home_name
+        (home / ".project_manager" / "board" / "tickets" / "open").mkdir(parents=True)
+        cluster_dir = home / ".project_manager" / "board" / "tickets" / "clusters"
+        cluster_dir.mkdir()
+        for cluster, body in clusters.items():
+            (cluster_dir / f"C-{cluster}.md").write_text(f"---\nid: C-{cluster}\n{body}---\n", encoding="utf-8",
+                                                          newline="\n")
+        local = home / ".project_manager" / ".local"
+        local.mkdir()
+        if leases is None:
+            for index, branch in ((1, "task/x"), (2, "task/y")):
+                git(seed, "worktree", "add", "-q", "-b", branch, str(home / "work" / f"code_{index}"))
+            slots = ["work/code_1", "work/code_2", "work/code_2", str(other), "", "work/absent_9"]
+            leases = json.dumps({"leases": [{"slot": slot, "state": "leased"} for slot in slots]})
+        (local / "worktree-leases.json").write_text(leases, encoding="utf-8", newline="\n")
+
+
+def compare_drecords_observe(base: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """묶음 2 — 같은 저장소·홈을 두 구동기가 읽기만 하고 출력 줄을 맞댄다(가리는 값은 pid 뿐). 0건 기준은 단계 줄 수다."""
+    root = base / "observe"
+    make_drecords_observe(root, environment)
+    python_text = run_checked(drecords_python("observe", tools, root, environment), base, environment)
+    rust_text = run_checked(drecords_rust("observe", root), base, environment)
+    python, rust = DrecordsMask(python_text, [])(python_text), DrecordsMask(rust_text, [])(rust_text)
+    steps = sum(": ok" in line or ": 오류 " in line or " = " in line for line in python_text.splitlines())
+    drecords_row(comparison, DRECORDS_OBSERVE_CASE, steps, f"단계 {steps}", [] if python == rust else ["출력 줄"],
+                 (python.encode("utf-8"), b"", rust.encode("utf-8"), b""))
+
+
+def compare_drecords_concurrent(base: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """묶음 3 — 한 홈에서 두 구동기를 함께 띄워 각자 라운드 순번 예약과 raw 기록 시작을 한다. 순번이 모두 다르고 raw 행이 모두
+    남고 임시 파일이 남지 않아야 같음이다. 0건 기준은 끝난 구동기 수다."""
+    root = base / "concurrent"
+    (root / ".project_manager").mkdir(parents=True)
+    argvs = (drecords_python("concurrent", tools, root, environment), drecords_rust("concurrent", root))
+    children = [subprocess.Popen(argv, cwd=base, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE) for argv in argvs]
+    results = [(child.communicate(), child.returncode) for child in children]
+    finished = sum(code == 0 for _outputs, code in results)
+    folder = root / "board" / "tickets" / "rounds" / DRECORDS_CONCURRENT_TICKET
+    names = sorted(path.name for path in folder.iterdir()) if folder.is_dir() else []
+    ordinals = {name.split("-", 1)[0] for name in names}
+    record = root / ".project_manager" / ".local" / "raw_outputs.json"
+    rows = json.loads(record.read_text(encoding="utf-8"))["records"] if record.is_file() else []
+    models = {row.get("model") for row in rows}
+    leftovers = sorted(path.name for path in root.rglob("*") if path.name.endswith(".tmp"))
+    expected_rounds = DRECORDS_CONCURRENT_RESERVATIONS * len(argvs)
+    expected_rows = DRECORDS_CONCURRENT_RAW_STARTS * len(argvs)
+    differing = []
+    if finished != len(argvs):
+        differing.append(f"끝난 구동기 {finished}")
+    if (len(names), len(ordinals), max(ordinals, default="")) != (expected_rounds, expected_rounds, f"{expected_rounds:02d}"):
+        differing.append(f"라운드 파일 {len(names)}, 다른 순번 {len(ordinals)}")
+    if (len(rows), len(models)) != (expected_rows, expected_rows):
+        differing.append(f"raw 행 {len(rows)}, 다른 모델 {len(models)}")
+    if leftovers:
+        differing.append(f"남은 임시 파일 {leftovers}")
+    (python_out, python_err), _ = results[0]
+    (rust_out, rust_err), _ = results[1]
+    drecords_row(comparison, DRECORDS_CONCURRENT_CASE, finished,
+                 f"구동기 {finished}, 라운드 파일 {len(names)}, raw 행 {len(rows)}, 남은 임시 파일 {len(leftovers)}",
+                 differing, (python_out, python_err, rust_out, rust_err))
+
+
+def compare_drecords_rewrite(base: Path, tools: Path, sources: list[tuple[str, Path]], environment: dict[str, str],
+                             comparison: Comparison) -> None:
+    """묶음 4 — 홈마다 `.local` 의 raw 기록·리뷰 라운드 기록·회귀·라이브 시험 기록을 사본 둘에 복사하고 두 구동기가 잠금 안에서
+    읽어 그대로 다시 쓴 결과(출력 줄, 파일 목록, 바이트)를 맞댄다. 원 홈은 고치지 않는다. 0건 기준은 비교한 기록 파일 수다."""
+    total = unchanged = 0
+    differing: list[str] = []
+    outputs = [b"", b"", b"", b""]
+    for name, home in sources:
+        source = home / ".project_manager" / ".local"
+        relatives = sorted({path.name for pattern in DRECORDS_REWRITE_PATTERNS for path in source.glob(pattern)
+                            if path.is_file()})
+        if not relatives:
+            continue
+        snapshots = []
+        for side, argv_of in (("py", lambda out: drecords_python("rewrite", tools, out, environment)),
+                              ("rs", lambda out: drecords_rust("rewrite", out))):
+            root = base / "rewrite" / name / side
+            local = root / ".project_manager" / ".local"
+            local.mkdir(parents=True)
+            for relative in relatives:
+                shutil.copyfile(source / relative, local / relative)
+            text = run_checked(argv_of(root), base, environment)
+            snapshots.append(drecords_snapshot(root, text))
+            outputs[0 if side == "py" else 2] += text.encode("utf-8")
+            if side == "py":
+                unchanged += sum((local / relative).read_bytes() == (source / relative).read_bytes()
+                                 for relative in relatives)
+        total += len(relatives)
+        differing += [f"{name}: {item}" for item in drecords_differences(*snapshots)]
+    drecords_row(comparison, DRECORDS_REWRITE_CASE, total, f"기록 파일 {total}, 원본과 같은 파일 {unchanged}", differing,
+                 tuple(outputs))
+
+
+def compare_drecords(work: Path, tools: Path, homes: list[tuple[str, Path]], environment: dict[str, str],
+                     comparison: Comparison) -> None:
+    """위임·리뷰·회귀 기록의 사례 묶음 넷. 묶음 4 의 대상은 묶음 1 의 Python 결과 홈과 `homes`(대조 홈, 실제 홈 사본)다."""
+    base = work / "drecords"
+    base.mkdir()
+    written = compare_drecords_write(base, tools, environment, comparison)
+    compare_drecords_observe(base, tools, environment, comparison)
+    compare_drecords_concurrent(base, tools, environment, comparison)
+    compare_drecords_rewrite(base, tools, [("write", written), *homes], environment, comparison)
+
+
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Python 판과 Rust 판의 board list·show 대조")
     parser.add_argument("--work", type=Path, help="작업 폴더(없는 자리). 주면 끝나도 남긴다")
@@ -1662,6 +1942,9 @@ def main(argv: list[str]) -> int:
         compare_real_writes(real, work, environment, comparison)
     # 3단계 슬롯·task 조작(T-1116, `stage3.py`·`cases/stage3.json`). 실제 홈 사본이 있으면 그 사본에서도 돈다.
     stage3.compare_slot_ops(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
+    # 4단계 위임·리뷰·회귀 기록(R4-03). 다시 쓰기 대상은 대조 홈 A·B 와 실제 홈 사본이다.
+    record_homes = [("A", home_a), ("B", home_b)] + ([("real", work / "real")] if arguments.real_home is not None else [])
+    compare_drecords(work, Path(engine_tool(home_a, "")), record_homes, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

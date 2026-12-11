@@ -58,8 +58,25 @@ pub fn drafts_dir(home: &Home) -> PathBuf {
     tickets_dir(home).join(".drafts")
 }
 
+/// `home.local_dir.parent.parent` — 기록을 가진 소유 PM 홈 뿌리(위임 원문·리뷰 라운드 기록의 기준). Python `Path.parent` 처럼 뿌리의
+/// 부모는 뿌리 자신이다.
+pub fn local_owner_root(home: &Home) -> PathBuf {
+    let parent = |path: &Path| path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| path.to_path_buf(), Path::to_path_buf);
+    parent(&parent(&home.local_dir))
+}
+
 pub fn leases_file(home: &Home) -> PathBuf {
     home.local_dir.join("worktree-leases.json")
+}
+
+/// `regression_flag` — 회귀 기록(단일 대여 공유 기록).
+pub fn regression_flag(home: &Home) -> PathBuf {
+    home.local_dir.join("regression.json")
+}
+
+/// `live_test_flag` — 라이브 시험 기록(보호 훅이 없는 구성의 자리).
+pub fn live_test_flag(home: &Home) -> PathBuf {
+    home.local_dir.join("live-test.json")
 }
 
 /// `areas_file` — board/ 분리면 board 안, 아니면 board 루트의 부모.
@@ -725,6 +742,54 @@ pub fn slot_from_cwd(home: &Home, cwd: &Path) -> Result<Option<String>, EngineEr
     Ok(relative.components().next().map(|first| format!("{WORK_SEGMENT}/{}", first.as_os_str().to_string_lossy())))
 }
 
+// ── 저장소 뿌리 (R4-03, Python `pm_paths._path_repo_root`·`repo_root_from_cwd`·`_repo_root_for_cwd`) ────────
+
+/// `git rev-parse --show-toplevel` 이 저장소 밖·`.git` 안에서 끝나는 종료 코드.
+const TOPLEVEL_NOT_A_WORK_TREE: i32 = 128;
+
+/// 상대 경로는 현재 폴더 기준으로 붙이고 링크를 푼다(Python `Path.resolve()`).
+pub(crate) fn resolve_from_process(path: &Path) -> Result<PathBuf, EngineError> {
+    let absolute = std::path::absolute(path).map_err(|error| engine(FsError::io(error, path)))?;
+    resolve_lenient(&absolute)
+}
+
+/// `_path_repo_root(path)` — 있는 경로(파일이면 부모)에서 가장 가까운 git 작업 트리 뿌리. 저장소 밖·`.git` 안(128)과 빈 출력은
+/// None 이다. git 없음과 그 밖의 종료 코드는 엔진 오류다(Python 은 None, D7).
+pub fn path_repo_root(runner: &dyn crate::git::GitRunner, path: &Path) -> Result<Option<PathBuf>, EngineError> {
+    let start = if is_dir(path)? { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
+    let args = ["rev-parse", "--show-toplevel"];
+    let output = runner.run(&start, &args, &[], None)?;
+    match output.code {
+        0 => {
+            let top = py_strip(&output.stdout);
+            if top.is_empty() { Ok(None) } else { Ok(Some(resolve_from_process(Path::new(top))?)) }
+        }
+        TOPLEVEL_NOT_A_WORK_TREE => Ok(None),
+        _ => Err(crate::git::called_process_error(&start, &args, &output)),
+    }
+}
+
+/// `repo_root_from_cwd(cwd)` — 호출 폴더에서 가장 가까운 제품 저장소 뿌리(`.project_manager` 를 요구하지 않는다). 없으면 None.
+pub fn repo_root_from_cwd(runner: &dyn crate::git::GitRunner, cwd: Option<&Path>) -> Result<Option<PathBuf>, EngineError> {
+    match cwd {
+        None => Ok(None),
+        Some(cwd) => path_repo_root(runner, &resolve_from_process(cwd)?),
+    }
+}
+
+/// `_repo_root_for_cwd(cwd)` — 명시 `--cwd` 를 제품 git 뿌리로(저장소 밖이면 그 폴더 자신). 상대 경로는 `DelegateError` 다.
+pub fn repo_root_for_cwd(
+    runner: &dyn crate::git::GitRunner,
+    cwd: &Path,
+) -> Result<Result<PathBuf, pm_core::delegate_errors::DelegateError>, EngineError> {
+    if !cwd.is_absolute() {
+        return Ok(Err(pm_core::delegate_errors::DelegateError::new("--cwd 는 절대경로여야 합니다")));
+    }
+    let resolved = resolve_lenient(cwd)?;
+    let root = repo_root_from_cwd(runner, Some(&resolved))?.unwrap_or(resolved);
+    Ok(Ok(resolve_lenient(&root)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1309,5 +1374,70 @@ mod tests {
         assert!(is_pool_worktree_slot(&home, "work/legacy-dir").unwrap());
         assert!(!is_pool_worktree_slot(&home, ".").unwrap());
         assert!(!is_pool_worktree_slot(&home, "work/A_1/sub").unwrap());
+    }
+
+    // ── 저장소 뿌리 (R4-03) ──────────────────────────────────────────────
+
+    /// 격리한 실제 실행기(사용자 git 설정과 물려받은 `GIT_` 변수를 읽지 않는다).
+    fn real_env(dir: &Path) -> crate::env::Env {
+        let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")).collect();
+        pairs.push(("GIT_CONFIG_GLOBAL".into(), dir.join("no-gitconfig").into_os_string()));
+        pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+        pairs.push(("GIT_CEILING_DIRECTORIES".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp").into_os_string()));
+        crate::env::Env::from_pairs(pairs)
+    }
+
+    /// Python `test_repo_root_from_cwd_stops_at_markerless_linked_app_worktree` — `.git` 파일만 있는 연결 작업 트리도 자기 뿌리다.
+    /// 저장소 밖·`.git` 안은 None, `--cwd` 가 상대 경로면 `DelegateError`, 저장소 밖 `--cwd` 는 그 폴더 자신이다.
+    #[test]
+    fn repo_root_from_cwd_stops_at_markerless_linked_app_worktree() {
+        let dir = TempDir::new();
+        let root = plain(&dir);
+        let env = real_env(&root);
+        let runner = crate::git::RealGit::new(&env).unwrap();
+        let pm_home = root.join("pm-home");
+        let bare = bare_repository(&pm_home, &root);
+        let slot = pm_home.join("work").join("app_1");
+        git(&root, &["-C", &display(&bare), "worktree", "add", "-q", "-b", "task/app", &display(&slot)]);
+        let nested = slot.join("src").join("package");
+        fs::create_dir_all(&nested).unwrap();
+        assert!(slot.join(".git").is_file() && !slot.join(PM_DIR_NAME).exists());
+        let expected = resolve_lenient(&slot).unwrap();
+        assert_eq!(repo_root_from_cwd(&runner, Some(&nested)).unwrap(), Some(expected.clone()));
+        assert_eq!(path_repo_root(&runner, &nested.join("file.txt")).unwrap(), Some(expected.clone()));
+        assert_eq!(repo_root_from_cwd(&runner, None).unwrap(), None);
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        assert_eq!(path_repo_root(&runner, &outside).unwrap(), None);
+        assert_eq!(path_repo_root(&runner, &resolve_lenient(&slot).unwrap().join("..").join("..").join(".repos").join("code.git")).unwrap(), None, "bare 저장소 안");
+        assert_eq!(repo_root_for_cwd(&runner, &nested).unwrap().unwrap(), expected);
+        assert_eq!(repo_root_for_cwd(&runner, &outside).unwrap().unwrap(), resolve_lenient(&outside).unwrap());
+        assert_eq!(repo_root_for_cwd(&runner, Path::new("rel")).unwrap().unwrap_err().message(), "--cwd 는 절대경로여야 합니다");
+    }
+
+    /// D7: `rev-parse --show-toplevel` 의 0·128 밖 종료 코드와 git 없음은 None 이 아니라 엔진 오류다.
+    #[test]
+    fn repo_root_other_failures_are_engine_errors() {
+        use crate::git::scripted::{ok, ScriptedGit};
+        use crate::git::GitError;
+        let dir = TempDir::new();
+        let args: [&str; 2] = ["rev-parse", "--show-toplevel"];
+        let code = |code: i32| ScriptedGit::new().answer(&args, move || ok(code, "", "fatal: x\n"));
+        assert_eq!(path_repo_root(&code(128), dir.path()).unwrap(), None);
+        let error = path_repo_root(&code(129), dir.path()).unwrap_err();
+        assert_eq!(error.kind, "CalledProcessError");
+        assert!(error.detail.ends_with("returned non-zero exit status 129."), "{}", error.detail);
+        assert_eq!(error.causes, ["fatal: x"]);
+        let missing = ScriptedGit::new().answer(&args, || Err(GitError::Missing));
+        assert_eq!(path_repo_root(&missing, dir.path()).unwrap_err().kind, "FileNotFoundError");
+        let empty = ScriptedGit::new().answer(&args, || ok(0, "  \n", ""));
+        assert_eq!(path_repo_root(&empty, dir.path()).unwrap(), None);
+        // 파일 경로는 부모 폴더에서 묻는다.
+        let file = dir.path().join("f.txt");
+        fs::write(&file, "x").unwrap();
+        let found = ScriptedGit::new().answer(&args, || ok(0, "/\n", ""));
+        assert!(path_repo_root(&found, &file).unwrap().is_some());
+        assert_eq!(found.calls.borrow()[0].0, dir.path());
     }
 }

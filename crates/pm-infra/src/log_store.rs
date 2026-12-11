@@ -1,18 +1,16 @@
-//! PM 운영 log 저장 (Python `infra/log_store.py` 의 `next_archive_index`·`_replace_atomic`). log 잠금과 덧붙이기는 R4-03 이 이 파일에
-//! 더한다. 글자 그대로 읽기(`_read_text_exact`)는 `fs::read_text_keep_newlines` 다.
+//! PM 운영 log 저장 (Python `infra/log_store.py`). 보관 순번·교체(R5-01)와 log 잠금·덧붙이기(R4-03). 글자 그대로 읽기
+//! (`_read_text_exact`)는 `fs::read_text_keep_newlines` 다. 교체의 임시 파일 쓰기는 `fs::replace_via_temp` 를 함께 쓴다.
 
 use crate::fnmatch::glob_names;
-use crate::fs::{atomic_replace, is_absent, FsError};
-use pm_core::exit::EngineError;
+use crate::fs::{append_atomic, exclusive_file_lock, replace_via_temp, FsError, DEFAULT_LOCK_MODE};
+use pm_core::exit::{EngineError, PmError};
 use regex::Regex;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// 보관 조각 이름 `NNNN-*.md`(숫자 넷과 `-` 로 시작).
 const ARCHIVE_SLICE_PATTERN: &str = "[0-9][0-9][0-9][0-9]-*.md";
 /// 새 log 교체 파일의 권한(Python `os.open(…, 0o644)`, unix 는 umask 적용).
-#[cfg(unix)]
 const REPLACE_MODE: u32 = 0o644;
 
 fn archive_index_re() -> &'static Regex {
@@ -41,40 +39,57 @@ fn replace_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// 임시 파일을 새로 만들어(남은 것은 먼저 지운다) 글을 바이트 그대로 쓴다.
-fn write_new_temp(temp: &Path, text: &str) -> Result<(), FsError> {
-    match std::fs::remove_file(temp) {
-        Ok(()) => {}
-        Err(error) if is_absent(&error) => {}
-        Err(error) => return Err(FsError::io(error, temp)),
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, REPLACE_MODE);
-    let mut file = options.open(temp).map_err(|error| FsError::io(error, temp))?;
-    file.write_all(text.as_bytes()).map_err(|error| FsError::io(error, temp))
-}
-
 /// `_replace_atomic` — 같은 폴더의 임시 파일 `.<이름>.tmp` 에 글을 바이트 그대로(개행 번역 없음) 쓰고 `fs::atomic_replace` 로 바꿔
-/// 끼운다. 결과 권한은 unix 0o644 에서 umask 를 뺀 값이고(기존 파일 권한을 잇지 않는다), 부모 폴더는 만들지 않는다. 실패하면 임시
-/// 파일을 지우고, 그것도 실패하면 `TempLeft` 다. 절대 경로만 받는다.
+/// 끼운다(`fs::replace_via_temp`). 결과 권한은 unix 0o644 에서 umask 를 뺀 값이고(기존 파일 권한을 잇지 않는다), 부모 폴더는 만들지
+/// 않는다. 실패하면 임시 파일을 지우고, 그것도 실패하면 `TempLeft` 다. 절대 경로만 받는다.
 ///
 /// 부르는 쪽이 log 잠금을 쥔 채로 부른다(임시 이름이 고정이라 잠금 밖 동시 교체는 서로의 임시 파일을 지운다).
 pub fn replace_atomic(path: &Path, text: &str) -> Result<(), FsError> {
     assert!(path.is_absolute(), "replace_atomic 은 절대 경로만 받는다: {}", crate::paths::display(path));
-    let temp = replace_temp_path(path);
-    match write_new_temp(&temp, text).and_then(|()| atomic_replace(&temp, path)) {
-        Ok(()) => Ok(()),
-        Err(error) => match std::fs::remove_file(&temp) {
-            Ok(()) => Err(error),
-            Err(cleanup) if is_absent(&cleanup) => Err(error),
-            Err(cleanup) => Err(FsError::TempLeft {
-                error: Box::new(error),
-                temp: crate::paths::display(&temp),
-                cleanup: Box::new(FsError::io(cleanup, &temp)),
-            }),
-        },
+    replace_via_temp(path, &replace_temp_path(path), text.as_bytes(), REPLACE_MODE)
+}
+
+/// log 잠금 파일 이름.
+const LOG_LOCK_NAME: &str = "log.lock";
+/// 클론 로컬 폴더 이름.
+const LOCAL_DIR_NAME: &str = ".local";
+
+/// `_log_lock_path` — `.../.project_manager/wiki/log/<파일>` 이면 `.../.project_manager/.local/log.lock`, 그 밖은 log 폴더 아래
+/// `.local/log.lock`(운영 자리가 아닌 log 를 격리한다).
+pub fn log_lock_path(log_path: &Path) -> PathBuf {
+    let log_dir = log_path.parent().unwrap_or(Path::new(""));
+    let named = |path: Option<&Path>, name: &str| path.and_then(Path::file_name).is_some_and(|found| found == name);
+    let wiki = log_dir.parent();
+    let pm_dir = wiki.and_then(Path::parent);
+    let local = if named(Some(log_dir), "log") && named(wiki, "wiki") && named(pm_dir, ".project_manager") {
+        pm_dir.unwrap_or(log_dir).join(LOCAL_DIR_NAME)
+    } else {
+        log_dir.join(LOCAL_DIR_NAME)
+    };
+    local.join(LOG_LOCK_NAME)
+}
+
+/// `log_write_lock` — 모든 log writer 를 OS 잠금 하나로 줄 세운다. 겹쳐 잡지 않는다.
+pub fn log_write_lock<T>(log_path: &Path, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+    exclusive_file_lock(&log_lock_path(log_path), DEFAULT_LOCK_MODE, body)
+}
+
+/// `append_log` — 부모 폴더를 만들고 log 잠금 안에서 `O_APPEND` 로 한 번 쓴다(바이트 그대로).
+pub fn append_log(path: &Path, text: &str) -> Result<(), PmError> {
+    create_parent(path).map_err(EngineError::from)?;
+    log_write_lock(path, || append_log_locked(path, text).map_err(|error| EngineError::from(error).into()))
+}
+
+/// `append_log_locked` — 이미 `log_write_lock(path)` 를 쥔 쪽의 덧붙이기. 잠금을 잡지 않는다.
+pub fn append_log_locked(path: &Path, text: &str) -> Result<(), FsError> {
+    create_parent(path)?;
+    append_atomic(path, text)
+}
+
+fn create_parent(path: &Path) -> Result<(), FsError> {
+    match path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) => std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent)),
+        None => Ok(()),
     }
 }
 
@@ -234,6 +249,40 @@ pub(crate) mod tests {
         assert_eq!(names(d.path()), ["current.md"]);
         assert_eq!(names(&target), ["keep"]);
         assert_eq!(std::fs::read_to_string(target.join("keep")).unwrap(), "k");
+    }
+
+    /// 측정 `log.lock_path.*`: 운영 자리 log 는 `.project_manager/.local/log.lock`, 그 밖은 log 폴더의 `.local/log.lock` 이다.
+    #[test]
+    fn pm_log_lock_path_stays_in_project_local() {
+        let d = TempDir::new();
+        let current = d.path().join(".project_manager").join("wiki").join("log").join("current.md");
+        assert_eq!(log_lock_path(&current), d.path().join(".project_manager").join(".local").join("log.lock"));
+        assert_eq!(log_lock_path(&d.path().join("x").join("current.md")), d.path().join("x").join(".local").join("log.lock"));
+        assert_eq!(log_lock_path(&d.path().join("wiki").join("log").join("current.md")), d.path().join("wiki").join("log").join(".local").join("log.lock"));
+        log_write_lock(&current, || Ok(())).unwrap();
+        assert!(d.path().join(".project_manager").join(".local").join("log.lock").is_file());
+    }
+
+    /// 측정 `log.append`: 바이트 그대로(CRLF), 부모 폴더를 만들고 잠금 파일을 남긴다. 잠금 쥔 쪽의 덧붙이기는 잠금 파일을 만들지 않는다.
+    #[test]
+    fn append_log_writes_bytes_under_the_shared_lock() {
+        let d = TempDir::new();
+        let current = d.path().join(".project_manager").join("wiki").join("log").join("current.md");
+        append_log(&current, "## 줄\r\n본문\n").unwrap();
+        append_log(&current, "둘\n").unwrap();
+        assert_eq!(std::fs::read(&current).unwrap(), "## 줄\r\n본문\n둘\n".as_bytes());
+        assert_eq!(names(&d.path().join(".project_manager").join(".local")), ["log.lock"]);
+        let other = d.path().join("other").join("current.md");
+        append_log_locked(&other, "a").unwrap();
+        append_log_locked(&other, "b\r\n").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"ab\r\n");
+        assert_eq!(names(&d.path().join("other")), ["current.md"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let expected = crate::fs::DEFAULT_APPEND_MODE & !current_umask();
+            assert_eq!(std::fs::metadata(&current).unwrap().permissions().mode() & 0o777, expected);
+        }
     }
 
     #[cfg(unix)]

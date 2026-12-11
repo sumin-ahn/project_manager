@@ -1,7 +1,7 @@
 //! 완료 기록·종결의 판정과 안내 글 (Python `domain/finish_rules.py` 의 4단계 R4-01 몫).
 //!
-//! 값 형(`StageScope`, `RepoStagePlan`)과 예외(`StatusObservationError`, `_CloseObservationFailure`)는 처음 쓰는 티켓(R4-12,
-//! R4-03)이 옮긴다. Python 판과 다르게 가는 곳: touches 의 글이 아닌 값은 오류(D8), hunk 머리 숫자는 ASCII 와 `u64` 범위만(D5),
+//! 값 형(`StageScope`, `RepoStagePlan`)은 처음 쓰는 티켓(R4-12)이 옮긴다. 예외 `StatusObservationError`·`_CloseObservationFailure`
+//! 는 R4-03 이 옮겼다(파일 끝). Python 판과 다르게 가는 곳: touches 의 글이 아닌 값은 오류(D8), hunk 머리 숫자는 ASCII 와 `u64` 범위만(D5),
 //! 코드 확장자는 모든 OS 에서 한 규칙(D9), diff 추가 줄은 `\n` 으로만 나눈다(D11).
 
 use crate::markdown_text::without_bom;
@@ -396,6 +396,48 @@ pub fn unborn_baseline_guard_off(ticket: &str, branch: &str) -> String {
 /// `_UNBORN_SKELETON_NOTE.format(ticket=, count=)`.
 pub fn unborn_skeleton_note(ticket: &str, count: usize) -> String {
     format!("{ticket} 기준선 없음(커밋 0) — 선언 스코프 밖 {count}건은 이 티켓의 남은 변경이 아니라 아직 아무도 커밋하지 않은 뼈대다(차단하지 않음). 뼈대를 저장소에 실으려면 `git add -A` 로 따로 커밋하라.")
+}
+
+// ── 관측 실패 (R4-03 이 처음 던진다) ─────────────────────────────────────
+
+/// `StatusObservationError` — 상태 목록을 관측하지 못했다(판정 불능은 "변경 없음" 이 아니다). 표시는 Python `str(exc)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusObservationError(pub String);
+
+impl StatusObservationError {
+    pub const TYPE_NAME: &'static str = "StatusObservationError";
+}
+
+impl std::fmt::Display for StatusObservationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<StatusObservationError> for crate::exit::EngineError {
+    fn from(error: StatusObservationError) -> Self {
+        crate::exit::EngineError::new(StatusObservationError::TYPE_NAME, error.0)
+    }
+}
+
+/// `_CloseObservationFailure` — 종결이 쓰는 관측(작업 트리 목록, 대여 기록)이 실패했다. 종결은 이 실패로 멈춘다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseObservationFailure(pub String);
+
+impl CloseObservationFailure {
+    pub const TYPE_NAME: &'static str = "_CloseObservationFailure";
+}
+
+impl std::fmt::Display for CloseObservationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<CloseObservationFailure> for crate::exit::EngineError {
+    fn from(error: CloseObservationFailure) -> Self {
+        crate::exit::EngineError::new(CloseObservationFailure::TYPE_NAME, error.0)
+    }
 }
 
 #[cfg(test)]

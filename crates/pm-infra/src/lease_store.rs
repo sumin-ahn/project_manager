@@ -297,6 +297,45 @@ pub fn repo_slot_state_counts(rows: &LeaseRows, repo: &str) -> Option<BTreeMap<S
     })
 }
 
+// ── 대여 기록의 작업 트리 후보 (R4-03, Python `_registered_worktrees`) ────────────────
+
+/// 슬롯 폴더의 git 표지.
+const GIT_MARKER: &str = ".git";
+
+/// `_registered_worktrees(pm_home)` — 대여 기록 행의 슬롯 가운데 폴더와 `.git` 이 있는 것(링크를 푼 경로, 차례대로·중복 없음).
+/// 대여 기록이 없으면 빈 목록, 읽기·형식 실패는 `TargetRepoResolutionError`(Python 글 셋)다. 폴더가 없는 슬롯은 뺀다. 폴더는
+/// 있는데 `.git` 이 없는 슬롯은 조용히 빼지 않고 엔진 오류다(R3-04 `slot_worktree` 의 글, 그 폴더에서 git 을 부르지 않는다).
+pub fn registered_worktrees(pm_home: &Path) -> Result<Vec<std::path::PathBuf>, crate::paths::PathError> {
+    use crate::paths::{PathError, TargetRepoResolutionError};
+    let records = pm_home.join(".project_manager").join(".local").join("worktree-leases.json");
+    let shown = display(&records);
+    let refused = |text: String| PathError::TargetRepo(TargetRepoResolutionError(text));
+    let text = match read_text(&records) {
+        Ok(text) => text,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(refused(format!("슬롯 대여 기록 파일 읽기 실패: {shown} ({error})"))),
+    };
+    let data = loads(&text).map_err(|error| refused(format!("슬롯 대여 기록 파일 읽기 실패: {shown} ({})", error.message)))?;
+    let Some(JValue::Arr(rows)) = data.get("leases") else {
+        return Err(refused(format!("슬롯 대여 기록 파일 형식 오류: {shown}")));
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(JValue::Str(slot)) = row.get("slot") else {
+            return Err(refused(format!("슬롯 대여 기록 파일 leases[{index}] 형식 오류: {shown}")));
+        };
+        let candidate = crate::paths::resolve_from_process(&pm_home.join(slot))?;
+        if !crate::fs::is_dir(&candidate).map_err(EngineError::from)? {
+            continue;
+        }
+        if !crate::board_git::path_exists(&candidate.join(GIT_MARKER)).map_err(EngineError::from)? {
+            return Err(EngineError::new("RuntimeError", crate::worktree_pool::slot_without_git_text(slot, &candidate)).into());
+        }
+        found.insert(candidate);
+    }
+    Ok(found.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,5 +702,54 @@ mod tests {
         }
         assert_eq!(runtime_skill_entry(&Env::from_pairs([("CODEX_CI", ""), ("CODEX_THREAD_ID", "t")]), "pm-bootstrap"), "$pm-bootstrap");
         assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([("CODEX_SESSION", "x")])), "/");
+    }
+
+    fn write_leases(pm_home: &Path, body: &str) {
+        let local = pm_home.join(".project_manager").join(".local");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("worktree-leases.json"), body).unwrap();
+    }
+
+    /// 대여 기록의 후보 슬롯: 없음은 빈 목록, 폴더와 `.git` 이 있는 슬롯만(중복 없이 차례대로), 폴더가 없는 슬롯은 뺀다.
+    #[test]
+    fn registered_worktrees_lists_leased_git_slots() {
+        let d = TempDir::new();
+        let pm_home = d.path().to_path_buf();
+        assert_eq!(registered_worktrees(&pm_home).unwrap(), Vec::<std::path::PathBuf>::new());
+        for slot in ["work/b_1", "work/a_1"] {
+            std::fs::create_dir_all(pm_home.join(slot)).unwrap();
+            std::fs::write(pm_home.join(slot).join(".git"), "gitdir: x\n").unwrap();
+        }
+        write_leases(&pm_home, r#"{"leases": [{"slot": "work/b_1"}, {"slot": "work/a_1", "state": "idle"}, {"slot": "work/b_1"}, {"slot": "work/gone_1"}]}"#);
+        assert_eq!(registered_worktrees(&pm_home).unwrap(), [pm_home.join("work").join("a_1"), pm_home.join("work").join("b_1")]);
+    }
+
+    /// 폴더는 있는데 `.git` 이 없는 슬롯은 R3-04 `slot_worktree` 의 글로 끝난다. 함수는 git 실행기를 받지 않아 git 호출이 0 이고,
+    /// 슬롯 폴더 위에 저장소(PM 홈)가 있어도 그 저장소를 슬롯으로 읽지 않는다. 형식 실패는 Python 글 셋.
+    #[test]
+    fn registered_worktrees_refuses_a_slot_folder_without_git() {
+        let d = crate::board_git::testhome::PlainDir::new();
+        let pm_home = d.path().to_path_buf();
+        let env = crate::board_git::testhome::hermetic_env(&pm_home);
+        crate::board_git::testhome::sh(&env, &pm_home, &["init", "-q"]);
+        std::fs::create_dir_all(pm_home.join("work").join("bare_3")).unwrap();
+        write_leases(&pm_home, r#"{"leases": [{"slot": "work/bare_3"}]}"#);
+        let Err(crate::paths::PathError::Engine(error)) = registered_worktrees(&pm_home) else { panic!("엔진 오류여야 한다") };
+        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.detail, crate::worktree_pool::slot_without_git_text("work/bare_3", &pm_home.join("work").join("bare_3")));
+        assert!(error.detail.starts_with("슬롯 'work/bare_3' 의 폴더 "));
+        let records = display(&pm_home.join(".project_manager").join(".local").join("worktree-leases.json"));
+        let cases = [
+            ("{", format!("슬롯 대여 기록 파일 읽기 실패: {records} (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))")),
+            ("[]", format!("슬롯 대여 기록 파일 형식 오류: {records}")),
+            (r#"{"leases": {}}"#, format!("슬롯 대여 기록 파일 형식 오류: {records}")),
+            (r#"{"leases": [{"slot": 3}]}"#, format!("슬롯 대여 기록 파일 leases[0] 형식 오류: {records}")),
+            (r#"{"leases": [5]}"#, format!("슬롯 대여 기록 파일 leases[0] 형식 오류: {records}")),
+        ];
+        for (body, text) in cases {
+            write_leases(&pm_home, body);
+            let Err(crate::paths::PathError::TargetRepo(error)) = registered_worktrees(&pm_home) else { panic!("{body}") };
+            assert_eq!(error.0, text);
+        }
     }
 }
