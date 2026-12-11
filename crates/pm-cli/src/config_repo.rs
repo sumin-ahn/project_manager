@@ -231,7 +231,7 @@ fn resolve_clone_git_url(ctx: &Ctx, name: &str, cli_git: Option<&str>, already_r
 
 /// bare 가 없을 때 원본을 조회하고 받는다. 멈추면 그 종료(안내는 이미 썼다).
 fn clone_bare(ctx: &Ctx, name: &str, git_url: &str, bare: &Path) -> Result<Option<Exit>, PmError> {
-    let probe = run_git(ctx, &["ls-remote", "--exit-code", git_url, "HEAD"])?;
+    let probe = run_git(ctx, &["ls-remote", "--exit-code", "--", git_url, "HEAD"])?;
     if probe.code == LS_REMOTE_NO_MATCHING_REF {
         return Ok(Some(refuse(
             ctx,
@@ -255,7 +255,7 @@ fn clone_bare(ctx: &Ctx, name: &str, git_url: &str, bare: &Path) -> Result<Optio
     let pool = repos_dir(&ctx.home);
     std::fs::create_dir_all(&pool).map_err(|error| io_error(error, &pool))?;
     let bare_text = display(bare);
-    let cloned = run_git(ctx, &["clone", "--bare", git_url, &bare_text])?;
+    let cloned = run_git(ctx, &["clone", "--bare", "--", git_url, &bare_text])?;
     if cloned.code != 0 {
         ctx.out.err_line(&format!(
             "[경고] `git clone --bare {git_url}` 실패 (rc={}):\n{}\n  네트워크/URL 확인 후 수동으로 `git clone --bare {git_url} {bare_text}` \
@@ -802,7 +802,7 @@ mod tests {
     /// `test_fresh_clone_sets_default_branch_tracking`, `test_ensure_bare_branch_tracking_helper_success`,
     /// `test_real_clone_creates_origin_main_tracking_ref`, `test_real_clone_sets_default_branch_upstream_tracking`,
     /// `test_bare_fetch_refspec_constant`(호출 줄의 값), `test_repo_add_installs_the_ticket_copy_exclude_idempotently`(첫 설치) — 출력, 등록 행 8칸,
-    /// bare 설정, 제외 규칙, `.repos/.gitignore`. git 호출 차례는 Python 측정과 같고(보호 훅 1회 없음, bare HEAD 읽기에 `-q`) 보호 훅
+    /// bare 설정, 제외 규칙, `.repos/.gitignore`. git 호출 차례는 Python 측정과 같고(보호 훅 1회 없음, bare HEAD 읽기에 `-q`, 주소 앞 `--`) 보호 훅
     /// 폴더를 만들지 않는다.
     #[test]
     fn new_registration_clones_configures_and_registers() {
@@ -839,8 +839,8 @@ mod tests {
             [
                 format!("-C {home_root} config user.email"),
                 format!("-C {home_root} config user.email"),
-                format!("-C {home_root} ls-remote --exit-code {remote} HEAD"),
-                format!("-C {home_root} clone --bare {remote} {bare}"),
+                format!("-C {home_root} ls-remote --exit-code -- {remote} HEAD"),
+                format!("-C {home_root} clone --bare -- {remote} {bare}"),
                 format!("-C {bare} config remote.origin.fetch +refs/heads/*:refs/remotes/origin/*"),
                 format!("-C {bare} fetch origin"),
                 format!("-C {bare} symbolic-ref -q HEAD"),
@@ -1009,10 +1009,10 @@ mod tests {
             extra(
                 ScriptedGit::new()
                     .answer(&["config", "user.email"], || ok(0, "t@t\n"))
-                    .answer(&["ls-remote", "--exit-code", url, "HEAD"], || ok(0, "abc\tHEAD\n")),
+                    .answer(&["ls-remote", "--exit-code", "--", url, "HEAD"], || ok(0, "abc\tHEAD\n")),
             )
         };
-        let clone_failed = base(&|git| git.answer(&["clone", "--bare", url, &bare], || failed(128, "fatal: boom\n")));
+        let clone_failed = base(&|git| git.answer(&["clone", "--bare", "--", url, &bare], || failed(128, "fatal: boom\n")));
         let (code, _, err) = outcome(&home, repo_add(&home.ctx(&clone_failed), &RepoAddArgs { git: Some(url.into()), ..add_args("code") }));
         assert_eq!(code, "1");
         assert_eq!(
@@ -1029,7 +1029,7 @@ mod tests {
         let merge_cfg = ["-C", &bare, "config", "branch.main.merge", "refs/heads/main"];
         let cloned = |git: ScriptedGit| {
             let made = bare_path.clone();
-            git.answer(&["clone", "--bare", url, &bare], move || {
+            git.answer(&["clone", "--bare", "--", url, &bare], move || {
                 std::fs::create_dir_all(&made).unwrap();
                 ok(0, "")
             })
@@ -1128,4 +1128,37 @@ mod tests {
         let (code, _, err) = f.run(&RepoAddArgs { git: Some(f.remote.clone()), protected: Some("main,develop".into()), ..add_args("other") });
         assert_eq!((code.as_str(), err.as_str()), ("0", ""));
     }
+
+    /// 리뷰 F-001: 주소가 `--upload-pack=…` 꼴이어도 git 이 옵션으로 읽지 않는다(`ls-remote`·`clone` 의 주소 앞 `--`). `--git` 값과 등록부
+    /// git 칸(두 번째 사용자의 hydrate) 두 길 모두 원본 조회 거절(종료 1)이고, 표식 파일·bare·등록 행이 생기지 않는다. 정상 주소의
+    /// git 인자는 `--` 바로 뒤에 주소가 온다.
+    #[test]
+    fn option_like_clone_url_is_never_a_git_option() {
+        let f = Fixture::new();
+        let mark = f.home.root.join("MARK");
+        let evil = format!("--upload-pack=touch {}", display(&mark));
+        let (code, _, err) = f.run(&RepoAddArgs { git: Some(evil.clone()), ..add_args("evil") });
+        assert!(code == "1" && err.starts_with("[중단] 원본 ") && err.contains("을 조회하지 못했다"), "{err}");
+        assert!(!mark.exists() && !f.bare("evil").exists() && !f.areas().contains("| evil |"));
+        assert!(!f.home.root.join("home/HEAD").exists(), "ls-remote 가 옵션으로 읽으면 작업 폴더에 HEAD 가 생긴다");
+        f.home.write(
+            AREAS,
+            &format!("| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| evil2 |  | {evil} |  | t | main |  |  |\n"),
+        );
+        let (code, out, err) = f.run(&add_args("evil2"));
+        assert!(out.starts_with("✓ `--git` 미제공 — areas.md 등록 URL 로 hydrate: "), "{out}");
+        assert!(code == "1" && err.contains("을 조회하지 못했다"), "{err}");
+        assert!(!mark.exists() && !f.bare("evil2").exists());
+        let real = RealGit::new(&f.home.env).unwrap();
+        let git = RecordingGit::new(&real);
+        let (code, _, _) = outcome(&f.home, repo_add(&f.home.ctx(&git), &RepoAddArgs { git: Some(f.remote.clone()), ..add_args("code") }));
+        assert_eq!(code, "0");
+        for command in ["ls-remote", "clone"] {
+            let argvs = git.argvs();
+            let argv = argvs.iter().find(|argv| argv.first().map(String::as_str) == Some(command)).unwrap();
+            let at = argv.iter().position(|arg| arg == &f.remote).unwrap();
+            assert_eq!(argv[at - 1], "--", "{argv:?}");
+        }
+    }
 }
+

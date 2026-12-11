@@ -20,10 +20,10 @@ pub fn require_sparse_git(git: &SlotGit, target: &str) -> Result<(), SlotGitErro
     Ok(require_sparse_version(output.code, &output.stdout, &received(&output), target)?)
 }
 
-/// `_require_tree_folders` — 폴더마다 `ls-tree -z <ref> -- <폴더>` 로 그 경로 그대로의 tree 가 있는지(없음·파일·submodule 거부).
+/// `_require_tree_folders` — 폴더마다 `ls-tree -z -- <ref> <폴더>`(등록부 base 가 옵션으로 읽히지 않게 `--` 를 ref 앞에) 로 그 경로 그대로의 tree 가 있는지(없음·파일·submodule 거부).
 pub fn require_tree_folders(git: &SlotGit, folders: &[String], git_ref: &str, target: &str) -> Result<(), SlotGitError> {
     for folder in folders {
-        let output = git.run(&["ls-tree", "-z", git_ref, "--", folder])?;
+        let output = git.run(&["ls-tree", "-z", "--", git_ref, folder])?;
         check_tree_folder(folder, git_ref, output.code, &output.stdout, &received(&output), target)?;
     }
     Ok(())
@@ -172,12 +172,12 @@ mod tests {
             [
                 "int {bare} | worktree add --no-checkout --detach {slot2} origin/main | 1800",
                 "cap {bare} | version | 1800",
-                "cap {bare} | ls-tree -z origin/main -- a | 1800",
-                "cap {bare} | ls-tree -z origin/main -- 한글 폴더 | 1800",
-                "cap {bare} | ls-tree -z origin/main -- sp ace | 1800",
-                "cap {bare} | ls-tree -z origin/main -- top.txt | 1800",
-                "cap {bare} | ls-tree -z origin/main -- vendor/sub | 1800",
-                "cap {bare} | ls-tree -z origin/main -- nope | 1800",
+                "cap {bare} | ls-tree -z -- origin/main a | 1800",
+                "cap {bare} | ls-tree -z -- origin/main 한글 폴더 | 1800",
+                "cap {bare} | ls-tree -z -- origin/main sp ace | 1800",
+                "cap {bare} | ls-tree -z -- origin/main top.txt | 1800",
+                "cap {bare} | ls-tree -z -- origin/main vendor/sub | 1800",
+                "cap {bare} | ls-tree -z -- origin/main nope | 1800",
                 "cap {slot2} | sparse-checkout set --cone -- a 한글 폴더 sp ace | 1800",
                 "int {slot2} | checkout --no-recurse-submodules | 1800",
                 "cap {slot2} | ls-files -t -s -z | 1800",

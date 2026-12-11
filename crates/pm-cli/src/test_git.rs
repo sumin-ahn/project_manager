@@ -310,6 +310,31 @@ impl TestHome {
     }
 }
 
+/// 홈 뿌리 git 저장소의 (HEAD, 현재 브랜치, 추적 파일 상태).
+pub(crate) type HomeGitState = (String, String, String);
+
+impl TestHome {
+    /// 홈 뿌리를 git 저장소로 만들고 첫 커밋을 둔다(PM 홈처럼 작업 폴더·공용 저장소·`.local` 은 무시).
+    pub(crate) fn init_home_git(&self) {
+        let root = self.home.root.clone();
+        std::fs::write(root.join(".gitignore"), HOME_GITIGNORE).unwrap();
+        self.git(&root, &["init", "-q", "-b", "main"]);
+        self.git(&root, &["add", "-A"]);
+        self.git(&root, &["commit", "-q", "-m", "home"]);
+    }
+
+    pub(crate) fn home_git_state(&self) -> HomeGitState {
+        let root = self.home.root.clone();
+        (
+            self.git(&root, &["rev-parse", "HEAD"]),
+            self.git(&root, &["symbolic-ref", "HEAD"]),
+            self.git(&root, &["status", "--porcelain", "--untracked-files=no"]),
+        )
+    }
+}
+
+const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
+
 /// 기록 실행기가 슬롯 폴더 안(그 폴더를 cwd 또는 `-C` 로)에서 부른 git 호출.
 pub(crate) fn calls_in(git: &RecordingGit, slot_dir: &Path) -> Vec<Vec<String>> {
     let slot = display(slot_dir);

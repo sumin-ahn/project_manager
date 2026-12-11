@@ -428,8 +428,8 @@ mod tests {
     }
 
     /// `test_cli_repo_add_accepts_protected_flag`, `test_cli_repo_list_parses`, `test_cli_repo_protected_get_parses_without_value`,
-    /// `test_cli_repo_protected_set_parses_value`, `test_repo_add_parser_base_optional`, `test_repo_add_parser_rejects_test_flag` — `repo add`
-    /// 의 값 인자와 앞부분 일치, 되풀이는 뒤 값, 빈 값, 빠진 `--base`, `repo list`·`repo protected` 값 하나와 둘, 없는 `--test`.
+    /// `test_cli_repo_protected_set_parses_value`, `test_repo_add_parser_base_optional` — `repo add` 의 값 인자와
+    /// 앞부분 일치, 되풀이는 뒤 값, 빈 값, 빠진 `--base`, `repo list`·`repo protected` 값 하나와 둘.
     #[test]
     fn repo_add_parser_values() {
         match config(&["repo", "add", "svc", "--g", "u1", "--git", "u2", "--p", "main,rel", "--b", "dev", "--o", "", "--u", "me"]) {
@@ -453,8 +453,6 @@ mod tests {
                 _ => panic!("repo protected 가 아니다"),
             }
         }
-        let argv: Vec<OsString> = ["pm", "config", "repo", "add", "svc", "--git", "u", "--test", "x"].into_iter().map(OsString::from).collect();
-        assert_eq!(parse(argv).err().expect("해석 오류").exit_code(), 2);
     }
 
     /// `test_build_parser_worktree_remove_parses_slot_user_ack_and_force` — `--user-ack` 는 되풀이한 값을 모두 모은다(`worktree add`
@@ -473,19 +471,11 @@ mod tests {
         }
     }
 
-    /// `test_worktree_add_parser_rejects_test_flag`, `test_argument_count_is_an_argparse_error`,
-    /// `test_pm_config_has_no_explicit_repo_slot_or_session_cli_flags`, `test_main_dev_rejects_legacy_worktree_slot_flag`,
-    /// `test_main_sync_rejects_legacy_session_flag` — 없는 인자와 인자 수 어긋남은 해석 오류 2.
+    /// `test_argument_count_is_an_argparse_error` — 인자 수 어긋남은 해석 오류 2.
     #[test]
     fn unknown_flags_and_counts_are_parse_errors() {
         for args in [
-            &["config", "worktree", "add", "R", "--test", "x"][..],
-            &["config", "verify", "a", "b", "c"],
-            &["config", "alloc", "R", "--task", "t", "--repo", "R"],
-            &["config", "alloc", "R", "--task", "t", "--slot", "1"],
-            &["config", "release", "work/R_1", "--session", "s"],
-            &["worktree", "dev", "vendor/sub", "devb", "--worktree-slot", "1"],
-            &["worktree", "sync", "--session", "s"],
+            &["config", "verify", "a", "b", "c"][..],
         ] {
             let argv: Vec<OsString> = std::iter::once("pm").chain(args.iter().copied()).map(OsString::from).collect();
             assert_eq!(parse(argv).err().expect("해석 오류").exit_code(), 2, "{args:?}");

@@ -690,6 +690,8 @@ mod tests {
     }
 
     /// 로드맵 넘김 1: `.git` 을 지운 슬롯에 `pm worktree` 쓰기 명령은 그 폴더에서 git 을 부르지 않고 엔진 오류, 대여 기록 그대로.
+    /// 홈 뿌리는 git 저장소라(첫 커밋) `.git` 없는 폴더의 git 이 홈 저장소를 슬롯으로 읽는 사고를 재현할 수 있고, 명령마다 홈의 HEAD·
+    /// 현재 브랜치·추적 파일 상태가 그대로인지 본다.
     #[test]
     fn slot_without_dot_git_never_reaches_git() {
         let (home, _) = seated();
@@ -698,7 +700,9 @@ mod tests {
         std::fs::remove_file(slot.join(".git")).unwrap();
         let readonly = slot_path(&home.home, "work/code_2");
         std::fs::remove_file(readonly.join(".git")).unwrap();
+        home.init_home_git();
         let before = home.state_bytes();
+        let home_git = home.home_git_state();
         let real = RealGit::new(&home.env).unwrap();
         type Command<'a> = Box<dyn Fn(&Ctx) -> Result<Exit, PmError> + 'a>;
         let commands: [(&str, Command); 7] = [
@@ -717,6 +721,7 @@ mod tests {
             assert_eq!(calls_in(&git, &slot), Vec::<Vec<String>>::new(), "{name}");
             assert_eq!(calls_in(&git, &readonly), Vec::<Vec<String>>::new(), "{name}");
             assert!(home.state_bytes() == before, "{name}: 홈이 바뀌었다");
+            assert_eq!(home.home_git_state(), home_git, "{name}: 홈 저장소가 바뀌었다");
         }
     }
 }

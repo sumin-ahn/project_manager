@@ -54,9 +54,9 @@ fn refuse_with(ctx: &Ctx, refusal: &SlotRefusal) -> Exit {
     refuse(ctx, &refusal.to_string())
 }
 
-/// 슬롯 폴더 제한 목록(`.git` 을 먼저 확인한다). 폴더 거절은 `[중단] {글}` 과 종료 1.
+/// 슬롯 폴더 제한 목록. 부르는 곳은 git 이 방금 만든 슬롯(`create_slot`)과 `alloc` 이 잠금 안에서 `.git` 을 확인한 슬롯뿐이다.
+/// 폴더 거절은 `[중단] {글}` 과 종료 1.
 fn print_slot_folders(ctx: &Ctx, slot: &str) -> Result<Option<Exit>, PmError> {
-    slot_worktree(ctx, slot).map_err(unhandled)?;
     let folders = match slot_folders(ctx, slot) {
         Ok(folders) => folders,
         Err(SlotGitError::Refused(refused)) => return Ok(Some(refuse(ctx, &refused.to_string()))),
@@ -880,16 +880,19 @@ mod tests {
     }
 
     /// 로드맵 넘김 1(슬롯 `.git` 확인): `.git` 을 지운 슬롯에 쓰는 명령은 그 폴더에서 git 을 부르지 않고 엔진 오류로 끝나며 대여 기록과
-    /// board 가 그대로다(release·강제 release·remove·alloc).
+    /// board 가 그대로다(release·강제 release·remove·alloc). 홈 뿌리는 git 저장소이고 명령마다 홈의 HEAD·현재 브랜치·추적 파일 상태가
+    /// 그대로인지 본다.
     #[test]
     fn slot_without_dot_git_never_reaches_git() {
         let home = TestHome::new();
         home.registered("code");
         home.task("t1");
         assert_eq!(add(&home, &add_args("code")).0, "0");
+        home.init_home_git();
         let slot_dir = slot_path(&home.home, "work/code_1");
         std::fs::remove_file(slot_dir.join(".git")).unwrap();
         let before = home.state_bytes();
+        let home_git = home.home_git_state();
         let real = RealGit::new(&home.env).unwrap();
         type Command<'a> = Box<dyn Fn(&Ctx) -> Result<Exit, PmError> + 'a>;
         let commands: [(&str, Command); 4] = [
@@ -904,7 +907,31 @@ mod tests {
             assert!(code.starts_with("[엔진 오류] ") && code.contains(".git"), "{name}: {code}");
             assert_eq!(crate::test_git::calls_in(&git, &slot_dir), Vec::<Vec<String>>::new(), "{name}");
             assert!(home.state_bytes() == before, "{name}: 홈이 바뀌었다");
+            assert_eq!(home.home_git_state(), home_git, "{name}: 홈 저장소가 바뀌었다");
         }
+    }
+
+    /// 로드맵 넘김 1: task 의 작업공간 목록(`render_task_slots`)은 그 task 가 쥔 슬롯마다 지금 브랜치를 읽기 전에 `.git` 을 확인한다.
+    /// t1 이 쥔 work/code_1 의 `.git` 을 지우고 `worktree add --task t1` 을 부르면 새 슬롯을 만든 뒤 목록에서 엔진 오류로 끝나고,
+    /// work/code_1 안의 git 호출은 0 이며 홈 저장소는 그대로다.
+    #[test]
+    fn task_listing_checks_every_held_slot_for_dot_git() {
+        let home = TestHome::new();
+        home.registered("code");
+        home.task("t1");
+        assert_eq!(add(&home, &WorktreeAddArgs { task: Some("t1".into()), ..add_args("code") }).0, "0");
+        home.init_home_git();
+        let slot_dir = slot_path(&home.home, "work/code_1");
+        std::fs::remove_file(slot_dir.join(".git")).unwrap();
+        let home_git = home.home_git_state();
+        let real = RealGit::new(&home.env).unwrap();
+        let git = crate::test_git::RecordingGit::new(&real);
+        let args = WorktreeAddArgs { task: Some("t1".into()), ..add_args("code") };
+        let (code, out, _) = outcome(&home, worktree_add(&home.ctx(&git), &args));
+        assert!(code.starts_with("[엔진 오류] ") && code.contains(".git") && code.contains("work/code_1"), "{code}");
+        assert!(out.contains("✓ worktree 슬롯 생성 + task 대여: work/code_2"), "{out}");
+        assert_eq!(crate::test_git::calls_in(&git, &slot_dir), Vec::<Vec<String>>::new());
+        assert_eq!(home.home_git_state(), home_git);
     }
 
     /// `test_alloc_bare_missing_errors` — bare 가 없으면 슬롯을 빌리지 않고 `[중단]` 과 종료 1.
