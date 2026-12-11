@@ -8,6 +8,7 @@ pub mod cli;
 
 mod board;
 mod board_idea;
+mod board_lint;
 mod board_new;
 mod board_prefix;
 mod board_round;
@@ -72,6 +73,8 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         BoardCommand::Idea(command) => board_idea::cmd_idea(&ctx, command),
         BoardCommand::Reid(args) => board_prefix::cmd_reid(&ctx, args),
         BoardCommand::Prefix(command) => board_prefix::cmd_prefix(&ctx, command),
+        BoardCommand::Lint(args) => board_lint::cmd_lint(&ctx, args),
+        BoardCommand::Refresh => board_lint::cmd_refresh(&ctx),
     }
 }
 

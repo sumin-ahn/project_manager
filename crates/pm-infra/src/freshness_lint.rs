@@ -18,6 +18,7 @@ use crate::ticket_store::{load_ticket, LoadError};
 use crate::user_home::{expanded_user_path, UserPathError};
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
+use pm_core::lint_report::LintFinding;
 use pm_core::ticket_rules::TicketParseError;
 use pm_pycompat::pyfmt::{py_repr, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -36,20 +37,6 @@ const MISSING_FRONTMATTER: &str = "missing frontmatter:";
 const SHORT_SHA_CHARS: usize = 12;
 const STALE_SUFFIX: &str = "-stale";
 const UNVERIFIABLE_SUFFIX: &str = "-unverifiable";
-
-/// lint finding 하나 — board 순서 (라벨, 종류, 글).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LintFinding {
-    pub label: String,
-    pub kind: String,
-    pub detail: String,
-}
-
-impl LintFinding {
-    pub fn new(label: impl Into<String>, kind: impl Into<String>, detail: impl Into<String>) -> LintFinding {
-        LintFinding { label: label.into(), kind: kind.into(), detail: detail.into() }
-    }
-}
 
 /// 명령 하나의 문서 검사 맥락. local.conf 는 처음 쓸 때 한 번 읽고 소유 저장소 해소는 `repo:` 값마다 기억한다.
 pub struct DocCtx<'a> {

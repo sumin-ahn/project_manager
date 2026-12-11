@@ -21,6 +21,14 @@
   접근 자리의 세 꼴(`AttributeError: '<형>' object has no attribute 'get'`, `TypeError: '<형>' object does not support item
   assignment`, `TypeError: list indices must be integers or slices, not str`(형 list)) 가운데 하나, Rust 표준 오류 끝 줄이
   `[엔진 오류] TypeError: 티켓 frontmatter 가 매핑이 아닙니다 — <경로> (<형>)` 이고 두 형 이름이 같을 때. 그 앞 줄들은 같아야 한다.
+- 규칙 5 의 lint 갈래(T-1117 다른 동작 4): 종료 코드가 (1, 1) 이고 Rust 표준 출력에 lint 머리 줄(`⚠️  N lint issue(s)`)이
+  있을 때도 규칙 5 와 같은 조건(traceback 끝 줄, 두 표준 출력·표준 오류의 앞부분, YAML 글 가리기)으로 설명한다.
+- 미룬 검사(T-1117, 2단계 설계 표 9.2 9번): Rust `lint --blocking` 은 pre-push 훅 낡음 검사를 하지 않는다(7단계). Python
+  표준 오류에서 `pre-push 훅: ` 으로 시작하는 줄을 뺀 뒤 비교한다. 거절(종료 코드·표준 출력이 다름)은 설명하지 않는다.
+- 옮기지 않는 키의 lint 갈래(T-1117 다른 동작 3, 3단계 설계 표 7.7 12번): Rust 키 표에 `runtime.py` 가 없어 Rust `lint` 표준
+  출력의 `[local-conf-unknown-key]` 줄 키 목록에 `` `runtime.py` `` 가 더 있다. 그 키를 목록에서 빼고(목록이 비면 줄을 빼고 머리
+  줄의 총수를 1 줄임) 비교한다. `refresh` 의 건수 줄은 장치가 같은 상태에서 Rust `lint` 를 한 번 더 돌려 모르는 키 줄이
+  `runtime.py` 하나뿐일 때만 Rust 건수에서 1 을 뺀다(`refresh_count_adjust`).
 """
 import os
 import re
@@ -37,8 +45,10 @@ RULE_PREFIX_DELETE_COMMIT = "prefix delete 커밋"
 # `idea list` 의 글 아닌 title — Python 은 값 꼴마다 다른 traceback(`'int' object is not subscriptable`, list 는 format 오류,
 # dict 는 `KeyError: slice(…)`), Rust 는 칸·파일·형 이름을 말하는 엔진 오류 한 줄. 형 이름이 같을 때만 맞는다.
 RULE_IDEA_TITLE = "idea 제목 꼴"
+RULE_DEFERRED_CHECK = "미룬 검사"
+RULE_UNPORTED_KEY = "옮기지 않는 키"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
-              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE)
+              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -81,6 +91,11 @@ _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?board\.py(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
+_LINT_HEAD_RE = re.compile(r"^⚠️  (\d+) lint issue\(s\)(.*)$", re.M)
+_DEFERRED_CHECK_PREFIX = "pre-push 훅: "
+_UNPORTED_KEY = "`runtime.py`"
+_UNKNOWN_KEY_LINE_RE = re.compile(r"^(\s*(?:✗ )?\[local-conf-unknown-key\] [^\n]*?엔진이 모르는 local\.conf 키: )([^\n]*?)"
+                                  r"( \(오타 또는 폐기 키[^\n]*)\n", re.M)
 
 
 def _line_ending(python_bytes: bytes, applied: set[str]) -> bytes:
@@ -136,11 +151,64 @@ def _non_mapping(python_text: str, rust_text: str) -> tuple[str, str] | None:
     return python_text[:python_block.start()] + placeholder, rust_text[:rust_line.start()] + placeholder
 
 
+def _without_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
+    """옮기지 않는 키의 lint 갈래 — Rust 모르는 키 줄에서 `runtime.py` 를 빼고, 목록이 비면 줄을 빼고 머리 줄 총수를 줄인다."""
+    text = rust_stdout.decode("utf-8", "replace")
+    removed_lines = 0
+
+    def strip_key(match: re.Match) -> str:
+        nonlocal removed_lines
+        keys = match.group(2).split(", ")
+        if _UNPORTED_KEY not in keys:
+            return match.group(0)
+        kept = [key for key in keys if key != _UNPORTED_KEY]
+        if not kept:
+            removed_lines += 1
+            return ""
+        return f"{match.group(1)}{', '.join(kept)}{match.group(3)}\n"
+
+    stripped = _UNKNOWN_KEY_LINE_RE.sub(strip_key, text)
+    if stripped == text:
+        return rust_stdout
+    applied.add(RULE_UNPORTED_KEY)
+    if removed_lines:
+        head = _LINT_HEAD_RE.search(stripped)
+        total = int(head.group(1)) - removed_lines if head else 0
+        if head is None or total < 1:
+            return rust_stdout
+        stripped = stripped[:head.start()] + f"⚠️  {total} lint issue(s){head.group(2)}" + stripped[head.end():]
+    return stripped.encode("utf-8")
+
+
+def _without_deferred_check(python_text: str, applied: set[str]) -> str:
+    """미룬 검사 — Python 표준 오류의 `pre-push 훅: ` 줄을 뺀다."""
+    lines = python_text.splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith(_DEFERRED_CHECK_PREFIX)]
+    if len(kept) == len(lines):
+        return python_text
+    applied.add(RULE_DEFERRED_CHECK)
+    return "".join(kept)
+
+
+def refresh_count_adjust(rust_lint_stdout: bytes) -> int:
+    """옮기지 않는 키의 `refresh` 갈래 — 같은 상태의 Rust `lint` 표준 출력에서 모르는 키 줄의 목록이 `runtime.py` 하나뿐이면 Rust
+    건수에서 뺄 수 1(그 finding 은 Python 에 없다). 다른 키가 함께 있으면 finding 수가 같아 0."""
+    for found in _UNKNOWN_KEY_LINE_RE.finditer(rust_lint_stdout.decode("utf-8", "replace")):
+        if found.group(2).split(", ") == [_UNPORTED_KEY]:
+            return 1
+    return 0
+
+
 def explain_exit(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
                  python_returncode: int, rust_returncode: int) -> list[str] | None:
     """종료 코드가 다른 사례의 규칙 5. 설명되면 규칙 이름 목록, 아니면 None."""
     if (python_returncode, rust_returncode) != (1, 0):
         return None
+    return _explain_no_id(python_stdout, python_stderr, rust_stdout, rust_stderr)
+
+
+def _explain_no_id(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes) -> list[str] | None:
+    """규칙 5 의 공통 조건(종료 코드는 부르는 쪽이 본다)."""
     applied: set[str] = set()
     python_out = _line_ending(python_stdout, applied)
     python_err = _line_ending(python_stderr, applied).decode("utf-8", "replace")
@@ -163,13 +231,19 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
             returncode: int) -> list[str] | None:
     """규칙을 적용해 두 판 출력이 같아지면 적용한 규칙 이름 목록을, 같아지지 않으면 None 을 돌려준다.
 
-    표준 출력에는 규칙 1 만, 표준 오류에는 규칙 1~4 를 적용한다. `returncode` 는 두 판에 같은 종료 코드다
-    (다르면 호출하는 쪽이 규칙 없이 차이로 본다).
+    표준 출력에는 규칙 1 과 옮기지 않는 키, 표준 오류에는 규칙 1~4·6·8 과 미룬 검사를 적용한다. `returncode` 는 두 판에 같은
+    종료 코드다(다르면 호출하는 쪽이 규칙 없이 차이로 본다). 종료 코드 1 이고 Rust 표준 출력에 lint 머리 줄이 있으면 규칙 5 의
+    lint 갈래도 본다.
     """
+    if returncode == 1 and _LINT_HEAD_RE.search(rust_stdout.decode("utf-8", "replace")):
+        no_id = _explain_no_id(python_stdout, python_stderr, rust_stdout, rust_stderr)
+        if no_id is not None:
+            return no_id
     applied: set[str] = set()
+    rust_stdout = _without_unported_key(rust_stdout, applied)
     if _line_ending(python_stdout, applied) != rust_stdout:
         return None
-    python_text = _line_ending(python_stderr, applied).decode("utf-8", "replace")
+    python_text = _without_deferred_check(_line_ending(python_stderr, applied).decode("utf-8", "replace"), applied)
     rust_text = rust_stderr.decode("utf-8", "replace")
     if (returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text)
             and _CLAP_ERROR_RE.match(rust_text)):
@@ -210,7 +284,30 @@ def self_check() -> int:
     noid_py = (b"  [open   ] T-1\n", ("앞\n" + tb + "KeyError: 'id'\n").encode())
     noid_rs = (b"  [open   ] T-1\n  [blocked] T-9\n", "앞\n뒤\n".encode())
     idea_rs = "[엔진 오류] TypeError: idea 머리말 title 이 글이 아닙니다 — w/ideas/open/0001-x.md ({})\n"
+    lint_py = "대상 저장소: h (PM 홈)\n⚠️  1 lint issue(s):\n  [thin] T-1: x\n".encode()
+    unknown = "  [local-conf-unknown-key] .project_manager/local.conf: 엔진이 모르는 local.conf 키: {} (오타 또는 폐기 키 — x)\n"
+    lint_rs_one = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
+                   + unknown.format("`runtime.py`")).encode()
+    lint_py_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n" + unknown.format("`zz`")).encode()
+    lint_rs_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
+                   + unknown.format("`runtime.py`, `zz`")).encode()
+    noid_lint_rs = (b"  [open   ] T-1\n\xe2\x9a\xa0\xef\xb8\x8f  3 lint issue(s):\n", "앞\n뒤\n".encode())
+    hook_line = "pre-push 훅: 훅 디렉토리를 해소하지 못해 낡음 검사를 건너뛴다\n"
     cases = [
+        (explain(lint_py, b"", lint_rs_one, b"", 1), [RULE_UNPORTED_KEY]),
+        (explain(lint_py_two, b"", lint_rs_two, b"", 1), [RULE_UNPORTED_KEY]),
+        (explain(lint_py, b"", lint_rs_one.replace(b"runtime.py", b"runtime.px"), b"", 1), None),
+        (explain(lint_py, b"", lint_rs_one.replace(b"2 lint", b"3 lint"), b"", 1), None),
+        (explain(b"o", ("앞\n" + hook_line).encode(), b"o", "앞\n".encode(), 1), [RULE_DEFERRED_CHECK]),
+        (explain(b"o", ("앞\n" + hook_line).encode(), b"p", "앞\n".encode(), 1), None),
+        (explain(b"o", ("앞\n " + hook_line).encode(), b"o", "앞\n".encode(), 1), None),
+        (explain(*noid_py, *noid_lint_rs, 1), [RULE_NO_ID]),
+        (explain(noid_py[0], noid_py[1], noid_lint_rs[0].replace(b"lint issue", b"lint issues"), noid_lint_rs[1], 1), None),
+        (explain(noid_py[0], (tb + "KeyError: 'x'\n").encode(), *noid_lint_rs, 1), None),
+        (refresh_count_adjust(lint_rs_one), 1),
+        (refresh_count_adjust(lint_rs_two), 0),
+        (refresh_count_adjust(lint_py), 0),
+        (refresh_count_adjust(lint_rs_one.replace(b"[local-conf-unknown-key]", b"[local-conf]")), 0),
         (explain(b"a\n", (tb + "TypeError: 'int' object is not subscriptable\n").encode(), b"a\n",
                  idea_rs.format("int").encode(), 1), [RULE_IDEA_TITLE]),
         (explain(b"", (tb + "KeyError: slice(None, 60, None)\n").encode(), b"", idea_rs.format("dict").encode(), 1),

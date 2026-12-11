@@ -18,6 +18,8 @@ pub const TICKET_PLACEHOLDER: &str = "<T-NNNN>";
 pub const CLUSTER_PLACEHOLDER: &str = "C-<ticket-group>";
 /// `_CODEX_PROMPT_DIR` — codex 위임 프롬프트 파일 폴더(POSIX 표기).
 pub const CODEX_PROMPT_DIR: &str = ".project_manager/.local/delegate";
+/// Codex `SubagentStart` 관측의 이름 필드(세션·턴·에이전트, `CODEX_CORRELATION_FIELDS`).
+pub const CODEX_CORRELATION_FIELDS: [&str; 3] = ["session_id", "turn_id", "agent_id"];
 
 const DELEGATE_KEY_PREFIX: &str = "delegate.";
 const HARD_TIER: &str = "hard";
