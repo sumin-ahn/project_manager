@@ -737,6 +737,137 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    /// 부모 기술자 기준 지우기 시험의 권한 되돌리기 — 시험이 실패해도(끝날 때) 바꾼 폴더를 0700 으로 되돌려 임시 폴더가 지워지게 한다.
+    #[cfg(unix)]
+    struct RestoreModes(Vec<PathBuf>);
+
+    #[cfg(unix)]
+    impl Drop for RestoreModes {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            for path in &self.0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// 권한이 지우기를 막는 환경인가(root 면 권한 시험이 아무것도 보지 못하므로 실패로 끝낸다).
+    #[cfg(unix)]
+    fn require_enforced_permissions(scratch: &Path) {
+        let probe = scratch.join("enforce-probe");
+        std::fs::create_dir_all(probe.join("inner")).unwrap();
+        chmod(&probe, 0o500);
+        let removed = std::fs::remove_dir(probe.join("inner"));
+        chmod(&probe, 0o700);
+        std::fs::remove_dir_all(&probe).unwrap();
+        assert!(removed.is_err(), "권한이 지우기를 막지 않는 환경(root 등) — 권한 시험이 아무것도 보지 못한다");
+    }
+
+    /// R3-01 `test_force_rmtree_bound_to_a_parent_fd_clears_a_read_only_subtree` — 읽기 전용 하위(0500)도 푼다.
+    #[cfg(unix)]
+    #[test]
+    fn force_rmtree_at_clears_a_read_only_subtree() {
+        let d = TempDir::new();
+        require_enforced_permissions(d.path());
+        let attempt = d.path().join("attempt");
+        let read_only = attempt.join("pytest_full").join("ro");
+        std::fs::create_dir_all(&read_only).unwrap();
+        std::fs::write(read_only.join("inner.txt"), "green").unwrap();
+        let _restore = RestoreModes(vec![read_only.clone()]);
+        chmod(&read_only, 0o500);
+        assert!(std::fs::remove_dir_all(&attempt).is_err(), "맨 지우기는 읽기 전용 하위에서 실패해야 한다");
+        let parent = crate::unix_sys::open_dir(d.path()).unwrap();
+        force_rmtree_at(&parent, std::ffi::OsStr::new("attempt"), &attempt).unwrap();
+        assert!(!attempt.exists(), "지운 뒤에도 트리가 남음");
+    }
+
+    /// R3-01 `…_treats_absence_as_success` — 없는 이름은 성공이다.
+    #[cfg(unix)]
+    #[test]
+    fn force_rmtree_at_treats_absence_as_success() {
+        let d = TempDir::new();
+        let parent = crate::unix_sys::open_dir(d.path()).unwrap();
+        force_rmtree_at(&parent, std::ffi::OsStr::new("never-existed"), &d.path().join("never-existed")).unwrap();
+    }
+
+    /// R3-01 `…_clears_an_unreadable_subdirectory` — 읽을 수 없는 하위 폴더(0000)도 풀고 지운다.
+    #[cfg(unix)]
+    #[test]
+    fn force_rmtree_at_clears_an_unreadable_subdirectory() {
+        let d = TempDir::new();
+        require_enforced_permissions(d.path());
+        let attempt = d.path().join("attempt");
+        let unreadable = attempt.join("pytest_full").join("unreadable");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        std::fs::write(unreadable.join("inner.txt"), "green").unwrap();
+        let _restore = RestoreModes(vec![unreadable.clone()]);
+        chmod(&unreadable, 0o000);
+        let parent = crate::unix_sys::open_dir(d.path()).unwrap();
+        force_rmtree_at(&parent, std::ffi::OsStr::new("attempt"), &attempt).unwrap();
+        assert!(!attempt.exists(), "지운 뒤에도 트리가 남음");
+    }
+
+    /// R3-01 `…_does_not_follow_a_swapped_intermediate_symlink`(바꿔 옮김: 훅 바꿔치기 대신 미리 둔 중간 링크) — 트리 안 링크는
+    /// 링크 자신만 지우고 트리 밖 파일과 권한은 그대로다(S6).
+    #[cfg(unix)]
+    #[test]
+    fn force_rmtree_at_does_not_follow_a_swapped_intermediate_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new();
+        let attempt = d.path().join("attempt");
+        std::fs::create_dir_all(attempt.join("y")).unwrap();
+        std::fs::write(attempt.join("y").join("inner.txt"), "green").unwrap();
+        let outside = d.path().join("victim");
+        std::fs::create_dir_all(outside.join("ro")).unwrap();
+        std::fs::write(outside.join("ro").join("inner.txt"), "남의 파일").unwrap();
+        let _restore = RestoreModes(vec![outside.join("ro")]);
+        chmod(&outside.join("ro"), 0o500);
+        std::os::unix::fs::symlink(&outside, attempt.join("x")).unwrap();
+        let parent = crate::unix_sys::open_dir(d.path()).unwrap();
+        force_rmtree_at(&parent, std::ffi::OsStr::new("attempt"), &attempt).unwrap();
+        assert!(!attempt.exists());
+        assert_eq!(std::fs::read_to_string(outside.join("ro").join("inner.txt")).unwrap(), "남의 파일");
+        assert_eq!(std::fs::metadata(outside.join("ro")).unwrap().permissions().mode() & 0o777, 0o500);
+    }
+
+    /// D9 — 이름을 보는 stat 이 없음 밖(`EACCES`)으로 실패하면 성공으로 끝내지 않고 오류다(Python 은 어떤 실패든 성공).
+    #[cfg(unix)]
+    #[test]
+    fn force_rmtree_at_stat_failure_is_an_error() {
+        let d = TempDir::new();
+        require_enforced_permissions(d.path());
+        let locked = d.path().join("locked");
+        std::fs::create_dir_all(locked.join("attempt")).unwrap();
+        let parent = crate::unix_sys::open_dir(&locked).unwrap();
+        let _restore = RestoreModes(vec![locked.clone()]);
+        chmod(&locked, 0o600);
+        let error = force_rmtree_at(&parent, std::ffi::OsStr::new("attempt"), &locked.join("attempt")).unwrap_err();
+        assert_eq!(error.type_name(), "PermissionError", "{error}");
+        chmod(&locked, 0o700);
+        assert!(locked.join("attempt").is_dir(), "stat 실패 뒤 지우기를 하지 않는다");
+    }
+
+    /// 정체성은 링크를 따라가지 않는다(링크와 그 대상은 다르다). 같은 항목은 같은 값이다.
+    #[test]
+    fn file_identity_nofollow_does_not_follow_links() {
+        let d = TempDir::new();
+        let target = d.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        assert_eq!(file_identity_nofollow(&target).unwrap(), file_identity_nofollow(&target).unwrap());
+        assert!(file_identity_nofollow(&d.path().join("absent")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, d.path().join("link")).unwrap();
+            assert_ne!(file_identity_nofollow(&target).unwrap(), file_identity_nofollow(&d.path().join("link")).unwrap());
+        }
+    }
+
     /// 다른 스레드가 끝나지 않았음을 보는 시간.
     const STILL_WAITING: Duration = Duration::from_millis(300);
     const FINISH_LIMIT: Duration = Duration::from_secs(10);
@@ -1648,7 +1779,7 @@ const SYMLINK_ROOT_TEXT: &str = "Cannot call rmtree on a symbolic link";
 /// 시도마다 뿌리를 `symlink_metadata` 로 본다. 없음(`NotFound`·`NotADirectory`)은 성공, 그 밖의 실패는 바로 OS 오류다(Python 은
 /// 어떤 실패든 성공으로 끝낸다). 링크(Windows 정션 포함) 뿌리는 지우지 않는다. 폴더면 std `remove_dir_all` 한 번이다(unix 는
 /// 폴더 기술자 기준으로 링크를 따라가지 않고, Windows 는 읽기 전용 속성을 무시하고 지운다). 실패하면 unix 는 다음 시도 전에
-/// 뿌리와 그 부모, 트리 안 폴더의 사용자 쓰기·탐색 권한을 푼다. `dir_fd` 갈래(Python 의 부모 폴더 기술자 기준 지우기)는 없다.
+/// 뿌리와 그 부모, 트리 안 폴더의 사용자 쓰기·탐색 권한을 푼다. 부모 폴더 기술자 기준 지우기는 `force_rmtree_at`(Unix)이다.
 pub fn force_rmtree(path: &Path) -> Result<(), FsError> {
     force_rmtree_with(path, &mut |target| std::fs::remove_dir_all(target))
 }
@@ -1742,6 +1873,209 @@ fn clear_tree_blocks(root: &Path) -> Vec<FsError> {
 #[cfg(not(unix))]
 fn clear_tree_blocks(_root: &Path) -> Vec<FsError> {
     Vec::new()
+}
+
+// ── 부모 폴더 기술자 기준 지우기 (R4-06, Python `force_rmtree(dir_fd=)`·`_last_component_at_parent_fd`) ─────
+
+/// 사용자 읽기·쓰기(폴더는 탐색도) 권한 비트.
+#[cfg(unix)]
+const OWNER_READ_WRITE_BITS: u32 = 0o600;
+#[cfg(unix)]
+const OWNER_SEARCH_BIT: u32 = 0o100;
+
+/// 권한 때문에 막힌 지우기·열기인가(그 항목의 권한을 풀고 한 번 다시 한다).
+#[cfg(unix)]
+fn permission_blocked(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(code) if code == crate::unix_sys::EACCES || code == crate::unix_sys::EPERM)
+}
+
+/// `dir` 안 `name`(링크가 아닐 때)과 `dir` 자신(`.`)에 사용자 읽기·쓰기·탐색을 더한다. 실패는 모아 돌려준다(Python
+/// `_clear_delete_block(name, dir_fd=)`). 링크에는 권한을 바꾸지 않는다.
+#[cfg(unix)]
+fn clear_block_at(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, shown: &Path) -> Vec<FsError> {
+    let mut failures = Vec::new();
+    for target in [std::ffi::OsStr::new("."), name] {
+        let entry = match crate::unix_sys::stat_at_nofollow(dir, target) {
+            Ok(entry) => entry,
+            Err(error) => {
+                failures.push(FsError::io(error, &shown.join(target)));
+                continue;
+            }
+        };
+        if entry.is_symlink() {
+            continue;
+        }
+        let mut mode = entry.permissions() | OWNER_READ_WRITE_BITS;
+        if entry.is_dir() {
+            mode |= OWNER_SEARCH_BIT;
+        }
+        if let Err(error) = crate::unix_sys::chmod_at_nofollow(dir, target, mode) {
+            failures.push(FsError::io(error, &shown.join(target)));
+        }
+    }
+    failures
+}
+
+/// `action` 을 한 번 하고, 권한 때문에 막히면 그 항목의 권한을 풀고 한 번만 다시 한다.
+#[cfg(unix)]
+fn with_unblock<T>(
+    dir: &std::os::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    shown: &Path,
+    clear_failures: &mut Vec<FsError>,
+    mut action: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    match action() {
+        Err(error) if permission_blocked(&error) => {
+            clear_failures.extend(clear_block_at(dir, name, shown));
+            action()
+        }
+        other => other,
+    }
+}
+
+/// `parent` 안 폴더 `name` 의 트리를 지운다. 성분마다 `O_NOFOLLOW` 로 한 단계씩 열고, 안의 링크는 링크 자신을 지운다. 지우는
+/// 도중 없어진 항목은 성공이다.
+#[cfg(unix)]
+fn remove_tree_at(parent: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, shown: &Path, clear_failures: &mut Vec<FsError>)
+    -> std::io::Result<()> {
+    use crate::unix_sys::{open_dir_at, read_dir_names, stat_at_nofollow, unlink_at, ENOENT};
+    let absent = |error: &std::io::Error| error.raw_os_error() == Some(ENOENT);
+    let dir = match with_unblock(parent, name, shown, clear_failures, || open_dir_at(parent, name)) {
+        Ok(dir) => dir,
+        Err(error) if absent(&error) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let here = shown.join(name);
+    for child in read_dir_names(&dir)? {
+        let entry = match stat_at_nofollow(&dir, &child) {
+            Ok(entry) => entry,
+            Err(error) if absent(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        if entry.is_dir() {
+            remove_tree_at(&dir, &child, &here, clear_failures)?;
+        } else {
+            match with_unblock(&dir, &child, &here, clear_failures, || unlink_at(&dir, &child, false)) {
+                Err(error) if absent(&error) => {}
+                other => other?,
+            }
+        }
+    }
+    drop(dir);
+    match with_unblock(parent, name, shown, clear_failures, || unlink_at(parent, name, true)) {
+        Err(error) if absent(&error) => Ok(()),
+        other => other,
+    }
+}
+
+/// `force_rmtree(path, dir_fd=parent)` — `parent` 폴더 기술자 안의 이름 `name` 을 그 기술자에 묶어 지운다. `shown` 은 오류 글의 경로다.
+/// 시도마다 이름을 링크를 따라가지 않고 본다: 없음(`ENOENT`·`ENOTDIR`)은 성공, 그 밖의 stat 실패는 바로 오류(Python 은 성공, D9),
+/// 링크 뿌리는 지우지 않는다. 막힌 항목은 권한을 풀고 그 항목만 한 번 다시 하며, 실패한 시도는 `FORCE_DELETE_RETRY_WAIT` 를 기다려
+/// 처음부터 다시 한다. `FORCE_DELETE_RETRIES` 번 뒤 `Cleanup { tree: true }` 다. 중간 성분이 링크로 바뀌면 그 성분을 열지 못해
+/// 시도가 실패하고 트리 밖은 건드리지 않는다.
+#[cfg(unix)]
+pub fn force_rmtree_at(parent: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, shown: &Path) -> Result<(), FsError> {
+    use crate::unix_sys::{stat_at_nofollow, ENOENT, ENOTDIR};
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let entry = match stat_at_nofollow(parent, name) {
+            Ok(entry) => entry,
+            Err(error) if matches!(error.raw_os_error(), Some(code) if code == ENOENT || code == ENOTDIR) => return Ok(()),
+            Err(error) => return Err(FsError::io(error, shown)),
+        };
+        let mut clear_failures = Vec::new();
+        let base = shown.parent().unwrap_or(Path::new(""));
+        let outcome = if entry.is_symlink() {
+            Err(FsError::io_without_path(std::io::Error::other(SYMLINK_ROOT_TEXT)))
+        } else {
+            remove_tree_at(parent, name, base, &mut clear_failures).map_err(FsError::io_without_path)
+        };
+        let last = match outcome {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if attempt >= FORCE_DELETE_RETRIES {
+            return Err(FsError::Cleanup {
+                path: crate::paths::display(shown),
+                tree: true,
+                attempts: FORCE_DELETE_RETRIES,
+                last: Box::new(last),
+                clear_failures,
+            });
+        }
+        std::thread::sleep(FORCE_DELETE_RETRY_WAIT);
+    }
+}
+
+/// 링크를 따라가지 않은 항목 정체성 — Unix `(st_dev, st_ino)`, Windows `(볼륨 번호, 파일 번호)`(`GetFileInformationByHandle`,
+/// 재분석 지점을 따라가지 않고 폴더도 연다).
+pub fn file_identity_nofollow(path: &Path) -> std::io::Result<(u64, u128)> {
+    #[cfg(unix)]
+    {
+        let entry = crate::unix_sys::lstat_entry(path)?;
+        Ok((entry.dev, u128::from(entry.ino)))
+    }
+    #[cfg(windows)]
+    {
+        win_identity::file_identity_nofollow(path)
+    }
+}
+
+#[cfg(windows)]
+mod win_identity {
+    //! 손으로 적은 kernel32 선언 — 파일 정체성(볼륨 번호와 64비트 파일 번호).
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: *mut c_void, info: *mut ByHandleFileInformation) -> i32;
+    }
+
+    pub(super) fn file_identity_nofollow(path: &Path) -> io::Result<(u64, u128)> {
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        // SAFETY: 구조체는 정수뿐이라 0 바이트가 빈 값이다. 핸들은 호출 동안 산다.
+        let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut c_void, &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let index = (u128::from(info.file_index_high) << 32) | u128::from(info.file_index_low);
+        Ok((u64::from(info.volume_serial_number), index))
+    }
 }
 
 #[cfg(test)]

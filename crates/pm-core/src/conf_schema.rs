@@ -273,6 +273,10 @@ pub const REASONING_ALLOWED: [(&str, [&str; 5]); 2] = [
 ];
 
 /// 하네스 진행 신호 종류(`PROGRESS_SIGNAL_*`): 줄 단위 이벤트, 평문 증분, 종료 때 한 덩어리.
+/// `delegate.enabled` 의 켜짐 값(소문자로 본 값, 설정 화면이 보여 주는 목록)과 꺼짐 값. 둘 밖의 값은 오류다(R4-06 D2).
+pub const DELEGATE_ENABLED_VALUES: [&str; 4] = ["true", "1", "yes", "on"];
+pub const DELEGATE_DISABLED_VALUES: [&str; 4] = ["false", "0", "no", "off"];
+
 pub const PROGRESS_SIGNAL_EVENT_STREAM: &str = "event-stream";
 pub const PROGRESS_SIGNAL_PLAINTEXT: &str = "plaintext";
 pub const PROGRESS_SIGNAL_NONE: &str = "none";

@@ -20,6 +20,8 @@ pub mod conf_lint;
 pub mod conf_store;
 pub mod console;
 pub mod ctx;
+pub mod delegate_config;
+pub mod delegate_raw;
 pub mod delegate_records;
 pub mod doc_affected;
 pub mod doc_coverage;
