@@ -1105,7 +1105,13 @@ mod tests {
         child.wait().unwrap();
         // Windows 는 자식 핸들을 쥐고 있는 동안 프로세스 개체가 남아 열린다. 핸들을 놓은 뒤 본다.
         drop(child);
-        assert!(!pid_is_alive(Some(&JValue::Int(child_pid.into()))).unwrap());
+        // Windows 는 핸들을 놓은 바로 뒤에도 프로세스 개체가 잠깐 남아 열리고, 다른 시험이 띄운 프로세스가 같은 번호를 잠깐 다시
+        // 쓸 수 있다. 곧 거짓이 되므로 정해진 시간 안에 되풀이해 본다.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pid_is_alive(Some(&JValue::Int(child_pid.into()))).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "거둔 자식의 pid 가 5초 안에 없음으로 읽히지 않았다");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         for value in [JValue::Int(0), JValue::Int(-1), JValue::Bool(true), text("12"), JValue::Float(12.0), JValue::Null, JValue::BigInt("-99999999999999999999999999999999999999999".into())] {
             assert!(!pid_is_alive(Some(&value)).unwrap(), "{value:?}");
         }
