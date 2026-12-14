@@ -943,7 +943,9 @@ mod tests {
     #[test]
     fn board_submodule_with_real_git() {
         let dir = crate::tempdir::TempDir::new();
-        let root = dir.path().join("home");
+        // Windows 의 시험 임시 폴더는 `\\?\` 로 시작하는 경로이고 git 은 `-f` 인자의 그 꼴을 읽지 못한다(없는 파일로 본다).
+        // 제품의 홈 뿌리처럼 그 머리가 없는 경로로 둔다(Linux 에서는 바뀌는 것이 없다).
+        let root = std::path::PathBuf::from(dir.path().to_string_lossy().trim_start_matches(r"\\?\")).join("home");
         fs::create_dir_all(root.join(".project_manager/board/.git")).unwrap();
         let env = crate::env::Env::from_pairs(
             std::env::vars_os()

@@ -1073,7 +1073,8 @@ mod tests {
         let document = loads(out.trim_end()).unwrap();
         let JValue::Arr(slots) = document.get("slots").unwrap() else { panic!() };
         let remote_of = |index: usize| dumps(slots[index].get("remote").unwrap(), JsonLayout::OneLine);
-        let url = display(&remote);
+        // JSON 글 안에서는 Windows 경로의 역사선이 겹쳐 찍힌다.
+        let url = display(&remote).replace('\\', "\\\\");
         let upstream_head = home.git(&remote, &["rev-parse", "feat/x"]).trim().to_string();
         assert_eq!(remote_of(0), format!(r#"{{"url": "{url}", "upstream": {{"name": "origin/feat/x", "head": "{upstream_head}", "ahead": 0, "behind": 1}}}}"#));
         assert_eq!(remote_of(1), format!(r#"{{"url": "{url}", "upstream": {{"name": "origin/feat/gone", "head": null, "ahead": null, "behind": null}}}}"#));

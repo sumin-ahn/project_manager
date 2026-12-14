@@ -607,10 +607,12 @@ mod tests {
         home.write(".project_manager/board/tickets/open/T-px-002-open.md", OPENED);
         let (code, out, err) = run(&home, |ctx| task_end(ctx, "t1"));
         assert_eq!((code.as_str(), err.as_str()), ("0", ""), "{out}");
-        let tasks = display(&home.path(".project_manager/.local/tasks"));
+        // 출력의 경로는 OS 구분자로 찍힌다(Windows 는 역사선).
+        let tasks = display(&home.path(".project_manager").join(".local").join("tasks"));
+        let sep = std::path::MAIN_SEPARATOR;
         assert!(out.starts_with(&format!(
-            "✓ task 't1' 보유 슬롯 1개 idle 반납(worktree 유지·풀 재사용): work/code_1\n✓ 서술 폴더 아카이브 이동(삭제 아님·PM 홈): {tasks}/t1 → \
-             {tasks}/_ended/t1-20261210\nℹ task 지정 prefix 'px' 의 open 티켓(정보·경계 아님·차단 안 함):\n  - T-px-002 열린 티켓\n✓ task 't1' 종료 완료"
+            "✓ task 't1' 보유 슬롯 1개 idle 반납(worktree 유지·풀 재사용): work/code_1\n✓ 서술 폴더 아카이브 이동(삭제 아님·PM 홈): {tasks}{sep}t1 → \
+             {tasks}{sep}_ended{sep}t1-20261210\nℹ task 지정 prefix 'px' 의 open 티켓(정보·경계 아님·차단 안 함):\n  - T-px-002 열린 티켓\n✓ task 't1' 종료 완료"
         )), "{out}");
         assert!(out.contains("없음"), "{out}");
         assert_eq!(home.lease("work/code_1").unwrap().state, "idle");
@@ -654,11 +656,13 @@ mod tests {
         assert!(err.starts_with("[중단] ") && err.ends_with("  archive 후보: job-20260827, job-20260827-2\n"), "{err}");
         let (code, out, _) = run(&home, |ctx| task_reopen(ctx, "job", Some("job-20260827")));
         assert_eq!(code, "0");
-        let tasks = display(&home.path(".project_manager/.local/tasks"));
+        // 출력의 경로는 OS 구분자로 찍힌다(Windows 는 역사선).
+        let tasks = display(&home.path(".project_manager").join(".local").join("tasks"));
+        let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             out,
             format!(
-                "✓ task 'job' 동일 정체성 복원: {tasks}/_ended/job-20260827 → {tasks}/job\n  슬롯 대여 기록 재등록: prefix=None(reset) · 닫힘(종료 기록 \
+                "✓ task 'job' 동일 정체성 복원: {tasks}{sep}_ended{sep}job-20260827 → {tasks}{sep}job\n  슬롯 대여 기록 재등록: prefix=None(reset) · 닫힘(종료 기록 \
                  상태) · started=2026-12-10T00:00:00+00:00\n  다음 진입: `/pm-bootstrap --task job`\n"
             )
         );

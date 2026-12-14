@@ -346,13 +346,15 @@ mod tests {
         let home = home();
         let (code, out, err) = init(&home, &args());
         let root = root(&home);
+        // 출력의 서식 파일 경로는 OS 구분자로 찍힌다(Windows 는 역사선).
+        let template = [".project_manager", "wiki", "pm_state.template.md"].join(std::path::MAIN_SEPARATOR_STR);
         assert_eq!(code, "0", "{out}{err}");
         assert_eq!(
             out,
             format!(
                 "✓ areas.md 등록: repo=home | prefix=(빈 칼럼 · none 카테고리) | owner=(미상 — --owner·--task 미지정) | area_owner=t@t | git={root} | \
                  base=main\n✓ local.conf: py·ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
-                 (.project_manager/wiki/pm_state.template.md 에서)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
+                 ({template} 에서)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
                  엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · \
                  pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   `board.py new` 로 T-NNNN (none 카테고리) 발행\n\n"
             )
