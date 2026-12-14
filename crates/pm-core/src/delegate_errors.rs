@@ -38,6 +38,38 @@ impl From<DelegateError> for EngineError {
     }
 }
 
+/// `ReviewerTargetError` — 추가 리뷰어 대상 해소 거절. 표시 글은 Python `str(exc)` 그대로다(R4-01 이 넘긴 정의).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewerTargetError {
+    message: String,
+}
+
+impl ReviewerTargetError {
+    pub const TYPE_NAME: &'static str = "ReviewerTargetError";
+
+    pub fn new(message: impl Into<String>) -> Self {
+        ReviewerTargetError { message: message.into() }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for ReviewerTargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ReviewerTargetError {}
+
+impl From<ReviewerTargetError> for EngineError {
+    fn from(error: ReviewerTargetError) -> Self {
+        EngineError::new(ReviewerTargetError::TYPE_NAME, error.message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +83,14 @@ mod tests {
         assert_eq!(engine.kind, "DelegateError");
         assert_eq!(engine.detail, "묶음 기록이 없습니다: C-x");
         assert!(engine.causes.is_empty());
+    }
+
+    #[test]
+    fn reviewer_target_error_display_and_engine_kind() {
+        let error = ReviewerTargetError::new("추가 리뷰어 대상이 없습니다");
+        assert_eq!(error.to_string(), "추가 리뷰어 대상이 없습니다");
+        assert_eq!(error.message(), "추가 리뷰어 대상이 없습니다");
+        let engine: EngineError = error.into();
+        assert_eq!((engine.kind.as_str(), engine.detail.as_str()), ("ReviewerTargetError", "추가 리뷰어 대상이 없습니다"));
     }
 }

@@ -22,6 +22,8 @@ pub const ADDITIONAL_REVIEWER_TIMEOUT_KEY: &str = "additional_reviewer.timeout";
 pub const ADDITIONAL_REVIEWER_IDLE_TIMEOUT_KEY: &str = "additional_reviewer.idle_timeout";
 pub const ADDITIONAL_REVIEWER_INCOMPLETE_ROUND_LIMIT_KEY: &str = "additional_reviewer.incomplete_rounds_max";
 pub const ADDITIONAL_REVIEWER_SESSION_BUDGET_KEY: &str = "additional_reviewer.session_budget";
+/// 추가 리뷰어 진행 신호 선언 키(R4-07).
+pub const ADDITIONAL_REVIEWER_PROGRESS_SIGNAL_KEY: &str = "additional_reviewer.progress_signal";
 /// 마무리 조건 상한 — 코드 리뷰 라운드 수 상한.
 pub const REVIEW_ROUNDS_MAX_KEY: &str = "additional_reviewer.rounds_max";
 /// 라운드 기록 최상위의 세션 호출 예산 절 키.

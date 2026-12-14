@@ -185,6 +185,16 @@ pub fn today_local(clock: &dyn Clock) -> Result<String, EngineError> {
     Ok(text)
 }
 
+/// `datetime.now().strftime("%Y%m%d_%H%M%S")` — 현지 벽시계의 날짜·시각 숫자(raw 파일 이름 토막). Python `datetime.now()` 는
+/// `timezone` 을 만들지 않으므로 오프셋이 하루 이상이어도 글을 낸다(`today_local` 과 같다).
+pub fn now_local_compact(clock: &dyn Clock) -> Result<String, EngineError> {
+    let now = clock.now();
+    let text = iso_seconds(now, clock.local_offset(now)?);
+    // `YYYY-MM-DDTHH:MM:SS…` 앞 19글자에서 구분자를 뺀다.
+    let (date, time) = (&text[..DATE_TEXT_LENGTH], &text[DATE_TEXT_LENGTH + 1..DATE_TEXT_LENGTH + 9]);
+    Ok(format!("{}_{}", date.replace('-', ""), time.replace(':', "")))
+}
+
 /// `datetime.now(timezone.utc).strftime("%Y%m%d")`.
 pub fn utc_date_digits(clock: &dyn Clock) -> String {
     now_utc(clock)[..DATE_TEXT_LENGTH].replace('-', "")
@@ -356,6 +366,18 @@ mod tests {
     }
 
     /// 기대 글은 Python 3.12 `datetime.fromtimestamp(t, timezone.utc).isoformat(...)` 실측이다.
+    /// `now_local_compact` — 현지 오프셋을 더한 벽시계(UTC 아님), 자리 수 고정, 날 경계를 넘는 오프셋.
+    #[test]
+    fn now_local_compact_uses_the_local_wall_clock() {
+        let compact = |secs, offset| now_local_compact(&FixedClock { at: at(secs), offset }).unwrap();
+        assert_eq!(compact(1_781_000_000, 0), "20260609_101320");
+        assert_eq!(compact(1_781_000_000, 32_400), "20260609_191320");
+        assert_eq!(compact(1_781_046_000, 32_400), "20260610_080000");
+        assert_eq!(compact(0, -1), "19691231_235959");
+        assert_eq!(compact(0, 90_000), "19700102_010000", "하루 이상의 오프셋도 글을 낸다");
+        assert!(now_local_compact(&FailingClock).is_err());
+    }
+
     #[test]
     fn utc_iso_micros_and_auto_follow_isoformat() {
         let t0 = UtcInstant { secs: 1_796_950_923, micros: 0 };

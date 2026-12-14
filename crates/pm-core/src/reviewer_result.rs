@@ -38,6 +38,23 @@ cached_regex!(raw_artifact_re, r"\b(?:additional_reviewer|pm_delegate)_[A-Za-z0-
 // `_SESSION_TRANSCRIPT_RE` — `\w` 는 regex crate 표(D6).
 cached_regex!(session_transcript_re, r"[\w~.:/\\-]*(?:\.claude[/\\]projects|\.codex[/\\]sessions)[/\\][\w.:@/\\-]*");
 
+// ── 대상 해소 상수 (R4-07) ────────────────────────────────────────────
+
+pub const ADDITIONAL_REVIEWER_PREFIX: &str = "additional_reviewer";
+pub const ADDITIONAL_REVIEWER_HARNESS_KEY: &str = "additional_reviewer.harness";
+pub const ADDITIONAL_REVIEWER_MODEL_KEY: &str = "additional_reviewer.model";
+pub const ADDITIONAL_REVIEWER_REASONING_KEY: &str = "additional_reviewer.reasoning";
+/// 대상 tuple 키 셋(이 차례로 읽는다).
+pub const ADDITIONAL_REVIEWER_KEYS: [&str; 3] = [ADDITIONAL_REVIEWER_HARNESS_KEY, ADDITIONAL_REVIEWER_MODEL_KEY, ADDITIONAL_REVIEWER_REASONING_KEY];
+/// 대상 출처 — 구조화 tuple 하나뿐이다.
+pub const REVIEWER_SOURCE_STRUCTURED: &str = "structured";
+/// 엔진이 "모델 미고정" 을 뜻하는 낱말(거절 글에는 이 정렬 순서로 적는다).
+pub const RESERVED_MODEL_VALUES: [&str; 2] = ["default", "unpinned-model"];
+/// 추가 리뷰어 실행 역할(설정으로 바꾸지 못한다).
+pub const REVIEWER_ROLE: &str = "code-reviewer";
+/// 명령 글에서 opencode 프롬프트 파일 자리를 대신하는 글.
+pub const REVIEWER_PROMPT_FILE_PLACEHOLDER: &str = "<prompt-file>";
+
 /// 리뷰어 산출 판정 — 반려(must-fix 있음)와 통과 선언.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verdict {
