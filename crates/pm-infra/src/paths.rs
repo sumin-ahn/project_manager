@@ -16,6 +16,9 @@ const PM_DIR_NAME: &str = ".project_manager";
 const GIT_DIR_NAME: &str = ".git";
 const GIT_SUFFIX: &str = "git";
 const BARE_REPOS_DIR_NAME: &str = ".repos";
+const REPO_HOOKS_DIR_NAME: &str = "repo-hooks";
+const PM_BIN_DIR_NAME: &str = "bin";
+const PM_PROGRAM_NAME: &str = "pm";
 const COMMONDIR_NAME: &str = "commondir";
 const GITDIR_POINTER_PREFIX: &str = "gitdir:";
 const BOARD_DIR_NAME: &str = "board";
@@ -620,6 +623,25 @@ pub fn repos_dir(home: &Home) -> PathBuf {
 /// `bare_repo_path(home, repo)` — `.repos/<repo>.git`.
 pub fn bare_repo_path(home: &Home, repo: &str) -> PathBuf {
     repos_dir(home).join(format!("{repo}.{GIT_SUFFIX}"))
+}
+
+/// 보호 훅 폴더의 부모(`repo_hooks_dir`) — `<홈 .local>/repo-hooks`. 저장소마다 `<이름>/` 아래 훅 파일 둘과 우회 기록을 둔다.
+pub fn repo_hooks_dir(home: &Home) -> PathBuf {
+    home.local_dir.join(REPO_HOOKS_DIR_NAME)
+}
+
+/// 홈에 놓인 `pm` 실행 파일 — `<홈>/.project_manager/bin/pm`(Windows `pm.exe`). 훅 파일이 이 절대 경로를 부른다(R7-06 설계 14장 P7,
+/// R6-07 이 먼저 합쳐지면 그 함수를 쓴다).
+pub fn pm_executable(home: &Home) -> PathBuf {
+    home.root.join(PM_DIR_NAME).join(PM_BIN_DIR_NAME).join(format!("{PM_PROGRAM_NAME}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// sh 가 읽는 경로 글 — UTF-8 이어야 하고(아니면 엔진 오류) Windows 는 구분자를 `/` 로 쓴다(Git for Windows 의 sh).
+pub fn sh_path_text(path: &Path) -> Result<String, EngineError> {
+    let Some(text) = path.to_str() else {
+        return Err(EngineError::new("UnicodeEncodeError", format!("훅 파일에 적을 경로가 UTF-8 이 아니다: {}", display(path))));
+    };
+    Ok(if cfg!(windows) { text.replace('\\', "/") } else { text.to_string() })
 }
 
 /// `_slot_from_worktree_path(home, path)` — 작업 폴더 경로 → 슬롯 식별자 `work/<이름>`(`work/` 바로 아래 한 마디만). 두 경로를

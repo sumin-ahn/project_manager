@@ -284,23 +284,27 @@ def unported_key_count(home: Path, environment: dict[str, str]) -> int:
 
 
 def run_side(side: str, home: Path, steps: list[dict], environment: dict[str, str]) -> list:
-    """단계마다 (이름, 결과, 끝 상태, Rust lint 의 옮기지 않는 키 수, 그 단계 TZ 로 잰 실행 날짜). Python 쪽 수는 0 이다."""
+    """단계마다 (이름, 결과, 끝 상태, Rust lint 의 옮기지 않는 키 수, 그 단계 TZ 로 잰 실행 날짜, 적용한 출력 규칙). Python 쪽 수는 0
+    이다. Rust 쪽은 단계 앞 홈의 훅이 Python 판이 쓴 것이면 다시 쓰기 알림 줄을 지운다(보호 훅 모형 ④)."""
     rows = []
     for step in steps:
+        written = rules.python_written_hooks(home) if side == "rs" else (frozenset(), False)
         completed = run_step(side, home, step, environment)
+        stderr, hook_rules = rules.strip_hook_migration_notices(completed.stderr, *written)
+        completed = subprocess.CompletedProcess(completed.args, completed.returncode, completed.stdout, stderr)
         date = local_date(step.get("tz", DEFAULT_TZ))
         unported = unported_key_count(home, environment) if side == "rs" else 0
-        rows.append((" ".join(step["args"]) or "(인자 없음)", completed, end_state(home, environment), unported, date))
+        rows.append((" ".join(step["args"]) or "(인자 없음)", completed, end_state(home, environment), unported, date, hook_rules))
     return rows
 
 
 def judge(case: str, name: str, python: tuple, rust: tuple, known_times: frozenset[str], comparison) -> bool:
     """한 단계의 두 판 결과를 맞대 줄 하나를 더한다. 같으면(규칙 없이) 참. `known_times` 는 사례 시작 사본 대여 기록의 기록 시각."""
-    _, python_run, python_state, _, python_date = python
-    _, rust_run, rust_state, unported, rust_date = rust
+    _, python_run, python_state, _, python_date, _ = python
+    _, rust_run, rust_state, unported, rust_date, hook_rules = rust
     row = {"home": CASE, "case": f"{case}: {name}", "summary": name}
     outputs = (python_run.stdout, python_run.stderr, rust_run.stdout, rust_run.stderr)
-    applied: list[str] = []
+    applied: list[str] = list(hook_rules)
     differing = []
     if python_run.returncode != rust_run.returncode:
         differing.append("종료 코드")

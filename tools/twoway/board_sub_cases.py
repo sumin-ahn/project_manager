@@ -267,9 +267,12 @@ def none_and_walk(h: Home) -> list[dict]:
 
 
 def broken_sidecar(h: Home) -> list[dict]:
-    """M29 — 보호 훅 engine-root 표지의 첫 줄이 비었다."""
-    hooks = h.home / "hooks-b"
-    prepare = [h.script(), h.verify(f"command: {h.command('pass')}"), h.live("pass"), ["write", "hooks-b/engine-root", "\n"],
+    """M29 — 보호 훅 폴더 꼴(`<뿌리>/.project_manager/.local/repo-hooks/code`)의 뿌리에 두 판의 표지(Python `tools/board.py`, Rust
+    `install.json`)가 다 없다(R7-06 설계 12.1절. 빈 첫 줄 사례는 sidecar 가 없어져 지웠다). 두 판 모두 무효이고 글이 같다."""
+    root = h.home / "broken-root"
+    hooks = root / ".project_manager" / ".local" / "repo-hooks" / "code"
+    prepare = [h.script(), h.verify(f"command: {h.command('pass')}"), h.live("pass"),
+               ["write", "broken-root/.project_manager/.local/repo-hooks/code/engine-root", f"{root}\n"],
                ["home-git", "-C", SLOT, "config", "core.hooksPath", str(hooks)]]
     return [
         step("M29 regression run", "regression", "run", "--task", TASK, before=prepare),
@@ -280,13 +283,14 @@ def broken_sidecar(h: Home) -> list[dict]:
 
 
 def hooks_path_drift(h: Home) -> list[dict]:
-    """M30 — 라이브 명령이 실행 중 슬롯 `core.hooksPath` 를 지우면 증거 다시 확인이 evidence-drift 로 닫는다(F-001)."""
+    """M30 — 라이브 명령이 실행 중 슬롯 `core.hooksPath` 를 지우면 증거 다시 확인이 evidence-drift 로 닫는다(F-001). 훅 폴더는 꼴 맞는 자리에
+    두고 뿌리에 두 판의 표지를 함께 둔다(R7-06 설계 12.1절)."""
     engine = h.home / "engine-c"
-    hooks = h.home / "hooks-c"
+    hooks = engine / ".project_manager" / ".local" / "repo-hooks" / "code"
     prepare = [h.script(), h.verify(f"command: {h.command('pass')}"), h.live("unset-hooks"), h.platforms(("arm", "platform")),
                ["write", "engine-c/.project_manager/tools/board.py", ""],
-               ["write", "engine-c/.project_manager/.local/.keep", ""],
-               ["write", "hooks-c/engine-root", f"{engine}\n"],
+               ["write", "engine-c/.project_manager/install.json", "{}"],
+               ["write", "engine-c/.project_manager/.local/repo-hooks/code/engine-root", f"{engine}\n"],
                ["home-git", "-C", SLOT, "config", "core.hooksPath", str(hooks)]]
     return [
         step("M30 core run", "regression", "run", "--task", TASK, before=prepare),
@@ -306,6 +310,6 @@ def scenarios(home: Path) -> list[tuple[str, list[dict]]]:
         ("R4-04 M24~M26 라이브 기록", live_records(h)),
         ("R4-04 M27 릴리즈 증거", release_evidence(h)),
         ("R4-04 M28 none·순회", none_and_walk(h)),
-        ("R4-04 M29 sidecar 무효", broken_sidecar(h)),
+        ("R4-04 M29 기록 자리 무효", broken_sidecar(h)),
         ("R4-04 M30 hooksPath 바뀜", hooks_path_drift(h)),
     ]

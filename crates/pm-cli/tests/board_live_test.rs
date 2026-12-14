@@ -910,20 +910,28 @@ fn t0929_selected_workspace_readonly_cwd_reference_preserved() {
 
 // ── 라이브 시험 기록 자리(engine-root) ───────────────────────────────────
 
-/// 엔진 뿌리(표지 `board.py` 와 `.local`) 폴더.
-fn engine_root(v: &VerifyHome) -> PathBuf {
-    let engine = v.home.tmp.0.join("engine");
-    std::fs::create_dir_all(engine.join(".project_manager/tools")).unwrap();
+/// 엔진 뿌리 — 홈 표지 `install.json` 과 `.local` 을 갖춘 폴더(R7-06 설계 11.2절).
+fn engine_root_named(v: &VerifyHome, name: &str) -> PathBuf {
+    let engine = v.home.tmp.0.join(name);
     std::fs::create_dir_all(engine.join(".project_manager/.local")).unwrap();
-    std::fs::write(engine.join(".project_manager/tools/board.py"), "").unwrap();
+    std::fs::write(engine.join(".project_manager/install.json"), "{}").unwrap();
     engine
 }
 
-/// 트리의 `core.hooksPath` 를 훅 폴더로 두고 그 옆 `engine-root` 에 엔진 뿌리 한 줄을 쓴다.
-fn hooks_to(v: &VerifyHome, tree: &Path, engine: &Path) {
-    let hooks = v.home.tmp.0.join("hooks");
+fn engine_root(v: &VerifyHome) -> PathBuf {
+    engine_root_named(v, "engine")
+}
+
+/// 뿌리 아래 보호 훅 폴더 꼴 `<뿌리>/.project_manager/.local/repo-hooks/app`(폴더를 만든다).
+fn hook_folder(root: &Path) -> PathBuf {
+    let hooks = root.join(".project_manager/.local/repo-hooks/app");
     std::fs::create_dir_all(&hooks).unwrap();
-    std::fs::write(hooks.join("engine-root"), format!("{}\n", engine.display())).unwrap();
+    hooks
+}
+
+/// 트리의 `core.hooksPath` 를 엔진 뿌리 아래 보호 훅 폴더로 둔다.
+fn hooks_to(v: &VerifyHome, tree: &Path, engine: &Path) {
+    let hooks = hook_folder(engine);
     v.home.git(tree, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
 }
 
@@ -997,9 +1005,7 @@ fn live_command_that_changes_hooks_path_is_evidence_drift() {
         let git_args = if change == "unset" {
             "config --unset core.hooksPath".to_string()
         } else {
-            let other = v.home.tmp.0.join("other-hooks");
-            std::fs::create_dir_all(&other).unwrap();
-            std::fs::write(other.join("engine-root"), format!("{}\n", engine_root_other(&v).display())).unwrap();
+            let other = hook_folder(&engine_root_other(&v));
             format!("config core.hooksPath {}", other.display())
         };
         v.conf(&format!("qa.live.cmd={}", live_script(&v, &format!("live-{change}"), &git_args)));
@@ -1038,11 +1044,7 @@ fn core_anchor_on_gitless_slot_is_an_engine_error() {
 
 /// 다른 엔진 뿌리(표지를 갖춘 두 번째 폴더).
 fn engine_root_other(v: &VerifyHome) -> PathBuf {
-    let engine = v.home.tmp.0.join("engine-other");
-    std::fs::create_dir_all(engine.join(".project_manager/tools")).unwrap();
-    std::fs::create_dir_all(engine.join(".project_manager/.local")).unwrap();
-    std::fs::write(engine.join(".project_manager/tools/board.py"), "").unwrap();
-    engine
+    engine_root_named(v, "engine-other")
 }
 
 #[test]
@@ -1067,16 +1069,13 @@ fn record_solo_records_at_repo_local() {
 #[test]
 fn record_broken_engine_root_fails_loud_no_write() {
     let v = live_home("loc-broken", Fake::Pass);
-    for content in ["\n", "/nowhere/engine\n"] {
-        let hooks = v.home.tmp.0.join("hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        std::fs::write(hooks.join("engine-root"), content).unwrap();
-        v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
-        let run = record_at(&v, &v.slot);
-        code(&run, 1);
-        assert!(run.err.starts_with("live-test: fail — 보호훅 engine-root sidecar 무효"), "{run:?}");
-        assert!(v.record("live-test.json").is_none());
-    }
+    // 보호 훅 폴더 꼴인데 그 뿌리에 홈 표지가 없다(R7-06 설계 11.2절. 빈 첫 줄 사례는 sidecar 가 없어져 지웠다).
+    let hooks = hook_folder(&v.home.tmp.0.join("nowhere-engine"));
+    v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    let run = record_at(&v, &v.slot);
+    code(&run, 1);
+    assert!(run.err.starts_with("live-test: fail — 보호훅 engine-root sidecar 무효"), "{run:?}");
+    assert!(v.record("live-test.json").is_none());
 }
 
 #[test]
@@ -1121,9 +1120,7 @@ fn check_rev_mismatch_against_engine_root() {
 #[test]
 fn check_broken_engine_root_fails_loud() {
     let v = live_home("loc-chk-broken", Fake::Pass);
-    let hooks = v.home.tmp.0.join("hooks");
-    std::fs::create_dir_all(&hooks).unwrap();
-    std::fs::write(hooks.join("engine-root"), "\n").unwrap();
+    let hooks = hook_folder(&v.home.tmp.0.join("nowhere-engine"));
     v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
     let check = check_at(&v, "abcdef0", &v.slot);
     code(&check, 1);

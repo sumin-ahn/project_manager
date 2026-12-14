@@ -1,7 +1,7 @@
 //! `pm board init` — 클론마다 한 번의 준비: 등록부 행, local.conf, pm_state, board submodule 설정 (Python `cli/board_init.py`).
 //!
 //! 확인과 거절은 모두 등록부·local.conf 쓰기보다 앞선다. 잠금 순서는 board 잠금 → local.conf 잠금이고 board 동기는 board 잠금 밖에서
-//! 부른다. pre-push 훅은 설치하지 않는다(7단계, 대조 규칙 '미룬 훅 설치'). `runtime.py` 줄은 쓰지 않는다(P4). Python 판과 다른 곳:
+//! 부른다. PM 홈 pre-push 훅(`pm` 을 부르는 짧은 훅 파일)은 자기 `.git` 의 훅 폴더에 쓴다(R7-06). `runtime.py` 줄은 쓰지 않는다(P4). Python 판과 다른 곳:
 //! 막는 구표기 키가 있으면 등록부를 바꾸기 전에 멈추고(D7), 첫 행 좌표나 같은 저장소 행을 구할 때 홈이 자기 git 저장소의 최상위가
 //! 아니면 거절하며(D5), submodule 설정 실패는 엔진 오류다(D8).
 
@@ -9,6 +9,7 @@ use crate::cli::InitArgs;
 use crate::task_args::actor_session_override;
 use pm_core::areas_rules::{row_get, validate_repo_name, AREAS_CELL_BREAKERS, SELF_COORDINATES_UNKNOWN};
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::git_hook_rules::HOME_HOOK_INSTALLED;
 use pm_core::ticket_access::AreaRow;
 use pm_core::ticket_rules::validate_prefix;
 use pm_infra::areas_store::{
@@ -20,6 +21,7 @@ use pm_infra::clock::today_local;
 use pm_infra::conf_lint::lint_local_conf_keys;
 use pm_infra::conf_store::write_init_local_conf;
 use pm_infra::ctx::Ctx;
+use pm_infra::git_hooks::install_home_hook;
 use pm_infra::fs::{board_lock, is_absent, read_text, write_atomic, FsError};
 use pm_infra::lease_store::{leased_sessions, user_name};
 use pm_infra::paths::{areas_file, display, leases_file, rel_to_repo, wiki_dir};
@@ -122,6 +124,10 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
         ctx.out.line(&format!("  ⚠ {}", finding.detail));
     }
     seed_pm_state(ctx)?;
+    // 미설치면 사유를 `install_home_hook` 이 표준 오류에 남긴다 — 여기서는 설치한 자리를 밝힌다.
+    if install_home_hook(ctx)? {
+        ctx.out.line(HOME_HOOK_INSTALLED);
+    }
     if configure_board_submodule(ctx.git, &ctx.home)? {
         ctx.out.line("✓ board submodule ignore=all 설정 (코드 git 누출 0)");
     }
@@ -354,7 +360,8 @@ mod tests {
             format!(
                 "✓ areas.md 등록: repo=home | prefix=(빈 칼럼 · none 카테고리) | owner=(미상 — --owner·--task 미지정) | area_owner=t@t | git={root} | \
                  base=main\n✓ local.conf: py·ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
-                 ({template} 에서)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
+                 ({template} 에서)\n✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks (lint 통과 조건은 항상 · 회귀 통과 조건은 PM 홈이 담은 등록 저장소가 있을 \
+                 때만)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
                  엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · \
                  pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   `board.py new` 로 T-NNNN (none 카테고리) 발행\n\n"
             )
@@ -368,7 +375,8 @@ mod tests {
         assert_eq!(conf.len(), 235, "{conf}");
         assert!(conf.starts_with('#') && !conf.contains("runtime.py"), "{conf}");
         assert_eq!(home.read(".project_manager/wiki/pm_state.md"), "# pm_state\n갱신: 2026-12-10\n");
-        assert!(!home.path(".git/hooks/pre-push").exists());
+        // R7-06: PM 홈 pre-push 훅(서명 있는 짧은 훅 파일)을 자기 `.git/hooks` 에 쓴다.
+        assert!(home.read(".git/hooks/pre-push").contains("# pm pre-push gate (pm 이 쓴 파일. 고치지 말 것)\nexec '"));
     }
 
     /// `test_cmd_init_without_prefix_is_idempotent`, `test_repeated_init_is_byte_identical`, `test_init_rerun_preserves_custom_operational_keys`,

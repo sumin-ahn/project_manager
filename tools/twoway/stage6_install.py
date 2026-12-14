@@ -8,7 +8,7 @@
 
 묶음 "에이전트 카드": 홈은 Python `pm_import.py --new` 로 claude·opencode·셋 모두를 만든다. 사례마다 사본 뿌리에 준비 동작을 하고
 Python `config init`(고정 시계 드라이버)과 Rust `config init`(`pm_drive` 예제)을 돈다. 비교는 R3-06 init 비교(`stage3.config_judge`,
-'미룬 훅 설치'·옮기지 않는 키 규칙 포함)에 어댑터 폴더 트리, 홈 밖 폴더 트리, 홈 `git status` 를 더한 것이다. 사례의 이름 붙은 규칙은
+'보호 훅 모형'·옮기지 않는 키 규칙 포함)에 어댑터 폴더 트리, 홈 밖 폴더 트리, 홈 `git status` 를 더한 것이다. 사례의 이름 붙은 규칙은
 그 앞에 건다. 권한을 바꾼 사례는 상태를 읽은 뒤 권한을 되돌린다.
 """
 import hashlib

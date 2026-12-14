@@ -1,4 +1,4 @@
-//! 실제 실행 파일 `pm --home <홈> board init` 시험(R3-06 설계 7장): 새 local.conf 235바이트(`runtime.py` 줄 없음), 훅을 쓰지 않음, git
+//! 실제 실행 파일 `pm --home <홈> board init` 시험(R3-06 설계 7장): 새 local.conf 235바이트(`runtime.py` 줄 없음), PM 홈 pre-push 훅(R7-06), git
 //! 아닌 홈의 거절(D5), 구표기 키 홈의 부분 init 없음(D7), submodule 홈의 `ignore = all` 과 누출 0, board git 을 dirty 로 두지 않음.
 //! 출력 글과 갈래는 `board_init::tests` 가 본다.
 
@@ -19,7 +19,8 @@ fn home_git(home: &SlotHome) {
     home.git(&home.home, &["commit", "-q", "-m", "home"]);
 }
 
-/// `test_init_absent_writes_full_default`(실행 파일 몫) — 새 local.conf 는 235바이트, pre-push 훅을 쓰지 않는다, pm_state 를 만든다.
+/// `test_init_absent_writes_full_default`(실행 파일 몫) — 새 local.conf 는 235바이트, PM 홈 pre-push 훅(짧은 훅 파일, R7-06)을 쓴다,
+/// pm_state 를 만든다.
 /// `test_init_leaves_board_clean_and_claim_not_blocked` — board git 홈(B)에서 init 뒤 board 작업 트리가 깨끗하다(등록부는 커밋·올림).
 #[test]
 fn fresh_init_bytes_and_clean_board() {
@@ -31,7 +32,9 @@ fn fresh_init_bytes_and_clean_board() {
     let conf = std::fs::read(home.home.join(LOCAL_CONF)).unwrap();
     assert_eq!(conf.len(), 235);
     assert!(!String::from_utf8(conf).unwrap().contains("runtime.py"));
-    assert!(!home.home.join(".git/hooks/pre-push").exists());
+    let hook = std::fs::read_to_string(home.home.join(".git/hooks/pre-push")).unwrap();
+    assert!(hook.starts_with("#!/bin/sh\n# pm pre-push gate (pm 이 쓴 파일. 고치지 말 것)\nexec '") && hook.ends_with(" hook git home-pre-push\n"), "{hook}");
+    assert!(run.out.contains("✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks"), "{}", run.out);
     assert!(home.home.join(".project_manager/wiki/pm_state.md").is_file());
     assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "");
     assert_eq!(home.board_commits(), commits + 1);
@@ -83,4 +86,28 @@ fn submodule_home_gets_ignore_all() {
     assert_eq!(home.git(&home.home, &["status", "--porcelain"]), "");
     home.git(&home.home, &["add", "-A"]);
     assert_eq!(home.git(&home.home, &["diff", "--cached", "--name-only"]), "");
+}
+
+/// R7-06(옮김 `test_install_leaves_a_hook_without_the_pm_signature`·`test_hook_refuses_hooks_path_outside_own_git` 의 실행 파일 몫, H06·H07) —
+/// `board init` 은 서명 없는 남의 pre-push 를 두고 생략 줄을 내며, 자기 `.git` 밖 `core.hooksPath` 에는 쓰지 않는다. 서명 있는 다른
+/// 본문은 다시 쓴다.
+#[test]
+fn init_keeps_a_foreign_hook_and_never_writes_outside_own_git() {
+    let home = SlotHome::new("init-hooks", Layout::A);
+    home_git(&home);
+    let hook = home.home.join(".git/hooks/pre-push");
+    std::fs::write(&hook, "#!/bin/sh\necho 남의 훅\n").unwrap();
+    let run = home.ok(&["board", "init"]);
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), "#!/bin/sh\necho 남의 훅\n");
+    assert!(run.err.contains("pre-push 훅: 설치 생략 — 이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다("), "{}", run.err);
+    assert!(!run.out.contains("✓ pre-push 훅 설치"), "{}", run.out);
+    std::fs::write(&hook, "#!/bin/sh\n# pm pre-push gate rev 5\n").unwrap();
+    let run = home.ok(&["board", "init"]);
+    assert!(run.out.contains("✓ pre-push 훅 설치"), "{}", run.out);
+    assert!(std::fs::read_to_string(&hook).unwrap().ends_with(" hook git home-pre-push\n"));
+    let outside = home.home.parent().unwrap().join("outside-hooks");
+    home.git(&home.home, &["config", "core.hooksPath", outside.to_str().unwrap()]);
+    let run = home.ok(&["board", "init"]);
+    assert!(run.err.contains("pre-push 훅: 설치 생략 — 해소된 훅 폴더가 자기 `.git` 밖입니다"), "{}", run.err);
+    assert!(!outside.join("pre-push").exists());
 }

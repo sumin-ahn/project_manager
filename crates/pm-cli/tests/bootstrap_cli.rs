@@ -701,10 +701,13 @@ fn task_multiple_slots_verify_section_lists_all_owned_workspaces() {
     assert_eq!(text(key(key(&value, "git"), "task_cwd_slot")), "work/code_1");
 }
 
-/// `test_task_verify_red_record_does_not_block_bootstrap` — 빨강 기록은 들어가는 것을 막지 않고 검증 절에 적힌다.
+/// `test_task_verify_red_record_does_not_block_bootstrap` — 빨강 기록은 들어가는 것을 막지 않고 검증 절에 적힌다. `repo add` 가 bare 에
+/// 보호 훅 폴더를 이었으므로(R7-06) 슬롯 기록 자리는 그 꼴의 뿌리(이 홈)이고, 뿌리에 홈 표지 `install.json` 이 있어야 기록 자리가
+/// 무효가 아니다(설계 11.2절, 설치된 홈에는 늘 있다).
 #[test]
 fn task_verify_red_record_does_not_block_bootstrap() {
     let boot = Boot::new("boot-red");
+    std::fs::write(boot.home().join(".project_manager/install.json"), "{}").unwrap();
     boot.code(1);
     boot.s.ok(&["config", "task", "new", "t1"]);
     boot.hold("t1", "feat1");

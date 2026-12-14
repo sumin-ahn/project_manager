@@ -3,7 +3,7 @@
 //!
 //! 계획 단계는 세션 기록 가져가기(PM 판단 K1) 말고 아무것도 쓰지 않는다: 보유 슬롯 조회, 슬롯 확인(`.git` 없는 폴더는 git 0회로 엔진
 //! 오류), PM 홈 git 확인, 정체성(세션 기록·task 행·보관·pm_state), 슬롯 결함, 검증 미리 확인, 다른 창 재료. 쓰기 단계는 task 열기
-//! (대여 기록 잠금 한 구간, 잠금 안 다시 판정), 최신 맞추기, 모으기, 출력이다. 출력은 다 모은 뒤 한 번에 낸다. Ctrl+C 깃발은 계획
+//! (대여 기록 잠금 한 구간, 잠금 안 다시 판정), PM 홈 훅 다시 쓰기와 보호 훅 맞추기(R7-06), 최신 맞추기, 모으기, 출력이다. 출력은 다 모은 뒤 한 번에 낸다. Ctrl+C 깃발은 계획
 //! 단계 끝과 쓰기 단계 끝에서 보고 130 으로 끝난다. 사본 홈 확인과 board 조회(같은 프로세스의 `pm board list`·`lint`)는 pm-cli 가 한다.
 
 use crate::bootstrap_collect::{
@@ -13,6 +13,7 @@ use crate::bootstrap_collect::{
 use crate::bootstrap_slots::{slot_fault, slot_row};
 use crate::clock::kst_minute_text;
 use crate::ctx::Ctx;
+use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, reconcile_protected_hooks};
 use crate::lease_store::runtime_skill_entry_prefix;
 use crate::paths::{display, leases_file, log_file, task_pm_state_file, task_session_claim_file};
 use crate::pool_store::{list_tasks, slots_for_task_strict};
@@ -31,6 +32,7 @@ use pm_core::bootstrap_report::{
 };
 use pm_core::bootstrap_rules::{parse_board_counts, parse_claimed_tickets, parse_open_tickets};
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::git_hook_rules::HOME_HOOK_REWRITTEN_BOOTSTRAP;
 use pm_core::session_history::{infer_next_session_num, infer_next_task_session_num};
 use pm_core::task_rules::no_task_session_claim_text;
 use pm_core::worktree_records::{Lease, Task};
@@ -286,6 +288,19 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: 
     }
     if !outcome.switched.is_empty() {
         ctx.out.err_line(&switched_notice(&outcome.switched));
+    }
+    // 4번 자리(R7-06): pull 로 판이 오른 clone 도 lint 앞에서 서명 있는 PM 홈 훅을 지금 내용으로 다시 쓴다.
+    if home_hook_needs_rewrite(ctx)? && install_home_hook(ctx)? {
+        ctx.out.err_line(HOME_HOOK_REWRITTEN_BOOTSTRAP);
+    }
+    // 6번 자리(R7-06): 보유 슬롯 저장소마다(처음 나온 차례) 보호 훅 파일·bare 연결을 맞춘다. 설치 실패는 엔진 오류다.
+    let mut reconciled: Vec<&str> = Vec::new();
+    for (lease, _) in &slots {
+        let repo = lease.repo.as_str();
+        if !repo.is_empty() && !reconciled.contains(&repo) {
+            reconciled.push(repo);
+            reconcile_protected_hooks(ctx, repo)?;
+        }
     }
     let held: Vec<(Lease, PathBuf)> =
         slots.iter().filter_map(|(lease, path)| path.clone().map(|path| (lease.clone(), path))).collect();

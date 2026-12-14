@@ -24,20 +24,20 @@
   `[엔진 오류] TypeError: 티켓 frontmatter 가 매핑이 아닙니다 — <경로> (<형>)` 이고 두 형 이름이 같을 때. 그 앞 줄들은 같아야 한다.
 - 규칙 5 의 lint 갈래(T-1117 다른 동작 4): 종료 코드가 (1, 1) 이고 Rust 표준 출력에 lint 머리 줄(`⚠️  N lint issue(s)`)이
   있을 때도 규칙 5 와 같은 조건(traceback 끝 줄, 두 표준 출력·표준 오류의 앞부분, YAML 글 가리기)으로 설명한다.
-- 미룬 검사(T-1117, 2단계 설계 표 9.2 9번): Rust `lint --blocking` 은 pre-push 훅 낡음 검사를 하지 않는다(7단계). Python
-  표준 오류에서 `pre-push 훅: ` 으로 시작하는 줄을 뺀 뒤 비교한다. 거절(종료 코드·표준 출력이 다름)은 설명하지 않는다.
 - 옮기지 않는 키의 lint 갈래(T-1117 다른 동작 3, 3단계 설계 표 7.7 12번): Rust 키 표에 `runtime.py` 가 없어 Rust `lint` 표준
   출력의 `[local-conf-unknown-key]` 줄 키 목록에 `` `runtime.py` `` 가 더 있다. 그 키를 목록에서 빼고(목록이 비면 줄을 빼고 머리
   줄의 총수를 1 줄임) 비교한다. `refresh` 의 건수 줄은 장치가 같은 상태에서 Rust `lint` 를 한 번 더 돌려 모르는 키 줄이
   `runtime.py` 하나뿐일 때만 Rust 건수에서 1 을 뺀다(`refresh_count_adjust`).
-- 규칙 9 미룬 훅 설치(T-1118 설계 D1, 7단계까지): Python 판만 내는 보호 훅 줄을 Python 쪽에서만 지운다. 표준 출력의
-  `✓ 보호 브랜치 pre-push + pre-commit 훅 ` 으로 시작하는 줄, 표준 오류의 `[경고] 보호 브랜치 훅 sidecar 를 ` 으로 시작하는 줄과
-  그 뒤 `  → 재실행(멱등): ` 줄, 표준 출력(`repo protected` 보기)의 `  훅 sidecar: ` 로 시작하는 줄과 바로 뒤 `    → ` 로 시작하는
-  줄(있으면). Rust 가 그 줄을 내면 차이로 남는다.
-  끝 상태의 훅 자리(`.local/repo-hooks/`, bare 설정 `core.hookspath`)는 대조가 두 판 모두에서 뺀다.
-- 규칙 9 의 init 갈래(T-1119 넓힘): `board init` 의 Python 표준 출력 `✓ pre-push 훅 설치 — ` 으로 시작하는 줄, 표준 오류의
-  `pre-push 훅: 설치 생략 — ` 으로 시작하는 줄을 Python 쪽에서만 지운다. 끝 상태에서는 Python 쪽에만 있는 홈 `.git/hooks/pre-push`
-  를 지운다(`unported_state`).
+- 보호 훅 모형(R7-06 설계 12.1절, 끝나는 때 없음): Python 판은 보호 훅을 sidecar 와 긴 셸 본문으로, Rust 판은 `pm` 을 부르는 짧은
+  훅 파일로 쓴다(사용자 결정 U4·U6 가정). ① `repo protected <이름> <값>`·`upstream set` 단계의 Python 표준 출력
+  `✓ 보호 브랜치 pre-push + pre-commit 훅 ` 줄을 Python 쪽에서만 지운다(Rust 는 보호 목록 쓰기에서 훅을 다시 쓰지 않는다, D2).
+  ② `repo protected <이름>` 보기 단계의 두 표준 출력에서 `  훅 sidecar: `·`  훅: ` 로 시작하는 줄과 바로 뒤 `    → ` 줄을 지운다
+  (`strip_hook_model_output`). ③ 끝 상태에서 `.local/repo-hooks/<저장소>/` 는 `pre-push`·`pre-commit` 있음만, 홈
+  `.git/hooks/pre-push` 는 있음과 서명(`pm pre-push gate`)만 견주고 bare `core.hookspath` 값은 그대로 견준다(`hook_model_state`).
+  Rust 가 ① 의 단계에서 훅 줄을 내면 차이로 남는다. ④ 부트스트랩 묶음에서 Rust 판은 Python 판이 쓴 훅을 지금 내용과 다르다고 보고
+  다시 쓴다(D11). 단계 앞 홈에서 보호 훅 폴더에 Python sidecar `engine-root` 가 있는 저장소의 `[알림·0단계] <저장소> 보호 훅의 훅
+  파일이 …` 줄과, 홈 `pre-push` 가 서명 있고 `hook git home-pre-push` 를 부르지 않을 때의 `✓ PM 홈 pre-push 훅을 다시 썼다…` 줄만 Rust
+  표준 오류에서 지운다(`strip_hook_migration_notices`, 조건은 `python_written_hooks`).
 - 뒤 단계 현황 절(T-1119 설계 12.4절, 6·7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면 `harnesses`·
   `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. Python 표준 오류에서 `경고: 설치 기록`
   으로 시작하는 줄을 지운다. Rust 출력에 두 키가 있으면 차이로 남는다(`strip_later_stage_status`).
@@ -127,9 +127,8 @@ RULE_PREFIX_DELETE_COMMIT = "prefix delete 커밋"
 # `idea list` 의 글 아닌 title — Python 은 값 꼴마다 다른 traceback(`'int' object is not subscriptable`, list 는 format 오류,
 # dict 는 `KeyError: slice(…)`), Rust 는 칸·파일·형 이름을 말하는 엔진 오류 한 줄. 형 이름이 같을 때만 맞는다.
 RULE_IDEA_TITLE = "idea 제목 꼴"
-RULE_DEFERRED_CHECK = "미룬 검사"
 RULE_UNPORTED_KEY = "옮기지 않는 키"
-RULE_DEFERRED_HOOKS = "미룬 훅 설치"
+RULE_HOOK_MODEL = "보호 훅 모형"
 RULE_CLOSED_STDOUT_SLOT = "닫힌 표준 출력 슬롯 만들기"
 RULE_LATER_STAGE_STATUS = "뒤 단계 현황 절"
 RULE_ENGINE_COPY = "엔진 사본 자리"
@@ -149,8 +148,8 @@ RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
-              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY,
-              RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
+              RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
+              RULE_HOOK_MODEL, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
               RULE_DEST_LINK_REFUSAL, RULE_CARD_PLACE_REFUSAL, RULE_WRITE_OS_ERROR, RULE_RECEIPT_READ_ERROR,
               RULE_RECEIPT_SCHEMA, RULE_NOT_GIT_TARGET, RULE_INIT_CLAP, RULE_CARD_RENDER_SOURCE,
@@ -200,15 +199,26 @@ _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
 _LINT_HEAD_RE = re.compile(r"^⚠️  (\d+) lint issue\(s\)(.*)$", re.M)
-_DEFERRED_CHECK_PREFIX = "pre-push 훅: "
 _UNPORTED_KEY = "`runtime.py`"
 _UNKNOWN_KEY_LINE_RE = re.compile(r"^(\s*(?:✗ )?\[local-conf-unknown-key\] [^\n]*?엔진이 모르는 local\.conf 키: )([^\n]*?)"
                                   r"( \(오타 또는 폐기 키[^\n]*)\n", re.M)
 
 
 _HOOK_STDOUT_PREFIX = "✓ 보호 브랜치 pre-push + pre-commit 훅 "
-# init 의 자기 저장소 pre-push 훅 줄(표준 출력의 설치, 표준 오류의 설치 생략).
-_INIT_HOOK_PREFIXES = ("✓ pre-push 훅 설치 — ", "pre-push 훅: 설치 생략 — ")
+# 보호 훅 모형 ② — `repo protected <이름>` 보기의 훅 줄(두 판)과 바로 뒤 고칠 길 줄.
+_HOOK_VIEW_PREFIXES = ("  훅 sidecar: ", "  훅: ")
+_HOOK_VIEW_FOLLOW = "    → "
+# 보호 훅 모형 ① 의 단계 — 보호 목록 쓰기(`repo protected <이름> <값>`)와 `upstream set`.
+_PROTECTED_ARGV = ("config", "repo", "protected")
+_UPSTREAM_SET_ARGV = ("config", "upstream", "set")
+# 보호 훅 모형 ③ — 끝 상태에서 있음만 견주는 보호 훅 파일 이름과 홈 훅 서명.
+HOOK_MODEL_FILES = ("pre-push", "pre-commit")
+HOME_HOOK_SIGNATURE = b"pm pre-push gate"
+# 보호 훅 모형 ④ — Rust 가 Python 판 훅을 다시 쓸 때의 알림 줄과 Python 판 훅을 알아보는 표지.
+_HOME_HOOK_REWRITTEN = "✓ PM 홈 pre-push 훅을 다시 썼다(설치된 훅이 지금 pm 이 쓸 내용과 달랐다).\n"
+_HOOK_RECONCILED = "[알림·0단계] {} 보호 훅의 훅 파일이 지금 값과 달라 이 clone 의 훅을 다시 설치했습니다.\n"
+_PYTHON_HOOK_SIDECAR = "engine-root"
+_RUST_HOME_HOOK_CALL = b" hook git home-pre-push\n"
 _KEYS_USAGE = "사용법: local_conf.py --keys [--json]\n"
 _INIT_UNKNOWN_KEY_RE = re.compile(r"^(  ⚠ 엔진이 모르는 local\.conf 키: )([^\n]*?)( \(오타 또는 폐기 키[^\n]*)\n", re.M)
 _INSTALL_RECORD_WARNING = "경고: 설치 기록"
@@ -216,30 +226,73 @@ _LATER_STAGE_KEYS = ("harnesses",)
 _LATER_STAGE_CONF_KEYS = ("ctx_budget",)
 _UNPORTED_KEY_NAME = "runtime.py"
 _UNPORTED_CONF_LINE = "runtime.py="
-_HOME_PRE_PUSH = "pre-push"
-_HOOK_PAIRS = (("[경고] 보호 브랜치 훅 sidecar 를 ", "  → 재실행(멱등): "), ("  훅 sidecar: ", "    → "))
 _CLOSED_STDOUT_MARKS = ("git worktree add failed for '", "(rc=141")
 
 
-def _without_hook_lines(data: bytes) -> bytes:
-    """보호 훅 줄(머리 줄과, 바로 뒤가 짝 줄이면 그 줄)을 지운다."""
-    kept, follow = [], None
+def _without_view_hook_lines(data: bytes) -> bytes:
+    """보호 훅 모형 ② — 보기의 훅 줄과 바로 뒤 `    → ` 줄 하나를 지운다."""
+    kept, skip_follow = [], False
     for line in data.decode("utf-8", "replace").splitlines(keepends=True):
-        if follow is not None and line.startswith(follow):
-            follow = None
+        if skip_follow and line.startswith(_HOOK_VIEW_FOLLOW):
+            skip_follow = False
             continue
-        follow = next((after for head, after in _HOOK_PAIRS if line.startswith(head)), None)
-        if follow is None and not line.startswith((_HOOK_STDOUT_PREFIX, *_INIT_HOOK_PREFIXES)):
+        skip_follow = line.startswith(_HOOK_VIEW_PREFIXES)
+        if not skip_follow:
             kept.append(line)
     return "".join(kept).encode("utf-8")
 
 
-def strip_deferred_hooks(python_stdout: bytes, python_stderr: bytes) -> tuple[bytes, bytes, bool]:
-    """규칙 9 — Python 출력(두 흐름)에서 보호 훅 줄을 지운다. (표준 출력, 표준 오류, 지운 줄이 있었나)."""
-    stdout, stderr = _without_hook_lines(python_stdout), _without_hook_lines(python_stderr)
-    if (stdout, stderr) == (python_stdout, python_stderr):
-        return python_stdout, python_stderr, False
-    return stdout, stderr, True
+def strip_hook_model_output(argv: list[str], python_stdout: bytes, rust_stdout: bytes) -> tuple[bytes, bytes, bool]:
+    """보호 훅 모형 ①② — 단계 인자 `argv`(`config …`)에 따라 두 표준 출력을 고쳐 쓴다. (Python, Rust, 고쳐 쓴 줄이 있었나)."""
+    head = tuple(argv[:3])
+    python_out, rust_out = python_stdout, rust_stdout
+    if (head == _PROTECTED_ARGV and len(argv) == 5) or head == _UPSTREAM_SET_ARGV:
+        python_out = "".join(line for line in python_stdout.decode("utf-8", "replace").splitlines(keepends=True)
+                             if not line.startswith(_HOOK_STDOUT_PREFIX)).encode("utf-8")
+    elif head == _PROTECTED_ARGV and len(argv) == 4:
+        python_out, rust_out = _without_view_hook_lines(python_stdout), _without_view_hook_lines(rust_stdout)
+    return python_out, rust_out, (python_out, rust_out) != (python_stdout, rust_stdout)
+
+
+def _hook_model(hooks: dict) -> dict:
+    """보호 훅 모형 ③ — `{상대 경로: 바이트}` 를 (`<저장소>/pre-push` 있음, 홈 `pre-push` 있음·서명) 꼴로 줄인다."""
+    model = {}
+    for relative, data in hooks.items():
+        parts = relative.split("/")
+        if parts[0] == "repo-hooks" and len(parts) == 3 and parts[2] in HOOK_MODEL_FILES:
+            model[relative] = "있음"
+        elif relative == "home/pre-push":
+            model[relative] = "서명 있음" if HOME_HOOK_SIGNATURE in data else "서명 없음"
+    return model
+
+
+def python_written_hooks(home) -> tuple[frozenset[str], bool]:
+    """보호 훅 모형 ④ 의 조건 — (보호 훅 폴더에 Python sidecar 가 있는 저장소들, 홈 `pre-push` 가 Python 판이 쓴 서명 있는 훅인가)."""
+    hooks_root = home / ".project_manager" / ".local" / "repo-hooks"
+    repos = frozenset(path.parent.name for path in hooks_root.glob(f"*/{_PYTHON_HOOK_SIDECAR}")) if hooks_root.is_dir() else frozenset()
+    home_hook = home / ".git" / "hooks" / "pre-push"
+    data = home_hook.read_bytes() if home_hook.is_file() else b""
+    return repos, HOME_HOOK_SIGNATURE in data and _RUST_HOME_HOOK_CALL not in data
+
+
+def strip_hook_migration_notices(rust_stderr: bytes, repos: frozenset[str], home_python: bool) -> tuple[bytes, list[str]]:
+    """보호 훅 모형 ④ — 조건에 맞는 다시 쓰기 알림 줄만 Rust 표준 오류에서 지운다. (고친 표준 오류, 적용한 규칙)."""
+    drop = {_HOOK_RECONCILED.format(repo) for repo in repos} | ({_HOME_HOOK_REWRITTEN} if home_python else set())
+    lines = rust_stderr.decode("utf-8", "replace").splitlines(keepends=True)
+    kept = [line for line in lines if line not in drop]
+    if len(kept) == len(lines):
+        return rust_stderr, []
+    return "".join(kept).encode("utf-8"), [RULE_HOOK_MODEL]
+
+
+def hook_model_state(python_state: dict, rust_state: dict) -> tuple[dict, dict, list[str]]:
+    """보호 훅 모형 ③ — 두 끝 상태의 `hooks`(보호 훅 폴더와 홈 `.git/hooks/pre-push` 의 바이트)를 모형으로 바꾼 사본과 적용한 규칙.
+    바이트가 같으면 규칙을 걸지 않는다."""
+    python_hooks, rust_hooks = python_state.get("hooks"), rust_state.get("hooks")
+    if not isinstance(python_hooks, dict) or not isinstance(rust_hooks, dict):
+        return python_state, rust_state, []
+    applied = [] if python_hooks == rust_hooks else [RULE_HOOK_MODEL]
+    return {**python_state, "hooks": _hook_model(python_hooks)}, {**rust_state, "hooks": _hook_model(rust_hooks)}, applied
 
 
 def _machine_document(data: bytes):
@@ -310,8 +363,8 @@ def strip_unported_key_rows(python_stdout: bytes) -> tuple[bytes, bool]:
 
 
 def unported_state(python_state: dict, rust_state: dict) -> tuple[dict, list[str]]:
-    """끝 상태의 옮기지 않는 키와 미룬 훅 설치 — Python 쪽에만 있는 `local.conf` 의 `runtime.py=` 줄과 홈 `.git/hooks/pre-push` 를
-    Python 상태에서 지운 사본과 적용한 규칙. Rust 쪽에만 있거나 두 쪽에 다 있으면 그대로다."""
+    """끝 상태의 옮기지 않는 키 — Python 쪽에만 있는 `local.conf` 의 `runtime.py=` 줄을 Python 상태에서 지운 사본과 적용한 규칙.
+    Rust 쪽에만 있거나 두 쪽에 다 있으면 그대로다."""
     applied: set[str] = set()
     state = dict(python_state)
     python_conf, rust_conf = python_state.get("local_conf"), rust_state.get("local_conf")
@@ -322,11 +375,6 @@ def unported_state(python_state: dict, rust_state: dict) -> tuple[dict, list[str
         if len(kept) != len(python_conf.splitlines(keepends=True)):
             state["local_conf"] = "".join(kept)
             applied.add(RULE_UNPORTED_KEY)
-    python_hooks, rust_hooks = python_state.get("home_hooks"), rust_state.get("home_hooks")
-    if isinstance(python_hooks, list) and isinstance(rust_hooks, list) and _HOME_PRE_PUSH in python_hooks \
-            and _HOME_PRE_PUSH not in rust_hooks:
-        state["home_hooks"] = [name for name in python_hooks if name != _HOME_PRE_PUSH]
-        applied.add(RULE_DEFERRED_HOOKS)
     return state, [name for name in RULE_NAMES if name in applied]
 
 
@@ -438,16 +486,6 @@ def _without_init_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
     return stripped.encode("utf-8")
 
 
-def _without_deferred_check(python_text: str, applied: set[str]) -> str:
-    """미룬 검사 — Python 표준 오류의 `pre-push 훅: ` 줄을 뺀다."""
-    lines = python_text.splitlines(keepends=True)
-    kept = [line for line in lines if not line.startswith(_DEFERRED_CHECK_PREFIX)]
-    if len(kept) == len(lines):
-        return python_text
-    applied.add(RULE_DEFERRED_CHECK)
-    return "".join(kept)
-
-
 def refresh_count_adjust(rust_lint_stdout: bytes) -> int:
     """옮기지 않는 키의 `refresh` 갈래 — 같은 상태의 Rust `lint` 표준 출력에서 모르는 키 줄의 목록이 `runtime.py` 하나뿐이면 Rust
     건수에서 뺄 수 1(그 finding 은 Python 에 없다). 다른 키가 함께 있으면 finding 수가 같아 0."""
@@ -489,7 +527,7 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
             returncode: int) -> list[str] | None:
     """규칙을 적용해 두 판 출력이 같아지면 적용한 규칙 이름 목록을, 같아지지 않으면 None 을 돌려준다.
 
-    표준 출력에는 규칙 1 과 옮기지 않는 키, 표준 오류에는 규칙 1~4·6·8 과 미룬 검사를 적용한다. `returncode` 는 두 판에 같은
+    표준 출력에는 규칙 1 과 옮기지 않는 키, 표준 오류에는 규칙 1~4·6·8 을 적용한다. `returncode` 는 두 판에 같은
     종료 코드다(다르면 호출하는 쪽이 규칙 없이 차이로 본다). 종료 코드 1 이고 Rust 표준 출력에 lint 머리 줄이 있으면 규칙 5 의
     lint 갈래도 본다.
     """
@@ -501,7 +539,7 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
     rust_stdout = _without_init_unported_key(_without_unported_key(rust_stdout, applied), applied)
     if _line_ending(python_stdout, applied) != rust_stdout:
         return None
-    python_text = _without_deferred_check(_line_ending(python_stderr, applied).decode("utf-8", "replace"), applied)
+    python_text = _line_ending(python_stderr, applied).decode("utf-8", "replace")
     rust_text = rust_stderr.decode("utf-8", "replace")
     if (returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text)
             and _CLAP_ERROR_RE.match(rust_text)):
@@ -1152,15 +1190,13 @@ def self_check() -> int:
     lint_rs_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
                    + unknown.format("`runtime.py`, `zz`")).encode()
     noid_lint_rs = (b"  [open   ] T-1\n\xe2\x9a\xa0\xef\xb8\x8f  3 lint issue(s):\n", "앞\n뒤\n".encode())
-    hook_line = "pre-push 훅: 훅 디렉토리를 해소하지 못해 낡음 검사를 건너뛴다\n"
     cases = [
         (explain(lint_py, b"", lint_rs_one, b"", 1), [RULE_UNPORTED_KEY]),
         (explain(lint_py_two, b"", lint_rs_two, b"", 1), [RULE_UNPORTED_KEY]),
         (explain(lint_py, b"", lint_rs_one.replace(b"runtime.py", b"runtime.px"), b"", 1), None),
         (explain(lint_py, b"", lint_rs_one.replace(b"2 lint", b"3 lint"), b"", 1), None),
-        (explain(b"o", ("앞\n" + hook_line).encode(), b"o", "앞\n".encode(), 1), [RULE_DEFERRED_CHECK]),
-        (explain(b"o", ("앞\n" + hook_line).encode(), b"p", "앞\n".encode(), 1), None),
-        (explain(b"o", ("앞\n " + hook_line).encode(), b"o", "앞\n".encode(), 1), None),
+        # 미룬 검사 규칙이 없어졌다(R7-06): Python 의 `pre-push 훅: ` 줄은 차이로 남는다.
+        (explain(b"o", "앞\npre-push 훅: x\n".encode(), b"o", "앞\n".encode(), 1), None),
         (explain(*noid_py, *noid_lint_rs, 1), [RULE_NO_ID]),
         (explain(noid_py[0], noid_py[1], noid_lint_rs[0].replace(b"lint issue", b"lint issues"), noid_lint_rs[1], 1), None),
         (explain(noid_py[0], (tb + "KeyError: 'x'\n").encode(), *noid_lint_rs, 1), None),
@@ -1213,13 +1249,39 @@ def self_check() -> int:
         (explain(b"o", (tb + yaml_tail).encode(), b"o", rust_yaml.replace("ScannerError", "ParserError").encode(), 1), None),
         (explain(b"o", (tb + yaml_tail).encode(), b"p", rust_yaml.encode(), 1), None),
     ]
-    hook_out = "✓ 등록\n✓ 보호 브랜치 pre-push + pre-commit 훅 설치: code.\n".encode()
-    hook_err = "[경고] 보호 브랜치 훅 sidecar 를 못 썼다\n  → 재실행(멱등): x\n뒤\n".encode()
+    hook_out = "✓ areas.md `protected` 갱신: code  a → b\n✓ 보호 브랜치 pre-push + pre-commit 훅 갱신: code.\n".encode()
+    view = "보호 목록: code\n  값: main\n  훅 sidecar: p → ⚠ 다름\n    → 고침\n뒤\n".encode()
+    rust_view = "보호 목록: code\n  값: main\n  훅: p → (미설치)\n    → 설치\n뒤\n".encode()
+    stripped_view = "보호 목록: code\n  값: main\n뒤\n".encode()
+    hooks_py = {"repo-hooks/code/pre-push": b"long", "repo-hooks/code/pre-commit": b"long", "repo-hooks/code/engine-root": b"/h\n",
+                "home/pre-push": b"#!/bin/sh\n# pm pre-push gate rev 9\n"}
+    hooks_rs = {"repo-hooks/code/pre-push": b"short", "repo-hooks/code/pre-commit": b"short",
+                "home/pre-push": b"#!/bin/sh\n# pm pre-push gate (pm)\n"}
+    model = {"repo-hooks/code/pre-push": "있음", "repo-hooks/code/pre-commit": "있음", "home/pre-push": "서명 있음"}
     closed_err = b"[\xec\xa4\x91\xeb\x8b\xa8] git worktree add failed for 'work/code_1' (rc=141): x\n"
     cases += [
-        (strip_deferred_hooks(hook_out, hook_err), ("✓ 등록\n".encode(), "뒤\n".encode(), True)),
-        (strip_deferred_hooks("✓ 등록\n".encode(), "뒤\n".encode()), ("✓ 등록\n".encode(), "뒤\n".encode(), False)),
-        (strip_deferred_hooks(b"", "  훅 sidecar: a\n    → b\n    → c\n".encode()), (b"", "    → c\n".encode(), True)),
+        (strip_hook_model_output(["config", "repo", "protected", "code", "b"], hook_out, hook_out.splitlines(True)[0]),
+         (hook_out.splitlines(True)[0], hook_out.splitlines(True)[0], True)),
+        # Rust 가 보호 목록 쓰기에서 훅 줄을 내면 Rust 쪽은 고쳐 쓰지 않아 차이로 남는다.
+        (strip_hook_model_output(["config", "repo", "protected", "code", "b"], hook_out, hook_out)[1] == hook_out, True),
+        # `repo add` 의 훅 줄은 두 판이 같아야 하므로 고쳐 쓰지 않는다.
+        (strip_hook_model_output(["config", "repo", "add", "code"], hook_out, b""), (hook_out, b"", False)),
+        (strip_hook_model_output(["config", "repo", "protected", "code"], view, rust_view), (stripped_view, stripped_view, True)),
+        (strip_hook_model_output(["config", "repo", "protected", "code"], "  훅: a\n    → b\n    → c\n".encode(), b""),
+         ("    → c\n".encode(), b"", True)),
+        (hook_model_state({"hooks": hooks_py}, {"hooks": hooks_rs}), ({"hooks": model}, {"hooks": model}, [RULE_HOOK_MODEL])),
+        (hook_model_state({"hooks": hooks_rs}, {"hooks": hooks_rs})[2], []),
+        (strip_hook_migration_notices((_HOOK_RECONCILED.format("code") + _HOME_HOOK_REWRITTEN + "뒤\n").encode(), frozenset({"code"}), True),
+         ("뒤\n".encode(), [RULE_HOOK_MODEL])),
+        # 조건이 없으면(Rust 가 쓴 훅, 다른 저장소, 연결 원인) 지우지 않는다.
+        (strip_hook_migration_notices(_HOME_HOOK_REWRITTEN.encode(), frozenset({"code"}), False), (_HOME_HOOK_REWRITTEN.encode(), [])),
+        (strip_hook_migration_notices(_HOOK_RECONCILED.format("code").encode(), frozenset({"other"}), True)[1], []),
+        (strip_hook_migration_notices(_HOOK_RECONCILED.format("code").replace("훅 파일", "bare core.hooksPath 등록").encode(),
+                                      frozenset({"code"}), True)[1], []),
+        # Rust 에 pre-commit 이 없거나 홈 훅 서명이 없으면 모형이 달라 차이로 남는다.
+        (hook_model_state({"hooks": hooks_py}, {"hooks": {k: v for k, v in hooks_rs.items() if k != "repo-hooks/code/pre-commit"}})[1]
+         ["hooks"] == model, False),
+        (hook_model_state({"hooks": hooks_py}, {"hooks": {**hooks_rs, "home/pre-push": b"#!/bin/sh\n"}})[1]["hooks"] == model, False),
         (explain_closed_stdout_slot(1, closed_err, 0, True), True),
         (explain_closed_stdout_slot(1, closed_err, 1, True), False),
         (explain_closed_stdout_slot(1, closed_err, 0, False), False),
@@ -1248,21 +1310,15 @@ def self_check() -> int:
         (strip_unported_key_rows(keys_py), (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
         (strip_unported_key_rows("a  1\nruntime.py  2\n".encode()), ("a  1\n".encode(), True)),
         (strip_unported_key_rows("a  1\nruntime.pyx  2\n".encode()), ("a  1\nruntime.pyx  2\n".encode(), False)),
-        (unported_state({"local_conf": "a=1\nruntime.py=python3\n", "home_hooks": ["pre-push"]},
-                        {"local_conf": "a=1\n", "home_hooks": []}),
-         ({"local_conf": "a=1\n", "home_hooks": []}, [RULE_UNPORTED_KEY, RULE_DEFERRED_HOOKS])),
+        (unported_state({"local_conf": "a=1\nruntime.py=python3\n"}, {"local_conf": "a=1\n"}),
+         ({"local_conf": "a=1\n"}, [RULE_UNPORTED_KEY])),
         # Rust local.conf 에 runtime.py 줄이 있고 Python 에 없으면 그대로(차이로 남는다).
         (unported_state({"local_conf": "a=1\n", "home_hooks": []}, {"local_conf": "a=1\nruntime.py=x\n", "home_hooks": []}),
-         ({"local_conf": "a=1\n", "home_hooks": []}, [])),
-        (unported_state({"local_conf": "a=1\n", "home_hooks": []}, {"local_conf": "a=1\n", "home_hooks": ["pre-push"]}),
          ({"local_conf": "a=1\n", "home_hooks": []}, [])),
         (explain("✓ a\n".encode(), b"", ("✓ a\n" + init_line.format("`runtime.py`")).encode(), b"", 0), [RULE_UNPORTED_KEY]),
         (explain(("✓ a\n" + init_line.format("`zz`")).encode(), b"", ("✓ a\n" + init_line.format("`runtime.py`, `zz`")).encode(),
                  b"", 0), [RULE_UNPORTED_KEY]),
         (explain("✓ a\n".encode(), b"", ("✓ a\n" + init_line.format("`zz`")).encode(), b"", 0), None),
-        (strip_deferred_hooks("✓ a\n✓ pre-push 훅 설치 — 자기 저장소\n".encode(), "pre-push 훅: 설치 생략 — x\n".encode()),
-         ("✓ a\n".encode(), b"", True)),
-        (strip_deferred_hooks(b"", "pre-push 훅: 다른 글\n".encode()), (b"", "pre-push 훅: 다른 글\n".encode(), False)),
         (explain(b"", _KEYS_USAGE.encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "사용법: 다른 것\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
         (explain(b"", _KEYS_USAGE.encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 1), None),

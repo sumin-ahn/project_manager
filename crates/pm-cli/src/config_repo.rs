@@ -2,7 +2,8 @@
 //! `_warn_missing_protected_branches`).
 //!
 //! bare 설정 git 의 0 아닌 종료는 엔진 오류다(설계 W1·W3·W4·W5, Python 은 경고 뒤 계속). `fetch origin` 실패만 U1 함수
-//! `fetch_origin_or_warn` 이 경고로 바꾼다(PM 확인 P1). 보호 훅 일(sidecar, `core.hooksPath`)은 7단계 몫이라 하지 않는다(설계 D1).
+//! `fetch_origin_or_warn` 이 경고로 바꾼다(PM 확인 P1). 보호 훅은 `repo add` 가 설치하고(R7-06, 설치 실패는 엔진 오류) `repo protected`
+//! 쓰기는 훅을 다시 쓰지 않는다(보호 목록은 push 때 areas.md 에서 읽는다, U6 의 K7 가정).
 //! git 은 명령을 부른 폴더에서 `-C <bare>` 로 부르고(상대 경로 주소가 Python 과 같은 자리로 풀린다) 시간 제한은 600초다.
 
 use crate::config_cli::{RepoAddArgs, FACADE_PROG};
@@ -13,13 +14,15 @@ use pm_core::areas_rules::{
 };
 use pm_core::delegate_rounds::TICKET_COPY_POOL_IGNORE_RULE;
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::git_hook_rules::{hook_status_lines, HookStatusLine};
 use pm_infra::areas_store::{areas_append, areas_git_url, areas_set_cell, repo_protected as effective_protected, repo_protected_cell, NewAreaRow};
 use pm_infra::board_sync::sync_best_effort;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{append_atomic, exclusive_file_lock, is_dir, is_file, read_text, FsError, DEFAULT_LOCK_MODE};
 use pm_infra::git::{called_process_error, GitOutput, CLONE_GIT_TIMEOUT};
 use pm_infra::install_files::{ensure_pool_dir_ignored, DestError};
-use pm_infra::lease_store::user_name;
+use pm_infra::git_hooks::{install_protected_hooks_reporting, protected_hook_dir, protected_hook_state, ProtectedHookState};
+use pm_infra::lease_store::{runtime_skill_entry, user_name};
 use pm_infra::paths::{areas_file, bare_repo_path, display, repos_dir};
 use pm_infra::stores::areas_rows;
 use pm_infra::worktree_git::{bare_missing_branches, is_valid_bare, received, SlotGit};
@@ -389,6 +392,7 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
                 py_repr_str(protected)
             ));
         }
+        install_protected_hooks_reporting(ctx, name, "(재)설치")?;
         return Ok(Exit::Success);
     }
     let Some(base) = resolve_base(ctx, args.base.as_deref(), &bare)? else {
@@ -423,6 +427,7 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
     ctx.out.line(&format!(
         "✓ areas.md 등록: {name} | git={git_url} | owner={owner} | base={base_shown} | protected={protected_shown} | area_owner={area_owner_shown}"
     ));
+    install_protected_hooks_reporting(ctx, name, "설치")?;
     warn_missing_protected_branches(ctx, name, &protected_tokens)?;
     Ok(Exit::Success)
 }
@@ -439,7 +444,7 @@ fn invalid_name(ctx: &Ctx, name: &str, tail: &str) -> Exit {
     )
 }
 
-/// `_print_protected_status` 의 R3-05 몫 — 실효값과 출처 두 줄(훅 sidecar 줄은 7단계).
+/// `_print_protected_status` — 실효값과 출처 두 줄, 셋째 줄은 이 clone 의 보호 훅 상태(R7-06 설계 7.6절, sidecar 줄 대신).
 fn print_protected_status(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     ctx.out.line(&format!("{name} · protected = {}", effective_protected(&ctx.home, name)?.join(", ")));
     let source = match repo_protected_cell(&ctx.home, name)? {
@@ -448,6 +453,17 @@ fn print_protected_status(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
         Some(_) => "  출처: 기본값으로 대체 (areas.md `protected` 칼럼 비어 있음 — DEFAULT_PROTECTED)",
     };
     ctx.out.line(source);
+    let state = match protected_hook_state(ctx, name)? {
+        ProtectedHookState::Absent => HookStatusLine::Absent,
+        ProtectedHookState::Different => HookStatusLine::Different,
+        ProtectedHookState::Unwired => HookStatusLine::Unwired,
+        ProtectedHookState::CurrentWiringUnknown => HookStatusLine::CurrentWiringUnknown,
+        ProtectedHookState::Current => HookStatusLine::Current,
+    };
+    let folder = display(&protected_hook_dir(&ctx.home, name));
+    for line in hook_status_lines(state, &folder, name, &runtime_skill_entry(ctx.env, "pm-bootstrap")) {
+        ctx.out.line(&line);
+    }
     Ok(Exit::Success)
 }
 
@@ -645,7 +661,7 @@ mod tests {
 
     // ── repo protected ──
 
-    /// 바꿔 옮김 `test_protected_get_empty_column_surfaces_default_fallback`(앞 두 줄, sidecar 줄은 7단계),
+    /// 바꿔 옮김 `test_protected_get_empty_column_surfaces_default_fallback`(앞 두 줄, 셋째 줄은 R7-06 의 훅 줄 `(미설치)`),
     /// `test_protected_get_unregistered_repo_says_so`, `test_protected_get_writes_nothing`, `test_protected_bad_repo_name_rejected`.
     #[test]
     fn protected_view_shows_effective_value_and_source() {
@@ -653,13 +669,20 @@ mod tests {
         home.write(AREAS, CANONICAL_AREAS);
         let git = ScriptedGit::new();
         let ctx = home.ctx(&git);
+        // 셋째 줄(R7-06 설계 7.6절): 훅 파일이 없는 clone 은 `(미설치)` 와 설치 안내. git 은 부르지 않는다.
+        let absent = |name: &str| {
+            format!(
+                "  훅: {} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다\n    → 설치:  pm-config repo add {name}  (멱등·bare 존재 전제)\n",
+                display(&home.home.local_dir.join("repo-hooks").join(name))
+            )
+        };
         for (name, expected) in [
             ("service-b", "service-b · protected = main, master, develop\n  출처: 기본값으로 대체 (areas.md `protected` 칼럼 비어 있음 — DEFAULT_PROTECTED)\n"),
             ("service-a", "service-a · protected = main\n  출처: 명시 (areas.md `protected` 칼럼)\n"),
             ("nope", "nope · protected = main, master, develop\n  출처: 미등록 repo (areas.md 에 그 행이 없음) — DEFAULT_PROTECTED 기본값으로 대체\n"),
         ] {
             assert_eq!(repo_protected(&ctx, name, None).unwrap(), Exit::Success);
-            assert_eq!(home.take(), (expected.to_string(), String::new()), "{name}");
+            assert_eq!(home.take(), (format!("{expected}{}", absent(name)), String::new()), "{name}");
         }
         assert_eq!(repo_protected(&ctx, "../evil", Some("main")).unwrap(), Exit::Rejected);
         assert!(home.take().1.contains("형식 위반") && home.read(AREAS) == CANONICAL_AREAS);
@@ -699,12 +722,28 @@ mod tests {
     /// `test_protected_set_triggers_board_git_sync`, 바꿔 옮김 `test_protected_set_default_literal_clears_column`,
     /// `test_protected_set_is_idempotent`, `test_protected_set_warns_on_branch_absent_from_bare`,
     /// `test_protected_set_no_warning_when_all_branches_exist`, `test_repo_add_and_protected_set_share_one_warning_funnel` — 쓰기는 board
-    /// 동기 한 번, bare 에 없는 브랜치는 동기 뒤 경고 한 줄. 보호 훅 sidecar 를 쓰지 않는다(설계 D1).
+    /// 동기 한 번, bare 에 없는 브랜치는 동기 뒤 경고 한 줄. 보호 훅을 다시 쓰지 않는다(R7-06 D2, `repo_protected_write_leaves_hooks_alone`).
     #[test]
     fn protected_set_writes_syncs_and_warns() {
+        /// 보호 훅 폴더의 (이름, 바이트, 수정 시각).
+        fn hook_files(f: &Fixture) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+            let dir = f.home.path(".project_manager/.local/repo-hooks/svc");
+            let mut files: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+                    (path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap(), modified)
+                })
+                .collect();
+            files.sort();
+            files
+        }
         let f = Fixture::new();
         assert_eq!(f.add("svc").0, "0");
         f.home.init_board_git();
+        let hooks_before = hook_files(&f);
+        assert_eq!(hooks_before.len(), 2);
         let real = RealGit::new(&f.home.env).unwrap();
         let run = |value: &str| {
             let git = RecordingGit::new(&real);
@@ -733,7 +772,9 @@ mod tests {
             (code.as_str(), out.as_str(), err.as_str()),
             ("0", "✓ areas.md `protected` 갱신: svc  main,develop → (빈 값 — 기본값으로 대체: main/master/develop)\n", sync_held)
         );
-        assert!(f.areas().contains("| svc |  | ") && !f.home.path(".project_manager/.local/repo-hooks").exists());
+        assert!(f.areas().contains("| svc |  | "));
+        // R7-06 D2: 보호 목록 쓰기는 훅을 다시 쓰지 않는다(목록은 push 때 areas.md 에서 읽는다). `repo add` 가 쓴 훅 바이트 그대로다.
+        assert_eq!(hooks_before, hook_files(&f));
     }
 
     /// 바꿔 옮김 `test_bare_probe_failure_suppresses_branch_warnings`(설계 W7): bare 폴더가 없으면 빈 목록, 폴더가 있고 git 이 실패하면
@@ -801,8 +842,8 @@ mod tests {
     /// `test_fresh_clone_sets_default_branch_tracking`, `test_ensure_bare_branch_tracking_helper_success`,
     /// `test_real_clone_creates_origin_main_tracking_ref`, `test_real_clone_sets_default_branch_upstream_tracking`,
     /// `test_bare_fetch_refspec_constant`(호출 줄의 값), `test_repo_add_installs_the_ticket_copy_exclude_idempotently`(첫 설치) — 출력, 등록 행 8칸,
-    /// bare 설정, 제외 규칙, `.repos/.gitignore`. git 호출 차례는 Python 측정과 같고(보호 훅 1회 없음, bare HEAD 읽기에 `-q`, 주소 앞 `--`) 보호 훅
-    /// 폴더를 만들지 않는다.
+    /// bare 설정, 제외 규칙, `.repos/.gitignore`. git 호출 차례는 Python 측정과 같고(bare HEAD 읽기에 `-q`, 주소 앞 `--`) 끝에 보호 훅 연결
+    /// 한 번(R7-06, `--git-dir` 로 묶음)이 있다. R7-06 옮김 `test_repo_add_installs_protected_hook`.
     #[test]
     fn new_registration_clones_configures_and_registers() {
         let f = Fixture::new();
@@ -818,10 +859,12 @@ mod tests {
                 "✓ .repos/code.git bare clone 완료.\n✓ bare fetch refspec 설정 + fetch origin — origin/* remote-tracking ref 채움.\n\
                  ✓ bare 기본 브랜치 origin tracking 설정: branch.main.remote=origin + merge=refs/heads/main (슬롯 @{{upstream}} 해소).\n\
                  ✓ 사본 루트 ignore 규칙 설치: {exclude} (`/.project_manager/.local/`).\n\
-                 ✓ areas.md 등록: code | git={} | owner=t@t | base=main | protected=(미지정 — main/master/develop 기본값) | area_owner=t@t\n",
+                 ✓ areas.md 등록: code | git={} | owner=t@t | base=main | protected=(미지정 — main/master/develop 기본값) | area_owner=t@t\n\
+                 ✓ 보호 브랜치 pre-push + pre-commit 훅 설치: code.\n",
                 f.remote
             )
         );
+        let hooks_dir = display(&f.home.home.local_dir.join("repo-hooks").join("code"));
         let home_root = display(&f.home.home.root);
         let calls: Vec<String> = git
             .calls
@@ -846,6 +889,7 @@ mod tests {
                 format!("-C {bare} config branch.main.remote origin"),
                 format!("-C {bare} config branch.main.merge refs/heads/main"),
                 format!("-C {bare} symbolic-ref -q HEAD"),
+                format!("-C {bare} --git-dir {bare} config core.hooksPath {hooks_dir}"),
             ]
         );
         let row = f.areas().lines().find(|line| line.starts_with("| code |")).unwrap().to_string();
@@ -857,7 +901,10 @@ mod tests {
         assert_eq!(f.home.read(".repos/.gitignore"), "*\n");
         let config = f.home.git(&f.bare("code"), &["config", "--list", "--local"]);
         assert!(config.contains("remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*\n") && config.contains("branch.main.merge=refs/heads/main\n"));
-        assert!(!config.contains("hookspath") && !f.home.path(".project_manager/.local/repo-hooks").exists());
+        // R7-06: 등록 뒤 보호 훅 파일 둘과 bare `core.hooksPath` 한 줄(설계 7.1절).
+        assert!(config.contains(&format!("core.hookspath={hooks_dir}\n")), "{config}");
+        assert!(f.home.path(".project_manager/.local/repo-hooks/code/pre-push").is_file());
+        assert!(f.home.path(".project_manager/.local/repo-hooks/code/pre-commit").is_file());
         assert!(f.home.git(&f.bare("code"), &["show-ref"]).contains("refs/remotes/origin/develop"));
     }
 
@@ -868,7 +915,7 @@ mod tests {
     /// `test_already_registered_bare_exists_still_sets_branch_tracking`, `test_existing_bare_reuse_still_corrects_refspec`,
     /// `test_existing_bare_reuse_still_sets_branch_tracking`, `test_refspec_correction_idempotent_on_rerun`,
     /// `test_branch_tracking_idempotent_on_rerun`, `test_repo_add_installs_the_ticket_copy_exclude_idempotently`(다시 실행) — 이미 등록·bare 있음은 주소를 풀지 않고(다른 `--git` 에도 경고 없음)
-    /// bare 설정만 다시 맞춘다. 제외 규칙 줄은 하나로 남는다.
+    /// bare 설정만 다시 맞춘다. 제외 규칙 줄은 하나로 남는다. 보호 훅은 (재)설치한다(R7-06 옮김 `test_repo_add_already_registered_reinstalls_hook`).
     #[test]
     fn already_registered_with_bare_reconfigures_only() {
         let f = Fixture::new();
@@ -880,7 +927,7 @@ mod tests {
             out,
             "✓ .repos/code.git 이미 존재 — clone 건너뜀 (재사용).\n✓ bare fetch refspec 설정 + fetch origin — origin/* remote-tracking ref 채움.\n\
              ✓ bare 기본 브랜치 origin tracking 설정: branch.main.remote=origin + merge=refs/heads/main (슬롯 @{upstream} 해소).\n\
-             ✓ repo 'code' 이미 areas.md 등록됨 — 등록 건너뜀.\n"
+             ✓ repo 'code' 이미 areas.md 등록됨 — 등록 건너뜀.\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n"
         );
         assert_eq!(
             err,
@@ -1044,11 +1091,14 @@ mod tests {
         assert!(code.starts_with("[엔진 오류] CalledProcessError: "), "W1 {code}");
         assert!(!argvs.iter().any(|argv| argv.iter().any(|a| a == "fetch")), "W1 은 fetch 앞에서 멈춘다");
         let fetch_fail = |git: ScriptedGit| cloned(git).answer(&refspec, || ok(0, "")).answer(&["fetch", "origin"], || failed(128, "fatal: offline\n"));
+        let hooks_dir = display(&home.home.local_dir.join("repo-hooks").join("code"));
+        let wire = ["--git-dir", bare.as_str(), "config", "core.hooksPath", hooks_dir.as_str()];
         let ((code, _, err), _) = run(base(&|git| {
             fetch_fail(git)
                 .answer(&symref, || ok(0, "refs/heads/main\n"))
                 .answer(&remote_cfg, || ok(0, ""))
                 .answer(&merge_cfg, || ok(0, ""))
+                .answer(&wire, || ok(0, ""))
         }));
         assert_eq!(code, "0", "{err}");
         assert_eq!(

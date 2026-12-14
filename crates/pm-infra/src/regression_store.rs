@@ -1,26 +1,24 @@
 //! 회귀·라이브 시험 기록 파일 (Python `infra/regression_store.py`).
 //!
-//! 회귀 기록 이름·쓰기(`json.dumps` 기본 꼴 한 줄, 잠금 없음)와 라이브 시험 기록 자리(보호 훅 `core.hooksPath` 옆 `engine-root`
-//! 해소)를 맡는다. Python 판과 다르게 가는 곳: `core.hooksPath` 조회가 1(키 없음) 밖으로 실패하면 훅 없음이 아니라 엔진 오류다(D6).
+//! 회귀 기록 이름·쓰기(`json.dumps` 기본 꼴 한 줄, 잠금 없음)와 라이브 시험 기록 자리(보호 훅 `core.hooksPath` 경로 꼴에서 얻은 홈
+//! 뿌리, R7-06 설계 11.2절)를 맡는다. Python 판과 다르게 가는 곳: `core.hooksPath` 조회가 1(키 없음) 밖으로 실패하면 훅 없음이 아니라 엔진 오류다(D6).
 //! sidecar 기록이 손상이거나 객체가 아니면 판정 없음이 아니라 엔진 오류다(D9). 교체가 실패하면 임시 파일을 남기지 않는다(D5).
 
 use crate::fs::{is_absent, is_file, read_text, write_json_atomic, FsError};
 use crate::git::{git_config_get, GitRunner};
+use crate::home_lookup::{HOME_MARKER, PM_DIR};
 use crate::paths::{display, live_test_flag, regression_flag};
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::identity_args::normalize_slot_value;
 use pm_core::sha256::sha256_hex;
-use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use pm_pycompat::pyjson::{loads, JValue, JsonErrorKind};
 use regex::Regex;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-/// 보호 훅 옆 sidecar 이름(PM 홈 뿌리 한 줄).
-const ENGINE_ROOT_SIDECAR: &str = "engine-root";
-/// 보호 훅이 확인하는 엔진 표지(`<engine-root>/.project_manager/tools/board.py`). 훅을 Rust 판으로 바꾸는 7단계가 함께 바꾼다.
-const ENGINE_MARKER: [&str; 3] = [".project_manager", "tools", "board.py"];
+/// 보호 훅 폴더의 꼴 `<뿌리>/.project_manager/.local/repo-hooks/<이름>` 에서 이름 앞의 세 마디.
+const HOOK_FOLDER_SHAPE: [&str; 3] = [PM_DIR, ".local", "repo-hooks"];
 const LIVE_TEST_RECORD_NAME: &str = "live-test.json";
 const SINGLE_REGRESSION_NAME: &str = "regression.json";
 /// Rust 판만 읽지 못하는 JSON(짝 없는 대리 코드)의 오류 종류 이름(raw 기록의 "raw 출력 기록" 과 같은 꼴).
@@ -35,7 +33,7 @@ pub enum LiveTestMode {
     EngineRoot,
     /// 라이브 시험 보호 훅 없음 — 호출한 홈의 `.local`.
     NoHook,
-    /// 훅 sidecar 는 있으나 `engine-root` 가 무효(빈 값, 엔진 표지 없음) — 부르는 쪽이 거절한다.
+    /// `core.hooksPath` 가 보호 훅 폴더 꼴인데 그 뿌리에 홈 표지(`install.json`)가 없다 — 부르는 쪽이 거절한다.
     Broken,
 }
 
@@ -79,28 +77,33 @@ pub fn write_regression_flag(flag: &Path, record: &JValue) -> Result<(), FsError
     write_json_atomic(flag, record)
 }
 
-/// `_resolve_live_test_flag(home, cwd)` — 라이브 시험 기록 자리를 보호 훅이 읽는 파일로 맞춘다. 상대 `core.hooksPath` 는 `cwd`
-/// 기준이다. 훅 폴더에 `engine-root` 가 없으면 훅 없음, 첫 줄이 비었거나 그 뿌리에 엔진 표지가 없으면 무효다.
+/// `core.hooksPath` 경로가 보호 훅 폴더 꼴(`<뿌리>/.project_manager/.local/repo-hooks/<이름>`)이면 그 뿌리. 글자로만 본다.
+fn hook_folder_root(hooks: &Path) -> Option<PathBuf> {
+    let parts: Vec<Component> = hooks.components().collect();
+    let [.., shape_0, shape_1, shape_2, Component::Normal(_)] = parts[..] else { return None };
+    let shaped = [shape_0, shape_1, shape_2]
+        .iter()
+        .zip(HOOK_FOLDER_SHAPE)
+        .all(|(part, want)| matches!(part, Component::Normal(name) if *name == std::ffi::OsStr::new(want)));
+    shaped.then(|| parts[..parts.len() - HOOK_FOLDER_SHAPE.len() - 1].iter().collect())
+}
+
+/// `_resolve_live_test_flag(home, cwd)` — 라이브 시험 기록 자리를 보호 훅이 읽는 홈의 파일로 맞춘다. 상대 `core.hooksPath` 는 `cwd`
+/// 기준이다. 그 경로가 보호 훅 폴더 꼴이 아니면 훅 없음, 꼴이 맞는데 뿌리에 홈 표지(`install.json`)가 없으면 무효다(R7-06 설계 11.2절
+/// 가안, Python 판은 `engine-root` sidecar 와 `board.py` 표지로 정한다 — 다른 동작 D13).
 pub fn resolve_live_test_flag(home: &Home, runner: &dyn GitRunner, cwd: &Path) -> Result<(PathBuf, LiveTestMode), EngineError> {
     let Some(hooks_path) = git_config_get(runner, cwd, "core.hooksPath")? else {
         return Ok((live_test_flag(home), LiveTestMode::NoHook));
     };
     let hooks = Path::new(&hooks_path);
     let hooks = if hooks.is_absolute() { hooks.to_path_buf() } else { cwd.join(hooks) };
-    let sidecar = hooks.join(ENGINE_ROOT_SIDECAR);
-    if !is_file(&sidecar)? {
+    let Some(root) = hook_folder_root(&hooks) else {
         return Ok((live_test_flag(home), LiveTestMode::NoHook));
-    }
-    let text = read_text(&sidecar)?;
-    let engine_root = py_splitlines(&text, false).first().map(|line| py_strip(line).to_string()).unwrap_or_default();
-    if engine_root.is_empty() {
+    };
+    if !is_file(&root.join(PM_DIR).join(HOME_MARKER))? {
         return Ok((live_test_flag(home), LiveTestMode::Broken));
     }
-    let root = PathBuf::from(engine_root);
-    if !is_file(&ENGINE_MARKER.iter().fold(root.clone(), |path, part| path.join(part)))? {
-        return Ok((live_test_flag(home), LiveTestMode::Broken));
-    }
-    Ok((root.join(".project_manager").join(".local").join(LIVE_TEST_RECORD_NAME), LiveTestMode::EngineRoot))
+    Ok((root.join(PM_DIR).join(".local").join(LIVE_TEST_RECORD_NAME), LiveTestMode::EngineRoot))
 }
 
 /// `_resolve_regression_flag(home, cwd)` — 회귀 기록을 라이브 시험과 같은 `.local` 로 맞춘다. `cwd/.git` 이 없으면 git 을 부르지
@@ -168,23 +171,16 @@ mod tests {
         }
     }
 
-    /// Python `_make_topology` — PM 홈(engine), 훅 폴더(hooks, `engine-root` sidecar), 호출한 사본(wt, 실제 git 저장소).
-    fn topology(with_hooks_path: bool, engine_root: Option<&str>, board_in_engine: bool) -> Topology {
+    /// Python `_make_topology` 의 R7-06 꼴 — PM 홈(engine, `install.json` 표지), 보호 훅 폴더(hooks =
+    /// `<engine>/.project_manager/.local/repo-hooks/code`), 호출한 사본(wt, 실제 git 저장소).
+    fn topology(with_hooks_path: bool, marker_in_engine: bool) -> Topology {
         let dir = PlainDir::new();
         let env = hermetic_env(dir.path());
         let engine = dir.path().join("engine");
-        std::fs::create_dir_all(engine.join(".project_manager").join("tools")).unwrap();
-        if board_in_engine {
-            std::fs::write(engine.join(".project_manager").join("tools").join("board.py"), "# dummy\n").unwrap();
-        }
-        let hooks = dir.path().join("hooks");
+        let hooks = engine.join(".project_manager").join(".local").join("repo-hooks").join("code");
         std::fs::create_dir_all(&hooks).unwrap();
-        std::fs::write(hooks.join("protected"), "main\n").unwrap();
-        let default_root = display(&engine);
-        match engine_root {
-            Some("") => std::fs::write(hooks.join(ENGINE_ROOT_SIDECAR), "").unwrap(),
-            Some(value) => std::fs::write(hooks.join(ENGINE_ROOT_SIDECAR), format!("{}\n", if value == "ENGINE" { &default_root } else { value })).unwrap(),
-            None => {}
+        if marker_in_engine {
+            std::fs::write(engine.join(".project_manager").join("install.json"), "{}").unwrap();
         }
         let worktree = dir.path().join("wt");
         std::fs::create_dir_all(&worktree).unwrap();
@@ -202,28 +198,37 @@ mod tests {
 
     #[test]
     fn resolve_no_hookspath_falls_back_to_repo_local() {
-        let t = topology(false, Some("ENGINE"), true);
+        let t = topology(false, true);
         assert_eq!(resolve(&t), (live_test_flag(&t.home), LiveTestMode::NoHook));
     }
 
+    /// 바꿔 옮김(R7-06 P1) — 보호 훅 폴더 꼴이 아닌 `core.hooksPath`(남의 훅 폴더)는 무효가 아니라 훅 없음이다. 그 폴더에 옛
+    /// `engine-root` 가 있어도 읽지 않는다.
     #[test]
-    fn resolve_hookspath_without_engine_root_is_no_hook_not_broken() {
-        let t = topology(true, None, true);
+    fn resolve_hookspath_of_another_shape_is_no_hook_not_broken() {
+        let t = topology(false, true);
+        let foreign = t.dir.path().join("hooks");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("engine-root"), format!("{}\n", display(&t.engine))).unwrap();
+        sh(&t.env, &t.worktree, &["config", "core.hooksPath", &display(&foreign)]);
         assert_eq!(resolve(&t), (live_test_flag(&t.home), LiveTestMode::NoHook));
+        for near_miss in [
+            t.engine.join(".project_manager").join(".local").join("repo-hooks"),
+            t.engine.join(".project_manager").join("local").join("repo-hooks").join("code"),
+            t.engine.join(".project_manager").join(".local").join("hooks").join("code"),
+        ] {
+            sh(&t.env, &t.worktree, &["config", "core.hooksPath", &display(&near_miss)]);
+            assert_eq!(resolve(&t).1, LiveTestMode::NoHook, "{}", display(&near_miss));
+        }
     }
 
+    /// 바꿔 옮김(R7-06 P1) — 꼴이 맞는 훅 폴더의 뿌리에 홈 표지(`install.json`)가 없으면 무효다.
     #[test]
-    fn resolve_broken_when_engine_root_empty() {
-        let t = topology(true, Some(""), true);
+    fn resolve_broken_when_hook_root_lacks_install_marker() {
+        let t = topology(true, false);
         assert_eq!(resolve(&t), (live_test_flag(&t.home), LiveTestMode::Broken));
-        std::fs::write(t.hooks.join(ENGINE_ROOT_SIDECAR), "\n두번째 줄\n").unwrap();
-        assert_eq!(resolve(&t).1, LiveTestMode::Broken);
-    }
-
-    #[test]
-    fn resolve_broken_when_engine_root_lacks_board() {
-        let t = topology(true, Some("ENGINE"), false);
-        assert_eq!(resolve(&t), (live_test_flag(&t.home), LiveTestMode::Broken));
+        std::fs::create_dir_all(t.engine.join(".project_manager").join("install.json")).unwrap();
+        assert_eq!(resolve(&t).1, LiveTestMode::Broken, "표지 자리가 폴더면 무효");
     }
 
     /// 저장소 밖 폴더(있는 폴더) — `config --get` 이 키 없음(1)으로 끝나 훅 없음이다. 없는 폴더(128)는 D6 시험이 본다.
@@ -240,19 +245,19 @@ mod tests {
     /// 상대 `core.hooksPath` 는 작업 트리 뿌리(`cwd`) 기준이다(프로세스 작업 폴더가 아니다).
     #[test]
     fn resolve_relative_hookspath_resolves_against_worktree_root() {
-        let t = topology(false, None, true);
-        let hooks = t.worktree.join("myhooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        std::fs::write(hooks.join(ENGINE_ROOT_SIDECAR), format!("{}\n", display(&t.engine))).unwrap();
-        sh(&t.env, &t.worktree, &["config", "core.hooksPath", "myhooks"]);
-        assert_eq!(resolve(&t), (t.engine.join(".project_manager").join(".local").join("live-test.json"), LiveTestMode::EngineRoot));
+        let t = topology(false, true);
+        let inner = t.worktree.join("inner");
+        std::fs::create_dir_all(inner.join(".project_manager").join(".local").join("repo-hooks").join("code")).unwrap();
+        std::fs::write(inner.join(".project_manager").join("install.json"), "{}").unwrap();
+        sh(&t.env, &t.worktree, &["config", "core.hooksPath", "inner/.project_manager/.local/repo-hooks/code"]);
+        assert_eq!(resolve(&t), (inner.join(".project_manager").join(".local").join("live-test.json"), LiveTestMode::EngineRoot));
     }
 
-    /// 보호 훅 활성: 라이브 시험과 회귀 기록이 PM 홈 `.local` 로 간다. `cwd/.git` 이 없으면 git 없이 단일 기록이다. sidecar 의 첫 줄만 읽는다.
+    /// 보호 훅 활성: 라이브 시험과 회귀 기록이 PM 홈 `.local` 로 간다. `cwd/.git` 이 없으면 git 없이 단일 기록이다.
     #[test]
     fn engine_root_aligns_live_test_and_regression_records() {
-        let t = topology(true, Some("ENGINE"), true);
-        std::fs::write(t.hooks.join(ENGINE_ROOT_SIDECAR), format!(" {} \r\nextra\n", display(&t.engine))).unwrap();
+        let t = topology(true, true);
+        assert!(t.hooks.is_dir());
         let local = t.engine.join(".project_manager").join(".local");
         assert_eq!(resolve(&t), (local.join("live-test.json"), LiveTestMode::EngineRoot));
         let runner = RealGit::new(&t.env).unwrap();
@@ -262,14 +267,14 @@ mod tests {
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(resolve_regression_flag(&t.home, &no_git, &plain).unwrap(), (regression_flag(&t.home), LiveTestMode::NoHook));
         assert!(no_git.calls.borrow().is_empty());
-        let broken = topology(true, Some(""), true);
+        let broken = topology(true, false);
         assert_eq!(resolve_regression_flag(&broken.home, &RealGit::new(&broken.env).unwrap(), &broken.worktree).unwrap(), (broken.home.local_dir.join("regression.json"), LiveTestMode::Broken));
     }
 
     /// D6: `core.hooksPath` 조회가 1 밖으로 끝나면(설정 파일 깨짐 128, 없는 폴더 128) 훅 없음이 아니라 엔진 오류다.
     #[test]
     fn broken_git_config_is_engine_error() {
-        let t = topology(true, Some("ENGINE"), true);
+        let t = topology(true, true);
         std::fs::write(t.worktree.join(".git").join("config"), "[core\n").unwrap();
         let runner = RealGit::new(&t.env).unwrap();
         let error = resolve_live_test_flag(&t.home, &runner, &t.worktree).unwrap_err();

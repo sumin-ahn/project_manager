@@ -39,6 +39,20 @@ impl Env {
     }
 }
 
+impl Env {
+    /// 이름 목록을 뺀 새 표(목록 밖 이름은 그대로). Windows 는 이름의 ASCII 대소문자를 가리지 않는다. git 훅이 부르는 엔진 일에서
+    /// 저장소 지시 변수를 뺄 때 쓴다(R7-06 설계 5.6절).
+    pub fn without(&self, names: &[String]) -> Env {
+        let pairs = self
+            .pairs
+            .iter()
+            .filter(|(key, _)| !names.iter().any(|name| same_name(key, name)))
+            .cloned()
+            .collect();
+        Env { pairs }
+    }
+}
+
 fn same_name(key: &OsStr, name: &str) -> bool {
     if cfg!(windows) {
         key.eq_ignore_ascii_case(name)
@@ -69,6 +83,20 @@ mod tests {
         assert_eq!(error.kind, "환경 변수");
         assert!(error.detail.starts_with("PM_SESSION_NAME 값이 UTF-8 이 아니다"));
         assert_eq!(env.get_os("PM_SESSION_NAME").unwrap().len(), 2);
+    }
+
+    /// 새 시험(R7-06) — 목록 이름만 빠지고 그 밖은 값과 차례가 그대로다. Windows 는 대소문자를 가리지 않는다.
+    #[test]
+    fn without_drops_only_the_listed_names() {
+        let env = Env::from_pairs([("GIT_DIR", "/b"), ("PATH", "/bin"), ("git_index_file", "i"), ("GIT_QUARANTINE_PATH", "q"), ("HOME", "/h")]);
+        let names = vec!["GIT_DIR".to_string(), "GIT_INDEX_FILE".to_string(), "GIT_QUARANTINE_PATH".to_string()];
+        let clean = env.without(&names);
+        let left: Vec<String> = clean.iter().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+        let want: &[&str] = if cfg!(windows) { &["PATH", "HOME"] } else { &["PATH", "git_index_file", "HOME"] };
+        assert_eq!(left, want);
+        assert_eq!(clean.get("PATH").unwrap(), Some("/bin"));
+        assert_eq!(env.get("GIT_DIR").unwrap(), Some("/b"));
+        assert_eq!(env.without(&[]).iter().count(), 5);
     }
 
     #[test]

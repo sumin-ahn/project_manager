@@ -450,7 +450,7 @@ impl Driver {
         step("작업 트리 목록(저장소 밖)", worktree_list(git, &outside).map_err(finish_kind));
         let declared = ["a.txt", " a.txt ", "a*", ":(glob)a", "", "none.txt", "raw"];
         show("선언 경로", &JValue::Arr(declared.iter().map(|item| boolean(fatal(path_exists_in(&committed, item)))).collect()));
-        for name in ["wt-nohook", "wt-ok", "wt-empty", "wt-noboard", "wt-none", "wt-rel", "plain"] {
+        for name in ["wt-nohook", "wt-ok", "wt-noboard", "wt-none", "wt-rel", "plain"] {
             let folder = self.root.join("live").join(name);
             let home = self.home(&folder);
             let (live, mode) = fatal(resolve_live_test_flag(&home, git, &folder));

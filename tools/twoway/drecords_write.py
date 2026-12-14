@@ -282,7 +282,7 @@ class Driver:
         show("선언 경로", [fg._path_exists_in(committed, item) for item in (
             "a.txt", " a.txt ", "a*", ":(glob)a", "", "none.txt", "raw")])
         reg = self.regression_store
-        for name in ("wt-nohook", "wt-ok", "wt-empty", "wt-noboard", "wt-none", "wt-rel", "plain"):
+        for name in ("wt-nohook", "wt-ok", "wt-noboard", "wt-none", "wt-rel", "plain"):
             folder = self.root / "live" / name
             home = self.pm_paths.home_at(folder)
             live, mode = reg._resolve_live_test_flag(home, str(folder))

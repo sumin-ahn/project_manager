@@ -287,9 +287,8 @@ CONFIG_GROUPS = ("config_repo", "config_slots", "config_fail", "config_mixed", "
 PYTHON_CMD_DRIVE = TWOWAY_DIR / "stage3_cmd_drive.py"
 CLOSED_PREFIX = "@closed"
 CONFIG_TOOLS = ("config", "worktree")
-# 미룬 훅 설치(설계 D1): Python 판만 쓰는 보호 훅 자리와 bare 설정 키는 끝 상태에서 뺀다.
+# 보호 훅 모형(R7-06 설계 12.1절 ③): 보호 훅 폴더와 홈 `pre-push` 는 바이트를 따로 모으고 규칙이 모형으로 줄여 견준다.
 HOOKS_PART = ".project_manager/.local/repo-hooks/"
-HOOKS_CONFIG_KEY = "core.hookspath="
 # 섞인 시나리오에서 앞 판이 도는 명령 단계 수(`repo add` 와 설계 12.7절의 앞 넷).
 MIXED_SPLIT = 5
 REMOTE_NAMES = ("code-remote", "other-remote", "devhead-remote")
@@ -402,13 +401,10 @@ def config_argv(side: str, home: Path, step: list[str]) -> list[str]:
 
 
 def config_end_state(home: Path, environment: dict[str, str]) -> dict:
-    """R3-04 끝 상태에 `.project_manager` 트리, board git, bare `info/exclude`·`.repos/.gitignore` 를 더한다. 보호 훅 자리와 bare 의
-    `core.hookspath` 는 뺀다(규칙 '미룬 훅 설치'의 상태 몫)."""
+    """R3-04 끝 상태에 `.project_manager` 트리, board git, bare `info/exclude`·`.repos/.gitignore` 를 더한다. 보호 훅 폴더 파일과 홈
+    `.git/hooks/pre-push` 는 트리에서 빼 `hooks`(상대 경로 → 바이트)로 두고 규칙 '보호 훅 모형' 이 견준다. bare `core.hookspath` 는 그대로
+    견준다."""
     state = end_state(home, environment)
-    if "bare" in state:
-        config_list = state["bare"][2]
-        config_list[1] = "".join(line + "\n" for line in config_list[1].splitlines()
-                                 if not line.lower().startswith(HOOKS_CONFIG_KEY))
     repos = home / ".repos"
     state["repos"] = {
         path.relative_to(repos).as_posix(): path.read_bytes().hex()
@@ -422,9 +418,14 @@ def config_end_state(home: Path, environment: dict[str, str]) -> dict:
     local_conf = home / ".project_manager" / "local.conf"
     state["tree"].pop("local.conf", None)
     state["local_conf"] = local_conf.read_text(encoding="utf-8") if local_conf.is_file() else None
+    hooks_root = home / HOOKS_PART
+    state["hooks"] = {"repo-hooks/" + path.relative_to(hooks_root).as_posix(): path.read_bytes()
+                      for path in sorted(hooks_root.rglob("*")) if path.is_file()} if hooks_root.is_dir() else {}
     hooks = home / ".git" / "hooks"
-    state["home_hooks"] = sorted(path.name for path in hooks.iterdir() if not path.name.endswith(".sample")) \
-        if hooks.is_dir() else []
+    home_hooks = sorted(path.name for path in hooks.iterdir() if not path.name.endswith(".sample")) if hooks.is_dir() else []
+    if "pre-push" in home_hooks:
+        state["hooks"]["home/pre-push"] = (hooks / "pre-push").read_bytes()
+    state["home_hooks"] = [name for name in home_hooks if name != "pre-push"]
     state["home_git"] = board_cmd_cases.git_state(environment, home)
     board = board_cmd_cases.board_folder(home)
     state["board"] = board_cmd_cases.git_state(environment, board)
@@ -478,19 +479,20 @@ def config_judge(row: dict, python: tuple, rust: tuple) -> None:
             python_run.returncode, python_run.stderr, rust_run.returncode, rust_state_has_new_slot(python_state, rust_state)):
         row.update(verdict="알려진 차이", rules=[rules.RULE_CLOSED_STDOUT_SLOT])
         return
-    # 섞인 시나리오에서는 맞대는 쪽도 Python 판일 수 있다. 훅 줄은 Python 판이 낸 출력에서만 지운다.
-    stdout, stderr, hooks = rules.strip_deferred_hooks(python_run.stdout, python_run.stderr)
-    trimmed = subprocess.CompletedProcess(python_run.args, python_run.returncode, stdout, stderr)
-    other = rust_run
+    # 보호 훅 모형 ①② — 단계 인자로 표준 출력을 고쳐 쓴다. 섞인 시나리오에서 맞대는 쪽도 Python 판이면 그 출력도 Python 판 출력으로
+    # 고쳐 쓴다(①은 Python 출력에만 건다).
+    argv = name.split(" ")
+    python_stdout, rust_stdout, hooks = rules.strip_hook_model_output(argv, python_run.stdout, rust_run.stdout)
     if rust_side == "py":
-        other_stdout, other_stderr, _ = rules.strip_deferred_hooks(rust_run.stdout, rust_run.stderr)
-        other = subprocess.CompletedProcess(rust_run.args, rust_run.returncode, other_stdout, other_stderr)
+        rust_stdout = rules.strip_hook_model_output(argv, rust_run.stdout, rust_run.stdout)[0]
+    trimmed = subprocess.CompletedProcess(python_run.args, python_run.returncode, python_stdout, python_run.stderr)
+    other = subprocess.CompletedProcess(rust_run.args, rust_run.returncode, rust_stdout, rust_run.stderr)
     trimmed, other, extra = r306_outputs(name, trimmed, other, rust_side)
     twoway.judge(row, trimmed, other)
-    if hooks and rust_side == "py" and row["verdict"] == "같음":
-        hooks = False
-    if hooks and row["verdict"] != "설명 안 된 차이":
-        row.update(verdict="알려진 차이", rules=[*row.get("rules", []), rules.RULE_DEFERRED_HOOKS])
+    if hooks and rust_side == "rs" and row["verdict"] != "설명 안 된 차이":
+        row.update(verdict="알려진 차이", rules=[*row.get("rules", []), rules.RULE_HOOK_MODEL])
+    python_state, rust_state, hook_rules = rules.hook_model_state(python_state, rust_state)
+    extra = [*extra, *(hook_rules if rust_side == "rs" else [])]
     if rust_side == "rs":
         python_state, state_rules = rules.unported_state(python_state, rust_state)
         extra = [*extra, *state_rules]
