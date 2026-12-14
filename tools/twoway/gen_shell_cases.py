@@ -16,7 +16,10 @@ separators=(",", ":"))`. 결과는 `{"value": 값}` 이거나 `{"raise": 예외 
 칸 차례 목록, 경로는 글). 묶음은 `BUNDLES` 다. `read` 는 명령 × 문법 셋의 판독 단계 합본, `read_windows` 는 손 표본을
 `PureWindowsPath` 로 읽은 같은 합본이다. Rust 판이 다르게 가는 입력(설계 D2·D4·D6·D7·D8 과 PM 확인 2 의 이름)은 파이썬으로만
 돌려 묶음마다 "다른 동작으로 뺀 입력" 수를 찍는다. D3·D9·D10 과 엔진 호출 모양 바뀜은 자료에 넣지 않는다(단위 시험). D1 은
-Rust 판이 Python `\\s` 와 같은 공백 집합을 써서 없다. D5 는 넣지 않았다(Python 그대로).
+Rust 판이 Python `\\s` 와 같은 공백 집합을 써서 없다. D5 는 좁은 규칙(간접 글에서 git 낱말 바로 뒤, 공백·탭만 사이인 삭제 낱말은
+삭제 호출이 아님)이고 그 입력은 D5 로 뺀다. find 의 삭제 동작 뒤 이름 식(리뷰 F-002)이 Python 판과 다르게 가는 argv 는 `F2` 로 뺀다.
+D4·D5·D8·F2 로만 빠진 판독은 통째로 빼지 않고 앞 다섯 칸(heredoc·줄 이음·앞 거르기)만 `shell_read_head` 줄로 싣는다. heredoc `<<` 가
+따옴표·escape 친 낱말인 판독(`D8<<`)은 heredoc 칸부터 갈리므로 통째로 뺀다.
 
 끝에 묶음별 줄 수, 바이트, 대상 함수별 지나지 않은 줄과 `지나지 않은 줄 합계` 를 찍는다. 실패(rc 1): 0줄 묶음, 모르는 묶음,
 지나지 않은 줄 1 이상, 자료에 이 기계의 경로가 남음, `--check` 의 바이트 다름. Windows 에서는 돌지 않는다(Python 의 `Path` 가
@@ -369,7 +372,7 @@ def reading_reasons(command, syntax):
     for line in command.splitlines(keepends=True):
         tokens = lex_kinds(sp._strip_shell_comments(line, sp._SHELL_SYNTAX_RULES[sp.SHELL_BASH]), "<>", "\\", "'\"", '"', " \t\r\n")
         if tokens and any(token == "<<" and not punct for token, punct in tokens):
-            reasons.add("D8")
+            reasons.add("D8<<")
     separators = "".join(sorted({c for op in rule.operators for c in op}))
     tokens = lex_kinds(rule.protect(sp._strip_shell_comments(joined, rule)), separators + "<>", rule.lexer_escape,
                        "".join(sorted(rule.quotes)), "".join(sorted(rule.escaped_quotes)), " \t\r")
@@ -385,7 +388,48 @@ def reading_reasons(command, syntax):
     if parsed is not None:
         words += [sp._normalize_shell_path_notation(word) for segment in parsed[0] for word in segment]
         words += [inner for segment in parsed[0] for word in segment for inner in sp._INDIRECT_WORD.findall(word)]
+    texts = [joined]
+    if parsed is not None:
+        for segment in parsed[0]:
+            argv = [sp._normalize_shell_path_notation(word) for word in sp._shell_without_redirections(segment)[0]]
+            texts += argv + [" ".join(argv)]
+            if find_reason(argv):
+                reasons.add("F2")
+    if any(git_subcommand_removal(text, sp.Path) for text in texts):
+        reasons.add("D5")
     return reasons | name_reasons([sp._normalize_shell_path_notation(word) for word in words], sp.Path)
+
+
+REMOVAL_NAMES = {"rm", "rmdir", "unlink", "shred", "remove-item", "ri", "rd", "del", "erase", "mv", "find", "rsync"}
+
+
+def git_subcommand_removal(text, path_class):
+    """D5(좁은 규칙): 간접 글 낱말에서 git 바로 뒤(원문 사이가 공백·탭뿐)에 삭제 명령 낱말이 오는가."""
+    found = list(sp._INDIRECT_WORD.finditer(text))
+    for before, after in zip(found, found[1:]):
+        name = lambda match: fold(path_class(sp._normalize_shell_path_notation(match.group())).name)
+        if name(before) == "git" and name(after) in REMOVAL_NAMES and set(text[before.end():after.start()]) <= {" ", "\t"}:
+            return True
+    return False
+
+
+def find_reason(argv):
+    """리뷰 F-002: find 식에서 삭제 동작(-exec·-execdir·-ok·-okdir 의 rm·mv 꼴, -delete) 뒤에 이름 식이 있는가(Rust 판은 좁힘으로
+    세지 않는다)."""
+    if not argv or fold(sp.Path(argv[0]).name) != "find":
+        return False
+    destructive = False
+    for position, token in enumerate(argv):
+        if token in sp._FIND_EXEC_ACTIONS and position + 1 < len(argv):
+            destructive = destructive or fold(sp.Path(argv[position + 1]).name) in sp._PATH_REMOVAL_COMMANDS | {"mv"}
+        elif token == "-delete":
+            destructive = True
+        elif token in sp._FIND_NAME_PREDICATES and destructive:
+            return True
+    return False
+
+
+HEAD_ONLY_REASONS = {"D4", "D8", "D5", "F2"}
 
 
 # ── 판독 합본 ─────────────────────────────────────────────────────────────
@@ -456,6 +500,8 @@ def read_bundles():
             reasons = reading_reasons(command, syntax)
             if reasons:
                 python_only("read", reasons)
+                if reasons <= HEAD_ONLY_REASONS:
+                    add("read", "shell_read_head", [command, syntax], outcome(lambda: reading(command, syntax)[:5]))
                 continue
             add("read", "shell_read", [command, syntax], outcome(lambda: reading(command, syntax)))
     original = sp.Path
@@ -466,6 +512,8 @@ def read_bundles():
                 reasons = reading_reasons(command, syntax)
                 if reasons:
                     python_only("read_windows", reasons)
+                    if reasons <= HEAD_ONLY_REASONS:
+                        add("read_windows", "shell_read_head", [command, syntax], outcome(lambda: reading(command, syntax)[:5]))
                     continue
                 add("read_windows", "shell_read", [command, syntax], outcome(lambda: reading(command, syntax)))
     finally:
@@ -560,10 +608,13 @@ def removal_bundles():
     hand = [["rm", "-rf", "a", "b"], ["rm"], ["mv", "-t", "/d", "a"], ["mv", "--target-directory=", "a", "b"], ["mv", "-t", "", "--target-directory", "/x", "a"],
             ["mv", "-S", "~", "a", "b"], ["find", "-H", "-O3", ".", "-delete"], ["find", "-D", "tree", "a", "-delete"], ["find", "(", "-name", "x", ")", "-delete"],
             ["find", ".", "-exec"], ["find", ".", "-maxdepth", "1", "-name"], ["rsync", "--delete", "a"], ["rsync", "--delete-excluded", "a", "h:b"],
-            ["rsync", "--exclude", "x", "--remove-source-files", "a", "b"], ["rsync", "-a", "--", "--delete", "b"], ["unlink", "--", "-"], ["shred", "-u", "f"]]
+            ["rsync", "--exclude", "x", "--remove-source-files", "a", "b"], ["rsync", "-a", "--", "--delete", "b"], ["unlink", "--", "-"], ["shred", "-u", "f"],
+            ["find", "/h/work/code_1", "-exec", "rm", "-rf", "{}", ";"], ["find", "/h/work/code_1", "-name", "foo", "-exec", "rm", "{}", ";"],
+            ["find", "/h/work/code_1", "-exec", "rm", "-rf", "{}", ";", "-name", "foo"], ["find", "/h/work/code_1", "-delete", "-name", "foo"]]
     argvs = unique(hand + [args[0] for args in recorded("_file_removal_shape")] + argv_inputs())
     for argv in argvs:
-        reasons = name_reasons(argv, PurePosixPath) | ({"D6"} if any(value in CASELESS_FIND for value in argv) else set())
+        reasons = (name_reasons(argv, PurePosixPath) | ({"D6"} if any(value in CASELESS_FIND for value in argv) else set())
+                   | ({"F2"} if find_reason(argv) else set()))
         if reasons:
             python_only("file_removal_shape", reasons)
             continue
@@ -579,6 +630,9 @@ def removal_bundles():
     hand_calls = [[["/b", "/a"], True, argv] for argv in argvs[:200]] + [[["/a"], False, ["sh", "-c", "cd /x && rm y"]]]
     for repos, certain, command in unique(hand_calls + recorded("_shell_removal_calls", RECORDED_LIMIT)):
         reasons = name_reasons(command, PurePosixPath) | name_reasons([w for v in command for w in sp._INDIRECT_WORD.findall(v)], PurePosixPath)
+        normalized = [sp._normalize_shell_path_notation(value) for value in command]
+        if any(git_subcommand_removal(text, PurePosixPath) for text in normalized + [" ".join(normalized)]):
+            reasons.add("D5")
         if reasons:
             python_only("shell_removal_calls", reasons)
             continue

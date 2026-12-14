@@ -216,7 +216,10 @@ fn find_removal_shape(args: &[String], os: Os) -> Option<RemovalShape> {
             destructive = true;
         } else if FIND_NAME_PREDICATES.contains(&token) && position + 1 < expression.len() {
             position += 1;
-            patterns.push((expression[position].clone(), FIND_CASELESS_PREDICATES.contains(&token)));
+            // find 는 식을 왼쪽부터 평가한다: 삭제 동작 뒤의 이름 식은 이미 돈 삭제의 대상을 좁히지 않는다.
+            if !destructive {
+                patterns.push((expression[position].clone(), FIND_CASELESS_PREDICATES.contains(&token)));
+            }
         } else if FIND_VALUE_OPTIONS.contains(&token) {
             position += 1;
         }
@@ -371,9 +374,17 @@ pub fn shell_file_removal_argv(command: &[String], os: Os) -> Option<Vec<String>
     is_removal(&command[start]).then(|| command[start..].to_vec())
 }
 
-/// 셸·해석기 코드 글 속 파일 삭제·이동 호출 argv(삭제 API 는 rm·mv 꼴로 옮긴다).
+/// 셸·해석기 코드 글 속 파일 삭제·이동 호출 argv(삭제 API 는 rm·mv 꼴로 옮긴다). `git rm` 처럼 git 낱말 바로 뒤(공백·탭만
+/// 사이)의 삭제 명령 낱말은 내지 않는다(D5 좁은 규칙).
 pub fn indirect_file_removal_argvs(text: &str, stdin_operands: bool, os: Os) -> Vec<Vec<String>> {
-    let words: Vec<String> = indirect_words(text).iter().map(|word| normalize_path_notation(word)).collect();
+    let found: Vec<regex::Match> = INDIRECT_WORD.find_iter(text).collect();
+    let words: Vec<String> = found.iter().map(|matched| normalize_path_notation(matched.as_str())).collect();
+    // D5(좁은 규칙): 바로 앞 낱말이 `git` 이고 원문에서 사이가 공백·탭뿐인 삭제 명령 낱말은 git 의 하위 명령이다.
+    let git_subcommand = |index: usize| {
+        index > 0
+            && command_name(&words[index - 1], os) == "git"
+            && text[found[index - 1].end()..found[index].start()].chars().all(|c| c == ' ' || c == '\t')
+    };
     let mut argvs = Vec::new();
     for (index, word) in words.iter().enumerate() {
         if INDIRECT_BOUNDARY.contains(&word.as_str()) {
@@ -383,6 +394,9 @@ pub fn indirect_file_removal_argvs(text: &str, stdin_operands: bool, os: Os) -> 
         let rest = &words[index + 1..end];
         let name = command_name(word, os);
         if FILE_REMOVAL_COMMANDS.contains(&name.as_str()) {
+            if git_subcommand(index) {
+                continue;
+            }
             let mut argv = vec![word.clone()];
             argv.extend_from_slice(rest);
             if stdin_operands && PATH_REMOVAL_COMMANDS.contains(&name.as_str()) {
@@ -505,8 +519,8 @@ mod tests {
         assert_eq!(indirect("import shutil; shutil.rmtree('w')", false), ["rm -- w"]);
         assert_eq!(indirect("rm -rf a; ls | rm b", true), ["rm -rf a $XARGS", "rm b $XARGS"]);
         assert_eq!(indirect("os.rename(a,b)", false), ["mv -- a b"]);
-        // D5 는 넣지 않았다: `git rm` 의 rm 도 Python 처럼 삭제 호출로 본다.
-        assert_eq!(indirect("printf a | git rm --cached", false), ["rm --cached"]);
+        // D5(좁은 규칙): git 바로 뒤 rm 은 git 하위 명령이다(Python 은 `rm --cached`).
+        assert!(indirect("printf a | git rm --cached", false).is_empty());
         assert_eq!(indirect("C:\\x\\rm.exe y", false), ["C:/x/rm.exe y"], "D7(Python 은 없음)");
         // 낱말 나누기의 공백은 Python str 의 공백 집합이다(U+001C 도 나눈다).
         assert_eq!(indirect_words("rm\x1cx\u{3000}y"), ["rm", "x", "y"]);
@@ -564,4 +578,73 @@ mod tests {
         assert_eq!(ProtectedKind::Slot.form(), ("슬롯 폴더", GuardCase::SlotRemove));
         assert_eq!(ProtectedKind::Shared.form(), ("공용 저장소(.repos)", GuardCase::AskUser));
     }
+
+    /// F-001(D5 좁은 규칙): git 바로 뒤(공백·탭만 사이)의 rm 만 삭제 호출이 아니다. 백틱·따옴표·이음 기호·줄바꿈을 사이에 둔
+    /// rm 과 git 하위 명령이 실행하는 rm 은 그대로 낸다.
+    #[test]
+    fn git_subcommand_rm_is_not_file_removal() {
+        let indirect = |text: &str, stdin: bool| argvs(indirect_file_removal_argvs(text, stdin, Os::Other));
+        assert!(indirect("git rm --cached", true).is_empty());
+        assert!(indirect("git  rm --cached x", false).is_empty());
+        assert!(indirect("git\trm -r x", false).is_empty());
+        let slot = "rm -rf /h/work/code_1";
+        for text in [
+            "git log `rm -rf /h/work/code_1`",
+            "git rebase --exec \"rm -rf /h/work/code_1\"",
+            "git -C x rebase --exec \"rm -rf /h/work/code_1\"",
+            "git bisect run rm -rf /h/work/code_1",
+            "git rm x; rm -rf /h/work/code_1",
+            "git rm x && rm -rf /h/work/code_1",
+            "git rm x\nrm -rf /h/work/code_1",
+            "git\nrm -rf /h/work/code_1",
+        ] {
+            assert!(indirect(text, false).iter().any(|argv| argv == slot), "{text:?}: {:?}", indirect(text, false));
+        }
+        assert_eq!(indirect("git log $(rm -rf /h/work/code_1)", false), [slot], "$ 는 git 과 rm 사이 낱말");
+        let (found, moves) = shell_indirect_file_removal_argvs(&words("xargs git rm --cached"), Os::Other);
+        assert!(found.is_empty() && !moves);
+    }
+
+    /// F-002: find 는 식을 왼쪽부터 평가하므로 삭제 동작 뒤의 이름 식은 대상을 좁히지 않는다. bash 판독(`\;` 는 낱말, D8)부터
+    /// 삭제 형태까지 차례로 부른다.
+    #[test]
+    fn find_name_predicate_after_removal_action_does_not_narrow() {
+        use crate::shell_read::{shell_segments, without_redirections, Syntax};
+        let shape_of = |command: &str| {
+            let read = shell_segments(command, Syntax::Bash).expect("판독");
+            assert_eq!(read.segments.len(), 1, "{command:?}");
+            let (cleaned, _) = without_redirections(&read.segments[0]);
+            let argv = shell_file_removal_argv(&cleaned, Os::Other).expect("find argv");
+            file_removal_shape(&argv, Os::Other).map(|found| (found.verb, found.targets.into_iter().map(|target| (target.token, target.scope.as_str())).collect::<Vec<_>>()))
+        };
+        let whole = Some(("일괄 삭제", targets(&[("/h/work/code_1", "contents")])));
+        for command in [
+            "find /h/work/code_1 -exec rm -rf {} \\; -name foo",
+            "find /h/work/code_1 -exec rm -rf {} ';' -name foo",
+            "find /h/work/code_1 -execdir rm -rf {} \\; -path x",
+            "find /h/work/code_1 -ok rm -rf {} \\; -name foo",
+            "find /h/work/code_1 -exec mv {} /tmp/x \\; -name foo",
+            "find /h/work/code_1 -exec rm -rf {} + -name foo",
+            "find /h/work/code_1 -delete -name foo",
+        ] {
+            assert_eq!(shape_of(command), whole, "{command:?}");
+        }
+        assert_eq!(shape_of("find /h/work/code_1 -name foo -exec rm -rf {} \\;"), None);
+        assert_eq!(shape_of("find . -name '*.orig' -delete"), None);
+    }
+
+    /// F-003(설계 16장): 실제 Windows 경로 값(드라이브 뿌리에 `join` 으로 붙인 마디)과 `Os::CURRENT` 로 보호 대상을 비교한다.
+    #[cfg(windows)]
+    #[test]
+    fn real_windows_paths_compare_by_ntpath_rules() {
+        let home = PathBuf::from("C:\\h");
+        let slot = home.join("work").join("code_1");
+        let entries = [(slot.clone(), ProtectedKind::Slot), (slot.join(".git"), ProtectedKind::SlotGit), (home.join(".repos"), ProtectedKind::Shared)];
+        let kind = |target: &str, scope: RemovalScope| protected_removal_kind(Path::new(target), scope, &entries, Os::CURRENT);
+        assert_eq!(Os::CURRENT, Os::Windows);
+        assert_eq!(kind("C:/H/work/CODE_1", RemovalScope::SelfPath), Some(ProtectedKind::Slot));
+        assert_eq!(kind("c:\\h\\work", RemovalScope::Contents), Some(ProtectedKind::Slot));
+        assert_eq!(kind("C:/h/.REPOS/x", RemovalScope::SelfPath), Some(ProtectedKind::Shared));
+    }
+
 }

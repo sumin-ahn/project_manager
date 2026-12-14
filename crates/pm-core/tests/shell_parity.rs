@@ -186,18 +186,24 @@ fn command_parts(segment: &[String], os: Os) -> JValue {
     ])
 }
 
-fn reading(command: &str, syntax: Syntax, os: Os) -> JValue {
+/// 판독 합본의 앞 다섯 칸(heredoc 을 지운 글, 그 불확실, 줄 이음을 합친 글, 잔존 cd 앞 거르기, 앞 거르기 글의 삭제 낱말)과 합친 글.
+fn reading_head(command: &str, syntax: Syntax, os: Os) -> (Vec<JValue>, String) {
     let (stripped, heredoc_uncertain) = strip_heredoc_bodies(command);
     let joined = normalize_line_continuations(&stripped, syntax);
     let prefilter = git_prefilter_text(&joined);
     let removal_words: Vec<String> = indirect_words(&prefilter).into_iter().filter(|word| is_file_removal_word(word, os)).collect();
-    let mut out = vec![
+    let head = vec![
         if stripped == command { JValue::Null } else { s(stripped.as_str()) },
         b(heredoc_uncertain),
         if joined == stripped { JValue::Null } else { s(joined.as_str()) },
         b(persistent_cd_prefilter(&prefilter)),
         strings(&removal_words),
     ];
+    (head, joined)
+}
+
+fn reading(command: &str, syntax: Syntax, os: Os) -> JValue {
+    let (mut out, joined) = reading_head(command, syntax, os);
     match shell_segments(&joined, syntax) {
         None => out.extend([JValue::Null, argvs_json(indirect_file_removal_argvs(&joined, false, os))]),
         Some(read) => {
@@ -379,6 +385,8 @@ fn rust_result(row: &Row) -> Option<JValue> {
     Some(match (row.bundle.as_str(), row.name.as_str()) {
         ("read", "shell_read") => reading(&text(&a[0]), syntax(&text(&a[1])), Os::Other),
         ("read_windows", "shell_read") => reading(&text(&a[0]), syntax(&text(&a[1])), Os::Windows),
+        ("read", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1])), Os::Other).0)),
+        ("read_windows", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1])), Os::Windows).0)),
         ("lex", "lex") => match lex(&text(&a[0]), lex_config(&text(&a[1]))) {
             Ok(tokens) => value(JValue::Arr(tokens.into_iter().map(|token| s(token.text)).collect())),
             Err(error) => raised("ValueError", error.to_string()),

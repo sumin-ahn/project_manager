@@ -371,6 +371,15 @@ HAND = [
     ('Y99', 'env --chdir=/x git status', 'env --chdir='),
     ('Y100', 'timeout -k 1 -s KILL 5 git push -f', 'timeout 옵션 둘'),
     ('Y101', 'nohup -x git status', 'nohup 모르는 옵션'),
+    ('Y102', 'find /h/work/code_1 -exec rm -rf {} \\; -name foo', 'find 역사선 세미콜론 뒤 이름 식(F-002)'),
+    ('Y103', "find /h/work/code_1 -exec rm -rf {} ';' -name foo", 'find 따옴표 세미콜론 뒤 이름 식(F-002)'),
+    ('Y104', 'find /h/work/code_1 -exec rm -rf {} + -name foo', 'find + 뒤 이름 식(F-002)'),
+    ('Y105', 'find /h/work/code_1 -name foo -exec rm -rf {} \\;', 'find 이름 식 뒤 삭제'),
+    ('Y106', 'find /h/work/code_1 -delete -name foo', 'find -delete 뒤 이름 식(F-002)'),
+    ('Y107', 'printf "a\\n" | xargs git rm --cached', 'xargs git rm(D5 좁은 규칙)'),
+    ('Y108', 'bash -c "git rm -rf x"', '간접 git rm(D5 좁은 규칙)'),
+    ('Y109', 'bash -c "git log `rm -rf /h/work/code_1`"', '간접 글 백틱 속 rm'),
+    ('Y110', 'bash -c "git rm x; rm -rf /h/work/code_1"', '간접 글 git rm 뒤 rm'),
 ]
 
 OUT_VARIABLE = "SHELL_INPUTS_OUT"

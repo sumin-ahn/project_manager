@@ -1419,6 +1419,42 @@
 [
 "Y101",
 "nohup -x git status"
+],
+[
+"Y102",
+"find /h/work/code_1 -exec rm -rf {} \\; -name foo"
+],
+[
+"Y103",
+"find /h/work/code_1 -exec rm -rf {} ';' -name foo"
+],
+[
+"Y104",
+"find /h/work/code_1 -exec rm -rf {} + -name foo"
+],
+[
+"Y105",
+"find /h/work/code_1 -name foo -exec rm -rf {} \\;"
+],
+[
+"Y106",
+"find /h/work/code_1 -delete -name foo"
+],
+[
+"Y107",
+"printf \"a\\n\" | xargs git rm --cached"
+],
+[
+"Y108",
+"bash -c \"git rm -rf x\""
+],
+[
+"Y109",
+"bash -c \"git log `rm -rf /h/work/code_1`\""
+],
+[
+"Y110",
+"bash -c \"git rm x; rm -rf /h/work/code_1\""
 ]
 ],
 "docs": [
