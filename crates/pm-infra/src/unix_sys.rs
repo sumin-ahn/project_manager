@@ -41,6 +41,14 @@ pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     owned(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
 }
 
+/// 폴더를 마지막 성분의 링크를 따라가지 않고 연다(`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`).
+pub fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
+    let path = c_name(path.as_os_str())?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: path 는 NUL 로 끝나는 글이다.
+    owned(unsafe { libc::open(path.as_ptr(), flags) })
+}
+
 /// `dir` 안의 폴더 `name` 을 링크를 따라가지 않고 연다(`openat(…, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`).
 pub fn open_dir_at(dir: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
     let name = c_name(name)?;
@@ -228,6 +236,153 @@ pub fn restore_sigint(saved: &SavedSigint) -> io::Result<()> {
 /// 처리기를 건 뒤 SIGINT 가 왔는가.
 pub fn sigint_raised() -> bool {
     SIGINT_FLAG.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+// ── 폴더 기술자 기준 지우기 (R4-06) ─────────────────────────────────────────
+
+/// 이름이 없다·성분이 폴더가 아니다·접근 거부·권한 없음(지우기·권한 풀기 판정의 번호).
+pub const ENOENT: i32 = libc::ENOENT;
+pub const EACCES: i32 = libc::EACCES;
+/// 마지막 성분이 링크면 열지 않는다(`open` 깃발).
+pub const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
+
+/// 항목 하나의 (장치, inode, 형식·권한 비트). 링크를 따라가지 않고 본 값이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryStat {
+    pub dev: u64,
+    pub ino: u64,
+    pub mode: u32,
+}
+
+impl EntryStat {
+    fn of(raw: &libc::stat) -> EntryStat {
+        // dev_t·ino_t·mode_t 의 폭은 OS 마다 다르다(macOS dev_t 는 i32). 값 비교만 하므로 넓은 꼴로 옮긴다.
+        #[allow(clippy::unnecessary_cast)]
+        EntryStat { dev: raw.st_dev as u64, ino: raw.st_ino as u64, mode: raw.st_mode as u32 }
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.mode & (libc::S_IFMT as u32) == libc::S_IFDIR as u32
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.mode & (libc::S_IFMT as u32) == libc::S_IFLNK as u32
+    }
+
+    /// 권한 비트(`S_IMODE`).
+    pub fn permissions(&self) -> u32 {
+        self.mode & 0o7777
+    }
+}
+
+/// `dir` 안 `name` 을 링크를 따라가지 않고 본다(`fstatat(…, AT_SYMLINK_NOFOLLOW)`).
+pub fn stat_at_nofollow(dir: &OwnedFd, name: &OsStr) -> io::Result<EntryStat> {
+    let name = c_name(name)?;
+    // SAFETY: stat 은 C 구조체라 0 바이트가 빈 값이다. dir 는 살아 있는 기술자, name 은 NUL 로 끝나는 글이다.
+    let mut raw: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut raw, libc::AT_SYMLINK_NOFOLLOW) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(EntryStat::of(&raw))
+}
+
+/// 열린 기술자가 가리키는 항목(`fstat`).
+pub fn fstat_entry(fd: &OwnedFd) -> io::Result<EntryStat> {
+    // SAFETY: stat 은 C 구조체라 0 바이트가 빈 값이다. fd 는 살아 있는 기술자다.
+    let mut raw: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut raw) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(EntryStat::of(&raw))
+}
+
+/// 경로의 마지막 성분을 따라가지 않고 본다(`lstat`).
+pub fn lstat_entry(path: &Path) -> io::Result<EntryStat> {
+    let path = c_name(path.as_os_str())?;
+    // SAFETY: stat 은 C 구조체라 0 바이트가 빈 값이다. path 는 NUL 로 끝나는 글이다.
+    let mut raw: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::lstat(path.as_ptr(), &mut raw) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(EntryStat::of(&raw))
+}
+
+/// `dir` 안 `name` 을 지운다(`unlinkat`). `directory` 면 빈 폴더 지우기(`AT_REMOVEDIR`).
+pub fn unlink_at(dir: &OwnedFd, name: &OsStr, directory: bool) -> io::Result<()> {
+    let name = c_name(name)?;
+    let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: dir 는 살아 있는 기술자, name 은 NUL 로 끝나는 글이다.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `dir` 안 `name` 의 권한을 링크를 따라가지 않고 바꾼다(`fchmodat(…, AT_SYMLINK_NOFOLLOW)`). 링크에는 커널·C 라이브러리가 거절한다.
+pub fn chmod_at_nofollow(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: dir 는 살아 있는 기술자, name 은 NUL 로 끝나는 글이다.
+    if unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), mode as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 이 스레드의 `errno` 자리(readdir 의 끝과 오류를 가르려고 0 으로 둔다).
+fn errno_location() -> *mut libc::c_int {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "emscripten", target_os = "redox"))]
+    // SAFETY: 이 스레드의 errno 주소를 돌려주는 함수다.
+    unsafe {
+        libc::__errno_location()
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "dragonfly"))]
+    // SAFETY: 같다.
+    unsafe {
+        libc::__error()
+    }
+    #[cfg(any(target_os = "netbsd", target_os = "openbsd"))]
+    // SAFETY: 같다.
+    unsafe {
+        libc::__errno()
+    }
+}
+
+/// 열린 폴더 기술자의 항목 이름(`.`·`..` 뺌). 기술자를 복제해 `fdopendir` 로 읽고 닫는다(원래 기술자는 그대로).
+pub fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    // SAFETY: dir 는 살아 있는 기술자다. 복제는 새 기술자를 주고 fdopendir 가 그것을 가져간다.
+    let copy = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: copy 는 방금 받은 열린 기술자다. 성공하면 stream 이 그것을 소유한다.
+    let stream = unsafe { libc::fdopendir(copy) };
+    if stream.is_null() {
+        let error = io::Error::last_os_error();
+        // SAFETY: fdopendir 가 실패하면 copy 는 아직 이 함수 것이다.
+        unsafe { libc::close(copy) };
+        return Err(error);
+    }
+    let mut names = Vec::new();
+    let outcome = loop {
+        // SAFETY: errno 자리는 이 스레드 것이다. stream 은 살아 있는 폴더 흐름이다.
+        let entry = unsafe {
+            *errno_location() = 0;
+            libc::readdir(stream)
+        };
+        if entry.is_null() {
+            let code = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            break if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) };
+        }
+        // SAFETY: readdir 가 준 항목의 d_name 은 NUL 로 끝나는 글이고 다음 readdir 전까지 살아 있다.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes().to_vec();
+        if name != b"." && name != b".." {
+            names.push(std::ffi::OsString::from_vec(name));
+        }
+    };
+    // SAFETY: stream 은 fdopendir 가 준 값이고 한 번만 닫는다. 읽기 전용 흐름이라 닫기 실패로 잃을 것이 없다.
+    unsafe { libc::closedir(stream) };
+    outcome.map(|()| names)
 }
 
 #[cfg(test)]

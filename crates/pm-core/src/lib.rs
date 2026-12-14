@@ -55,6 +55,7 @@ pub mod session_history;
 pub mod session_identity;
 pub mod sha256;
 pub mod shell_policy;
+pub mod shell_render;
 pub mod slot_dashboard;
 pub mod slot_git_rules;
 pub mod task_rules;

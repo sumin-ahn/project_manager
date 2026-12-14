@@ -45,6 +45,7 @@ import tempfile
 from pathlib import Path
 
 import board_cmd_cases
+import dexec_drive
 import lint_cases
 import py_imports_reference
 import real_copy_safety_check
@@ -67,6 +68,7 @@ RUST_DOC_FRESHNESS = REPO_ROOT / "target" / "release" / "examples" / f"doc_fresh
 RUST_SLOT_OPS = stage3.RUST_SLOT_OPS
 RUST_BODY_LINT_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"body_lint_drive{EXECUTABLE_SUFFIX}"
 RUST_RGLOB_ORDER = REPO_ROOT / "target" / "release" / "examples" / f"rglob_order{EXECUTABLE_SUFFIX}"
+RUST_DEXEC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dexec_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -249,7 +251,7 @@ def build_rust() -> None:
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
-                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER):
+                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1909,6 +1911,25 @@ def r210_mixed(home: Path, drafts: bool) -> list[tuple[str, list[dict], int]]:
     return [("R2-10 섞인 시나리오 1", one, claim_at), ("R2-10 섞인 시나리오 4", prefix, rename_at)]
 
 
+DEXEC_CASES = [f"{dexec_drive.CASE_NAME} {case[0]}" for case in dexec_drive.CASES]
+NON_COMMAND_CASES.update(DEXEC_CASES)
+
+
+def compare_dexec(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """위임 시도 한 번 — 사례(`dexec_drive.CASES`)마다 두 판의 결과(정규화 뒤)가 같고 남은 파일·손자가 없어야 같음이다."""
+    def row_for(name: str, differing: list[str], applied: list[str], outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        row = {"home": "dexec", "case": f"{dexec_drive.CASE_NAME} {name}", "summary": name}
+        if differing:
+            row.update(verdict="설명 안 된 차이", detail=f"다른 것 {differing}")
+        elif applied:
+            row.update(verdict="알려진 차이", rules=applied)
+        else:
+            row["verdict"] = "같음"
+        comparison.add(row, outputs)
+
+    dexec_drive.compare_dexec(work, tools, RUST_DEXEC_DRIVE, environment, comparison, row_for)
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -1987,6 +2008,8 @@ def main(argv: list[str]) -> int:
     # 4단계 위임·리뷰·회귀 기록(R4-03). 다시 쓰기 대상은 대조 홈 A·B 와 실제 홈 사본이다.
     record_homes = [("A", home_a), ("B", home_b)] + ([("real", work / "real")] if arguments.real_home is not None else [])
     compare_drecords(work, Path(engine_tool(home_a, "")), record_homes, environment, comparison)
+    # 4단계 위임 시도 한 번(R4-06). 가짜 하네스로 두 판이 같은 사례를 돈다.
+    compare_dexec(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
 
     (report_dir / "results.json").write_text(

@@ -1,7 +1,7 @@
 //! 위임 실행 규칙 가운데 순수 판정 (Python `domain/delegate_run_rules.py` 의 R4-01 몫): 역할·티어 목록, 안내 글, raw 기록 칸
 //! 이름, 계약 경로 손 검사, `--attach-raw` 첨부 고르기와 자르기, 세션 재사용 후보와 사유, 이어받는 turn 의 차이 문단.
 //!
-//! 하네스별 실행 표, 실행 결과 칸, 환경 허용 목록은 R4-06 이 옮긴다. Python 판과 다르게 가는 곳: 옛 머리
+//! 하네스별 실행 표, 실패 분류 글, 환경 허용 목록, 위임 스위치 판정은 R4-06 이 더했다(실행 결과 칸은 Rust 에서 구조체 필드다). Python 판과 다르게 가는 곳: 옛 머리
 //! `# external_review raw 출력 (감사)` 를 떼지 않음(D1), `reply_extracted` 가 `true` 가 아닌 행은 재사용 후보가 아님(D2),
 //! `rc` 는 정수 0 만(D3), 글이 아닌 `started_at` 은 빈 글로 정렬하고 글이 아닌 `id` 는 JSON 표기(D4).
 
@@ -20,10 +20,132 @@ pub const RESUME_MUTATING_ROLES: [&str; 4] = ["architect", "code-reviewer", "dev
 /// `DELEGATE_ENABLED_KEY` — 위임 스위치 설정 키.
 pub const DELEGATE_ENABLED_KEY: &str = "delegate.enabled";
 
-/// `READ_REGRESSION_UNAVAILABLE_NOTE`.
-pub const READ_REGRESSION_UNAVAILABLE_NOTE: &str = "이 read 역할 실행은 격리된 쓰기 가능 임시 디렉터리를 안전하게 만들 수 없어 검증 명령을 직접 돌릴 수 없다. 검증 결과는 developer 보고를 인용하고, 직접 실행하지 못했다는 사실과 이유를 최종 보고서에 명시하라. 침묵하거나 직접 실행한 것처럼 쓰지 마라.";
 /// `NO_SILENT_SUBSTITUTE_NOTE` — 위임 채널 실패 안내의 공통 꼬리.
 pub const NO_SILENT_SUBSTITUTE_NOTE: &str = "  재위임은 명시 재호출만 — 이 호출은 설정된 대체 하네스·모델 밖의 다른 하네스/모델로 자동 대체하지 않습니다. 현 세션의 native 모델이 대신 수행하지 마세요(실패는 raw 출력 기록에 남습니다: `pm_delegate.py raw --limit 5`).";
+
+/// `DELEGATE_TIMEOUT_KEY`·`DELEGATE_IDLE_TIMEOUT_KEY` — 하네스 공통 옛 시간 키(R4-01 PM 결정으로 유지). 하네스별 키가 이긴다.
+pub const DELEGATE_TIMEOUT_KEY: &str = "delegate.timeout";
+pub const DELEGATE_IDLE_TIMEOUT_KEY: &str = "delegate.idle_timeout";
+
+/// 대체 하네스로 넘어가는 인프라 실패 클래스 글(안내와 raw 기록에 그대로 실린다).
+pub const FAILURE_CLASS_LAUNCH: &str = "스폰 실패/바이너리 부재";
+pub const FAILURE_CLASS_TIMEOUT: &str = "타임아웃";
+pub const FAILURE_CLASS_STALL: &str = "첫-이벤트 stall(재시도 소진)";
+pub const FAILURE_CLASS_QUOTA: &str = "한도/레이트리밋";
+pub const FAILURE_CLASS_AUTH: &str = "인증 실패";
+/// opencode 첫 이벤트 stall 을 stderr 에 찍는 엔진 표시(분류의 보조 신호).
+pub const OPENCODE_STALL_MARKER: &str = "[opencode 첫-이벤트 stall:";
+
+/// 읽기 역할 격리 폴더 — opencode 는 임시 뿌리 아래 `opencode/` 에 만들고 그 안 `opencode/` 를 쓰기 자리로 준다.
+pub const OPENCODE_READ_TMP_PARENT: &str = "opencode";
+pub const OPENCODE_ALLOWED_TMP_COMPONENT: &str = "opencode";
+/// 격리 폴더 이름 접두와 16진 꼬리 길이(유일성은 배타 만들기가 맡는다).
+pub const READ_TMP_PREFIX: &str = "pm_delegate_read_";
+pub const READ_TMP_SUFFIX_HEX: usize = 12;
+/// 정리가 끝내 실패해 잔재가 남은 시도의 종료 코드(rc 0 일 때만 바꾼다. 대체 하네스 대상이 아니다).
+pub const READ_TMP_RESIDUE_RC: i32 = 1;
+
+/// 하네스별 읽기 역할 실행 표(설치본 실측). 하네스 이름은 `conf_schema::HARNESS_CHOICES` 와 같다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadTmpHarness {
+    /// 임시 뿌리 아래 하네스 전용 부모(`_READ_TMP_PARENT_COMPONENT_BY_HARNESS`).
+    pub parent_component: Option<&'static str>,
+    /// argv 권한 연결 수단(`_READ_TMP_ARGV_MODE_BY_HARNESS`): `workspace-add-dir`·`add-dir`·`role-agent`.
+    pub argv_mode: &'static str,
+    /// 격리 폴더 안 쓰기 하위 폴더(`_READ_TMP_WRITABLE_COMPONENT_BY_HARNESS`).
+    pub writable_component: Option<&'static str>,
+    /// `TMP`·`TEMP` 가 쓰기 하위 폴더를 가리키는가(`_READ_TMP_TMP_TEMP_USE_WRITABLE_PATH_BY_HARNESS`).
+    pub tmp_temp_use_writable_path: bool,
+    /// 실행 root(`-C`)를 격리 폴더로 다시 잡는가(`_READ_TMP_RETARGET_EXEC_ROOT_BY_HARNESS`).
+    pub retarget_exec_root: bool,
+}
+
+pub const READ_TMP_ARGV_MODE_WORKSPACE_ADD_DIR: &str = "workspace-add-dir";
+pub const READ_TMP_ARGV_MODE_ADD_DIR: &str = "add-dir";
+pub const READ_TMP_ARGV_MODE_ROLE_AGENT: &str = "role-agent";
+
+pub const READ_TMP_BY_HARNESS: [(&str, ReadTmpHarness); 3] = [
+    (
+        "codex",
+        ReadTmpHarness {
+            parent_component: None,
+            argv_mode: READ_TMP_ARGV_MODE_WORKSPACE_ADD_DIR,
+            writable_component: None,
+            tmp_temp_use_writable_path: false,
+            retarget_exec_root: true,
+        },
+    ),
+    (
+        "claude",
+        ReadTmpHarness {
+            parent_component: None,
+            argv_mode: READ_TMP_ARGV_MODE_ADD_DIR,
+            writable_component: None,
+            tmp_temp_use_writable_path: false,
+            retarget_exec_root: false,
+        },
+    ),
+    (
+        "opencode",
+        ReadTmpHarness {
+            parent_component: Some(OPENCODE_READ_TMP_PARENT),
+            argv_mode: READ_TMP_ARGV_MODE_ROLE_AGENT,
+            writable_component: Some(OPENCODE_ALLOWED_TMP_COMPONENT),
+            tmp_temp_use_writable_path: true,
+            retarget_exec_root: false,
+        },
+    ),
+];
+
+/// 하네스의 읽기 역할 실행 표. 모르는 하네스는 None(부르는 쪽이 `validate_harness` 를 먼저 지났다).
+pub fn read_tmp_harness(harness: &str) -> Option<ReadTmpHarness> {
+    READ_TMP_BY_HARNESS.iter().find(|(name, _)| *name == harness).map(|(_, row)| *row)
+}
+
+/// 자식 환경 허용 목록 — 기본 7키, Windows 13키, 이름 접두, 플랫폼 필수 키, 임시 폴더 키(우선 차례).
+pub const ENV_ALLOWLIST_BASE: [&str; 7] = ["PATH", "HOME", "LANG", "TERM", "USER", "LOGNAME", "TMPDIR"];
+pub const ENV_ALLOWLIST_WINDOWS: [&str; 13] = [
+    "TEMP", "TMP", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA",
+    "LOCALAPPDATA", "USERNAME",
+];
+pub const ENV_ALLOWLIST_PREFIXES: [&str; 1] = ["LC_"];
+pub const REQUIRED_CHILD_ENV_KEYS_POSIX: [&str; 1] = ["PATH"];
+pub const REQUIRED_CHILD_ENV_KEYS_WINDOWS: [&str; 3] = ["PATH", "SystemRoot", "ComSpec"];
+pub const TEMP_ENV_KEYS_POSIX: [&str; 1] = ["TMPDIR"];
+pub const TEMP_ENV_KEYS_WINDOWS: [&str; 2] = ["TEMP", "TMP"];
+/// 하네스별 인증·설정 위치 키(부모에 있을 때만 넘긴다).
+pub const HARNESS_AUTH_ENV: [(&str, &[&str]); 3] = [
+    ("codex", &["CODEX_HOME", "OPENAI_API_KEY"]),
+    ("claude", &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]),
+    ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]),
+];
+
+/// `--attach-raw` 로 확정한 마감 기록 행 id 와 그 실행의 최종 회신 원문.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedRaw {
+    pub record_id: String,
+    pub reply: String,
+}
+
+/// `delegate.enabled` 판정(Python `delegate_config._is_enabled`) — 앞뒤 공백을 떼고 소문자로 본다. 없음·빈 값은 켜짐,
+/// `conf_schema::DELEGATE_ENABLED_VALUES` 는 켜짐, `DELEGATE_DISABLED_VALUES` 는 꺼짐, 그 밖은 오류(D2, PM 판단 2). 위임 실행과
+/// 채널 가드가 이 함수 하나를 부른다.
+pub fn delegate_enabled(conf: &[(String, String)]) -> Result<bool, DelegateError> {
+    let raw = conf.iter().rev().find(|(key, _)| key == DELEGATE_ENABLED_KEY).map_or("", |(_, value)| value.as_str());
+    let normalized = py_strip(raw).to_lowercase();
+    if normalized.is_empty() || crate::conf_schema::DELEGATE_ENABLED_VALUES.contains(&normalized.as_str()) {
+        return Ok(true);
+    }
+    if crate::conf_schema::DELEGATE_DISABLED_VALUES.contains(&normalized.as_str()) {
+        return Ok(false);
+    }
+    Err(DelegateError::new(format!(
+        "{DELEGATE_ENABLED_KEY} 값을 알 수 없습니다: {} — 켜기 {}, 끄기 {}",
+        py_repr_str(raw),
+        crate::conf_schema::DELEGATE_ENABLED_VALUES.join("/"),
+        crate::conf_schema::DELEGATE_DISABLED_VALUES.join("/")
+    )))
+}
 
 pub const FRESH_REASON_FIELD: &str = "fresh_reason";
 pub const ATTACH_RAW_SECTION_TITLE: &str = "## 직전 검토 보고 원문";

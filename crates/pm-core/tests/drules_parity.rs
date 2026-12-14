@@ -160,7 +160,6 @@ fn constant(name: &str) -> Option<JValue> {
         "delegate_run_rules::READ_ROLES" => Some(strings(&READ_ROLES)),
         "delegate_run_rules::RESUME_MUTATING_ROLES" => Some(strings(&RESUME_MUTATING_ROLES)),
         "delegate_run_rules::DELEGATE_ENABLED_KEY" => text(DELEGATE_ENABLED_KEY),
-        "delegate_run_rules::READ_REGRESSION_UNAVAILABLE_NOTE" => text(READ_REGRESSION_UNAVAILABLE_NOTE),
         "delegate_run_rules::NO_SILENT_SUBSTITUTE_NOTE" => text(NO_SILENT_SUBSTITUTE_NOTE),
         "delegate_run_rules::ATTACH_RAW_SECTION_TITLE" => text(ATTACH_RAW_SECTION_TITLE),
         "delegate_run_rules::RESUME_TICKET_PREFIX" => text(RESUME_TICKET_PREFIX),

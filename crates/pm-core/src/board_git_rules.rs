@@ -6,6 +6,7 @@ use crate::gitattributes_rules::{
     areas_union_declared, attribute_fields, gitattributes_pattern_matches, AREAS_UNION_DRIVER, BOARD_AREAS_ATTR_TARGETS,
 };
 use crate::round_rules::round_filename;
+use crate::shell_render::shlex_quote;
 use crate::ticket_rules::STATUS_DIRS;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 
@@ -433,18 +434,6 @@ pub fn stale_view_pull_failed_line(behind: i64, failure: &ClaimBlocked) -> Strin
     parts.join(" ")
 }
 
-/// Python `shlex.quote`.
-fn shlex_quote(text: &str) -> String {
-    if text.is_empty() {
-        return "''".into();
-    }
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
-    if text.chars().all(safe) {
-        return text.to_string();
-    }
-    format!("'{}'", text.replace('\'', "'\"'\"'"))
-}
-
 /// `_warn_board_git_local_commit_failed` 의 네 줄.
 pub fn local_commit_failed_lines(
     message: &str,
@@ -491,16 +480,6 @@ mod tests {
         assert_eq!(ticket_status_in_tree("tickets/.drafts/T-0001.md", "T-0001"), None);
         assert_eq!(ticket_status_in_tree("tickets/done/T-0001-a\nb.md", "T-0001"), None);
         assert_eq!(ticket_status_in_tree("tickets/done/T-0001-.md", "T-0001"), Some("done"));
-    }
-
-    #[test]
-    fn shlex_quote_follows_python() {
-        assert_eq!(shlex_quote(""), "''");
-        assert_eq!(shlex_quote("tickets/open/T-1.md"), "tickets/open/T-1.md");
-        assert_eq!(shlex_quote("a b"), "'a b'");
-        assert_eq!(shlex_quote("it's"), "'it'\"'\"'s'");
-        assert_eq!(shlex_quote("~x"), "'~x'");
-        assert_eq!(shlex_quote("한글"), "'한글'");
     }
 
     #[test]
