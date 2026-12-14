@@ -575,7 +575,16 @@ struct Launch<'a> {
 
 /// `_default_run_fn` — 프로필을 풀고 감시 함수로 한 번 띄워 결과로 바꾼다. 기동 실패·시간 초과·멈춤·정리 실패·실행 중 실패는 결과
 /// 값이고, 설정·시간 값 오류와 Ctrl+C 만 결과 밖이다.
-fn run_harness(ctx: &Ctx, harness: &str, timeout: u64, launch: Launch, rt: &mut Runtime) -> Result<RunResult, RunFailure> {
+/// 하네스 프로필에서 푼 감시 시간 값(첫 이벤트 창, stall 재시도, 무진행 상한).
+struct WatchTimes {
+    first_event_timeout: Option<f64>,
+    retries: u32,
+    idle_timeout: Option<f64>,
+}
+
+/// 감시 시간 값을 푼다. 띄우기 전에 아는 설정 오류(local.conf 읽기 실패 D3, 깨진 시간 값, 깨진 `PM_OC_*` 값)는 raw 예약 앞에서
+/// 엔진 오류로 끝난다(설계 9.2절 "시도 전 오류").
+fn watch_times(ctx: &Ctx, harness: &str) -> Result<WatchTimes, EngineError> {
     let profile = harness_profile(&ctx.home, harness, None)?;
     let (first_event_timeout, retries) = if profile.startup_watchdog {
         (Some(first_event_timeout_default(ctx.env).map_err(EngineError::from)?), stall_retries_default(ctx.env).map_err(EngineError::from)?)
@@ -584,12 +593,16 @@ fn run_harness(ctx: &Ctx, harness: &str, timeout: u64, launch: Launch, rt: &mut 
     };
     let idle_timeout = idle_timeout_for_signal(profile.progress_signal, Some(profile.idle_timeout))
         .map_err(|error| EngineError::new(crate::harness::watchdog::TimeoutValueError::TYPE_NAME, error.to_string()))?;
+    Ok(WatchTimes { first_event_timeout, retries, idle_timeout })
+}
+
+fn run_harness(harness: &str, timeout: u64, times: &WatchTimes, launch: Launch, rt: &mut Runtime) -> Result<RunResult, RunFailure> {
     let run = WatchdogRun {
         argv: launch.argv,
-        first_event_timeout,
+        first_event_timeout: times.first_event_timeout,
         overall_timeout: timeout as f64,
-        retries,
-        idle_timeout,
+        retries: times.retries,
+        idle_timeout: times.idle_timeout,
         poll_interval: POLL_INTERVAL_SEC,
     };
     let spec = SpawnSpec { argv: launch.argv.to_vec(), cwd: Some(launch.cwd), env: launch.env, stdin: launch.stdin, grace: KILL_GRACE };
@@ -727,6 +740,10 @@ pub fn run_attempt(ctx: &Ctx, spec: &AttemptSpec, rt: &mut Runtime) -> Result<De
             env.retain(|(name, _)| name != SLOT_WRITE_DELEGATE_TASK_ENV);
             env.push((OsString::from(SLOT_WRITE_DELEGATE_TASK_ENV), OsString::from(task)));
         }
+        // 띄우기 전에 아는 오류(감시 시간 설정, codex 읽기 역할 사전 확인의 git 기동 실패 D13)는 raw 예약 앞에서 끝낸다.
+        // 사전 확인의 위임 거부는 값으로 받아 두었다가 기록을 rc 1 로 마감한다(표 5-1).
+        let times = watch_times(ctx, spec.harness)?;
+        let preflight = if retargets(spec.harness, read_tmp.as_ref()) { preflight_codex_read_exec_root(ctx, spec.cwd)?.err() } else { None };
         let raw_path = reserve_raw_output(&ctx.home, spec.harness, spec.output_dir)?;
         let (_raw_dir, record_path) = raw_storage(&ctx.home, spec.output_dir)?;
         let extra = start_extra(spec, prompt.as_ref());
@@ -740,9 +757,9 @@ pub fn run_attempt(ctx: &Ctx, spec: &AttemptSpec, rt: &mut Runtime) -> Result<De
             extra: &extra,
         };
         let record_id = start_raw_record(&record_path, &start, ctx.clock).map_err(EngineError::from)?;
-        Ok((env, raw_path, record_path, record_id))
+        Ok((env, times, preflight, raw_path, record_path, record_id))
     })();
-    let (env, raw_path, record_path, record_id) = match env_and_raw {
+    let (env, times, preflight, raw_path, record_path, record_id) = match env_and_raw {
         Ok(values) => values,
         Err(error) => {
             cleanup_attempt_transport(prompt, read_tmp, ctx.out);
@@ -757,17 +774,9 @@ pub fn run_attempt(ctx: &Ctx, spec: &AttemptSpec, rt: &mut Runtime) -> Result<De
         Some(temp) if retargets(spec.harness, read_tmp.as_ref()) => temp.path.clone(),
         _ => spec.cwd.to_path_buf(),
     };
-    let rejection: Result<Option<DelegateError>, EngineError> = (|| {
-        if retargets(spec.harness, read_tmp.as_ref()) {
-            if let Err(error) = preflight_codex_read_exec_root(ctx, spec.cwd)? {
-                return Ok(Some(error));
-            }
-        }
-        Ok(None)
-    })();
     let mut launch_cwd = launch_cwd;
-    let rejection = match rejection {
-        Ok(None) => match prompt.as_mut() {
+    let rejection = match preflight {
+        None => match prompt.as_mut() {
             Some(transport) => match opencode_transport_launch_target(transport, &argv) {
                 Ok((launch_argv, sandbox)) => {
                     argv = launch_argv;
@@ -778,11 +787,7 @@ pub fn run_attempt(ctx: &Ctx, spec: &AttemptSpec, rt: &mut Runtime) -> Result<De
             },
             None => None,
         },
-        Ok(Some(error)) => Some(error),
-        Err(error) => {
-            cleanup_attempt_transport(prompt, read_tmp, ctx.out);
-            return Err(error.into());
-        }
+        Some(error) => Some(error),
     };
     if let Some(error) = rejection {
         if let Some(transport) = prompt.as_mut() {
@@ -812,7 +817,7 @@ pub fn run_attempt(ctx: &Ctx, spec: &AttemptSpec, rt: &mut Runtime) -> Result<De
     }
 
     let launch = Launch { argv: &argv, stdin, cwd: absolute_cwd(&launch_cwd)?, env };
-    let outcome = run_harness(ctx, spec.harness, spec.timeout, launch, rt);
+    let outcome = run_harness(spec.harness, spec.timeout, &times, launch, rt);
     let elapsed = rt.clock.now() - started;
     let transport = transport_texts(prompt.as_ref());
     // 정리는 실행이 어떻게 끝났든 한다(Ctrl+C 포함). 잔재가 있으면 그 시도는 실패다.
@@ -1174,7 +1179,8 @@ mod tests {
         let ctx = fixture.ctx(&git);
         let argv = vec![harness.to_string()];
         let launch = Launch { argv: &argv, stdin: Some("p".into()), cwd: fixture.root().to_path_buf(), env: Vec::new() };
-        crate::harness::delegate_fixture::with_runtime(launchers, |rt| match run_harness(&ctx, harness, timeout, launch, rt) {
+        let times = watch_times(&ctx, harness).unwrap();
+        crate::harness::delegate_fixture::with_runtime(launchers, |rt| match run_harness(harness, timeout, &times, launch, rt) {
             Ok(result) => result,
             Err(RunFailure::Engine(error)) => panic!("{error:?}"),
             Err(RunFailure::Interrupted) => panic!("interrupted"),
@@ -1538,6 +1544,40 @@ mod attempt_tests {
         let raw = std::fs::read_to_string(row.get("raw_path").and_then(JValue::as_str).unwrap()).unwrap();
         assert!(raw.contains("pm_delegate pre-spawn rejection: DelegateError: codex read 역할 preflight 실패"));
         assert_eq!(fixture.temp_leftovers(), Vec::<String>::new());
+    }
+
+    /// D13 — codex 읽기 역할 사전 확인에서 git 을 띄우지 못하면 엔진 오류다(Python 은 rc 127 기동 실패로 마감). raw 예약 앞에서 끝나
+    /// 하네스를 띄우지 않고 기록 행·raw 파일·격리 폴더를 남기지 않는다.
+    #[test]
+    fn codex_read_preflight_without_git_is_an_engine_error() {
+        let fixture = Fixture::new();
+        let cwd = folder(&fixture, "worktree");
+        let out = fixture.dir.path().join("raw");
+        let git = ScriptedGit::new().answer(&["rev-parse", "--show-toplevel"], || Err(crate::git::GitError::Missing));
+        let launchers = FakeLaunchers::new(vec![Script::ok("")]);
+        match run(&fixture, &git, &launchers, &base("codex", "gpt-x", "code-reviewer", &cwd, &out)) {
+            Err(AttemptError::Engine(error)) => assert_eq!(error.kind, "FileNotFoundError", "{error:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(launchers.specs().is_empty());
+        assert!(!out.join("raw_outputs.json").exists());
+        assert_eq!(std::fs::read_dir(&out).map(|entries| entries.count()).unwrap_or(0), 0);
+        assert_eq!(fixture.temp_leftovers(), Vec::<String>::new());
+    }
+
+    /// D14 — 하네스 표준 입력에는 합성 프롬프트를 줄 끝을 바꾸지 않은 바이트 그대로 싣는다(Windows 의 Python 판은 `\r\n` 으로 바꿔 보냄).
+    #[test]
+    fn stdin_prompt_keeps_lf_line_endings() {
+        let fixture = Fixture::new();
+        let cwd = folder(&fixture, "plain");
+        let out = fixture.dir.path().join("raw");
+        let launchers = FakeLaunchers::new(vec![Script::ok(&claude_wire("완료", false))]);
+        let prompt = "첫 줄\n둘째 줄\n";
+        let spec = AttemptSpec { prompt, ..base("claude", "opus", "developer", &cwd, &out) };
+        run(&fixture, &ScriptedGit::new(), &launchers, &spec).unwrap();
+        let stdin = launchers.specs()[0].stdin.clone().unwrap();
+        assert_eq!(stdin.as_bytes(), prompt.as_bytes());
+        assert!(!stdin.contains('\r'));
     }
 
     /// Python `test_subdirectory_cwd_toplevel_mismatch_blocks`·`test_code_reviewer_needs_no_staged_changes`·

@@ -457,7 +457,7 @@ fn missing_executable_is_a_launch_failure_and_cleans_up() {
     assert!(!home.stderr().contains("정리 실패"));
 }
 
-/// 엔진 오류 꼴(시도 밖 실패) — 깨진 시간 설정은 띄우기 전에 엔진 오류이고 만든 것을 남기지 않는다.
+/// 엔진 오류 꼴(시도 밖 실패) — 깨진 시간 설정은 띄우기 전에 엔진 오류이고 격리 폴더·기록 행·raw 파일을 남기지 않는다.
 #[test]
 fn broken_timeout_setting_is_an_engine_error_without_residue() {
     let home = Home::new("broken", &[]);
@@ -474,4 +474,8 @@ fn broken_timeout_setting_is_an_engine_error_without_residue() {
     }
     assert_eq!(home.report("claude", "cwd"), "");
     assert_eq!(home.temp_leftovers(), Vec::<String>::new());
+    // 설정 오류는 raw 예약 앞에서 끝난다 — 기록 행도 raw 파일도 남지 않는다.
+    assert!(!out.join("raw_outputs.json").exists());
+    assert_eq!(std::fs::read_dir(&out).map(|entries| entries.count()).unwrap_or(0), 0);
+    assert!(!home.root.join(".project_manager/.local/raw_outputs.json").exists());
 }

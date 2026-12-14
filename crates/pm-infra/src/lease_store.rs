@@ -509,14 +509,18 @@ pub fn slot_owner_task(pm_home: &Path, cwd: &Path) -> Result<Option<String>, Lea
     if row.get("state").and_then(JValue::as_str) != Some("leased") {
         return Ok(None);
     }
-    let Some(owner) = row.get("session") else { return Ok(None) };
-    if !tasks.iter().any(|task| task.get("name") == Some(owner)) {
+    // 참인 session 이 글이 아니면 task 대조 앞에서 형식 오류다(`leased_sessions` 와 같은 규칙). 거짓 값은 주인 없음.
+    let owner = match row.get("session") {
+        Some(JValue::Str(name)) => name,
+        Some(other) if py_truthy(other) => {
+            return Err(LeaseReadError::Format { path: display(&slot_records_path(pm_home)), detail: format!("슬롯 session 이 글이 아니다: {other:?}") })
+        }
+        _ => return Ok(None),
+    };
+    if !tasks.iter().any(|task| task.get("name").and_then(JValue::as_str) == Some(owner.as_str())) {
         return Ok(None);
     }
-    match owner {
-        JValue::Str(name) => Ok(Some(name.clone())),
-        other => Err(LeaseReadError::Format { path: display(&slot_records_path(pm_home)), detail: format!("슬롯 session 이 글이 아니다: {other:?}") }),
-    }
+    Ok(Some(owner.clone()))
 }
 
 #[cfg(test)]
@@ -566,6 +570,24 @@ mod tests {
         let (row, tasks) = slot_containing(&root, &root.join("work/app_2")).unwrap().unwrap();
         assert_eq!(row.get("state").and_then(JValue::as_str), Some("idle"));
         assert_eq!(tasks.len(), 2);
+    }
+
+    /// 대여된 슬롯 행의 참인 session 이 글이 아니면 같은 값의 task 가 없어도 형식 오류다. 거짓 값(null, 빈 글)은 주인 없음.
+    #[test]
+    fn slot_owner_task_rejects_a_leased_row_whose_session_is_not_text() {
+        let d = TempDir::new();
+        let root = slot_owner_home(&d);
+        let records = root.join(".project_manager/.local/worktree-leases.json");
+        let body = |session: &str| format!(r#"{{"leases": [{{"slot": "work/app_1", "repo": "app", "session": {session}, "state": "leased"}}], "tasks": [{{"name": "t1"}}]}}"#);
+        for session in ["5", r#"["t1"]"#, "true"] {
+            std::fs::write(&records, body(session)).unwrap();
+            let error = slot_owner_task(&root, &root.join("work/app_1")).unwrap_err();
+            assert!(matches!(error, LeaseReadError::Format { ref detail, .. } if detail.starts_with("슬롯 session 이 글이 아니다")), "{session}: {error}");
+        }
+        for session in ["null", r#""""#] {
+            std::fs::write(&records, body(session)).unwrap();
+            assert_eq!(slot_owner_task(&root, &root.join("work/app_1")).unwrap(), None, "{session}");
+        }
     }
 
     /// 대여 기록이 없으면 슬롯이 없다. `leases`·`tasks` 가 배열이 아니면 빈 기록으로 읽지 않고 형식 오류다.
