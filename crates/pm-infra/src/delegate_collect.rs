@@ -103,7 +103,10 @@ pub fn collect_ticket_copy(ctx: &Ctx, copy: &Path, cwd: &CopyCwd) -> Result<Tick
         return Err(CopyError::delegate(format!("이미 돌려받은 준비입니다: {}", display(copy))));
     }
     assert_slot_run_dir_chain_is_plain(tree, &row_ticket_relative_dir(&row))?;
-    let text = read_slot_round_text(&expected)?;
+    // 돌려받은 행의 다시 실행에서 사본이 없으면(자리 지우기가 사본을 지운 뒤 멈춤 등) 사본 읽기·board 비교·판정·교체를 건너뛰고
+    // 동기·슬롯 커밋·자리 지우기만 한다(설계 5.5절 2). 다시 실행이 아니면 사본 읽기 실패는 그대로 거절이다.
+    let copy_gone = resume && !lexists(&expected)?;
+    let text = if copy_gone { String::new() } else { read_slot_round_text(&expected)? };
     let board_path = board_path_under(&home_root, &row);
     if board_path.file_name() != expected.file_name() {
         return Err(name_mismatch(&board_path, &expected));
@@ -111,6 +114,9 @@ pub fn collect_ticket_copy(ctx: &Ctx, copy: &Path, cwd: &CopyCwd) -> Result<Tick
     let (ticket, role) = (row_text(&row, "ticket").to_string(), row_text(&row, "role").to_string());
     let ordinal = required_ordinal(&row)?;
     let board_name = board_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    if copy_gone {
+        return finish_collect_with(ctx, tree, copy, &run_dir, &board_path, &ticket, &role, true, None);
+    }
     if role == INTERNAL_REVIEW_ROLE {
         assert_review_tree_unchanged(ctx.git, tree, &row, &expected)?;
     }
@@ -143,17 +149,40 @@ pub fn collect_ticket_copy(ctx: &Ctx, copy: &Path, cwd: &CopyCwd) -> Result<Tick
             }));
         }
     }
+    let collected = if replaced_already || resume {
+        None
+    } else {
+        let mut collected = row.clone();
+        set_key(&mut collected, COLLECTED_KEY, JValue::Str(crate::clock::iso_utc_auto(ctx.clock.now())));
+        Some(collected)
+    };
+    let replacement = if replaced_already { None } else { Some((collected.as_ref(), text.as_str())) };
+    finish_collect_with(ctx, tree, copy, &run_dir, &board_path, &ticket, &role, resume, replacement)
+}
+
+/// 잠금 안 돌려받음 행 덧붙이기(첫 실행만)와 board 교체(`replacement` 가 있을 때) → 동기(draft 아님) → developer 슬롯 커밋 → 자리
+/// 지우기 → 다시 실행이면 남은 정리 한 줄.
+#[allow(clippy::too_many_arguments)]
+fn finish_collect_with(
+    ctx: &Ctx,
+    tree: &Path,
+    copy: &Path,
+    run_dir: &Path,
+    board_path: &Path,
+    ticket: &str,
+    role: &str,
+    resume: bool,
+    replacement: Option<(Option<&JValue>, &str)>,
+) -> Result<TicketCollectResult, CopyError> {
     let is_draft = locked(&ctx.home, || {
-        let Some((status, _)) = find_ticket_exact(&ctx.home, &ticket)? else {
+        let Some((status, _)) = find_ticket_exact(&ctx.home, ticket)? else {
             return Err(CopyError::delegate(format!("돌려받을 티켓 명세가 없습니다: {ticket}")));
         };
-        if !replaced_already {
-            if !resume {
-                let mut collected = row.clone();
-                set_key(&mut collected, COLLECTED_KEY, JValue::Str(crate::clock::iso_utc_auto(ctx.clock.now())));
-                append_record(&ctx.home, &collected)?;
+        if let Some((collected, text)) = replacement {
+            if let Some(collected) = collected {
+                append_record(&ctx.home, collected)?;
             }
-            replace_round(&board_path, &text)?;
+            replace_round(board_path, text)?;
         }
         Ok(status == DRAFT_STATUS)
     })?;
@@ -161,15 +190,15 @@ pub fn collect_ticket_copy(ctx: &Ctx, copy: &Path, cwd: &CopyCwd) -> Result<Tick
         true
     } else {
         let message = format!("ticket-collect {ticket} {role}");
-        rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, std::slice::from_ref(&board_path))?
+        rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &[board_path.to_path_buf()])?
     };
     if role == DEVELOPER_ROLE {
-        if let Some(message) = commit_developer_round_output(ctx, tree, &ticket)? {
+        if let Some(message) = commit_developer_round_output(ctx, tree, ticket)? {
             ctx.out.line(&format!("슬롯 커밋: {ticket} — {message} ({})", display(tree)));
         }
     }
-    force_rmtree(&run_dir)?;
-    prune_empty_run_dir(&run_dir)?;
+    force_rmtree(run_dir)?;
+    prune_empty_run_dir(run_dir)?;
     if resume {
         ctx.out.err_line(&format!("ticket collect: 앞선 돌려받기의 남은 정리를 마쳤습니다: {}", display(copy)));
     }

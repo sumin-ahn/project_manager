@@ -504,6 +504,43 @@ fn collect_resumes_the_leftover_cleanup_after_a_slot_commit_failure() {
     assert_eq!(refusal(flow.collect(&plan.path).value), format!("이미 돌려받은 준비입니다: {}", plan.path.display()));
 }
 
+/// 슬롯 커밋에서 멈춘 뒤 사본 파일만 없어져도(자리의 명세·앞 라운드는 남음) 다시 돌려받기가 사본 읽기·판정·교체를 건너뛰고 슬롯
+/// 커밋과 자리 지우기를 끝낸다. 그다음 호출은 이미 돌려받은 준비라는 거절이다(F-003, 설계 5.5절 2).
+#[test]
+fn collect_resumes_when_the_copy_is_gone_but_the_seat_is_left() {
+    let flow = Flow::pool("copy-gone");
+    flow.architect_done("T-0001");
+    let plan = flow.prepare("T-0001", "developer").value.unwrap();
+    flow.fill(&plan.path, "\n구현 보고.\n");
+    std::fs::write(flow.tree.join("x.py"), "x = 4\n").unwrap();
+    let lock = flow.home.join(".repos/code.git/worktrees/code_1/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    assert!(refusal(flow.collect(&plan.path).value).starts_with("git add -A 실패: "));
+    std::fs::remove_file(&lock).unwrap();
+    let landed = flow.board_round("T-0001", "02-developer.md").unwrap();
+    std::fs::remove_file(&plan.path).unwrap();
+    assert!(plan.path.with_file_name("spec.md").exists());
+    let resumed = flow.collect(&plan.path);
+    assert_eq!(resumed.value.unwrap(), TicketCollectResult { changed: true, sync_ready: true });
+    assert!(resumed.err.ends_with(&format!("ticket collect: 앞선 돌려받기의 남은 정리를 마쳤습니다: {}\n", plan.path.display())), "{}", resumed.err);
+    assert_eq!(flow.git(&flow.tree, &["log", "-1", "--format=%s"]).trim(), "제목 T-0001");
+    assert_eq!(flow.git(&flow.tree, &["status", "--porcelain"]), "");
+    assert_eq!(flow.board_round("T-0001", "02-developer.md").unwrap(), landed);
+    assert!(!plan.path.parent().unwrap().exists());
+    assert_eq!(refusal(flow.collect(&plan.path).value), format!("이미 돌려받은 준비입니다: {}", plan.path.display()));
+}
+
+/// 다시 실행이 아니면 사본이 없을 때 사본 읽기 실패 거절은 그대로다(F-003 의 경계).
+#[test]
+fn collect_without_the_copy_is_still_a_read_refusal_when_not_resuming() {
+    let flow = Flow::pool("copy-missing");
+    let plan = flow.prepare("T-0001", "architect").value.unwrap();
+    std::fs::remove_file(&plan.path).unwrap();
+    let before = flow.state();
+    assert!(refusal(flow.collect(&plan.path).value).starts_with("티켓 라운드 사본 읽기 실패: "));
+    assert_eq!(flow.state(), before);
+}
+
 /// 묶음 run-dir 돌려받기 — 채운 자리는 교체하고 빈 양식 자리는 경고로 남긴다. 기록이 인가하지 않은 run 은 거절이다(Python
 /// `test_run_dir_collect_replaces_every_filled_round_and_closes_the_run`, `test_run_dir_collect_warns_per_ticket_when_one_seat_is_still_the_seed`,
 /// `test_run_dir_collect_refuses_when_no_uncollected_row_matches`).

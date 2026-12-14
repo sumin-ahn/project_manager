@@ -29,6 +29,14 @@ use std::rc::Rc;
 const COPY_ROOT: &str = ".project_manager/.local/delegate-ticket-copies";
 const DRAFT: &str = "T-0006";
 const EXCLUDE: &str = "# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n";
+const NO_TESTS_CONTRACT: &str = "```pm-architect-tests-v1\n{\"version\":1,\"tests\":[],\"no_tests_reason\":\"문서만 바꾼다\"}\n```\n";
+const REVIEW_PASS: &str = "\n\n## must-fix\n- 없음\n\n## 판정\n판정: 통과 · finding 0건\n\n```pm-review-v1\n{\"version\":3,\"findings\":[],\"confirmations\":[]}\n```\n";
+
+/// 대여 기록 — 슬롯 행 하나와 task 하나(verify 칸은 값이 있을 때만, Python `lease_text` 와 같은 바이트).
+fn lease_text(verify: Option<&str>) -> String {
+    let cell = verify.map(|value| format!(", \"verify\": \"{value}\"")).unwrap_or_default();
+    format!("{{\"leases\": [{{\"slot\": \"work/code_1\", \"repo\": \"code\", \"session\": \"t1\", \"state\": \"leased\", \"role\": \"work\"{cell}}}], \"tasks\": [{{\"name\": \"t1\"}}]}}")
+}
 
 #[derive(Clone, Default)]
 struct Buffer(Rc<RefCell<Vec<u8>>>);
@@ -186,6 +194,28 @@ impl Drive<'_> {
         bytes.extend_from_slice(text.as_bytes());
         std::fs::write(path, bytes).expect("사본 쓰기");
     }
+
+    fn set_lease(&self, verify: Option<&str>) {
+        std::fs::write(self.root.join(".project_manager/.local/worktree-leases.json"), lease_text(verify)).expect("대여 기록");
+    }
+
+    fn put_no_tests_contract(&self, key: &str) {
+        let text = std::fs::read_to_string(&self.plans[key]).expect("사본");
+        let start = text.find("```pm-architect-tests-v1").expect("계약 빈 양식");
+        let end = text[start + 3..].find("```\n").expect("계약 끝") + start + 3 + 4;
+        std::fs::write(&self.plans[key], format!("{}{NO_TESTS_CONTRACT}{}", &text[..start], &text[end..])).expect("계약 쓰기");
+    }
+
+    fn developer_output(&self, key: &str) {
+        let text = std::fs::read_to_string(&self.plans[key]).expect("사본") + "\n## 산출\n- developer 실측\n";
+        std::fs::write(&self.plans[key], text.replace("- 결과: <rc=0 · 실행 결과 요약>", "- 결과: rc=0 · fixture green")).expect("산출 쓰기");
+    }
+
+    fn review_output(&self, key: &str) {
+        let text = std::fs::read_to_string(&self.plans[key]).expect("사본");
+        let header = text.split('\n').next().unwrap_or_default();
+        std::fs::write(&self.plans[key], format!("{header}{REVIEW_PASS}")).expect("리뷰 산출 쓰기");
+    }
 }
 
 fn plan_value(plan: &pm_core::delegate_rounds::TicketCopyPlan) -> JValue {
@@ -306,6 +336,12 @@ fn run(root: &Path, bundle: &str) -> Result<Vec<String>, PmError> {
             drive.step("묶음 기록 없음", prepare("x", "T-0002", "architect", None))?;
             std::fs::rename(&moved, &record).expect("기록 되살리기");
             drive.step("묶음 준비", prepare_cluster("c1", &["T-0002"], "architect"))?;
+            let ignore = slot.join(".project_manager/.gitignore");
+            std::fs::write(&ignore, "!.local/\n").expect("슬롯 ignore");
+            drive.step("슬롯 .gitignore 부정", prepare("x", "T-0002", "developer", None))?;
+            std::fs::remove_file(&ignore).expect("슬롯 ignore 지우기");
+            drive.step("developer 준비", prepare("v1", "T-0001", "developer", None))?;
+            drive.step("code-reviewer 준비", prepare("w1", "T-0001", "code-reviewer", None))?;
         }
         "M09 빈 양식 돌려받기" => {
             drive.step("architect 준비", prepare("a1", "T-0001", "architect", None))?;
@@ -315,6 +351,10 @@ fn run(root: &Path, bundle: &str) -> Result<Vec<String>, PmError> {
             let crlf: Vec<u8> = text.iter().flat_map(|byte| if *byte == b'\n' { vec![b'\r', b'\n'] } else { vec![*byte] }).collect();
             std::fs::write(&path, crlf).expect("CRLF 쓰기");
             drive.step("CRLF 빈 양식", collect("a1"))?;
+            drive.step("developer 준비", prepare("v1", "T-0001", "developer", None))?;
+            drive.step("developer 빈 양식 돌려받기", collect("v1"))?;
+            drive.step("architect 다시 열기", prepare("r1", "T-0001", "architect", Some(1)))?;
+            drive.step("다시 연 라운드 돌려받기", collect("r1"))?;
         }
         "M10 채운 양식 돌려받기" => {
             drive.step("architect 준비", prepare("a1", "T-0001", "architect", None))?;
@@ -328,6 +368,13 @@ fn run(root: &Path, bundle: &str) -> Result<Vec<String>, PmError> {
             drive.step("묶음 준비", prepare_cluster("c1", &["T-0002"], "architect"))?;
             drive.fill("c1:T-0002", "\n설계 둘.\n");
             drive.step("묶음 돌려받기", collect_run("c1"))?;
+            drive.review_output("rv:T-0001");
+            std::fs::write(slot.join("x.py"), "x = 5\n").expect("슬롯 파일");
+            drive.step("리뷰 슬롯 변경 거절", collect("rv:T-0001"))?;
+            std::fs::write(slot.join("x.py"), "x = 2\n").expect("슬롯 파일");
+            drive.step("리뷰 돌려받기", collect("rv:T-0001"))?;
+            drive.set_lease(Some("command: true"));
+            drive.step("명령 검증 계약 없음 developer 준비", prepare("x", "T-0002", "developer", None))?;
         }
         "M11 조회" => {
             drive.step("architect 준비", prepare("a1", "T-0001", "architect", None))?;
@@ -357,6 +404,16 @@ fn run(root: &Path, bundle: &str) -> Result<Vec<String>, PmError> {
             drive.fill("b1", "\n설계.\n");
             drive.step("돌려받기", collect("b1"))?;
             drive.step("돌려받은 사본 놓기", abandon("b1", true, None, None))?;
+            drive.step("developer 준비", prepare("d1", "T-0001", "developer", None))?;
+            drive.step("code-reviewer 준비", prepare("r1", "T-0001", "code-reviewer", None))?;
+            drive.step("중간 순번 놓기", abandon("d1", true, None, None))?;
+            drive.review_output("r1");
+            drive.step("대체 순번 놓기", abandon("r1", true, Some(1), None))?;
+            drive.step("셋째 준비", prepare("e1", "T-0002", "developer", None))?;
+            std::fs::remove_dir_all(drive.plans["e1"].parent().expect("티켓 자리")).expect("자리 지우기");
+            std::fs::remove_file(board.join("tickets/rounds/T-0002/02-developer.md")).expect("board 라운드 지우기");
+            drive.step("자산 둘 다 없음", abandon("e1", true, None, None))?;
+            drive.step("자산 둘 다 없음 폐기", abandon("e1", true, None, Some("커밋 전 사고")))?;
         }
         "거절과 지우기" => {
             drive.step("architect 준비", prepare("a1", "T-0001", "architect", None))?;
@@ -370,11 +427,36 @@ fn run(root: &Path, bundle: &str) -> Result<Vec<String>, PmError> {
             std::fs::remove_file(&board_round).expect("board 라운드 지우기");
             drive.step("board 라운드 없음", collect("a1"))?;
             std::fs::write(&board_round, kept).expect("board 라운드 되살리기");
+            let other = drive.plans["a1"].parent().and_then(Path::parent).expect("run-dir").join("T-0002/01-architect.md");
+            drive.step("다른 티켓 자리", collect_path(other))?;
             drive.step("되살린 뒤 돌려받기", collect("a1"))?;
+            drive.step("developer 준비", prepare("v1", "T-0001", "developer", None))?;
+            drive.developer_output("v1");
+            drive.set_lease(None);
+            drive.step("검증 정하지 않음 멈춤", collect("v1"))?;
+            drive.set_lease(Some("command: true"));
+            drive.step("명령 검증 architect 준비", prepare("a2", "T-0002", "architect", None))?;
+            drive.put_no_tests_contract("a2");
+            drive.step("시험 없음 사유 계약 돌려받기", collect("a2"))?;
+            drive.step("명령 검증 developer 준비", prepare("v2", "T-0002", "developer", None))?;
+            drive.developer_output("v2");
+            read_only_dir(&drive.plans["v2"].parent().expect("티켓 자리").join("rounds"));
+            drive.step("명령 검증 developer 돌려받기(읽기 전용 run-dir 지우기)", collect("v2"))?;
         }
         other => panic!("모르는 묶음: {other}"),
     }
     Ok(drive.lines)
+}
+
+/// 폴더를 읽기 전용(0500)으로. Windows 에서는 바꾸지 않는다(대조의 권한 칸도 빈 글이다).
+fn read_only_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o500)).expect("읽기 전용");
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn option_value(args: &[String], name: &str) -> String {

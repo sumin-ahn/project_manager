@@ -900,14 +900,32 @@ fn expand(value: JValue, table: &[String]) -> JValue {
     }
 }
 
-/// 알려진 차이(R4-08 PM 판단 2026-12-11): architect 시험 계약의 글 칸은 꺾쇠·자리표시 낱말이 들어 있어도 값이다. Python 이
-/// `architect …를 placeholder가 아닌 실값으로 채워야 합니다` 로 거부한 사례에서 Rust 가 값을 돌려주거나 그 값이 칸 자신의 규칙(ID 꼴,
-/// 경로, 명령 모양)에 걸린 위임 오류를 내면 같은 것으로 본다(다른 함수와 다른 Python 글은 넓히지 않는다).
+/// 알려진 차이(R4-08 PM 판단 2026-12-11): architect 시험 계약의 글 칸은 꺾쇠·자리표시 낱말이 들어 있어도 엔진 빈 양식 글과 다르면
+/// 값이다. Python 이 `architect …를 placeholder가 아닌 실값으로 채워야 합니다` 로 거부한 `parse_architect_tests` 줄에서 Rust 가 값을
+/// 돌려주거나, 정해진 거절 글(id 꼴 불일치, target 첫 토큰이 경로 아님, command 금지 토큰, 칸이 빈 양식 글 그대로) 가운데 하나를 낼
+/// 때만 같은 것으로 본다(다른 함수, 다른 Python 글, 다른 Rust 글은 넓히지 않는다).
 fn architect_placeholder_difference(name: &str, want: &str, got: &JValue) -> bool {
-    name == "review_contract::parse_architect_tests"
+    let python_placeholder = name == "review_contract::parse_architect_tests"
         && want.starts_with("{\"raise\":\"DelegateError\",\"text\":\"architect ")
-        && want.ends_with("를 placeholder가 아닌 실값으로 채워야 합니다\"}")
-        && (got.get("value").is_some() || got.get("raise") == Some(&JValue::Str("DelegateError".into())))
+        && want.ends_with("를 placeholder가 아닌 실값으로 채워야 합니다\"}");
+    if !python_placeholder {
+        return false;
+    }
+    if got.get("value").is_some() {
+        return true;
+    }
+    if got.get("raise") != Some(&JValue::Str("DelegateError".into())) {
+        return false;
+    }
+    let Some(JValue::Str(text)) = got.get("text") else { return false };
+    let row_rule = text.strip_prefix("architect test ").is_some_and(|rest| {
+        let after_id = rest.split_once('.').map_or("", |(_, field)| field);
+        after_id.starts_with("target의 첫 토큰이 경로가 아닙니다(") || after_id.starts_with("command 는 금지 토큰(")
+    });
+    let skeleton = ["target", "command", "expected", "negative"]
+        .iter()
+        .any(|field| *text == format!("architect test.{field}를 placeholder가 아닌 실값으로 채워야 합니다"));
+    text.starts_with("architect test.id 형식 불일치: ") || row_rule || skeleton
 }
 
 /// `bundle` 줄을 모두 대조해 (줄 수, 불일치 글) 을 돌려준다.

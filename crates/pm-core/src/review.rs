@@ -817,16 +817,21 @@ pub(crate) fn obj(entries: Vec<(&str, FormJson)>) -> FormJson {
 
 /// `render_architect_test_skeleton`.
 pub fn render_architect_test_skeleton() -> String {
-    let row = obj(vec![
-        ("id", s("AT-001")),
-        ("target", s("<테스트 파일/케이스 또는 검증 대상 · 첫 공백 구분 토큰 하나만 결속한다(여러 파일은 계약 행을 여러 개 쓴다)>")),
-        ("command", s("<shell 메타문자 없는 단일 테스트 명령>")),
-        ("expected", s("<성공 output에 포함될 짧은 문자열>")),
-        ("negative", s("<변경 전 실패하거나 거부돼야 하는 음성 사례>")),
-    ]);
+    let mut fields = vec![("id", s("AT-001"))];
+    fields.extend(ARCHITECT_TEST_SKELETON_FIELDS.iter().map(|(key, text)| (*key, s(text))));
+    let row = obj(fields);
     let payload = obj(vec![("version", FormJson::Int(1)), ("tests", FormJson::Arr(vec![row]))]);
     format!("```{ARCHITECT_TEST_BLOCK}\n{}\n```\n", render_json(&payload))
 }
+
+/// architect 시험 계약 빈 양식의 행 칸 글(id 밖 넷). 렌더(`render_architect_test_skeleton`)와 판정(`parse_architect_tests` 의 칸
+/// 대조)이 함께 읽는다.
+pub const ARCHITECT_TEST_SKELETON_FIELDS: [(&str, &str); 4] = [
+    ("target", "<테스트 파일/케이스 또는 검증 대상 · 첫 공백 구분 토큰 하나만 결속한다(여러 파일은 계약 행을 여러 개 쓴다)>"),
+    ("command", "<shell 메타문자 없는 단일 테스트 명령>"),
+    ("expected", "<성공 output에 포함될 짧은 문자열>"),
+    ("negative", "<변경 전 실패하거나 거부돼야 하는 음성 사례>"),
+];
 
 /// `render_pm_review_block_skeleton(role, confirmation_ids, next_finding_id)`.
 pub fn render_pm_review_block_skeleton(

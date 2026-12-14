@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -30,8 +31,19 @@ DRAFT = "T-0006"
 BUDGET = "budget:\n  architect: 1\n  developer_per_ticket: 1\n  code-reviewer: 1\n  fix: 1\n"
 AREAS_HEADER = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n"
 EXCLUDE = "# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
-LEASES = ('{"leases": [{"slot": "work/code_1", "repo": "code", "session": "t1", "state": "leased", "role": "work", '
-          '"verify": "none"}], "tasks": [{"name": "t1"}]}')
+NO_TESTS_CONTRACT = '```pm-architect-tests-v1\n{"version":1,"tests":[],"no_tests_reason":"문서만 바꾼다"}\n```\n'
+REVIEW_PASS = ('\n\n## must-fix\n- 없음\n\n## 판정\n판정: 통과 · finding 0건\n\n```pm-review-v1\n'
+               '{"version":3,"findings":[],"confirmations":[]}\n```\n')
+
+
+def lease_text(verify: str | None) -> str:
+    """대여 기록 — 슬롯 행 하나와 task 하나(verify 칸은 값이 있을 때만)."""
+    cell = f', "verify": "{verify}"' if verify is not None else ""
+    return ('{"leases": [{"slot": "work/code_1", "repo": "code", "session": "t1", "state": "leased", "role": "work"'
+            + cell + '}], "tasks": [{"name": "t1"}]}')
+
+
+LEASES = lease_text("none")
 BUNDLES = ("M08 준비", "M09 빈 양식 돌려받기", "M10 채운 양식 돌려받기", "M11 조회", "놓기", "거절과 지우기")
 COPY_ROOT = ".project_manager/.local/delegate-ticket-copies"
 RUN_ID_RE = re.compile(r"\b[0-9a-f]{32}\b")
@@ -284,6 +296,24 @@ def main() -> int:
         path = plans[key]
         path.write_bytes(path.read_bytes() + text.encode("utf-8"))
 
+    def set_lease(verify: str | None) -> None:
+        (root / ".project_manager" / ".local" / "worktree-leases.json").write_bytes(lease_text(verify).encode("utf-8"))
+
+    def put_no_tests_contract(key: str) -> None:
+        text = plans[key].read_bytes().decode("utf-8")
+        start = text.index("```pm-architect-tests-v1")
+        end = text.index("```\n", start + 3) + 4
+        plans[key].write_bytes((text[:start] + NO_TESTS_CONTRACT + text[end:]).encode("utf-8"))
+
+    def developer_output(key: str) -> None:
+        text = plans[key].read_bytes().decode("utf-8") + "\n## 산출\n- developer 실측\n"
+        text = text.replace("- 결과: <rc=0 · 실행 결과 요약>", "- 결과: rc=0 · fixture green")
+        plans[key].write_bytes(text.encode("utf-8"))
+
+    def review_output(key: str) -> None:
+        header = plans[key].read_bytes().decode("utf-8").partition("\n")[0]
+        plans[key].write_bytes((header + REVIEW_PASS).encode("utf-8"))
+
     bundle = arguments.bundle
     if bundle == "M08 준비":
         step("architect 준비", prepare("a1", "T-0001", "architect"))
@@ -307,11 +337,21 @@ def main() -> int:
         step("묶음 기록 없음", prepare("x", "T-0002", "architect"))
         moved.rename(record)
         step("묶음 준비", prepare_cluster("c1", ["T-0002"], "architect"))
+        ignore = slot / ".project_manager" / ".gitignore"
+        ignore.write_bytes(b"!.local/\n")
+        step("슬롯 .gitignore 부정", prepare("x", "T-0002", "developer"))
+        ignore.unlink()
+        step("developer 준비", prepare("v1", "T-0001", "developer"))
+        step("code-reviewer 준비", prepare("w1", "T-0001", "code-reviewer"))
     elif bundle == "M09 빈 양식 돌려받기":
         step("architect 준비", prepare("a1", "T-0001", "architect"))
         step("빈 양식 돌려받기", collect("a1"))
         plans["a1"].write_bytes(plans["a1"].read_bytes().replace(b"\n", b"\r\n"))
         step("CRLF 빈 양식", collect("a1"))
+        step("developer 준비", prepare("v1", "T-0001", "developer"))
+        step("developer 빈 양식 돌려받기", collect("v1"))
+        step("architect 다시 열기", prepare("r1", "T-0001", "architect", 1))
+        step("다시 연 라운드 돌려받기", collect("r1"))
     elif bundle == "M10 채운 양식 돌려받기":
         step("architect 준비", prepare("a1", "T-0001", "architect"))
         fill("a1", "\n설계 산출.\n")
@@ -324,6 +364,13 @@ def main() -> int:
         step("묶음 준비", prepare_cluster("c1", ["T-0002"], "architect"))
         fill("c1:T-0002", "\n설계 둘.\n")
         step("묶음 돌려받기", collect_run("c1"))
+        review_output("rv:T-0001")
+        (slot / "x.py").write_bytes(b"x = 5\n")
+        step("리뷰 슬롯 변경 거절", collect("rv:T-0001"))
+        (slot / "x.py").write_bytes(b"x = 2\n")
+        step("리뷰 돌려받기", collect("rv:T-0001"))
+        set_lease("command: true")
+        step("명령 검증 계약 없음 developer 준비", prepare("x", "T-0002", "developer"))
     elif bundle == "M11 조회":
         step("architect 준비", prepare("a1", "T-0001", "architect"))
         fill("a1", "\n설계.\n")
@@ -351,6 +398,16 @@ def main() -> int:
         fill("b1", "\n설계.\n")
         step("돌려받기", collect("b1"))
         step("돌려받은 사본 놓기", abandon("b1", True))
+        step("developer 준비", prepare("d1", "T-0001", "developer"))
+        step("code-reviewer 준비", prepare("r1", "T-0001", "code-reviewer"))
+        step("중간 순번 놓기", abandon("d1", True))
+        review_output("r1")
+        step("대체 순번 놓기", abandon("r1", True, 1))
+        step("셋째 준비", prepare("e1", "T-0002", "developer"))
+        shutil.rmtree(plans["e1"].parent)
+        (board / "tickets" / "rounds" / "T-0002" / "02-developer.md").unlink()
+        step("자산 둘 다 없음", abandon("e1", True))
+        step("자산 둘 다 없음 폐기", abandon("e1", True, None, "커밋 전 사고"))
     elif bundle == "거절과 지우기":
         step("architect 준비", prepare("a1", "T-0001", "architect"))
         stranger = slot / "stranger.md"
@@ -363,7 +420,21 @@ def main() -> int:
         board_round.unlink()
         step("board 라운드 없음", collect("a1"))
         board_round.write_bytes(kept)
+        step("다른 티켓 자리", collect_path(plans["a1"].parent.parent / "T-0002" / "01-architect.md"))
         step("되살린 뒤 돌려받기", collect("a1"))
+        step("developer 준비", prepare("v1", "T-0001", "developer"))
+        developer_output("v1")
+        set_lease(None)
+        step("검증 정하지 않음 멈춤", collect("v1"))
+        set_lease("command: true")
+        step("명령 검증 architect 준비", prepare("a2", "T-0002", "architect"))
+        put_no_tests_contract("a2")
+        step("시험 없음 사유 계약 돌려받기", collect("a2"))
+        step("명령 검증 developer 준비", prepare("v2", "T-0002", "developer"))
+        developer_output("v2")
+        if os.name != "nt":
+            os.chmod(plans["v2"].parent / "rounds", 0o500)
+        step("명령 검증 developer 돌려받기(읽기 전용 run-dir 지우기)", collect("v2"))
     arguments.out.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
     return 0
 
