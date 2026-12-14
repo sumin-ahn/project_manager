@@ -1,10 +1,16 @@
 //! 묶음 연결 확인과 발행 재료 (Python `app/cluster_binding.py` 의 `cluster_complete_binding_problem`, `cluster_binding_problem`,
-//! `_cluster_branch_state`, 겹침 재료, `slot_material_repo`).
+//! `_cluster_branch_state`, 겹침 재료, `slot_material_repo`, `cluster new` 의 기준 브랜치와 통합 브랜치 만들기, Python
+//! `cli/board_cluster._cluster_overlap_material`).
+//!
+//! `cluster new` 가 통합 브랜치를 만들 수 없으면 첫 쓰기 전에 거절한다(Python 은 묶음 기록을 쓰고 rc 0, 다른 동작 D1).
 //!
 //! 대여 기록은 명령 처음에 한 번 읽은 값(`LeaseRows`)을 받는다. Python 의 "대여 기록 읽을 수 없음" 갈래는 옮기지 않는다(T-1110,
 //! 손상은 읽을 때 엔진 오류다). 브랜치 확인의 git 실행 실패도 엔진 오류다(`show-ref` 종료 코드 2 이상은 판정 못함 글).
 
 use crate::areas_store::registered_repo_names;
+use crate::branch_store::{read_branch_parent, record_branch_parent};
+use crate::ctx::Ctx;
+use crate::worktree_git::{received, SlotGit};
 use crate::fs::{is_absent, is_dir, FsError};
 use crate::git::{GitRunner, BOARD_GIT_TIMEOUT};
 use crate::lease_store::{repo_slot_state_counts, session_coordinates, LeaseRows};
@@ -14,8 +20,8 @@ use crate::repo_coordinates::{canonicalize_path_notation, normalize_repo_path, R
 use crate::ticket_store::{
     all_clusters_strict, cluster_tickets, find_ticket_exact, load_cluster, load_ticket_soft, record_id, sorted_glob,
 };
-use pm_core::cluster_rules::cluster_id_for_name;
-use pm_core::exit::EngineError;
+use pm_core::cluster_rules::{cluster_id_for_name, CLUSTER_INTERNAL_OVERLAP_PATH_LIMIT};
+use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::ticket_rules::{normalized_touches, touch_notation, touch_paths_overlap, ACTIVE_STATUS_DIRS};
 use pm_pycompat::pyfmt::{py_repr_str_list, py_str, py_strip};
@@ -235,7 +241,7 @@ fn fold_publish_touches(home: &Home, items: &[String]) -> Result<Vec<String>, En
 }
 
 /// `_publish_overlap_candidates(home, (tid,))` — 활성 세 상태와 draft 의 다른 티켓(이름 순, 못 읽으면 경고 뒤 건너뜀).
-fn overlap_candidates(home: &Home, out: &Out, exclude: &str) -> Result<Vec<(String, Value)>, EngineError> {
+fn overlap_candidates(home: &Home, out: &Out, exclude: &[&str]) -> Result<Vec<(String, Value)>, EngineError> {
     let mut dirs: Vec<std::path::PathBuf> = ACTIVE_STATUS_DIRS.iter().map(|status| tickets_dir(home).join(status)).collect();
     dirs.push(drafts_dir(home));
     let mut candidates = Vec::new();
@@ -246,7 +252,7 @@ fn overlap_candidates(home: &Home, out: &Out, exclude: &str) -> Result<Vec<(Stri
         for path in sorted_glob(&dir, "*.md")? {
             let Some((fm, _)) = load_ticket_soft(home, &path, out) else { continue };
             let tid = stripped(&fm, "id");
-            if tid.is_empty() || tid == exclude {
+            if tid.is_empty() || exclude.contains(&tid.as_str()) {
                 continue;
             }
             candidates.push((tid, fm));
@@ -304,7 +310,7 @@ pub fn publish_overlap_material(
         return Ok(Vec::new());
     }
     let mut per_path: Vec<(String, BTreeSet<String>)> = own.iter().map(|path| (path.clone(), BTreeSet::new())).collect();
-    for (other_id, other_fm) in overlap_candidates(home, out, tid)? {
+    for (other_id, other_fm) in overlap_candidates(home, out, &[tid])? {
         let Some(other_items) = normalized_touches(other_fm.get("touches").unwrap_or(&Value::Null)).filter(|i| !i.is_empty()) else {
             continue;
         };
@@ -321,4 +327,190 @@ pub fn publish_overlap_material(
         Some(repo) => repo_slot_state_counts(leases, repo).map(|counts| counts.get("idle").copied().unwrap_or(0)),
     };
     Ok(format_overlap_material(nonzero, idle))
+}
+
+/// 묶음 멤버의 발행 좌표(멤버 차례, 멤버마다 접은 touches).
+fn folded_members(home: &Home, members: &[(String, Option<Value>)]) -> Result<Vec<(String, Vec<String>)>, EngineError> {
+    let mut folded = Vec::new();
+    for (tid, touches) in members {
+        let items = normalized_touches(touches.as_ref().unwrap_or(&Value::Null)).unwrap_or_default();
+        let paths = if items.is_empty() { Vec::new() } else { fold_publish_touches(home, &items)? };
+        folded.push((tid.clone(), paths));
+    }
+    Ok(folded)
+}
+
+/// `_cluster_overlap_material(home, members, repo)` — `cluster new` 의 판단 재료: 묶음 밖 겹침과 가용 슬롯 줄, 묶음 안 겹침 한 줄.
+/// 후보에서 멤버 전부를 뺀다. 멤버의 touches 가 하나도 접히지 않으면 빈 목록이다.
+pub fn cluster_overlap_material(
+    home: &Home,
+    out: &Out,
+    leases: &LeaseRows,
+    members: &[(String, Option<Value>)],
+    repo: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
+    let folded = folded_members(home, members)?;
+    let mut own_paths: Vec<String> = Vec::new();
+    for path in folded.iter().flat_map(|(_, paths)| paths) {
+        if !own_paths.contains(path) {
+            own_paths.push(path.clone());
+        }
+    }
+    if own_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut per_path: Vec<(String, BTreeSet<String>)> = own_paths.iter().map(|path| (path.clone(), BTreeSet::new())).collect();
+    let exclude: Vec<&str> = folded.iter().map(|(tid, _)| tid.as_str()).collect();
+    for (other_id, other_fm) in overlap_candidates(home, out, &exclude)? {
+        let Some(other_items) = normalized_touches(other_fm.get("touches").unwrap_or(&Value::Null)).filter(|i| !i.is_empty()) else {
+            continue;
+        };
+        let other = fold_publish_touches(home, &other_items)?;
+        for (own_path, ids) in per_path.iter_mut() {
+            if other.iter().any(|other_path| touch_paths_overlap(own_path, other_path)) {
+                ids.insert(other_id.clone());
+            }
+        }
+    }
+    let nonzero: Vec<(String, BTreeSet<String>)> = per_path.into_iter().filter(|(_, ids)| !ids.is_empty()).collect();
+    let idle = match repo {
+        None => None,
+        Some(repo) => repo_slot_state_counts(leases, repo).map(|counts| counts.get("idle").copied().unwrap_or(0)),
+    };
+    let mut lines = format_overlap_material(nonzero, idle);
+    let mut internal: Vec<(String, Vec<String>)> = Vec::new();
+    for path in &own_paths {
+        let mut sharing: Vec<String> = folded
+            .iter()
+            .filter(|(_, paths)| paths.iter().any(|item| touch_paths_overlap(path, item)))
+            .map(|(tid, _)| tid.clone())
+            .collect();
+        sharing.sort();
+        if sharing.len() > 1 {
+            internal.push((path.clone(), sharing));
+        }
+    }
+    if !internal.is_empty() {
+        internal.sort();
+        let shown = &internal[..internal.len().min(CLUSTER_INTERNAL_OVERLAP_PATH_LIMIT)];
+        let detail = shown.iter().map(|(path, ids)| format!("{path}: {}", ids.join(", "))).collect::<Vec<_>>().join(" · ");
+        let remainder = internal.len() - shown.len();
+        let suffix = if remainder > 0 { format!(" 외 {remainder}개 경로") } else { String::new() };
+        if lines.is_empty() {
+            lines.push(PUBLISH_OVERLAP_HEADER.to_string());
+        }
+        lines.push(format!("  클러스터 내부 겹침 {}개 경로 ({detail}{suffix}) — 묶음 근거(반대 근거 아님)", internal.len()));
+    }
+    Ok(lines)
+}
+
+/// `_cluster_new_base_branch(tree, branch, current)` — 묶음 기록에 적을 기준 브랜치. 묶음 브랜치가 있으면 그 부모 기록, 없으면 지목
+/// 트리의 지금 브랜치(`current`). 정하지 못하면 `Ok(Err(멈춤 사유))`, 부모 기록이 반쪽이면 `BranchParentError` 엔진 오류다.
+pub fn cluster_new_base_branch(ctx: &Ctx, tree: &Path, branch: &str, current: Option<&str>) -> Result<Result<String, String>, PmError> {
+    let shown = display(tree);
+    let Some(exists) = cluster_branch_state(ctx.git, tree, branch)? else {
+        return Ok(Err(format!("묶음 브랜치 {branch} 의 실재를 판정하지 못했다(코드 git 판정 불능: {shown}) — 아무것도 쓰지 않았다.")));
+    };
+    if exists {
+        let git = SlotGit::new(ctx.git, ctx.env, tree)?;
+        return Ok(match read_branch_parent(&git, branch)? {
+            Some(record) => Ok(record.name),
+            None => Err(format!(
+                "묶음 브랜치 {branch} 가 이미 있는데 부모 기록 `branch.{branch}.pm-parent` 가 없어 기준 브랜치를 정하지 못한다(지목 트리: {shown}) — 아무것도 쓰지 않았다. 그 브랜치를 든 작업 폴더에서 `worktree_pool.py rebase <슬롯> --task <task이름> --onto <통합브랜치>` 로 부모를 기록하거나, 쓰지 않는 브랜치면 지운 뒤 다시 실행하라."
+            )),
+        });
+    }
+    Ok(match current {
+        Some(current) => Ok(current.to_string()),
+        None => Err(format!(
+            "묶음 브랜치 {branch} 의 기준 브랜치를 정하지 못했다(지목 트리 {shown} 가 브랜치 위에 있지 않다) — 아무것도 쓰지 않았다."
+        )),
+    })
+}
+
+/// git 받은 글의 마지막 비지 않은 줄.
+fn last_line(text: &str) -> String {
+    text.lines().map(py_strip).filter(|line| !line.is_empty()).last().unwrap_or_default().to_string()
+}
+
+/// `_cluster_ensure_branch(tree, branch, base)` — 통합 브랜치를 만들고(있으면 그대로) 사람이 읽는 한 줄을 돌려준다. `git branch` 가
+/// 실패하면 `Ok(Err(거절 글))`(아무것도 쓰지 않았다, D1). 만든 뒤 기준 커밋을 읽지 못하면 `BranchParentError` 엔진 오류다.
+pub fn cluster_ensure_branch(ctx: &Ctx, tree: &Path, branch: &str, base: &str) -> Result<Result<String, String>, PmError> {
+    let shown = display(tree);
+    if cluster_branch_state(ctx.git, tree, branch)? == Some(true) {
+        return Ok(Ok(format!("이미 있음 ({shown})")));
+    }
+    let created = ctx.git.run(tree, &["branch", branch, base], &[], Some(BOARD_GIT_TIMEOUT)).map_err(EngineError::from)?;
+    if created.code != 0 {
+        return Ok(Err(format!(
+            "통합 브랜치 {branch} 를 만들지 못했다(기점 {base} · {shown}): {}. 아무것도 쓰지 않았다.",
+            last_line(&received(&created))
+        )));
+    }
+    let git = SlotGit::new(ctx.git, ctx.env, tree)?;
+    let revision = format!("{base}^{{commit}}");
+    let fork = git.run(&["rev-parse", "--verify", &revision]).map_err(EngineError::from)?;
+    if fork.code != 0 {
+        return Err(EngineError::new(
+            "BranchParentError",
+            format!("{branch} 를 만들었지만 기점 {base} 커밋을 읽지 못해 부모를 기록하지 못했다: {}", py_strip(&received(&fork))),
+        )
+        .into());
+    }
+    record_branch_parent(&git, branch, base, py_strip(&fork.stdout))?;
+    Ok(Ok(format!("생성됨 (기점 {base} · 부모 기록 · {shown})")))
+}
+
+#[cfg(test)]
+mod tests {
+    //! `cluster new` 의 기준 브랜치 판정과 통합 브랜치 만들기(가짜 git). 실제 git 경로는 pm-cli `tests/board_cluster.rs` 가 본다.
+    use super::*;
+    use crate::git::GitOutput;
+    use crate::worktree_pool::fake::*;
+
+    fn show_ref(code: i32) -> impl Fn(&[&str]) -> Option<Result<GitOutput, crate::git::GitError>> {
+        move |args| args.starts_with(&["show-ref"]).then(|| ok(code, ""))
+    }
+
+    /// 묶음 브랜치가 없으면 지목 트리의 지금 브랜치, 그것도 없으면(분리 HEAD) 멈춤 사유다. show-ref 가 판정하지 못하면 판정 불능 사유다.
+    #[test]
+    fn base_branch_follows_the_current_branch_when_the_bundle_branch_is_absent() {
+        let home = PoolHome::new();
+        let tree = home.root().join("work/R_1");
+        let absent = FakeGit::new().on(show_ref(1));
+        let ctx = home.ctx(&absent);
+        assert_eq!(cluster_new_base_branch(&ctx, &tree, "task/x", Some("main")).unwrap(), Ok("main".to_string()));
+        let reason = cluster_new_base_branch(&ctx, &tree, "task/x", None).unwrap().unwrap_err();
+        assert!(reason.starts_with("묶음 브랜치 task/x 의 기준 브랜치를 정하지 못했다(지목 트리 ") && reason.ends_with("— 아무것도 쓰지 않았다."), "{reason}");
+        let undecided = FakeGit::new().on(show_ref(128));
+        let reason = cluster_new_base_branch(&home.ctx(&undecided), &tree, "task/x", Some("main")).unwrap().unwrap_err();
+        assert!(reason.contains("실재를 판정하지 못했다(코드 git 판정 불능: "), "{reason}");
+    }
+
+    /// 묶음 브랜치가 이미 있는데 부모 기록이 없으면 멈춤 사유다(부모 기록 키를 말한다).
+    #[test]
+    fn base_branch_of_an_existing_branch_needs_its_parent_record() {
+        let home = PoolHome::new();
+        let tree = home.make_slot("work/R_1");
+        let git = FakeGit::new().on(show_ref(0)).on(|args| args.starts_with(&["config"]).then(|| ok(1, "")));
+        let reason = cluster_new_base_branch(&home.ctx(&git), &tree, "task/x", Some("main")).unwrap().unwrap_err();
+        assert!(reason.contains("부모 기록 `branch.task/x.pm-parent` 가 없어"), "{reason}");
+    }
+
+    /// 있는 브랜치는 그대로 두고, `git branch` 실패는 받은 글의 마지막 줄로 거절 글을 만든다(D1, 아무것도 쓰지 않는다).
+    #[test]
+    fn ensure_branch_keeps_an_existing_branch_and_reports_creation_failure() {
+        let home = PoolHome::new();
+        let tree = home.root().join("work/R_1");
+        let existing = FakeGit::new().on(show_ref(0));
+        let note = cluster_ensure_branch(&home.ctx(&existing), &tree, "task/x", "main").unwrap().unwrap();
+        assert!(note.starts_with("이미 있음 ("), "{note}");
+        assert!(!existing.did(&["branch"]));
+        let failing = FakeGit::new().on(show_ref(1)).on(|args| {
+            args.starts_with(&["branch"]).then(|| Ok(GitOutput { code: 128, stdout: String::new(), stderr: "hint: x\nfatal: cannot lock ref\n\n".into() }))
+        });
+        let refusal = cluster_ensure_branch(&home.ctx(&failing), &tree, "task/x", "main").unwrap().unwrap_err();
+        assert!(refusal.starts_with("통합 브랜치 task/x 를 만들지 못했다(기점 main · "), "{refusal}");
+        assert!(refusal.ends_with("): fatal: cannot lock ref. 아무것도 쓰지 않았다."), "{refusal}");
+    }
 }

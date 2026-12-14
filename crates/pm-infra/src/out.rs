@@ -72,10 +72,15 @@ impl Stream {
 
     /// 사람 출력 한 줄(`text + "\n"` 을 그 스트림의 인코딩으로).
     fn line(&mut self, text: &str) {
+        self.text(&format!("{text}\n"));
+    }
+
+    /// 줄바꿈을 붙이지 않은 사람 출력(그 스트림의 인코딩으로). 모으는 규칙은 `line` 과 같다.
+    fn text(&mut self, text: &str) {
         if self.dropping() {
             return;
         }
-        match self.encode(&format!("{text}\n")) {
+        match self.encode(text) {
             Ok(bytes) => self.pending.extend(bytes),
             Err(error) => return self.record(error),
         }
@@ -204,6 +209,16 @@ impl Out {
     /// `print(text, file=sys.stderr)`.
     pub fn err_line(&self, text: &str) {
         self.stderr.borrow_mut().line(text);
+    }
+
+    /// `print(text, end="")` — 줄바꿈을 붙이지 않는다(하위 프로세스 출력 되비추기).
+    pub fn text(&self, text: &str) {
+        self.stdout.borrow_mut().text(text);
+    }
+
+    /// `print(text, end="", file=sys.stderr)`.
+    pub fn err_text(&self, text: &str) {
+        self.stderr.borrow_mut().text(text);
     }
 
     /// `print(..., flush=True)` 자리 — 모아 둔 표준 출력을 비운다.
@@ -456,6 +471,25 @@ mod tests {
         let stderr = Recorder::default();
         assembled(&Recorder::default(), false, &stderr, false, &Env::from_pairs([("PM_CONSOLE_HINT", "0")]));
         assert_eq!(stderr.text(), "");
+    }
+
+    /// `text` 는 줄바꿈을 붙이지 않고, 단말 아닌 표준 출력에서는 앞서 모은 줄 뒤에 모인다(비울 때 차례 그대로). 표준 오류는 바로 쓴다.
+    #[test]
+    fn text_without_newline_keeps_buffered_order() {
+        let (stdout, stderr) = (Recorder::default(), Recorder::default());
+        let out = Out::new(sink(&stdout, false, Encoding::Utf8), sink(&stderr, false, Encoding::Utf8));
+        out.line("앞 줄");
+        out.text("조각 ");
+        out.text("이어짐\n");
+        out.err_text("오류 조각");
+        assert!(stdout.bytes.borrow().is_empty());
+        assert_eq!(stderr.text(), "오류 조각");
+        out.flush();
+        assert_eq!(stdout.text(), "앞 줄\n조각 이어짐\n");
+        let terminal = Recorder::default();
+        let out = Out::new(sink(&terminal, true, Encoding::Utf8), sink(&Recorder::default(), true, Encoding::Utf8));
+        out.text("x");
+        assert_eq!(terminal.text(), "x");
     }
 
     #[test]

@@ -7,11 +7,14 @@
 pub mod cli;
 
 mod board;
+mod board_cluster;
 mod board_idea;
 mod board_lint;
+mod board_live_test;
 mod board_new;
 mod board_prefix;
 mod board_init;
+mod board_regression;
 mod board_round;
 mod board_ticket;
 pub mod config_cli;
@@ -107,6 +110,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         BoardCommand::Lint(args) => board_lint::cmd_lint(&ctx, args),
         BoardCommand::Refresh => board_lint::cmd_refresh(&ctx),
         BoardCommand::Init(args) => board_init::board_init(&ctx, args),
+        BoardCommand::Cluster(command) => board_cluster::cmd_cluster(&ctx, command),
+        BoardCommand::SectionAdd(args) => board_round::cmd_section_add(&ctx, args),
+        BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),
+        BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
     }
 }
 

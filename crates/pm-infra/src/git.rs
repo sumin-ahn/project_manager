@@ -108,6 +108,10 @@ pub trait GitRunner {
         self.run(cwd, args, &[], timeout).map(|output| output.code)
     }
 
+    /// 기억한 읽기 답을 모두 버린다 — git 밖 자식 프로세스(검증 명령)가 끝난 뒤 부른다(자식이 HEAD·설정을 바꿨을 수 있다).
+    /// 기억이 없는 실행기는 할 일이 없다.
+    fn forget_remembered(&self) {}
+
     /// 기억한 답을 쓰지 않는 조회(판정과 쓰기 사이에 바뀌었는지 다시 읽는 자리). 기본 구현은 `run`.
     fn run_fresh(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
         -> Result<GitOutput, GitError> {
@@ -400,6 +404,10 @@ impl GitRunner for CachingGit<'_> {
     fn run_fresh(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
         -> Result<GitOutput, GitError> {
         caching_run_fresh(self, cwd, args, env_add, timeout)
+    }
+
+    fn forget_remembered(&self) {
+        self.memory.borrow_mut().clear();
     }
 }
 

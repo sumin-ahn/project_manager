@@ -83,7 +83,7 @@ fn exists(path: &Path) -> Result<bool, PmError> {
 // ── new ─────────────────────────────────────────────────────────────────
 
 /// `_cluster_publish_base_branch` — 묶음 기록에 적을 `(코드 트리, 기준 브랜치)`. 트리를 못 정하거나 git 최상위가 아니면 둘 다 None.
-fn publish_base_branch(ctx: &Ctx, identity: Option<&Identity>) -> Result<(Option<PathBuf>, Option<String>), PmError> {
+pub(crate) fn publish_base_branch(ctx: &Ctx, identity: Option<&Identity>) -> Result<(Option<PathBuf>, Option<String>), PmError> {
     let Some(tree) = claim_code_tree(ctx, identity)? else { return Ok((None, None)) };
     if !exists(&tree.join(".git"))? || git_head_at(ctx.git, &tree).map_err(EngineError::from)?.is_empty() {
         return Ok((None, None));

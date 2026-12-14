@@ -1,4 +1,4 @@
-//! 인자 정의와 해석 (Python `cli/board_cmd.build_parser` 의 list·show 와 R2-09 하위 명령 대응, clap).
+//! 인자 정의와 해석 (Python `cli/board_cmd.build_parser` 의 list·show 와 R2-09·R2-10·R4-04 하위 명령 대응, clap).
 //!
 //! 도움말 글과 clap 오류 글은 Python 판과 맞추지 않는다. 종료 코드는 맞춘다(해석 오류 2, 도움말 0).
 //! 값을 받는 인자는 모두 `-` 로 시작하는 수를 값으로 받는다(공통 규칙). `--slot` 은 Python `int()` 처럼 읽는다(`py_int`).
@@ -7,6 +7,7 @@ use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::exit::Exit;
 use pm_core::design_rules::DESIGN_VALUE_FORMS;
+use pm_core::round_rules::ROLE_LABELS;
 use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
 use std::ffi::OsString;
@@ -25,6 +26,8 @@ const ESTIMATE_VALUES: [&str; 3] = ["small", "medium", "large"];
 const ESTIMATE_DEFAULT: &str = "small";
 const DESIGN_VALUE_NAME: &str = "값";
 const USER_ACK_VALUE_NAME: &str = "<prefix>";
+/// `cluster new|show` 의 이름 위치 인자 표기.
+const CLUSTER_NAME_VALUE: &str = "<ticket-group>";
 
 pub struct ListArgs {
     pub status: Option<String>,
@@ -143,6 +146,56 @@ pub enum PrefixCommand {
     Delete { prefix: String, dry_run: bool },
 }
 
+/// `cluster new` 의 인자.
+pub struct ClusterNewArgs {
+    pub name: String,
+    pub tickets: String,
+    pub spike: Option<String>,
+    pub repo: Option<String>,
+    pub slot: Option<i64>,
+    pub task: Option<String>,
+}
+
+pub enum ClusterCommand {
+    New(ClusterNewArgs),
+    Show { name: String },
+}
+
+pub struct SectionAddArgs {
+    pub id: String,
+    pub role: String,
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegressionAction {
+    Run,
+    Check,
+}
+
+pub struct RegressionArgs {
+    pub action: RegressionAction,
+    pub cwd: Option<String>,
+    pub repo: Option<String>,
+    pub slot: Option<i64>,
+    pub task: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveTestAction {
+    Record,
+    Check,
+}
+
+pub struct LiveTestArgs {
+    pub action: LiveTestAction,
+    pub rev: Option<String>,
+    pub cwd: Option<String>,
+    pub repo: Option<String>,
+    pub slot: Option<i64>,
+    pub task: Option<String>,
+}
+
 pub enum BoardCommand {
     List(ListArgs),
     Show(ShowArgs),
@@ -165,6 +218,10 @@ pub enum BoardCommand {
     Lint(LintArgs),
     Refresh,
     Init(InitArgs),
+    Cluster(ClusterCommand),
+    SectionAdd(SectionAddArgs),
+    Regression(RegressionArgs),
+    LiveTest(LiveTestArgs),
 }
 
 /// `init` — 값 인자 일곱(Python `board_cmd` 의 init 파서).
@@ -210,6 +267,11 @@ impl BoardCommand {
             BoardCommand::Lint(_) => "lint",
             BoardCommand::Refresh => "refresh",
             BoardCommand::Init(_) => "init",
+            BoardCommand::Cluster(ClusterCommand::New(_)) => "cluster new",
+            BoardCommand::Cluster(ClusterCommand::Show { .. }) => "cluster show",
+            BoardCommand::SectionAdd(_) => "section-add",
+            BoardCommand::Regression(_) => "regression",
+            BoardCommand::LiveTest(_) => "live-test",
         }
     }
 }
@@ -313,7 +375,89 @@ fn board_subcommands() -> Vec<Command> {
             .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
             .arg(task()),
     );
+    commands.extend(r404_subcommands());
     commands
+}
+
+/// `add_identity_args` — 폴더를 고르는 `--repo`·`--slot`·`--task`.
+fn identity_args(command: Command) -> Command {
+    command
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
+        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value))
+        .arg(task())
+}
+
+/// R4-04 하위 명령 — 묶음(`cluster new|show`), 라운드 자리(`section-add`), 회귀 기록(`regression run|check`), 라이브 시험 기록
+/// (`live-test record|check`).
+fn r404_subcommands() -> Vec<Command> {
+    let roles: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).collect();
+    let cluster = group(
+        "cluster",
+        vec![
+            identity_args(
+                Command::new("new")
+                    .arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true))
+                    .arg(value("tickets").long("tickets").value_name("T-...,T-...").required(true))
+                    .arg(value("spike").long("spike").value_name("경로")),
+            ),
+            Command::new("show").arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true)),
+        ],
+    );
+    let section_add = Command::new("section-add")
+        .arg(ticket_id())
+        .arg(value("role").long("role").required(true).value_parser(roles))
+        .arg(value("label").long("label"));
+    let regression = identity_args(
+        Command::new("regression")
+            .arg(value("action").required(true).value_parser(["run", "check"]))
+            .arg(value("cwd").long("cwd")),
+    );
+    let live_test = identity_args(
+        Command::new("live-test")
+            .arg(value("action").required(true).value_parser(["record", "check"]))
+            .arg(value("rev").long("rev"))
+            .arg(value("cwd").long("cwd")),
+    );
+    vec![cluster, section_add, regression, live_test]
+}
+
+/// R4-04 하위 명령의 해석 값.
+fn parse_r404(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
+    let slot = || m.get_one::<i64>("slot").copied();
+    Some(match name {
+        "cluster" => {
+            let (leaf, m) = m.subcommand().expect("cluster 의 하위 명령은 필수");
+            BoardCommand::Cluster(match leaf {
+                "new" => ClusterCommand::New(ClusterNewArgs {
+                    name: required(m, "name"),
+                    tickets: required(m, "tickets"),
+                    spike: text(m, "spike"),
+                    repo: text(m, "repo"),
+                    slot: m.get_one::<i64>("slot").copied(),
+                    task: text(m, "task"),
+                }),
+                "show" => ClusterCommand::Show { name: required(m, "name") },
+                other => unreachable!("정의하지 않은 cluster 하위 명령: {other}"),
+            })
+        }
+        "section-add" => BoardCommand::SectionAdd(SectionAddArgs { id: required(m, "id"), role: required(m, "role"), label: text(m, "label") }),
+        "regression" => BoardCommand::Regression(RegressionArgs {
+            action: if required(m, "action") == "run" { RegressionAction::Run } else { RegressionAction::Check },
+            cwd: text(m, "cwd"),
+            repo: text(m, "repo"),
+            slot: slot(),
+            task: text(m, "task"),
+        }),
+        "live-test" => BoardCommand::LiveTest(LiveTestArgs {
+            action: if required(m, "action") == "record" { LiveTestAction::Record } else { LiveTestAction::Check },
+            rev: text(m, "rev"),
+            cwd: text(m, "cwd"),
+            repo: text(m, "repo"),
+            slot: slot(),
+            task: text(m, "task"),
+        }),
+        _ => return None,
+    })
 }
 
 fn user_ack() -> Arg {
@@ -524,7 +668,9 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
             repo: text(m, "repo"),
             task: text(m, "task"),
         }),
-        other => parse_r210(other, m).unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
+        other => parse_r210(other, m)
+            .or_else(|| parse_r404(other, m))
+            .unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command: PmCommand::Board(command) })
 }
@@ -597,7 +743,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 21] = [
+        let table: [(&str, &[&str], &[&str]); 25] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -619,6 +765,10 @@ mod tests {
             ("lint", &["blocking"], &[]),
             ("refresh", &[], &[]),
             ("init", &["area", "owner", "prefix", "repo", "task", "user", "user-ack"], &[]),
+            ("cluster", &[], &[]),
+            ("section-add", &["label", "role"], &["T-NNNN"]),
+            ("regression", &["cwd", "repo", "slot", "task"], &["action"]),
+            ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
@@ -632,7 +782,7 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
-        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init"];
+        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }
@@ -1107,4 +1257,57 @@ mod tests {
         assert!(matches!(parse(argv(&["local-conf", "--keys"])).unwrap().command, PmCommand::LocalConf { json: false }));
         assert_eq!(error_code(&["config", "harness"]), 2, "뒤 티켓 하위 명령은 아직 없다(R3-05 설계 D10)");
     }
+
+    // ── R4-04 하위 명령(설계 8장 인자 표) ─────────────────────────────
+
+    #[test]
+    fn r404_cluster_new_and_show_values() {
+        let BoardCommand::Cluster(ClusterCommand::New(args)) =
+            board(&["cluster", "new", "gen", "--tickets", "T-0001,T-0002", "--spike", "x.md", "--task", "t1", "--repo", "code", "--slot", "2"])
+        else {
+            panic!("cluster new 가 아니다")
+        };
+        assert_eq!((args.name.as_str(), args.tickets.as_str(), args.spike.as_deref()), ("gen", "T-0001,T-0002", Some("x.md")));
+        assert_eq!((args.task.as_deref(), args.repo.as_deref(), args.slot), (Some("t1"), Some("code"), Some(2)));
+        let BoardCommand::Cluster(ClusterCommand::Show { name }) = board(&["cluster", "show", "C-gen"]) else { panic!() };
+        assert_eq!(name, "C-gen");
+        assert_eq!(board(&["cluster", "show", "gen"]).name(), "cluster show");
+    }
+
+    /// `--tickets` 는 필수이고 이름 위치 인자도 필수다. 하위 명령 없는 `cluster` 와 `replan` 은 인자 오류다.
+    #[test]
+    fn r404_cluster_rejections_are_usage_errors() {
+        for args in [&["board", "cluster", "new", "gen"][..], &["board", "cluster", "new"], &["board", "cluster"], &["board", "cluster", "replan", "x"], &["board", "cluster", "show"]] {
+            assert_eq!(error_code(args), 2, "{args:?}");
+        }
+        assert_eq!(error_code(&["board", "cluster", "new", "g", "--tickets", "T-1", "--slot", "x"]), 2);
+    }
+
+    #[test]
+    fn r404_section_add_role_choices_come_from_the_role_table() {
+        for (role, _) in ROLE_LABELS {
+            let BoardCommand::SectionAdd(args) = board(&["section-add", "T-0001", "--role", role]) else { panic!() };
+            assert_eq!((args.id.as_str(), args.role.as_str(), args.label), ("T-0001", role, None));
+        }
+        let BoardCommand::SectionAdd(args) = board(&["section-add", "T-0001", "--role", "developer", "--label", ""]) else { panic!() };
+        assert_eq!(args.label.as_deref(), Some(""));
+        assert_eq!(error_code(&["board", "section-add", "T-0001", "--role", "pm"]), 2);
+        assert_eq!(error_code(&["board", "section-add", "T-0001"]), 2);
+    }
+
+    #[test]
+    fn r404_regression_and_live_test_actions() {
+        let BoardCommand::Regression(args) = board(&["regression", "check", "--cwd", "", "--task", "t1"]) else { panic!() };
+        assert_eq!((args.action, args.cwd.as_deref(), args.task.as_deref()), (RegressionAction::Check, Some(""), Some("t1")));
+        let BoardCommand::Regression(args) = board(&["regression", "run"]) else { panic!() };
+        assert_eq!((args.action, args.cwd, args.repo, args.slot), (RegressionAction::Run, None, None, None));
+        let BoardCommand::LiveTest(args) = board(&["live-test", "check", "--rev", "abc", "--cwd", "x"]) else { panic!() };
+        assert_eq!((args.action, args.rev.as_deref(), args.cwd.as_deref()), (LiveTestAction::Check, Some("abc"), Some("x")));
+        let BoardCommand::LiveTest(args) = board(&["live-test", "record", "--repo", "", "--slot", "0"]) else { panic!() };
+        assert_eq!((args.action, args.repo.as_deref(), args.slot), (LiveTestAction::Record, Some(""), Some(0)));
+        for args in [&["board", "regression"][..], &["board", "regression", "go"], &["board", "live-test"], &["board", "live-test", "run"]] {
+            assert_eq!(error_code(args), 2, "{args:?}");
+        }
+    }
+
 }

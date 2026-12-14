@@ -52,6 +52,7 @@ pub mod review_diff_rules;
 pub mod review_verdict;
 pub mod reviewer_budget;
 pub mod reviewer_prompt;
+pub mod regression_rules;
 pub mod reviewer_result;
 pub mod round_form;
 pub mod round_rules;

@@ -57,7 +57,12 @@ pub fn load_strict(path: &Path) -> Result<conf_schema::ConfResult, crate::fs::Fs
 
 /// `conf_store.local_config(home)` — 없음·중간이 폴더 아님은 빈 값, 그 밖의 읽기 실패와 막는 구표기 키는 오류.
 pub fn local_config(home: &Home) -> Result<Vec<(String, String)>, ConfError> {
-    let result = match load_strict(&home.local_conf) {
+    local_config_file(&home.local_conf)
+}
+
+/// `conf_store.local_config(home, repo)` 의 경로 몫 — 그 파일(`<트리>/.project_manager/local.conf`)을 `local_config` 와 같은 규칙으로 읽는다.
+pub fn local_config_file(path: &Path) -> Result<Vec<(String, String)>, ConfError> {
+    let result = match load_strict(path) {
         Ok(result) => result,
         Err(crate::fs::FsError::Io { error, .. }) if crate::fs::is_absent(&error) => return Ok(Vec::new()),
         Err(error) => return Err(ConfError::Fs(error)),

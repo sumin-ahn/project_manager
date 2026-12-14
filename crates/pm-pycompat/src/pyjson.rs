@@ -83,8 +83,8 @@ impl std::fmt::Display for JsonError {
 
 struct Scanner<'a> {
     s: &'a [char],
-    /// true 면 object_pairs_hook 처럼 중복 키를 거부, false 면 `dict(pairs)`(뒤 값이 첫 자리에 남는다).
-    reject_duplicates: bool,
+    /// 있으면 object_pairs_hook 처럼 중복 키를 거부하고 그 키로 만든 글을 낸다, 없으면 `dict(pairs)`(뒤 값이 첫 자리에 남는다).
+    duplicate_message: Option<fn(&str) -> String>,
     /// 지금 들어가 있는 배열·객체 수.
     depth: Cell<usize>,
 }
@@ -118,20 +118,30 @@ fn decode_error(s: &[char], msg: &str, pos: usize) -> JsonError {
 
 /// `json.loads(text, object_pairs_hook=_pm_review_json_object)` — 모든 깊이에서 중복 키를 거부한다.
 pub fn loads_rejecting_duplicates(text: &str) -> Result<JValue, JsonError> {
-    loads_impl(text, true)
+    loads_impl(text, Some(review_duplicate_message))
+}
+
+/// 중복 키를 거부하되 그 글은 부르는 쪽이 정한다(`message(키)`, 부르는 쪽의 object_pairs_hook 이 던지는 `ValueError` 글).
+pub fn loads_rejecting_duplicates_with(text: &str, message: fn(&str) -> String) -> Result<JValue, JsonError> {
+    loads_impl(text, Some(message))
+}
+
+/// `_pm_review_json_object` 의 중복 키 글.
+fn review_duplicate_message(key: &str) -> String {
+    format!("duplicate JSON member: {}", py_repr_str(key))
 }
 
 /// `json.loads(text)` — 중복 키는 뒤 값이 첫 자리에 남는다.
 pub fn loads(text: &str) -> Result<JValue, JsonError> {
-    loads_impl(text, false)
+    loads_impl(text, None)
 }
 
-fn loads_impl(text: &str, reject_duplicates: bool) -> Result<JValue, JsonError> {
+fn loads_impl(text: &str, duplicate_message: Option<fn(&str) -> String>) -> Result<JValue, JsonError> {
     let chars: Vec<char> = text.chars().collect();
     if chars.first() == Some(&'\u{feff}') {
         return Err(decode_error(&chars, "Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
     }
-    let sc = Scanner { s: &chars, reject_duplicates, depth: Cell::new(0) };
+    let sc = Scanner { s: &chars, duplicate_message, depth: Cell::new(0) };
     let mut idx = 0;
     while idx < chars.len() && is_ws(chars[idx]) {
         idx += 1;
@@ -375,12 +385,12 @@ impl Scanner<'_> {
                 idx = self.skip_ws(idx + 1);
             }
         }
-        if self.reject_duplicates {
+        if let Some(message) = self.duplicate_message {
             // object_pairs_hook: 같은 키가 다시 나오면 ValueError.
             let mut seen: Vec<&str> = Vec::new();
             for (key, _) in &pairs {
                 if seen.contains(&key.as_str()) {
-                    return Err(Fail::Hook(format!("duplicate JSON member: {}", py_repr_str(key))));
+                    return Err(Fail::Hook(message(key)));
                 }
                 seen.push(key);
             }
@@ -650,6 +660,22 @@ mod tests {
 
     fn err(text: &str) -> String {
         loads_rejecting_duplicates(text).unwrap_err().message
+    }
+
+    /// 부르는 쪽 글 함수 — 플랫폼 결과 줄의 `duplicate member: <키>`(Python `ValueError(f"duplicate member: {key}")`). 안쪽 객체의
+    /// 중복이 먼저 걸리는 차례(object_pairs_hook 은 안쪽 객체가 끝날 때 불린다)와 중복 없는 글의 값은 기본판과 같다.
+    #[test]
+    fn duplicate_message_comes_from_the_caller() {
+        fn plain(key: &str) -> String {
+            format!("duplicate member: {key}")
+        }
+        let error = loads_rejecting_duplicates_with(r#"{"a": 1, "a": 2}"#, plain).unwrap_err();
+        assert_eq!((error.message.as_str(), error.kind), ("duplicate member: a", JsonErrorKind::Invalid));
+        assert_eq!(loads_rejecting_duplicates_with(r#"{"a": 1, "b": {"c": 1, "c": 2}, "a": 3}"#, plain).unwrap_err().message, "duplicate member: c");
+        assert_eq!(loads_rejecting_duplicates_with(r#"{"k'": 1, "k'": 2}"#, plain).unwrap_err().message, "duplicate member: k'");
+        let text = r#"{"b": [1, {"x": null}], "a": "y"}"#;
+        assert_eq!(loads_rejecting_duplicates_with(text, plain).unwrap(), loads_rejecting_duplicates(text).unwrap());
+        assert_eq!(err(r#"{"a": 1, "a": 2}"#), "duplicate JSON member: 'a'");
     }
 
     #[test]

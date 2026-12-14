@@ -2,8 +2,8 @@
 
 사용: python3 tools/twoway/board_cmd_drive.py <엔진 tools 폴더> <홈 뿌리> -- <board 인자…>
 
-엔진 모듈을 불러 시계(`clock.now_utc`)를 `PM_DRIVE_NOW` 값으로, `board_ticket.datetime` 을 그 값의 날짜를
-`date.today()` 로 돌려주는 대역으로 바꾼 뒤 `board.py` 와 같은 진입(`board_cmd.main`)을 부른다. `PM_DRIVE_TIMEOUT_AT=
+엔진 모듈을 불러 시계(`clock.now_utc`)를 `PM_DRIVE_NOW` 값으로, `board_ticket.datetime`·`board_round.datetime`(section-add 날짜) 을
+그 값의 날짜를 `date.today()` 로 돌려주는 대역으로 바꾼 뒤 `board.py` 와 같은 진입(`board_cmd.main`)을 부른다. `PM_DRIVE_TIMEOUT_AT=
 "<인자 앞부분>@<몇 번째>"` 가 있으면 board git 호출(`git._board_git`) 가운데 인자가 그 앞부분으로 시작하는 그 번째 호출을
 띄우지 않고 `subprocess.TimeoutExpired` 로 답한다(Rust 드라이버와 같은 규칙). 예외는 잡지 않는다(traceback 과 종료 코드 1 이
 실제 실행과 같다). `PM_DRIVE_NOW` 가 없으면 종료 코드 2 로 멈춘다(기본 시각 없음).
@@ -38,7 +38,7 @@ def inject_timeout(spec: str) -> None:
 
 
 def fix_clock(now: str) -> None:
-    from pm_engine.cli import board_ticket
+    from pm_engine.cli import board_round, board_ticket
     from pm_engine.infra import clock
 
     moment = datetime.datetime.fromisoformat(now)
@@ -53,6 +53,7 @@ def fix_clock(now: str) -> None:
 
     clock.now_utc = lambda: moment.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
     board_ticket.datetime = FixedDatetime
+    board_round.datetime = FixedDatetime
 
 
 def main(argv: list[str]) -> int:

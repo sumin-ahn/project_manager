@@ -573,25 +573,29 @@ fn blocked_with_claimed_by_stays_visible_in_default_and_mine_views() {
 
 #[test]
 fn t0962_slot_selector_without_task_is_refused() {
-    // 매개변수 가운데 이 티켓의 하위 명령은 `claim` 뿐이다(new·cluster new·regression·live-test 는 그 티켓이 옮긴다).
-    for (form, extra) in [("repo-alone", &["--repo", "proj"][..]), ("repo-slot", &["--repo", "proj", "--slot", "1"][..])] {
-        let h = identity_home();
-        let slot = h.root.join("work/proj_1");
-        std::fs::create_dir_all(&slot).unwrap();
-        h.git(&slot, &["init", "-q", "-b", "main"]);
-        h.git(&slot, &["commit", "-q", "--allow-empty", "-m", "proj fixture"]);
-        h.write_leases(r#"{"leases": [{"slot": "work/proj_1", "repo": "proj", "session": "mytask", "state": "leased", "role": "work"}], "tasks": [{"name": "mytask"}]}"#);
-        identity_seed_open(&h);
-        let before = common_tree(&h.tickets());
-        let mut argv = vec!["claim", "T-0001"];
-        argv.extend_from_slice(extra);
-        let run = identity_run(&h, &argv);
-        assert_eq!(run.code, 1, "{form}: {run:?}");
-        assert!(run.err.contains("위치 인자") && run.err.contains("--task"), "{form}: {}", run.err);
-        if form == "repo-slot" {
-            assert!(run.err.contains("--repo proj --slot 1"), "{}", run.err);
+    // 매개변수 가운데 이 실행 파일의 하위 명령은 `claim`, `cluster new`, `regression`, `live-test` 다(new 는 R2-10 시험이 본다).
+    let commands: [&[&str]; 4] = [&["claim", "T-0001"], &["cluster", "new", "sel", "--tickets", "T-0001"], &["regression", "run"], &["live-test", "record"]];
+    for command in commands {
+        for (form, extra) in [("repo-alone", &["--repo", "proj"][..]), ("repo-slot", &["--repo", "proj", "--slot", "1"][..])] {
+            let h = identity_home();
+            let slot = h.root.join("work/proj_1");
+            std::fs::create_dir_all(&slot).unwrap();
+            h.git(&slot, &["init", "-q", "-b", "main"]);
+            h.git(&slot, &["commit", "-q", "--allow-empty", "-m", "proj fixture"]);
+            h.write_leases(r#"{"leases": [{"slot": "work/proj_1", "repo": "proj", "session": "mytask", "state": "leased", "role": "work"}], "tasks": [{"name": "mytask"}]}"#);
+            identity_seed_open(&h);
+            let before = common_tree(&h.tickets());
+            let mut argv = command.to_vec();
+            argv.extend_from_slice(extra);
+            let run = identity_run(&h, &argv);
+            assert_eq!(run.code, 1, "{command:?} {form}: {run:?}");
+            assert!(run.err.contains("위치 인자") && run.err.contains("--task"), "{command:?} {form}: {}", run.err);
+            if form == "repo-slot" {
+                assert!(run.err.contains("--repo proj --slot 1"), "{}", run.err);
+            }
+            assert_eq!(common_tree(&h.tickets()), before, "{command:?} {form}");
+            assert!(!h.pm_dir().join(".local/regression.json").exists() && !h.pm_dir().join(".local/live-test.json").exists());
         }
-        assert_eq!(common_tree(&h.tickets()), before, "{form}");
     }
 }
 
