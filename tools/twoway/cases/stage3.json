@@ -323,6 +323,7 @@
   ["config", "status", "--json"],
   ["config", "status", "--with-remote"],
   ["@pm", "config", "alloc", "code", "--task", "t1"],
+  ["config", "status", "--json", "--with-remote"],
   ["@git", "{home_dir}/work/code_1", "push", "-q", "-u", "origin", "feat-t1"],
   ["config", "status", "--json", "--with-remote"],
   ["@with", "PM_SESSION_NAME=t1", "config", "status"],

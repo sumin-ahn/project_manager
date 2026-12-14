@@ -544,8 +544,9 @@ fn remote_rows(ctx: &Ctx, leases: &[Lease]) -> Result<Vec<(String, JValue)>, Sta
                 &["for-each-ref", &format, py_strip(&reference)],
                 &format!("{}: 추적 원격 브랜치 조회", lease.slot),
             )?;
+            // 첫 칸이 비면(추적 원격 브랜치 없음, 커밋 없는 브랜치의 빈 출력) 앞뒤 공백 떼기가 빈 칸들을 지웠으므로 칸 수를 보지 않는다.
             let fields: Vec<&str> = fields_text.split('\t').collect();
-            if fields.len() != UPSTREAM_FIELDS {
+            if !fields[0].is_empty() && fields.len() != UPSTREAM_FIELDS {
                 return Err(EngineError::new("KeyError", format!("추적 원격 브랜치 칸이 {UPSTREAM_FIELDS}개가 아니다: {}", lease.slot)).into());
             }
             if !fields[0].is_empty() && fields[2] != LOCAL_TRACKING_REMOTE {
@@ -1047,11 +1048,12 @@ mod tests {
     }
 
     /// `test_status_json_with_remote_reports_the_tracked_remote_branch`, `…_reports_origin_url_without_a_tracked_branch`,
-    /// `…_stops_without_a_partial_document` — 추적 원격 브랜치의 값, 원격에서 지워진 브랜치(이름만), 분리 HEAD(null), 원격에 닿지 못하면
-    /// 표준 출력 없이 1.
+    /// `…_stops_without_a_partial_document` — 추적 원격 브랜치의 값, 원격에서 지워진 브랜치(이름만), 분리 HEAD(null), 추적 없이 브랜치에
+    /// 올린 슬롯(null, 리뷰 F-001), 원격에 닿지 못하면 표준 출력 없이 1.
     #[test]
     fn json_with_remote() {
-        let home = slot_home(3);
+        let home = slot_home(4);
+        home.git(&home.path("work/code_4"), &["checkout", "-q", "-b", "plain"]);
         let remote = home.root.join("code-remote");
         home.git(&remote, &["branch", "feat/x"]);
         home.git(&remote, &["branch", "feat/gone"]);
@@ -1076,6 +1078,8 @@ mod tests {
         assert_eq!(remote_of(0), format!(r#"{{"url": "{url}", "upstream": {{"name": "origin/feat/x", "head": "{upstream_head}", "ahead": 0, "behind": 1}}}}"#));
         assert_eq!(remote_of(1), format!(r#"{{"url": "{url}", "upstream": {{"name": "origin/feat/gone", "head": null, "ahead": null, "behind": null}}}}"#));
         assert_eq!(remote_of(2), format!(r#"{{"url": "{url}", "upstream": null}}"#));
+        assert_eq!(slots[3].get("branch"), Some(&s("plain")));
+        assert_eq!(remote_of(3), format!(r#"{{"url": "{url}", "upstream": null}}"#));
         std::fs::rename(&remote, home.root.join("code-remote-moved")).unwrap();
         let (code, out, err) = run(&home, "status", true, true);
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
