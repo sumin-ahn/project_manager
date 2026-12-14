@@ -146,6 +146,25 @@
    ]
   },
   {
+   "name": "조상 링크(밖 폴더에 manifest 미소유 출하 파일)",
+   "posix": true,
+   "steps": [
+    [
+     "@write",
+     "outside/wiki/status.md",
+     "밖\n"
+    ],
+    [
+     "@link",
+     "home/.project_manager/wiki",
+     "{root}/outside/wiki"
+    ],
+    [
+     "drive"
+    ]
+   ]
+  },
+  {
    "name": "조상 파일",
    "steps": [
     [

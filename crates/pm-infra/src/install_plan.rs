@@ -100,6 +100,8 @@ fn key_tree(key: &'static str) -> &'static str {
 
 /// `instance_owned_existing` — 재설치가 그대로 두는 기존 파일(판 manifest 가 소유하지 않는 출하 파일 가운데 대상에 무엇이든
 /// 있는 것)과, 그 가운데 이전 설치가 깐 것·시작 파일이 아니고 링크이거나 출하본과 다른 것 → 그 출하본의 판 이름.
+/// 파일마다 자리를 보기 전에 조상을 보아 조상 링크·조상 파일은 `plan_copy` 와 같은 조상 충돌로 거절한다(읽기는 성분마다 링크를
+/// 따라가지 않으므로 조상 링크 너머를 읽지 않는다).
 pub fn instance_owned_existing(
     root: &DestRoot,
     trees: &[TreeFiles],
@@ -110,11 +112,13 @@ pub fn instance_owned_existing(
 ) -> Result<(BTreeSet<String>, BTreeMap<String, &'static str>), DestError> {
     let mut kept = BTreeSet::new();
     let mut lacking = BTreeMap::new();
+    let mut checked = BTreeSet::new();
     for (tree, files) in trees {
         for (rel, file) in files {
             if kept.contains(rel) || !included(include, rel) || is_render_managed(rel, owned) {
                 continue;
             }
+            check_ancestor_safe(root.path(), rel, &mut checked)?;
             let Some(kind) = place_kind(root.path(), rel)? else { continue };
             kept.insert(rel.clone());
             if laid.contains(rel) || STARTER_FILES.contains(&rel.as_str()) {
@@ -395,6 +399,33 @@ mod tests {
         assert_eq!(kept, ["same.md", "diff.md", "laid.md", ".gitignore", "link.md", "dir.md"].map(String::from).into());
         assert_eq!(lacking, [("diff.md", "claude_code"), ("dir.md", "claude_code"), ("link.md", "claude_code")].map(|(r, t)| (r.to_string(), t)).into());
         assert_eq!(describe_kept("CLAUDE.md"), "  [keep] CLAUDE.md");
+    }
+
+    /// 중간 폴더가 홈 밖 폴더 링크이고 그 안에 manifest 가 소유하지 않는 출하 파일이 있어도 `plan_copy` 와 같은 조상 충돌로 거절하고
+    /// 밖 폴더를 바꾸지 않는다(리뷰 F-001). 조상 파일도 같다.
+    #[cfg(unix)]
+    #[test]
+    fn instance_owned_existing_refuses_a_link_ancestor_like_plan_copy() {
+        let d = TempDir::new();
+        let home = home(&d);
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(outside.join("wiki")).unwrap();
+        std::fs::write(outside.join("wiki/status.md"), "밖\n").unwrap();
+        std::fs::create_dir_all(home.join(".project_manager")).unwrap();
+        std::os::unix::fs::symlink(outside.join("wiki"), home.join(".project_manager/wiki")).unwrap();
+        std::fs::write(home.join(".claude"), "x").unwrap();
+        let files = vec![(".project_manager/wiki/status.md".to_string(), shipped("templates/claude_code/.project_manager/wiki/status.md", b"s"))];
+        let root = DestRoot::pin(&home).unwrap();
+        let empty = BTreeSet::new();
+        let error = instance_owned_existing(&root, &[("claude_code", files)], &empty, None, &SourceOverrides::new(), &empty).unwrap_err();
+        assert_eq!(error.type_name(), "AncestorConflict", "{error}");
+        assert!(error.to_string().starts_with("dst 조상 경로가 symlink 입니다: "), "{error}");
+        assert_eq!(std::fs::read(outside.join("wiki/status.md")).unwrap(), "밖\n".as_bytes());
+        assert_eq!(std::fs::read_dir(outside.join("wiki")).unwrap().count(), 1);
+        let files = vec![(".claude/a.md".to_string(), shipped("templates/claude_code/.claude/a.md", b"a"))];
+        let error = instance_owned_existing(&root, &[("claude_code", files)], &empty, None, &SourceOverrides::new(), &empty).unwrap_err();
+        assert_eq!(error.type_name(), "AncestorConflict", "{error}");
+        assert!(error.to_string().starts_with("dst 조상 경로에 디렉토리가 아닌 파일이 있습니다: "), "{error}");
     }
 
     /// 중립 진입 문서는 그룹 하네스가 모두 골라졌을 때만 바뀐다(lite 변종이 없으면 full 원본).

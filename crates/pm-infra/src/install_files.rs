@@ -517,10 +517,18 @@ mod platform {
         }
     }
 
+    /// 끝 이름은 재분석 지점을 따라가지 않고 열고(`FILE_FLAG_OPEN_REPARSE_POINT`), 링크 판정과 일반 파일 확인은 연 손잡이로 한다
+    /// (설계 5.1절·14장). 손잡이 속성에 재분석 지점이 있으면(심볼릭 링크·정션·그 밖 재분석 지점) 거절한다. 자르기는 확인 뒤에 한다
+    /// (열면서 자르면 확인 전에 그 자리를 바꾼다).
     pub(super) fn open_leaf(root: &DestRoot, rel: &Path, access: Access) -> Result<File, DestError> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // winbase.h — 재분석 지점 자체를 연다(따라가지 않는다). `fs.rs` 의 같은 이름 상수와 같은 값.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         let parts = relative_parts(rel)?;
         let (leaf, parents) = parts.split_last().expect("성분은 하나 이상이다");
         let target = walk(root, rel, parents, false)?.join(leaf);
+        // 폴더는 `FILE_FLAG_BACKUP_SEMANTICS` 없이 열면 접근 거부로 끝나므로 먼저 경로로 보아 일반 파일 아님으로 거절한다(판정의
+        // 근거는 아래 손잡이 확인이다).
         match leaf_metadata(&target)? {
             Some(metadata) if metadata.file_type().is_symlink() => return Err(link_refusal(rel)),
             Some(metadata) if !metadata.is_file() => return Err(not_regular(rel)),
@@ -529,11 +537,19 @@ mod platform {
         let mut options = std::fs::OpenOptions::new();
         match access {
             Access::Read => options.read(true),
-            Access::ReadWrite => options.read(true).write(true),
-            Access::WriteTruncate => options.write(true).truncate(true),
+            Access::ReadWrite | Access::WriteTruncate => options.read(access == Access::ReadWrite).write(true),
         };
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         let file = options.open(&target).map_err(|error| DestError::Fs(FsError::io(error, &target)))?;
-        regular_or_refuse(file, rel)
+        let metadata = file.metadata().map_err(|error| DestError::Fs(FsError::io(error, &target)))?;
+        if metadata_is_linklike(&metadata) {
+            return Err(link_refusal(rel));
+        }
+        let file = regular_or_refuse(file, rel)?;
+        if access == Access::WriteTruncate {
+            file.set_len(0).map_err(|error| DestError::Fs(FsError::io(error, &target)))?;
+        }
+        Ok(file)
     }
 
     pub(super) fn create_leaf(root: &DestRoot, rel: &Path, _mode: u32, create_parents: bool) -> Result<Option<File>, DestError> {
@@ -960,7 +976,7 @@ impl CopyAction {
             Ok(file) => file,
             Err(error) if error.is_absent() => {
                 return Err(DestError::PlanStateChanged(format!(
-                    "계획 뒤 대상 상태가 달라져 복사를 멈춥니다({}: {error}) — 계획에 없던 처리를 하지 않기 위해 이 파일을 건너뜁니다.",
+                    "계획 뒤 대상 상태가 달라져 복사를 멈춥니다({}: {error}) — 계획에 없던 처리를 하지 않기 위해 남은 파일을 쓰지 않고 멈춥니다.",
                     self.rel
                 )));
             }
@@ -975,7 +991,7 @@ impl CopyAction {
         match_executable_bit(&file, self.source.executable)?;
         if !platform::written_file_still_in_place(root, rel, &file)? {
             return Err(DestError::PlanStateChanged(format!(
-                "쓰기 중 대상 경로가 다른 파일로 바뀌었습니다({}) — 저장한 내용이 그 자리에 보이지 않으므로 이 파일을 제외로 보고합니다(교체된 파일은 건드리지 않았습니다).",
+                "쓰기 중 대상 경로가 다른 파일로 바뀌었습니다({}) — 저장한 내용이 그 자리에 보이지 않아 남은 파일을 쓰지 않고 멈춥니다(교체된 파일은 건드리지 않았습니다).",
                 self.rel
             )));
         }
@@ -987,7 +1003,7 @@ impl CopyAction {
         let changed = |error: DestError| -> DestError {
             if error.is_absent() {
                 DestError::PlanStateChanged(format!(
-                    "계획 뒤 대상 상태가 달라져 복사를 멈춥니다({}: {error}) — 계획에 없던 처리를 하지 않기 위해 이 파일을 건너뜁니다.",
+                    "계획 뒤 대상 상태가 달라져 복사를 멈춥니다({}: {error}) — 계획에 없던 처리를 하지 않기 위해 남은 파일을 쓰지 않고 멈춥니다.",
                     self.rel
                 ))
             } else {
@@ -1681,6 +1697,9 @@ mod tests {
         assert_eq!(read(&home.join("a.md")), b"user\n");
         let deleted = apply_copy_plan(&root, &[action("b/b.md", source, true, Some(".pm_import_backups/day/b/b.md"))]).unwrap_err();
         assert_eq!(deleted.type_name(), "PlanStateChangedError", "{deleted}");
+        // 글은 실제 거동(남은 액션을 쓰지 않고 멈춤)을 적는다(리뷰 F-002).
+        assert!(deleted.to_string().ends_with("멈춥니다."), "{deleted}");
+        assert!(created.to_string().ends_with("멈춥니다."), "{created}");
         assert!(!home.join("b/b.md").exists());
         // 첫 실패에서 멈춘다 — 뒤 액션은 쓰지 않는다.
         let stopped = apply_copy_plan(&root, &[action("a.md", source, false, None), action("c.md", source, false, None)]);
@@ -1901,6 +1920,13 @@ mod tests {
         assert_eq!(backup.type_name(), "UnsafeDestPathError");
         assert!(!outside.join("sub").exists() && !outside.join("bk").exists());
         remove_link_folder(&home.join("wiki"));
+        // 끝 이름이 홈 밖 파일 심볼릭 링크면 읽기·쓰기 모두 거절하고 밖 파일을 바꾸지 않는다(리뷰 F-003, 개발자 모드가 필요하다).
+        std::fs::write(outside.join("leaf.md"), OUTSIDE_TEXT).unwrap();
+        std::os::windows::fs::symlink_file(outside.join("leaf.md"), home.join("leaf.md")).unwrap();
+        assert_eq!(read_dest_bytes(&root, "leaf.md").unwrap_err().type_name(), "UnsafeDestPathError");
+        assert_eq!(write_dest_text_keeping_newlines(&root, "leaf.md", "x").unwrap_err().type_name(), "UnsafeDestPathError");
+        assert_eq!(std::fs::read_to_string(outside.join("leaf.md")).unwrap(), OUTSIDE_TEXT);
+        std::fs::remove_file(home.join("leaf.md")).unwrap();
         let moved = plain(&d.path().join("moved"));
         std::fs::rename(&home, &moved).unwrap();
         link_folder(&home, &moved);
