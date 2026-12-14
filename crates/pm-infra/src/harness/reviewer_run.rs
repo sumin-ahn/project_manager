@@ -533,6 +533,19 @@ mod tests {
         assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (OSError: [Errno 8] "), "{}", done.output.answer);
         let thread = || LaunchError::Thread(std::io::Error::other("x"));
         assert_eq!(run(vec![Script::Launch(thread)], &codex).0.unwrap().started, false);
+        // D16: 모델 값의 NUL(Python 기록 rc 1)과 없는 작업 폴더(Python rc 127·"실행 파일 해소 실패")는 자식을 띄우지 못한 거절이라 126·"실행할 수 없음".
+        let nul = || LaunchError::Nul { place: "argv[11]".into() };
+        let done = run(vec![Script::Launch(nul)], &codex).0.unwrap();
+        assert_eq!((done.started, done.rc), (false, 126));
+        assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (ValueError: embedded null byte: argv[11]) — "), "{}", done.output.answer);
+        let missing_cwd = || LaunchError::Cwd { cwd: "/w/missing".into(), error: std::io::Error::from_raw_os_error(2) };
+        let done = run(vec![Script::Launch(missing_cwd)], &codex).0.unwrap();
+        assert_eq!((done.started, done.rc), (false, 126));
+        assert!(
+            done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: [Errno 2] No such file or directory: '/w/missing') — "),
+            "{}",
+            done.output.answer
+        );
     }
 
     /// 재시도의 기동 실패는 앞에서 자식이 떴으므로 자식 있었음이다.

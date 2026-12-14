@@ -9,7 +9,7 @@
 - `compare_reviewer(...)` — twoway 가 부른다. 사례(diff 7, scope 8, run 16)마다 두 판에 새 홈을 만들어 돌리고, 정규화(사례 폴더 경로,
   pid, uuid, 현지 시각 토막, 침묵·경과 초)를 이 파일 한 곳에서 두 판 출력에 똑같이 한 뒤 비교한다. run 의 비교 칸은 결과 칸, raw 글,
   기록 행(id·시각·pid·경과·침묵 값 뺌, 침묵은 있음 여부), 가짜 하네스가 본 것, 남은 전달 폴더, 손자 생존이다. 남은 폴더와 손자가 0 이
-  아니면 두 판이 같아도 설명 안 된 차이다. 설계 10장 D1~D15 로 갈리는 입력은 사례에 넣지 않는다.
+  아니거나 어느 한쪽의 기록 행이 0개면 두 판이 같아도 설명 안 된 차이다. 설계 10장 D1~D15 로 갈리는 입력은 사례에 넣지 않는다.
 """
 import sys
 
@@ -347,7 +347,8 @@ def observe_run(places: dict[str, Path], printed: str) -> dict:
     raws = sorted(review.glob("additional_reviewer_*.txt")) if review.is_dir() else []
     value["raw"] = [{"name": path.name, "text": path.read_text(encoding="utf-8")} for path in raws]
     records = []
-    record_file = review / "raw_outputs.json"
+    # 기록 파일은 raw 폴더가 아니라 `.local` 바로 아래다(`raw_storage_paths` 의 output_dir 없는 자리).
+    record_file = places["home"] / ".project_manager" / ".local" / "raw_outputs.json"
     if record_file.is_file():
         for row in json.loads(record_file.read_text(encoding="utf-8")).get("records", []):
             kept = {key: item for key, item in row.items() if key not in ("id", "started_at", "finished_at", "elapsed_sec", "pid", "silence_sec")}
@@ -457,6 +458,8 @@ def compare_reviewer(work: Path, tools: Path, rust_driver: Path, environment: di
             checks.append("남은 전달 폴더")
         if sides["py"].get("grandchild_alive") or sides["rs"].get("grandchild_alive"):
             checks.append("손자 생존")
+        if not sides["py"].get("records") or not sides["rs"].get("records"):
+            checks.append("기록 행 0")
         finish(f"run {name}", sides, checks)
 
     comparison.require_cases(CASE_NAME, CASE_NAME, len(names))
