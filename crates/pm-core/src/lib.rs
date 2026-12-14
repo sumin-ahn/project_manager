@@ -1,5 +1,8 @@
 //! 규칙과 자료형 (Python `pm_engine.domain` 과 `app` 의 판정 부분 대응). 파일·프로세스를 건드리지 않는다.
 
+/// 엔진 판 값(Python `pm_engine.ENGINE_REV`) — 현황 JSON 의 `engine_rev`. 릴리즈 때 `v2.0.0` 으로 바꾼다(R3-06 설계 P3).
+pub const ENGINE_REV: &str = "v1.10.0";
+
 pub mod areas_lint;
 pub mod areas_rules;
 pub mod board_command_rules;
@@ -10,6 +13,7 @@ pub mod bootstrap_rules;
 pub mod cluster_rules;
 pub mod codex_observation;
 pub mod completion_rules;
+pub mod conf_keys;
 pub mod conf_lint;
 pub mod conf_schema;
 pub mod delegate_channel_rules;

@@ -1,8 +1,10 @@
-//! `pm config`·`pm worktree` 인자 정의와 해석 (Python `cli/config_cmd.build_parser` 의 R3-05 하위 명령 아홉과 `cli/worktree_cmd.main`
-//! 의 파서, clap).
+//! `pm config`·`pm worktree`·`pm local-conf` 인자 정의와 해석 (Python `cli/config_cmd.build_parser` 의 R3-05 하위 명령 아홉과 R3-06
+//! 의 `status`·`whoami`·`task`, `cli/worktree_cmd.main` 의 파서, `cli/local_conf.main` 의 모양 판정, clap).
 //!
 //! 도움말 글과 clap 오류 글은 Python 판과 맞추지 않는다. 종료 코드는 맞춘다(해석 오류 2, 도움말 0). 하위 명령이 빠진 `pm config` 는
-//! 도움말과 1, 하위 동작이 빠진 그룹(`repo`·`worktree`)은 그룹 도움말과 0 이다(Python 실측). 둘 다 홈을 찾기 전에 끝난다.
+//! 도움말과 1, 하위 동작이 빠진 그룹(`repo`·`worktree`·`task`·`task todo`)은 그룹 도움말과 0 이다(Python 실측). 둘 다 홈을 찾기 전에
+//! 끝난다. `status` 의 뒤 단계 인자(`--with-board` 4단계, `--with-adapters`·`--from` 6단계)는 등록하지 않는다(R3-06 설계 D2).
+//! `pm local-conf` 는 `--keys` 가 필수인 clap 꼴이라 순서 바꿈·되풀이·앞부분을 받는다(Python 은 두 모양만, D12).
 //! 브랜치 이름을 받는 값(`--onto`, `--base`, `switch`·`dev` 의 브랜치)은 `-` 로 시작하면 해석 오류다(옵션 꼴 값, Python 은 받는다).
 
 use crate::cli::{flag, slot_value, value, PmCommand};
@@ -43,6 +45,18 @@ pub enum ConfigCommand {
     Verify { target: String, value: Option<String> },
     Alloc { repo: String, task: String, folders: Option<String> },
     Release { slot: String, task: Option<String>, force: bool },
+    /// `status [--json] [--with-remote]` — `--with-remote` 를 `--json` 없이 주면 처리 함수가 종료 코드 2 로 멈춘다.
+    Status { json: bool, with_remote: bool },
+    Whoami,
+    TaskNew { name: String },
+    TaskEnd { name: String },
+    TaskClose { name: String },
+    TaskReopen { name: String, archive: Option<String> },
+    TaskPrefix { name: String, value: String, user_ack: Option<String> },
+    TaskBranch { name: String, slot: String, branch: String, parent: String },
+    TodoAdd { name: String, text: String },
+    TodoList { name: String },
+    TodoDone { name: String, todo_id: i64 },
 }
 
 /// `add_identity_args` — `--repo`·`--slot`·`--task`.
@@ -108,7 +122,42 @@ pub fn config_command() -> Command {
     let alloc =
         Command::new("alloc").arg(required("repo")).arg(opt("task", "task", TASK_VALUE).required(true)).arg(opt("folders", "folders", "<폴더,…>"));
     let release = Command::new("release").arg(required("slot")).arg(opt("task", "task", TASK_VALUE)).arg(flag("force", "force"));
-    group("config", vec![repo, worktree, verify, alloc, release])
+    let status = Command::new("status").arg(flag("json", "json")).arg(flag("with_remote", "with-remote"));
+    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command()])
+}
+
+/// task 이름 하나를 받는 하위 명령.
+fn named(name: &'static str) -> Command {
+    Command::new(name).arg(required("name"))
+}
+
+/// `pm config task` 트리 — `new`·`end`·`close`·`reopen`·`prefix`·`branch` 와 `todo add`·`list`·`done`.
+fn task_command() -> Command {
+    let todo = group(
+        "todo",
+        vec![
+            named("add").arg(required("text")),
+            named("list"),
+            named("done").arg(required("todo_id").value_name("ID").value_parser(slot_value)),
+        ],
+    );
+    let reopen = named("reopen").arg(opt("archive", "archive", "<basename>"));
+    let prefix = named("prefix").arg(required("value")).arg(opt("user_ack", "user-ack", "<prefix>"));
+    let branch = named("branch")
+        .arg(required("slot"))
+        .arg(required("branch").value_parser(branch_value))
+        .arg(opt("parent", "from", "<부모>").required(true).value_parser(branch_value));
+    group("task", vec![named("new"), named("end"), named("close"), reopen, prefix, branch, todo])
+}
+
+/// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
+pub fn local_conf_command() -> Command {
+    Command::new("local-conf").arg(flag("keys", "keys").required(true)).arg(flag("json", "json"))
+}
+
+/// `pm local-conf` 해석(`--keys` 는 clap 이 필수로 확인했다).
+pub fn parse_local_conf(matches: &ArgMatches) -> PmCommand {
+    PmCommand::LocalConf { json: matches.get_flag("json") }
 }
 
 /// `pm worktree` 트리(하위 명령 일곱, 하위 명령 필수).
@@ -197,9 +246,44 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
         "verify" => ConfigCommand::Verify { target: must(m, "target"), value: text(m, "value") },
         "alloc" => ConfigCommand::Alloc { repo: must(m, "repo"), task: must(m, "task"), folders: text(m, "folders") },
         "release" => ConfigCommand::Release { slot: must(m, "slot"), task: text(m, "task"), force: m.get_flag("force") },
+        "status" => ConfigCommand::Status { json: m.get_flag("json"), with_remote: m.get_flag("with_remote") },
+        "whoami" => ConfigCommand::Whoami,
+        "task" => match parse_task(m) {
+            Ok(command) => command,
+            Err(help) => return help,
+        },
         other => unreachable!("정의하지 않은 config 하위 명령: {other}"),
     };
     PmCommand::Config(command)
+}
+
+/// `pm config task …` 해석. 하위 동작이 빠진 `task`·`task todo` 는 그룹 도움말과 0.
+fn parse_task(matches: &ArgMatches) -> Result<ConfigCommand, PmCommand> {
+    let Some((action, m)) = matches.subcommand() else {
+        return Err(PmCommand::Help { text: help_text(&["config", "task"]), exit: Exit::Success });
+    };
+    let name = || must(m, "name");
+    Ok(match action {
+        "new" => ConfigCommand::TaskNew { name: name() },
+        "end" => ConfigCommand::TaskEnd { name: name() },
+        "close" => ConfigCommand::TaskClose { name: name() },
+        "reopen" => ConfigCommand::TaskReopen { name: name(), archive: text(m, "archive") },
+        "prefix" => ConfigCommand::TaskPrefix { name: name(), value: must(m, "value"), user_ack: text(m, "user_ack") },
+        "branch" => ConfigCommand::TaskBranch { name: name(), slot: must(m, "slot"), branch: must(m, "branch"), parent: must(m, "parent") },
+        "todo" => {
+            let Some((leaf, m)) = m.subcommand() else {
+                return Err(PmCommand::Help { text: help_text(&["config", "task", "todo"]), exit: Exit::Success });
+            };
+            let name = must(m, "name");
+            match leaf {
+                "add" => ConfigCommand::TodoAdd { name, text: must(m, "text") },
+                "list" => ConfigCommand::TodoList { name },
+                "done" => ConfigCommand::TodoDone { name, todo_id: *m.get_one::<i64>("todo_id").expect("clap 이 확인한 필수 인자") },
+                other => unreachable!("정의하지 않은 todo 하위 명령: {other}"),
+            }
+        }
+        other => unreachable!("정의하지 않은 task 하위 명령: {other}"),
+    })
 }
 
 fn identity(m: &ArgMatches) -> IdentityArgs {
@@ -226,7 +310,7 @@ mod tests {
     //! 인자 사례 150개(`tests/fixtures/config_arg_cases.tsv`, 생성기 `tools/twoway/gen_config_arg_cases.py`)를 Python 결과와 맞대고,
     //! 옮긴 파서 시험(설계 11.4절 `config_cli::tests`)을 본다.
     use super::*;
-    use crate::cli::{parse, Invocation};
+    use crate::cli::{parse, BoardCommand, Invocation};
     use pm_pycompat::pyjson::{loads, JValue};
     use std::ffi::OsString;
 
@@ -247,6 +331,10 @@ mod tests {
     ];
 
     fn argv(tool: &str, args: &[String]) -> Vec<OsString> {
+        let tool = match tool {
+            "keys" => "local-conf",
+            other => other,
+        };
         ["pm", tool].iter().map(OsString::from).chain(args.iter().map(OsString::from)).collect()
     }
 
@@ -306,6 +394,29 @@ mod tests {
                 ConfigCommand::Release { slot, task, force } => {
                     object(vec![("command", s("release")), ("slot", s(slot)), ("task", opt(task)), ("force", JValue::Bool(*force))])
                 }
+                ConfigCommand::Status { json, with_remote } => object(vec![
+                    ("command", s("status")),
+                    ("json", JValue::Bool(*json)),
+                    ("with_remote", JValue::Bool(*with_remote)),
+                ]),
+                ConfigCommand::Whoami => object(vec![("command", s("whoami"))]),
+                ConfigCommand::TaskNew { name } => task_values("new", name, vec![]),
+                ConfigCommand::TaskEnd { name } => task_values("end", name, vec![]),
+                ConfigCommand::TaskClose { name } => task_values("close", name, vec![]),
+                ConfigCommand::TaskReopen { name, archive } => task_values("reopen", name, vec![("archive", opt(archive))]),
+                ConfigCommand::TaskPrefix { name, value, user_ack } => {
+                    task_values("prefix", name, vec![("value", s(value)), ("user_ack", opt(user_ack))])
+                }
+                ConfigCommand::TaskBranch { name, slot, branch, parent } => {
+                    task_values("branch", name, vec![("slot", s(slot)), ("branch", s(branch)), ("parent", s(parent))])
+                }
+                ConfigCommand::TodoAdd { name, text } => task_values("todo", name, vec![("todo_command", s("add")), ("text", s(text))]),
+                ConfigCommand::TodoList { name } => task_values("todo", name, vec![("todo_command", s("list"))]),
+                ConfigCommand::TodoDone { name, todo_id } => task_values(
+                    "todo",
+                    name,
+                    vec![("todo_command", s("done")), ("todo_id", JValue::Int(i128::from(*todo_id)))],
+                ),
             },
             PmCommand::Worktree(command) => {
                 let identity = |name: &str, i: &IdentityArgs, mut extra: Vec<(&'static str, JValue)>| {
@@ -333,13 +444,33 @@ mod tests {
                     }
                 }
             }
+            PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
+            PmCommand::Board(BoardCommand::Init(a)) => object(vec![
+                ("prefix", opt(&a.prefix)),
+                ("user_ack", opt(&a.user_ack)),
+                ("area", opt(&a.area)),
+                ("owner", opt(&a.owner)),
+                ("user", opt(&a.user)),
+                ("repo", opt(&a.repo)),
+                ("task", opt(&a.task)),
+            ]),
             PmCommand::Board(_) | PmCommand::Help { .. } => panic!("값이 있는 해석이 아니다"),
         }
     }
 
-    /// Rust 결과: 해석 값이 있으면 ("ok", 값), 도움말이면 (종료 코드, null), 해석 오류면 (종료 코드, null).
+    /// task 하위 명령 값(Python `task_command` 칸과 이름).
+    fn task_values(action: &str, name: &str, mut extra: Vec<(&'static str, JValue)>) -> JValue {
+        extra.extend([("command", s("task")), ("task_command", s(action)), ("name", s(name))]);
+        object(extra)
+    }
+
+    /// Rust 결과: 해석 값이 있으면 ("ok", 값), 도움말이면 (종료 코드, null), 해석 오류면 (종료 코드, null). `status --with-remote` 를
+    /// `--json` 없이 준 해석은 처리 함수 첫 줄이 종료 코드 2 로 멈추므로 2 로 센다(Python 사례 생성기와 같은 몫).
     fn outcome(tool: &str, args: &[String]) -> (String, JValue) {
         match parse(argv(tool, args)) {
+            Ok(Invocation { command: PmCommand::Config(ConfigCommand::Status { json: false, with_remote: true }), .. }) => {
+                ("2".to_string(), JValue::Null)
+            }
             Ok(Invocation { command: PmCommand::Help { exit, .. }, .. }) => (exit.code().to_string(), JValue::Null),
             Ok(Invocation { command, .. }) => ("ok".to_string(), values(&command)),
             Err(error) => (error.exit_code().to_string(), JValue::Null),
@@ -388,6 +519,82 @@ mod tests {
             checked += 1;
         }
         assert_eq!((checked, rust_only), (150, RUST_ONLY.len()));
+    }
+
+    const TASK_CASES: &str = include_str!("../tests/fixtures/task_arg_cases.tsv");
+
+    /// R3-06 사례 가운데 Rust 판만 다른 13개와 Rust 결과(설계 5.2절: D2 셋, 끝 `--`, `py_int` 둘, D12 일곱).
+    const TASK_RUST_ONLY: [(&str, &str, Option<&str>); 13] = [
+        ("config", r#"["status", "--with-board", "--json"]"#, None),
+        ("config", r#"["status", "--with-adapters", "--json"]"#, None),
+        ("config", r#"["status", "--json", "--from", "x"]"#, None),
+        ("config", r#"["status", "--json", "--"]"#, Some(r#"{"command": "status", "json": true, "with_remote": false}"#)),
+        ("config", r#"["task", "todo", "done", "t1", "３"]"#, None),
+        ("config", r#"["task", "todo", "done", "t1", "99999999999999999999"]"#, None),
+        ("keys", r#"["--json", "--keys"]"#, Some(r#"{"json": true, "keys": true}"#)),
+        ("keys", r#"["--keys", "--json", "--json"]"#, Some(r#"{"json": true, "keys": true}"#)),
+        ("keys", r#"["--k"]"#, Some(r#"{"json": false, "keys": true}"#)),
+        ("keys", r#"["--keys", "--js"]"#, Some(r#"{"json": true, "keys": true}"#)),
+        ("keys", r#"["-h"]"#, Some("0")),
+        ("keys", r#"["--help"]"#, Some("0")),
+        ("keys", r#"["--keys", "--keys"]"#, Some(r#"{"json": false, "keys": true}"#)),
+    ];
+
+    /// 인자 사례 139개(`tests/fixtures/task_arg_cases.tsv`, 생성기 `tools/twoway/gen_task_arg_cases.py`): Python 이 해석에 성공하면
+    /// 같은 값, 도움말·해석 오류면 같은 종료 코드. Rust 판만 다른 사례는 표의 Rust 결과(값, 종료 코드 글, 없으면 해석 오류 2).
+    /// `todo done` 의 ID 는 `py_int`(전각 숫자·i64 밖 값은 해석 오류), `local-conf` 는 `--keys` 필수, `task`·`task todo` 만은 0.
+    #[test]
+    fn task_argument_cases_match_python() {
+        let mut checked = 0;
+        let mut rust_only = 0;
+        for line in TASK_CASES.lines() {
+            let cells: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cells.len(), 5, "{line}");
+            let (tool, args_json, python_rc, python_values) = (cells[1], cells[2], cells[3], cells[4]);
+            let args: Vec<String> = match loads(args_json).unwrap() {
+                JValue::Arr(items) => items.into_iter().map(|item| match item {
+                    JValue::Str(text) => text,
+                    other => panic!("{other:?}"),
+                }).collect(),
+                other => panic!("{other:?}"),
+            };
+            let (rc, values) = outcome(tool, &args);
+            if let Some((_, _, rust)) = TASK_RUST_ONLY.iter().find(|(t, a, _)| *t == tool && *a == args_json) {
+                rust_only += 1;
+                match rust {
+                    Some(code) if code.len() == 1 => assert_eq!((rc.as_str(), values), (*code, JValue::Null), "{line}"),
+                    Some(expected) => assert_eq!((rc.as_str(), values), ("ok", sorted(loads(expected).unwrap())), "{line}"),
+                    None => assert_eq!(rc, "2", "{line}"),
+                }
+            } else {
+                assert_eq!(rc, python_rc, "{line}");
+                if rc == "ok" {
+                    assert_eq!(values, sorted(loads(python_values).unwrap()), "{line}");
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!((checked, rust_only), (139, TASK_RUST_ONLY.len()));
+    }
+
+    /// 그룹 도움말(`task`·`task todo` 만은 0, 홈 찾기 전), `local-conf` 는 `--keys` 가 없으면 해석 오류 2.
+    #[test]
+    fn task_group_help_and_local_conf_requires_keys() {
+        for (args, actions) in [(&["task"][..], &["new", "end", "close", "reopen", "prefix", "branch", "todo"][..]), (&["task", "todo"], &["add", "list", "done"])] {
+            match config(args) {
+                PmCommand::Help { text, exit } => {
+                    assert_eq!(exit, Exit::Success, "{args:?}");
+                    for action in actions {
+                        assert!(text.contains(action), "{action}: {text}");
+                    }
+                }
+                _ => panic!("그룹 도움말이어야 한다: {args:?}"),
+            }
+        }
+        let keys = |args: &[&str]| parse(std::iter::once("pm").chain(std::iter::once("local-conf")).chain(args.iter().copied()).map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(keys(&[]).err().expect("해석 오류").exit_code(), 2);
+        assert_eq!(keys(&["--json"]).err().expect("해석 오류").exit_code(), 2);
+        assert!(matches!(keys(&["--keys"]).unwrap().command, PmCommand::LocalConf { json: false }));
     }
 
     fn config(args: &[&str]) -> PmCommand {

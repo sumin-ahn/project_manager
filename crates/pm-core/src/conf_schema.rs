@@ -230,6 +230,57 @@ mod tests {
         assert_eq!(resolved, conf(&[("a", "x"), ("b", "y")]));
         assert!(platform_test_commands(&conf(&[("qa.platforms", "  ")])).unwrap().is_empty());
     }
+
+
+    /// `test_nonstandard_compares_only_keys_that_declare_a_default`, `test_recommended_for_is_not_a_default`,
+    /// `test_recommended_keys_are_real_role_and_tier_combinations`, `test_harness_window_member_label_default_and_rule` 의 기본값 몫.
+    /// 모든 선언 묶음이 `KEY_GROUPS` 안이고 스위치 키는 실명 키이며 스위치에 묶이지 않는다.
+    #[test]
+    fn received_registry_definitions() {
+        let values: Vec<(String, String)> = [
+            ("ctx.compact_at_pct", "85"),
+            ("harness.claude.ctx_window_tokens", "1000000"),
+            ("ctx.precompact_at_pct", "80"),
+            ("runtime.py", "python3"),
+            ("additional_reviewer.timeout", "900"),
+            ("nope.nope", "1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let owned = |k: &str, v: &str, d: &str| (k.to_string(), v.to_string(), d.to_string());
+        assert_eq!(
+            nonstandard(&values),
+            [owned("ctx.compact_at_pct", "85", "90"), owned("harness.claude.ctx_window_tokens", "1000000", "200000")]
+        );
+        assert_eq!(recommended_for("delegate.developer.model"), Some("sonnet"));
+        assert_eq!(recommended_for("delegate.developer.hard.reasoning"), Some("high"));
+        assert_eq!(default_for("delegate.developer.model"), None);
+        for key in ["delegate.developer.fallback.model", "additional_reviewer.model", "nope.nope", "delegate.researcher.hard.model"] {
+            assert_eq!(recommended_for(key), None, "{key}");
+        }
+        assert_eq!(role_tiers("developer"), DELEGATE_TIERS);
+        assert_eq!(role_tiers("architect"), ["", ".fallback"]);
+        let combinations: Vec<String> =
+            ROLE_CHOICES.iter().flat_map(|role| role_tiers(role).into_iter().map(move |tier| format!("{role}{tier}"))).collect();
+        for (name, suffixes) in DELEGATE_RECOMMENDED {
+            assert!(combinations.contains(&name.to_string()), "{name}");
+            assert_eq!(suffixes.map(|(suffix, _)| suffix), ROLE_SUFFIXES, "{name}");
+        }
+        for harness in HARNESS_CHOICES {
+            let key = format!("harness.{harness}.ctx_window_tokens");
+            assert_eq!((default_for(&key), unset_for(&key)), (Some("200000"), None), "{key}");
+        }
+        assert_eq!(unset_for("harness.claude.idle_timeout"), Some(TOOL_DEFAULT_TIME));
+        assert_eq!(unset_for("nope.nope"), None);
+        for (_, spec) in KEY_REGISTRY.iter().chain(PATTERN_REGISTRY) {
+            assert!(KEY_GROUPS.contains(&spec.group), "{}", spec.group);
+        }
+        for (key, _) in MASTER_SWITCHES {
+            assert!(is_known_key(key) && key_spec(key).unwrap().governed_by.is_none(), "{key}");
+        }
+        assert_eq!(DELEGATE_ENABLED_VALUES, ["true", "1", "yes", "on"]);
+    }
 }
 
 // ── 설정 키 표 (Python `conf_schema.py` 의 키 표와 `_set_conf_keys`) ──────────
@@ -249,7 +300,28 @@ pub const OPERATIONAL_CONF_KEYS: [(&str, &str); 4] = [
     ("OPENCODE_PRO_MODEL", "harness.opencode.pro_model"),
 ];
 /// 역할 키의 값 종류 접미(`_ROLE_SUFFIXES`).
-const ROLE_SUFFIXES: [&str; 3] = ["harness", "model", "reasoning"];
+pub const ROLE_SUFFIXES: [&str; 3] = ["harness", "model", "reasoning"];
+/// 역할 키의 티어 조합(`_DELEGATE_TIERS`, `delegate_pattern_for` 가 읽는 닫힌 문법과 같은 순서).
+pub const DELEGATE_TIERS: [&str; 4] = ["", ".hard", ".fallback", ".hard.fallback"];
+/// 위임 사용(`delegate.enabled`)을 켜짐으로 치는 값(`DELEGATE_ENABLED_VALUES`).
+pub const DELEGATE_ENABLED_VALUES: [&str; 4] = ["true", "1", "yes", "on"];
+/// 역할 위임의 권장 조합(`DELEGATE_RECOMMENDED`) — `<role><tier>` 별 접미마다 권장값. 기본값이 아니다(저장 전에는 효과 없음).
+pub const DELEGATE_RECOMMENDED: [(&str, [(&str, &str); 3]); 5] = [
+    ("developer", [("harness", "claude"), ("model", "sonnet"), ("reasoning", "high")]),
+    ("developer.hard", [("harness", "claude"), ("model", "opus"), ("reasoning", "high")]),
+    ("researcher", [("harness", "claude"), ("model", "sonnet"), ("reasoning", "medium")]),
+    ("architect", [("harness", "claude"), ("model", "opus"), ("reasoning", "xhigh")]),
+    ("code-reviewer", [("harness", "claude"), ("model", "opus"), ("reasoning", "xhigh")]),
+];
+/// 표시 묶음(`KEY_GROUPS`) — 키 표와 설정 화면의 절 순서.
+pub const KEY_GROUPS: [&str; 8] = ["project", "runtime", "identity", "upstream", "ctx", "harness", "delegate", "additional_reviewer"];
+/// 절을 켜는 키와 꺼져 있을 때 그 절의 나머지 칸에 붙는 한 줄(`_MASTER_SWITCHES`, 선언 순서).
+pub const MASTER_SWITCHES: [(&str, &str); 2] = [
+    ("additional_reviewer.harness", "교차 검토 도구를 정해야 쓰입니다."),
+    ("delegate.enabled", "위임 사용이 켜져 있어야 쓰입니다."),
+];
+/// 도구·모델·생각 깊이를 한 세트로 읽는 교차 검토 묶음의 이름(`_REVIEWER_UNIT`).
+pub const REVIEWER_UNIT: &str = "additional_reviewer";
 /// 도구 키의 접미(`_HARNESS_SUFFIXES`).
 const HARNESS_SUFFIXES: [&str; 4] = ["idle_timeout", "wall_timeout", "ctx_window_tokens", "pro_model"];
 /// 도구 키 가운데 안내 문서 렌더만 읽는 접미 — 렌더 표(`OPERATIONAL_CONF_KEYS`)에 그 도구 키가 있을 때만 있다.
@@ -634,6 +706,38 @@ pub fn default_for(key: &str) -> Option<&'static str> {
     key_spec(key)?.default
 }
 
+/// `unset_for(key)` — 이 키를 안 채웠을 때 일어나는 일 한 문장(기본값이 있으면 None, 모르는 키도 None).
+pub fn unset_for(key: &str) -> Option<&'static str> {
+    key_spec(key)?.unset
+}
+
+/// `recommended_for(key)` — 역할 위임 키의 권장값(근거 있는 자리만, 기본값이 아니다). 그 밖의 키는 None.
+pub fn recommended_for(key: &str) -> Option<&'static str> {
+    if pattern_for(key) != Some(DELEGATE_ROLE_PATTERN) {
+        return None;
+    }
+    let (role_tier, suffix) = key["delegate.".len()..].rsplit_once('.').expect("역할 키에는 접미가 있다");
+    let (_, values) = DELEGATE_RECOMMENDED.iter().find(|(name, _)| *name == role_tier)?;
+    values.iter().find(|(name, _)| *name == suffix).map(|(_, value)| *value)
+}
+
+/// `nonstandard(values)` — 기본값이 선언된 키 가운데 값이 기본과 다른 것 `(키, 값, 기본값)`, 키 순(Python `sorted(… .items())`).
+pub fn nonstandard(values: &[(String, String)]) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = values
+        .iter()
+        .filter_map(|(key, value)| {
+            default_for(key).filter(|default| default != value).map(|default| (key.clone(), value.clone(), default.to_string()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `_role_tiers(role)` — 그 역할에 실제로 있는 티어 조합(티어 없는 역할은 hard 를 뺀다).
+pub fn role_tiers(role: &str) -> Vec<&'static str> {
+    DELEGATE_TIERS.iter().copied().filter(|tier| TIERED_ROLES.contains(&role) || !tier.contains(".hard")).collect()
+}
+
 /// `required_keys()` — 없으면 핵심 명령이 못 도는 키(선언 순서). P4 로 빈 목록이다.
 pub fn required_keys() -> Vec<&'static str> {
     KEY_REGISTRY.iter().filter(|(_, spec)| spec.required).map(|(name, _)| *name).collect()
@@ -782,7 +886,7 @@ fn delegate_pattern_for(rest: &[&str]) -> Option<&'static str> {
 }
 
 /// `_harness_suffixes(name)` — 그 도구에서 실제로 읽히는 접미. 모델 칸은 렌더 표에 그 도구 키가 있을 때만 있다.
-fn harness_suffixes(name: &str) -> Vec<&'static str> {
+pub fn harness_suffixes(name: &str) -> Vec<&'static str> {
     let rendered = format!("harness.{name}.{RENDERED_HARNESS_SUFFIX}");
     HARNESS_SUFFIXES
         .iter()
@@ -894,3 +998,4 @@ mod key_table_tests {
     }
 
 }
+

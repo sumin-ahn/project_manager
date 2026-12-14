@@ -4,15 +4,16 @@
 //! 잠금을 잡고, 조회는 잠금을 잡지 않으며 아무것도 만들지 않는다. 없는 파일만 빈 문서이고, 그 자리가 폴더이거나 그 밖의
 //! OS 오류이면 오류다(Python 판은 `is_file()` 이 거짓인 모든 경우를 빈 문서로 본다. 설계 "Python 판과 다른 동작" 4·5).
 
-use crate::clock::{today_local, utc_date_digits, Clock};
+use crate::clock::{instant_of, today_local, utc_date_digits, Clock, UtcInstant};
 use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
 use crate::paths::{display, task_pm_state_file, task_pm_state_template_file, task_todo_file, task_todo_lock_file, tasks_dir};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
+use pm_core::finish_rules::parse_utc_iso;
 use pm_core::platform::Os;
 use pm_core::task_rules::{archive_candidate_name, render_initial_task_pm_state, validate_task_name, validate_todo_doc};
 use std::path::{Path, PathBuf};
-use pm_pycompat::pyjson::{dumps, loads, JValue, JsonErrorKind, JsonLayout};
+use pm_pycompat::pyjson::{dumps, loads, py_str_value, JValue, JsonErrorKind, JsonLayout};
 
 const TODOS_KEY: &str = "todos";
 /// 할 일 문서가 없을 때의 첫 번호.
@@ -67,6 +68,70 @@ pub fn read_task_todos(home: &Home, name: &str) -> Result<Vec<JValue>, EngineErr
     match read_todo_doc(home, name)?.get(TODOS_KEY) {
         Some(JValue::Arr(todos)) => Ok(todos.clone()),
         _ => unreachable!("validate_todo_doc 가 todos 배열을 확인했다"),
+    }
+}
+
+// ── 할 일 한 줄 표기 (R3-06) ─────────────────────────────────────────────
+
+const MICROS_PER_DAY: i128 = 86_400_000_000;
+const MICROS_PER_SECOND: i128 = 1_000_000;
+/// 시각 끝 오프셋 `±HH:MM` 의 길이와 시·분 상한.
+const OFFSET_TEXT_LENGTH: usize = "+HH:MM".len();
+const OFFSET_HOURS_LIMIT: i64 = 24;
+const OFFSET_MINUTES_LIMIT: i64 = 60;
+/// 등록일로 보이는 `created` 앞 글자 수(`YYYY-MM-DD`).
+const CREATED_DATE_CHARS: usize = 10;
+
+/// 시각 끝의 오프셋(초)과 그 앞 글. `Z` 는 0, `±HH:MM` 은 그 값, 없으면 UTC(0)로 본다. 오프셋 꼴이 틀리면 None.
+fn split_offset(text: &str) -> Option<(&str, i64)> {
+    if let Some(body) = text.strip_suffix('Z') {
+        return Some((body, 0));
+    }
+    let bytes = text.as_bytes();
+    if text.len() <= OFFSET_TEXT_LENGTH || !text.is_ascii() {
+        return Some((text, 0));
+    }
+    let zone = &text[text.len() - OFFSET_TEXT_LENGTH..];
+    let sign = match zone.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return Some((text, 0)),
+    };
+    if bytes[text.len() - 3] != b':' {
+        return Some((text, 0));
+    }
+    let number = |part: &str| (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<i64>().ok()).flatten();
+    let (hours, minutes) = (number(&zone[1..3])?, number(&zone[4..6])?);
+    (hours < OFFSET_HOURS_LIMIT && minutes < OFFSET_MINUTES_LIMIT)
+        .then_some((&text[..text.len() - OFFSET_TEXT_LENGTH], sign * (hours * 3_600 + minutes * 60)))
+}
+
+/// `todo_age_days(created, now=)` — 등록 시각에서 며칠 묵었는지(`timedelta.days` 내림, 음수는 0). 엔진이 쓰는 꼴
+/// `YYYY-MM-DDTHH:MM:SS[.f{1,6}][Z|±HH:MM]` 만 읽고(오프셋 없으면 UTC), 그 밖은 나이 없음이다(Python `fromisoformat` 이 받는
+/// 날짜만·공백 구분 등은 Rust 판이 읽지 않는다, R3-06 설계 D14).
+pub fn todo_age_days(created: &str, now: UtcInstant) -> Option<i64> {
+    let (body, offset) = split_offset(created)?;
+    let stamp = parse_utc_iso(&format!("{body}Z"))?;
+    let wall = instant_of(&stamp);
+    let at = i128::from(wall.secs - offset) * MICROS_PER_SECOND + i128::from(wall.micros);
+    let current = i128::from(now.secs) * MICROS_PER_SECOND + i128::from(now.micros);
+    let days = (current - at).div_euclid(MICROS_PER_DAY);
+    Some(i64::try_from(days.max(0)).expect("두 순간의 날 수는 i64 안이다"))
+}
+
+/// `format_todo_line(todo, now=)` — `#<ID> <내용> (등록 <앞 10글자> · N일째)`. 나이가 없으면 등록일만, 등록 시각이 비면
+/// `(등록일 없음)`. 받는 행은 `read_task_todos` 가 검사한 것이다.
+pub fn format_todo_line(todo: &JValue, now: UtcInstant) -> String {
+    let head = format!("#{}", py_str_value(todo.get("id")));
+    let text = todo.get("text").and_then(JValue::as_str).expect("검사한 할 일의 text 는 글이다");
+    let created = todo.get("created").and_then(JValue::as_str).expect("검사한 할 일의 created 는 글이다");
+    if created.is_empty() {
+        return format!("{head} {text} (등록일 없음)");
+    }
+    let date: String = created.chars().take(CREATED_DATE_CHARS).collect();
+    match todo_age_days(created, now) {
+        Some(age) => format!("{head} {text} (등록 {date} · {age}일째)"),
+        None => format!("{head} {text} (등록 {date})"),
     }
 }
 
@@ -167,6 +232,34 @@ mod tests {
     use crate::paths::{home_at, leases_file, task_dir};
     use crate::pool_store::read_records_raw;
     use crate::tempdir::TempDir;
+
+    /// R3-02 가 넘긴 할 일 줄 둘(R3-06 설계 6.2절, D14). 나이는 UTC 순간 차의 내림 날 수이고 음수는 0, 엔진 꼴 밖은 나이 없음,
+    /// 빈 등록 시각은 `(등록일 없음)`, 앞 10글자는 글자 단위다.
+    #[test]
+    fn todo_age_and_line() {
+        // 2026-12-10T00:00:00+00:00
+        let now = UtcInstant { secs: 1_796_860_800, micros: 0 };
+        assert_eq!(todo_age_days("2026-12-01T00:00:00+00:00", now), Some(9));
+        assert_eq!(todo_age_days("2026-12-09T00:00:00.000001Z", now), Some(0));
+        assert_eq!(todo_age_days("2026-12-09T00:00:00", now), Some(1));
+        assert_eq!(todo_age_days("2026-12-09T09:00:00+09:00", now), Some(1));
+        assert_eq!(todo_age_days("2026-12-08T23:00:00-05:00", now), Some(0));
+        assert_eq!(todo_age_days("2026-12-11T00:00:00+00:00", now), Some(0));
+        for text in ["2026-12-01", "20261201", "2026-12-01 00:00:00", "", "2026-12-01T00:00:00+0900", "2026-02-30T00:00:00", "nope"] {
+            assert_eq!(todo_age_days(text, now), None, "{text:?}");
+        }
+        let todo = |created: &str| {
+            JValue::Obj(vec![
+                ("id".to_string(), JValue::Int(3)),
+                ("text".to_string(), JValue::Str("문서 고치기".to_string())),
+                ("created".to_string(), JValue::Str(created.to_string())),
+            ])
+        };
+        assert_eq!(format_todo_line(&todo("2026-12-01T00:00:00+00:00"), now), "#3 문서 고치기 (등록 2026-12-01 · 9일째)");
+        assert_eq!(format_todo_line(&todo("2026-12-01"), now), "#3 문서 고치기 (등록 2026-12-01)");
+        assert_eq!(format_todo_line(&todo(""), now), "#3 문서 고치기 (등록일 없음)");
+        assert_eq!(format_todo_line(&todo("가나다라마바사아자차카"), now), "#3 문서 고치기 (등록 가나다라마바사아자차)");
+    }
 
     fn home() -> (TempDir, Home) {
         let d = TempDir::new();

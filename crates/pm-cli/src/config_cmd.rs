@@ -4,7 +4,7 @@
 //! traceback 끝 줄과 같은 꼴)가 된다.
 
 use crate::config_cli::{ConfigCommand, WorktreeCommand};
-use crate::{config_repo, config_slots, config_verify, worktree_cmd};
+use crate::{config_repo, config_slots, config_status, config_tasks, config_verify, worktree_cmd};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
 use pm_infra::worktree_pool::{SlotOpError, SlotRefusal};
@@ -20,6 +20,17 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::Verify { target, value } => config_verify::verify(ctx, target, value.as_deref()),
         ConfigCommand::Alloc { repo, task, folders } => config_slots::alloc(ctx, repo, task, folders.as_deref()),
         ConfigCommand::Release { slot, task, force } => config_slots::release(ctx, slot, task.as_deref(), *force),
+        ConfigCommand::Status { json, with_remote } => config_status::status(ctx, "status", *json, *with_remote),
+        ConfigCommand::Whoami => config_status::status(ctx, "whoami", false, false),
+        ConfigCommand::TaskNew { name } => config_tasks::task_new(ctx, name),
+        ConfigCommand::TaskEnd { name } => config_tasks::task_end(ctx, name),
+        ConfigCommand::TaskClose { name } => config_tasks::task_close(ctx, name),
+        ConfigCommand::TaskReopen { name, archive } => config_tasks::task_reopen(ctx, name, archive.as_deref()),
+        ConfigCommand::TaskPrefix { name, value, user_ack } => config_tasks::task_prefix(ctx, name, value, user_ack.as_deref()),
+        ConfigCommand::TaskBranch { name, slot, branch, parent } => config_tasks::task_branch(ctx, name, slot, branch, parent),
+        ConfigCommand::TodoAdd { name, text } => config_tasks::todo_add(ctx, name, text),
+        ConfigCommand::TodoList { name } => config_tasks::todo_list(ctx, name),
+        ConfigCommand::TodoDone { name, todo_id } => config_tasks::todo_done(ctx, name, *todo_id),
     }
 }
 

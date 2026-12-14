@@ -164,6 +164,18 @@ pub enum BoardCommand {
     Prefix(PrefixCommand),
     Lint(LintArgs),
     Refresh,
+    Init(InitArgs),
+}
+
+/// `init` — 값 인자 일곱(Python `board_cmd` 의 init 파서).
+pub struct InitArgs {
+    pub prefix: Option<String>,
+    pub user_ack: Option<String>,
+    pub area: Option<String>,
+    pub owner: Option<String>,
+    pub user: Option<String>,
+    pub repo: Option<String>,
+    pub task: Option<String>,
 }
 
 impl BoardCommand {
@@ -197,15 +209,18 @@ impl BoardCommand {
             BoardCommand::Prefix(PrefixCommand::Delete { .. }) => "prefix delete",
             BoardCommand::Lint(_) => "lint",
             BoardCommand::Refresh => "refresh",
+            BoardCommand::Init(_) => "init",
         }
     }
 }
 
-/// 최상위 명령. `Help` 는 하위 명령이 빠진 `pm config`(종료 코드 1)와 하위 동작이 빠진 `pm config repo`·`worktree`(0)다.
+/// 최상위 명령. `Help` 는 하위 명령이 빠진 `pm config`(종료 코드 1)와 하위 동작이 빠진 `pm config repo`·`worktree`·`task`·`task todo`(0)다.
 pub enum PmCommand {
     Board(BoardCommand),
     Config(ConfigCommand),
     Worktree(WorktreeCommand),
+    /// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
+    LocalConf { json: bool },
     Help { text: String, exit: Exit },
 }
 
@@ -287,6 +302,17 @@ fn board_subcommands() -> Vec<Command> {
     // R2-12 — `lint [--blocking]`, `refresh`(인자 없음).
     commands.push(Command::new("lint").arg(flag("blocking", "blocking")));
     commands.push(Command::new("refresh"));
+    // R3-06 — `init` 의 값 인자 일곱.
+    commands.push(
+        Command::new("init")
+            .arg(value("prefix").long("prefix"))
+            .arg(user_ack())
+            .arg(value("area").long("area"))
+            .arg(value("owner").long("owner"))
+            .arg(value("user").long("user").value_name(USER_VALUE_NAME))
+            .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
+            .arg(task()),
+    );
     commands
 }
 
@@ -429,6 +455,7 @@ pub fn command() -> Command {
         .subcommand(board)
         .subcommand(config_cli::config_command())
         .subcommand(config_cli::worktree_command())
+        .subcommand(config_cli::local_conf_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -439,6 +466,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
     match top {
         "config" => return Ok(Invocation { home, command: config_cli::parse_config(board) }),
         "worktree" => return Ok(Invocation { home, command: config_cli::parse_worktree(board) }),
+        "local-conf" => return Ok(Invocation { home, command: config_cli::parse_local_conf(board) }),
         _ => {}
     }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");
@@ -487,6 +515,15 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "tier-signals" => BoardCommand::TierSignals(ShowArgs { id: id() }),
         "lint" => BoardCommand::Lint(LintArgs { blocking: m.get_flag("blocking") }),
         "refresh" => BoardCommand::Refresh,
+        "init" => BoardCommand::Init(InitArgs {
+            prefix: text(m, "prefix"),
+            user_ack: text(m, "user_ack"),
+            area: text(m, "area"),
+            owner: text(m, "owner"),
+            user: text(m, "user"),
+            repo: text(m, "repo"),
+            task: text(m, "task"),
+        }),
         other => parse_r210(other, m).unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command: PmCommand::Board(command) })
@@ -560,7 +597,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 20] = [
+        let table: [(&str, &[&str], &[&str]); 21] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -581,6 +618,7 @@ mod tests {
             ("prefix", &[], &[]),
             ("lint", &["blocking"], &[]),
             ("refresh", &[], &[]),
+            ("init", &["area", "owner", "prefix", "repo", "task", "user", "user-ack"], &[]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
@@ -594,7 +632,7 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
-        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh"];
+        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }
@@ -1065,6 +1103,8 @@ mod tests {
         assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::Help { exit: Exit::Rejected, .. }));
         assert!(matches!(board(&["list"]), BoardCommand::List(_)));
         assert_eq!(error_code(&["worktree"]), 2);
-        assert_eq!(error_code(&["config", "status"]), 2, "뒤 티켓 하위 명령은 아직 없다(설계 D10)");
+        assert!(matches!(parse(argv(&["config", "status"])).unwrap().command, PmCommand::Config(ConfigCommand::Status { json: false, with_remote: false })));
+        assert!(matches!(parse(argv(&["local-conf", "--keys"])).unwrap().command, PmCommand::LocalConf { json: false }));
+        assert_eq!(error_code(&["config", "harness"]), 2, "뒤 티켓 하위 명령은 아직 없다(R3-05 설계 D10)");
     }
 }

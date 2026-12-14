@@ -1,0 +1,139 @@
+status	config	["status"]	ok	{"command": "status", "json": false, "with_remote": false}
+status	config	["status", "--json"]	ok	{"command": "status", "json": true, "with_remote": false}
+status	config	["status", "--json", "--with-remote"]	ok	{"command": "status", "json": true, "with_remote": true}
+status	config	["status", "--with-remote"]	2	null
+status	config	["status", "--js"]	ok	{"command": "status", "json": true, "with_remote": false}
+status	config	["status", "--with-r", "--json"]	ok	{"command": "status", "json": true, "with_remote": true}
+status	config	["status", "--json", "--json"]	ok	{"command": "status", "json": true, "with_remote": false}
+status	config	["status", "--with-board", "--json"]	ok	{"command": "status", "json": true, "with_remote": false}
+status	config	["status", "--with-adapters", "--json"]	ok	{"command": "status", "json": true, "with_remote": false}
+status	config	["status", "--json", "--from", "x"]	ok	{"command": "status", "json": true, "with_remote": false}
+status	config	["status", "--from", "x"]	2	null
+status	config	["status", "--with-board"]	2	null
+status	config	["status", "x"]	2	null
+status	config	["status", "--json=1"]	2	null
+status	config	["status", "-h"]	0	null
+status	config	["stat"]	2	null
+status	config	["status", "--json", "--"]	2	null
+status	config	["status", "--", "--json"]	2	null
+whoami	config	["whoami"]	ok	{"command": "whoami"}
+whoami	config	["whoami", "--json"]	2	null
+whoami	config	["whoami", "x"]	2	null
+whoami	config	["whoami", "--with-remote"]	2	null
+whoami	config	["who"]	2	null
+task 틀	config	["task"]	0	null
+task 틀	config	["task", "todo"]	0	null
+task 틀	config	["task", "-h"]	0	null
+task 틀	config	["task", "todo", "-h"]	0	null
+task 틀	config	["task", "bogus"]	2	null
+task 틀	config	["task", "todo", "bogus"]	2	null
+task 틀	config	["task", "ne", "t1"]	2	null
+task 틀	config	["task", "todo", "ad", "t1", "x"]	2	null
+task new	config	["task", "new", "t1"]	ok	{"command": "task", "name": "t1", "task_command": "new"}
+task new	config	["task", "new"]	2	null
+task new	config	["task", "new", "t1", "t2"]	2	null
+task new	config	["task", "new", "t1", "--prefix", "px"]	2	null
+task new	config	["task", "new", "-1"]	ok	{"command": "task", "name": "-1", "task_command": "new"}
+task new	config	["task", "new", "-x"]	2	null
+task new	config	["task", "new", "--", "-x"]	ok	{"command": "task", "name": "-x", "task_command": "new"}
+task new	config	["task", "new", "한글"]	ok	{"command": "task", "name": "한글", "task_command": "new"}
+task new	config	["task", "new", ""]	ok	{"command": "task", "name": "", "task_command": "new"}
+task new	config	["task", "new", "t1", "--"]	ok	{"command": "task", "name": "t1", "task_command": "new"}
+task end	config	["task", "end", "t1"]	ok	{"command": "task", "name": "t1", "task_command": "end"}
+task end	config	["task", "end"]	2	null
+task end	config	["task", "end", "t1", "--force"]	2	null
+task end	config	["task", "end", "-5"]	ok	{"command": "task", "name": "-5", "task_command": "end"}
+task close	config	["task", "close", "t1"]	ok	{"command": "task", "name": "t1", "task_command": "close"}
+task close	config	["task", "close"]	2	null
+task close	config	["task", "close", "t1", "--expiry", "1"]	2	null
+task close	config	["task", "close", "t1", "--grace", "1"]	2	null
+task close	config	["task", "close", "t1", "t2"]	2	null
+task reopen	config	["task", "reopen", "t1"]	ok	{"archive": null, "command": "task", "name": "t1", "task_command": "reopen"}
+task reopen	config	["task", "reopen", "t1", "--archive", "t1-20261210"]	ok	{"archive": "t1-20261210", "command": "task", "name": "t1", "task_command": "reopen"}
+task reopen	config	["task", "reopen", "t1", "--arch", "a"]	ok	{"archive": "a", "command": "task", "name": "t1", "task_command": "reopen"}
+task reopen	config	["task", "reopen", "t1", "--archive"]	2	null
+task reopen	config	["task", "reopen", "--archive", "a", "t1"]	ok	{"archive": "a", "command": "task", "name": "t1", "task_command": "reopen"}
+task reopen	config	["task", "reopen", "t1", "--archive", "a", "--archive", "b"]	ok	{"archive": "b", "command": "task", "name": "t1", "task_command": "reopen"}
+task reopen	config	["task", "reopen", "t1", "--archive=-x"]	ok	{"archive": "-x", "command": "task", "name": "t1", "task_command": "reopen"}
+task reopen	config	["task", "reopen"]	2	null
+task prefix	config	["task", "prefix", "t1", "px"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": null, "value": "px"}
+task prefix	config	["task", "prefix", "t1", "px", "--user-ack", "px"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": "px", "value": "px"}
+task prefix	config	["task", "prefix", "t1", "none"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": null, "value": "none"}
+task prefix	config	["task", "prefix", "t1"]	2	null
+task prefix	config	["task", "prefix", "t1", "px", "--user", "px"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": "px", "value": "px"}
+task prefix	config	["task", "prefix", "t1", "px", "--u", "px"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": "px", "value": "px"}
+task prefix	config	["task", "prefix", "t1", "px", "--user-ack"]	2	null
+task prefix	config	["task", "prefix", "t1", "px", "--user-ack", "a", "--user-ack", "b"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": "b", "value": "px"}
+task prefix	config	["task", "prefix", "t1", "px", "--user-ack="]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": "", "value": "px"}
+task prefix	config	["task", "prefix", "t1", "-1"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": null, "value": "-1"}
+task prefix	config	["task", "prefix", "t1", "-x"]	2	null
+task prefix	config	["task", "prefix", "--user-ack", "px", "t1", "px"]	ok	{"command": "task", "name": "t1", "task_command": "prefix", "user_ack": "px", "value": "px"}
+task prefix	config	["task", "prefix", "t1", "px", "extra"]	2	null
+task branch	config	["task", "branch", "t1", "code_1", "feat", "--from", "main"]	ok	{"branch": "feat", "command": "task", "name": "t1", "parent": "main", "slot": "code_1", "task_command": "branch"}
+task branch	config	["task", "branch", "t1", "code_1", "feat"]	2	null
+task branch	config	["task", "branch", "t1", "code_1", "--from", "main"]	2	null
+task branch	config	["task", "branch", "t1", "work/code_1", "feat", "--fr", "main"]	ok	{"branch": "feat", "command": "task", "name": "t1", "parent": "main", "slot": "work/code_1", "task_command": "branch"}
+task branch	config	["task", "branch", "--from", "main", "t1", "s", "b"]	ok	{"branch": "b", "command": "task", "name": "t1", "parent": "main", "slot": "s", "task_command": "branch"}
+task branch	config	["task", "branch", "t1", "s", "b", "--from", "a", "--from", "b"]	ok	{"branch": "b", "command": "task", "name": "t1", "parent": "b", "slot": "s", "task_command": "branch"}
+task branch	config	["task", "branch", "t1", "s", "b", "--from"]	2	null
+task branch	config	["task", "branch", "t1", "s", "-b", "--from", "m"]	2	null
+task branch	config	["task", "branch", "t1", "s", "b", "--from", "-m"]	2	null
+task branch	config	["task", "branch", "t1", "s", "b", "x", "--from", "m"]	2	null
+task todo add	config	["task", "todo", "add", "t1", "할 일"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "text": "할 일", "todo_command": "add"}
+task todo add	config	["task", "todo", "add", "t1"]	2	null
+task todo add	config	["task", "todo", "add", "t1", "a", "b"]	2	null
+task todo add	config	["task", "todo", "add", "t1", "-x"]	2	null
+task todo add	config	["task", "todo", "add", "t1", "-1"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "text": "-1", "todo_command": "add"}
+task todo add	config	["task", "todo", "add", "t1", "--", "-x"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "text": "-x", "todo_command": "add"}
+task todo add	config	["task", "todo", "add", "t1", ""]	ok	{"command": "task", "name": "t1", "task_command": "todo", "text": "", "todo_command": "add"}
+task todo list	config	["task", "todo", "list", "t1"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "list"}
+task todo list	config	["task", "todo", "list"]	2	null
+task todo list	config	["task", "todo", "list", "t1", "x"]	2	null
+task todo done	config	["task", "todo", "done", "t1", "3"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": 3}
+task todo done	config	["task", "todo", "done", "t1", "+3"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": 3}
+task todo done	config	["task", "todo", "done", "t1", " 3 "]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": 3}
+task todo done	config	["task", "todo", "done", "t1", "3_000"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": 3000}
+task todo done	config	["task", "todo", "done", "t1", "-1"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": -1}
+task todo done	config	["task", "todo", "done", "t1", "#3"]	2	null
+task todo done	config	["task", "todo", "done", "t1", "x"]	2	null
+task todo done	config	["task", "todo", "done", "t1", "３"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": 3}
+task todo done	config	["task", "todo", "done", "t1", "99999999999999999999"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": "큰 정수(20자리)"}
+task todo done	config	["task", "todo", "done", "t1"]	2	null
+task todo done	config	["task", "todo", "done", "t1", "0"]	ok	{"command": "task", "name": "t1", "task_command": "todo", "todo_command": "done", "todo_id": 0}
+task todo done	config	["task", "todo", "done", "t1", "3.0"]	2	null
+keys	keys	["--keys"]	ok	{"json": false, "keys": true}
+keys	keys	["--keys", "--json"]	ok	{"json": true, "keys": true}
+keys	keys	[]	2	null
+keys	keys	["--json"]	2	null
+keys	keys	["--json", "--keys"]	2	null
+keys	keys	["--keys", "--json", "--json"]	2	null
+keys	keys	["--keys", "--nope"]	2	null
+keys	keys	["--keys", "x"]	2	null
+keys	keys	["--k"]	2	null
+keys	keys	["--keys", "--js"]	2	null
+keys	keys	["-h"]	2	null
+keys	keys	["--help"]	2	null
+keys	keys	["--keys", "--keys"]	2	null
+keys	keys	["--keys=1"]	2	null
+keys	keys	["keys"]	2	null
+board init	board	["init"]	ok	{"area": null, "owner": null, "prefix": null, "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--prefix", "px"]	ok	{"area": null, "owner": null, "prefix": "px", "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--prefix", "px", "--user-ack", "px"]	ok	{"area": null, "owner": null, "prefix": "px", "repo": null, "task": null, "user": null, "user_ack": "px"}
+board init	board	["init", "--prefix", "px", "--user-ack", "px", "--area", "설명"]	ok	{"area": "설명", "owner": null, "prefix": "px", "repo": null, "task": null, "user": null, "user_ack": "px"}
+board init	board	["init", "--owner", "나"]	ok	{"area": null, "owner": "나", "prefix": null, "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--user", "u"]	ok	{"area": null, "owner": null, "prefix": null, "repo": null, "task": null, "user": "u", "user_ack": null}
+board init	board	["init", "--repo", "r"]	ok	{"area": null, "owner": null, "prefix": null, "repo": "r", "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--task", "t1"]	ok	{"area": null, "owner": null, "prefix": null, "repo": null, "task": "t1", "user": null, "user_ack": null}
+board init	board	["init", "--pre", "px"]	ok	{"area": null, "owner": null, "prefix": "px", "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--u", "x"]	2	null
+board init	board	["init", "--user-a", "px"]	ok	{"area": null, "owner": null, "prefix": null, "repo": null, "task": null, "user": null, "user_ack": "px"}
+board init	board	["init", "--prefix"]	2	null
+board init	board	["init", "--prefix", "-px"]	2	null
+board init	board	["init", "--prefix", "-1"]	ok	{"area": null, "owner": null, "prefix": "-1", "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "x"]	2	null
+board init	board	["init", "--session", "s"]	2	null
+board init	board	["init", "--prefix", "a", "--prefix", "b"]	ok	{"area": null, "owner": null, "prefix": "b", "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--area="]	ok	{"area": "", "owner": null, "prefix": null, "repo": null, "task": null, "user": null, "user_ack": null}
+board init	board	["init", "--repo", "a|b"]	ok	{"area": null, "owner": null, "prefix": null, "repo": "a|b", "task": null, "user": null, "user_ack": null}
+board init	board	["init", "-h"]	0	null
+board init	board	["ini"]	2	null

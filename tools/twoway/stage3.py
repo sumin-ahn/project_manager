@@ -9,6 +9,7 @@
   같은 시작 상태에서 돈다. 쓰기 전에 사본에 `.repos/`·`work/` 가 없음과 R2-09 안전 조건을 확인한다.
 - 시각은 두 예제에 같은 `--clock` 을, 커밋 시각은 환경 변수로 고정한다. 묶음이 비었거나 맞댄 단계가 0개면 0건 묶음(rc 1)이다.
 """
+import base64
 import json
 import os
 import shutil
@@ -292,9 +293,15 @@ HOOKS_CONFIG_KEY = "core.hookspath="
 # 섞인 시나리오에서 앞 판이 도는 명령 단계 수(`repo add` 와 설계 12.7절의 앞 넷).
 MIXED_SPLIT = 5
 REMOTE_NAMES = ("code-remote", "other-remote", "devhead-remote")
+WITH_PREFIX = "@with"
+TICKETS_MARK = "{tickets}"
+AREAS_MARK = "{areas}"
+KEYS_TOOL = "local-conf"
+HOME_DIR_MARK = "{home_dir}"
+HOME_NAME_MARK = "{home_name}"
 
 
-def make_config_root(root: Path, layout: str, environment: dict[str, str]) -> Path:
+def make_config_root(root: Path, layout: str, environment: dict[str, str], home_name: str = "home") -> Path:
     """원본(`sub-src`, `code-src`), 원격(`code-remote.git`, 커밋 없는 `empty-remote.git`, 같은 내용 `other-remote.git`, HEAD 가
     develop 인 `devhead-remote.git`), 홈(`home`, 저장소 등록 없음)을 만든다. 홈 B 는 board submodule 과 board 원격, N 은 B 에서 board
     원격을 지운 것, A 는 board 가 wiki 안이고 board git 이 없다(설계 1장 용어)."""
@@ -320,7 +327,7 @@ def make_config_root(root: Path, layout: str, environment: dict[str, str]) -> Pa
     for name in ("other-remote", "devhead-remote"):
         checked(["git", "clone", "-q", "--bare", str(remote), str(root / f"{name}.git")], root, environment)
     checked(["git", "symbolic-ref", "HEAD", "refs/heads/develop"], root / "devhead-remote.git", environment)
-    home = root / "home"
+    home = root / home_name
     importer = [sys.executable, str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(home),
                 "--harness", "codex", "--from", str(REPO_ROOT)]
     if layout in ("B", "N"):
@@ -335,10 +342,49 @@ def make_config_root(root: Path, layout: str, environment: dict[str, str]) -> Pa
     return home
 
 
+def expand_marks(item: str, root: Path, home: Path) -> str:
+    """단계 글의 자리 표시 — `{root}` 는 작업 뿌리 절대 경로, `{tickets}`·`{areas}`·`{home_dir}` 는 홈 꼴에 맞는 뿌리 상대 경로,
+    `{home_name}` 은 홈 폴더 이름."""
+    board = home / ".project_manager" / "board"
+    tickets = board / "tickets" if (board / "tickets").is_dir() else home / ".project_manager" / "wiki" / "tickets"
+    areas = board / "areas.md" if (board / "tickets").is_dir() else home / ".project_manager" / "areas.md"
+    return (item.replace(ROOT_MARK, str(root)).replace(TICKETS_MARK, tickets.relative_to(root).as_posix())
+            .replace(AREAS_MARK, areas.relative_to(root).as_posix()).replace(HOME_DIR_MARK, home.relative_to(root).as_posix())
+            .replace(HOME_NAME_MARK, home.name))
+
+
+def edit_records(home: Path, table: str, key: str, name: str, field: str, value: str) -> None:
+    """대여 기록의 `table` 행 가운데 `key` 가 `name` 인 행의 `field` 를 바꾼다(준비 동작, 두 판에 같다)."""
+    path = home / ".project_manager" / ".local" / "worktree-leases.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for row in data[table]:
+        if row[key] == name:
+            row[field] = value
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def strip_area_row(path: Path, repo: str) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join(line for line in lines if f"| {repo} |" not in line), encoding="utf-8", newline="")
+
+
 def config_prepare(step: list[str], root: Path, home: Path, environment: dict[str, str]) -> None:
-    """준비 동작 — 두 판에 같게 한다. `@task-new` 는 Python 드라이버(고정 시계)로 task 를 만든다(`task new` 는 R3-06 몫)."""
+    """준비 동작 — 두 판에 같게 한다. `@task-new` 는 Python 드라이버(고정 시계)로 task 를 만든다(`task new` 는 R3-06 몫).
+    `@pm` 은 Python 드라이버로 명령 하나, `@task-session`·`@lease-state` 는 대여 기록 칸, `@remove` 는 파일, `@areas-strip` 은
+    등록부 행 하나를 지운다."""
     kind, *rest = step
-    if kind == "@rmtree":
+    rest = [expand_marks(item, root, home) for item in rest]
+    if kind == "@pm":
+        checked(config_argv("py", home, rest), home, environment)
+    elif kind == "@task-session":
+        edit_records(home, "tasks", "name", rest[0], "session", rest[1])
+    elif kind == "@lease-state":
+        edit_records(home, "leases", "slot", rest[0], "state", rest[1])
+    elif kind == "@remove":
+        (root / rest[0]).unlink()
+    elif kind == "@areas-strip":
+        strip_area_row(root / rest[0], rest[1])
+    elif kind == "@rmtree":
         # git 객체 파일은 Windows 에서 읽기 전용이라 쓰기 권한을 주고 지운다.
         board_cmd_cases.remove_tree(root / rest[0])
     elif kind == "@mkdir":
@@ -346,7 +392,7 @@ def config_prepare(step: list[str], root: Path, home: Path, environment: dict[st
     elif kind == "@task-new":
         checked(config_argv("py", home, ["config", "task", "new", rest[0]]), home, environment)
     else:
-        prepare(step, root, environment)
+        prepare([kind, *rest], root, environment)
 
 
 def config_argv(side: str, home: Path, step: list[str]) -> list[str]:
@@ -372,6 +418,13 @@ def config_end_state(home: Path, environment: dict[str, str]) -> dict:
     state["tree"] = {name: digest for name, digest in board_cmd_cases.tree_digest(home / ".project_manager").items()
                      if not (".project_manager/" + name).startswith(HOOKS_PART) and not name.startswith("tools/")
                      and not (name.startswith(".local/") and name.endswith(".lock"))}
+    # local.conf 는 바이트 대신 글로 둔다(규칙 '옮기지 않는 키' 가 Python 쪽에만 있는 `runtime.py=` 줄을 본다).
+    local_conf = home / ".project_manager" / "local.conf"
+    state["tree"].pop("local.conf", None)
+    state["local_conf"] = local_conf.read_text(encoding="utf-8") if local_conf.is_file() else None
+    hooks = home / ".git" / "hooks"
+    state["home_hooks"] = sorted(path.name for path in hooks.iterdir() if not path.name.endswith(".sample")) \
+        if hooks.is_dir() else []
     state["home_git"] = board_cmd_cases.git_state(environment, home)
     board = board_cmd_cases.board_folder(home)
     state["board"] = board_cmd_cases.git_state(environment, board)
@@ -381,12 +434,17 @@ def config_end_state(home: Path, environment: dict[str, str]) -> dict:
 
 
 def config_run_step(side: str, root: Path, home: Path, step: list[str], environment: dict[str, str]) -> tuple:
-    """명령 한 단계 — (이름, 결과, 끝 상태, 닫힌 표준 출력 여부, 돈 판)."""
+    """명령 한 단계 — (이름, 결과, 끝 상태, 닫힌 표준 출력 여부, 돈 판). `@with 이름=값` 은 그 단계에만 환경 변수를 더한다."""
     closed = step[0] == CLOSED_PREFIX
     command = step[1:] if closed else step
-    argv = config_argv(side, home, [item.replace(ROOT_MARK, str(root)) for item in command])
+    step_environment = environment
+    while command and command[0] == WITH_PREFIX:
+        name, value = command[1].split("=", 1)
+        step_environment = {**step_environment, name: value}
+        command = command[2:]
+    argv = config_argv(side, home, [expand_marks(item, root, home) for item in command])
     run = twoway_runner("closed") if closed else twoway_runner("open")
-    completed = board_cmd_cases.mask(run(argv, home, environment), home)
+    completed = board_cmd_cases.mask(run(argv, home, step_environment), home)
     return " ".join(step), completed, config_end_state(home, environment), closed, side
 
 
@@ -402,7 +460,7 @@ def config_run_side(side: str, root: Path, home: Path, steps: list[list[str]], e
     rows, commands = [], 0
     other = "rs" if side == "py" else "py"
     for step in steps:
-        if step[0].startswith(PREP_PREFIX) and step[0] != CLOSED_PREFIX:
+        if step[0].startswith(PREP_PREFIX) and step[0] not in (CLOSED_PREFIX, WITH_PREFIX):
             config_prepare(step, root, home, environment)
             continue
         current = other if switch_at is not None and commands >= switch_at else side
@@ -414,7 +472,7 @@ def config_run_side(side: str, root: Path, home: Path, steps: list[list[str]], e
 def config_judge(row: dict, python: tuple, rust: tuple) -> None:
     """종료 코드·출력은 규칙으로, 끝 상태는 그대로 맞댄다. 닫힌 표준 출력 사례는 규칙 '닫힌 표준 출력 슬롯 만들기' 를 먼저 본다."""
     import twoway
-    _, python_run, python_state, closed, _ = python
+    name, python_run, python_state, closed, _ = python
     _, rust_run, rust_state, _, rust_side = rust
     if closed and rust_side == "rs" and rules.explain_closed_stdout_slot(
             python_run.returncode, python_run.stderr, rust_run.returncode, rust_state_has_new_slot(python_state, rust_state)):
@@ -427,13 +485,42 @@ def config_judge(row: dict, python: tuple, rust: tuple) -> None:
     if rust_side == "py":
         other_stdout, other_stderr, _ = rules.strip_deferred_hooks(rust_run.stdout, rust_run.stderr)
         other = subprocess.CompletedProcess(rust_run.args, rust_run.returncode, other_stdout, other_stderr)
+    trimmed, other, extra = r306_outputs(name, trimmed, other, rust_side)
     twoway.judge(row, trimmed, other)
     if hooks and rust_side == "py" and row["verdict"] == "같음":
         hooks = False
     if hooks and row["verdict"] != "설명 안 된 차이":
         row.update(verdict="알려진 차이", rules=[*row.get("rules", []), rules.RULE_DEFERRED_HOOKS])
+    if rust_side == "rs":
+        python_state, state_rules = rules.unported_state(python_state, rust_state)
+        extra = [*extra, *state_rules]
+    if extra and row["verdict"] != "설명 안 된 차이":
+        row.update(verdict="알려진 차이", rules=[*row.get("rules", []), *(rule for rule in extra if rule not in row.get("rules", []))])
     if python_state != rust_state and row["verdict"] != "설명 안 된 차이":
         row.update(verdict="설명 안 된 차이", detail="끝 상태 다름")
+
+
+def r306_outputs(name: str, python: subprocess.CompletedProcess, other: subprocess.CompletedProcess,
+                 other_side: str) -> tuple:
+    """R3-06 출력 규칙(뒤 단계 현황 절, 옮기지 않는 키의 현황·키 표 갈래)을 적용한 두 결과와 적용한 규칙. 맞대는 쪽도 Python 판이면
+    같은 고쳐 쓰기를 두 쪽에 한다."""
+    applied: list[str] = []
+    python_stdout, python_stderr, rust_stdout, status_rules = rules.strip_later_stage_status(
+        python.stdout, python.stderr, other.stdout)
+    other_stdout, other_stderr = rust_stdout, other.stderr
+    if other_side == "py":
+        other_stdout, other_stderr, _, _ = rules.strip_later_stage_status(other.stdout, other.stderr, b"")
+    applied += status_rules
+    if name.split(" ")[-1:] != [] and KEYS_TOOL in name.split(" "):
+        python_stdout, changed = rules.strip_unported_key_rows(python_stdout)
+        if other_side == "py":
+            other_stdout, _ = rules.strip_unported_key_rows(other_stdout)
+        if changed:
+            applied.append(rules.RULE_UNPORTED_KEY)
+    if other_side == "py":
+        applied = []
+    return (subprocess.CompletedProcess(python.args, python.returncode, python_stdout, python_stderr),
+            subprocess.CompletedProcess(other.args, other.returncode, other_stdout, other_stderr), applied)
 
 
 def rust_state_has_new_slot(python_state: dict, rust_state: dict) -> bool:
@@ -461,7 +548,7 @@ def config_compare_rows(case: str, python_rows: list, rust_rows: list, compariso
 
 
 def config_run_both(case: str, root: Path, home: Path, steps: list[list[str]], environment: dict[str, str], comparison,
-                    sides: tuple = (("py", None), ("rs", None))) -> int:
+                    sides: tuple = (("py", None), ("rs", None)), split: int = MIXED_SPLIT) -> int:
     """`root` 를 사본으로 떠 두고 첫 판을 돈 뒤 사본을 같은 자리에 되돌려 다음 판을 돈다. 첫 판과 다음 판을 맞댄다."""
     pristine = root.with_name(root.name + ".orig")
     shutil.copytree(root, pristine, symlinks=True)
@@ -473,7 +560,7 @@ def config_run_both(case: str, root: Path, home: Path, steps: list[list[str]], e
         runs.append(config_run_side(side, root, home, steps, environment, switch_at))
     count = 0
     for number in range(1, len(runs)):
-        label = case if len(runs) == 2 else f"{case} (앞 {MIXED_SPLIT}단계 {sides[number][0]})"
+        label = case if len(runs) == 2 else f"{case} (앞 {split}단계 {sides[number][0]})"
         count += config_compare_rows(label, runs[0], runs[number], comparison)
     comparison.require_cases(case, case, count)
     print(f"  {case}: 단계 {len(runs[0])}개")
@@ -574,3 +661,166 @@ def compare_config_commands(work: Path, environment: dict[str, str], comparison,
         config_powershell(home, work, fixed, spec["config_powershell"], comparison)
     if real_home is not None:
         compare_config_real(real_home, work, spec, fixed, comparison)
+
+
+# ── R3-06 task·현황·키 표·board init 명령(T-1119 설계 12장) ─────────────────
+
+R306_CASE = "task·현황·init 명령"
+R306_GROUPS = ("config_tasks", "config_status", "board_init", "config_task_mixed", "config_status_powershell")
+# 묶음 `config_tasks`·`config_status`·`config_task_mixed`·인자 묶음 앞에 Python 드라이버로 도는 준비(저장소 등록과 슬롯 둘).
+R306_BASE = (["@pm", "config", "repo", "add", "code", "--git", "{root}/code-remote.git"],
+             ["@pm", "config", "worktree", "add", "code", "--user-ack", "code"],
+             ["@pm", "config", "worktree", "add", "code", "--user-ack", "code"],
+             ["@git", "home", "add", "-A"], ["@git", "home", "commit", "-q", "--allow-empty", "-m", "슬롯 준비"])
+# init 홈: 자기 행·local.conf·pm_state·훅을 지운 첫 init 앞 상태.
+R306_INIT_PREP = (["@areas-strip", "{areas}", "{home_name}"], ["@remove", "{home_dir}/.project_manager/local.conf"],
+                  ["@remove", "{home_dir}/.project_manager/wiki/pm_state.md"])
+R306_MIXED_SPLIT = 6
+ARG_CASES_FILE = REPO_ROOT / "crates" / "pm-cli" / "tests" / "fixtures" / "task_arg_cases.tsv"
+ARG_TOOLS = {"config": "config", "board": "board", "keys": KEYS_TOOL}
+# 인자 사례 가운데 Rust 판만 다른 13개(설계 5.2절, `config_cli::tests::TASK_RUST_ONLY` 와 같은 목록)는 넣지 않는다.
+RUST_ONLY_ARG_CASES = {
+    ("config", '["status", "--with-board", "--json"]'), ("config", '["status", "--with-adapters", "--json"]'),
+    ("config", '["status", "--json", "--from", "x"]'), ("config", '["status", "--json", "--"]'),
+    ("config", '["task", "todo", "done", "t1", "３"]'), ("config", '["task", "todo", "done", "t1", "99999999999999999999"]'),
+    ("keys", '["--json", "--keys"]'), ("keys", '["--keys", "--json", "--json"]'), ("keys", '["--k"]'),
+    ("keys", '["--keys", "--js"]'), ("keys", '["-h"]'), ("keys", '["--help"]'), ("keys", '["--keys", "--keys"]'),
+}
+# 종료 코드만 같고 Python 표준 오류가 argparse 꼴이 아닌 사례(D2: Python 은 뒤 단계 옵션을 받아 `--json` 없음으로 거절하고, Rust 는
+# 옵션을 모른다). 설계 12.2절의 "rc 만 같음 가운데 argparse 꼴" 거르기에서 빠지는 것.
+D2_TEXT_ARG_CASES = {("config", '["status", "--from", "x"]'), ("config", '["status", "--with-board"]')}
+POWERSHELL_RAW_SCRIPT = (
+    "$p = Start-Process -FilePath {program} -ArgumentList {arguments} -NoNewWindow -Wait -PassThru "
+    "-RedirectStandardOutput {stdout_file} -RedirectStandardError {stderr_file}; exit $p.ExitCode"
+)
+
+
+def r306_root(work: Path, name: str, layout: str, environment: dict[str, str], prep: tuple = R306_BASE,
+              home_name: str = "home") -> tuple[Path, Path]:
+    """홈을 만들고 준비 단계를 돈 뒤 홈 git 에 커밋한다(두 판의 시작 상태)."""
+    root = work / name
+    home = make_config_root(root, layout, environment, home_name)
+    for step in prep:
+        config_prepare(step, root, home, environment)
+    return root, home
+
+
+def count_commands(steps: list[list[str]]) -> int:
+    return sum(1 for step in steps if not step[0].startswith(PREP_PREFIX) or step[0] in (CLOSED_PREFIX, WITH_PREFIX))
+
+
+def arg_case_steps() -> list[list[str]]:
+    """인자 사례 가운데 Python 해석이 되는 사례(`ok`)와 종료 코드 2 사례(Rust 판만 다른 13개를 뺀다). 도움말 사례는 넣지 않는다
+    (argparse 와 clap 의 도움말 글은 다르다, 설계 5.2절)."""
+    steps = []
+    for line in ARG_CASES_FILE.read_text(encoding="utf-8").splitlines():
+        _group, tool, argv_json, returncode, _values = line.split("\t")
+        if (tool, argv_json) in RUST_ONLY_ARG_CASES | D2_TEXT_ARG_CASES or returncode not in ("ok", "2"):
+            continue
+        steps.append([ARG_TOOLS[tool], *json.loads(argv_json)])
+    return steps
+
+
+def run_in_powershell_raw(argv: list[str], cwd: Path, environment: dict[str, str], stem: Path) -> tuple[int, bytes, bytes]:
+    """PowerShell 5.1 의 `Start-Process -RedirectStandardOutput` 로 받은 원 바이트(설계 12.5절)."""
+    import twoway
+    stdout_file, stderr_file = stem.with_suffix(".out"), stem.with_suffix(".err")
+    arguments = " ".join('"' + part + '"' for part in argv[1:])
+    script = POWERSHELL_RAW_SCRIPT.format(program=twoway.powershell_quote(argv[0]),
+                                          arguments=twoway.powershell_quote(arguments),
+                                          stdout_file=twoway.powershell_quote(str(stdout_file)),
+                                          stderr_file=twoway.powershell_quote(str(stderr_file)))
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    completed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], cwd=cwd,
+                               env=environment, capture_output=True, stdin=subprocess.DEVNULL)
+    return completed.returncode, stdout_file.read_bytes(), stderr_file.read_bytes()
+
+
+def r306_powershell(work: Path, environment: dict[str, str], spec: dict, comparison) -> None:
+    """Windows: 기계 JSON 둘은 원 바이트로, 사람 글 둘은 R2-09 받기 꼴로 맞댄다(설계 12.5절)."""
+    import twoway
+    root, home = r306_root(work, "r306-powershell", "B", environment,
+                           (*R306_BASE, ["@pm", "config", "task", "new", "작업"],
+                            ["@pm", "config", "task", "todo", "add", "작업", "한글 할 일 ✓"]))
+    folder = work / "powershell" / "r306"
+    folder.mkdir(parents=True)
+    case_environment = {key: value for key, value in environment.items() if key not in twoway.PYTHON_UTF8_VARIABLES}
+    steps = spec["config_status_powershell"]
+    for number, step in enumerate(steps):
+        python_argv, rust_argv = config_argv("py", home, step), config_argv("rs", home, step)
+        row = {"home": R306_CASE, "case": f"PowerShell: {' '.join(step)}"}
+        if "--json" in step:
+            python_rc, python_out, python_err = run_in_powershell_raw(python_argv, home, case_environment,
+                                                                      folder / f"{number:03d}-py")
+            rust_rc, rust_out, rust_err = run_in_powershell_raw(rust_argv, home, case_environment, folder / f"{number:03d}-rs")
+            direct = twoway.run_case(rust_argv, home, case_environment)
+            try:
+                python_out.decode("utf-8")
+                rust_out.decode("utf-8")
+                strict = True
+            except UnicodeDecodeError:
+                strict = False
+            python_fixed, _, rust_fixed, _ = rules.strip_later_stage_status(python_out, python_err, rust_out)
+            if step[0] == KEYS_TOOL:
+                python_fixed, _ = rules.strip_unported_key_rows(python_fixed)
+            same = strict and (python_rc, python_fixed) == (rust_rc, rust_fixed) and direct.stdout == rust_out
+            row.update(rc=[python_rc, rust_rc], verdict="같음" if same else "설명 안 된 차이",
+                       detail=f"원 바이트 {len(python_out)}·{len(rust_out)}")
+            comparison.add(row, None if same else (python_out, python_err, rust_out, rust_err))
+            comparison.powershell["stdout_lines"] += 1
+        else:
+            python_rc, python_lines, python_err_lines = twoway.run_in_powershell(python_argv, home, case_environment,
+                                                                                 folder / f"{number:03d}-py")
+            rust_rc, rust_lines, rust_err_lines = twoway.run_in_powershell(rust_argv, home, case_environment,
+                                                                           folder / f"{number:03d}-rs")
+            python_stdout = "".join(line + "\n" for line in python_lines).encode("utf-8")
+            if step[0] == KEYS_TOOL:
+                python_stdout, _ = rules.strip_unported_key_rows(python_stdout)
+            row["rc"] = [python_rc, rust_rc]
+            twoway.judge(row,
+                         subprocess.CompletedProcess(step, python_rc, python_stdout,
+                                                     "".join(line + "\n" for line in python_err_lines).encode("utf-8")),
+                         subprocess.CompletedProcess(step, rust_rc, "".join(line + "\n" for line in rust_lines).encode("utf-8"),
+                                                     "".join(line + "\n" for line in rust_err_lines).encode("utf-8")))
+            comparison.add(row, None)
+            comparison.powershell["stdout_lines"] += len(python_lines)
+            comparison.powershell["stderr_lines"] += len(python_err_lines)
+        comparison.powershell["cases"] += 1
+    comparison.require_cases(R306_CASE, "config_status_powershell", len(steps))
+
+
+def compare_r306_commands(work: Path, environment: dict[str, str], comparison) -> None:
+    """R3-06 묶음을 홈 B·N·A(task·현황), BI·NI·AI·I.dot(init), 섞인 시나리오, 인자 사례로 두 판에 돈다(설계 12.2절)."""
+    spec = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    for group in R306_GROUPS:
+        if not spec.get(group):
+            comparison.require_cases(R306_CASE, f"사례 파일 묶음 {group}", 0)
+            return
+    arg_steps = arg_case_steps()
+    if not arg_steps:
+        comparison.require_cases(R306_CASE, "인자 사례", 0)
+        return
+    inherited = {name for name in os.environ if name.upper().startswith(INHERITED_PREFIX)} - set(KEPT_VARIABLES)
+    fixed = {**{name: value for name, value in environment.items() if name not in inherited}, **FIXED_DATES,
+             **board_cmd_cases.FIXED_IDENTITY, board_cmd_cases.NOW_VARIABLE: board_cmd_cases.FIXED_NOW}
+    for layout in ("B", "N", "A"):
+        root, home = r306_root(work, f"r306-{layout}-tasks", layout, fixed)
+        steps = spec["config_tasks"] + spec["config_status"]
+        count = config_run_both(f"{R306_CASE} 홈 {layout} config_tasks·config_status", root, home, steps, fixed, comparison)
+        comparison.require_cases(R306_CASE, f"홈 {layout} config_tasks", count_commands(spec["config_tasks"]) if count else 0)
+        comparison.require_cases(R306_CASE, f"홈 {layout} config_status", count_commands(spec["config_status"]) if count else 0)
+    for layout, home_name in (("B", "home"), ("N", "home"), ("A", "home"), ("A", "I.dot")):
+        steps = spec["board_init"] if home_name == "home" else [["board", "init"]]
+        root, home = r306_root(work, f"r306-{layout}-init-{home_name}", layout, fixed, R306_INIT_PREP, home_name)
+        if layout in ("B", "N"):
+            checked(["git", "commit", "-q", "-am", "행 지움"], home / ".project_manager" / "board", fixed)
+        checked(["git", "add", "-A"], home, fixed)
+        checked(["git", "commit", "-q", "--allow-empty", "-m", "init 전"], home, fixed)
+        config_run_both(f"{R306_CASE} 홈 {layout}I {home_name} board_init", root, home, steps, fixed, comparison)
+    root, home = r306_root(work, "r306-B-mixed", "B", fixed)
+    config_run_both(f"{R306_CASE} 홈 B config_task_mixed", root, home, spec["config_task_mixed"], fixed, comparison,
+                    (("py", None), ("py", R306_MIXED_SPLIT), ("rs", R306_MIXED_SPLIT)), R306_MIXED_SPLIT)
+    root, home = r306_root(work, "r306-B-args", "B", fixed)
+    config_run_both(f"{R306_CASE} 홈 B 인자 사례", root, home, arg_steps, fixed, comparison)
+    if os.name == "nt":
+        r306_powershell(work, fixed, spec, comparison)
