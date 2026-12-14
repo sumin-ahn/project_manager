@@ -47,6 +47,7 @@ from pathlib import Path
 
 import board_cmd_cases
 import dexec_drive
+import dprep_drive
 import lint_cases
 import board_sub_cases
 import py_imports_reference
@@ -74,6 +75,7 @@ RUST_BODY_LINT_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"body_li
 RUST_RGLOB_ORDER = REPO_ROOT / "target" / "release" / "examples" / f"rglob_order{EXECUTABLE_SUFFIX}"
 RUST_DEXEC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dexec_drive{EXECUTABLE_SUFFIX}"
 RUST_REVIEWER_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"reviewer_drive{EXECUTABLE_SUFFIX}"
+RUST_DPREP_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dprep_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -260,7 +262,7 @@ def build_rust() -> None:
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
-                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE):
+                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE, RUST_DPREP_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1995,6 +1997,21 @@ def compare_reviewer(work: Path, tools: Path, environment: dict[str, str], compa
     reviewer_drive.compare_reviewer(work, tools, RUST_REVIEWER_DRIVE, environment, comparison, row_for)
 
 
+def compare_dprep(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """위임 사본 준비·돌려받기·조회·놓기(R4-08) — 묶음(`dprep_drive.BUNDLES`)마다 두 판의 단계 줄과 끝 상태가 같아야 같음이다."""
+    def row_for(name: str, equal: bool, outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        case = f"{dprep_drive.CASE_NAME} {name}"
+        NON_COMMAND_CASES.add(case)
+        row = {"home": "dprep", "case": case, "summary": name, "verdict": "같음" if equal else "설명 안 된 차이"}
+        if not equal:
+            row["detail"] = "단계 줄이나 끝 상태가 다르다"
+        comparison.add(row, outputs)
+
+    total, same, ends_equal = dprep_drive.compare_dprep(work, tools, RUST_DPREP_DRIVE, environment, row_for)
+    comparison.require_cases("dprep", dprep_drive.CASE_NAME, total)
+    print(f"  위임 사본 대조: 단계 {total}개(같음 {same}), 끝 상태 {'같음' if ends_equal else '다름'}")
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2078,6 +2095,8 @@ def main(argv: list[str]) -> int:
     compare_dexec(work, Path(engine_tool(home_a, "")), environment, comparison)
     # 4단계 추가 리뷰어 바탕(R4-07). 가짜 하네스로 두 판이 같은 diff·대상 저장소·실행 사례를 돈다.
     compare_reviewer(work, Path(engine_tool(home_a, "")), environment, comparison)
+    # 4단계 위임 사본 준비·돌려받기(R4-08). 두 판이 같은 꼴로 따로 만든 홈에서 같은 단계를 돈다.
+    compare_dprep(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)

@@ -900,6 +900,16 @@ fn expand(value: JValue, table: &[String]) -> JValue {
     }
 }
 
+/// 알려진 차이(R4-08 PM 판단 2026-12-11): architect 시험 계약의 글 칸은 꺾쇠·자리표시 낱말이 들어 있어도 값이다. Python 이
+/// `architect …를 placeholder가 아닌 실값으로 채워야 합니다` 로 거부한 사례에서 Rust 가 값을 돌려주거나 그 값이 칸 자신의 규칙(ID 꼴,
+/// 경로, 명령 모양)에 걸린 위임 오류를 내면 같은 것으로 본다(다른 함수와 다른 Python 글은 넓히지 않는다).
+fn architect_placeholder_difference(name: &str, want: &str, got: &JValue) -> bool {
+    name == "review_contract::parse_architect_tests"
+        && want.starts_with("{\"raise\":\"DelegateError\",\"text\":\"architect ")
+        && want.ends_with("를 placeholder가 아닌 실값으로 채워야 합니다\"}")
+        && (got.get("value").is_some() || got.get("raise") == Some(&JValue::Str("DelegateError".into())))
+}
+
 /// `bundle` 줄을 모두 대조해 (줄 수, 불일치 글) 을 돌려준다.
 fn check(bundle: &str) -> (usize, Vec<String>) {
     let table = if bundle == "state" { text_table() } else { Vec::new() };
@@ -917,6 +927,7 @@ fn check(bundle: &str) -> (usize, Vec<String>) {
         let want = compact(&expand(loads(&unhex(parts[3])).expect("결과 JSON"), &table));
         match rust_result(bundle, parts[1], list(&args)) {
             Some(got) if compact(&got) == want => {}
+            Some(got) if architect_placeholder_difference(parts[1], &want, &got) => {}
             Some(got) => {
                 let shown: String = input.chars().take(300).collect();
                 failures.push(format!("{}번째 줄 {} {shown}\n  Python: {want}\n  Rust:   {}", index + 1, parts[1], compact(&got)));

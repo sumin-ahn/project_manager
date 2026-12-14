@@ -22,7 +22,7 @@ pub const ARCHITECT_TEST_NO_TESTS_REASON_KEY: &str = "no_tests_reason";
 /// 기존 시험 재실행을 뜻하는 계약 대상 접두.
 pub(crate) const PM_REVIEW_EXISTING_TEST_PREFIX: &str = "existing:";
 /// 엔진이 라운드에 붙이는 거부 표시의 이름.
-pub(crate) const PM_REVIEW_REFUSED_MARKER: &str = "pm-review-refused";
+pub const PM_REVIEW_REFUSED_MARKER: &str = "pm-review-refused";
 pub const PM_REVIEW_VERSION: i128 = 3;
 pub const PM_REVIEW_SUPPORTED_VERSIONS: [i128; 3] = [1, 2, 3];
 pub const PM_REVIEW_SEVERITY_MIN_VERSION: i128 = 2;
@@ -306,7 +306,7 @@ pub(crate) fn finding_id_prefix(role: &str) -> Result<&'static str, ReviewError>
     }
 }
 
-fn nonempty_string(value: Option<&JValue>, field: &str) -> Result<String, ReviewError> {
+pub(crate) fn nonempty_string(value: Option<&JValue>, field: &str) -> Result<String, ReviewError> {
     match value {
         Some(JValue::Str(s)) if !py_strip(s).is_empty() => Ok(py_strip(s).to_string()),
         _ => Err(malformed(format!("{field}는 비어 있지 않은 문자열이어야 합니다"))),

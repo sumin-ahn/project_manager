@@ -408,10 +408,17 @@ pub fn board_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> 
 
 /// `append_atomic(path, text)` — `O_APPEND` 로 한 번 쓰고 같은 핸들에서 sync 한다. 부모 폴더는 만들지 않는다.
 pub fn append_atomic(path: &Path, text: &str) -> Result<(), FsError> {
+    append_atomic_mode(path, text, DEFAULT_APPEND_MODE)
+}
+
+/// `append_atomic(path, text, mode=mode)` — 새로 만들 때의 권한(unix, umask 적용)을 받는다. 이미 있는 파일의 권한은 바꾸지 않는다.
+pub fn append_atomic_mode(path: &Path, text: &str, mode: u32) -> Result<(), FsError> {
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, DEFAULT_APPEND_MODE);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    #[cfg(not(unix))]
+    let _unused_on_this_platform = mode;
     let mut file = options.open(path).map_err(|e| FsError::io(e, path))?;
     write_once(&mut file, text.as_bytes(), path)?;
     file.sync_all().map_err(FsError::io_without_path)
@@ -1197,6 +1204,25 @@ mod tests {
         set_mode(&existing, 0o600);
         append_atomic(&existing, "b").unwrap();
         assert_eq!(mode_of(&existing), 0o600);
+    }
+
+    /// `append_atomic_mode` — 새 파일은 받은 권한(umask 적용)으로 만들고, 있는 파일의 권한은 바꾸지 않는다. 내용은 덧붙인다.
+    #[test]
+    fn append_atomic_mode_creates_with_the_given_mode_and_keeps_existing() {
+        let d = TempDir::new();
+        let fresh = d.path().join("fresh.jsonl");
+        append_atomic_mode(&fresh, "a\n", 0o600).unwrap();
+        append_atomic_mode(&fresh, "b\n", 0o644).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"a\nb\n");
+        #[cfg(unix)]
+        {
+            assert_eq!(mode_of(&fresh), 0o600 & !umask(d.path()));
+            let existing = d.path().join("existing.jsonl");
+            std::fs::write(&existing, "x").unwrap();
+            set_mode(&existing, 0o640);
+            append_atomic_mode(&existing, "y", 0o600).unwrap();
+            assert_eq!(mode_of(&existing), 0o640);
+        }
     }
 
     #[test]
