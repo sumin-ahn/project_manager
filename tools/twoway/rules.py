@@ -13,7 +13,7 @@
   모듈 경로(`subprocess.`, `pm_engine.domain.delegate_errors.`)는 떼고 `…Error` 와 `TimeoutExpired` 를 받는다.
 - 규칙 4 인자 해석 오류 문구: 두 판 종료 코드가 모두 2 이고 표준 출력이 같으며, Python 표준 오류 전체가 argparse
   오류 꼴(`usage: …` 로 시작해 `<프로그램> …: error: …` 로 끝남, 프로그램은 Python 파서에 박힌 `board.py`·`pm-config`·
-  `worktree_pool.py`)이고 Rust 표준 오류 전체가 clap 오류 꼴(`error: …` 로
+  `worktree_pool.py`·`pm_delegate.py`)이고 Rust 표준 오류 전체가 clap 오류 꼴(`error: …` 로
   시작해 `For more information, try '--help'.` 로 끝남)일 때 두 표준 오류를 같은 자리 표시로 바꾼다.
 - 규칙 5 id 없는 티켓(T-1113 다른 동작 1): Python 종료 코드 1 이고 표준 오류 traceback 끝 줄이 `KeyError: 'id'`, Rust 종료
   코드 0, Python 표준 출력이 Rust 표준 출력의 앞부분, traceback 을 뗀 Python 표준 오류가 Rust 표준 오류의 앞부분일 때.
@@ -195,7 +195,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -1300,6 +1300,8 @@ def self_check() -> int:
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "usage: worktree_pool.py [-h]\nworktree_pool.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: pm_delegate.py [-h] --role\n                      {developer}\npm_delegate.py: error: x\n".encode(),
+                 b"", b"error: x\n\nUsage: pm delegate\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
     ]

@@ -211,6 +211,26 @@ mod tests {
         format!("budget: {{{}}}", body.join(", "))
     }
 
+    /// Python `test_delegation_refuses_when_the_cluster_budget_is_spent` 를 바꿔 옮김 — 고정 수열(architect → developer →
+    /// code-reviewer → developer)을 다 쓴 티켓의 리뷰 예약은 거절이다. `pm delegate --cluster` 는 같은 판정(`prepare_cluster_copy`)을 지나고
+    /// 우회 인자가 없다.
+    #[test]
+    fn spent_cycle_refuses_another_review_round() {
+        let sequence = budget(&with_budget(&[])).unwrap();
+        let round = |ordinal: u64, role: &str| crate::round_rules::Round {
+            ordinal,
+            role: role.into(),
+            file_name: format!("{ordinal:02}-{role}.md"),
+            text: String::new(),
+            pending: false,
+        };
+        let spent: Vec<_> = ["architect", "developer", "code-reviewer", "developer"].iter().enumerate().map(|(index, role)| round(index as u64 + 1, role)).collect();
+        let refusal = cluster_budget_refusal("C-x", "T-0001", "code-reviewer", &spent, &sequence).unwrap();
+        assert!(refusal.starts_with("묶음 고정 라운드 종료 — C-x · T-0001 role=code-reviewer · 라운드 4건(예산 4건)"), "{refusal}");
+        assert!(refusal.contains("추가 라운드 없이 정지·보고"));
+        assert_eq!(cluster_budget_refusal("C-x", "T-0001", "code-reviewer", &spent[..2], &sequence), None);
+    }
+
     /// Python `test_round_budget.py::test_budget_values_expand_into_the_role_sequence` 앞 절.
     #[test]
     fn budget_default_expands_to_fixed_cycle() {

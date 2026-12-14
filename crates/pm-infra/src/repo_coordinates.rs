@@ -5,7 +5,7 @@
 
 use crate::fs::{is_dir, FsError};
 use crate::lease_store::{load_lease_rows, LeaseReadError};
-use crate::paths::{display, resolve_lenient, slot_folder};
+use crate::paths::{display, normalize_absolute, resolve_lenient, slot_folder};
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::JValue;
@@ -175,6 +175,63 @@ pub fn normalize_repo_path(path: &str, pm_root: &Path) -> Result<RepoPath, RepoC
     }
     require_slot_git(slot, &slot_path)?;
     Ok(RepoPath::Slot { relative, repo: repo.to_string(), workspace: resolve_lenient(&slot_path)? })
+}
+
+/// `_workspace_slot(workspace, pm_root)` — workspace 의 PM 홈 상대 슬롯 표기와 실경로. 표기는 실경로가 홈 아래면 그것으로, 아니면 논리
+/// 경로(링크를 따라가지 않은 절대 표기)가 홈 아래일 때 그것으로 정한다. 둘 다 홈 밖이거나 실경로가 폴더가 아니면 좌표 오류다. 두 경로를
+/// 모두 실경로(또는 같은 정리 규칙의 논리 경로)로 만든 뒤 비교하므로 대소문자는 파일 시스템이 돌려준 값을 따른다.
+fn workspace_slot(workspace: &Path, root: &Path) -> Result<(String, PathBuf), RepoCoordError> {
+    let candidate = if workspace.is_absolute() { workspace.to_path_buf() } else { root.join(workspace) };
+    let resolved = resolve_lenient(&candidate)?;
+    let logical_root = normalize_absolute(root);
+    let logical = normalize_absolute(&candidate);
+    let relative = match resolved.strip_prefix(root) {
+        Ok(relative) => relative.to_path_buf(),
+        Err(_) => match logical.strip_prefix(&logical_root) {
+            Ok(relative) => relative.to_path_buf(),
+            Err(_) => {
+                return Err(RepoCoordError::Coordinate(format!(
+                    "workspace가 PM 홈 밖이다: workspace={}, pm_root={}",
+                    display(&resolved),
+                    display(root)
+                )))
+            }
+        },
+    };
+    if !is_dir(&resolved)? {
+        return Err(RepoCoordError::Coordinate(format!("workspace 디렉토리가 실재하지 않는다: {}", display(&resolved))));
+    }
+    Ok((posix_relative(&relative), resolved))
+}
+
+/// Python `PurePath.as_posix()` 의 상대 경로 글(빈 경로는 `.`).
+fn posix_relative(relative: &Path) -> String {
+    let parts: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    if parts.is_empty() { ".".to_string() } else { parts.join("/") }
+}
+
+/// `normalize_repo_path(path, pm_root=, workspace=)` — 접두가 없으면 그대로, 있으면 `workspace`(위임의 git 최상위)의 슬롯 표기와 선언
+/// 슬롯이 같을 때만 뗀다. `pm_root` 는 절대 경로다. 좌표 오류(다른 슬롯, 홈 밖, 폴더 없음)는 부르는 쪽이 그 항목을 버린다.
+pub fn normalize_repo_path_in(path: &str, pm_root: &Path, workspace: &Path) -> Result<RepoPath, RepoCoordError> {
+    let canonical = canonicalize_path_notation(path);
+    let Some(found) = worktree_prefix().captures(&canonical) else { return Ok(RepoPath::Plain(path.to_string())) };
+    let slot = &found["slot"];
+    let repo = &found["repo"];
+    if found["number"].chars().all(|digit| digit == ZERO_DIGIT) {
+        return Err(RepoCoordError::Coordinate(format!("유효하지 않은 worktree slot 접두: {}", py_repr_str(slot))));
+    }
+    let relative = found.name("relative").map_or("", |relative| relative.as_str());
+    let relative = normalize_relative(relative, path).map_err(RepoCoordError::Coordinate)?;
+    let root = resolve_lenient(pm_root)?;
+    let (expected_slot, candidate) = workspace_slot(workspace, &root)?;
+    if expected_slot != slot {
+        return Err(RepoCoordError::Coordinate(format!(
+            "touches slot 불일치: 선언={}, 검증 workspace={}",
+            py_repr_str(slot),
+            py_repr_str(&expected_slot)
+        )));
+    }
+    Ok(RepoPath::Slot { relative, repo: repo.to_string(), workspace: candidate })
 }
 
 #[cfg(test)]
@@ -407,5 +464,43 @@ mod tests {
         assert_eq!(canonicalize_path_notation("././work/x"), "work/x");
         assert_eq!(canonicalize_path_notation(".\\work\\x"), "work/x");
         assert_eq!(canonicalize_path_notation("../x"), "../x");
+    }
+
+    // ── workspace 갈래 (R4-09) ──
+
+    /// workspace 갈래: 같은 슬롯이면 떼고, 다른 슬롯·홈 밖·없는 폴더는 좌표 오류, 접두 없는 항목은 그대로다. 링크로 홈 밖에 있는
+    /// 슬롯은 논리 경로로 표기를 정한다.
+    #[test]
+    fn normalize_repo_path_in_follows_the_workspace_slot() {
+        let d = slot_home();
+        let root = d.path();
+        let workspace = root.join(SLOT);
+        let stripped = normalize_repo_path_in(&format!("{SLOT}/src/a.py"), root, &workspace).unwrap();
+        assert_eq!(stripped.as_str(), "src/a.py");
+        assert!(matches!(&stripped, RepoPath::Slot { workspace: w, .. } if *w == resolve_lenient(&workspace).unwrap()));
+        assert_eq!(normalize_repo_path_in("src/a.py", root, &workspace).unwrap(), RepoPath::Plain("src/a.py".into()));
+        let other = coordinate(normalize_repo_path_in("work/project_manager_2/src/a.py", root, &workspace));
+        assert_eq!(other, "touches slot 불일치: 선언='work/project_manager_2', 검증 workspace='work/project_manager_1'");
+        let outside = TempDir::new();
+        let text = coordinate(normalize_repo_path_in(&format!("{SLOT}/a"), root, outside.path()));
+        assert!(text.starts_with("workspace가 PM 홈 밖이다: workspace="), "{text}");
+        let missing = coordinate(normalize_repo_path_in(&format!("{SLOT}/a"), root, &root.join("work/project_manager_9")));
+        assert!(missing.starts_with("workspace 디렉토리가 실재하지 않는다: "), "{missing}");
+        let traversal = coordinate(normalize_repo_path_in(&format!("{SLOT}/../x"), root, &workspace));
+        assert!(traversal.starts_with("worktree touches 경로 traversal"), "{traversal}");
+    }
+
+    /// 슬롯 폴더가 홈 밖을 가리키는 링크면 실경로는 홈 밖이지만 논리 경로로 슬롯 표기를 정한다(실행 경로는 실경로).
+    #[cfg(unix)]
+    #[test]
+    fn normalize_repo_path_in_reads_a_linked_slot_by_its_logical_path() {
+        let d = TempDir::new();
+        let elsewhere = TempDir::new();
+        std::fs::create_dir_all(d.path().join("work")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), d.path().join(SLOT)).unwrap();
+        let workspace = d.path().join(SLOT);
+        let result = normalize_repo_path_in(&format!("{SLOT}/x.py"), d.path(), &workspace).unwrap();
+        assert_eq!(result.as_str(), "x.py");
+        assert!(matches!(&result, RepoPath::Slot { workspace: w, .. } if *w == resolve_lenient(elsewhere.path()).unwrap()));
     }
 }

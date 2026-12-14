@@ -48,6 +48,7 @@ from pathlib import Path
 
 import board_cmd_cases
 import bootstrap
+import delegate_run_cases
 import dexec_drive
 import dprep_drive
 import githooks
@@ -82,6 +83,7 @@ RUST_DEXEC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dexec_drive
 RUST_REVIEWER_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"reviewer_drive{EXECUTABLE_SUFFIX}"
 RUST_DPREP_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dprep_drive{EXECUTABLE_SUFFIX}"
 RUST_GUARD_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"guard_drive{EXECUTABLE_SUFFIX}"
+RUST_FAKE_HARNESS = REPO_ROOT / "target" / "release" / "examples" / f"fake_harness{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -269,7 +271,7 @@ def build_rust() -> None:
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
                        RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE, RUST_DPREP_DRIVE,
-                       RUST_GUARD_DRIVE):
+                       RUST_GUARD_DRIVE, RUST_FAKE_HARNESS):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -2124,6 +2126,25 @@ def compare_dprep(work: Path, tools: Path, environment: dict[str, str], comparis
     print(f"  위임 사본 대조: 단계 {total}개(같음 {same}), 끝 상태 {'같음' if ends_equal else '다름'}")
 
 
+def compare_delegate_run(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """위임 실행(R4-09) — 사례(`cases/stage4-r409.json`)마다 `pm_delegate.py` 와 `pm delegate` 를 같은 홈·같은 가짜 하네스로 돌린다."""
+    counts = {"같음": 0, "알려진 차이": 0, "설명 안 된 차이": 0}
+
+    def row_for(name: str, verdict: str, applied: list[str] | None, detail: str | None,
+                outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        counts[verdict] += 1
+        row = {"home": "delegate-run", "case": f"{delegate_run_cases.CASE_NAME} {name}", "verdict": verdict}
+        if applied:
+            row["rules"] = applied
+        if detail:
+            row["detail"] = detail
+        comparison.add(row, outputs)
+
+    total = delegate_run_cases.compare_delegate_run(work, tools, RUST_PM, RUST_FAKE_HARNESS, environment, rules.explain, row_for)
+    comparison.require_cases("delegate-run", delegate_run_cases.CASE_NAME, total)
+    print(f"  위임 실행 대조: 사례 {total}개(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
+          f"설명 안 된 차이 {counts['설명 안 된 차이']})")
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2209,6 +2230,8 @@ def main(argv: list[str]) -> int:
     compare_reviewer(work, Path(engine_tool(home_a, "")), environment, comparison)
     # 4단계 위임 사본 준비·돌려받기(R4-08). 두 판이 같은 꼴로 따로 만든 홈에서 같은 단계를 돈다.
     compare_dprep(work, Path(engine_tool(home_a, "")), environment, comparison)
+    # 4단계 위임 실행과 범위 감시(R4-09). 같은 홈·같은 가짜 하네스로 두 판의 평면 실행을 돈다.
+    compare_delegate_run(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)

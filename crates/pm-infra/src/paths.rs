@@ -822,6 +822,34 @@ pub fn repo_root_for_cwd(
     Ok(Ok(resolve_lenient(&root)?))
 }
 
+// ── 실 board 소유 (R4-03 이 넘긴 `pm_paths._owns_real_board`) ────────────────
+
+/// 실 티켓 파일 이름 꼴(`T-*.md`)의 앞과 끝.
+const REAL_TICKET_PREFIX: &str = "T-";
+const REAL_TICKET_SUFFIX: &str = ".md";
+
+/// `_owns_real_board(pm_dir)` — `.project_manager` 폴더(`pm_dir`)의 `board/tickets`·`wiki/tickets` 상태 폴더 가운데 `T-*.md` 항목이
+/// 하나라도 있는가. 빈 뼈대(상태 폴더만, README·`_template` 만)는 거짓이다. `wiki/tickets` 배치는 Rust `board_root_at` 이 그 배치를
+/// 받는 동안 남긴다(R4-09 PM 판단 3). 폴더를 읽지 못한 실패는 엔진 오류다.
+pub fn owns_real_board(pm_dir: &Path) -> Result<bool, EngineError> {
+    for base in [pm_dir.join(BOARD_DIR_NAME).join(TICKETS_DIR_NAME), pm_dir.join(WIKI_DIR_NAME).join(TICKETS_DIR_NAME)] {
+        if !is_dir(&base).map_err(engine)? {
+            continue;
+        }
+        for status in pm_core::ticket_rules::STATUS_DIRS {
+            let status_dir = base.join(status);
+            if !is_dir(&status_dir).map_err(engine)? {
+                continue;
+            }
+            let names = crate::fs::listed_names(&status_dir).map_err(engine)?;
+            if names.iter().any(|name| name.starts_with(REAL_TICKET_PREFIX) && name.ends_with(REAL_TICKET_SUFFIX)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1499,5 +1527,54 @@ mod tests {
         let found = ScriptedGit::new().answer(&args, || ok(0, "/\n", ""));
         assert!(path_repo_root(&found, &file).unwrap().is_some());
         assert_eq!(found.calls.borrow()[0].0, dir.path());
+    }
+
+    // ── owns_real_board (R4-03·R4-11 이 넘긴 시험 셋) ──
+
+    fn seed_ticket(pm_dir: &Path, layout: &str, status: &str, name: &str) {
+        let folder = pm_dir.join(layout).join("tickets").join(status);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), "---\n---\n").unwrap();
+    }
+
+    /// Python `test_owns_real_board_true_with_ticket`·`test_owns_real_board_false_empty_scaffold`·
+    /// `test_additional_reviewer_owns_real_board_matches_board_for_every_status`·`test_owns_real_board_legacy_wiki_tickets`.
+    #[test]
+    fn owns_real_board_sees_a_ticket_in_every_status_and_layout() {
+        let dir = TempDir::new();
+        for (index, status) in pm_core::ticket_rules::STATUS_DIRS.iter().enumerate() {
+            let pm_dir = dir.path().join(format!("home{index}/.project_manager"));
+            seed_ticket(&pm_dir, "board", status, "T-0001-x.md");
+            assert!(owns_real_board(&pm_dir).unwrap(), "{status}");
+        }
+        let legacy = dir.path().join("legacy/.project_manager");
+        seed_ticket(&legacy, "wiki", "claimed", "T-0009-y.md");
+        assert!(owns_real_board(&legacy).unwrap());
+        // 빈 뼈대: 상태 폴더와 README·_template 만.
+        let scaffold = dir.path().join("scaffold/.project_manager");
+        seed_ticket(&scaffold, "board", "open", "README.md");
+        fs::create_dir_all(scaffold.join("board/tickets/_template")).unwrap();
+        fs::write(scaffold.join("board/tickets/_template/T-template.txt"), "x").unwrap();
+        assert!(!owns_real_board(&scaffold).unwrap());
+        // 상태 폴더가 아닌 자리의 T-*.md 는 보지 않는다.
+        seed_ticket(&scaffold, "board", "rounds", "T-0001.md");
+        assert!(!owns_real_board(&scaffold).unwrap());
+        assert!(!owns_real_board(&dir.path().join("nothing/.project_manager")).unwrap());
+    }
+
+    /// 상태 폴더를 읽지 못하면 "티켓 없음" 이 아니라 엔진 오류다.
+    #[cfg(unix)]
+    #[test]
+    fn owns_real_board_unreadable_status_folder_is_an_engine_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let pm_dir = dir.path().join(".project_manager");
+        seed_ticket(&pm_dir, "board", "open", "T-0001.md");
+        let open = pm_dir.join("board/tickets/open");
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o000)).unwrap();
+        let outcome = owns_real_board(&pm_dir);
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = outcome.unwrap_err();
+        assert_eq!(error.kind, "PermissionError", "{error:?}");
     }
 }

@@ -479,6 +479,16 @@ pub fn build_resume_change_payload<S: AsRef<str>>(must_fix_items: &[S], base_rev
     lines.join("\n")
 }
 
+/// `ResumePlan` — `--resume-from` 을 확정한 재사용 한 건: 이어받을 세션 id, 그 기록 행 id(Python `str`), 바뀐 부분 문단, 이어받은
+/// 행의 티켓(빈 글은 없음).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumePlan {
+    pub session_id: String,
+    pub record_id: String,
+    pub change_prompt: String,
+    pub ticket: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
