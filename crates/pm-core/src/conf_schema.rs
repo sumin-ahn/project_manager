@@ -303,8 +303,6 @@ pub const OPERATIONAL_CONF_KEYS: [(&str, &str); 4] = [
 pub const ROLE_SUFFIXES: [&str; 3] = ["harness", "model", "reasoning"];
 /// 역할 키의 티어 조합(`_DELEGATE_TIERS`, `delegate_pattern_for` 가 읽는 닫힌 문법과 같은 순서).
 pub const DELEGATE_TIERS: [&str; 4] = ["", ".hard", ".fallback", ".hard.fallback"];
-/// 위임 사용(`delegate.enabled`)을 켜짐으로 치는 값(`DELEGATE_ENABLED_VALUES`).
-pub const DELEGATE_ENABLED_VALUES: [&str; 4] = ["true", "1", "yes", "on"];
 /// 역할 위임의 권장 조합(`DELEGATE_RECOMMENDED`) — `<role><tier>` 별 접미마다 권장값. 기본값이 아니다(저장 전에는 효과 없음).
 pub const DELEGATE_RECOMMENDED: [(&str, [(&str, &str); 3]); 5] = [
     ("developer", [("harness", "claude"), ("model", "sonnet"), ("reasoning", "high")]),
