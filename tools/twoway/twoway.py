@@ -29,7 +29,8 @@
 사례 파일의 사례 목록 가운데 빈 것이 있으면 비교를 시작하지 않고, 사례를 0건 만든 묶음이 있으면 끝에 종료 코드 1 이다.
 장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고, PATH 맨 앞의
 가짜 claude·codex·opencode(바로 rc 91), `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site`(모델 한도 조회 고정 값),
-작업 폴더 안 빈 `XDG_CONFIG_HOME`(물려받은 `OPENCODE_CONFIG_DIR` 은 지움)을 쓴다. 원본 PM 홈에는 쓰지 않으며
+작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 쓴다. 물려받은 하네스 세션 변수(`CLAUDE`·`CODEX`·`OPENCODE` 로 시작하는 변수와
+`AI_AGENT`)은 지운다. 원본 PM 홈에는 쓰지 않으며
 실제 하네스와 네트워크를 쓰지 않는다.
 """
 import argparse
@@ -47,6 +48,7 @@ from pathlib import Path
 import board_cmd_cases
 import dexec_drive
 import lint_cases
+import board_sub_cases
 import py_imports_reference
 import real_copy_safety_check
 import rules
@@ -82,6 +84,9 @@ FAKE_HARNESS_COMMANDS = ("claude", "codex", "opencode")
 FAKE_HARNESS_EXIT_CODE = 91
 GIT_CONFIG_KEY_MISSING = 1
 SESSION_VARIABLES = ("PM_SESSION_NAME", "CLAUDE_SESSION_NAME")
+# 하네스 세션 변수(초안 P7) — 대조 대상 프로세스에 넘기지 않는다.
+HARNESS_SESSION_PREFIXES = ("CLAUDE", "CODEX", "OPENCODE")
+HARNESS_AGENT_MARKER = "AI_AGENT"
 GIT_CONFIG_TEXT = (
     "[user]\n\tname = synth\n\temail = synth@example.com\n"
     "[init]\n\tdefaultBranch = main\n"
@@ -181,7 +186,8 @@ def isolated_environment(work: Path) -> dict[str, str]:
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key not in SESSION_VARIABLES
     }
-    environment.pop("OPENCODE_CONFIG_DIR", None)
+    for name in [key for key in environment if key.startswith(HARNESS_SESSION_PREFIXES) or key == HARNESS_AGENT_MARKER]:
+        environment.pop(name)
     for name in INHERITED_STDIO_ENCODING_VARIABLES:
         environment.pop(name, None)
     opencode_global_config = work / "xdg-config-home"
@@ -1973,6 +1979,7 @@ def main(argv: list[str]) -> int:
         ("시나리오 5", cases.scenario_five(home_b, "../B-cmd-linked")),
         ("시나리오 6", cases.scenario_six(home_b, "C-gen")),
         *r210_scenarios(home_b, drafts=True),
+        *board_sub_cases.scenarios(home_b),
     ], environment, comparison)
     run_mixed_scenarios("B", home_b, work, [home_b, b_remote], [b_remote], r210_mixed(home_b, drafts=True), environment,
                         comparison)

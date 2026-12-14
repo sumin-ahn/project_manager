@@ -46,6 +46,9 @@ pub(crate) const STATE_LEASED: &str = "leased";
 pub(crate) const STATE_CREATING: &str = "creating";
 /// 경고·거절에 싣는 git 받은 글의 글자 수(Python `str(out).strip()[:200]`).
 pub(crate) const RECEIVED_EXCERPT_CHARS: usize = 200;
+/// 슬롯 폴더를 담는 PM 홈 아래 폴더 이름(`work/<이름>`)과 그 홈의 대여 기록 파일 이름(`paths::leases_file`).
+const SLOT_PARENT_FOLDER: &str = "work";
+const LEASES_FILE_NAME: &str = "worktree-leases.json";
 
 // ── 오류 형 ──────────────────────────────────────────────────────────────
 
@@ -294,6 +297,36 @@ pub fn slot_worktree(ctx: &Ctx, slot: &str) -> Result<Option<PathBuf>, SlotOpErr
         return Err(SlotOpError::engine("RuntimeError", slot_without_git_detail(slot, &path)));
     }
     Ok(Some(path))
+}
+
+/// 슬롯 폴더 확인을 경로로(T-1124 `require_git_work_folder_at` 과 같은 규칙). `path`(절대 경로)를 링크를 풀어 자신과 위 폴더마다
+/// 보고, 부모가 `<X>/work` 이면 `X` 를 PM 홈으로 보아 그 홈 대여 기록에 `work/<이름>` 행이 있는지 본다. 있으면 `slot_worktree` 와
+/// 같은 판정(폴더가 있고 `.git` 이 없으면 엔진 오류)을 하고 끝낸다. 맞는 행이 없으면(PM 홈 자신, 슬롯 아닌 폴더) 판정하지
+/// 않는다. git 을 부르지 않는다. 대여 기록 손상은 엔진 오류다.
+pub fn slot_worktree_at(path: &Path) -> Result<(), SlotOpError> {
+    let resolved = crate::paths::resolve_lenient(path)?;
+    for folder in resolved.ancestors() {
+        let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else { continue };
+        if parent.file_name().is_none_or(|work| work != SLOT_PARENT_FOLDER) {
+            continue;
+        }
+        let Some(home_root) = parent.parent() else { continue };
+        let slot = format!("{}/{}", SLOT_PARENT_FOLDER, name.to_string_lossy());
+        let leases = home_root.join(".project_manager").join(".local").join(LEASES_FILE_NAME);
+        let (_, rows) = crate::lease_store::read_lease_rows_status(&leases)?;
+        let leased = rows.iter().any(|row| {
+            row.get("slot").and_then(pm_pycompat::pyjson::JValue::as_str).map(pm_core::identity_args::normalize_slot_value)
+                == Some(slot.clone())
+        });
+        if !leased {
+            continue;
+        }
+        if path_exists(folder)? && !path_exists(&folder.join(SLOT_GIT_MARKER))? {
+            return Err(SlotOpError::engine("RuntimeError", slot_without_git_detail(&slot, folder)));
+        }
+        return Ok(());
+    }
+    Ok(())
 }
 
 /// `fetch origin` 실패 때 대신 쓰는 기준과 경고 꼬리.
@@ -2257,4 +2290,64 @@ mod tests {
         assert!(git.did(&["ls-tree", "-z", "--", "--upload-pack=x", "a"]), "{:?}", git.argvs());
         assert!(git.did(&["worktree", "add", "--no-checkout", "--detach", "--", &path, "--upload-pack=x"]), "{:?}", git.argvs());
     }
+
+    // ── slot_worktree_at — `--cwd` 가 대여 슬롯을 가리킬 때의 `.git` 확인(R4-08 이 넘긴 것) ──
+
+    /// `.git` 없는 슬롯 폴더.
+    fn bare_folder(home: &PoolHome, slot: &str) -> PathBuf {
+        let path = home.make_slot(slot);
+        std::fs::remove_file(path.join(".git")).unwrap();
+        path
+    }
+
+    fn leases_text(home: &PoolHome, text: &str) {
+        std::fs::write(home.root().join(".project_manager/.local/worktree-leases.json"), text).unwrap();
+    }
+
+    /// 대여 슬롯 폴더와 그 아래 폴더에 `.git` 이 없으면 엔진 오류(RuntimeError, R3-04 글)다. git 은 부르지 않는다.
+    #[test]
+    fn slot_worktree_at_refuses_a_leased_slot_without_git() {
+        let home = PoolHome::new();
+        let slot = bare_folder(&home, "work/R_1");
+        std::fs::create_dir_all(slot.join("src")).unwrap();
+        leases_text(&home, r#"{"leases": [{"slot": "work/R_1", "repo": "R", "session": "t1", "state": "leased"}]}"#);
+        for path in [slot.clone(), slot.join("src")] {
+            let error = engine(slot_worktree_at(&path).unwrap_err());
+            assert_eq!(error.kind, "RuntimeError");
+            assert_eq!(error.detail, slot_without_git_detail("work/R_1", &crate::paths::resolve_lenient(&slot).unwrap()));
+        }
+    }
+
+    /// `.git` 이 있는 대여 슬롯, 대여 행 없는 work 폴더, PM 홈, work 밖 폴더, 없는 슬롯 폴더는 판정하지 않는다.
+    #[test]
+    fn slot_worktree_at_passes_other_folders() {
+        let home = PoolHome::new();
+        let slot = home.make_slot("work/R_1");
+        let unleased = bare_folder(&home, "work/R_2");
+        std::fs::create_dir_all(home.root().join("docs")).unwrap();
+        leases_text(&home, r#"{"leases": [{"slot": "work/R_1", "repo": "R", "session": "t1", "state": "leased"}, {"slot": "work/R_3", "repo": "R", "session": "t1", "state": "leased"}]}"#);
+        for path in [slot, unleased, home.root().to_path_buf(), home.root().join("docs"), home.root().join("work/R_3")] {
+            slot_worktree_at(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        }
+    }
+
+    /// 대여 기록이 없으면 판정하지 않고, 손상이면 엔진 오류다.
+    #[test]
+    fn slot_worktree_at_reads_the_leases_strictly() {
+        let home = PoolHome::new();
+        let slot = bare_folder(&home, "work/R_1");
+        slot_worktree_at(&slot).unwrap();
+        leases_text(&home, "{broken");
+        assert!(matches!(slot_worktree_at(&slot), Err(SlotOpError::Pm(PmError::Engine(_)))));
+    }
+
+    /// 대여 기록의 슬롯 값은 정규화해 견준다(역슬래시, 끝 빗금, 앞뒤 공백).
+    #[test]
+    fn slot_worktree_at_normalizes_the_slot_value() {
+        let home = PoolHome::new();
+        let slot = bare_folder(&home, "work/R_1");
+        leases_text(&home, r#"{"leases": [{"slot": " work\\R_1/ ", "repo": "R", "session": "t1", "state": "leased"}]}"#);
+        assert!(slot_worktree_at(&slot).is_err());
+    }
+
 }

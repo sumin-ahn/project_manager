@@ -432,7 +432,7 @@ pub fn update_session_window(pm_state_text: &str, session_num: u64, date: &str, 
 }
 
 /// 검증 값 출처 이름(`_VERIFY_SOURCE_LABELS`).
-fn source_label(layer: Layer) -> &'static str {
+pub fn source_label(layer: Layer) -> &'static str {
     match layer {
         Layer::Slot => "슬롯",
         Layer::Repo => "저장소",

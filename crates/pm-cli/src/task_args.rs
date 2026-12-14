@@ -70,7 +70,7 @@ fn slot_tree(ctx: &Ctx, slot: &str) -> PathBuf {
 }
 
 /// `_resolve_task_workspace_cwd` — task 가 보유한 leased 작업 폴더(경로·git·HEAD·브랜치 확인).
-fn resolve_task_workspace_cwd(ctx: &Ctx, identity: &Identity, task: &str) -> Result<PathBuf, PmError> {
+pub(crate) fn resolve_task_workspace_cwd(ctx: &Ctx, identity: &Identity, task: &str) -> Result<PathBuf, PmError> {
     let workspace = match resolve_task_workspace(identity, &leases_file(&ctx.home), ctx.env) {
         Ok(workspace) => workspace,
         Err(WorkspaceLookupError::Resolution(error)) => return Err(reject(format!("[중단] {error}"))),

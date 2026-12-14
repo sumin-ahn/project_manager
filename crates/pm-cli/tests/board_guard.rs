@@ -119,11 +119,14 @@ fn read_argv(subcommand: &str) -> Vec<&str> {
     if ["show", "tier-signals"].contains(&subcommand) {
         argv.push("T-0100");
     }
+    if subcommand == "cluster show" {
+        argv.push("cluster");
+    }
     argv
 }
 
 /// 이 실행 파일에 등록된 쓰는 명령의 최소 인자(Python `_MUTATION_ARGVS` 가운데 등록된 몫).
-const MUTATION_ARGVS: [&[&str]; 22] = [
+const MUTATION_ARGVS: [&[&str]; 24] = [
     &["new", "stray 유발"],
     &["promote", "T-0100"],
     &["claim", "T-0100"],
@@ -146,6 +149,8 @@ const MUTATION_ARGVS: [&[&str]; 22] = [
     &["prefix", "delete", "AAA"],
     &["refresh"],
     &["init"],
+    &["section-add", "T-0100", "--role", "developer"],
+    &["cluster", "new", "sample", "--tickets", "T-0100"],
 ];
 
 fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
@@ -161,7 +166,7 @@ fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
 fn every_read_subcommand_surfaces_real_worktree_anchor() {
     let (tmp, pm_home, worktree) = fixture();
     let reads: Vec<String> = registered_subcommands().into_iter().filter(|name| READ_SUBCOMMANDS.contains(&name.as_str())).collect();
-    assert_eq!(reads, ["idea list", "lint", "list", "prefix list", "show", "tier-signals"]);
+    assert_eq!(reads, ["cluster show", "idea list", "lint", "list", "prefix list", "show", "tier-signals"]);
     for subcommand in &reads {
         let run = run_at(&tmp, &worktree, &read_argv(subcommand));
         assert_eq!(first_line(&run), worktree_anchor(&worktree, &pm_home, subcommand), "{subcommand}: {run:?}");
@@ -467,7 +472,7 @@ fn lint_falsealarm_root_detected_but_read_paths_ungated() {
 fn every_subcommand_is_classified() {
     // 이 실행 파일의 등록 하위 명령은 모두 분류돼 있다. 분류 표의 나머지(뒤 티켓 몫)는 그 티켓이 등록할 때 같은 시험이 본다.
     let registered = registered_subcommands();
-    assert_eq!(registered.len(), 28, "{registered:?}");
+    assert_eq!(registered.len(), 33, "{registered:?}");
     for name in &registered {
         let classified = MUTATION_SUBCOMMANDS.contains(&name.as_str()) || READ_SUBCOMMANDS.contains(&name.as_str()) || SIDECAR_SUBCOMMANDS.contains(&name.as_str());
         assert!(classified, "미분류 하위 명령 {name}");
@@ -507,10 +512,10 @@ fn dispatch_check_decision_matches_classification() {
 
 #[test]
 fn read_board_resolution_opens_only_read_dispatch() {
-    // 작업 폴더에서 등록된 하위 명령 전부를 돌려, PM 홈 board 로의 읽기 대체가 읽기 명령에서만 열리고(첫 줄 표시) 쓰는 명령에서는
+    // 작업 폴더에서 등록된 하위 명령 전부(기록 명령 `regression`·`live-test` 는 분류 밖이라 뺀다)를 돌려, PM 홈 board 로의 읽기 대체가 읽기 명령에서만 열리고(첫 줄 표시) 쓰는 명령에서는
     // 열리지 않는지(가드 거절, 표시 없음) 본다.
     let (tmp, pm_home, worktree) = fixture();
-    for name in registered_subcommands() {
+    for name in registered_subcommands().into_iter().filter(|name| !SIDECAR_SUBCOMMANDS.contains(&name.as_str())) {
         let argv: Vec<&str> = if READ_SUBCOMMANDS.contains(&name.as_str()) {
             read_argv(&name)
         } else {

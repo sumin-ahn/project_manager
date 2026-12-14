@@ -1,11 +1,12 @@
-//! 검증 방법 해소 (Python `app/verification.py` 의 `resolve`·`effective_for`·`home_rows`).
+//! 검증 방법 해소·대상 트리 판정·실행 (Python `app/verification.py`).
 //!
 //! 검증 값은 슬롯(대여 행 `verify`) 다음 저장소(`areas.md` 의 `verify` 칸) 차례로 읽고 판정 규칙은 `pm_core::verify_rules` 하나다.
-//! 대상 트리 판정과 실행은 뒤 단계다.
+//! 대상 트리는 대여 행이 있는 슬롯 폴더이거나 PM 홈이다. 실행은 `shell_run` 의 셸 실행이다.
 
 use crate::areas_store::{repo_verify, self_repo_git, HomeGitError};
 use crate::ctx::Ctx;
-use crate::pool_store::read_lease;
+use crate::paths::{display, resolve_lenient, slot_path};
+use crate::pool_store::{read_lease, read_leases, with_lease_lock};
 use crate::stores::areas_rows;
 use crate::worktree_git::discover_bares;
 use crate::worktree_pool::{SlotOpError, SlotRefusal};
@@ -15,6 +16,24 @@ use pm_core::slot_git_rules::git_remote_identity;
 use pm_core::verify_rules::{effective, Layer, Resolved, VerifyNotationError};
 use pm_core::worktree_records::Lease;
 use pm_pycompat::pyfmt::py_strip;
+use std::path::Path;
+
+/// 폴더가 검증 대상 트리로 판정되지 않는다(대여 행 없는 폴더, 맞는 저장소 행이 둘 이상). 표시 글은 Python 과 같다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyTargetError(pub String);
+
+impl VerifyTargetError {
+    pub const TYPE_NAME: &'static str = "VerifyTargetError";
+}
+
+impl std::fmt::Display for VerifyTargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// 검증 대상 — 저장소 이름과 슬롯(PM 홈이면 None).
+pub type VerifyTarget = (String, Option<String>);
 
 /// `resolve(home, repo, slot)` — 그 저장소(와 슬롯)의 적용 검증 값과 출처. 슬롯 행이 없으면 `KeyError`, 표기 오류는 위치를 붙인
 /// `VerifyNotationError`.
@@ -68,9 +87,47 @@ pub fn home_rows(ctx: &Ctx) -> Result<Vec<String>, SlotOpError> {
     Ok(matched)
 }
 
+/// `_home_target(home)` — PM 홈이 담은 등록 저장소. 맞는 행이 하나면 `(행 이름, None)`, 없으면 None, 둘 이상이면 거절(좌표 값은 글에
+/// 싣지 않는다).
+fn home_target(ctx: &Ctx) -> Result<Result<Option<VerifyTarget>, VerifyTargetError>, SlotOpError> {
+    let matched = home_rows(ctx)?;
+    match matched.len() {
+        0 => Ok(Ok(None)),
+        1 => Ok(Ok(Some((matched[0].clone(), None)))),
+        _ => Ok(Err(VerifyTargetError(format!(
+            "PM 홈 git 좌표와 같은 저장소를 가리키는 areas.md 행이 둘 이상이다: {}. 어느 저장소 값으로 검증할지 정할 수 없다 — 한 행만 남긴다.",
+            matched.join(", ")
+        )))),
+    }
+}
+
+/// `tree_target(home, tree)` — 폴더 `tree`(절대 경로)의 검증 대상. 대여 행 폴더면 `(repo, slot)`, PM 홈이면 `home_target`, 그 밖은
+/// 거절. 경로는 링크를 풀어 견준다(Python `Path.resolve`). 대여 기록은 대여 잠금 안에서 엄격히 읽는다(손상은 엔진 오류).
+pub fn tree_target(ctx: &Ctx, tree: &Path) -> Result<Result<Option<VerifyTarget>, VerifyTargetError>, SlotOpError> {
+    let target = resolve_lenient(tree)?;
+    if target == resolve_lenient(&ctx.home.root)? {
+        return home_target(ctx);
+    }
+    let leases = with_lease_lock(&ctx.home, || Ok(read_leases(&ctx.home).map_err(EngineError::from)?))?;
+    for lease in leases {
+        if resolve_lenient(&slot_path(&ctx.home, &lease.slot))? == target {
+            return Ok(Ok(Some((lease.repo, Some(lease.slot)))));
+        }
+    }
+    Ok(Err(VerifyTargetError(format!(
+        "{} 는 검증 대상 트리가 아니다 — 대여 행이 있는 슬롯 폴더(work/<repo>_<N>)나 PM 홈에서 실행한다.",
+        display(&target)
+    ))))
+}
+
+/// `run(home, tree, command)` — 대상 트리에서 셸로 실행하고 종료 값을 돌려준다. 출력은 물려준 표준 출력·오류로 바로 흐른다.
+pub fn run(ctx: &Ctx, tree: &Path, command: &str) -> Result<i64, EngineError> {
+    crate::shell_run::run_inherited(ctx, tree, command)
+}
+
 #[cfg(test)]
 mod tests {
-    //! Python `test_verification.py` 의 이 모듈 몫 6개(설계 시험 대응표)와 `home_rows`.
+    //! Python `test_verification.py` 의 이 모듈 몫 6개(설계 시험 대응표)와 `home_rows`, 대상 트리 판정.
     use super::*;
     use crate::paths::areas_file;
     use crate::worktree_pool::fake::*;
@@ -152,4 +209,145 @@ mod tests {
             .on(|args| args.starts_with(&["remote"]).then(|| ok(2, "")));
         assert_eq!(home_rows(&home.ctx(&no_origin)).unwrap(), ["R"]);
     }
+
+    // ── tree_target — Python `test_verification.py` 의 PM 홈 형상·슬롯 폴더 시험 ──
+
+    /// git 최상위가 홈이고 원격이 `origin`(None 이면 원격 없음)인 가짜 git.
+    fn home_git(home: &PoolHome, origin: Option<&'static str>) -> FakeGit {
+        let top = format!("{}\n", crate::paths::display(home.root()));
+        FakeGit::new().on(move |args| (args == ["rev-parse", "--show-toplevel"]).then(|| ok(0, &top))).on(move |args| {
+            args.starts_with(&["remote"]).then(|| match origin {
+                Some(url) => ok(0, &format!("{url}\n")),
+                None => ok(2, ""),
+            })
+        })
+    }
+
+    fn rows(home: &PoolHome, rows: &[(&str, &str)]) {
+        let body: String = rows.iter().map(|(repo, git)| format!("| {repo} | {git} | main | |\n")).collect();
+        areas(home, &body);
+    }
+
+    fn only_bares(home: &PoolHome, names: &[&str]) {
+        std::fs::remove_dir_all(home.root().join(".repos")).unwrap();
+        for name in names {
+            std::fs::create_dir_all(home.root().join(".repos").join(format!("{name}.git"))).unwrap();
+        }
+    }
+
+    fn target(home: &PoolHome, git: &FakeGit, tree: &Path) -> Result<Option<VerifyTarget>, VerifyTargetError> {
+        tree_target(&home.ctx(git), tree).unwrap()
+    }
+
+    /// 폴더 이름과 제품 행 이름이 같아도 폴더 이름으로 맞추지 않는다.
+    #[test]
+    fn tree_target_split_home_like_this_pm_home_is_not_a_target() {
+        let home = PoolHome::new();
+        rows(&home, &[("project_manager", "git@github.com:me/project_manager.git")]);
+        only_bares(&home, &["project_manager"]);
+        let git = home_git(&home, Some("git@github.com:me/project_manager_dev.git"));
+        assert_eq!(target(&home, &git, home.root()), Ok(None));
+    }
+
+    #[test]
+    fn tree_target_split_home_with_own_row_is_not_a_target() {
+        let home = PoolHome::new();
+        rows(&home, &[("home", "git@h:me/home.git"), ("app", "git@h:me/app.git")]);
+        only_bares(&home, &["app"]);
+        let git = home_git(&home, Some("git@h:me/home.git"));
+        assert_eq!(target(&home, &git, home.root()), Ok(None));
+    }
+
+    #[test]
+    fn tree_target_embedded_home_with_slots_is_its_own_row() {
+        let home = PoolHome::new();
+        rows(&home, &[("home", "git@h:me/home.git")]);
+        only_bares(&home, &["home"]);
+        let git = home_git(&home, Some("git@h:me/home.git"));
+        assert_eq!(target(&home, &git, home.root()), Ok(Some(("home".into(), None))));
+    }
+
+    #[test]
+    fn tree_target_embedded_home_without_slots_or_origin_matches_its_path() {
+        let home = PoolHome::new();
+        let root = crate::paths::display(home.root());
+        rows(&home, &[("home", &root)]);
+        only_bares(&home, &[]);
+        let git = home_git(&home, None);
+        assert_eq!(target(&home, &git, home.root()), Ok(Some(("home".into(), None))));
+    }
+
+    #[test]
+    fn tree_target_split_home_before_the_first_repo_is_its_own_row() {
+        let home = PoolHome::new();
+        rows(&home, &[("home", "https://h.example/me/home.git")]);
+        only_bares(&home, &[]);
+        let git = home_git(&home, Some("https://h.example/me/home.git"));
+        assert_eq!(target(&home, &git, home.root()), Ok(Some(("home".into(), None))));
+    }
+
+    /// 같은 저장소를 가리키는 행 둘은 거절이고 글에 좌표 값을 싣지 않는다.
+    #[test]
+    fn tree_target_two_rows_naming_the_same_repository_stop() {
+        let home = PoolHome::new();
+        rows(&home, &[("home", "git@host:me/home.git"), ("mirror", "https://host/me/home")]);
+        only_bares(&home, &[]);
+        let git = home_git(&home, Some("ssh://git@host:22/me/home"));
+        let error = target(&home, &git, home.root()).unwrap_err();
+        assert!(error.0.contains("home") && error.0.contains("mirror") && !error.0.contains("ssh://"), "{}", error.0);
+    }
+
+    /// 브랜치 없는 HEAD 도 판정한다(최상위·원격만 읽고 브랜치를 묻지 않는다).
+    #[test]
+    fn tree_target_branchless_home_head_is_still_judged() {
+        let home = PoolHome::new();
+        rows(&home, &[("home", "git@h:me/home.git")]);
+        only_bares(&home, &[]);
+        let git = home_git(&home, Some("git@h:me/home.git"));
+        assert_eq!(target(&home, &git, home.root()), Ok(Some(("home".into(), None))));
+        assert!(!git.did(&["symbolic-ref"]) && !git.did(&["branch"]));
+    }
+
+    #[test]
+    fn tree_target_home_that_is_not_a_git_top_is_not_a_target() {
+        let home = PoolHome::new();
+        let root = crate::paths::display(home.root());
+        rows(&home, &[("home", &root)]);
+        let git = FakeGit::new().on(|args| (args == ["rev-parse", "--show-toplevel"]).then(|| ok(128, "")));
+        assert_eq!(target(&home, &git, home.root()), Ok(None));
+    }
+
+    #[test]
+    fn tree_target_slot_folder_is_its_lease_row() {
+        let home = PoolHome::new();
+        let slot = home.make_slot("work/app_1");
+        home.seed(&[lease("work/app_1", "app", "", "idle")]);
+        let git = FakeGit::new();
+        assert_eq!(target(&home, &git, &slot), Ok(Some(("app".into(), Some("work/app_1".into())))));
+        assert!(git.argvs().is_empty(), "슬롯 폴더 판정은 git 을 부르지 않는다");
+    }
+
+    #[test]
+    fn tree_target_other_folders_are_errors() {
+        let home = PoolHome::new();
+        home.seed(&[lease("work/app_1", "app", "", "idle")]);
+        let git = FakeGit::new();
+        for relative in ["work/app_1/src", "work/app_9", "docs"] {
+            let folder = home.root().join(relative);
+            std::fs::create_dir_all(&folder).unwrap();
+            let error = target(&home, &git, &folder).unwrap_err();
+            assert!(error.0.ends_with("는 검증 대상 트리가 아니다 — 대여 행이 있는 슬롯 폴더(work/<repo>_<N>)나 PM 홈에서 실행한다."), "{}", error.0);
+        }
+    }
+
+    /// 손상된 대여 기록은 "대상 아님" 으로 바꾸지 않고 엔진 오류로 멈춘다.
+    #[test]
+    fn tree_target_corrupt_lease_records_stop_with_the_original_error() {
+        let home = PoolHome::new();
+        let slot = home.make_slot("work/app_1");
+        std::fs::write(home.root().join(".project_manager/.local/worktree-leases.json"), "{\"leases\": \"broken\"}\n").unwrap();
+        let git = FakeGit::new();
+        assert!(matches!(tree_target(&home.ctx(&git), &slot), Err(SlotOpError::Pm(pm_core::exit::PmError::Engine(_)))));
+    }
+
 }
