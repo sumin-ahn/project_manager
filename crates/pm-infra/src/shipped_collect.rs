@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 const GIT: &str = "git";
 const GIT_ENV_PREFIX: &str = "GIT_";
@@ -25,6 +25,10 @@ const EXECUTABLE_MODE: &str = "100755";
 const SYMLINK_MODE: &str = "120000";
 const GITLINK_MODE: &str = "160000";
 const MERGED_STAGE: &str = "0";
+/// git 열거 실패(B10) 글의 머리.
+const ENUMERATE_FAILED: &str = "git 으로 출하 파일을 열거하지 못했다: ";
+/// git 을 찾지 못하거나 저장소가 아닐 때 B10 글 끝에 붙이는 안내.
+const CHECKOUT_HINT: &str = " — 출하 파일은 git 추적 목록으로 모으므로 git 을 PATH 에 두고 git checkout 의 저장소 맨 위에서 빌드하라";
 /// 내용 파일을 두는 `OUT_DIR` 아래 폴더와 표 파일 이름.
 pub(crate) const CONTENT_DIR: &str = "shipped";
 pub(crate) const TABLE_FILE: &str = "shipped.rs";
@@ -60,6 +64,19 @@ struct TrackedEntry {
 /// 물려받은 환경(이름, 값).
 type Inherited = [(OsString, OsString)];
 
+/// git 실행·저장소 확인 실패(B10) — 까닭 뒤에 git checkout 에서 빌드하라는 안내를 붙인다.
+fn checkout_failure<T>(reason: impl fmt::Display) -> Result<T, CollectError> {
+    fail(format!("{ENUMERATE_FAILED}{reason}{CHECKOUT_HINT}"))
+}
+
+/// 끝난 git 의 종료 상태 글(종료 코드는 수, 신호로 끝나 코드가 없으면 그 사실).
+fn exit_text(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("종료 코드 {code}"),
+        None => "신호로 끝남(종료 코드 없음)".to_string(),
+    }
+}
+
 /// 물려받은 환경에서 `GIT_` 변수를 지운 `git -C <뿌리> …` 를 돌려 표준 출력을 받는다. 실패는 B10 글이다.
 fn git_output(root: &Path, inherited: &Inherited, args: &[&str]) -> Result<Vec<u8>, CollectError> {
     let mut command = Command::new(GIT);
@@ -67,14 +84,14 @@ fn git_output(root: &Path, inherited: &Inherited, args: &[&str]) -> Result<Vec<u
     command.envs(inherited.iter().filter(|(name, _)| !name.to_string_lossy().starts_with(GIT_ENV_PREFIX)).cloned());
     let output = match command.output() {
         Ok(output) => output,
-        Err(error) => return fail(format!("git 으로 출하 파일을 열거하지 못했다: git 을 실행할 수 없다({error})")),
+        Err(error) => return checkout_failure(format!("git 을 실행할 수 없다({error})")),
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return fail(format!(
-            "git 으로 출하 파일을 열거하지 못했다: git {} 종료 코드 {:?}: {}",
+        return checkout_failure(format!(
+            "git {} {}: {}",
             args.first().copied().unwrap_or_default(),
-            output.status.code(),
+            exit_text(output.status),
             stderr.trim()
         ));
     }
@@ -87,10 +104,10 @@ fn index_path(root: &Path, inherited: &Inherited) -> Result<PathBuf, CollectErro
     let text = String::from_utf8_lossy(&stdout);
     let lines: Vec<&str> = text.lines().collect();
     let [cdup, index] = lines.as_slice() else {
-        return fail(format!("git 으로 출하 파일을 열거하지 못했다: rev-parse 출력 꼴이 다르다({text:?})"));
+        return checkout_failure(format!("rev-parse 출력 꼴이 다르다({text:?})"));
     };
     if !cdup.is_empty() {
-        return fail(format!("git 으로 출하 파일을 열거하지 못했다: 뿌리가 저장소 맨 위가 아니다(show-cdup {cdup})"));
+        return checkout_failure(format!("뿌리가 저장소 맨 위가 아니다(show-cdup {cdup})"));
     }
     let index = PathBuf::from(index);
     Ok(if index.is_absolute() { index } else { root.join(index) })
@@ -490,7 +507,8 @@ mod tests {
         assert_eq!(fixture.error(), "판 폴더에 출하 파일이 없다: templates/opencode");
     }
 
-    /// B10: 뿌리가 git 저장소가 아니거나 다른 저장소 안이면 실패(git 목록을 바깥 저장소 것으로 읽지 않는다).
+    /// B10: 뿌리가 git 저장소가 아니거나 다른 저장소 안이거나 git 을 찾지 못하면 실패(git 목록을 바깥 저장소 것으로 읽지
+    /// 않는다). 글은 git checkout 에서 빌드하라는 안내로 끝나고 종료 코드는 수다.
     #[test]
     fn not_a_git_repository_fails() {
         let plain = TempDir::new();
@@ -503,9 +521,25 @@ mod tests {
                 std::fs::write(path, text).unwrap();
             }
         }
-        let error = collect(plain.path()).unwrap_err().0;
-        assert!(error.starts_with("git 으로 출하 파일을 열거하지 못했다: "), "{error}");
-        let error = collect(&nested).unwrap_err().0;
-        assert_eq!(error, "git 으로 출하 파일을 열거하지 못했다: 뿌리가 저장소 맨 위가 아니다(show-cdup ../)");
+        // 시험 임시 폴더는 이 저장소 안에 있으므로, 가리키는 곳이 없는 `.git` 파일로 저장소가 아닌 뿌리를 만든다.
+        std::fs::write(plain.path().join(".git"), "gitdir: missing-gitdir\n").unwrap();
+        let no_git_path = TempDir::new();
+        let without_git: Vec<(OsString, OsString)> = std::env::vars_os()
+            .filter(|(name, _)| name != "PATH")
+            .chain(std::iter::once((OsString::from("PATH"), no_git_path.path().as_os_str().to_os_string())))
+            .collect();
+        let errors = [
+            ("저장소 아님", collect(plain.path()).unwrap_err().0),
+            ("바깥 저장소 안", collect(&nested).unwrap_err().0),
+            ("git 없음", collect_with_env(fixture.root(), &without_git).unwrap_err().0),
+        ];
+        for (case, error) in &errors {
+            assert!(error.starts_with(ENUMERATE_FAILED), "{case}: {error}");
+            assert!(error.ends_with(CHECKOUT_HINT), "{case}: {error}");
+            assert!(!error.contains("Some(") && !error.contains("None"), "{case}: {error}");
+        }
+        assert_eq!(errors[1].1, format!("{ENUMERATE_FAILED}뿌리가 저장소 맨 위가 아니다(show-cdup ../){CHECKOUT_HINT}"));
+        assert!(errors[0].1.contains("git rev-parse 종료 코드 128: "), "{}", errors[0].1);
+        assert!(errors[2].1.contains("git 을 실행할 수 없다("), "{}", errors[2].1);
     }
 }
