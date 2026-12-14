@@ -4,17 +4,15 @@
 //! POSIX `shlex.split(s)`(공백 나누기, 주석 없음)을 글자 단위로 옮겼다. 나누기 전에 drive(`C:\`)·UNC(`\\`) 절대경로의 `\` 를
 //! 표시 글자(U+E000)로 바꿔 escape 로 먹히지 않게 하고, 나눈 토큰에서 표시를 `\` 로 되돌린다. 플랫폼을 보지 않는다.
 
+use crate::shell_lex::{lex, POSIX_SPLIT};
 use std::fmt;
 
 /// 경로 구분자 `\` 대신 넣는 표시(Python `_SHELL_WINDOWS_PATH_SEPARATOR`).
 pub const WINDOWS_PATH_SEPARATOR_MARK: char = '\u{E000}';
 
-/// shlex 의 공백 글자(`\v`·`\f`·전각 공백은 글자다).
-const SPLIT_WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 /// 보호 구간을 끝내는 글자(Python 정규식의 `[^ \t\r\n;&|<>"']`).
 const PATH_STOP: [char; 10] = [' ', '\t', '\r', '\n', ';', '&', '|', '<', '>', '"'];
 const SINGLE_QUOTE: char = '\'';
-const DOUBLE_QUOTE: char = '"';
 const ESCAPE: char = '\\';
 
 /// `shlex.split` 의 실패(Python `ValueError`).
@@ -86,60 +84,9 @@ pub fn restore_windows_path_separators(token: &str) -> String {
     token.replace(WINDOWS_PATH_SEPARATOR_MARK, "\\")
 }
 
-/// POSIX `shlex.split(text)` — 공백 나누기, 주석 없음.
+/// POSIX `shlex.split(text)` — 공백 나누기, 주석 없음(낱말 나누기 `shell_lex` 의 POSIX 나누기 설정).
 fn shlex_split(text: &str) -> Result<Vec<String>, SplitError> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut tokens = Vec::new();
-    let mut token: Option<String> = None;
-    let mut index = 0;
-    while index < chars.len() {
-        let c = chars[index];
-        if SPLIT_WHITESPACE.contains(&c) {
-            tokens.extend(token.take());
-            index += 1;
-            continue;
-        }
-        let current = token.get_or_insert_with(String::new);
-        match c {
-            ESCAPE => {
-                let escaped = chars.get(index + 1).ok_or(SplitError::NoEscapedCharacter)?;
-                current.push(*escaped);
-                index += 2;
-            }
-            SINGLE_QUOTE => {
-                let length = chars[index + 1..].iter().position(|c| *c == SINGLE_QUOTE).ok_or(SplitError::NoClosingQuotation)?;
-                current.extend(&chars[index + 1..index + 1 + length]);
-                index += length + 2;
-            }
-            DOUBLE_QUOTE => {
-                index += 1;
-                loop {
-                    let inner = *chars.get(index).ok_or(SplitError::NoClosingQuotation)?;
-                    if inner == DOUBLE_QUOTE {
-                        index += 1;
-                        break;
-                    }
-                    if inner == ESCAPE {
-                        let next = *chars.get(index + 1).ok_or(SplitError::NoEscapedCharacter)?;
-                        if next != DOUBLE_QUOTE && next != ESCAPE {
-                            current.push(ESCAPE);
-                        }
-                        current.push(next);
-                        index += 2;
-                        continue;
-                    }
-                    current.push(inner);
-                    index += 1;
-                }
-            }
-            other => {
-                current.push(other);
-                index += 1;
-            }
-        }
-    }
-    tokens.extend(token);
-    Ok(tokens)
+    Ok(lex(text, &POSIX_SPLIT)?.into_iter().map(|token| token.text).collect())
 }
 
 /// Python `split_command_argv` — 경로 보호 → shlex 나누기 → 토큰마다 표시 되돌림.
