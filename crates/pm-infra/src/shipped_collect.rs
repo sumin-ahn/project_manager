@@ -523,16 +523,20 @@ mod tests {
         }
         // 시험 임시 폴더는 이 저장소 안에 있으므로, 가리키는 곳이 없는 `.git` 파일로 저장소가 아닌 뿌리를 만든다.
         std::fs::write(plain.path().join(".git"), "gitdir: missing-gitdir\n").unwrap();
-        let no_git_path = TempDir::new();
-        let without_git: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(name, _)| name != "PATH")
-            .chain(std::iter::once((OsString::from("PATH"), no_git_path.path().as_os_str().to_os_string())))
-            .collect();
-        let errors = [
-            ("저장소 아님", collect(plain.path()).unwrap_err().0),
-            ("바깥 저장소 안", collect(&nested).unwrap_err().0),
-            ("git 없음", collect_with_env(fixture.root(), &without_git).unwrap_err().0),
-        ];
+        let errors = [("저장소 아님", collect(plain.path()).unwrap_err().0), ("바깥 저장소 안", collect(&nested).unwrap_err().0)];
+        // Windows 는 자식의 PATH 에 없어도 부모의 PATH 와 시스템 폴더에서 실행 파일을 찾으므로, PATH 로는 "git 없음" 을 만들 수 없다.
+        #[cfg(not(windows))]
+        {
+            let no_git_path = TempDir::new();
+            let without_git: Vec<(OsString, OsString)> = std::env::vars_os()
+                .filter(|(name, _)| name != "PATH")
+                .chain(std::iter::once((OsString::from("PATH"), no_git_path.path().as_os_str().to_os_string())))
+                .collect();
+            let error = collect_with_env(fixture.root(), &without_git).unwrap_err().0;
+            assert!(error.starts_with(ENUMERATE_FAILED) && error.ends_with(CHECKOUT_HINT), "git 없음: {error}");
+            assert!(!error.contains("Some(") && !error.contains("None"), "git 없음: {error}");
+            assert!(error.contains("git 을 실행할 수 없다("), "{error}");
+        }
         for (case, error) in &errors {
             assert!(error.starts_with(ENUMERATE_FAILED), "{case}: {error}");
             assert!(error.ends_with(CHECKOUT_HINT), "{case}: {error}");
@@ -540,6 +544,5 @@ mod tests {
         }
         assert_eq!(errors[1].1, format!("{ENUMERATE_FAILED}뿌리가 저장소 맨 위가 아니다(show-cdup ../){CHECKOUT_HINT}"));
         assert!(errors[0].1.contains("git rev-parse 종료 코드 128: "), "{}", errors[0].1);
-        assert!(errors[2].1.contains("git 을 실행할 수 없다("), "{}", errors[2].1);
     }
 }
