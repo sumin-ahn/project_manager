@@ -108,7 +108,8 @@ fn spawn_error(error: std::io::Error, tree: &Path) -> EngineError {
     FsError::io(error, tree).into()
 }
 
-/// `verification.run(home, tree, command)` — 출력을 모으지 않고 물려준 표준 출력·오류로 흘린다. 표준 입력도 물려준다.
+/// `verification.run(home, tree, command)` — 출력을 모으지 않고 물려준 표준 출력·오류로 흘린다. 표준 입력도 물려준다. 자식이
+/// 끝나면 git 읽기 기억을 버린다(뒤의 HEAD·설정 읽기가 자식이 지난 뒤의 값을 본다).
 pub fn run_inherited(ctx: &Ctx, tree: &Path, command: &str) -> Result<i64, EngineError> {
     ctx.out.flush();
     let streams = ctx.out.child_streams()?;
@@ -122,6 +123,7 @@ pub fn run_inherited(ctx: &Ctx, tree: &Path, command: &str) -> Result<i64, Engin
         .stdout(child_stdio(streams.stdout))
         .stderr(child_stdio(streams.stderr));
     let status = shell.status().map_err(|error| spawn_error(error, tree))?;
+    ctx.git.forget_remembered();
     exit_value(status)
 }
 
@@ -199,7 +201,7 @@ fn pump(index: usize, mut source: impl Read, sender: mpsc::Sender<(usize, std::i
 
 /// `_run_regression_cmd(cmd, cwd, env)` — 표준 출력·오류를 줄마다 되비추고(표준 출력은 `Out::text`, 오류는 `Out::err_text`) 표준
 /// 출력 전체를 돌려준다. 환경은 실행 맥락 환경에 `RUN_ENV_OVERRIDES` 와 `env_add` 를 얹는다. 표준 입력은 물려준다. 자식이 끝나고
-/// 두 파이프가 닫힐 때까지 기다린다.
+/// 두 파이프가 닫힐 때까지 기다리고 git 읽기 기억을 버린다.
 pub fn run_tee(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)]) -> Result<TeeOutput, EngineError> {
     let mut shell = shell_command(ctx.env, command)?;
     shell
@@ -245,6 +247,7 @@ pub fn run_tee(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)]) 
         reader.join().map_err(|_| EngineError::new("RuntimeError", "출력 읽기 스레드가 끝나지 못했다"))?;
     }
     let status = child.wait().map_err(|error| spawn_error(error, tree))?;
+    ctx.git.forget_remembered();
     if let Some(error) = failure {
         return Err(EngineError::new("OSError", format!("하위 프로세스 출력을 읽지 못했다: {error}")));
     }

@@ -19,7 +19,7 @@ use pm_infra::fs::{is_absent, is_dir, read_text, write_json_atomic, FsError};
 use pm_infra::git::git_head_at;
 use pm_infra::lease_store::session_name;
 use pm_infra::paths::display;
-use pm_infra::regression::{absolute_text, active_slot_path, fresh_head_at, run_platform_cells};
+use pm_infra::regression::{absolute_text, active_slot_path, run_platform_cells};
 use pm_infra::regression_store::{resolve_live_test_flag, resolve_regression_flag, LiveTestMode};
 use pm_infra::release::{
     ensure_record_folder, live_test_command, must_fix_block_guidance, refuse_release_for_must_fix, release_core_context,
@@ -194,7 +194,7 @@ fn record(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
     }
     ctx.out.line(&format!("live-test: $ {command}  (cwd={cwd_text})"));
     let rc = run(ctx, &cwd, &command)?;
-    let head = fresh_head_at(ctx.git, &cwd)?;
+    let head = git_head_at(ctx.git, &cwd).map_err(EngineError::from)?;
     let mut passed = rc == 0 && (commands.is_empty() || (!start_head.is_empty() && head == start_head));
     ensure_record_folder(&flag).map_err(EngineError::from)?;
     let mut record = vec![

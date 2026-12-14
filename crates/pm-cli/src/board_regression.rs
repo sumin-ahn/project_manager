@@ -15,7 +15,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::git::git_head_at;
 use pm_infra::paths::{display, slot_path};
 use pm_infra::regression::{
-    absolute_text, applied_command, core_record, fresh_head_at, leased_regression_workspaces, read_core_record, regression_slot_state,
+    absolute_text, applied_command, core_record, leased_regression_workspaces, read_core_record, regression_slot_state,
     slot_check_error, tree_verification, SlotState, TreeVerificationError,
 };
 use pm_infra::regression_store::{regression_flag_for, resolve_regression_flag, write_regression_flag, LiveTestMode};
@@ -137,7 +137,7 @@ fn run_and_record(ctx: &Ctx, tree: &Path, command: &str, flag: &Path, label: &st
     ctx.out.line(&format!("{label}: $ {command}  (cwd={tree_text})"));
     let rc = run(ctx, tree, command)?;
     let (mut status, mut recorded) = (if rc == 0 { "pass" } else { "fail" }, JValue::Int(i128::from(rc)));
-    if fresh_head_at(ctx.git, tree)? != expected {
+    if git_head_at(ctx.git, tree).map_err(EngineError::from)? != expected {
         (status, recorded) = ("fail", JValue::Str("head-drift".into()));
     }
     let record = core_record(&expected, status, recorded.clone(), &tree_text, command, session, ctx.clock);

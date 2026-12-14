@@ -965,6 +965,86 @@ fn platform_record_uses_engine_root_evidence_and_recorded_anchor_with_readonly_c
     ok(&check_at(&v, &v.head(&v.slot), &release));
 }
 
+/// 라이브 명령으로 쓸 스크립트(Unix `sh`, Windows `.cmd`) — 슬롯에서 `body` 의 git 명령을 하고 rc 0.
+fn live_script(v: &VerifyHome, name: &str, git_args: &str) -> String {
+    let folder = v.home.tmp.0.join("fake");
+    std::fs::create_dir_all(&folder).unwrap();
+    #[cfg(unix)]
+    let path = {
+        let path = folder.join(name);
+        common::fake_exec::write_executable(&path, &format!("#!/bin/sh\ngit {git_args}\nexit 0\n"));
+        path
+    };
+    #[cfg(windows)]
+    let path = {
+        let path = folder.join(format!("{name}.cmd"));
+        common::fake_exec::write_executable(&path, &format!("@echo off\r\ngit {git_args}\r\nexit /b 0\r\n"));
+        path
+    };
+    path.to_str().unwrap().to_string()
+}
+
+/// F-001: 라이브 명령이 실행 중 슬롯 `core.hooksPath` 를 지우거나 다른 훅 폴더로 바꾸면 증거 다시 확인이 그 뒤 값을 읽어
+/// `evidence-drift` 로 닫는다(rc 1, engine-root 기록 status fail). 자식이 끝난 뒤 git 읽기 기억을 버리는 규칙(`shell_run`)이 지킨다.
+#[test]
+fn live_command_that_changes_hooks_path_is_evidence_drift() {
+    for (tag, change) in [("drift-unset", "unset"), ("drift-other", "other")] {
+        let v = live_home(tag, Fake::Pass);
+        let engine = engine_root(&v);
+        hooks_to(&v, &v.slot, &engine);
+        v.platforms(&[("arm", &v.fake(Fake::Platform))]);
+        ok(&v.pm(&["regression", "run", "--task", TASK]));
+        let git_args = if change == "unset" {
+            "config --unset core.hooksPath".to_string()
+        } else {
+            let other = v.home.tmp.0.join("other-hooks");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("engine-root"), format!("{}\n", engine_root_other(&v).display())).unwrap();
+            format!("config core.hooksPath {}", other.display())
+        };
+        v.conf(&format!("qa.live.cmd={}", live_script(&v, &format!("live-{change}"), &git_args)));
+        let run = record_at(&v, &v.slot);
+        code(&run, 1);
+        assert!(run.err.contains("release red (rc=0). 릴리즈 차단."), "{change}: {run:?}");
+        let record = engine_live(&engine).expect("engine-root 라이브 시험 기록");
+        assert_eq!(text_field(&record, "status"), "fail", "{change}");
+        assert_eq!(text_field(&record, "rc"), "evidence-drift", "{change}");
+    }
+}
+
+/// F-004: core 를 잰 뒤 core `conf_anchor` 슬롯에서 `.git` 을 지우고 같은 HEAD 의 복제 트리를 `--cwd` 로 준 record 는 그 슬롯에서
+/// git 을 부르기 전에 엔진 오류(RuntimeError)로 끝난다. 기록은 진행 중 표시(pending fail) 그대로다(PM 홈 HEAD 를 읽어 다른 판정으로
+/// 넘어가지 않는다).
+#[test]
+fn core_anchor_on_gitless_slot_is_an_engine_error() {
+    let v = live_home("gitless-anchor", Fake::Pass);
+    ok(&v.pm(&["regression", "run", "--task", TASK]));
+    let release = v.home.tmp.0.join("release");
+    v.home.git(&v.home.tmp.0, &["clone", "-q", v.slot.to_str().unwrap(), release.to_str().unwrap()]);
+    let marker = v.slot.join(".git");
+    if marker.is_dir() {
+        std::fs::remove_dir_all(&marker).unwrap();
+    } else {
+        std::fs::remove_file(&marker).unwrap();
+    }
+    let run = record_at(&v, &release);
+    code(&run, 1);
+    assert!(run.err.starts_with("[엔진 오류] RuntimeError: 슬롯 'work/app_1' 의 폴더 "), "{run:?}");
+    assert!(run.err.contains("에 `.git` 이 없다"), "{run:?}");
+    assert!(!run.out.contains("live-test: pass") && !run.err.contains("live-test: fail"), "{run:?}");
+    let record = live_record(&v);
+    assert_eq!((text_field(&record, "status"), text_field(&record, "rc"), text_field(&record, "head")), ("fail".into(), "pending".into(), String::new()));
+}
+
+/// 다른 엔진 뿌리(표지를 갖춘 두 번째 폴더).
+fn engine_root_other(v: &VerifyHome) -> PathBuf {
+    let engine = v.home.tmp.0.join("engine-other");
+    std::fs::create_dir_all(engine.join(".project_manager/tools")).unwrap();
+    std::fs::create_dir_all(engine.join(".project_manager/.local")).unwrap();
+    std::fs::write(engine.join(".project_manager/tools/board.py"), "").unwrap();
+    engine
+}
+
 #[test]
 fn platform_evidence_in_called_copy_only_blocks_readonly_record() {
     let v = live_home("loc-copy-only", Fake::Pass);

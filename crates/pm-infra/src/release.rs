@@ -9,7 +9,7 @@ use crate::fs::{is_absent, is_dir, write_atomic, write_json_atomic, FsError};
 use crate::git::git_head_at;
 use crate::paths::display;
 use crate::regression::{
-    applied_command, core_record_problem, fresh_head_at, platform_test_commands_at, read_core_record, slot_check_error, tree_verification,
+    applied_command, core_record_problem, platform_test_commands_at, read_core_record, slot_check_error, tree_verification,
     PlatformConfigError, TreeVerificationError,
 };
 use crate::regression_store::{regression_flag_for, resolve_live_test_flag, resolve_regression_flag, LiveTestMode};
@@ -202,7 +202,7 @@ pub fn release_evidence_problem(ctx: &Ctx, data: &Fields, flag: &Path, rev: &str
             return Ok(Some("release coordinates invalid".into()));
         }
         slot_worktree_at(path).map_err(slot_check_error)?;
-        if fresh_head_at(ctx.git, path)? != rev {
+        if git_head_at(ctx.git, path)? != rev {
             return Ok(Some("release head drift".into()));
         }
     }

@@ -7,7 +7,7 @@
 use crate::clock::{now_utc, Clock};
 use crate::ctx::Ctx;
 use crate::fs::{is_absent, read_text, FsError};
-use crate::git::{git_head_at, GitRunner};
+use crate::git::git_head_at;
 use crate::lease_store::{session_name, LeaseReadError};
 use crate::paths::{display, leases_file, normalize_absolute, slot_path};
 use crate::regression_store::{regression_flag_for, resolve_regression_flag, LiveTestMode};
@@ -239,12 +239,6 @@ fn get<'a>(data: &'a Fields, key: &str) -> Option<&'a JValue> {
     data.iter().find(|(name, _)| name == key).map(|(_, value)| value)
 }
 
-/// 기억한 답을 쓰지 않는 HEAD 읽기 — 하위 프로세스(검증 명령)가 지나간 뒤 다시 확인하는 값이다.
-pub fn fresh_head_at(git: &dyn GitRunner, cwd: &Path) -> Result<String, EngineError> {
-    let output = git.run_fresh(cwd, &["rev-parse", "HEAD"], &[], None)?;
-    Ok(if output.code == 0 { pm_pycompat::pyfmt::py_strip(&output.stdout).to_string() } else { String::new() })
-}
-
 /// 슬롯 회귀 상태(`_SlotRegressionState.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotState {
@@ -349,7 +343,7 @@ pub fn core_record_problem(ctx: &Ctx, data: &Fields, tree: &str, head: &str, com
     if !core_record_green(data) {
         return Ok(Some(format!("RED (rc={})", py_str_value(get(data, "rc")))));
     }
-    if fresh_head_at(ctx.git, Path::new(tree))? != head {
+    if git_head_at(ctx.git, Path::new(tree))? != head {
         return Ok(Some("대상 트리 HEAD 불일치".into()));
     }
     Ok(None)
@@ -404,7 +398,7 @@ pub fn run_platform_cells(ctx: &Ctx, commands: &[(String, String)], cwd: &Path, 
     for (index, (name, command)) in commands.iter().enumerate() {
         ctx.out.line(&format!("regression platform[{name}]: $ {command}  (cwd={shown_cwd})"));
         let output = run_tee(ctx, cwd, command, &[(PLATFORM_ENV, name), (EXPECTED_HEAD_ENV, expected_head)])?;
-        let host_head = fresh_head_at(ctx.git, cwd)?;
+        let host_head = git_head_at(ctx.git, cwd)?;
         let verdict = platform_cell_verdict(name, expected_head, output.rc, &output.stdout, &host_head);
         cells.push(cell(name, command, verdict.head.clone(), verdict.status, verdict.rc.clone(), verdict.collected.clone(), ctx.clock));
         if verdict.passed {

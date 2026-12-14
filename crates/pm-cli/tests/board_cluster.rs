@@ -518,3 +518,58 @@ fn cluster_help_exposes_only_new_and_show() {
     ok(&run);
     assert!(run.out.contains("new") && run.out.contains("show") && !run.out.contains("replan"), "{run:?}");
 }
+
+/// `board lint --blocking` 표준 출력 가운데 묶음 종류 줄(`[cluster-…]`).
+fn cluster_lint_lines(run: &Run) -> Vec<String> {
+    run.out.lines().filter(|line| line.trim_start().trim_start_matches('✗').trim_start().starts_with("[cluster-")).map(str::to_string).collect()
+}
+
+/// Python `test_lint_reports_member_and_duplicate_as_advisory` — 묶음 기록이 board 에 없는 티켓을 가리키면 멤버 부재, 다른 묶음
+/// 기록이 같은 티켓을 담으면 중복 귀속. 두 종류 다 권고라 `--blocking` 에서 차단 표시(`✗`)가 붙지 않는다.
+#[test]
+fn lint_reports_member_and_duplicate_as_advisory() {
+    let (home, _slot) = env("cl-lint-advisory");
+    let first = issue(&home, "관측 멤버");
+    ok(&home.pm(&["cluster", "new", "obs", "--tickets", &first, "--task", TASK]));
+    let path = record_path(&home, "C-obs");
+    let (mut fm, body) = load(&path);
+    common::set(&mut fm, "tickets", seq(&[&first, "T-9998"]));
+    common::dump(&path, &fm, &body);
+    let (mut shadow, shadow_body) = load(&path);
+    common::set(&mut shadow, "id", s("C-shadow"));
+    common::set(&mut shadow, "tickets", seq(&[&first]));
+    common::set(&mut shadow, "branch", s("task/shadow"));
+    common::dump(&record_path(&home, "C-shadow"), &shadow, &shadow_body);
+    let run = home.pm(&["lint", "--blocking"]);
+    let lines = cluster_lint_lines(&run);
+    let kinds: std::collections::BTreeSet<&str> =
+        lines.iter().map(|line| line.trim_start().trim_start_matches('[').split(']').next().unwrap()).collect();
+    assert_eq!(kinds, [pm_core::ticket_lint::KIND_CLUSTER_DUPLICATE, pm_core::ticket_lint::KIND_CLUSTER_MEMBER].into_iter().collect(), "{run:?}");
+    for kind in &kinds {
+        assert!(pm_core::lint_report::is_advisory(kind), "{kind}");
+    }
+    assert!(lines.iter().all(|line| line.starts_with("    [")), "권고 줄은 차단 표시 없이 들여 쓴다: {lines:?}");
+    assert!(lines.contains(&format!("    [cluster-duplicate] {first}: 중복 귀속: C-obs, C-shadow — 티켓은 한 묶음에만 속한다")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("    [cluster-member-missing] C-obs: 멤버 티켓 부재: T-9998")), "{lines:?}");
+}
+
+/// Python `test_lint_clusters_reads_only_the_records` — lint 는 묶음 기록 파일만 읽는다. 코드 트리에서 통합 브랜치를 지워도
+/// 멤버 부재만 나오고 통합 브랜치를 말하는 줄은 없다.
+#[test]
+fn lint_clusters_reads_only_the_records() {
+    let (home, first_slot, _second) = split_env("cl-lint-records");
+    let first = issue(&home, "기록만 읽는다");
+    ok(&home.pm(&["cluster", "new", "record", "--tickets", &first, "--task", TASK, "--repo", "code", "--slot", "1"]));
+    assert!(branch_exists(&home, &first_slot, "task/record"));
+    home.git(&first_slot, &["checkout", "-q", "main"]);
+    home.git(&first_slot, &["branch", "-D", "task/record"]);
+    let path = record_path(&home, "C-record");
+    let (mut fm, body) = load(&path);
+    common::set(&mut fm, "tickets", seq(&[&first, "T-9998"]));
+    common::dump(&path, &fm, &body);
+    let run = home.pm(&["lint", "--blocking"]);
+    let lines = cluster_lint_lines(&run);
+    assert_eq!(lines.len(), 1, "{run:?}");
+    assert!(lines[0].starts_with("    [cluster-member-missing] C-record: 멤버 티켓 부재: T-9998"), "{lines:?}");
+    assert!(!run.out.contains("통합 브랜치") && !run.err.contains("통합 브랜치"), "{run:?}");
+}

@@ -21,6 +21,10 @@ LEASES = ".project_manager/.local/worktree-leases.json"
 ROUNDS_RECORD = ".project_manager/.local/review_rounds.json"
 SCRIPT = "fakeverify.py"
 SECTION_TICKET = "T-0100"
+# 설계 근거가 없는 티켓(design: required, 설계 절 없음, architect 라운드 없음) — developer 라운드 거절 갈래.
+NO_DESIGN_TICKET = "T-0101"
+# 다른 다중 묶음에 속하지 않은 새 티켓(M17 의 셋째 발행) — 부모 기록 판정 갈래의 멤버.
+PARENT_CASE_TICKET = "T-0009"
 FAKE_SCRIPT = '''import json, os, subprocess, sys
 mode = sys.argv[1]
 def marker(**changes):
@@ -31,6 +35,8 @@ if mode == "fail":
     sys.exit(3)
 if mode == "commit":
     subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "during-run"], check=True)
+elif mode == "unset-hooks":
+    subprocess.run(["git", "config", "--unset", "core.hooksPath"], check=True)
 elif mode == "env":
     # 물려받은 표준 출력에 바이트로 쓴다(Windows 텍스트 출력의 CRLF 가 두 판 출력에 그대로 남아 줄 끝 규칙과 엇갈리지 않게).
     line = "PYTHONUTF8=" + os.environ.get("PYTHONUTF8", "") + " PYTHONIOENCODING=" + os.environ.get("PYTHONIOENCODING", "")
@@ -51,6 +57,11 @@ SECTION_SPEC = (
     "---\nid: T-0100\ntitle: 라운드 자리\nstatus: open\nclaimed_by: null\nestimate: medium\ndesign: done\n---\n\n"
     "# T-0100 — 라운드 자리\n\n## 목표\n라운드를 연다.\n\n## 인터페이스\n명령 하나.\n\n## 결정\n파일 하나.\n\n"
     "## 설계\n- **경계 실측**: 픽스처\n- **불변식**: 범위 밖\n- **표면 상한**: 1건\n- **테스트 전략**: 정상·실패\n\n"
+    "## 완료 조건 (Definition of Done)\n- [ ] 검증\n\n## 참고\n- 없음\n"
+)
+NO_DESIGN_SPEC = (
+    "---\nid: T-0101\ntitle: 설계 없는 자리\nstatus: open\nclaimed_by: null\nestimate: medium\ndesign: required\n---\n\n"
+    "# T-0101 — 설계 없는 자리\n\n## 목표\n구현 라운드를 연다.\n\n## 인터페이스\n명령 하나.\n\n## 결정\n파일 하나.\n\n"
     "## 완료 조건 (Definition of Done)\n- [ ] 검증\n\n## 참고\n- 없음\n"
 )
 MUST_FIX_RECORD = json.dumps({"T-0001": {"count": 1, "confirm_fix": 0, "rounds": [
@@ -140,9 +151,10 @@ def clusters(h: Home) -> list[dict]:
         step("M17 다른 묶음 멤버", "cluster", "new", "solo", "--tickets", "T-0001", "--task", TASK),
         step("M17 분리 HEAD", "cluster", "new", "detached", "--tickets", "T-0002", "--task", TASK,
              before=[["home-git", *slot_git, "checkout", "-q", "--detach"]]),
-        step("M17 부모 기록 없는 브랜치", "cluster", "new", "orphan", "--tickets", "T-0002", "--task", TASK,
+        step("M17 발행 셋", "new", "부모 기록 멤버", "--task", TASK),
+        step("M17 부모 기록 없는 브랜치", "cluster", "new", "orphan", "--tickets", PARENT_CASE_TICKET, "--task", TASK,
              before=[["home-git", *slot_git, "checkout", "-q", TASK], ["home-git", *slot_git, "branch", "task/orphan"]]),
-        step("M17 부모 기록 반쪽", "cluster", "new", "half", "--tickets", "T-0002", "--task", TASK,
+        step("M17 부모 기록 반쪽", "cluster", "new", "half", "--tickets", PARENT_CASE_TICKET, "--task", TASK,
              before=[["home-git", *slot_git, "branch", "task/half"],
                      ["home-git", *slot_git, "config", "branch.task/half.pm-parent", TASK]]),
         step("M17 인자 오류", "cluster", "new", "x"),
@@ -184,7 +196,8 @@ def section_add(h: Home) -> list[dict]:
     return [
         step("M23 architect", "section-add", SECTION_TICKET, "--role", "architect", before=[spec]),
         step("M23 --label", "section-add", SECTION_TICKET, "--role", "architect", "--label", "재설계"),
-        step("M23 developer", "section-add", SECTION_TICKET, "--role", "developer"),
+        step("M23 developer", "section-add", NO_DESIGN_TICKET, "--role", "developer",
+             before=[["write", f".project_manager/board/tickets/open/{NO_DESIGN_TICKET}-sa.md", NO_DESIGN_SPEC]]),
         step("M23 묶음 소유", "section-add", "T-0001", "--role", "developer"),
         step("M23 discarded", "section-add", "T-0005", "--role", "architect"),
         step("M23 없는 티켓", "section-add", "T-9999", "--role", "architect"),
@@ -266,6 +279,21 @@ def broken_sidecar(h: Home) -> list[dict]:
     ]
 
 
+def hooks_path_drift(h: Home) -> list[dict]:
+    """M30 — 라이브 명령이 실행 중 슬롯 `core.hooksPath` 를 지우면 증거 다시 확인이 evidence-drift 로 닫는다(F-001)."""
+    engine = h.home / "engine-c"
+    hooks = h.home / "hooks-c"
+    prepare = [h.script(), h.verify(f"command: {h.command('pass')}"), h.live("unset-hooks"), h.platforms(("arm", "platform")),
+               ["write", "engine-c/.project_manager/tools/board.py", ""],
+               ["write", "engine-c/.project_manager/.local/.keep", ""],
+               ["write", "hooks-c/engine-root", f"{engine}\n"],
+               ["home-git", "-C", SLOT, "config", "core.hooksPath", str(hooks)]]
+    return [
+        step("M30 core run", "regression", "run", "--task", TASK, before=prepare),
+        step("M30 라이브 중 hooksPath 지움", "live-test", "record", "--cwd", SLOT),
+    ]
+
+
 def scenarios(home: Path) -> list[tuple[str, list[dict]]]:
     """홈 B 의 4단계 하위 명령 시나리오(시나리오마다 떠 둔 홈에서 다시 시작한다)."""
     h = Home(home)
@@ -279,4 +307,5 @@ def scenarios(home: Path) -> list[tuple[str, list[dict]]]:
         ("R4-04 M27 릴리즈 증거", release_evidence(h)),
         ("R4-04 M28 none·순회", none_and_walk(h)),
         ("R4-04 M29 sidecar 무효", broken_sidecar(h)),
+        ("R4-04 M30 hooksPath 바뀜", hooks_path_drift(h)),
     ]
