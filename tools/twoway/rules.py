@@ -56,6 +56,32 @@
   실행 파일 안 틀이 대신한다). Python 목록에서 내는 자리가 그 넷인 줄을 뺀다.
   그리기 원본 표기: Python 그리기 오류 글의 원본 표기는 체크아웃 절대 경로(`(<저장소 뿌리>/<키>)`)이고 Rust 는 출하 파일 키(`(<키>)`)다
   (설계 D1). `draw` 줄에서 저장소 뿌리 앞부분을 떼고 Windows 의 역사선을 `/` 로 본다.
+- 6단계 설치 파일 쓰기·에이전트 카드 묶음(R6-02, `stage6_install.py`): 설치 구동기 Python 출력에는 '엔진 사본 자리'·'진입 스크립트
+  자리' 를 늘 건다(`strip_install_engine_copy`): 계획 줄 가운데 대상이 홈의 `.project_manager/tools/` 아래이거나 홈 맨 위 진입 스크립트
+  넷인 줄을 빼고 `  copied <수>` 를 뺀 계획 줄 수만큼 줄이며, 그 경로의 `[keep]`·`[lacking]` 줄과 끝 상태 트리·`git status` 의 그 경로도
+  뺀다. 같은 날 백업 폴더(`.pm_import_backups/<날짜>/`) 아래의 그 자리 사본도 같다. 사례가 적은 이름 붙은 규칙
+  여덟(`explain_install_case`)은 그 사례에만 건다.
+  출하 파일 자리 링크 거절(D1): Python 0(링크를 백업하고 덮음), Rust 1·표준 출력 없음·표준 오류 `오류: dst 위치가 symlink 입니다: `
+  한 줄·Rust 끝 상태가 실행 전과 같을 때.
+  카드 자리 링크·폴더 거절(D2~D4): Rust 1·표준 출력 없음·표준 오류가 `[엔진 오류] UnsafeDestPathError: dst 위치가 symlink 입니다: `
+  또는 `[엔진 오류] FileVsDirConflict: ` 한 줄·Rust 끝 상태가 실행 전과 같을 때(Python 은 링크를 따라 밖에 쓰거나 traceback).
+  쓰기 중 OS 오류 한 줄(D5, D9): 두 판 1, 표준 출력 같음, Python 표준 오류가 앞 줄들 뒤 traceback 하나로 끝나고 그 끝 줄이
+  `PermissionError: ` 로 시작하며 Rust 표준 오류가 같은 앞 줄들 뒤 `[엔진 오류] ` + 그 끝 줄 한 줄일 때. 끝 상태는 따로 맞댄다.
+  설치 기록 읽기 실패는 엔진 오류(D6, D20): Python 0·표준 오류에 `경고: 설치 기록 형식이 올바르지 않아 ` 줄, Rust 1·표준 출력 없음·
+  표준 오류가 `[엔진 오류] InstallReceiptError: 설치 기록 형식이 올바르지 않습니다 (` 한 줄이고 두 글의 괄호 안(경로: 사유)이 같으며
+  Rust 끝 상태가 실행 전과 같을 때(board init 앞에서 멈춤).
+  설치 기록 schema 를 보지 않음(D7): 두 판 0, Python 표준 오류의 `경고: 설치 기록 schema ` 줄을 뺀 글이 Rust 표준 오류와 같고 Rust
+  표준 출력이 Python 표준 출력 뒤에 카드 줄(`  ✓ 에이전트 카드 N개를 …`)과 다시 열기 알림이 붙은 꼴이며, 끝 상태는 어댑터 트리에서 Rust
+  쪽에만 있는 파일(그린 카드)을 빼면 같을 때.
+  git 저장소가 아닌 설치 대상(D10): Python 0, Rust 1·표준 출력 없음·표준 오류가 `[엔진 오류] RuntimeError: git 저장소 최상위가
+  아닙니다(`.git` 없음): ` 한 줄·Rust 끝 상태가 실행 전과 같을 때.
+  init 인자 해석(clap)(D14): 종료 코드가 같고 0 이면 Python 표준 출력이 `usage: pm-config init` 으로, Rust 가 `Usage: pm config init`
+  으로 시작하며 표준 오류가 같을 때, 2 면 표준 출력이 같고 Python 표준 오류가 `usage: pm-config` 로 시작해
+  `error: unrecognized arguments: ` 를 담고 Rust 표준 오류가 clap 오류 꼴일 때.
+  그리기 오류 글의 카드 원본 표기(D15): 두 판 1, Python 표준 오류의 `렌더 산출물 (<…>/pm_engine/agent_cards/<하네스>/<이름>)` 을 Rust
+  표준 오류의 `렌더 산출물 (templates/<판>/<…>/<이름>)` 으로 바꾸면(이름이 같을 때만) 두 표준 오류가 같을 때.
+  설치 기록 경고 줄 차례(D20): 두 판 0, Python 표준 오류에 `경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: ` 줄이 하나
+  있고 Rust 표준 오류가 그 줄을 맨 앞으로 옮긴 Python 표준 오류와 같을 때(Rust 는 설치 기록을 board init 앞에서 읽는다).
 - 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
   `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
 - 부트스트랩 대조의 규칙 넷(T-1140 설계 20장, `bootstrap_outputs`·`bootstrap_state`, 9단계 표기 바꾸기까지):
@@ -103,10 +129,22 @@ RULE_COMMAND_NOTATION = "명령 표기"
 RULE_KST_TIME = "KST 시각"
 RULE_RECORD_TIME = "기록 시각"
 RULE_LOCAL_DATE = "현지 날짜"
+RULE_DEST_LINK_REFUSAL = "출하 파일 자리 링크 거절"
+RULE_CARD_PLACE_REFUSAL = "카드 자리 링크·폴더 거절"
+RULE_WRITE_OS_ERROR = "쓰기 중 OS 오류 한 줄"
+RULE_RECEIPT_READ_ERROR = "설치 기록 읽기 실패는 엔진 오류"
+RULE_RECEIPT_SCHEMA = "설치 기록 schema 를 보지 않음"
+RULE_NOT_GIT_TARGET = "git 저장소가 아닌 설치 대상"
+RULE_INIT_CLAP = "init 인자 해석(clap)"
+RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
+RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY,
               RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
-              RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE)
+              RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
+              RULE_DEST_LINK_REFUSAL, RULE_CARD_PLACE_REFUSAL, RULE_WRITE_OS_ERROR, RULE_RECEIPT_READ_ERROR,
+              RULE_RECEIPT_SCHEMA, RULE_NOT_GIT_TARGET, RULE_INIT_CLAP, RULE_CARD_RENDER_SOURCE,
+              RULE_RECEIPT_WARNING_ORDER)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -148,6 +186,7 @@ _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 t
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
     r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+_PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
 _LINT_HEAD_RE = re.compile(r"^⚠️  (\d+) lint issue\(s\)(.*)$", re.M)
@@ -730,6 +769,267 @@ def bootstrap_state(python_state: dict, rust_state: dict, *, known_times: frozen
     return [name for name in RULE_NAMES if name in applied]
 
 
+# ── 6단계 설치 파일 쓰기·에이전트 카드(R6-02) ──
+_INSTALL_ENGINE_COPY = ".project_manager/tools"
+_INSTALL_BACKUP_DIR = ".pm_import_backups"
+_INSTALL_ENTRY_SCRIPTS = ("pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd")
+_PLAN_LINE_RE = re.compile(r"  \[(?:copy|copy · git-safe|backup\+copy)\] (.+?)(?:  \(.*\))?\n?")
+# 그대로 두는 줄(`[keep] <경로>`)과 출하본이 없는 줄(`[lacking] <경로> <판>`) — 경로는 홈 상대다.
+_KEPT_LINE_RE = re.compile(r"  \[(?:keep|lacking)\] (\S+)(?: \S+)?\n?")
+_COPIED_LINE_RE = re.compile(r"  copied (\d+)\n")
+_TRACEBACK_HEAD = "Traceback (most recent call last):\n"
+_CHAIN_LINES = ("During handling of the above exception, another exception occurred:",
+                "The above exception was the direct cause of the following exception:")
+_CARD_DRAWN_RE = re.compile(r"  ✓ 에이전트 카드 \d+개를 이 PC 의 local\.conf 값으로 그렸습니다\n(Claude·Codex 세션은 새로 열면 새 카드를 쓴다\.\n)?")
+_PYTHON_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \(([^()]*/pm_engine/agent_cards/[^/()]+/([^/()]+))\)")
+_RUST_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \((templates/[^()]*/([^/()]+))\)")
+_CLAP_ERROR_RE = re.compile(r"error: .*For more information, try '--help'\.\n", re.S)
+
+
+def _install_path_rule(relative: str) -> str | None:
+    """엔진 사본·진입 스크립트 자리면 그 규칙 이름. 같은 날 백업 폴더(`.pm_import_backups/<날짜>/`) 아래의 그 자리 사본도 같다."""
+    parts = relative.split("/")
+    if parts[0] == _INSTALL_BACKUP_DIR and len(parts) > 2:
+        relative = "/".join(parts[2:])
+    if relative == _INSTALL_ENGINE_COPY or relative.startswith(_INSTALL_ENGINE_COPY + "/"):
+        return RULE_ENGINE_COPY
+    if relative in _INSTALL_ENTRY_SCRIPTS:
+        return RULE_ENTRY_SCRIPTS
+    return None
+
+
+def strip_install_engine_copy(python_stdout: bytes, python_tree: dict, python_status: str | None,
+                              home: str) -> tuple[bytes, dict, str | None, list[str]]:
+    """엔진 사본 자리·진입 스크립트 자리의 설치 갈래 — (표준 출력, 트리, git 상태, 적용한 규칙)."""
+    applied: set[str] = set()
+    prefix = home.rstrip("/\\") + os.sep
+    kept, removed = [], 0
+    for line in python_stdout.decode("utf-8", "replace").splitlines(keepends=True):
+        match = _PLAN_LINE_RE.fullmatch(line)
+        rule = None
+        if match and match.group(1).startswith(prefix):
+            rule = _install_path_rule(match.group(1)[len(prefix):].replace("\\", "/"))
+            removed += bool(rule)
+        elif kept_match := _KEPT_LINE_RE.fullmatch(line):
+            rule = _install_path_rule(kept_match.group(1))
+        if rule:
+            applied.add(rule)
+            continue
+        kept.append(line)
+    if removed:
+        kept = [f"  copied {int(copied.group(1)) - removed}\n" if (copied := _COPIED_LINE_RE.fullmatch(line)) else line
+                for line in kept]
+    tree = {}
+    for relative, value in python_tree.items():
+        rule = _install_path_rule(relative)
+        if rule:
+            applied.add(rule)
+        else:
+            tree[relative] = value
+    status = python_status
+    if python_status is not None:
+        status_lines = python_status.splitlines(keepends=True)
+        status = "".join(line for line in status_lines if not _install_path_rule(line[3:].rstrip("\n")))
+    return "".join(kept).encode("utf-8"), tree, status, [name for name in RULE_NAMES if name in applied]
+
+
+def _text(data: bytes) -> str:
+    return data.decode("utf-8", "replace")
+
+
+def _single_line(text: str, start: str) -> bool:
+    return text.startswith(start) and text.endswith("\n") and "\n" not in text[:-1]
+
+
+def _traceback_split(text: str) -> tuple[str, str] | None:
+    """(첫 traceback 앞 글, 마지막 traceback 끝 줄). 예외 연쇄(`raise exc` 로 다시 올린 꼴)는 traceback 이 여럿이고 그 사이는 연쇄
+    안내 줄뿐이다. traceback 이 없거나 끝 줄이 들여쓴 줄이거나 연쇄 사이에 다른 글이 끼면 None."""
+    if _TRACEBACK_HEAD not in text or not text.endswith("\n"):
+        return None
+    before, _, rest = text.partition(_TRACEBACK_HEAD)
+    lines = rest.splitlines()
+    last = lines[-1]
+    if last.startswith((" ", "\t")):
+        return None
+    for line in lines[:-1]:
+        if not line.startswith((" ", "\t")) and line not in _CHAIN_LINES and line + "\n" != _TRACEBACK_HEAD and line:
+            # 연쇄 앞 traceback 의 끝 줄(예외 글)은 연쇄 안내 줄 바로 앞에만 있다.
+            following = lines[lines.index(line) + 1:lines.index(line) + 3]
+            if not any(item in _CHAIN_LINES for item in following):
+                return None
+    return before, last
+
+
+def _refusal(rust: tuple, rust_state: dict, before: dict, starts: tuple[str, ...]) -> bool:
+    text = _text(rust[2])
+    return (rust[0] == 1 and rust[1] == b"" and any(_single_line(text, start) for start in starts)
+            and rust_state == before)
+
+
+def _parenthesized(text: str, start: str) -> str | None:
+    """`start (` 바로 뒤에서 짝 맞는 `)` 까지의 글."""
+    index = text.find(start + " (")
+    if index < 0:
+        return None
+    depth, begin = 0, index + len(start) + 1
+    for position in range(begin, len(text)):
+        if text[position] == "(":
+            depth += 1
+        elif text[position] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[begin + 1:position]
+    return None
+
+
+def explain_install_case(rule: str, before: dict, python: tuple, python_state: dict, rust: tuple,
+                         rust_state: dict) -> tuple[tuple, dict] | None:
+    """사례에 적은 이름 붙은 규칙 하나 — 조건이 맞으면 설명한 몫을 Rust 것으로 바꾼 (Python (종료 코드, 표준 출력, 표준 오류),
+    Python 끝 상태), 아니면 None. 결과(종료 코드·출력)가 갈리는 거절 규칙은 Rust 쪽 전부를 돌려준다(Rust 끝 상태가 실행 전과 같음을 본
+    뒤다)."""
+    python_text, rust_text = _text(python[2]), _text(rust[2])
+    whole_rust = (rust, rust_state)
+    if rule == RULE_DEST_LINK_REFUSAL:
+        return whole_rust if python[0] == 0 and _refusal(rust, rust_state, before, ("오류: dst 위치가 symlink 입니다: ",)) else None
+    if rule == RULE_CARD_PLACE_REFUSAL:
+        starts = ("[엔진 오류] UnsafeDestPathError: dst 위치가 symlink 입니다: ", "[엔진 오류] FileVsDirConflict: ",
+                  "[엔진 오류] AncestorConflict: dst 조상 경로가 symlink 입니다: ")
+        return whole_rust if _refusal(rust, rust_state, before, starts) else None
+    if rule == RULE_NOT_GIT_TARGET:
+        start = "[엔진 오류] RuntimeError: git 저장소 최상위가 아닙니다(`.git` 없음): "
+        return whole_rust if python[0] == 0 and _refusal(rust, rust_state, before, (start,)) else None
+    if rule == RULE_RECEIPT_READ_ERROR:
+        start = "[엔진 오류] InstallReceiptError: 설치 기록 형식이 올바르지 않습니다"
+        warning = next((line for line in python_text.splitlines() if line.startswith("경고: 설치 기록 형식이 올바르지 않아 ")), None)
+        if python[0] != 0 or warning is None or not _refusal(rust, rust_state, before, (start,)):
+            return None
+        same = _parenthesized(warning, "경고: 설치 기록 형식이 올바르지 않아 증거 추론으로 판정합니다") == _parenthesized(rust_text, start)
+        return whole_rust if same and _parenthesized(rust_text, start) is not None else None
+    if rule == RULE_WRITE_OS_ERROR:
+        split = _traceback_split(python_text)
+        if python[0] != 1 or rust[0] != 1 or split is None:
+            return None
+        head, last = split
+        if not last.startswith(_PERMISSION_PREFIX) or not rust_text.startswith(head):
+            return None
+        rust_last = rust_text[len(head):]
+        python_name = last[len(_PERMISSION_PREFIX):].strip("'")
+        if rust_last not in (f"[엔진 오류] {last}\n", f"[엔진 오류] {_PERMISSION_PREFIX}'{python_name.replace(chr(92), '/').rsplit('/', 1)[-1]}'\n"):
+            return None
+        return (python[0], python[1], rust[2]), python_state
+    if rule == RULE_RECEIPT_SCHEMA:
+        lines = python_text.splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith("경고: 설치 기록 schema ")]
+        if python[0] != 0 or rust[0] != 0 or len(kept) == len(lines) or "".join(kept) != rust_text:
+            return None
+        drawn = _CARD_DRAWN_RE.search(_text(rust[1]))
+        if drawn is None or drawn.end() != len(_text(rust[1])) or _CARD_DRAWN_RE.search(_text(python[1])):
+            return None
+        python_adapters, rust_adapters = python_state.get("adapters", {}), rust_state.get("adapters", {})
+        trimmed = {name: {key: value for key, value in tree.items() if key in python_adapters.get(name, {})}
+                   for name, tree in rust_adapters.items()}
+        if trimmed != python_adapters or trimmed == rust_adapters:
+            return None
+        # 카드 줄·다시 열기 알림과 그린 카드만 Rust 것으로 둔다(나머지 출력·상태는 뒤 비교가 맞댄다).
+        return (python[0], python[1] + drawn.group(0).encode("utf-8"), rust[2]), {**python_state, "adapters": rust_adapters}
+    if rule == RULE_INIT_CLAP:
+        if python[0] != rust[0]:
+            return None
+        if python[0] == 0:
+            ok = (_text(python[1]).startswith("usage: pm-config init") and _text(rust[1]).startswith("Usage: pm config init")
+                  and python[2] == rust[2])
+            return ((python[0], rust[1], rust[2]), python_state) if ok else None
+        ok = (python[0] == PARSE_ERROR_EXIT_CODE and python[1] == rust[1] and python_text.startswith("usage: pm-config")
+              and "error: unrecognized arguments: " in python_text and bool(_CLAP_ERROR_RE.fullmatch(rust_text)))
+        return ((python[0], python[1], rust[2]), python_state) if ok else None
+    if rule == RULE_RECEIPT_WARNING_ORDER:
+        lines = python_text.splitlines(keepends=True)
+        warnings = [line for line in lines if line.startswith("경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: ")]
+        if python[0] != 0 or rust[0] != 0 or len(warnings) != 1 or lines.index(warnings[0]) == 0:
+            return None
+        moved = warnings[0] + "".join(line for line in lines if line is not warnings[0])
+        return ((python[0], python[1], rust[2]), python_state) if moved == rust_text else None
+    if rule == RULE_CARD_RENDER_SOURCE:
+        python_match, rust_match = _PYTHON_CARD_SOURCE_RE.search(python_text), _RUST_CARD_SOURCE_RE.search(rust_text)
+        if python[0] != 1 or rust[0] != 1 or not python_match or not rust_match or python_match.group(2) != rust_match.group(2):
+            return None
+        rewritten = python_text.replace(python_match.group(1), rust_match.group(1))
+        return ((python[0], python[1], rewritten.encode("utf-8")), python_state) if rewritten == rust_text else None
+    raise ValueError(f"모르는 설치 규칙: {rule}")
+
+
+def install_self_check_cases() -> list:
+    """6단계 설치 규칙의 자체 시험 쌍 — 규칙마다 설명하는 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
+    before = {"home": {"a": "f x 0"}, "outside": {}}
+    after = {"home": {"a": "f y 0"}, "outside": {}}
+    tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
+    link = (1, b"", "오류: dst 위치가 symlink 입니다: /h/a. 링크를 따라가면\n".encode())
+    card = (1, b"", "[엔진 오류] UnsafeDestPathError: dst 위치가 symlink 입니다: /h/a\n".encode())
+    folder = (1, b"", "[엔진 오류] FileVsDirConflict: dst 가 디렉토리\n".encode())
+    not_git = (1, b"", "[엔진 오류] RuntimeError: git 저장소 최상위가 아닙니다(`.git` 없음): /h\n".encode())
+    warning = "앞\n경고: 설치 기록 형식이 올바르지 않아 증거 추론으로 판정합니다 (/h/i.json: bad (char 1)). 수정 경로: x\n"
+    receipt = "[엔진 오류] InstallReceiptError: 설치 기록 형식이 올바르지 않습니다 (/h/i.json: bad (char 1)). 수정 경로: x.\n"
+    os_python = (1, b"plan\n", f"앞\n{tb}PermissionError: [Errno 13] Permission denied: 'a.md'\n".encode())
+    os_rust = (1, b"plan\n", "앞\n[엔진 오류] PermissionError: [Errno 13] Permission denied: 'a.md'\n".encode())
+    drawn = "  ✓ 에이전트 카드 1개를 이 PC 의 local.conf 값으로 그렸습니다\nClaude·Codex 세션은 새로 열면 새 카드를 쓴다.\n"
+    schema_python = (0, b"init\n", "앞\n경고: 설치 기록 schema 3 는 새롭습니다\n".encode())
+    schema_rust = (0, ("init\n" + drawn).encode(), "앞\n".encode())
+    cards_python = {"x": 1, "adapters": {".claude": {"agents/a.md": "f 1 0"}}}
+    cards_rust = {"x": 1, "adapters": {".claude": {"agents/a.md": "f 1 0", "agents/b.md": "f 2 0"}}}
+    leak = "[중단] 에이전트 카드를 그리지 못했습니다: 렌더 산출물 ({}) 위반 — 토큰\n"
+    leak_python = (1, b"o\n", leak.format("/h/.project_manager/tools/pm_engine/agent_cards/claude/developer.md").encode())
+    leak_rust = (1, b"o\n", leak.format("templates/claude_code/.claude/agents/developer.md").encode())
+    leak_other = (1, b"o\n", leak.format("templates/claude_code/.claude/agents/architect.md").encode())
+    clap = b"error: unexpected argument '--bogus' found\n\nUsage: pm config init [OPTIONS]\n\nFor more information, try '--help'.\n"
+    argparse_error = "usage: pm-config [-h] {list}\npm-config: error: unrecognized arguments: --bogus\n".encode()
+    order_python = "  ⚠ 작업 폴더 없음\n경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: zzz (/h/i.json).\n".encode()
+    order_rust = "경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: zzz (/h/i.json).\n  ⚠ 작업 폴더 없음\n".encode()
+    explain = explain_install_case
+    return [
+        (explain(RULE_DEST_LINK_REFUSAL, before, (0, b"p", b""), after, link, before), (link, before)),
+        (explain(RULE_DEST_LINK_REFUSAL, before, (0, b"p", b""), after, link, after), None),
+        (explain(RULE_CARD_PLACE_REFUSAL, before, (0, b"", b""), after, card, before), (card, before)),
+        (explain(RULE_CARD_PLACE_REFUSAL, before, (1, b"", b"tb"), after, folder, before), (folder, before)),
+        (explain(RULE_CARD_PLACE_REFUSAL, before, (0, b"", b""), after, (1, b"o\n", card[2]), before), None),
+        (explain(RULE_NOT_GIT_TARGET, before, (0, b"p", b""), after, not_git, before), (not_git, before)),
+        (explain(RULE_NOT_GIT_TARGET, before, (1, b"p", b""), after, not_git, before), None),
+        (explain(RULE_RECEIPT_READ_ERROR, before, (0, b"", warning.encode()), before, (1, b"", receipt.encode()), before),
+         ((1, b"", receipt.encode()), before)),
+        (explain(RULE_RECEIPT_READ_ERROR, before, (0, b"", warning.replace("bad", "other").encode()), before,
+                 (1, b"", receipt.encode()), before), None),
+        (explain(RULE_WRITE_OS_ERROR, before, os_python, after, os_rust, after), ((1, b"plan\n", os_rust[2]), after)),
+        (explain(RULE_WRITE_OS_ERROR, before, os_python, after, (1, b"plan\n", os_rust[2].replace(b"a.md", b"b.md")), after), None),
+        (explain(RULE_WRITE_OS_ERROR, before, (1, b"o\n", os_python[2].replace(b"'a.md'", b"'/h/x/a.md'")), after, (1, b"p\n", os_rust[2]),
+                 after), ((1, b"o\n", os_rust[2]), after)),
+        (explain(RULE_WRITE_OS_ERROR, before, (1, b"plan\n", os_python[2].replace(b"PermissionError", b"KeyError")), after,
+                 (1, b"plan\n", os_rust[2].replace(b"PermissionError", b"KeyError")), after), None),
+        (explain(RULE_RECEIPT_SCHEMA, before, schema_python, cards_python, schema_rust, cards_rust), (schema_rust, cards_rust)),
+        (explain(RULE_RECEIPT_SCHEMA, before, schema_python, {"x": 1, "adapters": {".claude": {"agents/c.md": "f 3 0"}}}, schema_rust,
+                 cards_rust), None),
+        (explain(RULE_RECEIPT_SCHEMA, before, schema_python, cards_python, (0, b"init\n", b"\xec\x95\x9e\n"), cards_rust), None),
+        (explain(RULE_INIT_CLAP, before, (0, b"usage: pm-config init [-h]\n", b""), before, (0, b"Usage: pm config init [OPTIONS]\n", b""),
+                 before), ((0, b"Usage: pm config init [OPTIONS]\n", b""), before)),
+        (explain(RULE_INIT_CLAP, before, (2, b"", argparse_error), before, (2, b"", clap), before), ((2, b"", clap), before)),
+        (explain(RULE_INIT_CLAP, before, (2, b"", argparse_error), before, (1, b"", clap), before), None),
+        (explain(RULE_CARD_RENDER_SOURCE, before, leak_python, before, leak_rust, before), ((1, b"o\n", leak_rust[2]), before)),
+        (explain(RULE_CARD_RENDER_SOURCE, before, leak_python, before, leak_other, before), None),
+        (explain(RULE_RECEIPT_WARNING_ORDER, before, (0, b"o", order_python), before, (0, b"p", order_rust), before),
+         ((0, b"o", order_rust), before)),
+        (explain(RULE_RECEIPT_WARNING_ORDER, before, (0, b"o", order_rust), before, (0, b"p", order_rust), before), None),
+        (strip_install_engine_copy("  [copy] /h/.project_manager/tools/a.py\n  [copy] /h/pm-config.sh\n  [copy] /h/a.md\n"
+                                   "  copied 3\n".encode(), {".project_manager/tools": "d", "a.md": "f"}, "?? pm-update.cmd\n?? a.md\n",
+                                   "/h") if os.sep == "/" else None,
+         ("  [copy] /h/a.md\n  copied 1\n".encode(), {"a.md": "f"}, "?? a.md\n", [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS])
+         if os.sep == "/" else None),
+        (strip_install_engine_copy("  [keep] pm-config.sh\n  [keep] a.md\n  [lacking] pm-update.sh claude_code\n".encode(),
+                                   {".pm_import_backups/d/.project_manager/tools/x.py": "f", ".pm_import_backups/d/a.md": "f"},
+                                   None, "/h"),
+         ("  [keep] a.md\n".encode(), {".pm_import_backups/d/a.md": "f"}, None, [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS])),
+        (strip_install_engine_copy(b"  [copy] /h/a.md\n  copied 1\n", {"a.md": "f"}, None, "/h"),
+         (b"  [copy] /h/a.md\n  copied 1\n", {"a.md": "f"}, None, [])),
+    ]
+
+
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
@@ -951,6 +1251,7 @@ def self_check() -> int:
         (bootstrap_state(state, {**state, "heads": {".": "b"}}), None),
         (bootstrap_state(state, {**state, "claims": ["t1.json"]}), None),
     ]
+    cases += install_self_check_cases()
     for index, (got, want) in enumerate(cases):
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")

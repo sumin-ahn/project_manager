@@ -56,6 +56,7 @@ import real_copy_safety_check
 import reviewer_drive
 import rules
 import stage3
+import stage6_install
 
 TWOWAY_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TWOWAY_DIR.parents[1]
@@ -2104,6 +2105,8 @@ def main(argv: list[str]) -> int:
     compare_shipcore(work, environment, comparison)
     # 5단계 `pm bootstrap`(R5-04, `bootstrap.py`·`cases/bootstrap.json`).
     bootstrap.compare_bootstrap(work, environment, comparison, make_home_b)
+    # 6단계 설치 파일 쓰기·에이전트 카드(R6-02, `stage6_install.py`·`cases/stage6_install.json`).
+    stage6_install.compare_install(work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

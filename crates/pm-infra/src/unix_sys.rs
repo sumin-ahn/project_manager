@@ -78,6 +78,30 @@ pub fn create_new_file_at(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<
     Ok(File::from(fd))
 }
 
+/// 있는 파일 내용 열기의 접근 방식(R6-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAccess {
+    Read,
+    ReadWrite,
+    /// 쓰기 전용, 0 으로 자른다(`O_TRUNC`). 없으면 만들지 않는다.
+    WriteTruncate,
+}
+
+/// `dir` 안의 있는 파일 `name` 을 링크를 따라가지 않고 연다(`openat(…, <접근> | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`).
+/// `O_NONBLOCK` 은 FIFO·장치에서 열기가 멈추지 않게 한다(일반 파일에는 뜻이 없다). 종류 확인은 부르는 쪽이 연 파일로 한다.
+pub fn open_file_at(dir: &OwnedFd, name: &OsStr, access: FileAccess) -> io::Result<File> {
+    let name = c_name(name)?;
+    let access_flags = match access {
+        FileAccess::Read => libc::O_RDONLY,
+        FileAccess::ReadWrite => libc::O_RDWR,
+        FileAccess::WriteTruncate => libc::O_WRONLY | libc::O_TRUNC,
+    };
+    let flags = access_flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: dir 는 살아 있는 열린 기술자, name 은 NUL 로 끝나는 글이다.
+    let fd = owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) })?;
+    Ok(File::from(fd))
+}
+
 /// 쓰기 기술자 `fd` 의 읽는 쪽이 사라졌는가 — `poll`(기다리지 않음)의 결과에 `POLLERR` 또는 `POLLHUP` 이 있으면 참이다.
 /// 열려 있지 않은 기술자(`POLLNVAL`)는 거짓이다(그 스트림은 출력기가 쓸 때 스스로 실패를 기록한다). `EINTR` 은 다시 부르고 그
 /// 밖의 실패는 오류다. 대화형 git 을 띄우기 전에 닫힌 표준 출력·오류를 알아내는 데 쓴다(T-1114 설계 7.3절).
@@ -267,6 +291,10 @@ impl EntryStat {
 
     pub fn is_symlink(&self) -> bool {
         self.mode & (libc::S_IFMT as u32) == libc::S_IFLNK as u32
+    }
+
+    pub fn is_regular(&self) -> bool {
+        self.mode & (libc::S_IFMT as u32) == libc::S_IFREG as u32
     }
 
     /// 권한 비트(`S_IMODE`).

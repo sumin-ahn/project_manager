@@ -39,6 +39,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `gen_board_cmd_cases.py` | 대시보드·완료 조건·import 읽기·묶음 기록의 Python 결과를 `crates/pm-infra/tests/fixtures/board_cmd_cases.hex` 로 적는 생성기(대상 함수마다 지나지 않은 줄 0 이 아니면 종료 코드 1) |
 | `bootstrap.py`, `cases/bootstrap.json` | 5단계 `pm bootstrap` 대조(T-1140). 작업 폴더 안 `bootstrap/` 에 홈 B 를 만들어 떠 두고, 사례마다 되살려 준비 동작(`prep`)을 한 뒤 Python 판(`pm_bootstrap.py`)과 Rust 판(`pm bootstrap`, `--home` 없이 단계의 cwd 에서)을 같은 절대 경로에서 돈다. 단계마다 바로 앞에 세션 기록 바이트를 두 판에 같게 쓴다. 종료 코드·표준 출력·오류·끝 상태(대여 기록, pm_state, 세션 기록 목록, PM 홈·board·슬롯 HEAD)를 맞댄다. 홈 경로에 `T-<숫자>` 꼴이 들면 멈춘다. 출력 줄 `부트스트랩 대조: 사례 N개(같음 S, 규칙으로 설명 K) · 묶음 M`(사례 = 맞댄 단계) |
 | `shipcore_drive.py`, `gen_shipcore_rules_cases.py` | 출하 핵심 대조(T-1141). `shipcore_drive.py` 는 Python 판 구동기(`<저장소 뿌리> <빈 폴더>`, Rust 쪽은 `crates/pm-infra/examples/shipcore_drive.rs <저장소 뿌리>`)로 저장소 뿌리를 실행 홈으로 삼아 판마다 출하 파일 목록·실행 권한, 합친 manifest, 호출 표기 판 표, manifest 항목 출하(board 를 나눈 홈과 아닌 홈), 그리기 갈래와 설정 변형 V0~V5 의 그린 글 sha256 을 줄마다 찍는다. `twoway.py` 의 `compare_shipcore` 가 Python 쪽 줄에 규칙 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기(`rules.py`)를 걸어 맞대고, Windows 에서는 실행 권한 칸을 뺀다. `gen_shipcore_rules_cases.py` 는 그리기·중화·채우기·누출, 카드 하네스, local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, lite 고르기, 표의 Python 결과를 `crates/pm-core/tests/fixtures/shipcore_rules_cases.hex` 로 적는다(묶음 10개). Python 판과 다르게 가는 입력(core 경로 읽기)은 파이썬으로만 돌려 수를 찍고, 대상 함수마다 옮기지 않는 줄을 뺀 지나지 않은 줄 수와 합계를 찍는다. 0줄 묶음이나 지나지 않은 줄이 있으면 rc 1. `--check` 는 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
+| `stage6_install.py`, `install_drive.py`, `cases/stage6_install.json`, `gen_upstream_rule_cases.py` | 6단계 설치 파일 쓰기·에이전트 카드 대조(R6-02). `stage6_install.compare_install` 이 두 묶음을 돈다. 설치 파일 쓰기(11사례)는 사례마다 git 홈과 홈 밖 폴더를 준비해 `install_drive.py <저장소 뿌리> <대상>` 과 `crates/pm-infra/examples/install_drive.rs <대상>` 을 같은 절대 경로에서 돌리고(복사 계획 줄·`[keep]`·`[lacking]`·`  copied N`, 계획 거절은 `오류: …` 와 rc 1) 종료 코드·출력·홈 트리(sha256, 실행 비트, 링크 대상)·홈 밖 트리·`git status` 를 맞댄다. 에이전트 카드(23사례)는 Python `pm_import --new` 로 만든 claude·opencode·셋 모두 홈에서 Python `config init`(고정 시계 드라이버)과 Rust `pm_drive -- --home <홈> config init` 을 돌려 R3-06 init 비교에 어댑터 트리·홈 밖 트리·`git status` 를 더해 맞댄다. 사례가 적은 이름 붙은 규칙(`rules.explain_install_case`)과 설치 갈래의 엔진 사본·진입 스크립트 자리(`rules.strip_install_engine_copy`)를 건다. 권한을 바꾼 사례는 상태를 읽은 뒤 권한을 되돌린다. `gen_upstream_rule_cases.py` 는 upstream 값 분류·검증 사유, `git status` 바뀐 경로, 카드 다시 열기 알림, 표기 대체 범위의 Python 결과를 `crates/pm-core/tests/fixtures/upstream_rule_cases.hex` 로 적는다(같은 엔진이면 같은 바이트) |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |
@@ -160,6 +161,15 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 - 옮기지 않는 키의 부트스트랩 갈래: 같은 홈에서 Rust `pm board lint` 의 모르는 키 줄이 `runtime.py` 하나뿐일 때만 Rust 글의 lint 수와
   막는 lint 경고의 총계·대표 항목에서 그 몫 하나를 뺀다.
 - 인자 해석 오류 문구의 프로그램 이름에 `pm_bootstrap.py` 를 더한다.
+
+## R6-02 규칙 (T-1143)
+
+- 설치 갈래의 엔진 사본·진입 스크립트 자리: Rust 판은 엔진 사본(`.project_manager/tools/`)과 진입 스크립트 넷을 넣지 않는다. 설치
+  구동기 Python 출력의 그 경로 계획 줄·`[keep]`·`[lacking]` 줄과 끝 상태의 그 경로(같은 날 백업 사본 포함)를 빼고 `copied` 수를 줄인다.
+- 사례별 이름 붙은 규칙 아홉(설계 10장 D1~D20): 출하 파일 자리 링크 거절, 카드 자리 링크·폴더 거절, 쓰기 중 OS 오류 한 줄, 설치 기록
+  읽기 실패는 엔진 오류, 설치 기록 schema 를 보지 않음, git 저장소가 아닌 설치 대상, init 인자 해석(clap), 그리기 오류 글의 카드 원본
+  표기, 설치 기록 경고 줄 차례. 조건은 `rules.py` 머리 설명에 있고, 사례 파일이 적은 사례에만 건다. 결과가 갈리는 거절 규칙은 Rust 끝
+  상태가 실행 전과 같음을 본다. 조건이 맞지 않으면 설명 안 된 차이다.
 
 ## 판정
 

@@ -4,6 +4,7 @@
 #[cfg(test)]
 extern crate self as pm_infra;
 
+pub mod agent_cards;
 pub mod areas_lint;
 pub mod areas_store;
 pub mod board_claim;
@@ -50,7 +51,11 @@ pub mod git;
 pub mod git_scope;
 pub mod harness;
 pub mod home_lookup;
+pub mod install_conf;
 pub mod install_files;
+pub mod install_git;
+pub mod install_plan;
+pub mod install_receipt;
 pub mod lease_store;
 pub mod log_store;
 pub mod manifest_store;
@@ -110,6 +115,7 @@ pub mod worktree_status;
 #[cfg(unix)]
 mod unix_sys;
 pub mod user_home;
+pub mod upstream_git;
 
 #[cfg(test)]
 pub(crate) mod tempdir;
