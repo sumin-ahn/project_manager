@@ -2011,6 +2011,8 @@ def main(argv: list[str]) -> int:
     # 4단계 위임 시도 한 번(R4-06). 가짜 하네스로 두 판이 같은 사례를 돈다.
     compare_dexec(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
+    # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
+    stage3.compare_r306_commands(work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

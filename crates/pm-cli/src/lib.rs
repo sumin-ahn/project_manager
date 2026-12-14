@@ -11,12 +11,15 @@ mod board_idea;
 mod board_lint;
 mod board_new;
 mod board_prefix;
+mod board_init;
 mod board_round;
 mod board_ticket;
 pub mod config_cli;
 mod config_cmd;
 mod config_repo;
 mod config_slots;
+mod config_status;
+mod config_tasks;
 mod config_verify;
 mod dispatch;
 mod task_args;
@@ -26,6 +29,7 @@ mod worktree_cmd;
 
 use cli::{BoardCommand, Invocation, PmCommand};
 use pm_core::board_command_rules::MUTATION_SUBCOMMANDS;
+use pm_core::conf_keys::{key_registry_json, render_key_table};
 use pm_core::exit::{Exit, PmError};
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
@@ -35,6 +39,7 @@ use pm_infra::git::{CachingGit, GitRunner, RealGit};
 use pm_infra::home_lookup::locate_root;
 use pm_infra::out::Out;
 use pm_infra::paths::home_at;
+use pm_pycompat::pyjson::{dumps, JsonLayout};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -59,6 +64,11 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         }
         return Ok(*exit);
     }
+    // 키 표는 엔진에 박힌 값이라 홈·git 을 찾지 않는다(Python `local_conf.py` 는 어느 폴더에서나 돈다). 뿌리 `--home` 은 받고 쓰지 않는다.
+    if let PmCommand::LocalConf { json } = &command {
+        local_conf(out, *json);
+        return Ok(Exit::Success);
+    }
     let root = locate_root(cwd, home.as_deref())?;
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let runner = wrap_git(RealGit::new(env)?);
@@ -68,7 +78,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Board(command) => command,
         PmCommand::Config(command) => return config_cmd::run_config(&ctx, &command),
         PmCommand::Worktree(command) => return config_cmd::run_worktree(&ctx, &command),
-        PmCommand::Help { .. } => unreachable!("홈을 찾기 전에 끝났다"),
+        PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.
     let name = command.name();
@@ -96,6 +106,18 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         BoardCommand::Prefix(command) => board_prefix::cmd_prefix(&ctx, command),
         BoardCommand::Lint(args) => board_lint::cmd_lint(&ctx, args),
         BoardCommand::Refresh => board_lint::cmd_refresh(&ctx),
+        BoardCommand::Init(args) => board_init::board_init(&ctx, args),
+    }
+}
+
+/// `pm local-conf --keys [--json]` — 사람 표(끝 줄바꿈 하나) 또는 기계 JSON 한 줄(언제나 UTF-8).
+fn local_conf(out: &Out, json: bool) {
+    if json {
+        out.machine_line(&dumps(&key_registry_json(), JsonLayout::OneLine));
+    } else {
+        for line in render_key_table().split('\n') {
+            out.line(line);
+        }
     }
 }
 

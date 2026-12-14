@@ -101,6 +101,10 @@ pub const AREAS_CELL_BREAKERS: [char; 3] = ['|', '\n', '\r'];
 pub const ORIGIN_SCHEMES_WITH_SECRET_USERINFO: [&str; 2] = ["http", "https"];
 /// `git symbolic-ref HEAD` 의 브랜치 접두.
 pub const SYMREF_BRANCH_PREFIX: &str = "refs/heads/";
+/// `_SELF_COORDINATES_UNKNOWN` — 첫 init 이 자기 행의 git·base 를 구하지 못했을 때(표준 오류). Rust 판은 "git 저장소 최상위가
+/// 아니거나" 사유를 뺀다(그 갈래는 `HomeGitError` 로 거절한다, R3-06 설계 D6).
+pub const SELF_COORDINATES_UNKNOWN: &str = "  ⚠ 자기 행의 git·base 를 기록하지 못했다 (HEAD 가 브랜치를 가리키지 않거나 origin 주소에 \
+자격증명이 들어 있다). areas.md 의 그 행 `git`·`base` 칸을 채운 뒤 `pm-config worktree add` 를 실행하라.";
 /// 칸 고치기가 쓰는 칸 구분과 보호 목록 구분.
 const CELL_SEPARATOR: &str = " | ";
 const PROTECTED_SEPARATOR: char = ',';

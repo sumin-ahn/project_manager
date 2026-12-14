@@ -2,7 +2,8 @@
 //! 시험. 승인 확인 함수 자체의 시험은 `pm-infra/tests/prefix_registry.rs` 에 있다.
 //!
 //! Python 은 출처 셋 읽기 함수를 바꿔 끼워 명령마다 그 함수를 부른 횟수를 센다. Rust 시험은 실제 출처(등록부·티켓·대여 기록)를 두고
-//! 명령의 종료 코드·출력·남은 파일로 본다. `board init`(R3-06)·`pm-config task prefix`(R3-05)는 그 명령을 옮기는 티켓의 몫이다.
+//! 명령의 종료 코드·출력·남은 파일로 본다. `board init`·`pm-config task prefix` 의 매개변수(행렬 넷씩, 잠금 안 다시 확인 하나씩)는
+//! R3-06(T-1119)이 더했다(아래 `InitSurface`).
 //!
 //! 잠금 안 다시 확인은 이 시험이 board 잠금을 쥔 채 자식 `pm` 을 띄우고, 자식이 그 잠금을 기다리기 시작한 것(Linux `/proc/locks` 의
 //! 대기 줄)을 본 뒤 다른 세션의 쓰기를 흉내 내고 잠금을 놓는다. 자식의 잠금 밖 판정은 쓰기 전 상태를, 잠금 안 판정은 쓰기 뒤 상태를 본다.
@@ -227,8 +228,13 @@ impl Drop for Spawned {
 }
 
 fn spawn(home: &Home, argv: &[String]) -> Spawned {
+    spawn_under(home, "board", argv)
+}
+
+/// `pm --home <홈> <top> <argv…>` 자식(`top` 은 `board` 나 `config`).
+fn spawn_under(home: &Home, top: &str, argv: &[String]) -> Spawned {
     let mut cmd = common::hermetic(env!("CARGO_BIN_EXE_pm"), &home.tmp);
-    cmd.arg("--home").arg(&home.root).arg("board").args(argv).current_dir(&home.root).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg("--home").arg(&home.root).arg(top).args(argv).current_dir(&home.root).stdout(Stdio::piped()).stderr(Stdio::piped());
     Spawned(Some(cmd.spawn().unwrap()))
 }
 
@@ -307,10 +313,15 @@ fn waiting_on_flock(pid: u32) -> bool {
 /// 이 시험이 board 잠금을 쥔 채 `argv` 를 띄우고, 자식이 그 잠금을 기다리기 시작하면 `inject`(다른 세션의 쓰기)를 한 뒤 잠금을 놓는다.
 #[cfg(target_os = "linux")]
 fn race_inside_lock(home: &Home, argv: &[String], inject: &dyn Fn()) -> Run {
+    race_inside_lock_under(home, "board", argv, inject)
+}
+
+#[cfg(target_os = "linux")]
+fn race_inside_lock_under(home: &Home, top: &str, argv: &[String], inject: &dyn Fn()) -> Run {
     commit_all(home);
     let mut child = None;
     pm_infra::fs::board_lock(&home.engine_home(), || {
-        let mut spawned = spawn(home, argv);
+        let mut spawned = spawn_under(home, top, argv);
         let started = Instant::now();
         while !waiting_on_flock(spawned.id()) {
             if spawned.exited() {
@@ -374,4 +385,110 @@ fn task_derived_new_rechecks_after_concurrent_area_case_write() {
     assert_eq!(result.code, 1, "{result:?}");
     assert!(ids(&home).is_empty());
     assert!(result.err.contains("case 변형이 2개 이상") && result.err.contains("선판정 'fresh'"), "{}", result.err);
+}
+
+// ── board init·task prefix 표면(R3-06) ─────────────────────────────────────
+
+/// 대상 접두를 받는 R3-06 쓰는 명령 둘 — `board init --prefix`(첫 행, `--area`)와 `config task prefix <task> <p>`.
+#[derive(Clone, Copy, Debug)]
+enum InitSurface {
+    Init,
+    TaskPrefix,
+}
+
+impl InitSurface {
+    fn top(self) -> &'static str {
+        match self {
+            InitSurface::Init => "board",
+            InitSurface::TaskPrefix => "config",
+        }
+    }
+
+    fn argv(self, target: &str, user_ack: Option<&str>) -> Vec<String> {
+        let mut argv: Vec<String> = match self {
+            InitSurface::Init => vec!["init".into(), "--prefix".into(), target.into(), "--area".into(), "area".into(), "--owner".into(), "owner".into()],
+            InitSurface::TaskPrefix => vec!["task".into(), "prefix".into(), TASK.into(), target.into()],
+        };
+        if let Some(ack) = user_ack {
+            argv.extend(["--user-ack".into(), ack.into()]);
+        }
+        argv
+    }
+
+    /// 이 표면이 쓴 접두(init 은 등록부 행, task prefix 는 대여 기록의 task 행). 없으면 None.
+    fn written(self, home: &Home) -> Option<String> {
+        match self {
+            InitSurface::Init => {
+                let areas = std::fs::read_to_string(home.pm_dir().join("areas.md")).ok()?;
+                areas.lines().find(|line| line.starts_with("| proj |")).map(|line| line.split('|').nth(2).unwrap().trim().to_string())
+            }
+            InitSurface::TaskPrefix => pm_infra::pool_store::find_task(&home.engine_home(), TASK).unwrap().and_then(|task| task.prefix),
+        }
+    }
+}
+
+const INIT_SURFACES: [InitSurface; 2] = [InitSurface::Init, InitSurface::TaskPrefix];
+
+/// `test_prefix_surface_matrix_calls_shared_loader` 의 `init`·`task-prefix` 매개변수(4 × 2) — 있는 접두(대소문자 접어 같음, 티켓 출처)는
+/// 승인 없이 정본 표기로 쓰고, 새 접두는 대상과 같은 `--user-ack` 로만 통과한다. 거절은 쓰기 0 과 승인 요청 안내.
+#[test]
+fn init_and_task_prefix_surface_matrix() {
+    let cases: [(&str, Option<&str>, &str, Option<&str>, i32); 4] = [
+        ("existing-fold", Some("Known"), "known", None, 0),
+        ("new-no-ack", None, "fresh", None, 1),
+        ("new-bound-ack", None, "fresh", Some("fresh"), 0),
+        ("new-wrong-ack", None, "fresh", Some("other"), 1),
+    ];
+    for surface in INIT_SURFACES {
+        for (name, known, target, user_ack, expected) in cases {
+            let home = home("ackinit");
+            if let Some(prefix) = known {
+                seed(&home, &format!("T-{prefix}-001"));
+            }
+            commit_all(&home);
+            let args: Vec<String> = surface.argv(target, user_ack);
+            let mut cmd = common::hermetic(env!("CARGO_BIN_EXE_pm"), &home.tmp);
+            cmd.arg("--home").arg(&home.root).arg(surface.top()).args(&args).current_dir(&home.root);
+            let output = cmd.output().unwrap();
+            let result = Run { code: output.status.code().unwrap(), out: String::from_utf8(output.stdout).unwrap(), err: String::from_utf8(output.stderr).unwrap() };
+            assert_eq!(result.code, expected, "{surface:?} {name}: {result:?}");
+            let want = match (expected, known) {
+                (0, Some(prefix)) => Some(prefix.to_string()),
+                (0, None) => Some(target.to_string()),
+                _ => None,
+            };
+            assert_eq!(surface.written(&home), want, "{surface:?} {name}");
+            if expected != 0 {
+                assert_eq!(std::fs::read_to_string(home.pm_dir().join("local.conf")).unwrap(), "identity.user=alice\n", "{surface:?} {name}");
+            }
+            if known.is_none() && user_ack == Some(target) {
+                assert!(result.out.contains("[승인 감사]") && result.out.contains("에 연결됨"), "{surface:?} {name}: {result:?}");
+            } else if known.is_none() {
+                for want in ["1순위: 사용자에게", "현재 카테고리", "부차 수단"] {
+                    assert!(result.err.contains(want), "{surface:?} {name}: {want}: {result:?}");
+                }
+            } else {
+                assert!(!result.out.contains("[승인 감사]"), "{surface:?} {name}: {result:?}");
+            }
+        }
+    }
+}
+
+/// `test_prefix_writes_revalidate_fresh_snapshot_inside_lock` 의 `init`·`task-prefix` 매개변수, `test_s8c_prefix_revalidates_before_lease_write`
+/// (바꿔 옮김) — 잠금 밖 판정 뒤 다른 표기(`FRESH`) 티켓이 생기면 잠금 안 다시 확인이 쓰기 0 으로 막는다(등록부·local.conf·task 접두 없음).
+#[cfg(target_os = "linux")]
+#[test]
+fn init_and_task_prefix_revalidate_inside_lock() {
+    for surface in INIT_SURFACES {
+        let home = home("ackinitrace");
+        let root = home.root.clone();
+        let result = race_inside_lock_under(&home, surface.top(), &surface.argv("fresh", Some("fresh")), &|| concurrent_ticket(&root));
+        assert_eq!(result.code, 1, "{surface:?}: {result:?}");
+        assert_eq!(ids(&home), sorted(&["T-FRESH-001"]), "{surface:?}");
+        assert!(!home.pm_dir().join("areas.md").exists(), "{surface:?}");
+        assert_eq!(std::fs::read_to_string(home.pm_dir().join("local.conf")).unwrap(), "identity.user=alice\n", "{surface:?}");
+        assert_eq!(surface.written(&home), None, "{surface:?}");
+        assert!(result.err.contains("선판정 'fresh'") && result.err.contains("fresh snapshot 'FRESH'"), "{surface:?}: {}", result.err);
+        assert!(result.err.contains("쓰기 0"), "{surface:?}: {}", result.err);
+    }
 }

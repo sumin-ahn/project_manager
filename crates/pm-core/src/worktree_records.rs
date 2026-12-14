@@ -193,6 +193,22 @@ impl Task {
     }
 }
 
+/// `lease_is_open(lease)` — 열림 기록(`state == "leased"` 와 점유 session)이 있고 종료 기록이 아직 없다. 프로세스 조회는 하지 않는다.
+pub fn lease_is_open(lease: &Lease) -> bool {
+    lease.state == LEASE_STATE_LEASED && !lease.session.is_empty()
+}
+
+/// `_SLOT_SHA_SHORT` — 현황 표기의 커밋 sha 앞 글자 수.
+pub const SLOT_SHA_SHORT: usize = 8;
+
+/// `_short_sha(sha)` — 현황 표기용 앞 8글자. 없거나 빈 값은 `?`.
+pub fn short_sha(sha: Option<&str>) -> String {
+    match sha {
+        None | Some("") => "?".to_string(),
+        Some(sha) => sha.chars().take(SLOT_SHA_SHORT).collect(),
+    }
+}
+
 // ── 슬롯 git 조작의 키·사유·종료 코드와 자료형 (R3-03) ──────────────────────
 
 /// `BRANCH_PARENT_KEY` — `branch.<브랜치>.pm-parent` = 부모 브랜치 이름.
@@ -876,6 +892,32 @@ pub struct ReconcileResult {
 mod tests {
     //! Python `tests/test_worktree_pool.py` 의 Lease·Task 시험 15개와 `test_session_alive_from_records.py` 1개(설계 시험 대응표).
     use super::*;
+
+    /// `test_a_close_record_reads_closed`, `test_a_readonly_row_is_closed_because_it_has_no_session`,
+    /// `test_an_open_record_without_a_close_record_reads_open` — 열림은 leased 와 session 둘 다. `_short_sha` 의 앞 8글자와 `?`.
+    #[test]
+    fn lease_is_open_and_short_sha() {
+        let lease = |state: &str, session: &str| Lease {
+            slot: "work/R_1".into(),
+            repo: "R".into(),
+            session: session.into(),
+            started: String::new(),
+            state: state.into(),
+            git: None,
+            role: LEASE_ROLE_WORK.into(),
+            bound: false,
+            verify: None,
+            extra: Vec::new(),
+        };
+        assert!(lease_is_open(&lease("leased", "t1")));
+        assert!(!lease_is_open(&lease("idle", "")));
+        assert!(!lease_is_open(&lease("leased", "")));
+        assert!(!lease_is_open(&lease("idle", "t1")));
+        assert_eq!(short_sha(Some("0123456789abcdef")), "01234567");
+        assert_eq!(short_sha(Some("abc")), "abc");
+        assert_eq!(short_sha(Some("")), "?");
+        assert_eq!(short_sha(None), "?");
+    }
     use pm_pycompat::pyjson::{dumps, loads, JsonLayout};
 
     fn json(text: &str) -> JValue {

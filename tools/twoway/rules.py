@@ -35,9 +35,23 @@
   그 뒤 `  → 재실행(멱등): ` 줄, 표준 출력(`repo protected` 보기)의 `  훅 sidecar: ` 로 시작하는 줄과 바로 뒤 `    → ` 로 시작하는
   줄(있으면). Rust 가 그 줄을 내면 차이로 남는다.
   끝 상태의 훅 자리(`.local/repo-hooks/`, bare 설정 `core.hookspath`)는 대조가 두 판 모두에서 뺀다.
+- 규칙 9 의 init 갈래(T-1119 넓힘): `board init` 의 Python 표준 출력 `✓ pre-push 훅 설치 — ` 으로 시작하는 줄, 표준 오류의
+  `pre-push 훅: 설치 생략 — ` 으로 시작하는 줄을 Python 쪽에서만 지운다. 끝 상태에서는 Python 쪽에만 있는 홈 `.git/hooks/pre-push`
+  를 지운다(`unported_state`).
+- 뒤 단계 현황 절(T-1119 설계 12.4절, 6·7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면 `harnesses`·
+  `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. Python 표준 오류에서 `경고: 설치 기록`
+  으로 시작하는 줄을 지운다. Rust 출력에 두 키가 있으면 차이로 남는다(`strip_later_stage_status`).
+- 옮기지 않는 키의 R3-06 갈래(T-1119 설계 12.4절, 9단계까지): 현황 JSON 의 Python `conf.missing_required` 와 Rust `conf.unknown` 에서
+  `runtime.py` 를 지운다. init 표준 출력의 `  ⚠ 엔진이 모르는 local.conf 키: …` 줄은 Rust 줄의 목록에서 `` `runtime.py` `` 를 지운
+  줄이 Python 줄과 같아야 하고 목록이 비면 Rust 줄을 지운다. `local-conf --keys` 는 Python 표의 `runtime.py` 행, `--keys --json` 은
+  Python `keys[]` 의 `runtime.py` 행을 지운다(`strip_unported_key_rows`). 끝 상태의 `local.conf` 는 Python 쪽에만 있는 `runtime.py=`
+  줄을 지운다(`unported_state`).
+- 인자 해석 오류 문구의 키 표 갈래(T-1119 넓힘): 두 판 종료 코드 2, 표준 출력 같음, Python 표준 오류가 `사용법: local_conf.py
+  --keys [--json]` 한 줄이고 Rust 표준 오류가 clap 오류 꼴이면 두 표준 오류를 같은 자리 표시로 바꾼다.
 - 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
   `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
 """
+import json
 import os
 import re
 
@@ -57,9 +71,10 @@ RULE_DEFERRED_CHECK = "미룬 검사"
 RULE_UNPORTED_KEY = "옮기지 않는 키"
 RULE_DEFERRED_HOOKS = "미룬 훅 설치"
 RULE_CLOSED_STDOUT_SLOT = "닫힌 표준 출력 슬롯 만들기"
+RULE_LATER_STAGE_STATUS = "뒤 단계 현황 절"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY,
-              RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT)
+              RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -111,6 +126,16 @@ _UNKNOWN_KEY_LINE_RE = re.compile(r"^(\s*(?:✗ )?\[local-conf-unknown-key\] [^\
 
 
 _HOOK_STDOUT_PREFIX = "✓ 보호 브랜치 pre-push + pre-commit 훅 "
+# init 의 자기 저장소 pre-push 훅 줄(표준 출력의 설치, 표준 오류의 설치 생략).
+_INIT_HOOK_PREFIXES = ("✓ pre-push 훅 설치 — ", "pre-push 훅: 설치 생략 — ")
+_KEYS_USAGE = "사용법: local_conf.py --keys [--json]\n"
+_INIT_UNKNOWN_KEY_RE = re.compile(r"^(  ⚠ 엔진이 모르는 local\.conf 키: )([^\n]*?)( \(오타 또는 폐기 키[^\n]*)\n", re.M)
+_INSTALL_RECORD_WARNING = "경고: 설치 기록"
+_LATER_STAGE_KEYS = ("harnesses",)
+_LATER_STAGE_CONF_KEYS = ("ctx_budget",)
+_UNPORTED_KEY_NAME = "runtime.py"
+_UNPORTED_CONF_LINE = "runtime.py="
+_HOME_PRE_PUSH = "pre-push"
 _HOOK_PAIRS = (("[경고] 보호 브랜치 훅 sidecar 를 ", "  → 재실행(멱등): "), ("  훅 sidecar: ", "    → "))
 _CLOSED_STDOUT_MARKS = ("git worktree add failed for '", "(rc=141")
 
@@ -123,7 +148,7 @@ def _without_hook_lines(data: bytes) -> bytes:
             follow = None
             continue
         follow = next((after for head, after in _HOOK_PAIRS if line.startswith(head)), None)
-        if follow is None and not line.startswith(_HOOK_STDOUT_PREFIX):
+        if follow is None and not line.startswith((_HOOK_STDOUT_PREFIX, *_INIT_HOOK_PREFIXES)):
             kept.append(line)
     return "".join(kept).encode("utf-8")
 
@@ -134,6 +159,94 @@ def strip_deferred_hooks(python_stdout: bytes, python_stderr: bytes) -> tuple[by
     if (stdout, stderr) == (python_stdout, python_stderr):
         return python_stdout, python_stderr, False
     return stdout, stderr, True
+
+
+def _machine_document(data: bytes):
+    """JSON 한 줄(`\n` 으로 끝남)이면 그 값, 아니면 None."""
+    text = data.decode("utf-8", "replace")
+    if not text.endswith("\n") or "\n" in text[:-1]:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def _dumped(value) -> bytes:
+    return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes) -> tuple[bytes, bytes, bytes, list[str]]:
+    """뒤 단계 현황 절과 옮기지 않는 키(현황 JSON) — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, 적용한 규칙)."""
+    applied: set[str] = set()
+    python_document = _machine_document(python_stdout)
+    if isinstance(python_document, dict) and "schema" in python_document:
+        for key in _LATER_STAGE_KEYS:
+            if key in python_document:
+                del python_document[key]
+                applied.add(RULE_LATER_STAGE_STATUS)
+        conf = python_document.get("conf")
+        if isinstance(conf, dict):
+            for key in _LATER_STAGE_CONF_KEYS:
+                if key in conf:
+                    del conf[key]
+                    applied.add(RULE_LATER_STAGE_STATUS)
+            missing = conf.get("missing_required")
+            if isinstance(missing, list) and _UNPORTED_KEY_NAME in missing:
+                conf["missing_required"] = [key for key in missing if key != _UNPORTED_KEY_NAME]
+                applied.add(RULE_UNPORTED_KEY)
+        if applied:
+            python_stdout = _dumped(python_document)
+        lines = python_stderr.decode("utf-8", "replace").splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith(_INSTALL_RECORD_WARNING)]
+        if len(kept) != len(lines):
+            applied.add(RULE_LATER_STAGE_STATUS)
+            python_stderr = "".join(kept).encode("utf-8")
+    rust_document = _machine_document(rust_stdout)
+    if isinstance(rust_document, dict) and "schema" in rust_document and isinstance(rust_document.get("conf"), dict):
+        unknown = rust_document["conf"].get("unknown")
+        if isinstance(unknown, list) and _UNPORTED_KEY_NAME in unknown:
+            rust_document["conf"]["unknown"] = [key for key in unknown if key != _UNPORTED_KEY_NAME]
+            applied.add(RULE_UNPORTED_KEY)
+            rust_stdout = _dumped(rust_document)
+    return python_stdout, python_stderr, rust_stdout, [name for name in RULE_NAMES if name in applied]
+
+
+def strip_unported_key_rows(python_stdout: bytes) -> tuple[bytes, bool]:
+    """옮기지 않는 키(키 표) — Python 표의 `runtime.py` 행 또는 기계 JSON `keys[]` 의 `runtime.py` 행을 지운다."""
+    document = _machine_document(python_stdout)
+    if isinstance(document, dict) and isinstance(document.get("keys"), list):
+        kept = [row for row in document["keys"] if not (isinstance(row, dict) and row.get("key") == _UNPORTED_KEY_NAME)]
+        if len(kept) == len(document["keys"]):
+            return python_stdout, False
+        document["keys"] = kept
+        return _dumped(document), True
+    lines = python_stdout.decode("utf-8", "replace").splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith(_UNPORTED_KEY_NAME + " ")]
+    if len(kept) == len(lines):
+        return python_stdout, False
+    return "".join(kept).encode("utf-8"), True
+
+
+def unported_state(python_state: dict, rust_state: dict) -> tuple[dict, list[str]]:
+    """끝 상태의 옮기지 않는 키와 미룬 훅 설치 — Python 쪽에만 있는 `local.conf` 의 `runtime.py=` 줄과 홈 `.git/hooks/pre-push` 를
+    Python 상태에서 지운 사본과 적용한 규칙. Rust 쪽에만 있거나 두 쪽에 다 있으면 그대로다."""
+    applied: set[str] = set()
+    state = dict(python_state)
+    python_conf, rust_conf = python_state.get("local_conf"), rust_state.get("local_conf")
+    if isinstance(python_conf, str) and isinstance(rust_conf, str):
+        rust_lines = rust_conf.splitlines(keepends=True)
+        kept = [line for line in python_conf.splitlines(keepends=True)
+                if not (line.startswith(_UNPORTED_CONF_LINE) and line not in rust_lines)]
+        if len(kept) != len(python_conf.splitlines(keepends=True)):
+            state["local_conf"] = "".join(kept)
+            applied.add(RULE_UNPORTED_KEY)
+    python_hooks, rust_hooks = python_state.get("home_hooks"), rust_state.get("home_hooks")
+    if isinstance(python_hooks, list) and isinstance(rust_hooks, list) and _HOME_PRE_PUSH in python_hooks \
+            and _HOME_PRE_PUSH not in rust_hooks:
+        state["home_hooks"] = [name for name in python_hooks if name != _HOME_PRE_PUSH]
+        applied.add(RULE_DEFERRED_HOOKS)
+    return state, [name for name in RULE_NAMES if name in applied]
 
 
 def explain_closed_stdout_slot(python_returncode: int, python_stderr: bytes, rust_returncode: int,
@@ -226,6 +339,24 @@ def _without_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
     return stripped.encode("utf-8")
 
 
+def _without_init_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
+    """옮기지 않는 키의 init 갈래 — Rust `  ⚠ 엔진이 모르는 local.conf 키: …` 줄 목록에서 `runtime.py` 를 빼고 목록이 비면 줄을 뺀다."""
+    text = rust_stdout.decode("utf-8", "replace")
+
+    def strip_key(match: re.Match) -> str:
+        keys = match.group(2).split(", ")
+        if _UNPORTED_KEY not in keys:
+            return match.group(0)
+        kept = [key for key in keys if key != _UNPORTED_KEY]
+        return f"{match.group(1)}{', '.join(kept)}{match.group(3)}\n" if kept else ""
+
+    stripped = _INIT_UNKNOWN_KEY_RE.sub(strip_key, text)
+    if stripped == text:
+        return rust_stdout
+    applied.add(RULE_UNPORTED_KEY)
+    return stripped.encode("utf-8")
+
+
 def _without_deferred_check(python_text: str, applied: set[str]) -> str:
     """미룬 검사 — Python 표준 오류의 `pre-push 훅: ` 줄을 뺀다."""
     lines = python_text.splitlines(keepends=True)
@@ -286,13 +417,16 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
         if no_id is not None:
             return no_id
     applied: set[str] = set()
-    rust_stdout = _without_unported_key(rust_stdout, applied)
+    rust_stdout = _without_init_unported_key(_without_unported_key(rust_stdout, applied), applied)
     if _line_ending(python_stdout, applied) != rust_stdout:
         return None
     python_text = _without_deferred_check(_line_ending(python_stderr, applied).decode("utf-8", "replace"), applied)
     rust_text = rust_stderr.decode("utf-8", "replace")
     if (returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text)
             and _CLAP_ERROR_RE.match(rust_text)):
+        applied.add(RULE_PARSE_ERROR_TEXT)
+        python_text = rust_text = _PARSE_ERROR_PLACEHOLDER
+    if returncode == PARSE_ERROR_EXIT_CODE and python_text == _KEYS_USAGE and _CLAP_ERROR_RE.match(rust_text):
         applied.add(RULE_PARSE_ERROR_TEXT)
         python_text = rust_text = _PARSE_ERROR_PLACEHOLDER
     if returncode == 1:
@@ -416,6 +550,42 @@ def self_check() -> int:
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
+    ]
+    status_py = _dumped({"schema": 2, "harnesses": [], "conf": {"missing_required": ["runtime.py"], "unknown": [],
+                                                                   "ctx_budget": {}}, "board": None})
+    status_rs = _dumped({"schema": 2, "conf": {"missing_required": [], "unknown": ["runtime.py"]}, "board": None})
+    status_same = _dumped({"schema": 2, "conf": {"missing_required": [], "unknown": []}, "board": None})
+    warning = "경고: 설치 기록 x\n뒤\n".encode()
+    keys_py = _dumped({"schema": 6, "keys": [{"key": "a"}, {"key": "runtime.py"}]})
+    init_line = "  ⚠ 엔진이 모르는 local.conf 키: {} (오타 또는 폐기 키 — x)\n"
+    cases += [
+        (strip_later_stage_status(status_py, warning, status_rs),
+         (status_same, "뒤\n".encode(), status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
+        # Rust 가 harnesses 를 내면 고쳐 쓴 Python 과 같아지지 않는다.
+        (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "harnesses": [], "conf": {
+            "missing_required": [], "unknown": []}, "board": None}))[2] == status_same, False),
+        (strip_later_stage_status(b"x\n", warning, b"x\n"), (b"x\n", warning, b"x\n", [])),
+        (strip_unported_key_rows(keys_py), (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
+        (strip_unported_key_rows("a  1\nruntime.py  2\n".encode()), ("a  1\n".encode(), True)),
+        (strip_unported_key_rows("a  1\nruntime.pyx  2\n".encode()), ("a  1\nruntime.pyx  2\n".encode(), False)),
+        (unported_state({"local_conf": "a=1\nruntime.py=python3\n", "home_hooks": ["pre-push"]},
+                        {"local_conf": "a=1\n", "home_hooks": []}),
+         ({"local_conf": "a=1\n", "home_hooks": []}, [RULE_UNPORTED_KEY, RULE_DEFERRED_HOOKS])),
+        # Rust local.conf 에 runtime.py 줄이 있고 Python 에 없으면 그대로(차이로 남는다).
+        (unported_state({"local_conf": "a=1\n", "home_hooks": []}, {"local_conf": "a=1\nruntime.py=x\n", "home_hooks": []}),
+         ({"local_conf": "a=1\n", "home_hooks": []}, [])),
+        (unported_state({"local_conf": "a=1\n", "home_hooks": []}, {"local_conf": "a=1\n", "home_hooks": ["pre-push"]}),
+         ({"local_conf": "a=1\n", "home_hooks": []}, [])),
+        (explain("✓ a\n".encode(), b"", ("✓ a\n" + init_line.format("`runtime.py`")).encode(), b"", 0), [RULE_UNPORTED_KEY]),
+        (explain(("✓ a\n" + init_line.format("`zz`")).encode(), b"", ("✓ a\n" + init_line.format("`runtime.py`, `zz`")).encode(),
+                 b"", 0), [RULE_UNPORTED_KEY]),
+        (explain("✓ a\n".encode(), b"", ("✓ a\n" + init_line.format("`zz`")).encode(), b"", 0), None),
+        (strip_deferred_hooks("✓ a\n✓ pre-push 훅 설치 — 자기 저장소\n".encode(), "pre-push 훅: 설치 생략 — x\n".encode()),
+         ("✓ a\n".encode(), b"", True)),
+        (strip_deferred_hooks(b"", "pre-push 훅: 다른 글\n".encode()), (b"", "pre-push 훅: 다른 글\n".encode(), False)),
+        (explain(b"", _KEYS_USAGE.encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "사용법: 다른 것\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
+        (explain(b"", _KEYS_USAGE.encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 1), None),
     ]
     for index, (got, want) in enumerate(cases):
         if got != want:

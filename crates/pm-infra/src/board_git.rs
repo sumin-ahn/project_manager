@@ -11,6 +11,7 @@ use crate::fs::{is_absent, FsError};
 use crate::git::{called_process_error, which, GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::git_scope::{self, step_run, StepError};
 use crate::out::Out;
+use crate::paths::display;
 use pm_core::board_git_rules::{
     dirty_has_tracked, parse_dirty_entries, pull_failure_detail, stale_view_dirty_line, stale_view_pull_failed_line,
     ticket_status_in_tree, ClaimBlock, ClaimBlocked, ROOT_FILES, SCOPE_EXCLUDE,
@@ -18,7 +19,7 @@ use pm_core::board_git_rules::{
 use pm_core::exit::{EngineError, PmError};
 use pm_core::git_freshness::{behind_warning, format_freshness, parse_git_ahead_behind, Scope};
 use pm_core::home::Home;
-use pm_pycompat::pyfmt::{py_int, py_repr_str, py_strip};
+use pm_pycompat::pyfmt::{py_int, py_repr_str, py_splitlines, py_strip};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -68,6 +69,64 @@ pub(crate) fn path_exists(path: &Path) -> Result<bool, FsError> {
         Err(error) if is_absent(&error) => Ok(false),
         Err(error) => Err(FsError::io(error, path)),
     }
+}
+
+// ── board submodule (R3-06 `board init`) ────────────────────────────────
+
+/// board submodule 의 홈 상대 자리(`.gitmodules` 의 path 값).
+const BOARD_SUBMODULE_PATH: &str = ".project_manager/board";
+const GITMODULES_FILE: &str = ".gitmodules";
+const SUBMODULE_PATH_PATTERN: &str = r"^submodule\..*\.path$";
+const SUBMODULE_KEY_PREFIX: &str = "submodule.";
+const SUBMODULE_PATH_SUFFIX: &str = ".path";
+/// `git config --get-regexp`·`-f` 의 "맞는 키 없음" 종료 코드.
+const CONFIG_NO_MATCH_RC: i32 = 1;
+/// 분리한 board 에 두는 홈 설정 값.
+const SUBMODULE_IGNORE_ALL: &str = "all";
+
+/// `_board_submodule_name(home)` — `.gitmodules` 에서 path 가 `.project_manager/board` 인 submodule 이름. `.gitmodules` 가 없거나 맞는
+/// 키가 없으면(종료 코드 1) None, 그 밖의 종료 코드는 엔진 오류다(Python 은 None, R3-06 설계 D8).
+pub fn board_submodule_name(runner: &dyn GitRunner, home: &Home) -> Result<Option<String>, EngineError> {
+    let gitmodules = home.root.join(GITMODULES_FILE);
+    if !path_exists(&gitmodules)? {
+        return Ok(None);
+    }
+    let file = display(&gitmodules);
+    let args = ["config", "-f", file.as_str(), "--get-regexp", SUBMODULE_PATH_PATTERN];
+    let output = runner.run(&home.root, &args, &[], None)?;
+    match output.code {
+        0 => {}
+        CONFIG_NO_MATCH_RC => return Ok(None),
+        _ => return Err(called_process_error(&home.root, &args, &output)),
+    }
+    for line in py_splitlines(&output.stdout, false) {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if py_strip(value) != BOARD_SUBMODULE_PATH {
+            continue;
+        }
+        if let Some(name) = key.strip_prefix(SUBMODULE_KEY_PREFIX).and_then(|rest| rest.strip_suffix(SUBMODULE_PATH_SUFFIX)) {
+            return Ok(Some(name.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// `_configure_board_submodule(home)` — board 가 submodule 로 분리된 홈(`.project_manager/board/.git` 있음)이면 홈 설정에
+/// `submodule.<이름>.ignore all` 을 쓰고 참. 분리하지 않았거나 등록 이름이 없으면 거짓. `git config` 실패는 엔진 오류다(Python 은
+/// 거짓으로 넘긴다, D8).
+pub fn configure_board_submodule(runner: &dyn GitRunner, home: &Home) -> Result<bool, EngineError> {
+    let board_git = BOARD_SUBMODULE_PATH.split('/').fold(home.root.clone(), |path, part| path.join(part)).join(".git");
+    if !path_exists(&board_git)? {
+        return Ok(false);
+    }
+    let Some(name) = board_submodule_name(runner, home)? else { return Ok(false) };
+    let key = format!("{SUBMODULE_KEY_PREFIX}{name}.ignore");
+    let args = ["config", key.as_str(), SUBMODULE_IGNORE_ALL];
+    let output = runner.run(&home.root, &args, &[], None)?;
+    if output.code != 0 {
+        return Err(called_process_error(&home.root, &args, &output));
+    }
+    Ok(true)
 }
 
 /// `_board_git_enabled` — git 바이너리 + `board_root/.git`.
@@ -863,6 +922,58 @@ mod tests {
         fs::create_dir_all(board.join(".git")).unwrap();
         let home = home_at(dir.path(), None, None).unwrap();
         (dir, home)
+    }
+
+    /// `test_board_submodule_name_none_without_gitmodules`, `test_configure_board_submodule_noop_when_not_separated` — `.gitmodules`
+    /// 가 없거나 board 를 분리하지 않은 홈은 git 을 부르지 않고 None·거짓이다(가짜 실행기는 표 밖 호출에 패닉한다).
+    #[test]
+    fn board_submodule_without_files_calls_no_git() {
+        let dir = crate::tempdir::TempDir::new();
+        let home = home_at(dir.path(), None, None).unwrap();
+        let none = ScriptedGit::new();
+        assert_eq!(board_submodule_name(&none, &home).unwrap(), None);
+        assert!(!configure_board_submodule(&none, &home).unwrap());
+        fs::create_dir_all(dir.path().join(".project_manager/board/.git")).unwrap();
+        assert!(!configure_board_submodule(&none, &home).unwrap());
+        assert!(none.calls.borrow().is_empty());
+    }
+
+    /// 실제 git — submodule 로 분리한 board 는 이름을 찾고 홈 설정에 `ignore = all` 을 쓴다. `.gitmodules` 에 board 가 아닌 항목만 있으면
+    /// None(종료 코드 0, 맞는 path 없음), 맞는 키가 없으면(종료 코드 1) None, 홈 `.git/config.lock` 이 있으면 엔진 오류(설계 D8).
+    #[test]
+    fn board_submodule_with_real_git() {
+        let dir = crate::tempdir::TempDir::new();
+        // Windows 의 시험 임시 폴더는 `\\?\` 로 시작하는 경로이고 git 은 `-f` 인자의 그 꼴을 읽지 못한다(없는 파일로 본다).
+        // 제품의 홈 뿌리처럼 그 머리가 없는 경로로 둔다(Linux 에서는 바뀌는 것이 없다).
+        let root = std::path::PathBuf::from(dir.path().to_string_lossy().trim_start_matches(r"\\?\")).join("home");
+        fs::create_dir_all(root.join(".project_manager/board/.git")).unwrap();
+        let env = crate::env::Env::from_pairs(
+            std::env::vars_os()
+                .filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+                .chain([
+                    ("GIT_CONFIG_GLOBAL".into(), dir.path().join("no-gitconfig").into_os_string()),
+                    ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                    ("GIT_CEILING_DIRECTORIES".into(), dir.path().as_os_str().to_os_string()),
+                ]),
+        );
+        let git = RealGit::new(&env).unwrap();
+        assert_eq!(git.run(&root, &["init", "-q"], &[], None).unwrap().code, 0);
+        let home = home_at(&root, None, None).unwrap();
+        fs::write(root.join(".gitmodules"), "[submodule \"vendor\"]\n\tpath = vendor/x\n").unwrap();
+        assert_eq!(board_submodule_name(&git, &home).unwrap(), None);
+        fs::write(root.join(".gitmodules"), "[core]\n\tx = 1\n").unwrap();
+        assert_eq!(board_submodule_name(&git, &home).unwrap(), None);
+        fs::write(root.join(".gitmodules"), "[submodule \"pm-board\"]\n\tpath = .project_manager/board\n\turl = ../b.git\n").unwrap();
+        assert_eq!(board_submodule_name(&git, &home).unwrap().as_deref(), Some("pm-board"));
+        fs::write(root.join(".git/config.lock"), "").unwrap();
+        let error = configure_board_submodule(&git, &home).unwrap_err();
+        assert_eq!(error.kind, "CalledProcessError");
+        fs::remove_file(root.join(".git/config.lock")).unwrap();
+        assert!(configure_board_submodule(&git, &home).unwrap());
+        let value = git.run(&root, &["config", "submodule.pm-board.ignore"], &[], None).unwrap();
+        assert_eq!(value.stdout, "all\n");
+        fs::write(root.join(".gitmodules"), "[broken\n").unwrap();
+        assert!(board_submodule_name(&git, &home).is_err());
     }
 
     fn fetch_head(dir: &Path, age: Duration) -> String {

@@ -230,9 +230,9 @@ fn command_failure(home: &Home, args: &[&str], output: &GitOutput) -> HomeGitErr
     }
 }
 
-/// `self_repo_git(home)` — 이 홈의 git 좌표: `origin` 주소, origin 이 없으면(종료 코드 2·빈 출력) 홈의 절대 경로. 홈이 자기
-/// 저장소의 최상위가 아니면 `HomeGitError` 다. 값은 자격 증명을 담을 수 있어 호출부가 출력하지 않는다.
-pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, HomeGitError> {
+/// 홈이 자기 git 저장소의 최상위인가(`rev-parse --show-toplevel` 한 번). 저장소가 아니면 `NotRepository`, 다른 저장소 안의
+/// 폴더면 `NotTop` 이다(PM 홈은 git 저장소, 사용자 결정 2026-12-10). `self_repo_git` 의 앞 단계이고 현황 JSON 의 홈 git 절이 부른다.
+pub fn require_home_git_top(runner: &dyn GitRunner, home: &Home) -> Result<(), HomeGitError> {
     let toplevel = run_home_git(runner, home, &TOPLEVEL_ARGS)?;
     if toplevel.code != 0 {
         return Err(HomeGitError::NotRepository { home: display(&home.root), git_message: first_stderr_line(&toplevel) });
@@ -245,6 +245,13 @@ pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, Home
     if !is_top {
         return Err(HomeGitError::NotTop { home: display(&home.root), top: top.to_string() });
     }
+    Ok(())
+}
+
+/// `self_repo_git(home)` — 이 홈의 git 좌표: `origin` 주소, origin 이 없으면(종료 코드 2·빈 출력) 홈의 절대 경로. 홈이 자기
+/// 저장소의 최상위가 아니면 `HomeGitError` 다. 값은 자격 증명을 담을 수 있어 호출부가 출력하지 않는다.
+pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, HomeGitError> {
+    require_home_git_top(runner, home)?;
     let origin = run_home_git(runner, home, &ORIGIN_ARGS)?;
     let url = py_strip(&origin.stdout);
     match origin.code {
@@ -446,6 +453,21 @@ mod tests {
                 other => panic!("{stdout:?}: {other:?}"),
             }
         }
+    }
+
+    /// `require_home_git_top` 은 최상위 확인 한 번만 부르고(origin 을 묻지 않는다) 저장소 아님·최상위 아님을 가른다(R3-06 D4·D5).
+    #[test]
+    fn require_home_git_top_asks_only_the_toplevel() {
+        let (_d, home) = scripted_home();
+        let root = format!("{}\n", display(&home.root));
+        let top = ScriptedGit::new().answer(&TOPLEVEL_ARGS, move || ok(0, &root, ""));
+        require_home_git_top(&top, &home).unwrap();
+        assert_eq!(top.count(&TOPLEVEL_ARGS), 1);
+        let not_repo = ScriptedGit::new().answer(&TOPLEVEL_ARGS, || ok(128, "", "fatal: not a git repository\n"));
+        assert!(matches!(require_home_git_top(&not_repo, &home).unwrap_err(), HomeGitError::NotRepository { .. }));
+        let parent = format!("{}\n", display(home.root.parent().unwrap()));
+        let nested = ScriptedGit::new().answer(&TOPLEVEL_ARGS, move || ok(0, &parent, ""));
+        assert!(matches!(require_home_git_top(&nested, &home).unwrap_err(), HomeGitError::NotTop { .. }));
     }
 
     /// 실제 git: 평범한 폴더는 저장소 아님, 다른 저장소 안 폴더는 최상위 아님, origin 없는 최상위는 홈 경로와 브랜치

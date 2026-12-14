@@ -1,0 +1,86 @@
+//! 실제 실행 파일 `pm --home <홈> board init` 시험(R3-06 설계 7장): 새 local.conf 235바이트(`runtime.py` 줄 없음), 훅을 쓰지 않음, git
+//! 아닌 홈의 거절(D5), 구표기 키 홈의 부분 init 없음(D7), submodule 홈의 `ignore = all` 과 누출 0, board git 을 dirty 로 두지 않음.
+//! 출력 글과 갈래는 `board_init::tests` 가 본다.
+
+mod common;
+mod slot_home;
+
+use slot_home::{Layout, SlotHome};
+
+const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
+/// 클론마다 다른 파일(생성 홈의 `.gitignore` 와 같다).
+const PER_CLONE_IGNORE: &str = "/.project_manager/local.conf\n/.project_manager/wiki/pm_state.md\n";
+const LOCAL_CONF: &str = ".project_manager/local.conf";
+
+fn home_git(home: &SlotHome) {
+    std::fs::write(home.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
+    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["add", "-A"]);
+    home.git(&home.home, &["commit", "-q", "-m", "home"]);
+}
+
+/// `test_init_absent_writes_full_default`(실행 파일 몫) — 새 local.conf 는 235바이트, pre-push 훅을 쓰지 않는다, pm_state 를 만든다.
+/// `test_init_leaves_board_clean_and_claim_not_blocked` — board git 홈(B)에서 init 뒤 board 작업 트리가 깨끗하다(등록부는 커밋·올림).
+#[test]
+fn fresh_init_bytes_and_clean_board() {
+    let home = SlotHome::new("init-fresh", Layout::B);
+    home_git(&home);
+    let commits = home.board_commits();
+    let run = home.ok(&["board", "init", "--task", "pm"]);
+    assert!(run.out.starts_with("✓ areas.md 등록: repo=home | prefix=(빈 칼럼 · none 카테고리) | owner=pm | "), "{}", run.out);
+    let conf = std::fs::read(home.home.join(LOCAL_CONF)).unwrap();
+    assert_eq!(conf.len(), 235);
+    assert!(!String::from_utf8(conf).unwrap().contains("runtime.py"));
+    assert!(!home.home.join(".git/hooks/pre-push").exists());
+    assert!(home.home.join(".project_manager/wiki/pm_state.md").is_file());
+    assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "");
+    assert_eq!(home.board_commits(), commits + 1);
+}
+
+/// 설계 D5 — git 이 아닌 홈의 첫 init 은 rc 1 이고 등록부·local.conf 를 쓰지 않는다(빈 좌표로 행을 쓰지 않는다).
+#[test]
+fn init_refuses_a_home_outside_git() {
+    let home = SlotHome::new("init-nogit", Layout::A);
+    let run = home.pm(&["board", "init"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.starts_with("[중단] PM 홈이 git 저장소가 아닙니다: "), "{}", run.err);
+    assert!(!home.areas().exists() && !home.home.join(LOCAL_CONF).exists());
+}
+
+/// 설계 D7 — 막는 구표기 키가 든 local.conf 홈에서 `init --prefix` 는 등록부 칸을 바꾸기 전에 엔진 오류로 멈춘다.
+#[test]
+fn legacy_key_home_changes_nothing() {
+    let home = SlotHome::new("init-legacy", Layout::A);
+    home_git(&home);
+    home.ok(&["board", "init"]);
+    let areas = std::fs::read_to_string(home.areas()).unwrap();
+    std::fs::write(home.home.join(LOCAL_CONF), "delegate_enabled=1\n").unwrap();
+    let run = home.pm(&["board", "init", "--prefix", "qa", "--user-ack", "qa", "--area", "설명"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] "), "{}", run.err);
+    assert_eq!(std::fs::read_to_string(home.areas()).unwrap(), areas);
+}
+
+/// `test_board_submodule_ignore_all_zero_leak`(바꿔 옮김) — board 를 submodule 로 둔 홈에서 init 이 `submodule.<이름>.ignore = all` 을
+/// 쓰고, 그 뒤 board 커밋이 홈 `git status` 에 보이지 않으며 `git add -A` 가 board gitlink 를 올리지 않는다.
+#[test]
+fn submodule_home_gets_ignore_all() {
+    let home = SlotHome::new("init-submodule", Layout::B);
+    std::fs::write(home.home.join(".gitignore"), format!("{HOME_GITIGNORE}{PER_CLONE_IGNORE}")).unwrap();
+    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    let remote = home.tmp.0.join("board-remote.git");
+    home.git(&home.home, &["submodule", "add", "-q", remote.to_str().unwrap(), ".project_manager/board"]);
+    home.git(&home.home, &["add", "-A"]);
+    home.git(&home.home, &["commit", "-q", "-m", "home"]);
+    let run = home.ok(&["board", "init"]);
+    assert!(run.out.contains("✓ board submodule ignore=all 설정 (코드 git 누출 0)\n"), "{}", run.out);
+    let name = home.git(&home.home, &["config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"]);
+    let name = name.split_whitespace().next().unwrap().trim_start_matches("submodule.").trim_end_matches(".path").to_string();
+    assert_eq!(home.git(&home.home, &["config", &format!("submodule.{name}.ignore")]), "all\n");
+    std::fs::write(home.board().join("advance.txt"), "v2\n").unwrap();
+    home.git(&home.board(), &["add", "-A"]);
+    home.git(&home.board(), &["commit", "-q", "-m", "board advance"]);
+    assert_eq!(home.git(&home.home, &["status", "--porcelain"]), "");
+    home.git(&home.home, &["add", "-A"]);
+    assert_eq!(home.git(&home.home, &["diff", "--cached", "--name-only"]), "");
+}
