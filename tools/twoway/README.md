@@ -61,7 +61,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `clock_read.py` | Python 판 시각 글(Rust 쪽은 `crates/pm-infra/examples/clock_read.rs`, 형식이 같다). 표준 입력의 순간마다 현지 시각, 현지 날짜, UTC 시각, UTC 8자리 |
 | `gen_json_cases.py` | `crates/pm-pycompat/tests/fixtures/json_dump_cases.txt` 를 다시 만든다(`json.dumps(ensure_ascii=False[, indent=2])` 두 꼴의 Python 결과. 값 종류, 글 escape, 겹침, 키 순서, 실수 표기(17자리 반올림 경계 포함), 큰 정수. 빈 묶음이 있으면 실패로 끝난다. 어느 OS 에서 만들어도 같은 바이트다) |
 | `gen_record_cases.py` | `crates/pm-infra/tests/fixtures/record_cases.txt` 를 다시 만든다(대여 기록 다시 쓰기, 할 일 문서, task 이름, 슬롯 번호, 시각 글의 Python 결과. Python 판과 다르게 가는 입력은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 대상 함수마다 지나지 않은 줄 수와 합계를 찍는다. 자료에 이 PC 의 경로가 들어가면 실패로 끝난다. 어느 OS 에서 만들어도 같은 바이트다) |
-| `handoff.py`, `cases/handoff.json` | `pm handoff` 대조(T-1139 설계 20장). 작업 폴더 안 `handoff/` 에 홈 B 를 만들고 board 와 홈을 커밋해 떠 둔 뒤, 사례 26개(H01~H26: 미리보기·실제·같은 차수·순환, 시간대 `XXX-14`·`XXX+11`, 정체성 셋, 미등록·보관, 해석 오류, 확인 값, PM 홈·슬롯·많은 변경·board 변경, 출하 변경, 검증 기록, raw, 긴 log·pm_state, 대시보드 다른 절, 슬롯 둘·보유 0, 미push, CRLF log, codex 표기)마다 떠 둔 폴더를 같은 절대 경로에 되놓고 준비 동작(`prep`, 한 번) 뒤 Python 판(`pm_handoff.py`)과 Rust 판(`pm --home <홈> handoff`)을 차례로 돈다. 기본 `TZ=KST-9`, 준비 커밋은 고정 이름·시각, 실행마다 앞 기록과 다른 초가 되게 1.05초 쉰다(상태 다시 기록 줄이 `recorded_at` 초를 견준다). 실행마다 종료 코드·출력과 끝 상태(log, 대시보드, 대여 기록, task 마다 pm_state, `.local` 잠금 파일 이름)를 맞댄다. 규칙 '명령 표기'·'현지 날짜'·'기록 시각'(아래 "핸드오프 규칙" 절)과 인자 해석 오류 문구. 출력 줄 `핸드오프 대조: 사례 N개(같음 S, 규칙으로 설명 K)`(S·K 는 실행 수), 실행이 0건이면 0건 묶음이다. `python3 tools/twoway/handoff.py --work <없는 폴더>` 는 이 묶음만 돈다(빌드한 `target/release/pm` 이 있어야 한다). 15장의 다른 동작(D1~D7, D9~D14, D16~D18)과 git 실패는 넣지 않는다(cargo 시험이 본다) |
+| `handoff.py`, `cases/handoff.json` | `pm handoff` 대조(T-1139 설계 20장). 작업 폴더 안 `handoff/` 에 홈 B 를 만들고 board 와 홈을 커밋해 떠 둔 뒤, 사례 26개(H01~H26: 미리보기·실제·같은 차수·순환, 시간대 `XXX-14`·`XXX+11`, 정체성 셋, 미등록·보관, 해석 오류, 확인 값, PM 홈·슬롯·많은 변경·board 변경, 출하 변경, 검증 기록, raw, 긴 log·pm_state, 대시보드 다른 절, 슬롯 둘·보유 0, 미push, CRLF log, codex 표기)마다 떠 둔 폴더를 같은 절대 경로에 되놓고 준비 동작(`prep`, 한 번) 뒤 Python 판(`pm_handoff.py`)과 Rust 판(`pm --home <홈> handoff`)을 차례로 돈다. 기본 `TZ=KST-9`, 준비 커밋은 고정 이름·시각. 미리보기가 아닌 실행 앞에서는 앞 기록(준비 동작이나 앞 실행)이 끝난 시각의 초가 바뀔 때까지만 기다린다(상태 다시 기록 줄이 `recorded_at` 초를 견준다). 실행마다 그 실행의 환경으로 현지 날짜를 Python 실행 직전과 Rust 실행 직후에 잰다(규칙 '현지 날짜'). 실행마다 종료 코드·출력과 끝 상태(log, 대시보드, 대여 기록, task 마다 pm_state, `.local` 잠금 파일 이름)를 맞댄다. 규칙 '명령 표기'·'현지 날짜'·'기록 시각'(아래 "핸드오프 규칙" 절)과 인자 해석 오류 문구. 출력 줄 `핸드오프 대조: 사례 N개(같음 S, 규칙으로 설명 K)`(S·K 는 실행 수), 실행이 0건이면 0건 묶음이다. `python3 tools/twoway/handoff.py --work <없는 폴더>` 는 이 묶음만 돈다(빌드한 `target/release/pm` 이 있어야 한다). 15장의 다른 동작(D1~D7, D9~D14, D16~D18)과 git 실패는 넣지 않는다(cargo 시험이 본다) |
 | `doc_freshness.py` | Python 판 문서 검사 함수 넷(`lint_domain`, `lint_architecture_freshness`, `lint_status_freshness`, `lint_domain_freshness`)을 board `lint` 차례로 부른 finding 글(Rust 쪽은 `crates/pm-infra/examples/doc_freshness.rs`, 형식이 같다). 경고는 `이름: 글` 한 줄로 찍고, git 호출 수와 걸린 시간을 수 파일에 적는다 |
 | `doc_home.py` | 문서 신선도 사례의 홈: 생성 홈 D(`pm_import --new` 뒤 domain 페이지 33장·현재-진실 문서·manifest 항목을 덧씌우고 뿌리를 git 저장소로 만듦, upstream `D-upstream` 은 fast-import 이력 약 600커밋), 실패 홈 둘(정수 제목 페이지, 목록 머리말 architecture.md), 실제 홈 사본의 뿌리를 저장소로 만드는 단계(`ls-files` 로 받은 추적 목록만 커밋하고 upstream 은 `clone --shared --no-checkout` 뒤 원격을 지움). Windows 에서는 Git for Windows 가 받지 않는 이름(`?`, 역사선)을 upstream 이력에서 뺀다 |
 | `gen_doc_rules_cases.py` | `crates/pm-core/tests/fixtures/doc_rules_cases.hex` 를 다시 만든다(covers 글롭, 날짜, 본문 이력 lead-in, coverage 산문, manifest 줄, 고정 커밋 사유, `repo:` 사유, upstream 분류, `~` 펼치기의 Python 결과, 묶음 25개). 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 입력에 정해 둔 글자 집합 밖 글자가 있거나 묶음이 0건이면 실패로 끝난다. `--check` 는 다시 만들어 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
@@ -178,10 +178,12 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
   `` `pm-config.py task reopen `` …, `` `pm_log.py archive --before `` …, `` `domain.py capture `` …, `` `pm-config task todo done `` …)을
   Rust 판 표기(`pm board`·`pm delegate`·`pm config`·`pm log`·`pm domain`)로 바꾼 뒤 맞댄다. 백틱으로 시작하는 그 꼴만 바꾼다. Rust 판은
   `pm` 한 실행 파일이라 옛 도구 이름을 안내할 수 없다. 9단계 표기 바꾸기 뒤 Python 판이 사라지면 규칙도 지운다.
-- 현지 날짜: 두 판이 자정을 사이에 두고 돌면 현지 날짜가 하루 다르다. 두 표준 출력에 `[참고] 날짜: <날짜>,` 가 모두 있고 두 날짜가
-  이어진 날일 때만 Python 출력과 끝 상태(log·대시보드·pm_state)의 Python 날짜를 Rust 날짜로 바꾼다.
-- 기록 시각: 대여 기록 `recorded_at` 은 실행한 초를 적어 두 판이 다르다. 두 끝 상태의 값 수가 같을 때 Python 값을 차례대로 Rust 값으로
-  바꾼다(그 밖의 칸은 그대로 맞댄다).
+- 현지 날짜: 두 판이 자정을 사이에 두고 돌면 현지 날짜가 하루 다르다. 장치가 실행 환경(TZ 포함)으로 잰 현지 날짜(Python 실행 직전,
+  Rust 실행 직후)가 다르고, 두 표준 출력의 `[참고] 날짜: <날짜>,` 가 저마다 그 잰 날짜와 같을 때만 Python 출력과 끝 상태(log·대시보드·
+  pm_state)의 Python 날짜를 Rust 날짜로 바꾼다. 잰 날짜가 같으면 출력 날짜가 달라도 설명하지 않는다(Rust 판이 현지 날짜 대신 UTC 날짜를
+  쓰면 차이로 남는다).
+- 기록 시각: 대여 기록 `recorded_at` 은 실행한 초를 적어 두 판이 다르다. 두 끝 상태의 값 수가 같고 값마다 시각 오프셋이 같고 차가
+  10초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다(그 밖의 칸은 그대로 맞댄다).
 - 인자 해석 오류 문구(규칙 4): Python 파서의 프로그램 이름 `pm_handoff.py` 를 더했다.
 
 ## 판정

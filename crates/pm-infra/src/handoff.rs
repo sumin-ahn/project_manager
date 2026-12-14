@@ -29,7 +29,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::handoff_prompt::build_handoff_prompt_output;
 use pm_core::handoff_text::{
     flatten_ack_reason, log_entry_count, update_session_window, verify_entry_line, verify_state_text, DirtyAckStampError,
-    DIRTY_ACK_ENTRY_LABEL, LOG_ARCHIVE_SUGGEST_THRESHOLD, PM_STATE_LINE_WARNING_THRESHOLD, UNFINISHED_RAW_DISPLAY_LIMIT,
+    LOG_ARCHIVE_SUGGEST_THRESHOLD, PM_STATE_LINE_WARNING_THRESHOLD, UNFINISHED_RAW_DISPLAY_LIMIT,
 };
 use pm_core::home::Home;
 use pm_core::identity_args::{InvalidTaskName, Workspace};
@@ -126,45 +126,48 @@ fn slot_error(error: SlotOpError) -> PmError {
 }
 
 /// 핸드오프 전체. `Ok(Success|Rejected|Interrupted)`, 처리하지 못한 실패는 `Err`. `interrupted` 는 Ctrl+C 깃발을 읽는다.
+///
+/// 종료 코드는 이 한 곳에서 정한다: 결과를 받은 뒤 깃발이 서 있으면 결과 종류(성공, 막힘, 오류)와 상관없이 130 이다. 이미 낸
+/// 글은 그대로 두고, 오류는 그 글을 낸 뒤 130 이다(설계 I9).
 pub fn run_handoff(ctx: &Ctx, request: &HandoffRequest, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
-    match handoff(ctx, request, interrupted) {
-        Err(error) if interrupted() => {
-            match &error {
-                PmError::Reject(text) => ctx.out.err_line(text),
-                PmError::Engine(engine) => {
-                    ctx.out.flush();
-                    for line in engine.lines() {
-                        ctx.out.err_line(&line);
-                    }
-                }
-            }
-            Ok(Exit::Interrupted)
-        }
-        other => other,
+    let result = handoff(ctx, request, interrupted);
+    if !interrupted() {
+        return result;
     }
+    match &result {
+        Err(PmError::Reject(text)) => ctx.out.err_line(text),
+        Err(PmError::Engine(engine)) => {
+            ctx.out.flush();
+            for line in engine.lines() {
+                ctx.out.err_line(&line);
+            }
+        }
+        Ok(_) => {}
+    }
+    Ok(Exit::Interrupted)
 }
 
+/// 계획과 쓰기. 깃발은 계획 단계 끝(쓰기 0 으로 멈춤)과 쓰기 끝(끝까지 썼다는 글)에서만 읽는다. 종료 코드는 `run_handoff` 가 정한다.
 fn handoff(ctx: &Ctx, request: &HandoffRequest, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
     let plan = match plan(ctx, request)? {
         Ok(plan) => plan,
         Err(exit) => return Ok(exit),
     };
     if interrupted() {
-        ctx.out.err_line("[중단] Ctrl+C — 쓰기 전에 멈췄다. log/current.md·pm_state·dashboard·대여 기록 어느 것도 바꾸지 않았다.");
-        return Ok(Exit::Interrupted);
+        ctx.out.err_line(PLAN_STOPPED);
+        return Ok(Exit::Rejected);
     }
     let exit = write(ctx, request, &plan)?;
     if exit == Exit::Success && interrupted() {
-        let line = if request.dry_run {
-            "[중단] Ctrl+C — 쓰기 전에 멈췄다. log/current.md·pm_state·dashboard·대여 기록 어느 것도 바꾸지 않았다."
-        } else {
-            "[중단] Ctrl+C — 핸드오프 기록은 끝까지 썼다. 같은 명령으로 다시 실행하면 같은 차수로 갱신한다."
-        };
-        ctx.out.err_line(line);
-        return Ok(Exit::Interrupted);
+        ctx.out.err_line(if request.dry_run { PLAN_STOPPED } else { WRITE_FINISHED });
     }
     Ok(exit)
 }
+
+/// 계획 단계 끝에서 깃발을 본 글(쓰기 0).
+const PLAN_STOPPED: &str = "[중단] Ctrl+C — 쓰기 전에 멈췄다. log/current.md·pm_state·dashboard·대여 기록 어느 것도 바꾸지 않았다.";
+/// 쓰기 단계 중 깃발이 선 글(끝까지 씀).
+const WRITE_FINISHED: &str = "[중단] Ctrl+C — 핸드오프 기록은 끝까지 썼다. 같은 명령으로 다시 실행하면 같은 차수로 갱신한다.";
 
 // ── 계획 단계 ────────────────────────────────────────────────────────────
 
@@ -230,13 +233,7 @@ fn plan(ctx: &Ctx, request: &HandoffRequest) -> Result<Result<Plan, Exit>, PmErr
     out.line(&format!("  ✓ task state+log 차수 자동 복구: {session_num}차"));
     let summary = format!("task {task} 세션 핸드오프");
     let input = LogPlanInput { session_num, date: &date, task, dirty_ack_note: dirty_ack_note.as_deref(), verify_line: &verify_line };
-    let log = match preview_handoff_log_change(&ctx.home, &input)? {
-        Ok(log) => log,
-        Err(error) => {
-            report_unstampable(ctx, &error, dirty_ack_note.as_deref());
-            return Ok(Err(Exit::Rejected));
-        }
-    };
+    let log = preview_handoff_log_change(&ctx.home, &input)?.map_err(stamp_error)?;
     let claims = claimed_tickets_for_session(&ctx.home, task)?;
     let dashboard_section = render_dashboard_section(task, session_num, &summary, &claims, &date);
     let window_text = window_or_error(&state_text, session_num, &date, &summary, &state_path)?;
@@ -450,12 +447,9 @@ fn window_or_error(state: &str, session_num: u64, date: &str, summary: &str, pat
         .map_err(|error| PmError::Engine(error.caused_by(format!("pm_state 파일: {}", display(path)))))
 }
 
-fn report_unstampable(ctx: &Ctx, error: &DirtyAckStampError, note: Option<&str>) {
-    ctx.out.err_line(&format!(
-        "\n[중단] dirty-tree ack 사유를 handoff entry 에 기록할 수 없다 — {error}. 기존 entry 를 복구하거나 `{DIRTY_ACK_ENTRY_LABEL}: {}` 를 \
-손으로 적은 뒤 재실행하라 (log/current.md 는 건드리지 않았다).",
-        note.map_or_else(|| "None".to_string(), str::to_string)
-    ));
+/// ack 사유를 적을 자리가 없음 — 같은 차수 항목은 머리 줄로 시작해 실제 log 로는 닿지 않는다. 닿으면 엔진 오류다.
+fn stamp_error(error: DirtyAckStampError) -> PmError {
+    EngineError::new(DirtyAckStampError::TYPE_NAME, error.to_string()).into()
 }
 
 /// `_unfinished_raw_step` 의 읽기 — 실제 실행은 raw 기록 잠금 안, 미리보기는 잠금 없이(D14). 깨진 기록은 쓰기 전 엔진 오류(D4).
@@ -496,13 +490,7 @@ fn write(ctx: &Ctx, request: &HandoffRequest, plan: &Plan) -> Result<Exit, PmErr
             dirty_ack_note: plan.dirty_ack_note.as_deref(),
             verify_line: &plan.verify_line,
         };
-        match commit_handoff_log_change(&ctx.home, &input)? {
-            Ok(log) => log,
-            Err(error) => {
-                report_unstampable(ctx, &error, plan.dirty_ack_note.as_deref());
-                return Ok(Exit::Rejected);
-            }
-        }
+        commit_handoff_log_change(&ctx.home, &input)?.map_err(stamp_error)?
     };
     log_lines(ctx, request.dry_run, number, plan.dirty_ack_note.as_deref(), &log);
     let entries = log_entry_count(&read_log_text(&ctx.home)?);
@@ -1247,22 +1235,6 @@ mod tests {
         assert_eq!(AckReason::new(""), None);
     }
 
-    /// `test_unstampable_ack_blocks_handoff` 바꿔 옮김 — 같은 차수 항목은 머리 줄과 기록 목록 구획을 늘 가져 실제 log 로는 ack 자리
-    /// 없음(`DirtyAckStampError`)에 닿지 않는다(pm-core `same_session_update`). 그 갈래가 내는 `[중단]` 글(사유와 손으로 적을 줄)만 본다.
-    #[test]
-    fn unstampable_ack_blocks_handoff() {
-        let home = HandoffHome::new();
-        let git = real(&home);
-        let (out, _, stderr) = both();
-        report_unstampable(&home.ctx(&git, &out), &DirtyAckStampError, Some("사유 (미커밋 1건 — `--ack-dirty` override)."));
-        assert_eq!(
-            stderr.text(),
-            "\n[중단] dirty-tree ack 사유를 handoff entry 에 기록할 수 없다 — 기존 handoff entry 가 비어 ack 사유를 기록할 자리가 없다. \
-기존 entry 를 복구하거나 `- incident (dirty-tree ack): 사유 (미커밋 1건 — `--ack-dirty` override).` 를 손으로 적은 뒤 재실행하라 \
-(log/current.md 는 건드리지 않았다).\n"
-        );
-    }
-
     /// `test_run_failsoft_skips_step3_when_anchor_absent` 바꿔 옮김 — 세션 절이 없는 pm_state(차수는 log 로 추론)는 쓰기 전 엔진 오류다(D5).
     #[test]
     fn run_failsoft_skips_step3_when_anchor_absent() {
@@ -1461,6 +1433,39 @@ mod tests {
         assert_eq!(home.snapshot(), before);
         assert!(ran.err.ends_with("[중단] Ctrl+C — 쓰기 전에 멈췄다. log/current.md·pm_state·dashboard·대여 기록 어느 것도 바꾸지 않았다.\n"));
         assert!(!ran.out.contains("[세션]"));
+    }
+
+    /// F-001: 계획 단계 도중 깃발이 선 뒤 계획이 막혀도(커밋 안 한 변경) 130 이다. 막힘 글과 쓰기 0 은 그대로다.
+    #[test]
+    fn interrupt_with_blocked_plan_is_130() {
+        let home = HandoffHome::new();
+        std::fs::write(home.root().join("notes.txt"), "x\n").unwrap();
+        let before = home.snapshot();
+        let ran = home.run_with(&real(&home), &request(false), &|| true);
+        assert_eq!(ran.exit(), Exit::Interrupted);
+        assert_eq!(home.snapshot(), before);
+        assert!(ran.err.contains("남은 미커밋 변경 1건"), "{}", ran.err);
+        assert!(!ran.err.contains("Ctrl+C"), "막힘 글만 낸다: {}", ran.err);
+    }
+
+    /// F-001: 쓰기 단계가 거절로 끝나도(소유를 잃은 슬롯) 깃발이 서 있으면 130 이다.
+    #[test]
+    fn interrupt_with_rejected_write_is_130() {
+        let home = HandoffHome::new();
+        let leases_path = leases_file(&home.home);
+        let calls = Cell::new(0);
+        let reassign_then_flag = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                let text = std::fs::read_to_string(&leases_path).unwrap();
+                std::fs::write(&leases_path, text.replacen(r#""session": "t1""#, r#""session": "other""#, 1)).unwrap();
+                return false;
+            }
+            true
+        };
+        let ran = home.run_with(&real(&home), &request(false), &reassign_then_flag);
+        assert_eq!(ran.exit(), Exit::Interrupted);
+        assert!(ran.err.contains("[중단·소유권 재검증]"), "{}", ran.err);
     }
 
     /// I9: 쓰기 단계 중에 깃발이 서면 끝까지 쓰고 130.

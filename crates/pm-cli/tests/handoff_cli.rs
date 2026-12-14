@@ -1203,3 +1203,18 @@ fn cli_passes_mismatched_user_ack_to_engine_without_validating() {
     assert_eq!(run.code, 1);
     assert!(run.err.contains("제공된 값 'other'은 대상값 't1'에 연결되지 않았다."), "{}", run.err);
 }
+
+/// F-007·D19: 읽기 전용(0444) pm_state 도 교체하고 0 으로 끝나며 권한 0444 를 지킨다. Python 판은 log·대시보드를 쓴 뒤
+/// PermissionError traceback 과 1 이다(다른 동작 D19, 동작은 Rust 판 그대로, PM 판단 2).
+#[cfg(unix)]
+#[test]
+fn readonly_pm_state_is_replaced_keeping_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = H::new("ho-rostate");
+    std::fs::set_permissions(h.path(STATE), std::fs::Permissions::from_mode(0o444)).unwrap();
+    let run = h.ok(&REAL);
+    assert!(run.err.is_empty(), "{}", run.err);
+    assert_eq!(h.read(STATE), C02_STATE);
+    assert_eq!(std::fs::metadata(h.path(STATE)).unwrap().permissions().mode() & 0o7777, 0o444);
+    assert_eq!(h.read(LOG), C02_LOG);
+}

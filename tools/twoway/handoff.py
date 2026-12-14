@@ -38,9 +38,13 @@ STATE = ".project_manager/.local/tasks/{task}/pm_state.md"
 # 검증 값으로 쓰는 명령(종료 코드 0). 검증 명령 실행은 준비 동작 `@regression` 의 Python `board.py regression run` 뿐이다.
 VERIFY_PASS = f'"{sys.executable}" -c "raise SystemExit(0)"'
 VERIFY_MARK = "{verify_pass}"
-# 실행 앞 쉼(초). 상태 다시 기록 줄은 기록 전후 `git` 칸(`recorded_at` 초 포함)을 견주므로, 앞 기록(준비 동작의 슬롯 만들기나 앞
-# 실행)과 같은 초에 돌면 한 판만 "무변경" 이 된다. 실행마다 앞 기록과 다른 초가 되게 한다.
-PAUSE_SECONDS = 1.05
+# 상태 다시 기록 줄은 기록 전후 `git` 칸(`recorded_at` 초 포함)을 견주므로, 앞 기록(준비 동작의 슬롯 만들기나 앞 실행)과 같은 초에
+# 돌면 한 판만 "무변경" 이 된다. 대여 기록을 쓸 수 있는 실행(미리보기가 아닌 실행) 앞에서 앞 기록이 끝난 시각의 초가 바뀔 때까지만
+# 기다린다(경계 뒤 여유 초).
+SECOND_MARGIN = 0.05
+DRY_RUN_ARG = "--dry-run"
+# 실행 환경의 현지 날짜를 재는 짧은 Python(TZ 는 그 실행의 환경 값).
+LOCAL_DATE_PROBE = "import datetime; print(datetime.date.today().isoformat())"
 
 
 def run(argv: list[str], cwd: Path, environment: dict[str, str]) -> subprocess.CompletedProcess:
@@ -156,26 +160,44 @@ def side_argv(side: str, home: Path, args: list[str]) -> list[str]:
     return [str(RUST_PM), "--home", str(home), "handoff", *args]
 
 
-def run_side(side: str, home: Path, steps: list, environment: dict[str, str], tz: str) -> list:
-    """실행마다 (이름, 결과, 끝 상태)."""
+def wait_next_second(last: float) -> None:
+    """`last`(앞 기록이 끝난 시각)의 초가 바뀔 때까지 기다린다."""
+    remaining = int(last) + 1 + SECOND_MARGIN - time.time()
+    if remaining > 0:
+        time.sleep(remaining)
+
+
+def local_date(environment: dict[str, str]) -> str:
+    return checked([sys.executable, "-B", "-c", LOCAL_DATE_PROBE], Path.cwd(), environment).strip()
+
+
+def run_side(side: str, home: Path, steps: list, environment: dict[str, str], tz: str, last: float) -> list:
+    """실행마다 (이름, 결과, 끝 상태, 실행 환경의 현지 날짜). 날짜는 Python 판은 실행 직전, Rust 판은 실행 직후에 잰다.
+    `last` 는 앞 기록(준비 동작)이 끝난 시각이다."""
     rows = []
     for step in steps:
         if isinstance(step, list):
             prepare(step, home, environment)
+            last = time.time()
             continue
         step_environment = dict(environment, TZ=step.get("tz", tz), **step.get("env", {}))
         cwd = home / step.get("cwd", ".")
-        time.sleep(PAUSE_SECONDS)
+        if DRY_RUN_ARG not in step["args"]:
+            wait_next_second(last)
+        before = local_date(step_environment) if side == "py" else None
         completed = run(side_argv(side, home, step["args"]), cwd, step_environment)
-        rows.append((" ".join(step["args"]), completed, end_state(home)))
+        last = time.time()
+        after = local_date(step_environment) if side == "rs" else None
+        rows.append((" ".join(step["args"]), completed, end_state(home), before or after))
     return rows
 
 
 def judge(row: dict, python: subprocess.CompletedProcess, python_state: dict, rust: subprocess.CompletedProcess,
-          rust_state: dict) -> None:
+          rust_state: dict, run_dates: tuple[str, str]) -> None:
+    """`run_dates` 는 (Python 실행 직전, Rust 실행 직후) 실행 환경의 현지 날짜다."""
     import twoway
-    stdout, stderr, applied = rules.handoff_python_outputs(python.stdout, python.stderr, rust.stdout)
-    python_state, state_rules = rules.handoff_python_state(python_state, rust_state, python.stdout, rust.stdout)
+    stdout, stderr, applied = rules.handoff_python_outputs(python.stdout, python.stderr, rust.stdout, run_dates)
+    python_state, state_rules = rules.handoff_python_state(python_state, rust_state, python.stdout, rust.stdout, run_dates)
     twoway.judge(row, subprocess.CompletedProcess(python.args, python.returncode, stdout, stderr), rust)
     extra = [*applied, *(rule for rule in state_rules if rule not in applied)]
     if extra and row["verdict"] != "설명 안 된 차이":
@@ -193,15 +215,16 @@ def compare_case(case: dict, base: Path, pristine: Path, home: Path, environment
     board_cmd_cases.remove_tree(case_copy)
     shutil.copytree(base, case_copy, symlinks=True)
     tz = case.get("tz", DEFAULT_TZ)
-    python_rows = run_side("py", home, case["steps"], environment, tz)
+    prepared = time.time()
+    python_rows = run_side("py", home, case["steps"], environment, tz, prepared)
     board_cmd_cases.remove_tree(base)
     case_copy.rename(base)
-    rust_rows = run_side("rs", home, case["steps"], environment, tz)
+    rust_rows = run_side("rs", home, case["steps"], environment, tz, prepared)
     same = known = 0
     name = case["name"]
-    for (summary, python, python_state), (_, rust, rust_state) in zip(python_rows, rust_rows):
+    for (summary, python, python_state, python_date), (_, rust, rust_state, rust_date) in zip(python_rows, rust_rows):
         row = {"home": CASE, "case": f"{CASE}: {name}: {summary}", "summary": summary, "rc": [python.returncode, rust.returncode]}
-        judge(row, python, python_state, rust, rust_state)
+        judge(row, python, python_state, rust, rust_state, (python_date, rust_date))
         note = json.dumps([python_state, rust_state], ensure_ascii=False).encode("utf-8") if row.get("detail") == "끝 상태 다름" else b""
         comparison.add(row, (python.stdout, python.stderr + note, rust.stdout, rust.stderr))
         if os.environ.get("HANDOFF_TWOWAY_DUMP"):
