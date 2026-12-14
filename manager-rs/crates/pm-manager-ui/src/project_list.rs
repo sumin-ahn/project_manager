@@ -6,12 +6,19 @@ use crate::error_detail;
 use crate::icons::{Plus, X};
 use crate::status_dot::StatusDot;
 use dioxus::prelude::*;
-use pm_manager_model::{latest_tag_of, project_dot, update_available, BridgeError, Dot, Entry, Project, StatusRow,
-                       TagsResponse};
+use pm_manager_model::{latest_tag_of, project_dot, update_available, BridgeError, Dot, Entry, ErrorKind, Project,
+                       StatusRow, TagsResponse};
 use std::collections::HashMap;
 
 const HEAD_BUTTON: &str = "rounded border border-slate-200 px-1 text-[11px] hover:bg-slate-100";
 const ROW: &str = "flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-slate-50";
+/// 행 오류 배지 — 홈의 pm 이 없거나 문서 판이 낮을 때만 갱신을 권하고, 그 밖의 오류(종료 코드, 시간 초과 등)는 읽지 못했다고만 한다.
+const UPDATE_FIRST: &str = "먼저 갱신";
+const READ_FAILED: &str = "읽기 실패";
+
+fn badge_text(error: &BridgeError) -> &'static str {
+    if error.kind == ErrorKind::OldGeneration.as_str() { UPDATE_FIRST } else { READ_FAILED }
+}
 
 #[component]
 pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: Option<TagsResponse>,
@@ -87,7 +94,7 @@ fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, se
                         }
                         if let Some(error) = error {
                             span { role: "alert", title: error_detail(&error),
-                                   class: "rounded bg-red-100 px-1 text-[11px] text-red-700", "먼저 갱신" }
+                                   class: "rounded bg-red-100 px-1 text-[11px] text-red-700", {badge_text(&error)} }
                         }
                     }
                 }

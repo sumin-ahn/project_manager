@@ -1,8 +1,9 @@
 # 관리자 앱 Rust 작업공간 (v2.0.0 전환). 엔진 작업공간(저장소 뿌리 Cargo.toml)과 따로 둔다.
-# crate 구성과 의존 방향: pm-manager-ui -> pm-manager-model. 엔진 crate 는 쓰지 않는다.
+# crate 구성과 의존 방향: pm-manager-ui -> pm-manager-model, pm-manager-backend -> pm-manager-model·pm-core·pm-infra.
+# 뒤쪽은 엔진 crate 둘(pm-core, pm-infra)을 path 로 쓴다. 화면 crate 는 엔진 crate 를 쓰지 않는다.
 [workspace]
 resolver = "2"
-members = ["crates/pm-manager-model", "crates/pm-manager-ui"]
+members = ["crates/pm-manager-model", "crates/pm-manager-ui", "crates/pm-manager-backend"]
 
 [workspace.package]
 edition = "2021"
@@ -11,6 +12,8 @@ license = "MIT"
 
 [workspace.dependencies]
 pm-manager-model = { path = "crates/pm-manager-model" }
+pm-core = { path = "../crates/pm-core" }
+pm-infra = { path = "../crates/pm-infra" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: 보드 counts 를 엔진 JSON 순서대로 잇는다.
 serde_json = { version = "1", features = ["preserve_order"] }

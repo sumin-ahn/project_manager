@@ -4,7 +4,7 @@
 
 use crate::browser_env;
 use pm_manager_model::{AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyReply, ApplyResult, BridgeError,
-                       Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfValuesDocument, DelegateModelsDocument, Edits,
+                       Call, CommandResult, ErrorKind, ConfKeysDocument, ConfSaveResult, ConfValuesDocument, DelegateModelsDocument, Edits,
                        NewProject, PickedFolder, ProjectsResponse, Reply, StatusDocument, TagsResponse};
 use serde::de::DeserializeOwned;
 
@@ -15,7 +15,7 @@ const WINDOW_CLIENT: &str = "window";
 const BROWSER_CLIENT: &str = "browser";
 
 /// 서버에 닿지 못했거나 응답이 두 모양 어느 쪽도 아닌 호출의 오류 종류(화면이 만든다).
-const TRANSPORT_ERROR_KIND: &str = "transport";
+const TRANSPORT_ERROR_KIND: &str = ErrorKind::Transport.as_str();
 
 fn is_window_client() -> bool {
     let window = web_sys::window().expect("브라우저 창 객체가 없다");

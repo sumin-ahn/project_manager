@@ -10,8 +10,10 @@
 |---|---|---|
 | `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄, 행 동작 문구(비활성 사유, 강제 닫기 설명, todo 줄), 구성 탭 글 줄(슬롯 브랜치 줄, 검증 칸, 보존 브랜치 사유), 설정 탭 행 만들기와 판정(접기, 스위치, 값 칸 꼴, 압축 한도 글), 질문형 순서, 설정 두 조회 합치기, 갱신 탭 출력 줄 강조와 진행 중 세션 수, 어댑터 파일 상태 이름과 칸 글, 전체 보기 행과 칸, 등록·해제 뒤 조회 대상과 고른 프로젝트, 새 프로젝트 대화의 폴더명과 prefix 확인 여부, 입력 글 앞뒤 공백 빼기 | 네이티브, wasm |
 | `crates/pm-manager-ui` | 화면 컴포넌트, 뒤쪽 호출, 서버 알림·창 보임·경로 입력 창 감싸개, wasm 진입 | wasm (컴포넌트는 네이티브 시험에서도 빌드) |
+| `crates/pm-manager-backend` | 뒤쪽: 127.0.0.1 HTTP 서버(표준 라이브러리, Host 확인, 손님 표시, 본문 상한), 화면 호출 처리, 프로젝트 키별 쓰기 줄 세우기와 알림 스트림, 등록부, 홈의 pm(`.project_manager/bin/pm`) 부르기, 화면 산출물 표, 개발용 서버 `pm-manager-serve`, 시험 전용 가짜 pm | 네이티브 |
 
-의존 방향은 `pm-manager-ui -> pm-manager-model` 이고 엔진 crate 는 쓰지 않는다. `Cargo.lock` 을 추적하고 모든 명령에
+의존 방향은 `pm-manager-ui -> pm-manager-model`, `pm-manager-backend -> pm-manager-model, pm-core, pm-infra` 이다. 뒤쪽만
+엔진 crate 둘(저장소 뿌리 `crates/` 의 `pm-core`, `pm-infra`)을 path 로 쓰고 화면 crate 는 쓰지 않는다. `Cargo.lock` 을 추적하고 모든 명령에
 `--locked` 를 준다. 상태 점 판정표(`crates/pm-manager-model/src/status-dots.json`)와 설정 행 규칙표
 (`crates/pm-manager-model/src/settings-rows.json`)는 모델 crate 가 `include_str!` 로 읽고, Python 시험(`tests/`)이 같은
 파일을 읽는다. 시험 자료(`crates/pm-manager-model/tests/fixtures/status.sample.json`, `conf-keys.sample.json`)는 모델·화면
@@ -23,7 +25,7 @@
 | 도구 | 쓰는 곳 | 얻는 법 |
 |---|---|---|
 | Rust 1.95.0 과 `wasm32-unknown-unknown` 대상 | 모든 명령 | 저장소 뿌리 `rust-toolchain.toml` 이 정한다. 처음이면 저장소 뿌리에서 `rustup toolchain install` 을 한 번 실행한다 |
-| Python 3.11 이상 | 화면 빌드, 브라우저 시험, 시험용 진입 | 표준 라이브러리만 쓴다 |
+| Python 3.11 이상 | 화면 빌드, 브라우저 시험 | 표준 라이브러리만 쓴다 |
 | Firefox, geckodriver | 브라우저 시험 | 시스템 꾸러미. geckodriver 는 `GECKODRIVER` 환경 변수나 PATH 에서 찾는다 |
 
 화면 빌드 도구 셋(wasm-bindgen CLI, binaryen 의 wasm-opt, Tailwind 독립 실행 파일)은 화면 빌드·브라우저 시험 명령이
@@ -41,13 +43,18 @@ python3 tools/uidev/ui.py build          # 화면 산출물 manager-rs/target/ui
 python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 앱·새 프로젝트 대화·탭·행 동작·구성 탭·설정 탭·질문형·갱신 탭·어댑터 절·전체 보기 누름 시험 (tests/browser.rs)
 ```
 
-## 시험용 진입
+## 개발용 서버
 
 ```bash
-python3 tools/uidev/serve.py --dist manager-rs/target/ui-dist --registry <등록부 파일> [--port <번호>]
+cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend --bin pm-manager-serve -- \
+    --dist manager-rs/target/ui-dist --registry <등록부 파일> [--port <번호>]
 ```
 
-관리자 Python 뒤쪽(`manager/server.py`, `manager/bridge.py`)을 창 없이 띄워 Rust 화면을 붙인다. 등록부는 `--registry` 로
-준 파일만 쓰므로 사용자 등록부를 건드리지 않는다. 표준 출력 첫 줄이 `관리자 주소: http://127.0.0.1:<포트>` 이고
-SIGTERM·SIGINT 로 끝난다(Linux·macOS 전용). 뒤쪽을 Rust 로 옮기는 티켓(BE-1) 전까지 Rust 화면을 Python 뒤쪽에 붙여 보는
-자리는 이 진입 하나다(`python3 -m manager` 의 창과 `manager/build.py` 는 BE-3·BE-4 가 Rust 화면으로 바꾼다).
+Rust 뒤쪽을 창 없이 띄워 Rust 화면 산출물을 낸다. 등록부는 `--registry` 로 준 파일만 쓰므로 사용자 등록부를 건드리지 않는다.
+표준 출력 첫 줄이 `관리자 주소: http://127.0.0.1:<포트>` 이고 신호(Ctrl+C 등)로 끝난다. 폴더 고르기 대화는 없다(창 손님이
+불러도 거절한다). 등록한 홈의 현황·설정·명령은 그 홈의 `.project_manager/bin/pm` 을 부르므로 실행 파일이 없는 홈은
+"먼저 갱신" 으로 보인다. 창(`pm-manager`)과 배포는 BE-3·BE-4 가 더한다.
+
+뒤쪽 시험(`cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend`)은 시험 전용 실행 파일
+`pm-manager-fake-pm` 을 시험 홈의 `bin/pm` 에 하드 링크로 두고 부른다. 개발용 서버와 가짜 pm 은 예제가 아니라 실행 파일이라
+시험 이름 거르개나 `--test` 로 골라 돌려도 함께 빌드된다.

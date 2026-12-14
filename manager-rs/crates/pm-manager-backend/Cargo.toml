@@ -1,0 +1,28 @@
+[package]
+name = "pm-manager-backend"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+# 관리자 뒤쪽 — 127.0.0.1 HTTP 서버(표준 라이브러리), 화면 호출 처리, 등록부, 홈의 pm 부르기. 네이티브 전용.
+[dependencies]
+pm-manager-model = { workspace = true }
+pm-core = { workspace = true }
+pm-infra = { workspace = true }
+serde_json = { workspace = true }
+
+# 개발용 서버(옛 tools/uidev/serve.py 자리)와 시험 전용 가짜 pm. 시험을 골라 돌리는 cargo 명령(이름 거르개, `--test`)은 예제를
+# 빌드하지 않으므로 둘 다 예제가 아니라 실행 파일로 두고, 단위 시험과 문서는 만들지 않는다. 출하 실행 파일(pm-manager)과
+# 무관하다(그 crate 는 이 crate 를 라이브러리로만 쓴다).
+[[bin]]
+name = "pm-manager-serve"
+path = "dev/serve.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "pm-manager-fake-pm"
+path = "tests/fakes/fake_pm.rs"
+test = false
+doc = false
