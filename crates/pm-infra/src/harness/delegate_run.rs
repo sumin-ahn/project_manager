@@ -1701,7 +1701,14 @@ mod attempt_tests {
     #[test]
     fn opencode_runtime_role_is_injected_after_sanitizing() {
         let mut fixture = Fixture::new();
-        let mut pairs: Vec<(OsString, OsString)> = fixture.env.iter().map(|(k, v)| (k.to_os_string(), v.to_os_string())).collect();
+        // 시험 프로세스 환경에 같은 이름이 있으면 앞에 있는 그 값이 읽히므로, 덮어쓸 이름을 먼저 뺀다.
+        let replaced = ["OPENCODE_CONFIG_CONTENT", "XDG_CONFIG_HOME", "XDG_DATA_HOME"];
+        let mut pairs: Vec<(OsString, OsString)> = fixture
+            .env
+            .iter()
+            .filter(|(k, _)| !replaced.iter().any(|name| k.eq_ignore_ascii_case(name)))
+            .map(|(k, v)| (k.to_os_string(), v.to_os_string()))
+            .collect();
         pairs.extend([
             ("OPENCODE_CONFIG_CONTENT".into(), "UNTRUSTED_SECRET_CONFIG".into()),
             ("XDG_CONFIG_HOME".into(), "/xdg-config".into()),
