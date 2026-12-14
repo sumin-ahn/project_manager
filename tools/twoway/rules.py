@@ -1379,7 +1379,7 @@ def self_check() -> int:
         # 잰 날짜가 넘었어도 Rust 출력 날짜가 잰 날짜와 다르면 설명하지 않는다.
         (handoff_python_outputs(day_py, b"", day_rs.replace(b"12-12", b"12-13"), crossed), (day_py, b"", [])),
         (handoff_python_state(late, rust_state, day_py, day_rs, crossed),
-         (dict(rust_state), [RULE_LOCAL_DATE, RULE_RECORD_TIME])),
+         (dict(rust_state), [RULE_RECORD_TIME, RULE_LOCAL_DATE])),
         # 날짜 줄이 한쪽에 없으면 날짜를 바꾸지 않는다(기록 시각만).
         (handoff_python_state(late, rust_state, b"", day_rs, crossed)[0]["log"], state["log"]),
         # 기록 시각 수가 다르면 바꾸지 않는다.

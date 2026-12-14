@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 
 const FIXTURE: &str = include_str!("fixtures/logrule_cases.hex");
 /// 자료의 묶음 이름(생성기 `GROUPS` 와 같은 순서).
-const GROUPS: [&str; 32] = [
+const GROUPS: [&str; 33] = [
     "log_headers",
     "collect",
     "entries_text",
