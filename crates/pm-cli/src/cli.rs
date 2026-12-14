@@ -222,6 +222,13 @@ pub enum BoardCommand {
     SectionAdd(SectionAddArgs),
     Regression(RegressionArgs),
     LiveTest(LiveTestArgs),
+    GitGrant(GitGrantArgs),
+}
+
+/// `git-grant --session <ID> --cwd <경로>` — 사용자 프롬프트 훅 전용(도움말에서 숨김, R7-02).
+pub struct GitGrantArgs {
+    pub session: String,
+    pub cwd: String,
 }
 
 /// `init` — 값 인자 일곱(Python `board_cmd` 의 init 파서).
@@ -272,6 +279,7 @@ impl BoardCommand {
             BoardCommand::SectionAdd(_) => "section-add",
             BoardCommand::Regression(_) => "regression",
             BoardCommand::LiveTest(_) => "live-test",
+            BoardCommand::GitGrant(_) => "git-grant",
         }
     }
 }
@@ -371,6 +379,7 @@ fn board_subcommands() -> Vec<Command> {
     // R3-06 — `init` 의 값 인자 일곱.
     commands.push(init_command());
     commands.extend(r404_subcommands());
+    commands.push(git_grant_subcommand());
     commands
 }
 
@@ -414,6 +423,14 @@ fn r404_subcommands() -> Vec<Command> {
             .arg(value("cwd").long("cwd")),
     );
     vec![cluster, section_add, regression, live_test]
+}
+
+/// R7-02 하위 명령 — 사용자 1회 허용 기록(`git-grant`). 사용자 프롬프트 훅만 부르므로 도움말에서 숨긴다(Python `help=SUPPRESS`).
+fn git_grant_subcommand() -> Command {
+    Command::new("git-grant")
+        .hide(true)
+        .arg(value("session").long("session").required(true))
+        .arg(value("cwd").long("cwd").required(true))
 }
 
 /// R4-04 하위 명령의 해석 값.
@@ -686,6 +703,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "init" => BoardCommand::Init(init_args(m)),
         other => parse_r210(other, m)
             .or_else(|| parse_r404(other, m))
+            .or_else(|| (other == "git-grant").then(|| BoardCommand::GitGrant(GitGrantArgs { session: required(m, "session"), cwd: required(m, "cwd") })))
             .unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command: PmCommand::Board(command) })
@@ -759,7 +777,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 25] = [
+        let table: [(&str, &[&str], &[&str]); 26] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -785,6 +803,7 @@ mod tests {
             ("section-add", &["label", "role"], &["T-NNNN"]),
             ("regression", &["cwd", "repo", "slot", "task"], &["action"]),
             ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
+            ("git-grant", &["cwd", "session"], &[]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
@@ -798,7 +817,8 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
-        let without_ticket = ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test"];
+        let without_ticket =
+            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test", "git-grant"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }

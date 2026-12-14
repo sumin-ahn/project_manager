@@ -35,6 +35,7 @@
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -79,6 +80,7 @@ RUST_RGLOB_ORDER = REPO_ROOT / "target" / "release" / "examples" / f"rglob_order
 RUST_DEXEC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dexec_drive{EXECUTABLE_SUFFIX}"
 RUST_REVIEWER_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"reviewer_drive{EXECUTABLE_SUFFIX}"
 RUST_DPREP_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dprep_drive{EXECUTABLE_SUFFIX}"
+RUST_GUARD_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"guard_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -265,7 +267,8 @@ def build_rust() -> None:
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
-                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE, RUST_DPREP_DRIVE):
+                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE, RUST_DPREP_DRIVE,
+                       RUST_GUARD_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1145,6 +1148,103 @@ def compare_slot_git_drive(work: Path, environment: dict[str, str], comparison: 
     comparison.add(row, (texts["py"][1].encode("utf-8"), b"", texts["rs"][1].encode("utf-8"), b""))
     comparison.require_cases(SLOT_GIT_CASE, SLOT_GIT_CASE, compared)
     print(f"  슬롯 git 조작: 단계 {len(python_lines)}개(같음 {compared}), 끝 상태 {row['verdict']}")
+
+
+GUARD_CASE = "도구 호출 가드"
+NON_COMMAND_CASES.add(GUARD_CASE)
+GUARD_CASES_FILE = TWOWAY_DIR / "cases" / "guard.json"
+# 4.1절 홈의 덧붙임(T-1144 설계): 공용 저장소 alias 셋, 홈·슬롯 양쪽의 tests/shared.txt, 홈에만 tests/only_home.txt.
+GUARD_ALIASES = (("alias.nuke", "reset --hard"), ("alias.sh", "!git reset --hard"), ("alias.st", "status"))
+GUARD_TASKS = ({"name": "t1", "prefix": None, "session": "S", "started": "2026-12-11T00:00:00+00:00"},
+               {"name": "t2", "prefix": None, "session": "S2", "started": "2026-12-11T00:00:00+00:00"})
+
+
+def guard_home(folder: Path, environment: dict[str, str]) -> Path:
+    """한 쪽의 4.1절 홈 — 홈 A(슬롯 work/code_1 을 task t1 이 잡음)에 기록 밖 worktree work/code_9, 홈 부모의 foreign(남의
+    저장소)·nonrepo, 교차 경로 파일, alias, task 행 둘(t1 세션 S, t2 세션 S2)을 더한다."""
+    folder.mkdir(parents=True)
+    home, _ = make_home_a(folder, environment)
+    bare = home / ".repos" / f"{CODE_REPO_NAME}.git"
+    foreign = folder / "foreign"
+    foreign.mkdir()
+    run_checked(["git", "init", "-q", "-b", "main", str(foreign)], folder, environment)
+    (folder / "nonrepo").mkdir()
+    run_checked(["git", "-C", str(bare), "worktree", "add", "-q", "--detach", str(home / "work" / "code_9")], folder, environment)
+    for root in (home, home / CODE_SLOT):
+        (root / "tests").mkdir(exist_ok=True)
+        (root / "tests" / "shared.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    (home / "tests" / "only_home.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    for key, value in GUARD_ALIASES:
+        run_checked(["git", "-C", str(bare), "config", key, value], folder, environment)
+    leases = home / ".project_manager" / ".local" / "worktree-leases.json"
+    document = json.loads(leases.read_text(encoding="utf-8"))
+    document["tasks"] = list(GUARD_TASKS)
+    leases.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return home.resolve()
+
+
+GUARD_RECORD_NAME = "{기록 이름}"
+GUARD_RECORD_UNREADABLE = "{기록 꼴 아님}"
+GUARD_OUTSIDE_MARK = "{밖}"
+
+
+def guard_line(line: str, home: Path) -> str:
+    """구동기 줄 하나 — 허용 기록 파일 이름이 그 내용의 `json.dumps([세션, cwd, argv], ensure_ascii=False)` sha256 과 같으면
+    `{기록 이름}` 으로 바꾸고(다르면 실제 이름이 남아 두 판이 갈린다), 홈 경로를 `{홈}`·홈 부모를 `{밖}` 으로 가린다. 이름을
+    바꾼 뒤 파일을 이름·내용 차례로 다시 늘어놓는다."""
+    row = json.loads(line)
+    files = []
+    for name, content in row.get("files", {}).items():
+        folder, _, base = name.rpartition("/")
+        try:
+            record = json.loads(content)
+            key = json.dumps([record["session"], record["cwd"], record["argv"]], ensure_ascii=False)
+        except (ValueError, KeyError, TypeError):
+            files.append((f"{folder}/{GUARD_RECORD_UNREADABLE}", content))
+            continue
+        expected = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
+        files.append((f"{folder}/{GUARD_RECORD_NAME}" if base == expected else name, content))
+    row["files"] = dict(sorted(files))
+    text = json.dumps(row, ensure_ascii=False)
+    text = slot_git_masked(text, home)
+    for shown in (str(home.parent), home.parent.as_posix()):
+        text = text.replace(json.dumps(shown, ensure_ascii=False)[1:-1], GUARD_OUTSIDE_MARK).replace(shown, GUARD_OUTSIDE_MARK)
+    return text
+
+
+def compare_guard_drive(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """도구 호출 가드(T-1144 설계 10.4절). 두 쪽 폴더에 4.1절 홈을 따로 만들고 Python 구동기(`guard_drive.py`)와 Rust 구동기
+    (`guard_drive` 예제)가 같은 사례 파일(`cases/guard.json`)을 돈다. 사례마다 판정 JSON·허용 목록·거절 글과 그 뒤 허용 기록·
+    세션 기록 폴더의 파일 이름과 바이트(홈 경로는 `{홈}`)를 맞댄다. 맞댄 사례가 0개면 0건 묶음이다.
+    """
+    if not RUST_GUARD_DRIVE.is_file():
+        raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {RUST_GUARD_DRIVE}")
+    folder = work / "guard"
+    texts = {}
+    for side in ("py", "rs"):
+        home = guard_home(folder / side, environment)
+        out = folder / f"{side}.jsonl"
+        if side == "py":
+            argv = [sys.executable, str(TWOWAY_DIR / "guard_drive.py"), str(REPO_ROOT / ".project_manager" / "tools")]
+        else:
+            argv = [str(RUST_GUARD_DRIVE)]
+        run_checked([*argv, "--home", str(home), "--cases", str(GUARD_CASES_FILE), "--out", str(out)], folder, environment)
+        texts[side] = [guard_line(line, home) for line in out.read_text(encoding="utf-8").splitlines()]
+    python_lines, rust_lines = texts["py"], texts["rs"]
+    compared = 0
+    for index in range(max(len(python_lines), len(rust_lines))):
+        python_line = python_lines[index] if index < len(python_lines) else ""
+        rust_line = rust_lines[index] if index < len(rust_lines) else ""
+        case = json.loads(python_line or rust_line)["id"]
+        row = {"home": GUARD_CASE, "case": GUARD_CASE, "summary": case}
+        if python_line == rust_line:
+            row["verdict"] = "같음"
+            compared += 1
+        else:
+            row.update(verdict="설명 안 된 차이", detail=f"사례 {case} 의 판정이나 기록이 다름")
+        comparison.add(row, (python_line.encode("utf-8"), b"", rust_line.encode("utf-8"), b""))
+    comparison.require_cases(GUARD_CASE, GUARD_CASE, compared)
+    print(f"  도구 호출 가드: 사례 {len(python_lines)}개(같음 {compared})")
 
 
 CLOCK_CASE = "시계"
@@ -2110,6 +2210,8 @@ def main(argv: list[str]) -> int:
     bootstrap.compare_bootstrap(work, environment, comparison, make_home_b)
     # 6단계 설치 파일 쓰기·에이전트 카드(R6-02, `stage6_install.py`·`cases/stage6_install.json`).
     stage6_install.compare_install(work, environment, comparison)
+    # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
+    compare_guard_drive(work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

@@ -119,7 +119,15 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         BoardCommand::SectionAdd(args) => board_round::cmd_section_add(&ctx, args),
         BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),
         BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
+        BoardCommand::GitGrant(args) => git_grant(&ctx, args),
     }
+}
+
+/// `pm board git-grant` — 표준 입력 전체를 읽어 허용 기록으로 넘긴다(R7-02).
+fn git_grant(ctx: &Ctx, args: &cli::GitGrantArgs) -> Result<Exit, PmError> {
+    let mut prompt = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut prompt).map_err(|error| pm_core::exit::EngineError::new("OSError", error.to_string()))?;
+    pm_infra::guard::git_grant_command(ctx, &args.session, &args.cwd, &prompt)
 }
 
 /// `pm local-conf --keys [--json]` — 사람 표(끝 줄바꿈 하나) 또는 기계 JSON 한 줄(언제나 UTF-8).

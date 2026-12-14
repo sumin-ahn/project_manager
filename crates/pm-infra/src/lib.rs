@@ -49,6 +49,7 @@ pub mod freshness_lint;
 pub mod fs;
 pub mod git;
 pub mod git_scope;
+pub mod guard;
 pub mod handoff;
 pub mod handoff_dirty;
 pub mod handoff_git;
