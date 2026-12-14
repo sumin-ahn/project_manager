@@ -6,9 +6,14 @@
 //! 자리를 Rust 바이트 자리에서 센다. 모든 줄과 묶음이 대조됐는지는 두 시험이 본다.
 
 use pm_core::bootstrap_rules::{
-    bounded_warning_with_details, clip_utf8, handoff_entry_owned, handoff_headers, is_blocking_lint_line, lint_issue_lines,
+    bounded_warning_with_details, parse_claimed_tickets, clip_utf8, handoff_entry_owned, handoff_headers, is_blocking_lint_line, lint_issue_lines,
     parse_board_counts, parse_git_branch, parse_git_log, parse_git_status, parse_lint_counts, parse_open_tickets,
-    phase0_diverge_reason, phase0_incomplete_create, LINT_REPRESENTATIVE_LIMIT,
+    phase0_diverge_reason, LINT_REPRESENTATIVE_LIMIT,
+};
+use pm_core::bootstrap_card::environment_line;
+use pm_core::bootstrap_history::{last_handoff_header_line, parse_log_last_entry, task_handoff_entry, LogEntry};
+use pm_core::bootstrap_report::{
+    blocking_lint_warning, board_counts_line, board_git_line, lint_result, session_label, stale_warning, BoardGit, HandoffContext,
 };
 use pm_core::git_freshness::{freshness_decision, Scope};
 use pm_core::handoff_text::{
@@ -22,13 +27,13 @@ use pm_core::session_history::{extract_session_section, infer_next_session_num, 
 use pm_core::session_identity::IdentitySource;
 use pm_core::slot_dashboard::{parse_dashboard_sections, render_dashboard_section, upsert_dashboard_section};
 use pm_core::verify_rules::{parse, Layer, Resolved, SlotRecord};
-use pm_core::worktree_records::{head_relation, GitCompareResult, HeadRelation, Lease, TaskActiveElsewhere};
+use pm_core::worktree_records::{head_relation, GitCompareResult, HeadRelation, TaskActiveElsewhere};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::collections::BTreeMap;
 
 const FIXTURE: &str = include_str!("fixtures/logrule_cases.hex");
 /// 자료의 묶음 이름(생성기 `GROUPS` 와 같은 순서).
-const GROUPS: [&str; 31] = [
+const GROUPS: [&str; 32] = [
     "log_headers",
     "collect",
     "entries_text",
@@ -60,6 +65,7 @@ const GROUPS: [&str; 31] = [
     "freshness",
     "split",
     "errors",
+    "bootstrap",
 ];
 /// `entries_text` 묶음이 뼈대를 만들 때 쓰는 차수·날짜·검증 줄.
 const PROBE_NUM: u64 = 1;
@@ -302,13 +308,6 @@ fn phase0(args: &JValue) -> JValue {
             };
             s(&phase0_diverge_reason(&result))
         }
-        "incomplete" => {
-            let lease = opt_text(args, 1).map(|state| {
-                let row = JValue::Obj(vec![("slot".into(), s("work/a_1")), ("repo".into(), s("a")), ("state".into(), s(state))]);
-                Lease::from_row(0, &row).unwrap()
-            });
-            JValue::Bool(phase0_incomplete_create(lease.as_ref()))
-        }
         other => panic!("phase0 종류: {other}"),
     }
 }
@@ -426,7 +425,80 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
         "freshness" => freshness(args),
         "split" => split(text(args, 0)),
         "errors" => errors(args),
+        "bootstrap" => bootstrap(args),
         other => panic!("모르는 묶음: {other}"),
+    }
+}
+
+// ── 부트스트랩 글 (T-1140) ───────────────────────────────────────────────
+
+/// Python dict 를 `plain` 이 적은 꼴(키·값 쌍 목록).
+fn pairs(entries: Vec<(&str, JValue)>) -> JValue {
+    JValue::Arr(entries.into_iter().map(|(key, value)| JValue::Arr(vec![s(key), value])).collect())
+}
+
+fn log_entry(entry: Option<LogEntry>) -> JValue {
+    entry.map_or(JValue::Null, |entry| {
+        let mut fields = vec![("date", s(entry.date)), ("type", s(entry.kind)), ("title", s(entry.title))];
+        if let Some(body) = entry.body {
+            fields.push(("body", s(body)));
+        }
+        pairs(fields)
+    })
+}
+
+fn engine_result(result: Result<String, pm_core::exit::EngineError>) -> JValue {
+    result.map_or_else(|error| raised(&error.kind, error.detail), |text| s(&text))
+}
+
+/// 차수 입력: 정수만 차수다(Python `isinstance(num, int)`).
+fn session_input(args: &JValue, index: usize) -> Option<u64> {
+    arg(args, index).as_int().map(|num| u64::try_from(num).unwrap())
+}
+
+fn status_name(name: &str) -> &'static str {
+    ["open", "claimed", "blocked", "done", "discarded"].into_iter().find(|known| *known == name).expect("상태 이름")
+}
+
+fn bootstrap(args: &JValue) -> JValue {
+    match text(args, 0) {
+        "lint_result" => engine_result(lint_result(text(args, 1))),
+        "blocking" => engine_result(blocking_lint_warning(text(args, 1))),
+        "session_label" => s(&session_label(session_input(args, 1))),
+        "stale" => {
+            let handoff = HandoffContext {
+                session_num: session_input(args, 1),
+                session_stale: flag(args, 2),
+                state_session_num: session_input(args, 3),
+                todos: Vec::new(),
+                todo_lines: Vec::new(),
+                state_path: String::new(),
+            };
+            opt_str(stale_warning(&handoff).as_deref())
+        }
+        "counts" => {
+            let JValue::Arr(items) = arg(args, 1) else { panic!() };
+            let counts: Vec<(&'static str, u64)> = items
+                .iter()
+                .map(|item| (status_name(text(item, 0)), number(item, 1)))
+                .collect();
+            s(&board_counts_line(&counts, text(args, 2)))
+        }
+        "board_git" => {
+            let board = BoardGit {
+                head: text(args, 1).to_string(),
+                dirty: flag(args, 2),
+                ahead: opt_number(args, 3),
+                behind: opt_number(args, 4),
+            };
+            s(&board_git_line(&board))
+        }
+        "log_last" => log_entry(parse_log_last_entry(text(args, 1))),
+        "task_entry" => log_entry(task_handoff_entry(text(args, 1), text(args, 2))),
+        "last_header" => opt_str(last_handoff_header_line(text(args, 1), text(args, 2))),
+        "claimed" => strings(&parse_claimed_tickets(text(args, 1))),
+        "environment_line" => s(&environment_line(text(args, 1))),
+        other => panic!("모르는 부트스트랩 입력: {other}"),
     }
 }
 

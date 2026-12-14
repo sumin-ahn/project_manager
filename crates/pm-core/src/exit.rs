@@ -1,7 +1,7 @@
 //! 오류 갈래와 종료 코드.
 //!
-//! 갈래 넷: 거절(`PmError::Reject`, `Exit::Rejected`), 인자 오류(`Exit::UsageError`), 명시적 비성공
-//! (`Exit::Unsuccessful`), 엔진 오류(`PmError::Engine`, 패닉). 종료 코드는 0·1·2·3 뿐이다.
+//! 갈래 다섯: 거절(`PmError::Reject`, `Exit::Rejected`), 인자 오류(`Exit::UsageError`), 명시적 비성공
+//! (`Exit::Unsuccessful`), Ctrl+C 로 멈춤(`Exit::Interrupted`), 엔진 오류(`PmError::Engine`, 패닉). 종료 코드는 0·1·2·3·130 이다.
 
 use std::fmt;
 
@@ -14,6 +14,8 @@ pub enum Exit {
     Rejected,
     UsageError,
     Unsuccessful,
+    /// Ctrl+C 깃발이 선 뒤의 끝(셸 관례 128 + SIGINT 2).
+    Interrupted,
 }
 
 impl Exit {
@@ -23,6 +25,7 @@ impl Exit {
             Exit::Rejected => 1,
             Exit::UsageError => 2,
             Exit::Unsuccessful => 3,
+            Exit::Interrupted => 130,
         }
     }
 }
@@ -84,10 +87,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_codes_are_the_four_values() {
-        let codes: Vec<u8> =
-            [Exit::Success, Exit::Rejected, Exit::UsageError, Exit::Unsuccessful].iter().map(|e| e.code()).collect();
-        assert_eq!(codes, [0, 1, 2, 3]);
+    fn exit_codes_are_the_five_values() {
+        let codes: Vec<u8> = [Exit::Success, Exit::Rejected, Exit::UsageError, Exit::Unsuccessful, Exit::Interrupted]
+            .iter()
+            .map(|e| e.code())
+            .collect();
+        assert_eq!(codes, [0, 1, 2, 3, 130]);
         assert_eq!(exit_code(&Ok(Exit::Unsuccessful)), 3);
         assert_eq!(exit_code(&Err(PmError::Reject("[중단] x".into()))), 1);
         assert_eq!(exit_code(&Err(EngineError::new("KeyError", "'id'").into())), 1);

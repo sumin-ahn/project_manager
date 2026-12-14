@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 /// `TICKET_COPY_ROLES` — 라운드 파일을 남기는 역할(라운드 파일 이름이 받는 역할 집합과 같다).
 pub const TICKET_COPY_ROLES: [&str; 5] = ["developer", "code-reviewer", "architect", "researcher", "additional-reviewer"];
 /// `TICKET_COPY_REL_ROOT` 의 마디.
-pub(crate) const TICKET_COPY_REL_ROOT: [&str; 3] = [".project_manager", ".local", "delegate-ticket-copies"];
+pub const TICKET_COPY_REL_ROOT: [&str; 3] = [".project_manager", ".local", "delegate-ticket-copies"];
 /// `DELEGATE_ROUNDS_RECORD_REL_PATH` 의 마디.
 const RECORD_REL_PATH: [&str; 3] = [".project_manager", ".local", "delegate-rounds.jsonl"];
 const REQUIRED_FIELDS: [&str; 8] = ["ticket", "role", "ordinal", "run_id", "copy", "board_rel", "prepared_at", "collected_at"];

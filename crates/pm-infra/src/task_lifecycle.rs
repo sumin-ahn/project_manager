@@ -1,4 +1,4 @@
-//! task 만들기·접두·할 일·세션 닫기·복원·종료 (Python `app/task_lifecycle.py`, `bind_task` 는 4단계).
+//! task 만들기·세션 열기(`bind_task`)·접두·할 일·세션 닫기·복원·종료 (Python `app/task_lifecycle.py`).
 //!
 //! 대여 기록의 task 행을 읽고 고치고 쓰는 구간은 대여 기록 잠금 한 번 안이다. 할 일 문서는 task 별 할 일 잠금 안이고 대여 기록
 //! 잠금과 겹쳐 잡지 않는다. task 종료는 폴더 이름 바꾸기를 기록 쓰기보다 먼저 하고 기록은 한 번만 쓴다. 기록 쓰기가 실패하면
@@ -8,7 +8,7 @@ use crate::board_git::path_exists;
 use crate::clock::now_utc;
 use crate::ctx::Ctx;
 use crate::fs::{is_absent, FsError};
-use crate::paths::{display, task_dir};
+use crate::paths::{display, task_dir, task_pm_state_file};
 use crate::pool_store::{find_task, read_leases, read_records_raw, read_tasks, write_records_raw, write_tasks};
 use crate::task_store::{archive_dest, ensure_task_pm_state, read_todo_doc, task_archive_candidates, with_task_todo_lock, write_todo_doc};
 use crate::worktree_git::{is_dirty, SlotGit};
@@ -16,7 +16,10 @@ use crate::worktree_pool::{locked, mark_released, slot_worktree, SlotOpError, Sl
 use pm_core::exit::{EngineError, PmError};
 use pm_core::platform::Os;
 use pm_core::task_rules::validate_task_name;
-use pm_core::worktree_records::{EndTaskResult, Lease, ReopenTaskResult, Task, TaskArchived, TaskEndRefused, TaskReopenRefused};
+use pm_core::bootstrap_report::TaskAction;
+use pm_core::worktree_records::{
+    EndTaskResult, Lease, ReopenTaskResult, Task, TaskActiveElsewhere, TaskArchived, TaskEndRefused, TaskReopenRefused,
+};
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use pm_pycompat::pyjson::JValue;
 use std::path::{Path, PathBuf};
@@ -39,6 +42,21 @@ fn read_task_rows(ctx: &Ctx) -> Result<Vec<Task>, SlotOpError> {
     Ok(read_tasks(&ctx.home)?)
 }
 
+/// `_create_task_locked(home, tasks, name, session=)` — 대여 기록 잠금 보유 전제. 같은 이름의 보관 폴더가 있으면 쓰기 전에
+/// `TaskArchived`(Err 안쪽), 아니면 첫 pm_state 를 보장하고 행을 더해 한 번 쓴다. `create_task`(세션 없음)와 `bind_task`(그 세션)가
+/// 함께 쓴다.
+fn create_locked(ctx: &Ctx, tasks: &mut Vec<Task>, name: &str, session: &str) -> Result<Result<Task, TaskArchived>, SlotOpError> {
+    let archives = task_archive_candidates(&ctx.home, name)?;
+    if !archives.is_empty() {
+        return Ok(Err(TaskArchived { name: name.to_string(), archives }));
+    }
+    let task = Task { session: session.to_string(), ..new_task(ctx, name) };
+    ensure_task_pm_state(&ctx.home, name, ctx.clock)?;
+    tasks.push(task.clone());
+    write_tasks(&ctx.home, tasks)?;
+    Ok(Ok(task))
+}
+
 /// `create_task(home, name, registered_repos=)` — task 정체성(세션 없음)과 첫 pm_state 를 만든다. 이미 있으면 None, 같은 이름의
 /// 보관 폴더가 있으면 `TaskArchived`.
 pub fn create_task(ctx: &Ctx, name: &str, registered_repos: &[String]) -> Result<Option<Task>, SlotOpError> {
@@ -48,15 +66,90 @@ pub fn create_task(ctx: &Ctx, name: &str, registered_repos: &[String]) -> Result
         if tasks.iter().any(|task| task.name == name) {
             return Ok(None);
         }
-        let archives = task_archive_candidates(&ctx.home, name)?;
-        if !archives.is_empty() {
-            return Err(SlotRefusal::TaskArchived(TaskArchived { name: name.to_string(), archives }).into());
+        match create_locked(ctx, &mut tasks, name, "")? {
+            Ok(task) => Ok(Some(task)),
+            Err(archived) => Err(SlotRefusal::TaskArchived(archived).into()),
         }
-        let task = new_task(ctx, name);
-        ensure_task_pm_state(&ctx.home, name, ctx.clock)?;
-        tasks.push(task.clone());
+    })
+}
+
+/// `bind_task` 의 성공 — 연 task 행, 새로 만들었는지, `--force` 로 닫은 다른 세션의 행(닫기 전 값), 같은 세션이라 닫은 다른 task 이름.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BindOutcome {
+    pub task: Task,
+    pub action: TaskAction,
+    pub forced: Option<Task>,
+    pub switched: Vec<String>,
+}
+
+/// `bind_task` 의 거절(쓰지 않았다).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindRefusal {
+    /// 다른 세션이 종료 기록 없이 연 task(`--force` 없음).
+    Elsewhere(TaskActiveElsewhere),
+    /// 행이 없고 같은 이름의 보관 폴더가 있다.
+    Archived(TaskArchived),
+    /// 행이 있는데(재개·강제) pm_state 가 없다(Python 은 다시 만들고 계속한다, D4).
+    PmStateMissing(PathBuf),
+}
+
+/// 같은 세션(앞뒤 공백을 뗀 값)이 연 다른 task 행을 닫고 그 이름을 이름 순으로 돌려준다(메모리 안, 쓰기는 부르는 쪽).
+fn close_other_tasks_of_session(tasks: &mut [Task], name: &str, session: &str) -> Vec<String> {
+    let mut closed: Vec<String> = Vec::new();
+    for task in tasks.iter_mut() {
+        if task.name != name && py_strip(&task.session) == py_strip(session) {
+            if !task.session.is_empty() {
+                closed.push(task.name.clone());
+            }
+            task.session = String::new();
+        }
+    }
+    closed.sort();
+    closed
+}
+
+/// `bind_task(home, name, session=, registered_repos=)` 와 `--force` 의 닫기를 대여 기록 잠금 한 구간에서 한다. 잠금 안에서 행을
+/// 엄격히 다시 읽어 판정한다(그 사이 다른 세션이 열었으면 `Elsewhere`). 쓰기는 `write_tasks` 한 번이고 거절은 아무것도 쓰지 않는다.
+/// 행이 없으면 새로 만들고(pm_state 첫 생성), 닫혔거나 같은 세션이 연 행은 재개한다. 다른 세션이 연 행은 `force` 면 닫은 값으로
+/// 재개하고 `forced` 에 닫기 전 행을 담는다. 어느 쪽이든 같은 세션이 연 다른 task 는 같은 쓰기에서 닫는다.
+pub fn bind_task(
+    ctx: &Ctx,
+    name: &str,
+    session: &str,
+    registered_repos: &[String],
+    force: bool,
+) -> Result<Result<BindOutcome, BindRefusal>, SlotOpError> {
+    check_name(name, registered_repos)?;
+    if session.is_empty() {
+        return Err(SlotRefusal::Value(format!("task {} 를 열 하네스 세션 ID 가 비어 있다", py_repr_str(name))).into());
+    }
+    locked(ctx, || {
+        let mut tasks = read_task_rows(ctx)?;
+        let Some(index) = tasks.iter().position(|task| task.name == name) else {
+            let switched = close_other_tasks_of_session(&mut tasks, name, session);
+            return Ok(match create_locked(ctx, &mut tasks, name, session)? {
+                Ok(task) => Ok(BindOutcome { task, action: TaskAction::Created, forced: None, switched }),
+                Err(archived) => Err(BindRefusal::Archived(archived)),
+            });
+        };
+        let existing = tasks[index].clone();
+        let forced = if !existing.session.is_empty() && existing.session != session {
+            if !force {
+                return Ok(Err(BindRefusal::Elsewhere(TaskActiveElsewhere { name: name.to_string(), started: existing.started })));
+            }
+            Some(existing)
+        } else {
+            None
+        };
+        let pm_state = task_pm_state_file(&ctx.home, name);
+        if !path_exists(&pm_state)? {
+            return Ok(Err(BindRefusal::PmStateMissing(pm_state)));
+        }
+        let switched = close_other_tasks_of_session(&mut tasks, name, session);
+        tasks[index].session = session.to_string();
+        let task = tasks[index].clone();
         write_tasks(&ctx.home, &tasks)?;
-        Ok(Some(task))
+        Ok(Ok(BindOutcome { task, action: TaskAction::Resumed, forced, switched }))
     })
 }
 
@@ -769,5 +862,225 @@ mod tests {
         assert!(error.to_string().contains("archive rename 실패"), "{error}");
         assert!(archive.exists() && !task_dir(&home.home, "job").exists());
         assert!(!leases_file(&home.home).exists());
+    }
+
+    // ── bind_task (R5-04, Python `test_worktree_pool.py`·`test_worktree_pool_package.py`·`test_pm_config_task_new.py` 의 몫) ──
+
+    fn bound(home: &PoolHome, git: &FakeGit, name: &str, session: &str, force: bool) -> Result<BindOutcome, BindRefusal> {
+        bind_task(&home.ctx(git), name, session, &[], force).unwrap()
+    }
+
+    /// `test_bind_task_creates_new_record_with_zero_workspaces` — 새 task 는 행과 pm_state 를 함께 만들고 슬롯을 빌리지 않는다.
+    #[test]
+    fn bind_task_creates_new_record_with_zero_workspaces() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        let outcome = bound(&home, &git, "newjob", "s-test", false).unwrap();
+        assert_eq!((outcome.action, outcome.task.session.as_str(), outcome.task.prefix.clone()), (TaskAction::Created, "s-test", None));
+        assert_eq!((outcome.forced, outcome.switched), (None, Vec::<String>::new()));
+        assert_eq!(tasks(&home), vec![outcome.task]);
+        let state = std::fs::read_to_string(task_pm_state_file(&home.home, "newjob")).unwrap();
+        assert!(state.contains(pm_core::identity_args::TASK_PM_STATE_EMPTY_MARKER) && !state.contains("{{DATE}}"), "{state}");
+        assert!(home.leases().is_empty() && git.calls.borrow().is_empty());
+    }
+
+    /// `test_bind_task_rejects_corrupt_tasks_collection_without_rewrite` — 깨진 tasks 는 엔진 오류이고 원본 바이트·task 폴더가 그대로다.
+    #[test]
+    fn bind_task_rejects_corrupt_tasks_collection_without_rewrite() {
+        let home = PoolHome::new();
+        template(&home);
+        let payload = "{\"leases\":[],\"tasks\":\"broken\"}\n";
+        std::fs::write(leases_file(&home.home), payload).unwrap();
+        let git = FakeGit::new();
+        let error = bind_task(&home.ctx(&git), "newjob", "s-test", &[], false).unwrap_err();
+        assert!(error.engine_error().is_some_and(|error| error.detail.contains("tasks 가 배열이 아니다")), "{error}");
+        assert_eq!(std::fs::read_to_string(leases_file(&home.home)).unwrap(), payload);
+        assert!(!task_dir(&home.home, "newjob").exists());
+    }
+
+    /// `test_bind_task_refuses_archived_identity_without_creating_state` — 보관 폴더가 있는 이름은 거절이고 아무것도 만들지 않는다.
+    #[test]
+    fn bind_task_refuses_archived_identity_without_creating_state() {
+        let home = PoolHome::new();
+        template(&home);
+        let archive = tasks_dir(&home.home).join("_ended/job-20260827");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("pm_state.md"), "old-state").unwrap();
+        let git = FakeGit::new();
+        let BindRefusal::Archived(archived) = bound(&home, &git, "job", "s-test", false).unwrap_err() else { panic!() };
+        assert_eq!(archived.archives, vec![archive.clone()]);
+        assert!(tasks(&home).is_empty() && !task_dir(&home.home, "job").exists());
+        assert_eq!(std::fs::read_to_string(archive.join("pm_state.md")).unwrap(), "old-state");
+    }
+
+    /// `test_bind_task_open_record_refuses_second_entry` — 다른 세션이 연 task 는 `--force` 없이 거절(쓰기 없음), 같은 세션은 재개다.
+    #[test]
+    fn bind_task_open_record_refuses_second_entry() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        bound(&home, &git, "job", "s-A", false).unwrap();
+        let before = std::fs::read(leases_file(&home.home)).unwrap();
+        let BindRefusal::Elsewhere(elsewhere) = bound(&home, &git, "job", "s-B", false).unwrap_err() else { panic!() };
+        assert_eq!((elsewhere.name.as_str(), elsewhere.started.as_str()), ("job", "2026-12-10T00:00:00+00:00"));
+        assert_eq!(std::fs::read(leases_file(&home.home)).unwrap(), before);
+        assert_eq!(bound(&home, &git, "job", "s-A", false).unwrap().action, TaskAction::Resumed);
+    }
+
+    /// `test_bind_task_closed_record_resumes` — 닫힌 행은 이 세션으로 재개하고 접두를 그대로 둔다.
+    #[test]
+    fn bind_task_closed_record_resumes() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        create_task(&home.ctx(&git), "job", &[]).unwrap();
+        set_task_prefix(&home.ctx(&git), "job", Some("JB")).unwrap();
+        let outcome = bound(&home, &git, "job", "s-test", false).unwrap();
+        assert_eq!((outcome.action, outcome.task.session.as_str(), outcome.task.prefix.as_deref()), (TaskAction::Resumed, "s-test", Some("JB")));
+    }
+
+    /// `test_close_task_session_then_bind_resumes_clean` — 종료 기록 뒤 다른 세션도 거절 없이 재개한다.
+    #[test]
+    fn close_task_session_then_bind_resumes_clean() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        bound(&home, &git, "job1", "s-test", false).unwrap();
+        assert_eq!(close_task_session(&home.ctx(&git), "job1").unwrap().unwrap().session, "");
+        let outcome = bound(&home, &git, "job1", "s-other", false).unwrap();
+        assert_eq!((outcome.action, outcome.forced), (TaskAction::Resumed, None));
+    }
+
+    /// `test_task_new_then_bind_task_is_clean_resume` — `task new` 가 만든 닫힌 행은 첫 bootstrap 이 재개하고 pm_state 를 다시 쓰지 않는다.
+    #[test]
+    fn task_new_then_bind_task_is_clean_resume() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        create_task(&home.ctx(&git), "job", &[]).unwrap();
+        let state = std::fs::read(task_pm_state_file(&home.home, "job")).unwrap();
+        assert_eq!(bound(&home, &git, "job", "s-test", false).unwrap().action, TaskAction::Resumed);
+        assert_eq!(std::fs::read(task_pm_state_file(&home.home, "job")).unwrap(), state);
+    }
+
+    /// `test_bind_task_rejects_unsafe_name_in_engine`(펼침 15) — 부적합 이름은 쓰기 전 거절, tasks 폴더를 만들지 않는다. 빈 세션도 거절.
+    #[test]
+    fn bind_task_rejects_unsafe_name_in_engine() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        let bad = ["../evil", "/abs", "", ".", "..", ".hidden", "a/b", "a\\b", "a b", "a\tb", " lead", "trail ", "a(b", "a)b", "job (x)"];
+        for name in bad {
+            let error = bind_task(&home.ctx(&git), name, "s-test", &[], false).unwrap_err();
+            assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("InvalidTaskName"), "{name:?}");
+        }
+        let error = bind_task(&home.ctx(&git), "job", "", &[], false).unwrap_err();
+        assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("ValueError"));
+        assert!(tasks(&home).is_empty() && !tasks_dir(&home.home).exists());
+    }
+
+    /// `test_bind_task_rejects_reserved_pattern_when_repos_given` — 등록 저장소의 `<repo>_<N>` 는 거절, 미등록 꼴은 받는다.
+    #[test]
+    fn bind_task_rejects_reserved_pattern_when_repos_given() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        let repos = ["project_manager".to_string()];
+        let error = bind_task(&home.ctx(&git), "project_manager_1", "s-test", &repos, false).unwrap_err();
+        assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("InvalidTaskName"));
+        assert_eq!(bind_task(&home.ctx(&git), "sikdan_2", "s-test", &repos, false).unwrap().unwrap().task.name, "sikdan_2");
+    }
+
+    /// `test_end_task_archive_move_serializes_bind_task`(바꿔 옮김) — bind 는 대여 기록 잠금 한 구간이라 다른 쪽이 잠금을 쥔 동안
+    /// (task 종료의 이름 바꾸기·기록 쓰기 구간) 끝나지 않고, 잠금이 풀린 뒤 그 상태로 판정한다.
+    #[test]
+    fn end_task_archive_move_serializes_bind_task() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        bound(&home, &git, "job", "s-test", false).unwrap();
+        close_task_session(&home.ctx(&git), "job").unwrap();
+        let root = home.root().to_path_buf();
+        let (entered, done) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<bool>());
+        with_lease_lock(&home.home, || {
+            let root = root.clone();
+            let tx = done.0.clone();
+            let enter = entered.0.clone();
+            std::thread::spawn(move || {
+                let home = crate::paths::home_at(&root, None, None).unwrap();
+                let env = crate::env::Env::from_pairs(Vec::<(&str, &str)>::new());
+                let (out, _) = crate::board_git::testhome::captured();
+                let git = FakeGit::new();
+                let ctx = Ctx { home, cwd: &root, env: &env, git: &git, out: &out, clock: &crate::worktree_git::slot_fixture::FIXED_CLOCK };
+                enter.send(()).unwrap();
+                let outcome = bind_task(&ctx, "job", "s-two", &[], false).unwrap();
+                tx.send(outcome.is_err()).unwrap();
+            });
+            entered.1.recv().unwrap();
+            assert!(done.1.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "잠금을 쥔 동안 bind 가 끝났다");
+            std::fs::remove_dir_all(task_dir(&home.home, "job")).unwrap();
+            let mut rows = read_tasks(&home.home).map_err(EngineError::from)?;
+            rows.retain(|task| task.name != "job");
+            write_tasks(&home.home, &rows)?;
+            Ok(())
+        })
+        .unwrap();
+        // 잠금이 풀린 뒤 bind 는 행이 없어진 상태로 판정해 새로 만든다(거절 아님).
+        assert!(!done.1.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+        assert_eq!(tasks(&home).iter().map(|task| task.session.as_str()).collect::<Vec<_>>(), ["s-two"]);
+    }
+
+    /// `test_end_task_no_owned_slots_still_ends` — 보유 슬롯 0 이어도 행을 지우고 서술 폴더를 옮긴다.
+    #[test]
+    fn end_task_no_owned_slots_still_ends() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        bound(&home, &git, "job", "s-test", false).unwrap();
+        close_task_session(&home.ctx(&git), "job").unwrap();
+        let result = end_task(&home.ctx(&git), "job").unwrap();
+        assert!(result.released.is_empty() && result.moved_to.as_deref().is_some_and(Path::exists));
+        assert!(tasks(&home).is_empty());
+    }
+
+    /// `test_two_home_records_and_todo_isolation` — 두 홈의 task 행·할 일은 서로 닿지 않는다.
+    #[test]
+    fn two_home_records_and_todo_isolation() {
+        let (first, second) = (PoolHome::new(), PoolHome::new());
+        template(&first);
+        template(&second);
+        let git = FakeGit::new();
+        bound(&first, &git, "job", "s-a", false).unwrap();
+        add_task_todo(&first.ctx(&git), "job", "첫 홈 할 일").unwrap();
+        assert!(tasks(&second).is_empty());
+        bound(&second, &git, "job", "s-b", false).unwrap();
+        assert_eq!(tasks(&first)[0].session, "s-a");
+        assert!(crate::task_store::read_task_todos(&second.home, "job").unwrap().is_empty());
+        assert_eq!(crate::task_store::read_task_todos(&first.home, "job").unwrap().len(), 1);
+    }
+
+    /// N04 — 계획 뒤 다른 세션이 행을 열면 잠금 안 다시 판정이 거절(쓰기 없음). `force` 면 닫기 전 행을 `forced` 로 돌려주고, 같은
+    /// 세션이 연 다른 task 는 같은 쓰기에서 닫는다(이름 순 `switched`). pm_state 가 없는 재개는 거절이다(D4).
+    #[test]
+    fn bind_rechecks_the_row_under_the_lock() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        seed_tasks(&home, &[task("job", ""), task("b-old", "s-A"), task("a-old", " s-A ")]);
+        std::fs::create_dir_all(task_dir(&home.home, "job")).unwrap();
+        assert!(matches!(bound(&home, &git, "job", "s-A", false), Err(BindRefusal::PmStateMissing(_))));
+        assert_eq!(tasks(&home)[1].session, "s-A", "거절은 쓰지 않는다");
+        std::fs::write(task_pm_state_file(&home.home, "job"), "state").unwrap();
+        // 다른 세션이 그 사이 열었다.
+        seed_tasks(&home, &[task("job", "s-other"), task("b-old", "s-A"), task("a-old", " s-A ")]);
+        let before = std::fs::read(leases_file(&home.home)).unwrap();
+        assert!(matches!(bound(&home, &git, "job", "s-A", false), Err(BindRefusal::Elsewhere(_))));
+        assert_eq!(std::fs::read(leases_file(&home.home)).unwrap(), before);
+        let outcome = bound(&home, &git, "job", "s-A", true).unwrap();
+        assert_eq!(outcome.forced.map(|forced| forced.session), Some("s-other".to_string()));
+        assert_eq!(outcome.switched, ["a-old", "b-old"]);
+        let sessions: Vec<String> = tasks(&home).into_iter().map(|task| task.session).collect();
+        assert_eq!(sessions, ["s-A", "", ""]);
     }
 }

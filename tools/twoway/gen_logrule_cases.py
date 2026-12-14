@@ -6,7 +6,9 @@
 한 줄은 `묶음 이름<TAB>입력 hex<TAB>결과 hex` 다. 입력은 인자 목록의 JSON 이고 결과는 반환값의 JSON(튜플은 목록, None 은
 null) 또는 `{"raise": 예외 이름, "text": 글}` 이다. 세션 정체성은 늘 `task:<task>` 로 부른다(솔로·슬롯 세션 갈래는 옮기지 않는다).
 날짜는 모두 인자로 넘기고 시계·파일·환경을 읽지 않으며, 출하 경로 입력은 소문자와 `/` 만 써서(대문자·역슬래시가 있으면 실패)
-어느 OS 에서 만들어도 같은 바이트다. Rust 판이 다르게 가는 입력(D1 역슬래시 포인터, D2 u64 넘침, D12 옛 포인터, D18 맨 ID 꼴 완료 머리)은 파이썬으로만
+어느 OS 에서 만들어도 같은 바이트다. 묶음 `bootstrap`(T-1140)은 부트스트랩 글을 보고, Python 글의 명령 표기·환경 줄 python 몫만 Rust 꼴로
+바꿔 적는다(T-1140 D14). Rust 판이 다르게 가는 입력(D1 역슬래시 포인터, D2 u64 넘침, D12 옛 포인터, D18 맨 ID 꼴 완료 머리, T-1140 D8 해석할 수
+없는 lint 출력, T-1140 D10 claim 티켓 줍기)은 파이썬으로만
 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍는다. 끝에 묶음별 줄 수, 대상 함수마다 옮기지 않는 줄 범위(설계 4.1절)를 뺀
 지나지 않은 줄, 마지막 줄 "지나지 않은 줄 합계 N" 을 찍는다. 묶음이 0줄이거나 지나지 않은 줄이 있으면 종료 코드 1 이다.
 """
@@ -26,7 +28,7 @@ DEFAULT_OUT = REPO_ROOT / "crates" / "pm-core" / "tests" / "fixtures" / "logrule
 GROUPS = ("log_headers", "collect", "entries_text", "skeleton", "prepare", "dirty_ack", "verify_line", "verify_state",
           "verify_entry", "flatten", "dirty_paths", "ack_note", "shipping", "window", "section", "infer", "task_infer",
           "dash_parse", "dash_render", "dash_upsert", "board", "lint", "clip", "bounded", "git_out", "handoff_header",
-          "phase0", "head_relation", "freshness", "split", "errors")
+          "phase0", "head_relation", "freshness", "split", "errors", "bootstrap")
 U64_MAX = 2 ** 64 - 1
 DATE = "2026-08-09"
 VERIFY = "- 검증: 보유 슬롯 없음"
@@ -45,6 +47,10 @@ from pm_engine.domain import (  # noqa: E402
     session_identity, verify_rules, worktree_records,
 )
 from pm_engine.infra import slot_snapshot  # noqa: E402
+from pm_engine.app import bootstrap_history  # noqa: E402
+from pm_engine.cli import bootstrap as bootstrap_cli  # noqa: E402
+from pm_engine.cli import bootstrap_card, bootstrap_report  # noqa: E402
+from pm_engine.infra import python_env  # noqa: E402
 
 rows = []
 excluded = collections.Counter()
@@ -472,9 +478,6 @@ def run_bootstrap_rules():
                          live={"branch": live, "head": "y"}, branch_match=branch_match, head_relation="diverged",
                          submodule_drift=[])
         case("phase0", ["reason", recorded, live, branch_match], lambda: bootstrap_rules._phase0_diverge_reason(result))
-    for state_value in ["creating", "leased", "free", None]:
-        lease = None if state_value is None else type("Lease", (), {"state": state_value})()
-        case("phase0", ["incomplete", state_value], lambda: bootstrap_rules._phase0_incomplete_create(lease))
 
 
 class AncestorRunner:
@@ -537,6 +540,101 @@ def run_freshness_logs_errors():
         case("errors", ["force_note", reason], lambda: handoff_text.FORCE_HANDOFF_ENTRY_NOTE.format(slots=reason))
 
 
+# ── 입력: 부트스트랩 글 (T-1140 설계 19장 N00) ─────────────────────────────
+
+# Rust 판의 명령 표기(설계 12.3절·D14). Python 글의 이 꼴만 바꿔 적는다.
+PYTHON_BOARD_TOOL = "python3 .project_manager/tools/board.py"
+RUST_BOARD_TOOL = "pm board"
+ENVIRONMENT_PYTHON_RE = re.compile(r" · python=[^·]*? · ")
+
+
+def rust_notation(text):
+    return text.replace(PYTHON_BOARD_TOOL, RUST_BOARD_TOOL) if isinstance(text, str) else text
+
+
+def run_bootstrap_texts():
+    lints = ["✓ no lint issues\n", "대상 저장소: h (PM 홈)\n✓ no lint issues\n", "  ✓  no lint issues  \n",
+             "⚠️  3 lint issue(s) (1 blocking 차단):\n  ✗ [k] a\n    [w] b\n    [w] c\n",
+             "⚠️  2 lint issue(s):\n    [thin] T-1: x\n    [w] y\n", "custom heading\n  ✗ [blocking-kind] T-0001: one\n",
+             "⚠️ 12 lint issue(s) (0 blocking 차단):", "⚠️  ٣ lint issue(s) (١ blocking 차단):\n  ✗ [a] x\r\n",
+             "✓ no lint issues\n  ✗ [x] y\n", "⚠️  9 lint issue(s) (9 blocking 차단):\n" + "".join(
+                 f"  ✗ [k{i}] " + "가" * 150 + "\n" for i in range(9)),
+             "⚠️  4 lint issue(s) (2 blocking 차단):\n    [w] 권고 먼저\n  ✗ [b] 차단 하나\n    [w] 권고 둘\n  ✗ [b] 차단 둘\n",
+             # Python 시험 `test_pm_bootstrap_parsers.py` 의 입력(parse_lint_result_*·blocking_lint_warning_*).
+             "✓ no lint issues", "  [missing-depends] T-0001: depends_on 누락\n  [thin-ticket] T-0002: thin ticket\n"
+             "  [dangling-wikilink] T-0003: wikilink 깨짐\n",
+             "⚠️  3 lint issue(s) (1 blocking 차단):\n    [unstable-ref-advice] T-0001: 슬러그 참조 권고\n"
+             "    [status-done-accum] T-0002: status drift\n  ✗ [dangling-wikilink] T-0003: 깨진 링크\n",
+             "대상 저장소: /home/user/no lint issues/repo (worktree)\n\u26a0\ufe0f  3 lint issue(s):\n  [render-leak] a.md: x\n"
+             "  [render-leak] b.md: y\n  [render-leak] c.md: z\n",
+             "⚠️  2 lint issue(s) (0 blocking 차단):\n    [unstable-ref-advice] T-0001: 슬러그 참조 권고\n"
+             "    [status-done-accum] T-0002: status drift\n",
+             "\n".join(["⚠️  249 lint issue(s) (93 blocking 차단):",
+                        *(f"  ✗ [blocking-kind] T-{idx:04d}: blocking detail {idx}" for idx in range(93)),
+                        *(f"    [advisory-kind] T-{idx:04d}: advisory detail {idx}" for idx in range(93, 249))]) + "\n",
+             f"⚠️  1 lint issue(s) (1 blocking 차단):\n  ✗ [hook] T-0001: {'가' * 2000}\n"]
+    for out in lints:
+        case("bootstrap", ["lint_result", out], lambda: bootstrap_report.parse_lint_result(out))
+        case("bootstrap", ["blocking", out], lambda: rust_notation(bootstrap_report.format_blocking_lint_warning(out)))
+    for out in ["", "Traceback (most recent call last):\nRuntimeError: hook boom\n", "  \n"]:
+        # 해석할 수 없는 lint 출력: Python 은 `clean`·`check error` 꼴로 계속하고 Rust 는 엔진 오류다(D8).
+        skip("bootstrap", "D8", lambda: [bootstrap_report.parse_lint_result(out), bootstrap_report.format_blocking_lint_warning(out)])
+    for num in [None, 1, 3, 52, "?"]:
+        case("bootstrap", ["session_label", num], lambda: bootstrap_report._format_session_label({"session_num": num}))
+    case("bootstrap", ["session_label", None], lambda: bootstrap_report._format_session_label(None))
+    for num, stale, state in [(4, True, 2), (4, False, 2), (3, True, None), (None, True, 1), (13, True, 1)]:
+        case("bootstrap", ["stale", num, stale, state], lambda: bootstrap_report._format_stale_warning(
+            {"session_num": num, "session_stale": stale, "state_session_num": state}))
+    for counts in [[["open", 2], ["claimed", 1], ["blocked", 0], ["done", 5], ["discarded", 0]],
+                   [["done", 0]], [["open", 1]], [["claimed", 3], ["open", 0]], []]:
+        for scope in ["task t1", "mine", "task 한글"]:
+            case("bootstrap", ["counts", counts, scope], lambda: bootstrap_report._format_board_counts_line(
+                dict(counts), scope))
+    for head, dirty, ahead, behind in [("abc1234", False, 0, 0), ("abc1234", True, 1, 2), ("d", False, None, None),
+                                       ("d", True, 3, None), ("d", False, None, 4)]:
+        case("bootstrap", ["board_git", head, dirty, ahead, behind], lambda: bootstrap_report._format_board_git_freshness(
+            {"head": head, "dirty": dirty, "ahead": ahead, "behind": behind}))
+    logs = ["", "# log\n", "# log\n\n## [2026-07-18] handoff | PM 3차 (task:job1) → 다음 PM 세션\n- 남은작업: x\n",
+            "## [2026-07-12] handoff | PM 7차 → 다음\n- a\n\n## [2026-07-13] handoff | PM 5차 (project_manager_1) → 다음\n- b\n",
+            "## [2026-07-12] handoff | PM 2차 (task:job1) → 다음\n- 첫\n\n## [2026-07-13] complete | T-1 — 끝 (task:job1)\n- c\n"
+            "\n## [2026-07-14] handoff | PM 3차 (task:other) → 다음\n- 남\n",
+            "## [2026-07-12] handoff | PM 2차 (task:job1) → 다음\r\n- crlf\r\n", "## [2026-07-12]  handoff  |  제목 꼬리  \n",
+            "## [2026-07-12] handoff | PM 2차 (task:job1) → 다음\n- 끝 줄바꿈 없음",
+            "## [2026-07-12] handoff | PM 1차 (task:job1) → a\n- 하나\n\n## [2026-07-15] handoff | PM 2차 (task:job1) → b\n- 둘\n\n",
+            "## [2026-07-10] handoff|PM 7차 (task:job1) 꼬리\n- 머리 꼴이 log 항목 꼴이 아님\n",
+            # Python 시험의 입력(parse_log_last_entry_*·last_handoff_header_line_*·extract_slot_handoff_entry_*).
+            "# Project Log\n\n## [2026-06-13] ticket | T-0010 lite 어댑터\n본문1\n\n## [2026-06-14] handoff | PM 7차 인계 — 다음 우선순위\n본문2\n",
+            "# Project Log\n\n> 설명만 있고 entry 없음\n", "## [2026-06-14] handoff PM 인계 (pipe 없음)\n본문\n",
+            "# Project Log\n\n## [2026-06-14] note | 진행 메모\n- 인계 사항 A\n- 인계 사항 B\n",
+            "# Project Log\n\n## [2026-07-01] complete | T-0100 뭔가 완료\n- 본문.\n\n## [2026-07-02] handoff | PM 47차 (task:job1) → 다음 PM 세션\n- 인계.\n"
+            "\n## [2026-07-03] note | 뒤 메모 (task:job1)\n- n\n"]
+    for text in logs:
+        case("bootstrap", ["log_last", text], lambda: bootstrap_history.parse_log_last_entry(text))
+        for task in ["job1", "other", "한글"]:
+            case("bootstrap", ["task_entry", text, task], lambda: bootstrap_history.extract_slot_handoff_entry(
+                None, text, bound_session=f"task:{task}"))
+            case("bootstrap", ["last_header", text, task], lambda: bootstrap_history.last_handoff_header_line(
+                None, text, bound_session=f"task:{task}"))
+    claimed_outputs = ["", "  [claimed] T-0777  진행 중이던 일  me  tag\n",
+                       "  [claimed] T-0777  a  me  t\n  [claimed] T-0778  b  me  t\n  [claimed] T-0777  a  me  t\n",
+                       "  [claimed ] T-0001  d  me  t\n"]
+    for out in claimed_outputs:
+        case("bootstrap", ["claimed", out], lambda: bootstrap_cli.PmBootstrap._handover_claimed_tickets(
+            types.SimpleNamespace(_run_board_fn=lambda _argv: (0, out)), "t1"))
+    for out in ["대상 저장소: /tmp/T-1140-x/home (PM 홈)\n  [claimed] T-0777  a  me  t\n", "  [claimed] T-0777  T-9999 을 잇는 일  me  t\n",
+                "  [claimed] pay-T-0012  c  me  t\n", "  [claimed] T-PAY-001  p  me  t\n"]:
+        # 경로·제목 속 티켓 번호와 티켓 ID 꼴: Python 은 출력 전체에서 `(소문자-)T-<숫자>` 를 줍고 Rust 는 `[claimed]` 행의 ID(티켓 ID
+        # 꼴 `T-<숫자>`·`T-<접두>-<숫자>`)만 본다(D10).
+        skip("bootstrap", "D10", lambda: bootstrap_cli.PmBootstrap._handover_claimed_tickets(
+            types.SimpleNamespace(_run_board_fn=lambda _argv: (0, out)), "t1"))
+    for os_label in ["linux", "macos", "windows", "other"]:
+        policy = "and-if" if os_label in {"linux", "macos"} else "separate-lines"
+        environment = python_env._CommandEnvironment(os_label, ("python3",), "default", policy)
+        # Rust 환경 줄에는 ` · python=<…>` 몫이 없다(D14). Python 줄에서 그 몫만 뺀다.
+        case("bootstrap", ["environment_line", os_label], lambda: ENVIRONMENT_PYTHON_RE.sub(
+            " · ", bootstrap_card._render_environment_line(environment)))
+
+
 # ── 지나지 않은 줄 ──────────────────────────────────────────────────────
 
 TARGETS = [
@@ -553,8 +651,14 @@ TARGETS = [
     bootstrap_rules.parse_board_counts, bootstrap_rules.parse_open_tickets, bootstrap_rules._lint_issue_lines,
     bootstrap_rules.parse_lint_counts, bootstrap_rules._clip_utf8, bootstrap_rules._bounded_warning_with_details,
     bootstrap_rules.parse_git_log, bootstrap_rules.parse_git_branch, bootstrap_rules.parse_git_status,
-    bootstrap_rules._handoff_entry_owned, bootstrap_rules._phase0_diverge_reason, bootstrap_rules._phase0_incomplete_create,
+    bootstrap_rules._handoff_entry_owned, bootstrap_rules._phase0_diverge_reason,
     slot_snapshot._head_relation, git_freshness.freshness_decision, log_entries.split_entries,
+    bootstrap_report.parse_lint_result, bootstrap_report.format_blocking_lint_warning,
+    bootstrap_report._format_session_label, bootstrap_report._format_stale_warning,
+    bootstrap_report._format_board_counts_line, bootstrap_report._format_board_git_freshness,
+    bootstrap_history.parse_log_last_entry, bootstrap_history.extract_slot_handoff_entry,
+    bootstrap_history.last_handoff_header_line, bootstrap_cli.PmBootstrap._handover_claimed_tickets,
+    bootstrap_card._render_environment_line,
 ]
 # 옮기지 않는 줄(설계 4.1절, 엔진 파일의 줄 번호). 이 범위의 줄만 지나지 않아도 된다.
 NOT_PORTED = {
@@ -562,6 +666,10 @@ NOT_PORTED = {
                         (625, 645), (729, 741)],
     "bootstrap_rules.py": [(80, 81), (103, 104), (137, 138), (197, 197)],
     "dashboard.py": [(73, 73), (75, 75), (88, 91), (100, 101)],
+    # T-1140: 대표 수 인자 검사(Rust 는 인자가 없다), 해석할 수 없는 lint 출력 갈래(Rust 는 엔진 오류, D8),
+    # claim 조회 실패를 빈 목록으로 두는 갈래(Rust 는 `[중단] pm board list 실패`·엔진 오류, D17).
+    "bootstrap_report.py": [(63, 63), (67, 94)],
+    "bootstrap.py": [(841, 842), (844, 844)],
 }
 
 
@@ -615,6 +723,7 @@ def run_all():
     run_bootstrap_rules()
     run_head_relation()
     run_freshness_logs_errors()
+    run_bootstrap_texts()
 
 
 def main() -> None:

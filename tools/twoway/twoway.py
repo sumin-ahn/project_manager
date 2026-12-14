@@ -46,6 +46,7 @@ import tempfile
 from pathlib import Path
 
 import board_cmd_cases
+import bootstrap
 import dexec_drive
 import dprep_drive
 import lint_cases
@@ -2101,6 +2102,8 @@ def main(argv: list[str]) -> int:
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)
     compare_shipcore(work, environment, comparison)
+    # 5단계 `pm bootstrap`(R5-04, `bootstrap.py`·`cases/bootstrap.json`).
+    bootstrap.compare_bootstrap(work, environment, comparison, make_home_b)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

@@ -76,3 +76,167 @@ fn task_group_help_needs_no_home() {
         assert!(String::from_utf8(output.stdout).unwrap().contains("todo"), "{args:?}");
     }
 }
+
+// ── R5-04: task close·new·todo 의 실행 파일 몫(Python `test_pm_config_task_close.py`·`_new.py`·`_todo.py` 바꿔 옮김) ──
+
+/// 세션이 연 채 끝난 상태 — Rust `bind_task` 로 열고 종료 기록을 남기지 않는다.
+fn open_task(home: &SlotHome, name: &str) {
+    let env = common::engine_env(&home.tmp);
+    let out = common::null_out();
+    let engine = pm_infra::paths::home_at(&home.home, None, None).unwrap();
+    let real = pm_infra::git::RealGit::new(&env).unwrap();
+    let ctx = pm_infra::ctx::Ctx { home: engine, cwd: &home.home, env: &env, git: &real, out: &out, clock: &pm_infra::clock::SystemClock };
+    pm_infra::task_lifecycle::bind_task(&ctx, name, "s-test", &[], false).unwrap().unwrap();
+}
+
+fn todo_file(home: &SlotHome, name: &str) -> std::path::PathBuf {
+    home.home.join(format!(".project_manager/.local/tasks/{name}/todo.json"))
+}
+
+fn todo_texts(home: &SlotHome, name: &str) -> Vec<(i64, String)> {
+    let text = std::fs::read_to_string(todo_file(home, name)).unwrap();
+    let pm_pycompat::pyjson::JValue::Obj(top) = pm_pycompat::pyjson::loads(&text).unwrap() else { panic!("{text}") };
+    let Some((_, pm_pycompat::pyjson::JValue::Arr(rows))) = top.iter().find(|(key, _)| key == "todos") else { panic!("{text}") };
+    rows.iter()
+        .map(|row| {
+            let pm_pycompat::pyjson::JValue::Obj(pairs) = row else { panic!() };
+            let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap();
+            let pm_pycompat::pyjson::JValue::Int(id) = get("id") else { panic!() };
+            let pm_pycompat::pyjson::JValue::Str(text) = get("text") else { panic!() };
+            assert!(pairs.iter().all(|(key, _)| key != "done" && key != "status"), "완료 표시 칸: {pairs:?}");
+            (id.to_string().parse().unwrap(), text)
+        })
+        .collect()
+}
+
+fn task_home(tag: &str) -> SlotHome {
+    let home = SlotHome::new(tag, Layout::N);
+    home.ok(&["config", "task", "new", "job"]);
+    home
+}
+
+/// `test_close_flips_the_open_record_of_a_real_session` — 열림에서 닫힘으로, 그 행 하나만.
+#[test]
+fn close_flips_the_open_record_of_a_real_session() {
+    let home = SlotHome::new("close-flip", Layout::N);
+    home.ok(&["config", "task", "new", "sibling"]);
+    open_task(&home, "job");
+    assert!(home.leases().contains("\"s-test\""));
+    home.ok(&["config", "task", "close", "job"]);
+    assert!(!home.leases().contains("\"s-test\""), "{}", home.leases());
+}
+
+/// `test_close_does_not_report_what_the_session_was_doing` — 닫기는 복원 정보를 내지 않는다.
+#[test]
+fn close_does_not_report_what_the_session_was_doing() {
+    let home = SlotHome::new("close-quiet", Layout::N);
+    open_task(&home, "job");
+    let run = home.ok(&["config", "task", "close", "job"]);
+    for forbidden in ["claim 중인 티켓", "돌려받지 않은 위임 준비", "라운드 단계", "마지막 기록"] {
+        assert!(!run.out.contains(forbidden), "{forbidden}: {}", run.out);
+    }
+}
+
+/// `test_close_touches_nothing_but_that_row` — 서술·log·슬롯 행은 1바이트도 바뀌지 않는다.
+#[test]
+fn close_touches_nothing_but_that_row() {
+    let home = task_home("close-only");
+    open_task(&home, "job");
+    let state = home.home.join(".project_manager/.local/tasks/job/pm_state.md");
+    let before = std::fs::read(&state).unwrap();
+    let leases_before = home.leases().replace("\"s-test\"", "\"\"");
+    home.ok(&["config", "task", "close", "job"]);
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    assert_eq!(home.leases(), leases_before);
+}
+
+/// `test_task_new_open_task_record_is_not_touched_by_duplicate_refusal` — 열린 행이 있는 이름도 1 이고 그 행을 만지지 않는다.
+#[test]
+fn task_new_open_task_record_is_not_touched_by_duplicate_refusal() {
+    let home = SlotHome::new("new-busy", Layout::N);
+    open_task(&home, "busy");
+    let before = home.leases();
+    assert_eq!(home.pm(&["config", "task", "new", "busy"]).code, 1);
+    assert_eq!(home.leases(), before);
+}
+
+/// `test_todo_add_writes_the_task_file_and_shows_the_id_line`.
+#[test]
+fn todo_add_writes_the_task_file_and_shows_the_id_line() {
+    let home = task_home("todo-add");
+    let run = home.ok(&["config", "task", "todo", "add", "job", "todo 저장소 만들기"]);
+    assert_eq!(todo_texts(&home, "job"), [(1, "todo 저장소 만들기".to_string())]);
+    assert!(run.out.contains("열린 todo 1건") && run.out.contains("#1 todo 저장소 만들기") && run.out.contains("등록 "), "{}", run.out);
+}
+
+/// `test_todo_add_accumulates_in_order` — 같은 내용도 막지 않고 넣은 순서대로 쌓인다.
+#[test]
+fn todo_add_accumulates_in_order() {
+    let home = task_home("todo-order");
+    let mut last = None;
+    for text in ["첫째", "둘째", "첫째"] {
+        last = Some(home.ok(&["config", "task", "todo", "add", "job", text]));
+    }
+    let ids: Vec<(i64, String)> = ["첫째", "둘째", "첫째"].iter().enumerate().map(|(n, t)| (n as i64 + 1, t.to_string())).collect();
+    assert_eq!(todo_texts(&home, "job"), ids);
+    assert!(last.unwrap().out.contains("열린 todo 3건"));
+}
+
+/// `test_todo_add_empty_text_is_rc1_without_write`.
+#[test]
+fn todo_add_empty_text_is_rc1_without_write() {
+    let home = task_home("todo-empty");
+    let run = home.pm(&["config", "task", "todo", "add", "job", "   "]);
+    assert_eq!(run.code, 1);
+    assert!(run.err.contains("비어 있다") && !todo_file(&home, "job").exists(), "{}", run.err);
+}
+
+/// `test_todo_list_shows_id_date_and_age` — ID·내용·등록일·묵은 일수.
+#[test]
+fn todo_list_shows_id_date_and_age() {
+    let home = task_home("todo-list");
+    std::fs::write(todo_file(&home, "job"), "{\"next_id\": 2, \"todos\": [{\"id\": 1, \"text\": \"묵은 일\", \"created\": \"2026-01-02T00:00:00+00:00\"}]}\n").unwrap();
+    let run = home.ok(&["config", "task", "todo", "list", "job"]);
+    assert!(run.out.contains("#1 묵은 일 (등록 2026-01-02 · ") && run.out.contains("일째)"), "{}", run.out);
+}
+
+/// `test_todo_list_empty_points_at_add`.
+#[test]
+fn todo_list_empty_points_at_add() {
+    let home = task_home("todo-none");
+    assert!(home.ok(&["config", "task", "todo", "list", "job"]).out.contains("task todo add job"));
+}
+
+/// `test_todo_done_removes_by_id_and_leaves_no_marker` — 지운 줄 말고 ID 가 밀리지 않는다.
+#[test]
+fn todo_done_removes_by_id_and_leaves_no_marker() {
+    let home = task_home("todo-done");
+    home.ok(&["config", "task", "todo", "add", "job", "첫째"]);
+    home.ok(&["config", "task", "todo", "add", "job", "둘째"]);
+    let run = home.ok(&["config", "task", "todo", "done", "job", "1"]);
+    assert_eq!(todo_texts(&home, "job"), [(2, "둘째".to_string())]);
+    assert!(run.out.contains("완료: 첫째") && run.out.contains("열린 todo 1건"), "{}", run.out);
+}
+
+/// `test_todo_done_last_one_warns_writes_are_flagged`.
+#[test]
+fn todo_done_last_one_warns_writes_are_flagged() {
+    let home = task_home("todo-last");
+    home.ok(&["config", "task", "todo", "add", "job", "하나"]);
+    let run = home.ok(&["config", "task", "todo", "done", "job", "1"]);
+    assert!(run.out.contains("열린 todo 없음") && run.out.contains("경고"), "{}", run.out);
+}
+
+/// `test_todo_done_unknown_id_is_rc1_without_write` — 0·2·-1 은 1 이고 파일이 그대로다.
+#[test]
+fn todo_done_unknown_id_is_rc1_without_write() {
+    let home = task_home("todo-unknown");
+    home.ok(&["config", "task", "todo", "add", "job", "하나"]);
+    let before = std::fs::read(todo_file(&home, "job")).unwrap();
+    for bad in ["0", "2", "-1"] {
+        let run = home.pm(&["config", "task", "todo", "done", "job", bad]);
+        assert_eq!(run.code, 1, "{bad}: {}", run.err);
+        assert!(run.err.contains("없다"), "{}", run.err);
+    }
+    assert_eq!(std::fs::read(todo_file(&home, "job")).unwrap(), before);
+}

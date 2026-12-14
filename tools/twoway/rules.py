@@ -58,6 +58,20 @@
   (설계 D1). `draw` 줄에서 저장소 뿌리 앞부분을 떼고 Windows 의 역사선을 `/` 로 본다.
 - 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
   `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
+- 부트스트랩 대조의 규칙 넷(T-1140 설계 20장, `bootstrap_outputs`·`bootstrap_state`, 9단계 표기 바꾸기까지):
+  명령 표기: 두 판의 표준 출력·오류에서 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py`(board·pm_config·worktree_pool·
+  ticket_finish·pm_handoff·pm_log·pm_delegate·additional_reviewer)와 `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다(앞 티켓 공용
+  글은 Rust 도 옛 꼴이라 두 판 모두에 적용한다). Python 환경 줄의 ` · python=<…>` 몫과 Python JSON `environment` 의 `python`·
+  `python_argv`·`python_source` 칸도 이 규칙으로 뺀다.
+  KST 시각: 머리 줄 `## PM …차 부트스트랩 (<YYYY-MM-DD HH:MM> KST)` 과 JSON `timestamp` 의 분이 두 판에서 다를 때만 Python 값을 Rust
+  값으로 둔다.
+  기록 시각: 두 글의 ISO 시각(대여 기록 `started`·`recorded_at`, JSON `task.started`, 다른 창 글의 task 시작) 수가 같을 때 Python 값을
+  차례대로 Rust 값으로 둔다.
+  현지 날짜: 끝 상태 pm_state 의 날짜(`YYYY-MM-DD`) 수가 같을 때 차례대로 Rust 값으로 둔다(두 실행의 현지 날짜가 다를 때만 차이가 난다).
+  인자 해석 오류 문구의 프로그램 이름에 `pm_bootstrap.py` 를 더한다.
+  옮기지 않는 키의 부트스트랩 갈래(9단계까지): 같은 홈에서 Rust `pm board lint` 의 모르는 키 줄이 `runtime.py` 하나뿐이면
+  (`refresh_count_adjust` 가 1) Rust 글의 lint 수(`N warnings`, 0 이면 `clean`)와 막는 lint 경고의 총계·대표 항목(그 줄이 대표에
+  있으면 줄을 빼고 대표 수, 없으면 생략 수)에서 그 몫 하나를 뺀다.
 """
 import json
 import os
@@ -83,10 +97,14 @@ RULE_LATER_STAGE_STATUS = "뒤 단계 현황 절"
 RULE_ENGINE_COPY = "엔진 사본 자리"
 RULE_ENTRY_SCRIPTS = "진입 스크립트 자리"
 RULE_RENDER_SOURCE = "그리기 원본 표기"
+RULE_COMMAND_NOTATION = "명령 표기"
+RULE_KST_TIME = "KST 시각"
+RULE_RECORD_TIME = "기록 시각"
+RULE_LOCAL_DATE = "현지 날짜"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY,
               RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
-              RULE_RENDER_SOURCE)
+              RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -127,7 +145,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
 _LINT_HEAD_RE = re.compile(r"^⚠️  (\d+) lint issue\(s\)(.*)$", re.M)
@@ -505,6 +523,173 @@ def shipcore_python_lines(lines: list[str], root: str) -> tuple[list[str], dict[
         out.append(line)
     return out, counts
 
+# ── 부트스트랩 대조의 규칙 넷(T-1140 설계 20장, `bootstrap.py`) ─────────────────────────────
+
+_TOOL_COMMANDS = {"board": "board", "pm_config": "config", "worktree_pool": "worktree", "ticket_finish": "finish",
+                  "pm_handoff": "handoff", "pm_log": "log", "pm_delegate": "delegate",
+                  "additional_reviewer": "additional-reviewer"}
+_TOOL_ALTERNATION = "|".join(_TOOL_COMMANDS)
+_TOOL_PATH_RE = re.compile(r"(?:python3|python|py(?: -3(?:\.\d+)?)?) \.project_manager/tools/(" + _TOOL_ALTERNATION + r")\.py\b")
+_TOOL_BARE_RE = re.compile(r"(?<![\w./-])(" + _TOOL_ALTERNATION + r")\.py\b")
+_FACADE_RE = re.compile(r"(?<![\w/-])pm-config(?:\.py)?(?= )")
+_PYTHON_ENVIRONMENT_RE = re.compile(r"^(현재 환경: [^ \n]+) · python=[^\n]*? · (chain_policy=)", re.M)
+_PYTHON_ENVIRONMENT_KEYS = ("python", "python_argv", "python_source")
+_KST_HEADER_RE = re.compile(r"^(## PM [^\n]*? 부트스트랩 \()(\d{4}-\d{2}-\d{2} \d{2}:\d{2} KST)(\))$", re.M)
+_KST_MINUTE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2} \d{2}:\d{2} KST\Z")
+_RECORD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)")
+_LOCAL_DATE_RE = re.compile(r"(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])")
+
+
+def _command_notation(text: str) -> str:
+    """안내 글의 도구 꼴을 `pm <명령>` 으로(두 판 모두에 적용한다 · 앞 티켓 공용 글은 Rust 도 옛 꼴이다)."""
+    text = _TOOL_PATH_RE.sub(lambda match: "pm " + _TOOL_COMMANDS[match.group(1)], text)
+    text = _TOOL_BARE_RE.sub(lambda match: "pm " + _TOOL_COMMANDS[match.group(1)], text)
+    return _FACADE_RE.sub("pm config", text)
+
+
+def _take_positions(pattern: re.Pattern, python_text: str, rust_text: str) -> str | None:
+    """두 글의 `pattern` 맞음 수가 같으면 Python 글의 맞음을 같은 차례의 Rust 값으로 바꾼 글, 아니면 None."""
+    rust_values = [match.group(0) for match in pattern.finditer(rust_text)]
+    if len(rust_values) != len(pattern.findall(python_text)):
+        return None
+    values = iter(rust_values)
+    return pattern.sub(lambda _match: next(values), python_text)
+
+
+def _bootstrap_text(python_text: str, rust_text: str, applied: set[str]) -> tuple[str, str]:
+    """두 글을 명령 표기(두 판 모두)로, Python 글을 환경 줄·KST 머리 시각·기록 시각으로 Rust 쪽에 맞춘 두 글."""
+    changed_python = _PYTHON_ENVIRONMENT_RE.sub(r"\1 · \2", _command_notation(python_text))
+    changed_rust = _command_notation(rust_text)
+    if changed_python != python_text or changed_rust != rust_text:
+        applied.add(RULE_COMMAND_NOTATION)
+    python_text, rust_text = changed_python, changed_rust
+    python_header, rust_header = _KST_HEADER_RE.search(python_text), _KST_HEADER_RE.search(rust_text)
+    if python_header and rust_header and python_header.group(2) != rust_header.group(2):
+        applied.add(RULE_KST_TIME)
+        python_text = _KST_HEADER_RE.sub(lambda match: match.group(1) + rust_header.group(2) + match.group(3), python_text, 1)
+    replaced = _take_positions(_RECORD_TIME_RE, python_text, rust_text)
+    if replaced is not None and replaced != python_text:
+        applied.add(RULE_RECORD_TIME)
+        python_text = replaced
+    return python_text, rust_text
+
+
+def _bootstrap_json(python_text: str, rust_text: str, applied: set[str]) -> str | None:
+    """두 표준 출력이 JSON 문서면 Python 문서의 환경 칸 셋을 빼고 머리 시각·task 시작 시각을 Rust 값으로 둔 뒤 다시 쓴 글."""
+    try:
+        python_value, rust_value = json.loads(python_text), json.loads(rust_text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(python_value, dict) or not isinstance(rust_value, dict):
+        return None
+    environment = python_value.get("environment")
+    if isinstance(environment, dict) and any(key in environment for key in _PYTHON_ENVIRONMENT_KEYS):
+        applied.add(RULE_COMMAND_NOTATION)
+        for key in _PYTHON_ENVIRONMENT_KEYS:
+            environment.pop(key, None)
+    python_time, rust_time = python_value.get("timestamp"), rust_value.get("timestamp")
+    if (isinstance(python_time, str) and isinstance(rust_time, str) and python_time != rust_time
+            and _KST_MINUTE_RE.match(python_time) and _KST_MINUTE_RE.match(rust_time)):
+        applied.add(RULE_KST_TIME)
+        python_value["timestamp"] = rust_time
+    dumped = json.dumps(python_value, ensure_ascii=False, indent=2) + "\n"
+    replaced = _take_positions(_RECORD_TIME_RE, dumped, rust_text)
+    if replaced is not None and replaced != dumped:
+        applied.add(RULE_RECORD_TIME)
+        dumped = replaced
+    return dumped
+
+
+_LINT_WARNINGS_RE = re.compile(r"(- lint: |\. lint |\"lint\": \"|board: [^\n]*?\. lint )(\d+) warnings")
+_UNPORTED_KEY_ISSUE_RE = re.compile(r"^ *(?:✗ )?\[local-conf-unknown-key\] [^\n]*`runtime\.py`[^\n]*\n", re.M)
+_BLOCKING_TOTAL_RE = re.compile(r"(총계 )(\d+)(건)")
+_BLOCKING_SHOWN_RE = re.compile(r"(대표 항목 )(\d+)(건)")
+_BLOCKING_OMITTED_RE = re.compile(r"(  … 나머지 )(\d+)(건 생략\n)")
+
+
+def _decrement(match: re.Match) -> str:
+    return f"{match.group(1)}{int(match.group(2)) - 1}{match.group(3)}"
+
+
+def _without_unported_key_lint(rust_out: str, rust_err: str) -> tuple[str, str]:
+    """옮기지 않는 키의 부트스트랩 갈래 — Rust lint 가 `runtime.py` 하나를 모르는 키로 더 센 몫을 Rust 글에서 뺀다. lint 수(`N warnings`,
+    0 이면 `clean`), 막는 lint 경고의 총계·대표 항목(그 줄이 대표에 있으면 줄과 대표 수, 없으면 생략 수)."""
+    def warnings(match: re.Match) -> str:
+        count = int(match.group(2)) - 1
+        return match.group(1) + ("clean" if count == 0 else f"{count} warnings")
+
+    rust_out = _LINT_WARNINGS_RE.sub(warnings, rust_out)
+    if _BLOCKING_TOTAL_RE.search(rust_err):
+        rust_err = _BLOCKING_TOTAL_RE.sub(_decrement, rust_err, 1)
+        dropped = _UNPORTED_KEY_ISSUE_RE.sub("", rust_err, 1)
+        if dropped != rust_err:
+            rust_err = _BLOCKING_SHOWN_RE.sub(_decrement, dropped, 1)
+        else:
+            rust_err = _BLOCKING_OMITTED_RE.sub(_decrement, rust_err, 1)
+        rust_err = _BLOCKING_OMITTED_RE.sub(lambda match: "" if match.group(2) == "0" else match.group(0), rust_err)
+    return rust_out, rust_err
+
+
+def bootstrap_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
+                      returncode: int, *, unported_key: bool = False) -> list[str] | None:
+    """부트스트랩 한 단계의 두 표준 출력·오류(종료 코드는 같다). 같으면 [], 규칙으로 같아지면 규칙 이름 목록, 아니면 None.
+
+    명령 표기(두 판 모두 `pm <명령>` 으로, Python 환경 줄의 ` · python=<…>` 와 JSON `environment` 의 python 칸 셋), KST 시각(머리 줄·
+    JSON `timestamp` 의 분이 다를 때만), 기록 시각(ISO 시각이 같은 수로 나올 때 차례대로)을 Python 글에 적용한 뒤 남은 차이는
+    `explain`(줄 끝·인자 해석 오류 문구·엔진 오류 줄)에 넘긴다.
+    """
+    if (python_stdout, python_stderr) == (rust_stdout, rust_stderr):
+        return []
+    applied: set[str] = set()
+    python_out = _line_ending(python_stdout, applied).decode("utf-8", "replace")
+    python_err = _line_ending(python_stderr, applied).decode("utf-8", "replace")
+    rust_out, rust_err = rust_stdout.decode("utf-8", "replace"), rust_stderr.decode("utf-8", "replace")
+    if unported_key:
+        changed = _without_unported_key_lint(rust_out, rust_err)
+        if changed != (rust_out, rust_err):
+            applied.add(RULE_UNPORTED_KEY)
+            rust_out, rust_err = changed
+    python_out_json = _bootstrap_json(python_out, rust_out, applied) if returncode == 0 else None
+    if python_out_json is not None:
+        python_out = python_out_json
+    else:
+        python_out, rust_out = _bootstrap_text(python_out, rust_out, applied)
+    python_err, rust_err = _bootstrap_text(python_err, rust_err, applied)
+    if (python_out, python_err) == (rust_out, rust_err):
+        return [name for name in RULE_NAMES if name in applied]
+    rest = explain(python_out.encode("utf-8"), python_err.encode("utf-8"), rust_out.encode("utf-8"), rust_err.encode("utf-8"),
+                   returncode)
+    if rest is None:
+        return None
+    return [name for name in RULE_NAMES if name in applied or name in rest]
+
+
+def bootstrap_state(python_state: dict, rust_state: dict) -> list[str] | None:
+    """부트스트랩 끝 상태(`leases`·`pm_state`·`claims`·`heads`). 같으면 [], 기록 시각(대여 기록의 ISO 시각)·현지 날짜(pm_state 의
+    날짜)로 같아지면 규칙 이름 목록, 아니면 None. 세션 기록 목록과 HEAD 는 그대로 같아야 한다."""
+    if python_state == rust_state:
+        return []
+    if python_state["claims"] != rust_state["claims"] or python_state["heads"] != rust_state["heads"]:
+        return None
+    applied: set[str] = set()
+    python_leases, rust_leases = python_state["leases"], rust_state["leases"]
+    if python_leases != rust_leases:
+        if python_leases is None or rust_leases is None:
+            return None
+        replaced = _take_positions(_RECORD_TIME_RE, python_leases, rust_leases)
+        if replaced != rust_leases:
+            return None
+        applied.add(RULE_RECORD_TIME)
+    python_states, rust_states = python_state["pm_state"], rust_state["pm_state"]
+    if python_states.keys() != rust_states.keys():
+        return None
+    for name, python_text in python_states.items():
+        if python_text != rust_states[name]:
+            if _take_positions(_LOCAL_DATE_RE, python_text, rust_states[name]) != rust_states[name]:
+                return None
+            applied.add(RULE_LOCAL_DATE)
+    return [name for name in RULE_NAMES if name in applied]
+
 
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
@@ -660,6 +845,51 @@ def self_check() -> int:
         ], {RULE_ENGINE_COPY: 3, RULE_ENTRY_SCRIPTS: 1, RULE_RENDER_SOURCE: 1})),
         (shipcore_python_lines(shipcore[7:8], "C:\\r")[0],
          ["draw\tcodex\tk\tfull\t오류\tRenderLeakError\t렌더 산출물 (templates/k.md) 위반"]),
+    ]
+    head_py = "## PM 1차 부트스트랩 (2026-12-11 12:37 KST)\n현재 환경: linux · python=python3 · chain_policy=and-if (x)\n"
+    head_rs = "## PM 1차 부트스트랩 (2026-12-11 12:38 KST)\n현재 환경: linux · chain_policy=and-if (x)\n"
+    card_py = "python3 .project_manager/tools/board.py list --task t1  # x(있는 브랜치면 worktree_pool.py switch)\n"
+    card_rs = "pm board list --task t1  # x(있는 브랜치면 pm worktree switch)\n"
+    started_py = "[중단] task 't1' (task 시작: 2026-12-11T03:37:00+00:00)\n"
+    started_rs = "[중단] task 't1' (task 시작: 2026-12-11T03:38:05+00:00)\n"
+    json_py = json.dumps({"timestamp": "2026-12-11 12:37 KST", "environment": {"os": "linux", "python": "python3",
+                          "python_argv": ["python3"], "python_source": "argv0", "chain_policy": "and-if"},
+                          "task": {"started": "2026-12-11T03:37:00+00:00"}}, ensure_ascii=False, indent=2) + "\n"
+    json_rs = json.dumps({"timestamp": "2026-12-11 12:38 KST", "environment": {"os": "linux", "chain_policy": "and-if"},
+                          "task": {"started": "2026-12-11T03:38:05+00:00"}}, ensure_ascii=False, indent=2) + "\n"
+    state = {"leases": '{"started": "2026-12-11T03:37:00+00:00"}', "pm_state": {"t9/pm_state.md": "2026-12-11\n"},
+             "claims": [], "heads": {".": "a"}}
+    cases += [
+        (bootstrap_outputs(b"same", b"", b"same", b"", 0), []),
+        (bootstrap_outputs((head_py + card_py).encode(), b"", (head_rs + card_rs).encode(), b"", 0),
+         [RULE_COMMAND_NOTATION, RULE_KST_TIME]),
+        # Rust 가 옛 도구 꼴을 내도 두 판 모두 `pm` 꼴로 보므로 같아진다(앞 티켓 공용 글 · R2-09 해소 줄).
+        (bootstrap_outputs(card_rs.encode(), b"", card_py.encode(), b"", 0), [RULE_COMMAND_NOTATION]),
+        (bootstrap_outputs(card_py.encode(), b"", card_rs.replace("list", "show").encode(), b"", 0), None),
+        (bootstrap_outputs((head_py + "x\n").encode(), b"", (head_rs + "y\n").encode(), b"", 0), None),
+        (bootstrap_outputs(b"", started_py.encode(), b"", started_rs.encode(), 1), [RULE_RECORD_TIME]),
+        (bootstrap_outputs(b"", started_py.encode(), b"", started_rs.replace("'t1'", "'t2'").encode(), 1), None),
+        (bootstrap_outputs(json_py.encode(), b"", json_rs.encode(), b"", 0), [RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME]),
+        # Rust JSON 에 python 칸이 남으면 차이다.
+        (bootstrap_outputs(json_py.encode(), b"", json_py.replace("12:37", "12:38").encode(), b"", 0), None),
+        (bootstrap_outputs(b"", "usage: pm_bootstrap.py [-h] --task TASK\npm_bootstrap.py: error: x\n".encode(), b"",
+                           b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (bootstrap_outputs("- lint: clean\n".encode(), b"", "- lint: 1 warnings\n".encode(), b"", 0, unported_key=True),
+         [RULE_UNPORTED_KEY]),
+        (bootstrap_outputs("- lint: clean\n".encode(), b"", "- lint: 1 warnings\n".encode(), b"", 0), None),
+        (bootstrap_outputs("- lint: 2 warnings\n".encode(), b"", "- lint: 2 warnings\n".encode(), b"", 0, unported_key=True), []),
+        (bootstrap_outputs(b"o", "[경고] x: 총계 2건 · blocking 1건\n대표 항목 2건:\n  ✗ [a] y\n    [b] z\n끝\n".encode(), b"o",
+                           ("[경고] x: 총계 3건 · blocking 1건\n대표 항목 3건:\n  ✗ [a] y\n    [b] z\n"
+                            "    [local-conf-unknown-key] c: 엔진이 모르는 local.conf 키: `runtime.py` (x)\n끝\n").encode(), 1,
+                           unported_key=True), [RULE_UNPORTED_KEY]),
+        (bootstrap_outputs(b"o", "[경고] x: 총계 2건 · blocking 1건\n끝\n".encode(), b"o",
+                           "[경고] x: 총계 4건 · blocking 1건\n끝\n".encode(), 1, unported_key=True), None),
+        (bootstrap_state(state, state), []),
+        (bootstrap_state(state, {**state, "leases": state["leases"].replace("03:37:00", "03:38:05"),
+                                 "pm_state": {"t9/pm_state.md": "2026-12-12\n"}}), [RULE_RECORD_TIME, RULE_LOCAL_DATE]),
+        (bootstrap_state(state, {**state, "leases": state["leases"].replace("started", "begun")}), None),
+        (bootstrap_state(state, {**state, "heads": {".": "b"}}), None),
+        (bootstrap_state(state, {**state, "claims": ["t1.json"]}), None),
     ]
     for index, (got, want) in enumerate(cases):
         if got != want:

@@ -9,7 +9,7 @@ use crate::config_cmd::{refuse, unhandled};
 use pm_core::areas_rules::{row_get, AreasCellError};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::normalize_slot_value;
-use pm_core::verify_rules::{parse, render, Layer, Resolved, VerifyValue};
+use pm_core::verify_rules::{parse, render, set_commands, Layer, Resolved, VerifyValue};
 use pm_infra::areas_store::{areas_set_cell, repo_verify};
 use pm_infra::board_sync::sync_best_effort;
 use pm_infra::ctx::Ctx;
@@ -41,10 +41,6 @@ fn source_label(layer: Layer) -> &'static str {
         Layer::Slot => "슬롯",
         Layer::Repo => "저장소",
     }
-}
-
-fn set_commands(target: &str) -> String {
-    format!("`{FACADE_PROG} verify {target} none` 또는 `{FACADE_PROG} verify {target} \"command: <명령>\"`")
 }
 
 fn repo_missing(ctx: &Ctx, repo: &str) -> Exit {

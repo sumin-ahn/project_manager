@@ -5,7 +5,7 @@
 use crate::exit::EngineError;
 use crate::handoff_text::TASK_TAG_PREFIX;
 use crate::ticket_rules::{py_decimal_u64, STATUS_DIRS, TICKET_ID_PATTERN};
-use crate::worktree_records::{GitCompareResult, Lease};
+use crate::worktree_records::GitCompareResult;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use pm_pycompat::pyjson::py_str_value;
 use regex::Regex;
@@ -38,6 +38,11 @@ fn board_line_re() -> &'static Regex {
 fn open_ticket_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     regex(&RE, &format!(r"^\s+\[open\s*\]\s+({TICKET_ID_PATTERN})\b"))
+}
+
+fn claimed_ticket_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    regex(&RE, &format!(r"^\s+\[claimed\s*\]\s+({TICKET_ID_PATTERN})\b"))
 }
 
 fn lint_header_re() -> &'static Regex {
@@ -90,6 +95,21 @@ pub fn parse_open_tickets(board_output: &str) -> Vec<&str> {
         .into_iter()
         .filter_map(|line| open_ticket_re().captures(line).map(|caps| caps.get(1).expect("ID 묶음").as_str()))
         .collect()
+}
+
+/// 다른 창 글의 claim 중인 티켓 — board list 출력의 `[claimed]` 행 ID(처음 나온 차례, 겹친 ID 는 한 번). Python
+/// `_handover_claimed_tickets` 는 출력 전체에서 ID 꼴을 주워 머리 줄의 경로 속 `T-<숫자>` 도 섞는다(R5-04 D10).
+pub fn parse_claimed_tickets(board_output: &str) -> Vec<&str> {
+    let mut seen: Vec<&str> = Vec::new();
+    for line in py_splitlines(board_output, false) {
+        if let Some(caps) = claimed_ticket_re().captures(line) {
+            let id = caps.get(1).expect("ID 묶음").as_str();
+            if !seen.contains(&id) {
+                seen.push(id);
+            }
+        }
+    }
+    seen
 }
 
 /// `_lint_issue_lines` — `board lint --blocking` 상세의 issue 줄.
@@ -219,10 +239,6 @@ pub fn phase0_diverge_reason(result: &GitCompareResult) -> String {
     "같은 브랜치인데 live HEAD 가 기록 커밋의 후손이 아님 — reset·force·rebase 등 되감기/divergent(내 커밋 위 진행이 아님)".into()
 }
 
-/// `_phase0_incomplete_create` — 그 슬롯이 만들다 만 상태(`state == "creating"`)인가. 행이 없으면 거짓.
-pub fn phase0_incomplete_create(lease: Option<&Lease>) -> bool {
-    lease.is_some_and(|lease| lease.state == "creating")
-}
 
 #[cfg(test)]
 mod tests {
@@ -372,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn phase0_reason_and_incomplete_create() {
+    fn phase0_reason() {
         let mut result = GitCompareResult {
             slot: "work/A_1".into(),
             unrecorded: false,
@@ -386,10 +402,5 @@ mod tests {
         assert!(phase0_diverge_reason(&result).starts_with("기록 branch `5` ≠"));
         result.branch_match = true;
         assert!(phase0_diverge_reason(&result).starts_with("같은 브랜치인데 live HEAD"));
-        let row = pm_pycompat::pyjson::loads(r#"{"slot": "work/A_1", "repo": "A", "state": "creating"}"#).unwrap();
-        let creating = Lease::from_row(0, &row).unwrap();
-        assert!(phase0_incomplete_create(Some(&creating)));
-        assert!(!phase0_incomplete_create(Some(&Lease { state: "leased".into(), ..creating })));
-        assert!(!phase0_incomplete_create(None));
     }
 }

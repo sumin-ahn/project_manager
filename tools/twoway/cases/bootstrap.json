@@ -1,0 +1,62 @@
+{
+ "_설명": "T-1140 설계 표 20-1. 사례마다 prep(준비 동작 이름, bootstrap.py PREPARATIONS)을 한 번 하고 steps 를 두 판이 차례로 돈다. 단계: claim(바로 앞에 쓰는 세션 기록 [task, 세션]), args(pm bootstrap 인자), tz(기본 KST-9), env(더하는 환경 값), cwd(홈 기준 폴더).",
+ "cases": [
+  {"name": "B01 기록 없음", "steps": [{"args": ["--task", "t1"]}]},
+  {"name": "B02 재개", "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B03 JSON", "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1", "--json"]}]},
+  {"name": "B04 다른 창", "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1"]}]},
+  {"name": "B05 강제", "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1", "--force"]}]},
+  {"name": "B06 같은 세션", "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1", "--force"]},
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1", "--force"]}]},
+  {"name": "B07 새 task 전환", "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t9", "sess-A"], "args": ["--task", "t9"]}]},
+  {"name": "B08 새 task 다른 창", "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t9", "sess-A"], "args": ["--task", "t9"]},
+   {"claim": ["t9", "sess-C"], "args": ["--task", "t9", "--json"]}]},
+  {"name": "B09 슬롯 둘", "prep": ["second_slot"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B10 뒤처짐 깨끗", "prep": ["behind_clean"], "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B11 뒤처짐 변경", "prep": ["behind_dirty"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B12 fetch 실패", "prep": ["fetch_fail"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B13 대여 기록 깨짐", "prep": ["broken_leases"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B14 세션 식별 절 없음", "prep": ["no_session_section"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B15 log 없음", "prep": ["no_log"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B16 할 일", "prep": ["todos"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B17 UTC+14", "steps": [{"claim": ["t9", "sess-A"], "args": ["--task", "t9"], "tz": "XXX-14"}]},
+  {"name": "B18 UTC-11", "steps": [{"claim": ["t9", "sess-A"], "args": ["--task", "t9"], "tz": "XXX+11"}]},
+  {"name": "B19 해석 오류", "steps": [
+   {"args": ["--task", "t1", "--with-pytest"]},
+   {"args": ["--task", "../evil"]},
+   {"args": ["--task", "code_1"]},
+   {"args": []},
+   {"args": ["--task", "t1", "--bogus"]},
+   {"args": ["--task", "t1", "extra"]},
+   {"args": ["--task", ""]}]},
+  {"name": "B20 줄임 두 번", "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--ta", "t1", "--js"]},
+   {"claim": ["t1", "sess-A"], "args": ["--task", "zz", "--task", "t1"]}]},
+  {"name": "B21 보관", "prep": ["archived_t2"], "steps": [{"claim": ["t2", "sess-A"], "args": ["--task", "t2"]}]},
+  {"name": "B22 creating 행", "prep": ["creating_row"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B23 lint 막힘", "prep": ["lint_cycle"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B24 2차 세션", "prep": ["second_session"], "steps": [
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-B"], "args": ["--task", "t1", "--json"]}]},
+  {"name": "B25 대시보드", "prep": ["dashboard"], "steps": [
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1"]},
+   {"claim": ["t1", "sess-A"], "args": ["--task", "t1", "--json"]}]},
+  {"name": "B26 대여 목록 대체", "prep": ["lease_fallback"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B27 codex 표기", "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"], "env": {"CODEX_THREAD_ID": "x"}}]},
+  {"name": "B28 검증 값", "prep": ["verify_command"], "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"]}]},
+  {"name": "B29 cwd 슬롯", "steps": [{"claim": ["t1", "sess-A"], "args": ["--task", "t1"], "cwd": "work/code_1"}]}
+ ]
+}
