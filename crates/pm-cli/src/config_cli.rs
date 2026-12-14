@@ -450,7 +450,7 @@ mod tests {
             }
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
             PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
-            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Help { .. } => panic!("값이 있는 해석이 아니다"),
+            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Help { .. } | PmCommand::Handoff(_) => panic!("값이 있는 해석이 아니다"),
         }
     }
 

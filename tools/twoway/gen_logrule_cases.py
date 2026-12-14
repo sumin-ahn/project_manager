@@ -28,7 +28,7 @@ DEFAULT_OUT = REPO_ROOT / "crates" / "pm-core" / "tests" / "fixtures" / "logrule
 GROUPS = ("log_headers", "collect", "entries_text", "skeleton", "prepare", "dirty_ack", "verify_line", "verify_state",
           "verify_entry", "flatten", "dirty_paths", "ack_note", "shipping", "window", "section", "infer", "task_infer",
           "dash_parse", "dash_render", "dash_upsert", "board", "lint", "clip", "bounded", "git_out", "handoff_header",
-          "phase0", "head_relation", "freshness", "split", "errors", "bootstrap")
+          "phase0", "head_relation", "freshness", "split", "errors", "bootstrap", "prompt")
 U64_MAX = 2 ** 64 - 1
 DATE = "2026-08-09"
 VERIFY = "- 검증: 보유 슬롯 없음"
@@ -46,11 +46,12 @@ from pm_engine.domain import (  # noqa: E402
     bootstrap_rules, dashboard, git_freshness, handoff_text, identity_args, log_entries, session_history,
     session_identity, verify_rules, worktree_records,
 )
-from pm_engine.infra import slot_snapshot  # noqa: E402
+from pm_engine.infra import lease_store, slot_snapshot  # noqa: E402
 from pm_engine.app import bootstrap_history  # noqa: E402
 from pm_engine.cli import bootstrap as bootstrap_cli  # noqa: E402
 from pm_engine.cli import bootstrap_card, bootstrap_report  # noqa: E402
 from pm_engine.infra import python_env  # noqa: E402
+from pm_engine.cli import handoff_prompt  # noqa: E402
 
 rows = []
 excluded = collections.Counter()
@@ -635,6 +636,58 @@ def run_bootstrap_texts():
             " · ", bootstrap_card._render_environment_line(environment)))
 
 
+# ── 인계 프롬프트(R5-03, T-1139 설계 19.2절) ─────────────────────────────
+
+PROMPT_MARKER = handoff_prompt._HANDOFF_PROMPT_SECTION_MARKER
+PROMPT_PLAYBOOKS = [
+    "",
+    "# no marker\n```\nx\n```\n",
+    f"{PROMPT_MARKER}\n\n코드블록 없는 설명만.\n",
+    f"{PROMPT_MARKER}\n\n설명.\n\n## 다음 절\n```\n다음 절 블록\n```\n",
+    f"# pm\n\n{PROMPT_MARKER}\n\n```\n/pm-bootstrap\n```\n",
+    f"{PROMPT_MARKER}\n```\n지금 /pm-bootstrap 을 실행하세요.\n```\n\n## 다른 절\n```\n다른\n```\n",
+    f"{PROMPT_MARKER}\n```\n`$pm-bootstrap`(codex) / `/pm-bootstrap`(opencode)\n```\n",
+    f"{PROMPT_MARKER}\n```\n`/pm-bootstrap`(claude) / `$pm-bootstrap`(codex)\n```\n",
+    f"{PROMPT_MARKER}\n```\n`/pm-bootstrap`(a) / `/pm-bootstrap`(b)\n```\n",
+    f"{PROMPT_MARKER}\n```\n첫 블록\n```\n```\n둘째 블록\n```\n",
+    f"{PROMPT_MARKER} 같은 줄 뒤\n```\n$pm-bootstrap\n```\n",
+    f"{PROMPT_MARKER}\n```\n```\n",
+    f"{PROMPT_MARKER}\n``` \n띄어 쓴 울타리\n```\n",
+    f"앞 {PROMPT_MARKER}\n```\n앞\n```\n{PROMPT_MARKER}\n```\n뒤\n```\n",
+]
+PROMPT_TEMPLATES = [
+    "/pm-bootstrap\n", "$pm-bootstrap\n", "pm-bootstrap\n", "a$pm-bootstrap", "/pm-bootstrapx", "x.pm-bootstrap",
+    "/pm-bootstrap.md", "/pm-bootstrap/path", "/pm-bootstrap-extra", "prefix-/pm-bootstrap", "_pm-bootstrap", ">pm-bootstrap",
+    "/pm-bootstrap>", "pm-bootstrap_", "1pm-bootstrap", "Zpm-bootstrap", "pm-bootstrapZ", "pm-bootstrap9",
+    "pm-bootstrap pm-bootstrap", "pm-bootstrappm-bootstrap", "//pm-bootstrap", "$$pm-bootstrap", "/$pm-bootstrap",
+    "$/pm-bootstrap", "(/pm-bootstrap) `$pm-bootstrap`", "한/pm-bootstrap", "/pm-bootstrap한", " /pm-bootstrap ",
+    "\t$pm-bootstrap\n", "pm-bootstra", "/pm-Bootstrap", "", "`$pm-bootstrap`(codex) / `/pm-bootstrap`(opencode)",
+    "`/pm-bootstrap`(x) / `/pm-bootstrap`(y) 와 `$pm-bootstrap`(z) / `$pm-bootstrap`(w)", "`$pm-bootstrap`(codex)",
+]
+
+
+def with_prefix(prefix, call):
+    """하네스 표기 접두를 `prefix` 로 고정하고 부른다(환경을 읽지 않는다)."""
+    def wrapped():
+        with unittest.mock.patch.object(lease_store, "_runtime_skill_entry_prefix", lambda: prefix), \
+                unittest.mock.patch.object(handoff_prompt.session_identity, "validate_task_name_engine", lambda home, task: None):
+            return call()
+    return wrapped
+
+
+def run_prompt():
+    for playbook in PROMPT_PLAYBOOKS:
+        case("prompt", ["extract", playbook], lambda: handoff_prompt.extract_handoff_prompt_template(playbook))
+        for prefix in ["/", "$"]:
+            case("prompt", ["build", playbook, 7, "요약", DATE, "mytask", prefix], with_prefix(
+                prefix, lambda: handoff_prompt.build_handoff_prompt_output(None, playbook, 7, "요약", DATE, "mytask")))
+    for template in PROMPT_TEMPLATES:
+        case("prompt", ["inject", template, "t1"], lambda: handoff_prompt._inject_task_into_template(template, "t1"))
+        for prefix in ["/", "$"]:
+            case("prompt", ["select", template, prefix], with_prefix(
+                prefix, lambda: handoff_prompt._select_runtime_bootstrap_notation(template)))
+
+
 # ── 지나지 않은 줄 ──────────────────────────────────────────────────────
 
 TARGETS = [
@@ -659,6 +712,8 @@ TARGETS = [
     bootstrap_history.parse_log_last_entry, bootstrap_history.extract_slot_handoff_entry,
     bootstrap_history.last_handoff_header_line, bootstrap_cli.PmBootstrap._handover_claimed_tickets,
     bootstrap_card._render_environment_line,
+    handoff_prompt.extract_handoff_prompt_template, handoff_prompt._select_runtime_bootstrap_notation,
+    handoff_prompt._inject_task_into_template, handoff_prompt.build_handoff_prompt_output,
 ]
 # 옮기지 않는 줄(설계 4.1절, 엔진 파일의 줄 번호). 이 범위의 줄만 지나지 않아도 된다.
 NOT_PORTED = {
@@ -724,6 +779,7 @@ def run_all():
     run_head_relation()
     run_freshness_logs_errors()
     run_bootstrap_texts()
+    run_prompt()
 
 
 def main() -> None:

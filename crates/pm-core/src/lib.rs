@@ -35,6 +35,7 @@ pub mod git_history;
 pub mod git_pathspec;
 pub mod git_policy;
 pub mod gitattributes_rules;
+pub mod handoff_prompt;
 pub mod handoff_text;
 pub mod home;
 pub mod hook_wire;

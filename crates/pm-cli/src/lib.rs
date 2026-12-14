@@ -27,6 +27,7 @@ mod config_status;
 mod config_tasks;
 mod config_verify;
 mod dispatch;
+mod handoff;
 mod task_args;
 #[cfg(test)]
 mod test_git;
@@ -84,6 +85,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Config(command) => return config_cmd::run_config(&ctx, &command),
         PmCommand::Worktree(command) => return config_cmd::run_worktree(&ctx, &command),
         PmCommand::Bootstrap(args) => return bootstrap::run(&ctx, &args),
+        PmCommand::Handoff(args) => return handoff::run_handoff_cmd(&ctx, &args),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.

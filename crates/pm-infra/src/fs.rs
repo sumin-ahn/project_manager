@@ -548,6 +548,33 @@ fn write_new_temp(temp: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), FsErr
     file.write_all(bytes).map_err(|error| FsError::io(error, temp))
 }
 
+/// 기존 파일 권한을 이어 같은 폴더 `.<이름>.<pid>.tmp` 에 바이트 그대로 쓰고 원자 교체한다(R5-02 설계 서명). 기존 파일이 없으면
+/// 그 OS 오류다. 실패하면 임시 파일을 지우고, 지우기도 실패하면 `TempLeft` 다. 절대 경로만 받는다.
+pub fn rewrite_keep_mode(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let permissions = std::fs::metadata(path).map_err(|error| FsError::io(error, path))?.permissions();
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    let mode = std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o7777;
+    #[cfg(not(unix))]
+    let mode = DEFAULT_LOCK_MODE;
+    let written = write_new_temp(&temp, bytes, mode)
+        .and_then(|()| std::fs::set_permissions(&temp, permissions).map_err(|error| FsError::io(error, &temp)))
+        .and_then(|()| atomic_replace(&temp, path));
+    match written {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_file(&temp) {
+            Ok(()) => Err(error),
+            Err(cleanup) if is_absent(&cleanup) => Err(error),
+            Err(cleanup) => Err(FsError::TempLeft {
+                error: Box::new(error),
+                temp: crate::paths::display(&temp),
+                cleanup: Box::new(FsError::io(cleanup, &temp)),
+            }),
+        },
+    }
+}
+
 /// `write_json_atomic(path, data)` — `json.dumps(data)` 기본 꼴(한 줄, ASCII)을 `write_atomic` 으로 쓴다. 실패하면 임시 파일을
 /// 지운다(Python 판은 `<이름>.tmp` 를 남긴다, D5). 상대 경로는 현재 폴더 기준이다.
 pub fn write_json_atomic(path: &Path, data: &pm_pycompat::pyjson::JValue) -> Result<(), FsError> {

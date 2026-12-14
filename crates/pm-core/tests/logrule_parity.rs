@@ -21,6 +21,9 @@ use pm_core::handoff_text::{
     format_dirty_paths, log_entry_count, path_is_shipping, prepare_handoff_log_change, update_session_window,
     upsert_dirty_ack_line, upsert_verify_line, verify_entry_line, verify_state_text, DirtyAckStampError, HandoffLogChange,
 };
+use pm_core::handoff_prompt::{
+    build_handoff_prompt_output, extract_handoff_prompt_template, inject_task_into_template, select_runtime_bootstrap_notation,
+};
 use pm_core::log_entries::split_entries;
 use pm_core::platform::Os;
 use pm_core::session_history::{extract_session_section, infer_next_session_num, infer_next_task_session_num};
@@ -66,6 +69,7 @@ const GROUPS: [&str; 32] = [
     "split",
     "errors",
     "bootstrap",
+    "prompt",
 ];
 /// `entries_text` 묶음이 뼈대를 만들 때 쓰는 차수·날짜·검증 줄.
 const PROBE_NUM: u64 = 1;
@@ -376,6 +380,17 @@ fn errors(args: &JValue) -> JValue {
     }
 }
 
+/// `prompt` 묶음 — 첫 칸이 대상 함수(`extract`·`build`·`inject`·`select`).
+fn prompt(args: &JValue) -> JValue {
+    match text(args, 0) {
+        "extract" => opt_str(extract_handoff_prompt_template(text(args, 1))),
+        "build" => s(&build_handoff_prompt_output(text(args, 1), number(args, 2), text(args, 3), text(args, 4), text(args, 5), text(args, 6))),
+        "inject" => s(&inject_task_into_template(text(args, 1), text(args, 2))),
+        "select" => s(&select_runtime_bootstrap_notation(text(args, 1), text(args, 2))),
+        other => panic!("prompt 종류: {other}"),
+    }
+}
+
 fn evaluate(group: &str, args: &JValue) -> JValue {
     match group {
         "log_headers" => usize_int(log_entry_count(text(args, 0))),
@@ -426,6 +441,7 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
         "split" => split(text(args, 0)),
         "errors" => errors(args),
         "bootstrap" => bootstrap(args),
+        "prompt" => prompt(args),
         other => panic!("모르는 묶음: {other}"),
     }
 }
