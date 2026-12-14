@@ -148,14 +148,17 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 
 ## 부트스트랩 규칙 (T-1140)
 
-- 명령 표기(9단계 표기 바꾸기까지): 두 판의 표준 출력·오류에서 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py` 와
-  `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다. 앞 티켓 공용 글(검증 절 `pm-config verify …`, main-참조 해소
-  `python3 .project_manager/tools/pm_config.py task branch …`)은 Rust 도 옛 꼴이라 두 판 모두에 적용한다. Python 환경 줄의
-  ` · python=<…>` 몫과 Python JSON `environment` 의 `python`·`python_argv`·`python_source` 칸도 이 규칙으로 뺀다(설계 D14·D15).
-- KST 시각: 머리 줄과 JSON `timestamp` 의 분이 두 실행에서 다를 때만 Python 값을 Rust 값으로 둔다.
-- 기록 시각: ISO 시각(대여 기록 `started`·`recorded_at`, JSON `task.started`, 다른 창 글의 task 시작)이 두 글에 같은 수로 나올 때
-  Python 값을 차례대로 Rust 값으로 둔다.
-- 현지 날짜: 끝 상태 pm_state 의 `YYYY-MM-DD` 가 같은 수로 나올 때 차례대로 Rust 값으로 둔다(두 실행이 자정을 넘길 때만 차이가 난다).
+- 명령 표기(9단계 표기 바꾸기까지): Python 표준 출력·오류의 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py` 와
+  `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다. Rust 글은 앞 티켓 공용 옛 꼴 둘(main-참조 해소
+  `python3 .project_manager/tools/pm_config.py task branch …`, 검증 절 `pm-config verify …`)만 `pm` 표기로 보고 나머지는 그대로
+  맞댄다. Python 환경 줄의 ` · python=<…>` 몫과 Python JSON `environment` 의 `python`·`python_argv`·`python_source` 칸도 이 규칙으로
+  뺀다(설계 D14·D15).
+- KST 시각: 머리 줄과 JSON `timestamp` 가 두 실행에서 다르고 그 차가 2분 안일 때만 Python 값을 Rust 값으로 둔다.
+- 기록 시각: `YYYY-MM-DDTHH:MM:SS+00:00` 꼴만 본다. 사례 시작 사본의 대여 기록에 있던 값은 두 판이 같아야 하고, 새로 생긴 값(대여 기록
+  `started`, JSON `task.started`, 다른 창 글의 task 시작)만 차례대로 Python 값을 Rust 값으로 둔다.
+- 현지 날짜: 그 단계 TZ 로 잰 두 실행 날짜가 다를 때만 끝 상태 pm_state 의 Python 실행 날짜를 Rust 실행 날짜로 둔다.
+- 옮기지 않는 키의 부트스트랩 갈래: 같은 홈에서 Rust `pm board lint` 의 모르는 키 줄이 `runtime.py` 하나뿐일 때만 Rust 글의 lint 수와
+  막는 lint 경고의 총계·대표 항목에서 그 몫 하나를 뺀다.
 - 인자 해석 오류 문구의 프로그램 이름에 `pm_bootstrap.py` 를 더한다.
 
 ## 판정

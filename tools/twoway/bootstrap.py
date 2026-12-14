@@ -11,6 +11,7 @@
   세션 기록 폴더 파일 목록, PM 홈·board·슬롯의 HEAD).
 - fetch 는 작업 폴더 안 bare 원격에만 간다. 시간 초과(20초)·git 실패 사례는 넣지 않는다(cargo 시험이 본다).
 """
+import datetime
 import json
 import os
 import re
@@ -30,6 +31,8 @@ RUST_PM = REPO_ROOT / "target" / "release" / f"pm{EXECUTABLE_SUFFIX}"
 CASE = "부트스트랩"
 DEFAULT_TZ = "KST-9"
 TICKET_IN_PATH_RE = re.compile(r"T-\d")
+# 사례 파일이 쓰는 POSIX TZ 꼴(`KST-9`, `XXX-14`, `XXX+11`). 부호는 UTC 에서 뺄 시간이다.
+POSIX_TZ_RE = re.compile(r"\A[A-Z]{3}([+-]?\d{1,2})\Z")
 LOCAL = Path(".project_manager") / ".local"
 CLAIMS = LOCAL / "task-session-claims"
 LEASES = LOCAL / "worktree-leases.json"
@@ -242,6 +245,15 @@ def run_step(side: str, home: Path, step: dict, environment: dict[str, str]) -> 
                           stdin=subprocess.DEVNULL)
 
 
+def local_date(tz: str) -> str:
+    """그 TZ 로 잰 지금 날짜(현지 날짜 규칙의 두 실행 날짜)."""
+    match = POSIX_TZ_RE.match(tz)
+    if match is None:
+        raise ValueError(f"사례 파일 TZ 꼴을 모른다: {tz}")
+    offset = datetime.timedelta(hours=-int(match.group(1)))
+    return (datetime.datetime.now(datetime.timezone.utc) + offset).date().isoformat()
+
+
 def head_of(folder: Path, environment: dict[str, str]) -> str | None:
     if not (folder / ".git").exists():
         return None
@@ -272,19 +284,20 @@ def unported_key_count(home: Path, environment: dict[str, str]) -> int:
 
 
 def run_side(side: str, home: Path, steps: list[dict], environment: dict[str, str]) -> list:
-    """단계마다 (이름, 결과, 끝 상태, Rust lint 의 옮기지 않는 키 수). Python 쪽 수는 0 이다."""
+    """단계마다 (이름, 결과, 끝 상태, Rust lint 의 옮기지 않는 키 수, 그 단계 TZ 로 잰 실행 날짜). Python 쪽 수는 0 이다."""
     rows = []
     for step in steps:
         completed = run_step(side, home, step, environment)
+        date = local_date(step.get("tz", DEFAULT_TZ))
         unported = unported_key_count(home, environment) if side == "rs" else 0
-        rows.append((" ".join(step["args"]) or "(인자 없음)", completed, end_state(home, environment), unported))
+        rows.append((" ".join(step["args"]) or "(인자 없음)", completed, end_state(home, environment), unported, date))
     return rows
 
 
-def judge(case: str, name: str, python: tuple, rust: tuple, comparison) -> bool:
-    """한 단계의 두 판 결과를 맞대 줄 하나를 더한다. 같으면(규칙 없이) 참."""
-    _, python_run, python_state, _ = python
-    _, rust_run, rust_state, unported = rust
+def judge(case: str, name: str, python: tuple, rust: tuple, known_times: frozenset[str], comparison) -> bool:
+    """한 단계의 두 판 결과를 맞대 줄 하나를 더한다. 같으면(규칙 없이) 참. `known_times` 는 사례 시작 사본 대여 기록의 기록 시각."""
+    _, python_run, python_state, _, python_date = python
+    _, rust_run, rust_state, unported, rust_date = rust
     row = {"home": CASE, "case": f"{case}: {name}", "summary": name}
     outputs = (python_run.stdout, python_run.stderr, rust_run.stdout, rust_run.stderr)
     applied: list[str] = []
@@ -292,12 +305,14 @@ def judge(case: str, name: str, python: tuple, rust: tuple, comparison) -> bool:
     if python_run.returncode != rust_run.returncode:
         differing.append("종료 코드")
     else:
-        explained = rules.bootstrap_outputs(*outputs, python_run.returncode, unported_key=unported == 1)
+        explained = rules.bootstrap_outputs(*outputs, python_run.returncode, unported_key=unported == 1,
+                                            known_times=known_times)
         if explained is None:
             differing.append("출력")
         else:
             applied.extend(explained)
-    state_rules = rules.bootstrap_state(python_state, rust_state)
+    state_rules = rules.bootstrap_state(python_state, rust_state, known_times=known_times, python_date=python_date,
+                                        rust_date=rust_date)
     if state_rules is None:
         differing.append("끝 상태")
     else:
@@ -352,6 +367,8 @@ def compare_bootstrap(work: Path, environment: dict[str, str], comparison, make_
             PREPARATIONS[name](root, home, environment)
         pristine = root.with_name(root.name + ".pristine")
         shutil.copytree(root, pristine, symlinks=True)
+        leases = home / LEASES
+        known_times = frozenset(rules.record_times(leases.read_text(encoding="utf-8", errors="replace") if leases.is_file() else None))
         python_rows = run_side("py", home, case["steps"], environment)
         python_copy = root.with_name(root.name + ".py")
         root.rename(python_copy)
@@ -360,7 +377,7 @@ def compare_bootstrap(work: Path, environment: dict[str, str], comparison, make_
         remove_tree(python_copy)
         for python, rust in zip(python_rows, rust_rows):
             total += 1
-            if judge(case["name"], python[0], python, rust, comparison):
+            if judge(case["name"], python[0], python, rust, known_times, comparison):
                 same += 1
             elif comparison.rows[-1]["verdict"] == "알려진 차이":
                 known += 1

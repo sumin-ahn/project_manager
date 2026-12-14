@@ -100,9 +100,16 @@ fn refused(ctx: &Ctx, text: &str) -> Exit {
 /// `pm bootstrap --task <t> [--json] [--force]` — 0 성공, 1 거절·엔진 오류·lint 막힘, 130 Ctrl+C.
 pub fn run_bootstrap(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
     let timestamp = kst_minute_text(ctx.clock);
-    let planned = match plan(ctx, request, board)? {
-        Plan::Refused(text) => return Ok(refused(ctx, &text)),
-        Plan::Ready(planned) => planned,
+    // 계획 단계의 git 이 Ctrl+C 로 끊기면 거절이나 오류로 끝난다. 깃발이 서 있으면 그 글을 쓰고 130(I10).
+    let planned = match plan(ctx, request, board) {
+        Ok(Plan::Ready(planned)) => planned,
+        Ok(Plan::Refused(text)) if interrupted() => {
+            ctx.out.err_line(&text);
+            return Ok(Exit::Interrupted);
+        }
+        Ok(Plan::Refused(text)) => return Ok(refused(ctx, &text)),
+        Err(error) if interrupted() => return Ok(interrupted_error(ctx, &error)),
+        Err(error) => return Err(error),
     };
     if interrupted() {
         ctx.out.err_line(INTERRUPTED_BEFORE_WRITES);
@@ -114,15 +121,18 @@ pub fn run_bootstrap(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, int
             Ok(Exit::Interrupted)
         }
         Ok(exit) => Ok(exit),
-        Err(error) if interrupted() => {
-            match &error {
-                PmError::Reject(text) => ctx.out.err_line(text),
-                PmError::Engine(engine) => engine.lines().iter().for_each(|line| ctx.out.err_line(line)),
-            }
-            Ok(Exit::Interrupted)
-        }
+        Err(error) if interrupted() => Ok(interrupted_error(ctx, &error)),
         Err(error) => Err(error),
     }
+}
+
+/// 깃발이 선 뒤의 오류 — 그 글(거절은 글, 엔진 오류는 줄마다)을 표준 오류에 쓰고 130.
+fn interrupted_error(ctx: &Ctx, error: &PmError) -> Exit {
+    match error {
+        PmError::Reject(text) => ctx.out.err_line(text),
+        PmError::Engine(engine) => engine.lines().iter().for_each(|line| ctx.out.err_line(line)),
+    }
+    Exit::Interrupted
 }
 
 /// 계획 단계(설계 11.1절 2~8걸음).
@@ -410,6 +420,16 @@ mod tests {
         fail_log: bool,
     }
 
+    /// PM 홈 `rev-parse --show-toplevel` 이 128 로 끝나는 git(Ctrl+C 로 끊긴 계획 단계 git 의 꼴).
+    struct BrokenTopGit;
+
+    impl GitRunner for BrokenTopGit {
+        fn run(&self, _cwd: &Path, args: &[&str], _env: &[(&str, &str)], _timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+            assert_eq!(args, ["rev-parse", "--show-toplevel"], "계획 단계 첫 git 뒤에 더 부르지 않는다");
+            Ok(GitOutput { code: 128, stdout: String::new(), stderr: String::new() })
+        }
+    }
+
     impl GitRunner for HomeGit {
         fn run(&self, _cwd: &Path, args: &[&str], _env: &[(&str, &str)], _timeout: Option<Duration>) -> Result<GitOutput, GitError> {
             let (code, stdout) = match args {
@@ -536,5 +556,23 @@ mod tests {
                 assert!(written.starts_with("## PM 1") && !written.contains("부트스트랩") && !written.contains("한글 할 일"), "콘솔 변환을 탔다: {written}");
             }
         }
+    }
+
+    /// F-001 — 계획 단계 git 이 끊겨 거절·오류로 끝나도 깃발이 서 있으면 그 글과 130. 대여 기록은 생기지 않는다.
+    #[test]
+    fn plan_error_after_interrupt_is_130() {
+        let home = home_with_claim();
+        let exit = run_bootstrap(&home.ctx(&BrokenTopGit), &request(), &board, &|| true).unwrap();
+        assert_eq!(exit, Exit::Interrupted);
+        assert!(home.stderr().starts_with("[중단] PM 홈이 git 저장소가 아닙니다"), "{}", home.stderr());
+        assert!(!leases_file(&home.home).exists());
+        // 깃발이 없으면 지금 동작 그대로(거절 글과 오류 꼴).
+        let home = home_with_claim();
+        assert!(matches!(run_bootstrap(&home.ctx(&BrokenTopGit), &request(), &board, &|| false), Err(PmError::Reject(_))));
+        // 거절(세션 기록 없음)도 깃발이면 130.
+        let home = PoolHome::new();
+        let git = HomeGit { root: home.root().to_path_buf(), fail_log: false };
+        assert_eq!(run_bootstrap(&home.ctx(&git), &request(), &board, &|| true).unwrap(), Exit::Interrupted);
+        assert!(home.stderr().starts_with("[중단] task 't9' 의 하네스 세션 기록이 없다."), "{}", home.stderr());
     }
 }

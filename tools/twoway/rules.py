@@ -59,20 +59,22 @@
 - 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
   `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
 - 부트스트랩 대조의 규칙 넷(T-1140 설계 20장, `bootstrap_outputs`·`bootstrap_state`, 9단계 표기 바꾸기까지):
-  명령 표기: 두 판의 표준 출력·오류에서 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py`(board·pm_config·worktree_pool·
-  ticket_finish·pm_handoff·pm_log·pm_delegate·additional_reviewer)와 `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다(앞 티켓 공용
-  글은 Rust 도 옛 꼴이라 두 판 모두에 적용한다). Python 환경 줄의 ` · python=<…>` 몫과 Python JSON `environment` 의 `python`·
+  명령 표기: Python 표준 출력·오류의 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py`(board·pm_config·worktree_pool·
+  ticket_finish·pm_handoff·pm_log·pm_delegate·additional_reviewer)와 `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다. Rust 글은
+  앞 티켓 공용 옛 꼴 둘(`python3 .project_manager/tools/pm_config.py task branch `, `pm-config verify `)만 `pm` 표기로 보고 나머지는
+  그대로 맞댄다(Rust 가 옛 꼴로 돌아가면 차이). Python 환경 줄의 ` · python=<…>` 몫과 Python JSON `environment` 의 `python`·
   `python_argv`·`python_source` 칸도 이 규칙으로 뺀다.
-  KST 시각: 머리 줄 `## PM …차 부트스트랩 (<YYYY-MM-DD HH:MM> KST)` 과 JSON `timestamp` 의 분이 두 판에서 다를 때만 Python 값을 Rust
-  값으로 둔다.
-  기록 시각: 두 글의 ISO 시각(대여 기록 `started`·`recorded_at`, JSON `task.started`, 다른 창 글의 task 시작) 수가 같을 때 Python 값을
-  차례대로 Rust 값으로 둔다.
-  현지 날짜: 끝 상태 pm_state 의 날짜(`YYYY-MM-DD`) 수가 같을 때 차례대로 Rust 값으로 둔다(두 실행의 현지 날짜가 다를 때만 차이가 난다).
+  KST 시각: 머리 줄 `## PM …차 부트스트랩 (<YYYY-MM-DD HH:MM> KST)` 과 JSON `timestamp` 가 두 판에서 다르고 그 차가 2분 안일 때만 Python
+  값을 Rust 값으로 둔다(시 단위로 다르면 차이).
+  기록 시각: 두 글의 기록 시각(`YYYY-MM-DDTHH:MM:SS+00:00` 꼴만)을 차례로 맞댄다. 사례 시작 사본의 대여 기록에 있던 값은 두 판이 같아야
+  하고, 새로 생긴 값만 Python 값을 같은 차례의 Rust 값으로 둔다.
+  현지 날짜: 그 단계 TZ 로 잰 Python 실행 날짜와 Rust 실행 날짜가 다를 때만 끝 상태 pm_state 의 Python 실행 날짜를 Rust 실행 날짜로 둔다.
   인자 해석 오류 문구의 프로그램 이름에 `pm_bootstrap.py` 를 더한다.
   옮기지 않는 키의 부트스트랩 갈래(9단계까지): 같은 홈에서 Rust `pm board lint` 의 모르는 키 줄이 `runtime.py` 하나뿐이면
   (`refresh_count_adjust` 가 1) Rust 글의 lint 수(`N warnings`, 0 이면 `clean`)와 막는 lint 경고의 총계·대표 항목(그 줄이 대표에
   있으면 줄을 빼고 대표 수, 없으면 생략 수)에서 그 몫 하나를 뺀다.
 """
+import datetime
 import json
 import os
 import re
@@ -536,8 +538,14 @@ _PYTHON_ENVIRONMENT_RE = re.compile(r"^(현재 환경: [^ \n]+) · python=[^\n]*
 _PYTHON_ENVIRONMENT_KEYS = ("python", "python_argv", "python_source")
 _KST_HEADER_RE = re.compile(r"^(## PM [^\n]*? 부트스트랩 \()(\d{4}-\d{2}-\d{2} \d{2}:\d{2} KST)(\))$", re.M)
 _KST_MINUTE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2} \d{2}:\d{2} KST\Z")
-_RECORD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)")
-_LOCAL_DATE_RE = re.compile(r"(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])")
+_KST_FORMAT = "%Y-%m-%d %H:%M KST"
+# 두 실행의 머리 시각이 이 안에서만 다르면 KST 시각 규칙이 설명한다(두 판을 차례로 돈 시간).
+_KST_TOLERANCE_SECONDS = 120
+# Python 판이 쓰는 기록 시각 꼴(UTC 초 단위). 다른 꼴(소수 초·Z)은 규칙이 받지 않는다.
+_RECORD_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
+# Rust 판이 앞 티켓 공용 글로 내는 옛 꼴 둘(설계 12.3절). Rust 글에서는 이 둘만 `pm` 표기로 본다.
+_RUST_SHARED_NOTATIONS = (("python3 .project_manager/tools/pm_config.py task branch ", "pm config task branch "),
+                          ("pm-config verify ", "pm config verify "))
 
 
 def _command_notation(text: str) -> str:
@@ -547,34 +555,59 @@ def _command_notation(text: str) -> str:
     return _FACADE_RE.sub("pm config", text)
 
 
-def _take_positions(pattern: re.Pattern, python_text: str, rust_text: str) -> str | None:
-    """두 글의 `pattern` 맞음 수가 같으면 Python 글의 맞음을 같은 차례의 Rust 값으로 바꾼 글, 아니면 None."""
-    rust_values = [match.group(0) for match in pattern.finditer(rust_text)]
-    if len(rust_values) != len(pattern.findall(python_text)):
+def _rust_shared_notation(text: str) -> str:
+    """Rust 글의 앞 티켓 공용 옛 꼴 둘만 `pm` 표기로(그 밖의 Rust 글은 그대로 맞댄다)."""
+    for old, new in _RUST_SHARED_NOTATIONS:
+        text = text.replace(old, new)
+    return text
+
+
+def record_times(text: str | None) -> set[str]:
+    """글에 든 기록 시각(사례 시작 사본의 대여 기록에 이미 있던 값을 모은다)."""
+    return set(_RECORD_TIME_RE.findall(text or ""))
+
+
+def _new_record_times(python_text: str, rust_text: str, known: set[str]) -> str | None:
+    """두 글의 기록 시각을 차례로 맞댄다. 사례 시작 사본에 있던 값(`known`)은 두 판이 같아야 하고, 새로 생긴 값만 Python 값을 같은
+    차례의 Rust 값으로 바꾼다. 수가 다르거나 있던 값이 다르면 None."""
+    python_values, rust_values = _RECORD_TIME_RE.findall(python_text), _RECORD_TIME_RE.findall(rust_text)
+    if len(python_values) != len(rust_values):
         return None
+    for python_value, rust_value in zip(python_values, rust_values):
+        if (python_value in known or rust_value in known) and python_value != rust_value:
+            return None
     values = iter(rust_values)
-    return pattern.sub(lambda _match: next(values), python_text)
+    return _RECORD_TIME_RE.sub(lambda _match: next(values), python_text)
 
 
-def _bootstrap_text(python_text: str, rust_text: str, applied: set[str]) -> tuple[str, str]:
-    """두 글을 명령 표기(두 판 모두)로, Python 글을 환경 줄·KST 머리 시각·기록 시각으로 Rust 쪽에 맞춘 두 글."""
+def _kst_close(python_time: str, rust_time: str) -> bool:
+    """두 KST 분 글의 차가 허용 안인가(TZ 를 따르는 결함처럼 시 단위로 다르면 거짓)."""
+    python_moment = datetime.datetime.strptime(python_time, _KST_FORMAT)
+    rust_moment = datetime.datetime.strptime(rust_time, _KST_FORMAT)
+    return abs((python_moment - rust_moment).total_seconds()) <= _KST_TOLERANCE_SECONDS
+
+
+def _bootstrap_text(python_text: str, rust_text: str, applied: set[str], known: set[str]) -> tuple[str, str]:
+    """Python 글을 명령 표기·환경 줄로, Rust 글을 공용 옛 꼴 둘로 `pm` 표기에 맞추고, KST 머리 시각(2분 안)·새 기록 시각을 Python
+    글에서 Rust 값으로 둔 두 글."""
     changed_python = _PYTHON_ENVIRONMENT_RE.sub(r"\1 · \2", _command_notation(python_text))
-    changed_rust = _command_notation(rust_text)
+    changed_rust = _rust_shared_notation(rust_text)
     if changed_python != python_text or changed_rust != rust_text:
         applied.add(RULE_COMMAND_NOTATION)
     python_text, rust_text = changed_python, changed_rust
     python_header, rust_header = _KST_HEADER_RE.search(python_text), _KST_HEADER_RE.search(rust_text)
-    if python_header and rust_header and python_header.group(2) != rust_header.group(2):
+    if (python_header and rust_header and python_header.group(2) != rust_header.group(2)
+            and _kst_close(python_header.group(2), rust_header.group(2))):
         applied.add(RULE_KST_TIME)
         python_text = _KST_HEADER_RE.sub(lambda match: match.group(1) + rust_header.group(2) + match.group(3), python_text, 1)
-    replaced = _take_positions(_RECORD_TIME_RE, python_text, rust_text)
+    replaced = _new_record_times(python_text, rust_text, known)
     if replaced is not None and replaced != python_text:
         applied.add(RULE_RECORD_TIME)
         python_text = replaced
     return python_text, rust_text
 
 
-def _bootstrap_json(python_text: str, rust_text: str, applied: set[str]) -> str | None:
+def _bootstrap_json(python_text: str, rust_text: str, applied: set[str], known: set[str]) -> str | None:
     """두 표준 출력이 JSON 문서면 Python 문서의 환경 칸 셋을 빼고 머리 시각·task 시작 시각을 Rust 값으로 둔 뒤 다시 쓴 글."""
     try:
         python_value, rust_value = json.loads(python_text), json.loads(rust_text)
@@ -589,11 +622,11 @@ def _bootstrap_json(python_text: str, rust_text: str, applied: set[str]) -> str 
             environment.pop(key, None)
     python_time, rust_time = python_value.get("timestamp"), rust_value.get("timestamp")
     if (isinstance(python_time, str) and isinstance(rust_time, str) and python_time != rust_time
-            and _KST_MINUTE_RE.match(python_time) and _KST_MINUTE_RE.match(rust_time)):
+            and _KST_MINUTE_RE.match(python_time) and _KST_MINUTE_RE.match(rust_time) and _kst_close(python_time, rust_time)):
         applied.add(RULE_KST_TIME)
         python_value["timestamp"] = rust_time
     dumped = json.dumps(python_value, ensure_ascii=False, indent=2) + "\n"
-    replaced = _take_positions(_RECORD_TIME_RE, dumped, rust_text)
+    replaced = _new_record_times(dumped, rust_text, known)
     if replaced is not None and replaced != dumped:
         applied.add(RULE_RECORD_TIME)
         dumped = replaced
@@ -631,12 +664,13 @@ def _without_unported_key_lint(rust_out: str, rust_err: str) -> tuple[str, str]:
 
 
 def bootstrap_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
-                      returncode: int, *, unported_key: bool = False) -> list[str] | None:
+                      returncode: int, *, unported_key: bool = False, known_times: frozenset[str] = frozenset()
+                      ) -> list[str] | None:
     """부트스트랩 한 단계의 두 표준 출력·오류(종료 코드는 같다). 같으면 [], 규칙으로 같아지면 규칙 이름 목록, 아니면 None.
 
-    명령 표기(두 판 모두 `pm <명령>` 으로, Python 환경 줄의 ` · python=<…>` 와 JSON `environment` 의 python 칸 셋), KST 시각(머리 줄·
-    JSON `timestamp` 의 분이 다를 때만), 기록 시각(ISO 시각이 같은 수로 나올 때 차례대로)을 Python 글에 적용한 뒤 남은 차이는
-    `explain`(줄 끝·인자 해석 오류 문구·엔진 오류 줄)에 넘긴다.
+    명령 표기(Python 글 전체와 Rust 글의 공용 옛 꼴 둘을 `pm <명령>` 으로, Python 환경 줄의 ` · python=<…>` 와 JSON `environment` 의
+    python 칸 셋), KST 시각(머리 줄·JSON `timestamp` 의 차가 2분 안일 때만), 기록 시각(`known_times` 에 없던 새 값만 차례대로)을
+    적용한 뒤 남은 차이는 `explain`(줄 끝·인자 해석 오류 문구·엔진 오류 줄)에 넘긴다.
     """
     if (python_stdout, python_stderr) == (rust_stdout, rust_stderr):
         return []
@@ -649,12 +683,13 @@ def bootstrap_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdout: b
         if changed != (rust_out, rust_err):
             applied.add(RULE_UNPORTED_KEY)
             rust_out, rust_err = changed
-    python_out_json = _bootstrap_json(python_out, rust_out, applied) if returncode == 0 else None
+    known = set(known_times)
+    python_out_json = _bootstrap_json(python_out, rust_out, applied, known) if returncode == 0 else None
     if python_out_json is not None:
         python_out = python_out_json
     else:
-        python_out, rust_out = _bootstrap_text(python_out, rust_out, applied)
-    python_err, rust_err = _bootstrap_text(python_err, rust_err, applied)
+        python_out, rust_out = _bootstrap_text(python_out, rust_out, applied, known)
+    python_err, rust_err = _bootstrap_text(python_err, rust_err, applied, known)
     if (python_out, python_err) == (rust_out, rust_err):
         return [name for name in RULE_NAMES if name in applied]
     rest = explain(python_out.encode("utf-8"), python_err.encode("utf-8"), rust_out.encode("utf-8"), rust_err.encode("utf-8"),
@@ -664,9 +699,11 @@ def bootstrap_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdout: b
     return [name for name in RULE_NAMES if name in applied or name in rest]
 
 
-def bootstrap_state(python_state: dict, rust_state: dict) -> list[str] | None:
-    """부트스트랩 끝 상태(`leases`·`pm_state`·`claims`·`heads`). 같으면 [], 기록 시각(대여 기록의 ISO 시각)·현지 날짜(pm_state 의
-    날짜)로 같아지면 규칙 이름 목록, 아니면 None. 세션 기록 목록과 HEAD 는 그대로 같아야 한다."""
+def bootstrap_state(python_state: dict, rust_state: dict, *, known_times: frozenset[str] = frozenset(),
+                    python_date: str | None = None, rust_date: str | None = None) -> list[str] | None:
+    """부트스트랩 끝 상태(`leases`·`pm_state`·`claims`·`heads`). 같으면 [], 기록 시각(대여 기록에 새로 생긴 ISO 시각, 사례 시작
+    사본에 있던 값은 같아야 함)·현지 날짜(그 단계 TZ 로 잰 두 실행 날짜가 다를 때만 pm_state 의 Python 실행 날짜를 Rust 실행
+    날짜로)로 같아지면 규칙 이름 목록, 아니면 None. 세션 기록 목록과 HEAD 는 그대로 같아야 한다."""
     if python_state == rust_state:
         return []
     if python_state["claims"] != rust_state["claims"] or python_state["heads"] != rust_state["heads"]:
@@ -676,7 +713,7 @@ def bootstrap_state(python_state: dict, rust_state: dict) -> list[str] | None:
     if python_leases != rust_leases:
         if python_leases is None or rust_leases is None:
             return None
-        replaced = _take_positions(_RECORD_TIME_RE, python_leases, rust_leases)
+        replaced = _new_record_times(python_leases, rust_leases, set(known_times))
         if replaced != rust_leases:
             return None
         applied.add(RULE_RECORD_TIME)
@@ -685,7 +722,9 @@ def bootstrap_state(python_state: dict, rust_state: dict) -> list[str] | None:
         return None
     for name, python_text in python_states.items():
         if python_text != rust_states[name]:
-            if _take_positions(_LOCAL_DATE_RE, python_text, rust_states[name]) != rust_states[name]:
+            if not python_date or not rust_date or python_date == rust_date:
+                return None
+            if python_text.replace(python_date, rust_date) != rust_states[name]:
                 return None
             applied.add(RULE_LOCAL_DATE)
     return [name for name in RULE_NAMES if name in applied]
@@ -859,12 +898,26 @@ def self_check() -> int:
                           "task": {"started": "2026-12-11T03:38:05+00:00"}}, ensure_ascii=False, indent=2) + "\n"
     state = {"leases": '{"started": "2026-12-11T03:37:00+00:00"}', "pm_state": {"t9/pm_state.md": "2026-12-11\n"},
              "claims": [], "heads": {".": "a"}}
+    shared_py = "해소: python3 .project_manager/tools/pm_config.py task branch t1 work/code_1 t1 --from main\n" \
+                "- 저장소 code: 정하지 않음. 정하는 명령: `pm-config verify code none`\n"
+    shared_rs = shared_py + "- 없음 — `pm config task todo add t1 <할 일 한 줄>`\n"
+    shared_py += "- 없음 — `pm-config task todo add t1 <할 일 한 줄>`\n"
     cases += [
         (bootstrap_outputs(b"same", b"", b"same", b"", 0), []),
         (bootstrap_outputs((head_py + card_py).encode(), b"", (head_rs + card_rs).encode(), b"", 0),
          [RULE_COMMAND_NOTATION, RULE_KST_TIME]),
-        # Rust 가 옛 도구 꼴을 내도 두 판 모두 `pm` 꼴로 보므로 같아진다(앞 티켓 공용 글 · R2-09 해소 줄).
-        (bootstrap_outputs(card_rs.encode(), b"", card_py.encode(), b"", 0), [RULE_COMMAND_NOTATION]),
+        # Rust 카드가 옛 도구 꼴로 돌아가면 차이다(Rust 글은 공용 옛 꼴 둘만 본다, F-005).
+        (bootstrap_outputs(card_rs.encode(), b"", card_py.encode(), b"", 0), None),
+        (bootstrap_outputs(shared_py.encode(), b"", shared_rs.encode(), b"", 1), [RULE_COMMAND_NOTATION]),
+        (bootstrap_outputs(shared_py.encode(), b"", shared_rs.replace("pm-config verify", "pm_config.py verify").encode(), b"", 1),
+         None),
+        # 머리 시각이 시 단위로 다르면(TZ 를 따르는 결함) 차이다(F-002).
+        (bootstrap_outputs(head_py.encode(), b"", head_rs.replace("12:38", "21:37").encode(), b"", 0), None),
+        (bootstrap_outputs(json_py.encode(), b"", json_rs.replace("12:38", "21:37").encode(), b"", 0), None),
+        # 사례 시작 사본에 있던 기록 시각이 Rust 쪽에서만 바뀌면 차이다.
+        (bootstrap_outputs(b"", started_py.encode(), b"", started_rs.encode(), 1,
+                           known_times=frozenset({"2026-12-11T03:37:00+00:00"})), None),
+        (bootstrap_outputs(b"", started_py.replace("+00:00", ".123456+00:00").encode(), b"", started_rs.encode(), 1), None),
         (bootstrap_outputs(card_py.encode(), b"", card_rs.replace("list", "show").encode(), b"", 0), None),
         (bootstrap_outputs((head_py + "x\n").encode(), b"", (head_rs + "y\n").encode(), b"", 0), None),
         (bootstrap_outputs(b"", started_py.encode(), b"", started_rs.encode(), 1), [RULE_RECORD_TIME]),
@@ -886,7 +939,14 @@ def self_check() -> int:
                            "[경고] x: 총계 4건 · blocking 1건\n끝\n".encode(), 1, unported_key=True), None),
         (bootstrap_state(state, state), []),
         (bootstrap_state(state, {**state, "leases": state["leases"].replace("03:37:00", "03:38:05"),
-                                 "pm_state": {"t9/pm_state.md": "2026-12-12\n"}}), [RULE_RECORD_TIME, RULE_LOCAL_DATE]),
+                                 "pm_state": {"t9/pm_state.md": "2026-12-12\n"}}, python_date="2026-12-11", rust_date="2026-12-12"),
+         [RULE_RECORD_TIME, RULE_LOCAL_DATE]),
+        # 두 실행 날짜가 같은데 pm_state 날짜가 다르면(UTC 날짜 결함) 차이다.
+        (bootstrap_state(state, {**state, "pm_state": {"t9/pm_state.md": "2026-12-12\n"}}, python_date="2026-12-11",
+                         rust_date="2026-12-11"), None),
+        # 사례 시작 사본에 있던 started 가 Rust 끝 상태에서만 바뀌면(재개 때 다시 쓰는 결함) 차이다.
+        (bootstrap_state(state, {**state, "leases": state["leases"].replace("03:37:00", "03:38:05")},
+                         known_times=frozenset({"2026-12-11T03:37:00+00:00"})), None),
         (bootstrap_state(state, {**state, "leases": state["leases"].replace("started", "begun")}), None),
         (bootstrap_state(state, {**state, "heads": {".": "b"}}), None),
         (bootstrap_state(state, {**state, "claims": ["t1.json"]}), None),
