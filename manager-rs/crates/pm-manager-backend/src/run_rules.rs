@@ -30,6 +30,8 @@ pub(crate) const ALLOWED_COMMANDS: [&[&str]; 17] = [
 
 /// 화면에 없는 깃발과 그것을 막는 명령(파괴적 제거 하나).
 const FORBIDDEN_FLAG: &str = "--force";
+/// 엔진(`infer_long_args`)이 옵션 이름으로 읽는 가장 짧은 꼴의 글자 수(`--` 와 한 글자).
+const MIN_ABBREVIATED_FLAG: usize = 3;
 const FORCE_FORBIDDEN_COMMANDS: [&[&str]; 1] = [&["worktree", "remove"]];
 /// 빈 argv 의 거절 글 자리.
 const EMPTY_ARGV: &str = "(빈 인자)";
@@ -41,7 +43,8 @@ pub(crate) fn matched_command(argv: &[String]) -> Option<&'static [&'static str]
     })
 }
 
-/// `--force` 를 막는 명령에서만 그 토큰(값 꼴 포함).
+/// `--force` 를 막는 명령에서만 그 토큰 — 값 꼴(`--force=…`)과 엔진이 같은 옵션으로 읽는 줄임 꼴(`--forc`, `--fo`, `--f`,
+/// `--forc=1`)까지. 첫 `=` 앞 이름이 3글자 이상이고 `--force` 의 앞부분이면 막는다(`--` 하나는 옵션 끝 표시라 뺀다).
 pub(crate) fn forbidden_flag(argv: &[String]) -> Option<&str> {
     let command = matched_command(argv)?;
     if !FORCE_FORBIDDEN_COMMANDS.contains(&command) {
@@ -49,7 +52,10 @@ pub(crate) fn forbidden_flag(argv: &[String]) -> Option<&str> {
     }
     argv.iter()
         .map(String::as_str)
-        .find(|token| *token == FORBIDDEN_FLAG || token.strip_prefix(FORBIDDEN_FLAG).is_some_and(|rest| rest.starts_with('=')))
+        .find(|token| {
+            let name = token.split('=').next().unwrap_or_default();
+            name.len() >= MIN_ABBREVIATED_FLAG && FORBIDDEN_FLAG.starts_with(name)
+        })
 }
 
 fn command_list() -> String {
@@ -128,6 +134,11 @@ mod tests {
         assert_eq!(forbidden_flag(&argv(&["worktree", "remove", "s", "--force=1"])), Some("--force=1"));
         assert_eq!(forbidden_flag(&argv(&["worktree", "remove", "s", "--force="])), Some("--force="));
         assert_eq!(forbidden_flag(&argv(&["worktree", "remove", "s", "--forced-note"])), None);
+        for abbreviated in ["--forc", "--fo", "--f", "--forc=1"] {
+            assert_eq!(forbidden_flag(&argv(&["worktree", "remove", "s", abbreviated])), Some(abbreviated), "{abbreviated}");
+        }
+        assert_eq!(forbidden_flag(&argv(&["worktree", "remove", "--", "s"])), None);
+        assert_eq!(forbidden_flag(&argv(&["release", "s", "--forc"])), None);
         assert_eq!(forbidden_flag(&argv(&["release", "s", "--force"])), None);
         assert_eq!(forbidden_flag(&argv(&["task", "close", "demo", "--force"])), None);
     }

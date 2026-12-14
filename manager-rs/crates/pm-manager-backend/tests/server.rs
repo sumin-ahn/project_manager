@@ -511,6 +511,9 @@ mod write_lock {
 mod event_stream {
     use super::*;
 
+    /// 멈춘 뒤 열린 스트림이 끝나기까지의 전체 상한.
+    const STOP_LIMIT: Duration = Duration::from_secs(5);
+
     const STREAM_HEAD: &str =
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
 
@@ -606,8 +609,24 @@ mod event_stream {
         let mut stream = subscribe(server.port);
         wait_until("구독 하나", || server.listeners() == 1);
         server.server.take().expect("서버").stop();
-        let mut rest = String::new();
-        stream.read_to_string(&mut rest).expect("끝까지");
+        // keep-alive 가 올 때마다 읽기 상한이 새로 시작되므로 전체 상한을 따로 둔다 — 멈춤이 스트림을 끝내지 못하면 5초 안에 실패한다.
+        let deadline = Instant::now() + STOP_LIMIT;
+        let mut received = Vec::new();
+        let mut chunk = [0u8; 256];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "멈춘 뒤 {STOP_LIMIT:?} 안에 스트림이 끝나지 않았다");
+            stream.get_mut().set_read_timeout(Some(left)).expect("상한");
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => received.extend_from_slice(&chunk[..count]),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    panic!("멈춘 뒤 {STOP_LIMIT:?} 안에 스트림이 끝나지 않았다")
+                }
+                Err(error) => panic!("스트림 읽기 실패: {error}"),
+            }
+        }
+        let rest = String::from_utf8(received).expect("UTF-8");
         assert!(rest.chars().all(|c| ": keep-alive\n".contains(c)), "{rest}");
         assert!(TcpStream::connect(("127.0.0.1", server.port)).is_err(), "멈춘 뒤에도 연결을 받는다");
     }
