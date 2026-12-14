@@ -56,6 +56,7 @@ pub mod regression;
 pub mod regression_store;
 pub mod release;
 pub mod relabel;
+pub mod render;
 pub mod render_lint;
 pub mod repo_coordinates;
 pub mod repo_files;
@@ -65,6 +66,9 @@ pub mod round_store;
 pub mod session_identity;
 pub mod session_store;
 pub mod shell_run;
+pub mod shipped;
+#[cfg(test)]
+mod shipped_collect;
 pub mod shipping_targets;
 pub mod skill_inventory;
 pub mod slot_snapshot;

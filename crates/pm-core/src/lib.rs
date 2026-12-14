@@ -67,6 +67,7 @@ pub mod shell_policy;
 pub mod shell_read;
 pub mod shell_removal;
 pub mod shell_render;
+pub mod shipped_rules;
 pub mod slot_dashboard;
 pub mod slot_git_rules;
 pub mod task_rules;

@@ -11,11 +11,9 @@ use crate::paths::display;
 use crate::repo_files::{list_repo_owned_entries_many, warn_empty_tracked_subtree, RepoFileMode, RepoOwnedEntry, REPO_FILES_GIT};
 use pm_core::exit::EngineError;
 use pm_core::manifest_rules::{
-    empty_shipping_inventory_text, parse_manifest_line, remap_to_dest, source_root_rel, ManifestEntry, BOARD_TEMPLATE_REL,
-    ENGINE_PACKAGE_REL, SKIPPED_SHIPPING_ENTRY_WARNING, TEMPLATE_REL,
+    dest_relpath_for, empty_shipping_inventory_text, manifest_owner_index, parse_manifest_text, remap_to_dest, source_root_rel,
+    ManifestEntry, SKIPPED_SHIPPING_ENTRY_WARNING,
 };
-use pm_core::platform::Os;
-use pm_pycompat::pyfmt::py_splitlines;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,10 +28,7 @@ const SKIP_IRREGULAR: &str = "일반 파일이 아닌 엔트리";
 
 /// `read_manifest(path)` — 주석·빈 줄을 빼고 엔진 패키지 행을 맨 앞으로(그 밖은 파일 차례). 읽기 실패는 그대로 오류다.
 pub fn read_manifest(path: &Path) -> Result<Vec<ManifestEntry>, FsError> {
-    let text = read_text(path)?;
-    let mut entries: Vec<ManifestEntry> = py_splitlines(&text, false).into_iter().filter_map(parse_manifest_line).collect();
-    entries.sort_by_key(|entry| entry.path != ENGINE_PACKAGE_REL);
-    Ok(entries)
+    Ok(parse_manifest_text(&read_text(path)?))
 }
 
 /// 출하 목록 실패 — 사용자 값 문제는 coverage finding 글(`engine.manifest 읽기 실패: …` 의 `…`), 그 밖은 엔진 오류.
@@ -222,37 +217,6 @@ fn iter_files(git: &dyn GitRunner, root: &Path, rel: &str, listed: &ShippingList
 /// `_is_board_separated(dest_root)` — `<dest>/.project_manager/board/tickets` 가 폴더인가.
 pub fn is_board_separated(dest_root: &Path) -> Result<bool, FsError> {
     crate::fs::is_dir(&dest_root.join(".project_manager").join("board").join("tickets"))
-}
-
-/// `_dest_relpath_for(rel, dest_root)` (board 분리 여부는 부르는 쪽이 한 번 정한다).
-fn dest_relpath_for(rel: &str, board_separated: bool) -> String {
-    if rel.replace('\\', "/") == TEMPLATE_REL && board_separated {
-        BOARD_TEMPLATE_REL.to_string()
-    } else {
-        rel.to_string()
-    }
-}
-
-/// pathlib `Path(text).parts` 의 수(빈 마디·`.` 마디 제외).
-fn path_part_count(text: &str) -> usize {
-    let separators: &[char] = if Os::CURRENT == Os::Windows { &['/', '\\'] } else { &['/'] };
-    text.split(separators).filter(|part| !part.is_empty() && *part != ".").count()
-}
-
-/// `_manifest_owner_index(manifest, rel, dest_root)` — `rel` 을 공급할 가장 구체적인 항목(같으면 뒤 항목).
-fn manifest_owner_index(manifest: &[ManifestEntry], rel: &str, board_separated: bool) -> Option<usize> {
-    let rel_norm = rel.replace('\\', "/");
-    let rel_norm = rel_norm.trim_matches('/');
-    manifest
-        .iter()
-        .enumerate()
-        .filter_map(|(index, candidate)| {
-            let dest = dest_relpath_for(&candidate.path, board_separated).replace('\\', "/");
-            let dest = dest.trim_matches('/');
-            (rel_norm == dest || rel_norm.starts_with(&format!("{dest}/"))).then(|| (path_part_count(dest), index))
-        })
-        .max()
-        .map(|(_, index)| index)
 }
 
 /// `manifest_entry_shipping_inventory(source_root, manifest, entry_index, dest_root)` — 항목 하나의 출하 목록. git 열거는

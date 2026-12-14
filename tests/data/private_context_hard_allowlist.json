@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "count": 264,
+  "count": 262,
   "surface_counts": {
-    "markdown": 180,
+    "markdown": 178,
     "python-non-prose": 20,
     "python-prose": 64
   },
@@ -286,22 +286,6 @@
       "surface": "markdown",
       "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
       "count": 2
-    },
-    {
-      "path": "templates/claude_code/.project_manager/hooks/README.md",
-      "kind": "work_item",
-      "match": "ADR-0003",
-      "surface": "markdown",
-      "hash": "aa0e58b7c54ac7f230ed55169357f50243bc2a5f60a18b56d4b6375de1cb1649",
-      "count": 1
-    },
-    {
-      "path": "templates/claude_code/.project_manager/hooks/README.md",
-      "kind": "work_item",
-      "match": "ADR-0003",
-      "surface": "markdown",
-      "hash": "b16eeee214094b0d47162cf6da4beb2a3341dc2a366fb368df2ce9816ae01e8d",
-      "count": 1
     },
     {
       "path": "templates/claude_code/.project_manager/tools/pm_adr.py",

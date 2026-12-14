@@ -48,6 +48,14 @@
   줄을 지운다(`unported_state`).
 - 인자 해석 오류 문구의 키 표 갈래(T-1119 넓힘): 두 판 종료 코드 2, 표준 출력 같음, Python 표준 오류가 `사용법: local_conf.py
   --keys [--json]` 한 줄이고 Rust 표준 오류가 clap 오류 꼴이면 두 표준 오류를 같은 자리 표시로 바꾼다.
+- 출하 핵심 묶음의 규칙 셋(T-1141, `shipcore_python_lines`, Python 구동기 출력만 고쳐 쓴다):
+  엔진 사본 자리: Rust 판은 엔진 사본(`.project_manager/tools/` 아래)을 넣지 않는다. Python 목록(`files`)에서 원본 키가 판의
+  `.project_manager/tools/` 아래인 줄을 빼고, 원본이 `.project_manager/tools/` 아래인 manifest 항목(`entry`)은 상태 칸을 `engine` 으로
+  바꾸고 그 항목의 출하 줄(`ship`)을 뺀다.
+  진입 스크립트 자리: Rust 판은 판 맨 위 진입 스크립트 넷(`pm-config.sh`·`.cmd`, `pm-update.sh`·`.cmd`)을 넣지 않는다(R6-07 설계,
+  실행 파일 안 틀이 대신한다). Python 목록에서 내는 자리가 그 넷인 줄을 뺀다.
+  그리기 원본 표기: Python 그리기 오류 글의 원본 표기는 체크아웃 절대 경로(`(<저장소 뿌리>/<키>)`)이고 Rust 는 출하 파일 키(`(<키>)`)다
+  (설계 D1). `draw` 줄에서 저장소 뿌리 앞부분을 떼고 Windows 의 역사선을 `/` 로 본다.
 - 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
   `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
 """
@@ -72,9 +80,13 @@ RULE_UNPORTED_KEY = "옮기지 않는 키"
 RULE_DEFERRED_HOOKS = "미룬 훅 설치"
 RULE_CLOSED_STDOUT_SLOT = "닫힌 표준 출력 슬롯 만들기"
 RULE_LATER_STAGE_STATUS = "뒤 단계 현황 절"
+RULE_ENGINE_COPY = "엔진 사본 자리"
+RULE_ENTRY_SCRIPTS = "진입 스크립트 자리"
+RULE_RENDER_SOURCE = "그리기 원본 표기"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_DEFERRED_CHECK, RULE_UNPORTED_KEY,
-              RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS)
+              RULE_DEFERRED_HOOKS, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
+              RULE_RENDER_SOURCE)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -454,6 +466,46 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
     return [name for name in RULE_NAMES if name in applied]
 
 
+_ENGINE_COPY_PREFIX = ".project_manager/tools/"
+_TEMPLATE_ENTRY_SCRIPTS = frozenset({"pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd"})
+
+
+def shipcore_python_lines(lines: list[str], root: str) -> tuple[list[str], dict[str, int]]:
+    """출하 핵심 묶음 Python 구동기 줄에 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기 규칙을 건다(줄 차례는 그대로).
+
+    돌려주는 것은 고친 줄과 규칙마다 고친 줄 수다. 구동기 줄은 탭으로 나눈 칸이고 그리기 오류 글의 `\\` 는 두 글자로 적혀 있다."""
+    flat_root = root.replace("\\", "\\\\")
+    source_re = re.compile(r"\(" + re.escape(flat_root) + r"(?:/|\\\\)([^)\t]*)\)")
+    counts = {RULE_ENGINE_COPY: 0, RULE_ENTRY_SCRIPTS: 0, RULE_RENDER_SOURCE: 0}
+    engine_entries: set[tuple[str, str, str]] = set()
+    out: list[str] = []
+    for line in lines:
+        fields = line.split("\t")
+        if fields[0] == "files" and len(fields) > 4:
+            if f"/{_ENGINE_COPY_PREFIX}" in fields[4]:
+                counts[RULE_ENGINE_COPY] += 1
+                continue
+            if fields[3] in _TEMPLATE_ENTRY_SCRIPTS:
+                counts[RULE_ENTRY_SCRIPTS] += 1
+                continue
+        if fields[0] == "entry" and len(fields) > 6 and fields[5].startswith(_ENGINE_COPY_PREFIX):
+            engine_entries.add((fields[1], fields[2], fields[3]))
+            fields[6] = "engine"
+            counts[RULE_ENGINE_COPY] += 1
+            out.append("\t".join(fields))
+            continue
+        if fields[0] == "ship" and (fields[1], fields[2], fields[3]) in engine_entries:
+            counts[RULE_ENGINE_COPY] += 1
+            continue
+        if fields[0] == "draw":
+            rewritten = source_re.sub(lambda match: "(" + match.group(1).replace("\\\\", "/") + ")", line)
+            if rewritten != line:
+                counts[RULE_RENDER_SOURCE] += 1
+            line = rewritten
+        out.append(line)
+    return out, counts
+
+
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
@@ -586,6 +638,28 @@ def self_check() -> int:
         (explain(b"", _KEYS_USAGE.encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "사용법: 다른 것\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
         (explain(b"", _KEYS_USAGE.encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 1), None),
+    ]
+    shipcore = [
+        "files\tcodex\tfull\t.project_manager/tools/a.py\ttemplates/codex/.project_manager/tools/a.py\tx\t0",
+        "files\tcodex\tfull\tpm-config.sh\ttemplates/codex/pm-config.sh\tx\t1",
+        "files\tcodex\tfull\ta/pm-config.sh\ttemplates/codex/a/pm-config.sh\tx\t1",
+        "entry\tcodex\tplain\t0\t.project_manager/tools/pm_engine\t.project_manager/tools/pm_engine\tfiles",
+        "ship\tcodex\tplain\t0\t.project_manager/tools/pm_engine/x.py\t.project_manager/tools/pm_engine/x.py\ts",
+        "ship\tcodex\tboard\t0\tz\tz\ts",
+        "draw\tcodex\tk\tfull\t오류\tRenderLeakError\t렌더 산출물 (/r/templates/k.md) 위반",
+        "draw\tcodex\tk\tfull\t오류\tRenderLeakError\t렌더 산출물 (C:\\\\r\\\\templates\\\\k.md) 위반",
+        "draw\tcodex\tk\tfull\t오류\tRenderLeakError\t렌더 산출물 (/rx/templates/k.md) 위반",
+    ]
+    cases += [
+        (shipcore_python_lines(shipcore, "/r"), ([
+            "files\tcodex\tfull\ta/pm-config.sh\ttemplates/codex/a/pm-config.sh\tx\t1",
+            "entry\tcodex\tplain\t0\t.project_manager/tools/pm_engine\t.project_manager/tools/pm_engine\tengine",
+            "ship\tcodex\tboard\t0\tz\tz\ts",
+            "draw\tcodex\tk\tfull\t오류\tRenderLeakError\t렌더 산출물 (templates/k.md) 위반",
+            shipcore[7], shipcore[8],
+        ], {RULE_ENGINE_COPY: 3, RULE_ENTRY_SCRIPTS: 1, RULE_RENDER_SOURCE: 1})),
+        (shipcore_python_lines(shipcore[7:8], "C:\\r")[0],
+         ["draw\tcodex\tk\tfull\t오류\tRenderLeakError\t렌더 산출물 (templates/k.md) 위반"]),
     ]
     for index, (got, want) in enumerate(cases):
         if got != want:
