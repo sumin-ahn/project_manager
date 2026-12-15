@@ -181,7 +181,7 @@ def collect_state(home: Path, slot: Path, state: Path, head_before: str, board_b
 def run_side(side: str, case: dict, folder: Path, tools: Path, rust_pm: Path, fake_exe: Path,
              environment: dict[str, str]) -> dict:
     if folder.exists():
-        shutil.rmtree(folder)
+        dprep_drive.remove_tree(folder)
     folder.mkdir(parents=True)
     home = dprep_drive.make_home(folder, environment)
     shutil.copytree(tools, home / ".project_manager" / "tools", ignore=shutil.ignore_patterns("__pycache__"))
@@ -228,7 +228,7 @@ def run_side(side: str, case: dict, folder: Path, tools: Path, rust_pm: Path, fa
             os.kill(int(pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError, AttributeError):
             pass
-    shutil.rmtree(folder)
+    dprep_drive.remove_tree(folder)
     return result
 
 
