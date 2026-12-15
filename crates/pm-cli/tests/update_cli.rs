@@ -6,6 +6,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use common::git;
 use common::update_home::{rel_shown, write, UpdateHome, CARD, CONF, MANIFEST, RECEIPT, ROLE};
 use pm_core::install_rules::SESSION_REOPEN_NOTICE;
