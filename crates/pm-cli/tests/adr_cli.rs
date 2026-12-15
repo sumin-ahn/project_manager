@@ -1,4 +1,4 @@
-//! `pm adr new|contradiction-lint` 명령 시험(R5-02 설계 7장·9.4절·10장 다른 동작 1~7·24).
+//! `pm adr new|contradiction-lint` 명령 시험(R5-02 설계 7장·9.4절·10장 다른 동작 1~7·23·24·28·30).
 //!
 //! Python `test_pm_adr.py` 의 CLI 시험 넷과 `test_contradiction_lint.py` 의 CLI·발행 연결 시험, 여러 파일을 고치는 발행의 단계별 도중
 //! 실패 뒤 상태(남는 파일·종료 코드·글)다. 사례 바이트는 설계 측정(`cases_adr.py` 의 ADR1·ADR2·README_FULL)과 같다.
@@ -56,6 +56,18 @@ fn cli_rejects_bad_slug_before_side_effects() {
         assert!(run.err.starts_with("[중단] slug ") && run.err.ends_with('\n') && run.err.lines().count() == 1, "{run:?}");
         assert_eq!(h.tree(), before);
     }
+}
+
+/// 다른 동작 28 — 끝 줄바꿈 하나가 붙은 slug 는 실행 파일에서도 rc 2 `[중단]` 이고 쓰기 0 이다. Python 은 `$` 가 끝 줄바꿈 앞에서
+/// 맞아 이름에 줄바꿈이 든 ADR 파일과 README 행, log 항목을 쓴다.
+#[test]
+fn binary_rejects_trailing_newline_slug_before_writes() {
+    let h = home("adr-slug-lf");
+    let before = h.tree();
+    let run = h.run_bin(&["adr", "new", "--title", "새", "--slug", "abc\n", "--author", "u"], &[], None);
+    assert_eq!((run.code, run.out.as_str()), (2, ""), "{run:?}");
+    assert!(run.err.starts_with("[중단] slug 'abc\n' 형식 어긋남 — "), "{run:?}");
+    assert_eq!(h.tree(), before);
 }
 
 /// `test_cli_rejects_bad_amends_id_rc2` — 형식 틀린 개정 대상 ID 는 rc 2 한 줄, 쓰기 0.
@@ -342,6 +354,48 @@ fn partial_failure_at_first_step_changes_nothing() {
         format!("[엔진 오류] RuntimeError: {}\n", partial_error("신규 ADR 파일", "['없음']", "['신규 ADR 파일', '대상 back-ref', 'README 색인', 'log decide entry']"))
     );
     assert_eq!(h.tree(), before);
+}
+
+/// 다른 동작 23 — README·대상 ADR 은 같은 폴더 임시 파일을 쓴 뒤 이름 바꾸기로 교체한다. 읽기 전용 README 도 rc 0 으로 바뀌고 권한
+/// 0444 가 이어진다(Python 은 rc 1 'README 색인' 단계 부분 실패). 링크인 대상 ADR 은 링크 자리가 일반 파일로 바뀌고 링크가 가리키던
+/// 파일은 그대로다(Python 은 링크 대상 파일에 back-ref 를 쓴다). 홈 밖 파일을 쓰지 않는다.
+#[cfg(unix)]
+#[test]
+fn readonly_readme_and_symlinked_target_are_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = home("adr-23");
+    let outside = h.tmp.0.join("outside").join("0001-real.md");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, ADR1).unwrap();
+    let target = h.path(&dec("0001-first.md"));
+    std::fs::remove_file(&target).unwrap();
+    std::os::unix::fs::symlink(&outside, &target).unwrap();
+    let readme = h.path(&dec("README.md"));
+    std::fs::set_permissions(&readme, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let run = h.run(&new_args(&["--author", "u", "--amends", "ADR-0001"]));
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.contains("  ✓ README 색인 갱신\n"), "{}", run.out);
+    assert_eq!(std::fs::metadata(&readme).unwrap().permissions().mode() & 0o777, 0o444);
+    assert!(h.read(&dec("README.md")).contains("| [0001](0001-first.md) | 첫 결정 | [[ADR-0003]] |"));
+    assert!(std::fs::symlink_metadata(&target).unwrap().file_type().is_file());
+    assert_eq!(h.read(&dec("0001-first.md")), ADR1.replace("status: accepted\n", "status: amended\namended_by: [ADR-0003]\n"));
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), ADR1);
+}
+
+/// 다른 동작 30 — 모순 범위는 쓰기 전에 모으므로 이 실행이 쓰는 새 ADR·README·log 는 범위에 들지 않는다. 제목에 개정 대상
+/// wikilink 를 넣고 다른 참조 문서가 없으면 "참조하는 문서가 없음" 안내다(Python 은 쓴 뒤 모아 세 문서를 안내한다). 같은 홈에서
+/// 뒤에 돌린 `contradiction-lint` 는 그 세 문서를 센다.
+#[test]
+fn advisory_scope_excludes_files_written_by_this_run() {
+    let h = home("adr-30");
+    h.write(&dec("0002-second.md"), &ADR2.replace("[[ADR-0001]] 을 확장.", "본문."));
+    let run = h.ok(&["adr", "new", "--title", "[[ADR-0001]] 개정", "--slug", "x", "--author", "u", "--amends", "ADR-0001"]);
+    assert_eq!(run.err, "\n[모순 lint] ADR-0003 개정 대상(ADR-0001)을 참조하는 문서가 없음 — 남은 모순 스코프 없음.\n");
+    let after = h.ok(&["adr", "contradiction-lint", "--new-adr", "ADR-0003", "--amends", "ADR-0001"]);
+    assert!(after.out.starts_with("[모순 lint] ADR-0003 가 개정한 결정(ADR-0001)을 참조하는 문서 3개 — "), "{}", after.out);
+    for path in [".project_manager/wiki/decisions/0003-x.md", ".project_manager/wiki/decisions/README.md", ".project_manager/wiki/log/current.md"] {
+        assert!(after.out.contains(&format!("  · {path}  (참조: ADR-0001)\n")), "{path} {}", after.out);
+    }
 }
 
 /// 다른 동작 24 — 같은 이름의 새 ADR 파일이 이미 있으면 덮어쓰지 않는다. 번호는 `[0-9]*.md` 최대+1 이라 폴더 이름도 센다.

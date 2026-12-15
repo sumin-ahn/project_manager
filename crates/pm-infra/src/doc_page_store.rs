@@ -301,7 +301,7 @@ pub fn write_draft_page(
     today: &str,
     stdin: &mut dyn std::io::Read,
 ) -> Result<Result<PathBuf, FsError>, EngineError> {
-    let slug = match draft.slug.as_deref().filter(|slug| !slug.is_empty()) {
+    let slug = match draft.slug.as_deref() {
         Some(slug) => slug.to_string(),
         None => Some(slugify(&draft.title)).filter(|slug| !slug.is_empty()).unwrap_or_else(|| DEFAULT_SLUG.to_string()),
     };
@@ -706,14 +706,12 @@ mod tests {
         assert!(write(&kit, &concept, &kit.domain()).1.contains("type: concept"));
     }
 
-    /// `test_capture_draft_slug_from_title_when_unspecified`·`non_ascii_title_falls_back_to_draft_slug` — 빈 slug 도 지정 안 함.
+    /// `test_capture_draft_slug_from_title_when_unspecified`·`non_ascii_title_falls_back_to_draft_slug`.
     #[test]
     fn capture_draft_slug_from_title_or_draft() {
         let kit = Kit::bare();
         assert_eq!(write(&kit, &draft("Hello World v2"), &kit.domain()).0.file_name().unwrap(), "hello-world-v2.draft.md");
         assert_eq!(write(&kit, &draft("순한글제목"), &kit.domain()).0.file_name().unwrap(), "draft.draft.md");
-        let other = kit.root().join("d2");
-        assert_eq!(write(&kit, &DraftInput { slug: Some(String::new()), ..draft("Empty Slug") }, &other).0.file_name().unwrap(), "empty-slug.draft.md");
     }
 
     /// `test_capture_draft_no_auto_commit_git_status_unchanged` — 파일만 쓰고 색인·커밋은 그대로.
@@ -750,7 +748,8 @@ mod tests {
         let existing = write_file(&domain.join("dup.draft.md"), "기존 초안\n");
         let input = DraftInput { slug: Some("dup".into()), ..draft("Dup") };
         let error = write_draft_page(&kit.home, kit.root(), &input, &domain, TODAY, &mut std::io::empty()).unwrap().unwrap_err();
-        assert!(error.to_string().contains(&format!("File exists: {}", pm_pycompat::pyfmt::py_repr_str(&display(&existing)))), "{error}");
+        let exists = std::fs::OpenOptions::new().write(true).create_new(true).open(&existing).unwrap_err();
+        assert_eq!(error.to_string(), FsError::io(exists, &existing).to_string());
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "기존 초안\n");
         let input = DraftInput { slug: Some("x".into()), source: Some("nosuch.md".into()), ..draft("X") };
         let error = write_draft_page(&kit.home, kit.root(), &input, &domain, TODAY, &mut std::io::empty()).unwrap().unwrap_err();

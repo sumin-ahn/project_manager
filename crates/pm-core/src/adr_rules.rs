@@ -80,11 +80,11 @@ pub fn parse_adr_num(token: &str) -> Result<u64, String> {
 
 fn slug_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    // Python `re.match` 의 `$` 는 끝 줄바꿈 하나 앞에서도 맞는다.
-    RE.get_or_init(|| Regex::new(r"\A[a-z0-9][a-z0-9_-]*\n?\z").expect("고정 정규식"))
+    RE.get_or_init(|| Regex::new(r"\A[a-z0-9][a-z0-9_-]*\z").expect("고정 정규식"))
 }
 
 /// `validate_slug(slug)` — 파일 이름 마디로 안전한 slug(영문 소문자·숫자로 시작, 소문자·숫자·`-`·`_`). 틀리면 Python `ValueError` 글.
+/// 끝 줄바꿈 하나가 붙은 slug 도 형식 어긋남이다(Python 은 `$` 가 끝 줄바꿈 앞에서 맞아 이름에 줄바꿈이 든 파일을 만든다, 다른 동작 28).
 pub fn validate_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() || py_strip(slug).is_empty() {
         return Err("slug 빈 값(공백 포함) — `NNNN-<slug>.md` 파일명 컴포넌트 필수".to_string());
@@ -377,7 +377,7 @@ mod tests {
     /// `test_validate_slug_rejects_dangerous`.
     #[test]
     fn validate_slug_rejects_dangerous() {
-        for slug in ["../x", "a/b", "a\\b", "a b", ".hidden", "A", "a.b", "-a", "_a", "가"] {
+        for slug in ["../x", "a/b", "a\\b", "a b", ".hidden", "A", "a.b", "-a", "_a", "가", "abc\n", "abc\r\n"] {
             let error = validate_slug(slug).unwrap_err();
             assert!(error.starts_with(&format!("slug '{slug}' 형식 어긋남 — ")), "{error}");
         }

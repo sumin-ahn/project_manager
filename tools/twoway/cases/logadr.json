@@ -304,6 +304,16 @@
    "tz": "XXX-14"
   },
   {
+   "name": "L25m checkpoint UTC-11",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1"
+   ],
+   "tz": "XXX+11"
+  },
+  {
    "name": "L26 checkpoint task 없음",
    "cmd": "log",
    "args": [
@@ -486,6 +496,23 @@
     ]
    ],
    "tz": "XXX-14"
+  },
+  {
+   "name": "L44m archive before UTC-11",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-12-05"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ],
+   "tz": "XXX+11"
   },
   {
    "name": "L45 tail UTF-8 아님",
@@ -946,6 +973,35 @@
     ]
    ],
    "tz": "XXX-14"
+  },
+  {
+   "name": "A24bm author 정체성 UTC-11",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ],
+   "tz": "XXX+11"
   },
   {
    "name": "A28 되풀이 title",
@@ -3448,6 +3504,141 @@
    "tz": "XXX-14"
   },
   {
+   "name": "D18m 초안 UTC-11",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "Date Page"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "tz": "XXX+11"
+  },
+  {
    "name": "D19 초안 기호 제목",
    "cmd": "domain",
    "args": [
@@ -5788,6 +5979,141 @@
     ]
    ],
    "tz": "XXX-14"
+  },
+  {
+   "name": "V14m UTC-11",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "tz": "XXX+11"
   }
  ]
 }

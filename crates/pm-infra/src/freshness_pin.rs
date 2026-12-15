@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn repin_domain_parse_error_aborts_enumeration_and_changes_nothing() {
         let kit = kit();
-        let broken = kit.write(".project_manager/wiki/domain/broken.md", "---\ntitle: [\n---\n");
+        let broken = kit.page("broken.md", "title: [", "");
         let before = read(&kit, ".project_manager/wiki/architecture.md");
         let results = run(&kit, false, None);
         assert_eq!(results.len(), 1);

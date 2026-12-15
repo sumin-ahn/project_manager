@@ -311,7 +311,8 @@ mod tests {
         assert_eq!(paths(&docs.scope(&[1], &files)), ["a/b.md", "m.md", "z.md"]);
     }
 
-    /// 다른 동작 7 — 없는 파일·폴더는 건너뛰고 UTF-8 아닌 파일은 엔진 오류(Python 은 traceback).
+    /// 다른 동작 7 — 없는 파일은 건너뛰고 UTF-8 아닌 파일은 엔진 오류(Python 은 traceback). 폴더는 Unix 에서 `IsADirectoryError` 라
+    /// 건너뛰고, Windows 는 폴더 열기가 `PermissionError` 라 엔진 오류다(Python 은 `OSError` 를 모두 건너뛴다).
     #[test]
     fn unreadable_scope_file_is_engine_error() {
         let docs = Docs::new();
@@ -319,7 +320,13 @@ mod tests {
         let folder = docs.dir.path().join("folder.md");
         std::fs::create_dir(&folder).unwrap();
         let a = docs.write("a.md", "[[ADR-0001]]\n");
-        assert_eq!(paths(&docs.scope(&[1], &[gone, folder, a.clone()])), ["a.md"]);
+        assert_eq!(paths(&docs.scope(&[1], &[gone, a.clone()])), ["a.md"]);
+        let with_folder = collect_reference_scope(docs.dir.path(), &[1], &[folder, a.clone()]);
+        if cfg!(windows) {
+            assert_eq!(with_folder.unwrap_err().kind, "PermissionError");
+        } else {
+            assert_eq!(paths(&with_folder.unwrap()), ["a.md"]);
+        }
         let bad = docs.dir.path().join("bad.md");
         std::fs::write(&bad, b"[[ADR-0001]] \xff\n").unwrap();
         let error = collect_reference_scope(docs.dir.path(), &[1], &[a, bad]).unwrap_err();

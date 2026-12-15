@@ -3,7 +3,7 @@
 //! `new` 차례(R5-02 설계 7.1절): slug·ID 검사(rc 2) → author 해소 → 날짜 → 계획(쓰기 없음, 대상·README 규칙 위반은 엔진 오류) →
 //! 개정이면 모순 범위를 쓰기 전에 모음(다른 동작 4) → 미리보기 또는 적용 → 성공 글 → 개정이면 표준 오류에 모순 안내 → 손작업 안내.
 //! 경고 줄은 없다(Python 의 경고 다섯은 쓰기 전 엔진 오류, 다른 동작 1). `contradiction-lint` 는 ID 를 `parse_adr_num` 으로 읽고
-//! 틀리면 rc 2(다른 동작 5), 새 ADR 파일이 없으면 엔진 오류(6)다.
+//! 틀리면 rc 2(다른 동작 5), 새 ADR 파일이 없으면 엔진 오류(6)다. 끝 줄바꿈이 붙은 slug 는 쓰기 전에 rc 2 다(28).
 
 use crate::cli::{flag, value, PmCommand};
 use clap::{ArgAction, ArgMatches, Command};
@@ -183,7 +183,8 @@ fn cmd_new(ctx: &Ctx, args: &AdrNewArgs) -> Result<Exit, PmError> {
     let date = today_local(ctx.clock)?;
     let plan = plan_adr(&decisions, &readme, &date, &input)?;
     let targets: Vec<u64> = input.amends.iter().chain(&input.supersedes).copied().collect();
-    // 모순 범위는 쓰기 전에 모은다(읽기 실패가 ADR 을 쓴 뒤에 나지 않게, 다른 동작 4).
+    // 모순 범위는 쓰기 전에 모은다(읽기 실패가 ADR 을 쓴 뒤에 나지 않게, 다른 동작 4). 그래서 이 실행이 쓰는 새 ADR·README·log 는
+    // 범위에 들지 않는다. 제목에 개정 대상 wikilink 가 들면 Python(쓴 뒤 모음)은 그 셋을 안내하고 여기는 세지 않는다(다른 동작 30).
     let scope = if targets.is_empty() { None } else { Some(collect_reference_scope(&ctx.home.root, &targets, &default_scope_files(&ctx.home)?)?) };
     let new_id = adr_id(plan.number);
     if args.dry_run {

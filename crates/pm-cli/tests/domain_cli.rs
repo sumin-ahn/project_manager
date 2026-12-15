@@ -486,7 +486,9 @@ fn capture_draft_missing_source_file_errors() {
     let missing = h.tmp.0.join("does-not-exist.txt");
     let run = h.run(&["domain", "capture-draft", "--title", "X", "--slug", "x", "--source", missing.to_str().unwrap()]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("domain: capture-draft 실패 — source 읽기/쓰기 오류: [Errno 2] "), "{}", run.err);
+    // 기대 글은 같은 실패를 표준 라이브러리로 일으켜 제품과 같은 함수로 글로 바꾼다(Linux `[Errno 2]`, Windows `[WinError 2]`).
+    let cause = pm_infra::fs::FsError::io(std::fs::File::open(&missing).unwrap_err(), &missing);
+    assert_eq!(run.err, format!("domain: capture-draft 실패 — source 읽기/쓰기 오류: {cause}\n"));
     assert!(!draft_path(&h, "x").exists());
     h.write_bytes("bad.md", b"\xff\n");
     let run = h.run(&["domain", "capture-draft", "--title", "X", "--slug", "x", "--source", "bad.md"]);
@@ -518,19 +520,33 @@ fn capture_draft_slug_rule_and_no_overwrite() {
     h.write(&format!("{DOMAIN}/dup.draft.md"), "기존 초안\n");
     let run = h.run(&["domain", "capture-draft", "--title", "Dup", "--slug", "dup"]);
     assert_eq!(run.code, 1);
-    assert_eq!(
-        run.err,
-        format!("domain: capture-draft 실패 — source 읽기/쓰기 오류: [Errno 17] File exists: '{}'\n", draft_path(&h, "dup").display())
-    );
+    let dup = draft_path(&h, "dup");
+    let exists = std::fs::OpenOptions::new().write(true).create_new(true).open(&dup).unwrap_err();
+    assert_eq!(run.err, format!("domain: capture-draft 실패 — source 읽기/쓰기 오류: {}\n", pm_infra::fs::FsError::io(exists, &dup)));
     assert_eq!(std::fs::read_to_string(draft_path(&h, "dup")).unwrap(), "기존 초안\n");
 }
 
-/// 빈 `--slug` 는 지정하지 않은 것(제목에서 얻음, Python `args.slug or ...` 와 같음).
+/// 다른 동작 29 — 준 `--slug` 는 빈 글이어도 검사한다(rc 2, 쓰기 0). Python 은 빈 글을 지정하지 않은 것으로 읽어 제목에서 얻은
+/// 이름으로 쓴다.
 #[test]
-fn capture_draft_empty_slug_falls_back_to_title() {
+fn capture_draft_empty_slug_is_rejected() {
     let h = LHome::new("dom-slug-empty");
-    h.ok(&["domain", "capture-draft", "--title", "!!!", "--slug", ""]);
-    assert!(draft_path(&h, "draft").exists());
+    let before = h.tree();
+    let run = h.run(&["domain", "capture-draft", "--title", "Draft Y", "--slug", ""]);
+    assert_eq!((run.code, run.out.as_str()), (2, ""), "{}", run.err);
+    assert_eq!(run.err, "[중단] slug 빈 값(공백 포함) — `NNNN-<slug>.md` 파일명 컴포넌트 필수\n");
+    assert_eq!(h.tree(), before);
+}
+
+/// 다른 동작 28 — 끝 줄바꿈 하나가 붙은 slug 는 형식 어긋남(rc 2, 쓰기 0). Python 은 이름에 줄바꿈이 든 초안을 쓴다.
+#[test]
+fn capture_draft_trailing_newline_slug_is_rejected() {
+    let h = LHome::new("dom-slug-lf");
+    let before = h.tree();
+    let run = h.run(&["domain", "capture-draft", "--title", "Draft X", "--slug", "zz\n"]);
+    assert_eq!((run.code, run.out.as_str()), (2, ""), "{}", run.err);
+    assert!(run.err.starts_with("[중단] slug 'zz\n' 형식 어긋남 — "), "{}", run.err);
+    assert_eq!(h.tree(), before);
 }
 
 // ── coverage·lint ──
@@ -630,6 +646,25 @@ fn lint_detects_stale_finding() {
     h.git_init();
     let out = lint_out(&h);
     assert!(out.starts_with("  stale  ·  낡음  ·  ") && !out.contains("동료"), "{out}");
+}
+
+/// 다른 동작 27 — PM 홈이 git 저장소가 아니면 covers 가 있는 페이지의 낡음 판정을 얻지 못해 엔진 오류다(Python 은 rc 0 으로
+/// 표시 없는 줄을 찍는다). 판정을 얻지 못한 것을 "낡지 않음" 으로 찍지 않는다. capture 는 영향 절 머리를 찍은 뒤 첫 페이지에서 멈춘다.
+#[test]
+fn non_git_home_with_covers_is_engine_error() {
+    let h = LHome::new("dom-nongit");
+    simple(&h, "alpha.md", "알파", "src/alpha.py");
+    let before = h.tree();
+    let list: &[&str] = &["domain", "list"];
+    let affected: &[&str] = &["domain", "affected", "--touches", "src/alpha.py"];
+    let capture: &[&str] = &["domain", "capture", "--touches", "src/alpha.py"];
+    for (args, stdout_head) in [(list, ""), (affected, ""), (capture, "영향 페이지 (갱신 검토):\n")] {
+        let run = h.run(args);
+        assert_eq!(run.code, 1, "{args:?} {}", run.err);
+        assert!(run.out.starts_with(stdout_head) && !run.out.contains("알파"), "{args:?} {}", run.out);
+        assert!(run.err.starts_with("[엔진 오류] DocGitError: "), "{args:?} {}", run.err);
+    }
+    assert_eq!(h.tree(), before);
 }
 
 /// 페이지 열거 오류(닫히지 않은 머리말)는 엔진 오류다(빈 목록으로 읽지 않는다).

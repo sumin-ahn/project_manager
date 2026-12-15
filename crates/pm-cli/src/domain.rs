@@ -3,7 +3,9 @@
 //! 명령마다 `DocCtx` 하나를 만든다(Python `_repository_query_batch` 의 한 조회 묶음). Python 판과 다른 곳(R5-02 설계 10장):
 //! `--ticket`·`--tickets` 의 touch 좌표가 틀리면 안내 뒤 빼기가 아니라 엔진 오류(다른 동작 16), capture-draft 의 `--slug` 는 ADR
 //! slug 규칙으로 검사하고 있는 초안은 덮어쓰지 않는다(17), covers 는 흐름 꼴(18), 출처 표기·안내 블록 실패는 엔진 오류(19),
-//! 표준 입력은 UTF-8(20). 슬롯 접두 사전 판정(`_has_worktree_touch_prefix`)은 없다(25).
+//! 표준 입력은 UTF-8(20). 슬롯 접두 사전 판정(`_has_worktree_touch_prefix`)은 없다(25). PM 홈이 git 저장소가 아니면 covers 가 있는
+//! 페이지의 낡음 판정을 얻지 못해 list·affected·capture 가 엔진 오류다(Python 은 표시 없이 그 줄을 찍는다, 다른 동작 27).
+//! capture-draft 는 끝 줄바꿈이 붙은 slug(28)와 빈 `--slug ""`(29)를 rc 2 로 거절한다.
 
 use crate::cli::{flag, value, PmCommand};
 use clap::{ArgAction, ArgGroup, ArgMatches, Command};
@@ -359,8 +361,8 @@ fn cmd_capture(doc: &DocCtx, target: &CaptureTarget, all_gaps: bool) -> Result<E
 }
 
 fn cmd_capture_draft(ctx: &Ctx, args: &CaptureDraftArgs) -> Result<Exit, PmError> {
-    // 빈 `--slug` 는 Python 처럼 지정하지 않은 것으로 본다(제목에서 얻는다).
-    if let Some(slug) = args.slug.as_deref().filter(|slug| !slug.is_empty()) {
+    // 준 `--slug` 는 빈 글이어도 검사한다(Python 은 빈 글을 지정하지 않은 것으로 읽는다, 다른 동작 29).
+    if let Some(slug) = args.slug.as_deref() {
         if let Err(error) = validate_slug(slug) {
             ctx.out.err_line(&format!("[중단] {error}"));
             return Ok(Exit::UsageError);
