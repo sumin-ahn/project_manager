@@ -5,6 +5,7 @@
 extern crate self as pm_infra;
 
 pub mod adapter_config;
+pub mod added_harness_manifest;
 pub mod adr_contradiction;
 pub mod adr_issue;
 pub mod agent_cards;
@@ -14,6 +15,7 @@ pub mod board_claim;
 pub mod board_dashboard;
 pub mod board_git;
 pub mod board_root_files;
+pub mod board_seed;
 pub mod board_sync;
 pub mod body_lint;
 pub mod bootstrap;

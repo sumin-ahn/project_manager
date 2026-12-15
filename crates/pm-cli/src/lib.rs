@@ -10,6 +10,8 @@ pub mod bootstrap;
 pub mod cli;
 pub mod domain;
 
+mod add_harness_cmd;
+mod apply_cmd;
 mod board;
 mod board_cluster;
 mod board_idea;
@@ -44,6 +46,8 @@ pub mod cluster_close;
 pub mod finish_record;
 mod handoff;
 mod hook_git;
+mod import_cli;
+mod import_cmd;
 pub mod log;
 pub mod principles;
 mod task_args;
@@ -95,6 +99,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         local_conf(out, *json);
         return Ok(Exit::Success);
     }
+    // 설치는 홈을 찾지 않는다(대상이 홈이 된다). 뿌리 `--home` 은 받고 쓰지 않는다.
+    if let PmCommand::Import(args) = &command {
+        return import_cmd::run(args, cwd, env, out, clock, wrap_git);
+    }
     let root = locate_root(cwd, home.as_deref())?;
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let runner = wrap_git(RealGit::new(env)?);
@@ -115,7 +123,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
         PmCommand::Update(options) => return update::run(&ctx, options),
-        PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
+        PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.
     let name = command.name();

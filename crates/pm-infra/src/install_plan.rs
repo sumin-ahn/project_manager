@@ -50,7 +50,12 @@ fn included(options_include: Option<&dyn Fn(&str) -> bool>, rel: &str) -> bool {
 /// `plan_copy` — 판마다(등록 차례) 파일마다(열거 차례) 복사 액션을 만든다. 앞 판에 같은 경로가 있으면 바이트가 같거나 판
 /// manifest 면 조용히, 다르면 경고 한 줄 뒤 건너뛴다.
 pub fn plan_copy(root: &DestRoot, trees: &[TreeFiles], options: &PlanOptions, out: &Out) -> Result<Vec<CopyAction>, DestError> {
-    let root_path = root.path();
+    plan_copy_at(root.path(), trees, options, out)
+}
+
+/// `plan_copy` 를 고정한 뿌리 없이 경로로 — 아직 만들지 않은 `--new` 대상(R6-05, 계획은 대상 폴더를 만들지 않는다). 자리 판정은
+/// 경로 기준(`place_kind`·`check_ancestor_safe`)이라 없는 대상은 모두 새 파일이다. 쓰기는 대상을 만든 뒤 고정한 뿌리로 한다.
+pub fn plan_copy_at(root_path: &std::path::Path, trees: &[TreeFiles], options: &PlanOptions, out: &Out) -> Result<Vec<CopyAction>, DestError> {
     let mut seen: BTreeMap<String, (ShippedFile, &'static str)> = BTreeMap::new();
     let mut checked = BTreeSet::new();
     let mut actions = Vec::new();

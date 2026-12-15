@@ -42,8 +42,8 @@ const DETACHED_HEAD_CODE: i32 = 1;
 const TOPLEVEL_ARGS: [&str; 2] = ["rev-parse", "--show-toplevel"];
 const ORIGIN_ARGS: [&str; 3] = ["remote", "get-url", "origin"];
 const SYMREF_ARGS: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
-/// `[중단]` 글의 고치는 방법 문장(3단계 설계 초안 7.10).
-const HOME_GIT_RULE: &str = "PM 홈은 자기 git 저장소의 최상위여야 합니다(원격 연결은 없어도 됩니다).";
+/// `[중단]` 글의 고치는 방법 문장(3단계 설계 초안 7.10). R6-05 의 `--into` 거절 글 N1·N2 도 쓴다.
+pub const HOME_GIT_RULE: &str = "PM 홈은 자기 git 저장소의 최상위여야 합니다(원격 연결은 없어도 됩니다).";
 
 fn fs_engine(error: FsError) -> EngineError {
     error.into()
