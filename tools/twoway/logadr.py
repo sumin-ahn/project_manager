@@ -9,8 +9,8 @@
   달라 넣지 않는다(cargo 시험이 본다).
   사례 폴더를 떠 두고 Python 판(`python3 -B <홈>/.project_manager/tools/<도구>.py …`)을 돈 뒤 떠 둔 폴더를 같은 절대 경로에 되놓고
   Rust 판(`pm --home <홈> …`)을 돈다. 준비 동작의 커밋은 고정 이름·시각이라 두 판의 커밋 번호가 같다. `{home}`·`{base}` 는
-  홈과 사례 폴더의 절대 경로로 바꾼다. 시간대는 사례마다 서울(기본), UTC+14 또는 UTC-11 이다(UTC+14 와 UTC-11 을 짝으로 두어 어느 시각에 돌려도
-  하나는 서울과 날짜가 갈린다).
+  홈과 사례 폴더의 절대 경로로, `{home_json}` 은 JSON 글 안에 넣는 홈 경로로 바꾼다. 시간대는 사례마다 서울(기본), UTC+14 또는 UTC-11 이다
+  (UTC+14 와 UTC-11 을 짝으로 두어 어느 시각에 돌려도 하나는 서울과 날짜가 갈린다).
 - 비교: 종료 코드, 표준 출력·오류(규칙 '명령 표기'·'현지 날짜'·인자 해석 오류 문구·엔진 오류 줄), 사례 폴더 아래 모든 파일의
   바이트(`.git` 안 제외, `.local/log.lock` 포함, 규칙 '명령 표기'·'현지 날짜').
 - 비교 감도: 처음 같은 판정이 난 사례의 Rust 값을 사본에서 하나씩 망가뜨려(종료 코드, 표준 출력, 표준 오류, 파일 하나의 바이트,
@@ -72,7 +72,8 @@ def checked(argv: list[str], cwd: Path, environment: dict[str, str]) -> str:
 
 
 def fill(value: str, home: Path, base: Path) -> str:
-    return value.replace("{home}", str(home)).replace("{base}", str(base))
+    """`{home}`·`{base}` 는 경로 글, `{home_json}` 은 JSON 글 안에 넣을 홈 경로(Windows 의 `\\` 를 이스케이프한 꼴)."""
+    return value.replace("{home_json}", json.dumps(str(home))[1:-1]).replace("{home}", str(home)).replace("{base}", str(base))
 
 
 def prepare(step: list, home: Path, base: Path, environment: dict[str, str]) -> None:

@@ -313,12 +313,15 @@ pub fn safe_marker_key(value: &str) -> String {
 
 // ── 진행 중 작업 줄 ──────────────────────────────────────────────────────
 
-/// 줄 하나로 바꿀 제어 글자(`[\r\n\t\x00-\x1f\x7f]`).
+/// 줄 하나로 바꿀 글자 — C0 제어 글자(`\x00`~`\x1f`), DEL 과 C1 제어 글자(`\x7f`~`\x9f`), 줄·문단 구분자(U+2028·U+2029).
+/// `py_splitlines` 의 줄 경계(LF, CR, VT, FF, `\x1c`~`\x1e`, U+0085, U+2028, U+2029)를 모두 덮는다. Python 판은 `\x00`~`\x1f`·`\x7f`
+/// 만 바꿔 U+0085·U+2028·U+2029 가 남는다(다른 동작 17).
 fn is_inflight_control(c: char) -> bool {
-    c <= '\x1f' || c == '\x7f'
+    c <= '\x1f' || ('\x7f'..='\u{9f}').contains(&c) || c == '\u{2028}' || c == '\u{2029}'
 }
 
-/// `_inflight_safe_text` — 제어 글자가 이어진 자리를 공백 하나로 바꾸고 앞뒤 공백을 뗀다.
+/// `_inflight_safe_text` — 줄로 바꿀 글자(`is_inflight_control`)가 이어진 자리를 공백 하나로 바꾸고 앞뒤 공백을 뗀다. 기록·설정·인자에서
+/// 읽어 한 줄 글에 넣는 값은 모두 이 함수를 거친다(snapshot·모델 바뀜 안내·미해소 안내, 다른 동작 17~19).
 pub fn inflight_safe_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut in_run = false;
@@ -373,7 +376,7 @@ fn field_text(row: &JValue, key: &str) -> String {
     py_str_value(row.get(key))
 }
 
-/// `_uncollected_copies_line` — 돌려받지 않은 라운드 준비 줄.
+/// `_uncollected_copies_line` — 돌려받지 않은 라운드 준비 줄(라벨은 줄 경계를 접는다).
 pub fn uncollected_copies_line(rows: &[JValue]) -> String {
     let prefix = "- 돌려받지 않은 라운드 준비 ";
     let suffix = " → `pm delegate ticket copies --uncollected`";
@@ -382,14 +385,15 @@ pub fn uncollected_copies_line(rows: &[JValue]) -> String {
     }
     let labels: Vec<String> = rows
         .iter()
-        .map(|row| format!("{} {}#{}", field_text(row, "ticket"), field_text(row, "role"), field_text(row, "ordinal")))
+        .map(|row| inflight_safe_text(&format!("{} {}#{}", field_text(row, "ticket"), field_text(row, "role"), field_text(row, "ordinal"))))
         .collect();
     let content = format!("{}건: {}", rows.len(), fold_join(&labels, INFLIGHT_UNCOLLECTED_SHOWN, "건"));
     inflight_capped_line(prefix, &content, suffix)
 }
 
-/// `_unfinished_raw_line` — 미마감 위임 raw 줄(칸은 제어 글자를 접은 `str(값)`).
+/// `_unfinished_raw_line` — 미마감 위임 raw 줄(칸과 기록 파일 경로는 줄 경계를 접은 `str(값)`).
 pub fn unfinished_raw_line(rows: &[JValue], record_path: &str) -> String {
+    let record_path = inflight_safe_text(record_path);
     let prefix = "- 미마감 위임 raw ";
     let suffix = " → `pm delegate raw --unfinished`";
     if rows.is_empty() {
@@ -739,6 +743,18 @@ mod tests {
         assert_eq!(inflight_safe_text("a\r\n\tb\x00\x7fc\n"), "a b c");
         assert_eq!(inflight_safe_text("\n## forged\n"), "## forged");
         assert_eq!(inflight_safe_text("None"), "None");
+    }
+
+    /// 줄 경계 글자는 모두 공백 하나로 접힌다(다른 동작 17). 접힌 값으로 만든 미마감 raw 줄은 `py_splitlines` 로 한 줄이다.
+    #[test]
+    fn inflight_safe_text_folds_every_line_boundary() {
+        for boundary in ['\u{2028}', '\u{2029}', '\u{85}', '\u{9b}', '\x0b', '\x0c', '\x1c'] {
+            assert_eq!(inflight_safe_text(&format!("a{boundary}## x")), "a ## x", "{:?}", boundary);
+        }
+        let rows = [loads(r#"{"started_at": "2026-08-21T00:00:00Z", "surface": "delegate\u2028## x", "harness": "codex"}"#).unwrap()];
+        let line = unfinished_raw_line(&rows, "r");
+        assert_eq!(pm_pycompat::pyfmt::py_splitlines(&line, false).len(), 1, "{line}");
+        assert!(line.contains("delegate ## x/codex"), "{line}");
     }
 
     /// 앞 N 개와 `외 N<단위>`.

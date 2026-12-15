@@ -7,7 +7,8 @@
 
 한 줄은 `묶음 이름<TAB>입력 hex<TAB>결과 hex` 다. 입력은 인자 목록의 JSON, 결과는 반환값의 JSON 이다. Python 글의 옛 명령 표기
 (`python3 .project_manager/tools/pm_log.py`·`pm_delegate.py` 와 `(Windows는 \\`py -3\\`)`)는 Rust 판 표기로 바꿔 적는다(설계 다른 동작 1).
-Rust 판이 다르게 가는 입력(다른 동작 11 정규식 문법, 다른 동작 16 `isalnum` 과 `is_alphanumeric` 이 갈리는 글자)은 Python 으로만 돌려
+Rust 판이 다르게 가는 입력(다른 동작 11 정규식 문법, 다른 동작 16 `isalnum` 과 `is_alphanumeric` 이 갈리는 글자, 다른 동작 17 줄 경계
+글자)은 Python 으로만 돌려
 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍는다. 시계·파일·환경을 읽지 않아 어느 OS 에서 만들어도 같은 바이트다.
 """
 import argparse
@@ -113,6 +114,10 @@ def capped_line(group: str, args: list, line: str) -> None:
 def run_inflight() -> None:
     for value in ("", "None", " a\r\n\tb\x00\x7fc\n", "\n## forged\n", "x\x1fy", "\u0085z ", "  한 글  "):
         add("safe_text", [value], ctx_recovery._inflight_safe_text(value))
+    # 글 안쪽의 U+0085·U+2028·U+2029·C1 제어 글자는 Rust 판만 공백으로 접는다(다른 동작 17, cargo 시험
+    # `ctx_recovery::tests::inflight_safe_text_folds_every_line_boundary`). 앞뒤 자리는 Python `strip` 이 떼어 두 판이 같아 위 입력에 남긴다.
+    for value in ("a\u2028## x", "a\u2029## x", "a\u0085## x", "a\u009b## x"):
+        exclude("safe_text", "다른 동작 17", lambda value=value: ctx_recovery._inflight_safe_text(value))
     items = [f"x{index}" for index in range(15)]
     for count in (0, 1, 3, 4, 13):
         for shown in (0, 3, 12):

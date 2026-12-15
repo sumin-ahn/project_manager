@@ -15,7 +15,7 @@ use crate::fs::{is_file, FsError};
 use crate::log_store::{append_log_locked, log_write_lock};
 use crate::paths::{log_file, rel_to_repo};
 use crate::session_identity::resolve_session_task;
-use pm_core::ctx_recovery::{build_checkpoint_entry, CheckpointTrigger, PRECOMPACT_BREADCRUMB};
+use pm_core::ctx_recovery::{build_checkpoint_entry, inflight_safe_text, CheckpointTrigger, PRECOMPACT_BREADCRUMB};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::identity_args::validate_task_name;
 use pm_core::platform::Os;
@@ -68,7 +68,7 @@ pub fn append_checkpoint(ctx: &Ctx, request: &CheckpointRequest, new_id: &dyn Fn
             Err(miss) => {
                 return Ok(refused(format!(
                     "[중단] checkpoint 세션 task 미해소: {}. --task 이름 을 주거나 이 세션에서 pm bootstrap --task 이름 으로 task 를 연다.",
-                    miss.reason()
+                    inflight_safe_text(&miss.reason())
                 )))
             }
         },

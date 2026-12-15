@@ -3,7 +3,7 @@
 //!
 //! 시나리오마다 새 시험 홈(`local.conf` 없음)에 자료의 압축 한도 기록과 레지스트리(`canonical` 이면 저장소의 출하 레지스트리)를 두고
 //! 단계를 차례로 부른다. 단계마다 반환값 JSON 과 `.local` 아래 `ctx-stop`·`principle-recall` 파일 바이트를 맞댄다. 경계 ID 없는 pre 의
-//! 새 ID 는 생성기와 같은 고정 꼴이고, 기록 자리가 든 글은 그 경로를 `{record}` 로 바꿔 맞댄다.
+//! 새 ID 는 생성기와 같은 고정 꼴이고, 기록 자리가 든 글은 그 경로(JSON 글 안의 이스케이프된 꼴)를 `{record}` 로 바꿔 맞댄다.
 
 use pm_core::ctx_recovery::CtxHarness;
 use pm_core::exit::EngineError;
@@ -177,13 +177,15 @@ fn run_scenario(name: &str, input: &JValue) -> Vec<JValue> {
         counter.set(counter.get() + 1);
         Ok(format!("implicit-20261210T200000.{:06}Z-{:032x}", counter.get(), counter.get()))
     };
-    let record_shown = display(&ctx_budget_path(&root));
+    // 기록 자리는 JSON 글 안에서 찾는다 — Windows 경로의 `\` 는 JSON 에서 `\\` 로 적힌다.
+    let record_quoted = pm_pycompat::pyjson::dumps_str(&display(&ctx_budget_path(&root)));
+    let record_shown = &record_quoted[1..record_quoted.len() - 1];
     let results = items(input.get("steps").unwrap())
         .iter()
         .map(|step| {
             let result = call(&home, step, &new_id);
             let text = dumps(&result, JsonLayout::Compact);
-            let result = if text.contains(&record_shown) { loads(&text.replace(&record_shown, RECORD_MARK)).unwrap() } else { result };
+            let result = if text.contains(record_shown) { loads(&text.replace(record_shown, RECORD_MARK)).unwrap() } else { result };
             JValue::Obj(vec![("result".into(), result), ("tree".into(), tree(&home))])
         })
         .collect();

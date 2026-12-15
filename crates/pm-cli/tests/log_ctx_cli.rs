@@ -510,10 +510,13 @@ fn snapshot_todo_section_folds_with_pm_config_notation() {
 #[test]
 fn snapshot_inflight_section_reads_records() {
     let h = snapshot_home("snap-inflight");
+    // `copy` 는 그 OS 의 절대 경로여야 읽힌다(Windows 에서 `/c/…` 는 절대 경로가 아니라 행을 건너뛴다).
     let round = |ticket: &str| {
+        let copy = h.path(&format!("c/{ticket}.md"));
         format!(
-            r#"{{"ticket": "{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": "/c/{ticket}.md", "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": null}}"#,
-            "a".repeat(32)
+            r#"{{"ticket": "{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": {}, "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": null}}"#,
+            "a".repeat(32),
+            pm_pycompat::pyjson::dumps_str(&pm_infra::paths::display(&copy))
         )
     };
     h.write(".project_manager/.local/delegate-rounds.jsonl", &format!("{}\n{}\n", round("T-0001"), round("T-0002")));
@@ -525,7 +528,7 @@ fn snapshot_inflight_section_reads_records() {
         h.write(&format!(".project_manager/wiki/tickets/claimed/{id}.md"), "x\n");
     }
     let run = h.ok(&["log", "snapshot", "--session-id", "s-main"]);
-    assert!(run.out.contains("- 돌려받지 않은 라운드 준비 2건: ") && run.out.contains("→ `pm delegate ticket copies --uncollected`"), "{}", run.out);
+    assert!(run.out.contains("- 돌려받지 않은 라운드 준비 2건: T-0001 architect#1 · T-0002 architect#1 → `pm delegate ticket copies --uncollected`\n"), "{}", run.out);
     assert!(run.out.contains("- 미마감 위임 raw 2건: ") && run.out.contains("`pm delegate raw --unfinished`"), "{}", run.out);
     assert!(run.out.contains("- claimed 티켓 3건: T-0101-a · T-0102-b · T-0103-c\n"), "{}", run.out);
     assert!(run.out.contains("- 슬롯 WIP: PM 홈 staged 0 / 미staged 0 / untracked "), "{}", run.out);

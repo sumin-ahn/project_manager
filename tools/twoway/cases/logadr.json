@@ -6602,7 +6602,7 @@
     [
      "@write",
      ".project_manager/.local/delegate-rounds.jsonl",
-     "{\"ticket\": \"T-0901\", \"role\": \"architect\", \"ordinal\": 1, \"run_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"copy\": \"/c/T-0901.md\", \"board_rel\": \"wiki/tickets/rounds/T-0901/architect-1.md\", \"prepared_at\": \"2026-08-21T00:00:00.000000+00:00\", \"collected_at\": null}\n{\"ticket\": \"T-0902\", \"role\": \"architect\", \"ordinal\": 1, \"run_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"copy\": \"/c/T-0902.md\", \"board_rel\": \"wiki/tickets/rounds/T-0902/architect-1.md\", \"prepared_at\": \"2026-08-21T00:00:00.000000+00:00\", \"collected_at\": null}\n"
+     "{\"ticket\": \"T-0901\", \"role\": \"architect\", \"ordinal\": 1, \"run_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"copy\": \"{home_json}/c/T-0901.md\", \"board_rel\": \"wiki/tickets/rounds/T-0901/architect-1.md\", \"prepared_at\": \"2026-08-21T00:00:00.000000+00:00\", \"collected_at\": null}\n{\"ticket\": \"T-0902\", \"role\": \"architect\", \"ordinal\": 1, \"run_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"copy\": \"{home_json}/c/T-0902.md\", \"board_rel\": \"wiki/tickets/rounds/T-0902/architect-1.md\", \"prepared_at\": \"2026-08-21T00:00:00.000000+00:00\", \"collected_at\": null}\n"
     ],
     [
      "@write",

@@ -3,11 +3,12 @@
 //! 적용 경로(R7-05)가 한 번 쓴 `.project_manager/.local/ctx-budget.json` 을 훅·상태 조회가 읽는다. 기록이 없거나 손상·옛 형식·
 //! 도구 항목 없음·`local.conf` 입력과 다름이면 판정할 수 없다는 값(`CtxBudgetError`, 다시 적용하라는 글)이고, 기록을 읽지 못하는
 //! OS 오류(자리가 폴더, 권한 없음, 중간이 파일)는 엔진 오류다. 값으로 쓰는 정수(E·P·두 경고 지점·두 비율)가 i64 를 넘으면 손상으로
-//! 본다(Python 은 받는다, 설계 다른 동작 15). 안내 글의 명령 표기는 `pm config apply` 다(다른 동작 1).
+//! 본다(Python 은 받는다, 설계 다른 동작 15). 안내 글의 명령 표기는 `pm config apply` 다(다른 동작 1). 안내 글에 넣는 바깥 값(기록 자리 경로,
+//! `local.conf`·기록 입력 값, 세션·기록 모델 이름)은 `inflight_safe_text` 로 줄 경계를 접는다(Python 은 그대로 넣는다, 다른 동작 19).
 
 use crate::fs::{read_text, FsError};
 use pm_core::conf_schema::default_for;
-use pm_core::ctx_recovery::{CtxHarness, CtxThresholds};
+use pm_core::ctx_recovery::{inflight_safe_text, CtxHarness, CtxThresholds};
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, py_repr_value, JValue};
@@ -164,7 +165,7 @@ fn ratio(inputs: &[(String, JValue)], key: &str) -> Option<i64> {
 /// `_ctx_record_entry(root, values, harness)` — (기록, 이 도구 항목). 판정할 수 없으면 안쪽 `Err`, 읽기 OS 오류는 바깥 `Err`.
 pub fn ctx_record_entry(root: &Path, values: &[(String, String)], harness: CtxHarness) -> Result<Result<(JValue, JValue), CtxBudgetError>, EngineError> {
     let path = ctx_budget_path(root);
-    let shown = crate::paths::display(&path);
+    let shown = inflight_safe_text(&crate::paths::display(&path));
     let damaged = || Ok(Err(CtxBudgetError(format!("압축 한도 기록 손상 ({shown}) — {CTX_RERUN}."))));
     let text = match read_text(&path) {
         Ok(text) => text,
@@ -201,7 +202,7 @@ pub fn ctx_record_entry(root: &Path, values: &[(String, String)], harness: CtxHa
         .filter_map(|key| {
             let recorded = inputs.iter().find(|(name, _)| name == key)?.1.as_str()?;
             let now = &current.iter().find(|(name, _)| name == key)?.1;
-            (recorded != now).then(|| format!("{key} 기록 {recorded} · 현재 {now}"))
+            (recorded != now).then(|| format!("{key} 기록 {} · 현재 {}", inflight_safe_text(recorded), inflight_safe_text(now)))
         })
         .collect();
     if !changed.is_empty() {
@@ -222,7 +223,8 @@ pub fn ctx_budget_view(record: &JValue, entry: &JValue, harness: CtxHarness, ses
     let names: Vec<String> = models.iter().map(|model| text(model, "id")).collect();
     let qualified: Vec<String> = models.iter().map(|model| format!("{}/{}", text(model, "provider"), text(model, "id"))).collect();
     let warning = session_model.filter(|model| !names.iter().chain(&qualified).any(|name| name == model)).map(|model| {
-        format!("{} 모델이 바뀌었습니다 (기록 {} · 현재 {model}) — {CTX_RERUN}.", harness.as_str(), names.join(", "))
+        let recorded: Vec<String> = names.iter().map(|name| inflight_safe_text(name)).collect();
+        format!("{} 모델이 바뀌었습니다 (기록 {} · 현재 {}) — {CTX_RERUN}.", harness.as_str(), recorded.join(", "), inflight_safe_text(model))
     });
     let checked = "ctx_record_entry 가 확인한 값";
     let value = |key: &str| positive_i64(entry.get(key)).expect(checked);
@@ -364,6 +366,18 @@ mod tests {
         assert_eq!((other.e, other.p), (200_000, 180_000));
         assert_eq!(other.warning.as_deref(), Some("claude 모델이 바뀌었습니다 (기록 fixture-model · 현재 other-model) — `pm config apply` 를 다시 실행하십시오."));
         assert!(warning(CtxHarness::Opencode, "openrouter/glm-5.3:cloud").is_some());
+    }
+
+    /// 모델 바뀜 경고에 넣는 세션 모델과 기록 모델 이름은 줄 경계를 접는다(다른 동작 19) — 경고는 `py_splitlines` 로 한 줄이다.
+    #[test]
+    fn model_change_notice_stays_one_line() {
+        let d = TempDir::new();
+        install(d.path(), &RECORD.replacen("\"fixture-model\"", "\"fixture\\u2028## y\"", 1));
+        for model in ["other\n## x", "other\u{2028}## x", "other\r\n## x"] {
+            let warning = read(d.path(), &[], CtxHarness::Claude, Some(model)).unwrap().unwrap().warning.unwrap();
+            assert_eq!(pm_pycompat::pyfmt::py_splitlines(&warning, false).len(), 1, "{warning:?}");
+            assert!(warning.contains("(기록 fixture ## y · 현재 other ## x)"), "{warning:?}");
+        }
     }
 
     /// `test_t0943_reader_accepts_every_basis_form` (펼침 2) — Codex 설정 창 null, opencode input 있음.

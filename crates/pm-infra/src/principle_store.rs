@@ -22,11 +22,13 @@ pub const LOCAL_REGISTRY: &str = "pm_principles.local.md";
 /// 이미 주입한 원칙 기록 폴더(`.local` 아래).
 pub const SEEN_MARKER_DIR: &str = "principle-recall";
 
-/// 파일 글. 없으면 None, 그 밖의 읽기 실패는 엔진 오류.
+/// 파일 글. 없으면 None, 그 밖의 읽기 실패는 엔진 오류. UTF-8 해독 실패에는 어느 층 파일인지 경로를 붙인다(Python 오류 글에는
+/// 경로가 없다).
 fn read_if_present(path: &Path) -> Result<Option<String>, EngineError> {
     match read_text(path) {
         Ok(text) => Ok(Some(text)),
         Err(FsError::Io { error, .. }) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error @ FsError::Decode(_)) => Err(EngineError::from(error).caused_by(format!("기록 파일: {}", display(path)))),
         Err(error) => Err(error.into()),
     }
 }
@@ -102,6 +104,21 @@ mod tests {
         if let Some(local) = local {
             std::fs::write(wiki.join(LOCAL_REGISTRY), local).unwrap();
         }
+    }
+
+    /// UTF-8 아닌 레지스트리 오류는 종류를 그대로 두고 그 파일 경로를 원인으로 단다(로컬층·출하층을 가른다).
+    #[test]
+    fn non_utf8_registry_error_names_the_file() {
+        let d = TempDir::new();
+        let h = home(&d);
+        write_registry(&h, "#### b\n- 판단.\n", None);
+        std::fs::write(wiki_dir(&h).join(LOCAL_REGISTRY), b"\xff").unwrap();
+        let error = load_registry(&h).unwrap_err();
+        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.causes, [format!("기록 파일: {}", display(&wiki_dir(&h).join(LOCAL_REGISTRY)))]);
+        std::fs::write(wiki_dir(&h).join(LOCAL_REGISTRY), "").unwrap();
+        std::fs::write(wiki_dir(&h).join(SHIPPED_REGISTRY), b"\xfe\xff").unwrap();
+        assert!(load_registry(&h).unwrap_err().causes[0].ends_with(SHIPPED_REGISTRY));
     }
 
     /// `test_missing_registry_file_yields_zero_rules_not_an_error`.
