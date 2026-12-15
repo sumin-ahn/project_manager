@@ -1,7 +1,7 @@
 //! 빌드 정체 (R6-07 설계 7.4절): 이 checkout 의 `git rev-parse HEAD`(40자)를 `PM_BUILD_COMMIT` 로 넣는다. `pm --version` 과 판 고정 확인이
-//! 이 값을 쓴다. 커밋이 바뀌면 다시 돌도록 HEAD·지금 가지 ref·packed-refs 파일에 `rerun-if-changed` 를 건다(있는 파일만. 없는 파일을
-//! 걸면 cargo 가 빌드마다 다시 돌린다). git 이 없거나 checkout 이 아니면 빌드를 멈춘다(정체 없는 실행 파일은 판 고정과 맞댈 수 없다).
-//! 네트워크를 쓰지 않는다.
+//! 이 값을 쓴다. 커밋이 바뀌면 다시 돌도록 HEAD·packed-refs·지금 가지 ref 파일과 가지 ref 폴더(`refs/heads`)에 `rerun-if-changed` 를
+//! 건다(있는 경로만. 없는 경로를 걸면 cargo 가 빌드마다 다시 돌린다). git 이 없거나 checkout 이 아니면 빌드를 멈춘다(정체 없는 실행
+//! 파일은 판 고정과 맞댈 수 없다). 네트워크를 쓰지 않는다.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -36,23 +36,28 @@ fn commit_of(dir: &Path) -> Result<String, String> {
     Ok(head)
 }
 
-/// 커밋이 바뀌면 바뀌는 파일들(있는 것만).
-fn watched_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+/// 가지 ref 폴더(git 이 커밋 때 가지 ref 파일을 새로 만드는 자리).
+const BRANCH_REF_DIR: &str = "refs/heads";
+
+/// 커밋이 바뀌면 바뀌는 경로들(있는 것만). 떨어진 HEAD 의 커밋은 HEAD 파일을 바꾸고, 가지의 커밋은 그 가지 ref 파일을 바꾸거나(이미
+/// 있을 때) `refs/heads` 아래에 새로 만든다(가지 ref 가 packed-refs 에만 있을 때). 폴더는 cargo 가 그 아래 파일 전부를 본다. 경로는
+/// `git rev-parse --git-path` 로 풀어 연결 작업 폴더(`git worktree`)에서도 HEAD 는 그 작업 폴더 것, ref 는 공용 저장소 것이다.
+pub fn watched_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let git_path = |name: &str| git(dir, &["rev-parse", "--path-format=absolute", "--git-path", name]);
-    let mut names = vec!["HEAD".to_string(), "packed-refs".to_string()];
+    let mut names = vec!["HEAD".to_string(), "packed-refs".to_string(), BRANCH_REF_DIR.to_string()];
     if let Some(branch) = git(dir, &["symbolic-ref", "-q", "HEAD"])? {
         names.push(branch);
     }
-    let mut files = Vec::new();
+    let mut paths = Vec::new();
     for name in names {
         if let Some(path) = git_path(&name)? {
             let path = PathBuf::from(path);
-            if path.is_file() {
-                files.push(path);
+            if path.exists() {
+                paths.push(path);
             }
         }
     }
-    Ok(files)
+    Ok(paths)
 }
 
 fn main() -> ExitCode {

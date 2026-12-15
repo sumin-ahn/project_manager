@@ -455,7 +455,10 @@ fn swap_in(root: &DestRoot, bin_dir: &Path, before: &[u8], next: &EnginePin, ops
 }
 
 /// 새 실행 파일의 `--home <홈> update --finish` 를 띄워 기다린다(표준 입출력 물려줌). 종료 코드 0·1·2·130 은 그대로, 그 밖·신호는 엔진 오류.
+/// 표준 출력이 단말이 아니면(파이프·파일) 부모가 모아 둔 줄이 있으므로 띄우기 전에 비운다 — 자식의 줄이 부모의 받기·확인·교체 줄 뒤에
+/// 오게 한다. 표준 오류는 줄마다 쓰므로 비울 것이 없다.
 fn spawn_finish(ctx: &Ctx) -> Result<Exit, PmError> {
+    ctx.out.flush();
     let exe = home_path(&ctx.home.root, &bin_rel(binary_name(Os::CURRENT)));
     let mut command = std::process::Command::new(&exe);
     command.arg("--home").arg(&ctx.home.root).args(FINISH_ARGS).current_dir(ctx.cwd).env_clear().envs(child_env_of(ctx.env));

@@ -321,6 +321,49 @@ fn engine_distribution_end_to_end() {
     import_lays_engine(&lab);
 }
 
+/// F-001 — 실행 파일을 바꾼 갱신에서 완료 자식(새 `bin/pm update --finish`)의 표준 출력 줄은 부모의 받기·확인·교체 줄 뒤에 온다.
+/// 표준 출력이 파이프일 때(표준 오류는 따로)와 파일일 때(표준 출력·오류를 한 파일로, `> out 2>&1` 꼴) 둘 다 본다. 부모는 표준 출력이
+/// 단말이 아니면 줄을 모아 두므로, 띄우기 전에 비우지 않으면 자식의 줄이 먼저 나온다.
+#[test]
+fn finish_child_output_follows_parent_lines() {
+    const MARK: &str = "완료 자식 표식";
+    let lab = Lab::new();
+    let me = running();
+    let url = lab.mirror.url();
+    let asset = asset();
+    let newer = identity("v9.0.0", '1');
+    let newer_bytes = fake_pm(&newer);
+    lab.mirror.publish(None, &[(asset, &newer_bytes)]);
+    let expected = [
+        format!("실행 파일 받기: {url}/latest/download/{asset}"),
+        format!("✓ 실행 파일 확인: {asset} sha256 {} · {}", &sha256_hex(&newer_bytes)[..12], newer.short()),
+        format!("✓ 실행 파일 교체: {} → {}", me.short(), newer.short()),
+        MARK.to_string(),
+    ];
+    let command = || {
+        let mut cmd = lab.home.command(&["update"]);
+        cmd.env("PATH", &lab.path).env("PM_FAKE_LOG", &lab.fake_log).env("PM_FAKE_SAY", MARK);
+        cmd
+    };
+
+    // 표준 출력이 파이프.
+    lab.pin(&me, &url, &me.commit);
+    let output = command().output().unwrap();
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{out}\n{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(out.lines().collect::<Vec<_>>(), expected, "{out}");
+
+    // 표준 출력·오류가 한 파일.
+    lab.pin(&me, &url, &me.commit);
+    let file_path = lab.dir.join("order.out");
+    let file = std::fs::File::create(&file_path).unwrap();
+    let status = command().stdout(file.try_clone().unwrap()).stderr(file).status().unwrap();
+    let text = std::fs::read_to_string(&file_path).unwrap();
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected, "{text}");
+    assert_eq!(lab.fake_runs().len(), 2, "완료 자식은 갱신마다 한 번");
+}
+
 fn write_executable(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
     #[cfg(unix)]

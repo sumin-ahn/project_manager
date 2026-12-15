@@ -1,7 +1,8 @@
 //! 시험용 가짜 `pm` (R6-07 설계 19장). 자기 실행 파일 끝의 `\n#pm-fake-identity=<판> <커밋>` 꼬리를 읽어 `--version` 에 정체 줄
 //! `pm <판> (<커밋>)` 을 낸다(꼬리가 없으면 아무것도 내지 않고 1). 그 밖 인자는 `PM_FAKE_LOG` 파일에 pid·작업 폴더·인자를 한 줄씩
-//! 덧붙이고 `PM_FAKE_RC`(없으면 0)로 끝난다. `--sleep <초>` 는 그만큼 기다린 뒤 같은 일을 한다. 시험 도우미가 이 예제를 컴파일해 꼬리를
-//! 붙여 정체가 다른 파일을 만든다(sha256 도 다르다). 두 변수는 이 예제만 읽는다(엔진 변수가 아니다).
+//! 덧붙이고 `PM_FAKE_SAY` 가 있으면 그 값을 표준 출력에 한 줄로 쓴 뒤 `PM_FAKE_RC`(없으면 0)로 끝난다. `--sleep <초>` 는 그만큼 기다린
+//! 뒤 같은 일을 한다. 시험 도우미가 이 예제를 컴파일해 꼬리를 붙여 정체가 다른 파일을 만든다(sha256 도 다르다). 세 변수는 이 예제만
+//! 읽는다(엔진 변수가 아니다).
 
 use std::io::Write;
 
@@ -42,6 +43,9 @@ fn main() {
         let cwd = std::env::current_dir().map(|dir| dir.display().to_string()).unwrap_or_default();
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).expect("PM_FAKE_LOG 열기");
         writeln!(file, "pid={} cwd={cwd} args={}", std::process::id(), rest.join("\u{1f}")).expect("PM_FAKE_LOG 쓰기");
+    }
+    if let Some(line) = std::env::var_os("PM_FAKE_SAY") {
+        println!("{}", line.to_string_lossy());
     }
     let code: i32 = std::env::var("PM_FAKE_RC").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
     std::process::exit(code);

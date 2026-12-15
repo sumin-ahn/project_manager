@@ -456,15 +456,15 @@ fn write_temp_and_middle_places_are_refused_in_the_plan() {
     std::fs::create_dir_all(rel(&home, ".project_manager/.local/ctx-budget.json.tmp")).unwrap();
     let conf = read(&home, CONF);
     write(&home, CONF, &format!("{conf}ctx.compact_at_pct=85\n"));
-    refused_unchanged(&lab, &home, &["update", "--dry-run"], 1, "  - .project_manager/.local/ctx-budget.json: ");
-    refused_unchanged(&lab, &home, &["update"], 1, "  - .project_manager/.local/ctx-budget.json: ");
+    refused_unchanged(&lab, &home, &["update", "--finish", "--dry-run"], 1, "  - .project_manager/.local/ctx-budget.json: ");
+    refused_unchanged(&lab, &home, &["update", "--finish"], 1, "  - .project_manager/.local/ctx-budget.json: ");
     refused_unchanged(&lab, &home, &["config", "add-harness", "claude"], 1, "  - .project_manager/.local/ctx-budget.json: ");
     let codex = read(&home, CODEX_CONFIG);
     write(&home, CODEX_CONFIG, &format!("{codex}# 사용자 줄\n"));
     refused_unchanged(&lab, &home, &["config", "sync-adapter-config", "--accept", CODEX_CONFIG], 1, "  - .project_manager/.local/ctx-budget.json: ");
     write(&home, CODEX_CONFIG, &codex);
     std::fs::remove_dir(rel(&home, ".project_manager/.local/ctx-budget.json.tmp")).unwrap();
-    let run = lab.pm(&home, &["update"]);
+    let run = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
 }
 
