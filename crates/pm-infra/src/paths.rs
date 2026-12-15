@@ -503,33 +503,43 @@ fn pm_home_from_common_dir(common: &Path) -> Option<PathBuf> {
     None
 }
 
-/// `owning_pm_home` — 대상 저장소 `.git` 선언이 지목하는 소유 PM 홈.
-pub fn owning_pm_home(target_repo: &Path) -> Result<PathBuf, PathError> {
+/// `_pm_home_declaration` — 대상 저장소 `.git` 선언이 지목하는 소유 PM 홈. `.git` 이 없거나 폴더면 대상 자신, 선언이 PM 홈을
+/// 지목하지 않으면 `Err(사유)` 를 안에 담은 `Ok`, 포인터를 읽지 못하면 `PmHomeResolutionError`.
+fn declaration(target_repo: &Path) -> Result<Result<PathBuf, String>, PathError> {
     let target = resolve_lenient(target_repo)?;
     if !is_file(&target.join(GIT_DIR_NAME)).map_err(engine)? {
-        return Ok(target);
+        return Ok(Ok(target));
     }
-    let reject = |text: String| Err(PathError::PmHome(PmHomeResolutionError(text)));
     let Some(common) = git_common_dir_from_files(&target)? else {
-        return reject(format!("{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.", display(&target)));
+        return Err(PathError::PmHome(PmHomeResolutionError(format!(
+            "{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.",
+            display(&target)
+        ))));
     };
     let Some(pm_home) = pm_home_from_common_dir(&common) else {
-        return reject(format!(
-            "{}: 공용 Git 저장소 {} 구성에서 소유 PM 홈을 찾지 못했습니다.",
-            display(&target),
-            display(&common)
-        ));
+        return Ok(Err(format!("{}: 공용 Git 저장소 {} 구성에서 소유 PM 홈을 찾지 못했습니다.", display(&target), display(&common))));
     };
     let pm_home = resolve_lenient(&pm_home)?;
     if !is_dir(&pm_home.join(PM_DIR_NAME)).map_err(engine)? {
-        return reject(format!(
+        return Ok(Err(format!(
             "{}: 공용 Git 저장소 {} 의 소유 PM 홈을 찾지 못했습니다 — {} 에 .project_manager 가 없습니다.",
             display(&target),
             display(&common),
             display(&pm_home)
-        ));
+        )));
     }
-    Ok(pm_home)
+    Ok(Ok(pm_home))
+}
+
+/// `_pm_home_declaration(target)` 의 PM 홈 — 선언이 PM 홈을 지목하지 않으면 None(대상 자신으로 대신하지 않는다), 포인터를 읽지
+/// 못하면 `PmHomeResolutionError`. 도구 호출 가드의 정체 판정이 쓴다.
+pub fn pm_home_declaration(target: &Path) -> Result<Option<PathBuf>, PathError> {
+    Ok(declaration(target)?.ok())
+}
+
+/// `owning_pm_home` — 대상 저장소 `.git` 선언이 지목하는 소유 PM 홈. 지목하지 않으면 그 사유로 실패한다.
+pub fn owning_pm_home(target_repo: &Path) -> Result<PathBuf, PathError> {
+    declaration(target_repo)?.map_err(|text| PathError::PmHome(PmHomeResolutionError(text)))
 }
 
 /// `resolve_pm_home_for_repo` — 명시 대상 저장소의 소유 PM 홈. 정하지 못하면 `TargetRepoResolutionError`(같은 글).
@@ -1157,6 +1167,34 @@ mod tests {
         fs::write(empty_common.join(COMMONDIR_NAME), "  \n").unwrap();
         unreadable("empty-common", format!("gitdir: {}\n", display(&empty_common)).as_bytes());
         unreadable("nul-byte", b"gitdir: /a\x00b\n");
+    }
+
+    /// `_pm_home_declaration` 의 PM 홈 — 자기 자신(`.git` 폴더·없음), 다른 홈의 슬롯, 지목하지 않는 선언(None), 포인터를 읽지
+    /// 못함(오류, None 으로 바꾸지 않는다).
+    #[test]
+    fn pm_home_declaration_names_the_declared_home_or_none() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let home = repository(&w.join("H"), true);
+        assert_eq!(pm_home_declaration(&home).unwrap(), Some(home.clone()));
+        assert_eq!(pm_home_declaration(&w.join("missing")).unwrap(), Some(w.join("missing")));
+        let other = w.join("X");
+        fs::create_dir_all(other.join(PM_DIR_NAME)).unwrap();
+        let bare = bare_repository(&other, &w);
+        let slot = other.join("work").join("code_1");
+        git(&w, &["-C", &display(&bare), "worktree", "add", "-q", "--detach", &display(&slot), "main"]);
+        assert_eq!(pm_home_declaration(&slot).unwrap(), Some(other.clone()));
+        let source = repository(&w.join("src-out"), false);
+        let foreign = w.join("other.git");
+        git(&w, &["clone", "-q", "--bare", &display(&source), &display(&foreign)]);
+        let foreign_slot = w.join("foreign-slot");
+        git(&w, &["-C", &display(&foreign), "worktree", "add", "-q", "--detach", &display(&foreign_slot), "main"]);
+        assert_eq!(pm_home_declaration(&foreign_slot).unwrap(), None);
+        let broken = w.join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(".git"), b"not a pointer\n").unwrap();
+        let Err(PathError::PmHome(PmHomeResolutionError(text))) = pm_home_declaration(&broken) else { panic!("포인터 오류가 아니다") };
+        assert_eq!(text, format!("{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.", display(&broken)));
     }
 
     #[cfg(unix)]

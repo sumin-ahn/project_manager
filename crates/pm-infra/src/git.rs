@@ -458,6 +458,107 @@ pub fn git_config_get(runner: &dyn GitRunner, cwd: &Path, key: &str) -> Result<O
     }
 }
 
+// ── 도구 호출 가드의 저장소 조회 (R7-02, Python `infra/git.py` 의 `_git_rev_parse`·`_git_repo_root` 등) ─────────────
+//
+// git 이 0 이 아닌 코드로 끝나거나 출력이 비면 "답 없음" 이다(Python 과 같다). git 을 띄우지 못하면 엔진 오류다(Python 은
+// "답 없음" 으로 바꿔 보호가 꺼졌다, D1).
+
+/// 공용 저장소 git 폴더의 확장자와 그 부모 폴더 이름(`<PM 홈>/.repos/<이름>.git`).
+const SHARED_REPOSITORY_SUFFIX: &str = "git";
+const SHARED_REPOSITORIES_DIRNAME: &str = ".repos";
+const PM_DIRNAME: &str = ".project_manager";
+/// `git rev-parse --is-bare-repository --absolute-git-dir` 의 줄 수와 bare 표시.
+const BARE_ANSWER_LINES: usize = 2;
+const BARE_TRUE: &str = "true";
+
+/// `_git_rev_parse(dir, *args)` — 앞뒤 공백을 뗀 표준 출력. 0 이 아닌 코드와 빈 출력은 None, git 을 띄우지 못하면 엔진 오류.
+fn guard_rev_parse(git: &dyn GitRunner, dir: &Path, args: &[&str]) -> Result<Option<String>, EngineError> {
+    let mut argv = vec!["rev-parse"];
+    argv.extend_from_slice(args);
+    let output = git.run(dir, &argv, &[], None)?;
+    if output.code != 0 {
+        return Ok(None);
+    }
+    Ok(Some(py_strip(&output.stdout).to_string()).filter(|text| !text.is_empty()))
+}
+
+/// `_git_repo_root(dir)` — 작업 트리 뿌리(실경로). `dir` 은 절대 경로다.
+pub fn repo_root(git: &dyn GitRunner, dir: &Path) -> Result<Option<PathBuf>, EngineError> {
+    match guard_rev_parse(git, dir, &["--show-toplevel"])? {
+        Some(root) => Ok(Some(crate::paths::resolve_lenient(&dir.join(root))?)),
+        None => Ok(None),
+    }
+}
+
+/// `_shared_repository_root(dir)` — `dir` 이 PM 홈 공용 저장소(bare `<PM 홈>/.repos/<이름>.git`) 안이면 그 저장소 경로.
+pub fn shared_repository_root(git: &dyn GitRunner, dir: &Path) -> Result<Option<PathBuf>, EngineError> {
+    let Some(answer) = guard_rev_parse(git, dir, &["--is-bare-repository", "--absolute-git-dir"])? else { return Ok(None) };
+    let lines: Vec<&str> = answer.lines().collect();
+    if lines.len() != BARE_ANSWER_LINES || lines[0] != BARE_TRUE {
+        return Ok(None);
+    }
+    let git_dir = crate::paths::resolve_lenient(&dir.join(lines[1]))?;
+    let parent = git_dir.parent();
+    if git_dir.extension().is_none_or(|suffix| suffix != SHARED_REPOSITORY_SUFFIX)
+        || parent.and_then(Path::file_name).is_none_or(|name| name != SHARED_REPOSITORIES_DIRNAME)
+    {
+        return Ok(None);
+    }
+    let Some(pm_home) = parent.and_then(Path::parent) else { return Ok(None) };
+    Ok(crate::fs::is_dir(&pm_home.join(PM_DIRNAME))?.then_some(git_dir))
+}
+
+/// `_git_commit_exists(dir, name)` — 이름이 커밋으로 풀리는가.
+pub fn commit_exists(git: &dyn GitRunner, dir: &Path, name: &str) -> Result<bool, EngineError> {
+    Ok(guard_rev_parse(git, dir, &["--verify", "--quiet", &format!("{name}^{{commit}}")])?.is_some())
+}
+
+/// `_git_local_branch_exists(dir, name)` — 로컬 브랜치가 있는가.
+pub fn local_branch_exists(git: &dyn GitRunner, dir: &Path, name: &str) -> Result<bool, EngineError> {
+    Ok(guard_rev_parse(git, dir, &["--verify", "--quiet", &format!("refs/heads/{name}")])?.is_some())
+}
+
+/// `_git_alias_value(invocation)` — `[-c <키=값> …] config --get alias.<이름>` 의 값. 키 없음(1)·빈 값은 None, 0·1 밖의
+/// 종료 코드는 엔진 오류(Python `RuntimeError` 글).
+pub fn alias_value(git: &dyn GitRunner, dir: &Path, config: &[String], name: &str) -> Result<Option<String>, EngineError> {
+    let key = format!("alias.{name}");
+    let mut argv: Vec<&str> = Vec::new();
+    for value in config {
+        argv.push("-c");
+        argv.push(value);
+    }
+    argv.extend_from_slice(&["config", "--get", &key]);
+    let output = git.run(dir, &argv, &[], None)?;
+    match output.code {
+        0 => Ok(Some(py_strip(&output.stdout).to_string()).filter(|value| !value.is_empty())),
+        CONFIG_KEY_ABSENT => Ok(None),
+        code => Err(EngineError::new("RuntimeError", format!("git alias 조회 실패(rc={code}): {}", py_strip(&output.stderr)))),
+    }
+}
+
+/// `_git_command_names(dir)` — git 명령 이름(내장과 PATH 의 `git-*`). 0 이 아니면 엔진 오류(Python `check=True`).
+pub fn command_names(git: &dyn GitRunner, dir: &Path) -> Result<std::collections::BTreeSet<String>, EngineError> {
+    let args = ["--list-cmds=main,others"];
+    let output = git.run(dir, &args, &[], None)?;
+    if output.code != 0 {
+        return Err(called_process_error(dir, &args, &output));
+    }
+    Ok(output.stdout.split_whitespace().map(str::to_string).collect())
+}
+
+/// `_is_linked_worktree(dir)` — `--git-dir` 과 `--git-common-dir` 이 다른가(상대 값은 `dir` 기준으로 푼다). 둘 가운데 하나라도
+/// 답이 없으면 거짓.
+pub fn is_linked_worktree(git: &dyn GitRunner, dir: &Path) -> Result<bool, EngineError> {
+    let git_dir = guard_rev_parse(git, dir, &["--git-dir"])?;
+    let common_dir = guard_rev_parse(git, dir, &["--git-common-dir"])?;
+    let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else { return Ok(false) };
+    let absolute = |value: &str| -> Result<PathBuf, EngineError> {
+        let path = PathBuf::from(value);
+        if path.is_absolute() { Ok(path) } else { crate::paths::resolve_lenient(&dir.join(path)) }
+    };
+    Ok(absolute(&git_dir)? != absolute(&common_dir)?)
+}
+
 /// `real_git_runner` 의 출력 방식(`GitOutputMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
@@ -742,6 +843,115 @@ mod tests {
     use super::*;
     use crate::tempdir::TempDir;
     use std::ffi::OsString;
+
+    // ── 도구 호출 가드의 저장소 조회 (R7-02) ────────────────────────────────
+
+    fn missing() -> Result<GitOutput, GitError> {
+        Err(GitError::Missing)
+    }
+
+    /// Python `test_is_linked_worktree_*`(가짜 실행기 넷): 다른 폴더면 참, 같은 폴더·git 실패면 거짓, git 을 띄우지 못하면
+    /// 엔진 오류(D1, Python 은 거짓).
+    #[test]
+    fn guard_query_linked_worktree_compares_git_dirs() {
+        let dir = Path::new("/r/work/code_1");
+        let linked = ScriptedGit::new()
+            .answer(&["rev-parse", "--git-dir"], || ok(0, "/r/.repos/code.git/worktrees/code_1\n", ""))
+            .answer(&["rev-parse", "--git-common-dir"], || ok(0, "/r/.repos/code.git\n", ""));
+        assert!(is_linked_worktree(&linked, dir).unwrap());
+        let same = ScriptedGit::new()
+            .answer(&["rev-parse", "--git-dir"], || ok(0, "/r/.git\n", ""))
+            .answer(&["rev-parse", "--git-common-dir"], || ok(0, "/r/.git\n", ""));
+        assert!(!is_linked_worktree(&same, dir).unwrap());
+        let failing = ScriptedGit::new()
+            .answer(&["rev-parse", "--git-dir"], || ok(128, "", "fatal: not a git repository"))
+            .answer(&["rev-parse", "--git-common-dir"], || ok(128, "", "fatal"));
+        assert!(!is_linked_worktree(&failing, dir).unwrap());
+        let absent = ScriptedGit::new().answer(&["rev-parse", "--git-dir"], missing);
+        assert_eq!(is_linked_worktree(&absent, dir).unwrap_err().kind, "FileNotFoundError");
+    }
+
+    /// 실제 git — linked worktree 는 참, 주 checkout 과 저장소 아닌 폴더는 거짓(Python `test_is_linked_worktree_real_*`,
+    /// `test_non_git_tree_no_false_positive`). 상대 `--git-dir`(`.git`)은 대상 폴더 기준으로 푼다.
+    #[test]
+    fn guard_query_linked_worktree_on_real_repositories() {
+        let dir = TempDir::new();
+        let root = crate::paths::resolve_lenient(dir.path()).unwrap();
+        let env = hermetic_env(&root, &[]);
+        let git = RealGit::new(&env).unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let run = |cwd: &Path, args: &[&str]| assert_eq!(git.run(cwd, args, &[], None).unwrap().code, 0, "{args:?}");
+        run(&home, &["init", "-q", "-b", "main"]);
+        run(&home, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i"]);
+        let linked = root.join("linked");
+        run(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
+        assert!(is_linked_worktree(&git, &linked).unwrap());
+        assert!(!is_linked_worktree(&git, &home).unwrap());
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(!is_linked_worktree(&git, &plain).unwrap());
+        assert_eq!(repo_root(&git, &linked).unwrap(), Some(linked.clone()));
+        assert_eq!(repo_root(&git, &plain).unwrap(), None);
+        assert_eq!(repo_root(&git, &root.join("missing")).unwrap(), None);
+    }
+
+    /// rev-parse 계열의 0 아닌 코드는 답 없음, 띄우지 못함은 엔진 오류. `config --get` 은 1 이 없음이고 0·1 밖은 Python 글의
+    /// 엔진 오류. `--list-cmds` 는 0 이 아니면 엔진 오류. 공용 저장소는 `.repos/<이름>.git` 이고 그 위에 `.project_manager` 가
+    /// 있어야 한다.
+    #[test]
+    fn guard_query_codes_follow_python() {
+        let dir = Path::new("/r");
+        let answers = ScriptedGit::new()
+            .answer(&["rev-parse", "--verify", "--quiet", "main^{commit}"], || ok(0, "abc\n", ""))
+            .answer(&["rev-parse", "--verify", "--quiet", "nosuch^{commit}"], || ok(1, "", ""))
+            .answer(&["rev-parse", "--verify", "--quiet", "refs/heads/main"], || ok(0, "abc\n", ""))
+            .answer(&["rev-parse", "--verify", "--quiet", "refs/heads/x"], || ok(1, "", ""))
+            .answer(&["-c", "alias.k=v", "config", "--get", "alias.nuke"], || ok(0, " reset --hard \n", ""))
+            .answer(&["config", "--get", "alias.none"], || ok(1, "", ""))
+            .answer(&["config", "--get", "alias.empty"], || ok(0, "  \n", ""))
+            .answer(&["config", "--get", "alias.broken"], || ok(3, "", "fatal: bad config line 2\n"))
+            .answer(&["--list-cmds=main,others"], || ok(0, "add\nstatus\n  commit\n", ""));
+        assert!(commit_exists(&answers, dir, "main").unwrap());
+        assert!(!commit_exists(&answers, dir, "nosuch").unwrap());
+        assert!(local_branch_exists(&answers, dir, "main").unwrap());
+        assert!(!local_branch_exists(&answers, dir, "x").unwrap());
+        assert_eq!(alias_value(&answers, dir, &["alias.k=v".to_string()], "nuke").unwrap().as_deref(), Some("reset --hard"));
+        assert_eq!(alias_value(&answers, dir, &[], "none").unwrap(), None);
+        assert_eq!(alias_value(&answers, dir, &[], "empty").unwrap(), None);
+        let error = alias_value(&answers, dir, &[], "broken").unwrap_err();
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("RuntimeError", "git alias 조회 실패(rc=3): fatal: bad config line 2"));
+        assert_eq!(command_names(&answers, dir).unwrap().into_iter().collect::<Vec<_>>(), ["add", "commit", "status"]);
+        let failing = ScriptedGit::new()
+            .answer(&["--list-cmds=main,others"], || ok(129, "", "usage"))
+            .answer(&["rev-parse", "--verify", "--quiet", "main^{commit}"], missing)
+            .answer(&["config", "--get", "alias.x"], missing);
+        assert_eq!(command_names(&failing, dir).unwrap_err().kind, "CalledProcessError");
+        assert_eq!(commit_exists(&failing, dir, "main").unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(alias_value(&failing, dir, &[], "x").unwrap_err().kind, "FileNotFoundError");
+    }
+
+    #[test]
+    fn guard_query_shared_repository_needs_the_pm_home_layout() {
+        let dir = TempDir::new();
+        let root = crate::paths::resolve_lenient(dir.path()).unwrap();
+        let home = root.join("H");
+        let bare = home.join(".repos").join("code.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        let answer = format!("true\n{}\n", display(&bare));
+        let bare_answer = answer.clone();
+        let git = ScriptedGit::new().answer(&["rev-parse", "--is-bare-repository", "--absolute-git-dir"], move || ok(0, &bare_answer, ""));
+        assert_eq!(shared_repository_root(&git, &bare).unwrap(), None, ".project_manager 가 없다");
+        std::fs::create_dir_all(home.join(".project_manager")).unwrap();
+        assert_eq!(shared_repository_root(&git, &bare).unwrap(), Some(bare.clone()));
+        let not_bare = ScriptedGit::new().answer(&["rev-parse", "--is-bare-repository", "--absolute-git-dir"], || ok(0, "false\n/x/.git\n", ""));
+        assert_eq!(shared_repository_root(&not_bare, &bare).unwrap(), None);
+        let other = root.join("other.git");
+        std::fs::create_dir_all(&other).unwrap();
+        let other_answer = format!("true\n{}\n", display(&other));
+        let elsewhere = ScriptedGit::new().answer(&["rev-parse", "--is-bare-repository", "--absolute-git-dir"], move || ok(0, &other_answer, ""));
+        assert_eq!(shared_repository_root(&elsewhere, &other).unwrap(), None);
+    }
 
     #[test]
     fn pathext_suffixes_follow_python_shutil_which() {

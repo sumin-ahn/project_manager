@@ -1,0 +1,1097 @@
+{
+ "slot_destructive": [
+  [
+   [
+    "branch",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "branch",
+    "-f",
+    "feature",
+    "main"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "branch",
+    "-v",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "branch",
+    "-c",
+    "main",
+    "copy"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "checkout",
+    "-b",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "checkout",
+    "-B",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "checkout",
+    "-qb",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "checkout",
+    "--orphan=feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "checkout",
+    "-t",
+    "origin/feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "switch",
+    "-c",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "switch",
+    "-C",
+    "feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "switch",
+    "--create=feature"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "switch",
+    "feature"
+   ],
+   "원격 추적 브랜치로 브랜치 만들기"
+  ],
+  [
+   [
+    "worktree",
+    "add",
+    "-b",
+    "feature",
+    "../elsewhere"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "worktree",
+    "add",
+    "../brand-new"
+   ],
+   "브랜치 만들기"
+  ],
+  [
+   [
+    "branch",
+    "-d",
+    "main"
+   ],
+   "브랜치 지우기"
+  ],
+  [
+   [
+    "branch",
+    "-D",
+    "main"
+   ],
+   "브랜치 지우기"
+  ],
+  [
+   [
+    "branch",
+    "--delete",
+    "--force",
+    "main"
+   ],
+   "브랜치 지우기"
+  ],
+  [
+   [
+    "branch",
+    "-Dq",
+    "main"
+   ],
+   "브랜치 지우기"
+  ],
+  [
+   [
+    "branch",
+    "--del",
+    "main"
+   ],
+   "브랜치 지우기"
+  ],
+  [
+   [
+    "branch",
+    "-m",
+    "renamed"
+   ],
+   "브랜치 이름 바꾸기"
+  ],
+  [
+   [
+    "branch",
+    "-M",
+    "main",
+    "renamed"
+   ],
+   "브랜치 이름 바꾸기"
+  ],
+  [
+   [
+    "branch",
+    "--move",
+    "main",
+    "renamed"
+   ],
+   "브랜치 이름 바꾸기"
+  ],
+  [
+   [
+    "reset",
+    "--hard"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "reset",
+    "-q",
+    "--hard",
+    "HEAD"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "reset",
+    "--har"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "checkout",
+    "-f",
+    "main"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "checkout",
+    "--force"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "checkout",
+    "--",
+    "tests/shared.txt"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "checkout",
+    "main",
+    "--",
+    "tests/shared.txt"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "checkout",
+    "tests/shared.txt"
+   ],
+   "경로 복원"
+  ],
+  [
+   [
+    "restore",
+    "tests/shared.txt"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "restore",
+    "--staged",
+    "--worktree",
+    "tests/shared.txt"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "restore",
+    "-SW",
+    "tests/shared.txt"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "restore",
+    "--source=HEAD",
+    "tests/shared.txt"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "clean",
+    "-f"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "clean",
+    "-fdx"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "clean",
+    "--force",
+    "-d"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "stash",
+    "drop"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "stash",
+    "drop",
+    "stash@{0}"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "stash",
+    "clear"
+   ],
+   "변경 버리기"
+  ],
+  [
+   [
+    "worktree",
+    "remove",
+    "--force",
+    "../product_2"
+   ],
+   "슬롯 지우기"
+  ],
+  [
+   [
+    "push",
+    "--force"
+   ],
+   "원격 덮어쓰기"
+  ],
+  [
+   [
+    "push",
+    "-f",
+    "origin",
+    "main"
+   ],
+   "원격 덮어쓰기"
+  ],
+  [
+   [
+    "push",
+    "-uf",
+    "origin",
+    "main"
+   ],
+   "원격 덮어쓰기"
+  ],
+  [
+   [
+    "push",
+    "--force-with-lease",
+    "origin",
+    "main"
+   ],
+   "원격 덮어쓰기"
+  ],
+  [
+   [
+    "push",
+    "--force-with-lease=main:abc123",
+    "origin",
+    "main"
+   ],
+   "원격 덮어쓰기"
+  ],
+  [
+   [
+    "push",
+    "origin",
+    "+main"
+   ],
+   "원격 덮어쓰기"
+  ],
+  [
+   [
+    "push",
+    "--mirror",
+    "origin"
+   ],
+   "원격 덮어쓰기"
+  ]
+ ],
+ "slot_allowed": [
+  [
+   "branch"
+  ],
+  [
+   "branch",
+   "--list"
+  ],
+  [
+   "branch",
+   "--list",
+   "feat*"
+  ],
+  [
+   "branch",
+   "-a"
+  ],
+  [
+   "branch",
+   "-r"
+  ],
+  [
+   "branch",
+   "-v"
+  ],
+  [
+   "branch",
+   "-vv"
+  ],
+  [
+   "branch",
+   "--show-current"
+  ],
+  [
+   "branch",
+   "--contains",
+   "HEAD"
+  ],
+  [
+   "branch",
+   "--merged",
+   "main"
+  ],
+  [
+   "branch",
+   "--format=%(refname:short)"
+  ],
+  [
+   "branch",
+   "--sort",
+   "-committerdate"
+  ],
+  [
+   "branch",
+   "-u",
+   "origin/main"
+  ],
+  [
+   "branch",
+   "--unset-upstream"
+  ],
+  [
+   "checkout"
+  ],
+  [
+   "checkout",
+   "main"
+  ],
+  [
+   "checkout",
+   "product_1"
+  ],
+  [
+   "checkout",
+   "-"
+  ],
+  [
+   "checkout",
+   "--detach",
+   "HEAD"
+  ],
+  [
+   "switch",
+   "main"
+  ],
+  [
+   "switch",
+   "-"
+  ],
+  [
+   "switch",
+   "--detach",
+   "HEAD"
+  ],
+  [
+   "switch",
+   "-d",
+   "HEAD"
+  ],
+  [
+   "stash"
+  ],
+  [
+   "stash",
+   "list"
+  ],
+  [
+   "stash",
+   "push",
+   "-m",
+   "drop"
+  ],
+  [
+   "stash",
+   "pop"
+  ],
+  [
+   "worktree",
+   "list"
+  ],
+  [
+   "worktree",
+   "prune"
+  ],
+  [
+   "worktree",
+   "add",
+   "--detach",
+   "../detached"
+  ],
+  [
+   "worktree",
+   "add",
+   "../main"
+  ],
+  [
+   "worktree",
+   "add",
+   "../other",
+   "main"
+  ],
+  [
+   "restore",
+   "--staged",
+   "tests/shared.txt"
+  ],
+  [
+   "restore",
+   "-S",
+   "tests/shared.txt"
+  ],
+  [
+   "clean",
+   "-n"
+  ],
+  [
+   "clean",
+   "-nd"
+  ],
+  [
+   "clean",
+   "--dry-run",
+   "-x"
+  ],
+  [
+   "reset"
+  ],
+  [
+   "reset",
+   "--soft",
+   "HEAD"
+  ],
+  [
+   "reset",
+   "tests/shared.txt"
+  ],
+  [
+   "push"
+  ],
+  [
+   "push",
+   "origin",
+   "main"
+  ],
+  [
+   "push",
+   "-u",
+   "origin",
+   "product_1"
+  ],
+  [
+   "push",
+   "--delete",
+   "origin",
+   "old"
+  ],
+  [
+   "status"
+  ],
+  [
+   "log",
+   "--oneline"
+  ]
+ ],
+ "low_level_destructive": [
+  [
+   "git update-ref -d refs/heads/main",
+   "브랜치 ref 직접 지우기·옮기기"
+  ],
+  [
+   "git update-ref refs/heads/main HEAD~1",
+   "브랜치 ref 직접 지우기·옮기기"
+  ],
+  [
+   "git update-ref HEAD HEAD~1",
+   "브랜치 ref 직접 지우기·옮기기"
+  ],
+  [
+   "git update-ref --stdin",
+   "브랜치 ref 직접 지우기·옮기기"
+  ],
+  [
+   "git symbolic-ref HEAD refs/heads/other",
+   "브랜치 ref 직접 지우기·옮기기"
+  ],
+  [
+   "git symbolic-ref -d HEAD",
+   "브랜치 ref 직접 지우기·옮기기"
+  ],
+  [
+   "git checkout-index -f -a",
+   "변경 버리기"
+  ],
+  [
+   "git checkout-index --force --all",
+   "변경 버리기"
+  ],
+  [
+   "git read-tree --reset -u HEAD",
+   "변경 버리기"
+  ],
+  [
+   "git read-tree --reset HEAD",
+   "변경 버리기"
+  ],
+  [
+   "git worktree move . ../elsewhere",
+   "슬롯 옮기기"
+  ],
+  [
+   "git for-each-ref --format='delete %(refname)' refs/heads | git update-ref --stdin",
+   "브랜치 ref 직접 지우기·옮기기"
+  ]
+ ],
+ "removal_denied": [
+  [
+   "home",
+   "rm -rf work/product_1",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "rm -rf work",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "rm -rf <<SLOT>>/",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "rm -rf work/*",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "rm -rf .repos/product.git",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "home",
+   "rmdir .repos",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "slot",
+   "rm .git",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "home",
+   "mv work/product_1 /tmp/elsewhere",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "mv /tmp/x work/product_1/.git",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "slot",
+   "find . -type f -delete",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "slot",
+   "find . -name .git -delete",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "home",
+   "find work -exec rm -rf {} +",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "rsync -a --delete /tmp/empty/ work/product_1/",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "home",
+   "sudo rm -rf <<SLOT>>",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "env A=1 timeout 5 rm -rf <<SLOT>>",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "bash -c 'rm -rf work/product_1'",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "eval rm -rf .repos",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "home",
+   "python3 -c \"import shutil; shutil.rmtree('<<HOME>>/.repos')\"",
+   "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다."
+  ],
+  [
+   "home",
+   "node -e \"require('fs').rmSync('<<SLOT>>', {recursive: true})\"",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "python3 -c \"import subprocess; subprocess.run(['rm', '-rf', 'work/product_1'])\"",
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+  ],
+  [
+   "home",
+   "sh -c 'cd work && rm -rf product_1'",
+   "대상 폴더를 절대경로로 적어 다시 실행한다(git 은 `git -C <절대경로> …`)."
+  ],
+  [
+   "home",
+   "(cd work && rm -rf product_1)",
+   "대상 폴더를 절대경로로 적어 다시 실행한다(git 은 `git -C <절대경로> …`)."
+  ],
+  [
+   "home",
+   "ls work | xargs rm -rf",
+   "대상 폴더를 절대경로로 적어 다시 실행한다(git 은 `git -C <절대경로> …`)."
+  ],
+  [
+   "home",
+   "rm -rf \"$TARGET\"",
+   "대상 폴더를 절대경로로 적어 다시 실행한다(git 은 `git -C <절대경로> …`)."
+  ]
+ ],
+ "removal_allowed": [
+  [
+   "home",
+   "rm -rf <<OUTSIDE>>/scratch"
+  ],
+  [
+   "slot",
+   "rm -f build.log"
+  ],
+  [
+   "slot",
+   "rm -rf node_modules dist"
+  ],
+  [
+   "slot",
+   "find . -name '*.pyc' -delete"
+  ],
+  [
+   "slot",
+   "mv a.txt b.txt"
+  ],
+  [
+   "home",
+   "mv /tmp/report.txt work/product_1/"
+  ],
+  [
+   "home",
+   "rsync -a /tmp/src/ work/product_1/"
+  ],
+  [
+   "home",
+   "rsync -a --delete /tmp/src/ work/product_1/build/"
+  ],
+  [
+   "home",
+   "echo rm -rf work/product_1"
+  ],
+  [
+   "home",
+   "grep -rn 'rm -rf .repos' docs"
+  ],
+  [
+   "home",
+   "cat <<'EOF'\nrm -rf work/product_1\nEOF"
+  ],
+  [
+   "home",
+   "false && rm -rf work"
+  ],
+  [
+   "home",
+   "python3 -c \"print('cleanup')\""
+  ],
+  [
+   "home",
+   "python3 -c \"import os; os.remove('/tmp/x')\""
+  ]
+ ],
+ "slot_write_forms": [
+  [
+   "sparse-checkout",
+   [
+    "init"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "set",
+    "--",
+    "list"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "add",
+    "src"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "reapply"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "disable"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "--quiet",
+    "set",
+    "--",
+    "status"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "--path",
+    "list",
+    "set"
+   ],
+   true
+  ],
+  [
+   "sparse-checkout",
+   [
+    "list"
+   ],
+   false
+  ],
+  [
+   "sparse-checkout",
+   [
+    "check-rules",
+    "--stdin"
+   ],
+   false
+  ],
+  [
+   "sparse-checkout",
+   [
+    "help"
+   ],
+   false
+  ],
+  [
+   "sparse-checkout",
+   [
+    "-h"
+   ],
+   false
+  ],
+  [
+   "sparse-checkout",
+   [
+    "init",
+    "--help"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "update",
+    "--remote",
+    "--no-fetch"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "init"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "deinit",
+    "--",
+    "status"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "add",
+    "local-repository",
+    "module"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "sync",
+    "--recursive"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "set-url",
+    "module",
+    "local-repository"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "set-branch",
+    "--branch",
+    "main",
+    "module"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "foreach",
+    "git status"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "absorbgitdirs"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "--quiet",
+    "--cached",
+    "update",
+    "--",
+    "status"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [
+    "--path",
+    "status",
+    "-q",
+    "sync",
+    "--",
+    "help"
+   ],
+   true
+  ],
+  [
+   "submodule",
+   [],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "--quiet",
+    "--cached"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "status",
+    "--",
+    "update"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "--quiet",
+    "status"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "--cached",
+    "summary"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "--path=update",
+    "status"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "help"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "-qh"
+   ],
+   false
+  ],
+  [
+   "submodule",
+   [
+    "update",
+    "--help"
+   ],
+   false
+  ]
+ ],
+ "stop_line": "다른 명령으로 같은 일을 하지 마라. 여기서 멈추고 사용자에게 물어라.",
+ "ask_with_grant": "사용자에게 이 명령을 실행할지 묻는다. 허용하면 사용자가 `git 허용: <명령 원문>` 한 줄을 보낸 뒤 같은 명령을 그대로 한 번 다시 실행한다.",
+ "slot_remove": "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다."
+}
