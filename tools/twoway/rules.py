@@ -121,6 +121,13 @@
   차가 60초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다(두 판을 차례로 돌리는 사이의 초다. 느린 Windows 에서 10초를 넘는다).
   그 밖의 칸은 그대로 맞댄다.
   인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_handoff.py` 를 더한다.
+- log·adr·domain 묶음의 규칙 둘(R5-02, `logadr_python_outputs`·`logadr_python_tree`, Python 쪽만 고쳐 쓴다):
+  명령 표기(R5-02 다른 동작 15): archive 조각 머리 `` > `pm_log.py archive -- ``, checkpoint 중단 글의 `pm_bootstrap.py --task 이름`,
+  모순 안내 재생성 줄의 `python3 .project_manager/tools/contradiction_lint.py` 를 `pm log archive`·`pm bootstrap`·
+  `pm adr contradiction-lint` 로 바꾼다. 끝 파일은 log/archive 아래 파일만, 두 판이 다를 때만 본다.
+  현지 날짜: 장치가 실행 환경으로 잰 현지 날짜(Python 실행 직전, Rust 실행 직후)가 다를 때만 Python 출력과 두 판이 다른 끝 파일의
+  Python 날짜를 Rust 날짜로 바꾼다.
+  인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_log.py`·`pm_adr.py`·`contradiction_lint.py`·`domain` 을 더한다.
 """
 import datetime
 import json
@@ -214,7 +221,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -1295,6 +1302,68 @@ def handoff_python_state(python_state: dict, rust_state: dict, python_stdout: by
     return state, [name for name in RULE_NAMES if name in applied]
 
 
+# ── log·adr·domain 묶음의 규칙 둘(R5-02 설계 13.1절, `logadr.py`, Python 쪽만 고쳐 쓴다) ──────────────────────────
+
+# 규칙 '명령 표기' 의 대상 글(R5-02 다른 동작 15). archive 조각 머리, checkpoint 중단 글, 모순 안내의 재생성 줄.
+_LOGADR_NOTATIONS = (
+    ("> `pm_log.py archive --", "> `pm log archive --"),
+    ("이 세션에서 pm_bootstrap.py --task 이름 으로 task 를 연다.", "이 세션에서 pm bootstrap --task 이름 으로 task 를 연다."),
+    ("  프롬프트 재생성: python3 .project_manager/tools/contradiction_lint.py ", "  프롬프트 재생성: pm adr contradiction-lint "),
+)
+_LOGADR_ARCHIVE_PREFIX = ".project_manager/wiki/log/archive/"
+
+
+def _logadr_notation(text: str) -> str:
+    for old, new in _LOGADR_NOTATIONS:
+        text = text.replace(old, new)
+    return text
+
+
+def _logadr_dates(run_dates: tuple[str, str]) -> tuple[str, str] | None:
+    """규칙 '현지 날짜' 를 걸 두 날짜 — 두 실행 사이에 자정이 지나 잰 현지 날짜가 다를 때만."""
+    return None if run_dates[0] == run_dates[1] else run_dates
+
+
+def logadr_python_outputs(python_stdout: bytes, python_stderr: bytes,
+                          run_dates: tuple[str, str]) -> tuple[bytes, bytes, list[str]]:
+    """log·adr·domain 묶음의 Python 표준 출력·오류에 규칙 '명령 표기'·'현지 날짜' 를 건다(글을 바꾼 규칙만 돌려준다)."""
+    applied: set[str] = set()
+    out, err = python_stdout.decode("utf-8", "replace"), python_stderr.decode("utf-8", "replace")
+    noted_out, noted_err = _logadr_notation(out), _logadr_notation(err)
+    if (noted_out, noted_err) != (out, err):
+        applied.add(RULE_COMMAND_NOTATION)
+    dates = _logadr_dates(run_dates)
+    if dates is not None and (dates[0] in noted_out or dates[0] in noted_err):
+        noted_out, noted_err = noted_out.replace(*dates), noted_err.replace(*dates)
+        applied.add(RULE_LOCAL_DATE)
+    if not applied:
+        return python_stdout, python_stderr, []
+    return noted_out.encode("utf-8"), noted_err.encode("utf-8"), [name for name in RULE_NAMES if name in applied]
+
+
+def logadr_python_tree(python_tree: dict, rust_tree: dict, run_dates: tuple[str, str]) -> tuple[dict, list[str]]:
+    """log·adr·domain 묶음의 Python 끝 파일(사례 폴더 기준 `/` 경로)에 규칙을 건다 — archive 조각 머리의 명령 표기, 두 실행의 현지 날짜가 다를 때 두 판이
+    다른 파일의 날짜. 규칙이 바꾼 파일만 바뀐다."""
+    applied: set[str] = set()
+    tree = dict(python_tree)
+    dates = _logadr_dates(run_dates)
+    for path, data in python_tree.items():
+        if rust_tree.get(path) == data:
+            continue
+        text = data.decode("utf-8", "replace")
+        if path.startswith(_LOGADR_ARCHIVE_PREFIX) or "/" + _LOGADR_ARCHIVE_PREFIX in path:
+            noted = _logadr_notation(text)
+            if noted != text:
+                applied.add(RULE_COMMAND_NOTATION)
+                text = noted
+        if dates is not None and dates[0] in text:
+            text = text.replace(*dates)
+            applied.add(RULE_LOCAL_DATE)
+        if text.encode("utf-8") != data:
+            tree[path] = text.encode("utf-8")
+    return tree, [name for name in RULE_NAMES if name in applied]
+
+
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
@@ -1587,6 +1656,32 @@ def self_check() -> int:
         (explain(b"", dot_py, b"", dot_rs.replace(b"x (", b"y ("), 1), None),
         (explain(b"", dot_py, b"", dot_py, 1), None),
         (explain(b"", "a.: 'x'\n".encode(), b"", "a: 'x'\n".encode(), 1), None),
+    ])
+    # log·adr·domain 묶음(R5-02): 명령 표기는 정한 글만, 현지 날짜는 두 실행의 날짜가 다를 때만.
+    slice_py = b"> `pm_log.py archive --keep-last 1` x"
+    slice_rs = b"> `pm log archive --keep-last 1` x"
+    archive_key = _LOGADR_ARCHIVE_PREFIX + "0001-a_to_b.md"
+    same_day, crossed = ("2026-12-11", "2026-12-11"), ("2026-12-11", "2026-12-12")
+    cases.extend([
+        (logadr_python_outputs(b"", "  프롬프트 재생성: python3 .project_manager/tools/contradiction_lint.py --new-adr ADR-0002 x\n".encode(), same_day),
+         (b"", "  프롬프트 재생성: pm adr contradiction-lint --new-adr ADR-0002 x\n".encode(), [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b"python3 .project_manager/tools/contradiction_lint.py\n", b"", same_day),
+         (b"python3 .project_manager/tools/contradiction_lint.py\n", b"", [])),
+        (logadr_python_outputs(b"created: 2026-12-11\n", b"", crossed), (b"created: 2026-12-12\n", b"", [RULE_LOCAL_DATE])),
+        (logadr_python_outputs(b"created: 2026-12-11\n", b"", same_day), (b"created: 2026-12-11\n", b"", [])),
+        (logadr_python_tree({archive_key: slice_py}, {archive_key: slice_rs}, same_day), ({archive_key: slice_rs}, [RULE_COMMAND_NOTATION])),
+        (logadr_python_tree({"A/" + archive_key: slice_py}, {"A/" + archive_key: slice_rs}, same_day),
+         ({"A/" + archive_key: slice_rs}, [RULE_COMMAND_NOTATION])),
+        (logadr_python_tree({"x.md": slice_py}, {"x.md": slice_rs}, same_day), ({"x.md": slice_py}, [])),
+        (logadr_python_tree({"A/log/archive/x.md": slice_py}, {"A/log/archive/x.md": slice_rs}, same_day), ({"A/log/archive/x.md": slice_py}, [])),
+        (logadr_python_tree({"a": b"## [2026-12-11] x"}, {"a": b"## [2026-12-12] x"}, crossed), ({"a": b"## [2026-12-12] x"}, [RULE_LOCAL_DATE])),
+        (logadr_python_tree({"a": b"## [2026-12-11] x"}, {"a": b"## [2026-12-12] x"}, same_day), ({"a": b"## [2026-12-11] x"}, [])),
+        (explain(b"", "usage: pm_log.py [-h]\npm_log.py: error: x\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2),
+         [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: domain [-h]\ndomain: error: x\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 2),
+         [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: pm_adr.py new [-h]\npm_adr.py new: error: x\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 1),
+         None),
     ])
     for index, (got, want) in enumerate(cases):
         if got != want:

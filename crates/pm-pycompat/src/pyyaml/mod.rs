@@ -2,14 +2,15 @@
 //!
 //! - 구문 분석은 `yaml-rust2` 의 이벤트 파서에 맡긴다.
 //! - 평문 스칼라의 타입 판정(YAML 1.1 암묵 규칙)과 값 생성은 PyYAML `resolver.py`·`constructor.py` 를 옮겼다.
-//! - 쓰기는 PyYAML `emitter.py` 의 블록 매핑·블록 시퀀스·빈 흐름 컬렉션·평문/작은따옴표/큰따옴표 스칼라
-//!   경로를 옮겼다. `safe_dump` 가 고르지 않는 경로(리터럴·접힘 블록, 비어 있지 않은 흐름 컬렉션, 별칭)는 없다.
+//! - 쓰기는 PyYAML `emitter.py` 의 블록 매핑·블록 시퀀스·흐름 컬렉션·평문/작은따옴표/큰따옴표 스칼라 경로를 옮겼다.
+//!   비어 있지 않은 흐름 컬렉션은 `safe_dump_flow`(`default_flow_style=True`)만 쓴다. `safe_dump` 가 고르지 않는 경로(리터럴·접힘
+//!   블록, 별칭)는 없다.
 
 mod emit;
 mod load;
 mod resolve;
 
-pub use emit::{py_float_repr, safe_dump};
+pub use emit::{py_float_repr, safe_dump, safe_dump_flow};
 pub use load::{safe_load, LoadError};
 pub use resolve::{resolve_plain, ImplicitTag};
 

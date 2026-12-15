@@ -4,6 +4,8 @@
 #[cfg(test)]
 extern crate self as pm_infra;
 
+pub mod adr_contradiction;
+pub mod adr_issue;
 pub mod agent_cards;
 pub mod areas_lint;
 pub mod areas_store;
@@ -56,6 +58,7 @@ pub mod finish_store;
 pub mod exit_report;
 pub mod fnmatch;
 pub mod freshness_lint;
+pub mod freshness_pin;
 pub mod fs;
 pub mod git;
 pub mod git_hooks;

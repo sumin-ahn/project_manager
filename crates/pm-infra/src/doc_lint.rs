@@ -666,4 +666,12 @@ mod tests {
         let findings = lint_domain(&ctx(&kit, &ScriptedGit::new())).unwrap();
         assert_eq!(kinds(&findings), [("에이".to_string(), "orphan".to_string()), ("비".to_string(), "orphan".to_string())]);
     }
+
+    /// `test_board_lint.py` 의 `test_lint_domain_graceful_when_dir_missing` — domain 폴더가 없으면 발견 0(git 을 부르지 않는다).
+    #[test]
+    fn lint_domain_graceful_when_dir_missing() {
+        let kit = Kit::bare();
+        assert!(!kit.domain().exists());
+        assert!(lint_domain(&ctx(&kit, &ScriptedGit::new())).unwrap().is_empty());
+    }
 }

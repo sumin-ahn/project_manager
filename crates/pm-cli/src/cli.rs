@@ -223,6 +223,15 @@ pub enum BoardCommand {
     Regression(RegressionArgs),
     LiveTest(LiveTestArgs),
     GitGrant(GitGrantArgs),
+    VerifiedAtRepin(RepinArgs),
+}
+
+/// `verified-at-repin --repo self|upstream [--sha S] [--page P]... [--dry-run]` (R5-02). `--page` 를 하나도 주지 않으면 None(전체).
+pub struct RepinArgs {
+    pub repo: String,
+    pub sha: Option<String>,
+    pub pages: Option<Vec<String>>,
+    pub dry_run: bool,
 }
 
 /// `git-grant --session <ID> --cwd <경로>` — 사용자 프롬프트 훅 전용(도움말에서 숨김, R7-02).
@@ -280,6 +289,7 @@ impl BoardCommand {
             BoardCommand::Regression(_) => "regression",
             BoardCommand::LiveTest(_) => "live-test",
             BoardCommand::GitGrant(_) => "git-grant",
+            BoardCommand::VerifiedAtRepin(_) => "verified-at-repin",
         }
     }
 }
@@ -298,6 +308,12 @@ pub enum PmCommand {
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
     Handoff(crate::handoff::HandoffArgs),
+    /// `pm log tail|archive|checkpoint` (R5-02).
+    Log(crate::log::LogCommand),
+    /// `pm adr new|contradiction-lint` (R5-02).
+    Adr(crate::adr::AdrCommand),
+    /// `pm domain list|affected|capture|capture-draft|coverage|lint` (R5-02).
+    Domain(crate::domain::DomainCommand),
     Help { text: String, exit: Exit },
 }
 
@@ -383,7 +399,17 @@ fn board_subcommands() -> Vec<Command> {
     commands.push(init_command());
     commands.extend(r404_subcommands());
     commands.push(git_grant_subcommand());
+    commands.push(repin_subcommand());
     commands
+}
+
+/// R5-02 하위 명령 — `verified-at-repin`(Python `board_cmd` 의 파서 12줄, `--page` 는 되풀이).
+fn repin_subcommand() -> Command {
+    Command::new("verified-at-repin")
+        .arg(value("repo").long("repo").required(true).value_parser(["self", "upstream"]))
+        .arg(value("sha").long("sha"))
+        .arg(value("pages").long("page").value_name("REPO_RELATIVE_PATH").action(ArgAction::Append))
+        .arg(dry_run())
 }
 
 /// `add_identity_args` — 폴더를 고르는 `--repo`·`--slot`·`--task`.
@@ -644,6 +670,9 @@ pub fn command() -> Command {
         .subcommand(crate::handoff::handoff_command())
         .subcommand(crate::hook_git::hook_command())
         .subcommand(crate::delegate_cli::delegate_command())
+        .subcommand(crate::log::log_command())
+        .subcommand(crate::adr::adr_command())
+        .subcommand(crate::domain::domain_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -659,6 +688,9 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::handoff::HANDOFF_COMMAND => return Ok(Invocation { home, command: PmCommand::Handoff(crate::handoff::parse_handoff(board)) }),
         "hook" => return Ok(Invocation { home, command: crate::hook_git::parse_hook(board) }),
         crate::delegate_cli::DELEGATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Delegate(crate::delegate_cli::parse_delegate(board)?) }),
+        crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
+        crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),
+        crate::domain::DOMAIN_COMMAND => return Ok(Invocation { home, command: crate::domain::parse_domain(board) }),
         _ => {}
     }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");
@@ -711,9 +743,20 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         other => parse_r210(other, m)
             .or_else(|| parse_r404(other, m))
             .or_else(|| (other == "git-grant").then(|| BoardCommand::GitGrant(GitGrantArgs { session: required(m, "session"), cwd: required(m, "cwd") })))
+            .or_else(|| (other == "verified-at-repin").then(|| BoardCommand::VerifiedAtRepin(repin_args(m))))
             .unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command: PmCommand::Board(command) })
+}
+
+/// `verified-at-repin` 의 해석 값.
+fn repin_args(m: &ArgMatches) -> RepinArgs {
+    RepinArgs {
+        repo: required(m, "repo"),
+        sha: text(m, "sha"),
+        pages: m.get_many::<String>("pages").map(|pages| pages.cloned().collect()),
+        dry_run: m.get_flag("dry_run"),
+    }
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -784,7 +827,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 26] = [
+        let table: [(&str, &[&str], &[&str]); 27] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -811,6 +854,7 @@ mod tests {
             ("regression", &["cwd", "repo", "slot", "task"], &["action"]),
             ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
             ("git-grant", &["cwd", "session"], &[]),
+            ("verified-at-repin", &["dry-run", "page", "repo", "sha"], &[]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
@@ -825,7 +869,7 @@ mod tests {
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
         let without_ticket =
-            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test", "git-grant"];
+            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test", "git-grant", "verified-at-repin"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }

@@ -1,0 +1,5793 @@
+{
+ "cases": [
+  {
+   "name": "L01 tail",
+   "cmd": "log",
+   "args": [
+    "tail"
+   ]
+  },
+  {
+   "name": "L02 tail 여럿",
+   "cmd": "log",
+   "args": [
+    "tail"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L03 tail 머리만",
+   "cmd": "log",
+   "args": [
+    "tail"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 머리말만\n"
+    ]
+   ]
+  },
+  {
+   "name": "L05 tail 끝 공백",
+   "cmd": "log",
+   "args": [
+    "tail"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-10] fix | 끝 공백 \n\n- x  \n\n\n"
+    ]
+   ]
+  },
+  {
+   "name": "L06 archive keep 1 미리보기",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "1",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L07 archive keep 2",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "2"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L08 archive keep 할 일 없음",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "9"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L09 archive before",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-12-05"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L10 archive before 할 일 없음",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-01-01"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L11 archive before 미리보기",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-12-06",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L12 archive 갈래 없음",
+   "cmd": "log",
+   "args": [
+    "archive"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L13 archive 둘 다",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-12-05",
+    "--keep-last",
+    "1"
+   ]
+  },
+  {
+   "name": "L14 archive 틀린 날짜",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-13-01"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L15 archive 붙인 날짜",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "20261202"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L16 archive keep 0",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "0"
+   ]
+  },
+  {
+   "name": "L17 archive keep 글",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "x"
+   ]
+  },
+  {
+   "name": "L18 archive keep 음수",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "-1"
+   ]
+  },
+  {
+   "name": "L20 archive CRLF",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "1"
+   ],
+   "prep": [
+    [
+     "@bytes",
+     ".project_manager/wiki/log/current.md",
+     "IyBIDQoNCiMjIFsyMDI2LTEyLTAxXSBmaXggfCBhDQoNCi0geA0KIyMgWzIwMjYtMTItMDJdIGZpeCB8IGINCi0geQ0K"
+    ]
+   ]
+  },
+  {
+   "name": "L21 archive 있는 조각 뒤",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/log/archive/0003-old.md",
+     "x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L23 archive 틀린 항목 날짜 keep",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-13-45] fix | 틀린 날짜\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L24 checkpoint",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1"
+   ]
+  },
+  {
+   "name": "L25 checkpoint UTC+14",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1"
+   ],
+   "tz": "XXX-14"
+  },
+  {
+   "name": "L26 checkpoint task 없음",
+   "cmd": "log",
+   "args": [
+    "checkpoint"
+   ]
+  },
+  {
+   "name": "L27 checkpoint 빈 task",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    ""
+   ]
+  },
+  {
+   "name": "L28 checkpoint 슬롯 이름",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "code_1"
+   ]
+  },
+  {
+   "name": "L29 checkpoint 틀린 이름",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "a/b"
+   ]
+  },
+  {
+   "name": "L30 checkpoint 등록 안 된 task",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "foo_1"
+   ]
+  },
+  {
+   "name": "L32 checkpoint 끝 개행 없음",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작."
+    ]
+   ]
+  },
+  {
+   "name": "L33 checkpoint manual",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1",
+    "--trigger",
+    "manual"
+   ]
+  },
+  {
+   "name": "L35 하위 명령 없음",
+   "cmd": "log",
+   "args": []
+  },
+  {
+   "name": "L36 모르는 하위 명령",
+   "cmd": "log",
+   "args": [
+    "bogus"
+   ]
+  },
+  {
+   "name": "L37 tail 남는 인자",
+   "cmd": "log",
+   "args": [
+    "tail",
+    "x"
+   ]
+  },
+  {
+   "name": "L38 앞부분 줄인 인자",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L39 되풀이한 인자",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "3",
+    "--keep-last",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "L40 checkpoint 되풀이 task",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "a",
+    "--task",
+    "b"
+   ]
+  },
+  {
+   "name": "L42 checkpoint CRLF log",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1"
+   ],
+   "prep": [
+    [
+     "@bytes",
+     ".project_manager/wiki/log/current.md",
+     "IyBIDQoNCiMjIFsyMDI2LTEyLTAxXSBmaXggfCBhDQo="
+    ]
+   ]
+  },
+  {
+   "name": "L43 archive 머리 없는 log",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "## [2026-12-01] fix | a\n\n## [2026-12-02] fix | b\n"
+    ]
+   ]
+  },
+  {
+   "name": "L44 archive before UTC+14",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--before",
+    "2026-12-05"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ],
+   "tz": "XXX-14"
+  },
+  {
+   "name": "L45 tail UTF-8 아님",
+   "cmd": "log",
+   "args": [
+    "tail"
+   ],
+   "prep": [
+    [
+     "@bytes",
+     ".project_manager/wiki/log/current.md",
+     "IyBICgojIyBbMjAyNi0xMi0wMV0geAr/Cg=="
+    ]
+   ]
+  },
+  {
+   "name": "L49 archive keep 개수와 같음",
+   "cmd": "log",
+   "args": [
+    "archive",
+    "--keep-last",
+    "5"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/current.md",
+     "# Project Log\n\n> 프로젝트 운영 작업의 시간순 기록.\n\n## [2026-11-30] create | Project wiki initialized\n\n- 시작.\n\n## [2026-12-01] fix | 첫째 항목\n\n- 내용 1\n\n## [2026-12-05] decide | 둘째 항목\n\n- 내용 2\n\n## [2026-12-05] ticket | 셋째 항목\n\n- 내용 3\n\n## [2026-12-09] checkpoint | (task:t1) — manual\n\n- 구간: x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A04 발행",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u@example.com/t1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A05 amends",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u@example.com/t1",
+    "--amends",
+    "ADR-0001"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/note.md",
+     "# 메모\n\n이것은 [[ADR-0001]] 과 [[adr-1]] 그리고 [[ADR-001|별칭]].\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/specs/s.md",
+     "# 스펙\n\n[[ADR-0002]] 만.\n"
+    ]
+   ]
+  },
+  {
+   "name": "A06 supersedes",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u@example.com/t1",
+    "--supersedes",
+    "2"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/note.md",
+     "# 메모\n\n이것은 [[ADR-0001]] 과 [[adr-1]] 그리고 [[ADR-001|별칭]].\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/specs/s.md",
+     "# 스펙\n\n[[ADR-0002]] 만.\n"
+    ]
+   ]
+  },
+  {
+   "name": "A07 refines·related·tags",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--refines",
+    "adr-1",
+    "--related",
+    "ADR-0002, T-0001",
+    "--tags",
+    "b,c",
+    "--tags",
+    "d"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A10 amends 미리보기",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "ADR-0001",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/note.md",
+     "# 메모\n\n이것은 [[ADR-0001]] 과 [[adr-1]] 그리고 [[ADR-001|별칭]].\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/specs/s.md",
+     "# 스펙\n\n[[ADR-0002]] 만.\n"
+    ]
+   ]
+  },
+  {
+   "name": "A11 slug 대문자",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "x",
+    "--slug",
+    "Bad"
+   ]
+  },
+  {
+   "name": "A12 slug 경로",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "x",
+    "--slug",
+    "../x"
+   ]
+  },
+  {
+   "name": "A13 slug 공백",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "x",
+    "--slug",
+    " "
+   ]
+  },
+  {
+   "name": "A14 틀린 amends ID",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--amends",
+    "X-1"
+   ]
+  },
+  {
+   "name": "A15 title 없음",
+   "cmd": "adr",
+   "args": [
+    "--slug",
+    "a"
+   ]
+  },
+  {
+   "name": "A16 틀린 scope",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--scope",
+    "other"
+   ]
+  },
+  {
+   "name": "A17 mission proposed",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--scope",
+    "mission",
+    "--status",
+    "proposed"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A18 특수 글자 제목",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "A: B #c 'q' \"d\"",
+    "--slug",
+    "sp",
+    "--author",
+    "u: v"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A19 긴 제목",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 아주 긴 제목 ",
+    "--slug",
+    "long",
+    "--author",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A23 이미 amended 인 대상",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: amended\namended_by: [ADR-0002]\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n| [0001](0001-first.md) | 첫 결정 | [[ADR-0002]] | x |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A24 author 정체성",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A24b author 정체성 UTC+14",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ],
+   "tz": "XXX-14"
+  },
+  {
+   "name": "A28 되풀이 title",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "a",
+    "--title",
+    "b",
+    "--slug",
+    "s",
+    "--author",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A29 앞부분 줄인 인자",
+   "cmd": "adr",
+   "args": [
+    "--tit",
+    "a",
+    "--sl",
+    "s",
+    "--auth",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A30 하위 명령 없음",
+   "cmd": "adr0",
+   "args": []
+  },
+  {
+   "name": "A33 같은 번호 둘",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-dup.md",
+     "---\ntitle: 중복\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 중복\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A35 같은 대상 둘",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "1",
+    "--amends",
+    "ADR-0001"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A36 CRLF README",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\r\ntitle: Architecture Decision Records\r\ntype: index\r\n---\r\n\r\n# Decisions (ADR)\r\n\r\n## Accepted (live · 완전 권위)\r\n\r\n| # | Title | Date | Tags |\r\n|---|---|---|---|\r\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\r\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\r\n\r\n## Superseded (대체됨)\r\n\r\n| # | Title | superseded_by | 무엇이 바뀌었나 |\r\n|---|---|---|---|\r\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\r\n\r\n## Amended (유효 · 후속이 일부 개정)\r\n\r\n| # | Title | amended_by | 무엇이 바뀌었나 |\r\n|---|---|---|---|\r\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\r\n\r\n## 새 ADR 추가 절차\r\n\r\n1. x\r\n"
+    ]
+   ]
+  },
+  {
+   "name": "A37 CRLF 대상",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\r\ntitle: 첫 결정\r\ncreated: 2026-12-01\r\nupdated: 2026-12-01\r\nauthor: synth@example.com/t1\r\ntype: decision\r\nstatus: accepted\r\nscope: internal-process\r\nrelated: []\r\ntags: [a]\r\n---\r\n\r\n# ADR-0001 — 첫 결정\r\n\r\n본문 [[ADR-0002]] 참조.\r\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A38 대상 status 없음",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--amends",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A39 큰 번호",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/12345-big.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A40 제목 줄바꿈",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "줄\n바꿈",
+    "--slug",
+    "nl",
+    "--author",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A41 빈 제목",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "",
+    "--slug",
+    "et",
+    "--author",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A42 tags 따옴표",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--tags",
+    "a:b",
+    "--related",
+    "#x"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A44 대상 back-ref 한 줄",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "새 결정",
+    "--slug",
+    "new-one",
+    "--author",
+    "u",
+    "--supersedes",
+    "1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nsuperseded_by: ADR-0009, ADR-0010\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "A45 숫자로 시작하는 slug",
+   "cmd": "adr",
+   "args": [
+    "--title",
+    "x",
+    "--slug",
+    "9lives",
+    "--author",
+    "u"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "C01 대상 없음",
+   "cmd": "cl",
+   "args": [
+    "--new-adr",
+    "ADR-0003"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "C02 amends",
+   "cmd": "cl",
+   "args": [
+    "--new-adr",
+    "ADR-0002",
+    "--amends",
+    "ADR-0001"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/note.md",
+     "# 메모\n\n이것은 [[ADR-0001]] 과 [[adr-1]] 그리고 [[ADR-001|별칭]].\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/specs/s.md",
+     "# 스펙\n\n[[ADR-0002]] 만.\n"
+    ]
+   ]
+  },
+  {
+   "name": "C03 프롬프트",
+   "cmd": "cl",
+   "args": [
+    "--new-adr",
+    "2",
+    "--amends",
+    "1",
+    "--show-prompt"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/note.md",
+     "# 메모\n\n이것은 [[ADR-0001]] 과 [[adr-1]] 그리고 [[ADR-001|별칭]].\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/specs/s.md",
+     "# 스펙\n\n[[ADR-0002]] 만.\n"
+    ]
+   ]
+  },
+  {
+   "name": "C05 범위 없음",
+   "cmd": "cl",
+   "args": [
+    "--new-adr",
+    "ADR-0002",
+    "--amends",
+    "ADR-0050"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ]
+   ]
+  },
+  {
+   "name": "C06 필수 인자 없음",
+   "cmd": "cl",
+   "args": []
+  },
+  {
+   "name": "C09 큰 파일 발췌",
+   "cmd": "cl",
+   "args": [
+    "--new-adr",
+    "ADR-0002",
+    "--amends",
+    "1",
+    "--show-prompt"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/big.md",
+     "줄 0\n줄 1\n줄 2\n줄 3\n줄 4\n줄 5\n줄 6\n줄 7\n줄 8\n줄 9\n줄 10\n줄 11\n줄 12\n줄 13\n줄 14\n줄 15\n줄 16\n줄 17\n줄 18\n줄 19\n줄 20 [[ADR-0001]]\n줄 21\n줄 22\n줄 23\n줄 24\n줄 25\n줄 26\n줄 27\n줄 28\n줄 29\n줄 30\n줄 31\n줄 32\n줄 33\n줄 34\n줄 35\n줄 36\n줄 37\n줄 38\n줄 39\n줄 40\n줄 41\n줄 42\n줄 43\n줄 44\n줄 45\n줄 46\n줄 47\n줄 48\n줄 49\n줄 50\n줄 51\n줄 52\n줄 53\n줄 54\n줄 55\n줄 56\n줄 57\n줄 58\n줄 59\n줄 60\n줄 61\n줄 62\n줄 63\n줄 64\n줄 65\n줄 66\n줄 67\n줄 68\n줄 69\n줄 70\n줄 71\n줄 72\n줄 73\n줄 74\n줄 75\n줄 76\n줄 77\n줄 78\n줄 79\n줄 80\n줄 81\n줄 82\n줄 83\n줄 84\n줄 85\n줄 86\n줄 87\n줄 88\n줄 89\n줄 90\n줄 91\n줄 92\n줄 93\n줄 94\n줄 95\n줄 96\n줄 97\n줄 98\n줄 99\n줄 100\n줄 101\n줄 102\n줄 103\n줄 104\n줄 105\n줄 106\n줄 107\n줄 108\n줄 109\n줄 110\n줄 111\n줄 112\n줄 113\n줄 114\n줄 115\n줄 116\n줄 117\n줄 118\n줄 119\n줄 120\n줄 121\n줄 122\n줄 123\n줄 124\n줄 125\n줄 126\n줄 127\n줄 128\n줄 129\n줄 130\n줄 131\n줄 132\n줄 133\n줄 134\n줄 135\n줄 136\n줄 137\n줄 138\n줄 139\n줄 140\n줄 141\n줄 142\n줄 143\n줄 144\n줄 145\n줄 146\n줄 147\n줄 148\n줄 149\n줄 150 [[ADR-0001]]\n줄 151\n줄 152\n줄 153\n줄 154\n줄 155\n줄 156\n줄 157\n줄 158\n줄 159\n줄 160\n줄 161\n줄 162\n줄 163\n줄 164\n줄 165\n줄 166\n줄 167\n줄 168\n줄 169\n줄 170\n줄 171\n줄 172\n줄 173\n줄 174\n줄 175\n줄 176\n줄 177\n줄 178\n줄 179\n줄 180\n줄 181\n줄 182\n줄 183\n줄 184\n줄 185\n줄 186\n줄 187\n줄 188\n줄 189\n줄 190\n줄 191\n줄 192\n줄 193\n줄 194\n줄 195\n줄 196\n줄 197\n줄 198\n줄 199\n줄 200\n줄 201\n줄 202\n줄 203\n줄 204\n줄 205\n줄 206\n줄 207\n줄 208\n줄 209\n줄 210\n줄 211\n줄 212\n줄 213\n줄 214\n줄 215\n줄 216\n줄 217\n줄 218\n줄 219\n줄 220\n줄 221\n줄 222\n줄 223\n줄 224\n줄 225\n줄 226\n줄 227\n줄 228\n줄 229\n줄 230 [[ADR-0001]]\n줄 231\n줄 232\n줄 233\n줄 234\n줄 235\n줄 236\n줄 237\n줄 238\n줄 239\n줄 240\n줄 241\n줄 242\n줄 243\n줄 244\n줄 245\n줄 246\n줄 247\n줄 248\n줄 249\n줄 250\n줄 251\n줄 252\n줄 253\n줄 254\n줄 255\n줄 256\n줄 257\n줄 258\n줄 259\n"
+    ]
+   ]
+  },
+  {
+   "name": "C10 따옴표 제목",
+   "cmd": "cl",
+   "args": [
+    "--new-adr",
+    "ADR-0002",
+    "--amends",
+    "1",
+    "--show-prompt"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0001-first.md",
+     "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/0002-second.md",
+     "---\ntitle: '따옴표: 제목'\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/decisions/README.md",
+     "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0009](0009-old.md) | 옛 결정 | [[ADR-0002]] | 대체됨 |\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n| [0008](0008-old.md) | 옛 결정 | [[ADR-0002]] | 바뀜 |\n\n## 새 ADR 추가 절차\n\n1. x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/raw/note.md",
+     "# 메모\n\n이것은 [[ADR-0001]] 과 [[adr-1]] 그리고 [[ADR-001|별칭]].\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/specs/s.md",
+     "# 스펙\n\n[[ADR-0002]] 만.\n"
+    ]
+   ]
+  },
+  {
+   "name": "D01 list 빈",
+   "cmd": "domain",
+   "args": [
+    "list"
+   ]
+  },
+  {
+   "name": "D02 list",
+   "cmd": "domain",
+   "args": [
+    "list"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D03 affected touches",
+   "cmd": "domain",
+   "args": [
+    "affected",
+    "--touches",
+    "src/a.py, docs/guide.md,,"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D04 affected ticket",
+   "cmd": "domain",
+   "args": [
+    "affected",
+    "--ticket",
+    "T-0001"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@touches",
+     "src/a.py",
+     "work/code_1/lib/x.py"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D05 없는 ticket",
+   "cmd": "domain",
+   "args": [
+    "affected",
+    "--ticket",
+    "T-0999"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D06 capture touches",
+   "cmd": "domain",
+   "args": [
+    "capture",
+    "--touches",
+    "src/a.py,new/file.py"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D07 capture 슬롯 touch",
+   "cmd": "domain",
+   "args": [
+    "capture",
+    "--tickets",
+    "T-0001"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@touches",
+     "work/code_1/lib/x.py",
+     "src/a.py"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D09 capture 없음",
+   "cmd": "domain",
+   "args": [
+    "capture",
+    "--touches",
+    " ,"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D10 capture 폴더 접기",
+   "cmd": "domain",
+   "args": [
+    "capture",
+    "--touches",
+    "big"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D11 capture 폴더 전부",
+   "cmd": "domain",
+   "args": [
+    "capture",
+    "--touches",
+    "big/",
+    "--all-gaps"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D12 초안",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "새 개념 페이지"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D13 초안 표준 입력",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "Stdin Page",
+    "--source",
+    "-",
+    "--covers",
+    "src/**, lib/**"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "stdin": "## 조사\n\n내용 한 줄\n```\n## 코드 안\n```\n"
+  },
+  {
+   "name": "D14 초안 홈 밖 파일",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "File Page",
+    "--source",
+    "{base}/draft-src.md",
+    "--type",
+    "research"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@write",
+     "../draft-src.md",
+     "# 제목\n\n본문\n"
+    ]
+   ]
+  },
+  {
+   "name": "D15 초안 없는 출처",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "X",
+    "--source",
+    "{base}/nosuch.md"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D18 초안 UTC+14",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "Date Page"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "tz": "XXX-14"
+  },
+  {
+   "name": "D19 초안 기호 제목",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "!!!"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D20 초안 UTF-8 아닌 출처",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "Bad",
+    "--source",
+    "{base}/draft-src.md"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@bytes",
+     "../draft-src.md",
+     "/wo="
+    ]
+   ]
+  },
+  {
+   "name": "D22 초안 홈 안 출처",
+   "cmd": "domain",
+   "args": [
+    "capture-draft",
+    "--title",
+    "In Home",
+    "--source",
+    "docs/guide.md"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D23 coverage",
+   "cmd": "domain",
+   "args": [
+    "coverage"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D24 lint",
+   "cmd": "domain",
+   "args": [
+    "lint"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "D25 lint 빈",
+   "cmd": "domain",
+   "args": [
+    "lint"
+   ]
+  },
+  {
+   "name": "D26 하위 명령 없음",
+   "cmd": "domain",
+   "args": []
+  },
+  {
+   "name": "D27 affected 둘 다",
+   "cmd": "domain",
+   "args": [
+    "affected",
+    "--ticket",
+    "T-0001",
+    "--touches",
+    "a"
+   ]
+  },
+  {
+   "name": "D28 capture 빈칸·쉼표 나열",
+   "cmd": "domain",
+   "args": [
+    "capture",
+    "--tickets",
+    "T-0001,T-0002",
+    "T-0001"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@touches",
+     "src/a.py"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V01 self 미리보기",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V02 self",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V04 틀린 sha",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--sha",
+    "deadbeef"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V05 page",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--page",
+    ".project_manager/wiki/domain/alpha.md",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V06 없는 page",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--page",
+    "nosuch.md"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V07 밖 page",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--page",
+    "../x.md"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V08 covers 없는 page",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--page",
+    ".project_manager/wiki/domain/nocov.md"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V09 upstream",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "upstream",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@repo",
+     "up"
+    ],
+    [
+     "@conf",
+     "upstream.path",
+     "{base}/up"
+    ]
+   ]
+  },
+  {
+   "name": "V11 여러 줄 repo",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/gamma.md",
+     "---\ntitle: 감마\ncovers: [src/**]\nrepo: >\n  self\nupdated: 2026-12-01\n---\n본문\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V12 repo 없음",
+   "cmd": "repin",
+   "args": []
+  },
+  {
+   "name": "V13 HEAD 글",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--sha",
+    "HEAD"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ]
+  },
+  {
+   "name": "V14 UTC+14",
+   "cmd": "repin",
+   "args": [
+    "--repo",
+    "self",
+    "--dry-run"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/domain/alpha.md",
+     "---\ntitle: 알파\ntype: concept\ncovers:\n  - src/**\nupdated: 2026-12-01\n---\n\n# 알파\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/beta.md",
+     "---\ntitle: 베타\ntype: concept\ncovers:\n  - docs/guide.md\nrepo: self\nverified_at: \"0000000000000000000000000000000000000000\"\nupdated: 2026-12-01\n---\n\n# 베타\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/nocov.md",
+     "---\ntitle: 커버 없음\ntype: concept\nupdated: 2026-12-01\n---\n\n# 커버 없음\n\n본문\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/domain/wip.draft.md",
+     "---\ntitle: 초안\ntype: concept\ncovers:\n  - src/**\nstatus: draft\nupdated: 2026-12-01\n---\n\n# 초안\n\n본문\n"
+    ],
+    [
+     "@write",
+     "src/a.py",
+     "x = 1\n"
+    ],
+    [
+     "@write",
+     "docs/guide.md",
+     "# g\n"
+    ],
+    [
+     "@write",
+     "big/f00.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f01.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f02.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f03.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f04.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f05.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f06.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f07.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f08.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f09.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f10.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f11.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f12.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f13.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f14.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f15.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f16.txt",
+     "x\n"
+    ],
+    [
+     "@write",
+     "big/f17.txt",
+     "x\n"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "tz": "XXX-14"
+  }
+ ]
+}

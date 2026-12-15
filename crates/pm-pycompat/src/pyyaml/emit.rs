@@ -11,7 +11,18 @@ const BEST_WIDTH: usize = 80;
 
 /// `yaml.safe_dump(value, sort_keys=False, allow_unicode=True)`.
 pub fn safe_dump(value: &Value) -> String {
-    let mut e = Emitter::default();
+    dump(value, false)
+}
+
+/// `yaml.safe_dump(value, sort_keys=False, allow_unicode=True, default_flow_style=True)` — 비어 있지 않은 컬렉션도 흐름 표기
+/// (`[a, b]`·`{k: v}`)로 쓴다. 흐름 목록은 PyYAML `expect_flow_sequence` 그대로: `[` 뒤 항목, 둘째부터 `,` 와 빈칸, 열이 80 을
+/// 넘으면 항목 앞에서 줄을 바꿔 들여쓴다. 매핑 키는 넣은 차례다(`sort_keys=False`. 글과 글 목록에는 두 꼴이 같다).
+pub fn safe_dump_flow(value: &Value) -> String {
+    dump(value, true)
+}
+
+fn dump(value: &Value, flow_style: bool) -> String {
+    let mut e = Emitter { flow_style, ..Emitter::default() };
     e.whitespace = true;
     e.indention = true;
     // DocumentStart: 직렬화기가 내는 스칼라 이벤트는 태그를 들고 있어 빈 문서 판정에 걸리지 않는다
@@ -45,6 +56,8 @@ struct Emitter {
     whitespace: bool,
     indention: bool,
     open_ended: bool,
+    /// `default_flow_style=True` — 비어 있지 않은 컬렉션도 흐름 표기다.
+    flow_style: bool,
 }
 
 /// 직렬화기가 만드는 스칼라 이벤트 — 글자·태그·암묵 판정 두 칸.
@@ -387,15 +400,19 @@ impl Emitter {
     fn expect_node(&mut self, value: &Value, ctx: Ctx) {
         match value {
             Value::Seq(items) => {
-                if self.flow_level > 0 || items.is_empty() {
-                    self.expect_empty_flow("[", "]", items.is_empty());
+                if items.is_empty() {
+                    self.expect_empty_flow("[", "]", true);
+                } else if self.flow_style || self.flow_level > 0 {
+                    self.expect_flow_sequence(items);
                 } else {
                     self.expect_block_sequence(items, ctx);
                 }
             }
             Value::Map(entries) => {
-                if self.flow_level > 0 || entries.is_empty() {
-                    self.expect_empty_flow("{", "}", entries.is_empty());
+                if entries.is_empty() {
+                    self.expect_empty_flow("{", "}", true);
+                } else if self.flow_style || self.flow_level > 0 {
+                    self.expect_flow_mapping(entries);
                 } else {
                     self.expect_block_mapping(entries);
                 }
@@ -438,15 +455,64 @@ impl Emitter {
         Style::Double
     }
 
-    /// 흐름 표기 컬렉션 — `default_flow_style=False` 라 빈 컬렉션만 온다.
+    /// 빈 흐름 컬렉션(`[]`·`{}`) — 비어 있지 않은 흐름 컬렉션은 `expect_flow_sequence`·`expect_flow_mapping` 이 쓴다.
     fn expect_empty_flow(&mut self, open: &str, close: &str, empty: bool) {
-        assert!(empty, "safe_dump(default_flow_style=False)는 비어 있지 않은 흐름 컬렉션을 내지 않는다");
+        assert!(empty, "비어 있지 않은 흐름 컬렉션은 expect_flow_sequence·expect_flow_mapping 이 쓴다");
         self.write_indicator(open, true, true, false);
         self.flow_level += 1;
         self.increase_indent(true, false);
         self.pop_indent();
         self.flow_level -= 1;
         self.write_indicator(close, false, false, false);
+    }
+
+    /// `expect_flow_sequence` 와 항목 상태 둘 — `[`, 항목마다(둘째부터 `,`) 열이 넓이를 넘으면 줄 바꿈, `]`.
+    fn expect_flow_sequence(&mut self, items: &[Value]) {
+        self.write_indicator("[", true, true, false);
+        self.flow_level += 1;
+        self.increase_indent(true, false);
+        for (index, item) in items.iter().enumerate() {
+            if index > 0 {
+                self.write_indicator(",", false, false, false);
+            }
+            if self.column > BEST_WIDTH {
+                self.write_indent();
+            }
+            self.expect_node(item, Ctx::default());
+        }
+        self.pop_indent();
+        self.flow_level -= 1;
+        self.write_indicator("]", false, false, false);
+    }
+
+    /// `expect_flow_mapping` 과 키·값 상태 — 짧은 키는 `k: v`, 아니면 `? k` 줄 뒤 `: v`.
+    fn expect_flow_mapping(&mut self, entries: &[(Value, Value)]) {
+        self.write_indicator("{", true, true, false);
+        self.flow_level += 1;
+        self.increase_indent(true, false);
+        for (index, (key, value)) in entries.iter().enumerate() {
+            if index > 0 {
+                self.write_indicator(",", false, false, false);
+            }
+            if self.column > BEST_WIDTH {
+                self.write_indent();
+            }
+            if self.check_simple_key(key) {
+                self.expect_node(key, Ctx { mapping: true, simple_key: true, ..Ctx::default() });
+                self.write_indicator(":", false, false, false);
+            } else {
+                self.write_indicator("?", true, false, false);
+                self.expect_node(key, Ctx { mapping: true, ..Ctx::default() });
+                if self.column > BEST_WIDTH {
+                    self.write_indent();
+                }
+                self.write_indicator(":", true, false, false);
+            }
+            self.expect_node(value, Ctx { mapping: true, ..Ctx::default() });
+        }
+        self.pop_indent();
+        self.flow_level -= 1;
+        self.write_indicator("}", false, false, false);
     }
 
     fn expect_block_sequence(&mut self, items: &[Value], ctx: Ctx) {
@@ -693,5 +759,94 @@ mod tests {
         assert_eq!(py_float_repr(2f64.powi(89)), "6.189700196426902e+26");
         assert_eq!(py_float_repr(2f64.powi(-44)), "5.684341886080802e-14");
         assert_eq!(represent_float(1e16), "1.0e+16");
+    }
+
+    fn seq(items: &[&str]) -> Value {
+        Value::Seq(items.iter().map(|item| s(item)).collect())
+    }
+
+    // ── safe_dump_flow (PyYAML 6.0.1 `safe_dump(v, allow_unicode=True, default_flow_style=True)` 실측값) ──
+
+    /// 평범한 글은 따옴표 없이 쓰고 문서 끝 표지 `...` 가 붙는다.
+    #[test]
+    fn flow_plain_scalar_is_open_ended() {
+        assert_eq!(safe_dump_flow(&s("plain")), "plain\n...\n");
+        assert_eq!(safe_dump_flow(&s("it's")), "it's\n...\n");
+        assert_eq!(safe_dump_flow(&s(&"a".repeat(90))), format!("{}\n...\n", "a".repeat(90)));
+    }
+
+    /// 다른 형으로 읽히는 글과 지시 글자로 시작하는 글은 작은따옴표다.
+    #[test]
+    fn flow_resolver_lookalikes_are_single_quoted() {
+        for text in ["A: B", "#x", "yes", "2026-12-11", "123", "null", "~", "1.5", "", " lead", "trail ", "\"d\""] {
+            assert_eq!(safe_dump_flow(&s(text)), format!("'{}'\n", text.replace('\'', "''")), "{text:?}");
+        }
+    }
+
+    /// 탭은 큰따옴표 탈출, 줄바꿈은 작은따옴표 안 빈 줄과 들여쓰기다.
+    #[test]
+    fn flow_tab_and_newline_quoting() {
+        assert_eq!(safe_dump_flow(&s("\t탭")), "\"\\t탭\"\n");
+        assert_eq!(safe_dump_flow(&s("줄\n바꿈")), "'줄\n\n  바꿈'\n");
+    }
+
+    /// 81열을 넘는 작은따옴표 글은 빈칸에서 접는다.
+    #[test]
+    fn flow_long_single_quoted_folds_at_width() {
+        let text = "긴 ".repeat(45);
+        let folded = format!("'{}\n  {}'\n", "긴 ".repeat(41).trim_end(), "긴 ".repeat(4));
+        assert_eq!(safe_dump_flow(&s(&text)), folded);
+    }
+
+    /// 빈 목록과 평범한 목록.
+    #[test]
+    fn flow_sequences_basic() {
+        assert_eq!(safe_dump_flow(&Value::Seq(vec![])), "[]\n");
+        assert_eq!(safe_dump_flow(&seq(&["ADR-0001", "ADR-0002"])), "[ADR-0001, ADR-0002]\n");
+        assert_eq!(safe_dump_flow(&seq(&["T-0001", "yes", ""])), "[T-0001, 'yes', '']\n");
+    }
+
+    /// 흐름 문맥의 평범한 글 판정 — 쉼표·`:`·`#` 가 들면 따옴표, 가운데 빈칸은 그대로. 블록 기준이면 `c,d` 가 따옴표 없이 나간다.
+    #[test]
+    fn flow_plain_allowance_uses_flow_context() {
+        assert_eq!(safe_dump_flow(&seq(&["a b", "c,d"])), "[a b, 'c,d']\n");
+        assert_eq!(safe_dump_flow(&seq(&["a:b"])), "['a:b']\n");
+        assert_eq!(safe_dump_flow(&seq(&["#x"])), "['#x']\n");
+        assert_eq!(safe_dump_flow(&seq(&["**/x.py", "src/**"])), "['**/x.py', src/**]\n");
+    }
+
+    /// 열이 80 을 넘으면 다음 항목 앞에서 줄을 바꿔 두 칸 들여쓴다(ID 11개).
+    #[test]
+    fn flow_sequence_wraps_items_past_width() {
+        let ids: Vec<String> = (1..=11).map(|n| format!("ADR-{n:04}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            safe_dump_flow(&seq(&refs)),
+            "[ADR-0001, ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0006, ADR-0007, ADR-0008, ADR-0009,\n  ADR-0010, ADR-0011]\n"
+        );
+    }
+
+    /// 목록 안의 긴 글은 목록 들여쓰기 위에 두 칸 더 들여 접는다.
+    #[test]
+    fn flow_long_item_folds_inside_sequence() {
+        let text = "긴 ".repeat(45);
+        let expected = format!("['{}\n    {}']\n", "긴 ".repeat(40).trim_end(), "긴 ".repeat(5));
+        assert_eq!(safe_dump_flow(&seq(&[&text])), expected);
+    }
+
+    /// 매핑과 중첩 컬렉션도 흐름 표기다.
+    #[test]
+    fn flow_mapping_and_nested() {
+        let value = Value::Map(vec![(s("a"), Value::Seq(vec![Value::Int(1), s("x")])), (s("b"), Value::Map(vec![]))]);
+        assert_eq!(safe_dump_flow(&value), "{a: [1, x], b: {}}\n");
+        let nested = Value::Seq(vec![Value::Seq(vec![Value::Int(1), Value::Int(2)]), Value::Map(vec![(s("k"), s("v"))])]);
+        assert_eq!(safe_dump_flow(&nested), "[[1, 2], {k: v}]\n");
+    }
+
+    /// 128자를 넘는 키는 `? 키` 와 줄 바꾼 `: 값` 이다.
+    #[test]
+    fn flow_mapping_long_key_uses_explicit_entry() {
+        let key = "k".repeat(130);
+        assert_eq!(safe_dump_flow(&Value::Map(vec![(s(&key), Value::Int(1))])), format!("{{? {key}\n  : 1}}\n"));
     }
 }
