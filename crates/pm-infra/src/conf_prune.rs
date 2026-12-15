@@ -141,8 +141,9 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
         env: Env,
     }
 
-    /// 홈과 local.conf, 가짜 `opencode`(목록 조회만 받고 `rc` 로 끝난다, PATH 는 가짜 폴더와 시스템 폴더뿐). 실제 자식 프로세스라 시계도
-    /// 실제 시계다(가짜 시계는 부하에서 기다림 반복만으로 시간 초과에 닿는다).
+    /// 홈과 local.conf, 가짜 `opencode`(목록 조회만 받고 `rc` 로 끝난다. Unix `sh`, Windows `.cmd`). 자식 PATH 는 Unix 는 가짜 폴더와 시스템
+    /// 폴더뿐, Windows 는 이 프로세스 환경(필수 키 포함)에 가짜 폴더를 PATH 앞에 둔다(`tests/render_process.rs` 와 같은 방식). 실제 자식
+    /// 프로세스라 시계도 실제 시계다(가짜 시계는 부하에서 기다림 반복만으로 시간 초과에 닿는다).
     fn prune_home(conf: &str, rc: i32) -> PruneHome {
         let dir = TempDir::new();
         let root = dir.path().join("home");
@@ -151,14 +152,28 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
         let bin = dir.path().join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("listing.txt"), LISTING).unwrap();
-        let script = format!(
-            "#!/bin/sh\nif [ {rc} -ne 0 ]; then echo boom >&2; exit {rc}; fi\nif [ \"$*\" = \"api GET /api/model --standalone\" ]; then cat '{}'; exit 0; fi\nexit 2\n",
-            bin.join("listing.txt").display()
-        );
-        crate::fake_exec::write_executable(&bin.join("opencode"), &script);
-        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let listing = bin.join("listing.txt");
+        let child_env: ChildEnv = if cfg!(windows) {
+            let script = format!(
+                "@echo off\r\nif not \"{rc}\"==\"0\" (echo boom 1>&2\r\nexit /b {rc})\r\nif \"%*\"==\"api GET /api/model --standalone\" (type \"{}\"\r\nexit /b 0)\r\nexit /b 2\r\n",
+                listing.display()
+            );
+            std::fs::write(bin.join("opencode.cmd"), script).unwrap();
+            let mut env = crate::process::child_env_of(&Env::capture());
+            let joined = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+            env.retain(|(name, _)| !name.eq_ignore_ascii_case("PATH"));
+            env.push(("PATH".into(), joined));
+            env
+        } else {
+            let script = format!(
+                "#!/bin/sh\nif [ {rc} -ne 0 ]; then echo boom >&2; exit {rc}; fi\nif [ \"$*\" = \"api GET /api/model --standalone\" ]; then cat '{}'; exit 0; fi\nexit 2\n",
+                listing.display()
+            );
+            crate::fake_exec::write_executable(&bin.join("opencode"), &script);
+            vec![("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()).into())]
+        };
         let home = crate::paths::home_at(&root, None, None).unwrap();
-        PruneHome { dir, home, child_env: vec![("PATH".into(), path.clone().into())], env: Env::from_pairs(vec![("PATH".to_string(), path)]) }
+        PruneHome { dir, home, child_env, env: Env::from_pairs(Vec::<(String, String)>::new()) }
     }
 
     fn values(home: &PruneHome) -> Vec<(String, String)> {
@@ -173,7 +188,6 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
 
     /// 지울 것만 고르고(variants 밖·variants 없는 모델, 정적 하네스 값은 남김), 판정은 쓰지 않으며, 쓰기는 그 키 줄만 지운다. 줄 글은
     /// 미리보기·쓰기 두 꼴이다.
-    #[cfg(unix)]
     #[test]
     fn removes_per_model_misses_after_judging() {
         let home = prune_home(PRUNE_CONF, 0);
@@ -201,7 +215,6 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
 
     /// 판정하지 못하면(조회 실패·모델 없음·목록에 없는 모델) 지울 목록 없이 오류이고 글의 사유 끝 마침표는 하나다(D14). 판정 중 바뀐 local.conf
     /// 는 쓰지 않는다. 앞뒤 공백 값은 허용 값으로 읽는다.
-    #[cfg(unix)]
     #[test]
     fn stops_without_deleting() {
         let cases = [

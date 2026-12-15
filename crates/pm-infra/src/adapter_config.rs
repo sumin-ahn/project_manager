@@ -7,8 +7,10 @@
 //! 쓴다(R6-06 K7). 막는 조건(링크·일반 파일 아님·사라짐·판정 뒤 바뀜)은 첫 쓰기(백업 폴더 무시 파일) 앞에서 본다(D10).
 
 use crate::clock::{today_local, Clock};
-use crate::fs::{is_absent, read_bytes, write_atomic, FsError};
-use crate::install_files::{copy_within, ensure_dir_ignored_pinned, inplace_candidate, read_dest_bytes, DestError, DestRoot};
+use crate::fs::{is_absent, read_bytes, FsError};
+use crate::install_files::{
+    atomic_temp_place, copy_within, ensure_dir_ignored_pinned, inplace_candidate, read_dest_bytes, write_dest_atomic, DestError, DestRoot,
+};
 use crate::install_receipt::InstallReceipt;
 use crate::shipped::{file, template_files, ShippedFile};
 use pm_core::adapter_documents::{parse_adapter_config, AdapterDocError};
@@ -359,12 +361,19 @@ pub struct Accepted {
 }
 
 /// `accept_adapter_config` — 대상 확인(링크·일반 파일 아님은 거절, 사라짐은 raced) → dest 다시 읽어 판정 해시 확인 → 백업(무시 파일, 오늘 날짜,
-/// 순번) 뒤 백업 내용 확인 → 출하본으로 원자 교체. 기록은 쓰지 않는다(새 항목을 돌려준다).
+/// 순번) 뒤 백업 내용 확인 → 출하본으로 원자 교체(임시 자리는 성분마다 링크를 거절하며 열고, 링크·폴더면 백업 앞에서 거절). 기록은
+/// 쓰지 않는다(새 항목을 돌려준다).
 pub fn accept_adapter_config(root: &DestRoot, judgment: &AdapterJudgment, clock: &dyn Clock) -> Result<Accepted, AcceptError> {
     let relpath = judgment.target.relpath;
     match inplace_candidate(root, relpath) {
         Ok(true) => {}
         Ok(false) => return Err(AcceptError::Raced { detail: RACED_AFTER_JUDGMENT.to_string(), backup: None }),
+        Err(DestError::Unsafe(message)) => return Err(AcceptError::Refused(message)),
+        Err(error) => return Err(AcceptError::Dest(error)),
+    }
+    // 교체의 임시 자리도 첫 쓰기(백업) 앞에서 본다 — 링크·폴더면 아무것도 쓰지 않고 거절한다.
+    match atomic_temp_place(root, relpath) {
+        Ok(_) => {}
         Err(DestError::Unsafe(message)) => return Err(AcceptError::Refused(message)),
         Err(error) => return Err(AcceptError::Dest(error)),
     }
@@ -380,7 +389,7 @@ pub fn accept_adapter_config(root: &DestRoot, judgment: &AdapterJudgment, clock:
         return Err(AcceptError::Raced { detail: RACED_BACKUP.to_string(), backup: Some(backup) });
     }
     let template = judgment.target.template;
-    if let Err(error) = write_atomic(&dest_path(root.path(), relpath), template.bytes) {
+    if let Err(error) = write_dest_atomic(root, relpath, template.bytes) {
         return Err(AcceptError::Replace { detail: error.to_string(), backup });
     }
     let digest = content_sha256(template.bytes);

@@ -33,28 +33,36 @@ def render(document: dict) -> str:
     return json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
-def convert(home: Path, slot: Path, version: str) -> dict:
-    """기록을 바꿔 쓰고 새 문서를 돌려준다."""
-    receipt_path = home / RECEIPT
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    baseline_path = home / BASELINE
-    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else {"files": {}}
+def convert_document(receipt: dict, baseline: dict | None, template_sha256, version: str) -> dict:
+    """Python 기록 한 벌(`install.json` 문서와 `adapter_baseline.json` 문서, 없으면 None)을 새 꼴 문서로 바꾼다(파일을 쓰지 않는다).
+    `template_sha256(출하 키)` 는 그 출하본의 내용 해시다. 두 판 대조 규칙 '출하 파일 기록' 도 이 함수로 Python 끝 상태를 바꾼다."""
+    document = {key: value for key, value in receipt.items() if key != COORDINATES_KEY}
+    recorded_files = (baseline or {}).get("files", {})
     shipped = {}
-    for relpath, coordinate in sorted(receipt.pop(COORDINATES_KEY, {}).items()):
+    for relpath, coordinate in sorted(receipt.get(COORDINATES_KEY, {}).items()):
         template = coordinate["source"]
-        entry = {"template": template, "template_sha256": content_sha256((slot / template).read_bytes()), "version": version}
+        entry = {"template": template, "template_sha256": template_sha256(template), "version": version}
         if relpath in CHANNEL_CONFIGS:
-            recorded = baseline["files"].get(relpath)
+            recorded = recorded_files.get(relpath)
             if recorded is None:
                 continue
             entry["sha256"] = recorded["sha256"]
         shipped[relpath] = entry
-    receipt.update(schema=SCHEMA, shipped=shipped)
-    receipt_path.write_text(render(receipt), encoding="utf-8", newline="\n")
+    document.update(schema=SCHEMA, shipped=shipped)
+    return document
+
+
+def convert(home: Path, slot: Path, version: str) -> dict:
+    """기록을 바꿔 쓰고 새 문서를 돌려준다."""
+    receipt_path = home / RECEIPT
+    baseline_path = home / BASELINE
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else None
+    document = convert_document(json.loads(receipt_path.read_text(encoding="utf-8")), baseline,
+                                lambda template: content_sha256((slot / template).read_bytes()), version)
+    receipt_path.write_text(render(document), encoding="utf-8", newline="\n")
     if baseline_path.exists():
         baseline_path.unlink()
-    return receipt
-
+    return document
 
 if __name__ == "__main__":
     if len(sys.argv) != 4:

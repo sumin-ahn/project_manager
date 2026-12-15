@@ -3,14 +3,15 @@
 //! 새 crate 없이 쓴다(티켓 결정: 새 crate 의존을 더하지 않는다). 값은 `JValue` 다: 표는 `Obj`(넣은 차례), 배열은 `Arr`, 정수는
 //! `Int`(i128 을 넘는 10진은 `BigInt`), 실수는 `Float`, 날짜·시각은 Python `str()` 꼴의 `Str` 이다(Python 은 `datetime` 개체다).
 //! 오류 글은 tomllib `TOMLDecodeError` 와 같은 `{이유} (at line {줄}, column {글자})` 또는 `(at end of document)` 이고, 자리는
-//! `\r\n` 을 `\n` 으로 바꾼 글의 코드 포인트 기준이다. Python 과 다른 곳: 겹침이 [`TOML_MAX_NESTING_DEPTH`] 를 넘으면 오류다(Python 은
-//! `RecursionError`), 16·8·2진 정수가 i128 을 넘으면 오류다(Python 은 임의 정밀도).
+//! `\r\n` 을 `\n` 으로 바꾼 글의 코드 포인트 기준이다. Python 과 다른 곳: 겹침(배열·인라인 표, 표 머리·점 키 조각, 표 머리와 키 조각의
+//! 합, 인라인 표 안 점 키 조각)이 [`TOML_MAX_NESTING_DEPTH`] 를 넘으면 `Nesting too deep` 오류다(Python 3.12 는 배열 400 겹을 읽고 500 겹에서
+//! `RecursionError`, 표 머리 50,000 조각도 읽는다). 16·8·2진 정수가 i128 을 넘으면 `Integer too large` 오류다(Python 은 임의 정밀도).
 
 use crate::pyfmt::py_repr_str;
 use crate::pyjson::JValue;
 use std::collections::BTreeMap;
 
-/// 배열·인라인 표 겹침 상한(넘으면 오류, Python 은 되부름 한도에서 `RecursionError`).
+/// 겹침 상한(배열·인라인 표와 키 조각을 함께 센다, 넘으면 오류). 읽기와 값 다루기가 되부름이라 스택을 지킨다.
 pub const TOML_MAX_NESTING_DEPTH: usize = 80;
 const TOO_DEEP: &str = "Nesting too deep";
 
@@ -267,12 +268,16 @@ impl Parser {
         }
     }
 
+    /// 키 조각도 겹침이다(표 머리·점 키 조각마다 표가 한 겹 생긴다). 지금 겹침과 조각 수의 합이 상한을 넘으면 그 조각 자리에서 오류다.
     fn parse_key(&self, pos: usize) -> Step<Vec<String>> {
         let (mut pos, part) = self.parse_key_part(pos)?;
         let mut key = vec![part];
         pos = self.skip_while(pos, is_ws);
         while self.char_at(pos) == Some('.') {
             pos = self.skip_while(pos + 1, is_ws);
+            if self.depth + key.len() >= TOML_MAX_NESTING_DEPTH {
+                return Err(self.error(pos, TOO_DEEP));
+            }
             let (next, part) = self.parse_key_part(pos)?;
             key.push(part);
             pos = self.skip_while(next, is_ws);
@@ -280,13 +285,17 @@ impl Parser {
         Ok((pos, key))
     }
 
-    fn parse_key_value_pair(&mut self, pos: usize) -> Result<(usize, Vec<String>, Node), TomlError> {
+    /// `nested` 면(인라인 표 안) 점 키의 앞 조각들을 값의 겹침에 더해 센다 — 인라인 표마다 키 조각만큼 표가 겹친다.
+    fn parse_key_value_pair(&mut self, pos: usize, nested: bool) -> Result<(usize, Vec<String>, Node), TomlError> {
         let (pos, key) = self.parse_key(pos)?;
         if self.char_at(pos) != Some('=') {
             return Err(self.error(pos, "Expected '=' after a key in a key/value pair"));
         }
         let pos = self.skip_while(pos + 1, is_ws);
+        let extra = if nested { key.len() - 1 } else { 0 };
+        self.depth += extra;
         let (pos, value) = self.parse_value(pos)?;
+        self.depth -= extra;
         Ok((pos, key, value))
     }
 
@@ -444,7 +453,7 @@ impl Parser {
             return Ok((pos + 1, Node::Table(table)));
         }
         loop {
-            let (next, key, value) = self.parse_key_value_pair(pos)?;
+            let (next, key, value) = self.parse_key_value_pair(pos, true)?;
             pos = next;
             let (parent, stem) = key.split_at(key.len() - 1);
             if flags.is(&key, FLAG_FROZEN) {
@@ -531,6 +540,8 @@ impl Parser {
                 let offset_hour = self.digits_at(end + 1, 2).filter(|hour| *hour <= 23);
                 let offset_minute = self.digits_at(end + 4, 2).filter(|minute| *minute <= 59);
                 if let (Some(offset_hour), Some(offset_minute), Some(':')) = (offset_hour, offset_minute, self.char_at(end + 3)) {
+                    // Python `timezone(timedelta(0))` 의 글은 부호와 상관없이 `+00:00` 이다.
+                    let sign = if offset_hour == 0 && offset_minute == 0 { '+' } else { sign };
                     text.push_str(&format!("{sign}{offset_hour:02}:{offset_minute:02}"));
                     end += 6;
                 }
@@ -753,7 +764,12 @@ fn create_list_rule(parser: &Parser, pos: usize, data: &mut Vec<(String, Node)>,
 }
 
 fn key_value_rule(parser: &mut Parser, pos: usize, data: &mut Vec<(String, Node)>, flags: &mut Flags, header: &[String]) -> Result<usize, TomlError> {
-    let (pos, key, value) = parser.parse_key_value_pair(pos)?;
+    let start = pos;
+    let (pos, key, value) = parser.parse_key_value_pair(pos, false)?;
+    // 표 머리 조각과 키 조각의 합도 겹침이다(Python 은 읽고, Rust 판은 상한을 넘으면 오류).
+    if header.len() + key.len() > TOML_MAX_NESTING_DEPTH {
+        return Err(parser.error(start, TOO_DEEP));
+    }
     let (parent, stem) = key.split_at(key.len() - 1);
     let absolute = |part: &[String]| -> Vec<String> { header.iter().chain(part).cloned().collect() };
     for index in 1..key.len() {
@@ -817,5 +833,32 @@ mod tests {
         assert_eq!(error("a = 1\r\n\rb = 2\n"), "Invalid statement (at line 2, column 1)");
         let deep = format!("a = {}{}\n", "[".repeat(TOML_MAX_NESTING_DEPTH + 1), "]".repeat(TOML_MAX_NESTING_DEPTH + 1));
         assert_eq!(error(&deep), format!("{TOO_DEEP} (at line 1, column {})", TOML_MAX_NESTING_DEPTH + 5));
+        // 오프셋 0 은 부호와 상관없이 `+00:00`(Python `timezone(timedelta(0))`).
+        assert_eq!(json("a = 1979-05-27T07:32:00-00:00\n"), r#"{"a": "1979-05-27 07:32:00+00:00"}"#);
+        assert_eq!(json("a = 1979-05-27T07:32:00-00:01\n"), r#"{"a": "1979-05-27 07:32:00-00:01"}"#);
+        // i128 을 넘는 16·8·2진 정수는 오류다(Python 은 읽는다, 다른 동작). panic 하지 않는다.
+        for big in [format!("0x{}", "F".repeat(40)), format!("0o{}", "7".repeat(50)), format!("0b{}", "1".repeat(140))] {
+            assert_eq!(error(&format!("a = {big}\n")), "Integer too large (at line 1, column 5)", "{big}");
+        }
+    }
+
+    /// 표 머리·표 배열 머리·점 키·인라인 표 안 점 키의 조각이 수만 개여도 스택을 넘치지 않고 `Nesting too deep` 오류다. 상한 조각 수까지는
+    /// 읽고 하나 넘으면 오류다. 표 머리와 키 조각의 합, 인라인 표 겹침과 키 조각의 합도 같은 상한이다.
+    #[test]
+    fn deep_keys_are_errors_not_stack_overflow() {
+        let parts = |count: usize| vec!["a"; count].join(".");
+        let huge = parts(100_000);
+        for text in [format!("[{huge}]\n"), format!("[[{huge}]]\n"), format!("{huge} = 1\n"), format!("x = {{ {huge} = 1 }}\n")] {
+            let message = error(&text);
+            assert!(message.starts_with(TOO_DEEP), "{message}");
+        }
+        let limit = TOML_MAX_NESTING_DEPTH;
+        assert!(loads(&format!("[{}]\n", parts(limit))).is_ok());
+        assert!(loads(&format!("{} = 1\n", parts(limit))).is_ok());
+        assert!(error(&format!("[{}]\n", parts(limit + 1))).starts_with(TOO_DEEP));
+        assert_eq!(error(&format!("[{}]\n{} = 1\n", parts(40), parts(41))), format!("{TOO_DEEP} (at line 2, column 1)"));
+        assert!(loads(&format!("[{}]\n{} = 1\n", parts(40), parts(40))).is_ok());
+        let inline = format!("x = {}{} = 1{}\n", "{ y = ".repeat(40), format!("{{ {}", parts(41)), " }".repeat(41));
+        assert!(error(&inline).starts_with(TOO_DEEP), "{inline}");
     }
 }

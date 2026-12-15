@@ -6,8 +6,9 @@ use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::exit::EngineError;
 use pm_infra::adapter_config::{accept_adapter_config, adapter_config_targets, judge_adapter_configs, AcceptError, AdapterJudgment, AdapterReadError};
 use pm_infra::clock::{Clock, UtcInstant};
+use pm_core::shipped_record::{ReceiptPatch, ShippedEntry};
 use pm_infra::install_files::DestRoot;
-use pm_infra::install_receipt::InstallReceipt;
+use pm_infra::install_receipt::{write_install_receipt, InstallReceipt};
 use pm_pycompat::pyjson::JValue;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -226,4 +227,152 @@ fn unreadable_configs_are_errors_not_absent() {
         let error = result.unwrap_err();
         assert!(error.to_string().contains("Permission denied"), "{error}");
     }
+}
+
+/// 기록 하나를 바꾸는 쓰기(`write_install_receipt`) — 홈의 기록에 `.codex/hooks.json` 항목을 넣는다.
+fn record_hooks(root: &Path) -> Result<bool, pm_core::exit::PmError> {
+    let entry = ShippedEntry::AdapterConfig { sha256: "s".into(), template: "templates/codex/.codex/hooks.json".into(), template_sha256: "t".into(), version: "v".into() };
+    let patch = ReceiptPatch { set: vec![(".codex/hooks.json".to_string(), entry)], ..ReceiptPatch::default() };
+    write_install_receipt(&pm_infra::paths::home_at(root, None, None).unwrap(), &patch)
+}
+
+/// 기록 쓰기 오류의 종류(엔진 오류면 그 이름).
+fn record_kind(error: pm_core::exit::PmError) -> String {
+    match error {
+        pm_core::exit::PmError::Engine(error) => error.kind.to_string(),
+        pm_core::exit::PmError::Reject(text) => format!("거절: {text}"),
+    }
+}
+
+fn with_receipt(home: &Home) -> Vec<u8> {
+    let bytes = b"{\n  \"harnesses\": [\n    \"codex\"\n  ]\n}\n".to_vec();
+    std::fs::create_dir_all(home.0.join(".project_manager").join(".local")).unwrap();
+    std::fs::write(dest(&home.0, ".project_manager/install.json"), &bytes).unwrap();
+    bytes
+}
+
+/// F-002 — 교체·기록 쓰기의 임시 자리(`<이름>.tmp`)가 홈 밖·홈 안 파일을 가리키는 링크거나 끊긴 링크면 받아들이기는 백업도 하지 않고
+/// 거절하고, 기록 쓰기는 엔진 오류다. 링크 너머 파일, 대상 바이트, 기록 바이트가 그대로이고 대상은 일반 파일로 남는다. 고치기 전 코드는
+/// 홈 밖 파일에 출하본을 쓰고 `.codex/hooks.json` 을 그 링크로 바꾼 뒤 성공을 알렸다(실제 `pm` 으로 재현).
+#[cfg(unix)]
+#[test]
+fn accept_and_record_refuse_a_linked_temp_place() {
+    let home = codex_home("temp-link");
+    let receipt = with_receipt(&home);
+    let hooks = dest(&home.0, ".codex/hooks.json");
+    std::fs::write(&hooks, "{}\n").unwrap();
+    let outside = home.0.with_extension("outside");
+    std::fs::write(&outside, "밖\n").unwrap();
+    let agents = dest(&home.0, "AGENTS.md");
+    std::fs::write(&agents, "# 홈 안 문서\n").unwrap();
+    let agents_bytes = std::fs::read(&agents).unwrap();
+    let missing = home.0.join("no-such-file");
+    for (target, label) in [(&outside, "홈 밖"), (&agents, "홈 안"), (&missing, "끊긴 링크")] {
+        for (temp, record) in [(dest(&home.0, ".codex/hooks.json.tmp"), false), (dest(&home.0, ".project_manager/install.json.tmp"), true)] {
+            std::os::unix::fs::symlink(target, &temp).unwrap();
+            if record {
+                assert_eq!(record_kind(record_hooks(&home.0).unwrap_err()), "InstallReceiptError", "{label}");
+            } else {
+                let error = accept_adapter_config(&DestRoot::pin(&home.0).unwrap(), &judgment(&home.0, ".codex/hooks.json"), &Noon).unwrap_err();
+                assert!(matches!(&error, AcceptError::Refused(message) if message.contains(".codex/hooks.json.tmp")), "{label}: {error:?}");
+                assert!(!home.0.join(".pm_import_backups").exists(), "{label}: 거절 앞에 백업을 만들었다");
+            }
+            assert_eq!(std::fs::read(&outside).unwrap(), "밖\n".as_bytes(), "{label}");
+            assert_eq!(std::fs::read(&agents).unwrap(), agents_bytes, "{label}");
+            assert!(!missing.exists(), "{label}");
+            assert_eq!(std::fs::read(&hooks).unwrap(), b"{}\n", "{label}");
+            assert!(std::fs::symlink_metadata(&hooks).unwrap().is_file(), "{label}");
+            assert_eq!(std::fs::read(dest(&home.0, ".project_manager/install.json")).unwrap(), receipt, "{label}");
+            std::fs::remove_file(&temp).unwrap();
+        }
+    }
+    // 대상의 부모 폴더가 링크면 받아들이기·기록 쓰기 모두 아무것도 쓰지 않는다.
+    let outside_dir = home.0.with_extension("outside-dir");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("install.json"), &receipt).unwrap();
+    let pm_dir = home.0.join(".project_manager");
+    std::fs::rename(&pm_dir, home.0.join("pm-moved")).unwrap();
+    std::os::unix::fs::symlink(&outside_dir, &pm_dir).unwrap();
+    assert!(record_hooks(&home.0).is_err());
+    assert_eq!(std::fs::read(outside_dir.join("install.json")).unwrap(), receipt);
+    assert!(!outside_dir.join("install.json.tmp").exists());
+    let judged = judgment(&home.0, ".codex/hooks.json");
+    let codex_dir = home.0.join(".codex");
+    std::fs::rename(&codex_dir, home.0.join("codex-moved")).unwrap();
+    std::os::unix::fs::symlink(home.0.join("codex-moved"), &codex_dir).unwrap();
+    assert!(matches!(accept_adapter_config(&DestRoot::pin(&home.0).unwrap(), &judged, &Noon), Err(AcceptError::Refused(_))));
+    assert_eq!(std::fs::read(home.0.join("codex-moved/hooks.json")).unwrap(), b"{}\n");
+    let _ = std::fs::remove_dir_all(&outside_dir);
+    let _ = std::fs::remove_file(&outside);
+}
+
+/// F-002 — 임시 자리가 폴더면 받아들이기는 백업 앞에서 거절, 기록 쓰기는 엔진 오류이고 아무것도 바뀌지 않는다. 지난 실행이 남긴 일반
+/// 임시 파일은 잘라 다시 쓰고 교체로 사라진다.
+#[test]
+fn temp_place_folders_are_refused_and_stale_temp_files_are_reused() {
+    let home = codex_home("temp-folder");
+    let receipt = with_receipt(&home);
+    let hooks = dest(&home.0, ".codex/hooks.json");
+    std::fs::write(&hooks, "{}\n").unwrap();
+    let temp = dest(&home.0, ".codex/hooks.json.tmp");
+    std::fs::create_dir(&temp).unwrap();
+    let error = accept_adapter_config(&DestRoot::pin(&home.0).unwrap(), &judgment(&home.0, ".codex/hooks.json"), &Noon).unwrap_err();
+    assert!(matches!(error, AcceptError::Refused(_)), "{error:?}");
+    assert!(!home.0.join(".pm_import_backups").exists());
+    let record_temp = dest(&home.0, ".project_manager/install.json.tmp");
+    std::fs::create_dir(&record_temp).unwrap();
+    assert_eq!(record_kind(record_hooks(&home.0).unwrap_err()), "InstallReceiptError");
+    assert_eq!(std::fs::read(dest(&home.0, ".project_manager/install.json")).unwrap(), receipt);
+    assert_eq!(std::fs::read(&hooks).unwrap(), b"{}\n");
+    std::fs::remove_dir(&temp).unwrap();
+    std::fs::remove_dir(&record_temp).unwrap();
+    std::fs::write(&temp, "지난 실행이 남긴 아주 긴 임시 내용 ".repeat(200)).unwrap();
+    std::fs::write(&record_temp, "x".repeat(10_000)).unwrap();
+    let judged = judgment(&home.0, ".codex/hooks.json");
+    accept_adapter_config(&DestRoot::pin(&home.0).unwrap(), &judged, &Noon).unwrap();
+    assert_eq!(std::fs::read(&hooks).unwrap(), judged.target.template.bytes);
+    assert!(record_hooks(&home.0).unwrap());
+    assert!(!temp.exists() && !record_temp.exists());
+    assert!(std::fs::read_to_string(dest(&home.0, ".project_manager/install.json")).unwrap().contains("\"template_sha256\": \"t\""));
+}
+
+/// 폴더 정션(`mklink /J`, 개발자 모드 없이 된다).
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// F-002 의 Windows 갈래 — 임시 자리(`.codex/hooks.json.tmp`, `.project_manager/install.json.tmp`)와 대상의 부모 폴더(`.codex`)가 홈 밖 폴더
+/// 정션이면 받아들이기는 백업 앞에서 거절, 기록 쓰기는 엔진 오류이고 홈 밖 폴더에 아무것도 생기지 않는다.
+#[cfg(windows)]
+#[test]
+fn windows_junction_temp_places_are_refused() {
+    let home = codex_home("temp-junction");
+    let receipt = with_receipt(&home);
+    let hooks = dest(&home.0, ".codex/hooks.json");
+    std::fs::write(&hooks, "{}\n").unwrap();
+    let outside = home.0.with_extension("outside-dir");
+    std::fs::create_dir_all(&outside).unwrap();
+    let temp = dest(&home.0, ".codex/hooks.json.tmp");
+    junction(&temp, &outside);
+    let error = accept_adapter_config(&DestRoot::pin(&home.0).unwrap(), &judgment(&home.0, ".codex/hooks.json"), &Noon).unwrap_err();
+    assert!(matches!(error, AcceptError::Refused(_)), "{error:?}");
+    assert!(!home.0.join(".pm_import_backups").exists());
+    let record_temp = dest(&home.0, ".project_manager/install.json.tmp");
+    junction(&record_temp, &outside);
+    assert_eq!(record_kind(record_hooks(&home.0).unwrap_err()), "InstallReceiptError");
+    assert_eq!(std::fs::read(dest(&home.0, ".project_manager/install.json")).unwrap(), receipt);
+    assert_eq!(std::fs::read(&hooks).unwrap(), b"{}\n");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    std::fs::remove_dir(&temp).unwrap();
+    std::fs::remove_dir(&record_temp).unwrap();
+    let judged = judgment(&home.0, ".codex/hooks.json");
+    let codex_dir = home.0.join(".codex");
+    std::fs::rename(&codex_dir, home.0.join("codex-moved")).unwrap();
+    junction(&codex_dir, &home.0.join("codex-moved"));
+    assert!(matches!(accept_adapter_config(&DestRoot::pin(&home.0).unwrap(), &judged, &Noon), Err(AcceptError::Refused(_))));
+    assert_eq!(std::fs::read(home.0.join("codex-moved").join("hooks.json")).unwrap(), b"{}\n");
+    std::fs::remove_dir(&codex_dir).unwrap();
+    let _ = std::fs::remove_dir_all(&outside);
 }

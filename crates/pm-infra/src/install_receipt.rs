@@ -10,8 +10,8 @@
 //! 쓰기는 `write_install_receipt` 하나다: 홈 `.local/install-receipt.lock`(가장 안쪽 잠금) 안에서 기록을 다시 읽고 고칠 내용을 적용해,
 //! 그린 바이트가 지금 파일과 다를 때만 원자 교체한다(같은 문서면 같은 바이트, 같으면 쓰지 않는다).
 
-use crate::fs::{exclusive_file_lock, is_dir, is_file, write_atomic, FsError, DEFAULT_LOCK_MODE};
-use crate::install_files::{read_dest_text_keeping_newlines, CopyAction, DestRoot};
+use crate::fs::{exclusive_file_lock, is_dir, is_file, FsError, DEFAULT_LOCK_MODE};
+use crate::install_files::{read_dest_text_keeping_newlines, write_dest_atomic, CopyAction, DestError, DestRoot};
 use crate::out::Out;
 use crate::shipped::{template_files, ShippedError};
 use pm_core::adapter_judgment::content_sha256;
@@ -205,7 +205,17 @@ pub fn write_install_receipt(home: &Home, patch: &ReceiptPatch) -> Result<bool, 
         if current.as_deref() == Some(text.as_str()) {
             return Ok(false);
         }
-        write_atomic(&receipt_path(root), text.as_bytes()).map_err(engine)?;
+        // 임시 자리(`install.json.tmp`)와 중간 폴더는 링크를 따라가지 않는다 — 링크·폴더면 아무것도 쓰지 않고 `InstallReceiptError`
+        // 엔진 오류다. OS 오류는 그 오류 그대로(쓰기 실패 뒤 임시 파일은 지운다).
+        let unwritable = |error: DestError| match error {
+            DestError::Fs(error) => engine(error),
+            refusal => engine(EngineError::new(
+                RECEIPT_TYPE_NAME,
+                format!("설치 기록을 쓸 수 없습니다: {} ({refusal})", crate::paths::display(&receipt_path(root))),
+            )),
+        };
+        let pinned = DestRoot::pin(root).map_err(unwritable)?;
+        write_dest_atomic(&pinned, INSTALL_RECEIPT_RELPATH, text.as_bytes()).map_err(unwritable)?;
         Ok(true)
     })
 }

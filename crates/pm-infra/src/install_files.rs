@@ -801,6 +801,52 @@ pub fn ensure_dir_ignored_pinned(root: &DestRoot, dirname: &str) -> Result<(), D
     file.write_all(DIR_IGNORE_TEXT.as_bytes()).map_err(io_error)
 }
 
+/// 원자 교체의 임시 자리 이름 끝(같은 폴더의 `<이름>.tmp`, `fs::write_atomic` 과 같은 이름).
+const ATOMIC_TEMP_SUFFIX: &str = ".tmp";
+
+/// [`write_dest_atomic`] 의 임시 자리(`<rel>.tmp`)를 쓰기 전에 본다 — 없으면 None, 일반 파일이면 그 종류, 링크·폴더·일반 파일 아님이나
+/// 중간 성분 링크면 거절(`Unsafe`). 막는 조건을 첫 쓰기(백업 등) 앞에서 보려는 쪽이 먼저 부른다.
+pub fn atomic_temp_place(root: &DestRoot, rel: &str) -> Result<Option<LeafKind>, DestError> {
+    let temp_rel = format!("{rel}{ATOMIC_TEMP_SUFFIX}");
+    match dest_leaf_kind(root, &temp_rel)? {
+        Some(LeafKind::Link) => Err(DestError::Unsafe(refusal_text(LINK_REASON, Path::new(&temp_rel)))),
+        Some(LeafKind::Directory | LeafKind::Other) => Err(not_regular(Path::new(&temp_rel))),
+        kind => Ok(kind),
+    }
+}
+
+/// `_atomic_write_dest_bytes` — 고정한 뿌리 아래 `rel` 을 원자 교체로 쓴다(R6-03). 같은 폴더의 `<이름>.tmp` 를 성분마다 링크를 거절하며
+/// 일반 파일로 열고(없으면 새로 만들고, 있으면 일반 파일일 때만 자른다. Python `O_CREAT|O_TRUNC|O_NOFOLLOW` 와 같은 뜻) 쓴 뒤
+/// `fs::atomic_replace` 로 바꾼다. 임시 자리나 중간 폴더가 링크·폴더·일반 파일 아님이면 아무것도 쓰지 않고 거절(`Unsafe`)이다. 쓰기나
+/// 교체가 실패하면 만든 임시 파일을 지운다.
+pub fn write_dest_atomic(root: &DestRoot, rel: &str, bytes: &[u8]) -> Result<(), DestError> {
+    let temp_rel = format!("{rel}{ATOMIC_TEMP_SUFFIX}");
+    let temp = Path::new(&temp_rel);
+    let mut file = match atomic_temp_place(root, rel)? {
+        None => match platform::create_leaf(root, temp, NEW_FILE_MODE, false)? {
+            Some(file) => file,
+            None => return Err(created_after_plan(&temp_rel)),
+        },
+        Some(_) => platform::open_leaf(root, temp, Access::WriteTruncate)?,
+    };
+    let place = |rel: &str| -> std::path::PathBuf {
+        let mut path = root.path().to_path_buf();
+        path.extend(rel.split('/'));
+        path
+    };
+    let (temp_path, target) = (place(&temp_rel), place(rel));
+    let written = file.write_all(bytes).map_err(|error| FsError::io(error, &temp_path));
+    drop(file);
+    let error = match written.and_then(|()| crate::fs::atomic_replace(&temp_path, &target)) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    Err(DestError::Fs(match std::fs::remove_file(&temp_path) {
+        Ok(()) => error,
+        Err(cleanup) => FsError::TempLeft { error: Box::new(error), temp: crate::paths::display(&temp_path), cleanup: Box::new(FsError::io(cleanup, &temp_path)) },
+    }))
+}
+
 /// 링크를 따라가지 않고 본 자리의 종류(그것이나 중간 폴더가 없으면 None). 중간 성분의 링크는 거절이다.
 pub fn dest_leaf_kind(root: &DestRoot, rel: &str) -> Result<Option<LeafKind>, DestError> {
     platform::leaf_kind(root, Path::new(rel))

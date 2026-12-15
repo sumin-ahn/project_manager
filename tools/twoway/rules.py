@@ -1390,8 +1390,8 @@ def logadr_python_tree(python_tree: dict, rust_tree: dict, run_dates: tuple[str,
 
 # ── 어댑터 설정(R6-03, `stage6_adapter.py`) ─────────────────────────────
 
-# 출하 파일 기록 — 끝 상태 `install.json` 에서 지우고 맞대는 칸(나머지 칸·`harnesses` 는 그대로).
-_RECEIPT_RECORD_KEYS = ("schema", "shipped", "instance_owned_templates")
+# 출하 파일 기록 — 두 판 끝 상태 `install.json` 에서 지우는 칸(Python 기록은 먼저 새 꼴로 바꾼다).
+_RECEIPT_DROPPED_KEYS = ("schema", "instance_owned_templates")
 _ADAPTER_SOURCE_PREFIXES = ("# 어댑터 config 판정 (소스: ", "# 세트 수용 대상 ")
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _BASELINE_HEAD_RE = re.compile(r"\A(--- [^\n@]+@)([0-9a-f]{40})\n")
@@ -1463,19 +1463,28 @@ def adapter_outputs(argv: list[str], returncode: int, python: tuple[bytes, bytes
     return python_stdout, python_stderr, rust_stdout, rust_stderr, [name for name in RULE_NAMES if name in applied]
 
 
-def adapter_receipt_state(python_state: dict, rust_state: dict) -> tuple[dict, dict, list[str]]:
-    """'출하 파일 기록' — 두 끝 상태의 `install.json` 에서 `schema`·`shipped`·`instance_owned_templates` 칸을 지운다(Python 의
-    `adapter_baseline.json` 은 끝 상태에 넣지 않는다). 지운 칸이 있으면 규칙을 적용한 것으로 센다."""
-    applied = []
+def adapter_receipt_state(python_state: dict, rust_state: dict, template_sha256, version: str) -> tuple[dict, dict, list[str]]:
+    """'출하 파일 기록' — Python 끝 상태의 `install.json`(schema 2)과 `adapter_baseline.json` 을 `install_receipt_v3.convert_document` 와 같은
+    규칙(`template_sha256(출하 키)` 는 출하본 내용 해시, `version` 은 Rust 판의 판)으로 새 꼴 문서로 바꿔 Rust 기록의 `shipped` 와 그대로
+    맞댄다. 두 쪽에서 지우는 칸은 `schema` 와 `instance_owned_templates` 뿐이고, 옛 기준 기록(`baseline`)은 바꾼 뒤 끝 상태에서 뺀다. 지우거나
+    바꾼 것이 있으면 규칙을 적용한 것으로 센다."""
+    import install_receipt_v3
+    applied = False
 
-    def stripped(state: dict) -> dict:
-        receipt = state.get("receipt")
-        if isinstance(receipt, dict) and any(key in receipt for key in _RECEIPT_RECORD_KEYS):
-            applied.append(RULE_SHIPPED_RECORD)
-            receipt = {key: value for key, value in receipt.items() if key not in _RECEIPT_RECORD_KEYS}
-        return {**state, "receipt": receipt}
+    def dropped(receipt):
+        nonlocal applied
+        if not isinstance(receipt, dict):
+            return receipt
+        if any(key in receipt for key in _RECEIPT_DROPPED_KEYS):
+            applied = True
+        return {key: value for key, value in receipt.items() if key not in _RECEIPT_DROPPED_KEYS}
 
-    python_state, rust_state = stripped(python_state), stripped(rust_state)
+    python_receipt = python_state.get("receipt")
+    if isinstance(python_receipt, dict) and install_receipt_v3.COORDINATES_KEY in python_receipt:
+        python_receipt = install_receipt_v3.convert_document(python_receipt, python_state.get("baseline"), template_sha256, version)
+        applied = True
+    python_state = {**python_state, "receipt": dropped(python_receipt), "baseline": None}
+    rust_state = {**rust_state, "receipt": dropped(rust_state.get("receipt")), "baseline": rust_state.get("baseline")}
     return python_state, rust_state, [RULE_SHIPPED_RECORD] if applied else []
 
 
@@ -1494,8 +1503,19 @@ def adapter_self_check_cases() -> list:
                  "adapters": {"source": f"pm {version}",
                               "files": [{"template_rev": version, "diff_vs_baseline": f"--- a.json@{version}\n+++ a.json\n"}]}}
     sync = ["config", "sync-adapter-config"]
-    receipt_py = {"receipt": {"harnesses": ["codex"], "schema": 2, "instance_owned_templates": {}}}
-    receipt_rs = {"receipt": {"harnesses": ["codex"], "schema": 3, "shipped": {}}}
+    hooks = ".codex/hooks.json"
+    coordinate = {hooks: {"source": "templates/codex/.codex/hooks.json", "weight": "full"},
+                  "AGENTS.md": {"source": "templates/codex/AGENTS.md", "weight": "full"}}
+    receipt_py = {"receipt": {"harnesses": ["codex"], "schema": 2, "instance_owned_templates": coordinate},
+                  "baseline": {"files": {hooks: {"sha256": "d1", "template_rev": commit, "recorded_at": "2026-12-10T09:00:00+09:00"}}}}
+    shipped_rs = {hooks: {"sha256": "d1", "template": "templates/codex/.codex/hooks.json", "template_sha256": "t-hooks", "version": version},
+                  "AGENTS.md": {"template": "templates/codex/AGENTS.md", "template_sha256": "t-agents", "version": version}}
+    receipt_rs = {"receipt": {"harnesses": ["codex"], "schema": 3, "shipped": shipped_rs}, "baseline": None}
+    template_hash = {"templates/codex/.codex/hooks.json": "t-hooks", "templates/codex/AGENTS.md": "t-agents"}.__getitem__
+    same = {"receipt": {"harnesses": ["codex"], "shipped": shipped_rs}, "baseline": None}
+
+    def with_entry(**changed) -> dict:
+        return {**receipt_rs, "receipt": {**receipt_rs["receipt"], "shipped": {**shipped_rs, hooks: {**shipped_rs[hooks], **changed}}}}
     return [
         (adapter_outputs(sync, 0, (head_py, b""), (head_rs, b""), slot, version)[0] == head_rs, True),
         # Rust 가 `--from` 경로(슬롯)를 내면 맞지 않는다.
@@ -1511,11 +1531,16 @@ def adapter_self_check_cases() -> list:
          == _dumped({key: value for key, value in status_rs.items() if key != "harnesses"}), False),
         # 시나리오 홈에서 훅 세트 줄이 나오면 지우지 않는다(차이로 남는다).
         (adapter_outputs([*sync, "--check"], 1, (b"", hook_line), (b"", b""), slot, version)[1], hook_line),
-        (adapter_receipt_state(receipt_py, receipt_rs), ({"receipt": {"harnesses": ["codex"]}}, {"receipt": {"harnesses": ["codex"]}},
-                                                          [RULE_SHIPPED_RECORD])),
+        (adapter_receipt_state(receipt_py, receipt_rs, template_hash, version), (same, same, [RULE_SHIPPED_RECORD])),
+        # Rust 기록 항목의 sha256·template·template_sha256·version 가운데 하나만 달라도 같아지지 않는다.
+        *[((lambda got: got[0] == got[1])(adapter_receipt_state(receipt_py, with_entry(**{field: "x"}), template_hash, version)), False)
+          for field in ("sha256", "template", "template_sha256", "version")],
+        # Rust 기록에 Python 에 없는 항목이 있으면 같아지지 않는다.
+        (adapter_receipt_state(receipt_py, {**receipt_rs, "receipt": {**receipt_rs["receipt"], "shipped": {**shipped_rs, ".codex/config.toml": {"sha256": "z"}}}},
+                               template_hash, version)[1]["receipt"] == same["receipt"], False),
         # Rust 기록에 다른 칸(`recorded_at`)이 있으면 남아 차이가 된다.
-        (adapter_receipt_state(receipt_py, {"receipt": {**receipt_rs["receipt"], "recorded_at": "x"}})[1],
-         {"receipt": {"harnesses": ["codex"], "recorded_at": "x"}}),
+        (adapter_receipt_state(receipt_py, {**receipt_rs, "receipt": {**receipt_rs["receipt"], "recorded_at": "x"}}, template_hash,
+                               version)[1]["receipt"].get("recorded_at"), "x"),
     ]
 
 def self_check() -> int:
@@ -1856,3 +1881,8 @@ def self_check() -> int:
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")
     return len(cases)
+
+
+if __name__ == "__main__":
+    # 규칙 자체 시험만 돈다(장치 전체는 `twoway.py`).
+    print(f"규칙 자체 시험: {self_check()}쌍")

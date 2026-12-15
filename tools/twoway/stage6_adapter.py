@@ -9,7 +9,8 @@
 `adapter_baseline.json` 과 Rust `install.json` 의 같은 항목 `sha256` 에 같은 값으로 넣는다).
 
 비교는 단계마다 종료 코드, 표준 출력, 표준 오류(홈 경로는 `{홈}`), 끝 상태(어댑터 설정 파일 바이트, `.pm_import_backups/` 트리,
-`install.json` 에서 규칙 '출하 파일 기록' 칸을 지운 값, `local.conf` 바이트)다. 설치 기록 둘은 홈 git 이 추적하지 않는다(Rust 쪽만
+`install.json`, Python 쪽 `adapter_baseline.json`, `local.conf` 바이트)다. 규칙 '출하 파일 기록' 이 Python 기록을 새 꼴로 바꿔 Rust
+`shipped` 와 그대로 맞댄다. 설치 기록 둘은 홈 git 이 추적하지 않는다(Rust 쪽만
 기록을 바꿔 써도 현황 `git.dirty` 가 같다). Python 출력에는 규칙 '어댑터 원본 표기'·'검사 끝 줄'·'뒤 단계 현황 절'·'옮기지 않는 키'·
 '인자 해석 오류 문구' 를 건다(`rules.adapter_outputs`). 7단계로 미룬 훅 세트 검사·하네스 설정 반영의 Python 줄은 지우지 않는다(시나리오
 홈에서 나오지 않아야 하고, 나오면 차이로 남는다).
@@ -116,6 +117,7 @@ def end_state(home: Path) -> dict:
         "configs": {relpath: place(home, relpath).read_bytes().hex() for relpath in CONFIG_FILES if place(home, relpath).is_file()},
         "backups": tree_bytes(home / BACKUP_DIR),
         "receipt": receipt,
+        "baseline": json.loads((home / BASELINE).read_text(encoding="utf-8")) if (home / BASELINE).is_file() else None,
         "local_conf": (home / LOCAL_CONF).read_bytes().hex() if (home / LOCAL_CONF).is_file() else None,
     }
 
@@ -154,7 +156,8 @@ def judge(case: dict, python: tuple, rust: tuple, version: str) -> dict:
     python_stdout, python_stderr, rust_stdout, rust_stderr, applied = rules.adapter_outputs(
         argv, python_run.returncode, (python_run.stdout, python_run.stderr), (rust_run.stdout, rust_run.stderr), str(REPO_ROOT),
         version)
-    python_state, rust_state, state_rules = rules.adapter_receipt_state(python_state, rust_state)
+    python_state, rust_state, state_rules = rules.adapter_receipt_state(
+        python_state, rust_state, lambda template: install_receipt_v3.content_sha256((REPO_ROOT / template).read_bytes()), version)
     applied = [rule for rule in rules.RULE_NAMES if rule in {*applied, *state_rules}]
     differing = [label for label, left, right in (("종료 코드", python_run.returncode, rust_run.returncode),
                                                   ("표준 출력", python_stdout, rust_stdout),
