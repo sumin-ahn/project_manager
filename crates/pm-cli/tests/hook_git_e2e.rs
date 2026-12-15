@@ -155,16 +155,20 @@ fn verification_does_not_inherit_the_hook_git_environment() {
             scratch.display(),
             scratch.display()
         ),
-        &format!("echo %GIT_DIR%^|%GIT_INDEX_FILE%> \"{}\"\r\nexit /b 0", seen.display()),
+        // 배치 파일의 `%이름%` 은 없는 변수를 빈 글로 펼친다. sh 의 `${이름:-none}` 과 같게 `if defined` 로 없음을 `none` 으로 적는다.
+        &format!(
+            "if defined GIT_DIR (set \"seen_dir=%GIT_DIR%\") else (set \"seen_dir=none\")\r\n\
+             if defined GIT_INDEX_FILE (set \"seen_index=%GIT_INDEX_FILE%\") else (set \"seen_index=none\")\r\n\
+             echo %seen_dir%^|%seen_index%> \"{}\"\r\nexit /b 0",
+            seen.display()
+        ),
     );
     let index_before = std::fs::read(e.s.git(&e.slot, &["rev-parse", "--git-path", "index"]).trim()).ok();
     let run = e.push(&["HEAD:refs/heads/main"], &[ALLOW]);
     assert_eq!(run.code, 0, "{run:?}");
     let seen = std::fs::read_to_string(&seen).unwrap();
-    #[cfg(unix)]
-    assert_eq!(seen, "none|none\n");
-    #[cfg(windows)]
-    assert_eq!(seen.trim_end(), "%GIT_DIR%|%GIT_INDEX_FILE%");
+    // cmd 의 `echo` 는 CRLF 로 끝난다.
+    assert_eq!(seen, if cfg!(windows) { "none|none\r\n" } else { "none|none\n" });
     assert_eq!(std::fs::read(e.s.git(&e.slot, &["rev-parse", "--git-path", "index"]).trim()).ok(), index_before);
     assert_eq!(e.s.git(&e.slot, &["status", "--porcelain"]), "");
 }

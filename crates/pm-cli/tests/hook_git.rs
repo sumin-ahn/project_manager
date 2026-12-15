@@ -81,7 +81,7 @@ fn marker(v: &VerifyHome) -> PathBuf {
 
 /// 보호 훅 폴더(우회 기록 자리).
 fn hook_dir(v: &VerifyHome) -> PathBuf {
-    let dir = v.home.pm_dir().join(".local/repo-hooks/app");
+    let dir = v.home.pm_dir().join(".local").join("repo-hooks").join("app");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -179,7 +179,9 @@ fn self_test_green_passes_and_warns_about_the_downgrade() {
         lines[0],
         "⚠ 보호 push 통과 조건 수준 낮춤(app): local.conf upstream.path 값을 해소하지 못함 — release 대신 self-test를 사용한다; upstream을 설정하라."
     );
-    assert_eq!(lines[1], format!("[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd {}", v.slot.display()));
+    // 경로는 `git rev-parse --show-toplevel` 의 답 그대로다(Python 훅의 `$repo_root`. Windows 의 git 은 `/` 로 적는다).
+    let toplevel = v.home.git(&v.slot, &["rev-parse", "--show-toplevel"]);
+    assert_eq!(lines[1], format!("[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd {}", toplevel.trim_end()));
     assert!(v.record("regression.json").is_some());
     assert!(!marker(&v).exists());
     // 비보호 push 에서는 경고를 내지 않는다(설치 때도 내지 않는다).

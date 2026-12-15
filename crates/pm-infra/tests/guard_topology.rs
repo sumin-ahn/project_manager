@@ -13,9 +13,9 @@ use pm_infra::env::Env;
 use pm_infra::git::{GitError, GitOutput, GitRunner, RealGit};
 use pm_infra::guard::{judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Identity, Judgment, Os, ShellName, Verdict};
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::paths::{display, home_at};
+use pm_infra::paths::{display, home_at, sh_path_text};
 use pm_infra::user_home::SystemPasswd;
-use pm_pycompat::pyjson::{loads, JValue};
+use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -80,6 +80,17 @@ fn isolated_env(dir: &Path, extra: &[(&str, &str)]) -> Env {
     Env::from_pairs(pairs)
 }
 
+/// 셸 명령에 적는 경로 글 — bash 판독은 역사선을 escape 로 읽으므로 Windows 는 Git Bash 가 읽는 `/` 꼴(`sh_path_text`)이다.
+fn shell_path(path: &Path) -> String {
+    sh_path_text(path).unwrap()
+}
+
+/// 도구 입력 JSON 문자열 안에 넣는 경로 글 — JSON escape 를 한 본문(앞뒤 따옴표 뺌). Windows 의 역사선은 `\\` 가 된다.
+fn json_path(path: &Path) -> String {
+    let quoted = dumps_str(&display(path));
+    quoted[1..quoted.len() - 1].to_string()
+}
+
 fn null_out() -> Out {
     let sink = || Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: Encoding::Utf8 };
     Out::new(sink(), sink())
@@ -105,7 +116,8 @@ impl Rig {
             std::fs::remove_dir_all(&root).unwrap();
         }
         std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        // Windows 의 canonicalize 는 `\\?\` 꼴을 돌려주고 git 은 그 꼴의 설정 파일 경로(`GIT_CONFIG_GLOBAL`)를 읽지 못한다.
+        let root = PathBuf::from(root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
         std::fs::write(root.join("gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n").unwrap();
         let env = isolated_env(&root, &[]);
         let home = root.join("H");
@@ -149,7 +161,7 @@ impl Rig {
         } else {
             self.git(&bare, &["worktree", "add", "-q", &display(&slot)]);
         }
-        self.git(&bare, &["worktree", "add", "-q", "--detach", &display(&home.join("work/code_9"))]);
+        self.git(&bare, &["worktree", "add", "-q", "--detach", &display(&self.cwd("worktree"))]);
         for (key, value) in [("alias.nuke", "reset --hard"), ("alias.sh", "!git reset --hard"), ("alias.st", "status")] {
             self.git(&bare, &["config", key, value]);
         }
@@ -175,20 +187,25 @@ impl Rig {
     fn cwd(&self, key: &str) -> PathBuf {
         match key {
             "home" => self.home.clone(),
-            "slot" => self.home.join(format!("work/{}_1", self.repo)),
-            "shared" => self.home.join(format!(".repos/{}.git", self.repo)),
-            "worktree" => self.home.join("work/code_9"),
+            "slot" => self.home.join("work").join(format!("{}_1", self.repo)),
+            "shared" => self.home.join(".repos").join(format!("{}.git", self.repo)),
+            "worktree" => self.home.join("work").join("code_9"),
             "foreign" => self.root.join("foreign"),
             "nonrepo" => self.root.join("nonrepo"),
             other => self.root.join(other),
         }
     }
 
-    fn fill(&self, text: &str) -> String {
-        text.replace("{H}", &display(&self.home))
-            .replace("{SLOT}", &display(&self.cwd("slot")))
-            .replace("{BARE}", &display(&self.cwd("shared")))
+    /// 자리표 채우기. 경로 글은 `render` 로 만든다(셸 명령은 `shell_path`, 도구 입력 JSON 은 `json_path`).
+    fn fill_with(&self, text: &str, render: fn(&Path) -> String) -> String {
+        text.replace("{H}", &render(&self.home))
+            .replace("{SLOT}", &render(&self.cwd("slot")))
+            .replace("{BARE}", &render(&self.cwd("shared")))
             .replace("{GRANTS}", GRANT_DIR_NAME)
+    }
+
+    fn fill(&self, text: &str) -> String {
+        self.fill_with(text, shell_path)
     }
 
     /// 셸 명령 판정과 그동안의 git 호출들.
@@ -222,7 +239,7 @@ impl Rig {
         let cwd = self.cwd(at.cwd);
         let passwd = SystemPasswd;
         let site = GuardSite { session: at.session, cwd: &cwd, main_thread: at.main_thread, os: at.os, passwd: &passwd };
-        judge_tool_input(&ctx, &site, name, &loads(&self.fill(input)).unwrap())
+        judge_tool_input(&ctx, &site, name, &loads(&self.fill_with(input, json_path)).unwrap())
     }
 
     fn grant(&self, cwd: &'static str, session: &str, prompt: &str) -> Result<Vec<String>, GrantError> {
@@ -592,7 +609,7 @@ fn user_grant_passes_the_exact_command_once() {
     assert_eq!(judge(Call::at("home").grants(), "rm -rf .repos/code.git").verdict, Deny);
     // 위조(폴더를 바꿈)·깨진 기록은 지우고 거부를 유지한다.
     for (content, note) in [
-        (format!("{{\"session\": \"S\", \"cwd\": \"{}\", \"argv\": [\"git\", \"branch\", \"-D\", \"main\"]}}\n", display(&rig.home)), "형식과 달라 폐기했다"),
+        (format!("{{\"session\": \"S\", \"cwd\": {}, \"argv\": [\"git\", \"branch\", \"-D\", \"main\"]}}\n", dumps_str(&display(&rig.home))), "형식과 달라 폐기했다"),
         ("not json\n".to_string(), "형식과 달라 폐기했다"),
     ] {
         rig.grant("slot", "S", &format!("{MARK} git branch -D main")).unwrap();
@@ -709,7 +726,7 @@ fn bootstrap_calls_record_the_session_in_the_home_pm_finds() {
     // `--home` 이 가리키는 다른 홈에 쓴다. 홈을 찾지 못하는 호출(그 `pm` 이 멈춘다)은 남기지 않는다.
     let other = rig.root.join("other");
     std::fs::create_dir_all(other.join(".project_manager")).unwrap();
-    rig.command_with(&Call::at("home"), &format!("pm --home {} bootstrap --task t11", display(&other))).0.unwrap();
+    rig.command_with(&Call::at("home"), &format!("pm --home {} bootstrap --task t11", shell_path(&other))).0.unwrap();
     assert!(rig.claim(&other, "t11").is_some() && rig.claim(&rig.home, "t11").is_none());
     rig.command_with(&Call::at("nonrepo"), "pm bootstrap --task t12").0.unwrap();
     assert!(rig.claim(&rig.home, "t12").is_none());
@@ -947,9 +964,9 @@ fn python_removal_lists() {
     let lists = python_lists();
     let stop = lists.get("stop_line").and_then(JValue::as_str).unwrap().to_string();
     let fill = |text: &str| {
-        text.replace("<<SLOT>>", &display(&rig.cwd("slot")))
-            .replace("<<HOME>>", &display(&rig.home))
-            .replace("<<OUTSIDE>>", &display(&rig.root.join("outside")))
+        text.replace("<<SLOT>>", &shell_path(&rig.cwd("slot")))
+            .replace("<<HOME>>", &shell_path(&rig.home))
+            .replace("<<OUTSIDE>>", &shell_path(&rig.root.join("outside")))
     };
     let denied = rows(&lists, "removal_denied");
     assert_eq!(denied.len(), 24);

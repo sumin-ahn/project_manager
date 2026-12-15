@@ -854,14 +854,19 @@ mod tests {
     /// 엔진 오류(D1, Python 은 거짓).
     #[test]
     fn guard_query_linked_worktree_compares_git_dirs() {
-        let dir = Path::new("/r/work/code_1");
+        // 이 OS 의 절대 경로 뿌리(Windows 는 드라이브가 있어야 절대 경로다).
+        let root = Path::new(if cfg!(windows) { "C:\\r" } else { "/r" });
+        let dir = &root.join("work").join("code_1");
+        let answer = |path: PathBuf| format!("{}\n", display(&path));
+        let (worktree_git_dir, common_dir) = (answer(root.join(".repos").join("code.git").join("worktrees").join("code_1")), answer(root.join(".repos").join("code.git")));
         let linked = ScriptedGit::new()
-            .answer(&["rev-parse", "--git-dir"], || ok(0, "/r/.repos/code.git/worktrees/code_1\n", ""))
-            .answer(&["rev-parse", "--git-common-dir"], || ok(0, "/r/.repos/code.git\n", ""));
+            .answer(&["rev-parse", "--git-dir"], move || ok(0, &worktree_git_dir, ""))
+            .answer(&["rev-parse", "--git-common-dir"], move || ok(0, &common_dir, ""));
         assert!(is_linked_worktree(&linked, dir).unwrap());
+        let (own_git_dir, own_common_dir) = (answer(root.join(".git")), answer(root.join(".git")));
         let same = ScriptedGit::new()
-            .answer(&["rev-parse", "--git-dir"], || ok(0, "/r/.git\n", ""))
-            .answer(&["rev-parse", "--git-common-dir"], || ok(0, "/r/.git\n", ""));
+            .answer(&["rev-parse", "--git-dir"], move || ok(0, &own_git_dir, ""))
+            .answer(&["rev-parse", "--git-common-dir"], move || ok(0, &own_common_dir, ""));
         assert!(!is_linked_worktree(&same, dir).unwrap());
         let failing = ScriptedGit::new()
             .answer(&["rev-parse", "--git-dir"], || ok(128, "", "fatal: not a git repository"))
@@ -876,7 +881,8 @@ mod tests {
     #[test]
     fn guard_query_linked_worktree_on_real_repositories() {
         let dir = TempDir::new();
-        let root = crate::paths::resolve_lenient(dir.path()).unwrap();
+        // Windows 의 TempDir 은 `\\?\` 꼴이고 git 은 그 꼴의 경로 인자(`worktree add <경로>`)를 읽지 못한다. 앞붙임을 뗀다.
+        let root = crate::harness::delegate_fixture::plain_path(&crate::paths::resolve_lenient(dir.path()).unwrap());
         let env = hermetic_env(&root, &[]);
         let git = RealGit::new(&env).unwrap();
         let home = root.join("home");

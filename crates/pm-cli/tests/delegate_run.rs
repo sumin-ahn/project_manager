@@ -14,7 +14,6 @@ fn attempts(home: &DelegateHome) -> Vec<String> {
 }
 
 fn no_leftovers(home: &DelegateHome) {
-    #[cfg(unix)]
     assert!(home.live_pids().is_empty(), "남은 가짜 하네스 프로세스: {:?}", home.live_pids());
 }
 
@@ -322,7 +321,7 @@ fn other_engine_board_is_refused_for_a_ticket_and_owner_config_is_used() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm")).env_clear().envs(owner.env()).current_dir(&engine.home).args(&dry).output().unwrap();
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{err}");
-    assert!(err.contains(&format!("local_conf={}", owner.flow.home.join(".project_manager/local.conf").display())), "{err}");
+    assert!(err.contains(&format!("local_conf={}", owner.flow.home.join(".project_manager").join("local.conf").display())), "{err}");
 }
 
 /// D2 — `.git` 없는 대여 슬롯을 `--cwd` 로 주면 git 앞에서 엔진 오류(git 0), PM 홈·board·기록·사본 전후 같음. dry-run 도 같다.
@@ -480,7 +479,7 @@ fn delegate_config_anchor_follows_the_slot_from_both_shell_dirs() {
         observed.push(String::from_utf8_lossy(&output.stderr).lines().next().unwrap().to_string());
     }
     assert_eq!(observed[0], observed[1]);
-    assert!(observed[0].contains(&format!("local_conf={}", home.flow.home.join(".project_manager/local.conf").display())), "{}", observed[0]);
+    assert!(observed[0].contains(&format!("local_conf={}", home.flow.home.join(".project_manager").join("local.conf").display())), "{}", observed[0]);
 }
 
 /// R4-11 이 넘긴 `test_unregistered_delegate_stops_at_anchor_before_profile_diagnostics`(인자 둘) — 소유 PM 홈을 정하지 못하는
@@ -544,7 +543,7 @@ fn dry_run_previews_without_side_effects() {
 #[test]
 fn codex_dry_run_states_the_permission_coordinates() {
     let home = DelegateHome::new("codex-dry");
-    let git_dir = home.flow.home.join(".repos/code.git").display().to_string();
+    let git_dir = home.flow.home.join(".repos").join("code.git").display().to_string();
     let write = home.run("developer", &["--dry-run", "--harness", "codex", "--model", "gpt-x"]);
     assert_eq!(write.code, 0, "{}", write.err);
     assert!(write.out.lines().any(|line| line.starts_with("argv: codex ") && line.contains(&git_dir)), "{}", write.out);
@@ -582,7 +581,7 @@ fn raw_record_carries_the_profile_source() {
     assert_eq!(home.run("developer", &["--harness", "codex", "--model", "gpt-x"]).code, 0);
     let rows = home.raw_rows();
     let header = |index: usize| std::fs::read_to_string(rows[index].get("raw_path").and_then(JValue::as_str).unwrap()).unwrap();
-    let conf = home.flow.home.join(".project_manager/local.conf").display().to_string();
+    let conf = home.flow.home.join(".project_manager").join("local.conf").display().to_string();
     assert!(header(0).contains(&format!("# local_conf: {conf}\n# profile_source: local-conf\n# resolved_profile: (harness=claude, model=opus, reasoning=None)\n")), "{}", header(0));
     assert!(header(1).contains("# profile_source: cli-override\n# resolved_profile: (harness=codex, model=gpt-x, reasoning=None)\n"), "{}", header(1));
 }

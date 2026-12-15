@@ -11,7 +11,7 @@ use crate::env::Env;
 use crate::fs::{is_absent, is_dir, is_file, read_bytes, write_hook_atomic, FsError};
 use crate::git::called_process_error;
 use crate::out::Out;
-use crate::paths::{bare_repo_path, display, pm_executable, repo_hooks_dir, resolve_lenient, sh_path_text};
+use crate::paths::{bare_repo_path, display, path_from_text, pm_executable, repo_hooks_dir, resolve_lenient, sh_path_text};
 use crate::stores::areas_rows;
 use pm_core::areas_rules::registered_repos;
 use pm_core::exit::{EngineError, PmError};
@@ -329,7 +329,7 @@ pub fn home_hook_place(ctx: &Ctx) -> Result<HomeHookPlace, EngineError> {
     if output.code != 0 {
         return Err(called_process_error(root, &args, &output));
     }
-    let answer = PathBuf::from(py_strip(&output.stdout));
+    let answer = path_from_text(py_strip(&output.stdout));
     let hooks = if answer.is_absolute() { answer } else { root.join(answer) };
     let (hooks_resolved, own_resolved) = (resolve_lenient(&hooks)?, resolve_lenient(&own)?);
     if !is_within(&hooks_resolved, &own_resolved) {
@@ -494,8 +494,10 @@ mod tests {
         names.sort();
         assert_eq!(names, ["pre-commit", "pre-push"], "sidecar 를 쓰지 않는다");
         let artifacts = protected_hook_artifacts(&kit.home, "code").unwrap();
-        let root = display(&kit.home.root);
-        let pm = display(&pm_executable(&kit.home));
+        // 훅 본문은 sh(Windows 는 Git for Windows 의 sh)가 읽으므로 Windows 는 구분자를 `/` 로 적는다.
+        let sh_text = |path: &Path| if cfg!(windows) { display(path).replace('\\', "/") } else { display(path) };
+        let root = sh_text(&kit.home.root);
+        let pm = sh_text(&pm_executable(&kit.home));
         assert_eq!(
             String::from_utf8(artifacts[0].bytes.clone()).unwrap(),
             format!(
@@ -663,7 +665,8 @@ mod tests {
         std::fs::remove_file(kit.hook("pre-push")).unwrap();
         std::fs::create_dir(kit.hook("pre-push")).unwrap();
         let error = kit.with(|ctx| protected_hook_state(ctx, "code")).unwrap_err();
-        assert_eq!(error.kind, "IsADirectoryError");
+        // 폴더를 파일로 열면 Linux 는 `IsADirectoryError`, Windows 는 접근 거부(`PermissionError`)다.
+        assert_eq!(error.kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
     }
 
     // ── 갱신의 다시 설치 ──

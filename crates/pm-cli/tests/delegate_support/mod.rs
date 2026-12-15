@@ -186,8 +186,8 @@ impl DelegateHome {
         self.pm(&args.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
-    /// 가짜 하네스가 남긴 pid 가운데 아직 살아 있는 것(Unix `kill -0`).
-    #[cfg(unix)]
+    /// 가짜 하네스가 남긴 pid 가운데 아직 살아 있는 것 — 제품의 생존 판정(`pid_is_alive`: Unix `kill(pid, 0)`, Windows
+    /// `OpenProcess`)으로 본다. Linux 의 좀비(`/proc/<pid>/stat` 상태 `Z`)는 끝난 것으로 친다(`/proc` 이 없는 OS 는 좀비 판정이 없다).
     pub fn live_pids(&self) -> Vec<String> {
         let mut pids: Vec<String> = std::fs::read_to_string(self.state.join("pids")).unwrap_or_default().lines().map(str::to_string).collect();
         pids.extend(std::fs::read_to_string(self.state.join("grandchild.pid")).ok());
@@ -195,7 +195,8 @@ impl DelegateHome {
             .filter(|pid| {
                 let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
                 let zombie = stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'));
-                !zombie && Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success()
+                let number: i128 = pid.trim().parse().unwrap_or_else(|_| panic!("가짜 하네스 pid 가 정수가 아니다: {pid:?}"));
+                !zombie && pm_infra::raw_output::pid_is_alive(Some(&pm_pycompat::pyjson::JValue::Int(number))).unwrap()
             })
             .collect()
     }

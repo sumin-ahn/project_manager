@@ -44,7 +44,7 @@ fn board_sync_after_registry_writes_on_home_b() {
     let list = home.ok(&["config", "repo", "list"]);
     assert!(list.out.contains("code  ") && list.out.contains("main,develop") && list.out.contains("command: make check"), "{}", list.out);
     // R7-06: `repo add` 가 보호 훅 둘과 bare `core.hooksPath` 를 두고, `repo protected` 쓰기는 훅을 다시 쓰지 않는다.
-    let hooks = home.home.join(".project_manager/.local/repo-hooks/code");
+    let hooks = home.home.join(".project_manager").join(".local").join("repo-hooks").join("code");
     assert!(hooks.join("pre-push").is_file() && hooks.join("pre-commit").is_file());
     let bare = home.home.join(".repos/code.git");
     let wired = home.git(&bare, &["--git-dir", bare.to_str().unwrap(), "config", "--file", bare.join("config").to_str().unwrap(), "--get", "core.hooksPath"]);
