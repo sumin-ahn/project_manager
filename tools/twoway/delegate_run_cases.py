@@ -80,7 +80,9 @@ def board_commit(home: Path, message: str, environment: dict[str, str]) -> None:
 
 def set_frontmatter(path: Path, after: str, line: str) -> None:
     text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace(after, after + line, 1), encoding="utf-8")
+    # 바이트로 쓴다(LF). 글 모드로 쓰면 Windows 에서 CRLF 가 되고, 그 파일이 `.gitattributes`(eol=lf)가 생기기 전에 커밋되면 git 이 내용을
+    # 다시 읽는 실행에서만 "변경" 으로 보아 board 동기 줄이 실행마다 갈린다.
+    write(path, text.replace(after, after + line, 1))
 
 
 def setup(home: Path, slot: Path, steps: list[str], environment: dict[str, str]) -> None:
