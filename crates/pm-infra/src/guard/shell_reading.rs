@@ -31,6 +31,21 @@ const SUCCESS_BUILTINS: &[&str] = &["true", "echo", "printf", ":"];
 const FAILURE_BUILTIN: &str = "false";
 /// 앞 거르기의 git 낱말과 Windows 실행 파일 꼬리(D7: 이름 비교는 대소문자를 가리지 않고 끝 `.exe` 를 뗀다).
 const GIT_WORD: &str = "git";
+/// 문법별 escape 글자(R7-01 판독 규칙과 같은 표: bash 역슬래시, PowerShell 백틱, cmd `^`).
+fn escape_char(syntax: Syntax) -> char {
+    match syntax {
+        Syntax::Bash => '\\',
+        Syntax::PowerShell => '`',
+        Syntax::Cmd => '^',
+    }
+}
+
+/// 앞 거르기 글 — 따옴표와 그 문법의 escape 글자를 지운다. escape·따옴표로 쪼갠 명령 낱말(`g\it`·`g^it`·`r\m`)도 판독에
+/// 닿게 한다(앞 거르기는 판독이 git·삭제·pm 호출로 읽는 명령에 음성이 없어야 한다).
+fn prefilter_text(command: &str, syntax: Syntax) -> String {
+    let escape = escape_char(syntax);
+    git_prefilter_text(command).chars().filter(|c| *c != escape).collect()
+}
 const EXECUTABLE_SUFFIX: &str = ".exe";
 
 const HEREDOC_UNCERTAIN_REASON: &str = "shell heredoc을 정적으로 완전히 소비할 수 없음";
@@ -133,18 +148,39 @@ impl Guard<'_> {
     fn shell_reading(&self, command: &str, syntax: Syntax) -> Result<ShellParseResult, EngineError> {
         let (executable, heredoc_uncertain) = strip_heredoc_bodies(command);
         let command = normalize_line_continuations(&executable, syntax);
-        let prefilter = git_prefilter_text(&command);
-        let engine_candidate = pm_word_present(&prefilter, self.site.os) || persistent_cd_prefilter(&prefilter);
-        let removal_candidate = indirect_words(&prefilter).iter().any(|word| is_file_removal_word(word, self.site.os));
-        // 구문 불확실 경고는 git·엔진 호출 후보가 있을 때만 뜻이 있다(파일 명령은 거부 판정이 따로 본다).
-        let git_or_engine_candidate = git_word_present(&prefilter) || engine_candidate;
+        let (git_or_engine_candidate, removal_candidate) = self.prefilter_candidates(&command, syntax);
         if !git_or_engine_candidate && !removal_candidate {
             let reason = if heredoc_uncertain { HEREDOC_UNCERTAIN_REASON.to_string() } else { String::new() };
             return Ok(ShellParseResult { uncertain: heredoc_uncertain, reason, ..ShellParseResult::default() });
         }
-        let nested = nested_commands(&command, syntax);
-        let (Some(mut result), Ok(nested)) = (self.segmented_reading(&command, syntax, git_or_engine_candidate)?, nested) else {
-            return Ok(self.unparsable_reading(&command, git_or_engine_candidate));
+        self.full_reading(&command, syntax, git_or_engine_candidate, heredoc_uncertain)
+    }
+
+    /// 앞 거르기 — (git·엔진 호출 후보, 파일 삭제 후보). 구문 불확실 경고는 git·엔진 호출 후보가 있을 때만 뜻이 있다(파일
+    /// 명령은 거부 판정이 따로 본다).
+    fn prefilter_candidates(&self, command: &str, syntax: Syntax) -> (bool, bool) {
+        let prefilter = prefilter_text(command, syntax);
+        let engine_candidate = pm_word_present(&prefilter, self.site.os) || persistent_cd_prefilter(&prefilter);
+        let removal_candidate = indirect_words(&prefilter).iter().any(|word| is_file_removal_word(word, self.site.os));
+        (git_word_present(&prefilter) || engine_candidate, removal_candidate)
+    }
+
+    /// 앞 거르기 뒤의 판독 — 바깥 판독과 괄호 묶음·명령 치환 속 판독. 바깥 판독이 실패하면 정규식 판독(heredoc 불확실은
+    /// 바깥 판독이 된 때만 더한다).
+    fn full_reading(&self, command: &str, syntax: Syntax, git_or_engine_candidate: bool, heredoc_uncertain: bool) -> Result<ShellParseResult, EngineError> {
+        let Some(mut result) = self.segmented_reading(command, syntax, git_or_engine_candidate)? else {
+            return Ok(self.unparsable_reading(command, git_or_engine_candidate));
+        };
+        let nested = match nested_commands(command, syntax) {
+            Ok(nested) => nested,
+            Err(_) => {
+                // 겹침이 너무 깊으면 바깥 판독은 지키고, 글 속 숨은 파괴 호출·삭제를 위치를 정하지 못한 호출로 덧붙인다.
+                let hidden = self.unparsable_reading(command, git_or_engine_candidate);
+                result.invocations.extend(hidden.invocations);
+                result.removal_invocations.extend(hidden.removal_invocations);
+                result.uncertain = true;
+                Vec::new()
+            }
         };
         result.uncertain |= heredoc_uncertain;
         if result.uncertain {
@@ -457,6 +493,92 @@ mod tests {
         ] {
             assert_eq!(git_word_present(text), expected, "{text:?}");
         }
+    }
+
+    /// 앞 거르기가 판독보다 약하지 않다 — 시험 입력 목록(Python 시험 목록 자료, 두 판 대조 사례, escape·따옴표로 쪼갠 낱말)의
+    /// 모든 명령을 문법 셋으로 읽어, 앞 거르기가 음성인데 판독이 git·`pm`·삭제 호출이나 잔존 `cd` 를 찾는 명령이 0개다. git 을
+    /// 부르면 가짜 실행기가 멈춘다(판독은 git 을 부르지 않는다).
+    #[test]
+    fn prefilter_has_no_negative_for_commands_the_reading_reads() {
+        use crate::clock::SystemClock;
+        use crate::ctx::Ctx;
+        use crate::git::scripted::ScriptedGit;
+        use crate::out::{Encoding, Out, Sink};
+        use crate::user_home::SystemPasswd;
+        use pm_pycompat::pyjson::{loads, JValue};
+
+        fn strings(value: &JValue, found: &mut Vec<String>) {
+            match value {
+                JValue::Str(text) => found.push(text.clone()),
+                JValue::Arr(items) => items.iter().for_each(|item| strings(item, found)),
+                JValue::Obj(pairs) => pairs.iter().for_each(|(_, item)| strings(item, found)),
+                _ => {}
+            }
+        }
+        let mut commands: Vec<String> = Vec::new();
+        let lists = loads(include_str!("../../tests/fixtures/guard_python_lists.json")).unwrap();
+        let JValue::Obj(pairs) = &lists else { panic!() };
+        for (key, value) in pairs {
+            let JValue::Arr(rows) = value else { continue };
+            for row in rows {
+                let mut words = Vec::new();
+                strings(row, &mut words);
+                if matches!(key.as_str(), "slot_destructive" | "slot_allowed" | "slot_write_forms") {
+                    // 인자 목록 — git 명령으로 이어 붙인 꼴과 글 하나하나.
+                    commands.push(format!("git {}", words.join(" ")));
+                }
+                commands.extend(words);
+            }
+        }
+        let cases = loads(include_str!("../../../../tools/twoway/cases/guard.json")).unwrap();
+        let JValue::Arr(cases) = &cases else { panic!() };
+        for case in cases {
+            for key in ["command", "prompt"] {
+                if let Some(text) = case.get(key).and_then(JValue::as_str) {
+                    commands.push(text.to_string());
+                }
+            }
+            if let Some(input) = case.get("input") {
+                strings(input, &mut commands);
+            }
+        }
+        for text in [
+            "g\\it reset --hard", "g^it reset --hard", "g`it reset --hard", "r\\m -rf work/code_1", "\"g\"it status", "g''it status",
+            "p\\m bootstrap --task t", "p^m bootstrap --task t", "\\cd work && git status", "c\\d work; ls", "G\\IT.exe reset --hard",
+            "echo x; g\\it commit -m x", "x & g^it reset --hard", "Remove-I`tem -Recurse work", "rm\\dir work", "un\\link x",
+        ] {
+            commands.push(text.to_string());
+        }
+        assert!(commands.len() > 800, "{}", commands.len());
+
+        let dir = crate::tempdir::TempDir::new();
+        let home = crate::paths::home_at(dir.path(), None, Some(dir.path())).unwrap();
+        let env = crate::env::Env::from_pairs(Vec::<(String, String)>::new());
+        let git = ScriptedGit::new();
+        let sink = || Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: Encoding::Utf8 };
+        let out = Out::new(sink(), sink());
+        let ctx = Ctx { home, cwd: dir.path(), env: &env, git: &git, out: &out, clock: &SystemClock };
+        let passwd = SystemPasswd;
+        let mut missed = Vec::new();
+        for os in [Os::Other, Os::Windows] {
+            let site = super::super::GuardSite { session: "S", cwd: dir.path(), main_thread: true, os, passwd: &passwd };
+            let guard = Guard::new(&ctx, &site).unwrap();
+            for command in &commands {
+                for syntax in [Syntax::Bash, Syntax::PowerShell, Syntax::Cmd] {
+                    let (executable, _) = strip_heredoc_bodies(command);
+                    let text = normalize_line_continuations(&executable, syntax);
+                    if guard.prefilter_candidates(&text, syntax) != (false, false) {
+                        continue;
+                    }
+                    let read = guard.full_reading(&text, syntax, true, false).unwrap();
+                    let found = !read.invocations.is_empty() || !read.engine_invocations.is_empty() || !read.removal_invocations.is_empty();
+                    if found || read.persistent_cd {
+                        missed.push(format!("{os:?} {syntax:?}: {command}"));
+                    }
+                }
+            }
+        }
+        assert!(missed.is_empty(), "앞 거르기 음성인데 판독이 찾은 명령 {}개: {missed:#?}", missed.len());
     }
 
     #[test]

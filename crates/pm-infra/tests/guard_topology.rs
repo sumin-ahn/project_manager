@@ -996,3 +996,72 @@ fn python_slot_write_form_matrix() {
         }
     }
 }
+
+/// 괄호 묶음·명령 치환이 17겹 이상이어도 바깥 명령의 판독을 지킨다(리뷰 F-009). 리뷰어가 셸 넷에서 재현한 11사례가 Python 판과
+/// 같은 거부·거부 경우이고, 깊이 15·16 의 결과는 그대로다. 겹침 속 숨은 파괴 호출은 위치를 정하지 못한 호출로 더한다.
+#[test]
+fn deeply_nested_commands_keep_the_outer_judgments() {
+    let rig = Rig::new();
+    let deep = |depth: usize| format!("echo {}hi{}", "$(echo ".repeat(depth), ")".repeat(depth));
+    let quoted_parens = format!("echo '{}'", "(".repeat(17));
+    let not_owned = (Deny, Some(SlotNotOwned));
+    for (session, shell, text, expected) in [
+        ("S2", ShellName::Bash, format!("git commit -m x; {}", deep(17)), not_owned),
+        ("S9", ShellName::Bash, format!("git commit -m x; {}", deep(17)), (Deny, Some(SlotNoTask))),
+        ("S2", ShellName::Unknown, format!("git commit -m x; {}", deep(17)), not_owned),
+        ("S2", ShellName::PowerShell, format!("git commit -m x; Write-Output {}1{}", "(".repeat(17), ")".repeat(17)), not_owned),
+        ("S2", ShellName::PowerShell, format!("git commit -m x; $v = {}1{}", "(".repeat(17), ")".repeat(17)), not_owned),
+        ("S2", ShellName::Cmd, format!("git commit -m x & {quoted_parens}"), not_owned),
+        ("S2", ShellName::Unknown, format!("git commit -m x & {quoted_parens}"), not_owned),
+        ("S2", ShellName::Cmd, format!("git commit -m x & echo {}", "(".repeat(17)), not_owned),
+        ("S2", ShellName::Bash, format!("git commit -m x; {}true{}", "( ".repeat(17), " )".repeat(17)), not_owned),
+        ("S2", ShellName::Bash, format!("git commit -m x; echo {}", "$(".repeat(17)), not_owned),
+        ("S2", ShellName::Bash, format!("echo {}x{}; git commit -m x", "$(".repeat(17), ")".repeat(17)), not_owned),
+        // 깊이 15·16 은 고치기 전과 같다.
+        ("S2", ShellName::Bash, format!("git commit -m x; {}", deep(15)), not_owned),
+        ("S2", ShellName::Bash, format!("git commit -m x; {}true{}", "( ".repeat(16), " )".repeat(16)), not_owned),
+    ] {
+        let found = rig.command_with(&Call::at("slot").session(session).shell(shell), &text).0.unwrap();
+        assert_eq!((found.verdict, found.case), expected, "{session} {shell:?} {text}: {}", found.reason);
+    }
+    // 파괴 형태는 바깥 판독의 거부 경우(ask-user·slot-remove)가 다음 행동 줄에 남는다.
+    for (cwd, text, case) in [
+        ("slot", format!("git reset --hard; {}", deep(17)), AskUser),
+        ("shared", format!("git branch -D main; {}", deep(17)), AskUser),
+        ("home", format!("rm -rf work/code_1; {}", deep(17)), SlotRemove),
+    ] {
+        let found = rig.command(cwd, &text);
+        assert_eq!(found.verdict, Deny, "{text}");
+        assert_eq!(found.reason.lines().nth(1), Some(case.action_line(false)), "{text}: {}", found.reason);
+    }
+    // 겹침 속에만 있는 파괴 명령도 거부한다.
+    let hidden = format!("echo {}git reset --hard{}", "$(echo ".repeat(17), ")".repeat(17));
+    assert_eq!(rig.command("slot", &hidden).verdict, Deny);
+}
+
+/// escape 글자로 쪼갠 명령 낱말(`g\it`·`r\m`·`g^it`·PowerShell 백틱)도 앞 거르기를 지나 판독에 닿는다(리뷰 F-010).
+#[test]
+fn escaped_command_words_reach_the_reading() {
+    let rig = Rig::new();
+    let tools = "ls .project_manager/tools/";
+    for (cwd, session, shell, text, expected) in [
+        ("slot", "S", ShellName::Bash, "g\\it reset --hard".to_string(), (Deny, Some(AskUser))),
+        ("slot", "S", ShellName::Bash, format!("g\\it reset --hard; {tools}"), (Deny, Some(AskUser))),
+        ("home", "S", ShellName::Bash, "r\\m -rf work/code_1".to_string(), (Deny, Some(SlotRemove))),
+        ("home", "S", ShellName::Bash, format!("r\\m -rf work/code_1; {tools}"), (Deny, Some(SlotRemove))),
+        ("slot", "S2", ShellName::Bash, "g\\it commit -m x".to_string(), (Deny, Some(SlotNotOwned))),
+        ("slot", "S2", ShellName::Bash, format!("g\\it commit -m x; {tools}"), (Deny, Some(SlotNotOwned))),
+    ] {
+        let found = rig.command_with(&Call::at(cwd).session(session).shell(shell), &text).0.unwrap();
+        assert_eq!((found.verdict, found.case), expected, "{text}: {}", found.reason);
+    }
+    for (shell, text) in [
+        (ShellName::Cmd, "g^it reset --hard"),
+        (ShellName::Cmd, "g^it reset --hard & dir .project_manager\\tools\\"),
+        (ShellName::PowerShell, "g`it reset --hard"),
+        (ShellName::PowerShell, "g`it reset --hard; dir .project_manager/tools/"),
+        (ShellName::Unknown, "g\\it reset --hard"),
+    ] {
+        assert_eq!(rig.command_with(&Call::at("slot").shell(shell), text).0.unwrap().verdict, Deny, "{shell:?} {text}");
+    }
+}

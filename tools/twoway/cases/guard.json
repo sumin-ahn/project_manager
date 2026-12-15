@@ -216,5 +216,17 @@
 {"id": "J13-15", "kind": "tool", "cwd": "home", "session": "S2", "main_thread": true, "tool": "Write", "input": {"file_path": "{SLOT}/a.txt", "content": "x"}, "env": {"PM_DELEGATE_TASK": "t1"}},
 {"id": "상태:todo", "kind": "todo", "text": "{\n  \"next_id\": 2,\n  \"todos\": [\n    {\n      \"id\": 1,\n      \"text\": \"x\",\n      \"created\": \"2026-12-11T00:00:00+00:00\"\n    }\n  ]\n}\n"},
 {"id": "J14-01", "kind": "tool", "cwd": "home", "session": "S", "main_thread": true, "tool": "Write", "input": {"file_path": "{H}/notes.md", "content": "x"}},
+{"id": "상태:reset", "kind": "reset"},
+{"id": "J16-01", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "bash", "command": "git commit -m x; echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo hi)))))))))))))))))"},
+{"id": "J16-02", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "unknown", "command": "git commit -m x; echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo hi)))))))))))))))))"},
+{"id": "J16-03", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "powershell", "command": "git commit -m x; Write-Output (((((((((((((((((1)))))))))))))))))"},
+{"id": "J16-04", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "cmd", "command": "git commit -m x & echo '((((((((((((((((('"},
+{"id": "J16-05", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "bash", "command": "git commit -m x; ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( true ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) ) )"},
+{"id": "J16-06", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "bash", "command": "git commit -m x; echo $($($($($($($($($($($($($($($($($("},
+{"id": "J17-01", "kind": "command", "cwd": "slot", "session": "S", "main_thread": true, "grants": false, "shell": "bash", "command": "g\\it reset --hard; ls .project_manager/tools/"},
+{"id": "J17-02", "kind": "command", "cwd": "home", "session": "S", "main_thread": true, "grants": false, "shell": "bash", "command": "r\\m -rf work/code_1; ls .project_manager/tools/"},
+{"id": "J17-03", "kind": "command", "cwd": "slot", "session": "S2", "main_thread": true, "grants": false, "shell": "bash", "command": "g\\it commit -m x; ls .project_manager/tools/"},
+{"id": "J17-04", "kind": "command", "cwd": "slot", "session": "S", "main_thread": true, "grants": false, "shell": "cmd", "command": "g^it reset --hard & dir .project_manager\\tools\\"},
+{"id": "J17-05", "kind": "command", "cwd": "slot", "session": "S", "main_thread": true, "grants": false, "shell": "powershell", "command": "g`it reset --hard; dir .project_manager/tools/"},
 {"id": "상태:reset", "kind": "reset"}
 ]

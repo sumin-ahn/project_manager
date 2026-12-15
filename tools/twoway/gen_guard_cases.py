@@ -4,7 +4,8 @@
 
 설계 실측 스크립트(`judge_cases.py`)의 사례 차례 그대로 사례 목록을 만든다. 엔진 사본 판정(J5, 후보 K1), 부트스트랩(J6·J7,
 모양 바뀜 D6), 판정을 얻지 못하는 실패(F 무리, D1~D4·D7), 차지·쓰기 실패(권한 바꾸기), 괄호 묶음 속 파괴 명령(R7-01 D10,
-Python 판은 놓친다)은 뺀다(Rust 시험이 덮는다). 사례 줄은
+Python 판은 놓친다)은 뺀다(Rust 시험이 덮는다). 17겹 이상 겹침(J16)과 escape 로 쪼갠 명령 낱말(J17)은 두 판이 같은 꼴만
+넣는다. 사례 줄은
 `{"id", "kind", …}` 이고 `kind` 는 `command`(셸 명령 판정)·`tool`(도구 입력 판정)·`grant`(허용 기록)와 상태 단계 `reset`(대여
 기록을 처음 바이트로, 허용 기록·세션 기록 폴더와 t1 할 일 지움)·`rewrite_grants`(허용 기록 파일마다 다시 씀)·`todo`(t1 할 일
 문서를 씀)다. 글 속 `{H}`·`{SLOT}`·`{BARE}`·`{GRANTS}` 는 구동기가 홈·슬롯·공용 저장소 경로와 허용 기록 폴더 이름으로 바꾼다.
@@ -203,6 +204,27 @@ def cases():
         tool("J13-15", "home", "Write", WRITE_SLOT, session="S2", env={"PM_DELEGATE_TASK": "t1"}),
         step("todo", text=TODO_TEXT),
         tool("J14-01", "home", "Write", WRITE_HOME, session="S"),
+        step("reset"),
+    ]
+    # J16 — 괄호 묶음·명령 치환이 17겹 이상인 명령의 바깥 판독(F-009): 남의 세션의 슬롯 쓰기는 두 판 모두 거부.
+    deep = "echo " + "$(echo " * 17 + "hi" + ")" * 17
+    for i, (shell, text) in enumerate([
+        ("bash", f"git commit -m x; {deep}"),
+        ("unknown", f"git commit -m x; {deep}"),
+        ("powershell", "git commit -m x; Write-Output " + "(" * 17 + "1" + ")" * 17),
+        ("cmd", "git commit -m x & echo '" + "(" * 17 + "'"),
+        ("bash", "git commit -m x; " + "( " * 17 + "true" + " )" * 17),
+        ("bash", "git commit -m x; echo " + "$(" * 17),
+    ], 1):
+        rows.append(command(f"J16-{i:02d}", "slot", text, session="S2", shell=shell))
+    # J17 — escape 로 쪼갠 명령 낱말(F-010): 엔진 사본 경로가 함께 있으면 Python 판도 판독해 거부한다.
+    tools_bash, tools_cmd = "ls .project_manager/tools/", "dir .project_manager\\tools\\"
+    rows += [
+        command("J17-01", "slot", f"g\\it reset --hard; {tools_bash}"),
+        command("J17-02", "home", f"r\\m -rf work/code_1; {tools_bash}"),
+        command("J17-03", "slot", f"g\\it commit -m x; {tools_bash}", session="S2"),
+        command("J17-04", "slot", f"g^it reset --hard & {tools_cmd}", shell="cmd"),
+        command("J17-05", "slot", "g`it reset --hard; dir .project_manager/tools/", shell="powershell"),
         step("reset"),
     ]
     return rows
