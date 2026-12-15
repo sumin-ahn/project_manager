@@ -7,7 +7,7 @@
 
 use crate::import_cmd::{
     copy_each, dest_failure, finish, first_template_dir, interrupted_line, listing_ctx, plan_failure, record_install, refuse_kept_non_files,
-    render_failure, shared_agents_readers, shipped_error, shipped_skill_names, conf_value, CopyStop,
+    render_failure, shared_agents_readers, shipped_error, shipped_skill_names, conf_value, CopyStop, Rerun,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{claude_trust_lines, codex_trust_lines, substitution_map};
@@ -46,12 +46,12 @@ pub(crate) fn run(ctx: &Ctx, harness: &str, dry_run: bool) -> Result<Exit, PmErr
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
     let stage = Cell::new(STAGE_PLAN);
     let result = add_harness(ctx, harness, dry_run, &guard, &stage);
-    finish(ctx.out, result, guard.interrupted(), stage.get())
+    finish(ctx.out, result, guard.interrupted(), stage.get(), &Rerun::Same)
 }
 
 /// 그리기 누출·안전하지 않은 경로 거절의 글 꼴(Python `add_harness_cli`).
 fn render_stop(error: EngineError) -> PmError {
-    render_failure(error, "하네스 추가를 마치지 못했습니다")
+    render_failure(error, "하네스 추가를 마치지 못했습니다", &Rerun::Same)
 }
 
 fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, stage: &Cell<&'static str>) -> Result<Exit, PmError> {
@@ -75,6 +75,8 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         None => Vec::new(),
     };
     let selected: Vec<&'static str> = REGISTERED_HARNESSES.into_iter().filter(|name| preexisting.contains(name) || *name == harness).collect();
+    // local.conf 는 첫 쓰기 전에 읽는다 — 읽지 못하면(UTF-8 아님·폴더·권한) 홈을 바꾸기 전에 엔진 오류 1(R6-05 F-003).
+    let conf = load(&ctx.home.local_conf).map_err(EngineError::from)?.values;
     // 3 — 계획.
     let notation_trees = template_dirs(&selected).map_err(shipped_error)?;
     let mut notation = pm_infra::shipped::notation_templates(&notation_trees).map_err(shipped_error)?;
@@ -143,7 +145,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     }
     // 4 — 적용.
     let stop = |stage: &Cell<&'static str>| {
-        out.err_line(&interrupted_line(stage.get()));
+        out.err_line(&interrupted_line(stage.get(), &Rerun::Same));
         Ok(Exit::Interrupted)
     };
     if guard.interrupted() {
@@ -181,7 +183,6 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         let rels: Vec<&str> = backed.iter().map(|(rel, _)| rel.as_str()).collect();
         out.line(&format!("  ✓ 공유 문서 {}건 백업: {}", rels.len(), rels.join(", ")));
     }
-    let conf = load(&ctx.home.local_conf).map_err(EngineError::from)?.values;
     let configured_name = conf_value(&conf, "project.name");
     let project_name = if configured_name.is_empty() {
         home_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()

@@ -91,6 +91,8 @@ pub(crate) struct RunBase<'a> {
     pub git: &'a dyn GitRunner,
     pub guard: &'a InterruptGuard,
     pub stage: Cell<&'static str>,
+    /// `--new` 대상(절대 경로, 표시 글) — 차례 1 이 정한다. 멈춤 글의 다시 실행 안내가 본다.
+    pub new_target: RefCell<Option<(PathBuf, String)>>,
 }
 
 impl RunBase<'_> {
@@ -98,8 +100,43 @@ impl RunBase<'_> {
         self.guard.interrupted()
     }
 
-    fn done(&self, stage: &'static str) {
+    /// 차례 하나를 끝낸다 — 차례 이름을 적고, 깃발이 섰으면 N8 한 줄을 쓰고 130 을 돌려준다(R6-05 F-004).
+    fn finish_stage(&self, stage: &'static str) -> Option<Exit> {
         self.stage.set(stage);
+        self.interrupted().then(|| stop(self))
+    }
+
+    /// 멈춘 뒤 다시 실행할 명령 — `--new` 대상 폴더가 생겨 비어 있지 않으면 `--into`(같은 `--new` 는 비지 않은 폴더라 거절된다), 그 밖은
+    /// 같은 명령(R6-05 F-002).
+    pub(crate) fn rerun(&self) -> Rerun {
+        rerun_for(self.new_target.borrow().as_ref().map(|(dest, shown)| (dest.as_path(), shown.as_str())))
+    }
+}
+
+/// 다시 실행 안내의 판정 — `--new` 대상 폴더가 있고 비어 있지 않을 때만 `--into`.
+fn rerun_for(new_target: Option<(&Path, &str)>) -> Rerun {
+    match new_target {
+        Some((dest, shown)) if std::fs::read_dir(dest).is_ok_and(|mut entries| entries.next().is_some()) => Rerun::Into(shown.to_string()),
+        _ => Rerun::Same,
+    }
+}
+
+/// 멈춤 글의 다시 실행 안내.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Rerun {
+    /// 같은 명령(`--into`·add-harness·대상 폴더가 아직 없거나 빈 `--new`).
+    Same,
+    /// `pm import --into <표시한 대상>`(나머지 인자는 그대로, board 인자는 뺀다).
+    Into(String),
+}
+
+impl Rerun {
+    /// "{고친 뒤 } … 다시 실행" 의 명령 몫 — `같은 명령을` 또는 `` `pm import --into <대상>` 명령으로``.
+    fn command(&self) -> String {
+        match self {
+            Rerun::Same => "같은 명령을".to_string(),
+            Rerun::Into(shown) => format!("`pm import --into {shown}` 명령으로(나머지 인자는 그대로 두고 --board-submodule·--board-remote 는 빼고)"),
+        }
     }
 }
 
@@ -140,10 +177,10 @@ pub(crate) fn plan_failure(error: EngineError) -> PmError {
     }
 }
 
-/// 그리기 누출(`RenderLeakError`)은 `[중단] {head}: … 고친 뒤 같은 명령을 다시 실행하십시오.` 한 줄로, 그 밖은 엔진 오류.
-pub(crate) fn render_failure(error: EngineError, head: &str) -> PmError {
+/// 그리기 누출(`RenderLeakError`)은 `[중단] {head}: … 고친 뒤 <다시 실행할 명령> 다시 실행하십시오.` 한 줄로, 그 밖은 엔진 오류.
+pub(crate) fn render_failure(error: EngineError, head: &str, rerun: &Rerun) -> PmError {
     if error.kind == pm_core::render_rules::RenderLeakError::TYPE_NAME {
-        PmError::Reject(format!("[중단] {head}: {} 고친 뒤 같은 명령을 다시 실행하십시오.", error.detail))
+        PmError::Reject(format!("[중단] {head}: {} 고친 뒤 {} 다시 실행하십시오.", error.detail, rerun.command()))
     } else {
         PmError::Engine(error)
     }
@@ -251,8 +288,8 @@ fn engine_owned_entries(root: &DestRoot) -> Result<Vec<(String, ShippedEntry)>, 
 }
 
 /// 쓰기 단계마다 깃발을 본다 — 섰으면 N8 한 줄을 쓰고 130.
-pub(crate) fn interrupted_line(stage: &str) -> String {
-    format!("오류: 설치 중단(Ctrl+C). {stage} 뒤에 멈췄습니다. 같은 명령을 다시 실행하면 이어서 맞춰집니다.")
+pub(crate) fn interrupted_line(stage: &str, rerun: &Rerun) -> String {
+    format!("오류: 설치 중단(Ctrl+C). {stage} 뒤에 멈췄습니다. {} 다시 실행하면 이어서 맞춰집니다.", rerun.command())
 }
 
 /// 명령 진입 — 처리기를 걸고 git 실행기를 만든 뒤 차례를 돈다. 종료 코드는 `finish` 한 곳에서 정한다.
@@ -260,13 +297,13 @@ pub(crate) fn run(args: &ImportArgs, cwd: &Path, env: &Env, out: &Out, clock: &d
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
     let runner = wrap_git(RealGit::new(env)?);
     let git = CachingGit::new(runner.as_ref());
-    let base = RunBase { cwd, env, out, clock, git: &git, guard: &guard, stage: Cell::new(STAGE_PLAN) };
+    let base = RunBase { cwd, env, out, clock, git: &git, guard: &guard, stage: Cell::new(STAGE_PLAN), new_target: RefCell::new(None) };
     let result = import(&base, args);
-    finish(out, result, guard.interrupted(), base.stage.get())
+    finish(out, result, guard.interrupted(), base.stage.get(), &base.rerun())
 }
 
 /// 깃발이 섰으면 거절·엔진 오류 줄과 N8 을 쓰고 130.
-pub(crate) fn finish(out: &Out, result: Result<Exit, PmError>, interrupted: bool, stage: &str) -> Result<Exit, PmError> {
+pub(crate) fn finish(out: &Out, result: Result<Exit, PmError>, interrupted: bool, stage: &str, rerun: &Rerun) -> Result<Exit, PmError> {
     if !interrupted {
         return result;
     }
@@ -276,7 +313,7 @@ pub(crate) fn finish(out: &Out, result: Result<Exit, PmError>, interrupted: bool
         Err(PmError::Engine(error)) => error.lines().iter().for_each(|line| out.err_line(line)),
         Ok(_) => {}
     }
-    out.err_line(&interrupted_line(stage));
+    out.err_line(&interrupted_line(stage, rerun));
     Ok(Exit::Interrupted)
 }
 
@@ -591,6 +628,9 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
     let raw = base.cwd.join(args.target_path());
     let dest = resolve_lenient(&raw)?;
     let target = Target { shown: display(&dest), dest, is_new: args.is_new() };
+    if target.is_new {
+        *base.new_target.borrow_mut() = Some((target.dest.clone(), target.shown.clone()));
+    }
     // 차례 2 — 값.
     if let Some(refusal) = value_refusal(args, target.is_new) {
         return Err(PmError::Reject(refusal));
@@ -643,7 +683,7 @@ fn dest_name(dest: &Path) -> String {
 
 /// 깃발 — N8 한 줄과 130.
 fn stop(base: &RunBase) -> Exit {
-    base.out.err_line(&interrupted_line(base.stage.get()));
+    base.out.err_line(&interrupted_line(base.stage.get(), &base.rerun()));
     Exit::Interrupted
 }
 
@@ -665,12 +705,14 @@ fn seed_failure(error: BoardSeedError) -> PmError {
 }
 
 /// 차례 9 — board submodule(원격 실패면 `.git` 만 남은 대상을 지우라는 안내 한 줄, PM 판단 2).
-fn board_submodule(base: &RunBase, target: &Target, root: &DestRoot, remote: &str, plan: &Plan) -> Result<(), PmError> {
-    match setup_board_submodule(base.git, root, remote, &ticket_scaffold(&plan.files)) {
+/// 원격을 건드리는 단계(받기·push·submodule 더하기) 앞마다 깃발을 보고, 섰으면 임시 받기 자리를 지운 뒤 `None`(F-004).
+fn board_submodule(base: &RunBase, target: &Target, root: &DestRoot, remote: &str, plan: &Plan) -> Result<Option<()>, PmError> {
+    match setup_board_submodule(base.git, root, remote, &ticket_scaffold(&plan.files), &|| base.interrupted()) {
         Ok(kind) => {
             base.out.line(&setup_done_line(remote, kind));
-            Ok(())
+            Ok(Some(()))
         }
+        Err(BoardSeedError::Interrupted) => Ok(None),
         Err(error) => {
             let Some(lines) = error.refusal_lines() else { return Err(PmError::Engine(error.into())) };
             let mut text = lines;
@@ -713,7 +755,8 @@ fn copy_files(base: &RunBase, root: &DestRoot, plan: &Plan) -> Result<Option<Vec
         Ok(copied) => Ok(Some(copied)),
         Err(CopyStop::Interrupted) => Ok(None),
         Err(CopyStop::Failed { remaining }) => Err(PmError::Reject(format!(
-            "오류: 복사하지 못한 파일이 {remaining}개 있어 설치를 멈췄습니다(board init·설치 기록 전). 위 제외 사유를 해소한 뒤 같은 명령을 다시 실행하세요."
+            "오류: 복사하지 못한 파일이 {remaining}개 있어 설치를 멈췄습니다(board init·설치 기록 전). 위 제외 사유를 해소한 뒤 {} 다시 실행하세요.",
+            base.rerun().command()
         ))),
     }
 }
@@ -774,7 +817,7 @@ fn substitute_and_render(
     let scope: Vec<String> = copied.iter().chain(&plan.existing_rerender).cloned().collect::<BTreeSet<_>>().into_iter().collect();
     let render = RenderCtx { home_root: &target.dest, child_env: &child_env, listing: &listing, skill_names: skills };
     let run = RenderRun { ctx: &render, dest: root, subs: &subs, copied: &scope, notation: &plan.notation, fallback: &plan.notation_dirs, conf: &existing.conf };
-    let rendered = render_managed_files(&run, out).map_err(|error| render_failure(error, "설치를 마치지 못했습니다"))?;
+    let rendered = render_managed_files(&run, out).map_err(|error| render_failure(error, "설치를 마치지 못했습니다", &base.rerun()))?;
     if rendered > 0 {
         out.line(&format!("✓ {rendered} 파일 render (operational 토큰 치환)"));
     }
@@ -820,28 +863,31 @@ fn apply(
         Some(root) => root,
         None => create_target(base, target)?,
     };
-    base.done(STAGE_TARGET);
+    if let Some(stopped) = base.finish_stage(STAGE_TARGET) {
+        return Ok(stopped);
+    }
     if let (true, Some(remote)) = (args.board_submodule, args.board_remote.as_deref()) {
-        board_submodule(base, target, &root, remote, plan)?;
-        base.done(STAGE_BOARD);
-        if base.interrupted() {
+        if board_submodule(base, target, &root, remote, plan)?.is_none() {
             return Ok(stop(base));
+        }
+        if let Some(stopped) = base.finish_stage(STAGE_BOARD) {
+            return Ok(stopped);
         }
     }
     let Some(copied) = copy_files(base, &root, plan)? else { return Ok(stop(base)) };
-    base.done(STAGE_COPY);
+    if let Some(stopped) = base.finish_stage(STAGE_COPY) {
+        return Ok(stopped);
+    }
     let copied_actions: Vec<CopyAction> = plan.actions.clone();
     let model = substitute_and_render(base, args, target, &root, plan, &copied, existing, project_name, configured_model, skills)?;
-    base.done(STAGE_RENDER);
-    if base.interrupted() {
-        return Ok(stop(base));
+    if let Some(stopped) = base.finish_stage(STAGE_RENDER) {
+        return Ok(stopped);
     }
     root.check_unchanged().map_err(dest_failure)?;
     let ctx = Ctx { home: home_at(&target.dest, None, None)?, cwd: &target.dest, env: base.env, git: base.git, out, clock: base.clock };
     board_init(&ctx)?;
-    base.done(STAGE_INIT);
-    if base.interrupted() {
-        return Ok(stop(base));
+    if let Some(stopped) = base.finish_stage(STAGE_INIT) {
+        return Ok(stopped);
     }
     if sync_local_conf(&ctx.home, project_name)? {
         out.line("✓ local.conf operational 값 동기화 (project.name)");
@@ -856,25 +902,22 @@ fn apply(
             out.line(&format!("✓ local.conf {OPENCODE_MODEL_KEY} 기록 ({name})"));
         }
     }
-    base.done(STAGE_CONF);
-    if base.interrupted() {
-        return Ok(stop(base));
+    if let Some(stopped) = base.finish_stage(STAGE_CONF) {
+        return Ok(stopped);
     }
     if record_install(&ctx.home, &root, existing.receipt.as_ref(), &plan.notation_harnesses, &copied_actions)? {
         out.line(&format!("✓ 설치 기록 갱신 ({INSTALL_RECEIPT_RELPATH}): {}", plan.notation_harnesses.join(", ")));
     }
-    base.done(STAGE_RECEIPT);
-    if base.interrupted() {
-        return Ok(stop(base));
+    if let Some(stopped) = base.finish_stage(STAGE_RECEIPT) {
+        return Ok(stopped);
     }
     root.check_unchanged().map_err(dest_failure)?;
     let drawn = draw_cards(&ctx, &root)?;
-    base.done(STAGE_CARDS);
-    if base.interrupted() {
-        return Ok(stop(base));
+    if let Some(stopped) = base.finish_stage(STAGE_CARDS) {
+        return Ok(stopped);
     }
     let auto_failure = fill(base, args, &root, &copied, fill_harness, live)?;
-    base.done(STAGE_FILL);
+    base.stage.set(STAGE_FILL);
     match ensure_playbook_local_stub(&root)? {
         StubStatus::Created => out.line(&format!("✓ pm_playbook.local.md 스텁 생성 ({PLAYBOOK_LOCAL_RELPATH})")),
         StubStatus::Preserved => out.line("  pm_playbook.local.md 기존 파일 비파괴 보존 (인스턴스 소유 — 덮지 않음)."),
@@ -1005,8 +1048,15 @@ mod tests {
         let PmError::Reject(text) = plan_failure(EngineError::new("UnsafeDestPathError", "add-harness 거부: 공유 문서")) else { panic!() };
         assert_eq!(text, "오류: add-harness 거부: 공유 문서");
         assert!(matches!(plan_failure(EngineError::new("OSError", "x")), PmError::Engine(_)));
-        let PmError::Reject(leak) = render_failure(EngineError::new("RenderLeakError", "토큰 누출."), "설치를 마치지 못했습니다") else { panic!() };
-        assert_eq!(leak, "[중단] 설치를 마치지 못했습니다: 토큰 누출. 고친 뒤 같은 명령을 다시 실행하십시오.");
+        let leak = |rerun: &Rerun| match render_failure(EngineError::new("RenderLeakError", "토큰 누출."), "설치를 마치지 못했습니다", rerun) {
+            PmError::Reject(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(leak(&Rerun::Same), "[중단] 설치를 마치지 못했습니다: 토큰 누출. 고친 뒤 같은 명령을 다시 실행하십시오.");
+        assert_eq!(
+            leak(&Rerun::Into("/t/h".into())),
+            "[중단] 설치를 마치지 못했습니다: 토큰 누출. 고친 뒤 `pm import --into /t/h` 명령으로(나머지 인자는 그대로 두고 --board-submodule·--board-remote 는 빼고) 다시 실행하십시오."
+        );
     }
 
     /// 깃발이 서면 어느 갈래(성공, 거절, 엔진 오류)로 끝나든 130 이고, 끝난 차례 이름을 담은 N8 한 줄을 쓴다.
@@ -1014,16 +1064,40 @@ mod tests {
     fn interrupt_wins_and_names_the_stage() {
         let err = Captured::default();
         let out = Out::new(Captured::default().sink(), err.sink());
-        assert_eq!(finish(&out, Ok(Exit::Success), true, STAGE_COPY).unwrap(), Exit::Interrupted);
-        assert_eq!(finish(&out, Err(PmError::Reject("오류: x".into())), true, STAGE_INIT).unwrap(), Exit::Interrupted);
-        assert_eq!(finish(&out, Ok(Exit::Interrupted), true, STAGE_INIT).unwrap(), Exit::Interrupted);
-        assert_eq!(finish(&out, Ok(Exit::Success), false, STAGE_INIT).unwrap(), Exit::Success);
+        let into = Rerun::Into("/t/h".into());
+        assert_eq!(finish(&out, Ok(Exit::Success), true, STAGE_COPY, &Rerun::Same).unwrap(), Exit::Interrupted);
+        assert_eq!(finish(&out, Err(PmError::Reject("오류: x".into())), true, STAGE_INIT, &into).unwrap(), Exit::Interrupted);
+        assert_eq!(finish(&out, Ok(Exit::Interrupted), true, STAGE_INIT, &into).unwrap(), Exit::Interrupted);
+        assert_eq!(finish(&out, Ok(Exit::Success), false, STAGE_INIT, &into).unwrap(), Exit::Success);
         out.flush();
         assert_eq!(
             err.text(),
-            format!("{}\n오류: x\n{}\n", interrupted_line(STAGE_COPY), interrupted_line(STAGE_INIT))
+            format!("{}\n오류: x\n{}\n", interrupted_line(STAGE_COPY, &Rerun::Same), interrupted_line(STAGE_INIT, &into))
         );
-        assert_eq!(interrupted_line("파일 복사"), "오류: 설치 중단(Ctrl+C). 파일 복사 뒤에 멈췄습니다. 같은 명령을 다시 실행하면 이어서 맞춰집니다.");
+        assert_eq!(interrupted_line("파일 복사", &Rerun::Same), "오류: 설치 중단(Ctrl+C). 파일 복사 뒤에 멈췄습니다. 같은 명령을 다시 실행하면 이어서 맞춰집니다.");
+        assert_eq!(
+            interrupted_line("파일 복사", &into),
+            "오류: 설치 중단(Ctrl+C). 파일 복사 뒤에 멈췄습니다. `pm import --into /t/h` 명령으로(나머지 인자는 그대로 두고 --board-submodule·--board-remote 는 빼고) 다시 실행하면 이어서 맞춰집니다."
+        );
+    }
+
+    /// 다시 실행 안내: `--into`(대상 없음)·아직 없는 `--new` 대상·빈 `--new` 대상은 같은 명령, 무엇이든 든 `--new` 대상은 `--into`(F-002).
+    #[test]
+    fn rerun_names_into_only_for_a_populated_new_target() {
+        struct Dir(PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(std::env::temp_dir().join(format!("pm-cli-rerun-{}", std::process::id())));
+        let dest = dir.0.join("home");
+        assert_eq!(rerun_for(None), Rerun::Same);
+        assert_eq!(rerun_for(Some((&dest, "H"))), Rerun::Same);
+        std::fs::create_dir_all(&dest).unwrap();
+        assert_eq!(rerun_for(Some((&dest, "H"))), Rerun::Same);
+        std::fs::create_dir_all(dest.join(".git")).unwrap();
+        assert_eq!(rerun_for(Some((&dest, "H"))), Rerun::Into("H".into()));
     }
 
     /// 출하 스킬 이름표는 판의 `.claude/skills`·`.agents/skills` 아래 SKILL.md 가 있는 폴더 이름이고, 공유 `AGENTS.md` 독자는 AGENTS 를

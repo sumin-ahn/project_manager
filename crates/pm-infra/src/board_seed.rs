@@ -66,6 +66,8 @@ pub enum BoardSeedError {
     Step { step: String, code: i32, output: String },
     SubmoduleAdd { remote: String, code: i32, output: String, scaffolded: bool },
     Config { code: i32, output: String },
+    /// 원격을 건드리는 단계 앞에서 끊김 깃발을 봤다(받기·push·submodule 더하기 전, 임시 받기 자리는 지웠다).
+    Interrupted,
     Git(GitError),
     Fs(FsError),
     Dest(DestError),
@@ -116,7 +118,9 @@ impl BoardSeedError {
             BoardSeedError::Config { code, output } => {
                 vec![format!("오류: .gitmodules ignore=all 설정 실패 (rc={code})\n{output}")]
             }
-            BoardSeedError::Git(_) | BoardSeedError::Fs(_) | BoardSeedError::Dest(_) | BoardSeedError::Engine(_) => return None,
+            BoardSeedError::Interrupted | BoardSeedError::Git(_) | BoardSeedError::Fs(_) | BoardSeedError::Dest(_) | BoardSeedError::Engine(_) => {
+                return None
+            }
         };
         Some(lines)
     }
@@ -129,6 +133,7 @@ impl From<BoardSeedError> for EngineError {
             BoardSeedError::Fs(error) => error.into(),
             BoardSeedError::Dest(error) => error.into(),
             BoardSeedError::Engine(error) => error,
+            BoardSeedError::Interrupted => EngineError::new("KeyboardInterrupt", "board submodule 준비 중 끊김"),
             other => EngineError::new("BoardSeedError", other.refusal_lines().unwrap_or_default().join("\n")),
         }
     }
@@ -178,12 +183,18 @@ fn write_scaffold(clone: &Path, tickets: &[(String, &[u8])]) -> Result<(), Board
 }
 
 /// 원격을 임시 자리에 받아 새 board 면 뼈대를 올리고, 있는 board 면 모양을 본다. 임시 자리는 어떤 끝에서든 지운다.
-fn prepare_remote(runner: &dyn GitRunner, dest: &DestRoot, remote: &str, tickets: &[(String, &[u8])]) -> Result<BoardRemote, BoardSeedError> {
+fn prepare_remote(
+    runner: &dyn GitRunner,
+    dest: &DestRoot,
+    remote: &str,
+    tickets: &[(String, &[u8])],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<BoardRemote, BoardSeedError> {
     ensure_dest_dir(dest, TEMP_DIR_REL)?;
     let mut clone: PathBuf = dest.path().to_path_buf();
     clone.extend(TEMP_DIR_REL.split('/'));
     clone.push(seed_name().map_err(BoardSeedError::Engine)?);
-    let result = clone_and_seed(runner, dest.path(), &clone, remote, tickets);
+    let result = clone_and_seed(runner, dest.path(), &clone, remote, tickets, interrupted);
     match (result, remove_clone(&clone)) {
         (Ok(kind), Ok(())) => Ok(kind),
         (Err(error), _) | (Ok(_), Err(error)) => Err(error),
@@ -199,7 +210,23 @@ fn remove_clone(clone: &Path) -> Result<(), BoardSeedError> {
     }
 }
 
-fn clone_and_seed(runner: &dyn GitRunner, dest: &Path, clone: &Path, remote: &str, tickets: &[(String, &[u8])]) -> Result<BoardRemote, BoardSeedError> {
+/// 끊김 깃발 확인 — 섰으면 `Interrupted`.
+fn check(interrupted: &dyn Fn() -> bool) -> Result<(), BoardSeedError> {
+    if interrupted() {
+        return Err(BoardSeedError::Interrupted);
+    }
+    Ok(())
+}
+
+fn clone_and_seed(
+    runner: &dyn GitRunner,
+    dest: &Path,
+    clone: &Path,
+    remote: &str,
+    tickets: &[(String, &[u8])],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<BoardRemote, BoardSeedError> {
+    check(interrupted)?;
     let (code, output) = board_git(runner, dest, &["clone", remote, &display(clone)])?;
     if code != 0 {
         return Err(BoardSeedError::CloneFailed { remote: remote.to_string(), code, output });
@@ -215,6 +242,9 @@ fn clone_and_seed(runner: &dyn GitRunner, dest: &Path, clone: &Path, remote: &st
     }
     write_scaffold(clone, tickets)?;
     for step in [&["add", "-A"][..], &["commit", "-m", SCAFFOLD_COMMIT_MESSAGE], &["push", "origin", "HEAD"]] {
+        if step[0] == "push" {
+            check(interrupted)?;
+        }
         let (code, output) = board_git(runner, clone, step)?;
         if code != 0 {
             return Err(BoardSeedError::Step { step: step[0].to_string(), code, output });
@@ -245,14 +275,17 @@ fn cleanup_partial_board(runner: &dyn GitRunner, dest: &DestRoot) -> Result<(), 
 }
 
 /// `setup_board_submodule(dest_root, remote_url)` — 원격 받기(빈 원격이면 뼈대 올리기, 있으면 board 인지 확인) → `git submodule add
-/// <원격> .project_manager/board` → `.gitmodules` 에 `ignore = all`. 더하기 실패면 부분 board 를 지운 뒤 그 실패를 돌려준다.
+/// <원격> .project_manager/board` → `.gitmodules` 에 `ignore = all`. 더하기 실패면 부분 board 를 지운 뒤 그 실패를 돌려준다. 원격을
+/// 건드리는 단계(받기·push·submodule 더하기) 앞마다 `interrupted` 를 보고 섰으면 `Interrupted` 다(R6-05 F-004).
 pub fn setup_board_submodule(
     runner: &dyn GitRunner,
     dest: &DestRoot,
     remote: &str,
     tickets: &[(String, &[u8])],
+    interrupted: &dyn Fn() -> bool,
 ) -> Result<BoardRemote, BoardSeedError> {
-    let kind = prepare_remote(runner, dest, remote, tickets)?;
+    let kind = prepare_remote(runner, dest, remote, tickets, interrupted)?;
+    check(interrupted)?;
     let root = dest.path();
     let (code, output) = board_git(runner, root, &["submodule", "add", remote, BOARD_SUBMODULE_PATH])?;
     if code != 0 {
@@ -322,7 +355,7 @@ mod tests {
         let remote = bare(dir.path(), &env, "board.git");
         let home = new_home(dir.path(), &env);
         let root = DestRoot::pin(&home).unwrap();
-        assert_eq!(setup_board_submodule(&git, &root, &display(&remote), &tickets()).unwrap(), BoardRemote::Scaffolded);
+        assert_eq!(setup_board_submodule(&git, &root, &display(&remote), &tickets(), &|| false).unwrap(), BoardRemote::Scaffolded);
         let board = home.join(".project_manager").join("board");
         assert_eq!(std::fs::read_to_string(board.join("tickets").join("README.md")).unwrap(), "# tickets\n");
         for status in STATUS_DIRS {
@@ -337,7 +370,7 @@ mod tests {
         std::fs::create_dir_all(&second).unwrap();
         git_init(&git, &second).unwrap();
         let second_root = DestRoot::pin(&second).unwrap();
-        assert_eq!(setup_board_submodule(&git, &second_root, &display(&remote), &tickets()).unwrap(), BoardRemote::Joined);
+        assert_eq!(setup_board_submodule(&git, &second_root, &display(&remote), &tickets(), &|| false).unwrap(), BoardRemote::Joined);
         assert_eq!(setup_done_line("R", BoardRemote::Joined), "✓ board submodule 셋업: .project_manager/board (remote=R · 기존 board 재사용(합류) · ignore=all)");
     }
 
@@ -355,15 +388,45 @@ mod tests {
         sh(&env, &other, &["commit", "-q", "-m", "x"]);
         let home = new_home(dir.path(), &env);
         let root = DestRoot::pin(&home).unwrap();
-        let error = setup_board_submodule(&git, &root, &display(&other), &tickets()).unwrap_err();
+        let error = setup_board_submodule(&git, &root, &display(&other), &tickets(), &|| false).unwrap_err();
         assert!(matches!(&error, BoardSeedError::NotBoard { .. }), "{error:?}");
         assert!(error.refusal_lines().unwrap()[0].contains("은 유효한 board repo 가 아닙니다 (tickets/·areas.md 부재)"));
         let missing = display(&dir.path().join("no-such.git"));
-        let error = setup_board_submodule(&git, &root, &missing, &tickets()).unwrap_err();
+        let error = setup_board_submodule(&git, &root, &missing, &tickets(), &|| false).unwrap_err();
         let BoardSeedError::CloneFailed { code, .. } = &error else { panic!("{error:?}") };
         assert_ne!(*code, 0);
         assert!(error.refusal_lines().unwrap()[0].starts_with(&format!("오류: board remote clone 실패 (rc={code}) — {missing}\n")));
         assert_eq!(leftovers(&home), Vec::<String>::new());
+    }
+
+    /// 끊김 깃발은 원격을 건드리는 단계(받기·push·submodule 더하기) 앞마다 본다 — 처음부터 서 있으면 받기도 하지 않고, 받은 뒤 서면
+    /// push 전에 멈춰 원격에 커밋이 없다. 어느 쪽이든 임시 받기 자리는 지우고 `.gitmodules`·board 자리를 만들지 않는다(R6-05 F-004).
+    #[test]
+    fn interrupt_stops_before_each_remote_step() {
+        let dir = PlainDir::new();
+        let env = hermetic_env(dir.path());
+        let git = RealGit::new(&env).unwrap();
+        let remote = bare(dir.path(), &env, "board.git");
+        for flip_after in [0usize, 1, 2] {
+            let home = dir.path().join(format!("home-{flip_after}"));
+            std::fs::create_dir_all(&home).unwrap();
+            git_init(&git, &home).unwrap();
+            let root = DestRoot::pin(&home).unwrap();
+            let calls = std::cell::Cell::new(0usize);
+            let interrupted = || {
+                calls.set(calls.get() + 1);
+                calls.get() > flip_after
+            };
+            let error = setup_board_submodule(&git, &root, &display(&remote), &tickets(), &interrupted).unwrap_err();
+            assert!(matches!(error, BoardSeedError::Interrupted), "{flip_after}: {error:?}");
+            assert!(error.refusal_lines().is_none());
+            let head = RealGit::new(&env).unwrap().run(&remote, &["rev-parse", "--verify", "HEAD"], &[], None).unwrap();
+            if flip_after < 2 {
+                assert_ne!(head.code, 0, "{flip_after}: push 앞에서 멈추지 않았다");
+            }
+            assert!(!home.join(GITMODULES_FILE).exists() && !home.join(".project_manager").join("board").exists(), "{flip_after}");
+            assert_eq!(leftovers(&home).iter().filter(|name| name.contains(SEED_PREFIX)).count(), 0, "{flip_after}");
+        }
     }
 
     /// AT-005: `submodule add` 만 실패하는 시험용 실행기 — 부분 board 폴더·`.git/modules`·`.gitmodules` 가 남지 않고, 뼈대를 올린 원격이면
@@ -381,7 +444,7 @@ mod tests {
             inner.run(cwd, args, &[], None)?;
             ok(128, "", "fatal: 시험이 만든 실패")
         });
-        let error = setup_board_submodule(&failing, &root, &display(&remote), &tickets()).unwrap_err();
+        let error = setup_board_submodule(&failing, &root, &display(&remote), &tickets(), &|| false).unwrap_err();
         let lines = error.refusal_lines().unwrap();
         assert!(lines[0].starts_with(&format!("오류: git submodule add 실패 (rc=128) — {}\nfatal: 시험이 만든 실패", display(&remote))), "{lines:?}");
         assert_eq!(lines[1], "  (remote 는 이미 scaffold 됨 — fresh dest 로 재시도 시 기존 board 합류 경로).");

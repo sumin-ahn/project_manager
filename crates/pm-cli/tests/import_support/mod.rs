@@ -96,7 +96,7 @@ impl Lab {
 
     /// 이 임시 뿌리 아래 경로.
     pub fn at(&self, name: &str) -> PathBuf {
-        self.tmp.0.join(name)
+        rel(&self.tmp.0, name)
     }
 
     /// 가짜 하네스 PATH(Windows 는 git 폴더를 뒤에 붙인다).
@@ -196,6 +196,12 @@ pub fn rel(dir: &Path, relpath: &str) -> PathBuf {
     let mut path = dir.to_path_buf();
     path.extend(relpath.split('/'));
     path
+}
+
+/// `text` 의 줄 끝을 `like` 의 줄 끝 표기(CRLF 가 있으면 CRLF)에 맞춘 글. 갱신은 대상의 줄 끝 표기를 지키므로, 낡은 내용을 심을 때
+/// 표기까지 바꾸면 되돌아온 바이트가 표기만 달라진다(Windows 체크아웃).
+pub fn matching_newlines(text: &str, like: &[u8]) -> String {
+    if like.windows(2).any(|pair| pair == b"\r\n") { text.replace('\n', "\r\n") } else { text.to_string() }
 }
 
 pub fn read(dir: &Path, relpath: &str) -> String {

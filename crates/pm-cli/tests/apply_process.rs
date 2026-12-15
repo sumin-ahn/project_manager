@@ -186,16 +186,37 @@ fn other_folder_clone_stays_clean_through_init_update_apply() {
     assert!(card_lines(&home, ARCHITECT).contains(&"model: \"opus\"".to_string()));
     lab.commit(&home);
     assert_eq!(lab.status(&home), "");
+    // 카드는 추적 밖이다(어댑터 카드 폴더마다 무시 파일만 추적).
+    let tracked = common::git(&lab.tmp, &home, &["ls-files", ".claude/agents", ".codex/agents", ".opencode/agents"]);
+    assert_eq!(tracked.split_whitespace().collect::<Vec<_>>(), [".claude/agents/.gitignore", ".codex/agents/.gitignore", ".opencode/agents/.gitignore"]);
     let clone = lab.at("pc2/other");
     std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
     common::git(&lab.tmp, clone.parent().unwrap(), &["clone", "-q", &home.display().to_string(), &clone.display().to_string()]);
     assert!(!rel(&clone, ARCHITECT).exists());
     let init = lab.pm(&clone, &["config", "init"]);
     assert_eq!(init.code, 0, "{}\n{}", init.out, init.err);
+    // 세 하네스 카드 16개를 이 clone 의 local.conf 로 그리고 다시 열기 알림은 한 번(Python `test_fresh_clone_init_says_to_reopen_sessions_once`).
+    assert!(init.out.contains("에이전트 카드 16개를 이 PC 의 local.conf 값으로 그렸습니다"), "{}", init.out);
+    assert_eq!(init.out.matches(SESSION_REOPEN_NOTICE).count(), 1, "{}", init.out);
+    // init 은 project.name 줄을 쓰지 않는다(Python `test_fresh_clone_init_then_update_finishes`).
+    assert!(!read(&clone, CONF).lines().any(|line| line.starts_with("project.name")), "{}", read(&clone, CONF));
     assert_eq!(lab.status(&clone), "", "init 뒤");
+    // init 은 행을 더하지 않고 같은 저장소를 가리키는 행을 알리며, push 첫 줄 검사가 "행이 둘 이상" 으로 멈추지 않는다.
+    assert!(init.out.lines().any(|line| line == "repo 'other' 행이 areas.md 에 없다. 이 홈과 같은 저장소(git 주소)를 가리키는 행: home. 행을 더하지 않았다."), "{}", init.out);
+    let rows: Vec<String> = read(&clone, ".project_manager/areas.md").lines().filter(|line| line.starts_with("| ") && !line.starts_with("| repo ")).map(|line| line.split('|').nth(1).unwrap().trim().to_string()).collect();
+    assert_eq!(rows, ["home"]);
+    let check = lab.pm(&clone, &["board", "regression", "check", "--cwd", "."]);
+    assert!(!check.out.contains("행이 둘 이상") && !check.err.contains("행이 둘 이상"), "{}\n{}", check.out, check.err);
     let update = lab.pm(&clone, &["update"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
+    assert!(!update.err.contains("Traceback") && !update.err.contains("panicked"));
     assert_eq!(lab.status(&clone), "", "update 뒤");
+    // 옛 init 이 쓴 빈 `project.name=` 줄이 있어도 갱신은 끝난다.
+    let conf = read(&clone, CONF);
+    write(&clone, CONF, &format!("{conf}project.name=\n"));
+    let again = lab.pm(&clone, &["update"]);
+    assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
+    write(&clone, CONF, &conf);
     let applied = lab.pm(&clone, &["config", "apply"]);
     assert_eq!(applied.code, 0, "{}\n{}", applied.out, applied.err);
     assert_eq!(lab.status(&clone), "", "apply 뒤");
