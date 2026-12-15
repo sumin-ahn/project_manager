@@ -36,6 +36,19 @@ REVIEW_PASS = ('\n\n## must-fix\n- 없음\n\n## 판정\n판정: 통과 · findin
                '{"version":3,"findings":[],"confirmations":[]}\n```\n')
 
 
+def remove_tree(path: Path) -> None:
+    """읽기 전용 파일이 든 폴더도 지운다(Windows 는 읽기 전용 파일을 지우지 못한다)."""
+
+    def make_writable_and_retry(function, target, _error):
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        function(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=make_writable_and_retry)
+    else:
+        shutil.rmtree(path, onerror=make_writable_and_retry)
+
+
 def lease_text(verify: str | None) -> str:
     """대여 기록 — 슬롯 행 하나와 task 하나(verify 칸은 값이 있을 때만)."""
     cell = f', "verify": "{verify}"' if verify is not None else ""
@@ -404,7 +417,7 @@ def main() -> int:
         review_output("r1")
         step("대체 순번 놓기", abandon("r1", True, 1))
         step("셋째 준비", prepare("e1", "T-0002", "developer"))
-        shutil.rmtree(plans["e1"].parent)
+        remove_tree(plans["e1"].parent)
         (board / "tickets" / "rounds" / "T-0002" / "02-developer.md").unlink()
         step("자산 둘 다 없음", abandon("e1", True))
         step("자산 둘 다 없음 폐기", abandon("e1", True, None, "커밋 전 사고"))

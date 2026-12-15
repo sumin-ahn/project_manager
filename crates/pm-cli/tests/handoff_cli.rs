@@ -124,8 +124,9 @@ impl H {
         &self.s.home
     }
 
+    /// 홈 아래 `relative`(`/` 로 나눈 상대 경로) — 마디마다 붙여 엔진이 만드는 경로와 같은 글이 된다(Windows 구분자 `\`).
     fn path(&self, relative: &str) -> PathBuf {
-        self.root().join(relative)
+        relative.split('/').fold(self.root().to_path_buf(), |path, part| path.join(part))
     }
 
     fn write(&self, relative: &str, text: &str) {
@@ -139,7 +140,7 @@ impl H {
     }
 
     fn slot(&self) -> PathBuf {
-        self.s.slot(SLOT)
+        self.path(SLOT)
     }
 
     fn commit(&self) {
@@ -328,6 +329,14 @@ impl H {
         run
     }
 
+    /// 측정 바이트(Linux 에서 잰 Python 출력)의 경로 줄을 이 OS 의 경로 글로 — Python 은 그 자리를 `str(Path)` 로 적어 Windows 는
+    /// `{홈}\.project_manager\.local\raw_outputs.json` 꼴이다. Unix 는 글이 그대로다.
+    fn measured(&self, text: &str) -> String {
+        [RAW, DASHBOARD].iter().fold(text.to_string(), |text, relative| {
+            text.replace(&format!("{{홈}}/{relative}"), &self.placeholders(&self.path(relative).display().to_string()))
+        })
+    }
+
     /// 홈 경로를 `{홈}` 으로, 슬롯 HEAD 를 `{HEAD}` 로.
     fn placeholders(&self, text: &str) -> String {
         let head = self.s.git(&self.slot(), &["rev-parse", "HEAD"]);
@@ -347,7 +356,7 @@ fn dry_run_writes_nothing_and_matches_measured_bytes() {
     let before = h.snapshot();
     let run = h.run(&DRY);
     assert_eq!((run.code, run.err.as_str()), (0, ""));
-    assert_eq!(h.placeholders(&run.out), C01_STDOUT);
+    assert_eq!(h.placeholders(&run.out), h.measured(C01_STDOUT));
     h.assert_unchanged(&before);
 }
 
@@ -358,7 +367,7 @@ fn real_run_matches_measured_bytes() {
     let (_, locks_before) = h.snapshot();
     let run = h.run(&REAL);
     assert_eq!((run.code, run.err.as_str()), (0, ""), "{}", run.out);
-    assert_eq!(h.placeholders(&run.out), C02_STDOUT);
+    assert_eq!(h.placeholders(&run.out), h.measured(C02_STDOUT));
     assert_eq!(h.read(LOG), C02_LOG);
     assert_eq!(h.read(DASHBOARD), C02_DASHBOARD);
     assert_eq!(h.read(STATE), C02_STATE);
@@ -508,7 +517,9 @@ fn pm_state_missing_and_log_missing_stop_before_writes() {
     let before = h.snapshot();
     let run = h.run(&REAL);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("FileNotFoundError: 기록 파일 없음: .project_manager/wiki/log/current.md"), "{}", run.err);
+    // 홈 기준 경로는 `str(Path)` 꼴이라 이 OS 의 구분자로 적힌다(Python `_rel_to_repo` 와 같다).
+    let missing = format!("FileNotFoundError: 기록 파일 없음: {}", LOG.replace('/', std::path::MAIN_SEPARATOR_STR));
+    assert!(run.err.contains(&missing), "{}", run.err);
     h.assert_unchanged(&before);
 }
 
@@ -605,7 +616,7 @@ fn handoff_unset_slot_and_missing_folder_do_not_block() {
     let run = h.ok(&REAL);
     assert!(run.out.contains("  · work/code_1 검증: 없음 (출처: 저장소)\n"), "{}", run.out);
     assert!(run.out.contains("  · 슬롯 'work/code_2' 의 폴더가 없다"), "{}", run.out);
-    let tree = h.s.slot("work/code_2").display().to_string();
+    let tree = h.path("work/code_2").display().to_string();
     assert!(run.out.contains(&format!("  · work/code_2 검증: `{pass}` (출처: 슬롯) stale({tree} 의 HEAD 해소 실패)\n")), "{}", run.out);
 }
 

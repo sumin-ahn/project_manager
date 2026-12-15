@@ -263,7 +263,9 @@ mod tests {
         assert_eq!(error.kind, "UnicodeDecodeError");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(&path).unwrap();
-        assert_eq!(load_review_context(&fixture.home).unwrap_err().kind, "IsADirectoryError");
+        // 폴더를 파일로 열면 Unix 는 EISDIR, Windows 는 접근 거부(Python 도 `PermissionError`)다.
+        let directory_kind = if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" };
+        assert_eq!(load_review_context(&fixture.home).unwrap_err().kind, directory_kind);
     }
 
     /// 라운드 읽기 — 없으면 빈 목록, 규약 위반(이름 문법 밖 항목)은 대상 저장소 거절 꼴.

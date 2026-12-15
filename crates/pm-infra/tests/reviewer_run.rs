@@ -158,7 +158,10 @@ impl Home {
     /// 표준 입력을 다 읽고 `stdout`·`stderr` 를 내고 `rc` 로 끝나는 가짜 하네스.
     fn replying(&self, name: &str, stdout: &str, stderr: &str, rc: i32) {
         let unix = format!("cat > /dev/null\ncat <<'OUT'\n{stdout}\nOUT\nprintf '%s' '{stderr}' >&2\nexit {rc}");
-        let windows: String = stdout.lines().map(|line| format!("echo {line}\n")).collect::<String>() + &format!("exit /b {rc}");
+        // cmd.exe 의 `echo` 는 줄마다 CRLF 를 낸다. stderr 줄은 앞에 둔 `>&2` 로 보낸다(뒤에 두면 앞 공백이 글에 붙는다).
+        let windows: String = stdout.lines().map(|line| format!("echo {line}\n")).collect::<String>()
+            + &stderr.lines().map(|line| format!(">&2 echo {line}\n")).collect::<String>()
+            + &format!("exit /b {rc}");
         let unix = if stdout.is_empty() { unix.replace("cat <<'OUT'\n\nOUT\n", "") } else { unix };
         self.harness(name, &unix, &windows);
     }
@@ -276,7 +279,9 @@ fn nonzero_exit_and_quota_output() {
     home.replying("codex", "", "boom\n", 2);
     let resolved = target("codex");
     let outcome = home.review(&resolved, &home.settings(&resolved, None, None)).unwrap();
-    assert_eq!((outcome.failed(), outcome.started, outcome.output.as_str()), (true, true, "\n[stderr]\nboom\n"));
+    // 제품은 자식 출력의 줄 끝을 그대로 둔다. Windows 가짜 하네스(`echo`)는 CRLF 를 낸다.
+    let log_line = if cfg!(windows) { "boom\r\n" } else { "boom\n" };
+    assert_eq!((outcome.failed(), outcome.started, outcome.output.as_str()), (true, true, format!("\n[stderr]\n{log_line}").as_str()));
     assert_eq!(home.rc(), Some(2));
     let home = Home::new("quota", &[]);
     home.replying("codex", "{\"type\":\"error\",\"message\":\"quota exceeded\"}", "", 1);

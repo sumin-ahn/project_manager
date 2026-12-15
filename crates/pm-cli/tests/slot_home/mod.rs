@@ -118,8 +118,8 @@ impl SlotHome {
         let output = cmd.output().unwrap();
         Run {
             code: output.status.code().expect("종료 코드"),
-            out: String::from_utf8(output.stdout).unwrap(),
-            err: String::from_utf8(output.stderr).unwrap(),
+            out: String::from_utf8_lossy(&output.stdout).into_owned(),
+            err: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
     }
 

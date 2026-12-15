@@ -7,7 +7,6 @@
 mod common;
 mod slot_home;
 
-use common::fake_exec::write_executable;
 use common::Run;
 use slot_home::{Layout, SlotHome};
 use std::collections::BTreeMap;
@@ -45,7 +44,7 @@ impl Boot {
     }
 
     fn local(&self, rel: &str) -> PathBuf {
-        self.s.home.join(".project_manager/.local").join(rel)
+        join_rel(&self.s.home, &format!(".project_manager/.local/{rel}"))
     }
 
     fn pm_state(&self, task: &str) -> PathBuf {
@@ -159,6 +158,20 @@ impl Boot {
     }
 }
 
+/// `rel`(`/` 로 나눈 상대 경로)을 마디마다 붙인다 — 엔진이 경로를 만드는 방식과 같아 Windows 에서도 구분자가 `\` 하나로 맞는다.
+fn join_rel(base: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(base.to_path_buf(), |path, part| path.join(part))
+}
+
+/// 엔진이 Python `as_posix()` 와 같게 적는 경로 표기 — Windows 는 `\` 를 `/` 로 바꾼 글, Unix 는 `display()` 그대로.
+fn posix(path: &Path) -> String {
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
+    text
+}
+
+/// 홈 아래 모든 파일 바이트의 열쇠 — 상대 경로를 `/` 로 잇는다(OS 와 상관없이 같은 열쇠).
 fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -169,7 +182,9 @@ fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
         if path.is_dir() {
             walk(root, &path, files);
         } else {
-            files.insert(path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap());
+            let rel: Vec<String> =
+                path.strip_prefix(root).unwrap().components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+            files.insert(rel.join("/"), std::fs::read(&path).unwrap());
         }
     }
 }
@@ -194,23 +209,26 @@ fn len(value: &pm_pycompat::pyjson::JValue) -> usize {
 }
 
 /// 시험 프로세스 PATH 에서 찾은 git 실행 파일.
+#[cfg(unix)]
 fn real_git() -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("git")).find(|path| path.is_file()).expect("git")
 }
 
 /// git 호출을 `log` 에 적고 `fail` 글이 인자에 들면 128 로 끝나는 가짜 git 폴더(Unix sh).
+#[cfg(unix)]
 fn logging_git(boot: &Boot, fail: Option<&str>) -> (PathBuf, PathBuf) {
     let bin = boot.s.tmp.0.join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = boot.s.tmp.0.join("git-calls.log");
     let fail_case = fail.map_or(String::new(), |word| format!("case \"$*\" in *{word}*) exit 128;; esac\n"));
-    write_executable(
+    common::fake_exec::write_executable(
         &bin.join("git"),
         &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{fail_case}exec '{}' \"$@\"\n", log.display(), real_git().display()),
     );
     (bin, log)
 }
 
+#[cfg(unix)]
 fn path_with(bin: &Path) -> String {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
@@ -242,9 +260,10 @@ fn first_bootstrap_run_binds_before_context_and_renders_seeded_state() {
     assert!(run.out.contains("- 당신은 **task `t1`** PM · prefix=(없음) · 상태=신규 task."), "{}", run.out);
     let state = std::fs::read_to_string(boot.pm_state("t1")).unwrap();
     assert!(state.contains("## 세션 식별") && !state.contains("{{DATE}}"), "{state}");
-    assert!(run.out.contains(&format!("- pm_state (이 task·서술): `{}`", boot.pm_state("t1").display())), "{}", run.out);
+    // 이 두 줄의 경로는 Python `as_posix()` 표기다(Windows 도 `/`).
+    assert!(run.out.contains(&format!("- pm_state (이 task·서술): `{}`", posix(&boot.pm_state("t1")))), "{}", run.out);
     // `test_task_only_first_turn_uses_current_task_pm_state_path` — 권장 첫 turn 은 이 task 의 pm_state 를 가리킨다.
-    assert!(run.out.contains(&format!("(직전 세션 요약은 PM 손 — {} \"세션 식별\" 절", boot.pm_state("t1").display())), "{}", run.out);
+    assert!(run.out.contains(&format!("(직전 세션 요약은 PM 손 — {} \"세션 식별\" 절", posix(&boot.pm_state("t1")))), "{}", run.out);
     assert!(boot.s.leases().contains("\"sess-A\""));
     assert!(!boot.claim_file("t1").exists(), "세션 기록은 가져가면 지운다");
 }
@@ -419,7 +438,8 @@ fn handover_shows_the_six_materials_with_real_values() {
     let run = boot.run("job1", OTHER_SESSION, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("  - claim 중인 티켓: T-0777\n"), "{}", run.err);
-    assert!(run.err.contains(&format!("{} · 라운드 단계: 02-developer.md", run_dir.display())), "{}", run.err);
+    // 위임 준비 경로는 Python `as_posix()` 표기다(Windows 도 `/`).
+    assert!(run.err.contains(&format!("{} · 라운드 단계: 02-developer.md", posix(&run_dir))), "{}", run.err);
     assert!(run.err.contains("tasks/job1/pm_state.md"), "{}", run.err);
     assert!(run.err.contains("  - 마지막 기록: [2026-07-18] handoff | PM 12차 (task:job1) → 다음 PM 세션"), "{}", run.err);
     assert!(run.err.contains("  - 보유 작업 폴더: work/code_1 (갈래: task/x-7)"), "{}", run.err);
@@ -688,11 +708,12 @@ fn task_verify_red_record_does_not_block_bootstrap() {
     boot.code(1);
     boot.s.ok(&["config", "task", "new", "t1"]);
     boot.hold("t1", "feat1");
-    boot.s.ok(&["config", "verify", "code", "command: false"]);
+    // `exit 1` 은 Unix `/bin/sh -c` 와 Windows `cmd /c` 둘 다 종료 코드 1 로 끝난다(Windows 에는 `false` 명령이 없다).
+    boot.s.ok(&["config", "verify", "code", "command: exit 1"]);
     let regression = boot.s.pm(&["board", "regression", "run", "--task", "t1"]);
     assert_ne!(regression.code, 0, "{}{}", regression.out, regression.err);
     let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("- work/code_1: `false` (출처: ") && run.out.contains("red (rc=1) @ "), "{}", run.out);
+    assert!(run.out.contains("- work/code_1: `exit 1` (출처: ") && run.out.contains("red (rc=1) @ "), "{}", run.out);
 }
 
 /// `test_bootstrap_stored_repo_notation_error_stops` — 저장된 검증 값 표기가 틀리면 `[중단]` 과 1(계획 단계, 세션 기록만 없어짐).

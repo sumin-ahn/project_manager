@@ -856,7 +856,9 @@ mod tests {
                 assert_eq!(run_dirs(&flow), 1, "{stage:?}");
                 let diagnostic = format!("{}{}", message(&error), called.err);
                 assert!(diagnostic.contains("예약한 board 라운드는 남습니다"), "{stage:?}: {diagnostic}");
-                assert!(diagnostic.contains("delegate-ticket-copies/C-gen/"), "{stage:?}: {diagnostic}");
+                // run-dir 은 OS 경로 표기로 싣는다(Windows 는 `\`).
+                let run_parent = format!("{}{}", display(&Path::new("delegate-ticket-copies").join("C-gen")), std::path::MAIN_SEPARATOR);
+                assert!(diagnostic.contains(&run_parent), "{stage:?}: {diagnostic}");
             } else {
                 assert_eq!(run_dirs(&flow), 0, "{stage:?}");
             }

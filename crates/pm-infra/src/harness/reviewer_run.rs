@@ -530,7 +530,9 @@ mod tests {
         let enoexec = || LaunchError::Exec { program: "/w/codex".into(), error: std::io::Error::from_raw_os_error(8) };
         let done = run(vec![Script::Launch(enoexec)], &codex).0.unwrap();
         assert_eq!((done.started, done.rc), (false, 126));
-        assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (OSError: [Errno 8] "), "{}", done.output.answer);
+        // 번호 8 은 Unix 에서 ENOEXEC, Windows 에서 Win32 오류 8 이다. 어느 쪽이든 이름 없는 `OSError` 다.
+        let os_error_head = if cfg!(windows) { "[WinError 8] " } else { "[Errno 8] " };
+        assert!(done.output.answer.starts_with(&format!("[리뷰어 명령 'codex' 를 실행할 수 없음 (OSError: {os_error_head}")), "{}", done.output.answer);
         let thread = || LaunchError::Thread(std::io::Error::other("x"));
         assert_eq!(run(vec![Script::Launch(thread)], &codex).0.unwrap().started, false);
         // D16: 모델 값의 NUL(Python 기록 rc 1)과 없는 작업 폴더(Python rc 127·"실행 파일 해소 실패")는 자식을 띄우지 못한 거절이라 126·"실행할 수 없음".
@@ -541,11 +543,12 @@ mod tests {
         let missing_cwd = || LaunchError::Cwd { cwd: "/w/missing".into(), error: std::io::Error::from_raw_os_error(2) };
         let done = run(vec![Script::Launch(missing_cwd)], &codex).0.unwrap();
         assert_eq!((done.started, done.rc), (false, 126));
-        assert!(
-            done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: [Errno 2] No such file or directory: '/w/missing') — "),
-            "{}",
-            done.output.answer
-        );
+        // Windows 의 번호 2 는 Win32 오류 2(파일 없음)이고 Python 처럼 기동 실패 글에 경로를 싣지 않는다. 설명 글은 OS 언어를 따른다.
+        #[cfg(not(windows))]
+        let missing_head = "[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: [Errno 2] No such file or directory: '/w/missing') — ";
+        #[cfg(windows)]
+        let missing_head = "[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: [WinError 2] ";
+        assert!(done.output.answer.starts_with(missing_head), "{}", done.output.answer);
     }
 
     /// 재시도의 기동 실패는 앞에서 자식이 떴으므로 자식 있었음이다.
@@ -584,6 +587,8 @@ mod tests {
         use pm_pycompat::pyjson::{loads, JValue};
         use pm_pycompat::pyyaml::py_float_repr;
         const FIXTURE: &str = include_str!("../../tests/fixtures/reviewer_cases.hex");
+        /// 권한 거절 OS 번호 — Unix `EACCES`(13), Windows `ERROR_ACCESS_DENIED`(5). 둘 다 `PermissionError` 다.
+        const PERMISSION_DENIED_CODE: i32 = if cfg!(windows) { 5 } else { 13 };
         let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()).unwrap();
         let text = |value: &JValue| value.as_str().unwrap().to_string();
         let mut count = 0;
@@ -612,7 +617,7 @@ mod tests {
                 "io" => (WatchdogFailure::Io(text(&args[1])), true, String::new(), String::new()),
                 "not_found" => (WatchdogFailure::Launch(LaunchError::NotFound { name: text(&args[1]) }), false, String::new(), String::new()),
                 _ => {
-                    let error = LaunchError::Exec { program: text(&args[1]).into(), error: std::io::Error::from_raw_os_error(13) };
+                    let error = LaunchError::Exec { program: text(&args[1]).into(), error: std::io::Error::from_raw_os_error(PERMISSION_DENIED_CODE) };
                     (WatchdogFailure::Launch(error), false, String::new(), String::new())
                 }
             };
@@ -637,6 +642,15 @@ mod tests {
                 silence,
             ]));
             let expected = unhex(cells[3]);
+            // 자료는 Linux 의 Python 판이 만든 값이다. 권한 거절 행의 OS 오류 글(`[Errno 13] … '경로'`)만 이 OS 의 접근 거부 글로
+            // 바꿔 맞댄다(Windows `CreateProcess` 실패는 Python 처럼 경로를 싣지 않는다). 예외 이름·틀·rc 는 그대로 본다.
+            #[cfg(windows)]
+            let expected = if text(&args[0]) == "permission" {
+                let linux = format!("[Errno 13] Permission denied: {}", pm_pycompat::pyfmt::py_repr_str(&text(&args[1])));
+                expected.replacen(&linux, &crate::fs::os_error_text(&std::io::Error::from_raw_os_error(PERMISSION_DENIED_CODE)), 1)
+            } else {
+                expected
+            };
             if actual != expected {
                 failures.push(format!("{}번째 줄 {:?}\n  Python {expected}\n  Rust   {actual}", index + 1, args));
             }

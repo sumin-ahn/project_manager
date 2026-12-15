@@ -306,6 +306,8 @@ fn collect_of_an_unedited_seed_warns_and_keeps_everything() {
 #[test]
 fn collect_refuses_paths_the_record_does_not_authorize() {
     let flow = Flow::pool("authorize");
+    // 사본 경로는 아래 링크 마디 갈래(Unix 만)가 쓴다.
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let plan = flow.prepare("T-0001", "architect").value.unwrap();
     let stranger = flow.tree.join("x.md");
     std::fs::write(&stranger, "x").unwrap();
@@ -372,7 +374,9 @@ fn collect_developer_commits_in_the_pool_slot() {
     let called = flow.collect(&plan.path);
     assert!(called.value.unwrap().changed);
     assert_eq!(flow.git(&flow.tree, &["log", "-1", "--format=%s"]).trim(), "제목 T-0001");
-    assert_eq!(called.out, format!("슬롯 커밋: T-0001 — 제목 T-0001 ({})\n", flow.tree.display()));
+    // 제품은 OS 구분자로 맞춘 슬롯 경로를 싣는다(Windows 에서 `work/code_1` 로 붙인 시험 경로의 `/` 는 `\` 가 된다).
+    let slot: PathBuf = flow.tree.components().collect();
+    assert_eq!(called.out, format!("슬롯 커밋: T-0001 — 제목 T-0001 ({})\n", slot.display()));
     assert_eq!(flow.git(&flow.tree, &["status", "--porcelain"]), "");
 }
 
@@ -653,6 +657,21 @@ fn abandon_with_both_assets_gone_needs_a_discard_reason() {
 /// 살아 있는 `owner_pid` 는 놓지 않고(명시 확인만 우회), 끝난 pid 는 확인 없이 놓는다(Python
 /// `test_live_owner_pid_refusal_leaves_the_three_assets_unchanged`, `test_live_owner_pid_is_overridable_only_by_explicit_confirmation`,
 /// `test_dead_owner_pid_needs_no_explicit_confirmation`).
+/// 끝나고 거둔 자식의 pid. 자식은 이 시험 실행 파일(`--list`)이라 OS 명령에 기대지 않는다. Windows 는 핸들을 놓은 뒤에도 프로세스
+/// 개체가 잠깐 남아 열리므로 없음으로 읽힐 때까지 기다린다(`raw_output` 의 pid 시험과 같은 방식).
+fn reaped_child_pid() -> u32 {
+    let mut child = Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(std::process::Stdio::null()).spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    drop(child);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while pm_infra::raw_output::pid_is_alive(Some(&pm_pycompat::pyjson::JValue::Int(pid.into()))).unwrap() {
+        assert!(std::time::Instant::now() < deadline, "거둔 자식의 pid 가 5초 안에 없음으로 읽히지 않았다");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    pid
+}
+
 #[test]
 fn abandon_follows_the_owner_pid() {
     let flow = Flow::pool("owner");
@@ -670,10 +689,7 @@ fn abandon_follows_the_owner_pid() {
     assert!(refused.starts_with(&format!("준비를 소유한 프로세스가 실행 중이라 포기하지 않습니다 — pid={}", std::process::id())), "{refused}");
     assert_eq!(flow.state(), before);
     flow.abandon(&live.path, true, None, None).value.unwrap();
-    let mut child = Command::new("true").spawn().unwrap();
-    let dead_pid = child.id();
-    child.wait().unwrap();
-    let dead = prepare(dead_pid);
+    let dead = prepare(reaped_child_pid());
     assert!(flow.abandon(&dead.path, false, None, None).value.unwrap().converged);
 }
 
@@ -942,6 +958,7 @@ fn advance(flow: &Flow, ticket: &str, role: &str) -> TicketCopyPlan {
 }
 
 /// architect 사본의 계약 빈 양식을 주어진 계약 행으로 바꾼다.
+#[cfg(unix)]
 fn put_contract(path: &Path, rows: &[(&str, &str, &str, &str)]) {
     let seed = std::fs::read_to_string(path).unwrap();
     let tests: Vec<String> = rows
@@ -1001,6 +1018,7 @@ fn walk_files(root: &Path, name: &str) -> Vec<PathBuf> {
 }
 
 /// board 원격 bare 를 붙이고 지금 상태를 올린다.
+#[cfg(unix)]
 fn board_remote(flow: &Flow) -> PathBuf {
     let remote = flow.tmp.join("board-remote.git");
     flow.git(&flow.tmp, &["init", "-q", "--bare", remote.to_str().unwrap()]);
@@ -1423,7 +1441,7 @@ fn collect_of_a_draft_architect_round_waits_for_promote() {
 fn abandon_raw_record_is_a_hint_only() {
     let flow = Flow::pool("raw-hint");
     let plan = flow.prepare("T-0001", "architect").value.unwrap();
-    let now = String::from_utf8(Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%S+00:00"]).output().unwrap().stdout).unwrap();
+    let now = pm_infra::clock::now_utc(&pm_infra::clock::SystemClock);
     let record = format!(
         "{{\"version\": 1, \"records\": [{{\"id\": \"rawid01\", \"surface\": \"delegate\", \"harness\": \"codex\", \"model\": \"m\", \"role\": \"architect\", \"attempt\": \"1\", \"pid\": 999999999, \"started_at\": \"{}\", \"raw_path\": {}, \"finished_at\": null, \"ticket\": \"T-0001\"}}]}}",
         now.trim(),
