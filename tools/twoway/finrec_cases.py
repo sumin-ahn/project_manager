@@ -1,4 +1,4 @@
-"""두 판 대조 "완료 기록 대조"(R4-12 설계 10.7절) — 16사례를 두 판이 같은 꼴로 따로 만든 홈에서 돌려 결과를 맞댄다.
+"""두 판 대조 "완료 기록 대조"(R4-12 설계 10.7절) — 17사례를 두 판이 같은 꼴로 따로 만든 홈에서 돌려 결과를 맞댄다.
 
 사례마다 Python 쪽 홈과 Rust 쪽 홈을 같은 명령으로 만든다(`make_home`). Python 쪽 홈에는 엔진 tools 사본을 `.project_manager/tools`
 에 둔다(board 완료 하위 프로세스 `board.py` 가 자기 위치를 홈으로 읽는다). 두 홈 모두 그 자리를 git 이 무시한다. 구동기
@@ -163,7 +163,7 @@ def make_home(folder: Path, separated: bool, environment: dict[str, str], tools:
     return home
 
 
-# ── 사례(설계 10.7절 F01~F16) ───────────────────────────────────────────
+# ── 사례(설계 10.7절 F01~F16, 수정 라운드 F17) ───────────────────────────────────────────
 # (이름, 분리 구성인가, 꾸미기, 티켓, 동작 차례)
 
 
@@ -240,6 +240,12 @@ def f16(home: Home) -> None:
     write(domain / "other.md", "---\ntitle: 다른\ntype: concept\ncovers: [docs/**]\n---\n\n본문\n")
 
 
+def f17(home: Home) -> None:
+    write(home.root / ".project_manager" / "wiki" / "domain" / "broken.md", "머리말 없는 글\n")
+    home.cluster(["T-0002", "T-0004"], "open", INTEGRATION, CLUSTER_BRANCH)
+    home.commit_board("open")
+
+
 def nothing(_home: Home) -> None:
     pass
 
@@ -262,6 +268,8 @@ CASES = (
     ("F14 pm-direct 경고", True, f14, "T-0002", ("run",), "PM-direct 조건 (b) 재확인"),
     ("F15 기준선 없음", False, f15, "T-0001", ("preflight", "run"), "기준선 없음(커밋 0)"),
     ("F16 domain 영향 페이지와 임베디드 구성", False, f16, "T-0001", ("plans", "run-dry", "run"), "[⚠ 코어, 새것]"),
+    # 머리말 없는 domain 파일이 있는 홈의 board 완료 거절(domain 안내 줄은 `[domain]` 단계에 닿은 실행만 낸다. 표준 오류까지 맞댄다).
+    ("F17 domain 안내가 있는 홈의 board 완료 거절", True, f17, "T-0002", ("run",), "cannot complete T-0002"),
 )
 
 

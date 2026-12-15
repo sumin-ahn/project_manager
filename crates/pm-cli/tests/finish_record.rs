@@ -183,6 +183,97 @@ fn board_refusal_is_one_indented_block_and_keeps_the_skeleton() {
     assert!(fx.home.find("T-0002", "claimed").is_some());
 }
 
+/// F-001 — domain 알림 계산은 첫 부작용 앞이지만 그 안내 줄은 `[domain]` 단계에서야 낸다. 그 단계에 닿지 못한 실행(board 완료 거절)은
+/// 안내를 내지 않고, 닿은 실행은 한 번 낸다(Python 판과 같은 표준 오류).
+#[test]
+fn domain_notice_waits_for_the_domain_step() {
+    let fx = Fx::separated();
+    write(&root_rel(&fx, ".project_manager/wiki/domain/broken.md"), "머리말 없는 글\n");
+    fx.cluster(&["T-0002", "T-0004"], "open", Some(INTEGRATION), CLUSTER_BRANCH);
+    fx.commit_board("open");
+    let refused = fx.run("T-0002", false);
+    assert_eq!(refused.exit(), Exit::Rejected);
+    assert_eq!(refused.err, "\n[중단] board.py complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
+    fx.cluster(&["T-0002", "T-0004"], "closing", Some(INTEGRATION), CLUSTER_BRANCH);
+    fx.commit_board("closing");
+    let done = fx.run("T-0002", false);
+    assert_eq!(done.exit(), Exit::Success, "{}", done.err);
+    assert_eq!(done.err, "domain: frontmatter 없는 파일 1개 skip (.: 1)\n");
+    assert!(done.out.contains("\n[domain] 영향받는 domain 페이지 (soft):\n  (영향 domain 페이지 없음)\n"), "{}", done.out);
+}
+
+/// F-002 — UTF-8 이 아닌 log 는 빈 log 로 읽지 않는다. 실제 실행과 dry-run 모두 머리 기록을 덧붙이지 않고 엔진 오류로 끝나며 board 와
+/// log 는 실행 전과 같다.
+#[test]
+fn corrupt_log_is_an_engine_error_not_an_empty_log() {
+    let fx = Fx::separated();
+    let log = root_rel(&fx, LOG_REL);
+    std::fs::write(&log, b"# \xff\xfe log\n## [2026-12-01] fix | [[T-0002]] \xff\n").unwrap();
+    // 실제 실행은 log 잠금 파일(`.local/log.lock`, git 무시)을 만든다. 그 밖의 홈 전체(파일 바이트, 저장소마다 상태·index·브랜치)를 본다.
+    let state = || -> Vec<(String, Vec<u8>)> { fx.state().into_iter().filter(|(name, _)| name != ".project_manager/.local/log.lock").collect() };
+    for dry_run in [false, true] {
+        let before = state();
+        let outcome = fx.run("T-0002", dry_run);
+        assert_eq!(outcome.engine().kind, "UnicodeDecodeError", "dry_run={dry_run}");
+        assert!(!outcome.out.contains("스켈레톤 append (T-0002)") && !outcome.out.contains("이미 있음"), "{}", outcome.out);
+        assert!(!outcome.out.contains("[2/4]"), "{}", outcome.out);
+        assert!(state() == before, "dry_run={dry_run}: 홈이 바뀌었다");
+    }
+    assert!(fx.home.find("T-0002", "claimed").is_some());
+}
+
+/// F-002 전수 — 묶음 기록이 깨졌으면 기록 없음으로 넘어가 통과하지 않고 통합 브랜치 판정에서 관측 실패로 멈춘다(홈 그대로).
+#[test]
+fn corrupt_cluster_record_stops_the_judgment() {
+    let fx = Fx::separated();
+    write(&fx.home.tickets().join("clusters").join(format!("{CLUSTER}.md")), "---\nid: C-gen\ntickets: [T-0002\n---\n");
+    fx.commit_board("broken cluster");
+    let git = RealGit::new(&fx.env).unwrap();
+    let text = assert_observation(&fx, &git, "T-0002");
+    assert!(text.starts_with("T-0002 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — "), "{text}");
+}
+
+/// F-002 전수 — 같은 묶음 멤버의 claimed 티켓이 깨졌으면 그 멤버 선언을 빈 것으로 읽지 않고 엔진 오류다(홈 그대로).
+#[test]
+fn corrupt_member_ticket_is_an_engine_error() {
+    let fx = Fx::separated();
+    write(&fx.home.tickets().join("claimed").join("T-0004-x.md"), "---\nid: T-0004\nstatus: claimed\ntouches: [y.py\n---\n");
+    fx.commit_board("broken member");
+    let before = fx.state();
+    let outcome = fx.run("T-0002", false);
+    assert!(!outcome.engine().kind.is_empty());
+    assert!(!outcome.out.contains("[1/4]"), "{}", outcome.out);
+    assert!(fx.state() == before, "홈이 바뀌었다");
+}
+
+/// F-002 전수 — 대여 기록이 깨졌으면 대여 없음으로 읽지 않고 코드 트리 확인이 엔진 오류다(git 0회 앞).
+#[test]
+fn corrupt_lease_record_is_an_engine_error() {
+    let fx = Fx::separated();
+    std::fs::write(fx.home.leases_file(), "{broken").unwrap();
+    let before = fx.state();
+    let pm_core::exit::PmError::Engine(error) = CodeTree::checked(fx.code.clone()).unwrap_err() else { panic!("엔진 오류여야 한다") };
+    assert!(!error.kind.is_empty(), "{error:?}");
+    assert_eq!(fx.state(), before);
+}
+
+/// F-003 — 틀의 임시 뿌리는 시스템 임시 폴더 아래이고, 코드 트리의 위 폴더 가운데 부모 이름이 `work` 인 것(코드 트리 확인이 대여 기록을
+/// 찾는 자리)은 모두 임시 뿌리 안이다(실제 PM 홈의 대여 기록을 읽지 않는다).
+#[test]
+fn fixture_code_tree_check_never_leaves_the_test_root() {
+    let system_temp = common::plain_path(std::env::temp_dir().canonicalize().unwrap());
+    for fx in [Fx::embedded(), Fx::embedded_board(), Fx::unborn(), Fx::separated()] {
+        let root = &fx.home.tmp.0;
+        assert!(root.starts_with(&system_temp), "{} 가 {} 아래가 아니다", root.display(), system_temp.display());
+        for ancestor in fx.code.ancestors() {
+            if ancestor.parent().and_then(Path::file_name).is_some_and(|name| name == "work") {
+                assert!(ancestor.starts_with(root), "{} 가 시험 뿌리 {} 밖이다", ancestor.display(), root.display());
+            }
+        }
+        assert!(CodeTree::checked(fx.code.clone()).is_ok());
+    }
+}
+
 // ── 선검사 (설계 표 4-2) ────────────────────────────────────────────────
 
 /// B0 — 선언 경로가 커밋됐고 남은 변경이 없으면 통과.
@@ -768,7 +859,7 @@ fn soft_step_no_affected_pages_prints_none_and_completes() {
 fn soft_step_domain_absent_prints_no_affected_pages() {
     let fx = embedded_with("[src/a.py]");
     write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    assert!(!fx.root().join(".project_manager/wiki/domain").exists());
+    assert!(!root_rel(&fx, ".project_manager/wiki/domain").exists());
     let outcome = fx.run("T-0001", false);
     assert!(outcome.out.contains("  (영향 domain 페이지 없음)\n"), "{}", outcome.out);
 }

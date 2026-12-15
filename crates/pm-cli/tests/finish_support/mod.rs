@@ -7,7 +7,7 @@
 //!   실행 전과 같아야 한다.
 #![allow(dead_code)]
 
-use crate::common::{engine_env, git, Home};
+use crate::common::{engine_env, git, Home, Tmp};
 use pm_core::exit::{EngineError, Exit};
 use pm_cli::finish_record::{CodeTree, FinishError, FinishRecord};
 use pm_infra::clock::{Clock, UtcInstant};
@@ -32,6 +32,12 @@ pub const INTEGRATION: &str = "t1";
 pub const CLUSTER_BRANCH: &str = "task/gen";
 pub const LOG_REL: &str = ".project_manager/wiki/log/current.md";
 const HOME_IGNORE: &str = ".project_manager/.local/\n.project_manager/wiki/board.md\n.project_manager/local.conf\n.project_manager/board/\nwork/\n";
+
+/// 틀의 임시 뿌리 — 시스템 임시 폴더 아래. 코드 트리 확인(`slot_worktree_at`)은 위 폴더로 올라가며 `work/` 꼴의 위 홈 대여 기록을
+/// 읽으므로, 슬롯 아래(`target/`)에 두면 실제 PM 홈의 대여 기록을 읽는다. 시스템 임시 폴더 위에는 그 꼴이 없다.
+pub fn fixture_tmp() -> Tmp {
+    Tmp::new_in(&std::env::temp_dir(), "finrec")
+}
 
 /// 고정 순간과 오프셋 0 의 시계.
 pub struct Fixed;
@@ -182,7 +188,7 @@ impl Fx {
     /// 임베디드 구성 — PM 홈이 코드 트리다(board 미분리, 티켓은 `wiki/tickets`). 홈은 `main` 에 커밋 하나, 묶음 기록의 통합 브랜치는
     /// `main`. 파일: `src/a.py`, wiki 의 log·roadmap·decisions·raw/spikes·status·architecture.
     pub fn embedded() -> Fx {
-        let home = Home::inline("finrec", Some("t"));
+        let home = Home::inline_in(fixture_tmp(), Some("t"));
         let root = home.root.clone();
         let wiki = root.join(".project_manager").join("wiki");
         for (rel, text) in [
@@ -208,7 +214,7 @@ impl Fx {
 
     /// 임베디드 + board git 구성 — 홈 저장소가 board 저장소를 gitlink 로 기록한다(Python `test_finish_skips_submodule_ticket_paths_in_split_layout`).
     pub fn embedded_board() -> Fx {
-        let home = Home::board_git("finrec", Some("t"), true);
+        let home = Home::board_git_in(fixture_tmp(), Some("t"), true);
         let root = home.root.clone();
         write(&root.join(".project_manager").join("wiki").join("log").join("current.md"), "# 로그\n");
         write(&root.join("src").join("a.py"), "x = 1\n");
@@ -235,11 +241,11 @@ impl Fx {
     /// `t1` 에 `README.md`·`x.py`, HEAD 는 `task/gen` 이고 `x.py` 를 고친 커밋 하나). 묶음 `C-gen` 은 T-0002(touches `x.py`)와
     /// T-0004(touches `y.py`), status closing, 통합 브랜치 `t1`.
     pub fn separated() -> Fx {
-        let home = Home::board_git("finrec", Some("t"), true);
+        let home = Home::board_git_in(fixture_tmp(), Some("t"), true);
         let root = home.root.clone();
         write(&root.join(".project_manager").join("wiki").join("log").join("current.md"), "# 로그\n");
         write(&root.join(".gitignore"), HOME_IGNORE);
-        let fx = Fx { env: engine_env(&home.tmp), code: root.join(SLOT), home, board_git: true };
+        let fx = Fx { env: engine_env(&home.tmp), code: root.join("work").join("code_1"), home, board_git: true };
         fx.git(&root, &["init", "-q", "-b", "main"]);
         fx.commit_all(&root, "home seed");
         let slot = fx.code.clone();

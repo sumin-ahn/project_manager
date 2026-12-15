@@ -28,8 +28,13 @@ pub struct Tmp(pub PathBuf);
 
 impl Tmp {
     pub fn new(tag: &str) -> Tmp {
+        Tmp::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), tag)
+    }
+
+    /// `base` 아래의 임시 뿌리(완료 기록 틀은 시스템 임시 폴더를 쓴다. 위 폴더에 PM 홈 꼴이 없어야 하는 시험).
+    pub fn new_in(base: &Path, tag: &str) -> Tmp {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pmcli-{tag}-{}-{n}", std::process::id()));
+        let path = base.join(format!("pmcli-{tag}-{}-{n}", std::process::id()));
         if path.exists() {
             std::fs::remove_dir_all(&path).unwrap();
         }
@@ -217,7 +222,11 @@ pub struct Home {
 impl Home {
     /// 인라인 홈 — `wiki/tickets/<상태>`, `wiki/log`, `.local`, `local.conf`(`identity.user=<user>`).
     pub fn inline(tag: &str, user: Option<&str>) -> Home {
-        let tmp = Tmp::new(tag);
+        Home::inline_in(Tmp::new(tag), user)
+    }
+
+    /// 주어진 임시 뿌리에 만든 인라인 홈.
+    pub fn inline_in(tmp: Tmp, user: Option<&str>) -> Home {
         let root = tmp.0.join("proj");
         let pm = root.join(".project_manager");
         let board_root = pm.join("wiki");
@@ -252,8 +261,13 @@ impl Home {
     /// board git 홈 — 인라인 홈 위에 `.project_manager/board/tickets/<상태>` 와 `areas.md` 를 두고 bare 원격
     /// `<tmp>/remote.git` 으로 처음 커밋을 올린다(`remote` 가 참일 때). 원격이 없으면 로컬 저장소만 만든다.
     pub fn board_git(tag: &str, user: Option<&str>, remote: bool) -> Home {
-        let mut home = Home::inline(tag, user);
-        let board = home.root.join(".project_manager/board");
+        Home::board_git_in(Tmp::new(tag), user, remote)
+    }
+
+    /// 주어진 임시 뿌리에 만든 board git 홈.
+    pub fn board_git_in(tmp: Tmp, user: Option<&str>, remote: bool) -> Home {
+        let mut home = Home::inline_in(tmp, user);
+        let board = home.root.join(".project_manager").join("board");
         for status in STATUS_DIRS {
             std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();
             std::fs::write(board.join("tickets").join(status).join(".gitkeep"), "").unwrap();
@@ -285,7 +299,7 @@ impl Home {
     }
 
     pub fn leases_file(&self) -> PathBuf {
-        self.pm_dir().join(".local/worktree-leases.json")
+        self.pm_dir().join(".local").join("worktree-leases.json")
     }
 
     /// `<상태>/<tid>-t.md` 에 머리말·본문을 쓴다.
@@ -395,7 +409,7 @@ impl Home {
     }
 
     pub fn board_md(&self) -> String {
-        std::fs::read_to_string(self.pm_dir().join("wiki/board.md")).unwrap()
+        std::fs::read_to_string(self.pm_dir().join("wiki").join("board.md")).unwrap()
     }
 }
 

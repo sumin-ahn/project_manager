@@ -214,6 +214,19 @@ impl Captured {
     }
 }
 
+/// domain 알림 계산 중 받아 둔 출력(`[domain]` 단계에서 낸다).
+struct DomainNotices {
+    stdout: String,
+    stderr: String,
+}
+
+impl DomainNotices {
+    fn replay(&self, out: &Out) {
+        self.stdout.lines().for_each(|line| out.line(line));
+        self.stderr.lines().for_each(|line| out.err_line(line));
+    }
+}
+
 /// 한 묶음 종결 안의 완료 기록. 같은 값으로 멤버마다 `run` 을 부른다.
 pub struct FinishRecord<'a> {
     ctx: &'a Ctx<'a>,
@@ -671,8 +684,9 @@ impl<'a> FinishRecord<'a> {
             out.err_line(&format!("\n[중단] {block}"));
             return Ok(Exit::Rejected);
         }
-        // domain 알림은 출력 자리(끝)와 달리 첫 부작용 앞에서 계산한다(D5).
-        let affected = affected_domain_titles(self.ctx, ticket)?;
+        // domain 알림은 첫 부작용 앞에서 계산하고(D5), 계산 중 나는 안내 줄은 받아 두었다가 `[domain]` 단계에서 낸다(Python 판은 그
+        // 단계에서야 계산한다. 그 단계에 닿지 못한 실행은 안내를 내지 않는다).
+        let (affected, notices) = self.affected_domain(ticket)?;
         if let Some(exit) = self.stopped(ticket, false) {
             return Ok(exit);
         }
@@ -703,6 +717,7 @@ impl<'a> FinishRecord<'a> {
         out.line("  git commit — 종결 파이프라인이 실행한다(커밋·재배치·머지·board 기록까지 · 손 git 없음)");
 
         out.line("\n[domain] 영향받는 domain 페이지 (soft):");
+        notices.replay(out);
         if affected.is_empty() {
             out.line("  (영향 domain 페이지 없음)");
         } else {
@@ -723,6 +738,23 @@ impl<'a> FinishRecord<'a> {
             out.line(&format!("\n[완료] {ticket} 기록 완료.{tail}"));
         }
         Ok(Exit::Success)
+    }
+
+    /// 영향 domain 페이지를 받아 두는 출력으로 계산한다. 계산이 실패하면 받아 둔 안내를 낸 뒤 그 오류를 올린다.
+    fn affected_domain(&self, ticket: &str) -> Result<(Vec<(String, Option<bool>)>, DomainNotices), FinishError> {
+        let (stdout, stderr) = (Captured::default(), Captured::default());
+        let captured = Out::new(stdout.sink(), stderr.sink());
+        let inner = Ctx { home: self.ctx.home.clone(), cwd: self.ctx.cwd, env: self.ctx.env, git: self.ctx.git, out: &captured, clock: self.ctx.clock };
+        let result = affected_domain_titles(&inner, ticket);
+        captured.finish()?;
+        let notices = DomainNotices { stdout: stdout.text(), stderr: stderr.text() };
+        match result {
+            Ok(affected) => Ok((affected, notices)),
+            Err(error) => {
+                notices.replay(self.ctx.out);
+                Err(error.into())
+            }
+        }
     }
 
     /// `[1/4]` — 머리 기록 덧붙이기. 실제 실행은 머리 기록 유무 확인과 덧붙이기를 log 잠금 안에서 함께 한다. dry-run 은 잠그지 않고
