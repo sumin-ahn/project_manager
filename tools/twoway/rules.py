@@ -2297,6 +2297,8 @@ _UPDATE_LOCKS = (".project_manager/.local/update.lock", ".project_manager/.local
                  ".project_manager/.local/install-receipt.lock")
 _UPDATE_TEMP_DIR = ".project_manager/.local/tmp/"
 _UPDATE_RECEIPT = ".project_manager/install.json"
+# 갱신 끝 트리의 `install.json` 에서 지우고 맞대는 칸(R6-03 수정 전 '출하 파일 기록' 의 칸 그대로. R6-06 수정 라운드에서 다시 본다).
+_UPDATE_RECEIPT_RECORD_KEYS = ("schema", "shipped", "instance_owned_templates")
 _UPDATE_BASELINE = ".project_manager/adapter_baseline.json"
 _UPDATE_CONF = ".project_manager/local.conf"
 _UPDATE_ENGINE_COPY = ".project_manager/tools/"
@@ -2394,8 +2396,8 @@ def update_tree(python_tree: dict, rust_tree: dict, rust_before: dict, python_st
             elif relative == _UPDATE_BASELINE:
                 removed[RULE_SHIPPED_RECORD][relative] = value
             elif relative == _UPDATE_RECEIPT and isinstance(value, dict):
-                removed[RULE_SHIPPED_RECORD][relative] = {key: item for key, item in value.items() if key in _RECEIPT_RECORD_KEYS}
-                kept[relative] = {key: item for key, item in value.items() if key not in _RECEIPT_RECORD_KEYS}
+                removed[RULE_SHIPPED_RECORD][relative] = {key: item for key, item in value.items() if key in _UPDATE_RECEIPT_RECORD_KEYS}
+                kept[relative] = {key: item for key, item in value.items() if key not in _UPDATE_RECEIPT_RECORD_KEYS}
             else:
                 kept[relative] = value
         return kept, removed
