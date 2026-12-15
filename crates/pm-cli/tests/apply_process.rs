@@ -214,7 +214,7 @@ fn other_folder_clone_stays_clean_through_init_update_apply() {
     // 옛 init 이 쓴 빈 `project.name=` 줄이 있어도 갱신은 끝난다.
     let conf = read(&clone, CONF);
     write(&clone, CONF, &format!("{conf}project.name=\n"));
-    let again = lab.pm(&clone, &["update"]);
+    let again = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
     write(&clone, CONF, &conf);
     let applied = lab.pm(&clone, &["config", "apply"]);

@@ -71,6 +71,10 @@ pub enum ConfigCommand {
     AddHarness { harness: String, dry_run: bool },
     /// `apply [--set 키=값]... [--json]`(R6-05) — local.conf 값을 파생 파일에 반영한다. 같은 키는 뒤 값(첫 자리).
     Apply { sets: Vec<(String, String)>, json: bool },
+    /// `upstream show`(R6-07) — local.conf `upstream.path` 와 판 고정의 받는 곳.
+    UpstreamShow,
+    /// `upstream set <값>`(R6-07) — checkout 경로는 local.conf, 릴리즈 주소는 판 고정 `release=`.
+    UpstreamSet { value: String },
 }
 
 /// `sync-adapter-config` 의 갈래(하나만 참이거나 `accept` 가 있다. 모두 비면 `--list`).
@@ -161,6 +165,7 @@ pub fn config_command() -> Command {
     let apply = Command::new("apply")
         .arg(opt("set", "set", "KEY=VALUE").action(clap::ArgAction::Append).value_parser(crate::import_cli::QuietParser(pm_core::import_rules::parse_conf_assignment)))
         .arg(flag("json", "json"));
+    let upstream = group("upstream", vec![Command::new("show"), Command::new("set").arg(required("value"))]);
     group(
         "config",
         vec![
@@ -178,6 +183,7 @@ pub fn config_command() -> Command {
             crate::update::update_command(),
             add_harness,
             apply,
+            upstream,
         ],
     )
 }
@@ -254,10 +260,10 @@ fn help_text(path: &[&str]) -> String {
     current.render_help().to_string()
 }
 
-/// `pm config …` 해석. 하위 명령이 빠지면 도움말과 1, 그룹의 하위 동작이 빠지면 그룹 도움말과 0.
+/// `pm config …` 해석. 하위 명령이 빠지면 `ConfigBare`(단말이면 콘솔, 아니면 도움말과 1), 그룹의 하위 동작이 빠지면 그룹 도움말과 0.
 pub fn parse_config(matches: &ArgMatches) -> PmCommand {
     let Some((name, m)) = matches.subcommand() else {
-        return PmCommand::Help { text: help_text(&["config"]), exit: Exit::Rejected };
+        return PmCommand::ConfigBare { help: help_text(&["config"]) };
     };
     let command = match name {
         "repo" => {
@@ -331,6 +337,16 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
             sets: pm_core::import_rules::merge_assignments(&m.get_many::<(String, String)>("set").map(|values| values.cloned().collect::<Vec<_>>()).unwrap_or_default()),
             json: m.get_flag("json"),
         },
+        "upstream" => {
+            let Some((action, m)) = m.subcommand() else {
+                return PmCommand::Help { text: help_text(&["config", "upstream"]), exit: Exit::Success };
+            };
+            match action {
+                "show" => ConfigCommand::UpstreamShow,
+                "set" => ConfigCommand::UpstreamSet { value: must(m, "value") },
+                other => unreachable!("정의하지 않은 upstream 하위 명령: {other}"),
+            }
+        }
         "task" => match parse_task(m) {
             Ok(command) => command,
             Err(help) => return help,
@@ -513,7 +529,7 @@ mod tests {
                     ("accept", opt(&a.accept)),
                     ("accept_all", JValue::Bool(a.accept_all)),
                 ]),
-                ConfigCommand::Update(_) | ConfigCommand::AddHarness { .. } | ConfigCommand::Apply { .. } => {
+                ConfigCommand::Update(_) | ConfigCommand::AddHarness { .. } | ConfigCommand::Apply { .. } | ConfigCommand::UpstreamShow | ConfigCommand::UpstreamSet { .. } => {
                     panic!("값이 있는 해석이 아니다(Python 이 인자를 넘긴다)")
                 }
             },
@@ -545,7 +561,7 @@ mod tests {
             }
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
             PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
-            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) | PmCommand::Import(_) => panic!("값이 있는 해석이 아니다"),
+            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::ConfigBare { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) | PmCommand::Import(_) => panic!("값이 있는 해석이 아니다"),
             PmCommand::Log(_) | PmCommand::Adr(_) | PmCommand::Domain(_) | PmCommand::Principles(_) => panic!("값이 있는 해석이 아니다"),
         }
     }
@@ -579,6 +595,8 @@ mod tests {
                 ("2".to_string(), JValue::Null)
             }
             Ok(Invocation { command: PmCommand::Help { exit, .. }, .. }) => (exit.code().to_string(), JValue::Null),
+            // 단말이 아닌 인자 없는 `pm config` 는 도움말과 1(사례 생성기는 단말 아님).
+            Ok(Invocation { command: PmCommand::ConfigBare { .. }, .. }) => (Exit::Rejected.code().to_string(), JValue::Null),
             Ok(Invocation { command, .. }) => ("ok".to_string(), values(&command)),
             Err(error) => (error.exit_code().to_string(), JValue::Null),
         }
@@ -712,17 +730,17 @@ mod tests {
     /// `test_main_worktree_without_add_shows_group_help`, `test_dash_help_flag_exits_zero`.
     #[test]
     fn help_without_subcommand_and_group_help() {
+        // 인자 없는 `pm config` 는 단말 판정을 `main_with` 가 한다(단말이 아니면 이 도움말과 1, R6-07 설계 11.2절).
         match config(&[]) {
-            PmCommand::Help { text, exit } => {
-                assert_eq!(exit, Exit::Rejected);
+            PmCommand::ConfigBare { help: text } => {
                 assert!(text.starts_with("Usage: pm config [COMMAND]"), "{text}");
-                for name in ["repo", "worktree", "verify", "alloc", "release"] {
+                for name in ["repo", "worktree", "verify", "alloc", "release", "upstream"] {
                     assert!(text.contains(&format!("  {name}")), "{name}: {text}");
                 }
             }
             _ => panic!("도움말이어야 한다"),
         }
-        for (group, actions) in [("repo", ["add", "protected", "list"]), ("worktree", ["add", "prune-stale", "remove"])] {
+        for (group, actions) in [("repo", &["add", "protected", "list"][..]), ("worktree", &["add", "prune-stale", "remove"]), ("upstream", &["show", "set"])] {
             match config(&[group]) {
                 PmCommand::Help { text, exit } => {
                     assert_eq!(exit, Exit::Success);

@@ -43,6 +43,10 @@ impl Scratch {
             std::fs::write(file, content).unwrap();
         }
         std::fs::create_dir_all(path.join(".project_manager/wiki/tickets/open")).unwrap();
+        // `lint_adapter_drift` 는 판 고정을 읽는다(R6-07) — 출하 파일이 판 고정 커밋으로 맞춰진 판 고정.
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        let pin = pm_core::engine_pin::EnginePin { version: "v2.0.0".into(), commit: COMMIT.into(), release: String::new(), shipped: COMMIT.into() };
+        std::fs::write(path.join(".project_manager/engine.pin"), pm_core::engine_pin::render_pin(&pin)).unwrap();
         Scratch(path)
     }
 

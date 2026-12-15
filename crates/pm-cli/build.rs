@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode};
 
 /// 커밋 값의 길이(SHA-1 16진수).
 const COMMIT_HEX_LEN: usize = 40;
+/// 멈춘 뒤 할 일.
+const REMEDY: &str = "git 을 PATH 에 두고 이 저장소의 git checkout 안에서 다시 빌드한다(내려받은 소스 묶음에서는 빌드하지 않는다)";
 /// 바깥에서 물려받으면 다른 저장소를 가리킬 수 있는 git 변수.
 const REDIRECTING_GIT_VARIABLES: [&str; 4] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
 
@@ -66,7 +68,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(text) => {
-            eprintln!("빌드 정체 실패: {text}");
+            eprintln!("빌드 정체 실패: {text} — {REMEDY}");
             ExitCode::FAILURE
         }
     }

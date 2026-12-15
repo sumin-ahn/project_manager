@@ -39,6 +39,8 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::Update(options) => crate::update::run(ctx, options),
         ConfigCommand::AddHarness { harness, dry_run } => crate::add_harness_cmd::run(ctx, harness, *dry_run),
         ConfigCommand::Apply { sets, json } => crate::apply_cmd::run(ctx, sets, *json),
+        ConfigCommand::UpstreamShow => crate::config_upstream::show(ctx),
+        ConfigCommand::UpstreamSet { value } => crate::config_upstream::set(ctx, value),
     }
 }
 

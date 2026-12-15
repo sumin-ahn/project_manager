@@ -1,13 +1,12 @@
 //! `pm bootstrap --task <이름> [--json] [--force]` — 세션 시작 부트스트랩 (Python `pm_bootstrap.py`·`cli/bootstrap.build_parser`·`_main`).
 //!
-//! 차례: 인자 해석(clap) → 홈 찾기(뿌리) → task 이름 검사(등록 저장소 예약 이름까지, 거절은 해석 오류 2) → 사본 홈 확인
-//! (`[중단·0단계]`) → Ctrl+C 처리기 → `pm_infra::bootstrap::run_bootstrap`. board 조회는 같은 프로세스에서 `pm board list`·
+//! 차례: 인자 해석(clap) → 홈 찾기(뿌리) → 사본 홈 확인(`[중단·0단계]`, `dispatch::pin_home` 이 판 고정 확인 앞에서) → task 이름
+//! 검사(등록 저장소 예약 이름까지, 거절은 해석 오류 2) → Ctrl+C 처리기 → `pm_infra::bootstrap::run_bootstrap`. board 조회는 같은 프로세스에서 `pm board list`·
 //! `pm board lint --blocking` 을 부르고 표준 출력 뒤 표준 오류를 버퍼로 받는다(5단계 P3). `--with-pytest` 는 없는 인자다.
 
 use crate::board::cmd_list;
 use crate::board_lint::cmd_lint;
 use crate::cli::{flag, value, LintArgs, ListArgs, PmCommand};
-use crate::dispatch::path_failure;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::registered_repos;
@@ -17,7 +16,6 @@ use pm_core::platform::Os;
 use pm_infra::bootstrap::{run_bootstrap, BoardOutput, BoardRead, BootstrapRequest};
 use pm_infra::ctx::Ctx;
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::paths::{display, pm_home_worktree_wrong_repo};
 use pm_infra::process::InterruptGuard;
 use pm_infra::stores::areas_rows;
 use std::cell::RefCell;
@@ -112,14 +110,6 @@ pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
     let registered: Vec<String> = registered_repos(&areas_rows(&ctx.home)?).into_iter().collect();
     if let Err(invalid) = validate_task_name(&args.task, &registered, Os::CURRENT) {
         return Ok(name_error(ctx, &invalid.to_string()));
-    }
-    if let Some(pm_home) = pm_home_worktree_wrong_repo(&ctx.home).map_err(path_failure)? {
-        ctx.out.err_line(&format!(
-            "[중단·0단계] 부트스트랩을 worktree(코드 전용) 트리에서 실행했습니다 — 세션 상태는 PM 홈이 소유합니다. 이대로면 이 worktree 를 세션 진실로 잘못 dump 합니다.\n  → PM 홈에서 실행하세요:  cd {}\n  (현재 대상 저장소: {})",
-            display(&pm_home),
-            display(&ctx.home.root)
-        ));
-        return Ok(Exit::Rejected);
     }
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
     let request = BootstrapRequest { task: args.task.clone(), json: args.json, force: args.force };

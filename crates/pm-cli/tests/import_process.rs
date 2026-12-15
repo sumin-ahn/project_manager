@@ -282,7 +282,7 @@ fn restores_after_one_update(lab: &Lab, home: &Path, victims: &[&str]) {
         std::fs::write(rel(home, relpath), stale).unwrap();
         expected.push((relpath, original));
     }
-    let update = lab.pm(home, &["update"]);
+    let update = lab.pm(home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     for (relpath, original) in expected {
         assert_eq!(std::fs::read(rel(home, relpath)).unwrap(), original, "{relpath} 가 갱신 한 번으로 되돌아오지 않았다");
@@ -1118,7 +1118,8 @@ fn new_target_stop_lines_name_the_into_rerun() {
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &t, "--harness", "claude"], &path, &[]);
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
     let last = run.err.lines().last().unwrap();
-    assert!(last.starts_with("오류: 복사하지 못한 파일이 1개 있어 설치를 멈췄습니다(board init·설치 기록 전)."), "{last}");
+    // 복사는 `CLAUDE.md` 에서 멈추고 그 뒤 계획 항목(뿌리 진입 스크립트 넷, R6-07)도 복사하지 못한 수에 든다.
+    assert!(last.starts_with("오류: 복사하지 못한 파일이 5개 있어 설치를 멈췄습니다(board init·설치 기록 전)."), "{last}");
     assert!(last.contains(&format!("`pm import --into {t}`")) && !last.contains("같은 명령"), "{last}");
     assert!(!rel(&target, RECEIPT).exists());
     // 같은 명령은 되지 않는다(비지 않은 폴더).

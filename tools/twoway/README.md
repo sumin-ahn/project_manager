@@ -44,6 +44,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `update.py`, `cases/update.json` | 6단계 `pm update` 대조(R6-06, 설계 17장). `update.compare_update` 가 하네스마다(claude·codex·opencode·all) 홈을 Python `pm_import --new` 로 만들어 커밋하고(설치 기록 둘은 추적하지 않는다) 사례(U01~U17)마다 두 판에 하나씩 복사한다. Rust 쪽 사본은 `install_receipt_v3.convert` 로 설치 기록을 바꾼다. Python 은 홈 엔진의 `pm_update.py`(`config update` 는 `pm_config.py update`), Rust 는 `pm --home <홈> update`(`config update`)다. 준비 동작 `@first`(그 판으로 한 번 갱신하고 커밋)·`@write`·`@rm`·`@commit`. 종료 코드·출력·끝 트리(`.git` 제외, 내용 해시, 설치 기록은 JSON, `local.conf` 는 글)를 맞댄다. 사례가 0건이면 장치가 시작 전에 rc 1 이다 |
 | `harness_ctx_cases.py`, `cases/stage7-r705.json` | 7단계 하네스 설정 반영과 압축 한도 기록 대조(R7-05, 설계 9.5절). 27사례: apply(다시·값 바꿈·`--json`·사용자 편집 LF/CRLF·비율 위반·Claude 창 범위·Claude 갈래 넷·Codex 캐시 없음·기본 모델 행·90% 초과·opencode 목록 실패·목록에 없는 모델·전역 설정 모델·깨진 opencode.jsonc·PATH 에 claude 만), 현황 셋, add-harness 둘, 수용 하나, 갱신 미리보기·쓰기. Python `pm_import.py` 로 만든 홈(all·claude)을 사례마다 두 판에 복사하고(Rust 는 설치 기록 schema 3) 같은 경로에서 돈다. 맞대는 칸: 종료 코드, 표준 출력·오류(현황은 `conf.ctx_budget`), 하네스 설정 파일 다섯·압축 한도 기록·local.conf 내용, 추적 설정 파일마다 어댑터 설정 기록의 증언 여부, 가짜 하네스 호출 기록(인자·작업 폴더·받은 줄·opencode 조회 환경). 사례·판마다 가짜 상태 폴더(`TWOWAY_FAKE_STATE`)를 따로 둔다. 출력 `하네스 설정 반영 대조: 사례 N개(…)` |
 | `protocol_fake.py` | 전역 가짜 하네스(R7-05). `install(폴더)` 가 claude·codex·opencode 감싼 실행 파일(POSIX sh·Windows `.cmd`)을 만들고 그 파일이 이 파일을 부른다. 하네스 설정 반영의 모델 한도 조회(claude `--autocompact` 무턴 조회, codex `app-server --stdio`, opencode `OPENCODE_DISABLE_PROJECT_CONFIG=1` 의 `api GET /api/model --standalone`)에만 답하고 그 밖의 부름은 rc 91 이다(다른 묶음은 이전처럼 하네스 실패를 본다). 상태 폴더의 `<하네스>.mode`·`opencode.listing` 으로 갈래를 고르고 `calls.jsonl` 에 부름을 적는다 |
+| `stage6_dist.py`, `cases/stage6_dist.json` | 6단계 `pm config upstream show\|set` 대조(R6-07 설계 20장, 사례 d01~d10). 홈은 Python `pm_import --new --harness codex` 에 판 고정을 둔 것이고, 옆에 git checkout·git 아닌 폴더·없는 자리를 둔다. 사례마다 홈 묶음 사본을 두 판에 하나씩 두고 Python 은 R3-05 구동기, Rust 는 `pm_drive -- --home <홈>` 으로 돈다. 준비 동작 `@drop-key`·`@rm`. 종료 코드·출력(사본 뿌리는 `{뿌리}`)·local.conf 바이트·판 고정 바이트·checkout 확인 git 호출 수(Unix, PATH 앞 git 감싸개)를 맞댄다. 규칙은 '판 기록'·'미룬 훅 세트 검사'(`rules.dist_outputs`, 아래 "R6-07 규칙" 절) |
 | `import_cases.py`, `cases/stage6_import.json` | 6단계 `pm import`·`config add-harness`·`config apply` 대조(R6-05, 설계 10장). 사례(S1 새 홈, S2 `--into`, S4 하네스 추가와 반영)마다 빈 뿌리에서 Python `pm_import.py … --from <슬롯>`·홈 엔진 `pm_config.py`, Rust `pm --home <뿌리> import …`·`pm --home <홈> config …` 를 같은 자리에서 차례로 돈다. 준비 동작 `@repo`·`@bare`·`@write`·`@commit`. 종료 코드·출력·끝 상태(뿌리 아래 파일, `.git` 안은 `config`·`HEAD`, bare 저장소는 HEAD 트리 해시, 홈마다 `git status --porcelain`)를 맞댄다. 사례가 0건이면 장치가 시작 전에 rc 1 이다 |
 | `githooks.py` | 7단계 git 훅 대조(R7-06 설계 12.2절). 두 판의 홈을 같은 절차(`pm_import.py --new`, `repo add code`, 슬롯, task 브랜치)로 따로 만들고, Rust 쪽은 Python 이 쓴 훅을 지운 뒤 `<홈>/.project_manager/bin/pm` 과 `pm config repo add code`·`pm board init` 으로 짧은 훅을 쓴다. 설계 측정 1 의 보호 push(P01~P18b, P20), release(R01~R03·R05~R08), commit(C01~C06b), PM 홈(H01, H05~H07) 사례를 실제 `git push`·`git commit` 으로 돌려 종료 코드, 표준 출력, 표준 오류(경로·시각 가림), `.local` 아래 바뀐 파일(보호 훅 폴더는 우회 기록만), 코드 원격 ref 와 홈 원격 ref 이름을 맞댄다. 출력 차이에는 기존 규칙만 그 조건에서 건다(홈 lint·init 의 '옮기지 않는 키'). 사례 0개면 rc 1 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다. `--flow` 는 흐름 꼴(`default_flow_style=True`, 키 차례 그대로) 사례를 `crates/pm-pycompat/tests/fixtures/yaml_flow_cases.hex` 로 쓴다(R5-02, 고정 난수 씨앗이라 같은 바이트) |
@@ -265,14 +266,26 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
 ## R6-07 규칙 (T-1154)
 
 - 모든 대조 홈: Rust 판은 홈을 읽거나 쓰는 명령마다 `.project_manager/engine.pin` 을 보므로, 홈을 만드는 자리(Python 설치 바로 뒤,
-  손으로 짓는 홈, Rust 를 `--home <자리>` 로 부르는 소유 홈·저장소 가드 자리)는 `engine_pin.write_engine_pin` 을 부른다(글은
-  `target/release/pm --version` 한 번으로 만든다, 빈 받는 곳, `shipped` = 커밋). R6-06 갱신 묶음의 Rust 명령은 `--finish` 를 붙인다.
+  손으로 짓는 홈)는 `engine_pin.write_engine_pin` 을 부른다(글은 `target/release/pm --version` 한 번으로 만든다, 빈 받는 곳,
+  `shipped` = 커밋). Rust 를 `--home <작업 폴더>` 로 부르는 소유 홈·저장소 가드 자리에는 두지 않는다: Rust 판은 가드·소유 홈 해석을
+  판 고정 확인보다 먼저 하고 판 고정은 명령이 읽는 홈(소유 홈)에서 본다. R6-06 갱신 묶음의 Rust 명령은 `--finish` 를 붙인다.
 - 설치 묶음(R6-05)의 진입 스크립트 넷은 이제 두 판 모두 쓴다 — '진입 스크립트 자리' 를 이 묶음에서는 걸지 않는다(계획 줄·수가 두 판에
   남는다). '진입 스크립트 본문'(새로): 두 판 모두 있는 뿌리 진입 스크립트는 실행 비트가 같을 때만 본문을 같은 자리 표시로 둔다. 다시
   설치에서 Python 은 있는 진입 스크립트를 그대로 두고(`[keep] <이름>`) Rust 는 이 판 본문으로 맞추므로(`[copy…] <경로>`), 같은 이름의
   두 줄이 짝일 때만 두 줄을 지우고 두 쪽의 복사·그대로·백업 수를 줄인다.
 - '엔진 사본 자리' 에 더함: Python 트리에 없는 Rust 트리의 `.project_manager/bin/` 아래 파일. '판 기록' 에 더함: Python 트리에 없는
   Rust 트리의 `.project_manager/engine.pin`(git 상태 줄도).
+- 어댑터 어긋남(`adapter-drift`): Rust 판은 판 고정 `commit`·`shipped` 를 맞대고 local.conf `upstream.rev`·`upstream.seen_rev` 를 읽지
+  않는다(D14·D15). 두 판이 같은 홈에서 lint 를 맞대는 홈(홈 A·B, 문서 홈, git 훅 홈, R3-05 홈 둘)은 판 고정을 둔 뒤
+  `engine_pin.drop_drift_baseline` 으로 그 두 줄을 지워 두 판 모두 0건이다. lint 손상 사례는 `upstream.seen_rev` 를 더하지 않고 기대
+  종류에서 `adapter-drift` 를 뺐다(세 경우는 cargo 시험 `conf_lint::tests::adapter_drift_compares_the_pin_commit_and_shipped` 가 본다).
+- '옮기지 않는 키' 넓힘(lint 0건 갈래): Rust lint 의 finding 이 `runtime.py` 모르는 키 하나뿐이면 지운 뒤 머리 줄을 `✓ no lint issues` 로
+  바꾼다. 그 때문에 종료 코드가 Python 0·Rust 1 로 다르면(`lint` 기본 꼴) `rules.explain_exit` 가 같은 규칙으로 본다(다른 finding 이
+  있거나 키가 다르면 차이로 남는다). 대조 홈 B 와 git 훅 홈에서 어댑터 어긋남 finding 이 없어지며 드러났다.
+- 실행 파일 배포 묶음(`stage6_dist.py`, d01~d10): '판 기록' — `upstream show` 의 Rust 표준 출력 마지막 줄이 `release: ` 로 시작하면
+  그 줄 하나를 지운다(D7). '미룬 훅 세트 검사' — `upstream set` 의 Python 표준 오류에서 보호 훅 sidecar 다시 설치 경고 줄과 바로 뒤
+  `  → 재실행(멱등): pm-config repo add ` 줄을 짝으로 지운다(7단계, D6). 그 밖의 칸(종료 코드, local.conf 바이트, 판 고정 바이트,
+  checkout 확인 git 호출 수)은 그대로 맞댄다.
 
 ## 핸드오프 규칙 (T-1139)
 

@@ -8,6 +8,7 @@ use crate::env::Env;
 use crate::paths::display;
 use crate::process::{child_env_of, child_path, run_captured, CaptureError, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
 use pm_core::engine_pin::{parse_identity_line, EngineIdentity};
+use pm_core::exit::EngineError;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +19,9 @@ pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(15);
 /// 띄울 이름.
 const CURL: &str = "curl";
+/// `download_bytes` 의 임시 폴더 이름 앞과 받은 파일 이름.
+const TEMP_PREFIX: &str = "pm-fetch-";
+const TEMP_FILE: &str = "fetched";
 /// 셸 관례 — 이 값을 넘는 종료 코드는 신호로 끝난 것으로 본다(Ctrl+C).
 const SIGNAL_EXIT_FLOOR: i32 = 128;
 
@@ -75,6 +79,28 @@ pub fn download(env: &Env, cwd: &Path, url: &str, out: &Path, interrupt: Option<
         Err(CaptureError::Launch(error)) => Err(FetchError::Launch(error.to_string())),
         Err(CaptureError::Cleanup(text) | CaptureError::Io(text)) => Err(FetchError::Launch(text)),
     }
+}
+
+/// 받기 전용 임시 폴더(OS 임시 폴더 아래) — 버려질 때 지운다.
+struct TempFolder(std::path::PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = crate::fs::force_rmtree(&self.0);
+    }
+}
+
+/// OS 임시 폴더에 `url` 을 받아 그 바이트를 돌려준다(홈에 아무것도 쓰지 않는다. `pm config upstream set <URL>` 의 확인). 바깥 결과는 임시
+/// 폴더 만들기·읽기의 엔진 오류, 안쪽은 받기 실패다.
+pub fn download_bytes(env: &Env, cwd: &Path, url: &str, interrupt: Option<&InterruptGuard>) -> Result<Result<Vec<u8>, FetchError>, EngineError> {
+    let folder = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{}", std::process::id(), crate::random::uuid4_hex()?));
+    std::fs::create_dir(&folder).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &folder)))?;
+    let folder = TempFolder(folder);
+    let target = folder.0.join(TEMP_FILE);
+    if let Err(error) = download(env, cwd, url, &target, interrupt) {
+        return Ok(Err(error));
+    }
+    std::fs::read(&target).map(Ok).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &target)))
 }
 
 /// 받은 실행 파일의 정체 읽기 실패.

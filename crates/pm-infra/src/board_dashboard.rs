@@ -160,6 +160,12 @@ mod tests {
         (result, err.text())
     }
 
+    /// 판 고정 — 판에 실은 lint 의 어댑터 어긋남이 판 고정을 읽는다(R6-07). 출하 파일이 판 고정 커밋으로 맞춰진 꼴.
+    fn synced_pin(root: &std::path::Path) {
+        std::fs::create_dir_all(root.join(".project_manager")).unwrap();
+        std::fs::write(root.join(".project_manager/engine.pin"), "version=v2.0.0\ncommit=0123456789abcdef0123456789abcdef01234567\nrelease=\nshipped=0123456789abcdef0123456789abcdef01234567\n").unwrap();
+    }
+
     fn ticket(root: &std::path::Path, status: &str, id: &str, extra: &str) {
         let dir = root.join(".project_manager/board/tickets").join(status);
         std::fs::create_dir_all(&dir).unwrap();
@@ -172,6 +178,7 @@ mod tests {
     fn counts_open_rows_and_check_records() {
         let dir = crate::tempdir::TempDir::new();
         let root = crate::paths::resolve_lenient(dir.path()).unwrap();
+        synced_pin(&root);
         ticket(&root, "open", "T-0002", "");
         ticket(&root, "open", "T-0001", "claimed_by: null\n");
         ticket(&root, "claimed", "T-0003", "claimed_by: s1\n");
@@ -205,6 +212,7 @@ mod tests {
     fn carries_lint_findings_without_failing() {
         let dir = crate::tempdir::TempDir::new();
         let root = crate::paths::resolve_lenient(dir.path()).unwrap();
+        synced_pin(&root);
         ticket(&root, "open", "T-0001", "");
         let open = root.join(".project_manager/board/tickets/open");
         std::fs::write(open.join("T-0099-broken.md"), "---\nid: T-0099\n---\nno title\n").unwrap();

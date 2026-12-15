@@ -6,7 +6,7 @@
 
 use pm_core::areas_lint::duplicate_repo_findings;
 use pm_core::codex_observation::{matcher_miss_finding, observation_misses};
-use pm_core::conf_lint::{adapter_drift_finding, restated_conf_comments};
+use pm_core::conf_lint::restated_conf_comments;
 use pm_core::lint_report::{render_lint_report, LintFinding, ADVISORY_LINT_KINDS};
 use pm_core::model_lint::lint_same_model;
 use pm_core::render_rules::{render_skill_entry_notation, render_tokens, HARNESS_LABEL_BY_TEMPLATE_DIR, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
@@ -27,10 +27,10 @@ const FIXTURE: &str = include_str!("fixtures/lint_rules_cases.hex");
 const AREAS_REL: &str = ".project_manager/areas.md";
 /// 생성기의 고정 스킬 카드 이름.
 const SKILLS: [&str; 8] = ["pm-adr", "pm-bootstrap", "pm-cluster-claim", "pm-handoff", "spike-new", "pm", "pm-x", "pm x"];
-const GROUPS: [&str; 25] = [
+const GROUPS: [&str; 24] = [
     "advisory_kinds", "entry_tables", "find_cycles", "dependency_findings", "claim_residue", "legacy_markers", "link_facts",
     "leading_num", "is_scaffold_src", "wikilinks", "unstable_refs", "status", "as_id_list", "parse_adr_author", "adr_lifecycle",
-    "adr_author", "scope", "same_model", "restated", "adapter_drift", "render_tokens", "render", "duplicate_repo", "codex", "report",
+    "adr_author", "scope", "same_model", "restated", "render_tokens", "render", "duplicate_repo", "codex", "report",
 ];
 
 fn unhex(s: &str) -> String {
@@ -237,10 +237,6 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
         }
         "same_model" => arr(lint_same_model(&pairs(input)).into_iter().map(|(label, detail)| strings([label, detail]))),
         "restated" => arr(restated_conf_comments(text(input)).into_iter().map(|(k, v)| strings([k, v]))),
-        "adapter_drift" => match input.get("conf") {
-            None => arr([]),
-            Some(conf) => findings(&adapter_drift_finding(&pairs(conf)).into_iter().collect::<Vec<_>>()),
-        },
         "render_tokens" => strings(render_tokens(text(input))),
         "render" => {
             let case = items(input);

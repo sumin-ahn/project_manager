@@ -10,6 +10,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUST_PM = REPO_ROOT / "target" / "release" / f"pm{'.exe' if os.name == 'nt' else ''}"
 PIN_RELPATH = (".project_manager", "engine.pin")
+LOCAL_CONF_RELPATH = (".project_manager", "local.conf")
+# Python 설치가 적는 어댑터 어긋남 기준 키(R6-07 뒤 Rust 는 판 고정 `commit`·`shipped` 를 맞댄다, D14·D15).
+_DRIFT_BASELINE_KEYS = ("upstream.rev=", "upstream.seen_rev=")
 _IDENTITY_RE = re.compile(r"pm (v\d+\.\d+\.\d+) \(([0-9a-f]{40})\)\r?\n")
 
 
@@ -21,6 +24,15 @@ def engine_pin_text() -> str:
         raise RuntimeError(f"Rust 판 정체 줄이 아니다: {completed.stdout!r}")
     version, commit = match.groups()
     return f"version={version}\ncommit={commit}\nrelease=\nshipped={commit}\n"
+
+
+def drop_drift_baseline(home: Path) -> None:
+    """local.conf 의 `upstream.rev`·`upstream.seen_rev` 줄을 지운다 — 두 판이 같은 홈에서 lint 를 맞대는 홈(설계 20장). 그러면 Python
+    `adapter-drift` 는 기준값이 없어 0건, Rust 는 `shipped = commit` 이라 0건이다. 갱신 묶음(R6-06 `update.py`)과 어댑터 설정 묶음은
+    그 줄을 쓰므로 부르지 않는다."""
+    path = Path(home).joinpath(*LOCAL_CONF_RELPATH)
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join(line for line in lines if not line.startswith(_DRIFT_BASELINE_KEYS)), encoding="utf-8", newline="")
 
 
 def write_engine_pin(home: Path) -> None:

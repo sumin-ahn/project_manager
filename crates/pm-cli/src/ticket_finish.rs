@@ -1,15 +1,14 @@
 //! `pm finish` — 묶음 종결 명령의 인자와 진입 (Python `cli/ticket_finish.py` 의 `build_parser`·`main`·`_guard_worktree_wrong_repo`,
 //! 복구 문과 옛 인자 빼고).
 //!
-//! 차례: 인자 순수 검사(대상 하나, `--task` 있음, `--cluster` 의 `C-` 꼴 — 실패는 clap 꼴 종료 2) → Ctrl+C 처리기 → 틀린 저장소
-//! 가드 → task 이름 검사 → 티켓이면 그 묶음으로 → 종결. 처리기를 건 뒤의 종료 코드는 `cluster_close::settle` 한 자리가 정한다.
+//! 차례: 인자 순수 검사(대상 하나, `--task` 있음, `--cluster` 의 `C-` 꼴 — 실패는 clap 꼴 종료 2) → 틀린 저장소 가드(`dispatch::
+//! pin_home`, 판 고정 확인 앞) → Ctrl+C 처리기 → task 이름 검사 → 티켓이면 그 묶음으로 → 종결. 처리기를 건 뒤의 종료 코드는 `cluster_close::settle` 한 자리가 정한다.
 //! Python 판과 다르게 가는 곳: `--section`·복구 인자·`--repo`/`--slot`·`--no-pytest` 는 모르는 인자(D1), 순수 검사가 가드보다
 //! 먼저이고 글은 clap 꼴(D14), 도움말은 clap 꼴(D15), `C-` 꼴이 아닌 묶음 ID 는 종료 2(D8), 빈 `--task ""` 는 task 이름 판정에서
 //! `[중단] 부적합 task 명 ''` 로 종료 1(D16, Python 은 빈 값을 옮기지 않은 복구 문 갈래로 보낸다).
 
 use crate::cli::{flag, value};
 use crate::cluster_close::{run_close, settle, CloseRequest};
-use crate::dispatch::path_failure;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::registered_repos;
@@ -19,7 +18,6 @@ use pm_core::platform::Os;
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_records::is_valid_cluster_id;
 use pm_infra::finish_store::ticket_cluster_record;
-use pm_infra::paths::{display, pm_home_worktree_wrong_repo};
 use pm_infra::process::InterruptGuard;
 use pm_infra::stores::areas_rows;
 use pm_pycompat::pyfmt::py_repr_str;
@@ -96,9 +94,6 @@ pub fn run_finish(ctx: &Ctx, args: &FinishArgs) -> Result<Exit, PmError> {
 }
 
 fn finish_after_handler(ctx: &Ctx, args: &FinishArgs, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
-    if guard_worktree_wrong_repo(ctx)? {
-        return Ok(Exit::Rejected);
-    }
     let registered: Vec<String> = registered_repos(&areas_rows(&ctx.home)?).into_iter().collect();
     if let Err(invalid) = validate_task_name(&args.task, &registered, Os::CURRENT) {
         ctx.out.err_line(&format!(
@@ -115,17 +110,6 @@ fn finish_after_handler(ctx: &Ctx, args: &FinishArgs, interrupted: &dyn Fn() -> 
     };
     let request = CloseRequest { cluster: &cluster, task: &args.task, dry_run: args.dry_run };
     run_close(ctx, &request, interrupted)
-}
-
-/// `_guard_worktree_wrong_repo(home)` — 홈 뿌리가 다른 PM 홈의 작업 폴더면 안내 세 줄을 쓰고 참.
-fn guard_worktree_wrong_repo(ctx: &Ctx) -> Result<bool, PmError> {
-    let Some(pm_home) = pm_home_worktree_wrong_repo(&ctx.home).map_err(path_failure)? else { return Ok(false) };
-    ctx.out.err_line(&format!(
-        "[중단] `ticket_finish` 를 worktree(코드 전용) 트리에서 실행했습니다 — 완료 기록(log·board·git)는 PM 홈이 소유합니다. 이대로면 이 worktree 에 stray log/티켓을 잘못 만듭니다.\n  → PM 홈에서 실행하세요:  cd {}\n  (현재 대상 저장소: {})",
-        display(&pm_home),
-        display(&ctx.home.root)
-    ));
-    Ok(true)
 }
 
 #[cfg(test)]

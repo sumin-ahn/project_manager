@@ -1,0 +1,129 @@
+{
+ "upstream": [
+  {
+   "name": "d01 보기(경로 값)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "show"
+    ]
+   ]
+  },
+  {
+   "name": "d02 보기(미등록)",
+   "steps": [
+    [
+     "@drop-key",
+     "upstream.path"
+    ],
+    [
+     "config",
+     "upstream",
+     "show"
+    ]
+   ]
+  },
+  {
+   "name": "d03 보기(local.conf 없음)",
+   "steps": [
+    [
+     "@rm",
+     ".project_manager/local.conf"
+    ],
+    [
+     "config",
+     "upstream",
+     "show"
+    ]
+   ]
+  },
+  {
+   "name": "d04 정하기(checkout)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "set",
+     "{CHECKOUT}"
+    ],
+    [
+     "config",
+     "upstream",
+     "show"
+    ]
+   ]
+  },
+  {
+   "name": "d05 정하기(없는 경로)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "set",
+     "{MISSING}"
+    ]
+   ]
+  },
+  {
+   "name": "d06 정하기(git 아닌 폴더)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "set",
+     "{PLAIN}"
+    ]
+   ]
+  },
+  {
+   "name": "d07 정하기(옵션 꼴 값)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "set",
+     "--",
+     "-x"
+    ]
+   ]
+  },
+  {
+   "name": "d08 정하기(http 주소)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "set",
+     "http://example.invalid/x.git"
+    ]
+   ]
+  },
+  {
+   "name": "d09 정하기(자격 증명 주소)",
+   "steps": [
+    [
+     "config",
+     "upstream",
+     "set",
+     "https://u:p@example.invalid/x.git"
+    ]
+   ]
+  },
+  {
+   "name": "d10 정하기(local.conf 없음)",
+   "steps": [
+    [
+     "@rm",
+     ".project_manager/local.conf"
+    ],
+    [
+     "config",
+     "upstream",
+     "set",
+     "{CHECKOUT}"
+    ]
+   ]
+  }
+ ]
+}

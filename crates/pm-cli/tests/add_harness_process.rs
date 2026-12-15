@@ -198,7 +198,7 @@ fn converges_on_update(lab: &Lab, home: &Path, paths: &[&str]) {
         write(home, path, &matching_newlines("# stale adopter copy\n", original));
     }
     lab.commit(home);
-    let update = lab.pm(home, &["update"]);
+    let update = lab.pm(home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     for (path, original) in originals {
         assert_eq!(std::fs::read(rel(home, path)).unwrap(), original, "{path} 가 상류와 같아지지 않았다");
@@ -247,7 +247,7 @@ fn engine_and_render_files_sync_on_update(lab: &Lab, home: &Path, engine_rows: &
     }
     assert!(!planted.is_empty(), "{base}->{added}: 심은 설정 없음");
     lab.commit(home);
-    let update = lab.pm(home, &["update"]);
+    let update = lab.pm(home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{base}->{added}: {}\n{}", update.out, update.err);
     for (path, original) in engine {
         assert_eq!(std::fs::read(rel(home, &path)).unwrap(), original, "{base}->{added}: 엔진 파일 {path} 가 상류와 같아지지 않았다");
@@ -432,7 +432,7 @@ fn claude_onto_opencode_home() {
     assert!(agents_row.render, "{agents_row:?}");
     // 두 번째 갱신은 manifest 를 바꾸지 않는다.
     let manifest = read(&home, MANIFEST);
-    assert_eq!(lab.pm(&home, &["update"]).code, 0);
+    assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     assert_eq!(read(&home, MANIFEST), manifest, "추가 하네스 구획 때문에 manifest 가 매번 바뀐다");
     let card = read(&home, ".claude/agents/developer.md");
     assert!(card.starts_with("---\n") && card.lines().any(|line| line == "model: \"sonnet\""), "{}", &card[..card.len().min(400)]);

@@ -318,7 +318,7 @@ impl H {
         argv.push("handoff".into());
         argv.extend(args.iter().map(OsString::from));
         let env = self.env(extra);
-        let code = pm_cli::main_with(argv, cwd, &env, &out, clock, &real_git);
+        let code = pm_cli::main_with(argv, cwd, &env, &out, pm_cli::Input::closed(), clock, &real_git);
         out.flush();
         // `ExitCode` 는 값을 내주지 않는다 — 디버그 글(`ExitCode(unix_exit_status(1))` 따위)의 숫자만 읽는다.
         let code = format!("{code:?}").chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();

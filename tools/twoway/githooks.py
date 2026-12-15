@@ -156,6 +156,7 @@ def make_home(side: Side) -> None:
     side.run([sys.executable, "-B", str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(side.home),
               "--harness", "codex", "--from", str(REPO_ROOT)], side.root)
     engine_pin.write_engine_pin(side.home)
+    engine_pin.drop_drift_baseline(side.home)
     bare = twoway.make_code_repository(side.root, "H", side.environment)
     twoway.register_code_slot(side.home, bare, side.environment)
     if side.kind == "rs":

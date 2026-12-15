@@ -19,7 +19,6 @@ fn make_real_board(pm_dir: &Path, split: bool) -> PathBuf {
         std::fs::create_dir_all(base.join(status)).unwrap();
     }
     std::fs::write(base.join("done/T-0100-x.md"), "---\nid: T-0100\n---\n# x\n").unwrap();
-    common::write_engine_pin(pm_dir.parent().unwrap());
     base
 }
 
@@ -37,7 +36,6 @@ fn make_scaffold_board(pm_dir: &Path) {
         std::fs::write(base.join(status).join(".gitkeep"), "").unwrap();
     }
     std::fs::write(base.join("README.md"), "scaffold\n").unwrap();
-    common::write_engine_pin(pm_dir.parent().unwrap());
 }
 
 fn register_slot(pm_home: &Path, worktree: &Path, slot: Option<&str>) {
@@ -282,6 +280,7 @@ fn boardless_worktree_owner_comes_from_its_own_git_declaration() {
     let git_home = tmp.0.join("git-home");
     for home in [&path_home, &git_home] {
         make_real_board(&home.join(".project_manager"), true);
+        common::write_engine_pin(home);
     }
     let seed = tmp.0.join("product-seed");
     seed_repo(&tmp, &seed);
@@ -331,6 +330,7 @@ fn read_anchor_labels_a_fresh_home_without_tickets_as_pm_home() {
     let tmp = Tmp::new("guard");
     let fresh = tmp.0.join("fresh-home");
     make_scaffold_board(&fresh.join(".project_manager"));
+    common::write_engine_pin(&fresh);
     make_area_registry(&fresh.join(".project_manager"), false);
     git(&tmp, &fresh, &["init", "-q", "-b", "main"]);
     let run = run_at(&tmp, &fresh, &["list"]);
@@ -537,6 +537,7 @@ fn pm_home_cwd_no_false_positive() {
     let tmp = Tmp::new("guard");
     let pm_home = tmp.0.join("pmhome");
     make_real_board(&pm_home.join(".project_manager"), true);
+    common::write_engine_pin(&pm_home);
     assert_eq!(pm_home_worktree_wrong_repo(&home_at(&pm_home, None, None).unwrap()).unwrap(), None);
     let run = run_at(&tmp, &pm_home, &["unblock", "T-0100"]);
     assert!(!run.err.contains("worktree(코드 전용)"), "{}", run.err);
@@ -548,6 +549,7 @@ fn solo_board_in_same_repo_show_is_unchanged() {
     let tmp = Tmp::new("guard");
     let solo = tmp.0.join("solo");
     make_real_board(&solo.join(".project_manager"), true);
+    common::write_engine_pin(&solo);
     make_area_registry(&solo.join(".project_manager"), true);
     git(&tmp, &solo, &["init", "-q", "-b", "main"]);
     let run = run_at(&tmp, &solo, &["show", "T-0100"]);
@@ -661,6 +663,7 @@ fn pm_home_cwd_new_proceeds_past_guard() {
     let pm_home = tmp.0.join("pmhome");
     let pm_dir = pm_home.join(".project_manager");
     make_real_board(&pm_dir, true);
+    common::write_engine_pin(&pm_home);
     std::fs::create_dir_all(pm_dir.join(".local")).unwrap();
     std::fs::write(pm_dir.join("local.conf"), "identity.user=alice\n").unwrap();
     std::fs::write(pm_dir.join("board/tickets/_template.md"), "---\nid: T-NNNN\ntitle: <제목>\ntouches: []\n---\n# T-NNNN — <제목>\n\n## 목표\n채움.\n").unwrap();
@@ -693,4 +696,68 @@ fn worktree_idea_list_reads_pm_home_idea_content() {
     assert_eq!(run.code, 0, "{run:?}");
     assert!(run.out.contains("PM home idea") && !run.out.contains("(no ideas)"), "{}", run.out);
     assert!(first_line(&run).ends_with("(PM 홈 대체 입력: ideas)"), "{}", run.out);
+}
+
+/// `pm --home <root> <args…>`(board 밖 명령도).
+fn pm_at(tmp: &Tmp, root: &Path, args: &[&str]) -> Run {
+    let output = common::hermetic(env!("CARGO_BIN_EXE_pm"), tmp).arg("--home").arg(root).args(args).current_dir(root).output().unwrap();
+    Run { code: output.status.code().unwrap(), out: String::from_utf8(output.stdout).unwrap(), err: String::from_utf8(output.stderr).unwrap() }
+}
+
+/// 판 고정 확인은 틀린 저장소 가드·소유 홈 해석 뒤, 명령이 기록을 읽고 쓰는 홈에서 돈다(R6-07 PM 판단). 판 고정이 없는 코드 슬롯을
+/// `--home` 으로 주면 board 쓰기·`finish`·`bootstrap` 은 가드 글, board 읽기는 소유 홈의 board 를 읽고(판 고정은 소유 홈에서), 가드가
+/// 없는 명령은 슬롯 자리의 판 고정 글이다. 소유 홈의 판이 다르면 board 읽기는 소유 홈 이름의 판 다름 글이고 board 쓰기는 여전히 가드
+/// 글이다. 홈 자신, 홈 아닌 폴더, 깨진 `.git` 포인터 자리의 글도 본다.
+#[test]
+fn pin_check_runs_after_the_guard_on_the_resolved_home() {
+    use pm_infra::engine_pin_store::pin_path_shown;
+    let (tmp, pm_home, worktree) = fixture();
+    let missing = |root: &Path| format!("[중단] 판 고정 파일이 없다: {} — ", pin_path_shown(root));
+    assert!(!worktree.join(".project_manager/engine.pin").exists());
+    let refused = |run: &Run, head: &str| {
+        assert_eq!(run.code, 1, "{run:?}");
+        assert!(run.err.starts_with(head) && !run.err.contains("판 고정"), "{head}\n{run:?}");
+    };
+    // 코드 슬롯: 가드 글이 이긴다.
+    refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `board.py new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
+    refused(&pm_at(&tmp, &worktree, &["finish", "--cluster", "C-rc", "--task", "t1"]), "[중단] `ticket_finish` 를 worktree(코드 전용) 트리에서 실행했습니다");
+    refused(&pm_at(&tmp, &worktree, &["bootstrap", "--task", "t1"]), "[중단·0단계] 부트스트랩을 worktree(코드 전용) 트리에서 실행했습니다");
+    // 코드 슬롯의 board 읽기는 소유 홈을 읽는다.
+    let list = pm_at(&tmp, &worktree, &["board", "list"]);
+    assert_eq!((list.code, first_line(&list)), (0, worktree_anchor(&worktree, &pm_home, "list").as_str()), "{list:?}");
+    // 가드가 없는 명령은 슬롯 자리의 기록을 쓰므로 슬롯의 판 고정을 본다.
+    let status = pm_at(&tmp, &worktree, &["config", "status"]);
+    assert!(status.code == 1 && status.err.starts_with(&missing(&worktree)), "{status:?}");
+    // 소유 홈의 판이 다르면: 읽기는 소유 홈 이름의 판 다름 글, 쓰기는 가드 글.
+    let pin = pm_home.join(".project_manager/engine.pin");
+    let pinned = std::fs::read_to_string(&pin).unwrap();
+    let identity = pm_cli::engine_identity();
+    std::fs::write(&pin, pinned.replace(&format!("commit={}", identity.commit), &format!("commit={}", "e".repeat(40)))).unwrap();
+    let other = pm_at(&tmp, &worktree, &["board", "list"]);
+    assert_eq!(other.code, 1, "{other:?}");
+    assert!(
+        other.err.starts_with("[중단] 이 홈의 고정 판(") && other.err.contains(&format!("{}/pm-config.sh status", display(&pm_home))) && other.out.is_empty(),
+        "{other:?}"
+    );
+    refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `board.py new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
+    // 홈 자신: 판 고정이 맞으면 돌고, 없으면 홈 자리의 판 고정 글.
+    std::fs::write(&pin, &pinned).unwrap();
+    assert_eq!(pm_at(&tmp, &pm_home, &["board", "list"]).code, 0);
+    std::fs::remove_file(&pin).unwrap();
+    let bare = pm_at(&tmp, &pm_home, &["board", "list"]);
+    assert!(bare.code == 1 && bare.err.starts_with(&missing(&pm_home)) && bare.out.is_empty(), "{bare:?}");
+    // 홈 아닌 폴더: 홈 찾기 글.
+    let plain = tmp.0.join("plain-folder");
+    std::fs::create_dir_all(&plain).unwrap();
+    let outside = pm_at(&tmp, &plain, &["board", "list"]);
+    assert!(outside.code == 1 && outside.err.starts_with("[중단] PM 홈이 아니다: ") && !outside.err.contains("판 고정"), "{outside:?}");
+    // 깨진 `.git` 포인터: 가드를 가진 명령은 소유 홈 해석 글, 가드가 없는 명령은 그 자리의 판 고정 글.
+    let broken = tmp.0.join("broken-pointer");
+    std::fs::create_dir_all(broken.join(".project_manager")).unwrap();
+    std::fs::write(broken.join(".git"), "not a pointer\n").unwrap();
+    for args in [&["board", "list"][..], &["board", "new", "stray"]] {
+        refused(&pm_at(&tmp, &broken, args), "[중단] 소유 PM 홈을 확정할 수 없습니다: ");
+    }
+    let unguarded = pm_at(&tmp, &broken, &["config", "status"]);
+    assert!(unguarded.code == 1 && unguarded.err.starts_with(&missing(&broken)), "{unguarded:?}");
 }

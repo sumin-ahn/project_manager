@@ -28,6 +28,7 @@ pub mod conf_schema;
 pub mod ctx_recovery;
 pub mod delegate_channel_rules;
 pub mod delegate_errors;
+pub mod delegate_model_rules;
 pub mod delegate_prompt_rules;
 pub mod delegate_rounds;
 pub mod delegate_run_rules;

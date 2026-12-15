@@ -71,6 +71,7 @@ import logadr
 import hook_channel_cases
 import stage3
 import stage6_adapter
+import stage6_dist
 import stage6_install
 import update
 
@@ -372,6 +373,7 @@ def make_home_a(work: Path, environment: dict[str, str]) -> tuple[Path, list[str
         work, environment,
     )
     engine_pin.write_engine_pin(home)
+    engine_pin.drop_drift_baseline(home)
     register_code_slot(home, make_code_repository(work, "A", environment), environment)
     issued = issue_tickets(home, environment)
     apply_states(home, issued, environment)
@@ -399,6 +401,7 @@ def make_home_b(work: Path, environment: dict[str, str]) -> tuple[Path, list[str
         work, environment,
     )
     engine_pin.write_engine_pin(home)
+    engine_pin.drop_drift_baseline(home)
     register_code_slot(home, make_code_repository(work, "B", environment), environment)
     issued = issue_tickets(home, environment)
     fill_draft_bodies(home, issued, TICKET_TITLES)
@@ -1478,8 +1481,6 @@ def run_owning_home_cases(name: str, home: Path, work: Path, environment: dict[s
     # 두 자리의 local.conf 는 막는 구표기 키라 어느 판이 읽으면 실패한다. 두 판 모두 소유 PM 홈의 것을 읽어야 같다.
     for place in (linked, slot):
         (place / ".project_manager" / "local.conf").write_text("user=decoy\n", encoding="utf-8", newline="\n")
-        # Rust 판 고정 확인은 `--home <자리>` 의 뿌리에서 소유 홈 해석보다 먼저 돈다(R6-07 7.3절).
-        engine_pin.write_engine_pin(place)
     first = ticket_ids(home)[0][1]
     count = 0
     for label, place in (("홈 git 의 연결 작업 폴더", linked), ("공용 저장소 작업 폴더", slot)):
@@ -1513,7 +1514,6 @@ def run_owning_home_reject_cases(work: Path, environment: dict[str, str], compar
     places = (("공용 저장소가 .repos 밖", outside), ("깨진 .git 포인터", broken), (".project_manager 없는 홈", homeless_slot))
     for label, place in places:
         engine_copy(place)
-        engine_pin.write_engine_pin(place)
         for argv in spec["argv"]:
             compare_case("거절", f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
                          [*rust_board(place), *argv], place, environment, comparison)
@@ -2295,6 +2295,9 @@ def main(argv: list[str]) -> int:
     if not stage6_adapter.load_cases():
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {stage6_adapter.CASES_FILE.name}): adapter_config\n")
         return 1
+    if not stage6_dist.load_cases():
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {stage6_dist.CASES_FILE.name}): upstream\n")
+        return 1
     if not update.load_cases():
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {update.CASES_FILE.name}): update\n")
         return 1
@@ -2415,6 +2418,8 @@ def main(argv: list[str]) -> int:
     import_cases.compare_import(work, environment, comparison)
     # 7단계 하네스 설정 반영과 압축 한도 기록(R7-05, `harness_ctx_cases.py`·`cases/stage7-r705.json`).
     harness_ctx_cases.compare_harness_ctx(work, environment, comparison)
+    # 6단계 `pm config upstream show|set`(R6-07 설계 20장, `stage6_dist.py`·`cases/stage6_dist.json`).
+    stage6_dist.compare_dist(work, environment, comparison)
     # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
     compare_guard_drive(work, environment, comparison)
     # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.

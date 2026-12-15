@@ -294,7 +294,7 @@ impl BoardCommand {
     }
 }
 
-/// 최상위 명령. `Help` 는 하위 명령이 빠진 `pm config`(종료 코드 1)와 하위 동작이 빠진 `pm config repo`·`worktree`·`task`·`task todo`(0)다.
+/// 최상위 명령. `Help` 는 하위 동작이 빠진 `pm config repo`·`worktree`·`task`·`task todo`·`upstream`(0)이다.
 pub enum PmCommand {
     Board(BoardCommand),
     /// `pm bootstrap --task <이름> [--json] [--force]`.
@@ -325,6 +325,8 @@ pub enum PmCommand {
     Update(pm_infra::engine_update::EngineUpdateOptions),
     /// `pm import (--new|--into) <대상> […]` — 이 실행 파일의 출하본을 새 홈·있는 프로젝트에 깐다(R6-05). 홈을 찾지 않는다.
     Import(Box<crate::import_cli::ImportArgs>),
+    /// 하위 명령이 빠진 `pm config` — 표준 입력·출력이 모두 단말이면 콘솔(R6-07 설계 11.2절), 아니면 이 도움말과 1(홈을 찾기 전).
+    ConfigBare { help: String },
     Help { text: String, exit: Exit },
 }
 
@@ -1390,7 +1392,7 @@ mod tests {
         assert_eq!(parsed.home, Some(PathBuf::from("h")));
         assert!(matches!(parsed.command, PmCommand::Config(ConfigCommand::RepoList)));
         assert!(matches!(parse(argv(&["worktree", "record", "R_1"])).unwrap().command, PmCommand::Worktree(WorktreeCommand::Record { .. })));
-        assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::Help { exit: Exit::Rejected, .. }));
+        assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::ConfigBare { .. }));
         assert!(matches!(board(&["list"]), BoardCommand::List(_)));
         assert_eq!(error_code(&["worktree"]), 2);
         assert!(matches!(parse(argv(&["config", "status"])).unwrap().command, PmCommand::Config(ConfigCommand::Status { json: false, with_remote: false, with_board: false, with_adapters: false })));

@@ -363,7 +363,7 @@ fn in_process(home: &DelegateHome, cwd: &std::path::Path, extra: &[&str]) -> (u8
     });
     let mut argv: Vec<std::ffi::OsString> = vec!["pm".into(), "--home".into(), home.flow.home.clone().into(), "delegate".into(), "--role".into(), "developer".into(), "--cwd".into(), cwd.into(), "--prompt-file".into(), home.prompt.clone().into()];
     argv.extend(extra.iter().map(std::ffi::OsString::from));
-    let code = pm_cli::main_with(argv, &home.flow.home, &env, &printer, &pm_infra::clock::SystemClock, &wrap);
+    let code = pm_cli::main_with(argv, &home.flow.home, &env, &printer, pm_cli::Input::closed(), &pm_infra::clock::SystemClock, &wrap);
     printer.flush();
     let code = (0..=255u8).find(|value| std::process::ExitCode::from(*value) == code).unwrap();
     let total = *calls.borrow();

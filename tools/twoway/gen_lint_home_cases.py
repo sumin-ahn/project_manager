@@ -1,4 +1,4 @@
-"""lint 의 파일을 읽는 검사 23개(문서 신선도 넷을 뺀 몫)와 `lint_tickets` 전체를 홈마다 돌린 결과를 hex 로 적는다 (Rust `pm-infra` 대조 입력).
+"""lint 의 파일을 읽는 검사 22개(문서 신선도 넷과 판 고정을 읽는 `lint_adapter_drift`(R6-07)를 뺀 몫)와 `lint_tickets` 전체를 홈마다 돌린 결과를 hex 로 적는다 (Rust `pm-infra` 대조 입력).
 
 사용: python3 -B tools/twoway/gen_lint_home_cases.py [--engine <엔진 tools 폴더>] [--out <파일>]
 기본 엔진은 이 저장소의 `.project_manager/tools`, 기본 출력은 `crates/pm-infra/tests/fixtures/lint_home_cases.hex` 다.
@@ -43,13 +43,23 @@ sys.path.insert(0, str(arguments.engine))
 from pm_engine.app import areas_lint, body_lint, conf_lint, render_lint, ticket_lint, wiki_lint, wikilink_lint  # noqa: E402
 from pm_engine.infra import codex_observation, pm_paths, shipping_targets, skill_inventory  # noqa: E402
 
+def without_adapter_drift(home):
+    """`lint_tickets` — 어댑터 어긋남을 0건으로 바꿔 끼운다. Rust 판은 판 고정 `commit`·`shipped` 를 맞대고(R6-07, D14) 대조 홈에는
+    둘이 같은 판 고정을 둔다. Python 은 local.conf `upstream.rev`·`upstream.seen_rev` 를 읽어 원천이 다르다."""
+    saved = conf_lint.lint_adapter_drift
+    conf_lint.lint_adapter_drift = lambda _home: []
+    try:
+        return ticket_lint.lint_tickets(home)
+    finally:
+        conf_lint.lint_adapter_drift = saved
+
+
 CHECKS = [
     ("lint_dependencies", ticket_lint.lint_dependencies), ("lint_bodies", body_lint.lint_bodies),
     ("lint_ideas", body_lint.lint_ideas), ("lint_status", wiki_lint.lint_status),
     ("lint_wikilinks", wikilink_lint.lint_wikilinks), ("lint_unstable_refs", wikilink_lint.lint_unstable_refs),
     ("lint_scopes", wiki_lint.lint_scopes), ("lint_adr_lifecycle", wiki_lint.lint_adr_lifecycle),
-    ("lint_adr_author", wiki_lint.lint_adr_author), ("lint_adapter_drift", conf_lint.lint_adapter_drift),
-    ("lint_render_leak", render_lint.lint_render_leak),
+    ("lint_adr_author", wiki_lint.lint_adr_author), ("lint_render_leak", render_lint.lint_render_leak),
     ("lint_areas_repo_unregistered", areas_lint.lint_areas_repo_unregistered),
     ("lint_areas_duplicate_repo", areas_lint.lint_areas_duplicate_repo),
     ("lint_areas_merge_union", areas_lint.lint_areas_merge_union), ("lint_delegate", conf_lint.lint_delegate),
@@ -57,7 +67,7 @@ CHECKS = [
     ("lint_local_conf_readable", conf_lint.lint_local_conf_readable), ("lint_rounds", ticket_lint.lint_rounds),
     ("lint_clusters", ticket_lint.lint_clusters), ("lint_legacy_growth_sections", ticket_lint.lint_legacy_growth_sections),
     ("lint_codex_delegate_observations", ticket_lint.lint_codex_delegate_observations),
-    ("lint_claim_identity", ticket_lint.lint_claim_identity), ("lint_tickets", ticket_lint.lint_tickets),
+    ("lint_claim_identity", ticket_lint.lint_claim_identity), ("lint_tickets", without_adapter_drift),
 ]
 
 PM = ".project_manager"

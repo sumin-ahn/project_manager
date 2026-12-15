@@ -169,6 +169,8 @@
   시작하고 둘 다 dry-run 도움말 글(`묶음 검증 명령은 실제로 실행한다`)을 들 때.
   완료 시각(맞대기 정규화, 알려진 차이로 세지 않음): board 명세의 `completed_at` 값은 실행한 초라 두 판이 다르다. 같은 파일의 값 수가 같고
   차가 `CLOSE_TIME_WINDOW_SECONDS` 안일 때만 Python 값을 Rust 값으로 둔다.
+- 실행 파일 배포 묶음의 규칙(R6-07, `dist_outputs`): '판 기록' 에 `upstream show` 의 Rust 마지막 `release: ` 줄, '미룬 훅 세트 검사' 에
+  `upstream set` 의 Python 보호 훅 sidecar 경고 두 줄 짝.
 - 갱신 묶음의 규칙(T-1149, `update_outputs`·`update_tree`): 판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업을 새로
   두고 엔진 사본 자리·출하 파일 기록에 끝 트리 대상을 더한다. 조건은 두 함수 설명과 README "R6-06 규칙" 절에 있다. 인자 해석 오류
   문구의 프로그램 이름에 `pm_update.py` 를 더한다.
@@ -306,6 +308,8 @@ _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
 _LINT_HEAD_RE = re.compile(r"^⚠️  (\d+) lint issue\(s\)(.*)$", re.M)
 _UNPORTED_KEY = "`runtime.py`"
+# lint 0건 줄.
+_NO_LINT_ISSUES = "✓ no lint issues"
 _UNKNOWN_KEY_LINE_RE = re.compile(r"^(\s*(?:✗ )?\[local-conf-unknown-key\] [^\n]*?엔진이 모르는 local\.conf 키: )([^\n]*?)"
                                   r"( \(오타 또는 폐기 키[^\n]*)\n", re.M)
 
@@ -581,7 +585,8 @@ def _non_mapping(python_text: str, rust_text: str) -> tuple[str, str] | None:
 
 
 def _without_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
-    """옮기지 않는 키의 lint 갈래 — Rust 모르는 키 줄에서 `runtime.py` 를 빼고, 목록이 비면 줄을 빼고 머리 줄 총수를 줄인다."""
+    """옮기지 않는 키의 lint 갈래 — Rust 모르는 키 줄에서 `runtime.py` 를 빼고, 목록이 비면 줄을 빼고 머리 줄 총수를 줄인다. 총수가
+    0 이 되면 머리 줄을 lint 의 0건 줄(`✓ no lint issues`)로 바꾼다(R6-07: 대조 홈의 다른 finding 이 없어진 뒤 드러난 갈래)."""
     text = rust_stdout.decode("utf-8", "replace")
     removed_lines = 0
 
@@ -603,9 +608,10 @@ def _without_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
     if removed_lines:
         head = _LINT_HEAD_RE.search(stripped)
         total = int(head.group(1)) - removed_lines if head else 0
-        if head is None or total < 1:
+        if head is None or total < 0:
             return rust_stdout
-        stripped = stripped[:head.start()] + f"⚠️  {total} lint issue(s){head.group(2)}" + stripped[head.end():]
+        line = _NO_LINT_ISSUES if total == 0 else f"⚠️  {total} lint issue(s){head.group(2)}"
+        stripped = stripped[:head.start()] + line + stripped[head.end():]
     return stripped.encode("utf-8")
 
 
@@ -638,7 +644,19 @@ def refresh_count_adjust(rust_lint_stdout: bytes) -> int:
 
 def explain_exit(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
                  python_returncode: int, rust_returncode: int) -> list[str] | None:
-    """종료 코드가 다른 사례의 규칙 5. 설명되면 규칙 이름 목록, 아니면 None."""
+    """종료 코드가 다른 사례의 규칙 5와 옮기지 않는 키. 설명되면 규칙 이름 목록, 아니면 None.
+
+    옮기지 않는 키(lint 0건 갈래): Python 0·Rust 1 이고 Rust 의 finding 이 `runtime.py` 모르는 키 하나뿐이면(지운 뒤 0건 줄) 나머지
+    출력을 `explain` 으로 본다. Rust 1 은 그 finding 하나 때문이다."""
+    if (python_returncode, rust_returncode) == (0, 1):
+        applied: set[str] = set()
+        stripped = _without_unported_key(rust_stdout, applied)
+        if not applied or _NO_LINT_ISSUES not in stripped.decode("utf-8", "replace").splitlines():
+            return None
+        if (python_stdout, python_stderr) == (stripped, rust_stderr):
+            return [RULE_UNPORTED_KEY]
+        rest = explain(python_stdout, python_stderr, stripped, rust_stderr, 0)
+        return None if rest is None else [name for name in RULE_NAMES if name in applied or name in rest]
     if (python_returncode, rust_returncode) != (1, 0):
         return None
     return _explain_no_id(python_stdout, python_stderr, rust_stdout, rust_stderr)
@@ -1956,6 +1974,10 @@ def self_check() -> int:
     unknown = "  [local-conf-unknown-key] .project_manager/local.conf: 엔진이 모르는 local.conf 키: {} (오타 또는 폐기 키 — x)\n"
     lint_rs_one = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
                    + unknown.format("`runtime.py`")).encode()
+    zero_py = "대상 저장소: h (PM 홈)\n✓ no lint issues\n".encode()
+    zero_rs = ("대상 저장소: h (PM 홈)\n⚠️  1 lint issue(s):\n" + unknown.format("`runtime.py`")).encode()
+    zero_rs_blocking = ("대상 저장소: h (PM 홈)\n⚠️  1 lint issue(s) (0 blocking 차단):\n    "
+                        + unknown.format("`runtime.py`").lstrip()).encode()
     lint_py_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n" + unknown.format("`zz`")).encode()
     lint_rs_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
                    + unknown.format("`runtime.py`, `zz`")).encode()
@@ -1968,6 +1990,13 @@ def self_check() -> int:
         (explain(lint_py_two, b"", lint_rs_two, b"", 1), [RULE_UNPORTED_KEY]),
         (explain(lint_py, b"", lint_rs_one.replace(b"runtime.py", b"runtime.px"), b"", 1), None),
         (explain(lint_py, b"", lint_rs_one.replace(b"2 lint", b"3 lint"), b"", 1), None),
+        # 0건 갈래(R6-07): Rust finding 이 `runtime.py` 하나뿐이면 0건 줄로, 종료 코드 0·1 도 그 하나 때문일 때만.
+        (explain(zero_py, b"", zero_rs_blocking, b"", 0), [RULE_UNPORTED_KEY]),
+        (explain_exit(zero_py, b"", zero_rs, b"", 0, 1), [RULE_UNPORTED_KEY]),
+        (explain_exit(zero_py, b"", zero_rs.replace(b"runtime.py", b"runtime.px"), b"", 0, 1), None),
+        (explain_exit(zero_py, b"", zero_rs, b"", 1, 0), None),
+        (explain_exit(zero_py, b"x\n", zero_rs, b"", 0, 1), None),
+        (explain(zero_py, b"", lint_rs_one, b"", 0), None),
         # 미룬 검사 규칙이 없어졌다(R7-06): Python 의 `pre-push 훅: ` 줄은 차이로 남는다.
         (explain(b"o", "앞\npre-push 훅: x\n".encode(), b"o", "앞\n".encode(), 1), None),
         (explain(*noid_py, *noid_lint_rs, 1), [RULE_NO_ID]),
@@ -2220,6 +2249,7 @@ def self_check() -> int:
     cases += windows_self_check_cases()
     cases += adapter_self_check_cases()
     cases += update_self_check_cases()
+    cases += dist_self_check_cases()
     cases += import_self_check_cases()
     cases += harness_ctx_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
@@ -3019,3 +3049,57 @@ def harness_ctx_self_check_cases() -> list:
 if __name__ == "__main__":
     # 규칙 자체 시험만 돈다(장치 전체는 `twoway.py`).
     print(f"규칙 자체 시험: {self_check()}쌍")
+
+
+# 실행 파일 배포 묶음(R6-07 설계 20장).
+_DIST_RELEASE_LINE = "release: "
+_DIST_SIDECAR_HEAD = "[경고] 보호 브랜치 훅 sidecar 를 증거 계약으로 (재)설치하지 못했다: "
+_DIST_SIDECAR_FOLLOW = "  → 재실행(멱등): pm-config repo add "
+
+
+def dist_outputs(argv: list[str], python: tuple[bytes, bytes], rust: tuple[bytes, bytes]
+                 ) -> tuple[bytes, bytes, bytes, bytes, list[str]]:
+    """실행 파일 배포 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
+
+    '판 기록'(D7): `upstream show` 의 Rust 표준 출력 마지막 줄이 `release: ` 로 시작하면 그 줄 하나를 지운다. '미룬 훅 세트 검사'(7단계,
+    D6): `upstream set` 의 Python 표준 오류에서 보호 훅 sidecar 다시 설치 경고 줄과 바로 뒤 `  → 재실행` 줄을 함께 지운다(둘 중 하나만
+    있으면 지우지 않는다)."""
+    applied: list[str] = []
+    python_error, rust_text = _text(python[1]), _text(rust[0])
+    if argv[:3] == ["config", "upstream", "show"]:
+        lines = rust_text.splitlines(keepends=True)
+        if lines and lines[-1].startswith(_DIST_RELEASE_LINE):
+            rust_text = "".join(lines[:-1])
+            applied.append(RULE_REVISION_RECORD)
+    if argv[:3] == ["config", "upstream", "set"]:
+        lines = python_error.splitlines(keepends=True)
+        kept, index = [], 0
+        while index < len(lines):
+            if (lines[index].startswith(_DIST_SIDECAR_HEAD) and index + 1 < len(lines)
+                    and lines[index + 1].startswith(_DIST_SIDECAR_FOLLOW)):
+                applied.append(RULE_DEFERRED_HOOK_CHECK)
+                index += 2
+                continue
+            kept.append(lines[index])
+            index += 1
+        python_error = "".join(kept)
+    return python[0], python_error.encode("utf-8"), rust_text.encode("utf-8"), rust[1], applied
+
+
+def dist_self_check_cases() -> list:
+    """실행 파일 배포 규칙의 자체 시험 쌍(규칙마다 맞는 쌍과 하나씩 어긋난 쌍)."""
+    show, set_ = ["config", "upstream", "show"], ["config", "upstream", "set", "/x"]
+    head = "upstream: /u  (path)\n".encode()
+    release = (head.decode() + "release: (없음)\n").encode()
+    sidecar = (_DIST_SIDECAR_HEAD + "home — x\n" + _DIST_SIDECAR_FOLLOW + "home\n").encode()
+    return [
+        (dist_outputs(show, (head, b""), (release, b"")), (head, b"", head, b"", [RULE_REVISION_RECORD])),
+        # `set` 에서는 release 줄을 지우지 않는다. 마지막 줄이 아니면 지우지 않는다.
+        (dist_outputs(set_, (head, b""), (release, b""))[2], release),
+        (dist_outputs(show, (b"", b""), ("release: x\n뒤\n".encode(), b""))[2], "release: x\n뒤\n".encode()),
+        (dist_outputs(set_, (b"", sidecar), (b"", b"")), (b"", b"", b"", b"", [RULE_DEFERRED_HOOK_CHECK])),
+        # 뒤 줄이 없으면, `show` 이면, Rust 쪽이면 지우지 않는다.
+        (dist_outputs(set_, (b"", sidecar.splitlines(True)[0]), (b"", b""))[1], sidecar.splitlines(True)[0]),
+        (dist_outputs(show, (b"", sidecar), (b"", b""))[1], sidecar),
+        (dist_outputs(set_, (b"", b""), (b"", sidecar))[3], sidecar),
+    ]
