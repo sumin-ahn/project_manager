@@ -1,9 +1,9 @@
 //! 홈 자료로 세션 정체성 풀기 (Python `app/session_identity.py` 의 `validate_task_name_engine`·`_is_within`·`resolve_snapshot_identity`와
-//! `infra/session_store.py` 의 `_lease_slot_path`·`_active_tasks`). 하네스 세션 ID 로 task 를 찾는 갈래는 7단계 몫이다.
+//! `infra/session_store.py` 의 `_lease_slot_path`·`_active_tasks`)와 하네스 세션 ID 로 그 세션이 연 task 찾기(`resolve_session_task`).
 
 use crate::fs::{is_absent, is_dir, FsError};
 use crate::git_scope::scope_relpath;
-use crate::lease_store::{lease_dict_rows, LeaseReadError};
+use crate::lease_store::{lease_dict_rows, load_lease_record, LeaseReadError};
 use crate::paths::{display, leases_file, resolve_lenient, tasks_dir};
 use crate::stores::areas_rows;
 use pm_core::areas_rules::registered_repos;
@@ -11,7 +11,7 @@ use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::identity_args::InvalidTaskName;
 use pm_core::platform::Os;
-use pm_core::session_identity::IdentitySource;
+use pm_core::session_identity::{session_task, IdentitySource, SessionTaskMiss};
 use pm_core::task_rules::validate_task_name;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{py_truthy, JValue};
@@ -114,6 +114,26 @@ pub fn resolve_snapshot_identity(home: &Home, cwd: &Path) -> Result<(Option<Stri
         [only] => Ok((Some(only.clone()), IdentitySource::SingleActiveTask)),
         _ => Ok((None, IdentitySource::Unresolved)),
     }
+}
+
+/// 대여 기록 최상위의 task 기록 키.
+const TASKS_KEY: &str = "tasks";
+
+/// `resolve_session_task(home, session_id)` — 압축 경로(checkpoint·snapshot)의 정체성. 하네스 세션 ID 로 그 세션이 연 task 를
+/// 찾는다(규칙은 pm-core `session_task`). 세션 ID 가 없으면 기록을 읽지 않는다. 기록 파일이 없을 때만 "task 없음" 이고, 읽기
+/// 실패·JSON 아님·최상위가 객체 아님·`tasks` 가 배열 아님은 대여 기록 오류다(D9). `tasks` 키가 없으면 행이 없는 것과 같다.
+pub fn resolve_session_task(home: &Home, session_id: Option<&str>) -> Result<Result<String, SessionTaskMiss>, LeaseReadError> {
+    if let Err(SessionTaskMiss::NoSession) = session_task(&[], session_id) {
+        return Ok(Err(SessionTaskMiss::NoSession));
+    }
+    let path = leases_file(home);
+    let Some(top) = load_lease_record(&path)? else { return Ok(session_task(&[], session_id)) };
+    let rows = match top.into_iter().find(|(key, _)| key == TASKS_KEY).map(|(_, value)| value) {
+        None => Vec::new(),
+        Some(JValue::Arr(rows)) => rows,
+        Some(_) => return Err(LeaseReadError::Format { path: display(&path), detail: "tasks 가 배열이 아니다".into() }),
+    };
+    Ok(session_task(&rows, session_id))
 }
 
 #[cfg(test)]
@@ -285,4 +305,61 @@ mod tests {
         let upper = PathBuf::from(display(&slot).to_uppercase());
         assert_eq!(resolved(&home, &upper), (Some("s".into()), "cwd→lease"));
     }
+
+    fn task_records(home: &Home, tasks: &str) {
+        leases(home, &format!(r#"{{"leases": [], "tasks": {tasks}}}"#));
+    }
+
+    fn session(home: &Home, id: Option<&str>) -> Result<String, String> {
+        resolve_session_task(home, id).unwrap().map_err(|miss| miss.reason())
+    }
+
+    const T0953_TASKS: &str = r#"[{"name": "main", "prefix": null, "session": "s-main", "started": "t"}, {"name": "hermes", "prefix": null, "session": "s-hermes", "started": "t"}, {"name": "guard-check", "prefix": null, "session": "ses_guard", "started": "t"}, {"name": "closed", "prefix": null, "session": "", "started": "t"}]"#;
+
+    /// Python 시험 `test_pm_log.py::test_t0953_session_task_lookup_rules` 와 `test_worktree_pool.py::
+    /// test_bind_task_moves_the_session_off_its_other_task` 의 세션 찾기 절반(같은 세션 행을 옮긴 기록을 손으로 쓴다).
+    #[test]
+    fn session_task_lookup_reads_task_records() {
+        let d = TempDir::new();
+        let home = home(&d);
+        task_records(&home, T0953_TASKS);
+        assert_eq!(session(&home, Some("s-main")), Ok("main".into()));
+        assert_eq!(session(&home, Some("  s-main \n")), Ok("main".into()));
+        assert_eq!(session(&home, Some("s-zzz")), Err("이 세션이 연 task 없음 (세션 s-zzz)".into()));
+        for missing in [None, Some(""), Some("   ")] {
+            assert_eq!(session(&home, missing), Err("세션 ID 없음".into()));
+        }
+        task_records(&home, &T0953_TASKS.replace("]", r#", {"name": "x", "session": "s-hermes"}]"#));
+        assert_eq!(session(&home, Some("s-hermes")), Err("이 세션이 연 task 여럿 (세션 s-hermes: hermes, x)".into()));
+        // 한 세션이 다른 task 를 열면 앞 task 행의 세션이 비고 새 행이 그 세션을 갖는다(bind_task 가 쓰는 꼴).
+        task_records(&home, r#"[{"name": "a", "session": ""}, {"name": "b", "session": "s-1"}]"#);
+        assert_eq!(session(&home, Some("s-1")), Ok("b".into()));
+        task_records(&home, r#"[{"name": "a", "session": "s-1"}, {"name": "b", "session": ""}, {"name": "c", "session": "s-2"}]"#);
+        assert_eq!(session(&home, Some("s-1")), Ok("a".into()));
+        // `tasks` 키가 없으면 행이 없다. 기록 파일이 없으면 task 없음이다.
+        leases(&home, r#"{"leases": []}"#);
+        assert_eq!(session(&home, Some("s-1")), Err("이 세션이 연 task 없음 (세션 s-1)".into()));
+        std::fs::remove_file(leases_file(&home)).unwrap();
+        assert_eq!(session(&home, Some("s-main")), Err("이 세션이 연 task 없음 (세션 s-main)".into()));
+    }
+
+    #[test]
+    fn broken_task_records_are_errors_unless_no_session() {
+        // D9: 실패 갈래는 Python 과 같고(엔진 오류) 글은 대여 기록 오류 글이다.
+        let d = TempDir::new();
+        let home = home(&d);
+        for (text, detail) in [
+            ("[1]", "최상위 값이 객체가 아니다"),
+            (r#"{"tasks": {}}"#, "tasks 가 배열이 아니다"),
+            ("{", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+        ] {
+            leases(&home, text);
+            let error = EngineError::from(resolve_session_task(&home, Some("s-main")).unwrap_err());
+            assert_eq!(error.kind, "대여 기록", "{text}");
+            assert!(error.detail.ends_with(detail), "{text}: {}", error.detail);
+            // 세션 ID 가 없으면 깨진 기록을 읽지 않는다.
+            assert_eq!(resolve_session_task(&home, Some(" ")).unwrap(), Err(SessionTaskMiss::NoSession));
+        }
+    }
+
 }

@@ -1,0 +1,564 @@
+//! 셸 명령 하나의 명령 낱말 찾기 (Python `domain/shell_policy` 의 감싸는 명령·간접 실행·git 낱말·미확장 변수·엔진 호출).
+//!
+//! 명령 이름은 경로 마지막 마디를 소문자로 접고 끝 `.exe` 하나를 뗀 이름으로 비교한다(D7). 엔진 호출 표지는 이름이 `pm` 인
+//! 낱말이다(Python 판의 `.project_manager/tools/<이름>.py` 에서 모양 바뀜). 파일·환경을 보지 않고 OS 는 인자로 받는다.
+
+use crate::platform::Os;
+use crate::shell_read::is_ascii_number;
+use crate::shell_removal::indirect_words;
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// 인자 글을 셸·명령으로 다시 실행하는 명령(PowerShell·cmd 실행 파일 셋은 Rust 판에서 더했다, PM 확인 2).
+const INDIRECT_EXECUTORS: &[&str] =
+    &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "xargs", "find", "alias", "watch", "parallel", "cmd", "powershell", "pwsh"];
+
+/// 실행을 감싸는 명령.
+pub(crate) const COMMAND_WRAPPERS: &[&str] = &["env", "command", "exec", "nohup", "nice", "timeout", "sudo"];
+
+/// 엔진 호출 표지 이름.
+pub const ENGINE_COMMAND_NAME: &str = "pm";
+
+static INLINE_CODE_INTERPRETER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:python(?:\d+(?:\.\d+)*)?|py|node|perl|ruby)$").expect("상수 정규식"));
+static INLINE_CODE_OPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-[A-Za-z]*[ceE]$").expect("상수 정규식"));
+static NICE_ADJUSTMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-\d+$").expect("상수 정규식"));
+static SHELL_PARAMETER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$(?:\{[^}\r\n]+\}|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!_-])").expect("상수 정규식"));
+
+/// Python `Path(word).name` 의 경로 마지막 마디. Windows 는 ntpath 규칙(`/`·`\` 구분, drive·UNC 머리), 다른 OS 는 `/` 구분.
+/// `.` 마디는 버린다.
+fn path_name(word: &str, os: Os) -> String {
+    if os != Os::Windows {
+        return word.split('/').rev().find(|part| !part.is_empty() && *part != ".").unwrap_or("").to_string();
+    }
+    let path = word.replace('/', "\\");
+    let relative = windows_relative_part(&path);
+    relative.split('\\').rev().find(|part| !part.is_empty() && *part != ".").unwrap_or("").to_string()
+}
+
+/// ntpath `splitroot` 의 뿌리 뒤 부분(drive·UNC 머리를 뗀 나머지).
+fn windows_relative_part(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    if bytes.first() == Some(&b'\\') {
+        if bytes.get(1) != Some(&b'\\') {
+            return &path[1..];
+        }
+        let start = if path.get(..8).is_some_and(|head| head.eq_ignore_ascii_case("\\\\?\\UNC\\")) { 8 } else { 2 };
+        let Some(first) = path.get(start..).and_then(|rest| rest.find('\\')).map(|at| at + start) else { return "" };
+        let Some(second) = path[first + 1..].find('\\').map(|at| at + first + 1) else { return "" };
+        return &path[second + 1..];
+    }
+    let mut chars = path.char_indices();
+    match (chars.next(), chars.next()) {
+        (Some(_), Some((colon_at, ':'))) => {
+            let rest = &path[colon_at + 1..];
+            rest.strip_prefix('\\').unwrap_or(rest)
+        }
+        _ => path,
+    }
+}
+
+/// 명령 이름 — 경로 마지막 마디를 소문자로 접고 끝 `.exe` 하나를 뗀다(D7: Windows·PowerShell·cmd 의 이름은 대소문자를 가리지
+/// 않는다).
+pub fn command_name(word: &str, os: Os) -> String {
+    let name = path_name(word, os).to_lowercase();
+    match name.strip_suffix(".exe") {
+        Some(stem) => stem.to_string(),
+        None => name,
+    }
+}
+
+/// `이름=값` 꼴의 환경 변수 앞붙임 낱말(이름은 ASCII 글자·밑줄로 시작, ASCII 글자·숫자·밑줄).
+pub(crate) fn is_assignment(value: &str) -> bool {
+    let Some((name, _)) = value.split_once('=') else { return false };
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn sets_git_target(value: &str) -> bool {
+    value.starts_with("GIT_WORK_TREE=") || value.starts_with("GIT_DIR=")
+}
+
+/// 앞붙임·감싸는 명령·옵션·숫자 낱말을 걷은 명령 낱말 자리(값 받는 옵션 뒤 값에서 멈춘다).
+pub fn command_word_index(values: &[String], os: Os) -> usize {
+    values
+        .iter()
+        .position(|value| {
+            !(is_assignment(value) || COMMAND_WRAPPERS.contains(&command_name(value, os).as_str()) || value.starts_with('-') || is_ascii_number(value))
+        })
+        .unwrap_or(values.len())
+}
+
+/// 명령 낱말이 인자를 셸·코드로 다시 실행하는 명령이면 (접은 이름, 인자). 인라인 코드 해석기는 `-c`·`-e` 꼴 옵션이 있을 때만.
+pub fn indirect_executor(values: &[String], index: usize, os: Os) -> Option<(String, Vec<String>)> {
+    let name = command_name(values.get(index)?, os);
+    let arguments: Vec<String> = values[index + 1..].to_vec();
+    let inline_code = INLINE_CODE_INTERPRETER.is_match(&name) && arguments.iter().any(|value| INLINE_CODE_OPTION.is_match(value));
+    (INDIRECT_EXECUTORS.contains(&name.as_str()) || inline_code).then_some((name, arguments))
+}
+
+/// 감싸는 명령을 걷은 git 명령 낱말 자리와 확실성.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellGitCommand {
+    pub index: usize,
+    pub certain: bool,
+    /// 앞붙임 `GIT_DIR=`·`GIT_WORK_TREE=` 로 대상을 덮어쓴다.
+    pub target_repo_env_override: bool,
+}
+
+/// 간단 명령의 명령 자리를 풀어 git 낱말을 찾는다. 지원하는 감싸는 명령 문법은 정확히 걷고, 모르는 옵션 뒤의 git 후보는 실행
+/// 여부가 불명확하므로 `certain` 거짓으로 낸다. 일반 명령 인자 속 `git` 은 자료다(None).
+pub fn shell_git_command(segment: &[String], os: Os) -> Option<ShellGitCommand> {
+    let values = segment;
+    let is_git = |value: &String| command_name(value, os) == "git";
+    let uncertain_git = |start: usize, override_: bool| -> Option<ShellGitCommand> {
+        (start..values.len()).find(|candidate| is_git(&values[*candidate])).map(|index| ShellGitCommand {
+            index,
+            certain: false,
+            target_repo_env_override: override_,
+        })
+    };
+    let mut index = 0;
+    let mut override_ = false;
+    while index < values.len() && is_assignment(&values[index]) {
+        override_ |= sets_git_target(&values[index]);
+        index += 1;
+    }
+    while index < values.len() {
+        if is_git(&values[index]) {
+            return Some(ShellGitCommand { index, certain: true, target_repo_env_override: override_ });
+        }
+        match command_name(&values[index], os).as_str() {
+            "env" => {
+                index += 1;
+                let mut option_phase = true;
+                while index < values.len() {
+                    let token = values[index].as_str();
+                    if option_phase && token == "--" {
+                        option_phase = false;
+                        index += 1;
+                        continue;
+                    }
+                    if is_assignment(token) {
+                        override_ |= sets_git_target(token);
+                        index += 1;
+                        continue;
+                    }
+                    if option_phase && matches!(token, "-i" | "--ignore-environment" | "-0" | "--null" | "--debug") {
+                        index += 1;
+                        continue;
+                    }
+                    if option_phase && matches!(token, "-u" | "--unset" | "-C" | "--chdir" | "-a" | "--argv0") {
+                        if index + 1 >= values.len() {
+                            return None;
+                        }
+                        // 자식 실행 폴더 바꿈은 지금 대상 저장소와 같다고 증명할 수 없다.
+                        if matches!(token, "-C" | "--chdir") {
+                            return uncertain_git(index + 2, override_);
+                        }
+                        index += 2;
+                        continue;
+                    }
+                    if option_phase && (token.starts_with("--unset=") || token.starts_with("--chdir=") || token.starts_with("--argv0=")) {
+                        if token.starts_with("--chdir=") {
+                            return uncertain_git(index + 1, override_);
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    if option_phase && token.starts_with('-') {
+                        return uncertain_git(index + 1, override_);
+                    }
+                    break;
+                }
+            }
+            "command" => {
+                index += 1;
+                while index < values.len() {
+                    let token = values[index].as_str();
+                    if matches!(token, "--" | "-p") {
+                        index += 1;
+                        continue;
+                    }
+                    if matches!(token, "-v" | "-V") {
+                        return None;
+                    }
+                    if token.starts_with('-') {
+                        return uncertain_git(index + 1, override_);
+                    }
+                    break;
+                }
+            }
+            "exec" => {
+                index += 1;
+                while index < values.len() {
+                    let token = values[index].as_str();
+                    if matches!(token, "--" | "-c" | "-l") {
+                        index += 1;
+                        continue;
+                    }
+                    if token == "-a" {
+                        if index + 1 >= values.len() {
+                            return None;
+                        }
+                        index += 2;
+                        continue;
+                    }
+                    if token.starts_with('-') {
+                        return uncertain_git(index + 1, override_);
+                    }
+                    break;
+                }
+            }
+            "nohup" => {
+                index += 1;
+                match values.get(index).map(String::as_str) {
+                    Some("--") => index += 1,
+                    Some(token) if token.starts_with('-') => return uncertain_git(index + 1, override_),
+                    _ => {}
+                }
+            }
+            "nice" => {
+                index += 1;
+                while index < values.len() {
+                    let token = values[index].as_str();
+                    if token == "--" {
+                        index += 1;
+                        break;
+                    }
+                    if matches!(token, "-n" | "--adjustment") {
+                        if index + 1 >= values.len() {
+                            return None;
+                        }
+                        index += 2;
+                        continue;
+                    }
+                    if token.starts_with("--adjustment=") || NICE_ADJUSTMENT.is_match(token) {
+                        index += 1;
+                        continue;
+                    }
+                    if token.starts_with('-') {
+                        return uncertain_git(index + 1, override_);
+                    }
+                    break;
+                }
+            }
+            "timeout" => {
+                index += 1;
+                while index < values.len() {
+                    let token = values[index].as_str();
+                    if token == "--" {
+                        index += 1;
+                        break;
+                    }
+                    if matches!(token, "-k" | "--kill-after" | "-s" | "--signal") {
+                        if index + 1 >= values.len() {
+                            return None;
+                        }
+                        index += 2;
+                        continue;
+                    }
+                    if matches!(token, "--foreground" | "--preserve-status" | "--verbose") || token.starts_with("--kill-after=") || token.starts_with("--signal=") {
+                        index += 1;
+                        continue;
+                    }
+                    if token.starts_with('-') {
+                        return uncertain_git(index + 1, override_);
+                    }
+                    break;
+                }
+                if index >= values.len() {
+                    return None;
+                }
+                index += 1; // 기간
+            }
+            "sudo" => {
+                index += 1;
+                match values.get(index).map(String::as_str) {
+                    Some("--") => index += 1,
+                    // sudo 옵션 문법은 플랫폼마다 넓고 옵션 값이 명령처럼 보일 수 있다.
+                    Some(token) if token.starts_with('-') => return uncertain_git(index + 1, override_),
+                    _ => {}
+                }
+                while index < values.len() && is_assignment(&values[index]) {
+                    override_ |= sets_git_target(&values[index]);
+                    index += 1;
+                }
+            }
+            _ => {
+                // 명령 낱말 자체가 변수·명령 치환이면 실행 시점에 감싸는 명령이 될 수 있다. 뒤 git 을 불확실로 올린다.
+                if values[index].contains(['$', '`']) {
+                    return uncertain_git(index + 1, override_);
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// 셸이 아직 펼치지 않은 변수 표기(처음 나온 차례, 겹침 없음).
+pub fn unexpanded_parameters(value: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for matched in SHELL_PARAMETER.find_iter(value) {
+        if !found.iter().any(|seen| seen == matched.as_str()) {
+            found.push(matched.as_str().to_string());
+        }
+    }
+    found
+}
+
+/// 엔진 호출 하나 — 표지 낱말, 그 뒤 낱말, 따옴표로 묶인 글 안에서 찾았는지.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineInvocation {
+    pub program: String,
+    pub args: Vec<String>,
+    /// 따옴표로 묶인 글 안에서 찾은 호출. 그 글을 무엇이 실행하는지는 정적으로 모른다.
+    pub quoted: bool,
+}
+
+/// argv 의 표지 낱말(이름이 `pm`)마다 호출 하나를 내고 그 뒤 낱말을 인자로 본다. 앞에 붙은 해석기·옵션·감싸는 명령은 보지
+/// 않고 첫 표지에서 멈추지 않는다. 표지가 아닌 낱말이 간접 글 낱말로 둘 이상이면(따옴표로 묶인 명령 글) 안의 표지도 찾아
+/// `quoted` 로 둔다.
+pub fn engine_invocations(argv: &[String], os: Os) -> Vec<EngineInvocation> {
+    let mut found = Vec::new();
+    for (index, value) in argv.iter().enumerate() {
+        if command_name(value, os) == ENGINE_COMMAND_NAME {
+            found.push(EngineInvocation { program: value.clone(), args: argv[index + 1..].to_vec(), quoted: false });
+            continue;
+        }
+        let words = indirect_words(value);
+        if words.len() > 1 {
+            found.extend(engine_invocations(&words, os).into_iter().map(|inner| EngineInvocation { quoted: true, ..inner }));
+        }
+    }
+    found
+}
+
+/// `pm [--home <경로>] bootstrap --task <task>` 의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로 본다).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootstrapCall {
+    pub home: Option<String>,
+    pub task: String,
+}
+
+/// 긴 옵션 `given` 이 `name` 의 줄임(최소 `min_len` 글자)이거나 그 자체인가. 값이 `=` 로 붙었으면 그 값도 낸다.
+fn long_option<'a>(given: &'a str, name: &str, min_len: usize) -> Option<Option<&'a str>> {
+    let (head, value) = match given.split_once('=') {
+        Some((head, value)) => (head, Some(value)),
+        None => (given, None),
+    };
+    (head.len() >= min_len && name.starts_with(head) && head.starts_with("--")).then_some(value)
+}
+
+/// 옵션 값 자리의 낱말(`-` 로 시작하는 두 글자 이상은 값이 아니다).
+fn option_value(args: &[String], index: usize) -> Option<&String> {
+    args.get(index).filter(|value| !(value.starts_with('-') && value.len() > 1))
+}
+
+/// `pm` 뒤 낱말(`args`)이 부트스트랩 호출이면 그 `--home`·`--task` 값(clap `infer_long_args`·`args_override_self` 와 같게 줄임
+/// 인자를 받고 마지막 값을 쓴다, D3). 뿌리에 모르는 옵션이나 도움말이 있거나, 하위 명령이 `bootstrap` 이 아니거나, `--task`
+/// 값이 없거나, 부트스트랩 도움말이면 None(clap 이 실행하지 않는다). `--` 뒤는 보지 않는다.
+pub fn bootstrap_call(args: &[String]) -> Option<BootstrapCall> {
+    let mut home: Option<String> = None;
+    let mut index = 0;
+    loop {
+        let token = args.get(index)?.as_str();
+        if !token.starts_with('-') {
+            break;
+        }
+        // 뿌리 옵션: `--home`(줄임 `--ho` 부터. `--h` 는 `--help` 와 모호하다)과 도움말.
+        match long_option(token, "--home", 4) {
+            Some(Some(value)) => {
+                home = Some(value.to_string());
+                index += 1;
+            }
+            Some(None) => {
+                home = Some(option_value(args, index + 1)?.clone());
+                index += 2;
+            }
+            None => return None,
+        }
+    }
+    if args[index] != "bootstrap" {
+        return None;
+    }
+    let mut task: Option<String> = None;
+    let mut position = index + 1;
+    while let Some(token) = args.get(position) {
+        if token == "--" {
+            break;
+        }
+        if token == "-h" || long_option(token, "--help", 3).is_some() {
+            return None;
+        }
+        match long_option(token, "--task", 3) {
+            Some(Some(value)) => task = Some(value.to_string()),
+            Some(None) => {
+                task = Some(option_value(args, position + 1)?.clone());
+                position += 1;
+            }
+            None => {}
+        }
+        position += 1;
+    }
+    task.map(|task| BootstrapCall { home, task })
+}
+
+/// 글에 이름이 `pm` 인 낱말이 있는지(앞 거르기). 역사선도 경로 구분자로 본다(PowerShell·cmd 표기).
+pub fn pm_word_present(text: &str, os: Os) -> bool {
+    indirect_words(text).iter().any(|word| command_name(&word.replace('\\', "/"), os) == ENGINE_COMMAND_NAME)
+}
+
+/// 실행 폴더를 바꾸는 명령의 갈래(PM 확인 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CwdChange {
+    /// `cd`·`chdir`·`set-location`·`sl`.
+    Change,
+    /// `pushd`·`push-location`.
+    Push,
+    /// `popd`·`pop-location`.
+    Pop,
+}
+
+/// 명령 이름(대소문자 무관)이 실행 폴더를 바꾸는 명령이면 그 갈래.
+pub fn cwd_change_kind(name: &str) -> Option<CwdChange> {
+    match name.to_lowercase().as_str() {
+        "cd" | "chdir" | "set-location" | "sl" => Some(CwdChange::Change),
+        "pushd" | "push-location" => Some(CwdChange::Push),
+        "popd" | "pop-location" => Some(CwdChange::Pop),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_string).collect()
+    }
+
+    fn git_at(text: &str) -> Option<(usize, bool, bool)> {
+        shell_git_command(&words(text), Os::Other).map(|found| (found.index, found.certain, found.target_repo_env_override))
+    }
+
+    fn engine(argv: &[&str]) -> Vec<(String, Vec<String>, bool)> {
+        let argv: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
+        engine_invocations(&argv, Os::Other).into_iter().map(|call| (call.program, call.args, call.quoted)).collect()
+    }
+
+    fn bootstrap(text: &str) -> Option<(Option<String>, String)> {
+        bootstrap_call(&words(text)).map(|call| (call.home, call.task))
+    }
+
+    /// 기대값은 Python 판 실측(감싸는 명령 X36~X43 포함)이고, 다른 곳은 D 번호·PM 확인 번호를 적었다.
+    #[test]
+    fn command_words_wrappers_and_engine_calls() {
+        // 감싸는 명령과 확실성.
+        assert_eq!(git_at("env -i git reset --hard"), Some((2, true, false)));
+        assert_eq!(git_at("env --chdir=/x git reset --hard"), Some((2, false, false)));
+        assert_eq!(git_at("nice -10 git reset --hard"), Some((2, true, false)));
+        assert_eq!(git_at("timeout -s KILL 5 git reset --hard"), Some((4, true, false)));
+        assert_eq!(git_at("timeout --signal=KILL 5 git a"), Some((3, true, false)));
+        assert_eq!(git_at("sudo -u root git reset --hard"), Some((3, false, false)));
+        assert_eq!(git_at("command -v git"), None);
+        assert_eq!(git_at("exec -a name git reset --hard"), Some((3, true, false)));
+        assert_eq!(git_at("nohup -- git reset --hard"), Some((2, true, false)));
+        assert_eq!(git_at("nohup -x git a"), Some((2, false, false)));
+        assert_eq!(git_at("FOO=1 GIT_DIR=/x git status"), Some((2, true, true)));
+        assert_eq!(git_at("env GIT_WORK_TREE=/x git st"), Some((2, true, true)));
+        assert_eq!(git_at("sudo GIT_DIR=/x git st"), Some((2, true, true)));
+        assert_eq!(git_at("exec env -i command git log"), Some((4, true, false)));
+        assert_eq!(git_at("echo git reset"), None);
+        assert_eq!(git_at("$X git reset"), Some((1, false, false)));
+        assert_eq!(git_at("timeout 5"), None);
+        assert_eq!(git_at("env -u"), None);
+        assert_eq!(git_at("/usr/bin/git x"), Some((0, true, false)));
+        // D7: 이름을 접는다(Python 은 셋 모두 None).
+        assert_eq!(git_at("GIT.EXE reset --hard"), Some((0, true, false)));
+        assert_eq!(git_at("git.exe reset --hard"), Some((0, true, false)));
+        assert_eq!(git_at("ENV -i Git reset"), Some((2, true, false)));
+        assert_eq!(shell_git_command(&words("C:/Git/bin/git.exe -C C:/w reset --hard"), Os::Windows).map(|found| found.index), Some(0));
+
+        assert_eq!(command_word_index(&words("2 FOO=1 env -x bash"), Os::Other), 4);
+        assert_eq!(command_word_index(&words("nohup"), Os::Other), 1);
+        assert_eq!(command_word_index(&words("-x -y"), Os::Other), 2);
+        // D2: ASCII 숫자만 fd 번호로 건너뛴다.
+        assert_eq!(command_word_index(&words("² bash"), Os::Other), 0);
+        let executor = |text: &str| indirect_executor(&words(text), 0, Os::Other).map(|(name, args)| (name, args.join(" ")));
+        assert_eq!(executor("python3 -c x"), Some(("python3".into(), "-c x".into())));
+        assert_eq!(executor("python3.12 -Xc x"), Some(("python3.12".into(), "-Xc x".into())));
+        assert_eq!(executor("py x.py"), None);
+        assert_eq!(executor("perl -n x"), None);
+        assert_eq!(executor("Python3.exe -c x"), Some(("python3".into(), "-c x".into())), "D7");
+        // PM 확인 2: PowerShell·cmd 실행 파일.
+        assert_eq!(executor("cmd /c git reset --hard"), Some(("cmd".into(), "/c git reset --hard".into())));
+        assert_eq!(executor("PowerShell.exe -Command x"), Some(("powershell".into(), "-Command x".into())));
+        assert_eq!(executor("pwsh -c x"), Some(("pwsh".into(), "-c x".into())));
+        assert_eq!(indirect_executor(&words("a"), 3, Os::Other), None, "자리 밖은 None");
+
+        assert_eq!(unexpanded_parameters("a$HOME${X}$1$@$$${}$x"), ["$HOME", "${X}", "$1", "$@", "$$", "$x"]);
+        assert_eq!(unexpanded_parameters("$HOME/$HOME"), ["$HOME"]);
+        assert!(unexpanded_parameters("${a\n}").is_empty());
+
+        // 이름(Windows 는 ntpath, D7 접기).
+        for (word, os, name) in [
+            ("C:\\Git\\bin\\git.exe", Os::Windows, "git"),
+            ("C:\\Git\\bin\\git.exe", Os::Other, "c:\\git\\bin\\git"),
+            ("\\\\srv\\share", Os::Windows, ""),
+            ("\\\\?\\UNC\\a\\b\\c", Os::Windows, "c"),
+            ("a:b:c", Os::Windows, "b:c"),
+            ("C:", Os::Windows, ""),
+            ("C:x", Os::Windows, "x"),
+            ("git.exe/.", Os::Other, "git"),
+            ("..", Os::Other, ".."),
+            ("/", Os::Other, ""),
+            ("x.EXE.exe", Os::Other, "x.exe"),
+        ] {
+            assert_eq!(command_name(word, os), name, "{word:?} {os:?}");
+        }
+
+        // 엔진 호출(Python 시험 `test_engine_invocation_details_reads_the_word_after_the_first_marker` 를 `pm` 표지로).
+        let owned = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert_eq!(engine(&["py", "-3", "pm", "board", "claim", "T-1"]), [("pm".into(), owned(&["board", "claim", "T-1"]), false)]);
+        assert_eq!(engine(&["nohup", "./.project_manager/bin/pm", "board", "list"]), [("./.project_manager/bin/pm".into(), owned(&["board", "list"]), false)]);
+        assert_eq!(engine(&["cat", "pm"]), [("pm".into(), owned(&[]), false)]);
+        assert!(engine(&["uv", "run", "pytest", "-q"]).is_empty());
+        assert_eq!(engine(&["bash", "-c", "pm board claim T-1"]), [("pm".into(), owned(&["board", "claim", "T-1"]), true)]);
+        assert!(engine(&["bash", "-c", "echo a\necho b"]).is_empty());
+        assert!(engine(&["$PM", "board"]).is_empty(), "펼침이 든 낱말은 표지가 아니다");
+        assert_eq!(engine(&["C:/x/bin/PM.EXE", "bootstrap"]).len(), 1, "D7");
+        assert_eq!(engine(&["pm", "x", "pm", "y"]).len(), 2, "첫 표지에서 멈추지 않는다");
+
+        // 부트스트랩: clap 처럼 줄임 인자와 마지막 값(D3), 뿌리 `--home`.
+        assert_eq!(bootstrap("bootstrap --task t1"), Some((None, "t1".into())));
+        assert_eq!(bootstrap("bootstrap --ta t1 --task t2"), Some((None, "t2".into())));
+        assert_eq!(bootstrap("bootstrap --t=t1 --json"), Some((None, "t1".into())));
+        assert_eq!(bootstrap("--home /h bootstrap --task t1"), Some((Some("/h".into()), "t1".into())));
+        assert_eq!(bootstrap("--hom=$H bootstrap --task=t1"), Some((Some("$H".into()), "t1".into())));
+        assert_eq!(bootstrap("board list --task x"), None);
+        assert_eq!(bootstrap("bootstrap --json"), None);
+        assert_eq!(bootstrap("bootstrap --task"), None);
+        assert_eq!(bootstrap("bootstrap --task --json"), None);
+        assert_eq!(bootstrap("bootstrap --help --task t"), None);
+        assert_eq!(bootstrap("bootstrap --task t -h"), None);
+        assert_eq!(bootstrap("--h /h bootstrap --task t"), None, "--h 는 --home 과 --help 사이 모호");
+        assert_eq!(bootstrap("--x bootstrap --task t"), None);
+        assert_eq!(bootstrap("--home"), None);
+        assert_eq!(bootstrap("bootstrap -- --task t"), None);
+        assert_eq!(bootstrap(""), None);
+
+        // 앞 거르기: 이름이 `pm` 인 낱말(역사선 경로 포함).
+        assert!(pm_word_present("cd x && .\\.project_manager\\bin\\pm.exe bootstrap --task t", Os::Other));
+        assert!(pm_word_present("bash -c 'pm board list'", Os::Other));
+        assert!(!pm_word_present("npm install && pmx", Os::Other));
+
+        assert_eq!(cwd_change_kind("Set-Location"), Some(CwdChange::Change));
+        assert_eq!(cwd_change_kind("chdir"), Some(CwdChange::Change));
+        assert_eq!(cwd_change_kind("Push-Location"), Some(CwdChange::Push));
+        assert_eq!(cwd_change_kind("popd"), Some(CwdChange::Pop));
+        assert_eq!(cwd_change_kind("cdx"), None);
+    }
+}
