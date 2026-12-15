@@ -107,8 +107,7 @@ fn timeouts_kill_the_tree_and_fail_loud() {
     let home = DelegateHome::new("child");
     home.add_conf("harness.claude.idle_timeout=600");
     home.modes(&["child"]);
-    let run = home.run("developer", &["--timeout", "3"]);
-    assert!(run.code == 0 || run.code == 1, "{}", run.err);
+    assert_loud(&home.run("developer", &["--timeout", "3"]), "오류: 위임 turn 타임아웃(");
     no_leftovers(&home);
 }
 
@@ -125,6 +124,7 @@ fn cold_reinjection_is_refused_and_fresh_bypasses() {
     assert_eq!(home.flow.round_names("T-0002"), before);
     assert_eq!(home.calls(), 1);
     let fresh = home.run("developer", &["--ticket", "T-0002", "--fresh", "다시"]);
+    assert_eq!(fresh.code, 1, "{}", fresh.err);
     // `--fresh` 는 cold 확인을 건너뛴다(다음 단계인 고정 수열 확인이 code-reviewer 차례라 준비에서 멈춘다).
     assert!(!fresh.err.contains("cold 재투입 거부") && fresh.err.contains("오류: 위임 티켓 라운드 준비 실패: 묶음 라운드 순서 밖 역할"), "{}", fresh.err);
 }
@@ -413,9 +413,9 @@ fn review_home_without_change(tag: &str) -> DelegateHome {
     home
 }
 
-/// D01·R38 — 묶음 리뷰: dry-run 은 리뷰 대상·입력 줄을 내고 자리를 만들지 않는다. 실행은 자리마다 돌려받기 한 줄, 리뷰가 트리를
-/// 바꾸면 자리마다 거부되어 `묶음 돌려받기 거부 N건` 복구 글로 종료 1. Python `test_cluster_review_runs_and_collects_every_seat`·
-/// `test_a_refused_seat_collect_does_not_pass_as_success` 를 바꿔 옮김.
+/// D01·R38 — 묶음 리뷰: dry-run 은 리뷰 대상·입력 줄을 내고 자리를 만들지 않는다. 정상 실행은 종료 0, 자리마다 `applied`, board 리뷰
+/// 라운드에 리뷰 블록, 사본 0. 리뷰가 트리를 바꾸면 자리마다 거부되어 `묶음 돌려받기 거부 2건` 복구 글로 종료 1, run-dir 유지.
+/// Python `test_cluster_review_runs_and_collects_every_seat`·`test_a_refused_seat_collect_does_not_pass_as_success` 를 바꿔 옮김.
 #[test]
 fn cluster_review_reports_every_seat() {
     let home = review_home("review");
@@ -426,11 +426,17 @@ fn cluster_review_reports_every_seat() {
     assert_eq!(dry.code, 0, "{}", dry.err);
     assert!(dry.out.contains("리뷰 대상: C-gen 멤버 2건 (T-0001, T-0002)\n리뷰 입력: main 와 task/t1 의 merge-base("), "{}", dry.out);
     assert_eq!(home.flow.state(), before);
-    home.actions(&["fill_review\t판정: 통과\\n## must-fix\\n- 없음"]);
+    let payload = format!("{{\"version\":{},\"findings\":[],\"confirmations\":[]}}", pm_core::review::PM_REVIEW_VERSION);
+    let review = format!("\\n## must-fix\\n- 없음\\n\\n## 판정\\n판정: 통과 · finding 0건\\n\\n```{}\\n{payload}\\n```", pm_core::review::PM_REVIEW_BLOCK);
+    home.actions(&[&format!("fill_review\t{review}")]);
     let run = home.pm(&args);
-    assert_eq!(run.out, "판정: 통과\n## must-fix\n- 없음\n", "{}", run.err);
-    let seats = run.err.matches("[pm-delegate] ticket collect: ").count() + run.err.matches("오류: 위임 종료 ticket collect 거부: ").count();
-    assert_eq!(seats, 2, "{}", run.err);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.err.matches("[pm-delegate] ticket collect: applied · ").count(), 2, "{}", run.err);
+    for ticket in ["T-0001", "T-0002"] {
+        let round = home.flow.board_round(ticket, "03-code-reviewer.md").unwrap();
+        assert!(round.contains(&format!("```{}\n{payload}\n```", pm_core::review::PM_REVIEW_BLOCK)), "{round}");
+    }
+    assert_eq!(home.flow.copies(), Vec::<String>::new());
     let home = review_home("review-refused");
     home.actions(&["write\tstray.txt=x"]);
     let tree = home.flow.tree.display().to_string();
@@ -438,6 +444,7 @@ fn cluster_review_reports_every_seat() {
     assert_eq!(run.code, 1, "{}", run.err);
     assert!(run.err.contains("묶음 돌려받기 거부 2건: T-0001, T-0002"), "{}", run.err);
     assert!(run.err.contains("오류: 위임 종료 ticket collect 실패 — "));
+    assert!(!home.flow.copies().is_empty(), "run-dir 유지");
     no_leftovers(&home);
 }
 
@@ -514,14 +521,18 @@ fn dry_run_previews_without_side_effects() {
     assert_eq!((home.flow.state(), home.calls(), home.raw_rows().len()), (before, 0, 0));
     home.add_conf("delegate.developer.fallback.harness=opencode\ndelegate.developer.fallback.model=prov/m");
     let run = home.run("developer", &["--dry-run"]);
+    assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("대체 하네스·모델: harness=opencode model=prov/m reasoning=None (인프라 실패에만 1회)\n대체 동작 시간 예산: 최악 primary "), "{}", run.out);
     assert!(run.out.contains("(두 번째 대체 동작 없음 · opencode 는 첫-이벤트 워치독 재시도분 포함)"));
     let run = home.run("developer", &["--dry-run", "--harness", "claude", "--model", "opus"]);
+    assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("대체 동작: 안 함 — CLI 완전지정(--harness/--model)은 설정 미참조 원자 override"), "{}", run.out);
     home.add_conf("delegate.developer.fallback.harness=claude\ndelegate.developer.fallback.model=opus");
     let run = home.run("developer", &["--dry-run"]);
+    assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("대체 동작: 안 함 — 대체 하네스·모델 tuple 이 primary 와 동일(claude/opus) — 한도 소진된 같은 채널 재타격 금지"), "{}", run.out);
     let run = home.run("researcher", &["--dry-run", "--harness", "opencode", "--model", "prov/m", "--resume-from", "T-0001"]);
+    assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("\n  (opencode: 실행 시 합성 프롬프트를 작업 폴더 하위"), "{}", run.out);
     assert!(run.out.contains("세션 재사용: 미적용 — fresh + full payload (사유는 stderr 안내)"));
     assert_eq!(home.calls(), 0);
@@ -535,8 +546,10 @@ fn codex_dry_run_states_the_permission_coordinates() {
     let home = DelegateHome::new("codex-dry");
     let git_dir = home.flow.home.join(".repos/code.git").display().to_string();
     let write = home.run("developer", &["--dry-run", "--harness", "codex", "--model", "gpt-x"]);
+    assert_eq!(write.code, 0, "{}", write.err);
     assert!(write.out.lines().any(|line| line.starts_with("argv: codex ") && line.contains(&git_dir)), "{}", write.out);
     let read = home.run("researcher", &["--dry-run", "--harness", "codex", "--model", "gpt-x"]);
+    assert_eq!(read.code, 0, "{}", read.err);
     assert!(read.out.lines().any(|line| line.starts_with("argv: codex ") && !line.contains(&git_dir)), "{}", read.out);
     assert!(read.out.contains("[격리 실행 좌표 — 엔진 값]\n검토 대상(diff·git 상태·회귀 소스) 절대경로: "), "{}", read.out);
     let run = home.run("researcher", &["--harness", "codex", "--model", "gpt-x"]);

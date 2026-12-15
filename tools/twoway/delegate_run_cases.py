@@ -95,8 +95,20 @@ def setup(home: Path, slot: Path, steps: list[str], environment: dict[str, str])
         elif step == "touches_int_t0001":
             set_frontmatter(tickets / "open" / "T-0001-t.md", "cluster: C-gen\n", "touches: 5\n")
             board_commit(home, "touches", environment)
-        elif step == "touches_x_t0002":
-            set_frontmatter(tickets / "open" / "T-0002-t.md", "cluster: C-gen\n", "touches:\n- x.py\nclaimed_by: someone\n")
+        elif step == "overlap_claims":
+            # 같은 주체(s1)가 잡은 두 티켓이 x.py 를 함께 선언한다(겹침 사전 경고와 겹친 파일 변경 경고의 입력).
+            for ticket in ("T-0001", "T-0002"):
+                source = tickets / "open" / f"{ticket}-t.md"
+                text = source.read_text(encoding="utf-8").replace("status: open\n", "status: claimed\n", 1)
+                text = text.replace("cluster: C-gen\n", "cluster: C-gen\nclaimed_by: s1\ntouches:\n- x.py\n", 1)
+                write(tickets / "claimed" / f"{ticket}-t.md", text)
+                source.unlink()
+            dprep_drive.git(home / ".project_manager" / "board", ["add", "-A"], environment)
+            board_commit(home, "claims", environment)
+        elif step == "touches_t0001":
+            # 범위 안(x.py), 슬롯 접두 항목, 해소하지 못해 빠지는 다른 슬롯 항목(허용 집합과 빠진 항목 경고의 입력).
+            set_frontmatter(tickets / "open" / "T-0001-t.md", "cluster: C-gen\n",
+                            "touches:\n- x.py\n- work/code_1/docs\n- work/code_9/other.py\n")
             board_commit(home, "touches", environment)
         elif step == "plain_dir":
             (home.parent / "plaindir").mkdir()
@@ -185,16 +197,18 @@ def run_side(side: str, case: dict, folder: Path, tools: Path, rust_pm: Path, fa
     child_env["PATH"] = harness_free_path(environment, bin_dir)
     if not case.get("no_fake_harness"):
         child_env["PATH"] = str(bin_dir) + os.pathsep + child_env["PATH"]
+    for name in case.get("env_remove", []):
+        child_env.pop(name, None)
     child_env.update(case.get("env", {}))
     python = [sys.executable, "-B", str(home / ".project_manager" / "tools" / "pm_delegate.py")]
     rust = [str(rust_pm), "--home", str(home), "delegate"]
     command = python if side == "python" else rust
+    # 모드 목록은 앞 실행(`pre_runs`)부터 차례로 쓴다(앞 실행이 첫 모드를 먹고 사례 실행이 다음 모드를 받는다).
+    (state / "modes").write_text("\n".join(case.get("modes", ["ok"])) + "\n", encoding="utf-8")
+    (state / "actions").write_text("".join(f"{line}\n" for line in case.get("actions", [])), encoding="utf-8")
     for pre in case.get("pre_runs", []):
         subprocess.run([*command, *[fill(arg, home, slot, folder) for arg in pre]], cwd=home, env=child_env,
                        capture_output=True, stdin=subprocess.DEVNULL)
-    (state / "count").unlink(missing_ok=True)
-    (state / "modes").write_text("\n".join(case.get("modes", ["ok"])) + "\n", encoding="utf-8")
-    (state / "actions").write_text("".join(f"{line}\n" for line in case.get("actions", [])), encoding="utf-8")
     for name in ("calls.jsonl", "pids", "grandchild.pid"):
         (state / name).unlink(missing_ok=True)
     head_before = dprep_drive.git(slot, ["rev-parse", "HEAD"], environment).strip()

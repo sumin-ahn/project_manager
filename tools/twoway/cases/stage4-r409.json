@@ -366,6 +366,9 @@
    "--prompt-file",
    "{prompt}",
    "--dry-run"
+  ],
+  "setup": [
+   "overlap_claims"
   ]
  },
  {
@@ -885,6 +888,9 @@
    "fill_copy\t## 설계 채움\\n- 내용",
    "write\tx.py=x\\n",
    "write\ty.py=y\\n"
+  ],
+  "setup": [
+   "touches_t0001"
   ]
  },
  {
@@ -904,6 +910,9 @@
   ],
   "actions": [
    "write\tx.py=x\\n"
+  ],
+  "setup": [
+   "overlap_claims"
   ]
  },
  {
@@ -1046,6 +1055,9 @@
    "--prompt-file",
    "{prompt}",
    "--dry-run"
+  ],
+  "env_remove": [
+   "BASH_MAX_TIMEOUT_MS"
   ]
  },
  {

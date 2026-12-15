@@ -11,7 +11,7 @@
 //! - `actions`: 출력 앞에 작업 폴더에서 할 일, 한 줄에 `<행동>\t<값>`(값의 `\n` 은 줄바꿈, `\\` 는 역사선).
 //!   `write\t<상대 경로>=<글>`, `commit\t<메시지>`, `fill_copy\t<글>`(프롬프트의 라운드 사본 경로를 찾아 첫 줄 뒤에 글),
 //!   `symlink_copy\t-`(사본을 `.bak` 으로 옮기고 그 자리에 링크, Unix), `sleep\t<초>`, `sigint_parent\t-`(부모에게 SIGINT, Unix),
-//!   `fill_review\t<글>`(사본이 있으면 `fill_copy` 처럼 채우고, 하네스 최종 회신 글을 그 글로 바꾼다), `lock_prompt_dir\t-`(opencode
+//!   `fill_review\t<글>`(사본이 있으면 첫 줄을 두고 그 아래를 글로 바꾸고, 하네스 최종 회신 글을 그 글로 바꾼다), `lock_prompt_dir\t-`(opencode
 //!   전달 파일 폴더를 읽기·탐색 전용으로, Unix).
 //! - 기록: `calls.jsonl`(하네스 이름, 인자, 현재 폴더, 받은 환경 키 이름(값은 적지 않음), 표준 입력과 opencode `--file` 의 길이·요약 값,
 //!   모드), `prompt-<n>.txt`, `pids`(자기 pid), `grandchild.pid`, `count`.
@@ -137,6 +137,13 @@ fn fill_copy(copy: &Path, text: &str) {
     fs::write(copy, format!("{head}\n{text}\n{rest}")).expect("사본 쓰기");
 }
 
+/// 사본 첫 줄(헤더)을 두고 그 아래를 `text` 로 바꾼다(돌려받을 수 있는 리뷰 라운드를 만들 때).
+fn replace_below_header(copy: &Path, text: &str) {
+    let original = fs::read_to_string(copy).expect("사본 읽기");
+    let head = original.split('\n').next().unwrap_or("");
+    fs::write(copy, format!("{head}\n{text}\n")).expect("사본 쓰기");
+}
+
 fn git(args: &[&str]) {
     let status = Command::new("git").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().expect("git 실행");
     assert!(status.success(), "git {args:?} 실패");
@@ -202,7 +209,7 @@ fn run_actions(state: &Path, prompt: &str) -> Option<String> {
             }
             "fill_copy" => copy_paths(prompt).iter().for_each(|copy| fill_copy(copy, &value)),
             "fill_review" => {
-                copy_paths(prompt).iter().for_each(|copy| fill_copy(copy, &value));
+                copy_paths(prompt).iter().for_each(|copy| replace_below_header(copy, &value));
                 reply = Some(value);
             }
             "symlink_copy" => copy_paths(prompt).first().into_iter().for_each(|copy| symlink_copy(copy)),

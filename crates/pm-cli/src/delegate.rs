@@ -272,7 +272,7 @@ fn run_checked(ctx: &Ctx, args: &RunArgs, cwd: &Path, guard: &InterruptGuard) ->
             out.err_line(&format!("오류: --prompt-file 이 없음: {}", display(&prompt_file)));
             return Ok(Exit::Rejected);
         }
-        let read_target = resolve_lenient(&located).unwrap_or(located);
+        let read_target = resolve_lenient(&located)?;
         task_text = match pm_infra::fs::read_text(&read_target) {
             Ok(text) => text,
             Err(error) => {
@@ -452,12 +452,13 @@ fn run_prepared(
         let preview = Preview { plan, seats, cwd, primary_budget, fallback_budget, resume: resume.as_ref(), prompt: &prompt };
         return dry_run(ctx, args, &preview, argv_display);
     }
-    if launch.guard.interrupted() {
-        return Ok(interrupted_before_launch(out));
-    }
     let mut audit = begin_scope_audit(ctx, args.ticket.as_deref(), cwd, &plan.config_repo)?;
     if !overlaps.is_empty() {
         audit.overlap_paths = overlap_touch_paths(&overlaps);
+    }
+    // 띄우기 전 마지막 깃발 확인 — 범위 감시 시작 중에 선 깃발도 넘김 앞이라 환불로 끝난다.
+    if launch.guard.interrupted() {
+        return Ok(interrupted_before_launch(out));
     }
     out.err_line(&format!("하네스 {harness}(model={model}) 실행 중 (유료 호출)."));
     if let Some(advisory) = native_advisory(ctx.env, harness, role) {

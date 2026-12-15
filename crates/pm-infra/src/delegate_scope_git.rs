@@ -675,6 +675,19 @@ pub(crate) mod tests {
         assert_eq!(hashed, BTreeSet::from(["locked.txt", "ok.txt"]));
     }
 
+    /// D7(리뷰 F-005): 작업 트리의 추적 밖 링크 고리(`loop -> loop`)는 해시 대상 판정의 상태 확인이 ELOOP 로 실패해 엔진 오류다(OSError,
+    /// 위임은 하네스 앞에서 멈춘다). Python 판은 `is_file` 이 거짓이라 해시 대상에서 빼고 위임을 마친다. 오류 번호 글이 Linux 값이라 Linux 만.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symlink_loop_in_the_worktree_is_an_error() {
+        let repo = Repo::new();
+        let link = repo.workspace().join("loop");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let error = capture_worktree_state(&repo.git(), &repo.workspace()).unwrap_err();
+        assert_eq!(error.kind, "OSError");
+        assert!(error.detail.starts_with("[Errno 40] Too many levels of symbolic links: ") && error.detail.ends_with("loop'"), "{}", error.detail);
+    }
+
     /// HEAD 는 기억한 답으로 읽지 않는다: 기억하는 실행기(`CachingGit`)에 같은 조회 답이 남아 있어도 하네스가 만든 커밋을 본다.
     #[test]
     fn head_is_read_without_the_remembered_answer() {
