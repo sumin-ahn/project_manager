@@ -4,9 +4,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{BridgeError, ConfKeysDocument, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
+use pm_manager_model::{BridgeError, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{AppBridge, AppCalls, ConfigTab, ConfirmDialog, NewProjectDialog, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
+use pm_manager_ui::{AppBridge, AppCalls, ConfigTab, ConfirmDialog, NewProjectDialog, ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
 use serde_json::{json, Map, Value};
@@ -723,4 +723,33 @@ fn force_close_dialog_has_no_ack_value_line() {
         ConfirmIn { title: "슬롯 work/app_3 을 제거한다 — 승인?", value: Some("work/app_3".to_string()) }
     });
     assert_eq!(text(&element(&with, "confirm-value").expect("값 줄")), "--user-ack work/app_3");
+}
+
+/// 목록 행의 오류 배지 — 홈의 pm 이 없거나 문서 판이 낮은 `old-generation` 만 "먼저 갱신" 이고, 종료 코드·시간 초과 같은 그 밖의 오류는
+/// "읽기 실패" 다(갱신으로 풀리지 않는 실패에 갱신을 권하지 않는다). 배지 title 은 오류의 자세한 쪽 그대로다.
+#[component]
+fn ListWithRowError(kind: String) -> Element {
+    let error = BridgeError { kind, message: "글".to_string(), stderr: "표준 오류".to_string(), rc: Some(1) };
+    let light = std::collections::HashMap::from([(DEMO.to_string(), Entry { error: Some(error), ..Default::default() })]);
+    let projects = vec![Project { path: DEMO.to_string(), name: "demo".to_string() }];
+    rsx! {
+        ProjectList { projects, light, tags: None, selected: None, list_error: None, on_select: move |_: String| {},
+                      on_open_matrix: move |_| {}, on_new: move |_| {}, on_add: move |_| {}, on_remove: move |_: String| {} }
+    }
+}
+
+fn row_badges(kind: &str) -> String {
+    let html = dioxus_ssr::render_element(rsx! { ListWithRowError { kind: kind.to_string() } });
+    element(&html, "project-demo").expect("demo 행")
+}
+
+#[test]
+fn only_an_old_generation_row_error_asks_to_update_first() {
+    let old = row_badges("old-generation");
+    assert!(old.contains("먼저 갱신") && !old.contains("읽기 실패"), "{old}");
+    assert!(old.contains(r#"title="표준 오류""#), "{old}");
+    for kind in ["engine", "timeout", "spawn", "not-json", "invalid-path"] {
+        let row = row_badges(kind);
+        assert!(row.contains("읽기 실패") && !row.contains("먼저 갱신"), "{kind}: {row}");
+    }
 }

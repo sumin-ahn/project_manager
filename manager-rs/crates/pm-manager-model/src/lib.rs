@@ -1,6 +1,8 @@
 //! 관리자 화면의 자료형과 판정. 화면 프레임워크·파일·네트워크와 무관하다.
 //!
 //! - `api`: 뒤쪽 호출 이름·인자와 응답 자료형 (`api.ts`)
+//! - `request`: 요청 이름·인자에서 `Call` 읽기(뒤쪽이 쓴다)
+//! - `error_kind`: 뒤쪽 오류 종류의 닫힌 목록과 화면이 읽는 엔진 문서 판
 //! - `app`: 등록·해제 뒤 조회 대상과 고른 프로젝트, 새 프로젝트 대화의 폴더명·prefix 확인 여부, 입력 글 앞뒤 공백 빼기
 //!   (`App.tsx`, `NewProjectDialog.tsx`, 화면 칸의 `trim`)
 //! - `config`: 구성 탭의 브랜치 줄·검증 칸·보존 브랜치 줄 (`ConfigTab.tsx`)
@@ -18,7 +20,9 @@ pub mod api;
 pub mod app;
 pub mod config;
 pub mod entry;
+pub mod error_kind;
 pub mod records;
+pub mod request;
 pub mod settings;
 pub mod slot_lines;
 pub mod status;
@@ -28,7 +32,9 @@ pub use api::*;
 pub use app::*;
 pub use config::*;
 pub use entry::*;
+pub use error_kind::*;
 pub use records::*;
+pub use request::*;
 pub use settings::*;
 pub use slot_lines::*;
 pub use status::*;

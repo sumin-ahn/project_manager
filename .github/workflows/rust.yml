@@ -42,3 +42,11 @@ jobs:
       - run: cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked
       - run: python tools/uidev/ui.py build
       - run: python tools/uidev/ui.py browser-test
+  manager-backend-windows:
+    # 관리자 뒤쪽·모형 crate 의 Windows 시험(pm.exe 이름, 작업 개체 끊기, 끊김 오류 번호, 경로 풀기). 화면 crate 는 빌드하지 않는다.
+    name: manager-backend-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend -p pm-manager-model
