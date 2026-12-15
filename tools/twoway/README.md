@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 미룬 검사, 옮기지 않는 키, 미룬 훅 설치, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 셋은 아래 "lint 규칙" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 미룬 검사, 옮기지 않는 키, 미룬 훅 설치, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 셋은 아래 "lint 규칙" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -37,6 +37,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `board_sub_cases.py` | 4단계 하위 명령(`cluster new`·`show`, `section-add`, `regression run`·`check`, `live-test record`·`check`) 사례(R4-04 설계 표 11-4, M15~M29). 홈 B 의 쓰는 명령 시나리오 아홉으로 돌고, 검증·라이브 시험 명령과 플랫폼 칸은 홈 뿌리에 쓰는 가짜 스크립트(`fakeverify.py`)다 |
 | `py_imports_reference.py` | import 읽기의 Python 기준(`ast.walk` 순회, 엔진 `_shared_tool_code` 와 같은 규칙). 대조 장치의 import 읽기 단계와 생성기가 쓴다 |
 | `gen_board_cmd_cases.py` | 대시보드·완료 조건·import 읽기·묶음 기록의 Python 결과를 `crates/pm-infra/tests/fixtures/board_cmd_cases.hex` 로 적는 생성기(대상 함수마다 지나지 않은 줄 0 이 아니면 종료 코드 1) |
+| `shipcore_drive.py`, `gen_shipcore_rules_cases.py` | 출하 핵심 대조(T-1141). `shipcore_drive.py` 는 Python 판 구동기(`<저장소 뿌리> <빈 폴더>`, Rust 쪽은 `crates/pm-infra/examples/shipcore_drive.rs <저장소 뿌리>`)로 저장소 뿌리를 실행 홈으로 삼아 판마다 출하 파일 목록·실행 권한, 합친 manifest, 호출 표기 판 표, manifest 항목 출하(board 를 나눈 홈과 아닌 홈), 그리기 갈래와 설정 변형 V0~V5 의 그린 글 sha256 을 줄마다 찍는다. `twoway.py` 의 `compare_shipcore` 가 Python 쪽 줄에 규칙 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기(`rules.py`)를 걸어 맞대고, Windows 에서는 실행 권한 칸을 뺀다. `gen_shipcore_rules_cases.py` 는 그리기·중화·채우기·누출, 카드 하네스, local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, lite 고르기, 표의 Python 결과를 `crates/pm-core/tests/fixtures/shipcore_rules_cases.hex` 로 적는다(묶음 10개). Python 판과 다르게 가는 입력(core 경로 읽기)은 파이썬으로만 돌려 수를 찍고, 대상 함수마다 옮기지 않는 줄을 뺀 지나지 않은 줄 수와 합계를 찍는다. 0줄 묶음이나 지나지 않은 줄이 있으면 rc 1. `--check` 는 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
 | `gen_conf_cases.py` | `crates/pm-infra/tests/fixtures/conf_cases.hex` 를 다시 만든다(local.conf·areas.md 읽기와 구표기 키 규칙의 Python 결과. 대상 함수마다 지나지 않은 줄 수를 찍는다. OS 오류 번호의 예외 이름 줄은 도는 OS(linux·windows) 몫만 새로 만들고 다른 OS 몫은 그대로 둔다) |

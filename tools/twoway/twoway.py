@@ -64,6 +64,7 @@ RUST_REVIEW_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_r
 RUST_REVIEW_STATE_RECORDS = REPO_ROOT / "target" / "release" / "examples" / f"review_state_records{EXECUTABLE_SUFFIX}"
 RUST_LEASE_READ = REPO_ROOT / "target" / "release" / "examples" / f"lease_read{EXECUTABLE_SUFFIX}"
 RUST_RECORD_REWRITE = REPO_ROOT / "target" / "release" / "examples" / f"record_rewrite{EXECUTABLE_SUFFIX}"
+RUST_SHIPCORE_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"shipcore_drive{EXECUTABLE_SUFFIX}"
 RUST_CLOCK_READ = REPO_ROOT / "target" / "release" / "examples" / f"clock_read{EXECUTABLE_SUFFIX}"
 RUST_PY_IMPORTS = REPO_ROOT / "target" / "release" / "examples" / f"py_imports{EXECUTABLE_SUFFIX}"
 RUST_DOC_FRESHNESS = REPO_ROOT / "target" / "release" / "examples" / f"doc_freshness{EXECUTABLE_SUFFIX}"
@@ -257,7 +258,7 @@ def build_rust() -> None:
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
-                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE):
+                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1194,6 +1195,45 @@ def compare_clock(environment: dict[str, str], comparison: Comparison) -> None:
     print(f"  시계: TZ 값 {compared}개, 순간 {instants.count(chr(10))}개, 같은 TZ {same}개")
 
 
+SHIPCORE_CASE = "출하 핵심"
+NON_COMMAND_CASES.add(SHIPCORE_CASE)
+# 출하 핵심 구동기 줄의 첫 칸(사례 묶음). `files` 의 끝 칸은 실행 권한이다.
+SHIPCORE_GROUPS = ("skills", "files", "merged", "notation", "entry", "ship", "draw")
+
+
+def shipcore_without_mode(lines: list[str]) -> list[str]:
+    """Windows 에서는 `files` 줄의 실행 권한 칸을 두 판 모두에서 뺀다(Python 판 `st_mode` 는 Windows 에서 확장자로 정해진다)."""
+    return [line.rsplit("\t", 1)[0] if line.startswith("files\t") else line for line in lines]
+
+
+def compare_shipcore(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """출하 핵심(T-1141). 두 구동기(`shipcore_drive.py`·`shipcore_drive` 예제)가 이 저장소 뿌리를 실행 홈으로 찍은 출하 파일 목록·
+    실행 권한, 합친 manifest, 호출 표기 판 표, manifest 항목 출하(board 를 나눈 홈과 아닌 홈), 그리기 갈래와 설정 변형 V0~V5 의
+    그린 글이 같아야 한다. Python 쪽 줄에는 규칙 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기를 건다. 묶음마다 줄 수가 0 이면
+    0건 묶음이다."""
+    folder = work / "shipcore"
+    python_text = run_checked([sys.executable, "-B", str(TWOWAY_DIR / "shipcore_drive.py"), str(REPO_ROOT), str(folder)],
+                              REPO_ROOT, environment)
+    rust_text = run_checked([str(RUST_SHIPCORE_DRIVE), str(REPO_ROOT)], REPO_ROOT, environment)
+    python_lines, counts = rules.shipcore_python_lines(python_text.splitlines(), str(REPO_ROOT))
+    rust_lines = rust_text.splitlines()
+    if os.name == "nt":
+        python_lines, rust_lines = shipcore_without_mode(python_lines), shipcore_without_mode(rust_lines)
+    for group in SHIPCORE_GROUPS:
+        comparison.require_cases(SHIPCORE_CASE, group, sum(line.split("\t", 1)[0] == group for line in python_lines))
+    applied = [name for name, count in counts.items() if count]
+    row = {"home": SHIPCORE_CASE, "case": SHIPCORE_CASE,
+           "summary": f"줄 {len(python_lines)}, " + ", ".join(f"{name} {count}" for name, count in counts.items())}
+    if python_lines == rust_lines:
+        row.update(verdict="알려진 차이" if applied else "같음", rules=applied)
+    else:
+        first = next((index for index, pair in enumerate(zip(python_lines, rust_lines)) if pair[0] != pair[1]),
+                     min(len(python_lines), len(rust_lines)))
+        row.update(verdict="설명 안 된 차이", detail=f"{first + 1}번째 줄부터 다름")
+    comparison.add(row, ("\n".join(python_lines).encode("utf-8"), b"", "\n".join(rust_lines).encode("utf-8"), b""))
+    print(f"  출하 핵심: {row['summary']}, {row['verdict']}")
+
+
 import doc_home  # noqa: E402 — 문서 신선도 사례의 홈(생성 홈 D, 실패 홈, 실제 홈 사본 뿌리 저장소)
 
 DOC_FRESHNESS_CASE = "문서 신선도"
@@ -2020,6 +2060,7 @@ def main(argv: list[str]) -> int:
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)
+    compare_shipcore(work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"
