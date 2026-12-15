@@ -722,7 +722,10 @@ fn into_keeps_readers_and_home_values() {
     }
     let run = lab.import(&["--into", &shown(&all), "--harness", "all"]);
     assert!(run.out.contains(&format!("✓ {{{{OPENCODE_PRO_MODEL}}}} 이 홈 local.conf 값 '{MODEL}' 로 그림")), "{}", run.out);
-    let without_backups = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".pm_import_backups")).collect::<Vec<_>>();
+    // Windows 는 지난 교체가 옆으로 옮겨 둔 옛 실행 파일(`pm.old-*.exe`)을 다음 실행이 치우므로 전후 비교에서 뺀다.
+    let aside = |path: &str| cfg!(windows) && path.rsplit('/').next().is_some_and(|name| name.starts_with("pm.old-"));
+    let without_backups =
+        |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".pm_import_backups") && !aside(path)).collect::<Vec<_>>();
     let first = without_backups(snapshot(&all));
     assert_eq!(lab.import(&["--into", &shown(&all), "--harness", "all"]).code, 0);
     assert_eq!(without_backups(snapshot(&all)), first, "같은 판 다시 설치가 파일을 바꿨다");
