@@ -1,9 +1,10 @@
 //! `pm import (--new <대상> | --into <대상>)` 의 차례 (Python `cli/import_cmd.main`, `app/install_board`, R6-05 설계 4.1절).
 //!
-//! 차례 1~7(인자, 값, 대상, 하네스, 기존 기록, 계획, 계획 출력)은 대상에 아무것도 만들거나 바꾸지 않는다. `--dry-run` 은 7 에서 끝나
-//! 대상 폴더도 만들지 않는다. 쓰기 차례: 8 `--new` 폴더와 `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친
-//! manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12 board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 →
-//! 16 채우기·playbook 스텁 → 18 안내. 실행 파일 복사(차례 17)는 R6-07 이 더한다.
+//! 차례 1~7(인자, 값, 대상, 하네스, 기존 기록, 계획, 계획 출력)은 대상에 아무것도 바꾸지 않는다(하네스 설정 반영의 계획 앞에 빈 `--new`
+//! 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 끝나 대상 폴더도 만들지 않고 조회하지 않는다. 쓰기 차례: 8 `--new` 폴더와
+//! `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친 manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12
+//! board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 → 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 →
+//! 18 안내. 실행 파일 복사(차례 17)는 R6-07 이 더한다.
 //!
 //! 막는 조건(git 저장소가 아니거나 최상위가 아닌 `--into`, 막는 옛 키, 줄 나눔·제어 문자 값, 깨진 설치 기록, 계획 자리 거절, local.conf·
 //! areas·pm_state 의 임시 자리 링크)은 모두 첫 쓰기 전이다. 설치 기록은 복사·그리기·board init 이 모두 된 뒤에만 쓰므로 그 앞에서 멈추면
@@ -38,6 +39,8 @@ use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
 use pm_infra::harness::contract::{ListingCtx, ModelListings};
+use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure, HarnessCtxPlan};
+use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
 use pm_infra::install_conf::{record_opencode_model, sync_local_conf, write_conf_keys};
 use pm_infra::install_files::{read_dest_bytes, apply_copy_plan, atomic_temp_place, backup_before_inplace_edit, place_kind, refuse_unwritable_place, CopyAction, DestError, DestRoot};
 use pm_infra::install_fill::{
@@ -326,6 +329,7 @@ const STAGE_INIT: &str = "board init";
 const STAGE_CONF: &str = "local.conf 기록";
 const STAGE_RECEIPT: &str = "설치 기록";
 const STAGE_CARDS: &str = "에이전트 카드";
+const STAGE_HARNESS_CTX: &str = "하네스 설정 반영";
 const STAGE_FILL: &str = "채우기";
 
 /// 대상 — 절대 경로(현재 폴더 기준으로 풀고 링크를 푼다), 표시 글, `--new` 인가.
@@ -663,6 +667,16 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
     // 차례 6·7 — 계획과 출력.
     let skills = shipped_skill_names();
     let plan = make_plan(base, args, &target, pinned.as_ref(), &selected, &existing, &skills)?;
+    // 하네스 설정 반영의 검사·조회 — 계획 출력과 첫 쓰기 앞이다(멈추면 계획을 내지 않는다). 조회는 대상 폴더에서 하므로 폴더만 먼저 둔다.
+    let ctx_plan = if args.dry_run {
+        None
+    } else {
+        std::fs::create_dir_all(&target.dest).map_err(|error| PmError::Engine(pm_infra::fs::FsError::io(error, &target.dest).into()))?;
+        match plan_harness_ctx(base, &target, &plan, &existing)? {
+            Ok(planned) => Some(planned),
+            Err(exit) => return Ok(exit),
+        }
+    };
     if let Some(line) = default_pick_line(&pick) {
         out.line(&line);
     }
@@ -674,7 +688,31 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
     if base.interrupted() {
         return Ok(stop(base));
     }
-    apply(base, args, &target, pinned, &selected, &plan, &existing, &project_name, &configured_model, fill_harness, live, &skills)
+    let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
+    apply(base, args, &target, pinned, &selected, &plan, &existing, &project_name, &configured_model, fill_harness, live, &skills, &ctx_plan)
+}
+
+/// 하네스 설정 반영의 계획 — 복사할 추적 설정 파일은 출하본 바이트로 본다. 거부는 `오류: {글}`(1), Ctrl+C 는 N8 과 130.
+fn plan_harness_ctx(base: &RunBase, target: &Target, plan: &Plan, existing: &Existing) -> Result<Result<HarnessCtxPlan, Exit>, PmError> {
+    let laid_down: Vec<(String, Vec<u8>)> = plan
+        .actions
+        .iter()
+        .filter(|action| HARNESS_CTX_FILES.iter().any(|(_, tracked)| *tracked == action.rel))
+        .map(|action| (action.rel.clone(), action.source.bytes.to_vec()))
+        .collect();
+    match plan_in_process(&target.dest, &existing.conf, &laid_down, base.env, base.cwd, Some(base.guard)) {
+        Ok(planned) => Ok(Ok(planned)),
+        Err(failure) => ctx_stop(base, failure).map(Err),
+    }
+}
+
+/// 반영 실패 → `오류: {글}`(거절 1), Ctrl+C 는 N8 과 130, 엔진 오류.
+pub(crate) fn ctx_stop(base: &RunBase, failure: CtxFailure) -> Result<Exit, PmError> {
+    match failure {
+        CtxFailure::Refused(error) | CtxFailure::WriteStage(error) => Err(PmError::Reject(format!("오류: {}", failure_text(&error)))),
+        CtxFailure::Interrupted => Ok(stop(base)),
+        CtxFailure::Engine(error) => Err(PmError::Engine(error)),
+    }
 }
 
 fn dest_name(dest: &Path) -> String {
@@ -857,6 +895,7 @@ fn apply(
     fill_harness: &'static str,
     live: bool,
     skills: &[String],
+    ctx_plan: &HarnessCtxPlan,
 ) -> Result<Exit, PmError> {
     let out = base.out;
     let root = match pinned {
@@ -914,6 +953,13 @@ fn apply(
     root.check_unchanged().map_err(dest_failure)?;
     let drawn = draw_cards(&ctx, &root)?;
     if let Some(stopped) = base.finish_stage(STAGE_CARDS) {
+        return Ok(stopped);
+    }
+    // 하네스 설정 반영 — 설치 기록을 적은 뒤라 방금 내려놓은 설정 파일을 기록이 증언하고, 반영 뒤에도 무편집 판정이 유지된다.
+    if let Err(failure) = write_and_print(&ctx.home, &root, out, ctx_plan, base.clock) {
+        return ctx_stop(base, failure);
+    }
+    if let Some(stopped) = base.finish_stage(STAGE_HARNESS_CTX) {
         return Ok(stopped);
     }
     let auto_failure = fill(base, args, &root, &copied, fill_harness, live)?;

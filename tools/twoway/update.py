@@ -36,6 +36,7 @@ RECEIPT = Path(".project_manager") / "install.json"
 BASELINE = Path(".project_manager") / "adapter_baseline.json"
 TOOLS = Path(".project_manager") / "tools"
 LOCAL_CONF = Path(".project_manager") / "local.conf"
+CTX_RECORD = ".project_manager/.local/ctx-budget.json"
 
 
 def make_base(root: Path, harness: str, environment: dict[str, str]) -> None:
@@ -76,6 +77,9 @@ def tree(home: Path) -> dict:
             found[relative] = json.loads(path.read_text(encoding="utf-8"))
         elif relative == LOCAL_CONF.as_posix():
             found[relative] = path.read_bytes().decode("utf-8")
+        elif relative == CTX_RECORD:
+            # 압축 한도 기록(R7-05)의 `applied_at` 은 실행한 초 — 두 판에 같게 자리 표시로 둔다.
+            found[relative] = rules.normalized_applied_at(json.loads(path.read_text(encoding="utf-8")))
         elif path.is_file():
             found[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     return found

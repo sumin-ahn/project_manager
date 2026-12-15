@@ -28,10 +28,10 @@
 대여 기록 읽기)도 사례로 세지만, 사례 파일의 명령 사례가 0건이면 종료 코드는 1 이다.
 사례 파일의 사례 목록 가운데 빈 것이 있으면 비교를 시작하지 않고, 사례를 0건 만든 묶음이 있으면 끝에 종료 코드 1 이다.
 장치가 띄우는 프로세스는 작업 폴더 안 git 설정과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로 돌고, PATH 맨 앞의
-가짜 claude·codex·opencode(바로 rc 91), `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site`(모델 한도 조회 고정 값),
-작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 쓴다. 물려받은 하네스 세션 변수(`CLAUDE`·`CODEX`·`OPENCODE` 로 시작하는 변수와
-`AI_AGENT`)은 지운다. 원본 PM 홈에는 쓰지 않으며
-실제 하네스와 네트워크를 쓰지 않는다.
+가짜 claude·codex·opencode(하네스 설정 반영의 모델 한도 조회에 답하고 그 밖은 rc 91, `protocol_fake.py`), 작업 폴더 안 빈
+`XDG_CONFIG_HOME`, 모델 캐시 한 행을 둔 `CODEX_HOME=<작업 폴더>/codex-home` 을 쓴다. PATH 에서 실제 하네스가 든 폴더는 뺀다. 물려받은
+하네스 세션 변수(`CLAUDE`·`CODEX`·`OPENCODE` 로 시작하는 변수와 `AI_AGENT`)은 지운다. 원본 PM 홈에는 쓰지 않으며
+실제 하네스, 사용자 하네스 설정 폴더, 네트워크를 쓰지 않는다.
 """
 import argparse
 import base64
@@ -64,6 +64,8 @@ import reviewer_cmd_cases
 import reviewer_drive
 import rules
 import handoff
+import harness_ctx_cases
+import protocol_fake
 import logadr
 import hook_channel_cases
 import stage3
@@ -104,9 +106,10 @@ INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSST
 RUST_SIDE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/rust.yml")
 RUST_SIDE_DIRS = ("crates/", "tools/twoway/")
 
-KNOWN_CTX_SITE = REPO_ROOT / "tests" / "_known_ctx_site"
 FAKE_HARNESS_COMMANDS = ("claude", "codex", "opencode")
-FAKE_HARNESS_EXIT_CODE = 91
+# 실제 하네스가 든 폴더를 PATH 에서 찾는 이름(확장자 없는 꼴과 Windows 확장자 꼴).
+HARNESS_EXTENSIONS = ("", ".exe", ".cmd", ".bat", ".ps1")
+
 GIT_CONFIG_KEY_MISSING = 1
 SESSION_VARIABLES = ("PM_SESSION_NAME", "CLAUDE_SESSION_NAME")
 # 하네스 세션 변수(초안 P7) — 대조 대상 프로세스에 넘기지 않는다.
@@ -217,32 +220,28 @@ def isolated_environment(work: Path) -> dict[str, str]:
         environment.pop(name, None)
     opencode_global_config = work / "xdg-config-home"
     opencode_global_config.mkdir()
+    codex_home = work / "codex-home"
+    codex_home.mkdir()
+    (codex_home / "models_cache.json").write_text(json.dumps(protocol_fake.CODEX_MODEL_CACHE), encoding="utf-8", newline="\n")
     environment.update(
         GIT_CONFIG_GLOBAL=str(config),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CEILING_DIRECTORIES=str(work),
         PYTHONUTF8="1",
         PM_NONINTERACTIVE="1",
-        # 설치가 띄우는 하네스 자리에 바로 끝나는 가짜를 먼저 두고, 모델 한도 조회는 시험과 같은 고정 값으로
-        # 바꾸며(`tests/_known_ctx_site/sitecustomize.py`), opencode 전역 설정은 빈 폴더로 둔다.
-        PATH=str(write_fake_harness_commands(work / "harness-bin")) + os.pathsep + environment.get("PATH", ""),
-        PYTHONPATH=os.pathsep.join([str(KNOWN_CTX_SITE), *filter(None, [environment.get("PYTHONPATH")])]),
+        # 하네스 자리에 모델 한도 조회에만 답하는 가짜를 먼저 두고(실제 하네스가 든 폴더는 뺀다), opencode 전역 설정은 빈 폴더,
+        # Codex 모델 캐시는 작업 폴더 안 한 행으로 둔다(사용자 `~/.codex` 를 읽지 않는다).
+        PATH=os.pathsep.join([str(protocol_fake.install(work / "harness-bin")), *harness_free_path(environment.get("PATH", ""))]),
         XDG_CONFIG_HOME=str(opencode_global_config),
+        CODEX_HOME=str(codex_home),
     )
     return environment
 
 
-def write_fake_harness_commands(folder: Path) -> Path:
-    """claude·codex·opencode 자리에 바로 rc 91 로 끝나는 실행 파일을 만든다(실제 하네스·네트워크를 쓰지 않는다)."""
-    folder.mkdir()
-    for harness in FAKE_HARNESS_COMMANDS:
-        if os.name == "nt":
-            (folder / f"{harness}.cmd").write_text(f"@exit /b {FAKE_HARNESS_EXIT_CODE}\r\n", encoding="ascii")
-        else:
-            command = folder / harness
-            command.write_text(f"#!/bin/sh\nexit {FAKE_HARNESS_EXIT_CODE}\n", encoding="ascii")
-            command.chmod(0o755)
-    return folder
+def harness_free_path(path: str) -> list[str]:
+    """PATH 글에서 실제 하네스(claude·codex·opencode) 실행 파일이 든 폴더를 뺀 항목들."""
+    return [entry for entry in path.split(os.pathsep) if entry and not any(
+        (Path(entry) / f"{name}{extension}").exists() for name in FAKE_HARNESS_COMMANDS for extension in HARNESS_EXTENSIONS)]
 
 
 def raise_command_failure(argv: list[str], cwd: Path, completed: subprocess.CompletedProcess) -> None:
@@ -2296,6 +2295,9 @@ def main(argv: list[str]) -> int:
     if not import_cases.load_cases():
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {import_cases.CASES_FILE.name}): import\n")
         return 1
+    if not harness_ctx_cases.load_cases():
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {harness_ctx_cases.CASES_FILE.name}): harness_ctx\n")
+        return 1
     build_rust()
     keep_work = arguments.work is not None
     if keep_work:
@@ -2405,6 +2407,8 @@ def main(argv: list[str]) -> int:
     update.compare_update(work, environment, comparison)
     # 6단계 `pm import`·`config add-harness`·`config apply`(R6-05, `import_cases.py`·`cases/stage6_import.json`).
     import_cases.compare_import(work, environment, comparison)
+    # 7단계 하네스 설정 반영과 압축 한도 기록(R7-05, `harness_ctx_cases.py`·`cases/stage7-r705.json`).
+    harness_ctx_cases.compare_harness_ctx(work, environment, comparison)
     # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
     compare_guard_drive(work, environment, comparison)
     # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.

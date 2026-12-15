@@ -3,24 +3,28 @@
 //!
 //! 차례: git 최상위 확인 → (쓰는 실행이면) 갱신 잠금 → 읽기(설치 기록, 홈 manifest, local.conf) → 추론 값 정리 판정 → 계획 → 어댑터 설정
 //! 판정 → 막는 조건(자리 거절, 그리기 실패) → 출력 → (`--changes`·`--dry-run` 은 여기서 끝, 아무것도 쓰지 않는다) → Ctrl+C 깃발 → 백업 →
-//! 추론 값 정리 쓰기 → 파일 쓰기·지우기 → 어댑터 채널 → 출하 파일 기록 한 번 → managed 미수렴이면 `[중단]`. 막는 조건은 모두 첫 쓰기 전이다.
+//! 추론 값 정리 쓰기 → 파일 쓰기·지우기 → 어댑터 채널 → 출하 파일 기록 한 번 → 하네스 설정 반영(R7-05) → managed 미수렴이면 `[중단]`. 막는
+//! 조건은 모두 첫 쓰기 전이다. 하네스 설정 반영의 계획(값 검사·조회)은 어댑터 설정 후보가 있으면 local.conf 를 읽은 직후(`--changes` 밖)에
+//! 하고, 쓰기는 출하 파일 기록 뒤다(반영이 바꾼 추적 설정 파일의 기록 해시를 뒤의 기록 쓰기가 되돌리지 않게).
 //! 쓰기 도중 실패하면 기록을 쓰지 않아 다시 돌리면 남은 파일만 같은 판정으로 쓴다.
 
-use crate::adapter_config::{entry_document_entries, in_sync_config_entries, instance_owned_template_change_lines, judge_adapter_configs, unconverged_managed_adapter_configs};
+use crate::adapter_config::{adapter_config_targets, entry_document_entries, in_sync_config_entries, instance_owned_template_change_lines, judge_adapter_configs, unconverged_managed_adapter_configs};
 use crate::areas_store::require_home_git_top;
 use crate::conf_prune::{judge_unavailable_reasoning, reasoning_prune_lines, write_reasoning_prune, ReasoningPruneError};
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use crate::harness::contract::{ListingCtx, ModelListings};
+use crate::harness_ctx::{failure_text, plan_in_process, print_preview, write_and_print, CtxFailure, HarnessCtxPlan};
 use crate::install_files::{create_new_nofollow, dest_leaf_kind, ensure_dest_dir, DestError, DestRoot, LeafKind};
 use crate::install_receipt::{installed_harnesses, load_install_receipt, write_install_receipt};
 use crate::paths::display;
-use crate::process::{child_env_of, SystemClock};
+use crate::stores::local_config_file;
+use crate::process::{child_env_of, InterruptGuard, SystemClock};
 use crate::update_apply::{about_target, adapter_channel, back_up_files, delete_dropped, receipt_patch, write_planned, Line};
 use crate::update_plan::{plan_update, PlanStop};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::install_rules::session_reopen_notice;
+use pm_core::install_rules::{session_reopen_notice, REGISTERED_HARNESSES};
 use pm_core::update_rules::{
     backup_line, changes_header, conflict_warning, dry_run_line, receipt_missing_line, released_lines, render_failure_line, synced_line,
     unconverged_line, unsafe_place_lines, user_modified_lines, FileAction, UNCHANGED_LINE,
@@ -91,28 +95,64 @@ fn prepare_lock(root: &DestRoot) -> Result<(), PmError> {
 }
 
 /// `pm update` — git 최상위 확인 뒤, 쓰는 실행이면 갱신 잠금을 끝까지 쥐고 차례를 돈다. 종료 코드는 0(성공·미리보기·변경 없음)·1(막음·엔진
-/// 오류·managed 미수렴)·130(Ctrl+C 깃발, 부르는 쪽이 어느 갈래로 끝나든 130 으로 정한다).
-pub fn run_update(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
+/// 오류·managed 미수렴)·130(Ctrl+C 깃발, 부르는 쪽이 어느 갈래로 끝나든 130 으로 정한다). `guard` 는 하네스 설정 반영의 조회가 보는 Ctrl+C
+/// 처리기다(없으면 조회 중에는 깃발을 보지 않는다).
+pub fn run_update(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
     require_home_git_top(ctx.git, &ctx.home)?;
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
     if options.changes || options.dry_run {
-        return run_steps(ctx, &root, options, interrupted);
+        return run_steps(ctx, &root, options, interrupted, guard);
     }
     prepare_lock(&root)?;
     // 다른 갱신이 잠금을 쥔 동안에도 Ctrl+C 가 듣게 막혀 기다리지 않고 되풀이해 잡는다. 기다리다 끊기면 아무것도 읽거나 내지 않는다.
     let held = exclusive_file_lock_interruptible(&ctx.home.local_dir.join(UPDATE_LOCK_NAME), DEFAULT_LOCK_MODE, LOCK_RETRY_INTERVAL, interrupted, || {
-        run_steps(ctx, &root, options, interrupted)
+        run_steps(ctx, &root, options, interrupted, guard)
     })?;
     Ok(held.unwrap_or(Exit::Interrupted))
 }
 
-fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
+/// 어댑터 설정 후보(설정 파일 자리 넷 가운데 하나라도 없음이 아닌 것)가 있는가 — Python `_has_adapter_config_candidate`(읽기 0).
+fn has_adapter_config_candidate(home_root: &Path) -> bool {
+    adapter_config_targets(&REGISTERED_HARNESSES).iter().any(|target| {
+        let path = target.relpath.split('/').fold(home_root.to_path_buf(), |path, part| path.join(part));
+        !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// 하네스 설정 반영의 계획 — 거부는 `[중단] {글}` 과 1, Ctrl+C 는 130, 그 밖은 엔진 오류.
+fn plan_harness_ctx(ctx: &Ctx, home_root: &Path, guard: Option<&InterruptGuard>) -> Result<Result<HarnessCtxPlan, Exit>, PmError> {
+    let values = local_config_file(&ctx.home.local_conf).map_err(engine)?;
+    match plan_in_process(home_root, &values, &[], ctx.env, ctx.cwd, guard) {
+        Ok(planned) => Ok(Ok(planned)),
+        Err(failure) => ctx_stop(ctx, failure).map(Err),
+    }
+}
+
+/// 반영 실패 → 끝(거부·쓰기 단계는 `[중단] {글}` 과 1, Ctrl+C 는 130) 또는 엔진 오류.
+fn ctx_stop(ctx: &Ctx, failure: CtxFailure) -> Result<Exit, PmError> {
+    match failure {
+        CtxFailure::Refused(error) | CtxFailure::WriteStage(error) => Ok(refuse(ctx, &[format!("[중단] {}", failure_text(&error))])),
+        CtxFailure::Interrupted => Ok(Exit::Interrupted),
+        CtxFailure::Engine(error) => Err(PmError::Engine(error)),
+    }
+}
+
+fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
     let home_root = root.path();
     let Some(receipt) = load_install_receipt(home_root, ctx.out).map_err(engine)? else {
         return Ok(refuse(ctx, &[receipt_missing_line(&display(home_root))]));
     };
     let harnesses = installed_harnesses(home_root, &receipt, ctx.out).map_err(engine)?;
     let conf = load(&ctx.home.local_conf).map_err(engine)?.values;
+    // 하네스 설정 반영의 검사·조회 — 첫 파일 변경(백업) 앞이다. 쓰는 실행이면 갱신 잠금 안이다.
+    let ctx_plan = if !options.changes && has_adapter_config_candidate(home_root) {
+        match plan_harness_ctx(ctx, home_root, guard)? {
+            Ok(planned) => Some(planned),
+            Err(exit) => return Ok(exit),
+        }
+    } else {
+        None
+    };
     let child_env = child_env_of(ctx.env);
     let mut listings = ModelListings::new();
     let prune = {
@@ -153,6 +193,9 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
         }
         let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, true, interrupted)? else { return Ok(Exit::Interrupted) };
         emit(ctx, &outcome.lines);
+        if let Some(planned) = &ctx_plan {
+            print_preview(ctx.out, planned);
+        }
         instance_owned_template_change_lines(&receipt.shipped, &harnesses, &judgments).iter().for_each(|line| ctx.out.line(line));
         if count == 0 {
             ctx.out.line(UNCHANGED_LINE);
@@ -193,7 +236,6 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
     let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, false, interrupted)? else { return Ok(Exit::Interrupted) };
     emit(ctx, &outcome.lines);
     let final_judgments = if outcome.accepted.is_empty() { judgments } else { judge_adapter_configs(home_root, &receipt, &harnesses).map_err(engine)? };
-    instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments).iter().for_each(|line| ctx.out.line(line));
     if interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -206,6 +248,13 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
     if !patch.set.is_empty() || !patch.remove.is_empty() {
         write_install_receipt(&ctx.home, &patch).map_err(|error| with_target(error, "쓰기", RECEIPT_REL))?;
     }
+    // 하네스 설정 반영 — 채널과 기록 쓰기가 끝난 파일 위에 관리 키를 쓰고, 방금 쓴 기록이 증언하는 항목의 해시를 바꾼다.
+    if let Some(planned) = &ctx_plan {
+        if let Err(failure) = write_and_print(&ctx.home, root, ctx.out, planned, ctx.clock) {
+            return ctx_stop(ctx, failure);
+        }
+    }
+    instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments).iter().for_each(|line| ctx.out.line(line));
     let unconverged = unconverged_managed_adapter_configs(&final_judgments);
     if !unconverged.is_empty() {
         return Ok(refuse(ctx, &[unconverged_line(count)]));

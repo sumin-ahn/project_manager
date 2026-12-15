@@ -691,3 +691,17 @@ fn laid_down_bytes_stand_in_for_missing_tracked_files() {
     let broken = vec![(".codex/config.toml".to_string(), b"\xff".to_vec())];
     assert_eq!(violations(f.plan_with(&FakeQueries::default(), &broken).unwrap_err()), [".codex/config.toml 가 UTF-8 이 아닙니다 ('utf-8' codec can't decode byte 0xff in position 0: invalid start byte)."]);
 }
+
+/// D14 — 사용자 글에 싣는 반영 줄·알림·위반 글은 설정 파일·응답에서 온 줄 나눔·제어 문자를 그대로 내지 않는다(Python 은 그대로 낸다).
+/// 위반 글의 첫 줄·`  - ` 꼴은 Python `HarnessCtxError` 와 같다.
+#[test]
+fn printable_escapes_line_breaks_and_controls() {
+    assert_eq!(printable("a\nb\r\tc\u{1}d\u{85}e 한글"), "a\\nb\\r\\tc\\x01d\\x85e 한글");
+    assert_eq!(printable("그대로"), "그대로");
+    let error = HarnessCtxError { violations: vec!["opencode 사용 한도 대상에서 뺀 모델: a/b\nc".into()], written: vec![".codex/config.toml".into()] };
+    assert_eq!(
+        failure_text(&error),
+        "사용 한도·압축 비율을 .codex/config.toml 에 반영한 뒤 멈췄습니다 — 아래를 고친 뒤 다시 실행하십시오.\n  - opencode 사용 한도 대상에서 뺀 모델: a/b\\nc"
+    );
+    assert_eq!(printable_violations(&error), ["opencode 사용 한도 대상에서 뺀 모델: a/b\\nc"]);
+}

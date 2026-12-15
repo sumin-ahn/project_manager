@@ -1,8 +1,10 @@
 //! `pm import`·`pm config add-harness`·`pm config apply` 프로세스 시험의 공통 틀(R6-05).
 //!
 //! - 임시 뿌리(`Tmp`) 안에 가짜 하네스 폴더(`fake-bin`: claude·codex·opencode 와 git 하나)와 git 만 든 폴더(`git-bin`)를 둔다. PATH 는
-//!   언제나 이 둘 가운데 하나다(시스템 폴더와 실제 하네스 폴더를 넣지 않는다). 가짜 하네스는 부르면 `calls` 파일에 이름을 적고 97 로
-//!   끝난다(Python 판 측정의 가짜 하네스와 같은 코드).
+//!   언제나 이 둘 가운데 하나다(시스템 폴더와 실제 하네스 폴더를 넣지 않는다). 가짜 하네스는 부르면 `calls` 파일에 이름과 인자를 적는다.
+//!   하네스 설정 반영(R7-05)의 모델 한도 조회에는 프로토콜대로 답한다(claude `--autocompact` 조회, codex `app-server --stdio`, opencode
+//!   `OPENCODE_DISABLE_PROJECT_CONFIG=1` 의 모델 목록). 그 밖의 부름은 97 로 끝난다(Python 판 측정의 가짜 하네스와 같은 코드). 조회의
+//!   갈래는 가짜 폴더의 `<하네스>.mode` 파일로 고른다(`ctx_mode`). Codex 모델 캐시는 격리한 `CODEX_HOME` 에 둔다.
 //! - `pm` 은 언제나 `--home <임시>` 를 받는다(`import` 는 받고 쓰지 않으므로 임시 뿌리). 홈 폴더 환경 변수도 임시 뿌리 안으로 돌린다.
 //! - 막는 조건 시험은 `snapshot` 으로 대상 트리(`.git` 제외) 바이트가 그대로인지 본다.
 #![allow(dead_code)]
@@ -65,12 +67,80 @@ fn place_git(dir: &Path) -> PathBuf {
     }
 }
 
-/// 이름을 `calls` 에 적고 `code` 로 끝나는 가짜 하네스.
+/// 가짜 Codex 모델 캐시 행(창 272,000 · 최대 872,000 · 95% → C 258,400).
+pub const CODEX_CACHE: &str = r#"{"models": [{"slug": "gpt-fixture", "context_window": 272000, "max_context_window": 872000, "effective_context_window_percent": 95}]}"#;
+/// 가짜 opencode 모델 목록(출하 opencode.jsonc 의 `ollama/glm-5.3:cloud`, 창 200,000 − 출력 32,768 → C 167,232).
+pub const OPENCODE_LISTING: &str = r#"{"data":[{"providerID":"ollama","id":"glm-5.3:cloud","variants":[],"limit":{"context":200000,"output":32768}}]}"#;
+/// 가짜 claude 의 응답 줄(초기화). 창 조회는 `--autocompact auto` 면 1,000,000/967,000, 아니면 창/창 − 33,000.
+const CLAUDE_INIT: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"ctx-init","response":{"account":{"apiProvider":"firstParty"}}}}"#;
+const CLAUDE_REFUSE: &str = r#"{"type":"control_response","response":{"subtype":"error","request_id":"ctx-context","error":"no"}}"#;
+const CODEX_LINES: [&str; 3] = [r#"{"id":1,"result":{"userAgent":"fake"}}"#, r#"{"id":2,"result":{"config":{"model":"gpt-fixture"}}}"#, r#"{"id":3,"result":{"data":[]}}"#];
+
+/// 가짜 하네스 — 이름과 인자를 `calls` 에 적고, 모델 한도 조회면 답하고, 그 밖은 `code` 로 끝난다. 조회 갈래는 같은 폴더의
+/// `<이름>.mode`(claude: exit·answer·garbage·refuse·hang·shift(확인 조회의 예약을 30,000 으로), codex: exit, opencode: 목록 파일
+/// `opencode.listing` 이 없으면 rc 1).
 pub fn write_fake_harness(dir: &Path, name: &str, calls: &Path, code: i32) {
     #[cfg(unix)]
-    write_executable(&dir.join(name), &format!("#!/bin/sh\necho {name} \"$@\" >> '{}'\nexit {code}\n", calls.display()));
+    write_executable(&dir.join(name), &unix_fake(dir, name, calls, code));
     #[cfg(not(unix))]
-    write_executable(&dir.join(format!("{name}.cmd")), &format!("@echo {name} %* >> \"{}\"\r\n@exit /b {code}\r\n", calls.display()));
+    write_executable(&dir.join(format!("{name}.cmd")), &windows_fake(dir, name, calls, code));
+    if name == "opencode" {
+        std::fs::write(dir.join("opencode.listing"), OPENCODE_LISTING).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn unix_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
+    let (dir, calls) = (dir.display(), calls.display());
+    let head = format!("#!/bin/sh\necho {name} \"$@\" >> '{calls}'\nmode=$(cat '{dir}/{name}.mode' 2>/dev/null)\n");
+    let body = match name {
+        "claude" => format!(
+            "auto=\"\"; prev=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"--autocompact\" ] && auto=\"$a\"; prev=\"$a\"; done\n[ -n \"$auto\" ] || exit {code}\n\
+             if [ \"$auto\" = auto ]; then raw=1000000; thr=967000; else raw=$auto; thr=$((auto - 33000)); fi\n\
+             [ \"$mode\" = shift ] && [ \"$auto\" != auto ] && thr=$((auto - 30000))\n\
+             case \"$mode\" in\n  exit) exit 3 ;;\n  answer) printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{}}}}' ;;\n  garbage) printf '%s\\n' 'not json' ;;\n\
+               hang) : > '{dir}/claude.hung'; exec cat > /dev/null ;;\nesac\nprintf '%s\\n' '{CLAUDE_INIT}'\n\
+             if [ \"$mode\" = refuse ]; then printf '%s\\n' '{CLAUDE_REFUSE}'; else printf '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"ctx-context\",\"response\":{{\"model\":\"claude-fixture\",\"rawMaxTokens\":%s,\"autoCompactThreshold\":%s}}}}}}\\n' \"$raw\" \"$thr\"; fi\n\
+             cat > /dev/null\n"
+        ),
+        "codex" => format!(
+            "[ \"$1 $2\" = \"app-server --stdio\" ] || exit {code}\n[ \"$mode\" = exit ] && exit 3\n{}\ncat > /dev/null\n",
+            CODEX_LINES.iter().map(|line| format!("printf '%s\\n' '{line}'")).collect::<Vec<_>>().join("\n")
+        ),
+        _ => format!(
+            "[ \"$OPENCODE_DISABLE_PROJECT_CONFIG\" = 1 ] && [ \"$*\" = \"api GET /api/model --standalone\" ] || exit {code}\n\
+             [ -f '{dir}/opencode.listing' ] || {{ echo boom >&2; exit 1; }}\ncat '{dir}/opencode.listing'\n"
+        ),
+    };
+    head + &body
+}
+
+#[cfg(not(unix))]
+fn windows_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
+    let (dir, calls) = (dir.display(), calls.display());
+    let head = format!("@echo off\r\necho {name} %* >> \"{calls}\"\r\nset \"mode=\"\r\nif exist \"{dir}\\{name}.mode\" set /p mode=<\"{dir}\\{name}.mode\"\r\n");
+    let body = match name {
+        "claude" => format!(
+            "set \"auto=\"\r\n:args\r\nif \"%~1%~2\"==\"\" goto done\r\nif \"%~1\"==\"--autocompact\" set \"auto=%~2\"\r\nshift\r\ngoto args\r\n:done\r\n\
+             if \"%auto%\"==\"\" exit /b {code}\r\n\
+             if \"%auto%\"==\"auto\" (set raw=1000000& set thr=967000) else (set /a raw=%auto% >nul & set /a thr=%auto%-33000 >nul)\r\n\
+             if \"%mode%\"==\"shift\" if not \"%auto%\"==\"auto\" set /a thr=%auto%-30000 >nul\r\n\
+             if \"%mode%\"==\"exit\" exit /b 3\r\nif \"%mode%\"==\"answer\" echo {{\"type\":\"assistant\",\"message\":{{}}}}\r\nif \"%mode%\"==\"garbage\" echo not json\r\n\
+             if \"%mode%\"==\"hang\" (type nul > \"{dir}\\claude.hung\" & findstr \"^\" > nul & exit /b 0)\r\n\
+             echo {CLAUDE_INIT}\r\n\
+             if \"%mode%\"==\"refuse\" (echo {CLAUDE_REFUSE}) else (echo {{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"ctx-context\",\"response\":{{\"model\":\"claude-fixture\",\"rawMaxTokens\":%raw%,\"autoCompactThreshold\":%thr%}}}}}})\r\n\
+             findstr \"^\" > nul\r\n"
+        ),
+        "codex" => format!(
+            "if not \"%1 %2\"==\"app-server --stdio\" exit /b {code}\r\nif \"%mode%\"==\"exit\" exit /b 3\r\n{}\r\nfindstr \"^\" > nul\r\n",
+            CODEX_LINES.iter().map(|line| format!("echo {line}")).collect::<Vec<_>>().join("\r\n")
+        ),
+        _ => format!(
+            "if not \"%OPENCODE_DISABLE_PROJECT_CONFIG%\"==\"1\" exit /b {code}\r\nif not \"%*\"==\"api GET /api/model --standalone\" exit /b {code}\r\n\
+             if not exist \"{dir}\\opencode.listing\" (echo boom 1>&2 & exit /b 1)\r\ntype \"{dir}\\opencode.listing\"\r\n"
+        ),
+    };
+    head + &body
 }
 
 impl Lab {
@@ -87,6 +157,10 @@ impl Lab {
         let git_bin = place_git(&git_dir);
         #[cfg(unix)]
         place_git(&fake_bin);
+        // 격리한 CODEX_HOME(`common::isolated_user_env`)의 모델 캐시 — 가짜 codex 조회의 모델 행.
+        let cache = tmp.0.join(crate::common::ISOLATED_USER_HOME).join(".codex");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("models_cache.json"), CODEX_CACHE).unwrap();
         Lab { tmp, fake_bin, git_bin, calls }
     }
 
@@ -121,8 +195,8 @@ impl Lab {
         std::env::join_paths([dir, self.git_bin.clone()]).unwrap()
     }
 
-    /// `pm --home <home> <args…>` 를 `cwd` 에서 `path` 로 돌린다.
-    pub fn pm_with(&self, cwd: &Path, home: &Path, args: &[&str], path: &std::ffi::OsStr, env: &[(&str, &str)]) -> Run {
+    /// `pm --home <home> <args…>` 를 `cwd` 에서 `path` 로 띄울 명령(표준 입력·출력은 부르는 쪽이 정한다).
+    pub fn pm_command(&self, cwd: &Path, home: &Path, args: &[&str], path: &std::ffi::OsStr, env: &[(&str, &str)]) -> std::process::Command {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
         let user_home = self.at("user-home");
         cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config"));
@@ -131,7 +205,12 @@ impl Lab {
             cmd.env(key, value);
         }
         cmd.arg("--home").arg(home).args(args).current_dir(cwd);
-        let output = cmd.output().unwrap();
+        cmd
+    }
+
+    /// `pm --home <home> <args…>` 를 `cwd` 에서 `path` 로 돌린다.
+    pub fn pm_with(&self, cwd: &Path, home: &Path, args: &[&str], path: &std::ffi::OsStr, env: &[(&str, &str)]) -> Run {
+        let output = self.pm_command(cwd, home, args, path, env).output().unwrap();
         Run {
             code: output.status.code().expect("종료 코드"),
             out: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -183,6 +262,11 @@ impl Lab {
     /// `git status --porcelain` 출력.
     pub fn status(&self, dir: &Path) -> String {
         git(&self.tmp, dir, &["status", "--porcelain"])
+    }
+
+    /// 가짜 폴더(`fake-bin`)의 그 하네스 조회 갈래를 고른다(빈 글이면 정상).
+    pub fn ctx_mode(&self, harness: &str, mode: &str) {
+        std::fs::write(self.fake_bin.join(format!("{harness}.mode")), mode).unwrap();
     }
 
     /// 가짜 하네스가 불린 줄들.

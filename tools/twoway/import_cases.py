@@ -35,6 +35,8 @@ ROOT_MARK = "{root}"
 BARE_SUFFIX = ".git"
 JSON_FILES = (".project_manager/install.json", ".project_manager/adapter_baseline.json")
 TEXT_FILES = (".project_manager/local.conf",)
+# 압축 한도 기록(R7-05)은 읽은 JSON 의 `applied_at`(실행한 초)을 두 판에 같게 자리 표시로 둔다(`rules.normalized_applied_at`).
+CTX_RECORD = ".project_manager/.local/ctx-budget.json"
 GIT_KEPT = ("config", "HEAD")
 
 
@@ -75,6 +77,8 @@ def file_value(relative: str, path: Path):
         return json.loads(path.read_text(encoding="utf-8"))
     if tail in TEXT_FILES:
         return path.read_bytes().decode("utf-8", "replace")
+    if tail == CTX_RECORD:
+        return rules.normalized_applied_at(json.loads(path.read_text(encoding="utf-8")))
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 

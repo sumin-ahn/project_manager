@@ -30,7 +30,7 @@ pub(crate) fn parse_update(matches: &ArgMatches) -> UpdateOptions {
 /// 명령 진입 — 처리기를 걸고 차례를 돈다. 종료 코드는 한 곳(`finish`)에서 정한다.
 pub(crate) fn run(ctx: &Ctx, options: UpdateOptions) -> Result<Exit, PmError> {
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
-    let result = run_update(ctx, options, &|| guard.interrupted());
+    let result = run_update(ctx, options, &|| guard.interrupted(), Some(&guard));
     finish(ctx, result, guard.interrupted())
 }
 

@@ -13,7 +13,9 @@ use crate::clock::{now_utc, Clock};
 use crate::ctx_budget::{ctx_budget_view, ctx_input_values, ctx_record_entry, CTX_BUDGET_RELPATH, CTX_RERUN};
 use crate::env::Env;
 use crate::fs::{is_absent, is_file, read_bytes, utf8_error_message, FsError};
-use crate::harness_ctx_query::{claude_rows, claude_threshold, codex_rows, opencode_rows, CtxQueries, QueryError, ReadError};
+use crate::harness_ctx_query::{claude_rows, claude_threshold, codex_rows, opencode_rows, CtxQueries, ProcessCtxQueries, QueryError, ReadError};
+use crate::process::{InterruptGuard, SystemClock};
+use std::sync::Arc;
 use crate::install_files::{dest_leaf_kind, write_dest_atomic, DestError, DestRoot, LeafKind};
 use crate::install_receipt::{load_install_receipt, write_install_receipt, INSTALL_RECEIPT_RELPATH};
 use crate::out::Out;
@@ -148,7 +150,7 @@ fn settings_edits(texts: &[(&'static str, String)], targets: &[(&'static str, Ke
         let Some((_, keys)) = targets.iter().find(|(name, _)| name == relpath) else { continue };
         let paths = removed.iter().find(|(name, _)| name == relpath).map(|(_, paths)| paths.clone()).unwrap_or_default();
         let (new_text, file_lines) = edit_settings(relpath, text, keys, &paths)?;
-        lines.extend(file_lines);
+        lines.extend(file_lines.iter().map(|line| printable(line)));
         if new_text != *text {
             changed.push((*relpath, text.clone(), new_text));
         }
@@ -192,7 +194,7 @@ fn opencode_rows_left(models: &[(String, String)], rows: &[ModelRow], notices: &
         .map(|(provider, model)| format!("{provider}/{model}"))
         .collect();
     if !excluded.is_empty() {
-        notices.push(format!("opencode 사용 한도 대상에서 뺀 모델(opencode 모델 목록에 없음): {}", excluded.join(", ")));
+        notices.push(printable(&format!("opencode 사용 한도 대상에서 뺀 모델(opencode 모델 목록에 없음): {}", excluded.join(", "))));
     }
     if !rows.is_empty() {
         return true;
@@ -236,6 +238,47 @@ fn harness_entry(
         CtxHarness::Opencode => {}
     }
     Ok(Some(computed))
+}
+
+/// 사용자 글에 싣는 한 줄 — 설정 파일·응답에서 온 글의 줄 나눔·제어 문자를 그대로 내지 않고 `\n`·`\r`·`\t`·`\xNN`·`\uNNNN` 로 적는다
+/// (Python 은 그대로 낸다, 구현 라운드 다른 동작 D14).
+pub fn printable(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            c if c.is_control() && (c as u32) < 0x100 => shown.push_str(&format!("\\x{:02x}", c as u32)),
+            c if c.is_control() => shown.push_str(&format!("\\u{:04x}", c as u32)),
+            c => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// 반영 실패 글(`HarnessCtxError` 의 Python 꼴) — 위반마다 한 줄로(`printable`).
+pub fn failure_text(error: &HarnessCtxError) -> String {
+    HarnessCtxError { violations: printable_violations(error), written: error.written.clone() }.to_string()
+}
+
+/// 위반 글들의 한 줄 꼴(`printable`).
+pub fn printable_violations(error: &HarnessCtxError) -> Vec<String> {
+    error.violations.iter().map(|violation| printable(violation)).collect()
+}
+
+/// 명령의 계획 — 이 프로세스 환경으로 하네스를 띄워 조회한다(조회 자식의 작업 폴더는 `dest`, 상대 PATH 항목은 `cwd` 기준). Ctrl+C
+/// 처리기를 넘기면 조회 사이마다 깃발을 보고 섰으면 `CtxFailure::Interrupted` 다.
+pub fn plan_in_process(
+    dest: &Path,
+    values: &[(String, String)],
+    laid_down: &[(String, Vec<u8>)],
+    env: &Env,
+    cwd: &Path,
+    interrupt: Option<&InterruptGuard>,
+) -> Result<HarnessCtxPlan, CtxFailure> {
+    let queries = ProcessCtxQueries::new(env, cwd, Arc::new(SystemClock), interrupt);
+    plan(dest, values, laid_down, &PlanContext { env, cwd, queries: &queries })
 }
 
 /// 바뀔 설정 파일 자리가 일반 파일(또는 아직 없음)인가 — 아니면 계획 거부(쓰기 전).

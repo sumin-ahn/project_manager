@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::update_home::{rel_shown, write, UpdateHome, CONF};
+use common::update_home::{rel_shown, write, UpdateHome, CLAUDE_NOT_ON_PATH, CONF};
 use pm_core::install_rules::Weight;
 use pm_infra::shipped::template_files;
 
@@ -36,7 +36,7 @@ fn board_separated_home_gets_ticket_template_in_board() {
     assert!(!home.path(WIKI_TEMPLATE).exists(), "board 분리 홈에 wiki 틀을 되살렸다");
     home.commit();
     let again = home.pm(&["update"]);
-    assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (0, "최신 — 변경 없음.\n", ""));
+    assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (0, "최신 — 변경 없음.\n", CLAUDE_NOT_ON_PATH));
 
     // 같은 틀이 이미 board 에 있는 다른 홈: 그 틀의 계획 줄이 없다.
     let ready = board_home("update-board-ready");

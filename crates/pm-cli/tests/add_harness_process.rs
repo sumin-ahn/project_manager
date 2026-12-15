@@ -534,8 +534,13 @@ fn existing_entry_docs_and_settings_are_kept() {
     write(&claude, ".claude/settings.json", "{\"mine\": true}\n");
     let run = lab.pm(&claude, &["config", "add-harness", "claude"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!((read(&claude, "CLAUDE.md"), read(&claude, ".claude/settings.json")), ("# 우리 CLAUDE\n".to_string(), "{\"mine\": true}\n".to_string()));
+    // 진입 문서·설정 파일은 그대로 두고, 하네스 설정 반영(R7-05)이 설정 파일의 관리 키(`idleCompaction`) 한 멤버만 더한다(Python 과 같다).
+    assert_eq!(
+        (read(&claude, "CLAUDE.md"), read(&claude, ".claude/settings.json")),
+        ("# 우리 CLAUDE\n".to_string(), "{\"mine\": true, \"idleCompaction\": false}\n".to_string())
+    );
     let lines: Vec<&str> = run.out.lines().collect();
+    assert!(lines.contains(&"  ✓ 하네스 설정 반영: .claude/settings.json idleCompaction (없음) → false"), "{}", run.out);
     assert!(lines.contains(&"  [keep] CLAUDE.md") && lines.contains(&"  [keep] .claude/settings.json"));
     assert!(!lines.iter().any(|line| line.starts_with("⚠️  그대로 두는 파일 ")));
     let codex = lab.installed("codex", "codex", &[]);

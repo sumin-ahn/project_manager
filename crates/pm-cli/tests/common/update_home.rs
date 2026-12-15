@@ -15,6 +15,9 @@ pub const RECEIPT: &str = ".project_manager/install.json";
 pub const MANIFEST: &str = ".project_manager/engine.manifest";
 pub const CONF: &str = "project.name=Acme\nproject.tagline=한 줄\nproject.date=2026-12-10\n";
 pub const CARD: &str = ".claude/agents/developer.md";
+/// 시험 PATH 에 하네스가 없을 때 갱신의 하네스 설정 반영(R7-05)이 표준 오류에 내는 알림(claude 홈).
+pub const CLAUDE_NOT_ON_PATH: &str =
+    "사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): claude. 실행 파일을 설치한 뒤 `pm config apply` 를 다시 실행하십시오.\n";
 
 pub struct UpdateHome {
     pub tmp: Tmp,
