@@ -11,13 +11,13 @@ use crate::areas_store::require_home_git_top;
 use crate::conf_prune::{judge_unavailable_reasoning, reasoning_prune_lines, write_reasoning_prune, ReasoningPruneError};
 use crate::conf_store::load;
 use crate::ctx::Ctx;
-use crate::fs::{exclusive_file_lock, DEFAULT_LOCK_MODE};
+use crate::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use crate::harness::contract::{ListingCtx, ModelListings};
 use crate::install_files::{create_new_nofollow, dest_leaf_kind, ensure_dest_dir, DestError, DestRoot, LeafKind};
 use crate::install_receipt::{installed_harnesses, load_install_receipt, write_install_receipt};
 use crate::paths::display;
 use crate::process::{child_env_of, SystemClock};
-use crate::update_apply::{adapter_channel, back_up_files, delete_dropped, receipt_patch, write_planned, Line};
+use crate::update_apply::{about_target, adapter_channel, back_up_files, delete_dropped, receipt_patch, write_planned, Line};
 use crate::update_plan::{plan_update, PlanStop};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::install_rules::session_reopen_notice;
@@ -31,6 +31,11 @@ use std::sync::Arc;
 
 /// 갱신 잠금 파일 이름(`home.local_dir` 아래, K6). R6-07 의 받기·교체·완료가 같은 잠금을 쓴다.
 pub const UPDATE_LOCK_NAME: &str = "update.lock";
+/// 다른 프로세스가 갱신 잠금을 쥐었을 때 다시 잡아 보는 간격. 되풀이마다 Ctrl+C 깃발을 본다.
+const LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+/// 쓰기 단계 오류 글에 붙이는 기록 두 파일의 홈 상대 경로.
+const CONF_REL: &str = ".project_manager/local.conf";
+const RECEIPT_REL: &str = ".project_manager/install.json";
 /// 홈 뿌리 기준 잠금 폴더(`.project_manager/.local`).
 const LOCK_DIR_REL: &str = ".project_manager/.local";
 
@@ -55,6 +60,14 @@ fn emit(ctx: &Ctx, lines: &[Line]) {
     }
 }
 
+/// 앞 티켓 쓰기 함수의 오류(`PmError`)에 대상 경로를 붙인다 — 엔진 오류만(거절 글은 그대로).
+fn with_target(error: PmError, step: &str, rel: &str) -> PmError {
+    match error {
+        PmError::Engine(error) => about_target(error, step, rel),
+        reject @ PmError::Reject(_) => reject,
+    }
+}
+
 fn refuse(ctx: &Ctx, lines: &[String]) -> Exit {
     for line in lines {
         ctx.out.err_line(line);
@@ -65,12 +78,13 @@ fn refuse(ctx: &Ctx, lines: &[String]) -> Exit {
 /// 갱신 잠금 자리를 링크를 따라가지 않고 확인하고 없으면 새로 만든다(링크·폴더·일반 파일 아님은 거절, 중간 성분의 링크도 거절).
 fn prepare_lock(root: &DestRoot) -> Result<(), PmError> {
     let rel = format!("{LOCK_DIR_REL}/{UPDATE_LOCK_NAME}");
-    match dest_leaf_kind(root, &rel).map_err(engine)? {
+    let locked = |error: DestError| about_target(error, "갱신 잠금 만들기", &rel);
+    match dest_leaf_kind(root, &rel).map_err(locked)? {
         Some(LeafKind::Regular) => Ok(()),
         Some(_) => Err(engine(DestError::Unsafe(format!("갱신 잠금 자리가 일반 파일이 아닙니다(링크·폴더 등): {rel}")))),
         None => {
-            ensure_dest_dir(root, LOCK_DIR_REL).map_err(engine)?;
-            create_new_nofollow(root.path(), Path::new(&rel), DEFAULT_LOCK_MODE, false).map_err(engine)?;
+            ensure_dest_dir(root, LOCK_DIR_REL).map_err(locked)?;
+            create_new_nofollow(root.path(), Path::new(&rel), DEFAULT_LOCK_MODE, false).map_err(locked)?;
             Ok(())
         }
     }
@@ -85,7 +99,11 @@ pub fn run_update(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> b
         return run_steps(ctx, &root, options, interrupted);
     }
     prepare_lock(&root)?;
-    exclusive_file_lock(&ctx.home.local_dir.join(UPDATE_LOCK_NAME), DEFAULT_LOCK_MODE, || run_steps(ctx, &root, options, interrupted))
+    // 다른 갱신이 잠금을 쥔 동안에도 Ctrl+C 가 듣게 막혀 기다리지 않고 되풀이해 잡는다. 기다리다 끊기면 아무것도 읽거나 내지 않는다.
+    let held = exclusive_file_lock_interruptible(&ctx.home.local_dir.join(UPDATE_LOCK_NAME), DEFAULT_LOCK_MODE, LOCK_RETRY_INTERVAL, interrupted, || {
+        run_steps(ctx, &root, options, interrupted)
+    })?;
+    Ok(held.unwrap_or(Exit::Interrupted))
 }
 
 fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
@@ -149,21 +167,21 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
     for (rel, written) in back_up_files(ctx.git, ctx.clock, root, &plan)? {
         ctx.out.line(&backup_line(&rel, &written));
     }
-    write_reasoning_prune(&ctx.home, &prune)?;
+    write_reasoning_prune(&ctx.home, &prune).map_err(|error| with_target(error, "쓰기", CONF_REL))?;
     reasoning_prune_lines(&prune, false).iter().for_each(|line| ctx.out.line(line));
     let mut written: Vec<&str> = Vec::new();
     for file in plan.files.iter().filter(|file| matches!(file.action, FileAction::Write | FileAction::BackupThenWrite(_))) {
         if interrupted() {
             return Ok(Exit::Interrupted);
         }
-        write_planned(root, file).map_err(engine)?;
+        write_planned(root, file).map_err(|error| about_target(error, "쓰기", &file.rel))?;
         written.push(&file.rel);
     }
     for file in plan.dropped.iter().filter(|file| file.action == FileAction::Delete) {
         if interrupted() {
             return Ok(Exit::Interrupted);
         }
-        delete_dropped(root, file).map_err(engine)?;
+        delete_dropped(root, file).map_err(|error| about_target(error, "지우기", &file.rel))?;
     }
     if count > 0 {
         ctx.out.line(&synced_line(count));
@@ -186,7 +204,7 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
         entry_document_entries(&receipt.shipped, &harnesses),
     );
     if !patch.set.is_empty() || !patch.remove.is_empty() {
-        write_install_receipt(&ctx.home, &patch)?;
+        write_install_receipt(&ctx.home, &patch).map_err(|error| with_target(error, "쓰기", RECEIPT_REL))?;
     }
     let unconverged = unconverged_managed_adapter_configs(&final_judgments);
     if !unconverged.is_empty() {

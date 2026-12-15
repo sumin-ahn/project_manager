@@ -226,7 +226,9 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
 
 - 판 기록(9단계까지): Python 표준 출력의 `✓ local.conf upstream.rev baseline 갱신 …` 줄을 지운다. 끝 트리 `local.conf` 의
   `upstream.rev`·`upstream.seen_rev` 줄은 Rust 쪽 그 줄이 실행 전후 같을 때만 두 쪽에서 뺀다(Rust 판은 쓰지 않는다, K3).
-- 출하 파일 기록: R6-03 규칙에 끝 트리의 `install.json`·`adapter_baseline.json` 대상을 더한다.
+- 출하 파일 기록(갱신 묶음 갈래, `_UPDATE_RECEIPT_RECORD_KEYS`): 어댑터 묶음과 달리 맞대지 않고 끝 트리 두 쪽 `install.json` 의
+  `schema`·`shipped`·`instance_owned_templates` 칸과 Python `adapter_baseline.json` 을 뺀다. Python 판에는 출하 파일 전체의 기록이 없어
+  맞댈 것이 없다(PM 판단, T-1149 리뷰). Rust 기록의 `shipped` 내용은 cargo 시험(`update_apply`)이 본다. 그 밖의 칸(`harnesses` 등)은 그대로 맞댄다.
 - 엔진 사본 자리: 끝 트리 두 쪽의 `.project_manager/tools/` 를 뺀다(Python 이 홈 엔진을 돌리며 만든 `__pycache__` 포함).
 - 미룬 훅 세트 검사(7단계까지): Python 표준 출력의 `→ 보호 훅 대상 아님(…)` 줄·`  ✓ 하네스 설정 반영: …` 줄, 표준 오류의 `⚠️  어댑터
   훅 진입점 누락(…)` 줄과 뒤따르는 `    → ` 줄을 지운다. 하네스 설정 반영 줄이 가리킨 파일은 Rust 쪽이 실행 전후 같을 때만 Python

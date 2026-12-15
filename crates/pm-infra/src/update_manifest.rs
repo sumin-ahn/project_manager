@@ -144,7 +144,21 @@ mod tests {
             assert_eq!(plan.variants, dirs.iter().map(|dir| dir.to_string()).collect::<Vec<_>>(), "{dirs:?}");
             assert_eq!((plan.entries.clone(), plan.text.clone()), (merged.entries, merged.text), "{dirs:?}");
             assert_eq!(entries.len(), home.lines().count());
+            // 실제 판끼리는 자기 행 말고 표지가 갈리는 공유 경로가 없다(경고 줄 없음, Python `test_selected_manifest_order_*`).
+            assert!(plan.conflicts.is_empty(), "{dirs:?}: {:?}", plan.conflicts);
         }
+        // codex 홈에 opencode 옛 구획(`.claude/skills` 처럼 다른 판 이름 공간의 렌더물 포함) — claude_code 판 행이 생기지 않고 opencode 의
+        // 엔진 행이 들어온다(Python `test_shipped_manifest_cross_namespace_added_harness_names_no_foreign_variant`).
+        let home = format!(
+            "{}\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.opencode/agents    @render @target-owned\n.claude/skills    @render @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n",
+            self_row("codex")
+        );
+        std::fs::write(home_manifest_path(&root), &home).unwrap();
+        let (plan, _) = load_plan_manifest(&root).unwrap();
+        assert_eq!((plan.variants.clone(), plan.added.clone()), (vec!["codex".to_string()], vec!["opencode".to_string()]));
+        let paths: Vec<&str> = plan.entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(!paths.contains(&".claude/agents") && !paths.contains(&".claude/settings.json"), "{paths:?}");
+        assert!(paths.contains(&".opencode/lib") && paths.contains(&".opencode/pm_orch_opencode.py"), "{paths:?}");
         // claude 홈에 codex 를 더한 구획 — 홈 사본 줄(`.codex/stale.toml`)은 버리고 codex 판 manifest 에서 다시 만든다.
         let home = format!("{}\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.codex/agents    @render    @target-owned\n.codex/stale.toml    @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n", self_row("claude_code"));
         std::fs::write(home_manifest_path(&root), &home).unwrap();

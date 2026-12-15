@@ -40,9 +40,19 @@ const NEW_FILE_MODE: u32 = 0o666;
 /// 한 프로세스 안 임시 이름 차례.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const RACED_REASON: &str = "판정 뒤 동시 편집 감지";
+/// 어댑터 설정 받아들이기 오류 글의 단계 이름.
+const ACCEPT_STEP: &str = "어댑터 config 받아들이기";
 
 fn engine(error: impl Into<EngineError>) -> PmError {
     PmError::Engine(error.into())
+}
+
+/// 쓰기 단계의 엔진 오류에 대상의 홈 상대 경로를 붙인다 — OS 오류 글은 임시 파일 이름이나 백업 자리만 말해 어느 파일인지 알 수 없다
+/// (`[엔진 오류] PermissionError: 쓰기 실패(.claude/skills/pm-bootstrap/SKILL.md): [Errno 13] …`). 오류 종류는 그대로다.
+pub fn about_target(error: impl Into<EngineError>, step: &str, rel: &str) -> PmError {
+    let mut error = error.into();
+    error.detail = format!("{step} 실패({rel}): {}", error.detail);
+    PmError::Engine(error)
 }
 
 fn dest_path(root: &Path, rel: &str) -> PathBuf {
@@ -65,7 +75,13 @@ pub fn back_up_files(git: &dyn GitRunner, clock: &dyn Clock, root: &DestRoot, pl
     }
     let git_safe = git_safe_relpaths(git, root.path()).map_err(PmError::Engine)?;
     let date = today_local(clock).map_err(PmError::Engine)?;
-    backup_before_inplace_edit(root, &candidates, Some(&format!("{BACKUP_DIR_NAME}/{date}")), &git_safe).map_err(engine)
+    let backup_root = format!("{BACKUP_DIR_NAME}/{date}");
+    let mut written = Vec::new();
+    for rel in candidates {
+        let done = backup_before_inplace_edit(root, std::slice::from_ref(&rel), Some(&backup_root), &git_safe).map_err(|error| about_target(error, "백업", &rel))?;
+        written.extend(done);
+    }
+    Ok(written)
 }
 
 /// LF 글을 그 줄 끝으로.
@@ -230,12 +246,12 @@ pub fn adapter_channel(
                     preserved.extend(preserved_lines(relpath, RACED_REASON, &detail));
                     continue;
                 }
-                Err(AcceptError::Refused(message)) => return Err(engine(EngineError::new("UnsafeDestPathError", message))),
+                Err(AcceptError::Refused(message)) => return Err(about_target(EngineError::new("UnsafeDestPathError", message), ACCEPT_STEP, relpath)),
                 Err(AcceptError::Replace { detail, backup }) => {
                     return Err(engine(EngineError::new("OSError", format!("어댑터 config 를 교체하지 못했습니다 ({relpath}: {detail}) — 원본은 그대로입니다. 백업: {backup}"))));
                 }
-                Err(AcceptError::Dest(error)) => return Err(engine(error)),
-                Err(AcceptError::Engine(error)) => return Err(PmError::Engine(error)),
+                Err(AcceptError::Dest(error)) => return Err(about_target(error, ACCEPT_STEP, relpath)),
+                Err(AcceptError::Engine(error)) => return Err(about_target(error, ACCEPT_STEP, relpath)),
             }
         }
         if let Some(note) = reapproval_note(relpath) {
@@ -301,13 +317,14 @@ mod tests {
     const ROLE: &str = ".project_manager/wiki/pm_role.md";
     const PLAYBOOK: &str = ".project_manager/wiki/pm_playbook.md";
     const RECEIPT: &str = ".project_manager/install.json";
-    const SKILL: &str = ".claude/skills/pm-bootstrap/SKILL.md";
     const DAY: &str = "2026-12-10";
+    /// 다른 프로세스가 잠금을 쥐지 않았을 때 잠금 단계가 깃발을 보는 횟수(되풀이 앞 한 번, 잡은 직후 한 번).
+    const LOCK_CHECKS: usize = 2;
 
     struct UpdateHome {
         _dir: TempDir,
         /// 홈 밖 폴더(링크 시험의 대상, unix 갈래만 쓴다).
-        #[cfg_attr(windows, allow(dead_code))]
+        #[cfg(unix)]
         outside: PathBuf,
         home: Home,
         env: Env,
@@ -317,6 +334,17 @@ mod tests {
         exit: Exit,
         out: String,
         err: String,
+    }
+
+    /// Windows `canonicalize` 의 `\\?\` 앞붙임을 뗀 경로(UNC 꼴은 그대로). 시험 폴더(`TempDir`)는 그 꼴이고, 그 꼴을 홈 폴더 환경 변수나
+    /// 작업 폴더로 받은 Windows git 은 설정 파일을 읽지 못하고 128 로 끝난다(VM 실측 `fatal: unknown error occurred while reading the
+    /// configuration files`).
+    fn plain(path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        match text.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+            _ => path.to_path_buf(),
+        }
     }
 
     /// 시험 환경 — git 을 끊은 환경에 홈 폴더 환경 변수를 시험 폴더 안으로.
@@ -346,9 +374,12 @@ mod tests {
         /// git 홈 — 설치 기록(하네스·빈 출하 파일 기록), 판별 자기 행 하나의 manifest, local.conf. 첫 갱신이 출하본으로 채운다.
         fn new(harness: &str, template_dir: &str) -> UpdateHome {
             let dir = TempDir::new();
-            let root = dir.path().join("home");
-            let outside = dir.path().join("outside");
-            std::fs::create_dir_all(root.join(".project_manager/.local")).unwrap();
+            let base = plain(dir.path());
+            let root = base.join("home");
+            std::fs::create_dir_all(dest_path(&root, ".project_manager/.local")).unwrap();
+            #[cfg(unix)]
+            let outside = base.join("outside");
+            #[cfg(unix)]
             std::fs::create_dir_all(&outside).unwrap();
             // 설치가 깐 인스턴스 소유 파일(진입 문서·어댑터 설정)과 그 기록 항목(R6-05 설치 꼴).
             let mut document = pm_core::shipped_record::new_receipt_document();
@@ -367,18 +398,24 @@ mod tests {
             }
             let patch = ReceiptPatch { harnesses: Some(vec![if harness == "claude" { "claude" } else { "codex" }]), set, remove: Vec::new() };
             pm_core::shipped_record::apply_receipt_patch(&mut document, &patch).unwrap();
-            std::fs::write(root.join(RECEIPT), pm_core::shipped_record::render_install_receipt(&document)).unwrap();
+            std::fs::write(dest_path(&root, RECEIPT), pm_core::shipped_record::render_install_receipt(&document)).unwrap();
             std::fs::write(
-                root.join(".project_manager/engine.manifest"),
+                dest_path(&root, ".project_manager/engine.manifest"),
                 format!(".project_manager/engine.manifest    @source=templates/{template_dir}/.project_manager/engine.manifest\n"),
             )
             .unwrap();
-            std::fs::write(root.join(".project_manager/local.conf"), CONF).unwrap();
+            std::fs::write(dest_path(&root, ".project_manager/local.conf"), CONF).unwrap();
             std::fs::write(root.join(".gitignore"), "/.project_manager/.local/\n/.project_manager/install.json\n").unwrap();
-            let env = test_env(dir.path());
+            let env = test_env(&base);
             let home = crate::paths::home_at(&root, None, None).unwrap();
             sh(&env, &root, &["init", "-q"]);
-            UpdateHome { _dir: dir, outside, home, env }
+            UpdateHome {
+                _dir: dir,
+                #[cfg(unix)]
+                outside,
+                home,
+                env,
+            }
         }
 
         fn root(&self) -> &Path {
@@ -627,9 +664,10 @@ mod tests {
         assert_eq!(home.tree(), tree);
         let calls = Cell::new(0);
         let record_before = home.read(RECEIPT);
+        // 깃발을 보는 차례: 잠금 되풀이 앞·잠금 직후(둘), 쓰기 앞(하나), 파일마다 — 다섯째(둘째 파일 앞)에 선다.
         let stopped = home.run(UpdateOptions::default(), &|| {
             calls.set(calls.get() + 1);
-            calls.get() > 2
+            calls.get() > LOCK_CHECKS + 2
         });
         assert_eq!(stopped.exit, Exit::Interrupted);
         assert_eq!((home.read(ROLE), home.read(PLAYBOOK), home.read(RECEIPT)), (new_role.clone(), b"two\n".to_vec(), record_before.clone()));
@@ -664,6 +702,7 @@ mod tests {
         #[cfg(unix)]
         if !running_as_root() {
             use std::os::unix::fs::PermissionsExt;
+            const SKILL: &str = ".claude/skills/pm-bootstrap/SKILL.md";
             let skill_dir = home.path(".claude/skills/pm-bootstrap");
             let new_skill = home.read(SKILL);
             home.write(ROLE, b"edit\n");
@@ -690,6 +729,28 @@ mod tests {
             assert_eq!((healed.exit, healed.out.as_str()), (Exit::Success, "최신 — 변경 없음.\n"), "{}", healed.err);
             assert_eq!(home.records()[SKILL], ShippedEntry::EngineOwned { sha256: content_sha256(&new_skill) });
             assert!(home.temps().is_empty());
+        }
+
+        // 설치 기록의 임시 자리(`install.json.tmp`, R6-03 수정 `write_dest_atomic`)가 홈 밖 링크면 기록 쓰기를 거절한다: 엔진 오류 1(대상
+        // 경로), 기록 옛 값, 밖 파일 그대로. 링크를 치우고 다시 돌리면 쓰기 0 으로 기록이 맞춰진다.
+        #[cfg(unix)]
+        {
+            let temp = home.path(&format!("{RECEIPT}.tmp"));
+            std::fs::write(home.outside.join("receipt-victim"), "밖\n").unwrap();
+            std::os::unix::fs::symlink(home.outside.join("receipt-victim"), &temp).unwrap();
+            home.write(ROLE, b"receipt temp\n");
+            home.set_record(ROLE, &content_sha256(b"receipt temp\n"));
+            let record_before = home.read(RECEIPT);
+            let refused = home.update();
+            assert_eq!(refused.exit, Exit::Rejected, "{}", refused.out);
+            assert!(refused.err.starts_with(&format!("[엔진 오류] InstallReceiptError: 쓰기 실패({RECEIPT}): ")), "{}", refused.err);
+            assert_eq!((home.read(RECEIPT), home.read(ROLE)), (record_before, new_role.clone()));
+            assert_eq!(std::fs::read_to_string(home.outside.join("receipt-victim")).unwrap(), "밖\n");
+            std::fs::remove_file(&temp).unwrap();
+            let healed = home.update();
+            assert_eq!((healed.exit, healed.out.as_str()), (Exit::Success, "최신 — 변경 없음.\n"), "{}", healed.err);
+            assert_eq!(home.records()[ROLE], ShippedEntry::EngineOwned { sha256: content_sha256(&new_role) });
+            home.commit();
         }
 
         // 갱신 잠금 자리가 링크(홈 밖 파일)·폴더이거나 `.local` 이 링크면 거절하고 밖 파일은 그대로다.

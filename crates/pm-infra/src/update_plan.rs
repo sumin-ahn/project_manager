@@ -8,6 +8,7 @@
 
 use crate::ctx::Ctx;
 use crate::harness::contract::{ListingCtx, ModelListings};
+use crate::fs::FsError;
 use crate::install_files::{preflight_render_outputs, read_dest_bytes, DestError, DestRoot};
 use crate::install_receipt::InstallReceipt;
 use crate::manifest_store::is_board_separated;
@@ -29,7 +30,7 @@ use pm_core::update_rules::{
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const LF: &str = "\n";
@@ -169,7 +170,7 @@ fn dest_hash(root: &DestRoot, rel: &str) -> Result<Option<String>, PmError> {
     match read_dest_bytes(root, rel) {
         Ok(bytes) => Ok(Some(content_sha256(&bytes))),
         Err(error) if error.is_absent() => Ok(None),
-        Err(error) => Err(engine(error)),
+        Err(error) => Err(crate::update_apply::about_target(error, "읽기", rel)),
     }
 }
 
@@ -248,6 +249,73 @@ fn deletable(rel: &str, inputs: &PlanInputs) -> bool {
     })
 }
 
+/// 출하에서 빠진 경로(디스크에 무엇이 열리는 자리)의 이름 상태. 대소문자를 가리지 않는 파일 시스템(Windows, macOS 기본값)에서는 기록의
+/// `PM-BOOTSTRAP/SKILL.md` 가 계획의 `pm-bootstrap/SKILL.md` 와 같은 파일로 열리고, 그 파일을 지우면 계획의 파일이 지워진다. 그래서 지우기
+/// 판정 전에 계획 때 이름을 확인한다(쓰기 단계 `remove_dest_file` 의 정확한 이름 확인에서 거절이 나지 않게).
+enum DroppedName {
+    /// 계획한 경로(대소문자만 다름)와 같은 파일 — 이제 계획의 파일이라 기록에서만 뺀다.
+    SameAsPlanned,
+    /// 정확한 이름의 항목이 없는데 대소문자만 다른 다른 파일이 열린다 — 사용자 파일로 남기고 알린다(N2).
+    OtherCase,
+    /// 정확한 이름의 자기 파일 — 표 9-2 대로 판정한다.
+    Own,
+}
+
+fn dropped_name_state(root: &Path, rel: &str, planned: &BTreeSet<String>) -> Result<DroppedName, PmError> {
+    let folded = rel.to_lowercase();
+    for twin in planned.iter().filter(|planned| planned.to_lowercase() == folded) {
+        if same_file(&dest_path(root, rel), &dest_path(root, twin))? {
+            return Ok(DroppedName::SameAsPlanned);
+        }
+    }
+    Ok(if exact_name_exists(root, rel)? { DroppedName::Own } else { DroppedName::OtherCase })
+}
+
+/// 홈 상대 `/` 경로를 마디마다 이은 경로.
+fn dest_path(root: &Path, rel: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    path.extend(rel.split('/'));
+    path
+}
+
+/// 홈 아래 경로의 마디마다 부모 폴더 목록에 정확히 같은 이름이 있는가(자리 확인이 링크를 거절한 뒤에 부른다).
+fn exact_name_exists(root: &Path, rel: &str) -> Result<bool, PmError> {
+    let mut parent = root.to_path_buf();
+    for part in rel.split('/') {
+        let names = std::fs::read_dir(&parent).map_err(|error| engine(FsError::io(error, &parent)))?;
+        let mut found = false;
+        for name in names {
+            let name = name.map_err(|error| engine(FsError::io(error, &parent)))?;
+            found |= name.file_name() == std::ffi::OsStr::new(part);
+        }
+        if !found {
+            return Ok(false);
+        }
+        parent.push(part);
+    }
+    Ok(true)
+}
+
+/// 두 경로가 같은 파일인가 — 둘 다 열리고 장치·아이노드가 같다(Unix). 하나라도 없으면 다른 파일이다.
+#[cfg(unix)]
+fn same_file(left: &Path, right: &Path) -> Result<bool, PmError> {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::symlink_metadata(left), std::fs::symlink_metadata(right)) {
+        (Ok(left), Ok(right)) => Ok(left.dev() == right.dev() && left.ino() == right.ino()),
+        _ => Ok(false),
+    }
+}
+
+/// 두 경로가 같은 파일인가 — Windows 는 파일 ID 를 안정 API 로 읽지 못해, 실제 이름(대소문자 포함)으로 푼 최종 경로가 같은지 본다
+/// (`canonicalize` 는 GetFinalPathNameByHandle 이다). 하나라도 없으면 다른 파일이다.
+#[cfg(windows)]
+fn same_file(left: &Path, right: &Path) -> Result<bool, PmError> {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => Ok(left == right),
+        _ => Ok(false),
+    }
+}
+
 /// 계획 — 출하 파일마다 자리 확인·new·판정, 그 뒤 출하에서 빠진 경로. 자리 거절과 그리기 실패는 모아 돌려주고(쓰기 전 막는 조건), 원본
 /// 없음(`Missing` 이고 `@target-owned` 아님, 빌드가 막는 자리)·읽기 실패는 엔진 오류다.
 pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Result<UpdatePlan, PmError> {
@@ -291,7 +359,6 @@ pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Re
             files.push(PlannedFile { rel: dest.clone(), kind, new, new_sha256, dest_sha256, base, action, per_clone, executable });
         }
     }
-    let planned_folded: BTreeSet<String> = planned.iter().map(|rel| rel.to_lowercase()).collect();
     let mut dropped = Vec::new();
     let mut record_only = Vec::new();
     for (rel, entry) in inputs.records {
@@ -302,7 +369,7 @@ pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Re
             }
             continue;
         }
-        if planned_folded.contains(&rel.to_lowercase()) || !deletable(rel, &inputs) {
+        if !deletable(rel, &inputs) {
             dropped.push(DroppedFile { rel: rel.clone(), base: sha256.clone(), dest_sha256: None, action: FileAction::Forget });
             continue;
         }
@@ -310,7 +377,14 @@ pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Re
             continue;
         }
         let dest_sha256 = dest_hash(root, rel)?;
-        let action = judge_dropped(sha256, dest_sha256.as_deref());
+        let action = match dest_sha256 {
+            None => FileAction::Forget,
+            Some(_) => match dropped_name_state(root.path(), rel, &planned)? {
+                DroppedName::SameAsPlanned => FileAction::Forget,
+                DroppedName::OtherCase => FileAction::Release,
+                DroppedName::Own => judge_dropped(sha256, dest_sha256.as_deref()),
+            },
+        };
         dropped.push(DroppedFile { rel: rel.clone(), base: sha256.clone(), dest_sha256, action });
     }
     Ok(UpdatePlan { manifest: inputs.manifest, files, dropped, record_only, refusals, render_error })
@@ -515,6 +589,21 @@ mod tests {
         let leak = plan_with(&root, render_entries, vec![EntryShipping::Files(vec![("wiki/new-render.md".into(), leaky)])], &BTreeMap::new(), &[("project.name".into(), String::new())]).unwrap();
         assert!(leak.render_error.as_deref().is_some_and(|text| text.contains("project.name")), "{:?}", leak.render_error);
         assert!(!root.join("wiki/new-render.md").exists());
+
+        // `@render` 폴더 안: 텍스트는 확장자와 무관하게 그리고(토큰 채움), UTF-8 이 아닌 파일은 출하 바이트 그대로다. 새 파일은 원본 글의
+        // 줄 끝(CRLF 원본이면 CRLF)으로 쓴다(Python `test_render_dir_text_files_rendered_binary_copied`·
+        // `test_render_write_uses_source_notation_for_new_destination`).
+        let toml = shipped("templates/x/.claude/agents/d.toml", "description = \"{{PROJECT_NAME}}\"\r\n");
+        let binary = ShippedFile { key: "templates/x/.claude/agents/icon.bin", bytes: b"\xff\xfe\x00binary\x00", sha256: "-", executable: false };
+        let files = vec![(".claude/agents/d.toml".to_string(), toml), (".claude/agents/icon.bin".to_string(), binary)];
+        let conf = [("project.name".to_string(), "acme".to_string())];
+        let drawn = plan_with(&root, vec![entry(".claude/agents    @render")], vec![EntryShipping::Files(files)], &BTreeMap::new(), &conf).unwrap();
+        assert!(drawn.render_error.is_none(), "{:?}", drawn.render_error);
+        match &drawn.files[0].new {
+            NewContent::Text { text, new_file_newline } => assert_eq!((text.as_str(), *new_file_newline), ("description = \"acme\"\n", "\r\n")),
+            NewContent::Bytes(_) => panic!("텍스트 렌더 파일을 복사로 계획했다"),
+        }
+        assert!(matches!(&drawn.files[1].new, NewContent::Bytes(file) if file.bytes == b"\xff\xfe\x00binary\x00"));
 
         // 원본 없음(`@target-owned` 아님)은 엔진 오류.
         assert!(plan_with(&root, vec![entry("x")], vec![EntryShipping::Missing { target_owned: false }], &BTreeMap::new(), &[]).is_err());

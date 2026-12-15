@@ -325,6 +325,25 @@ pub fn empty_shipping_inventory_text(checkout: &str, subtree: &str, filesystem_f
 mod tests {
     use super::*;
 
+    /// 추가 하네스 구획 후보: `@render` 선언 전부(이름 공간 밖 포함)와 이름 공간 안 엔진 행에 `@target-owned` 를 붙이고, 이름 공간 밖 엔진 행과
+    /// 홈이 이미 가진 행은 빼며, 첫 낱말 차례다(Python `test_added_harness_manifest_lines_emits_all_variant_render`).
+    #[test]
+    fn added_harness_lines_emit_every_render_and_namespace_rows() {
+        let entries = parse_manifest_text(
+            ".fourth    @render\n.fourth/agents    @render\n.other    @render\n.fourth/plain.txt    @source=templates/fourth/.fourth/plain.txt\n.project_manager/tools/board.py\n",
+        );
+        let lines = added_harness_manifest_lines(&entries, &[".fourth"], "FOURTH.md", &BTreeSet::new());
+        let by_path: Vec<(&str, &str)> = lines.iter().map(|line| (first_word(line), line.as_str())).collect();
+        assert_eq!(by_path.iter().map(|(path, _)| *path).collect::<Vec<_>>(), [".fourth", ".fourth/agents", ".fourth/plain.txt", ".other"]);
+        let other = by_path[3].1;
+        assert!(other.contains("@render") && other.contains("@target-owned"), "{other}");
+        let engine = by_path[2].1;
+        assert!(!engine.contains("@render") && engine.contains("@target-owned") && engine.contains("@source=templates/fourth/.fourth/plain.txt"), "{engine}");
+        let owned: BTreeSet<String> = [".fourth/plain.txt".to_string()].into();
+        let lines = added_harness_manifest_lines(&entries, &[".fourth"], "FOURTH.md", &owned);
+        assert!(lines.iter().all(|line| first_word(line) != ".fourth/plain.txt"), "{lines:?}");
+    }
+
     #[test]
     fn markers_and_remap() {
         let entry = parse_manifest_line("  .opencode/agents  @render @source=templates/x  ").unwrap();

@@ -392,6 +392,48 @@ pub fn exclusive_file_lock<T>(
     result
 }
 
+/// `exclusive_file_lock` 과 같되 잠금을 막혀 기다리지 않는다 — `try_lock` 을 `retry_interval` 마다 되풀이하고 되풀이마다(잡은
+/// 직후에도 한 번) `interrupted` 를 본다. 끊겼으면 몸통을 돌리지 않고 `Ok(None)` 이다. 기다리는 동안 Ctrl+C 처리기가 신호를 깃발로
+/// 바꾸는 명령(`pm update`)이 막힌 잠금 호출 안에 갇히지 않게 하는 꼴이다. Windows 의 `try_lock` 은 `LockFileEx` 에
+/// `LOCKFILE_FAIL_IMMEDIATELY` 를 준 것이라 다른 핸들이 쥐었으면 바로 `WouldBlock` 이고, 콘솔 Ctrl+C 는 처리기가 깃발로 바꾸므로 같은
+/// 되풀이에서 멈춘다.
+pub fn exclusive_file_lock_interruptible<T>(
+    lock_path: &Path,
+    mode: u32,
+    retry_interval: std::time::Duration,
+    interrupted: &dyn Fn() -> bool,
+    body: impl FnOnce() -> Result<T, PmError>,
+) -> Result<Option<T>, PmError> {
+    let file = open_lock_file(lock_path, mode).map_err(EngineError::from)?;
+    loop {
+        if interrupted() {
+            return Ok(None);
+        }
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(retry_interval),
+            Err(std::fs::TryLockError::Error(error)) => return Err(lock_error_at(lock_path, false, error).into()),
+        }
+    }
+    let result = if interrupted() { Ok(None) } else { body().map(Some) };
+    if let Err(error) = file.unlock() {
+        let release = lock_error_at(lock_path, true, error);
+        return Err(match &result {
+            Ok(_) => release,
+            Err(body_error) => release.caused_by(body_failure_line(body_error)),
+        }
+        .into());
+    }
+    result
+}
+
+/// 잠금·해제 실패 글(경로 없는 fcntl·LockFileEx 꼴) 끝에 잠금 파일 경로를 붙인다.
+fn lock_error_at(lock_path: &Path, release: bool, error: std::io::Error) -> EngineError {
+    let mut engine = EngineError::from(FsError::Lock { release, error });
+    engine.detail = format!("{} ({})", engine.detail, lock_path.display());
+    engine
+}
+
 fn open_lock_file(lock_path: &Path, mode: u32) -> Result<std::fs::File, FsError> {
     if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| FsError::io(e, parent))?;
