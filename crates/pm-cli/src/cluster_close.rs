@@ -7,7 +7,9 @@
 //!
 //! Python 판과 다르게 가는 곳(설계 13장): 옛 인자·복구 문 없음(D1), open·전원 done 막음 없음(D2), `.git` 없는 대여 슬롯은 git 0회로
 //! 엔진 오류(D3), 재배치 충돌·머지 실패를 그대로 둠(D4·D5), dry-run 재배치 판정이 4단계가 커밋할 경로를 뺌(D6), 커밋 단계가 남은
-//! 경로를 올린 뒤 커밋(D7), `rounds resolve`·board 완료·조회의 엔진 오류는 그대로 올림(D9·D10·D13), Ctrl+C 는 단계 경계에서 130(D11).
+//! 경로를 올린 뒤 커밋(D7), `rounds resolve`·board 완료·조회의 엔진 오류는 그대로 올림(D9·D10·D13), Ctrl+C 는 단계 경계에서 130(D11),
+//! 작업 트리·통합 트리에 git 이 도중에 멈춘 작업(진행 중 표지, 풀리지 않은 충돌 항목)이 있으면 선검사가 막음(D17, Python 판은 그
+//! 위에서 커밋한다), 7단계가 엔진 오류에서도 진행 기록을 되돌림(D18).
 
 use crate::board_ticket::{review_completion_of, review_resolution_input, round_completion_problems};
 use crate::delegate_review::rounds_resolve;
@@ -52,6 +54,11 @@ const BOARD_POINTER_PATH: &str = ".project_manager/board";
 const SUBMODULE_MODE: &str = "160000";
 /// `merge-base --is-ancestor` 의 "조상이 아니다" 종료 코드.
 const NOT_ANCESTOR: i32 = 1;
+/// git 이 도중에 멈춘 작업의 표지(`git rev-parse --git-path <이름>` 자리). 하나라도 있으면 그 트리에서 커밋·재배치·머지를 하지
+/// 않는다(D17, PM 판단 7). 색인의 풀리지 않은 충돌 항목은 `ls-files --unmerged` 로 따로 본다.
+const IN_PROGRESS_MARKERS: [&str; 6] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
+/// 풀리지 않은 충돌 항목을 막는 글에 적는 이름.
+const UNMERGED_ENTRIES: &str = "풀리지 않은 충돌 항목";
 /// 묶음 기록의 브랜치 칸.
 const BRANCH_KEY: &str = "branch";
 const BASE_BRANCH_KEY: &str = "base_branch";
@@ -629,6 +636,7 @@ impl<'a> Closer<'a> {
         if let Some(wrong) = self.wrong_branch_reason(tree, source)? {
             reasons.push(wrong);
         }
+        reasons.extend(self.in_progress_reason(tree)?);
         Ok(reasons)
     }
 
@@ -661,7 +669,57 @@ impl<'a> Closer<'a> {
                 display(target.path())
             ));
         }
+        reasons.extend(self.in_progress_reason(target.path())?);
         Ok(reasons)
+    }
+
+    /// 그 트리에 git 이 도중에 멈춘 작업이 있는가 — 있으면 표지 이름을 든 막는 사유(D17). 되돌리지 않는다(푸는 것은 사람이 한다).
+    /// `rev-parse`·`ls-files` 의 0 밖 종료와 표지 자리 읽기의 OS 오류는 "표지 없음" 이 아니라 관측 실패다.
+    fn in_progress_reason(&self, tree: &Path) -> CloseResult<Option<String>> {
+        let mut args = vec!["rev-parse"];
+        for marker in IN_PROGRESS_MARKERS {
+            args.extend(["--git-path", marker]);
+        }
+        let (rc, out) = self.git_stdout(tree, &args)?;
+        let places: Vec<&str> = py_splitlines(&out, false);
+        if rc != 0 || places.len() != IN_PROGRESS_MARKERS.len() {
+            return Err(observation(format!(
+                "진행 중 표지 자리를 관측하지 못했다 ({} · git rev-parse rc={rc}): {}",
+                display(tree),
+                py_rstrip(&out)
+            )));
+        }
+        let mut found: Vec<&str> = Vec::new();
+        for (marker, place) in IN_PROGRESS_MARKERS.iter().zip(places) {
+            // git 은 작업 트리 기준 상대 경로나 절대 경로(`/` 구분)를 준다. `join` 은 절대 경로면 그 경로를 쓴다.
+            let path = tree.join(place);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => found.push(marker),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(observation(format!("진행 중 표지 {marker} 를 읽지 못했다 ({}): {error}", display(&path))));
+                }
+            }
+        }
+        let (rc, out) = self.git_stdout(tree, &["ls-files", "--unmerged", "-z"])?;
+        if rc != 0 {
+            return Err(observation(format!(
+                "풀리지 않은 충돌 항목을 관측하지 못했다 ({} · git ls-files rc={rc}): {}",
+                display(tree),
+                py_rstrip(&out)
+            )));
+        }
+        if !out.is_empty() {
+            found.push(UNMERGED_ENTRIES);
+        }
+        if found.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "{} 에 git 이 도중에 멈춘 작업이 있다({}) — 종결은 그 위에서 커밋·재배치·머지를 하지 않는다. 그 트리에서 마치거나 되돌린 뒤 다시 실행하라.",
+            display(tree),
+            found.join(", ")
+        )))
     }
 
     // ── 관측 ────────────────────────────────────────────────────────
@@ -1031,8 +1089,9 @@ impl<'a> Closer<'a> {
         Ok(StepOutcome::Done)
     }
 
-    /// board-git 기록과 PM 홈 커밋(`_step_board`). 종결 표시(`closed`)를 먼저 쓰고 두 커밋 가운데 하나라도 실패하면 이 단계 직전
-    /// 값으로 되돌린다.
+    /// board-git 기록과 PM 홈 커밋(`_step_board`). 종결 표시(`closed`)를 먼저 쓰고 두 커밋 가운데 하나라도 막히거나 오류로 끝나면
+    /// 이 단계 직전 값으로 되돌린 뒤 원래의 막는 글이나 오류를 그대로 올린다. Python 판은 막힘과 관측 실패에서만 되돌리고 그 밖의
+    /// 예외에서는 `closed` 를 남긴다(D18). 되돌리기 자체가 실패하면 그 오류가 원래 글을 대신하고 `closed` 가 남는다(Python 판과 같다).
     fn step_board(&self) -> CloseResult<StepOutcome> {
         let paths = self.board_git_paths()?;
         let previous = load_cluster(&self.ctx.home, self.cluster, self.out())?;

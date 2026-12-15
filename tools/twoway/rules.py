@@ -142,13 +142,16 @@
   시작 상태와 같을 때.
   D4 재배치 충돌을 그대로 둠: 두 판 1, 표준 출력 같음, 두 표준 오류가 git 글(G)만 같은 두 꼴(`재배치 충돌 — 원상 복구했다. …: G`,
   `재배치 충돌 — 그대로 두었다(<트리>). …: G`)일 때. 끝 상태의 작업 트리 칸(상태·index·진행 중 표지·HEAD)과 코드 커밋 목록은 Python 표지가
-  없고 Rust 표지가 `rebase-merge` 하나일 때만 빼고 맞댄다.
+  없고 Rust 표지가 `rebase-merge` 하나이며 Python 코드 커밋 목록이 Rust 목록 안에 같은 차례로(메시지·부모·바뀐 경로·트리가 모두 같게)
+  있을 때만 빼고 맞댄다.
   D5 머지 실패를 그대로 둠: D4 와 같은 꼴(`머지 충돌 — 원상 복구했다(merge --abort). …: G`, `머지 실패 — 그대로 두었다(<트리>). …: G`)에서
   통합 트리 칸을 Rust 표지가 `MERGE_HEAD` 하나일 때만 뺀다.
   D6 dry-run 계획 끝까지: dry-run 인자이고 Python 1·Rust 0, Python 표준 오류가 `[5/7]` 남은 변경 막음 두 줄뿐, Rust 표준 오류 없음, Python
   표준 출력이 Rust 표준 출력의 앞부분이고 나머지에 `git rebase` 계획 줄이 있을 때.
   D7 커밋 단계가 남은 경로를 올림: Python 1·Rust 0, Python 표준 오류가 `[4/7]` 의 `error: pathspec '…' did not match any file(s) known to git`
-  커밋 실패 두 줄뿐, Python 표준 출력이 Rust 표준 출력의 앞부분일 때. 끝 상태는 맞대지 않고 Rust 묶음 기록이 `status: closed` 인지만 본다.
+  커밋 실패 두 줄뿐, Python 표준 출력이 Rust 표준 출력의 앞부분일 때. 끝 상태는 맞대지 않고 Rust 끝 상태가 끝난 꼴인지 본다(묶음 기록
+  closed, 저장소 넷 깨끗, 표지 없음, 작업 트리 HEAD 가 묶음 브랜치, 멤버마다 log 머리 기록 하나, 멤버 명세가 done 폴더에만, board·PM 홈·
+  코드의 새 커밋 메시지가 `_CLOSE_COMPLETED_MESSAGES` 와 같음).
   D8 묶음 ID 꼴: `--cluster` 값이 `C-` 로 시작하지 않고 Rust 2·표준 출력 없음·clap 꼴 표준 오류가 `--cluster는 board 묶음 기록 id 형식이어야
   합니다` 를 들며 Rust 끝 상태가 시작 상태와 같을 때.
   D10 board 완료 엔진 오류: 두 판 1, Python 표준 출력이 Rust 표준 출력에서 `[2/4]` 의 받아 둔 빈 줄(`  `)을 board 완료 traceback 으로 바꾼
@@ -1608,6 +1611,13 @@ _CLOSE_TAIL_RE = re.compile(r"^\[완료\] (T-[0-9]+) 기록 완료\.[^\n]*$", re
 _CLOSE_WARNING_COUNT_RE = re.compile(r"^\s*⚠ (?:\[[^\]\n]*\] )?(남은 미스테이지 변경|스코프 밖 staged) ([0-9]+)건", re.M)
 _CLOSE_COMPLETED_AT_RE = re.compile(r"completed_at: '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\+00:00'")
 _CLOSE_WORK_KEYS = ("work status", "work index", "work markers", "work head")
+# D7 처럼 Rust 만 끝까지 간 사례의 저장소마다 새 커밋 메시지(실행 전 커밋 뒤, 위상 차례). 코드의 첫 커밋은 재배치로 다시 쓴 사례
+# 꼴의 개발자 커밋이다.
+_CLOSE_COMPLETED_MESSAGES = {
+    "board": ["complete T-0007\n", "complete T-0008\n", "C-rc board — rc\n"],
+    "home": ["C-rc board — rc\n"],
+    "code": ["T-0007 developer 산출\n", "종결 대상 하나\n", "종결 대상 둘\n", "C-rc merge — rc\n"],
+}
 _CLOSE_INTEGRATION_KEYS = ("integration status", "integration index", "integration markers")
 
 
@@ -1719,9 +1729,21 @@ def _close_completed_end(state: dict) -> str | None:
     for ticket in ("T-0007", "T-0008"):
         if state["log"].count(f"| [[{ticket}]] — ") != 1:
             return f"{ticket} log 머리 기록 수"
-    if [commit["message"] for commit in state.get("code commits", [])][-1:] != ["C-rc merge — rc\n"]:
-        return "코드 머지 커밋"
+    tickets = state["tickets"]
+    for ticket in ("T-0007", "T-0008"):
+        places = sorted(key.split("/", 1)[0] for key in tickets if key.split("/", 1)[-1].startswith(f"{ticket}-"))
+        if places != ["done"]:
+            return f"{ticket} 명세 자리 {places}"
+    for name, expected in _CLOSE_COMPLETED_MESSAGES.items():
+        if [commit["message"] for commit in state.get(f"{name} commits", [])] != expected:
+            return f"{name} 새 커밋 메시지"
     return None
+
+
+def _close_is_subsequence(part: list, whole: list) -> bool:
+    """`part` 의 항목이 모두 같은 차례로 `whole` 안에 있는가(항목은 메시지·부모·바뀐 경로·트리가 모두 같아야 한다)."""
+    remaining = iter(whole)
+    return all(any(item == candidate for candidate in remaining) for item in part)
 
 
 def explain_close(python: dict, rust: dict) -> tuple[str, list[str] | None, str | None]:
@@ -1750,6 +1772,8 @@ def explain_close(python: dict, rust: dict) -> tuple[str, list[str] | None, str 
     if "작업 트리 남김" in modes:
         if python_end.get("work markers") != [] or rust_end.get("work markers") != ["rebase-merge"]:
             return "설명 안 된 차이", None, "D4 진행 중 표지"
+        if not _close_is_subsequence(python_end.get("code commits", []), rust_end.get("code commits", [])):
+            return "설명 안 된 차이", None, "D4 Python 코드 커밋이 Rust 목록 안에 같은 차례로 없다"
         for key in (*_CLOSE_WORK_KEYS, "code commits"):
             python_end.pop(key, None)
             rust_end.pop(key, None)
@@ -1788,8 +1812,12 @@ def _close_self_check_pairs() -> list:
     rebase_rs = ("\n[중단] 재배치 충돌 — 그대로 두었다({W}/w). 그 트리에서 충돌을 해소해 `git rebase --continue` 로 끝내거나 `git rebase --abort` 로 "
                  "되돌린 뒤 다시 실행하라: ")
     left = dict(state, **{"work markers": ["rebase-merge"]})
+    slot = {"message": "종결 대상 둘\n", "parents": ["a" * 40], "changes": "A\tsrc/b.py\n", "tree": "b" * 40}
+    rebased = {"message": "T-0007 developer 산출\n", "parents": ["c" * 40], "changes": "A\tsrc/a.py\n", "tree": "d" * 40}
     tb = "  Traceback (most recent call last):\n  File \"x\", line 1\nFileExistsError: [Errno 17] File exists: 'd'\n"
-    closed = dict(state, log="| [[T-0007]] — a\n| [[T-0008]] — b\n", **{"work head": "task/rc", "code commits": [{"message": "C-rc merge — rc\n"}]},
+    messages = {f"{name} commits": [{"message": message} for message in listed] for name, listed in _CLOSE_COMPLETED_MESSAGES.items()}
+    done_tickets = {"clusters/C-rc.md": "status: closed\n", "done/T-0007-x.md": "a", "done/T-0008-x.md": "b"}
+    closed = dict(state, tickets=done_tickets, log="| [[T-0007]] — a\n| [[T-0008]] — b\n", **{"work head": "task/rc"}, **messages,
                   **{f"{name} {kind}": "" for name in ("home", "board", "work", "integration") for kind in ("status", "index")},
                   **{f"{name} markers": [] for name in ("home", "board")})
     abort = ("\n[중단] board.py complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n\n[중단] T-1 완료 기록이 중단됐다 (rc=1) — 위 사유.\n")
@@ -1821,6 +1849,18 @@ def _close_self_check_pairs() -> list:
          "설명 안 된 차이"),
         (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)]),
                        side([run(finish, 1, "o", rebase_rs + git_text + resume5)], end=left))[:2], ("알려진 차이", [RULE_CLOSE_REBASE_LEFT])),
+        # D4 는 Python 코드 커밋이 Rust 목록 안에 같은 차례로 있을 때만 설명한다(슬롯 커밋 메시지가 다르면 차이).
+        (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)], end=dict(state, **{"code commits": [slot]})),
+                       side([run(finish, 1, "o", rebase_rs + git_text + resume5)], end=dict(left, **{"code commits": [rebased, slot]})))[:2],
+         ("알려진 차이", [RULE_CLOSE_REBASE_LEFT])),
+        (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)], end=dict(state, **{"code commits": [slot]})),
+                       side([run(finish, 1, "o", rebase_rs + git_text + resume5)],
+                            end=dict(left, **{"code commits": [rebased, dict(slot, message="다른 제목\n")]})))[0], "설명 안 된 차이"),
+        # D7 의 Rust 끝 상태에서 멤버 명세가 done 이 아니면(claimed 로 남음) 설명하지 않는다.
+        (explain_close(side([run(finish, 1, "a\n", "\n[중단] T-1 커밋 실패 (rc=1): error: pathspec 'n.py' did not match any file(s) known to git\n" + resume4)]),
+                       side([run(finish, 0, "a\n[완료] C-rc 종결 완료.\n", "")],
+                            end=dict(closed, tickets={"clusters/C-rc.md": "status: closed\n", "claimed/T-0007-x.md": "a", "done/T-0008-x.md": "b"})))[0],
+         "설명 안 된 차이"),
         # git 글이 다르거나 Rust 에 진행 중 표지가 없으면 설명하지 않는다.
         (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)]),
                        side([run(finish, 1, "o", rebase_rs + "다른 글\n" + resume5)], end=left))[0], "설명 안 된 차이"),

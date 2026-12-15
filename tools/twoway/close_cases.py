@@ -36,12 +36,15 @@ REVIEW_DAY = "2026-12-11"
 FIXED_GIT = {"GIT_AUTHOR_NAME": "synth", "GIT_AUTHOR_EMAIL": "synth@example.com", "GIT_COMMITTER_NAME": "synth",
              "GIT_COMMITTER_EMAIL": "synth@example.com", "GIT_AUTHOR_DATE": "2026-12-11T00:00:00+00:00",
              "GIT_COMMITTER_DATE": "2026-12-11T00:00:00+00:00"}
+# 확인 명령은 셸 없이 띄운다(Windows 에는 `echo` 실행 파일이 없다). 기대값 `git version` 은 어느 언어 설정에서도 같은 글이다.
+FIX_COMMAND = "git --version"
+STALE_COMMAND = "git rev-parse --is-inside-work-tree"
 LEASES = ('{"leases": [{"slot": "work/code_1", "repo": "code", "session": "t1", "state": "leased", "role": "work"}, '
           '{"slot": "work/code_2", "repo": "code", "session": "t1", "state": "leased", "role": "work"}], "tasks": [{"name": "t1"}]}')
 MARKERS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "index.lock")
 FINDING = ('{"id":"F-001","class":"implementation-defect","severity":"must-fix","authority":"티켓 §목표","evidence":"F-001 관측",'
            '"recommendation":"F-001 권고","fix_contract":{"location":"src/a.py:1","failure":"F-001 관측","design":"F-001 수정",'
-           '"test":"F-001 회귀","command":"echo hi","expected":"hi"},"design_change":false}')
+           '"test":"F-001 회귀","command":"git --version","expected":"git version"},"design_change":false}')
 DISPOSITION = ('\n```pm-review-disposition-v1\n{"version":1,"reviewer_role":"code-reviewer","reviewer_ordinal":3,"dispositions":'
                '[{"id":"F-001","decision":"accepted","reason":"PM accepted 근거","scope":"F-001 범위","prerequisite":""}]}\n```\n')
 
@@ -88,7 +91,7 @@ def fix_round(command: str) -> str:
     return (f"## 구현 보충 (developer · {REVIEW_DAY})\n\n## 변경 파일\n- `src/a.py`: fix\n\n## 신규 테스트\n- 1개\n\n## 회귀\n"
             "- 커맨드: `echo`\n- 결과: 1 passed\n\n## DoD evidence\n- 완료: 됨\n\n## 민감도\n- N/A\n\n```pm-review-verify-v1\n"
             f"{{\"version\":1,\"verifications\":[{{\"id\":\"F-001\",\"machine_verifiable\":true,\"command\":\"{command}\","
-            "\"expected\":\"hi\",\"before\":\"옛 값\",\"reason\":\"\"}]}\n```\n")
+            "\"expected\":\"git version\",\"before\":\"옛 값\",\"reason\":\"\"}]}\n```\n")
 
 
 class Home:
@@ -200,7 +203,7 @@ def make_home(folder: Path, environment: dict[str, str], tools: Path | None, fin
         write(home.rounds(ticket) / "02-developer.md", developer_round(path))
         write(home.rounds(ticket) / "03-code-reviewer.md", review_round(finding and ticket == "T-0007"))
     if finding:
-        write(home.rounds("T-0007") / "04-developer.md", fix_round("echo hi"))
+        write(home.rounds("T-0007") / "04-developer.md", fix_round(FIX_COMMAND))
         spec = home.spec("T-0007")
         write(spec, read(spec) + DISPOSITION)
     home.commit_board("tickets")
@@ -231,12 +234,12 @@ def nothing_to_commit(home: Home) -> None:
 
 def stale_resolve(home: Home) -> None:
     path = home.rounds("T-0007") / "04-developer.md"
-    write(path, read(path).replace('"command":"echo hi"', '"command":"echo bye"'))
+    write(path, read(path).replace(f'"command":"{FIX_COMMAND}"', f'"command":"{STALE_COMMAND}"'))
     home.commit_board("bye")
 
 
 def fresh_resolve(home: Home) -> None:
-    write(home.rounds("T-0007") / "04-developer.md", fix_round("echo hi"))
+    write(home.rounds("T-0007") / "04-developer.md", fix_round(FIX_COMMAND))
     home.commit_board("hi")
 
 

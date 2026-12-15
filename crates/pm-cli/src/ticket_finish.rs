@@ -4,7 +4,8 @@
 //! 차례: 인자 순수 검사(대상 하나, `--task` 있음, `--cluster` 의 `C-` 꼴 — 실패는 clap 꼴 종료 2) → Ctrl+C 처리기 → 틀린 저장소
 //! 가드 → task 이름 검사 → 티켓이면 그 묶음으로 → 종결. 처리기를 건 뒤의 종료 코드는 `cluster_close::settle` 한 자리가 정한다.
 //! Python 판과 다르게 가는 곳: `--section`·복구 인자·`--repo`/`--slot`·`--no-pytest` 는 모르는 인자(D1), 순수 검사가 가드보다
-//! 먼저이고 글은 clap 꼴(D14), 도움말은 clap 꼴(D15), `C-` 꼴이 아닌 묶음 ID 는 종료 2(D8).
+//! 먼저이고 글은 clap 꼴(D14), 도움말은 clap 꼴(D15), `C-` 꼴이 아닌 묶음 ID 는 종료 2(D8), 빈 `--task ""` 는 task 이름 판정에서
+//! `[중단] 부적합 task 명 ''` 로 종료 1(D16, Python 은 빈 값을 옮기지 않은 복구 문 갈래로 보낸다).
 
 use crate::cli::{flag, value};
 use crate::cluster_close::{run_close, settle, CloseRequest};

@@ -242,10 +242,12 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
 - D1 옛 인자·복구 인자, D8 묶음 ID 꼴: Rust 는 clap 오류 2 로 거절한다. Rust 끝 상태가 시작 상태와 같아야 한다.
 - D3 `.git` 없는 대여 슬롯: Rust 는 그 폴더에서 git 을 돌리지 않고 엔진 오류다. Rust 끝 상태가 시작 상태와 같아야 한다.
 - D4 재배치 충돌, D5 머지 실패: Rust 는 진행 중 상태를 그대로 둔다. git 글이 같고 Rust 진행 중 표지가 `rebase-merge`·`MERGE_HEAD`
-  하나일 때만 그 트리의 상태·index·표지·HEAD(D4 는 코드 커밋 목록도)를 빼고 맞댄다.
+  하나일 때만 그 트리의 상태·index·표지·HEAD 를 빼고 맞댄다. D4 의 코드 커밋 목록은 Python 목록이 Rust 목록 안에 같은 차례로(메시지·
+  부모·바뀐 경로·트리가 모두 같게) 있을 때만 뺀다.
 - D6 dry-run 계획 끝까지: Python 출력이 Rust 출력의 앞부분이고 나머지에 재배치 계획 줄과 dry-run 끝 줄이 있을 때.
 - D7 커밋 단계가 남은 경로를 올림: Python 은 `pathspec` 오류로 4단계에서 멈추고 Rust 는 끝까지 간다. 끝 상태는 맞대지 않고 Rust 끝
-  상태가 끝난 꼴(묶음 기록 closed, 저장소 넷 깨끗, 표지 없음, 멤버마다 log 머리 기록 하나, 코드 머지 커밋)인지 본다.
+  상태가 끝난 꼴(묶음 기록 closed, 저장소 넷 깨끗, 표지 없음, 멤버마다 log 머리 기록 하나, 멤버 명세가 done 폴더에만, board·PM 홈·
+  코드의 새 커밋 메시지가 정해 둔 목록과 같음)인지 본다.
 - D10 board 완료 엔진 오류, D12 `[완료]` 꼬리 건수, D14 인자 오류 글 꼴, D15 도움말 꼴.
 - 완료 시각: board 명세의 `completed_at` 은 값 수가 같고 차가 60초 안일 때만 Python 값을 Rust 값으로 둔다(알려진 차이로 세지 않는다).
 

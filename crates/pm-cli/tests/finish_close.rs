@@ -22,6 +22,9 @@ use pm_infra::out::Out;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// 제품 상수 `IN_PROGRESS_MARKERS` 와 같은 표지 이름(시험이 상태를 바이트로 견줄 때 본다).
+const IN_PROGRESS: [&str; 6] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
+
 const TASK: &str = "t1";
 const CLUSTER: &str = "C-rc";
 const CLUSTER_BRANCH: &str = "task/rc";
@@ -47,6 +50,11 @@ fn temp_root(tag: &str) -> Tmp {
     let root = plain_path(path.canonicalize().unwrap());
     std::fs::write(root.join("gitconfig"), GITCONFIG_TEXT).unwrap();
     Tmp(root)
+}
+
+/// `/` 로 적은 상대 경로를 마디마다 `join` 한 경로(제품이 찍는 경로와 같은 구분자가 되게, Windows 에서 `\\` 와 `/` 가 섞이지 않게).
+fn under(base: &Path, relative: &str) -> PathBuf {
+    relative.split('/').fold(base.to_path_buf(), |path, part| path.join(part))
 }
 
 /// 대여 행 하나(task t1 이 빌린 작업 폴더).
@@ -80,7 +88,7 @@ fn developer_round(path: &str) -> String {
     format!("## 구현 (developer · {REVIEW_DAY})\n\n## 변경 파일\n- `{path}`: 구현\n\n## 신규 테스트\n- 없음\n\n## 회귀\n- 커맨드: `echo`\n- 결과: 1 passed\n\n## DoD evidence\n- 완료: 됨\n\n## 민감도\n- N/A\n")
 }
 
-const FINDING: &str = r#"{"id":"F-001","class":"implementation-defect","severity":"must-fix","authority":"티켓 §목표","evidence":"F-001 관측","recommendation":"F-001 권고","fix_contract":{"location":"src/a.py:1","failure":"F-001 관측","design":"F-001 수정","test":"F-001 회귀","command":"echo hi","expected":"hi"},"design_change":false}"#;
+const FINDING: &str = r#"{"id":"F-001","class":"implementation-defect","severity":"must-fix","authority":"티켓 §목표","evidence":"F-001 관측","recommendation":"F-001 권고","fix_contract":{"location":"src/a.py:1","failure":"F-001 관측","design":"F-001 수정","test":"F-001 회귀","command":"git --version","expected":"git version"},"design_change":false}"#;
 
 fn review_round(with_finding: bool) -> String {
     let (findings, mustfix, verdict, count) = if with_finding { (FINDING, "- F-001", "반려", 1) } else { ("", "- 없음", "통과", 0) };
@@ -91,7 +99,7 @@ fn review_round(with_finding: bool) -> String {
 
 fn fix_round() -> String {
     format!(
-        "## 구현 보충 (developer · {REVIEW_DAY})\n\n## 변경 파일\n- `src/a.py`: fix\n\n## 신규 테스트\n- 1개\n\n## 회귀\n- 커맨드: `echo`\n- 결과: 1 passed\n\n## DoD evidence\n- 완료: 됨\n\n## 민감도\n- N/A\n\n```pm-review-verify-v1\n{{\"version\":1,\"verifications\":[{{\"id\":\"F-001\",\"machine_verifiable\":true,\"command\":\"echo hi\",\"expected\":\"hi\",\"before\":\"옛 값\",\"reason\":\"\"}}]}}\n```\n"
+        "## 구현 보충 (developer · {REVIEW_DAY})\n\n## 변경 파일\n- `src/a.py`: fix\n\n## 신규 테스트\n- 1개\n\n## 회귀\n- 커맨드: `echo`\n- 결과: 1 passed\n\n## DoD evidence\n- 완료: 됨\n\n## 민감도\n- N/A\n\n```pm-review-verify-v1\n{{\"version\":1,\"verifications\":[{{\"id\":\"F-001\",\"machine_verifiable\":true,\"command\":\"git --version\",\"expected\":\"git version\",\"before\":\"옛 값\",\"reason\":\"\"}}]}}\n```\n"
     )
 }
 
@@ -137,7 +145,7 @@ impl Fx {
         Fx::build(tag, false)
     }
 
-    /// T-0007 에 must-fix F-001(수정 계약 `echo hi`/`hi`)과 수정 라운드·처분이 있는 묶음(처분 단계가 확인을 기입한다).
+    /// T-0007 에 must-fix F-001(수정 계약 `git --version`/`git version`. 확인 명령은 셸 없이 띄우므로 Windows 에 없는 `echo` 를 쓰지 않는다)과 수정 라운드·처분이 있는 묶음(처분 단계가 확인을 기입한다).
     fn with_finding(tag: &str) -> Fx {
         Fx::build(tag, true)
     }
@@ -151,8 +159,8 @@ impl Fx {
             env: common::engine_env(&tmp),
             board: board.clone(),
             bare: root.join(".repos").join("code.git"),
-            work: root.join(WORK_SLOT),
-            integration: root.join(INTEGRATION_SLOT),
+            work: under(&root, WORK_SLOT),
+            integration: under(&root, INTEGRATION_SLOT),
             root: root.clone(),
             tmp,
         };
@@ -216,7 +224,7 @@ impl Fx {
     }
 
     fn leases_file(&self) -> PathBuf {
-        self.root.join(".project_manager/.local/worktree-leases.json")
+        under(&self.root, ".project_manager/.local/worktree-leases.json")
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
@@ -374,7 +382,7 @@ impl Fx {
     }
 
     fn log(&self) -> String {
-        std::fs::read_to_string(self.root.join(".project_manager/wiki/log/current.md")).unwrap()
+        std::fs::read_to_string(under(&self.root, ".project_manager/wiki/log/current.md")).unwrap()
     }
 
     fn leases(&self) -> String {
@@ -393,6 +401,34 @@ impl Fx {
             }
         }
         found
+    }
+
+    /// 진행 중 상태의 바이트 — 표지 자리마다 있음과 내용(폴더면 그 아래 파일 목록), 색인의 풀리지 않은 항목, HEAD 가 든 브랜치.
+    fn in_progress_view(&self, tree: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut found = Vec::new();
+        for marker in IN_PROGRESS {
+            let path = self.marker_path(tree, marker);
+            let bytes = if path.is_dir() {
+                let mut inner = Vec::new();
+                collect(&path, &path, &mut inner);
+                format!("폴더 {:?}", inner).into_bytes()
+            } else {
+                match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => "(없음)".as_bytes().to_vec(),
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            };
+            found.push((format!("{} {marker}", tree.display()), bytes));
+        }
+        found.push((format!("{} unmerged", tree.display()), self.git(tree, &["ls-files", "--unmerged", "-z"]).into_bytes()));
+        found.push((format!("{} HEAD ref", tree.display()), git_run(&self.tmp, tree, &["symbolic-ref", "-q", "HEAD"]).out.into_bytes()));
+        found
+    }
+
+    /// 그 트리의 표지 자리(`git rev-parse --git-path`).
+    fn marker_path(&self, tree: &Path, marker: &str) -> PathBuf {
+        tree.join(self.git(tree, &["rev-parse", "--git-path", marker]).trim())
     }
 
     /// `state` 에서 `.git` 을 잃은 폴더 하나를 저장소 목록에서 뺀 것(그 폴더의 git 은 위 저장소로 올라가므로 부르지 않는다).
@@ -422,6 +458,9 @@ impl Fx {
             }
         }
         found.push(("remote".into(), self.git(&self.tmp.0.join("board.git"), &["for-each-ref"]).into_bytes()));
+        for tree in [&self.work, &self.integration] {
+            found.extend(self.in_progress_view(tree));
+        }
         found
     }
 }
@@ -812,7 +851,8 @@ fn close_preflight_reports_no_duplicate_reason() {
     assert!(!run.err.contains("[통합 브랜치 머지]"), "{}", run.err);
 }
 
-/// Python `t0962_finish_without_task_stops_before_writes`·D8·D1: 인자 오류는 종료 2 이고 아무것도 바꾸지 않는다.
+/// Python `t0962_finish_without_task_stops_before_writes`·D8·D1·D16: 인자 오류는 종료 2, 부적합 task 이름(빈 이름 포함)은 종료 1 이고
+/// 아무것도 바꾸지 않는다.
 #[test]
 fn argument_errors_stop_before_any_write() {
     let fx = Fx::new("args");
@@ -828,7 +868,8 @@ fn argument_errors_stop_before_any_write() {
         assert_eq!(run.code, 2, "{args:?}\n{}\n{}", run.out, run.err);
         assert!(run.err.starts_with("error: "), "{args:?}: {}", run.err);
     }
-    for (task, reason) in [("../x", "부적합 task 명 '../x' — "), ("code_1", "부적합 task 명 'code_1' — ")] {
+    // 빈 이름은 task 이름 판정에서 멈춘다(D16, Python 은 복구 문 갈래).
+    for (task, reason) in [("../x", "부적합 task 명 '../x' — "), ("code_1", "부적합 task 명 'code_1' — "), ("", "부적합 task 명 '' — ")] {
         let run = fx.pm(&["--cluster", CLUSTER, "--task", task]);
         assert_eq!(run.code, 1, "{}", run.err);
         assert!(run.err.starts_with(&format!("\n[중단] {reason}")), "{}", run.err);
@@ -847,7 +888,7 @@ fn argument_errors_stop_before_any_write() {
 fn ticket_finish_from_worktree_fails_loud_no_stray_log() {
     let fx = Fx::new("guard");
     for status in ["open", "claimed", "done"] {
-        write(&fx.work.join(".project_manager/wiki/tickets").join(status).join(".gitkeep"), "");
+        write(&under(&fx.work, ".project_manager/wiki/tickets").join(status).join(".gitkeep"), "");
     }
     let before = fx.state();
     let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &fx.tmp);
@@ -857,7 +898,7 @@ fn ticket_finish_from_worktree_fails_loud_no_stray_log() {
     assert_eq!(output.status.code(), Some(1), "{err}");
     assert!(err.starts_with("[중단] `ticket_finish` 를 worktree(코드 전용) 트리에서 실행했습니다 — 완료 기록(log·board·git)는 PM 홈이 소유합니다."), "{err}");
     assert!(err.contains(&format!("  → PM 홈에서 실행하세요:  cd {}\n", fx.root.display())), "{err}");
-    assert!(!fx.work.join(".project_manager/wiki/log").exists());
+    assert!(!under(&fx.work, ".project_manager/wiki/log").exists());
     assert_same_state(&before, &fx.state());
 }
 
@@ -910,7 +951,7 @@ fn rerun_completes(fx: &Fx) {
 fn resolve_failure_stops_at_the_first_step() {
     let fx = Fx::with_finding("fresolve");
     let fix = fx.rounds("T-0007").join("04-developer.md");
-    write(&fix, &std::fs::read_to_string(&fix).unwrap().replace("\"command\":\"echo hi\"", "\"command\":\"echo bye\""));
+    write(&fix, &std::fs::read_to_string(&fix).unwrap().replace("\"command\":\"git --version\"", "\"command\":\"git rev-parse --is-inside-work-tree\""));
     fx.commit_board("bye");
     let run = fx.close();
     assert_step_failure(&run, 1, "리뷰 집계 티켓 처분 실패 (rc=1) — `rounds resolve --cluster C-rc --pm-verified --task t1`. 위 사유를 해소한 뒤 다시 실행하라(앞 단계는 반복하지 않는다).");
@@ -1013,6 +1054,108 @@ fn merge_failure_is_left_in_place() {
     rerun_completes(&fx);
 }
 
+/// 머지 실패를 사람이 커밋으로 마친 뒤 다시 실행하면 머지 단계를 건너뛰고 끝까지 간다(진행 중 표지 선검사가 정상 재개를 막지 않는다).
+#[test]
+fn merge_failure_finished_by_hand_resumes() {
+    let fx = Fx::new("fmergedone");
+    hook(&fx.bare, "pre-merge-commit", "주입: pre-merge-commit 실패");
+    assert_eq!(fx.close().code, 1);
+    std::fs::remove_file(fx.bare.join("hooks").join("pre-merge-commit")).unwrap();
+    fx.git(&fx.integration, &["commit", "-q", "--no-edit"]);
+    rerun_completes(&fx);
+}
+
+/// 재배치 충돌을 사람이 풀고 `git rebase --continue` 까지 마친 뒤 다시 실행하면 끝까지 간다(진행 중 표지 선검사가 정상 재개를 막지
+/// 않는다).
+#[test]
+fn rebase_conflict_continued_by_hand_resumes() {
+    let fx = Fx::new("frebasecont");
+    write(&fx.integration.join("src").join("b.py"), "B = 9\n");
+    fx.commit_all(&fx.integration, "같은 경로 다른 내용");
+    assert_eq!(fx.close().code, 1);
+    write(&fx.work.join("src").join("b.py"), "B = 2\n");
+    fx.git(&fx.work, &["add", "src/b.py"]);
+    fx.git(&fx.work, &["-c", "core.editor=true", "rebase", "--continue"]);
+    rerun_completes(&fx);
+}
+
+/// 리뷰 F-002·D17·PM 판단 7: 재배치가 HEAD 를 떼기 전에 끊긴 슬롯(작업 트리 git 폴더에 `rebase-merge`, HEAD 는 묶음 브랜치, 색인·
+/// 작업 트리는 통합 브랜치 트리)에서 다시 실행하면 선검사가 그 표지로 막고 아무것도 바꾸지 않는다(멤버 파일 삭제 커밋을 만들지 않는다).
+#[test]
+fn rerun_over_an_interrupted_rebase_on_the_cluster_branch_changes_nothing() {
+    let fx = Fx::new("cutrebase");
+    hook(&fx.bare, "pre-rebase", "주입: pre-rebase 실패");
+    let first = fx.close();
+    assert_eq!(first.code, 1, "{}\n{}", first.out, first.err);
+    assert!(first.err.contains("[5/7]"), "{}", first.err);
+    std::fs::remove_file(fx.bare.join("hooks").join("pre-rebase")).unwrap();
+    fx.git(&fx.work, &["read-tree", "-m", "-u", INTEGRATION]);
+    std::fs::create_dir_all(fx.marker_path(&fx.work, "rebase-merge")).unwrap();
+    assert_eq!(fx.git(&fx.work, &["symbolic-ref", "--short", "HEAD"]).trim(), CLUSTER_BRANCH);
+    let before = fx.state();
+    let run = fx.close();
+    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+    assert!(!run.out.contains("✓ T-0007 커밋") && !run.out.contains("✓ T-0008 커밋"), "{}", run.out);
+    assert!(run.err.contains(&format!("[통합 브랜치로 재배치] {}", marker_reason(&fx.work, "rebase-merge"))), "{}", run.err);
+    assert_same_state(&before, &fx.state());
+}
+
+/// 막는 글의 진행 중 작업 사유(제품 `in_progress_reason` 과 같은 꼴).
+fn marker_reason(tree: &Path, names: &str) -> String {
+    format!(
+        "{} 에 git 이 도중에 멈춘 작업이 있다({names}) — 종결은 그 위에서 커밋·재배치·머지를 하지 않는다. 그 트리에서 마치거나 되돌린 뒤 다시 실행하라.",
+        tree.display()
+    )
+}
+
+/// 표지 하나를 그 트리에 만든다. 폴더 표지는 폴더, 나머지는 HEAD 커밋 한 줄짜리 파일이다.
+fn plant_marker(fx: &Fx, tree: &Path, marker: &str) {
+    let path = fx.marker_path(tree, marker);
+    if marker.starts_with("rebase-") {
+        std::fs::create_dir_all(&path).unwrap();
+    } else {
+        write(&path, &fx.git(tree, &["rev-parse", "HEAD"]));
+    }
+}
+
+/// 색인에 풀리지 않은 충돌 항목(같은 경로의 단계 1·2·3)을 만든다.
+fn plant_unmerged(fx: &Fx, tree: &Path) {
+    let blob = fx.git(tree, &["rev-parse", "HEAD:README.md"]).trim().to_string();
+    let entries: String = (1..=3).map(|stage| format!("100644 {blob} {stage}\tsrc/conflict.py\n")).collect();
+    let mut cmd = hermetic("git", &fx.tmp);
+    cmd.arg("-C").arg(tree).args(["update-index", "--index-info"]).stdin(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    use std::io::Write as _;
+    child.stdin.take().unwrap().write_all(entries.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+/// 리뷰 F-002·PM 판단 2·D17: 진행 중 표지(재배치 둘, 머지, cherry-pick, revert, bisect)와 색인의 풀리지 않은 충돌 항목이 작업
+/// 트리(재배치 선검사)나 통합 트리(머지 선검사)에 있으면 첫 부작용 앞에서 종료 1 로 멈추고 두 저장소의 HEAD·색인·작업 트리·표지,
+/// board, 묶음 기록이 바이트로 그대로다. 되돌리지 않는다.
+#[test]
+fn in_progress_markers_on_either_tree_block_before_any_write() {
+    let names: Vec<&str> = IN_PROGRESS.iter().copied().chain(["풀리지 않은 충돌 항목"]).collect();
+    for (index, name) in names.iter().enumerate() {
+        for on_integration in [false, true] {
+            let fx = Fx::new(&format!("marker{index}{}", if on_integration { "i" } else { "w" }));
+            let (tree, label) = if on_integration { (fx.integration.clone(), "통합 브랜치 머지") } else { (fx.work.clone(), "통합 브랜치로 재배치") };
+            if *name == "풀리지 않은 충돌 항목" {
+                plant_unmerged(&fx, &tree);
+            } else {
+                plant_marker(&fx, &tree, name);
+            }
+            let before = fx.state();
+            let run = fx.close();
+            assert_eq!(run.code, 1, "{name} {label}\n{}\n{}", run.out, run.err);
+            assert!(run.err.contains("\n[중단] 종결 선검사 — 막는 조건 "), "{name} {label}\n{}", run.err);
+            assert!(run.err.contains(&format!("[{label}] {}", marker_reason(&tree, name))), "{name} {label}\n{}", run.err);
+            assert!(!run.out.contains("[1/7]"), "{name} {label}\n{}", run.out);
+            assert_same_state(&before, &fx.state());
+        }
+    }
+}
+
 /// 실측 `f_board_git`·Python `close_stops_when_the_board_record_channel_cannot_commit`: board 저장소가 종결 커밋을 거절하면 `[7/7]` 에서
 /// 멈추고 진행 기록은 직전 값으로 되돌아간다(포인터는 커밋하지 않는다). 훅을 치운 뒤 다시 실행은 끝까지 간다.
 #[test]
@@ -1026,7 +1169,7 @@ fn close_stops_when_the_board_record_channel_cannot_commit() {
     let record = fx.cluster_text();
     assert!(record.contains("status: closing\n") && record.contains("close_step: merge\n"), "{record}");
     assert_eq!(fx.count(&fx.root, "HEAD"), home_commits);
-    std::fs::remove_file(fx.board.join(".git/hooks/commit-msg")).unwrap();
+    std::fs::remove_file(under(&fx.board, ".git/hooks/commit-msg")).unwrap();
     rerun_completes(&fx);
 }
 
@@ -1041,7 +1184,7 @@ fn home_commit_failure_reverts_the_closed_mark() {
     assert!(run.out.contains("  ✓ board-git 기록 (C-rc board — rc)"), "{}", run.out);
     assert_eq!(fx.subject(&fx.board, "HEAD"), "C-rc board — rc");
     assert!(fx.cluster_text().contains("status: closing\n"), "{}", fx.cluster_text());
-    std::fs::remove_file(fx.root.join(".git/hooks/commit-msg")).unwrap();
+    std::fs::remove_file(under(&fx.root, ".git/hooks/commit-msg")).unwrap();
     let board = fx.count(&fx.board, "HEAD");
     rerun_completes(&fx);
     assert_eq!(fx.subject(&fx.root, "HEAD"), "C-rc board — rc");
@@ -1060,6 +1203,26 @@ fn close_stops_when_a_working_tree_observation_fails() {
     assert_eq!(outcome.exit(), Exit::Rejected, "{}\n{}", outcome.out, outcome.err);
     assert!(outcome.err.contains("\n[중단] 관측 실패 — 작업 트리 상태를 관측하지 못했다"), "{}", outcome.err);
     assert_same_state(&before, &fx.state());
+}
+
+/// D17: 진행 중 표지 자리 조회(`rev-parse --git-path`)나 풀리지 않은 충돌 항목 조회(`ls-files --unmerged`)가 0 밖으로 끝나면 "표지
+/// 없음" 으로 읽지 않고 관측 실패로 멈추며 아무것도 바꾸지 않는다(작업 트리·통합 트리 각각).
+#[test]
+fn in_progress_observation_failure_stops_before_any_write() {
+    let fx = Fx::new("obsmarker");
+    let before = fx.state();
+    for (prefix, tree, text) in [
+        (&["rev-parse", "--git-path"][..], &fx.work, "진행 중 표지 자리를 관측하지 못했다"),
+        (&["ls-files", "--unmerged"][..], &fx.work, "풀리지 않은 충돌 항목을 관측하지 못했다"),
+        (&["rev-parse", "--git-path"][..], &fx.integration, "진행 중 표지 자리를 관측하지 못했다"),
+        (&["ls-files", "--unmerged"][..], &fx.integration, "풀리지 않은 충돌 항목을 관측하지 못했다"),
+    ] {
+        let probe = Probe::new(&fx.env, vec![Rule::new(prefix, 128).at(tree)]);
+        let outcome = fx.close_with(&probe, false, &|| false);
+        assert_eq!(outcome.exit(), Exit::Rejected, "{prefix:?}\n{}\n{}", outcome.out, outcome.err);
+        assert!(outcome.err.contains(&format!("\n[중단] 관측 실패 — {text} ({}", tree.display())), "{}", outcome.err);
+        assert_same_state(&before, &fx.state());
+    }
 }
 
 /// Python `close_stops_when_the_board_pointer_cannot_be_observed`: 포인터 조회가 0 밖이면 `[7/7]` 에서 관측 실패로 멈추고 진행 기록을
@@ -1245,7 +1408,7 @@ const HOME_TOUCH: &str = ".project_manager/wiki/roadmap.md";
 
 fn with_home_touch(tag: &str) -> Fx {
     let fx = Fx::new(tag);
-    write(&fx.root.join(HOME_TOUCH), "# roadmap\n");
+    write(&under(&fx.root, HOME_TOUCH), "# roadmap\n");
     fx.commit_all(&fx.root, "roadmap");
     fx.ticket("T-0008", "claimed", &["src/b.py", HOME_TOUCH], true, "");
     fx.commit_board("home touch");
@@ -1256,7 +1419,7 @@ fn with_home_touch(tag: &str) -> Fx {
 #[test]
 fn home_resident_touch_is_staged_in_pm_home() {
     let fx = with_home_touch("hometouch");
-    write(&fx.root.join(HOME_TOUCH), "# roadmap\n- 바뀜\n");
+    write(&under(&fx.root, HOME_TOUCH), "# roadmap\n- 바뀜\n");
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert_eq!(fx.head_paths(&fx.root, "HEAD"), [".project_manager/board", ".project_manager/wiki/log/current.md", HOME_TOUCH]);
@@ -1268,7 +1431,7 @@ fn home_resident_touch_is_staged_in_pm_home() {
 #[test]
 fn home_resident_touch_deletion_is_committed_in_pm_home() {
     let fx = with_home_touch("homedelete");
-    std::fs::remove_file(fx.root.join(HOME_TOUCH)).unwrap();
+    std::fs::remove_file(under(&fx.root, HOME_TOUCH)).unwrap();
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert!(fx.head_paths(&fx.root, "HEAD").contains(&HOME_TOUCH.to_string()));
@@ -1327,7 +1490,7 @@ fn t0959_finish_commits_git_rm_staged_deletion() {
         let run = fx.close();
         assert_eq!(run.code, 0, "{shape}\n{}\n{}", run.out, run.err);
         assert_eq!(fx.head_paths(&fx.work, "HEAD"), ["README.md", "src/b.py"], "{shape}");
-        assert!(!fx.integration.join("README.md").exists() && fx.integration.join("src/b.py").exists(), "{shape}");
+        assert!(!fx.integration.join("README.md").exists() && under(&fx.integration, "src/b.py").exists(), "{shape}");
         assert_eq!(fx.porcelain(&fx.work), "", "{shape}");
     }
 }
