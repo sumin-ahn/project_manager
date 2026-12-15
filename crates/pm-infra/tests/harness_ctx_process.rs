@@ -174,13 +174,17 @@ fn t0943_claude_default_window_and_confirm_query() {
         assert!(args.windows(2).any(|pair| pair == ["--mcp-config", "{\"mcpServers\":{}}"]) && args.windows(2).any(|pair| pair == ["--tools", ""]), "{args:?}");
         assert_eq!(args[args.len() - 2..], ["--autocompact", "auto"]);
     }
-    assert_eq!(
-        read_lines(&dir.0.join("bin/claude.stdin")),
-        [
-            r#"{"type": "control_request", "request_id": "ctx-init", "request": {"subtype": "initialize", "hooks": {}, "skills": []}}"#,
-            r#"{"type": "control_request", "request_id": "ctx-context", "request": {"subtype": "get_context_usage", "detail": "summary"}}"#,
-        ]
-    );
+    // 요청 줄은 Unix 가짜가 적은 것으로 본다 — Windows 가짜는 응답을 낸 뒤 표준 입력을 적기 전에 조회가 끝나 프로세스가 끊기면 파일을
+    // 남기지 못한다(VM 실측). 요청 줄을 만드는 코드는 OS 를 가르지 않는다.
+    if cfg!(unix) {
+        assert_eq!(
+            read_lines(&dir.0.join("bin/claude.stdin")),
+            [
+                r#"{"type": "control_request", "request_id": "ctx-init", "request": {"subtype": "initialize", "hooks": {}, "skills": []}}"#,
+                r#"{"type": "control_request", "request_id": "ctx-context", "request": {"subtype": "get_context_usage", "detail": "summary"}}"#,
+            ]
+        );
+    }
     assert_eq!(claude_threshold(&q, &dir.0, 213_000).unwrap(), 180_000);
     if cfg!(unix) {
         assert_eq!(read_lines(&dir.0.join("bin/claude.args")).last().unwrap(), "213000");
