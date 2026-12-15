@@ -170,7 +170,7 @@ fn dev_round_form_regression_command(body: &str) -> (bool, Option<String>) {
 }
 
 /// `_dev_round_form_verify_rows` — 판정 불가면 None, verify 블록이 없으면 빈 목록. 깊이 초과는 오류.
-fn dev_round_form_verify_rows(body: &str) -> Result<Option<Vec<(String, Vec<(String, String)>)>>, JsonDepthExceeded> {
+pub fn dev_round_form_verify_rows(body: &str) -> Result<Option<Vec<(String, Vec<(String, String)>)>>, JsonDepthExceeded> {
     let requoted = requote_verify_placeholder(body);
     Ok(blocks_of_kind(&requoted, PM_REVIEW_VERIFY_BLOCK)?.and_then(|blocks| verify_rows_of(&blocks)))
 }

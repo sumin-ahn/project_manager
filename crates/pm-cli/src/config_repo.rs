@@ -11,6 +11,7 @@ use pm_core::areas_rules::{
     registered_repos, row_get, validate_protected_tokens, validate_repo_name, AreasCellError, DEFAULT_PROTECTED, PROTECTED_DEFAULT_LITERAL,
     SYMREF_BRANCH_PREFIX,
 };
+use pm_core::delegate_rounds::TICKET_COPY_POOL_IGNORE_RULE;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::areas_store::{areas_append, areas_git_url, areas_set_cell, repo_protected as effective_protected, repo_protected_cell, NewAreaRow};
 use pm_infra::board_sync::sync_best_effort;
@@ -27,8 +28,6 @@ use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_splitlines, py_strip};
 use pm_pycompat::width::{display_width, pad_display};
 use std::path::Path;
 
-/// 사본 루트를 숨기는 bare `info/exclude` 규칙(`delegate_rounds.TICKET_COPY_POOL_IGNORE_RULE` 과 같은 글).
-pub const TICKET_COPY_POOL_IGNORE_RULE: &str = "/.project_manager/.local/";
 const TICKET_COPY_EXCLUDE_COMMENT: &str = "# pm_delegate ticket copy run-dir (engine-owned)";
 /// git 이 쓰는 `*.lock` 과 겹치지 않는 제외 규칙 잠금 이름.
 const EXCLUDE_LOCK_NAME: &str = "pm-exclude.lock";

@@ -1,7 +1,5 @@
 //! 위임 라운드 규칙 (Python `domain/delegate_rounds.py` 의 R4-01 몫): 되돌림 표시 이름, 묶음 고정 예산 수열과 거절 글,
-//! developer 전체 회귀 기록 읽기.
-//!
-//! 라운드 사본 값 형과 상수(`TicketCopyPlan` 등)는 R4-08 이 옮긴다.
+//! developer 전체 회귀 기록 읽기, 라운드 사본 상수와 준비·돌려받기·놓기의 값 형(R4-08).
 
 use crate::delegate_errors::DelegateError;
 use crate::markdown_text::normalized_newlines;
@@ -9,9 +7,69 @@ use crate::review::{contract_placeholder_re, INTERNAL_REVIEW_ROLE};
 use crate::round_form::{DEVELOPER_REGRESSION_COMMAND_PREFIX, DEVELOPER_REGRESSION_HEADING, DEVELOPER_REGRESSION_RESULT_PREFIX};
 use crate::round_rules::Round;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
+use crate::verify_rules::Resolved;
 use pm_pycompat::pyyaml::Value;
 use regex::Regex;
+use std::path::PathBuf;
 use std::sync::OnceLock;
+
+/// `TICKET_COPY_IGNORE_TRACKED_SOURCE` — 임베드·단일 clone 의 사본 루트 ignore 정본(추적되는 파일).
+pub const TICKET_COPY_IGNORE_TRACKED_SOURCE: &str = ".project_manager/.gitignore";
+/// `TICKET_COPY_POOL_IGNORE_RULE` — 풀 슬롯의 bare `info/exclude` 에 두는 사본 루트 규칙. 정의는 여기 하나다.
+pub const TICKET_COPY_POOL_IGNORE_RULE: &str = "/.project_manager/.local/";
+/// `TICKET_COPY_SPEC_NAME` — 티켓 자리의 읽기 전용 명세 사본 이름.
+pub const TICKET_COPY_SPEC_NAME: &str = "spec.md";
+/// `TICKET_COPY_ROUNDS_DIRNAME` — 티켓 자리의 읽기 전용 앞 라운드 폴더 이름.
+pub const TICKET_COPY_ROUNDS_DIRNAME: &str = "rounds";
+/// `_BASE_REV_ROLES` — 준비가 슬롯 HEAD 를 기록 행 `base_rev` 에 남기는 역할.
+pub const BASE_REV_ROLES: [&str; 2] = ["developer", INTERNAL_REVIEW_ROLE];
+/// `_TICKET_PREPARE_STATUSES` — 라운드를 준비할 수 있는 티켓 상태(draft 는 architect 만 따로 받는다).
+pub const TICKET_PREPARE_STATUSES: [&str; 2] = ["open", "claimed"];
+
+/// `TicketCopyPlan` — 준비한 티켓 하나의 라운드 사본 좌표. `path` 는 쓸 수 있는 사본, `run_dir` 은 그 티켓 자리,
+/// `board_path` 는 예약한 board 라운드 파일, `cluster_run_dir` 은 묶음 run-dir 이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketCopyPlan {
+    pub path: PathBuf,
+    pub run_dir: PathBuf,
+    pub ticket: String,
+    pub role: String,
+    pub ordinal: u64,
+    pub board_path: PathBuf,
+    pub run_id: String,
+    pub next_finding_id: String,
+    pub verification: Option<Resolved>,
+    pub cluster: String,
+    pub cluster_run_dir: PathBuf,
+}
+
+/// `ClusterCopyPlan` — 묶음 준비 한 번의 run-dir 과 멤버마다의 계획(멤버 차례).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterCopyPlan {
+    pub run_dir: PathBuf,
+    pub cluster: String,
+    pub run_id: String,
+    pub role: String,
+    pub rounds: Vec<TicketCopyPlan>,
+}
+
+/// `TicketCollectResult` — `changed` 는 board 라운드를 바꿨는지(빈 양식 그대로면 거짓), `sync_ready` 는 board 동기 결과.
+/// Python 의 `verify_missing`(늘 빈 값)은 옮기지 않는다(C5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketCollectResult {
+    pub changed: bool,
+    pub sync_ready: bool,
+}
+
+/// `TicketAbandonResult` — 놓기 한 번의 결과. `converged` 는 기록 행·board·run-dir 세 자산이 모두 끝 상태인지다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketAbandonResult {
+    pub changed: bool,
+    pub sync_ready: bool,
+    pub board_removed: bool,
+    pub run_dir_removed: bool,
+    pub converged: bool,
+}
 
 /// 증거 없는 예약을 지우는 통로(`ABANDON_ASSUME_DEAD_FLAG`).
 pub const ABANDON_ASSUME_DEAD_FLAG: &str = "--assume-dead";
@@ -196,6 +254,16 @@ mod tests {
     fn budget_beyond_i64_stops_at_yaml_read() {
         let error = safe_load(&with_budget(&[("fix", "1000000000000000000000000000000")])).unwrap_err();
         assert_eq!(error.kind, "ConstructorError");
+    }
+
+    /// 사본 상수는 Python `domain/delegate_rounds.py` 의 값과 같다(풀 슬롯 규칙은 `pm config repo add` 가 bare 에 설치하는 글이다).
+    #[test]
+    fn ticket_copy_constants_follow_python_values() {
+        assert_eq!(TICKET_COPY_POOL_IGNORE_RULE, "/.project_manager/.local/");
+        assert_eq!(TICKET_COPY_IGNORE_TRACKED_SOURCE, ".project_manager/.gitignore");
+        assert_eq!((TICKET_COPY_SPEC_NAME, TICKET_COPY_ROUNDS_DIRNAME), ("spec.md", "rounds"));
+        assert_eq!(BASE_REV_ROLES, ["developer", "code-reviewer"]);
+        assert_eq!(TICKET_PREPARE_STATUSES, ["open", "claimed"]);
     }
 
     /// Python `test_round_budget.py::test_developer_regression_record_rejects_wrong_command_and_red_result`.

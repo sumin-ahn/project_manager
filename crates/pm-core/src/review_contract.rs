@@ -10,10 +10,10 @@ use crate::delegate_prompt_rules::pm_review_fix_scope_notice;
 use crate::delegate_run_rules::{contract_repo_paths, contract_target_path, is_architect_test_id};
 use crate::exit::EngineError;
 use crate::review::{
-    assert_verify_command_shape, contract_string, exact_keys, expected_match, json_blocks, malformed,
+    assert_verify_command_shape, exact_keys, nonempty_string, expected_match, json_blocks, malformed,
     parse_machine_confirmation_row, refused_marker_present, render_architect_test_skeleton, render_json, s, version, Block,
     FormJson, MachineConfirmation, ReviewError, ReviewErrorCode, ARCHITECT_TEST_BLOCK, ARCHITECT_TEST_NO_TESTS_REASON_KEY,
-    ARCHITECT_TEST_PAYLOAD_KEYS, ARCHITECT_TEST_ROW_KEYS, ARCHITECT_TEST_VERSION, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
+    ARCHITECT_TEST_PAYLOAD_KEYS, ARCHITECT_TEST_ROW_KEYS, ARCHITECT_TEST_SKELETON_FIELDS, ARCHITECT_TEST_VERSION, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
     PM_REVIEW_CONFIRMATION_RESOLVED, PM_REVIEW_CONFIRMATION_STATES, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_DISPOSITION_KEYS,
     PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, PM_REVIEW_DISPOSITION_ROLE_KEY, PM_REVIEW_DISPOSITION_VERSION,
     PM_REVIEW_EXISTING_TEST_PREFIX, PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS, PM_REVIEW_MACHINE_CONFIRMATION_PAYLOAD_KEYS,
@@ -467,7 +467,9 @@ pub fn parse_architect_tests(text: &str) -> Result<Option<Vec<ArchitectTest>>, C
                 "architect 테스트 계약에는 필수 테스트가 1건 이상 필요합니다. 붙일 시험이 없으면 tests 를 빈 배열로 두고 {ARCHITECT_TEST_NO_TESTS_REASON_KEY} 에 사유를 적습니다"
             )));
         }
-        contract_string(field(ARCHITECT_TEST_NO_TESTS_REASON_KEY), &format!("architect {ARCHITECT_TEST_NO_TESTS_REASON_KEY}"))
+        // 빈 양식인지는 엔진이 깐 빈 양식과의 대조(위 `render_architect_test_skeleton`)로만 본다 — 꺾쇠 낱말이 든 글을 자리표시로
+        // 보지 않는다(R4-08 PM 판단 2026-12-11, Python 판은 `<worktree>` 가 든 음성 사례를 거부했다).
+        nonempty_string(field(ARCHITECT_TEST_NO_TESTS_REASON_KEY), &format!("architect {ARCHITECT_TEST_NO_TESTS_REASON_KEY}"))
             .map_err(as_delegate)?;
         return Ok(Some(Vec::new()));
     }
@@ -480,7 +482,11 @@ pub fn parse_architect_tests(text: &str) -> Result<Option<Vec<ArchitectTest>>, C
         let mut values: [String; ARCHITECT_TEST_ROW_KEYS.len()] = Default::default();
         for (slot, key) in values.iter_mut().zip(ARCHITECT_TEST_ROW_KEYS) {
             let value = row.iter().find(|(name, _)| name == key).map(|(_, value)| value);
-            *slot = contract_string(value, &format!("architect test.{key}")).map_err(as_delegate)?;
+            *slot = nonempty_string(value, &format!("architect test.{key}")).map_err(as_delegate)?;
+            // 칸이 빈 양식인지는 엔진이 깐 빈 양식 글과 같은지로만 본다(꺾쇠 낱말이 든 다른 글은 값).
+            if ARCHITECT_TEST_SKELETON_FIELDS.iter().any(|(name, text)| *name == key && slot.as_str() == *text) {
+                return Err(delegate(format!("architect test.{key}를 placeholder가 아닌 실값으로 채워야 합니다")));
+            }
         }
         let [id, target, command, expected, negative] = values;
         if !is_architect_test_id(&id) {
@@ -1134,6 +1140,38 @@ mod tests {
         assert!(delegate_message(refused).contains("첫 토큰이 경로가 아닙니다"));
     }
 
+    /// 계약 행의 칸 하나를 엔진 빈 양식 글 그대로 두면 그 칸 이름을 실은 위임 거절이고, 빈 양식 글과 다른 글은 꺾쇠 낱말이 있어도
+    /// 값이다(F-002, R4-08 결정 절 PM 판단).
+    #[test]
+    fn architect_contract_refuses_a_field_left_at_the_skeleton_text() {
+        let real = [("target", "tests/test_round_budget.py"), ("command", "python3 --version"), ("expected", "Python"), ("negative", "계약 누락을 거부")];
+        let row = |values: &[(&str, &str)]| {
+            let cells: Vec<String> = values.iter().map(|(key, value)| format!("\"{key}\":{}", pm_pycompat::pyjson::dumps_str(value))).collect();
+            format!("{{\"version\":1,\"tests\":[{{\"id\":\"AT-001\",{}}}]}}", cells.join(","))
+        };
+        for (key, skeleton) in ARCHITECT_TEST_SKELETON_FIELDS {
+            let values: Vec<(&str, &str)> = real.iter().map(|(name, value)| (*name, if *name == key { skeleton } else { value })).collect();
+            let message = delegate_message(parse_architect_tests(&architect_contract(&row(&values))));
+            assert_eq!(message, format!("architect test.{key}를 placeholder가 아닌 실값으로 채워야 합니다"), "{key}");
+        }
+        let values: Vec<(&str, &str)> = real.iter().map(|(name, value)| (*name, if *name == "negative" { "<worktree> 가 없으면 실패" } else { value })).collect();
+        let tests = parse_architect_tests(&architect_contract(&row(&values))).unwrap().unwrap();
+        assert_eq!(tests[0].negative, "<worktree> 가 없으면 실패");
+        assert!(render_architect_test_skeleton().contains(ARCHITECT_TEST_SKELETON_FIELDS[2].1));
+        assert_eq!(parse_architect_tests(&render_architect_test_skeleton()).unwrap(), None);
+    }
+
+    /// `test_architect_test_target_still_requires_a_path` — reviewer 추가 회귀의 완화(경로 아닌 산문은 대상 없음)가 architect 대상까지
+    /// 풀지 않는다.
+    #[test]
+    fn architect_test_target_still_requires_a_path() {
+        let prose = "회귀 시험을 하나 더한다";
+        assert!(contract_target(prose, "architect 필수 테스트 AT-001.target", true).unwrap_err().message().contains("첫 토큰이 경로가 아닙니다"));
+        assert_eq!(contract_target(prose, "reviewer 추가 회귀 F-001.test", false).unwrap(), None);
+        let refused = parse_architect_tests(&architect_contract(&architect_row(prose, "python3 --version")));
+        assert!(delegate_message(refused).contains("첫 토큰이 경로가 아닙니다"));
+    }
+
     /// `test_t1086_architect_contract_accepts_existing_targets`.
     #[test]
     fn t1086_architect_contract_accepts_existing_targets() {
@@ -1157,8 +1195,6 @@ mod tests {
     fn architect_contract_refuses_empty_tests_without_a_concrete_reason() {
         let cases = [
             (Some(""), "비어 있지 않은 문자열"),
-            (Some("<사유>"), "placeholder"),
-            (Some("none"), "placeholder"),
             (None, "필수 테스트가 1건 이상 필요합니다. 붙일 시험이 없으면"),
         ];
         for (reason, message) in cases {
@@ -1184,29 +1220,20 @@ mod tests {
         let body = "## 경계 실측\n- 고정 수열\n\n## 테스트 전략\n- 정상·실패\n\n";
         assert_eq!(parse_architect_tests(&format!("{body}{}\n검토 판정: 설계 통과\n", render_architect_test_skeleton())).unwrap(), None);
         assert_eq!(parse_architect_tests(&format!("{body}검토 판정: 설계 통과\n")).unwrap(), None);
+        // 빈 양식과 한 글자라도 다르면 계약으로 읽는다(꺾쇠 자리표시 글은 그 칸 규칙에서 걸린다).
         let edited = render_architect_test_skeleton().replace("\"AT-001\"", "\"AT-002\"");
-        assert!(delegate_message(parse_architect_tests(&edited)).contains("placeholder"));
+        assert!(!delegate_message(parse_architect_tests(&edited)).is_empty());
     }
 
-    /// `test_architect_contract_rejects_placeholder_in_every_string_field`(5 사례).
+    /// 꺾쇠 낱말·자리표시 낱말이 든 글 칸은 값이다 — 빈 양식인지는 엔진이 깐 빈 양식과의 대조로만 본다(R4-08 PM 판단 2026-12-11,
+    /// Python `test_architect_contract_rejects_placeholder_in_every_string_field` 의 규칙을 옮기지 않았다).
     #[test]
-    fn architect_contract_rejects_placeholder_in_every_string_field() {
-        for field in ARCHITECT_TEST_ROW_KEYS {
-            let mut values: Vec<(&str, &str)> = vec![
-                ("id", "AT-001"),
-                ("target", "tests/test_round_budget.py"),
-                ("command", "python3 --version"),
-                ("expected", "Python"),
-                ("negative", "계약 누락을 거부"),
-            ];
-            for entry in values.iter_mut().filter(|(key, _)| *key == field) {
-                entry.1 = "prefix <placeholder>";
-            }
-            let row: Vec<String> =
-                values.iter().map(|(key, value)| format!("\"{key}\":{}", pm_pycompat::pyjson::dumps_str(value))).collect();
-            let payload = format!("{{\"version\":1,\"tests\":[{{{}}}]}}", row.join(","));
-            assert!(delegate_message(parse_architect_tests(&architect_contract(&payload))).contains("placeholder"), "{field}");
-        }
+    fn architect_contract_takes_angle_bracket_words_as_values() {
+        let payload = "{\"version\":1,\"tests\":[{\"id\":\"AT-001\",\"target\":\"tests/test_round_budget.py\",\"command\":\"python3 --version\",\"expected\":\"Python\",\"negative\":\"<worktree> 가 없으면 실패\"}]}";
+        let tests = parse_architect_tests(&architect_contract(payload)).unwrap().unwrap();
+        assert_eq!(tests[0].negative, "<worktree> 가 없으면 실패");
+        let reason = "{\"version\":1,\"tests\":[],\"no_tests_reason\":\"<문서만 바꾼다>\"}";
+        assert_eq!(parse_architect_tests(&architect_contract(reason)).unwrap(), Some(Vec::new()));
     }
 
     /// `test_disposition_template_defaults_latest_and_honors_explicit_ordinal`.

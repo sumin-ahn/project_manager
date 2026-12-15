@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 /// `TICKET_COPY_ROLES` — 라운드 파일을 남기는 역할(라운드 파일 이름이 받는 역할 집합과 같다).
 pub const TICKET_COPY_ROLES: [&str; 5] = ["developer", "code-reviewer", "architect", "researcher", "additional-reviewer"];
 /// `TICKET_COPY_REL_ROOT` 의 마디.
-const TICKET_COPY_REL_ROOT: [&str; 3] = [".project_manager", ".local", "delegate-ticket-copies"];
+pub(crate) const TICKET_COPY_REL_ROOT: [&str; 3] = [".project_manager", ".local", "delegate-ticket-copies"];
 /// `DELEGATE_ROUNDS_RECORD_REL_PATH` 의 마디.
 const RECORD_REL_PATH: [&str; 3] = [".project_manager", ".local", "delegate-rounds.jsonl"];
 const REQUIRED_FIELDS: [&str; 8] = ["ticket", "role", "ordinal", "run_id", "copy", "board_rel", "prepared_at", "collected_at"];
@@ -45,7 +45,7 @@ fn run_id_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\A[0-9a-f]{32}\z").expect("run_id 정규식"))
 }
 
-fn cluster_id_re() -> &'static Regex {
+pub(crate) fn cluster_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\AC-[A-Za-z0-9][A-Za-z0-9._-]*\z").expect("묶음 id 정규식"))
 }
@@ -73,7 +73,7 @@ fn positive_int(value: &JValue) -> bool {
 }
 
 /// `_is_valid_discard_reason`.
-fn valid_discard_reason(value: &JValue) -> bool {
+pub(crate) fn valid_discard_reason(value: &JValue) -> bool {
     matches!(value, JValue::Str(text) if !py_strip(text).is_empty() && !text.contains('\n') && !text.contains('\r'))
 }
 
@@ -84,7 +84,7 @@ fn has_parent_part(text: &str) -> bool {
 
 /// `_delegate_rounds_record_row` — 형식이 맞으면 Ok(()), 아니면 그 행의 `DelegateError` 글. 해시할 수 없는 역할 값은
 /// Python 처럼 `TypeError` 엔진 오류다.
-fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), String>, EngineError> {
+pub(crate) fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), String>, EngineError> {
     let JValue::Obj(pairs) = row else { return Ok(Err(format!("위임 라운드 기록 schema 불일치: line={line_number}"))) };
     let has = |key: &str| pairs.iter().any(|(name, _)| name == key);
     let known = |key: &str| REQUIRED_FIELDS.contains(&key) || OPTIONAL_FIELDS.contains(&key);
@@ -129,7 +129,7 @@ fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), String>, Eng
 }
 
 /// `_delegate_rounds_records(pm_home)` — 쓴 순서대로의 형식이 맞는 행.
-fn records(pm_home: &Path, out: &Out) -> Result<Vec<JValue>, DelegateRecordsError> {
+pub(crate) fn records(pm_home: &Path, out: &Out) -> Result<Vec<JValue>, DelegateRecordsError> {
     let path = record_path(pm_home);
     let shown = display(&path);
     let raw = match read_bytes(&path) {
@@ -200,6 +200,22 @@ pub fn ticket_copy_records(
     rows.sort_by(|a, b| text_of(a, "prepared_at").cmp(text_of(b, "prepared_at")));
     rows.reverse();
     Ok(rows)
+}
+
+/// `_cluster_run_relative_dir(cluster, run_id)` — `<뿌리>/<묶음>/<run_id>`(슬롯 뿌리 기준 상대 경로).
+pub fn cluster_run_relative_dir(cluster: &str, run_id: &str) -> PathBuf {
+    let root: PathBuf = TICKET_COPY_REL_ROOT.iter().collect();
+    root.join(cluster).join(run_id)
+}
+
+/// `_ticket_run_relative_dir(cluster, run_id, ticket)` — `<뿌리>/<묶음>/<run_id>/<티켓>`.
+pub fn ticket_run_relative_dir(cluster: &str, run_id: &str, ticket: &str) -> PathBuf {
+    cluster_run_relative_dir(cluster, run_id).join(ticket)
+}
+
+/// `_is_valid_cluster_id(text)`.
+pub fn is_valid_cluster_id(text: &str) -> bool {
+    cluster_id_re().is_match(text)
 }
 
 /// `_row_ticket_relative_dir(row)` — 묶음 키가 있으면 `<뿌리>/<묶음>/<run_id>/<티켓>`, 없으면 옛 꼴 `<뿌리>/<티켓>/<run_id>`.

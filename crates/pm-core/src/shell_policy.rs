@@ -85,7 +85,7 @@ pub fn restore_windows_path_separators(token: &str) -> String {
 }
 
 /// POSIX `shlex.split(text)` — 공백 나누기, 주석 없음(낱말 나누기 `shell_lex` 의 POSIX 나누기 설정).
-fn shlex_split(text: &str) -> Result<Vec<String>, SplitError> {
+pub fn shlex_split(text: &str) -> Result<Vec<String>, SplitError> {
     Ok(lex(text, &POSIX_SPLIT)?.into_iter().map(|token| token.text).collect())
 }
 

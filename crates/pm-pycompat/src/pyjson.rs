@@ -455,6 +455,8 @@ pub enum JsonLayout {
     Indent2,
     /// 들여쓰기 없음 — 한 줄. 원소 사이는 `, `, 키 뒤는 `: `.
     OneLine,
+    /// `separators=(",", ":")` — 한 줄. 원소 사이는 `,`, 키 뒤는 `:`.
+    Compact,
 }
 
 /// 한 단계 들여쓰기(`indent=2`).
@@ -528,7 +530,7 @@ fn write_value(out: &mut String, value: &JValue, layout: JsonLayout, level: usiz
             for (index, (key, item)) in pairs.iter().enumerate() {
                 separate(out, layout, level + 1, index == 0);
                 out.push_str(&text(key));
-                out.push_str(": ");
+                out.push_str(if layout == JsonLayout::Compact { ":" } else { ": " });
                 write_value(out, item, layout, level + 1, text);
             }
             close(out, layout, level, '}');
@@ -549,6 +551,11 @@ fn separate(out: &mut String, layout: JsonLayout, level: usize, first: bool) {
         JsonLayout::OneLine => {
             if !first {
                 out.push_str(", ");
+            }
+        }
+        JsonLayout::Compact => {
+            if !first {
+                out.push(',');
             }
         }
     }
@@ -766,6 +773,14 @@ mod tests {
     #[test]
     fn dumps_matches_ensure_ascii_false() {
         assert_eq!(dumps_str("가\"\\\n\x01"), "\"가\\\"\\\\\\n\\u0001\"");
+    }
+
+    /// `separators=(",", ":")` — 공백 없는 구분자, ASCII 밖 글자는 그대로(`ensure_ascii=False`).
+    #[test]
+    fn compact_layout_has_no_spaces_and_keeps_non_ascii() {
+        let value = loads(r#"{"a": [1, 2], "b": {"c": null}, "d": "가 나", "e": []}"#).unwrap();
+        assert_eq!(dumps(&value, JsonLayout::Compact), r#"{"a":[1,2],"b":{"c":null},"d":"가 나","e":[]}"#);
+        assert_eq!(dumps(&JValue::Obj(vec![]), JsonLayout::Compact), "{}");
     }
 
     #[test]

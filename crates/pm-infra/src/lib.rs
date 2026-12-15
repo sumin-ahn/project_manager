@@ -1,5 +1,9 @@
 //! 파일·git·저장·환경·출력 (Python `pm_engine.infra` 대응).
 
+// 단위 시험이 시험 폴더의 임시 홈(`tests/support/copy_flow.rs`, 바깥 이름 `pm_infra::` 로 적힘)을 함께 쓴다.
+#[cfg(test)]
+extern crate self as pm_infra;
+
 pub mod areas_lint;
 pub mod areas_store;
 pub mod board_claim;
@@ -21,7 +25,11 @@ pub mod conf_lint;
 pub mod conf_store;
 pub mod console;
 pub mod ctx;
+pub mod delegate_collect;
 pub mod delegate_config;
+pub mod delegate_copy_git;
+pub mod delegate_copy_store;
+pub mod delegate_prepare;
 pub mod delegate_raw;
 pub mod delegate_records;
 pub mod doc_affected;
@@ -60,7 +68,9 @@ pub mod render;
 pub mod render_lint;
 pub mod repo_coordinates;
 pub mod repo_files;
+pub mod review_command;
 pub mod review_diff;
+pub mod review_evidence;
 pub mod review_rounds;
 pub mod reviewer_prompt;
 pub mod reviewer_raw;
