@@ -1,7 +1,8 @@
 //! 자동 채우기·모델 목록 조회·실행 파일 찾기의 실제 프로세스 시험 — 가짜 하네스 스크립트(Unix `sh`, Windows `.cmd`)만 띄운다.
 //!
-//! 실제 하네스(claude, codex, opencode)는 띄우지 않는다: 자식 PATH 는 가짜 폴더와 시스템 폴더(Unix `/usr/bin:/bin`, Windows
-//! `System32`)뿐이고, 홈 폴더 환경 변수는 시험 폴더다. 시간 상한 시험은 빠른 시계(실제 1초 = 10 시계 초)로 잰다. 끝난 뒤 프롬프트
+//! 실제 하네스(claude, codex, opencode)는 띄우지 않는다: 가짜 하네스를 띄우는 사례의 자식 PATH 는 가짜 폴더와 시스템 폴더(Unix
+//! `/usr/bin:/bin`, Windows `System32`, 가짜 스크립트가 쓰는 `sh`·`cat`·`ping` 자리)뿐이고, 실행 파일이 없어야 하는 사례는 가짜 폴더
+//! 하나만 PATH 로 쓴다(시스템 폴더에 하네스가 깔린 기계에서도 실제 하네스에 닿지 않게). 홈 폴더 환경 변수는 시험 폴더다. 시간 상한 시험은 빠른 시계(실제 1초 = 10 시계 초)로 잰다. 끝난 뒤 프롬프트
 //! 파일과 하네스 프로세스(Unix pid 파일)가 남지 않는지 본다.
 
 #[path = "support/fake_exec.rs"]
@@ -30,6 +31,7 @@ const COPIED: &str = "CLAUDE.md";
 const COPIED_TEXT: &str = "제약: {{PROJECT_CONSTRAINTS}}\n보호: {{PROTECTED_PATHS}}\n";
 /// 빠른 시계의 배수(실제 1초 = 10 시계 초).
 const FAST: f64 = 10.0;
+#[cfg(unix)]
 const PID_WAIT: Duration = Duration::from_secs(10);
 
 /// 실제 시간 × 배수의 단조 시계.
@@ -88,12 +90,12 @@ impl Scratch {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
-        for part in ["inst/.project_manager", "bin", "home"] {
+        for part in [Path::new("inst").join(".project_manager"), PathBuf::from("bin"), PathBuf::from("home")] {
             std::fs::create_dir_all(dir.join(part)).unwrap();
         }
         // Windows 의 canonicalize 는 `\\?\` 붙은 경로를 주고 cmd.exe 는 그것을 작업 폴더로 받지 않는다.
         let dir = if cfg!(windows) { dir } else { dir.canonicalize().unwrap() };
-        std::fs::write(dir.join("inst/.project_manager/engine.manifest"), MANIFEST).unwrap();
+        std::fs::write(dir.join("inst").join(".project_manager").join("engine.manifest"), MANIFEST).unwrap();
         std::fs::write(dir.join("inst").join(COPIED), COPIED_TEXT).unwrap();
         Scratch(dir)
     }
@@ -126,9 +128,18 @@ fn fake(scratch: &Scratch, name: &str, unix: &str, windows: &str) {
     }
 }
 
-/// 자식 환경 — PATH 는 가짜 폴더와 시스템 폴더뿐(실제 하네스가 든 사용자 폴더를 넣지 않는다), 홈 폴더 변수는 시험 폴더. Windows 는
-/// 하네스 필수 키(`SystemRoot`·`ComSpec`)와 `PATHEXT` 를 이 프로세스 환경에서 넘긴다.
+/// 가짜 하네스를 띄우는 자식 환경 — PATH 는 가짜 폴더와 시스템 폴더뿐(실제 하네스가 든 사용자 폴더를 넣지 않는다).
 fn env_for(scratch: &Scratch, extra: &[(&str, &str)]) -> Env {
+    env_with(scratch, extra, true)
+}
+
+/// 실행 파일이 없어야 하는 사례의 환경 — PATH 는 가짜 폴더 하나뿐이다(시스템 폴더도 붙이지 않는다).
+fn env_fake_only(scratch: &Scratch) -> Env {
+    env_with(scratch, &[], false)
+}
+
+/// 홈 폴더 변수는 시험 폴더. Windows 는 하네스 필수 키(`SystemRoot`·`ComSpec`)와 `PATHEXT` 를 이 프로세스 환경에서 넘긴다.
+fn env_with(scratch: &Scratch, extra: &[(&str, &str)], system_folders: bool) -> Env {
     let home = scratch.0.join("home");
     let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
         ("HOME".into(), home.clone().into_os_string()),
@@ -141,11 +152,16 @@ fn env_for(scratch: &Scratch, extra: &[(&str, &str)]) -> Env {
                 pairs.push((name.to_os_string(), value.to_os_string()));
             }
         }
-        let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
-        pairs.push(("PATH".into(), std::env::join_paths([scratch.bin(), system]).unwrap()));
-    } else {
-        pairs.push(("PATH".into(), format!("{}:/usr/bin:/bin", scratch.bin().display()).into()));
     }
+    let mut folders = vec![scratch.bin()];
+    if system_folders {
+        if cfg!(windows) {
+            folders.push(Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32"));
+        } else {
+            folders.extend([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+        }
+    }
+    pairs.push(("PATH".into(), std::env::join_paths(folders).unwrap()));
     pairs.extend(extra.iter().map(|(name, value)| (name.into(), value.into())));
     Env::from_pairs(pairs)
 }
@@ -328,7 +344,7 @@ fn exit_three_keeps_the_full_output_in_a_private_raw() {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(scratch.inst().join(".project_manager/.local/fill")), 0o700);
+        assert_eq!(mode(scratch.inst().join(".project_manager").join(".local").join("fill")), 0o700);
         assert_eq!(mode(scratch.inst().join(raw_shown)), 0o600);
     }
     assert_eq!(std::fs::read_to_string(scratch.inst().join(COPIED)).unwrap(), COPIED_TEXT);
@@ -368,7 +384,7 @@ fn non_utf8_output_is_replaced() {
 #[test]
 fn idle_timeout_keeps_partial_output() {
     let scratch = Scratch::new("idle");
-    std::fs::write(scratch.inst().join(".project_manager/local.conf"), "harness.codex.idle_timeout=1\n").unwrap();
+    std::fs::write(scratch.inst().join(".project_manager").join("local.conf"), "harness.codex.idle_timeout=1\n").unwrap();
     fake(
         &scratch,
         "codex",
@@ -389,7 +405,7 @@ fn idle_timeout_keeps_partial_output() {
 #[test]
 fn wall_timeout_is_a_fill_failure() {
     let scratch = Scratch::new("wall");
-    std::fs::write(scratch.inst().join(".project_manager/local.conf"), "harness.claude.wall_timeout=2\n").unwrap();
+    std::fs::write(scratch.inst().join(".project_manager").join("local.conf"), "harness.claude.wall_timeout=2\n").unwrap();
     fake(
         &scratch,
         "claude",
@@ -417,7 +433,7 @@ fn startup_stall_is_a_fill_failure() {
     let env = env_for(&scratch, &[("PM_OC_FIRST_EVENT_TIMEOUT", "1"), ("PM_OC_STALL_RETRIES", "0")]);
     let filled = fill(&scratch, "opencode", &env, FAST);
     let raw = failed_raw(&scratch, &filled);
-    assert!(raw.starts_with("[하니스 첫-이벤트 stall 1초 — 재시도 소진(fail-soft): startup stall 이 1회 연속 발생(실제 작동: 첫 이벤트 임계 1s 초과"), "{raw}");
+    assert!(raw.starts_with("[하니스 첫-이벤트 stall 1초 — 재시도 소진: startup stall 이 1회 연속 발생(실제 작동: 첫 이벤트 임계 1s 초과"), "{raw}");
     assert!(raw.contains("[중단 시점까지의 stderr — "), "{raw}");
     assert!(filled.stderr.contains("[pm-orch] stall watchdog: 첫 이벤트 임계 1s 초과 kill·재시도 1/1"), "{}", filled.stderr);
     assert_gone(&scratch);
@@ -428,7 +444,8 @@ fn startup_stall_is_a_fill_failure() {
 fn binary_lookup_uses_the_launch_search() {
     let scratch = Scratch::new("lookup");
     fake(&scratch, "codex", "exit 0", "exit /b 0");
-    let env = env_for(&scratch, &[]);
+    // 찾기만 하고 띄우지 않으므로 가짜 폴더 하나만 둔다(claude 없음 단언이 시스템 폴더의 하네스에 기대지 않게).
+    let env = env_fake_only(&scratch);
     assert!(harness_binary_available("codex", &env, &scratch.0).unwrap());
     assert!(!harness_binary_available("claude", &env, &scratch.0).unwrap());
     assert_eq!(installed_harnesses(&env, &scratch.0).unwrap(), ["codex"]);
@@ -482,7 +499,7 @@ fn model_listing_failure_is_a_skip_line() {
     assert_eq!(result.unwrap(), None, "판독 실패도 계약 실패");
     assert!(stderr.ends_with(" — 모델 자동해소 skip\n") && stderr.lines().count() == 1, "{stderr}");
     let empty = Scratch::new("models-none");
-    let (result, stderr) = listing(&empty, &env_for(&empty, &[]));
+    let (result, stderr) = listing(&empty, &env_fake_only(&empty));
     assert_eq!(result.unwrap(), None);
     assert!(stderr.starts_with("opencode 실행 파일 PATH 부재"), "{stderr}");
 }

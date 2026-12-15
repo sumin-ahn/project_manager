@@ -293,7 +293,7 @@ mod tests {
     use pm_core::install_rules::BACKUP_DIR_NAME;
     use std::cell::RefCell;
     use std::io::Write;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -328,7 +328,13 @@ mod tests {
     impl Home {
         fn new(manifest: Option<&str>) -> Home {
             let tmp = TempDir::new();
-            let home = Home { root: tmp.path().join("inst"), outside: tmp.path().join("outside.md"), _tmp: tmp };
+            // 시험 임시 폴더는 canonicalize 결과라 Windows 에서 `\\?\` 가 붙는다. 제품이 받는 보통 경로로 쓴다(UNC 꼴은 그대로).
+            let text = tmp.path().to_string_lossy().into_owned();
+            let base = match text.strip_prefix(r"\\?\") {
+                Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+                _ => tmp.path().to_path_buf(),
+            };
+            let home = Home { root: base.join("inst"), outside: base.join("outside.md"), _tmp: tmp };
             std::fs::create_dir_all(home.path(".project_manager/wiki")).unwrap();
             std::fs::write(&home.outside, OUTSIDE).unwrap();
             if let Some(manifest) = manifest {
@@ -491,7 +497,7 @@ mod tests {
     #[test]
     fn rerender_plan_rejects_links_and_fifos() {
         let missing = |home: &Home| home.outside.parent().unwrap().join("NOT_THERE.md");
-        let setups: [(&str, fn(&Home, &Path)); 3] = [
+        let setups: [(&str, fn(&Home, &std::path::Path)); 3] = [
             ("링크", |home, target| std::os::unix::fs::symlink(target, home.path(SHARED_DOC)).unwrap()),
             ("끊긴 링크", |home, _| std::os::unix::fs::symlink(home.outside.parent().unwrap().join("NOT_THERE.md"), home.path(SHARED_DOC)).unwrap()),
             ("FIFO", |home, _| {

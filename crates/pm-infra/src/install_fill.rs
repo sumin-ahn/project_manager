@@ -12,7 +12,7 @@
 use crate::clock::{now_local_compact, Clock};
 use crate::conf_store;
 use crate::env::Env;
-use crate::fs::{io_type_name, utf8_error_message};
+use crate::fs::{io_type_name, os_error_text, utf8_error_message};
 use crate::harness::contract::{model_source, parse_codex_json, parse_opencode_json, ListingCtx, ListingError, OPENCODE_ATTACHED_MSG};
 use crate::harness::delegate_run::py_format_g;
 use crate::harness::watchdog::{
@@ -256,10 +256,25 @@ fn write_fill_private_file(dest: &DestRoot, prefix: &str, suffix: &str, text: &s
     for _ in 0..PRIVATE_NAME_ATTEMPTS {
         let rel = format!("{FILL_DIR}/{prefix}{}{suffix}", random_hex()?);
         let Some(mut file) = create_new_nofollow(dest.path(), Path::new(&rel), PRIVATE_FILE_MODE, false)? else { continue };
-        file.write_all(text.as_bytes()).map_err(|error| engine_error(io_type_name(&error), error))?;
+        file.write_all(text.as_bytes()).map_err(|error| io_engine_error(&error, Some(&dest_path(dest, &rel))))?;
         return Ok(rel);
     }
     Err(engine_error("FileExistsError", "fill raw 고유 파일명 생성 100회 충돌"))
+}
+
+/// OS 오류 → 엔진 오류(Python `OSError` 의 글 꼴 `[Errno N] 설명: '경로'`, Windows 는 `[WinError N]`).
+fn io_engine_error(error: &std::io::Error, path: Option<&Path>) -> EngineError {
+    let text = os_error_text(error);
+    let detail = match path {
+        Some(path) => format!("{text}: {}", py_repr_str(&display(path))),
+        None => text,
+    };
+    engine_error(io_type_name(error), detail)
+}
+
+/// 대상 기준 `/` 경로의 절대 경로(마디마다 잇는다).
+fn dest_path(dest: &DestRoot, rel: &str) -> PathBuf {
+    rel.split('/').fold(dest.path().to_path_buf(), |path, part| path.join(part))
 }
 
 /// `/` 경로를 OS 표기로(Python `Path.relative_to` 의 `str`).
@@ -269,8 +284,8 @@ fn os_relative(rel: &str) -> String {
 
 /// 프롬프트 파일 지우기(어떤 끝에서든). 지우지 못하면 엔진 오류다.
 fn remove_prompt_file(dest: &DestRoot, rel: &str) -> Result<(), EngineError> {
-    let path: PathBuf = rel.split('/').fold(dest.path().to_path_buf(), |path, part| path.join(part));
-    std::fs::remove_file(&path).map_err(|error| engine_error(io_type_name(&error), format!("{error}: {}", py_repr_str(&display(&path)))))
+    let path = dest_path(dest, rel);
+    std::fs::remove_file(&path).map_err(|error| io_engine_error(&error, Some(&path)))
 }
 
 /// 감시 실패 → 엔진 오류(띄우기 준비·정리·파이프·시간 값·Ctrl+C).
@@ -320,7 +335,7 @@ pub fn classify_fill_run(harness: &str, run: Result<Completed, WatchdogError>) -
             )
         }
         WatchdogFailure::Stall { threshold, message, .. } => format_partial_output(
-            &format!("[하니스 첫-이벤트 stall {threshold:.0}초 — 재시도 소진(fail-soft): {message}]"),
+            &format!("[하니스 첫-이벤트 stall {threshold:.0}초 — 재시도 소진: {message}]"),
             &error.stdout,
             &error.stderr,
         ),
@@ -470,7 +485,7 @@ fn prompt_model_choice(models: &[String], input: &mut dyn BufRead, out: &Out) ->
     }
     out.prompt(&prompt);
     let mut bytes = Vec::new();
-    let read = input.read_until(b'\n', &mut bytes).map_err(|error| engine_error(io_type_name(&error), error))?;
+    let read = input.read_until(b'\n', &mut bytes).map_err(|error| io_engine_error(&error, None))?;
     if read == 0 {
         return Ok(None);
     }
@@ -594,7 +609,7 @@ pub fn ensure_playbook_local_stub(dest: &DestRoot) -> Result<StubStatus, EngineE
             format!("[Errno 17] File exists: {} — 확인 뒤 스텁 자리에 파일이 생겼습니다", py_repr_str(PLAYBOOK_LOCAL_RELPATH)),
         ));
     };
-    file.write_all(PLAYBOOK_LOCAL_STUB.as_bytes()).map_err(|error| engine_error(io_type_name(&error), error))?;
+    file.write_all(PLAYBOOK_LOCAL_STUB.as_bytes()).map_err(|error| io_engine_error(&error, Some(&dest_path(dest, PLAYBOOK_LOCAL_RELPATH))))?;
     Ok(StubStatus::Created)
 }
 
@@ -640,6 +655,7 @@ mod tests {
     use std::rc::Rc;
 
     const MANIFEST: &str = ".project_manager/wiki/pm_role.md\n.project_manager/wiki/pm_new.md\n.project_manager/wiki/pm_state.template.md\nCLAUDE.md    @render\n";
+    #[cfg(unix)]
     const OUTSIDE: &str = "밖 파일 {{PROJECT_NAME}} {{PROJECT_CONSTRAINTS}} {{OPENCODE_PRO_MODEL}}\n";
 
     /// 메모리 출력기.
@@ -669,19 +685,41 @@ mod tests {
     }
 
     /// 대상 홈 — `files` 를 쓰고 그 경로를 복사분으로 돌려준다. engine.manifest 는 따로 둔다.
+    /// Windows `\\?\` 앞붙임을 뗀 경로(UNC 꼴은 그대로).
+    fn plain_path(path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        match text.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+            _ => path.to_path_buf(),
+        }
+    }
+
     struct Home {
         _tmp: TempDir,
         root: PathBuf,
+        /// 대상 밖 파일(링크 시험이 가리키는 자리, Unix 만).
+        #[cfg(unix)]
         outside: PathBuf,
     }
 
     impl Home {
         fn new(files: &[(&str, &str)]) -> (Home, Vec<String>) {
             let tmp = TempDir::new();
-            let root = tmp.path().join("inst");
-            let outside = tmp.path().join("outside.md");
-            std::fs::write(&outside, OUTSIDE).unwrap();
-            let home = Home { root, outside, _tmp: tmp };
+            // 시험 임시 폴더는 canonicalize 결과라 Windows 에서 `\\?\` 가 붙는다. 제품이 받는 보통 경로로 쓴다.
+            let base = plain_path(tmp.path());
+            let root = base.join("inst");
+            #[cfg(unix)]
+            let outside = {
+                let outside = base.join("outside.md");
+                std::fs::write(&outside, OUTSIDE).unwrap();
+                outside
+            };
+            let home = Home {
+                root,
+                #[cfg(unix)]
+                outside,
+                _tmp: tmp,
+            };
             home.write(MANIFEST_SELF_REL, MANIFEST);
             for (rel, text) in files {
                 home.write(rel, text);
@@ -702,6 +740,7 @@ mod tests {
         fn pin(&self) -> DestRoot {
             DestRoot::pin(&self.root).unwrap()
         }
+        #[cfg(unix)]
         fn outside_text(&self) -> String {
             std::fs::read_to_string(&self.outside).unwrap()
         }
@@ -888,6 +927,43 @@ mod tests {
         assert_eq!(home.read("pm.md"), "{{OPENCODE_PRO_MODEL}}\n");
     }
 
+    /// 읽을 때마다 OS 오류 9 를 내는 입력.
+    struct FailingInput;
+
+    impl std::io::Read for FailingInput {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(BAD_FD))
+        }
+    }
+
+    impl BufRead for FailingInput {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::from_raw_os_error(BAD_FD))
+        }
+        fn consume(&mut self, _amount: usize) {}
+    }
+
+    const BAD_FD: i32 = 9;
+
+    /// 모델 번호 입력 읽기 실패는 OS 오류 글 꼴(`[Errno 9] Bad file descriptor`, Windows 는 `[WinError 9]`)의 엔진 오류이고 파일은
+    /// 그대로다(F-007).
+    #[test]
+    fn prompt_read_failure_reports_errno() {
+        let (home, copied) = Home::new(&[("pm.md", "{{OPENCODE_PRO_MODEL}}\n")]);
+        let mut input = FailingInput;
+        let error =
+            resolve_opencode_model(&home.pin(), &copied, None, None, ModelPrompt { tty: true, input: &mut input }, &mut no_listing, &memory_out().0)
+                .unwrap_err();
+        let expected = os_error_text(&std::io::Error::from_raw_os_error(BAD_FD));
+        assert_eq!(error.detail, expected);
+        if cfg!(windows) {
+            assert!(error.detail.starts_with("[WinError 9] "), "{error:?}");
+        } else {
+            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OSError", "[Errno 9] Bad file descriptor"));
+        }
+        assert_eq!(home.read("pm.md"), "{{OPENCODE_PRO_MODEL}}\n");
+    }
+
     /// 깨진 링크로 바꿔도 안전한 자리를 만든다(unix 링크).
     #[cfg(unix)]
     fn swap_to_link(home: &Home, rel: &str) {
@@ -1001,16 +1077,23 @@ mod tests {
     /// `test_fill_profile_failure_is_soft_and_stage_specific` 를 바꿔 옮김). 상한 줄도 raw 도 남지 않는다. 모르는 하네스도 같다.
     #[test]
     fn broken_limits_stop_before_any_file() {
+        // 폴더인 local.conf 의 오류 종류는 OS 가 정한다(Linux `IsADirectoryError`, Windows 는 오류 5 `PermissionError`). 기대값은 그
+        // 폴더를 파일로 읽은 OS 오류에서 제품과 같은 이름 짓기로 얻는다.
+        const DIR: &str = "DIR";
         let cases: [(&str, Option<&str>, &str, &str); 4] = [
             ("harness.opencode.wall_timeout=abc\n", None, "opencode", "HarnessContractError"),
             ("", Some("bogus"), "opencode", "HarnessContractError"),
-            ("DIR", None, "claude", "IsADirectoryError"),
+            (DIR, None, "claude", ""),
             ("", None, "gemini", "ValueError"),
         ];
         for (conf, first_event, harness, kind) in cases {
             let (home, copied) = Home::new(&[("x.md", "{{PROTECTED_PATHS}}\n")]);
-            if conf == "DIR" {
-                std::fs::create_dir_all(home.path(".project_manager/local.conf")).unwrap();
+            let mut kind = kind.to_string();
+            if conf == DIR {
+                let conf_path = home.path(".project_manager/local.conf");
+                std::fs::create_dir_all(&conf_path).unwrap();
+                kind = io_type_name(&std::fs::read(&conf_path).unwrap_err()).to_string();
+                assert_eq!(kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
             } else if !conf.is_empty() {
                 home.write(".project_manager/local.conf", conf);
             }

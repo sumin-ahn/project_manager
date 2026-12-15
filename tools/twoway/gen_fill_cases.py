@@ -8,6 +8,7 @@
 `{"raise": 이름, "text": str(예외)}` 다. 파일을 쓰는 함수는 임시 폴더에 입력 파일을 두고 불러 끝 바이트(출하 파일은 sha256)·반환·
 표준 출력·오류를 적는다(절대 경로는 적지 않는다). 출하 파일 입력은 (판, 판 기준 경로)로 적고 두 판이 같은 체크아웃의 바이트를 읽는다.
 Python 판과 다르게 가는 입력(설계 6장 D1~D6·D15)은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고 자료에 싣지 않는다.
+D16(실패 메모·stall raw 머리에서 "(fail-soft)" 를 뺌)은 Python 글의 그 낱말 한 곳만 뺀 바이트로 맞댄다.
 끝에 대상 함수마다 지나지 않은 줄(옮기지 않는 갈래의 줄은 `NOT_PORTED` 로 뺀다)과 합계를 찍는다. 지나지 않은 줄이 있거나 0줄 묶음,
 없는 묶음, Rust 이름이 없는 줄이면 실패로 끝난다. 실제 하네스를 띄우지 않으며 환경 변수는 그 이름만 잠깐 바꿨다 되돌린다(이 PC 의
 값을 읽어 싣지 않는다). 경로 표시 글은 마디 하나이거나 `/` 로 적어 어느 OS 에서 만들어도 같은 바이트다.
@@ -509,6 +510,14 @@ def fake_watchdog(outcome):
         watchdog.run_with_first_event_watchdog = saved
 
 
+def without_fail_soft(text, python_text, rust_text):
+    """D16: Rust 판은 사용자에게 보이는 글에 Python 메모 글의 "(fail-soft)" 를 쓰지 않는다(티켓 결정 PM 판단 3). 정해 둔 꼴 한 곳만
+    바꾸고 그 꼴이 없으면 멈춘다(넓게 가리지 않는다)."""
+    if text.count(python_text) != 1:
+        raise SystemExit(f"D16 꼴이 한 번 있어야 한다: {python_text!r}")
+    return text.replace(python_text, rust_text)
+
+
 def run_runner(harness, outcome, conf=None):
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / "inst"
@@ -575,6 +584,8 @@ for harness, case, python_only_case in RUNNER_CASES:
     if python_only_case:
         note_python_only("runner")
         continue
+    if kind == "stall":
+        output = without_fail_soft(output, "재시도 소진(fail-soft): ", "재시도 소진: ")
     result = {"outcome": "reply", "text": parsed_reply(harness, output)} if ok else {"outcome": "failed", "text": output}
     add("runner", "install_fill::classify_fill_run", [harness, case], result)
 for exc in (watchdog.ProcessCleanupError("kill 실패", output="o"), PermissionError(13, "Permission denied")):
@@ -657,7 +668,8 @@ for harness in ("claude", "codex", "opencode"):
     with relative_dest(FILL_DOC) as dest, fixed_names():
         result = import_fill.run_fill(dest, harness, live=True, runner=lambda _argv, _prompt: (False, "partial"), copied_relpaths={Path("doc.md")})
     raw_shown = result.note.rsplit("원문 보존: ", 1)[1].replace("\\", "/")  # OS 마다 같은 바이트
-    add("result", "fill_rules::fill_report_lines", ["failed", harness, result.runner_calls[0], raw_shown], printed(result))
+    shown = without_fail_soft(printed(result), "하니스 구동 실패(fail-soft) — ", "하니스 구동 실패 — ")
+    add("result", "fill_rules::fill_report_lines", ["failed", harness, result.runner_calls[0], raw_shown], shown)
 add("result", "fill_rules::fill_report_lines", ["marked", []],
     printed(import_fill.FillResult(mode="manual", note="자유서술 placeholder 를 TODO 로 표시 — 채택자가 손으로 채운다(하니스 미구동).")))
 

@@ -308,7 +308,7 @@ impl FillReport {
             FillReport::NothingToFill => "자유서술 placeholder 가 트리에 없음 — 처리 불필요.".to_string(),
             FillReport::Marked { .. } => "자유서술 placeholder 를 TODO 로 표시 — 채택자가 손으로 채운다(하니스 미구동).".to_string(),
             FillReport::Suggested { .. } => "하니스 구동 제안 — 사람 검토 후 손으로 반영(자동 확정 아님).".to_string(),
-            FillReport::Failed { raw_shown, .. } => format!("하니스 구동 실패(fail-soft) — 제안 없음. 부분/오류 출력 원문 보존: {raw_shown}"),
+            FillReport::Failed { raw_shown, .. } => format!("하니스 구동 실패 — 제안 없음. 부분/오류 출력 원문 보존: {raw_shown}"),
         }
     }
 }
@@ -524,7 +524,9 @@ mod tests {
         assert_eq!(lines[3], format!("    {{{{A}}}} → {}", "가".repeat(80)));
         let failed = FillReport::Failed { harness: "codex", argv: owned(&["codex", "exec", "-C", "a b"]), raw_shown: "r.txt".into() };
         assert_eq!(fill_report_lines(&failed)[1], "  구동 명령: codex exec -C 'a b'");
-        assert!(failed.note().ends_with("원문 보존: r.txt"));
+        // 실패 메모에 Python 메모 글의 "(fail-soft)" 를 쓰지 않는다(티켓 결정 PM 판단 3, D16).
+        assert_eq!(failed.note(), "하니스 구동 실패 — 제안 없음. 부분/오류 출력 원문 보존: r.txt");
+        assert_eq!(fill_report_lines(&failed)[2], "  메모: 하니스 구동 실패 — 제안 없음. 부분/오류 출력 원문 보존: r.txt");
         assert_eq!(fill_limits_line(None, 3600.0), "[fill auto] 실행 상한: idle=비활성(증분 신호 없음) · wall=3600초 (중단: Ctrl-C)");
         assert_eq!(fill_limits_line(Some(900.0), 3600.0), "[fill auto] 실행 상한: idle=900초 · wall=3600초 (중단: Ctrl-C)");
     }
