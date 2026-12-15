@@ -37,7 +37,8 @@
   Rust 가 ① 의 단계에서 훅 줄을 내면 차이로 남는다. ④ 부트스트랩 묶음에서 Rust 판은 Python 판이 쓴 훅을 지금 내용과 다르다고 보고
   다시 쓴다(D11). 단계 앞 홈에서 보호 훅 폴더에 Python sidecar `engine-root` 가 있는 저장소의 `[알림·0단계] <저장소> 보호 훅의 훅
   파일이 …` 줄과, 홈 `pre-push` 가 서명 있고 `hook git home-pre-push` 를 부르지 않을 때의 `✓ PM 홈 pre-push 훅을 다시 썼다…` 줄만 Rust
-  표준 오류에서 지운다(`strip_hook_migration_notices`, 조건은 `python_written_hooks`).
+  표준 오류에서 지운다(`strip_hook_migration_notices`, 조건은 `python_written_hooks`). 저장소마다·PM 홈 한 줄씩만 지워 같은 알림이 두 번
+  나오면 남은 줄이 차이로 남는다.
 - 뒤 단계 현황 절(T-1119 설계 12.4절, 6·7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면 `harnesses`·
   `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. Python 표준 오류에서 `경고: 설치 기록`
   으로 시작하는 줄을 지운다. Rust 출력에 두 키가 있으면 차이로 남는다(`strip_later_stage_status`).
@@ -276,10 +277,16 @@ def python_written_hooks(home) -> tuple[frozenset[str], bool]:
 
 
 def strip_hook_migration_notices(rust_stderr: bytes, repos: frozenset[str], home_python: bool) -> tuple[bytes, list[str]]:
-    """보호 훅 모형 ④ — 조건에 맞는 다시 쓰기 알림 줄만 Rust 표준 오류에서 지운다. (고친 표준 오류, 적용한 규칙)."""
-    drop = {_HOOK_RECONCILED.format(repo) for repo in repos} | ({_HOME_HOOK_REWRITTEN} if home_python else set())
+    """보호 훅 모형 ④ — 조건에 맞는 다시 쓰기 알림 줄을 Rust 표준 오류에서 지운다. 저장소 알림은 저장소마다, PM 홈 알림은 한 번씩만
+    지우고(줄마다 첫 일치 하나) 같은 알림이 더 나오면 남겨 차이로 드러낸다. (고친 표준 오류, 적용한 규칙)."""
+    drop = [_HOOK_RECONCILED.format(repo) for repo in sorted(repos)] + ([_HOME_HOOK_REWRITTEN] if home_python else [])
     lines = rust_stderr.decode("utf-8", "replace").splitlines(keepends=True)
-    kept = [line for line in lines if line not in drop]
+    kept = []
+    for line in lines:
+        if line in drop:
+            drop.remove(line)
+        else:
+            kept.append(line)
     if len(kept) == len(lines):
         return rust_stderr, []
     return "".join(kept).encode("utf-8"), [RULE_HOOK_MODEL]
@@ -1273,6 +1280,9 @@ def self_check() -> int:
         (hook_model_state({"hooks": hooks_rs}, {"hooks": hooks_rs})[2], []),
         (strip_hook_migration_notices((_HOOK_RECONCILED.format("code") + _HOME_HOOK_REWRITTEN + "뒤\n").encode(), frozenset({"code"}), True),
          ("뒤\n".encode(), [RULE_HOOK_MODEL])),
+        # 같은 알림이 두 번 나오면 저장소마다·PM 홈 한 번씩만 지우고 남은 줄은 차이로 드러낸다(F-003).
+        (strip_hook_migration_notices((_HOOK_RECONCILED.format("code") * 2 + _HOME_HOOK_REWRITTEN * 2).encode(), frozenset({"code"}), True),
+         ((_HOOK_RECONCILED.format("code") + _HOME_HOOK_REWRITTEN).encode(), [RULE_HOOK_MODEL])),
         # 조건이 없으면(Rust 가 쓴 훅, 다른 저장소, 연결 원인) 지우지 않는다.
         (strip_hook_migration_notices(_HOME_HOOK_REWRITTEN.encode(), frozenset({"code"}), False), (_HOME_HOOK_REWRITTEN.encode(), [])),
         (strip_hook_migration_notices(_HOOK_RECONCILED.format("code").encode(), frozenset({"other"}), True)[1], []),

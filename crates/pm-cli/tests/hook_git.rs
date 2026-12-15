@@ -136,6 +136,27 @@ fn tag_push_never_reads_the_protected_list() {
     assert!(!run.err.contains("보호 가드"), "{run:?}");
 }
 
+/// F-002 새 시험 — `areas.md` 의 보호 목록 칸이 목록 규칙(빈 토큰·공백·`|`)을 어기면 기본 목록으로도 쓰지 않고 엔진 오류(rc 1)다. 브랜치
+/// ref 가 있는 push(보호·비보호)와 commit 이 모두 그 오류로 끝나고 글에 칸 값과 사유가 있다. 태그만 push 는 목록을 읽지 않아 통과한다.
+#[test]
+fn malformed_protected_cell_is_an_engine_error() {
+    let v = VerifyHome::new("hook-cell", Fake::Pass);
+    let head = v.head(&v.slot);
+    let areas = v.home.pm_dir().join("areas.md");
+    let original = std::fs::read_to_string(&areas).unwrap();
+    assert!(original.contains("| main |  | me |\n"), "{original}");
+    for (cell, reason) in [("main release", "에 공백이 있다"), ("main,,develop", "에 빈 토큰이 있다")] {
+        std::fs::write(&areas, original.replace("| main |  | me |\n", &format!("| main | {cell} | me |\n"))).unwrap();
+        for run in [push(&v, &line("main", &head, "main"), &[]), push(&v, &line("t1", &head, "t1"), &[]), commit(&v, &v.slot, &[])] {
+            rejected(&run);
+            assert!(run.err.starts_with("[엔진 오류] ValueError: "), "{cell}: {run:?}");
+            assert!(run.err.contains(&format!("'{cell}'")) && run.err.contains(reason), "{cell}: {run:?}");
+            assert!(!run.err.contains("보호 가드"), "{cell}: {run:?}");
+        }
+        ok(&push(&v, &format!("refs/tags/v1 {head} refs/tags/v1 {ZERO}\n"), &[]));
+    }
+}
+
 /// 새 시험 — 빈 표준 입력은 통과다.
 #[test]
 fn empty_input_passes() {
@@ -552,6 +573,12 @@ fn commit_on_a_protected_branch_needs_the_allow() {
     let text = std::fs::read_to_string(&areas).unwrap().replace("| main |  | me |\n", "| main | feature | me |\n");
     std::fs::write(&areas, text).unwrap();
     rejected(&commit(&v, &v.slot, &[]));
+    // F-001(Python 판 결함) — 보호 브랜치와 같은 이름의 태그가 있으면 짧은 HEAD 이름이 `heads/feature` 가 된다. 전체 ref 로
+    // 판정해 태그가 있어도 보호 `feature` 의 commit 은 D1 거절이다.
+    v.home.git(&v.slot, &["tag", "feature"]);
+    let run = commit(&v, &v.slot, &[]);
+    rejected(&run);
+    assert_eq!(err_lines(&run)[0], "[pm 보호 가드] 보호 브랜치 'feature' 에서의 commit 거부.", "{run:?}");
 }
 
 /// 바꿔 옮김 `test_generated_commit_hook_refuses_branchless_head`(C06), `test_generated_commit_hook_branchless_head_passes_with_user_ack`(C06b).
@@ -602,7 +629,8 @@ fn self_test_without_git_or_outside_a_repository_is_refused() {
 }
 
 /// 바꿔 옮김 `test_generated_commit_hook_missing_git_fails_closed`, `test_generated_commit_hook_real_git_rc128_fails_closed`,
-/// `test_generated_commit_hook_empty_branch_name_fails_closed`(가짜 git 셸 스크립트) — 판정 불가는 엔진 오류(rc 1)다.
+/// `test_generated_commit_hook_empty_branch_name_fails_closed`(가짜 git 셸 스크립트) — 판정 불가는 엔진 오류(rc 1)다. rc 0 인데 빈 출력,
+/// `refs/heads/` 접두 없음, 뗀 이름이 빔도 엔진 오류다(F-001 전체 ref 판정).
 #[test]
 fn commit_judgement_failures_are_engine_errors() {
     let v = VerifyHome::new("hook-commit-fail", Fake::Pass);
@@ -623,7 +651,15 @@ fn commit_judgement_failures_are_engine_errors() {
         common::fake_exec::write_executable(&bin.join("git"), "#!/bin/sh\nexit 0\n");
         let run = commit(&v, &v.slot, &[("PATH", bin.to_str().unwrap())]);
         rejected(&run);
-        assert!(run.err.starts_with("[엔진 오류] CalledProcessError:"), "빈 브랜치 이름: {run:?}");
+        assert!(run.err.starts_with("[엔진 오류] ValueError: git symbolic-ref -q HEAD 가 브랜치 ref 가 아닌 값을 냈다: ''"), "빈 출력: {run:?}");
+        common::fake_exec::write_executable(&bin.join("git"), "#!/bin/sh\necho refs/tags/main\n");
+        let run = commit(&v, &v.slot, &[("PATH", bin.to_str().unwrap())]);
+        rejected(&run);
+        assert!(run.err.contains("브랜치 ref 가 아닌 값을 냈다: 'refs/tags/main'"), "접두 없음: {run:?}");
+        common::fake_exec::write_executable(&bin.join("git"), "#!/bin/sh\necho refs/heads/\n");
+        let run = commit(&v, &v.slot, &[("PATH", bin.to_str().unwrap())]);
+        rejected(&run);
+        assert!(run.err.contains("브랜치 ref 가 아닌 값을 냈다: 'refs/heads/'"), "뗀 이름이 빔: {run:?}");
     }
 }
 

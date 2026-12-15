@@ -14,7 +14,7 @@ use crate::board_live_test::cmd_live_test;
 use crate::board_regression::cmd_regression;
 use crate::cli::{value, LintArgs, LiveTestAction, LiveTestArgs, PmCommand, RegressionAction, RegressionArgs};
 use clap::{ArgMatches, Command};
-use pm_core::areas_rules::validate_repo_name;
+use pm_core::areas_rules::{validate_protected_tokens, validate_repo_name, DEFAULT_PROTECTED, SYMREF_BRANCH_PREFIX};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::{
     bypass_audit_line, bypass_reason, bypass_used, parse_must_fix_marker, parse_push_refs, pushed_branch, refuse_branchless_commit,
@@ -23,7 +23,7 @@ use pm_core::git_hook_rules::{
     refuse_protected_commit, refuse_protected_push, refuse_self_test_failed, self_test_start, zulu_time, CheckMode, Dirty, MustFixMarker,
     ALLOW_PROTECTED_COMMIT, ALLOW_PROTECTED_PUSH, SELF_TEST_BYPASS_REASON, SKIP_LIVE_TEST, SKIP_SELF_TEST, SWITCH_ON,
 };
-use pm_infra::areas_store::repo_protected;
+use pm_infra::areas_store::repo_protected_cell;
 use pm_infra::clock::iso_seconds;
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
@@ -155,6 +155,22 @@ fn check_or_run(ctx: &Ctx, root: &Path) -> Result<(bool, Exit), PmError> {
     engine_step(ctx, cmd_regression(ctx, &args(RegressionAction::Run)))
 }
 
+/// 판정에 쓰는 보호 목록 — `areas.md` 의 `protected` 칸 원문을 읽어 행 없음·빈 칸이면 기본 목록, 값이 있으면 목록 규칙을 지킨
+/// 이름들이다. 규칙을 어긴 칸은 기본 목록으로도 쓰지 않고 칸 값과 사유를 실은 엔진 오류다(목록이 꺼져 보호 push·commit 이 통과하지
+/// 않게, F-002).
+fn protected_list(ctx: &Ctx, repo: &str) -> Result<Vec<String>, PmError> {
+    let Some(cell) = repo_protected_cell(&ctx.home, repo)?.filter(|cell| !py_strip(cell).is_empty()) else {
+        return Ok(DEFAULT_PROTECTED.iter().map(|name| name.to_string()).collect());
+    };
+    validate_protected_tokens(&cell).map_err(|reason| {
+        EngineError::new(
+            "ValueError",
+            format!("areas.md 의 {repo} 행 protected 칸 {} 이 보호 목록 규칙을 어겨 보호 브랜치를 정할 수 없다 — {reason}", py_repr_str(&cell)),
+        )
+        .into()
+    })
+}
+
 /// 보호 ref 하나(브랜치, push 하는 sha).
 struct ProtectedRef {
     branch: String,
@@ -178,7 +194,7 @@ pub(crate) fn run_pre_push(ctx: &Ctx, repo: &str, input: &[u8]) -> Result<Exit, 
     for push in &refs {
         let Some(branch) = pushed_branch(push.remote_ref) else { continue };
         if protected.is_none() {
-            protected = Some(repo_protected(&ctx.home, repo)?);
+            protected = Some(protected_list(ctx, repo)?);
         }
         let listed = protected.as_ref().expect("방금 읽었다");
         if listed.iter().any(|name| name.as_bytes() == branch) {
@@ -295,14 +311,25 @@ fn self_test(ctx: &Ctx, repo: &str, targets: &[ProtectedRef]) -> Result<Exit, Pm
     })
 }
 
-/// G2 판정 — 물려받은 환경(git 이 준 `GIT_DIR`·`GIT_INDEX_FILE`)의 현재 브랜치. 종료 코드 0·1 밖과 빈 이름은 엔진 오류다.
+/// G2 판정 — 물려받은 환경(git 이 준 `GIT_DIR`·`GIT_INDEX_FILE`)의 현재 브랜치. HEAD 의 전체 ref 에서 `refs/heads/` 를 뗀 이름으로
+/// 판정한다(짧은 이름은 같은 이름의 태그가 있으면 `heads/<이름>` 이 되어 보호 목록과 맞지 않는다, F-001). 종료 코드 1 은 브랜치 없는
+/// HEAD, 0 인데 접두가 없거나 뗀 이름이 비면 엔진 오류, 그 밖 종료 코드도 엔진 오류다.
 pub(crate) fn run_pre_commit(ctx: &Ctx, repo: &str) -> Result<Exit, PmError> {
     let repo = checked_repo(repo)?;
-    let args = ["symbolic-ref", "-q", "--short", "HEAD"];
+    let args = ["symbolic-ref", "-q", "HEAD"];
     let output = ctx.git.run_fresh(ctx.cwd, &args, &[], None).map_err(EngineError::from)?;
-    let name = py_strip(&output.stdout);
+    let reference = py_strip(&output.stdout);
     let branch = match output.code {
-        0 if !name.is_empty() => Some(name.to_string()),
+        0 => match reference.strip_prefix(SYMREF_BRANCH_PREFIX).filter(|name| !name.is_empty()) {
+            Some(name) => Some(name.to_string()),
+            None => {
+                return Err(EngineError::new(
+                    "ValueError",
+                    format!("git symbolic-ref -q HEAD 가 브랜치 ref 가 아닌 값을 냈다: {}", py_repr_str(reference)),
+                )
+                .into())
+            }
+        },
         SYMBOLIC_REF_DETACHED => None,
         _ => return Err(pm_infra::git::called_process_error(ctx.cwd, &args, &output).into()),
     };
@@ -310,7 +337,7 @@ pub(crate) fn run_pre_commit(ctx: &Ctx, repo: &str) -> Result<Exit, PmError> {
     let Some(branch) = branch else {
         return Ok(if allowed { Exit::Success } else { refuse(ctx, &refuse_branchless_commit()) });
     };
-    if !repo_protected(&ctx.home, repo)?.contains(&branch) || allowed {
+    if !protected_list(ctx, repo)?.contains(&branch) || allowed {
         return Ok(Exit::Success);
     }
     Ok(refuse(ctx, &refuse_protected_commit(&branch)))
