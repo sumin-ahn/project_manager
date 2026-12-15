@@ -463,14 +463,17 @@ mod tests {
     fn not_top_names_the_toplevel_in_the_home_path_form() {
         let (d, home) = scripted_home();
         let parent = home.root.parent().unwrap().to_path_buf();
-        let expected = display(&resolve_lenient(&parent).unwrap());
+        // Windows 의 git 은 `\\?\` 앞붙임 없이 `/` 로 찍는다(시험 임시 폴더는 앞붙임이 붙은 꼴일 수 있다).
         #[cfg(windows)]
-        let given = display(&parent).replace('\\', "/");
+        let (given, expected) = {
+            let plain = display(&parent).trim_start_matches(r"\\?\").to_string();
+            (plain.replace('\\', "/"), plain)
+        };
         #[cfg(unix)]
-        let given = {
+        let (given, expected) = {
             let link = d.path().join("parent-link");
             std::os::unix::fs::symlink(&parent, &link).unwrap();
-            display(&link)
+            (display(&link), display(&resolve_lenient(&parent).unwrap()))
         };
         let _ = &d;
         assert_ne!(given, expected, "시험 전제: git 출력 꼴이 풀린 꼴과 달라야 한다");
