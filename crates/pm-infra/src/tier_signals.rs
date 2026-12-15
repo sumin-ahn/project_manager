@@ -45,8 +45,20 @@ fn last_part(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `expand_owned_touch_files(repo, touches)` — 폴더 touches 를 소유 파일로 편다. 열거할 수 없는 폴더는 미해소로 남긴다.
-fn expand_owned_touch_files(repo: &Path, touches: &[String], owned: &[String]) -> Result<TouchFileExpansion, EngineError> {
+/// `expand_owned_touch_files(repo, touches)` — 폴더 touches 를 소유 파일로 편다(완료 기록의 PM-direct 재검이 부른다). 소유 파일
+/// 열거는 폴더 touch 가 있을 때 저장소 전체를 한 번 한다. 열거할 수 없는 폴더는 미해소로 남긴다.
+pub fn expand_touch_files(git: &dyn GitRunner, out: &Out, repo: &Path, touches: &[String]) -> Result<TouchFileExpansion, EngineError> {
+    expand_owned_touch_files(repo, touches, &|| list_repo_owned_files(git, repo, WHOLE_REPO, RepoFileMode::Owned, out))
+}
+
+/// `expand_owned_touch_files(repo, touches)` — 폴더 touches 를 소유 파일로 편다. 열거할 수 없는 폴더는 미해소로 남긴다. `list_owned`
+/// 는 처음 펼 폴더가 나올 때 한 번 부른다.
+fn expand_owned_touch_files(
+    repo: &Path,
+    touches: &[String],
+    list_owned: &dyn Fn() -> Result<Vec<String>, EngineError>,
+) -> Result<TouchFileExpansion, EngineError> {
+    let mut listed: Option<Vec<String>> = None;
     let mut paths = BTreeSet::new();
     let mut unresolved = BTreeSet::new();
     for raw in touches {
@@ -69,7 +81,10 @@ fn expand_owned_touch_files(repo: &Path, touches: &[String], owned: &[String]) -
             continue;
         }
         let prefix = format!("{}/", posix.trim_end_matches('/'));
-        for item in owned {
+        if listed.is_none() {
+            listed = Some(list_owned()?);
+        }
+        for item in listed.as_deref().unwrap_or_default() {
             let candidate = as_posix(item);
             if candidate.starts_with(&prefix) && !is_dir(&repo.join(&candidate))? {
                 paths.insert(candidate);
@@ -132,7 +147,7 @@ fn shared_tool_code(repo: &Path, owned: &[String]) -> Result<Vec<String>, Engine
 pub fn tier_signals(git: &dyn GitRunner, out: &Out, touches: &[String], tools_dir: &Path) -> Result<TierSignals, EngineError> {
     let repo: PathBuf = tools_dir.parent().and_then(Path::parent).expect("tools 폴더는 두 단계 아래다").to_path_buf();
     let owned = list_repo_owned_files(git, &repo, WHOLE_REPO, RepoFileMode::Owned, out)?;
-    let expanded = expand_owned_touch_files(&repo, touches, &owned)?;
+    let expanded = expand_owned_touch_files(&repo, touches, &|| Ok(owned.clone()))?;
     let modules = tier_tool_module_touches(&expanded.paths);
     let shared = shared_tool_code(&repo, &owned)?;
     let canonical: Vec<String> = touches.iter().map(|touch| canonical_tier_touch(touch)).collect();

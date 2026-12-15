@@ -51,6 +51,7 @@ import bootstrap
 import delegate_run_cases
 import dexec_drive
 import dprep_drive
+import finrec_cases
 import githooks
 import lint_cases
 import board_sub_cases
@@ -84,6 +85,7 @@ RUST_REVIEWER_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"reviewer
 RUST_DPREP_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dprep_drive{EXECUTABLE_SUFFIX}"
 RUST_GUARD_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"guard_drive{EXECUTABLE_SUFFIX}"
 RUST_FAKE_HARNESS = REPO_ROOT / "target" / "release" / "examples" / f"fake_harness{EXECUTABLE_SUFFIX}"
+RUST_FINREC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"finrec_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -271,7 +273,7 @@ def build_rust() -> None:
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
                        RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE, RUST_DPREP_DRIVE,
-                       RUST_GUARD_DRIVE, RUST_FAKE_HARNESS):
+                       RUST_GUARD_DRIVE, RUST_FAKE_HARNESS, RUST_FINREC_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -2148,6 +2150,26 @@ def compare_delegate_run(work: Path, tools: Path, environment: dict[str, str], c
     print(f"  위임 실행 대조: 사례 {total}개(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
           f"설명 안 된 차이 {counts['설명 안 된 차이']})")
 
+def compare_finrec(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """완료 기록(R4-12) — 사례(`finrec_cases.CASES`)마다 두 판이 같은 꼴로 따로 만든 홈에서 구동기를 돌려 결과와 끝 상태를 맞댄다."""
+    counts = {"같음": 0, "알려진 차이": 0, "설명 안 된 차이": 0}
+
+    def row_for(name: str, differing: list[str], outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        case = f"{finrec_cases.CASE_NAME} {name}"
+        NON_COMMAND_CASES.add(case)
+        verdict = "설명 안 된 차이" if differing else "같음"
+        counts[verdict] += 1
+        row = {"home": "finrec", "case": case, "summary": name, "verdict": verdict}
+        if differing:
+            row["detail"] = f"다른 것 {differing}"
+        comparison.add(row, outputs)
+
+    total = finrec_cases.compare_finrec(work, tools, RUST_FINREC_DRIVE, environment, row_for)
+    comparison.require_cases("finrec", finrec_cases.CASE_NAME, total)
+    print(f"  완료 기록 대조: 사례 {total}개(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
+          f"설명 안 된 차이 {counts['설명 안 된 차이']})")
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2235,6 +2257,8 @@ def main(argv: list[str]) -> int:
     compare_dprep(work, Path(engine_tool(home_a, "")), environment, comparison)
     # 4단계 위임 실행과 범위 감시(R4-09). 같은 홈·같은 가짜 하네스로 두 판의 평면 실행을 돈다.
     compare_delegate_run(work, Path(engine_tool(home_a, "")), environment, comparison)
+    # 4단계 완료 기록(R4-12, `finrec_cases.py`). 두 판이 같은 꼴로 따로 만든 홈에서 같은 사례를 돈다.
+    compare_finrec(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)
