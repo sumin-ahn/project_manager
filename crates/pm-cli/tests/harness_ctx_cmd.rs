@@ -14,7 +14,7 @@ use import_support::*;
 use pm_core::adapter_judgment::content_sha256;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use slot_home::{Layout, SlotHome};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
 /// codex 만 기록한 압축 한도 기록(측정 홈의 꼴, 시각 고정).
@@ -371,7 +371,7 @@ fn apply_refuses_broken_or_unwritable_settings_before_writing() {
 fn apply_refuses_a_linked_settings_place() {
     let lab = Lab::new("ctx-apply-link");
     let home = lab.installed("home", "claude", &[]);
-    let outside: PathBuf = lab.at("outside.json");
+    let outside = lab.at("outside.json");
     std::fs::write(&outside, "{}\n").unwrap();
     std::fs::remove_file(rel(&home, CLAUDE_LOCAL)).unwrap();
     std::os::unix::fs::symlink(&outside, rel(&home, CLAUDE_LOCAL)).unwrap();

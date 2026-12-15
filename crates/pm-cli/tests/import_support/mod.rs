@@ -118,7 +118,8 @@ fn unix_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
 #[cfg(not(unix))]
 fn windows_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
     let (dir, calls) = (dir.display(), calls.display());
-    let head = format!("@echo off\r\necho {name} %* >> \"{calls}\"\r\nset \"mode=\"\r\nif exist \"{dir}\\{name}.mode\" set /p mode=<\"{dir}\\{name}.mode\"\r\n");
+    // 방향 바꾸기를 앞에 둔다 — `echo … >> 파일` 꼴은 줄 끝에 공백을 남겨 부름 기록이 Unix 와 달라진다.
+    let head = format!("@echo off\r\n>>\"{calls}\" echo {name} %*\r\nset \"mode=\"\r\nif exist \"{dir}\\{name}.mode\" set /p mode=<\"{dir}\\{name}.mode\"\r\n");
     let body = match name {
         "claude" => format!(
             "set \"auto=\"\r\n:args\r\nif \"%~1%~2\"==\"\" goto done\r\nif \"%~1\"==\"--autocompact\" set \"auto=%~2\"\r\nshift\r\ngoto args\r\n:done\r\n\

@@ -10,8 +10,11 @@
 mod fake_exec;
 
 use pm_infra::env::Env;
-use pm_infra::harness_ctx_query::{claude_rows, claude_threshold, codex_rows, CtxQueries, CtxRequest, ProcessCtxQueries, QueryError, ReadError};
+use pm_infra::harness_ctx_query::{claude_rows, claude_threshold, codex_rows, ProcessCtxQueries, ReadError};
+#[cfg(unix)]
+use pm_infra::harness_ctx_query::{CtxQueries, CtxRequest, QueryError};
 use pm_infra::process::MonotonicClock;
+#[cfg(unix)]
 use pm_pycompat::pyjson::loads;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -164,8 +167,9 @@ fn t0943_claude_default_window_and_confirm_query() {
     let q = queries(&env, &dir.0);
     let rows = claude_rows(&q, &dir.0).unwrap();
     assert_eq!((rows[0].id.as_str(), rows[0].provider.as_str(), rows[0].c), ("claude-fixture", "firstParty", 967_000));
-    let args = read_lines(&dir.0.join("bin/claude.args"));
+    // 인자 파일은 Unix 가짜만 적는다.
     if cfg!(unix) {
+        let args = read_lines(&dir.0.join("bin/claude.args"));
         assert_eq!(args[..3], ["-p", "--verbose", "--input-format"]);
         assert!(args.windows(2).any(|pair| pair == ["--mcp-config", "{\"mcpServers\":{}}"]) && args.windows(2).any(|pair| pair == ["--tools", ""]), "{args:?}");
         assert_eq!(args[args.len() - 2..], ["--autocompact", "auto"]);

@@ -653,8 +653,8 @@ mod tests {
         assert_eq!(failure(codex_rows(&no_model, d.path(), &env)), "Codex 실효 설정에 모델이 없습니다");
         let odd_provider = FakeQueries { codex_config: loads(r#"{"config": {"model": "gpt-fixture", "model_provider": 5}}"#).unwrap(), ..FakeQueries::default() };
         assert!(matches!(codex_rows(&odd_provider, d.path(), &env), Err(ReadError::Malformed)));
-        // 비거나 없는 CODEX_HOME 은 사용자 홈 아래 `.codex` 다(시험은 HOME 을 임시 폴더로 준다).
-        let empty = Env::from_pairs([("CODEX_HOME", ""), ("HOME", d.path().to_str().unwrap())]);
+        // 비거나 없는 CODEX_HOME 은 사용자 홈 아래 `.codex` 다(시험은 HOME 과 Windows 의 USERPROFILE 을 임시 폴더로 준다).
+        let empty = Env::from_pairs([("CODEX_HOME", ""), ("HOME", d.path().to_str().unwrap()), ("USERPROFILE", d.path().to_str().unwrap())]);
         assert_eq!(codex_cache_path(&empty).unwrap(), d.path().join(".codex").join("models_cache.json"));
     }
 

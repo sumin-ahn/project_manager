@@ -1527,6 +1527,7 @@ mod tests {
         ExecSearch { path: None, pathext: None, base: dir }
     }
 
+    #[cfg(unix)]
     fn read_until(session: &mut LineSession, want: usize) -> Vec<LineRead> {
         let mut seen = Vec::new();
         let started = Instant::now();
