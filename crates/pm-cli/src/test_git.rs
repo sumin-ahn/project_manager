@@ -19,6 +19,9 @@ pub(crate) fn failed(code: i32, stderr: &str) -> Result<GitOutput, GitError> {
 
 type Answer = Box<dyn Fn() -> Result<GitOutput, GitError>>;
 
+/// 꾸미기 git 이 훅 자리로 쓰는 없는 폴더 이름(시험 홈 임시 뿌리 아래).
+const FIXTURE_NO_HOOKS: &str = "fixture-no-hooks";
+
 /// 인자 줄마다 정한 답.
 #[derive(Default)]
 pub(crate) struct ScriptedGit {
@@ -213,10 +216,13 @@ impl TestHome {
         std::fs::read_to_string(self.path(relative)).unwrap()
     }
 
-    /// 시험이 저장소를 꾸미는 git — 실패하면 시험 실패.
+    /// 시험이 저장소를 꾸미는 git — 실패하면 시험 실패. 제품 훅은 돌리지 않는다(`repo add` 가 설치한 보호 훅은 홈에 `bin/pm` 이 없어
+    /// commit 을 막는다, R7-06 D10). 훅 자리를 없는 폴더로 덮어 꾸미기 커밋이 훅을 거치지 않게 한다.
     pub(crate) fn git(&self, cwd: &Path, args: &[&str]) -> String {
         let real = pm_infra::git::RealGit::new(&self.env).unwrap();
-        let output = real.run(cwd, args, &[], None).unwrap();
+        let no_hooks = format!("core.hooksPath={}", self.root.join(FIXTURE_NO_HOOKS).display());
+        let argv: Vec<&str> = ["-c", no_hooks.as_str()].into_iter().chain(args.iter().copied()).collect();
+        let output = real.run(cwd, &argv, &[], None).unwrap();
         assert_eq!(output.code, 0, "git {args:?}: {}{}", output.stdout, output.stderr);
         output.stdout
     }

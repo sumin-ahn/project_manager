@@ -5,8 +5,9 @@ use crate::paths::{display, resolve_lenient};
 use pm_core::exit::{EngineError, PmError};
 use std::path::{Path, PathBuf};
 
-const PM_DIR: &str = ".project_manager";
-const HOME_MARKER: &str = "install.json";
+pub(crate) const PM_DIR: &str = ".project_manager";
+/// 홈 표지. 라이브 시험 기록 자리 판정(`regression_store`)도 보호 훅 폴더 꼴의 뿌리를 이 표지로 확인한다.
+pub(crate) const HOME_MARKER: &str = "install.json";
 
 /// 홈 뿌리를 정한다. `cwd` 는 절대 경로(물리 경로)다.
 pub fn locate_root(cwd: &Path, home_arg: Option<&Path>) -> Result<PathBuf, PmError> {

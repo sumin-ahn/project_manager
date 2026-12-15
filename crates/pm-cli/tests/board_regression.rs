@@ -630,7 +630,7 @@ fn t0983_second_workspace_head_drift_is_red() {
     assert!(run.out.contains("regression[t2@work/app_2]: fail (rc=head-drift)"), "{run:?}");
 }
 
-/// engine-root 표지가 무효면 pass 기록을 쓰지 않는다.
+/// 기록 자리가 무효(보호 훅 폴더 꼴의 뿌리에 홈 표지 없음, R7-06 P1)면 pass 기록을 쓰지 않는다.
 #[test]
 fn t0983_broken_sidecar_never_gets_a_pass_record() {
     let v = VerifyHome::new("reg-t0983-sidecar", Fake::Pass);
@@ -643,11 +643,11 @@ fn t0983_broken_sidecar_never_gets_a_pass_record() {
     assert!(v.record("regression.json").is_none());
 }
 
-/// 대상 트리의 hooksPath 아래 빈 첫 줄 `engine-root` 표지(무효).
+/// 대상 트리의 hooksPath 를 보호 훅 폴더 꼴(`<뿌리>/.project_manager/.local/repo-hooks/app`)로 두되 그 뿌리에 홈 표지
+/// (`install.json`)가 없다(무효, R7-06 설계 11.2절).
 pub fn broken_sidecar(v: &VerifyHome, tree: &Path) {
-    let hooks = tree.join("hooks-dir");
+    let hooks = tree.join("hooks-root").join(".project_manager").join(".local").join("repo-hooks").join("app");
     std::fs::create_dir_all(&hooks).unwrap();
-    std::fs::write(hooks.join("engine-root"), "\n").unwrap();
     v.home.git(tree, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
 }
 

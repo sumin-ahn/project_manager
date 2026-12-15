@@ -151,12 +151,17 @@ pub fn git(tmp: &Tmp, cwd: &Path, args: &[&str]) -> String {
     run.out
 }
 
-/// 결과를 돌려주는 git.
+/// 결과를 돌려주는 git. 시험이 저장소를 꾸미는 git 이라 제품 훅을 돌리지 않는다 — `repo add` 가 설치한 보호 훅은 홈에 `bin/pm` 이
+/// 없으면 commit·push 를 막는다(R7-06 D10). 훅 자리를 없는 폴더로 덮는다(실제 훅을 거치는 시험은 `hook_git_e2e` 가 git 을 직접 띄운다).
 pub fn git_run(tmp: &Tmp, cwd: &Path, args: &[&str]) -> Run {
     let mut cmd = hermetic("git", tmp);
-    cmd.arg("-C").arg(cwd).args(args);
+    let no_hooks = format!("core.hooksPath={}", tmp.0.join(FIXTURE_NO_HOOKS).display());
+    cmd.arg("-C").arg(cwd).arg("-c").arg(no_hooks).args(args);
     finish(cmd)
 }
+
+/// 꾸미기 git 이 훅 자리로 쓰는 없는 폴더 이름.
+const FIXTURE_NO_HOOKS: &str = "fixture-no-hooks";
 
 pub fn s(text: &str) -> Value {
     Value::Str(text.into())

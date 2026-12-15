@@ -50,6 +50,7 @@ import board_cmd_cases
 import bootstrap
 import dexec_drive
 import dprep_drive
+import githooks
 import lint_cases
 import board_sub_cases
 import py_imports_reference
@@ -1885,27 +1886,35 @@ def make_drecords_observe(root: Path, environment: dict[str, str]) -> None:
     shutil.rmtree(repos / "gone")
     (repos / "outside").mkdir()
 
+    # 라이브 시험 기록 자리(R4-03, R7-06 설계 12.1절): 보호 훅 폴더는 꼴 `<뿌리>/.project_manager/.local/repo-hooks/<이름>` 에 두고, 뿌리에
+    # Python 표지(`tools/board.py`)·Rust 표지(`install.json`)와 Python 이 읽는 `engine-root` 를 함께 둔다. wt-noboard 는 두 표지가 다 없는
+    # 뿌리, wt-none 은 꼴이 다른 폴더, wt-rel 은 `..` 없는 상대 꼴 경로다(빈 첫 줄 사례는 sidecar 가 없어져 지웠다).
     live = root / "live"
-    (live / "engine" / ".project_manager" / "tools").mkdir(parents=True)
-    (live / "engine" / ".project_manager" / "tools" / "board.py").write_text("# 표지\n", encoding="utf-8")
-    (live / "noboard").mkdir()
-    sidecars = {"hooks-ok": f"{live / 'engine'}\n", "hooks-empty": "", "hooks-noboard": f"{live / 'noboard'}\n",
-                "hooks-none": None}
-    for name, text in sidecars.items():
-        (live / name).mkdir()
-        if text is not None:
-            (live / name / "engine-root").write_text(text, encoding="utf-8", newline="\n")
-    for name, hooks in (("wt-nohook", None), ("wt-ok", "hooks-ok"), ("wt-empty", "hooks-empty"),
-                        ("wt-noboard", "hooks-noboard"), ("wt-none", "hooks-none"), ("wt-rel", "myhooks")):
+
+    def hook_folder(engine_root: Path, name: str, markers: bool) -> Path:
+        pm_dir = engine_root / ".project_manager"
+        folder = pm_dir / ".local" / "repo-hooks" / name
+        folder.mkdir(parents=True)
+        if markers:
+            (pm_dir / "tools").mkdir()
+            (pm_dir / "tools" / "board.py").write_text("# 표지\n", encoding="utf-8")
+            (pm_dir / "install.json").write_text("{}", encoding="utf-8")
+        (folder / "engine-root").write_text(f"{engine_root}\n", encoding="utf-8", newline="\n")
+        return folder
+
+    hooks_ok = hook_folder(live / "engine", "ok", True)
+    hooks_noboard = hook_folder(live / "noboard", "nb", False)
+    (live / "hooks-none").mkdir()
+    for name, hooks in (("wt-nohook", None), ("wt-ok", hooks_ok), ("wt-noboard", hooks_noboard),
+                        ("wt-none", live / "hooks-none"), ("wt-rel", "rel")):
         folder = live / name
         folder.mkdir()
         git(folder, "init", "-q", "-b", "main")
-        if hooks == "myhooks":
-            (folder / hooks).mkdir()
-            (folder / hooks / "engine-root").write_text(f"{live / 'engine'}\n", encoding="utf-8", newline="\n")
-            git(folder, "config", "core.hooksPath", hooks)
+        if hooks == "rel":
+            hook_folder(folder / "rel", "r", True)
+            git(folder, "config", "core.hooksPath", "rel/.project_manager/.local/repo-hooks/r")
         elif hooks is not None:
-            git(folder, "config", "core.hooksPath", str(live / hooks))
+            git(folder, "config", "core.hooksPath", str(hooks))
     (live / "plain").mkdir()
 
     homes = root / "homes"
@@ -2212,6 +2221,8 @@ def main(argv: list[str]) -> int:
     stage6_install.compare_install(work, environment, comparison)
     # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
     compare_guard_drive(work, environment, comparison)
+    # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.
+    githooks.compare_githooks(work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

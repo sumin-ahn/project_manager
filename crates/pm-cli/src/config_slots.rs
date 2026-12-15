@@ -1,7 +1,8 @@
 //! `pm config worktree add|prune-stale|remove`, `alloc`, `release` — 작업 슬롯 만들기·대여·반납·지우기 (Python `cli/config_slots.py`).
 //!
-//! 슬롯 폴더에서 git 을 부르기 전에 그 폴더의 `.git` 을 확인한다(`slot_worktree`, R3-04 리뷰가 넘긴 것). 보호 훅 설치(7단계)는 하지
-//! 않는다. 사본 루트 제외 규칙 쓰기의 OS 오류는 슬롯을 만든 뒤의 엔진 오류다(설계 W6, 슬롯과 대여 행은 남는다).
+//! 슬롯 폴더에서 git 을 부르기 전에 그 폴더의 `.git` 을 확인한다(`slot_worktree`, R3-04 리뷰가 넘긴 것). `worktree add` 는 슬롯을
+//! 만든 뒤 보호 훅을 (재)설치한다(R7-06, 설치 실패는 엔진 오류이고 슬롯과 대여 행은 남는다). 사본 루트 제외 규칙 쓰기의 OS 오류는
+//! 슬롯을 만든 뒤의 엔진 오류다(설계 W6, 슬롯과 대여 행은 남는다).
 
 use crate::config_cli::{WorktreeAddArgs, FACADE_PROG};
 use crate::config_cmd::{is_python_runtime_error, refuse, unhandled};
@@ -11,6 +12,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::worktree_records::Lease;
 use pm_infra::areas_store::repo_base;
 use pm_infra::ctx::Ctx;
+use pm_infra::git_hooks::install_protected_hooks_reporting;
 use pm_infra::lease_store::runtime_skill_entry;
 use pm_infra::paths::{bare_repo_path, display, slot_path};
 use pm_infra::pool_store::{find_task, slots_for_task};
@@ -230,6 +232,7 @@ pub(crate) fn worktree_add(ctx: &Ctx, args: &WorktreeAddArgs) -> Result<Exit, Pm
     if let Some(stopped) = print_slot_folders(ctx, &lease.slot)? {
         return Ok(stopped);
     }
+    install_protected_hooks_reporting(ctx, repo, "(재)설치")?;
     if let Err(error) = ensure_bare_ticket_copy_exclude(ctx, &bare) {
         return Err(match error {
             PmError::Engine(engine) => EngineError::new(
@@ -578,14 +581,16 @@ mod tests {
                 "✓ worktree 슬롯 생성: work/code_1 (repo=code) → {path}\n  코드 작업은 이 슬롯 cwd 에서 — 보드/wiki 는 multi-PM 공유 \
                  `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm-config alloc code --task <task>` (task 가 없으면 먼저 `pm-config \
                  task new <task>`).\n  세션 시작은 사용자가 `/pm-bootstrap --task <task>` 로 한다. 세션이 이 안내를 읽고 스스로 실행하지 \
-                 않는다.\n  폴더: (제한 없음)\n"
+                 않는다.\n  폴더: (제한 없음)\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n"
             )),
             "{out}"
         );
         let lease = home.lease("work/code_1").unwrap();
         assert_eq!((lease.state.as_str(), lease.session.as_str(), lease.role.as_str()), ("idle", "", "work"));
         assert!(home.read(".repos/code.git/info/exclude").matches("/.project_manager/.local/").count() == 1);
-        assert!(!home.path(".project_manager/.local/repo-hooks").exists());
+        // R7-06: 슬롯을 만든 뒤 보호 훅을 (재)설치한다(옮김 `test_worktree_add_installs_protected_hook`).
+        assert!(home.path(".project_manager/.local/repo-hooks/code/pre-push").is_file());
+        assert!(home.path(".project_manager/.local/repo-hooks/code/pre-commit").is_file());
     }
 
     /// `test_worktree_add_task_creates_and_leases_and_reenumerates`, `test_worktree_add_readonly_flag_forwards_readonly`,
@@ -598,7 +603,13 @@ mod tests {
         let (code, out, _) = add(&home, &WorktreeAddArgs { task: Some("t1".into()), ..add_args("code") });
         assert_eq!(code, "0");
         assert!(out.contains("✓ worktree 슬롯 생성 + task 대여: work/code_1 (repo=code · task='t1') → "), "{out}");
-        assert!(out.ends_with("  폴더: (제한 없음)\n작업공간 (task 't1' 보유 1):\n  - work/code_1 · repo=code · branch=(detached) · leased\n"), "{out}");
+        assert!(
+            out.ends_with(
+                "  폴더: (제한 없음)\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n작업공간 (task 't1' 보유 1):\n  - work/code_1 · repo=code · \
+                 branch=(detached) · leased\n"
+            ),
+            "{out}"
+        );
         assert_eq!(home.lease("work/code_1").unwrap().session, "t1");
         let (code, out, _) = add(&home, &WorktreeAddArgs { readonly: true, ..add_args("code") });
         assert_eq!(code, "0");
@@ -606,7 +617,7 @@ mod tests {
         assert_eq!(home.lease("work/code_2").unwrap().role, "readonly");
         let (code, out, _) = add(&home, &WorktreeAddArgs { folders: Some(" a ".into()), ..add_args("code") });
         assert_eq!(code, "0", "{out}");
-        assert!(out.ends_with("  폴더: a\n"), "{out}");
+        assert!(out.ends_with("  폴더: a\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n"), "{out}");
         assert!(home.path("work/code_3/a/x.txt").exists() && !home.path("work/code_3/b/y.txt").exists());
     }
 

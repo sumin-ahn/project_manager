@@ -101,6 +101,9 @@ impl H {
         h.write(STATE, INITIAL_STATE);
         h.write(".project_manager/wiki/pm_playbook.md", PLAYBOOK);
         h.write(".gitignore", HOME_GITIGNORE);
+        // `repo add` 가 bare 에 보호 훅 폴더를 이으므로(R7-06) 슬롯의 검증 기록 자리는 그 꼴의 뿌리(이 홈)다. 뿌리에 홈 표지가 있어야
+        // 기록 자리가 무효가 아니다(설치된 홈에는 늘 있다).
+        h.write(".project_manager/install.json", "{}");
         for (id, owner) in [("T-0002", "u/t1"), ("T-0004", "u/t1"), ("T-0003", "u/other")] {
             h.write(
                 &format!(".project_manager/board/tickets/claimed/{id}-x.md"),

@@ -506,6 +506,51 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
     }
 }
 
+/// 훅 파일 권한(Unix). umask 와 상관없이 이 값으로 맞춘다 — 실행 비트가 없으면 git 이 훅을 조용히 건너뛴다.
+const HOOK_FILE_MODE: u32 = 0o755;
+/// 훅 임시 파일 이름의 차례(한 프로세스 안에서 겹치지 않게).
+static HOOK_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 같은 폴더의 `.<이름>.<pid>.<차례>.tmp` — git 이 실행하지 않는 이름이고 동시 설치가 서로의 임시 파일을 자르지 않는다.
+fn hook_temp_path(path: &Path) -> PathBuf {
+    let sequence = HOOK_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.{sequence}{TEMP_SUFFIX}", std::process::id()))
+}
+
+/// 훅 파일 쓰기 — 같은 폴더의 새 임시 파일(`create_new`)에 다 쓰고 Unix 는 0755 로 맞춘 뒤 `atomic_replace` 로 바꿔 끼운다. 이름
+/// 바꾸기라 돌고 있는 훅은 옛 파일을 끝까지 읽는다. 실패하면 임시 파일을 지우고 오류를 올린다(지우기도 실패하면 `TempLeft`). 부모
+/// 폴더는 만들지 않는다. 상대 경로는 현재 폴더 기준이다.
+pub fn write_hook_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let target = absolute_path(path)?;
+    let temp = hook_temp_path(&target);
+    let written = write_new_temp(&temp, bytes, HOOK_FILE_MODE).and_then(|()| set_hook_mode(&temp)).and_then(|()| atomic_replace(&temp, &target));
+    match written {
+        Ok(()) => Ok(()),
+        Err(error) => match std::fs::remove_file(&temp) {
+            Ok(()) => Err(error),
+            Err(cleanup) if is_absent(&cleanup) => Err(error),
+            Err(cleanup) => Err(FsError::TempLeft {
+                error: Box::new(error),
+                temp: crate::paths::display(&temp),
+                cleanup: Box::new(FsError::io(cleanup, &temp)),
+            }),
+        },
+    }
+}
+
+#[cfg(unix)]
+fn set_hook_mode(temp: &Path) -> Result<(), FsError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(temp, std::fs::Permissions::from_mode(HOOK_FILE_MODE)).map_err(|error| FsError::io(error, temp))
+}
+
+/// Windows 는 실행 비트가 없다(Git for Windows 는 훅을 sh 로 돌리고 실행 비트를 보지 않는다).
+#[cfg(not(unix))]
+fn set_hook_mode(_temp: &Path) -> Result<(), FsError> {
+    Ok(())
+}
+
 /// 잠금 안 기록 교체 — `temp` 를 새로 만들어(남은 것은 먼저 지운다) `bytes` 를 그대로 쓰고 `atomic_replace` 로 `target` 에 바꿔
 /// 끼운다. 새 파일 권한은 unix `unix_mode` 에서 umask 를 뺀 값이고(기존 파일 권한을 잇지 않는다), 부모 폴더는 만들지 않는다.
 /// 실패하면 임시 파일을 지우고, 지우기도 실패하면 `TempLeft` 다. 상대 경로는 현재 폴더 기준으로 절대 경로로 바꾼 뒤 쓴다
@@ -1508,6 +1553,45 @@ mod tests {
         write_atomic(&p, "NEW\r\n".as_bytes()).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"NEW\r\n");
         assert!(!temp.exists());
+    }
+
+    /// 새 시험(R7-06) — 훅 쓰기는 임시 이름이 고정이 아니고(남의 `<이름>.tmp` 를 건드리지 않음), Unix 는 umask 와 상관없이 0755 이고,
+    /// 실패 뒤 임시 파일을 남기지 않는다.
+    #[test]
+    fn write_hook_atomic_uses_unique_temp_names_and_exec_mode() {
+        let d = TempDir::new();
+        let hook = d.path().join("pre-push");
+        let fixed_temp = d.path().join("pre-push.tmp");
+        std::fs::write(&fixed_temp, "남의 임시 파일").unwrap();
+        std::fs::write(&hook, "OLD").unwrap();
+        write_hook_atomic(&hook, b"#!/bin/sh\nexit 0\n").unwrap();
+        write_hook_atomic(&hook, b"#!/bin/sh\nexit 1\n").unwrap();
+        assert_eq!(std::fs::read(&hook).unwrap(), b"#!/bin/sh\nexit 1\n");
+        assert_eq!(std::fs::read_to_string(&fixed_temp).unwrap(), "남의 임시 파일");
+        let mut names = listed_names(d.path()).unwrap();
+        names.sort();
+        assert_eq!(names, ["pre-push", "pre-push.tmp"]);
+        let first = hook_temp_path(&hook);
+        let second = hook_temp_path(&hook);
+        assert_ne!(first, second);
+        let shown = first.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(shown.starts_with(&format!(".pre-push.{}.", std::process::id())) && shown.ends_with(".tmp"), "{shown}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o777, 0o755);
+        }
+        // 대상이 폴더면 교체가 실패하고 임시 파일이 남지 않는다.
+        let folder = d.path().join("adir");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("inside"), "x").unwrap();
+        assert!(write_hook_atomic(&folder, b"x").is_err());
+        let mut names = listed_names(d.path()).unwrap();
+        names.sort();
+        assert_eq!(names, ["adir", "pre-push", "pre-push.tmp"]);
+        // 부모 폴더가 없으면 만들지 않고 실패한다.
+        assert!(write_hook_atomic(&d.path().join("none").join("pre-push"), b"x").is_err());
+        assert!(!d.path().join("none").exists());
     }
 
     #[test]
