@@ -11,7 +11,7 @@
 
 use crate::cli::value;
 use clap::{ArgMatches, Command};
-use pm_core::ctx_recovery::CtxHarness;
+use pm_core::ctx_recovery::{inflight_safe_text, CtxHarness};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::hook_rules::{
     codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, merge_hook_envelopes, model_text_field, no_verdict_text,
@@ -143,17 +143,18 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
                 out.machine_text(&with_ctx(home, cwd, env, out, clock, |ctx| claude_statusline(ctx, &payload))?);
                 Ok(Exit::Success)
             }
-            other => Err(PmError::Reject(format!("[중단] 모르는 Claude 훅 이름: {other} ({})", CLAUDE_HOOK_NAMES.join("·")))),
+            other => Err(PmError::Reject(format!("[중단] 모르는 Claude 훅 이름: {} ({})", inflight_safe_text(other), CLAUDE_HOOK_NAMES.join("·")))),
         },
         HarnessHook::Codex { event } => {
             if event == CODEX_FEATURES_COMMAND {
                 out.machine_line(&dumps(&codex_features_document(), JsonLayout::Indent2));
-                return Ok(Exit::Success);
+                return Ok(final_exit(out, Exit::Success));
             }
             let budget = Duration::from_secs(CODEX_DISPATCH_BUDGET_SECS);
             let work = codex_work(event.clone(), home.map(Path::to_path_buf), cwd.to_path_buf(), Env::from_pairs(env.iter()));
             out.machine_line(&dumps_ascii(&run_with_budget(event, budget, work), JsonLayout::Compact));
-            Ok(Exit::Success)
+            // Codex 진입은 언제나 0 과 표준 오류 0바이트다(I-2). 응답을 쓰지 못한 실패를 알릴 길이 없다.
+            Ok(final_exit(out, Exit::Success))
         }
         HarnessHook::OpencodeDelegateChannel { role, cwd: role_cwd, tier } => {
             if !role_cwd.is_empty() && !hook_cwd_is_absolute(role_cwd) {
@@ -165,6 +166,13 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
             Ok(Exit::Success)
         }
     }
+}
+
+/// 하네스가 읽는 종료 코드를 진입이 정한다 — 출력기를 여기서 비우고, 쓰기 실패는 그 진입의 종료 코드를 바꾸지 않는다(I-1·I-2). 실패를
+/// 꺼낸 스트림은 버림 상태라 바깥 `run_guarded` 의 마지막 비우기도 종료 코드를 바꾸지 않는다.
+fn final_exit(out: &Out, exit: Exit) -> Exit {
+    let _unreported_write_failure = out.finish();
+    exit
 }
 
 fn panic_parts(panic: PanicText) -> (String, String) {
@@ -191,7 +199,8 @@ fn claude_guard(guard: &str, newline: bool, out: &Out, judge: impl FnOnce() -> R
         Err(panic) => panic_parts(panic),
     };
     out.err_line(&no_verdict_text(guard, &failure.0, &failure.1));
-    Exit::UsageError
+    // 판정 실패 글마저 쓰지 못해도 막는 종료 코드 2 는 그대로다(1 은 Claude Code 가 막지 않는 오류로 읽는다).
+    final_exit(out, Exit::UsageError)
 }
 
 // ── Codex 감시 스레드 ────────────────────────────────────────────────────
@@ -209,8 +218,9 @@ fn locked(shared: &Shared) -> std::sync::MutexGuard<'_, Progress> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 기능 밖 실패의 주체. 이벤트는 하네스 설정이 준 인자라 줄 나눔·제어 문자를 글로 바꿔 넣는다.
 fn dispatch_subject(event: &str) -> String {
-    format!("dispatch:{event}")
+    format!("dispatch:{}", model_text_field(event))
 }
 
 /// 진행 기록의 답과 돌던 주체(기능 id, 없으면 `dispatch:<이벤트>`)의 실패 응답을 합친다.
@@ -323,13 +333,11 @@ pub fn early_failure(argv: &[OsString], out: &Out, error: &EngineError) -> Optio
     match hook {
         HarnessHook::Claude { name } if name == CLAUDE_GIT_CHECK || name == CLAUDE_DELEGATE_CHANNEL => {
             out.err_line(&no_verdict_text(&name, &error.kind, &error.detail));
-            let _flushed = out.finish();
-            Some(Exit::UsageError.code())
+            Some(final_exit(out, Exit::UsageError).code())
         }
         HarnessHook::Codex { event } if event != CODEX_FEATURES_COMMAND => {
             out.machine_line(&dumps_ascii(&hook_failure_envelope(&event, &dispatch_subject(&event), &model_text_field(&detail)), JsonLayout::Compact));
-            let _flushed = out.finish();
-            Some(Exit::Success.code())
+            Some(final_exit(out, Exit::Success).code())
         }
         _ => None,
     }

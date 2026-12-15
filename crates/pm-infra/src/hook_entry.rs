@@ -219,7 +219,7 @@ pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmErr
 
 /// `_evaluate_ctx_levels` — 한도 기록 문제는 UserPromptSubmit 의 `systemMessage`, 그 밖 이벤트는 표준 오류 한 줄.
 fn claude_ctx_levels(event: &str, decision: &CtxDecision, stderr: &mut Vec<String>) -> Option<JValue> {
-    let notice = |text: Option<&str>| format!("[ctx-budget] {}", text.unwrap_or("None"));
+    let notice = pm_core::hook_rules::ctx_budget_line;
     let status = &decision.status;
     if !status.available {
         let line = notice(status.notice.as_deref());
@@ -574,7 +574,7 @@ fn error_text(error: PmError, extra_kind: Option<&str>) -> Result<String, PmErro
         return Err(error);
     }
     let (kind, detail) = failure_parts(&error);
-    Ok(format!("{kind}: {detail}"))
+    Ok(format!("{kind}: {}", model_text_field(&detail)))
 }
 
 /// `pm board hook-tool --session S` — 도구 호출 한 번의 git 판정·ctx 판정·원칙 recall 을 6키 한 줄로. git 거부면 ctx·recall 을 돌리지 않는다.

@@ -5,6 +5,7 @@
 //! 값으로 옮긴다. 키 차례는 Python 사전 차례와 같다(쓰기는 부르는 쪽이 `JsonLayout` 을 고른다). camelCase 별칭은 읽지 않는다(K6).
 //! 상수 `CLAUDE_HOOK_NAMES`·`CODEX_ENTRYPOINT_EVENTS`·`CODEX_FEATURES` 는 R7-09 훅 세트 판정이 그대로 쓴다.
 
+use crate::ctx_recovery::inflight_safe_text;
 use crate::hook_wire::{check_wire_type, WireError, WireKind};
 use crate::principle_rules::RecallOn;
 use crate::reviewer_budget::python_type_name;
@@ -159,10 +160,12 @@ pub fn claude_grant_refusal(refusal: &str) -> JValue {
 }
 
 /// 허용 기록 안내(UserPromptSubmit).
+/// 폴더는 훅 입력의 cwd(셸의 `cd` 로 바뀌는 값)라 줄 나눔·제어 문자를 접어 넣는다(`inflight_safe_text`). 명령 목록은 사용자 프롬프트 원문이다.
 pub fn claude_grant_notice(target: &str, granted: &[String]) -> JValue {
     let listed: Vec<String> = granted.iter().map(|command| format!("`{command}`")).collect();
     let notice = format!(
-        "[git-check/허용] 사용자가 폴더 {target} 에서 다음 명령의 1회 실행을 허용했다: {} — 그 명령을 원문 그대로 한 번만 실행한다",
+        "[git-check/허용] 사용자가 폴더 {} 에서 다음 명령의 1회 실행을 허용했다: {} — 그 명령을 원문 그대로 한 번만 실행한다",
+        inflight_safe_text(target),
         listed.join(", ")
     );
     object(vec![(HOOK_SPECIFIC_OUTPUT, object(vec![(HOOK_EVENT_NAME, text(USER_PROMPT_SUBMIT)), (ADDITIONAL_CONTEXT, JValue::Str(notice))]))])
@@ -321,14 +324,19 @@ pub fn statusline_line(used_pct: i64, level: &str) -> String {
     format!("{color}ctx {used_pct}%{tail}{ANSI_RESET}")
 }
 
-/// 한도 기록 문제(부재·손상·입력 불일치)의 빨강 줄.
+/// 한도 기록 문제(부재·손상·입력 불일치)의 빨강 줄. 안내 글(모델 이름·경로가 든다)의 줄 나눔·제어 문자(ESC 포함)는 접는다.
 pub fn statusline_unavailable(notice: &str) -> String {
-    format!("{ANSI_RED}ctx 한도 기록 오류 — {notice}{ANSI_RESET}")
+    format!("{ANSI_RED}ctx 한도 기록 오류 — {}{ANSI_RESET}", inflight_safe_text(notice))
 }
 
-/// 모델 불일치 등 안내를 노랑으로 덧붙인다.
+/// 모델 불일치 등 안내를 노랑으로 덧붙인다(안내 글은 `statusline_unavailable` 과 같이 접는다).
 pub fn statusline_with_notice(line: &str, notice: &str) -> String {
-    format!("{line} {ANSI_YELLOW}{notice}{ANSI_RESET}")
+    format!("{line} {ANSI_YELLOW}{}{ANSI_RESET}", inflight_safe_text(notice))
+}
+
+/// `[ctx-budget] <안내>` 한 줄(Claude 표준 오류·`systemMessage`, Codex `systemMessage`). 안내가 없으면 Python 과 같이 `None`. 안내 글은 접는다.
+pub fn ctx_budget_line(notice: Option<&str>) -> String {
+    format!("[ctx-budget] {}", notice.map_or_else(|| "None".to_string(), inflight_safe_text))
 }
 
 // ── Codex 기능 표 ────────────────────────────────────────────────────────
@@ -452,7 +460,7 @@ pub fn codex_git_check_envelope(verdict: &str, reason: &str) -> JValue {
 
 /// Codex `ctx-warn` 기능 응답 — 한도 기록 문제(`unavailable`)는 `systemMessage` 만, 안내는 `additionalContext`, 안내 글은 덧붙인다.
 pub fn codex_ctx_warn_envelope(event: &str, available: bool, guidance: Option<&str>, notice: Option<&str>) -> JValue {
-    let notice_line = |notice: Option<&str>| JValue::Str(format!("[ctx-budget] {}", notice.map_or_else(|| "None".to_string(), str::to_string)));
+    let notice_line = |notice: Option<&str>| JValue::Str(ctx_budget_line(notice));
     if !available {
         return object(vec![(SYSTEM_MESSAGE, notice_line(notice))]);
     }

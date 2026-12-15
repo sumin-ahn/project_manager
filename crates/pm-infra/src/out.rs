@@ -4,7 +4,8 @@
 //! - 표준 출력은 단말이면 줄마다, 아니면 64KB 버퍼에 모았다가 `flush`·`machine_line`·`finish` 때 비운다.
 //!   표준 오류는 줄마다 비운다.
 //! - 읽는 쪽이 닫힌 파이프(`BrokenPipe`)면 그 스트림을 닫힘으로 두고 뒤 출력을 버린다. 그 밖의 쓰기 실패는 그
-//!   스트림의 첫 실패로 두고 뒤 출력을 버리며 `finish` 가 엔진 오류로 돌려준다.
+//!   스트림의 첫 실패로 두고 뒤 출력을 버리며 `finish` 가 엔진 오류로 한 번 돌려준다. 돌려준 뒤에도 그 스트림은 버림 상태로 남아
+//!   다음 `finish` 가 같은 실패를 다시 내지 않는다(훅 진입이 정한 종료 코드를 바깥 비우기가 바꾸지 않게).
 //! - 기계 판독 줄은 언제나 UTF-8 이고 앞서 모아 둔 사람 출력을 먼저 비운다.
 
 use crate::console;
@@ -129,8 +130,13 @@ impl Stream {
         Ok(ChildStream::Inherit)
     }
 
+    /// 첫 쓰기 실패를 꺼낸다. 꺼낸 뒤 그 스트림은 닫힘(버림)으로 둔다 — 쓰지 못한 바이트가 표준 라이브러리 버퍼에 남아 다시 비우면
+    /// 같은 실패가 또 나기 때문이다.
     fn take_failure(&mut self) -> Option<EngineError> {
-        self.failure.take().map(|error| EngineError::new("출력", format!("{}에 쓰지 못했다: {error}", self.name)))
+        let error = self.failure.take()?;
+        self.pending.clear();
+        self.closed = true;
+        Some(EngineError::new("출력", format!("{}에 쓰지 못했다: {error}", self.name)))
     }
 }
 

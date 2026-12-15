@@ -107,13 +107,18 @@ impl Hk {
     }
 
     /// `pm --home <홈> <args…>` 를 `cwd` 에서, 표준 입력 `stdin`(None 이면 닫힌 입력)으로 띄운다.
-    fn run_in(&self, cwd: &Path, home: &Path, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
+    fn command(&self, cwd: &Path, home: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
         cmd.arg("--home").arg(home).args(args).current_dir(cwd);
         cmd.env("HOME", &self.user_home).env("USERPROFILE", &self.user_home).env("PATH", git_only_path());
         for (key, value) in env {
             cmd.env(key, value);
         }
+        cmd
+    }
+
+    fn run_in(&self, cwd: &Path, home: &Path, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
+        let mut cmd = self.command(cwd, home, args, env);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let output = match stdin {
             None => cmd.stdin(Stdio::null()).output().unwrap(),
@@ -127,6 +132,29 @@ impl Hk {
                 child.wait_with_output().unwrap()
             }
         };
+        Output { code: output.status.code().expect("종료 코드"), stdout: output.stdout, stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
+    }
+
+    /// 표준 출력이나 표준 오류 하나를 쓰기 실패하는 자리로 돌려 띄운다. 나머지 스트림은 받아 온다.
+    fn run_streams(&self, args: &[&str], stdin: &[u8], streams: Streams) -> Output {
+        let mut cmd = self.command(&self.root, &self.root, args, &[]);
+        cmd.stdin(Stdio::piped());
+        match streams {
+            #[cfg(unix)]
+            Streams::StdoutFull => cmd.stdout(full_device()).stderr(Stdio::piped()),
+            #[cfg(unix)]
+            Streams::StderrFull => cmd.stdout(Stdio::piped()).stderr(full_device()),
+            Streams::StdoutClosed => cmd.stdout(Stdio::piped()).stderr(Stdio::piped()),
+        };
+        let mut child = cmd.spawn().unwrap();
+        if matches!(streams, Streams::StdoutClosed) {
+            // 입력을 주기 전에 읽는 쪽을 닫는다 — 응답을 쓰는 때에는 언제나 닫혀 있다.
+            drop(child.stdout.take());
+        }
+        let mut pipe = child.stdin.take().unwrap();
+        let _ = pipe.write_all(stdin);
+        drop(pipe);
+        let output = child.wait_with_output().unwrap();
         Output { code: output.status.code().expect("종료 코드"), stdout: output.stdout, stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
     }
 
@@ -170,6 +198,22 @@ impl Hk {
         let line = format!(r#"{{"type":"assistant","message":{{"model":"{FIXTURE_MODEL}","usage":{{"input_tokens":{tokens}}}}}}}"#);
         display(&self.write(&format!("fixtures/{name}"), &format!("{line}\n")))
     }
+}
+
+/// 쓰기 실패 자리(F-001). 가득 찬 장치는 Unix 에만 있다.
+#[derive(Clone, Copy, Debug)]
+enum Streams {
+    #[cfg(unix)]
+    StdoutFull,
+    #[cfg(unix)]
+    StderrFull,
+    StdoutClosed,
+}
+
+/// 쓰면 언제나 `ENOSPC` 인 장치.
+#[cfg(unix)]
+fn full_device() -> Stdio {
+    Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full"))
 }
 
 /// git 이 있는 폴더 하나만 든 PATH(하네스 실행 파일을 찾지 못하게).
@@ -271,7 +315,8 @@ fn claude_git_check_repeats_a_deny_byte_for_byte_and_writes_utf8() {
 #[test]
 fn claude_git_check_advisory_is_emitted_once_per_session_even_when_the_marker_cannot_be_written() {
     let hk = Hk::new("hook-advisory");
-    let input = bash(&hk.home(), "cd /tmp && git status");
+    // `cd` 대상은 모든 OS 에 있는 폴더여야 한다(없는 폴더로 가는 `cd` 는 실패로 읽혀 경고가 없다. Windows 에는 `/tmp` 가 없다).
+    let input = bash(&hk.home(), "cd .project_manager && git status");
     let first = hk.claude("git-check", &input);
     assert!(first.out().contains("[git-check/warn]"), "{first:?}");
     assert!(hk.claude("git-check", &input).stdout.is_empty(), "같은 세션 두 번째는 조용하다");
@@ -522,4 +567,141 @@ fn huge_and_deep_inputs_end_with_a_verdict_or_a_no_verdict_line() {
     assert_eq!(output.code, 0, "{}", output.stderr);
     assert_codex_line(&hk.codex("PreToolUse", &nested(129)));
     assert_codex_line(&hk.codex("PreToolUse", &big));
+}
+
+// ── 쓰기 실패와 종료 코드(F-001) ─────────────────────────────────────────
+
+/// 쓰기 실패 표의 한 행 — 진입, 표준 입력, 표준 출력 가득 참·표준 오류 가득 참·표준 출력 읽는 쪽 닫힘 때의 종료 코드.
+struct WriteCase {
+    name: &'static str,
+    args: Vec<String>,
+    stdin: Vec<u8>,
+    codes: [i32; 3],
+}
+
+#[cfg(unix)]
+const STDOUT_FULL: usize = 0;
+const STDERR_FULL: usize = 1;
+const STDOUT_CLOSED: usize = 2;
+
+fn write_cases(hk: &Hk) -> Vec<WriteCase> {
+    let strings = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let home = hk.home();
+    let transcript = hk.transcript("t150k.jsonl", 150_000);
+    let ctx_input = claude_payload(&home, "Read", r#"{"file_path": "x"}"#, &format!(r#", "transcript_path": {}"#, json_text(&transcript)));
+    let status = format!(r#"{{"model": {{"id": "{FIXTURE_MODEL}"}}, "context_window": {{"current_usage": {{"input_tokens": 150000}}}}}}"#);
+    let compact = format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "PreCompact", "trigger": "auto"}}"#);
+    let subagent = format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "SubagentStart", "agent_type": "default", "agent_id": "sa-1"}}"#);
+    let wire_context = br#"{"version": 1, "tokens": 150000, "model": "fixture-model", "main_thread": true, "boundary": null}"#.to_vec();
+    // 막는 진입: Claude 가드는 2 가 막음, 0 은 출력의 판정을 읽음. OpenCode·board 기계 입력은 0 밖이 막음. Codex 는 언제나 0.
+    vec![
+        WriteCase { name: "Claude git-check 거부", args: strings(&["hook", "claude", "git-check"]), stdin: bash(&home, &deny_command(hk)), codes: [2, 0, 0] },
+        WriteCase { name: "Claude git-check 판정 실패", args: strings(&["hook", "claude", "git-check"]), stdin: b"[]".to_vec(), codes: [2, 2, 2] },
+        WriteCase { name: "Claude delegate-channel 판정 실패", args: strings(&["hook", "claude", "delegate-channel"]), stdin: b"[]".to_vec(), codes: [2, 2, 2] },
+        WriteCase { name: "Codex PreToolUse 거부", args: strings(&["hook", "codex", "PreToolUse"]), stdin: bash(&home, &deny_command(hk)), codes: [0, 0, 0] },
+        WriteCase { name: "Codex PreToolUse 판정 실패", args: strings(&["hook", "codex", "PreToolUse"]), stdin: Vec::new(), codes: [0, 0, 0] },
+        WriteCase { name: "Codex PreCompact 압축 기록", args: strings(&["hook", "codex", "PreCompact"]), stdin: compact.into_bytes(), codes: [0, 0, 0] },
+        WriteCase { name: "Codex SubagentStart 관측", args: strings(&["hook", "codex", "SubagentStart"]), stdin: subagent.into_bytes(), codes: [0, 0, 0] },
+        WriteCase { name: "Codex features", args: strings(&["hook", "codex", "features"]), stdin: Vec::new(), codes: [0, 0, 0] },
+        WriteCase {
+            name: "OpenCode delegate-channel 판정",
+            args: strings(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", &home]),
+            stdin: Vec::new(),
+            codes: [1, 0, 0],
+        },
+        WriteCase {
+            name: "OpenCode delegate-channel 상대 cwd 거절",
+            args: strings(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", "rel"]),
+            stdin: Vec::new(),
+            codes: [1, 1, 1],
+        },
+        WriteCase { name: "board hook-tool 거부", args: strings(&["board", "hook-tool", "--session", "O-main"]), stdin: hook_tool_input(hk, &deny_command(hk), None), codes: [1, 0, 0] },
+        WriteCase { name: "board hook-tool 입력 형식 오류", args: strings(&["board", "hook-tool", "--session", "O-main"]), stdin: b"[1]".to_vec(), codes: [2, 1, 2] },
+        WriteCase {
+            name: "board hook-context",
+            args: strings(&["board", "hook-context", "--harness", "opencode", "--session", "O-main"]),
+            stdin: wire_context,
+            codes: [1, 0, 0],
+        },
+        // 막지 않는 진입: 0·1 만(2 는 Claude Code 가 도구 호출을 막는다).
+        WriteCase { name: "Claude ctx 안내", args: strings(&["hook", "claude", "ctx"]), stdin: ctx_input, codes: [1, 0, 0] },
+        WriteCase { name: "Claude statusline", args: strings(&["hook", "claude", "statusline"]), stdin: status.into_bytes(), codes: [1, 0, 0] },
+    ]
+}
+
+fn check_write_case(hk: &Hk, case: &WriteCase, streams: Streams, column: usize) {
+    let args: Vec<&str> = case.args.iter().map(String::as_str).collect();
+    let output = hk.run_streams(&args, &case.stdin, streams);
+    assert_eq!(output.code, case.codes[column], "{} {streams:?}: {output:?}", case.name);
+    if args[..2] == ["hook", "codex"] {
+        assert!(output.stderr.is_empty(), "Codex 는 표준 오류 0바이트: {} {output:?}", case.name);
+    }
+    if output.code == 2 && args[..2] == ["hook", "claude"] {
+        assert_eq!(output.stderr.lines().count(), usize::from(column != STDERR_FULL), "가드 판정 실패 글은 한 줄: {} {output:?}", case.name);
+    }
+}
+
+/// 표준 출력 쓰기가 실패해도(가득 찬 장치) 진입이 정한 종료 코드가 그대로다 — Claude 가드는 2, Codex 는 0 과 표준 오류 0바이트, 그 밖은 1.
+#[cfg(unix)]
+#[test]
+fn stdout_write_failure_keeps_the_guard_and_codex_exit_codes() {
+    let hk = Hk::new("hook-stdout-full");
+    for case in write_cases(&hk) {
+        check_write_case(&hk, &case, Streams::StdoutFull, STDOUT_FULL);
+    }
+    let deny = hk.run_streams(&["hook", "claude", "git-check"], &bash(&hk.home(), &deny_command(&hk)), Streams::StdoutFull);
+    assert!(deny.stderr.starts_with("[git-check/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(출력: 표준 출력에 쓰지 못했다: "), "{deny:?}");
+}
+
+/// 표준 오류 쓰기가 실패해도 막는 진입은 허용(Claude 0, 그 밖 0)으로 읽히는 종료 코드를 내지 않는다.
+#[cfg(unix)]
+#[test]
+fn stderr_full_device_keeps_every_entry_exit_code() {
+    let hk = Hk::new("hook-stderr-full");
+    for case in write_cases(&hk) {
+        check_write_case(&hk, &case, Streams::StderrFull, STDERR_FULL);
+    }
+    // 한도 기록 없는 PreToolUse 는 표준 오류에만 쓴다 — 쓰지 못하면 막지 않는 1.
+    let no_budget = Hk::new("hook-stderr-full-budget");
+    std::fs::remove_file(no_budget.path(".project_manager/.local/ctx-budget.json")).unwrap();
+    let transcript = no_budget.transcript("t.jsonl", 1_000);
+    let input = claude_payload(&no_budget.home(), "Read", r#"{"file_path": "x"}"#, &format!(r#", "transcript_path": {}"#, json_text(&transcript)));
+    assert_eq!(no_budget.run_streams(&["hook", "claude", "ctx"], &input, Streams::StderrFull).code, 1);
+}
+
+/// 표준 출력의 읽는 쪽이 먼저 끝나면(닫힌 파이프) 출력을 버리고 진입의 종료 코드로 끝난다(설계 D10).
+#[test]
+fn closed_stdout_reader_keeps_every_entry_exit_code() {
+    let hk = Hk::new("hook-stdout-closed");
+    for case in write_cases(&hk) {
+        check_write_case(&hk, &case, Streams::StdoutClosed, STDOUT_CLOSED);
+    }
+}
+
+// ── OpenCode 위임 채널(F-004) ────────────────────────────────────────────
+
+#[test]
+fn opencode_delegate_channel_refuses_a_relative_cwd() {
+    let hk = Hk::new("hook-oc-cwd");
+    let relative = hk.run(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", "rel"], b"");
+    assert_eq!((relative.code, relative.stdout.as_slice(), relative.stderr.as_str()), (1, &b""[..], "[중단] --cwd 는 절대경로여야 한다\n"));
+    let absolute = hk.run(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", &hk.home()], b"");
+    assert_eq!((absolute.code, absolute.stderr.as_str()), (0, ""), "{absolute:?}");
+    assert_eq!(absolute.stdout.iter().filter(|byte| **byte == b'\n').count(), 1, "{absolute:?}");
+    assert!(absolute.json().get("verdict").is_some(), "{absolute:?}");
+}
+
+// ── 조립하는 글의 바깥 값(F-003 전수) ────────────────────────────────────
+
+/// 하네스 설정이 준 인자(Claude 진입 이름, Codex 이벤트)가 글에 들어갈 때 줄 나눔·제어 문자가 그대로 나가지 않는다.
+#[test]
+fn argument_values_in_assembled_text_are_folded() {
+    let hk = Hk::new("hook-fold");
+    let unknown = hk.claude("x\x1b[31m\ny", b"{}");
+    assert_eq!(unknown.code, 1, "{unknown:?}");
+    assert_eq!(unknown.stderr, "[중단] 모르는 Claude 훅 이름: x [31m y (ctx·git-check·delegate-channel·statusline)\n");
+    let codex = hk.codex("St\nop\x1b", b"{}");
+    assert_codex_line(&codex);
+    let message = codex.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();
+    assert!(message.contains("adapter-fallback: dispatch:St op\\u001b 판정 불가("), "{message}");
 }
