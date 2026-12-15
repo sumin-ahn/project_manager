@@ -483,7 +483,7 @@ fn spawn_finish(ctx: &Ctx) -> Result<Exit, PmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine_install::{place_staged, PlaceOps};
+    use crate::engine_install::PlaceOps;
     use crate::fs::FsError;
 
     /// 교체가 실패하는 연산(옛 파일을 옆으로 옮기는 것은 실제 파일 시스템).
