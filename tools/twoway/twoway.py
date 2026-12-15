@@ -65,6 +65,7 @@ import handoff
 import logadr
 import hook_channel_cases
 import stage3
+import stage6_adapter
 import stage6_install
 
 TWOWAY_DIR = Path(__file__).resolve().parent
@@ -2260,6 +2261,9 @@ def main(argv: list[str]) -> int:
     if empty:
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {CASES_FILE.name}): {', '.join(empty)}\n")
         return 1
+    if not stage6_adapter.load_cases():
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {stage6_adapter.CASES_FILE.name}): adapter_config\n")
+        return 1
     build_rust()
     keep_work = arguments.work is not None
     if keep_work:
@@ -2361,6 +2365,8 @@ def main(argv: list[str]) -> int:
     logadr.compare_logadr(work, environment, comparison)
     # 6단계 설치 파일 쓰기·에이전트 카드(R6-02, `stage6_install.py`·`cases/stage6_install.json`).
     stage6_install.compare_install(work, environment, comparison)
+    # 6단계 어댑터 설정 판정·받아들이기와 현황 어댑터 절(R6-03, `stage6_adapter.py`·`cases/stage6.json`).
+    stage6_adapter.compare_adapter(work, environment, comparison)
     # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
     compare_guard_drive(work, environment, comparison)
     # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.

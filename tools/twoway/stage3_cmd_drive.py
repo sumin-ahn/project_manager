@@ -3,7 +3,7 @@
 
 사용: python3 tools/twoway/stage3_cmd_drive.py <엔진 tools 폴더> <홈 뿌리> -- <config|worktree|board|local-conf> <인자…>
 
-엔진 모듈을 불러 시각 출처(`clock.now_utc`·`clock._now_local`, `task_store`·`config_status`·`board_init` 의 `datetime`)를
+엔진 모듈을 불러 시각 출처(`clock.now_utc`·`clock._now_local`, `task_store`·`config_status`·`board_init`·`adapter_accept` 의 `datetime`)를
 `PM_DRIVE_NOW` 값(현지 오프셋 0)으로 바꾼 뒤 `pm_config.py` 와 같은 진입(`config_cmd.main`), `worktree_pool.py` 와 같은 진입
 (`worktree_cmd.main`), `board.py` 와 같은 진입(`board_cmd.main`) 또는 `local_conf.py` 와 같은 진입(`local_conf.main`, 홈을 쓰지
 않는다)을 부른다. 예외는 잡지 않는다(traceback 과 종료 코드 1 이 실제 실행과 같다). `PM_DRIVE_NOW` 가 없으면
@@ -21,6 +21,7 @@ TOOLS = ("config", "worktree", "board", "local-conf")
 
 
 def fix_clock(now: str) -> None:
+    from pm_engine.app import adapter_accept
     from pm_engine.cli import board_init, config_status
     from pm_engine.infra import clock, task_store
 
@@ -46,6 +47,8 @@ def fix_clock(now: str) -> None:
     task_store.datetime = fixed
     config_status.datetime = fixed
     board_init.datetime = fixed
+    # 어댑터 설정 받아들이기의 백업 날짜 폴더(R6-03).
+    adapter_accept.datetime = fixed
 
 
 def main(argv: list[str]) -> int:

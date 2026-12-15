@@ -3,13 +3,14 @@
 //!
 //! 도움말 글과 clap 오류 글은 Python 판과 맞추지 않는다. 종료 코드는 맞춘다(해석 오류 2, 도움말 0). 하위 명령이 빠진 `pm config` 는
 //! 도움말과 1, 하위 동작이 빠진 그룹(`repo`·`worktree`·`task`·`task todo`)은 그룹 도움말과 0 이다(Python 실측). 둘 다 홈을 찾기 전에
-//! 끝난다. `status` 의 뒤 단계 인자 가운데 `--with-board` 는 R4-10 이 등록하고 `--with-adapters`·`--from`(6단계)은 등록하지 않는다
-//! (R3-06 설계 D2). `pm config delegate models --harness <이름> --json`(R4-10)은 묶음 `delegate` 아래에 있고 묶음만 주면 도움말과 0 이다.
+//! 끝난다. `status` 의 뒤 단계 인자 가운데 `--with-board` 는 R4-10, `--with-adapters` 는 R6-03 이 등록하고 `--from` 은 등록하지
+//! 않는다(R3-06 설계 D2, R6-03 설계 P4). `sync-adapter-config`(R6-03)는 `--list`·`--check`·`--accept <경로>`·`--accept-all` 가운데
+//! 하나만 받고(둘 이상은 해석 오류 2) 없으면 `--list` 다. `pm config delegate models --harness <이름> --json`(R4-10)은 묶음 `delegate` 아래에 있고 묶음만 주면 도움말과 0 이다.
 //! `pm local-conf` 는 `--keys` 가 필수인 clap 꼴이라 순서 바꿈·되풀이·앞부분을 받는다(Python 은 두 모양만, D12).
 //! 브랜치 이름을 받는 값(`--onto`, `--base`, `switch`·`dev` 의 브랜치)은 `-` 로 시작하면 해석 오류다(옵션 꼴 값, Python 은 받는다).
 
 use crate::cli::{flag, init_args, init_command, slot_value, value, InitArgs, PmCommand};
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use pm_core::exit::Exit;
 
 /// Python `repo_protection._FACADE_PROG` — 정의는 pm-core `verify_rules` 한 곳이다(R5-04 K4).
@@ -46,8 +47,10 @@ pub enum ConfigCommand {
     Verify { target: String, value: Option<String> },
     Alloc { repo: String, task: String, folders: Option<String> },
     Release { slot: String, task: Option<String>, force: bool },
-    /// `status [--json] [--with-remote] [--with-board]` — 범위 깃발을 `--json` 없이 주면 처리 함수가 종료 코드 2 로 멈춘다.
-    Status { json: bool, with_remote: bool, with_board: bool },
+    /// `status [--json] [--with-remote] [--with-board] [--with-adapters]` — 범위 깃발을 `--json` 없이 주면 처리 함수가 종료 코드 2 로 멈춘다.
+    Status { json: bool, with_remote: bool, with_board: bool, with_adapters: bool },
+    /// `sync-adapter-config [--list | --check | --accept <경로> | --accept-all]`(R6-03).
+    SyncAdapterConfig(SyncAdapterArgs),
     /// `delegate models --harness <이름> --json`(R4-10) — 하네스 모델 목록 한 줄. `--json` 은 clap 필수 깃발이다.
     DelegateModels { harness: String },
     Whoami,
@@ -62,6 +65,14 @@ pub enum ConfigCommand {
     TodoDone { name: String, todo_id: i64 },
     /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 에이전트 카드를 그린다.
     Init(InitArgs),
+}
+
+/// `sync-adapter-config` 의 갈래(하나만 참이거나 `accept` 가 있다. 모두 비면 `--list`).
+pub struct SyncAdapterArgs {
+    pub list: bool,
+    pub check: bool,
+    pub accept: Option<String>,
+    pub accept_all: bool,
 }
 
 /// `add_identity_args` — `--repo`·`--slot`·`--task`.
@@ -127,11 +138,20 @@ pub fn config_command() -> Command {
     let alloc =
         Command::new("alloc").arg(required("repo")).arg(opt("task", "task", TASK_VALUE).required(true)).arg(opt("folders", "folders", "<폴더,…>"));
     let release = Command::new("release").arg(required("slot")).arg(opt("task", "task", TASK_VALUE)).arg(flag("force", "force"));
-    let status =
-        Command::new("status").arg(flag("json", "json")).arg(flag("with_remote", "with-remote")).arg(flag("with_board", "with-board"));
+    let status = Command::new("status")
+        .arg(flag("json", "json"))
+        .arg(flag("with_remote", "with-remote"))
+        .arg(flag("with_board", "with-board"))
+        .arg(flag("with_adapters", "with-adapters"));
+    let sync_adapter = Command::new("sync-adapter-config")
+        .arg(flag("list", "list"))
+        .arg(flag("check", "check"))
+        .arg(opt("accept", "accept", "RELPATH"))
+        .arg(flag("accept_all", "accept-all"))
+        .group(ArgGroup::new("mode").args(["list", "check", "accept", "accept_all"]).multiple(false));
     let models = Command::new("models").arg(opt("harness", "harness", "HARNESS").required(true)).arg(flag("json", "json").required(true));
     let delegate = group("delegate", vec![models]);
-    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command(), init_command(), delegate])
+    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command(), init_command(), delegate, sync_adapter])
 }
 
 /// task 이름 하나를 받는 하위 명령.
@@ -254,9 +274,18 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
         "verify" => ConfigCommand::Verify { target: must(m, "target"), value: text(m, "value") },
         "alloc" => ConfigCommand::Alloc { repo: must(m, "repo"), task: must(m, "task"), folders: text(m, "folders") },
         "release" => ConfigCommand::Release { slot: must(m, "slot"), task: text(m, "task"), force: m.get_flag("force") },
-        "status" => {
-            ConfigCommand::Status { json: m.get_flag("json"), with_remote: m.get_flag("with_remote"), with_board: m.get_flag("with_board") }
-        }
+        "status" => ConfigCommand::Status {
+            json: m.get_flag("json"),
+            with_remote: m.get_flag("with_remote"),
+            with_board: m.get_flag("with_board"),
+            with_adapters: m.get_flag("with_adapters"),
+        },
+        "sync-adapter-config" => ConfigCommand::SyncAdapterConfig(SyncAdapterArgs {
+            list: m.get_flag("list"),
+            check: m.get_flag("check"),
+            accept: text(m, "accept"),
+            accept_all: m.get_flag("accept_all"),
+        }),
         "delegate" => {
             let Some((action, m)) = m.subcommand() else {
                 return PmCommand::Help { text: help_text(&["config", "delegate"]), exit: Exit::Success };
@@ -414,8 +443,9 @@ mod tests {
                 ConfigCommand::Release { slot, task, force } => {
                     object(vec![("command", s("release")), ("slot", s(slot)), ("task", opt(task)), ("force", JValue::Bool(*force))])
                 }
-                // `with_board` 는 Python 사례 표에 칸이 없어 값에 싣지 않는다(`status_with_board_and_delegate_models_parse` 가 본다).
-                ConfigCommand::Status { json, with_remote, with_board: _ } => object(vec![
+                // `with_board`·`with_adapters` 는 Python 사례 표에 칸이 없어 값에 싣지 않는다(`status_with_board_and_delegate_models_parse`,
+                // `config_adapter::tests` 가 본다).
+                ConfigCommand::Status { json, with_remote, with_board: _, with_adapters: _ } => object(vec![
                     ("command", s("status")),
                     ("json", JValue::Bool(*json)),
                     ("with_remote", JValue::Bool(*with_remote)),
@@ -442,6 +472,13 @@ mod tests {
                     vec![("todo_command", s("done")), ("todo_id", JValue::Int(i128::from(*todo_id)))],
                 ),
                 ConfigCommand::Init(a) => init_values(a),
+                ConfigCommand::SyncAdapterConfig(a) => object(vec![
+                    ("command", s("sync-adapter-config")),
+                    ("list", JValue::Bool(a.list)),
+                    ("check", JValue::Bool(a.check)),
+                    ("accept", opt(&a.accept)),
+                    ("accept_all", JValue::Bool(a.accept_all)),
+                ]),
             },
             PmCommand::Worktree(command) => {
                 let identity = |name: &str, i: &IdentityArgs, mut extra: Vec<(&'static str, JValue)>| {
@@ -499,7 +536,9 @@ mod tests {
     /// `--json` 없이 준 해석은 처리 함수 첫 줄이 종료 코드 2 로 멈추므로 2 로 센다(Python 사례 생성기와 같은 몫).
     fn outcome(tool: &str, args: &[String]) -> (String, JValue) {
         match parse(argv(tool, args)) {
-            Ok(Invocation { command: PmCommand::Config(ConfigCommand::Status { json: false, with_remote, with_board }), .. }) if with_remote || with_board => {
+            Ok(Invocation { command: PmCommand::Config(ConfigCommand::Status { json: false, with_remote, with_board, with_adapters }), .. })
+                if with_remote || with_board || with_adapters =>
+            {
                 ("2".to_string(), JValue::Null)
             }
             Ok(Invocation { command: PmCommand::Help { exit, .. }, .. }) => (exit.code().to_string(), JValue::Null),
@@ -554,10 +593,9 @@ mod tests {
 
     const TASK_CASES: &str = include_str!("../tests/fixtures/task_arg_cases.tsv");
 
-    /// R3-06 사례 가운데 Rust 판만 다른 12개와 Rust 결과(설계 5.2절: D2 둘, 끝 `--`, `py_int` 둘, D12 일곱). `--with-board` 는 R4-10 이
-    /// 등록해 Python 과 같아졌다.
-    const TASK_RUST_ONLY: [(&str, &str, Option<&str>); 12] = [
-        ("config", r#"["status", "--with-adapters", "--json"]"#, None),
+    /// R3-06 사례 가운데 Rust 판만 다른 11개와 Rust 결과(설계 5.2절: D2 하나, 끝 `--`, `py_int` 둘, D12 일곱). `--with-board` 는 R4-10,
+    /// `--with-adapters` 는 R6-03 이 등록해 Python 과 같아졌다.
+    const TASK_RUST_ONLY: [(&str, &str, Option<&str>); 11] = [
         ("config", r#"["status", "--json", "--from", "x"]"#, None),
         ("config", r#"["status", "--json", "--"]"#, Some(r#"{"command": "status", "json": true, "with_remote": false}"#)),
         ("config", r#"["task", "todo", "done", "t1", "３"]"#, None),
@@ -746,7 +784,7 @@ mod tests {
     fn status_with_board_and_delegate_models_parse() {
         assert!(matches!(
             config(&["status", "--json", "--with-b"]),
-            PmCommand::Config(ConfigCommand::Status { json: true, with_remote: false, with_board: true })
+            PmCommand::Config(ConfigCommand::Status { json: true, with_remote: false, with_board: true, with_adapters: false })
         ));
         match config(&["delegate", "models", "--harness", "Claude", "--json"]) {
             PmCommand::Config(ConfigCommand::DelegateModels { harness }) => assert_eq!(harness, "Claude"),

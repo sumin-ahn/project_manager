@@ -22,6 +22,7 @@ mod board_regression;
 mod board_repin;
 mod board_round;
 mod board_ticket;
+mod config_adapter;
 pub mod config_cli;
 mod config_cmd;
 mod config_init;

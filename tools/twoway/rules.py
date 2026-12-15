@@ -49,9 +49,11 @@
   파일이 …` 줄과, 홈 `pre-push` 가 서명 있고 `hook git home-pre-push` 를 부르지 않을 때의 `✓ PM 홈 pre-push 훅을 다시 썼다…` 줄만 Rust
   표준 오류에서 지운다(`strip_hook_migration_notices`, 조건은 `python_written_hooks`). 저장소마다·PM 홈 한 줄씩만 지워 같은 알림이 두 번
   나오면 남은 줄이 차이로 남는다.
-- 뒤 단계 현황 절(T-1119 설계 12.4절, 6·7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면 `harnesses`·
-  `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. Python 표준 오류에서 `경고: 설치 기록`
-  으로 시작하는 줄을 지운다. Rust 출력에 두 키가 있으면 차이로 남는다(`strip_later_stage_status`).
+- 뒤 단계 현황 절(T-1119 설계 12.4절, R6-03 설계 15.3절이 좁힘, 7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면
+  `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. `harnesses` 는 R6-03 이 옮겨 그대로 맞댄다.
+  Python 표준 오류에서 Rust 판에 없는 추론 경고(`경고: 설치 기록` 으로 시작하고 `형식이 올바르지 않아`·`유효한 하네스가 없어`·`보다
+  새롭습니다 — 해석하지 않고`·`읽을 수 없어 증거 추론` 가운데 하나가 든 줄)만 지운다. Rust 출력에 `ctx_budget` 이 있거나 `harnesses` 가
+  없으면 차이로 남는다(`strip_later_stage_status`).
 - 옮기지 않는 키의 R3-06 갈래(T-1119 설계 12.4절, 9단계까지): 현황 JSON 의 Python `conf.missing_required` 와 Rust `conf.unknown` 에서
   `runtime.py` 를 지운다. init 표준 출력의 `  ⚠ 엔진이 모르는 local.conf 키: …` 줄은 Rust 줄의 목록에서 `` `runtime.py` `` 를 지운
   줄이 Python 줄과 같아야 하고 목록이 비면 Rust 줄을 지운다. `local-conf --keys` 는 Python 표의 `runtime.py` 행, `--keys --json` 은
@@ -175,6 +177,9 @@ RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
 RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT = "리뷰 집계 티켓 항목 형식 오류(D19)"
+RULE_SHIPPED_RECORD = "출하 파일 기록"
+RULE_ADAPTER_SOURCE = "어댑터 원본 표기"
+RULE_CHECK_TAIL = "검사 끝 줄"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -183,7 +188,7 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
               RULE_DEST_LINK_REFUSAL, RULE_CARD_PLACE_REFUSAL, RULE_WRITE_OS_ERROR, RULE_RECEIPT_READ_ERROR,
               RULE_RECEIPT_SCHEMA, RULE_NOT_GIT_TARGET, RULE_INIT_CLAP, RULE_CARD_RENDER_SOURCE,
-              RULE_RECEIPT_WARNING_ORDER, RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT)
+              RULE_RECEIPT_WARNING_ORDER, RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT, RULE_SHIPPED_RECORD, RULE_ADAPTER_SOURCE, RULE_CHECK_TAIL)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -254,7 +259,8 @@ _RUST_HOME_HOOK_CALL = b" hook git home-pre-push\n"
 _KEYS_USAGE = "사용법: local_conf.py --keys [--json]\n"
 _INIT_UNKNOWN_KEY_RE = re.compile(r"^(  ⚠ 엔진이 모르는 local\.conf 키: )([^\n]*?)( \(오타 또는 폐기 키[^\n]*)\n", re.M)
 _INSTALL_RECORD_WARNING = "경고: 설치 기록"
-_LATER_STAGE_KEYS = ("harnesses",)
+# Rust 판에 없는 설치 기록 추론 경고(R6-03 설계 C1). 미등록 하네스·유령 경고는 두 판이 같은 글을 낸다.
+_INFERENCE_WARNINGS = ("형식이 올바르지 않아", "유효한 하네스가 없어", "보다 새롭습니다 — 해석하지 않고", "읽을 수 없어 증거 추론")
 _LATER_STAGE_CONF_KEYS = ("ctx_budget",)
 _UNPORTED_KEY_NAME = "runtime.py"
 _UNPORTED_CONF_LINE = "runtime.py="
@@ -353,10 +359,6 @@ def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_st
     applied: set[str] = set()
     python_document = _machine_document(python_stdout)
     if isinstance(python_document, dict) and "schema" in python_document:
-        for key in _LATER_STAGE_KEYS:
-            if key in python_document:
-                del python_document[key]
-                applied.add(RULE_LATER_STAGE_STATUS)
         conf = python_document.get("conf")
         if isinstance(conf, dict):
             for key in _LATER_STAGE_CONF_KEYS:
@@ -370,7 +372,8 @@ def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_st
         if applied:
             python_stdout = _dumped(python_document)
         lines = python_stderr.decode("utf-8", "replace").splitlines(keepends=True)
-        kept = [line for line in lines if not line.startswith(_INSTALL_RECORD_WARNING)]
+        kept = [line for line in lines
+                if not (line.startswith(_INSTALL_RECORD_WARNING) and any(mark in line for mark in _INFERENCE_WARNINGS))]
         if len(kept) != len(lines):
             applied.add(RULE_LATER_STAGE_STATUS)
             python_stderr = "".join(kept).encode("utf-8")
@@ -1385,6 +1388,136 @@ def logadr_python_tree(python_tree: dict, rust_tree: dict, run_dates: tuple[str,
     return tree, [name for name in RULE_NAMES if name in applied]
 
 
+# ── 어댑터 설정(R6-03, `stage6_adapter.py`) ─────────────────────────────
+
+# 출하 파일 기록 — 끝 상태 `install.json` 에서 지우고 맞대는 칸(나머지 칸·`harnesses` 는 그대로).
+_RECEIPT_RECORD_KEYS = ("schema", "shipped", "instance_owned_templates")
+_ADAPTER_SOURCE_PREFIXES = ("# 어댑터 config 판정 (소스: ", "# 세트 수용 대상 ")
+_COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+_BASELINE_HEAD_RE = re.compile(r"\A(--- [^\n@]+@)([0-9a-f]{40})\n")
+_CHECK_TAIL = "버전 요약은 기준 기록별 수명"
+_SYNC_ARGV = ("config", "sync-adapter-config")
+
+
+def _adapter_source_text(text: str, slot: str, version: str) -> str:
+    """`(소스: <슬롯>)` 을 `(소스: pm <판>)` 으로 — 목록·세트 머리 줄만."""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.startswith(_ADAPTER_SOURCE_PREFIXES):
+            lines[index] = line.replace(f"(소스: {slot})", f"(소스: pm {version})")
+    return "".join(lines)
+
+
+def _adapter_source_document(document: dict, slot: str, version: str) -> bool:
+    """현황 JSON `adapters` 의 원본 표기를 Rust 꼴로. 바꾼 것이 있으면 True."""
+    adapters = document.get("adapters")
+    if not isinstance(adapters, dict):
+        return False
+    changed = False
+    if adapters.get("source") == slot:
+        adapters["source"] = f"pm {version}"
+        changed = True
+    for row in adapters.get("files", []):
+        rev = row.get("template_rev")
+        if isinstance(rev, str) and _COMMIT_RE.match(rev):
+            row["template_rev"] = version
+            changed = True
+        diff = row.get("diff_vs_baseline")
+        if isinstance(diff, str) and _BASELINE_HEAD_RE.match(diff):
+            row["diff_vs_baseline"] = _BASELINE_HEAD_RE.sub(lambda match: f"{match.group(1)}{version}\n", diff, count=1)
+            changed = True
+    return changed
+
+
+def adapter_outputs(argv: list[str], returncode: int, python: tuple[bytes, bytes], rust: tuple[bytes, bytes], slot: str,
+                    version: str) -> tuple[bytes, bytes, bytes, bytes, list[str]]:
+    """어댑터 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
+
+    '어댑터 원본 표기': Python 목록·세트 머리 줄의 `(소스: <슬롯>)` 과 현황 `adapters.source`(슬롯 경로)·행 `template_rev`(40자리 커밋)·
+    `diff_vs_baseline` 첫 줄 `@<커밋>` 을 `pm <판>`·`<판>` 으로. '검사 끝 줄': `--check` 의 Python `버전 요약은 기준 기록별 수명` 줄을
+    지운다. '뒤 단계 현황 절'·'옮기지 않는 키' 는 `strip_later_stage_status`, 인자 오용(rc 2)은 '인자 해석 오류 문구'. 훅 세트 줄은
+    지우지 않는다(나오면 차이)."""
+    (python_stdout, python_stderr), (rust_stdout, rust_stderr) = python, rust
+    applied: set[str] = set()
+    text = python_stdout.decode("utf-8", "replace")
+    replaced = _adapter_source_text(text, slot, version)
+    if replaced != text:
+        applied.add(RULE_ADAPTER_SOURCE)
+        text = replaced
+    if tuple(argv[:2]) == _SYNC_ARGV and "--check" in argv:
+        kept = "".join(line for line in text.splitlines(keepends=True) if not line.startswith(_CHECK_TAIL))
+        if kept != text:
+            applied.add(RULE_CHECK_TAIL)
+            text = kept
+    python_stdout = text.encode("utf-8")
+    document = _machine_document(python_stdout)
+    if isinstance(document, dict) and "schema" in document and _adapter_source_document(document, slot, version):
+        applied.add(RULE_ADAPTER_SOURCE)
+        python_stdout = _dumped(document)
+    python_stdout, python_stderr, rust_stdout, status_rules = strip_later_stage_status(python_stdout, python_stderr, rust_stdout)
+    applied.update(status_rules)
+    python_text, rust_text = python_stderr.decode("utf-8", "replace"), rust_stderr.decode("utf-8", "replace")
+    if returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text) and _CLAP_ERROR_RE.match(rust_text):
+        applied.add(RULE_PARSE_ERROR_TEXT)
+        python_stderr = rust_stderr = _PARSE_ERROR_PLACEHOLDER.encode("utf-8")
+    return python_stdout, python_stderr, rust_stdout, rust_stderr, [name for name in RULE_NAMES if name in applied]
+
+
+def adapter_receipt_state(python_state: dict, rust_state: dict) -> tuple[dict, dict, list[str]]:
+    """'출하 파일 기록' — 두 끝 상태의 `install.json` 에서 `schema`·`shipped`·`instance_owned_templates` 칸을 지운다(Python 의
+    `adapter_baseline.json` 은 끝 상태에 넣지 않는다). 지운 칸이 있으면 규칙을 적용한 것으로 센다."""
+    applied = []
+
+    def stripped(state: dict) -> dict:
+        receipt = state.get("receipt")
+        if isinstance(receipt, dict) and any(key in receipt for key in _RECEIPT_RECORD_KEYS):
+            applied.append(RULE_SHIPPED_RECORD)
+            receipt = {key: value for key, value in receipt.items() if key not in _RECEIPT_RECORD_KEYS}
+        return {**state, "receipt": receipt}
+
+    python_state, rust_state = stripped(python_state), stripped(rust_state)
+    return python_state, rust_state, [RULE_SHIPPED_RECORD] if applied else []
+
+
+def adapter_self_check_cases() -> list:
+    """어댑터 규칙의 자체 시험 쌍(규칙마다 맞는 쌍과 맞지 않는 쌍)."""
+    slot, version = "/s/slot", "v9.9.9"
+    commit = "a" * 40
+    head_py = "# 어댑터 config 판정 (소스: /s/slot)\n  - x\n".encode()
+    head_rs = "# 어댑터 config 판정 (소스: pm v9.9.9)\n  - x\n".encode()
+    check_py = head_py + "✓ ok\n버전 요약은 기준 기록별 수명 — x\n".encode()
+    check_rs = head_rs + "✓ ok\n".encode()
+    hook_line = "[중단] 어댑터 훅 세트 버전 불일치(codex) — x.\n".encode()
+    status = {"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": []},
+              "adapters": {"source": slot, "files": [{"template_rev": commit, "diff_vs_baseline": f"--- a.json@{commit}\n+++ a.json\n"}]}}
+    status_rs = {"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": []},
+                 "adapters": {"source": f"pm {version}",
+                              "files": [{"template_rev": version, "diff_vs_baseline": f"--- a.json@{version}\n+++ a.json\n"}]}}
+    sync = ["config", "sync-adapter-config"]
+    receipt_py = {"receipt": {"harnesses": ["codex"], "schema": 2, "instance_owned_templates": {}}}
+    receipt_rs = {"receipt": {"harnesses": ["codex"], "schema": 3, "shipped": {}}}
+    return [
+        (adapter_outputs(sync, 0, (head_py, b""), (head_rs, b""), slot, version)[0] == head_rs, True),
+        # Rust 가 `--from` 경로(슬롯)를 내면 맞지 않는다.
+        (adapter_outputs(sync, 0, (head_py, b""), (head_py, b""), slot, version)[0] == head_py, False),
+        (adapter_outputs([*sync, "--check"], 0, (check_py, b""), (check_rs, b""), slot, version)[0] == check_rs, True),
+        # `--check` 가 아닌 갈래의 같은 줄은 지우지 않는다.
+        (adapter_outputs(sync, 0, (check_py, b""), (check_rs, b""), slot, version)[0] == check_rs, False),
+        (adapter_outputs(["config", "status", "--json", "--with-adapters"], 0, (_dumped(status), b""), (_dumped(status_rs), b""),
+                         slot, version)[:3:2], (_dumped(status_rs), _dumped(status_rs))),
+        # Rust 현황에 harnesses 가 없으면 같아지지 않는다.
+        (adapter_outputs(["config", "status", "--json", "--with-adapters"], 0, (_dumped(status), b""),
+                         (_dumped({key: value for key, value in status_rs.items() if key != "harnesses"}), b""), slot, version)[0]
+         == _dumped({key: value for key, value in status_rs.items() if key != "harnesses"}), False),
+        # 시나리오 홈에서 훅 세트 줄이 나오면 지우지 않는다(차이로 남는다).
+        (adapter_outputs([*sync, "--check"], 1, (b"", hook_line), (b"", b""), slot, version)[1], hook_line),
+        (adapter_receipt_state(receipt_py, receipt_rs), ({"receipt": {"harnesses": ["codex"]}}, {"receipt": {"harnesses": ["codex"]}},
+                                                          [RULE_SHIPPED_RECORD])),
+        # Rust 기록에 다른 칸(`recorded_at`)이 있으면 남아 차이가 된다.
+        (adapter_receipt_state(receipt_py, {"receipt": {**receipt_rs["receipt"], "recorded_at": "x"}})[1],
+         {"receipt": {"harnesses": ["codex"], "recorded_at": "x"}}),
+    ]
+
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
@@ -1521,19 +1654,23 @@ def self_check() -> int:
         (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
     ]
-    status_py = _dumped({"schema": 2, "harnesses": [], "conf": {"missing_required": ["runtime.py"], "unknown": [],
-                                                                   "ctx_budget": {}}, "board": None})
-    status_rs = _dumped({"schema": 2, "conf": {"missing_required": [], "unknown": ["runtime.py"]}, "board": None})
-    status_same = _dumped({"schema": 2, "conf": {"missing_required": [], "unknown": []}, "board": None})
-    warning = "경고: 설치 기록 x\n뒤\n".encode()
+    status_py = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": ["runtime.py"], "unknown": [],
+                                                                          "ctx_budget": {}}, "board": None})
+    status_rs = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": [], "unknown": ["runtime.py"]}, "board": None})
+    status_same = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": [], "unknown": []}, "board": None})
+    warning = "경고: 설치 기록 형식이 올바르지 않아 x\n뒤\n".encode()
+    unregistered = "경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: zzz (x).\n".encode()
     keys_py = _dumped({"schema": 6, "keys": [{"key": "a"}, {"key": "runtime.py"}]})
     init_line = "  ⚠ 엔진이 모르는 local.conf 키: {} (오타 또는 폐기 키 — x)\n"
     cases += [
         (strip_later_stage_status(status_py, warning, status_rs),
          (status_same, "뒤\n".encode(), status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
-        # Rust 가 harnesses 를 내면 고쳐 쓴 Python 과 같아지지 않는다.
-        (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "harnesses": [], "conf": {
+        # Rust 현황에 harnesses 가 없으면 고쳐 쓴 Python 과 같아지지 않는다(R6-03).
+        (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "conf": {
             "missing_required": [], "unknown": []}, "board": None}))[2] == status_same, False),
+        # 두 판이 같은 글을 내는 미등록 하네스 경고는 지우지 않는다.
+        (strip_later_stage_status(status_py, unregistered, status_rs),
+         (status_same, unregistered, status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
         (strip_later_stage_status(b"x\n", warning, b"x\n"), (b"x\n", warning, b"x\n", [])),
         (strip_unported_key_rows(keys_py), (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
         (strip_unported_key_rows("a  1\nruntime.py  2\n".encode()), ("a  1\n".encode(), True)),
@@ -1641,6 +1778,7 @@ def self_check() -> int:
     ]
     cases += install_self_check_cases()
     cases += windows_self_check_cases()
+    cases += adapter_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
     day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
     crossed = ("2026-12-11", "2026-12-12")
