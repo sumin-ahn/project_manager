@@ -12,10 +12,10 @@ use crate::codex_observation::append_codex_observation;
 use crate::delegate_channel::decide;
 use crate::env::Env;
 use crate::fs::utf8_error_message;
+use crate::harness::watchdog::HARNESS_SESSIONS;
 use crate::stores::local_config;
 use crate::user_home::pathlib_is_absolute;
 use pm_core::codex_observation::ObservedEvent;
-use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::delegate_channel_rules::{
     materialize_cwd, normalize_agent_name, not_role_reason, ChannelDecision, ChannelRow, CODEX_ROLE_INPUT_FIELD,
 };
@@ -122,7 +122,9 @@ pub fn decide_agent_input(
 ) -> Result<AgentDecision, EngineError> {
     let decision = match normalize_agent_name(agent_name, self_harness, tier)? {
         None => {
-            if !HARNESS_CHOICES.contains(&py_strip(self_harness).to_lowercase().as_str()) {
+            // R4-10 `decide` 와 같은 원천(세션 표지 표의 하네스 이름)으로 본다.
+            let harness = py_strip(self_harness).to_lowercase();
+            if !HARNESS_SESSIONS.iter().any(|(name, _)| *name == harness) {
                 return Err(EngineError::new(
                     VALUE_ERROR,
                     format!("위임 채널 판정 입력의 하네스를 알 수 없다: {}", py_repr_str(self_harness)),

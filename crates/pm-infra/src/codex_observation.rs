@@ -6,9 +6,10 @@
 //! Rust 가 읽지 못하면(겹침 상한 초과, 짝 없는 대리 코드) 파일과 줄 번호를 담은 엔진 오류다(다른 동작 14).
 //!
 //! 쓰기(R7-03, Python `_append_codex_observation`·`_prune_codex_observation_logs`): 잠금 안에서 본 파일이 한도를 넘게 되면 먼저
-//! `codex-observations.<ns>.<pid>.jsonl` 로 돌리고, 줄 하나를 한 번에 덧붙인 뒤 남은 파일이 4개·합 1 MiB 를 넘지 않게 오래된 돌린
-//! 파일을 지운다. 지우는 것은 이 폴더 바로 아래의 자기 이름 꼴(`codex-observations.<숫자>.<숫자>.jsonl`) 항목뿐이고 링크를 따라가지
-//! 않는다(링크면 그 링크만 지운다). 본 파일은 지우지 않는다. 실패는 모두 OS 실패이고 판정을 바꾸지 않는다(부르는 쪽이 경고로 보인다).
+//! `codex-observations.<ns>.<pid>.jsonl` 로 돌리고, 줄 하나를 한 번에 덧붙인 뒤 자기 꼴의 돌린 파일과 본 파일이 4개·합 1 MiB 를 넘지
+//! 않게 오래된 돌린 파일을 지운다. 세고 지우는 것은 이 폴더 바로 아래의 자기 이름 꼴(`codex-observations.<숫자>.<숫자>.jsonl`) 항목뿐이고
+//! 링크를 따라가지 않는다(링크면 그 링크만 지운다). 본 파일은 지우지 않는다. 실패는 관측 폴더 읽기(목록, 이름이 UTF-8 아님, 수정 시각·
+//! 크기)와 쓰기(폴더, 잠금, 돌리기, 덧붙이기, 지우기)의 실패이고 판정을 바꾸지 않는다(부르는 쪽이 경고로 보인다).
 
 use crate::clock::{now_utc, Clock};
 use crate::fnmatch::glob_names;
@@ -110,8 +111,9 @@ fn failure_of(error: EngineError) -> ObservationFailure {
 }
 
 /// 관측 줄 하나를 덧붙인다(`_append_codex_observation`). 차례: 관측 폴더 만들기 → 잠금(0600) → 본 파일 크기(없으면 0) → 크기가 0 이
-/// 아니고 크기 + 줄 바이트가 한도보다 크면 본 파일을 돌린다 → 덧붙이기(새 파일 0600) → 줄이기 → 잠금 풀기. 돌아오는 실패는 모두 OS
-/// 실패(예외 이름과 글)다.
+/// 아니고 크기 + 줄 바이트가 한도보다 크면 본 파일을 돌린다 → 덧붙이기(새 파일 0600) → 줄이기 → 잠금 풀기. 돌아오는 실패는 관측
+/// 폴더 읽기와 쓰기의 실패(예외 이름과 글: OS 오류 종류, 패턴에 맞는 이름이 UTF-8 이 아니면 `UnicodeDecodeError`)다. 줄이기 목록 읽기의
+/// 실패는 줄을 덧붙인 뒤라 줄은 남는다.
 pub fn append_codex_observation(home: &Home, payload: &JValue, event: &ObservedEvent, clock: &dyn Clock) -> Result<(), ObservationFailure> {
     let dir = observation_dir(home);
     std::fs::create_dir_all(&dir).map_err(|error| failure_of(FsError::io(error, &dir).into()))?;
@@ -168,17 +170,21 @@ fn total_size(paths: &[PathBuf]) -> Result<u64, EngineError> {
     Ok(total)
 }
 
-/// `_prune_codex_observation_logs` — 파일 수가 4 이하이고 크기 합이 1 MiB 이하가 될 때까지 가장 오래된 자기 꼴의 돌린 파일을 지운다.
-/// 본 파일과 자기 꼴이 아닌 이름은 지우지 않는다. 지울 것이 없으면 끝, 지울 파일이 이미 없어졌으면 다시 센다.
+/// `_prune_codex_observation_logs` — 자기 꼴의 돌린 파일과 본 파일의 수가 4 이하이고 크기 합이 1 MiB 이하가 될 때까지 가장 오래된
+/// 자기 꼴의 돌린 파일을 지운다. 본 파일과 자기 꼴이 아닌 이름은 세지도 지우지도 않는다(다른 동작 D6). 지울 것이 없으면 끝, 지울
+/// 파일이 이미 없어졌으면 다시 센다. 목록 읽기(`audit_paths`)는 읽는 쪽과 같아 패턴에 맞는 이름을 모두 읽으므로 그 실패도 돌아온다.
 fn prune_observation_logs(target: &Path) -> Result<(), EngineError> {
     let segment_total = SEGMENT_MAX_BYTES * SEGMENT_MAX_FILES as u64;
     loop {
-        let paths = audit_paths(target)?;
+        // 세는 것과 지우는 것이 같다: 자기 꼴의 돌린 파일과 본 파일만 센다(지우지 않는 이름이 한도를 차지하지 않는다).
+        let paths: Vec<PathBuf> = audit_paths(target)?
+            .into_iter()
+            .filter(|path| path.as_path() == target || path.file_name().and_then(|name| name.to_str()).is_some_and(is_rotated_name))
+            .collect();
         if paths.len() <= SEGMENT_MAX_FILES && total_size(&paths)? <= segment_total {
             return Ok(());
         }
-        // 본 파일 이름은 자기 꼴의 돌린 이름이 아니라 여기서 걸러진다.
-        let oldest = paths.iter().find(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(is_rotated_name));
+        let oldest = paths.iter().find(|path| path.as_path() != target);
         let Some(oldest) = oldest else { return Ok(()) };
         match std::fs::remove_file(oldest) {
             Ok(()) => {}
@@ -343,8 +349,8 @@ mod tests {
         for kept in ["codex-observations.manual.jsonl", "notes.txt", "codex-observations.1.1.jsonl.bak", "codex-observations.jsonl", "codex-observations.jsonl.lock"] {
             assert!(listed.iter().any(|name| name == kept), "{kept} 가 지워졌다: {listed:?}");
         }
-        // 남은 관측 목록: 자기 꼴이 아닌 manual 하나 + 돌린 2 + 본 파일 = 4.
-        assert_eq!(audit_paths(&dir.join(OBSERVATION_FILE_NAME)).unwrap().len(), SEGMENT_MAX_FILES, "{listed:?}");
+        // 남은 관측 목록: 세지 않는 manual 하나 + 자기 꼴 돌린 파일 셋 + 본 파일 = 5(센 것은 4).
+        assert_eq!(audit_paths(&dir.join(OBSERVATION_FILE_NAME)).unwrap().len(), SEGMENT_MAX_FILES + 1, "{listed:?}");
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
         #[cfg(unix)]
         assert!(!listed.iter().any(|name| name == "codex-observations.1.9.jsonl"), "링크는 지워진다(대상은 남음): {listed:?}");
@@ -360,6 +366,23 @@ mod tests {
         write(&home, START, &ObservedEvent::SubagentStart).unwrap();
         assert_eq!(names(&dir).len(), 7, "{:?}", names(&dir));
         assert_eq!(std::fs::read_to_string(dir.join(OBSERVATION_FILE_NAME)).unwrap().matches('\n').count(), 1);
+
+        // 자기 꼴이 아닌 이름은 세지도 않는다(F-001): 그런 이름 셋, 자기 꼴 돌린 파일 둘, 본 파일이 있는 홈에서 쓰기 한 번 뒤
+        // 자기 꼴 돌린 파일 둘이 그대로 남는다.
+        let mixed = TempDir::new();
+        let home = home_of(mixed.path());
+        let dir = observation_dir(&home);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["codex-observations.manual.jsonl", "codex-observations.123.jsonl", "codex-observations.1.2.3.jsonl"] {
+            std::fs::write(dir.join(name), "keep").unwrap();
+        }
+        let own = [rotated(&dir, 20, 10), rotated(&dir, 21, 10)];
+        std::fs::write(dir.join(OBSERVATION_FILE_NAME), "x\n").unwrap();
+        write(&home, START, &ObservedEvent::SubagentStart).unwrap();
+        for path in &own {
+            assert!(path.is_file(), "자기 꼴 돌린 파일이 지워졌다: {:?}", names(&dir));
+        }
+        assert_eq!(names(&dir).len(), 7, "{:?}", names(&dir));
     }
 
     /// 관측 폴더 자리가 파일이면 폴더 만들기의 OS 실패(`FileExistsError`, 그 경로)이고 잠금 파일을 만들지 않는다. 본 파일 자리가 폴더면
@@ -437,5 +460,27 @@ mod tests {
         let listed = names(&observation_dir(&home));
         assert_eq!(listed.iter().filter(|name| is_rotated_name(name)).count(), 1, "{listed:?}");
         assert_eq!(scan_codex_observation_misses(&observation_dir(&home)).unwrap().len(), 0);
+    }
+
+    /// 관측 폴더 목록을 읽지 못하면(패턴에 맞는 이름이 UTF-8 아님, 자기를 가리키는 링크) 줄은 덧붙인 뒤 경고 실패로 돌아온다
+    /// (F-002, 다른 동작 D7·D8. Python 판은 두 입력에서 조용하다).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listing_failures_are_warnings() {
+        use std::os::unix::ffi::OsStrExt;
+        let cases: [(&str, fn(&Path)); 2] = [
+            ("UnicodeDecodeError", |dir| std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"codex-observations.\xff.jsonl")), "x").unwrap()),
+            ("OSError", |dir| std::os::unix::fs::symlink("codex-observations.1.1.jsonl", dir.join("codex-observations.1.1.jsonl")).unwrap()),
+        ];
+        for (kind, plant) in cases {
+            let root = TempDir::new();
+            let home = home_of(root.path());
+            let dir = observation_dir(&home);
+            std::fs::create_dir_all(&dir).unwrap();
+            plant(&dir);
+            let failure = write(&home, START, &ObservedEvent::SubagentStart).unwrap_err();
+            assert_eq!(failure.kind, kind, "{failure:?}");
+            assert_eq!(std::fs::read_to_string(dir.join(OBSERVATION_FILE_NAME)).unwrap().matches('\n').count(), 1, "{kind}");
+        }
     }
 }
