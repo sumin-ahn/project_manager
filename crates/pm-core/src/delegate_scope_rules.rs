@@ -162,6 +162,41 @@ pub fn ticket_id_is_unsafe(ticket: &str) -> bool {
     ticket.contains(['*', '?', '[', ']', '/', '\\'])
 }
 
+/// `HASH_BATCH_SIZE` — `git hash-object` 한 번에 넘기는 경로 수.
+pub const HASH_BATCH_SIZE: usize = 100;
+/// `HASH_MAX_FILE_BYTES` — 내용 해시를 재는 파일 크기 상한(넘는 파일은 상태 코드로만 본다).
+pub const HASH_MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// `DelegateScopeError` — 범위 감시의 판정 입력을 만들지 못한 실패(작업 폴더 뿌리, git 상태, 티켓 touches). 받는 쪽은 엔진 오류로 끝낸다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelegateScopeError {
+    message: String,
+}
+
+impl DelegateScopeError {
+    pub const TYPE_NAME: &'static str = "DelegateScopeError";
+
+    pub fn new(message: impl Into<String>) -> Self {
+        DelegateScopeError { message: message.into() }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for DelegateScopeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<DelegateScopeError> for crate::exit::EngineError {
+    fn from(error: DelegateScopeError) -> Self {
+        crate::exit::EngineError::new(DelegateScopeError::TYPE_NAME, error.message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +236,12 @@ mod tests {
         let before = WorktreeState { entries: entries.clone(), digests: vec![("file.py".into(), "old".into())], ..Default::default() };
         let after = WorktreeState { entries, digests: vec![("file.py".into(), "new".into())], ..Default::default() };
         assert_eq!(changed_status_paths(&before, &after), ["file.py"]);
+    }
+
+    #[test]
+    fn scope_error_is_an_engine_error_with_its_name_and_hash_limits() {
+        let error: crate::exit::EngineError = DelegateScopeError::new("git status 실패(rc=128): /w").into();
+        assert_eq!(error.lines(), ["[엔진 오류] DelegateScopeError: git status 실패(rc=128): /w"]);
+        assert_eq!((HASH_BATCH_SIZE, HASH_MAX_FILE_BYTES), (100, 5_242_880));
     }
 }

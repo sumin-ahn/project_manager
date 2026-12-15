@@ -293,6 +293,7 @@ pub enum PmCommand {
     /// `pm hook git pre-push|pre-commit|home-pre-push` — git 이 부르는 짧은 훅 파일의 판정(R7-06).
     Hook(crate::hook_git::HookCommand),
     Worktree(WorktreeCommand),
+    Delegate(crate::delegate_cli::DelegateCommand),
     /// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
@@ -642,6 +643,7 @@ pub fn command() -> Command {
         .subcommand(crate::bootstrap::bootstrap_command())
         .subcommand(crate::handoff::handoff_command())
         .subcommand(crate::hook_git::hook_command())
+        .subcommand(crate::delegate_cli::delegate_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -656,6 +658,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "bootstrap" => return Ok(Invocation { home, command: crate::bootstrap::parse_bootstrap(board) }),
         crate::handoff::HANDOFF_COMMAND => return Ok(Invocation { home, command: PmCommand::Handoff(crate::handoff::parse_handoff(board)) }),
         "hook" => return Ok(Invocation { home, command: crate::hook_git::parse_hook(board) }),
+        crate::delegate_cli::DELEGATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Delegate(crate::delegate_cli::parse_delegate(board)?) }),
         _ => {}
     }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");

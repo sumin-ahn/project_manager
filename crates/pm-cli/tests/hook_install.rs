@@ -13,7 +13,7 @@ const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
 const SESSION: &str = "sess-A";
 
 fn hook_dir(home: &SlotHome) -> PathBuf {
-    home.home.join(".project_manager/.local/repo-hooks/code")
+    home.home.join(".project_manager").join(".local").join("repo-hooks").join("code")
 }
 
 /// 훅 폴더의 (이름, 바이트, 수정 시각).

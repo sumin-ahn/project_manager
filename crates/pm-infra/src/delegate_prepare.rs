@@ -119,7 +119,7 @@ fn ticket_cluster_from_text(ticket: &str, text: &str, source: &Path) -> Result<S
 }
 
 /// Python 예외 이름(경고 줄의 `<이름>: <글>`).
-fn error_type_name(error: &CopyError) -> String {
+pub(crate) fn error_type_name(error: &CopyError) -> String {
     match error {
         CopyError::Delegate(_) => DelegateError::TYPE_NAME.to_string(),
         CopyError::Pm(PmError::Engine(error)) => error.kind.clone(),

@@ -5,6 +5,16 @@
 
 - 규칙 1 줄 끝: Windows 에서 Python 텍스트 출력은 `\\n` 을 `\\r\\n` 으로 바꾼다. Python 쪽만 되돌린다
   (Rust 가 `\\r\\n` 을 내면 그대로 차이로 남는다). Windows 밖에서는 적용하지 않는다.
+- Windows ctypes 오류 글의 마침표: Windows 의 Python 판은 파일을 Win32 호출(ctypes)로 열어, 그 실패 글이 시스템 글 끝의 마침표를
+  그대로 둔다(`[WinError 5] 액세스가 거부되었습니다.: '경로'`). Rust 판은 CPython 의 OS 오류처럼 마침표를 뗀다. Python 표준 오류의
+  `[WinError N] 글.: '` 에서 그 마침표만 지운다(Rust 표준 오류에 같은 꼴이 있으면 걸지 않는다).
+- Windows 부모 종료 뒤 남은 손자: Windows 의 Python 판은 프로세스 트리를 부모가 살아 있을 때만 끊어(`taskkill /T`), 부모가 먼저
+  끝나면 손자가 남는다. Rust 판은 작업 개체로 끊는다(Unix 와 같은 결과). Windows 이고 위임 실행 상태의 남은 프로세스 수가 Python 쪽이
+  더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로 맞춘다. 그 사례의 표준 오류는 Python 쪽이 정리 실패 한 줄, Rust 쪽이 무진행 감시 줄과
+  시간 초과 줄이고 그 밖의 줄이 같을 때만 Rust 것으로 바꾼다.
+- Windows 경로 정렬 차례: Windows 의 Python 판은 경로를 대소문자를 접어 정렬하고(`pathlib` 의 Windows 경로 비교) Rust 판은 어느
+  OS 에서나 바이트 차례다. Windows 이고 두 설치 출력의 줄 집합이 같고 자리가 다른 줄이 모두 설치 계획 줄일 때만 Python 출력을 Rust
+  출력으로 바꾼다.
 - 규칙 2 YAML 오류 문구: PyYAML 의 여러 줄 오류 문구와 Rust 의 한 줄 문구는 경고 줄 괄호
   `(ScannerError: …)` 안만 다르다. 양쪽 괄호 안을 같은 자리 표시로 바꾼다. 엄격 읽기가 잡지 않은 YAML 오류도 이 규칙이
   본다(T-1113): 종료 코드 1, 표준 출력 같음, Python 표준 오류가 PyYAML 예외(`yaml.` 으로 시작하는 예외 이름)로 끝나는
@@ -13,7 +23,7 @@
   모듈 경로(`subprocess.`, `pm_engine.domain.delegate_errors.`)는 떼고 `…Error` 와 `TimeoutExpired` 를 받는다.
 - 규칙 4 인자 해석 오류 문구: 두 판 종료 코드가 모두 2 이고 표준 출력이 같으며, Python 표준 오류 전체가 argparse
   오류 꼴(`usage: …` 로 시작해 `<프로그램> …: error: …` 로 끝남, 프로그램은 Python 파서에 박힌 `board.py`·`pm-config`·
-  `worktree_pool.py`)이고 Rust 표준 오류 전체가 clap 오류 꼴(`error: …` 로
+  `worktree_pool.py`·`pm_delegate.py`)이고 Rust 표준 오류 전체가 clap 오류 꼴(`error: …` 로
   시작해 `For more information, try '--help'.` 로 끝남)일 때 두 표준 오류를 같은 자리 표시로 바꾼다.
 - 규칙 5 id 없는 티켓(T-1113 다른 동작 1): Python 종료 코드 1 이고 표준 오류 traceback 끝 줄이 `KeyError: 'id'`, Rust 종료
   코드 0, Python 표준 출력이 Rust 표준 출력의 앞부분, traceback 을 뗀 Python 표준 오류가 Rust 표준 오류의 앞부분일 때.
@@ -108,7 +118,8 @@
   두 표준 출력의 `[참고] 날짜: <날짜>,` 가 저마다 그 실행의 잰 날짜와 같을 때 Python 출력과 끝 상태(log·대시보드·pm_state)의 Python
   날짜를 Rust 날짜로 바꾼다. 잰 날짜가 같으면 출력 날짜가 달라도 설명하지 않는다(Rust 가 UTC 날짜를 쓰는 잘못이 드러난다).
   기록 시각: 대여 기록의 `"recorded_at": "<시각>"` 값은 실행한 초라 두 판이 다르다. 두 끝 상태의 값 수가 같고 값마다 시각 오프셋이 같고
-  차가 10초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다. 그 밖의 칸은 그대로 맞댄다.
+  차가 60초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다(두 판을 차례로 돌리는 사이의 초다. 느린 Windows 에서 10초를 넘는다).
+  그 밖의 칸은 그대로 맞댄다.
   인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_handoff.py` 를 더한다.
 """
 import datetime
@@ -117,6 +128,10 @@ import os
 import re
 
 RULE_LINE_ENDING = "줄 끝"
+RULE_CTYPES_ERROR_DOT = "Windows ctypes 오류 글의 마침표"
+RULE_WINDOWS_LEFT_DESCENDANT = "Windows 부모 종료 뒤 남은 손자"
+RULE_WINDOWS_PATH_ORDER = "Windows 경로 정렬 차례"
+RULE_WINDOWS_BYPASS_LOG_SEPARATOR = "Windows 우회 기록 경로의 구분자"
 RULE_YAML_ERROR_TEXT = "YAML 오류 문구"
 RULE_ENGINE_ERROR_LINE = "엔진 오류 줄"
 RULE_PARSE_ERROR_TEXT = "인자 해석 오류 문구"
@@ -148,7 +163,9 @@ RULE_NOT_GIT_TARGET = "git 저장소가 아닌 설치 대상"
 RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
-RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
+RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
+              RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
+              RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
               RULE_HOOK_MODEL, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
@@ -174,6 +191,8 @@ _YAML_ENGINE_LINE_RE = re.compile(
     r"\[엔진 오류\] (ScannerError|ParserError|ComposerError|ConstructorError|ReaderError): [^\n]*\n\Z"
 )
 _YAML_TRACEBACK_PLACEHOLDER = "<YAML 예외 {}>\n"
+# `[WinError N] 글.: '경로'` 의 글 끝 마침표(ctypes 로 만든 OS 오류의 꼴).
+_CTYPES_ERROR_DOT_RE = re.compile(r"(\[WinError \d+\] [^\n\[\]:']*[^\n\[\]:'.])\.(: ')")
 _TRACEBACK_RE = re.compile(
     r"Traceback \(most recent call last\):\n(?:[ \t][^\n]*\n)*(?:[A-Za-z_][A-Za-z0-9_]*\.)*((?:[A-Za-z]+Error|TimeoutExpired): [^\n]*)\n"
 )
@@ -195,7 +214,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -548,6 +567,10 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
         return None
     python_text = _line_ending(python_stderr, applied).decode("utf-8", "replace")
     rust_text = rust_stderr.decode("utf-8", "replace")
+    undotted = _CTYPES_ERROR_DOT_RE.sub(r"\1\2", python_text)
+    if undotted != python_text and _CTYPES_ERROR_DOT_RE.search(rust_text) is None:
+        applied.add(RULE_CTYPES_ERROR_DOT)
+        python_text = undotted
     if (returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text)
             and _CLAP_ERROR_RE.match(rust_text)):
         applied.add(RULE_PARSE_ERROR_TEXT)
@@ -836,7 +859,7 @@ _TRACEBACK_HEAD = "Traceback (most recent call last):\n"
 _CHAIN_LINES = ("During handling of the above exception, another exception occurred:",
                 "The above exception was the direct cause of the following exception:")
 _CARD_DRAWN_RE = re.compile(r"  ✓ 에이전트 카드 \d+개를 이 PC 의 local\.conf 값으로 그렸습니다\n(Claude·Codex 세션은 새로 열면 새 카드를 쓴다\.\n)?")
-_PYTHON_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \(([^()]*/pm_engine/agent_cards/[^/()]+/([^/()]+))\)")
+_PYTHON_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \(([^()]*[/\\]pm_engine[/\\]agent_cards[/\\][^/\\()]+[/\\]([^/\\()]+))\)")
 _RUST_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \((templates/[^()]*/([^/()]+))\)")
 _CLAP_ERROR_RE = re.compile(r"error: .*For more information, try '--help'\.\n", re.S)
 
@@ -886,6 +909,94 @@ def strip_install_engine_copy(python_stdout: bytes, python_tree: dict, python_st
         status_lines = python_status.splitlines(keepends=True)
         status = "".join(line for line in status_lines if not _install_path_rule(line[3:].rstrip("\n")))
     return "".join(kept).encode("utf-8"), tree, status, [name for name in RULE_NAMES if name in applied]
+
+
+def fold_windows_left_descendant(python_state: dict, rust_state: dict, windows: bool) -> dict | None:
+    """Windows 에서 부모가 먼저 끝난 프로세스 트리의 손자 — Python 쪽 남은 프로세스 수가 더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로
+    맞춘 Python 상태. 그 밖에는 None."""
+    if not windows or "live" not in python_state or "live" not in rust_state:
+        return None
+    if not python_state["live"] > rust_state["live"] == 0:
+        return None
+    return {**python_state, "live": rust_state["live"]}
+
+
+_LEFT_DESCENDANT_PYTHON_LINE = "오류: 위임 프로세스 정리 실패 — "
+_LEFT_DESCENDANT_RUST_LINES = ("[pm-orch] idle watchdog: ", "오류: 위임 turn 타임아웃(")
+
+
+def fold_windows_left_descendant_stderr(python_stderr: bytes, rust_stderr: bytes) -> bytes | None:
+    """남은 손자 규칙이 걸린 사례의 표준 오류 — Python 쪽은 정리 실패 한 줄(트리를 끊지 못함), Rust 쪽은 무진행 감시 줄과 시간 초과 줄
+    (트리를 끊음)이고 그 밖의 줄이 같을 때만 Rust 표준 오류. 그 밖에는 None."""
+    python_lines = python_stderr.replace(b"\r\n", b"\n").decode("utf-8", "replace").splitlines(keepends=True)
+    rust_lines = rust_stderr.decode("utf-8", "replace").splitlines(keepends=True)
+    python_rest = [line for line in python_lines if not line.startswith(_LEFT_DESCENDANT_PYTHON_LINE)]
+    rust_rest = [line for line in rust_lines if not line.startswith(_LEFT_DESCENDANT_RUST_LINES)]
+    if len(python_lines) - len(python_rest) != 1 or len(rust_lines) - len(rust_rest) != 2 or python_rest != rust_rest:
+        return None
+    return rust_stderr
+
+
+def fold_windows_path_order(python_stdout: bytes, rust_stdout: bytes, windows: bool) -> bytes | None:
+    """Windows 에서 설치 계획 줄의 차례 — 두 출력의 줄 집합이 같고 자리가 다른 줄이 모두 계획 줄(`[copy]`·`[backup+copy]`·`[keep]`·
+    `[lacking]`)일 때만 Rust 출력. 그 밖에는 None."""
+    if not windows or python_stdout == rust_stdout:
+        return None
+    python_lines = python_stdout.decode("utf-8", "replace").splitlines(keepends=True)
+    rust_lines = rust_stdout.decode("utf-8", "replace").splitlines(keepends=True)
+    if len(python_lines) != len(rust_lines) or sorted(python_lines) != sorted(rust_lines):
+        return None
+    moved = [left for left, right in zip(python_lines, rust_lines) if left != right]
+    if not all(_PLAN_LINE_RE.fullmatch(line) or _KEPT_LINE_RE.fullmatch(line) for line in moved):
+        return None
+    return rust_stdout
+
+
+_BYPASS_LOG_LINE_RE = re.compile(r"(?m)^(  기록: .*)/(self-test-bypass\.log)(\r?)$")
+
+
+def fold_windows_bypass_log_separator(python_stderr: str, rust_stderr: str, windows: bool) -> str | None:
+    """Windows 에서 우회 기록 경로 한 줄 — Python 판 보호 훅(sh)은 폴더와 파일 이름을 `/` 로 이어 구분자가 섞이고 Rust 는 OS 구분자로 찍는다.
+    그 줄의 마지막 구분자를 `\\` 로 바꾼 줄이 Rust 표준 오류에 그대로 있을 때만 그렇게 바꾼 Python 표준 오류. 그 밖에는 None."""
+    if not windows:
+        return None
+    found = _BYPASS_LOG_LINE_RE.search(python_stderr)
+    if found is None:
+        return None
+    line = f"{found.group(1)}\\{found.group(2)}"
+    if line not in rust_stderr.splitlines():
+        return None
+    return python_stderr[:found.start()] + line + found.group(3) + python_stderr[found.end():]
+
+
+def windows_self_check_cases() -> list:
+    """Windows 전용 규칙 셋의 자체 시험 쌍 — 설명하는 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
+    plan = b"plan\n  [keep] a/README.md\n  [keep] a/k/x\n  copied 0\n"
+    moved = b"plan\n  [keep] a/k/x\n  [keep] a/README.md\n  copied 0\n"
+    left_rust = "앞\n[pm-orch] idle watchdog: 3s 무진행\n오류: 위임 turn 타임아웃(x\n".encode()
+    bypass_python = "앞\n  기록: <HOME>\\.local\\repo-hooks\\code/self-test-bypass.log\n뒤\n"
+    bypass_rust = "앞\n  기록: <HOME>\\.local\\repo-hooks\\code\\self-test-bypass.log\n뒤\n"
+    return [
+        (fold_windows_left_descendant({"live": 1, "raw": "x"}, {"live": 0, "raw": "x"}, True), {"live": 0, "raw": "x"}),
+        # Windows 가 아니면, Rust 쪽이 더 크면, Rust 쪽이 0 이 아니면 맞추지 않는다.
+        (fold_windows_left_descendant({"live": 1}, {"live": 0}, False), None),
+        (fold_windows_left_descendant({"live": 0}, {"live": 1}, True), None),
+        (fold_windows_left_descendant({"live": 2}, {"live": 1}, True), None),
+        (fold_windows_left_descendant_stderr("앞\r\n오류: 위임 프로세스 정리 실패 — x\r\n".encode(), left_rust), left_rust),
+        # 그 밖의 줄이 다르면, Rust 쪽 두 줄이 다 있지 않으면 바꾸지 않는다.
+        (fold_windows_left_descendant_stderr("뒤\n오류: 위임 프로세스 정리 실패 — x\n".encode(), left_rust), None),
+        (fold_windows_left_descendant_stderr("앞\n오류: 위임 프로세스 정리 실패 — x\n".encode(), "앞\n오류: 위임 turn 타임아웃(x\n".encode()), None),
+        (fold_windows_path_order(moved, plan, True), plan),
+        # Windows 가 아니면, 줄 집합이 다르면, 자리가 다른 줄이 계획 줄이 아니면 바꾸지 않는다.
+        (fold_windows_path_order(moved, plan, False), None),
+        (fold_windows_path_order(moved, plan.replace(b"a/k/x", b"a/k/y"), True), None),
+        (fold_windows_path_order(b"x\nplan\n", b"plan\nx\n", True), None),
+        (fold_windows_bypass_log_separator(bypass_python, bypass_rust, True), bypass_rust),
+        # Windows 가 아니면, 바꾼 줄이 Rust 쪽에 없으면, 그 줄이 Python 쪽에 없으면 바꾸지 않는다.
+        (fold_windows_bypass_log_separator(bypass_python, bypass_rust, False), None),
+        (fold_windows_bypass_log_separator(bypass_python, bypass_rust.replace("code\\self", "other\\self"), True), None),
+        (fold_windows_bypass_log_separator("앞\n뒤\n", bypass_rust, True), None),
+    ]
 
 
 def _text(data: bytes) -> str:
@@ -942,6 +1053,8 @@ def explain_install_case(rule: str, before: dict, python: tuple, python_state: d
     """사례에 적은 이름 붙은 규칙 하나 — 조건이 맞으면 설명한 몫을 Rust 것으로 바꾼 (Python (종료 코드, 표준 출력, 표준 오류),
     Python 끝 상태), 아니면 None. 결과(종료 코드·출력)가 갈리는 거절 규칙은 Rust 쪽 전부를 돌려준다(Rust 끝 상태가 실행 전과 같음을 본
     뒤다)."""
+    # Windows 의 Python 판은 글 출력의 줄 끝을 CRLF 로 낸다(규칙 '줄 끝'). 이름 붙은 규칙의 조건은 줄 끝을 접은 글로 본다.
+    python = (python[0], _line_ending(python[1], set()), _line_ending(python[2], set()))
     python_text, rust_text = _text(python[2]), _text(rust[2])
     whole_rust = (rust, rust_state)
     if rule == RULE_DEST_LINK_REFUSAL:
@@ -1034,6 +1147,7 @@ def install_self_check_cases() -> list:
     leak = "[중단] 에이전트 카드를 그리지 못했습니다: 렌더 산출물 ({}) 위반 — 토큰\n"
     leak_python = (1, b"o\n", leak.format("/h/.project_manager/tools/pm_engine/agent_cards/claude/developer.md").encode())
     leak_rust = (1, b"o\n", leak.format("templates/claude_code/.claude/agents/developer.md").encode())
+    leak_windows = (1, b"o\n", leak.format("C:\\h\\.project_manager\\tools\\pm_engine\\agent_cards\\claude\\developer.md").encode())
     leak_other = (1, b"o\n", leak.format("templates/claude_code/.claude/agents/architect.md").encode())
     clap = b"error: unexpected argument '--bogus' found\n\nUsage: pm config init [OPTIONS]\n\nFor more information, try '--help'.\n"
     argparse_error = "usage: pm-config [-h] {list}\npm-config: error: unrecognized arguments: --bogus\n".encode()
@@ -1068,6 +1182,8 @@ def install_self_check_cases() -> list:
         (explain(RULE_INIT_CLAP, before, (2, b"", argparse_error), before, (1, b"", clap), before), None),
         (explain(RULE_CARD_RENDER_SOURCE, before, leak_python, before, leak_rust, before), ((1, b"o\n", leak_rust[2]), before)),
         (explain(RULE_CARD_RENDER_SOURCE, before, leak_python, before, leak_other, before), None),
+        # Windows 경로 구분자의 Python 표기도 같은 카드면 설명한다.
+        (explain(RULE_CARD_RENDER_SOURCE, before, leak_windows, before, leak_rust, before), ((1, b"o\n", leak_rust[2]), before)),
         (explain(RULE_RECEIPT_WARNING_ORDER, before, (0, b"o", order_python), before, (0, b"p", order_rust), before),
          ((0, b"o", order_rust), before)),
         (explain(RULE_RECEIPT_WARNING_ORDER, before, (0, b"o", order_rust), before, (0, b"p", order_rust), before), None),
@@ -1136,11 +1252,11 @@ def handoff_python_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdo
 
 
 # 규칙 '기록 시각' 이 받는 두 판 기록 시각의 차(초). 두 판은 같은 홈 사본에서 차례로 돈다.
-_RECORDED_AT_MAX_GAP_SECONDS = 10
+_RECORDED_AT_MAX_GAP_SECONDS = 60
 
 
 def _recorded_at_close(python_value: str, rust_value: str) -> bool:
-    """두 `recorded_at` 이 시각 오프셋이 같고 차가 10초 안인가. 읽지 못하면 아니다."""
+    """두 `recorded_at` 이 시각 오프셋이 같고 차가 60초 안인가. 읽지 못하면 아니다."""
     import datetime
     try:
         python_at = datetime.datetime.fromisoformat(python_value)
@@ -1300,6 +1416,8 @@ def self_check() -> int:
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "usage: worktree_pool.py [-h]\nworktree_pool.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: pm_delegate.py [-h] --role\n                      {developer}\npm_delegate.py: error: x\n".encode(),
+                 b"", b"error: x\n\nUsage: pm delegate\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
     ]
@@ -1422,6 +1540,7 @@ def self_check() -> int:
         (bootstrap_state(state, {**state, "claims": ["t1.json"]}), None),
     ]
     cases += install_self_check_cases()
+    cases += windows_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
     day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
     crossed = ("2026-12-11", "2026-12-12")
@@ -1454,12 +1573,21 @@ def self_check() -> int:
         # 오프셋만 다른 기록 시각은 바꾸지 않는다.
         (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-12T00:00:01+00:00"}'), rust_state, b"", b"",
                               same_day)[1], []),
-        # 차가 10초를 넘으면 바꾸지 않는다.
-        (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-11T23:59:40+09:00"}'), rust_state, b"", b"",
+        # 차가 60초를 넘으면 바꾸지 않는다.
+        (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-11T23:58:40+09:00"}'), rust_state, b"", b"",
                               same_day)[1], []),
         (explain(b"", "usage: pm_handoff.py [-h]\npm_handoff.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
     ]
+    # Windows ctypes 오류 글의 마침표: `[WinError N] 글.: '` 의 마침표만. 다른 글이 다르거나 그 꼴이 아니면 설명하지 않는다.
+    dot_py = "오류: 읽기 실패: x (PermissionError: [WinError 5] 액세스가 거부되었습니다.: 'D:\\\\h\\\\local.conf')\n".encode()
+    dot_rs = "오류: 읽기 실패: x (PermissionError: [WinError 5] 액세스가 거부되었습니다: 'D:\\\\h\\\\local.conf')\n".encode()
+    cases.extend([
+        (explain(b"", dot_py, b"", dot_rs, 1), [RULE_CTYPES_ERROR_DOT]),
+        (explain(b"", dot_py, b"", dot_rs.replace(b"x (", b"y ("), 1), None),
+        (explain(b"", dot_py, b"", dot_py, 1), None),
+        (explain(b"", "a.: 'x'\n".encode(), b"", "a: 'x'\n".encode(), 1), None),
+    ])
     for index, (got, want) in enumerate(cases):
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")

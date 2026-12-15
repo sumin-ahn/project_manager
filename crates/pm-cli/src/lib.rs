@@ -26,6 +26,8 @@ mod config_slots;
 mod config_status;
 mod config_tasks;
 mod config_verify;
+mod delegate;
+pub mod delegate_cli;
 mod dispatch;
 mod handoff;
 mod hook_git;
@@ -88,6 +90,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Bootstrap(args) => return bootstrap::run(&ctx, &args),
         PmCommand::Handoff(args) => return handoff::run_handoff_cmd(&ctx, &args),
         PmCommand::Hook(command) => return hook_git::cmd_hook(&ctx, &command),
+        PmCommand::Delegate(command) => return delegate::run_delegate(&ctx, &command),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.

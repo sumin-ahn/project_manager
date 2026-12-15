@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -59,6 +59,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `reviewer_drive.py` | 추가 리뷰어 바탕(R4-07) 대조. `fake <하네스> <상태 폴더> …` 는 가짜 하네스(감싼 `sh`·`.cmd` 가 부른다. 상태 폴더의 `mode` 로 동작을 고르고 인자·받은 환경 키 이름·입력 길이와 요약 값을 `calls.jsonl` 에 남긴다. 환경 값은 적지 않는다), `diff <엔진 tools 폴더> <저장소> <base> <경로…>`·`scope <엔진 tools 폴더> <PM 홈> <엔진 저장소> <base> <티켓 0\|1> <경로…>`·`run <엔진 tools 폴더> <PM 홈> <작업 폴더> <하네스> <벽시계> <무진행\|-> <before\|none>` 는 Python 판 한 번(Rust 쪽은 `crates/pm-infra/examples/reviewer_drive.rs`, 출력 JSON 꼴이 같다). `compare_reviewer` 가 사례 31개를 두 판에 돌리고 정규화를 이 파일 한 곳에서 한다 |
 | `dprep_drive.py` | 위임 사본 준비·돌려받기·조회·놓기(R4-08) 대조. `<엔진 tools 폴더> --home <홈> --bundle <묶음> --out <결과 파일>` 은 Python 판 구동기(엔진 함수를 직접 부른다. Rust 쪽은 `crates/pm-infra/examples/dprep_drive.rs`, 단계 목록과 줄 꼴이 같다). `make_home` 이 두 판의 홈(PM 홈 git, board git, 코드 bare 와 슬롯 `work/code_1`)을 같은 명령으로 따로 만들고, `compare_dprep` 가 묶음 6개를 돌리고 정규화(홈 경로, run_id, 커밋 해시, UTC 시각, 사본 목록·슬롯 상태 줄 차례)를 이 파일 한 곳에서 한다 |
 | `guard_drive.py`, `gen_guard_cases.py`, `cases/guard.json` | 도구 호출 가드 판정(R7-02) 대조. `<엔진 tools 폴더> --home <홈> --cases <사례 파일> --out <결과 파일>` 은 Python 판 구동기(판정 함수를 직접 부른다. Rust 쪽은 `crates/pm-infra/examples/guard_drive.rs`, 줄 꼴이 같다). `gen_guard_cases.py` 가 사례 파일을 다시 만들고(`--check` 는 바이트 비교), 두 판이 다르게 가는 입력(엔진 호출 판정, 부트스트랩 호출 꼴, 판정을 얻지 못하는 실패, 괄호 묶음 속 파괴 명령)은 넣지 않는다. `compare_guard_drive` 가 두 쪽 폴더에 홈 A 덧붙임(기록 밖 worktree, 홈 밖 저장소, 교차 경로 파일, alias, task 행 둘)을 따로 만들고, 사례마다 판정 JSON·허용 목록·거절 글과 허용 기록 이름·바이트를 맞댄다. 기록 이름은 내용에서 다시 셈한 sha256 과 같을 때만 가리고 홈 경로를 가린다 |
+| `delegate_run_cases.py`, `fake_harness.py`, `cases/stage4-r409.json` | 위임 실행과 범위 감시(R4-09) 대조. 사례마다 같은 경로에 새 홈(`dprep_drive.make_home` 꼴 + 엔진 Python 판 사본)을 한 판씩 만들어 `pm_delegate.py <평면 인자>` 와 `pm delegate <평면 인자>` 를 같은 가짜 하네스(Rust 예제 `crates/pm-cli/examples/fake_harness.rs`, 감싼 실행 파일은 `fake_harness.install`)로 돌린다. 종료 코드, 표준 출력·오류, 가짜 하네스 호출, raw 기록 행, 위임 라운드 기록, board 라운드와 커밋 제목, 슬롯 상태·HEAD, 남은 프로세스 수를 맞대고, 출력 차이는 기존 규칙(3·4)만으로 설명한다 |
 | `record_rewrite.py` | Python 판 기록 다시 쓰기(Rust 쪽은 `crates/pm-infra/examples/record_rewrite.rs`, 하는 일과 출력이 같다). 대여 기록 잠금 안에서 `leases`·`tasks` 를, task 마다 할 일 잠금 안에서 할 일 문서를 읽어 그대로 다시 쓴다 |
 | `clock_read.py` | Python 판 시각 글(Rust 쪽은 `crates/pm-infra/examples/clock_read.rs`, 형식이 같다). 표준 입력의 순간마다 현지 시각, 현지 날짜, UTC 시각, UTC 8자리 |
 | `gen_json_cases.py` | `crates/pm-pycompat/tests/fixtures/json_dump_cases.txt` 를 다시 만든다(`json.dumps(ensure_ascii=False[, indent=2])` 두 꼴의 Python 결과. 값 종류, 글 escape, 겹침, 키 순서, 실수 표기(17자리 반올림 경계 포함), 큰 정수. 빈 묶음이 있으면 실패로 끝난다. 어느 OS 에서 만들어도 같은 바이트다) |
@@ -196,7 +197,7 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   pm_state)의 Python 날짜를 Rust 날짜로 바꾼다. 잰 날짜가 같으면 출력 날짜가 달라도 설명하지 않는다(Rust 판이 현지 날짜 대신 UTC 날짜를
   쓰면 차이로 남는다).
 - 기록 시각: 대여 기록 `recorded_at` 은 실행한 초를 적어 두 판이 다르다. 두 끝 상태의 값 수가 같고 값마다 시각 오프셋이 같고 차가
-  10초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다(그 밖의 칸은 그대로 맞댄다).
+  60초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다(그 밖의 칸은 그대로 맞댄다).
 - 인자 해석 오류 문구(규칙 4): Python 파서의 프로그램 이름 `pm_handoff.py` 를 더했다.
 
 ## 판정

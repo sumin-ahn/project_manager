@@ -8,6 +8,7 @@
 // `.project_manager/.gitignore` 가 사본 루트를 숨긴다. git 은 시험 폴더 안 설정만 읽는다. 실제 하네스는 띄우지 않는다.
 
 use pm_core::delegate_rounds::{TicketAbandonResult, TicketCollectResult, TicketCopyPlan};
+use pm_core::delegate_run_rules::{REQUIRED_CHILD_ENV_KEYS_POSIX, REQUIRED_CHILD_ENV_KEYS_WINDOWS, TEMP_ENV_KEYS_WINDOWS};
 use pm_infra::clock::SystemClock;
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_collect::{collect_cluster_copy, collect_ticket_copy};
@@ -31,6 +32,8 @@ pub const GITCONFIG: &str = "[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf 
 pub const AREAS_HEADER: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
 pub const BUDGET: &str = "budget:\n  architect: 1\n  developer_per_ticket: 1\n  code-reviewer: 1\n  fix: 1\n";
 pub const RUN_ID_MARK: &str = "delegate-ticket-copies";
+/// Windows 실행 파일 확장자 목록 키(제품이 하네스·git 실행 파일을 찾을 때 읽는다).
+pub const WINDOWS_EXECUTABLE_EXTENSIONS_KEY: &str = "PATHEXT";
 
 /// 시험 작업 폴더 — 끝날 때(실패 포함) 지운다. 읽기 전용 파일·폴더는 권한을 풀고 지운다.
 pub struct Scratch(pub PathBuf);
@@ -116,9 +119,22 @@ impl Flow {
         (Scratch(dir.clone()), dir)
     }
 
+    /// 부모 환경에서 넘기는 키 — 이 OS 에서 위임 자식 환경이 요구하는 필수 키와 Windows 임시 폴더 키(제품 목록
+    /// `pm_core::delegate_run_rules` 그대로), 그리고 실행 파일 확장자 목록 `PATHEXT`. 위임 시험은 이 표를 `env_clear()` 뒤에 넘긴다.
+    pub fn parent_env_keys() -> Vec<&'static str> {
+        let required: &[&str] = if cfg!(windows) { &REQUIRED_CHILD_ENV_KEYS_WINDOWS } else { &REQUIRED_CHILD_ENV_KEYS_POSIX };
+        let mut keys: Vec<&'static str> = required.to_vec();
+        for key in [WINDOWS_EXECUTABLE_EXTENSIONS_KEY].into_iter().chain(TEMP_ENV_KEYS_WINDOWS) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
     pub fn env_for(tmp: &Path) -> Env {
         let mut pairs: Vec<(String, std::ffi::OsString)> =
-            ["PATH", "PATHEXT", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP"].iter().filter_map(|name| std::env::var_os(name).map(|value| (name.to_string(), value))).collect();
+            Flow::parent_env_keys().into_iter().filter_map(|name| std::env::var_os(name).map(|value| (name.to_string(), value))).collect();
         pairs.push(("GIT_CONFIG_GLOBAL".into(), tmp.join("gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), tmp.parent().unwrap().as_os_str().to_os_string()));

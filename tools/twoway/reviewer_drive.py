@@ -7,7 +7,7 @@
 - `python3 -B reviewer_drive.py diff|scope|run <엔진 tools 폴더> …` — Python 판 한 번. Rust 예제 `reviewer_drive` 와 같은 꼴의 JSON 한
   줄을 찍는다(인자 꼴은 `main` 아래 주석).
 - `compare_reviewer(...)` — twoway 가 부른다. 사례(diff 7, scope 8, run 16)마다 두 판에 새 홈을 만들어 돌리고, 정규화(사례 폴더 경로,
-  pid, uuid, 현지 시각 토막, 침묵·경과 초)를 이 파일 한 곳에서 두 판 출력에 똑같이 한 뒤 비교한다. run 의 비교 칸은 결과 칸, raw 글,
+  pid, uuid, 현지 시각 토막, 침묵·경과 초, 시간 초과 때 남은 진행 줄 수)를 이 파일 한 곳에서 두 판 출력에 똑같이 한 뒤 비교한다. run 의 비교 칸은 결과 칸, raw 글,
   기록 행(id·시각·pid·경과·침묵 값 뺌, 침묵은 있음 여부), 가짜 하네스가 본 것, 남은 전달 폴더, 손자 생존이다. 남은 폴더와 손자가 0 이
   아니거나 어느 한쪽의 기록 행이 0개면 두 판이 같아도 설명 안 된 차이다. 설계 10장 D1~D15 로 갈리는 입력은 사례에 넣지 않는다.
 """
@@ -306,7 +306,9 @@ def normalizer(case_root: Path):
             text = text.replace(root, "<W>")
         text = re.sub(r"additional_reviewer_(\w+?)_\d{8}_\d{6}_\d+_[0-9a-f]{32}", r"additional_reviewer_\1_<TS>_<PID>_<UUID>", text)
         text = re.sub(r"pm_delegate_\d+_[0-9a-f]{32}", "pm_delegate_<PID>_<UUID>", text)
-        return re.sub(r"침묵 [0-9.]+초", "침묵 <S>초", text)
+        text = re.sub(r"침묵 [0-9.]+(초|s)", r"침묵 <S>\1", text)
+        # 시간 초과로 끊긴 실행이 남긴 진행 줄은 끊긴 순간에 따라 한두 줄 달라진다(Windows 에서 실측). 줄 수와 글자 수만 맞춘다.
+        return re.sub(r"stderr — \d+자 보존\]\n(?:progress(?:\n|\Z))+", "stderr — <N>자 보존]\nprogress <N>줄\n", text)
     return norm
 
 

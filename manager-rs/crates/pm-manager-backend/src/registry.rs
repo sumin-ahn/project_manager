@@ -270,7 +270,8 @@ mod tests {
     #[test]
     fn override_wins_over_the_environment() {
         let scratch = Scratch::new("override");
-        let env = Env::from_pairs([("HOME", text(&scratch.0.join("home")))]);
+        // `~` 는 Windows 에서 USERPROFILE 로 푼다.
+        let env = Env::from_pairs([("HOME", text(&scratch.0.join("home"))), ("USERPROFILE", text(&scratch.0.join("home")))]);
         let file = scratch.0.join("elsewhere").join("projects.json");
         assert_eq!(registry(&env, &file, &scratch.0).location().expect("자리"), file);
         let relative = Path::new("rel/projects.json");

@@ -7,6 +7,7 @@ mod common;
 use common::{hermetic, Run, Tmp};
 use pm_core::git_policy::GRANT_DIR_NAME;
 use pm_core::sha256::sha256_hex;
+use pm_pycompat::pyjson::dumps_str;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -48,9 +49,10 @@ fn records(home: &Path) -> Vec<(String, String)> {
     found
 }
 
-/// 기록 하나의 (이름, 내용) — 이름은 `json.dumps([세션, cwd, argv], ensure_ascii=False)` 의 sha256.
+/// 기록 하나의 (이름, 내용) — 이름은 `json.dumps([세션, cwd, argv], ensure_ascii=False)` 의 sha256. 문자열은 JSON escape 한다
+/// (Windows 경로의 역사선은 `\\`).
 fn record(session: &str, cwd: &Path, argv: &[&str]) -> (String, String) {
-    let quoted = |text: &str| format!("\"{text}\"");
+    let quoted = |text: &str| dumps_str(text);
     let argv_json = format!("[{}]", argv.iter().map(|word| quoted(word)).collect::<Vec<_>>().join(", "));
     let cwd = cwd.to_string_lossy();
     let key = format!("[{}, {}, {argv_json}]", quoted(session), quoted(&cwd));

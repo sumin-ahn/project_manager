@@ -26,6 +26,8 @@ const TICKETS_DIR_NAME: &str = "tickets";
 /// 슬롯 식별자(`work/<repo>_<N>`)의 마디 구분자.
 const SLOT_ID_SEPARATOR: char = '/';
 const WIKI_DIR_NAME: &str = "wiki";
+/// 빈 경로 글의 Python `Path` 표기.
+const CURRENT_DIR_TEXT: &str = ".";
 
 fn engine(error: FsError) -> EngineError {
     error.into()
@@ -160,6 +162,13 @@ pub fn rel_to_repo(home: &Home, path: &Path) -> String {
 /// 경로 표시 — 파이썬 `str(Path)` 와 같은 구분자(Windows 는 `\`).
 pub fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// 사용자가 준 경로 글의 표시 — 파이썬 `str(Path(글))` 처럼 Windows 에서는 `/` 도 `\` 로 적는다(`display` 는 받은 글 그대로라
+/// `dir\sub/file` 이 섞인 채 나온다). pathlib 의 그 밖의 정리(겹친 구분자, `.` 마디)는 하지 않는다.
+pub fn display_typed(path: &Path) -> String {
+    let text = display(path);
+    if cfg!(windows) { text.replace('/', "\\") } else { text }
 }
 
 // ── 경로 해석 ────────────────────────────────────────────────────────────
@@ -636,6 +645,22 @@ pub fn pm_executable(home: &Home) -> PathBuf {
     home.root.join(PM_DIR_NAME).join(PM_BIN_DIR_NAME).join(format!("{PM_PROGRAM_NAME}{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// git 이 준 경로 글을 OS 경로로(Python `Path(글)`). Unix 는 바이트 그대로다(`\` 는 파일 이름 글자). Windows 는 Python 처럼 `/` 를
+/// `\` 로 바꾼 뒤 마디로 읽어 다시 잇는다: 겹친 구분자와 끝 구분자를 버리고, `.` 마디는 앞이든 가운데든 버리고(Python 과 같다.
+/// `Path::components` 는 맨 앞 `.` 을 남기므로 따로 뺀다), `..` 은 남기고, 드라이브·UNC 앞붙임은 그대로 두며, 빈 결과는 `.` 이다.
+pub fn path_from_text(text: &str) -> PathBuf {
+    if !cfg!(windows) {
+        return PathBuf::from(text);
+    }
+    let unified = text.replace('/', "\\");
+    let path: PathBuf = Path::new(&unified).components().filter(|part| !matches!(part, std::path::Component::CurDir)).collect();
+    if path.as_os_str().is_empty() {
+        PathBuf::from(CURRENT_DIR_TEXT)
+    } else {
+        path
+    }
+}
+
 /// sh 가 읽는 경로 글 — UTF-8 이어야 하고(아니면 엔진 오류) Windows 는 구분자를 `/` 로 쓴다(Git for Windows 의 sh).
 pub fn sh_path_text(path: &Path) -> Result<String, EngineError> {
     let Some(text) = path.to_str() else {
@@ -822,6 +847,34 @@ pub fn repo_root_for_cwd(
     Ok(Ok(resolve_lenient(&root)?))
 }
 
+// ── 실 board 소유 (R4-03 이 넘긴 `pm_paths._owns_real_board`) ────────────────
+
+/// 실 티켓 파일 이름 꼴(`T-*.md`)의 앞과 끝.
+const REAL_TICKET_PREFIX: &str = "T-";
+const REAL_TICKET_SUFFIX: &str = ".md";
+
+/// `_owns_real_board(pm_dir)` — `.project_manager` 폴더(`pm_dir`)의 `board/tickets`·`wiki/tickets` 상태 폴더 가운데 `T-*.md` 항목이
+/// 하나라도 있는가. 빈 뼈대(상태 폴더만, README·`_template` 만)는 거짓이다. `wiki/tickets` 배치는 Rust `board_root_at` 이 그 배치를
+/// 받는 동안 남긴다(R4-09 PM 판단 3). 폴더를 읽지 못한 실패는 엔진 오류다.
+pub fn owns_real_board(pm_dir: &Path) -> Result<bool, EngineError> {
+    for base in [pm_dir.join(BOARD_DIR_NAME).join(TICKETS_DIR_NAME), pm_dir.join(WIKI_DIR_NAME).join(TICKETS_DIR_NAME)] {
+        if !is_dir(&base).map_err(engine)? {
+            continue;
+        }
+        for status in pm_core::ticket_rules::STATUS_DIRS {
+            let status_dir = base.join(status);
+            if !is_dir(&status_dir).map_err(engine)? {
+                continue;
+            }
+            let names = crate::fs::listed_names(&status_dir).map_err(engine)?;
+            if names.iter().any(|name| name.starts_with(REAL_TICKET_PREFIX) && name.ends_with(REAL_TICKET_SUFFIX)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,10 +884,35 @@ mod tests {
     use std::fs;
     use std::process::Command;
 
+    #[test]
+    fn typed_path_shows_os_separators() {
+        let expected = if cfg!(windows) { "dir\\sub\\file.md" } else { "dir/sub/file.md" };
+        assert_eq!(display_typed(Path::new("dir/sub/file.md")), expected);
+    }
+
     /// 시험 임시 폴더 — Windows `canonicalize` 의 `\\?\` 접두를 뗀 사람 표기(git 은 그 접두를 읽지 못한다).
     fn plain(dir: &TempDir) -> PathBuf {
         let text = display(dir.path());
         PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    }
+
+    /// git 이 준 경로 글 → OS 경로(Python `Path(글)`). Unix 는 입력 바이트 그대로(`\` 포함), Windows 는 `/` 가 `\` 가 되고 겹친·끝
+    /// 구분자와 `.` 마디가 빠지며 빈 글은 `.` 이다.
+    #[test]
+    fn path_from_text_follows_python_path() {
+        let cases: [(&str, &str); 7] = [
+            (".git/hooks", r".git\hooks"),
+            ("D:/r/.git//hooks/", r"D:\r\.git\hooks"),
+            ("//server/share/x", r"\\server\share\x"),
+            ("./a/./b/..", r"a\b\.."),
+            ("C:x/y", r"C:x\y"),
+            (r"a\b", r"a\b"),
+            ("", "."),
+        ];
+        for (text, windows) in cases {
+            let expected = if cfg!(windows) { windows } else { text };
+            assert_eq!(display(&path_from_text(text)), expected, "{text:?}");
+        }
     }
 
     /// 격리한 실제 git — 사용자·시스템 설정을 읽지 않고, 시험 폴더 위로 저장소를 찾지 않고, 물려받은 `GIT_` 접두
@@ -1499,5 +1577,54 @@ mod tests {
         let found = ScriptedGit::new().answer(&args, || ok(0, "/\n", ""));
         assert!(path_repo_root(&found, &file).unwrap().is_some());
         assert_eq!(found.calls.borrow()[0].0, dir.path());
+    }
+
+    // ── owns_real_board (R4-03·R4-11 이 넘긴 시험 셋) ──
+
+    fn seed_ticket(pm_dir: &Path, layout: &str, status: &str, name: &str) {
+        let folder = pm_dir.join(layout).join("tickets").join(status);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), "---\n---\n").unwrap();
+    }
+
+    /// Python `test_owns_real_board_true_with_ticket`·`test_owns_real_board_false_empty_scaffold`·
+    /// `test_additional_reviewer_owns_real_board_matches_board_for_every_status`·`test_owns_real_board_legacy_wiki_tickets`.
+    #[test]
+    fn owns_real_board_sees_a_ticket_in_every_status_and_layout() {
+        let dir = TempDir::new();
+        for (index, status) in pm_core::ticket_rules::STATUS_DIRS.iter().enumerate() {
+            let pm_dir = dir.path().join(format!("home{index}/.project_manager"));
+            seed_ticket(&pm_dir, "board", status, "T-0001-x.md");
+            assert!(owns_real_board(&pm_dir).unwrap(), "{status}");
+        }
+        let legacy = dir.path().join("legacy/.project_manager");
+        seed_ticket(&legacy, "wiki", "claimed", "T-0009-y.md");
+        assert!(owns_real_board(&legacy).unwrap());
+        // 빈 뼈대: 상태 폴더와 README·_template 만.
+        let scaffold = dir.path().join("scaffold/.project_manager");
+        seed_ticket(&scaffold, "board", "open", "README.md");
+        fs::create_dir_all(scaffold.join("board/tickets/_template")).unwrap();
+        fs::write(scaffold.join("board/tickets/_template/T-template.txt"), "x").unwrap();
+        assert!(!owns_real_board(&scaffold).unwrap());
+        // 상태 폴더가 아닌 자리의 T-*.md 는 보지 않는다.
+        seed_ticket(&scaffold, "board", "rounds", "T-0001.md");
+        assert!(!owns_real_board(&scaffold).unwrap());
+        assert!(!owns_real_board(&dir.path().join("nothing/.project_manager")).unwrap());
+    }
+
+    /// 상태 폴더를 읽지 못하면 "티켓 없음" 이 아니라 엔진 오류다.
+    #[cfg(unix)]
+    #[test]
+    fn owns_real_board_unreadable_status_folder_is_an_engine_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let pm_dir = dir.path().join(".project_manager");
+        seed_ticket(&pm_dir, "board", "open", "T-0001.md");
+        let open = pm_dir.join("board/tickets/open");
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o000)).unwrap();
+        let outcome = owns_real_board(&pm_dir);
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = outcome.unwrap_err();
+        assert_eq!(error.kind, "PermissionError", "{error:?}");
     }
 }

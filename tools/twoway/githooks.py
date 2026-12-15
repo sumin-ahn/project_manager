@@ -42,6 +42,10 @@ RELEASE_MARKERS = (("clear 줄바꿈 없음", b"clear"), ("blocked", b"blocked\n
                    ("모르는 값", b"maybe\n"), ("CRLF", b"clear\r\n"), ("clear 뒤 빈 줄", b"clear\n\n"), ("clear", b"clear\n"))
 
 
+# 늘 통과하는 라이브 시험 명령. Windows 의 cmd 에는 `true` 가 없다.
+LIVE_PASS_COMMAND = f'"{sys.executable}" -c pass' if os.name == "nt" else "true"
+
+
 class Side:
     """한 판의 홈과 사례 결과."""
 
@@ -86,7 +90,8 @@ class Side:
     def mask(self, text: str) -> str:
         for root, mark in ((self.home, "<HOME>"), (self.root, "<W>")):
             for form in {str(root), str(root.resolve()), root.as_posix(), root.resolve().as_posix()}:
-                text = text.replace(form, mark)
+                # 파일 내용이 JSON 이면 경로의 `\\` 가 한 번 escape 되어 있다(Windows).
+                text = text.replace(json.dumps(form, ensure_ascii=False)[1:-1], mark).replace(form, mark)
         return TIME_RE.sub(TIME_MASK, text)
 
     def watched(self) -> dict[str, str]:
@@ -220,7 +225,7 @@ def run_scenario(side: Side) -> None:
         marker.write_bytes(data)
         side.push(f"R03 release, 라이브 우회, must-fix 기록 {label}", [f"{TASK}:main"], LIVE_SKIP)
     marker.unlink()
-    side.set_conf("qa.live.cmd=true")
+    side.set_conf(f"qa.live.cmd={LIVE_PASS_COMMAND}")
     side.fresh()
     # R04 는 훅이 아닌 `live-test record` 준비다(그 대조는 R4-04 묶음 몫). Python 판은 엔진 사본 drift 경고를 더 내므로 맞대지 않는다.
     side.run(side.board("live-test", "record", "--cwd", str(side.slot)), side.home)
@@ -285,6 +290,11 @@ def compare_githooks(work: Path, environment: dict[str, str], comparison) -> Non
     python_rows, rust_rows = sides[0].rows, sides[1].rows
     count = 0
     for python, rust in zip(python_rows, rust_rows):
+        folded = rules.fold_windows_bypass_log_separator(python["stderr"], rust["stderr"], os.name == "nt")
+        separator = [] if folded is None else [rules.RULE_WINDOWS_BYPASS_LOG_SEPARATOR]
+        shown_stderr = python["stderr"]
+        if folded is not None:
+            python = {**python, "stderr": folded}
         differing = differences(python, rust)
         row = {"home": GROUP, "case": f"{GROUP}: {python['name']}", "summary": f"rc {python['rc']}"}
         if python["name"] != rust["name"]:
@@ -294,14 +304,16 @@ def compare_githooks(work: Path, environment: dict[str, str], comparison) -> Non
             explained = rules.explain(python["stdout"].encode("utf-8"), python["stderr"].encode("utf-8"),
                                       rust["stdout"].encode("utf-8"), rust["stderr"].encode("utf-8"), python["rc"])
         if explained:
-            row.update(verdict="알려진 차이", rules=explained)
+            row.update(verdict="알려진 차이", rules=[*separator, *explained])
         elif differing:
             row.update(verdict="설명 안 된 차이", detail=f"다른 것 {differing}")
+        elif separator:
+            row.update(verdict="알려진 차이", rules=separator)
         else:
             row["verdict"] = "같음"
         note = json.dumps({key: [python.get(key), rust.get(key)] for key in differing if key not in ("stdout", "stderr")},
                           ensure_ascii=False).encode("utf-8") if differing else b""
-        comparison.add(row, (python["stdout"].encode("utf-8"), python["stderr"].encode("utf-8") + note,
+        comparison.add(row, (python["stdout"].encode("utf-8"), shown_stderr.encode("utf-8") + note,
                              rust["stdout"].encode("utf-8"), rust["stderr"].encode("utf-8")))
         count += 1
     if len(python_rows) != len(rust_rows):

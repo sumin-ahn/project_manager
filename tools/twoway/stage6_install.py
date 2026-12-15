@@ -183,6 +183,12 @@ def run_install_side(side: str, base: Path, root: Path, steps: list[list[str]], 
     return rows
 
 
+def state_text(states: list) -> bytes:
+    """차이 보고에 붙이는 두 끝 상태. 상태 안의 바이트 값은 글로 바꿔 적는다."""
+    return json.dumps(states, ensure_ascii=False, default=lambda value: value.decode("utf-8", "replace")
+                      if isinstance(value, bytes) else repr(value)).encode("utf-8")
+
+
 def judge_install(case: dict, home: Path, python: tuple, rust: tuple) -> dict:
     before, python_run, python_state = python
     _, rust_run, rust_state = rust
@@ -200,6 +206,10 @@ def judge_install(case: dict, home: Path, python: tuple, rust: tuple) -> dict:
             return row
         python_run, python_state = explained
         applied = [*applied, rule]
+    reordered = rules.fold_windows_path_order(python_run[1], rust_run[1], os.name == "nt")
+    if reordered is not None:
+        python_run = (python_run[0], reordered, python_run[2])
+        applied = [*applied, rules.RULE_WINDOWS_PATH_ORDER]
     differing = [label for label, left, right in (("종료 코드", python_run[0], rust_run[0]),
                                                   ("표준 출력", python_run[1], rust_run[1]),
                                                   ("표준 오류", python_run[2], rust_run[2]),
@@ -228,7 +238,7 @@ def compare_install_bundle(work: Path, spec: list[dict], environment: dict[str, 
             row = judge_install(case if index == 0 else {**case, "name": f"{case['name']} ({index + 1})"}, root / HOME, python, rust)
             state_note = b""
             if row["verdict"] == "설명 안 된 차이":
-                state_note = json.dumps([python[2], rust[2]], ensure_ascii=False).encode("utf-8")
+                state_note = state_text([python[2], rust[2]])
             comparison.add(row, (python[1][1], python[1][2] + state_note, rust[1][1], rust[1][2]))
             count += 1
         if len(python_rows) != len(rust_rows) or not python_rows:
@@ -317,7 +327,7 @@ def compare_card_bundle(work: Path, spec: list[dict], environment: dict[str, str
             row = judge_card(case, python, rust)
             state_note = b""
             if row["verdict"] == "설명 안 된 차이":
-                state_note = json.dumps([python[2], rust[2]], ensure_ascii=False).encode("utf-8")
+                state_note = state_text([python[2], rust[2]])
             comparison.add(row, (python[1].stdout, python[1].stderr + state_note, rust[1].stdout, rust[1].stderr))
             count += 1
         if len(python_rows) != len(rust_rows) or not python_rows:
