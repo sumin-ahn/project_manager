@@ -42,6 +42,7 @@ pub mod git_hook_rules;
 pub mod handoff_prompt;
 pub mod handoff_text;
 pub mod home;
+pub mod hook_envelope;
 pub mod hook_wire;
 pub mod idea_rules;
 pub mod identity_args;

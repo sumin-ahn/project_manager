@@ -5,7 +5,7 @@
 //! 문서 신선도 검사의 `DocCtx` 만). 채택자 lint 훅 파일은 실행하지 않고 `removed_lint_hook_findings` 가 차단 finding 으로 알린다.
 
 use crate::areas_lint::{lint_areas_duplicate_repo, lint_areas_merge_union, lint_areas_repo_unregistered};
-use crate::codex_observation::scan_codex_observation_misses;
+use crate::codex_observation::{observation_dir, scan_codex_observation_misses};
 use crate::conf_lint::{
     lint_adapter_drift, lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, ConfRead,
 };
@@ -50,8 +50,6 @@ const OPEN_STATUS: &str = "open";
 const IDEA_GLOB: &str = "[0-9]*.md";
 const HOOK_GLOB: &str = "lint_*.py";
 const IDEA_STATUS_KIND: &str = "idea-status";
-/// Codex 관측 로그 폴더(클론별 작업 폴더 아래).
-const DELEGATE_CHANNEL_DIR: &str = "delegate-channel";
 /// Python 이 잡는 라운드 판정 실패 가운데 엔진 오류로 올라오는 종류.
 const UNICODE_DECODE_ERROR: &str = "UnicodeDecodeError";
 
@@ -228,7 +226,7 @@ pub fn lint_legacy_growth_sections(ctx: &LintCtx) -> Result<Vec<LintFinding>, En
 
 /// `lint_codex_delegate_observations` — 짝 없는 Codex `SubagentStart` 가 있으면 한 줄.
 pub fn lint_codex_delegate_observations(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
-    let misses = scan_codex_observation_misses(&ctx.home.local_dir.join(DELEGATE_CHANNEL_DIR))?;
+    let misses = scan_codex_observation_misses(&observation_dir(&ctx.home))?;
     Ok(matcher_miss_finding(&misses).into_iter().collect())
 }
 

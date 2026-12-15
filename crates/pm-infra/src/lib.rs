@@ -32,6 +32,7 @@ pub mod console;
 pub mod ctx;
 pub mod delegate_changelog;
 pub mod delegate_channel;
+pub mod delegate_channel_hook;
 pub mod delegate_cluster_review;
 pub mod delegate_collect;
 pub mod delegate_config;
