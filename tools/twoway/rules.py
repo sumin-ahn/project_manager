@@ -99,6 +99,16 @@
   옮기지 않는 키의 부트스트랩 갈래(9단계까지): 같은 홈에서 Rust `pm board lint` 의 모르는 키 줄이 `runtime.py` 하나뿐이면
   (`refresh_count_adjust` 가 1) Rust 글의 lint 수(`N warnings`, 0 이면 `clean`)와 막는 lint 경고의 총계·대표 항목(그 줄이 대표에
   있으면 줄을 빼고 대표 수, 없으면 생략 수)에서 그 몫 하나를 뺀다.
+- 핸드오프 묶음의 규칙 셋(T-1139, `handoff_python_outputs`·`handoff_python_state`, Python 쪽만 고쳐 쓴다):
+  명령 표기(설계 D15): Python 안내 글의 옛 명령 표기 여섯(`` `board.py live-test record` ``, `` `pm_delegate.py raw --unfinished` ``,
+  `` `pm-config.py task reopen `` , `` `pm_log.py archive --before `` , `` `domain.py capture `` , `` `pm-config task todo done `` )을 Rust 판
+  표기(`pm board …`, `pm delegate …`, `pm config …`, `pm log …`, `pm domain …`)로 바꾼다. 백틱으로 시작하는 그 꼴만 바꾼다.
+  현지 날짜: 장치가 실행 환경(TZ 포함)으로 잰 현지 날짜(Python 실행 직전, Rust 실행 직후)가 다를 때(두 실행 사이에 자정이 지남)만.
+  두 표준 출력의 `[참고] 날짜: <날짜>,` 가 저마다 그 실행의 잰 날짜와 같을 때 Python 출력과 끝 상태(log·대시보드·pm_state)의 Python
+  날짜를 Rust 날짜로 바꾼다. 잰 날짜가 같으면 출력 날짜가 달라도 설명하지 않는다(Rust 가 UTC 날짜를 쓰는 잘못이 드러난다).
+  기록 시각: 대여 기록의 `"recorded_at": "<시각>"` 값은 실행한 초라 두 판이 다르다. 두 끝 상태의 값 수가 같고 값마다 시각 오프셋이 같고
+  차가 10초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다. 그 밖의 칸은 그대로 맞댄다.
+  인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_handoff.py` 를 더한다.
 """
 import datetime
 import json
@@ -185,7 +195,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -1030,6 +1040,100 @@ def install_self_check_cases() -> list:
     ]
 
 
+# 핸드오프 안내 글의 옛 명령 표기와 Rust 판 표기(설계 D15).
+_HANDOFF_NOTATIONS = (
+    ("`board.py live-test record`", "`pm board live-test record`"),
+    ("`pm_delegate.py raw --unfinished`", "`pm delegate raw --unfinished`"),
+    ("`pm-config.py task reopen ", "`pm config task reopen "),
+    ("`pm_log.py archive --before ", "`pm log archive --before "),
+    ("`domain.py capture ", "`pm domain capture "),
+    ("`pm-config task todo done ", "`pm config task todo done "),
+)
+_HANDOFF_DATE_RE = re.compile(r"\[참고\] 날짜: (\d{4}-\d{2}-\d{2}),")
+_RECORDED_AT_RE = re.compile(r'"recorded_at": "([^"]*)"')
+
+
+def _handoff_notation(data: bytes) -> tuple[bytes, bool]:
+    text = data.decode("utf-8", "replace")
+    rewritten = text
+    for old, new in _HANDOFF_NOTATIONS:
+        rewritten = rewritten.replace(old, new)
+    return rewritten.encode("utf-8"), rewritten != text
+
+
+def _handoff_dates(python_stdout: bytes, rust_stdout: bytes, run_dates: tuple[str, str]) -> tuple[str, str] | None:
+    """규칙 '현지 날짜' 를 걸 두 날짜(Python, Rust). `run_dates` 는 장치가 실행 환경으로 잰 현지 날짜(Python 실행 직전, Rust 실행
+    직후)다. 그 둘이 다를 때(두 실행 사이에 자정이 지남)만 걸고, 두 출력의 날짜 줄이 저마다 그 실행의 잰 날짜와 같아야 한다.
+    출력 날짜는 바꿀 두 값을 고르는 데만 쓴다(Rust 가 UTC 날짜를 쓰면 잰 날짜와 달라 설명하지 않는다)."""
+    if run_dates[0] == run_dates[1]:
+        return None
+    python = _HANDOFF_DATE_RE.search(python_stdout.decode("utf-8", "replace"))
+    rust = _HANDOFF_DATE_RE.search(rust_stdout.decode("utf-8", "replace"))
+    if python is None or rust is None or (python.group(1), rust.group(1)) != run_dates:
+        return None
+    return run_dates
+
+
+def handoff_python_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes,
+                           run_dates: tuple[str, str]) -> tuple[bytes, bytes, list[str]]:
+    """핸드오프 묶음의 Python 표준 출력·오류에 규칙 '명령 표기'·'현지 날짜' 를 건다."""
+    applied: set[str] = set()
+    stdout, out_changed = _handoff_notation(python_stdout)
+    stderr, err_changed = _handoff_notation(python_stderr)
+    if out_changed or err_changed:
+        applied.add(RULE_COMMAND_NOTATION)
+    dates = _handoff_dates(python_stdout, rust_stdout, run_dates)
+    if dates is not None:
+        stdout = stdout.replace(dates[0].encode(), dates[1].encode())
+        stderr = stderr.replace(dates[0].encode(), dates[1].encode())
+        applied.add(RULE_LOCAL_DATE)
+    return stdout, stderr, [name for name in RULE_NAMES if name in applied]
+
+
+# 규칙 '기록 시각' 이 받는 두 판 기록 시각의 차(초). 두 판은 같은 홈 사본에서 차례로 돈다.
+_RECORDED_AT_MAX_GAP_SECONDS = 10
+
+
+def _recorded_at_close(python_value: str, rust_value: str) -> bool:
+    """두 `recorded_at` 이 시각 오프셋이 같고 차가 10초 안인가. 읽지 못하면 아니다."""
+    import datetime
+    try:
+        python_at = datetime.datetime.fromisoformat(python_value)
+        rust_at = datetime.datetime.fromisoformat(rust_value)
+    except ValueError:
+        return False
+    if python_at.utcoffset() is None or python_at.utcoffset() != rust_at.utcoffset():
+        return False
+    return abs((rust_at - python_at).total_seconds()) <= _RECORDED_AT_MAX_GAP_SECONDS
+
+
+def handoff_python_state(python_state: dict, rust_state: dict, python_stdout: bytes, rust_stdout: bytes,
+                         run_dates: tuple[str, str]) -> tuple[dict, list[str]]:
+    """핸드오프 묶음의 Python 끝 상태에 규칙 '현지 날짜'·'기록 시각' 을 건다."""
+    applied: set[str] = set()
+    state = dict(python_state, pm_state=dict(python_state["pm_state"]))
+    dates = _handoff_dates(python_stdout, rust_stdout, run_dates)
+    if dates is not None:
+        for key in ("log", "dashboard"):
+            if state[key] is not None and dates[0] in state[key]:
+                state[key] = state[key].replace(*dates)
+                applied.add(RULE_LOCAL_DATE)
+        for task, text in state["pm_state"].items():
+            if text is not None and dates[0] in text:
+                state["pm_state"][task] = text.replace(*dates)
+                applied.add(RULE_LOCAL_DATE)
+    python_leases, rust_leases = state["leases"], rust_state["leases"]
+    if python_leases is not None and rust_leases is not None:
+        rust_values = _RECORDED_AT_RE.findall(rust_leases)
+        python_values = _RECORDED_AT_RE.findall(python_leases)
+        if (len(rust_values) == len(python_values) and rust_values != python_values
+                and all(_recorded_at_close(left, right) for left, right in zip(python_values, rust_values))):
+            replacements = iter(rust_values)
+            state["leases"] = _RECORDED_AT_RE.sub(lambda _match: f'"recorded_at": "{next(replacements)}"', python_leases)
+            applied.add(RULE_RECORD_TIME)
+    return state, [name for name in RULE_NAMES if name in applied]
+
+
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
@@ -1252,6 +1356,44 @@ def self_check() -> int:
         (bootstrap_state(state, {**state, "claims": ["t1.json"]}), None),
     ]
     cases += install_self_check_cases()
+    day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
+    day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
+    crossed = ("2026-12-11", "2026-12-12")
+    same_day = ("2026-12-11", "2026-12-11")
+    state = {"log": "## [2026-12-11] handoff\n", "dashboard": None, "pm_state": {"t1": "  - **1차** (2026-12-11 · x)\n"},
+             "leases": '{"recorded_at": "2026-12-11T23:59:59+09:00"}', "locks": []}
+    rust_state = {"log": "## [2026-12-12] handoff\n", "dashboard": None, "pm_state": {"t1": "  - **1차** (2026-12-12 · x)\n"},
+                  "leases": '{"recorded_at": "2026-12-12T00:00:01+09:00"}', "locks": []}
+    late = dict(state, leases='{"recorded_at": "2026-12-12T00:00:00+09:00"}')
+    cases += [
+        (handoff_python_outputs("전체 조회: `pm_delegate.py raw --unfinished`\n".encode(), "`pm-config.py task reopen t2` x\n".encode(), b"",
+                                same_day),
+         ("전체 조회: `pm delegate raw --unfinished`\n".encode(), "`pm config task reopen t2` x\n".encode(), [RULE_COMMAND_NOTATION])),
+        # 백틱 없이 쓴 옛 이름은 바꾸지 않는다.
+        (handoff_python_outputs("board.py live-test record\n".encode(), b"", b"", same_day),
+         ("board.py live-test record\n".encode(), b"", [])),
+        # 잰 날짜가 자정을 넘었고 출력 날짜가 저마다 잰 날짜와 같으면 설명한다.
+        (handoff_python_outputs(day_py, b"", day_rs, crossed), (day_rs, b"", [RULE_LOCAL_DATE])),
+        # 잰 날짜가 같으면 출력 날짜가 하루 달라도 설명하지 않는다(Rust 가 UTC 날짜를 쓴 꼴).
+        (handoff_python_outputs(day_py, b"", day_rs, same_day), (day_py, b"", [])),
+        # 잰 날짜가 넘었어도 Rust 출력 날짜가 잰 날짜와 다르면 설명하지 않는다.
+        (handoff_python_outputs(day_py, b"", day_rs.replace(b"12-12", b"12-13"), crossed), (day_py, b"", [])),
+        (handoff_python_state(late, rust_state, day_py, day_rs, crossed),
+         (dict(rust_state), [RULE_RECORD_TIME, RULE_LOCAL_DATE])),
+        # 날짜 줄이 한쪽에 없으면 날짜를 바꾸지 않는다(기록 시각만).
+        (handoff_python_state(late, rust_state, b"", day_rs, crossed)[0]["log"], state["log"]),
+        # 기록 시각 수가 다르면 바꾸지 않는다.
+        (handoff_python_state(dict(state, leases='{"recorded_at": "a", "recorded_at": "b"}'), rust_state, b"", b"", same_day),
+         (dict(state, leases='{"recorded_at": "a", "recorded_at": "b"}'), [])),
+        # 오프셋만 다른 기록 시각은 바꾸지 않는다.
+        (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-12T00:00:01+00:00"}'), rust_state, b"", b"",
+                              same_day)[1], []),
+        # 차가 10초를 넘으면 바꾸지 않는다.
+        (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-11T23:59:40+09:00"}'), rust_state, b"", b"",
+                              same_day)[1], []),
+        (explain(b"", "usage: pm_handoff.py [-h]\npm_handoff.py: error: x\n".encode(),
+                 b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+    ]
     for index, (got, want) in enumerate(cases):
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")

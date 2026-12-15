@@ -913,7 +913,9 @@ mod tests {
         write_exclusive_file(&dir, &handle, "01-architect.md", b"seed\n", COPY_FILE_MODE).unwrap();
         assert_eq!(std::fs::read(dir.join("spec.md")).unwrap(), b"spec\n");
         let error = write_exclusive_file(&dir, &handle, "spec.md", b"x", COPY_INPUT_MODE).unwrap_err();
-        assert!(error.to_string().contains("'spec.md'"), "{error}");
+        // Unix 는 폴더 핸들 기준 이름으로 열어 이름만, Windows 는 Python 처럼 온 경로로 열어 온 경로를 싣는다.
+        let named = if cfg!(windows) { pm_pycompat::pyfmt::py_repr_str(&display(&dir.join("spec.md"))) } else { "'spec.md'".to_string() };
+        assert!(error.to_string().contains(&named), "{error}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

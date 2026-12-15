@@ -324,6 +324,7 @@ mod tests {
         abort_pre_spawn(&ctx, &abort, "x").unwrap();
         assert!(!orphan.exists());
         abort_pre_spawn(&ctx, &abort, "x").unwrap();
-        assert!(fixture.stderr().contains("경고: 스폰 전 중단에서 먼저 차지한 raw 자리 정리 실패 (FileNotFoundError: [Errno 2]"), "{}", fixture.stderr());
+        let not_found_head = if cfg!(windows) { "[WinError 2]" } else { "[Errno 2]" };
+        assert!(fixture.stderr().contains(&format!("경고: 스폰 전 중단에서 먼저 차지한 raw 자리 정리 실패 (FileNotFoundError: {not_found_head}")), "{}", fixture.stderr());
     }
 }

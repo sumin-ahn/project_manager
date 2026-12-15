@@ -55,6 +55,7 @@ import py_imports_reference
 import real_copy_safety_check
 import reviewer_drive
 import rules
+import handoff
 import stage3
 import stage6_install
 
@@ -2102,6 +2103,8 @@ def main(argv: list[str]) -> int:
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)
+    # 5단계 `pm handoff`(T-1139, `handoff.py`·`cases/handoff.json`).
+    handoff.compare_handoff(work, environment, comparison)
     compare_shipcore(work, environment, comparison)
     # 5단계 `pm bootstrap`(R5-04, `bootstrap.py`·`cases/bootstrap.json`).
     bootstrap.compare_bootstrap(work, environment, comparison, make_home_b)

@@ -509,7 +509,11 @@ mod tests {
     /// `test_fix_collect_skips_change_and_existence_checks_outside_the_tree` 의 확인 몫).
     #[test]
     fn absolute_target_inside_the_tree_is_checked_as_relative() {
-        let (_d, root) = tree();
+        let (_d, verbatim) = tree();
+        // 계약 칸에 적는 절대 경로는 보통 꼴이다. Windows 시험 폴더는 `canonicalize` 의 `\\?\` 꼴이고 계약 경로 문법은 `?` 를 경로
+        // 글자로 읽지 않으므로 접두를 뗀 꼴로 본다(Unix 는 그대로다).
+        let text = crate::paths::display(&verbatim);
+        let root = resolve_lenient(Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text))).unwrap();
         let inside = ContractTarget { path: crate::paths::display(&root.join("tests/test_x.py")), in_tree: false };
         assert_eq!(target_within_tree(inside, &root).unwrap(), ContractTarget { path: "tests/test_x.py".into(), in_tree: true });
         let outside = ContractTarget { path: crate::paths::display(&root.parent().unwrap().join("other.py")), in_tree: false };

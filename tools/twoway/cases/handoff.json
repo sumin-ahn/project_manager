@@ -1,0 +1,862 @@
+{
+ "cases": [
+  {
+   "name": "H01 미리보기",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--dry-run"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H02 실제",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H03 커밋 없이 다시",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H04 같은 차수",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H05 순환",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-3"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-4"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-5"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H06 같은 차수 미리보기",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--dry-run"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H07 UTC+14",
+   "tz": "XXX-14",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H08 UTC-11",
+   "tz": "XXX+11",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H09 정체성 단일 task",
+   "steps": [
+    {
+     "args": [
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H10 정체성 슬롯 cwd",
+   "steps": [
+    {
+     "args": [
+      "--user-ack",
+      "t1",
+      "--dry-run"
+     ],
+     "cwd": "work/code_1"
+    }
+   ]
+  },
+  {
+   "name": "H11 정체성 미해소",
+   "prep": [
+    [
+     "@config",
+     "task",
+     "new",
+     "t2"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H12 미등록·보관",
+   "prep": [
+    [
+     "@mkdir",
+     ".project_manager/.local/tasks/_ended/t2-20260827"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "nope",
+      "--user-ack",
+      "nope"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t2",
+      "--user-ack",
+      "t2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H13 해석 오류",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "../evil"
+     ]
+    },
+    {
+     "args": [
+      "--ack-dirty",
+      ""
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--repo",
+      "code"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H14 확인",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "T1"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--dry-run",
+      "--user-ack",
+      "other"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H15 PM 홈 변경",
+   "prep": [
+    [
+     "@write",
+     "notes.txt",
+     "x\n"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1",
+      "--ack-dirty",
+      "두 줄\n사유"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1",
+      "--auto-trigger"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H16 슬롯 변경",
+   "prep": [
+    [
+     "@write",
+     "work/code_1/wip.txt",
+     "x\n"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1",
+      "--ack-dirty",
+      "사유"
+     ]
+    },
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1",
+      "--force-handoff"
+     ]
+    },
+    [
+     "@write",
+     "notes.txt",
+     "x\n"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1",
+      "--force-handoff",
+      "--ack-dirty",
+      "사유"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H17 많은 변경과 board",
+   "prep": [
+    [
+     "@files",
+     "work/code_1/many",
+     23
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@rmtree",
+     "work/code_1/many"
+    ],
+    [
+     "@write",
+     ".project_manager/board/tickets/stray.md",
+     "x\n"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H18 출하 변경",
+   "prep": [
+    [
+     "@write",
+     "work/code_1/.project_manager/tools/x.py",
+     "x\n"
+    ],
+    [
+     "@git",
+     "work/code_1",
+     "add",
+     "-A"
+    ],
+    [
+     "@git",
+     "work/code_1",
+     "commit",
+     "-q",
+     "-m",
+     "출하"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@git",
+     "work/code_1",
+     "push",
+     "-q",
+     "-u",
+     "origin",
+     "t1"
+    ],
+    [
+     "@write",
+     "work/code_1/.project_manager/tools/y.py",
+     "y\n"
+    ],
+    [
+     "@git",
+     "work/code_1",
+     "add",
+     "-A"
+    ],
+    [
+     "@git",
+     "work/code_1",
+     "commit",
+     "-q",
+     "-m",
+     "출하 둘"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H19 검증",
+   "prep": [
+    [
+     "@config",
+     "verify",
+     "code",
+     "command: {verify_pass}"
+    ],
+    [
+     "@git",
+     "work/code_1",
+     "commit",
+     "-q",
+     "--allow-empty",
+     "-m",
+     "v"
+    ],
+    [
+     "@regression",
+     "--task",
+     "t1"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@config",
+     "verify",
+     "code",
+     "none"
+    ],
+    [
+     "@git",
+     "work/code_1",
+     "commit",
+     "-q",
+     "--allow-empty",
+     "-m",
+     "w"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H20 raw",
+   "prep": [
+    [
+     "@raw",
+     6,
+     2
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H21 log·pm_state 길이",
+   "prep": [
+    [
+     "@log-entries",
+     47
+    ],
+    [
+     "@state-pad",
+     739
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H22 대시보드 다른 절",
+   "prep": [
+    [
+     "@write",
+     ".project_manager/wiki/log/dashboard.md",
+     "# slot 대시보드 (수정형·현재 상태 기록·타 슬롯 byte 불변)\n\n## other\n\n- 차수: PM 3차 (2026-12-01)\n- 세션 요약: 다른 task\n"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H23 슬롯 둘·보유 0",
+   "prep": [
+    [
+     "@config",
+     "worktree",
+     "add",
+     "code",
+     "--task",
+     "t1",
+     "--user-ack",
+     "code"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@lease",
+     "work/code_1",
+     "session",
+     "other"
+    ],
+    [
+     "@lease",
+     "work/code_2",
+     "session",
+     "other"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H24 미push",
+   "prep": [
+    [
+     "@home-remote"
+    ],
+    [
+     "@commit"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@git",
+     ".",
+     "push",
+     "-q"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H25 CRLF log",
+   "prep": [
+    [
+     "@crlf-log"
+    ],
+    [
+     "@commit"
+    ]
+   ],
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    },
+    [
+     "@commit"
+    ],
+    [
+     "@open",
+     "sess-2"
+    ],
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--user-ack",
+      "t1"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "H26 codex 표기",
+   "steps": [
+    {
+     "args": [
+      "--task",
+      "t1",
+      "--dry-run"
+     ],
+     "env": {
+      "CODEX_THREAD_ID": "th-1"
+     }
+    }
+   ]
+  }
+ ]
+}

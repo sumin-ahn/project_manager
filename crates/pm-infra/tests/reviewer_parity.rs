@@ -59,13 +59,29 @@ fn compact(value: &JValue) -> String {
     }
 }
 
+/// 자료는 Linux 의 Python 판이 만든 값이다. 프롬프트의 트리 줄은 Python `Path(TREE).resolve()` 라 Windows 에서는 현재 드라이브가
+/// 붙은 `\` 표기(`D:\w\tree`)가 된다. 그 줄의 트리 경로만 이 OS 의 절대 경로로 바꾼다(Unix 는 자료 그대로).
+#[cfg(not(windows))]
+fn expected_on_this_os(expected: &str) -> String {
+    expected.to_string()
+}
+
+#[cfg(windows)]
+fn expected_on_this_os(expected: &str) -> String {
+    let absolute = std::path::absolute(TREE).expect("트리 절대 경로");
+    let quoted = dumps_str(&absolute.display().to_string());
+    let replacement = format!("- 리뷰 대상 트리: {} (", &quoted[1..quoted.len() - 1]);
+    expected.replace(&format!("- 리뷰 대상 트리: {TREE} ("), &replacement)
+}
+
 fn check_bundle(bundle: &str, run: &dyn Fn(&Row) -> JValue) {
     let mut count = 0;
     let mut failures = Vec::new();
     for row in rows().iter().filter(|row| row.bundle == bundle) {
         count += 1;
         let actual = compact(&run(row));
-        if actual != row.expected {
+        let expected = expected_on_this_os(&row.expected);
+        if actual != expected {
             failures.push(format!("{}번째 줄 {} {:?}\n  Python {}\n  Rust   {}", row.line, row.name, row.args, row.expected, actual));
         }
     }

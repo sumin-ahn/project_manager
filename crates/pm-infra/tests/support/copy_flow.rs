@@ -110,7 +110,8 @@ impl Flow {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        // Windows 의 canonicalize 는 `\\?\` 꼴을 돌려주고 git 은 그 꼴의 설정 파일 경로를 읽지 못한다.
+        let dir = PathBuf::from(dir.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
         std::fs::write(dir.join("gitconfig"), GITCONFIG).unwrap();
         (Scratch(dir.clone()), dir)
     }

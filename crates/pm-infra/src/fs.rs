@@ -548,6 +548,21 @@ fn write_new_temp(temp: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), FsErr
     file.write_all(bytes).map_err(|error| FsError::io(error, temp))
 }
 
+/// 기존 파일 권한을 이어 같은 폴더 `.<이름>.<pid>.tmp` 에 바이트 그대로 쓰고 `replace_via_temp` 로 원자 교체한다(R5-02 설계 서명).
+/// 기존 파일이 없으면 그 OS 오류다. 임시 파일은 umask 에 깎일 수 있어 교체 뒤 기존 권한을 한 번 더 건다. 상대 경로는 현재 폴더
+/// 기준이다(`replace_via_temp`).
+pub fn rewrite_keep_mode(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let permissions = std::fs::metadata(path).map_err(|error| FsError::io(error, path))?.permissions();
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    let mode = std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o7777;
+    #[cfg(not(unix))]
+    let mode = DEFAULT_LOCK_MODE;
+    replace_via_temp(path, &temp, bytes, mode)?;
+    std::fs::set_permissions(path, permissions).map_err(|error| FsError::io(error, path))
+}
+
 /// `write_json_atomic(path, data)` — `json.dumps(data)` 기본 꼴(한 줄, ASCII)을 `write_atomic` 으로 쓴다. 실패하면 임시 파일을
 /// 지운다(Python 판은 `<이름>.tmp` 를 남긴다, D5). 상대 경로는 현재 폴더 기준이다.
 pub fn write_json_atomic(path: &Path, data: &pm_pycompat::pyjson::JValue) -> Result<(), FsError> {
@@ -740,6 +755,30 @@ mod win {
 mod tests {
     use super::*;
     use crate::tempdir::TempDir;
+
+    /// F-004: 권한 0o640 파일을 고쳐 써도 바이트와 권한이 같고 임시 파일이 남지 않는다. 상대 경로도 받는다(panic 하지 않는다).
+    #[test]
+    fn rewrite_keep_mode_keeps_mode_and_bytes() {
+        let d = TempDir::new();
+        let path = d.path().join("state.md");
+        std::fs::write(&path, "old\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        rewrite_keep_mode(&path, "새 글\r\n".as_bytes()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), "새 글\r\n".as_bytes());
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o7777, 0o640);
+        let names: Vec<String> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["state.md"]);
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let depth = cwd.strip_prefix(&workspace).unwrap().components().count();
+        let relative: PathBuf = std::iter::repeat_n(Path::new(".."), depth).collect::<PathBuf>().join(path.strip_prefix(&workspace).unwrap());
+        assert!(relative.is_relative());
+        rewrite_keep_mode(&relative, b"relative\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"relative\n");
+        assert!(matches!(rewrite_keep_mode(Path::new("no-such-dir/none.md"), b"x"), Err(FsError::Io { .. })));
+    }
     use std::io::Read;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
