@@ -239,6 +239,11 @@ pub fn iso_utc_auto(at: UtcInstant) -> String {
     }
 }
 
+/// `datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")` — 구분자 없는 UTC 날짜·시각과 마이크로초 여섯 자리(압축 경계 ID).
+pub fn utc_compact_micros(at: UtcInstant) -> String {
+    format!("{}.{:06}", utc_wall_text(at).replace(['-', ':'], ""), at.micros)
+}
+
 /// writer 꼴 시각(`finish_rules::parse_utc_iso` 가 읽은 값)의 순간.
 pub fn instant_of(stamp: &pm_core::finish_rules::UtcStamp) -> UtcInstant {
     let days = days_from_civil(i64::from(stamp.year), u32::from(stamp.month), u32::from(stamp.day));

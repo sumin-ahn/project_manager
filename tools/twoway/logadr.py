@@ -4,6 +4,9 @@
 - 홈: 작업 폴더 안 `logadr/` 에 `make_home_a`(pm_import 새 홈, 코드 저장소 등록, 티켓 발행)로 홈을 만들고 커밋한 뒤 그 폴더 전체를
   옆에 떠 둔다. 사례마다 떠 둔 폴더를 같은 절대 경로에 되놓는다.
 - 사례(`cases/logadr.json`): `prep` 은 한 번(두 판 앞) 도는 준비 동작(`@` 로 시작하는 배열)이고, `cmd`·`args` 는 두 판의 실행이다.
+  R7-04 가 더한 사례: `pm log ctx-guidance`·`snapshot`, 압축 경계 `checkpoint`, `pm principles judge-recall`(C·K·S·J 번호). 경계 ID
+  없는 압축 사례는 새 ID 가 무작위라 넣지 않고(비교 자료가 본다), 줄 200자·8,000자 상한에 닿는 사례도 표기 길이 차이로 자르는 자리가
+  달라 넣지 않는다(cargo 시험이 본다).
   사례 폴더를 떠 두고 Python 판(`python3 -B <홈>/.project_manager/tools/<도구>.py …`)을 돈 뒤 떠 둔 폴더를 같은 절대 경로에 되놓고
   Rust 판(`pm --home <홈> …`)을 돈다. 준비 동작의 커밋은 고정 이름·시각이라 두 판의 커밋 번호가 같다. `{home}`·`{base}` 는
   홈과 사례 폴더의 절대 경로로 바꾼다. 시간대는 사례마다 서울(기본), UTC+14 또는 UTC-11 이다(UTC+14 와 UTC-11 을 짝으로 두어 어느 시각에 돌려도
@@ -42,6 +45,8 @@ COMMANDS = {
     "cl": (["contradiction_lint.py"], ["adr", "contradiction-lint"]),
     "domain": (["domain.py"], ["domain"]),
     "repin": (["board.py", "verified-at-repin"], ["board", "verified-at-repin"]),
+    # R7-04: Python 은 하위 명령 인자 `--root <홈>`, Rust 는 뿌리 `--home <홈>`(늘 붙는다, PM 확인 3).
+    "principles": (["pm_principles.py", "judge-recall", "--root", "{home}"], ["principles", "judge-recall"]),
 }
 # 실행 환경의 현지 날짜를 재는 짧은 Python(TZ 는 그 실행의 환경 값).
 LOCAL_DATE_PROBE = "import datetime; print(datetime.date.today().isoformat())"
@@ -134,7 +139,7 @@ def tree(base: Path) -> dict[str, bytes]:
 def side_argv(side: str, home: Path, command: str, args: list[str]) -> list[str]:
     python, rust = COMMANDS[command]
     if side == "py":
-        return [sys.executable, "-B", str(home / ".project_manager" / "tools" / python[0]), *python[1:], *args]
+        return [sys.executable, "-B", str(home / ".project_manager" / "tools" / python[0]), *(fill(item, home, home) for item in python[1:]), *args]
     return [str(RUST_PM), "--home", str(home), *rust, *args]
 
 

@@ -453,11 +453,11 @@ fn archive_dir_is_a_file_is_engine_error() {
     assert_eq!(h.log(), before);
 }
 
-/// 인자 오류(하위 명령 없음, 모르는 하위 명령, 7단계 인자)는 clap 해석 오류 2.
+/// 인자 오류(하위 명령 없음, 모르는 하위 명령, 남는 인자, 모르는 `--trigger` 값)는 clap 해석 오류 2.
 #[test]
 fn log_usage_errors_are_clap_errors() {
     let h = LHome::new("log-usage");
-    for args in [&["log"][..], &["log", "migrate"], &["log", "tail", "x"], &["log", "checkpoint", "--trigger", "compaction"]] {
+    for args in [&["log"][..], &["log", "migrate"], &["log", "tail", "x"], &["log", "checkpoint", "--trigger", "auto"]] {
         assert_usage_error(&h.run(args));
     }
 }

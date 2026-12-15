@@ -60,6 +60,7 @@ pub mod markdown_text;
 pub mod model_lint;
 pub mod platform;
 pub mod prefix_rules;
+pub mod principle_rules;
 pub mod py_imports;
 pub mod render_rules;
 pub mod review;
