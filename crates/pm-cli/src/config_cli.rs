@@ -7,7 +7,7 @@
 //! `pm local-conf` 는 `--keys` 가 필수인 clap 꼴이라 순서 바꿈·되풀이·앞부분을 받는다(Python 은 두 모양만, D12).
 //! 브랜치 이름을 받는 값(`--onto`, `--base`, `switch`·`dev` 의 브랜치)은 `-` 로 시작하면 해석 오류다(옵션 꼴 값, Python 은 받는다).
 
-use crate::cli::{flag, slot_value, value, PmCommand};
+use crate::cli::{flag, init_args, init_command, slot_value, value, InitArgs, PmCommand};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::exit::Exit;
 
@@ -57,6 +57,8 @@ pub enum ConfigCommand {
     TodoAdd { name: String, text: String },
     TodoList { name: String },
     TodoDone { name: String, todo_id: i64 },
+    /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 에이전트 카드를 그린다.
+    Init(InitArgs),
 }
 
 /// `add_identity_args` — `--repo`·`--slot`·`--task`.
@@ -123,7 +125,7 @@ pub fn config_command() -> Command {
         Command::new("alloc").arg(required("repo")).arg(opt("task", "task", TASK_VALUE).required(true)).arg(opt("folders", "folders", "<폴더,…>"));
     let release = Command::new("release").arg(required("slot")).arg(opt("task", "task", TASK_VALUE)).arg(flag("force", "force"));
     let status = Command::new("status").arg(flag("json", "json")).arg(flag("with_remote", "with-remote"));
-    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command()])
+    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command(), init_command()])
 }
 
 /// task 이름 하나를 받는 하위 명령.
@@ -248,6 +250,7 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
         "release" => ConfigCommand::Release { slot: must(m, "slot"), task: text(m, "task"), force: m.get_flag("force") },
         "status" => ConfigCommand::Status { json: m.get_flag("json"), with_remote: m.get_flag("with_remote") },
         "whoami" => ConfigCommand::Whoami,
+        "init" => ConfigCommand::Init(init_args(m)),
         "task" => match parse_task(m) {
             Ok(command) => command,
             Err(help) => return help,
@@ -417,6 +420,7 @@ mod tests {
                     name,
                     vec![("todo_command", s("done")), ("todo_id", JValue::Int(i128::from(*todo_id)))],
                 ),
+                ConfigCommand::Init(a) => init_values(a),
             },
             PmCommand::Worktree(command) => {
                 let identity = |name: &str, i: &IdentityArgs, mut extra: Vec<(&'static str, JValue)>| {
@@ -445,17 +449,22 @@ mod tests {
                 }
             }
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
-            PmCommand::Board(BoardCommand::Init(a)) => object(vec![
-                ("prefix", opt(&a.prefix)),
-                ("user_ack", opt(&a.user_ack)),
-                ("area", opt(&a.area)),
-                ("owner", opt(&a.owner)),
-                ("user", opt(&a.user)),
-                ("repo", opt(&a.repo)),
-                ("task", opt(&a.task)),
-            ]),
+            PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
             PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Help { .. } => panic!("값이 있는 해석이 아니다"),
         }
+    }
+
+    /// `init` 값(Python board init 칸과 이름).
+    fn init_values(a: &InitArgs) -> JValue {
+        object(vec![
+            ("prefix", opt(&a.prefix)),
+            ("user_ack", opt(&a.user_ack)),
+            ("area", opt(&a.area)),
+            ("owner", opt(&a.owner)),
+            ("user", opt(&a.user)),
+            ("repo", opt(&a.repo)),
+            ("task", opt(&a.task)),
+        ])
     }
 
     /// task 하위 명령 값(Python `task_command` 칸과 이름).

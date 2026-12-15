@@ -367,16 +367,7 @@ fn board_subcommands() -> Vec<Command> {
     commands.push(Command::new("lint").arg(flag("blocking", "blocking")));
     commands.push(Command::new("refresh"));
     // R3-06 — `init` 의 값 인자 일곱.
-    commands.push(
-        Command::new("init")
-            .arg(value("prefix").long("prefix"))
-            .arg(user_ack())
-            .arg(value("area").long("area"))
-            .arg(value("owner").long("owner"))
-            .arg(value("user").long("user").value_name(USER_VALUE_NAME))
-            .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
-            .arg(task()),
-    );
+    commands.push(init_command());
     commands.extend(r404_subcommands());
     commands
 }
@@ -460,6 +451,31 @@ fn parse_r404(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
         }),
         _ => return None,
     })
+}
+
+/// `init` 의 값 인자 일곱(R3-06). `pm board init` 과 `pm config init`(R6-02)이 같은 정의를 쓴다.
+pub(crate) fn init_command() -> Command {
+    Command::new("init")
+        .arg(value("prefix").long("prefix"))
+        .arg(user_ack())
+        .arg(value("area").long("area"))
+        .arg(value("owner").long("owner"))
+        .arg(value("user").long("user").value_name(USER_VALUE_NAME))
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
+        .arg(task())
+}
+
+/// `init` 의 해석 값.
+pub(crate) fn init_args(m: &ArgMatches) -> InitArgs {
+    InitArgs {
+        prefix: text(m, "prefix"),
+        user_ack: text(m, "user_ack"),
+        area: text(m, "area"),
+        owner: text(m, "owner"),
+        user: text(m, "user"),
+        repo: text(m, "repo"),
+        task: text(m, "task"),
+    }
 }
 
 fn user_ack() -> Arg {
@@ -663,15 +679,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "tier-signals" => BoardCommand::TierSignals(ShowArgs { id: id() }),
         "lint" => BoardCommand::Lint(LintArgs { blocking: m.get_flag("blocking") }),
         "refresh" => BoardCommand::Refresh,
-        "init" => BoardCommand::Init(InitArgs {
-            prefix: text(m, "prefix"),
-            user_ack: text(m, "user_ack"),
-            area: text(m, "area"),
-            owner: text(m, "owner"),
-            user: text(m, "user"),
-            repo: text(m, "repo"),
-            task: text(m, "task"),
-        }),
+        "init" => BoardCommand::Init(init_args(m)),
         other => parse_r210(other, m)
             .or_else(|| parse_r404(other, m))
             .unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),

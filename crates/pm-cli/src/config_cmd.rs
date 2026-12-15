@@ -4,7 +4,7 @@
 //! traceback 끝 줄과 같은 꼴)가 된다.
 
 use crate::config_cli::{ConfigCommand, WorktreeCommand};
-use crate::{config_repo, config_slots, config_status, config_tasks, config_verify, worktree_cmd};
+use crate::{config_init, config_repo, config_slots, config_status, config_tasks, config_verify, worktree_cmd};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
 use pm_infra::worktree_pool::{SlotOpError, SlotRefusal};
@@ -31,6 +31,7 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::TodoAdd { name, text } => config_tasks::todo_add(ctx, name, text),
         ConfigCommand::TodoList { name } => config_tasks::todo_list(ctx, name),
         ConfigCommand::TodoDone { name, todo_id } => config_tasks::todo_done(ctx, name, *todo_id),
+        ConfigCommand::Init(args) => config_init::config_init(ctx, args),
     }
 }
 

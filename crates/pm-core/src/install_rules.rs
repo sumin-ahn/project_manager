@@ -1,10 +1,14 @@
 //! 설치 규칙 (Python `domain/install_rules.py` 의 어댑터 등록부와 폴더 목록, 하네스 표·고르기, 설치 무게와 lite 고르기,
 //! 자유서술 토큰, 인스턴스 소유 파일 선언, `infra/install_source.py` 의 `_full_relpath_for_lite`·`_iter_source_files` 고르기).
+//! R6-02 몫: 백업 폴더·시작 파일·인스턴스 wiki 상수, 중립 진입 문서 그룹, manifest 소유 판정, `git status` 바뀐 경로 읽기, 카드
+//! 다시 열기 알림(Python `install_files`·`install_git`·`agent_cards` 의 순수 함수).
 //!
 //! Python 은 등록부 값의 모양을 실행 때 확인한다. Rust 등록부는 형이 정해진 상수라 그 확인이 없다. 옛 하네스 별칭
 //! (`LEGACY_HARNESS_ALIASES`, 빈 표)과 그 갈래는 옮기지 않는다(제거 기준 C1).
 
+use crate::render_rules::CARD_HARNESS_BY_ADAPTER_DIR;
 use pm_pycompat::pyfmt::py_strip;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// `ADD_HARNESS_ADAPTER` — (하네스, 어댑터 폴더, 뿌리 문서). 등록 순서 그대로.
@@ -151,9 +155,131 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
     }
 }
 
+// ── 설치 파일 쓰기의 규칙 (R6-02, Python `domain/install_rules.py`·`infra/install_files.py`·`infra/install_git.py`·
+// `app/agent_cards.py` 의 순수 부분) ──
+
+/// `BACKUP_DIR_NAME` — 설치가 덮기 전 사본을 모으는 홈 뿌리 폴더(`<이름>/<날짜>/<상대 경로>`).
+pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
+/// `STARTER_FILES` — 출하본에 PM 지침·설정이 없는 프로젝트 시작 파일(그대로 두는 파일 안내에서 뺀다).
+pub const STARTER_FILES: [&str; 1] = [".gitignore"];
+/// `INSTANCE_SHARED_WIKI_PREFIX` — 설치 하네스 전원이 같은 물리 문서를 읽는 범위(인스턴스 wiki).
+pub const INSTANCE_SHARED_WIKI_PREFIX: &str = ".project_manager/wiki/";
+/// 둘 이상의 하네스가 함께 자동으로 읽는 진입 문서와 그 중립 원본을 가진 하네스(`NEUTRAL_SHARED_ENTRY_DOCS` 의 선언).
+const NEUTRAL_SHARED_ENTRY_DOC: &str = "AGENTS.md";
+const NEUTRAL_SHARED_ENTRY_OWNER: &str = "codex";
+/// 카드를 쓴 실행의 다시 열기 알림(`SESSION_REOPEN_NOTICE`). 이 문장은 여기 한 곳에서만 나온다.
+pub const SESSION_REOPEN_NOTICE: &str = "Claude·Codex 세션은 새로 열면 새 카드를 쓴다.";
+/// 열린 세션이 시작 때 읽은 카드로 위임하는 하네스(`_REOPEN_HARNESSES`).
+const REOPEN_HARNESSES: [&str; 2] = ["claude", "codex"];
+/// 카드 폴더 이름과 카드 경로의 성분 수(`<어댑터>/agents/<파일>`).
+const CARD_FOLDER: &str = "agents";
+const CARD_PATH_PARTS: usize = 3;
+
+/// `NEUTRAL_SHARED_ENTRY_DOCS` — (진입 문서, 그 문서를 함께 읽는 하네스(등록 차례), 중립 원본 하네스). 하네스 목록은
+/// `ADD_HARNESS_ADAPTER` 에서 뿌리 문서가 그 문서인 하네스로 뽑는다.
+pub fn neutral_shared_entry_docs() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
+    let members = ADD_HARNESS_ADAPTER.iter().filter(|(_, _, root_doc)| *root_doc == NEUTRAL_SHARED_ENTRY_DOC).map(|(name, _, _)| *name).collect();
+    vec![(NEUTRAL_SHARED_ENTRY_DOC, members, NEUTRAL_SHARED_ENTRY_OWNER)]
+}
+
+/// `_is_render_managed(rel, managed)` — 경로가 manifest 경로와 같거나(파일) 그 폴더 아래인가.
+pub fn is_render_managed(rel: &str, managed: &BTreeSet<String>) -> bool {
+    managed.iter().any(|path| rel == path || rel.starts_with(&format!("{}/", path.trim_end_matches('/'))))
+}
+
+/// `_is_notation_fallback_scope(rel)` — manifest 소유자가 없을 때 설치 하네스 전체 표기를 써도 되는 경로(인스턴스 wiki 아래).
+pub fn is_notation_fallback_scope(rel: &str) -> bool {
+    rel.starts_with(INSTANCE_SHARED_WIKI_PREFIX)
+}
+
+/// `_parse_status_dirty(porcelain_z)` — `git status --porcelain -z` 의 바뀐·추적 안 된 경로 집합. 항목은 두 글자 상태, 공백,
+/// 경로이고 이름 바꾸기·복사(`R`·`C` 로 시작)는 다음 칸(옛 경로)을 건너뛴다.
+pub fn parse_status_dirty(porcelain_z: &str) -> BTreeSet<String> {
+    let mut dirty = BTreeSet::new();
+    let parts: Vec<&str> = porcelain_z.split('\0').collect();
+    let mut index = 0;
+    while index < parts.len() {
+        let entry = parts[index];
+        if entry.is_empty() {
+            index += 1;
+            continue;
+        }
+        let path: String = entry.chars().skip(3).collect();
+        if !path.is_empty() {
+            dirty.insert(path);
+        }
+        index += if entry.starts_with(['R', 'C']) { 2 } else { 1 };
+    }
+    dirty
+}
+
+/// Python `PurePosixPath(rel).parts` — 겹친 `/`·`.` 성분을 버리고, 절대 경로면 첫 성분이 `/` 다.
+fn posix_parts(rel: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = Vec::new();
+    if rel.starts_with('/') {
+        parts.push("/");
+    }
+    parts.extend(rel.split('/').filter(|part| !part.is_empty() && *part != "."));
+    parts
+}
+
+/// `session_reopen_notice(relpaths)` — 쓴 경로 가운데 Claude·Codex 카드(`<어댑터>/agents/<파일>`, 점으로 시작하는 파일은 카드가
+/// 아니다)가 하나라도 있으면 다시 열기 알림.
+pub fn session_reopen_notice<S: AsRef<str>>(relpaths: &[S]) -> Option<&'static str> {
+    relpaths.iter().any(|relpath| {
+        let parts = posix_parts(relpath.as_ref());
+        parts.len() == CARD_PATH_PARTS
+            && parts[1] == CARD_FOLDER
+            && !parts[2].starts_with('.')
+            && CARD_HARNESS_BY_ADAPTER_DIR.iter().any(|(dir, harness)| *dir == parts[0] && REOPEN_HARNESSES.contains(harness))
+    })
+    .then_some(SESSION_REOPEN_NOTICE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 중립 진입 문서 그룹은 등록부에서 뿌리 문서가 `AGENTS.md` 인 하네스로 뽑는다(Python
+    /// `test_neutral_shared_entry_members_are_derived_from_adapter_registry`).
+    #[test]
+    fn neutral_shared_entry_members_follow_the_adapter_registry() {
+        assert_eq!(neutral_shared_entry_docs(), vec![("AGENTS.md", vec!["opencode", "codex"], "codex")]);
+        let derived: Vec<&str> = ADD_HARNESS_ADAPTER.iter().filter(|(_, _, doc)| *doc == "AGENTS.md").map(|(name, _, _)| *name).collect();
+        assert_eq!(neutral_shared_entry_docs()[0].1, derived);
+    }
+
+    /// manifest 소유 판정은 파일 정확 일치와 폴더 접두(경계 지킴)다.
+    #[test]
+    fn render_managed_matches_files_and_folders_on_boundaries() {
+        let managed: BTreeSet<String> = [".claude/skills/".to_string(), "CLAUDE.md".to_string()].into();
+        assert!(is_render_managed(".claude/skills/x/SKILL.md", &managed));
+        assert!(is_render_managed("CLAUDE.md", &managed));
+        assert!(!is_render_managed(".claude/skillsX/a", &managed));
+        assert!(!is_render_managed("CLAUDE.md.bak", &managed));
+        assert!(is_notation_fallback_scope(".project_manager/wiki/status.md"));
+        assert!(!is_notation_fallback_scope(".project_manager/tools/x.py"));
+    }
+
+    /// 이름 바꾸기 항목의 옛 경로를 바뀐 파일로 세지 않는다(Python `test_parse_status_dirty_handles_rename_old_path`).
+    #[test]
+    fn status_dirty_skips_the_old_path_of_renames() {
+        let dirty = parse_status_dirty("R  new.md\0old.md\0 M a.txt\0?? b/\0\0");
+        assert_eq!(dirty, ["a.txt", "b/", "new.md"].map(String::from).into());
+        assert!(parse_status_dirty("").is_empty());
+    }
+
+    /// 다시 열기 알림은 Claude·Codex 카드 폴더의 점으로 시작하지 않는 파일에만(Python
+    /// `test_reopen_notice_ignores_the_card_folder_ignore_file`).
+    #[test]
+    fn reopen_notice_only_for_claude_and_codex_cards() {
+        assert_eq!(session_reopen_notice(&[".claude/agents/developer.md"]), Some(SESSION_REOPEN_NOTICE));
+        assert_eq!(session_reopen_notice(&[".codex/agents/pm.toml"]), Some(SESSION_REOPEN_NOTICE));
+        assert_eq!(session_reopen_notice(&[".claude/agents/.gitignore"]), None);
+        assert_eq!(session_reopen_notice(&[".opencode/agents/pm.md"]), None);
+        assert_eq!(session_reopen_notice(&[".claude/agents/sub/x.md", "x/agents/y.md"]), None);
+        assert_eq!(session_reopen_notice::<&str>(&[]), None);
+    }
 
     #[test]
     fn adapter_directories_keep_registry_order_without_duplicates() {

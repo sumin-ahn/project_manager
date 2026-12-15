@@ -20,6 +20,7 @@ mod board_round;
 mod board_ticket;
 pub mod config_cli;
 mod config_cmd;
+mod config_init;
 mod config_repo;
 mod config_slots;
 mod config_status;
