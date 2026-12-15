@@ -25,8 +25,11 @@ from pathlib import Path
 
 import dprep_drive
 import fake_harness
+import rules
 
 CASE_NAME = "추가 리뷰어 명령"
+# D19(F-001) — 리뷰 집계 티켓 항목의 값이 객체가 아닌 기록. 규칙(이름과 판정)은 `rules.py` 한 곳에 있다.
+GARBAGE_ENTRY_RECORDS = '{"R-1": "garbage"}'
 # 라운드 기록의 예약 키(세션 호출 예산 절, Python `reviewer_budget` 과 같은 이름).
 SESSION_BUDGET_SECTION_KEY = "wave"
 FIXED_NOW = "2026-12-10T00:00:00+00:00"
@@ -128,6 +131,8 @@ def cases() -> list[dict]:
              conf_extra=["additional_reviewer.session_budget=1"]),
         case("budget", "예산 재개", ["--review-ticket", "R-2", "--reset-session-budget"], "세션 호출 예산 승인 재개", setup=change,
              pre=[["--review-ticket", "R-1"]], conf_extra=["additional_reviewer.session_budget=1"]),
+        case("budget", "항목 값이 객체 아님", ["--review-ticket", "R-1"], "리뷰 집계 티켓 항목 형식 오류(str)", setup=["change", "records_garbage"],
+             known=rules.RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT),
         case("budget", "리뷰 집계 티켓 없는 재개", ["--reset-session-budget", "--no-review-ticket"], "함께 써야 합니다", setup=change),
         # report — 조회면.
         case("report", "빈 기록", ["--rounds-report"], "기록된 리뷰 집계 티켓 없음"),
@@ -196,6 +201,8 @@ def setup(home: Path, slot: Path, folder: Path, steps: list[str], environment: d
             write(folder / "outfile", "x")
         elif step == "records_up":
             write(local / "review_rounds.json", records_with("R-1", [1, 2]))
+        elif step == "records_garbage":
+            write(local / "review_rounds.json", GARBAGE_ENTRY_RECORDS)
         elif step == "records_open":
             write(local / "review_rounds.json", records_with("T-0001", [1]))
         elif step == "declarable":
@@ -320,6 +327,8 @@ def judge(case: dict, python: dict, rust: dict, explain) -> tuple[str, list[str]
     rust_text = (rust["stdout"] + rust["stderr"]).decode("utf-8", "replace")
     if case["expect"] not in rust_text:
         return "설명 안 된 차이", None, f"사례 조건 글 없음: {case['expect']!r}"
+    if case.get("known") == rules.RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT:
+        return judge_entry_not_object(python, rust)
     if python["rc"] != rust["rc"]:
         return "설명 안 된 차이", None, f"rc {python['rc']} != {rust['rc']}"
     if python["state"] != rust["state"]:
@@ -332,6 +341,17 @@ def judge(case: dict, python: dict, rust: dict, explain) -> tuple[str, list[str]
     if applied is None or known not in applied:
         return "설명 안 된 차이", None, "출력 다름"
     return "알려진 차이", applied, None
+
+
+def judge_entry_not_object(python: dict, rust: dict) -> tuple[str, list[str] | None, str | None]:
+    """D19 사례 — 판정은 `rules.explain_review_ticket_entry_not_object`(종료 코드·출력·호출 수·끝 기록)."""
+    def side(result: dict) -> tuple:
+        state = result["state"]
+        return result["rc"], result["stdout"], result["stderr"], len(state["calls"]), state["records"]
+
+    if not rules.explain_review_ticket_entry_not_object("R-1", GARBAGE_ENTRY_RECORDS, side(python), side(rust)):
+        return "설명 안 된 차이", None, "D19 조건이 맞지 않는다"
+    return "알려진 차이", [rules.RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT], None
 
 
 def sensitivity(case: dict, python: dict, rust: dict, explain) -> list[str]:

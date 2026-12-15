@@ -16,6 +16,7 @@ use crate::process::InterruptGuard;
 use crate::random::uuid4_hex;
 use crate::release::write_release_must_fix_marker;
 use crate::review_rounds::{
+    review_ticket_entry_corruption,
     append_round_outcome, convergence_refusal, convergence_round_usage, load_round_records, normalize_review_ticket_entry,
     record_int, recorded_must_fix_series, refund_round, reserve_round, round_record_lock, round_record_path, write_records,
 };
@@ -26,7 +27,7 @@ use pm_core::home::Home;
 use pm_core::review::jrepr;
 use pm_core::reviewer_budget::{
     approval_notes, convergence_guidance, determine_exit_code, must_fix_count, reserved_review_ticket_error, review_ticket_derived_notice,
-    review_ticket_opt_out_conflict_guidance, round_limit_guidance, session_budget_corruption_note, session_budget_guidance, RoundOutcomeInput,
+    review_ticket_opt_out_conflict_guidance, round_limit_guidance, python_type_name, session_budget_corruption_note, session_budget_guidance, RoundOutcomeInput,
     RESERVED_RECORD_KEYS, REVIEW_ROUNDS_MAX_KEY, SESSION_BUDGET_SECTION_KEY, UNACCOUNTED_OPT_OUT_NOTICE,
 };
 use pm_core::reviewer_result::conf_default_int;
@@ -195,8 +196,20 @@ fn reservation_rows(entry: &JValue) -> usize {
     }
 }
 
-/// `_review_ticket_entry` — R4-03 정규화 뒤 count 가 예약 행 수와 같은지 본다. 다르면 다시 세지 않고 엔진 오류다(D6).
+/// `_review_ticket_entry` — 항목 값이 객체가 아니거나(글·null·배열·수) 안쪽이 손상이면(`review_ticket_entry_corruption`) 빈 값으로
+/// 바꾸지 않고 형식 오류다(D19, Python 은 빈 값으로 읽는다). 키가 없을 때만 빈 항목으로 시작한다. 그 뒤 R4-03 정규화를 거쳐 count 가 예약 행 수와 같은지 본다. 다르면 다시 세지 않고
+/// 엔진 오류다(D6).
 pub fn review_ticket_entry<'a>(records: &'a mut JValue, review_ticket: &str, record_path: &Path) -> Result<&'a mut JValue, EngineError> {
+    // 예약 키 거절(정규화의 몫)이 먼저다.
+    let reserved = RESERVED_RECORD_KEYS.contains(&review_ticket);
+    if let Some(raw) = top_value(records, review_ticket).filter(|raw| !reserved && !matches!(raw, JValue::Obj(_))) {
+        return Err(format_error(record_path, format!("{review_ticket} — 리뷰 집계 티켓 항목 형식 오류({})", python_type_name(raw))));
+    }
+    // 항목 안쪽 손상(`rounds` 가 배열 아님·객체 아닌 행, `resolution` 이 객체 아님)도 정규화로 지우지 않는다. 판정은 릴리즈 경로와 같은
+    // R4-03 함수다(null 칸은 없음과 같다).
+    if let Some(note) = top_value(records, review_ticket).filter(|_| !reserved).and_then(review_ticket_entry_corruption) {
+        return Err(format_error(record_path, format!("{review_ticket} — {note}")));
+    }
     let entry = normalize_review_ticket_entry(records, review_ticket, &RESERVED_RECORD_KEYS)?;
     let count = record_int(entry.get("count"), "count")?;
     let rows = reservation_rows(entry);
@@ -379,6 +392,11 @@ pub fn reserve_round_budget(ctx: &Ctx, home: &Home, req: &BudgetRequest) -> Resu
             Some(state) => state,
             None => new_session_budget()?,
         };
+        // 읽기와 손상 판정 바로 뒤의 Ctrl+C 확인 — 아무것도 쓰지 않는다(승인 저장도, 거절 갈래도).
+        if req.interrupt.is_some_and(InterruptGuard::interrupted) {
+            out.err_line(&EngineError::new("KeyboardInterrupt", INTERRUPTED_BEFORE_RESERVATION).lines().join("\n"));
+            return Ok(BudgetDecision::Interrupted);
+        }
         let approved = req.reset_session_budget;
         if approved {
             state = new_session_budget()?;
@@ -432,11 +450,6 @@ pub fn reserve_round_budget(ctx: &Ctx, home: &Home, req: &BudgetRequest) -> Resu
             save_approval(&mut records, &state)?;
             out.err_line(&session_budget_guidance(review_ticket, to_u64(state.spent), budget, state.started.as_deref(), &shown));
             return Ok(BudgetDecision::Refused);
-        }
-        // 4. 쓰기 직전 Ctrl+C 확인 — 아무것도 쓰지 않는다(승인도).
-        if req.interrupt.is_some_and(InterruptGuard::interrupted) {
-            out.err_line(&EngineError::new("KeyboardInterrupt", INTERRUPTED_BEFORE_RESERVATION).lines().join("\n"));
-            return Ok(BudgetDecision::Interrupted);
         }
         for note in approval_notes(approved, budget, true) {
             out.err_line(&note);
@@ -833,6 +846,49 @@ pub(crate) mod tests {
         assert_eq!(ledger.reserve(&[], true, None, Some(&guard)), BudgetDecision::Interrupted);
         assert_eq!(std::fs::read(ledger.path()).unwrap(), before);
         assert!(ledger.fixture.stderr().contains("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 라운드 예약 전(리뷰어 호출 0, 기록 변경 0)"));
+        // F-003 — 거절 갈래(미마감 예약 행 하나로 미완 상한 1)로 가는 `--reset-session-budget` 실행도 깃발이 섰으면 승인(새 세대)을 쓰지 않는다.
+        let refused = Ledger::new();
+        refused.seed(r#"{"T-1": {"count": 1, "sequence": 1, "records": [{"id": "open", "number": 1, "sequence": 1, "started_at": "2026-12-01T00:00:00+00:00", "target_rev": null, "deadline": null}]}, "wave": {"id": "g", "started": null, "spent": 0}}"#);
+        let before = std::fs::read(refused.path()).unwrap();
+        let guard = InterruptGuard::with_flag(Arc::new(AtomicBool::new(true)));
+        let conf = [("additional_reviewer.incomplete_rounds_max", "1")];
+        assert_eq!(refused.reserve(&conf, true, None, Some(&guard)), BudgetDecision::Interrupted);
+        assert_eq!(std::fs::read(refused.path()).unwrap(), before, "깃발이 선 뒤 승인 저장도 없다");
+        assert!(!refused.fixture.stderr().contains("세션 호출 예산 승인"), "{}", refused.fixture.stderr());
+    }
+
+    /// F-001 — 리뷰 집계 티켓 항목의 값이 객체가 아니면(글·null·배열) 빈 항목으로 읽지 않고 첫 기록 쓰기 앞 형식 오류다. 키가 없을 때만
+    /// 빈 항목(count 0)으로 시작한다.
+    #[test]
+    fn damaged_review_ticket_entry_is_a_format_error() {
+        for (raw, kind) in [(r#""garbage""#, "str"), ("null", "NoneType"), ("[]", "list")] {
+            let mut data = records(&format!(r#"{{"R-1": {raw}}}"#));
+            let before = data.clone();
+            let error = review_ticket_entry(&mut data, "R-1", &path()).unwrap_err();
+            assert_eq!(error.lines().join("\n"), format!("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: rec.json R-1 — 리뷰 집계 티켓 항목 형식 오류({kind})"));
+            assert_eq!(data, before, "{raw}");
+        }
+        // 항목 안쪽 손상(R4-03 `review_ticket_entry_corruption` 의 꼴) — `rounds` 가 글·객체·수, 행이 글·수, `resolution` 이 글.
+        for (inner, note) in [
+            (r#"{"count": 0, "records": [], "rounds": "x"}"#, "`rounds` 형식 오류(str) — 라운드 이력 해석 불가"),
+            (r#"{"count": 0, "records": [], "rounds": {"a": 1}}"#, "`rounds` 형식 오류(dict) — 라운드 이력 해석 불가"),
+            (r#"{"count": 0, "records": [], "rounds": 3}"#, "`rounds` 형식 오류(int) — 라운드 이력 해석 불가"),
+            (r#"{"count": 0, "records": [], "rounds": ["x"]}"#, "`rounds` 에 매핑이 아닌 원소 — 라운드 이력 해석 불가"),
+            (r#"{"count": 0, "records": [], "rounds": [{"verdict": 1, "must_fix": 1}, 7]}"#, "`rounds` 에 매핑이 아닌 원소 — 라운드 이력 해석 불가"),
+            (r#"{"count": 0, "records": [], "resolution": "pm-verified"}"#, "`resolution` 형식 오류(str) — 처분 선언 해석 불가"),
+        ] {
+            let mut data = records(&format!(r#"{{"R-1": {inner}}}"#));
+            let before = data.clone();
+            let error = review_ticket_entry(&mut data, "R-1", &path()).unwrap_err();
+            assert_eq!(error.lines().join("\n"), format!("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: rec.json R-1 — {note}"), "{inner}");
+            assert_eq!(data, before, "{inner}");
+        }
+        // 정상 꼴: 키 없음은 빈 항목(count 0), `rounds`·`resolution` 이 null 이면 없음과 같다(R4-03 판정과 릴리즈 경로가 같게 본다).
+        let mut data = records(r#"{"R-2": {"count": 0, "records": []}}"#);
+        let entry = review_ticket_entry(&mut data, "R-1", &path()).unwrap();
+        assert_eq!(entry.get("count").and_then(JValue::as_int), Some(0));
+        let mut data = records(r#"{"R-1": {"count": 0, "records": [], "rounds": null, "resolution": null}}"#);
+        assert!(review_ticket_entry(&mut data, "R-1", &path()).is_ok());
     }
 
     /// 표식 차례(S4) — 남은 지적이 있으면 `blocked` 를 기록보다 먼저 쓴다: 기록 쓰기가 실패해도 `blocked` 가 남는다. 없으면 기록 뒤 `clear`.

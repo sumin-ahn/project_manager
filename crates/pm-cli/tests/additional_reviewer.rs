@@ -164,6 +164,20 @@ fn damaged_record_is_an_engine_error() {
     assert_eq!(home.calls(), 0);
 }
 
+/// F-001(D19) — 리뷰 집계 티켓 항목 값이 객체가 아니면 첫 기록 쓰기 앞 엔진 오류(종료 1). 리뷰어 호출 0, 기록 바이트 그대로.
+#[test]
+fn damaged_review_ticket_entry_stops_before_the_call() {
+    let home = ReviewHome::new("arx-entry");
+    let path = home.inner.flow.home.join(".project_manager").join(".local").join("review_rounds.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{\"R-1\": \"garbage\"}").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let run = home.pm(&["--review-ticket", "R-1"]);
+    assert_eq!(run.code, 1, "{}", run.err);
+    assert!(run.err.contains("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: ") && run.err.contains("R-1 — 리뷰 집계 티켓 항목 형식 오류(str)"), "{}", run.err);
+    assert_eq!((home.calls(), std::fs::read(&path).unwrap() == before), (0, true));
+}
+
 /// 종료 130 — 리뷰어 실행 중 부모에 SIGINT. 예약은 미완으로 남고 남은 프로세스는 없다.
 #[cfg(unix)]
 #[test]

@@ -399,7 +399,7 @@ mod tests {
             let ran = home.run(&AdditionalReviewArgs { no_review_ticket: true, ..base_args() }, vec![not_found()]);
             let spec = &ran.specs[0];
             assert_eq!(spec.argv[0], harness);
-            assert_eq!(crate::paths::resolve_lenient(spec.cwd.as_deref().unwrap()).unwrap(), crate::paths::resolve_lenient(&home.flow.tree).unwrap(), "{harness}");
+            assert_eq!(crate::paths::display(spec.cwd.as_deref().unwrap()), crate::paths::display(&home.slot()), "{harness}");
             assert_eq!(env_value(&spec.env, "HOME"), Some(crate::paths::display(&home.flow.tmp.join("userhome"))), "{harness}");
         }
     }

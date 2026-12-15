@@ -19,6 +19,7 @@ use crate::process::{InterruptGuard, LaunchError, MonotonicClock};
 use crate::reviewer_command::{additional_reviewer, AdditionalReviewArgs};
 use crate::worktree_git::slot_fixture::FIXED_CLOCK;
 use copy_flow::{Flow, Memory};
+use pm_core::delegate_run_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS;
 use pm_core::exit::{Exit, PmError};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::path::{Path, PathBuf};
@@ -165,6 +166,14 @@ impl ReviewFlow {
         std::fs::create_dir_all(&home).unwrap();
         let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = flow.env.iter().map(|(k, v)| (k.to_os_string(), v.to_os_string())).collect();
         pairs.push(("HOME".into(), home.into_os_string()));
+        // 하네스 자식 환경의 Windows 필수 키(제품 목록 그대로)를 부모 환경에서 넘긴다. 없는 키(POSIX)는 넘기지 않는다.
+        for key in REQUIRED_CHILD_ENV_KEYS_WINDOWS {
+            if !pairs.iter().any(|(name, _)| name.eq_ignore_ascii_case(key)) {
+                if let Some(value) = std::env::var_os(key) {
+                    pairs.push((key.into(), value));
+                }
+            }
+        }
         let made = ReviewFlow { env: Env::from_pairs(pairs), flow, git_env: None };
         made.conf(BASE_CONF);
         made
@@ -172,6 +181,11 @@ impl ReviewFlow {
 
     pub fn home(&self) -> &Path {
         &self.flow.home
+    }
+
+    /// 대여 슬롯 `work/code_1` — 마디마다 이어 붙여 제품이 보이는 꼴과 같은 글자로 만든다(Windows 에서 구분자가 섞이지 않게).
+    pub fn slot(&self) -> PathBuf {
+        self.flow.home.join("work").join("code_1")
     }
 
     pub fn conf(&self, text: &str) {
@@ -209,7 +223,7 @@ impl ReviewFlow {
     }
 
     pub fn record_path(&self) -> PathBuf {
-        self.flow.home.join(".project_manager/.local/review_rounds.json")
+        self.flow.home.join(".project_manager").join(".local").join("review_rounds.json")
     }
 
     pub fn records(&self) -> JValue {
@@ -552,11 +566,11 @@ mod tests {
         let ran = home.run(&opt_out(), vec![answers(PASS)]);
         assert_eq!(ran.exit(), Exit::Success);
         let spec = &ran.specs[0];
-        assert_eq!(crate::paths::resolve_lenient(spec.cwd.as_deref().unwrap()).unwrap(), crate::paths::resolve_lenient(&home.flow.tree).unwrap());
+        assert_eq!(crate::paths::display(spec.cwd.as_deref().unwrap()), crate::paths::display(&home.slot()));
         let home_value = crate::harness::delegate_fixture::env_value(&spec.env, "HOME").unwrap();
         assert_eq!(home_value, crate::paths::display(&home.flow.tmp.join("userhome")));
         assert_eq!(spec.argv[0], "codex");
-        assert!(ran.err.contains(&format!("[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널과 같은 공용 함수(pm_delegate.build_env)", crate::paths::display(&crate::paths::resolve_lenient(&home.flow.tree).unwrap()))), "{}", ran.err);
+        assert!(ran.err.contains(&format!("[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널과 같은 공용 함수(pm_delegate.build_env)", crate::paths::display(&home.slot()))), "{}", ran.err);
     }
 
     /// 마무리 조건(종료 4) — 기본 상한 2 라운드 뒤 셋째는 호출 없이 거절, 기록 그대로(S10 의 흐름 몫, Python `test_default_cap_blocks_the_third_round`·
@@ -1026,8 +1040,10 @@ mod tests {
         let hook_blocker = blocker.clone();
         let ran = run_with_hook(&home, &accounted("R-w"), vec![not_found()], Box::new(move |_: &crate::process::SpawnSpec| std::fs::create_dir_all(&hook_blocker).unwrap()));
         std::fs::remove_dir(&blocker).unwrap();
-        assert!(ran.engine_error().starts_with("[엔진 오류] IsADirectoryError: "), "{}", ran.engine_error());
-        assert!(ran.err.contains("라운드 예약 환불: 리뷰 집계 티켓 R-w — 스폰 전 예외 IsADirectoryError(으)로 호출 없이 중단했습니다"), "{}", ran.err);
+        // 폴더 자리에 파일 쓰기 — Linux 는 `IsADirectoryError`, Windows 는 `PermissionError`(OS 로 가른다).
+        let kind = if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" };
+        assert!(ran.engine_error().starts_with(&format!("[엔진 오류] {kind}: ")), "{}", ran.engine_error());
+        assert!(ran.err.contains(&format!("라운드 예약 환불: 리뷰 집계 티켓 R-w — 스폰 전 예외 {kind}(으)로 호출 없이 중단했습니다")), "{}", ran.err);
         assert_eq!((home.count("R-w"), home.spent()), (0, 0));
     }
 
@@ -1102,6 +1118,41 @@ mod tests {
         let ran = home.run(&AdditionalReviewArgs { paths: Some(vec![format!("{}/x.py,y.py", crate::paths::display(&looped))]), ..accounted("R-l") }, vec![]);
         assert!(ran.engine_error().starts_with("[엔진 오류] RuntimeError: Symlink loop from "), "{}", ran.engine_error());
         assert_eq!(ran.launches, 0);
+    }
+
+    /// F-002·T4(Python `test_knob_conf_run_names_no_retired_key`·`test_no_entry_carries_an_optin_prompt_or_force_flag`·
+    /// `test_role_rename_keeps_transport_identifiers_and_history` 의 이름 부재 몫을 목록 하나로 합침) — 노브 두 키를 쓴 설정으로 미리보기,
+    /// opt-out 통과 실행, 조회를 돌려 표준 출력·오류 어디에도 폐지한 키·플래그 이름이 없다. `--ack-rounds` 는 미완 상한 안내가 폐지 사실을
+    /// 알리는 글이라 목록에 넣지 않는다.
+    #[test]
+    fn reviewer_texts_name_no_retired_flag_or_key() {
+        const RETIRED: [&str; 9] = [
+            "additional_reviewer_round_limit",
+            "additional_reviewer_wave_budget",
+            "additional_reviewer_enabled",
+            "additional_reviewer.round_limit",
+            "additional_reviewer.wave_budget",
+            "additional_reviewer.enabled",
+            "--confirm-fix",
+            "--into",
+            "--force",
+        ];
+        let home = ReviewFlow::new("ar-retired");
+        home.add_conf("additional_reviewer.incomplete_rounds_max=3");
+        home.add_conf("additional_reviewer.session_budget=5");
+        let runs = [
+            home.run(&AdditionalReviewArgs { dry_run: true, ..accounted("R-t") }, vec![]),
+            home.run(&opt_out(), vec![answers(PASS)]),
+            home.run(&accounted("R-t"), vec![answers(PASS)]),
+            home.run(&AdditionalReviewArgs { rounds_report: true, ..base_args() }, vec![]),
+        ];
+        for ran in &runs {
+            assert!(matches!(ran.result, Ok(Exit::Success)), "{}", ran.err);
+            for name in RETIRED {
+                assert!(!ran.out.contains(name) && !ran.err.contains(name), "{name}: {}{}", ran.out, ran.err);
+            }
+        }
+        assert!(runs[3].out.contains("리뷰 집계 티켓 R-t: count=1"), "조회가 실제 기록을 보였다: {}", runs[3].out);
     }
 
     /// 띄울 때 할 일을 거는 실행(마감 실패 재현).

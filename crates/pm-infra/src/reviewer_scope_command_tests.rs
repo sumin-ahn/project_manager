@@ -23,7 +23,7 @@ fn ticket_touches_select_the_slot_and_the_pm_home_keeps_the_record() {
     let ran = home.run(&AdditionalReviewArgs { ticket: some("T-0001"), ..base_args() }, vec![answers(&crate::reviewer_command_tests::review_block(&[]))]);
     assert_eq!(ran.exit(), Exit::Success, "{}", ran.err);
     let first = provenance(&ran.err);
-    assert!(first.contains(&format!(" · diff_root={} · pm_home={} · ", display(&home.flow.tree), display(home.home()))), "{first}");
+    assert!(first.contains(&format!(" · diff_root={} · pm_home={} · ", display(&home.slot()), display(home.home()))), "{first}");
     assert_eq!(home.count("T-0001"), 1);
     assert_eq!(home.raw_rows(None).len(), 1, "raw 는 소유 PM 홈");
     assert!(ran.err.contains("검토 경로: ['x.py']"));
@@ -55,7 +55,7 @@ fn configured_paths_select_the_changed_slot() {
     let home = ReviewFlow::new("rs-conf");
     let ran = home.run(&AdditionalReviewArgs { no_review_ticket: true, ..base_args() }, vec![answers(PASS)]);
     assert_eq!(ran.exit(), Exit::Success, "{}", ran.err);
-    assert!(provenance(&ran.err).contains(&format!(" · diff_root={} · ", display(&home.flow.tree))));
+    assert!(provenance(&ran.err).contains(&format!(" · diff_root={} · ", display(&home.slot()))));
 }
 
 /// Python `test_main_pm_home_with_paths_passes_check`·`test_external_ticket_uses_board_home_and_worktree_diff_from_both_shell_dirs` — 슬롯의 절대
@@ -74,9 +74,9 @@ fn absolute_paths_pick_their_repository() {
 #[test]
 fn engine_slot_is_its_own_diff_root() {
     let home = ReviewFlow::new("rs-slot");
-    let ran = home.run_with(&AdditionalReviewArgs { paths: Some(vec!["x.py".into()]), dry_run: true, ..base_args() }, vec![], Raise::Never, &home.flow.tree.clone());
+    let ran = home.run_with(&AdditionalReviewArgs { paths: Some(vec!["x.py".into()]), dry_run: true, ..base_args() }, vec![], Raise::Never, &home.slot());
     assert_eq!(ran.exit(), Exit::Success, "{}", ran.err);
-    assert!(provenance(&ran.err).contains(&format!(" · diff_root={} · pm_home={} · ", display(&home.flow.tree), display(home.home()))), "{}", ran.err);
+    assert!(provenance(&ran.err).contains(&format!(" · diff_root={} · pm_home={} · ", display(&home.slot()), display(home.home()))), "{}", ran.err);
 }
 
 /// 다른 PM 홈의 슬롯 — 명시 절대 `--paths` 는 그 소유 PM 홈의 설정·기록·raw 를 쓴다(Python `test_explicit_paths_escape_cross_owned_conf_block`·
@@ -168,7 +168,7 @@ fn corrupt_lease_slot_records_no_round_anywhere() {
         AdditionalReviewArgs { paths: Some(vec!["x.py".into()]), review_ticket: some("T-0001"), ..base_args() },
         AdditionalReviewArgs { paths: Some(vec!["x.py".into()]), no_review_ticket: true, ..base_args() },
     ] {
-        let ran = home.run_with(&args, vec![answers(PASS)], Raise::Never, &home.flow.tree.clone());
+        let ran = home.run_with(&args, vec![answers(PASS)], Raise::Never, &home.slot());
         // Python 은 `대상 저장소 해소 실패 … 슬롯 대여 기록 파일` 거절(종료 1)이고, Rust 는 대여 기록 읽기(앞 티켓)의 형식 오류가 엔진 오류다.
         assert!(ran.engine_error().contains("대여 기록 형식 오류: "), "{}", ran.engine_error());
         assert_eq!(ran.launches, 0);
@@ -198,7 +198,7 @@ fn multi_slot_selection_needs_a_worktree_change_or_an_anchor() {
     let args = AdditionalReviewArgs { dry_run: true, no_review_ticket: true, ..base_args() };
     let ran = home.run(&args, vec![]);
     assert_eq!(ran.exit(), Exit::Success, "{}", ran.err);
-    assert!(provenance(&ran.err).contains(&format!(" · diff_root={} · ", display(&home.flow.tree))), "커밋만 있는 깨끗한 슬롯은 고르지 않는다: {}", ran.err);
+    assert!(provenance(&ran.err).contains(&format!(" · diff_root={} · ", display(&home.slot()))), "커밋만 있는 깨끗한 슬롯은 고르지 않는다: {}", ran.err);
     std::fs::write(home.flow.tree.join("x.py"), "x = 1\n").unwrap();
     std::fs::write(code_2.join("x.py"), "x = 3\n").unwrap();
     home.flow.git(&code_2, &["commit", "-q", "-am", "커밋만"]);
