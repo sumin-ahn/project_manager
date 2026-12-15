@@ -288,14 +288,20 @@ fn body_failure_line(error: &PmError) -> String {
 
 // ── 존재 확인 ────────────────────────────────────────────────────────────
 
-/// 존재 확인에서 "없음" 으로 보는 OS 오류 — 없는 경로와 중간이 폴더가 아닌 경로뿐이다.
+/// Windows `ERROR_INVALID_NAME` — 경로에 파일 이름으로 쓸 수 없는 글자(`:` `|` `"` `<` `>` 등)가 들었다.
+const WINDOWS_ERROR_INVALID_NAME: i32 = 123;
+
+/// 존재 확인에서 "없음" 으로 보는 OS 오류 — 없는 경로와 중간이 폴더가 아닌 경로, 그리고 Windows 에서 이름으로 쓸 수 없는 글자가
+/// 든 경로다(그런 이름의 파일은 있을 수 없다. Python `Path.exists` 도 거짓이다). 셸 명령의 낱말을 경로로 읽는 가드가
+/// `{recursive:` 같은 낱말에서 엔진 오류로 끝나지 않게 한다.
 pub fn is_absent(error: &std::io::Error) -> bool {
     matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+        || (cfg!(windows) && error.raw_os_error() == Some(WINDOWS_ERROR_INVALID_NAME))
 }
 
 /// `path` 가 있고 `kind` 를 만족하는가(심볼릭 링크는 따라간다). 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는
-/// `FsError::Io` 다. Python 3.12 `Path.is_dir`·`is_file` 보다 좁다: 그쪽은 `EBADF`·`ELOOP` 와 Windows 오류 21·123·1921
-/// 도 거짓으로 보지만, 여기서는 처리하지 못하는 실패를 없음으로 바꾸지 않는다.
+/// `FsError::Io` 다. Python 3.12 `Path.is_dir`·`is_file` 보다 좁다: 그쪽은 `EBADF`·`ELOOP` 와 Windows 오류 21·1921
+/// 도 거짓으로 보지만, 여기서는 처리하지 못하는 실패를 없음으로 바꾸지 않는다(Windows 오류 123 은 [`is_absent`] 가 없음으로 본다).
 fn is_kind(path: &Path, kind: fn(&std::fs::Metadata) -> bool) -> Result<bool, FsError> {
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(kind(&metadata)),
@@ -1063,6 +1069,21 @@ mod tests {
         for absent in [d.path().join("nope"), d.path().join("nope/deeper"), file.join("under-file")] {
             assert!(!is_dir(&absent).unwrap(), "{}", shown(&absent));
             assert!(!is_file(&absent).unwrap(), "{}", shown(&absent));
+        }
+    }
+
+    /// Windows 에서 이름으로 쓸 수 없는 글자가 든 경로는 없는 경로다(오류 123). 다른 OS 에서는 그 번호가 다른 오류라 없음이 아니다.
+    #[test]
+    fn windows_invalid_name_is_absent() {
+        assert_eq!(is_absent(&std::io::Error::from_raw_os_error(WINDOWS_ERROR_INVALID_NAME)), cfg!(windows));
+        #[cfg(windows)]
+        {
+            let d = TempDir::new();
+            for name in ["recursive:", "a|b", "quote\"d", "<angle>"] {
+                let invalid = d.path().join(name);
+                assert!(!is_dir(&invalid).unwrap(), "{}", shown(&invalid));
+                assert!(!is_file(&invalid).unwrap(), "{}", shown(&invalid));
+            }
         }
     }
 
