@@ -17,6 +17,7 @@ const MARK: &str = "git 허용:";
 fn home(tmp: &Tmp) -> PathBuf {
     let home = tmp.0.join("H");
     std::fs::create_dir_all(home.join(".project_manager").join(".local")).unwrap();
+    common::write_engine_pin(&home);
     std::fs::create_dir_all(home.join("work").join("code_1")).unwrap();
     home
 }

@@ -293,7 +293,7 @@ pub fn receipt_patch(plan: &UpdatePlan, shipped: &BTreeMap<String, ShippedEntry>
 
 #[cfg(test)]
 mod tests {
-    //! 쓰기 단계를 `run_update` 끝까지 본다(실행 파일 안 출하본으로 채운 git 홈, 실제 git, 홈 폴더 환경 변수는 시험 폴더 안, 하네스는 띄우지
+    //! 쓰기 단계를 갱신 잠금과 `run_update_locked` 끝까지 본다(실행 파일 안 출하본으로 채운 git 홈, 실제 git, 홈 폴더 환경 변수는 시험 폴더 안, 하네스는 띄우지
     //! 않는다).
     use super::*;
     use crate::board_git::testhome::{hermetic_env, sh, Memory};
@@ -303,7 +303,7 @@ mod tests {
     use crate::out::{Encoding, Out, Sink};
     use crate::shipped::template_files;
     use crate::tempdir::TempDir;
-    use crate::update::{run_update, UpdateOptions, UPDATE_LOCK_NAME};
+    use crate::update::{run_update_locked, with_update_lock, UpdateOptions, UPDATE_LOCK_NAME};
     use crate::worktree_git::slot_fixture::FIXED_CLOCK;
     use pm_core::exit::Exit;
     use pm_core::home::Home;
@@ -442,7 +442,12 @@ mod tests {
             let out = Out::new(sink(Box::new(stdout.clone())), sink(Box::new(stderr.clone())));
             let git = RealGit::new(&self.env).unwrap();
             let ctx = Ctx { home: self.home.clone(), cwd: self.root(), env: &self.env, git: &git, out: &out, clock: &FIXED_CLOCK };
-            let exit = match run_update(&ctx, options, interrupted, None) {
+            let result = if options.changes || options.dry_run {
+                run_update_locked(&ctx, options, interrupted, None)
+            } else {
+                with_update_lock(&ctx, interrupted, || run_update_locked(&ctx, options, interrupted, None)).map(|held| held.unwrap_or(Exit::Interrupted))
+            };
+            let exit = match result {
                 Ok(exit) => exit,
                 Err(PmError::Reject(text)) => {
                     out.err_line(&text);

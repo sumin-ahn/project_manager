@@ -1,6 +1,6 @@
 //! `pm` 명령 코드 (Python `board.py`·`cli/board_cmd.py`·`cli/board_dispatch.py` 대응).
 //!
-//! 흐름: 인자 해석 → 홈 찾기 → git 실행기 → 실행 맥락 → 틀린 저장소 가드(쓰는 명령) → 명령 함수. 인자 해석이 홈 찾기보다
+//! 흐름: 인자 해석 → 홈 찾기 → 판 고정 확인 → git 실행기 → 실행 맥락 → 틀린 저장소 가드(쓰는 명령) → 명령 함수. 인자 해석이 홈 찾기보다
 //! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 명령 드라이버(`examples/pm_drive.rs`)가 함께 부르는
 //! 진입은 `main_with` 하나다. 둘이 다른 것은 시계와 git 실행기 감싸기뿐이다.
 
@@ -57,12 +57,14 @@ mod test_git;
 mod update;
 mod worktree_cmd;
 
-use cli::{BoardCommand, Invocation, PmCommand};
+use cli::{BoardCommand, Invocation, PinPolicy, PmCommand};
 use pm_core::board_command_rules::MUTATION_SUBCOMMANDS;
 use pm_core::conf_keys::{key_registry_json, render_key_table};
+use pm_core::engine_pin::EngineIdentity;
 use pm_core::exit::{Exit, PmError};
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
+use pm_infra::engine_pin_store::check_running;
 use pm_infra::env::Env;
 use pm_infra::exit_report::run_guarded;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
@@ -73,6 +75,11 @@ use pm_pycompat::pyjson::{dumps, JsonLayout};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+
+/// 이 실행 파일의 정체 — 판은 `pm_core::ENGINE_REV`, 커밋은 빌드 때 `git rev-parse HEAD`(`build.rs`).
+pub fn engine_identity() -> EngineIdentity {
+    EngineIdentity { version: pm_core::ENGINE_REV.to_string(), commit: env!("PM_BUILD_COMMIT").to_string() }
+}
 
 /// 홈을 찾은 뒤 만든 실제 git 실행기를 감싸는 함수(실행 파일은 그대로, 드라이버는 시간 초과 꾸밈).
 pub type WrapGit<'w> = dyn for<'a> Fn(RealGit<'a>) -> Box<dyn GitRunner + 'a> + 'w;
@@ -104,6 +111,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         return import_cmd::run(args, cwd, env, out, clock, wrap_git);
     }
     let root = locate_root(cwd, home.as_deref())?;
+    // 판 고정 확인 — 홈의 기록을 읽기 전에 판 고정의 판·커밋이 이 실행 파일 정체와 같은지 본다(R6-07 설계 7.3절).
+    if command.pin_policy() == PinPolicy::Check {
+        check_running(&root, &engine_identity())?;
+    }
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let runner = wrap_git(RealGit::new(env)?);
     let git = CachingGit::new(runner.as_ref());
@@ -122,7 +133,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
-        PmCommand::Update(options) => return update::run(&ctx, options),
+        PmCommand::Update(options) => return update::run(&ctx, &options),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.

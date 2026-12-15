@@ -31,3 +31,6 @@ tools/.pm-engine-backup-*/
 
 # 엔진 패키지(tools/pm_engine)를 import 할 때 Python 이 만드는 바이트코드 — clone 마다 생긴다.
 __pycache__/
+
+# 엔진 실행 파일 자리(.project_manager/bin/pm, Windows pm.exe) — 진입 스크립트·pm update 가 판 고정에 맞춰 받는다. 커밋하지 않는다.
+bin/

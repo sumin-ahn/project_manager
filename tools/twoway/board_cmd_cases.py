@@ -14,6 +14,7 @@
 원격은 언제나 작업 폴더 안 bare 저장소다.
 """
 import hashlib
+import engine_pin
 import json
 import os
 import re
@@ -695,6 +696,7 @@ class Side:
         self.inline = inline
         self.bare = folder / "remote.git"
         write(self.home / ".project_manager" / "install.json", "{}\n")
+        engine_pin.write_engine_pin(self.home)
         write(self.home / ".project_manager" / ".local" / "worktree-leases.json", json.dumps(LEASES) + "\n")
         slot = self.home / "work" / "code_1"
         git(env, folder, "init", "-q", "-b", TASK, str(slot))

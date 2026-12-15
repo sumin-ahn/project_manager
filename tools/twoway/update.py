@@ -12,6 +12,7 @@
 사용자 수정 백업, 인자 해석 오류 문구).
 """
 import hashlib
+import engine_pin
 import json
 import os
 import shutil
@@ -44,6 +45,7 @@ def make_base(root: Path, harness: str, environment: dict[str, str]) -> None:
     home = root / HOME
     stage3.checked([sys.executable, "-B", str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(home),
                     "--harness", harness, "--from", str(REPO_ROOT)], root, environment)
+    engine_pin.write_engine_pin(home)
     with (home / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as exclude:
         exclude.write(f"/{RECEIPT.as_posix()}\n/{BASELINE.as_posix()}\n")
     commit(home, environment)
@@ -61,7 +63,10 @@ def argv_for(side: str, home: Path, step: list[str]) -> list[str]:
     if side == "py":
         tool = home / TOOLS / ("pm_config.py" if config else "pm_update.py")
         return [sys.executable, "-B", str(tool), *(["update"] if config else []), *rest]
-    return [str(RUST_PM), "--home", str(home), *(["config", "update"] if config else ["update"]), *rest]
+    # R6-07 뒤 인자 없는 Rust `pm update` 는 실행 파일 받기·교체를 먼저 한다(Python 에 없는 단계). `--finish` 가 R6-06 의 "지금 실행
+    # 파일의 출하본으로 홈 맞추기" 그대로다. 해석 오류 사례(`--bogus`)는 인자를 그대로 둔다.
+    finish = [] if "--bogus" in rest else ["--finish"]
+    return [str(RUST_PM), "--home", str(home), *(["config", "update"] if config else ["update"]), *finish, *rest]
 
 
 def tree(home: Path) -> dict:

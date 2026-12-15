@@ -53,6 +53,7 @@ import delegate_sub_cases
 import dexec_drive
 import import_cases
 import dprep_drive
+import engine_pin
 import finrec_cases
 import close_cases
 import githooks
@@ -370,6 +371,7 @@ def make_home_a(work: Path, environment: dict[str, str]) -> tuple[Path, list[str
          "--from", str(REPO_ROOT)],
         work, environment,
     )
+    engine_pin.write_engine_pin(home)
     register_code_slot(home, make_code_repository(work, "A", environment), environment)
     issued = issue_tickets(home, environment)
     apply_states(home, issued, environment)
@@ -396,6 +398,7 @@ def make_home_b(work: Path, environment: dict[str, str]) -> tuple[Path, list[str
          "--from", str(REPO_ROOT), "--board-submodule", "--board-remote", str(board_remote)],
         work, environment,
     )
+    engine_pin.write_engine_pin(home)
     register_code_slot(home, make_code_repository(work, "B", environment), environment)
     issued = issue_tickets(home, environment)
     fill_draft_bodies(home, issued, TICKET_TITLES)
@@ -1475,6 +1478,8 @@ def run_owning_home_cases(name: str, home: Path, work: Path, environment: dict[s
     # 두 자리의 local.conf 는 막는 구표기 키라 어느 판이 읽으면 실패한다. 두 판 모두 소유 PM 홈의 것을 읽어야 같다.
     for place in (linked, slot):
         (place / ".project_manager" / "local.conf").write_text("user=decoy\n", encoding="utf-8", newline="\n")
+        # Rust 판 고정 확인은 `--home <자리>` 의 뿌리에서 소유 홈 해석보다 먼저 돈다(R6-07 7.3절).
+        engine_pin.write_engine_pin(place)
     first = ticket_ids(home)[0][1]
     count = 0
     for label, place in (("홈 git 의 연결 작업 폴더", linked), ("공용 저장소 작업 폴더", slot)):
@@ -1508,6 +1513,7 @@ def run_owning_home_reject_cases(work: Path, environment: dict[str, str], compar
     places = (("공용 저장소가 .repos 밖", outside), ("깨진 .git 포인터", broken), (".project_manager 없는 홈", homeless_slot))
     for label, place in places:
         engine_copy(place)
+        engine_pin.write_engine_pin(place)
         for argv in spec["argv"]:
             compare_case("거절", f"소유 홈({label}): {' '.join(argv)}", [sys.executable, engine_tool(place, "board.py"), *argv],
                          [*rust_board(place), *argv], place, environment, comparison)

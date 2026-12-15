@@ -320,11 +320,32 @@ pub enum PmCommand {
     Finish(crate::ticket_finish::FinishArgs),
     /// `pm principles judge-recall` (R7-04).
     Principles(crate::principles::PrinciplesCommand),
-    /// `pm update [--dry-run] [--changes]` — 이 실행 파일의 출하본으로 홈을 맞춘다(R6-06).
-    Update(pm_infra::update::UpdateOptions),
+    /// `pm update [--to vX.Y.Z | --from <checkout> | --finish] [--dry-run] [--changes]` — 실행 파일 받기·교체(R6-07)와 출하본으로 홈
+    /// 맞추기(R6-06).
+    Update(pm_infra::engine_update::EngineUpdateOptions),
     /// `pm import (--new|--into) <대상> […]` — 이 실행 파일의 출하본을 새 홈·있는 프로젝트에 깐다(R6-05). 홈을 찾지 않는다.
     Import(Box<crate::import_cli::ImportArgs>),
     Help { text: String, exit: Exit },
+}
+
+/// 판 고정 확인을 하는가(R6-07 설계 7.3절). 하지 않는 명령은 갱신(스스로 본다)과 홈 찾기 앞에서 끝나는 명령(도움말, 키 표, 설치)이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinPolicy {
+    Check,
+    Skip,
+}
+
+impl PmCommand {
+    pub fn pin_policy(&self) -> PinPolicy {
+        match self {
+            PmCommand::Update(_)
+            | PmCommand::Config(ConfigCommand::Update(_))
+            | PmCommand::Help { .. }
+            | PmCommand::LocalConf { .. }
+            | PmCommand::Import(_) => PinPolicy::Skip,
+            _ => PinPolicy::Check,
+        }
+    }
 }
 
 /// 해석 결과 — 뿌리의 `--home` 과 최상위 명령.
@@ -662,11 +683,21 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
     })
 }
 
+/// `pm --version` 의 판 글(`<판> (<커밋>)`) — clap 이 `&'static str` 을 받으므로 한 번 만들어 둔다.
+fn version_text() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        let identity = crate::engine_identity();
+        format!("{} ({})", identity.version, identity.commit)
+    })
+}
+
 /// `pm [--home <경로>] board <하위 명령>`. `--home` 은 뿌리에만 둔다(하위 명령 안에 두면 `--h` 가 `--help` 와 모호하다).
 pub fn command() -> Command {
     let board = Command::new("board").disable_help_subcommand(true).subcommand_required(true).subcommands(board_subcommands());
     Command::new("pm")
         .bin_name("pm")
+        .version(version_text())
         .infer_long_args(true)
         .args_override_self(true)
         .disable_help_subcommand(true)

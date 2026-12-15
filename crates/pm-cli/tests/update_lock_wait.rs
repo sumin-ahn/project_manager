@@ -18,7 +18,7 @@ const INTERRUPTED_EXIT: i32 = 130;
 #[test]
 fn update_lock_wait_stops_on_ctrl_c() {
     let home = UpdateHome::new("update-lock-wait", CONF);
-    let first = home.pm(&["update"]);
+    let first = home.pm(&["update", "--finish"]);
     assert_eq!(first.code, 0, "{}", first.err);
     home.commit();
     // 잠금이 풀리면 할 일이 있게 둔다(그대로 진행했다면 계획 줄을 냈을 것).
@@ -27,7 +27,7 @@ fn update_lock_wait_stops_on_ctrl_c() {
     let lock = std::fs::OpenOptions::new().read(true).write(true).open(home.path(".project_manager/.local/update.lock")).unwrap();
     lock.lock().unwrap();
 
-    let mut child = home.command(&["update"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = home.command(&["update", "--finish"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(SIGNAL_DELAY);
     let sent = std::process::Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
     assert!(sent.success());

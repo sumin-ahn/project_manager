@@ -11,6 +11,7 @@
 출력이 다르면 기존 규칙(`rules.explain`, 홈 lint·init 의 '옮기지 않는 키')을 그 조건에서만 건다. 사례가 0개면 rc 1.
 """
 import json
+import engine_pin
 import os
 import re
 import shutil
@@ -154,6 +155,7 @@ def make_home(side: Side) -> None:
     side.root.mkdir(parents=True)
     side.run([sys.executable, "-B", str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(side.home),
               "--harness", "codex", "--from", str(REPO_ROOT)], side.root)
+    engine_pin.write_engine_pin(side.home)
     bare = twoway.make_code_repository(side.root, "H", side.environment)
     twoway.register_code_slot(side.home, bare, side.environment)
     if side.kind == "rs":

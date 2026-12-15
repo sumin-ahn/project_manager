@@ -36,7 +36,7 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::TodoList { name } => config_tasks::todo_list(ctx, name),
         ConfigCommand::TodoDone { name, todo_id } => config_tasks::todo_done(ctx, name, *todo_id),
         ConfigCommand::Init(args) => config_init::config_init(ctx, args),
-        ConfigCommand::Update(options) => crate::update::run(ctx, *options),
+        ConfigCommand::Update(options) => crate::update::run(ctx, options),
         ConfigCommand::AddHarness { harness, dry_run } => crate::add_harness_cmd::run(ctx, harness, *dry_run),
         ConfigCommand::Apply { sets, json } => crate::apply_cmd::run(ctx, sets, *json),
     }

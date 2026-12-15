@@ -207,7 +207,7 @@ fn other_folder_clone_stays_clean_through_init_update_apply() {
     assert_eq!(rows, ["home"]);
     let check = lab.pm(&clone, &["board", "regression", "check", "--cwd", "."]);
     assert!(!check.out.contains("행이 둘 이상") && !check.err.contains("행이 둘 이상"), "{}\n{}", check.out, check.err);
-    let update = lab.pm(&clone, &["update"]);
+    let update = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     assert!(!update.err.contains("Traceback") && !update.err.contains("panicked"));
     assert_eq!(lab.status(&clone), "", "update 뒤");

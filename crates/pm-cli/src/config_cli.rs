@@ -66,7 +66,7 @@ pub enum ConfigCommand {
     /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 에이전트 카드를 그린다.
     Init(InitArgs),
     /// `update [--dry-run] [--changes]`(R6-06) — 뿌리 `update` 와 같은 정의·같은 차례.
-    Update(pm_infra::update::UpdateOptions),
+    Update(pm_infra::engine_update::EngineUpdateOptions),
     /// `add-harness HARNESS [--dry-run]`(R6-05) — 설치된 홈에 하네스 하나를 더한다. 이름 확인은 처리 함수가 한다(Python 글, 1).
     AddHarness { harness: String, dry_run: bool },
     /// `apply [--set 키=값]... [--json]`(R6-05) — local.conf 값을 파생 파일에 반영한다. 같은 키는 뒤 값(첫 자리).

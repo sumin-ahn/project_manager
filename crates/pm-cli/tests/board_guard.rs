@@ -19,6 +19,7 @@ fn make_real_board(pm_dir: &Path, split: bool) -> PathBuf {
         std::fs::create_dir_all(base.join(status)).unwrap();
     }
     std::fs::write(base.join("done/T-0100-x.md"), "---\nid: T-0100\n---\n# x\n").unwrap();
+    common::write_engine_pin(pm_dir.parent().unwrap());
     base
 }
 
@@ -36,6 +37,7 @@ fn make_scaffold_board(pm_dir: &Path) {
         std::fs::write(base.join(status).join(".gitkeep"), "").unwrap();
     }
     std::fs::write(base.join("README.md"), "scaffold\n").unwrap();
+    common::write_engine_pin(pm_dir.parent().unwrap());
 }
 
 fn register_slot(pm_home: &Path, worktree: &Path, slot: Option<&str>) {
@@ -57,6 +59,7 @@ fn seed_repo(tmp: &Tmp, dir: &Path) {
 fn pm_home_with_worktree(tmp: &Tmp, register: bool) -> (PathBuf, PathBuf) {
     let pm_home = tmp.0.join("project_manager");
     std::fs::create_dir_all(pm_home.join(".project_manager")).unwrap();
+    common::write_engine_pin(&pm_home);
     make_real_board(&pm_home.join(".project_manager"), true);
     make_area_registry(&pm_home.join(".project_manager"), true);
     git(tmp, &pm_home, &["init", "-q", "-b", "main"]);
@@ -316,6 +319,7 @@ fn read_anchor_labels_only_registered_home_as_pm_home() {
     // Python 픽스처(엔진 사본을 품은 일반 clone)와 같은 자리다.
     let plain = tmp.0.join("plain-clone");
     std::fs::create_dir_all(plain.join(".project_manager")).unwrap();
+    common::write_engine_pin(&plain);
     git(&tmp, &plain, &["init", "-q", "-b", "main"]);
     let run = run_at(&tmp, &plain, &["list"]);
     assert_eq!(run.code, 0, "{run:?}");
@@ -622,6 +626,7 @@ fn make_board_dir(root: &Path) {
     for status in ["open", "claimed", "blocked", "done"] {
         std::fs::create_dir_all(root.join(".project_manager/board/tickets").join(status)).unwrap();
     }
+    common::write_engine_pin(root);
 }
 
 fn tickets_dir_of(root: &Path) -> PathBuf {
@@ -636,6 +641,7 @@ fn external_tickets_dir_legacy_is_wiki() {
     let wiki_done = tmp.0.join(".project_manager/wiki/tickets/done");
     std::fs::create_dir_all(&wiki_done).unwrap();
     std::fs::write(wiki_done.join("T-0100-x.md"), "---\nid: T-0100\n---\n# x\n").unwrap();
+    common::write_engine_pin(&tmp.0);
     assert!(run_at(&tmp, &tmp.0, &["show", "T-0100"]).out.contains("-- T-0100 (done/) --"));
 }
 

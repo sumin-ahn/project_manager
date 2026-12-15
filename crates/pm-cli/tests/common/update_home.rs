@@ -82,6 +82,7 @@ impl UpdateHome {
         write(&rel_path(&home, MANIFEST), self_row.as_bytes());
         write(&rel_path(&home, ".project_manager/local.conf"), conf.as_bytes());
         write(&home.join(".gitignore"), b"/.project_manager/.local/\n/.project_manager/install.json\n");
+        crate::common::write_engine_pin(&home);
         git(&tmp, &home, &["init", "-q", "-b", "main"]);
         let made = UpdateHome { tmp, home };
         made.commit();

@@ -11,6 +11,7 @@
 """
 import base64
 import json
+import engine_pin
 import os
 import shutil
 import subprocess
@@ -82,6 +83,7 @@ def make_slot_home(root: Path, environment: dict[str, str]) -> Path:
     home = root / "home"
     checked([sys.executable, str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(home),
              "--harness", "all", "--from", str(REPO_ROOT)], root, environment)
+    engine_pin.write_engine_pin(home)
     checked(["git", "add", "-A"], home, environment)
     checked(["git", "commit", "-q", "-m", "생성 홈"], home, environment)
     checked([sys.executable, str(home / ".project_manager" / "tools" / "pm_config.py"), "repo", "add", REPO_NAME,
@@ -334,6 +336,7 @@ def make_config_root(root: Path, layout: str, environment: dict[str, str], home_
         checked(["git", "init", "-q", "--bare", str(board_remote)], root, environment)
         importer += ["--board-submodule", "--board-remote", str(board_remote)]
     checked(importer, root, environment)
+    engine_pin.write_engine_pin(home)
     checked(["git", "add", "-A"], home, environment)
     checked(["git", "commit", "-q", "-m", "생성 홈"], home, environment)
     if layout == "N":

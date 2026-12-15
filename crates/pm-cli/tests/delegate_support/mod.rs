@@ -9,6 +9,8 @@
 
 #[path = "../../../pm-infra/tests/support/copy_flow.rs"]
 pub mod copy_flow;
+#[path = "../common/engine_pin.rs"]
+pub mod engine_pin;
 
 use copy_flow::Flow;
 use std::ffi::OsString;
@@ -96,6 +98,7 @@ delegate.researcher.model=opus\n";
 impl DelegateHome {
     pub fn new(tag: &str) -> DelegateHome {
         let flow = Flow::pool(tag);
+        engine_pin::write_engine_pin(&flow.home);
         let bin = flow.tmp.join("fake-bin");
         let state = flow.tmp.join("fake-state");
         install(&bin, &state, fake_harness_exe());

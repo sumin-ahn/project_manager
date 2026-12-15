@@ -140,6 +140,8 @@ pub struct Out {
     stderr: RefCell<Stream>,
     /// 대화형 git 을 띄우기 전에 fd 1·2 의 읽는 쪽을 살피는가(Unix 의 `Out::console` 만).
     probe_fds: bool,
+    /// 받아 가는 쪽 코드페이지(이 프로세스가 고른 값, 완료 자식에게 물려준다).
+    capture: Option<u32>,
 }
 
 impl Out {
@@ -149,15 +151,17 @@ impl Out {
         use std::io::IsTerminal;
         let stdout_terminal = io::stdout().is_terminal();
         let stderr_terminal = io::stderr().is_terminal();
-        let capture = capture_codepage(stdout_terminal && stderr_terminal)?;
+        let (capture, inherited) = capture_codepage(stdout_terminal && stderr_terminal, env)?;
         let mut out = Out::assemble(
             (Box::new(io::stdout()), stdout_terminal),
             (Box::new(io::stderr()), stderr_terminal),
             capture,
             EXACT_ENCODER,
             env,
+            !inherited,
         );
         out.probe_fds = cfg!(unix);
+        out.capture = capture;
         Ok(out)
     }
 
@@ -168,6 +172,7 @@ impl Out {
         capture: Option<u32>,
         exact: ExactEncoder,
         env: &Env,
+        hint: bool,
     ) -> Out {
         let codepages = console::stream_codepages(capture, stdout.1, stderr.1);
         let sink = |(writer, terminal): (Box<dyn Write>, bool), cp: Option<u32>| Sink {
@@ -176,7 +181,7 @@ impl Out {
             encoding: cp.map_or(Encoding::Utf8, |cp| Encoding::CodePage { cp, exact }),
         };
         let out = Out::new(sink(stdout, codepages[0]), sink(stderr, codepages[1]));
-        if let Some(cp) = console::hint_wanted(codepages, env.get_os(HINT_SETTING)) {
+        if let Some(cp) = console::hint_wanted(codepages, env.get_os(HINT_SETTING)).filter(|_| hint) {
             out.err_line(&console::hint_line(cp));
         }
         out
@@ -189,7 +194,18 @@ impl Out {
             stdout: RefCell::new(Stream::new(stdout, buffered, "표준 출력")),
             stderr: RefCell::new(Stream::new(stderr, false, "표준 오류")),
             probe_fds: false,
+            capture: None,
         }
+    }
+
+    /// 표준 출력이 단말인가(콘솔 들어가기 판정).
+    pub fn out_terminal(&self) -> bool {
+        self.stdout.borrow().sink.terminal
+    }
+
+    /// 이 프로세스가 고른 받아 가는 쪽 코드페이지.
+    pub fn capture_codepage(&self) -> Option<u32> {
+        self.capture
     }
 
     /// 대화형 git 에 줄 표준 출력·오류. 닫힘을 기록한 스트림은 null 장치다. Unix 에서 `Out::console` 이 만든 출력기는 fd 1·2 의
@@ -267,24 +283,34 @@ fn fd_probe(_enabled: bool, _fd: i32) -> Option<fn() -> io::Result<bool>> {
     None
 }
 
-/// 받아 가는 쪽 코드페이지. 두 스트림이 모두 단말이면 부모 목록을 읽지 않는다(판정 결과는 같다).
+/// 받아 가는 쪽 코드페이지와 그것이 바로 위 부모에게서 물려받은 값인가. 물려받은 값(`PM_CONSOLE_CAPTURE_ENCODING`, 값의 pid 가 자기
+/// 부모)이 있으면 그 코드페이지이고 안내 줄을 내지 않는다(R6-07 설계 12장). 아니면 두 스트림이 모두 단말일 때 부모 목록을 읽지 않는다
+/// (판정 결과는 같다).
 #[cfg(windows)]
-fn capture_codepage(all_terminal: bool) -> Result<Option<u32>, EngineError> {
+fn capture_codepage(all_terminal: bool, env: &Env) -> Result<(Option<u32>, bool), EngineError> {
     use pm_core::platform::Os;
     const ANY_POWERSHELL: Option<&str> = Some("powershell.exe");
+    let read_table = || console::win::processes().map_err(|error| EngineError::new("콘솔", "프로세스 목록을 읽지 못했다").caused_by(error));
+    if let Some(value) = env.get(console::INHERITED_CAPTURE_ENV)? {
+        let table = read_table()?;
+        let me = std::process::id();
+        let parent = table.iter().find(|(pid, _, _)| *pid == me).map_or(0, |(_, parent, _)| *parent);
+        if let Some(cp) = console::inherited_capture(Some(value), parent, Os::Windows)? {
+            return Ok((Some(cp), true));
+        }
+    }
     let cp = console::win::output_cp();
     if all_terminal || console::capture_codepage(Os::Windows, ANY_POWERSHELL, cp).is_none() {
-        return Ok(None);
+        return Ok((None, false));
     }
-    let table = console::win::processes()
-        .map_err(|error| EngineError::new("콘솔", "프로세스 목록을 읽지 못했다").caused_by(error))?;
+    let table = read_table()?;
     let parent = console::parent_name(&table, std::process::id());
-    Ok(console::capture_codepage(Os::CURRENT, parent.as_deref(), cp))
+    Ok((console::capture_codepage(Os::CURRENT, parent.as_deref(), cp), false))
 }
 
 #[cfg(not(windows))]
-fn capture_codepage(_all_terminal: bool) -> Result<Option<u32>, EngineError> {
-    Ok(None)
+fn capture_codepage(_all_terminal: bool, _env: &Env) -> Result<(Option<u32>, bool), EngineError> {
+    Ok((None, false))
 }
 
 #[cfg(windows)]
@@ -463,6 +489,7 @@ mod tests {
             Some(949),
             fake_exact,
             env,
+            true,
         )
     }
 

@@ -97,6 +97,7 @@ fn remote(dir: &Path, vars: &[(String, String)]) -> PathBuf {
 fn clone_home(dir: &Path, vars: &[(String, String)], bare: &Path, name: &str) -> PathBuf {
     let home = dir.join(name);
     std::fs::create_dir_all(home.join(".project_manager/.local")).unwrap();
+    common::write_engine_pin(&home);
     std::fs::write(home.join(".project_manager/.local/worktree-leases.json"), LEASES).unwrap();
     // 홈마다 다른 사용자 — 같은 사용자·같은 초의 claim 커밋은 바이트가 같아 두 push 가 모두 성공한다(같은 주인의 같은 claim).
     std::fs::write(home.join(".project_manager/local.conf"), format!("identity.user={name}\n")).unwrap();

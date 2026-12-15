@@ -167,7 +167,7 @@ fn codex_onto_claude_home() {
     lab.commit(&home);
     let card = read(&home, ".codex/agents/developer.toml");
     write(&home, ".codex/agents/developer.toml", &format!("{}\nmodel = \"USER/OVERRIDE\"\n", card.trim_end()));
-    let update = lab.pm(&home, &["update"]);
+    let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     let block = added_block_paths(&home);
     assert!(block.contains(&".codex/agents".to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
@@ -175,7 +175,7 @@ fn codex_onto_claude_home() {
     let role = read(&home, ".project_manager/wiki/pm_role.md");
     assert!(role.contains("(claude)") && role.contains("`$pm-bootstrap`(codex)"));
     let settled = snapshot(&home);
-    assert_eq!(lab.pm(&home, &["update"]).code, 0);
+    assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     let skip = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
     assert_eq!(skip(snapshot(&home)), skip(settled), "두 번째 갱신이 바꿨다");
 
@@ -357,11 +357,11 @@ fn every_host_and_added_pair() {
             assert_eq!(lab.pm(&home, &["config", "add-harness", added]).code, 0);
             assert_eq!(read(&home, MANIFEST), manifest, "{base}->{added}: 다시 하면 manifest 가 바뀐다");
             lab.commit(&home);
-            let update = lab.pm(&home, &["update"]);
+            let update = lab.pm(&home, &["update", "--finish"]);
             assert_eq!(update.code, 0, "{base}->{added}: {}\n{}", update.out, update.err);
             assert_eq!(added_block_paths(&home), block, "{base}->{added}: 갱신이 구획을 바꿨다");
             let settled = snapshot(&home);
-            assert_eq!(lab.pm(&home, &["update"]).code, 0);
+            assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
             let skip = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
             assert_eq!(skip(snapshot(&home)), skip(settled), "{base}->{added}: 두 번째 갱신이 바꿨다");
             // 폐기 행은 다음 실행이 뺀다(바탕마다 한 번이면 하네스 셋을 모두 지난다).
@@ -425,7 +425,7 @@ fn claude_onto_opencode_home() {
     assert!(added_block_paths(&home).contains(&".claude/agents".to_string()));
     let conf = read(&home, CONF);
     write(&home, CONF, &format!("{conf}delegate.developer.harness=claude\ndelegate.developer.model=sonnet\n"));
-    let update = lab.pm(&home, &["update"]);
+    let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     assert!(added_block_paths(&home).contains(&".claude/agents".to_string()), "갱신이 claude 구획을 지웠다");
     let agents_row = pm_core::manifest_rules::parse_manifest_text(&read(&home, MANIFEST)).into_iter().find(|entry| entry.path == ".claude/agents").unwrap();

@@ -1,5 +1,6 @@
 //! `pm update` 의 차례 (Python `cli/update_cmd._main` 가운데 남는 몫, R6-06 설계 8장): 지금 돌고 있는 실행 파일의 출하본으로 이 홈을
-//! 맞춘다. 받기·교체·판 고정·`--from` 은 R6-07 이다(K1). `upstream.rev`·`upstream.seen_rev` 를 쓰지 않는다(K3).
+//! 맞춘다(R6-07 의 완료 단계). 받기·교체·판 고정·`--from` 은 R6-07 `engine_update` 다(K1). `upstream.rev`·`upstream.seen_rev` 를 쓰지
+//! 않는다(K3).
 //!
 //! 차례: git 최상위 확인 → (쓰는 실행이면) 갱신 잠금 → 읽기(설치 기록, 홈 manifest, local.conf) → 추론 값 정리 판정 → 계획 → 어댑터 설정
 //! 판정 → 막는 조건(자리 거절, 그리기 실패) → 출력 → (`--changes`·`--dry-run` 은 여기서 끝, 아무것도 쓰지 않는다) → Ctrl+C 깃발 → 백업 →
@@ -94,21 +95,23 @@ fn prepare_lock(root: &DestRoot) -> Result<(), PmError> {
     }
 }
 
-/// `pm update` — git 최상위 확인 뒤, 쓰는 실행이면 갱신 잠금을 끝까지 쥐고 차례를 돈다. 종료 코드는 0(성공·미리보기·변경 없음)·1(막음·엔진
-/// 오류·managed 미수렴)·130(Ctrl+C 깃발, 부르는 쪽이 어느 갈래로 끝나든 130 으로 정한다). `guard` 는 하네스 설정 반영의 조회가 보는 Ctrl+C
-/// 처리기다(없으면 조회 중에는 깃발을 보지 않는다).
-pub fn run_update(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+/// 갱신 잠금 안에서 `body` 를 돈다 — git 최상위 확인 뒤 잠금 자리를 링크를 따라가지 않고 확인·생성하고, 다른 갱신이 잠금을 쥔 동안에도
+/// Ctrl+C 가 듣게 되풀이해 잡는다. 기다리다 끊기면 `body` 를 돌리지 않고 `Ok(None)`. R6-07 의 받기·교체와 완료가 같은 잠금을 쓴다(K6).
+pub fn with_update_lock<T>(ctx: &Ctx, interrupted: &dyn Fn() -> bool, body: impl FnOnce() -> Result<T, PmError>) -> Result<Option<T>, PmError> {
     require_home_git_top(ctx.git, &ctx.home)?;
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
-    if options.changes || options.dry_run {
-        return run_steps(ctx, &root, options, interrupted, guard);
-    }
     prepare_lock(&root)?;
-    // 다른 갱신이 잠금을 쥔 동안에도 Ctrl+C 가 듣게 막혀 기다리지 않고 되풀이해 잡는다. 기다리다 끊기면 아무것도 읽거나 내지 않는다.
-    let held = exclusive_file_lock_interruptible(&ctx.home.local_dir.join(UPDATE_LOCK_NAME), DEFAULT_LOCK_MODE, LOCK_RETRY_INTERVAL, interrupted, || {
-        run_steps(ctx, &root, options, interrupted, guard)
-    })?;
-    Ok(held.unwrap_or(Exit::Interrupted))
+    exclusive_file_lock_interruptible(&ctx.home.local_dir.join(UPDATE_LOCK_NAME), DEFAULT_LOCK_MODE, LOCK_RETRY_INTERVAL, interrupted, body)
+}
+
+/// 지금 실행 파일의 출하본으로 홈 맞추기(R6-06 차례, R6-07 의 완료 단계). 쓰는 실행이면 부르는 쪽이 갱신 잠금(`with_update_lock`)을
+/// 쥐고 부른다. `--dry-run`·`--changes` 는 잠금 없이 부르고 아무것도 쓰지 않는다. 종료 코드는 0(성공·미리보기·변경 없음)·1(막음·엔진
+/// 오류·managed 미수렴)·130(Ctrl+C 깃발, 부르는 쪽이 어느 갈래로 끝나든 130 으로 정한다). `guard` 는 하네스 설정 반영의 조회가 보는 Ctrl+C
+/// 처리기다(없으면 조회 중에는 깃발을 보지 않는다).
+pub fn run_update_locked(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+    require_home_git_top(ctx.git, &ctx.home)?;
+    let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
+    run_steps(ctx, &root, options, interrupted, guard)
 }
 
 /// 어댑터 설정 후보(설정 파일 자리 넷 가운데 하나라도 없음이 아닌 것)가 있는가 — Python `_has_adapter_config_candidate`(읽기 0).

@@ -166,6 +166,7 @@ impl Fx {
         };
         std::fs::create_dir_all(pm.join(".local")).unwrap();
         write(&pm.join("local.conf"), "identity.user=t\n");
+        common::write_engine_pin(&root);
         // board 저장소와 그 원격.
         for status in STATUS_DIRS {
             write(&board.join("tickets").join(status).join(".gitkeep"), "");
@@ -890,6 +891,7 @@ fn ticket_finish_from_worktree_fails_loud_no_stray_log() {
     for status in ["open", "claimed", "done"] {
         write(&under(&fx.work, ".project_manager/wiki/tickets").join(status).join(".gitkeep"), "");
     }
+    common::write_engine_pin(&fx.work);
     let before = fx.state();
     let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &fx.tmp);
     cmd.arg("--home").arg(&fx.work).args(["finish", "--cluster", CLUSTER, "--task", TASK]).current_dir(&fx.work);

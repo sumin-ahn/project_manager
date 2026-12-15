@@ -79,6 +79,7 @@ impl LHome {
         let root = tmp.0.join("proj");
         let home = LHome { tmp, root };
         home.write(".project_manager/install.json", "{}");
+        crate::common::write_engine_pin(&home.root);
         home.write(".project_manager/wiki/log/current.md", LOG_HEADER);
         std::fs::create_dir_all(home.path(".project_manager/.local")).unwrap();
         home

@@ -8,9 +8,11 @@
 
 #[path = "../../../pm-infra/tests/support/fake_exec.rs"]
 pub mod fake_exec;
+pub mod engine_pin;
 pub mod update_home;
 pub mod verify_home;
 
+pub use engine_pin::write_engine_pin;
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -243,6 +245,7 @@ impl Home {
         if let Some(user) = user {
             std::fs::write(pm.join("local.conf"), format!("identity.user={user}\n")).unwrap();
         }
+        write_engine_pin(&root);
         Home { tmp, root, board_root }
     }
 
@@ -255,6 +258,7 @@ impl Home {
         if let Some(user) = user {
             std::fs::write(pm.join("local.conf"), format!("identity.user={user}\n")).unwrap();
         }
+        write_engine_pin(&root);
         Home { tmp, board_root: pm.join("board"), root }
     }
 

@@ -114,6 +114,7 @@ fn legacy_project(tmp: &Tmp) -> PathBuf {
         std::fs::create_dir_all(proj.join(".project_manager/wiki/tickets").join(st)).unwrap();
     }
     std::fs::create_dir_all(proj.join(".project_manager/.local")).unwrap();
+    common::write_engine_pin(&proj);
     proj
 }
 
@@ -256,6 +257,7 @@ fn make_board_git(root: &Path, remote: &Path, tid: &str) -> PathBuf {
     for st in ["open", "claimed", "blocked", "done"] {
         std::fs::create_dir_all(board.join("tickets").join(st)).unwrap();
     }
+    common::write_engine_pin(root);
     std::fs::write(board.join("tickets/open").join(format!("{tid}-t.md")), ticket_text(tid)).unwrap();
     git(&["init", "-q", "-b", "main"], &board);
     git(&["remote", "add", "origin", remote.to_str().unwrap()], &board);
@@ -417,6 +419,7 @@ fn show_silent_when_ticket_absent_from_remote_tracking() {
 fn show_non_git_board_no_freshness_output() {
     let tmp = Tmp::new("nongit");
     let root = tmp.0.join("home");
+    common::write_engine_pin(&root);
     let tickets = root.join(".project_manager/wiki/tickets");
     for st in ["open", "claimed", "blocked", "done"] {
         std::fs::create_dir_all(tickets.join(st)).unwrap();
@@ -431,6 +434,7 @@ fn show_non_git_board_no_freshness_output() {
 fn show_board_git_without_upstream_is_silent() {
     let tmp = Tmp::new("noupstream");
     let root = tmp.0.join("home");
+    common::write_engine_pin(&root);
     let board = root.join(".project_manager/board");
     for st in ["open", "claimed", "blocked", "done"] {
         std::fs::create_dir_all(board.join("tickets").join(st)).unwrap();
@@ -562,6 +566,7 @@ fn developer_round_with_commented_block(depth: usize) -> String {
 fn show_deep_round_json_is_engine_error() {
     let tmp = Tmp::new("deep-round");
     let root = tmp.0.join("home");
+    common::write_engine_pin(&root);
     let tickets = root.join(".project_manager/wiki/tickets");
     for st in ["open", "claimed", "blocked", "done"] {
         std::fs::create_dir_all(tickets.join(st)).unwrap();

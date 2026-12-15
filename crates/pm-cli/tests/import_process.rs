@@ -120,14 +120,14 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     // R6-06 넘김: 설치 직후 갱신은 할 일이 없다. 설치가 엔진 소유 출하 파일의 해시까지 기록해(R6-03 표 6.1) 갱신은 설치 기록도 바꾸지
     // 않는다(추적 파일이라 바뀌면 clone 의 git 상태가 더러워진다).
     let before = snapshot(&home);
-    let dry = lab.pm(&home, &["update", "--dry-run"]);
+    let dry = lab.pm(&home, &["update", "--finish", "--dry-run"]);
     assert_eq!((dry.code, dry.out.trim()), (0, "최신 — 변경 없음."), "{}", dry.err);
-    let update = lab.pm(&home, &["update"]);
+    let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     let without_receipt = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
     let after_first = snapshot(&home);
     assert_eq!(without_receipt(after_first.clone()), without_receipt(before), "설치 뒤 갱신이 파일을 바꿨다(왕복이 흔들린다)");
-    assert_eq!(lab.pm(&home, &["update"]).code, 0);
+    assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     assert_eq!(without_receipt(snapshot(&home)), without_receipt(after_first.clone()), "두 번째 갱신이 파일을 바꿨다");
     // 같은 홈을 다른 폴더로 받아(clone) init 하면 카드를 그리고 다시 열기 알림은 한 번.
     let clone = lab.at("clone");
@@ -136,7 +136,7 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     let init = lab.pm(&clone, &["config", "init"]);
     assert_eq!(init.code, 0, "{}\n{}", init.out, init.err);
     assert_eq!(init.out.matches(SESSION_REOPEN_NOTICE).count(), 1, "{}", init.out);
-    let updated = lab.pm(&clone, &["update"]);
+    let updated = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(updated.code, 0, "{}\n{}", updated.out, updated.err);
 }
 
@@ -215,7 +215,7 @@ fn all_and_combinations() {
     lab.commit(&all);
     let without_receipt = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
     let before = snapshot(&all);
-    let update = lab.pm(&all, &["update"]);
+    let update = lab.pm(&all, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     assert_eq!(without_receipt(snapshot(&all)), without_receipt(before), "합집합 설치 뒤 갱신이 파일을 바꿨다");
     assert!(added_block_paths(&all).is_empty(), "추가 하네스 구획이 생겼다");
@@ -731,7 +731,7 @@ fn into_keeps_readers_and_home_values() {
     assert!(read(&all, ".opencode/agents/pm.md").contains(&format!("model: \"{MODEL}\"")));
     assert!(read(&all, ".claude/agents/architect.md").lines().any(|line| line == "model: \"opus\""));
     lab.commit(&all);
-    let update = lab.pm(&all, &["update", "--dry-run"]);
+    let update = lab.pm(&all, &["update", "--finish", "--dry-run"]);
     assert_eq!((update.code, update.out.trim()), (0, "최신 — 변경 없음."), "{}", update.err);
 
     // 기록에서 codex 를 빼면 다음 `--into` 가 codex 판 manifest 절을 깔지 않는다.
@@ -1007,7 +1007,7 @@ fn adapter_configs_are_recorded_and_accepted_after_install() {
     let shipped = read(&home, ".codex/hooks.json");
     write(&home, ".codex/hooks.json", "{\"edited\": true}\n");
     lab.commit(&home);
-    let update = lab.pm(&home, &["update"]);
+    let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 1, "{}\n{}", update.out, update.err);
     assert_eq!(read(&home, ".codex/hooks.json"), "{\"edited\": true}\n");
     assert!(update.err.contains("sync-adapter-config --accept"), "{}", update.err);

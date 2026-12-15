@@ -74,6 +74,7 @@ fn home_with(tmp: &Tmp, ticket_tail: &str, rounds: &[(&str, &str)]) -> PathBuf {
         std::fs::create_dir_all(tickets.join(status)).unwrap();
     }
     std::fs::create_dir_all(home.join(".project_manager/.local")).unwrap();
+    common::write_engine_pin(&home);
     std::fs::write(tickets.join("open").join(format!("{TICKET_ID}-t.md")), format!("{TICKET_HEAD}{ticket_tail}")).unwrap();
     let folder = tickets.join("rounds").join(TICKET_ID);
     std::fs::create_dir_all(&folder).unwrap();

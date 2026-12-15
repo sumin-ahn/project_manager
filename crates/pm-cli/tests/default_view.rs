@@ -28,6 +28,7 @@ impl Proj {
             std::fs::create_dir_all(proj.join(".project_manager/wiki/tickets").join(st)).unwrap();
         }
         std::fs::create_dir_all(proj.join(".project_manager/.local")).unwrap();
+        common::write_engine_pin(&proj);
         let conf = user.map(|u| format!("identity.user={u}\n")).unwrap_or_default();
         std::fs::write(proj.join(".project_manager/local.conf"), conf).unwrap();
         Proj(proj.canonicalize().unwrap())

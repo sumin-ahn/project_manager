@@ -499,6 +499,7 @@ fn anchor_worktree_copy_rejects_before_dump() {
     boot.s.ok(&["config", "task", "new", "t1"]);
     let slot = boot.s.slot(&boot.hold("t1", "feat"));
     std::fs::create_dir_all(slot.join(".project_manager/.local")).unwrap();
+    common::write_engine_pin(&slot);
     let mut cmd = common::hermetic(env!("CARGO_BIN_EXE_pm"), &boot.s.tmp);
     let output = cmd.arg("--home").arg(&slot).args(["bootstrap", "--task", "t1"]).current_dir(&slot).output().unwrap();
     assert_eq!(output.status.code(), Some(1));

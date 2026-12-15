@@ -24,6 +24,7 @@ impl AdapterHome {
         let tmp = Tmp::new(tag);
         let home = tmp.0.join("home");
         std::fs::create_dir_all(home.join(".project_manager/.local")).unwrap();
+        common::write_engine_pin(&home);
         for (harness, template_dir) in harnesses {
             let owned: &[&str] = match *harness {
                 "codex" => &[".codex/hooks.json", ".codex/config.toml", "AGENTS.md"],

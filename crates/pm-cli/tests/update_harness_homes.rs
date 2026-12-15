@@ -32,7 +32,7 @@ fn line_of<'a>(text: &'a str, key: &str) -> &'a str {
 fn harness_homes_render_copy_and_added_blocks() {
     // opencode: `@render @source` 카드·명령이 토큰 없이 놓이고, 낡은 명령 사본 하나만 다시 계획된다. domain 틀은 출하 바이트.
     let opencode = UpdateHome::build("update-opencode", CONF, "opencode", &[], "");
-    let first = opencode.pm(&["update"]);
+    let first = opencode.pm(&["update", "--finish"]);
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.contains(&format!("  [render] {}\n", rel_shown(".opencode/agents/pm.md"))), "{}", first.out);
     for rel in [".opencode/agents/pm.md", ".opencode/command/pm-bootstrap.md"] {
@@ -44,9 +44,9 @@ fn harness_homes_render_copy_and_added_blocks() {
     let command = ".opencode/command/pm-bootstrap.md";
     let drawn = opencode.read(command);
     write(&opencode.path(command), b"stale\n");
-    let preview = opencode.pm(&["update", "--dry-run"]);
+    let preview = opencode.pm(&["update", "--finish", "--dry-run"]);
     assert_eq!(plan_lines(&preview.out), [format!("  [render] {}", rel_shown(command))], "{}", preview.out);
-    assert_eq!(opencode.pm(&["update"]).code, 0);
+    assert_eq!(opencode.pm(&["update", "--finish"]).code, 0);
     assert_eq!(opencode.read(command), drawn);
     // `core.autocrlf=true` 체크아웃 흉내: git 이 추적하는 UTF-8 글 파일을 모두 CRLF 로 바꿔도 다음 갱신은 계획 줄이 없다(K5).
     opencode.commit();
@@ -56,11 +56,11 @@ fn harness_homes_render_copy_and_added_blocks() {
             write(&opencode.path(rel), text.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
         }
     }
-    assert_eq!(opencode.pm(&["update"]).out, UNCHANGED);
+    assert_eq!(opencode.pm(&["update", "--finish"]).out, UNCHANGED);
 
     // codex: TOML 카드도 그린다(복사로 새지 않는다).
     let codex = UpdateHome::build("update-codex", CONF, "codex", &[], "");
-    let first = codex.pm(&["update"]);
+    let first = codex.pm(&["update", "--finish"]);
     assert_eq!(first.code, 0, "{}", first.err);
     let toml = ".codex/agents/developer.toml";
     assert!(first.out.contains(&format!("  [render] {}\n", rel_shown(toml))), "{}", first.out);
@@ -69,15 +69,15 @@ fn harness_homes_render_copy_and_added_blocks() {
     // claude: `@source` 로 옮겨 놓는 훅 파일은 출하 바이트, 카드 effort 는 conf 값, 허용집합 밖 값은 쓰기 전에 멈춘다.
     let conf = |reasoning: &str| format!("{CONF}delegate.architect.harness=claude\ndelegate.architect.model=opus\ndelegate.architect.reasoning={reasoning}\n");
     let claude = UpdateHome::new("update-claude-effort", &conf("max"));
-    assert_eq!(claude.pm(&["update"]).code, 0);
+    assert_eq!(claude.pm(&["update", "--finish"]).code, 0);
     let hook = ".claude/ctx_stop_hook.sh";
     assert_eq!(std::fs::read(claude.path(hook)).unwrap(), shipped_bytes("claude_code", hook));
     let card = ".claude/agents/architect.md";
     assert_eq!(line_of(&claude.read(card), "effort:"), "effort: \"max\"");
     claude.commit();
     write(&claude.path(".project_manager/local.conf"), conf("ultra").as_bytes());
-    claude.refused(&["update"], "[중단] 갱신을 마치지 못했습니다: ");
-    let refused = claude.pm(&["update"]);
+    claude.refused(&["update", "--finish"], "[중단] 갱신을 마치지 못했습니다: ");
+    let refused = claude.pm(&["update", "--finish"]);
     assert!(refused.err.contains("delegate.architect.reasoning=ultra"), "{}", refused.err);
     assert_eq!(line_of(&claude.read(card), "effort:"), "effort: \"max\"");
 
@@ -86,11 +86,11 @@ fn harness_homes_render_copy_and_added_blocks() {
     let block = format!("\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.claude/agents    @render @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n");
     let model_conf = |model: &str| format!("{CONF}delegate.developer.harness=claude\ndelegate.developer.model={model}\n");
     let added = UpdateHome::build("update-added", &model_conf("sonnet"), "codex", &["claude"], &block);
-    let preview = added.pm(&["update", "--dry-run"]);
+    let preview = added.pm(&["update", "--finish", "--dry-run"]);
     let card = ".claude/agents/developer.md";
     assert!(preview.out.contains(&format!("  [render] {}\n", rel_shown(card))), "{}", preview.out);
     assert!(!added.path(card).exists(), "미리보기가 카드를 썼다");
-    let run = added.pm(&["update"]);
+    let run = added.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(line_of(&added.read(card), "model:"), "model: \"sonnet\"");
     assert_eq!(std::fs::read(added.path(hook)).unwrap(), shipped_bytes("claude_code", hook));
@@ -98,10 +98,10 @@ fn harness_homes_render_copy_and_added_blocks() {
     let rebuilt = manifest.split(ADDED_HARNESS_MANIFEST_BEGIN).nth(1).expect("구획");
     assert!(rebuilt.contains(&format!("{hook}    @target-owned    @source=templates/claude_code/{hook}\n")), "{manifest}");
     added.commit();
-    assert_eq!(added.pm(&["update"]).out, UNCHANGED);
+    assert_eq!(added.pm(&["update", "--finish"]).out, UNCHANGED);
     assert_eq!(added.read(MANIFEST), manifest, "구획을 매 실행 다시 쓴다");
     write(&added.path(".project_manager/local.conf"), model_conf("opus").as_bytes());
-    let redraw = added.pm(&["update"]);
+    let redraw = added.pm(&["update", "--finish"]);
     assert_eq!(plan_lines(&redraw.out), [format!("  [render] {}", rel_shown(card))], "{}", redraw.out);
     assert_eq!(line_of(&added.read(card), "model:"), "model: \"opus\"");
 }

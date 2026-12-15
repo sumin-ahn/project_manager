@@ -11,6 +11,7 @@
 알려진 차이는 `rules.explain_close` 의 D 번호 규칙으로만 설명한다(설계 13장). 사례 0건이면 묶음이 실패한다.
 """
 import sys
+import engine_pin
 
 sys.dont_write_bytecode = True
 import json
@@ -169,6 +170,7 @@ def make_home(folder: Path, environment: dict[str, str], tools: Path | None, fin
     pm = home.root / ".project_manager"
     (pm / ".local").mkdir(parents=True)
     write(pm / "local.conf", "identity.user=t\n")
+    engine_pin.write_engine_pin(home.root)
     if tools is not None:
         shutil.copytree(tools, pm / "tools", ignore=shutil.ignore_patterns("__pycache__"))
     for status in STATUS_DIRS:
@@ -341,6 +343,8 @@ def p_wrong_branch(home: Home) -> None:
 def guard_slot(home: Home) -> None:
     for status in ("open", "claimed", "done"):
         write(home.work / ".project_manager" / "wiki" / "tickets" / status / ".gitkeep", "")
+    # Rust 판 고정 확인은 `--home <슬롯>` 뿌리에서 저장소 가드보다 먼저 돈다(R6-07 7.3절). 가드 글을 맞대려고 그 자리에도 둔다.
+    engine_pin.write_engine_pin(home.work)
 
 
 def nogit_work(home: Home) -> None:

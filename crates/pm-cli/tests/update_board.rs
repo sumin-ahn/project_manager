@@ -25,23 +25,23 @@ fn board_separated_home_gets_ticket_template_in_board() {
     let shipped = template_files("claude_code", Weight::Full).unwrap().into_iter().find(|(rel, _)| rel == WIKI_TEMPLATE).expect("출하 티켓 틀").1;
 
     let home = board_home("update-board");
-    let preview = home.pm(&["update", "--dry-run"]);
+    let preview = home.pm(&["update", "--finish", "--dry-run"]);
     assert_eq!(preview.code, 0, "{}", preview.err);
     assert!(preview.out.contains(&format!("  [new] {}\n", rel_shown(BOARD_TEMPLATE))), "{}", preview.out);
     assert!(!preview.out.contains("wiki/tickets/_template.md") && !preview.out.contains(&rel_shown(WIKI_TEMPLATE)), "{}", preview.out);
 
-    let run = home.pm(&["update"]);
+    let run = home.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(std::fs::read(home.path(BOARD_TEMPLATE)).unwrap(), shipped.bytes);
     assert!(!home.path(WIKI_TEMPLATE).exists(), "board 분리 홈에 wiki 틀을 되살렸다");
     home.commit();
-    let again = home.pm(&["update"]);
+    let again = home.pm(&["update", "--finish"]);
     assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (0, "최신 — 변경 없음.\n", CLAUDE_NOT_ON_PATH));
 
     // 같은 틀이 이미 board 에 있는 다른 홈: 그 틀의 계획 줄이 없다.
     let ready = board_home("update-board-ready");
     write(&ready.path(BOARD_TEMPLATE), shipped.bytes);
-    let preview = ready.pm(&["update", "--dry-run"]);
+    let preview = ready.pm(&["update", "--finish", "--dry-run"]);
     assert_eq!(preview.code, 0, "{}", preview.err);
     assert!(!preview.out.contains("tickets/_template.md") && !preview.out.contains(&rel_shown(BOARD_TEMPLATE)), "{}", preview.out);
 }

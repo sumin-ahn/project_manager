@@ -39,6 +39,7 @@ impl SlotHome {
         std::fs::create_dir_all(pm.join(".local")).unwrap();
         std::fs::create_dir_all(pm.join("wiki")).unwrap();
         std::fs::write(pm.join("wiki/pm_state.template.md"), PM_STATE_TEMPLATE).unwrap();
+        crate::common::write_engine_pin(&home);
         if layout != Layout::A {
             let board = pm.join("board");
             std::fs::create_dir_all(board.join("tickets")).unwrap();

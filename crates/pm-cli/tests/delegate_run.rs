@@ -310,6 +310,7 @@ fn prompt_file_stat_failure_is_an_engine_error() {
 fn other_engine_board_is_refused_for_a_ticket_and_owner_config_is_used() {
     let owner = DelegateHome::new("owner");
     let engine = Flow::pool("engine");
+    delegate_support::engine_pin::write_engine_pin(&engine.home);
     let tree = owner.flow.tree.display().to_string();
     let prompt = owner.prompt.display().to_string();
     let args: Vec<std::ffi::OsString> = vec!["--home".into(), engine.home.clone().into(), "delegate".into(), "--role".into(), "developer".into(), "--cwd".into(), tree.clone().into(), "--prompt-file".into(), prompt.clone().into(), "--ticket".into(), "T-0001".into()];
