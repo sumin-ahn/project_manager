@@ -12,6 +12,8 @@ pub mod board_git;
 pub mod board_root_files;
 pub mod board_sync;
 pub mod body_lint;
+pub mod bootstrap;
+pub mod bootstrap_collect;
 pub mod bootstrap_slots;
 pub mod branch_checkout;
 pub mod branch_name;

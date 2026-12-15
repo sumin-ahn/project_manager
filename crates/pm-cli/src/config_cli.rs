@@ -11,8 +11,8 @@ use crate::cli::{flag, slot_value, value, PmCommand};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::exit::Exit;
 
-/// Python `repo_protection._FACADE_PROG` — 안내 글의 명령 표기(9단계 교체에서 바꾼다).
-pub const FACADE_PROG: &str = "pm-config";
+/// Python `repo_protection._FACADE_PROG` — 정의는 pm-core `verify_rules` 한 곳이다(R5-04 K4).
+pub use pm_core::verify_rules::FACADE_PROG;
 /// 브랜치 값이 옵션 꼴일 때의 해석 오류 글.
 const OPTION_LIKE_BRANCH: &str = "브랜치 값은 `-` 로 시작할 수 없다(옵션 꼴 값 거절)";
 const NAME_VALUE: &str = "이름";
@@ -454,7 +454,7 @@ mod tests {
                 ("repo", opt(&a.repo)),
                 ("task", opt(&a.task)),
             ]),
-            PmCommand::Board(_) | PmCommand::Help { .. } => panic!("값이 있는 해석이 아니다"),
+            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Help { .. } => panic!("값이 있는 해석이 아니다"),
         }
     }
 

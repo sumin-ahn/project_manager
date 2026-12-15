@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 미룬 검사, 옮기지 않는 키, 미룬 훅 설치, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 셋은 아래 "lint 규칙" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 미룬 검사, 옮기지 않는 키, 미룬 훅 설치, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 셋은 아래 "lint 규칙" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -27,7 +27,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `lease_read.py` | Python 판 대여 기록 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/lease_read.rs`, 형식이 같다). 기록 경로, 행 수, leased_sessions, session_name, user_name, identity_tag, 행마다 `<slot>/x` 의 normalize_repo_path 결과 |
 | `gen_board_git_cases.py` | Python 판 board git 동기의 순수 규칙(.gitattributes·.gitignore 판정, 상태 출력 해석, 안내 글)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/board_git_cases.hex` 로 적는다. 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 0건인 묶음이 있으면 실패로 끝난다 |
 | `gen_git_parse_cases.py` | Python 판 슬롯 git 조작의 git 출력 해석·검사 규칙(작업 폴더 목록, submodule 상태, 상태 줄, 폴더 목록 검사, git 판, 트리 폴더, 폴더 목록 읽기, gitlink 표시, 부모·보존 기록, stash, 앞뒤 개수, 현재 브랜치, 원격 정체, submodule 시간 제한, git 상태 적용, 표준 오류 섞임)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/git_parse_cases.hex` 로 적는다(묶음 18개). 실측 git 출력은 상수로 옮겨 git 을 부르지 않으며 어느 OS 에서 만들어도 같은 바이트다. 대상 함수마다 지나지 않은 줄 수와 합계를 찍고, 0건인 묶음이 있으면 실패로 끝난다 |
-| `gen_logrule_cases.py` | Python 판 기록·세션 순수 규칙(핸드오프 뼈대·기록 목록·같은 차수 갱신·기계 줄, 세션 구간 정리·절 찾기·차수 추론, 대시보드 절, board·lint·git 출력 해석, handoff 머리 소유, 0단계 사유, head 관계, 신선도, log 항목 가르기)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/logrule_cases.hex` 로 적는다(묶음 31개). Rust 판이 다르게 가는 입력(D1·D2·D12)은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 옮기지 않는 줄 범위를 뺀 지나지 않은 줄이 0 이 아니거나 묶음이 0줄이면 실패로 끝난다. 시계·파일·환경을 읽지 않아 어느 OS 에서 만들어도 같은 바이트다 |
+| `gen_logrule_cases.py` | Python 판 기록·세션 순수 규칙(핸드오프 뼈대·기록 목록·같은 차수 갱신·기계 줄, 세션 구간 정리·절 찾기·차수 추론, 대시보드 절, board·lint·git 출력 해석, handoff 머리 소유, 0단계 사유, head 관계, 신선도, log 항목 가르기, 부트스트랩 글)을 입력마다 돌린 결과를 `crates/pm-core/tests/fixtures/logrule_cases.hex` 로 적는다(묶음 32개). Rust 판이 다르게 가는 입력(D1·D2·D12)은 파이썬으로만 돌려 묶음마다 "다른 동작으로 뺀 입력 N" 을 찍고, 옮기지 않는 줄 범위를 뺀 지나지 않은 줄이 0 이 아니거나 묶음이 0줄이면 실패로 끝난다. 시계·파일·환경을 읽지 않아 어느 OS 에서 만들어도 같은 바이트다 |
 | `slot_git_drive.py` | Python 판 슬롯 git 조작 구동기(Rust 쪽은 `crates/pm-infra/examples/slot_git_drive.rs`, 출력이 같다). `--home <홈> --repo <이름> --out <파일>` 로 bare 검사, 대화형 작업 폴더 더하기와 submodule 받기, 작업 폴더 목록·현재 브랜치·dirty·submodule 상태, git 상태 기록, 부모 기록·비교 ref·기준 커밋·부모 상태, 지우기 판정 아홉 갈래, 보존 기록, 재동기, 폴더 제한 슬롯, 되돌리기를 차례로 돌려 단계마다 JSON 한 줄을 쓴다. 시각은 두 판 모두 고정한다 |
 | `slot_ops.py`, `stage3.py`, `cases/stage3.json` | 3단계 슬롯·task 조작 대조(T-1116). `slot_ops.py` 는 Python 판 예제(Rust 쪽은 `crates/pm-infra/examples/slot_ops.rs`, 출력이 같다)로 `--home <홈> --clock <UTC 초> <조작> [인자…]` 를 받아 조작 하나를 돌린다(성공 JSON 한 줄과 0, 거절 `<형 이름>: <글>` 과 1, 엔진 오류 `[엔진 오류] …` 와 1). `stage3.py` 의 `compare_slot_ops` 가 사례 파일의 단계를 두 예제로 돌려 맞댄다 |
 | `stage3_cmd_drive.py`, `gen_config_arg_cases.py`, `gen_width_table.py` | `pm config`·`pm worktree` 대조(T-1118). `stage3_cmd_drive.py` 는 Python 판 명령 드라이버(`<엔진 tools> <홈 뿌리> -- <config\|worktree\|board\|local-conf> <인자…>`, 시각은 `PM_DRIVE_NOW`, Rust 쪽은 `pm_drive -- config\|worktree\|board\|local-conf …`. `board`·`local-conf` 와 `config_status`·`board_init`·`add_task_todo` 의 시계 고정은 T-1119). `stage3.py` 의 `compare_config_commands` 가 사례 파일의 `config_*` 묶음을 홈 B·N·A 에서 두 판으로 돈다. `gen_config_arg_cases.py` 는 인자 해석 사례의 Python 판 결과(`crates/pm-cli/tests/fixtures/config_arg_cases.tsv`), `gen_width_table.py` 는 표시 폭 표 두 묶음(콘솔 `console`, 키 표 `local_conf`, `crates/pm-pycompat/src/width_table.rs`)과 비교 자료를 만든다(Python 3.12·unicodedata 15.0.0, `--out <폴더>` 로 다른 자리에 쓴다) |
@@ -37,6 +37,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `board_sub_cases.py` | 4단계 하위 명령(`cluster new`·`show`, `section-add`, `regression run`·`check`, `live-test record`·`check`) 사례(R4-04 설계 표 11-4, M15~M29). 홈 B 의 쓰는 명령 시나리오 아홉으로 돌고, 검증·라이브 시험 명령과 플랫폼 칸은 홈 뿌리에 쓰는 가짜 스크립트(`fakeverify.py`)다 |
 | `py_imports_reference.py` | import 읽기의 Python 기준(`ast.walk` 순회, 엔진 `_shared_tool_code` 와 같은 규칙). 대조 장치의 import 읽기 단계와 생성기가 쓴다 |
 | `gen_board_cmd_cases.py` | 대시보드·완료 조건·import 읽기·묶음 기록의 Python 결과를 `crates/pm-infra/tests/fixtures/board_cmd_cases.hex` 로 적는 생성기(대상 함수마다 지나지 않은 줄 0 이 아니면 종료 코드 1) |
+| `bootstrap.py`, `cases/bootstrap.json` | 5단계 `pm bootstrap` 대조(T-1140). 작업 폴더 안 `bootstrap/` 에 홈 B 를 만들어 떠 두고, 사례마다 되살려 준비 동작(`prep`)을 한 뒤 Python 판(`pm_bootstrap.py`)과 Rust 판(`pm bootstrap`, `--home` 없이 단계의 cwd 에서)을 같은 절대 경로에서 돈다. 단계마다 바로 앞에 세션 기록 바이트를 두 판에 같게 쓴다. 종료 코드·표준 출력·오류·끝 상태(대여 기록, pm_state, 세션 기록 목록, PM 홈·board·슬롯 HEAD)를 맞댄다. 홈 경로에 `T-<숫자>` 꼴이 들면 멈춘다. 출력 줄 `부트스트랩 대조: 사례 N개(같음 S, 규칙으로 설명 K) · 묶음 M`(사례 = 맞댄 단계) |
 | `shipcore_drive.py`, `gen_shipcore_rules_cases.py` | 출하 핵심 대조(T-1141). `shipcore_drive.py` 는 Python 판 구동기(`<저장소 뿌리> <빈 폴더>`, Rust 쪽은 `crates/pm-infra/examples/shipcore_drive.rs <저장소 뿌리>`)로 저장소 뿌리를 실행 홈으로 삼아 판마다 출하 파일 목록·실행 권한, 합친 manifest, 호출 표기 판 표, manifest 항목 출하(board 를 나눈 홈과 아닌 홈), 그리기 갈래와 설정 변형 V0~V5 의 그린 글 sha256 을 줄마다 찍는다. `twoway.py` 의 `compare_shipcore` 가 Python 쪽 줄에 규칙 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기(`rules.py`)를 걸어 맞대고, Windows 에서는 실행 권한 칸을 뺀다. `gen_shipcore_rules_cases.py` 는 그리기·중화·채우기·누출, 카드 하네스, local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, lite 고르기, 표의 Python 결과를 `crates/pm-core/tests/fixtures/shipcore_rules_cases.hex` 로 적는다(묶음 10개). Python 판과 다르게 가는 입력(core 경로 읽기)은 파이썬으로만 돌려 수를 찍고, 대상 함수마다 옮기지 않는 줄을 뺀 지나지 않은 줄 수와 합계를 찍는다. 0줄 묶음이나 지나지 않은 줄이 있으면 rc 1. `--check` 는 저장소 자료와 바이트로 견준다. 어느 OS 에서 만들어도 같은 바이트다 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다 |
 | `gen_round_form_cases.py` | `crates/pm-core/tests/fixtures/round_form_cases.hex` 를 다시 만든다 |
@@ -144,6 +145,21 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 - 인자 해석 오류 문구의 키 표 갈래: 두 판 종료 코드 2, 표준 출력 같음, Python 표준 오류가 `사용법: local_conf.py --keys [--json]` 한
   줄이고 Rust 표준 오류가 clap 오류 꼴이면 두 표준 오류를 같은 자리 표시로 바꾼다(Rust 판은 clap 인자 꼴, 설계 D12).
 - 시각 규칙은 두지 않는다. 두 드라이버의 고정 시각으로 `generated_at`·`started`·할 일 `created`·보관 폴더 날짜·`pm_state.md` 날짜가 같다.
+
+## 부트스트랩 규칙 (T-1140)
+
+- 명령 표기(9단계 표기 바꾸기까지): Python 표준 출력·오류의 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py` 와
+  `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다. Rust 글은 앞 티켓 공용 옛 꼴 둘(main-참조 해소
+  `python3 .project_manager/tools/pm_config.py task branch …`, 검증 절 `pm-config verify …`)만 `pm` 표기로 보고 나머지는 그대로
+  맞댄다. Python 환경 줄의 ` · python=<…>` 몫과 Python JSON `environment` 의 `python`·`python_argv`·`python_source` 칸도 이 규칙으로
+  뺀다(설계 D14·D15).
+- KST 시각: 머리 줄과 JSON `timestamp` 가 두 실행에서 다르고 그 차가 2분 안일 때만 Python 값을 Rust 값으로 둔다.
+- 기록 시각: `YYYY-MM-DDTHH:MM:SS+00:00` 꼴만 본다. 사례 시작 사본의 대여 기록에 있던 값은 두 판이 같아야 하고, 새로 생긴 값(대여 기록
+  `started`, JSON `task.started`, 다른 창 글의 task 시작)만 차례대로 Python 값을 Rust 값으로 둔다.
+- 현지 날짜: 그 단계 TZ 로 잰 두 실행 날짜가 다를 때만 끝 상태 pm_state 의 Python 실행 날짜를 Rust 실행 날짜로 둔다.
+- 옮기지 않는 키의 부트스트랩 갈래: 같은 홈에서 Rust `pm board lint` 의 모르는 키 줄이 `runtime.py` 하나뿐일 때만 Rust 글의 lint 수와
+  막는 lint 경고의 총계·대표 항목에서 그 몫 하나를 뺀다.
+- 인자 해석 오류 문구의 프로그램 이름에 `pm_bootstrap.py` 를 더한다.
 
 ## 판정
 

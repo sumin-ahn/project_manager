@@ -195,6 +195,17 @@ pub fn now_local_compact(clock: &dyn Clock) -> Result<String, EngineError> {
     Ok(format!("{}_{}", date.replace('-', ""), time.replace(':', "")))
 }
 
+/// 부트스트랩 머리 시각의 고정 오프셋(KST, +09:00). `TZ` 와 상관없다(5단계 초안 8.3).
+const KST_OFFSET_SECONDS: i32 = 9 * 3_600;
+/// `YYYY-MM-DDTHH:MM` 의 길이.
+const MINUTE_TEXT_LENGTH: usize = 16;
+
+/// Python `datetime.now(tz=clock.KST).strftime("%Y-%m-%d %H:%M KST")` — `2026-12-11 12:37 KST`.
+pub fn kst_minute_text(clock: &dyn Clock) -> String {
+    let text = iso_seconds(clock.now(), KST_OFFSET_SECONDS);
+    format!("{} KST", text[..MINUTE_TEXT_LENGTH].replacen('T', " ", 1))
+}
+
 /// `datetime.now(timezone.utc).strftime("%Y%m%d")`.
 pub fn utc_date_digits(clock: &dyn Clock) -> String {
     now_utc(clock)[..DATE_TEXT_LENGTH].replace('-', "")
@@ -363,6 +374,16 @@ mod tests {
             assert_eq!(today_local(&clock).unwrap(), date);
         }
         assert_eq!(today_local(&FailingClock).unwrap_err().kind, "OSError");
+    }
+
+    /// 부트스트랩 머리 시각은 현지 오프셋(`TZ`)을 묻지 않는 고정 KST 다(R5-04 3.5절, 측정 c16a·c16b). UTC+14·UTC-11 시계에서도 같다.
+    #[test]
+    fn kst_minute_text_ignores_the_local_offset() {
+        for offset in [50_400, -39_600, 0] {
+            let clock = FixedClock { at: at(1_796_960_220), offset };
+            assert_eq!(kst_minute_text(&clock), "2026-12-11 12:37 KST");
+        }
+        assert_eq!(kst_minute_text(&FailingClock), "1970-01-01 09:00 KST");
     }
 
     /// 기대 글은 Python 3.12 `datetime.fromtimestamp(t, timezone.utc).isoformat(...)` 실측이다.

@@ -340,6 +340,9 @@ pub enum FetchFallback<'a> {
     Rebase { slot: &'a str, parent: &'a str },
     /// 저장소 등록(`repo add`)의 bare 설정(R3-05, PM 확인 P1).
     RepoAdd { bare: &'a Path },
+    /// 부트스트랩 최신 맞추기(R5-04, P7·PM 판단 K2). 경고 줄을 쓰지 않고(보고의 "⚠ fetch 실패" 가 알린다), 시간 초과도 fetch
+    /// 실패와 같게 Ok(false) 다(네트워크가 멈춘 곳에서도 세션을 연다).
+    Freshness,
 }
 
 /// 받은 글(표준 출력 뒤 표준 오류)의 앞뒤 공백을 떼고 앞 200 글자.
@@ -350,7 +353,10 @@ pub(crate) fn received_excerpt(output: &crate::git::GitOutput) -> String {
 /// 설계 U1. `git fetch origin` 의 종료 코드가 0 이 아니면 Python 과 같은 경고를 표준 오류에 쓰고 Ok(false). 시간 초과·git 없음·
 /// 띄우기 실패는 엔진 오류다. 이 티켓에서 git 실패를 경고로 바꾸는 유일한 함수다.
 pub fn fetch_origin_or_warn(ctx: &Ctx, git: &SlotGit, fallback: FetchFallback) -> Result<bool, SlotOpError> {
-    let output = git.run(&["fetch", "origin"])?;
+    let output = match git.run(&["fetch", "origin"]) {
+        Err(GitError::Timeout { .. }) if matches!(fallback, FetchFallback::Freshness) => return Ok(false),
+        result => result?,
+    };
     if output.code == 0 {
         return Ok(true);
     }
@@ -386,6 +392,7 @@ pub fn fetch_origin_or_warn(ctx: &Ctx, git: &SlotGit, fallback: FetchFallback) -
              origin` 으로 origin/* 채우면 라이브 시험 통과 조건의 baseline(origin/main)이 해소된다.",
             display(bare)
         ),
+        FetchFallback::Freshness => return Ok(false),
     };
     ctx.out.err_line(&warning);
     Ok(false)

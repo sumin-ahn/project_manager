@@ -151,6 +151,15 @@ pub fn render(value: &VerifyValue) -> String {
     }
 }
 
+/// Python `repo_protection._FACADE_PROG` — 안내 글의 명령 표기(9단계 교체에서 바꾼다). `pm config verify` 와 부트스트랩 검증 절이
+/// 같은 글을 쓴다(R5-04 K4).
+pub const FACADE_PROG: &str = "pm-config";
+
+/// Python `config_verify._set_commands(target)` — 검증 값을 정하는 두 명령(`none` 과 `command: <명령>`).
+pub fn set_commands(target: &str) -> String {
+    format!("`{FACADE_PROG} verify {target} none` 또는 `{FACADE_PROG} verify {target} \"command: <명령>\"`")
+}
+
 /// `effective(slot_text, repo_text)` — 슬롯 층 다음 저장소 층. 한 층의 값(`none` 포함)이 아래 층을 가린다. 슬롯 글이 틀리면
 /// 저장소 글을 읽지 않고 멈춘다.
 pub fn effective(slot_text: Option<&str>, repo_text: Option<&str>) -> Result<Resolved, VerifyNotationError> {
