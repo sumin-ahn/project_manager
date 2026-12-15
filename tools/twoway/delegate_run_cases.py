@@ -26,6 +26,8 @@ import fake_harness
 
 CASE_NAME = "위임 실행"
 CASES_FILE = Path(__file__).resolve().parent / "cases" / "stage4-r409.json"
+# 사례가 남긴 프로세스가 끝나기를 기다리는 한도(초, Windows).
+LEFT_PROCESS_WAIT_SEC = 10
 BASE_CONF = (
     "delegate.developer.harness=codex\ndelegate.developer.model=gpt-x\ndelegate.architect.harness=codex\n"
     "delegate.architect.model=gpt-x\ndelegate.code-reviewer.harness=codex\ndelegate.code-reviewer.model=gpt-x\n"
@@ -137,17 +139,40 @@ def live_pids(state: Path) -> int:
     pids = (state / "pids").read_text(encoding="ascii").split() if (state / "pids").exists() else []
     if (state / "grandchild.pid").exists():
         pids.append((state / "grandchild.pid").read_text(encoding="ascii").strip())
-    alive = 0
+    return sum(1 for pid in pids if pid_alive(pid))
+
+
+def pid_alive(pid: str) -> bool:
+    """그 pid 의 프로세스가 살아 있는가(좀비는 죽은 것으로 센다). Windows 의 `os.kill(pid, 0)` 은 생존 확인이 아니라 Ctrl+C 보내기다."""
+    if os.name == "nt":
+        listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True)
+        return f'"{pid}"' in listed.stdout
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+    stat_file = Path(f"/proc/{pid}/stat")
+    return not (stat_file.exists()
+                and stat_file.read_text(encoding="utf-8", errors="replace").rsplit(") ", 1)[-1].startswith("Z"))
+
+
+def end_left_processes(state: Path) -> None:
+    """사례가 남긴 가짜 하네스와 손자를 끝낸다. Windows 는 살아 있는 프로세스의 현재 폴더를 지우지 못하므로 죽을 때까지 기다린다."""
+    pids = (state / "pids").read_text(encoding="ascii").split() if (state / "pids").exists() else []
+    if (state / "grandchild.pid").exists():
+        pids.append((state / "grandchild.pid").read_text(encoding="ascii").strip())
     for pid in pids:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", pid], capture_output=True)
+            continue
         try:
-            os.kill(int(pid), 0)
+            os.kill(int(pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
-            continue
-        stat_file = Path(f"/proc/{pid}/stat")
-        if stat_file.exists() and stat_file.read_text(encoding="utf-8", errors="replace").rsplit(") ", 1)[-1].startswith("Z"):
-            continue
-        alive += 1
-    return alive
+            pass
+    if os.name == "nt":
+        deadline = time.monotonic() + LEFT_PROCESS_WAIT_SEC
+        while time.monotonic() < deadline and any(pid_alive(pid) for pid in pids):
+            time.sleep(0.1)
 
 
 def collect_state(home: Path, slot: Path, state: Path, head_before: str, board_before: str, environment: dict[str, str]) -> dict:
@@ -223,11 +248,7 @@ def run_side(side: str, case: dict, folder: Path, tools: Path, rust_pm: Path, fa
         "state": json.loads(normalize(json.dumps(collect_state(home, slot, state, head_before, board_before, environment),
                                                  ensure_ascii=False, sort_keys=True))),
     }
-    for pid in ((state / "pids").read_text(encoding="ascii").split() if (state / "pids").exists() else []):
-        try:
-            os.kill(int(pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError, AttributeError):
-            pass
+    end_left_processes(state)
     dprep_drive.remove_tree(folder)
     return result
 

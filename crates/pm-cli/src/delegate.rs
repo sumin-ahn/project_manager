@@ -47,7 +47,7 @@ use pm_infra::harness::delegate_transport::{
 };
 use pm_infra::harness::watchdog::HARNESS_CAP_MARGIN_SEC;
 use pm_infra::out::Out;
-use pm_infra::paths::{display, home_at, owns_real_board, resolve_lenient, resolve_pm_home_for_repo};
+use pm_infra::paths::{display, display_typed, home_at, owns_real_board, resolve_lenient, resolve_pm_home_for_repo};
 use pm_infra::process::{InterruptGuard, SystemClock};
 use pm_infra::stores::{local_config, ConfError};
 use pm_infra::worktree_pool::slot_worktree_at;
@@ -269,7 +269,7 @@ fn run_checked(ctx: &Ctx, args: &RunArgs, cwd: &Path, guard: &InterruptGuard) ->
     if args.cluster.is_none() {
         let located = ctx.cwd.join(&prompt_file);
         if !pm_infra::fs::is_file(&located).map_err(EngineError::from)? {
-            out.err_line(&format!("오류: --prompt-file 이 없음: {}", display(&prompt_file)));
+            out.err_line(&format!("오류: --prompt-file 이 없음: {}", display_typed(&prompt_file)));
             return Ok(Exit::Rejected);
         }
         let read_target = resolve_lenient(&located)?;

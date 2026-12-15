@@ -89,6 +89,18 @@ fn json_list(items: &[String]) -> String {
 }
 
 /// 짧은 요약 값(FNV-1a 64비트, 16진 12자). 두 판이 같은 가짜 하네스를 쓰므로 같은 입력은 같은 값이다.
+/// `\r\n` 을 `\n` 으로 접는다.
+fn fold_crlf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for (index, byte) in data.iter().enumerate() {
+        if *byte == b'\r' && data.get(index + 1) == Some(&b'\n') {
+            continue;
+        }
+        out.push(*byte);
+    }
+    out
+}
+
 fn digest(data: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in data {
@@ -291,6 +303,9 @@ fn main() -> ExitCode {
             Err(error) => format!("{{\"error\": {}}}", json_text(&format!("{:?}", error.kind()))),
         };
     }
+    // Windows 의 Python 판은 텍스트 모드로 프롬프트를 보내 `\n` 이 `\r\n` 이 된다(R4-06 다른 동작 D14). 두 판을 맞대는 길이와 해시는
+    // 줄 끝을 `\n` 으로 접은 바이트로 잰다(Rust 판은 `\n` 그대로 보내 접을 것이 없다).
+    let recorded_stdin = if cfg!(windows) { fold_crlf(&stdin) } else { stdin.clone() };
     let env_keys: BTreeSet<String> = std::env::vars_os().map(|(key, _)| key.to_string_lossy().into_owned()).collect();
     let cwd = std::env::current_dir().map(|path| path.display().to_string()).unwrap_or_default();
     append(
@@ -301,8 +316,8 @@ fn main() -> ExitCode {
             json_list(args),
             json_text(&cwd),
             json_list(&env_keys.into_iter().collect::<Vec<_>>()),
-            stdin.len(),
-            json_text(&digest(&stdin)),
+            recorded_stdin.len(),
+            json_text(&digest(&recorded_stdin)),
             json_text(&mode)
         ),
     );

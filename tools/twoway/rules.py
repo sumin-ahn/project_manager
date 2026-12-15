@@ -5,6 +5,9 @@
 
 - 규칙 1 줄 끝: Windows 에서 Python 텍스트 출력은 `\\n` 을 `\\r\\n` 으로 바꾼다. Python 쪽만 되돌린다
   (Rust 가 `\\r\\n` 을 내면 그대로 차이로 남는다). Windows 밖에서는 적용하지 않는다.
+- Windows ctypes 오류 글의 마침표: Windows 의 Python 판은 파일을 Win32 호출(ctypes)로 열어, 그 실패 글이 시스템 글 끝의 마침표를
+  그대로 둔다(`[WinError 5] 액세스가 거부되었습니다.: '경로'`). Rust 판은 CPython 의 OS 오류처럼 마침표를 뗀다. Python 표준 오류의
+  `[WinError N] 글.: '` 에서 그 마침표만 지운다(Rust 표준 오류에 같은 꼴이 있으면 걸지 않는다).
 - 규칙 2 YAML 오류 문구: PyYAML 의 여러 줄 오류 문구와 Rust 의 한 줄 문구는 경고 줄 괄호
   `(ScannerError: …)` 안만 다르다. 양쪽 괄호 안을 같은 자리 표시로 바꾼다. 엄격 읽기가 잡지 않은 YAML 오류도 이 규칙이
   본다(T-1113): 종료 코드 1, 표준 출력 같음, Python 표준 오류가 PyYAML 예외(`yaml.` 으로 시작하는 예외 이름)로 끝나는
@@ -117,6 +120,7 @@ import os
 import re
 
 RULE_LINE_ENDING = "줄 끝"
+RULE_CTYPES_ERROR_DOT = "Windows ctypes 오류 글의 마침표"
 RULE_YAML_ERROR_TEXT = "YAML 오류 문구"
 RULE_ENGINE_ERROR_LINE = "엔진 오류 줄"
 RULE_PARSE_ERROR_TEXT = "인자 해석 오류 문구"
@@ -148,7 +152,7 @@ RULE_NOT_GIT_TARGET = "git 저장소가 아닌 설치 대상"
 RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
-RULE_NAMES = (RULE_LINE_ENDING, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
+RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
               RULE_HOOK_MODEL, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
@@ -174,6 +178,8 @@ _YAML_ENGINE_LINE_RE = re.compile(
     r"\[엔진 오류\] (ScannerError|ParserError|ComposerError|ConstructorError|ReaderError): [^\n]*\n\Z"
 )
 _YAML_TRACEBACK_PLACEHOLDER = "<YAML 예외 {}>\n"
+# `[WinError N] 글.: '경로'` 의 글 끝 마침표(ctypes 로 만든 OS 오류의 꼴).
+_CTYPES_ERROR_DOT_RE = re.compile(r"(\[WinError \d+\] [^\n\[\]:']*[^\n\[\]:'.])\.(: ')")
 _TRACEBACK_RE = re.compile(
     r"Traceback \(most recent call last\):\n(?:[ \t][^\n]*\n)*(?:[A-Za-z_][A-Za-z0-9_]*\.)*((?:[A-Za-z]+Error|TimeoutExpired): [^\n]*)\n"
 )
@@ -548,6 +554,10 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
         return None
     python_text = _line_ending(python_stderr, applied).decode("utf-8", "replace")
     rust_text = rust_stderr.decode("utf-8", "replace")
+    undotted = _CTYPES_ERROR_DOT_RE.sub(r"\1\2", python_text)
+    if undotted != python_text and _CTYPES_ERROR_DOT_RE.search(rust_text) is None:
+        applied.add(RULE_CTYPES_ERROR_DOT)
+        python_text = undotted
     if (returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text)
             and _CLAP_ERROR_RE.match(rust_text)):
         applied.add(RULE_PARSE_ERROR_TEXT)
@@ -1462,6 +1472,15 @@ def self_check() -> int:
         (explain(b"", "usage: pm_handoff.py [-h]\npm_handoff.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
     ]
+    # Windows ctypes 오류 글의 마침표: `[WinError N] 글.: '` 의 마침표만. 다른 글이 다르거나 그 꼴이 아니면 설명하지 않는다.
+    dot_py = "오류: 읽기 실패: x (PermissionError: [WinError 5] 액세스가 거부되었습니다.: 'D:\\\\h\\\\local.conf')\n".encode()
+    dot_rs = "오류: 읽기 실패: x (PermissionError: [WinError 5] 액세스가 거부되었습니다: 'D:\\\\h\\\\local.conf')\n".encode()
+    cases.extend([
+        (explain(b"", dot_py, b"", dot_rs, 1), [RULE_CTYPES_ERROR_DOT]),
+        (explain(b"", dot_py, b"", dot_rs.replace(b"x (", b"y ("), 1), None),
+        (explain(b"", dot_py, b"", dot_py, 1), None),
+        (explain(b"", "a.: 'x'\n".encode(), b"", "a: 'x'\n".encode(), 1), None),
+    ])
     for index, (got, want) in enumerate(cases):
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")

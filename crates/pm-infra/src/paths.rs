@@ -164,6 +164,13 @@ pub fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// 사용자가 준 경로 글의 표시 — 파이썬 `str(Path(글))` 처럼 Windows 에서는 `/` 도 `\` 로 적는다(`display` 는 받은 글 그대로라
+/// `dir\sub/file` 이 섞인 채 나온다). pathlib 의 그 밖의 정리(겹친 구분자, `.` 마디)는 하지 않는다.
+pub fn display_typed(path: &Path) -> String {
+    let text = display(path);
+    if cfg!(windows) { text.replace('/', "\\") } else { text }
+}
+
 // ── 경로 해석 ────────────────────────────────────────────────────────────
 
 /// `Path.resolve(strict=False)`. 절대 경로만 받는다(현재 폴더는 `main` 만 읽는다).
@@ -876,6 +883,12 @@ mod tests {
     use pm_pycompat::pyfmt::py_repr_str;
     use std::fs;
     use std::process::Command;
+
+    #[test]
+    fn typed_path_shows_os_separators() {
+        let expected = if cfg!(windows) { "dir\\sub\\file.md" } else { "dir/sub/file.md" };
+        assert_eq!(display_typed(Path::new("dir/sub/file.md")), expected);
+    }
 
     /// 시험 임시 폴더 — Windows `canonicalize` 의 `\\?\` 접두를 뗀 사람 표기(git 은 그 접두를 읽지 못한다).
     fn plain(dir: &TempDir) -> PathBuf {
