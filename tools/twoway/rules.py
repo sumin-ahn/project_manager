@@ -134,6 +134,32 @@
   현지 날짜: 장치가 실행 환경으로 잰 현지 날짜(Python 실행 직전, Rust 실행 직후)가 다를 때만 Python 출력과 두 판이 다른 끝 파일의
   Python 날짜를 Rust 날짜로 바꾼다.
   인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_log.py`·`pm_adr.py`·`contradiction_lint.py`·`domain` 을 더한다.
+- 묶음 종결 묶음의 규칙(R4-13 설계 13장, `close_cases.py`, `explain_close`). 두 판이 따로 지은 홈의 단계마다 (종료 코드, 표준
+  출력, 표준 오류)와 끝 상태를 맞댄다. 규칙은 그 D 번호 동작이 실제로 나는 꼴에서만 건다:
+  D1 옛 인자·복구 인자: Rust 2·표준 출력 없음·표준 오류가 clap 꼴이고 옮기지 않는 인자(`--section`, 복구 인자 넷, `--repo`/`--slot`) 가운데
+  하나를 모르는 인자로 들 때. 그 사례의 Rust 끝 상태는 시작 상태와 같아야 한다(Python 은 받아 돌거나 다른 글로 거절).
+  D3 `.git` 없는 대여 슬롯: 두 판 1, Rust 표준 오류가 `[엔진 오류] RuntimeError: 슬롯 '…' 의 폴더 … 에 `.git` 이 없다` 한 줄이고 Rust 끝 상태가
+  시작 상태와 같을 때.
+  D4 재배치 충돌을 그대로 둠: 두 판 1, 표준 출력 같음, 두 표준 오류가 git 글(G)만 같은 두 꼴(`재배치 충돌 — 원상 복구했다. …: G`,
+  `재배치 충돌 — 그대로 두었다(<트리>). …: G`)일 때. 끝 상태의 작업 트리 칸(상태·index·진행 중 표지·HEAD)과 코드 커밋 목록은 Python 표지가
+  없고 Rust 표지가 `rebase-merge` 하나일 때만 빼고 맞댄다.
+  D5 머지 실패를 그대로 둠: D4 와 같은 꼴(`머지 충돌 — 원상 복구했다(merge --abort). …: G`, `머지 실패 — 그대로 두었다(<트리>). …: G`)에서
+  통합 트리 칸을 Rust 표지가 `MERGE_HEAD` 하나일 때만 뺀다.
+  D6 dry-run 계획 끝까지: dry-run 인자이고 Python 1·Rust 0, Python 표준 오류가 `[5/7]` 남은 변경 막음 두 줄뿐, Rust 표준 오류 없음, Python
+  표준 출력이 Rust 표준 출력의 앞부분이고 나머지에 `git rebase` 계획 줄이 있을 때.
+  D7 커밋 단계가 남은 경로를 올림: Python 1·Rust 0, Python 표준 오류가 `[4/7]` 의 `error: pathspec '…' did not match any file(s) known to git`
+  커밋 실패 두 줄뿐, Python 표준 출력이 Rust 표준 출력의 앞부분일 때. 끝 상태는 맞대지 않고 Rust 묶음 기록이 `status: closed` 인지만 본다.
+  D8 묶음 ID 꼴: `--cluster` 값이 `C-` 로 시작하지 않고 Rust 2·표준 출력 없음·clap 꼴 표준 오류가 `--cluster는 board 묶음 기록 id 형식이어야
+  합니다` 를 들며 Rust 끝 상태가 시작 상태와 같을 때.
+  D10 board 완료 엔진 오류: 두 판 1, Python 표준 출력이 Rust 표준 출력에서 `[2/4]` 의 받아 둔 빈 줄(`  `)을 board 완료 traceback 으로 바꾼
+  꼴이고, Rust 표준 오류가 그 traceback 끝 줄 앞에 `[엔진 오류] ` 를 붙인 한 줄, Python 표준 오류가 board 완료 실패·완료 기록 중단·`[3/7]`
+  세 덩이일 때.
+  D12 `[완료]` 꼬리 건수: Python `[완료] <T> 기록 완료.` 줄의 꼬리를 그 멤버 덩이의 `⚠` 머리 줄 건수로 다시 써서 Rust 줄과 같아질 때.
+  D14 인자 오류 글 꼴: 두 판 2, 표준 출력 같음, Python 표준 오류가 `ticket_finish.py` argparse 오류 꼴, Rust 표준 오류가 clap 오류 꼴일 때.
+  D15 도움말 꼴: 두 판 0, `--help` 인자, Python 표준 출력이 `usage: ticket_finish.py` 로, Rust 표준 출력이 `ticket 완료 시 PM 기록` 으로
+  시작하고 둘 다 dry-run 도움말 글(`묶음 검증 명령은 실제로 실행한다`)을 들 때.
+  완료 시각(맞대기 정규화, 알려진 차이로 세지 않음): board 명세의 `completed_at` 값은 실행한 초라 두 판이 다르다. 같은 파일의 값 수가 같고
+  차가 `CLOSE_TIME_WINDOW_SECONDS` 안일 때만 Python 값을 Rust 값으로 둔다.
 """
 import datetime
 import json
@@ -180,6 +206,17 @@ RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT = "리뷰 집계 티켓 항목 형식 오류
 RULE_SHIPPED_RECORD = "출하 파일 기록"
 RULE_ADAPTER_SOURCE = "어댑터 원본 표기"
 RULE_CHECK_TAIL = "검사 끝 줄"
+RULE_CLOSE_RETIRED_ARGUMENT = "D1 옛 인자·복구 인자"
+RULE_CLOSE_SLOT_WITHOUT_GIT = "D3 .git 없는 대여 슬롯"
+RULE_CLOSE_REBASE_LEFT = "D4 재배치 충돌을 그대로 둠"
+RULE_CLOSE_MERGE_LEFT = "D5 머지 실패를 그대로 둠"
+RULE_CLOSE_DRY_RUN_PLAN = "D6 dry-run 계획 끝까지"
+RULE_CLOSE_COMMIT_STAGES = "D7 커밋 단계가 남은 경로를 올림"
+RULE_CLOSE_CLUSTER_ID_FORM = "D8 묶음 ID 꼴"
+RULE_CLOSE_BOARD_COMPLETE_ENGINE = "D10 board 완료 엔진 오류"
+RULE_CLOSE_FINISHED_TAIL = "D12 [완료] 꼬리 건수"
+RULE_CLOSE_ARGUMENT_TEXT = "D14 인자 오류 글 꼴"
+RULE_CLOSE_HELP = "D15 도움말 꼴"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -188,7 +225,10 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
               RULE_DEST_LINK_REFUSAL, RULE_CARD_PLACE_REFUSAL, RULE_WRITE_OS_ERROR, RULE_RECEIPT_READ_ERROR,
               RULE_RECEIPT_SCHEMA, RULE_NOT_GIT_TARGET, RULE_INIT_CLAP, RULE_CARD_RENDER_SOURCE,
-              RULE_RECEIPT_WARNING_ORDER, RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT, RULE_SHIPPED_RECORD, RULE_ADAPTER_SOURCE, RULE_CHECK_TAIL)
+              RULE_RECEIPT_WARNING_ORDER, RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT, RULE_SHIPPED_RECORD, RULE_ADAPTER_SOURCE, RULE_CHECK_TAIL,
+              RULE_CLOSE_RETIRED_ARGUMENT, RULE_CLOSE_SLOT_WITHOUT_GIT, RULE_CLOSE_REBASE_LEFT,
+              RULE_CLOSE_MERGE_LEFT, RULE_CLOSE_DRY_RUN_PLAN, RULE_CLOSE_COMMIT_STAGES, RULE_CLOSE_CLUSTER_ID_FORM,
+              RULE_CLOSE_BOARD_COMPLETE_ENGINE, RULE_CLOSE_FINISHED_TAIL, RULE_CLOSE_ARGUMENT_TEXT, RULE_CLOSE_HELP)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -1543,6 +1583,274 @@ def adapter_self_check_cases() -> list:
                                version)[1]["receipt"].get("recorded_at"), "x"),
     ]
 
+
+# ── 묶음 종결(R4-13) ──────────────────────────────────────────────────────
+
+CLOSE_TIME_WINDOW_SECONDS = 60
+_CLOSE_RESUME = "  · 종결은 [{}/{}] 에서 멈췄다 — 다시 실행하면 끝난 단계는 건너뛰고 이 단계부터 이어간다.\n"
+_CLOSE_RETIRED_ARGUMENTS = ("--section", "--reconcile-integrated", "--integrated-rev", "--legacy-base-rev", "--user-ack", "--repo", "--slot")
+_CLOSE_UNEXPECTED_RE = re.compile(r"\Aerror: unexpected argument '(--[a-z-]+)' found\n")
+_CLOSE_ARGPARSE_RE = re.compile(r"\Ausage: ticket_finish\.py [^\n]*\n(?:[^\n]*\n)*?ticket_finish\.py: error: [^\n]*\n\Z")
+_CLOSE_CLUSTER_ID_FORM = "error: --cluster는 board 묶음 기록 id 형식이어야 합니다\n"
+# 이 파일 아래쪽에서 `_CLAP_ERROR_RE` 를 느슨한 꼴로 다시 정의하므로(뒤에 붙은 글도 받는다) 종결 규칙은 자기 꼴을 쓴다.
+_CLOSE_CLAP_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
+_CLOSE_SLOT_WITHOUT_GIT_RE = re.compile(r"\A\[엔진 오류\] RuntimeError: 슬롯 '[^'\n]+' 의 폴더 [^\n]* 에 `\.git` 이 없다 — [^\n]*\n\Z")
+_CLOSE_DRY_RESIDUE_RE = re.compile(r"\A\n\[중단\] 작업 트리에 남은 변경이 있어 재배치하지 않는다 \([0-9]+건 · [^\n]*\) — 앞 단계가 커밋하지 못한 경로를 확인하라\.\n\Z")
+_CLOSE_PATHSPEC_RE = re.compile(r"\A\n\[중단\] T-[0-9]+ 커밋 실패 \(rc=1\): error: pathspec '[^'\n]+' did not match any file\(s\) known to git\n\Z")
+_CLOSE_REBASE_PY = "\n[중단] 재배치 충돌 — 원상 복구했다. 충돌을 해소한 뒤 다시 실행하라: "
+_CLOSE_REBASE_RS_RE = re.compile(r"\A\n\[중단\] 재배치 충돌 — 그대로 두었다\([^\n]*\)\. 그 트리에서 충돌을 해소해 `git rebase --continue` 로 끝내거나 `git rebase --abort` 로 되돌린 뒤 다시 실행하라: ")
+_CLOSE_MERGE_PY = "\n[중단] 머지 충돌 — 원상 복구했다(merge --abort). 충돌을 해소한 뒤 다시 실행하라: "
+_CLOSE_MERGE_RS_RE = re.compile(r"\A\n\[중단\] 머지 실패 — 그대로 두었다\([^\n]*\)\. 그 트리에서 충돌을 해소해 커밋하거나 `git merge --abort` 로 되돌린 뒤 다시 실행하라: ")
+_CLOSE_BOARD_STEP = "[2/4] board.py complete...\n"
+_CLOSE_TRACEBACK_TAIL_RE = re.compile(r"  Traceback \(most recent call last\):\n(?:[^\n]*\n)*?([A-Za-z_.]*Error: [^\n]*)\n\Z")
+_CLOSE_RECORD_ABORT_RE = re.compile(r"\A\n\[중단\] board\.py complete 실패 \(rc=1\)\. log/current\.md 는 이미 편집됐다\.\n\n\[중단\] T-[0-9]+ 완료 기록이 중단됐다 \(rc=1\) — [^\n]*\n\Z")
+_CLOSE_TAIL_RE = re.compile(r"^\[완료\] (T-[0-9]+) 기록 완료\.[^\n]*$", re.M)
+_CLOSE_WARNING_COUNT_RE = re.compile(r"^\s*⚠ (?:\[[^\]\n]*\] )?(남은 미스테이지 변경|스코프 밖 staged) ([0-9]+)건", re.M)
+_CLOSE_COMPLETED_AT_RE = re.compile(r"completed_at: '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\+00:00'")
+_CLOSE_WORK_KEYS = ("work status", "work index", "work markers", "work head")
+_CLOSE_INTEGRATION_KEYS = ("integration status", "integration index", "integration markers")
+
+
+def _close_finished_tail(stdout: str) -> str:
+    """D12 — 멤버 덩이마다 `[완료]` 꼬리를 그 덩이의 `⚠` 머리 줄 건수로 다시 쓴다."""
+    segments = stdout.split("[ticket_finish] ")
+    for index, segment in enumerate(segments[1:], start=1):
+        counts = {"남은 미스테이지 변경": 0, "스코프 밖 staged": 0}
+        for kind, count in _CLOSE_WARNING_COUNT_RE.findall(segment):
+            counts[kind] += int(count)
+        unstaged, staged = counts["남은 미스테이지 변경"], counts["스코프 밖 staged"]
+        tail = "" if unstaged + staged == 0 else f" ⚠ 남은 미스테이지 변경 {unstaged}건 · 스코프 밖 staged {staged}건 — 위 [3/4] 목록 확인."
+        segments[index] = _CLOSE_TAIL_RE.sub(lambda found: f"[완료] {found.group(1)} 기록 완료.{tail}", segment)
+    return "[ticket_finish] ".join(segments)
+
+
+def _close_seconds(stamp: str) -> float:
+    return datetime.datetime.fromisoformat(stamp).timestamp()
+
+
+def _close_completed_times(python_state: dict, rust_state: dict) -> None:
+    """완료 시각 — 같은 명세의 `completed_at` 값 수가 같고 차가 창 안이면 Python 값을 Rust 값으로 둔다(제자리 고침)."""
+    for key, python_text in list(python_state.get("tickets", {}).items()):
+        rust_text = rust_state.get("tickets", {}).get(key)
+        if rust_text is None or python_text == rust_text:
+            continue
+        python_times = _CLOSE_COMPLETED_AT_RE.findall(python_text)
+        rust_times = _CLOSE_COMPLETED_AT_RE.findall(rust_text)
+        if not python_times or len(python_times) != len(rust_times):
+            continue
+        if any(abs(_close_seconds(a) - _close_seconds(b)) > CLOSE_TIME_WINDOW_SECONDS for a, b in zip(python_times, rust_times)):
+            continue
+        replaced = iter(rust_times)
+        python_state["tickets"][key] = _CLOSE_COMPLETED_AT_RE.sub(lambda _found: f"completed_at: '{next(replaced)}+00:00'", python_text)
+
+
+def _close_run(python: dict, rust: dict, applied: set[str]) -> str | None:
+    """단계 하나의 두 판 결과 — 같거나 규칙으로 설명되면 끝 상태 처리 방식("맞댐", "Rust 그대로", "작업 트리 남김", "통합 트리 남김",
+    "Rust 완료"), 아니면 None."""
+    argv = python["argv"]
+    p_rc, p_out, p_err = python["rc"], python["out"], python["err"]
+    r_rc, r_out, r_err = rust["rc"], rust["out"], rust["err"]
+    tail = _close_finished_tail(p_out)
+    if tail != p_out and tail == r_out:
+        applied.add(RULE_CLOSE_FINISHED_TAIL)
+        p_out = tail
+    if (p_rc, p_out, p_err) == (r_rc, r_out, r_err):
+        return "맞댐"
+    unexpected = _CLOSE_UNEXPECTED_RE.match(r_err)
+    if r_rc == PARSE_ERROR_EXIT_CODE and r_out == "" and _CLOSE_CLAP_RE.match(r_err):
+        if unexpected and unexpected.group(1) in _CLOSE_RETIRED_ARGUMENTS and unexpected.group(1) in argv:
+            applied.add(RULE_CLOSE_RETIRED_ARGUMENT)
+            return "Rust 그대로"
+        cluster = argv[argv.index("--cluster") + 1] if "--cluster" in argv[:-1] else None
+        if r_err.startswith(_CLOSE_CLUSTER_ID_FORM) and cluster is not None and not cluster.startswith("C-"):
+            applied.add(RULE_CLOSE_CLUSTER_ID_FORM)
+            return "Rust 그대로"
+        if p_rc == PARSE_ERROR_EXIT_CODE and p_out == "" and _CLOSE_ARGPARSE_RE.match(p_err):
+            applied.add(RULE_CLOSE_ARGUMENT_TEXT)
+            return "맞댐"
+    if ((p_rc, r_rc) == (0, 0) and "--help" in argv and p_err == r_err == "" and p_out.startswith("usage: ticket_finish.py")
+            and r_out.startswith("ticket 완료 시 PM 기록") and all("묶음 검증 명령은 실제로 실행한다" in text for text in (p_out, r_out))):
+        applied.add(RULE_CLOSE_HELP)
+        return "맞댐"
+    if (p_rc, r_rc) == (1, 1) and _CLOSE_SLOT_WITHOUT_GIT_RE.match(r_err) and p_out.startswith(r_out):
+        applied.add(RULE_CLOSE_SLOT_WITHOUT_GIT)
+        return "Rust 그대로"
+    if (p_rc, r_rc) == (1, 0) and r_err == "" and r_out.startswith(p_out):
+        rest = r_out[len(p_out):]
+        if ({"--dry-run", "--dry"} & set(argv) and p_err.endswith(_CLOSE_RESUME.format(5, 7))
+                and _CLOSE_DRY_RESIDUE_RE.match(p_err[:-len(_CLOSE_RESUME.format(5, 7))]) and " git rebase " in rest
+                and rest.endswith(" 종결 계획만 출력했다.\n")):
+            applied.add(RULE_CLOSE_DRY_RUN_PLAN)
+            return "맞댐"
+        if (p_err.endswith(_CLOSE_RESUME.format(4, 7)) and _CLOSE_PATHSPEC_RE.match(p_err[:-len(_CLOSE_RESUME.format(4, 7))])
+                and rest.endswith(" 종결 완료.\n")):
+            applied.add(RULE_CLOSE_COMMIT_STAGES)
+            return "Rust 완료"
+    if (p_rc, r_rc) == (1, 1) and p_out == r_out:
+        rebase = _CLOSE_REBASE_RS_RE.match(r_err)
+        if rebase and p_err.startswith(_CLOSE_REBASE_PY) and p_err[len(_CLOSE_REBASE_PY):] == r_err[rebase.end():]:
+            applied.add(RULE_CLOSE_REBASE_LEFT)
+            return "작업 트리 남김"
+        merge = _CLOSE_MERGE_RS_RE.match(r_err)
+        if merge and p_err.startswith(_CLOSE_MERGE_PY) and p_err[len(_CLOSE_MERGE_PY):] == r_err[merge.end():]:
+            applied.add(RULE_CLOSE_MERGE_LEFT)
+            return "통합 트리 남김"
+    if (p_rc, r_rc) == (1, 1) and _CLOSE_BOARD_STEP in r_out and r_out.endswith(_CLOSE_BOARD_STEP + "  \n"):
+        prefix = r_out[:-len("  \n")]
+        traceback = _CLOSE_TRACEBACK_TAIL_RE.match(p_out[len(prefix):]) if p_out.startswith(prefix) else None
+        exception = traceback.group(1).split(": ", 1) if traceback else None
+        if (exception and r_err == f"[엔진 오류] {exception[0].rsplit('.', 1)[-1]}: {exception[1]}\n" and p_err.endswith(_CLOSE_RESUME.format(3, 7))
+                and _CLOSE_RECORD_ABORT_RE.match(p_err[:-len(_CLOSE_RESUME.format(3, 7))])):
+            applied.add(RULE_CLOSE_BOARD_COMPLETE_ENGINE)
+            return "맞댐"
+    return None
+
+
+def _close_completed_end(state: dict) -> str | None:
+    """D7 처럼 Rust 만 끝까지 간 사례의 끝 상태 확인 — 묶음 기록 closed, 네 저장소 깨끗, 진행 중 표지 없음, 작업 트리는 묶음 브랜치,
+    멤버마다 log 머리 기록 하나, 코드에 묶음 머지 커밋. 어긋난 것의 이름(없으면 None)."""
+    if "status: closed" not in state["tickets"].get("clusters/C-rc.md", ""):
+        return "묶음 기록이 closed 가 아니다"
+    for name in ("home", "board", "work", "integration"):
+        if state.get(f"{name} status") != "" or state.get(f"{name} index") != "" or state.get(f"{name} markers") != []:
+            return f"{name} 이 깨끗하지 않다"
+    if state.get("work head") != "task/rc":
+        return "작업 트리 HEAD"
+    for ticket in ("T-0007", "T-0008"):
+        if state["log"].count(f"| [[{ticket}]] — ") != 1:
+            return f"{ticket} log 머리 기록 수"
+    if [commit["message"] for commit in state.get("code commits", [])][-1:] != ["C-rc merge — rc\n"]:
+        return "코드 머지 커밋"
+    return None
+
+
+def explain_close(python: dict, rust: dict) -> tuple[str, list[str] | None, str | None]:
+    """묶음 종결 사례 하나(`close_cases.run_side` 의 두 결과)의 판정 — (판정, 적용한 규칙, 다른 것)."""
+    applied: set[str] = set()
+    if len(python["runs"]) != len(rust["runs"]):
+        return "설명 안 된 차이", None, "단계 수"
+    modes = []
+    for index, (python_run, rust_run) in enumerate(zip(python["runs"], rust["runs"])):
+        mode = _close_run(python_run, rust_run, applied)
+        if mode is None:
+            return "설명 안 된 차이", None, f"단계 {index} 출력·종료 코드"
+        modes.append(mode)
+    python_end = json.loads(json.dumps(python["end"]))
+    rust_end = json.loads(json.dumps(rust["end"]))
+    _close_completed_times(python_end, rust_end)
+    if "Rust 그대로" in modes:
+        python_end, python_label = rust["start"], "Rust 시작 상태"
+    else:
+        python_label = "Python 끝 상태"
+    if "Rust 완료" in modes:
+        problem = _close_completed_end(rust_end)
+        if problem is not None:
+            return "설명 안 된 차이", None, f"D7 뒤 Rust 끝 상태: {problem}"
+        python_end = rust_end
+    if "작업 트리 남김" in modes:
+        if python_end.get("work markers") != [] or rust_end.get("work markers") != ["rebase-merge"]:
+            return "설명 안 된 차이", None, "D4 진행 중 표지"
+        for key in (*_CLOSE_WORK_KEYS, "code commits"):
+            python_end.pop(key, None)
+            rust_end.pop(key, None)
+    if "통합 트리 남김" in modes:
+        if python_end.get("integration markers") != [] or rust_end.get("integration markers") != ["MERGE_HEAD"]:
+            return "설명 안 된 차이", None, "D5 진행 중 표지"
+        for key in _CLOSE_INTEGRATION_KEYS:
+            python_end.pop(key, None)
+            rust_end.pop(key, None)
+    if python_end != rust_end:
+        differing = sorted(key for key in set(python_end) | set(rust_end) if python_end.get(key) != rust_end.get(key))
+        return "설명 안 된 차이", None, f"끝 상태({python_label}) {differing}"
+    if not applied:
+        return "같음", None, None
+    return "알려진 차이", [name for name in RULE_NAMES if name in applied], None
+
+
+def _close_self_check_pairs() -> list:
+    """묶음 종결 규칙의 자체 시험 쌍 — 설명할 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
+    state = {"tickets": {"clusters/C-rc.md": "status: closed\n"}, "work markers": [], "integration markers": []}
+
+    def side(runs, end=state, start=state):
+        return {"runs": runs, "end": end, "start": start}
+
+    def run(argv, rc, out, err):
+        return {"argv": argv, "rc": rc, "out": out, "err": err}
+
+    finish = ["--cluster", "C-rc", "--task", "t1"]
+    clap = "error: unexpected argument '--section' found\n\nUsage: pm finish\n\nFor more information, try '--help'.\n"
+    resume5, resume4, resume3 = (_CLOSE_RESUME.format(n, 7) for n in (5, 4, 3))
+    residue = "\n[중단] 작업 트리에 남은 변경이 있어 재배치하지 않는다 (1건 · {W}/w) — 앞 단계가 커밋하지 못한 경로를 확인하라.\n"
+    tail_py = "[ticket_finish] T-1\n  ⚠ 남은 미스테이지 변경 1건 — x\n[완료] T-1 기록 완료. ⚠ 남은 미스테이지 변경 1건 · 스코프 밖 staged 0건 — 위 [3/4] 목록 확인.\n" \
+              "[ticket_finish] T-2\n  ✓ 없음\n[완료] T-2 기록 완료. ⚠ 남은 미스테이지 변경 1건 · 스코프 밖 staged 0건 — 위 [3/4] 목록 확인.\n"
+    tail_rs = tail_py.replace("[완료] T-2 기록 완료. ⚠ 남은 미스테이지 변경 1건 · 스코프 밖 staged 0건 — 위 [3/4] 목록 확인.", "[완료] T-2 기록 완료.")
+    git_text = "자동 병합: src/b.py\n"
+    rebase_rs = ("\n[중단] 재배치 충돌 — 그대로 두었다({W}/w). 그 트리에서 충돌을 해소해 `git rebase --continue` 로 끝내거나 `git rebase --abort` 로 "
+                 "되돌린 뒤 다시 실행하라: ")
+    left = dict(state, **{"work markers": ["rebase-merge"]})
+    tb = "  Traceback (most recent call last):\n  File \"x\", line 1\nFileExistsError: [Errno 17] File exists: 'd'\n"
+    closed = dict(state, log="| [[T-0007]] — a\n| [[T-0008]] — b\n", **{"work head": "task/rc", "code commits": [{"message": "C-rc merge — rc\n"}]},
+                  **{f"{name} {kind}": "" for name in ("home", "board", "work", "integration") for kind in ("status", "index")},
+                  **{f"{name} markers": [] for name in ("home", "board")})
+    abort = ("\n[중단] board.py complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n\n[중단] T-1 완료 기록이 중단됐다 (rc=1) — 위 사유.\n")
+    return [
+        (explain_close(side([run(finish, 0, tail_py, "")]), side([run(finish, 0, tail_rs, "")]))[:2], ("알려진 차이", [RULE_CLOSE_FINISHED_TAIL])),
+        (explain_close(side([run(finish, 0, tail_py, "")]), side([run(finish, 0, tail_py, "")]))[:2], ("같음", None)),
+        (explain_close(side([run(finish, 0, tail_py, "")]), side([run(finish, 0, tail_rs.replace("T-2 기록 완료.", "T-2 기록 완료. x"), "")]))[0],
+         "설명 안 된 차이"),
+        (explain_close(side([run([*finish, "--section", "x"], 0, "o", "")]), side([run([*finish, "--section", "x"], 2, "", clap)]))[:2],
+         ("알려진 차이", [RULE_CLOSE_RETIRED_ARGUMENT])),
+        # 옛 인자가 아닌 모르는 인자는 D1 이 아니다.
+        (explain_close(side([run([*finish, "--bogus"], 0, "o", "")]), side([run([*finish, "--bogus"], 2, "", clap.replace("--section", "--bogus"))]))[0],
+         "설명 안 된 차이"),
+        # D1 이어도 Rust 끝 상태가 시작과 다르면 설명하지 않는다.
+        (explain_close(side([run([*finish, "--section", "x"], 0, "o", "")]),
+                       side([run([*finish, "--section", "x"], 2, "", clap)], end=left))[0], "설명 안 된 차이"),
+        (explain_close(side([run([*finish, "--dry-run"], 1, "a\n", residue + resume5)]),
+                       side([run([*finish, "--dry-run"], 0, "a\n  [dry-run] cwd={W}/w git rebase t1\n\n[dry-run] C-rc 종결 계획만 출력했다.\n", "")]))[:2],
+         ("알려진 차이", [RULE_CLOSE_DRY_RUN_PLAN])),
+        (explain_close(side([run(finish, 1, "a\n", residue + resume5)]), side([run(finish, 0, "a\n  [dry-run] cwd={W}/w git rebase t1\n\n[dry-run] C-rc 종결 계획만 출력했다.\n", "")]))[0],
+         "설명 안 된 차이"),
+        (explain_close(side([run(finish, 1, "a\n", "\n[중단] T-1 커밋 실패 (rc=1): error: pathspec 'n.py' did not match any file(s) known to git\n" + resume4)]),
+                       side([run(finish, 0, "a\n[완료] C-rc 종결 완료.\n", "")], end=closed))[:2], ("알려진 차이", [RULE_CLOSE_COMMIT_STAGES])),
+        # D7 이어도 Rust 끝 상태가 끝난 꼴이 아니면(작업 트리에 남은 것) 설명하지 않는다.
+        (explain_close(side([run(finish, 1, "a\n", "\n[중단] T-1 커밋 실패 (rc=1): error: pathspec 'n.py' did not match any file(s) known to git\n" + resume4)]),
+                       side([run(finish, 0, "a\n[완료] C-rc 종결 완료.\n", "")], end=dict(closed, **{"work status": "?? n.py"})))[0],
+         "설명 안 된 차이"),
+        (explain_close(side([run(finish, 1, "a\n", "\n[중단] T-1 커밋 실패 (rc=1): 훅\n" + resume4)]), side([run(finish, 0, "a\nb\n", "")]))[0],
+         "설명 안 된 차이"),
+        (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)]),
+                       side([run(finish, 1, "o", rebase_rs + git_text + resume5)], end=left))[:2], ("알려진 차이", [RULE_CLOSE_REBASE_LEFT])),
+        # git 글이 다르거나 Rust 에 진행 중 표지가 없으면 설명하지 않는다.
+        (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)]),
+                       side([run(finish, 1, "o", rebase_rs + "다른 글\n" + resume5)], end=left))[0], "설명 안 된 차이"),
+        (explain_close(side([run(finish, 1, "o", _CLOSE_REBASE_PY + git_text + resume5)]),
+                       side([run(finish, 1, "o", rebase_rs + git_text + resume5)]))[0], "설명 안 된 차이"),
+        (explain_close(side([run(finish, 1, "p\n" + _CLOSE_BOARD_STEP + tb, abort + resume3)]),
+                       side([run(finish, 1, "p\n" + _CLOSE_BOARD_STEP + "  \n", "[엔진 오류] FileExistsError: [Errno 17] File exists: 'd'\n")]))[:2],
+         ("알려진 차이", [RULE_CLOSE_BOARD_COMPLETE_ENGINE])),
+        (explain_close(side([run(finish, 1, "p\n" + _CLOSE_BOARD_STEP + tb, abort + resume3)]),
+                       side([run(finish, 1, "p\n" + _CLOSE_BOARD_STEP + "  \n", "[엔진 오류] OSError: 다른 글\n")]))[0], "설명 안 된 차이"),
+        (explain_close(side([run(["--help"], 0, "usage: ticket_finish.py [-h]\n묶음 검증 명령은 실제로 실행한다\n", "")]),
+                       side([run(["--help"], 0, "ticket 완료 시 PM 기록 자동화 헬퍼\n묶음 검증 명령은 실제로 실행한다\n", "")]))[:2],
+         ("알려진 차이", [RULE_CLOSE_HELP])),
+        (explain_close(side([run(finish, 1, "o", "x\n")]),
+                       side([run(finish, 1, "o", "[엔진 오류] RuntimeError: 슬롯 'work/code_1' 의 폴더 {W}/w 에 `.git` 이 없다 — 정리.\n")]))[:2],
+         ("알려진 차이", [RULE_CLOSE_SLOT_WITHOUT_GIT])),
+        (explain_close(side([run(["--cluster", "rc", "--task", "t1"], 0, "o", "")]),
+                       side([run(["--cluster", "rc", "--task", "t1"], 2, "", _CLOSE_CLUSTER_ID_FORM + "\nUsage: pm finish\n\nFor more information, try '--help'.\n")]))[:2],
+         ("알려진 차이", [RULE_CLOSE_CLUSTER_ID_FORM])),
+        (explain_close(side([run(["--cluster", "C-rc"], 2, "", "usage: ticket_finish.py [-h]\nticket_finish.py: error: x\n")]),
+                       side([run(["--cluster", "C-rc"], 2, "", "error: x\n\nUsage: pm finish\n\nFor more information, try '--help'.\n")]))[:2],
+         ("알려진 차이", [RULE_CLOSE_ARGUMENT_TEXT])),
+        # 완료 시각은 창 안의 차만 맞춘다.
+        (explain_close(side([], end={"tickets": {"a": "completed_at: '2026-12-15T00:00:01+00:00'\n"}}),
+                       side([], end={"tickets": {"a": "completed_at: '2026-12-15T00:00:03+00:00'\n"}}))[:2], ("같음", None)),
+        (explain_close(side([], end={"tickets": {"a": "completed_at: '2026-12-15T00:00:01+00:00'\n"}}),
+                       side([], end={"tickets": {"a": "completed_at: '2026-12-15T00:10:03+00:00'\n"}}))[0], "설명 안 된 차이"),
+    ]
+
+
 def self_check() -> int:
     """규칙 자체 시험 — 설명해야 할 쌍과 설명하면 안 되는 쌍(조건 하나씩 어긋남). 확인한 쌍 수를 돌려주고 틀리면 예외."""
     tb = "Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n    f()\n"
@@ -1877,6 +2185,7 @@ def self_check() -> int:
         (explain(b"", "usage: pm_adr.py new [-h]\npm_adr.py new: error: x\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 1),
          None),
     ])
+    cases += _close_self_check_pairs()
     for index, (got, want) in enumerate(cases):
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")
