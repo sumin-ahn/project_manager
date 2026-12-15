@@ -42,6 +42,10 @@ RELEASE_MARKERS = (("clear 줄바꿈 없음", b"clear"), ("blocked", b"blocked\n
                    ("모르는 값", b"maybe\n"), ("CRLF", b"clear\r\n"), ("clear 뒤 빈 줄", b"clear\n\n"), ("clear", b"clear\n"))
 
 
+# 늘 통과하는 라이브 시험 명령. Windows 의 cmd 에는 `true` 가 없다.
+LIVE_PASS_COMMAND = f'"{sys.executable}" -c pass' if os.name == "nt" else "true"
+
+
 class Side:
     """한 판의 홈과 사례 결과."""
 
@@ -220,7 +224,7 @@ def run_scenario(side: Side) -> None:
         marker.write_bytes(data)
         side.push(f"R03 release, 라이브 우회, must-fix 기록 {label}", [f"{TASK}:main"], LIVE_SKIP)
     marker.unlink()
-    side.set_conf("qa.live.cmd=true")
+    side.set_conf(f"qa.live.cmd={LIVE_PASS_COMMAND}")
     side.fresh()
     # R04 는 훅이 아닌 `live-test record` 준비다(그 대조는 R4-04 묶음 몫). Python 판은 엔진 사본 drift 경고를 더 내므로 맞대지 않는다.
     side.run(side.board("live-test", "record", "--cwd", str(side.slot)), side.home)

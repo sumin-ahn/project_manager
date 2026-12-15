@@ -1207,12 +1207,15 @@ def guard_line(line: str, home: Path) -> str:
             continue
         expected = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
         files.append((f"{folder}/{GUARD_RECORD_NAME}" if base == expected else name, content))
-    row["files"] = dict(sorted(files))
-    text = json.dumps(row, ensure_ascii=False)
-    text = slot_git_masked(text, home)
-    for shown in (str(home.parent), home.parent.as_posix()):
-        text = text.replace(json.dumps(shown, ensure_ascii=False)[1:-1], GUARD_OUTSIDE_MARK).replace(shown, GUARD_OUTSIDE_MARK)
-    return text
+    def masked(text: str) -> str:
+        text = slot_git_masked(text, home)
+        for shown in (str(home.parent), home.parent.as_posix()):
+            text = text.replace(json.dumps(shown, ensure_ascii=False)[1:-1], GUARD_OUTSIDE_MARK).replace(shown, GUARD_OUTSIDE_MARK)
+        return text
+
+    # 파일 내용은 그 자체가 JSON 글이라, 줄 전체를 JSON 으로 싸면 Windows 경로의 `\\` 가 두 번 escape 된다. 싸기 전에 먼저 가린다.
+    row["files"] = {name: masked(content) for name, content in sorted(files)}
+    return masked(json.dumps(row, ensure_ascii=False))
 
 
 def compare_guard_drive(work: Path, environment: dict[str, str], comparison: Comparison) -> None:

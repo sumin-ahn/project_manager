@@ -10,7 +10,8 @@
   `[WinError N] 글.: '` 에서 그 마침표만 지운다(Rust 표준 오류에 같은 꼴이 있으면 걸지 않는다).
 - Windows 부모 종료 뒤 남은 손자: Windows 의 Python 판은 프로세스 트리를 부모가 살아 있을 때만 끊어(`taskkill /T`), 부모가 먼저
   끝나면 손자가 남는다. Rust 판은 작업 개체로 끊는다(Unix 와 같은 결과). Windows 이고 위임 실행 상태의 남은 프로세스 수가 Python 쪽이
-  더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로 맞춘다.
+  더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로 맞춘다. 그 사례의 표준 오류는 Python 쪽이 정리 실패 한 줄, Rust 쪽이 무진행 감시 줄과
+  시간 초과 줄이고 그 밖의 줄이 같을 때만 Rust 것으로 바꾼다.
 - Windows 경로 정렬 차례: Windows 의 Python 판은 경로를 대소문자를 접어 정렬하고(`pathlib` 의 Windows 경로 비교) Rust 판은 어느
   OS 에서나 바이트 차례다. Windows 이고 두 설치 출력의 줄 집합이 같고 자리가 다른 줄이 모두 설치 계획 줄일 때만 Python 출력을 Rust
   출력으로 바꾼다.
@@ -856,7 +857,7 @@ _TRACEBACK_HEAD = "Traceback (most recent call last):\n"
 _CHAIN_LINES = ("During handling of the above exception, another exception occurred:",
                 "The above exception was the direct cause of the following exception:")
 _CARD_DRAWN_RE = re.compile(r"  ✓ 에이전트 카드 \d+개를 이 PC 의 local\.conf 값으로 그렸습니다\n(Claude·Codex 세션은 새로 열면 새 카드를 쓴다\.\n)?")
-_PYTHON_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \(([^()]*/pm_engine/agent_cards/[^/()]+/([^/()]+))\)")
+_PYTHON_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \(([^()]*[/\\]pm_engine[/\\]agent_cards[/\\][^/\\()]+[/\\]([^/\\()]+))\)")
 _RUST_CARD_SOURCE_RE = re.compile(r"렌더 산출물 \((templates/[^()]*/([^/()]+))\)")
 _CLAP_ERROR_RE = re.compile(r"error: .*For more information, try '--help'\.\n", re.S)
 
@@ -918,6 +919,22 @@ def fold_windows_left_descendant(python_state: dict, rust_state: dict, windows: 
     return {**python_state, "live": rust_state["live"]}
 
 
+_LEFT_DESCENDANT_PYTHON_LINE = "오류: 위임 프로세스 정리 실패 — "
+_LEFT_DESCENDANT_RUST_LINES = ("[pm-orch] idle watchdog: ", "오류: 위임 turn 타임아웃(")
+
+
+def fold_windows_left_descendant_stderr(python_stderr: bytes, rust_stderr: bytes) -> bytes | None:
+    """남은 손자 규칙이 걸린 사례의 표준 오류 — Python 쪽은 정리 실패 한 줄(트리를 끊지 못함), Rust 쪽은 무진행 감시 줄과 시간 초과 줄
+    (트리를 끊음)이고 그 밖의 줄이 같을 때만 Rust 표준 오류. 그 밖에는 None."""
+    python_lines = python_stderr.replace(b"\r\n", b"\n").decode("utf-8", "replace").splitlines(keepends=True)
+    rust_lines = rust_stderr.decode("utf-8", "replace").splitlines(keepends=True)
+    python_rest = [line for line in python_lines if not line.startswith(_LEFT_DESCENDANT_PYTHON_LINE)]
+    rust_rest = [line for line in rust_lines if not line.startswith(_LEFT_DESCENDANT_RUST_LINES)]
+    if len(python_lines) - len(python_rest) != 1 or len(rust_lines) - len(rust_rest) != 2 or python_rest != rust_rest:
+        return None
+    return rust_stderr
+
+
 def fold_windows_path_order(python_stdout: bytes, rust_stdout: bytes, windows: bool) -> bytes | None:
     """Windows 에서 설치 계획 줄의 차례 — 두 출력의 줄 집합이 같고 자리가 다른 줄이 모두 계획 줄(`[copy]`·`[backup+copy]`·`[keep]`·
     `[lacking]`)일 때만 Rust 출력. 그 밖에는 None."""
@@ -937,12 +954,17 @@ def windows_self_check_cases() -> list:
     """Windows 전용 규칙 둘의 자체 시험 쌍 — 설명하는 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
     plan = b"plan\n  [keep] a/README.md\n  [keep] a/k/x\n  copied 0\n"
     moved = b"plan\n  [keep] a/k/x\n  [keep] a/README.md\n  copied 0\n"
+    left_rust = "앞\n[pm-orch] idle watchdog: 3s 무진행\n오류: 위임 turn 타임아웃(x\n".encode()
     return [
         (fold_windows_left_descendant({"live": 1, "raw": "x"}, {"live": 0, "raw": "x"}, True), {"live": 0, "raw": "x"}),
         # Windows 가 아니면, Rust 쪽이 더 크면, Rust 쪽이 0 이 아니면 맞추지 않는다.
         (fold_windows_left_descendant({"live": 1}, {"live": 0}, False), None),
         (fold_windows_left_descendant({"live": 0}, {"live": 1}, True), None),
         (fold_windows_left_descendant({"live": 2}, {"live": 1}, True), None),
+        (fold_windows_left_descendant_stderr("앞\r\n오류: 위임 프로세스 정리 실패 — x\r\n".encode(), left_rust), left_rust),
+        # 그 밖의 줄이 다르면, Rust 쪽 두 줄이 다 있지 않으면 바꾸지 않는다.
+        (fold_windows_left_descendant_stderr("뒤\n오류: 위임 프로세스 정리 실패 — x\n".encode(), left_rust), None),
+        (fold_windows_left_descendant_stderr("앞\n오류: 위임 프로세스 정리 실패 — x\n".encode(), "앞\n오류: 위임 turn 타임아웃(x\n".encode()), None),
         (fold_windows_path_order(moved, plan, True), plan),
         # Windows 가 아니면, 줄 집합이 다르면, 자리가 다른 줄이 계획 줄이 아니면 바꾸지 않는다.
         (fold_windows_path_order(moved, plan, False), None),
@@ -1005,6 +1027,8 @@ def explain_install_case(rule: str, before: dict, python: tuple, python_state: d
     """사례에 적은 이름 붙은 규칙 하나 — 조건이 맞으면 설명한 몫을 Rust 것으로 바꾼 (Python (종료 코드, 표준 출력, 표준 오류),
     Python 끝 상태), 아니면 None. 결과(종료 코드·출력)가 갈리는 거절 규칙은 Rust 쪽 전부를 돌려준다(Rust 끝 상태가 실행 전과 같음을 본
     뒤다)."""
+    # Windows 의 Python 판은 글 출력의 줄 끝을 CRLF 로 낸다(규칙 '줄 끝'). 이름 붙은 규칙의 조건은 줄 끝을 접은 글로 본다.
+    python = (python[0], _line_ending(python[1], set()), _line_ending(python[2], set()))
     python_text, rust_text = _text(python[2]), _text(rust[2])
     whole_rust = (rust, rust_state)
     if rule == RULE_DEST_LINK_REFUSAL:
@@ -1097,6 +1121,7 @@ def install_self_check_cases() -> list:
     leak = "[중단] 에이전트 카드를 그리지 못했습니다: 렌더 산출물 ({}) 위반 — 토큰\n"
     leak_python = (1, b"o\n", leak.format("/h/.project_manager/tools/pm_engine/agent_cards/claude/developer.md").encode())
     leak_rust = (1, b"o\n", leak.format("templates/claude_code/.claude/agents/developer.md").encode())
+    leak_windows = (1, b"o\n", leak.format("C:\\h\\.project_manager\\tools\\pm_engine\\agent_cards\\claude\\developer.md").encode())
     leak_other = (1, b"o\n", leak.format("templates/claude_code/.claude/agents/architect.md").encode())
     clap = b"error: unexpected argument '--bogus' found\n\nUsage: pm config init [OPTIONS]\n\nFor more information, try '--help'.\n"
     argparse_error = "usage: pm-config [-h] {list}\npm-config: error: unrecognized arguments: --bogus\n".encode()
@@ -1131,6 +1156,8 @@ def install_self_check_cases() -> list:
         (explain(RULE_INIT_CLAP, before, (2, b"", argparse_error), before, (1, b"", clap), before), None),
         (explain(RULE_CARD_RENDER_SOURCE, before, leak_python, before, leak_rust, before), ((1, b"o\n", leak_rust[2]), before)),
         (explain(RULE_CARD_RENDER_SOURCE, before, leak_python, before, leak_other, before), None),
+        # Windows 경로 구분자의 Python 표기도 같은 카드면 설명한다.
+        (explain(RULE_CARD_RENDER_SOURCE, before, leak_windows, before, leak_rust, before), ((1, b"o\n", leak_rust[2]), before)),
         (explain(RULE_RECEIPT_WARNING_ORDER, before, (0, b"o", order_python), before, (0, b"p", order_rust), before),
          ((0, b"o", order_rust), before)),
         (explain(RULE_RECEIPT_WARNING_ORDER, before, (0, b"o", order_rust), before, (0, b"p", order_rust), before), None),

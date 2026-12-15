@@ -274,6 +274,9 @@ def compare_delegate_run(work: Path, tools: Path, rust_pm: Path, fake_exe: Path,
         if folded is not None:
             python = {**python, "state": folded}
             state_rules = [rules.RULE_WINDOWS_LEFT_DESCENDANT]
+            left_stderr = rules.fold_windows_left_descendant_stderr(python["stderr"], rust["stderr"])
+            if left_stderr is not None:
+                python = {**python, "stderr": left_stderr}
         if python["rc"] != rust["rc"]:
             row_for(case["name"], "설명 안 된 차이", None, f"rc {python['rc']} != {rust['rc']}", outputs)
         elif python["state"] != rust["state"]:
