@@ -6,6 +6,7 @@
 
 mod common;
 mod engine_support;
+mod import_support;
 
 use common::update_home::{UpdateHome, CONF};
 use common::{hermetic, Run};
@@ -41,7 +42,7 @@ impl Lab {
             engine_support::path_with(&dir.join("curl-bin"))
         };
         #[cfg(not(unix))]
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(common::harness_free_path()).unwrap();
         Lab { fake_log: dir.join("fake.log"), home, dir, mirror, curl_log, path }
     }
 
@@ -384,10 +385,15 @@ fn interrupts(_lab: &Lab, _url: &str) {}
 fn import_lays_engine(lab: &Lab) {
     let me = running();
     let target = lab.dir.join("imported");
+    // `--harness claude` 설치는 claude 실행 파일을 PATH 에서 찾고 하네스 설정 반영(R7-05)으로 한도를 조회한다 — 가짜 claude 를 앞에 둔다.
+    let fake_bin = lab.dir.join("fake-harness");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    import_support::write_fake_harness(&fake_bin, "claude", &lab.dir.join("harness-calls"), import_support::FAKE_HARNESS_CODE);
+    let import_path = std::env::join_paths(std::iter::once(fake_bin).chain(std::env::split_paths(&lab.path))).unwrap();
     let import = |args: &[&str]| {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &lab.home.tmp);
         let user_home = lab.home.tmp.0.join("user-home");
-        cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config")).env("PATH", &lab.path);
+        cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config")).env("PATH", &import_path);
         let output = cmd.args(args).current_dir(&lab.dir).output().unwrap();
         Run { code: output.status.code().unwrap(), out: String::from_utf8_lossy(&output.stdout).into_owned(), err: String::from_utf8_lossy(&output.stderr).into_owned() }
     };

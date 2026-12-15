@@ -3046,11 +3046,6 @@ def harness_ctx_self_check_cases() -> list:
     ]
 
 
-if __name__ == "__main__":
-    # 규칙 자체 시험만 돈다(장치 전체는 `twoway.py`).
-    print(f"규칙 자체 시험: {self_check()}쌍")
-
-
 # 실행 파일 배포 묶음(R6-07 설계 20장).
 _DIST_RELEASE_LINE = "release: "
 _DIST_SIDECAR_HEAD = "[경고] 보호 브랜치 훅 sidecar 를 증거 계약으로 (재)설치하지 못했다: "
@@ -3103,3 +3098,8 @@ def dist_self_check_cases() -> list:
         (dist_outputs(show, (b"", sidecar), (b"", b""))[1], sidecar),
         (dist_outputs(set_, (b"", b""), (b"", sidecar))[3], sidecar),
     ]
+
+
+if __name__ == "__main__":
+    # 규칙 자체 시험만 돈다(장치 전체는 `twoway.py`).
+    print(f"규칙 자체 시험: {self_check()}쌍")

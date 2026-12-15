@@ -137,8 +137,8 @@ pub fn curl_wrapper(dir: &Path, log: &Path, pause: bool) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// 앞에 `first` 를 둔 PATH 글.
+/// 앞에 `first` 를 둔 PATH 글 — 나머지는 실제 하네스가 든 폴더를 뺀 이 프로세스 PATH 다(R7-05 뒤 설치·갱신이 하네스 설정 반영의 조회로
+/// PATH 의 하네스를 띄운다).
 pub fn path_with(first: &Path) -> OsString {
-    let rest = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(first.to_path_buf()).chain(std::env::split_paths(&rest))).unwrap()
+    std::env::join_paths(std::iter::once(first.to_path_buf()).chain(crate::common::harness_free_path())).unwrap()
 }

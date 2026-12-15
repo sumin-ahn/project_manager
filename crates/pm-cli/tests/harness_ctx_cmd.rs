@@ -609,26 +609,27 @@ fn update_previews_then_writes_and_keeps_the_record_hash() {
     let conf = read(&home, CONF);
     write(&home, CONF, &format!("{conf}ctx.compact_at_pct=85\n"));
     let before = tree(&home);
-    let dry = lab.pm(&home, &["update", "--dry-run"]);
+    let dry = lab.pm(&home, &["update", "--finish", "--dry-run"]);
     assert_eq!(dry.code, 0, "{}", dry.err);
     assert_eq!(applied_lines(&dry.out), ["[dry-run] 하네스 설정 반영 예정: .codex/config.toml model_auto_compact_token_limit 180000 → 170000"]);
     assert_eq!(tree(&home), before, "dry-run 이 썼다");
     lab.ctx_mode("codex", "exit");
-    refused_unchanged(&lab, &home, &["update"], 1, "[중단] 사용 한도·압축 비율을 하네스 설정 파일에 반영하지 않았습니다");
+    refused_unchanged(&lab, &home, &["update", "--finish"], 1, "[중단] 사용 한도·압축 비율을 하네스 설정 파일에 반영하지 않았습니다");
     lab.ctx_mode("codex", "");
-    let run = lab.pm(&home, &["update"]);
+    let run = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert_eq!(applied_lines(&run.out), ["  ✓ 하네스 설정 반영: .codex/config.toml model_auto_compact_token_limit 180000 → 170000"]);
     let check = lab.pm(&home, &["config", "sync-adapter-config", "--check"]);
     assert_eq!(check.code, 0, "갱신 뒤 기록 해시가 반영 전 값으로 되돌아갔다: {}\n{}", check.out, check.err);
-    let again = lab.pm(&home, &["update"]);
+    let again = lab.pm(&home, &["update", "--finish"]);
     assert_eq!((again.code, applied_lines(&again.out)), (0, Vec::<&str>::new()), "{}", again.err);
 }
 
 // ── Ctrl+C ──────────────────────────────────────────────────────────────────
 
 /// 조회 중 Ctrl+C — 가짜 claude 가 답하지 않는 동안 SIGINT 를 보내면 130 이고 홈 트리는 그대로다(설치의 `--new` 대상은 빈 폴더만), 남은 가짜
-/// 하네스가 없다(표지 파일이 사라지지 않아도 자식은 끝났다: `pm` 이 돌아왔다). 명령 넷(import·add-harness·apply·갱신).
+/// 하네스가 없다(표지 파일이 사라지지 않아도 자식은 끝났다: `pm` 이 돌아왔다). 명령 넷(import·add-harness·apply·갱신 완료 `update --finish`,
+/// R6-07 뒤 반영 계획은 완료 단계에서 돈다).
 #[cfg(unix)]
 #[test]
 fn interrupt_during_the_query_exits_130_without_writing() {
@@ -642,7 +643,7 @@ fn interrupt_during_the_query_exits_130_without_writing() {
         (lab.root(), vec!["import".into(), "--new".into(), shown(&target), "--harness".into(), "claude".into()]),
         (&home, vec!["config".into(), "add-harness".into(), "claude".into()]),
         (&home, vec!["config".into(), "apply".into()]),
-        (&home, vec!["update".into()]),
+        (&home, vec!["update".into(), "--finish".into()]),
     ];
     for (watched, args) in cases {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();

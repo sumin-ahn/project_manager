@@ -169,7 +169,7 @@ fn unix_cases(tmp: &Tmp, dir: &Path, shell: &Path) {
     refused(&run(&h8, "pm-config.sh", &["status"]), &format!("[중단] 판 고정 파일이 없다: {}/.project_manager/engine.pin", h8.display()));
     // 10: http 받는 곳 — 실제 curl 이 `--proto` 로 연결 전에 거절한다(감싸개 없이).
     let h10 = fresh("h10", &pinned, "http://127.0.0.1:9/rel");
-    refused(&run_with(&h10, "pm-config.sh", &["status"], &std::env::var_os("PATH").unwrap(), &[]), "[중단] 받지 못했다: http://127.0.0.1:9/rel/download/v2.0.0/SHA256SUMS (curl 종료 코드 1)");
+    refused(&run_with(&h10, "pm-config.sh", &["status"], &std::env::join_paths(common::harness_free_path()).unwrap(), &[]), "[중단] 받지 못했다: http://127.0.0.1:9/rel/download/v2.0.0/SHA256SUMS (curl 종료 코드 1)");
     assert_eq!(bin_names(&h10), Vec::<String>::new());
     let rel11 = Mirror::new(dir.join("rel11"));
     rel11.publish_with_sums(Some("v2.0.0"), &[(asset, &pinned_bytes)], "");

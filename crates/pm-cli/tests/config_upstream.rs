@@ -43,7 +43,7 @@ impl Lab {
             engine_support::path_with(&bin)
         };
         #[cfg(not(unix))]
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(common::harness_free_path()).unwrap();
         Lab { home, dir, curl_log, git_log, path }
     }
 
