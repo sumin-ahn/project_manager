@@ -398,7 +398,7 @@ fn observed_must_fix_items(reply: Option<&str>) -> Vec<String> {
     if is_none_items(&items) { Vec::new() } else { items }
 }
 
-fn usage_value(usage: &Usage) -> JValue {
+pub(crate) fn usage_value(usage: &Usage) -> JValue {
     let pairs: Vec<(&str, u64)> = match usage {
         Usage::Claude(claude) => claude.fields(),
         Usage::Codex(codex) => codex.fields().to_vec(),

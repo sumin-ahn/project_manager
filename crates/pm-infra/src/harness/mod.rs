@@ -7,4 +7,5 @@ pub(crate) mod delegate_fixture;
 pub mod delegate_run;
 pub mod delegate_temp;
 pub mod delegate_transport;
+pub mod reviewer_run;
 pub mod watchdog;

@@ -51,6 +51,7 @@ import lint_cases
 import board_sub_cases
 import py_imports_reference
 import real_copy_safety_check
+import reviewer_drive
 import rules
 import stage3
 
@@ -72,6 +73,7 @@ RUST_SLOT_OPS = stage3.RUST_SLOT_OPS
 RUST_BODY_LINT_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"body_lint_drive{EXECUTABLE_SUFFIX}"
 RUST_RGLOB_ORDER = REPO_ROOT / "target" / "release" / "examples" / f"rglob_order{EXECUTABLE_SUFFIX}"
 RUST_DEXEC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dexec_drive{EXECUTABLE_SUFFIX}"
+RUST_REVIEWER_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"reviewer_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -258,7 +260,7 @@ def build_rust() -> None:
     )
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
-                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE):
+                       RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -1976,6 +1978,23 @@ def compare_dexec(work: Path, tools: Path, environment: dict[str, str], comparis
     dexec_drive.compare_dexec(work, tools, RUST_DEXEC_DRIVE, environment, comparison, row_for)
 
 
+NON_COMMAND_CASES.update(reviewer_drive.case_names())
+
+
+def compare_reviewer(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """추가 리뷰어(R4-07) — diff 만들기·대상 저장소 해소·리뷰어 실행 사례마다 두 판의 결과(정규화 뒤)가 같고, 실행 사례는 남은 전달
+    폴더·손자가 없어야 같음이다."""
+    def row_for(name: str, differing: list[str], outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        row = {"home": "reviewer", "case": f"{reviewer_drive.CASE_NAME} {name}", "summary": name}
+        if differing:
+            row.update(verdict="설명 안 된 차이", detail=f"다른 것 {differing}")
+        else:
+            row["verdict"] = "같음"
+        comparison.add(row, outputs)
+
+    reviewer_drive.compare_reviewer(work, tools, RUST_REVIEWER_DRIVE, environment, comparison, row_for)
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2057,6 +2076,8 @@ def main(argv: list[str]) -> int:
     compare_drecords(work, Path(engine_tool(home_a, "")), record_homes, environment, comparison)
     # 4단계 위임 시도 한 번(R4-06). 가짜 하네스로 두 판이 같은 사례를 돈다.
     compare_dexec(work, Path(engine_tool(home_a, "")), environment, comparison)
+    # 4단계 추가 리뷰어 바탕(R4-07). 가짜 하네스로 두 판이 같은 diff·대상 저장소·실행 사례를 돈다.
+    compare_reviewer(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)
