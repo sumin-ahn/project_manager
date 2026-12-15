@@ -86,9 +86,11 @@ impl Lab {
         }
     }
 
-    /// 파일 바이트(폴더 표지와 갱신 잠금 제외).
+    /// 파일 바이트(폴더 표지와 갱신 잠금 제외). Windows 는 지난 교체가 옆으로 옮겨 둔 옛 실행 파일(`pm.old-*.exe`)을 다음 실행이 치우므로
+    /// 전후 비교에서 뺀다.
     fn files(&self) -> Vec<(String, Vec<u8>)> {
-        self.home.snapshot().into_iter().filter(|(_, bytes)| bytes != b"<dir>").collect()
+        let aside = |rel: &str| cfg!(windows) && rel.rsplit('/').next().is_some_and(|name| name.starts_with("pm.old-"));
+        self.home.snapshot().into_iter().filter(|(rel, bytes)| bytes != b"<dir>" && !aside(rel)).collect()
     }
 
     fn fake_runs(&self) -> Vec<String> {

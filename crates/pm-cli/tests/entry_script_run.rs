@@ -253,9 +253,9 @@ fn windows_cases(tmp: &Tmp) {
     rel.publish(Some("v2.0.0"), &[(asset, &pinned_bytes)]);
     let run = |home: &Path, args: &[&str], rc: &str| -> Outcome {
         let _ = std::fs::remove_file(&fake_log);
-        let output = common::hermetic("cmd.exe", tmp)
-            .args(["/d", "/c"])
-            .arg(home.join("pm-config.cmd"))
+        // `.cmd` 를 직접 띄운다(Rust 표준이 cmd 따옴표를 맞게 넣는다). `cmd.exe /d /c "<빈칸 든 경로>" "<빈칸 든 인자>"` 꼴은 cmd 가 바깥
+        // 따옴표를 벗겨 경로가 빈칸에서 잘린다.
+        let output = common::hermetic(&home.join("pm-config.cmd").display().to_string(), tmp)
             .args(args)
             .env("PM_FAKE_LOG", &fake_log)
             .env("PM_FAKE_RC", rc)
