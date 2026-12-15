@@ -390,6 +390,25 @@ mod platform {
         Ok(leaf_entry(root, rel)?.as_ref().map(kind_of))
     }
 
+    /// 부모 폴더 기술자 안에서 일반 파일 하나를 지운다(R6-06 K2). 끝 이름은 링크를 따라가지 않고 보고, 폴더 항목 이름에 정확히 같은
+    /// 이름이 있어야 한다(대소문자를 가리지 않는 파일 시스템에서 다른 이름의 파일을 지우지 않는다).
+    pub(super) fn remove_leaf(root: &DestRoot, rel: &Path) -> Result<(), DestError> {
+        let parts = relative_parts(rel)?;
+        let (leaf, parents) = parts.split_last().expect("성분은 하나 이상이다");
+        let dir = walk(root, rel, parents, false)?;
+        let entry = unix_sys::stat_at_nofollow(&dir, leaf).map_err(|error| DestError::Fs(FsError::io(error, rel)))?;
+        match kind_of(&entry) {
+            LeafKind::Regular => {}
+            LeafKind::Link => return Err(DestError::Unsafe(refusal_text(LINK_REASON, rel))),
+            LeafKind::Directory | LeafKind::Other => return Err(not_regular(rel)),
+        }
+        let names = unix_sys::read_dir_names(&dir).map_err(|error| DestError::Fs(FsError::io(error, rel)))?;
+        if !names.iter().any(|name| name.as_os_str() == *leaf) {
+            return Err(DestError::Unsafe(refusal_text(NAME_MISMATCH_REASON, rel)));
+        }
+        unix_sys::unlink_at(&dir, leaf, false).map_err(|error| DestError::Fs(FsError::io(error, rel)))
+    }
+
     /// 쓴 기술자와 지금 그 자리 항목이 같은 파일인가(`(장치, 아이노드, 종류)`). 다르면 계획 뒤 상태 바뀜이다.
     pub(super) fn written_file_still_in_place(root: &DestRoot, rel: &Path, file: &File) -> Result<bool, DestError> {
         use std::os::unix::fs::MetadataExt;
@@ -595,6 +614,32 @@ mod platform {
         }))
     }
 
+    /// 성분마다 링크를 거절하며 찾은 부모 폴더에서 일반 파일 하나를 지운다(R6-06 K2). 끝 이름은 경로로 보아 링크(재분석 지점)·폴더·일반
+    /// 파일 아님을 거절하고, 폴더 항목 이름에 정확히 같은 이름이 있어야 한다(대소문자만 다른 이름의 파일을 지우지 않는다). 읽기 전용
+    /// 파일은 지우지 못하고 그 OS 오류다.
+    pub(super) fn remove_leaf(root: &DestRoot, rel: &Path) -> Result<(), DestError> {
+        let parts = relative_parts(rel)?;
+        let (leaf, parents) = parts.split_last().expect("성분은 하나 이상이다");
+        let parent = walk(root, rel, parents, false)?;
+        let target = parent.join(leaf);
+        match leaf_metadata(&target)? {
+            Some(metadata) if metadata_is_linklike(&metadata) => return Err(link_refusal(rel)),
+            Some(metadata) if !metadata.is_file() => return Err(not_regular(rel)),
+            Some(_) => {}
+            None => return Err(DestError::Fs(FsError::io(std::io::Error::from(std::io::ErrorKind::NotFound), &target))),
+        }
+        let names = std::fs::read_dir(&parent).map_err(|error| DestError::Fs(FsError::io(error, &parent)))?;
+        let mut exact = false;
+        for entry in names {
+            let entry = entry.map_err(|error| DestError::Fs(FsError::io(error, &parent)))?;
+            exact |= entry.file_name().as_os_str() == *leaf;
+        }
+        if !exact {
+            return Err(DestError::Unsafe(refusal_text(NAME_MISMATCH_REASON, rel)));
+        }
+        std::fs::remove_file(&target).map_err(|error| DestError::Fs(FsError::io(error, &target)))
+    }
+
     /// Windows 는 연 손잡이의 정체성과 그 자리 항목을 맞대지 않는다(경로 확인만, 창을 좁힐 뿐이다).
     pub(super) fn written_file_still_in_place(root: &DestRoot, rel: &Path, _file: &File) -> Result<bool, DestError> {
         Ok(leaf_kind(root, rel)? == Some(LeafKind::Regular))
@@ -613,6 +658,8 @@ const NEW_FILE_MODE: u32 = 0o666;
 const BACKUP_ATTEMPTS: u32 = 100;
 const NOT_REGULAR_TEXT: &str = "경로가 일반 파일이 아닙니다(FIFO·디바이스·교체 의심)";
 const LINK_REASON: &str = "symlink 교체 의심";
+/// 지우려는 이름이 폴더 항목 이름과 정확히 같지 않음(대소문자를 가리지 않는 파일 시스템, R6-06).
+const NAME_MISMATCH_REASON: &str = "폴더 항목 이름이 정확히 같지 않음 — 대소문자만 다른 다른 파일 의심";
 const LF: &str = "\n";
 const CRLF: &str = "\r\n";
 
@@ -850,6 +897,17 @@ pub fn write_dest_atomic(root: &DestRoot, rel: &str, bytes: &[u8]) -> Result<(),
 /// 링크를 따라가지 않고 본 자리의 종류(그것이나 중간 폴더가 없으면 None). 중간 성분의 링크는 거절이다.
 pub fn dest_leaf_kind(root: &DestRoot, rel: &str) -> Result<Option<LeafKind>, DestError> {
     platform::leaf_kind(root, Path::new(rel))
+}
+
+/// `_unlink_dest_relative_nofollow` — 고정한 뿌리 아래 일반 파일 하나를 지운다(R6-06 K2, 출하에서 빠진 파일). `rel` 은 `/` 로 이은
+/// 홈 안 상대 경로여야 한다(빈·`.`·`..` 성분, `\`·`:`, 절대 경로는 거절). 중간 성분과 끝 이름의 링크를 따라가지 않고, 끝이 링크·폴더·
+/// 일반 파일 아님이거나 폴더 항목 이름과 정확히 같지 않으면 거절한다. 없으면 그 OS 오류(`is_absent`)다. 빈 폴더는 남긴다.
+pub fn remove_dest_file(root: &DestRoot, rel: &str) -> Result<(), DestError> {
+    let well_formed = !rel.contains(['\\', ':']) && rel.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+    if !well_formed {
+        return Err(DestError::Unsafe(format!("dest 상대경로가 안전하지 않습니다: {rel}")));
+    }
+    platform::remove_leaf(root, Path::new(rel))
 }
 
 /// `_is_inplace_edit_candidate` — 일반 파일이면 참, 없으면 거짓, 링크·폴더·일반 파일 아님은 거절이다.
@@ -1983,4 +2041,38 @@ mod tests {
         root.check_unchanged().unwrap();
     }
 
+
+    /// 지우기(R6-06 K2): 일반 파일만 지우고 빈 폴더는 남긴다. 지우는 대상을 넓히는 입력(`..`·절대 경로·`\`·`:`·빈 성분), 링크(끝 이름·
+    /// 중간 폴더), 폴더, 없는 파일, 대소문자만 다른 이름은 거절하고 아무것도 지우지 않는다.
+    #[test]
+    fn remove_dest_file_removes_one_regular_file_and_refuses_widening_inputs() {
+        let d = TempDir::new();
+        let home = d.path().join("home");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(home.join("wiki").join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(home.join("wiki").join("old.md"), "옛\n").unwrap();
+        std::fs::write(home.join("wiki").join("Keep.md"), "남김\n").unwrap();
+        std::fs::write(outside.join("old.md"), OUTSIDE_TEXT).unwrap();
+        let root = DestRoot::pin(&home).unwrap();
+        for bad in ["../outside/old.md", "/etc/x", "wiki\\old.md", "C:x", "wiki//old.md", "./wiki/old.md", "wiki/./old.md", ""] {
+            assert_eq!(remove_dest_file(&root, bad).unwrap_err().type_name(), "UnsafeDestPathError", "{bad}");
+        }
+        assert!(remove_dest_file(&root, "wiki/sub").unwrap_err().type_name() == "UnsafeDestPathError");
+        assert!(remove_dest_file(&root, "wiki/none.md").unwrap_err().is_absent());
+        assert_eq!(remove_dest_file(&root, "wiki/keep.md").unwrap_err().type_name(), if home.join("wiki").join("keep.md").exists() { "UnsafeDestPathError" } else { "FileNotFoundError" });
+        link_folder(&home.join("linked"), &outside);
+        assert_eq!(remove_dest_file(&root, "linked/old.md").unwrap_err().type_name(), "UnsafeDestPathError");
+        assert_eq!(std::fs::read_to_string(outside.join("old.md")).unwrap(), OUTSIDE_TEXT);
+        remove_link_folder(&home.join("linked"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("old.md"), home.join("wiki").join("leaf.md")).unwrap();
+            assert_eq!(remove_dest_file(&root, "wiki/leaf.md").unwrap_err().type_name(), "UnsafeDestPathError");
+            assert!(std::fs::symlink_metadata(home.join("wiki").join("leaf.md")).is_ok() && outside.join("old.md").exists());
+        }
+        remove_dest_file(&root, "wiki/old.md").unwrap();
+        assert!(!home.join("wiki").join("old.md").exists() && home.join("wiki").join("sub").is_dir());
+        assert_eq!(std::fs::read_to_string(home.join("wiki").join("Keep.md")).unwrap(), "남김\n");
+    }
 }

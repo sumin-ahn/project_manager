@@ -187,6 +187,15 @@ pub fn is_render_managed(rel: &str, managed: &BTreeSet<String>) -> bool {
     managed.iter().any(|path| rel == path || rel.starts_with(&format!("{}/", path.trim_end_matches('/'))))
 }
 
+/// `_in_adapter_namespace(rel, adapter_dirs, root_doc, owned_paths, added_harness_render_paths)` — 추가 하네스의 복사 범위인가. 범위는
+/// (어댑터 폴더 아래, 뿌리 문서, 그 판의 `@render` 선언 아래) 가운데 하나이고, 홈이 이미 소유한 경로 아래는 뺀다(R6-01 이 넘김).
+pub fn in_adapter_namespace(rel: &str, adapter_dirs: &[&str], root_doc: &str, owned_paths: &BTreeSet<String>, render_paths: &BTreeSet<String>) -> bool {
+    let in_scope = rel == root_doc
+        || adapter_dirs.iter().any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/")))
+        || is_render_managed(rel, render_paths);
+    in_scope && !is_render_managed(rel, owned_paths)
+}
+
 /// `_is_notation_fallback_scope(rel)` — manifest 소유자가 없을 때 설치 하네스 전체 표기를 써도 되는 경로(인스턴스 wiki 아래).
 pub fn is_notation_fallback_scope(rel: &str) -> bool {
     rel.starts_with(INSTANCE_SHARED_WIKI_PREFIX)

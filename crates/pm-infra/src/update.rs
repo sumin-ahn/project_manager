@@ -1,0 +1,199 @@
+//! `pm update` 의 차례 (Python `cli/update_cmd._main` 가운데 남는 몫, R6-06 설계 8장): 지금 돌고 있는 실행 파일의 출하본으로 이 홈을
+//! 맞춘다. 받기·교체·판 고정·`--from` 은 R6-07 이다(K1). `upstream.rev`·`upstream.seen_rev` 를 쓰지 않는다(K3).
+//!
+//! 차례: git 최상위 확인 → (쓰는 실행이면) 갱신 잠금 → 읽기(설치 기록, 홈 manifest, local.conf) → 추론 값 정리 판정 → 계획 → 어댑터 설정
+//! 판정 → 막는 조건(자리 거절, 그리기 실패) → 출력 → (`--changes`·`--dry-run` 은 여기서 끝, 아무것도 쓰지 않는다) → Ctrl+C 깃발 → 백업 →
+//! 추론 값 정리 쓰기 → 파일 쓰기·지우기 → 어댑터 채널 → 출하 파일 기록 한 번 → managed 미수렴이면 `[중단]`. 막는 조건은 모두 첫 쓰기 전이다.
+//! 쓰기 도중 실패하면 기록을 쓰지 않아 다시 돌리면 남은 파일만 같은 판정으로 쓴다.
+
+use crate::adapter_config::{entry_document_entries, in_sync_config_entries, instance_owned_template_change_lines, judge_adapter_configs, unconverged_managed_adapter_configs};
+use crate::areas_store::require_home_git_top;
+use crate::conf_prune::{judge_unavailable_reasoning, reasoning_prune_lines, write_reasoning_prune, ReasoningPruneError};
+use crate::conf_store::load;
+use crate::ctx::Ctx;
+use crate::fs::{exclusive_file_lock, DEFAULT_LOCK_MODE};
+use crate::harness::contract::{ListingCtx, ModelListings};
+use crate::install_files::{create_new_nofollow, dest_leaf_kind, ensure_dest_dir, DestError, DestRoot, LeafKind};
+use crate::install_receipt::{installed_harnesses, load_install_receipt, write_install_receipt};
+use crate::paths::display;
+use crate::process::{child_env_of, SystemClock};
+use crate::update_apply::{adapter_channel, back_up_files, delete_dropped, receipt_patch, write_planned, Line};
+use crate::update_plan::{plan_update, PlanStop};
+use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::install_rules::session_reopen_notice;
+use pm_core::update_rules::{
+    backup_line, changes_header, conflict_warning, dry_run_line, receipt_missing_line, released_lines, render_failure_line, synced_line,
+    unconverged_line, unsafe_place_lines, user_modified_lines, FileAction, UNCHANGED_LINE,
+};
+use std::cell::RefCell;
+use std::path::Path;
+use std::sync::Arc;
+
+/// 갱신 잠금 파일 이름(`home.local_dir` 아래, K6). R6-07 의 받기·교체·완료가 같은 잠금을 쓴다.
+pub const UPDATE_LOCK_NAME: &str = "update.lock";
+/// 홈 뿌리 기준 잠금 폴더(`.project_manager/.local`).
+const LOCK_DIR_REL: &str = ".project_manager/.local";
+
+/// 인자 — `--dry-run`(미리보기), `--changes`(출하본 차이, 둘을 함께 주면 이것만 본다).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpdateOptions {
+    pub dry_run: bool,
+    pub changes: bool,
+}
+
+fn engine(error: impl Into<EngineError>) -> PmError {
+    PmError::Engine(error.into())
+}
+
+fn emit(ctx: &Ctx, lines: &[Line]) {
+    for (stderr, line) in lines {
+        if *stderr {
+            ctx.out.err_line(line);
+        } else {
+            ctx.out.line(line);
+        }
+    }
+}
+
+fn refuse(ctx: &Ctx, lines: &[String]) -> Exit {
+    for line in lines {
+        ctx.out.err_line(line);
+    }
+    Exit::Rejected
+}
+
+/// 갱신 잠금 자리를 링크를 따라가지 않고 확인하고 없으면 새로 만든다(링크·폴더·일반 파일 아님은 거절, 중간 성분의 링크도 거절).
+fn prepare_lock(root: &DestRoot) -> Result<(), PmError> {
+    let rel = format!("{LOCK_DIR_REL}/{UPDATE_LOCK_NAME}");
+    match dest_leaf_kind(root, &rel).map_err(engine)? {
+        Some(LeafKind::Regular) => Ok(()),
+        Some(_) => Err(engine(DestError::Unsafe(format!("갱신 잠금 자리가 일반 파일이 아닙니다(링크·폴더 등): {rel}")))),
+        None => {
+            ensure_dest_dir(root, LOCK_DIR_REL).map_err(engine)?;
+            create_new_nofollow(root.path(), Path::new(&rel), DEFAULT_LOCK_MODE, false).map_err(engine)?;
+            Ok(())
+        }
+    }
+}
+
+/// `pm update` — git 최상위 확인 뒤, 쓰는 실행이면 갱신 잠금을 끝까지 쥐고 차례를 돈다. 종료 코드는 0(성공·미리보기·변경 없음)·1(막음·엔진
+/// 오류·managed 미수렴)·130(Ctrl+C 깃발, 부르는 쪽이 어느 갈래로 끝나든 130 으로 정한다).
+pub fn run_update(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
+    require_home_git_top(ctx.git, &ctx.home)?;
+    let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
+    if options.changes || options.dry_run {
+        return run_steps(ctx, &root, options, interrupted);
+    }
+    prepare_lock(&root)?;
+    exclusive_file_lock(&ctx.home.local_dir.join(UPDATE_LOCK_NAME), DEFAULT_LOCK_MODE, || run_steps(ctx, &root, options, interrupted))
+}
+
+fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
+    let home_root = root.path();
+    let Some(receipt) = load_install_receipt(home_root, ctx.out).map_err(engine)? else {
+        return Ok(refuse(ctx, &[receipt_missing_line(&display(home_root))]));
+    };
+    let harnesses = installed_harnesses(home_root, &receipt, ctx.out).map_err(engine)?;
+    let conf = load(&ctx.home.local_conf).map_err(engine)?.values;
+    let child_env = child_env_of(ctx.env);
+    let mut listings = ModelListings::new();
+    let prune = {
+        let listing = ListingCtx { listings: RefCell::new(&mut listings), env: ctx.env, base: home_root, clock: Arc::new(SystemClock), interrupt: None };
+        match judge_unavailable_reasoning(home_root, &conf, &child_env, &listing) {
+            Ok(prune) => prune,
+            Err(error @ ReasoningPruneError::Undecidable { .. }) => return Ok(refuse(ctx, &[format!("[중단] {error}")])),
+            Err(ReasoningPruneError::Engine(error)) => return Err(PmError::Engine(error)),
+        }
+    };
+    let plan = match plan_update(ctx, root, &mut listings, &child_env, &receipt, &harnesses, &prune.kept) {
+        Ok(plan) => plan,
+        Err(PlanStop::Refused(lines)) => return Ok(refuse(ctx, &lines)),
+        Err(PlanStop::Error(error)) => return Err(error),
+    };
+    let judgments = judge_adapter_configs(home_root, &receipt, &harnesses).map_err(engine)?;
+    if !plan.refusals.is_empty() {
+        return Ok(refuse(ctx, &unsafe_place_lines(&plan.refusals)));
+    }
+    if let Some(error) = &plan.render_error {
+        return Ok(refuse(ctx, &[render_failure_line(error)]));
+    }
+
+    if !plan.manifest.conflicts.is_empty() {
+        ctx.out.err_line(&conflict_warning(&plan.manifest.conflicts));
+    }
+    let count = plan.change_count();
+    let notices: Vec<String> = plan.lines().into_iter().chain(user_modified_lines(&plan.user_modified())).chain(released_lines(&plan.released())).collect();
+    if options.changes {
+        ctx.out.line(&changes_header(count));
+        notices.iter().for_each(|line| ctx.out.line(line));
+        return Ok(Exit::Success);
+    }
+    if options.dry_run {
+        reasoning_prune_lines(&prune, true).iter().chain(&notices).for_each(|line| ctx.out.line(line));
+        if count > 0 {
+            ctx.out.line(&dry_run_line(count));
+        }
+        let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, true, interrupted)? else { return Ok(Exit::Interrupted) };
+        emit(ctx, &outcome.lines);
+        instance_owned_template_change_lines(&receipt.shipped, &harnesses, &judgments).iter().for_each(|line| ctx.out.line(line));
+        if count == 0 {
+            ctx.out.line(UNCHANGED_LINE);
+        }
+        return Ok(Exit::Success);
+    }
+    notices.iter().for_each(|line| ctx.out.line(line));
+    if interrupted() {
+        return Ok(Exit::Interrupted);
+    }
+
+    for (rel, written) in back_up_files(ctx.git, ctx.clock, root, &plan)? {
+        ctx.out.line(&backup_line(&rel, &written));
+    }
+    write_reasoning_prune(&ctx.home, &prune)?;
+    reasoning_prune_lines(&prune, false).iter().for_each(|line| ctx.out.line(line));
+    let mut written: Vec<&str> = Vec::new();
+    for file in plan.files.iter().filter(|file| matches!(file.action, FileAction::Write | FileAction::BackupThenWrite(_))) {
+        if interrupted() {
+            return Ok(Exit::Interrupted);
+        }
+        write_planned(root, file).map_err(engine)?;
+        written.push(&file.rel);
+    }
+    for file in plan.dropped.iter().filter(|file| file.action == FileAction::Delete) {
+        if interrupted() {
+            return Ok(Exit::Interrupted);
+        }
+        delete_dropped(root, file).map_err(engine)?;
+    }
+    if count > 0 {
+        ctx.out.line(&synced_line(count));
+        if let Some(notice) = session_reopen_notice(&written) {
+            ctx.out.line(notice);
+        }
+    }
+
+    let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, false, interrupted)? else { return Ok(Exit::Interrupted) };
+    emit(ctx, &outcome.lines);
+    let final_judgments = if outcome.accepted.is_empty() { judgments } else { judge_adapter_configs(home_root, &receipt, &harnesses).map_err(engine)? };
+    instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments).iter().for_each(|line| ctx.out.line(line));
+    if interrupted() {
+        return Ok(Exit::Interrupted);
+    }
+    let patch = receipt_patch(
+        &plan,
+        &receipt.shipped,
+        in_sync_config_entries(&final_judgments, &receipt.shipped),
+        entry_document_entries(&receipt.shipped, &harnesses),
+    );
+    if !patch.set.is_empty() || !patch.remove.is_empty() {
+        write_install_receipt(&ctx.home, &patch)?;
+    }
+    let unconverged = unconverged_managed_adapter_configs(&final_judgments);
+    if !unconverged.is_empty() {
+        return Ok(refuse(ctx, &[unconverged_line(count)]));
+    }
+    if count == 0 {
+        ctx.out.line(UNCHANGED_LINE);
+    }
+    Ok(Exit::Success)
+}

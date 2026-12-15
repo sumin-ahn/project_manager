@@ -320,6 +320,8 @@ pub enum PmCommand {
     Finish(crate::ticket_finish::FinishArgs),
     /// `pm principles judge-recall` (R7-04).
     Principles(crate::principles::PrinciplesCommand),
+    /// `pm update [--dry-run] [--changes]` — 이 실행 파일의 출하본으로 홈을 맞춘다(R6-06).
+    Update(pm_infra::update::UpdateOptions),
     Help { text: String, exit: Exit },
 }
 
@@ -682,6 +684,7 @@ pub fn command() -> Command {
         .subcommand(crate::additional_reviewer::additional_reviewer_command())
         .subcommand(crate::ticket_finish::finish_command())
         .subcommand(crate::principles::principles_command())
+        .subcommand(crate::update::update_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -696,6 +699,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "bootstrap" => return Ok(Invocation { home, command: crate::bootstrap::parse_bootstrap(board) }),
         crate::handoff::HANDOFF_COMMAND => return Ok(Invocation { home, command: PmCommand::Handoff(crate::handoff::parse_handoff(board)) }),
         "hook" => return Ok(Invocation { home, command: crate::hook_git::parse_hook(board) }),
+        crate::update::UPDATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Update(crate::update::parse_update(board)) }),
         crate::delegate_cli::DELEGATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Delegate(crate::delegate_cli::parse_delegate(board)?) }),
         crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
         crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),

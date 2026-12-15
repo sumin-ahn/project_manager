@@ -1,0 +1,21 @@
+{
+ "update": [
+  {"name": "U01 claude 첫 실행", "home": "claude", "steps": [["update"]]},
+  {"name": "U02 claude 미리보기", "home": "claude", "steps": [["@first"], ["update", "--dry-run"]]},
+  {"name": "U03 claude 두 번째 실행", "home": "claude", "steps": [["@first"], ["update"], ["update"]]},
+  {"name": "U04 claude pm_role 고침 커밋 안 함", "home": "claude", "steps": [["@first"], ["@write", ".project_manager/wiki/pm_role.md", "고친 글\n"], ["update"]]},
+  {"name": "U05 claude pm_role 고침 커밋", "home": "claude", "steps": [["@first"], ["@write", ".project_manager/wiki/pm_role.md", "고친 글\n"], ["@commit"], ["update"]]},
+  {"name": "U06 claude pm_role 고침 미리보기", "home": "claude", "steps": [["@first"], ["@write", ".project_manager/wiki/pm_role.md", "고친 글\n"], ["update", "--dry-run"]]},
+  {"name": "U07 claude settings 고침", "home": "claude", "steps": [["@first"], ["@write", ".claude/settings.json", "{\n  \"env\": {\"PM_EDITED\": \"1\"}\n}\n"], ["update"]]},
+  {"name": "U08 claude CLAUDE.md 고침", "home": "claude", "steps": [["@first"], ["@write", "CLAUDE.md", "# 고친 진입 문서\n"], ["update"]]},
+  {"name": "U09 claude architect 카드 고침", "home": "claude", "steps": [["@first"], ["@write", ".claude/agents/architect.md", "고친 카드\n"], ["update"]]},
+  {"name": "U10 claude pm_playbook 지움", "home": "claude", "steps": [["@first"], ["@rm", ".project_manager/wiki/pm_playbook.md"], ["update"]]},
+  {"name": "U11 codex", "home": "codex", "steps": [["@first"], ["update"]]},
+  {"name": "U12 opencode", "home": "opencode", "steps": [["@first"], ["update"]]},
+  {"name": "U13 all", "home": "all", "steps": [["@first"], ["update"]]},
+  {"name": "U14 codex hooks.json 고침", "home": "codex", "steps": [["@first"], ["@write", ".codex/hooks.json", "{\"hooks\": {}}\n"], ["update"]]},
+  {"name": "U15 claude config update 미리보기", "home": "claude", "steps": [["@first"], ["config", "update", "--dry-run"]]},
+  {"name": "U16 claude update 없는 인자", "home": "claude", "steps": [["@first"], ["update", "--bogus"]]},
+  {"name": "U17 claude config update 없는 인자", "home": "claude", "steps": [["@first"], ["config", "update", "--bogus"]]}
+ ]
+}
