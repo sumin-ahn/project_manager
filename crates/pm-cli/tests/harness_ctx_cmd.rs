@@ -33,6 +33,8 @@ const RECORD: &str = ".project_manager/.local/ctx-budget.json";
 const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
 const OPENCODE_LOCAL: &str = ".opencode/opencode.json";
 const CODEX_CONFIG: &str = ".codex/config.toml";
+const RECEIPT_TEMP: &str = ".project_manager/install.json.tmp";
+const RECEIPT_LOCK: &str = ".project_manager/.local/install-receipt.lock";
 const APPLIED: &str = "  ✓ 하네스 설정 반영: ";
 /// 가짜 claude 의 반영 줄(압축 지점 180,000 + 예약 33,000).
 const CLAUDE_LINE: &str = "  ✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow (없음) → 213000";
@@ -375,6 +377,136 @@ fn apply_refuses_a_linked_settings_place() {
     std::os::unix::fs::symlink(&outside, rel(&home, CLAUDE_LOCAL)).unwrap();
     refused_unchanged(&lab, &home, &["config", "apply"], 3, "  - .claude/settings.local.json 자리가 링크라 쓸 수 없습니다 — ");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "{}\n");
+}
+
+/// F-001 — 압축 한도 기록 자리가 폴더이거나 `.project_manager/.local` 이 홈 밖 폴더 링크면 계획에서 3 이고 홈 트리와 홈 밖 폴더가 그대로다.
+/// 기록을 읽지 못하면(Unix 권한 000) 설정 파일을 쓴 뒤의 쓰기 단계 실패라 1 이고 첫 줄이 쓴 파일을 적는다. 권한을 되돌린 다시 실행은 0 이고,
+/// 한 번 더 돌리면 바뀐 파일이 없다.
+#[test]
+fn record_place_failures_stop_before_writing_or_list_written_files() {
+    let lab = Lab::new("ctx-record-place");
+    let home = lab.installed("home", "all", &[]);
+    let args = ["config", "apply", "--set", "ctx.compact_at_pct=85"];
+    let record = read(&home, RECORD);
+    std::fs::remove_file(rel(&home, RECORD)).unwrap();
+    std::fs::create_dir_all(rel(&home, RECORD)).unwrap();
+    let err = refused_unchanged(&lab, &home, &args, 3, "  - .project_manager/.local/ctx-budget.json 자리가 폴더라 쓸 수 없습니다 — ");
+    assert!(err.starts_with("[중단] 설정을 반영하지 않았습니다 (local.conf·파생 파일 그대로)"), "{err}");
+    std::fs::remove_dir(rel(&home, RECORD)).unwrap();
+    write(&home, RECORD, &record);
+    #[cfg(unix)]
+    {
+        let local = rel(&home, ".project_manager/.local");
+        let outside = lab.at("outside-local");
+        std::fs::rename(&local, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &local).unwrap();
+        let outside_before = snapshot(&outside);
+        refused_unchanged(&lab, &home, &args, 3, "  - .project_manager/.local/ctx-budget.json: ");
+        assert_eq!(snapshot(&outside), outside_before, "홈 밖 폴더를 바꿨다");
+        std::fs::remove_file(&local).unwrap();
+        std::fs::rename(&outside, &local).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = rel(&home, RECORD);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let run = lab.pm(&home, &args);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+        let first = run.err.lines().next().unwrap_or_default();
+        assert!(first.contains("를 바꾼 뒤 멈췄습니다") && first.contains(CODEX_CONFIG) && first.contains(CONF), "{}", run.err);
+        assert!(run.err.contains("  - 압축 한도 기록(.project_manager/.local/ctx-budget.json)을 읽지 못했습니다 ("), "{}", run.err);
+        assert!(!run.err.contains("[엔진 오류]") && !run.err.contains("panicked"), "{}", run.err);
+        assert_eq!(read(&home, RECORD), record, "읽지 못한 기록을 바꿨다");
+        let again = lab.pm(&home, &["config", "apply"]);
+        assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
+        assert_ne!(read(&home, RECORD), record, "다시 실행이 기록을 맞추지 않았다");
+    }
+    let before = tree(&home);
+    let again = lab.pm(&home, &["config", "apply"]);
+    assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
+    assert!(again.out.contains(NOTHING_CHANGED), "{}", again.out);
+    assert_eq!(tree(&home), before, "정상 다시 실행이 파일을 바꿨다");
+}
+
+/// 같은 종류(F-001 전수) — 반영 쓰기가 쓰는 원자 교체 임시 자리(`<자리>.tmp`: 설정 파일·설치 기록·압축 한도 기록)와 설치 기록·그 잠금
+/// 자리가 폴더면 계획에서 3 이고 홈 트리가 그대로다. 갱신(dry-run 포함)·add-harness·수용은 같은 계획 거부를 1 로 낸다.
+#[test]
+fn write_temp_and_middle_places_are_refused_in_the_plan() {
+    let lab = Lab::new("ctx-temp-place");
+    let home = lab.installed("home", "codex", &[]);
+    let args = ["config", "apply", "--set", "ctx.compact_at_pct=85"];
+    for temp in [".codex/config.toml.tmp", RECEIPT_TEMP, ".project_manager/.local/ctx-budget.json.tmp"] {
+        std::fs::create_dir_all(rel(&home, temp)).unwrap();
+        let place = temp.trim_end_matches(".tmp");
+        refused_unchanged(&lab, &home, &args, 3, &format!("  - {place}: "));
+        std::fs::remove_dir(rel(&home, temp)).unwrap();
+    }
+    for place in [RECEIPT, RECEIPT_LOCK] {
+        let kept = std::fs::read(rel(&home, place)).ok();
+        let _ = std::fs::remove_file(rel(&home, place));
+        std::fs::create_dir_all(rel(&home, place)).unwrap();
+        refused_unchanged(&lab, &home, &args, 3, &format!("  - {place} 자리가 폴더라 쓸 수 없습니다 — "));
+        std::fs::remove_dir(rel(&home, place)).unwrap();
+        if let Some(bytes) = kept {
+            std::fs::write(rel(&home, place), bytes).unwrap();
+        }
+    }
+    std::fs::create_dir_all(rel(&home, ".project_manager/.local/ctx-budget.json.tmp")).unwrap();
+    let conf = read(&home, CONF);
+    write(&home, CONF, &format!("{conf}ctx.compact_at_pct=85\n"));
+    refused_unchanged(&lab, &home, &["update", "--dry-run"], 1, "  - .project_manager/.local/ctx-budget.json: ");
+    refused_unchanged(&lab, &home, &["update"], 1, "  - .project_manager/.local/ctx-budget.json: ");
+    refused_unchanged(&lab, &home, &["config", "add-harness", "claude"], 1, "  - .project_manager/.local/ctx-budget.json: ");
+    let codex = read(&home, CODEX_CONFIG);
+    write(&home, CODEX_CONFIG, &format!("{codex}# 사용자 줄\n"));
+    refused_unchanged(&lab, &home, &["config", "sync-adapter-config", "--accept", CODEX_CONFIG], 1, "  - .project_manager/.local/ctx-budget.json: ");
+    write(&home, CODEX_CONFIG, &codex);
+    std::fs::remove_dir(rel(&home, ".project_manager/.local/ctx-budget.json.tmp")).unwrap();
+    let run = lab.pm(&home, &["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+}
+
+/// 같은 종류(F-001 전수) — 반영 쓰기 단계에서 설치 기록을 읽지 못하면(Unix 권한 000) 엔진 오류가 아니라 쓰기 단계 실패라 1 이고 첫 줄이
+/// 앞 단계가 쓴 local.conf 를 적는다. 설정 파일은 쓰지 않았다. 권한을 되돌린 다시 실행은 0 이다.
+#[cfg(unix)]
+#[test]
+fn receipt_read_failure_in_the_write_stage_lists_written_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new("ctx-receipt-read");
+    let home = lab.installed("home", "codex", &[]);
+    let codex = read(&home, CODEX_CONFIG);
+    let path = rel(&home, RECEIPT);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let run = lab.pm(&home, &["config", "apply", "--set", "ctx.compact_at_pct=85"]);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+    let first = run.err.lines().next().unwrap_or_default();
+    assert_eq!(first, "[중단] .project_manager/local.conf 를 바꾼 뒤 멈췄습니다 — 아래를 고친 뒤 다시 실행하십시오.", "{}", run.err);
+    assert!(run.err.contains("  - 설치 기록을 읽을 수 없습니다 ("), "{}", run.err);
+    assert!(!run.err.contains("[엔진 오류]"), "{}", run.err);
+    assert_eq!(read(&home, CODEX_CONFIG), codex, "설치 기록을 읽기 전에 설정 파일을 썼다");
+    let again = lab.pm(&home, &["config", "apply"]);
+    assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
+    assert!(read(&home, CODEX_CONFIG).contains("model_auto_compact_token_limit = 170000\n"));
+}
+
+/// 역방향(F-001) — 계획의 자리 검사는 정상 홈을 막지 않는다: 기록 파일이 없는 홈, `.project_manager/.local` 폴더가 없는 홈에서 apply 는 0
+/// 이고 기록을 쓴다. 기록이 있는 홈과 새 홈(`import --new`)은 `import_all_writes_pc_files_then_apply_keeps_the_record` 가 본다.
+#[test]
+fn record_place_check_keeps_normal_homes_working() {
+    let lab = Lab::new("ctx-record-normal");
+    let home = lab.installed("home", "codex", &[]);
+    std::fs::remove_file(rel(&home, RECORD)).unwrap();
+    let run = lab.pm(&home, &["config", "apply"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(record_harnesses(&home), ["codex"]);
+    let local = rel(&home, ".project_manager/.local");
+    std::fs::remove_dir_all(&local).unwrap();
+    let run = lab.pm(&home, &["config", "apply", "--set", "ctx.compact_at_pct=85"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(record_harnesses(&home), ["codex"]);
 }
 
 /// PATH 에 그 하네스가 없으면 값 검사만 하고 조회·쓰기에서 빼며 알림 한 줄(0). 값 검사 위반은 모아 한 번에(3).

@@ -5,8 +5,9 @@
 //! 계획(값 검사·설정 글 읽기·조회·계산·편집 줄)은 어떤 파일도 쓰지 않는다. 쓰기는 그 순간의 설정 글을 다시 읽어 관리 키만 바꾸고(PC 값은
 //! PC 전용 파일에, 추적 파일에 남은 같은 키는 지운다), 바꾼 파일을 증언하던 설치 기록 `shipped` 항목의 `sha256` 만 새 내용 해시로 바꾼 뒤
 //! 압축 한도 기록(`.project_manager/.local/ctx-budget.json`)을 쓴다. 기록이 `applied_at` 밖에서 같으면 다시 쓰지 않는다.
-//! Python 과 다른 곳: 바뀔 설정 파일 자리가 일반 파일이 아니면(폴더·링크·특수 파일) 계획에서 거부한다(Python 은 폴더를 빈 문서로 읽고 쓰기
-//! 단계에서 실패, 링크는 따라 읽고 링크를 바꾼다, 설계 표 7장). 어댑터 설정 기록은 설치 기록이다(6단계 P5). 옮기지 않은 것: 옛 키 갈래(C1),
+//! Python 과 다른 곳: 바뀔 설정 파일 자리와 압축 한도 기록 자리(그 임시 자리 포함)가 일반 파일이 아니면(폴더·링크·특수 파일, 중간 폴더가
+//! 링크) 계획에서 거부한다(Python 은 폴더를 빈 문서로 읽고 쓰기 단계에서 실패, 링크는 따라 읽고 링크를 바꾼다, 설계 표 7장). 기록을 읽지
+//! 못하면 쓴 파일을 적는 쓰기 단계 실패다(Python 은 traceback). 어댑터 설정 기록은 설치 기록이다(6단계 P5). 옮기지 않은 것: 옛 키 갈래(C1),
 //! 어댑터 설정 기록의 새 schema 가드(PM 판단 3), 기록을 다시 읽어 견주는 확인(C4).
 
 use crate::clock::{now_utc, Clock};
@@ -16,8 +17,8 @@ use crate::fs::{is_absent, is_file, read_bytes, utf8_error_message, FsError};
 use crate::harness_ctx_query::{claude_rows, claude_threshold, codex_rows, opencode_rows, CtxQueries, ProcessCtxQueries, QueryError, ReadError};
 use crate::process::{InterruptGuard, SystemClock};
 use std::sync::Arc;
-use crate::install_files::{dest_leaf_kind, write_dest_atomic, DestError, DestRoot, LeafKind};
-use crate::install_receipt::{load_install_receipt, write_install_receipt, INSTALL_RECEIPT_RELPATH};
+use crate::install_files::{atomic_temp_place, dest_leaf_kind, write_dest_atomic, DestError, DestRoot, LeafKind};
+use crate::install_receipt::{load_install_receipt, write_install_receipt, ReceiptError, INSTALL_RECEIPT_LOCK_NAME, INSTALL_RECEIPT_RELPATH};
 use crate::out::Out;
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::exit::{EngineError, PmError};
@@ -281,28 +282,48 @@ pub fn plan_in_process(
     plan(dest, values, laid_down, &PlanContext { env, cwd, queries: &queries })
 }
 
-/// 바뀔 설정 파일 자리가 일반 파일(또는 아직 없음)인가 — 아니면 계획 거부(쓰기 전).
+/// 쓰기 단계가 쓸 자리가 일반 파일(또는 아직 없음)인가 — 아니면 계획 거부(쓰기 전). 중간 폴더가 링크·일반 파일이어도 거부다. 자리는
+/// 바뀔 설정 파일, 그 해시를 고칠 설치 기록과 그 잠금 자리(바뀔 설정 파일이 있을 때), 압축 한도 기록(바뀐 설정 파일이 없어도 쓸 수 있어
+/// 늘)이고, 원자 교체로 쓰는 파일은 그 임시 자리(`<자리>.tmp`)도 본다.
 fn refuse_unwritable_places(dest: &Path, changed: &[(&'static str, String, String)]) -> Result<(), CtxFailure> {
-    if changed.is_empty() {
-        return Ok(());
-    }
     let root = DestRoot::pin(dest).map_err(dest_failure)?;
-    for (relpath, _, _) in changed {
-        match dest_leaf_kind(&root, relpath) {
-            Ok(None | Some(LeafKind::Regular)) => {}
-            Ok(Some(kind)) => {
-                let shown = match kind {
-                    LeafKind::Directory => "폴더",
-                    LeafKind::Link => "링크",
-                    _ => "일반 파일이 아닌 것",
-                };
-                return Err(refused(format!("{relpath} 자리가 {shown}라 쓸 수 없습니다 — 그 자리를 일반 파일로 고친 뒤 다시 실행하십시오.")));
-            }
+    let mut replaced: Vec<&str> = changed.iter().map(|(relpath, _, _)| *relpath).collect();
+    let mut locks = Vec::new();
+    if !changed.is_empty() {
+        replaced.push(INSTALL_RECEIPT_RELPATH);
+        let (local_dir, _) = CTX_BUDGET_RELPATH.rsplit_once('/').expect("기록 자리는 폴더 아래다");
+        locks.push(format!("{local_dir}/{INSTALL_RECEIPT_LOCK_NAME}"));
+    }
+    replaced.push(CTX_BUDGET_RELPATH);
+    for relpath in replaced {
+        refuse_place(&root, relpath)?;
+        match atomic_temp_place(&root, relpath) {
+            Ok(_) => {}
             Err(DestError::Unsafe(message)) => return Err(refused(format!("{relpath}: {message}"))),
             Err(error) => return Err(dest_failure(error)),
         }
     }
+    for relpath in &locks {
+        refuse_place(&root, relpath)?;
+    }
     Ok(())
+}
+
+/// 한 자리가 일반 파일(또는 아직 없음)인가 — 폴더·링크·특수 파일이거나 중간 폴더가 링크·일반 파일이면 계획 거부.
+fn refuse_place(root: &DestRoot, relpath: &str) -> Result<(), CtxFailure> {
+    match dest_leaf_kind(root, relpath) {
+        Ok(None | Some(LeafKind::Regular)) => Ok(()),
+        Ok(Some(kind)) => {
+            let shown = match kind {
+                LeafKind::Directory => "폴더",
+                LeafKind::Link => "링크",
+                _ => "일반 파일이 아닌 것",
+            };
+            Err(refused(format!("{relpath} 자리가 {shown}라 쓸 수 없습니다 — 그 자리를 일반 파일로 고친 뒤 다시 실행하십시오.")))
+        }
+        Err(DestError::Unsafe(message)) => Err(refused(format!("{relpath}: {message}"))),
+        Err(error) => Err(dest_failure(error)),
+    }
 }
 
 fn dest_failure(error: DestError) -> CtxFailure {
@@ -371,8 +392,8 @@ pub fn plan(dest: &Path, values: &[(String, String)], laid_down: &[(String, Vec<
 }
 
 /// 설치 기록에서 바뀐 파일을 증언하던 항목(기록 해시 == 옛 글 내용 해시) → 새 내용 해시로 바꾼 항목.
-fn attested_entries(root: &Path, out: &Out, changed: &[(&'static str, String, String)]) -> Result<Vec<(String, ShippedEntry)>, CtxFailure> {
-    let Some(receipt) = load_install_receipt(root, out).map_err(EngineError::from)? else { return Ok(Vec::new()) };
+fn attested_entries(root: &Path, out: &Out, changed: &[(&'static str, String, String)]) -> Result<Vec<(String, ShippedEntry)>, ReceiptError> {
+    let Some(receipt) = load_install_receipt(root, out)? else { return Ok(Vec::new()) };
     let mut attested = Vec::new();
     for (relpath, old, new) in changed {
         let Some(entry) = receipt.shipped.get(*relpath) else { continue };
@@ -391,9 +412,10 @@ fn attested_entries(root: &Path, out: &Out, changed: &[(&'static str, String, St
 }
 
 /// `_harness_ctx_write` — 바뀐 설정 파일을 원자 쓰기하고, 쓴 파일 가운데 기록이 증언하던 것의 해시를 기록한 뒤, 쓰지 못한 파일이 있으면
-/// 멈춘다. 쓰기 실패마다 경고 한 줄(표준 오류).
+/// 멈춘다. 쓰기 실패마다 경고 한 줄(표준 오류). 설치 기록을 읽지 못하면 쓰기 전에 쓰기 단계 실패다(앞 단계가 쓴 파일은 부르는 쪽이 적는다).
 fn write_settings(home: &pm_core::home::Home, root: &DestRoot, out: &Out, changed: &[(&'static str, String, String)]) -> Result<Vec<String>, CtxFailure> {
-    let attested = attested_entries(root.path(), out, changed)?;
+    let attested = attested_entries(root.path(), out, changed)
+        .map_err(|error| CtxFailure::WriteStage(HarnessCtxError { violations: vec![error.to_string()], written: Vec::new() }))?;
     let mut written = Vec::new();
     let mut failed = Vec::new();
     for (relpath, _, new) in changed {
@@ -431,12 +453,13 @@ fn write_settings(home: &pm_core::home::Home, root: &DestRoot, out: &Out, change
     }
 }
 
-/// `_ctx_record_unchanged` — 지금 기록이 `applied_at` 밖에서 같은가. 없거나(NotFound·NotADirectory) 풀리지 않으면 새로 쓴다. 그 밖 OS 오류는 엔진 오류.
-fn record_unchanged_on_disk(path: &Path, record: &JValue) -> Result<bool, CtxFailure> {
+/// `_ctx_record_unchanged` — 지금 기록이 `applied_at` 밖에서 같은가. 없거나(NotFound·NotADirectory) 풀리지 않으면 새로 쓴다. 그 밖 OS 오류는
+/// 그 오류다(부르는 쪽이 쓰기 단계 실패로 낸다).
+fn record_unchanged_on_disk(path: &Path, record: &JValue) -> Result<bool, FsError> {
     let bytes = match read_bytes(path) {
         Ok(bytes) => bytes,
         Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(false),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
     let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(false) };
     Ok(loads(text).is_ok_and(|previous| record_unchanged(&previous, record)))
@@ -461,8 +484,13 @@ pub fn apply(home: &pm_core::home::Home, root: &DestRoot, out: &Out, planned: &H
     let (changed, lines) = settings_edits(&texts, &planned.targets).map_err(CtxFailure::WriteStage)?;
     let mut written = if changed.is_empty() { Vec::new() } else { write_settings(home, root, out, &changed)? };
     let record = record_document(&ctx_input_values(&planned.values), &now_utc(clock), &entries);
-    if record_unchanged_on_disk(&place(dest, CTX_BUDGET_RELPATH), &record)? {
-        return Ok((written, lines));
+    match record_unchanged_on_disk(&place(dest, CTX_BUDGET_RELPATH), &record) {
+        Ok(true) => return Ok((written, lines)),
+        Ok(false) => {}
+        Err(error) => {
+            let violation = format!("압축 한도 기록({CTX_BUDGET_RELPATH})을 읽지 못했습니다 ({error}) — 그 파일의 읽기 권한을 확인한 뒤 다시 실행하십시오.");
+            return Err(CtxFailure::WriteStage(HarnessCtxError { violations: vec![violation], written }));
+        }
     }
     let mut payload = dumps(&record, JsonLayout::Indent2);
     payload.push('\n');
