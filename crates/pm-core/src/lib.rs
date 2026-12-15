@@ -52,6 +52,7 @@ pub mod handoff_text;
 pub mod harness_ctx_rules;
 pub mod home;
 pub mod hook_envelope;
+pub mod hook_rules;
 pub mod hook_wire;
 pub mod idea_rules;
 pub mod identity_args;

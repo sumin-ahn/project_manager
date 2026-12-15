@@ -128,11 +128,16 @@ fn main() -> ExitCode {
         }
     };
     let cwd = std::env::current_dir().expect("현재 폴더");
-    let out = match Out::console(&env) {
-        Ok(out) => out,
-        Err(error) => return usage(&error.lines().join("\n")),
-    };
     let argv: Vec<OsString> = std::iter::once(OsString::from("pm")).chain(args).collect();
+    // 기계 입력 진입은 실행 파일과 같은 출력기(콘솔 판정·안내 줄 없음)를 쓴다.
+    let out = if pm_cli::cli::machine_entry(&argv) {
+        Out::plain()
+    } else {
+        match Out::console(&env) {
+            Ok(out) => out,
+            Err(error) => return usage(&error.lines().join("\n")),
+        }
+    };
     let clock = FixedClock(UtcInstant { secs: now, micros: 0 });
     let wrap = higher_ranked(move |real| wrap_with(&timeout_at, real));
     pm_cli::main_with(argv, &cwd, &env, &out, pm_cli::Input::closed(), &clock, &wrap)

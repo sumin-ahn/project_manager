@@ -12,15 +12,27 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let env = Env::capture();
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    // 하네스 훅·기계 입력 진입은 콘솔 판정(Windows 프로세스 목록)과 안내 줄이 없는 UTF-8 출력기를 쓴다.
+    let out = if pm_cli::cli::machine_entry(&argv) {
+        Out::plain()
+    } else {
+        match Out::console(&env) {
+            Ok(out) => out,
+            Err(error) => return fail_early(error),
+        }
+    };
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
-        Err(error) => return fail_early(EngineError::new("현재 폴더", error.to_string())),
+        Err(error) => {
+            let error = EngineError::new("현재 폴더", error.to_string());
+            // 하네스 훅은 이 실패도 진입의 경계로 끝낸다(Claude 가드 2, Codex 0 과 실패 응답).
+            if let Some(code) = pm_cli::hook::early_failure(&argv, &out, &error) {
+                return ExitCode::from(code);
+            }
+            return ExitCode::from(run_guarded(&out, || Err(error.into())));
+        }
     };
-    let out = match Out::console(&env) {
-        Ok(out) => out,
-        Err(error) => return fail_early(error),
-    };
-    let argv: Vec<OsString> = std::env::args_os().collect();
     // 표준 입력은 잠그지 않고 감싼다(`board git-grant` 가 따로 끝까지 읽는다). 콘솔만 읽는다.
     let input = pm_cli::Input::new(Box::new(BufReader::new(std::io::stdin())), std::io::stdin().is_terminal());
     pm_cli::main_with(argv, &cwd, &env, &out, input, &SystemClock, &as_is)

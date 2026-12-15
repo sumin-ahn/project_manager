@@ -48,10 +48,11 @@ const BYPASS_LOG_NAME: &str = "self-test-bypass.log";
 /// `git symbolic-ref` 의 "브랜치 없는 HEAD".
 const SYMBOLIC_REF_DETACHED: i32 = 1;
 
-/// `pm hook …` 의 갈래. 하네스 갈래는 R7-07 이 더한다.
+/// `pm hook …` 의 갈래 — git 훅(R7-06)과 하네스 훅(R7-07, `hook.rs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookCommand {
     Git(HookGitCommand),
+    Harness(crate::hook::HarnessHook),
 }
 
 /// `pm hook git …` 의 하위 명령 셋(R7-06 설계 14장 P6).
@@ -72,13 +73,15 @@ pub fn hook_command() -> Command {
         .subcommand(Command::new(PRE_PUSH).about("보호 브랜치 pre-push 판정(표준 입력의 ref 줄).").arg(repo()))
         .subcommand(Command::new(PRE_COMMIT).about("보호 브랜치 pre-commit 판정.").arg(repo()))
         .subcommand(Command::new(HOME_PRE_PUSH).about("PM 홈 pre-push 판정(회귀와 lint)."));
-    Command::new(NAME).about("훅 진입.").disable_help_subcommand(true).subcommand_required(true).subcommand(git)
+    Command::new(NAME).about("훅 진입.").disable_help_subcommand(true).subcommand_required(true).subcommand(git).subcommands(crate::hook::harness_subcommands())
 }
 
 /// 해석 결과를 명령으로.
 pub fn parse_hook(matches: &ArgMatches) -> PmCommand {
     let (group, git) = matches.subcommand().expect("hook 의 하위 명령은 필수");
-    assert_eq!(group, GIT, "정의한 hook 갈래는 git 뿐이다");
+    if group != GIT {
+        return PmCommand::Hook(HookCommand::Harness(crate::hook::parse_harness(group, git)));
+    }
     let (name, m) = git.subcommand().expect("hook git 의 하위 명령은 필수");
     let repo = || m.get_one::<String>("repo").cloned().expect("필수 인자");
     PmCommand::Hook(HookCommand::Git(match name {
@@ -91,7 +94,10 @@ pub fn parse_hook(matches: &ArgMatches) -> PmCommand {
 
 /// `pm hook …` 진입. pre-push 만 표준 입력을 끝까지 읽는다(검증 명령은 빈 입력을 받는다).
 pub(crate) fn cmd_hook(ctx: &Ctx, command: &HookCommand) -> Result<Exit, PmError> {
-    let HookCommand::Git(command) = command;
+    let command = match command {
+        HookCommand::Git(command) => command,
+        HookCommand::Harness(_) => unreachable!("하네스 훅은 홈을 찾기 전에 갈라진다(`hook::run_harness`)"),
+    };
     match command {
         HookGitCommand::PrePush { repo } => {
             let mut input = Vec::new();

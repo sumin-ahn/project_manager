@@ -48,6 +48,7 @@ mod dispatch;
 pub mod cluster_close;
 pub mod finish_record;
 mod handoff;
+pub mod hook;
 mod hook_git;
 mod import_cli;
 mod import_cmd;
@@ -140,6 +141,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     if let PmCommand::Import(args) = &command {
         return import_cmd::run(args, cwd, env, out, clock, wrap_git);
     }
+    // 하네스 훅은 진입마다 실패 경계가 달라 홈 찾기부터 그 경계 안에서 돈다(`hook::run_harness`).
+    if let PmCommand::Hook(hook_git::HookCommand::Harness(hook)) = &command {
+        return hook::run_harness(hook, home.as_deref(), cwd, env, out, clock);
+    }
     let root = locate_root(cwd, home.as_deref())?;
     let home = home_at(&root, None, None)?;
     // 가드·소유 홈 해석이 먼저다(가드 글이 판 고정 글보다 이긴다). 판 고정 확인은 명령이 기록을 읽고 쓰는 홈에서, 홈의 기록을 읽기 전에
@@ -201,6 +206,8 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
         BoardCommand::GitGrant(args) => git_grant(&ctx, args),
         BoardCommand::VerifiedAtRepin(args) => board_repin::cmd_verified_at_repin(&ctx, args),
+        BoardCommand::HookTool { session } => hook::board_hook_tool(&ctx, session),
+        BoardCommand::HookContext { harness, session } => hook::board_hook_context(&ctx, harness, session),
     }
 }
 

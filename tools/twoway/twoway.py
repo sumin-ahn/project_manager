@@ -68,6 +68,7 @@ import handoff
 import harness_ctx_cases
 import protocol_fake
 import logadr
+import hook_cases
 import hook_channel_cases
 import stage3
 import stage6_adapter
@@ -2286,6 +2287,34 @@ def compare_hook_channel(work: Path, environment: dict[str, str], comparison: Co
           f"설명 안 된 차이 {counts['설명 안 된 차이']})")
 
 
+def compare_hook_entries(work: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """훅 진입(R7-07, `hook_cases.py`) — 묶음마다 같은 홈 A 에서 Python 어댑터 훅·기계 입력 명령과 Rust `pm hook …`·`pm board
+    hook-tool|hook-context` 를 같은 차례로 돌려 단계마다 종료 코드·표준 출력·표준 오류를, 묶음 끝에 홈 파일 트리를 맞댄다. 민감도(Rust
+    값을 바꿔도 "다름" 으로 잡히는가)가 비면 그 칸을 설명 안 된 차이로 남긴다."""
+    counts = {"같음": 0, "알려진 차이": 0, "설명 안 된 차이": 0}
+
+    def row_for(name: str, verdict: str, applied: list[str] | None, detail: str | None,
+                outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        counts[verdict] += 1
+        case = f"{hook_cases.CASE_NAME} {name}"
+        NON_COMMAND_CASES.add(case)
+        row = {"home": "hooks", "case": case, "verdict": verdict}
+        if applied:
+            row["rules"] = applied
+        if detail:
+            row["detail"] = detail
+        comparison.add(row, outputs)
+
+    group_counts, blind = hook_cases.compare_hooks(work, make_home_a, remove_tree, environment, rules.explain, rules.explain_no_verdict,
+                                                   rules.hook_python_notation, rules.hook_python_tree, row_for)
+    for group, count in group_counts.items():
+        comparison.require_cases("hooks", f"{hook_cases.CASE_NAME} {group}", count)
+    for field in blind:
+        row_for(f"민감도 {field}", "설명 안 된 차이", None, "Rust 값을 바꿔도 다름으로 잡지 못함", (b"", b"", b"", b""))
+    print(f"  훅 진입 대조: 사례 {sum(group_counts.values())}개(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
+          f"설명 안 된 차이 {counts['설명 안 된 차이']})")
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2424,6 +2453,8 @@ def main(argv: list[str]) -> int:
     compare_guard_drive(work, environment, comparison)
     # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.
     githooks.compare_githooks(work, environment, comparison)
+    # 7단계 하네스 훅 진입(R7-07, `hook_cases.py`). 같은 홈 A 에서 Python 어댑터 훅과 `pm hook …` 이 같은 단계를 돈다.
+    compare_hook_entries(work, environment, comparison)
 
     (report_dir / "results.json").write_text(
         json.dumps(comparison.rows, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n"

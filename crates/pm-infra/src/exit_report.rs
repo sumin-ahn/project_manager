@@ -48,21 +48,35 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// 패닉 하나의 문구와 위치.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanicText {
+    pub message: String,
+    pub location: String,
+}
+
+/// `run` 을 돌리고 패닉은 문구·위치로 돌려준다(기본 문구를 쓰지 않는다). `run_guarded` 와 훅 진입의 실패 경계가 함께 쓴다.
+pub fn catch_guarded<T>(run: impl FnOnce() -> T) -> Result<T, PanicText> {
+    install_hook();
+    let outer = GUARDED.with(|flag| flag.replace(true));
+    let outcome = panic::catch_unwind(AssertUnwindSafe(run));
+    GUARDED.with(|flag| flag.set(outer));
+    outcome.map_err(|payload| {
+        let (message, location) =
+            RECORDED.with(|slot| slot.borrow_mut().take()).unwrap_or_else(|| (payload_text(&*payload), UNKNOWN_LOCATION.to_string()));
+        PanicText { message, location }
+    })
+}
+
 /// `run` 을 돌리고 종료 코드를 돌려준다. 거절은 문구 그대로, 엔진 오류는 표준 출력을 비운 뒤 그 줄들, 패닉은 표준
 /// 출력을 비운 뒤 `[엔진 오류] 패닉:` 줄을 표준 오류에 쓴다. 마지막에 출력기를 비우고 쓰기 실패가 있으면 1 이다.
 pub fn run_guarded(out: &Out, run: impl FnOnce() -> Result<Exit, PmError>) -> u8 {
-    install_hook();
-    GUARDED.with(|flag| flag.set(true));
-    let outcome = panic::catch_unwind(AssertUnwindSafe(run));
-    GUARDED.with(|flag| flag.set(false));
-    let code = match outcome {
+    let code = match catch_guarded(run) {
         Ok(result) => {
             report(out, &result);
             exit_code(&result)
         }
-        Err(payload) => {
-            let (message, location) =
-                RECORDED.with(|slot| slot.borrow_mut().take()).unwrap_or_else(|| (payload_text(&*payload), UNKNOWN_LOCATION.to_string()));
+        Err(PanicText { message, location }) => {
             out.flush();
             out.err_line(&panic_line(&message, &location));
             Exit::Rejected.code()

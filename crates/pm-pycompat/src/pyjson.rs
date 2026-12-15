@@ -902,6 +902,24 @@ mod tests {
         assert_eq!(dumps_ascii(&keyed, JsonLayout::Indent2), "{\n  \"\\ud0a4\": []\n}");
     }
 
+    /// Codex 훅 응답 꼴(R7-07) — Python `json.dumps(value, separators=(",", ":"))`(ensure_ascii=True) 실측.
+    #[test]
+    fn dumps_ascii_compact_matches_codex_hook_envelope_bytes() {
+        let value = JValue::Obj(vec![
+            ("decision".into(), JValue::Str("block".into())),
+            ("reason".into(), JValue::Str("가\u{1F600}\x7f\x01\n\"\\".into())),
+            ("hookSpecificOutput".into(), JValue::Obj(vec![("hookEventName".into(), JValue::Str("PreToolUse".into()))])),
+            ("suppressOutput".into(), JValue::Bool(false)),
+            ("empty".into(), JValue::Obj(vec![])),
+            ("list".into(), JValue::Arr(vec![JValue::Int(1), JValue::Null])),
+        ]);
+        assert_eq!(
+            dumps_ascii(&value, JsonLayout::Compact),
+            r#"{"decision":"block","reason":"\uac00\ud83d\ude00\u007f\u0001\n\"\\","hookSpecificOutput":{"hookEventName":"PreToolUse"},"suppressOutput":false,"empty":{},"list":[1,null]}"#
+        );
+        assert_eq!(dumps_ascii(&JValue::Obj(vec![]), JsonLayout::Compact), "{}");
+    }
+
     #[test]
     fn py_truthy_and_str_or_empty_follow_python() {
         let falsy = ["null", "false", "0", "0.0", "-0.0", "\"\"", "[]", "{}"];

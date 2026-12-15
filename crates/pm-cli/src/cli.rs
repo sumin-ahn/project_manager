@@ -224,6 +224,10 @@ pub enum BoardCommand {
     LiveTest(LiveTestArgs),
     GitGrant(GitGrantArgs),
     VerifiedAtRepin(RepinArgs),
+    /// `hook-tool --session <ID>` — OpenCode 도구 호출 한 번의 기계 입력(R7-07, 숨김).
+    HookTool { session: String },
+    /// `hook-context --harness <하네스> --session <ID>` — ctx 관측 한 번의 기계 입력(R7-07, 숨김).
+    HookContext { harness: String, session: String },
 }
 
 /// `verified-at-repin --repo self|upstream [--sha S] [--page P]... [--dry-run]` (R5-02). `--page` 를 하나도 주지 않으면 None(전체).
@@ -290,6 +294,8 @@ impl BoardCommand {
             BoardCommand::LiveTest(_) => "live-test",
             BoardCommand::GitGrant(_) => "git-grant",
             BoardCommand::VerifiedAtRepin(_) => "verified-at-repin",
+            BoardCommand::HookTool { .. } => "hook-tool",
+            BoardCommand::HookContext { .. } => "hook-context",
         }
     }
 }
@@ -433,6 +439,7 @@ fn board_subcommands() -> Vec<Command> {
     commands.extend(r404_subcommands());
     commands.push(git_grant_subcommand());
     commands.push(repin_subcommand());
+    commands.extend(hook_wire_subcommands());
     commands
 }
 
@@ -493,6 +500,44 @@ fn git_grant_subcommand() -> Command {
         .hide(true)
         .arg(value("session").long("session").required(true))
         .arg(value("cwd").long("cwd").required(true))
+}
+
+/// `hook-context --harness` 가 받는 값(Python `CTX_HARNESSES`).
+const CTX_HARNESS_VALUES: [&str; 3] = ["claude", "codex", "opencode"];
+/// 기계 입력을 받는 board 하위 명령(표준 입력이 하네스 어댑터의 JSON·프롬프트다).
+const MACHINE_BOARD_SUBCOMMANDS: [&str; 3] = ["git-grant", "hook-context", "hook-tool"];
+/// 기계 입력 진입인 `pm hook` 갈래(git 훅 `hook git` 은 사람 출력이다).
+const MACHINE_HOOK_GROUPS: [&str; 3] = ["claude", "codex", "opencode"];
+
+/// R7-07 하위 명령 — 하네스 어댑터의 기계 입력 둘(`hook-tool`·`hook-context`). 어댑터만 부르므로 도움말에서 숨긴다.
+fn hook_wire_subcommands() -> Vec<Command> {
+    let session = || value("session").long("session").required(true);
+    vec![
+        Command::new("hook-tool").hide(true).arg(session()),
+        Command::new("hook-context").hide(true).arg(value("harness").long("harness").required(true).value_parser(CTX_HARNESS_VALUES)).arg(session()),
+    ]
+}
+
+/// 기계 입력 진입인가 — 뿌리 `--home <값>`·`--home=<값>` 을 건너뛴 첫 하위 명령이 `hook claude|codex|opencode`·`principles` 이거나
+/// `board` 다음이 기계 입력 셋이면 참. 참이면 실행 파일은 콘솔 판정·안내 줄 없는 UTF-8 출력기(`Out::plain`)를 쓴다.
+pub fn machine_entry(argv: &[OsString]) -> bool {
+    let mut words = argv.iter().skip(1).map(|word| word.to_str().unwrap_or_default());
+    let first = loop {
+        match words.next() {
+            Some("--home") => {
+                words.next();
+            }
+            Some(word) if word.starts_with("--home=") => {}
+            other => break other,
+        }
+    };
+    let second = words.next().unwrap_or_default();
+    match first {
+        Some("hook") => MACHINE_HOOK_GROUPS.contains(&second),
+        Some(crate::principles::PRINCIPLES_COMMAND) => true,
+        Some("board") => MACHINE_BOARD_SUBCOMMANDS.contains(&second),
+        _ => false,
+    }
 }
 
 /// R4-04 하위 명령의 해석 값.
@@ -799,6 +844,8 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
             .or_else(|| parse_r404(other, m))
             .or_else(|| (other == "git-grant").then(|| BoardCommand::GitGrant(GitGrantArgs { session: required(m, "session"), cwd: required(m, "cwd") })))
             .or_else(|| (other == "verified-at-repin").then(|| BoardCommand::VerifiedAtRepin(repin_args(m))))
+            .or_else(|| (other == "hook-tool").then(|| BoardCommand::HookTool { session: required(m, "session") }))
+            .or_else(|| (other == "hook-context").then(|| BoardCommand::HookContext { harness: required(m, "harness"), session: required(m, "session") }))
             .unwrap_or_else(|| unreachable!("정의하지 않은 하위 명령: {other}")),
     };
     Ok(Invocation { home, command: PmCommand::Board(command) })
@@ -882,7 +929,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 27] = [
+        let table: [(&str, &[&str], &[&str]); 29] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -909,6 +956,8 @@ mod tests {
             ("regression", &["cwd", "repo", "slot", "task"], &["action"]),
             ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
             ("git-grant", &["cwd", "session"], &[]),
+            ("hook-tool", &["session"], &[]),
+            ("hook-context", &["harness", "session"], &[]),
             ("verified-at-repin", &["dry-run", "page", "repo", "sha"], &[]),
         ];
         assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
@@ -924,7 +973,8 @@ mod tests {
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
         let without_ticket =
-            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test", "git-grant", "verified-at-repin"];
+            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test", "git-grant", "hook-tool", "hook-context",
+             "verified-at-repin"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }
@@ -1450,6 +1500,64 @@ mod tests {
         for args in [&["board", "regression"][..], &["board", "regression", "go"], &["board", "live-test"], &["board", "live-test", "run"]] {
             assert_eq!(error_code(args), 2, "{args:?}");
         }
+    }
+
+    /// 기계 입력 진입(R7-07) — 전역 `--home` 값을 건너뛰고 첫 두 낱말로 고른다.
+    #[test]
+    fn machine_entry_skips_the_global_home_value() {
+        let words = |args: &[&str]| machine_entry(&argv(args));
+        for args in [
+            &["hook", "claude", "ctx"][..],
+            &["--home", "x", "hook", "claude", "ctx"],
+            &["--home=x", "hook", "codex", "PreToolUse"],
+            &["--home", "hook", "hook", "opencode", "delegate-channel"],
+            &["principles", "judge-recall"],
+            &["board", "hook-tool"],
+            &["--home", "x", "board", "hook-context"],
+            &["board", "git-grant"],
+        ] {
+            assert!(words(args), "{args:?}");
+        }
+        for args in [&["hook", "git", "pre-push"][..], &["board", "list"], &["--home", "x", "board", "lint"], &["--home", "x"], &[], &["config", "hook"]] {
+            assert!(!words(args), "{args:?}");
+        }
+    }
+
+    fn harness(args: &[&str]) -> crate::hook::HarnessHook {
+        let mut full = vec!["hook"];
+        full.extend(args);
+        match parse(argv(&full)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command {
+            PmCommand::Hook(crate::hook_git::HookCommand::Harness(hook)) => hook,
+            _ => panic!("하네스 훅이 아니다"),
+        }
+    }
+
+    #[test]
+    fn harness_hooks_take_any_claude_name_and_require_the_codex_event() {
+        use crate::hook::HarnessHook;
+        assert_eq!(harness(&["claude", "ctx"]), HarnessHook::Claude { name: "ctx".into() });
+        assert_eq!(harness(&["claude", "nope"]), HarnessHook::Claude { name: "nope".into() });
+        assert_eq!(harness(&["codex", "Stop"]), HarnessHook::Codex { event: "Stop".into() });
+        assert_eq!(
+            harness(&["opencode", "delegate-channel", "--role", "developer", "--cwd", "/w"]),
+            HarnessHook::OpencodeDelegateChannel { role: "developer".into(), cwd: "/w".into(), tier: None }
+        );
+        assert_eq!(error_code(&["hook", "codex"]), 2);
+        assert_eq!(error_code(&["hook", "claude"]), 2);
+        assert_eq!(error_code(&["hook", "opencode", "delegate-channel", "--cwd", "/w"]), 2);
+    }
+
+    #[test]
+    fn board_wire_subcommands_parse_and_stay_out_of_help() {
+        assert!(matches!(board(&["hook-tool", "--session", "S"]), BoardCommand::HookTool { session } if session == "S"));
+        assert!(matches!(
+            board(&["hook-context", "--harness", "opencode", "--session", "S"]),
+            BoardCommand::HookContext { harness, session } if harness == "opencode" && session == "S"
+        ));
+        assert_eq!(error_code(&["board", "hook-tool"]), 2);
+        assert_eq!(error_code(&["board", "hook-context", "--harness", "zed", "--session", "S"]), 2);
+        let help = command().find_subcommand_mut("board").unwrap().render_help().to_string();
+        assert!(!help.contains("hook-tool") && !help.contains("hook-context"), "{help}");
     }
 
 }

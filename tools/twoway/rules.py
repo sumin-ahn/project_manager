@@ -245,6 +245,7 @@ RULE_CONF_BACKUP_LINE = "local.conf 백업 줄"
 # 목록이 Rust 호출 목록을 그대로 두 번 이은 것일 때만 한 벌로 맞댄다(`harness_ctx_cases.calls_rule`).
 RULE_UPDATE_QUERY_ONCE = "갱신 조회 한 번"
 RULE_ENTRY_SCRIPT_BODY = "진입 스크립트 본문"
+RULE_NO_VERDICT_REASON = "판정 실패 사유"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -259,7 +260,8 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_CLOSE_BOARD_COMPLETE_ENGINE, RULE_CLOSE_FINISHED_TAIL, RULE_CLOSE_ARGUMENT_TEXT, RULE_CLOSE_HELP,
               RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP,
               RULE_SHIPPED_SOURCE_LINE, RULE_BOARD_SPLIT_COPY, RULE_CONF_BACKUP_LINE, RULE_UPDATE_QUERY_ONCE,
-              RULE_ENTRY_SCRIPT_BODY)
+              RULE_ENTRY_SCRIPT_BODY,
+              RULE_NO_VERDICT_REASON)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -640,6 +642,57 @@ def refresh_count_adjust(rust_lint_stdout: bytes) -> int:
         if found.group(2).split(", ") == [_UNPORTED_KEY]:
             return 1
     return 0
+
+
+# 규칙 '판정 실패 사유'(R7-07): 훅이 판정을 얻지 못했을 때의 글에서 괄호 안 사유만 같은 자리 표시로 바꾼다. 가드 이름과 주체(기능 id)는 남긴다.
+# Claude 는 표준 오류 한 줄, Codex 는 표준 출력 JSON 의 글(막는 응답의 세 사유 칸과 경고 응답의 systemMessage)이다.
+_CLAUDE_NO_VERDICT_RE = re.compile(r"(\[[a-z-]+/판정 실패\] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다\().*?(\)\. 같은 호출을 )")
+_CODEX_NO_VERDICT_RE = re.compile(r"(\([^\s()]+ 판정 불가: ).*?(\)\. 같은 호출을 )")
+_CODEX_FALLBACK_RE = re.compile(r"(adapter-fallback: [^\s()]+ 판정 불가\().*?(\) — 가드 없이 통과)")
+_NO_VERDICT_PLACEHOLDER = r"\1<사유>\2"
+
+
+def _no_verdict_masked(text: str, patterns) -> str:
+    for pattern in patterns:
+        text = pattern.sub(_NO_VERDICT_PLACEHOLDER, text)
+    return text
+
+
+def _no_verdict_json(value):
+    if isinstance(value, str):
+        return _no_verdict_masked(value, (_CODEX_NO_VERDICT_RE, _CODEX_FALLBACK_RE))
+    if isinstance(value, dict):
+        return {key: _no_verdict_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_no_verdict_json(item) for item in value]
+    return value
+
+
+def explain_no_verdict(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
+                       python_returncode: int, rust_returncode: int) -> list[str] | None:
+    """규칙 '판정 실패 사유' — 두 판 종료 코드가 같고 판정 실패 글의 괄호 안 사유만 다를 때 설명한다(다른 곳은 바이트로 같아야 한다).
+
+    Claude 가드는 표준 출력이 둘 다 비고 종료 코드 2 일 때 표준 오류를, Codex 는 표준 오류가 둘 다 비었을 때 표준 출력 JSON 한 줄을
+    풀어(키 차례 그대로) 본다. 바꾼 자리가 두 쪽에 다 있어야 한다."""
+    if python_returncode != rust_returncode:
+        return None
+    if python_stdout == rust_stdout == b"" and python_returncode == 2:
+        python_text, rust_text = python_stderr.decode("utf-8", "replace"), rust_stderr.decode("utf-8", "replace")
+        python_masked = _no_verdict_masked(python_text, (_CLAUDE_NO_VERDICT_RE,))
+        rust_masked = _no_verdict_masked(rust_text, (_CLAUDE_NO_VERDICT_RE,))
+        changed = python_masked != python_text and rust_masked != rust_text
+        return [RULE_NO_VERDICT_REASON] if changed and python_masked == rust_masked else None
+    if python_stderr != rust_stderr or python_stderr or python_returncode != 0:
+        return None
+    try:
+        python_value, rust_value = json.loads(python_stdout), json.loads(rust_stdout)
+    except ValueError:
+        return None
+    python_masked, rust_masked = _no_verdict_json(python_value), _no_verdict_json(rust_value)
+    dumped = lambda value: json.dumps(value, ensure_ascii=False)
+    changed = dumped(python_masked) != dumped(python_value) and dumped(rust_masked) != dumped(rust_value)
+    same_tail = python_stdout.endswith(b"\n") == rust_stdout.endswith(b"\n")
+    return [RULE_NO_VERDICT_REASON] if changed and same_tail and dumped(python_masked) == dumped(rust_masked) else None
 
 
 def explain_exit(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
@@ -1453,6 +1506,79 @@ def _logadr_notation(text: str) -> str:
     for old, new in _LOGADR_NOTATIONS:
         text = text.replace(old, new)
     return text
+
+
+def _json_layouts(value, data: bytes):
+    """`data` 를 바이트 그대로 다시 쓰는 Python `json.dumps` 꼴(ASCII escape 여부, 구분자, 끝 줄바꿈). 찾지 못하면 None."""
+    tail = b"\n" if data.endswith(b"\n") else b""
+    for ascii_only in (True, False):
+        for separators in ((", ", ": "), (",", ":")):
+            if json.dumps(value, ensure_ascii=ascii_only, separators=separators).encode("utf-8") + tail == data:
+                return ascii_only, separators, tail
+    return None
+
+
+def _noted_json(value):
+    if isinstance(value, str):
+        return _logadr_notation(value)
+    if isinstance(value, dict):
+        return {key: _noted_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_noted_json(item) for item in value]
+    return value
+
+
+def hook_python_notation(python_stdout: bytes, python_stderr: bytes) -> tuple[bytes, bytes, list[str]]:
+    """훅 진입 묶음(R7-07)의 Python 출력에 규칙 '명령 표기'(R7-04 의 정한 글 목록)를 건다. 표준 출력이 JSON 한 줄이면 글 값에만 걸고
+    Python 이 쓴 꼴(ASCII escape, 구분자, 끝 줄바꿈) 그대로 다시 쓴다. 글을 바꾸지 않았으면 규칙 없이 그대로 돌려준다."""
+    out = python_stdout
+    try:
+        value = json.loads(python_stdout) if python_stdout.strip() else None
+    except ValueError:
+        value = None
+    layout = _json_layouts(value, python_stdout) if value is not None else None
+    if layout is not None:
+        ascii_only, separators, tail = layout
+        out = json.dumps(_noted_json(value), ensure_ascii=ascii_only, separators=separators).encode("utf-8") + tail
+    else:
+        out = _logadr_notation(python_stdout.decode("utf-8", "replace")).encode("utf-8") if python_stdout else python_stdout
+    err = _logadr_notation(python_stderr.decode("utf-8", "replace")).encode("utf-8") if python_stderr else python_stderr
+    if (out, err) == (python_stdout, python_stderr):
+        return python_stdout, python_stderr, []
+    return out, err, [RULE_COMMAND_NOTATION]
+
+
+_COMPACT_RECORDED_AT_RE = re.compile(r'"recorded_at":"([^"]*)"')
+# 압축 경계를 알리지 않는 하네스의 경계 id(`implicit-<UTC 시각>-<임의 hex 32>`) — 실행마다 새로 만든다.
+_IMPLICIT_BOUNDARY_RE = re.compile(r"implicit-\d{8}T\d{12}Z-[0-9a-f]{32}")
+
+
+def hook_python_tree(python_tree: dict, rust_tree: dict) -> tuple[dict, list[str]]:
+    """훅 진입 묶음(R7-07)의 Python 끝 트리(경로 → 글)에 규칙 '기록 시각' 을 건다. 관측 기록 줄의 `recorded_at`(가까운 시각)과 경계
+    경계 기록 파일 이름의 implicit 경계 id(이름 차례로 짝, 바이트가 같은 파일만)를 Rust 값으로 바꾼다. 바꾸지 않았으면 규칙 없이 돌려준다."""
+    tree = dict(python_tree)
+    applied = False
+    python_only = sorted(key for key in tree if key not in rust_tree and _IMPLICIT_BOUNDARY_RE.search(key))
+    rust_only = sorted(key for key in rust_tree if key not in tree and _IMPLICIT_BOUNDARY_RE.search(key))
+    if len(python_only) == len(rust_only):
+        for python_key, rust_key in zip(python_only, rust_only):
+            if (_IMPLICIT_BOUNDARY_RE.sub("", python_key) == _IMPLICIT_BOUNDARY_RE.sub("", rust_key)
+                    and tree[python_key] == rust_tree[rust_key]):
+                tree[rust_key] = tree.pop(python_key)
+                applied = True
+    for key, text in list(tree.items()):
+        rust_text = rust_tree.get(key)
+        if rust_text is None or rust_text == text:
+            continue
+        python_values, rust_values = _COMPACT_RECORDED_AT_RE.findall(text), _COMPACT_RECORDED_AT_RE.findall(rust_text)
+        if (python_values and len(python_values) == len(rust_values)
+                and all(_recorded_at_close(left, right) for left, right in zip(python_values, rust_values))):
+            replacements = iter(rust_values)
+            rewritten = _COMPACT_RECORDED_AT_RE.sub(lambda _match: f'"recorded_at":"{next(replacements)}"', text)
+            if rewritten == rust_text:
+                tree[key] = rewritten
+                applied = True
+    return (tree, [RULE_RECORD_TIME]) if applied else (python_tree, [])
 
 
 def _logadr_dates(run_dates: tuple[str, str]) -> tuple[str, str] | None:
@@ -2351,6 +2477,52 @@ def self_check() -> int:
         (explain(b"", "usage: pm_principles.py [-h]\npm_principles.py: error: x\n".encode(), b"", b"error: x\n", 2), None),
     ])
     cases += _close_self_check_pairs()
+    # R7-07(T-1153): 판정 실패 사유 — 괄호 안만 다르면 설명하고, 가드·주체·종료 코드·괄호 밖 글이 다르면 설명하지 않는다.
+    claude = "[git-check/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다({}). 같은 호출을 한 번 다시 실행하라.\n"
+    block = "[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다({} 판정 불가: {}). 같은 호출을 한 번 다시 실행하라."
+    codex = lambda subject, detail: (json.dumps({"decision": "block", "reason": block.format(subject, detail), "suppressOutput": False})
+                                     + "\n").encode()
+    warn = lambda subject, detail: (json.dumps({"systemMessage": f"[hook-dispatch/warn] adapter-fallback: {subject} 판정 불가({detail}) — "
+                                                "가드 없이 통과(fail-open)", "suppressOutput": False}) + "\n").encode()
+    py_reason, rs_reason = "RuntimeError: 판정 프로세스 rc=1: x(y)", "TypeError: z"
+    implicit = "c/compact-checkpoint.X.implicit-20261215T071302939820Z-{}"
+    hex_a, hex_b = "a" * 32, "b" * 32
+    observed = '{{"recorded_at":"2026-12-15T07:13:0{}+00:00","x":1}}\n'
+    cases.extend([
+        (hook_python_tree({implicit.format(hex_a): "c"}, {implicit.format(hex_b): "c"}), ({implicit.format(hex_b): "c"}, [RULE_RECORD_TIME])),
+        (hook_python_tree({implicit.format(hex_a): "c"}, {implicit.format(hex_b): "d"}), ({implicit.format(hex_a): "c"}, [])),
+        (hook_python_tree({implicit.format(hex_a): "c"}, {implicit.format(hex_b).replace("X.", "Y."): "c"}), ({implicit.format(hex_a): "c"}, [])),
+        (hook_python_tree({"o": observed.format(0)}, {"o": observed.format(4)}), ({"o": observed.format(4)}, [RULE_RECORD_TIME])),
+        (hook_python_tree({"o": observed.format(0)}, {"o": observed.format(4).replace("1}", "2}")}), ({"o": observed.format(0)}, [])),
+        (hook_python_tree({"o": observed.format(0)}, {"o": observed.format(0).replace("2026-12-15T07:13:00", "2026-12-15T09:13:00")}),
+         ({"o": observed.format(0)}, [])),
+    ])
+    noted_py = json.dumps({"systemMessage": "`pm_config.py apply` 를 \u2014"}).encode() + b"\n"
+    noted_rs = json.dumps({"systemMessage": "`pm config apply` 를 \u2014"}).encode() + b"\n"
+    cases.extend([
+        (hook_python_notation(noted_py, b""), (noted_rs, b"", [RULE_COMMAND_NOTATION])),
+        (hook_python_notation(json.dumps({"a": "`pm_config.py apply`"}, ensure_ascii=False).encode(), b""),
+         (json.dumps({"a": "`pm config apply`"}, ensure_ascii=False).encode(), b"", [RULE_COMMAND_NOTATION])),
+        (hook_python_notation(b'{"a": "pm_config.py apply"}', b""), (b'{"a": "pm_config.py apply"}', b"", [])),
+        (hook_python_notation(b"", "`pm_config.py apply` x\n".encode()), (b"", "`pm config apply` x\n".encode(), [RULE_COMMAND_NOTATION])),
+        (hook_python_notation("\x1b[31m`pm_config.py apply`".encode(), b""), ("\x1b[31m`pm config apply`".encode(), b"", [RULE_COMMAND_NOTATION])),
+    ])
+    cases.extend([
+        (explain_no_verdict(b"", claude.format(py_reason).encode(), b"", claude.format(rs_reason).encode(), 2, 2), [RULE_NO_VERDICT_REASON]),
+        (explain_no_verdict(b"", claude.format(py_reason).encode(), b"", claude.format(rs_reason).encode(), 2, 1), None),
+        (explain_no_verdict(b"", claude.format(py_reason).encode(), b"",
+                            claude.format(rs_reason).replace("git-check", "delegate-channel").encode(), 2, 2), None),
+        (explain_no_verdict(b"", claude.format(py_reason).encode(), b"", (claude.format(rs_reason) + "x\n").encode(), 2, 2), None),
+        (explain_no_verdict(b"", claude.format(py_reason).encode(), b"", claude.format(py_reason).encode(), 2, 2), [RULE_NO_VERDICT_REASON]),
+        (explain_no_verdict(codex("git-check", "ValueError: 기능 rc=1 · x"), b"", codex("git-check", "LeaseReadError: y"), b"", 0, 0),
+         [RULE_NO_VERDICT_REASON]),
+        (explain_no_verdict(codex("git-check", "a"), b"", codex("delegate-channel", "b"), b"", 0, 0), None),
+        (explain_no_verdict(codex("git-check", "a"), b"", codex("git-check", "b").rstrip(b"\n"), b"", 0, 0), None),
+        (explain_no_verdict(warn("compaction-snapshot", "ValueError: 기능 rc=1 · x"), b"", warn("compaction-snapshot", "거절: x"), b"", 0, 0),
+         [RULE_NO_VERDICT_REASON]),
+        (explain_no_verdict(warn("compaction-snapshot", "a"), b"", warn("compaction-snapshot", "b"), b"x", 0, 0), None),
+        (explain_no_verdict(b'{"systemMessage": "a"}\n', b"", b'{"systemMessage": "b"}\n', b"", 0, 0), None),
+    ])
     for index, (got, want) in enumerate(cases):
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")

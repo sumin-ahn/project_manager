@@ -187,6 +187,14 @@ impl Out {
         out
     }
 
+    /// 하네스 훅 진입의 출력기 — 두 스트림 모두 UTF-8(코드페이지 변환과 안내 줄 없음). 단말 여부만 본다. 하네스가 읽는 바이트가
+    /// 콘솔 판정(Windows 프로세스 목록)에 기대지 않는다.
+    pub fn plain() -> Out {
+        use std::io::IsTerminal;
+        let sink = |writer: Box<dyn Write>, terminal: bool| Sink { writer, terminal, encoding: Encoding::Utf8 };
+        Out::new(sink(Box::new(io::stdout()), io::stdout().is_terminal()), sink(Box::new(io::stderr()), io::stderr().is_terminal()))
+    }
+
     /// 시험·조립용.
     pub fn new(stdout: Sink, stderr: Sink) -> Out {
         let buffered = !stdout.terminal;
@@ -253,6 +261,11 @@ impl Out {
     /// 기계 판독 한 줄 — 언제나 UTF-8, 변환 없음.
     pub fn machine_line(&self, text: &str) {
         self.stdout.borrow_mut().raw(format!("{text}\n").as_bytes());
+    }
+
+    /// 기계 판독 글 — `machine_line` 과 같고 줄바꿈을 붙이지 않는다(Claude 훅 응답처럼 끝 줄바꿈이 없는 꼴).
+    pub fn machine_text(&self, text: &str) {
+        self.stdout.borrow_mut().raw(text.as_bytes());
     }
 
     /// 두 스트림을 비우고 첫 쓰기 실패(표준 출력 먼저)를 돌려준다.
