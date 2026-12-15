@@ -20,8 +20,9 @@ delegate.developer.model=p/m\ndelegate.code-reviewer.harness=opencode\ndelegate.
 const UNKNOWN_HARNESS_WARN: &str =
     "[pm-delegate/warn] PM 하네스를 알 수 없음(하네스 세션 환경 변수가 없거나 둘 이상) — cross 역할 거부 판정 없이 prepare 통과(fail-open)\n";
 
+/// 슬롯 경로 — 도우미가 `/` 가 든 글로 이은 경로를 마디마다 다시 이어 이 OS 의 구분자로 적는다(제품 출력과 맞대는 기대값).
 fn tree(home: &DelegateHome) -> String {
-    home.flow.tree.display().to_string()
+    home.flow.tree.components().collect::<PathBuf>().display().to_string()
 }
 
 fn prepare(home: &DelegateHome, ticket: &str, role: &str, marks: &[(&str, &str)]) -> Run {
@@ -51,7 +52,7 @@ fn state(home: &DelegateHome) -> (String, String, String, Option<Vec<u8>>, Vec<S
 fn open_cluster(home: &DelegateHome) {
     let board = &home.flow.board;
     std::fs::write(
-        board.join("tickets/clusters/C-two.md"),
+        board.join("tickets").join("clusters").join("C-two.md"),
         format!("---\nid: C-two\ntickets:\n- T-0001\n- T-0002\n{}---\n# C-two\n", delegate_support::copy_flow::BUDGET),
     )
     .unwrap();
@@ -60,7 +61,7 @@ fn open_cluster(home: &DelegateHome) {
 }
 
 fn card(home: &DelegateHome, name: &str, body: &str) {
-    let dir = home.flow.home.join(".claude/agents");
+    let dir = home.flow.home.join(".claude").join("agents");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), body).unwrap();
 }
@@ -75,7 +76,7 @@ fn switch_off_refuses_before_any_side_effect() {
     let before = state(&home);
     let run = prepare(&home, "T-0001", "architect", &[MARK_OPENCODE]);
     assert_eq!(run.code, 3, "{}", run.err);
-    let conf = home.flow.home.join(".project_manager/local.conf");
+    let conf = home.flow.home.join(".project_manager").join("local.conf");
     assert_eq!(
         run.err,
         format!(
@@ -196,8 +197,8 @@ fn tier_picks_its_own_mapping() {
 fn switch_and_mapping_follow_the_owner_conf() {
     let home = DelegateHome::new("dsub-owner");
     let entry = home.flow.tmp.join("entry");
-    std::fs::create_dir_all(entry.join(".project_manager/.local")).unwrap();
-    std::fs::write(entry.join(".project_manager/local.conf"), "delegate.enabled=true\n").unwrap();
+    std::fs::create_dir_all(entry.join(".project_manager").join(".local")).unwrap();
+    std::fs::write(entry.join(".project_manager").join("local.conf"), "delegate.enabled=true\n").unwrap();
     home.add_conf("delegate.enabled=false");
     let tree = tree(&home);
     let run = |marks: &[(&str, &str)]| {
@@ -216,7 +217,7 @@ fn switch_and_mapping_follow_the_owner_conf() {
     let (code, err) = run(&[MARK_OPENCODE]);
     assert_eq!(code, 3, "{err}");
     home.conf("delegate.architect.harness=claude\ndelegate.architect.model=opus\n");
-    std::fs::write(entry.join(".project_manager/local.conf"), "").unwrap();
+    std::fs::write(entry.join(".project_manager").join("local.conf"), "").unwrap();
     let (code, err) = run(&[MARK_CODEX]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("cross 역할은 수동 prepare 가 거부됩니다"), "{err}");
@@ -319,7 +320,7 @@ fn abandon_waits_on_the_board_lock() {
     home.conf(OPENCODE_CONF);
     let tree = tree(&home);
     let copy = text(&machine(&prepare(&home, "T-0001", "architect", &[MARK_OPENCODE])), "copy");
-    let lock = home.flow.home.join(".project_manager/.local/board.lock");
+    let lock = home.flow.home.join(".project_manager").join(".local").join("board.lock");
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
         pm_infra::fs::exclusive_file_lock(&lock, pm_infra::fs::DEFAULT_LOCK_MODE, || {
@@ -386,7 +387,7 @@ fn cwd_and_copy_checks() {
 // ── raw ─────────────────────────────────────────────────────────────────
 
 fn raw_record(home: &DelegateHome, rows: &str) -> PathBuf {
-    let path = home.flow.home.join(".project_manager/.local/raw_outputs.json");
+    let path = home.flow.home.join(".project_manager").join(".local").join("raw_outputs.json");
     std::fs::write(&path, format!("{{\"version\": 1, \"records\": [{rows}]}}")).unwrap();
     path
 }
@@ -418,7 +419,7 @@ fn now_minus_days(days: i64) -> String {
 #[test]
 fn raw_list_reads_the_record_and_deletes_nothing() {
     let home = DelegateHome::new("dsub-raw");
-    let record = home.flow.home.join(".project_manager/.local/raw_outputs.json");
+    let record = home.flow.home.join(".project_manager").join(".local").join("raw_outputs.json");
     let run = home.pm(&["raw"]);
     assert_eq!((run.code, run.out.clone()), (0, format!("조회 기록 파일: {}\n최근 raw 없음\n", record.display())));
     let started = now_minus_days(1);
@@ -436,7 +437,7 @@ fn raw_list_reads_the_record_and_deletes_nothing() {
 #[test]
 fn raw_list_shows_orphans_within_the_limit() {
     let home = DelegateHome::new("dsub-orphan");
-    let dir = home.flow.home.join(".project_manager/.local/delegate");
+    let dir = home.flow.home.join(".project_manager").join(".local").join("delegate");
     std::fs::create_dir_all(&dir).unwrap();
     for name in ["pm_delegate_a.txt", "pm_delegate_b.txt", "pm_delegate_c.txt", "mine.txt"] {
         std::fs::write(dir.join(name), "xy").unwrap();
@@ -499,11 +500,27 @@ fn raw_close_warns_when_the_closed_row_is_pruned() {
 #[test]
 fn broken_raw_record_is_an_engine_error() {
     let home = DelegateHome::new("dsub-rawbad");
-    std::fs::write(home.flow.home.join(".project_manager/.local/raw_outputs.json"), "{broken").unwrap();
+    std::fs::write(home.flow.home.join(".project_manager").join(".local").join("raw_outputs.json"), "{broken").unwrap();
     let run = home.pm(&["raw"]);
     assert_eq!(run.code, 1);
     assert!(run.out.starts_with("조회 기록 파일: "));
     assert!(run.err.starts_with("[엔진 오류] JSONDecodeError: "), "{}", run.err);
+}
+
+/// 시간대 없는 `started_at`(2026-12-14T00:00:00) 의 미마감 행 — 목록과 손 마감 모두 기록 읽기에서 엔진 오류(ValueError)로 끝나고
+/// Python 판의 `started_at 형식 오류` 거절 글은 나오지 않으며 기록 파일은 그대로다(설계 D9, R4-03 D3).
+#[test]
+fn raw_close_with_a_zoneless_started_at_is_an_engine_error() {
+    let home = DelegateHome::new("dsub-rawzone");
+    let record = raw_record(&home, &raw_row("a1", "2026-12-14T00:00:00", None, "null", "/x/a"));
+    let before = std::fs::read(&record).unwrap();
+    for args in [&["raw"][..], &["raw", "close", "a1"]] {
+        let run = home.pm(args);
+        assert_eq!(run.code, 1, "{args:?}: {}", run.err);
+        assert!(run.err.starts_with("[엔진 오류] ValueError: raw 출력 기록 형식 오류"), "{args:?}: {}", run.err);
+        assert!(!run.err.contains("started_at 형식 오류"), "{args:?}: {}", run.err);
+        assert_eq!(std::fs::read(&record).unwrap(), before, "{args:?}");
+    }
 }
 
 // ── lint ────────────────────────────────────────────────────────────────
@@ -679,7 +696,7 @@ fn unreadable_round_file_is_an_engine_error() {
 fn bound_cluster(home: &DelegateHome) {
     let board = &home.flow.board;
     std::fs::write(
-        board.join("tickets/clusters/C-two.md"),
+        board.join("tickets").join("clusters").join("C-two.md"),
         format!("---\nid: C-two\ntickets:\n- T-0001\n- T-0002\nbranch: task/t1\nbase_branch: main\n{}---\n# C-two\n", delegate_support::copy_flow::BUDGET),
     )
     .unwrap();
@@ -702,11 +719,11 @@ fn resolve_writes_confirmations_and_rechecks_completion() {
         args.extend_from_slice(identity);
         let run = home.pm(&args);
         assert_eq!(run.code, 0, "{identity:?}: {}{}", run.out, run.err);
-        let tree = home.flow.tree.display().to_string();
+        let tree = tree(&home);
         assert!(run.out.contains(&format!("T-0001: 기계 확인 1건 기입 (미해소 0) · 실행 트리={tree}\n")), "{}", run.out);
         assert!(run.out.contains("T-0002: 처분할 남은 리뷰 지적 없음(must-fix 0건) — 무대상\n"), "{}", run.out);
         assert!(home.flow.board_log().contains(&"pm-review confirmation T-0001".to_string()), "{:?}", home.flow.board_log());
-        assert!(!home.flow.home.join(".project_manager/.local/internal_review_rounds.json").exists());
+        assert!(!home.flow.home.join(".project_manager").join(".local").join("internal_review_rounds.json").exists());
     }
 }
 
@@ -723,7 +740,7 @@ fn resolve_retry_merges_the_pm_owned_row() {
     let run = home.pm(&["rounds", "resolve", "--cluster", "C-two", "--pm-verified", "--task", "t1"]);
     assert_eq!(run.code, 0, "{}{}", run.out, run.err);
     assert!(run.out.contains("T-0001: 기계 확인 0건 + PM-owned terminal 확인 1건 기입 (미해소 0)"), "{}", run.out);
-    let text = std::fs::read_to_string(home.flow.board.join("tickets/open/T-0001-t.md")).unwrap();
+    let text = std::fs::read_to_string(home.flow.board.join("tickets").join("open").join("T-0001-t.md")).unwrap();
     assert_eq!(text.matches("```pm-review-confirmation-v1").count(), 1, "{text}");
 }
 
@@ -747,7 +764,7 @@ fn resolve_refuses_trees_off_the_cluster_branch() {
     let wrong = home.pm(&["rounds", "resolve", "--cluster", "C-two", "--pm-verified", "--task", "t1", "--repo", "code", "--slot", "1"]);
     assert_eq!(wrong.code, 1, "{}", wrong.err);
     assert!(wrong.err.starts_with("오류: "), "{}", wrong.err);
-    let spec_text = std::fs::read_to_string(home.flow.board.join("tickets/open/T-0001-t.md")).unwrap();
+    let spec_text = std::fs::read_to_string(home.flow.board.join("tickets").join("open").join("T-0001-t.md")).unwrap();
     assert!(!spec_text.contains("PM 기계 확인"), "{spec_text}");
     let none = home.pm(&["rounds", "resolve", "--cluster", "C-none", "--pm-verified"]);
     assert_eq!((none.code, none.err.as_str()), (1, "오류: 클러스터 멤버가 없습니다: C-none — `board.py cluster show C-none` 로 묶음 기록을 확인하세요\n"));
@@ -768,7 +785,7 @@ fn done_ticket(home: &DelegateHome, id: &str, completed: &str) {
 #[test]
 fn changelog_material_refusals_and_output() {
     let home = DelegateHome::new("dsub-changelog");
-    let conf = home.flow.home.join(".project_manager/local.conf");
+    let conf = home.flow.home.join(".project_manager").join("local.conf");
     let run = home.pm(&["changelog", "material", "--since", "HEAD"]);
     assert_eq!(run.code, 1);
     assert_eq!(
@@ -837,7 +854,7 @@ fn native_review_prepare_writes_the_prompt_file() {
     assert_eq!(lines.len(), 2, "{}", run.out);
     let prompt = text(&lines[0], "prompt");
     assert_eq!(prompt, text(&lines[1], "prompt"));
-    assert!(prompt.starts_with(&home.flow.home.join(".project_manager/.local/delegate/review-prompt-").display().to_string()), "{prompt}");
+    assert!(prompt.starts_with(&home.flow.home.join(".project_manager").join(".local").join("delegate").join("review-prompt-").display().to_string()), "{prompt}");
     assert!(!std::fs::read_to_string(&prompt).unwrap().is_empty());
     let run_dir = text(&lines[0], "run_dir");
     assert!(run.out.ends_with(&format!("ticket prepare: C-two 리뷰 라운드 2건 · run-dir={run_dir} · 프롬프트={prompt}\n  돌려받기: pm_delegate.py ticket collect --copy {run_dir} --cwd {tree}\n")), "{}", run.out);
@@ -897,7 +914,7 @@ fn interrupted_resolve_exits_130() {
         assert!(waited.elapsed() < std::time::Duration::from_secs(10), "손자 {grandchild} 가 남았다");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let spec_text = std::fs::read_to_string(home.flow.board.join("tickets/open/T-0001-t.md")).unwrap();
+    let spec_text = std::fs::read_to_string(home.flow.board.join("tickets").join("open").join("T-0001-t.md")).unwrap();
     assert!(!spec_text.contains("PM 기계 확인"), "{spec_text}");
 }
 
@@ -907,10 +924,10 @@ fn relative_output_dir_is_resolved_from_the_current_folder() {
     let home = DelegateHome::new("dsub-relraw");
     let close = home.pm(&["raw", "close", "--output-dir", "rel", "x"]);
     assert_eq!(close.code, 1, "{}", close.err);
-    assert_eq!(close.err, format!("오류: raw 출력 기록에 항목 없음: x (기록 파일: {})\n", home.flow.home.join("rel/raw_outputs.json").display()));
+    assert_eq!(close.err, format!("오류: raw 출력 기록에 항목 없음: x (기록 파일: {})\n", home.flow.home.join("rel").join("raw_outputs.json").display()));
     let list = home.pm(&["raw", "--output-dir", "rel"]);
     assert_eq!(list.code, 0, "{}", list.err);
-    assert!(list.out.starts_with(&format!("조회 기록 파일: {}\n", home.flow.home.join("rel/raw_outputs.json").display())), "{}", list.out);
+    assert!(list.out.starts_with(&format!("조회 기록 파일: {}\n", home.flow.home.join("rel").join("raw_outputs.json").display())), "{}", list.out);
 }
 
 /// `test_all_three_entry_points_report_the_identical_rejection_reason`(R4-09 이 넘김) — 설계 근거 없는 developer 준비를 세 진입점
@@ -925,7 +942,7 @@ fn three_entry_points_report_the_same_design_refusal() {
     }
     // 진입점 3 은 묶음 기록이 없는 티켓의 길이다(두 길의 정의역이 겹치지 않아 대상 티켓이 다르다).
     std::fs::write(
-        home.flow.board.join("tickets/open/T-0007-t.md"),
+        home.flow.board.join("tickets").join("open").join("T-0007-t.md"),
         delegate_support::copy_flow::spec_text("T-0007", "open").replace("design: done\n", "").replace("cluster: C-gen\n", ""),
     )
     .unwrap();

@@ -192,29 +192,17 @@ pub fn is_architect_test_id(text: &str) -> bool {
         .is_some_and(|digits| digits.len() >= ARCHITECT_TEST_ID_MIN_DIGITS && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-// ── 계약 경로 손 검사 (설계 4.2절: `_CONTRACT_TARGET_RE`, `_CONTRACT_REPO_PATH_RE` 의 둘러보기를 손으로) ──
+// ── 계약 경로 손 검사 (설계 4.2절: `_CONTRACT_TARGET_RE` 의 둘러보기를 손으로) ──
 
 /// 뒤 경계의 조사 16개(정규식 갈래 순서).
 const PARTICLES: [&str; 16] = ["에서", "에는", "에도", "에게", "으로", "에", "은", "는", "이", "가", "을", "를", "와", "과", "의", "로"];
 /// 대상 쪽 구분 글자.
 const TARGET_PUNCTUATION: &str = ",;:!?…·，。)]}>'\"`";
-/// 저장소 경로 쪽 구분 글자(대상 쪽에 `.` 를 더함).
-const REPO_PUNCTUATION: &str = ",.;:!?…·，。)]}>'\"`";
 const PATH_CONTINUATION: &str = "::";
 
 /// 대상 경로 글자 `[A-Za-z0-9_./\\-]`.
 fn is_target_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '\\' | '-')
-}
-
-/// 저장소 경로 마디 글자 `[A-Za-z0-9_.-]`.
-fn is_segment_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')
-}
-
-/// 뒤 보기 집합 `[A-Za-z0-9_./\\-]`(마디 글자와 `/`, `\`).
-fn is_lookbehind_char(c: char) -> bool {
-    is_segment_char(c) || matches!(c, '/' | '\\')
 }
 
 /// 글자 열과 각 글자의 바이트 위치(끝 위치 하나를 더함).
@@ -280,39 +268,6 @@ pub fn contract_target_path(token: &str) -> Option<&str> {
         }
     }
     None
-}
-
-/// `[m.group("path") for m in _CONTRACT_REPO_PATH_RE.finditer(text)]` — 계약 산문의 경로 모양 낱말(나온 순서, 겹침 그대로).
-pub fn contract_repo_paths(text: &str) -> Vec<&str> {
-    let chars = Chars::new(text);
-    let count = chars.len();
-    let mut found = Vec::new();
-    let mut index = 0;
-    while index < count {
-        let starts_here = is_segment_char(chars.chars[index]) && (index == 0 || !is_lookbehind_char(chars.chars[index - 1]));
-        if starts_here {
-            let mut end = index;
-            let mut ends = Vec::new();
-            while end < count && is_segment_char(chars.chars[end]) {
-                end += 1;
-                ends.push(end);
-            }
-            while end + 1 < count && chars.chars[end] == '/' && is_segment_char(chars.chars[end + 1]) {
-                end += 1;
-                while end < count && is_segment_char(chars.chars[end]) {
-                    end += 1;
-                    ends.push(end);
-                }
-            }
-            if let Some(&hit) = ends.iter().rev().find(|candidate| chars.follow_ok(**candidate, REPO_PUNCTUATION)) {
-                found.push(chars.slice(index, hit));
-                index = hit;
-                continue;
-            }
-        }
-        index += 1;
-    }
-    found
 }
 
 // ── raw 첨부 ──

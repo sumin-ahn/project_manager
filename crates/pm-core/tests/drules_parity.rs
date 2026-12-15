@@ -250,7 +250,6 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
         },
         "delegate_rounds::cluster_record_absent" => s(rounds::cluster_record_absent(args.text(0))),
         "delegate_run_rules::contract_target_path" => opt_s(run::contract_target_path(args.text(0))),
-        "delegate_run_rules::contract_repo_paths" => strings(&run::contract_repo_paths(args.text(0))),
         "delegate_run_rules::is_architect_test_id" => JValue::Bool(run::is_architect_test_id(args.text(0))),
         "delegate_run_rules::select_attached_raw_record" => {
             let JValue::Arr(rows) = args.json(0) else { panic!("행 목록이 아님") };

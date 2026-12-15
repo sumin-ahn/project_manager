@@ -497,10 +497,6 @@ fn contract_row(name: &str, args: &[JValue]) -> Option<JValue> {
                 Err(error) => delegate_raised(&error),
             }
         }
-        "review_contract::contract_changed_paths" => {
-            let changed: BTreeSet<String> = texts(&args[1]).into_iter().collect();
-            value(strings(&contract::contract_changed_paths(text(args, 0), &changed)))
-        }
         "review_contract::parse_architect_tests" => match contract::parse_architect_tests(text(args, 0)) {
             Ok(None) => value(JValue::Null),
             Ok(Some(tests)) => value(arr(tests

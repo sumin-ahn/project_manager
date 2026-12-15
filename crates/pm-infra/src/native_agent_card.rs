@@ -158,9 +158,10 @@ fn read_known_regular_file(root: &Path, parts: &[&str], card: &str) -> Result<Ve
         held.push(handle);
     }
     walked.push(leaf);
-    // 폴더는 `FILE_FLAG_BACKUP_SEMANTICS` 없이 열면 접근 거부로 끝나므로 먼저 경로로 보아 일반 파일 아님으로 거절한다.
+    // 폴더와 폴더형 재분석 지점(디렉터리 심볼릭 링크·junction)은 `FILE_FLAG_BACKUP_SEMANTICS` 없이 열면 접근 거부로 끝나므로 먼저
+    // 경로로 보아 링크 꼴이거나 폴더면 일반 파일 아님으로 거절한다(Python `_metadata_is_linklike` 와 같은 판정).
     let before = std::fs::symlink_metadata(&walked).map_err(|error| os_error(error, &walked))?;
-    if before.is_dir() {
+    if metadata_is_linklike(&before) || before.is_dir() {
         return Err(leaf_refused(card));
     }
     let mut file = open(&walked, FILE_FLAG_OPEN_REPARSE_POINT).map_err(|error| os_error(error, &walked))?;
@@ -324,5 +325,28 @@ mod tests {
         let linked_root = outside.path().join("root-link");
         symlink(outside.path(), &linked_root).unwrap();
         assert_eq!(failure(&linked_root, "architect", "normal"), ("ValueError".into(), "agent card engine root symlink/reparse/비-directory 거부".into()));
+    }
+
+    /// Windows — 카드 자리의 폴더 junction(폴더형 재분석 지점)은 권한 오류가 아니라 일반 파일 아님 거절이다. junction 은 표준
+    /// 라이브러리로 만들 수 없어 `cmd /c mklink /J <링크> <대상>` 으로 만든다(관리자 권한 없이 된다). 출력은 콘솔 코드 페이지라
+    /// `from_utf8_lossy` 로 읽는다.
+    #[cfg(windows)]
+    #[test]
+    fn folder_junction_at_the_card_is_refused_as_not_regular() {
+        let home = TempDir::new();
+        let outside = TempDir::new();
+        let target = outside.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("secret.md"), card_text(Some("model: leaked"))).unwrap();
+        let card = write_card(home.path(), "architect.md", "x");
+        std::fs::remove_file(&card).unwrap();
+        let output = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&card).arg(&target).output().unwrap();
+        assert!(output.status.success(), "mklink: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(metadata_is_linklike(&std::fs::symlink_metadata(&card).unwrap()));
+        assert_eq!(
+            failure(home.path(), "architect", "normal"),
+            ("ValueError".into(), "agent card symlink/reparse/hardlink/비-regular 거부: .claude/agents/architect.md".into())
+        );
+        std::fs::remove_dir(&card).unwrap();
     }
 }

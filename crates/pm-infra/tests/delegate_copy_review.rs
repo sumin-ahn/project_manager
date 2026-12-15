@@ -1,6 +1,7 @@
 //! 위임 라운드 사본의 리뷰·수정 단계 돌려받기와 놓기 시험(R4-10 이 받은 R4-08 본체 동작 시험, 설계 9장). 임시 홈은
-//! `support/copy_flow.rs` 이고 고정 수열(architect → developer → code-reviewer → developer)을 따른다. 확인 명령은 시험 폴더의
-//! 가짜 셸 스크립트라 Python 해석기를 띄우지 않는다.
+//! `support/copy_flow.rs` 이고 고정 수열(architect → developer → code-reviewer → developer)을 따른다. 확인 명령은 시험 실행 파일
+//! 자신(`green_command`, 어느 OS 에서나)이다. 명령의 출력·종료 코드를 바꿔 가며 보거나 명령이 돌았다는 흔적을 남겨야 하는 시험
+//! 셋(설계 변경 계약, 개수 느슨한 대조, 기존 시험 계약)만 가짜 셸 스크립트라 Unix 전용이다. Python 해석기는 띄우지 않는다.
 
 #[path = "support/copy_flow.rs"]
 mod copy_flow;
@@ -75,7 +76,7 @@ fn review_collect_follows_the_tree_condition() {
     flow.collect(&developer.path).value.unwrap();
     let review = flow.prepare("T-0001", "code-reviewer").value.unwrap();
     write_review(&review.path, &[], &[]);
-    let scratch = flow.tree.join(".project_manager/.local/tmp/review-probe.txt");
+    let scratch = flow.tree.join(".project_manager").join(".local").join("tmp").join("review-probe.txt");
     std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
     std::fs::write(&scratch, "ignore 대상 산출\n").unwrap();
     assert!(flow.collect(&review.path).value.unwrap().changed);
@@ -133,13 +134,11 @@ fn untouched_review_copy_stays_unharvested_when_the_inputs_change() {
 /// PM 판정이 없거나(pending) 결정이 필요한(decision-required) 리뷰 뒤 developer 준비는 거절이고 board 라운드도 기록 행도 남지
 /// 않는다. 안내는 실제 티켓과 미판정 순번을 싣는다(Python `test_prepare_refuses_a_developer_round_until_the_pm_judgment_is_written`(2),
 /// `test_pending_prepare_guidance_names_the_real_ordinal_and_channel` 의 준비 몫).
-#[cfg(unix)]
 #[test]
 fn prepare_developer_refuses_until_the_pm_judgment_is_written() {
     for code in ["pending", "decision-required"] {
         let flow = Flow::pool("judgment");
-        let say = say_command(&flow);
-        reviewed(&flow, &[Find::new("F-001", &format!("{say} Python"), "Python")]);
+        reviewed(&flow, &[Find::new("F-001", &green_command(), GREEN_EXPECTED)]);
         if code == "decision-required" {
             dispose(&flow, 3, &[("F-001", "decision-required", "", "[[ADR-0001]] 개정 선행")]);
         }
@@ -165,21 +164,20 @@ fn prepare_developer_refuses_until_the_pm_judgment_is_written() {
 /// 실측으로 고친 사본은 같은 경로로 돌려받고, 행을 전부 채운 수정 라운드는 판정면에 남는 것이 없다(Python
 /// `test_collect_runs_the_declared_command_and_refuses_a_stale_expected_value`, `test_filled_fix_round_after_a_gap_report_stays_green` 을
 /// 바꿔 옮김: 빈틈 보고 라운드 뒤 다음 수정 라운드는 고정 수열에 없어 수정 라운드 하나로 본다).
-#[cfg(unix)]
 #[test]
 fn fix_collect_runs_the_declared_command_and_refuses_a_stale_expected_value() {
     let flow = Flow::pool("verify-stale");
-    let say = say_command(&flow);
-    let fix = fix_round(&flow, &[Find::new("F-001", &format!("{say} Python"), "Python"), Find::new("F-002", &format!("{say} Python"), "Python")]);
+    let green = green_command();
+    let fix = fix_round(&flow, &[Find::new("F-001", &green, GREEN_EXPECTED), Find::new("F-002", &green, GREEN_EXPECTED)]);
     let reserved = std::fs::read(&fix.board_path).unwrap();
-    let stale = [verify_row("F-001", true, &format!("{say} 1 skipped"), "1 passed", ""), verify_row("F-002", true, &format!("{say} 2 passed"), "2 passed", "")];
+    let stale = [verify_row("F-001", true, &green, "1 passed", ""), verify_row("F-002", true, &green, GREEN_EXPECTED, "")];
     write_verify(&fix.path, &stale);
     let refused = refusal(flow.collect(&fix.path).value);
     assert!(refused.contains("관측이 기대와 다릅니다") && refused.contains("F-001"), "{refused}");
-    assert!(refused.contains("rc=0") && refused.contains("1 skipped"), "{refused}");
+    assert!(refused.contains("rc=0") && refused.contains(GREEN_EXPECTED), "관측값이 거절 글에 없다: {refused}");
     assert_eq!(std::fs::read(&fix.board_path).unwrap(), reserved);
     assert!(fix.run_dir.exists());
-    write_verify(&fix.path, &[verify_row("F-001", true, &format!("{say} 1 skipped"), "1 skipped", ""), stale[1].clone()]);
+    write_verify(&fix.path, &[verify_row("F-001", true, &green, GREEN_EXPECTED, ""), stale[1].clone()]);
     assert!(flow.collect(&fix.path).value.unwrap().changed);
     let template = template(&flow);
     assert_eq!(sources(&template), [4, 4]);
@@ -213,17 +211,15 @@ fn fix_collect_runs_every_accepted_contract_including_design_change() {
 
 /// PM 몫 지적(판정 범위 `pm-owned:` 와 verify `pm-owned` 선언이 함께 있음)은 개발자 계약 명령을 돌리지 않고 돌려받는다. 한쪽만
 /// 있으면 거절이다(Python `test_pm_owned_absolute_audit_contract_skips_developer_target_and_command`(바꿔 옮김: 명령이 돌았는지를
-/// 함수 바꿔 끼우기 대신 표시 파일로 본다), `test_pm_owned_scope_and_false_verify_must_match_loudly`(2)).
-#[cfg(unix)]
+/// 함수 바꿔 끼우기 대신 돌면 실패하는 명령으로 본다), `test_pm_owned_scope_and_false_verify_must_match_loudly`(2)).
 #[test]
 fn pm_owned_findings_skip_the_contract_and_must_match_both_sides() {
     let cases = [("pm-owned: ADR·문서·local 기록", "pm-owned", true), ("F-003 developer 범위", "pm-owned", false), ("pm-owned: ADR·문서·local 기록", "design-judgment", false)];
     for (scope, reason, passes) in cases {
         let flow = Flow::pool("pm-owned");
-        let marker = flow.tmp.join("pm-owned-ran");
-        let contract = flow.tmp.join("audit.sh");
-        fake_exec::write_executable(&contract, &format!("#!/bin/sh\ntouch '{}'\necho 0\n", marker.display()));
-        let mut find = Find::new("F-003", &contract.display().to_string(), "0");
+        // 이 명령은 돌면 종료 코드가 0 이 아니다(모르는 인자) — 돌려받기가 돌렸다면 리뷰어 추가 회귀 거절이 난다.
+        let red = format!("{} --no-such-option", green_command().trim_end_matches(" --list"));
+        let mut find = Find::new("F-003", &red, "0");
         find.location = "/srv/pm-home/.project_manager/.local/review_rounds.json";
         find.test = "adopter PM 홈의 두 current 기록을 종결 감사해 legacy resolution 합계 0을 기록한다";
         reviewed(&flow, &[find]);
@@ -232,8 +228,7 @@ fn pm_owned_findings_skip_the_contract_and_must_match_both_sides() {
         write_verify(&fix.path, &[verify_row("F-003", false, "", "legacy resolution 합계 0을 PM이 기록한다", reason)]);
         let called = flow.collect(&fix.path).value;
         if passes {
-            assert!(called.unwrap().changed, "{scope} {reason}");
-            assert!(!marker.exists(), "PM 몫 지적의 계약 명령을 돌렸다");
+            assert!(called.unwrap().changed, "{scope} {reason}: PM 몫 지적의 계약 명령을 돌렸다");
         } else {
             let refused = refusal(called);
             assert!(refused.contains("PM-owned"), "{scope} {reason}: {refused}");
@@ -245,27 +240,25 @@ fn pm_owned_findings_skip_the_contract_and_must_match_both_sides() {
 /// 빈 양식은 최신 선언 값을 싣되 `machine_verifiable` 은 자리표시라 여전히 빈 양식이다(Python
 /// `test_prepare_after_the_judgment_prefills_every_open_accepted_row` 를 바꿔 옮김: 둘째 수정 라운드는 고정 수열에 없어 같은 그리기
 /// 함수로 그린다).
-#[cfg(unix)]
 #[test]
 fn fix_form_prefills_every_open_accepted_row() {
     let flow = Flow::pool("prefill");
-    let say = say_command(&flow);
-    let command = format!("{say} Python");
-    let fix = fix_round(&flow, &[Find::new("F-001", &command, "Python"), Find::new("F-002", &command, "Python")]);
+    let command = green_command();
+    let fix = fix_round(&flow, &[Find::new("F-001", &command, GREEN_EXPECTED), Find::new("F-002", &command, GREEN_EXPECTED)]);
     let seed = std::fs::read_to_string(&fix.path).unwrap();
     let block = seed.split(&format!("```{PM_REVIEW_VERIFY_BLOCK}")).nth(1).unwrap().replace(' ', "");
     let quoted = dumps_str(&command).replace(' ', "");
-    assert_eq!(block.matches(&format!("\"command\":{quoted},\"expected\":\"Python\"")).count(), 2, "{block}");
+    assert_eq!(block.matches(&format!("\"command\":{quoted},\"expected\":\"{GREEN_EXPECTED}\"")).count(), 2, "{block}");
     assert!(block.find("\"id\":\"F-001\"") < block.find("\"id\":\"F-002\""));
     let rows: Vec<String> = ["F-001", "F-002"]
         .iter()
-        .map(|id| format!("{{\"id\":\"{id}\",\"machine_verifiable\":true,\"command\":{},\"expected\":\"Python\",\"before\":\"{id} 재현 실패\",\"reason\":\"\"}}", dumps_str(&command)))
+        .map(|id| format!("{{\"id\":\"{id}\",\"machine_verifiable\":true,\"command\":{},\"expected\":\"{GREEN_EXPECTED}\",\"before\":\"{id} 재현 실패\",\"reason\":\"\"}}", dumps_str(&command)))
         .collect();
     write_verify(&fix.path, &rows);
     assert!(flow.collect(&fix.path).value.unwrap().changed);
     assert!(template(&flow).missing.is_empty());
 
-    let spec = std::fs::read_to_string(flow.board.join("tickets/open/T-0001-t.md")).unwrap();
+    let spec = std::fs::read_to_string(flow.board.join("tickets").join("open").join("T-0001-t.md")).unwrap();
     let Ok(rounds) = pm_infra::stores::load_rounds(&flow.board.join("tickets"), "T-0001") else { panic!("라운드 읽기 실패") };
     let next = render_round_form("developer", &spec, "2026-12-15", pm_core::round_rules::previous_round_of_role(&rounds, "developer"), &rounds, None).unwrap().text;
     let block = next.split(&format!("```{PM_REVIEW_VERIFY_BLOCK}")).nth(1).unwrap().replace(' ', "");
@@ -357,7 +350,7 @@ fn fix_collect_runs_an_existing_reviewer_test_without_a_diff() {
     for (test, output, code, expected, passes) in cases {
         let flow = Flow::pool("existing-reviewer");
         std::fs::create_dir_all(flow.tree.join("tests")).unwrap();
-        std::fs::write(flow.tree.join("tests/test_existing.py"), "def test_existing():\n    assert True\n").unwrap();
+        std::fs::write(flow.tree.join("tests").join("test_existing.py"), "def test_existing():\n    assert True\n").unwrap();
         flow.git(&flow.tree, &["add", "-A"]);
         flow.git(&flow.tree, &["commit", "-qm", "existing"]);
         let runs = flow.tmp.join("runs");
@@ -366,13 +359,13 @@ fn fix_collect_runs_an_existing_reviewer_test_without_a_diff() {
         let mut find = Find::new("F-003", &probe.display().to_string(), expected);
         find.test = test;
         let fix = fix_round(&flow, &[find]);
-        let before = std::fs::read(flow.tree.join("tests/test_existing.py")).unwrap();
+        let before = std::fs::read(flow.tree.join("tests").join("test_existing.py")).unwrap();
         let _ = std::fs::remove_file(&runs);
         write_verify(&fix.path, &[verify_row("F-003", false, "", "사람 판단 필요", "design-judgment")]);
         let called = flow.collect(&fix.path).value;
         let ran = std::fs::read_to_string(&runs).unwrap_or_default().lines().count();
         assert_eq!(ran, 1, "{test}: 명령 실행 수");
-        assert_eq!(std::fs::read(flow.tree.join("tests/test_existing.py")).unwrap(), before);
+        assert_eq!(std::fs::read(flow.tree.join("tests").join("test_existing.py")).unwrap(), before);
         if passes {
             assert!(called.unwrap().changed, "{test}");
         } else {

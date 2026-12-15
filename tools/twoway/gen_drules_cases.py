@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENGINE = REPO_ROOT / ".project_manager" / "tools"
 DEFAULT_OUT = REPO_ROOT / "crates" / "pm-core" / "tests" / "fixtures" / "drules_cases.hex"
 BUNDLES = ("const", "cluster", "conf", "channel", "prompt", "rounds", "run", "scope", "finish", "diff", "identity", "install", "fuzz")
-FUZZ = 600  # 계약 경로 두 함수의 결정적 무작위 글 수(씨앗 1120, 설계 4.2절의 조각)
+FUZZ = 600  # 계약 대상 경로 함수의 결정적 무작위 글 수(씨앗 1120, 설계 4.2절의 조각)
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
@@ -235,10 +235,6 @@ TOKENS = ["tests/test_a.py", "tests/test_a.py::test_x", "tests/a.py에서", "tes
 for t in TOKENS:
     m = delegate_run_rules._CONTRACT_TARGET_RE.match(t)
     rows.append(("run", "_CONTRACT_TARGET_RE.match", [[t], {}], None if m is None else m.group("path")))
-TEXTS = ["tests/a.py 와 b/c.py 를 고친다", "a.bx", "/abs/x.py 와 rel/y.py", "x/y.py:: z", "README.md 를 고침", "v1.2.3 판",
-         "src/a.rs에서 b.rs로", "a//b", "a/b/", "(a/b)", "'q/r'", "C:\\x\\y.py", "x.py…", "한글/경로.md", "a/b,c/d;e/f"]
-for t in TEXTS:
-    rows.append(("run", "_CONTRACT_REPO_PATH_RE.finditer", [[t], {}], [m.group("path") for m in delegate_run_rules._CONTRACT_REPO_PATH_RE.finditer(t)]))
 py_only("run", "_additional_reviewer_raw_answer", delegate_run_rules._additional_reviewer_raw_answer,
         "# external_review raw 출력 (감사)\n# reviewer: claude\n\n판정: 통과\n\n[stderr]\nprogress\n")
 for t in ["AT-001", "AT-01", "AT-0001", "at-001", "AT-001x", " AT-001", "AT-٠٠١"]:
@@ -410,8 +406,6 @@ for _ in range(FUZZ):
     token = text.split()[0] if text.split() else ""
     m = delegate_run_rules._CONTRACT_TARGET_RE.match(token)
     rows.append(("fuzz", "_CONTRACT_TARGET_RE.match", [[token], {}], None if m is None else m.group("path")))
-    rows.append(("fuzz", "_CONTRACT_REPO_PATH_RE.finditer", [[text], {}],
-                 [m.group("path") for m in delegate_run_rules._CONTRACT_REPO_PATH_RE.finditer(text)]))
 
 # ── 묶음 이름: Python 이 받는 이름은 git 도 받는가(생성 때 확인, 자료에는 싣지 않는다) ──
 import subprocess as _sp, tempfile as _tf
@@ -464,7 +458,7 @@ RUST_NAMES = {  # 줄의 두 번째 칸은 Rust 공개 이름(모듈::이름). 2
     "cluster_round_sequence": "delegate_rounds::cluster_round_sequence", "_cluster_budget_refusal": "delegate_rounds::cluster_budget_refusal",
     "parse_developer_regression_record": "delegate_rounds::parse_developer_regression_record",
     "_CLUSTER_RECORD_ABSENT": "delegate_rounds::cluster_record_absent",
-    "_CONTRACT_TARGET_RE.match": "delegate_run_rules::contract_target_path", "_CONTRACT_REPO_PATH_RE.finditer": "delegate_run_rules::contract_repo_paths",
+    "_CONTRACT_TARGET_RE.match": "delegate_run_rules::contract_target_path",
     "_ARCHITECT_TEST_ID_RE.fullmatch": "delegate_run_rules::is_architect_test_id",
     "select_attached_raw_record": "delegate_run_rules::select_attached_raw_record", "_delegate_raw_stdout": "delegate_run_rules::delegate_raw_stdout",
     "_additional_reviewer_raw_answer": "delegate_run_rules::additional_reviewer_raw_answer",
