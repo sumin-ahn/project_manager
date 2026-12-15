@@ -221,7 +221,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|additional_reviewer\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"

@@ -58,6 +58,7 @@ import lint_cases
 import board_sub_cases
 import py_imports_reference
 import real_copy_safety_check
+import reviewer_cmd_cases
 import reviewer_drive
 import rules
 import handoff
@@ -2199,6 +2200,33 @@ def compare_delegate_sub(work: Path, tools: Path, environment: dict[str, str], c
                         "detail": line}, None)
     print(f"  채널 판정 대조: 입력 {inputs}개(같음 {same}, 설명 안 된 차이 {len(differing)})")
 
+
+def compare_reviewer_cmd(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """추가 리뷰어 명령(R4-11) — 사례(`reviewer_cmd_cases.cases()`)마다 Python 드라이버와 `pm_drive -- additional-reviewer` 를 같은 홈·
+    같은 가짜 하네스·같은 고정 시각으로 돌린다. 묶음 일곱마다 0건이면 실패이고, 비교 칸마다 민감도를 본다."""
+    counts = {"같음": 0, "알려진 차이": 0, "설명 안 된 차이": 0}
+
+    def row_for(group: str, name: str, verdict: str, applied: list[str] | None, detail: str | None,
+                outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        counts[verdict] += 1
+        row = {"home": "reviewer-cmd", "case": f"{reviewer_cmd_cases.CASE_NAME} {name}", "verdict": verdict}
+        if applied:
+            row["rules"] = applied
+        if detail:
+            row["detail"] = detail
+        comparison.add(row, outputs)
+
+    total, per_group, blind = reviewer_cmd_cases.compare_reviewer_cmd(
+        work, tools, board_cmd_cases.RUST_DRIVER, RUST_FAKE_HARNESS, environment, rules.explain, row_for)
+    for group, count in per_group.items():
+        comparison.require_cases("reviewer-cmd", f"{reviewer_cmd_cases.CASE_NAME} {group}", count)
+    if blind:
+        comparison.add({"home": "reviewer-cmd", "case": f"{reviewer_cmd_cases.CASE_NAME} 민감도", "verdict": "설명 안 된 차이",
+                        "detail": f"바꿔도 같음으로 판정한 칸: {', '.join(blind)}"}, None)
+    print(f"  추가 리뷰어 명령 대조: 사례 {total}개(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
+          f"설명 안 된 차이 {counts['설명 안 된 차이']}), 민감도 빈 칸 {len(blind)}")
+
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2290,6 +2318,8 @@ def main(argv: list[str]) -> int:
     compare_finrec(work, Path(engine_tool(home_a, "")), environment, comparison)
     # 4단계 위임 하위 명령·설정 조회와 채널 판정(R4-10). 같은 홈에서 두 판의 하위 명령 시나리오를 돈다.
     compare_delegate_sub(work, Path(engine_tool(home_a, "")), environment, comparison)
+    # 4단계 추가 리뷰어 명령(R4-11). 같은 홈·같은 가짜 하네스로 두 판의 명령을 고정 시각 드라이버로 돈다.
+    compare_reviewer_cmd(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)

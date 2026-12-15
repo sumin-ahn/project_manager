@@ -304,6 +304,8 @@ pub enum PmCommand {
     Hook(crate::hook_git::HookCommand),
     Worktree(WorktreeCommand),
     Delegate(crate::delegate_cli::DelegateCommand),
+    /// `pm additional-reviewer …` — 추가 리뷰(R4-11).
+    AdditionalReviewer(pm_infra::reviewer_command::AdditionalReviewArgs),
     /// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
@@ -673,6 +675,7 @@ pub fn command() -> Command {
         .subcommand(crate::log::log_command())
         .subcommand(crate::adr::adr_command())
         .subcommand(crate::domain::domain_command())
+        .subcommand(crate::additional_reviewer::additional_reviewer_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -691,6 +694,9 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
         crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),
         crate::domain::DOMAIN_COMMAND => return Ok(Invocation { home, command: crate::domain::parse_domain(board) }),
+        crate::additional_reviewer::ADDITIONAL_REVIEWER_COMMAND => {
+            return Ok(Invocation { home, command: PmCommand::AdditionalReviewer(crate::additional_reviewer::parse_additional_reviewer(board)) })
+        }
         _ => {}
     }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");
