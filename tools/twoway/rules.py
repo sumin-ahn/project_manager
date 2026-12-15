@@ -131,6 +131,7 @@ RULE_LINE_ENDING = "줄 끝"
 RULE_CTYPES_ERROR_DOT = "Windows ctypes 오류 글의 마침표"
 RULE_WINDOWS_LEFT_DESCENDANT = "Windows 부모 종료 뒤 남은 손자"
 RULE_WINDOWS_PATH_ORDER = "Windows 경로 정렬 차례"
+RULE_WINDOWS_BYPASS_LOG_SEPARATOR = "Windows 우회 기록 경로의 구분자"
 RULE_YAML_ERROR_TEXT = "YAML 오류 문구"
 RULE_ENGINE_ERROR_LINE = "엔진 오류 줄"
 RULE_PARSE_ERROR_TEXT = "인자 해석 오류 문구"
@@ -163,6 +164,7 @@ RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
+              RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
               RULE_HOOK_MODEL, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
@@ -950,11 +952,30 @@ def fold_windows_path_order(python_stdout: bytes, rust_stdout: bytes, windows: b
     return rust_stdout
 
 
+_BYPASS_LOG_LINE_RE = re.compile(r"(?m)^(  기록: .*)/(self-test-bypass\.log)(\r?)$")
+
+
+def fold_windows_bypass_log_separator(python_stderr: str, rust_stderr: str, windows: bool) -> str | None:
+    """Windows 에서 우회 기록 경로 한 줄 — Python 판 보호 훅(sh)은 폴더와 파일 이름을 `/` 로 이어 구분자가 섞이고 Rust 는 OS 구분자로 찍는다.
+    그 줄의 마지막 구분자를 `\\` 로 바꾼 줄이 Rust 표준 오류에 그대로 있을 때만 그렇게 바꾼 Python 표준 오류. 그 밖에는 None."""
+    if not windows:
+        return None
+    found = _BYPASS_LOG_LINE_RE.search(python_stderr)
+    if found is None:
+        return None
+    line = f"{found.group(1)}\\{found.group(2)}"
+    if line not in rust_stderr.splitlines():
+        return None
+    return python_stderr[:found.start()] + line + found.group(3) + python_stderr[found.end():]
+
+
 def windows_self_check_cases() -> list:
-    """Windows 전용 규칙 둘의 자체 시험 쌍 — 설명하는 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
+    """Windows 전용 규칙 셋의 자체 시험 쌍 — 설명하는 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
     plan = b"plan\n  [keep] a/README.md\n  [keep] a/k/x\n  copied 0\n"
     moved = b"plan\n  [keep] a/k/x\n  [keep] a/README.md\n  copied 0\n"
     left_rust = "앞\n[pm-orch] idle watchdog: 3s 무진행\n오류: 위임 turn 타임아웃(x\n".encode()
+    bypass_python = "앞\n  기록: <HOME>\\.local\\repo-hooks\\code/self-test-bypass.log\n뒤\n"
+    bypass_rust = "앞\n  기록: <HOME>\\.local\\repo-hooks\\code\\self-test-bypass.log\n뒤\n"
     return [
         (fold_windows_left_descendant({"live": 1, "raw": "x"}, {"live": 0, "raw": "x"}, True), {"live": 0, "raw": "x"}),
         # Windows 가 아니면, Rust 쪽이 더 크면, Rust 쪽이 0 이 아니면 맞추지 않는다.
@@ -970,6 +991,11 @@ def windows_self_check_cases() -> list:
         (fold_windows_path_order(moved, plan, False), None),
         (fold_windows_path_order(moved, plan.replace(b"a/k/x", b"a/k/y"), True), None),
         (fold_windows_path_order(b"x\nplan\n", b"plan\nx\n", True), None),
+        (fold_windows_bypass_log_separator(bypass_python, bypass_rust, True), bypass_rust),
+        # Windows 가 아니면, 바꾼 줄이 Rust 쪽에 없으면, 그 줄이 Python 쪽에 없으면 바꾸지 않는다.
+        (fold_windows_bypass_log_separator(bypass_python, bypass_rust, False), None),
+        (fold_windows_bypass_log_separator(bypass_python, bypass_rust.replace("code\\self", "other\\self"), True), None),
+        (fold_windows_bypass_log_separator("앞\n뒤\n", bypass_rust, True), None),
     ]
 
 
