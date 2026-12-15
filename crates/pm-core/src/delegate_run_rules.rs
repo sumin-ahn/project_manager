@@ -489,10 +489,150 @@ pub struct ResumePlan {
     pub ticket: Option<String>,
 }
 
+// ── 기록 시각 판독 (R4-01 이 넘긴 `_parse_record_timestamp`, R4-10) ──────────────
+
+/// UTC 마이크로초. 순서가 시각 순서다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RecordInstant(pub i64);
+
+const MICROS_PER_SECOND: i64 = 1_000_000;
+const SECONDS_PER_DAY: i64 = 86_400;
+const MAX_FRACTION_DIGITS: usize = 6;
+
+fn digits(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn instant(year: i32, month: u32, day: u32, clock: (u32, u32, u32), micro: u32, offset_minutes: i32) -> RecordInstant {
+    let (hour, minute, second) = clock;
+    let days = crate::board_dashboard::days_from_civil(year, month, day);
+    let seconds = days * SECONDS_PER_DAY + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second) - i64::from(offset_minutes) * 60;
+    RecordInstant(seconds * MICROS_PER_SECOND + i64::from(micro))
+}
+
+/// `±HH:MM` 의 분(없으면 0, `Z` 도 0). 그 밖의 꼴은 None.
+fn offset_minutes(text: &str) -> Option<i32> {
+    if text.is_empty() || text == "Z" {
+        return Some(0);
+    }
+    let (sign, rest) = match text.as_bytes().first() {
+        Some(b'+') => (1, &text[1..]),
+        Some(b'-') => (-1, &text[1..]),
+        _ => return None,
+    };
+    let (hours, minutes) = rest.split_once(':')?;
+    if hours.len() != 2 || minutes.len() != 2 {
+        return None;
+    }
+    let (hours, minutes) = (digits(hours)?, digits(minutes)?);
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(sign * i32::try_from(hours * 60 + minutes).ok()?)
+}
+
+/// 기록 시각 글 → 시각. 받는 꼴은 엔진이 쓰는 꼴과 git `%cI` 다: `YYYY-MM-DDTHH:MM:SS[.f{1..6}]` 뒤 `Z`·`±HH:MM`·없음(없음은
+/// UTC). 그 밖(날짜만, 주 표기, 소수 7자리, `+0900`, `+09`, 쉼표 소수)은 None(R4-01 PM 판단 7, R4-10 D11).
+pub fn parse_record_timestamp(text: &str) -> Option<RecordInstant> {
+    if !text.is_ascii() || text.len() < 19 {
+        return None;
+    }
+    let (date, rest) = text.split_at(10);
+    let date_parts: Vec<&str> = date.split('-').collect();
+    let [year, month, day] = date_parts.as_slice() else { return None };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return None;
+    }
+    let (year, month, day) = (i32::try_from(digits(year)?).ok()?, digits(month)?, digits(day)?);
+    if year < 1 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    let rest = rest.strip_prefix('T')?;
+    if rest.len() < 8 {
+        return None;
+    }
+    let (clock, rest) = rest.split_at(8);
+    let clock_parts: Vec<&str> = clock.split(':').collect();
+    let [hour, minute, second] = clock_parts.as_slice() else { return None };
+    if hour.len() != 2 || minute.len() != 2 || second.len() != 2 {
+        return None;
+    }
+    let (hour, minute, second) = (digits(hour)?, digits(minute)?, digits(second)?);
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let (micro, zone) = match rest.strip_prefix('.') {
+        Some(fraction_and_zone) => {
+            let width = fraction_and_zone.bytes().take_while(u8::is_ascii_digit).count();
+            if width == 0 || width > MAX_FRACTION_DIGITS {
+                return None;
+            }
+            let (fraction, zone) = fraction_and_zone.split_at(width);
+            let scale = 10u32.pow(u32::try_from(MAX_FRACTION_DIGITS - width).ok()?);
+            (digits(fraction)? * scale, zone)
+        }
+        None => (0, rest),
+    };
+    let offset = offset_minutes(zone)?;
+    Some(instant(year, month, day, (hour, minute, second), micro, offset))
+}
+
+/// YAML 시각 값(`completed_at` 이 따옴표 없는 시각일 때) → 시각. 시간대 없음은 UTC 로 읽는다.
+pub fn record_instant_from_yaml(value: &pm_pycompat::pyyaml::DateTime) -> RecordInstant {
+    instant(
+        value.year,
+        value.month,
+        value.day,
+        (value.hour, value.minute, value.second),
+        value.microsecond,
+        value.tz_offset_minutes.unwrap_or(0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::conf_schema::ROLE_CHOICES;
+
+    /// R4-10 D11: 받는 꼴은 엔진이 쓰는 꼴과 git `%cI` 뿐이고, `+09:00` 은 UTC 로 옮겨 순서를 정한다.
+    #[test]
+    fn record_timestamp_accepts_engine_and_git_forms_only() {
+        let base = parse_record_timestamp("2026-12-10T10:00:00+00:00").unwrap();
+        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00Z"), Some(base));
+        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00"), Some(base));
+        assert_eq!(parse_record_timestamp("2026-12-10T19:00:00+09:00"), Some(base));
+        assert_eq!(parse_record_timestamp("2026-12-10T05:30:00-04:30"), Some(base));
+        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00.5+00:00"), Some(RecordInstant(base.0 + 500_000)));
+        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00.123456Z"), Some(RecordInstant(base.0 + 123_456)));
+        assert!(parse_record_timestamp("2026-12-10T10:00:00.000001Z").unwrap() > base);
+        assert!(parse_record_timestamp("2026-12-10T10:00:00+09:00").unwrap() < base);
+        assert_eq!(parse_record_timestamp("1970-01-01T00:00:01Z"), Some(RecordInstant(1_000_000)));
+        for rejected in [
+            "2026-12-10", "2026-W50-4", "2026-12-10T10:00:00.1234567+00:00", "2026-12-10T10:00:00+0900", "2026-12-10T10:00:00+09",
+            "2026-12-10T10:00:00,5", "2026-12-10 10:00:00", "2026-02-30T10:00:00", "2026-12-10T24:00:00", "2026-12-10T10:00",
+            "2026-12-10T10:00:00+24:00", "", "garbage", "２026-12-10T10:00:00", "2026-12-10T10:00:00.", "2026-12-10T10:00:00Zx",
+        ] {
+            assert_eq!(parse_record_timestamp(rejected), None, "{rejected}");
+        }
+        assert!(parse_record_timestamp("2024-02-29T00:00:00").is_some() && parse_record_timestamp("2025-02-29T00:00:00").is_none());
+        let yaml = pm_pycompat::pyyaml::DateTime {
+            year: 2026, month: 12, day: 10, hour: 19, minute: 0, second: 0, microsecond: 0, tz_offset_minutes: Some(540),
+        };
+        assert_eq!(record_instant_from_yaml(&yaml), base);
+        assert_eq!(record_instant_from_yaml(&pm_pycompat::pyyaml::DateTime { hour: 10, tz_offset_minutes: None, ..yaml }), base);
+    }
     use std::collections::BTreeSet;
 
     const TICKET_ID: &str = "T-0777";

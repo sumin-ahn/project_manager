@@ -125,20 +125,29 @@ pub(crate) fn slot_git_summary(status: &JValue, readonly: bool) -> String {
     format!("{branch}@{head} ({named} · 앞 {} · 뒤 {})", py_str_value(parent.get("ahead")), py_str_value(parent.get("behind")))
 }
 
-/// `status --with-remote` 를 `--json` 없이 준 글(Python `_status_json_usage_error`).
-fn usage_error() -> String {
-    "[중단] --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-remote` 로 다시 실행하라."
-        .to_string()
+/// 범위 깃발을 `--json` 없이 준 글(Python `_status_json_usage_error`). 깃발 차례는 `--with-board` · `--with-remote` 다.
+fn usage_error(with_remote: bool, with_board: bool) -> Option<String> {
+    let given: Vec<&str> = [("--with-board", with_board), ("--with-remote", with_remote)].into_iter().filter(|(_, on)| *on).map(|(flag, _)| flag).collect();
+    if given.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[중단] {} 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json {}` 로 다시 실행하라.",
+        given.join(" · "),
+        given.join(" ")
+    ))
 }
 
 /// `status | whoami` — task 상황과 slot 풀(슬롯당 git 요약), 또는 `--json` 의 기계 현황.
-pub(crate) fn status(ctx: &Ctx, command_name: &str, json: bool, with_remote: bool) -> Result<Exit, PmError> {
-    if with_remote && !json {
-        ctx.out.err_line(&usage_error());
-        return Ok(Exit::UsageError);
+pub(crate) fn status(ctx: &Ctx, command_name: &str, json: bool, with_remote: bool, with_board: bool) -> Result<Exit, PmError> {
+    if !json {
+        if let Some(text) = usage_error(with_remote, with_board) {
+            ctx.out.err_line(&text);
+            return Ok(Exit::UsageError);
+        }
     }
     if json {
-        return emit_status_json(ctx, with_remote);
+        return emit_status_json(ctx, with_remote, with_board);
     }
     status_text(ctx, command_name)
 }
@@ -289,8 +298,8 @@ fn status_text(ctx: &Ctx, command_name: &str) -> Result<Exit, PmError> {
 // ── 기계 현황 (`status --json`) ───────────────────────────────────────────
 
 /// `status --json` — 문서를 다 만든 뒤 한 줄. 실패면 표준 출력에 아무것도 쓰지 않는다.
-fn emit_status_json(ctx: &Ctx, with_remote: bool) -> Result<Exit, PmError> {
-    match status_json_document(ctx, with_remote) {
+fn emit_status_json(ctx: &Ctx, with_remote: bool, with_board: bool) -> Result<Exit, PmError> {
+    match status_json_document(ctx, with_remote, with_board) {
         Ok(document) => {
             ctx.out.machine_line(&dumps(&document, JsonLayout::OneLine));
             Ok(Exit::Success)
@@ -307,8 +316,9 @@ fn emit_status_json(ctx: &Ctx, with_remote: bool) -> Result<Exit, PmError> {
     }
 }
 
-/// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 에서 `harnesses`·`conf.ctx_budget` 을 뺀 것).
-pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool) -> Result<JValue, StatusJsonError> {
+/// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 에서 `harnesses`·`conf.ctx_budget` 을 뺀 것). `board` 는 `with_board` 일
+/// 때만 `status_snapshot`(R4-10)이고 그 밖은 null 이다(티켓 파일을 읽지 않는다).
+pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: bool) -> Result<JValue, StatusJsonError> {
     let leases = list_leases(&ctx.home)?;
     let tasks = list_tasks(&ctx.home)?;
     let remote = if with_remote { Some(remote_rows(ctx, &leases)?) } else { None };
@@ -320,6 +330,7 @@ pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool) -> Result<JValu
     let git = home_git_json(ctx)?;
     let repos = repos_json(ctx)?;
     let conf = conf_json(ctx)?;
+    let board = if with_board { pm_infra::board_dashboard::status_snapshot(ctx)? } else { JValue::Null };
     Ok(obj(vec![
         ("schema", JValue::Int(i128::from(STATUS_JSON_SCHEMA))),
         ("engine_rev", s(ENGINE_REV)),
@@ -331,7 +342,7 @@ pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool) -> Result<JValu
         ("git", git),
         ("repos", repos),
         ("conf", conf),
-        ("board", JValue::Null),
+        ("board", board),
         ("adapters", JValue::Null),
     ]))
 }
@@ -643,8 +654,13 @@ mod tests {
 
     /// (종료 코드 또는 엔진 오류 줄, 표준 출력, 표준 오류).
     fn run_env(home: &TestHome, env: &Env, git: &dyn GitRunner, command: &str, json: bool, remote: bool) -> (String, String, String) {
+        run_flags(home, env, git, command, json, remote, false)
+    }
+
+    /// `run_env` 에 `--with-board`(R4-10)를 더한 것.
+    fn run_flags(home: &TestHome, env: &Env, git: &dyn GitRunner, command: &str, json: bool, remote: bool, board: bool) -> (String, String, String) {
         let ctx = Ctx { home: home.home.clone(), cwd: &home.home.root, env, git, out: &home.out, clock: &crate::test_git::FixedClock };
-        let code = match status(&ctx, command, json, remote) {
+        let code = match status(&ctx, command, json, remote, board) {
             Ok(exit) => exit.code().to_string(),
             Err(PmError::Engine(error)) => error.lines().join("\n"),
             Err(PmError::Reject(text)) => format!("거절: {text}"),
@@ -972,7 +988,7 @@ mod tests {
         home.init_home_git();
         let real = RealGit::new(&home.env).unwrap();
         let ctx = Ctx { home: home.home.clone(), cwd: &home.home.root, env: &home.env, git: &real, out: &home.out, clock: &MicroClock };
-        let Ok(document) = status_json_document(&ctx, false) else { panic!("문서를 만들지 못했다") };
+        let Ok(document) = status_json_document(&ctx, false, false) else { panic!("문서를 만들지 못했다") };
         assert_eq!(document.get("generated_at"), Some(&s("2026-12-10T00:00:00.123456+00:00")));
     }
 
@@ -1044,6 +1060,27 @@ mod tests {
         let before = home.state_bytes();
         document(&home);
         assert_eq!(run(&home, "status", true, true).0, "0");
+        assert_eq!(home.state_bytes(), before);
+    }
+
+    /// `test_scope_flags_without_json_are_usage_error`(R4-10 몫) — `--with-board` 도 `--json` 없이는 2 이고, 둘을 함께 주면 Python 깃발
+    /// 차례(`--with-board` · `--with-remote`)로 적는다. `--json --with-board` 는 `board` 절을 채우고(기본은 null) 홈 파일을 바꾸지 않는다.
+    #[test]
+    fn with_board_needs_json_and_fills_the_board_section() {
+        let home = slot_home(1);
+        let real = RealGit::new(&home.env).unwrap();
+        assert_eq!(
+            run_flags(&home, &home.env, &real, "status", false, true, true),
+            ("2".into(), String::new(), "[중단] --with-board · --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-board --with-remote` 로 다시 실행하라.\n".into())
+        );
+        assert_eq!(run_flags(&home, &home.env, &real, "status", false, false, true).0, "2");
+        assert_eq!(document(&home).get("board"), Some(&JValue::Null));
+        let before = home.state_bytes();
+        let (code, out, err) = run_flags(&home, &home.env, &real, "status", true, false, true);
+        assert_eq!((code.as_str(), err.as_str()), ("0", ""), "{out}");
+        let board = loads(out.trim_end()).unwrap().get("board").cloned().unwrap();
+        let keys: Vec<String> = match &board { JValue::Obj(pairs) => pairs.iter().map(|(key, _)| key.clone()).collect(), other => panic!("{other:?}") };
+        assert_eq!(keys, ["counts", "open", "lint", "regression", "live_test"]);
         assert_eq!(home.state_bytes(), before);
     }
 

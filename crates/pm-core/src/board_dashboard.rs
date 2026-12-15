@@ -151,7 +151,7 @@ fn datetime_key(value: &pm_pycompat::pyyaml::DateTime) -> (bool, (i64, i64)) {
 }
 
 /// 1970-01-01 부터의 날 수.
-fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let y = i64::from(year) - i64::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

@@ -49,6 +49,7 @@ from pathlib import Path
 import board_cmd_cases
 import bootstrap
 import delegate_run_cases
+import delegate_sub_cases
 import dexec_drive
 import dprep_drive
 import finrec_cases
@@ -86,6 +87,7 @@ RUST_DPREP_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"dprep_drive
 RUST_GUARD_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"guard_drive{EXECUTABLE_SUFFIX}"
 RUST_FAKE_HARNESS = REPO_ROOT / "target" / "release" / "examples" / f"fake_harness{EXECUTABLE_SUFFIX}"
 RUST_FINREC_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"finrec_drive{EXECUTABLE_SUFFIX}"
+RUST_CHANNEL_DRIVE = REPO_ROOT / "target" / "release" / "examples" / f"channel_drive{EXECUTABLE_SUFFIX}"
 
 # 장치가 띄우는 프로세스에 물려주지 않는 Python 표준 입출력 인코딩 변수. PYTHONIOENCODING 은 UTF-8 모드보다 앞선다.
 INHERITED_STDIO_ENCODING_VARIABLES = ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO")
@@ -273,7 +275,7 @@ def build_rust() -> None:
     for executable in (RUST_PM, RUST_FM_ROUNDTRIP, RUST_LEASE_READ, RUST_RECORD_REWRITE, RUST_CLOCK_READ,
                        board_cmd_cases.RUST_DRIVER, RUST_PY_IMPORTS, RUST_DOC_FRESHNESS, RUST_SLOT_OPS, RUST_BODY_LINT_DRIVE,
                        RUST_DRECORDS_WRITE, RUST_RGLOB_ORDER, RUST_DEXEC_DRIVE, RUST_SHIPCORE_DRIVE, RUST_REVIEWER_DRIVE, RUST_DPREP_DRIVE,
-                       RUST_GUARD_DRIVE, RUST_FAKE_HARNESS, RUST_FINREC_DRIVE):
+                       RUST_GUARD_DRIVE, RUST_FAKE_HARNESS, RUST_FINREC_DRIVE, RUST_CHANNEL_DRIVE):
         if not executable.is_file():
             raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {executable}")
 
@@ -2170,6 +2172,32 @@ def compare_finrec(work: Path, tools: Path, environment: dict[str, str], compari
           f"설명 안 된 차이 {counts['설명 안 된 차이']})")
 
 
+def compare_delegate_sub(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """위임 하위 명령(R4-10) — 시나리오(`cases/stage4-r410.json`)마다 `pm_delegate.py`·`pm_config.py` 와 `pm delegate`·`pm config` 를
+    같은 홈에서 차례로 돌리고, 채널 판정은 두 판 구동기가 같은 입력으로 `decide` 를 부른다."""
+    counts = {"같음": 0, "알려진 차이": 0, "설명 안 된 차이": 0}
+
+    def row_for(name: str, verdict: str, applied: list[str] | None, detail: str | None,
+                outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        counts[verdict] += 1
+        row = {"home": "delegate-sub", "case": f"{delegate_sub_cases.CASE_NAME} {name}", "verdict": verdict}
+        if applied:
+            row["rules"] = applied
+        if detail:
+            row["detail"] = detail
+        comparison.add(row, outputs)
+
+    total, excluded = delegate_sub_cases.compare_delegate_sub(work, tools, RUST_PM, environment, rules.explain, row_for)
+    comparison.require_cases("delegate-sub", delegate_sub_cases.CASE_NAME, total)
+    print(f"  위임 하위 명령 대조: 사례 {total}개(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
+          f"설명 안 된 차이 {counts['설명 안 된 차이']}), 뺀 단계 {len(excluded)}: {', '.join(excluded)}")
+    inputs, same, differing = delegate_sub_cases.compare_channel(work, tools, RUST_CHANNEL_DRIVE, environment)
+    comparison.require_cases("delegate-sub", delegate_sub_cases.CHANNEL_CASE_NAME, inputs)
+    for index, line in enumerate(differing):
+        comparison.add({"home": "delegate-sub", "case": f"{delegate_sub_cases.CHANNEL_CASE_NAME} {index}", "verdict": "설명 안 된 차이",
+                        "detail": line}, None)
+    print(f"  채널 판정 대조: 입력 {inputs}개(같음 {same}, 설명 안 된 차이 {len(differing)})")
+
 def main(argv: list[str]) -> int:
     arguments = parse_arguments(argv)
     empty = empty_case_definitions()
@@ -2259,6 +2287,8 @@ def main(argv: list[str]) -> int:
     compare_delegate_run(work, Path(engine_tool(home_a, "")), environment, comparison)
     # 4단계 완료 기록(R4-12, `finrec_cases.py`). 두 판이 같은 꼴로 따로 만든 홈에서 같은 사례를 돈다.
     compare_finrec(work, Path(engine_tool(home_a, "")), environment, comparison)
+    # 4단계 위임 하위 명령·설정 조회와 채널 판정(R4-10). 같은 홈에서 두 판의 하위 명령 시나리오를 돈다.
+    compare_delegate_sub(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)

@@ -401,6 +401,25 @@ mod tests {
     use super::*;
     use crate::review::{assert_verify_command_shape, contract_string, PM_REVIEW_FIX_CONTRACT_KEYS};
 
+    /// `test_machine_mirror_predicate_is_the_single_exclusion_rule`(R4-10 이 더함, 바꿔 옮김) — 이 술어가 보는 꼴(템플릿 엔진 사본,
+    /// opencode 패키지 트리)만. `./`·역슬래시 표기 정규화와 manifest 의 어댑터 거울 행(`templates/claude_code/.claude/agents/…`)은 Python
+    /// `review_diff.is_machine_mirror_path` 몫이라 이 술어의 입력이 아니다.
+    #[test]
+    fn machine_mirror_predicate_table() {
+        for (path, mirrored) in [
+            ("templates/claude_code/.project_manager/tools/board.py", true),
+            ("templates/codex/.project_manager/tools/pm_delegate.py", true),
+            ("templates/opencode/.project_manager/local.conf", true),
+            (".opencode/node_modules/pkg/index.js", true),
+            (".project_manager/tools/board.py", false),
+            (".opencode/package.json", false),
+            ("templates/claude_code/CLAUDE.md", false),
+            ("tests/test_board_lint.py", false),
+        ] {
+            assert_eq!(is_machine_mirror_path(path), mirrored, "{path}");
+        }
+    }
+
     const PASS_ANSWER: &str = "판정: 통과\n\n**must-fix** (반드시 수정):\n- 없음\n\n**suggestion** (권장):\n- 없음\n";
     const REJECT_ANSWER: &str =
         "판정: 반려\n\n**must-fix** (반드시 수정):\n- 기록 파일을 락 없이 쓴다\n- 종료 코드가 판정과 어긋난다\n\n**suggestion** (권장):\n- 주석 보강\n";

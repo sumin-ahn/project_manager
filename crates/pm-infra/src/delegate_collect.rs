@@ -525,4 +525,64 @@ mod tests {
         );
         assert_eq!(existing_requirement_problem("산문 대상", "f", false, &root, "L").unwrap(), None);
     }
+
+    /// 리뷰 계약의 기존 시험 표지가 깨졌거나(빈 경로, 공백 없음, 경로 아닌 첫 토큰) 대상이 없거나 폴더면 명령 앞에서 거절이다(트리를
+    /// 나가지 않는 `..` 는 풀어서 본다). 설계 계약의 기존 대상도 같은 글이고 트리 밖 대상은 보지 않는다(Python
+    /// `test_t0981_malformed_existing_marker_is_not_prose`(5), `test_t0981_existing_test_requires_a_real_file_before_command`,
+    /// `test_t0981_existing_test_rejects_directory_before_command`, `test_t1086_existing_architect_target_must_be_a_regular_file`(3).
+    /// 명령이 돌지 않았다는 몫은 판정 차례(존재 확인이 명령 앞)가 보증한다).
+    #[test]
+    fn existing_markers_and_targets_refuse_before_any_command() {
+        let (_d, root) = tree();
+        std::fs::create_dir_all(root.join("tests/test_directory.py")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let field = "reviewer 추가 회귀 F-003.test";
+        let label = "reviewer 기존 시험 F-003";
+        for value in [
+            "existing:",
+            "existing: src/test_wrong.py",
+            "existing: tests/../test_escape.py",
+            "existing:tests/test_x.py",
+            "existing: tests/test_x.py임의접미사",
+            "existing: tests/test_missing.py",
+            "existing: tests/test_directory.py",
+        ] {
+            let problem = existing_requirement_problem(value, field, false, &root, label).unwrap();
+            assert!(problem.is_some(), "{value}");
+        }
+        assert_eq!(existing_requirement_problem("existing: tests/test_missing.py", field, false, &root, label).unwrap().unwrap(), "reviewer 기존 시험 F-003 파일이 없습니다: tests/test_missing.py");
+        assert_eq!(
+            existing_requirement_problem("existing: tests/test_directory.py", field, false, &root, label).unwrap().unwrap(),
+            "reviewer 기존 시험 F-003 정규 파일이 아닙니다: tests/test_directory.py"
+        );
+        assert_eq!(existing_requirement_problem("existing: tests/test_x.py", field, false, &root, label).unwrap(), None);
+        let architect = ("architect 필수 테스트 AT-001.target", "architect 기존 시험 AT-001");
+        assert_eq!(
+            existing_requirement_problem("existing: tests/test_missing.py", architect.0, true, &root, architect.1).unwrap().unwrap(),
+            "architect 기존 시험 AT-001 파일이 없습니다: tests/test_missing.py"
+        );
+        assert_eq!(
+            existing_requirement_problem("existing: tests/test_directory.py", architect.0, true, &root, architect.1).unwrap().unwrap(),
+            "architect 기존 시험 AT-001 정규 파일이 아닙니다: tests/test_directory.py"
+        );
+        assert_eq!(existing_requirement_problem("existing: /opt/hil/run.sh", architect.0, true, &root, architect.1).unwrap(), None);
+    }
+
+    /// 기존 시험 대상을 살피다 난 OS 오류(읽을 수 없는 부모 폴더)는 없음이 아니라 엔진 오류다(Python
+    /// `test_t0981_existing_target_inspection_error_is_not_absence` 를 바꿔 옮김: `stat` 바꿔 끼우기 대신 실제 권한으로 만든다).
+    #[cfg(unix)]
+    #[test]
+    fn existing_target_inspection_error_is_an_engine_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, root) = tree();
+        std::fs::create_dir_all(root.join("locked")).unwrap();
+        std::fs::write(root.join("locked/test_x.py"), "x\n").unwrap();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = existing_requirement_problem("existing: locked/test_x.py", "f", false, &root, "L");
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        match result {
+            Err(CopyError::Pm(error)) => assert!(format!("{error:?}").contains("locked/test_x.py"), "{error:?}"),
+            other => panic!("엔진 오류가 아니다: {other:?}"),
+        }
+    }
 }

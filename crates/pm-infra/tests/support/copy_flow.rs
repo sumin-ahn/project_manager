@@ -18,7 +18,9 @@ use pm_infra::delegate_records::ticket_copy_records;
 use pm_infra::env::Env;
 use pm_infra::git::{GitError, GitOutput, GitRunner, RealGit};
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_pycompat::pyjson::{loads, JValue};
+use pm_core::review::{PM_REVIEW_BLOCK, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_DISPOSITION_VERSION, PM_REVIEW_VERIFY_BLOCK, PM_REVIEW_VERIFY_VERSION, PM_REVIEW_VERSION};
+use pm_core::review_state::{pm_review_verify_template, VerifyTemplate};
+use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -381,3 +383,145 @@ pub fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+// ── 리뷰·수정 단계 도우미(고정 수열 architect → developer → code-reviewer → developer) ──────────────
+
+/// 검증 행 빈 양식의 `machine_verifiable` 자리표시(따옴표 없는 JSON 자리).
+pub const MACHINE_PLACEHOLDER: &str = "<true|false>";
+
+/// 리뷰 지적 하나(수정 계약 포함).
+pub struct Find<'a> {
+    pub id: &'a str,
+    pub command: String,
+    pub expected: &'a str,
+    pub test: &'a str,
+    pub location: &'a str,
+    pub design_change: bool,
+}
+
+impl<'a> Find<'a> {
+    pub fn new(id: &'a str, command: &str, expected: &'a str) -> Find<'a> {
+        Find { id, command: command.to_string(), expected, test: "tests/test_review_regression.py 회귀를 추가", location: "src/example.py:1", design_change: false }
+    }
+}
+
+
+pub fn finding_json(find: &Find) -> String {
+    format!(
+        "{{\"id\":\"{}\",\"class\":\"implementation-defect\",\"severity\":\"must-fix\",\"authority\":\"[[T-0805]]\",\"evidence\":\"{} 실측\",\"recommendation\":\"{} 수정\",\"fix_contract\":{{\"location\":{},\"failure\":\"{} red\",\"design\":\"{} 범위만 고친다\",\"test\":{},\"command\":{},\"expected\":{}}},\"design_change\":{}}}",
+        find.id,
+        find.id,
+        find.id,
+        dumps_str(find.location),
+        find.id,
+        find.id,
+        dumps_str(find.test),
+        dumps_str(&find.command),
+        dumps_str(find.expected),
+        find.design_change
+    )
+}
+
+/// 리뷰 사본을 지적 `finds`, 확인 `confirmed` 를 실은 회신으로 바꾼다.
+pub fn write_review(path: &Path, finds: &[Find], confirmed: &[&str]) {
+    let header = std::fs::read_to_string(path).unwrap().split('\n').next().unwrap().to_string();
+    let findings: Vec<String> = finds.iter().map(finding_json).collect();
+    let confirmations: Vec<String> = confirmed.iter().map(|id| format!("{{\"id\":\"{id}\",\"status\":\"resolved\",\"evidence\":\"{id} 다시 잼\"}}")).collect();
+    let must: String = if finds.is_empty() { "- 없음\n".into() } else { finds.iter().map(|find| format!("- {}\n", find.id)).collect() };
+    let verdict = if finds.is_empty() { "통과" } else { "반려" };
+    let payload = format!("{{\"version\":{PM_REVIEW_VERSION},\"findings\":[{}],\"confirmations\":[{}]}}", findings.join(","), confirmations.join(","));
+    std::fs::write(path, format!("{header}\n\n## must-fix\n{must}\n## 판정\n판정: {verdict}\n\n```{PM_REVIEW_BLOCK}\n{payload}\n```\n")).unwrap();
+}
+
+/// 명세에 PM 판정 블록을 덧붙인다 — 행은 (ID, 판정, 허용 범위, 선행 조건).
+pub fn dispose(flow: &Flow, ordinal: u64, rows: &[(&str, &str, &str, &str)]) {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(id, decision, scope, prerequisite)| {
+            format!(
+                "{{\"id\":\"{id}\",\"decision\":\"{decision}\",\"reason\":\"PM 판정 근거\",\"scope\":{},\"prerequisite\":{}}}",
+                dumps_str(scope),
+                dumps_str(prerequisite)
+            )
+        })
+        .collect();
+    let spec = flow.board.join("tickets/open/T-0001-t.md");
+    let mut text = std::fs::read_to_string(&spec).unwrap();
+    text.push_str(&format!(
+        "\n```{PM_REVIEW_DISPOSITION_BLOCK}\n{{\"version\":{PM_REVIEW_DISPOSITION_VERSION},\"reviewer_role\":\"code-reviewer\",\"reviewer_ordinal\":{ordinal},\"dispositions\":[{}]}}\n```\n",
+        rows.join(",")
+    ));
+    std::fs::write(&spec, text).unwrap();
+}
+
+/// architect·developer 를 돌려받고 리뷰 단계(순번 3)를 `finds` 로 돌려받는다.
+pub fn reviewed(flow: &Flow, finds: &[Find]) -> TicketCopyPlan {
+    flow.architect_done("T-0001");
+    let developer = flow.prepare("T-0001", "developer").value.unwrap();
+    flow.fill(&developer.path, "\n구현 보고.\n");
+    flow.collect(&developer.path).value.unwrap();
+    let review = flow.prepare("T-0001", "code-reviewer").value.unwrap();
+    write_review(&review.path, finds, &[]);
+    let collected = flow.collect(&review.path);
+    assert!(collected.value.is_ok(), "{:?}", collected.value.err().map(|error| error.to_string()));
+    review
+}
+
+/// 리뷰 단계 뒤 모든 지적을 수락하고 수정 단계(순번 4)를 준비한다.
+pub fn fix_round(flow: &Flow, finds: &[Find]) -> TicketCopyPlan {
+    reviewed(flow, finds);
+    let scopes: Vec<String> = finds.iter().map(|find| format!("{} 범위", find.id)).collect();
+    let rows: Vec<(&str, &str, &str, &str)> =
+        finds.iter().zip(&scopes).map(|(find, scope)| (find.id, "accepted", scope.as_str(), if find.design_change { "[[T-0805]]" } else { "" })).collect();
+    dispose(flow, 3, &rows);
+    flow.prepare("T-0001", "developer").value.unwrap()
+}
+
+pub fn verify_row(id: &str, machine: bool, command: &str, expected: &str, reason: &str) -> String {
+    format!(
+        "{{\"id\":\"{id}\",\"machine_verifiable\":{machine},\"command\":{},\"expected\":{},\"before\":{},\"reason\":\"{reason}\"}}",
+        dumps_str(command),
+        dumps_str(expected),
+        dumps_str(if machine { "1 failed" } else { "" })
+    )
+}
+
+/// 사본 글에서 verify 블록을 뺀 것(Python `_without_verify_block`).
+pub fn without_verify(text: &str) -> String {
+    let opening = format!("```{PM_REVIEW_VERIFY_BLOCK}\n");
+    let Some(start) = text.find(&opening) else { return text.to_string() };
+    let end = text[start + opening.len()..].find("\n```\n").unwrap() + start + opening.len() + "\n```\n".len();
+    format!("{}{}", &text[..start], &text[end..])
+}
+
+/// 사본의 verify 블록을 `rows` 로 바꿔 쓴다.
+pub fn write_verify(path: &Path, rows: &[String]) {
+    let seed = std::fs::read_to_string(path).unwrap();
+    let block = format!("```{PM_REVIEW_VERIFY_BLOCK}\n{{\"version\":{PM_REVIEW_VERIFY_VERSION},\"verifications\":[{}]}}\n```\n", rows.join(","));
+    std::fs::write(path, format!("{}\n## 변경 파일\n- 실산출\n\n{block}", without_verify(&seed))).unwrap();
+}
+
+pub fn template(flow: &Flow) -> VerifyTemplate {
+    let spec = std::fs::read_to_string(flow.board.join("tickets/open/T-0001-t.md")).unwrap();
+    let Ok(rounds) = pm_infra::stores::load_rounds(&flow.board.join("tickets"), "T-0001") else { panic!("라운드 읽기 실패") };
+    pm_review_verify_template(&spec, &rounds, None).unwrap()
+}
+
+pub fn sources(template: &VerifyTemplate) -> Vec<u64> {
+    template.machine_rows.iter().map(|(source, _)| *source).collect()
+}
+
+pub fn uncollected(flow: &Flow) -> Vec<String> {
+    flow.call(None, |ctx| ticket_copy_records(&flow.home, ctx.out, Some("T-0001"), true).unwrap())
+        .value
+        .iter()
+        .map(|row| row_text(row, "copy"))
+        .collect()
+}
+
+/// 어느 OS 에서나 도는 초록 확인 명령 — 이 시험 실행 파일 자신의 `--list`(종료 0, 끝 줄에 `benchmarks`). 경로는 `/` 로 적어 명령
+/// 나누기가 역슬래시를 먹지 않게 한다.
+pub const GREEN_EXPECTED: &str = "benchmarks";
+
+pub fn green_command() -> String {
+    format!("{} --list", std::env::current_exe().unwrap().display().to_string().replace('\\', "/"))
+}

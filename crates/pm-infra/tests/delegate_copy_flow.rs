@@ -1572,3 +1572,112 @@ fn collect_fix_runs_the_reviewer_required_regression() {
     let refused = refusal(flow.collect(&fix.path).value);
     assert!(refused.contains("reviewer 추가 회귀 F-001"), "{refused}");
 }
+
+// ── 리뷰 회신과 수정 라운드 돌려받기의 거절(R4-10 이 받은 R4-08 본체 동작, 설계 계약 AT-011) ──────────
+
+/// 엔진이 리뷰 빈 양식에 넣은 다음 ID 는 선언이 아니다 — 그 번호로 쓴 회신이 자기 자신과 충돌하지 않는다(Python
+/// `test_a_reply_that_uses_the_seeded_finding_id_is_collected`).
+#[test]
+fn review_reply_with_the_seeded_finding_id_is_collected() {
+    let flow = Flow::pool("seeded-id");
+    let architect = flow.prepare("T-0001", "architect").value.unwrap();
+    flow.fill(&architect.path, "\n앞선 논의의 F-003 을 이어 본다\n");
+    flow.collect(&architect.path).value.unwrap();
+    let developer = flow.prepare("T-0001", "developer").value.unwrap();
+    flow.fill(&developer.path, "\n구현.\n");
+    flow.collect(&developer.path).value.unwrap();
+    let review = flow.prepare("T-0001", "code-reviewer").value.unwrap();
+    assert_eq!(review.next_finding_id, "F-004");
+    write_review(&review.path, &[Find::new("F-004", &green_command(), GREEN_EXPECTED)], &[]);
+    assert!(flow.collect(&review.path).value.unwrap().changed);
+    assert!(!review.run_dir.exists());
+    assert!(std::fs::read_to_string(&review.board_path).unwrap().replace(' ', "").contains("\"id\":\"F-004\""));
+}
+
+/// verify 블록을 읽지 못하면 돌려받기는 거절이고(board·run-dir 그대로), 빈 양식의 행을 지운 산출도 거절이다. 자리표시자 그대로인
+/// 행은 돌려받고 판정면이 태만으로 짚는다. 행을 되돌린 사본은 같은 경로로 돌려받는다(Python
+/// `test_collect_refuses_a_developer_round_whose_verify_block_is_malformed`, `test_collect_refuses_a_round_that_deleted_a_seeded_verify_row`).
+#[test]
+fn fix_collect_refuses_an_unreadable_or_shrunk_verify_block() {
+    let flow = Flow::pool("verify-malformed");
+    let fix = fix_round(&flow, &[Find::new("F-001", &green_command(), GREEN_EXPECTED)]);
+    let seed = std::fs::read_to_string(&fix.path).unwrap();
+    assert!(seed.split(&format!("```{}", pm_core::review::PM_REVIEW_VERIFY_BLOCK)).nth(1).unwrap().contains("\"id\":\"F-001\""), "{seed}");
+    let reserved = std::fs::read(&fix.board_path).unwrap();
+    std::fs::write(&fix.path, format!("{}\n실산출\n", seed.replace("\"verifications\"", "\"verifications"))).unwrap();
+    let refused = refusal(flow.collect(&fix.path).value);
+    assert!(refused.contains("블록을 읽지 못했습니다"), "{refused}");
+    assert_eq!(std::fs::read(&fix.board_path).unwrap(), reserved);
+    assert!(fix.run_dir.exists());
+    let produced = format!("{}\n## 메모\n- 산문만 정리했다\n", without_verify(&seed));
+    std::fs::write(&fix.path, &produced).unwrap();
+    let deleted = refusal(flow.collect(&fix.path).value);
+    assert!(deleted.contains("verify 행을 지웠습니다"), "{deleted}");
+    assert_eq!(std::fs::read(&fix.board_path).unwrap(), reserved);
+    assert_eq!(std::fs::read_to_string(&fix.path).unwrap(), produced);
+    std::fs::write(&fix.path, format!("{seed}\n실산출\n")).unwrap();
+    assert!(flow.collect(&fix.path).value.unwrap().changed);
+    assert_eq!(template(&flow).missing, ["F-001"]);
+
+    let flow = Flow::pool("verify-restored");
+    let fix = fix_round(&flow, &[Find::new("F-001", &green_command(), GREEN_EXPECTED)]);
+    let seed = std::fs::read_to_string(&fix.path).unwrap();
+    std::fs::write(&fix.path, format!("{}\n## 메모\n- 산문만\n", without_verify(&seed))).unwrap();
+    assert!(refusal(flow.collect(&fix.path).value).contains("verify 행을 지웠습니다"));
+    std::fs::write(&fix.path, format!("{}\n## 메모\n- 행을 되돌렸다\n", seed.replacen(MACHINE_PLACEHOLDER, "true", 1))).unwrap();
+    assert!(flow.collect(&fix.path).value.unwrap().changed);
+    assert!(!fix.run_dir.exists());
+}
+
+/// 금지 토큰이 든 확인 명령은 실행 전에 거절이다 — 셸 해석이 열리지 않는다(Python
+/// `test_collect_refuses_a_verify_command_outside_the_safety_boundary`).
+#[test]
+fn fix_collect_refuses_a_verify_command_outside_the_safety_boundary() {
+    let flow = Flow::pool("verify-boundary");
+    let fix = fix_round(&flow, &[Find::new("F-001", &green_command(), GREEN_EXPECTED), Find::new("F-002", &green_command(), GREEN_EXPECTED)]);
+    write_verify(
+        &fix.path,
+        &[verify_row("F-001", true, &format!("{} | tee out.txt", green_command()), GREEN_EXPECTED, ""), verify_row("F-002", true, &green_command(), GREEN_EXPECTED, "")],
+    );
+    let refused = refusal(flow.collect(&fix.path).value);
+    assert!(refused.contains("금지 토큰"), "{refused}");
+    assert!(fix.run_dir.exists());
+    assert!(!flow.tree.join("out.txt").exists());
+}
+
+/// 리뷰 회신이 앞 라운드에 이미 나온 ID 를 다시 선언하면(확인과 함께든 혼자든) 돌려받지 않고(board·기록·run-dir 그대로), 새 ID 로
+/// 고친 사본은 같은 경로로 돌려받는다. 첫 리뷰 라운드는 확인할 앞 지적이 없어 자기 확인도, 없는 ID 확인도 거절이다(Python
+/// `test_redeclared_prior_finding_id_is_refused_at_collect`, `test_first_review_round_confirming_its_own_finding_is_refused_at_collect`
+/// 의 흐름 몫. 같은 역할 앞 라운드의 확인 몫은 `pm-core/tests/review_collect_rules.rs`).
+#[test]
+fn review_collect_refuses_redeclaration_and_first_round_confirmations() {
+    let flow = Flow::pool("redeclare");
+    let architect = flow.prepare("T-0001", "architect").value.unwrap();
+    flow.fill(&architect.path, "\n앞선 논의의 F-007 을 이어 본다\n");
+    flow.collect(&architect.path).value.unwrap();
+    let developer = flow.prepare("T-0001", "developer").value.unwrap();
+    flow.fill(&developer.path, "\n구현.\n");
+    flow.collect(&developer.path).value.unwrap();
+    let review = flow.prepare("T-0001", "code-reviewer").value.unwrap();
+    let reserved = std::fs::read(&review.board_path).unwrap();
+    let log = flow.board_log();
+    let cases: [(&[&str], &[&str], &str); 4] = [
+        (&["F-007"], &[], "finding ID 재선언: F-007"),
+        (&["F-008", "F-009"], &["F-008", "F-009"], "F-008, F-009"),
+        (&["F-008"], &["F-050"], "confirmation 대상 finding 부재: F-050"),
+        (&["F-007"], &["F-007"], "F-007"),
+    ];
+    for (ids, confirmed, expected) in cases {
+        let finds: Vec<Find> = ids.iter().map(|id| Find::new(id, &green_command(), GREEN_EXPECTED)).collect();
+        write_review(&review.path, &finds, confirmed);
+        let refused = refusal(flow.collect(&review.path).value);
+        assert!(refused.contains(expected), "{ids:?} {confirmed:?}: {refused}");
+        assert_eq!(std::fs::read(&review.board_path).unwrap(), reserved);
+        assert!(review.run_dir.exists() && review.path.exists());
+        assert_eq!(row_text(flow.records().last().unwrap(), "collected_at"), "null");
+        assert_eq!(flow.board_log(), log);
+    }
+    write_review(&review.path, &[Find::new("F-008", &green_command(), GREEN_EXPECTED)], &[]);
+    assert!(flow.collect(&review.path).value.unwrap().changed);
+    assert!(!review.run_dir.exists());
+}

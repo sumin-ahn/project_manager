@@ -26,8 +26,8 @@ fn json_refuses_a_home_outside_git() {
     assert_eq!(home.pm(&["config", "status"]).code, 0);
 }
 
-/// `test_scope_flags_without_json_are_usage_error`(2펼침, 바꿔 옮김) — `--with-remote` 만은 rc 2 와 사용 안내, `--with-board` 는 등록하지
-/// 않은 인자라 clap 해석 오류 rc 2(설계 D2).
+/// `test_scope_flags_without_json_are_usage_error`(2펼침, 바꿔 옮김) — `--with-remote`·`--with-board`(R4-10 이 등록) 는 `--json` 없이
+/// rc 2 와 사용 안내.
 #[test]
 fn scope_flags_without_json_are_usage_errors() {
     let home = SlotHome::new("status-usage", Layout::N);
@@ -35,8 +35,8 @@ fn scope_flags_without_json_are_usage_errors() {
     assert_eq!((run.code, run.out.as_str()), (2, ""));
     assert_eq!(run.err, "[중단] --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-remote` 로 다시 실행하라.\n");
     let run = home.pm(&["config", "status", "--with-board"]);
-    assert_eq!(run.code, 2);
-    assert!(run.err.starts_with("error: unexpected argument '--with-board'"), "{}", run.err);
+    assert_eq!((run.code, run.out.as_str()), (2, ""));
+    assert_eq!(run.err, "[중단] --with-board 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-board` 로 다시 실행하라.\n");
 }
 
 /// `test_a_fresh_home_lists_no_work_folder`(바꿔 옮김: 새 git 홈에 `pm board init` 뒤) — 슬롯 목록이 비고 홈 자신을 행으로 지어내지 않는다.
