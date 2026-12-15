@@ -23,6 +23,7 @@ from pathlib import Path
 
 import dprep_drive
 import fake_harness
+import rules
 
 CASE_NAME = "위임 실행"
 CASES_FILE = Path(__file__).resolve().parent / "cases" / "stage4-r409.json"
@@ -268,17 +269,22 @@ def compare_delegate_run(work: Path, tools: Path, rust_pm: Path, fake_exe: Path,
         rust = run_side("rust", case, folder, tools, rust_pm, fake_exe, environment)
         outputs = (python["stdout"], python["stderr"] + json.dumps(python["state"], ensure_ascii=False, indent=1).encode(),
                    rust["stdout"], rust["stderr"] + json.dumps(rust["state"], ensure_ascii=False, indent=1).encode())
+        state_rules = []
+        folded = rules.fold_windows_left_descendant(python["state"], rust["state"], os.name == "nt")
+        if folded is not None:
+            python = {**python, "state": folded}
+            state_rules = [rules.RULE_WINDOWS_LEFT_DESCENDANT]
         if python["rc"] != rust["rc"]:
             row_for(case["name"], "설명 안 된 차이", None, f"rc {python['rc']} != {rust['rc']}", outputs)
         elif python["state"] != rust["state"]:
             differing = sorted(key for key in python["state"] if python["state"][key] != rust["state"].get(key))
             row_for(case["name"], "설명 안 된 차이", None, f"상태 다름: {', '.join(differing)}", outputs)
         elif (python["stdout"], python["stderr"]) == (rust["stdout"], rust["stderr"]):
-            row_for(case["name"], "같음", None, None, outputs)
+            row_for(case["name"], "알려진 차이" if state_rules else "같음", state_rules or None, None, outputs)
         else:
             applied = explain(python["stdout"], python["stderr"], rust["stdout"], rust["stderr"], python["rc"])
             if applied is None:
                 row_for(case["name"], "설명 안 된 차이", None, "출력 다름", outputs)
             else:
-                row_for(case["name"], "알려진 차이", applied, None, outputs)
+                row_for(case["name"], "알려진 차이", [name for name in rules.RULE_NAMES if name in {*state_rules, *applied}], None, outputs)
     return len(cases)

@@ -8,6 +8,12 @@
 - Windows ctypes 오류 글의 마침표: Windows 의 Python 판은 파일을 Win32 호출(ctypes)로 열어, 그 실패 글이 시스템 글 끝의 마침표를
   그대로 둔다(`[WinError 5] 액세스가 거부되었습니다.: '경로'`). Rust 판은 CPython 의 OS 오류처럼 마침표를 뗀다. Python 표준 오류의
   `[WinError N] 글.: '` 에서 그 마침표만 지운다(Rust 표준 오류에 같은 꼴이 있으면 걸지 않는다).
+- Windows 부모 종료 뒤 남은 손자: Windows 의 Python 판은 프로세스 트리를 부모가 살아 있을 때만 끊어(`taskkill /T`), 부모가 먼저
+  끝나면 손자가 남는다. Rust 판은 작업 개체로 끊는다(Unix 와 같은 결과). Windows 이고 위임 실행 상태의 남은 프로세스 수가 Python 쪽이
+  더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로 맞춘다.
+- Windows 경로 정렬 차례: Windows 의 Python 판은 경로를 대소문자를 접어 정렬하고(`pathlib` 의 Windows 경로 비교) Rust 판은 어느
+  OS 에서나 바이트 차례다. Windows 이고 두 설치 출력의 줄 집합이 같고 자리가 다른 줄이 모두 설치 계획 줄일 때만 Python 출력을 Rust
+  출력으로 바꾼다.
 - 규칙 2 YAML 오류 문구: PyYAML 의 여러 줄 오류 문구와 Rust 의 한 줄 문구는 경고 줄 괄호
   `(ScannerError: …)` 안만 다르다. 양쪽 괄호 안을 같은 자리 표시로 바꾼다. 엄격 읽기가 잡지 않은 YAML 오류도 이 규칙이
   본다(T-1113): 종료 코드 1, 표준 출력 같음, Python 표준 오류가 PyYAML 예외(`yaml.` 으로 시작하는 예외 이름)로 끝나는
@@ -111,7 +117,8 @@
   두 표준 출력의 `[참고] 날짜: <날짜>,` 가 저마다 그 실행의 잰 날짜와 같을 때 Python 출력과 끝 상태(log·대시보드·pm_state)의 Python
   날짜를 Rust 날짜로 바꾼다. 잰 날짜가 같으면 출력 날짜가 달라도 설명하지 않는다(Rust 가 UTC 날짜를 쓰는 잘못이 드러난다).
   기록 시각: 대여 기록의 `"recorded_at": "<시각>"` 값은 실행한 초라 두 판이 다르다. 두 끝 상태의 값 수가 같고 값마다 시각 오프셋이 같고
-  차가 10초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다. 그 밖의 칸은 그대로 맞댄다.
+  차가 60초 안일 때만 Python 값을 차례대로 Rust 값으로 바꾼다(두 판을 차례로 돌리는 사이의 초다. 느린 Windows 에서 10초를 넘는다).
+  그 밖의 칸은 그대로 맞댄다.
   인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_handoff.py` 를 더한다.
 """
 import datetime
@@ -121,6 +128,8 @@ import re
 
 RULE_LINE_ENDING = "줄 끝"
 RULE_CTYPES_ERROR_DOT = "Windows ctypes 오류 글의 마침표"
+RULE_WINDOWS_LEFT_DESCENDANT = "Windows 부모 종료 뒤 남은 손자"
+RULE_WINDOWS_PATH_ORDER = "Windows 경로 정렬 차례"
 RULE_YAML_ERROR_TEXT = "YAML 오류 문구"
 RULE_ENGINE_ERROR_LINE = "엔진 오류 줄"
 RULE_PARSE_ERROR_TEXT = "인자 해석 오류 문구"
@@ -152,7 +161,8 @@ RULE_NOT_GIT_TARGET = "git 저장소가 아닌 설치 대상"
 RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
-RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
+RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
+              RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
               RULE_HOOK_MODEL, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
@@ -898,6 +908,49 @@ def strip_install_engine_copy(python_stdout: bytes, python_tree: dict, python_st
     return "".join(kept).encode("utf-8"), tree, status, [name for name in RULE_NAMES if name in applied]
 
 
+def fold_windows_left_descendant(python_state: dict, rust_state: dict, windows: bool) -> dict | None:
+    """Windows 에서 부모가 먼저 끝난 프로세스 트리의 손자 — Python 쪽 남은 프로세스 수가 더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로
+    맞춘 Python 상태. 그 밖에는 None."""
+    if not windows or "live" not in python_state or "live" not in rust_state:
+        return None
+    if not python_state["live"] > rust_state["live"] == 0:
+        return None
+    return {**python_state, "live": rust_state["live"]}
+
+
+def fold_windows_path_order(python_stdout: bytes, rust_stdout: bytes, windows: bool) -> bytes | None:
+    """Windows 에서 설치 계획 줄의 차례 — 두 출력의 줄 집합이 같고 자리가 다른 줄이 모두 계획 줄(`[copy]`·`[backup+copy]`·`[keep]`·
+    `[lacking]`)일 때만 Rust 출력. 그 밖에는 None."""
+    if not windows or python_stdout == rust_stdout:
+        return None
+    python_lines = python_stdout.decode("utf-8", "replace").splitlines(keepends=True)
+    rust_lines = rust_stdout.decode("utf-8", "replace").splitlines(keepends=True)
+    if len(python_lines) != len(rust_lines) or sorted(python_lines) != sorted(rust_lines):
+        return None
+    moved = [left for left, right in zip(python_lines, rust_lines) if left != right]
+    if not all(_PLAN_LINE_RE.fullmatch(line) or _KEPT_LINE_RE.fullmatch(line) for line in moved):
+        return None
+    return rust_stdout
+
+
+def windows_self_check_cases() -> list:
+    """Windows 전용 규칙 둘의 자체 시험 쌍 — 설명하는 쌍과 조건 하나가 어긋나 설명하면 안 되는 쌍."""
+    plan = b"plan\n  [keep] a/README.md\n  [keep] a/k/x\n  copied 0\n"
+    moved = b"plan\n  [keep] a/k/x\n  [keep] a/README.md\n  copied 0\n"
+    return [
+        (fold_windows_left_descendant({"live": 1, "raw": "x"}, {"live": 0, "raw": "x"}, True), {"live": 0, "raw": "x"}),
+        # Windows 가 아니면, Rust 쪽이 더 크면, Rust 쪽이 0 이 아니면 맞추지 않는다.
+        (fold_windows_left_descendant({"live": 1}, {"live": 0}, False), None),
+        (fold_windows_left_descendant({"live": 0}, {"live": 1}, True), None),
+        (fold_windows_left_descendant({"live": 2}, {"live": 1}, True), None),
+        (fold_windows_path_order(moved, plan, True), plan),
+        # Windows 가 아니면, 줄 집합이 다르면, 자리가 다른 줄이 계획 줄이 아니면 바꾸지 않는다.
+        (fold_windows_path_order(moved, plan, False), None),
+        (fold_windows_path_order(moved, plan.replace(b"a/k/x", b"a/k/y"), True), None),
+        (fold_windows_path_order(b"x\nplan\n", b"plan\nx\n", True), None),
+    ]
+
+
 def _text(data: bytes) -> str:
     return data.decode("utf-8", "replace")
 
@@ -1146,11 +1199,11 @@ def handoff_python_outputs(python_stdout: bytes, python_stderr: bytes, rust_stdo
 
 
 # 규칙 '기록 시각' 이 받는 두 판 기록 시각의 차(초). 두 판은 같은 홈 사본에서 차례로 돈다.
-_RECORDED_AT_MAX_GAP_SECONDS = 10
+_RECORDED_AT_MAX_GAP_SECONDS = 60
 
 
 def _recorded_at_close(python_value: str, rust_value: str) -> bool:
-    """두 `recorded_at` 이 시각 오프셋이 같고 차가 10초 안인가. 읽지 못하면 아니다."""
+    """두 `recorded_at` 이 시각 오프셋이 같고 차가 60초 안인가. 읽지 못하면 아니다."""
     import datetime
     try:
         python_at = datetime.datetime.fromisoformat(python_value)
@@ -1434,6 +1487,7 @@ def self_check() -> int:
         (bootstrap_state(state, {**state, "claims": ["t1.json"]}), None),
     ]
     cases += install_self_check_cases()
+    cases += windows_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
     day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
     crossed = ("2026-12-11", "2026-12-12")
@@ -1466,8 +1520,8 @@ def self_check() -> int:
         # 오프셋만 다른 기록 시각은 바꾸지 않는다.
         (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-12T00:00:01+00:00"}'), rust_state, b"", b"",
                               same_day)[1], []),
-        # 차가 10초를 넘으면 바꾸지 않는다.
-        (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-11T23:59:40+09:00"}'), rust_state, b"", b"",
+        # 차가 60초를 넘으면 바꾸지 않는다.
+        (handoff_python_state(dict(state, leases='{"recorded_at": "2026-12-11T23:58:40+09:00"}'), rust_state, b"", b"",
                               same_day)[1], []),
         (explain(b"", "usage: pm_handoff.py [-h]\npm_handoff.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
