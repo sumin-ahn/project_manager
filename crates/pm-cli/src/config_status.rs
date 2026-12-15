@@ -1,7 +1,7 @@
 //! `pm config status`·`whoami` 텍스트와 `status --json` (Python `cli/config_status.py`).
 //!
-//! 텍스트는 절을 쓰면서 낸다(슬롯 폴더 거절이면 앞 절 출력이 남는다). JSON 은 문서를 다 만든 뒤 UTF-8 한 줄만 낸다. JSON 의 뒤 단계
-//! 절 가운데 `conf.ctx_budget`(7단계)는 키를 빼고, `board` 는 `--with-board` 때만 찬다(R3-06 설계 8.2절, D1). `harnesses` 는 설치 기록의
+//! 텍스트는 절을 쓰면서 낸다(슬롯 폴더 거절이면 앞 절 출력이 남는다). JSON 은 문서를 다 만든 뒤 UTF-8 한 줄만 낸다. `conf` 의 맨 앞
+//! 키 `ctx_budget` 은 압축 한도 기록과 하네스 설정 파일을 읽기만 한 현황이다(R7-05, 조회·쓰기·git 0). `board` 는 `--with-board` 때만 찬다(R3-06 설계 8.2절, D1). `harnesses` 는 설치 기록의
 //! 하네스이고 기록이 없으면 null 이다. `adapters` 와 `conf.missing_for_latest` 는 `--with-adapters` 때만 찬다(R6-03 설계 8.4절). areas.md 는 공용 해석(`stores::areas_rows`)으로 읽고 읽기 실패는 엔진 오류다(D9·D10). 홈이 자기 git
 //! 저장소의 최상위가 아니면 JSON 이 거절한다(D4).
 
@@ -17,6 +17,7 @@ use pm_infra::areas_store::require_home_git_top;
 use pm_infra::branch_store::{preserved_branches, PreservedBranch};
 use pm_infra::clock::iso_utc_auto;
 use pm_infra::conf_store::load;
+use pm_infra::harness_ctx::ctx_budget_status;
 use pm_infra::ctx::Ctx;
 use pm_infra::git::{called_process_error, GitOutput, CLONE_GIT_TIMEOUT};
 use pm_infra::lease_store::{session_name, user_name};
@@ -323,7 +324,7 @@ fn emit_status_json(ctx: &Ctx, with_remote: bool, with_board: bool, with_adapter
     }
 }
 
-/// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 에서 `conf.ctx_budget` 을 뺀 것). `board` 는 `with_board` 일 때만
+/// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 과 같다). `board` 는 `with_board` 일 때만
 /// `status_snapshot`(R4-10)이고 그 밖은 null 이다(티켓 파일을 읽지 않는다). 설치 기록은 한 번 읽는다(미등록·유령 경고 한 번).
 pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: bool, with_adapters: bool) -> Result<JValue, StatusJsonError> {
     let leases = list_leases(&ctx.home)?;
@@ -534,13 +535,14 @@ fn repos_json(ctx: &Ctx) -> Result<JValue, StatusJsonError> {
     ))
 }
 
-/// `_status_json_conf` — 필수 누락·폐지 키·모르는 키·표준과 다른 값, 최신 기준 누락(`--with-adapters` 때 이 실행 파일 키 표의 필수 키 가운데
-/// 없는 것, 그 밖은 null, D15).
+/// `_status_json_conf` — 압축 한도 현황(`harness_ctx::ctx_budget_status`), 필수 누락·폐지 키·모르는 키·표준과 다른 값, 최신 기준 누락
+/// (`--with-adapters` 때 이 실행 파일 키 표의 필수 키 가운데 없는 것, 그 밖은 null, D15).
 fn conf_json(ctx: &Ctx, with_adapters: bool) -> Result<JValue, StatusJsonError> {
     let result = load(&ctx.home.local_conf).map_err(EngineError::from)?;
     let mut legacy = result.legacy.clone();
     legacy.sort();
     Ok(obj(vec![
+        ("ctx_budget", ctx_budget_status(&ctx.home.root, &result.values, ctx.env, ctx.cwd)?),
         ("missing_required", JValue::Arr(missing_required(&result.values).into_iter().map(s).collect())),
         (
             "legacy",
@@ -982,7 +984,7 @@ mod tests {
         }
     }
 
-    /// `test_status_json_light_sections_from_real_records`(바꿔 옮김: `conf.ctx_budget` 없음, 기록 없는 홈의 `harnesses` 는 null(R6-03),
+    /// `test_status_json_light_sections_from_real_records`(바꿔 옮김: 기록 없는 홈의 `harnesses` 는 null(R6-03),
     /// `test_non_pm_tree_stays_undetected_without_a_receipt` 바꿔 옮김), `test_status_json_alive_is_the_open_record`,
     /// `test_status_json_alive_follows_the_records_a_real_session_left`, `test_status_json_normalizes_role_and_task_attribution`,
     /// `test_the_status_json_rows_have_no_pid_key`, `test_status_json_conf_five_lists_from_real_local_conf`(바꿔 옮김: `runtime.py` 는 모르는
@@ -1040,13 +1042,105 @@ mod tests {
             dumps(document.get("tasks").unwrap(), JsonLayout::OneLine),
             r#"[{"name": "main", "prefix": "app", "alive": true, "started": "2026-12-10T00:00:00+00:00", "slots": ["work/code_1"], "todos": []}]"#
         );
+        let conf = document.get("conf").unwrap();
+        assert_eq!(keys(conf), ["ctx_budget", "missing_required", "legacy", "unknown", "nonstandard", "missing_for_latest"]);
+        let JValue::Obj(mut rest) = conf.clone() else { panic!() };
+        rest.remove(0);
         assert_eq!(
-            dumps(document.get("conf").unwrap(), JsonLayout::OneLine),
+            dumps(&JValue::Obj(rest), JsonLayout::OneLine),
             r#"{"missing_required": [], "legacy": [{"key": "session", "replacement": null}], "unknown": ["runtime.py"], "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "50", "default": "70"}], "missing_for_latest": null}"#
         );
-        assert!(document.get("conf").unwrap().get("ctx_budget").is_none());
         let JValue::Arr(repos) = document.get("repos").unwrap() else { panic!() };
         assert_eq!(keys(&repos[0]), ["repo", "prefix", "git", "base", "protected", "verify", "area_owner"]);
+    }
+
+    /// 압축 한도 기록 — codex 만 기록한 홈(값은 측정 홈의 꼴, 시각만 고정).
+    const CTX_RECORD: &str = r#"{
+  "applied_at": "2026-12-10T20:00:00+00:00",
+  "harnesses": {
+    "codex": {"C": 200000, "E": 200000, "P": 180000, "W": 200000, "checkpoint": 140000,
+      "models": [{"C": 200000, "basis": {"context_window": 1000000, "max_context_window": null, "model_context_window": null, "percent": 100}, "id": "fixture-model", "provider": "openai"}],
+      "precompact": 160000, "settings": {"model_auto_compact_token_limit": 180000}}
+  },
+  "inputs": {"ctx.checkpoint_at_pct": "70", "ctx.compact_at_pct": "90", "ctx.precompact_at_pct": "80",
+    "harness.claude.ctx_window_tokens": "200000", "harness.codex.ctx_window_tokens": "200000", "harness.opencode.ctx_window_tokens": "200000"},
+  "schema": 5
+}"#;
+
+    /// 홈 트리 바이트(`.git` 과 현황이 대여 기록을 읽으며 만드는 잠금 파일 `*.lock` 제외).
+    fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_name().is_some_and(|name| name == ".git") || path.extension().is_some_and(|ext| ext == "lock") {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    found.push((path.clone(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// `test_t0943_status_ctx_budget_shape_and_readonly`·`test_t0949_status_ctx_budget_settings_mismatch`(넘김 받음, R7-05 U4 연결) — `conf` 의
+    /// 맨 앞 키 `ctx_budget` 은 하네스 차례(claude, codex, opencode)의 현황이다. 기록한 하네스는 ok 칸 차례대로, 손으로 바꾼 설정 값은
+    /// `settings_mismatch`, 기록 없는 하네스는 사유(설정 파일 없음, PATH 에 실행 파일 없음)를 가른다. 현황은 하네스를 띄우지 않고(PATH 의 가짜
+    /// codex 가 불리면 표지를 남긴다) 홈에 아무것도 쓰지 않는다.
+    #[test]
+    fn ctx_budget_section_reads_records_without_launching() {
+        let home = slot_home(0);
+        home.write(".project_manager/local.conf", "harness.codex.ctx_window_tokens=200000\n");
+        home.write(".project_manager/.local/ctx-budget.json", CTX_RECORD);
+        home.write(".claude/settings.json", "{}\n");
+        home.write(".codex/config.toml", "# 머리\nmodel_auto_compact_token_limit = 123456\n");
+        let bin = home.root.join("fake-bin");
+        let marker = home.root.join("launched");
+        std::fs::create_dir_all(&bin).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let program = bin.join("codex");
+            std::fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        std::fs::write(bin.join("codex.cmd"), format!("@type nul > \"{}\"\r\n", marker.display())).unwrap();
+        let env = Env::from_pairs(home.env.iter().map(|(k, v)| (k.to_os_string(), v.to_os_string())).filter(|(k, _)| !k.eq_ignore_ascii_case("PATH")).chain([("PATH".into(), bin.clone().into_os_string())]));
+        let before = tree_bytes(&home.home.root);
+        let real = RealGit::new(&home.env).unwrap();
+        let (code, out, err) = run_env(&home, &env, &real, "status", true, false);
+        assert_eq!((code.as_str(), err.as_str()), ("0", ""), "{out}");
+        assert_eq!(tree_bytes(&home.home.root), before);
+        assert!(!marker.exists(), "현황이 하네스를 띄움");
+        let document = loads(out.trim_end()).unwrap();
+        let conf = document.get("conf").unwrap();
+        assert_eq!(keys(conf)[0], "ctx_budget");
+        let budget = conf.get("ctx_budget").unwrap();
+        assert_eq!(keys(budget), ["claude", "codex", "opencode"]);
+        let codex = budget.get("codex").unwrap();
+        assert_eq!(
+            keys(codex),
+            ["status", "E", "P", "checkpoint", "precompact", "checkpoint_at_pct", "precompact_at_pct", "models", "applied_at", "warning", "C", "basis_text", "settings_mismatch"]
+        );
+        assert_eq!(codex.get("status"), Some(&s("ok")));
+        assert_eq!(codex.get("applied_at"), Some(&s("2026-12-10T20:00:00+00:00")));
+        assert_eq!(
+            dumps(codex.get("settings_mismatch").unwrap(), JsonLayout::OneLine),
+            r#"[{"path": "model_auto_compact_token_limit", "file": 123456, "record": 180000}]"#
+        );
+        let reason = |harness: &str| budget.get(harness).unwrap().get("reason").and_then(JValue::as_str).unwrap().to_string();
+        assert_eq!(budget.get("claude").unwrap().get("status"), Some(&s("error")));
+        assert_eq!(reason("claude"), "이 PC 의 PATH 에 claude 실행 파일이 없어 사용 한도를 반영하지 않았습니다. 실행 파일을 설치한 뒤 `pm config apply` 를 다시 실행하십시오.");
+        assert_eq!(
+            reason("opencode"),
+            "opencode 설정 파일(.opencode/opencode.jsonc)이 이 홈에 없어 사용 한도를 반영하지 않습니다. 이 하네스를 쓰려면 `pm config add-harness opencode` 를 실행하십시오."
+        );
     }
 
     /// R6-03 현황 절 — `harnesses` 는 기록 하네스(미등록 경고 한 번), `--with-adapters` 면 `adapters` 와 `conf.missing_for_latest`(목록)가 차고

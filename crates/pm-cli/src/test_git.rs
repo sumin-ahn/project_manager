@@ -181,6 +181,9 @@ impl TestHome {
                 !CLEARED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
             })
             .collect();
+        let isolated = isolated_user_env(&root);
+        pairs.retain(|(name, _)| !isolated.iter().any(|(isolated_name, _)| name.to_string_lossy().eq_ignore_ascii_case(isolated_name)));
+        pairs.extend(isolated.into_iter().map(|(name, value)| (OsString::from(name), value)));
         pairs.push(("GIT_CONFIG_GLOBAL".into(), root.join("gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), root.as_os_str().to_os_string()));
@@ -350,4 +353,46 @@ pub(crate) fn calls_in(git: &RecordingGit, slot_dir: &Path) -> Vec<Vec<String>> 
         .filter(|(cwd, argv)| display(cwd).starts_with(&slot) || argv.iter().any(|arg| arg.starts_with(&slot)))
         .map(|(_, argv)| argv.clone())
         .collect()
+}
+
+/// 시험 홈 사용자 폴더 — 임시 뿌리 아래 이 이름(없어도 된다).
+const ISOLATED_USER_HOME: &str = "user-home";
+/// 실제 하네스 실행 파일 이름과 찾는 확장자.
+const REAL_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+const HARNESS_EXTENSIONS: [&str; 5] = ["", ".exe", ".cmd", ".bat", ".ps1"];
+
+/// 폴더에 실제 하네스 실행 파일이 있는가.
+pub(crate) fn holds_harness(dir: &Path) -> bool {
+    REAL_HARNESSES.iter().any(|name| HARNESS_EXTENSIONS.iter().any(|ext| dir.join(format!("{name}{ext}")).exists()))
+}
+
+/// 시험 홈 환경에서 덮는 값(`tests/common::isolated_user_env` 와 같은 표) — 사용자 홈과 하네스 설정 폴더 변수는 `<root>/user-home` 아래,
+/// PATH 는 이 프로세스 PATH 에서 실제 하네스가 든 폴더를 뺀 것. 명령이 하네스 설정 반영·현황을 거쳐도 사용자 홈과 실제 하네스에 닿지 않는다.
+pub(crate) fn isolated_user_env(root: &Path) -> Vec<(&'static str, OsString)> {
+    let home = root.join(ISOLATED_USER_HOME);
+    let under = |parts: &[&str]| parts.iter().fold(home.clone(), |path, part| path.join(part)).into_os_string();
+    let free: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| !holds_harness(dir)).collect();
+    vec![
+        ("HOME", home.clone().into_os_string()),
+        ("USERPROFILE", home.clone().into_os_string()),
+        ("XDG_CONFIG_HOME", under(&[".config"])),
+        ("XDG_DATA_HOME", under(&[".local", "share"])),
+        ("APPDATA", under(&["AppData", "Roaming"])),
+        ("LOCALAPPDATA", under(&["AppData", "Local"])),
+        ("CODEX_HOME", under(&[".codex"])),
+        ("CLAUDE_CONFIG_DIR", under(&[".claude"])),
+        ("OPENCODE_CONFIG_DIR", under(&[".config", "opencode"])),
+        ("PATH", std::env::join_paths(free).unwrap()),
+    ]
+}
+
+#[test]
+fn test_home_env_isolates_user_dirs_and_real_harnesses() {
+    let home = TestHome::new();
+    for name in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"] {
+        let value = home.env.get_os(name).unwrap_or_else(|| panic!("{name} 없음"));
+        assert!(Path::new(value).starts_with(&home.root), "{name}={value:?}");
+    }
+    let path = home.env.get_os("PATH").unwrap();
+    assert!(std::env::split_paths(path).all(|dir| !holds_harness(&dir)), "{path:?}");
 }

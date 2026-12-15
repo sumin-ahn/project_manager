@@ -49,11 +49,12 @@
   파일이 …` 줄과, 홈 `pre-push` 가 서명 있고 `hook git home-pre-push` 를 부르지 않을 때의 `✓ PM 홈 pre-push 훅을 다시 썼다…` 줄만 Rust
   표준 오류에서 지운다(`strip_hook_migration_notices`, 조건은 `python_written_hooks`). 저장소마다·PM 홈 한 줄씩만 지워 같은 알림이 두 번
   나오면 남은 줄이 차이로 남는다.
-- 뒤 단계 현황 절(T-1119 설계 12.4절, R6-03 설계 15.3절이 좁힘, 7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면
-  `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. `harnesses` 는 R6-03 이 옮겨 그대로 맞댄다.
-  Python 표준 오류에서 Rust 판에 없는 추론 경고(`경고: 설치 기록` 으로 시작하고 `형식이 올바르지 않아`·`유효한 하네스가 없어`·`보다
-  새롭습니다 — 해석하지 않고`·`읽을 수 없어 증거 추론` 가운데 하나가 든 줄)만 지운다. Rust 출력에 `ctx_budget` 이 있거나 `harnesses` 가
-  없으면 차이로 남는다(`strip_later_stage_status`).
+- 뒤 단계 현황 절(T-1119 설계 12.4절, R6-03 설계 15.3절·R7-05 가 좁힘): 현황 문서의 `harnesses`(R6-03)와 `conf.ctx_budget`(R7-05)은 옮겨
+  그대로 맞댄다. Python 표준 오류에서 Rust 판에 없는 추론 경고(`경고: 설치 기록` 으로 시작하고 `형식이 올바르지 않아`·`유효한 하네스가
+  없어`·`보다 새롭습니다 — 해석하지 않고`·`읽을 수 없어 증거 추론` 가운데 하나가 든 줄)만 지운다. Rust 출력에 `harnesses` 나
+  `conf.ctx_budget` 이 없으면 차이로 남는다(`strip_later_stage_status`). 명령 표기의 현황 갈래(R7-05, R7-04 다른 동작 1 의 연장):
+  Python `conf.ctx_budget` 에서 status 가 error 인 하네스의 사유 글만 `` `pm_config.py add-harness `` 와 `` `pm_config.py apply` `` 를
+  `pm config …` 표기로 바꾼다(`_ctx_status_notation`).
 - 옮기지 않는 키의 R3-06 갈래(T-1119 설계 12.4절, 9단계까지): 현황 JSON 의 Python `conf.missing_required` 와 Rust `conf.unknown` 에서
   `runtime.py` 를 지운다. init 표준 출력의 `  ⚠ 엔진이 모르는 local.conf 키: …` 줄은 Rust 줄의 목록에서 `` `runtime.py` `` 를 지운
   줄이 Python 줄과 같아야 하고 목록이 비면 Rust 줄을 지운다. `local-conf --keys` 는 Python 표의 `runtime.py` 행, `--keys --json` 은
@@ -325,7 +326,8 @@ _INIT_UNKNOWN_KEY_RE = re.compile(r"^(  ⚠ 엔진이 모르는 local\.conf 키:
 _INSTALL_RECORD_WARNING = "경고: 설치 기록"
 # Rust 판에 없는 설치 기록 추론 경고(R6-03 설계 C1). 미등록 하네스·유령 경고는 두 판이 같은 글을 낸다.
 _INFERENCE_WARNINGS = ("형식이 올바르지 않아", "유효한 하네스가 없어", "보다 새롭습니다 — 해석하지 않고", "읽을 수 없어 증거 추론")
-_LATER_STAGE_CONF_KEYS = ("ctx_budget",)
+# 규칙 '명령 표기' 의 현황 갈래(R7-05, R7-04 다른 동작 1 의 연장): `conf.ctx_budget.<하네스>.reason`(status error) 글의 백틱 명령 둘.
+_CTX_STATUS_NOTATIONS = (("`pm_config.py add-harness ", "`pm config add-harness "), ("`pm_config.py apply`", "`pm config apply`"))
 _UNPORTED_KEY_NAME = "runtime.py"
 _UNPORTED_CONF_LINE = "runtime.py="
 _CLOSED_STDOUT_MARKS = ("git worktree add failed for '", "(rc=141")
@@ -418,6 +420,22 @@ def _dumped(value) -> bytes:
     return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _ctx_status_notation(budget: object) -> bool:
+    """현황 `conf.ctx_budget` 의 error 사유 글에서 Python 명령 표기 둘을 Rust 표기로 바꾼다(제자리). 바꿨으면 참."""
+    changed = False
+    if not isinstance(budget, dict):
+        return False
+    for entry in budget.values():
+        if isinstance(entry, dict) and entry.get("status") == "error" and isinstance(entry.get("reason"), str):
+            reason = entry["reason"]
+            for old, new in _CTX_STATUS_NOTATIONS:
+                reason = reason.replace(old, new)
+            if reason != entry["reason"]:
+                entry["reason"] = reason
+                changed = True
+    return changed
+
+
 def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes) -> tuple[bytes, bytes, bytes, list[str]]:
     """뒤 단계 현황 절과 옮기지 않는 키(현황 JSON) — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, 적용한 규칙)."""
     applied: set[str] = set()
@@ -425,10 +443,8 @@ def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_st
     if isinstance(python_document, dict) and "schema" in python_document:
         conf = python_document.get("conf")
         if isinstance(conf, dict):
-            for key in _LATER_STAGE_CONF_KEYS:
-                if key in conf:
-                    del conf[key]
-                    applied.add(RULE_LATER_STAGE_STATUS)
+            if _ctx_status_notation(conf.get("ctx_budget")):
+                applied.add(RULE_COMMAND_NOTATION)
             missing = conf.get("missing_required")
             if isinstance(missing, list) and _UNPORTED_KEY_NAME in missing:
                 conf["missing_required"] = [key for key in missing if key != _UNPORTED_KEY_NAME]
@@ -2057,10 +2073,12 @@ def self_check() -> int:
         (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
     ]
-    status_py = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": ["runtime.py"], "unknown": [],
-                                                                          "ctx_budget": {}}, "board": None})
-    status_rs = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": [], "unknown": ["runtime.py"]}, "board": None})
-    status_same = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": [], "unknown": []}, "board": None})
+    status_py = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"ctx_budget": {}, "missing_required": ["runtime.py"],
+                                                                          "unknown": []}, "board": None})
+    status_rs = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"ctx_budget": {}, "missing_required": [], "unknown": ["runtime.py"]},
+                         "board": None})
+    status_same = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"ctx_budget": {}, "missing_required": [], "unknown": []},
+                           "board": None})
     warning = "경고: 설치 기록 형식이 올바르지 않아 x\n뒤\n".encode()
     unregistered = "경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: zzz (x).\n".encode()
     keys_py = _dumped({"schema": 6, "keys": [{"key": "a"}, {"key": "runtime.py"}]})
@@ -2070,11 +2088,25 @@ def self_check() -> int:
          (status_same, "뒤\n".encode(), status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
         # Rust 현황에 harnesses 가 없으면 고쳐 쓴 Python 과 같아지지 않는다(R6-03).
         (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "conf": {
-            "missing_required": [], "unknown": []}, "board": None}))[2] == status_same, False),
+            "ctx_budget": {}, "missing_required": [], "unknown": []}, "board": None}))[2] == status_same, False),
+        # Rust 현황에 conf.ctx_budget 이 없으면 Python 과 같아지지 않는다(R7-05 가 옮겨 지우지 않는다).
+        (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "harnesses": ["codex"], "conf": {
+            "missing_required": [], "unknown": []}, "board": None}))[0] == status_same, True),
         # 두 판이 같은 글을 내는 미등록 하네스 경고는 지우지 않는다.
         (strip_later_stage_status(status_py, unregistered, status_rs),
-         (status_same, unregistered, status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
+         (status_same, unregistered, status_same, [RULE_UNPORTED_KEY])),
         (strip_later_stage_status(b"x\n", warning, b"x\n"), (b"x\n", warning, b"x\n", [])),
+        # 현황 ctx_budget 의 error 사유만 명령 표기를 바꾼다(ok 칸·다른 꼴의 글은 그대로).
+        (strip_later_stage_status(_dumped({"schema": 2, "conf": {"ctx_budget": {
+            "claude": {"status": "error", "reason": "x `pm_config.py add-harness claude` 를"},
+            "codex": {"status": "error", "reason": "y `pm_config.py apply` 를"},
+            "opencode": {"status": "ok", "basis_text": "`pm_config.py apply`"}}}}), b"", b"")[::3],
+         (_dumped({"schema": 2, "conf": {"ctx_budget": {
+             "claude": {"status": "error", "reason": "x `pm config add-harness claude` 를"},
+             "codex": {"status": "error", "reason": "y `pm config apply` 를"},
+             "opencode": {"status": "ok", "basis_text": "`pm_config.py apply`"}}}}), [RULE_COMMAND_NOTATION])),
+        (strip_later_stage_status(_dumped({"schema": 2, "conf": {"ctx_budget": {
+            "claude": {"status": "error", "reason": "pm_config.py add-harness claude"}}}}), b"", b"")[3], []),
         (strip_unported_key_rows(keys_py), (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
         (strip_unported_key_rows("a  1\nruntime.py  2\n".encode()), ("a  1\n".encode(), True)),
         (strip_unported_key_rows("a  1\nruntime.pyx  2\n".encode()), ("a  1\nruntime.pyx  2\n".encode(), False)),

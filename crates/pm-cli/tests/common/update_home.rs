@@ -93,8 +93,6 @@ impl UpdateHome {
     /// `pm --home <홈> <args…>` 명령(띄우지 않음).
     pub fn command(&self, args: &[&str]) -> Command {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
-        let user_home = self.tmp.0.join("user-home");
-        cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config"));
         cmd.arg("--home").arg(&self.home).args(args).current_dir(&self.home);
         cmd
     }

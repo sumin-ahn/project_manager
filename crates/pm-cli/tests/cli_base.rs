@@ -4,6 +4,8 @@
 //! `pipe_output_drops_only_the_closed_pipe`(`/dev/full`) 를 실행 파일 수준으로 옮겼다.
 //! 이 파일이 띄우는 `pm` 은 위로 찾기·못 찾음 시험만 `--home` 없이 돈다(시험 홈 안, 파일 시스템 뿌리).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,7 +63,8 @@ fn file_system_root(path: &Path) -> PathBuf {
 }
 
 fn pm_command(cwd: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pm"));
+    // 작업 폴더가 파일 시스템 뿌리일 수 있어 격리 홈은 cargo 시험 임시 폴더 아래에 둔다(board 명령은 사용자 홈에 쓰지 않는다).
+    let mut command = common::pm_command(Path::new(env!("CARGO_TARGET_TMPDIR")));
     command.args(args).current_dir(cwd);
     command.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
     command.env("GIT_CONFIG_GLOBAL", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig"));

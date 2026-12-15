@@ -2,6 +2,7 @@
 // 채널 확인 시험은 하네스 표식 환경 변수를 사례마다 하나씩 준다(없음·둘 포함). 하네스·Python 해석기는 띄우지 않는다. 확인 명령은
 // `git --version`(Python 아님)이다. Python 시험 이름은 함수마다 doc 주석에 적었다(라운드 파일의 시험 대응표와 같음).
 
+mod common;
 mod delegate_support;
 
 #[path = "../../pm-infra/tests/support/review_fixture.rs"]
@@ -202,9 +203,7 @@ fn switch_and_mapping_follow_the_owner_conf() {
     home.add_conf("delegate.enabled=false");
     let tree = tree(&home);
     let run = |marks: &[(&str, &str)]| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm"))
-            .env_clear()
-            .envs(home.env())
+        let output = delegate_support::pm_cleared(home.env())
             .envs(marks.iter().map(|(k, v)| (k.to_string(), v.to_string())))
             .current_dir(&entry)
             .arg("--home")
@@ -961,9 +960,7 @@ fn three_entry_points_report_the_same_design_refusal() {
     assert_eq!(flat.code, 1, "{}", flat.err);
     assert!(flat.err.contains(&message), "{}", flat.err);
     assert_eq!(home.calls(), 0);
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm"))
-        .env_clear()
-        .envs(home.env())
+    let output = delegate_support::pm_cleared(home.env())
         .current_dir(&home.flow.home)
         .arg("--home")
         .arg(&home.flow.home)

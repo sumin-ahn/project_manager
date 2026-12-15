@@ -96,6 +96,7 @@ pub fn hermetic(program: &str, tmp: &Tmp) -> Command {
     for (key, value) in GIT_IDENTITY {
         cmd.env(key, value);
     }
+    isolate_user(&mut cmd, &tmp.0);
     cmd.stdin(Stdio::null());
     cmd
 }
@@ -106,6 +107,9 @@ pub fn engine_env(tmp: &Tmp) -> pm_infra::env::Env {
         .iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name.to_string(), value)))
         .collect();
+    let isolated = isolated_user_env(&tmp.0);
+    pairs.retain(|(name, _)| !isolated.iter().any(|(isolated_name, _)| isolated_name == name));
+    pairs.extend(isolated.into_iter().map(|(name, value)| (name.to_string(), value)));
     pairs.push(("GIT_CONFIG_GLOBAL".into(), tmp.gitconfig().into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), tmp.ceiling().into_os_string()));
@@ -440,4 +444,56 @@ pub fn today_utc() -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+// ── 사용자 홈·하네스 설정 폴더 격리 (R7-05) ──
+
+/// 시험 자식의 사용자 홈 — 임시 뿌리 아래 이 이름의 폴더(없어도 된다. 제품이 쓰면 그때 생긴다).
+pub const ISOLATED_USER_HOME: &str = "user-home";
+/// 실제 하네스 실행 파일 이름(확장자 없는 꼴과 Windows 확장자 꼴로 찾는다).
+pub const REAL_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+const HARNESS_EXTENSIONS: [&str; 5] = ["", ".exe", ".cmd", ".bat", ".ps1"];
+
+/// 이 프로세스 PATH 에서 실제 하네스(`claude`·`codex`·`opencode`)가 든 폴더를 뺀 목록.
+pub fn harness_free_path() -> Vec<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| !holds_harness(dir)).collect()
+}
+
+/// 폴더에 실제 하네스 실행 파일이 있는가.
+pub fn holds_harness(dir: &Path) -> bool {
+    REAL_HARNESSES.iter().any(|name| HARNESS_EXTENSIONS.iter().any(|ext| dir.join(format!("{name}{ext}")).exists()))
+}
+
+/// 시험 자식 환경에서 덮는 값 — 사용자 홈과 하네스 설정 폴더 변수는 `<root>/user-home` 아래, PATH 는 실제 하네스가 든 폴더를 뺀 것.
+/// 제품의 사용자 홈 풀이(Unix `HOME`, Windows `USERPROFILE`)와 하네스 설정 폴더 기본값(`~/.codex`·`~/.claude`·`~/.config/opencode`)이 모두
+/// 이 폴더를 가리킨다. Windows 에서 `pm`·git 이 뜨는 데 필요한 변수(`SystemRoot`·`PATHEXT`·`TEMP` 등)는 건드리지 않는다.
+pub fn isolated_user_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    let home = root.join(ISOLATED_USER_HOME);
+    let under = |parts: &[&str]| parts.iter().fold(home.clone(), |path, part| path.join(part)).into_os_string();
+    vec![
+        ("HOME", home.clone().into_os_string()),
+        ("USERPROFILE", home.clone().into_os_string()),
+        ("XDG_CONFIG_HOME", under(&[".config"])),
+        ("XDG_DATA_HOME", under(&[".local", "share"])),
+        ("APPDATA", under(&["AppData", "Roaming"])),
+        ("LOCALAPPDATA", under(&["AppData", "Local"])),
+        ("CODEX_HOME", under(&[".codex"])),
+        ("CLAUDE_CONFIG_DIR", under(&[".claude"])),
+        ("OPENCODE_CONFIG_DIR", under(&[".config", "opencode"])),
+        ("PATH", std::env::join_paths(harness_free_path()).unwrap()),
+    ]
+}
+
+/// 명령의 자식 환경을 `isolated_user_env(root)` 로 덮는다.
+pub fn isolate_user(cmd: &mut Command, root: &Path) {
+    for (name, value) in isolated_user_env(root) {
+        cmd.env(name, value);
+    }
+}
+
+/// 실행 파일 `pm` 명령 — 사용자 홈·하네스 설정 폴더·PATH 를 `root` 아래로 격리한다(그 밖 환경은 부르는 틀이 정한다).
+pub fn pm_command(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
+    isolate_user(&mut cmd, root);
+    cmd
 }

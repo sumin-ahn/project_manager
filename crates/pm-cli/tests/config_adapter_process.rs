@@ -48,8 +48,6 @@ impl AdapterHome {
 
     fn pm(&self, args: &[&str]) -> Run {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
-        let user_home = self.tmp.0.join("user-home");
-        cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config"));
         cmd.arg("--home").arg(&self.home).args(args).current_dir(&self.home);
         let output = cmd.output().unwrap();
         Run { code: output.status.code().expect("종료 코드"), out: String::from_utf8(output.stdout).unwrap(), err: String::from_utf8(output.stderr).unwrap() }

@@ -148,10 +148,11 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 
 ## R3-06 규칙 (T-1119)
 
-- 뒤 단계 현황 절(7단계까지, R6-03 이 좁힘): `status --json` 의 Python JSON 한 줄에서 `conf.ctx_budget`(7단계 한도 설정)을 지우고
-  `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. `harnesses` 는 R6-03 이 옮겨 지우지 않는다. Python 표준 오류에서는 Rust 판에
-  없는 설치 기록 추론 경고(`형식이 올바르지 않아`, `유효한 하네스가 없어`, `보다 새롭습니다 — 해석하지 않고`, `읽을 수 없어 증거 추론`)만
-  지운다(미등록 하네스·유령 경고는 두 판이 같은 글을 낸다). Rust 출력에 `ctx_budget` 이 있거나 `harnesses` 가 없으면 차이로 남는다.
+- 뒤 단계 현황 절(R6-03·R7-05 가 좁힘): `status --json` 의 `harnesses`(R6-03)와 `conf.ctx_budget`(R7-05)은 옮겨 그대로 맞댄다. Python
+  표준 오류에서는 Rust 판에 없는 설치 기록 추론 경고(`형식이 올바르지 않아`, `유효한 하네스가 없어`, `보다 새롭습니다 — 해석하지 않고`,
+  `읽을 수 없어 증거 추론`)만 지운다(미등록 하네스·유령 경고는 두 판이 같은 글을 낸다). Rust 출력에 `harnesses` 나 `conf.ctx_budget` 이
+  없으면 차이로 남는다. 규칙 '명령 표기' 의 현황 갈래(R7-05, R7-04 다른 동작 1 의 연장): Python `conf.ctx_budget` 에서 status 가 error 인
+  하네스의 사유 글만 `` `pm_config.py add-harness `` 와 `` `pm_config.py apply` `` 를 `pm config …` 표기로 바꾼다.
 - 옮기지 않는 키의 R3-06 갈래(9단계까지, 3단계 설계 P4): Rust 판은 `runtime.py` 를 모르는 키로 본다. 현황 JSON 의 Python
   `conf.missing_required` 와 Rust `conf.unknown` 에서 `runtime.py` 를 지운다. init 표준 출력의 `  ⚠ 엔진이 모르는 local.conf 키: …`
   줄은 Rust 목록에서 `` `runtime.py` `` 를 빼고(비면 줄을 빼고) 맞댄다. `local-conf --keys` 는 Python 표의 `runtime.py` 행, `--keys

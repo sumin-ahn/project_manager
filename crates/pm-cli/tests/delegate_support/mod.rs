@@ -65,17 +65,13 @@ pub fn install(bin: &Path, state: &Path, exe: &Path) {
     }
 }
 
-/// 이 프로세스 PATH 에서 실제 하네스(`codex`·`claude`·`opencode`)가 든 폴더를 뺀 목록. 가짜 하네스 폴더를 빼면(기동 실패 사례)
-/// 실제 하네스가 대신 뜨는 일이 없게 한다.
-pub fn harness_free_path() -> Vec<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .filter(|dir| {
-            !HARNESSES.iter().any(|name| {
-                [String::new(), ".exe".into(), ".cmd".into(), ".bat".into(), ".ps1".into()].iter().any(|ext| dir.join(format!("{name}{ext}")).exists())
-            })
-        })
-        .collect()
+pub use crate::common::harness_free_path;
+
+/// 실행 파일 `pm` 명령 — 물려받은 환경을 비우고 `env` 만 준다(위임 시험의 자식 환경 표, `DelegateHome::env` 바탕).
+pub fn pm_cleared(env: Vec<(OsString, OsString)>) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pm"));
+    command.env_clear().envs(env);
+    command
 }
 
 /// 명령 한 번의 결과.
@@ -144,9 +140,12 @@ impl DelegateHome {
         std::fs::read_to_string(self.state.join(format!("prompt-{call}.txt"))).unwrap()
     }
 
-    /// 자식 환경 — 시험 폴더 git 설정, PATH 맨 앞에 가짜 하네스 폴더.
+    /// 자식 환경 — 시험 폴더 git 설정, 사용자 홈·하네스 설정 폴더는 시험 폴더 아래(`common::isolated_user_env`), PATH 맨 앞에 가짜 하네스 폴더.
     pub fn env(&self) -> Vec<(OsString, OsString)> {
         let mut pairs: Vec<(OsString, OsString)> = self.flow.env.iter().map(|(name, value)| (name.to_os_string(), value.to_os_string())).collect();
+        let isolated = crate::common::isolated_user_env(&self.flow.tmp);
+        pairs.retain(|(name, _)| !isolated.iter().any(|(isolated_name, _)| name == isolated_name));
+        pairs.extend(isolated.into_iter().map(|(name, value)| (OsString::from(name), value)));
         let joined = std::env::join_paths(std::iter::once(self.bin.clone()).chain(harness_free_path())).unwrap();
         pairs.retain(|(name, _)| name != "PATH");
         pairs.push(("PATH".into(), joined));
@@ -168,8 +167,8 @@ impl DelegateHome {
     }
 
     pub fn command(&self, args: &[&str], extra_env: &[(&str, &str)]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pm"));
-        command.env_clear().envs(self.env()).envs(extra_env.iter().map(|(k, v)| (k.to_string(), v.to_string()))).current_dir(&self.flow.home);
+        let mut command = pm_cleared(self.env());
+        command.envs(extra_env.iter().map(|(k, v)| (k.to_string(), v.to_string()))).current_dir(&self.flow.home);
         // 진입 홈은 `--home` 으로 박는다(시험 폴더는 실제 PM 홈 아래에 있을 수 있어 위로 찾기에 맡기지 않는다).
         command.arg("--home").arg(&self.flow.home).arg("delegate").args(args);
         command

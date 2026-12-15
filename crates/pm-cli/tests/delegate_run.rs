@@ -1,6 +1,7 @@
 //! `pm delegate` 평면 실행의 명령 시험(설계 표 5-2 의 끝 갈래, Ctrl+C 밖은 여기, Ctrl+C 는 `delegate_interrupt.rs`). 실행 파일 `pm` 을
 //! 임시 홈에서 가짜 하네스로 돌린다. 끝날 때마다 가짜 하네스가 남긴 pid 가 모두 끝났는지 본다.
 
+mod common;
 mod delegate_support;
 
 use delegate_support::copy_flow::{Counting, Flow, Memory};
@@ -312,13 +313,13 @@ fn other_engine_board_is_refused_for_a_ticket_and_owner_config_is_used() {
     let tree = owner.flow.tree.display().to_string();
     let prompt = owner.prompt.display().to_string();
     let args: Vec<std::ffi::OsString> = vec!["--home".into(), engine.home.clone().into(), "delegate".into(), "--role".into(), "developer".into(), "--cwd".into(), tree.clone().into(), "--prompt-file".into(), prompt.clone().into(), "--ticket".into(), "T-0001".into()];
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm")).env_clear().envs(owner.env()).current_dir(&engine.home).args(&args).output().unwrap();
+    let output = delegate_support::pm_cleared(owner.env()).current_dir(&engine.home).args(&args).output().unwrap();
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{err}");
     assert!(err.starts_with("오류: 실행 엔진 board와 --cwd 소유 PM 홈이 다릅니다 — "), "{err}");
     assert!(err.contains(&format!("owner={}", owner.flow.home.display())));
     let dry: Vec<std::ffi::OsString> = args[..9].iter().cloned().chain(["--dry-run".into()]).collect();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm")).env_clear().envs(owner.env()).current_dir(&engine.home).args(&dry).output().unwrap();
+    let output = delegate_support::pm_cleared(owner.env()).current_dir(&engine.home).args(&dry).output().unwrap();
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(err.contains(&format!("local_conf={}", owner.flow.home.join(".project_manager").join("local.conf").display())), "{err}");

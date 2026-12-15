@@ -1,10 +1,11 @@
 //! 무인자 `pm board list`(세션 기본 뷰)·`--all` — Python `tests/test_board_default_view.py` 를 옮겼다.
 //! 세션은 `PM_SESSION_NAME`(기본 project_manager_1), 조회 user 는 local.conf `identity.user` 로 준다.
 
+mod common;
+
 use pm_pycompat::pyyaml::Value;
 use pm_infra::ticket_store::dump_ticket;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -50,7 +51,7 @@ impl Proj {
 
     /// (rc, stdout, stderr). session=None 이면 무바인딩.
     fn run(&self, args: &[&str], session: Option<&str>) -> (i32, String, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
+        let mut cmd = common::pm_command(&self.0);
         // 홈은 언제나 `--home` 으로 준다(슬롯이 PM 홈 안이라 위로 찾기가 실제 PM 홈을 잡는다).
         cmd.arg("--home").arg(&self.0).arg("board").arg("list").args(args).current_dir(&self.0);
         cmd.env_remove("CLAUDE_SESSION_NAME").env_remove("PM_SESSION_NAME");

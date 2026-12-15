@@ -1,6 +1,7 @@
 //! `pm delegate` 의 Ctrl+C(설계 5.4절, D5). 실행 파일 `pm` 을 띄우고 SIGINT 를 부모에게 보낸다(Unix 만).
 #![cfg(unix)]
 
+mod common;
 mod delegate_support;
 
 use delegate_support::DelegateHome;
