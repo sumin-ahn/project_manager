@@ -250,7 +250,7 @@ def nothing(_home: Home) -> None:
     pass
 
 
-# 사례마다 그 이름의 조건이 실제로 났다는 표식(두 판 출력에 있어야 한다, 정규화 뒤 JSON 글 기준).
+# 사례마다 그 이름의 조건이 실제로 났다는 표시(두 판 출력에 있어야 한다, 정규화 뒤 JSON 글 기준).
 CASES = (
     ("F01 dry-run 통과", True, nothing, "T-0002", ("plans", "run-dry"), "[dry-run] 완료 — 실제 편집·board·git 는 실행하지 않았다."),
     ("F02 실제 실행", True, f02, "T-0002", ("plans", "run"), "✓ board: T-0002 → done"),
@@ -334,7 +334,7 @@ def differing_lines(python_lines: list[str], rust_lines: list[str]) -> list[int]
 
 
 def compare_finrec(work: Path, tools: Path, rust_driver: Path, environment: dict[str, str], row_for) -> int:
-    """사례마다 두 판의 결과 줄과 끝 상태를 맞대고 `row_for(이름, 다른 것 목록, 출력 넷)` 을 부른다. 사례 이름의 조건 표식이
+    """사례마다 두 판의 결과 줄과 끝 상태를 맞대고 `row_for(이름, 다른 것 목록, 출력 넷)` 을 부른다. 사례 이름의 조건 표시이
     Python 쪽 출력에 없으면 그것도 다른 것으로 센다(조건이 나지 않은 사례는 같음이어도 증거가 아니다). 사례 수를 돌려준다."""
     if not rust_driver.is_file():
         raise FileNotFoundError(f"빌드 뒤 실행 파일이 없습니다: {rust_driver}")
@@ -348,6 +348,6 @@ def compare_finrec(work: Path, tools: Path, rust_driver: Path, environment: dict
         python_text, rust_text = "\n".join(sides["py"]), "\n".join(sides["rs"])
         differing = [f"줄 {position}" for position in differing_lines(sides["py"], sides["rs"])]
         if json.dumps(case[5], ensure_ascii=False)[1:-1] not in python_text:
-            differing.append(f"조건 표식 없음 {case[5]!r}")
+            differing.append(f"조건 표시 없음 {case[5]!r}")
         row_for(case[0], differing, (python_text.encode("utf-8"), b"", rust_text.encode("utf-8"), b""))
     return len(CASES)
