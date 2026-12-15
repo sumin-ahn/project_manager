@@ -9,7 +9,8 @@
 `adapter_baseline.json` 과 Rust `install.json` 의 같은 항목 `sha256` 에 같은 값으로 넣는다).
 
 비교는 단계마다 종료 코드, 표준 출력, 표준 오류(홈 경로는 `{홈}`), 끝 상태(어댑터 설정 파일 바이트, `.pm_import_backups/` 트리,
-`install.json`, Python 쪽 `adapter_baseline.json`, `local.conf` 바이트)다. 규칙 '출하 파일 기록' 이 Python 기록을 새 꼴로 바꿔 Rust
+`install.json`, Python 쪽 `adapter_baseline.json`, `local.conf` 바이트)다. 홈의 실행 파일 자리에는 자리 표시 파일을 둔다(R7-09 훅 세트
+검사가 자리만 본다, git 무시). 규칙 '출하 파일 기록' 이 Python 기록을 새 꼴로 바꿔 Rust
 `shipped` 와 그대로 맞댄다. 설치 기록 둘은 홈 git 이 추적하지 않는다(Rust 쪽만
 기록을 바꿔 써도 현황 `git.dirty` 가 같다). Python 출력에는 규칙 '어댑터 원본 표기'·'검사 끝 줄'·'뒤 단계 현황 절'·'옮기지 않는 키'·
 '인자 해석 오류 문구' 를 건다(`rules.adapter_outputs`). 7단계로 미룬 훅 세트 검사·하네스 설정 반영의 Python 줄은 지우지 않는다(시나리오
@@ -37,6 +38,8 @@ ENGINE_REV_FILE = REPO_ROOT / "crates" / "pm-core" / "src" / "lib.rs"
 ENGINE_REV_RE = re.compile(r'^pub const ENGINE_REV: &str = "([^"]+)";$', re.M)
 CASE = "어댑터 설정"
 HOME = "home"
+BINARY_DIR = Path(".project_manager") / "bin"
+EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 NO_FROM = "!"
 PREP_PREFIX = "@"
 CONFIG_FILES = (".claude/settings.json", ".opencode/opencode.jsonc", ".codex/config.toml", ".codex/hooks.json")
@@ -68,9 +71,20 @@ def make_base(root: Path, kind: str, environment: dict[str, str]) -> None:
     # 설치 기록 둘은 추적하지 않는다 — Rust 쪽 사본만 기록을 바꿔 써도 두 판의 홈 `git.dirty` 가 같다.
     with (home / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as exclude:
         exclude.write(f"/{RECEIPT.as_posix()}\n/{BASELINE.as_posix()}\n")
+    place_home_binary(home)
     stage3.checked(["git", "add", "-A"], home, environment)
     stage3.checked(["git", "rm", "-q", "--cached", "--ignore-unmatch", RECEIPT.as_posix(), BASELINE.as_posix()], home, environment)
     stage3.checked(["git", "commit", "-q", "-m", "생성 홈"], home, environment)
+
+
+def place_home_binary(home: Path) -> None:
+    """홈의 실행 파일 자리(`.project_manager/bin/pm`, Windows `pm.exe`)에 자리 표시 파일을 두고 홈 git 에서 뺀다. v2 홈은 그 자리에
+    실행 파일을 갖고, Rust 판 훅 세트 검사(R7-09)는 출하 설정이 부르는 그 자리가 파일인지만 본다(실행하지 않는다)."""
+    binary = home / BINARY_DIR / f"pm{EXECUTABLE_SUFFIX}"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"placeholder\n")
+    with (home / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as exclude:
+        exclude.write(f"/{BINARY_DIR.as_posix()}/\n")
 
 
 def place(home: Path, relpath: str) -> Path:

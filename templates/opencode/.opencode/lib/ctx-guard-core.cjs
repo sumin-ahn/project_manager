@@ -11,23 +11,23 @@
 //   기록하고 압축 후 안내를 싣는다(이벤트 모양 실측 opencode 2.3.0).
 //
 // 판정 소유: 사용 한도·쓴 %·구간·마진·안내 문구·구표기 설정 거부·중복 실행 marker 는 엔진
-//   (`board.py hook-context`·`hook-tool`)이 한다. 이 모듈은 토큰 합산·세션 소유(세션 부모)·
+//   (`pm board hook-context`·`hook-tool`)이 한다. 이 모듈은 토큰 합산·세션 소유(세션 부모)·
 //   압축 사이클 epoch·pending 안내·snapshot generation/receipt 전달만 한다.
 //
 // 일반 도구 호출: 이 플러그인의 tool `execute.before` 훅 하나가 git-check-core `createToolBoundary` 를
-//   통해 git·삭제·도구 입력·ctx·원칙 recall 을 Python 한 번(`board.py hook-tool`)으로 판정한다. 세션의
+//   통해 git·삭제·도구 입력·ctx·원칙 recall 을 엔진 한 번(`pm board hook-tool`)으로 판정한다. 세션의
 //   마지막 토큰 관측을 그 요청에 싣는다. ctx 구간 안내는 차단하지 않는다.
 
 const fs = require("node:fs");
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
-const { supportedPythonCandidates } = require("./delegate-channel-core.cjs");
+const { pmCommand, processFailure } = require("./delegate-channel-core.cjs");
 const { createToolBoundary, runHookContext } = require("./git-check-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
 // (pm_import 가 그 깊이를 못박는다) 이는 파이썬 도구의 `Path(__file__).resolve().parents[2]` 와 같은
-// 규칙이다. 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm_log.py 를 실행한다.
+// 규칙이다. 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 const CTX_STOP_REL = path.join(".project_manager", ".local", "ctx-stop");
 const COMPACTION_SNAPSHOT_RECEIPT_RETAIN = 8;
@@ -47,14 +47,11 @@ function accumulateTokens(tokens) {
   return input + output + reasoning + cacheRead + cacheWrite;
 }
 
-// ── compaction 엔진 호출: 지원 실행기 해소 이후 실제 엔진 1회 호출 ──
+// ── compaction 엔진 호출: 홈의 실행 파일 `pm log` 1회 호출(셸 없이) ──
 function runPmLog(root, args, options = {}, spawnSync = childProcess.spawnSync) {
-  const engine = path.join(root, ".project_manager", "tools", "pm_log.py");
   const capture = options.capture === true;
   const captureStderr = options.captureStderr === true;
-  const candidate = supportedPythonCandidates(root, { spawnSync, platform: options.platform }).next().value;
-  if (!candidate) return null;
-  return spawnSync(candidate.command, [...candidate.prefixArgs, engine, ...args], {
+  return spawnSync(pmCommand(root, options.platform), ["--home", root, "log", ...args], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 32 * 1024,
@@ -63,7 +60,7 @@ function runPmLog(root, args, options = {}, spawnSync = childProcess.spawnSync) 
 }
 
 function buildCompactionSnapshot(root, sessionID, spawnSync = childProcess.spawnSync) {
-  // Builder command token: pm_log.py snapshot. stdout payload는 변형 없이 system[]에 전달한다.
+  // Builder command token: pm log snapshot(Python 판 이름 pm_log.py snapshot). stdout payload는 변형 없이 system[]에 전달한다.
   // 정체성은 세션 ID 하나다(그 세션이 연 task). 실패면 엔진 stderr 마지막 줄을 실패 신호로 싣는다.
   const result = runPmLog(
     root,
@@ -76,9 +73,10 @@ function buildCompactionSnapshot(root, sessionID, spawnSync = childProcess.spawn
   }
   const stderrLines = String((result && result.stderr) || "")
     .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  // 사유: 엔진 stderr 마지막 줄, 없으면 실행 불가(띄우지 못함) 사유, 그 밖은 종료 상태.
   const reason = stderrLines.length
     ? stderrLines[stderrLines.length - 1]
-    : `pm_log status=${result ? result.status : "실행 불가"}`;
+    : (result && result.error && processFailure(result, "pm log")) || `pm log status=${result ? result.status : null}`;
   return { ok: false, text: COMPACTION_FAILURE_PREFIX + reason };
 }
 
@@ -400,7 +398,7 @@ function createCtxGuard(ctx) {
     } catch (error) {
       publishFailure(sessionID, "압축 경계 판정 실패", error);
     }
-    // snapshot 본문/렌더는 pm_log.py 단일 소유. plugin은 builder stdout을 verbatim 적재한다.
+    // snapshot 본문/렌더는 pm log 단일 소유. plugin은 builder stdout을 verbatim 적재한다.
     const stagedSnapshot = buildCompactionSnapshot(root, sessionID);
     const stagedNotice = stagedSnapshot.ok || !compactedGuidance
       ? stagedSnapshot.text

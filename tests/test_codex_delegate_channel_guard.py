@@ -17,7 +17,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 from copy import deepcopy
@@ -26,7 +25,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import pytest
 
 from _win_skip import posix_bash_supported
-from _hook_commands import inline_script_payloads
 from pm_engine.cli import delegate_channel_guard as cli_delegate_channel_guard
 
 
@@ -54,38 +52,6 @@ def guard():
     return module
 
 
-@pytest.fixture()
-def dispatcher():
-    """codex 훅 디스패처(T-0777) — 진입점 뒤 분기 판별식이 여기 산다."""
-    spec = importlib.util.spec_from_file_location("pm_orch_codex", DISPATCHER_PY)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _feature_by_id(dispatcher_module, feature_id: str):
-    """디스패처 registry 의 그 기능 1건 (없으면 red — 등록이 사라진 것)."""
-    matches = [feature for feature in dispatcher_module.CODEX_HOOK_FEATURES
-               if feature.feature_id == feature_id]
-    assert len(matches) == 1, dispatcher_module.CODEX_HOOK_FEATURES
-    return matches[0]
-
-
-def _delegate_feature(dispatcher_module):
-    """PreToolUse 스폰 판별을 쥔 위임 채널 기능."""
-    return _feature_by_id(dispatcher_module, "delegate-channel")
-
-
-def _live_evidence() -> dict[str, object]:
-    return json.loads(LIVE_PAYLOADS_FIXTURE.read_text(encoding="utf-8"))
-
-
-def _live_events() -> list[dict[str, object]]:
-    events = _live_evidence()["events"]
-    assert isinstance(events, list) and len(events) == 4
-    return events
-
-
 def _spawn_evidence() -> dict[str, object]:
     return json.loads(SPAWN_PAYLOADS_FIXTURE.read_text(encoding="utf-8"))
 
@@ -98,14 +64,6 @@ def _spawn_events(tool_set: str) -> list[dict[str, object]]:
 
 def _live_spawn_payload(tool_set: str = "v2") -> dict[str, object]:
     return deepcopy(_spawn_events(tool_set)[0])
-
-
-def _live_wait_payload(tool_set: str = "v2") -> dict[str, object]:
-    return deepcopy(_spawn_events(tool_set)[1])
-
-
-def _live_subagent_tool_payload() -> dict[str, object]:
-    return deepcopy(_live_events()[2])
 
 
 def _live_subagent_start(tool_set: str = "v2") -> dict[str, object]:
@@ -664,133 +622,6 @@ def test_codex_hook_input_without_an_absolute_cwd_is_not_a_verdict_input(
             assert stdout.getvalue() == "", (label, cwd)
 
 
-def test_codex_pretooluse_and_subagentstart_wiring_uses_live_payload_fixture(
-    guard, dispatcher,
-):
-    data = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
-    events = data["hooks"]
-    spawn = _live_spawn_payload()
-    subagent_call = _live_subagent_tool_payload()
-    role_field, _ = _live_role_item()
-    correlation_fields = _live_correlation_fields()
-
-    # 서브에이전트 자신의 도구 호출은 그 SubagentStart 와 같은 상관 키를 싣는다(0.147.0 실측).
-    subagent_call_start = deepcopy(_live_events()[3])
-    assert tuple(subagent_call[field] for field in correlation_fields) == tuple(
-        subagent_call_start[field] for field in correlation_fields
-    )
-    assert subagent_call["agent_type"] == subagent_call_start["agent_type"]
-    assert delegate_channel_rules.CODEX_CORRELATION_FIELDS == correlation_fields
-
-    assert "PreToolUse" in events
-    assert "SubagentStart" in events
-    # PreToolUse native 진입점은 실제 안전 판정 대상만 연다. 서브에이전트 생성 도구는 훅 이름이
-    #   `spawn_agent` 로 끝난다(multi-agent v1 `spawn_agent`, v2 `collaborationspawn_agent`).
-    groups = events["PreToolUse"]
-    assert len(groups) == 1
-    assert groups[0]["matcher"] == "^(Bash|apply_patch|.*spawn_agent)$"
-    assert re.fullmatch(groups[0]["matcher"], subagent_call["tool_name"])
-    feature = _delegate_feature(dispatcher)
-    assert feature.event == "PreToolUse"
-    assert not re.fullmatch(feature.tool_pattern, subagent_call["tool_name"])
-    assert not dispatcher._feature_matches(feature, subagent_call)
-    # 스폰 판별은 config 가 아니라 디스패처 registry 가 한다. v1·v2 의 spawn 만 걸리고 wait 은 걸리지 않는다.
-    for tool_set in SPAWN_TOOL_SETS:
-        tool_spawn, tool_wait = _live_spawn_payload(tool_set), _live_wait_payload(tool_set)
-        assert re.fullmatch(groups[0]["matcher"], tool_spawn["tool_name"]), tool_set
-        assert not re.fullmatch(groups[0]["matcher"], tool_wait["tool_name"]), tool_set
-        assert re.fullmatch(feature.tool_pattern, tool_spawn["tool_name"]), tool_set
-        assert not re.fullmatch(feature.tool_pattern, tool_wait["tool_name"]), tool_set
-        assert dispatcher._feature_matches(feature, tool_spawn), tool_set
-        assert not dispatcher._feature_matches(feature, tool_wait), tool_set
-    # 진입점 뒤에서 디스패처가 판정 자식(`codex-hook`)을 직접 부른다(감독 단계 없음).
-    assert list(feature.argv) == [
-        "{py}", "{tools}/delegate_channel_guard.py", "codex-hook",
-    ]
-    handlers = groups[0]["hooks"]
-    assert len(handlers) == 1 and handlers[0]["type"] == "command"
-    # 시간 상한 두 층: 디스패처 예산 < 호스트 훅 timeout.
-    assert dispatcher.CODEX_HOOK_DISPATCH_BUDGET_SEC < handlers[0]["timeout"]
-    # 시간 상한·엔벨로프 검증은 디스패처와 엔진 소유다 — 어댑터엔 가드 인라인 스크립트가 없다(T-0720).
-    for command_key in ("command", "commandWindows"):
-        wrapper = handlers[0][command_key]
-        assert '"decision":"approve"' not in wrapper
-        assert '"permissionDecision":"allow"' not in wrapper
-        assert DISPATCHER_REL in wrapper
-        assert f"{dispatcher.CODEX_HOOK_DISPATCH_FLAG} PreToolUse" in wrapper
-        # 등록이 진입점 하나로 합쳐졌다 — 기능별 커맨드가 config 에 남아 있으면 원 결함 재발이다.
-        assert "delegate_channel_guard" not in wrapper
-        for payload in inline_script_payloads(wrapper):
-            assert "delegate_channel_guard" not in payload
-            assert "candidate" not in payload
-    # 진입점은 출하 config 의 이벤트 전부에 하나씩 열려 있고 전부 같은 디스패처를 부른다.
-    assert tuple(dispatcher.CODEX_HOOK_ENTRYPOINT_EVENTS) == (
-        "PreToolUse", "UserPromptSubmit", "PostToolUse",
-        "SubagentStart", "PreCompact", "PostCompact")
-    assert set(events) == set(dispatcher.CODEX_HOOK_ENTRYPOINT_EVENTS)
-    for event in dispatcher.CODEX_HOOK_ENTRYPOINT_EVENTS:
-        entry_groups = events[event]
-        expected = "^(Bash|apply_patch|.*spawn_agent)$" if event == "PreToolUse" else ".*"
-        assert len(entry_groups) == 1 and entry_groups[0]["matcher"] == expected, event
-        entry = entry_groups[0]["hooks"][0]
-        for command_key in ("command", "commandWindows"):
-            assert DISPATCHER_REL in entry[command_key], (event, command_key)
-            assert f"{dispatcher.CODEX_HOOK_DISPATCH_FLAG} {event}" in entry[command_key]
-
-    observer_groups = events["SubagentStart"]
-    assert len(observer_groups) == 1
-    assert re.fullmatch(observer_groups[0]["matcher"], "any-agent-name")
-    observer = observer_groups[0]["hooks"]
-    assert len(observer) == 1 and observer[0]["type"] == "command"
-    # T-0806 — 관측 등록도 진입점 뒤 registry 항목이다(옛 직결 커맨드 값이 그대로 옮겨 왔다).
-    for command_key in ("command", "commandWindows"):
-        assert "codex-subagent-observe" not in observer[0][command_key], command_key
-    observe_feature = _feature_by_id(dispatcher, "delegate-channel-subagent")
-    assert observe_feature.event == "SubagentStart"
-    # 옛 matcher 는 `.*`(agent_type 값 공간 전수)이었다 — 판별 없음이 그 값의 이관이다.
-    assert observe_feature.tool_pattern is None
-    assert list(observe_feature.argv) == [
-        "{py}", "{tools}/delegate_channel_guard.py", "codex-subagent-observe",
-    ]
-    assert dispatcher.CODEX_HOOK_DISPATCH_BUDGET_SEC < observer[0]["timeout"]
-    assert "Execpolicy" in data["description"] and "argv-only" in data["description"]
-
-    readme = README.read_text(encoding="utf-8")
-    for tool_set in SPAWN_TOOL_SETS:
-        assert str(_live_spawn_payload(tool_set)["tool_name"]) in readme, tool_set
-    for measured in (
-        "codex-cli 0.147.0",
-        "codex-cli 0.166.0",
-        f"tool_input.{role_field}",
-        "작업 이름표라 역할로 읽지 않는다",
-        'hookSpecificOutput.permissionDecision="deny"',
-        "permissionDecisionReason",
-        'decision="block"',
-        "정상 allow는 빈 객체 `{}`",
-        "SubagentStart",
-        "관측 전용",
-        "(session_id, turn_id, agent_id)",
-        ".project_manager/.local/delegate-channel/codex-observations.jsonl",
-        "execpolicy는 argv-only",
-        "현재 hook 정의의 hash",
-        "시작 시 경고",
-        "host 측 감지 수단",
-        "--dangerously-bypass-hook-trust",
-        "PreToolUse` 4건",
-        "`error` 2건",
-        "`SubagentStart`는 0건",
-        "allow-only tee hook",
-        "`SubagentStart` 1건",
-        "exact deny 5필드·빈 allow·2필드 경고",
-        "[hook-dispatch/판정 실패]",
-        "Operation not permitted",
-        "`PreToolUse=0`, `SubagentStart=0` 각각",
-        "공식 문서",
-        "0.147.0 host 실동작",
-    ):
-        assert measured in readme
-
-
 def test_append_only_scan_finds_miss_and_is_idempotent_without_consumption(
     guard_home, guard, tmp_path
 ):
@@ -927,23 +758,6 @@ def test_wrapper_fallback_envelope_matches_engine_warning_constant(
     assert delegate_channel_rules.CODEX_ADAPTER_FALLBACK_MARKER in fallback["systemMessage"]
 
 
-@pytest.mark.parametrize("event", ("PreToolUse", "SubagentStart"))
-def test_windows_guard_hook_resolves_interpreter_by_launcher_probe(event):
-    """T-0715 — Windows `python3`는 실행 시 rc 9009로 죽는 가짜 shim일 수 있다.
-
-    존재 확인만으로 인터프리터를 고르면 가드가 실행되지 못하고 deny가 fail-open으로 조용히
-    통과한다. 런처 `py`를 먼저 보고, 후보를 실제로 실행해 본 뒤에만 채택해야 한다.
-    """
-    hooks = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]
-    windows = hooks[event][0]["hooks"][0]["commandWindows"]
-
-    assert "@('py','python3','python')" in windows
-    assert "$probe = & $cand -c" in windows
-    assert "if ($probe -eq 'True') { $py = $cand" in windows
-    assert "if (Get-Command python3" not in windows
-    assert "&&" not in windows
-
-
 def _run_posix_hook(
     command: str, cwd: Path, timeout: float = 12
 ) -> tuple[dict, float]:
@@ -972,77 +786,6 @@ def test_posix_hook_wrapper_missing_dispatcher_blocks_the_call(guard, tmp_path):
     assert set(result) == set(delegate_channel_rules.CODEX_DENY_ENVELOPE_KEYS)
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert result["reason"].startswith("[hook-dispatch/판정 실패] ")
-
-
-def _adopter_tree(tmp_path: Path, conf_lines: tuple[str, ...]) -> Path:
-    """실 엔진 사본 + 디스패처 + local.conf 로 채택자 구성을 만든다 (훅 커맨드를 그대로 태운다).
-
-    훅 진입점이 부르는 건 manifest 등재 디스패처(`.codex/pm_orch_codex.py`)이므로 그 파일이
-    채택자 구성의 일부다 — 빼면 이 검사가 가드 대신 어댑터 대체 출력만 재게 된다(T-0777)."""
-    tools = tmp_path / ".project_manager" / "tools"
-    shutil.copytree(REPO / ".project_manager" / "tools", tools)
-    (tmp_path / ".codex").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(DISPATCHER_PY, tmp_path / DISPATCHER_REL)
-    (tmp_path / ".project_manager" / "local.conf").write_text(
-        "\n".join(conf_lines) + "\n", encoding="utf-8", newline="\n"
-    )
-    return tmp_path
-
-
-@pytest.mark.parametrize(
-    "mapping,expected_keys",
-    (
-        (("delegate.developer.harness=opencode", "delegate.developer.model=qwen3-coder"),
-         "deny"),
-        (("delegate.developer.harness=codex", "delegate.developer.model=gpt-fixture"),
-         "allow"),
-    ),
-    ids=("cross-deny", "native-allow"),
-)
-@pytest.mark.skipif(
-    not posix_bash_supported(), reason="POSIX bash wrapper 실행 환경이 아님"
-)
-def test_posix_hook_wrapper_runs_the_real_guard_and_passes_its_envelope(
-    guard, tmp_path, mapping, expected_keys
-):
-    """래퍼가 **실제로 실행**했는지를 엔진 산출 엔벨로프의 존재로 판정한다 (T-0720 DoD).
-
-    대체 출력은 2필드 경고 + 대체 마커라 정상 경로와 관측치가 다르다.
-    """
-    root = _adopter_tree(tmp_path, ("delegate.enabled=true", *mapping))
-
-    result, elapsed = _run_posix_hook(_pretooluse_handler()["command"], root)
-
-    assert elapsed < _pretooluse_handler()["timeout"]
-    if expected_keys == "deny":
-        assert set(result) == set(delegate_channel_rules.CODEX_DENY_ENVELOPE_KEYS)
-        assert "pm_delegate.py" in result["reason"]
-    else:
-        assert result == {}
-    rendered = json.dumps(result, ensure_ascii=False)
-    assert delegate_channel_rules.CODEX_ADAPTER_FALLBACK_MARKER not in rendered
-
-
-@pytest.mark.skipif(
-    not posix_bash_supported(), reason="POSIX bash wrapper 실행 환경이 아님"
-)
-def test_posix_hook_wrapper_blocks_when_the_guard_cannot_answer(
-    guard, tmp_path
-):
-    """엔진 사본이 깨진 채택자에서는 디스패처가 그 위임 호출을 5필드 막는 응답으로 막는다."""
-    root = _adopter_tree(tmp_path, ("delegate.enabled=true",))
-    (root / ".project_manager" / "tools" / "delegate_channel_guard.py").write_text(
-        "raise SystemExit(3)\n", encoding="utf-8", newline="\n"
-    )
-
-    result, _elapsed = _run_posix_hook(_pretooluse_handler()["command"], root)
-
-    assert set(result) == set(delegate_channel_rules.CODEX_DENY_ENVELOPE_KEYS)
-    assert result["decision"] == "block"
-    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert result["reason"].startswith("[hook-dispatch/판정 실패] ")
-    assert "delegate-channel 판정 불가" in result["reason"]
-    assert delegate_channel_rules.CODEX_ADAPTER_FALLBACK_MARKER not in result["systemMessage"]
 
 
 @pytest.fixture

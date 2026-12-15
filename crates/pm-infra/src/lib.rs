@@ -88,6 +88,7 @@ pub mod harness_ctx_query;
 pub mod home_lookup;
 pub mod hook_entry;
 pub mod hook_readers;
+pub mod hook_sets;
 pub mod install_conf;
 pub mod install_files;
 pub mod install_fill;

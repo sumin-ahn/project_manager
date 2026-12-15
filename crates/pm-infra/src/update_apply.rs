@@ -415,6 +415,10 @@ mod tests {
             .unwrap();
             std::fs::write(dest_path(&root, ".project_manager/local.conf"), CONF).unwrap();
             std::fs::write(root.join(".gitignore"), "/.project_manager/.local/\n/.project_manager/install.json\n").unwrap();
+            // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
+            let binary = dest_path(&root, pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT));
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(&binary, "binary").unwrap();
             let env = test_env(&base);
             let home = crate::paths::home_at(&root, None, None).unwrap();
             sh(&env, &root, &["init", "-q"]);

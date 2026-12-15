@@ -1,11 +1,11 @@
 // opencode 일반 도구 호출 판정 경계와 사용자 1회 허용 core.
-// 판정(git·엔진 호출·파일 삭제·도구 입력·ctx·원칙 recall)은 Python 엔진 `board.py hook-tool` 한 번이
+// 판정(git·엔진 호출·파일 삭제·도구 입력·ctx·원칙 recall)은 엔진 `pm board hook-tool` 한 번이
 // 한다. 이 모듈은 판정 요청 조립·process 실행·응답 형식 검사·경고 합본과 opencode 훅 등록만 소유하고,
 // 명령 문자열을 미리 거르거나 정책을 해석하지 않는다. plugins/ 진입점은 플러그인 정의 하나만 export 한다.
 //
 // 일반 도구 호출: 모든 도구가 tool `execute.before` 훅을 지난다(이벤트 { tool, sessionID, agent, messageID,
 // id, input }, 실측 opencode 2.3.0). 그 훅의 등록 소유자는 ctx-guard-core(`createToolBoundary` 소비) 하나이며,
-// 세션의 마지막 토큰 관측을 같은 요청에 실어 Python 을 한 번만 띄운다. git 권한·슬롯 판정에는 세션 부모를
+// 세션의 마지막 토큰 관측을 같은 요청에 실어 엔진을 한 번만 띄운다. git 권한·슬롯 판정에는 세션 부모를
 // 따라 올라간 최상위 세션 ID 를, ctx·recall 에는 호출한 세션 자신의 ID 를 쓴다.
 //
 // 사용자 1회 허용: session `prompt` 훅(사용자 메시지를 세션에 넣기 전, 실측 opencode 2.3.0)이 프롬프트 글
@@ -14,12 +14,12 @@
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const { createWarningChannel } = require("./warning-channel-core.cjs");
-const { noVerdict, selectPython } = require("./delegate-channel-core.cjs");
+const { noVerdict, pmCommand } = require("./delegate-channel-core.cjs");
 const { toolSignal } = require("./principle-recall-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
 // (pm_import 가 그 깊이를 못박는다) 이는 파이썬 도구의 `Path(__file__).resolve().parents[2]` 와 같은
-// 규칙이다. 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 board.py 를 실행한다.
+// 규칙이다. 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 
 // 사용자 프롬프트의 허용 표시 — 허용 기록 진입 여부만 고른다(판정 우회 아님).
@@ -44,22 +44,20 @@ function errorText(error) {
   return error && error.message ? error.message : String(error);
 }
 
-// board.py 하위 명령 1회 실행 — 실행기는 프로세스 없이 고르고, 실행 실패·rc≠0 은 예외로 올린다.
+// `pm board` 하위 명령 1회 실행 — 홈의 실행 파일을 셸 없이 띄우고, 실행 실패·rc≠0 은 예외로 올린다.
 // 시간 제한(timeout)을 주지 않는다. opencode 가 싣는 Bun 1.3 의 Windows spawnSync 는 시간 제한을 앞
 // spawnSync 가 끝난 시각부터 재므로, 그 뒤 제한보다 오래 쉬었으면 자식을 띄우자마자 끝낸다(ETIMEDOUT).
 // cwd 는 판정 요청의 상대 경로가 기대는 폴더다. opencode 2.x 상주 서비스의 프로세스 폴더는 세션 폴더가
 // 아니므로(실측 2.3.0: $HOME) 일반 도구 판정은 세션 폴더를 준다.
 function runBoard(root, argv, input, {
-  spawnSync = childProcess.spawnSync, platform = process.platform, env = process.env, cwd,
+  spawnSync = childProcess.spawnSync, platform = process.platform, cwd,
 } = {}) {
-  const python = selectPython(root, { platform, env });
-  const board = path.join(root, ".project_manager", "tools", "board.py");
-  const result = spawnSync(python.command, [...python.prefixArgs, board, ...argv], {
+  const result = spawnSync(pmCommand(root, platform), ["--home", root, "board", ...argv], {
     cwd, encoding: "utf8", maxBuffer: BOARD_MAX_BUFFER, input,
   });
-  if (!result) throw new Error("board.py 실행 결과 없음");
-  if (result.error) throw new Error(`board.py 실행 불가(${errorText(result.error)})`);
-  if (result.status !== 0) throw new Error(String(result.stderr || `board.py rc=${result.status}`).trim());
+  if (!result) throw new Error("pm board 실행 결과 없음");
+  if (result.error) throw new Error(`pm board 실행 불가(${errorText(result.error)})`);
+  if (result.status !== 0) throw new Error(String(result.stderr || `pm board rc=${result.status}`).trim());
   return String(result.stdout || "");
 }
 
@@ -101,7 +99,7 @@ function contextResult(value) {
   return value;
 }
 
-// 일반 도구 호출 판정 — `board.py hook-tool --session ROOT_SID` 1회와 6키 응답 형식 검사.
+// 일반 도구 호출 판정 — `pm board hook-tool --session ROOT_SID` 1회와 6키 응답 형식 검사.
 function runHookTool(root, rootSID, value, options = {}) {
   const stdout = runBoard(root, ["hook-tool", "--session", String(rootSID)], JSON.stringify(value), options);
   const response = exact(machineObject(stdout, "hook-tool"), TOOL_RESPONSE_KEYS, "hook-tool 응답");

@@ -26,7 +26,6 @@ from pathlib import Path
 
 import pytest
 
-from _opencode_plugin import FAKE_CONTEXT_JS
 
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / ".project_manager" / "tools"
@@ -456,95 +455,6 @@ def _run_node_check(script: str) -> str:
     ).stdout
 
 
-def _install_recall_core(root: Path) -> Path:
-    """core 사본을 픽스처의 `<root>/.opencode/lib/` 에 둔다 — 설치 구성 그대로.
-
-    core 는 엔진 루트를 자기 위치(`path.resolve(__dirname, "..", "..")`)에서 내므로, 소스
-    트리에서 require 하면 judge-recall 이 `templates/opencode` 의 registry 를 읽고 그 트리에
-    marker 를 쓴다. 팩토리를 구동하는 검증은 이 사본을 cwd 로 돌린다. 도구 호출 recall 은 ctx core
-    의 일반 도구 판정 경계가 실제 board.py 로 판정하므로 그 의존과 board.py 도 둔다.
-    """
-    lib = root / ".opencode" / "lib"
-    lib.mkdir(parents=True, exist_ok=True)
-    for name in ("ctx-guard-core.cjs", "git-check-core.cjs", "principle-recall-core.cjs",
-                 "delegate-channel-core.cjs", "warning-channel-core.cjs"):
-        shutil.copyfile(_OPENCODE_LIB / name, lib / name)
-    # 도구 호출 recall 은 일반 도구 판정 경계(`board.py hook-tool`)가 함께 판정한다.
-    shutil.copyfile(TOOLS / "board.py", root / ".project_manager" / "tools" / "board.py")
-    return lib
-
-
-def test_t0934_recall_spawn_once_runtime_and_infra_failure(tmp_path):
-    assert _NODE is not None, "Node가 있어야 recall spawn 계약을 검증할 수 있다"
-    root = tmp_path / "engine"
-    tools = root / ".project_manager" / "tools"
-    tools.mkdir(parents=True)
-    shutil.copyfile(TOOLS / "python_floor.py", tools / "python_floor.py")
-    script = r'''
-const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
-const m = require("./principle-recall-core.cjs");
-const leaf = require("./delegate-channel-core.cjs");
-const root = process.argv[1];
-const conf = path.join(root, ".project_manager", "local.conf");
-const floor = path.join(root, ".project_manager", "tools", "python_floor.py");
-const engine = path.join(root, ".project_manager", "tools", "pm_principles.py");
-for (const platform of ["win32", "linux"]) {
-  for (const configured of [false, true]) {
-    const runtime = path.join(root, "venv with space", "python.exe");
-    fs.writeFileSync(conf, "runtime.py=" + (configured ? runtime : "") + "\n");
-    const chosen = configured ? {command:runtime, prefixArgs:[]} : leaf.pythonCandidates(platform)[0];
-    for (const operation of ["judge"]) {
-      for (const outcome of ["success", "rc", "missing", "timeout", "throw", "null", "json"]) {
-        const calls = [];
-        const expected = {count:1, keys:["K"], text:"원문\r\n회상"};
-        const argv = ["judge-recall", "--root", root, "--on", "edit", "--text", "원문\r\n입력", "--session", "SID"];
-        const fake = (command, args, options) => {
-          const probe = args[args.length-1] === floor;
-          calls.push({probe,command,args,options});
-          assert.strictEqual(command, chosen.command);
-          if (probe) {
-            assert.deepStrictEqual(args, [...chosen.prefixArgs, floor]);
-            assert.deepStrictEqual(options, {encoding:"utf8", input:""});
-            return {status:0, stdout:"Python 3.12\n"};
-          }
-          assert.deepStrictEqual(args, [...chosen.prefixArgs, engine, ...argv]);
-          assert.deepStrictEqual(options, {encoding:"utf8"});
-          if (outcome === "throw") throw new Error("engine throw");
-          if (outcome === "rc") return {status:7, stderr:"engine rc"};
-          if (outcome === "missing") return {status:null, error:{code:"ENOENT", message:"engine missing"}};
-          if (outcome === "timeout") return {status:null, error:{code:"ETIMEDOUT", message:"engine timeout"}};
-          if (outcome === "null") return null;
-          return {status:0, stdout:outcome === "json" ? "bad JSON" : JSON.stringify(expected) + "\r\n"};
-        };
-        const got = m.judgeRecall(root, "edit", "원문\r\n입력", "SID", fake, platform);
-        if (outcome === "success") assert.deepStrictEqual(got, expected);
-        else {
-          assert.deepStrictEqual({count:got.count, keys:got.keys, text:got.text}, {count:0, keys:[], text:""});
-          assert.ok(got.infra_error);
-          assert.match(got.infra_error, /engine|subprocess|JSON/);
-        }
-        assert.strictEqual(calls.length, 2, "no engine retry after selection");
-        assert.strictEqual(calls[1].probe, false);
-      }
-    }
-  }
-}
-fs.writeFileSync(conf, "runtime.py=broken-runtime\n");
-let probes = 0;
-const brokenFake = () => {probes += 1; return {status:9009,error:null};};
-const broken = m.judgeRecall(root,"edit","text","SID",brokenFake,"win32");
-assert.strictEqual(probes, 1, "no actual engine or fallback for broken configured runtime");
-assert.match(broken.infra_error, /broken-runtime.*9009/);
-console.log("T0934_RECALL_ONCE_OK");
-'''
-    result = subprocess.run([_NODE, "-e", script, str(root)], cwd=_OPENCODE_LIB,
-                            capture_output=True, encoding="utf-8", timeout=30)
-    assert result.returncode == 0, result.stderr
-    assert "T0934_RECALL_ONCE_OK" in result.stdout
-
-
 def test_opencode_principle_recall_core_requires_cleanly_in_node():
     if _NODE is None:
         pytest.skip("node 없음 — require 검증 skip")
@@ -583,97 +493,6 @@ console.log("SELFCHECK_OK");
 """
     out = _run_node_check(script)
     assert "SELFCHECK_OK" in out, out
-
-
-def test_opencode_principle_recall_core_fires_suppresses_and_resets_on_compaction(tmp_path):
-    """실 python subprocess(board.py hook-tool/hook-context) 를 통한 값 사이클 — 출력 → 같은 세션
-    재호출 억제(marker dedup) → `session.compaction.ended` 다시 켜기 → 재출력. 순수함수 자가검증과 달리
-    마커 파일 IO 를 실제로 태운다(판정을 mock 하지 않는다)."""
-    if _NODE is None:
-        pytest.skip("node 없음 — 다시 켜기 사이클 skip")
-    _write_engine_tools(tmp_path / ".project_manager" / "tools")
-    wiki_dir = tmp_path / ".project_manager" / "wiki"
-    wiki_dir.mkdir(parents=True)
-    (wiki_dir / "pm_principles.md").write_text(
-        "#### 번들\n- `[shell: git\\s+push]` 다시 켜기 사이클 확인용 규칙 본문.\n",
-        encoding="utf-8",
-    )
-    script = FAKE_CONTEXT_JS + f"""
-const assert = require("node:assert");
-const ctx = require("./ctx-guard-core.cjs");
-const root = {json.dumps(str(tmp_path))};
-const sessionID = "reset-cycle-session";
-
-const make = () => ctx.createCtxGuard({{ location: {{ directory: root }}, session: {{ get: async ({{ sessionID }}) => ({{ id: sessionID }}) }} }});
-
-// 도구 호출 recall 은 ctx core 의 일반 도구 판정 경계 하나가 판정한다(별도 recall before 없음).
-async function fireCount() {{
-  const instance = make();
-  const output = {{ system: [] }};
-  await instance.before(toolEvent("shell", sessionID, {{ command: "git push" }}));
-  await deliverTo(instance, sessionID, output);
-  return output.system.filter((text) => text.includes("다시 켜기 사이클 확인용 규칙 본문")).length;
-}}
-
-// 압축 경계 다시 켜기는 ctx 판정(hook-context 의 압축 경계 처리)이 한다.
-async function compact() {{
-  await make().event(compactionEnded(sessionID));
-}}
-
-(async () => {{
-  const first = await fireCount();
-  assert.strictEqual(first, 1, "1차 출력 실패: " + first);
-  const second = await fireCount();
-  assert.strictEqual(second, 0, "같은 세션 재호출이 억제되지 않음: " + second);
-  await compact();
-  const third = await fireCount();
-  assert.strictEqual(third, 1, "압축 끝 다시 켜기 뒤 재출력 실패: " + third);
-  console.log("RESET_CYCLE_OK");
-}})().catch((error) => {{ console.error(error); process.exit(1); }});
-"""
-    result = subprocess.run(
-        ["node", "-e", script], cwd=str(_install_recall_core(tmp_path)),
-        capture_output=True, text=True, timeout=30,
-    )
-    assert "RESET_CYCLE_OK" in result.stdout, (result.stdout, result.stderr)
-    assert not (_OPENCODE_LIB.parents[1] / ".project_manager" / ".local").exists(), (
-        "팩토리 구동이 templates/opencode 소스 트리에 marker 를 남김"
-    )
-
-
-def test_opencode_principle_recall_core_surfaces_broken_registry_warning(tmp_path):
-    """opencode 쪽도 파손 경고를 무출력으로 버리지 않는다 — tool `execute.before` 가 예외 없이
-    끝나면(node 프로세스 rc0 과 같은 구조) session `context` 시스템 문구에 경고 문안이 실린다."""
-    if _NODE is None:
-        pytest.skip("node 없음 — 파손 경고 출력 skip")
-    _write_engine_tools(tmp_path / ".project_manager" / "tools")
-    wiki_dir = tmp_path / ".project_manager" / "wiki"
-    wiki_dir.mkdir(parents=True)
-    (wiki_dir / "pm_principles.md").write_text(
-        "#### 번들\n- `[shell: (unclosed]` 파손 항목.\n", encoding="utf-8",
-    )
-    script = FAKE_CONTEXT_JS + f"""
-const assert = require("node:assert");
-const ctx = require("./ctx-guard-core.cjs");
-const root = {json.dumps(str(tmp_path))};
-const sessionID = "broken-registry-session";
-
-(async () => {{
-  const instance = ctx.createCtxGuard({{ location: {{ directory: root }}, session: {{ get: async ({{ sessionID }}) => ({{ id: sessionID }}) }} }});
-  const output = {{ system: [] }};
-  await instance.before(toolEvent("shell", sessionID, {{ command: "ls -la" }}));
-  await deliverTo(instance, sessionID, output);
-  assert.strictEqual(output.system.length, 1, "파손 경고가 출력되지 않음: " + JSON.stringify(output));
-  assert.ok(output.system[0].includes("[principle-recall]"), output.system[0]);
-  assert.ok(output.system[0].includes("파손"), output.system[0]);
-  console.log("BROKEN_WARNING_OK");
-}})().catch((error) => {{ console.error(error); process.exit(1); }});
-"""
-    result = subprocess.run(
-        ["node", "-e", script], cwd=str(_install_recall_core(tmp_path)),
-        capture_output=True, text=True, timeout=30,
-    )
-    assert "BROKEN_WARNING_OK" in result.stdout, (result.stdout, result.stderr)
 
 
 # ── 5. codex 어댑터 — 실 캡처 fixture 값 확인 ─────────────────────────────

@@ -1,0 +1,336 @@
+//! 출하본 훅 설정(R7-09) — 실행 파일 안 출하본 `settings.json`·`hooks.json` 의 훅 명령이 홈의 실행 파일을 R7-07 의 이름으로 부르고,
+//! 래퍼·Python 낱말과 절대경로가 없고, 진입점·대체 응답·시간 층·기능 표가 맞는지 본다.
+//!
+//! 옮긴 Python 시험(바꿔 옮김): `test_adapter_feature_parity.py` 다섯(`feature_table_matches_shipped_trees`,
+//! `known_intentional_asymmetries_do_not_leak_into_other_harnesses`, `removing_a_shipped_codex_card_trips_red`,
+//! `removing_a_shipped_opencode_plugin_trips_red`, `unregistered_harness_is_loud_fail`), `test_adapter_hook_set_generation.py` 다섯
+//! (`same_generation_set_is_silent`, `shipped_claude_template_flag_demand_is_not_vacuous`, `feature_column_reuses_the_entrypoint_presence_judgment`,
+//! `hook_event_units_keep_matcher_and_arguments`, `removing_one_matcher_group_is_a_feature_difference`),
+//! `test_claude_adapter_parity.py::hook_registration_sets_asymmetric_both_autocompact_on`, `test_claude_ctx_guard.py` 넷(`settings_*`),
+//! `test_codex_hook_dispatch.py` 여섯(`engine_reverse_declaration_names_the_same_entrypoints`, `every_registered_feature_has_a_shipped_entrypoint`,
+//! `extracted_schema_fixture_covers_every_entrypoint_event`, `no_hook_event_is_left_outside_the_entrypoint_set`,
+//! `shipped_hooks_json_opens_one_entrypoint_per_declared_event`, `timeout_layers_are_ordered_dispatcher_host`), `test_git_check_guard.py` 둘
+//! (`claude_settings_and_self_resolving_wrapper_are_wired`, `codex_execpolicy_stays_static_while_the_hook_path_carries_the_dynamic_guard`),
+//! `test_pm_log.py::snapshot_max_bytes_fits_opencode_channel_cap`.
+
+use pm_core::adapter_documents::parse_adapter_config;
+use pm_core::adapter_features::{feature_rows, FEATURE_SAME};
+use pm_core::ctx_recovery::SNAPSHOT_MAX_BYTES;
+use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES};
+use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_binary, judge_config, judge_entrypoints, HookUnit, HOOK_BINARY_REL};
+use pm_core::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_infra::hook_sets::shipped_units;
+use pm_infra::shipped::{file, files};
+use pm_pycompat::pyjson::{loads, JValue};
+use std::collections::{BTreeMap, BTreeSet};
+
+const CLAUDE_SETTINGS: &str = "templates/claude_code/.claude/settings.json";
+const CODEX_HOOKS: &str = "templates/codex/.codex/hooks.json";
+const CTX_GUARD_CORE: &str = "templates/opencode/.opencode/lib/ctx-guard-core.cjs";
+const SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pm-core/tests/data/codex_0_147_0_hook_io_schema.json");
+const HOOK_TIMEOUT_SECS: i128 = 15;
+const CLAUDE_COMMAND_HEAD: &str = r#""${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm" --home "${CLAUDE_PROJECT_DIR}" hook claude "#;
+const STATUSLINE_COMMAND: &str = ".project_manager/bin/pm --home . hook claude statusline";
+/// Codex POSIX 명령 틀(설계 4.2절). `FALLBACK` 은 그 이벤트의 대체 JSON, `EVENT` 는 이벤트 이름.
+const CODEX_POSIX_TEMPLATE: &str = r#"fallback='FALLBACK'; d=$(pwd -P); while [ -n "$d" ] && [ ! -f "$d/.project_manager/install.json" ]; do d=${d%/*}; done; out=$("$d/.project_manager/bin/pm" --home "$d" hook codex EVENT); rc=$?; if [ "$rc" -eq 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; else printf '%s\n' "$fallback"; fi"#;
+/// Codex Windows 명령 틀 — PM 이 Windows 11 VM(PowerShell 5.1)에서 W1·W2 로 잰 글 그대로(2026-12-15, `/tmp/pm-proto/vm-w15.ps1`).
+const CODEX_WINDOWS_TEMPLATE: &str = r#"$fallback = 'FALLBACK'; $d = [Environment]::CurrentDirectory; while ($d -and -not (Test-Path -LiteralPath ($d + '/.project_manager/install.json') -PathType Leaf)) { $d = Split-Path -Parent $d }; $out = & ($d + '/.project_manager/bin/pm.exe') --home $d hook codex EVENT; if ($LASTEXITCODE -eq 0 -and $null -ne $out -and @($out).Count -gt 0) { Write-Output $out } else { Write-Output $fallback }"#;
+const BLOCKING_KEYS: [&str; 5] = ["decision", "reason", "hookSpecificOutput", "systemMessage", "suppressOutput"];
+const WARNING_KEYS: [&str; 2] = ["systemMessage", "suppressOutput"];
+const RETIRED_WORDS: [&str; 6] = ["ctx_stop_hook", "pm_orch_", "python", "delegate_channel_guard_hook", "ctx_statusline", ".sh"];
+const ABSOLUTE_MARKERS: [&str; 5] = ["/home/", "/Users/", "/tmp/", ":\\", "C:/"];
+
+fn document(key: &str) -> JValue {
+    let shipped = file(key).unwrap();
+    parse_adapter_config(key, shipped.bytes).unwrap()
+}
+
+fn keys(value: &JValue) -> Vec<&str> {
+    match value {
+        JValue::Obj(pairs) => pairs.iter().map(|(key, _)| key.as_str()).collect(),
+        other => panic!("객체 아님: {other:?}"),
+    }
+}
+
+fn groups<'a>(document: &'a JValue, event: &str) -> &'a [JValue] {
+    match document.get("hooks").and_then(|hooks| hooks.get(event)) {
+        Some(JValue::Arr(groups)) => groups,
+        other => panic!("{event}: {other:?}"),
+    }
+}
+
+/// 묶음 안 훅 항목 전부(이벤트, matcher, 항목).
+fn entries(document: &JValue) -> Vec<(String, Option<String>, JValue)> {
+    let mut out = Vec::new();
+    for event in keys(document.get("hooks").unwrap()) {
+        for group in groups(document, event) {
+            let matcher = group.get("matcher").and_then(JValue::as_str).map(str::to_string);
+            let Some(JValue::Arr(items)) = group.get("hooks") else { panic!("{event} 항목") };
+            out.extend(items.iter().map(|item| (event.to_string(), matcher.clone(), item.clone())));
+        }
+    }
+    out
+}
+
+fn kebab(event: &str) -> String {
+    let mut out = String::new();
+    for (index, c) in event.chars().enumerate() {
+        if c.is_ascii_uppercase() && index > 0 {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// 대체 JSON 글을 명령 글에서 꺼낸다(`head` 와 `tail` 사이).
+fn between<'a>(text: &'a str, head: &str, tail: &str) -> &'a str {
+    let start = text.find(head).unwrap_or_else(|| panic!("{head} 없음")) + head.len();
+    let end = text[start..].find(tail).unwrap_or_else(|| panic!("{tail} 없음")) + start;
+    &text[start..end]
+}
+
+/// 하네스 기능 표 — 훅 이름·이벤트 기능·플러그인·역할 카드·lite 진입 문서·상태줄. 모르는 하네스는 실패다.
+fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    let (_, dirs) = HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == harness).ok_or(format!("판 폴더 없는 하네스: {harness}"))?;
+    let (_, adapter_dirs, entry_doc) = ADD_HARNESS_ADAPTER.iter().find(|(name, _, _)| *name == harness).ok_or(format!("어댑터 없는 하네스: {harness}"))?;
+    let root = format!("templates/{}/", dirs[0]);
+    let mut rows = BTreeSet::new();
+    match harness {
+        "claude" => {
+            let settings = document(CLAUDE_SETTINGS);
+            for unit in pm_core::hook_set_rules::hook_units(&settings) {
+                for name in invoked_names(&unit.command, "claude") {
+                    let mapped: &[&str] = match name.as_str() {
+                        "ctx" => &["ctx-guard", "principle-recall"],
+                        "git-check" => &["git-check"],
+                        "delegate-channel" => &["delegate-channel"],
+                        _ => &[],
+                    };
+                    rows.extend(mapped.iter().map(|row| row.to_string()));
+                    if mapped.is_empty() {
+                        rows.insert(name);
+                    }
+                }
+            }
+            if settings.get("statusLine").is_some() {
+                rows.insert("statusline".into());
+            }
+        }
+        "codex" => {
+            let events: BTreeSet<String> = expected_entrypoints(&shipped_units(hook_set("codex").unwrap()).unwrap(), "codex").into_iter().map(|e| e.event).collect();
+            for feature in CODEX_FEATURES.iter().filter(|feature| events.contains(feature.event)) {
+                rows.insert(
+                    match feature.id {
+                        "delegate-channel" | "delegate-channel-subagent" => "delegate-channel",
+                        "principle-recall-userpromptsubmit" | "principle-recall-reset" => "principle-recall",
+                        "git-check" => "git-check",
+                        "ctx-warn-userpromptsubmit" | "compaction-checkpoint-pre" | "compaction-guidance" | "compaction-checkpoint-post"
+                        | "compaction-snapshot" => "ctx-guard",
+                        other => other,
+                    }
+                    .to_string(),
+                );
+            }
+        }
+        "opencode" => {
+            let prefix = format!("{root}.opencode/plugins/");
+            rows.extend(keys.iter().filter_map(|key| key.strip_prefix(&prefix)).filter_map(|name| name.strip_suffix(".js")).map(str::to_string));
+        }
+        other => return Err(format!("기능 판독기가 없는 하네스: {other}")),
+    }
+    let agents = format!("{root}{}/agents/", adapter_dirs[0]);
+    for name in keys.iter().filter_map(|key| key.strip_prefix(&agents)).filter(|name| !name.contains('/') && *name != ".gitignore") {
+        rows.insert(name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_string());
+    }
+    if keys.contains(&format!("{root}{}", entry_doc.replace(".md", ".lite.md"))) {
+        rows.insert("lite-root-doc".into());
+    }
+    Ok(rows)
+}
+
+/// 기능 표 선언 — 기능 → 보유 하네스(전부가 아닌 행은 의도 사유와 함께).
+fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
+    let all: BTreeSet<&str> = REGISTERED_HARNESSES.into_iter().collect();
+    let mut table = BTreeMap::new();
+    for row in ["ctx-guard", "principle-recall", "delegate-channel", "git-check", "architect", "code-reviewer", "developer", "developer-hard", "researcher"] {
+        table.insert(row, all.clone());
+    }
+    // 의도: orchestrator 가 PM 세션을 띄우는 카드는 opencode 에서만 동작한다.
+    table.insert("pm", ["opencode"].into());
+    // 의도: codex 는 lite 진입 문서를 출하하지 않는다.
+    table.insert("lite-root-doc", ["claude", "opencode"].into());
+    // 의도: 상태줄 명령을 바꿔 끼우는 설정은 claude 에만 있다.
+    table.insert("statusline", ["claude"].into());
+    table
+}
+
+fn violations(actual: &BTreeMap<&str, BTreeSet<String>>) -> Vec<String> {
+    let table = declared();
+    let mut out = Vec::new();
+    for (row, expected) in &table {
+        let found: BTreeSet<&str> = actual.iter().filter(|(_, rows)| rows.contains(*row)).map(|(harness, _)| *harness).collect();
+        if &found != expected {
+            out.push(format!("{row}: 선언={expected:?} 실측={found:?}"));
+        }
+    }
+    let undeclared: BTreeSet<&String> = actual.values().flatten().filter(|row| !table.contains_key(row.as_str())).collect();
+    if !undeclared.is_empty() {
+        out.push(format!("표에 없는 기능: {undeclared:?}"));
+    }
+    out
+}
+
+#[test]
+fn shipped_hook_configs_call_the_home_binary() {
+    let claude = document(CLAUDE_SETTINGS);
+    let codex = document(CODEX_HOOKS);
+
+    // ── 모든 훅 명령이 홈의 실행 파일을 R7-07 의 이름으로 부르고, 래퍼·Python 낱말·절대경로가 없다(J-7) ──
+    for (harness, doc, supported) in [("claude", &claude, &CLAUDE_HOOK_NAMES[..]), ("codex", &codex, &CODEX_ENTRYPOINT_EVENTS[..])] {
+        for (event, _, item) in entries(doc) {
+            assert_eq!(item.get("timeout"), Some(&JValue::Int(HOOK_TIMEOUT_SECS)), "{harness} {event}");
+            assert_eq!(item.get("type").and_then(JValue::as_str), Some("command"));
+            for key in ["command", "commandWindows"] {
+                let Some(command) = item.get(key).and_then(JValue::as_str) else { continue };
+                assert!(invokes_binary(command), "{harness} {event} {key}");
+                let names = invoked_names(command, harness);
+                assert_eq!(names.len(), 1, "{harness} {event} {key}: {names:?}");
+                assert!(supported.contains(&names[0].as_str()), "{harness} {event}: {}", names[0]);
+                let lowered = command.to_lowercase();
+                for word in RETIRED_WORDS {
+                    assert!(!lowered.contains(word), "{harness} {event} {key}: {word}");
+                }
+                for marker in ABSOLUTE_MARKERS {
+                    assert!(!command.contains(marker), "{harness} {event} {key}: {marker}");
+                }
+            }
+        }
+    }
+
+    // ── Claude: 명령 글자 그대로, 가드 두 항목만 onFailure block, 상태줄, 이벤트는 둘 ──
+    let found: Vec<(String, Option<String>, String, Option<String>)> = entries(&claude)
+        .into_iter()
+        .map(|(event, matcher, item)| {
+            (event, matcher, item.get("command").and_then(JValue::as_str).unwrap().to_string(), item.get("onFailure").and_then(JValue::as_str).map(str::to_string))
+        })
+        .collect();
+    let command = |name: &str| format!("{CLAUDE_COMMAND_HEAD}{name}");
+    let block = Some("block".to_string());
+    assert_eq!(
+        found,
+        [
+            ("PreToolUse".into(), Some("*".into()), command("ctx"), None),
+            ("PreToolUse".into(), Some("Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task".into()), command("git-check"), block.clone()),
+            ("PreToolUse".into(), Some("Agent".into()), command("delegate-channel"), block),
+            ("UserPromptSubmit".into(), None, command("ctx"), None),
+            ("UserPromptSubmit".into(), None, command("git-check"), None),
+        ]
+    );
+    assert_eq!(claude.get("statusLine").and_then(|line| line.get("command")).and_then(JValue::as_str), Some(STATUSLINE_COMMAND));
+    assert_eq!(claude.get("autoCompactEnabled"), Some(&JValue::Bool(true)));
+    let comment = claude.get("_comment").and_then(JValue::as_str).unwrap();
+    for retired in ["ctx_stop_hook", "pm_orch_claude.py", "delegate_channel_guard_hook.sh", "self-resolve"] {
+        assert!(!comment.contains(retired), "_comment: {retired}");
+    }
+
+    // ── Codex: 이벤트 여섯이 R7-07 상수와 같고, 이벤트마다 묶음 하나·항목 하나, 명령 글이 틀과 같다 ──
+    assert_eq!(keys(codex.get("hooks").unwrap()), CODEX_ENTRYPOINT_EVENTS);
+    let description = codex.get("description").and_then(JValue::as_str).unwrap();
+    assert!(description.starts_with("Every hook event runs the home's engine binary .project_manager/bin/pm as `pm --home <home> hook codex <event>`"));
+    assert!(description.ends_with("Execpolicy remains argv-only and cannot enforce spawn metadata."), "뒤 세 문장은 그대로");
+    for event in CODEX_ENTRYPOINT_EVENTS {
+        let groups = groups(&codex, event);
+        assert_eq!(groups.len(), 1, "{event}");
+        let matcher = if event == "PreToolUse" { "^(Bash|apply_patch|.*spawn_agent)$" } else { ".*" };
+        assert_eq!(groups[0].get("matcher").and_then(JValue::as_str), Some(matcher), "{event}");
+        let Some(JValue::Arr(items)) = groups[0].get("hooks") else { panic!("{event}") };
+        assert_eq!(items.len(), 1);
+        let posix = items[0].get("command").and_then(JValue::as_str).unwrap();
+        let windows = items[0].get("commandWindows").and_then(JValue::as_str).unwrap();
+        let fallback = between(posix, "fallback='", "'; d=");
+        assert_eq!(between(windows, "$fallback = '", "'; $d ="), fallback, "{event}: 두 OS 의 대체 JSON");
+        assert!(!fallback.contains('\''), "{event}: 작은따옴표 없음(두 셸의 글 안)");
+        assert_eq!(posix, CODEX_POSIX_TEMPLATE.replace("FALLBACK", fallback).replace("EVENT", event), "{event} POSIX");
+        assert_eq!(windows, CODEX_WINDOWS_TEMPLATE.replace("FALLBACK", fallback).replace("EVENT", event), "{event} Windows(W1 측정 글)");
+        let parsed = loads(fallback).unwrap_or_else(|error| panic!("{event}: {error:?}"));
+        if event == "PreToolUse" {
+            assert_eq!(keys(&parsed), BLOCKING_KEYS, "막는 5키");
+            assert_eq!(parsed.get("decision").and_then(JValue::as_str), Some("block"));
+            let specific = parsed.get("hookSpecificOutput").unwrap();
+            assert_eq!(specific.get("permissionDecision").and_then(JValue::as_str), Some("deny"));
+            assert_eq!(specific.get("hookEventName").and_then(JValue::as_str), Some("PreToolUse"));
+            let reason = parsed.get("reason").and_then(JValue::as_str).unwrap();
+            assert!(reason.contains("dispatch:PreToolUse 판정 불가: pm 실행 파일 없음 또는 비정상 종료"), "{reason}");
+            assert_eq!(specific.get("permissionDecisionReason").and_then(JValue::as_str), Some(reason));
+            assert_eq!(parsed.get("systemMessage").and_then(JValue::as_str), Some(reason));
+        } else {
+            assert_eq!(keys(&parsed), WARNING_KEYS, "{event}: 경고 2키");
+            assert_eq!(
+                parsed.get("systemMessage").and_then(JValue::as_str).unwrap(),
+                format!("[hook-dispatch/warn] adapter-fallback: pm missing or exited abnormally; {event} guards skipped fail-open.")
+            );
+            assert_eq!(parsed.get("suppressOutput"), Some(&JValue::Bool(false)));
+        }
+    }
+    // 시간 층: 진입 예산(R7-07) < 하네스 훅 상한.
+    assert!((CODEX_DISPATCH_BUDGET_SECS as i128) < HOOK_TIMEOUT_SECS);
+    // 등록 기능마다 진입 이벤트가 있다. 복사한 스키마 자료가 진입 이벤트 여섯을 덮는다.
+    for feature in CODEX_FEATURES {
+        assert!(CODEX_ENTRYPOINT_EVENTS.contains(&feature.event), "{}", feature.id);
+    }
+    let schema = loads(&std::fs::read_to_string(SCHEMA).unwrap()).unwrap();
+    for event in CODEX_ENTRYPOINT_EVENTS {
+        assert!(schema.get(&format!("{}.command.output", kebab(event))).is_some(), "스키마: {event}");
+    }
+
+    // ── 출하본은 실행 파일이 있으면 소견 0, 기대 진입점이 비지 않는다 ──
+    for harness in ["claude", "codex"] {
+        let spec = hook_set(harness).unwrap();
+        let units: Vec<HookUnit> = shipped_units(spec).unwrap();
+        let expected = expected_entrypoints(&units, harness);
+        assert!(expected.len() >= 5, "{harness}");
+        assert!(judge_config(spec, &units, HOOK_BINARY_REL, true).is_empty());
+        assert!(judge_entrypoints(spec, &units, &expected).is_empty());
+    }
+
+    // ── R6-03 기능 표: 출하본 대 출하본은 모두 same, 진입점 단위가 실린다, 묶음 하나를 지우면 다름 ──
+    let rows = feature_rows(".claude/settings.json", &claude, &claude).unwrap();
+    assert!(rows.iter().all(|row| row.verdict == FEATURE_SAME));
+    let pre_tool = rows.iter().find(|row| row.name == "hooks.PreToolUse").unwrap();
+    let units = pre_tool.project.as_ref().and_then(JValue::as_str).unwrap();
+    for unit in ["*:.project_manager/bin/pm hook claude ctx", "Agent:.project_manager/bin/pm hook claude delegate-channel"] {
+        assert!(units.split(", ").any(|item| item == unit), "{unit}: {units}");
+    }
+    let settings_text = file(CLAUDE_SETTINGS).unwrap().text().unwrap();
+    let narrowed = loads(&settings_text.replacen("\"matcher\": \"Agent\"", "\"matcher\": \"Agent2\"", 1)).unwrap();
+    let rows = feature_rows(".claude/settings.json", &narrowed, &claude).unwrap();
+    assert_eq!(rows.iter().filter(|row| row.verdict != FEATURE_SAME).map(|row| row.name.as_str()).collect::<Vec<_>>(), ["hooks.PreToolUse"]);
+    let rows = feature_rows(".codex/hooks.json", &codex, &codex).unwrap();
+    assert!(rows.iter().all(|row| row.verdict == FEATURE_SAME));
+    assert_eq!(rows.len(), CODEX_ENTRYPOINT_EVENTS.len());
+
+    // ── snapshot 상한이 플러그인 runPmLog 의 maxBuffer 안 ──
+    let core = file(CTX_GUARD_CORE).unwrap().text().unwrap();
+    let run_pm_log = &core[core.find("function runPmLog(").unwrap()..];
+    let run_pm_log = &run_pm_log[..run_pm_log.find("\n}\n").unwrap()];
+    assert!(run_pm_log.contains("maxBuffer: 32 * 1024,"), "{run_pm_log}");
+    assert!(SNAPSHOT_MAX_BYTES <= 32 * 1024);
+
+    // ── 하네스 기능 표: 출하 트리와 선언이 같고, 카드·플러그인을 빼면 어긋나고, 모르는 하네스는 실패 ──
+    let shipped_keys: BTreeSet<String> = files().map(|file| file.key.to_string()).collect();
+    let actual = |keys: &BTreeSet<String>| -> BTreeMap<&str, BTreeSet<String>> {
+        REGISTERED_HARNESSES.iter().map(|harness| (*harness, harness_features(harness, keys).unwrap())).collect()
+    };
+    assert_eq!(violations(&actual(&shipped_keys)), Vec::<String>::new());
+    for removed in ["templates/codex/.codex/agents/researcher.toml", "templates/opencode/.opencode/plugins/git-check.js"] {
+        assert!(shipped_keys.contains(removed), "{removed}");
+        let mut keys = shipped_keys.clone();
+        keys.remove(removed);
+        assert!(!violations(&actual(&keys)).is_empty(), "{removed} 를 빼도 같음");
+    }
+    let mut leaked = actual(&shipped_keys);
+    leaked.get_mut("claude").unwrap().insert("pm".into());
+    assert!(violations(&leaked).iter().any(|line| line.starts_with("pm:")), "의도된 비대칭이 다른 하네스로 새면 어긋남");
+    assert!(harness_features("gemini", &shipped_keys).is_err());
+}

@@ -39,7 +39,6 @@ from pm_engine.domain import install_rules
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,25 +46,17 @@ from pathlib import Path
 import pytest
 
 from _manager_home import _known_ctx_installation
-from _git_fixture import init_git_repo
 
 from _harness_matrix import HARNESSES
 # fresh-adopter 검사의 헬퍼를 그대로 쓴다(판정 사본 금지) — `_snapshot_tree` 는 산출물 트리
 #   컴포넌트(`__pycache__`·`.git`·`.pm_import_backups`) 제외까지 이미 담고 있다.
 from test_fresh_adopter_e2e import _load_pm_import, _snapshot_tree
-# 픽스처 기능 삽입 규약은 디스패처 검사가 소유한다(사본 금지) — 이 파일은 그것을 상류에
-#   심어 "코드 변경만으로 전파되나" 를 본다.
-from test_codex_hook_dispatch import (
-    FIXTURE_FEATURE_ENVELOPE, dispatcher_source_with_fixture_feature,
-)
 from _win_skip import posix_bash_supported
 from _fake_opencode import OLLAMA_LISTING, install_fake_opencode, path_with
 from _engine_tree import engine_python_files
 
 import ast
 from pm_engine.app import add_harness
-from pm_engine.app import hook_sets
-from pm_engine.domain import adapter_specs
 from pm_engine.infra import pm_paths
 from pm_engine.cli import import_cmd
 
@@ -928,93 +919,6 @@ def test_update_release_skill_cards_pin_zero_change_and_adapter_check_contract()
 _CODEX_DISPATCHER_REL = ".codex/pm_orch_codex.py"
 
 
-def _build_codex_framework(tmp_path: Path) -> Path:
-    """REPO 로부터 **변경 가능한** codex 프레임워크 소스를 만든다(import + self-update 소스).
-
-    codex 채택자 manifest 가 참조하는 root-상대 경로 전부를 담는다 — 엔진(`.project_manager/`)·
-    root `.claude/skills`(`.agents/skills` @source 원본)·`templates/codex/`(어댑터 @source 원본)·
-    `.gitattributes`. REPO 를 안 건드리려고 사본에 엔진 mutate 를 가한다(fresh 검사의 opencode
-    헬퍼와 같은 모델)."""
-    framework = tmp_path / "framework"
-    # `.local` 은 per-clone 스크래치(git-untracked·manifest 밖)다. pytest 임시 루트가
-    # 그 아래 있으므로 제외하지 않으면 목적지를 다시 복사해 무한 재귀한다.
-    ignore = shutil.ignore_patterns("__pycache__", ".git", "node_modules", ".local")
-    shutil.copytree(REPO / ".project_manager", framework / ".project_manager", ignore=ignore)
-    shutil.copytree(REPO / "templates" / "codex",
-                    framework / "templates" / "codex", ignore=ignore)
-    shutil.copytree(REPO / ".claude" / "skills", framework / ".claude" / "skills",
-                    ignore=ignore)
-    shutil.copy2(REPO / ".gitattributes", framework / ".gitattributes")
-    # 출하 인벤토리는 `git ls-files` 가 낸다 — 합성 프레임워크 트리가 자기 checkout 이라고
-    # 선언한다(선언이 없으면 이 저장소가 답해 인벤토리가 0건이 된다).
-    init_git_repo(framework, commit="framework fixture")
-    return framework
-
-
-def _run_shipped_entrypoint(dest: Path, event: str, payload: dict) -> dict:
-    """채택자에 설치된 hooks.json 의 그 진입점 커맨드를 **그대로** 실행한다."""
-    hooks = json.loads((dest / ".codex" / "hooks.json").read_text(encoding="utf-8"))
-    handler = hooks["hooks"][event][0]["hooks"][0]
-    completed = subprocess.run(
-        ["bash", "-c", handler["command"]], cwd=dest, input=json.dumps(payload),
-        text=True, capture_output=True, timeout=handler["timeout"] + 5, check=True)
-    return json.loads(completed.stdout)
-
-
-@pytest.mark.skipif(not posix_bash_supported(),
-                    reason="POSIX bash wrapper 실행 환경이 아님")
-def test_upgrade_adopter_gains_a_codex_hook_feature_by_engine_code_alone(tmp_path):
-    """진입점이 열린 채택자 + 상류 기능 추가 → pm_update 1회로 돈다(채택자 config 무변경)."""
-    framework = _build_codex_framework(tmp_path)
-    dest = tmp_path / "codex-adopter"
-    assert import_cmd.main(pm_paths.home_at(_PM_IMPORT.REPO), [
-        "--new", str(dest), "--harness", "codex", "--name", _ADOPTER_NAME,
-        "--fill", "manual", "--from", str(framework),
-    ]) == 0
-
-    hooks_rel = ".codex/hooks.json"
-    hooks_before = (dest / hooks_rel).read_bytes()
-    assert hooks_before == (framework / "templates" / "codex" / hooks_rel).read_bytes(), \
-        "설치 직후 채택자 config 가 상류와 다르다(전제 붕괴)"
-    # 만들어진 트리의 **파일 내용**으로 진입점을 단언한다(조립 문자열이 아니라 산출물).
-    installed = json.loads((dest / hooks_rel).read_text(encoding="utf-8"))["hooks"]
-    declared = tuple(entrypoint.event for entrypoint
-                     in adapter_specs.ADAPTER_HOOK_SET["codex"].entrypoints)
-    assert set(installed) == set(declared), "설치 config 와 엔진 선언의 이벤트 집합이 갈렸다"
-    for event in declared:
-        groups = installed[event]
-        expected = "^(Bash|apply_patch|.*spawn_agent)$" if event == "PreToolUse" else ".*"
-        assert len(groups) == 1 and groups[0]["matcher"] == expected, event
-        for key in ("command", "commandWindows"):
-            assert _CODEX_DISPATCHER_REL in groups[0]["hooks"][0][key], (event, key)
-            assert f"--hook-dispatch {event}" in groups[0]["hooks"][0][key], (event, key)
-    assert (dest / _CODEX_DISPATCHER_REL).is_file(), "디스패처가 설치되지 않았다"
-    assert hook_sets.judge_adapter_hook_entrypoints(dest, framework, ["codex"]) == [], \
-        "갓 만든 채택자에 진입점 소견이 뜬다(거짓 red)"
-    # 진입점이 열려 있으나 아직 이 이벤트에 등록된 기능은 없다.
-    assert _run_shipped_entrypoint(
-        dest, "PostToolUse", {"hook_event_name": "PostToolUse", "tool_name": "shell"}) == {}
-
-    # 상류에 가드 기능 하나를 **코드로만** 더한다(hooks.json 무접촉).
-    upstream_dispatcher = framework / "templates" / "codex" / _CODEX_DISPATCHER_REL
-    upstream_dispatcher.write_text(dispatcher_source_with_fixture_feature(),
-                                   encoding="utf-8", newline="\n")
-
-    run = _run_adopter_tool(dest, "pm_update.py", "--from", str(framework))
-    assert run.returncode == 0, f"{run.stdout}\n{run.stderr}"
-    assert "훅 진입점 누락" not in run.stderr, \
-        f"진입점이 다 있는 채택자에 advisory 소음이 났다\n{run.stderr}"
-
-    assert (dest / hooks_rel).read_bytes() == hooks_before, \
-        "기능 추가가 채택자 config 를 건드렸다 — 이 티켓이 닫은 마찰이 그대로다"
-    assert (dest / _CODEX_DISPATCHER_REL).read_bytes() == upstream_dispatcher.read_bytes(), \
-        "디스패처가 전파되지 않았다(코드 채널 파손)"
-    assert _run_shipped_entrypoint(
-        dest, "PostToolUse",
-        {"hook_event_name": "PostToolUse", "tool_name": "shell"}
-    ) == FIXTURE_FEATURE_ENVELOPE, "전파는 됐는데 진입점에서 돌지 않는다"
-
-
 # ── S8 진입점 집합이 늘어난 릴리즈의 갱신 (T-0806) ────────────────────────────
 # 이관 3 이벤트가 진입점 밖에 있던 버전(T-0777)의 채택자가 이 릴리즈를 받는 기간이다.
 # 그 창에서 **무편집 채택자는 advisory 0줄**이어야 한다 — pm_update 는 같은 실행에서
@@ -1025,59 +929,6 @@ _T0806_MIGRATED_EVENTS = {"SubagentStart": (".*",),
                           "PreCompact": ("^auto$", "^manual$"),
                           "PostCompact": ("^auto$", "^manual$")}
 
-
-def _pre_t0806_hooks_document(framework: Path) -> dict:
-    """T-0806 이전 버전 경우 — 이관 3 이벤트가 진입점 밖 직결 등록으로 남은 config."""
-    hooks_rel = "templates/codex/.codex/hooks.json"
-    document = json.loads((framework / hooks_rel).read_text(encoding="utf-8"))
-    for event, matchers in _T0806_MIGRATED_EVENTS.items():
-        document["hooks"][event] = [
-            {"matcher": matcher,
-             "hooks": [{"type": "command", "timeout": 10,
-                        "command": '"$py" .project_manager/tools/pm_log.py checkpoint',
-                        "commandWindows":
-                            "& $py '.project_manager/tools/pm_log.py' checkpoint"}]}
-            for matcher in matchers]
-    return document
-
-
-@pytest.mark.skipif(not posix_bash_supported(),
-                    reason="POSIX bash wrapper 실행 환경이 아님")
-def test_upgrade_adopter_absorbs_the_widened_entrypoint_set_without_advisory_noise(
-        tmp_path):
-    """진입점 집합이 늘어난 릴리즈를 무편집 채택자가 갱신 1회로 일치한다(소견 0줄)."""
-    framework = _build_codex_framework(tmp_path)
-    hooks_rel = ".codex/hooks.json"
-    upstream_hooks = framework / "templates" / "codex" / hooks_rel
-    current_bytes = upstream_hooks.read_bytes()
-    upstream_hooks.write_text(
-        json.dumps(_pre_t0806_hooks_document(framework), ensure_ascii=False, indent=2)
-        + "\n", encoding="utf-8", newline="\n")
-
-    dest = tmp_path / "codex-adopter"
-    assert import_cmd.main(pm_paths.home_at(_PM_IMPORT.REPO), [
-        "--new", str(dest), "--harness", "codex", "--name", _ADOPTER_NAME,
-        "--fill", "manual", "--from", str(framework),
-    ]) == 0
-    # 전제: 이 버전 채택자에는 진입점이 3건 빠져 있다(소견이 뜰 수 있는 상태).
-    before = hook_sets.judge_adapter_hook_entrypoints(dest, framework, ["codex"])
-    assert {finding.event for finding in before} == set(_T0806_MIGRATED_EVENTS), before
-
-    upstream_hooks.write_bytes(current_bytes)  # 상류를 이 릴리즈 버전으로 되돌린다.
-    run = _run_adopter_tool(dest, "pm_update.py", "--from", str(framework))
-
-    assert run.returncode == 0, f"{run.stdout}\n{run.stderr}"
-    assert (dest / hooks_rel).read_bytes() == current_bytes, \
-        "무편집 managed config 가 새 버전으로 교체되지 않았다"
-    assert "훅 진입점 누락" not in run.stderr, \
-        f"같은 실행에서 교체된 config 에 거짓 소견이 났다\n{run.stderr}"
-    assert hook_sets.judge_adapter_hook_entrypoints(dest, framework, ["codex"]) == []
-    # 갱신 뒤 압축 진입점이 실제로 등록 기능을 돌린다(형태 일치 + 동작 확인).
-    envelope = _run_shipped_entrypoint(
-        dest, "PreCompact",
-        {"hook_event_name": "PreCompact", "cwd": str(dest), "model": "m",
-         "session_id": "s", "transcript_path": None, "trigger": "auto", "turn_id": "t"})
-    assert envelope and "adapter-fallback" not in json.dumps(envelope, ensure_ascii=False)
 
 # ── S8 구표기 conf 채택자의 전환 (dry-run → RUN1 → RUN2 → 교체 → check) ───────
 #

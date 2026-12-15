@@ -8,8 +8,8 @@
 준비 동작: `@first`(그 판으로 한 번 갱신하고 커밋한다, 출력은 맞대지 않는다), `@write <경로> <글>`, `@rm <경로>`, `@commit`.
 
 비교는 단계마다 종료 코드, 표준 출력, 표준 오류(홈 경로는 `{홈}`), 끝 트리(`.git` 제외, 경로 → 내용 해시)다. 규칙은
-`rules.update_outputs`·`rules.update_tree` 가 건다(판 기록, 출하 파일 기록, 엔진 사본 자리, 미룬 훅 세트 검사, 갱신 잠금·임시 자리,
-사용자 수정 백업, 인자 해석 오류 문구).
+`rules.update_outputs`·`rules.update_tree` 가 건다(판 기록, 출하 파일 기록, 엔진 사본 자리, 미룬 훅 세트 검사, 두 판 훅 판정 다름,
+갱신 잠금·임시 자리, 사용자 수정 백업, 인자 해석 오류 문구). 홈의 실행 파일 자리에는 자리 표시 파일을 둔다(`stage6_adapter.place_home_binary`).
 """
 import hashlib
 import engine_pin
@@ -48,6 +48,7 @@ def make_base(root: Path, harness: str, environment: dict[str, str]) -> None:
     engine_pin.write_engine_pin(home)
     with (home / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as exclude:
         exclude.write(f"/{RECEIPT.as_posix()}\n/{BASELINE.as_posix()}\n")
+    stage6_adapter.place_home_binary(home)
     commit(home, environment)
 
 

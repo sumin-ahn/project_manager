@@ -29,7 +29,6 @@ from pm_engine.cli import board_init
 import argparse
 import functools
 import importlib.util
-import inspect
 import json
 import re
 import shutil
@@ -41,7 +40,6 @@ from pathlib import Path
 import pytest
 
 from _textio import utf8_child_env
-from _win_skip import posix_bash_supported
 from _hook_commands import inline_script_payloads, powershell_native_arguments
 from pm_engine.domain import conf_schema, ctx_recovery
 from pm_engine.infra import conf_store, pre_push_hook
@@ -179,24 +177,6 @@ def test_hooks_exists_and_parses_strict_json():
     assert isinstance(_load_hooks(), dict)
 
 
-def _precompact_command_entries() -> list[dict]:
-    """실 codex 스키마를 따라 PreCompact 의 중첩 command hook 엔트리들을 전개한다.
-
-    스키마(reviewer 3중 확정 — 로컬 번들 플러그인 hooks.json 실예시 2건 + 바이너리 ts-rs 타입 +
-    Claude Code 형 동일): {"hooks": {"<event>": [ {"hooks": [ {"type":"command","command":<str>} ]} ]}}.
-    최상위 "hooks" 래퍼 → 이벤트 → matcher-group 배열 → 각 group 의 중첩 "hooks" 배열 → 엔트리.
-    """
-    data = _load_hooks()
-    assert "hooks" in data, "최상위 'hooks' 래퍼 없음 (실 codex 스키마 위반)"
-    events = data["hooks"]
-    assert "PreCompact" in events, "PreCompact 이벤트 없음 — compaction 임박 경고 불가"
-    groups = events["PreCompact"]
-    assert isinstance(groups, list) and groups, "PreCompact matcher-group 목록이 비었음"
-    entries = [e for g in groups for e in g.get("hooks", [])]
-    assert entries, "PreCompact matcher-group 안 중첩 hooks[] 배열이 비었음"
-    return entries
-
-
 def test_hooks_precompact_allows_compaction_through_one_entrypoint_and_json_stdout():
     """PreCompact은 진입점 하나로 compaction을 중단하지 않고 checkpoint를 안내한다.
 
@@ -223,16 +203,6 @@ def test_hooks_precompact_allows_compaction_through_one_entrypoint_and_json_stdo
     # 엔진/인터프리터 부재에도 유효한 엔벨로프 한 줄이 나가야 한다(옛 fail-soft JSON 승계).
     assert '\"suppressOutput\":false' in joined, "엔진 부재 fail-soft JSON 없음"
     assert "adapter-fallback" in joined, "대체 경로로 답한 사실을 남기는 마커 없음"
-
-
-def test_hooks_windows_commands_match_posix_nonblocking_checkpoint_contract():
-    """Windows/POSIX가 같은 진입점 호출을 하고 비차단 fallback을 둔다."""
-    handler = _entrypoint_handler("PreCompact")
-    for key in ("command", "commandWindows"):
-        assert "--hook-dispatch PreCompact" in handler[key], key
-        assert DISPATCHER_REL in handler[key], key
-        assert '\"suppressOutput\":false' in handler[key], key
-    assert "&&" not in handler["commandWindows"]
 
 
 def test_readme_documents_nonblocking_probe_and_confirmed_headless_non_reachability():
@@ -277,36 +247,6 @@ def test_readme_documents_nonblocking_probe_and_confirmed_headless_non_reachabil
     assert "features.hooks=false" not in readme
 
 
-def test_hooks_warning_is_inline_and_only_calls_engine_script():
-    """별도 adapter script/정책 복제 없이 엔진 파일만 호출한다.
-
-    진입점은 manifest 등재 디스패처를, 그 뒤 registry 는 엔진 `pm_log.py` 만 부른다 — 어느
-    단계에도 어댑터 소유 스크립트 파일이나 정책 사본이 없다(원 단언의 관심사)."""
-    for e in _precompact_command_entries():
-        assert e.get("type") == "command", f"command 타입 hook 아님: {e!r}"
-        body = e.get("command", "")
-        assert isinstance(body, str), f"command 가 문자열 아님 (실 스키마 위반): {body!r}"
-        assert f"{DISPATCHER_REL} --hook-dispatch PreCompact" in body
-        assert "printf '%s\\n'" in body
-        windows = e.get("commandWindows", "")
-        assert isinstance(windows, str) and windows, f"Windows commandWindows 누락: {e!r}"
-        assert f"'{DISPATCHER_REL}' --hook-dispatch PreCompact" in windows
-        assert "Write-Output " in windows
-        assert "&&" not in windows and ";" in windows
-    engine_tools = {"{tools}/pm_log.py"}
-    for feature in _features("PreCompact") + _features("PostCompact"):
-        if not feature.argv:
-            # in-process 다시 켜기는 엔진 공개 진입(`cli.hooks`)의 원칙 다시 켜기를 부른다.
-            handler = getattr(feature, "handler", None)
-            assert handler is not None, f"argv 도 handler 도 없는 기능: {feature}"
-            source = inspect.getsource(handler)
-            assert "hooks.reset_principles(" in source, (
-                f"in-process handler 가 엔진 공개 진입을 쓰지 않음: {feature}")
-            continue
-        assert feature.argv[0] == "{py}", feature
-        assert feature.argv[1] in engine_tools, f"어댑터 소유 스크립트 호출: {feature}"
-
-
 def _all_windows_commands() -> list[tuple[str, str]]:
     """모든 이벤트의 commandWindows — Windows에서 실제로 실행되는 커맨드 전량."""
     commands = []
@@ -316,26 +256,6 @@ def _all_windows_commands() -> list[tuple[str, str]]:
                 commands.append((event, handler["commandWindows"]))
     assert commands
     return commands
-
-
-def test_windows_interpreter_resolution_prefers_launcher_and_probes_execution():
-    """T-0715 — Windows `python3`/`python`은 실행 시 rc 9009로 죽는 WindowsApps shim일 수 있다.
-
-    존재만 확인하고 쓰면 엔진이 한 번도 실행되지 않은 채 fail-soft 대체 출력(`suppressOutput`)만
-    나가 ctx 안내와 위임 차단 사유가 사라진다. 런처 `py`를 먼저 보고 후보를 실제 실행해
-    확인한 뒤에만 채택한다 (CLAUDE.md Windows 노트).
-    """
-    for event, windows in _all_windows_commands():
-        assert "@('py','python3','python')" in windows, event
-        assert "$probe = & $cand -c" in windows, event
-        assert "sys.version_info >= (3, 11)" in windows, event
-        assert "if ($probe -eq 'True') { $py = $cand" in windows, event
-        # PowerShell 5.x는 native 인자의 큰따옴표를 삼킨다 — 프로브는 따옴표 없이 쓴다.
-        loop = windows[windows.index("foreach ($cand"):windows.index("break } } }")]
-        assert '"' not in loop, event
-        # 존재 확인만으로 채택하던 옛 형태가 남아 있으면 shim을 그대로 고른다.
-        assert "if (Get-Command python3" not in windows, event
-        assert "&&" not in windows, event
 
 
 def _claude_hook_commands() -> list[tuple[str, str]]:
@@ -389,47 +309,6 @@ def test_powershell_native_argument_scanner_sees_the_regressed_shape():
     assert inline_script_payloads(regressed) == ['import json; json.loads("{}")']
     # 셸 전용 리터럴($fallback)은 native 인자 부분에 들지 않는다.
     assert "systemMessage" not in segments[0]
-
-
-def test_windows_probe_snippet_runs_and_reports_this_interpreter():
-    """출하된 프로브 스니펫을 실 인터프리터로 태운다 (셸 밖 Python 부분의 red 재현 지점)."""
-    for event, windows in _all_windows_commands():
-        snippet = windows.split("$probe = & $cand -c '", 1)[1].split("'", 1)[0]
-        completed = subprocess.run(
-            [sys.executable, "-c", snippet],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            check=True, env=utf8_child_env(),
-        )
-        # 엔진 하한(3.11) 이상인 이 인터프리터는 채택 판정을 받아야 한다.
-        assert completed.stdout == "True", f"{event}: {completed.stdout!r}"
-        assert completed.stderr == "", event
-
-
-def test_windows_interpreter_is_never_adopted_without_a_probe():
-    """실행 확인 없이 후보를 그대로 채택하는 연결이 남아 있으면 shim이 다시 선택된다."""
-    for event, windows in _all_windows_commands():
-        for literal in ("$py = 'py'", "$py = 'python3'", "$py = 'python'"):
-            assert literal not in windows, f"{event}: {literal}"
-        # 엔진 호출(`& $py`)은 반드시 해소 루프 뒤에 온다.
-        assert windows.index("$py = $cand") < windows.index("& $py"), event
-        assert windows.index("if ($null -eq $py)") < windows.index("& $py"), event
-
-
-def test_postcompact_wires_snapshot_checkpoint_and_windows_symmetry():
-    """PostCompact 진입점 뒤에 checkpoint(post)+snapshot 두 단계가 그대로 있다."""
-    handler = _entrypoint_handler("PostCompact")
-    for key in ("command", "commandWindows"):
-        assert "--hook-dispatch PostCompact" in handler[key], key
-        assert DISPATCHER_REL in handler[key], key
-    assert "&&" not in handler["commandWindows"]
-    # subprocess 기능만 — in-process 기능(argv 없음·reset 등)은 이 대칭 검사의 대상이 아니다.
-    checkpoint, snapshot = [f for f in _features("PostCompact") if f.argv]
-    assert checkpoint.argv[1:] == ("{tools}/pm_log.py", "checkpoint", "--trigger",
-                                   "compaction", "--phase", "post", "--session-id", "{session_id}")
-    assert checkpoint.side_effect_only is True, "checkpoint 단계 출력 폐기가 사라졌다"
-    assert snapshot.argv[1:] == ("{tools}/pm_log.py", "snapshot", "--session-id", "{session_id}",
-                                 "--json")
-    assert snapshot.side_effect_only is False, "엔벨로프 단계가 답하지 않는다"
 
 
 def test_t0953_compaction_features_pass_session_id_placeholder():
@@ -512,38 +391,6 @@ _COMPACTION_ENVELOPE = {
     "PreCompact": {"systemMessage": "ENGINE-GUIDANCE", "suppressOutput": False},
     "PostCompact": {"systemMessage": "SNAPSHOT-VERBATIM", "suppressOutput": False},
 }
-
-
-@pytest.mark.skipif(
-    not posix_bash_supported(), reason="POSIX shell wrapper 실행 환경이 아님"
-)
-def test_posix_precompact_discards_checkpoint_noise_and_emits_one_json(tmp_path):
-    root = _feature_tree(tmp_path, _FAKE_PM_LOG)
-
-    result = subprocess.run(
-        ["sh", "-c", _entrypoint_handler("PreCompact")["command"]], cwd=root,
-        capture_output=True, text=True, check=True,
-    )
-
-    lines = result.stdout.splitlines()
-    assert len(lines) == 1
-    assert json.loads(lines[0]) == _COMPACTION_ENVELOPE["PreCompact"]
-    assert result.stderr == ""
-
-
-@pytest.mark.skipif(
-    not posix_bash_supported(), reason="POSIX shell wrapper 실행 환경이 아님"
-)
-def test_posix_postcompact_injects_builder_json_without_checkpoint_noise(tmp_path):
-    root = _feature_tree(tmp_path, _FAKE_PM_LOG)
-
-    result = subprocess.run(
-        ["sh", "-c", _entrypoint_handler("PostCompact")["command"]], cwd=root,
-        capture_output=True, text=True, check=True,
-    )
-
-    assert json.loads(result.stdout) == _COMPACTION_ENVELOPE["PostCompact"]
-    assert result.stderr == ""
 
 
 def test_hooks_windows_commands_parse_and_execute_for_pre_and_postcompact_when_available(

@@ -4,9 +4,10 @@
 //!
 //! 차례: git 최상위 확인 → (쓰는 실행이면) 갱신 잠금 → 읽기(설치 기록, 홈 manifest, local.conf) → 추론 값 정리 판정 → 계획 → 어댑터 설정
 //! 판정 → 막는 조건(자리 거절, 그리기 실패) → 출력 → (`--changes`·`--dry-run` 은 여기서 끝, 아무것도 쓰지 않는다) → Ctrl+C 깃발 → 백업 →
-//! 추론 값 정리 쓰기 → 파일 쓰기·지우기 → 어댑터 채널 → 출하 파일 기록 한 번 → 하네스 설정 반영(R7-05) → managed 미수렴이면 `[중단]`. 막는
-//! 조건은 모두 첫 쓰기 전이다. 하네스 설정 반영의 계획(값 검사·조회)은 어댑터 설정 후보가 있으면 local.conf 를 읽은 직후(`--changes` 밖)에
-//! 하고, 쓰기는 출하 파일 기록 뒤다(반영이 바꾼 추적 설정 파일의 기록 해시를 뒤의 기록 쓰기가 되돌리지 않게).
+//! 추론 값 정리 쓰기 → 파일 쓰기·지우기 → 어댑터 채널 → 훅 세트 검사(R7-09) → 출하 파일 기록 한 번 → 하네스 설정 반영(R7-05) → 훅 세트
+//! 정방향 소견이면 `[중단]` → managed 미수렴이면 `[중단]`. 막는 조건은 모두 첫 쓰기 전이다. 하네스 설정 반영의 계획(값 검사·조회)은 어댑터
+//! 설정 후보가 있으면 local.conf 를 읽은 직후(`--changes` 밖)에 하고, 쓰기는 출하 파일 기록 뒤다(반영이 바꾼 추적 설정 파일의 기록 해시를
+//! 뒤의 기록 쓰기가 되돌리지 않게).
 //! 쓰기 도중 실패하면 기록을 쓰지 않아 다시 돌리면 남은 파일만 같은 판정으로 쓴다.
 
 use crate::adapter_config::{adapter_config_targets, entry_document_entries, in_sync_config_entries, instance_owned_template_change_lines, judge_adapter_configs, unconverged_managed_adapter_configs};
@@ -15,6 +16,7 @@ use crate::conf_prune::{judge_unavailable_reasoning, reasoning_prune_lines, writ
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
+use crate::hook_sets::{check_hook_sets, print_update_report, update_gate_after_apply, UPDATE_GATE_NO_CHANGE};
 use crate::harness::contract::{ListingCtx, ModelListings};
 use crate::harness_ctx::{failure_text, plan_in_process, print_preview, write_and_print, CtxFailure, HarnessCtxPlan};
 use crate::install_files::{create_new_nofollow, dest_leaf_kind, ensure_dest_dir, DestError, DestRoot, LeafKind};
@@ -196,6 +198,7 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
         }
         let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, true, interrupted)? else { return Ok(Exit::Interrupted) };
         emit(ctx, &outcome.lines);
+        print_update_report(ctx.out, &check_hook_sets(home_root, &harnesses)?, true);
         if let Some(planned) = &ctx_plan {
             print_preview(ctx.out, planned);
         }
@@ -239,6 +242,8 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
     let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, false, interrupted)? else { return Ok(Exit::Interrupted) };
     emit(ctx, &outcome.lines);
     let final_judgments = if outcome.accepted.is_empty() { judgments } else { judge_adapter_configs(home_root, &receipt, &harnesses).map_err(engine)? };
+    let hook_sets = check_hook_sets(home_root, &harnesses)?;
+    print_update_report(ctx.out, &hook_sets, false);
     if interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -258,6 +263,10 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
         }
     }
     instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments).iter().for_each(|line| ctx.out.line(line));
+    if hook_sets.failed() {
+        let gate = if count == 0 { UPDATE_GATE_NO_CHANGE.to_string() } else { update_gate_after_apply(count) };
+        return Ok(refuse(ctx, &[gate]));
+    }
     let unconverged = unconverged_managed_adapter_configs(&final_judgments);
     if !unconverged.is_empty() {
         return Ok(refuse(ctx, &[unconverged_line(count)]));

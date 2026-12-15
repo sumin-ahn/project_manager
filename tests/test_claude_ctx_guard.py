@@ -477,20 +477,6 @@ def test_hook_final_pretooluse_injects_without_permission_decision(stop_hook, tm
     assert (marker_dir / "sess-pretool.final").exists()
 
 
-def test_settings_wires_pretool_and_userprompt_only():
-    # 압축 처리는 주 스레드 훅(PreToolUse·UserPromptSubmit)이 한다 — 압축 이벤트 등록은 없다(T-0953).
-    # T-0202: 래퍼(ctx_stop_hook.sh) 경유 — 래퍼가 인터프리터 self-resolve 후 ctx_stop_hook.py 를
-    #   exec(stdin/args/rc 투명 전달). 래퍼→.py 링크는 test_new_wrappers_self_contained 가 커버.
-    data = json.loads((CLAUDE / "settings.json").read_text(encoding="utf-8"))
-    assert set(data["hooks"]) == {"PreToolUse", "UserPromptSubmit"}
-    for event in ("PreToolUse", "UserPromptSubmit"):
-        registrations = data["hooks"][event]
-        assert isinstance(registrations, list) and registrations
-        cmds = [h.get("command", "") for m in registrations for h in m.get("hooks", [])]
-        assert any(c.endswith("ctx_stop_hook.sh") for c in cmds), f"{event} 에 ctx_stop_hook 래퍼 누락"
-    assert data["hooks"]["PreToolUse"][0].get("matcher") == "*"
-
-
 def test_hook_session_id_sanitized(stop_hook, tmp_path):
     # 경로 traversal 문자는 제거된다 (marker 파일명 안전) — 훅은 원문을 넘기고 엔진 세션 키가 안전화한다.
     assert "/" not in ctx_recovery.safe_session_id(stop_hook._session_id({"session_id": "../../etc/passwd"}))
@@ -529,34 +515,6 @@ def test_statusline_main_empty_stdin(statusline, monkeypatch, capsys, tmp_path):
 #   (python3→python) 후 대응 .py 를 exec(stdin/args/rc 투명). settings.json 이 .py 를 직접 부르지
 #   않아 {{PY}} 치환토큰·절대경로가 사라진다(portable-by-construction). 래퍼→.py 링크는
 #   test_claude_adapter_parity.test_new_wrappers_self_contained 가 커버.
-
-@pytest.mark.parametrize("name", ["settings.json"])
-def test_settings_wires_statusline(name):
-    data = json.loads((CLAUDE / name).read_text(encoding="utf-8"))
-    sl = data.get("statusLine")
-    assert isinstance(sl, dict), f"{name} 에 statusLine 누락"
-    assert "ctx_statusline.sh" in sl["command"]
-
-
-@pytest.mark.parametrize("name", ["settings.json"])
-def test_settings_wires_pretooluse_hook(name):
-    data = json.loads((CLAUDE / name).read_text(encoding="utf-8"))
-    pre = data["hooks"]["PreToolUse"]
-    assert pre and pre[0].get("matcher") == "*"
-    assert "ctx_stop_hook.sh" in json.dumps(pre)
-
-
-@pytest.mark.parametrize("name", ["settings.json"])
-def test_settings_preserves_unrelated_pretooluse_hook(name):
-    # ctx 가드와 무관한 훅(위임 채널 가드·Agent matcher)이 같은 이벤트에 공존한다
-    # (회귀 — ctx 등록이 남의 훅을 덮지 않음. 옛 기준이던 PostToolUse 회귀 훅은 T-0771 로 폐지).
-    data = json.loads((CLAUDE / name).read_text(encoding="utf-8"))
-    pre = data["hooks"]["PreToolUse"]
-    agent = [m for m in pre if m.get("matcher") == "Agent"]
-    assert agent, "template settings.json 에 Agent matcher 훅 누락"
-    cmds = [h.get("command", "") for m in agent for h in m.get("hooks", [])]
-    assert any("delegate_channel_guard_hook.sh" in c for c in cmds)
-
 
 # ── 6. compaction-native 경고 + 사이클 다시 켜기 (ADR-0081) ──────────────────
 

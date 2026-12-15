@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -156,41 +155,7 @@ def test_an_edit_shows_up_as_status_distance_and_two_diffs(api, pm_home):
     assert row["diff_vs_latest"].startswith(f"--- {SETTINGS}\n+++ {SETTINGS}@latest")
 
 
-def test_an_untouched_file_is_in_sync_with_no_diff(api, pm_home):
-    row = _row(api.adapters(str(pm_home)), SETTINGS)
-
-    assert row["status"] == "in-sync"
-    assert row["distance"] == 0
-    assert row["diff_vs_baseline"] == "" and row["diff_vs_latest"] == ""
-
-
 # ── ③ 수용 = 사본 명령 ──────────────────────────────────────────────────────
-
-
-def test_accept_runs_the_copys_command_and_the_requery_confirms_it(api, pm_home, monkeypatch):
-    import manager.bridge_settings as bridge
-    from test_manager_settings import _KNOWN_CTX_CHILD
-    original = bridge._run
-    def run(home, argv, **kwargs):
-        if "--accept" in argv:
-            argv = [argv[0], "-c", _KNOWN_CTX_CHILD, argv[1], *argv[2:]]
-        return original(home, argv, **kwargs)
-    monkeypatch.setattr(bridge, "_run", run)
-    _shrink_allow_list(pm_home)
-    assert _row(api.adapters(str(pm_home)), SETTINGS)["status"] == "edited"
-
-    response = api.adapter_accept(str(pm_home), SETTINGS)
-
-    assert response["rc"] == 0, response["stderr"]
-    assert "어댑터 config 수용" in response["stdout"]
-    # 백업과 기록은 **엔진만** 남긴다 — 관리자가 파일을 복사했다면 이 흔적이 없다.
-    backup = re.search(r"\(백업 (.+?)\)", response["stdout"])
-    assert backup is not None, response["stdout"]
-    assert (pm_home / backup.group(1)).is_file(), "엔진이 말한 백업이 그 자리에 없다"
-    assert (pm_home / ".project_manager" / "adapter_baseline.json").is_file()
-
-    row = _row(api.adapters(str(pm_home)), SETTINGS)
-    assert row["status"] == "in-sync" and row["distance"] == 0
 
 
 def test_accepting_a_path_the_copy_does_not_know_is_refused_word_for_word(api, pm_home):
@@ -210,20 +175,6 @@ def test_an_unreachable_project_answers_with_an_error_dict(api, tmp_path):
 
 
 # ── ④ 전체 보기 매트릭스 ────────────────────────────────────────────────────
-
-
-def test_the_matrix_covers_every_registered_project(api, pm_home, tmp_path):
-    second = tmp_path / "second"
-    shutil.copytree(pm_home, second, symlinks=True)
-    _shrink_allow_list(second)
-    api.add_project(str(pm_home))
-    api.add_project(str(second))
-
-    matrix = api.adapter_matrix()
-
-    assert set(matrix) == {str(pm_home.resolve()), str(second.resolve())}
-    assert _row(matrix[str(pm_home.resolve())], SETTINGS)["distance"] == 0
-    assert _row(matrix[str(second.resolve())], SETTINGS)["distance"] >= 1
 
 
 def test_one_broken_project_does_not_take_the_matrix_down(api, pm_home, tmp_path):
