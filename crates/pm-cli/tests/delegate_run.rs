@@ -840,9 +840,12 @@ fn dry_run_read_role_prompt_carries_the_reanchor_values() {
     let run = |role: &str| home.pm(&["--role", role, "--harness", "codex", "--model", "gpt-x", "--prompt-file", &prompt, "--cwd", &tree, "--dry-run"]);
     let read = run("researcher");
     assert_eq!(read.code, 0, "{}", read.err);
-    assert!(read.out.contains(&tree), "{}", read.out);
+    // 제품은 `--cwd` 를 `std::path::absolute` 로 풀어 찍고(Windows 에서는 구분자가 `\` 로 맞춰진다) 안내 명령의 자리를 실행 셸 규칙으로 채운다.
+    let shown = std::path::absolute(&home.flow.tree).unwrap().display().to_string();
+    let token = pm_core::shell_render::render_shell_token(pm_core::platform::Os::CURRENT, &shown);
+    assert!(read.out.contains(&shown), "{}", read.out);
     assert!(read.out.contains("검토 대상이 아니다") && read.out.contains("이 프로세스의 실행 root(-C):") && read.out.contains("쓰기 가능 임시 경로:"), "{}", read.out);
-    assert!(read.out.contains(&format!("git -C {tree} diff --cached")) && read.out.contains(&format!("git -C {tree} rev-parse HEAD")), "{}", read.out);
+    assert!(read.out.contains(&format!("git -C {token} diff --cached")) && read.out.contains(&format!("git -C {token} rev-parse HEAD")), "{}", read.out);
     let write = run("developer");
     assert_eq!(write.code, 0, "{}", write.err);
     assert!(!write.out.contains("검토 대상이 아니다") && !write.out.contains("[격리 실행 좌표 — 엔진 값]"), "{}", write.out);
