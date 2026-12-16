@@ -184,6 +184,7 @@ impl TestServer {
             folder_picker,
             env: test_env(&root.0),
             limits,
+            observer: None,
         };
         let server = Server::start(options).expect("시험 서버");
         let port = server.port();

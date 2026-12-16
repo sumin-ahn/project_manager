@@ -25,4 +25,4 @@ mod run_rules;
 mod server;
 
 pub use assets::{Assets, AssetsError};
-pub use server::{FolderPicker, Limits, Server, ServerOptions, StartError};
+pub use server::{CallObserver, FolderPicker, Limits, Server, ServerOptions, StartError};

@@ -7,8 +7,10 @@
 use crate::assets::Assets;
 use crate::calls::{api, Backend, Body, BODY_LIMIT, CLIENT_HEADER};
 use crate::events::Notice;
+use crate::server::CallObserver;
 use std::io::{ErrorKind as IoKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 요청 하나(머리와 본문)를 다 받는 시간 상한과 머리 바이트 상한.
@@ -223,6 +225,7 @@ pub(crate) struct Shared {
     pub assets: Assets,
     pub port: u16,
     pub limits: HttpLimits,
+    pub observer: Option<Arc<dyn CallObserver>>,
 }
 
 /// 연결 하나 — 요청 하나를 읽고 답한 뒤 닫는다.
@@ -276,6 +279,9 @@ fn serve(shared: &Shared, reader: &mut Reader<'_>, stream: &mut TcpStream) -> Re
             let client = request.values(CLIENT_HEADER).next();
             let reply = api(&shared.backend, name, client, body);
             respond(stream, 200, JSON_TYPE, reply.to_string().as_bytes(), false);
+            if let Some(observer) = &shared.observer {
+                observer.answered(name, client, &reply);
+            }
             Ok(drain)
         }
         "GET" if path == EVENTS_PATH => {
@@ -372,6 +378,7 @@ mod tests {
             folder_picker: None,
             env: pm_infra::env::Env::from_pairs([("HOME", "/nonexistent")]),
             limits: Limits::DEFAULT,
+            observer: None,
         };
         let limits = HttpLimits { deadline: Duration::from_millis(300), head_max: 64 };
         let server = start_with(options, limits).expect("서버");

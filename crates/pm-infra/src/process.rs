@@ -501,6 +501,13 @@ fn command_for(program: &Path, spec: &SpawnSpec) -> Command {
     command
 }
 
+/// 이 프로세스가 띄우는 자식에 콘솔 창을 만들지 않는다(Windows). 콘솔이 없는 창 하위 시스템 실행 파일(관리자 `pm-manager`)이 시작할
+/// 때 한 번 부른다. 부르지 않으면(엔진) 자식은 부모의 콘솔을 그대로 쓴다.
+#[cfg(windows)]
+pub fn hide_child_console_windows() {
+    win::HIDE_CHILD_CONSOLE.store(true, Ordering::SeqCst);
+}
+
 /// 입출력을 정하기 전의 `Command` — 인자, 비운 뒤 채운 환경(작업 폴더면 `PWD`), 트리 묶기(Unix 새 세션, Windows 멈춘 채 새 그룹).
 fn tree_command(program: &Path, spec: &SpawnSpec) -> Command {
     let mut command = Command::new(program);
@@ -527,7 +534,7 @@ fn tree_command(program: &Path, spec: &SpawnSpec) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(win::CREATE_NEW_PROCESS_GROUP | win::CREATE_SUSPENDED);
+        command.creation_flags(win::creation_flags(win::HIDE_CHILD_CONSOLE.load(Ordering::SeqCst)));
     }
     command
 }
@@ -1143,6 +1150,20 @@ pub(crate) mod win {
     type Handle = *mut c_void;
     pub(crate) const CREATE_SUSPENDED: u32 = 0x0000_0004;
     pub(crate) const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    /// 콘솔 프로그램 자식에 콘솔 창을 만들지 않는다.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// `hide_child_console_windows` 가 켠다.
+    pub(crate) static HIDE_CHILD_CONSOLE: AtomicBool = AtomicBool::new(false);
+
+    /// 트리로 띄우는 자식의 생성 깃발 — 새 그룹, 멈춘 채, (켰으면) 콘솔 창 없음.
+    pub(crate) fn creation_flags(hide_console: bool) -> u32 {
+        let flags = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED;
+        if hide_console {
+            flags | CREATE_NO_WINDOW
+        } else {
+            flags
+        }
+    }
     /// 작업 개체를 끝낼 때 프로세스들이 받는 종료 코드.
     const TERMINATED_EXIT_CODE: u32 = 1;
     const TH32CS_SNAPTHREAD: u32 = 0x4;
@@ -1322,6 +1343,14 @@ mod tests {
     use super::*;
     use crate::tempdir::TempDir;
     use pm_core::platform::Os;
+
+    /// 콘솔 창 없음 깃발은 켰을 때만 더해지고 새 그룹·멈춘 채 깃발은 그대로다(관리자가 켠다, 엔진은 켜지 않는다).
+    #[cfg(windows)]
+    #[test]
+    fn the_no_console_window_flag_is_added_only_when_asked() {
+        assert_eq!(win::creation_flags(false), 0x0000_0204);
+        assert_eq!(win::creation_flags(true), 0x0800_0204);
+    }
 
     /// 설계 5.1절(Python 3.12.10 `shutil.which`, 실측 17): 끝 `.` 를 떼고 빈 항목을 버린다. 이름이 PATHEXT 확장자로 끝날 때만 이름
     /// 자체가 맨 앞 후보다. 현재 폴더는 후보에 없다(D3). Unix 는 이름 하나다.
