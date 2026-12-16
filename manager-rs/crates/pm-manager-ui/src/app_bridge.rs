@@ -3,7 +3,7 @@
 
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{ApplyDefaults, ApplyFailure, ApplyResult, BridgeError, ConfKeysDocument, ConfValuesDocument,
-                       NewProject, ProjectsResponse, StatusDocument, TagsResponse};
+                       NewProject, ProjectsResponse, StatusDocument};
 use std::rc::Rc;
 
 type Reply<T> = LocalBoxFuture<'static, Result<T, BridgeError>>;
@@ -31,7 +31,6 @@ pub struct AppCalls {
     pub remove_project: Box<dyn Fn(String) -> Reply<ProjectsResponse>>,
     /// `[path, with_board, with_adapters, with_remote]`.
     pub status: Box<dyn Fn(String, bool, bool, bool) -> Reply<StatusDocument>>,
-    pub latest_tags: Box<dyn Fn() -> Reply<TagsResponse>>,
     pub conf_keys: Box<dyn Fn(String) -> Reply<ConfKeysDocument>>,
     pub conf_values: Box<dyn Fn(String) -> Reply<ConfValuesDocument>>,
     pub apply_defaults: Box<dyn Fn() -> Reply<ApplyDefaults>>,

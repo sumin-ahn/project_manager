@@ -24,6 +24,10 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: rustup toolchain install
       - run: cargo test --workspace --locked
+      # 관리자 뒤쪽을 실제 pm 과 맞댄다(시험 전용 PM_BIN 은 뿌리 작업공간이 빌드한 pm, T-1158).
+      - run: |
+          cargo build --locked -p pm-cli
+          PM_BIN="$PWD/target/debug/pm$(if [ "$RUNNER_OS" = Windows ]; then echo .exe; fi)" cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend --test real_pm -- --ignored
       # 엔진 릴리즈 자산과 같은 Linux 정적 빌드(musl)가 평소에도 깨지지 않는지 본다(release-engine.yml 이 릴리즈 때 같은 빌드를 한다).
       - if: runner.os == 'Linux'
         run: rustup target add x86_64-unknown-linux-musl && cargo build --locked --release -p pm-cli --target x86_64-unknown-linux-musl

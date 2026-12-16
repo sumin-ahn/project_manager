@@ -7,7 +7,9 @@ use crate::http::{handle, log_line, HttpLimits, Shared, HTTP_LIMITS};
 use pm_infra::env::Env;
 use std::fmt;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use pm_core::engine_pin::binary_name;
+use pm_core::platform::Os;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -19,15 +21,29 @@ const ADDRESS_PREFIX: &str = "관리자 주소: ";
 /// 연결 받기가 실패했을 때 다시 받기 전 쉬는 시간(파일 핸들이 모자란 동안 같은 실패를 쉬지 않고 되풀이하지 않는다).
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 
-/// 홈의 pm 부르기의 시간 상한 — 읽기(`status`, `conf_keys`)와 `run`.
+/// 홈의 pm 부르기의 시간 상한 — 읽기와 설정 호출(`status`, `conf_keys`, `conf_save`, `delegate_models`, `adapter_accept`,
+/// `upstream_set` 등), `run`, 갱신 두 호출, 새 프로젝트의 단계 하나.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub read: Duration,
     pub run: Duration,
+    pub update: Duration,
+    pub apply: Duration,
 }
 
 impl Limits {
-    pub const DEFAULT: Limits = Limits { read: Duration::from_secs(60), run: Duration::from_secs(600) };
+    pub const DEFAULT: Limits = Limits {
+        read: Duration::from_secs(60),
+        run: Duration::from_secs(600),
+        update: Duration::from_secs(900),
+        apply: Duration::from_secs(300),
+    };
+}
+
+/// 관리자 실행 파일과 같은 폴더의 pm(`pm`, Windows `pm.exe`) — 새 프로젝트를 만드는 실행 파일이다.
+pub fn pm_beside(manager_exe: &Path) -> PathBuf {
+    let folder = manager_exe.parent().unwrap_or(Path::new(""));
+    folder.join(binary_name(Os::CURRENT))
 }
 
 /// 창의 OS 폴더 고르기. 요청 스레드가 부른다. `Ok(None)` 은 취소다.
@@ -55,6 +71,8 @@ pub struct ServerOptions {
     pub limits: Limits,
     /// 창 확인 실행만 준다.
     pub observer: Option<Arc<dyn CallObserver>>,
+    /// 새 프로젝트를 만드는 pm(실행은 `pm_beside(관리자 실행 파일)`).
+    pub new_home_pm: PathBuf,
 }
 
 #[derive(Debug)]
@@ -121,7 +139,7 @@ pub(crate) fn start_with(options: ServerOptions, limits: HttpLimits) -> Result<S
     let listener =
         TcpListener::bind((HOST, options.port)).map_err(|error| StartError { port: options.port, error })?;
     let port = listener.local_addr().map_err(|error| StartError { port: options.port, error })?.port();
-    let backend = Backend::new(options.registry, options.env, options.limits, options.folder_picker);
+    let backend = Backend::new(options.registry, options.env, options.limits, options.folder_picker, options.new_home_pm);
     let shared = Arc::new(Shared { backend, assets: options.assets, port, limits, observer: options.observer });
     let stopping = Arc::new(AtomicBool::new(false));
     let accept = {

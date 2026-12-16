@@ -3,7 +3,7 @@
 //! `pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> [--port <번호>]`. 두 값은 필수다(사용자 등록부를 쓰지 않는다).
 //! 시작하면 표준 출력에 주소 줄 한 줄을 쓰고 신호로 끝날 때까지 돈다. 폴더 고르기 대화는 없다.
 
-use pm_manager_backend::{Assets, Limits, Server, ServerOptions};
+use pm_manager_backend::{pm_beside, Assets, Limits, Server, ServerOptions};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -61,6 +61,14 @@ fn main() -> ExitCode {
             return ExitCode::from(START_EXIT);
         }
     };
+    // 새 프로젝트는 이 실행 파일 옆의 pm 으로 만든다(없으면 적용이 띄우기 전에 거절된다).
+    let new_home_pm = match std::env::current_exe() {
+        Ok(exe) => pm_beside(&exe),
+        Err(error) => {
+            eprintln!("[중단] 실행 파일 자리를 읽지 못했다 ({error})");
+            return ExitCode::from(START_EXIT);
+        }
+    };
     let options = ServerOptions {
         port: arguments.port,
         registry: Some(arguments.registry),
@@ -69,6 +77,7 @@ fn main() -> ExitCode {
         env: pm_infra::env::Env::capture(),
         limits: Limits::DEFAULT,
         observer: None,
+        new_home_pm,
     };
     let server = match Server::start(options) {
         Ok(server) => server,

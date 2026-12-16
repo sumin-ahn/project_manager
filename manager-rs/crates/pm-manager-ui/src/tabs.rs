@@ -15,12 +15,11 @@ use pm_manager_model::{ConfSection, Entry, SettingsEntry};
 
 const TRIGGER: &str = "px-3 py-1 border-b-2 border-transparent data-[state=active]:border-slate-800";
 
-/// 가운데 탭 넷의 값과 이름. 갱신 탭을 열면 최신 태그를 다시 읽는다.
+/// 가운데 탭 넷의 값과 이름.
 const MAIN_TABS: [(&str, &str); 4] = [("status", "현황"), ("settings", "설정"), ("config", "구성"), ("update", "갱신")];
 const STATUS_TAB: &str = "status";
 const SETTINGS_TAB: &str = "settings";
 const CONFIG_TAB: &str = "config";
-const UPDATE_TAB: &str = "update";
 
 /// 탭 단추 하나. Radix 처럼 Ctrl 없는 왼쪽 단추 mousedown 에 고른다.
 #[component]
@@ -42,8 +41,7 @@ pub(crate) fn TabTrigger(active: bool, label: String, testid: Option<String>, on
 #[component]
 pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>, run: Option<ProjectRun>,
                 settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
-                latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>,
-                on_open_update: EventHandler<()>, start_asking: bool) -> Element {
+                update_bridge: UpdateBridge, on_applied: EventHandler<String>, start_asking: bool) -> Element {
     let mut tab = use_signal(|| STATUS_TAB);
     // 새 프로젝트를 적용하면 그 프로젝트의 설정 탭이 열린다(처음 그릴 때와 거짓에서 참이 될 때. 참에서 거짓이 되면 탭은 그대로다).
     use_effect(use_reactive!(|start_asking| {
@@ -68,9 +66,6 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
                             // 고른 탭을 다시 눌러도 바뀌지 않는다(Radix 의 값 바뀜 알림과 같음).
                             if tab() != value {
                                 tab.set(value);
-                                if value == UPDATE_TAB {
-                                    on_open_update.call(());
-                                }
                             }
                         },
                     }
@@ -83,7 +78,7 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
                         // 0.7.10 `diff/node.rs`) 묶음 부품을 식 자리에 둔다.
                         {rsx! {
                             ProjectPanel { key: "{project}", current, light, heavy, remote, settings, settings_bridge,
-                                           on_reload_settings, latest, update_bridge, on_applied, start_asking }
+                                           on_reload_settings, update_bridge, on_applied, start_asking }
                         }}
                     }
                 }
@@ -96,8 +91,7 @@ pub fn MainTabs(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry
 #[component]
 fn ProjectPanel(current: &'static str, light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>,
                 settings: Option<SettingsEntry>, settings_bridge: SettingsBridge, on_reload_settings: EventHandler<String>,
-                latest: Option<String>, update_bridge: UpdateBridge, on_applied: EventHandler<String>,
-                start_asking: bool) -> Element {
+                update_bridge: UpdateBridge, on_applied: EventHandler<String>, start_asking: bool) -> Element {
     let mut adapter_conf = use_signal(|| None::<ConfSection>);
     rsx! {
         if current == STATUS_TAB {
@@ -109,7 +103,7 @@ fn ProjectPanel(current: &'static str, light: Option<Entry>, heavy: Option<Entry
         } else if current == CONFIG_TAB {
             ConfigTab { remote }
         } else {
-            UpdateTab { light, latest, adapter_conf: adapter_conf(), bridge: update_bridge, on_applied }
+            UpdateTab { light, adapter_conf: adapter_conf(), bridge: update_bridge, on_applied }
         }
     }
 }

@@ -91,23 +91,6 @@
       "readonly": false
     },
     {
-      "key": "runtime.py",
-      "group": "runtime",
-      "label": "파이썬 실행 파일",
-      "description": "엔진을 실행할 파이썬입니다(예: python3, Windows 는 py -3.12). 첫 설치 때 실행해 보고 채웁니다.",
-      "default": null,
-      "unset": "운영체제 기본 파이썬(python3, Windows 는 py -3)을 씁니다.",
-      "required": true,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": null,
-      "readonly": false
-    },
-    {
       "key": "qa.platforms",
       "group": "runtime",
       "label": "테스트할 운영체제 목록",

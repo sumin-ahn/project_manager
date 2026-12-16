@@ -148,7 +148,7 @@ mod status_call {
 
     #[test]
     fn a_copy_that_never_answers_hits_the_timeout() {
-        let limits = pm_manager_backend::Limits { read: Duration::from_secs(1), run: Duration::from_secs(1) };
+        let limits = pm_manager_backend::Limits { read: Duration::from_secs(1), run: Duration::from_secs(1), ..pm_manager_backend::Limits::DEFAULT };
         let server = TestServer::start_with("status-timeout", limits, None);
         let home = server.home("demo");
         home.script(json!({"": {"sleep_ms": 20_000}}));

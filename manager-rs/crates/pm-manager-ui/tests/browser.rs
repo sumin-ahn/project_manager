@@ -7,14 +7,13 @@ use futures::channel::oneshot;
 use pm_manager_model::{folder_name, AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyResult, ApplyStep,
                        BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
                        ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, SettingsEntry,
-                       StatusDocument, TagsResponse, VerifyEffective, VerifySource};
+                       StatusDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{AdapterMatrix, AdapterSection, AppBridge, AppCalls, AppView, ConfigTab, MainTabs, NewProjectDialog, Outcome,
                     ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls, SettingsTab,
                     SlotRowActions, SlotTableAllocate, StatusTab, Subscription, TaskRowActions, TaskTabs, UpdateBridge, UpdateCalls,
                     UpdateTab};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 
@@ -134,15 +133,12 @@ fn fixture_tabs() -> Element { task_tabs(fixture()) }
 fn linked_tabs() -> Element { task_tabs(held_by_live(1)) }
 fn many_tabs() -> Element { task_tabs(held_by_live(2)) }
 
-static UPDATE_OPENED: AtomicUsize = AtomicUsize::new(0);
-
 fn main_tabs() -> Element {
     let settings_bridge = use_hook(fake_settings_bridge);
     let update_bridge = use_hook(fake_update_bridge);
     rsx! {
         MainTabs { light: None, heavy: None, remote: None, run: None, settings: None, settings_bridge,
-                   on_reload_settings: move |_| {}, latest: None, update_bridge, on_applied: move |_| {},
-                   on_open_update: move |_| { UPDATE_OPENED.fetch_add(1, Ordering::SeqCst); }, start_asking: false }
+                   on_reload_settings: move |_| {}, update_bridge, on_applied: move |_| {}, start_asking: false }
     }
 }
 
@@ -263,7 +259,7 @@ async fn task_holding_many_slots_shows_all_and_their_count() {
 }
 
 #[wasm_bindgen_test]
-async fn opening_update_tab_asks_for_latest_tags_once() {
+async fn opening_update_tab_selects_it() {
     let root = mount(main_tabs);
     settle().await;
     let tabs = root.query_selector_all(r#"[role="tab"]"#).expect("선택자");
@@ -275,7 +271,6 @@ async fn opening_update_tab_asks_for_latest_tags_once() {
     update.dispatch_event(&web_sys::MouseEvent::new_with_mouse_event_init_dict("mousedown", &init).expect("사건"))
         .expect("보내기");
     settle().await;
-    assert_eq!(UPDATE_OPENED.load(Ordering::SeqCst), 1);
     assert_eq!(update.get_attribute("aria-selected").as_deref(), Some("true"));
     assert_eq!(update.get_attribute("data-state").as_deref(), Some("active"));
 }
@@ -854,9 +849,9 @@ fn two_projects() -> Element {
                  "다른 프로젝트" }
         MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings, settings_bridge,
                    on_reload_settings: move |path: String| RELOADED.with(|reloaded| reloaded.borrow_mut().push(path)),
-                   latest: Some("v2.0.0".to_string()), update_bridge,
+                   update_bridge,
                    on_applied: move |path: String| APPLIED.with(|applied| applied.borrow_mut().push(path)),
-                   on_open_update: move |_| {}, start_asking: false }
+                   start_asking: false }
     }
 }
 
@@ -1143,7 +1138,7 @@ fn conf_values(pairs: &[(&str, &str)]) -> ConfValues {
 
 /// `SettingsTab.test.tsx` 의 VALUES.
 fn demo_values() -> ConfValues {
-    conf_values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"),
+    conf_values(&[("qa.live.cmd", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"),
                   ("nope.nope", "1"), ("upstream.path", "/projects/framework"), ("delegate.developer.harness", "claude")])
 }
 
@@ -1151,7 +1146,7 @@ fn demo_values() -> ConfValues {
 fn demo_conf() -> ConfSection {
     serde_json::from_value(serde_json::json!({
         "ctx_budget": {"claude": {"status": "error", "reason": "claude 기록 없음"}},
-        "missing_required": ["runtime.py"],
+        "missing_required": ["qa.live.cmd"],
         "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
         "unknown": ["nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
@@ -1345,7 +1340,7 @@ fn save_call(updates: serde_json::Value) -> (String, serde_json::Value) {
 #[wasm_bindgen_test]
 async fn save_sends_changed_keys_then_shows_the_reread_value() {
     let mut start = scene(demo_values());
-    start.after_reload = Some(conf_values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "77")]));
+    start.after_reload = Some(conf_values(&[("qa.live.cmd", "python3"), ("ctx.checkpoint_at_pct", "77")]));
     reset_settings(start);
     let root = mount(settings_app);
     settle().await;
@@ -1423,7 +1418,7 @@ async fn model_list_is_fetched_on_press_and_becomes_the_choices() {
 /// SettingsTab 28 — 변형이 없는 모델이면 없음을 보이고 그 값을 지움으로 둔다(저장하면 null).
 #[wasm_bindgen_test]
 async fn model_without_variants_clears_the_reasoning_value() {
-    reset_settings(scene(conf_values(&[("runtime.py", "python3"), ("delegate.developer.harness", "opencode"),
+    reset_settings(scene(conf_values(&[("qa.live.cmd", "python3"), ("delegate.developer.harness", "opencode"),
                                        ("delegate.developer.model", "glm"), ("delegate.developer.reasoning", "high")])));
     MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(DelegateModelsDocument {
         models: vec!["glm".to_string(), "ornith".to_string()],
@@ -1437,7 +1432,7 @@ async fn model_without_variants_clears_the_reasoning_value() {
     click(&root, "save").await;
     assert_eq!(settings_calls().last().cloned(), Some(save_call(serde_json::json!({"delegate.developer.reasoning": null}))));
     // 지울 값이 없으면(생각 깊이 줄 없음) 없음만 서고 편집 값이 생기지 않는다.
-    reset_settings(scene(conf_values(&[("runtime.py", "python3"), ("delegate.developer.harness", "opencode"),
+    reset_settings(scene(conf_values(&[("qa.live.cmd", "python3"), ("delegate.developer.harness", "opencode"),
                                        ("delegate.developer.model", "glm")])));
     MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(DelegateModelsDocument {
         models: vec!["glm".to_string(), "ornith".to_string()],
@@ -1685,7 +1680,7 @@ fn conf_section(value: serde_json::Value) -> ConfSection {
 /// `demo_conf` 에 압축 한도 기록만 바꾼 판정 절.
 fn conf_with_budget(ctx_budget: serde_json::Value) -> ConfSection {
     let mut value = serde_json::json!({
-        "missing_required": ["runtime.py"],
+        "missing_required": ["qa.live.cmd"],
         "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
         "unknown": ["nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
@@ -1722,7 +1717,7 @@ async fn nav_shows_one_group_and_upstream_has_its_own_section() {
     assert_eq!(text_of(&root, "nav-marks-runtime"), "1");
     assert_eq!(text_of(&root, &format!("nav-marks-{}", pm_manager_model::EXTRA_GROUP)), "2");
     assert!(!has(&root, "nav-marks-ctx") && has(&root, "nav-ctx"));
-    assert!(has(&root, "group-runtime") && has(&root, "conf-runtime.py"));
+    assert!(has(&root, "group-runtime") && has(&root, "conf-qa.live.cmd"));
     assert!(!has(&root, "conf-ctx.checkpoint_at_pct"));
     assert!(has_class(&by_testid(&root, "nav-runtime"), "bg-slate-100"));
     click(&root, "nav-ctx").await;
@@ -1747,7 +1742,7 @@ async fn reset_button_stands_on_nonstandard_rows_only() {
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: strings(&[".claude/settings.json 다시 그림"]) })));
     let root = mount(settings_app);
     settle().await;
-    assert!(has(&root, "conf-runtime.py"));
+    assert!(has(&root, "conf-qa.live.cmd"));
     assert_eq!(buttons_named(&root, "기본값으로"), 0);
     click(&root, "nav-ctx").await;
     assert_eq!(buttons_named(&root, "기본값으로"), 1);
@@ -1824,13 +1819,13 @@ async fn applied_lines_fill_one_result_box_without_alert() {
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult {
         applied: strings(&[".claude/agents/architect.md 다시 그림"]) })));
     click(&root, "nav-runtime").await;
-    change(&root, r#"input[aria-label="runtime.py"]"#, "python3.12", "input").await;
+    change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.12", "input").await;
     click(&root, "save").await;
     assert_eq!(count(&root, "settings-command"), 1);
     assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/agents/architect.md 다시 그림");
     assert!(!has(&root, "settings-note"));
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
-    change(&root, r#"input[aria-label="runtime.py"]"#, "python3.13", "input").await;
+    change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.13", "input").await;
     click(&root, "save").await;
     assert!(!has(&root, "settings-command") && has(&root, "save"));
     assert_eq!(settings_calls().len(), 3);
@@ -2116,18 +2111,21 @@ async fn engine_written_keys_have_no_checkbox() {
 /// 다른 절로 옮겨도 켠 채다. 접혔던 행이 앞에 끼어도 칸은 제 키의 행에 남는다(초점을 둔 칸이 다른 키로 넘어가지 않는다).
 #[wasm_bindgen_test]
 async fn unset_rows_fold_into_one_line_until_shown() {
-    reset_settings(scene(demo_with(&[("qa.live.cmd", "make live")])));
+    // 접혔던 행이 값 있는 두 행 사이에 끼도록 project 절(이름·한 줄 소개·날짜 차례)에서 본다 — Rust 키 표의 runtime 절에는 값 있는
+    // 행 앞에 올 실명 키가 없다(runtime.py 가 빠졌다, T-1158).
+    reset_settings(scene(demo_with(&[("project.name", "demo"), ("project.date", "2026-12-16")])));
     let root = mount(settings_app);
     settle().await;
-    assert!(has(&root, "conf-runtime.py") && has(&root, "conf-qa.live.cmd") && !has(&root, "conf-qa.platforms"));
-    assert_eq!(text_of(&root, "folded-runtime"), "설정 안 함 1개 숨김");
-    let live = r#"input[aria-label="qa.live.cmd"]"#;
-    find(&root, live).focus().expect("초점");
+    click(&root, "nav-project").await;
+    assert!(has(&root, "conf-project.name") && has(&root, "conf-project.date") && !has(&root, "conf-project.tagline"));
+    assert_eq!(text_of(&root, "folded-project"), "설정 안 함 1개 숨김");
+    let date = r#"input[aria-label="project.date"]"#;
+    find(&root, date).focus().expect("초점");
     click(&root, "show-unset").await;
-    assert!(has(&root, "conf-qa.platforms") && !has(&root, "folded-runtime"));
+    assert!(has(&root, "conf-project.tagline") && !has(&root, "folded-project"));
     let active = web_sys::window().expect("창").document().expect("문서").active_element().expect("초점 요소");
-    assert_eq!(active.get_attribute("aria-label").as_deref(), Some("qa.live.cmd"), "{}", root.inner_html());
-    assert_eq!(value_of(&root, live), "make live");
+    assert_eq!(active.get_attribute("aria-label").as_deref(), Some("project.date"), "{}", root.inner_html());
+    assert_eq!(value_of(&root, date), "2026-12-16");
     click(&root, "show-unset").await;
     click(&root, "nav-delegate").await;
     assert!(has(&root, "unit-delegate.developer"));
@@ -2528,14 +2526,13 @@ fn one_project_tabs() -> Element {
     let entry = Some(Entry { status: Some(document), ..Default::default() });
     rsx! {
         MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings: settings(), settings_bridge,
-                   latest: None, update_bridge, on_applied: move |_| {}, start_asking: false,
+                   update_bridge, on_applied: move |_| {}, start_asking: false,
                    on_reload_settings: move |path: String| {
                        RELOADED.with(|reloaded| reloaded.borrow_mut().push(path));
                        if let Some(values) = SCENE.with(|slot| slot.borrow().as_ref().and_then(|scene| scene.after_reload.clone())) {
                            settings.set(Some(settings_entry(values)));
                        }
-                   },
-                   on_open_update: move |_| {} }
+                   } }
     }
 }
 
@@ -2699,7 +2696,7 @@ async fn later_success_clears_alert_marks_and_manual_entry() {
     let flag = r#"input[aria-label="qa.platforms 직접 정함"]"#;
     toggle(&root, "qa.platforms").await;
     assert!(checked(&root, flag));
-    change(&root, r#"input[aria-label="runtime.py"]"#, "python3.12", "input").await;
+    change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.12", "input").await;
     click(&root, "save").await;
     assert!(!checked(&root, flag), "저장 성공 뒤 직접 정함 표");
     MODELS_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
@@ -2782,7 +2779,7 @@ fn document_row() -> serde_json::Value {
 }
 
 fn adapter_reply(files: Vec<serde_json::Value>) -> AdapterResponse {
-    serde_json::from_value(serde_json::json!({"source": "/projects/framework", "files": files,
+    serde_json::from_value(serde_json::json!({"source": "pm v2.0.0", "files": files,
                                               "conf": latest_conf(serde_json::json!(["qa.platforms"]))}))
         .expect("어댑터 절 응답")
 }
@@ -2810,9 +2807,9 @@ fn reset_update(document: StatusDocument) {
     ACCEPT_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(CommandResult {
         rc: 0, stdout: "✓ 어댑터 config 수용: .claude/settings.json (백업 …)".to_string(), stderr: String::new() })));
     let matrix: AdapterMatrixDocument = serde_json::from_value(serde_json::json!({
-        DEMO: {"source": "/projects/framework", "files": [adapter_json()["files"][0].clone(), document_row()],
+        DEMO: {"source": "pm v2.0.0", "files": [adapter_json()["files"][0].clone(), document_row()],
                "conf": latest_conf(serde_json::json!(["qa.platforms"]))},
-        "/projects/other": {"source": "/projects/framework", "files": [edited_row(), document_row()],
+        "/projects/other": {"source": "pm v2.0.0", "files": [edited_row(), document_row()],
                             "conf": latest_conf(serde_json::json!(["qa.platforms"]))}})).expect("전체 보기");
     MATRIX_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(matrix)));
     UPDATE_DOCUMENT.with(|slot| *slot.borrow_mut() = Some(document));
@@ -2870,7 +2867,7 @@ fn fake_update_bridge() -> UpdateBridge {
     })
 }
 
-/// 갱신 탭 하나 — 실행 값 자리 안에서 띄운다. 최신 태그는 v2.0.0 이고 적용 뒤 다시 읽기는 경로를 적는다.
+/// 갱신 탭 하나 — 실행 값 자리 안에서 띄운다. 적용 뒤 다시 읽기는 경로를 적는다.
 fn update_app() -> Element {
     let document = use_hook(|| UPDATE_DOCUMENT.with(|slot| slot.borrow().clone()).expect("시험 준비(reset_update)가 문서를 정한다"));
     let bridge = use_hook(fake_update_bridge);
@@ -2878,7 +2875,7 @@ fn update_app() -> Element {
     let light = Some(Entry { status: Some(document), ..Default::default() });
     rsx! {
         ProjectRunProvider { run: Some(run),
-            UpdateTab { light, latest: Some("v2.0.0".to_string()), adapter_conf: None, bridge,
+            UpdateTab { light, adapter_conf: None, bridge,
                         on_applied: move |path: String| APPLIED.with(|applied| applied.borrow_mut().push(path)) }
         }
     }
@@ -2929,6 +2926,23 @@ async fn preview_shows_every_engine_line_and_marks_two() {
     assert!(by_testid(&root, "update-rc").class_name().contains("text-slate-600"));
     assert!(!by_testid(&root, "update-rc").class_name().contains("text-red-600"));
     assert!(applied().is_empty());
+}
+
+/// 갱신 호출이 시간 상한에 걸리면 실패 글 아래에 끊기 전까지 받은 출력이 보인다(T-1158 P-7). 다른 종류의 실패에는 그 칸이 없다.
+#[wasm_bindgen_test]
+async fn a_timed_out_update_shows_the_output_received_before_the_cut() {
+    reset_update(fixture());
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(BridgeError {
+        kind: "timeout".to_string(), message: "900초 안에 응답이 없다: pm update --dry-run".to_string(),
+        stderr: "실행 파일 받기: https://e.invalid/pm\n".to_string(), rc: None })));
+    let root = mount(update_app);
+    settle().await;
+    click(&root, "update-preview").await;
+    assert_eq!(alert_text(&root).as_deref(), Some("갱신 호출이 실패했다 — 900초 안에 응답이 없다: pm update --dry-run"));
+    assert!(text_of(&root, "received-output").contains("실행 파일 받기: https://e.invalid/pm"), "{}", root.inner_html());
+    PREVIEW_REPLY.with(|slot| *slot.borrow_mut() = Some(Err(failure("engine", "글", "표준 오류"))));
+    click(&root, "update-preview").await;
+    assert!(!has(&root, "received-output"), "{}", root.inner_html());
 }
 
 /// UpdateTab 7 — 실패는 rc 와 원문 그대로다.
@@ -3098,7 +3112,7 @@ async fn adapter_section_reads_only_on_load() {
     click(&root, "adapter-load").await;
     assert_eq!(update_calls(), [("adapters".to_string(), serde_json::json!([DEMO]))]);
     assert_eq!(CONF_LOADED.with(|loaded| loaded.borrow().len()), 1);
-    assert!(text_of(&root, "adapter-section").contains("소스 /projects/framework"));
+    assert!(text_of(&root, "adapter-section").contains("소스 pm v2.0.0"));
 }
 
 /// AdapterSection 2 — 인스턴스 소유 문서는 소유와 상태만 보인다(거리 칸이 없다).
@@ -3311,7 +3325,7 @@ async fn matrix_reads_only_on_press_and_fills_file_by_project_cells() {
 async fn one_failed_project_leaves_the_other_cells() {
     reset_update(fixture());
     let matrix: AdapterMatrixDocument = serde_json::from_value(serde_json::json!({
-        DEMO: {"source": "/projects/framework", "files": [adapter_json()["files"][0].clone(), document_row()],
+        DEMO: {"source": "pm v2.0.0", "files": [adapter_json()["files"][0].clone(), document_row()],
                "conf": latest_conf(serde_json::json!(["qa.platforms"]))},
         "/projects/other": {"error": {"kind": "old-generation", "message": "먼저 갱신하라.", "stderr": "", "rc": 2}}}))
         .expect("전체 보기");
@@ -3344,7 +3358,7 @@ async fn matrix_load_stays_off_while_loading_and_close_calls_back() {
     assert!(has(&root, "cell-demo-.claude/settings.json"));
     // 다음 읽기가 답을 받으면 알림은 걷힌다. 프로젝트 오류 칸의 안내는 표준 오류가 있으면 그것이다.
     let matrix: AdapterMatrixDocument = serde_json::from_value(serde_json::json!({
-        DEMO: {"source": "/projects/framework", "files": [adapter_json()["files"][0].clone()],
+        DEMO: {"source": "pm v2.0.0", "files": [adapter_json()["files"][0].clone()],
                "conf": latest_conf(serde_json::json!([]))},
         "/projects/other": {"error": {"kind": "old-generation", "message": "먼저 갱신하라.", "stderr": "[중단] 소스 미해소", "rc": 2}}}))
         .expect("전체 보기");
@@ -3360,7 +3374,7 @@ async fn matrix_load_stays_off_while_loading_and_close_calls_back() {
 
 fn project_list_app() -> Element {
     rsx! {
-        ProjectList { projects: Vec::new(), light: Default::default(), tags: None, selected: None, list_error: None,
+        ProjectList { projects: Vec::new(), light: Default::default(), selected: None, list_error: None,
                       on_select: move |_| {}, on_open_matrix: move |_| CLOSED.with(|opened| opened.set(opened.get() + 1)),
                       on_new: move |_| {}, on_add: move |_| {}, on_remove: move |_| {} }
     }
@@ -3567,7 +3581,7 @@ async fn later_load_failure_keeps_the_last_adapter_reading() {
     assert_eq!(alert_text(&root).as_deref(), Some("어댑터 판정을 읽지 못했습니다. 시간 초과"));
     let alert = find(&root, r#"[role="alert"]"#);
     assert!(alert.query_selector("span").expect("선택자").is_none(), "빈 표준 오류 칸이 섰다");
-    assert!(has(&root, "adapter-.claude/settings.json") && text_of(&root, "adapter-section").contains("소스 /projects/framework"));
+    assert!(has(&root, "adapter-.claude/settings.json") && text_of(&root, "adapter-section").contains("소스 pm v2.0.0"));
 }
 
 // ── App 과 새 프로젝트 대화 (T-1112, `App.test.tsx`·`NewProjectDialog.test.tsx`·`api.test.tsx`) ─────────────────
@@ -3795,19 +3809,6 @@ fn app_calls(shared: &Rc<FakeApp>) -> AppCalls {
                 let status = fake.status.borrow().clone();
                 let answer = status(&path, with_board, with_remote, earlier);
                 fake.answer("status", answer)
-            }
-        }),
-        latest_tags: Box::new({
-            let fake = fake();
-            move || {
-                if !fake.alive() {
-                    return forever();
-                }
-                fake.record_call(&Call::LatestTags);
-                let tags: TagsResponse = serde_json::from_value(serde_json::json!({
-                    "projects": { DEMO: { "upstream": "/projects/upstream.git" } },
-                    "upstreams": { "/projects/upstream.git": { "tag": "v2.0.0" } } })).expect("태그 답");
-                fake.answer("latest_tags", Ok(tags))
             }
         }),
         conf_keys: Box::new({
@@ -4352,6 +4353,20 @@ async fn new_project_failure_with_steps_shows_alert_and_log() {
     assert!(fake.handed.borrow().is_empty());
 }
 
+/// 시간 초과로 끊긴 단계가 그때까지 받은 출력(오류의 `stderr` 칸)은 경고 아래에 보인다(T-1158 P-7).
+#[wasm_bindgen_test]
+async fn new_project_timeout_shows_the_output_received_before_the_cut() {
+    let fake = FakeApp::new();
+    let error = BridgeError { stderr: "✓ 보드 만들기\n".to_string(), ..bridge_error("timeout", "300초 안에 응답이 없다", None) };
+    *fake.apply.borrow_mut() = Err(ApplyFailure { error, steps: vec![step("import", 0, "✓ 복사", "")] });
+    let root = mount_dialog(&fake).await;
+    press_app(&root, "폴더 선택").await;
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert_eq!(alerts(&root), ["적용이 거부됐다 — 300초 안에 응답이 없다"]);
+    assert!(text_of(&root, "received-output").contains("✓ 보드 만들기"), "{}", root.inner_html());
+}
+
 /// 대화의 폴더 고르기가 실패하면 조용히 넘어가지 않고 경고가 선다(React 와 다른 점 4). 다시 골라 성공하면 경고가 걷힌다.
 #[wasm_bindgen_test]
 async fn new_project_choose_error_shows_the_alert() {
@@ -4383,18 +4398,19 @@ async fn new_project_blank_or_feff_prefix_goes_without_asking() {
 
 // ── App.test.tsx ──
 
-/// App:77 — 목록 1회, 가벼운 절은 등록 프로젝트 전부, 최신 태그·원격 대조 1회, 고른 프로젝트의 무거운 절 1회. 배지와 점이 선다.
+/// App:77 — 목록 1회, 가벼운 절은 등록 프로젝트 전부, 원격 대조 1회, 고른 프로젝트의 무거운 절 1회. 점이 서고 갱신 배지는 없다
+/// (최신 태그를 고르는 엔진 호출이 없다, T-1158).
 #[wasm_bindgen_test]
-async fn app_start_reads_list_once_light_for_all_and_tags_once() {
+async fn app_start_reads_list_once_and_light_for_all() {
     let fake = FakeApp::new();
     *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
     let root = mount_app(&fake).await;
     assert!(has(&root, "project-demo") && has(&root, "project-other"));
-    assert_eq!((fake.count("list_projects"), fake.count("latest_tags")), (1, 1));
+    assert_eq!(fake.count("list_projects"), 1);
     assert_eq!((fake.light_reads(DEMO), fake.light_reads(OTHER), fake.all_light_reads()), (1, 1, 2));
     assert_eq!((fake.heavy_reads(DEMO), fake.heavy_reads(OTHER)), (1, 0));
     assert_eq!((fake.status_reads(DEMO, false, true), fake.status_reads(OTHER, false, true)), (1, 1));
-    assert!(root.text_content().expect("글").contains("갱신 있음 ↑"));
+    assert!(!root.text_content().expect("글").contains("갱신 있음"));
     assert_eq!(by_testid(&root, "dot-demo").get_attribute("data-dot").as_deref(), Some("orange"));
     // 알림 구독은 앱이 사는 동안 하나이고 끊지 않는다(React 와 다른 점 1).
     tick(&fake).await;
@@ -4576,15 +4592,14 @@ async fn app_one_project_failure_keeps_other_rows() {
     assert!(!text_of(&root, "project-demo").contains("먼저 갱신") && text_of(&root, "project-demo").contains("v1.7.13"));
 }
 
-/// App:270 — 새로고침은 고른 프로젝트의 가벼운 절·무거운 절·원격 대조·설정 두 조회와 최신 태그를 다시 돈다.
+/// App:270 — 새로고침은 고른 프로젝트의 가벼운 절·무거운 절·원격 대조·설정 두 조회를 다시 돈다.
 #[wasm_bindgen_test]
 async fn app_refresh_button_rereads_the_selected_project() {
     let fake = FakeApp::new();
     let root = mount_app(&fake).await;
-    assert_eq!((fake.count("latest_tags"), fake.count("conf_keys"), fake.status_reads(DEMO, false, true)), (1, 1, 1));
+    assert_eq!((fake.count("conf_keys"), fake.status_reads(DEMO, false, true)), (1, 1));
     press_app(&root, "새로고침").await;
-    assert_eq!((fake.count("latest_tags"), fake.status_reads(DEMO, false, true), fake.light_reads(DEMO), fake.heavy_reads(DEMO)),
-               (2, 2, 2, 2));
+    assert_eq!((fake.status_reads(DEMO, false, true), fake.light_reads(DEMO), fake.heavy_reads(DEMO)), (2, 2, 2));
     assert_eq!(fake.count("conf_keys"), 2);
 }
 
@@ -4621,14 +4636,13 @@ async fn app_save_rereads_values_and_verdicts() {
     assert_eq!(value_of(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#), "76");
 }
 
-/// App:339 — 갱신 탭을 열면 최신 태그만 다시 읽는다(가벼운 절은 그대로).
+/// App:339 — 갱신 탭을 여는 것만으로는 아무것도 다시 읽지 않는다(가벼운 절은 그대로, 최신 태그 조회는 없다).
 #[wasm_bindgen_test]
-async fn app_opening_update_tab_reads_tags() {
+async fn app_opening_update_tab_reads_nothing_more() {
     let fake = FakeApp::new();
     let root = mount_app(&fake).await;
     press_main_tab(&root, "갱신").await;
     settle_app().await;
-    assert_eq!(fake.count("latest_tags"), 2);
     assert!(has(&root, "UpdateTab"));
     assert_eq!(fake.light_reads(DEMO), 1);
 }
@@ -5180,7 +5194,6 @@ async fn app_production_wiring_reads_over_http_and_rereads_on_event() {
         .expect("시험 자료 넣기");
     fake_fetch("(path) => path === '/api/list_projects' ? '{\"projects\": [{\"path\": \"/projects/demo\", \"name\": \"demo\"}]}' \
                : path === '/api/status' ? globalThis.__statusFixture \
-               : path === '/api/latest_tags' ? '{\"projects\": {}, \"upstreams\": {}}' \
                : path === '/api/conf_values' ? '{\"values\": {}}' : '{\"error\": {\"kind\": \"invalid-path\", \"message\": \"없음\", \
                \"stderr\": \"\", \"rc\": 2}}'");
     js("globalThis.__opened = []; globalThis.__RealEventSource = globalThis.__RealEventSource || globalThis.EventSource; \

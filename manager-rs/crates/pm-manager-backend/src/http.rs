@@ -379,6 +379,7 @@ mod tests {
             env: pm_infra::env::Env::from_pairs([("HOME", "/nonexistent")]),
             limits: Limits::DEFAULT,
             observer: None,
+            new_home_pm: std::env::temp_dir().join("pm"),
         };
         let limits = HttpLimits { deadline: Duration::from_millis(300), head_max: 64 };
         let server = start_with(options, limits).expect("서버");

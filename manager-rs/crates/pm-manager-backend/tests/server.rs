@@ -34,6 +34,7 @@ mod http_rules {
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
             observer: None,
+            new_home_pm: root.0.join("manager").join("pm"),
         };
         let fixed = pm_manager_backend::Server::start(options).expect("고정 포트");
         assert_eq!(fixed.port(), free);
@@ -47,6 +48,7 @@ mod http_rules {
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
             observer: None,
+            new_home_pm: root.0.join("manager").join("pm"),
         };
         let refused = pm_manager_backend::Server::start(taken).err().expect("이미 쓰는 포트");
         assert!(refused.to_string().starts_with(&format!("관리자 서버를 127.0.0.1:{free} 에 열지 못했다 (")), "{refused}");
@@ -210,27 +212,10 @@ mod http_rules {
     #[test]
     fn an_unknown_name_is_refused_with_a_reason() {
         let server = TestServer::start("unknown-name");
-        for name in ["rm_rf", "upstream_show", "ctx_capacity", "_projects", "a/b", ""] {
+        for name in ["rm_rf", "upstream_show", "latest_tags", "ctx_capacity", "_projects", "a/b", ""] {
             let response = server.post(name, json!([]));
             assert_eq!(response, json!({"error": {"kind": "not-allowed",
                 "message": format!("화면이 부르는 브리지 이름이 아니다: '{name}'"), "stderr": "", "rc": 2}}), "{name}");
-        }
-    }
-
-    /// 아직 Rust 뒤쪽이 실행하지 않는 이름 열둘은 부르지 않고 거절한다(쓰기 이름이어도 키를 잡지 않아 알림이 없다).
-    #[test]
-    fn the_names_served_later_are_refused_without_running() {
-        let server = TestServer::start("not-yet");
-        let cases = [
-            ("latest_tags", json!([])), ("adapter_matrix", json!([])), ("apply_defaults", json!([])),
-            ("conf_save", json!(["/p", {}])), ("conf_reset", json!(["/p", "k"])), ("delegate_models", json!(["/p", "claude"])),
-            ("upstream_set", json!(["/p", "/u"])), ("update_preview", json!(["/p"])), ("update_apply", json!(["/p"])),
-            ("adapters", json!(["/p"])), ("adapter_accept", json!(["/p", "f"])),
-            ("apply_new", json!(["/d", "claude", "", "", "", "", "/u", ""])),
-        ];
-        for (name, args) in cases {
-            assert_eq!(server.post(name, args), json!({"error": {"kind": "not-allowed",
-                "message": format!("이 이름은 아직 Rust 뒤쪽에 없다: '{name}'"), "stderr": "", "rc": 2}}), "{name}");
         }
     }
 
@@ -568,7 +553,7 @@ mod event_stream {
         server.post("run", json!([home.path(), ["whoami"]]));
         assert_eq!(next_data(&mut stream), format!("data: {event}\n"), "허용 밖 run 도 실행에 들어간 쓰기라 알린다");
         server.post("status", json!([home.path(), "no", false, false]));
-        server.post("conf_save", json!([home.path(), {}]));
+        server.post("conf_save", json!([home.path()]));
         server.post("run", json!([format!("{}x", home.path()), ["repo", "list"]]));
         let other = json!({"name": "run", "path": format!("{}x", home.path())}).to_string();
         assert_eq!(next_data(&mut stream), format!("data: {other}\n"), "거절한 요청은 알림이 없다");

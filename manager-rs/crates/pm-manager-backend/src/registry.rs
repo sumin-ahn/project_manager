@@ -47,7 +47,7 @@ pub(crate) struct Registry<'a> {
 }
 
 /// `~` 풀기(Python `Path(value).expanduser()`). 홈을 정하지 못하면 F14.
-fn expanded(os: Os, env: &Env, value: &str) -> Result<String, Failure> {
+pub(crate) fn expanded(os: Os, env: &Env, value: &str) -> Result<String, Failure> {
     match expanduser_text(os, env, &SystemPasswd, value) {
         Ok(Expansion::Path(path)) => Ok(path),
         Ok(Expansion::NoHome) => Err(unresolvable(value, "~ 의 홈 폴더를 정하지 못했다")),
@@ -56,7 +56,7 @@ fn expanded(os: Os, env: &Env, value: &str) -> Result<String, Failure> {
 }
 
 /// 항목을 경로 마디로 다시 이은 글(`.` 마디, 겹친 구분자, 끝 구분자를 뺀다. 빈 글은 `.`).
-fn rejoined(entry: &str) -> String {
+pub(crate) fn rejoined(entry: &str) -> String {
     let path: PathBuf = Path::new(entry).components().filter(|part| *part != Component::CurDir).collect();
     let text = display(&path);
     if text.is_empty() { CURRENT_FOLDER.to_string() } else { text }

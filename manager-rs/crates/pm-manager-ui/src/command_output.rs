@@ -3,6 +3,21 @@
 
 use crate::run::Outcome;
 use dioxus::prelude::*;
+use pm_manager_model::{BridgeError, ErrorKind};
+
+/// 시간 상한에 걸려 끊긴 호출이 그때까지 받은 출력(뒤쪽이 오류의 `stderr` 칸에 싣는다). 다른 오류이거나 받은 것이 없으면 그리지 않는다.
+#[component]
+pub fn ReceivedOutput(failure: BridgeError) -> Element {
+    if failure.kind != ErrorKind::Timeout.as_str() || failure.stderr.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { "data-testid": "received-output", class: "space-y-1",
+            p { class: "text-[11px] text-slate-500", "끊기 전까지 받은 출력" }
+            pre { class: "whitespace-pre-wrap bg-slate-50 p-2 font-mono text-[11px]", "{failure.stderr}" }
+        }
+    }
+}
 
 #[component]
 pub fn CommandOutput(outcome: Option<Outcome>) -> Element {

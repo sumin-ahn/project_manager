@@ -40,7 +40,7 @@ fn instance_row() -> Value {
 }
 
 fn response(files: Vec<Value>) -> Value {
-    json!({"source": "/projects/framework", "files": files, "conf": conf()})
+    json!({"source": "pm v2.0.0", "files": files, "conf": conf()})
 }
 
 fn read_response(value: Value) -> AdapterResponse {
