@@ -3,8 +3,8 @@
 //! Python `test_domain_freshness.py` 의 CLI 시험(1353·1373·1394·1468·1504)과 측정 V01~V08·V11·V13 꼴의 출력 바이트다. 홈 뿌리가
 //! git 저장소이고 소유 저장소는 `self` 다. 출력 경로는 홈 기준 `/` 경로(`as_posix`)다.
 
-mod common;
-mod logadr_support;
+use crate::common;
+use crate::logadr_support;
 
 use logadr_support::*;
 

@@ -1,7 +1,7 @@
 //! 실제 실행 파일 `pm local-conf --keys [--json]` 시험(R3-06 설계 5.3절·D12): 홈을 찾지 않고 어느 폴더에서나 같은 바이트를 낸다.
 //! 표와 JSON 의 내용은 `pm_core::conf_keys::tests` 가 본다.
 
-mod common;
+use crate::common;
 
 use common::{hermetic, Run, Tmp};
 use pm_core::conf_keys::{key_registry_json, render_key_table};

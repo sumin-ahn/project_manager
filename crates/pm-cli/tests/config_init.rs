@@ -2,8 +2,7 @@
 //! 카드를 그린다. 기록 읽기·카드 자리 확인은 board init 앞이라 거절이면 홈이 그대로다(D20). 그리기 오류는 `[중단]` 줄과 1, 인자 해석
 //! 오류는 clap 꼴과 2(D14). 카드 글의 갈래는 `pm_infra::agent_cards::tests` 가 본다.
 
-mod common;
-mod slot_home;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 

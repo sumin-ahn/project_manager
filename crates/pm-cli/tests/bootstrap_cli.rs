@@ -4,8 +4,8 @@
 //! 가드 훅 대신 `pm_infra::task_store::record_task_session_claim` 으로 쓴다(하네스를 띄우지 않는다). fetch 는 시험이 만든 임시 bare
 //! 원격에만 간다. 출력 글의 Python 바이트 대조는 `tools/twoway/bootstrap.py` 가 한다. 여기서는 갈래·쓰기·종료 코드를 본다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use common::Run;
 use slot_home::{Layout, SlotHome};

@@ -3,7 +3,7 @@
 //! Windows 는 콘솔 Ctrl+C 를 처리기가 깃발로 바꾸고 같은 되풀이(`try_lock`, 100ms)에서 멈춘다(시험은 신호를 보낼 수 있는 Unix 갈래).
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use common::update_home::{write, UpdateHome, CONF, ROLE};
 use std::io::Read;

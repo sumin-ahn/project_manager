@@ -6,7 +6,7 @@
 //! conf 값이고 허용집합 밖 값은 쓰기 전에 멈추며(`test_apply_writes_claude_card_effort_and_stops_outside_ladder`), 추가 하네스 구획의
 //! 렌더물·엔진 행이 같은 갱신으로 오고 구획은 한 번 다시 써진 뒤 조용하다(`test_added_harness_*` 셋).
 
-mod common;
+use crate::common;
 
 use common::git;
 use common::update_home::{write, UpdateHome, CONF, MANIFEST};

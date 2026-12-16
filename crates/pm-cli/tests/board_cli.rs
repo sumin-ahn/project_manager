@@ -5,7 +5,7 @@
 //! Python 시험은 `cmd_list`/`cmd_show` 를 직접 불러 첫 줄(대상 저장소 안내)이 없지만, 여기서는 실행 파일
 //! 출력이라 그 줄을 기대값 앞에 붙인다.
 
-mod common;
+use crate::common;
 
 use pm_pycompat::pyyaml::Value;
 use pm_infra::ticket_store::dump_ticket;

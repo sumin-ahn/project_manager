@@ -1,8 +1,8 @@
 //! `pm config delegate models --harness <이름> --json` 과 `pm config status --json --with-board` 실행 파일 시험(R4-10). 모델 목록 조회기는
 //! 시험이 쓰는 가짜 실행 파일(Unix `sh`, Windows `.cmd`)이고 PATH 에서 실제 하네스 폴더를 뺀다. 실제 하네스는 띄우지 않는다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 use std::path::{Path, PathBuf};
@@ -17,12 +17,7 @@ fn fake_lister(bin: &Path, name: &str, stdout: &str, code: i32) {
     std::fs::write(&out, stdout).unwrap();
     let calls = bin.join("calls");
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let path = bin.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncat '{}'\nexit {code}\n", calls.display(), out.display())).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::fake_exec::write_executable(&bin.join(name), format!("#!/bin/sh\necho \"$*\" >> '{}'\ncat '{}'\nexit {code}\n", calls.display(), out.display()));
     #[cfg(windows)]
     std::fs::write(bin.join(format!("{name}.cmd")), format!("@echo %* >> \"{}\"\r\n@type \"{}\"\r\n@exit /b {code}\r\n", calls.display(), out.display())).unwrap();
 }

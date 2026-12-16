@@ -4,7 +4,7 @@
 //! 표준 입력에 ref 줄을 주고 `pm --home <홈> hook git …` 를 직접 부른다. 가짜 검증 명령은 셸 스크립트다. git 은 임시 저장소에만
 //! 쓴다. 허용·우회 변수는 이 시험이 띄운 `pm` 프로세스의 환경에만 준다.
 
-mod common;
+use crate::common;
 
 use common::verify_home::{Fake, VerifyHome, SLOT};
 use common::{hermetic, Run};

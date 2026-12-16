@@ -2,8 +2,8 @@
 //! `slot_home` 이 만든다. 단위 시험(`config_repo::tests`, `config_verify::tests`)이 출력 글과 거절을 보고, 여기서는 프로세스 경계에서만
 //! 보이는 것(board 커밋과 올리기, 원격 없는 홈, board 폴더 없는 홈, 홈 찾기 앞의 도움말, 두 홈, 다른 프로세스의 잠금)을 본다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use common::{hermetic, Tmp};
 use slot_home::{Layout, SlotHome};

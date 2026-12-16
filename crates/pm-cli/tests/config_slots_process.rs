@@ -2,8 +2,7 @@
 //! `worktree prune-stale` 의 실제 git 흐름, 승인 인자, 닫힌 표준 출력(설계 D2). 출력 글과 거절
 //! 갈래는 단위 시험 `config_slots::tests` 가 본다.
 
-mod common;
-mod slot_home;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 use std::process::Stdio;
@@ -51,9 +50,31 @@ fn slot_life_cycle_with_real_git() {
 fn closed_stdout_still_creates_the_slot() {
     let home = SlotHome::new("slots-closed", Layout::N);
     home.registered("code");
-    let mut child = home.command(&["config", "worktree", "add", "code", "--user-ack", "code"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    #[cfg(unix)]
+    let stdout = closed_pipe();
+    #[cfg(not(unix))]
+    let stdout = Stdio::piped();
+    let mut child = home.command(&["config", "worktree", "add", "code", "--user-ack", "code"]).stdout(stdout).stderr(Stdio::piped()).spawn().unwrap();
     drop(child.stdout.take());
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
     assert!(home.slot("work/code_1/top.txt").exists() && home.leases().contains("\"work/code_1\""));
+}
+
+/// 읽는 쪽을 닫은 파이프의 쓰는 쪽(Unix). 묶은 실행 파일에서는 다른 시험 스레드가 fork 한 자식이 exec 전까지 읽는 쪽 사본을 쥘 수
+/// 있어, 쓰기가 BrokenPipe 로 끝나(읽는 쪽이 모두 사라져) 확인된 뒤에 `pm` 의 표준 출력으로 준다.
+#[cfg(unix)]
+fn closed_pipe() -> Stdio {
+    use std::io::Write;
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let started = std::time::Instant::now();
+    loop {
+        match writer.write(b"\n") {
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return writer.into(),
+            Ok(_) => assert!(started.elapsed() < std::time::Duration::from_secs(120), "읽는 쪽이 사라지기를 기다리다 시간이 다 됐다"),
+            Err(error) => panic!("파이프 쓰기 실패: {error}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }

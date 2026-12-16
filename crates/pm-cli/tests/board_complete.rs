@@ -5,7 +5,7 @@
 //! `pm board complete` 를 돌려 거절 목록(`  ✗ …` 줄)을 읽는다. 목록이 비면 종료 코드 0 과 done/ 이동을, 아니면 종료 코드 1 과
 //! claimed/ 잔류를 함께 단언한다. Python 이 board git 동기 호출 수(`sync_calls`)를 세는 시험은 board git 홈에서 커밋 수로 본다.
 
-mod common;
+use crate::common;
 
 use common::{git, Home, Run};
 use pm_core::completion_rules::{dod_open_items, dod_section_texts};

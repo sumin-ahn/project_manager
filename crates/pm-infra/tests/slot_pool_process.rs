@@ -4,8 +4,8 @@
 //! `PM_SLOT_TEST_HOME`, 도우미 몫(저장소 이름이나 task 이름)은 `PM_SLOT_TEST_TAG`, 함께 시작할 신호 파일은 `PM_SLOT_TEST_GO`,
 //! 대여 표식 폴더는 `PM_SLOT_TEST_MARKS` 로 넘긴다. 실제 git 은 상속한 `GIT_*`·`PM_*` 변수를 걸러 낸 격리 설정으로 돈다(도우미 자식도 둘을 지운 뒤 띄운다).
 
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+#[cfg(unix)]
+use crate::fake_exec;
 
 use pm_core::exit::EngineError;
 use pm_core::worktree_records::Lease;
@@ -151,7 +151,7 @@ fn spawn_helper(helper: &str, home: &Path, tag: &str, go: &Path, marks: &Path) -
         }
     }
     let mut child = command
-        .args(["--ignored", "--exact", helper, "--nocapture", "--test-threads", "1"])
+        .args(["--ignored", "--exact", &format!("slot_pool_process::{helper}"), "--nocapture", "--test-threads", "1"])
         .env(HOME_VARIABLE, home)
         .env(TAG_VARIABLE, tag)
         .env(GO_VARIABLE, go)

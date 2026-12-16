@@ -3,7 +3,13 @@ name = "pm-pycompat"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [dependencies]
 yaml-rust2.workspace = true
 regex.workspace = true
+
+# 통합 시험은 실행 파일 하나다(`tests/it.rs` 의 모듈). 새 시험 파일은 `tests/it.rs` 에 `mod <이름>;` 을 더한다.
+[[test]]
+name = "it"
+path = "tests/it.rs"

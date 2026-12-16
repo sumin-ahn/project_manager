@@ -4,7 +4,7 @@
 //! `pipe_output_drops_only_the_closed_pipe`(`/dev/full`) 를 실행 파일 수준으로 옮겼다.
 //! 이 파일이 띄우는 `pm` 은 위로 찾기·못 찾음 시험만 `--home` 없이 돈다(시험 홈 안, 파일 시스템 뿌리).
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

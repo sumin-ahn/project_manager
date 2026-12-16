@@ -174,12 +174,7 @@ impl Home {
             std::fs::write(self.bin.join(format!("{name}.cmd")), format!("@echo off\r\n{}\r\n", windows.replace('\n', "\r\n"))).unwrap();
         } else {
             let path = self.bin.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{unix}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::fake_exec::write_executable(&path, format!("#!/bin/sh\n{unix}\n"));
         }
     }
 

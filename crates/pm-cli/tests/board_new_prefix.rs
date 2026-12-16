@@ -2,7 +2,7 @@
 //!
 //! 인라인 홈, task `t1` 이 제품 폴더를 보유한다(Python `_publish` 의 `ensure_product_slot`).
 
-mod common;
+use crate::common;
 
 use common::{dump, load, map, s, Home};
 use std::path::PathBuf;

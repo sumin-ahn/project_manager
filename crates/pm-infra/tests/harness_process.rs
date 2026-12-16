@@ -5,8 +5,7 @@
 //! 를 줄인다. 시험이 띄운 손자는 pid 파일(Unix)이나 이 시험만 쓰는 실행 파일 이름(Windows)으로 찾아 살아 있지 않은지 보고, 시험이
 //! 실패해도 `Leftovers` 가 끝낼 때 그 pid 만 끊는다. 프로세스 전체 상태(신호 처리기·환경 변수)를 바꾸지 않는다.
 
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+use crate::fake_exec;
 
 use pm_infra::env::Env;
 use pm_infra::harness::contract::{self, ListingError, ModelListings};
@@ -754,7 +753,7 @@ fn child_dump_args() {
     if std::env::var_os(DUMP_FLAG).is_none() {
         return;
     }
-    for arg in std::env::args().skip_while(|arg| arg != "child_dump_args").skip(1) {
+    for arg in std::env::args().skip_while(|arg| arg != "harness_process::child_dump_args").skip(1) {
         println!("{DUMP_MARK}{arg:?}");
     }
 }
@@ -766,7 +765,7 @@ fn child_dump_args() {
 fn cmd_shim_receives_arguments_verbatim() {
     let dir = work("cmdargs");
     let exe = std::env::current_exe().unwrap();
-    let shim = script(&dir, "shim", "", &format!("\"{}\" --ignored --exact --nocapture --test-threads=1 child_dump_args %*", exe.display()));
+    let shim = script(&dir, "shim", "", &format!("\"{}\" --ignored --exact --nocapture --test-threads=1 harness_process::child_dump_args %*", exe.display()));
     let args = ["%PATH%", "a b", "trailing\\", "x&y", "가", "q\"uote"];
     let mut argv = vec![shim.as_str()];
     argv.extend(args);

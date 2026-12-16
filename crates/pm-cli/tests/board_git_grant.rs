@@ -2,7 +2,7 @@
 //! 기록 몫, `test_machine_output_encoding.py::test_board_git_grant_hook_json_is_utf8`, T-1144 설계 표 5-1).
 //!
 //! 실제 실행 파일에 표준 입력을 파이프로 준다. 홈은 임시 폴더의 `.project_manager` 하나다(git·하네스를 띄우지 않는다).
-mod common;
+use crate::common;
 
 use common::{hermetic, Run, Tmp};
 use pm_core::git_policy::GRANT_DIR_NAME;
@@ -27,7 +27,11 @@ fn grant(tmp: &Tmp, home: &Path, cwd: &Path, args: &[&str], stdin: &[u8]) -> Run
     cmd.arg("--home").arg(home).args(["board", "git-grant"]).args(args).current_dir(cwd).stdin(Stdio::piped());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // 인자 해석에서 멈추는 갈래(종료 코드 2)는 입력을 읽지 않고 끝나므로, 쓰기 전에 끝났으면 BrokenPipe 다. 결과는 아래 종료 코드·출력으로 본다.
+    match child.stdin.take().unwrap().write_all(stdin) {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
     let output = child.wait_with_output().unwrap();
     Run {
         code: output.status.code().unwrap(),

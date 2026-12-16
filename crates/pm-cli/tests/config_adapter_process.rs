@@ -2,7 +2,7 @@
 //! 종료 코드, 표준 출력·오류 바이트, 쓰는 파일(목록·검사·현황은 0), 받아들이기와 기록, 세트 받아들이기, 기록 쓰기 실패. 홈은 시험 폴더 안의
 //! 임시 홈이고 홈 폴더 환경 변수도 그 안으로 돌린다(사용자 하네스 설정을 읽지 않는다). 하네스를 띄우지 않는다.
 
-mod common;
+use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;

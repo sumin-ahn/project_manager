@@ -65,7 +65,7 @@ fn helper_home() -> Option<Home> {
 /// 도우미 시험 하나만 도는 자식 프로세스.
 fn spawn_helper(helper: &str, home: &Home, name: &str) -> (Child, BufReader<ChildStdout>) {
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", helper, "--nocapture", "--test-threads", "1"])
+        .args(["--ignored", "--exact", &format!("conf_write_process::{helper}"), "--nocapture", "--test-threads", "1"])
         .env(HOME_VARIABLE, &home.root)
         .env(NAME_VARIABLE, name)
         .stdin(Stdio::piped())

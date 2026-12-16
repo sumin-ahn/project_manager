@@ -3,8 +3,7 @@
 //! 시험 홈에 저장소의 출하 레지스트리를 두고 언제나 `--home <임시 홈>` 으로 프로세스 안에서 돌린다. 결과는 기계 출력 한 줄 JSON 이고,
 //! 일치한 키는 그 세션의 seen 기록(`.local/principle-recall/<세션 키>.json`)에 합친다.
 
-mod common;
-mod logadr_support;
+use crate::logadr_support;
 
 use logadr_support::*;
 use pm_pycompat::pyjson::{loads, JValue};

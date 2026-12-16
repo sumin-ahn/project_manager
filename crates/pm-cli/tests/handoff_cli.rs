@@ -7,9 +7,9 @@
 //! 출력·파일 바이트를 보는 시험은 프로세스 안 `pm_cli::main_with` 에 고정 시계(2026-12-11T02:30:00Z, 현지 +09:00)를 넣어 돌린다.
 //! 시간대 시험(`local_date_follows_tz`)만 실행 파일을 `TZ` 를 바꿔 띄운다. Python 을 띄우지 않는다.
 
-mod common;
-mod handoff_measured;
-mod slot_home;
+use crate::common;
+use crate::handoff_measured;
+use crate::slot_home;
 
 use common::{engine_env, Run};
 use handoff_measured::*;

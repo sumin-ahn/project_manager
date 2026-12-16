@@ -3,7 +3,7 @@
 // 임시 홈은 R4-08 사본 흐름 시험의 풀 구성(`pm-infra/tests/support/copy_flow.rs` 의 `Flow::pool`)이다: PM 홈 git, board git(티켓 다섯과
 // 묶음 C-gen), 공용 bare `.repos/code.git` 와 대여 슬롯 `work/code_1`. 가짜 하네스는 `examples/fake_harness.rs` 를 이 시험 프로세스가
 // `rustc` 로 한 번 컴파일한 실행 파일이고, 감싼 실행 파일(`codex`·`claude`·`opencode`)이 상태 폴더 경로를 박아 부른다(위임은 자식 환경을
-// 허용 목록으로 정제하므로 환경 변수로 넘기지 않는다). `cargo test -p pm-cli --test <이름>` 하나만 돌려도 찾을 수 있게 cargo 의 예제
+// 허용 목록으로 정제하므로 환경 변수로 넘기지 않는다). `cargo test -p pm-cli --test it <이름>::` 하나만 돌려도 찾을 수 있게 cargo 의 예제
 // 빌드에 기대지 않는다. 실제 하네스는 띄우지 않는다.
 #![allow(dead_code)]
 
@@ -56,12 +56,7 @@ pub fn install(bin: &Path, state: &Path, exe: &Path) {
     std::fs::create_dir_all(state).unwrap();
     for name in HARNESSES {
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let path = bin.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\nexec '{}' {name} '{}' \"$@\"\n", exe.display(), state.display())).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::common::fake_exec::write_executable(&bin.join(name), format!("#!/bin/sh\nexec '{}' {name} '{}' \"$@\"\n", exe.display(), state.display()));
         #[cfg(windows)]
         std::fs::write(bin.join(format!("{name}.cmd")), format!("@\"{}\" {name} \"{}\" %*\r\n", exe.display(), state.display())).unwrap();
     }

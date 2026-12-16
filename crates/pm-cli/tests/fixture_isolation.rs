@@ -5,9 +5,9 @@
 //! 시험 폴더 안의 `pm` 띄우기는 모두 이 표의 틀을 거친다. 표 밖에서 `pm` 을 띄우는 새 틀은 `every_pm_launch_goes_through_a_listed_fixture`
 //! 가 잡는다(그 틀을 표에 더하고 격리를 붙인다).
 
-mod common;
-mod delegate_support;
-mod slot_home;
+use crate::common;
+use crate::delegate_support;
+use crate::slot_home;
 
 use common::update_home::UpdateHome;
 use common::{holds_harness, Tmp};
@@ -27,7 +27,7 @@ const LISTED_LAUNCHES: [(&str, &str); 7] = [
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
-    ("hook_git_e2e.rs", "std::fs::copy(env!(\"CARGO_BIN_EXE_pm\")"),
+    ("hook_git_e2e.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\"))"),
     // 설치가 홈 `bin/` 에 둔 실행 파일과 바이트를 맞댄다 — 띄우지 않는다(R6-07, `engine_dist.rs`).
     ("engine_dist.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
     // 홈 `bin/pm` 사본 — 출하 설정의 훅 명령 글이 띄운다(R7-09, `shipped_hook_commands.rs`).

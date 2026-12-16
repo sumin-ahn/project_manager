@@ -115,6 +115,29 @@ fn wait_for(path: &Path) {
     }
 }
 
+/// 부모가 읽는 쪽을 닫았다는 표지를 기다린 뒤, Unix 에서는 자기 표준 출력의 읽는 쪽이 실제로 사라질 때까지(POLLERR·POLLHUP) 기다린다.
+/// 묶은 실행 파일에서는 부모 프로세스의 다른 시험 스레드가 fork 한 자식이 exec 전까지 읽는 쪽 사본을 잠깐 쥐어, 표지 뒤에도 엔진이 열려 있다고 볼 수 있다.
+fn wait_for_close(marker: &Path) {
+    wait_for(marker);
+    #[cfg(unix)]
+    {
+        let started = Instant::now();
+        loop {
+            let mut entry = libc::pollfd { fd: libc::STDOUT_FILENO, events: 0, revents: 0 };
+            // SAFETY: entry 는 이 함수의 지역 값 하나이고 개수 1 과 맞다.
+            let ready = unsafe { libc::poll(&mut entry, 1, 0) };
+            if ready < 0 {
+                let error = std::io::Error::last_os_error();
+                assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "표준 출력 poll 실패: {error}");
+            } else if entry.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                return;
+            }
+            assert!(started.elapsed() < MARKER_WAIT, "표준 출력의 읽는 쪽이 사라지기를 기다리다 시간이 다 됐다");
+            std::thread::sleep(MARKER_POLL);
+        }
+    }
+}
+
 /// 도우미: 대화형 git 둘을 돌리고 결과를 파일에 쓴다.
 #[test]
 #[ignore]
@@ -134,14 +157,14 @@ fn child_run_interactive_git() {
         out.flush();
     }
     if case == CASE_CLOSE_BEFORE {
-        wait_for(&marker);
+        wait_for_close(&marker);
     }
     let slot_text = slot.to_string_lossy().into_owned();
     let add = git
         .run_interactive(&bare, &["worktree", "add", "--detach", &slot_text, "main"], out.child_streams().unwrap(), env_git_timeout(&env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT).unwrap())
         .unwrap();
     if case == CASE_CLOSE_AFTER_FIRST_GIT_LINE {
-        wait_for(&marker);
+        wait_for_close(&marker);
     }
     let submodule = git
         .run_interactive(&slot, &["submodule", "update", "--init", "--recursive", "--force"], out.child_streams().unwrap(), env_git_timeout(&env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT).unwrap())
@@ -161,7 +184,7 @@ fn run_case(case: &str) -> (String, Vec<String>) {
     let stderr = std::fs::File::create(dir.join("child-stderr")).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--ignored", "--exact", "child_run_interactive_git", "--nocapture", "--test-threads", "1"])
+        .args(["--ignored", "--exact", "interactive_process::child_run_interactive_git", "--nocapture", "--test-threads", "1"])
         .env(CHILD_VARIABLE, dir)
         .env(CASE_VARIABLE, case)
         .stdin(Stdio::null())

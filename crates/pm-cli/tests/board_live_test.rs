@@ -3,7 +3,7 @@
 //!
 //! 라이브 시험 명령·검증 명령·플랫폼 칸은 임시 폴더의 가짜 스크립트다(`common::verify_home`). 실제 하네스·cargo·pytest 는 띄우지
 //! 않는다.
-mod common;
+use crate::common;
 
 use common::verify_home::{json_str, Fake, VerifyHome, TASK};
 use common::Run;

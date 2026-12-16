@@ -3,7 +3,7 @@
 //! 않는 파일 시스템(Windows, macOS 기본값)에서는 그 경로가 계획의 파일로 열리므로 지우지 않고 기록에서만 빼며, 정확한 이름 없이 다른 파일로
 //! 열리는 빠진 경로는 지우지 않고 N2 로 알린다. 어느 갈래인지는 실행 때 시험 폴더에서 잰다(OS 이름으로 가르지 않는다).
 
-mod common;
+use crate::common;
 
 use common::update_home::{write, UpdateHome, CONF, RECEIPT};
 use pm_core::adapter_judgment::content_sha256;

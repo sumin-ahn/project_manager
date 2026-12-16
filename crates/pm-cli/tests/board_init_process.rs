@@ -2,8 +2,7 @@
 //! 아닌 홈의 거절(D5), 구표기 키 홈의 부분 init 없음(D7), submodule 홈의 `ignore = all` 과 누출 0, board git 을 dirty 로 두지 않음.
 //! 출력 글과 갈래는 `board_init::tests` 가 본다.
 
-mod common;
-mod slot_home;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 

@@ -4,8 +4,8 @@
 //! 등)로 상황을 만들었고 여기서는 실제 홈(git 저장소·티켓 파일·대여 기록·`local.conf`)으로 만든다. 낡음은 `updated` 를 커밋 날짜보다
 //! 앞(2020-01-01)이나 뒤(2999-01-01)로 두어 정한다.
 
-mod common;
-mod logadr_support;
+use crate::common;
+use crate::logadr_support;
 
 use logadr_support::*;
 

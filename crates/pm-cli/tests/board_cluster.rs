@@ -1,7 +1,7 @@
 //! `cluster new|show` 명령 시험 (Python `tests/test_board_cluster.py`, `test_round_budget.py` 의 묶음 몫).
 //!
 //! 홈은 board git(원격 있음)과 채운 템플릿, task `t1` 이 대여한 제품 슬롯 `work/code_1`(브랜치 main)이다.
-mod common;
+use crate::common;
 
 use common::{load, s, seq, Home, Run};
 use pm_pycompat::pyyaml::Value;

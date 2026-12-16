@@ -1,7 +1,7 @@
 //! `pm board list` 의 태그 표시·필터 — Python `tests/test_board_tags_typesafe.py` 의 `cmd_list_*` 5개를 옮겼다.
 //! 깨진 대여 기록에서 기본 보기와 `--mine` 이 엔진 오류로 멈추는 것도 본다(Python 판은 세션 미해소로 계속한다).
 
-mod common;
+use crate::common;
 
 use pm_infra::ticket_store::dump_ticket;
 use pm_pycompat::pyyaml::Value;

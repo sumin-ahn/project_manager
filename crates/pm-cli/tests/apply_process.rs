@@ -1,8 +1,8 @@
 //! 실제 실행 파일 `pm --home <홈> config apply [--set 키=값]... [--json]` 시험(R6-05 설계 4.3절, BE-2 가 넘긴 키 줄 나눔·`upstream.*` 거절).
 //! 홈은 `pm import --new` 로 깐 임시 홈이고 PATH 는 가짜 하네스와 git 만이다(`import_support`). 시험마다 옮긴 Python 시험 이름을 적는다.
 
-mod common;
-mod import_support;
+use crate::common;
+use crate::import_support;
 
 use import_support::*;
 use pm_core::install_rules::SESSION_REOPEN_NOTICE;

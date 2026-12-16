@@ -4,7 +4,7 @@
 //! 부른다. Rust 에 함수가 없어 옮기지 못한 시험(다음 ID 발행 `_next_id` 14, 등록 prefix `registered_prefixes` 4, 자기 행 채우기
 //! `fill_self_repo_row` 1, lint 의 권고 종류 1)은 구현 라운드 파일의 대응표에 까닭과 함께 적었다.
 
-mod common;
+use crate::common;
 
 use common::{map, opt, s, seq, Home, Run};
 use pm_core::areas_rules::{parse_areas_text, row_for_prefix};

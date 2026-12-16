@@ -5,7 +5,7 @@
 //! 분류 표 시험은 Python 의 모든 하위 명령 대신 이 실행 파일에 등록된 하위 명령(clap 정의)을 분류 표와 맞댄다(뒤 티켓이 하위 명령을
 //! 더하면 같은 시험이 그 명령까지 본다). 판정 함수(`pm_home_worktree_wrong_repo`)의 시험은 그 함수를 직접 부른다.
 
-mod common;
+use crate::common;
 
 use common::{git, pm_in, s, Run, Tmp};
 use pm_core::board_command_rules::{board_mutation_subcommand, read_pm_inputs, MUTATION_SUBCOMMANDS, READ_SUBCOMMANDS, SIDECAR_SUBCOMMANDS};

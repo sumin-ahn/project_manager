@@ -19,3 +19,7 @@ libc = "=0.2.191"
 
 [profile.release]
 strip = true
+
+# 개발 빌드의 디버그 정보는 줄 번호만 둔다(시험 실행 파일과 target 크기를 줄인다, 사용자 결정 2026-12-16).
+[profile.dev]
+debug = "line-tables-only"

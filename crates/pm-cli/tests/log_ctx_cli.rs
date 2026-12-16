@@ -4,8 +4,8 @@
 //! 1·3·5~8·10·15 의 명령 시험이다. 프로세스 안 실행은 언제나 `--home <임시 홈>` 이고, 실행 파일을 띄우는 시험도 `--home` 과 지운
 //! 환경으로 띄운다. git 은 작업 폴더 안 설정만 읽는다.
 
-mod common;
-mod logadr_support;
+use crate::common;
+use crate::logadr_support;
 
 use common::{engine_env, Run};
 use logadr_support::*;

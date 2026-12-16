@@ -2,8 +2,7 @@
 // 채널 확인 시험은 하네스 표식 환경 변수를 사례마다 하나씩 준다(없음·둘 포함). 하네스·Python 해석기는 띄우지 않는다. 확인 명령은
 // `git --version`(Python 아님)이다. Python 시험 이름은 함수마다 doc 주석에 적었다(라운드 파일의 시험 대응표와 같음).
 
-mod common;
-mod delegate_support;
+use crate::delegate_support;
 
 #[path = "../../pm-infra/tests/support/review_fixture.rs"]
 #[allow(dead_code)]
@@ -885,13 +884,11 @@ fn native_review_prepare_writes_the_prompt_file() {
 #[cfg(unix)]
 #[test]
 fn interrupted_resolve_exits_130() {
-    use std::os::unix::fs::PermissionsExt;
     let home = DelegateHome::new("dsub-sigint");
     bound_cluster(&home);
     let script = home.flow.tmp.join("slow-confirm.sh");
     let started = home.flow.tmp.join("slow-started");
-    std::fs::write(&script, format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", started.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::fake_exec::write_executable(&script, format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", started.display()));
     let (spec, rounds) = review_fixture::accepted_ticket(&script.display().to_string(), "never");
     install_review(&home, "T-0001", &spec, &rounds);
     let child = home.command(&["rounds", "resolve", "--cluster", "C-two", "--pm-verified", "--task", "t1"], &[]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();

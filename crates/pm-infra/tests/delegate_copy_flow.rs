@@ -1,9 +1,8 @@
 //! 위임 라운드 사본 준비·돌려받기·조회·놓기의 실제 git 흐름 시험(R4-08, 설계 9.1절 자리 F). 임시 홈은 `support/copy_flow.rs`.
 
-#[path = "support/copy_flow.rs"]
-mod copy_flow;
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+use crate::copy_flow;
+#[cfg(unix)]
+use crate::fake_exec;
 
 use copy_flow::*;
 use pm_core::delegate_rounds::{TicketAbandonResult, TicketCollectResult, TicketCopyPlan};

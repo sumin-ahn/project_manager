@@ -10,7 +10,7 @@
 //!
 //! 하네스는 띄우지 않는다. 시험의 `HOME`·`USERPROFILE` 은 임시 폴더이고 `PATH` 는 git 이 있는 폴더 하나뿐이다.
 
-mod common;
+use crate::common;
 
 use common::{hermetic, Tmp};
 use pm_core::hook_rules::{ADAPTER_FALLBACK_MARKER, DISPATCH_TIMEOUT_DETAIL};

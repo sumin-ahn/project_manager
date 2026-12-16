@@ -1,8 +1,8 @@
 //! 실제 실행 파일 `pm import (--new|--into) …` 시험(R6-05 설계 4.1절·7장·8장·9장). 대상은 언제나 시험 임시 뿌리 안이고 PATH 는 가짜
 //! 하네스와 git 만이다(`import_support`). 시험마다 옮긴 Python 시험 이름을 적는다. 설치 뒤 `pm update` 왕복은 R6-06 이 넘긴 시험이다.
 
-mod common;
-mod import_support;
+use crate::common;
+use crate::import_support;
 
 use common::git;
 use import_support::*;

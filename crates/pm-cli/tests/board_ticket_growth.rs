@@ -3,7 +3,7 @@
 //!
 //! board git 홈(원격 있음). 티켓은 Python `_ticket_text` 와 같이 알 수 없는 중첩 칸 `custom` 을 갖는다.
 
-mod common;
+use crate::common;
 
 use common::{load, Home};
 use pm_pycompat::pyyaml::Value;

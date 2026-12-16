@@ -6,8 +6,7 @@
 //! 가짜 폴더와 실제 하네스가 없는 폴더들뿐이고, HOME·CODEX_HOME 등은 시험 폴더 안이다 — 실제 하네스와 사용자 설정을 쓰지 않는다. 시각은
 //! 빠른 시계(실제 1초 = 100 시계 초)로 재 30초 한도를 짧게 본다.
 
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+use crate::fake_exec;
 
 use pm_infra::env::Env;
 use pm_infra::harness_ctx_query::{claude_rows, claude_threshold, codex_rows, ProcessCtxQueries, ReadError};

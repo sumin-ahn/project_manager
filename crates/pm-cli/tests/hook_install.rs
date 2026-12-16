@@ -2,8 +2,8 @@
 //! 보기의 훅 줄 다섯(7.6절), 보호 목록 쓰기가 훅을 건드리지 않음(D2), 설치 실패가 등록·슬롯을 되돌리지 않음, 부트스트랩의 보호 훅
 //! 맞추기(D11)와 PM 홈 훅 다시 쓰기. 홈은 임시 폴더이고 `pm` 은 언제나 `--home <임시 홈>` 으로 띄운다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use common::git_run;
 use slot_home::{Layout, SlotHome};

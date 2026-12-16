@@ -7,8 +7,8 @@
 //! sha256 다름·판 고정 없음·빈칸 경로와 인자·종료 코드를 본다(실행은 VM 에서). 받는 곳은 언제나 시험 폴더의 `file://` 거울이다
 //! (http 사례는 curl `--proto` 가 연결 전에 거절한다).
 
-mod common;
-mod engine_support;
+use crate::common;
+use crate::engine_support;
 
 use common::Tmp;
 #[cfg(windows)]
@@ -194,8 +194,7 @@ fn unix_cases(tmp: &Tmp, dir: &Path, shell: &Path) {
     let h14 = fresh("h14", &pinned, &rel.url());
     std::fs::create_dir_all(h14.join(".project_manager/bin")).unwrap();
     let stale = h14.join(".project_manager/bin/pm");
-    std::fs::write(&stale, fake_pm(&other)).unwrap();
-    std::fs::set_permissions(&stale, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::fake_exec::write_executable(&stale, fake_pm(&other));
     std::fs::remove_file(h14.join(".project_manager/engine.pin")).unwrap();
     reset_curl();
     let direct = run(&h14, "pm-update.sh", &["--to", "v2.0.0"]);

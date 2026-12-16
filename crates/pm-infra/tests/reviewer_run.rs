@@ -150,8 +150,7 @@ impl Home {
             std::fs::write(self.bin.join(format!("{name}.cmd")), format!("@echo off\r\n{}\r\n", windows.replace('\n', "\r\n"))).unwrap();
         } else {
             let path = self.bin.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{unix}\n")).unwrap();
-            set_mode(&path, 0o755);
+            crate::fake_exec::write_executable(&path, format!("#!/bin/sh\n{unix}\n"));
         }
     }
 
@@ -390,8 +389,7 @@ fn missing_or_non_executable_harness_is_not_started() {
 #[test]
 fn exec_format_file_is_run_by_the_shell_on_linux() {
     let home = Home::new("enoexec", &[]);
-    std::fs::write(home.bin.join("codex"), b"\x7fELF\x01").unwrap();
-    set_mode(&home.bin.join("codex"), 0o755);
+    crate::fake_exec::write_executable(&home.bin.join("codex"), b"\x7fELF\x01");
     let resolved = target("codex");
     let outcome = home.review(&resolved, &home.settings(&resolved, None, None)).unwrap();
     assert!(outcome.started && outcome.failed(), "{}", outcome.output);

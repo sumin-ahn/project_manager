@@ -1,6 +1,6 @@
 //! idea 명령 — `idea list`·`new`·`promote`·`kill` (Python `test_board_tags_typesafe.py` 의 `cmd_idea_list_*` 둘과 명령 사례).
 
-mod common;
+use crate::common;
 
 use common::{dump, load, map, s, seq, Home};
 use pm_pycompat::pyyaml::Value;

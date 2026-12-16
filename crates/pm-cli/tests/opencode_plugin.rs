@@ -10,8 +10,8 @@
 //!
 //! 옮긴 Python 시험과 갈래는 R7-09 구현 라운드의 시험 대응표에 행마다 있다.
 
-mod common;
-mod hook_support;
+use crate::common;
+use crate::hook_support;
 
 use common::{hermetic, Tmp};
 use hook_support::fake_pm_exe;

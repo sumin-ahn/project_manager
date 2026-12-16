@@ -6,9 +6,8 @@
 //!   격리한 사용자 홈(Codex 모델 캐시)으로 띄운다. 막는 조건(값 검사, 조회 실패, 깨진 JSONC·TOML, 줄 편집이 깨는 값, 설정 자리의 폴더·링크,
 //!   Ctrl+C)은 홈 트리(`.git` 제외)가 실행 전과 같은지 본다 — 계획과 거절이 그 명령의 첫 쓰기 앞에 있다는 단언이다. 쓰기 단계 실패는 1 이다.
 
-mod common;
-mod import_support;
-mod slot_home;
+use crate::import_support;
+use crate::slot_home;
 
 use import_support::*;
 use pm_core::adapter_judgment::content_sha256;
