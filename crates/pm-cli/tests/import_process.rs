@@ -136,6 +136,10 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     let init = lab.pm(&clone, &["config", "init"]);
     assert_eq!(init.code, 0, "{}\n{}", init.out, init.err);
     assert_eq!(init.out.matches(SESSION_REOPEN_NOTICE).count(), 1, "{}", init.out);
+    // clone 에는 홈 실행 파일이 없다(git 이 무시한다). 실제 길에서는 진입 스크립트가 갱신 전에 받아 둔다. 그 자리를 표시 파일로 채운다(R7-09 훅 세트 검사).
+    let binary = clone.join(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT));
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"binary").unwrap();
     let updated = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(updated.code, 0, "{}\n{}", updated.out, updated.err);
 }

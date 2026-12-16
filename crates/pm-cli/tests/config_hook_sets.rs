@@ -47,6 +47,8 @@ impl HookHome {
             write(&home.join(hook_binary_rel(Os::CURRENT)), b"binary");
         }
         write(&home.join(".project_manager/install.json"), b"{\"harnesses\": [\"claude\", \"codex\"], \"shipped\": {}}\n");
+        // 홈을 읽는 명령은 판 고정을 본다(R6-07).
+        common::write_engine_pin(&home);
         write(&home.join(".gitignore"), b"/.project_manager/.local/\n");
         git(&tmp, &home, &["init", "-q", "-b", "main"]);
         HookHome { tmp, home }

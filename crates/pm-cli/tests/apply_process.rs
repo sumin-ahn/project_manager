@@ -207,6 +207,10 @@ fn other_folder_clone_stays_clean_through_init_update_apply() {
     assert_eq!(rows, ["home"]);
     let check = lab.pm(&clone, &["board", "regression", "check", "--cwd", "."]);
     assert!(!check.out.contains("행이 둘 이상") && !check.err.contains("행이 둘 이상"), "{}\n{}", check.out, check.err);
+    // clone 에는 홈 실행 파일이 없다(git 이 무시한다). 실제 길에서는 진입 스크립트가 갱신 전에 받아 둔다. 그 자리를 표시 파일로 채운다(R7-09 훅 세트 검사).
+    let binary = clone.join(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT));
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"binary").unwrap();
     let update = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     assert!(!update.err.contains("Traceback") && !update.err.contains("panicked"));

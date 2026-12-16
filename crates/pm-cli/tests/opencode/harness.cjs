@@ -156,6 +156,9 @@ function engineHome(label, {sessions = ["S-main"], principles = null, budget = t
   const home = fakeHome(label, {real: true});
   const pm = path.join(home.root, ".project_manager");
   writeFile(path.join(pm, "install.json"), "{}");
+  // 진짜 pm 은 홈을 읽기 전에 판 고정을 본다(R6-07). 글은 Rust 시험이 환경으로 넘긴다.
+  if (!process.env.ENGINE_PIN_TEXT_FOR_TEST) throw new Error("ENGINE_PIN_TEXT_FOR_TEST 가 없다");
+  writeFile(path.join(pm, "engine.pin"), process.env.ENGINE_PIN_TEXT_FOR_TEST);
   writeFile(path.join(pm, "wiki", "log", "current.md"), "# log\n");
   writeFile(path.join(pm, "local.conf"), conf);
   if (budget) writeFile(path.join(pm, ".local", "ctx-budget.json"), JSON.stringify(BUDGET_RECORD));

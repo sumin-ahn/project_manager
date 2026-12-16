@@ -115,6 +115,8 @@ fn opencode_plugin_node_suites_pass() {
         let mut cmd = hermetic(node.to_str().expect("node 경로"), &tmp);
         cmd.arg(suite).arg(fake).arg(real).arg(&opencode).arg(&work).current_dir(&work);
         cmd.env("PATH", &path).env("HOME", &user_home).env("USERPROFILE", &user_home);
+        // node 시험이 만드는 홈에 쓸 판 고정 글(R6-07: 홈을 읽는 명령은 판 고정을 본다).
+        cmd.env("ENGINE_PIN_TEXT_FOR_TEST", common::engine_pin::engine_pin_text());
         let outcome = run_suite(cmd);
         let count = outcome.stdout.lines().last().and_then(|line| line.strip_prefix(SUITE_OK)).and_then(|n| n.trim().parse::<usize>().ok());
         match (outcome.code, count) {
