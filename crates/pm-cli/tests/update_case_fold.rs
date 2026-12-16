@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::update_home::{rel_shown, write, UpdateHome, CONF, RECEIPT};
+use common::update_home::{write, UpdateHome, CONF, RECEIPT};
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::shipped_record::{apply_receipt_patch, parse_shipped, render_install_receipt, ReceiptPatch, ShippedEntry};
 use pm_pycompat::pyjson::loads;
@@ -45,7 +45,7 @@ fn dropped_path_differing_only_in_case() {
         record(&home, UPPER, b"old upper\n");
         let run = home.pm(&["update", "--finish"]);
         assert_eq!(run.code, 0, "{}", run.err);
-        assert!(run.out.contains(&format!("  [delete] {}\n", rel_shown(UPPER))), "{}", run.out);
+        assert!(run.out.contains(&format!("  [delete] {}\n", UPPER)), "{}", run.out);
         assert!(!home.path(UPPER).exists());
         assert_eq!(std::fs::read(home.path(PLANNED)).unwrap(), planned);
         assert!(!recorded(&home, UPPER));

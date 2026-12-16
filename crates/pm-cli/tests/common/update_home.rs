@@ -36,11 +36,6 @@ pub fn rel_path(home: &Path, rel: &str) -> PathBuf {
     path
 }
 
-/// 화면에 보이는 계획 줄 경로(OS 구분자).
-pub fn rel_shown(rel: &str) -> String {
-    rel.split('/').collect::<PathBuf>().display().to_string()
-}
-
 pub fn write(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();

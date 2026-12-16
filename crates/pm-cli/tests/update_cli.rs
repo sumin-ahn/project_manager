@@ -8,7 +8,7 @@ mod common;
 
 #[cfg(unix)]
 use common::git;
-use common::update_home::{rel_shown, write, UpdateHome, CARD, CLAUDE_NOT_ON_PATH, CONF, MANIFEST, RECEIPT, ROLE};
+use common::update_home::{write, UpdateHome, CARD, CLAUDE_NOT_ON_PATH, CONF, MANIFEST, RECEIPT, ROLE};
 use pm_core::install_rules::SESSION_REOPEN_NOTICE;
 
 /// 끝 대 끝(설계 16장 `update_cli`).
@@ -34,7 +34,7 @@ fn update_fills_refuses_and_follows_conf() {
     let first = home.pm(&["update", "--finish"]);
     assert_eq!((first.code, first.err.as_str()), (0, CLAUDE_NOT_ON_PATH), "{}", first.out);
     assert!(first.out.ends_with(&format!("✓ {count} 파일 동기화\n{SESSION_REOPEN_NOTICE}\n")), "{}", first.out);
-    assert!(first.out.contains(&format!("  [render] {}\n", rel_shown(CARD))) && first.out.contains(&format!("  [new] {}\n", rel_shown(ROLE))), "{}", first.out);
+    assert!(first.out.contains(&format!("  [render] {}\n", CARD)) && first.out.contains(&format!("  [new] {}\n", ROLE)), "{}", first.out);
     home.commit();
     let second = home.pm(&["config", "update", "--finish"]);
     assert_eq!((second.code, second.out.as_str(), second.err.as_str()), (0, "최신 — 변경 없음.\n", CLAUDE_NOT_ON_PATH));
@@ -62,7 +62,7 @@ fn update_fills_refuses_and_follows_conf() {
         write(&home.path(".project_manager/local.conf"), format!("{CONF}delegate.developer.harness=claude\ndelegate.developer.model={model}\n").as_bytes());
         let run = home.pm(&["update", "--finish"]);
         assert_eq!(run.code, 0, "{}", run.err);
-        assert!(run.out.contains(&format!("  [render] {}\n", rel_shown(CARD))), "{}", run.out);
+        assert!(run.out.contains(&format!("  [render] {}\n", CARD)), "{}", run.out);
         assert!(home.read(CARD).lines().any(|line| line == format!("model: \"{model}\"")), "{model}: {}", home.read(CARD));
     }
     home.commit();
