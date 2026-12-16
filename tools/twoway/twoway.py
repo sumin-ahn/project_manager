@@ -479,6 +479,8 @@ def copy_real_home(source: Path, work: Path, environment: dict[str, str]) -> Pat
                     run_checked(["git", "push", "-q", str(origin), f"{ref}:refs/heads/{branch}"], board, environment)
             run_checked(["git", "remote", "set-url", "origin", str(origin)], board, environment)
     print(f"  실제 홈 사본 뿌리 저장소: {doc_home.make_real_root_repository(source, home, work, environment)}")
+    # 실제 홈은 v1.x 홈이라 판 고정이 없다. 사본에 써 두지 않으면 Rust 판은 명령마다 "판 고정 파일이 없다" 로 멈춘다(R6-07).
+    engine_pin.write_engine_pin(home)
     return home
 
 
