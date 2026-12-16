@@ -409,7 +409,9 @@ def expand(text: str, places: dict[str, str]) -> str:
 
 def run_step(argv: list[str], spec: dict, home: Path, places: dict[str, str], environment: dict[str, str]) -> dict:
     stdin = spec["stdin"]
-    data = stdin if isinstance(stdin, bytes) else expand(stdin, places).encode("utf-8")
+    # 글 입력은 JSON 이다: 자리 표시에 넣는 경로의 `\\`(Windows)를 JSON 글 꼴로 넣는다.
+    json_places = {mark: value.replace("\\", "\\\\") for mark, value in places.items()}
+    data = stdin if isinstance(stdin, bytes) else expand(stdin, json_places).encode("utf-8")
     completed = subprocess.run([expand(part, places) for part in argv], input=data, capture_output=True, cwd=str(home), env=environment,
                                timeout=STEP_TIMEOUT_SECONDS)
     return {"rc": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
@@ -472,7 +474,9 @@ def sensitivity(first: tuple[dict, dict], trees: tuple[dict, dict], explain, exp
 def masked(data: bytes, places: dict[str, str]) -> bytes:
     text = data.decode("utf-8", "backslashreplace")
     for mark, value in places.items():
-        text = text.replace(value, mark)
+        # 경로가 출력에 실리는 꼴: repr 뒤 JSON 글(`\\` 네 겹), JSON 글(두 겹), 그대로. 긴 것부터 바꾼다.
+        for form in (value.replace("\\", "\\" * 4), value.replace("\\", "\\" * 2), value):
+            text = text.replace(form, mark)
     return text.encode("utf-8")
 
 

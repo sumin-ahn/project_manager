@@ -195,7 +195,8 @@ def setup(home: Path, slot: Path, folder: Path, steps: list[str], environment: d
         elif step == "touches":
             for ticket, status in (("T-0001", "open"), ("T-0003", "blocked")):
                 path = tickets / status / f"{ticket}-t.md"
-                path.write_text(path.read_text(encoding="utf-8").replace("cluster: C-gen\n", "cluster: C-gen\n" + TOUCHES, 1), encoding="utf-8")
+                # 줄 끝은 LF 로 쓴다: Windows 글 모드의 CRLF 로 커밋되면 엔진이 넣는 `*.md text eol=lf` 뒤 git 이 가끔 바뀐 파일로 본다.
+                write(path, path.read_text(encoding="utf-8").replace("cluster: C-gen\n", "cluster: C-gen\n" + TOUCHES, 1))
             board_commit(home, "touches", environment)
         elif step == "outfile":
             write(folder / "outfile", "x")
@@ -207,7 +208,7 @@ def setup(home: Path, slot: Path, folder: Path, steps: list[str], environment: d
             write(local / "review_rounds.json", records_with("T-0001", [1]))
         elif step == "declarable":
             path = tickets / "open" / "T-0002-t.md"
-            path.write_text(path.read_text(encoding="utf-8") + "\n" + DISPOSITION, encoding="utf-8")
+            write(path, path.read_text(encoding="utf-8") + "\n" + DISPOSITION)
             review = ("판정: 반려\n\n## must-fix\n- 구조화 finding 참조\n\n```pm-review-v1\n"
                       f'{{"version": 3, "findings": [{FINDING}], "confirmations": []}}\n```\n')
             write(tickets / "rounds" / "T-0002" / "01-additional-reviewer.md", f"## 추가 리뷰 (additional-reviewer · 2026-08-01)\n\n{review}")
@@ -218,7 +219,12 @@ def setup(home: Path, slot: Path, folder: Path, steps: list[str], environment: d
 
 
 def fill(value: str, home: Path, slot: Path, folder: Path) -> str:
-    return value.replace("{slot}", str(slot)).replace("{home}", str(home)).replace("{tmp}", str(folder))
+    filled = value.replace("{slot}", str(slot)).replace("{home}", str(home)).replace("{tmp}", str(folder))
+    # 자리 표시로 시작하는 값은 경로다. Windows 에서는 그 OS 의 구분자로 준다: `/` 가 섞인 경로를 Python pathlib 은 `\` 로 바꿔 찍고
+    # Rust 는 받은 표기 그대로 찍어 글 속 경로만 달라진다(동작은 같다).
+    if os.name == "nt" and value.startswith(("{slot}", "{home}", "{tmp}")):
+        filled = filled.replace("/", "\\")
+    return filled
 
 
 def read_or_empty(path: Path) -> str:
@@ -337,8 +343,9 @@ def judge(case: dict, python: dict, rust: dict, explain) -> tuple[str, list[str]
     if (python["stdout"], python["stderr"]) == (rust["stdout"], rust["stderr"]):
         return "같음", None, None
     known = case.get("known")
-    applied = explain(python["stdout"], python["stderr"], rust["stdout"], rust["stderr"], python["rc"]) if known else None
-    if applied is None or known not in applied:
+    applied = explain(python["stdout"], python["stderr"], rust["stdout"], rust["stderr"], python["rc"])
+    # 알려진 규칙이 없는 사례는 줄 끝 차이만 받는다(Windows 의 Python 표준 출력·오류는 CRLF, Rust 는 LF). 그 밖의 규칙이 걸리면 차이다.
+    if applied is None or (known is None and applied != [rules.RULE_LINE_ENDING]) or (known is not None and known not in applied):
         return "설명 안 된 차이", None, "출력 다름"
     return "알려진 차이", applied, None
 
@@ -381,7 +388,8 @@ def compare_reviewer_cmd(work: Path, tools: Path, rust_drive: Path, fake_exe: Pa
         rust = run_side("rust", item, folder, tools, rust_drive, fake_exe, environment)
         per_group[item["group"]] += 1
         verdict, applied, detail = judge(item, python, rust, explain)
-        if blind is None and item["group"] == "run" and verdict == "같음":
+        # Windows 에서는 줄 끝 규칙 하나만 걸린 사례가 "같음" 자리다(Python 표준 출력·오류가 CRLF 라 "같음" 이 없다).
+        if blind is None and item["group"] == "run" and (verdict == "같음" or applied == [rules.RULE_LINE_ENDING]):
             blind = sensitivity(item, python, rust, explain)
         outputs = (python["stdout"], python["stderr"] + json.dumps(python["state"], ensure_ascii=False, indent=1).encode(),
                    rust["stdout"], rust["stderr"] + json.dumps(rust["state"], ensure_ascii=False, indent=1).encode())

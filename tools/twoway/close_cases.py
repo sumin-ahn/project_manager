@@ -469,7 +469,8 @@ def start_refs(home: Home) -> dict:
 # ── 돌리기 ──────────────────────────────────────────────────────────────
 
 def normalize(text: str, home: Home) -> str:
-    for shown in (str(home.folder), home.folder.as_posix()):
+    # Windows 경로는 오류 글의 repr 안에서 `\\` 가 두 겹이다(긴 꼴부터 가린다).
+    for shown in (str(home.folder).replace("\\", "\\\\"), str(home.folder), home.folder.as_posix()):
         text = text.replace(shown, "{W}")
     return text
 

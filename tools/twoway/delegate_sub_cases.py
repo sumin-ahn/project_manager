@@ -198,8 +198,12 @@ def fill(value: str, home: Path, slot: Path, folder: Path, captured: dict[str, d
     def captured_value(match: re.Match) -> str:
         return str(captured[match.group(2)][match.group(1)])
     value = re.sub(r"\{(copy|run_dir|prompt):([A-Za-z0-9_]+)\}", captured_value, value)
-    return value.replace("{slot}", str(slot)).replace("{home}", str(home)).replace("{tmp}", str(folder)).replace(
+    filled = value.replace("{slot}", str(slot)).replace("{home}", str(home)).replace("{tmp}", str(folder)).replace(
         "{src}", str(folder / "src"))
+    # 자리 표시로 시작하는 값은 경로다. Windows 에서는 그 OS 의 구분자로 준다(`reviewer_cmd_cases.fill` 과 같은 까닭).
+    if os.name == "nt" and value.startswith(("{slot}", "{home}", "{tmp}", "{src}")):
+        filled = filled.replace("/", "\\")
+    return filled
 
 
 def state_of(home: Path, folder: Path, board_before: str, environment: dict[str, str]) -> dict:

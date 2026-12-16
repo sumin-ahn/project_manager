@@ -359,7 +359,8 @@ def prepare(home: Path, spec: dict) -> None:
 
 
 def masked(text: str, home: Path) -> str:
-    for form in {str(home), str(home).replace("\\", "\\\\")}:
+    # 경로가 출력에 실리는 꼴: repr 뒤 JSON 글(`\\` 네 겹), JSON 글(두 겹), 그대로. 긴 것부터 바꾼다.
+    for form in (str(home).replace("\\", "\\" * 4), str(home).replace("\\", "\\" * 2), str(home)):
         text = text.replace(form, HOME_MARK)
     return text
 
