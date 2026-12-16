@@ -652,7 +652,7 @@ mod tests {
         home.write(card, b"my card\n");
         let run = home.update();
         assert_eq!(run.exit, Exit::Success);
-        assert!(run.out.contains(&format!("  [render] {}\n", crate::update_plan::os_rel(card))) && run.out.contains(SESSION_REOPEN_NOTICE), "{}", run.out);
+        assert!(run.out.contains(&format!("  [render] {card}\n")) && run.out.contains(SESSION_REOPEN_NOTICE), "{}", run.out);
         assert!(!run.out.contains("백업:") && !run.out.contains("사용자가 고친"));
         assert_eq!(home.read(card), drawn);
 
@@ -665,7 +665,7 @@ mod tests {
         home.set_record(kept, &content_sha256(b"shipped once\n"));
         let run = home.update();
         assert_eq!(run.exit, Exit::Success, "{}", run.err);
-        assert!(run.out.contains(&format!("  [delete] {}\n", crate::update_plan::os_rel(retired))), "{}", run.out);
+        assert!(run.out.contains(&format!("  [delete] {retired}\n")), "{}", run.out);
         assert!(run.out.contains(&format!("→ 출하본에서 빠진 파일 1개는 사용자가 고쳐 지우지 않고 관리에서 뺀다:\n    - {kept}\n")), "{}", run.out);
         assert!(!home.path(retired).exists() && home.path(".claude/skills/pm-retired").is_dir());
         assert_eq!(home.read(kept), b"user changed\n");

@@ -180,7 +180,7 @@ fn converse(
     let deadline = clock.now() + CTX_PROTOCOL_TIMEOUT_SECONDS;
     let mut responses: Vec<(&'static str, JValue)> = Vec::new();
     for request in requests {
-        session.send(&request_line(&request.message)).map_err(|error| QueryError::Failed(crate::fs::os_error_text(&error)))?;
+        session.send(&request_line(&request.message)).map_err(|error| request_send_failure(name, &error))?;
         let expected = get(&request.message, "request_id").or_else(|| get(&request.message, "id")).cloned().unwrap_or(JValue::Null);
         while !responses.iter().any(|(got, _)| *got == request.name) {
             if interrupted() {
@@ -209,6 +209,15 @@ fn converse(
         }
     }
     Ok(responses)
+}
+
+/// 요청 쓰기 실패의 글 — 읽는 쪽이 사라진 관(`BrokenPipe`)은 하네스가 응답 전에 끝난 것이다. 요청을 받기 전에 끝났든 받은 뒤에
+/// 끝났든 같은 글을 낸다(쓰기와 종료의 앞뒤는 시각에 달렸다). 그 밖의 쓰기 실패는 OS 오류 글이다.
+fn request_send_failure(name: &str, error: &std::io::Error) -> QueryError {
+    if error.kind() == std::io::ErrorKind::BrokenPipe {
+        return QueryError::Failed(format!("{name} 가 응답 전에 종료됨"));
+    }
+    QueryError::Failed(crate::fs::os_error_text(error))
 }
 
 /// 응답 줄 하나의 판정 — 기다리는 응답이면 그 본문, 다른 id 면 None.
@@ -553,6 +562,29 @@ mod tests {
 
     fn request(name: &'static str, id: JValue) -> CtxRequest {
         CtxRequest { name, message: obj(vec![("id", id)]), notification: None }
+    }
+
+    /// 하네스가 요청을 받기 전에 끝나면 요청 쓰기가 닫힌 관에 닿는다. 읽다가 끝을 본 때와 같은 글이어야 한다(쓰기와 종료의 앞뒤는
+    /// 시각에 달렸다: 글이 그에 따라 갈리면 안 된다).
+    #[cfg(unix)]
+    #[test]
+    fn request_write_to_an_exited_harness_reads_as_ended_before_answering() {
+        let d = TempDir::new();
+        let program = d.path().join("gone");
+        crate::fake_exec::write_executable(&program, "#!/bin/sh\nexit 3\n");
+        let env = vec![(OsString::from("PATH"), std::env::var_os("PATH").unwrap_or_default())];
+        let spec = SpawnSpec { argv: vec![program.to_string_lossy().into_owned()], cwd: Some(d.path().to_path_buf()), env, stdin: None, grace: Duration::from_secs(3) };
+        let mut session = LineSession::start(&spec, &ExecSearch { path: None, pathext: None, base: d.path() }).unwrap();
+        let started = std::time::Instant::now();
+        while !session.exited().unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(20), "가짜 하네스가 끝나지 않았다");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let result = converse(&mut session, "claude", &[request("config", JValue::Int(1))], &crate::process::SystemClock, &|| false);
+        match result {
+            Err(QueryError::Failed(text)) => assert_eq!(text, "claude 가 응답 전에 종료됨"),
+            other => panic!("{other:?}"),
+        }
     }
 
     fn judge(line: &str) -> Result<Option<String>, String> {

@@ -975,7 +975,11 @@ fn apply(
     let auto_failure = fill(base, args, &root, &copied, fill_harness, live)?;
     base.stage.set(STAGE_FILL);
     match ensure_playbook_local_stub(&root)? {
-        StubStatus::Created => out.line(&format!("✓ pm_playbook.local.md 스텁 생성 ({PLAYBOOK_LOCAL_RELPATH})")),
+        // 경로는 이 OS 의 구분자로 찍는다(Python 판의 `str(Path)`: Windows 에서 `\\`, VM 실측).
+        StubStatus::Created => out.line(&format!(
+            "✓ pm_playbook.local.md 스텁 생성 ({})",
+            pm_infra::paths::display(&PLAYBOOK_LOCAL_RELPATH.split('/').collect::<std::path::PathBuf>())
+        )),
         StubStatus::Preserved => out.line("  pm_playbook.local.md 기존 파일 비파괴 보존 (인스턴스 소유 — 덮지 않음)."),
     }
     if base.interrupted() {
