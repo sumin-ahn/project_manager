@@ -240,7 +240,12 @@ fn engine_and_render_files_sync_on_update(lab: &Lab, home: &Path, engine_rows: &
     let mut planted = Vec::new();
     for path in [".claude/settings.json", ".opencode/opencode.jsonc"] {
         if rel(home, path).is_file() {
-            let text = format!("// LOCAL ADOPTER CONFIG (must not be touched by update)\n{}", read(home, path));
+            // `settings.json` 은 JSON 이라 주석을 심으면 깨진 설정이 되고 갱신이 엔진 오류로 끝난다(R7-09 D6). 값 하나를 심는다.
+            let text = if path.ends_with(".json") {
+                read(home, path).replacen('{', "{\n  \"localAdopterConfig\": \"must not be touched by update\",", 1)
+            } else {
+                format!("// LOCAL ADOPTER CONFIG (must not be touched by update)\n{}", read(home, path))
+            };
             write(home, path, &text);
             planted.push((path, text));
         }
