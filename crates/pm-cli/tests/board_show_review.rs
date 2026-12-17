@@ -3,8 +3,9 @@
 //! 판정·확인 블록이 든 라운드의 요약 줄과, 요약에서 블록 JSON 깊이 상한(128)을 넘은 입력의 결과(본문과 라운드 목록을 낸
 //! 뒤 엔진 오류, rc 1)를 본다. 깊이 128 은 지금처럼 읽는다.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -44,7 +45,7 @@ struct Run {
 
 /// `pm --home <홈> board show T-0001` — 사용자 git 설정·세션 환경을 끊는다.
 fn show(home: &Path) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_pm"))
+    let output = common::pm_command(home)
         .arg("--home")
         .arg(home)
         .args(["board", "show", TICKET_ID])

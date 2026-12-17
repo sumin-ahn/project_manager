@@ -1,0 +1,161 @@
+//! 실행 파일 `pm` 을 띄우는 시험 틀의 자식 환경 격리(R7-05) — 사용자 홈과 하네스 설정 폴더 변수가 시험 임시 폴더 아래이고, PATH 에서
+//! 찾히는 `claude`·`codex`·`opencode` 가 시험 임시 폴더 안의 가짜뿐임을 틀마다 본다. 하네스 설정 반영(설정 파일 편집과 한도 조회)이
+//! 명령에 붙으므로 틀이 사용자 PATH 의 실제 하네스를 띄우거나 사용자 홈의 하네스 설정을 읽고 쓰면 안 된다.
+//!
+//! 시험 폴더 안의 `pm` 띄우기는 모두 이 표의 틀을 거친다. 표 밖에서 `pm` 을 띄우는 새 틀은 `every_pm_launch_goes_through_a_listed_fixture`
+//! 가 잡는다(그 틀을 표에 더하고 격리를 붙인다).
+
+mod common;
+mod delegate_support;
+mod slot_home;
+
+use common::update_home::UpdateHome;
+use common::{holds_harness, Tmp};
+use delegate_support::DelegateHome;
+use slot_home::{Layout, SlotHome};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// 시험 임시 폴더 아래에 있어야 하는 변수(사용자 홈과 하네스 설정 폴더).
+const USER_DIR_VARIABLES: [&str; 9] =
+    ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
+
+/// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
+const LISTED_LAUNCHES: [(&str, &str); 4] = [
+    ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
+    ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
+    ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
+    // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
+    ("hook_git_e2e.rs", "std::fs::copy(env!(\"CARGO_BIN_EXE_pm\")"),
+];
+
+/// 자식이 받는 환경 — 물려받는 틀은 이 프로세스 환경 위에 명령이 덮은 값, 비우는 틀은 명령이 준 값만.
+fn child_env(cmd: &Command, cleared: bool) -> Vec<(OsString, OsString)> {
+    let mut pairs: Vec<(OsString, OsString)> = if cleared { Vec::new() } else { std::env::vars_os().collect() };
+    for (name, value) in cmd.get_envs() {
+        pairs.retain(|(existing, _)| !same_name(existing, name));
+        if let Some(value) = value {
+            pairs.push((name.to_os_string(), value.to_os_string()));
+        }
+    }
+    pairs
+}
+
+fn same_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+/// 틀 하나의 자식 환경이 격리됐는지 — 틀 이름을 붙인 위반 목록.
+fn violations(fixture: &str, root: &Path, pairs: &[(OsString, OsString)]) -> Vec<String> {
+    let get = |name: &str| pairs.iter().rev().find(|(key, _)| same_name(key, name.as_ref())).map(|(_, value)| value.clone());
+    let mut found = Vec::new();
+    for name in USER_DIR_VARIABLES {
+        match get(name) {
+            Some(value) if Path::new(&value).starts_with(root) => {}
+            other => found.push(format!("{fixture}: {name}={other:?} 가 {} 아래가 아님", root.display())),
+        }
+    }
+    let path = get("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        if holds_harness(&dir) && !dir.starts_with(root) {
+            found.push(format!("{fixture}: PATH 의 {} 에 실제 하네스가 있음", dir.display()));
+        }
+    }
+    found
+}
+
+/// 표 — 틀 이름, 시험 임시 뿌리, 자식 환경. 붙들고 있어야 지워지지 않는 틀 값은 `_keep` 에 둔다.
+struct Row {
+    fixture: &'static str,
+    root: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    _keep: Box<dyn std::any::Any>,
+}
+
+fn rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    let tmp = Tmp::new("iso-hermetic");
+    let cmd = common::hermetic(env!("CARGO_BIN_EXE_pm"), &tmp);
+    rows.push(Row { fixture: "common::hermetic (Home·pm_in·pm_bare·git_run·logadr·finish_close·config_adapter·import Lab 바탕)", root: tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(tmp) });
+    let tmp = Tmp::new("iso-pm-command");
+    let cmd = common::pm_command(&tmp.0);
+    rows.push(Row { fixture: "common::pm_command (board_cli·board_tags·board_show_review·default_view·cli_base·board_claim_process)", root: tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(tmp) });
+    let tmp = Tmp::new("iso-engine-env");
+    let env: Vec<(OsString, OsString)> = common::engine_env(&tmp).iter().map(|(name, value)| (name.to_os_string(), value.to_os_string())).collect();
+    rows.push(Row { fixture: "common::engine_env (같은 프로세스 main_with)", root: tmp.0.clone(), env, _keep: Box::new(tmp) });
+    let slot = SlotHome::new("iso-slot", Layout::A);
+    let cmd = slot.command(&["config", "status"]);
+    rows.push(Row { fixture: "slot_home::SlotHome::command", root: slot.tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(slot) });
+    let update = UpdateHome::new("iso-update", common::update_home::CONF);
+    let cmd = update.command(&["update", "--dry-run"]);
+    rows.push(Row { fixture: "common::update_home::UpdateHome::command", root: update.tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(update) });
+    let delegate = DelegateHome::new("iso-delegate");
+    let cmd = delegate.command(&["--help"], &[]);
+    rows.push(Row { fixture: "delegate_support::DelegateHome::command·pm_cleared", root: delegate.flow.tmp.clone(), env: child_env(&cmd, true), _keep: Box::new(delegate) });
+    rows
+}
+
+/// 틀마다 사용자 홈·하네스 설정 폴더 변수가 시험 임시 폴더 아래이고 PATH 에서 실제 하네스가 찾히지 않는다.
+#[test]
+fn every_fixture_isolates_user_dirs_and_real_harnesses() {
+    let rows = rows();
+    let found: Vec<String> = rows.iter().flat_map(|row| violations(row.fixture, &row.root, &row.env)).collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// 판정이 비어 있지 않다 — 이 프로세스 환경 그대로(격리 없음)는 홈 변수에서 위반이 난다.
+#[test]
+fn unisolated_environment_is_caught() {
+    let tmp = Tmp::new("iso-plain");
+    let plain = Command::new(env!("CARGO_BIN_EXE_pm"));
+    let mut env = child_env(&plain, false);
+    env.retain(|(name, _)| !same_name(name, "HOME".as_ref()));
+    let found = violations("plain", &tmp.0, &env);
+    assert!(found.iter().any(|line| line.starts_with("plain: HOME=None")), "{found:?}");
+    let fake_dir = std::env::temp_dir().join(format!("iso-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    std::fs::write(fake_dir.join("codex"), "").unwrap();
+    let outside = vec![(OsString::from("PATH"), std::env::join_paths([fake_dir.clone()]).unwrap())];
+    let found = violations("outside", &tmp.0, &outside);
+    std::fs::remove_dir_all(&fake_dir).unwrap();
+    assert!(found.iter().any(|line| line.contains("실제 하네스가 있음")), "{found:?}");
+}
+
+/// 시험 폴더의 `pm` 띄우기가 모두 표의 틀을 거친다(새 틀은 표에 더해야 이 시험이 통과한다).
+#[test]
+fn every_pm_launch_goes_through_a_listed_fixture() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let this = tests.join("fixture_isolation.rs");
+    let mut stack = vec![tests.clone()];
+    let mut outside = Vec::new();
+    let mut seen = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") || path == this {
+                continue;
+            }
+            let rel = path.strip_prefix(&tests).unwrap().to_string_lossy().replace('\\', "/");
+            for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                if !line.contains("CARGO_BIN_EXE_pm") {
+                    continue;
+                }
+                seen += 1;
+                if !LISTED_LAUNCHES.iter().any(|(file, text)| (file.is_empty() || *file == rel) && line.contains(text)) {
+                    outside.push(format!("{rel}:{}: {}", number + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "시험 폴더에서 `pm` 띄우기를 찾지 못함");
+    assert!(outside.is_empty(), "표 밖에서 `pm` 을 띄움:\n{}", outside.join("\n"));
+}

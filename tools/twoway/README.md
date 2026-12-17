@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 넷(미룬 하네스 설정 반영·출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -42,6 +42,8 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `stage6_install.py`, `install_drive.py`, `cases/stage6_install.json`, `gen_upstream_rule_cases.py` | 6단계 설치 파일 쓰기·에이전트 카드 대조(R6-02). `stage6_install.compare_install` 이 두 묶음을 돈다. 설치 파일 쓰기(12사례)는 사례마다 git 홈과 홈 밖 폴더를 준비해 `install_drive.py <저장소 뿌리> <대상>` 과 `crates/pm-infra/examples/install_drive.rs <대상>` 을 같은 절대 경로에서 돌리고(복사 계획 줄·`[keep]`·`[lacking]`·`  copied N`, 계획 거절은 `오류: …` 와 rc 1) 종료 코드·출력·홈 트리(sha256, 실행 비트, 링크 대상)·홈 밖 트리·`git status` 를 맞댄다. 에이전트 카드(23사례)는 Python `pm_import --new` 로 만든 claude·opencode·셋 모두 홈에서 Python `config init`(고정 시계 드라이버)과 Rust `pm_drive -- --home <홈> config init` 을 돌려 R3-06 init 비교에 어댑터 트리·홈 밖 트리·`git status` 를 더해 맞댄다. 사례가 적은 이름 붙은 규칙(`rules.explain_install_case`)과 설치 갈래의 엔진 사본·진입 스크립트 자리(`rules.strip_install_engine_copy`)를 건다. 권한을 바꾼 사례는 상태를 읽은 뒤 권한을 되돌린다. `gen_upstream_rule_cases.py` 는 upstream 값 분류·검증 사유, `git status` 바뀐 경로, 카드 다시 열기 알림, 표기 대체 범위의 Python 결과를 `crates/pm-core/tests/fixtures/upstream_rule_cases.hex` 로 적는다(같은 엔진이면 같은 바이트) |
 | `stage6_adapter.py`, `install_receipt_v3.py`, `cases/stage6.json`, `gen_difflib_cases.py`, `gen_toml_cases.py` | 6단계 어댑터 설정 판정·받아들이기와 현황 어댑터 절 대조(R6-03, 설계 15장). `stage6_adapter.compare_adapter` 가 홈 A(`--harness all`)·B(codex, board 하위 모듈)를 Python `pm_import --new` 로 만들고 사례마다 홈 사본을 두 판에 하나씩 둔다. Rust 쪽 사본은 `install_receipt_v3.convert` 로 설치 기록을 schema 3 꼴(출하 파일 기록, `adapter_baseline.json` 지움)로 바꾼다. Python 은 R3-05·R3-06 구동기(시계 고정, 원본이 필요한 단계에 `--from <슬롯>`), Rust 는 `pm_drive -- --home <홈>` 이다. 준비 동작 `@write`·`@crlf`·`@rm`·`@mkdir`·`@record`. 종료 코드·출력·끝 상태(설정 파일 바이트, `.pm_import_backups/` 트리, `install.json`, Python 쪽 `adapter_baseline.json`, `local.conf`)를 맞댄다. 홈 폴더 환경 변수는 작업 폴더 안 빈 폴더다. `adapter_config` 사례가 0건이면 장치가 시작 전에 rc 1 이다. `gen_difflib_cases.py` 는 `difflib` opcodes·unified diff 결과를 `crates/pm-pycompat/tests/fixtures/difflib_cases.txt` 로, `gen_toml_cases.py` 는 `tomllib.loads` 결과와 오류 글을 `crates/pm-core/tests/fixtures/toml_cases.txt` 로 적는다(같은 Python 이면 같은 바이트, 묶음 0건이면 rc 1) |
 | `update.py`, `cases/update.json` | 6단계 `pm update` 대조(R6-06, 설계 17장). `update.compare_update` 가 하네스마다(claude·codex·opencode·all) 홈을 Python `pm_import --new` 로 만들어 커밋하고(설치 기록 둘은 추적하지 않는다) 사례(U01~U17)마다 두 판에 하나씩 복사한다. Rust 쪽 사본은 `install_receipt_v3.convert` 로 설치 기록을 바꾼다. Python 은 홈 엔진의 `pm_update.py`(`config update` 는 `pm_config.py update`), Rust 는 `pm --home <홈> update`(`config update`)다. 준비 동작 `@first`(그 판으로 한 번 갱신하고 커밋)·`@write`·`@rm`·`@commit`. 종료 코드·출력·끝 트리(`.git` 제외, 내용 해시, 설치 기록은 JSON, `local.conf` 는 글)를 맞댄다. 사례가 0건이면 장치가 시작 전에 rc 1 이다 |
+| `harness_ctx_cases.py`, `cases/stage7-r705.json` | 7단계 하네스 설정 반영과 압축 한도 기록 대조(R7-05, 설계 9.5절). 27사례: apply(다시·값 바꿈·`--json`·사용자 편집 LF/CRLF·비율 위반·Claude 창 범위·Claude 갈래 넷·Codex 캐시 없음·기본 모델 행·90% 초과·opencode 목록 실패·목록에 없는 모델·전역 설정 모델·깨진 opencode.jsonc·PATH 에 claude 만), 현황 셋, add-harness 둘, 수용 하나, 갱신 미리보기·쓰기. Python `pm_import.py` 로 만든 홈(all·claude)을 사례마다 두 판에 복사하고(Rust 는 설치 기록 schema 3) 같은 경로에서 돈다. 맞대는 칸: 종료 코드, 표준 출력·오류(현황은 `conf.ctx_budget`), 하네스 설정 파일 다섯·압축 한도 기록·local.conf 내용, 추적 설정 파일마다 어댑터 설정 기록의 증언 여부, 가짜 하네스 호출 기록(인자·작업 폴더·받은 줄·opencode 조회 환경). 사례·판마다 가짜 상태 폴더(`TWOWAY_FAKE_STATE`)를 따로 둔다. 출력 `하네스 설정 반영 대조: 사례 N개(…)` |
+| `protocol_fake.py` | 전역 가짜 하네스(R7-05). `install(폴더)` 가 claude·codex·opencode 감싼 실행 파일(POSIX sh·Windows `.cmd`)을 만들고 그 파일이 이 파일을 부른다. 하네스 설정 반영의 모델 한도 조회(claude `--autocompact` 무턴 조회, codex `app-server --stdio`, opencode `OPENCODE_DISABLE_PROJECT_CONFIG=1` 의 `api GET /api/model --standalone`)에만 답하고 그 밖의 부름은 rc 91 이다(다른 묶음은 이전처럼 하네스 실패를 본다). 상태 폴더의 `<하네스>.mode`·`opencode.listing` 으로 갈래를 고르고 `calls.jsonl` 에 부름을 적는다 |
 | `import_cases.py`, `cases/stage6_import.json` | 6단계 `pm import`·`config add-harness`·`config apply` 대조(R6-05, 설계 10장). 사례(S1 새 홈, S2 `--into`, S4 하네스 추가와 반영)마다 빈 뿌리에서 Python `pm_import.py … --from <슬롯>`·홈 엔진 `pm_config.py`, Rust `pm --home <뿌리> import …`·`pm --home <홈> config …` 를 같은 자리에서 차례로 돈다. 준비 동작 `@repo`·`@bare`·`@write`·`@commit`. 종료 코드·출력·끝 상태(뿌리 아래 파일, `.git` 안은 `config`·`HEAD`, bare 저장소는 HEAD 트리 해시, 홈마다 `git status --porcelain`)를 맞댄다. 사례가 0건이면 장치가 시작 전에 rc 1 이다 |
 | `githooks.py` | 7단계 git 훅 대조(R7-06 설계 12.2절). 두 판의 홈을 같은 절차(`pm_import.py --new`, `repo add code`, 슬롯, task 브랜치)로 따로 만들고, Rust 쪽은 Python 이 쓴 훅을 지운 뒤 `<홈>/.project_manager/bin/pm` 과 `pm config repo add code`·`pm board init` 으로 짧은 훅을 쓴다. 설계 측정 1 의 보호 push(P01~P18b, P20), release(R01~R03·R05~R08), commit(C01~C06b), PM 홈(H01, H05~H07) 사례를 실제 `git push`·`git commit` 으로 돌려 종료 코드, 표준 출력, 표준 오류(경로·시각 가림), `.local` 아래 바뀐 파일(보호 훅 폴더는 우회 기록만), 코드 원격 ref 와 홈 원격 ref 이름을 맞댄다. 출력 차이에는 기존 규칙만 그 조건에서 건다(홈 lint·init 의 '옮기지 않는 키'). 사례 0개면 rc 1 |
 | `gen_yaml_cases.py` | `crates/pm-pycompat/tests/fixtures/yaml_cases.hex` 를 다시 만든다. `--flow` 는 흐름 꼴(`default_flow_style=True`, 키 차례 그대로) 사례를 `crates/pm-pycompat/tests/fixtures/yaml_flow_cases.hex` 로 쓴다(R5-02, 고정 난수 씨앗이라 같은 바이트) |
@@ -148,10 +150,11 @@ A 를 만든 직후 설치 결과에 Rust 쪽 경로(`Cargo.*`, `rust-toolchain.
 
 ## R3-06 규칙 (T-1119)
 
-- 뒤 단계 현황 절(7단계까지, R6-03 이 좁힘): `status --json` 의 Python JSON 한 줄에서 `conf.ctx_budget`(7단계 한도 설정)을 지우고
-  `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. `harnesses` 는 R6-03 이 옮겨 지우지 않는다. Python 표준 오류에서는 Rust 판에
-  없는 설치 기록 추론 경고(`형식이 올바르지 않아`, `유효한 하네스가 없어`, `보다 새롭습니다 — 해석하지 않고`, `읽을 수 없어 증거 추론`)만
-  지운다(미등록 하네스·유령 경고는 두 판이 같은 글을 낸다). Rust 출력에 `ctx_budget` 이 있거나 `harnesses` 가 없으면 차이로 남는다.
+- 뒤 단계 현황 절(R6-03·R7-05 가 좁힘): `status --json` 의 `harnesses`(R6-03)와 `conf.ctx_budget`(R7-05)은 옮겨 그대로 맞댄다. Python
+  표준 오류에서는 Rust 판에 없는 설치 기록 추론 경고(`형식이 올바르지 않아`, `유효한 하네스가 없어`, `보다 새롭습니다 — 해석하지 않고`,
+  `읽을 수 없어 증거 추론`)만 지운다(미등록 하네스·유령 경고는 두 판이 같은 글을 낸다). Rust 출력에 `harnesses` 나 `conf.ctx_budget` 이
+  없으면 차이로 남는다. 규칙 '명령 표기' 의 현황 갈래(R7-05, R7-04 다른 동작 1 의 연장): Python `conf.ctx_budget` 에서 status 가 error 인
+  하네스의 사유 글만 `` `pm_config.py add-harness `` 와 `` `pm_config.py apply` `` 를 `pm config …` 표기로 바꾼다.
 - 옮기지 않는 키의 R3-06 갈래(9단계까지, 3단계 설계 P4): Rust 판은 `runtime.py` 를 모르는 키로 본다. 현황 JSON 의 Python
   `conf.missing_required` 와 Rust `conf.unknown` 에서 `runtime.py` 를 지운다. init 표준 출력의 `  ⚠ 엔진이 모르는 local.conf 키: …`
   줄은 Rust 목록에서 `` `runtime.py` `` 를 빼고(비면 줄을 빼고) 맞댄다. `local-conf --keys` 는 Python 표의 `runtime.py` 행, `--keys
@@ -219,8 +222,8 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   `(소스: <슬롯>)`, 현황 `adapters.source`(슬롯 경로)·행 `template_rev`(40자리 커밋)·`diff_vs_baseline` 첫 줄 `@<커밋>` 을 `pm <판>`·`<판>`
   으로 바꾼 뒤 맞댄다(`<판>` 은 `crates/pm-core/src/lib.rs` 의 `ENGINE_REV`). Rust 가 슬롯 경로를 내면 차이로 남는다.
 - 검사 끝 줄(9단계까지): `sync-adapter-config --check` 의 Python `버전 요약은 기준 기록별 수명 …` 줄을 지운다(Rust 판은 내지 않는다, D6).
-- 미룬 훅 세트 검사·미룬 하네스 설정 반영(7단계까지): Python 의 훅 세트 불일치·수용 거부·상류 선언 낮춤 줄과 하네스 설정 반영 줄은
-  지우지 않는다. 시나리오 홈에서는 나오지 않고, 나오면 차이로 남는다.
+- 미룬 훅 세트 검사(7단계까지): Python 의 훅 세트 불일치·수용 거부·상류 선언 낮춤 줄은 지우지 않는다. 시나리오 홈에서는 나오지 않고,
+  나오면 차이로 남는다. 하네스 설정 반영 줄은 R7-05 부터 두 판이 같게 낸다.
 - 인자 오용(rc 2)은 '인자 해석 오류 문구' 를 건다.
 
 ## R6-06 규칙 (T-1149)
@@ -231,9 +234,8 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   `schema`·`shipped`·`instance_owned_templates` 칸과 Python `adapter_baseline.json` 을 뺀다. Python 판에는 출하 파일 전체의 기록이 없어
   맞댈 것이 없다(PM 판단, T-1149 리뷰). Rust 기록의 `shipped` 내용은 cargo 시험(`update_apply`)이 본다. 그 밖의 칸(`harnesses` 등)은 그대로 맞댄다.
 - 엔진 사본 자리: 끝 트리 두 쪽의 `.project_manager/tools/` 를 뺀다(Python 이 홈 엔진을 돌리며 만든 `__pycache__` 포함).
-- 미룬 훅 세트 검사(7단계까지): Python 표준 출력의 `→ 보호 훅 대상 아님(…)` 줄·`  ✓ 하네스 설정 반영: …` 줄, 표준 오류의 `⚠️  어댑터
-  훅 진입점 누락(…)` 줄과 뒤따르는 `    → ` 줄을 지운다. 하네스 설정 반영 줄이 가리킨 파일은 Rust 쪽이 실행 전후 같을 때만 Python
-  값을 Rust 값으로 맞춘다.
+- 미룬 훅 세트 검사(7단계까지): Python 표준 출력의 `→ 보호 훅 대상 아님(…)` 줄, 표준 오류의 `⚠️  어댑터 훅 진입점 누락(…)` 줄과
+  뒤따르는 `    → ` 줄을 지운다. 하네스 설정 반영 줄과 그 파일은 R7-05 부터 두 판이 같게 쓰므로 맞추지 않는다.
 - 갱신 잠금·임시 자리(9단계까지): 끝 트리 두 쪽의 `.project_manager/.local/` 아래 `update.lock`·`retired-paths.lock`·
   `install-receipt.lock`·`tmp/` 를 뺀다.
 - 사용자 수정 백업: Rust 표준 출력의 N1 묶음(`→ 사용자가 고친 엔진 소유 파일 …` 과 `    - <경로>` 줄)은 경로마다 같은 출력에
@@ -252,9 +254,6 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
 - 출하 파일 기록: Python 표준 출력의 `✓ 어댑터 설정 기록 (…` 줄. 끝 상태의 Python `install.json`(+`adapter_baseline.json`)은
   `install_receipt_v3.convert_document` 로 새 꼴로 바꾸고 두 쪽 `schema` 를 뺀다.
 - 갱신 잠금·임시 자리: 끝 상태 두 쪽의 `install-receipt.lock` 등과 `.local/tmp/`.
-- 미룬 하네스 설정 반영(7단계까지): Python 표준 출력의 `  ✓ 하네스 설정 반영: …` 줄. 설정 파일 넷(`.claude/settings.json`·
-  `.claude/settings.local.json`·`.opencode/opencode.json`·`.project_manager/.local/ctx-budget.json`)은 Rust 쪽이 실행 전후 같을 때만
-  Python 값을 Rust 값으로 맞춘다(없으면 뺀다).
 - 출하 원본 줄(9단계까지): 두 판의 `  소스: …` 줄이 같은 `templates/…` 를 가리킬 때만, 그대로 두는 파일 안내의 출하본 자리(Python 은
   슬롯 templates 폴더, Rust 는 `pm import --new <빈 폴더> --harness <h>`)가 같은 하네스를 가리킬 때만 같은 자리 표시로 둔다.
 - board 분리 복사 줄(9단계까지): Rust 표준 출력에 `✓ board submodule 셋업:` 줄이 있을 때만 Python 의
@@ -294,6 +293,18 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
 - D10 board 완료 엔진 오류, D12 `[완료]` 꼬리 건수, D14 인자 오류 글 꼴, D15 도움말 꼴.
 - 완료 시각: board 명세의 `completed_at` 은 값 수가 같고 차가 60초 안일 때만 Python 값을 Rust 값으로 둔다(알려진 차이로 세지 않는다).
 
+## R7-05 규칙 (T-1151)
+
+- 지운 규칙: '미룬 하네스 설정 반영'(R6-05, 설치 묶음)과 R6-06 '미룬 훅 세트 검사' 의 하네스 설정 반영 갈래(갱신 묶음). 전역 가짜가
+  모델 한도 조회에 답하고 Rust 명령이 반영을 하므로 두 판이 같은 줄과 파일을 낸다. '뒤 단계 현황 절' 의 `conf.ctx_budget` 지우기는
+  단계 A 에서 지웠다.
+- 명령 표기(하네스 설정 반영 묶음 갈래, R7-04 다른 동작 1 의 연장): Python 표준 출력·오류의 `` `pm_config.py apply` `` 를
+  `` `pm config apply` `` 로, 현황 `conf.ctx_budget` 의 error 사유 두 꼴(`_ctx_status_notation`)을 Rust 표기로. 백틱으로 감싼 그 꼴만 바꾼다.
+- 갱신 조회 한 번(D2): Python 갱신은 전송·완료 두 프로세스가 각각 계획해 가짜 하네스 호출이 두 벌이다. 갱신 단계에서 Python 호출
+  목록이 Rust 호출 목록을 그대로 두 번 이은 것일 때만 한 벌로 맞댄다(Rust 호출이 없거나 세 벌이면 차이로 남는다).
+- 두 판에 같게 거는 정규화(알려진 차이로 세지 않는다): 압축 한도 기록과 현황의 `applied_at`(초 단위 UTC ISO 꼴 글만). 설치 묶음(`import_cases.file_value`)과
+  갱신 묶음(`update.tree`)도 끝 상태의 압축 한도 기록을 읽은 JSON 으로 두고 같은 정규화를 건다(두 판이 같은 기록을 쓰게 되어 실행한 초만 다르다).
+
 ## 판정
 
 - 사례마다 종료 코드는 언제나 같아야 한다. 표준 출력은 규칙 1 만, 표준 오류는 규칙 1~4 를 적용한 뒤 같아야 한다.
@@ -310,7 +321,8 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   가운데 빈 것이 있으면 비교를 시작하기 전에 `[twoway] 사례 0건인 묶음…` 을 표준 오류에 쓰고 종료 코드 1 이다. 돌린 뒤 사례를
   0건 만든 묶음(홈마다 목록·조회, 인자, 홈 찾기, 닫힌 표준 출력, PowerShell, 소유 홈과 소유 홈 거절, Python 판 목록에 더한 티켓 줄이 하나도 나오지 않은 A 의 대소문자만 다른 티켓 순서, 비교한 파일(사본 가운데 머리말이 있는 `.md`)이 0개인 머리말 왕복(CRLF), 그 홈 대여 기록의 행 수(Python 판이 읽은 수, 기록이 없으면 0)가 0인 대여 기록 읽기)이 있어도 종료 코드 1 이다.
 - 장치가 띄우는 프로세스는 작업 폴더 안 git 설정(`GIT_CONFIG_GLOBAL`)과 `GIT_CEILING_DIRECTORIES=<작업 폴더>` 로
-  돈다. 설치가 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(바로 rc 91,
-  Windows 는 `.cmd`)가 받고, 모델 한도 조회는 `PYTHONPATH` 맨 앞의 `tests/_known_ctx_site` 가 고정 값으로 바꾸며,
-  opencode 전역 설정은 작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 본다(물려받은 `OPENCODE_CONFIG_DIR` 은 지운다).
-  원본 PM 홈에는 쓰지 않고 실제 하네스와 네트워크를 쓰지 않는다.
+  돈다. 하네스 실행 파일을 찾고 띄우는 자리는 PATH 맨 앞의 가짜 claude·codex·opencode(`protocol_fake.py`: 모델 한도 조회에만 답하고
+  그 밖은 rc 91, Windows 는 `.cmd`)가 받고, PATH 에서 실제 하네스가 든 폴더는 뺀다. Codex 모델 캐시는 작업 폴더 안
+  `CODEX_HOME=<작업 폴더>/codex-home`(한 행), opencode 전역 설정은 작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 본다(물려받은
+  `OPENCODE_CONFIG_DIR`·`CLAUDE_CONFIG_DIR` 은 지운다). Python 쪽도 같은 가짜로 조회한다(`tests/_known_ctx_site` 를 쓰지 않는다).
+  원본 PM 홈, 사용자 하네스 설정 폴더(`~/.claude`·`~/.codex`·`~/.config/opencode`)에는 닿지 않고 실제 하네스와 네트워크를 쓰지 않는다.

@@ -495,9 +495,16 @@ pub struct ProcessTree {
 
 /// 띄우기 직전의 `Command`(작업 폴더·환경·입출력·트리 묶기).
 fn command_for(program: &Path, spec: &SpawnSpec) -> Command {
-    let mut command = Command::new(program);
-    command.args(&spec.argv[1..]).env_clear().stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut command = tree_command(program, spec);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    command
+}
+
+/// 입출력을 정하기 전의 `Command` — 인자, 비운 뒤 채운 환경(작업 폴더면 `PWD`), 트리 묶기(Unix 새 세션, Windows 멈춘 채 새 그룹).
+fn tree_command(program: &Path, spec: &SpawnSpec) -> Command {
+    let mut command = Command::new(program);
+    command.args(&spec.argv[1..]).env_clear();
     let mut env = spec.env.clone();
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
@@ -808,6 +815,218 @@ pub fn run_captured(
     })?;
     let returncode = tree.returncode.expect("끝난 자식은 종료 코드가 있다");
     Ok(Captured { returncode, stdout, stderr })
+}
+
+// ── 줄을 주고받는 자식(하네스 설정 반영의 조회) ─────────────────────────
+
+/// 표준 입력을 닫은 뒤 자식이 스스로 끝나기를 기다리는 상한(Python `proc.wait(timeout=2)`).
+pub const LINE_SESSION_CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// 읽기 스레드가 낸 다음 것.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineRead {
+    /// 완성된 줄 하나(줄 끝 `\n`·`\r\n`·`\r` 은 뺐다. EOF 앞의 줄바꿈 없는 끝 조각도 한 줄이다).
+    Line(Vec<u8>),
+    /// 기다린 시간 안에 줄이 없다.
+    Pending,
+    /// 출력이 끝났다(EOF 또는 읽기 오류).
+    Ended,
+}
+
+/// 줄 나누기(Python 글 모드의 줄바꿈 셋 `\n`·`\r\n`·`\r`). 청크 경계의 `\r\n` 도 한 줄바꿈이다.
+#[derive(Default)]
+struct LineSplitter {
+    line: Vec<u8>,
+    after_cr: bool,
+}
+
+impl LineSplitter {
+    fn feed(&mut self, chunk: &[u8], emit: &mut dyn FnMut(Vec<u8>)) {
+        for byte in chunk {
+            match *byte {
+                b'\n' if self.after_cr => self.after_cr = false,
+                b'\n' | b'\r' => {
+                    self.after_cr = *byte == b'\r';
+                    emit(std::mem::take(&mut self.line));
+                }
+                other => {
+                    self.after_cr = false;
+                    self.line.push(other);
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, emit: &mut dyn FnMut(Vec<u8>)) {
+        if !self.line.is_empty() {
+            emit(std::mem::take(&mut self.line));
+        }
+    }
+}
+
+/// 표준 입력을 열어 둔 채 줄을 주고받는 자식(Python `subprocess.Popen(stdin=PIPE, stdout=PIPE, stderr=DEVNULL, text=True)` 과 읽기 스레드).
+/// 프로세스 트리는 `ProcessTree` 와 같다(Unix 새 세션, Windows 작업 개체). 표준 오류는 버린다. 읽기 스레드는 자식보다 먼저 만든다.
+pub struct LineSession {
+    child: Child,
+    pid: u32,
+    #[cfg(windows)]
+    job: win::ChildJob,
+    stdin: Option<std::process::ChildStdin>,
+    lines: mpsc::Receiver<Vec<u8>>,
+    reader: Option<JoinHandle<()>>,
+    ended: bool,
+    grace: Duration,
+}
+
+impl LineSession {
+    /// 띄운다 — NUL 검사 → 실행 파일 찾기(없으면 R4-05 PATH 부재 글) → 작업 폴더 → 읽기 스레드 → 띄우기 → (Windows) 작업 개체·깨우기.
+    /// `spec.stdin` 은 보지 않는다(표준 입력은 열어 둔 관이다).
+    pub fn start(spec: &SpawnSpec, search: &ExecSearch) -> Result<LineSession, LaunchError> {
+        let first = spec.argv.first().ok_or(LaunchError::Empty)?;
+        preflight(spec)?;
+        let program = resolve_executable(first, search)?;
+        if let Some(cwd) = &spec.cwd {
+            check_cwd(cwd)?;
+        }
+        let (pipe_sender, pipe_receiver) = mpsc::channel::<Option<Box<dyn Read + Send>>>();
+        let (line_sender, lines) = mpsc::channel::<Vec<u8>>();
+        let reader = std::thread::Builder::new()
+            .name("harness-lines".into())
+            .spawn(move || {
+                let Ok(Some(mut pipe)) = pipe_receiver.recv() else { return };
+                let mut splitter = LineSplitter::default();
+                let mut emit = |line: Vec<u8>| {
+                    // 받는 쪽이 먼저 끝났으면 줄을 버린다(세션은 닫혔다).
+                    let _ = line_sender.send(line);
+                };
+                let mut buffer = vec![0u8; READ_CHUNK];
+                loop {
+                    match pipe.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => splitter.feed(&buffer[..count], &mut emit),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+                splitter.finish(&mut emit);
+            })
+            .map_err(LaunchError::Thread)?;
+        let mut command = tree_command(&program, spec);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = pipe_sender.send(None);
+                let _ = reader.join();
+                return Err(LaunchError::Exec { program, error });
+            }
+        };
+        #[cfg(windows)]
+        let job = match win::ChildJob::adopt_suspended(&mut child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = pipe_sender.send(None);
+                let _ = reader.join();
+                return Err(error);
+            }
+        };
+        let stdout: Box<dyn Read + Send> = Box::new(child.stdout.take().expect("piped 로 띄운 표준 출력"));
+        let _ = pipe_sender.send(Some(stdout));
+        Ok(LineSession {
+            pid: child.id(),
+            stdin: child.stdin.take(),
+            child,
+            #[cfg(windows)]
+            job,
+            lines,
+            reader: Some(reader),
+            ended: false,
+            grace: spec.grace,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// 글 한 줄을 보내고 비운다(줄 끝은 OS 와 상관없이 `\n`, 설계 D4). 닫힌 관이면 그 OS 오류다.
+    pub fn send(&mut self, line: &str) -> io::Result<()> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        stdin.write_all(line.as_bytes()).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.flush())
+    }
+
+    /// 다음 줄을 실제 시간 `wait` 까지 기다린다. 출력이 끝났으면 `wait` 만큼 쉰 뒤 `Ended`(부르는 쪽 고리가 바쁘게 돌지 않게).
+    pub fn next(&mut self, wait: Duration) -> LineRead {
+        if self.ended {
+            std::thread::sleep(wait);
+            return LineRead::Ended;
+        }
+        match self.lines.recv_timeout(wait) {
+            Ok(line) => LineRead::Line(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => LineRead::Pending,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.ended = true;
+                LineRead::Ended
+            }
+        }
+    }
+
+    /// 자식(부모)이 끝났는가. 상태 읽기 실패는 그 글.
+    pub fn exited(&mut self) -> Result<bool, String> {
+        self.child.try_wait().map(|status| status.is_some()).map_err(|error| format!("하네스 상태 읽기 실패: {}", os_error_text(&error)))
+    }
+
+    /// 트리 전체를 끊는다(그룹·작업 개체가 이미 없으면 끊을 것 없음).
+    fn terminate(&mut self) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            match crate::unix_sys::killpg_sigkill(self.pid) {
+                Ok(()) => Ok(()),
+                Err(error) if error.raw_os_error() == Some(crate::unix_sys::ESRCH) => Ok(()),
+                Err(error) => Err(format!("프로세스 그룹 kill 실패(pgid={}): {}", self.pid, os_error_text(&error))),
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.job.terminate_all().map_err(|error| format!("프로세스 트리 kill 실패(pid={}): {}", self.pid, os_error_text(&error)))
+        }
+    }
+
+    fn wait_exit(&mut self, limit: Duration) -> Result<bool, String> {
+        let deadline = Instant::now().checked_add(limit);
+        loop {
+            if self.exited()? {
+                return Ok(true);
+            }
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Ok(false);
+            }
+            std::thread::sleep(WAIT_POLL);
+        }
+    }
+
+    /// 닫는다 — 표준 입력을 닫고 `wait`(실제 시간)까지 스스로 끝나기를 기다린 뒤 트리째 끊고(남은 자손까지, 설계 D5), 부모와 읽기 스레드가
+    /// grace 안에 끝나기를 기다린다. 끊기·대기 실패는 정리 실패 글이다.
+    pub fn close(mut self, wait: Duration) -> Result<(), String> {
+        drop(self.stdin.take());
+        self.wait_exit(wait)?;
+        self.terminate()?;
+        let grace = self.grace;
+        if !self.wait_exit(grace)? {
+            return Err(format!("프로세스 그룹 kill 후 부모가 {}s 안에 종료하지 않음", grace.as_secs()));
+        }
+        let reader = self.reader.take().expect("닫기 전의 읽기 스레드");
+        let deadline = Instant::now() + grace;
+        while !reader.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(format!("프로세스 그룹 kill 후 파이프가 {}s 안에 닫히지 않음", grace.as_secs()));
+            }
+            std::thread::sleep(WAIT_POLL);
+        }
+        // 끝난 스레드다. 읽기 고리는 panic 할 코드가 없다.
+        let _ = reader.join();
+        Ok(())
+    }
 }
 
 // ── Ctrl+C ───────────────────────────────────────────────────────────────
@@ -1283,6 +1502,123 @@ mod tests {
         assert!(error.to_string().starts_with("Ctrl+C 처리기를 걸지 못했다: "), "{error}");
         assert_eq!(error.to_string(), format!("Ctrl+C 처리기를 걸지 못했다: {}", os_error_text(&io::Error::from_raw_os_error(22))));
         assert_eq!(io_type_name(&error), "OSError");
+    }
+
+    /// 줄 나누기 — `\n`·`\r\n`·`\r` 셋 다 줄바꿈이고 청크 경계에 걸친 `\r\n` 도 하나다. 끝의 줄바꿈 없는 조각은 끝낼 때 한 줄이다.
+    #[test]
+    fn line_splitter_follows_universal_newlines() {
+        let mut splitter = LineSplitter::default();
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut emit = |line: Vec<u8>| lines.push(line);
+        for chunk in [&b"a\r"[..], b"\nb\rc\n\nd\xff", b"e"] {
+            splitter.feed(chunk, &mut emit);
+        }
+        splitter.finish(&mut emit);
+        let expected: Vec<&[u8]> = vec![b"a", b"b", b"c", b"", b"d\xffe"];
+        assert_eq!(lines, expected);
+    }
+
+    fn line_spec(dir: &Path, program: &Path) -> SpawnSpec {
+        let env = vec![(OsString::from("PATH"), std::env::var_os("PATH").unwrap_or_default())];
+        SpawnSpec { argv: vec![program.to_string_lossy().into_owned()], cwd: Some(dir.to_path_buf()), env, stdin: None, grace: Duration::from_secs(3) }
+    }
+
+    fn line_search(dir: &Path) -> ExecSearch<'_> {
+        ExecSearch { path: None, pathext: None, base: dir }
+    }
+
+    #[cfg(unix)]
+    fn read_until(session: &mut LineSession, want: usize) -> Vec<LineRead> {
+        let mut seen = Vec::new();
+        let started = Instant::now();
+        while seen.len() < want && started.elapsed() < Duration::from_secs(20) {
+            match session.next(Duration::from_millis(250)) {
+                LineRead::Pending => {}
+                other => seen.push(other),
+            }
+        }
+        seen
+    }
+
+    /// 보내고 받기: 자식이 줄마다 답하고, 줄바꿈 없는 끝 조각도 한 줄이며, 그 뒤는 출력 끝이다. 닫으면 남은 프로세스가 없다.
+    #[cfg(unix)]
+    #[test]
+    fn line_session_round_trip_and_unterminated_tail() {
+        let d = TempDir::new();
+        let program = d.path().join("echoer");
+        crate::fake_exec::write_executable(&program, "#!/bin/sh\nread -r a\nprintf 'got:%s\\n' \"$a\"\nread -r b\nprintf 'got:%s\\r\\n' \"$b\"\nprintf 'tail'\n");
+        let mut session = LineSession::start(&line_spec(d.path(), &program), &line_search(d.path())).unwrap();
+        session.send("a").unwrap();
+        assert_eq!(read_until(&mut session, 1), [LineRead::Line(b"got:a".to_vec())]);
+        session.send("{\"가\": 1}").unwrap();
+        assert_eq!(read_until(&mut session, 3), [LineRead::Line("got:{\"가\": 1}".as_bytes().to_vec()), LineRead::Line(b"tail".to_vec()), LineRead::Ended]);
+        let pid = session.pid();
+        session.close(LINE_SESSION_CLOSE_WAIT).unwrap();
+        assert!(crate::unix_sys::kill_probe(pid as libc::pid_t).is_err(), "자식이 남았다");
+    }
+
+    /// 표준 입력을 닫아도 끝나지 않는 자식과 그 손자는 기다린 뒤 트리째 끊는다(설계 D5). 부모가 먼저 끝나고 손자만 출력을 쥔 경우도 끊는다.
+    #[cfg(unix)]
+    #[test]
+    fn line_session_close_kills_lingering_tree() {
+        for (name, body) in [("linger", "sleep 30 &\necho $! > pid\nexec sleep 30\n"), ("orphan", "sleep 30 &\necho $! > pid\nexit 0\n")] {
+            let d = TempDir::new();
+            let program = d.path().join(name);
+            crate::fake_exec::write_executable(&program, &format!("#!/bin/sh\n{body}"));
+            let session = LineSession::start(&line_spec(d.path(), &program), &line_search(d.path())).unwrap();
+            let started = Instant::now();
+            let pid_file = d.path().join("pid");
+            while !std::fs::read_to_string(&pid_file).is_ok_and(|text| text.ends_with('\n')) && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let grandchild: libc::pid_t = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+            let parent = session.pid();
+            let closing = Instant::now();
+            session.close(Duration::from_millis(200)).unwrap();
+            assert!(closing.elapsed() < Duration::from_secs(5), "{name}: {:?}", closing.elapsed());
+            let dead = |pid: libc::pid_t| {
+                let since = Instant::now();
+                while since.elapsed() < Duration::from_secs(5) {
+                    if crate::unix_sys::kill_probe(pid).is_err() {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                false
+            };
+            assert!(dead(parent as libc::pid_t) && dead(grandchild), "{name}: 남은 프로세스");
+        }
+    }
+
+    /// 없는 실행 파일은 R4-05 PATH 부재 글이고 자식이 없다. 닫힌 자식에게 보내기는 OS 오류다.
+    #[test]
+    fn line_session_launch_failure_and_closed_pipe() {
+        let d = TempDir::new();
+        let error = LineSession::start(&SpawnSpec { argv: vec!["absent-harness".into()], ..line_spec(d.path(), Path::new("x")) }, &line_search(d.path()))
+            .err()
+            .expect("거절");
+        assert!(matches!(error, LaunchError::NotFound { .. }), "{error:?}");
+        #[cfg(unix)]
+        {
+            let program = d.path().join("quit");
+            crate::fake_exec::write_executable(&program, "#!/bin/sh\nexit 0\n");
+            let mut session = LineSession::start(&line_spec(d.path(), &program), &line_search(d.path())).unwrap();
+            let started = Instant::now();
+            while !session.exited().unwrap() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // 다른 시험 스레드가 fork 한 자식이 exec 전까지 관의 읽는 끝 사본을 쥘 수 있다 — 닫힘이 보일 때까지 시간 한도 안에서 다시 보낸다.
+            let mut failed = None;
+            let sending = Instant::now();
+            while failed.is_none() && sending.elapsed() < Duration::from_secs(10) {
+                match session.send("x") {
+                    Err(error) => failed = Some(error),
+                    Ok(()) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            assert_eq!(failed.expect("닫힌 관").kind(), io::ErrorKind::BrokenPipe);
+            session.close(LINE_SESSION_CLOSE_WAIT).unwrap();
+        }
     }
 
     #[test]

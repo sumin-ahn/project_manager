@@ -2,8 +2,9 @@
 //!
 //! 차례: 1 이름(등록 하네스 하나, `all`·모르는 이름은 Python 글과 1) → 2 홈(자기 git 저장소 최상위, 설치 기록 읽기, `engine.manifest`
 //! 자리) → 3 계획(그 하네스 출하 판의 복사 계획을 어댑터 범위로 좁힘, manifest 추가 하네스 구획, 공유 문서 다시 그리기) → 4 적용(복사,
-//! 구획 쓰기, 공유 문서 백업 뒤 그리기, 치환·opencode 모델·그리기·TODO 표시, 설치 기록, 카드, 안내). 1~3 은 홈에 아무것도 쓰지 않는다.
-//! 출하 판은 이 실행 파일 안의 것이다(U1-A, Python 은 local.conf upstream 이나 홈 checkout 에서 찾았다). 하네스 설정 반영은 R7-05 다.
+//! 구획 쓰기, 공유 문서 백업 뒤 그리기, 치환·opencode 모델·그리기·TODO 표시, 설치 기록, 카드, 하네스 설정 반영, 안내). 1~3 은 홈에 아무것도
+//! 쓰지 않는다. 출하 판은 이 실행 파일 안의 것이다(U1-A, Python 은 local.conf upstream 이나 홈 checkout 에서 찾았다). 하네스 설정 반영(R7-05)의
+//! 계획(값 검사·조회)은 계획 출력 앞(dry-run 은 하지 않는다, 거부는 `오류:` 와 1), 쓰기는 설치 기록·카드 뒤 `✓ add-harness 완료` 앞이다.
 
 use crate::import_cmd::{
     copy_each, dest_failure, finish, first_template_dir, interrupted_line, listing_ctx, plan_failure, record_install, refuse_kept_non_files,
@@ -19,8 +20,10 @@ use pm_infra::added_harness_manifest::{added_harness_sync_plan, dest_manifest_co
 use pm_infra::agent_cards::{card_targets, draw_agent_cards, CardError};
 use pm_infra::areas_store::require_home_git_top;
 use pm_infra::clock::today_local;
-use pm_infra::conf_store::load;
+use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
 use pm_infra::ctx::Ctx;
+use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure};
+use pm_infra::stores::local_config_file;
 use pm_infra::harness::contract::ModelListings;
 use pm_infra::install_files::{backup_before_inplace_edit, byte_identical_skipped, CopyAction, DestRoot};
 use pm_infra::install_fill::{list_install_models, resolve_opencode_model, run_manual_fill, substitute_placeholders, ModelPrompt};
@@ -54,6 +57,18 @@ fn render_stop(error: EngineError) -> PmError {
     render_failure(error, "하네스 추가를 마치지 못했습니다", &Rerun::Same)
 }
 
+/// 반영 실패 → `오류: {글}`(거절 1), Ctrl+C 는 N8 과 130, 엔진 오류.
+fn ctx_stop(ctx: &Ctx, stage: &Cell<&'static str>, failure: CtxFailure) -> Result<Exit, PmError> {
+    match failure {
+        CtxFailure::Refused(error) | CtxFailure::WriteStage(error) => Err(PmError::Reject(format!("오류: {}", failure_text(&error)))),
+        CtxFailure::Interrupted => {
+            ctx.out.err_line(&interrupted_line(stage.get(), &Rerun::Same));
+            Ok(Exit::Interrupted)
+        }
+        CtxFailure::Engine(error) => Err(PmError::Engine(error)),
+    }
+}
+
 fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, stage: &Cell<&'static str>) -> Result<Exit, PmError> {
     let out = ctx.out;
     // 1 — 이름.
@@ -75,8 +90,9 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         None => Vec::new(),
     };
     let selected: Vec<&'static str> = REGISTERED_HARNESSES.into_iter().filter(|name| preexisting.contains(name) || *name == harness).collect();
-    // local.conf 는 첫 쓰기 전에 읽는다 — 읽지 못하면(UTF-8 아님·폴더·권한) 홈을 바꾸기 전에 엔진 오류 1(R6-05 F-003).
-    let conf = load(&ctx.home.local_conf).map_err(EngineError::from)?.values;
+    // local.conf 는 첫 쓰기 전에 읽는다 — 읽지 못하면(UTF-8 아님·폴더·권한) 홈을 바꾸기 전에 엔진 오류 1(R6-05 F-003). 막는 옛 키도 여기서
+    // 엔진 오류다(하네스 설정 반영이 이 값을 쓴다, R7-05 D1).
+    let conf = local_config_file(&ctx.home.local_conf).map_err(EngineError::from)?;
     // 3 — 계획.
     let notation_trees = template_dirs(&selected).map_err(shipped_error)?;
     let mut notation = pm_infra::shipped::notation_templates(&notation_trees).map_err(shipped_error)?;
@@ -112,6 +128,20 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     let wanted = added_harness_manifest_lines(&manifest, adapter_dirs, root_doc, &dest_owned);
     let sync = added_harness_sync_plan(&root, &wanted, adapter_dirs)?;
     let new_files = actions.iter().filter(|action| action.backup_rel.is_none() && !action.git_safe_skip).count();
+    // 하네스 설정 반영의 검사·조회 — 계획 출력과 첫 쓰기(복사) 앞이다(멈추면 계획을 내지 않는다). 복사할 추적 설정 파일은 출하본 바이트로 본다.
+    let ctx_plan = if dry_run {
+        None
+    } else {
+        let laid_down: Vec<(String, Vec<u8>)> = actions
+            .iter()
+            .filter(|action| HARNESS_CTX_FILES.iter().any(|(_, tracked)| *tracked == action.rel))
+            .map(|action| (action.rel.clone(), action.source.bytes.to_vec()))
+            .collect();
+        match plan_in_process(&home_root, &conf, &laid_down, ctx.env, ctx.cwd, Some(guard)) {
+            Ok(planned) => Some(planned),
+            Err(failure) => return ctx_stop(ctx, stage, failure),
+        }
+    };
     out.line(&format!("[pm_import add-harness] {harness} → {}", pm_infra::paths::display(&home_root)));
     out.line(&format!("  소스: pm {ENGINE_REV} 에 든 출하 파일 (templates/{tree})"));
     out.line(&format!("  스코프: 어댑터 네임스페이스 + 하네스별 판 @render ({adapter_scope} + {root_doc} · host 실소유 경로 제외)"));
@@ -225,6 +255,10 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         Err(CardError::Render(error)) => return Err(PmError::Reject(format!("[중단] 하네스 추가를 마치지 못했습니다: {error} 고친 뒤 같은 명령을 다시 실행하십시오."))),
         Err(error) => return Err(EngineError::from(error).into()),
     };
+    let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
+    if let Err(failure) = write_and_print(&ctx.home, &root, out, &ctx_plan, ctx.clock) {
+        return ctx_stop(ctx, stage, failure);
+    }
     out.line(&format!(
         "✓ add-harness 완료: {harness} 어댑터 {} 파일 복사 · {substituted} 파일 토큰 치환 (스코프: {adapter_scope} + {root_doc})",
         copied.len()

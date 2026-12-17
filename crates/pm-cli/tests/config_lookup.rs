@@ -7,17 +7,8 @@ mod slot_home;
 use slot_home::{Layout, SlotHome};
 use std::path::{Path, PathBuf};
 
-const HARNESSES: [&str; 3] = ["codex", "claude", "opencode"];
 const CODEX_LIST: &str = r#"{"models": [{"slug": "gpt-a"}, {"slug": "gpt-b"}]}"#;
 const OPENCODE_LIST: &str = r#"{"data": [{"providerID": "p", "id": "m1", "variants": [{"id": "high"}, {"id": "low"}], "limit": {"context": 1}}, {"providerID": "p", "id": "m2", "variants": [], "limit": {"context": 2}}]}"#;
-
-/// 실제 하네스가 든 폴더를 뺀 PATH 목록.
-fn harness_free_path() -> Vec<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .filter(|dir| !HARNESSES.iter().any(|name| ["", ".exe", ".cmd", ".bat", ".ps1"].iter().any(|ext| dir.join(format!("{name}{ext}")).exists())))
-        .collect()
-}
 
 /// `bin` 에 가짜 조회기 하나(표준 출력 `stdout`, 종료 코드 `code`, 부른 인자를 `calls` 에 덧붙임).
 fn fake_lister(bin: &Path, name: &str, stdout: &str, code: i32) {
@@ -37,7 +28,7 @@ fn fake_lister(bin: &Path, name: &str, stdout: &str, code: i32) {
 }
 
 fn models(home: &SlotHome, bin: &Path, harness: &str) -> common::Run {
-    let joined = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(harness_free_path())).unwrap();
+    let joined = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(common::harness_free_path())).unwrap();
     let mut command = home.command(&["config", "delegate", "models", "--harness", harness, "--json"]);
     command.env("PATH", joined);
     let output = command.output().unwrap();

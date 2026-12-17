@@ -78,6 +78,8 @@ pub mod handoff_dirty;
 pub mod handoff_git;
 pub mod handoff_log;
 pub mod harness;
+pub mod harness_ctx;
+pub mod harness_ctx_query;
 pub mod home_lookup;
 pub mod install_conf;
 pub mod install_files;

@@ -1,10 +1,11 @@
 //! `pm board list` 의 태그 표시·필터 — Python `tests/test_board_tags_typesafe.py` 의 `cmd_list_*` 5개를 옮겼다.
 //! 깨진 대여 기록에서 기본 보기와 `--mine` 이 엔진 오류로 멈추는 것도 본다(Python 판은 세션 미해소로 계속한다).
 
+mod common;
+
 use pm_infra::ticket_store::dump_ticket;
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -48,7 +49,7 @@ impl Proj {
 
     /// (rc, stdout, stderr). 홈은 언제나 `--home`, 세션 변수는 지우고 git 은 시험 폴더 밖 설정을 읽지 않는다.
     fn run(&self, args: &[&str]) -> (i32, String, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
+        let mut cmd = common::pm_command(self.0.parent().unwrap());
         cmd.arg("--home").arg(&self.0).arg("board").arg("list").args(args).current_dir(&self.0);
         cmd.env_remove("CLAUDE_SESSION_NAME").env_remove("PM_SESSION_NAME");
         cmd.env("GIT_CONFIG_GLOBAL", self.0.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");

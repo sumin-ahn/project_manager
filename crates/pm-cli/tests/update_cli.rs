@@ -8,7 +8,7 @@ mod common;
 
 #[cfg(unix)]
 use common::git;
-use common::update_home::{rel_shown, write, UpdateHome, CARD, CONF, MANIFEST, RECEIPT, ROLE};
+use common::update_home::{rel_shown, write, UpdateHome, CARD, CLAUDE_NOT_ON_PATH, CONF, MANIFEST, RECEIPT, ROLE};
 use pm_core::install_rules::SESSION_REOPEN_NOTICE;
 
 /// 끝 대 끝(설계 16장 `update_cli`).
@@ -31,12 +31,12 @@ fn update_fills_refuses_and_follows_conf() {
 
     // 첫 실행은 채우고, 두 번째는 조용하다.
     let first = home.pm(&["update"]);
-    assert_eq!((first.code, first.err.as_str()), (0, ""), "{}", first.out);
+    assert_eq!((first.code, first.err.as_str()), (0, CLAUDE_NOT_ON_PATH), "{}", first.out);
     assert!(first.out.ends_with(&format!("✓ {count} 파일 동기화\n{SESSION_REOPEN_NOTICE}\n")), "{}", first.out);
     assert!(first.out.contains(&format!("  [render] {}\n", rel_shown(CARD))) && first.out.contains(&format!("  [new] {}\n", rel_shown(ROLE))), "{}", first.out);
     home.commit();
     let second = home.pm(&["config", "update"]);
-    assert_eq!((second.code, second.out.as_str(), second.err.as_str()), (0, "최신 — 변경 없음.\n", ""));
+    assert_eq!((second.code, second.out.as_str(), second.err.as_str()), (0, "최신 — 변경 없음.\n", CLAUDE_NOT_ON_PATH));
 
     // 두 자리가 같은 결과: 같은 준비의 두 홈.
     let other = UpdateHome::new("update-cli-config", CONF);
@@ -49,7 +49,11 @@ fn update_fills_refuses_and_follows_conf() {
     let config_run = other.pm(&["config", "update"]);
     assert_eq!((root_run.code, root_run.out.clone(), root_run.err.clone()), (config_run.code, config_run.out, config_run.err));
     assert!(root_run.out.contains(&format!("  백업: {ROLE} → .pm_import_backups/")), "{}", root_run.out);
-    assert_eq!(home.snapshot(), other.snapshot());
+    // 압축 한도 기록(R7-05)의 `applied_at` 은 실행한 초라 두 홈이 다를 수 있다 — 그 파일은 있음만 보고 나머지 트리를 맞댄다.
+    let record = ".project_manager/.local/ctx-budget.json";
+    let without_record = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| path != record).collect::<Vec<_>>();
+    assert!(home.path(record).is_file() && other.path(record).is_file());
+    assert_eq!(without_record(home.snapshot()), without_record(other.snapshot()));
     home.commit();
 
     // R7-03 넘김: local.conf 의 위임 모델을 바꾸면 다음 갱신이 카드를 그 값으로 다시 그린다(두 번 갱신, 각각 그 값).

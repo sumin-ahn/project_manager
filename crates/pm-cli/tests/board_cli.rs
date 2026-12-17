@@ -5,6 +5,8 @@
 //! Python 시험은 `cmd_list`/`cmd_show` 를 직접 불러 첫 줄(대상 저장소 안내)이 없지만, 여기서는 실행 파일
 //! 출력이라 그 줄을 기대값 앞에 붙인다.
 
+mod common;
+
 use pm_pycompat::pyyaml::Value;
 use pm_infra::ticket_store::dump_ticket;
 use std::path::{Path, PathBuf};
@@ -49,7 +51,7 @@ struct Run {
 /// 실행 파일을 돌린다 — 사용자 git 설정·세션 환경을 끊어 hermetic 하게. 홈은 언제나 `--home <cwd>` 로 준다
 /// (슬롯이 PM 홈 안이라 위로 찾기가 실제 PM 홈을 잡는다).
 fn pm(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pm"));
+    let mut cmd = common::pm_command(cwd);
     cmd.arg("--home").arg(cwd).arg("board").args(args).current_dir(cwd);
     cmd.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
     drop_inherited_git_env(&mut cmd);

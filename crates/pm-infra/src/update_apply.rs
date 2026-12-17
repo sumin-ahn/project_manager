@@ -355,7 +355,9 @@ mod tests {
         let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let upper = name.to_string_lossy().to_ascii_uppercase();
-                !upper.starts_with("GIT_") && !["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "LC_ALL"].contains(&upper.as_str())
+                !upper.starts_with("GIT_")
+                    && !["CODEX", "CLAUDE", "OPENCODE"].iter().any(|prefix| upper.starts_with(prefix))
+                    && !["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "LC_ALL"].contains(&upper.as_str())
             })
             .collect();
         for name in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "LC_ALL"] {
@@ -366,6 +368,13 @@ mod tests {
         for name in ["HOME", "USERPROFILE"] {
             pairs.push((name.into(), user_home.clone().into_os_string()));
         }
+        // 하네스 설정 반영(R7-05)의 조회가 실제 하네스를 띄우지 않게 PATH 에서 하네스가 든 폴더를 뺀다(반영은 PATH 부재 알림으로 건너뛴다).
+        let free = std::env::join_paths(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| {
+            !["claude", "codex", "opencode"].iter().any(|name| ["", ".exe", ".cmd", ".bat", ".ps1"].iter().any(|ext| dir.join(format!("{name}{ext}")).exists()))
+        }))
+        .unwrap();
+        pairs.retain(|(name, _)| !name.eq_ignore_ascii_case("PATH"));
+        pairs.push(("PATH".into(), free));
         pairs.push(("XDG_CONFIG_HOME".into(), user_home.join(".config").into_os_string()));
         Env::from_pairs(pairs)
     }
@@ -433,7 +442,7 @@ mod tests {
             let out = Out::new(sink(Box::new(stdout.clone())), sink(Box::new(stderr.clone())));
             let git = RealGit::new(&self.env).unwrap();
             let ctx = Ctx { home: self.home.clone(), cwd: self.root(), env: &self.env, git: &git, out: &out, clock: &FIXED_CLOCK };
-            let exit = match run_update(&ctx, options, interrupted) {
+            let exit = match run_update(&ctx, options, interrupted, None) {
                 Ok(exit) => exit,
                 Err(PmError::Reject(text)) => {
                     out.err_line(&text);
@@ -556,7 +565,9 @@ mod tests {
         let receipt = fresh.read(RECEIPT);
         let tree = fresh.tree();
         let again = fresh.update();
-        assert_eq!((again.exit, again.out.as_str(), again.err.as_str()), (Exit::Success, "최신 — 변경 없음.\n", ""));
+        // 시험 PATH 에 하네스가 없어 하네스 설정 반영(R7-05)은 알림 한 줄로 건너뛴다.
+        let skipped = "사용 한도를 반영하지 않은 하네스(이 PC 의 PATH 에 실행 파일 없음): claude. 실행 파일을 설치한 뒤 `pm config apply` 를 다시 실행하십시오.\n";
+        assert_eq!((again.exit, again.out.as_str(), again.err.as_str()), (Exit::Success, "최신 — 변경 없음.\n", skipped));
         assert_eq!((fresh.read(RECEIPT), fresh.tree()), (receipt.clone(), tree));
         let home = fresh;
 

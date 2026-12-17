@@ -109,8 +109,10 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     assert_eq!(common::git_run(&lab.tmp, &home, &["check-ignore", "-q", CONF]).code, 0);
     // Python 판이 적던 `runtime.py` 는 쓰지 않는다(옮기지 않는 키).
     assert_eq!(conf_value(&home, "runtime.py"), None);
+    // 설치가 하네스 설정 반영(R7-05)으로 PC 전용 설정 파일을 썼다(가짜 claude: 압축 지점 180,000 + 예약 33,000).
+    assert_eq!(read(&home, ".claude/settings.local.json"), "{\n  \"autoCompactWindow\": 213000\n}\n");
+    assert!(out.contains("  ✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow (없음) → 213000\n"), "{out}");
     lab.commit(&home);
-    write(&home, ".claude/settings.local.json", "{}\n");
     assert_eq!(lab.status(&home), "", "PC 전용 파일·엔진 산출이 git 상태에 보인다");
     let status = lab.pm(&home, &["config", "status", "--json"]);
     assert_eq!(status.code, 0, "{}", status.err);
@@ -175,7 +177,10 @@ fn new_codex_and_opencode_homes() {
     assert_eq!(cards, ["architect.md", "code-reviewer.md", "developer-hard.md", "developer.md", "pm.md", "researcher.md"]);
     assert!(rel(&opencode, ".claude/skills").is_dir() && !rel(&opencode, ".claude/agents").exists());
     assert!(operational_tokens(&read(&opencode, "AGENTS.md")).is_empty());
-    assert!(lab.harness_calls().iter().all(|call| call.starts_with("opencode ")), "{:?}", lab.harness_calls());
+    // 하네스 부름은 그 설치의 하네스 설정 반영 조회(codex 앱 서버, opencode 모델 목록)와 opencode 모델 해소의 목록뿐이다.
+    let calls = lab.harness_calls();
+    assert!(calls.iter().all(|call| call.starts_with("opencode ") || call == "codex app-server --stdio"), "{calls:?}");
+    assert_eq!(calls.iter().filter(|call| *call == "codex app-server --stdio").count(), 1, "{calls:?}");
 }
 
 /// `all` 과 조합: 어댑터 셋, 공유 `AGENTS.md` 는 중립 원본과 두 표기, 공유 wiki 표기, 카드, 다시 열기 알림 한 번, manifest 는 고른 판의
@@ -835,7 +840,12 @@ fn interrupt_exits_130_and_rerun_converges() {
     let bin = lab.at("slow-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let marker = lab.at("started");
-    common::fake_exec::write_executable(&bin.join("claude"), &format!("#!/bin/sh\n: > '{}'\nexec /bin/sleep 30\n", marker.display()));
+    // 하네스 설정 반영(R7-05)의 모델 한도 조회는 프로토콜 가짜에 넘기고, 표지는 채우기 부름에서만 만든다.
+    let ctx_fake = lab.fake_bin.join("claude");
+    common::fake_exec::write_executable(
+        &bin.join("claude"),
+        &format!("#!/bin/sh\ncase \"$*\" in *--autocompact*) exec '{}' \"$@\" ;; esac\n: > '{}'\nexec /bin/sleep 30\n", ctx_fake.display(), marker.display()),
+    );
     let target = lab.at("home");
     let mut cmd = common::hermetic(env!("CARGO_BIN_EXE_pm"), &lab.tmp);
     let user_home = lab.at("user-home");
@@ -857,7 +867,8 @@ fn interrupt_exits_130_and_rerun_converges() {
     // `--new` 대상은 비지 않았으므로 안내는 `--into` 다(R6-05 F-002). 아래에서 그 명령이 맞춘다.
     assert!(err.trim_end().ends_with(&format!("뒤에 멈췄습니다. `pm import --into {}` 명령으로(나머지 인자는 그대로 두고 --board-submodule·--board-remote 는 빼고) 다시 실행하면 이어서 맞춰집니다.", shown(&target))), "{err}");
     assert!(!err.contains("같은 명령"), "{err}");
-    assert!(err.contains("오류: 설치 중단(Ctrl+C). 에이전트 카드 뒤에 멈췄습니다."), "{err}");
+    // 채우기 앞의 마지막 차례는 하네스 설정 반영이다(R7-05 가 카드 뒤에 더함).
+    assert!(err.contains("오류: 설치 중단(Ctrl+C). 하네스 설정 반영 뒤에 멈췄습니다."), "{err}");
     assert!(rel(&target, RECEIPT).is_file());
     let run = lab.import(&["--into", &shown(&target), "--harness", "claude"]);
     assert_eq!(run.code, 0, "{}", run.err);
@@ -873,7 +884,8 @@ fn fill_auto_failure_marks_todo_and_exits_one() {
     let run = lab.import(&["--new", &shown(&plain), "--harness", "claude", "--fill", "auto"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("stub/미구동") && read(&plain, "CLAUDE.md").contains("TODO"));
-    assert!(lab.harness_calls().is_empty(), "조건 없이 하네스를 띄웠다");
+    // 하네스 부름은 하네스 설정 반영(R7-05)의 모델 한도 조회(`--autocompact`)뿐이다(채우기 하네스를 띄우지 않았다).
+    assert!(lab.harness_calls().iter().all(|call| call.contains(" --autocompact ")), "조건 없이 하네스를 띄웠다: {:?}", lab.harness_calls());
 
     let home = lab.at("auto");
     let run = lab.import_env(&["--new", &shown(&home), "--harness", "claude", "--fill", "auto"], &[("PM_IMPORT_LIVE_HARNESS", "1")]);

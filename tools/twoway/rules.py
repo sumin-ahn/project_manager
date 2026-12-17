@@ -49,11 +49,12 @@
   파일이 …` 줄과, 홈 `pre-push` 가 서명 있고 `hook git home-pre-push` 를 부르지 않을 때의 `✓ PM 홈 pre-push 훅을 다시 썼다…` 줄만 Rust
   표준 오류에서 지운다(`strip_hook_migration_notices`, 조건은 `python_written_hooks`). 저장소마다·PM 홈 한 줄씩만 지워 같은 알림이 두 번
   나오면 남은 줄이 차이로 남는다.
-- 뒤 단계 현황 절(T-1119 설계 12.4절, R6-03 설계 15.3절이 좁힘, 7단계까지): Python 표준 출력이 JSON 한 줄인 현황 문서(`schema` 키)면
-  `conf.ctx_budget` 키를 지우고 `json.dumps(…, ensure_ascii=False)` 와 `\n` 으로 다시 쓴다. `harnesses` 는 R6-03 이 옮겨 그대로 맞댄다.
-  Python 표준 오류에서 Rust 판에 없는 추론 경고(`경고: 설치 기록` 으로 시작하고 `형식이 올바르지 않아`·`유효한 하네스가 없어`·`보다
-  새롭습니다 — 해석하지 않고`·`읽을 수 없어 증거 추론` 가운데 하나가 든 줄)만 지운다. Rust 출력에 `ctx_budget` 이 있거나 `harnesses` 가
-  없으면 차이로 남는다(`strip_later_stage_status`).
+- 뒤 단계 현황 절(T-1119 설계 12.4절, R6-03 설계 15.3절·R7-05 가 좁힘): 현황 문서의 `harnesses`(R6-03)와 `conf.ctx_budget`(R7-05)은 옮겨
+  그대로 맞댄다. Python 표준 오류에서 Rust 판에 없는 추론 경고(`경고: 설치 기록` 으로 시작하고 `형식이 올바르지 않아`·`유효한 하네스가
+  없어`·`보다 새롭습니다 — 해석하지 않고`·`읽을 수 없어 증거 추론` 가운데 하나가 든 줄)만 지운다. Rust 출력에 `harnesses` 나
+  `conf.ctx_budget` 이 없으면 차이로 남는다(`strip_later_stage_status`). 명령 표기의 현황 갈래(R7-05, R7-04 다른 동작 1 의 연장):
+  Python `conf.ctx_budget` 에서 status 가 error 인 하네스의 사유 글만 `` `pm_config.py add-harness `` 와 `` `pm_config.py apply` `` 를
+  `pm config …` 표기로 바꾼다(`_ctx_status_notation`).
 - 옮기지 않는 키의 R3-06 갈래(T-1119 설계 12.4절, 9단계까지): 현황 JSON 의 Python `conf.missing_required` 와 Rust `conf.unknown` 에서
   `runtime.py` 를 지운다. init 표준 출력의 `  ⚠ 엔진이 모르는 local.conf 키: …` 줄은 Rust 줄의 목록에서 `` `runtime.py` `` 를 지운
   줄이 Python 줄과 같아야 하고 목록이 비면 Rust 줄을 지운다. `local-conf --keys` 는 Python 표의 `runtime.py` 행, `--keys --json` 은
@@ -171,7 +172,7 @@
 - 갱신 묶음의 규칙(T-1149, `update_outputs`·`update_tree`): 판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업을 새로
   두고 엔진 사본 자리·출하 파일 기록에 끝 트리 대상을 더한다. 조건은 두 함수 설명과 README "R6-06 규칙" 절에 있다. 인자 해석 오류
   문구의 프로그램 이름에 `pm_update.py` 를 더한다.
-- 설치 묶음의 규칙(T-1152, `import_outputs`·`import_state`, R6-05 설계 표 10.2): 미룬 하네스 설정 반영·출하 원본 줄·board 분리 복사 줄·
+- 설치 묶음의 규칙(T-1152, `import_outputs`·`import_state`, R6-05 설계 표 10.2): 출하 원본 줄·board 분리 복사 줄·
   local.conf 백업 줄을 새로 두고 엔진 사본 자리·진입 스크립트 자리·판 기록·출하 파일 기록·갱신 잠금·임시 자리·그리기 오류 글의 카드
   원본 표기에 설치 갈래를 더한다. 조건은 두 함수 설명에 있다.
 """
@@ -235,10 +236,12 @@ RULE_REVISION_RECORD = "판 기록"
 RULE_DEFERRED_HOOK_CHECK = "미룬 훅 세트 검사"
 RULE_UPDATE_LOCKS = "갱신 잠금·임시 자리"
 RULE_USER_EDIT_BACKUP = "사용자 수정 백업"
-RULE_DEFERRED_HARNESS_SETTING = "미룬 하네스 설정 반영"
 RULE_SHIPPED_SOURCE_LINE = "출하 원본 줄"
 RULE_BOARD_SPLIT_COPY = "board 분리 복사 줄"
 RULE_CONF_BACKUP_LINE = "local.conf 백업 줄"
+# 하네스 설정 반영 묶음(R7-05 D2): Python 갱신은 전송·완료 두 프로세스가 각각 계획해 가짜 하네스 호출이 두 벌이다. 갱신 단계에서 Python 호출
+# 목록이 Rust 호출 목록을 그대로 두 번 이은 것일 때만 한 벌로 맞댄다(`harness_ctx_cases.calls_rule`).
+RULE_UPDATE_QUERY_ONCE = "갱신 조회 한 번"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -252,7 +255,7 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_CLOSE_MERGE_LEFT, RULE_CLOSE_DRY_RUN_PLAN, RULE_CLOSE_COMMIT_STAGES, RULE_CLOSE_CLUSTER_ID_FORM,
               RULE_CLOSE_BOARD_COMPLETE_ENGINE, RULE_CLOSE_FINISHED_TAIL, RULE_CLOSE_ARGUMENT_TEXT, RULE_CLOSE_HELP,
               RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP,
-              RULE_DEFERRED_HARNESS_SETTING, RULE_SHIPPED_SOURCE_LINE, RULE_BOARD_SPLIT_COPY, RULE_CONF_BACKUP_LINE)
+              RULE_SHIPPED_SOURCE_LINE, RULE_BOARD_SPLIT_COPY, RULE_CONF_BACKUP_LINE, RULE_UPDATE_QUERY_ONCE)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -325,7 +328,8 @@ _INIT_UNKNOWN_KEY_RE = re.compile(r"^(  ⚠ 엔진이 모르는 local\.conf 키:
 _INSTALL_RECORD_WARNING = "경고: 설치 기록"
 # Rust 판에 없는 설치 기록 추론 경고(R6-03 설계 C1). 미등록 하네스·유령 경고는 두 판이 같은 글을 낸다.
 _INFERENCE_WARNINGS = ("형식이 올바르지 않아", "유효한 하네스가 없어", "보다 새롭습니다 — 해석하지 않고", "읽을 수 없어 증거 추론")
-_LATER_STAGE_CONF_KEYS = ("ctx_budget",)
+# 규칙 '명령 표기' 의 현황 갈래(R7-05, R7-04 다른 동작 1 의 연장): `conf.ctx_budget.<하네스>.reason`(status error) 글의 백틱 명령 둘.
+_CTX_STATUS_NOTATIONS = (("`pm_config.py add-harness ", "`pm config add-harness "), ("`pm_config.py apply`", "`pm config apply`"))
 _UNPORTED_KEY_NAME = "runtime.py"
 _UNPORTED_CONF_LINE = "runtime.py="
 _CLOSED_STDOUT_MARKS = ("git worktree add failed for '", "(rc=141")
@@ -418,6 +422,22 @@ def _dumped(value) -> bytes:
     return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _ctx_status_notation(budget: object) -> bool:
+    """현황 `conf.ctx_budget` 의 error 사유 글에서 Python 명령 표기 둘을 Rust 표기로 바꾼다(제자리). 바꿨으면 참."""
+    changed = False
+    if not isinstance(budget, dict):
+        return False
+    for entry in budget.values():
+        if isinstance(entry, dict) and entry.get("status") == "error" and isinstance(entry.get("reason"), str):
+            reason = entry["reason"]
+            for old, new in _CTX_STATUS_NOTATIONS:
+                reason = reason.replace(old, new)
+            if reason != entry["reason"]:
+                entry["reason"] = reason
+                changed = True
+    return changed
+
+
 def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes) -> tuple[bytes, bytes, bytes, list[str]]:
     """뒤 단계 현황 절과 옮기지 않는 키(현황 JSON) — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, 적용한 규칙)."""
     applied: set[str] = set()
@@ -425,10 +445,8 @@ def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_st
     if isinstance(python_document, dict) and "schema" in python_document:
         conf = python_document.get("conf")
         if isinstance(conf, dict):
-            for key in _LATER_STAGE_CONF_KEYS:
-                if key in conf:
-                    del conf[key]
-                    applied.add(RULE_LATER_STAGE_STATUS)
+            if _ctx_status_notation(conf.get("ctx_budget")):
+                applied.add(RULE_COMMAND_NOTATION)
             missing = conf.get("missing_required")
             if isinstance(missing, list) and _UNPORTED_KEY_NAME in missing:
                 conf["missing_required"] = [key for key in missing if key != _UNPORTED_KEY_NAME]
@@ -2057,10 +2075,12 @@ def self_check() -> int:
         (explain(b"", "usage: other.py [-h]\nother.py: error: x\n".encode(),
                  b"", b"error: x\n\nFor more information, try '--help'.\n", 2), None),
     ]
-    status_py = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": ["runtime.py"], "unknown": [],
-                                                                          "ctx_budget": {}}, "board": None})
-    status_rs = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": [], "unknown": ["runtime.py"]}, "board": None})
-    status_same = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"missing_required": [], "unknown": []}, "board": None})
+    status_py = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"ctx_budget": {}, "missing_required": ["runtime.py"],
+                                                                          "unknown": []}, "board": None})
+    status_rs = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"ctx_budget": {}, "missing_required": [], "unknown": ["runtime.py"]},
+                         "board": None})
+    status_same = _dumped({"schema": 2, "harnesses": ["codex"], "conf": {"ctx_budget": {}, "missing_required": [], "unknown": []},
+                           "board": None})
     warning = "경고: 설치 기록 형식이 올바르지 않아 x\n뒤\n".encode()
     unregistered = "경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: zzz (x).\n".encode()
     keys_py = _dumped({"schema": 6, "keys": [{"key": "a"}, {"key": "runtime.py"}]})
@@ -2070,11 +2090,25 @@ def self_check() -> int:
          (status_same, "뒤\n".encode(), status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
         # Rust 현황에 harnesses 가 없으면 고쳐 쓴 Python 과 같아지지 않는다(R6-03).
         (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "conf": {
-            "missing_required": [], "unknown": []}, "board": None}))[2] == status_same, False),
+            "ctx_budget": {}, "missing_required": [], "unknown": []}, "board": None}))[2] == status_same, False),
+        # Rust 현황에 conf.ctx_budget 이 없으면 Python 과 같아지지 않는다(R7-05 가 옮겨 지우지 않는다).
+        (strip_later_stage_status(status_py, b"", _dumped({"schema": 2, "harnesses": ["codex"], "conf": {
+            "missing_required": [], "unknown": []}, "board": None}))[0] == status_same, True),
         # 두 판이 같은 글을 내는 미등록 하네스 경고는 지우지 않는다.
         (strip_later_stage_status(status_py, unregistered, status_rs),
-         (status_same, unregistered, status_same, [RULE_UNPORTED_KEY, RULE_LATER_STAGE_STATUS])),
+         (status_same, unregistered, status_same, [RULE_UNPORTED_KEY])),
         (strip_later_stage_status(b"x\n", warning, b"x\n"), (b"x\n", warning, b"x\n", [])),
+        # 현황 ctx_budget 의 error 사유만 명령 표기를 바꾼다(ok 칸·다른 꼴의 글은 그대로).
+        (strip_later_stage_status(_dumped({"schema": 2, "conf": {"ctx_budget": {
+            "claude": {"status": "error", "reason": "x `pm_config.py add-harness claude` 를"},
+            "codex": {"status": "error", "reason": "y `pm_config.py apply` 를"},
+            "opencode": {"status": "ok", "basis_text": "`pm_config.py apply`"}}}}), b"", b"")[::3],
+         (_dumped({"schema": 2, "conf": {"ctx_budget": {
+             "claude": {"status": "error", "reason": "x `pm config add-harness claude` 를"},
+             "codex": {"status": "error", "reason": "y `pm config apply` 를"},
+             "opencode": {"status": "ok", "basis_text": "`pm_config.py apply`"}}}}), [RULE_COMMAND_NOTATION])),
+        (strip_later_stage_status(_dumped({"schema": 2, "conf": {"ctx_budget": {
+            "claude": {"status": "error", "reason": "pm_config.py add-harness claude"}}}}), b"", b"")[3], []),
         (strip_unported_key_rows(keys_py), (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
         (strip_unported_key_rows("a  1\nruntime.py  2\n".encode()), ("a  1\n".encode(), True)),
         (strip_unported_key_rows("a  1\nruntime.pyx  2\n".encode()), ("a  1\nruntime.pyx  2\n".encode(), False)),
@@ -2184,6 +2218,7 @@ def self_check() -> int:
     cases += adapter_self_check_cases()
     cases += update_self_check_cases()
     cases += import_self_check_cases()
+    cases += harness_ctx_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
     day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
     crossed = ("2026-12-11", "2026-12-12")
@@ -2294,7 +2329,6 @@ def self_check() -> int:
 _REVISION_LINE = "✓ local.conf upstream.rev baseline 갱신 "
 _REVISION_KEYS = ("upstream.rev=", "upstream.seen_rev=")
 _PROTECTED_HOOK_LINE = "→ 보호 훅 대상 아님("
-_HARNESS_SETTING_RE = re.compile(r"  ✓ 하네스 설정 반영: (\S+) ")
 _HOOK_ENTRY_HEAD = "⚠️  어댑터 훅 진입점 누락("
 _HOOK_ENTRY_FOLLOW = "    → "
 _USER_EDIT_HEAD = "→ 사용자가 고친 엔진 소유 파일 "
@@ -2344,7 +2378,7 @@ def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
     """갱신 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
 
     '판 기록': Python 의 `✓ local.conf upstream.rev baseline 갱신 …` 줄을 지운다. '미룬 훅 세트 검사'(7단계): Python 의 `→ 보호 훅 대상
-    아님(…)` 줄, `  ✓ 하네스 설정 반영: …` 줄, 표준 오류의 `⚠️  어댑터 훅 진입점 누락(…)` 줄과 뒤따르는 `    → ` 줄을 지운다.
+    아님(…)` 줄, 표준 오류의 `⚠️  어댑터 훅 진입점 누락(…)` 줄과 뒤따르는 `    → ` 줄을 지운다.
     '사용자 수정 백업': Rust 의 N1 묶음과 그 경로의 백업 줄을 지운다(`_strip_user_edit_notice`). '인자 해석 오류 문구': rc 2 의
     argparse 꼴(`pm_update.py`·`pm-config update`)과 clap 꼴을 같은 자리 표시로."""
     applied: set[str] = set()
@@ -2353,7 +2387,7 @@ def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
     for line in python_text.splitlines(keepends=True):
         if line.startswith(_REVISION_LINE):
             applied.add(RULE_REVISION_RECORD)
-        elif line.startswith(_PROTECTED_HOOK_LINE) or _HARNESS_SETTING_RE.match(line):
+        elif line.startswith(_PROTECTED_HOOK_LINE):
             applied.add(RULE_DEFERRED_HOOK_CHECK)
         else:
             python_lines.append(line)
@@ -2390,8 +2424,7 @@ def update_tree(python_tree: dict, rust_tree: dict, rust_before: dict, python_st
     `instance_owned_templates` 칸과 Python `adapter_baseline.json` 을 뺀다. '판 기록': Python `local.conf` 의 `upstream.rev`·
     `upstream.seen_rev` 줄을 뺀다. '갱신 잠금·임시 자리': 두 트리의 `update.lock`·`retired-paths.lock`·`install-receipt.lock`·
     `.local/tmp/` 를 뺀다. '사용자 수정 백업': Rust 출력의 N1 경로 백업 줄마다 그 백업 파일이 Python 트리에 없고 실행 직전 dest 와
-    같은 해시일 때만 Rust 트리에서 빼고(`.pm_import_backups/.gitignore` 도), '미룬 훅 세트 검사': Python 의 `하네스 설정 반영` 줄이
-    가리킨 파일은 Rust 쪽이 실행 전후 같을 때만 Rust 값으로 맞춘다."""
+    같은 해시일 때만 Rust 트리에서 빼고(`.pm_import_backups/.gitignore` 도)."""
     applied: set[str] = set()
 
     def without(tree: dict) -> tuple[dict, dict]:
@@ -2437,11 +2470,6 @@ def update_tree(python_tree: dict, rust_tree: dict, rust_before: dict, python_st
         applied.add(RULE_USER_EDIT_BACKUP)
         if _BACKUP_IGNORE in rust_tree and _BACKUP_IGNORE not in python_tree:
             del rust_tree[_BACKUP_IGNORE]
-    for match in _HARNESS_SETTING_RE.finditer(_text(python_stdout)):
-        relative = match.group(1)
-        if relative in rust_tree and rust_tree[relative] == rust_before.get(relative) and python_tree.get(relative) != rust_tree[relative]:
-            applied.add(RULE_DEFERRED_HOOK_CHECK)
-            python_tree[relative] = rust_tree[relative]
     return python_tree, rust_tree, [name for name in RULE_NAMES if name in applied]
 
 
@@ -2457,7 +2485,6 @@ def update_self_check_cases() -> list:
     backup = f".pm_import_backups/2026-12-15/{role}"
     n1 = (f"  [update] {role}\n{_USER_EDIT_HEAD}1개는 x:\n    - {role}\n  백업: {role} → {backup}\n✓ 1 파일 동기화\n").encode()
     plain = f"  [update] {role}\n✓ 1 파일 동기화\n".encode()
-    setting = "  ✓ 하네스 설정 반영: .claude/settings.json idleCompaction (없음) → false\n".encode()
     base = {role: "new", _UPDATE_CONF: "a=1\n"}
     return [
         (update_outputs(0, (revision, b""), (b"\xec\xb5\x9c", b""))[0], "최신 — 변경 없음.\n".encode()),
@@ -2490,11 +2517,9 @@ def update_self_check_cases() -> list:
                      {_UPDATE_CONF: "a=1\nupstream.rev=x\n"}, b"", b"")[:2], ({_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n"})),
         (update_tree({_UPDATE_CONF: "upstream.rev=y\n"}, {_UPDATE_CONF: "upstream.rev=y\n"}, {_UPDATE_CONF: "upstream.rev=x\n"}, b"",
                      b"")[1], {_UPDATE_CONF: "upstream.rev=y\n"}),
-        (update_tree({".claude/settings.json": "py"}, {".claude/settings.json": "edit"}, {".claude/settings.json": "edit"}, setting, b""),
-         ({".claude/settings.json": "edit"}, {".claude/settings.json": "edit"}, [RULE_DEFERRED_HOOK_CHECK])),
-        # Rust 가 그 파일을 바꿨으면 맞추지 않는다.
-        (update_tree({".claude/settings.json": "py"}, {".claude/settings.json": "rs"}, {".claude/settings.json": "edit"}, setting,
-                     b"")[0], {".claude/settings.json": "py"}),
+        # 하네스 설정 파일은 두 판이 같은 반영을 쓴다(R7-05) — 다르면 남는다.
+        (update_tree({".claude/settings.json": "py"}, {".claude/settings.json": "edit"}, {".claude/settings.json": "edit"},
+                     "  ✓ 하네스 설정 반영: .claude/settings.json idleCompaction (없음) → false\n".encode(), b"")[2], []),
     ]
 
 
@@ -2508,7 +2533,6 @@ _IMPORT_OMITTED_RE = re.compile(r"(.*\(추적&미변경 )(\d+)( 백업 생략\).
 _IMPORT_REVISION_LINES = ("✓ local.conf upstream.path 기록 (", "✓ local.conf upstream.rev baseline 기록 (")
 _IMPORT_REVISION_KEYS = ("runtime.py=", "upstream.path=", "upstream.rev=")
 _IMPORT_SHIPPED_LINE = "✓ 어댑터 설정 기록 ("
-_IMPORT_SETTING_RE = re.compile(r"  ✓ 하네스 설정 반영: (\S+) .*\n")
 _IMPORT_CONF_BACKUP_LINE = "✓ 기존 local.conf 백업: "
 _IMPORT_BOARD_LINE = "✓ board submodule 셋업: "
 _IMPORT_BOARD_TICKETS = ".project_manager/wiki/tickets/"
@@ -2525,9 +2549,6 @@ _IMPORT_RECEIPT = ".project_manager/install.json"
 _IMPORT_BASELINE = ".project_manager/adapter_baseline.json"
 _IMPORT_CONF = ".project_manager/local.conf"
 _IMPORT_CONF_BACKUP_RE = re.compile(r"\.pm_import_backups/[^/]+/\.project_manager/local\.conf")
-# 7단계 하네스 설정 반영이 쓰는 파일(Rust 판은 아직 쓰지 않는다).
-_IMPORT_SETTING_FILES = (".claude/settings.json", ".claude/settings.local.json", ".opencode/opencode.json",
-                         ".project_manager/.local/ctx-budget.json")
 
 
 def _plan_relative(path: str) -> str:
@@ -2550,8 +2571,7 @@ def import_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
     `[copy]` 줄 수만큼의 범위 안일 때만 Rust 수로). 'board 분리 복사 줄': Rust 출력에 `✓ board
     submodule 셋업:` 줄이 있을 때만 Python 의 `.project_manager/wiki/tickets/` 계획 줄(수도 줄인다)과 그 경로만 든 `복사 뒤 대상이 사라져`
     경고 줄을 지우고, 두 판의 셋업 줄이 같은 글이면 두 쪽에서 뺀다(차례만 다르다). '판 기록': Python 의 upstream.path·upstream.rev 기록 줄.
-    '출하 파일 기록': Python 의 `✓ 어댑터 설정 기록 (…` 줄. '미룬 하네스 설정 반영': Python 의 `  ✓ 하네스 설정 반영: …` 줄. 'local.conf
-    백업 줄': Python 의 `✓ 기존 local.conf 백업: …` 줄. '출하 원본 줄': 두 판의 `  소스: …` 줄과 그대로 두는 파일 안내의 출하본 자리가 같은
+    '출하 파일 기록': Python 의 `✓ 어댑터 설정 기록 (…` 줄. 'local.conf 백업 줄': Python 의 `✓ 기존 local.conf 백업: …` 줄. '출하 원본 줄': 두 판의 `  소스: …` 줄과 그대로 두는 파일 안내의 출하본 자리가 같은
     templates 폴더를 가리킬 때만 같은 자리 표시로. '그리기 오류 글의 카드 원본 표기': 두 판 표준 오류의 `렌더 (…)` 가 같은 이름의 카드를
     가리킬 때만 Python 표기를 Rust 표기로. '인자 해석 오류 문구': rc 2 의 argparse 꼴과 clap 꼴."""
     applied: set[str] = set()
@@ -2579,8 +2599,6 @@ def import_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
             rule = RULE_REVISION_RECORD
         elif line.lstrip(" ").startswith(_IMPORT_SHIPPED_LINE):
             rule = RULE_SHIPPED_RECORD
-        elif _IMPORT_SETTING_RE.fullmatch(line):
-            rule = RULE_DEFERRED_HARNESS_SETTING
         elif line.startswith(_IMPORT_CONF_BACKUP_LINE):
             rule = RULE_CONF_BACKUP_LINE
         if rule:
@@ -2660,8 +2678,7 @@ def import_state(python_state: dict, rust_state: dict, rust_before: dict, templa
     `update.lock`·`retired-paths.lock`·`.local/tmp/`. '출하 파일 기록': Python `install.json` 과 `adapter_baseline.json` 을
     `install_receipt_v3.convert_document`(`template_sha256`·`version`)로 새 꼴로 바꾸고 두 쪽 `schema` 를 빼며, Rust 기록의 엔진 소유 출하 파일
     항목(`sha256` 한 칸, Python 기록에 없는 경로)을 뺀다. '판 기록': Rust local.conf
-    에 없는 Python 의 `runtime.py=`·`upstream.path=`·`upstream.rev=` 줄. '미룬 하네스 설정 반영': 하네스 설정 반영 파일(설정 둘·opencode
-    설정·ctx 기록)은 Rust 쪽이 실행 전후 같을 때만 Python 값을 Rust 값으로(없으면 뺀다). 'local.conf 백업 줄': Rust 에 없는 Python 의
+    에 없는 Python 의 `runtime.py=`·`upstream.path=`·`upstream.rev=` 줄. 'local.conf 백업 줄': Rust 에 없는 Python 의
     `.pm_import_backups/<날짜>/.project_manager/local.conf`. git 상태는 두 쪽에서 위 규칙이 맞춘 경로의 줄을 뺀다."""
     import install_receipt_v3
     applied: set[str] = set()
@@ -2686,14 +2703,7 @@ def import_state(python_state: dict, rust_state: dict, rust_before: dict, templa
             drop(python_files, key, RULE_CONF_BACKUP_LINE)
     for key in list({*python_files, *rust_files}):
         home, relative = _split_home(key)
-        if relative in _IMPORT_SETTING_FILES and rust_files.get(key) == before.get(key) and python_files.get(key) != rust_files.get(key):
-            applied.add(RULE_DEFERRED_HARNESS_SETTING)
-            aligned.add(key)
-            if key in rust_files:
-                python_files[key] = rust_files[key]
-            else:
-                python_files.pop(key)
-        elif relative == _IMPORT_RECEIPT:
+        if relative == _IMPORT_RECEIPT:
             receipt = python_files.get(key)
             # 출하 자리 기록이 없는 Python 기록(그대로 둔 파일뿐인 설치)도 바꾼다 — 새 꼴은 빈 `shipped` 다.
             if isinstance(receipt, dict) and "shipped" not in receipt:
@@ -2747,14 +2757,13 @@ def import_self_check_cases() -> list:
                "  → 3 파일 복사 (0 백업) · 1 파일 그대로, x\n✓ 3 파일 복사 · 1 파일 placeholder 치환\n"
                "✓ local.conf upstream.path 기록 (x): /slot\n✓ local.conf upstream.rev baseline 기록 (x): abc\n"
                "✓ 어댑터 설정 기록 (.project_manager/adapter_baseline.json): .claude/settings.json\n"
-               "  ✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow (없음) → 180000\n"
                "✓ 기존 local.conf 백업: .pm_import_backups/d/.project_manager/local.conf\n").encode()
     plan_rs = ("[pm_import] --new {홈}/home\n  소스: pm v1 에 든 출하 파일 (templates/claude_code)\n  [copy] {홈}/home/CLAUDE.md\n"
                "  → 1 파일 복사 (0 백업) · 0 파일 그대로, x\n✓ 1 파일 복사 · 1 파일 placeholder 치환\n").encode()
     shared = ("[pm_import] --new {홈}/home\n  소스: <출하 원본 templates/claude_code>\n  [copy] {홈}/home/CLAUDE.md\n"
               "  → 1 파일 복사 (0 백업) · 0 파일 그대로, x\n✓ 1 파일 복사 · 1 파일 placeholder 치환\n").encode()
-    every = [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS, RULE_SHIPPED_RECORD, RULE_REVISION_RECORD, RULE_DEFERRED_HARNESS_SETTING,
-             RULE_SHIPPED_SOURCE_LINE, RULE_CONF_BACKUP_LINE]
+    every = [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS, RULE_SHIPPED_RECORD, RULE_REVISION_RECORD, RULE_SHIPPED_SOURCE_LINE,
+             RULE_CONF_BACKUP_LINE]
     board = "✓ board submodule 셋업: .project_manager/board (remote=r)\n"
     omitted = "  백업 위치: d/  · git work tree (추적&미변경 {} 백업 생략)\n"
     board_py = (f"  [copy] {{홈}}/home/.project_manager/wiki/tickets/README.md\n  → 1 파일 복사 (0 백업) · 0 파일 그대로, x\n"
@@ -2775,10 +2784,10 @@ def import_self_check_cases() -> list:
     conf_py = "a=1\nruntime.py=python3\nupstream.path=/slot\nupstream.rev=abc\n"
     tree_py = {"h/.project_manager/tools/a.py": "1", "h/pm-config.sh": "2", "h/CLAUDE.md": "3", "h/.project_manager/install.json": receipt_py,
                "h/.project_manager/adapter_baseline.json": {"files": {}}, "h/.project_manager/local.conf": conf_py,
-               "h/.claude/settings.local.json": "s", "h/.pm_import_backups/d/.project_manager/local.conf": "old"}
+               "h/.pm_import_backups/d/.project_manager/local.conf": "old"}
     tree_rs = {"h/CLAUDE.md": "3", "h/.project_manager/install.json": receipt_rs, "h/.project_manager/local.conf": "a=1\n",
                "h/.project_manager/.local/install-receipt.lock": ""}
-    status_py = {"h": "?? .project_manager/tools/a.py\n?? pm-config.sh\n?? .claude/settings.local.json\n?? CLAUDE.md\n"}
+    status_py = {"h": "?? .project_manager/tools/a.py\n?? pm-config.sh\n?? CLAUDE.md\n"}
     settings = {"h/.claude/settings.json": "edited"}
     expected = {"h/CLAUDE.md": "3", "h/.project_manager/install.json": {"harnesses": ["claude"], "shipped": {
                     "CLAUDE.md": receipt_rs["shipped"]["CLAUDE.md"]}},
@@ -2808,8 +2817,8 @@ def import_self_check_cases() -> list:
         (import_state(state(tree_py, status_py), state(tree_rs), state({}), sha, "v1"),
          (state(expected), state({key: value for key, value in expected.items()}),
           [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS, RULE_SHIPPED_RECORD, RULE_REVISION_RECORD, RULE_UPDATE_LOCKS,
-           RULE_DEFERRED_HARNESS_SETTING, RULE_CONF_BACKUP_LINE])),
-        # Rust 가 이번 실행에서 바꾼 설정 파일은 맞추지 않는다.
+           RULE_CONF_BACKUP_LINE])),
+        # 하네스 설정 파일은 맞추지 않는다(R7-05 이후 두 판이 같은 반영을 쓴다).
         (import_state(state({**settings}), state({"h/.claude/settings.json": "rust"}), state({"h/.claude/settings.json": "x"}), sha, "v1")[0]
          ["files"], settings),
         # 설정 파일이 아닌 자리는 맞추지 않는다.
@@ -2829,6 +2838,117 @@ def import_self_check_cases() -> list:
             state({"h/.project_manager/install.json": receipt_py}), state({"h/.project_manager/install.json": receipt_rs}), state({}),
             lambda template: "other", "v1")[1], False),
     ]
+
+
+# ── 7단계 하네스 설정 반영(R7-05, `harness_ctx_cases.py`) ──
+_APPLIED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
+_APPLIED_AT_MARK = "<applied_at>"
+# 규칙 '명령 표기'(R7-04 다른 동작 1): Python 안내 글의 다시 실행 명령(`_CTX_RERUN`). 백틱으로 감싼 이 꼴만 바꾼다.
+_HARNESS_CTX_NOTATIONS = (("`pm_config.py apply`", "`pm config apply`"),)
+
+
+def normalized_applied_at(value):
+    """기록·현황 문서의 `applied_at`(초 단위 UTC ISO 꼴 글만)을 자리 표시로 — 실행한 초라 두 판이 다르다. 두 판에 같게 거는 정규화다."""
+    if isinstance(value, dict):
+        return {key: (_APPLIED_AT_MARK if key == "applied_at" and isinstance(item, str) and _APPLIED_AT_RE.match(item)
+                      else normalized_applied_at(item)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [normalized_applied_at(item) for item in value]
+    return value
+
+
+def _harness_ctx_kind(step: str) -> str:
+    words = step.split()
+    if words[:1] == ["update"] or words[:2] == ["config", "update"]:
+        return "update"
+    return "add-harness" if words[:2] == ["config", "add-harness"] else ""
+
+
+def harness_ctx_outputs(step: str, returncode: int, python: tuple[bytes, bytes], rust: tuple[bytes, bytes]) -> tuple[list, list, list[str]]:
+    """하네스 설정 반영 묶음의 출력 — ([Python 표준 출력, 오류], [Rust 표준 출력, 오류], 적용한 규칙). 갱신 단계는 갱신 묶음의 출력 규칙
+    (`update_outputs`), add-harness 단계는 설치 묶음의 출력 규칙(`import_outputs`)을 먼저 건다(새 규칙이 아니다, 그 명령의 반영 밖 줄).
+    현황(`status`) 단계의 표준 출력은 `conf.ctx_budget` 만 맞댄다(이 묶음의 대상. 나머지 칸은 R3-06·R6-03 묶음이 본다). '명령 표기':
+    Python 글의 `` `pm_config.py apply` `` 와 현황 error 사유의 두 꼴(`_ctx_status_notation`)."""
+    applied: set[str] = set()
+    group = {"update": update_outputs, "add-harness": import_outputs}.get(_harness_ctx_kind(step))
+    if group is not None:
+        python_out, python_err, rust_out, rust_err, group_rules = group(returncode, python, rust)
+        python, rust = (python_out, python_err), (rust_out, rust_err)
+        applied.update(group_rules)
+    python_texts = [_text(python[0]), _text(python[1])]
+    for index, text in enumerate(python_texts):
+        for old, new in _HARNESS_CTX_NOTATIONS:
+            if old in text:
+                applied.add(RULE_COMMAND_NOTATION)
+                text = text.replace(old, new)
+        python_texts[index] = text
+    rust_texts = [_text(rust[0]), _text(rust[1])]
+    if " status " in f" {step} ":
+        documents = []
+        for text in (python_texts[0], rust_texts[0]):
+            try:
+                document = json.loads(text)
+            except ValueError:
+                documents.append(text)
+                continue
+            conf = document.get("conf") if isinstance(document, dict) else None
+            documents.append(normalized_applied_at(conf.get("ctx_budget")) if isinstance(conf, dict) else text)
+        if _ctx_status_notation(documents[0]):
+            applied.add(RULE_COMMAND_NOTATION)
+        python_texts[0], rust_texts[0] = documents
+    return python_texts, rust_texts, [name for name in RULE_NAMES if name in applied]
+
+
+def harness_ctx_calls(step: str, python_calls: list, rust_calls: list) -> tuple[list, list[str]]:
+    """'갱신 조회 한 번'(D2): 갱신 단계에서 Python 가짜 하네스 호출이 Rust 호출을 그대로 두 번 이은 것일 때만 Python 쪽을 한 벌로."""
+    if _harness_ctx_kind(step) == "update" and rust_calls and python_calls == rust_calls + rust_calls:
+        return list(rust_calls), [RULE_UPDATE_QUERY_ONCE]
+    return python_calls, []
+
+
+def harness_ctx_state(step: str, python_state: dict, rust_state: dict, rust_before: dict, python_stdout: bytes, rust_stdout: bytes
+                      ) -> tuple[dict, dict, list[str]]:
+    """하네스 설정 반영 묶음의 끝 상태 — 갱신 단계의 local.conf 에만 갱신 묶음의 '판 기록'(`update_tree`)을 건다. 그 밖은 그대로."""
+    if _harness_ctx_kind(step) != "update":
+        return python_state, rust_state, []
+    keep = lambda state: {_UPDATE_CONF: state[_UPDATE_CONF]} if _UPDATE_CONF in state else {}  # noqa: E731
+    python_conf, rust_conf, applied = update_tree(keep(python_state), keep(rust_state), keep(rust_before), python_stdout, rust_stdout)
+    return {**python_state, **python_conf}, {**rust_state, **rust_conf}, applied
+
+
+def harness_ctx_self_check_cases() -> list:
+    """하네스 설정 반영 규칙의 자체 시험 쌍(맞는 쌍과 조건 하나씩 어긋난 쌍)."""
+    notice = "실행 파일을 설치한 뒤 `pm_config.py apply` 를 다시 실행하십시오.\n"
+    status = lambda reason, at: json.dumps({"schema": 2, "conf": {"ctx_budget": {  # noqa: E731
+        "claude": {"status": "ok", "applied_at": at}, "codex": {"status": "error", "reason": reason}}}}).encode()
+    call = {"harness": "codex", "args": ["app-server", "--stdio"]}
+    return [
+        (harness_ctx_outputs("config apply", 0, (b"", notice.encode()), (b"", b""))[0][1], notice.replace("pm_config.py apply", "pm config apply")),
+        (harness_ctx_outputs("config apply", 0, (b"", notice.encode()), (b"", b""))[2], [RULE_COMMAND_NOTATION]),
+        # 백틱 없는 꼴은 그대로다.
+        (harness_ctx_outputs("config apply", 0, (b"pm_config.py apply\n", b""), (b"", b""))[0][0], "pm_config.py apply\n"),
+        # 현황은 ctx_budget 만, applied_at(ISO 꼴)은 두 쪽 모두 자리 표시, 사유의 명령 표기는 Python 쪽만.
+        (harness_ctx_outputs("config status --json", 0, (status("`pm_config.py apply`", "2026-12-15T00:00:00+00:00"), b""),
+                             (status("`pm config apply`", "2026-12-15T00:00:09+00:00"), b"")),
+         ([{"claude": {"status": "ok", "applied_at": _APPLIED_AT_MARK}, "codex": {"status": "error", "reason": "`pm config apply`"}}, ""],
+          [{"claude": {"status": "ok", "applied_at": _APPLIED_AT_MARK}, "codex": {"status": "error", "reason": "`pm config apply`"}}, ""],
+          [RULE_COMMAND_NOTATION])),
+        # ISO 꼴이 아닌 applied_at 은 그대로다.
+        (normalized_applied_at({"applied_at": "어제"}), {"applied_at": "어제"}),
+        # 갱신 단계는 갱신 묶음 규칙을 먼저 건다('판 기록'), 갱신이 아니면 걸지 않는다.
+        (harness_ctx_outputs("update", 0, ("✓ local.conf upstream.rev baseline 갱신 x\n".encode(), b""), (b"", b""))[2], [RULE_REVISION_RECORD]),
+        (harness_ctx_outputs("config apply", 0, ("✓ local.conf upstream.rev baseline 갱신 x\n".encode(), b""), (b"", b""))[2], []),
+        (harness_ctx_state("update", {_UPDATE_CONF: "a=1\nupstream.rev=x\n"}, {_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n"}, b"", b""),
+         ({_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n"}, [RULE_REVISION_RECORD])),
+        (harness_ctx_state("config apply", {_UPDATE_CONF: "upstream.rev=x\n"}, {}, {}, b"", b"")[0], {_UPDATE_CONF: "upstream.rev=x\n"}),
+        (harness_ctx_calls("update", [call, call], [call]), ([call], [RULE_UPDATE_QUERY_ONCE])),
+        (harness_ctx_calls("config update --dry-run", [call, call], [call])[1], [RULE_UPDATE_QUERY_ONCE]),
+        # 갱신이 아니거나, 세 벌이거나, Rust 호출이 없으면 맞추지 않는다.
+        (harness_ctx_calls("config apply", [call, call], [call]), ([call, call], [])),
+        (harness_ctx_calls("update", [call, call, call], [call]), ([call, call, call], [])),
+        (harness_ctx_calls("update", [], []), ([], [])),
+    ]
+
 
 if __name__ == "__main__":
     # 규칙 자체 시험만 돈다(장치 전체는 `twoway.py`).
