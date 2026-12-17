@@ -131,9 +131,14 @@
   명령 표기(R5-02 다른 동작 15): archive 조각 머리 `` > `pm_log.py archive -- ``, checkpoint 중단 글의 `pm_bootstrap.py --task 이름`,
   모순 안내 재생성 줄의 `python3 .project_manager/tools/contradiction_lint.py` 를 `pm log archive`·`pm bootstrap`·
   `pm adr contradiction-lint` 로 바꾼다. 끝 파일은 log/archive 아래 파일만, 두 판이 다를 때만 본다.
+  R7-04(T-1146 다른 동작 1)가 더한 대상: ctx 안내·전언 경고의 `` `python3 .project_manager/tools/pm_log.py `` 둘(tail, checkpoint),
+  `(Windows는 `py -3`)` 지우기, 진행 중 작업 두 줄의 `` `python3 .project_manager/tools/pm_delegate.py `` 꼬리(ticket copies·raw),
+  할 일 두 줄의 `` `pm-config task todo ``, 복구 포인터의 `` `python3 .project_manager/tools/pm_bootstrap.py --task ``, 한도 기록
+  안내의 `` `pm_config.py apply` ``. 모두 백틱으로 시작하는 그 꼴만 바꾼다.
   현지 날짜: 장치가 실행 환경으로 잰 현지 날짜(Python 실행 직전, Rust 실행 직후)가 다를 때만 Python 출력과 두 판이 다른 끝 파일의
   Python 날짜를 Rust 날짜로 바꾼다.
-  인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_log.py`·`pm_adr.py`·`contradiction_lint.py`·`domain` 을 더한다.
+  인자 해석 오류 문구(규칙 4)의 프로그램 이름에 `pm_log.py`·`pm_adr.py`·`contradiction_lint.py`·`domain` 을 더한다(R7-04 가
+  `pm_principles.py` 를 더함).
 - 묶음 종결 묶음의 규칙(R4-13 설계 13장, `close_cases.py`, `explain_close`). 두 판이 따로 지은 홈의 단계마다 (종료 코드, 표준
   출력, 표준 오류)와 끝 상태를 맞댄다. 규칙은 그 D 번호 동작이 실제로 나는 꼴에서만 건다:
   D1 옛 인자·복구 인자: Rust 2·표준 출력 없음·표준 오류가 clap 꼴이고 옮기지 않는 인자(`--section`, 복구 인자 넷, `--repo`/`--slot`) 가운데
@@ -274,7 +279,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|additional_reviewer\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|additional_reviewer\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain|pm_principles\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -1371,11 +1376,20 @@ def handoff_python_state(python_state: dict, rust_state: dict, python_stdout: by
 
 # ── log·adr·domain 묶음의 규칙 둘(R5-02 설계 13.1절, `logadr.py`, Python 쪽만 고쳐 쓴다) ──────────────────────────
 
-# 규칙 '명령 표기' 의 대상 글(R5-02 다른 동작 15). archive 조각 머리, checkpoint 중단 글, 모순 안내의 재생성 줄.
+# 규칙 '명령 표기' 의 대상 글(R5-02 다른 동작 15). archive 조각 머리, checkpoint 중단 글, 모순 안내의 재생성 줄. R7-04(T-1146 다른
+# 동작 1): ctx 안내·전언 경고·진행 중 작업·할 일·복구 포인터·한도 기록 안내의 백틱 명령과 `py -3` 안내 지우기.
 _LOGADR_NOTATIONS = (
     ("> `pm_log.py archive --", "> `pm log archive --"),
     ("이 세션에서 pm_bootstrap.py --task 이름 으로 task 를 연다.", "이 세션에서 pm bootstrap --task 이름 으로 task 를 연다."),
     ("  프롬프트 재생성: python3 .project_manager/tools/contradiction_lint.py ", "  프롬프트 재생성: pm adr contradiction-lint "),
+    ("(Windows는 `py -3`)", ""),
+    ("`python3 .project_manager/tools/pm_log.py tail`", "`pm log tail`"),
+    ("`python3 .project_manager/tools/pm_log.py checkpoint --task <task>", "`pm log checkpoint --task <task>"),
+    ("`python3 .project_manager/tools/pm_delegate.py ticket copies --uncollected`", "`pm delegate ticket copies --uncollected`"),
+    ("`python3 .project_manager/tools/pm_delegate.py raw --unfinished`", "`pm delegate raw --unfinished`"),
+    ("`pm-config task todo ", "`pm config task todo "),
+    ("`python3 .project_manager/tools/pm_bootstrap.py --task ", "`pm bootstrap --task "),
+    ("`pm_config.py apply`", "`pm config apply`"),
 )
 _LOGADR_ARCHIVE_PREFIX = ".project_manager/wiki/log/archive/"
 
@@ -2224,6 +2238,31 @@ def self_check() -> int:
          [RULE_PARSE_ERROR_TEXT]),
         (explain(b"", "usage: pm_adr.py new [-h]\npm_adr.py new: error: x\n".encode(), b"", b"error: x\n\nFor more information, try '--help'.\n", 1),
          None),
+    ])
+    # R7-04(T-1146): ctx 안내·snapshot·한도 기록 안내의 명령 표기와 `pm_principles.py` 인자 오류. 백틱 없는 옛 이름은 바꾸지 않는다.
+    guidance_py = "`python3 .project_manager/tools/pm_log.py checkpoint --task <task> --trigger compaction`(Windows는 `py -3`)으로 기록한다."
+    guidance_rs = "`pm log checkpoint --task <task> --trigger compaction`으로 기록한다."
+    cases.extend([
+        (logadr_python_outputs(guidance_py.encode(), b"", same_day), (guidance_rs.encode(), b"", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs("Windows는 py -3 로\n".encode(), b"", same_day), ("Windows는 py -3 로\n".encode(), b"", [])),
+        (logadr_python_outputs(b"`python3 .project_manager/tools/pm_log.py tail`, x", b"", same_day), (b"`pm log tail`, x", b"", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b"python3 .project_manager/tools/pm_log.py tail", b"", same_day),
+         (b"python3 .project_manager/tools/pm_log.py tail", b"", [])),
+        (logadr_python_outputs(b" -> `python3 .project_manager/tools/pm_delegate.py ticket copies --uncollected`", b"", same_day),
+         (b" -> `pm delegate ticket copies --uncollected`", b"", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b" -> `python3 .project_manager/tools/pm_delegate.py raw --unfinished`", b"", same_day),
+         (b" -> `pm delegate raw --unfinished`", b"", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b"`python3 .project_manager/tools/pm_delegate.py raw --all`", b"", same_day),
+         (b"`python3 .project_manager/tools/pm_delegate.py raw --all`", b"", [])),
+        (logadr_python_outputs(b"`pm-config task todo list main`", b"", same_day), (b"`pm config task todo list main`", b"", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b"pm-config task todo list main", b"", same_day), (b"pm-config task todo list main", b"", [])),
+        (logadr_python_outputs(b"`python3 .project_manager/tools/pm_bootstrap.py --task main`", b"", same_day),
+         (b"`pm bootstrap --task main`", b"", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b"", b"`pm_config.py apply` x", same_day), (b"", b"`pm config apply` x", [RULE_COMMAND_NOTATION])),
+        (logadr_python_outputs(b"", b"pm_config.py apply x", same_day), (b"", b"pm_config.py apply x", [])),
+        (explain(b"", "usage: pm_principles.py judge-recall [-h]\npm_principles.py judge-recall: error: argument --on: x\n".encode(),
+                 b"", b"error: x\n\nFor more information, try '--help'.\n", 2), [RULE_PARSE_ERROR_TEXT]),
+        (explain(b"", "usage: pm_principles.py [-h]\npm_principles.py: error: x\n".encode(), b"", b"error: x\n", 2), None),
     ])
     cases += _close_self_check_pairs()
     for index, (got, want) in enumerate(cases):

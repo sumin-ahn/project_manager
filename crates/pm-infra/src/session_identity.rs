@@ -30,7 +30,7 @@ pub fn validate_task_name_engine(home: &Home, task: &str) -> Result<Result<(), I
 }
 
 /// 대여 행의 글 칸 — 없음·거짓 값은 None, 글은 그 값, 참인 글 아닌 값은 대여 기록 형식 오류(Python 은 그 행을 건너뛴다, D4).
-fn text_field<'a>(home: &Home, row: &'a JValue, index: usize, key: &str) -> Result<Option<&'a str>, EngineError> {
+pub(crate) fn text_field<'a>(home: &Home, row: &'a JValue, index: usize, key: &str) -> Result<Option<&'a str>, EngineError> {
     match row.get(key) {
         Some(JValue::Str(text)) => Ok(Some(text)),
         Some(value) if py_truthy(value) => Err(LeaseReadError::Format {
@@ -43,7 +43,7 @@ fn text_field<'a>(home: &Home, row: &'a JValue, index: usize, key: &str) -> Resu
 }
 
 /// `_lease_slot_path` — 앞뒤 공백을 뗀 slot 이 비면 None, 절대 경로면 그대로, 아니면 홈 뿌리(`.local` 의 두 단계 위) 아래.
-fn lease_slot_path(home: &Home, raw: &str) -> Option<PathBuf> {
+pub(crate) fn lease_slot_path(home: &Home, raw: &str) -> Option<PathBuf> {
     let slot = Path::new(py_strip(raw));
     if slot.as_os_str().is_empty() {
         return None;
@@ -57,7 +57,7 @@ fn lease_slot_path(home: &Home, raw: &str) -> Option<PathBuf> {
 
 /// `_active_tasks` — `.local/tasks` 아래 폴더 가운데 `_ended` 와 `.` 로 시작하는 것을 뺀 이름(정렬). 폴더가 없거나 폴더가 아니면 빈
 /// 목록. 그 밖의 읽기 실패는 엔진 오류(D8), 셀 이름이 UTF-8 이 아니면 엔진 오류(D15).
-fn active_tasks(home: &Home) -> Result<Vec<String>, EngineError> {
+pub(crate) fn active_tasks(home: &Home) -> Result<Vec<String>, EngineError> {
     let dir = tasks_dir(home);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,

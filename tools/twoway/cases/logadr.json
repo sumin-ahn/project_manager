@@ -6114,6 +6114,597 @@
     ]
    ],
    "tz": "XXX+11"
+  },
+  {
+   "name": "G01 ctx-guidance warn",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "warn"
+   ]
+  },
+  {
+   "name": "G02 ctx-guidance warn2 쓴 %",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "warn2",
+    "--used-pct",
+    "78"
+   ]
+  },
+  {
+   "name": "G03 ctx-guidance final 비율",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "final",
+    "--used-pct",
+    "92",
+    "--precompact-at-pct",
+    "80"
+   ]
+  },
+  {
+   "name": "G04 ctx-guidance precompact",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "precompact"
+   ]
+  },
+  {
+   "name": "G05 ctx-guidance warn json",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "warn",
+    "--json"
+   ]
+  },
+  {
+   "name": "G06 ctx-guidance final json",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "final",
+    "--used-pct",
+    "92",
+    "--precompact-at-pct",
+    "80",
+    "--json"
+   ]
+  },
+  {
+   "name": "G07 ctx-guidance 모르는 구간",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "stop"
+   ]
+  },
+  {
+   "name": "G08 ctx-guidance 구간 없음",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance"
+   ]
+  },
+  {
+   "name": "G09 ctx-guidance 정수 아님",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "warn",
+    "--used-pct",
+    "x"
+   ]
+  },
+  {
+   "name": "G10 ctx-guidance 음수",
+   "cmd": "log",
+   "args": [
+    "ctx-guidance",
+    "--level",
+    "warn",
+    "--used-pct",
+    "-5"
+   ]
+  },
+  {
+   "name": "K01 checkpoint Claude 꼴",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--session-id",
+    "s-main",
+    "--boundary-id",
+    "claude-1",
+    "--breadcrumb"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "K02 checkpoint Claude 두 번째",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--session-id",
+    "s-main",
+    "--boundary-id",
+    "claude-1",
+    "--breadcrumb"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/ctx-stop/compact-checkpoint.s-main.claude-1",
+     "compaction checkpoint claimed\nphase=unspecified\n"
+    ]
+   ]
+  },
+  {
+   "name": "K03 checkpoint OpenCode 꼴",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--session-id",
+    "s-main",
+    "--boundary-id",
+    "20261027T000000Z-uuid/ses_1",
+    "--phase",
+    "post"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "K04 checkpoint 경계 없음",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--task",
+    "t1"
+   ]
+  },
+  {
+   "name": "K05 checkpoint 공백 경계",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--task",
+    "t1",
+    "--boundary-id",
+    "   "
+   ]
+  },
+  {
+   "name": "K06 checkpoint task 명시 경계",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--task",
+    "t1",
+    "--boundary-id",
+    "b10",
+    "--phase",
+    "pre"
+   ]
+  },
+  {
+   "name": "K07 checkpoint manual breadcrumb",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1",
+    "--breadcrumb"
+   ]
+  },
+  {
+   "name": "K08 checkpoint manual 무시 인자",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--task",
+    "t1",
+    "--boundary-id",
+    "b",
+    "--phase",
+    "pre",
+    "--session-id",
+    "x"
+   ]
+  },
+  {
+   "name": "K09 checkpoint 세션 없음",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction"
+   ]
+  },
+  {
+   "name": "K10 checkpoint 모르는 세션",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--session-id",
+    "s-zzz"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "K11 checkpoint 세션 task 여럿",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--session-id",
+    "s-main"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}, {\"name\": \"x\", \"session\": \"s-main\"}]}"
+    ]
+   ]
+  },
+  {
+   "name": "K12 checkpoint 공백 세션과 task",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--task",
+    "t1",
+    "--session-id",
+    "  ",
+    "--boundary-id",
+    "b"
+   ]
+  },
+  {
+   "name": "K13 checkpoint 틀린 trigger",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "auto"
+   ]
+  },
+  {
+   "name": "K14 checkpoint 틀린 phase",
+   "cmd": "log",
+   "args": [
+    "checkpoint",
+    "--trigger",
+    "compaction",
+    "--task",
+    "t1",
+    "--phase",
+    "mid"
+   ]
+  },
+  {
+   "name": "S01 snapshot 글",
+   "cmd": "log",
+   "args": [
+    "snapshot",
+    "--session-id",
+    "s-main"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "S02 snapshot json",
+   "cmd": "log",
+   "args": [
+    "snapshot",
+    "--session-id",
+    "s-main",
+    "--json"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "S03 snapshot 세션 없음",
+   "cmd": "log",
+   "args": [
+    "snapshot"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "S04 snapshot 모르는 세션",
+   "cmd": "log",
+   "args": [
+    "snapshot",
+    "--session-id",
+    "s-zzz",
+    "--json"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ]
+   ]
+  },
+  {
+   "name": "S05 snapshot 세션 task 여럿",
+   "cmd": "log",
+   "args": [
+    "snapshot",
+    "--session-id",
+    "s-main"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}, {\"name\": \"x\", \"session\": \"s-main\"}]}"
+    ]
+   ]
+  },
+  {
+   "name": "S06 snapshot 할 일 열",
+   "cmd": "log",
+   "args": [
+    "snapshot",
+    "--session-id",
+    "s-main"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/todo.json",
+     "{\"next_id\": 11, \"todos\": [{\"id\": 1, \"text\": \"일 1\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 2, \"text\": \"일 2\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 3, \"text\": \"일 3\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 4, \"text\": \"일 4\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 5, \"text\": \"일 5\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 6, \"text\": \"일 6\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 7, \"text\": \"일 7\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 8, \"text\": \"일 8\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 9, \"text\": \"일 9\", \"created\": \"2026-12-01T00:00:00+00:00\"}, {\"id\": 10, \"text\": \"일 10\", \"created\": \"2026-12-01T00:00:00+00:00\"}]}"
+    ]
+   ]
+  },
+  {
+   "name": "S07 snapshot 진행 중 작업 (raw 줄은 200자 상한에 닿아 뺌)",
+   "cmd": "log",
+   "args": [
+    "snapshot",
+    "--session-id",
+    "s-main"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/worktree-leases.json",
+     "{\"leases\": [], \"tasks\": [{\"name\": \"main\", \"session\": \"s-main\"}]}"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/tasks/main/pm_state.md",
+     "# main\n"
+    ],
+    [
+     "@write",
+     ".project_manager/.local/delegate-rounds.jsonl",
+     "{\"ticket\": \"T-0901\", \"role\": \"architect\", \"ordinal\": 1, \"run_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"copy\": \"{home_json}/c/T-0901.md\", \"board_rel\": \"wiki/tickets/rounds/T-0901/architect-1.md\", \"prepared_at\": \"2026-08-21T00:00:00.000000+00:00\", \"collected_at\": null}\n{\"ticket\": \"T-0902\", \"role\": \"architect\", \"ordinal\": 1, \"run_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"copy\": \"{home_json}/c/T-0902.md\", \"board_rel\": \"wiki/tickets/rounds/T-0902/architect-1.md\", \"prepared_at\": \"2026-08-21T00:00:00.000000+00:00\", \"collected_at\": null}\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/tickets/claimed/T-0101-a.md",
+     "x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/tickets/claimed/T-0102-b.md",
+     "x\n"
+    ],
+    [
+     "@write",
+     ".project_manager/wiki/tickets/claimed/T-0103-c.md",
+     "x\n"
+    ]
+   ]
+  },
+  {
+   "name": "J01 judge-recall 프롬프트",
+   "cmd": "principles",
+   "args": [
+    "--on",
+    "prompt",
+    "--text",
+    "codex 하네스로 위임해",
+    "--session",
+    "s1"
+   ]
+  },
+  {
+   "name": "J02 judge-recall shell 일치",
+   "cmd": "principles",
+   "args": [
+    "--on",
+    "shell",
+    "--text",
+    "git push --force-with-lease",
+    "--session",
+    "s1"
+   ]
+  },
+  {
+   "name": "J03 judge-recall shell 두 번째",
+   "cmd": "principles",
+   "args": [
+    "--on",
+    "shell",
+    "--text",
+    "git push --force-with-lease",
+    "--session",
+    "s1"
+   ],
+   "prep": [
+    [
+     "@write",
+     ".project_manager/.local/principle-recall/s1.json",
+     "[\"shell:--no-verify|PM_SKIP|--ack-dirty|--force(-with-lease)?\\\\b\"]"
+    ]
+   ]
+  },
+  {
+   "name": "J04 judge-recall edit",
+   "cmd": "principles",
+   "args": [
+    "--on",
+    "edit",
+    "--text",
+    "tests/test_x.py",
+    "--session",
+    "s1"
+   ]
+  },
+  {
+   "name": "J05 judge-recall delegate",
+   "cmd": "principles",
+   "args": [
+    "--on",
+    "delegate",
+    "--text",
+    "architect",
+    "--session",
+    "s1"
+   ]
+  },
+  {
+   "name": "J06 judge-recall read",
+   "cmd": "principles",
+   "args": [
+    "--on",
+    "read",
+    "--text",
+    "x"
+   ]
+  },
+  {
+   "name": "J07 judge-recall on 없음",
+   "cmd": "principles",
+   "args": [
+    "--text",
+    "x"
+   ]
   }
  ]
 }

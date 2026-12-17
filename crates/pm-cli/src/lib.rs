@@ -45,6 +45,7 @@ pub mod finish_record;
 mod handoff;
 mod hook_git;
 pub mod log;
+pub mod principles;
 mod task_args;
 pub mod ticket_finish;
 #[cfg(test)]
@@ -111,6 +112,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
+        PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.
