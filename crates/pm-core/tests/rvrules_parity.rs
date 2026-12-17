@@ -376,8 +376,9 @@ fn guidance(name: &str, args: &[JValue]) -> Option<JValue> {
         "reviewer_budget::resolve_review_unknown_guidance" => budget::resolve_review_unknown_guidance(ticket(), text(args, 1)),
         "reviewer_budget::resolve_review_dry_run_guidance" => budget::resolve_review_dry_run_guidance(ticket()),
         "reviewer_budget::resolve_review_no_residual_guidance" => {
-            let residual = if matches!(args[1], JValue::Null) { None } else { Some(count(&args[1])) };
-            budget::resolve_review_no_residual_guidance(ticket(), residual)
+            // 생성기는 서식 틀에 수(없으면 "미상")를 그대로 넣는다. 이름표 글은 부르는 쪽(`review_ticket_residual_label`)이 만든다.
+            let residual = if matches!(args[1], JValue::Null) { "미상".to_string() } else { count(&args[1]).to_string() };
+            budget::resolve_review_no_residual_guidance(ticket(), &residual)
         }
         "reviewer_budget::resolve_review_mode_guidance" => budget::resolve_review_mode_guidance(ticket()),
         "reviewer_budget::resolve_review_required_guidance" => budget::resolve_review_required_guidance(text(args, 0), text(args, 1)),

@@ -100,11 +100,16 @@ pub mod review_command;
 pub mod review_diff;
 pub mod review_evidence;
 pub mod review_rounds;
+pub mod reviewer_collect;
+pub mod reviewer_command;
 pub mod reviewer_prompt;
 pub mod reviewer_raw;
+pub mod reviewer_reservation;
+pub mod reviewer_rounds;
 pub mod reviewer_run;
 pub mod reviewer_scope;
 pub mod reviewer_target;
+pub mod reviewer_ticket;
 pub mod round_maintenance;
 pub mod round_store;
 pub mod session_identity;
@@ -140,6 +145,12 @@ pub mod upstream_git;
 
 #[cfg(test)]
 pub(crate) mod tempdir;
+#[cfg(test)]
+mod reviewer_command_tests;
+#[cfg(test)]
+mod reviewer_collect_command_tests;
+#[cfg(test)]
+mod reviewer_scope_command_tests;
 #[cfg(test)]
 #[path = "../tests/support/fake_exec.rs"]
 pub(crate) mod fake_exec;

@@ -38,8 +38,6 @@ const FIRST_OUTPUT_LINE_LIMIT: usize = 200;
 const FINGERPRINT_PREFIX: &str = "sha256:";
 /// 세션 예산 시작 시각이 없을 때의 표시.
 const STARTED_UNRECORDED: &str = "미기록";
-/// 남은 must-fix 를 셀 수 없을 때의 표시.
-const RESIDUAL_UNKNOWN: &str = "미상";
 /// must-fix 추이에서 셀 근거가 없던 라운드와 빈 추이의 표시.
 const SERIES_UNKNOWN: &str = "미상";
 const SERIES_EMPTY: &str = "없음";
@@ -168,9 +166,9 @@ pub fn resolve_review_dry_run_guidance(review_ticket: &str) -> String {
     format!("오류: `--resolve-review {review_ticket}` 는 `--dry-run` 과 함께 쓸 수 없습니다 — 이 실행은 아무것도 하지 않았습니다.\n  · 처분 선언은 기록에 사실을 남기는 것이 목적이라 미리보기가 성립하지 않습니다 (호출은 어차피 없습니다).\n  · 지금 상태만 보려면 `--rounds-report --review-ticket {review_ticket}` 를 쓰세요.")
 }
 
-/// `_RESOLVE_REVIEW_NO_RESIDUAL_GUIDANCE` — 남은 must-fix 를 셀 수 없으면 "미상".
-pub fn resolve_review_no_residual_guidance(review_ticket: &str, residual: Option<u64>) -> String {
-    let residual = residual.map_or_else(|| RESIDUAL_UNKNOWN.to_string(), |count| count.to_string());
+/// `_RESOLVE_REVIEW_NO_RESIDUAL_GUIDANCE` — `residual` 은 부르는 쪽이 만든 남은 must-fix 이름표다(Python 은 `review_ticket_residual_label`
+/// 의 `N건`·`미상(판정 무효 라운드)` 을 넣는다).
+pub fn resolve_review_no_residual_guidance(review_ticket: &str, residual: &str) -> String {
     format!("오류: 리뷰 집계 티켓 {review_ticket} 에는 처분할 남은 must-fix 가 없습니다 (최종 라운드 must_fix={residual}).\n  · 처분 선언은 **반려로 끝난** 리뷰 집계 티켓의 남은 지적을 소화하는 기록입니다 — 남은 지적이 없으면 라이브 시험 통과 조건도 이 리뷰 집계 티켓을 보지 않습니다(무대상).\n  · 현재 상태는 `--rounds-report --review-ticket {review_ticket}` 로 확인하세요.")
 }
 

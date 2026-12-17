@@ -1,7 +1,8 @@
 //! 오류 갈래와 종료 코드.
 //!
-//! 갈래 다섯: 거절(`PmError::Reject`, `Exit::Rejected`), 인자 오류(`Exit::UsageError`), 명시적 비성공
-//! (`Exit::Unsuccessful`), Ctrl+C 로 멈춤(`Exit::Interrupted`), 엔진 오류(`PmError::Engine`, 패닉). 종료 코드는 0·1·2·3·130 이다.
+//! 갈래 여섯: 거절(`PmError::Reject`, `Exit::Rejected`), 인자 오류(`Exit::UsageError`), 명시적 비성공
+//! (`Exit::Unsuccessful`), 추가 리뷰어 라운드 상한 거절(`Exit::RoundLimitExceeded`), Ctrl+C 로 멈춤(`Exit::Interrupted`), 엔진 오류
+//! (`PmError::Engine`, 패닉). 종료 코드는 0·1·2·3·4·130 이다.
 
 use std::fmt;
 
@@ -14,6 +15,8 @@ pub enum Exit {
     Rejected,
     UsageError,
     Unsuccessful,
+    /// 추가 리뷰어 라운드 상한·세션 호출 예산 거절(호출 전). 출하 방법론과 스킬이 rc 4 를 읽는다.
+    RoundLimitExceeded,
     /// Ctrl+C 깃발이 선 뒤의 끝(셸 관례 128 + SIGINT 2).
     Interrupted,
 }
@@ -25,6 +28,7 @@ impl Exit {
             Exit::Rejected => 1,
             Exit::UsageError => 2,
             Exit::Unsuccessful => 3,
+            Exit::RoundLimitExceeded => 4,
             Exit::Interrupted => 130,
         }
     }
@@ -96,6 +100,14 @@ mod tests {
         assert_eq!(exit_code(&Ok(Exit::Unsuccessful)), 3);
         assert_eq!(exit_code(&Err(PmError::Reject("[중단] x".into()))), 1);
         assert_eq!(exit_code(&Err(EngineError::new("KeyError", "'id'").into())), 1);
+    }
+
+    /// R4-11 — 라운드 상한 거절은 4, Ctrl+C 는 130.
+    #[test]
+    fn codes_cover_round_limit_and_interrupt() {
+        assert_eq!(Exit::RoundLimitExceeded.code(), 4);
+        assert_eq!(exit_code(&Ok(Exit::RoundLimitExceeded)), 4);
+        assert_eq!(Exit::Interrupted.code(), 130);
     }
 
     #[test]

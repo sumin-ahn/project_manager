@@ -4,6 +4,7 @@
 //! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 명령 드라이버(`examples/pm_drive.rs`)가 함께 부르는
 //! 진입은 `main_with` 하나다. 둘이 다른 것은 시계와 git 실행기 감싸기뿐이다.
 
+pub mod additional_reviewer;
 pub mod adr;
 pub mod bootstrap;
 pub mod cli;
@@ -67,7 +68,7 @@ use std::process::ExitCode;
 /// 홈을 찾은 뒤 만든 실제 git 실행기를 감싸는 함수(실행 파일은 그대로, 드라이버는 시간 초과 꾸밈).
 pub type WrapGit<'w> = dyn for<'a> Fn(RealGit<'a>) -> Box<dyn GitRunner + 'a> + 'w;
 
-/// 실행 파일과 명령 드라이버의 진입. 종료 코드는 0·1·2·3·130 이고 패닉은 1 이다.
+/// 실행 파일과 명령 드라이버의 진입. 종료 코드는 0·1·2·3·4·130 이고 패닉은 1 이다.
 pub fn main_with(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock, wrap_git: &WrapGit) -> ExitCode {
     ExitCode::from(run_guarded(out, || run(argv, cwd, env, out, clock, wrap_git)))
 }
@@ -105,6 +106,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Log(command) => return log::run_log(&ctx, &command),
         PmCommand::Adr(command) => return adr::run_adr(&ctx, &command),
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
+        PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.

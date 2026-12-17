@@ -95,6 +95,10 @@
   있고 Rust 표준 오류가 그 줄을 맨 앞으로 옮긴 Python 표준 오류와 같을 때(Rust 는 설치 기록을 board init 앞에서 읽는다).
 - 규칙 10 닫힌 표준 출력 슬롯 만들기(T-1118 설계 D2, 9단계까지): 닫힌 표준 출력 사례에서 Python 종료 코드 1, Python 표준 오류에
   `git worktree add failed for '` 와 `(rc=141` 이 있고, Rust 종료 코드 0 이며 Rust 끝 상태에만 있는 슬롯이 대여 기록에 있을 때.
+- 리뷰 집계 티켓 항목 형식 오류(D19, T-1134 F-001, Python 판은 고치지 않음): 추가 리뷰어 명령의 리뷰 집계 티켓 항목 값이 객체가 아닌
+  사례에서만. Python 종료 코드 0·가짜 하네스 호출 1·기록 바뀜, Rust 종료 코드 1·호출 0·기록이 넣은 그대로·표준 출력 빔, Rust 표준
+  오류가 `[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: <경로> <이름> — 리뷰 집계 티켓 항목 형식 오류(str)` 한 줄로 끝나고
+  그 앞 줄들이 Python 표준 오류의 앞부분일 때(`explain_review_ticket_entry_not_object`).
 - 부트스트랩 대조의 규칙 넷(T-1140 설계 20장, `bootstrap_outputs`·`bootstrap_state`, 9단계 표기 바꾸기까지):
   명령 표기: Python 표준 출력·오류의 `python3 .project_manager/tools/<도구>.py`·맨 `<도구>.py`(board·pm_config·worktree_pool·
   ticket_finish·pm_handoff·pm_log·pm_delegate·additional_reviewer)와 `pm-config`·`pm-config.py` 를 `pm <명령>` 으로 바꾼다. Rust 글은
@@ -170,6 +174,7 @@ RULE_NOT_GIT_TARGET = "git 저장소가 아닌 설치 대상"
 RULE_INIT_CLAP = "init 인자 해석(clap)"
 RULE_CARD_RENDER_SOURCE = "그리기 오류 글의 카드 원본 표기"
 RULE_RECEIPT_WARNING_ORDER = "설치 기록 경고 줄 차례"
+RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT = "리뷰 집계 티켓 항목 형식 오류(D19)"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -178,7 +183,7 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_RENDER_SOURCE, RULE_COMMAND_NOTATION, RULE_KST_TIME, RULE_RECORD_TIME, RULE_LOCAL_DATE,
               RULE_DEST_LINK_REFUSAL, RULE_CARD_PLACE_REFUSAL, RULE_WRITE_OS_ERROR, RULE_RECEIPT_READ_ERROR,
               RULE_RECEIPT_SCHEMA, RULE_NOT_GIT_TARGET, RULE_INIT_CLAP, RULE_CARD_RENDER_SOURCE,
-              RULE_RECEIPT_WARNING_ORDER)
+              RULE_RECEIPT_WARNING_ORDER, RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -221,7 +226,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|additional_reviewer\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -417,6 +422,22 @@ def explain_closed_stdout_slot(python_returncode: int, python_stderr: bytes, rus
     text = python_stderr.decode("utf-8", "replace")
     return (python_returncode == 1 and all(mark in text for mark in _CLOSED_STDOUT_MARKS) and rust_returncode == 0
             and rust_has_new_slot)
+
+
+_ENTRY_NOT_OBJECT_LINE_RE = re.compile(
+    r"\[엔진 오류\] ValueError: 리뷰 라운드 기록 형식 오류: \S+ (\S+) — 리뷰 집계 티켓 항목 형식 오류\(str\)\n\Z")
+
+
+def explain_review_ticket_entry_not_object(review_ticket: str, seeded_records: str, python: tuple, rust: tuple) -> bool:
+    """D19 — `python`·`rust` 는 (종료 코드, 표준 출력, 표준 오류, 하네스 호출 수, 끝 기록 글). Python 은 손상 항목을 빈 항목으로 읽어 한 번
+    부르고 기록을 바꾸며(종료 0), Rust 는 호출 0·기록 그대로·형식 오류 한 줄로 종료 1. 그 줄 앞 표준 오류는 Python 의 앞부분이어야 한다."""
+    python_rc, _python_out, python_err, python_calls, python_records = python
+    rust_rc, rust_out, rust_err, rust_calls, rust_records = rust
+    rust_text = rust_err.decode("utf-8", "replace")
+    line = _ENTRY_NOT_OBJECT_LINE_RE.search(rust_text)
+    return (python_rc == 0 and rust_rc == 1 and line is not None and line.group(1) == review_ticket
+            and python_calls == 1 and rust_calls == 0 and rust_records == seeded_records and python_records != seeded_records
+            and rust_out == b"" and python_err.decode("utf-8", "replace").startswith(rust_text[:line.start()]))
 
 
 def _line_ending(python_bytes: bytes, applied: set[str]) -> bytes:
@@ -1382,6 +1403,9 @@ def self_check() -> int:
     lint_rs_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
                    + unknown.format("`runtime.py`, `zz`")).encode()
     noid_lint_rs = (b"  [open   ] T-1\n\xe2\x9a\xa0\xef\xb8\x8f  3 lint issue(s):\n", "앞\n뒤\n".encode())
+    entry_seed = '{"R-1": "garbage"}'
+    entry_py = (0, b"summary", "[additional-reviewer] config provenance: x\nmore\n".encode(), 1, '{"R-1": {"count": 1}}')
+    entry_rs = (1, b"", "[additional-reviewer] config provenance: x\n[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: /h/rec.json R-1 — 리뷰 집계 티켓 항목 형식 오류(str)\n".encode(), 0, entry_seed)
     cases = [
         (explain(lint_py, b"", lint_rs_one, b"", 1), [RULE_UNPORTED_KEY]),
         (explain(lint_py_two, b"", lint_rs_two, b"", 1), [RULE_UNPORTED_KEY]),
@@ -1477,6 +1501,13 @@ def self_check() -> int:
         (hook_model_state({"hooks": hooks_py}, {"hooks": {k: v for k, v in hooks_rs.items() if k != "repo-hooks/code/pre-commit"}})[1]
          ["hooks"] == model, False),
         (hook_model_state({"hooks": hooks_py}, {"hooks": {**hooks_rs, "home/pre-push": b"#!/bin/sh\n"}})[1]["hooks"] == model, False),
+        (explain_review_ticket_entry_not_object("R-1", entry_seed, entry_py, entry_rs), True),
+        (explain_review_ticket_entry_not_object("R-2", entry_seed, entry_py, entry_rs), False),
+        (explain_review_ticket_entry_not_object("R-1", entry_seed, entry_py, (1, b"", entry_rs[2], 1, entry_seed)), False),
+        (explain_review_ticket_entry_not_object("R-1", entry_seed, entry_py, (0, b"", entry_rs[2], 0, entry_seed)), False),
+        (explain_review_ticket_entry_not_object("R-1", entry_seed, entry_py, (1, b"", entry_rs[2], 0, "{}")), False),
+        (explain_review_ticket_entry_not_object("R-1", entry_seed, entry_py, (1, b"x", entry_rs[2], 0, entry_seed)), False),
+        (explain_review_ticket_entry_not_object("R-1", entry_seed, entry_py, (1, b"", b"[\xec\x97\x94] X\n", 0, entry_seed)), False),
         (explain_closed_stdout_slot(1, closed_err, 0, True), True),
         (explain_closed_stdout_slot(1, closed_err, 1, True), False),
         (explain_closed_stdout_slot(1, closed_err, 0, False), False),

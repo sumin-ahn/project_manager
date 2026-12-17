@@ -79,7 +79,8 @@ pub fn run_guarded(out: &Out, run: impl FnOnce() -> Result<Exit, PmError>) -> u8
     }
 }
 
-fn report(out: &Out, result: &Result<Exit, PmError>) {
+/// `run_guarded` 가 찍는 것과 같은 줄(거절 글 또는 엔진 오류 줄). 깃발이 선 뒤의 오류를 130 앞에 찍는 명령 흐름도 쓴다.
+pub(crate) fn report(out: &Out, result: &Result<Exit, PmError>) {
     match result {
         Ok(_) => {}
         Err(PmError::Reject(text)) => out.err_line(text),
