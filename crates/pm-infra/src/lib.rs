@@ -4,6 +4,7 @@
 #[cfg(test)]
 extern crate self as pm_infra;
 
+pub mod adapter_config;
 pub mod adr_contradiction;
 pub mod adr_issue;
 pub mod agent_cards;
@@ -27,6 +28,7 @@ pub mod completion_check;
 pub mod cluster_store;
 pub mod codex_observation;
 pub mod conf_lint;
+pub mod conf_prune;
 pub mod conf_store;
 pub mod console;
 pub mod ctx;

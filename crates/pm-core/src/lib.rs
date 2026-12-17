@@ -3,6 +3,10 @@
 /// 엔진 판 값(Python `pm_engine.ENGINE_REV`) — 현황 JSON 의 `engine_rev`. 릴리즈 때 `v2.0.0` 으로 바꾼다(R3-06 설계 P3).
 pub const ENGINE_REV: &str = "v1.10.0";
 
+pub mod adapter_documents;
+pub mod adapter_features;
+pub mod adapter_judgment;
+pub mod adapter_specs;
 pub mod adr_rules;
 pub mod areas_lint;
 pub mod areas_rules;
@@ -19,6 +23,7 @@ pub mod codex_observation;
 pub mod completion_rules;
 pub mod conf_keys;
 pub mod conf_lint;
+pub mod conf_reasoning;
 pub mod conf_schema;
 pub mod ctx_recovery;
 pub mod delegate_channel_rules;
@@ -47,6 +52,7 @@ pub mod hook_wire;
 pub mod idea_rules;
 pub mod identity_args;
 pub mod install_rules;
+pub mod jsonc;
 pub mod lint_report;
 pub mod log_entries;
 pub mod manifest_rules;
@@ -76,6 +82,7 @@ pub mod shell_policy;
 pub mod shell_read;
 pub mod shell_removal;
 pub mod shell_render;
+pub mod shipped_record;
 pub mod shipped_rules;
 pub mod slot_dashboard;
 pub mod slot_git_rules;

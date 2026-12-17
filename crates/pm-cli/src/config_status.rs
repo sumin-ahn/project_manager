@@ -1,8 +1,8 @@
 //! `pm config status`·`whoami` 텍스트와 `status --json` (Python `cli/config_status.py`).
 //!
 //! 텍스트는 절을 쓰면서 낸다(슬롯 폴더 거절이면 앞 절 출력이 남는다). JSON 은 문서를 다 만든 뒤 UTF-8 한 줄만 낸다. JSON 의 뒤 단계
-//! 절 가운데 `harnesses`(6단계)·`conf.ctx_budget`(7단계)는 키를 빼고, `board`·`adapters`·`conf.missing_for_latest` 는 Python 기본 호출처럼
-//! null 이다(R3-06 설계 8.2절, D1). areas.md 는 공용 해석(`stores::areas_rows`)으로 읽고 읽기 실패는 엔진 오류다(D9·D10). 홈이 자기 git
+//! 절 가운데 `conf.ctx_budget`(7단계)는 키를 빼고, `board` 는 `--with-board` 때만 찬다(R3-06 설계 8.2절, D1). `harnesses` 는 설치 기록의
+//! 하네스이고 기록이 없으면 null 이다. `adapters` 와 `conf.missing_for_latest` 는 `--with-adapters` 때만 찬다(R6-03 설계 8.4절). areas.md 는 공용 해석(`stores::areas_rows`)으로 읽고 읽기 실패는 엔진 오류다(D9·D10). 홈이 자기 git
 //! 저장소의 최상위가 아니면 JSON 이 거절한다(D4).
 
 use crate::config_cmd::unhandled;
@@ -28,6 +28,9 @@ use pm_infra::verification::effective_for;
 use pm_infra::worktree_git::{current_branch_at, SlotGit};
 use pm_infra::worktree_pool::{reconcile_worktrees, slot_worktree, SlotOpError, SlotRefusal};
 use pm_infra::worktree_status::{slot_git_status, RepoReads};
+use pm_infra::adapter_config::{adapter_config_reports, instance_owned_targets, AdapterReadError};
+use pm_infra::install_receipt::{installed_harnesses, load_install_receipt, InstallReceipt};
+use pm_core::adapter_specs::ADAPTER_CONFIG_NO_CHANNEL;
 use pm_pycompat::pyfmt::{py_int, py_strip};
 use pm_pycompat::pyjson::{dumps, py_str_value, JValue, JsonLayout};
 use std::collections::BTreeMap;
@@ -125,9 +128,13 @@ pub(crate) fn slot_git_summary(status: &JValue, readonly: bool) -> String {
     format!("{branch}@{head} ({named} · 앞 {} · 뒤 {})", py_str_value(parent.get("ahead")), py_str_value(parent.get("behind")))
 }
 
-/// 범위 깃발을 `--json` 없이 준 글(Python `_status_json_usage_error`). 깃발 차례는 `--with-board` · `--with-remote` 다.
-fn usage_error(with_remote: bool, with_board: bool) -> Option<String> {
-    let given: Vec<&str> = [("--with-board", with_board), ("--with-remote", with_remote)].into_iter().filter(|(_, on)| *on).map(|(flag, _)| flag).collect();
+/// 범위 깃발을 `--json` 없이 준 글(Python `_status_json_usage_error`). 깃발 차례는 `--with-board` · `--with-adapters` · `--with-remote` 다.
+fn usage_error(with_remote: bool, with_board: bool, with_adapters: bool) -> Option<String> {
+    let given: Vec<&str> = [("--with-board", with_board), ("--with-adapters", with_adapters), ("--with-remote", with_remote)]
+        .into_iter()
+        .filter(|(_, on)| *on)
+        .map(|(flag, _)| flag)
+        .collect();
     if given.is_empty() {
         return None;
     }
@@ -139,15 +146,15 @@ fn usage_error(with_remote: bool, with_board: bool) -> Option<String> {
 }
 
 /// `status | whoami` — task 상황과 slot 풀(슬롯당 git 요약), 또는 `--json` 의 기계 현황.
-pub(crate) fn status(ctx: &Ctx, command_name: &str, json: bool, with_remote: bool, with_board: bool) -> Result<Exit, PmError> {
+pub(crate) fn status(ctx: &Ctx, command_name: &str, json: bool, with_remote: bool, with_board: bool, with_adapters: bool) -> Result<Exit, PmError> {
     if !json {
-        if let Some(text) = usage_error(with_remote, with_board) {
+        if let Some(text) = usage_error(with_remote, with_board, with_adapters) {
             ctx.out.err_line(&text);
             return Ok(Exit::UsageError);
         }
     }
     if json {
-        return emit_status_json(ctx, with_remote, with_board);
+        return emit_status_json(ctx, with_remote, with_board, with_adapters);
     }
     status_text(ctx, command_name)
 }
@@ -298,8 +305,8 @@ fn status_text(ctx: &Ctx, command_name: &str) -> Result<Exit, PmError> {
 // ── 기계 현황 (`status --json`) ───────────────────────────────────────────
 
 /// `status --json` — 문서를 다 만든 뒤 한 줄. 실패면 표준 출력에 아무것도 쓰지 않는다.
-fn emit_status_json(ctx: &Ctx, with_remote: bool, with_board: bool) -> Result<Exit, PmError> {
-    match status_json_document(ctx, with_remote, with_board) {
+fn emit_status_json(ctx: &Ctx, with_remote: bool, with_board: bool, with_adapters: bool) -> Result<Exit, PmError> {
+    match status_json_document(ctx, with_remote, with_board, with_adapters) {
         Ok(document) => {
             ctx.out.machine_line(&dumps(&document, JsonLayout::OneLine));
             Ok(Exit::Success)
@@ -316,9 +323,9 @@ fn emit_status_json(ctx: &Ctx, with_remote: bool, with_board: bool) -> Result<Ex
     }
 }
 
-/// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 에서 `harnesses`·`conf.ctx_budget` 을 뺀 것). `board` 는 `with_board` 일
-/// 때만 `status_snapshot`(R4-10)이고 그 밖은 null 이다(티켓 파일을 읽지 않는다).
-pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: bool) -> Result<JValue, StatusJsonError> {
+/// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 에서 `conf.ctx_budget` 을 뺀 것). `board` 는 `with_board` 일 때만
+/// `status_snapshot`(R4-10)이고 그 밖은 null 이다(티켓 파일을 읽지 않는다). 설치 기록은 한 번 읽는다(미등록·유령 경고 한 번).
+pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: bool, with_adapters: bool) -> Result<JValue, StatusJsonError> {
     let leases = list_leases(&ctx.home)?;
     let tasks = list_tasks(&ctx.home)?;
     let remote = if with_remote { Some(remote_rows(ctx, &leases)?) } else { None };
@@ -329,8 +336,14 @@ pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: boo
     let tasks_json = tasks_json(ctx, &tasks)?;
     let git = home_git_json(ctx)?;
     let repos = repos_json(ctx)?;
-    let conf = conf_json(ctx)?;
+    let receipt = load_install_receipt(&ctx.home.root, ctx.out).map_err(EngineError::from)?;
+    let harnesses = match &receipt {
+        Some(receipt) => Some(installed_harnesses(&ctx.home.root, receipt, ctx.out).map_err(EngineError::from)?),
+        None => None,
+    };
+    let conf = conf_json(ctx, with_adapters)?;
     let board = if with_board { pm_infra::board_dashboard::status_snapshot(ctx)? } else { JValue::Null };
+    let adapters = if with_adapters { adapters_json(ctx, receipt.as_ref(), harnesses.as_deref())? } else { JValue::Null };
     Ok(obj(vec![
         ("schema", JValue::Int(i128::from(STATUS_JSON_SCHEMA))),
         ("engine_rev", s(ENGINE_REV)),
@@ -341,10 +354,68 @@ pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: boo
         ("tasks", tasks_json),
         ("git", git),
         ("repos", repos),
+        ("harnesses", harnesses.map_or(JValue::Null, |names| JValue::Arr(names.into_iter().map(s).collect()))),
         ("conf", conf),
         ("board", board),
-        ("adapters", JValue::Null),
+        ("adapters", adapters),
     ]))
+}
+
+/// 기록이 없는 홈의 거절 글(`[중단]` 뒤, `sync-adapter-config` 와 같다).
+pub(crate) fn receipt_missing_text(ctx: &Ctx) -> String {
+    format!("홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}", display(&ctx.home.root))
+}
+
+fn usize_json(value: Option<usize>) -> JValue {
+    value.map_or(JValue::Null, |number| JValue::Int(number as i128))
+}
+
+/// `_status_json_adapters` — 채널 설정 보고 행과 진입 문서 행(검사 없음), 경로 차례. 기록이 없으면 거절, 설정을 풀지 못하면 거절(D8),
+/// 읽지 못하면 엔진 오류다.
+fn adapters_json(ctx: &Ctx, receipt: Option<&InstallReceipt>, harnesses: Option<&[&'static str]>) -> Result<JValue, StatusJsonError> {
+    let (Some(receipt), Some(harnesses)) = (receipt, harnesses) else { return Err(StatusJsonError::Refused(receipt_missing_text(ctx))) };
+    let reports = adapter_config_reports(&ctx.home.root, receipt, harnesses).map_err(|error| match error {
+        AdapterReadError::Document(error) => StatusJsonError::Refused(error.to_string()),
+        unreadable => StatusJsonError::Pm(EngineError::from(unreadable).into()),
+    })?;
+    let mut files: Vec<(String, JValue)> = reports
+        .into_iter()
+        .map(|report| {
+            let features = report
+                .features
+                .iter()
+                .map(|feature| {
+                    obj(vec![
+                        ("name", s(&feature.name)),
+                        ("project", feature.project.clone().unwrap_or(JValue::Null)),
+                        ("latest", feature.latest.clone().unwrap_or(JValue::Null)),
+                        ("verdict", s(feature.verdict)),
+                    ])
+                })
+                .collect();
+            let row = obj(vec![
+                ("path", s(&report.relpath)),
+                ("harness", s(&report.harness)),
+                ("mode", s(&report.mode)),
+                ("status", opt(report.status.map(|status| status.as_str()))),
+                ("template_rev", opt(report.template_rev.as_deref())),
+                ("diff_lines", obj(vec![("added", usize_json(report.added)), ("removed", usize_json(report.removed))])),
+                ("diff_vs_baseline", opt(report.diff_vs_baseline.as_deref())),
+                ("diff_vs_latest", s(&report.diff_vs_latest)),
+                ("features", JValue::Arr(features)),
+                ("distance", usize_json(Some(report.distance))),
+            ]);
+            (report.relpath, row)
+        })
+        .collect();
+    files.extend(
+        instance_owned_targets(harnesses)
+            .into_iter()
+            .filter(|target| target.mode == ADAPTER_CONFIG_NO_CHANNEL)
+            .map(|target| (target.relpath.to_string(), obj(vec![("path", s(target.relpath)), ("ownership", s("instance")), ("status", s("unchecked"))]))),
+    );
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(obj(vec![("source", s(&format!("pm {ENGINE_REV}"))), ("files", JValue::Arr(files.into_iter().map(|(_, row)| row).collect()))]))
 }
 
 fn preserved_json(row: &PreservedBranch) -> JValue {
@@ -463,8 +534,9 @@ fn repos_json(ctx: &Ctx) -> Result<JValue, StatusJsonError> {
     ))
 }
 
-/// `_status_json_conf` — 필수 누락·폐지 키·모르는 키·표준과 다른 값, 최신 기준 누락(null, 6단계).
-fn conf_json(ctx: &Ctx) -> Result<JValue, StatusJsonError> {
+/// `_status_json_conf` — 필수 누락·폐지 키·모르는 키·표준과 다른 값, 최신 기준 누락(`--with-adapters` 때 이 실행 파일 키 표의 필수 키 가운데
+/// 없는 것, 그 밖은 null, D15).
+fn conf_json(ctx: &Ctx, with_adapters: bool) -> Result<JValue, StatusJsonError> {
     let result = load(&ctx.home.local_conf).map_err(EngineError::from)?;
     let mut legacy = result.legacy.clone();
     legacy.sort();
@@ -484,7 +556,10 @@ fn conf_json(ctx: &Ctx) -> Result<JValue, StatusJsonError> {
                     .collect(),
             ),
         ),
-        ("missing_for_latest", JValue::Null),
+        (
+            "missing_for_latest",
+            if with_adapters { JValue::Arr(missing_required(&result.values).into_iter().map(s).collect()) } else { JValue::Null },
+        ),
     ]))
 }
 
@@ -660,7 +735,7 @@ mod tests {
     /// `run_env` 에 `--with-board`(R4-10)를 더한 것.
     fn run_flags(home: &TestHome, env: &Env, git: &dyn GitRunner, command: &str, json: bool, remote: bool, board: bool) -> (String, String, String) {
         let ctx = Ctx { home: home.home.clone(), cwd: &home.home.root, env, git, out: &home.out, clock: &crate::test_git::FixedClock };
-        let code = match status(&ctx, command, json, remote, board) {
+        let code = match status(&ctx, command, json, remote, board, false) {
             Ok(exit) => exit.code().to_string(),
             Err(PmError::Engine(error)) => error.lines().join("\n"),
             Err(PmError::Reject(text)) => format!("거절: {text}"),
@@ -907,7 +982,8 @@ mod tests {
         }
     }
 
-    /// `test_status_json_light_sections_from_real_records`(바꿔 옮김: `harnesses`·`conf.ctx_budget` 없음), `test_status_json_alive_is_the_open_record`,
+    /// `test_status_json_light_sections_from_real_records`(바꿔 옮김: `conf.ctx_budget` 없음, 기록 없는 홈의 `harnesses` 는 null(R6-03),
+    /// `test_non_pm_tree_stays_undetected_without_a_receipt` 바꿔 옮김), `test_status_json_alive_is_the_open_record`,
     /// `test_status_json_alive_follows_the_records_a_real_session_left`, `test_status_json_normalizes_role_and_task_attribution`,
     /// `test_the_status_json_rows_have_no_pid_key`, `test_status_json_conf_five_lists_from_real_local_conf`(바꿔 옮김: `runtime.py` 는 모르는
     /// 키) — 키 순서, 슬롯·task·저장소·설정 절의 값.
@@ -940,8 +1016,9 @@ mod tests {
         let document = document(&home);
         assert_eq!(
             keys(&document),
-            ["schema", "engine_rev", "pm_home", "generated_at", "slots", "preserved_branches", "tasks", "git", "repos", "conf", "board", "adapters"]
+            ["schema", "engine_rev", "pm_home", "generated_at", "slots", "preserved_branches", "tasks", "git", "repos", "harnesses", "conf", "board", "adapters"]
         );
+        assert_eq!(document.get("harnesses"), Some(&JValue::Null));
         assert_eq!(document.get("schema"), Some(&JValue::Int(2)));
         assert_eq!(document.get("engine_rev"), Some(&s(ENGINE_REV)));
         assert_eq!(document.get("pm_home"), Some(&s(&display(&home.home.root))));
@@ -967,9 +1044,58 @@ mod tests {
             dumps(document.get("conf").unwrap(), JsonLayout::OneLine),
             r#"{"missing_required": [], "legacy": [{"key": "session", "replacement": null}], "unknown": ["runtime.py"], "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "50", "default": "70"}], "missing_for_latest": null}"#
         );
-        assert!(document.get("harnesses").is_none() && document.get("conf").unwrap().get("ctx_budget").is_none());
+        assert!(document.get("conf").unwrap().get("ctx_budget").is_none());
         let JValue::Arr(repos) = document.get("repos").unwrap() else { panic!() };
         assert_eq!(keys(&repos[0]), ["repo", "prefix", "git", "base", "protected", "verify", "area_owner"]);
+    }
+
+    /// R6-03 현황 절 — `harnesses` 는 기록 하네스(미등록 경고 한 번), `--with-adapters` 면 `adapters` 와 `conf.missing_for_latest`(목록)가 차고
+    /// 그 밖은 null, 기록 없는 홈의 `--with-adapters` 는 `[중단]` 1, 풀리지 않는 설정은 `[중단]` 1(D8), `--with-adapters` 를 `--json` 없이 주면 2.
+    /// `test_status_json_missing_for_latest_reads_source_registry`, `test_with_adapters_reports_engine_status_vocabulary`(바꿔 옮김).
+    #[test]
+    fn harnesses_and_adapter_sections() {
+        let home = slot_home(0);
+        let real = RealGit::new(&home.env).unwrap();
+        let run_adapters = |json: bool| {
+            let ctx = Ctx { home: home.home.clone(), cwd: &home.home.root, env: &home.env, git: &real, out: &home.out, clock: &crate::test_git::FixedClock };
+            let code = match status(&ctx, "status", json, false, false, true) {
+                Ok(exit) => exit.code().to_string(),
+                Err(PmError::Engine(error)) => error.lines().join("\n"),
+                Err(PmError::Reject(text)) => text,
+            };
+            let (out, err) = home.take();
+            (code, out, err)
+        };
+        let (code, out, err) = run_adapters(false);
+        assert_eq!((code.as_str(), out.as_str()), ("2", ""));
+        assert_eq!(err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-adapters` 로 다시 실행하라.\n");
+        let (code, out, err) = run_adapters(true);
+        assert_eq!((code.as_str(), out.as_str()), ("1", ""));
+        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}\n", display(&home.home.root)));
+        home.write(".project_manager/install.json", "{\"harnesses\": [\"zzz\", \"claude\"]}\n");
+        home.write(".claude/settings.json", "{\"env\": {}}\n");
+        home.write("CLAUDE.md", "x\n");
+        let (code, out, err) = run(&home, "status", true, false);
+        assert_eq!((code.as_str(), err.matches("경고:").count()), ("0", 1), "{err}");
+        let document = loads(out.trim_end()).unwrap();
+        assert_eq!(document.get("harnesses"), Some(&JValue::Arr(vec![s("claude")])));
+        assert_eq!((document.get("adapters"), document.get("conf").unwrap().get("missing_for_latest")), (Some(&JValue::Null), Some(&JValue::Null)));
+        let (code, out, err) = run_adapters(true);
+        assert_eq!(code, "0", "{err}");
+        assert_eq!(err.matches("경고: 설치 기록에 미등록 하네스가 있어").count(), 1, "{err}");
+        let document = loads(out.trim_end()).unwrap();
+        assert_eq!(document.get("conf").unwrap().get("missing_for_latest"), Some(&JValue::Arr(Vec::new())));
+        let adapters = document.get("adapters").unwrap();
+        assert_eq!(adapters.get("source"), Some(&s(&format!("pm {ENGINE_REV}"))));
+        let JValue::Arr(files) = adapters.get("files").unwrap() else { panic!() };
+        assert_eq!(files.len(), 2);
+        assert_eq!(keys(&files[0]), ["path", "harness", "mode", "status", "template_rev", "diff_lines", "diff_vs_baseline", "diff_vs_latest", "features", "distance"]);
+        assert_eq!((files[0].get("path"), files[0].get("status"), files[0].get("template_rev")), (Some(&s(".claude/settings.json")), Some(&s("unrecorded")), Some(&JValue::Null)));
+        assert_eq!(dumps(&files[1], JsonLayout::OneLine), r#"{"path": "CLAUDE.md", "ownership": "instance", "status": "unchecked"}"#);
+        home.write(".claude/settings.json", "{\n");
+        let (code, out, err) = run_adapters(true);
+        assert_eq!((code.as_str(), out.as_str()), ("1", ""));
+        assert_eq!(err.lines().last(), Some("[중단] 어댑터 config 를 풀지 못했다: .claude/settings.json (JSON 2번째 줄 1번째 글자: Expecting property name enclosed in double quotes)"));
     }
 
     /// 마이크로초가 0 이 아닌 시각은 `generated_at` 에 여섯 자리로 실린다(Python `datetime.now(timezone.utc).isoformat()`).
@@ -988,7 +1114,7 @@ mod tests {
         home.init_home_git();
         let real = RealGit::new(&home.env).unwrap();
         let ctx = Ctx { home: home.home.clone(), cwd: &home.home.root, env: &home.env, git: &real, out: &home.out, clock: &MicroClock };
-        let Ok(document) = status_json_document(&ctx, false, false) else { panic!("문서를 만들지 못했다") };
+        let Ok(document) = status_json_document(&ctx, false, false, false) else { panic!("문서를 만들지 못했다") };
         assert_eq!(document.get("generated_at"), Some(&s("2026-12-10T00:00:00.123456+00:00")));
     }
 

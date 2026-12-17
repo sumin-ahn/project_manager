@@ -4,7 +4,7 @@
 //! traceback 끝 줄과 같은 꼴)가 된다.
 
 use crate::config_cli::{ConfigCommand, WorktreeCommand};
-use crate::{config_init, config_repo, config_slots, config_status, config_tasks, config_verify, worktree_cmd};
+use crate::{config_adapter, config_init, config_repo, config_slots, config_status, config_tasks, config_verify, worktree_cmd};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
 use pm_infra::worktree_pool::{SlotOpError, SlotRefusal};
@@ -20,8 +20,11 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::Verify { target, value } => config_verify::verify(ctx, target, value.as_deref()),
         ConfigCommand::Alloc { repo, task, folders } => config_slots::alloc(ctx, repo, task, folders.as_deref()),
         ConfigCommand::Release { slot, task, force } => config_slots::release(ctx, slot, task.as_deref(), *force),
-        ConfigCommand::Status { json, with_remote, with_board } => config_status::status(ctx, "status", *json, *with_remote, *with_board),
-        ConfigCommand::Whoami => config_status::status(ctx, "whoami", false, false, false),
+        ConfigCommand::Status { json, with_remote, with_board, with_adapters } => {
+            config_status::status(ctx, "status", *json, *with_remote, *with_board, *with_adapters)
+        }
+        ConfigCommand::Whoami => config_status::status(ctx, "whoami", false, false, false, false),
+        ConfigCommand::SyncAdapterConfig(args) => config_adapter::run(ctx, args),
         ConfigCommand::DelegateModels { harness } => crate::config_models::delegate_models(ctx, harness),
         ConfigCommand::TaskNew { name } => config_tasks::task_new(ctx, name),
         ConfigCommand::TaskEnd { name } => config_tasks::task_end(ctx, name),

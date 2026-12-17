@@ -623,9 +623,72 @@ pub fn py_repr_value(value: &JValue) -> String {
     }
 }
 
+/// 수 값의 Python 비교 꼴 — 참거짓은 0·1 정수다.
+enum PyNumber<'a> {
+    Int(i128),
+    Big(&'a str),
+    Float(f64),
+}
+
+fn py_number(value: &JValue) -> Option<PyNumber<'_>> {
+    match value {
+        JValue::Bool(flag) => Some(PyNumber::Int(i128::from(*flag))),
+        JValue::Int(number) => Some(PyNumber::Int(*number)),
+        JValue::BigInt(text) => Some(PyNumber::Big(text)),
+        JValue::Float(number) => Some(PyNumber::Float(*number)),
+        _ => None,
+    }
+}
+
+/// 정수와 실수의 Python `==` — 실수가 유한한 정수 값일 때만 그 정수 값으로 견준다(Python 은 정확히 견준다).
+fn int_text_equals_float(text: &str, number: f64) -> bool {
+    // `-0.0` 은 0 이다(`{:.0}` 은 `-0` 을 찍는다).
+    let number = if number == 0.0 { 0.0 } else { number };
+    number.is_finite() && number.fract() == 0.0 && format!("{number:.0}") == text
+}
+
+/// Python `==`: 객체는 순서 무관, 수는 형을 넘어(true == 1 == 1.0), 배열은 순서대로, NaN 은 같지 않음.
+pub fn py_eq(a: &JValue, b: &JValue) -> bool {
+    if let (Some(left), Some(right)) = (py_number(a), py_number(b)) {
+        return match (left, right) {
+            (PyNumber::Int(x), PyNumber::Int(y)) => x == y,
+            (PyNumber::Big(x), PyNumber::Big(y)) => x == y,
+            (PyNumber::Int(_), PyNumber::Big(_)) | (PyNumber::Big(_), PyNumber::Int(_)) => false,
+            (PyNumber::Float(x), PyNumber::Float(y)) => x == y,
+            (PyNumber::Int(x), PyNumber::Float(y)) | (PyNumber::Float(y), PyNumber::Int(x)) => int_text_equals_float(&x.to_string(), y),
+            (PyNumber::Big(x), PyNumber::Float(y)) | (PyNumber::Float(y), PyNumber::Big(x)) => int_text_equals_float(x, y),
+        };
+    }
+    match (a, b) {
+        (JValue::Null, JValue::Null) => true,
+        (JValue::Str(x), JValue::Str(y)) => x == y,
+        (JValue::Arr(x), JValue::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(left, right)| py_eq(left, right)),
+        (JValue::Obj(x), JValue::Obj(y)) => {
+            x.len() == y.len() && x.iter().all(|(key, left)| y.iter().any(|(other, right)| key == other && py_eq(left, right)))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `py_eq` — 객체 순서 무관, 1 == 1.0 == true, NaN 은 자신과도 다름, 글과 수는 다름.
+    #[test]
+    fn py_eq_follows_python_equality() {
+        let parsed = |text: &str| loads(text).unwrap();
+        assert!(py_eq(&parsed(r#"{"a": 1, "b": [true, null]}"#), &parsed(r#"{"b": [1, null], "a": 1.0}"#)));
+        assert!(py_eq(&JValue::Bool(true), &JValue::Float(1.0)));
+        assert!(py_eq(&JValue::Bool(false), &JValue::Int(0)));
+        assert!(!py_eq(&JValue::Float(f64::NAN), &JValue::Float(f64::NAN)));
+        assert!(!py_eq(&parsed("[1, 2]"), &parsed("[2, 1]")));
+        assert!(!py_eq(&parsed(r#"{"a": 1}"#), &parsed(r#"{"a": 1, "b": 2}"#)));
+        assert!(!py_eq(&JValue::Str("1".into()), &JValue::Int(1)));
+        assert!(!py_eq(&JValue::Null, &JValue::Bool(false)));
+        assert!(!py_eq(&JValue::Int(1), &JValue::Float(1.5)));
+        assert!(py_eq(&JValue::BigInt("1267650600228229401496703205376".into()), &JValue::Float(2f64.powi(100))));
+    }
 
     #[test]
     fn py_str_value_follows_python_str() {
