@@ -1,0 +1,282 @@
+//! `pm import`·`pm config add-harness`·`pm config apply` 프로세스 시험의 공통 틀(R6-05).
+//!
+//! - 임시 뿌리(`Tmp`) 안에 가짜 하네스 폴더(`fake-bin`: claude·codex·opencode 와 git 하나)와 git 만 든 폴더(`git-bin`)를 둔다. PATH 는
+//!   언제나 이 둘 가운데 하나다(시스템 폴더와 실제 하네스 폴더를 넣지 않는다). 가짜 하네스는 부르면 `calls` 파일에 이름을 적고 97 로
+//!   끝난다(Python 판 측정의 가짜 하네스와 같은 코드).
+//! - `pm` 은 언제나 `--home <임시>` 를 받는다(`import` 는 받고 쓰지 않으므로 임시 뿌리). 홈 폴더 환경 변수도 임시 뿌리 안으로 돌린다.
+//! - 막는 조건 시험은 `snapshot` 으로 대상 트리(`.git` 제외) 바이트가 그대로인지 본다.
+#![allow(dead_code)]
+
+use crate::common::{fake_exec::write_executable, git, hermetic, plain_path, Run, Tmp};
+use std::path::{Path, PathBuf};
+
+/// 가짜 하네스가 끝나는 코드(Python 판 측정과 같다).
+pub const FAKE_HARNESS_CODE: i32 = 97;
+pub const HARNESSES: [&str; 3] = ["claude", "opencode", "codex"];
+pub const RECEIPT: &str = ".project_manager/install.json";
+pub const MANIFEST: &str = ".project_manager/engine.manifest";
+pub const CONF: &str = ".project_manager/local.conf";
+
+pub struct Lab {
+    pub tmp: Tmp,
+    /// 가짜 하네스 셋과 git.
+    pub fake_bin: PathBuf,
+    /// git 만.
+    pub git_bin: PathBuf,
+    /// 가짜 하네스가 부름을 적는 파일.
+    pub calls: PathBuf,
+}
+
+/// git 의 셸 스크립트 하위 명령(`git submodule`)이 PATH 에서 찾는 도구(Unix). 하네스는 없다.
+#[cfg(unix)]
+const GIT_SHELL_TOOLS: [&str; 12] = ["basename", "dirname", "sed", "uname", "tr", "cat", "cut", "wc", "mkdir", "rm", "expr", "grep"];
+
+/// 부모 PATH 에서 git 실행 파일을 찾는다(시험 틀 준비용).
+fn find_git() -> PathBuf {
+    let names: &[&str] = if cfg!(windows) { &["git.exe", "git.cmd"] } else { &["git"] };
+    for dir in std::env::split_paths(&std::env::var_os("PATH").expect("PATH")) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return plain_path(candidate.canonicalize().unwrap());
+            }
+        }
+    }
+    panic!("git 이 PATH 에 없다");
+}
+
+/// `dir` 에 git 을 둔다 — Unix 는 실제 git 으로 가는 링크, Windows 는 git 이 든 폴더를 그대로 쓴다(그 폴더를 돌려준다).
+fn place_git(dir: &Path) -> PathBuf {
+    let git_path = find_git();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&git_path, dir.join("git")).unwrap();
+        for tool in GIT_SHELL_TOOLS {
+            if let Some(found) = ["/usr/bin", "/bin"].iter().map(|base| Path::new(base).join(tool)).find(|path| path.is_file()) {
+                std::os::unix::fs::symlink(found, dir.join(tool)).unwrap();
+            }
+        }
+        dir.to_path_buf()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        git_path.parent().unwrap().to_path_buf()
+    }
+}
+
+/// 이름을 `calls` 에 적고 `code` 로 끝나는 가짜 하네스.
+pub fn write_fake_harness(dir: &Path, name: &str, calls: &Path, code: i32) {
+    #[cfg(unix)]
+    write_executable(&dir.join(name), &format!("#!/bin/sh\necho {name} \"$@\" >> '{}'\nexit {code}\n", calls.display()));
+    #[cfg(not(unix))]
+    write_executable(&dir.join(format!("{name}.cmd")), &format!("@echo {name} %* >> \"{}\"\r\n@exit /b {code}\r\n", calls.display()));
+}
+
+impl Lab {
+    pub fn new(tag: &str) -> Lab {
+        let tmp = Tmp::new(tag);
+        let fake_bin = tmp.0.join("fake-bin");
+        let git_dir = tmp.0.join("git-bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let calls = tmp.0.join("calls");
+        for name in HARNESSES {
+            write_fake_harness(&fake_bin, name, &calls, FAKE_HARNESS_CODE);
+        }
+        let git_bin = place_git(&git_dir);
+        #[cfg(unix)]
+        place_git(&fake_bin);
+        Lab { tmp, fake_bin, git_bin, calls }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.tmp.0
+    }
+
+    /// 이 임시 뿌리 아래 경로.
+    pub fn at(&self, name: &str) -> PathBuf {
+        rel(&self.tmp.0, name)
+    }
+
+    /// 가짜 하네스 PATH(Windows 는 git 폴더를 뒤에 붙인다).
+    pub fn fake_path(&self) -> std::ffi::OsString {
+        std::env::join_paths([self.fake_bin.clone(), self.git_bin.clone()]).unwrap()
+    }
+
+    /// git 만 든 PATH.
+    pub fn git_path(&self) -> std::ffi::OsString {
+        std::env::join_paths([self.git_bin.clone()]).unwrap()
+    }
+
+    /// 하네스 몇 개만 든 PATH(그 하네스 가짜와 git).
+    pub fn path_with(&self, harnesses: &[&str]) -> std::ffi::OsString {
+        let dir = self.at(&format!("bin-{}", harnesses.join("-")));
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in harnesses {
+                write_fake_harness(&dir, name, &self.calls, FAKE_HARNESS_CODE);
+            }
+        }
+        std::env::join_paths([dir, self.git_bin.clone()]).unwrap()
+    }
+
+    /// `pm --home <home> <args…>` 를 `cwd` 에서 `path` 로 돌린다.
+    pub fn pm_with(&self, cwd: &Path, home: &Path, args: &[&str], path: &std::ffi::OsStr, env: &[(&str, &str)]) -> Run {
+        let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
+        let user_home = self.at("user-home");
+        cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config"));
+        cmd.env("PATH", path);
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        cmd.arg("--home").arg(home).args(args).current_dir(cwd);
+        let output = cmd.output().unwrap();
+        Run {
+            code: output.status.code().expect("종료 코드"),
+            out: String::from_utf8_lossy(&output.stdout).into_owned(),
+            err: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
+    /// `pm import <args…>` — 임시 뿌리에서, 가짜 하네스 PATH 로.
+    pub fn import(&self, args: &[&str]) -> Run {
+        self.import_env(args, &[])
+    }
+
+    pub fn import_env(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
+        let mut argv = vec!["import"];
+        argv.extend_from_slice(args);
+        self.pm_with(self.root(), self.root(), &argv, &self.fake_path(), env)
+    }
+
+    /// 홈에서 `pm --home <홈> <args…>`.
+    pub fn pm(&self, home: &Path, args: &[&str]) -> Run {
+        self.pm_with(home, home, args, &self.fake_path(), &[])
+    }
+
+    /// `--new <이름> --harness <h>` 로 설치하고 커밋한 홈.
+    pub fn installed(&self, name: &str, harness: &str, extra: &[&str]) -> PathBuf {
+        let home = self.at(name);
+        let shown = home.display().to_string();
+        let mut args = vec!["--new", shown.as_str(), "--harness", harness];
+        args.extend_from_slice(extra);
+        let run = self.import(&args);
+        assert_eq!(run.code, 0, "설치 실패: {}\n{}", run.out, run.err);
+        self.commit(&home);
+        home
+    }
+
+    /// 빈 git 저장소.
+    pub fn repo(&self, name: &str) -> PathBuf {
+        let path = self.at(name);
+        std::fs::create_dir_all(&path).unwrap();
+        git(&self.tmp, &path, &["init", "-q", "-b", "main"]);
+        path
+    }
+
+    pub fn commit(&self, dir: &Path) {
+        git(&self.tmp, dir, &["add", "-A"]);
+        git(&self.tmp, dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    }
+
+    /// `git status --porcelain` 출력.
+    pub fn status(&self, dir: &Path) -> String {
+        git(&self.tmp, dir, &["status", "--porcelain"])
+    }
+
+    /// 가짜 하네스가 불린 줄들.
+    pub fn harness_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.calls).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
+    }
+}
+
+/// `/` 로 적은 상대 경로를 마디마다 붙인다(Windows 기대 경로를 제품과 같게).
+pub fn rel(dir: &Path, relpath: &str) -> PathBuf {
+    let mut path = dir.to_path_buf();
+    path.extend(relpath.split('/'));
+    path
+}
+
+/// `text` 의 줄 끝을 `like` 의 줄 끝 표기(CRLF 가 있으면 CRLF)에 맞춘 글. 갱신은 대상의 줄 끝 표기를 지키므로, 낡은 내용을 심을 때
+/// 표기까지 바꾸면 되돌아온 바이트가 표기만 달라진다(Windows 체크아웃).
+pub fn matching_newlines(text: &str, like: &[u8]) -> String {
+    if like.windows(2).any(|pair| pair == b"\r\n") { text.replace('\n', "\r\n") } else { text.to_string() }
+}
+
+pub fn read(dir: &Path, relpath: &str) -> String {
+    std::fs::read_to_string(rel(dir, relpath)).unwrap_or_else(|error| panic!("{relpath}: {error}"))
+}
+
+pub fn write(dir: &Path, relpath: &str, text: &str) {
+    let path = rel(dir, relpath);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// 대상 트리(`.git` 제외)의 경로와 바이트(링크는 `<link>` 와 링크 글, 폴더는 `<dir>`).
+pub fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let relpath = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            if relpath == ".git" {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&path).map(|target| target.display().to_string()).unwrap_or_default();
+                found.push((relpath, format!("<link>{target}").into_bytes()));
+            } else if meta.is_dir() {
+                found.push((relpath, b"<dir>".to_vec()));
+                walk(base, &path, found);
+            } else {
+                found.push((relpath, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if dir.exists() {
+        walk(dir, dir, &mut found);
+    }
+    found.sort();
+    found
+}
+
+/// 홈 manifest 의 추가 하네스 구획 경로들.
+pub fn added_block_paths(home: &Path) -> Vec<String> {
+    let text = read(home, MANIFEST);
+    pm_core::manifest_rules::extract_added_harness_block(&text)
+        .map(|block| {
+            block
+                .lines()
+                .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+                .map(|line| line.split_whitespace().next().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 설치 기록의 하네스 목록.
+pub fn receipt_harnesses(home: &Path) -> Vec<String> {
+    let text = read(home, RECEIPT);
+    let value = pm_pycompat::pyjson::loads(&text).unwrap();
+    let pm_pycompat::pyjson::JValue::Obj(entries) = value else { panic!("설치 기록 꼴") };
+    let Some((_, pm_pycompat::pyjson::JValue::Arr(items))) = entries.into_iter().find(|(key, _)| key == "harnesses") else { panic!("harnesses") };
+    items.into_iter().map(|item| match item {
+        pm_pycompat::pyjson::JValue::Str(name) => name,
+        other => panic!("{other:?}"),
+    }).collect()
+}
+
+/// local.conf 의 키 값(마지막 줄).
+pub fn conf_value(home: &Path, key: &str) -> Option<String> {
+    read(home, CONF).lines().rev().find_map(|line| line.split_once('=').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim().to_string()))
+}
+
+/// 남은 `{{TOKEN}}` 꼴 자리 표시(자유서술 TODO 표시 자리 제외).
+pub fn operational_tokens(text: &str) -> Vec<String> {
+    const OPERATIONAL: [&str; 3] = ["{{PROJECT_NAME}}", "{{DATE}}", "{{PROJECT_TAGLINE}}"];
+    OPERATIONAL.iter().filter(|token| text.contains(*token)).map(|token| token.to_string()).collect()
+}

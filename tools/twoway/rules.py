@@ -171,6 +171,9 @@
 - 갱신 묶음의 규칙(T-1149, `update_outputs`·`update_tree`): 판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업을 새로
   두고 엔진 사본 자리·출하 파일 기록에 끝 트리 대상을 더한다. 조건은 두 함수 설명과 README "R6-06 규칙" 절에 있다. 인자 해석 오류
   문구의 프로그램 이름에 `pm_update.py` 를 더한다.
+- 설치 묶음의 규칙(T-1152, `import_outputs`·`import_state`, R6-05 설계 표 10.2): 미룬 하네스 설정 반영·출하 원본 줄·board 분리 복사 줄·
+  local.conf 백업 줄을 새로 두고 엔진 사본 자리·진입 스크립트 자리·판 기록·출하 파일 기록·갱신 잠금·임시 자리·그리기 오류 글의 카드
+  원본 표기에 설치 갈래를 더한다. 조건은 두 함수 설명에 있다.
 """
 import datetime
 import json
@@ -232,6 +235,10 @@ RULE_REVISION_RECORD = "판 기록"
 RULE_DEFERRED_HOOK_CHECK = "미룬 훅 세트 검사"
 RULE_UPDATE_LOCKS = "갱신 잠금·임시 자리"
 RULE_USER_EDIT_BACKUP = "사용자 수정 백업"
+RULE_DEFERRED_HARNESS_SETTING = "미룬 하네스 설정 반영"
+RULE_SHIPPED_SOURCE_LINE = "출하 원본 줄"
+RULE_BOARD_SPLIT_COPY = "board 분리 복사 줄"
+RULE_CONF_BACKUP_LINE = "local.conf 백업 줄"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -244,7 +251,8 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_CLOSE_RETIRED_ARGUMENT, RULE_CLOSE_SLOT_WITHOUT_GIT, RULE_CLOSE_REBASE_LEFT,
               RULE_CLOSE_MERGE_LEFT, RULE_CLOSE_DRY_RUN_PLAN, RULE_CLOSE_COMMIT_STAGES, RULE_CLOSE_CLUSTER_ID_FORM,
               RULE_CLOSE_BOARD_COMPLETE_ENGINE, RULE_CLOSE_FINISHED_TAIL, RULE_CLOSE_ARGUMENT_TEXT, RULE_CLOSE_HELP,
-              RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP)
+              RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP,
+              RULE_DEFERRED_HARNESS_SETTING, RULE_SHIPPED_SOURCE_LINE, RULE_BOARD_SPLIT_COPY, RULE_CONF_BACKUP_LINE)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -2175,6 +2183,7 @@ def self_check() -> int:
     cases += windows_self_check_cases()
     cases += adapter_self_check_cases()
     cases += update_self_check_cases()
+    cases += import_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
     day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
     crossed = ("2026-12-11", "2026-12-12")
@@ -2488,6 +2497,338 @@ def update_self_check_cases() -> list:
                      b"")[0], {".claude/settings.json": "py"}),
     ]
 
+
+
+# ── 6단계 `pm import`·`config add-harness`·`config apply`(R6-05, `import_cases.py`) ──
+_IMPORT_HOME_MARK = "{홈}/"
+_IMPORT_PLAN_RE = re.compile(r"  \[(copy|copy · git-safe|backup\+copy|keep)\] (\S(?:.*?\S)?)(?:  \(.*\))?\n")
+_IMPORT_COUNT_RE = re.compile(r"(  → )(\d+)( 파일 복사 \()(\d+)( 백업\) · )(\d+)( 파일 그대로.*\n)")
+_IMPORT_COPIED_RE = re.compile(r"(✓ )(\d+)( 파일 복사 · .*\n)")
+_IMPORT_OMITTED_RE = re.compile(r"(.*\(추적&미변경 )(\d+)( 백업 생략\).*\n)")
+_IMPORT_REVISION_LINES = ("✓ local.conf upstream.path 기록 (", "✓ local.conf upstream.rev baseline 기록 (")
+_IMPORT_REVISION_KEYS = ("runtime.py=", "upstream.path=", "upstream.rev=")
+_IMPORT_SHIPPED_LINE = "✓ 어댑터 설정 기록 ("
+_IMPORT_SETTING_RE = re.compile(r"  ✓ 하네스 설정 반영: (\S+) .*\n")
+_IMPORT_CONF_BACKUP_LINE = "✓ 기존 local.conf 백업: "
+_IMPORT_BOARD_LINE = "✓ board submodule 셋업: "
+_IMPORT_BOARD_TICKETS = ".project_manager/wiki/tickets/"
+_IMPORT_VANISHED_RE = re.compile(r"  ⚠️ 자유서술 \S+ \S+ 대상 \d+건: 복사 뒤 대상이 사라져\(경쟁 삭제\) 처리를 건너뜁니다\(새로 만들지 않습니다\): (.+)\n")
+_PYTHON_SOURCE_RE = re.compile(r"  소스: .+?/(templates/\S+)\n")
+_RUST_SOURCE_RE = re.compile(r"  소스: pm \S+ 에 든 출하 파일 \((templates/\S+)\)\n")
+_PYTHON_KEPT_SOURCE_RE = re.compile(r"출하본은 \S+?/templates/(\S+?)/ 의 같은 경로에 있으니")
+_RUST_KEPT_SOURCE_RE = re.compile(r"출하본은 빈 폴더에 `pm import --new <빈 폴더> --harness (\S+?)` 로 설치하면 같은 경로에 생기니")
+_SOURCE_PLACEHOLDER = "<출하 원본 {}>"
+_HARNESS_TEMPLATE_DIRS = {"claude": "claude_code", "codex": "codex", "opencode": "opencode"}
+_PYTHON_RENDER_SOURCE_RE = re.compile(r"렌더 \(([^()]*/pm_engine/agent_cards/[^/()]+/([^/()]+))\)")
+_RUST_RENDER_SOURCE_RE = re.compile(r"렌더 \((templates/[^()]*/([^/()]+))\)")
+_IMPORT_RECEIPT = ".project_manager/install.json"
+_IMPORT_BASELINE = ".project_manager/adapter_baseline.json"
+_IMPORT_CONF = ".project_manager/local.conf"
+_IMPORT_CONF_BACKUP_RE = re.compile(r"\.pm_import_backups/[^/]+/\.project_manager/local\.conf")
+# 7단계 하네스 설정 반영이 쓰는 파일(Rust 판은 아직 쓰지 않는다).
+_IMPORT_SETTING_FILES = (".claude/settings.json", ".claude/settings.local.json", ".opencode/opencode.json",
+                         ".project_manager/.local/ctx-budget.json")
+
+
+def _plan_relative(path: str) -> str:
+    """계획 줄 경로의 홈 상대 꼴 — `{홈}/<홈 폴더>/<상대>` 이면 상대, 이미 상대면 그대로."""
+    if path.startswith(_IMPORT_HOME_MARK):
+        return path[len(_IMPORT_HOME_MARK):].partition("/")[2]
+    return path.replace("\\", "/")
+
+
+def _source_dirs(templates: str) -> frozenset[str]:
+    return frozenset(templates.split("+"))
+
+
+def import_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[bytes, bytes]
+                   ) -> tuple[bytes, bytes, bytes, bytes, list[str]]:
+    """설치 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
+
+    '엔진 사본 자리'·'진입 스크립트 자리': Python 의 그 자리 계획 줄(`[copy]`·`[backup+copy]`·`[keep]`)을 지우고 지운 수만큼 `→ N 파일 복사
+    (M 백업) · K 파일 그대로`, `✓ N 파일 복사`, `(추적&미변경 N 백업 생략)` 의 수를 줄인다(생략 수는 지운
+    `[copy]` 줄 수만큼의 범위 안일 때만 Rust 수로). 'board 분리 복사 줄': Rust 출력에 `✓ board
+    submodule 셋업:` 줄이 있을 때만 Python 의 `.project_manager/wiki/tickets/` 계획 줄(수도 줄인다)과 그 경로만 든 `복사 뒤 대상이 사라져`
+    경고 줄을 지우고, 두 판의 셋업 줄이 같은 글이면 두 쪽에서 뺀다(차례만 다르다). '판 기록': Python 의 upstream.path·upstream.rev 기록 줄.
+    '출하 파일 기록': Python 의 `✓ 어댑터 설정 기록 (…` 줄. '미룬 하네스 설정 반영': Python 의 `  ✓ 하네스 설정 반영: …` 줄. 'local.conf
+    백업 줄': Python 의 `✓ 기존 local.conf 백업: …` 줄. '출하 원본 줄': 두 판의 `  소스: …` 줄과 그대로 두는 파일 안내의 출하본 자리가 같은
+    templates 폴더를 가리킬 때만 같은 자리 표시로. '그리기 오류 글의 카드 원본 표기': 두 판 표준 오류의 `렌더 (…)` 가 같은 이름의 카드를
+    가리킬 때만 Python 표기를 Rust 표기로. '인자 해석 오류 문구': rc 2 의 argparse 꼴과 clap 꼴."""
+    applied: set[str] = set()
+    python_text, rust_text = _text(python[0]), _text(rust[0])
+    rust_lines = rust_text.splitlines(keepends=True)
+    board_lines = [line for line in rust_lines if line.startswith(_IMPORT_BOARD_LINE)]
+    removed = {"copy": 0, "backup": 0, "keep": 0, "plain": 0}
+    kept = []
+    for line in python_text.splitlines(keepends=True):
+        rule = None
+        if match := _IMPORT_PLAN_RE.fullmatch(line):
+            relative = _plan_relative(match.group(2))
+            rule = _install_path_rule(relative)
+            if rule is None and board_lines and relative.startswith(_IMPORT_BOARD_TICKETS):
+                rule = RULE_BOARD_SPLIT_COPY
+            if rule:
+                kind = match.group(1)
+                if kind == "keep":
+                    removed["keep"] += 1
+                else:
+                    removed["copy"] += 1
+                    removed["backup"] += kind == "backup+copy"
+                    removed["plain"] += kind != "backup+copy"
+        elif line.startswith(_IMPORT_REVISION_LINES):
+            rule = RULE_REVISION_RECORD
+        elif line.lstrip(" ").startswith(_IMPORT_SHIPPED_LINE):
+            rule = RULE_SHIPPED_RECORD
+        elif _IMPORT_SETTING_RE.fullmatch(line):
+            rule = RULE_DEFERRED_HARNESS_SETTING
+        elif line.startswith(_IMPORT_CONF_BACKUP_LINE):
+            rule = RULE_CONF_BACKUP_LINE
+        if rule:
+            applied.add(rule)
+            continue
+        kept.append(line)
+
+    def lowered(line: str) -> str:
+        if match := _IMPORT_COUNT_RE.fullmatch(line):
+            head, copied, middle, backups, tail, kept_count, rest = match.groups()
+            return (f"{head}{int(copied) - removed['copy']}{middle}{int(backups) - removed['backup']}{tail}"
+                    f"{int(kept_count) - removed['keep']}{rest}")
+        if match := _IMPORT_COPIED_RE.fullmatch(line):
+            return f"{match.group(1)}{int(match.group(2)) - removed['copy']}{match.group(3)}"
+        if (match := _IMPORT_OMITTED_RE.fullmatch(line)) and rust_omitted is not None:
+            # 생략 수는 지운 자리 가운데 추적·미변경인 것만 센다 — Rust 수가 [Python 수 − 지운 [copy] 줄 수, Python 수] 안일 때만 맞춘다.
+            if int(match.group(2)) - removed["plain"] <= rust_omitted <= int(match.group(2)):
+                return f"{match.group(1)}{rust_omitted}{match.group(3)}"
+        return line
+
+    rust_omitted = next((int(match.group(2)) for line in rust_lines if (match := _IMPORT_OMITTED_RE.fullmatch(line))), None)
+    if any(removed.values()):
+        kept = [lowered(line) for line in kept]
+    python_lines = kept
+    python_board = [line for line in python_lines if line.startswith(_IMPORT_BOARD_LINE)]
+    if board_lines and python_board == board_lines:
+        applied.add(RULE_BOARD_SPLIT_COPY)
+        python_lines = [line for line in python_lines if not line.startswith(_IMPORT_BOARD_LINE)]
+        rust_lines = [line for line in rust_lines if not line.startswith(_IMPORT_BOARD_LINE)]
+    python_text, rust_text = "".join(python_lines), "".join(rust_lines)
+    python_source, rust_source = _PYTHON_SOURCE_RE.search(python_text), _RUST_SOURCE_RE.search(rust_text)
+    if python_source and rust_source and python_source.group(1) == rust_source.group(1):
+        applied.add(RULE_SHIPPED_SOURCE_LINE)
+        placeholder = f"  소스: {_SOURCE_PLACEHOLDER.format(rust_source.group(1))}\n"
+        python_text = python_text.replace(python_source.group(0), placeholder, 1)
+        rust_text = rust_text.replace(rust_source.group(0), placeholder, 1)
+    python_kept, rust_kept = _PYTHON_KEPT_SOURCE_RE.search(python_text), _RUST_KEPT_SOURCE_RE.search(rust_text)
+    if python_kept and rust_kept:
+        rust_dirs = frozenset(_HARNESS_TEMPLATE_DIRS.get(name, name) for name in rust_kept.group(1).split(","))
+        if _source_dirs(python_kept.group(1)) == rust_dirs:
+            applied.add(RULE_SHIPPED_SOURCE_LINE)
+            placeholder = _SOURCE_PLACEHOLDER.format(python_kept.group(1))
+            python_text = python_text.replace(python_kept.group(0), placeholder, 1)
+            rust_text = rust_text.replace(rust_kept.group(0), placeholder, 1)
+    python_error, rust_error = _text(python[1]), _text(rust[1])
+    if board_lines:
+        error_lines = []
+        for line in python_error.splitlines(keepends=True):
+            match = _IMPORT_VANISHED_RE.fullmatch(line)
+            if match and all(path.startswith(_IMPORT_BOARD_TICKETS) for path in match.group(1).split(", ")):
+                applied.add(RULE_BOARD_SPLIT_COPY)
+                continue
+            error_lines.append(line)
+        python_error = "".join(error_lines)
+    python_render, rust_render = _PYTHON_RENDER_SOURCE_RE.search(python_error), _RUST_RENDER_SOURCE_RE.search(rust_error)
+    if python_render and rust_render and python_render.group(2) == rust_render.group(2):
+        applied.add(RULE_CARD_RENDER_SOURCE)
+        python_error = python_error.replace(python_render.group(1), rust_render.group(1), 1)
+    if returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_error) and _CLAP_ERROR_RE.fullmatch(rust_error):
+        applied.add(RULE_PARSE_ERROR_TEXT)
+        python_error = rust_error = _PARSE_ERROR_PLACEHOLDER
+    return (python_text.encode("utf-8"), python_error.encode("utf-8"), rust_text.encode("utf-8"), rust_error.encode("utf-8"),
+            [name for name in RULE_NAMES if name in applied])
+
+
+def _split_home(key: str) -> tuple[str, str]:
+    home, _, relative = key.partition("/")
+    return home, relative
+
+
+def import_state(python_state: dict, rust_state: dict, rust_before: dict, template_sha256, version: str
+                 ) -> tuple[dict, dict, list[str]]:
+    """설치 묶음의 끝 상태 규칙 — (Python 상태, Rust 상태, 적용한 규칙). 상태는 `{"files": 뿌리 상대 경로 → 값, "git_status": 홈 폴더 →
+    porcelain 글}` 이고 `rust_before` 는 Rust 실행 직전 상태다.
+
+    '엔진 사본 자리'·'진입 스크립트 자리': Python 의 그 자리(같은 날 백업 사본 포함). '갱신 잠금·임시 자리': 두 쪽의 `install-receipt.lock`·
+    `update.lock`·`retired-paths.lock`·`.local/tmp/`. '출하 파일 기록': Python `install.json` 과 `adapter_baseline.json` 을
+    `install_receipt_v3.convert_document`(`template_sha256`·`version`)로 새 꼴로 바꾸고 두 쪽 `schema` 를 빼며, Rust 기록의 엔진 소유 출하 파일
+    항목(`sha256` 한 칸, Python 기록에 없는 경로)을 뺀다. '판 기록': Rust local.conf
+    에 없는 Python 의 `runtime.py=`·`upstream.path=`·`upstream.rev=` 줄. '미룬 하네스 설정 반영': 하네스 설정 반영 파일(설정 둘·opencode
+    설정·ctx 기록)은 Rust 쪽이 실행 전후 같을 때만 Python 값을 Rust 값으로(없으면 뺀다). 'local.conf 백업 줄': Rust 에 없는 Python 의
+    `.pm_import_backups/<날짜>/.project_manager/local.conf`. git 상태는 두 쪽에서 위 규칙이 맞춘 경로의 줄을 뺀다."""
+    import install_receipt_v3
+    applied: set[str] = set()
+    python_files, rust_files = dict(python_state["files"]), dict(rust_state["files"])
+    before = rust_before["files"]
+    aligned: set[str] = set()
+
+    def drop(files: dict, key: str, rule: str) -> None:
+        files.pop(key)
+        aligned.add(key)
+        applied.add(rule)
+
+    for files in (python_files, rust_files):
+        for key in [key for key in files if _split_home(key)[1] in _UPDATE_LOCKS or _split_home(key)[1].startswith(_UPDATE_TEMP_DIR)]:
+            drop(files, key, RULE_UPDATE_LOCKS)
+    for key in list(python_files):
+        _, relative = _split_home(key)
+        rule = _install_path_rule(relative)
+        if rule:
+            drop(python_files, key, rule)
+        elif _IMPORT_CONF_BACKUP_RE.fullmatch(relative) and key not in rust_files:
+            drop(python_files, key, RULE_CONF_BACKUP_LINE)
+    for key in list({*python_files, *rust_files}):
+        home, relative = _split_home(key)
+        if relative in _IMPORT_SETTING_FILES and rust_files.get(key) == before.get(key) and python_files.get(key) != rust_files.get(key):
+            applied.add(RULE_DEFERRED_HARNESS_SETTING)
+            aligned.add(key)
+            if key in rust_files:
+                python_files[key] = rust_files[key]
+            else:
+                python_files.pop(key)
+        elif relative == _IMPORT_RECEIPT:
+            receipt = python_files.get(key)
+            # 출하 자리 기록이 없는 Python 기록(그대로 둔 파일뿐인 설치)도 바꾼다 — 새 꼴은 빈 `shipped` 다.
+            if isinstance(receipt, dict) and "shipped" not in receipt:
+                baseline = python_files.get(f"{home}/{_IMPORT_BASELINE}")
+                receipt = install_receipt_v3.convert_document(receipt, baseline, template_sha256, version)
+                applied.add(RULE_SHIPPED_RECORD)
+            rust_receipt = rust_files.get(key)
+            if isinstance(rust_receipt, dict) and isinstance(rust_receipt.get("shipped"), dict) and isinstance(receipt, dict):
+                # 엔진 소유 출하 파일 항목(`sha256` 한 칸)은 Python 기록에 없는 꼴이다 — Python 쪽에 같은 경로가 없을 때만 뺀다.
+                python_shipped = receipt.get("shipped", {}) if isinstance(receipt.get("shipped"), dict) else {}
+                engine_owned = [path for path, entry in rust_receipt["shipped"].items()
+                                if isinstance(entry, dict) and set(entry) == {"sha256"} and path not in python_shipped]
+                if engine_owned:
+                    applied.add(RULE_SHIPPED_RECORD)
+                    rust_receipt = {**rust_receipt, "shipped": {path: entry for path, entry in rust_receipt["shipped"].items()
+                                                                if path not in engine_owned}}
+            for files, value in ((python_files, receipt), (rust_files, rust_receipt)):
+                if isinstance(value, dict):
+                    if "schema" in value:
+                        applied.add(RULE_SHIPPED_RECORD)
+                    files[key] = {name: item for name, item in value.items() if name != "schema"}
+        elif relative == _IMPORT_CONF and isinstance(python_files.get(key), str):
+            rust_lines = set(rust_files.get(key, "").splitlines(keepends=True)) if isinstance(rust_files.get(key), str) else set()
+            lines = python_files[key].splitlines(keepends=True)
+            dropped = [line for line in lines if line.startswith(_IMPORT_REVISION_KEYS) and line not in rust_lines]
+            if dropped:
+                applied.add(RULE_REVISION_RECORD)
+                python_files[key] = "".join(line for line in lines if line not in dropped)
+    for key in [key for key in python_files if _split_home(key)[1] == _IMPORT_BASELINE]:
+        if key not in rust_files:
+            drop(python_files, key, RULE_SHIPPED_RECORD)
+
+    def status(statuses: dict) -> dict:
+        kept = {}
+        for home, text in statuses.items():
+            lines = text.splitlines(keepends=True)
+            kept[home] = "".join(line for line in lines
+                                 if not (_install_path_rule(line[3:].rstrip("\n").strip('"'))
+                                         or f"{home}/{line[3:].rstrip(chr(10))}" in aligned))
+        return kept
+
+    return ({"files": python_files, "git_status": status(python_state["git_status"])},
+            {"files": rust_files, "git_status": status(rust_state["git_status"])},
+            [name for name in RULE_NAMES if name in applied])
+
+
+def import_self_check_cases() -> list:
+    """설치 규칙의 자체 시험 쌍(규칙마다 맞는 쌍과 조건 하나씩 어긋난 쌍)."""
+    plan_py = ("[pm_import] --new {홈}/home\n  소스: /slot/templates/claude_code\n  [copy] {홈}/home/.project_manager/tools/a.py\n"
+               "  [copy] {홈}/home/pm-config.sh\n  [copy] {홈}/home/CLAUDE.md\n  [keep] pm-update.sh\n"
+               "  → 3 파일 복사 (0 백업) · 1 파일 그대로, x\n✓ 3 파일 복사 · 1 파일 placeholder 치환\n"
+               "✓ local.conf upstream.path 기록 (x): /slot\n✓ local.conf upstream.rev baseline 기록 (x): abc\n"
+               "✓ 어댑터 설정 기록 (.project_manager/adapter_baseline.json): .claude/settings.json\n"
+               "  ✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow (없음) → 180000\n"
+               "✓ 기존 local.conf 백업: .pm_import_backups/d/.project_manager/local.conf\n").encode()
+    plan_rs = ("[pm_import] --new {홈}/home\n  소스: pm v1 에 든 출하 파일 (templates/claude_code)\n  [copy] {홈}/home/CLAUDE.md\n"
+               "  → 1 파일 복사 (0 백업) · 0 파일 그대로, x\n✓ 1 파일 복사 · 1 파일 placeholder 치환\n").encode()
+    shared = ("[pm_import] --new {홈}/home\n  소스: <출하 원본 templates/claude_code>\n  [copy] {홈}/home/CLAUDE.md\n"
+              "  → 1 파일 복사 (0 백업) · 0 파일 그대로, x\n✓ 1 파일 복사 · 1 파일 placeholder 치환\n").encode()
+    every = [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS, RULE_SHIPPED_RECORD, RULE_REVISION_RECORD, RULE_DEFERRED_HARNESS_SETTING,
+             RULE_SHIPPED_SOURCE_LINE, RULE_CONF_BACKUP_LINE]
+    board = "✓ board submodule 셋업: .project_manager/board (remote=r)\n"
+    omitted = "  백업 위치: d/  · git work tree (추적&미변경 {} 백업 생략)\n"
+    board_py = (f"  [copy] {{홈}}/home/.project_manager/wiki/tickets/README.md\n  → 1 파일 복사 (0 백업) · 0 파일 그대로, x\n"
+                f"✓ 1 파일 복사 · 0 파일 placeholder 치환\n{board}").encode()
+    board_rs = f"{board}  → 0 파일 복사 (0 백업) · 0 파일 그대로, x\n✓ 0 파일 복사 · 0 파일 placeholder 치환\n".encode()
+    board_out = "  → 0 파일 복사 (0 백업) · 0 파일 그대로, x\n✓ 0 파일 복사 · 0 파일 placeholder 치환\n".encode()
+    vanished = ("  ⚠️ 자유서술 토큰 판정 대상 1건: 복사 뒤 대상이 사라져(경쟁 삭제) 처리를 건너뜁니다(새로 만들지 않습니다): "
+                ".project_manager/wiki/tickets/README.md\n").encode()
+    kept_py = "⚠️  x 출하본은 /slot/templates/claude_code/ 의 같은 경로에 있으니 y\n".encode()
+    kept_rs = "⚠️  x 출하본은 빈 폴더에 `pm import --new <빈 폴더> --harness claude` 로 설치하면 같은 경로에 생기니 y\n".encode()
+    render_py = "  - 추론 값 렌더 ({홈}/h/.project_manager/tools/pm_engine/agent_cards/claude/architect.md) 실패\n".encode()
+    render_rs = "  - 추론 값 렌더 (templates/claude_code/.claude/agents/architect.md) 실패\n".encode()
+    sha = lambda template: "t"  # noqa: E731
+    receipt_py = {"harnesses": ["claude"], "schema": 2, "instance_owned_templates": {"CLAUDE.md": {"source": "templates/claude_code/CLAUDE.md"}}}
+    receipt_rs = {"harnesses": ["claude"], "schema": 3, "shipped": {"CLAUDE.md": {"template": "templates/claude_code/CLAUDE.md",
+                                                                                  "template_sha256": "t", "version": "v1"},
+                                                                    ".project_manager/wiki/pm_role.md": {"sha256": "e"}}}
+    conf_py = "a=1\nruntime.py=python3\nupstream.path=/slot\nupstream.rev=abc\n"
+    tree_py = {"h/.project_manager/tools/a.py": "1", "h/pm-config.sh": "2", "h/CLAUDE.md": "3", "h/.project_manager/install.json": receipt_py,
+               "h/.project_manager/adapter_baseline.json": {"files": {}}, "h/.project_manager/local.conf": conf_py,
+               "h/.claude/settings.local.json": "s", "h/.pm_import_backups/d/.project_manager/local.conf": "old"}
+    tree_rs = {"h/CLAUDE.md": "3", "h/.project_manager/install.json": receipt_rs, "h/.project_manager/local.conf": "a=1\n",
+               "h/.project_manager/.local/install-receipt.lock": ""}
+    status_py = {"h": "?? .project_manager/tools/a.py\n?? pm-config.sh\n?? .claude/settings.local.json\n?? CLAUDE.md\n"}
+    settings = {"h/.claude/settings.json": "edited"}
+    expected = {"h/CLAUDE.md": "3", "h/.project_manager/install.json": {"harnesses": ["claude"], "shipped": {
+                    "CLAUDE.md": receipt_rs["shipped"]["CLAUDE.md"]}},
+                "h/.project_manager/local.conf": "a=1\n"}
+    state = lambda files, status=None: {"files": files, "git_status": status or {"h": "?? CLAUDE.md\n"}}  # noqa: E731
+    return [
+        (import_outputs(0, (plan_py, b""), (plan_rs, b"")), (shared, b"", shared, b"", every)),
+        # 다른 templates 폴더를 가리키는 출하 원본 줄은 남는다.
+        (import_outputs(0, (plan_py, b""), (plan_rs.replace(b"claude_code)", b"codex)"), b""))[0] == shared, False),
+        # 지운 수와 맞지 않는 복사 수는 남는다.
+        (import_outputs(0, (plan_py, b""), (plan_rs.replace(b"  \xe2\x86\x92 1", b"  \xe2\x86\x92 2"), b""))[0]
+         == import_outputs(0, (plan_py, b""), (plan_rs.replace(b"  \xe2\x86\x92 1", b"  \xe2\x86\x92 2"), b""))[2], False),
+        (import_outputs(0, (board_py, vanished), (board_rs, b"")), (board_out, b"", board_out, b"", [RULE_BOARD_SPLIT_COPY])),
+        (import_outputs(0, (omitted.format(3).encode() + plan_py, b""), (omitted.format(1).encode() + plan_rs, b""))[0][:60],
+         (omitted.format(1).encode() + shared)[:60]),
+        # 지운 [copy] 줄(2)보다 더 줄어든 생략 수는 남는다.
+        (import_outputs(0, (omitted.format(3).encode() + plan_py, b""), (omitted.format(0).encode() + plan_rs, b""))[0].startswith(
+            omitted.format(3).encode()), True),
+        # Rust 에 셋업 줄이 없으면 tickets 줄과 경고를 지우지 않는다.
+        (import_outputs(0, (board_py, vanished), (board_out, b""))[1], vanished),
+        # 두 판 셋업 줄 글이 다르면 남는다.
+        (import_outputs(0, (board_py, b""), (board_rs.replace(b"remote=r", b"remote=s"), b""))[0] == board_out, False),
+        (import_outputs(0, (kept_py, b""), (kept_rs, b""))[0:3:2], (("⚠️  x <출하 원본 claude_code> y\n").encode(),) * 2),
+        (import_outputs(0, (kept_py, b""), (kept_rs.replace(b"claude`", b"codex`"), b""))[4], []),
+        (import_outputs(3, (b"", render_py), (b"", render_rs))[1:4:2], (render_rs, render_rs)),
+        (import_outputs(3, (b"", render_py), (b"", render_rs.replace(b"architect.md", b"developer.md")))[4], []),
+        (import_state(state(tree_py, status_py), state(tree_rs), state({}), sha, "v1"),
+         (state(expected), state({key: value for key, value in expected.items()}),
+          [RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS, RULE_SHIPPED_RECORD, RULE_REVISION_RECORD, RULE_UPDATE_LOCKS,
+           RULE_DEFERRED_HARNESS_SETTING, RULE_CONF_BACKUP_LINE])),
+        # Rust 가 이번 실행에서 바꾼 설정 파일은 맞추지 않는다.
+        (import_state(state({**settings}), state({"h/.claude/settings.json": "rust"}), state({"h/.claude/settings.json": "x"}), sha, "v1")[0]
+         ["files"], settings),
+        # 설정 파일이 아닌 자리는 맞추지 않는다.
+        (import_state(state({"h/a.json": "p"}), state({}), state({}), sha, "v1")[0]["files"], {"h/a.json": "p"}),
+        # Rust 에도 있는 판 줄과 local.conf 백업은 남긴다.
+        (import_state(state({"h/.project_manager/local.conf": "upstream.path=/x\n"}), state({"h/.project_manager/local.conf": "upstream.path=/x\n"}),
+                      state({}), sha, "v1")[2], []),
+        (import_state(state({"h/.pm_import_backups/d/.project_manager/local.conf": "o"}),
+                      state({"h/.pm_import_backups/d/.project_manager/local.conf": "o"}), state({}), sha, "v1")[2], []),
+        # 엔진 소유 항목 꼴이 아닌(칸이 더 있는) Rust 항목은 남는다.
+        (import_state(state({"h/.project_manager/install.json": receipt_py}),
+                      state({"h/.project_manager/install.json": {**receipt_rs, "shipped": {**receipt_rs["shipped"], "x.md": {"sha256": "e", "v": 1}}}}),
+                      state({}), sha, "v1")[1]["files"]["h/.project_manager/install.json"]["shipped"].get("x.md"), {"sha256": "e", "v": 1}),
+        # 바꾼 Python 기록이 Rust 기록과 다르면 남는다.
+        (import_state(state({"h/.project_manager/install.json": receipt_py}), state({"h/.project_manager/install.json": receipt_rs}),
+                      state({}), lambda template: "other", "v1")[0] == import_state(
+            state({"h/.project_manager/install.json": receipt_py}), state({"h/.project_manager/install.json": receipt_rs}), state({}),
+            lambda template: "other", "v1")[1], False),
+    ]
 
 if __name__ == "__main__":
     # 규칙 자체 시험만 돈다(장치 전체는 `twoway.py`).

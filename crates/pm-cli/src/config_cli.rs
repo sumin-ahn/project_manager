@@ -67,6 +67,10 @@ pub enum ConfigCommand {
     Init(InitArgs),
     /// `update [--dry-run] [--changes]`(R6-06) — 뿌리 `update` 와 같은 정의·같은 차례.
     Update(pm_infra::update::UpdateOptions),
+    /// `add-harness HARNESS [--dry-run]`(R6-05) — 설치된 홈에 하네스 하나를 더한다. 이름 확인은 처리 함수가 한다(Python 글, 1).
+    AddHarness { harness: String, dry_run: bool },
+    /// `apply [--set 키=값]... [--json]`(R6-05) — local.conf 값을 파생 파일에 반영한다. 같은 키는 뒤 값(첫 자리).
+    Apply { sets: Vec<(String, String)>, json: bool },
 }
 
 /// `sync-adapter-config` 의 갈래(하나만 참이거나 `accept` 가 있다. 모두 비면 `--list`).
@@ -153,7 +157,29 @@ pub fn config_command() -> Command {
         .group(ArgGroup::new("mode").args(["list", "check", "accept", "accept_all"]).multiple(false));
     let models = Command::new("models").arg(opt("harness", "harness", "HARNESS").required(true)).arg(flag("json", "json").required(true));
     let delegate = group("delegate", vec![models]);
-    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command(), init_command(), delegate, sync_adapter, crate::update::update_command()])
+    let add_harness = Command::new("add-harness").arg(required("harness").value_name("HARNESS")).arg(flag("dry_run", "dry-run"));
+    let apply = Command::new("apply")
+        .arg(opt("set", "set", "KEY=VALUE").action(clap::ArgAction::Append).value_parser(crate::import_cli::QuietParser(pm_core::import_rules::parse_conf_assignment)))
+        .arg(flag("json", "json"));
+    group(
+        "config",
+        vec![
+            repo,
+            worktree,
+            verify,
+            alloc,
+            release,
+            status,
+            Command::new("whoami"),
+            task_command(),
+            init_command(),
+            delegate,
+            sync_adapter,
+            crate::update::update_command(),
+            add_harness,
+            apply,
+        ],
+    )
 }
 
 /// task 이름 하나를 받는 하위 명령.
@@ -300,6 +326,11 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
         "whoami" => ConfigCommand::Whoami,
         "init" => ConfigCommand::Init(init_args(m)),
         crate::update::UPDATE_COMMAND => ConfigCommand::Update(crate::update::parse_update(m)),
+        "add-harness" => ConfigCommand::AddHarness { harness: m.get_one::<String>("harness").cloned().unwrap_or_default(), dry_run: m.get_flag("dry_run") },
+        "apply" => ConfigCommand::Apply {
+            sets: pm_core::import_rules::merge_assignments(&m.get_many::<(String, String)>("set").map(|values| values.cloned().collect::<Vec<_>>()).unwrap_or_default()),
+            json: m.get_flag("json"),
+        },
         "task" => match parse_task(m) {
             Ok(command) => command,
             Err(help) => return help,
@@ -482,7 +513,9 @@ mod tests {
                     ("accept", opt(&a.accept)),
                     ("accept_all", JValue::Bool(a.accept_all)),
                 ]),
-                ConfigCommand::Update(_) => panic!("값이 있는 해석이 아니다(update 는 Python 이 인자를 넘긴다)"),
+                ConfigCommand::Update(_) | ConfigCommand::AddHarness { .. } | ConfigCommand::Apply { .. } => {
+                    panic!("값이 있는 해석이 아니다(Python 이 인자를 넘긴다)")
+                }
             },
             PmCommand::Worktree(command) => {
                 let identity = |name: &str, i: &IdentityArgs, mut extra: Vec<(&'static str, JValue)>| {
@@ -512,7 +545,7 @@ mod tests {
             }
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
             PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
-            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) => panic!("값이 있는 해석이 아니다"),
+            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) | PmCommand::Import(_) => panic!("값이 있는 해석이 아니다"),
             PmCommand::Log(_) | PmCommand::Adr(_) | PmCommand::Domain(_) | PmCommand::Principles(_) => panic!("값이 있는 해석이 아니다"),
         }
     }

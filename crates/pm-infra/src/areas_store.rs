@@ -42,8 +42,8 @@ const DETACHED_HEAD_CODE: i32 = 1;
 const TOPLEVEL_ARGS: [&str; 2] = ["rev-parse", "--show-toplevel"];
 const ORIGIN_ARGS: [&str; 3] = ["remote", "get-url", "origin"];
 const SYMREF_ARGS: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
-/// `[중단]` 글의 고치는 방법 문장(3단계 설계 초안 7.10).
-const HOME_GIT_RULE: &str = "PM 홈은 자기 git 저장소의 최상위여야 합니다(원격 연결은 없어도 됩니다).";
+/// `[중단]` 글의 고치는 방법 문장(3단계 설계 초안 7.10). R6-05 의 `--into` 거절 글 N1·N2 도 쓴다.
+pub const HOME_GIT_RULE: &str = "PM 홈은 자기 git 저장소의 최상위여야 합니다(원격 연결은 없어도 됩니다).";
 
 fn fs_engine(error: FsError) -> EngineError {
     error.into()
@@ -238,12 +238,14 @@ pub fn require_home_git_top(runner: &dyn GitRunner, home: &Home) -> Result<(), H
         return Err(HomeGitError::NotRepository { home: display(&home.root), git_message: first_stderr_line(&toplevel) });
     }
     let top = py_strip(&toplevel.stdout);
-    // 최상위 = 절대 경로이고 풀린 경로가 홈과 같음. 절대 경로가 아닌 출력(빈 줄, Windows 에서 Cygwin·MSYS2 git 의 꼴)은 풀지 않는다.
-    let is_top = Path::new(top).is_absolute()
-        && resolve_lenient(Path::new(top)).map_err(HomeGitError::Resolve)?
-            == resolve_lenient(&home.root).map_err(HomeGitError::Resolve)?;
-    if !is_top {
+    // 최상위 = 절대 경로이고 풀린 경로가 홈과 같음. 절대 경로가 아닌 출력(빈 줄, Windows 에서 Cygwin·MSYS2 git 의 꼴)은 풀지 않고
+    // 받은 그대로 적는다. 풀린 최상위는 홈 경로와 같은 꼴로 적는다(Python `Path(top).resolve()`. Windows 의 git 은 `/` 로 찍는다).
+    if !Path::new(top).is_absolute() {
         return Err(HomeGitError::NotTop { home: display(&home.root), top: top.to_string() });
+    }
+    let resolved_top = resolve_lenient(Path::new(top)).map_err(HomeGitError::Resolve)?;
+    if resolved_top != resolve_lenient(&home.root).map_err(HomeGitError::Resolve)? {
+        return Err(HomeGitError::NotTop { home: display(&home.root), top: display(&resolved_top) });
     }
     Ok(())
 }
@@ -453,6 +455,35 @@ mod tests {
                 other => panic!("{stdout:?}: {other:?}"),
             }
         }
+    }
+
+    /// 최상위 아님 글의 최상위는 git 출력이 아니라 풀린 경로를 홈 경로와 같은 꼴로 적는다 — git 이 `/` 구분자로(unix 는 부모를 가리키는
+    /// 링크 경로로) 돌려줘도 `display(resolve_lenient(부모))` 이다(Windows 에서 `D:/…` 와 `D:\…` 가 한 글에 섞이던 것, R6-05 F-001).
+    #[test]
+    fn not_top_names_the_toplevel_in_the_home_path_form() {
+        let (d, home) = scripted_home();
+        let parent = home.root.parent().unwrap().to_path_buf();
+        // Windows 의 git 은 `\\?\` 앞붙임 없이 `/` 로 찍는다(시험 임시 폴더는 앞붙임이 붙은 꼴일 수 있다).
+        #[cfg(windows)]
+        let (given, expected) = {
+            let plain = display(&parent).trim_start_matches(r"\\?\").to_string();
+            (plain.replace('\\', "/"), plain)
+        };
+        #[cfg(unix)]
+        let (given, expected) = {
+            let link = d.path().join("parent-link");
+            std::os::unix::fs::symlink(&parent, &link).unwrap();
+            (display(&link), display(&resolve_lenient(&parent).unwrap()))
+        };
+        let _ = &d;
+        assert_ne!(given, expected, "시험 전제: git 출력 꼴이 풀린 꼴과 달라야 한다");
+        let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, move || ok(0, &format!("{given}\n"), ""));
+        let error = require_home_git_top(&runner, &home).unwrap_err();
+        match &error {
+            HomeGitError::NotTop { top, .. } => assert_eq!(top, &expected),
+            other => panic!("{other:?}"),
+        }
+        assert!(error.to_string().contains(&format!("(이 폴더를 담은 저장소의 최상위: {expected})")), "{error}");
     }
 
     /// `require_home_git_top` 은 최상위 확인 한 번만 부르고(origin 을 묻지 않는다) 저장소 아님·최상위 아님을 가른다(R3-06 D4·D5).

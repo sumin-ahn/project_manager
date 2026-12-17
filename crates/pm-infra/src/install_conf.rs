@@ -7,7 +7,7 @@
 //! (Rust board init 은 다른 키를 지우지 않는다, C4·K1).
 
 use crate::fs::{is_absent, local_conf_write_lock, read_text_keep_newlines, write_atomic, FsError};
-use pm_core::conf_schema::set_conf_keys;
+use pm_core::conf_schema::{assert_no_legacy, legacy_keys, set_conf_keys, ConfResult};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use std::path::Path;
@@ -54,6 +54,28 @@ pub fn write_conf_keys(conf: &Path, updates: &[(&str, Option<&str>)]) -> Result<
 /// `sync_local_conf` — `project.name` 을 설치 이름과 맞춘다.
 pub fn sync_local_conf(home: &Home, project_name: &str) -> Result<bool, PmError> {
     write_conf_keys(&home.local_conf, &[(PROJECT_NAME_KEY, Some(project_name))])
+}
+
+/// `harness_ctx._conf_values(conf_path, updates)`(R7-05 설계가 R6-05 에 둔 것) — local.conf 값에서 `updates` 의 키를 빼고(차례
+/// 유지) 값이 있는 `updates` 를 뒤에 덮은 제안 값. `None` 은 줄 삭제다. 막는 옛 키가 남았거나 들어오면 `LegacyConfKeyError` 엔진
+/// 오류, local.conf 가 없으면 빈 값에서 시작한다(`conf_store::load`).
+pub fn proposed_conf_values(conf: &Path, updates: &[(String, Option<String>)]) -> Result<Vec<(String, String)>, PmError> {
+    let loaded = crate::conf_store::load(conf).map_err(engine)?;
+    assert_no_legacy(&loaded).map_err(engine)?;
+    let mut values: Vec<(String, String)> = loaded.values.into_iter().filter(|(key, _)| !updates.iter().any(|(name, _)| name == key)).collect();
+    if updates.is_empty() {
+        return Ok(values);
+    }
+    for (key, value) in updates {
+        let Some(value) = value.as_ref().filter(|value| !value.is_empty()) else { continue };
+        match values.iter_mut().find(|(name, _)| name == key) {
+            Some(slot) => slot.1 = value.clone(),
+            None => values.push((key.clone(), value.clone())),
+        }
+    }
+    let proposed = ConfResult { legacy: legacy_keys(&values), values, path: Some(crate::paths::display(conf)) };
+    assert_no_legacy(&proposed).map_err(engine)?;
+    Ok(proposed.values)
 }
 
 /// `record_opencode_model` — 해소된 opencode 모델을 `harness.opencode.pro_model` 로 적는다.

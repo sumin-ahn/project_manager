@@ -51,6 +51,7 @@ import bootstrap
 import delegate_run_cases
 import delegate_sub_cases
 import dexec_drive
+import import_cases
 import dprep_drive
 import finrec_cases
 import close_cases
@@ -2292,6 +2293,9 @@ def main(argv: list[str]) -> int:
     if not update.load_cases():
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {update.CASES_FILE.name}): update\n")
         return 1
+    if not import_cases.load_cases():
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {import_cases.CASES_FILE.name}): import\n")
+        return 1
     build_rust()
     keep_work = arguments.work is not None
     if keep_work:
@@ -2399,6 +2403,8 @@ def main(argv: list[str]) -> int:
     stage6_adapter.compare_adapter(work, environment, comparison)
     # 6단계 `pm update`(R6-06, `update.py`·`cases/update.json`).
     update.compare_update(work, environment, comparison)
+    # 6단계 `pm import`·`config add-harness`·`config apply`(R6-05, `import_cases.py`·`cases/stage6_import.json`).
+    import_cases.compare_import(work, environment, comparison)
     # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
     compare_guard_drive(work, environment, comparison)
     # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.

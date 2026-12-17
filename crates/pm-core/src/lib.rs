@@ -52,6 +52,7 @@ pub mod hook_envelope;
 pub mod hook_wire;
 pub mod idea_rules;
 pub mod identity_args;
+pub mod import_rules;
 pub mod install_rules;
 pub mod jsonc;
 pub mod lint_report;
