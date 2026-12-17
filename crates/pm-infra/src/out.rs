@@ -221,6 +221,14 @@ impl Out {
         self.stderr.borrow_mut().text(text);
     }
 
+    /// 입력을 기다리는 자리의 안내(`print(text, end="")` 뒤 `readline`) — 줄바꿈 없이 쓰고 모아 둔 표준 출력을 비운다(Python 은
+    /// 비우지 않아 모아 쓰는 출력에서 안내가 늦게 보였다, R6-04 설계 6.2절).
+    pub fn prompt(&self, text: &str) {
+        let mut stdout = self.stdout.borrow_mut();
+        stdout.text(text);
+        stdout.drain();
+    }
+
     /// `print(..., flush=True)` 자리 — 모아 둔 표준 출력을 비운다.
     pub fn flush(&self) {
         self.stdout.borrow_mut().drain();
@@ -378,6 +386,17 @@ mod tests {
         out.line("a");
         assert_eq!(terminal.text(), "a\n");
         assert_eq!(*terminal.flushes.borrow(), 1);
+    }
+
+    /// 입력 안내는 줄바꿈 없이 쓰고 그 자리에서 비운다(모아 쓰는 표준 출력이어도 앞 줄과 함께 나간다).
+    #[test]
+    fn prompt_writes_without_newline_and_flushes() {
+        let stdout = Recorder::default();
+        let out = Out::new(sink(&stdout, false, Encoding::Utf8), sink(&Recorder::default(), false, Encoding::Utf8));
+        out.line("목록");
+        out.prompt("  번호 입력 (1-2, 빈 입력 = 건너뜀): ");
+        assert_eq!(stdout.text(), "목록\n  번호 입력 (1-2, 빈 입력 = 건너뜀): ");
+        assert_eq!(*stdout.flushes.borrow(), 1);
     }
 
     #[test]

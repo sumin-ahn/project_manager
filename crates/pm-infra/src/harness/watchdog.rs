@@ -361,6 +361,11 @@ pub struct WatchdogError {
 }
 
 impl WatchdogError {
+    /// 감시 밖에서 끝을 지어낼 때(채우기 끝 가르기의 시험·비교 자료, R6-04). 자식은 한 번 떴던 것으로 본다.
+    pub fn new(failure: WatchdogFailure, stdout: String, stderr: String, cleanup: Option<String>, argv: Vec<String>) -> WatchdogError {
+        WatchdogError { failure, child_existed: true, stdout, stderr, cleanup, argv }
+    }
+
     /// Python 예외 이름.
     pub fn type_name(&self) -> &'static str {
         match &self.failure {

@@ -37,6 +37,7 @@ pub mod doc_coverage_rules;
 pub mod doc_drafts;
 pub mod doc_pages;
 pub mod exit;
+pub mod fill_rules;
 pub mod finish_rules;
 pub mod git_freshness;
 pub mod git_history;
