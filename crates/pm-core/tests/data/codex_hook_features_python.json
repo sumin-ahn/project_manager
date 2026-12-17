@@ -1,0 +1,62 @@
+{
+  "entrypoint_events": [
+    "PreToolUse",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "SubagentStart",
+    "PreCompact",
+    "PostCompact"
+  ],
+  "features": [
+    {
+      "event": "PreToolUse",
+      "feature_id": "delegate-channel",
+      "tool_pattern": "^.*spawn_agent$"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "feature_id": "ctx-warn-userpromptsubmit",
+      "tool_pattern": null
+    },
+    {
+      "event": "UserPromptSubmit",
+      "feature_id": "principle-recall-userpromptsubmit",
+      "tool_pattern": null
+    },
+    {
+      "event": "PostCompact",
+      "feature_id": "principle-recall-reset",
+      "tool_pattern": null
+    },
+    {
+      "event": "SubagentStart",
+      "feature_id": "delegate-channel-subagent",
+      "tool_pattern": null
+    },
+    {
+      "event": "PreCompact",
+      "feature_id": "compaction-checkpoint-pre",
+      "tool_pattern": null
+    },
+    {
+      "event": "PreCompact",
+      "feature_id": "compaction-guidance",
+      "tool_pattern": null
+    },
+    {
+      "event": "PostCompact",
+      "feature_id": "compaction-checkpoint-post",
+      "tool_pattern": null
+    },
+    {
+      "event": "PostCompact",
+      "feature_id": "compaction-snapshot",
+      "tool_pattern": null
+    },
+    {
+      "event": "PreToolUse",
+      "feature_id": "git-check",
+      "tool_pattern": "^(Bash|apply_patch)$"
+    }
+  ]
+}
