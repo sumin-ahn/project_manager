@@ -1,0 +1,279 @@
+//! `pm adr new|contradiction-lint` (Python `cli/adr_cmd.py`·`cli/contradiction_lint.py`).
+//!
+//! `new` 차례(R5-02 설계 7.1절): slug·ID 검사(rc 2) → author 해소 → 날짜 → 계획(쓰기 없음, 대상·README 규칙 위반은 엔진 오류) →
+//! 개정이면 모순 범위를 쓰기 전에 모음(다른 동작 4) → 미리보기 또는 적용 → 성공 글 → 개정이면 표준 오류에 모순 안내 → 손작업 안내.
+//! 경고 줄은 없다(Python 의 경고 다섯은 쓰기 전 엔진 오류, 다른 동작 1). `contradiction-lint` 는 ID 를 `parse_adr_num` 으로 읽고
+//! 틀리면 rc 2(다른 동작 5), 새 ADR 파일이 없으면 엔진 오류(6)다. 끝 줄바꿈이 붙은 slug 는 쓰기 전에 rc 2 다(28).
+
+use crate::cli::{flag, value, PmCommand};
+use clap::{ArgAction, ArgMatches, Command};
+use pm_core::adr_rules::{adr_id, parse_adr_num, validate_slug};
+use pm_core::exit::{EngineError, Exit, PmError};
+use pm_infra::adr_contradiction::{adr_title, build_prompt, collect_reference_scope, default_scope_files, format_advisory};
+use pm_infra::adr_issue::{apply_adr, find_target_file, plan_adr, AdrInput};
+use pm_infra::clock::today_local;
+use pm_infra::ctx::Ctx;
+use pm_infra::fs::read_text;
+use pm_infra::lease_store::identity_tag;
+use pm_infra::paths::{decisions_dir, display, log_file};
+use pm_pycompat::pyfmt::{py_isspace, py_strip};
+
+/// 하위 명령 이름.
+pub const ADR_COMMAND: &str = "adr";
+const SCOPES: [&str; 2] = ["internal-process", "mission"];
+const STATUSES: [&str; 2] = ["proposed", "accepted"];
+const README_NAME: &str = "README.md";
+const REMAINING_WORK: &str =
+    "\n남은 PM 손작업: ADR 본문 서술(Context/Decision/Consequences/References) + README 개정 요약 cell + log decide 본문 + git commit.";
+
+/// `pm adr new` 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdrNewArgs {
+    pub title: String,
+    pub slug: String,
+    pub scope: String,
+    pub author: String,
+    pub status: String,
+    pub amends: Vec<String>,
+    pub supersedes: Vec<String>,
+    pub refines: Vec<String>,
+    pub related: Vec<String>,
+    pub tags: Vec<String>,
+    pub dry_run: bool,
+}
+
+/// `pm adr contradiction-lint` 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContradictionArgs {
+    pub new_adr: String,
+    pub amends: Vec<String>,
+    pub supersedes: Vec<String>,
+    pub show_prompt: bool,
+}
+
+/// `pm adr …`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdrCommand {
+    New(AdrNewArgs),
+    ContradictionLint(ContradictionArgs),
+}
+
+/// 되풀이해 모으는 값 인자.
+fn repeated(id: &'static str, long: &'static str, name: &'static str) -> clap::Arg {
+    value(id).long(long).value_name(name).action(ArgAction::Append)
+}
+
+pub fn adr_command() -> Command {
+    let new = Command::new("new")
+        .about("새 ADR 발행 (개정 시 --amends/--supersedes/--refines)")
+        .arg(value("title").long("title").required(true).help("ADR 제목"))
+        .arg(value("slug").long("slug").required(true).help("파일명 slug(영문·hyphen) — NNNN-<slug>.md"))
+        .arg(value("scope").long("scope").value_parser(SCOPES).default_value(SCOPES[0]).help("결정 scope (기본 internal-process)"))
+        .arg(value("author").long("author").default_value("").help("provenance `<user>/<pm-slot>`"))
+        .arg(value("status").long("status").value_parser(STATUSES).default_value(STATUSES[1]).help("발행 status (기본 accepted)"))
+        .arg(repeated("amends", "amends", "ADR-NNNN").help("개정(부분 수정) 대상 (반복 가능)"))
+        .arg(repeated("supersedes", "supersedes", "ADR-NNNN").help("대체 대상 (반복 가능)"))
+        .arg(repeated("refines", "refines", "ADR-NNNN").help("확장(대상 불변) 대상 — related 링크만 (반복 가능)"))
+        .arg(repeated("related", "related", "ID").help("관련 링크 — 콤마/반복 (개정 대상은 자동 편입)"))
+        .arg(repeated("tags", "tags", "TAG").help("frontmatter tags — 콤마/반복"))
+        .arg(flag("dry_run", "dry-run").help("쓰기 없이 미리보기만"));
+    let lint = Command::new("contradiction-lint")
+        .about("모순 lint — 개정된 결정을 참조하는 문서의 남은 모순 후보를 드러낸다(advisory).")
+        .arg(value("new_adr").long("new-adr").value_name("ADR-NNNN").required(true).help("방금 발행/개정한 새 결정 id"))
+        .arg(repeated("amends", "amends", "ADR-NNNN").help("개정(amends) 대상 (반복 가능)"))
+        .arg(repeated("supersedes", "supersedes", "ADR-NNNN").help("대체(supersedes) 대상 (반복 가능)"))
+        .arg(flag("show_prompt", "show-prompt").help("LLM 탐지 프롬프트도 출력"));
+    Command::new(ADR_COMMAND)
+        .about("ADR 발행/개정 (채번·scaffold·lifecycle back-ref·README 색인·log)과 모순 lint.")
+        .subcommand_required(true)
+        .disable_help_subcommand(true)
+        .subcommand(new)
+        .subcommand(lint)
+}
+
+fn many(matches: &ArgMatches, id: &str) -> Vec<String> {
+    matches.get_many::<String>(id).map(|values| values.cloned().collect()).unwrap_or_default()
+}
+
+fn one(matches: &ArgMatches, id: &str) -> String {
+    matches.get_one::<String>(id).cloned().expect("clap 이 확인한 인자")
+}
+
+pub fn parse_adr(matches: &ArgMatches) -> PmCommand {
+    let (name, m) = matches.subcommand().expect("adr 의 하위 명령은 필수");
+    PmCommand::Adr(match name {
+        "new" => AdrCommand::New(AdrNewArgs {
+            title: one(m, "title"),
+            slug: one(m, "slug"),
+            scope: one(m, "scope"),
+            author: one(m, "author"),
+            status: one(m, "status"),
+            amends: many(m, "amends"),
+            supersedes: many(m, "supersedes"),
+            refines: many(m, "refines"),
+            related: many(m, "related"),
+            tags: many(m, "tags"),
+            dry_run: m.get_flag("dry_run"),
+        }),
+        "contradiction-lint" => AdrCommand::ContradictionLint(ContradictionArgs {
+            new_adr: one(m, "new_adr"),
+            amends: many(m, "amends"),
+            supersedes: many(m, "supersedes"),
+            show_prompt: m.get_flag("show_prompt"),
+        }),
+        other => unreachable!("정의하지 않은 adr 하위 명령: {other}"),
+    })
+}
+
+pub fn run_adr(ctx: &Ctx, command: &AdrCommand) -> Result<Exit, PmError> {
+    match command {
+        AdrCommand::New(args) => cmd_new(ctx, args),
+        AdrCommand::ContradictionLint(args) => cmd_contradiction_lint(ctx, args),
+    }
+}
+
+/// `re.split(r"[,\s]+", token)` 의 빈 조각을 뺀 앞뒤 공백 없는 조각들.
+fn split_tokens(tokens: &[String]) -> Vec<String> {
+    tokens
+        .iter()
+        .flat_map(|token| token.split(|c: char| c == ',' || py_isspace(c)))
+        .map(py_strip)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `_parse_id_list(tokens)` — 조각마다 ADR 번호. 틀린 조각은 Python `ValueError` 글.
+fn parse_ids(tokens: &[String]) -> Result<Vec<u64>, String> {
+    split_tokens(tokens).iter().map(|part| parse_adr_num(part)).collect()
+}
+
+/// 개정 대상 ID 형식 오류 — `[중단]` 한 줄과 종료 코드 2.
+fn id_error(ctx: &Ctx, error: &str) -> Exit {
+    ctx.out.err_line(&format!("[중단] 개정대상 ID 형식 오류 — {error} (`ADR-NNNN` 또는 숫자만 허용)"));
+    Exit::UsageError
+}
+
+/// `cmd_new`.
+fn cmd_new(ctx: &Ctx, args: &AdrNewArgs) -> Result<Exit, PmError> {
+    if let Err(error) = validate_slug(&args.slug) {
+        ctx.out.err_line(&format!("[중단] {error}"));
+        return Ok(Exit::UsageError);
+    }
+    let parsed = (|| Ok::<_, String>((parse_ids(&args.amends)?, parse_ids(&args.supersedes)?, parse_ids(&args.refines)?)))();
+    let (amends, supersedes, refines) = match parsed {
+        Ok(ids) => ids,
+        Err(error) => return Ok(id_error(ctx, &error)),
+    };
+    let author = if args.author.is_empty() { identity_tag(&ctx.home, ctx.env, ctx.git, None, None)?.unwrap_or_default() } else { args.author.clone() };
+    let input = AdrInput {
+        title: args.title.clone(),
+        slug: args.slug.clone(),
+        scope: args.scope.clone(),
+        author,
+        status: args.status.clone(),
+        amends,
+        supersedes,
+        refines,
+        related: split_tokens(&args.related),
+        tags: split_tokens(&args.tags),
+    };
+    let decisions = decisions_dir(&ctx.home);
+    let readme = decisions.join(README_NAME);
+    let date = today_local(ctx.clock)?;
+    let plan = plan_adr(&decisions, &readme, &date, &input)?;
+    let targets: Vec<u64> = input.amends.iter().chain(&input.supersedes).copied().collect();
+    // 모순 범위는 쓰기 전에 모은다(읽기 실패가 ADR 을 쓴 뒤에 나지 않게, 다른 동작 4). 그래서 이 실행이 쓰는 새 ADR·README·log 는
+    // 범위에 들지 않는다. 제목에 개정 대상 wikilink 가 들면 Python(쓴 뒤 모음)은 그 셋을 안내하고 여기는 세지 않는다(다른 동작 30).
+    let scope = if targets.is_empty() { None } else { Some(collect_reference_scope(&ctx.home.root, &targets, &default_scope_files(&ctx.home)?)?) };
+    let new_id = adr_id(plan.number);
+    if args.dry_run {
+        ctx.out.line(&format!("[dry-run] 발행 예정: {new_id} → {}", display(&plan.adr_path)));
+        ctx.out.line("\n── 신규 ADR 파일 ──");
+        ctx.out.line(&plan.adr_text);
+        for (path, _) in &plan.target_edits {
+            ctx.out.line(&format!("── back-ref 기록: {} ──", file_name(path)));
+        }
+        ctx.out.line("\n── log decide entry ──");
+        ctx.out.line(&plan.log_entry);
+    } else {
+        apply_adr(&plan, &decisions, &readme, &log_file(&ctx.home))?;
+        ctx.out.line(&format!("✓ {new_id} 발행 → {}", file_name(&plan.adr_path)));
+        for (path, _) in &plan.target_edits {
+            ctx.out.line(&format!("  ✓ back-ref 기록: {}", file_name(path)));
+        }
+        ctx.out.line("  ✓ README 색인 갱신");
+        ctx.out.line("  ✓ log/current.md decide entry append");
+    }
+    if let Some(scope) = scope {
+        let target_ids: Vec<String> = targets.iter().map(|n| adr_id(*n)).collect();
+        ctx.out.err_line(&format!("\n{}", format_advisory(&new_id, &target_ids, &scope)));
+    }
+    ctx.out.line(REMAINING_WORK);
+    Ok(Exit::Success)
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// `_load_adr` — 새 ADR 파일의 제목과 글. 파일이 없으면 엔진 오류(다른 동작 6).
+fn load_new_adr(ctx: &Ctx, number: u64) -> Result<(String, String), EngineError> {
+    let decisions = decisions_dir(&ctx.home);
+    let Some(path) = find_target_file(&decisions, number)? else {
+        return Err(EngineError::new("FileNotFoundError", format!("새 ADR {} 파일을 decisions/ 에서 못 찾음", adr_id(number))));
+    };
+    let text = read_text(&path)?;
+    Ok((adr_title(&text), text))
+}
+
+/// `contradiction_lint.main`.
+fn cmd_contradiction_lint(ctx: &Ctx, args: &ContradictionArgs) -> Result<Exit, PmError> {
+    let parsed = (|| Ok::<_, String>((parse_ids(&args.amends)?, parse_ids(&args.supersedes)?, parse_adr_num(&args.new_adr)?)))();
+    let (amends, supersedes, new_number) = match parsed {
+        Ok(ids) => ids,
+        Err(error) => return Ok(id_error(ctx, &error)),
+    };
+    let targets: Vec<u64> = amends.into_iter().chain(supersedes).collect();
+    if targets.is_empty() {
+        ctx.out.line("[모순 lint] 개정 대상(--amends/--supersedes) 없음 — 신규 plain 발행은 참조 스코프가 없어 no-op(개정만 남은 모순을 만든다).");
+        return Ok(Exit::Success);
+    }
+    let new_id = adr_id(new_number);
+    let (title, text) = load_new_adr(ctx, new_number)?;
+    let scope = collect_reference_scope(&ctx.home.root, &targets, &default_scope_files(&ctx.home)?)?;
+    let target_ids: Vec<String> = targets.iter().map(|n| adr_id(*n)).collect();
+    ctx.out.line(&format_advisory(&new_id, &target_ids, &scope));
+    if args.show_prompt && !scope.is_empty() {
+        ctx.out.line("\n── LLM 탐지 프롬프트 ──");
+        ctx.out.line(&build_prompt(&new_id, &title, &text, &scope));
+    }
+    Ok(Exit::Success)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Result<AdrCommand, clap::Error> {
+        let argv = ["pm", ADR_COMMAND].iter().chain(args).map(std::ffi::OsString::from);
+        match crate::cli::parse(argv)?.command {
+            PmCommand::Adr(command) => Ok(command),
+            _ => panic!("adr 가 아니다"),
+        }
+    }
+
+    /// 인자 기본값·되풀이·쉼표 묶음(설계 5절), 필수 인자와 고정 값 밖은 2.
+    #[test]
+    fn new_arguments_like_argparse() {
+        let AdrCommand::New(args) = parsed(&["new", "--title", "", "--slug", "s", "--amends", "ADR-1", "--amends", "2,3", "--tags", "a b"]).unwrap() else { panic!() };
+        assert_eq!((args.scope.as_str(), args.status.as_str(), args.author.as_str()), ("internal-process", "accepted", ""));
+        assert_eq!(args.amends, ["ADR-1", "2,3"]);
+        assert_eq!(parse_ids(&args.amends), Ok(vec![1, 2, 3]));
+        assert_eq!(split_tokens(&args.tags), ["a", "b"]);
+        for bad in [&["new", "--slug", "s"][..], &["new", "--title", "t"], &["new", "--title", "t", "--slug", "s", "--scope", "x"], &["new", "--title", "t", "--slug", "s", "--status", "superseded"]] {
+            assert_eq!(parsed(bad).unwrap_err().exit_code(), 2, "{bad:?}");
+        }
+        assert_eq!(parsed(&["contradiction-lint"]).unwrap_err().exit_code(), 2);
+    }
+}

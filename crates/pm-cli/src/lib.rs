@@ -4,8 +4,10 @@
 //! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 명령 드라이버(`examples/pm_drive.rs`)가 함께 부르는
 //! 진입은 `main_with` 하나다. 둘이 다른 것은 시계와 git 실행기 감싸기뿐이다.
 
+pub mod adr;
 pub mod bootstrap;
 pub mod cli;
+pub mod domain;
 
 mod board;
 mod board_cluster;
@@ -16,6 +18,7 @@ mod board_new;
 mod board_prefix;
 mod board_init;
 mod board_regression;
+mod board_repin;
 mod board_round;
 mod board_ticket;
 pub mod config_cli;
@@ -38,6 +41,7 @@ mod dispatch;
 pub mod finish_record;
 mod handoff;
 mod hook_git;
+pub mod log;
 mod task_args;
 #[cfg(test)]
 mod test_git;
@@ -98,6 +102,9 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         PmCommand::Handoff(args) => return handoff::run_handoff_cmd(&ctx, &args),
         PmCommand::Hook(command) => return hook_git::cmd_hook(&ctx, &command),
         PmCommand::Delegate(command) => return delegate::run_delegate(&ctx, &command),
+        PmCommand::Log(command) => return log::run_log(&ctx, &command),
+        PmCommand::Adr(command) => return adr::run_adr(&ctx, &command),
+        PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } => unreachable!("홈을 찾기 전에 끝났다"),
     };
     // PM 홈 worktree 오실행 가드 — 쓰는 명령 전부, 하위 명령 처리 전 한 자리.
@@ -132,6 +139,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock,
         BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),
         BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
         BoardCommand::GitGrant(args) => git_grant(&ctx, args),
+        BoardCommand::VerifiedAtRepin(args) => board_repin::cmd_verified_at_repin(&ctx, args),
     }
 }
 

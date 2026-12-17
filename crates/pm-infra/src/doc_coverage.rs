@@ -58,7 +58,7 @@ pub enum CoverageStatus {
 }
 
 impl CoverageStatus {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             CoverageStatus::Complete => "complete",
             CoverageStatus::Incomplete => "incomplete",

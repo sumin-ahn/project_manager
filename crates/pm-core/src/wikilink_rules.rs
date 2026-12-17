@@ -25,7 +25,8 @@ const ID_DIGITS: usize = 4;
 /// 권고를 면제하는 확정 복사본 경로 조각.
 const RAW_SEGMENT: &str = "/raw/";
 
-fn wikilink_re() -> &'static Regex {
+/// `_WIKILINK_RE` — `[[이름]]`·`[[이름|별칭]]` 의 이름(모순 lint 가 코드 지우기 없이 쓴다).
+pub fn wikilink_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\[\[([A-Za-z0-9_\s.\-]+?)(?:\|[^\]]+)?\]\]").expect("고정 정규식"))
 }

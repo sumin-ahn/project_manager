@@ -31,7 +31,7 @@ fn posix_touch(touch: &str) -> String {
 
 /// `_directory_touch_location(home, touch)` — 실재하고 checkout(좌표 없는 touch 는 홈 뿌리, 좌표 touch 는 슬롯 폴더) 안에 있는
 /// 폴더 touch 의 (checkout, norm). 경로 풀기의 OS 오류·고리 링크는 엔진 오류다(Python 은 파일 touch 로 본다, T-1111 실패 자리 22).
-fn directory_touch_location(checkout: &Path, touch: &str) -> Result<Option<(PathBuf, String)>, EngineError> {
+pub fn directory_touch_location(checkout: &Path, touch: &str) -> Result<Option<(PathBuf, String)>, EngineError> {
     let norm = posix_touch(touch);
     let norm = norm.trim_end_matches('/');
     if norm.is_empty() {
@@ -59,7 +59,7 @@ fn files_for_directory_touch(ctx: &DocCtx, touch: &str) -> Result<Vec<String>, E
 }
 
 /// `_files_for_directory_touch` 의 checkout 을 정한 꼴(좌표 touch 는 슬롯 폴더 기준으로 편다).
-fn files_for_directory_touch_in(ctx: &DocCtx, checkout: &Path, touch: &str) -> Result<Vec<String>, EngineError> {
+pub fn files_for_directory_touch_in(ctx: &DocCtx, checkout: &Path, touch: &str) -> Result<Vec<String>, EngineError> {
     let Some((checkout, norm)) = directory_touch_location(checkout, touch)? else { return Ok(vec![touch.to_string()]) };
     let key = (checkout.clone(), norm.clone());
     if let Some((_, files)) = ctx.expansions.borrow().iter().find(|(seen, _)| *seen == key) {
@@ -87,6 +87,11 @@ fn covers_matches<'p>(ctx: &DocCtx, checkout: &Path, path: &str, pages: &'p [Pag
 /// 폴더 기준으로 펴 covers 가 맞는 페이지 가운데 `repo: upstream` 이고 소유 checkout 이 슬롯과 같은 저장소인 것만(페이지 차례).
 /// 빠진 까닭은 안내 줄(self 채널, 소유 checkout 미해소, 다른 저장소)로 표준 오류에 낸다. 저장소 정체성 확인 실패는 엔진 오류다.
 pub fn pages_for_repo_path<'p>(ctx: &DocCtx, path: &RepoPath, pages: &'p [Page]) -> Result<Vec<&'p Page>, EngineError> {
+    repo_path_matches(ctx, path, pages, true)
+}
+
+/// `pages_for_path(..., warn_owner_mismatch=...)` — `warn` 이 거짓이면 빠진 까닭 안내 줄을 내지 않는다(판정은 같다).
+fn repo_path_matches<'p>(ctx: &DocCtx, path: &RepoPath, pages: &'p [Page], warn: bool) -> Result<Vec<&'p Page>, EngineError> {
     let RepoPath::Slot { relative, repo, workspace } = path else { return pages_for_path(ctx, path.as_str(), pages) };
     let candidates = covers_matches(ctx, workspace, relative, pages)?;
     let upstream = Owner::Text(OWNER_UPSTREAM.to_string());
@@ -113,6 +118,9 @@ pub fn pages_for_repo_path<'p>(ctx: &DocCtx, path: &RepoPath, pages: &'p [Page])
         } else if mismatched.is_none() {
             mismatched = Some((workspace, page_repo));
         }
+    }
+    if !warn {
+        return Ok(matches);
     }
     let shown = py_repr_str(relative);
     let self_owner = Owner::Text(OWNER_SELF.to_string());
@@ -161,6 +169,57 @@ pub fn pages_for_touches<'p>(ctx: &DocCtx, touches: &[RepoPath], pages: &'p [Pag
         }
     }
     Ok(found)
+}
+
+/// touch 의 펼침 기준 — 좌표 touch 는 (슬롯 폴더, 슬롯 안 상대 경로), 그 밖은 (홈 뿌리, 글).
+pub fn touch_checkout<'t>(ctx: &DocCtx, touch: &'t RepoPath) -> (PathBuf, &'t str) {
+    match touch {
+        RepoPath::Slot { relative, workspace, .. } => (workspace.clone(), relative),
+        RepoPath::Plain(text) => (ctx.home.root.clone(), text),
+    }
+}
+
+/// `_uncovered_path_groups(home, touches, pages, warn_owner_mismatch=False)` — touch 마다 (앞뒤 공백 뗀 touch 글, 어느 페이지
+/// covers 에도 잡히지 않은 파일들). 같은 (저장소, 경로)는 처음 나온 묶음에만 둔다. 빠진 까닭 안내 줄은 내지 않는다(capture 는
+/// `pages_for_touches` 가 이미 냈다). 공백을 뗀 좌표 touch 는 좌표 없는 글이 된다(`pages_for_touches` 와 같음).
+pub fn uncovered_path_groups(ctx: &DocCtx, touches: &[RepoPath], pages: &[Page]) -> Result<Vec<(String, Vec<String>)>, EngineError> {
+    let mut seen: Vec<(Option<String>, String)> = Vec::new();
+    let mut groups = Vec::new();
+    for touch in touches {
+        let text = touch.as_str();
+        let stripped = py_strip(text);
+        if stripped.is_empty() {
+            continue;
+        }
+        let plain;
+        let touch = if stripped == text {
+            touch
+        } else {
+            plain = RepoPath::Plain(stripped.to_string());
+            &plain
+        };
+        let (checkout, relative) = touch_checkout(ctx, touch);
+        let mut group = Vec::new();
+        for candidate in files_for_directory_touch_in(ctx, &checkout, relative)? {
+            let (key, candidate_path) = match touch {
+                RepoPath::Slot { repo, workspace, .. } => (
+                    Some(repo.clone()),
+                    RepoPath::Slot { relative: candidate.clone(), repo: repo.clone(), workspace: workspace.clone() },
+                ),
+                RepoPath::Plain(_) => (None, RepoPath::Plain(candidate.clone())),
+            };
+            let key = (key, candidate.clone());
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            if repo_path_matches(ctx, &candidate_path, pages, false)?.is_empty() {
+                group.push(candidate);
+            }
+        }
+        groups.push((stripped.to_string(), group));
+    }
+    Ok(groups)
 }
 
 /// `uncovered_paths(home, touches, pages)` — 어느 페이지 covers 에도 잡히지 않은 파일 전체(발견 차례, 같은 경로는 하나).
@@ -419,6 +478,62 @@ mod tests {
         }
     }
 
+    /// 첫 `args` 호출 한 번만 실패(종료 코드 128)를 돌려주는 실제 git.
+    struct FailOnce<'a> {
+        inner: crate::git::RealGit<'a>,
+        args: &'static [&'static str],
+        failed: RefCell<bool>,
+    }
+
+    impl GitRunner for FailOnce<'_> {
+        fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+            if args.starts_with(self.args) && !self.failed.replace(true) {
+                return Ok(GitOutput { code: 128, stdout: String::new(), stderr: "fatal: 주입한 실패".into() });
+            }
+            self.inner.run(cwd, args, env_add, timeout)
+        }
+    }
+
+    /// `test_capture_repository_identity_failure_is_consistent_then_next_query_retries` 바꿔 옮김 — 소유 checkout 의 정체성 조회가 한 번
+    /// 실패하면 그 명령(같은 `DocCtx`)은 affected 에서 빼고 안내 한 줄, 빈틈에는 그 touch 가 남는다(두 절이 같은 실패를 본다). 다음
+    /// 명령(새 `DocCtx`)은 다시 물어 받는다.
+    #[test]
+    fn capture_repository_identity_failure_is_consistent_then_next_query_retries() {
+        let kit = Kit::bare();
+        let workspace = kit.root().join("work").join("project_manager_1");
+        kit.init(&workspace);
+        kit.upstream(&workspace.display().to_string());
+        let pages = [owned("engine", &["src/shared.py"], "upstream")];
+        let touch = slot_touch("src/shared.py", &workspace);
+        let failing = FailOnce { inner: kit.git(), args: &["rev-parse", "--is-inside-work-tree"], failed: RefCell::new(false) };
+        let first = ctx(&kit, &failing);
+        assert!(pages_for_touches(&first, &[touch.clone()], &pages).unwrap().is_empty());
+        assert!(*failing.failed.borrow());
+        assert_eq!(uncovered_path_groups(&first, &[touch.clone()], &pages).unwrap(), [("src/shared.py".to_string(), vec!["src/shared.py".to_string()])]);
+        let notice = kit.stderr();
+        assert!(notice.starts_with("domain: touch 'src/shared.py' repo('project_manager') covers 는 일치하나 소유 checkout 미해소 — 매칭 제외 (upstream 경로 git checkout 검증 실패("), "{notice}");
+        assert_eq!(notice.lines().count(), 1, "{notice}");
+        let next = ctx(&kit, &failing);
+        assert_eq!(titles(&pages_for_touches(&next, &[touch.clone()], &pages).unwrap()), ["engine"]);
+        assert!(uncovered_path_groups(&next, &[touch], &pages).unwrap()[0].1.is_empty());
+    }
+
+    /// `test_directory_expansion_failure_is_consistent_then_next_query_retries` 바꿔 옮김 — 폴더 펼치기(`ls-files`)가 한 번 실패하면
+    /// 그 명령은 엔진 오류(Python 은 touch 그대로 빈틈, R4-12)이고, 다음 명령(새 `DocCtx`)은 다시 펼쳐 담당 페이지를 받는다.
+    #[test]
+    fn directory_expansion_failure_is_consistent_then_next_query_retries() {
+        let kit = Kit::new();
+        kit.write("src/covered.py", "# covered\n");
+        kit.commit(kit.root(), "seed");
+        let pages = [page("owner", &["src/covered.py"])];
+        let failing = FailOnce { inner: kit.git(), args: &["ls-files"], failed: RefCell::new(false) };
+        let first = ctx(&kit, &failing);
+        assert!(pages_for_touches(&first, &plain(&["src"]), &pages).is_err());
+        let next = ctx(&kit, &failing);
+        assert_eq!(titles(&pages_for_touches(&next, &plain(&["src"]), &pages).unwrap()), ["owner"]);
+        assert_eq!(uncovered_path_groups(&next, &plain(&["src"]), &pages).unwrap(), [("src".to_string(), vec![])]);
+    }
+
     /// 추적분과 무시되지 않은 미추적분(줄바꿈 든 이름 포함)을 한 번의 `ls-files` 로 받고, 같은 명령 안의 두 번째 질문은 다시 묻지
     /// 않는다.
     #[test]
@@ -576,6 +691,42 @@ mod tests {
         assert!(kit.stderr().is_empty(), "{}", kit.stderr());
         assert!(pages_for_repo_path(&ctx, &touch, &pages[..1]).unwrap().is_empty());
         assert_eq!(kit.stderr(), "domain: touch 'src/shared.py' covers 는 일치하나 repo 채널이 self — repin 검토\n");
+    }
+
+    /// `test_uncovered_directory_files_preserve_normalized_repo_metadata` — 슬롯 폴더 touch 를 편 파일도 슬롯 좌표로 판정해, 다른
+    /// 채널(self) 페이지가 빈틈을 숨기지 않는다. 빈틈 판정은 빠진 까닭 안내 줄을 내지 않는다.
+    #[test]
+    fn uncovered_directory_files_preserve_normalized_repo_metadata() {
+        let kit = Kit::bare();
+        let workspace = kit.root().join("work").join("repo_1");
+        kit.init(&workspace);
+        write_file(&workspace.join("src").join("covered.py"), "# covered\n");
+        write_file(&workspace.join("src").join("gap.py"), "# gap\n");
+        kit.commit(&workspace, "seed");
+        kit.upstream(&workspace.display().to_string());
+        let pages = [owned("upstream", &["src/covered.py"], "upstream"), owned("self", &["src/gap.py"], "self")];
+        let git = kit.git();
+        let ctx = ctx(&kit, &git);
+        let touch = slot_touch("src", &workspace);
+        assert_eq!(titles(&pages_for_touches(&ctx, &[touch.clone()], &pages).unwrap()), ["upstream"]);
+        let before = kit.stderr();
+        assert_eq!(uncovered_path_groups(&ctx, &[touch.clone(), touch], &pages).unwrap(), [("src".to_string(), vec!["src/gap.py".to_string()]), ("src".to_string(), vec![])]);
+        assert_eq!(kit.stderr(), before, "빈틈 판정이 안내 줄을 냈다");
+    }
+
+    /// 묶음 키는 (저장소, 경로) — 같은 상대 경로라도 좌표 없는 touch 와 슬롯 touch 는 따로 센다. 공백만인 touch 는 건너뛴다.
+    #[test]
+    fn uncovered_path_groups_key_by_repository_and_path() {
+        let kit = Kit::bare();
+        let workspace = kit.root().join("work").join("repo_1");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let git = kit.git();
+        let ctx = ctx(&kit, &git);
+        let touches = [RepoPath::Plain("src/x.py".into()), slot_touch("src/x.py", &workspace), RepoPath::Plain("  ".into()), RepoPath::Plain(" src/x.py ".into())];
+        assert_eq!(
+            uncovered_path_groups(&ctx, &touches, &[]).unwrap(),
+            [("src/x.py".to_string(), vec!["src/x.py".to_string()]), ("src/x.py".to_string(), vec!["src/x.py".to_string()]), ("src/x.py".to_string(), vec![])]
+        );
     }
 
     /// 같은 bare 의 다른 슬롯(연결 작업 트리)은 같은 저장소로 받는다.
