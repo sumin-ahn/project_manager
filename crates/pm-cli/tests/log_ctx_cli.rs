@@ -90,7 +90,7 @@ fn run_with_stdout_encoding(h: &LHome, args: &[&str], encoding: Encoding) -> (i3
     );
     let mut argv: Vec<OsString> = vec!["pm".into(), "--home".into(), h.root.as_os_str().to_os_string()];
     argv.extend(args.iter().map(OsString::from));
-    let code = pm_cli::main_with(argv, &h.root, &engine_env(&h.tmp), &out, &CLOCK, &real_git);
+    let code = pm_cli::main_with(argv, &h.root, &engine_env(&h.tmp), &out, pm_cli::Input::closed(), &CLOCK, &real_git);
     out.flush();
     let code = format!("{code:?}").chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
     let bytes = stdout.0.lock().unwrap().clone();

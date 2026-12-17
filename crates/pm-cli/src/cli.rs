@@ -294,7 +294,7 @@ impl BoardCommand {
     }
 }
 
-/// 최상위 명령. `Help` 는 하위 명령이 빠진 `pm config`(종료 코드 1)와 하위 동작이 빠진 `pm config repo`·`worktree`·`task`·`task todo`(0)다.
+/// 최상위 명령. `Help` 는 하위 동작이 빠진 `pm config repo`·`worktree`·`task`·`task todo`·`upstream`(0)이다.
 pub enum PmCommand {
     Board(BoardCommand),
     /// `pm bootstrap --task <이름> [--json] [--force]`.
@@ -320,11 +320,34 @@ pub enum PmCommand {
     Finish(crate::ticket_finish::FinishArgs),
     /// `pm principles judge-recall` (R7-04).
     Principles(crate::principles::PrinciplesCommand),
-    /// `pm update [--dry-run] [--changes]` — 이 실행 파일의 출하본으로 홈을 맞춘다(R6-06).
-    Update(pm_infra::update::UpdateOptions),
+    /// `pm update [--to vX.Y.Z | --from <checkout> | --finish] [--dry-run] [--changes]` — 실행 파일 받기·교체(R6-07)와 출하본으로 홈
+    /// 맞추기(R6-06).
+    Update(pm_infra::engine_update::EngineUpdateOptions),
     /// `pm import (--new|--into) <대상> […]` — 이 실행 파일의 출하본을 새 홈·있는 프로젝트에 깐다(R6-05). 홈을 찾지 않는다.
     Import(Box<crate::import_cli::ImportArgs>),
+    /// 하위 명령이 빠진 `pm config` — 표준 입력·출력이 모두 단말이면 콘솔(R6-07 설계 11.2절), 아니면 이 도움말과 1(홈을 찾기 전).
+    ConfigBare { help: String },
     Help { text: String, exit: Exit },
+}
+
+/// 판 고정 확인을 하는가(R6-07 설계 7.3절). 하지 않는 명령은 갱신(스스로 본다)과 홈 찾기 앞에서 끝나는 명령(도움말, 키 표, 설치)이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinPolicy {
+    Check,
+    Skip,
+}
+
+impl PmCommand {
+    pub fn pin_policy(&self) -> PinPolicy {
+        match self {
+            PmCommand::Update(_)
+            | PmCommand::Config(ConfigCommand::Update(_))
+            | PmCommand::Help { .. }
+            | PmCommand::LocalConf { .. }
+            | PmCommand::Import(_) => PinPolicy::Skip,
+            _ => PinPolicy::Check,
+        }
+    }
 }
 
 /// 해석 결과 — 뿌리의 `--home` 과 최상위 명령.
@@ -662,11 +685,21 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
     })
 }
 
+/// `pm --version` 의 판 글(`<판> (<커밋>)`) — clap 이 `&'static str` 을 받으므로 한 번 만들어 둔다.
+fn version_text() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        let identity = crate::engine_identity();
+        format!("{} ({})", identity.version, identity.commit)
+    })
+}
+
 /// `pm [--home <경로>] board <하위 명령>`. `--home` 은 뿌리에만 둔다(하위 명령 안에 두면 `--h` 가 `--help` 와 모호하다).
 pub fn command() -> Command {
     let board = Command::new("board").disable_help_subcommand(true).subcommand_required(true).subcommands(board_subcommands());
     Command::new("pm")
         .bin_name("pm")
+        .version(version_text())
         .infer_long_args(true)
         .args_override_self(true)
         .disable_help_subcommand(true)
@@ -1359,7 +1392,7 @@ mod tests {
         assert_eq!(parsed.home, Some(PathBuf::from("h")));
         assert!(matches!(parsed.command, PmCommand::Config(ConfigCommand::RepoList)));
         assert!(matches!(parse(argv(&["worktree", "record", "R_1"])).unwrap().command, PmCommand::Worktree(WorktreeCommand::Record { .. })));
-        assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::Help { exit: Exit::Rejected, .. }));
+        assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::ConfigBare { .. }));
         assert!(matches!(board(&["list"]), BoardCommand::List(_)));
         assert_eq!(error_code(&["worktree"]), 2);
         assert!(matches!(parse(argv(&["config", "status"])).unwrap().command, PmCommand::Config(ConfigCommand::Status { json: false, with_remote: false, with_board: false, with_adapters: false })));

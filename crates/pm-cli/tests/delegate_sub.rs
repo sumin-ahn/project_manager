@@ -199,6 +199,7 @@ fn switch_and_mapping_follow_the_owner_conf() {
     let home = DelegateHome::new("dsub-owner");
     let entry = home.flow.tmp.join("entry");
     std::fs::create_dir_all(entry.join(".project_manager").join(".local")).unwrap();
+    delegate_support::engine_pin::write_engine_pin(&entry);
     std::fs::write(entry.join(".project_manager").join("local.conf"), "delegate.enabled=true\n").unwrap();
     home.add_conf("delegate.enabled=false");
     let tree = tree(&home);

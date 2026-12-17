@@ -82,6 +82,7 @@ impl UpdateHome {
         write(&rel_path(&home, MANIFEST), self_row.as_bytes());
         write(&rel_path(&home, ".project_manager/local.conf"), conf.as_bytes());
         write(&home.join(".gitignore"), b"/.project_manager/.local/\n/.project_manager/install.json\n");
+        crate::common::write_engine_pin(&home);
         git(&tmp, &home, &["init", "-q", "-b", "main"]);
         let made = UpdateHome { tmp, home };
         made.commit();
@@ -129,7 +130,10 @@ impl UpdateHome {
                     found.push((rel, b"<dir>".to_vec()));
                     walk(base, &path, found);
                 } else {
-                    found.push((rel, std::fs::read(&path).unwrap()));
+                    // 큰 파일(1MiB 초과)은 길이와 sha256 표식으로 둔다 — 같음 판정은 그대로이고 실패 글이 수 GB 로 불지 않는다.
+                    let bytes = std::fs::read(&path).unwrap();
+                    let kept = if bytes.len() <= 1 << 20 { bytes } else { format!("<file {} bytes sha256 {}>", bytes.len(), pm_core::sha256::sha256_hex(&bytes)).into_bytes() };
+                    found.push((rel, kept));
                 }
             }
         }

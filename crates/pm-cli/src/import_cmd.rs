@@ -1,10 +1,10 @@
 //! `pm import (--new <대상> | --into <대상>)` 의 차례 (Python `cli/import_cmd.main`, `app/install_board`, R6-05 설계 4.1절).
 //!
-//! 차례 1~7(인자, 값, 대상, 하네스, 기존 기록, 계획, 계획 출력)은 대상에 아무것도 바꾸지 않는다(하네스 설정 반영의 계획 앞에 빈 `--new`
-//! 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 끝나 대상 폴더도 만들지 않고 조회하지 않는다. 쓰기 차례: 8 `--new` 폴더와
-//! `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친 manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12
-//! board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 → 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 →
-//! 18 안내. 실행 파일 복사(차례 17)는 R6-07 이 더한다.
+//! 차례 1~7(인자, 값, 대상, 하네스, 기존 기록, 계획, 계획 출력)은 대상에 아무것도 바꾸지 않는다(실행 파일·판 고정 자리 확인은 읽기만 하고,
+//! 그 뒤 하네스 설정 반영의 계획 앞에 빈 `--new` 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 끝나 대상 폴더도 만들지 않고
+//! 조회하지 않는다. 쓰기 차례: 8 `--new` 폴더와 `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친
+//! manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12 board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 →
+//! 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 → 17 실행 파일·판 고정(R6-07) → 18 안내.
 //!
 //! 막는 조건(git 저장소가 아니거나 최상위가 아닌 `--into`, 막는 옛 키, 줄 나눔·제어 문자 값, 깨진 설치 기록, 계획 자리 거절, local.conf·
 //! areas·pm_state 의 임시 자리 링크)은 모두 첫 쓰기 전이다. 설치 기록은 복사·그리기·board init 이 모두 된 뒤에만 쓰므로 그 앞에서 멈추면
@@ -36,6 +36,8 @@ use pm_infra::board_seed::{git_init, setup_board_submodule, setup_done_line, Boa
 use pm_infra::clock::{today_local, Clock};
 use pm_infra::conf_store::load;
 use pm_infra::ctx::Ctx;
+use pm_infra::engine_install::{apply_engine, plan_engine, EnginePlan};
+use pm_infra::entry_script::shipped_entry_files;
 use pm_infra::env::Env;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
 use pm_infra::harness::contract::{ListingCtx, ModelListings};
@@ -331,6 +333,7 @@ const STAGE_RECEIPT: &str = "설치 기록";
 const STAGE_CARDS: &str = "에이전트 카드";
 const STAGE_HARNESS_CTX: &str = "하네스 설정 반영";
 const STAGE_FILL: &str = "채우기";
+const STAGE_ENGINE: &str = "실행 파일·판 고정";
 
 /// 대상 — 절대 경로(현재 폴더 기준으로 풀고 링크를 푼다), 표시 글, `--new` 인가.
 struct Target {
@@ -471,7 +474,11 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let board_only = |rel: &str| !rel.starts_with(TICKETS_PREFIX);
     let include: Option<&dyn Fn(&str) -> bool> = if args.board_submodule { Some(&board_only) } else { None };
     let options = PlanOptions { backup_root_rel: backup_rel.as_deref(), git_safe: &git_safe, skip_existing: &kept_files, include, overrides: &overrides };
-    let actions = plan_copy_at(&target.dest, &files, &options, base.out).map_err(dest_failure)?;
+    // 진입 스크립트 넷은 이 실행 파일 안 본문이 원천이다(R6-07 설계 10장) — 복사 계획에만 더한다. 자리는 첫 템플릿 트리 바로 뒤다
+    // (Python 은 그 넷을 첫 템플릿 트리의 뿌리 파일로 복사해 그 트리의 끝 차례에 둔다).
+    let (first, rest) = files.split_at(files.len().min(1));
+    let copy_trees: Vec<TreeFiles> = first.iter().cloned().chain([shipped_entry_files()]).chain(rest.iter().cloned()).collect();
+    let actions = plan_copy_at(&target.dest, &copy_trees, &options, base.out).map_err(dest_failure)?;
 
     let notation_harnesses: Vec<&'static str> =
         REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
@@ -667,6 +674,8 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
     // 차례 6·7 — 계획과 출력.
     let skills = shipped_skill_names();
     let plan = make_plan(base, args, &target, pinned.as_ref(), &selected, &existing, &skills)?;
+    // 실행 파일·판 고정 자리 확인(R6-07 차례 17 의 계획) — 있는 대상은 쓰기 전에 본다.
+    let engine = pinned.as_ref().map(plan_engine).transpose().map_err(dest_failure)?;
     // 하네스 설정 반영의 검사·조회 — 계획 출력과 첫 쓰기 앞이다(멈추면 계획을 내지 않는다). 조회는 대상 폴더에서 하므로 폴더만 먼저 둔다.
     let ctx_plan = if args.dry_run {
         None
@@ -689,7 +698,7 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
         return Ok(stop(base));
     }
     let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
-    apply(base, args, &target, pinned, &selected, &plan, &existing, &project_name, &configured_model, fill_harness, live, &skills, &ctx_plan)
+    apply(base, args, &target, pinned, &selected, &plan, engine, &existing, &project_name, &configured_model, fill_harness, live, &skills, &ctx_plan)
 }
 
 /// 하네스 설정 반영의 계획 — 복사할 추적 설정 파일은 출하본 바이트로 본다. 거부는 `오류: {글}`(1), Ctrl+C 는 N8 과 130.
@@ -889,6 +898,7 @@ fn apply(
     pinned: Option<DestRoot>,
     selected: &[&'static str],
     plan: &Plan,
+    engine: Option<EnginePlan>,
     existing: &Existing,
     project_name: &str,
     configured_model: &str,
@@ -968,6 +978,13 @@ fn apply(
         StubStatus::Created => out.line(&format!("✓ pm_playbook.local.md 스텁 생성 ({PLAYBOOK_LOCAL_RELPATH})")),
         StubStatus::Preserved => out.line("  pm_playbook.local.md 기존 파일 비파괴 보존 (인스턴스 소유 — 덮지 않음)."),
     }
+    if base.interrupted() {
+        return Ok(stop(base));
+    }
+    install_engine(&root, engine)?;
+    if let Some(stopped) = base.finish_stage(STAGE_ENGINE) {
+        return Ok(stopped);
+    }
     out.line(&format!("✓ import 완료: {}", target.shown));
     out.line(&format!(
         "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → 기준 커밋 → `pm-config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
@@ -990,6 +1007,17 @@ fn apply(
         Some(reason) => Err(PmError::Reject(format!("오류: --fill auto 제안을 얻지 못했습니다({reason}). 자유서술 자리는 TODO 로 표시했습니다."))),
         None => Ok(Exit::Success),
     }
+}
+
+/// 차례 17 — 지금 실행 파일을 `.project_manager/bin/pm` 에 두고 판 고정을 쓴다(R6-07 설계 10장). `--new` 대상은 여기서 자리를 본다(빈 폴더에
+/// 만든 홈이라 막을 자리가 없다).
+fn install_engine(root: &DestRoot, engine: Option<EnginePlan>) -> Result<(), PmError> {
+    let plan = match engine {
+        Some(plan) => plan,
+        None => plan_engine(root).map_err(dest_failure)?,
+    };
+    let exe = std::env::current_exe().map_err(|error| PmError::Engine(EngineError::new("OSError", format!("지금 실행 파일 경로를 찾지 못했다: {error}"))))?;
+    apply_engine(root, &plan, &crate::engine_identity(), &exe)
 }
 
 /// 차례 15 — 설치 기록의 하네스 카드를 이 홈 local.conf 로 그린다. 그리기 오류는 `[중단]` 한 줄.

@@ -15,6 +15,7 @@ HEAD 커밋의 트리 해시만, 설치 기록·어댑터 설정 기록은 읽�
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -71,6 +72,10 @@ def prepare(step: list[str], root: Path, environment: dict[str, str]) -> None:
         raise ValueError(f"모르는 준비 동작: {kind}")
 
 
+# 뿌리 진입 스크립트 — 값에 실행 비트를 붙인다(규칙 '진입 스크립트 본문' 이 있음과 실행 비트만 맞댄다, R6-07).
+ENTRY_SCRIPTS = ("pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd")
+
+
 def file_value(relative: str, path: Path):
     tail = relative.split("/", 1)[-1]
     if tail in JSON_FILES:
@@ -79,7 +84,11 @@ def file_value(relative: str, path: Path):
         return path.read_bytes().decode("utf-8", "replace")
     if tail == CTX_RECORD:
         return rules.normalized_applied_at(json.loads(path.read_text(encoding="utf-8")))
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if tail in ENTRY_SCRIPTS:
+        executable = int(os.name != "nt" and bool(path.stat().st_mode & stat.S_IXUSR))
+        return f"{digest} x{executable}"
+    return digest
 
 
 def state(root: Path, environment: dict[str, str]) -> dict:

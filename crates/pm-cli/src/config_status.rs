@@ -1288,6 +1288,8 @@ mod tests {
     #[test]
     fn with_board_needs_json_and_fills_the_board_section() {
         let home = slot_home(1);
+        // board 절의 lint 는 어댑터 어긋남에서 판 고정을 읽는다(R6-07) — 출하 파일이 판 고정 커밋으로 맞춰진 판 고정.
+        home.write(".project_manager/engine.pin", "version=v2.0.0\ncommit=0123456789abcdef0123456789abcdef01234567\nrelease=\nshipped=0123456789abcdef0123456789abcdef01234567\n");
         let real = RealGit::new(&home.env).unwrap();
         assert_eq!(
             run_flags(&home, &home.env, &real, "status", false, true, true),

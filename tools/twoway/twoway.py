@@ -53,6 +53,7 @@ import delegate_sub_cases
 import dexec_drive
 import import_cases
 import dprep_drive
+import engine_pin
 import finrec_cases
 import close_cases
 import githooks
@@ -70,6 +71,7 @@ import logadr
 import hook_channel_cases
 import stage3
 import stage6_adapter
+import stage6_dist
 import stage6_install
 import update
 
@@ -370,6 +372,8 @@ def make_home_a(work: Path, environment: dict[str, str]) -> tuple[Path, list[str
          "--from", str(REPO_ROOT)],
         work, environment,
     )
+    engine_pin.write_engine_pin(home)
+    engine_pin.drop_drift_baseline(home)
     register_code_slot(home, make_code_repository(work, "A", environment), environment)
     issued = issue_tickets(home, environment)
     apply_states(home, issued, environment)
@@ -396,6 +400,8 @@ def make_home_b(work: Path, environment: dict[str, str]) -> tuple[Path, list[str
          "--from", str(REPO_ROOT), "--board-submodule", "--board-remote", str(board_remote)],
         work, environment,
     )
+    engine_pin.write_engine_pin(home)
+    engine_pin.drop_drift_baseline(home)
     register_code_slot(home, make_code_repository(work, "B", environment), environment)
     issued = issue_tickets(home, environment)
     fill_draft_bodies(home, issued, TICKET_TITLES)
@@ -2289,6 +2295,9 @@ def main(argv: list[str]) -> int:
     if not stage6_adapter.load_cases():
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {stage6_adapter.CASES_FILE.name}): adapter_config\n")
         return 1
+    if not stage6_dist.load_cases():
+        sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {stage6_dist.CASES_FILE.name}): upstream\n")
+        return 1
     if not update.load_cases():
         sys.stderr.write(f"[twoway] 사례 0건인 묶음(사례 파일 {update.CASES_FILE.name}): update\n")
         return 1
@@ -2409,6 +2418,8 @@ def main(argv: list[str]) -> int:
     import_cases.compare_import(work, environment, comparison)
     # 7단계 하네스 설정 반영과 압축 한도 기록(R7-05, `harness_ctx_cases.py`·`cases/stage7-r705.json`).
     harness_ctx_cases.compare_harness_ctx(work, environment, comparison)
+    # 6단계 `pm config upstream show|set`(R6-07 설계 20장, `stage6_dist.py`·`cases/stage6_dist.json`).
+    stage6_dist.compare_dist(work, environment, comparison)
     # 7단계 도구 호출 가드 판정(R7-02, `guard_drive.py`·`cases/guard.json`).
     compare_guard_drive(work, environment, comparison)
     # 7단계 git 훅(R7-06, `githooks.py`). 두 판이 따로 만든 홈에서 실제 `git push`·`git commit` 이 훅을 거친다.

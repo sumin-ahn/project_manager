@@ -31,6 +31,7 @@ impl TestHome {
         std::fs::create_dir_all(pm_dir.join(".local")).unwrap();
         std::fs::write(pm_dir.join("install.json"), "{}\n").unwrap();
         std::fs::write(pm_dir.join("local.conf"), "identity.user=alice\n").unwrap();
+        common::write_engine_pin(&base);
         std::fs::write(
             pm_dir.join("wiki/tickets/open/T-0001-first.md"),
             "---\nid: T-0001\ntitle: 첫 티켓 — 한글\nstatus: open\ntags: [a]\n---\n# 본문\n",

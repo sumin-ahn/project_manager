@@ -22,7 +22,7 @@ LOCAL_CONF = ".project_manager/local.conf"
 # 표 12-2 의 기대 종류(홈 A·B 공통).
 DAMAGE_KINDS = (
     "self-reference", "unknown", "asymmetric", "cycle", "idea-status", "status-done-accum", "dangling-wikilink",
-    "unstable-ref", "unstable-ref-advice", "scope-advice", "adr-lifecycle", "adr-author", "adapter-drift",
+    "unstable-ref", "unstable-ref-advice", "scope-advice", "adr-lifecycle", "adr-author",
     "delegate-same-model", "local-conf", "local-conf-unknown-key", "render-leak", "areas-duplicate-repo", "areas-merge-union",
     "round-stray", "round-temporary", "cluster-member-missing", "cluster-duplicate", "legacy-growth-section",
     "open-claimed-contradiction", "codex-delegate-matcher-miss", "local-conf-unreadable",
@@ -87,8 +87,7 @@ def damage_actions(home: Path) -> list[list]:
         ["write", f"{WIKI}/decisions/0901-scope.md", "---\nstatus: amended\nfamily_scope: [a]\n---\n# x\n"],
         ["write", f"{WIKI}/decisions/0902-bad.md",
          "---\nsupersedes: ADR-0999\nauthor: nope\nfamily_scope: 'bad scope'\n---\n# y\n"],
-        ["append", LOCAL_CONF, "\n# upstream.seen_rev=옛값\nupstream.seen_rev=0000000000000000000000000000000000000001\n"
-                               "delegate.developer.model=same-m\ndelegate.code-reviewer.model=same-m\nsession=s1\n"
+        ["append", LOCAL_CONF, "\n# delegate.developer.model=옛값\ndelegate.developer.model=same-m\ndelegate.code-reviewer.model=same-m\nsession=s1\n"
                                "zz.unknown=1\n"],
         ["write", render_target(home), "남은 토큰 {{DATE}}\n"],
         ["append", areas_rel(home), "| zz-dup | | | | |\n| zz-dup | | | | |\n"],

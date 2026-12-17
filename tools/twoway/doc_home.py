@@ -4,6 +4,7 @@
 (`ls-files`, `rev-parse`)과 `clone --shared --no-checkout` 의 원본 읽기만 쓴다. 만든 저장소에는 원격이 없다.
 """
 import os
+import engine_pin
 import re
 import subprocess
 import sys
@@ -343,6 +344,8 @@ def make_home_d(work: Path, environment: dict, repo_root: Path, engine_tool) -> 
     home = work / "D"
     run([sys.executable, engine_tool(repo_root, "pm_import.py"), "--new", str(home), "--harness", "all",
          "--from", str(repo_root)], work, environment)
+    engine_pin.write_engine_pin(home)
+    engine_pin.drop_drift_baseline(home)
     upstream = make_upstream(work, environment)
     (home / "README-D.md").write_bytes("처음\n".encode("utf-8"))
     notes = home / ".project_manager" / "wiki" / "domain" / "notes"

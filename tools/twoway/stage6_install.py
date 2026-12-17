@@ -12,6 +12,7 @@ Python `config init`(고정 시계 드라이버)과 Rust `config init`(`pm_drive
 그 앞에 건다. 권한을 바꾼 사례는 상태를 읽은 뒤 권한을 되돌린다.
 """
 import hashlib
+import engine_pin
 import json
 import os
 import shutil
@@ -257,6 +258,7 @@ def make_card_base(root: Path, harness: str, environment: dict[str, str]) -> Non
     (root / OUTSIDE).mkdir()
     stage3.checked([sys.executable, "-B", str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(home),
                     "--harness", harness, "--from", str(REPO_ROOT)], root, environment)
+    engine_pin.write_engine_pin(home)
     stage3.checked(["git", "add", "-A"], home, environment)
     stage3.checked(["git", "commit", "-q", "-m", "생성 홈"], home, environment)
 

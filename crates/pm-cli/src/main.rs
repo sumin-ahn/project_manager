@@ -7,7 +7,7 @@ use pm_infra::exit_report::run_guarded;
 use pm_infra::git::{GitRunner, RealGit};
 use pm_infra::out::{Encoding, Out, Sink};
 use std::ffi::OsString;
-use std::io::IsTerminal;
+use std::io::{BufReader, IsTerminal};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -21,7 +21,9 @@ fn main() -> ExitCode {
         Err(error) => return fail_early(error),
     };
     let argv: Vec<OsString> = std::env::args_os().collect();
-    pm_cli::main_with(argv, &cwd, &env, &out, &SystemClock, &as_is)
+    // 표준 입력은 잠그지 않고 감싼다(`board git-grant` 가 따로 끝까지 읽는다). 콘솔만 읽는다.
+    let input = pm_cli::Input::new(Box::new(BufReader::new(std::io::stdin())), std::io::stdin().is_terminal());
+    pm_cli::main_with(argv, &cwd, &env, &out, input, &SystemClock, &as_is)
 }
 
 /// 실제 git 실행기를 그대로 쓴다.

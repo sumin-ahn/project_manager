@@ -1,0 +1,263 @@
+//! 판 고정 파일(`.project_manager/engine.pin`)과 실행 파일 정체 줄(`pm --version`)의 꼴 (R6-07 설계 7장, K1·K11).
+//!
+//! 판 고정은 줄 넷 `version=`·`commit=`·`release=`·`shipped=` 이다. 진입 스크립트(sh·cmd)가 JSON 해석 없이 읽고, 엔진은 여기 규칙으로
+//! 엄격하게 읽는다: 키 넷이 한 번씩, 모르는 키·두 번 나온 키·빈 줄은 거절, 줄 끝 CRLF 와 끝 줄바꿈 없음은 받는다.
+
+use std::fmt;
+
+/// 홈 뿌리 기준 판 고정 파일 자리.
+pub const ENGINE_PIN_RELPATH: &str = ".project_manager/engine.pin";
+/// 홈 뿌리 기준 실행 파일 폴더(git 무시, K5).
+pub const BIN_DIR_RELPATH: &str = ".project_manager/bin";
+
+/// 실행 파일 자리의 이름(`pm`, Windows `pm.exe`).
+pub fn binary_name(os: crate::platform::Os) -> &'static str {
+    match os {
+        crate::platform::Os::Windows => "pm.exe",
+        crate::platform::Os::Other => "pm",
+    }
+}
+
+/// 확인 전 실행 파일의 이름(`pm.new`, Windows `pm.new.exe`). 확인을 마친 파일만 `binary_name` 자리로 옮긴다.
+pub fn staged_binary_name(os: crate::platform::Os) -> &'static str {
+    match os {
+        crate::platform::Os::Windows => "pm.new.exe",
+        crate::platform::Os::Other => "pm.new",
+    }
+}
+
+/// 정체 줄의 머리 낱말(`pm <판> (<커밋>)`).
+const IDENTITY_PROGRAM: &str = "pm";
+/// 커밋 값의 길이(SHA-1 16진수).
+pub const COMMIT_HEX_LEN: usize = 40;
+/// 안내 글에 쓰는 커밋 앞자리 수.
+pub const SHORT_COMMIT_LEN: usize = 12;
+
+const KEY_VERSION: &str = "version";
+const KEY_COMMIT: &str = "commit";
+const KEY_RELEASE: &str = "release";
+const KEY_SHIPPED: &str = "shipped";
+/// 읽고 쓰는 차례.
+const PIN_KEYS: [&str; 4] = [KEY_VERSION, KEY_COMMIT, KEY_RELEASE, KEY_SHIPPED];
+
+/// 실행 파일 정체 — 판(`vX.Y.Z`)과 빌드 커밋(40자).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineIdentity {
+    pub version: String,
+    pub commit: String,
+}
+
+impl EngineIdentity {
+    /// `pm --version` 의 한 줄(`pm v2.0.0 (<40자>)`).
+    pub fn version_line(&self) -> String {
+        format!("{IDENTITY_PROGRAM} {} ({})", self.version, self.commit)
+    }
+
+    /// 안내 글용 짧은 꼴(`v2.0.0 (<12자>)`).
+    pub fn short(&self) -> String {
+        format!("{} ({})", self.version, short_commit(&self.commit))
+    }
+}
+
+/// 커밋 앞 12자(짧으면 그대로).
+pub fn short_commit(commit: &str) -> &str {
+    commit.get(..SHORT_COMMIT_LEN).unwrap_or(commit)
+}
+
+/// 40자 소문자 16진수인가.
+pub fn is_commit_hex(value: &str) -> bool {
+    value.len() == COMMIT_HEX_LEN && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// `vX.Y.Z`(셋 모두 10진수) → 비교 열쇠. 그 밖의 꼴(`2.0.0`, `v2.0`, `v2.0.0-rc1`)은 None.
+pub fn version_key(version: &str) -> Option<(u64, u64, u64)> {
+    let rest = version.strip_prefix('v')?;
+    let mut parts = rest.split('.');
+    let mut number = || -> Option<u64> {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let key = (number()?, number()?, number()?);
+    match parts.next() {
+        None => Some(key),
+        Some(_) => None,
+    }
+}
+
+/// `pm --version` 의 표준 출력 → 정체. 끝 줄바꿈 하나(`\n` 또는 `\r\n`)만 허용하고 그 밖은 None.
+pub fn parse_identity_line(stdout: &str) -> Option<EngineIdentity> {
+    let line = stdout.strip_suffix('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).unwrap_or(stdout);
+    let rest = line.strip_prefix(IDENTITY_PROGRAM)?.strip_prefix(' ')?;
+    let (version, tail) = rest.split_once(' ')?;
+    let commit = tail.strip_prefix('(')?.strip_suffix(')')?;
+    if version_key(version).is_none() || !is_commit_hex(commit) {
+        return None;
+    }
+    Some(EngineIdentity { version: version.to_string(), commit: commit.to_string() })
+}
+
+/// 판 고정 줄 넷.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnginePin {
+    pub version: String,
+    pub commit: String,
+    /// 받는 곳(빈 글이면 개발 판 고정).
+    pub release: String,
+    /// 출하 파일을 맞춘 커밋(빈 글이면 아직 맞추지 않음).
+    pub shipped: String,
+}
+
+impl EnginePin {
+    pub fn identity(&self) -> EngineIdentity {
+        EngineIdentity { version: self.version.clone(), commit: self.commit.clone() }
+    }
+}
+
+/// 판 고정 꼴 오류. `Display` 는 `[중단] 판 고정 파일 꼴이 틀렸다: <경로> (<사유>)` 의 사유 글이다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinError {
+    UnknownKey(String),
+    Duplicate(&'static str),
+    Missing(&'static str),
+    BadValue { key: &'static str, value: String },
+    /// 빈 줄(몇째 줄, 1부터).
+    BlankLine(usize),
+}
+
+impl fmt::Display for PinError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PinError::UnknownKey(key) => write!(f, "모르는 키 '{key}'"),
+            PinError::Duplicate(key) => write!(f, "{key} 가 두 번 있다"),
+            PinError::Missing(key) => write!(f, "{key} 줄이 없다"),
+            PinError::BadValue { key, value } => write!(f, "{key} 값 '{value}' 이 맞지 않는다"),
+            PinError::BlankLine(number) => write!(f, "{number}째 줄이 비었다"),
+        }
+    }
+}
+
+/// 받는 곳 값이 꼴에 맞는가(빈 글 = 개발 판 고정, 아니면 `release_rules::validate_release_base` 를 지나고 끝 `/` 가 없는 값).
+fn release_value_ok(value: &str) -> bool {
+    value.is_empty() || crate::release_rules::validate_release_base(value).is_ok_and(|kept| kept == value)
+}
+
+fn value_ok(key: &str, value: &str) -> bool {
+    match key {
+        KEY_VERSION => version_key(value).is_some(),
+        KEY_COMMIT => is_commit_hex(value),
+        KEY_RELEASE => release_value_ok(value),
+        _ => value.is_empty() || is_commit_hex(value),
+    }
+}
+
+/// 판 고정 글 → 값. 줄마다 첫 `=` 로 나눈다(`=` 가 없는 줄은 그 줄 전체가 모르는 키).
+pub fn parse_pin(text: &str) -> Result<EnginePin, PinError> {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let mut values: [Option<String>; 4] = Default::default();
+    for (index, raw) in body.split('\n').enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if line.is_empty() {
+            return Err(PinError::BlankLine(index + 1));
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let Some(slot) = PIN_KEYS.iter().position(|known| *known == key) else {
+            return Err(PinError::UnknownKey(key.to_string()));
+        };
+        if values[slot].is_some() {
+            return Err(PinError::Duplicate(PIN_KEYS[slot]));
+        }
+        values[slot] = Some(value.to_string());
+    }
+    let mut taken = Vec::with_capacity(PIN_KEYS.len());
+    for (key, value) in PIN_KEYS.iter().zip(values) {
+        let value = value.ok_or(PinError::Missing(key))?;
+        taken.push(value);
+    }
+    for (key, value) in PIN_KEYS.iter().zip(&taken) {
+        if !value_ok(key, value) {
+            return Err(PinError::BadValue { key, value: value.clone() });
+        }
+    }
+    let [version, commit, release, shipped]: [String; 4] = taken.try_into().expect("키 넷");
+    Ok(EnginePin { version, commit, release, shipped })
+}
+
+/// 값 → 판 고정 글(정한 차례, LF, 끝 줄바꿈 하나).
+pub fn render_pin(pin: &EnginePin) -> String {
+    let values = [&pin.version, &pin.commit, &pin.release, &pin.shipped];
+    PIN_KEYS.iter().zip(values).map(|(key, value)| format!("{key}={value}\n")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    fn pin_text(release: &str, shipped: &str) -> String {
+        format!("version=v2.0.0\ncommit={COMMIT}\nrelease={release}\nshipped={shipped}\n")
+    }
+
+    /// AT-001: 읽기·쓰기 왕복, CRLF·끝 줄바꿈 없음 받음, 모르는 키·두 번·빠짐·빈 줄·판·커밋 꼴 거절, 정체 줄 읽기, 판 비교.
+    #[test]
+    fn pin_format_identity_and_version_order() {
+        let text = pin_text("https://example.invalid/o/project_manager/releases", OTHER);
+        let pin = parse_pin(&text).unwrap();
+        assert_eq!(pin.version, "v2.0.0");
+        assert_eq!(pin.shipped, OTHER);
+        assert_eq!(render_pin(&pin), text);
+        assert_eq!(pin.identity().version_line(), format!("pm v2.0.0 ({COMMIT})"));
+        assert_eq!(pin.identity().short(), "v2.0.0 (0123456789ab)");
+        // 개발 판 고정(빈 받는 곳·빈 shipped), file 받는 곳.
+        assert_eq!(parse_pin(&pin_text("", "")).unwrap().release, "");
+        assert!(parse_pin(&pin_text("file:///tmp/rel", "")).is_ok());
+        // CRLF·끝 줄바꿈 없음.
+        assert_eq!(parse_pin(&text.replace('\n', "\r\n")).unwrap(), pin);
+        assert_eq!(parse_pin(text.trim_end_matches('\n')).unwrap(), pin);
+        // 차례가 달라도 받는다(쓰기는 정한 차례).
+        let shuffled = format!("shipped=\nrelease=\ncommit={COMMIT}\nversion=v1.2.3\n");
+        assert_eq!(render_pin(&parse_pin(&shuffled).unwrap()), format!("version=v1.2.3\ncommit={COMMIT}\nrelease=\nshipped=\n"));
+
+        let refused = |text: &str| parse_pin(text).unwrap_err();
+        assert_eq!(refused(&format!("{}extra=1\n", pin_text("", ""))), PinError::UnknownKey("extra".into()));
+        assert_eq!(refused(&format!("{}commit={COMMIT}\n", pin_text("", ""))), PinError::Duplicate("commit"));
+        assert_eq!(refused(&format!("version=v2.0.0\ncommit={COMMIT}\nrelease=\n")), PinError::Missing("shipped"));
+        assert_eq!(refused(&format!("version=v2.0.0\n\ncommit={COMMIT}\nrelease=\nshipped=\n")), PinError::BlankLine(2));
+        assert_eq!(refused("nokey\n"), PinError::UnknownKey("nokey".into()));
+        for bad in ["2.0.0", "v2.0", "v2.0.0-rc1", "v2..0", "v2.0.0.1", ""] {
+            let text = pin_text("", "").replace("v2.0.0", bad);
+            assert_eq!(refused(&text), PinError::BadValue { key: "version", value: bad.into() }, "{bad}");
+        }
+        for bad in [&COMMIT[..39], &format!("{COMMIT}0"), &COMMIT.to_uppercase()] {
+            let text = pin_text("", "").replace(COMMIT, bad);
+            assert_eq!(refused(&text), PinError::BadValue { key: "commit", value: bad.to_string() }, "{bad}");
+        }
+        assert_eq!(refused(&pin_text("", &OTHER[..39])), PinError::BadValue { key: "shipped", value: OTHER[..39].into() });
+        for bad in ["http://example.invalid/r", "https://example.invalid/r/", "https://example.invalid/a b", "ssh://h/r"] {
+            assert_eq!(refused(&pin_text(bad, "")), PinError::BadValue { key: "release", value: bad.into() }, "{bad}");
+        }
+        assert_eq!(PinError::UnknownKey("x".into()).to_string(), "모르는 키 'x'");
+        assert_eq!(PinError::Duplicate("commit").to_string(), "commit 가 두 번 있다");
+        assert_eq!(PinError::Missing("shipped").to_string(), "shipped 줄이 없다");
+        assert_eq!(PinError::BadValue { key: "version", value: "2".into() }.to_string(), "version 값 '2' 이 맞지 않는다");
+
+        // 정체 줄: 끝 줄바꿈 하나만.
+        let line = format!("pm v2.0.0 ({COMMIT})");
+        let identity = EngineIdentity { version: "v2.0.0".into(), commit: COMMIT.into() };
+        assert_eq!(parse_identity_line(&line), Some(identity.clone()));
+        assert_eq!(parse_identity_line(&format!("{line}\n")), Some(identity.clone()));
+        assert_eq!(parse_identity_line(&format!("{line}\r\n")), Some(identity));
+        for bad in [format!("{line}\n\n"), format!(" {line}"), format!("pm v2.0 ({COMMIT})"), format!("pm v2.0.0 {COMMIT}"), format!("pmx v2.0.0 ({COMMIT})"), String::new()] {
+            assert_eq!(parse_identity_line(&bad), None, "{bad:?}");
+        }
+
+        // 판 비교는 수로.
+        assert!(version_key("v2.10.0") > version_key("v2.9.9"));
+        assert_eq!(version_key("v0.0.0"), Some((0, 0, 0)));
+        assert_eq!(version_key("v1.2.3.4"), None);
+    }
+}

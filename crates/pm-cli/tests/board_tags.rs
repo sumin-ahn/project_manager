@@ -28,6 +28,7 @@ impl Proj {
             std::fs::create_dir_all(proj.join(".project_manager/wiki/tickets").join(status)).unwrap();
         }
         std::fs::create_dir_all(proj.join(".project_manager/.local")).unwrap();
+        common::write_engine_pin(&proj);
         Proj(proj.canonicalize().unwrap())
     }
 

@@ -135,5 +135,5 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::iter::once(OsString::from("pm")).chain(args).collect();
     let clock = FixedClock(UtcInstant { secs: now, micros: 0 });
     let wrap = higher_ranked(move |real| wrap_with(&timeout_at, real));
-    pm_cli::main_with(argv, &cwd, &env, &out, &clock, &wrap)
+    pm_cli::main_with(argv, &cwd, &env, &out, pm_cli::Input::closed(), &clock, &wrap)
 }

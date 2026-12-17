@@ -1098,7 +1098,7 @@ fn write_commands_move_and_write_inside_the_board_lock() {
         pairs.push((SESSION.0.into(), SESSION.1.into()));
         let env = pm_infra::env::Env::from_pairs(pairs);
         let out = common::null_out();
-        let code = pm_cli::main_with(argv, &h.root, &env, &out, &clock, &real_git);
+        let code = pm_cli::main_with(argv, &h.root, &env, &out, pm_cli::Input::closed(), &clock, &real_git);
         for probe in clock.probes.take() {
             probe.join().unwrap();
         }

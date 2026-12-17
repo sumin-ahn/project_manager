@@ -11,6 +11,7 @@
 알려진 차이는 `rules.explain_close` 의 D 번호 규칙으로만 설명한다(설계 13장). 사례 0건이면 묶음이 실패한다.
 """
 import sys
+import engine_pin
 
 sys.dont_write_bytecode = True
 import json
@@ -169,6 +170,7 @@ def make_home(folder: Path, environment: dict[str, str], tools: Path | None, fin
     pm = home.root / ".project_manager"
     (pm / ".local").mkdir(parents=True)
     write(pm / "local.conf", "identity.user=t\n")
+    engine_pin.write_engine_pin(home.root)
     if tools is not None:
         shutil.copytree(tools, pm / "tools", ignore=shutil.ignore_patterns("__pycache__"))
     for status in STATUS_DIRS:

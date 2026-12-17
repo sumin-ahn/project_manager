@@ -266,19 +266,6 @@ RESTATED_TEXTS = [
     "# a=1\r\n# b=2\x1c# c=3\n",
 ]
 
-DRIFT_CASES = [
-    {"conf": [["upstream.path", "/u"], ["upstream.rev", "a" * 40], ["upstream.seen_rev", "b" * 40]]},
-    {"conf": [["upstream.path", "/u"], ["upstream.rev", "abc"], ["upstream.seen_rev", "abc"]]},
-    {"conf": [["upstream.rev", "abc"], ["upstream.seen_rev", "def"]]},
-    {"conf": [["upstream.path", " "], ["upstream.rev", "abc"]]},
-    {"conf": [["upstream.path", "/u"], ["upstream.seen_rev", "abc"]]},
-    {"conf": [["upstream.path", "/u"], ["upstream.rev", "0123456789abcdef"], ["upstream.seen_rev", "  "]]},
-    {"conf": []},
-    {"read": "absent"},
-    {"read": "unreadable"},
-    {"conf": [["upstream.path", "https://h/r.git"], ["upstream.rev", "한글리비전값열두글자넘는값"], ["upstream.seen_rev", "x"]]},
-]
-
 TOKEN_TEXTS = ["{{A}} {{B_C}} {{A}} {{a}} {{ A }} {{}} {{A1}} {{{X}}}", "", "{{Z}}\n{{Y}}"]
 
 RENDER_CASES = [
@@ -404,8 +391,6 @@ def run_all():
         row("same_model", conf, lambda: [list(item) for item in model_lint.lint_same_model(conf)])
     for text in RESTATED_TEXTS:
         row("restated", text, lambda: [list(pair) for pair in conf_lint._restated_conf_comments(text)])
-    for case in DRIFT_CASES:
-        row("adapter_drift", case, lambda: finding_list(run_drift(case)))
     for text in TOKEN_TEXTS:
         row("render_tokens", text, lambda: sorted(set(wiki_render_tokens(text))))
     for case in RENDER_CASES:
@@ -509,17 +494,6 @@ def run_scopes(case):
         return wiki_lint.lint_scopes(None)
 
 
-def run_drift(case):
-    def read(_home):
-        if case.get("read") == "absent":
-            return None
-        if case.get("read") == "unreadable":
-            raise conf_lint.LocalConfUnreadable("x")
-        return SimpleNamespace(values=dict(case["conf"]))
-    with patched((conf_lint, "_lint_local_conf_read", read)):
-        return conf_lint.lint_adapter_drift(None)
-
-
 def wiki_render_tokens(text):
     from pm_engine.app import render_lint
     return render_lint._RENDER_TOKEN_RE.findall(text)
@@ -594,7 +568,7 @@ TARGETS = [ticket_lint._find_cycles, ticket_lint.lint_dependencies, ticket_lint.
            wiki_lint._parse_adr_author, wiki_lint.lint_adr_lifecycle, wiki_lint.lint_adr_author, wiki_lint.lint_scopes,
            wiki_lint._adr_id_from_path, model_lint._lint_role_model, model_lint._lint_alias_sets,
            model_lint._lint_models_match, model_lint.lint_same_model, conf_lint._restated_conf_comments,
-           conf_lint.lint_adapter_drift, render_rules.render_skill_entry_notation, areas_lint.lint_areas_duplicate_repo,
+           render_rules.render_skill_entry_notation, areas_lint.lint_areas_duplicate_repo,
            codex_observation.scan_codex_observation_misses, codex_observation._codex_observation_identity,
            board_lint.cmd_lint]
 

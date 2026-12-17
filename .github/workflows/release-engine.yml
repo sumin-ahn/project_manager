@@ -1,0 +1,119 @@
+# 엔진 실행 파일 셋(Linux x86_64 musl, Windows x86_64, macOS arm64)과 SHA256SUMS 를 만들어 그 릴리즈에 붙인다 (R6-07, T-1154).
+# 깨우는 것은 `gh release create` 다(Release 객체가 있어야 올린다). 자산 이름에는 판이 없다(`latest/download` 로 받는다).
+# 자산은 덮어쓰지 않는다(`--clobber` 없음). SHA256SUMS 는 실행 파일 셋 뒤에 올린다. 일부만 올라가고 실패했으면 다시 돌리기 전에
+# 올라간 자산을 손으로 지운다(`gh release delete-asset <태그> <자산>`). 관리자 자산은 release-manager.yml 이 따로 올린다.
+name: release-engine
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write   # gh release upload
+
+defaults:
+  run:
+    shell: bash     # windows 러너도 같은 줄을 쓴다
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            exe: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: ".exe"
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            exe: ""
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      ASSET: pm-${{ matrix.target }}${{ matrix.exe }}
+    steps:
+      # 줄 끝을 바꾸지 않는 checkout — 넣는 출하 파일의 바이트가 세 OS 에서 같다. `.git` 이 있어야 빌드 정체(커밋)와 출하 목록이 돈다.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: line endings
+        run: |
+          converted=$(git ls-files --eol | awk '$2 == "w/crlf" && $0 !~ /eol=crlf/')
+          if [ -n "$converted" ]; then echo "$converted"; exit 1; fi
+      - run: rustup toolchain install
+      - run: rustup target add ${{ matrix.target }}
+      - name: build
+        run: |
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/pm"
+          cargo build --locked --release -p pm-cli --target ${{ matrix.target }}
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/pm${{ matrix.exe }}" "dist/$ASSET"
+      - name: identity and paths
+        run: |
+          got=$("dist/$ASSET" --version)
+          want="pm $TAG ($GITHUB_SHA)"
+          if [ "$got" != "$want" ]; then echo "정체 줄이 다르다: '$got' (기대 '$want', ENGINE_REV 가 태그와 같아야 한다)"; exit 1; fi
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          for path in "$GITHUB_WORKSPACE" "$cargo_home"; do
+            if grep -aqF "$path" "dist/$ASSET"; then echo "빌드 PC 경로가 실행 파일에 남았다: $path"; exit 1; fi
+          done
+          if [ "$RUNNER_OS" = Linux ]; then file "dist/$ASSET" | tee /dev/stderr | grep -q 'static'; fi
+      - name: install and entry scripts
+        run: |
+          home="$RUNNER_TEMP/home"
+          git config --global user.name release-check
+          git config --global user.email release-check@example.invalid
+          "dist/$ASSET" import --new "$home" --harness claude --fill manual
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmd //d //c "$(cygpath -w "$home")\\pm-config.cmd" status
+          else
+            sh "$home/pm-config.sh" status
+          fi
+          # file:// 거울에서 진입 스크립트가 고정 판을 받는다(네트워크 없이 받기·확인·교체 길을 돈다).
+          mirror="$RUNNER_TEMP/rel"
+          mkdir -p "$mirror/download/$TAG"
+          cp "dist/$ASSET" "$mirror/download/$TAG/$ASSET"
+          if command -v sha256sum >/dev/null; then hasher=sha256sum; else hasher='shasum -a 256'; fi
+          (cd "$mirror/download/$TAG" && $hasher "$ASSET" > SHA256SUMS)
+          if [ "$RUNNER_OS" = Windows ]; then url="file:///$(cygpath -m "$mirror")"; else url="file://$mirror"; fi
+          pin="$home/.project_manager/engine.pin"
+          sed -i.bak "s|^release=.*|release=$url|" "$pin" && rm "$pin.bak"
+          rm "$home/.project_manager/bin/pm${{ matrix.exe }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmd //d //c "$(cygpath -w "$home")\\pm-config.cmd" status
+            cmd //d //c "$(cygpath -w "$home")\\pm-update.cmd" --finish
+          else
+            sh "$home/pm-config.sh" status
+            sh "$home/pm-update.sh" --finish
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/${{ env.ASSET }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: sums
+        working-directory: dist
+        run: |
+          count=$(ls pm-* | wc -l)
+          if [ "$count" != 3 ]; then ls -la; echo "자산이 셋이 아니다: $count"; exit 1; fi
+          sha256sum pm-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: upload
+        working-directory: dist
+        run: |
+          gh release upload "$TAG" pm-* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"

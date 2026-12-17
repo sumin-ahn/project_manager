@@ -207,14 +207,14 @@ fn other_folder_clone_stays_clean_through_init_update_apply() {
     assert_eq!(rows, ["home"]);
     let check = lab.pm(&clone, &["board", "regression", "check", "--cwd", "."]);
     assert!(!check.out.contains("행이 둘 이상") && !check.err.contains("행이 둘 이상"), "{}\n{}", check.out, check.err);
-    let update = lab.pm(&clone, &["update"]);
+    let update = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     assert!(!update.err.contains("Traceback") && !update.err.contains("panicked"));
     assert_eq!(lab.status(&clone), "", "update 뒤");
     // 옛 init 이 쓴 빈 `project.name=` 줄이 있어도 갱신은 끝난다.
     let conf = read(&clone, CONF);
     write(&clone, CONF, &format!("{conf}project.name=\n"));
-    let again = lab.pm(&clone, &["update"]);
+    let again = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
     write(&clone, CONF, &conf);
     let applied = lab.pm(&clone, &["config", "apply"]);

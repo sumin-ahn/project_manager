@@ -166,6 +166,7 @@ impl Fx {
         };
         std::fs::create_dir_all(pm.join(".local")).unwrap();
         write(&pm.join("local.conf"), "identity.user=t\n");
+        common::write_engine_pin(&root);
         // board 저장소와 그 원격.
         for status in STATUS_DIRS {
             write(&board.join("tickets").join(status).join(".gitkeep"), "");

@@ -22,12 +22,14 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 4] = [
+const LISTED_LAUNCHES: [(&str, &str); 5] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
     ("hook_git_e2e.rs", "std::fs::copy(env!(\"CARGO_BIN_EXE_pm\")"),
+    // 설치가 홈 `bin/` 에 둔 실행 파일과 바이트를 맞댄다 — 띄우지 않는다(R6-07, `engine_dist.rs`).
+    ("engine_dist.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
 ];
 
 /// 자식이 받는 환경 — 물려받는 틀은 이 프로세스 환경 위에 명령이 덮은 값, 비우는 틀은 명령이 준 값만.

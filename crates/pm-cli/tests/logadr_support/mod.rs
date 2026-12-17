@@ -79,6 +79,7 @@ impl LHome {
         let root = tmp.0.join("proj");
         let home = LHome { tmp, root };
         home.write(".project_manager/install.json", "{}");
+        crate::common::write_engine_pin(&home.root);
         home.write(".project_manager/wiki/log/current.md", LOG_HEADER);
         std::fs::create_dir_all(home.path(".project_manager/.local")).unwrap();
         home
@@ -185,7 +186,7 @@ impl LHome {
         let mut argv: Vec<OsString> = vec!["pm".into(), "--home".into(), self.root.as_os_str().to_os_string()];
         argv.extend(args.iter().map(OsString::from));
         let env = self.env(extra);
-        let code = pm_cli::main_with(argv, cwd, &env, &out, clock, &real_git);
+        let code = pm_cli::main_with(argv, cwd, &env, &out, pm_cli::Input::closed(), clock, &real_git);
         out.flush();
         // `ExitCode` 는 값을 내주지 않는다 — 디버그 글의 숫자만 읽는다.
         let code = format!("{code:?}").chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();

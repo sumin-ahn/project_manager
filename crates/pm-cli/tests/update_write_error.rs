@@ -24,7 +24,7 @@ fn write_failure_names_the_target_path() {
         return;
     }
     let home = UpdateHome::new("update-write-error", CONF);
-    assert_eq!(home.pm(&["update"]).code, 0);
+    assert_eq!(home.pm(&["update", "--finish"]).code, 0);
     home.commit();
     let old = b"old skill\n";
     write(&home.path(SKILL), old);
@@ -36,7 +36,7 @@ fn write_failure_names_the_target_path() {
 
     let folder = home.path(".claude/skills/pm-bootstrap");
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(READ_ONLY_DIR)).unwrap();
-    let run = home.pm(&["update"]);
+    let run = home.pm(&["update", "--finish"]);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(WRITABLE_DIR)).unwrap();
     assert_eq!(run.code, 1, "{}{}", run.out, run.err);
     assert!(run.err.contains(SKILL), "{}", run.err);

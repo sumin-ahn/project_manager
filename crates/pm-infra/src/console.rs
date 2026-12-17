@@ -77,6 +77,41 @@ pub fn capture_codepage(os: Os, parent: Option<&str>, console_output_cp: u32) ->
     (os == Os::Windows && powershell_parent && convertible).then_some(console_output_cp)
 }
 
+/// 완료 자식에게 받아 가는 쪽 코드페이지를 물려주는 변수(Python 변수 이름 그대로). 값은 `<부모 pid>:cp<N>`.
+pub const INHERITED_CAPTURE_ENV: &str = "PM_CONSOLE_CAPTURE_ENCODING";
+const INHERITED_CODEPAGE_MARK: &str = ":cp";
+
+/// 물려받은 코드페이지 읽기(R6-07 설계 12장). Windows 이고 값의 pid 가 자기 부모 pid 와 같을 때만 그 코드페이지를 쓴다. 그 밖(값 없음,
+/// Windows 아님, 다른 부모)은 값을 보지 않는다. 꼴이 틀리거나 받는 코드페이지가 아니면 엔진 오류.
+pub fn inherited_capture(value: Option<&str>, own_parent_pid: u32, os: Os) -> Result<Option<u32>, pm_core::exit::EngineError> {
+    let Some(value) = value.filter(|_| os == Os::Windows) else { return Ok(None) };
+    let wrong = || pm_core::exit::EngineError::new("콘솔", format!("물려받은 출력 인코딩 값이 틀렸다: {value}"));
+    let (pid, codepage) = value.split_once(INHERITED_CODEPAGE_MARK).ok_or_else(wrong)?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(pid) || !digits(codepage) {
+        return Err(wrong());
+    }
+    if pid.parse::<u32>().map_err(|_| wrong())? != own_parent_pid {
+        return Ok(None);
+    }
+    let codepage: u32 = codepage.parse().map_err(|_| wrong())?;
+    let accepted = codepage != NO_CONSOLE_CODEPAGE && codepage != UTF8_CODEPAGE && PYTHON_CODEC_CODEPAGES.contains(&codepage);
+    if !accepted {
+        return Err(wrong());
+    }
+    Ok(Some(codepage))
+}
+
+/// 물려줄 값(`<자기 pid>:cp<N>`).
+pub fn inherited_capture_value(own_pid: u32, codepage: u32) -> String {
+    format!("{own_pid}{INHERITED_CODEPAGE_MARK}{codepage}")
+}
+
+/// 이 프로세스가 받아 가는 쪽 코드페이지를 골랐으면 자식에게 넣을 (이름, 값) 하나.
+pub fn inherited_capture_pairs(out: &crate::out::Out) -> Vec<(&'static str, String)> {
+    out.capture_codepage().map(|codepage| (INHERITED_CAPTURE_ENV, inherited_capture_value(std::process::id(), codepage))).into_iter().collect()
+}
+
 /// `text.encode(cp, errors="pm_translit")` — 통째로 바꿔 보고, 못 바꾼 글자가 있으면 글자마다 바꾸며 못 바꾸는 글자는
 /// 대체 표, 표에 없으면 `?`. `exact` 는 못 바꾼 글자가 있으면 None 을 돌려준다.
 pub fn encode_translit(text: &str, exact: &dyn Fn(&str) -> io::Result<Option<Vec<u8>>>) -> io::Result<Vec<u8>> {
@@ -440,5 +475,23 @@ mod tests {
         let mut sorted = PYTHON_CODEC_CODEPAGES;
         sorted.sort_unstable();
         assert_eq!(sorted, PYTHON_CODEC_CODEPAGES);
+    }
+
+    /// AT-005·Python `test_console_encoding.py` 물려받기 셋(바꿔 옮김): 바로 위 부모가 넘긴 값만 쓰고(Windows), 다른 부모·Windows 아님·값
+    /// 없음은 값을 보지 않는다. 꼴이 틀리거나 받는 코드페이지가 아니면 엔진 오류. 넘길 값은 자기 pid 로 다시 만든다.
+    #[test]
+    fn inherited_capture_reads_only_the_direct_parent() {
+        assert_eq!(inherited_capture(Some("41:cp949"), 41, Os::Windows).unwrap(), Some(949));
+        assert_eq!(inherited_capture(Some("41:cp949"), 42, Os::Windows).unwrap(), None);
+        assert_eq!(inherited_capture(Some("41:cp949"), 41, Os::Other).unwrap(), None);
+        assert_eq!(inherited_capture(Some("broken"), 41, Os::Other).unwrap(), None);
+        assert_eq!(inherited_capture(None, 41, Os::Windows).unwrap(), None);
+        for bad in ["41", "41:949", "x:cp949", "41:cpx", "41:cp", ":cp949", "41:cp65001", "41:cp0", "41:cp12345"] {
+            let error = inherited_capture(Some(bad), 41, Os::Windows).unwrap_err();
+            assert_eq!(error.detail, format!("물려받은 출력 인코딩 값이 틀렸다: {bad}"), "{bad}");
+        }
+        // 다른 부모가 넘긴 값은 코드페이지를 보지 않는다(받지 않는 코드페이지여도 오류가 아니다).
+        assert_eq!(inherited_capture(Some("7:cp65001"), 41, Os::Windows).unwrap(), None);
+        assert_eq!(inherited_capture_value(77, 949), "77:cp949");
     }
 }

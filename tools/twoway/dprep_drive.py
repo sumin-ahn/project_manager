@@ -12,6 +12,7 @@
 `DelegateError` 로 적는다(D12). 다른 예외는 구동기를 멈춘다(종료 1).
 """
 import sys
+import engine_pin
 
 sys.dont_write_bytecode = True
 import argparse
@@ -100,6 +101,7 @@ def make_home(folder: Path, environment: dict[str, str]) -> Path:
     write(board / "areas.md", AREAS_HEADER)
     write(home / ".project_manager" / ".local" / "worktree-leases.json", LEASES)
     write(home / ".gitignore", "work/\n.repos/\n.project_manager/board/\n.project_manager/.local/\n")
+    engine_pin.write_engine_pin(home)
     git(board, ["init", "-q"], environment)
     git(board, ["add", "-A"], environment)
     git(board, ["commit", "-q", "-m", "board init"], environment)

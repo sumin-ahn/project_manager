@@ -36,14 +36,14 @@ fn case_sensitive(home: &UpdateHome) -> bool {
 #[test]
 fn dropped_path_differing_only_in_case() {
     let home = UpdateHome::new("update-case-fold", CONF);
-    assert_eq!(home.pm(&["update"]).code, 0);
+    assert_eq!(home.pm(&["update", "--finish"]).code, 0);
     home.commit();
     let planned = std::fs::read(home.path(PLANNED)).unwrap();
     if case_sensitive(&home) {
         // 다른 파일: 기록과 같으면 지우고 알린다. 계획의 파일은 그대로다.
         write(&home.path(UPPER), b"old upper\n");
         record(&home, UPPER, b"old upper\n");
-        let run = home.pm(&["update"]);
+        let run = home.pm(&["update", "--finish"]);
         assert_eq!(run.code, 0, "{}", run.err);
         assert!(run.out.contains(&format!("  [delete] {}\n", rel_shown(UPPER))), "{}", run.out);
         assert!(!home.path(UPPER).exists());
@@ -52,7 +52,7 @@ fn dropped_path_differing_only_in_case() {
     } else {
         // 같은 파일로 열린다: 지우지 않고 알리지도 않으며 기록에서만 뺀다.
         record(&home, UPPER, &planned);
-        let run = home.pm(&["update"]);
+        let run = home.pm(&["update", "--finish"]);
         assert_eq!((run.code, run.out.as_str()), (0, "최신 — 변경 없음.\n"), "{}", run.err);
         assert_eq!(std::fs::read(home.path(PLANNED)).unwrap(), planned);
         assert!(!recorded(&home, UPPER));
@@ -61,7 +61,7 @@ fn dropped_path_differing_only_in_case() {
         let upper = ".claude/skills/pm-zzz/SKILL.md";
         write(&home.path(lower), b"zzz\n");
         record(&home, upper, b"zzz\n");
-        let run = home.pm(&["update"]);
+        let run = home.pm(&["update", "--finish"]);
         assert_eq!(run.code, 0, "{}", run.err);
         assert!(run.out.contains(&format!("    - {upper}\n")) && !run.out.contains("[delete]"), "{}", run.out);
         assert_eq!(std::fs::read(home.path(lower)).unwrap(), b"zzz\n");

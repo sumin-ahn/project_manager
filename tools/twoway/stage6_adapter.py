@@ -16,6 +16,7 @@
 홈에서 나오지 않아야 하고, 나오면 차이로 남는다).
 """
 import hashlib
+import engine_pin
 import json
 import os
 import re
@@ -63,6 +64,7 @@ def make_base(root: Path, kind: str, environment: dict[str, str]) -> None:
         extra = [*extra, "--board-remote", str(remote)]
     stage3.checked([sys.executable, "-B", str(REPO_ROOT / ".project_manager" / "tools" / "pm_import.py"), "--new", str(home),
                     *extra, "--from", str(REPO_ROOT)], root, environment)
+    engine_pin.write_engine_pin(home)
     # 설치 기록 둘은 추적하지 않는다 — Rust 쪽 사본만 기록을 바꿔 써도 두 판의 홈 `git.dirty` 가 같다.
     with (home / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as exclude:
         exclude.write(f"/{RECEIPT.as_posix()}\n/{BASELINE.as_posix()}\n")

@@ -299,7 +299,16 @@ pub fn write(dir: &Path, relpath: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// 대상 트리(`.git` 제외)의 경로와 바이트(링크는 `<link>` 와 링크 글, 폴더는 `<dir>`).
+/// 큰 파일(1MiB 초과)은 바이트 대신 길이와 sha256 표식으로 둔다 — 같음 판정은 그대로이고, 단언이 실패할 때 실패 글이 파일 바이트를 모두
+/// 찍어 수 GB 로 불지 않는다(설치된 홈의 실행 파일 사본).
+pub fn file_mark(bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.len() <= 1 << 20 {
+        return bytes;
+    }
+    format!("<file {} bytes sha256 {}>", bytes.len(), pm_core::sha256::sha256_hex(&bytes)).into_bytes()
+}
+
+/// 대상 트리(`.git` 제외)의 경로와 바이트(링크는 `<link>` 와 링크 글, 폴더는 `<dir>`, 큰 파일은 `file_mark`).
 pub fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(base: &Path, dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -317,7 +326,7 @@ pub fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
                 found.push((relpath, b"<dir>".to_vec()));
                 walk(base, &path, found);
             } else {
-                found.push((relpath, std::fs::read(&path).unwrap()));
+                found.push((relpath, file_mark(std::fs::read(&path).unwrap())));
             }
         }
     }
