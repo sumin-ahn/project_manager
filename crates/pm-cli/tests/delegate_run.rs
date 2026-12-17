@@ -826,3 +826,27 @@ fn opencode_wire_cleanup_failure_warns_and_keeps_the_reply() {
     assert_eq!(run.out, "판정: 통과\n- 없음\n");
     assert!(run.err.contains("삭제 실패"), "{}", run.err);
 }
+
+/// `test_dry_run_prompt_carries_three_absolute_values`, `test_dry_run_developer_role_has_no_reanchor_preamble`(R4-10 이 더함) — codex
+/// 읽기 역할의 dry-run 프롬프트에 검토 대상·실행 root·쓰기 경로 절대값과 `git -C <절대경로>` 예시가 실리고, developer 에는 그 머리말이
+/// 없다.
+#[test]
+fn dry_run_read_role_prompt_carries_the_reanchor_values() {
+    let home = DelegateHome::new("dry-reanchor");
+    let tree = home.flow.tree.display().to_string();
+    let prompt = home.flow.tree.join("prompt.md");
+    std::fs::write(&prompt, "임의 프롬프트 본문").unwrap();
+    let prompt = prompt.display().to_string();
+    let run = |role: &str| home.pm(&["--role", role, "--harness", "codex", "--model", "gpt-x", "--prompt-file", &prompt, "--cwd", &tree, "--dry-run"]);
+    let read = run("researcher");
+    assert_eq!(read.code, 0, "{}", read.err);
+    // 제품은 `--cwd` 를 `std::path::absolute` 로 풀어 찍고(Windows 에서는 구분자가 `\` 로 맞춰진다) 안내 명령의 자리를 실행 셸 규칙으로 채운다.
+    let shown = std::path::absolute(&home.flow.tree).unwrap().display().to_string();
+    let token = pm_core::shell_render::render_shell_token(pm_core::platform::Os::CURRENT, &shown);
+    assert!(read.out.contains(&shown), "{}", read.out);
+    assert!(read.out.contains("검토 대상이 아니다") && read.out.contains("이 프로세스의 실행 root(-C):") && read.out.contains("쓰기 가능 임시 경로:"), "{}", read.out);
+    assert!(read.out.contains(&format!("git -C {token} diff --cached")) && read.out.contains(&format!("git -C {token} rev-parse HEAD")), "{}", read.out);
+    let write = run("developer");
+    assert_eq!(write.code, 0, "{}", write.err);
+    assert!(!write.out.contains("검토 대상이 아니다") && !write.out.contains("[격리 실행 좌표 — 엔진 값]"), "{}", write.out);
+}

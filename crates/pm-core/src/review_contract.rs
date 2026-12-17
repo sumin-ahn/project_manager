@@ -7,7 +7,7 @@
 
 use crate::delegate_errors::DelegateError;
 use crate::delegate_prompt_rules::pm_review_fix_scope_notice;
-use crate::delegate_run_rules::{contract_repo_paths, contract_target_path, is_architect_test_id};
+use crate::delegate_run_rules::{contract_target_path, is_architect_test_id};
 use crate::exit::EngineError;
 use crate::review::{
     assert_verify_command_shape, exact_keys, nonempty_string, expected_match, json_blocks, malformed,
@@ -366,18 +366,6 @@ pub fn contract_test_requirement(value: &str, field: &str, required: bool) -> Re
         Some(target) => ContractTestRequirement::Changed(target),
         None => ContractTestRequirement::Location,
     })
-}
-
-/// `_contract_changed_paths(value, changed_paths)` — 계약 산문의 경로 낱말 가운데 이번 diff 의 바뀐 경로와 같은 것(나온 차례, 겹침
-/// 없이).
-pub fn contract_changed_paths<'a>(value: &'a str, changed_paths: &BTreeSet<String>) -> Vec<&'a str> {
-    let mut paths: Vec<&str> = Vec::new();
-    for path in contract_repo_paths(value) {
-        if changed_paths.contains(path) && !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
-    paths
 }
 
 // ── architect 시험 계약 ──────────────────────────────────────────────────
@@ -1034,29 +1022,6 @@ mod tests {
             ContractTestRequirement::Existing(target("tests/test_existing.py", true))
         );
         assert!(contract_target("existing: tests/test_existing.py", field, true).is_err());
-    }
-
-    /// `test_t1017_contract_changed_paths_reads_only_changed_names`.
-    #[test]
-    fn t1017_contract_changed_paths_reads_only_changed_names() {
-        let changed: BTreeSet<String> =
-            ["CHANGELOG.md", "src/implementation.py", "tests/test_existing.py"].iter().map(|path| path.to_string()).collect();
-        assert_eq!(
-            contract_changed_paths("CHANGELOG.md:27 · src/implementation.py:entry · src/other.py · CHANGELOG.md:28", &changed),
-            ["CHANGELOG.md", "src/implementation.py"]
-        );
-        for word in [
-            "v1.8.3",
-            "e.g.",
-            "3.14",
-            "example.com",
-            "subprocess.run",
-            "test_existing.py:3",
-            "/home/u/repo/CHANGELOG.md:27",
-            "C:\\work\\repo\\CHANGELOG.md:27",
-        ] {
-            assert!(contract_changed_paths(&format!("{word} 문구 정정"), &changed).is_empty(), "{word}");
-        }
     }
 
     /// `test_contract_target_binds_only_the_first_token`.

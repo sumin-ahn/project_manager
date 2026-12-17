@@ -340,3 +340,81 @@ fn non_string_field_placeholders_are_zero_across_every_seeded_skeleton() {
     assert!(matches!(confirmation_payload.get("round"), Some(JValue::Int(_))));
     assert!(matches!(confirmation_payload.get("version"), Some(JValue::Int(_))));
 }
+
+// ── 판정 빈 양식을 내지 않는 라운드(R4-10 이 더함, Python `test_pm_delegate_rounds.py` 의 왕복 몫) ──
+// Python 은 board 에 라운드를 깔고 읽는다. 여기서는 라운드 값을 직접 만든다(돌려받기 검사를 거치지 않은 board 상태와 같은 입력).
+
+/// 확인 행을 단 리뷰 라운드(finding `ids`, 확인 `confirmed`).
+fn review_text_with(ids: &[&str], confirmed: &[&str]) -> String {
+    let must_fix: Vec<String> = ids.iter().map(|id| format!("- {id}")).collect();
+    let findings: Vec<String> = ids.iter().map(|id| finding(id)).collect();
+    let confirmations: Vec<String> = confirmed.iter().map(|id| format!("{{\"id\":\"{id}\",\"status\":\"resolved\",\"evidence\":\"{id} 다시 잼\"}}")).collect();
+    let listed = if must_fix.is_empty() { "- 없음".to_string() } else { must_fix.join("\n") };
+    let verdict = if ids.is_empty() { "통과" } else { "반려" };
+    format!(
+        "## 리뷰 (code-reviewer · 2026-08-21)\n\n## must-fix\n{listed}\n\n## 판정\n판정: {verdict}\n\n```{PM_REVIEW_BLOCK}\n{{\"version\":3,\"findings\":[{}],\"confirmations\":[{}]}}\n```\n",
+        findings.join(","),
+        confirmations.join(",")
+    )
+}
+
+fn refusal(spec: &str, rounds: &[Round], ordinal: u64) -> String {
+    match render_pm_review_disposition_template(spec, rounds, Some(ordinal), None) {
+        Err(error) => error.message().to_string(),
+        Ok(text) => panic!("빈 양식을 냈다: {text}"),
+    }
+}
+
+/// `test_disposition_template_emits_no_skeleton_for_a_redeclaring_round`, `test_disposition_template_emits_no_skeleton_when_every_finding_is_refused`
+/// — 앞 라운드의 ID 를 다시 낸 라운드에는(일부·전부) 판정 빈 양식을 내지 않는다.
+#[test]
+fn redeclaring_round_gets_no_disposition_skeleton() {
+    let first = round(1, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-001"], &[]), false);
+    for ids in [&["F-001", "F-002"][..], &["F-001"]] {
+        let rounds = vec![first.clone(), round(2, INTERNAL_REVIEW_ROLE, &review_text_with(ids, &[]), false)];
+        let message = refusal("", &rounds, 2);
+        assert!(message.contains("판정 빈 양식을 내지 않습니다: F-001(티켓 전역 재선언)"), "{message}");
+        assert!(!message.contains("F-002"), "{message}");
+    }
+}
+
+/// `test_disposition_template_emits_no_skeleton_for_a_self_confirming_round` — 같은 라운드가 자기 finding 을 확인하면 빈 양식이 없고,
+/// 판정 범위도 그 라운드를 malformed 로 막는다.
+#[test]
+fn self_confirming_round_gets_no_disposition_skeleton() {
+    let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-001", "F-002"], &["F-001"]), false)];
+    let message = refusal("", &rounds, 1);
+    assert!(message.contains("판정 빈 양식을 내지 않습니다: F-001(같은 라운드 자기-확인)"), "{message}");
+    assert!(!message.contains("F-002"), "{message}");
+    assert!(parse_pm_review_accepted("", &rounds).is_err());
+}
+
+/// `test_disposition_template_skeleton_is_accepted_by_review_accepted`, `test_clean_confirmation_round_skeleton_is_still_accepted_by_review_accepted`
+/// — 빈 양식대로 채운 판정은 수락 판정이 그대로 받고, 앞 ID 를 확인으로만 참조한 깨끗한 확인 라운드도 같다.
+#[test]
+fn filled_skeletons_are_accepted() {
+    let first = round(1, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-001", "F-002"], &[]), false);
+    let rendered = render_pm_review_disposition_template("", std::slice::from_ref(&first), Some(1), None).unwrap();
+    let filled = rendered.replace(DECISION_PLACEHOLDER, "accepted").replace("\"reason\":\"\"", "\"reason\":\"근거\"").replace("\"scope\":\"\"", "\"scope\":\"범위\"");
+    let accepted = parse_pm_review_accepted(&filled, std::slice::from_ref(&first)).unwrap();
+    let ids: Vec<&str> = accepted.accepted.iter().map(|(finding, _)| finding.id.as_str()).collect();
+    assert_eq!(ids, ["F-001", "F-002"]);
+    let rounds = vec![first, round(2, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-003"], &["F-001"]), false)];
+    let second = render_pm_review_disposition_template(&filled, &rounds, Some(2), None).unwrap();
+    assert!(second.contains("F-003"), "{second}");
+}
+
+/// `test_the_two_refused_shapes_map_to_distinct_parser_branches` — 재선언과 자기 확인은 판정 범위의 서로 다른 malformed 갈래다.
+#[test]
+fn two_refused_shapes_are_distinct_branches() {
+    let rounds = vec![
+        round(1, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-007"], &[]), false),
+        round(2, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-007"], &["F-007"]), false),
+    ];
+    let redeclared = parse_pm_review_accepted("", &rounds).unwrap_err().message;
+    assert!(redeclared.contains("티켓 안 finding ID 재선언: F-007"), "{redeclared}");
+    let own = vec![round(1, INTERNAL_REVIEW_ROLE, &review_text_with(&["F-008"], &["F-008"]), false)];
+    let confirmed = parse_pm_review_accepted("", &own).unwrap_err().message;
+    assert!(!confirmed.contains("재선언"), "{confirmed}");
+    assert_ne!(redeclared, confirmed);
+}

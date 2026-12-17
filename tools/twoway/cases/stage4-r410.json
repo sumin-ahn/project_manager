@@ -1,0 +1,2779 @@
+[
+ {
+  "name": "A",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "mkdir",
+    "plaindir"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "A01",
+    "args": [
+     "lint"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A02",
+    "args": [
+     "lint",
+     "--x"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A03",
+    "args": [
+     "lint",
+     "extra"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A05",
+    "args": [
+     "raw"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A06",
+    "args": [
+     "raw",
+     "--limit",
+     "0"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A07",
+    "args": [
+     "raw",
+     "--limit",
+     "abc"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A08",
+    "args": [
+     "raw",
+     "--limit",
+     "-3"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A09",
+    "args": [
+     "raw",
+     "close"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A10",
+    "args": [
+     "raw",
+     "close",
+     "nosuch"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A11",
+    "args": [
+     "rounds"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A12",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-gen"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A13",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "bad",
+     "--pm-verified"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A14",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-gen",
+     "--pm-verified",
+     "--slot",
+     "1"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A15",
+    "args": [
+     "rounds",
+     "other"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A16",
+    "args": [
+     "review"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A17",
+    "args": [
+     "review",
+     "accepted"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A18",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0002",
+     "--cluster",
+     "C-gen"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A19",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "bad"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A20",
+    "args": [
+     "review",
+     "accepted",
+     "--cluster",
+     "bad"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A21",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0002",
+     "--reviewer-role",
+     "x"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A22",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0002",
+     "--round",
+     "abc"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A23",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0002",
+     "--ordinal",
+     "x"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A24",
+    "args": [
+     "ticket"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A25",
+    "args": [
+     "ticket",
+     "prepare",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A26",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "researcher",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A27",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "bad",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A28",
+    "args": [
+     "ticket",
+     "prepare",
+     "--cluster",
+     "bad",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A29",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "code-reviewer",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A30",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--focus",
+     "f",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A32",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--tier",
+     "x",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A33",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "rel.md",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A34",
+    "args": [
+     "ticket",
+     "copies",
+     "--ticket",
+     "bad"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A35",
+    "args": [
+     "ticket",
+     "copies"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A36",
+    "args": [
+     "ticket",
+     "abandon",
+     "--copy",
+     "/x.md",
+     "--cwd",
+     "{slot}",
+     "--assume-dead",
+     "--superseded-by",
+     "x"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A37",
+    "args": [
+     "changelog"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A38",
+    "args": [
+     "changelog",
+     "material"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A39",
+    "args": [
+     "changelog",
+     "other"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A40",
+    "args": [
+     "foo"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A41",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "relative/x"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A42",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{tmp}/nonexistent"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A43",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{tmp}/plaindir"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A44",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "/"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A45",
+    "args": [
+     "ticket",
+     "copies",
+     "--uncollected",
+     "--ticket",
+     "T-0002"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A46",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0099"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A47",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0003"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A48",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0002"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A49",
+    "args": [
+     "review",
+     "accepted",
+     "--cluster",
+     "C-gen"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A50",
+    "args": [
+     "review",
+     "accepted",
+     "--cluster",
+     "C-none"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A51",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "v0"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A52",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-gen",
+     "--pm-verified"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A53",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-gen",
+     "--pm-verified",
+     "--task",
+     "t1"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A54",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-none",
+     "--pm-verified"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A56",
+    "args": [
+     "raw",
+     "--lim",
+     "2"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A57",
+    "args": [
+     "ticket",
+     "prepare",
+     "--tick",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A58",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0002"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "A59",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0002"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   }
+  ]
+ },
+ {
+  "name": "A04",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "rc_only": true,
+  "steps": [
+   {
+    "name": "A04",
+    "args": [
+     "lint",
+     "--help"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "B01",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m",
+   "delegate.enabled=false"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B01",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B03",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m",
+   "delegate.enabled="
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B03",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B04",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B04",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "B05",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B05",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B06",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B06",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B07",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B07",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B08",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B08",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B09",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card",
+    "architect.md",
+    "model: sonnet"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B09",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B10",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card",
+    "architect.md",
+    "model: opus"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B10",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B11",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card",
+    "architect.md",
+    "model: \"{{DELEGATE_MODEL_ARCHITECT}}\""
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B11",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B12",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card",
+    "architect.md",
+    ""
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B12",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B14",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card_text",
+    "architect.md",
+    "no frontmatter\n"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B14",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B15",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B15",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1",
+     "CODEX_THREAD_ID": "t"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B17",
+  "conf": [
+   "delegate.developer.harness=opencode",
+   "delegate.developer.model=ollama/x"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B17",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "developer",
+     "--tier",
+     "hard",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B18",
+  "conf": [
+   "delegate.developer.hard.harness=claude",
+   "delegate.developer.hard.model=opus"
+  ],
+  "setup": [
+   [
+    "card",
+    "developer-hard.md",
+    "model: opus"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B18",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "developer",
+     "--tier",
+     "hard",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B26",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.enabled=false"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B26",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B28",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card",
+    "architect.md",
+    "model: sonnet\nmodel: opus"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B28",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B29",
+  "conf": [
+   "delegate.architect.harness=claude",
+   "delegate.architect.model=sonnet"
+  ],
+  "setup": [
+   [
+    "card",
+    "architect.md",
+    "model: 5"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "B29",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B31",
+  "conf": [
+   "delegate.researcher.harness=claude",
+   "delegate.researcher.model=sonnet"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B31",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CLAUDECODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B32",
+  "conf": [
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x"
+  ],
+  "setup": [],
+  "steps": [
+   {
+    "name": "B32",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   }
+  ]
+ },
+ {
+  "name": "B4x",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "steps": [
+   {
+    "name": "B40",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0002",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "B41",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "{copy:B40}",
+     "--cwd",
+     "{slot}"
+    ],
+    "exclude": "D5"
+   },
+   {
+    "name": "fill40",
+    "append": "B40",
+    "text": "\n채운 설계 산출\n"
+   },
+   {
+    "name": "B42",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "{copy:B40}",
+     "--cwd",
+     "{slot}"
+    ],
+    "exclude": "D5"
+   },
+   {
+    "name": "B43",
+    "args": [
+     "ticket",
+     "copies"
+    ]
+   },
+   {
+    "name": "B47",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0001",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "CODEX_THREAD_ID": "t"
+    }
+   },
+   {
+    "name": "B48",
+    "args": [
+     "ticket",
+     "abandon",
+     "--copy",
+     "{copy:B47}",
+     "--cwd",
+     "{slot}"
+    ]
+   },
+   {
+    "name": "B49",
+    "args": [
+     "ticket",
+     "abandon",
+     "--copy",
+     "{copy:B47}",
+     "--cwd",
+     "{slot}",
+     "--assume-dead"
+    ]
+   },
+   {
+    "name": "B50",
+    "args": [
+     "ticket",
+     "abandon",
+     "--copy",
+     "{copy:B47}",
+     "--cwd",
+     "{slot}",
+     "--assume-dead"
+    ]
+   },
+   {
+    "name": "B51",
+    "args": [
+     "ticket",
+     "copies",
+     "--ticket",
+     "T-0001"
+    ]
+   },
+   {
+    "name": "B46",
+    "args": [
+     "ticket",
+     "copies",
+     "--uncollected"
+    ]
+   },
+   {
+    "name": "B52",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "{copy:B40}",
+     "--cwd",
+     "{slot}"
+    ],
+    "exclude": "R4-08 다시 돌려받기 글"
+   },
+   {
+    "name": "B53",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "{slot}/nope.md",
+     "--cwd",
+     "{slot}"
+    ]
+   },
+   {
+    "name": "B54",
+    "args": [
+     "ticket",
+     "abandon",
+     "--copy",
+     "{copy:B47}",
+     "--cwd",
+     "{slot}",
+     "--assume-dead",
+     "--superseded-by",
+     "1",
+     "--discard-reason",
+     "x"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "C",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "raw",
+    [
+     {
+      "id": "done1",
+      "file": "pm_delegate_codex_1_11111111111111111111111111111111.txt",
+      "finished": true
+     },
+     {
+      "id": "open1",
+      "file": "pm_delegate_codex_1_22222222222222222222222222222222.txt",
+      "role": "architect"
+     },
+     {
+      "id": "alive1",
+      "file": "pm_delegate_codex_1_33333333333333333333333333333333.txt",
+      "pid": "{pid}"
+     },
+     {
+      "id": "old1",
+      "file": "pm_delegate_codex_1_44444444444444444444444444444444.txt",
+      "started": "2020-01-01T00:00:00.000000+00:00"
+     },
+     {
+      "id": "rev1",
+      "file": "additional_reviewer_1_55555555555555555555555555555555.txt",
+      "dir": "review",
+      "surface": "additional-reviewer",
+      "harness": "claude",
+      "role": "additional-reviewer"
+     }
+    ]
+   ],
+   [
+    "orphan",
+    "delegate",
+    "pm_delegate_codex_9_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+    "orphan"
+   ],
+   [
+    "orphan",
+    "review",
+    "additional_reviewer_9_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt",
+    "orph"
+   ],
+   [
+    "orphan",
+    "delegate",
+    "T-0001-note.md",
+    "not engine"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "C01",
+    "args": [
+     "raw"
+    ]
+   },
+   {
+    "name": "C02",
+    "args": [
+     "raw",
+     "--unfinished"
+    ]
+   },
+   {
+    "name": "C03",
+    "args": [
+     "raw",
+     "--limit",
+     "1"
+    ]
+   },
+   {
+    "name": "C04",
+    "args": [
+     "raw",
+     "--output-dir",
+     "{tmp}/nope"
+    ]
+   },
+   {
+    "name": "C05",
+    "args": [
+     "raw",
+     "close",
+     "done1"
+    ]
+   },
+   {
+    "name": "C06",
+    "args": [
+     "raw",
+     "close",
+     "alive1"
+    ]
+   },
+   {
+    "name": "C08",
+    "args": [
+     "raw",
+     "close",
+     "open1",
+     "open1"
+    ]
+   },
+   {
+    "name": "C09",
+    "args": [
+     "raw",
+     "close",
+     "old1"
+    ]
+   },
+   {
+    "name": "C10",
+    "args": [
+     "raw",
+     "close",
+     "alive1",
+     "--force",
+     "--note",
+     "수동"
+    ]
+   },
+   {
+    "name": "C11",
+    "args": [
+     "raw",
+     "close",
+     "rev1",
+     "nosuch"
+    ]
+   },
+   {
+    "name": "C12",
+    "args": [
+     "raw",
+     "close",
+     "--output-dir",
+     "rel",
+     "x"
+    ]
+   },
+   {
+    "name": "C13",
+    "args": [
+     "raw"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "C14",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "orphan",
+    "",
+    "raw_outputs.json",
+    "{broken"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "C14",
+    "args": [
+     "raw"
+    ],
+    "exclude": "R4-03 원인 줄"
+   },
+   {
+    "name": "C15",
+    "args": [
+     "raw",
+     "close",
+     "x"
+    ],
+    "exclude": "R4-03 원인 줄"
+   }
+  ]
+ },
+ {
+  "name": "C20",
+  "conf": [
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=opencode",
+   "delegate.code-reviewer.model=p/m"
+  ],
+  "steps": [
+   {
+    "name": "C20",
+    "args": [
+     "lint"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "C21",
+  "conf": [
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x"
+  ],
+  "steps": [
+   {
+    "name": "C21",
+    "args": [
+     "lint"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "C22",
+  "conf": [],
+  "setup": [
+   [
+    "conf_bytes",
+    "ff0a"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "C22",
+    "args": [
+     "lint"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "bind_cluster"
+   ],
+   [
+    "review",
+    "T-0001",
+    {}
+   ],
+   [
+    "review",
+    "T-0002",
+    {
+     "ids": [
+      "F-001",
+      "F-002"
+     ],
+     "missing": true
+    }
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D01",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0001"
+    ]
+   },
+   {
+    "name": "D02",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0001"
+    ]
+   },
+   {
+    "name": "D03",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0001"
+    ]
+   },
+   {
+    "name": "D04",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0002"
+    ]
+   },
+   {
+    "name": "D06",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0001",
+     "--ordinal",
+     "1"
+    ]
+   },
+   {
+    "name": "D07",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0001",
+     "--reviewer-role",
+     "additional-reviewer"
+    ]
+   },
+   {
+    "name": "D08",
+    "args": [
+     "review",
+     "accepted",
+     "--cluster",
+     "C-two"
+    ]
+   },
+   {
+    "name": "D09",
+    "args": [
+     "review",
+     "verify-template",
+     "--cluster",
+     "C-two"
+    ]
+   },
+   {
+    "name": "D16",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0001",
+     "--round",
+     "2"
+    ]
+   },
+   {
+    "name": "D17",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0001",
+     "--round",
+     "5"
+    ]
+   },
+   {
+    "name": "D10",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified"
+    ]
+   },
+   {
+    "name": "D11",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified",
+     "--task",
+     "t1"
+    ]
+   },
+   {
+    "name": "D12",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified",
+     "--task",
+     "t1",
+     "--repo",
+     "code",
+     "--slot",
+     "1"
+    ]
+   },
+   {
+    "name": "D13",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0001"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D14",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "bind_cluster"
+   ],
+   [
+    "review",
+    "T-0001",
+    {}
+   ],
+   [
+    "review",
+    "T-0002",
+    {
+     "clean": true
+    }
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D14",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified",
+     "--task",
+     "t1"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D15",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "bind_cluster"
+   ],
+   [
+    "review",
+    "T-0001",
+    {
+     "expected": "no-such-text"
+    }
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D15",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified",
+     "--task",
+     "t1"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D18",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "open_cluster"
+   ],
+   [
+    "review",
+    "T-0001",
+    {}
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D18",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified",
+     "--task",
+     "t1"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D19",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "bind_cluster"
+   ],
+   [
+    "review",
+    "T-0001",
+    {}
+   ],
+   [
+    "slot_branch",
+    "other"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D19",
+    "args": [
+     "rounds",
+     "resolve",
+     "--cluster",
+     "C-two",
+     "--pm-verified",
+     "--task",
+     "t1",
+     "--repo",
+     "code",
+     "--slot",
+     "1"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D20",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "review",
+    "T-0001",
+    {
+     "gap": true
+    }
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D20",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0001"
+    ]
+   },
+   {
+    "name": "D21",
+    "args": [
+     "review",
+     "verify-template",
+     "--ticket",
+     "T-0001"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "D25",
+  "conf": [
+   "delegate.architect.harness=codex",
+   "delegate.architect.model=gpt-x",
+   "delegate.developer.harness=codex",
+   "delegate.developer.model=gpt-x",
+   "delegate.code-reviewer.harness=codex",
+   "delegate.code-reviewer.model=gpt-x",
+   "delegate.researcher.harness=opencode",
+   "delegate.researcher.model=prov/m"
+  ],
+  "setup": [
+   [
+    "review",
+    "T-0001",
+    {
+     "disposed": false
+    }
+   ]
+  ],
+  "steps": [
+   {
+    "name": "D25",
+    "args": [
+     "review",
+     "accepted",
+     "--ticket",
+     "T-0001"
+    ]
+   },
+   {
+    "name": "D26",
+    "args": [
+     "review",
+     "disposition-template",
+     "--ticket",
+     "T-0001"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E",
+  "conf": [
+   "upstream.path={src}"
+  ],
+  "setup": [
+   [
+    "done",
+    "T-0007",
+    "'2099-01-01T00:00:00+00:00'",
+    "\n# 제목\n\n## 목표\n새 명령 신설과 옛 옵션 폐지.\n- 채택자는 마이그레이션이 필요 없다\n\n## 결정\n- 기본값 교체\n- 결함 고침\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"
+   ],
+   [
+    "done",
+    "T-0008",
+    "2098-06-01T00:00:00Z",
+    "\n# 제목\n\n## 목표\n새 명령 신설과 옛 옵션 폐지.\n- 채택자는 마이그레이션이 필요 없다\n\n## 결정\n- 기본값 교체\n- 결함 고침\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"
+   ],
+   [
+    "done",
+    "T-0009",
+    "'2000-01-01T00:00:00+00:00'",
+    "\n# 제목\n\n## 목표\n새 명령 신설과 옛 옵션 폐지.\n- 채택자는 마이그레이션이 필요 없다\n\n## 결정\n- 기본값 교체\n- 결함 고침\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "E01",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   },
+   {
+    "name": "E04",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "no-such-rev"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E06",
+  "conf": [
+   "upstream.path={src}"
+  ],
+  "setup": [
+   [
+    "done",
+    "T-0007",
+    "2099-01-01",
+    "\n# 제목\n\n## 목표\n새 명령 신설과 옛 옵션 폐지.\n- 채택자는 마이그레이션이 필요 없다\n\n## 결정\n- 기본값 교체\n- 결함 고침\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "E06",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E07",
+  "conf": [
+   "upstream.path={src}"
+  ],
+  "setup": [
+   [
+    "done",
+    "T-0007",
+    "'not a time'",
+    "\n# 제목\n\n## 목표\n새 명령 신설과 옛 옵션 폐지.\n- 채택자는 마이그레이션이 필요 없다\n\n## 결정\n- 기본값 교체\n- 결함 고침\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "E07",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E08",
+  "conf": [
+   "upstream.path={src}"
+  ],
+  "setup": [
+   [
+    "done",
+    "T-0007",
+    "'2099-01-01T00:00:00+00:00'",
+    "\n# 제목\n\n## 목표\nx\n"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "E08",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E09",
+  "conf": [],
+  "steps": [
+   {
+    "name": "E09",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E10",
+  "conf": [
+   "upstream.path=nope"
+  ],
+  "steps": [
+   {
+    "name": "E10",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "E11",
+  "conf": [
+   "upstream.path=../src"
+  ],
+  "setup": [
+   [
+    "done",
+    "T-0007",
+    "'2099-01-01T00:00:00+00:00'",
+    "\n# 제목\n\n## 목표\n새 명령 신설과 옛 옵션 폐지.\n- 채택자는 마이그레이션이 필요 없다\n\n## 결정\n- 기본값 교체\n- 결함 고침\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "E11",
+    "args": [
+     "changelog",
+     "material",
+     "--since",
+     "HEAD"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "F",
+  "conf": [
+   "runtime.py=python3"
+  ],
+  "setup": [
+   [
+    "lister",
+    "codex",
+    "{\"models\": [{\"slug\": \"gpt-a\"}, {\"slug\": \"gpt-b\"}]}",
+    0
+   ],
+   [
+    "lister",
+    "opencode",
+    "{\"data\": [{\"providerID\": \"p\", \"id\": \"m1\", \"variants\": [{\"id\": \"high\"}], \"limit\": {\"context\": 1}}]}",
+    0
+   ]
+  ],
+  "steps": [
+   {
+    "name": "F01",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "claude",
+     "--json"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F02",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex",
+     "--json"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F03",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "opencode",
+     "--json"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F04",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "Claude",
+     "--json"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F05",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F10",
+    "args": [
+     "delegate",
+     "models",
+     "--json"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F11",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "gemini",
+     "--json"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F12",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex",
+     "--json",
+     "--x"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F20",
+    "args": [
+     "status",
+     "--json",
+     "--with-board"
+    ],
+    "tool": "config",
+    "board_only": true
+   },
+   {
+    "name": "F21",
+    "args": [
+     "status",
+     "--with-board"
+    ],
+    "tool": "config"
+   },
+   {
+    "name": "F22",
+    "args": [
+     "status",
+     "--with-board",
+     "--with-remote"
+    ],
+    "tool": "config"
+   }
+  ]
+ },
+ {
+  "name": "F06",
+  "conf": [],
+  "rc_only": true,
+  "steps": [
+   {
+    "name": "F06",
+    "args": [
+     "delegate"
+    ],
+    "tool": "config"
+   }
+  ]
+ },
+ {
+  "name": "F13",
+  "conf": [],
+  "setup": [
+   [
+    "lister",
+    "codex",
+    "{\"models\": []}",
+    0
+   ]
+  ],
+  "steps": [
+   {
+    "name": "F13",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex",
+     "--json"
+    ],
+    "tool": "config"
+   }
+  ]
+ },
+ {
+  "name": "F14",
+  "conf": [],
+  "setup": [
+   [
+    "lister",
+    "codex",
+    "not json",
+    0
+   ]
+  ],
+  "steps": [
+   {
+    "name": "F14",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex",
+     "--json"
+    ],
+    "tool": "config"
+   }
+  ]
+ },
+ {
+  "name": "F15",
+  "conf": [],
+  "setup": [
+   [
+    "lister",
+    "codex",
+    "",
+    4
+   ]
+  ],
+  "steps": [
+   {
+    "name": "F15",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex",
+     "--json"
+    ],
+    "tool": "config"
+   }
+  ]
+ },
+ {
+  "name": "F16",
+  "conf": [],
+  "steps": [
+   {
+    "name": "F16",
+    "args": [
+     "delegate",
+     "models",
+     "--harness",
+     "codex",
+     "--json"
+    ],
+    "tool": "config"
+   }
+  ]
+ },
+ {
+  "name": "G",
+  "conf": [
+   "delegate.architect.harness=opencode",
+   "delegate.architect.model=p/m",
+   "delegate.developer.harness=opencode",
+   "delegate.developer.model=p/m",
+   "delegate.code-reviewer.harness=opencode",
+   "delegate.code-reviewer.model=p/m"
+  ],
+  "setup": [
+   [
+    "bind_cluster"
+   ]
+  ],
+  "steps": [
+   {
+    "name": "G01",
+    "args": [
+     "ticket",
+     "prepare",
+     "--cluster",
+     "C-two",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   },
+   {
+    "name": "fillG01",
+    "append": "G01",
+    "text": "\n설계 산출.\n"
+   },
+   {
+    "name": "G02",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "{run_dir:G01}",
+     "--cwd",
+     "{slot}"
+    ],
+    "exclude": "D5"
+   },
+   {
+    "name": "G06",
+    "args": [
+     "ticket",
+     "prepare",
+     "--cluster",
+     "C-two",
+     "--role",
+     "developer",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   },
+   {
+    "name": "fillG06",
+    "append": "G06",
+    "text": "\n구현 산출.\n"
+   },
+   {
+    "name": "G07",
+    "args": [
+     "ticket",
+     "collect",
+     "--copy",
+     "{run_dir:G06}",
+     "--cwd",
+     "{slot}"
+    ],
+    "exclude": "D5"
+   },
+   {
+    "name": "work",
+    "commit_slot": "y.py"
+   },
+   {
+    "name": "G05",
+    "args": [
+     "ticket",
+     "prepare",
+     "--cluster",
+     "C-two",
+     "--role",
+     "code-reviewer",
+     "--focus",
+     "{tmp}/nope.md",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   },
+   {
+    "name": "G03",
+    "args": [
+     "ticket",
+     "prepare",
+     "--cluster",
+     "C-two",
+     "--role",
+     "code-reviewer",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   },
+   {
+    "name": "G04",
+    "args": [
+     "ticket",
+     "prepare",
+     "--ticket",
+     "T-0001",
+     "--role",
+     "architect",
+     "--cwd",
+     "{slot}"
+    ],
+    "env": {
+     "OPENCODE": "1"
+    }
+   },
+   {
+    "name": "G08",
+    "args": [
+     "ticket",
+     "copies"
+    ]
+   }
+  ]
+ }
+]

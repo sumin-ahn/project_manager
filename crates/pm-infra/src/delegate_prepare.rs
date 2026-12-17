@@ -1079,4 +1079,78 @@ mod tests {
             assert!(!plan.path.parent().unwrap().exists());
         }
     }
+
+    /// 놓기(대체 선언·폐기 사유 선택)를 실패 주입과 함께 부른다.
+    fn abandon_declared(flow: &Flow, copy: &Path, superseded_by: Option<u64>, fault: Fault) -> Called<Result<TicketAbandonResult, CopyError>> {
+        flow.call(None, |ctx| {
+            let cwd = CopyCwd::resolve(ctx, &flow.tree)?;
+            abandon_ticket_copy_with(ctx, &AbandonRequest { copy, cwd: &cwd, assume_dead: true, superseded_by, discard_reason: None }, fault)
+        })
+    }
+
+    /// architect 사본(순번 1)을 준비하고 board 에 순번 2 를 손으로 둬 중간 순번으로 만든다.
+    fn middle_architect(flow: &Flow) -> pm_core::delegate_rounds::TicketCopyPlan {
+        let plan = flow.prepare("T-0001", "architect").value.unwrap();
+        std::fs::write(flow.rounds_dir("T-0001").join("02-developer.md"), "## 구현 보충 (developer · 2026-01-01)\n\n산출\n").unwrap();
+        plan
+    }
+
+    /// run-dir 지우기에서 멈춘 중간 순번 놓기의 다시 실행 — 표시 줄은 다시 쓰지 않고(한 줄뿐), 자기가 붙인 줄 때문에 산출 보존으로
+    /// 뒤집히지 않는다(Python `test_marker_is_not_a_second_write_and_does_not_block_the_retry`).
+    #[test]
+    fn abandon_retry_does_not_write_the_marker_twice() {
+        let flow = Flow::pool("marker-once");
+        let plan = middle_architect(&flow);
+        let form = std::fs::read(&plan.board_path).unwrap();
+        let marker = format!("{}\n", refused_line()).into_bytes();
+        let error = abandon_declared(&flow, &plan.path, None, &at(Stage::AbandonRemoval, "주입한 실패")).value.unwrap_err().to_string();
+        assert!(error.starts_with("run-dir 삭제 실패: "), "{error}");
+        assert_eq!(std::fs::read(&plan.board_path).unwrap(), [form.clone(), marker.clone()].concat());
+        let result = abandon_declared(&flow, &plan.path, None, &no_fault).value.unwrap();
+        assert!(result.converged && !result.board_removed && result.run_dir_removed, "{result:?}");
+        assert!(!plan.run_dir.exists());
+        assert_eq!(std::fs::read(&plan.board_path).unwrap(), [form, marker].concat());
+    }
+
+    /// 대체 선언으로 기록을 닫은 뒤 run-dir 지우기에서 멈추면, 다시 실행은 선언을 다시 주지 않아도 기록에서 되읽어 끝낸다(Python
+    /// `test_superseded_abandon_retry_omits_the_flag_and_still_converges`).
+    #[test]
+    fn superseded_abandon_retry_reads_the_declaration_back() {
+        let flow = Flow::pool("supersede-retry");
+        let plan = middle_architect(&flow);
+        flow.fill(&plan.path, "\n대체된 산출.\n");
+        let error = abandon_declared(&flow, &plan.path, Some(2), &at(Stage::AbandonRemoval, "주입한 실패")).value.unwrap_err().to_string();
+        assert!(error.starts_with("run-dir 삭제 실패: "), "{error}");
+        assert!(flow.records().last().unwrap().get("abandoned_at").is_some());
+        assert!(plan.run_dir.exists());
+        let result = abandon_declared(&flow, &plan.path, None, &no_fault).value.unwrap();
+        assert!(result.converged, "{result:?}");
+        assert!(!plan.run_dir.exists());
+        let open = flow.call(None, |ctx| crate::delegate_records::ticket_copy_records(&flow.home, ctx.out, Some("T-0001"), true).unwrap()).value;
+        assert!(open.is_empty());
+    }
+
+    /// 기록에 남지 않은 대체 선언은 다시 실행의 인자만으로 산출을 지우지 못한다 — 빈 양식 그대로 닫은 뒤 산출이 착지하면 대체 선언을
+    /// 줘도 run-dir 을 보존하고 대체 확인 글도 기록도 남기지 않는다(Python
+    /// `test_a_retry_only_flag_cannot_delete_output_the_closing_call_never_confirmed`).
+    #[test]
+    fn a_retry_only_declaration_cannot_delete_late_output() {
+        let flow = Flow::pool("retry-flag");
+        let plan = middle_architect(&flow);
+        let error = abandon_declared(&flow, &plan.path, None, &at(Stage::AbandonRemoval, "주입한 실패")).value.unwrap_err().to_string();
+        assert!(error.starts_with("run-dir 삭제 실패: "), "{error}");
+        let closed = flow.records().last().unwrap().clone();
+        assert!(closed.get("abandoned_at").is_some() && closed.get("superseded_by_ordinal").is_none());
+        flow.fill(&plan.path, "\n늦게 착지한 산출.\n");
+        let called = abandon_declared(&flow, &plan.path, Some(2), &no_fault);
+        let refused = refusal(called.value);
+        assert!(refused.starts_with("슬롯 라운드 파일이 빈 양식과 달라져 run-dir 을 지우지 않았습니다"), "{refused}");
+        assert!(!called.err.contains("대체-확인"), "{}", called.err);
+        assert!(flow.records().last().unwrap().get("superseded_by_ordinal").is_none());
+        assert!(plan.run_dir.exists());
+    }
+
+    fn refused_line() -> String {
+        pm_core::review_contract::pm_review_refused_line("architect")
+    }
 }

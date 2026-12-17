@@ -70,6 +70,7 @@ const OS_ERROR_TYPE: &str = "OSError";
 pub(crate) fn run_delegate(ctx: &Ctx, command: &DelegateCommand) -> Result<Exit, PmError> {
     match command {
         DelegateCommand::Run(args) => run_flat(ctx, args),
+        DelegateCommand::Sub(sub) => crate::delegate_sub::run_delegate_sub(ctx, sub),
     }
 }
 

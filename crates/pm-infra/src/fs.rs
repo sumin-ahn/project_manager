@@ -77,7 +77,7 @@ pub enum FsError {
 }
 
 impl FsError {
-    pub(crate) fn io(error: std::io::Error, path: &Path) -> FsError {
+    pub fn io(error: std::io::Error, path: &Path) -> FsError {
         FsError::Io { error, path: Some(crate::paths::display(path)), path2: None }
     }
 

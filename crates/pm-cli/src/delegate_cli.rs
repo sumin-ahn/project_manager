@@ -17,10 +17,11 @@ use std::path::PathBuf;
 /// 이 명령의 이름.
 pub const DELEGATE_COMMAND: &str = "delegate";
 
-/// `pm delegate …` 해석 결과. R4-10 이 하위 명령 갈래를 더한다.
+/// `pm delegate …` 해석 결과 — 평면 실행 또는 하위 명령(R4-10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DelegateCommand {
     Run(RunArgs),
+    Sub(crate::delegate_sub_cli::DelegateSub),
 }
 
 /// 평면 실행 인자.
@@ -88,6 +89,7 @@ pub fn delegate_command() -> Command {
         .arg(opt("fresh", "fresh", "REASON").help("같은 ticket+role 완료 기록이 있어도 의도적으로 새 세션을 시작한다. 비어 있지 않은 사유가 필요하며 raw 출력 기록 항목에 적힌다"))
         .arg(opt("attach_raw", "attach-raw", "T-NNNN|RECORD-ID").help("지목 raw 마감 레코드의 최종 reply 원문을 합성 프롬프트 말미의 '직전 검토 보고 원문' 절에 첨부한다. 티켓 표기면 그 티켓의 최근 완료 레코드이며, 미존재·미마감·raw/reply 손상은 rc=1"))
         .arg(flag("dry_run", "dry-run").help("합성 프롬프트 요약 + argv 만 출력·미실행(비활성이어도 허용)"))
+        .subcommands(crate::delegate_sub_cli::delegate_subcommands())
 }
 
 /// 이 명령의 사용법을 단 검사 오류(종료 2). 뿌리 명령을 세워 사용법 줄이 `pm delegate` 로 시작한다.
@@ -108,6 +110,9 @@ fn path(matches: &ArgMatches, id: &str) -> Option<PathBuf> {
 
 /// `pm delegate …` 해석. 평면 인자는 Python `_validate_args` 의 파일 시스템 밖 검사를 같은 차례로 한다.
 pub fn parse_delegate(matches: &ArgMatches) -> Result<DelegateCommand, clap::Error> {
+    if let Some((name, sub)) = matches.subcommand() {
+        return crate::delegate_sub_cli::parse_delegate_sub(name, sub).map(DelegateCommand::Sub);
+    }
     let args = RunArgs {
         role: text(matches, "role").expect("clap 이 확인한 필수 인자"),
         prompt_file: path(matches, "prompt_file"),

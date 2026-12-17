@@ -10,7 +10,11 @@ use crate::ctx::Ctx;
 use crate::fs::os_error_text;
 use crate::process::{run_captured, CaptureError, Captured, ExecSearch, InterruptGuard, LaunchError, SpawnSpec, SystemClock, INTERRUPTED_TYPE_NAME, KILL_GRACE};
 use pm_core::exit::EngineError;
-use pm_core::review::{assert_verify_command_shape, expected_match, PM_REVIEW_CONFIRMATION_RESOLVED};
+use pm_core::review::{
+    assert_verify_command_shape, expected_match, MachineConfirmation, ReviewError, ReviewErrorCode, PM_REVIEW_CONFIRMATION_RESOLVED,
+    PM_REVIEW_PM_OWNED_CONFIRMATION_COMMAND,
+};
+use pm_core::review_state::VerifyTemplate;
 use pm_core::review_contract::pm_review_observed_excerpt;
 use pm_core::shell_policy::shlex_split;
 use pm_pycompat::pyfmt::py_repr_str;
@@ -137,6 +141,61 @@ fn run_confirmation_with(ctx: &Ctx, spawn: &Spawn, command: &str, cwd: &Path, ex
     -> Result<ConfirmationRun, ConfirmationError> {
     let argv = split_argv(command)?;
     Ok(run_once(ctx, spawn, argv, cwd, timeout)?.judged(expected))
+}
+
+/// `run_pm_review_confirmations` 의 실패 — 명령 모양 거절(Python `PMReviewError` malformed), 나누기 실패(Python `ValueError` 글),
+/// 엔진 오류.
+#[derive(Debug)]
+pub enum ConfirmationsError {
+    Review(ReviewError),
+    Refused(String),
+    Engine(EngineError),
+}
+
+impl From<EngineError> for ConfirmationsError {
+    fn from(error: EngineError) -> Self {
+        ConfirmationsError::Engine(error)
+    }
+}
+
+/// `run_pm_review_confirmations(template, cwd=)` — 기계 확인 행마다 확인 명령을 한 번씩(시간 상한 1,800초) 돌리고, PM 소유 행은
+/// 실행 없이 `resolved` 로 만든다. source round 오름차순(같은 round 는 들어온 차례: 기계 행 다음 PM 소유 행). R4-08 판처럼 같은
+/// 명령이라도 행마다 따로 돈다(Python 과 같음). Ctrl+C 처리기는 실행기가 실행마다 건다(겹쳐 걸기).
+pub fn run_pm_review_confirmations(ctx: &Ctx, template: &VerifyTemplate, cwd: &Path) -> Result<Vec<(u64, MachineConfirmation)>, ConfirmationsError> {
+    run_confirmations_with(ctx, &spawn_real, template, cwd)
+}
+
+fn run_confirmations_with(ctx: &Ctx, spawn: &Spawn, template: &VerifyTemplate, cwd: &Path) -> Result<Vec<(u64, MachineConfirmation)>, ConfirmationsError> {
+    let mut rows = Vec::new();
+    for (source_round, row) in &template.machine_rows {
+        assert_verify_command_shape(&row.command, CONFIRMATION_FIELD).map_err(ConfirmationsError::Review)?;
+        let argv = shlex_split(&row.command).map_err(|error| ConfirmationsError::Refused(error.to_string()))?;
+        if argv.is_empty() {
+            return Err(ConfirmationsError::Review(ReviewError {
+                code: ReviewErrorCode::Malformed,
+                message: format!("확인 커맨드가 비어 있습니다: {}", py_repr_str(&row.command)),
+                channels: Vec::new(),
+                json_too_deep: false,
+            }));
+        }
+        let run = match run_confirmation_with(ctx, spawn, &row.command, cwd, &row.expected, PM_REVIEW_CONFIRMATION_COMMAND_TIMEOUT) {
+            Ok(run) => run,
+            Err(ConfirmationError::Refused(text)) => return Err(ConfirmationsError::Refused(text)),
+            Err(ConfirmationError::Engine(error)) => return Err(error.into()),
+        };
+        rows.push((*source_round, MachineConfirmation { id: row.id.clone(), status: run.status.to_string(), command: row.command.clone(), observed: run.observed, round: *source_round }));
+    }
+    for (source_round, row) in &template.pm_owned_rows {
+        rows.push((*source_round, MachineConfirmation {
+            id: row.id.clone(),
+            status: PM_REVIEW_CONFIRMATION_RESOLVED.to_string(),
+            command: PM_REVIEW_PM_OWNED_CONFIRMATION_COMMAND.to_string(),
+            observed: row.expected.clone(),
+            round: *source_round,
+        }));
+    }
+    rows.sort_by_key(|(source_round, _)| *source_round);
+    Ok(rows)
 }
 
 /// 한 번의 돌려받기 안의 확인 결과 — 같은 (명령, 작업 폴더) 는 한 번만 실행한다.
@@ -340,6 +399,77 @@ echo 'no tests ran'; exit 4
                 assert!(started.elapsed() < Duration::from_secs(10), "손자 {pid} 가 남았다");
                 std::thread::sleep(Duration::from_millis(50));
             }
+        });
+    }
+
+    fn verify_row(id: &str, command: &str, expected: &str) -> pm_core::review::VerifyRow {
+        pm_core::review::VerifyRow {
+            id: id.into(),
+            machine_verifiable: true,
+            command: command.into(),
+            expected: expected.into(),
+            before: "옛 값".into(),
+            reason: String::new(),
+        }
+    }
+
+    fn template(machine: Vec<(u64, pm_core::review::VerifyRow)>, pm_owned: Vec<(u64, pm_core::review::VerifyRow)>) -> VerifyTemplate {
+        VerifyTemplate {
+            machine_rows: machine,
+            reviewer_required: Vec::new(),
+            gap: Vec::new(),
+            stale: Vec::new(),
+            missing: Vec::new(),
+            prefill_rows: Vec::new(),
+            pm_owned_rows: pm_owned,
+        }
+    }
+
+    /// `test_confirmation_runs_the_command_and_records_the_observed_value`·`test_confirmation_is_unresolved_when_expected_is_absent_or_rc_is_nonzero`
+    /// — 기계 행마다 명령을 돌려 관측값을 적고, 기대값이 없거나 rc 가 0 이 아니면 unresolved. 같은 명령도 행마다 돈다.
+    #[test]
+    fn confirmations_run_each_machine_row() {
+        with_ctx(|ctx, root| {
+            let calls = Cell::new(0);
+            let spawn = |spec: &SpawnSpec, _: &ExecSearch, _: Duration| {
+                calls.set(calls.get() + 1);
+                match spec.argv[1].as_str() {
+                    "ok" => finished(0, "true\n"),
+                    _ => finished(3, "true\n"),
+                }
+            };
+            let rows = run_confirmations_with(
+                ctx,
+                &spawn,
+                &template(vec![(2, verify_row("F-001", "t ok", "true")), (2, verify_row("F-002", "t ok", "false")), (2, verify_row("F-003", "t red", "true"))], vec![]),
+                root,
+            )
+            .unwrap();
+            assert_eq!(calls.get(), 3);
+            let summary: Vec<(u64, &str, &str, &str)> = rows.iter().map(|(round, row)| (*round, row.id.as_str(), row.status.as_str(), row.observed.as_str())).collect();
+            assert_eq!(summary, [(2, "F-001", "resolved", "rc=0\ntrue\n"), (2, "F-002", "unresolved", "rc=0\ntrue\n"), (2, "F-003", "unresolved", "rc=3\ntrue\n")]);
+            assert!(rows.iter().all(|(round, row)| row.round == *round && row.command.starts_with("t ")));
+        });
+    }
+
+    /// `test_pm_owned_terminal_confirmation_is_generated_without_running_a_command` — PM 소유 행은 실행 없이 resolved, round 오름차순.
+    #[test]
+    fn pm_owned_rows_are_resolved_without_running() {
+        with_ctx(|ctx, root| {
+            let calls = Cell::new(0);
+            let spawn = |_: &SpawnSpec, _: &ExecSearch, _: Duration| {
+                calls.set(calls.get() + 1);
+                finished(0, "ok\n")
+            };
+            let rows = run_confirmations_with(ctx, &spawn, &template(vec![(4, verify_row("F-002", "t a", "ok"))], vec![(2, verify_row("F-001", "pm-owned", "PM 이 닫음"))]), root).unwrap();
+            assert_eq!(calls.get(), 1);
+            assert_eq!(rows[0], (2, MachineConfirmation { id: "F-001".into(), status: "resolved".into(), command: "pm-owned".into(), observed: "PM 이 닫음".into(), round: 2 }));
+            assert_eq!(rows[1].0, 4);
+            let refused = run_confirmations_with(ctx, &spawn, &template(vec![(1, verify_row("F-9", "a && b", "x"))], vec![]), root).unwrap_err();
+            assert!(matches!(refused, ConfirmationsError::Review(ref error) if error.code == ReviewErrorCode::Malformed), "{refused:?}");
+            let unsplit = run_confirmations_with(ctx, &spawn, &template(vec![(1, verify_row("F-9", "t 'open", "x"))], vec![]), root).unwrap_err();
+            assert!(matches!(unsplit, ConfirmationsError::Refused(ref text) if text == "No closing quotation"), "{unsplit:?}");
+            assert_eq!(calls.get(), 1);
         });
     }
 

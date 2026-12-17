@@ -103,7 +103,6 @@ RECORDED_TESTS = (
     "tests/test_pm_delegate.py::test_t0658_review_contract_tracks_parser_token_sources_without_literal_copy",
     "tests/test_pm_delegate.py::test_t0804_seed_only_round_output_stays_unknown",
     "tests/test_pm_delegate_rounds.py::test_t1086_existing_marker_is_an_architect_target_through_the_shared_rule",
-    "tests/test_pm_delegate_rounds.py::test_t1017_contract_changed_paths_reads_only_changed_names",
     "tests/test_pm_review_accepted.py::test_classification_disposition_table_3x3",
     "tests/test_pm_review_accepted.py::test_contract_target_binds_only_the_first_token",
     "tests/test_pm_review_accepted.py::test_contract_target_table",
@@ -198,7 +197,7 @@ TARGET_NAMES = (
     "app.round_form:render_round_form", "app.round_form:uncollected_developer_round",
     "app.round_form:render_ticket_growth_section_form",
     "domain.review_contract:ArchitectTest", "domain.review_contract:ContractTarget",
-    "domain.review_contract:_contract_changed_paths", "domain.review_contract:_contract_target",
+    "domain.review_contract:_contract_target",
     "domain.review_contract:_contract_test_requirement", "domain.review_contract:_internal_review_format_preamble",
     "domain.review_contract:_internal_verdict_declaration_forms", "domain.review_contract:_merge_pm_review_confirmation_section",
     "domain.review_contract:_pm_review_confirmation_blocks_for_merge", "domain.review_contract:_pm_review_observed_excerpt",
@@ -699,9 +698,6 @@ for value in TARGET_VALUES:
     for required in (False, True):
         case("contract", "review_contract::contract_target", [value, "f", required], rc._contract_target, value, "f", required=required)
         case("contract", "review_contract::contract_test_requirement", [value, "f", required], rc._contract_test_requirement, value, "f", required=required)
-for args in rec_args("review_contract", "_contract_changed_paths"):
-    case("contract", "review_contract::contract_changed_paths", [args["value"], args["changed_paths"]], rc._contract_changed_paths,
-         args["value"], frozenset(args["changed_paths"]))
 ARCH = [a["text"] for a in rec_args("review_contract", "parse_architect_tests")]
 ARCH += [
     "", "```pm-architect-tests-v1\n", "```pm-architect-tests-v1\n{}\n```\n```pm-architect-tests-v1\n{}\n```\n", "x pm-architect-tests-v1 x\n",

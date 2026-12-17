@@ -1296,7 +1296,7 @@ mod tests {
         assert!(matches!(parse(argv(&["config"])).unwrap().command, PmCommand::Help { exit: Exit::Rejected, .. }));
         assert!(matches!(board(&["list"]), BoardCommand::List(_)));
         assert_eq!(error_code(&["worktree"]), 2);
-        assert!(matches!(parse(argv(&["config", "status"])).unwrap().command, PmCommand::Config(ConfigCommand::Status { json: false, with_remote: false })));
+        assert!(matches!(parse(argv(&["config", "status"])).unwrap().command, PmCommand::Config(ConfigCommand::Status { json: false, with_remote: false, with_board: false })));
         assert!(matches!(parse(argv(&["local-conf", "--keys"])).unwrap().command, PmCommand::LocalConf { json: false }));
         assert_eq!(error_code(&["config", "harness"]), 2, "뒤 티켓 하위 명령은 아직 없다(R3-05 설계 D10)");
     }

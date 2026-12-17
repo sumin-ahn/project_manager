@@ -101,9 +101,56 @@ pub fn is_unrendered_model_token(value: &str) -> bool {
     chars.next().is_some_and(|first| first.is_ascii_uppercase()) && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
+// ── 판정 결과 (R4-10: Python `_result` 와 `decide` 의 행) ─────────────────────
+
+/// `decide` 가 멈춘 행. 0.5 스위치 꺼짐, 2 매핑 미설정, 3 설정 오류, 4 같은 하네스(카드 경고 있음·없음), 5 다른 하네스.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelRow {
+    SwitchOff,
+    MappingUnset,
+    ConfigError,
+    NativeMatch,
+    NativeCardWarning,
+    Cross,
+}
+
+/// 판정 한 건(Python `_result` 의 `{"verdict", "reason", "harness", "model"}`). 판정 글(`verdict`)은 행에서 나온다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelDecision {
+    pub row: ChannelRow,
+    pub reason: String,
+    pub harness: String,
+    pub model: String,
+}
+
+const VERDICT_ALLOW: &str = "allow";
+const VERDICT_DENY: &str = "deny";
+
+impl ChannelDecision {
+    /// 훅 응답 칸의 글: SwitchOff·ConfigError·Cross 는 "deny", 그 밖은 "allow".
+    pub fn verdict(&self) -> &'static str {
+        match self.row {
+            ChannelRow::SwitchOff | ChannelRow::ConfigError | ChannelRow::Cross => VERDICT_DENY,
+            ChannelRow::MappingUnset | ChannelRow::NativeMatch | ChannelRow::NativeCardWarning => VERDICT_ALLOW,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 판정 행마다 훅 응답의 판정 글(Python `_result(verdict, …)` 를 부르던 자리).
+    #[test]
+    fn channel_row_verdicts() {
+        let decision = |row| ChannelDecision { row, reason: String::new(), harness: String::new(), model: String::new() };
+        for row in [ChannelRow::SwitchOff, ChannelRow::ConfigError, ChannelRow::Cross] {
+            assert_eq!(decision(row).verdict(), "deny", "{row:?}");
+        }
+        for row in [ChannelRow::MappingUnset, ChannelRow::NativeMatch, ChannelRow::NativeCardWarning] {
+            assert_eq!(decision(row).verdict(), "allow", "{row:?}");
+        }
+    }
 
     /// D7: Python `\s` 는 U+001F 를 공백으로 보아 `model\x1f: x` 를 model 줄로 읽는다. Rust 는 regex crate 의 표라 읽지 않는다.
     #[test]

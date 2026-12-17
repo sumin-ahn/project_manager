@@ -27,7 +27,7 @@ TARGETS = {
                    "pm_verified_resolution_input_problem", "review_resolution_input_problem", "parse_pm_review_accepted"),
     review_contract: ("review_collect_problem", "validate_review_block", "render_pm_review_disposition_template",
                       "_merge_pm_review_confirmation_section", "parse_architect_tests", "_contract_target",
-                      "_contract_test_requirement", "_contract_changed_paths", "_pm_review_observed_excerpt",
+                      "_contract_test_requirement", "_pm_review_observed_excerpt",
                       "render_pm_review_confirmation_section"),
     round_form: ("render_round_form", "render_ticket_growth_section_form"),
     reviewer_result: ("parse_verdict", "detect_output_contamination", "_extract_must_fix_items"),

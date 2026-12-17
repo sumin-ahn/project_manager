@@ -210,7 +210,7 @@ fn corrupt_log_is_an_engine_error_not_an_empty_log() {
     let log = root_rel(&fx, LOG_REL);
     std::fs::write(&log, b"# \xff\xfe log\n## [2026-12-01] fix | [[T-0002]] \xff\n").unwrap();
     // 실제 실행은 log 잠금 파일(`.local/log.lock`, git 무시)을 만든다. 그 밖의 홈 전체(파일 바이트, 저장소마다 상태·index·브랜치)를 본다.
-    let state = || -> Vec<(String, Vec<u8>)> { fx.state().into_iter().filter(|(name, _)| name != ".project_manager/.local/log.lock").collect() };
+    let state = || -> Vec<(String, Vec<u8>)> { fx.state().into_iter().filter(|(name, _)| name.replace('\\', "/") != ".project_manager/.local/log.lock").collect() };
     for dry_run in [false, true] {
         let before = state();
         let outcome = fx.run("T-0002", dry_run);
