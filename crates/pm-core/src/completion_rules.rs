@@ -12,8 +12,8 @@ pub const DOD_SECTION: &str = "## 완료 조건";
 const DOD_CHECKED_MARKS: [&str; 2] = ["x", "X"];
 /// `_DOD_DEFERRED_MARK`.
 const DOD_DEFERRED_MARK: &str = ">";
-/// `_DOD_VALUE_FORMS`.
-const DOD_VALUE_FORMS: &str = "`- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)`";
+/// `_DOD_VALUE_FORMS` (완료 기록의 DoD 선검사 글도 쓴다).
+pub const DOD_VALUE_FORMS: &str = "`- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)`";
 
 /// `_DOD_CHECKBOX_RE` — `^\s*[-*+]\s+\[(?P<mark>[^\[\]]*)\](?![\(\[])\s?(?P<text>.*)$`. 전방 부정 탐색은 표식 뒤 글자를 직접 본다.
 fn checkbox_re() -> &'static Regex {

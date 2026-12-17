@@ -29,6 +29,7 @@ mod config_verify;
 mod delegate;
 pub mod delegate_cli;
 mod dispatch;
+pub mod finish_record;
 mod handoff;
 mod hook_git;
 mod task_args;
