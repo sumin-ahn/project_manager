@@ -4,9 +4,9 @@
 //! `file://` 밖 주소를 띄우지 않음과 curl 인자 꼴을 함께 본다. 홈은 시험 폴더 안의 임시 홈이고 언제나 `--home` 을 준다. 교체 대상은 임시
 //! 홈의 `bin/pm` 이고 받은 실행 파일은 가짜 `pm`(예제 `fake_pm.rs`)이라 완료 단계 자식은 인자를 기록하고 `PM_FAKE_RC` 로 끝난다.
 
-mod common;
-mod engine_support;
-mod import_support;
+use crate::common;
+use crate::engine_support;
+use crate::import_support;
 
 use common::update_home::{UpdateHome, CONF};
 use common::{hermetic, Run};
@@ -367,12 +367,7 @@ fn finish_child_output_follows_parent_lines() {
 }
 
 fn write_executable(path: &Path, bytes: &[u8]) {
-    std::fs::write(path, bytes).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::fake_exec::write_executable(path, bytes);
 }
 
 /// 받는 중 Ctrl+C(가짜 curl 이 기다린다)와 갱신 잠금을 기다리는 중 Ctrl+C: 130, 판 고정 그대로, 받다 만 파일 0.

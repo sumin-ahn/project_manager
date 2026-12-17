@@ -28,7 +28,7 @@ fn child_show_local_time() {
 /// `TZ` 를 준(None 이면 뺀) 자식이 찍은 현지 시각 글.
 fn child_local_time(tz: Option<&str>) -> String {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--ignored", "--exact", "child_show_local_time", "--nocapture", "--test-threads", "1"]);
+    command.args(["--ignored", "--exact", "clock_process::child_show_local_time", "--nocapture", "--test-threads", "1"]);
     command.env("PM_CLOCK_TEST_CHILD", "1");
     match tz {
         Some(value) => command.env(TZ_VARIABLE, value),

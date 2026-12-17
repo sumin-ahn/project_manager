@@ -8,7 +8,7 @@
 //! 잠금 안 다시 확인은 이 시험이 board 잠금을 쥔 채 자식 `pm` 을 띄우고, 자식이 그 잠금을 기다리기 시작한 것(Linux `/proc/locks` 의
 //! 대기 줄)을 본 뒤 다른 세션의 쓰기를 흉내 내고 잠금을 놓는다. 자식의 잠금 밖 판정은 쓰기 전 상태를, 잠금 안 판정은 쓰기 뒤 상태를 본다.
 
-mod common;
+use crate::common;
 
 use common::{map, s, Home, Run};
 use std::path::PathBuf;

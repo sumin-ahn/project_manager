@@ -8,8 +8,8 @@
 //! - 묶음 종결 사례 묶음(설계 11.3절 A~K)과 Python 시험 대응(구현 라운드 표)을 함수 이름으로 단다.
 #![allow(dead_code)]
 
-mod common;
-mod finish_support;
+use crate::common;
+use crate::finish_support;
 
 use common::{git_run, hermetic, plain_path, Run, Tmp};
 use finish_support::{Captured, Fixed, Probe, Rule};
@@ -70,12 +70,8 @@ fn write(path: &Path, text: &str) {
 /// 훅 파일(Unix 는 실행 권한). 표준 오류에 글을 내고 1 로 끝난다.
 fn hook(repo_git_dir: &Path, name: &str, message: &str) {
     let path = repo_git_dir.join("hooks").join(name);
-    write(&path, &format!("#!/bin/sh\necho \"{message}\" >&2\nexit 1\n"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    common::fake_exec::write_executable(&path, format!("#!/bin/sh\necho \"{message}\" >&2\nexit 1\n"));
 }
 
 // ── 라운드 글 (설계 18장 M2 `setup_close.py` 와 같은 꼴) ──────────────────
@@ -908,12 +904,8 @@ fn ticket_finish_from_worktree_fails_loud_no_stray_log() {
 /// 훅 본문을 그대로 쓴다(Unix 는 실행 권한).
 fn hook_script(repo_git_dir: &Path, name: &str, body: &str) {
     let path = repo_git_dir.join("hooks").join(name);
-    write(&path, &format!("#!/bin/sh\n{body}"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    common::fake_exec::write_executable(&path, format!("#!/bin/sh\n{body}"));
 }
 
 /// 실패한 단계 — 종료 1, `[중단] <글>` 과 `[i/7]` 이어가기 줄.

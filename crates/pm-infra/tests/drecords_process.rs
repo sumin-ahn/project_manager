@@ -66,7 +66,7 @@ fn spawn_helper(helper: &str, dir: &Path, role: &str) -> Child {
 fn helper_command(helper: &str, dir: &Path, role: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--ignored", "--exact", helper, "--test-threads", "1"])
+        .args(["--ignored", "--exact", &format!("drecords_process::{helper}"), "--test-threads", "1"])
         .env(DIR_VARIABLE, dir)
         .env(ROLE_VARIABLE, role)
         // 도우미의 시험 요약 줄이 부모 결과 줄과 섞이지 않게 표준 출력은 버린다(실패 글은 표준 오류로 남는다).

@@ -2,7 +2,7 @@
 //! section-add 세 시험).
 //!
 //! 홈은 board git(원격 있음)이다. 시험 티켓은 묶음 기록이 없는 티켓으로 둔다(라운드 예약 명령이 `section-add` 하나뿐인 자리).
-mod common;
+use crate::common;
 
 use common::{map, s, Home, Run};
 use std::path::{Path, PathBuf};

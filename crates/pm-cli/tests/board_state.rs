@@ -4,7 +4,7 @@
 //! Python 시험은 `cmd_*` 를 인자 묶음으로 직접 부르지만 여기서는 같은 인자를 명령 줄로 준다. 매개변수 시험(`parametrize`)은
 //! 시험 함수 하나 안에서 매개변수마다 돈다. 준비 단계에서 뒤 티켓 명령(`new`)을 쓰던 시험은 같은 머리말을 파일로 쓴다.
 
-mod common;
+use crate::common;
 
 use common::{git, has_key, load, map, opt, s, seq, set, Home, Run, STATUS_DIRS};
 use pm_pycompat::pyyaml::Value;

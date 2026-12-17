@@ -5,8 +5,7 @@
 //! 하나만 PATH 로 쓴다(시스템 폴더에 하네스가 깔린 기계에서도 실제 하네스에 닿지 않게). 홈 폴더 환경 변수는 시험 폴더다. 시간 상한 시험은 빠른 시계(실제 1초 = 10 시계 초)로 잰다. 끝난 뒤 프롬프트
 //! 파일과 하네스 프로세스(Unix pid 파일)가 남지 않는지 본다.
 
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+use crate::fake_exec;
 
 use pm_core::fill_rules::FillReport;
 use pm_infra::clock::{Clock, UtcInstant};

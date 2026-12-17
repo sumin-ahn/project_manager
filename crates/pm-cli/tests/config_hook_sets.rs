@@ -6,7 +6,7 @@
 //! `check_stays_green_when_hook_set_matches`, `check_sees_hook_sets_even_when_config_channel_is_empty`(판정 대상 0 이면 훅 세트 설정도
 //! 없어 그 자리 검사는 닿지 않는다: 대상 0 홈이 0 으로 끝나고 훅 줄이 없음을 본다).
 
-mod common;
+use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::hook_set_rules::hook_binary_rel;

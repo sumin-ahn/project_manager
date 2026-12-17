@@ -1,8 +1,7 @@
 //! `pm delegate` 의 Ctrl+C(설계 5.4절, D5). 실행 파일 `pm` 을 띄우고 SIGINT 를 부모에게 보낸다(Unix 만).
 #![cfg(unix)]
 
-mod common;
-mod delegate_support;
+use crate::delegate_support;
 
 use delegate_support::DelegateHome;
 use pm_pycompat::pyjson::JValue;
@@ -29,16 +28,13 @@ fn interrupt_during_an_attempt_exits_130_and_still_cleans_up() {
 /// 를 바꿔 옮김.
 #[test]
 fn interrupt_before_launch_refunds_and_exits_130() {
-    use std::os::unix::fs::PermissionsExt;
     let home = DelegateHome::new("sigint-early");
     let git = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("git")).find(|path| path.is_file()).unwrap();
     let wrapper = home.bin.join("git");
-    std::fs::write(
+    crate::common::fake_exec::write_executable(
         &wrapper,
         format!("#!/bin/sh\n'{}' \"$@\"\nrc=$?\ncase \"$*\" in *commit*ticket-prepare*) kill -INT $PPID ;; esac\nexit $rc\n", git.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let run = home.run("architect", &["--ticket", "T-0001"]);
     assert_eq!(run.code, 130, "{}", run.err);
     assert!(run.err.contains("[pm-delegate] 위임 이탈(거부/예외) 후 ticket 예약 환불: board_removed=true"), "{}", run.err);
@@ -51,16 +47,13 @@ fn interrupt_before_launch_refunds_and_exits_130() {
 /// 환불(예약 0, run-dir 0) 뒤 130 이다(설계 표 5-2, 리뷰 F-006).
 #[test]
 fn interrupt_during_scope_audit_start_refunds_and_exits_130() {
-    use std::os::unix::fs::PermissionsExt;
     let home = DelegateHome::new("sigint-audit");
     let git = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("git")).find(|path| path.is_file()).unwrap();
     let wrapper = home.bin.join("git");
-    std::fs::write(
+    crate::common::fake_exec::write_executable(
         &wrapper,
         format!("#!/bin/sh\n'{}' \"$@\"\nrc=$?\ncase \"$*\" in *status*--porcelain=v2*) kill -INT $PPID ;; esac\nexit $rc\n", git.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let run = home.run("architect", &["--ticket", "T-0001"]);
     assert_eq!(run.code, 130, "{}", run.err);
     assert!(run.err.contains("[pm-delegate] 위임 이탈(거부/예외) 후 ticket 예약 환불: board_removed=true"), "{}", run.err);

@@ -4,7 +4,7 @@
 //!
 //! 실제 `pm` 실행 파일을 임시 홈에서 돌린다. 쓰기가 board 잠금 안인지는 시험이 잠금을 쥔 동안 자식 `pm` 이 파일을 쓰지 못하는지로 본다.
 
-mod common;
+use crate::common;
 
 use common::{dump, load, map, s, seq, today_utc, Home};
 use pm_pycompat::pyyaml::Value;

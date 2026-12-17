@@ -2,8 +2,8 @@
 //! 짧은 훅 파일을 거쳐 막히고 통과하는지와 서버 ref 가 바뀌지 않는지를 본다. 원격은 임시 폴더의 bare 저장소뿐이고 git 설정은 임시
 //! 폴더 안 파일만 읽는다. 허용·우회 변수는 이 시험이 띄운 git 프로세스의 환경에만 준다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use common::{hermetic, Run};
 use slot_home::{Layout, SlotHome};
@@ -40,7 +40,7 @@ impl E2e {
         std::fs::write(s.home.join(".project_manager/install.json"), "{}").unwrap();
         let bin = s.home.join(".project_manager/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_pm"), bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX))).unwrap();
+        common::fake_exec::copy_executable(Path::new(env!("CARGO_BIN_EXE_pm")), &bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX)));
         s.registered("code");
         s.ok(&["config", "worktree", "add", "code", "--user-ack", "code"]);
         let server = s.tmp.0.join("server.git");
@@ -258,7 +258,7 @@ fn embedded_home_is_verified_with_its_own_row() {
     std::fs::write(home.join(".project_manager/install.json"), "{}").unwrap();
     let bin = home.join(".project_manager/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_pm"), bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    common::fake_exec::copy_executable(Path::new(env!("CARGO_BIN_EXE_pm")), &bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX)));
     s.git(&home, &["init", "-q", "-b", "main"]);
     s.ok(&["board", "init"]);
     s.git(&home, &["add", "-A"]);

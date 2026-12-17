@@ -2,7 +2,7 @@
 //!
 //! 홈은 Python 픽스처와 같이 `identity.user=tester`, task `pm-1` 이 제품 폴더(`work/code_1`)를 보유하고, 출하 템플릿을 그대로 쓴다.
 
-mod common;
+use crate::common;
 
 use common::{dump, load, map, s, seq, Home};
 use pm_pycompat::pyyaml::Value;

@@ -1,8 +1,7 @@
 //! 실제 실행 파일 `pm --home <홈> worktree …` 시험(설계 11.4절). 출력 글·거절·정체성 해소는 단위 시험 `worktree_cmd::tests` 가 보고,
 //! 여기서는 submodule 이 있는 실제 슬롯에서 `dev`·`sync`·`status` 의 submodule 줄과, 프로세스를 넘는 `switch`·`record` 차례를 본다.
 
-mod common;
-mod slot_home;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 

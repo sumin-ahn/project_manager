@@ -4,7 +4,7 @@
 //! 콘솔 사례는 입력(`BufRead`)과 동작(`ConsoleActions`, 받은 인자를 적는다)을 주입하고 그리기는 임시 홈의 areas.md·대여 기록을 읽는다.
 //! 진입 판정은 `main_with` 에 단말 흉내 없이 `Input`·`Out` 의 단말 값을 준다. 실제 단말을 열지 않고 실제 하네스를 띄우지 않는다.
 
-mod common;
+use crate::common;
 
 use common::{engine_env, Tmp};
 use pm_cli::config_cli::{RepoAddArgs, WorktreeAddArgs};

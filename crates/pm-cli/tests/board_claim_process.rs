@@ -5,7 +5,7 @@
 //! 시각보다도 앞인지(겹쳐 돌았는지) 본다. 홈마다 task `t1` 의 대여 기록과 브랜치 위 코드 슬롯을 둔다. git 은 작업 폴더 안 설정만
 //! 읽는다(사용자 전역 설정을 읽지 않는다).
 
-mod common;
+use crate::common;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

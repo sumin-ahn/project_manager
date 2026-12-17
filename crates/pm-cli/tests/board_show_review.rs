@@ -3,7 +3,7 @@
 //! 판정·확인 블록이 든 라운드의 요약 줄과, 요약에서 블록 JSON 깊이 상한(128)을 넘은 입력의 결과(본문과 라운드 목록을 낸
 //! 뒤 엔진 오류, rc 1)를 본다. 깊이 128 은 지금처럼 읽는다.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

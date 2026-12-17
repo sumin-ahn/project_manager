@@ -3,9 +3,9 @@
 //! Python `test_pm_log.py` 의 옮김·바꿔 옮김 시험과 다른 동작 9·11~15 의 시험, 시간대 셋의 현지 날짜, 핸드오프·완료 기록이 쓴 log
 //! 항목을 읽는 왕복 시험이다. 프로세스 안 실행은 언제나 `--home <임시 홈>` 이다.
 
-mod common;
-mod handoff_measured;
-mod logadr_support;
+use crate::common;
+use crate::handoff_measured;
+use crate::logadr_support;
 
 use logadr_support::*;
 use pm_core::ctx_recovery::{build_checkpoint_entry, CheckpointTrigger};

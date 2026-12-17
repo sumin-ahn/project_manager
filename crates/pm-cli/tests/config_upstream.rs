@@ -3,8 +3,8 @@
 //! 받는 곳은 언제나 시험 폴더의 `file://` 릴리즈 거울이다(네트워크 0). Unix 는 curl·git 감싸개를 PATH 맨 앞에 두어 받기와 git 호출을
 //! 기록하고, 거절 갈래가 쓰기 전에(curl·git 0회) 멈추는지 본다. 홈은 시험 폴더 안의 임시 홈이고 언제나 `--home` 을 준다.
 
-mod common;
-mod engine_support;
+use crate::common;
+use crate::engine_support;
 
 use common::update_home::{UpdateHome, CONF};
 use common::Run;
@@ -86,13 +86,10 @@ impl Lab {
 /// git 감싸개(Unix): 인자를 `log` 에 한 줄로 적고 실제 git 으로 넘긴다.
 #[cfg(unix)]
 fn git_wrapper(dir: &Path, log: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let real = engine_support::which("git").expect("시험 PC 에 git 이 있다");
     std::fs::create_dir_all(dir).unwrap();
     let body = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display());
-    let path = dir.join("git");
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::fake_exec::write_executable(&dir.join("git"), body);
 }
 
 fn git_checkout(tmp: &common::Tmp, dir: &Path) {

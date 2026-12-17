@@ -1075,7 +1075,8 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         let d = TempDir::new();
         crate::fake_exec::write_executable(&d.path().join("codex"), "#!/bin/sh\nexec sleep 30\n");
-        let child_env = vec![(OsString::from("PATH"), d.path().as_os_str().to_os_string())];
+        // 시스템 폴더를 더한다: 가짜 codex 가 `sleep` 을 못 찾아 바로 127 로 끝나면 중단 깃발 판정과 종료 판정이 경합한다.
+        let child_env = vec![(OsString::from("PATH"), OsString::from(format!("{}:/usr/bin:/bin", d.path().display())))];
         let guard = InterruptGuard::with_flag(Arc::new(AtomicBool::new(true)));
         let mut listings = ModelListings::new();
         let env = Env::from_pairs(Vec::<(String, String)>::new());

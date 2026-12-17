@@ -18,7 +18,6 @@ use pm_core::ticket_rules::{
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Once;
 
 const FIXTURE: &str = include_str!("fixtures/rule_cases.hex");
 
@@ -189,11 +188,6 @@ fn cluster_rule(name: &str, a: &[JValue]) -> Option<J> {
     })
 }
 
-fn quiet_panics() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| std::panic::set_hook(Box::new(|_| {})));
-}
-
 /// 패닉 글(`panic!` 의 String 이나 `expect` 의 글).
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     match (payload.downcast_ref::<String>(), payload.downcast_ref::<&str>()) {
@@ -206,7 +200,6 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 /// `rule` 이 맡는 줄을 모두 돌려 (맡은 줄 번호, 불일치 글) 을 돌려준다. 맡지 않은 줄은 번호에 넣지 않는다 —
 /// 모든 줄이 어느 한 규칙에 맡겨졌는지는 `every_fixture_row_is_checked` 가 본다.
 fn check(rule: fn(&str, &[JValue]) -> Option<J>) -> (Vec<usize>, Vec<String>) {
-    quiet_panics();
     let mut owned = Vec::new();
     let mut failures = Vec::new();
     for (index, line) in FIXTURE.lines().enumerate() {

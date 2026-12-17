@@ -2,8 +2,7 @@
 //! PATH 는 가짜 하네스 폴더 + 실제 하네스가 든 폴더를 뺀 목록이고, 시험마다 그 PATH 에서 가짜가 아닌 `codex` 를 찾을 수 없음을 단언한다.
 //! 종료 코드 0·1·2·4·130, 두 프로세스 동시 예약, 닫힌 표준 출력, 남은 프로세스를 본다.
 
-mod common;
-mod delegate_support;
+use crate::delegate_support;
 
 use delegate_support::{harness_free_path, DelegateHome, Run};
 use pm_pycompat::pyjson::{loads, JValue};

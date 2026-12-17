@@ -5,7 +5,7 @@
 //! --exclude-standard`)이라 같은 입력을 실제 git 저장소로 만든다: 소유 = 추적하거나 무시되지 않은 파일, 소유 아님 = `.gitignore`,
 //! 열거 실패 = git 저장소가 아닌 폴더. 신호 함수는 실제 git 으로 직접 부르고, 명령 시험은 실제 실행 파일을 돌린다.
 
-mod common;
+use crate::common;
 
 use common::{engine_env, null_out, s, seq, Home, Tmp};
 use pm_infra::git::RealGit;

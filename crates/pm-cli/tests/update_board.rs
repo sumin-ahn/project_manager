@@ -2,7 +2,7 @@
 //! `test_dry_run_board_separated_does_not_revive_wiki_template`·`test_apply_board_separated_writes_template_into_board` 옮김): `.project_manager/board/tickets`
 //! 폴더가 있는 홈에서 티켓 틀은 `board/tickets/_template.md` 로 가고 wiki 틀을 되살리지 않는다. 같은 틀이 이미 board 에 있으면 계획 줄이 없다.
 
-mod common;
+use crate::common;
 
 use common::update_home::{write, UpdateHome, CLAUDE_NOT_ON_PATH, CONF};
 use pm_core::install_rules::Weight;

@@ -123,7 +123,6 @@ pub fn which(name: &str) -> Option<PathBuf> {
 /// `pause` 가 참이면 넘기기 전에 오래 기다린다(받는 중 Ctrl+C 시험).
 #[cfg(unix)]
 pub fn curl_wrapper(dir: &Path, log: &Path, pause: bool) {
-    use std::os::unix::fs::PermissionsExt;
     let real = which("curl").expect("시험 PC 에 curl 이 있다");
     std::fs::create_dir_all(dir).unwrap();
     let wait = if pause { "sleep 30\n" } else { "" };
@@ -132,9 +131,7 @@ pub fn curl_wrapper(dir: &Path, log: &Path, pause: bool) {
         log.display(),
         real.display()
     );
-    let path = dir.join("curl");
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::fake_exec::write_executable(&dir.join("curl"), body);
 }
 
 /// 앞에 `first` 를 둔 PATH 글 — 나머지는 실제 하네스가 든 폴더를 뺀 이 프로세스 PATH 다(R7-05 뒤 설치·갱신이 하네스 설정 반영의 조회로

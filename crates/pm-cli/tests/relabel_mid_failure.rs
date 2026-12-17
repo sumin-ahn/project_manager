@@ -3,7 +3,7 @@
 //! - 읽기 전용 폴더(Unix 권한 0555)에서 멈출 때 남는 상태와 되돌리는 법 줄이 첫 쓰기 전에 나오는지(Python 판과 다른 동작, 라운드 기록).
 //! - 앞선 실패가 남긴 임시 이름(`.relabel-N.tmp`)이 있으면 아무것도 쓰지 않고 거절하는지.
 
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 use common::load;

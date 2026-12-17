@@ -4,7 +4,7 @@
 //! 홈 트리를 바이트로 그대로 두고 1, R7-03 이 넘긴 카드 모델(local.conf 위임 모델을 바꾼 뒤 갱신하면 카드 model 줄이 그 값). 홈은 시험
 //! 폴더 안의 임시 홈이고 언제나 `--home` 을 준다. 홈 폴더 환경 변수도 그 안으로 돌린다. 하네스를 띄우지 않는다.
 
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 use common::git;

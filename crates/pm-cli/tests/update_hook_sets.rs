@@ -8,7 +8,7 @@
 //! (`combination_install_manifest_is_selected_tree_union`, `combination_install_then_update_repairs_stale_opencode_in_one_run`: 조합 설치 갱신 뒤
 //! 소견 0 과 훅 줄 0), 다른 몫 `test_upgrade_adopter_e2e.py` 둘(`upgrade_adopter_*`: 진입점이 늘어난 판을 받은 홈의 알림).
 
-mod common;
+use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;

@@ -1,7 +1,7 @@
 //! 접두 명령 — `prefix list/rename/strip/merge/delete`·`reid` (Python `test_board_prefix_relabel.py`·`test_board_reid.py`·
 //! `test_board_prefix_delete.py` 의 사용자에게 보이는 동작 몫과 설계 9장의 다른 동작).
 
-mod common;
+use crate::common;
 
 use common::{map, s, seq, Home};
 use pm_pycompat::pyyaml::Value;

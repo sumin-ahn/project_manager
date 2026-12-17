@@ -14,8 +14,10 @@
 //! `shipped_entrypoint_runs_the_registered_guard_for_a_spawn_payload`, `shipped_entrypoint_stays_quiet_on_normal_traffic`,
 //! `shipped_posix_entrypoint_blocks_when_it_cannot_decide`, `shipped_windows_entrypoint_blocks_when_it_cannot_decide`).
 
-mod common;
-mod hook_support;
+#[cfg(unix)]
+use crate::common;
+#[cfg(unix)]
+use crate::hook_support;
 
 use pm_core::hook_rules::CODEX_ENTRYPOINT_EVENTS;
 use pm_pycompat::pyjson::JValue;

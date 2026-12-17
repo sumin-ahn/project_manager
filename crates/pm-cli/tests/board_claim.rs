@@ -3,7 +3,7 @@
 //! 옮겼다. 명령 시험은 실제 실행 파일을 임시 홈에서 돌린다. 앞 티켓이 옮긴 순수 함수(`ticket_prefix` 등)의 시험은 그 함수를
 //! 직접 부른다.
 
-mod common;
+use crate::common;
 
 use common::{has_key, load, map, opt, s, seq, set, Home, Run};
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, ticket_area_owner, AreaRow, ViewInputs};

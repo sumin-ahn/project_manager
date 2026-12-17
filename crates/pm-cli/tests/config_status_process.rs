@@ -2,8 +2,8 @@
 //! 기계 JSON 한 줄, 새 홈의 빈 슬롯 목록, 압축 한도 현황 절(R7-05: 기록 없는 하네스의 사유와 하네스를 띄우지 않음). 절과 값은
 //! `config_status::tests` 가 본다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 

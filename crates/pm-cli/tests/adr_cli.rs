@@ -3,8 +3,7 @@
 //! Python `test_pm_adr.py` 의 CLI 시험 넷과 `test_contradiction_lint.py` 의 CLI·발행 연결 시험, 여러 파일을 고치는 발행의 단계별 도중
 //! 실패 뒤 상태(남는 파일·종료 코드·글)다. 사례 바이트는 설계 측정(`cases_adr.py` 의 ADR1·ADR2·README_FULL)과 같다.
 
-mod common;
-mod logadr_support;
+use crate::logadr_support;
 
 use logadr_support::*;
 

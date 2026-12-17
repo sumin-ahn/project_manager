@@ -4,8 +4,8 @@
 //!
 //! 옮긴 Python 시험: `test_ticket_finish.py`, `test_git_scope_mutation.py`, `test_cluster_close.py` 의 완료 기록 몫(대응표는 구현 라운드).
 
-mod common;
-mod finish_support;
+use crate::common;
+use crate::finish_support;
 
 use finish_support::*;
 use pm_cli::finish_record::{build_log_skeleton, CodeTree, FinishError};

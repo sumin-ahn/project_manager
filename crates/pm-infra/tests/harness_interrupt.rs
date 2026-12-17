@@ -5,8 +5,7 @@
 //! 모델 목록 조회(`run_captured`)도 같은 처리기를 받아 끊긴다(F-003).
 #![cfg(unix)]
 
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+use crate::fake_exec;
 
 use pm_infra::harness::watchdog::{run_with_first_event_watchdog, WatchdogFailure, WatchdogRun};
 use pm_infra::process::{run_captured, CaptureError, ExecSearch, InterruptGuard, RealLauncher, SpawnSpec, SystemClock, KILL_GRACE};
@@ -48,7 +47,7 @@ fn scratch(tag: &str) -> Scratch {
 /// 도우미 시험 하나를 자식으로 돌린다(그 자식만 처리기를 건다).
 fn run_helper(name: &str, dir: &Path) -> std::process::Output {
     Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"])
+        .args(["--exact", &format!("harness_interrupt::{name}"), "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD_FLAG, "1")
         .env(DIR_VARIABLE, dir)
         .output()

@@ -51,6 +51,11 @@ tests/                 # 엔진 단위테스트 (pytest)
   spike 기록은 ② 에서.
 - **테스트 없이는 끝난 게 아니다.** `python3 -m pytest tests/ -q -n 8`(pytest-xdist 병렬) 통과가
   완료 조건. `-n` 없는 단일 실행도 같은 결과지만 30분+ 걸린다.
+- **Rust 통합 시험은 crate 마다 실행 파일 하나다**(`crates/<crate>/tests/it.rs`, `Cargo.toml` 의 `autotests = false`). 새 시험
+  파일 `tests/<이름>.rs` 는 `tests/it.rs` 에 `mod <이름>;` 을 더해야 빌드된다. 공용 도우미는 `tests/it.rs` 에서 한 번 선언하고
+  시험 파일은 `use crate::<도우미>;` 로 쓴다. 하나만 돌리기: `cargo test -p <crate> --test it <이름>::`. 한 프로세스에서 함께
+  돌므로 프로세스 전역 상태(환경 변수, 현재 폴더, panic·신호 처리기)를 바꾸지 않고, 시험이 실행할 파일은 `fake_exec` 도우미로
+  쓰며, 임시 폴더 이름은 파일마다 다른 머리말로 짓는다. 따로 둘 실행 파일은 `Cargo.toml` 의 `[[test]]` 에 까닭과 함께 적는다.
 - **작은 단위 분할 → 단계별 검증 · 최소 변경 · 명시적 풀네임.**
 
 ## 의존성 설치

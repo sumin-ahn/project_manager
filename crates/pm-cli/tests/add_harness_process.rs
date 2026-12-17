@@ -1,8 +1,8 @@
 //! 실제 실행 파일 `pm --home <홈> config add-harness HARNESS [--dry-run]` 시험(R6-05 설계 4.2절). 홈은 `pm import --new` 로 깐 뒤
 //! 커밋한 임시 홈이고 PATH 는 가짜 하네스와 git 만이다(`import_support`). 시험마다 옮긴 Python 시험 이름을 적는다.
 
-mod common;
-mod import_support;
+use crate::common;
+use crate::import_support;
 
 use import_support::*;
 use pm_core::install_rules::{ADD_HARNESS_ADAPTER, SESSION_REOPEN_NOTICE};

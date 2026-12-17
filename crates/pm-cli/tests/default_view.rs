@@ -1,7 +1,7 @@
 //! 무인자 `pm board list`(세션 기본 뷰)·`--all` — Python `tests/test_board_default_view.py` 를 옮겼다.
 //! 세션은 `PM_SESSION_NAME`(기본 project_manager_1), 조회 user 는 local.conf `identity.user` 로 준다.
 
-mod common;
+use crate::common;
 
 use pm_pycompat::pyyaml::Value;
 use pm_infra::ticket_store::dump_ticket;

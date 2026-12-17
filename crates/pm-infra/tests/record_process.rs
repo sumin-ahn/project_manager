@@ -40,7 +40,7 @@ fn work_dir(tag: &str) -> PathBuf {
 /// 도우미 시험 하나만 도는 자식 프로세스.
 fn spawn_helper(helper: &str, home: &Path, tag: &str) -> (Child, BufReader<ChildStdout>) {
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", helper, "--nocapture", "--test-threads", "1"])
+        .args(["--ignored", "--exact", &format!("record_process::{helper}"), "--nocapture", "--test-threads", "1"])
         .env(HOME_VARIABLE, home)
         .env(TAG_VARIABLE, tag)
         .stdout(Stdio::piped())

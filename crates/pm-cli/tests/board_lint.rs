@@ -4,7 +4,7 @@
 //! `refresh` 의 `board.md`·표준 오류 건수 줄(훅 파일은 세지 않음), local.conf 의 `runtime.py`(모르는 키, 다른 동작 3), 머리말에
 //! `id` 가 없는 티켓(파일 이름 ID 로 끝까지, 다른 동작 4), Codex 관측 홈(잠금 파일을 만들지 않음, 못 읽는 줄은 엔진 오류)을 본다. 시험 하나가 홈 여럿을 차례로 만든다.
 
-mod common;
+use crate::common;
 
 use common::{pm_in, Home, Run};
 

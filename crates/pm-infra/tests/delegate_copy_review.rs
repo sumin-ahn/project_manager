@@ -3,10 +3,9 @@
 //! 자신(`green_command`, 어느 OS 에서나)이다. 명령의 출력·종료 코드를 바꿔 가며 보거나 명령이 돌았다는 흔적을 남겨야 하는 시험
 //! 셋(설계 변경 계약, 개수 느슨한 대조, 기존 시험 계약)만 가짜 셸 스크립트라 Unix 전용이다. Python 해석기는 띄우지 않는다.
 
-#[path = "support/copy_flow.rs"]
-mod copy_flow;
-#[path = "support/fake_exec.rs"]
-mod fake_exec;
+use crate::copy_flow;
+#[cfg(unix)]
+use crate::fake_exec;
 
 use copy_flow::*;
 use pm_core::delegate_rounds::TicketCopyPlan;

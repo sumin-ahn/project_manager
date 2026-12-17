@@ -3,6 +3,7 @@ name = "pm-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [[bin]]
 name = "pm"
@@ -13,3 +14,13 @@ pm-pycompat.workspace = true
 pm-core.workspace = true
 pm-infra.workspace = true
 clap.workspace = true
+
+# 통합 시험은 실행 파일 하나다(`tests/it.rs` 의 모듈). 새 시험 파일은 `tests/it.rs` 에 `mod <이름>;` 을 더한다.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# 따로 둔다: 시험 함수가 프로세스 환경 변수 셋(GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, GIT_CEILING_DIRECTORIES)을 쓴다. build.rs 의 git 이 물려받게 하려는 것이라 묶으면 같은 프로세스의 다른 시험이 띄우는 자식이 물려받는다.
+[[test]]
+name = "build_identity"
+path = "tests/build_identity.rs"

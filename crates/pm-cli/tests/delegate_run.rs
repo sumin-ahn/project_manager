@@ -1,8 +1,7 @@
 //! `pm delegate` 평면 실행의 명령 시험(설계 표 5-2 의 끝 갈래, Ctrl+C 밖은 여기, Ctrl+C 는 `delegate_interrupt.rs`). 실행 파일 `pm` 을
 //! 임시 홈에서 가짜 하네스로 돌린다. 끝날 때마다 가짜 하네스가 남긴 pid 가 모두 끝났는지 본다.
 
-mod common;
-mod delegate_support;
+use crate::delegate_support;
 
 use delegate_support::copy_flow::{Counting, Flow, Memory};
 use delegate_support::{DelegateHome, Run};
@@ -698,7 +697,6 @@ fn cluster_review_refuses_an_empty_span() {
 #[cfg(unix)]
 #[test]
 fn cluster_review_keeps_nul_paths_and_refuses_a_name_query_failure() {
-    use std::os::unix::fs::PermissionsExt;
     let home = review_home_without_change("nul-paths");
     let odd = " 한글 '파일'\n.py";
     std::fs::write(home.flow.tree.join(odd), "x\n").unwrap();
@@ -711,8 +709,7 @@ fn cluster_review_keeps_nul_paths_and_refuses_a_name_query_failure() {
     let home = review_home("name-query");
     let git = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("git")).find(|path| path.is_file()).unwrap();
     let wrapper = home.bin.join("git");
-    std::fs::write(&wrapper, format!("#!/bin/sh\ncase \"$*\" in *--name-only*) echo 'name query failed' >&2; exit 128 ;; esac\nexec '{}' \"$@\"\n", git.display())).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::fake_exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$*\" in *--name-only*) echo 'name query failed' >&2; exit 128 ;; esac\nexec '{}' \"$@\"\n", git.display()));
     let run = pm_owned(&home, &review_args(&home));
     assert_eq!(run.code, 1, "{}", run.err);
     assert!(run.err.contains("name query failed"), "{}", run.err);
@@ -780,14 +777,12 @@ fn codex_resume_carries_the_attached_reply_on_stdin() {
 #[cfg(unix)]
 #[test]
 fn opencode_reasoning_is_checked_in_the_run_folder() {
-    use std::os::unix::fs::PermissionsExt;
     let home = DelegateHome::new("oc-reasoning");
     let listing = r#"{"location": {"directory": "."}, "data": [{"id": "glm-5.2:cloud", "providerID": "ollama", "variants": [], "limit": {"context": 200000, "output": 32000}}]}"#;
     std::fs::write(home.flow.tmp.join("listing.txt"), listing).unwrap();
     let log = home.flow.tmp.join("listing-calls.txt");
     let script = format!("#!/bin/sh\npwd >> '{}'\nif [ \"$*\" = \"api GET /api/model --standalone\" ]; then cat '{}'; exit 0; fi\nexit 2\n", log.display(), home.flow.tmp.join("listing.txt").display());
-    std::fs::write(home.bin.join("opencode"), script).unwrap();
-    std::fs::set_permissions(home.bin.join("opencode"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::fake_exec::write_executable(&home.bin.join("opencode"), script);
     home.add_conf("delegate.researcher.harness=opencode\ndelegate.researcher.model=ollama/glm-5.2:cloud\ndelegate.researcher.reasoning=high");
     let run = home.run("researcher", &["--dry-run"]);
     assert_eq!(run.code, 1, "{}", run.err);

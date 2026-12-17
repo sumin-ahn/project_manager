@@ -1,8 +1,8 @@
 //! 실제 실행 파일 `pm --home <홈> config task …` 시험(R3-06 설계 6.2절): 실제 git 슬롯에서 task 한 생애, dirty 슬롯의 종료 거절, 보관
 //! 폴더 이름, board 원격이 없는 홈. 출력 글과 거절 갈래는 `config_tasks::tests` 가 본다.
 
-mod common;
-mod slot_home;
+use crate::common;
+use crate::slot_home;
 
 use slot_home::{Layout, SlotHome};
 

@@ -3,7 +3,7 @@
 //!
 //! Python 은 홈 git 상태 읽기를 빈 글로 바꿔 두고 함수를 직접 부른다. 여기서는 실제 `pm` 을 홈 git(깨끗함)이 있는 임시 홈에서 돌린다.
 
-mod common;
+use crate::common;
 
 use common::{load, map, s, Home};
 use std::path::PathBuf;

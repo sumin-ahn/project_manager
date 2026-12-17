@@ -3,7 +3,7 @@
 //! 임시 파일이 남지 않는다.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use common::update_home::{write, UpdateHome, CONF, RECEIPT};
 use pm_core::adapter_judgment::content_sha256;

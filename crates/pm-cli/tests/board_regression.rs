@@ -2,7 +2,7 @@
 //! `test_task_workspace_wiring.py`, `test_subprocess_encoding.py` 의 회귀 몫).
 //!
 //! 가짜 검증 명령은 임시 폴더의 셸 스크립트다(`common::verify_home`). 실제 cargo·pytest 는 띄우지 않는다.
-mod common;
+use crate::common;
 
 use common::verify_home::{json_str, Fake, VerifyHome, SLOT, TASK};
 use common::Run;
