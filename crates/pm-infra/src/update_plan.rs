@@ -12,7 +12,6 @@ use crate::fs::FsError;
 use crate::install_files::{preflight_render_outputs, read_dest_bytes, DestError, DestRoot};
 use crate::install_receipt::InstallReceipt;
 use crate::manifest_store::is_board_separated;
-use crate::paths::display;
 use crate::process::{ChildEnv, SystemClock};
 use crate::render::RenderCtx;
 use crate::shipped::{entry_shipping, render_shipped, EntryShipping, ShippedError, ShippedFile};
@@ -90,11 +89,6 @@ pub struct UpdatePlan {
     pub render_error: Option<String>,
 }
 
-/// 이 OS 의 구분자로 보인 홈 상대 경로(Python 계획 줄의 `str(Path)`).
-pub fn os_rel(rel: &str) -> String {
-    display(&rel.split('/').collect::<PathBuf>())
-}
-
 impl UpdatePlan {
     fn writes(&self) -> impl Iterator<Item = &PlannedFile> {
         self.files.iter().filter(|file| matches!(file.action, FileAction::Write | FileAction::BackupThenWrite(_)))
@@ -104,12 +98,11 @@ impl UpdatePlan {
         self.dropped.iter().filter(|file| file.action == FileAction::Delete)
     }
 
-    /// 계획 줄(쓰기 차례, 그 뒤 지우기). 자기 행 manifest 는 manifest 글 표기(`/`), 그 밖은 이 OS 표기다.
+    /// 계획 줄(쓰기 차례, 그 뒤 지우기). 경로는 어느 OS 에서나 manifest 글 표기(`/`)다(Python 판도 Windows 에서 `/` 로 찍는다, VM 실측).
     pub fn lines(&self) -> Vec<String> {
-        let shown = |rel: &str| if rel == MANIFEST_SELF_REL { rel.to_string() } else { os_rel(rel) };
         self.writes()
-            .map(|file| plan_line(file.kind, &shown(&file.rel)))
-            .chain(self.deletes().map(|file| plan_line(KIND_DELETE, &shown(&file.rel))))
+            .map(|file| plan_line(file.kind, &file.rel))
+            .chain(self.deletes().map(|file| plan_line(KIND_DELETE, &file.rel)))
             .collect()
     }
 
@@ -579,8 +572,9 @@ mod tests {
         assert_eq!(plan.user_modified(), ["wiki/edited.md"]);
         assert_eq!(plan.released(), ["wiki/kept.md"]);
         assert_eq!(plan.change_count(), 7);
-        assert_eq!(plan.lines().last().unwrap(), &format!("  [delete] {}", os_rel("gone.md")));
-        assert_eq!(plan.lines()[0], format!("  [update] {}", os_rel("wiki/edited.md")));
+        assert_eq!(plan.lines().last().unwrap(), "  [delete] gone.md");
+        // 경로는 Windows 에서도 `/` 다(OS 구분자로 바꾸지 않는다).
+        assert_eq!(plan.lines()[0], "  [update] wiki/edited.md");
         assert!(plan.refusals.is_empty() && plan.render_error.is_none());
 
         // 새 파일의 그리기 실패는 계획 때 난다(쓰기 전, D11) — 빈 프로젝트 이름.

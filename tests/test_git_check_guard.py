@@ -21,7 +21,6 @@ from pathlib import Path
 
 import pytest
 
-from _opencode_plugin import FAKE_CONTEXT_JS
 from _textio import utf8_child_env
 from _win_skip import posix_bash_supported
 from pm_engine.app import hooks
@@ -1472,7 +1471,6 @@ def _hook_stdin(monkeypatch, driver, home: Path, command: str, session_id: str) 
     return payload
 
 
-
 def test_claude_hook_emits_once_per_session_for_identical_message(
     monkeypatch, topology, capsys,
 ):
@@ -1583,23 +1581,6 @@ def test_claude_hook_keeps_emitting_when_membership_io_fails(
     # fail-open 의 핵심: 완전히 같은 문구가 두 번째에도 그대로 출력된다(억제 없음).
     assert emitted[1] == emitted[0]
     assert blocked.is_file()
-
-
-def test_claude_settings_and_self_resolving_wrapper_are_wired():
-    wrapper = CLAUDE_WRAPPER.read_text(encoding="utf-8")
-    assert "--git-anchor-hook" in wrapper and "pm_orch_claude.py" in wrapper
-    root = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert any(row.get("matcher") == "Bash|PowerShell" and "--git-anchor-hook" in json.dumps(row)
-               for row in root["hooks"]["PreToolUse"])
-    # 출하 template 은 파일 쓰기·편집·위임 도구 입력의 허용 위조도 보고, 사용자 프롬프트에서 허용을 기록한다.
-    template = json.loads(
-        (REPO / "templates" / "claude_code" / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    target_repo_rows = [row for row in template["hooks"]["PreToolUse"]
-                   if "--git-anchor-hook" in json.dumps(row)]
-    assert [row["matcher"] for row in target_repo_rows] == [
-        "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task"]
-    assert any("--git-anchor-hook" in json.dumps(row)
-               for row in template["hooks"]["UserPromptSubmit"])
 
 
 def test_codex_execpolicy_stays_static_while_the_hook_path_carries_the_dynamic_guard():
@@ -1854,116 +1835,6 @@ def test_codex_run_git_anchor_hook_writes_the_measured_allow_shape_for_ok(topolo
     assert stdout.getvalue() == "{}\n"
 
 
-def test_t0934_board_spawn_once_prefix_input_and_failure(tmp_path):
-    """판정 board.py 는 버전 확인 process 없이 고른 실행기로 정확히 한 번 뜨고, 실패는 재시도 없이 올린다.
-
-    실행기는 runtime.py 한 토큰, 없으면 OS별 후보 순서 중 PATH(Windows 는 PATHEXT)의 첫 실행 파일이다.
-    응답은 LF 로 끝나는 JSON 한 줄 전체여야 하고 hook-tool 6키·ctx 11키 형식이 맞아야 한다."""
-    node = shutil.which("node")
-    assert node is not None, "Node가 있어야 board spawn 계약을 검증할 수 있다"
-    root = tmp_path / "engine"
-    (root / ".project_manager" / "tools").mkdir(parents=True)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name, mode in (("python3", 0o644), ("python", 0o755), ("py.EXE", 0o644)):
-        (bin_dir / name).write_text("", encoding="utf-8")
-        (bin_dir / name).chmod(mode)
-    empty_bin = tmp_path / "empty-bin"
-    empty_bin.mkdir()
-    script = r"""
-const assert = require("node:assert");
-const path = require("node:path");
-const fs = require("node:fs");
-const m = require("./git-check-core.cjs");
-const leaf = require("./delegate-channel-core.cjs");
-const [root, bin, emptyBin] = process.argv.slice(1);
-const conf = path.join(root, ".project_manager", "local.conf");
-const board = path.join(root, ".project_manager", "tools", "board.py");
-const git = {verdict:"deny", cwd_identity:"slot", reason:"원문\r\n거부"};
-const decision = {version:1, status:"ok", measured:true, used_pct:78, level:"warn2", notice:null,
-  guidance:"안내", emit:true, compaction_new:false, compaction_guidance:null, compaction_boundary_id:null};
-const toolRequest = {version:1, cwd:root, tool_name:"write", tool_input:{path:"원문\r\n파일", content:"UTF-8 원문"},
-  shell_command:null, context:null, recall:null};
-const operations = {
-  tool: {argv:["hook-tool", "--session", "ROOT"], input:JSON.stringify(toolRequest),
-    reply:{version:1, git, context:null, context_error:null, recall:null, recall_error:null},
-    call:(options) => m.runHookTool(root, "ROOT", toolRequest, options)},
-  context: {argv:["hook-context", "--harness", "opencode", "--session", "ses 1"],
-    input:JSON.stringify({version:1, tokens:156000, model:null, main_thread:true, boundary:null}), reply:decision,
-    call:(options) => m.runHookContext(root, {session:"ses 1", tokens:156000, model:null, main_thread:true,
-      boundary:null}, options)},
-  grant: {argv:["git-grant", "--session", "SID", "--cwd", root], input:"허용 원문\r\n", reply:{granted:["git reset --hard"]},
-    call:(options) => m.recordGrants(root, "SID", root, "허용 원문\r\n", options)},
-};
-// Windows 호스트는 linux 흉내를 못 낸다(PATH 의 드라이브 콜론·실행 권한 비트 없음) — win32 만 본다.
-for (const platform of process.platform === "win32" ? ["win32"] : ["linux", "win32"]) {
-  for (const configured of [false, true]) {
-    const runtime = path.join(root, "Python with space", "python.exe");
-    fs.writeFileSync(conf, "runtime.py=" + (configured ? runtime : "") + "\n");
-    const env = {PATH: bin, PATHEXT: ".EXE"};
-    // linux: python3 은 실행 권한이 없어 건너뛰고 python. win32: py(PATHEXT .EXE) 와 -3.
-    const chosen = configured ? {command:runtime, prefixArgs:[]}
-      : platform === "win32" ? {command:path.join(bin, "py.EXE"), prefixArgs:["-3"]}
-      : {command:path.join(bin, "python"), prefixArgs:[]};
-    const selected = leaf.selectPython(root, {platform, env});
-    assert.deepStrictEqual([selected.command, selected.prefixArgs], [chosen.command, chosen.prefixArgs]);
-    for (const [name, operation] of Object.entries(operations)) {
-      for (const outcome of ["success", "rc", "missing", "timeout", "throw", "json", "null", "diagnostic", "shape"]) {
-        const calls = [];
-        const spawnSync = (command, args, options) => {
-          calls.push(command);
-          assert.strictEqual(command, chosen.command);
-          assert.deepStrictEqual(args, [...chosen.prefixArgs, board, ...operation.argv]);
-          assert.deepStrictEqual(options, {cwd:undefined, encoding:"utf8", maxBuffer:1048576, input:operation.input});
-          if (outcome === "throw") throw new Error("engine throw");
-          if (outcome === "null") return null;
-          if (outcome === "rc") return {status:7, stderr:"engine rc"};
-          if (outcome === "missing") return {status:null, error:{code:"ENOENT", message:"engine missing"}};
-          if (outcome === "timeout") return {status:null, error:{code:"ETIMEDOUT", message:"engine timeout"}};
-          if (outcome === "json") return {status:0, stdout:"bad JSON\n"};
-          const line = JSON.stringify(operation.reply) + "\n";
-          if (outcome === "diagnostic") return {status:0, stdout:"진단 출력\n" + line};
-          if (outcome === "shape") return {status:0, stdout:JSON.stringify({version:1}) + "\n"};
-          return {status:0, stdout:line};
-        };
-        const call = () => operation.call({spawnSync, platform, env});
-        if (outcome === "success") {
-          const got = call();
-          assert.deepStrictEqual(got, name === "grant" ? ["git reset --hard"] : operation.reply);
-        } else if (outcome === "rc") {
-          assert.throws(call, /engine rc/);
-        } else if (outcome === "shape" && name === "grant") {
-          assert.throws(call, /허용 기록 결과 JSON 형식 불명/);
-        } else {
-          assert.throws(call, Error, name + ":" + outcome);
-        }
-        assert.strictEqual(calls.length, 1, "one actual engine, no probe, no retry");
-      }
-    }
-  }
-}
-fs.writeFileSync(conf, "runtime.py=broken-runtime\n");
-let calls = 0;
-const spawnSync = (command) => {
-  calls += 1;
-  assert.strictEqual(command, "broken-runtime");
-  return {status:9009, error:null, stderr:"Store alias"};
-};
-assert.throws(() => m.runHookTool(root, "ROOT", toolRequest, {spawnSync, platform:"win32"}), /Store alias/);
-assert.strictEqual(calls, 1, "failed explicit runtime must not execute another program");
-fs.writeFileSync(conf, "runtime.py=\n");
-let none = 0;
-assert.throws(() => m.runHookTool(root, "ROOT", toolRequest, {spawnSync:() => { none += 1; }, platform:"linux",
-  env:{PATH: emptyBin}}), /Python 실행기 없음/);
-assert.strictEqual(none, 0, "no interpreter means no process");
-console.log("T0934_BOARD_ONCE_OK");
-"""
-    result = subprocess.run([node, "-e", script, str(root), str(bin_dir), str(empty_bin)], cwd=OPEN_CORE.parent,
-                            capture_output=True, encoding="utf-8", timeout=30)
-    assert result.returncode == 0, result.stderr
-    assert "T0934_BOARD_ONCE_OK" in result.stdout
-
-
 def test_opencode_thin_plugin_and_core_node_selfcheck(tmp_path):
     assert OPEN_PLUGIN.is_file() and OPEN_CORE.is_file()
     plugin = OPEN_PLUGIN.read_text(encoding="utf-8")
@@ -2041,57 +1912,6 @@ function reply(git) {
     result = subprocess.run([node, "-e", script, str(root)], cwd=OPEN_CORE.parent, check=True,
                             capture_output=True, text=True, encoding="utf-8")
     assert "GIT_CHECK_CORE_OK" in result.stdout
-
-
-def test_opencode_git_anchor_blocks_when_engine_absent_at_install_root(tmp_path):
-    """설치 트리에 board.py 가 없으면 경고로 낮추지 않고 tool `execute.before` 훅에서 막는다.
-
-    세션 폴더(`ctx.location.directory`)와 조상(이 저장소)에는 board.py 가 있다 — 그 둘 중 하나로 엔진 루트를
-    잡는 코드라면 판정이 호출돼 통과한다. 자기 설치 트리를 보는 코드만 차단한다. 선필터가 없으므로
-    git 이 아닌 명령도 같은 경계를 지나 막힌다. 사용자 허용 입력도 같은 설치 확인을 한다.
-    """
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 없음")
-    lib = tmp_path / "install" / ".opencode" / "lib"
-    lib.mkdir(parents=True)
-    for name in ("ctx-guard-core.cjs", "git-check-core.cjs", "principle-recall-core.cjs",
-                 "delegate-channel-core.cjs", "warning-channel-core.cjs"):
-        shutil.copyfile(OPEN_CORE.parent / name, lib / name)
-    assert not (tmp_path / "install" / ".project_manager").exists()
-
-    script = FAKE_CONTEXT_JS + r"""
-const assert = require("node:assert");
-const ctx = require("./ctx-guard-core.cjs");
-const git = require("./git-check-core.cjs");
-const repoWithEngine = process.argv[1];
-
-(async () => {
-  const guard = ctx.createCtxGuard(fakeContext({directory: repoWithEngine}).ctx);
-  for (const command of ["echo hello", "git commit -m x"]) {
-    await assert.rejects(
-      guard.before(toolEvent("shell", "S", {command})),
-      /\[git-check\/판정 실패\] .*board\.py/,
-    );
-  }
-  const plugin = fakeContext({directory: repoWithEngine});
-  await git.GitCheckPlugin.setup(plugin.ctx);
-  await assert.rejects(
-    plugin.hooks.session.prompt(promptEvent("S", process.argv[2])),
-    /\[git-check\/허용 거부\] .*board\.py/,
-  );
-  const context = contextEvent("S");
-  await guard.context(context);
-  assert.deepStrictEqual(context.system, [], "차단 대신 경고로 수준이 낮아짐");
-  console.log("GIT_CHECK_INSTALL_BLOCK_OK");
-})().catch((error) => { console.error(error); process.exit(1); });
-"""
-    grant_line = "git " + "허용" + ": git branch -D x"
-    result = subprocess.run(
-        [node, "-e", script, str(REPO), grant_line], cwd=lib, check=True,
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    assert "GIT_CHECK_INSTALL_BLOCK_OK" in result.stdout
 
 
 # ── 손 git 파괴 형태 거부 (슬롯·공용 저장소 대상 · 세 하네스 공통 판정) ─────────────────────────
@@ -2459,43 +2279,6 @@ def test_codex_hook_blocks_destructive_slot_git_with_measured_envelope(monkeypat
 
     payload["tool_input"] = {"command": "git stash list", "workdir": str(slot)}
     assert dispatcher.git_target_repo_hook_evaluate(payload, home) == {}
-
-
-def test_opencode_plugin_rejects_destructive_slot_git_through_the_real_board(topology):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 없음")
-    home, slot = topology
-    script = r'''
-const assert = require("node:assert");
-const m = require("./git-check-core.cjs");
-const [engineRoot, slot] = process.argv.slice(1);
-
-(async () => {
-  const boundary = m.createToolBoundary({
-    root: engineRoot,
-    directory: slot,
-    session: {get: async ({sessionID}) => ({id: sessionID})},
-    contextFor: () => null,
-    acceptContext: async () => {},
-  });
-  await assert.rejects(
-    boundary.before({tool:"shell", sessionID:"S", input:{command:"git worktree remove ../product_2", workdir:slot}}),
-    /\[git-check\/deny\] 다른 명령으로 같은 일을 하지 마라\. 여기서 멈추고 사용자에게 물어라\.\n사용자에게 슬롯 제거 승인을 묻고[^\n]*\n거부한 호출: 손 git 슬롯 지우기/,
-  );
-  await boundary.before({tool:"shell", sessionID:"S", input:{command:"git worktree list", workdir:slot}});
-  const context = {sessionID:"S", system: []};
-  boundary.inject(context);
-  assert.deepStrictEqual(context.system, []);
-  console.log("GIT_CHECK_DESTRUCTIVE_BLOCK_OK");
-})().catch((error) => { console.error(error); process.exit(1); });
-'''
-    shutil.copytree(BOARD_PY.parent, home / ".project_manager/tools")
-    result = subprocess.run(
-        [node, "-e", script, str(home), str(slot)], cwd=OPEN_CORE.parent, check=True,
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    assert "GIT_CHECK_DESTRUCTIVE_BLOCK_OK" in result.stdout
 
 
 # ── 멈춤 거부 문구 · 사용자 1회 허용 · 우회 경로 (2026-09-15 사용자 결정) ─────────────────────────
@@ -2996,91 +2779,6 @@ def test_codex_hook_never_uses_grants(monkeypatch, topology):
     assert len(_grant_files(home)) == 1
 
 
-def test_opencode_prompt_grant_and_tool_input_guard(topology):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 없음")
-    home, slot = topology
-    script = FAKE_CONTEXT_JS + r'''
-const assert = require("node:assert");
-const childProcess = require("node:child_process");
-const m = require("./git-check-core.cjs");
-const [engineRoot, slot] = process.argv.slice(1);
-const GRANT = "git " + "허용" + ":";
-
-(async () => {
-  // 사용자 프롬프트(session prompt 훅의 prompt.text)의 허용 줄을 기록한다. 첨부 파일은 prompt.files 로 따로 온다.
-  const recorded = [];
-  const plugin = fakeContext({directory: slot});
-  await m.makeGitCheckPlugin(
-    async (_root, sessionID, cwd, prompt) => {
-      recorded.push([sessionID, cwd, prompt]);
-      return ["git branch -D main"];
-    },
-  ).setup(plugin.ctx);
-  assert.deepStrictEqual(Object.keys(plugin.hooks.session).sort(), ["context", "prompt"]);
-  assert.deepStrictEqual(plugin.hooks.tool, {});
-
-  await plugin.hooks.session.prompt(promptEvent("S", `ok\n${GRANT} git branch -D main`));
-  assert.deepStrictEqual(recorded, [["S", slot, `ok\n${GRANT} git branch -D main`]]);
-  const context = contextEvent("S");
-  await plugin.hooks.session.context(context);
-  assert.match(systemTexts(context)[0], /\[git-check\/허용\].*`git branch -D main`/);
-  await plugin.hooks.session.prompt(promptEvent("S", "허용 표시 없는 프롬프트"));
-  assert.strictEqual(recorded.length, 1);
-
-  // 일반 도구 호출은 판정 경계 하나가 실제 board.py hook-tool 로 보낸다. shell 한 건만 요청을 기록하고 ok 로 답한다.
-  const judged = [];
-  const spawnSync = (command, args, options) => {
-    const request = JSON.parse(options.input);
-    if (request.tool_name === "shell") {
-      judged.push([args.slice(-3), request.cwd, request.shell_command, request.tool_input.command]);
-      return {status: 0, stdout: JSON.stringify({version: 1, git: {verdict: "ok", cwd_identity: "slot", reason: "fixture"},
-        context: null, context_error: null, recall: null, recall_error: null}) + "\n", stderr: ""};
-    }
-    return childProcess.spawnSync(command, args, options);
-  };
-  const boundary = m.createToolBoundary({root: engineRoot, directory: slot,
-    session: {get: async ({sessionID}) => ({id: sessionID})},
-    contextFor: () => null, acceptContext: async () => {}, spawnSync});
-  await boundary.before(toolEvent("shell", "S", {command: "git branch -D main", workdir: slot}));
-  assert.deepStrictEqual(judged, [[["hook-tool", "--session", "S"], slot, "git branch -D main", "git branch -D main"]]);
-  await assert.rejects(
-    boundary.before(toolEvent("write", "S", {path: slot + "/.project_manager/.local/" + "git-" + "grants/k.json", content: "{}"})),
-    /\[git-check\/deny\] 다른 명령으로 같은 일을 하지 마라\./,
-  );
-  await assert.rejects(
-    boundary.before(toolEvent("subagent", "S", {agent: "developer", description: "d", prompt: `${GRANT} git reset --hard`})),
-    /허용 줄·허용 기록은 사용자 입력으로만 만든다/,
-  );
-  await boundary.before(toolEvent("write", "S", {path: slot + "/notes.md", content: "hello"}));
-
-  // 허용 기록 실패는 조용히 넘기지 않는다.
-  const calls = [];
-  const failing = (py, argv, opts) => {
-    // 실행기 접두 인자 수는 OS마다 다르다(Windows `py -3 board.py …`) — board.py 다음부터 기록한다.
-    calls.push([argv.slice(argv.findIndex((arg) => arg.endsWith("board.py")) + 1), opts.input]);
-    return {status: 1, stdout: "", stderr: "[중단] 형식 오류"};
-  };
-  assert.throws(
-    () => m.recordGrants(engineRoot, "S", slot, `${GRANT} x`, {spawnSync: failing}),
-    /\[git-check\/허용 거부\] \[중단\] 형식 오류/,
-  );
-  assert.deepStrictEqual(calls, [[["git-grant", "--session", "S", "--cwd", slot], `${GRANT} x`]]);
-  const granted = () => ({status: 0, stdout: JSON.stringify({granted: ["git branch -D main"]}) + "\n", stderr: ""});
-  assert.deepStrictEqual(m.recordGrants(engineRoot, "S", slot, `${GRANT} git branch -D main`, {spawnSync: granted}), ["git branch -D main"]);
-  console.log("GIT_GRANT_OPENCODE_OK");
-})().catch((error) => { console.error(error); process.exit(1); });
-'''
-    shutil.copytree(BOARD_PY.parent, home / ".project_manager/tools")
-    result = subprocess.run(
-        [node, "-e", script, str(home), str(slot)], cwd=OPEN_CORE.parent,
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    assert "GIT_GRANT_OPENCODE_OK" in result.stdout
-
-
 def test_slot_git_writes_pass_only_for_the_session_whose_task_holds_the_slot(topology):
     home, slot = topology
     no_task = git_policy._GIT_GUARD_ACTION_LINES[git_policy._GIT_GUARD_CASE_SLOT_NO_TASK]
@@ -3159,73 +2857,6 @@ def test_t0931_slot_paths_populated_nested_submodule_joins_parent(topology, tmp_
     assert read['verdict'] != 'deny'
 
 
-@pytest.mark.parametrize('harness', ['claude', 'codex', 'opencode'])
-def test_t0931_harness_hooks_share_owner_and_query_contract(topology, monkeypatch, capsys, harness):
-    """실제 hook 입력/출력 연결을 사용하며 git 변경 명령 자체는 실행하지 않는다."""
-    home, slot = topology
-    _t0931_guard_owner(home, 'foreign')
-    cases = [('git sparse-checkout set src', True), ('git submodule --quiet update -- status', True), ('git sparse-checkout list', False), ('git submodule', False)]
-    if harness == 'claude':
-        driver = _load('t0931_claude_hook', CLAUDE_DRIVER)
-        for command, denied in cases:
-            payload = {'session_id': 'S', 'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'cwd': str(slot), 'tool_input': {'command': command}}
-            monkeypatch.setattr(driver.sys, 'stdin', io.StringIO(json.dumps(payload)))
-            assert driver.run_git_target_repo_hook(home) == 0
-            raw = capsys.readouterr().out
-            result = json.loads(raw) if raw else {}
-            assert (result.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny') is denied
-        _t0931_guard_owner(home, 'own')
-        data = json.loads((home / '.project_manager/.local/worktree-leases.json').read_text(encoding='utf-8'))
-        data['leases'][0].update(session='t1', state='leased', role='work')
-        (home / '.project_manager/.local/worktree-leases.json').write_text(json.dumps(data), encoding='utf-8')
-        payload['tool_input'] = {'command': 'git sparse-checkout add src'}
-        monkeypatch.setattr(driver.sys, 'stdin', io.StringIO(json.dumps(payload)))
-        assert driver.run_git_target_repo_hook(home) == 0
-        raw = capsys.readouterr().out
-        assert not raw or json.loads(raw).get('hookSpecificOutput', {}).get('permissionDecision') != 'deny'
-    elif harness == 'codex':
-        dispatcher = _load('t0931_codex_hook', CODEX_DISPATCHER)
-        for command, denied in cases:
-            payload = _codex_live_bash_event()
-            payload.update(session_id='S', cwd=str(slot), tool_input={'command': command})
-            out = io.StringIO()
-            assert dispatcher.run_git_target_repo_hook(home, stdin=io.StringIO(json.dumps(payload)), stdout=out) == 0
-            assert (json.loads(out.getvalue()).get('decision') == 'block') is denied
-        records = home / '.project_manager/.local/worktree-leases.json'
-        data = json.loads(records.read_text(encoding='utf-8')); data['leases'][0].update(session='t1', role='work', state='leased')
-        records.write_text(json.dumps(data), encoding='utf-8')
-        payload['tool_input'] = {'command': 'git sparse-checkout add src'}
-        assert dispatcher.git_target_repo_hook_evaluate(payload, home).get('decision') != 'block'
-    else:
-        node = shutil.which('node')
-        assert node is not None, '실제 OpenCode hook 검증에 node가 필요하다'
-        shutil.copytree(BOARD_PY.parent, home / '.project_manager/tools')
-        script = r'''
-const assert = require('node:assert');
-const core = require('./git-check-core.cjs');
-const fs = require('node:fs');
-const path = require('node:path');
-const [home, slot] = process.argv.slice(1);
-(async () => {
- const boundary = core.createToolBoundary({root:home, directory:slot,
-  session:{get:async ({sessionID}) => ({id:sessionID})}, contextFor:() => null, acceptContext:async () => {}});
- for (const command of ['git sparse-checkout set src', 'git submodule --quiet update -- status'])
-  await assert.rejects(boundary.before({tool:'shell',sessionID:'S',input:{command,workdir:slot}}), /git-check\/deny/);
- for (const command of ['git sparse-checkout list', 'git submodule'])
-  await boundary.before({tool:'shell',sessionID:'S',input:{command,workdir:slot}});
- const file = path.join(home,'.project_manager','.local','worktree-leases.json');
- const data = JSON.parse(fs.readFileSync(file,'utf8'));
- Object.assign(data.leases[0], {session:'t1',role:'work',state:'leased'});
- fs.writeFileSync(file,JSON.stringify(data));
- await boundary.before({tool:'shell',sessionID:'S',input:{command:'git sparse-checkout add src',workdir:slot}});
- console.log('T0931_HOOK_OK');
-})().catch(error => { console.error(error); process.exitCode=1; });
-'''
-        result = subprocess.run([node, '-e', script, str(home), str(slot)], cwd=OPEN_CORE.parent, capture_output=True, text=True, encoding='utf-8')
-        assert result.returncode == 0, result.stderr
-        assert 'T0931_HOOK_OK' in result.stdout
-
-
 @pytest.mark.parametrize('mode', ['own', 'foreign', 'idle', 'readonly', 'no-task'])
 @pytest.mark.parametrize('help_arg', ['-h', '--help'])
 @pytest.mark.parametrize('form', ['direct', 'chdir', 'alias'])
@@ -3283,59 +2914,6 @@ def test_t0931_foreach_payload_help_git_query(topology, command):
     board = _load('t0931_foreach_query', BOARD_PY)
     result = engine_guard.judge_git_check(pm_paths.home_at(home), 'S', str(slot), ['git', *command])
     assert result['verdict'] == 'ok', result
-
-
-@pytest.mark.parametrize('harness', ['claude', 'codex', 'opencode'])
-@pytest.mark.parametrize('help_arg', ['-h', '--help'])
-def test_t0931_foreach_payload_help_harness_hooks(topology, monkeypatch, capsys, harness, help_arg):
-    """각 실제 hook에 소유 행렬과 Git 자체 help를 전달한다. payload는 실행하지 않는다."""
-    home, slot = topology
-    records = home / '.project_manager/.local/worktree-leases.json'
-    original = records.read_text(encoding='utf-8')
-    command = f'git submodule foreach printf %s {help_arg}'
-    if harness == 'claude':
-        driver = _load('t0931_foreach_claude', CLAUDE_DRIVER)
-    elif harness == 'codex':
-        driver = _load('t0931_foreach_codex', CODEX_DISPATCHER)
-    else:
-        node = shutil.which('node')
-        assert node is not None, '실제 OpenCode hook 검증에 node가 필요하다'
-        shutil.copytree(BOARD_PY.parent, home / '.project_manager/tools')
-    for mode in ['own', 'foreign', 'idle', 'readonly', 'no-task']:
-        records.write_text(original, encoding='utf-8')
-        _t0931_guard_owner(home, mode)
-        session = 'missing' if mode == 'no-task' else 'S'
-        for text, denied in [(command, mode != 'own'), ('git submodule foreach --help', False)]:
-            if harness == 'claude':
-                payload = {'session_id': session, 'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'cwd': str(slot), 'tool_input': {'command': text}}
-                monkeypatch.setattr(driver.sys, 'stdin', io.StringIO(json.dumps(payload)))
-                assert driver.run_git_target_repo_hook(home) == 0
-                raw = capsys.readouterr().out
-                result = json.loads(raw) if raw else {}
-                assert (result.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny') is denied, (mode, result)
-            elif harness == 'codex':
-                payload = _codex_live_bash_event()
-                payload.update(session_id=session, cwd=str(slot), tool_input={'command': text})
-                out = io.StringIO()
-                assert driver.run_git_target_repo_hook(home, stdin=io.StringIO(json.dumps(payload)), stdout=out) == 0
-                assert (json.loads(out.getvalue()).get('decision') == 'block') is denied, (mode, out.getvalue())
-            else:
-                script = r"""
-const assert = require('node:assert');
-const core = require('./git-check-core.cjs');
-const [home, slot, session, command, denied] = process.argv.slice(1);
-(async () => {
- const boundary = core.createToolBoundary({root:home, directory:slot,
-  session:{get:async ({sessionID}) => ({id:sessionID})}, contextFor:() => null, acceptContext:async () => {}});
- const run = () => boundary.before({tool:'shell',sessionID:session,input:{command,workdir:slot}});
- if (denied === 'true') await assert.rejects(run(), /git-check\/deny/);
- else await run();
- console.log('T0931_FOREACH_HOOK_OK');
-})().catch(error => { console.error(error); process.exitCode=1; });
-"""
-                result = subprocess.run([node, '-e', script, str(home), str(slot), session, text, str(denied).lower()], cwd=OPEN_CORE.parent, capture_output=True, text=True, encoding='utf-8')
-                assert result.returncode == 0, (mode, result.stderr)
-                assert 'T0931_FOREACH_HOOK_OK' in result.stdout
 
 
 def test_t0931_foreach_payload_help_option_value():

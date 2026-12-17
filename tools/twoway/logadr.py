@@ -73,7 +73,11 @@ def checked(argv: list[str], cwd: Path, environment: dict[str, str]) -> str:
 
 def fill(value: str, home: Path, base: Path) -> str:
     """`{home}`·`{base}` 는 경로 글, `{home_json}` 은 JSON 글 안에 넣을 홈 경로(Windows 의 `\\` 를 이스케이프한 꼴)."""
-    return value.replace("{home_json}", json.dumps(str(home))[1:-1]).replace("{home}", str(home)).replace("{base}", str(base))
+    filled = value.replace("{home_json}", json.dumps(str(home))[1:-1]).replace("{home}", str(home)).replace("{base}", str(base))
+    if os.name == "nt" and value.startswith(("{home}", "{base}")):
+        # 경로 인자는 그 OS 의 구분자로 준다(Python 은 `\\` 로 바꿔 찍고 Rust 는 받은 표기 그대로 찍는다).
+        filled = filled.replace("/", "\\")
+    return filled
 
 
 def prepare(step: list, home: Path, base: Path, environment: dict[str, str]) -> None:

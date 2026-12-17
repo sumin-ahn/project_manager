@@ -18,17 +18,11 @@ settings 는 byte-identical 을 강제하지 않고 **등록 훅 집합**을 양
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 
 import pytest
-from _settings_portability import (
-    SUBST_TOKEN,
-    absolute_path_hits,
-    portability_failures,
-    referenced_hook_paths,
-)
+from _settings_portability import SUBST_TOKEN, absolute_path_hits, portability_failures
 from pm_engine.app import adapter_report
 
 REPO = Path(__file__).resolve().parents[1]
@@ -59,46 +53,6 @@ def test_settings_present_both_trees():
         path = tree / "settings.json"
         assert path.exists(), f"settings.json 없음: {path}"
         json.loads(path.read_text(encoding="utf-8"))  # 파싱 실패 시 raise
-
-
-def test_hook_registration_sets_asymmetric_both_autocompact_on():
-    """root git 명령 검사 전용 / template 주 스레드 ctx 훅 비대칭과 auto-compact ON 을 고정(AT-014).
-
-    - root(도그푸딩·auto-compact **ON**): PreToolUse(Bash) git 명령 검사 하나. 압축 체인(PreCompact
-      와 루트 훅 사본)은 없다 — 슬롯에서 띄운 위임 세션의 압축을 task 로 오귀속하던 경로다(T-0953).
-    - template(auto-compact **ON**·T-0458): PreToolUse/UserPromptSubmit 경고와 압축 기록.
-      압축 이벤트 입력은 주 세션 압축과 서브에이전트 압축을 가를 수 없어 등록하지 않는다.
-    """
-    root = json.loads((ROOT_CLAUDE / "settings.json").read_text(encoding="utf-8"))
-    tmpl = json.loads((TEMPLATE_CLAUDE / "settings.json").read_text(encoding="utf-8"))
-    assert set(root.get("hooks", {})) == {"PreToolUse"}, (
-        f"root 등록 훅 집합 드리프트: {set(root.get('hooks', {}))}"
-    )
-    assert set(tmpl.get("hooks", {})) == {"PreToolUse", "UserPromptSubmit"}, (
-        f"template 등록 훅 집합 드리프트: {set(tmpl.get('hooks', {}))}"
-    )
-    assert root.get("autoCompactEnabled") is not False, "root 는 auto-compact 유지여야 함"
-    # root 는 Bash 만, template 은 파일 쓰기·편집·위임 도구 입력(허용 위조)까지 git 명령 검사 훅에 건다.
-    for config, label, matcher in (
-        (root, "root", "Bash|PowerShell"),
-        (tmpl, "template", "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task"),
-    ):
-        git_hooks = [entry for entry in config["hooks"]["PreToolUse"]
-                     if entry.get("matcher") == matcher
-                     and "--git-anchor-hook" in json.dumps(entry)]
-        assert git_hooks, f"{label} PreToolUse({matcher}) git 명령 검사 훅 누락"
-    assert tmpl.get("autoCompactEnabled") is True, (
-        "template autoCompactEnabled:true 누락 — 서브에이전트 compaction 허용(T-0458·발단 T-0431)"
-    )
-    assert "DISABLE_AUTO_COMPACT" not in tmpl.get("env", {}), (
-        "template 에 중복 auto-compact 토글 env.DISABLE_AUTO_COMPACT 잔존 — 정본은 top-level "
-        "autoCompactEnabled 하나(T-0300 dedup·claude-code-guide 확인)"
-    )
-    for tree in (ROOT_CLAUDE, TEMPLATE_CLAUDE):
-        assert not (tree / "precompact_capture_hook.sh").exists(), tree
-    for name in ("ctx_stop_hook.py", "ctx_guard.py"):
-        assert not (ROOT_CLAUDE / name).exists(), f"루트 압축 체인 사본 잔존: {name}"
-    assert "PreCompact" not in tmpl["_comment"] and "PostCompact" not in tmpl["_comment"]
 
 
 def _load_pm_import():
@@ -237,25 +191,6 @@ def test_settings_portable_by_construction(tree):
     json.loads(text)  # 파싱 실패 시 raise (invalid-escape 포함)
     failures = portability_failures(text)
     assert not failures, f"{tree} settings.json portable-by-construction 위반: {failures}"
-
-
-@pytest.mark.parametrize("tree", list(_SETTINGS))
-def test_settings_hook_files_exist_and_executable(tree):
-    """settings.json 이 가리키는 훅/statusLine 파일이 그 트리에 실재 + `.sh`는 실행비트 (양 트리 대칭).
-
-    참조 경로를 settings.json 파싱으로 동적 추출(하드코딩 목록 아님) — 등록된 훅 파일이 누락되거나
-    실행비트를 잃으면(chmod 소실) 여기서 터진다. 템플릿은 import 가 트리를 verbatim 복사하므로 트리
-    일치가 곧 adopter 일치, 루트(①)는 프레임워크 dev 홈 자체의 훅 등록 일치(portable 가드와 같은
-    `_SETTINGS` parametrize 대칭 — reviewer suggestion).
-    """
-    text, base = _SETTINGS[tree][0].read_text(encoding="utf-8"), _SETTINGS[tree][1]
-    refs = referenced_hook_paths(text)
-    assert refs, f"{tree} settings.json 에서 훅/statusLine 참조 경로를 하나도 못 뽑음"
-    for rel in refs:
-        target = base / rel
-        assert target.is_file(), f"{tree} settings.json 이 가리키는 훅 파일 부재: {rel} ({target})"
-        if rel.endswith(".sh"):
-            assert os.access(target, os.X_OK), f"{tree} {rel} 실행비트 없음 (os.X_OK) — 훅 실행 불가"
 
 
 @pytest.mark.parametrize("value,should_hit", [

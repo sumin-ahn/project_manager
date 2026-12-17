@@ -1,10 +1,10 @@
 //! `pm config sync-adapter-config [--list | --check | --accept <경로> | --accept-all]` (Python `cli/config_adapter.py`).
 //!
 //! 기록은 설치 기록 한 번 읽기, 판정은 `adapter_config` 다. 원본은 실행 파일 안 출하본이라 `(소스: pm {ENGINE_REV})` 이고 `--from` 은 없다
-//! (D1). 받아들이기는 파일마다 백업 → 교체 → (명령이) 기록 쓰기 차례이고 기록은 받아들인 파일만, 세트는 끝에 한 번 쓴다(D11). 훅 세트 순서
-//! 검사는 7단계다(D12). 받는 파일이 추적 설정 파일이면 하네스 설정 반영(R7-05)을 그 파일의 받아들이기 앞에서 계획하고(그 파일은 출하본
-//! 바이트로 본다, 거부는 `[중단]` 과 1), 기록과 수용 줄 뒤에 쓴다. Ctrl+C 는 파일 하나의 단계를 마친 뒤 깃발을 보면 기록을 쓰지 않고 멈추며,
-//! 깃발이 선 뒤의 종료 코드는 어느 갈래든 130 이다.
+//! (D1). 받아들이기는 파일마다 백업 → 교체 → (명령이) 기록 쓰기 차례이고 기록은 받아들인 파일만, 세트는 끝에 한 번 쓴다(D11). 훅 세트
+//! 판정은 `--check` 에서 본다(R7-09, 수용 순서 검사는 옮기지 않는다). 받는 파일이 추적 설정 파일이면 하네스 설정 반영(R7-05)을 그 파일의
+//! 받아들이기 앞에서 계획하고(그 파일은 출하본 바이트로 본다, 거부는 `[중단]` 과 1), 기록과 수용 줄 뒤에 쓴다. Ctrl+C 는 파일 하나의 단계를
+//! 마친 뒤 깃발을 보면 기록을 쓰지 않고 멈추며, 깃발이 선 뒤의 종료 코드는 어느 갈래든 130 이다.
 
 use crate::config_cli::{SyncAdapterArgs, FACADE_PROG};
 use pm_core::adapter_judgment::{list_label, ConfigStatus};
@@ -19,6 +19,7 @@ use pm_infra::adapter_config::{
 use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
 use pm_infra::ctx::Ctx;
 use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure, HarnessCtxPlan};
+use pm_infra::hook_sets::{check_hook_sets, print_check_report};
 use pm_infra::stores::local_config_file;
 use pm_infra::install_files::DestRoot;
 use pm_infra::install_receipt::{installed_harnesses, load_install_receipt, write_install_receipt, InstallReceipt};
@@ -87,6 +88,7 @@ fn run_with(ctx: &Ctx, args: &SyncAdapterArgs, interrupted: &dyn Fn() -> bool, g
         return accept_set(ctx, &judged, interrupted, guard);
     }
     if judged.judgments.is_empty() {
+        // 훅 세트 검사는 여기서 돌지 않는다: 판정 대상이 0 이면 훅 세트 설정(채널 대상의 부분집합)도 없다(Python 의 이 자리 검사는 닿지 않는 갈래, C4).
         ctx.out.line("어댑터 config 채널 대상 없음 (설치 하네스의 config 가 없거나 소스에 template 부재).");
         return Ok(Exit::Success);
     }
@@ -95,7 +97,8 @@ fn run_with(ctx: &Ctx, args: &SyncAdapterArgs, interrupted: &dyn Fn() -> bool, g
         ctx.out.line(&judgment_line(judgment));
     }
     if args.check {
-        return Ok(check_result(ctx, &judged.judgments));
+        let hook_set_failed = hook_sets_failed(ctx, &judged)?;
+        return Ok(check_result(ctx, &judged.judgments, hook_set_failed));
     }
     ctx.out.line(&format!(
         "  수용(백업 후 상류 값 채택): {FACADE_PROG} sync-adapter-config --accept <경로> · 무편집분 일괄은 --accept-all (Windows 는 `.\\pm-config.cmd`)"
@@ -108,9 +111,20 @@ fn judgment_line(judgment: &AdapterJudgment) -> String {
     format!("  - {} · {} · {} · {}", target.relpath, target.harness, target.mode, list_label(target.mode, judgment.status))
 }
 
-/// `--check` 끝 — 수렴하지 않은 managed 가 없으면 `✓` 줄과 0, 있으면 표준 오류 처방과 1(끝 수명 줄 없음, D6).
-fn check_result(ctx: &Ctx, judgments: &[AdapterJudgment]) -> Exit {
+/// 훅 세트 검사(R7-09) — 정방향 소견을 표준 오류에 내고 있으면 참. 판정 실패는 엔진 오류다.
+fn hook_sets_failed(ctx: &Ctx, judged: &Judged) -> Result<bool, PmError> {
+    let report = check_hook_sets(&ctx.home.root, &judged.harnesses).map_err(PmError::Engine)?;
+    print_check_report(ctx.out, &report);
+    Ok(report.failed())
+}
+
+/// `--check` 끝 — 수렴하지 않은 managed 가 없고 훅 세트 소견도 없으면 `✓` 줄과 0, 훅 세트 소견만 있으면 1, 미수렴이 있으면 표준 오류
+/// 처방과 1(끝 수명 줄 없음, D6).
+fn check_result(ctx: &Ctx, judgments: &[AdapterJudgment], hook_set_failed: bool) -> Exit {
     let unconverged = unconverged_managed_adapter_configs(judgments);
+    if unconverged.is_empty() && hook_set_failed {
+        return Exit::Rejected;
+    }
     if unconverged.is_empty() {
         ctx.out.line("✓ managed 어댑터 config 일치 확인 (template 내용 + 기록의 dest hash).");
         return Exit::Success;
@@ -399,6 +413,8 @@ mod tests {
         }
         std::fs::create_dir_all(home.path(".agents")).unwrap();
         home.write(".project_manager/install.json", &format!("{{\"harnesses\": [\"codex\"], \"schema\": 3, \"shipped\": {shipped}}}\n"));
+        // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
+        home.write(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT), "binary");
         home
     }
 

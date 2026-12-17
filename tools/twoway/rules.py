@@ -8,6 +8,10 @@
 - Windows ctypes 오류 글의 마침표: Windows 의 Python 판은 파일을 Win32 호출(ctypes)로 열어, 그 실패 글이 시스템 글 끝의 마침표를
   그대로 둔다(`[WinError 5] 액세스가 거부되었습니다.: '경로'`). Rust 판은 CPython 의 OS 오류처럼 마침표를 뗀다. Python 표준 오류의
   `[WinError N] 글.: '` 에서 그 마침표만 지운다(Rust 표준 오류에 같은 꼴이 있으면 걸지 않는다).
+- Windows 파일 열기 오류 글: Windows 의 Python 내장 `open()` 은 실패를 C 런타임 번호 꼴로 낸다(`[Errno 13] Permission denied: '경로'`).
+  Rust 판은 Windows 에서 언제나 Win32 번호 꼴이다(`[WinError 5] 액세스가 거부되었습니다: '경로'`). Windows 이고 두 글의 OS 오류 자리
+  수가 같고, Python 의 `[Errno 2|13] 글` 자리에 Rust 가 짝이 되는 번호(2 → 2·3, 13 → 5)의 `[WinError N] 글` 을 낼 때만 그 자리를 Rust
+  글로 바꾼다.
 - Windows 부모 종료 뒤 남은 손자: Windows 의 Python 판은 프로세스 트리를 부모가 살아 있을 때만 끊어(`taskkill /T`), 부모가 먼저
   끝나면 손자가 남는다. Rust 판은 작업 개체로 끊는다(Unix 와 같은 결과). Windows 이고 위임 실행 상태의 남은 프로세스 수가 Python 쪽이
   더 크고 Rust 쪽이 0 일 때만 그 칸을 Rust 값으로 맞춘다. 그 사례의 표준 오류는 Python 쪽이 정리 실패 한 줄, Rust 쪽이 무진행 감시 줄과
@@ -188,6 +192,7 @@ RULE_CTYPES_ERROR_DOT = "Windows ctypes 오류 글의 마침표"
 RULE_WINDOWS_LEFT_DESCENDANT = "Windows 부모 종료 뒤 남은 손자"
 RULE_WINDOWS_PATH_ORDER = "Windows 경로 정렬 차례"
 RULE_WINDOWS_BYPASS_LOG_SEPARATOR = "Windows 우회 기록 경로의 구분자"
+RULE_WINDOWS_OPEN_ERRNO = "Windows 파일 열기 오류 글"
 RULE_YAML_ERROR_TEXT = "YAML 오류 문구"
 RULE_ENGINE_ERROR_LINE = "엔진 오류 줄"
 RULE_PARSE_ERROR_TEXT = "인자 해석 오류 문구"
@@ -246,8 +251,10 @@ RULE_CONF_BACKUP_LINE = "local.conf 백업 줄"
 RULE_UPDATE_QUERY_ONCE = "갱신 조회 한 번"
 RULE_ENTRY_SCRIPT_BODY = "진입 스크립트 본문"
 RULE_NO_VERDICT_REASON = "판정 실패 사유"
+# 훅 세트 판정 대상이 두 판에서 다르다(R7-09 다른 동작 D1·D2·D8): Python 은 옛 래퍼·디스패처 진입점을, Rust 는 출하본의 `pm hook` 진입점을 본다.
+RULE_HOOK_JUDGMENT_DIFFERS = "두 판 훅 판정 다름"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
-              RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
+              RULE_WINDOWS_BYPASS_LOG_SEPARATOR, RULE_WINDOWS_OPEN_ERRNO,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
               RULE_HOOK_MODEL, RULE_CLOSED_STDOUT_SLOT, RULE_LATER_STAGE_STATUS, RULE_ENGINE_COPY, RULE_ENTRY_SCRIPTS,
@@ -261,7 +268,7 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP,
               RULE_SHIPPED_SOURCE_LINE, RULE_BOARD_SPLIT_COPY, RULE_CONF_BACKUP_LINE, RULE_UPDATE_QUERY_ONCE,
               RULE_ENTRY_SCRIPT_BODY,
-              RULE_NO_VERDICT_REASON)
+              RULE_NO_VERDICT_REASON, RULE_HOOK_JUDGMENT_DIFFERS)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -527,6 +534,7 @@ def explain_review_ticket_entry_not_object(review_ticket: str, seeded_records: s
     python_rc, _python_out, python_err, python_calls, python_records = python
     rust_rc, rust_out, rust_err, rust_calls, rust_records = rust
     rust_text = rust_err.decode("utf-8", "replace")
+    python_err = _line_ending(python_err, set())
     line = _ENTRY_NOT_OBJECT_LINE_RE.search(rust_text)
     return (python_rc == 0 and rust_rc == 1 and line is not None and line.group(1) == review_ticket
             and python_calls == 1 and rust_calls == 0 and rust_records == seeded_records and python_records != seeded_records
@@ -538,6 +546,20 @@ def _line_ending(python_bytes: bytes, applied: set[str]) -> bytes:
         return python_bytes
     applied.add(RULE_LINE_ENDING)
     return python_bytes.replace(b"\r\n", b"\n")
+
+
+def _python_line_endings(python: tuple[bytes, bytes], applied) -> tuple[bytes, bytes]:
+    """묶음 출력 규칙의 첫 걸음 — Windows 의 Python 표준 출력·오류(CRLF)를 LF 로 바꾸고 규칙 '줄 끝' 을 적는다.
+
+    묶음 규칙은 줄 단위로 글을 맞대므로 이 걸음이 먼저다(`applied` 는 set 이나 list)."""
+    marks: set[str] = set()
+    result = (_line_ending(python[0], marks), _line_ending(python[1], marks))
+    for mark in marks:
+        if isinstance(applied, set):
+            applied.add(mark)
+        elif mark not in applied:
+            applied.append(mark)
+    return result
 
 
 def _yaml_traceback(python_text: str, rust_text: str) -> tuple[str, str] | None:
@@ -735,6 +757,32 @@ def _explain_no_id(python_stdout: bytes, python_stderr: bytes, rust_stdout: byte
     return [name for name in RULE_NAMES if name in applied]
 
 
+_OS_ERROR_PLACE_RE = re.compile(r"\[(Errno|WinError) (\d+)\] [^\n\[\]:']*(?=: ')")
+_OPEN_ERRNO_TEXTS = {"2": "No such file or directory", "13": "Permission denied"}
+_WINERROR_OF_ERRNO = {"2": ("2", "3"), "13": ("5",)}
+
+
+def _fold_open_errno(python_text: str, rust_text: str, windows: bool = _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE) -> str | None:
+    """규칙 'Windows 파일 열기 오류 글' — Python 의 `[Errno 2|13] 글` 자리를 같은 차례의 Rust `[WinError N] 글` 로 바꾼 Python 글.
+    Windows 가 아니거나, OS 오류 자리 수가 다르거나, 번호가 짝이 아니거나, 바꿀 자리가 없으면 None."""
+    if not windows:
+        return None
+    python_places, rust_places = list(_OS_ERROR_PLACE_RE.finditer(python_text)), list(_OS_ERROR_PLACE_RE.finditer(rust_text))
+    if len(python_places) != len(rust_places):
+        return None
+    pieces, last, folded = [], 0, False
+    for python_place, rust_place in zip(python_places, rust_places):
+        kind, number = python_place.group(1), python_place.group(2)
+        if kind != "Errno":
+            continue
+        if (python_place.group(0) != f"[Errno {number}] {_OPEN_ERRNO_TEXTS.get(number)}" or rust_place.group(1) != "WinError"
+                or rust_place.group(2) not in _WINERROR_OF_ERRNO[number]):
+            return None
+        pieces += [python_text[last:python_place.start()], rust_place.group(0)]
+        last, folded = python_place.end(), True
+    return "".join(pieces) + python_text[last:] if folded else None
+
+
 def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust_stderr: bytes,
             returncode: int) -> list[str] | None:
     """규칙을 적용해 두 판 출력이 같아지면 적용한 규칙 이름 목록을, 같아지지 않으면 None 을 돌려준다.
@@ -749,14 +797,32 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
             return no_id
     applied: set[str] = set()
     rust_stdout = _without_init_unported_key(_without_unported_key(rust_stdout, applied), applied)
-    if _line_ending(python_stdout, applied) != rust_stdout:
-        return None
+    python_out = _line_ending(python_stdout, applied)
+    if python_out != rust_stdout:
+        # 표준 출력에 실린 Windows 오류 글(훅 응답 JSON 안의 글)도 마침표 규칙과 열기 오류 글 규칙을 본다.
+        out_text, rust_out_text = python_out.decode("utf-8", "replace"), rust_stdout.decode("utf-8", "replace")
+        out_rules: set[str] = set()
+        undotted_out = _CTYPES_ERROR_DOT_RE.sub(r"\1\2", out_text)
+        if undotted_out != out_text and _CTYPES_ERROR_DOT_RE.search(rust_out_text) is None:
+            out_text = undotted_out
+            out_rules.add(RULE_CTYPES_ERROR_DOT)
+        folded_out = _fold_open_errno(out_text, rust_out_text)
+        if folded_out is not None:
+            out_text = folded_out
+            out_rules.add(RULE_WINDOWS_OPEN_ERRNO)
+        if not out_rules or out_text.encode("utf-8") != rust_stdout:
+            return None
+        applied |= out_rules
     python_text = _line_ending(python_stderr, applied).decode("utf-8", "replace")
     rust_text = rust_stderr.decode("utf-8", "replace")
     undotted = _CTYPES_ERROR_DOT_RE.sub(r"\1\2", python_text)
     if undotted != python_text and _CTYPES_ERROR_DOT_RE.search(rust_text) is None:
         applied.add(RULE_CTYPES_ERROR_DOT)
         python_text = undotted
+    folded = _fold_open_errno(python_text, rust_text)
+    if folded is not None:
+        applied.add(RULE_WINDOWS_OPEN_ERRNO)
+        python_text = folded
     if (returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text)
             and _CLAP_ERROR_RE.match(rust_text)):
         applied.add(RULE_PARSE_ERROR_TEXT)
@@ -1510,7 +1576,8 @@ def _logadr_notation(text: str) -> str:
 
 def _json_layouts(value, data: bytes):
     """`data` 를 바이트 그대로 다시 쓰는 Python `json.dumps` 꼴(ASCII escape 여부, 구분자, 끝 줄바꿈). 찾지 못하면 None."""
-    tail = b"\n" if data.endswith(b"\n") else b""
+    # Windows 의 Python 은 끝 줄바꿈을 CRLF 로 쓴다(줄 끝 자체는 규칙 '줄 끝' 이 뒤에서 본다).
+    tail = b"\r\n" if data.endswith(b"\r\n") else b"\n" if data.endswith(b"\n") else b""
     for ascii_only in (True, False):
         for separators in ((", ", ": "), (",", ":")):
             if json.dumps(value, ensure_ascii=ascii_only, separators=separators).encode("utf-8") + tail == data:
@@ -1553,11 +1620,21 @@ _COMPACT_RECORDED_AT_RE = re.compile(r'"recorded_at":"([^"]*)"')
 _IMPLICIT_BOUNDARY_RE = re.compile(r"implicit-\d{8}T\d{12}Z-[0-9a-f]{32}")
 
 
+_HOOK_CHECKPOINT_MARK = ".local/ctx-stop/compact-checkpoint."
+
+
 def hook_python_tree(python_tree: dict, rust_tree: dict) -> tuple[dict, list[str]]:
     """훅 진입 묶음(R7-07)의 Python 끝 트리(경로 → 글)에 규칙 '기록 시각' 을 건다. 관측 기록 줄의 `recorded_at`(가까운 시각)과 경계
     경계 기록 파일 이름의 implicit 경계 id(이름 차례로 짝, 바이트가 같은 파일만)를 Rust 값으로 바꾼다. 바꾸지 않았으면 규칙 없이 돌려준다."""
     tree = dict(python_tree)
     applied = False
+    line_ending = False
+    if _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE:
+        # 압축 기록 표지 파일: Windows 의 Python 은 글 모드로 써서 CRLF, Rust 는 LF 다(규칙 '줄 끝').
+        for key, text in list(tree.items()):
+            if _HOOK_CHECKPOINT_MARK in key and "\r\n" in text:
+                tree[key] = text.replace("\r\n", "\n")
+                line_ending = True
     python_only = sorted(key for key in tree if key not in rust_tree and _IMPLICIT_BOUNDARY_RE.search(key))
     rust_only = sorted(key for key in rust_tree if key not in tree and _IMPLICIT_BOUNDARY_RE.search(key))
     if len(python_only) == len(rust_only):
@@ -1578,7 +1655,8 @@ def hook_python_tree(python_tree: dict, rust_tree: dict) -> tuple[dict, list[str
             if rewritten == rust_text:
                 tree[key] = rewritten
                 applied = True
-    return (tree, [RULE_RECORD_TIME]) if applied else (python_tree, [])
+    names = ([RULE_LINE_ENDING] if line_ending else []) + ([RULE_RECORD_TIME] if applied else [])
+    return (tree, names) if names else (python_tree, [])
 
 
 def _logadr_dates(run_dates: tuple[str, str]) -> tuple[str, str] | None:
@@ -1603,6 +1681,9 @@ def logadr_python_outputs(python_stdout: bytes, python_stderr: bytes,
     return noted_out.encode("utf-8"), noted_err.encode("utf-8"), [name for name in RULE_NAMES if name in applied]
 
 
+_LOGADR_CHECKPOINT_MARK = "/.local/ctx-stop/compact-checkpoint."
+
+
 def logadr_python_tree(python_tree: dict, rust_tree: dict, run_dates: tuple[str, str]) -> tuple[dict, list[str]]:
     """log·adr·domain 묶음의 Python 끝 파일(사례 폴더 기준 `/` 경로)에 규칙을 건다 — archive 조각 머리의 명령 표기, 두 실행의 현지 날짜가 다를 때 두 판이
     다른 파일의 날짜. 규칙이 바꾼 파일만 바뀐다."""
@@ -1621,6 +1702,11 @@ def logadr_python_tree(python_tree: dict, rust_tree: dict, run_dates: tuple[str,
         if dates is not None and dates[0] in text:
             text = text.replace(*dates)
             applied.add(RULE_LOCAL_DATE)
+        if (_PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE and _LOGADR_CHECKPOINT_MARK in path and "\r\n" in text
+                and b"\r" not in rust_tree.get(path, b"\r")):
+            # 압축 기록 표지 파일: Windows 의 Python 은 글 모드로 써서 CRLF, Rust 는 LF 다(규칙 '줄 끝').
+            text = text.replace("\r\n", "\n")
+            applied.add(RULE_LINE_ENDING)
         if text.encode("utf-8") != data:
             tree[path] = text.encode("utf-8")
     return tree, [name for name in RULE_NAMES if name in applied]
@@ -1667,6 +1753,53 @@ def _adapter_source_document(document: dict, slot: str, version: str) -> bool:
     return changed
 
 
+# 두 판 훅 판정 다름(R7-09) — 현황 JSON 기능 표의 훅 행에서 판마다 진입점으로 더한 단위. Python 은 옛 디스패처 단위
+# (`<matcher>:.claude/ctx_stop_hook.sh`·`<matcher>:.codex/pm_orch_codex.py`), Rust 는 `<matcher>:.project_manager/bin/pm hook <하네스> <이름>`.
+_HOOK_SET_CONFIGS = (".claude/settings.json", ".codex/hooks.json")
+_PYTHON_ENTRY_UNIT_RE = re.compile(r"[^:]*:\.(?:claude/ctx_stop_hook\.sh|codex/pm_orch_codex\.py)")
+_RUST_ENTRY_UNIT_RE = re.compile(r"[^:]*:\.project_manager/bin/pm hook (?:claude|codex) [A-Za-z][A-Za-z0-9_-]*")
+_UNIT_SEPARATOR = ", "
+
+
+def _without_entry_units(document, pattern) -> bool:
+    """현황 JSON 의 훅 세트 설정 행에서 `hooks.*` 기능의 진입점 단위를 빼고 판정·거리를 다시 센다. 뺀 것이 있으면 참."""
+    adapters = document.get("adapters") if isinstance(document, dict) else None
+    files = adapters.get("files") if isinstance(adapters, dict) else None
+    changed = False
+    for row in files if isinstance(files, list) else []:
+        if not (isinstance(row, dict) and row.get("path") in _HOOK_SET_CONFIGS and isinstance(row.get("features"), list)):
+            continue
+        for feature in row["features"]:
+            if not (isinstance(feature, dict) and str(feature.get("name", "")).startswith("hooks.")):
+                continue
+            for side in ("project", "latest"):
+                value = feature.get(side)
+                if isinstance(value, str):
+                    units = value.split(_UNIT_SEPARATOR)
+                    kept = [unit for unit in units if not pattern.fullmatch(unit)]
+                    if len(kept) != len(units):
+                        changed = True
+                        feature[side] = _UNIT_SEPARATOR.join(kept)
+            project, latest = feature.get("project"), feature.get("latest")
+            if project is not None and latest is not None:
+                feature["verdict"] = "same" if project == latest else "differs"
+        row["distance"] = sum(1 for feature in row["features"] if isinstance(feature, dict) and feature.get("verdict") != "same")
+    return changed
+
+
+def hook_feature_units(python_stdout: bytes, rust_stdout: bytes) -> tuple[bytes, bytes, bool]:
+    """'두 판 훅 판정 다름'(현황 JSON) — 두 판의 훅 세트 설정 행에서 각 판의 진입점 단위만 빼고 판정·거리를 다시 센다. 두 판 모두
+    현황 JSON 이고 어느 쪽이든 뺀 단위가 있을 때만 건다. 남은 단위·판정·거리가 다르면 차이로 남는다."""
+    python_document, rust_document = _machine_document(python_stdout), _machine_document(rust_stdout)
+    if not (isinstance(python_document, dict) and isinstance(rust_document, dict) and "schema" in python_document and "schema" in rust_document):
+        return python_stdout, rust_stdout, False
+    python_changed = _without_entry_units(python_document, _PYTHON_ENTRY_UNIT_RE)
+    rust_changed = _without_entry_units(rust_document, _RUST_ENTRY_UNIT_RE)
+    if not (python_changed or rust_changed):
+        return python_stdout, rust_stdout, False
+    return _dumped(python_document), _dumped(rust_document), True
+
+
 def adapter_outputs(argv: list[str], returncode: int, python: tuple[bytes, bytes], rust: tuple[bytes, bytes], slot: str,
                     version: str) -> tuple[bytes, bytes, bytes, bytes, list[str]]:
     """어댑터 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
@@ -1674,9 +1807,9 @@ def adapter_outputs(argv: list[str], returncode: int, python: tuple[bytes, bytes
     '어댑터 원본 표기': Python 목록·세트 머리 줄의 `(소스: <슬롯>)` 과 현황 `adapters.source`(슬롯 경로)·행 `template_rev`(40자리 커밋)·
     `diff_vs_baseline` 첫 줄 `@<커밋>` 을 `pm <판>`·`<판>` 으로. '검사 끝 줄': `--check` 의 Python `버전 요약은 기준 기록별 수명` 줄을
     지운다. '뒤 단계 현황 절'·'옮기지 않는 키' 는 `strip_later_stage_status`, 인자 오용(rc 2)은 '인자 해석 오류 문구'. 훅 세트 줄은
-    지우지 않는다(나오면 차이)."""
-    (python_stdout, python_stderr), (rust_stdout, rust_stderr) = python, rust
+    지우지 않는다(나오면 차이). '두 판 훅 판정 다름' 은 현황 JSON 기능 표의 훅 행에서 각 판의 진입점 단위만 뺀다(`hook_feature_units`)."""
     applied: set[str] = set()
+    (python_stdout, python_stderr), (rust_stdout, rust_stderr) = _python_line_endings(python, applied), rust
     text = python_stdout.decode("utf-8", "replace")
     replaced = _adapter_source_text(text, slot, version)
     if replaced != text:
@@ -1694,6 +1827,9 @@ def adapter_outputs(argv: list[str], returncode: int, python: tuple[bytes, bytes
         python_stdout = _dumped(document)
     python_stdout, python_stderr, rust_stdout, status_rules = strip_later_stage_status(python_stdout, python_stderr, rust_stdout)
     applied.update(status_rules)
+    python_stdout, rust_stdout, hook_units_changed = hook_feature_units(python_stdout, rust_stdout)
+    if hook_units_changed:
+        applied.add(RULE_HOOK_JUDGMENT_DIFFERS)
     python_text, rust_text = python_stderr.decode("utf-8", "replace"), rust_stderr.decode("utf-8", "replace")
     if returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_text) and _CLAP_ERROR_RE.match(rust_text):
         applied.add(RULE_PARSE_ERROR_TEXT)
@@ -1754,6 +1890,11 @@ def adapter_self_check_cases() -> list:
 
     def with_entry(**changed) -> dict:
         return {**receipt_rs, "receipt": {**receipt_rs["receipt"], "shipped": {**shipped_rs, hooks: {**shipped_rs[hooks], **changed}}}}
+
+    def feature_status(latest: str, verdict: str, distance: int, both: bool = False, path: str = hooks) -> dict:
+        project = latest if both else ".*:a.sh"
+        feature = {"name": "hooks.PostCompact", "project": project, "latest": latest, "verdict": verdict}
+        return {"schema": 2, "adapters": {"files": [{"path": path, "features": [feature], "distance": distance}]}}
     return [
         (adapter_outputs(sync, 0, (head_py, b""), (head_rs, b""), slot, version)[0] == head_rs, True),
         # Rust 가 `--from` 경로(슬롯)를 내면 맞지 않는다.
@@ -1769,6 +1910,16 @@ def adapter_self_check_cases() -> list:
          == _dumped({key: value for key, value in status_rs.items() if key != "harnesses"}), False),
         # 시나리오 홈에서 훅 세트 줄이 나오면 지우지 않는다(차이로 남는다).
         (adapter_outputs([*sync, "--check"], 1, (b"", hook_line), (b"", b""), slot, version)[1], hook_line),
+        # 두 판 훅 판정 다름: 각 판의 진입점 단위만 빼면 같아진다(판정·거리도 다시 셈).
+        (hook_feature_units(_dumped(feature_status(".*:a.sh, .*:.codex/pm_orch_codex.py", "differs", 1)),
+                            _dumped(feature_status(".*:.project_manager/bin/pm hook codex PostCompact, .*:a.sh", "same", 0, both=True))),
+         (_dumped(feature_status(".*:a.sh", "same", 0, both=True)), _dumped(feature_status(".*:a.sh", "same", 0, both=True)), True)),
+        # 진입점 단위 밖의 차이는 남는다.
+        ((lambda got: got[0] == got[1])(hook_feature_units(_dumped(feature_status(".*:a.sh, .*:.codex/pm_orch_codex.py", "differs", 1)),
+                                                           _dumped(feature_status(".*:b.sh", "same", 0, both=True)))), False),
+        # 훅 세트 설정이 아닌 행은 건드리지 않는다.
+        (hook_feature_units(_dumped(feature_status(".*:.codex/pm_orch_codex.py", "differs", 1, path=".codex/config.toml")),
+                            _dumped(feature_status(".*:.codex/pm_orch_codex.py", "differs", 1, path=".codex/config.toml")))[2], False),
         (adapter_receipt_state(receipt_py, receipt_rs, template_hash, version), (same, same, [RULE_SHIPPED_RECORD])),
         # Rust 기록 항목의 sha256·template·template_sha256·version 가운데 하나만 달라도 같아지지 않는다.
         *[((lambda got: got[0] == got[1])(adapter_receipt_state(receipt_py, with_entry(**{field: "x"}), template_hash, version)), False)
@@ -1855,6 +2006,9 @@ def _close_run(python: dict, rust: dict, applied: set[str]) -> str | None:
     argv = python["argv"]
     p_rc, p_out, p_err = python["rc"], python["out"], python["err"]
     r_rc, r_out, r_err = rust["rc"], rust["out"], rust["err"]
+    if _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE and ("\r\n" in p_out or "\r\n" in p_err):
+        p_out, p_err = p_out.replace("\r\n", "\n"), p_err.replace("\r\n", "\n")
+        applied.add(RULE_LINE_ENDING)
     tail = _close_finished_tail(p_out)
     if tail != p_out and tail == r_out:
         applied.add(RULE_CLOSE_FINISHED_TAIL)
@@ -2425,6 +2579,19 @@ def self_check() -> int:
         (explain(b"", dot_py, b"", dot_py, 1), None),
         (explain(b"", "a.: 'x'\n".encode(), b"", "a: 'x'\n".encode(), 1), None),
     ])
+    # Windows 파일 열기 오류 글: 같은 차례의 짝 번호만. Windows 밖, 번호가 짝이 아님, 자리 수가 다름, 글이 CRT 글이 아니면 바꾸지 않는다.
+    open_py = "실패(PermissionError: [Errno 13] Permission denied: 'D:\\h\\a'); 끝 (OSError: [WinError 5] 가: 'b')\n"
+    open_rs = "실패(PermissionError: [WinError 5] 액세스가 거부되었습니다: 'D:\\h\\a'); 끝 (OSError: [WinError 5] 가: 'b')\n"
+    cases.extend([
+        (_fold_open_errno(open_py, open_rs, True), open_rs),
+        (_fold_open_errno(open_py, open_rs, False), None),
+        (_fold_open_errno(open_py, open_rs.replace("[WinError 5] 액", "[WinError 32] 액"), True), None),
+        (_fold_open_errno(open_py, open_rs.replace(" (OSError: [WinError 5] 가: 'b')", ""), True), None),
+        (_fold_open_errno(open_py.replace("Permission denied", "permission denied"), open_rs, True), None),
+        (_fold_open_errno(open_rs, open_rs, True), None),
+        (_fold_open_errno("x [Errno 2] No such file or directory: 'a'", "x [WinError 3] 지정된 경로를 찾을 수 없습니다: 'a'", True),
+         "x [WinError 3] 지정된 경로를 찾을 수 없습니다: 'a'"),
+    ])
     # log·adr·domain 묶음(R5-02): 명령 표기는 정한 글만, 현지 날짜는 두 실행의 날짜가 다를 때만.
     slice_py = b"> `pm_log.py archive --keep-last 1` x"
     slice_rs = b"> `pm log archive --keep-last 1` x"
@@ -2578,15 +2745,37 @@ def _strip_user_edit_notice(text: str) -> tuple[str, set[str]]:
     return "".join(result), edited
 
 
+def _strip_hook_entry_blocks(text: str, harnesses: set | None) -> tuple[str, set]:
+    """`⚠️  어댑터 훅 진입점 누락(<하네스>) — …` 줄과 뒤따르는 `    → ` 줄 덩이를 지운다. `harnesses` 가 있으면 그 하네스의 덩이만.
+    (남은 글, 지운 덩이의 하네스)."""
+    kept, removed, skipping = [], set(), False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(_HOOK_ENTRY_HEAD):
+            harness = line[len(_HOOK_ENTRY_HEAD):].split(")", 1)[0]
+            skipping = harnesses is None or harness in harnesses
+            if skipping:
+                removed.add(harness)
+                continue
+        elif skipping and line.startswith(_HOOK_ENTRY_FOLLOW):
+            continue
+        else:
+            skipping = False
+        kept.append(line)
+    return "".join(kept), removed
+
+
 def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[bytes, bytes]
                    ) -> tuple[bytes, bytes, bytes, bytes, list[str]]:
     """갱신 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
 
     '판 기록': Python 의 `✓ local.conf upstream.rev baseline 갱신 …` 줄을 지운다. '미룬 훅 세트 검사'(7단계): Python 의 `→ 보호 훅 대상
-    아님(…)` 줄, 표준 오류의 `⚠️  어댑터 훅 진입점 누락(…)` 줄과 뒤따르는 `    → ` 줄을 지운다.
+    아님(…)` 줄을 지운다. '두 판 훅 판정 다름'(R7-09 D1·D2·D8): Python 표준 오류의 `⚠️  어댑터 훅 진입점
+    누락(<하네스>)` 줄과 뒤따르는 `    → ` 줄을 지우고, Rust 표준 오류에서는 Python 이 덩이를 낸 하네스의 덩이만 지운다(Python 이 내지 않은
+    하네스의 Rust 덩이는 차이로 남는다).
     '사용자 수정 백업': Rust 의 N1 묶음과 그 경로의 백업 줄을 지운다(`_strip_user_edit_notice`). '인자 해석 오류 문구': rc 2 의
     argparse 꼴(`pm_update.py`·`pm-config update`)과 clap 꼴을 같은 자리 표시로."""
     applied: set[str] = set()
+    python = _python_line_endings(python, applied)
     python_text, rust_text = _text(python[0]), _text(rust[0])
     python_lines = []
     for line in python_text.splitlines(keepends=True):
@@ -2602,17 +2791,10 @@ def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
         applied.add(RULE_USER_EDIT_BACKUP)
         rust_text = stripped
     python_error, rust_error = _text(python[1]), _text(rust[1])
-    kept, skipping = [], False
-    for line in python_error.splitlines(keepends=True):
-        if line.startswith(_HOOK_ENTRY_HEAD):
-            applied.add(RULE_DEFERRED_HOOK_CHECK)
-            skipping = True
-            continue
-        if skipping and line.startswith(_HOOK_ENTRY_FOLLOW):
-            continue
-        skipping = False
-        kept.append(line)
-    python_error = "".join(kept)
+    python_error, python_harnesses = _strip_hook_entry_blocks(python_error, None)
+    if python_harnesses:
+        applied.add(RULE_HOOK_JUDGMENT_DIFFERS)
+        rust_error, _ = _strip_hook_entry_blocks(rust_error, python_harnesses)
     if returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_error) and _CLAP_ERROR_RE.fullmatch(rust_error):
         applied.add(RULE_PARSE_ERROR_TEXT)
         python_error = rust_error = _PARSE_ERROR_PLACEHOLDER
@@ -2686,6 +2868,7 @@ def update_self_check_cases() -> list:
     revision = "최신 — 변경 없음.\n✓ local.conf upstream.rev baseline 갱신 (drift-lint 기준점): abc (+upstream.seen_rev 동시 기록)\n".encode()
     hooks = "→ 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): home — x\n최신 — 변경 없음.\n".encode()
     entry = "⚠️  어댑터 훅 진입점 누락(claude) — x\n    → a\n    → b\n뒤\n".encode()
+    rust_codex_entry = "⚠️  어댑터 훅 진입점 누락(codex) — y\n    → c\n".encode()
     role = ".project_manager/wiki/pm_role.md"
     backup = f".pm_import_backups/2026-12-15/{role}"
     n1 = (f"  [update] {role}\n{_USER_EDIT_HEAD}1개는 x:\n    - {role}\n  백업: {role} → {backup}\n✓ 1 파일 동기화\n").encode()
@@ -2695,7 +2878,11 @@ def update_self_check_cases() -> list:
         (update_outputs(0, (revision, b""), (b"\xec\xb5\x9c", b""))[0], "최신 — 변경 없음.\n".encode()),
         (update_outputs(0, (revision, b""), (revision, b""))[2], revision),
         (update_outputs(0, (hooks, entry), (b"", b"")),
-         ("최신 — 변경 없음.\n".encode(), "뒤\n".encode(), b"", b"", [RULE_DEFERRED_HOOK_CHECK])),
+         ("최신 — 변경 없음.\n".encode(), "뒤\n".encode(), b"", b"", [RULE_DEFERRED_HOOK_CHECK, RULE_HOOK_JUDGMENT_DIFFERS])),
+        # Python 이 덩이를 낸 하네스의 Rust 덩이만 지운다.
+        (update_outputs(0, (b"", entry), (b"", entry + rust_codex_entry))[1:4:2], ("뒤\n".encode(), "뒤\n".encode() + rust_codex_entry)),
+        # Python 이 덩이를 내지 않으면 Rust 덩이는 남고 규칙은 걸리지 않는다.
+        (update_outputs(0, (b"", b""), (b"", entry))[3:], (entry, [])),
         # 진입점 줄 뒤가 아닌 `    → ` 줄은 남긴다.
         (update_outputs(0, (b"", "    → a\n".encode()), (b"", b""))[1], "    → a\n".encode()),
         (update_outputs(2, (b"", usage), (b"", clap))[1:4:2], (_PARSE_ERROR_PLACEHOLDER.encode(), _PARSE_ERROR_PLACEHOLDER.encode())),
@@ -2744,11 +2931,11 @@ _IMPORT_BOARD_TICKETS = ".project_manager/wiki/tickets/"
 _IMPORT_VANISHED_RE = re.compile(r"  ⚠️ 자유서술 \S+ \S+ 대상 \d+건: 복사 뒤 대상이 사라져\(경쟁 삭제\) 처리를 건너뜁니다\(새로 만들지 않습니다\): (.+)\n")
 _PYTHON_SOURCE_RE = re.compile(r"  소스: .+?/(templates/\S+)\n")
 _RUST_SOURCE_RE = re.compile(r"  소스: pm \S+ 에 든 출하 파일 \((templates/\S+)\)\n")
-_PYTHON_KEPT_SOURCE_RE = re.compile(r"출하본은 \S+?/templates/(\S+?)/ 의 같은 경로에 있으니")
+_PYTHON_KEPT_SOURCE_RE = re.compile(r"출하본은 \S+?[/\\]templates[/\\](\S+?)/ 의 같은 경로에 있으니")
 _RUST_KEPT_SOURCE_RE = re.compile(r"출하본은 빈 폴더에 `pm import --new <빈 폴더> --harness (\S+?)` 로 설치하면 같은 경로에 생기니")
 _SOURCE_PLACEHOLDER = "<출하 원본 {}>"
 _HARNESS_TEMPLATE_DIRS = {"claude": "claude_code", "codex": "codex", "opencode": "opencode"}
-_PYTHON_RENDER_SOURCE_RE = re.compile(r"렌더 \(([^()]*/pm_engine/agent_cards/[^/()]+/([^/()]+))\)")
+_PYTHON_RENDER_SOURCE_RE = re.compile(r"렌더 \(([^()]*[/\\]pm_engine[/\\]agent_cards[/\\][^/\\()]+[/\\]([^/\\()]+))\)")
 _RUST_RENDER_SOURCE_RE = re.compile(r"렌더 \((templates/[^()]*/([^/()]+))\)")
 _IMPORT_RECEIPT = ".project_manager/install.json"
 _IMPORT_BASELINE = ".project_manager/adapter_baseline.json"
@@ -2760,9 +2947,10 @@ _IMPORT_CONF_BACKUP_RE = re.compile(r"\.pm_import_backups/[^/]+/\.project_manage
 
 def _plan_relative(path: str) -> str:
     """계획 줄 경로의 홈 상대 꼴 — `{홈}/<홈 폴더>/<상대>` 이면 상대, 이미 상대면 그대로."""
+    path = path.replace("\\", "/")  # Windows 의 계획 줄은 `\\` 로 찍힌다(규칙 맞대기에만 `/` 로 본다)
     if path.startswith(_IMPORT_HOME_MARK):
         return path[len(_IMPORT_HOME_MARK):].partition("/")[2]
-    return path.replace("\\", "/")
+    return path
 
 
 def _source_dirs(templates: str) -> frozenset[str]:
@@ -2782,6 +2970,7 @@ def import_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
     templates 폴더를 가리킬 때만 같은 자리 표시로. '그리기 오류 글의 카드 원본 표기': 두 판 표준 오류의 `렌더 (…)` 가 같은 이름의 카드를
     가리킬 때만 Python 표기를 Rust 표기로. '인자 해석 오류 문구': rc 2 의 argparse 꼴과 clap 꼴."""
     applied: set[str] = set()
+    python = _python_line_endings(python, applied)
     python_text, rust_text = _text(python[0]), _text(rust[0])
     rust_lines = rust_text.splitlines(keepends=True)
     board_lines = [line for line in rust_lines if line.startswith(_IMPORT_BOARD_LINE)]
@@ -3138,6 +3327,7 @@ def harness_ctx_outputs(step: str, returncode: int, python: tuple[bytes, bytes],
     현황(`status`) 단계의 표준 출력은 `conf.ctx_budget` 만 맞댄다(이 묶음의 대상. 나머지 칸은 R3-06·R6-03 묶음이 본다). '명령 표기':
     Python 글의 `` `pm_config.py apply` `` 와 현황 error 사유의 두 꼴(`_ctx_status_notation`)."""
     applied: set[str] = set()
+    python = _python_line_endings(python, applied)
     group = {"update": update_outputs, "add-harness": import_outputs}.get(_harness_ctx_kind(step))
     if group is not None:
         python_out, python_err, rust_out, rust_err, group_rules = group(returncode, python, rust)
@@ -3232,6 +3422,7 @@ def dist_outputs(argv: list[str], python: tuple[bytes, bytes], rust: tuple[bytes
     D6): `upstream set` 의 Python 표준 오류에서 보호 훅 sidecar 다시 설치 경고 줄과 바로 뒤 `  → 재실행` 줄을 함께 지운다(둘 중 하나만
     있으면 지우지 않는다)."""
     applied: list[str] = []
+    python = _python_line_endings(python, applied)
     python_error, rust_text = _text(python[1]), _text(rust[0])
     if argv[:3] == ["config", "upstream", "show"]:
         lines = rust_text.splitlines(keepends=True)

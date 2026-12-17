@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절, R6-07 이 더한 하나(진입 스크립트 본문)는 "R6-07 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 파일 열기 오류 글, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절, R6-07 이 더한 하나(진입 스크립트 본문)는 "R6-07 규칙" 절, R7-09 가 더한 하나(두 판 훅 판정 다름)는 "R7-09 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -71,6 +71,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | `delegate_sub_cases.py`, `channel_drive.py`, `cases/stage4-r410.json` | 위임 하위 명령과 설정 조회(R4-10) 대조. 시나리오마다 같은 경로에 새 홈(`dprep_drive.make_home` 꼴 + 엔진 Python 판 사본)을 한 판씩 만들어 `pm_delegate.py`·`pm_config.py <하위 명령>` 과 `pm delegate`·`pm config <하위 명령>` 을 단계 차례로 돌린다. 단계마다 종료 코드, 표준 출력·오류, board 라운드 파일, 위임 라운드 기록, raw 기록, 열린 명세, board 커밋 제목, 리뷰 프롬프트 파일, 가짜 모델 목록 조회기 호출을 맞대고 출력 차이는 기존 규칙(3·4)만으로 설명한다. 다른 동작(D5 기계 줄 `verify_missing`, R4-03 기록 파일 원인 줄, R4-08 다시 돌려받기 글)이 드러나는 단계는 돌리되 비교하지 않는다(사례 파일의 `exclude`). 채널 판정 대조는 같은 입력(설정 변형 × 하네스 × 역할 × 등급, 카드 변형, 이상한 입력)으로 Python `channel_drive.py` 와 Rust 예제 `crates/pm-infra/examples/channel_drive.rs` 가 `decide` 를 불러 결과 줄을 바이트로 맞춘다 |
 | `reviewer_cmd_cases.py`, `reviewer_cmd_drive.py` | 추가 리뷰어 명령(R4-11) 대조. 사례마다 같은 경로에 새 홈(`dprep_drive.make_home` 꼴)을 한 판씩 만들어 Python 판은 `reviewer_cmd_drive.py <엔진 tools 폴더> <홈> -- <인자>`(엔진 모듈을 불러 `clock.now_utc` 와 라운드 파일 머리 날짜를 `PM_DRIVE_NOW` 로 고정, 인자 해석 오류 글의 프로그램 이름은 `additional_reviewer.py`), Rust 판은 `pm_drive -- --home <홈> additional-reviewer <인자>` 로 같은 가짜 하네스에 돌린다. 종료 코드, 표준 출력·오류, `review_rounds.json`, 남은 must-fix 표시 파일, board 라운드 파일 이름과 바이트, board 커밋 제목, raw 기록 행과 raw 파일 바이트, 가짜 하네스 호출(인자, 작업 폴더 이름, 환경 키 이름, 표준 입력 길이, 모드)을 맞대고, 출력 차이는 사례가 적은 규칙(인자 해석 오류 문구, 엔진 오류 줄)만으로 설명한다. 리뷰 집계 티켓 항목 값이 객체가 아닌 사례(D19)만 종료 코드와 상태가 갈리는 전용 규칙(`rules.py` 의 `RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT`·`explain_review_ticket_entry_not_object`)(Python 은 빈 항목으로 읽어 한 번 부름, Rust 는 호출 0·기록 그대로·형식 오류 한 줄)을 그 조건이 모두 맞을 때 건다. 사례마다 조건 글이 Rust 출력에 있어야 하고, 첫 같음 `run` 사례의 Rust 결과를 칸마다 바꿔 판정이 다름을 내는지(민감도) 본다 |
 | `hook_channel_cases.py`, `gen_hook_channel_cases.py` | 위임 채널 훅과 Codex 관측(R7-03) 대조. `hook_channel_cases.py` 는 두 쪽 폴더에 같은 꼴의 홈을 따로 만들고(py 홈에만 엔진 사본) 사례 136개(Claude 훅 53, decide 20, Codex PreToolUse 44, SubagentStart 7, 돌리기·줄이기 10, 짝 2)마다 같은 `local.conf`·카드·관측 폴더 상태를 놓은 뒤 Python 진입 파일 `delegate_channel_guard.py` 와 Rust 예제 `crates/pm-infra/examples/hook_channel_drive.rs` 를 같은 인자·표준 입력으로 돌려 종료 코드, 표준 출력, 표준 오류, 관측 폴더(정렬한 이름, 크기, Unix 모드, 줄)를 맞댄다. 홈 경로는 `{홈}`, 이 실행이 돌린 파일 이름의 `<19자리 ns>.<pid>` 는 두 판 모두 `<ns>.<pid>` 로 바꾼다. 차이 설명은 기존 규칙만 쓴다(표준 오류의 엔진 오류 줄, 관측 줄 `recorded_at` 이 두 판 모두 `+00:00` 초 꼴이고 10초 안일 때만 기록 시각). Python 판과 다른 동작 D1~D6 과 R7-07 이 받는 인자 해석 사례, 권한 바꾸기 사례는 넣지 않는다. `gen_hook_channel_cases.py` 는 `crates/pm-infra/tests/fixtures/hook_channel_cases.hex` 를 다시 만든다(`--out <파일>`, 묶음 7개: 에이전트 이름 정규화, 두 OS 절대경로, 두 OS cwd 채우기, 관측 글 자르기, 역할 칸, Codex 응답 여섯 꼴, 시각을 고정한 관측 줄. 다시 만들면 같은 바이트) |
+| `gen_hook_set_py_lines.py` | 훅 세트 검사 출력 틀의 Python 바이트(R7-09). Python 판의 소견 만들기와 출력 함수(`_report_hook_set_findings`, `_print_adapter_hook_set_finding`)를 고정 소견으로 돌리고 `update_cmd.py` 의 막는 문 원문을 `ast` 로 읽어 `crates/pm-infra/tests/data/hook_set_py_lines.txt` 를 다시 만든다(`--out <파일>`, 묶음 다섯: check, update, update-dry-run, block-after-apply, block-no-change. 다시 만들면 같은 바이트) |
 | `hook_cases.py` | 하네스 훅 진입(R7-07) 대조. 묶음 여섯(Claude git-check·delegate-channel·ctx·statusline, Codex 이벤트·기능 표, OpenCode `board hook-tool`·`hook-context`·`git-grant`·`decide`·`judge-recall`)마다 홈 A 를 새로 만들고 Python 단계를 차례로 돌린 뒤 같은 절대경로에 복사본을 되돌려 Rust 단계(`pm --home <홈> hook …`·`pm board …`)를 같은 차례로 돌린다. Python 쪽은 어댑터 `.py` 를 이 해석기로 직접 부르고, HOME 은 작업 폴더 안 빈 폴더, `PM_` 변수는 뺀다. 단계마다 종료 코드·표준 출력·표준 오류를, 묶음 끝에 홈 파일 트리(`.git`·`.repos` 밖)를 맞댄다. 차이 설명은 Python 출력의 명령 표기(`rules.hook_python_notation`), 판정 실패 사유(`rules.explain_no_verdict`, 새 규칙), 그 밖 `rules.explain`, 끝 트리의 기록 시각(`rules.hook_python_tree`, 관측 줄 시각과 implicit 경계 id)이다. Rust 만의 동작(D1·D2 깨진 입력, D4 부작용 실패, D7 camelCase, 상대 `--cwd`)은 넣지 않는다(cargo 시험 `crates/pm-cli/tests/hook_cli.rs`). 묶음마다 첫 단계와 끝 트리의 Rust 값을 바꿔 다름으로 잡히는지 본다. 혼자 돌리기: `python3 -B hook_cases.py --out <없는 폴더> [묶음…]` |
 | `record_rewrite.py` | Python 판 기록 다시 쓰기(Rust 쪽은 `crates/pm-infra/examples/record_rewrite.rs`, 하는 일과 출력이 같다). 대여 기록 잠금 안에서 `leases`·`tasks` 를, task 마다 할 일 잠금 안에서 할 일 문서를 읽어 그대로 다시 쓴다 |
 | `clock_read.py` | Python 판 시각 글(Rust 쪽은 `crates/pm-infra/examples/clock_read.rs`, 형식이 같다). 표준 입력의 순간마다 현지 시각, 현지 날짜, UTC 시각, UTC 8자리 |
@@ -236,8 +237,8 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   `schema`·`shipped`·`instance_owned_templates` 칸과 Python `adapter_baseline.json` 을 뺀다. Python 판에는 출하 파일 전체의 기록이 없어
   맞댈 것이 없다(PM 판단, T-1149 리뷰). Rust 기록의 `shipped` 내용은 cargo 시험(`update_apply`)이 본다. 그 밖의 칸(`harnesses` 등)은 그대로 맞댄다.
 - 엔진 사본 자리: 끝 트리 두 쪽의 `.project_manager/tools/` 를 뺀다(Python 이 홈 엔진을 돌리며 만든 `__pycache__` 포함).
-- 미룬 훅 세트 검사(7단계까지): Python 표준 출력의 `→ 보호 훅 대상 아님(…)` 줄, 표준 오류의 `⚠️  어댑터 훅 진입점 누락(…)` 줄과
-  뒤따르는 `    → ` 줄을 지운다. 하네스 설정 반영 줄과 그 파일은 R7-05 부터 두 판이 같게 쓰므로 맞추지 않는다.
+- 미룬 훅 세트 검사(7단계까지): Python 표준 출력의 `→ 보호 훅 대상 아님(…)` 줄을 지운다. 하네스 설정 반영 줄과 그 파일은 R7-05 부터 두
+  판이 같게 쓰므로 맞추지 않는다. 진입점 누락 줄은 R7-09 규칙 '두 판 훅 판정 다름' 으로 옮겼다.
 - 갱신 잠금·임시 자리(9단계까지): 끝 트리 두 쪽의 `.project_manager/.local/` 아래 `update.lock`·`retired-paths.lock`·
   `install-receipt.lock`·`tmp/` 를 뺀다.
 - 사용자 수정 백업: Rust 표준 출력의 N1 묶음(`→ 사용자가 고친 엔진 소유 파일 …` 과 `    - <경로>` 줄)은 경로마다 같은 출력에
@@ -287,6 +288,23 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   그 줄 하나를 지운다(D7). '미룬 훅 세트 검사' — `upstream set` 의 Python 표준 오류에서 보호 훅 sidecar 다시 설치 경고 줄과 바로 뒤
   `  → 재실행(멱등): pm-config repo add ` 줄을 짝으로 지운다(7단계, D6). 그 밖의 칸(종료 코드, local.conf 바이트, 판 고정 바이트,
   checkout 확인 git 호출 수)은 그대로 맞댄다.
+
+## R7-09 규칙 (T-1155)
+
+- 두 판 훅 판정 다름(9단계까지, 갱신 묶음): 훅 세트 판정 대상이 두 판에서 다르다. Python 은 옛 래퍼·디스패처 진입점(Claude 1, Codex 6)을,
+  Rust 는 출하본 설정의 `pm hook <하네스> <이름>` 진입점(Claude 5, Codex 6)을 본다(R7-09 다른 동작 D1·D2·D8). Python 표준 오류의
+  `⚠️  어댑터 훅 진입점 누락(<하네스>) — …` 줄과 뒤따르는 `    → ` 줄을 지우고, Rust 표준 오류에서는 Python 이 덩이를 낸 하네스의
+  덩이만 지운다. Python 이 덩이를 내지 않은 하네스의 Rust 덩이와 정방향 소견(`⚠️  어댑터 훅 세트 버전 불일치`)·막는 문은 차이로 남는다.
+  출하 설정을 그대로 둔 v2 홈에서는 Python 만 덩이를 내고(v2 명령을 모름), 설정을 고친 사례(U07·U14)에서는 두 판이 모두 낸다.
+  어댑터 설정 묶음의 현황 JSON(`config status --json --with-adapters`)에서는 훅 세트 설정 행(`.claude/settings.json`·`.codex/hooks.json`)의
+  `hooks.*` 기능에서 각 판이 진입점으로 더한 단위만 뺀다: Python `<matcher>:.claude/ctx_stop_hook.sh`·`<matcher>:.codex/pm_orch_codex.py`,
+  Rust `<matcher>:.project_manager/bin/pm hook <하네스> <이름>`. 뺀 뒤 판정(`same`·`differs`)과 행 거리를 다시 센다. 그 밖의 단위·행이
+  다르면 차이로 남는다(`rules.hook_feature_units`).
+- 홈의 실행 파일 자리(규칙 아님): 어댑터 설정·갱신 묶음의 생성 홈은 `.project_manager/bin/pm`(Windows `pm.exe`)에 자리 표시 파일을 두고
+  홈 git 에서 뺀다(`stage6_adapter.place_home_binary`). v2 홈은 그 자리에 실행 파일을 갖고 Rust 판 훅 세트 검사는 자리만 본다.
+- 비교 자료(두 판 대조 밖): `gen_hook_set_py_lines.py --out <파일>` 이 Python 판 훅 세트 출력 틀(검사·갱신·dry-run·막는 문 A·B)을
+  `crates/pm-infra/tests/data/hook_set_py_lines.txt` 로 적고, `pm-infra` 의 `hook_sets` 시험이 같은 (하네스, 사유, 고칠 줄)을 Rust 틀에 넣어
+  바이트로 맞댄다(막는 문·dry-run 표시는 D7 의 `pm-update` → `pm update`, `rc2 로 ` 지움 둘만 바꾼 뒤).
 
 ## 핸드오프 규칙 (T-1139)
 

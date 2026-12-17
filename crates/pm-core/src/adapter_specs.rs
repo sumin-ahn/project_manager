@@ -1,7 +1,7 @@
-//! 어댑터 설정 채널 선언과 훅 진입점 선언 (Python `domain/install_rules.py` 의 `ADAPTER_CONFIG_*`·`ADAPTER_SETTINGS_KEYS`,
-//! `domain/adapter_specs.py` 의 `_HOOK_COMMAND_ROOT_TOKENS`·`AdapterHookEntrypoint`·`ADAPTER_HOOK_SET[…].entrypoints`).
+//! 어댑터 설정 채널 선언 (Python `domain/install_rules.py` 의 `ADAPTER_CONFIG_*`·`ADAPTER_SETTINGS_KEYS`,
+//! `domain/adapter_specs.py` 의 `_HOOK_COMMAND_ROOT_TOKENS`).
 //!
-//! 훅 세트의 다른 칸(`live_files`, `flag_support`, `coupled_groups`)과 판정은 7단계가 같은 파일을 넓힌다.
+//! 훅 세트 선언과 판정은 `hook_set_rules` 다(기대 진입점은 출하본 설정에서 뽑는다).
 
 /// 무편집이면 백업 뒤 자동 갱신하는 설정.
 pub const ADAPTER_CONFIG_MANAGED: &str = "managed";
@@ -40,25 +40,6 @@ pub const ADAPTER_SETTINGS_KEYS: [(&str, &[&str]); 3] = [
 /// `_HOOK_COMMAND_ROOT_TOKENS` — 훅 명령에서 스크립트 경로를 뽑을 때 떼는 앞붙임(하네스가 푸는 뿌리 변수).
 pub const HOOK_COMMAND_ROOT_TOKENS: [&str; 3] = ["${CLAUDE_PROJECT_DIR}/", "$CLAUDE_PROJECT_DIR/", "./"];
 
-/// codex 진입점의 이벤트(Python 차례).
-const CODEX_ENTRYPOINT_EVENTS: [&str; 6] = ["PreToolUse", "UserPromptSubmit", "PostToolUse", "SubagentStart", "PreCompact", "PostCompact"];
-const CODEX_PRE_TOOL_MATCHER: &str = "^(Bash|apply_patch|.*spawn_agent)$";
-const CODEX_ANY_MATCHER: &str = ".*";
-const CODEX_DISPATCHER: &str = ".codex/pm_orch_codex.py";
-const CODEX_DISPATCH_FLAG: &str = "--hook-dispatch";
-const CLAUDE_SETTINGS: &str = ".claude/settings.json";
-const CODEX_HOOKS: &str = ".codex/hooks.json";
-
-/// `AdapterHookEntrypoint` — 이 엔진이 채택자 설정에 있어야 한다고 보는 훅 진입점 하나.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AdapterHookEntrypoint {
-    pub event: &'static str,
-    /// 없으면 matcher 키 없음(JSON null 도 같다).
-    pub matcher: Option<&'static str>,
-    pub dispatcher: &'static str,
-    pub flag: Option<&'static str>,
-}
-
 /// 하네스와 무관한 경로의 채널(어느 하네스 표에서든 처음 나온 값). 표에 없으면 None.
 pub fn adapter_config_mode(relpath: &str) -> Option<&'static str> {
     ADAPTER_CONFIG_CHANNEL.iter().flat_map(|(_, rows)| rows.iter()).find(|(path, _)| *path == relpath).map(|(_, mode)| *mode)
@@ -79,25 +60,6 @@ pub fn settings_keys(relpath: &str) -> &'static [&'static str] {
     ADAPTER_SETTINGS_KEYS.iter().find(|(path, _)| *path == relpath).map_or(&[], |(_, keys)| *keys)
 }
 
-/// 그 설정 파일이 선언하는 훅 진입점(`ADAPTER_HOOK_SET` 에서 `config_relpath` 가 그 파일인 하네스의 `entrypoints`).
-pub fn hook_entrypoints(config_relpath: &str) -> Vec<AdapterHookEntrypoint> {
-    match config_relpath {
-        CLAUDE_SETTINGS => {
-            vec![AdapterHookEntrypoint { event: "PreToolUse", matcher: Some("*"), dispatcher: ".claude/ctx_stop_hook.sh", flag: None }]
-        }
-        CODEX_HOOKS => CODEX_ENTRYPOINT_EVENTS
-            .iter()
-            .map(|event| AdapterHookEntrypoint {
-                event,
-                matcher: Some(if *event == "PreToolUse" { CODEX_PRE_TOOL_MATCHER } else { CODEX_ANY_MATCHER }),
-                dispatcher: CODEX_DISPATCHER,
-                flag: Some(CODEX_DISPATCH_FLAG),
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,7 +67,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// `test_instance_owned_declaration_and_channel_classification_agree`(R6-01 넘김) — 소유 선언과 채널 표의 하네스·경로 집합이 같고,
-    /// 모르는 채널이 없고, 다시 승인 안내는 managed 경로에만 붙는다. 진입점 선언 수는 settings.json 1, hooks.json 6, 그 밖 0.
+    /// 모르는 채널이 없고, 다시 승인 안내는 managed 경로에만 붙는다.
     #[test]
     fn declarations_and_channels_agree() {
         let declared: BTreeSet<&str> = INSTANCE_OWNED_ADAPTER_FILES.iter().map(|(name, _)| *name).collect();
@@ -123,9 +85,6 @@ mod tests {
         }
         assert_eq!(adapter_config_mode("AGENTS.md"), Some(ADAPTER_CONFIG_NO_CHANNEL));
         assert_eq!(adapter_config_mode(".codex/nope.json"), None);
-        assert_eq!(hook_entrypoints(".claude/settings.json").len(), 1);
-        assert_eq!(hook_entrypoints(".codex/hooks.json").len(), 6);
-        assert_eq!(hook_entrypoints(".codex/config.toml").len(), 0);
         for (path, _) in ADAPTER_SETTINGS_KEYS {
             assert_ne!(adapter_config_mode(path), Some(ADAPTER_CONFIG_NO_CHANNEL), "{path}");
         }

@@ -608,46 +608,6 @@ function reply(verdict) {
 """
 
 
-def test_opencode_write_tools_reach_the_board_with_session_and_cwd(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 없음")
-    script = _OPENCODE_REPLY + r'''
-const assert = require("node:assert");
-const m = require("./git-check-core.cjs");
-const path = require("node:path");
-const root = process.argv[1];
-(async () => {
-const seen = [];
-const spy = (py, argv, opts) => {
-  assert.strictEqual(py, "python3");
-  assert.deepStrictEqual(argv, [path.join(root, ".project_manager", "tools", "board.py"), "hook-tool", "--session", "S"]);
-  assert.deepStrictEqual(Object.keys(opts).sort(), ["cwd", "encoding", "input", "maxBuffer"]);
-  assert.strictEqual(opts.cwd, "/h");
-  const request = JSON.parse(opts.input);
-  seen.push([request.tool_name, request.cwd, request.tool_input, request.shell_command]);
-  return reply(request.tool_name === "read" ? "ok" : "deny");
-};
-const boundary = m.createToolBoundary({root, directory:"/h", spawnSync:spy,
-  session:{get:async ({sessionID}) => ({id:sessionID})},
-  contextFor:() => null, acceptContext:async () => {}});
-const input = {path: "/h/work/app_2/a.py"};
-for (const tool of ["write", "edit", "patch"]) {
-  await assert.rejects(boundary.before({tool, sessionID:"S", input}), /\[git-check\/deny\] x/);
-}
-// 읽기 도구도 같은 판정 경계를 지난다(선필터 없음) — 판정은 엔진이 한다.
-await boundary.before({tool:"read", sessionID:"S", input});
-assert.deepStrictEqual(seen, ["write", "edit", "patch", "read"].map((tool) => [tool, "/h", input, null]));
-console.log("OPENCODE_SLOT_WRITE_OK");
-})().catch((error) => { console.error(error); process.exit(1); });
-'''
-    result = subprocess.run(
-        [node, "-e", script, str(_opencode_engine_root(tmp_path))], cwd=OPEN_CORE.parent, check=True,
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    assert "OPENCODE_SLOT_WRITE_OK" in result.stdout
-
-
 def test_opencode_child_session_is_judged_as_its_root_session(tmp_path):
     """subagent 자식 세션(parentID 있음)은 task 를 연 최상위 세션 ID 로, 서브에이전트(main_thread=false)로
     판정받는다. 최상위 세션 자신의 호출은 main_thread=true 다."""

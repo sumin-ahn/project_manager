@@ -137,6 +137,10 @@ def judge(case: dict, python: tuple, rust: tuple, version: str) -> dict:
     row = {"home": CASE, "case": f"{CASE}: {case['name']}: {name}", "summary": name, "rc": [python_run.returncode, rust_run.returncode]}
     python_stdout, python_stderr, rust_stdout, rust_stderr, applied = rules.import_outputs(
         python_run.returncode, (python_run.stdout, python_run.stderr), (rust_run.stdout, rust_run.stderr))
+    # Windows 의 Python 판은 `[keep]` 줄을 대소문자를 접어 정렬한다(앞 설치 묶음과 같은 규칙).
+    reordered = rules.fold_windows_path_order(python_stdout, rust_stdout, os.name == "nt")
+    if reordered is not None:
+        python_stdout, applied = reordered, {*applied, rules.RULE_WINDOWS_PATH_ORDER}
     python_state, rust_state, state_rules = rules.import_state(python_state, rust_state, rust_before, template_sha256, version)
     applied = [rule for rule in rules.RULE_NAMES if rule in {*applied, *state_rules}]
     differing = [label for label, left, right in (("종료 코드", python_run.returncode, rust_run.returncode),

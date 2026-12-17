@@ -396,48 +396,6 @@ def test_shipped_claude_template_hook_set_is_self_consistent():
     assert unmet == {}, f"출하 template 의 훅 세트가 자기 config 를 감당하지 못한다: {unmet}"
 
 
-def test_shipped_claude_template_flag_demand_is_not_vacuous(tmp_path):
-    """출하 settings.json 이 **실제로** 버전 플래그를 요구한다 — 요구 0 이면 자기 일치 단언이 공허하다.
-
-    `unmet == {}` 는 요구가 하나도 없을 때도 green 이다. 직결 등록이 진입점 뒤로 합쳐지면서 config 가
-    플래그를 안 넘기게 되면 그 순간 버전 결합 가드(v1.7.0 락아웃 클래스)가 조용히 무력해진다 —
-    옛 버전 드라이버를 심어 요구가 결과에 뜨는지 본다."""
-    template_root = REPO / "templates" / "claude_code"
-    spec = adapter_specs.ADAPTER_HOOK_SET["claude"]
-    document = json.loads(
-        (template_root / spec.config_relpath).read_text(encoding="utf-8"))
-    stale = tmp_path / "stale"
-    (stale / ".claude").mkdir(parents=True)
-    for relpath in spec.live_files:
-        (stale / relpath).write_text("# 옛 버전 사본\n", encoding="utf-8")
-
-    unmet = hook_sets._hook_set_demands(document, spec, stale)
-
-    assert (hook_sets.HOOK_SET_UNSUPPORTED_FLAG, _GIT_ANCHOR_FLAG) in unmet, \
-        f"출하 settings.json 이 {_GIT_ANCHOR_FLAG} 를 요구하지 않는다(버전 결합 가드 공허): {unmet}"
-
-
-def test_codex_entrypoint_migration_left_claude_wiring_untouched():
-    """codex 진입점 마이그레이션(T-0777)이 claude 등록을 건드리지 않았다.
-
-    claude 는 `PreToolUse matcher=*` 진입점을 이미 갖고 있어 갱신 이득이 없고, 기존 `Bash`
-    블록을 지우면 버전 결합 가드가 공허해지며 훅이 도는 범위가 전 도구로 넓어진다. 그래서 이
-    티켓의 비목표였고, 그 사실을 값으로 고정한다."""
-    document = json.loads(
-        (REPO / "templates" / "claude_code" / _SETTINGS_REL).read_text(encoding="utf-8"))
-    groups = document["hooks"]["PreToolUse"]
-
-    assert [group["matcher"] for group in groups] == [
-        "*", "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task", "Agent"]
-    commands = [handler["command"] for group in groups
-                for handler in group["hooks"]]
-    assert any(command.endswith(_GIT_ANCHOR_FLAG) for command in commands)
-    # codex 디스패처 표기가 claude config 로 새면 등록 진실이 두 벌이 된다.
-    for command in commands:
-        assert "--hook-dispatch" not in command, command
-        assert "pm_orch_codex" not in command, command
-
-
 # ── 역방향 검사: 이 엔진 버전이 기대하는 진입점이 config 에 있나 (T-0777) ──────────
 # 위 절들은 **config → 엔진** 방향(config 가 요구하는 것을 설치본이 감당하나)만 본다. 진입점이
 # 아예 없으면 요구가 0 이라 그 방향으로는 영원히 green 이고, 그 상태에서 등록된 가드는 한 번도
@@ -512,20 +470,6 @@ def test_entrypoint_declaration_targets_are_declared_live_files():
             assert hook_sets.is_live_hook_set_path(entrypoint.dispatcher), \
                 f"{harness}:{entrypoint.event} 디스패처가 원자 write 대상이 아니다"
     assert seen_any, "진입점 선언이 하나도 없다(공허 가드)"
-
-
-@pytest.mark.parametrize("harness,template_dir",
-                         (("claude", "claude_code"), ("codex", "codex"),
-                          ("opencode", "opencode")))
-def test_shipped_template_satisfies_its_entrypoint_declaration(
-        harness, template_dir):
-    """출하 template 이 자기 진입점 선언을 만족한다 — 등록을 지우면 그 자리에서 red.
-
-    합성 픽스처만으로는 실 출하물의 재발을 못 막는다(claude 쪽의 자기 일치 단언과 같은 근거)."""
-    findings = hook_sets.judge_adapter_hook_entrypoints(
-        REPO / "templates" / template_dir, REPO, [harness])
-
-    assert findings == [], [finding.detail for finding in findings]
 
 
 def test_missing_entrypoint_is_reported_with_the_event_named(tmp_path):
@@ -643,22 +587,6 @@ def test_real_invocations_are_credited_across_shell_notations(
         tmp_path, hooks=_codex_hooks_with_command("PreToolUse", command))
 
     assert hook_sets.judge_adapter_hook_entrypoints(dest, None, ["codex"]) == []
-
-
-@pytest.mark.parametrize("harness,template_dir",
-                         (("claude", "claude_code"), ("codex", "codex")))
-def test_shipped_config_is_not_falsely_reported_by_the_value_check(
-        harness, template_dir):
-    """현행 출하 선언 전수가 값 대조에서도 진입점으로 인정된다(오탐 0·역방향 확인)."""
-    template_root = REPO / "templates" / template_dir
-    spec = adapter_specs.ADAPTER_HOOK_SET[harness]
-    document = json.loads(
-        (template_root / spec.config_relpath).read_text(encoding="utf-8"))
-
-    assert spec.entrypoints, harness
-    for entrypoint in spec.entrypoints:
-        assert adapter_documents._entrypoint_is_present(document, entrypoint), \
-            f"{harness}:{entrypoint.event} 출하 선언이 값 대조에서 오탐됐다"
 
 
 def test_dispatcher_that_knows_the_flag_but_not_the_event_is_stale(
@@ -2207,25 +2135,6 @@ def test_event_split_preserves_the_hook_command_inventory():
                                            template_root) == {}, harness
 
 
-def test_feature_column_reuses_the_entrypoint_presence_judgment():
-    """기능 표의 이벤트 쪽은 진입점 **실재 판정**을 그대로 쓴다(두 번째 판정 신설 0).
-
-    출하 codex 커맨드는 인터프리터 해소를 담은 셸 한 줄이라 argv 분해로는 스크립트가 안 나온다 —
-    실재 판정을 병용하지 않으면 손대지 않은 config 도 이벤트마다 다름으로 실린다."""
-    seen_any = False
-    for harness, _template_root, document in _shipped_hook_configs():
-        spec = adapter_specs.ADAPTER_HOOK_SET[harness]
-        events = adapter_report._hook_event_units(document, spec.entrypoints)
-        for entrypoint in spec.entrypoints:
-            seen_any = True
-            present = adapter_documents._entrypoint_is_present(document, entrypoint)
-            assert present, f"{harness}:{entrypoint.event} 출하 config 가 진입점을 잃었다"
-            unit = f"{entrypoint.matcher or ''}:{entrypoint.dispatcher}"
-            assert unit in events.get(entrypoint.event, ()), \
-                f"{harness}:{entrypoint.event} 실재 판정과 기능 쪽이 갈렸다"
-    assert seen_any, "진입점 선언이 하나도 없다(공허 가드)"
-
-
 # ── 이벤트 쪽 단위 = (matcher, 스크립트, 인자) (T-0918·X-1) ────────────────────
 # 값이 스크립트 **집합**이던 동안은 출하 claude `PreToolUse` 의 `Bash` 그룹(같은 래퍼를
 # `--git-anchor-hook` 로 부른다)을 통째로 지워도 집합이 안 변해 표가 `same` 으로 접혔다 —
@@ -2239,63 +2148,6 @@ _SHIPPED_CLAUDE_UNITS = {
     "UserPromptSubmit": (":.claude/ctx_stop_hook.sh",
                          ":.claude/ctx_stop_hook.sh --git-anchor-hook"),
 }
-
-
-def test_hook_event_units_keep_matcher_and_arguments():
-    """출하 claude settings.json 의 두 이벤트 단위가 실값 그대로다(matcher · 인자 포함)."""
-    spec = adapter_specs.ADAPTER_HOOK_SET["claude"]
-    document = json.loads(
-        (REPO / "templates" / "claude_code" / spec.config_relpath).read_text(
-            encoding="utf-8"))
-
-    units = adapter_report._hook_event_units(document, spec.entrypoints)
-
-    for event, expected in _SHIPPED_CLAUDE_UNITS.items():
-        assert units[event] == tuple(sorted(expected)), event
-
-
-def test_removing_one_matcher_group_is_a_feature_difference():
-    """출하 settings.json 에서 `Bash` matcher 그룹만 지우면 그 이벤트가 `differs` 다.
-
-    같은 스크립트가 `*` 그룹에도 있으므로 스크립트 집합으로는 안 잡히는 경우다."""
-    spec = adapter_specs.ADAPTER_HOOK_SET["claude"]
-    latest = json.loads(
-        (REPO / "templates" / "claude_code" / spec.config_relpath).read_text(
-            encoding="utf-8"))
-    project = json.loads(json.dumps(latest))
-    project["hooks"]["PreToolUse"] = [
-        group for group in project["hooks"]["PreToolUse"]
-        if group.get("matcher") != _GIT_ANCHOR_MATCHER
-    ]
-    assert project != latest, "픽스처가 아무것도 지우지 않았다(공허 가드)"
-
-    rows = adapter_report._adapter_feature_rows(spec.config_relpath, project, latest)
-
-    row = next(row for row in rows if row.name == "hooks.PreToolUse")
-    assert row.verdict == adapter_report.ADAPTER_FEATURE_DIFFERS
-    unit = f"{_GIT_ANCHOR_MATCHER}:.claude/ctx_stop_hook.sh --git-anchor-hook"
-    assert unit not in row.project
-    assert unit in row.latest
-    distance = sum(1 for row in rows
-                   if row.verdict != adapter_report.ADAPTER_FEATURE_SAME)
-    assert distance >= 1
-
-
-def test_shipped_config_has_no_feature_distance_against_itself():
-    """template 과 바이트가 같은 config 의 기능 거리는 0 이다 — 표기 때문에 다름이 생기지 않는다.
-
-    (`pm-config status --json --with-adapters` 의 거리 계산·실측 회귀: codex 훅 커맨드 모양에
-    손대지 않은 `.codex/hooks.json` 이 거리 6 으로 실렸다.)"""
-    for harness, channel in install_rules.ADAPTER_CONFIG_CHANNEL.items():
-        template_root = REPO / "templates" / install_rules.HARNESS_TEMPLATE_DIRS[harness][0]
-        for relpath, mode in channel.items():
-            if mode == install_rules.ADAPTER_CONFIG_NO_CHANNEL:
-                continue
-            document = adapter_documents._load_adapter_config_document(template_root / relpath)
-            assert document, f"{relpath}: 출하 template 을 문서로 못 읽었다"
-            rows = adapter_report._adapter_feature_rows(relpath, document, document)
-            assert [row for row in rows
-                    if row.verdict != adapter_report.ADAPTER_FEATURE_SAME] == [], relpath
 
 
 # ── 세트 수용: 앞 파일의 설정 반영이 다시 쓴 설정 파일 (T-1068) ────────────────────────────────

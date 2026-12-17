@@ -105,7 +105,7 @@ fn unreadable(path: &Path, error: FsError) -> AdapterReadError {
 }
 
 /// dest 바이트 — 없으면(`NotFound`·`NotADirectory`) None, 있는데 못 읽으면(폴더·끊긴 링크·권한) 오류(Python 은 report 를 뺀다, D9).
-fn read_dest(root: &Path, relpath: &str) -> Result<Option<Vec<u8>>, AdapterReadError> {
+pub(crate) fn read_dest(root: &Path, relpath: &str) -> Result<Option<Vec<u8>>, AdapterReadError> {
     let path = dest_path(root, relpath);
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {}

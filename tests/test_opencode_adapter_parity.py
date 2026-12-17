@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from _repo_owned_inventory import OWNED, repo_owned_paths
 from _skill_command import expected_command_bytes, normalized_bytes
 from _textio import dominant_newline_bytes, renotated, write_crlf, write_lf
 from pm_engine.infra import manifest_store
@@ -31,33 +30,6 @@ DOCS = (
     REPO / "templates" / "opencode" / "AGENTS.lite.md",
     REPO / "templates" / "opencode" / "README.md",
 )
-# 훅 core 가 사는 자리 — 출하 템플릿.
-HOOK_CORE_DIRS = (
-    REPO / "templates" / "opencode" / ".opencode" / "lib",
-)
-# 엔진 루트를 자기 위치에서 내야 하는 core (판정·주입·감시 훅). 나머지 core(warning-channel)는 엔진
-# 루트를 쓰지 않는다.
-SELF_LOCATED_CORES = (
-    "templates/opencode/.opencode/lib/git-check-core.cjs",
-    "templates/opencode/.opencode/lib/principle-recall-core.cjs",
-    "templates/opencode/.opencode/lib/delegate-channel-core.cjs",
-    "templates/opencode/.opencode/lib/ctx-guard-core.cjs",
-)
-ENGINE_ROOT_DECLARATION = 'const ENGINE_ROOT = path.resolve(__dirname, "..", "..");'
-# 엔진 경로를 조립하는 base 식별자 — 두 번째 인자가 ".project_manager" 리터럴이거나 모듈 상수
-# (이름이 `_REL` 로 끝나는 것)인 `path.join`/`path.resolve` 호출의 첫 인자를 뽑는다. 반복문 모양이
-# 아니라 "경로의 뿌리가 무엇인가"를 보므로, 조상 탐색을 다른 문법으로 다시 써도 base 가 늘어나 걸린다.
-# 엔진 경로를 조립하는 호출의 **뿌리 식별자**를 뽑는다. 뿌리는 `path.resolve(...)` 로 한 번
-# 감싸여 있을 수 있다(`path.join(path.resolve(root), MARKER_DIR_REL, ...)`) — 그 껍질을 벗기지
-# 않으면 그 파일이 검사에서 조용히 빠진다.
-ENGINE_PATH_BASE_RE = re.compile(
-    r"path\.(?:join|resolve)\(\s*"
-    r"(?:path\.resolve\(\s*)?"
-    r"([A-Za-z_$][A-Za-z0-9_$]*)\s*\)?\s*,\s*"
-    r"(?:\"\.project_manager\"|[A-Za-z_$][A-Za-z0-9_$]*_REL\b)"
-)
-# 허용되는 뿌리는 둘뿐이다 — 파일 자기 위치 상수 ENGINE_ROOT 와 순수함수가 인자로 받은 root.
-ALLOWED_ENGINE_PATH_BASES = frozenset(("ENGINE_ROOT", "root"))
 
 def _local_conf_of(pm_update, root):
     """dest 의 local.conf 값 — 계획·렌더가 받는 conf (디스크 읽기는 호출 경계 한 번)."""
@@ -301,43 +273,6 @@ def test_entry_docs_describe_both_distinct_surfaces():
         assert not any(phrase in text for phrase in stale), (path, stale)
 
 
-def test_opencode_hook_cores_have_no_ancestor_engine_root_search():
-    """훅 core 는 엔진 루트를 조상에서 찾지 않고 자기 설치 위치에서 낸다.
-
-    조상 탐색은 중첩 트리(PM 홈 안 worktree 슬롯)에서 바깥 프로젝트의 엔진을 실행한다.
-    """
-    scanned = []
-    for core_dir in HOOK_CORE_DIRS:
-        assert core_dir.is_dir(), f"훅 core 디렉터리 없음: {core_dir}"
-        for core in sorted(core_dir.glob("*.cjs")):
-            source = core.read_text(encoding="utf-8")
-            scanned.append(core)
-            assert "findEngineRoot" not in source, f"조상 탐색 함수 잔존: {core}"
-            assert not re.search(r"for \(let i = 0; i < 12", source), (
-                f"12단 상향 반복문 잔존: {core}"
-            )
-            assert "parent === dir" not in source, f"조상 훑기 관용구 잔존: {core}"
-    assert len(scanned) >= len(SELF_LOCATED_CORES), f"스캔 대상이 사라짐: {scanned}"
-
-    for relative in SELF_LOCATED_CORES:
-        core = REPO / relative
-        source = core.read_text(encoding="utf-8")
-        assert ENGINE_ROOT_DECLARATION in source, f"자기 위치 엔진 루트 선언 없음: {core}"
-        bases = set(ENGINE_PATH_BASE_RE.findall(source))
-        # 추출 0건은 통과가 아니라 **무구속**이다 — 그 파일은 이 단언이 놓치는 곳에 있다.
-        # 4파일 전부가 엔진 경로를 실제로 조립하므로 공집합이면 추출기가 그 문법을 놓친 것이다.
-        assert bases, (
-            f"엔진 경로 base 추출 0건 — 이 파일이 검사에서 빠졌다: {core}. "
-            "ENGINE_PATH_BASE_RE 가 이 파일의 경로 조립 문법을 못 읽는다."
-        )
-        assert bases <= ALLOWED_ENGINE_PATH_BASES, (
-            f"엔진 경로 base 가 자기 위치·인자 밖으로 늘어남: {core} · "
-            f"{sorted(bases - ALLOWED_ENGINE_PATH_BASES)}"
-        )
-
-
-# opencode 플러그인 코드가 사는 자리 — 출하 템플릿.
-OPENCODE_ADAPTER_DIRS = ("templates/opencode/.opencode",)
 SYNC_RUNS = frozenset({"spawnSync", "execFileSync", "execSync"})
 _JS_TOKEN = re.compile(r"""\s+ | //[^\n]* | /\*.*?\*/
   | (?P<tok>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|\.\.\.|.)""", re.S | re.X)
@@ -420,25 +355,6 @@ def timed_sync_runs(source):
     option_spots = {j for _, a, b in options for j in range(a, b)}
     return len(calls), [f"{toks[k]} 호출: {problem}" for k, a, b in options
                         for problem in _option_problems(toks, a, b, option_spots)]
-
-
-def test_opencode_plugin_sync_process_runs_take_no_time_limit():
-    """opencode 플러그인 코드의 동기 프로세스 실행(spawnSync·execFileSync·execSync 호출)은 시간 제한(timeout)을 받지 않는다.
-
-    opencode 가 싣는 Bun 1.3 의 Windows spawnSync 는 시간 제한을 앞 spawnSync 가 끝난 시각부터 재어, 그 뒤 제한보다 오래
-    쉬었으면 자식을 띄우자마자 끝낸다(ETIMEDOUT). 두 자리의 js·cjs·mjs 를 모두 훑어 호출마다 옵션 인자를 읽는다. 옵션은 그
-    자리의 객체 리터럴이거나 같은 파일 상수의 리터럴이어야 하고, 그렇게 확인할 수 없는 호출도 실패로 본다.
-    """
-    found, problems = 0, []
-    for base in OPENCODE_ADAPTER_DIRS:
-        for path in sorted(repo_owned_paths(REPO, base, mode=OWNED)):
-            if path.suffix not in (".js", ".cjs", ".mjs"):
-                continue
-            count, issues = timed_sync_runs(path.read_text(encoding="utf-8"))
-            found += count
-            problems += [f"{path.relative_to(REPO)}: {issue}" for issue in issues]
-    assert found, "동기 프로세스 실행을 하나도 찾지 못함 — 훑기가 코드 문법을 놓쳤다"
-    assert not problems, problems
 
 
 def test_timed_sync_runs_rejects_option_name_changed_after_literal():

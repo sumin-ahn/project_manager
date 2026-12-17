@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::update_home::{rel_shown, write, UpdateHome, CLAUDE_NOT_ON_PATH, CONF};
+use common::update_home::{write, UpdateHome, CLAUDE_NOT_ON_PATH, CONF};
 use pm_core::install_rules::Weight;
 use pm_infra::shipped::template_files;
 
@@ -27,8 +27,8 @@ fn board_separated_home_gets_ticket_template_in_board() {
     let home = board_home("update-board");
     let preview = home.pm(&["update", "--finish", "--dry-run"]);
     assert_eq!(preview.code, 0, "{}", preview.err);
-    assert!(preview.out.contains(&format!("  [new] {}\n", rel_shown(BOARD_TEMPLATE))), "{}", preview.out);
-    assert!(!preview.out.contains("wiki/tickets/_template.md") && !preview.out.contains(&rel_shown(WIKI_TEMPLATE)), "{}", preview.out);
+    assert!(preview.out.contains(&format!("  [new] {}\n", BOARD_TEMPLATE)), "{}", preview.out);
+    assert!(!preview.out.contains("wiki/tickets/_template.md") && !preview.out.contains(WIKI_TEMPLATE), "{}", preview.out);
 
     let run = home.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
@@ -43,5 +43,5 @@ fn board_separated_home_gets_ticket_template_in_board() {
     write(&ready.path(BOARD_TEMPLATE), shipped.bytes);
     let preview = ready.pm(&["update", "--finish", "--dry-run"]);
     assert_eq!(preview.code, 0, "{}", preview.err);
-    assert!(!preview.out.contains("tickets/_template.md") && !preview.out.contains(&rel_shown(BOARD_TEMPLATE)), "{}", preview.out);
+    assert!(!preview.out.contains("tickets/_template.md") && !preview.out.contains(BOARD_TEMPLATE), "{}", preview.out);
 }

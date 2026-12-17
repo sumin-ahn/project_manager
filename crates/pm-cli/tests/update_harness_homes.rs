@@ -9,7 +9,7 @@
 mod common;
 
 use common::git;
-use common::update_home::{rel_shown, write, UpdateHome, CONF, MANIFEST};
+use common::update_home::{write, UpdateHome, CONF, MANIFEST};
 use pm_core::install_rules::Weight;
 use pm_core::manifest_rules::{ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END};
 use pm_infra::shipped::template_files;
@@ -34,7 +34,7 @@ fn harness_homes_render_copy_and_added_blocks() {
     let opencode = UpdateHome::build("update-opencode", CONF, "opencode", &[], "");
     let first = opencode.pm(&["update", "--finish"]);
     assert_eq!(first.code, 0, "{}", first.err);
-    assert!(first.out.contains(&format!("  [render] {}\n", rel_shown(".opencode/agents/pm.md"))), "{}", first.out);
+    assert!(first.out.contains(&format!("  [render] {}\n", ".opencode/agents/pm.md")), "{}", first.out);
     for rel in [".opencode/agents/pm.md", ".opencode/command/pm-bootstrap.md"] {
         assert!(!opencode.read(rel).contains("{{"), "{rel}: {}", opencode.read(rel));
     }
@@ -45,7 +45,7 @@ fn harness_homes_render_copy_and_added_blocks() {
     let drawn = opencode.read(command);
     write(&opencode.path(command), b"stale\n");
     let preview = opencode.pm(&["update", "--finish", "--dry-run"]);
-    assert_eq!(plan_lines(&preview.out), [format!("  [render] {}", rel_shown(command))], "{}", preview.out);
+    assert_eq!(plan_lines(&preview.out), [format!("  [render] {}", command)], "{}", preview.out);
     assert_eq!(opencode.pm(&["update", "--finish"]).code, 0);
     assert_eq!(opencode.read(command), drawn);
     // `core.autocrlf=true` 체크아웃 흉내: git 이 추적하는 UTF-8 글 파일을 모두 CRLF 로 바꿔도 다음 갱신은 계획 줄이 없다(K5).
@@ -63,7 +63,7 @@ fn harness_homes_render_copy_and_added_blocks() {
     let first = codex.pm(&["update", "--finish"]);
     assert_eq!(first.code, 0, "{}", first.err);
     let toml = ".codex/agents/developer.toml";
-    assert!(first.out.contains(&format!("  [render] {}\n", rel_shown(toml))), "{}", first.out);
+    assert!(first.out.contains(&format!("  [render] {}\n", toml)), "{}", first.out);
     assert!(!codex.read(toml).contains("{{"), "{}", codex.read(toml));
 
     // claude: `@source` 로 옮겨 놓는 훅 파일은 출하 바이트, 카드 effort 는 conf 값, 허용집합 밖 값은 쓰기 전에 멈춘다.
@@ -88,7 +88,7 @@ fn harness_homes_render_copy_and_added_blocks() {
     let added = UpdateHome::build("update-added", &model_conf("sonnet"), "codex", &["claude"], &block);
     let preview = added.pm(&["update", "--finish", "--dry-run"]);
     let card = ".claude/agents/developer.md";
-    assert!(preview.out.contains(&format!("  [render] {}\n", rel_shown(card))), "{}", preview.out);
+    assert!(preview.out.contains(&format!("  [render] {}\n", card)), "{}", preview.out);
     assert!(!added.path(card).exists(), "미리보기가 카드를 썼다");
     let run = added.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
@@ -102,6 +102,6 @@ fn harness_homes_render_copy_and_added_blocks() {
     assert_eq!(added.read(MANIFEST), manifest, "구획을 매 실행 다시 쓴다");
     write(&added.path(".project_manager/local.conf"), model_conf("opus").as_bytes());
     let redraw = added.pm(&["update", "--finish"]);
-    assert_eq!(plan_lines(&redraw.out), [format!("  [render] {}", rel_shown(card))], "{}", redraw.out);
+    assert_eq!(plan_lines(&redraw.out), [format!("  [render] {}", card)], "{}", redraw.out);
     assert_eq!(line_of(&added.read(card), "model:"), "model: \"opus\"");
 }

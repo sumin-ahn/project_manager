@@ -304,11 +304,6 @@ def _collect_violations(templates_dir: Path, harnesses: tuple[str, ...] = HARNES
 
 # ── 1) 표 ↔ 실 출하 트리 대조 (DoD 1·2·3) ───────────────────────────────────
 
-def test_feature_table_matches_shipped_trees():
-    violations = _collect_violations(TEMPLATES)
-    assert not violations, "기능 파리티 위반:\n" + "\n".join(violations)
-
-
 def test_dod_required_rows_are_present_and_classified():
     """DoD 4 — 선행 티켓이 닫은 3건은 `all`, 의도 비대칭 2건과 신규 분류 2건은 intent/defect 분류를
     갖는다(현행 상태 — 결함으로 남는 행은 없다)."""

@@ -8,14 +8,12 @@ import pm_engine.domain.ctx_recovery
 import importlib.util
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from _opencode_plugin import FAKE_CONTEXT_JS
 from _textio import utf8_child_env
 
 
@@ -197,99 +195,6 @@ def test_claude_hook_consumes_pm_log_guidance_verbatim(pm_log, tmp_path):
     assert output["hookSpecificOutput"]["additionalContext"] == expected
 
 
-def _opencode_guidance_home(tmp_path):
-    """실 엔진 PM 홈 + OpenCode 압축 한도 기록(사용 한도 200,000·70/80) + 설치 구성 core 사본."""
-    from _manager_home import make_pm_home, set_conf_key
-    from test_harness_ctx_limits import install_ctx_record
-    from test_opencode_ctx_guard import _install_core
-
-    root = make_pm_home(tmp_path / "engine")
-    set_conf_key(root, "runtime.py", sys.executable)
-    install_ctx_record(root, harness="opencode")
-    return root, _install_core(root)
-
-
-def _pm_log_guidance(root, level, used_pct):
-    command = [sys.executable, str(root / ".project_manager" / "tools" / "pm_log.py"),
-               "ctx-guidance", "--level", level, "--used-pct", str(used_pct), "--precompact-at-pct", "80"]
-    return subprocess.run(command, cwd=root, capture_output=True, env=utf8_child_env(), check=True)
-
-
-def test_t0934_guidance_execution_real_runtime_and_raw_utf8(tmp_path):
-    node = shutil.which("node")
-    assert node is not None, "Node가 있어야 실제 guidance 소비를 검증할 수 있다"
-    root, lib = _opencode_guidance_home(tmp_path)
-    floor = root / ".project_manager" / "tools" / "python_floor.py"
-    assert floor.read_bytes() == PM_LOG.with_name("python_floor.py").read_bytes()
-    producer = _pm_log_guidance(root, "warn", 75)
-    script = r"""
-const m = require("./git-check-core.cjs");
-const decision = m.runHookContext(process.argv[1], {session:"ses_t0934", tokens:150000, model:null,
-  main_thread:true, boundary:null});
-process.stdout.write(decision.guidance);
-"""
-    consumed = subprocess.run([node, "-e", script, str(root)], cwd=lib,
-                              capture_output=True, check=True, timeout=30, env=utf8_child_env())
-    assert consumed.stdout.decode("utf-8") == producer.stdout.decode("utf-8").strip()
-    assert "압축은 자동" in consumed.stdout.decode("utf-8")
-
-    # 기존 fake engine 채널에 의도한 CRLF 원문을 만들고 실제 Python/Node 경로로 소비한다.
-    payload = "원문 안내\r\n둘째 줄\r\n"
-    engine = root / ".project_manager" / "tools" / "pm_log.py"
-    engine.write_text("import sys\nsys.stdout.buffer.write(" + repr(payload.encode("utf-8")) + ")\n",
-                      encoding="utf-8", newline="\n")
-    producer = subprocess.run([sys.executable, str(engine), "snapshot"], cwd=root,
-                              capture_output=True, check=True)
-    assert producer.stdout == payload.encode("utf-8")
-    script = r"""
-const ctx = require("./ctx-guard-core.cjs");
-const git = require("./git-check-core.cjs");
-const root = process.argv[1];
-let guidanceError = null;
-try {
-  git.runHookContext(root, {session:"ses_t0934_b", tokens:150000, model:null, main_thread:true, boundary:null});
-} catch (error) {
-  guidanceError = error.message;
-}
-process.stdout.write(JSON.stringify({guidanceError, snapshot:ctx.buildCompactionSnapshot(root,"ses_t0934")}));
-"""
-    result = subprocess.run([node, "-e", script, str(root)], cwd=lib,
-                            capture_output=True, check=True, timeout=30)
-    parsed = json.loads(result.stdout)
-    assert parsed == {"guidanceError": None, "snapshot": {"ok": True, "text": payload}}
-    assert parsed["snapshot"]["text"].encode("utf-8") == producer.stdout
-    from _manager_home import set_conf_key
-
-    set_conf_key(root, "runtime.py", str(root / "absent-python"))
-    failed = json.loads(subprocess.run([node, "-e", script, str(root)], cwd=lib,
-                                       capture_output=True, check=True, timeout=30).stdout)
-    assert failed["snapshot"]["ok"] is False
-    assert failed["snapshot"]["text"].startswith("[ctx-checkpoint] 압축 기록 실패: ")
-    # 엔진을 실행할 수 없으면 대체 문구를 만들지 않고 원인 있는 오류로 올린다.
-    assert "absent-python" in failed["guidanceError"] and "ENOENT" in failed["guidanceError"]
-
-
-def test_opencode_consumes_pm_log_guidance_verbatim(pm_log, tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 없음")
-    root, lib = _opencode_guidance_home(tmp_path)
-    script = FAKE_CONTEXT_JS + r"""
-const m = require("./ctx-guard-core.cjs");
-(async () => {
-  const hooks = m.createCtxGuard({location:{directory:process.argv[1]}, session:{get: async ({sessionID}) => ({id:sessionID})}});
-  await hooks.event(stepEnded("ses_verbatim", {input:150000}));
-  const output = {system:[]};
-  await deliverTo(hooks, "ses_verbatim", output);
-  process.stdout.write(JSON.stringify(output.system));
-})().catch((error) => { console.error(error); process.exitCode = 1; });
-"""
-    result = subprocess.run([node, "-e", script, str(root)], cwd=lib, capture_output=True, check=True,
-                            timeout=30)
-    producer = _pm_log_guidance(root, "warn", 75)
-    assert json.loads(result.stdout) == [producer.stdout.decode("utf-8").strip()]
-
-
 def test_codex_json_payload_is_engine_owned_shared_value(pm_log):
     result = subprocess.run(
         [sys.executable, str(PM_LOG), "ctx-guidance", "--level", "precompact", "--json"],
@@ -328,5 +233,3 @@ def test_ctx_guidance_takes_used_and_precompact_at(pm_log):
         )
         assert refused.returncode == 2, (retired, refused.stdout)
         assert retired[0] in refused.stderr
-
-

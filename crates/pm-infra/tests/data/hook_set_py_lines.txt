@@ -1,0 +1,26 @@
+## check
+[중단] 어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 실행하는 훅 스크립트가 설치돼 있지 않다 (.claude/ctx_stop_hook.sh) — 이 훅은 실행될 때마다 실패한다.
+    → pm-update 로 훅 세트 엔진 파일을 먼저 받아라 (.claude/ctx_stop_hook.sh)
+[중단] 어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 넘기는 `--git-anchor-hook` 를 설치된 훅 세트가 지원하지 않는다 (.claude/pm_orch_claude.py) — 구 드라이버는 미지원 플래그를 rc2 로 거부하고 그 rc 는 도구 차단으로 번역된다(락아웃).
+    → .claude/settings.json 가 이 엔진 버전보다 앞선 요구를 담고 있다 — pm-config sync-adapter-config --accept .claude/settings.json (백업 후 이 엔진 버전의 config 로 되돌린다)
+## update
+⚠️  어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 실행하는 훅 스크립트가 설치돼 있지 않다 (.claude/ctx_stop_hook.sh) — 이 훅은 실행될 때마다 실패한다.
+    → pm-update 로 훅 세트 엔진 파일을 먼저 받아라 (.claude/ctx_stop_hook.sh)
+⚠️  어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 넘기는 `--git-anchor-hook` 를 설치된 훅 세트가 지원하지 않는다 (.claude/pm_orch_claude.py) — 구 드라이버는 미지원 플래그를 rc2 로 거부하고 그 rc 는 도구 차단으로 번역된다(락아웃).
+    → .claude/settings.json 가 이 엔진 버전보다 앞선 요구를 담고 있다 — pm-config sync-adapter-config --accept .claude/settings.json (백업 후 이 엔진 버전의 config 로 되돌린다)
+⚠️  어댑터 훅 진입점 누락(claude) — .claude/settings.json 에 PreToolUse 진입점이 없다.
+    → pm-config sync-adapter-config --accept .claude/settings.json (이 엔진 버전의 진입점을 담은 config 로 되돌린다)
+    → 채택자가 그 이벤트의 훅을 의도적으로 끈 상태면 이 줄은 무시해도 된다(차단 아님)
+## update-dry-run
+⚠️  어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 실행하는 훅 스크립트가 설치돼 있지 않다 (.claude/ctx_stop_hook.sh) — 이 훅은 실행될 때마다 실패한다.
+    → pm-update 로 훅 세트 엔진 파일을 먼저 받아라 (.claude/ctx_stop_hook.sh)
+⚠️  어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 넘기는 `--git-anchor-hook` 를 설치된 훅 세트가 지원하지 않는다 (.claude/pm_orch_claude.py) — 구 드라이버는 미지원 플래그를 rc2 로 거부하고 그 rc 는 도구 차단으로 번역된다(락아웃).
+    → .claude/settings.json 가 이 엔진 버전보다 앞선 요구를 담고 있다 — pm-config sync-adapter-config --accept .claude/settings.json (백업 후 이 엔진 버전의 config 로 되돌린다)
+⚠️  어댑터 훅 진입점 누락(claude) — .claude/settings.json 에 PreToolUse 진입점이 없다.
+    → pm-config sync-adapter-config --accept .claude/settings.json (이 엔진 버전의 진입점을 담은 config 로 되돌린다)
+    → 채택자가 그 이벤트의 훅을 의도적으로 끈 상태면 이 줄은 무시해도 된다(차단 아님)
+    (dry-run — 판정만 했다. 위 해결 방법을 적용한 뒤 실 pm-update 를 돌려라.)
+## block-after-apply
+[중단] 엔진 파일 3건은 적용됐지만 설치된 훅 세트가 채택자 config 가 요구하는 버전이 아니다 — 위 해결 방법을 적용한 뒤 pm-update 를 다시 실행하라(방치하면 훅이 rc2 로 도구 호출을 막는다).
+## block-no-change
+[중단] 설치된 훅 세트가 채택자 config 가 요구하는 버전이 아니다 — 위 해결 방법을 적용한 뒤 pm-update 를 다시 실행하라(방치하면 훅이 rc2 로 도구 호출을 막는다).

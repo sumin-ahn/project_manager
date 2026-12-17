@@ -4,8 +4,9 @@
 //! 판정은 원값을 Python `==`(`py_eq`)로 견주고, 표에 싣는 값은 요약이다(배열·객체는 원소 수, 그 밖은 값 그대로). 훅 행은 이벤트마다
 //! `"{matcher}:{스크립트}[ 인자…]"` 단위의 정렬·겹침 없는 목록이다. 훅 명령을 나누지 못하면 오류다(D8).
 
-use crate::adapter_documents::{entrypoint_is_present, hook_event_commands, hook_script_and_arguments, split_hook_command, AdapterDocError};
-use crate::adapter_specs::{hook_entrypoints, settings_keys, AdapterHookEntrypoint};
+use crate::adapter_documents::{hook_event_commands, hook_script_and_arguments, split_hook_command, AdapterDocError};
+use crate::adapter_specs::settings_keys;
+use crate::hook_set_rules::{entrypoint_is_present, expected_entrypoints, feature_unit, hook_set_for_config, hook_units, Entrypoint};
 use pm_pycompat::pyjson::{py_eq, py_str_value, py_truthy, JValue};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,16 +93,21 @@ fn provider_without_model_limits(value: Option<&JValue>) -> Option<JValue> {
     (!kept.is_empty()).then_some(JValue::Obj(kept))
 }
 
-/// 진입점의 단위 글.
-fn entrypoint_unit(entrypoint: &AdapterHookEntrypoint) -> String {
-    format!("{}:{}", entrypoint.matcher.unwrap_or(""), entrypoint.dispatcher)
+/// 그 설정의 훅 세트 하네스와 기대 진입점(최신 문서 = 출하본에서 뽑는다). 훅 세트가 아닌 설정은 빈 목록.
+fn expected_for(relpath: &str, latest: &JValue) -> (&'static str, Vec<Entrypoint>) {
+    match hook_set_for_config(relpath) {
+        Some(spec) => (spec.harness, expected_entrypoints(&hook_units(latest), spec.harness)),
+        None => ("", Vec::new()),
+    }
 }
 
-/// `_hook_event_units(document, entrypoints)` — 이벤트 → 단위 집합(문서에 있는 이벤트는 단위가 없어도 든다).
+/// `_hook_event_units(document, entrypoints)` — 이벤트 → 단위 집합(문서에 있는 이벤트는 단위가 없어도 든다). 기대 진입점 가운데 문서에
+/// 있는 것은 `feature_unit` 단위를 더한다(셸 한 줄 명령은 argv 나누기로 실행 파일을 뽑지 못한다).
 fn hook_event_units(
     relpath: &str,
     document: &JValue,
-    entrypoints: &[AdapterHookEntrypoint],
+    harness: &str,
+    entrypoints: &[Entrypoint],
 ) -> Result<BTreeMap<String, BTreeSet<String>>, AdapterDocError> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (event, commands) in hook_event_commands(document) {
@@ -120,9 +126,10 @@ fn hook_event_units(
         }
         out.insert(event, units);
     }
+    let units = hook_units(document);
     for entrypoint in entrypoints {
-        if entrypoint_is_present(document, entrypoint) {
-            out.entry(entrypoint.event.to_string()).or_default().insert(entrypoint_unit(entrypoint));
+        if entrypoint_is_present(&units, harness, entrypoint) {
+            out.entry(entrypoint.event.clone()).or_default().insert(feature_unit(entrypoint, harness));
         }
     }
     Ok(out)
@@ -147,11 +154,11 @@ pub fn feature_rows(relpath: &str, project: &JValue, latest: &JValue) -> Result<
             });
         }
     }
-    let entrypoints = hook_entrypoints(relpath);
-    let project_events = hook_event_units(relpath, project, &entrypoints)?;
-    let mut latest_events = hook_event_units(relpath, latest, &entrypoints)?;
+    let (harness, entrypoints) = expected_for(relpath, latest);
+    let project_events = hook_event_units(relpath, project, harness, &entrypoints)?;
+    let mut latest_events = hook_event_units(relpath, latest, harness, &entrypoints)?;
     for entrypoint in &entrypoints {
-        latest_events.entry(entrypoint.event.to_string()).or_default().insert(entrypoint_unit(entrypoint));
+        latest_events.entry(entrypoint.event.clone()).or_default().insert(feature_unit(entrypoint, harness));
     }
     let events: BTreeSet<&String> = project_events.keys().chain(latest_events.keys()).collect();
     for event in events {
@@ -184,15 +191,17 @@ mod tests {
             .collect()
     }
 
-    /// provider limit 빼기, 네 판정(길이만 같은 allowlist 는 differs), 요약 값, 훅 단위(matcher·인자), 최신 쪽 선언 진입점, 거리.
+    /// provider limit 빼기, 네 판정(길이만 같은 allowlist 는 differs), 요약 값, 훅 단위(matcher·인자), 최신 쪽(출하본)에서 뽑은 진입점 단위, 거리.
     #[test]
     fn rows_verdicts_and_hook_units() {
         let found = rows(
             ".claude/settings.json",
             r#"{"env": {"a": 1}, "permissions": {"allow": ["x", "y"]}, "statusLine": "s", "autoCompactEnabled": false,
                 "hooks": {"Stop": [{"hooks": [{"command": "bash ./.claude/s.sh --a"}]}], "PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "x.sh"}]}]}}"#,
-            r#"{"env": {"a": 1}, "permissions": {"allow": ["x", "z"], "deny": []}, "autoCompactEnabled": 0}"#,
+            r#"{"env": {"a": 1}, "permissions": {"allow": ["x", "z"], "deny": []}, "autoCompactEnabled": 0,
+                "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"}]}]}}"#,
         );
+        let latest_pre_tool = "*:.project_manager/bin/pm --home ${CLAUDE_PROJECT_DIR} hook claude ctx, *:.project_manager/bin/pm hook claude ctx";
         let int = |value: i128| Some(JValue::Int(value));
         assert_eq!(
             found,
@@ -202,7 +211,7 @@ mod tests {
                 ("permissions.allow".into(), int(2), int(2), FEATURE_DIFFERS),
                 ("permissions.deny".into(), None, int(0), FEATURE_MISSING),
                 ("statusLine".into(), Some(JValue::Str("s".into())), None, FEATURE_RETIRED),
-                ("hooks.PreToolUse".into(), Some(JValue::Str("Bash:x.sh".into())), Some(JValue::Str("*:.claude/ctx_stop_hook.sh".into())), FEATURE_DIFFERS),
+                ("hooks.PreToolUse".into(), Some(JValue::Str("Bash:x.sh".into())), Some(JValue::Str(latest_pre_tool.into())), FEATURE_DIFFERS),
                 ("hooks.Stop".into(), Some(JValue::Str(":.claude/s.sh --a".into())), None, FEATURE_RETIRED),
             ]
         );
@@ -213,7 +222,7 @@ mod tests {
         );
         assert_eq!(provider, vec![("provider".into(), None, int(1), FEATURE_MISSING)]);
         let rows = feature_rows(".claude/settings.json", &loads("{}").unwrap(), &loads(r#"{"statusLine": "s"}"#).unwrap()).unwrap();
-        assert_eq!(feature_distance(&rows), 2);
+        assert_eq!(feature_distance(&rows), 1);
         let broken = feature_rows(".claude/settings.json", &loads(r#"{"hooks": {"Stop": [{"hooks": [{"command": "a 'b"}]}]}}"#).unwrap(), &loads("{}").unwrap());
         assert_eq!(
             broken.unwrap_err().to_string(),

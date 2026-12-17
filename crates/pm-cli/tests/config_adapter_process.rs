@@ -6,6 +6,8 @@ mod common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;
+use pm_core::hook_set_rules::hook_binary_rel;
+use pm_core::platform::Os;
 use pm_core::install_rules::Weight;
 use pm_core::ENGINE_REV;
 use pm_infra::shipped::template_files;
@@ -38,6 +40,8 @@ impl AdapterHome {
             }
         }
         std::fs::create_dir_all(home.join(".agents")).unwrap();
+        // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
+        write(&home.join(hook_binary_rel(Os::CURRENT)), b"binary");
         let names: Vec<String> = harnesses.iter().map(|(name, _)| format!("\"{name}\"")).collect();
         write(&home.join(".project_manager/install.json"), format!("{{\"harnesses\": [{}], \"shipped\": {shipped}}}\n", names.join(", ")).as_bytes());
         write(&home.join(".gitignore"), HOME_GITIGNORE.as_bytes());

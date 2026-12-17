@@ -5,9 +5,9 @@
 //! 풀리지 않거나 최상위가 객체가 아니면 오류다(Python 은 빈 문서로 읽는다, 다른 동작 D8). 훅 명령을 shlex 로 나누지 못하면 오류다
 //! (Python 은 공백 나누기로 내려간다, D8).
 
-use crate::adapter_specs::{AdapterHookEntrypoint, HOOK_COMMAND_ROOT_TOKENS};
+use crate::adapter_specs::HOOK_COMMAND_ROOT_TOKENS;
 use crate::shell_policy::{shlex_split, SplitError};
-use pm_pycompat::pyfmt::{py_isspace, py_strip};
+use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, JValue};
 use pm_pycompat::pytomllib;
 use std::fmt;
@@ -162,71 +162,18 @@ pub fn hook_script_and_arguments(tokens: &[String]) -> (Option<String>, Vec<Stri
     }
 }
 
-/// `\w` 와 `.`·`-`(정규식 `(?![\w.-])` 의 글자).
-fn is_event_continuation(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '.' || c == '-'
-}
-
-/// `{플래그}[\s=]+['"]?{이벤트}['"]?(?![\w.-])` 가 글 어디선가 맞는가. 닫는 따옴표를 먹지 않은 갈래에서는 뒤 글자가 따옴표라 맞는다.
-fn flag_names_event(text: &str, flag: &str, event: &str) -> bool {
-    text.match_indices(flag).any(|(start, _)| {
-        let rest = &text[start + flag.len()..];
-        let after_separator = rest.trim_start_matches(|c: char| py_isspace(c) || c == '=');
-        if after_separator.len() == rest.len() {
-            return false;
-        }
-        let body = after_separator.strip_prefix(['\'', '"']).unwrap_or(after_separator);
-        let Some(tail) = body.strip_prefix(event) else { return false };
-        match tail.chars().next() {
-            None => true,
-            Some('\'' | '"') => true,
-            Some(c) => !is_event_continuation(c),
-        }
-    })
-}
-
-/// `_command_invokes_entrypoint` — 한 명령 글이 디스패처를 담고(`\` → `/`), 플래그가 있으면 그 이벤트로 부른다.
-fn command_invokes_entrypoint(command: &str, entrypoint: &AdapterHookEntrypoint) -> bool {
-    let normalized = command.replace('\\', "/");
-    if !normalized.contains(entrypoint.dispatcher) {
-        return false;
-    }
-    match entrypoint.flag {
-        None => true,
-        Some(flag) => flag_names_event(&normalized, flag, entrypoint.event),
-    }
-}
-
-/// 그룹 matcher 가 선언과 같은가(없음과 JSON null 은 None).
-fn matcher_matches(group: &JValue, expected: Option<&str>) -> bool {
-    match (group.get("matcher"), expected) {
-        (None | Some(JValue::Null), None) => true,
-        (Some(JValue::Str(value)), Some(expected)) => value == expected,
-        _ => false,
-    }
-}
-
-/// `_entrypoint_is_present(document, entrypoint)` — 그 이벤트 그룹 가운데 matcher 가 같고 명령이 디스패처를 그 이벤트로 부르는 것이 있는가.
-pub fn entrypoint_is_present(document: &JValue, entrypoint: &AdapterHookEntrypoint) -> bool {
-    let Some(JValue::Arr(groups)) = document.get("hooks").and_then(|hooks| hooks.get(entrypoint.event)) else { return false };
-    groups.iter().filter(|group| matches!(group, JValue::Obj(_))).any(|group| {
-        matcher_matches(group, entrypoint.matcher) && group_commands(group).iter().any(|command| command_invokes_entrypoint(command, entrypoint))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter_specs::hook_entrypoints;
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
     }
 
     /// `test_trailing_comma_jsonc_reads_as_a_document`, `test_broken_jsonc_is_still_the_declared_empty_document`(바꿔 옮김: 오류, D8),
-    /// 문서 읽기의 오류 갈래(깨진 JSON·JSONC·TOML, 최상위 배열, UTF-8 아님), 훅 명령 나누기·스크립트 경로·진입점 경계.
+    /// 문서 읽기의 오류 갈래(깨진 JSON·JSONC·TOML, 최상위 배열, UTF-8 아님), 훅 명령 나누기·스크립트 경로·이벤트별 명령.
     #[test]
-    fn documents_hook_commands_and_entrypoints() {
+    fn documents_and_hook_commands() {
         let jsonc = parse_adapter_config(".opencode/opencode.jsonc", b"{\n  // c\n  \"a\": [1, 2,],\n}\n").unwrap();
         assert_eq!(jsonc, loads(r#"{"a": [1, 2]}"#).unwrap());
         assert_eq!(parse_adapter_config("x.TOML", b"a = 1\r\n").unwrap(), loads(r#"{"a": 1}"#).unwrap());
@@ -253,25 +200,6 @@ mod tests {
         assert_eq!(hook_script_and_arguments(&strings(&["py", "-3"])), (None, Vec::new()));
         assert_eq!(hook_script_and_arguments(&strings(&["$HOME/x.sh"])), (None, Vec::new()));
         assert_eq!(hook_script_and_arguments(&strings(&["../x.sh"])), (None, Vec::new()));
-        let entry = hook_entrypoints(".codex/hooks.json")[0];
-        let document = |command: &str, matcher: &str| {
-            let mut text = String::from(r#"{"hooks": {"PreToolUse": [{"matcher": "#);
-            text.push_str(&pm_pycompat::pyjson::dumps_str(matcher));
-            text.push_str(r#", "hooks": [{"command": "#);
-            text.push_str(&pm_pycompat::pyjson::dumps_str(command));
-            text.push_str("}]}]}}");
-            loads(&text).unwrap()
-        };
-        let matcher = entry.matcher.unwrap();
-        assert!(entrypoint_is_present(&document("python3 .codex/pm_orch_codex.py --hook-dispatch PreToolUse", matcher), &entry));
-        assert!(entrypoint_is_present(&document("py .codex\\pm_orch_codex.py --hook-dispatch='PreToolUse'x", matcher), &entry));
-        assert!(!entrypoint_is_present(&document("python3 .codex/pm_orch_codex.py --hook-dispatch PreToolUseLegacy", matcher), &entry));
-        assert!(!entrypoint_is_present(&document("python3 .codex/pm_orch_codex.py --hook-dispatch PreToolUse.x", matcher), &entry));
-        assert!(!entrypoint_is_present(&document("printf .codex/pm_orch_codex.py", matcher), &entry));
-        assert!(!entrypoint_is_present(&document("python3 .codex/pm_orch_codex.py --hook-dispatch PreToolUse", ".*"), &entry));
-        let claude = hook_entrypoints(".claude/settings.json")[0];
-        let settings = loads(r#"{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/.claude/ctx_stop_hook.sh"}]}]}}"#).unwrap();
-        assert!(entrypoint_is_present(&settings, &claude));
         let events = hook_event_commands(&loads(r#"{"hooks": {"A": "x", "B": [{"hooks": [{"command": " "}, {"commandWindows": "w"}]}, 3]}}"#).unwrap());
         assert_eq!(events, vec![("A".to_string(), Vec::new()), ("B".to_string(), vec![(JValue::Null, "w".to_string())])]);
     }

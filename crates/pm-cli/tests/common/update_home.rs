@@ -36,11 +36,6 @@ pub fn rel_path(home: &Path, rel: &str) -> PathBuf {
     path
 }
 
-/// 화면에 보이는 계획 줄 경로(OS 구분자).
-pub fn rel_shown(rel: &str) -> String {
-    rel.split('/').collect::<PathBuf>().display().to_string()
-}
-
 pub fn write(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
@@ -83,6 +78,8 @@ impl UpdateHome {
         write(&rel_path(&home, ".project_manager/local.conf"), conf.as_bytes());
         write(&home.join(".gitignore"), b"/.project_manager/.local/\n/.project_manager/install.json\n");
         crate::common::write_engine_pin(&home);
+        // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
+        write(&rel_path(&home, pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT)), b"binary");
         git(&tmp, &home, &["init", "-q", "-b", "main"]);
         let made = UpdateHome { tmp, home };
         made.commit();
