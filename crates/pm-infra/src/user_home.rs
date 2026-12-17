@@ -157,6 +157,18 @@ fn parse_path(os: Os, path: &str) -> (String, String, Vec<String>) {
     (drive, root, tail)
 }
 
+/// Python 3.12 `PurePath(path).is_absolute()` — POSIX 는 `/` 로 시작하는가, Windows 는 드라이브와 뿌리가 모두 있는가(`parse_path`).
+/// 위임 채널 훅이 받은 cwd 를 이 OS 규칙으로 본다. OS 를 인자로 받아 두 OS 규칙을 한 PC 에서 시험한다.
+pub fn pathlib_is_absolute(os: Os, path: &str) -> bool {
+    match os {
+        Os::Other => path.starts_with(POSIX_SEP),
+        Os::Windows => {
+            let (drive, root, _) = parse_path(Os::Windows, path);
+            !drive.is_empty() && !root.is_empty()
+        }
+    }
+}
+
 /// `ntpath.splitdrive(p)[0]` 가 비지 않은가(`_format_parsed_parts` 의 `.` 붙이기 판정).
 fn windows_has_drive(part: &str) -> bool {
     let (drive, _, _) = windows_splitroot(part);
@@ -433,5 +445,27 @@ mod tests {
         let env = Env::from_pairs([("HOME", "/h")]);
         let error = expanded_user_path_for(Os::Other, &env, &passwd, "~bob").unwrap_err();
         assert!(matches!(error, UserPathError::Engine(ref e) if e.kind == "OSError"), "{error:?}");
+    }
+
+    /// `test_foreign_cwd_notation_is_not_a_verdict_input` 바꿔 옮김 — 두 OS 의 대표 입력(전체 28입력은 `hook_channel_parity`).
+    #[test]
+    fn pathlib_is_absolute_on_both_platforms() {
+        for (path, windows, posix) in [
+            ("C:\\x", true, false),
+            ("C:/x", true, false),
+            ("C:x", false, false),
+            ("ab:\\x", false, false),
+            ("\\\\server\\share", true, false),
+            ("\\\\server", false, false),
+            ("//server/share/x", true, true),
+            ("/x", false, true),
+            ("/x ", false, true),
+            (" /x", false, false),
+            ("~/x", false, false),
+            ("", false, false),
+        ] {
+            assert_eq!(pathlib_is_absolute(Os::Windows, path), windows, "Windows {path:?}");
+            assert_eq!(pathlib_is_absolute(Os::Other, path), posix, "POSIX {path:?}");
+        }
     }
 }

@@ -5,7 +5,10 @@
 //! `delegate_run_rules::{TIER_CHOICES, DELEGATE_ENABLED_KEY}`, `review::INTERNAL_REVIEW_ROLE` 를 쓴다.
 
 use crate::conf_schema::get;
-use pm_pycompat::pyfmt::py_strip;
+use crate::exit::EngineError;
+use crate::platform::Os;
+use crate::shell_render::render_shell_token;
+use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use pm_pycompat::pyyaml::{safe_load, LoadError, Value};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -136,9 +139,106 @@ impl ChannelDecision {
     }
 }
 
+// ── 훅 입력의 에이전트 이름과 해결 방법의 cwd (R7-03: Python `normalize_agent_name`·`_materialize_cwd`) ─────
+
+/// Codex spawn 입력에서 사용자 에이전트 이름이 든 칸(multi-agent v1·v2 모두 `tool_input.agent_type`).
+pub const CODEX_ROLE_INPUT_FIELD: &str = "agent_type";
+/// 에이전트 이름표(세 하네스 같음, Python `AGENT_NAME_PROFILES`): (이름, 역할, 등급).
+pub const AGENT_NAMES: [(&str, &str, &str); 5] = [
+    ("developer", "developer", NORMAL_TIER),
+    ("code-reviewer", "code-reviewer", NORMAL_TIER),
+    ("researcher", "researcher", NORMAL_TIER),
+    ("architect", "architect", NORMAL_TIER),
+    (HARD_TIER_AGENT_NAME, "developer", HARD_TIER),
+];
+/// 이름표를 쓰는 하네스(Python `AGENT_NAME_PROFILES` 의 키).
+const AGENT_NAME_HARNESSES: [&str; 3] = ["claude", "opencode", "codex"];
+const NORMAL_TIER: &str = "normal";
+const DEVELOPER_ROLE: &str = "developer";
+
+/// `normalize_agent_name(agent_name, self_harness, tier)` — 하네스의 에이전트 이름을 (역할, 등급)으로. `Ok(None)` 은 프레임워크
+/// 역할이 아님(하네스가 셋 밖이어도 None)이다. 명시 등급이 그 이름의 등급이 아니면 `ValueError`.
+pub fn normalize_agent_name(
+    agent_name: &str,
+    self_harness: &str,
+    tier: Option<&str>,
+) -> Result<Option<(&'static str, &'static str)>, EngineError> {
+    let name = py_strip(agent_name);
+    let harness = py_strip(self_harness).to_lowercase();
+    if !AGENT_NAME_HARNESSES.contains(&harness.as_str()) {
+        return Ok(None);
+    }
+    let Some(&(_, role, encoded_tier)) = AGENT_NAMES.iter().find(|(label, _, _)| *label == name) else { return Ok(None) };
+    let Some(tier) = tier else { return Ok(Some((role, encoded_tier))) };
+    let explicit = py_strip(tier).to_lowercase();
+    let (explicit_tier, known) = match explicit.as_str() {
+        NORMAL_TIER => (NORMAL_TIER, true),
+        HARD_TIER => (HARD_TIER, true),
+        _ => ("", false),
+    };
+    if !known || (encoded_tier != NORMAL_TIER && explicit_tier != encoded_tier) || (explicit_tier == HARD_TIER && role != DEVELOPER_ROLE) {
+        return Err(EngineError::new("ValueError", format!("에이전트 {} 의 티어가 아니다: {}", py_repr_str(name), py_repr_str(tier))));
+    }
+    Ok(Some((role, explicit_tier)))
+}
+
+/// `_materialize_cwd` — 사유의 `<worktree>` 를 다듬은 cwd 의 셸 표기(`render_shell_token(os, …)`)로 모두 바꾼다. cwd 가 없거나
+/// 다듬어 비면, 또는 사유에 자리표시자가 없으면 그대로다.
+pub fn materialize_cwd(os: Os, reason: &str, cwd: Option<&str>) -> String {
+    let Some(cwd) = cwd.map(py_strip).filter(|cwd| !cwd.is_empty()) else { return reason.to_string() };
+    if !reason.contains(WORKTREE_PLACEHOLDER) {
+        return reason.to_string();
+    }
+    reason.replace(WORKTREE_PLACEHOLDER, &render_shell_token(os, cwd))
+}
+
+/// 프레임워크 역할이 아닌 에이전트의 허용 사유(기록 행). 두 값은 받은 원문 그대로 적는다.
+pub fn not_role_reason(self_harness: &str, agent_name: &str) -> String {
+    format!("[delegate-channel/record] 프레임워크 역할이 아닌 에이전트({self_harness}/{agent_name}) — 판정 대상 아님")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `test_agent_name_role_tier_normalization` — 이름표(세 하네스 같음), 다듬기, 하네스 대소문자, 명시 등급의 허용·거절.
+    #[test]
+    fn agent_name_normalization_table() {
+        for harness in ["claude", "codex", "opencode", " OpenCode "] {
+            assert_eq!(normalize_agent_name(" developer ", harness, None).unwrap(), Some(("developer", "normal")));
+            assert_eq!(normalize_agent_name("developer-hard", harness, None).unwrap(), Some(("developer", "hard")));
+            assert_eq!(normalize_agent_name("code-reviewer", harness, None).unwrap(), Some(("code-reviewer", "normal")));
+        }
+        assert_eq!(normalize_agent_name("developer", "gemini", None).unwrap(), None, "모르는 하네스는 역할 아님");
+        assert_eq!(normalize_agent_name("developer", "gemini", Some("bogus")).unwrap(), None);
+        assert_eq!(normalize_agent_name("general-purpose", "claude", Some("bogus")).unwrap(), None, "모르는 이름은 등급과 무관");
+        assert_eq!(normalize_agent_name("Developer", "claude", None).unwrap(), None);
+        assert_eq!(normalize_agent_name("developer", "codex", Some(" HARD ")).unwrap(), Some(("developer", "hard")));
+        assert_eq!(normalize_agent_name("developer-hard", "codex", Some("hard")).unwrap(), Some(("developer", "hard")));
+        assert_eq!(normalize_agent_name("architect", "codex", Some("normal")).unwrap(), Some(("architect", "normal")));
+        let refused = |name: &str, tier: &str| normalize_agent_name(name, "opencode", Some(tier)).unwrap_err();
+        let error = refused(" developer-hard ", "normal");
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "에이전트 'developer-hard' 의 티어가 아니다: 'normal'"));
+        assert_eq!(refused("architect", "hard").detail, "에이전트 'architect' 의 티어가 아니다: 'hard'");
+        assert_eq!(refused("developer", "").detail, "에이전트 'developer' 의 티어가 아니다: ''");
+        assert_eq!(refused("developer", "x").kind, "ValueError");
+    }
+
+    /// `test_deny_remediation_uses_windows_quoting_when_running_on_windows`·`…keeps_posix_quoting_off_windows` 바꿔 옮김 — 두 OS
+    /// 규칙을 한 PC 에서 본다. 다듬은 cwd 가 비면 바꾸지 않고, 자리표시자가 없는 사유는 그대로다.
+    #[test]
+    fn materialize_cwd_on_both_platforms() {
+        let reason = "a --cwd <worktree> b <worktree>";
+        assert_eq!(materialize_cwd(Os::Other, reason, Some(" /fixture/work tree ")), "a --cwd '/fixture/work tree' b '/fixture/work tree'");
+        assert_eq!(materialize_cwd(Os::Other, reason, Some("/fixture/worktree")), "a --cwd /fixture/worktree b /fixture/worktree");
+        assert_eq!(materialize_cwd(Os::Windows, reason, Some("C:\\fixture\\work tree")), "a --cwd \"C:\\fixture\\work tree\" b \"C:\\fixture\\work tree\"");
+        assert_eq!(materialize_cwd(Os::Windows, reason, Some("C:\\fixture\\worktree")), "a --cwd C:\\fixture\\worktree b C:\\fixture\\worktree");
+        for cwd in [None, Some(""), Some("  \t")] {
+            assert_eq!(materialize_cwd(Os::Other, reason, cwd), reason);
+        }
+        assert_eq!(materialize_cwd(Os::Other, "[delegate-channel/allow] x", Some("/w")), "[delegate-channel/allow] x");
+        assert_eq!(not_role_reason(" Codex", "x "), "[delegate-channel/record] 프레임워크 역할이 아닌 에이전트( Codex/x ) — 판정 대상 아님");
+    }
 
     /// 판정 행마다 훅 응답의 판정 글(Python `_result(verdict, …)` 를 부르던 자리).
     #[test]
