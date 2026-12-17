@@ -528,20 +528,20 @@ mod tests {
 
     #[test]
     fn is_reserved_task_name_rejects_registered_repo_slot_pattern() {
-        let registered = repos(&["project_manager", "finance"]);
+        let registered = repos(&["project_manager", "billing"]);
         assert!(is_reserved_task_name("project_manager_1", &registered));
-        assert!(is_reserved_task_name("finance_12", &registered));
+        assert!(is_reserved_task_name("billing_12", &registered));
         assert!(is_reserved_task_name("my_repo_3", &repos(&["my_repo"])));
     }
 
     #[test]
     fn is_reserved_task_name_allows_free_format() {
-        let registered = repos(&["project_manager", "finance"]);
-        for ok in ["payments-refactor", "project_manager", "sikdan_2", "hotfix", "job_v2_thing"] {
+        let registered = repos(&["project_manager", "billing"]);
+        for ok in ["payments-refactor", "project_manager", "retail_2", "hotfix", "job_v2_thing"] {
             assert!(!is_reserved_task_name(ok, &registered), "{ok}");
         }
-        assert!(!is_reserved_task_name("finance_prod", &registered));
-        assert!(!is_reserved_task_name("finance", &registered));
+        assert!(!is_reserved_task_name("billing_prod", &registered));
+        assert!(!is_reserved_task_name("billing", &registered));
     }
 
     #[test]
@@ -578,7 +578,7 @@ mod tests {
         let error = validate_task_name("project_manager_1", &repos(&["project_manager"]), Os::Other).unwrap_err();
         assert!(error.to_string().contains("폴더 이름 패턴"));
         assert!(!error.to_string().contains("슬롯 세션"));
-        assert_eq!(validate_task_name("project_manager_1", &repos(&["finance"]), Os::Other), Ok(()));
+        assert_eq!(validate_task_name("project_manager_1", &repos(&["billing"]), Os::Other), Ok(()));
     }
 
     #[test]

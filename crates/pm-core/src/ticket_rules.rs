@@ -526,7 +526,7 @@ mod tests {
     /// Python `test_board_reid.py` 의 문법 시험 둘(매개변수 8·14 개 그대로).
     #[test]
     fn is_valid_ticket_id_accepts_issue_grammar() {
-        for tid in ["T-0036", "T-0250", "T-1", "T-PAY-001", "T-finance-036", "T-service-a-001", "T-123-001", "T-x_y-009"] {
+        for tid in ["T-0036", "T-0250", "T-1", "T-PAY-001", "T-billing-036", "T-service-a-001", "T-123-001", "T-x_y-009"] {
             assert!(is_valid_ticket_id(tid), "{tid}");
         }
     }
@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn is_valid_ticket_id_rejects_non_ids() {
         for tid in [
-            "", "foo", "T-", "T-PAY", "PAY-1", "T-0036-slug", "0036", "T-PAY-", "tT-0001", "T-0250\n", "T-0250\r\n", "T-finance-036\n",
+            "", "foo", "T-", "T-PAY", "PAY-1", "T-0036-slug", "0036", "T-PAY-", "tT-0001", "T-0250\n", "T-0250\r\n", "T-billing-036\n",
             "\nT-0250", "T-025\n0",
         ] {
             assert!(!is_valid_ticket_id(tid), "{tid:?}");

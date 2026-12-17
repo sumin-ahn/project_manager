@@ -989,7 +989,7 @@ mod tests {
         let repos = ["project_manager".to_string()];
         let error = bind_task(&home.ctx(&git), "project_manager_1", "s-test", &repos, false).unwrap_err();
         assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("InvalidTaskName"));
-        assert_eq!(bind_task(&home.ctx(&git), "sikdan_2", "s-test", &repos, false).unwrap().unwrap().task.name, "sikdan_2");
+        assert_eq!(bind_task(&home.ctx(&git), "retail_2", "s-test", &repos, false).unwrap().unwrap().task.name, "retail_2");
     }
 
     /// `test_end_task_archive_move_serializes_bind_task`(바꿔 옮김) — bind 는 대여 기록 잠금 한 구간이라 다른 쪽이 잠금을 쥔 동안

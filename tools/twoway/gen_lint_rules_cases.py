@@ -167,8 +167,8 @@ WIKILINK_CASES = [
     {"files": [["wiki/t.md", "[[T-PAY-001]] [[T-pay-002]] [[T-0001-slug]]"]],
      "tickets": ["T-PAY-001"], "adrs": [], "ideas": []},
     # 접두 티켓 ID 꼴(숫자 섞인 접두, 하이픈 둘, 소문자 접두)의 실재(통과)와 부재(차단).
-    {"files": [["wiki/p.md", "[[T-service-a-001]] [[T-P0-001]] [[T-finance-011]] [[T-nope-999]]"]],
-     "tickets": ["T-service-a-001", "T-P0-001", "T-finance-011"], "adrs": [], "ideas": []},
+    {"files": [["wiki/p.md", "[[T-service-a-001]] [[T-P0-001]] [[T-billing-011]] [[T-nope-999]]"]],
+     "tickets": ["T-service-a-001", "T-P0-001", "T-billing-011"], "adrs": [], "ideas": []},
 ]
 
 UNSTABLE_CASES = [

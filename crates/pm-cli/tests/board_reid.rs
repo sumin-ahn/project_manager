@@ -118,8 +118,8 @@ fn reid_number_change_renames_and_updates_frontmatter() {
 fn reid_adds_prefix() {
     let home = board();
     seed_ticket(&home, "T-0036");
-    assert_eq!(reid(&home, &["T-0036", "T-finance-036", "--user-ack", "finance"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-finance-036"]));
+    assert_eq!(reid(&home, &["T-0036", "T-billing-036", "--user-ack", "billing"]).code, 0);
+    assert_eq!(ids_on_disk(&home), ids(&["T-billing-036"]));
 }
 
 #[test]
@@ -133,8 +133,8 @@ fn reid_changes_prefix() {
 #[test]
 fn reid_strips_prefix_reverse() {
     let home = board();
-    seed_ticket(&home, "T-finance-036");
-    assert_eq!(reid(&home, &["T-finance-036", "T-0036"]).code, 0);
+    seed_ticket(&home, "T-billing-036");
+    assert_eq!(reid(&home, &["T-billing-036", "T-0036"]).code, 0);
     assert_eq!(ids_on_disk(&home), ids(&["T-0036"]));
 }
 
@@ -560,7 +560,7 @@ fn reid_dry_run_takes_no_lock() {
 #[test]
 fn cli_reid_dispatches_to_cmd_reid() {
     let argv: Vec<std::ffi::OsString> =
-        ["pm", "board", "reid", "T-0036", "T-finance-036", "--user-ack", "finance", "--dry-run"].iter().map(Into::into).collect();
+        ["pm", "board", "reid", "T-0036", "T-billing-036", "--user-ack", "billing", "--dry-run"].iter().map(Into::into).collect();
     let parsed = pm_cli::cli::parse(argv).unwrap();
     match parsed.command {
         pm_cli::cli::PmCommand::Board(command) => assert_eq!(command.name(), "reid"),
@@ -568,9 +568,9 @@ fn cli_reid_dispatches_to_cmd_reid() {
     }
     let home = board();
     seed_ticket(&home, "T-0036");
-    let result = reid(&home, &["T-0036", "T-finance-036", "--user-ack", "finance", "--dry-run"]);
+    let result = reid(&home, &["T-0036", "T-billing-036", "--user-ack", "billing", "--dry-run"]);
     assert_eq!(result.code, 0, "{}", result.err);
-    assert!(result.out.contains("T-0036 → T-finance-036"), "{}", result.out);
+    assert!(result.out.contains("T-0036 → T-billing-036"), "{}", result.out);
 }
 
 // ── 라운드 폴더 ─────────────────────────────────────────────────────────

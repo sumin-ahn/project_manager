@@ -178,9 +178,9 @@ fn rewrite_refs_applies_and_counts() {
 #[test]
 fn rewrite_refs_multiple_ids() {
     let fixture = Fixture::new();
-    let ticket = fixture.put(&["board", "tickets", "open", "T-0001-a.md"], b"[[T-finance-011]] and T-0063 and T-finance-0110\n");
-    assert_eq!(fixture.scale_of(&[("T-finance-011", "T-0700"), ("T-0063", "T-0900")], false), (2, 2, 1));
-    assert_eq!(std::fs::read_to_string(&ticket).unwrap(), "[[T-0700]] and T-0900 and T-finance-0110\n");
+    let ticket = fixture.put(&["board", "tickets", "open", "T-0001-a.md"], b"[[T-billing-011]] and T-0063 and T-billing-0110\n");
+    assert_eq!(fixture.scale_of(&[("T-billing-011", "T-0700"), ("T-0063", "T-0900")], false), (2, 2, 1));
+    assert_eq!(std::fs::read_to_string(&ticket).unwrap(), "[[T-0700]] and T-0900 and T-billing-0110\n");
 }
 
 #[test]

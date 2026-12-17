@@ -704,14 +704,14 @@ fn main_task_traversal_rejected() {
     h.assert_unchanged(&before);
 }
 
-/// 등록 저장소의 슬롯 꼴 이름(`code_1`)은 해석 오류, 등록 안 된 저장소 꼴(`sikdan_2`)은 엔진까지 간다(미등록 task 로 1).
+/// 등록 저장소의 슬롯 꼴 이름(`code_1`)은 해석 오류, 등록 안 된 저장소 꼴(`retail_2`)은 엔진까지 간다(미등록 task 로 1).
 #[test]
 fn main_task_reserved_slot_name_rejected() {
     let h = H::new("ho-reserved");
     assert_clap_usage(&h.run(&["--task", "code_1", "--user-ack", "code_1"]));
-    let run = h.run(&["--task", "sikdan_2", "--user-ack", "sikdan_2"]);
+    let run = h.run(&["--task", "retail_2", "--user-ack", "retail_2"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("[중단] 미등록 task 'sikdan_2'"), "{}", run.err);
+    assert!(run.err.contains("[중단] 미등록 task 'retail_2'"), "{}", run.err);
 }
 
 #[test]

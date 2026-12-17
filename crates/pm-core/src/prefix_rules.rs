@@ -466,21 +466,21 @@ mod tests {
     #[test]
     fn prefix_form_replaced() {
         assert_eq!(
-            rewrite("[[T-finance-011]] and depends_on: T-finance-011", &[("T-finance-011", "T-0700")]),
+            rewrite("[[T-billing-011]] and depends_on: T-billing-011", &[("T-billing-011", "T-0700")]),
             ("[[T-0700]] and depends_on: T-0700".into(), 2)
         );
     }
 
     #[test]
     fn prefix_form_boundary() {
-        let text = "T-finance-0110 T-finance-011-3";
-        assert_eq!(rewrite(text, &[("T-finance-011", "T-0700")]), (text.into(), 0));
+        let text = "T-billing-0110 T-billing-011-3";
+        assert_eq!(rewrite(text, &[("T-billing-011", "T-0700")]), (text.into(), 0));
     }
 
     #[test]
     fn multiple_ids_and_counts() {
         assert_eq!(
-            rewrite("T-0063 T-0063 T-finance-011 T-00631", &[("T-0063", "T-0900"), ("T-finance-011", "T-0700")]),
+            rewrite("T-0063 T-0063 T-billing-011 T-00631", &[("T-0063", "T-0900"), ("T-billing-011", "T-0700")]),
             ("T-0900 T-0900 T-0700 T-00631".into(), 3)
         );
     }
