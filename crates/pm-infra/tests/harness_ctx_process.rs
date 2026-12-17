@@ -3,8 +3,8 @@
 //! `test_pm_relay_opencode.py::ctx_native_protocol_resolves_through_the_relay`, R7-05 설계 9.2·9.4절).
 //!
 //! 가짜는 정한 응답 줄을 먼저 모두 내고 표준 입력을 끝까지 읽어 기록 파일에 적는다(받은 요청 줄의 차례와 꼴을 본다). 자식 환경의 PATH 는
-//! 가짜 폴더와 실제 하네스가 없는 폴더들뿐이고, HOME·CODEX_HOME 등은 시험 폴더 안이다 — 실제 하네스와 사용자 설정을 쓰지 않는다. 시각은
-//! 빠른 시계(실제 1초 = 100 시계 초)로 재 30초 한도를 짧게 본다.
+//! 가짜 폴더와 실제 하네스가 없는 폴더들뿐이고, HOME·CODEX_HOME 등은 시험 폴더 안이다 — 실제 하네스와 사용자 설정을 쓰지 않는다. 응답
+//! 없음(시간 초과)을 보는 사례만 빠른 시계(실제 1초 = 100 시계 초)로 30초 한도를 짧게 본다.
 
 use crate::fake_exec;
 
@@ -141,8 +141,15 @@ fn fake_codex(dir: &Path, config: &str, models: &str) {
     fake(dir, "codex", &unix, &windows);
 }
 
+/// 실제 시각으로 재는 조회(30초 한도 그대로). 응답을 기다리는 시험은 이것을 쓴다: 빠른 시계로 한도를 0.3초로 줄이면 시험 수백 개가 한
+/// 프로세스에서 함께 돌 때 가짜 하네스(Windows 는 cmd)가 뜨기도 전에 시간 초과가 된다(VM 실측).
 fn queries<'a>(env: &'a Env, base: &'a Path) -> ProcessCtxQueries<'a> {
-    ProcessCtxQueries::new(env, base, Arc::new(ScaledClock { origin: Instant::now(), factor: 100.0 }), None)
+    queries_at(env, base, 1.0)
+}
+
+/// 실제 1초를 `factor` 시계 초로 재는 조회.
+fn queries_at<'a>(env: &'a Env, base: &'a Path, factor: f64) -> ProcessCtxQueries<'a> {
+    ProcessCtxQueries::new(env, base, Arc::new(ScaledClock { origin: Instant::now(), factor }), None)
 }
 
 fn read_lines(path: &Path) -> Vec<String> {
@@ -268,7 +275,9 @@ fn early_exit_answer_timeout_and_broken_lines() {
         fake_claude(&dir.0, mode);
         let env = env_for(&dir.0);
         let started = Instant::now();
-        assert_eq!(failed(claude_rows(&queries(&env, &dir.0), &dir.0)), want, "{mode}");
+        // 응답 없음만 빠른 시계로 본다(30초 한도를 0.3초로).
+        let q = if mode == "hang" { queries_at(&env, &dir.0, 100.0) } else { queries(&env, &dir.0) };
+        assert_eq!(failed(claude_rows(&q, &dir.0)), want, "{mode}");
         assert!(started.elapsed() < Duration::from_secs(10), "{mode}: {:?}", started.elapsed());
     }
 }
