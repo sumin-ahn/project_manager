@@ -316,6 +316,8 @@ pub enum PmCommand {
     Adr(crate::adr::AdrCommand),
     /// `pm domain list|affected|capture|capture-draft|coverage|lint` (R5-02).
     Domain(crate::domain::DomainCommand),
+    /// `pm finish` — 묶음 종결(R4-13).
+    Finish(crate::ticket_finish::FinishArgs),
     Help { text: String, exit: Exit },
 }
 
@@ -676,6 +678,7 @@ pub fn command() -> Command {
         .subcommand(crate::adr::adr_command())
         .subcommand(crate::domain::domain_command())
         .subcommand(crate::additional_reviewer::additional_reviewer_command())
+        .subcommand(crate::ticket_finish::finish_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -697,6 +700,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::additional_reviewer::ADDITIONAL_REVIEWER_COMMAND => {
             return Ok(Invocation { home, command: PmCommand::AdditionalReviewer(crate::additional_reviewer::parse_additional_reviewer(board)) })
         }
+        crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         _ => {}
     }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");

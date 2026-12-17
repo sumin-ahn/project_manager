@@ -53,6 +53,7 @@ import delegate_sub_cases
 import dexec_drive
 import dprep_drive
 import finrec_cases
+import close_cases
 import githooks
 import lint_cases
 import board_sub_cases
@@ -2178,6 +2179,29 @@ def compare_finrec(work: Path, tools: Path, environment: dict[str, str], compari
           f"설명 안 된 차이 {counts['설명 안 된 차이']})")
 
 
+def compare_close(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
+    """묶음 종결(R4-13) — 사례(`close_cases.CASES`)마다 두 판이 같은 꼴로 따로 지은 홈에서 `ticket_finish.py` 와 `pm finish` 를 돌려
+    출력·종료 코드·끝 상태를 맞댄다. 알려진 차이는 `rules.explain_close` 의 D 번호 규칙이다."""
+    counts = {"같음": 0, "알려진 차이": 0, "설명 안 된 차이": 0}
+
+    def row_for(name: str, verdict: str, applied: list[str] | None, detail: str | None,
+                outputs: tuple[bytes, bytes, bytes, bytes]) -> None:
+        case = f"{close_cases.CASE_NAME} {name}"
+        NON_COMMAND_CASES.add(case)
+        counts[verdict] += 1
+        row = {"home": "B", "case": case, "summary": name, "verdict": verdict}
+        if applied:
+            row["rules"] = applied
+        if detail:
+            row["detail"] = detail
+        comparison.add(row, outputs)
+
+    total = close_cases.compare_close(work, tools, RUST_PM, environment, rules.explain_close, row_for)
+    comparison.require_cases("B", close_cases.CASE_NAME, total)
+    print(f"  홈 B: 묶음 종결 사례 {total}(같음 {counts['같음']}, 알려진 차이 {counts['알려진 차이']}, "
+          f"설명 안 된 차이 {counts['설명 안 된 차이']})")
+
+
 def compare_delegate_sub(work: Path, tools: Path, environment: dict[str, str], comparison: Comparison) -> None:
     """위임 하위 명령(R4-10) — 시나리오(`cases/stage4-r410.json`)마다 `pm_delegate.py`·`pm_config.py` 와 `pm delegate`·`pm config` 를
     같은 홈에서 차례로 돌리고, 채널 판정은 두 판 구동기가 같은 입력으로 `decide` 를 부른다."""
@@ -2353,6 +2377,8 @@ def main(argv: list[str]) -> int:
     compare_reviewer_cmd(work, Path(engine_tool(home_a, "")), environment, comparison)
     # 7단계 위임 채널 훅과 Codex 관측(R7-03, `hook_channel_cases.py`). 두 쪽 홈에서 Python 진입 파일과 Rust 구동기가 같은 사례를 돈다.
     compare_hook_channel(work, environment, comparison)
+    # 4단계 묶음 종결(R4-13, `close_cases.py`). 두 판이 같은 꼴로 따로 지은 홈에서 같은 사례를 돈다.
+    compare_close(work, Path(engine_tool(home_a, "")), environment, comparison)
     stage3.compare_config_commands(work, environment, comparison, work / "real" if arguments.real_home is not None else None)
     # R3-06 task·현황·키 표·board init(T-1119, `stage3.py` 의 `compare_r306_commands`). 실제 홈 사본 단계는 `config_real` 에 있다.
     stage3.compare_r306_commands(work, environment, comparison)

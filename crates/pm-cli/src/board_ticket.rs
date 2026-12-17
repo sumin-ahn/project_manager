@@ -11,7 +11,7 @@ use pm_core::cluster_rules::{cluster_id_for_name, new_cluster_fm, CLUSTER_ID_PRE
 use pm_core::completion_rules::{dod_open_items, log_mentions};
 use pm_core::design_rules::design_issues;
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::review_state::{review_completion_problem, review_engine_error};
+use pm_core::review_state::{review_completion_problem, review_engine_error, review_resolution_input_problem};
 use pm_core::round_rules::{PROBLEM_DUPLICATE, PROBLEM_GAP};
 use pm_core::ticket_rules::{ownership_rejection, ACTIVE_STATUS_DIRS, TERMINAL_STATUS_DIRS};
 use pm_infra::board_claim::{claim_confirm, claim_prefetch, ClaimFiles, Prefetch};
@@ -28,7 +28,7 @@ use pm_infra::round_maintenance::discard_round_pending_notice;
 use pm_infra::stores::{load_rounds, verify_rounds, RoundsLoadError};
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{
-    cluster_of_record, dump_cluster, dump_ticket, find_ticket_for_mutation, load_cluster, load_error, load_ticket,
+    cluster_of_record, dump_cluster, dump_ticket, find_ticket_exact, find_ticket_for_mutation, load_cluster, load_error, load_ticket,
     load_ticket_mapping, move_ticket, require_mapping, FindTicketError, LoadError,
 };
 use pm_pycompat::pyfmt::{py_str, py_strip};
@@ -226,7 +226,7 @@ fn claim_write(ctx: &Ctx, id: &str, assignee: &str, claimed_rev: &str) -> Result
 // ── complete ────────────────────────────────────────────────────────────
 
 /// `_round_completion_problems` — 순번 빈틈·중복만 막고 그 밖의 라운드 판정은 안내 줄.
-fn round_completion_problems(ctx: &Ctx, tid: &str) -> Result<Vec<String>, PmError> {
+pub(crate) fn round_completion_problems(ctx: &Ctx, tid: &str) -> Result<Vec<String>, PmError> {
     let problems = match verify_rounds(&tickets_dir(&ctx.home), tid) {
         Ok(problems) => problems,
         Err(RoundsLoadError::Rounds(error)) => return Err(EngineError::new("RoundsError", error.0).into()),
@@ -244,7 +244,7 @@ fn round_completion_problems(ctx: &Ctx, tid: &str) -> Result<Vec<String>, PmErro
 }
 
 /// `_review_completion_problem` — 명세 전문과 리뷰 라운드로 남은 리뷰 지적 판정. 라운드 규약 위반은 판정 불능 사유다.
-fn review_completion(ctx: &Ctx, tid: &str, spec_text: &str) -> Result<Option<String>, PmError> {
+pub(crate) fn review_completion(ctx: &Ctx, tid: &str, spec_text: &str) -> Result<Option<String>, PmError> {
     let rounds = match load_rounds(&tickets_dir(&ctx.home), tid) {
         Ok(rounds) => rounds,
         Err(RoundsLoadError::Rounds(error)) => {
@@ -596,6 +596,41 @@ pub(crate) fn cmd_reopen(ctx: &Ctx, args: &ReopenArgs) -> Result<Exit, PmError> 
             &format!("reopened {id} (was {status}/): {reason}"),
         ),
     }
+}
+
+// ── 종결(R4-13)이 부르는 리뷰 판정 ─────────────────────────────────────
+
+/// `_review_problem(home, tid, checker, None)` 의 명세 읽기 — 티켓이 없으면 안쪽 `Err(판정 불능 사유)`. 명세 읽기 실패는 엔진 오류다
+/// (Python 은 막는 사유로 바꿨다, R4-13 D13).
+fn review_spec_text(ctx: &Ctx, tid: &str) -> Result<Result<String, String>, PmError> {
+    let Some((_status, path)) = find_ticket_exact(&ctx.home, tid)? else {
+        return Ok(Err(format!("티켓을 찾지 못해 남은 리뷰 항목을 판정할 수 없습니다: {tid}")));
+    };
+    Ok(Ok(read_text_keep_newlines(&path).map_err(fs_error)?))
+}
+
+/// `_review_completion_problem(home, tid)` — 남은 리뷰 지적이 완료를 막으면 사유(종결 1단계의 처분 대상 판정).
+pub(crate) fn review_completion_of(ctx: &Ctx, tid: &str) -> Result<Option<String>, PmError> {
+    match review_spec_text(ctx, tid)? {
+        Ok(spec_text) => review_completion(ctx, tid, &spec_text),
+        Err(reason) => Ok(Some(reason)),
+    }
+}
+
+/// `_review_resolution_input_problem(home, tid)` — 종결 선검사의 리뷰 입력(돌려받은 리뷰가 없거나 확인 입력이 모자라면 사유).
+pub(crate) fn review_resolution_input(ctx: &Ctx, tid: &str) -> Result<Option<String>, PmError> {
+    let spec_text = match review_spec_text(ctx, tid)? {
+        Ok(spec_text) => spec_text,
+        Err(reason) => return Ok(Some(reason)),
+    };
+    let rounds = match load_rounds(&tickets_dir(&ctx.home), tid) {
+        Ok(rounds) => rounds,
+        Err(RoundsLoadError::Rounds(error)) => {
+            return Ok(Some(format!("리뷰 라운드를 읽지 못해 남은 리뷰 항목을 판정할 수 없습니다: {error}")))
+        }
+        Err(RoundsLoadError::Engine(error)) => return Err(error.into()),
+    };
+    Ok(review_resolution_input_problem(&spec_text, &rounds)?)
 }
 
 #[cfg(test)]
