@@ -77,6 +77,8 @@ impl Hk {
         std::fs::create_dir_all(&user_home).unwrap();
         let hk = Hk { tmp, root, user_home };
         hk.write(".project_manager/install.json", "{}");
+        // 홈을 읽는 명령은 판 고정을 본다(R6-07).
+        common::write_engine_pin(&hk.root);
         hk.write(".project_manager/wiki/log/current.md", "# log\n");
         hk.write(".project_manager/.local/ctx-budget.json", BUDGET_RECORD);
         hk.write(
