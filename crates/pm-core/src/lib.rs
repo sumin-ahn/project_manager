@@ -92,6 +92,7 @@ pub mod task_rules;
 pub mod ticket_access;
 pub mod ticket_lint;
 pub mod ticket_rules;
+pub mod update_rules;
 pub mod upstream_rules;
 pub mod verify_rules;
 pub mod wiki_lint;

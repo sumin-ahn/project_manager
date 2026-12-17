@@ -8,6 +8,7 @@
 
 #[path = "../../../pm-infra/tests/support/fake_exec.rs"]
 pub mod fake_exec;
+pub mod update_home;
 pub mod verify_home;
 
 use pm_pycompat::pyyaml::Value;

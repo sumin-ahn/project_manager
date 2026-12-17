@@ -65,6 +65,8 @@ pub enum ConfigCommand {
     TodoDone { name: String, todo_id: i64 },
     /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 에이전트 카드를 그린다.
     Init(InitArgs),
+    /// `update [--dry-run] [--changes]`(R6-06) — 뿌리 `update` 와 같은 정의·같은 차례.
+    Update(pm_infra::update::UpdateOptions),
 }
 
 /// `sync-adapter-config` 의 갈래(하나만 참이거나 `accept` 가 있다. 모두 비면 `--list`).
@@ -151,7 +153,7 @@ pub fn config_command() -> Command {
         .group(ArgGroup::new("mode").args(["list", "check", "accept", "accept_all"]).multiple(false));
     let models = Command::new("models").arg(opt("harness", "harness", "HARNESS").required(true)).arg(flag("json", "json").required(true));
     let delegate = group("delegate", vec![models]);
-    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command(), init_command(), delegate, sync_adapter])
+    group("config", vec![repo, worktree, verify, alloc, release, status, Command::new("whoami"), task_command(), init_command(), delegate, sync_adapter, crate::update::update_command()])
 }
 
 /// task 이름 하나를 받는 하위 명령.
@@ -297,6 +299,7 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
         }
         "whoami" => ConfigCommand::Whoami,
         "init" => ConfigCommand::Init(init_args(m)),
+        crate::update::UPDATE_COMMAND => ConfigCommand::Update(crate::update::parse_update(m)),
         "task" => match parse_task(m) {
             Ok(command) => command,
             Err(help) => return help,
@@ -479,6 +482,7 @@ mod tests {
                     ("accept", opt(&a.accept)),
                     ("accept_all", JValue::Bool(a.accept_all)),
                 ]),
+                ConfigCommand::Update(_) => panic!("값이 있는 해석이 아니다(update 는 Python 이 인자를 넘긴다)"),
             },
             PmCommand::Worktree(command) => {
                 let identity = |name: &str, i: &IdentityArgs, mut extra: Vec<(&'static str, JValue)>| {
@@ -508,7 +512,7 @@ mod tests {
             }
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
             PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
-            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) => panic!("값이 있는 해석이 아니다"),
+            PmCommand::Board(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) => panic!("값이 있는 해석이 아니다"),
             PmCommand::Log(_) | PmCommand::Adr(_) | PmCommand::Domain(_) | PmCommand::Principles(_) => panic!("값이 있는 해석이 아니다"),
         }
     }

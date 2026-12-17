@@ -168,6 +168,9 @@
   시작하고 둘 다 dry-run 도움말 글(`묶음 검증 명령은 실제로 실행한다`)을 들 때.
   완료 시각(맞대기 정규화, 알려진 차이로 세지 않음): board 명세의 `completed_at` 값은 실행한 초라 두 판이 다르다. 같은 파일의 값 수가 같고
   차가 `CLOSE_TIME_WINDOW_SECONDS` 안일 때만 Python 값을 Rust 값으로 둔다.
+- 갱신 묶음의 규칙(T-1149, `update_outputs`·`update_tree`): 판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업을 새로
+  두고 엔진 사본 자리·출하 파일 기록에 끝 트리 대상을 더한다. 조건은 두 함수 설명과 README "R6-06 규칙" 절에 있다. 인자 해석 오류
+  문구의 프로그램 이름에 `pm_update.py` 를 더한다.
 """
 import datetime
 import json
@@ -225,6 +228,10 @@ RULE_CLOSE_BOARD_COMPLETE_ENGINE = "D10 board 완료 엔진 오류"
 RULE_CLOSE_FINISHED_TAIL = "D12 [완료] 꼬리 건수"
 RULE_CLOSE_ARGUMENT_TEXT = "D14 인자 오류 글 꼴"
 RULE_CLOSE_HELP = "D15 도움말 꼴"
+RULE_REVISION_RECORD = "판 기록"
+RULE_DEFERRED_HOOK_CHECK = "미룬 훅 세트 검사"
+RULE_UPDATE_LOCKS = "갱신 잠금·임시 자리"
+RULE_USER_EDIT_BACKUP = "사용자 수정 백업"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -236,7 +243,8 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_RECEIPT_WARNING_ORDER, RULE_REVIEW_TICKET_ENTRY_NOT_OBJECT, RULE_SHIPPED_RECORD, RULE_ADAPTER_SOURCE, RULE_CHECK_TAIL,
               RULE_CLOSE_RETIRED_ARGUMENT, RULE_CLOSE_SLOT_WITHOUT_GIT, RULE_CLOSE_REBASE_LEFT,
               RULE_CLOSE_MERGE_LEFT, RULE_CLOSE_DRY_RUN_PLAN, RULE_CLOSE_COMMIT_STAGES, RULE_CLOSE_CLUSTER_ID_FORM,
-              RULE_CLOSE_BOARD_COMPLETE_ENGINE, RULE_CLOSE_FINISHED_TAIL, RULE_CLOSE_ARGUMENT_TEXT, RULE_CLOSE_HELP)
+              RULE_CLOSE_BOARD_COMPLETE_ENGINE, RULE_CLOSE_FINISHED_TAIL, RULE_CLOSE_ARGUMENT_TEXT, RULE_CLOSE_HELP,
+              RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -279,7 +287,7 @@ _IDEA_TITLE_PYTHON_RES = (
 _IDEA_TITLE_RUST_RE = re.compile(r"\[엔진 오류\] TypeError: idea 머리말 title 이 글이 아닙니다 — [^\n]* \(([a-z.]+)\)\n\Z")
 _IDEA_TITLE_PLACEHOLDER = "<idea 제목 꼴 {}>\n"
 _ARGPARSE_ERROR_RE = re.compile(
-    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|additional_reviewer\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain|pm_principles\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
+    r"\Ausage: [^\n]*\n(?:[^\n]*\n)*?(?:board\.py|pm-config|worktree_pool\.py|pm_bootstrap\.py|pm_handoff\.py|pm_delegate\.py|additional_reviewer\.py|pm_log\.py|pm_adr\.py|contradiction_lint\.py|domain|pm_principles\.py|pm_update\.py)(?: [a-z-]+)*: error: [^\n]*\n\Z")
 _PERMISSION_PREFIX = "PermissionError: [Errno 13] Permission denied: "
 _CLAP_ERROR_RE = re.compile(r"\Aerror: [^\n]*\n(?:[^\n]*\n)*For more information, try '--help'\.\n\Z")
 _PARSE_ERROR_PLACEHOLDER = "<인자 해석 오류>\n"
@@ -2166,6 +2174,7 @@ def self_check() -> int:
     cases += install_self_check_cases()
     cases += windows_self_check_cases()
     cases += adapter_self_check_cases()
+    cases += update_self_check_cases()
     day_py = "[참고] 날짜: 2026-12-11, 세션 요약\n".encode()
     day_rs = "[참고] 날짜: 2026-12-12, 세션 요약\n".encode()
     crossed = ("2026-12-11", "2026-12-12")
@@ -2269,6 +2278,215 @@ def self_check() -> int:
         if got != want:
             raise AssertionError(f"규칙 자체 시험 {index}: {got} != {want}")
     return len(cases)
+
+
+
+# ── 6단계 `pm update`(R6-06, `update.py`) ──
+_REVISION_LINE = "✓ local.conf upstream.rev baseline 갱신 "
+_REVISION_KEYS = ("upstream.rev=", "upstream.seen_rev=")
+_PROTECTED_HOOK_LINE = "→ 보호 훅 대상 아님("
+_HARNESS_SETTING_RE = re.compile(r"  ✓ 하네스 설정 반영: (\S+) ")
+_HOOK_ENTRY_HEAD = "⚠️  어댑터 훅 진입점 누락("
+_HOOK_ENTRY_FOLLOW = "    → "
+_USER_EDIT_HEAD = "→ 사용자가 고친 엔진 소유 파일 "
+_USER_EDIT_ITEM = "    - "
+_UPDATE_PLAN_PREFIX = "  [update] "
+_BACKUP_LINE_RE = re.compile(r"  백업: (\S+) → (\.pm_import_backups/\S+)\n")
+_BACKUP_IGNORE = ".pm_import_backups/.gitignore"
+_UPDATE_LOCKS = (".project_manager/.local/update.lock", ".project_manager/.local/retired-paths.lock",
+                 ".project_manager/.local/install-receipt.lock")
+_UPDATE_TEMP_DIR = ".project_manager/.local/tmp/"
+_UPDATE_RECEIPT = ".project_manager/install.json"
+# 갱신 끝 트리의 `install.json` 에서 지우고 맞대는 칸(R6-03 수정 전 '출하 파일 기록' 의 칸 그대로. R6-06 수정 라운드에서 다시 본다).
+_UPDATE_RECEIPT_RECORD_KEYS = ("schema", "shipped", "instance_owned_templates")
+_UPDATE_BASELINE = ".project_manager/adapter_baseline.json"
+_UPDATE_CONF = ".project_manager/local.conf"
+_UPDATE_ENGINE_COPY = ".project_manager/tools/"
+
+
+def _strip_user_edit_notice(text: str) -> tuple[str, set[str]]:
+    """Rust 의 N1 묶음과 그 경로의 백업 줄을 지운다 — N1 경로마다 같은 출력에 `  [update] <경로>` 계획 줄이 있을 때만(두 판의
+    계획 줄은 따로 맞댄다). 지운 백업 줄의 (경로, 백업 자리) 는 끝 트리 규칙이 바이트로 확인한다."""
+    lines = text.splitlines(keepends=True)
+    planned = {line[len(_UPDATE_PLAN_PREFIX):].rstrip("\n").replace("\\", "/") for line in lines if line.startswith(_UPDATE_PLAN_PREFIX)}
+    kept, edited, index = [], set(), 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith(_USER_EDIT_HEAD):
+            items = []
+            index += 1
+            while index < len(lines) and lines[index].startswith(_USER_EDIT_ITEM):
+                items.append(lines[index][len(_USER_EDIT_ITEM):].rstrip("\n"))
+                index += 1
+            if items and set(items) <= planned:
+                edited.update(items)
+                continue
+            kept.append(line)
+            kept.extend(f"{_USER_EDIT_ITEM}{item}\n" for item in items)
+            continue
+        kept.append(line)
+        index += 1
+    result = [line for line in kept if not ((match := _BACKUP_LINE_RE.fullmatch(line)) and match.group(1) in edited)]
+    return "".join(result), edited
+
+
+def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[bytes, bytes]
+                   ) -> tuple[bytes, bytes, bytes, bytes, list[str]]:
+    """갱신 묶음의 출력 규칙 — (Python 표준 출력, Python 표준 오류, Rust 표준 출력, Rust 표준 오류, 적용한 규칙).
+
+    '판 기록': Python 의 `✓ local.conf upstream.rev baseline 갱신 …` 줄을 지운다. '미룬 훅 세트 검사'(7단계): Python 의 `→ 보호 훅 대상
+    아님(…)` 줄, `  ✓ 하네스 설정 반영: …` 줄, 표준 오류의 `⚠️  어댑터 훅 진입점 누락(…)` 줄과 뒤따르는 `    → ` 줄을 지운다.
+    '사용자 수정 백업': Rust 의 N1 묶음과 그 경로의 백업 줄을 지운다(`_strip_user_edit_notice`). '인자 해석 오류 문구': rc 2 의
+    argparse 꼴(`pm_update.py`·`pm-config update`)과 clap 꼴을 같은 자리 표시로."""
+    applied: set[str] = set()
+    python_text, rust_text = _text(python[0]), _text(rust[0])
+    python_lines = []
+    for line in python_text.splitlines(keepends=True):
+        if line.startswith(_REVISION_LINE):
+            applied.add(RULE_REVISION_RECORD)
+        elif line.startswith(_PROTECTED_HOOK_LINE) or _HARNESS_SETTING_RE.match(line):
+            applied.add(RULE_DEFERRED_HOOK_CHECK)
+        else:
+            python_lines.append(line)
+    python_text = "".join(python_lines)
+    stripped, edited = _strip_user_edit_notice(rust_text)
+    if edited:
+        applied.add(RULE_USER_EDIT_BACKUP)
+        rust_text = stripped
+    python_error, rust_error = _text(python[1]), _text(rust[1])
+    kept, skipping = [], False
+    for line in python_error.splitlines(keepends=True):
+        if line.startswith(_HOOK_ENTRY_HEAD):
+            applied.add(RULE_DEFERRED_HOOK_CHECK)
+            skipping = True
+            continue
+        if skipping and line.startswith(_HOOK_ENTRY_FOLLOW):
+            continue
+        skipping = False
+        kept.append(line)
+    python_error = "".join(kept)
+    if returncode == PARSE_ERROR_EXIT_CODE and _ARGPARSE_ERROR_RE.match(python_error) and _CLAP_ERROR_RE.fullmatch(rust_error):
+        applied.add(RULE_PARSE_ERROR_TEXT)
+        python_error = rust_error = _PARSE_ERROR_PLACEHOLDER
+    return (python_text.encode("utf-8"), python_error.encode("utf-8"), rust_text.encode("utf-8"), rust_error.encode("utf-8"),
+            [name for name in RULE_NAMES if name in applied])
+
+
+def update_tree(python_tree: dict, rust_tree: dict, rust_before: dict, python_stdout: bytes, rust_stdout: bytes
+                ) -> tuple[dict, dict, list[str]]:
+    """갱신 묶음의 끝 트리 규칙 — (Python 트리, Rust 트리, 적용한 규칙). 트리는 홈 상대 경로 → 내용 해시(설치 기록은 읽은 JSON,
+    local.conf 는 글)다. `rust_before` 는 Rust 실행 직전 트리, 출력은 규칙을 걸기 전 원문이다.
+
+    '엔진 사본 자리': 두 트리의 `.project_manager/tools/` 를 뺀다. '출하 파일 기록': 설치 기록의 `schema`·`shipped`·
+    `instance_owned_templates` 칸과 Python `adapter_baseline.json` 을 뺀다. '판 기록': Python `local.conf` 의 `upstream.rev`·
+    `upstream.seen_rev` 줄을 뺀다. '갱신 잠금·임시 자리': 두 트리의 `update.lock`·`retired-paths.lock`·`install-receipt.lock`·
+    `.local/tmp/` 를 뺀다. '사용자 수정 백업': Rust 출력의 N1 경로 백업 줄마다 그 백업 파일이 Python 트리에 없고 실행 직전 dest 와
+    같은 해시일 때만 Rust 트리에서 빼고(`.pm_import_backups/.gitignore` 도), '미룬 훅 세트 검사': Python 의 `하네스 설정 반영` 줄이
+    가리킨 파일은 Rust 쪽이 실행 전후 같을 때만 Rust 값으로 맞춘다."""
+    applied: set[str] = set()
+
+    def without(tree: dict) -> tuple[dict, dict]:
+        """규칙 자리를 뺀 트리와 규칙마다 뺀 몫. 규칙은 두 쪽에서 뺀 몫이 다를 때만 적용한 것으로 센다."""
+        kept, removed = {}, {RULE_ENGINE_COPY: {}, RULE_UPDATE_LOCKS: {}, RULE_SHIPPED_RECORD: {}}
+        for relative, value in tree.items():
+            if relative.startswith(_UPDATE_ENGINE_COPY):
+                removed[RULE_ENGINE_COPY][relative] = value
+            elif relative in _UPDATE_LOCKS or relative.startswith(_UPDATE_TEMP_DIR):
+                removed[RULE_UPDATE_LOCKS][relative] = value
+            elif relative == _UPDATE_BASELINE:
+                removed[RULE_SHIPPED_RECORD][relative] = value
+            elif relative == _UPDATE_RECEIPT and isinstance(value, dict):
+                removed[RULE_SHIPPED_RECORD][relative] = {key: item for key, item in value.items() if key in _UPDATE_RECEIPT_RECORD_KEYS}
+                kept[relative] = {key: item for key, item in value.items() if key not in _UPDATE_RECEIPT_RECORD_KEYS}
+            else:
+                kept[relative] = value
+        return kept, removed
+
+    (python_tree, python_removed), (rust_tree, rust_removed) = without(python_tree), without(rust_tree)
+    applied.update(rule for rule in python_removed if python_removed[rule] != rust_removed[rule])
+    def revision_lines(text) -> tuple[str, list[str]]:
+        lines = text.splitlines(keepends=True) if isinstance(text, str) else []
+        return "".join(line for line in lines if not line.startswith(_REVISION_KEYS)), [line for line in lines if line.startswith(_REVISION_KEYS)]
+
+    rust_conf, rust_revision = revision_lines(rust_tree.get(_UPDATE_CONF))
+    python_conf, python_revision = revision_lines(python_tree.get(_UPDATE_CONF))
+    # Rust 는 판 줄을 쓰지 않는다(K3) — 설치가 남긴 판 줄이 실행 전후 그대로일 때만 두 쪽에서 뺀다.
+    if python_revision and isinstance(python_tree.get(_UPDATE_CONF), str) and rust_revision == revision_lines(rust_before.get(_UPDATE_CONF))[1]:
+        applied.add(RULE_REVISION_RECORD)
+        python_tree[_UPDATE_CONF] = python_conf
+        if isinstance(rust_tree.get(_UPDATE_CONF), str):
+            rust_tree[_UPDATE_CONF] = rust_conf
+    _, edited = _strip_user_edit_notice(_text(rust_stdout))
+    dropped = False
+    for match in _BACKUP_LINE_RE.finditer(_text(rust_stdout)):
+        relative, backup = match.groups()
+        if (relative in edited and backup not in python_tree and backup in rust_tree
+                and rust_tree[backup] == rust_before.get(relative)):
+            del rust_tree[backup]
+            dropped = True
+    if dropped:
+        applied.add(RULE_USER_EDIT_BACKUP)
+        if _BACKUP_IGNORE in rust_tree and _BACKUP_IGNORE not in python_tree:
+            del rust_tree[_BACKUP_IGNORE]
+    for match in _HARNESS_SETTING_RE.finditer(_text(python_stdout)):
+        relative = match.group(1)
+        if relative in rust_tree and rust_tree[relative] == rust_before.get(relative) and python_tree.get(relative) != rust_tree[relative]:
+            applied.add(RULE_DEFERRED_HOOK_CHECK)
+            python_tree[relative] = rust_tree[relative]
+    return python_tree, rust_tree, [name for name in RULE_NAMES if name in applied]
+
+
+def update_self_check_cases() -> list:
+    """갱신 규칙의 자체 시험 쌍(규칙마다 맞는 쌍과 하나씩 어긋난 쌍)."""
+    clap = b"error: x\n\nFor more information, try '--help'.\n"
+    usage = "usage: pm_update.py [-h]\npm_update.py: error: unrecognized arguments: --bogus\n".encode()
+    config_usage = "usage: pm-config update [-h]\npm-config update: error: unrecognized arguments: --bogus\n".encode()
+    revision = "최신 — 변경 없음.\n✓ local.conf upstream.rev baseline 갱신 (drift-lint 기준점): abc (+upstream.seen_rev 동시 기록)\n".encode()
+    hooks = "→ 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): home — x\n최신 — 변경 없음.\n".encode()
+    entry = "⚠️  어댑터 훅 진입점 누락(claude) — x\n    → a\n    → b\n뒤\n".encode()
+    role = ".project_manager/wiki/pm_role.md"
+    backup = f".pm_import_backups/2026-12-15/{role}"
+    n1 = (f"  [update] {role}\n{_USER_EDIT_HEAD}1개는 x:\n    - {role}\n  백업: {role} → {backup}\n✓ 1 파일 동기화\n").encode()
+    plain = f"  [update] {role}\n✓ 1 파일 동기화\n".encode()
+    setting = "  ✓ 하네스 설정 반영: .claude/settings.json idleCompaction (없음) → false\n".encode()
+    base = {role: "new", _UPDATE_CONF: "a=1\n"}
+    return [
+        (update_outputs(0, (revision, b""), (b"\xec\xb5\x9c", b""))[0], "최신 — 변경 없음.\n".encode()),
+        (update_outputs(0, (revision, b""), (revision, b""))[2], revision),
+        (update_outputs(0, (hooks, entry), (b"", b"")),
+         ("최신 — 변경 없음.\n".encode(), "뒤\n".encode(), b"", b"", [RULE_DEFERRED_HOOK_CHECK])),
+        # 진입점 줄 뒤가 아닌 `    → ` 줄은 남긴다.
+        (update_outputs(0, (b"", "    → a\n".encode()), (b"", b""))[1], "    → a\n".encode()),
+        (update_outputs(2, (b"", usage), (b"", clap))[1:4:2], (_PARSE_ERROR_PLACEHOLDER.encode(), _PARSE_ERROR_PLACEHOLDER.encode())),
+        (update_outputs(2, (b"", config_usage), (b"", clap))[4], [RULE_PARSE_ERROR_TEXT]),
+        (update_outputs(1, (b"", usage), (b"", clap))[4], []),
+        (update_outputs(0, (plain, b""), (n1, b"")), (plain, b"", plain, b"", [RULE_USER_EDIT_BACKUP])),
+        # 계획 줄에 없는 경로의 N1 은 지우지 않는다.
+        (update_outputs(0, (b"", b""), (n1.replace(f"  [update] {role}\n".encode(), b""), b""))[4], []),
+        (update_tree({**base, _UPDATE_CONF: "a=1\nupstream.rev=x\nupstream.seen_rev=x\n", _UPDATE_BASELINE: "h",
+                      _UPDATE_RECEIPT: {"harnesses": ["claude"], "schema": 2, "instance_owned_templates": {}},
+                      ".project_manager/tools/x.py": "1", ".project_manager/.local/retired-paths.lock": ""},
+                     {**base, _UPDATE_RECEIPT: {"harnesses": ["claude"], "schema": 3, "shipped": {}},
+                      ".project_manager/.local/update.lock": "", ".project_manager/.local/install-receipt.lock": "",
+                      backup: "edited", _BACKUP_IGNORE: "i"}, {role: "edited"}, b"", n1),
+         ({**base, _UPDATE_RECEIPT: {"harnesses": ["claude"]}}, {**base, _UPDATE_RECEIPT: {"harnesses": ["claude"]}},
+          [RULE_ENGINE_COPY, RULE_SHIPPED_RECORD, RULE_REVISION_RECORD, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP])),
+        # 백업 바이트가 실행 직전 dest 와 다르면 남는다.
+        (backup in update_tree(base, {**base, backup: "other"}, {role: "edited"}, b"", n1)[1], True),
+        # Rust 기록에 다른 칸이 있으면 남는다.
+        (update_tree({_UPDATE_RECEIPT: {"schema": 2}}, {_UPDATE_RECEIPT: {"schema": 3, "x": 1}}, {}, b"", b"")[:2],
+         ({_UPDATE_RECEIPT: {}}, {_UPDATE_RECEIPT: {"x": 1}})),
+        # 실행 전에 있던 Rust 판 줄은 두 쪽에서 빼고, Rust 가 새로 쓴 판 줄은 남긴다.
+        (update_tree({_UPDATE_CONF: "a=1\nupstream.rev=x\nupstream.seen_rev=x\n"}, {_UPDATE_CONF: "a=1\nupstream.rev=x\n"},
+                     {_UPDATE_CONF: "a=1\nupstream.rev=x\n"}, b"", b"")[:2], ({_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n"})),
+        (update_tree({_UPDATE_CONF: "upstream.rev=y\n"}, {_UPDATE_CONF: "upstream.rev=y\n"}, {_UPDATE_CONF: "upstream.rev=x\n"}, b"",
+                     b"")[1], {_UPDATE_CONF: "upstream.rev=y\n"}),
+        (update_tree({".claude/settings.json": "py"}, {".claude/settings.json": "edit"}, {".claude/settings.json": "edit"}, setting, b""),
+         ({".claude/settings.json": "edit"}, {".claude/settings.json": "edit"}, [RULE_DEFERRED_HOOK_CHECK])),
+        # Rust 가 그 파일을 바꿨으면 맞추지 않는다.
+        (update_tree({".claude/settings.json": "py"}, {".claude/settings.json": "rs"}, {".claude/settings.json": "edit"}, setting,
+                     b"")[0], {".claude/settings.json": "py"}),
+    ]
 
 
 if __name__ == "__main__":

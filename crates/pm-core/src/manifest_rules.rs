@@ -2,6 +2,7 @@
 //! 표지, 글 전체 읽기, 줄 만들기, 판 manifest 합치기, 호출 표기 판 표, 추가 하네스 구획, core 경로와 소유 판정, 읽기 경로와 기록
 //! 경로의 바꿈, board 분리 자리 바꿈과 가장 구체적인 항목, 출하 인벤토리 0건 오류 글. 파일 IO 가 없다.
 
+use crate::install_rules::in_adapter_namespace;
 use crate::platform::Os;
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_splitlines, py_strip};
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,6 +230,25 @@ pub fn core_manifest_paths(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// `_added_harness_manifest_lines(template_root, adapter_dirs, root_doc, dest_owned)` — 추가 하네스 판 manifest 항목에서 구획 후보
+/// 줄을 만든다(R6-01 이 넘김). `@render` 항목은 모두, 그 밖은 `in_adapter_namespace` 를 지나는 것만 `@target-owned` 를 붙여 낸다.
+/// 경로(줄의 첫 낱말) 차례다.
+pub fn added_harness_manifest_lines(entries: &[ManifestEntry], adapter_dirs: &[&str], root_doc: &str, dest_owned: &BTreeSet<String>) -> Vec<String> {
+    let render_paths: BTreeSet<String> = entries.iter().filter(|entry| entry.render).map(|entry| entry.path.replace('\\', "/")).collect();
+    let mut lines: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.render || in_adapter_namespace(&entry.path.replace('\\', "/"), adapter_dirs, root_doc, dest_owned, &render_paths))
+        .map(|entry| manifest_entry_line(&ManifestEntry { path: entry.path.clone(), render: entry.render, target_owned: true, source_rel: entry.source_rel.clone() }))
+        .collect();
+    lines.sort_by(|left, right| first_word(left).cmp(first_word(right)));
+    lines
+}
+
+/// 줄의 첫 낱말(Python `line.split()[0]`).
+fn first_word(line: &str) -> &str {
+    line.split(py_isspace).find(|part| !part.is_empty()).unwrap_or("")
+}
+
 /// `_path_owned_by(path, owners)` — 경로가 소유 경로 하나와 같거나 그 아래인가.
 pub fn path_owned_by(path: &str, owners: &[&str]) -> bool {
     let path = path.replace('\\', "/");
@@ -304,6 +324,25 @@ pub fn empty_shipping_inventory_text(checkout: &str, subtree: &str, filesystem_f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 추가 하네스 구획 후보: `@render` 선언 전부(이름 공간 밖 포함)와 이름 공간 안 엔진 행에 `@target-owned` 를 붙이고, 이름 공간 밖 엔진 행과
+    /// 홈이 이미 가진 행은 빼며, 첫 낱말 차례다(Python `test_added_harness_manifest_lines_emits_all_variant_render`).
+    #[test]
+    fn added_harness_lines_emit_every_render_and_namespace_rows() {
+        let entries = parse_manifest_text(
+            ".fourth    @render\n.fourth/agents    @render\n.other    @render\n.fourth/plain.txt    @source=templates/fourth/.fourth/plain.txt\n.project_manager/tools/board.py\n",
+        );
+        let lines = added_harness_manifest_lines(&entries, &[".fourth"], "FOURTH.md", &BTreeSet::new());
+        let by_path: Vec<(&str, &str)> = lines.iter().map(|line| (first_word(line), line.as_str())).collect();
+        assert_eq!(by_path.iter().map(|(path, _)| *path).collect::<Vec<_>>(), [".fourth", ".fourth/agents", ".fourth/plain.txt", ".other"]);
+        let other = by_path[3].1;
+        assert!(other.contains("@render") && other.contains("@target-owned"), "{other}");
+        let engine = by_path[2].1;
+        assert!(!engine.contains("@render") && engine.contains("@target-owned") && engine.contains("@source=templates/fourth/.fourth/plain.txt"), "{engine}");
+        let owned: BTreeSet<String> = [".fourth/plain.txt".to_string()].into();
+        let lines = added_harness_manifest_lines(&entries, &[".fourth"], "FOURTH.md", &owned);
+        assert!(lines.iter().all(|line| first_word(line) != ".fourth/plain.txt"), "{lines:?}");
+    }
 
     #[test]
     fn markers_and_remap() {
