@@ -1,7 +1,7 @@
 //! 설치 명령의 순수 규칙 (Python `cli/import_cmd.main` 의 하네스 고르기 글, `app/install_board._board_areas_scaffold`,
 //! `cli/config_models._conf_assignment`, `infra/install_source._variant_render_relpaths`, R6-05).
 //!
-//! Python 판과 다른 곳: `--name`·`--opencode-model`·`--upstream`·`--board-remote` 와 설치 대상 경로의 줄을 나누는 글자와 제어 문자를
+//! Python 판과 다른 곳: `--name`·`--opencode-model`·`--board-remote` 와 설치 대상 경로의 줄을 나누는 글자와 제어 문자를
 //! 쓰기 전에 거절한다(설계 N3, Python 은 출하 파일을 쓴 뒤 traceback 으로 끝나거나 YAML 을 깨뜨린다). `--set` 의 키·값도 같다(clap 2).
 
 use crate::install_rules::{ADD_HARNESS_ADAPTER, REGISTERED_HARNESSES};
@@ -248,8 +248,8 @@ mod tests {
         }
         assert_eq!(option_value_refusal("--name", "a\tb  {{DATE}} -x", true), None);
         assert_eq!(option_value_refusal("--name", &"가".repeat(300), true), None);
-        let tab = option_value_refusal("--upstream", "a\tb", false).unwrap();
-        assert_eq!(tab, "오류: --upstream 값에 제어 문자가 있습니다: 'a\\tb'. 출력과 파일에 그대로 쓸 수 없는 글자라 이 값을 받지 않습니다.");
+        let tab = option_value_refusal("--opencode-model", "a\tb", false).unwrap();
+        assert_eq!(tab, "오류: --opencode-model 값에 제어 문자가 있습니다: 'a\\tb'. 출력과 파일에 그대로 쓸 수 없는 글자라 이 값을 받지 않습니다.");
         assert!(option_value_refusal("--board-remote", "x\u{1b}[2J", false).unwrap().contains("'x\\x1b[2J'"));
         assert_eq!(
             target_path_refusal("--new 대상", "/t/a\nb").unwrap(),

@@ -85,13 +85,23 @@ pub(crate) fn run_engine(backend: &Backend, pm: &Path, home: &Path, cwd: &Path, 
     Ok(Completed { rc, stdout: unix_lines(stdout), stderr: unix_lines(stderr) })
 }
 
-/// 끝나지 않은 자식을 묶음째 끊고 그때까지 받은 출력을 실패에 싣는다. 끊기가 실패하면 그 글이 실패다(F29).
+/// 끝나지 않은 자식을 묶음째 끊고 그때까지 받은 출력을 실패에 싣는다. 끊기가 실패하거나 끊은 뒤 파이프가 닫히지 않으면(묶음을
+/// 벗어난 자손이 쥠) 정리 실패(F29)이고, 그때까지 받은 출력은 그 실패의 `stderr` 칸에 싣는다.
 fn stopped(tree: &mut ProcessTree, pm: &Path, failure: Failure) -> Failure {
     if let Err(reason) = tree.kill_tree() {
         return launch_failure(pm, reason);
     }
-    let (stdout, stderr) = tree.drain(KILL_GRACE.as_secs_f64()).unwrap_or_else(|_| tree.partial_output());
-    Failure { stderr: unix_lines(stdout + &stderr), ..failure }
+    match tree.drain(KILL_GRACE.as_secs_f64()) {
+        Ok((stdout, stderr)) => Failure { stderr: unix_lines(stdout + &stderr), ..failure },
+        Err(error) => {
+            let reason = match error {
+                DrainError::TimedOut => format!("끊은 뒤 파이프가 {}초 안에 닫히지 않았다", KILL_GRACE.as_secs()),
+                DrainError::Status(reason) => reason,
+            };
+            let (stdout, stderr) = tree.partial_output();
+            Failure { stderr: unix_lines(stdout + &stderr), ..launch_failure(pm, reason) }
+        }
+    }
 }
 
 /// 종료 코드와 두 흐름 그대로(`{"rc","stdout","stderr"}`) — 0 이 아닌 종료 코드도 오류가 아니다.

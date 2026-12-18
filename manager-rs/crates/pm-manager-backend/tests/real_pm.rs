@@ -21,6 +21,9 @@ use std::process::Command;
 const PM_BIN_VARIABLE: &str = "PM_BIN";
 /// 실제 하네스 이름 — 그 실행 파일이 든 PATH 폴더는 넣지 않는다.
 const REAL_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+const SCHEMA_KEY: &str = "schema";
+/// 화면 시험 자료의 하네스별 `ctx_budget` 행에 있으면 안 되는 칸(옛 Python 대조 `test_section_keys_match_the_engine` 이 막던 칸).
+const NOT_BUDGET_FIELDS: [&str; 5] = ["metadata", "identity", "binding", "environment", "receipt"];
 
 fn pm_bin() -> PathBuf {
     let value = std::env::var_os(PM_BIN_VARIABLE).unwrap_or_else(|| panic!("{PM_BIN_VARIABLE} 가 없다 — 뿌리 작업공간의 pm 경로를 준다"));
@@ -155,10 +158,10 @@ impl Real {
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
 
-    /// 관리자의 새 프로젝트 적용으로 만든 홈(prefix 와 승인, upstream 은 로컬 checkout).
-    fn applied_home(&self, name: &str, upstream: &str) -> (PathBuf, Value) {
+    /// 관리자의 새 프로젝트 적용으로 만든 홈(prefix 와 승인).
+    fn applied_home(&self, name: &str) -> (PathBuf, Value) {
         let dest = self.root.0.join(name);
-        let response = self.post("apply_new", json!([text(&dest), "claude", "", "dm", "", "", upstream, "dm"]));
+        let response = self.post("apply_new", json!([text(&dest), "claude", "", "dm", "", "", "dm"]));
         (dest, response)
     }
 }
@@ -184,14 +187,13 @@ fn keys_of(value: &Value) -> BTreeSet<String> {
     value.as_object().expect("객체").keys().cloned().collect()
 }
 
-/// R1 — 새 프로젝트 적용의 단계 셋이 0 이고 등록부에 들며 현황이 답한다. local.conf 의 upstream 키는 넘긴 값이고, 판 고정의 받는
-/// 곳은 엔진 기본값이다(import 가 정한다).
+/// R1 — 새 프로젝트 적용의 단계 셋이 0 이고 등록부에 들며 현황이 답한다. local.conf 에 `upstream.path` 줄이 없고, 판 고정의
+/// 받는 곳은 엔진 기본값이다(import 가 정한다).
 #[test]
 #[ignore]
 fn the_applied_project_answers_the_manager_and_joins_the_list() {
     let real = Real::new("real-apply");
-    let (_, checkout) = real.repository("framework");
-    let (dest, response) = real.applied_home("new home", &text(&checkout));
+    let (dest, response) = real.applied_home("new home");
     let steps: Vec<(String, i64)> = response["steps"].as_array().expect("단계").iter()
         .map(|step| (step["name"].as_str().expect("이름").to_string(), step["rc"].as_i64().expect("rc"))).collect();
     assert_eq!(steps, [("import".to_string(), 0), ("init".to_string(), 0), ("register".to_string(), 0)], "{response}");
@@ -200,7 +202,7 @@ fn the_applied_project_answers_the_manager_and_joins_the_list() {
     let status: StatusDocument = serde_json::from_value(real.post("status", json!([text(&dest), false, false, false]))).expect("현황");
     assert_eq!(status.schema, 2);
     let values: ConfValuesDocument = serde_json::from_value(real.post("conf_values", json!([text(&dest)]))).expect("값");
-    assert_eq!(values.values.get("upstream.path"), Some(text(&checkout).as_str()));
+    assert_eq!(values.values.get("upstream.path"), None);
     let pin = std::fs::read_to_string(dest.join(".project_manager").join("engine.pin")).expect("판 고정");
     assert!(pin.lines().any(|line| line == format!("release={DEFAULT_RELEASE_BASE}")), "{pin}");
 }
@@ -212,7 +214,7 @@ fn the_applied_project_answers_the_manager_and_joins_the_list() {
 fn the_status_fixture_has_the_engine_document_fields() {
     let real = Real::new("real-status");
     let (bare, _) = real.repository("app");
-    let (home, response) = real.applied_home("demo", "../framework");
+    let (home, response) = real.applied_home("demo");
     assert_eq!(response["ok"], json!(true), "{response}");
     let path = text(&home);
     for argv in [json!(["repo", "add", "app", "--git", text(&bare)]), json!(["worktree", "add", "app", "--user-ack", "app"]),
@@ -233,7 +235,15 @@ fn the_status_fixture_has_the_engine_document_fields() {
     for section in ["conf", "git", "board", "adapters"] {
         assert_eq!(keys_of(&sample[section]), keys_of(&live[section]), "{section}");
     }
-    assert_eq!(keys_of(&sample["conf"]["ctx_budget"]), keys_of(&live["conf"]["ctx_budget"]));
+    assert_eq!(sample[SCHEMA_KEY], live[SCHEMA_KEY]);
+    let budgets = (&sample["conf"]["ctx_budget"], &live["conf"]["ctx_budget"]);
+    assert_eq!(keys_of(budgets.0), keys_of(budgets.1));
+    for harness in keys_of(budgets.1) {
+        let fields = keys_of(&budgets.0[&harness]);
+        assert_eq!(fields, keys_of(&budgets.1[&harness]), "{harness}");
+        let forbidden: Vec<&str> = NOT_BUDGET_FIELDS.into_iter().filter(|field| fields.contains(*field)).collect();
+        assert!(forbidden.is_empty(), "{harness}: {forbidden:?}");
+    }
     for section in ["open", "lint"] {
         assert_eq!(row_keys(&sample["board"][section]), row_keys(&live["board"][section]), "{section}");
     }
@@ -250,7 +260,7 @@ fn the_status_fixture_has_the_engine_document_fields() {
 #[ignore]
 fn the_key_fixture_is_the_engines_own_registry_and_an_untouched_home_folds_rows() {
     let real = Real::new("real-keys");
-    let (home, response) = real.applied_home("demo", "../framework");
+    let (home, response) = real.applied_home("demo");
     assert_eq!(response["ok"], json!(true), "{response}");
     let keys = real.post("conf_keys", json!([text(&home)]));
     assert_eq!(keys, fixture("conf-keys.sample.json"));
@@ -272,7 +282,7 @@ fn the_key_fixture_is_the_engines_own_registry_and_an_untouched_home_folds_rows(
 fn every_command_of_the_screen_runs_through_the_bridge() {
     let real = Real::new("real-cycle");
     let (bare, _) = real.repository("app");
-    let (home, response) = real.applied_home("demo", "../framework");
+    let (home, response) = real.applied_home("demo");
     assert_eq!(response["ok"], json!(true), "{response}");
     let path = text(&home);
     let bare = text(&bare);
@@ -317,7 +327,7 @@ fn every_command_of_the_screen_runs_through_the_bridge() {
 fn the_settings_round_trip_runs_on_the_real_engine() {
     let real = Real::new("real-settings");
     let (_, checkout) = real.repository("framework");
-    let (home, response) = real.applied_home("demo", "../framework");
+    let (home, response) = real.applied_home("demo");
     assert_eq!(response["ok"], json!(true), "{response}");
     let path = text(&home);
     let saved = real.post("conf_save", json!([path, {"ctx.compact_at_pct": "85", "project.tagline": "한 줄"}]));

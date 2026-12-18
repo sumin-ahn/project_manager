@@ -71,3 +71,46 @@ fn a_path_that_is_not_a_pm_home_is_an_error_dict() {
         assert_eq!(error_of(&server.post(name, json!([text(&plain)]))).0, "invalid-path", "{name}");
     }
 }
+
+/// 상한으로 묶음을 끊은 뒤에도 묶음을 벗어난 자손이 두 흐름을 쥐고 있으면 정리 실패(spawn)다 — 평범한 시간 초과로 보이지 않고,
+/// 끊기 전에 받은 출력은 그 실패에 실린다.
+#[cfg(unix)]
+#[test]
+fn a_cut_whose_pipes_stay_open_is_a_cleanup_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// 시험이 남긴 자손을 실패 길에서도 끝낸다.
+    struct Leftover(std::path::PathBuf);
+    impl Drop for Leftover {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                let _ = std::process::Command::new("kill").args(["-KILL", pid.trim()]).status();
+            }
+        }
+    }
+
+    let limits = pm_manager_backend::Limits { update: Duration::from_secs(1), ..pm_manager_backend::Limits::DEFAULT };
+    let server = TestServer::start_with("apply-leftover", limits, None);
+    let home = server.home("demo");
+    let pid_file = server.root.0.join("leftover.pid");
+    let leftover = Leftover(pid_file.clone());
+    let pm = home_pm(&home.home);
+    std::fs::remove_file(&pm).expect("가짜 pm 지우기");
+    std::fs::write(
+        &pm,
+        format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\necho out-before\necho err-before >&2\n\
+             setsid sh -c 'echo $$ > \"$0\"; exec sleep 30' '{}' &\nexec sleep 120\n",
+            text(&pid_file)
+        ),
+    )
+    .expect("셸 대본");
+    std::fs::set_permissions(&pm, std::fs::Permissions::from_mode(0o755)).expect("권한");
+    let started = std::time::Instant::now();
+    let response = server.post("update_apply", json!([home.path()]));
+    assert!(started.elapsed() < Duration::from_secs(15), "끊지 않고 기다렸다");
+    assert_eq!(response, json!({"error": {"kind": "spawn",
+        "message": format!("{} 를 실행하지 못했다 (끊은 뒤 파이프가 5초 안에 닫히지 않았다)", text(&pm)),
+        "stderr": "out-before\nerr-before\n", "rc": null}}));
+    drop(leftover);
+}

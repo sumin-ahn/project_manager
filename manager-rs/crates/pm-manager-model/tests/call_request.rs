@@ -34,7 +34,6 @@ fn every_call() -> Vec<Call> {
             prefix: "x".into(),
             area: "a".into(),
             owner: "o".into(),
-            upstream: "/up".into(),
             prefix_ack: "x".into(),
         }),
     ]
@@ -94,8 +93,9 @@ fn args_of_the_wrong_count_or_type_are_refused() {
         ("delegate_models", json!(["/p", null])),
         ("upstream_set", json!([1, "/up"])),
         ("adapter_accept", json!(["/p", "a", "b"])),
-        ("apply_new", json!(["/new", "claude", "n", "x", "a", "o", "/up"])),
-        ("apply_new", json!(["/new", "claude", "n", "x", "a", "o", "/up", 1])),
+        ("apply_new", json!(["/new", "claude", "n", "x", "a", "o"])),
+        ("apply_new", json!(["/new", "claude", "n", "x", "a", "o", "/up", "x"])),
+        ("apply_new", json!(["/new", "claude", "n", "x", "a", "o", 1])),
     ];
     for (name, args) in wrong {
         assert_eq!(Call::from_request(name, &args_of(args.clone())), Err(RequestShape::WrongArgs), "{name} {args}");

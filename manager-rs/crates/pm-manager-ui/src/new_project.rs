@@ -1,6 +1,6 @@
-//! 새 프로젝트 대화 (`NewProjectDialog.tsx`) — 일곱 값을 받아 관리자 옆 pm 의 `import --new` → 새 홈의 `config init` → 등록을 부른다.
+//! 새 프로젝트 대화 (`NewProjectDialog.tsx`) — 여섯 값을 받아 관리자 옆 pm 의 `import --new` → 새 홈의 `config init` → 등록을 부른다.
 //!
-//! 화면이 스스로 만드는 값은 없다. 하네스 목록과 upstream 기본값은 뒤쪽이 엔진 상수로 답하고(`apply_defaults`), prefix 승인 값은
+//! 화면이 스스로 만드는 값은 없다. 하네스 목록은 뒤쪽이 엔진 상수로 답하고(`apply_defaults`), prefix 승인 값은
 //! 확인 대화를 누른 그 값만 뒤쪽으로 간다. 단계마다의 rc·출력은 엔진 원문 그대로 쌓이고, 실패해도 그때까지의 로그가 남는다.
 //! 적용은 대화보다 오래 사는 작업에서 끝까지 부른다 — 적용 중에 대화를 닫아도 성공하면 App 이 그 프로젝트를 고른다.
 
@@ -49,14 +49,13 @@ pub fn NewProjectDialog(bridge: AppBridge, on_close: EventHandler<()>, on_applie
     let prefix = use_signal(String::new);
     let area = use_signal(String::new);
     let owner = use_signal(String::new);
-    let mut upstream = use_signal(String::new);
     let mut steps = use_signal(Vec::<ApplyStep>::new);
     let mut error = use_signal(|| None::<BridgeError>);
     let mut pick_error = use_signal(|| None::<BridgeError>);
     let mut busy = use_signal(|| false);
     let mut asking = use_signal(|| false);
 
-    // 하네스 목록과 upstream 기본값은 뒤쪽이 답한다 — 화면에 박은 상수가 없다.
+    // 하네스 목록은 뒤쪽이 답한다 — 화면에 박은 상수가 없다.
     use_future({
         let bridge = bridge.clone();
         move || {
@@ -66,7 +65,6 @@ pub fn NewProjectDialog(bridge: AppBridge, on_close: EventHandler<()>, on_applie
                     Err(failure) => error.set(Some(failure)),
                     Ok(answer) => {
                         harness.set(answer.harnesses.first().cloned().unwrap_or_default());
-                        upstream.set(answer.upstream.clone());
                         defaults.set(Some(answer));
                     }
                 }
@@ -96,7 +94,7 @@ pub fn NewProjectDialog(bridge: AppBridge, on_close: EventHandler<()>, on_applie
         busy.set(true);
         asking.set(false);
         let project = NewProject { dest: dest(), harness: harness(), name: name(), prefix: prefix(), area: area(),
-                                   owner: owner(), upstream: upstream(), prefix_ack };
+                                   owner: owner(), prefix_ack };
         // 성공(ok 이고 경로 있음)하면 대화가 내려가도 App 이 그 프로젝트를 다시 읽고 고른다.
         let delivered = call_and_reread((bridge.0.apply_new)(project), on_applied,
                                         |reply| reply.as_ref().ok().filter(|result| result.ok).and_then(|result| result.path.clone()));
@@ -160,8 +158,6 @@ pub fn NewProjectDialog(bridge: AppBridge, on_close: EventHandler<()>, on_applie
                 {text_row("prefix", prefix)}
                 {text_row("area", area)}
                 {text_row("owner", owner)}
-                {text_row("upstream", upstream)}
-                p { class: "text-[11px] text-slate-500", "upstream 은 이 관리자가 만들어진 자리에서 온다 — 사내 미러를 쓰면 여기서 바꾼다." }
             }
             div { class: "mt-3 flex items-center gap-2",
                 button { r#type: "button", "data-testid": "new-apply", disabled: busy_now || dest().is_empty(),

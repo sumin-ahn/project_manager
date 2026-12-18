@@ -284,7 +284,7 @@ mod tests {
         calls.push(Call::from_request("status", &[json!("/p"), json!(false), json!(false), json!(false)]).expect("이름"));
         calls.push(Call::from_request("run", &[json!("/p"), json!([])]).expect("이름"));
         calls.push(Call::from_request("conf_save", &[json!("/p"), json!({})]).expect("이름"));
-        let apply: Vec<Value> = ["/d", "", "", "", "", "", "", ""].iter().map(|arg| json!(arg)).collect();
+        let apply: Vec<Value> = ["/d", "", "", "", "", "", ""].iter().map(|arg| json!(arg)).collect();
         calls.push(Call::from_request("apply_new", &apply).expect("이름"));
         calls
     }

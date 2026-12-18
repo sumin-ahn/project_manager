@@ -12,8 +12,8 @@ pub enum RequestShape {
     WrongArgs,
 }
 
-/// `apply_new` 인자 수(dest, harness, name, prefix, area, owner, upstream, prefix_ack).
-const APPLY_NEW_ARGS: usize = 8;
+/// `apply_new` 인자 수(dest, harness, name, prefix, area, owner, prefix_ack).
+const APPLY_NEW_ARGS: usize = 7;
 
 fn text(value: &Value) -> Result<String, RequestShape> {
     value.as_str().map(str::to_string).ok_or(RequestShape::WrongArgs)
@@ -64,8 +64,7 @@ fn new_project(args: &[Value]) -> Result<NewProject, RequestShape> {
         prefix: text(&args[3])?,
         area: text(&args[4])?,
         owner: text(&args[5])?,
-        upstream: text(&args[6])?,
-        prefix_ack: text(&args[7])?,
+        prefix_ack: text(&args[6])?,
     })
 }
 

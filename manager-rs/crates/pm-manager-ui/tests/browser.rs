@@ -3593,7 +3593,6 @@ async fn later_load_failure_keeps_the_last_adapter_reading() {
 const FRESH: &str = "/projects/fresh";
 const OTHER: &str = "/projects/other";
 const NEW_DEST: &str = "/projects/new-thing";
-const UPSTREAM: &str = "git@github.com:example/project_manager.git";
 
 /// 가짜 현황 답 — (경로, 보드 포함, 원격 대조, 같은 꼴의 앞선 호출 수).
 type StatusAnswer = Rc<dyn Fn(&str, bool, bool, usize) -> Answer<StatusDocument>>;
@@ -3661,7 +3660,7 @@ impl FakeApp {
             current.set(current.get() + 1);
             current.get()
         });
-        let defaults = ApplyDefaults { harnesses: strings(&["claude", "opencode", "codex"]), upstream: UPSTREAM.to_string() };
+        let defaults = ApplyDefaults { harnesses: strings(&["claude", "opencode", "codex"]) };
         Rc::new(Self {
             generation,
             log: RefCell::new(Vec::new()),
@@ -4085,8 +4084,8 @@ fn alerts(root: &web_sys::HtmlElement) -> Vec<String> {
     (0..found.length()).map(|index| found.item(index).expect("경고").text_content().expect("글")).collect()
 }
 
-fn apply_args(dest: &str, prefix: &str, area: &str, upstream: &str, ack: &str) -> serde_json::Value {
-    serde_json::json!([dest, "claude", folder_name(dest), prefix, area, "", upstream, ack])
+fn apply_args(dest: &str, prefix: &str, area: &str, ack: &str) -> serde_json::Value {
+    serde_json::json!([dest, "claude", folder_name(dest), prefix, area, "", ack])
 }
 
 fn step_class(root: &web_sys::HtmlElement, testid: &str) -> String {
@@ -4095,28 +4094,26 @@ fn step_class(root: &web_sys::HtmlElement, testid: &str) -> String {
 
 // ── NewProjectDialog.test.tsx ──
 
-/// NewProjectDialog:46 — 하네스 라디오와 upstream 은 번들이 답한 값이고 첫 하네스가 골라져 있다.
+/// NewProjectDialog:46 — 하네스 라디오는 번들이 답한 값이고 첫 하네스가 골라져 있다.
 #[wasm_bindgen_test]
-async fn new_project_fills_harness_and_upstream_from_defaults() {
+async fn new_project_fills_harness_from_defaults() {
     let fake = FakeApp::new();
     let root = mount_dialog(&fake).await;
     assert_eq!(fake.count("apply_defaults"), 1);
     assert_eq!(radios(&root), [("claude".to_string(), true), ("opencode".to_string(), false), ("codex".to_string(), false)]);
-    assert_eq!(value_of(&root, r#"input[aria-label="upstream"]"#), UPSTREAM);
     assert!(alerts(&root).is_empty());
 }
 
-/// NewProjectDialog:57 — 고친 upstream 이 그대로 뒤쪽으로 간다. 하네스를 바꾸면 그 하네스가 간다.
+/// NewProjectDialog:57 — 고른 폴더가 그대로 뒤쪽으로 간다. 하네스를 바꾸면 그 하네스가 간다.
 #[wasm_bindgen_test]
-async fn new_project_sends_the_edited_upstream() {
+async fn new_project_sends_the_chosen_folder_and_harness() {
     let fake = FakeApp::new();
     let root = mount_dialog(&fake).await;
     press_app(&root, "폴더 선택").await;
     assert_eq!(text_of(&root, "new-dest"), NEW_DEST);
-    type_into(&root, "upstream", "https://mirror.invalid/pm.git").await;
     click(&root, "new-apply").await;
     settle_app().await;
-    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, "", "", "https://mirror.invalid/pm.git", "")]);
+    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, "", "", "")]);
     find(&root, r#"input[type="radio"][value="codex"]"#).click();
     settle().await;
     assert_eq!(radios(&root).iter().filter(|(_, checked)| *checked).map(|(value, _)| value.as_str()).collect::<Vec<_>>(), ["codex"]);
@@ -4180,7 +4177,7 @@ async fn new_project_ack_is_the_value_the_dialog_returned() {
     click(&root, "new-apply").await;
     click(&root, "prefix-approve").await;
     settle_app().await;
-    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, "pay", "결제", UPSTREAM, "pay")]);
+    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, "pay", "결제", "pay")]);
     assert!(!has(&root, "prefix-confirm"));
 }
 
@@ -4209,7 +4206,7 @@ async fn new_project_empty_prefix_goes_without_asking() {
     click(&root, "new-apply").await;
     settle_app().await;
     assert!(!has(&root, "prefix-confirm"));
-    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, "", "", UPSTREAM, "")]);
+    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, "", "", "")]);
 }
 
 /// NewProjectDialog:146 — 성공하면 세 단계가 순서대로 남고 그 경로를 넘긴다. 답을 기다리는 동안은 [적용 중] 이고 [적용] 이 꺼져
@@ -4259,13 +4256,13 @@ async fn new_project_failure_keeps_engine_log_and_stays() {
 #[wasm_bindgen_test]
 async fn new_project_pre_call_refusal_is_one_alert_line() {
     let fake = FakeApp::new();
-    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "upstream 이 비어 있다", Some(2)),
+    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "적용할 폴더를 고르지 않았다.", Some(2)),
                                                   steps: Vec::new() });
     let root = mount_dialog(&fake).await;
     press_app(&root, "폴더 선택").await;
     click(&root, "new-apply").await;
     settle_app().await;
-    assert_eq!(alerts(&root), ["적용이 거부됐다 — upstream 이 비어 있다"]);
+    assert_eq!(alerts(&root), ["적용이 거부됐다 — 적용할 폴더를 고르지 않았다."]);
     assert!(!has(&root, "new-log"));
     assert!(fake.handed.borrow().is_empty());
 }
@@ -4274,13 +4271,13 @@ async fn new_project_pre_call_refusal_is_one_alert_line() {
 #[wasm_bindgen_test]
 async fn new_project_result_after_a_refusal_clears_the_alert() {
     let fake = FakeApp::new();
-    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "upstream 이 비어 있다", Some(2)),
+    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "적용할 폴더를 고르지 않았다.", Some(2)),
                                                   steps: Vec::new() });
     let root = mount_dialog(&fake).await;
     press_app(&root, "폴더 선택").await;
     click(&root, "new-apply").await;
     settle_app().await;
-    assert_eq!(alerts(&root), ["적용이 거부됐다 — upstream 이 비어 있다"]);
+    assert_eq!(alerts(&root), ["적용이 거부됐다 — 적용할 폴더를 고르지 않았다."]);
     *fake.apply.borrow_mut() = Ok(ApplyResult { steps: vec![refused_step()], ok: false, path: None });
     click(&root, "new-apply").await;
     settle_app().await;
@@ -4300,15 +4297,15 @@ async fn new_project_refusal_after_a_result_clears_the_log() {
     click(&root, "new-apply").await;
     settle_app().await;
     assert!(has(&root, "step-import") && alerts(&root).is_empty());
-    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "upstream 이 비어 있다", Some(2)),
+    *fake.apply.borrow_mut() = Err(ApplyFailure { error: bridge_error("invalid-path", "적용할 폴더를 고르지 않았다.", Some(2)),
                                                   steps: Vec::new() });
     click(&root, "new-apply").await;
     settle_app().await;
-    assert_eq!(alerts(&root), ["적용이 거부됐다 — upstream 이 비어 있다"]);
+    assert_eq!(alerts(&root), ["적용이 거부됐다 — 적용할 폴더를 고르지 않았다."]);
     assert!(!has(&root, "new-log"), "{}", root.inner_html());
 }
 
-/// 기본값 조회가 실패하면 경고가 서고 하네스 라디오가 없으며 upstream 은 빈 칸이다.
+/// 기본값 조회가 실패하면 경고가 서고 하네스 라디오가 없다.
 #[wasm_bindgen_test]
 async fn new_project_defaults_failure_shows_the_alert() {
     let fake = FakeApp::new();
@@ -4316,7 +4313,6 @@ async fn new_project_defaults_failure_shows_the_alert() {
     let root = mount_dialog(&fake).await;
     assert_eq!(alerts(&root), ["적용이 거부됐다 — 번들을 읽지 못했다"]);
     assert!(radios(&root).is_empty());
-    assert_eq!(value_of(&root, r#"input[aria-label="upstream"]"#), "");
 }
 
 /// ok 와 경로가 둘 다 있을 때만 넘긴다 — ok 이어도 경로가 없거나, 경로가 있어도 ok 가 아니면 넘기지 않는다(로그는 남는다).
@@ -4393,7 +4389,7 @@ async fn new_project_blank_or_feff_prefix_goes_without_asking() {
     click(&root, "new-apply").await;
     settle_app().await;
     assert!(!has(&root, "prefix-confirm"));
-    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, " \u{feff}\u{3000}", "", UPSTREAM, "")]);
+    assert_eq!(fake.args_of("apply_new"), [apply_args(NEW_DEST, " \u{feff}\u{3000}", "", "")]);
 }
 
 // ── App.test.tsx ──
@@ -5029,14 +5025,12 @@ async fn app_reopened_dialog_starts_from_first_values() {
     press_app(&root, "새 프로젝트").await;
     press_app(&root, "폴더 선택").await;
     type_into(&root, "prefix", "pay").await;
-    type_into(&root, "upstream", "https://mirror.invalid/pm.git").await;
     click(&root, "new-apply").await;
     assert!(has(&root, "prefix-confirm"));
     press_app(&root, "새 프로젝트 닫기").await;
     press_app(&root, "새 프로젝트").await;
     assert_eq!(text_of(&root, "new-dest"), "(고르지 않음)");
-    assert_eq!((value_of(&root, r#"input[aria-label="prefix"]"#), value_of(&root, r#"input[aria-label="upstream"]"#)),
-               (String::new(), UPSTREAM.to_string()));
+    assert_eq!(value_of(&root, r#"input[aria-label="prefix"]"#), "");
     assert!(disabled(&root, "new-apply") && !has(&root, "prefix-confirm"));
     assert_eq!(fake.count("apply_defaults"), 2);
 }

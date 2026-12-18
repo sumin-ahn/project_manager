@@ -74,7 +74,7 @@ fn selected_after_remove_moves_only_when_the_selection_is_removed() {
 #[test]
 fn apply_reply_reads_the_measured_shapes() {
     let refused: ApplyReply = serde_json::from_value(json!({"error": {"kind": "invalid-path",
-        "message": "upstream 이 비어 있다 — 이 값이 그 프로젝트의 갱신 경로다.", "stderr": "", "rc": 2}})).expect("거부");
+        "message": "적용할 폴더를 고르지 않았다.", "stderr": "", "rc": 2}})).expect("거부");
     let refused = refused.into_result().expect_err("거부는 실패 쪽");
     assert_eq!((refused.error.kind.as_str(), refused.error.rc, refused.steps.len()), ("invalid-path", Some(2), 0));
 
@@ -123,14 +123,12 @@ fn picked_folder_reads_null_and_refuses_a_missing_key() {
     assert_eq!(refused.into_result().expect_err("거절").kind, "not-allowed");
 }
 
-/// 대화의 기본값 — 하네스 목록과 각인 upstream(없으면 빈 글, 실측). 두 키 모두 늘 온다.
+/// 대화의 기본값 — 하네스 목록. 그 키는 늘 온다.
 #[test]
-fn apply_defaults_reads_both_keys_and_refuses_a_missing_one() {
-    let defaults: ApplyDefaults = serde_json::from_value(json!({"harnesses": ["claude", "opencode", "codex"], "upstream": ""}))
-        .expect("기본값");
-    assert_eq!((defaults.harnesses.len(), defaults.upstream.as_str()), (3, ""));
-    assert!(serde_json::from_value::<ApplyDefaults>(json!({"harnesses": []})).is_err());
-    assert!(serde_json::from_value::<ApplyDefaults>(json!({"upstream": ""})).is_err());
+fn apply_defaults_reads_the_harnesses_and_refuses_a_missing_list() {
+    let defaults: ApplyDefaults = serde_json::from_value(json!({"harnesses": ["claude", "opencode", "codex"]})).expect("기본값");
+    assert_eq!(defaults.harnesses, ["claude", "opencode", "codex"]);
+    assert!(serde_json::from_value::<ApplyDefaults>(json!({})).is_err());
 }
 
 /// 등록·해제 응답은 목록 하나이고, 없는 경로 등록은 rc 없는 오류다(실측).
@@ -163,14 +161,13 @@ fn registry_and_folder_calls_send_their_arguments_in_order() {
     assert_eq!(Call::ApplyDefaults.args(), json!([]));
 }
 
-/// 적용 인자 여덟의 순서는 뒤쪽 `apply_new(dest, harness, name, prefix, area, owner, upstream, prefix_ack)` 그대로다.
+/// 적용 인자 일곱의 순서는 뒤쪽 `apply_new(dest, harness, name, prefix, area, owner, prefix_ack)` 그대로다.
 #[test]
-fn apply_new_sends_eight_arguments_in_the_backend_order() {
+fn apply_new_sends_seven_arguments_in_the_backend_order() {
     let project = NewProject { dest: "/projects/new-thing".to_string(), harness: "claude".to_string(), name: "new-thing".to_string(),
                                prefix: "pay".to_string(), area: "결제".to_string(), owner: "me".to_string(),
-                               upstream: "git@x/pm.git".to_string(), prefix_ack: "pay".to_string() };
-    assert_eq!(Call::ApplyNew(project).args(),
-               json!(["/projects/new-thing", "claude", "new-thing", "pay", "결제", "me", "git@x/pm.git", "pay"]));
+                               prefix_ack: "pay".to_string() };
+    assert_eq!(Call::ApplyNew(project).args(), json!(["/projects/new-thing", "claude", "new-thing", "pay", "결제", "me", "pay"]));
 }
 
 /// 화면이 부르는 이름은 열아홉이고 서로 다르다(`upstream_show`·`latest_tags` 는 부르지 않는다).

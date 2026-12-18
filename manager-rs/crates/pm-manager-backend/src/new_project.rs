@@ -1,7 +1,7 @@
 //! 새 프로젝트 대화의 호출 — 기본값과 적용(관리자 옆 pm 의 `import --new` → 새 홈 pm 의 `config init` → 등록) (Python
 //! `bridge_update.apply_defaults`·`apply_new`).
 //!
-//! 띄우기 전 거절(폴더 빔·절대 경로 아님, prefix 승인 값 다름, upstream 빔, 관리자 옆 pm 없음)은 엔진 프로세스 0개다. 등록은 두 단계가
+//! 띄우기 전 거절(폴더 빔·절대 경로 아님, prefix 승인 값 다름, 관리자 옆 pm 없음)은 엔진 프로세스 0개다. 등록은 두 단계가
 //! 모두 0 일 때만 하고 실패하면 등록부 바이트는 그대로다. 단계 기록은 실제로 돈 단계만 차례대로 엔진 원문을 싣는다.
 
 use crate::calls::Backend;
@@ -11,7 +11,6 @@ use crate::home::launch_failure;
 use crate::registry::expanded;
 use pm_core::install_rules::REGISTERED_HARNESSES;
 use pm_core::platform::Os;
-use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 use pm_infra::env::Env;
 use pm_infra::paths::{display, resolve_lenient};
 use pm_manager_model::{ErrorKind, NewProject};
@@ -24,9 +23,9 @@ const REGISTER_STEP: &str = "register";
 /// 관리자는 하네스를 띄우는 채우기를 쓰지 않는다.
 const MANUAL_FILL: &str = "--fill=manual";
 
-/// 대화가 미리 채울 값 — 하네스 이름 목록과 릴리즈 받는 곳.
+/// 대화가 미리 채울 값 — 하네스 이름 목록.
 pub(crate) fn apply_defaults() -> Value {
-    json!({"harnesses": REGISTERED_HARNESSES, "upstream": DEFAULT_RELEASE_BASE})
+    json!({"harnesses": REGISTERED_HARNESSES})
 }
 
 /// 적용할 폴더 — 앞뒤 공백을 뺀 값이 비면 거절, `~` 를 푼 뒤 절대 경로가 아니면 거절(E9), 링크까지 푼다.
@@ -59,23 +58,13 @@ pub(crate) fn checked_prefix_ack(prefix: &str, prefix_ack: &str) -> Result<(), F
     Ok(())
 }
 
-/// `--upstream` 에 넘길 값 — 앞뒤 공백을 뺀 값이 비면 거절한다(몰래 채우지 않는다).
-pub(crate) fn checked_upstream(upstream: &str) -> Result<String, Failure> {
-    let value = upstream.trim();
-    if value.is_empty() {
-        return Err(Failure::refused(ErrorKind::InvalidPath, "upstream 이 비어 있다 — 이 값이 그 프로젝트의 갱신 경로다."));
-    }
-    Ok(value.to_string())
-}
-
-/// `import --new=<dest> --harness=<h> [--name=<n>] --fill=manual --upstream=<u>`.
-pub(crate) fn import_args(dest: &Path, harness: &str, name: &str, upstream: &str) -> Vec<String> {
+/// `import --new=<dest> --harness=<h> [--name=<n>] --fill=manual` — 받는 곳은 import 가 기본 릴리즈 주소로 정한다.
+pub(crate) fn import_args(dest: &Path, harness: &str, name: &str) -> Vec<String> {
     let mut args = vec![IMPORT_STEP.to_string(), format!("--new={}", display(dest)), format!("--harness={harness}")];
     if !name.is_empty() {
         args.push(format!("--name={name}"));
     }
     args.push(MANUAL_FILL.to_string());
-    args.push(format!("--upstream={upstream}"));
     args
 }
 
@@ -131,9 +120,9 @@ fn failed_with_steps(failure: Failure, steps: &[Value]) -> Value {
 pub(crate) fn apply_new(backend: &Backend, project: &NewProject) -> Value {
     match prepared(backend, project) {
         Err(failure) => failure.to_json(),
-        Ok((dest, upstream)) => {
+        Ok(dest) => {
             let mut steps = Vec::new();
-            match run_steps(backend, project, &dest, &upstream, &mut steps) {
+            match run_steps(backend, project, &dest, &mut steps) {
                 Ok(ok) => json!({"steps": steps, "ok": ok, "path": if ok { Value::String(display(&dest)) } else { Value::Null }}),
                 Err(failure) => failed_with_steps(failure, &steps),
             }
@@ -141,20 +130,19 @@ pub(crate) fn apply_new(backend: &Backend, project: &NewProject) -> Value {
     }
 }
 
-/// 띄우기 전 확인 — 폴더 → 승인 값 → upstream → 관리자 옆 pm 차례.
-fn prepared(backend: &Backend, project: &NewProject) -> Result<(PathBuf, String), Failure> {
+/// 띄우기 전 확인 — 폴더 → 승인 값 → 관리자 옆 pm 차례.
+fn prepared(backend: &Backend, project: &NewProject) -> Result<PathBuf, Failure> {
     let dest = checked_dest(&backend.env, &project.dest)?;
     checked_prefix_ack(&project.prefix, &project.prefix_ack)?;
-    let upstream = checked_upstream(&project.upstream)?;
     checked_new_home_pm(&backend.new_home_pm)?;
-    Ok((dest, upstream))
+    Ok(dest)
 }
 
 /// 단계를 차례로 돌려 `steps` 에 싣는다. 참이면 셋 모두 0 이다.
-fn run_steps(backend: &Backend, project: &NewProject, dest: &Path, upstream: &str, steps: &mut Vec<Value>) -> Result<bool, Failure> {
+fn run_steps(backend: &Backend, project: &NewProject, dest: &Path, steps: &mut Vec<Value>) -> Result<bool, Failure> {
     let pm = &backend.new_home_pm;
     let pm_folder = pm.parent().ok_or_else(|| launch_failure(pm, "실행 파일의 폴더가 없다"))?;
-    let import = import_args(dest, &project.harness, &project.name, upstream);
+    let import = import_args(dest, &project.harness, &project.name);
     let imported = run_engine(backend, pm, dest, pm_folder, &as_strs(&import), backend.limits.apply)?;
     steps.push(step(IMPORT_STEP, &imported));
     if imported.rc != 0 {
@@ -185,12 +173,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_import_arguments_carry_upstream_and_no_source() {
+    fn the_import_arguments_carry_no_upstream_and_no_source() {
         let dest = Path::new("/w/새 홈");
-        assert_eq!(import_args(dest, "claude", "", "https://e.invalid/r"),
-                   ["import", "--new=/w/새 홈", "--harness=claude", "--fill=manual", "--upstream=https://e.invalid/r"]);
-        assert_eq!(import_args(dest, "codex", "-n a", "-u")[2..],
-                   ["--harness=codex", "--name=-n a", "--fill=manual", "--upstream=-u"]);
+        assert_eq!(import_args(dest, "claude", ""), ["import", "--new=/w/새 홈", "--harness=claude", "--fill=manual"]);
+        assert_eq!(import_args(dest, "codex", "-n a")[2..], ["--harness=codex", "--name=-n a", "--fill=manual"]);
     }
 
     #[test]
@@ -213,18 +199,16 @@ mod tests {
     }
 
     #[test]
-    fn the_ack_must_equal_the_prefix_and_upstream_must_not_be_blank() {
+    fn the_ack_must_equal_the_prefix() {
         assert_eq!(checked_prefix_ack("", "x"), Ok(()));
         assert_eq!(checked_prefix_ack("dm", "dm"), Ok(()));
         let failure = checked_prefix_ack("dm", "").unwrap_err();
         assert_eq!(failure.message, "prefix 승인 값이 다르다 — 확인 대화에서 'dm' 를 그대로 승인해야 한다 (받은 값: '').");
         assert_eq!((failure.kind, failure.rc), (ErrorKind::InvalidPath, Some(2)));
-        assert_eq!(checked_upstream("  u  "), Ok("u".to_string()));
-        assert_eq!(checked_upstream(" \t").unwrap_err().message, "upstream 이 비어 있다 — 이 값이 그 프로젝트의 갱신 경로다.");
     }
 
     #[test]
-    fn the_defaults_are_the_registered_harnesses_and_the_release_address() {
-        assert_eq!(apply_defaults(), json!({"harnesses": REGISTERED_HARNESSES, "upstream": DEFAULT_RELEASE_BASE}));
+    fn the_defaults_are_the_registered_harnesses() {
+        assert_eq!(apply_defaults(), json!({"harnesses": REGISTERED_HARNESSES}));
     }
 }

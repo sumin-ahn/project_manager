@@ -699,7 +699,7 @@ fn NewProjectIn() -> Element {
     rsx! { NewProjectDialog { bridge, on_close: move |_| {}, on_applied: move |_: String| {} } }
 }
 
-/// NewProjectDialog 첫 그림 — 제목·닫기 이름표·`(고르지 않음)`·[폴더 선택]·이름표 다섯·안내 글이 React 와 같고, 폴더를 고르기 전에는
+/// NewProjectDialog 첫 그림 — 제목·닫기 이름표·`(고르지 않음)`·[폴더 선택]·이름표 넷이 React 와 같고, 폴더를 고르기 전에는
 /// [적용] 이 꺼져 있다. 기본값이 오기 전이라 하네스 라디오와 경고·로그·확인 대화는 없다.
 #[test]
 fn new_project_first_render_matches_react() {
@@ -708,11 +708,11 @@ fn new_project_first_render_matches_react() {
     assert!(dialog.contains("<h2 class=\"font-medium\">새 프로젝트 적용</h2>"), "{dialog}");
     assert!(dialog.contains(r#"aria-label="새 프로젝트 닫기""#), "{dialog}");
     assert_eq!(text(&element(&html, "new-dest").expect("폴더 칸")), "(고르지 않음)");
-    assert_eq!(text(&dialog), "새 프로젝트 적용폴더(고르지 않음)폴더 선택하네스이름prefixareaownerupstream\
-                               upstream 은 이 관리자가 만들어진 자리에서 온다 — 사내 미러를 쓰면 여기서 바꾼다.적용");
-    for label in ["이름", "prefix", "area", "owner", "upstream"] {
+    assert_eq!(text(&dialog), "새 프로젝트 적용폴더(고르지 않음)폴더 선택하네스이름prefixareaowner적용");
+    for label in ["이름", "prefix", "area", "owner"] {
         assert!(dialog.contains(&format!(r#"aria-label="{label}""#)), "{label}");
     }
+    assert!(!dialog.contains("upstream"), "{dialog}");
     let apply = element(&html, "new-apply").expect("적용 단추");
     assert!(has_attribute(&apply, "disabled") && text(&apply) == "적용", "{apply}");
     assert!(!dialog.contains(r#"type="radio""#) && !dialog.contains("role=\"alert\""), "{dialog}");

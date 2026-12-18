@@ -43,7 +43,7 @@ use pm_infra::git::{CachingGit, GitRunner, RealGit};
 use pm_infra::harness::contract::{ListingCtx, ModelListings};
 use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure, HarnessCtxPlan};
 use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
-use pm_infra::install_conf::{record_opencode_model, sync_local_conf, write_conf_keys};
+use pm_infra::install_conf::{record_opencode_model, sync_local_conf};
 use pm_infra::install_files::{read_dest_bytes, apply_copy_plan, atomic_temp_place, backup_before_inplace_edit, place_kind, refuse_unwritable_place, CopyAction, DestError, DestRoot};
 use pm_infra::install_fill::{
     ensure_playbook_local_stub, fill_harness_cap_advisory, harness_binary_available, installed_harnesses as harnesses_on_path, list_install_models,
@@ -76,7 +76,6 @@ use std::sync::Arc;
 
 /// 인스턴스 wiki 의 티켓 폴더(board 분리면 board 몫이라 복사 계획에서 뺀다).
 const TICKETS_PREFIX: &str = ".project_manager/wiki/tickets/";
-const UPSTREAM_KEY: &str = "upstream.path";
 const PROJECT_NAME_KEY: &str = "project.name";
 const OPENCODE_MODEL_KEY: &str = "harness.opencode.pro_model";
 const LOCAL_CONF_REL: &str = ".project_manager/local.conf";
@@ -344,11 +343,6 @@ struct Target {
 
 /// 차례 2 — 값 확인(첫 거절 글).
 fn value_refusal(args: &ImportArgs, is_new: bool) -> Option<String> {
-    if let Some(upstream) = &args.upstream {
-        if let Err(reason) = validate_upstream_value(upstream) {
-            return Some(format!("오류: --upstream 값 거부 — {reason}"));
-        }
-    }
     let remote = args.board_remote.as_deref().filter(|remote| !remote.is_empty());
     if args.board_submodule {
         if !is_new {
@@ -365,7 +359,7 @@ fn value_refusal(args: &ImportArgs, is_new: bool) -> Option<String> {
     } else if remote.is_some() {
         return Some("오류: --board-remote 는 --board-submodule 과 함께 씁니다 (board submodule 셋업 없이는 무의미).".into());
     }
-    let checks = [("--name", &args.name, true), ("--opencode-model", &args.opencode_model, false), ("--upstream", &args.upstream, false), ("--board-remote", &args.board_remote, false)];
+    let checks = [("--name", &args.name, true), ("--opencode-model", &args.opencode_model, false), ("--board-remote", &args.board_remote, false)];
     checks.iter().find_map(|(option, value, allow_tab)| value.as_deref().and_then(|value| option_value_refusal(option, value, *allow_tab)))
 }
 
@@ -940,11 +934,6 @@ fn apply(
     }
     if sync_local_conf(&ctx.home, project_name)? {
         out.line("✓ local.conf operational 값 동기화 (project.name)");
-    }
-    if let Some(upstream) = &args.upstream {
-        if write_conf_keys(&ctx.home.local_conf, &[(UPSTREAM_KEY, Some(upstream))])? {
-            out.line(&format!("✓ local.conf upstream.path 기록 (pm_update --from 기본값): {upstream}"));
-        }
     }
     if let (ModelPath::Flag | ModelPath::Interactive, Some(name)) = (model.path, model.model.as_deref()) {
         if record_opencode_model(&ctx.home, name)? {

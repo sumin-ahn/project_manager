@@ -625,11 +625,10 @@ impl Edits {
     }
 }
 
-/// 새 프로젝트 대화가 미리 채울 값 (`apply_defaults`) — 하네스 이름 목록과 릴리즈 받는 곳.
+/// 새 프로젝트 대화가 미리 채울 값 (`apply_defaults`) — 하네스 이름 목록.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ApplyDefaults {
     pub harnesses: Vec<String>,
-    pub upstream: String,
 }
 
 /// 새 프로젝트 적용의 단계 하나 — 이름은 import·init·register 이고 rc·출력은 엔진 원문이다(등록 단계는 관리자가 낸 한 줄).
@@ -650,7 +649,7 @@ pub struct ApplyResult {
     pub path: Option<String>,
 }
 
-/// 적용 거부·실패 — 부르기 전 거부(폴더 없음, 승인 값 불일치, 빈 upstream)는 `steps` 키가 없고, 띄우기 실패·시간 초과는
+/// 적용 거부·실패 — 부르기 전 거부(폴더 없음, 승인 값 불일치)는 `steps` 키가 없고, 띄우기 실패·시간 초과는
 /// 그때까지의 단계를 싣는다.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ApplyFailure {
@@ -683,7 +682,7 @@ pub struct PickedFolder {
     pub path: Option<String>,
 }
 
-/// 새 프로젝트 적용의 인자 여덟 (`apply_new`). `prefix_ack` 는 확인 대화가 돌려준 값이다(prefix 가 없으면 빈 글).
+/// 새 프로젝트 적용의 인자 일곱 (`apply_new`). `prefix_ack` 는 확인 대화가 돌려준 값이다(prefix 가 없으면 빈 글).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewProject {
     pub dest: String,
@@ -692,7 +691,6 @@ pub struct NewProject {
     pub prefix: String,
     pub area: String,
     pub owner: String,
-    pub upstream: String,
     pub prefix_ack: String,
 }
 
@@ -771,7 +769,7 @@ impl Call {
             }
             Call::AddProject { path } | Call::RemoveProject { path } => serde_json::json!([path]),
             Call::ApplyNew(new) => serde_json::json!([new.dest, new.harness, new.name, new.prefix, new.area, new.owner,
-                                                      new.upstream, new.prefix_ack]),
+                                                      new.prefix_ack]),
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }

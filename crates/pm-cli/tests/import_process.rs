@@ -439,7 +439,7 @@ fn dry_run_plans_without_touching_anything() {
 }
 
 /// 값·대상 거절은 쓰기 전이다(N1·N2·N3, Python 글). Python `test_new_rejects_non_empty_dir`·`test_new_rejects_non_empty_dir_in_dry_run`,
-/// `test_new_rejects_existing_file_path`, `test_into_rejects_nonexistent_path`·`test_into_rejects_nonexistent_path_in_dry_run`, `test_into_rejects_file_path`, `test_bad_upstream_rejected_before_import`,
+/// `test_new_rejects_existing_file_path`, `test_into_rejects_nonexistent_path`·`test_into_rejects_nonexistent_path_in_dry_run`, `test_into_rejects_file_path`,
 /// `test_board_submodule_requires_remote`, `test_board_submodule_requires_new`, `test_board_remote_without_submodule_rejected`,
 /// `test_board_remote_credential_in_url_rejected`, `test_board_remote_leading_dash_rejected`,
 /// `test_into_non_git_subdir_leaves_parent_hook_untouched`(N2), 설계 8.1 의 1~4(N1, N2, 막는 옛 키, 줄 나눔·제어 문자).
@@ -486,14 +486,13 @@ fn value_and_target_refusals_write_nothing() {
 
     let target = lab.at("never");
     let t = shown(&target);
-    refused(&lab, &["--new", &t, "--harness", "claude", "--upstream", "ftp://e.invalid/x"], &target, "오류: --upstream 값 거부 — ");
     refused(&lab, &["--new", &t, "--harness", "claude", "--board-submodule"], &target, "--board-remote");
     let repo = lab.repo("board-into");
     refused(&lab, &["--into", &shown(&repo), "--harness", "claude", "--board-submodule", "--board-remote", "x"], &repo, "--board-submodule 은 --new 와 함께만");
     refused(&lab, &["--new", &t, "--harness", "claude", "--board-remote", "x"], &target, "--board-remote 는 --board-submodule 과 함께");
     refused(&lab, &["--new", &t, "--harness", "claude", "--board-submodule", "--board-remote", "https://u:p@e.invalid/b.git"], &target, "거부");
     refused(&lab, &["--new", &t, "--harness", "claude", "--board-submodule", "--board-remote=-x"], &target, "오류: --board-remote 값 거부 — ");
-    for (option, value) in [("--name", "a\nb"), ("--name", "a\u{2028}b"), ("--opencode-model", "ollama/a\nb"), ("--upstream", "https://e.invalid/a\rb")] {
+    for (option, value) in [("--name", "a\nb"), ("--name", "a\u{2028}b"), ("--opencode-model", "ollama/a\nb")] {
         let assignment = format!("{option}={value}");
         let err = refused(&lab, &["--new", &t, "--harness", "opencode", &assignment], &target, &format!("오류: {option} 값에 줄을 나누는 글자가 있습니다: "));
         assert_eq!(err.lines().count(), 1, "{err:?}");
@@ -528,6 +527,21 @@ fn argument_errors_exit_two() {
     let help = lab.import(&["--help"]);
     assert_eq!(help.code, 0);
     assert!(help.out.contains("--fill-harness") && help.out.contains("claude, opencode, codex"), "{}", help.out);
+}
+
+/// `--upstream` 은 없는 인자다(사용자 결정 2026-12-16: 받는 곳은 import 가 판 고정의 기본 릴리즈 주소로 정하고, 바꾸려면
+/// `pm config upstream set`). 다른 모르는 인자와 같은 종료 코드·글이고 대상을 만들지 않는다.
+#[test]
+fn the_upstream_argument_is_an_unknown_argument() {
+    let lab = Lab::new("imp-noup");
+    let target = lab.at("t");
+    let t = shown(&target);
+    let upstream = lab.import(&["--new", &t, "--harness", "claude", "--upstream=x"]);
+    let other = lab.import(&["--new", &t, "--harness", "claude", "--nonexistent=x"]);
+    assert_eq!(upstream.code, 2, "{}", upstream.err);
+    assert_eq!((upstream.code, upstream.out.as_str(), upstream.err.replace("--upstream", "--nonexistent")),
+               (other.code, other.out.as_str(), other.err.clone()));
+    assert!(!target.exists());
 }
 
 /// `--into` 의 자리 충돌·링크는 쓰기 전 거절이고 홈 밖 파일을 바꾸지 않는다(R6-02 계획 거절, 설계 8.1 의 8·9). 대상·임시·백업·조상 링크.
@@ -617,10 +631,10 @@ fn broken_existing_records_are_refused_before_writing() {
 }
 
 /// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 시작 파일은 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지
-/// 않고 사용자 local.conf 키·추가 리뷰어 값을 지킨다, 기록은 기존 ∪ 고른 것, `--upstream` 은 그 값만, 진입 문서 백업 줄은 실제로 쓴 자리.
+/// 않고 사용자 local.conf 키·추가 리뷰어 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
 /// Python `test_into_existing_dir_still_works`(빈 git 저장소), `test_into_backs_up_existing_files`, `test_idempotent_rerun_into`,
 /// `test_into_local_conf_init_keys_take_precedence`, `test_into_reimport_round_trips_additional_reviewer_profile`(2),
-/// `test_into_records_the_union_of_existing_and_selected`, `test_explicit_upstream_recorded_distinct_from_source`(`--upstream` 만),
+/// `test_into_records_the_union_of_existing_and_selected`,
 /// `test_claude_import_into_prints_conditional_trust_guidance`, `test_into_install_keeps_the_projects_gitignore_out_of_the_kept_notice`,
 /// `test_into_install_keeps_the_projects_gitignore_and_hides_pc_settings`(PC 전용 설정 부분은 7단계),
 /// `test_install_backup_plan_line_names_the_path_actually_written`, `test_receipt_keeps_preexisting_harness_even_if_files_are_gone`.
@@ -628,10 +642,9 @@ fn broken_existing_records_are_refused_before_writing() {
 fn into_installs_backs_up_and_keeps_user_values() {
     let lab = Lab::new("imp-into");
     let empty = lab.repo("empty");
-    let run = lab.import(&["--into", &shown(&empty), "--harness", "claude", "--name", "OK", "--upstream", "https://e.invalid/up.git"]);
+    let run = lab.import(&["--into", &shown(&empty), "--harness", "claude", "--name", "OK"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(empty.join("CLAUDE.md").is_file() && rel(&empty, CONF).is_file());
-    assert_eq!(conf_value(&empty, "upstream.path").as_deref(), Some("https://e.invalid/up.git"));
     assert!(run.out.contains("이 디렉토리를 아직 trust 승인하지 않았다면") && !run.out.contains("이 프로젝트는 아직 untrusted"));
     assert!(run.out.contains("첫 대화형 `claude` 세션에서 trust 다이얼로그를 수락하면 적용"));
 
