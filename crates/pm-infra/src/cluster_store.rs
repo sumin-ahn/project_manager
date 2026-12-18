@@ -165,7 +165,8 @@ mod tests {
     fn slots(b: &Board, branches: &[&str]) {
         let seed = b.dir.path().join("seed");
         std::fs::create_dir_all(&seed).unwrap();
-        sh(&b.env, &seed, &["init", "-q", "-b", "main"]);
+        sh(&b.env, &seed, &["init", "-q"]);
+        sh(&b.env, &seed, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(seed.join("a.txt"), "1\n").unwrap();
         sh(&b.env, &seed, &["add", "-A"]);
         sh(&b.env, &seed, &["commit", "-qm", "c"]);
@@ -234,7 +235,8 @@ mod tests {
         // 다른 저장소의 작업 트리가 같은 브랜치를 쥐면 둘 이상이다.
         let other = b.dir.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
-        sh(&b.env, &other, &["init", "-q", "-b", "task/x"]);
+        sh(&b.env, &other, &["init", "-q"]);
+        sh(&b.env, &other, &["symbolic-ref", "HEAD", "refs/heads/task/x"]);
         std::fs::write(other.join("o.txt"), "o\n").unwrap();
         sh(&b.env, &other, &["add", "-A"]);
         sh(&b.env, &other, &["commit", "-qm", "o"]);

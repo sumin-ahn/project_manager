@@ -68,7 +68,6 @@ fn pm_command(cwd: &Path, args: &[&str]) -> Command {
     let mut command = common::pm_command(Path::new(env!("CARGO_TARGET_TMPDIR")));
     command.args(args).current_dir(cwd);
     command.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
-    command.env("GIT_CONFIG_GLOBAL", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig"));
     command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"));
     command.stdin(Stdio::null());
     command

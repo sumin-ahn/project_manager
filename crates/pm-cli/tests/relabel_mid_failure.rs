@@ -26,7 +26,8 @@ fn home(tag: &str) -> Home {
     std::fs::create_dir_all(round.parent().unwrap()).unwrap();
     std::fs::write(&round, "## 구현 보충 (developer · 2026-07-01)\n\nT-foo-001 을 고쳤다.\n").unwrap();
     home.write(".project_manager/wiki/decisions/0001-x.md", WIKI_TEXT);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.root, &["add", "-A"]);
     home.git(&home.root, &["commit", "-qm", "seed"]);
     home

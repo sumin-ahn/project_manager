@@ -164,7 +164,6 @@ pub mod worktree_status;
 #[cfg(unix)]
 mod unix_sys;
 pub mod user_home;
-pub mod upstream_git;
 pub mod update;
 pub mod update_apply;
 pub mod update_manifest;

@@ -162,10 +162,8 @@ impl ReviewFlow {
     pub fn new(tag: &str) -> ReviewFlow {
         let flow = Flow::pool(tag);
         std::fs::write(flow.tree.join("x.py"), "x = 2\n").unwrap();
-        let home = flow.tmp.join("userhome");
-        std::fs::create_dir_all(&home).unwrap();
+        // HOME 은 `Flow` 환경의 시험 git 홈(`copy_flow::GIT_HOME`, 그 `.gitconfig` 가 시험 git 설정)이다.
         let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = flow.env.iter().map(|(k, v)| (k.to_os_string(), v.to_os_string())).collect();
-        pairs.push(("HOME".into(), home.into_os_string()));
         // 하네스 자식 환경의 Windows 필수 키(제품 목록 그대로)를 부모 환경에서 넘긴다. 없는 키(POSIX)는 넘기지 않는다.
         for key in REQUIRED_CHILD_ENV_KEYS_WINDOWS {
             if !pairs.iter().any(|(name, _)| name.eq_ignore_ascii_case(key)) {
@@ -568,7 +566,7 @@ mod tests {
         let spec = &ran.specs[0];
         assert_eq!(crate::paths::display(spec.cwd.as_deref().unwrap()), crate::paths::display(&home.slot()));
         let home_value = crate::harness::delegate_fixture::env_value(&spec.env, "HOME").unwrap();
-        assert_eq!(home_value, crate::paths::display(&home.flow.tmp.join("userhome")));
+        assert_eq!(home_value, crate::paths::display(&home.flow.tmp.join(copy_flow::GIT_HOME)));
         assert_eq!(spec.argv[0], "codex");
         assert!(ran.err.contains(&format!("[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널과 같은 공용 함수(pm_delegate.build_env)", crate::paths::display(&home.slot()))), "{}", ran.err);
     }

@@ -94,7 +94,8 @@ fn git_wrapper(dir: &Path, log: &Path) {
 
 fn git_checkout(tmp: &common::Tmp, dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    common::git(tmp, dir, &["init", "-q", "-b", "main"]);
+    common::git(tmp, dir, &["init", "-q"]);
+    common::git(tmp, dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
 }
 
 #[test]

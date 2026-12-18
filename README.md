@@ -7,6 +7,10 @@ harness-neutral PM 운영 프레임워크다.
 실행 환경은 **Python 3.11 이상**이 필요하다(`tomllib` 표준 라이브러리가 지배 제약). opencode 하네스는
 **opencode 2.3.0 이상**(npm 패키지 `@opencode/cli`)이 필요하다(설치는 [`templates/opencode/README.md`](templates/opencode/README.md)).
 
+v2.0.0 엔진(`pm` 실행 파일)은 **git 2.25.1 이상**에서 돈다. 지원 OS 는 엔진이 Ubuntu 20.04 이상과 Windows,
+관리자 앱이 Ubuntu 22.04 이상과 Windows 이며 macOS 판은 내지 않는다. 작업 폴더의 폴더 제한(`--folders`)만
+git 2.36 이상이 필요하다.
+
 LLM 으로 하루짜리 수정은 쉽게 끝난다. 문제는 며칠짜리 프로젝트다. 세션이 compaction 되고,
 어제의 결정이 사라지고, 여러 에이전트가 같은 파일을 고치며, 만든 주체가 스스로 검토한다.
 이 프레임워크는 그 문제를 더 긴 프롬프트가 아니라 파일로 남는 운영 구조로 푼다.

@@ -18,7 +18,8 @@ fn claude_home(tag: &str) -> SlotHome {
     let home = SlotHome::new(tag, Layout::A);
     std::fs::write(home.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
     std::fs::write(home.home.join(RECEIPT), "{\"schema\": 2, \"harnesses\": [\"claude\"]}\n").unwrap();
-    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["init", "-q"]);
+    home.git(&home.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.home, &["add", "-A"]);
     home.git(&home.home, &["commit", "-q", "-m", "home"]);
     home

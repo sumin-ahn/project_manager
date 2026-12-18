@@ -46,7 +46,8 @@ fn status_tail(home: &SlotHome) -> String {
 /// 홈 뿌리를 git 저장소로(부트스트랩 시험).
 fn home_git(home: &SlotHome) {
     std::fs::write(home.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
-    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["init", "-q"]);
+    home.git(&home.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.home, &["add", "-A"]);
     home.git(&home.home, &["commit", "-q", "-m", "home init"]);
 }

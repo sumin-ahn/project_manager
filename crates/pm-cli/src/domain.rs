@@ -488,7 +488,7 @@ mod tests {
         let env = pm_infra::env::Env::from_pairs([
             ("PATH", std::env::var_os("PATH").unwrap_or_default()),
             ("GIT_CEILING_DIRECTORIES", std::env::temp_dir().into_os_string()),
-            ("GIT_CONFIG_GLOBAL", std::ffi::OsString::from(if cfg!(windows) { "NUL" } else { "/dev/null" })),
+            ("HOME", root.join("no-gitconfig").into_os_string()),
             ("GIT_CONFIG_NOSYSTEM", std::ffi::OsString::from("1")),
         ]);
         let sink = || pm_infra::out::Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: pm_infra::out::Encoding::Utf8 };

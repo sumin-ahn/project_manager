@@ -361,7 +361,7 @@ pub(crate) mod slot_fixture {
     //! 슬롯 git 시험의 실제 저장소 — 격리 git 설정, 원본(폴더 이름에 공백·한글, submodule 둘), `.repos/R.git` bare, 슬롯
     //! `work/R_1`. 호출 기록 실행기와 고정 시계도 둔다. 임시 폴더는 시험이 실패해도 `TempDir` 가 지운다.
     use super::*;
-    use crate::board_git::testhome::{captured, hermetic_env, sh, Memory, PlainDir};
+    use crate::board_git::testhome::{captured, hermetic_env, sh, Memory, PlainDir, GIT_HOME};
     use crate::clock::{Clock, UtcInstant};
     use crate::git::{ChildStreams, RealGit};
     use crate::out::Out;
@@ -479,18 +479,17 @@ pub(crate) mod slot_fixture {
     pub const SUBMODULES: [&str; 2] = ["vendor/sub", "libs/한 글"];
     pub const SLOT: &str = "work/R_1";
 
-    /// 시험 환경 표 — 격리 git 설정에 더해 로컬 경로 submodule(`protocol.file.allow`)과 긴 경로(`core.longpaths`)를 git 설정
-    /// 환경 변수로 준다. 커밋 시각은 고정이다.
+    /// 시험 환경 표 — 격리 git 설정에 더해 로컬 경로 submodule(`protocol.file.allow`)과 긴 경로(`core.longpaths`)를 시험 홈의
+    /// `.gitconfig` 에 적는다(엔진이 띄우는 git 도 받아야 해 `-c` 로는 줄 수 없다). 커밋 시각은 고정이다.
     pub fn slot_env(dir: &Path) -> Env {
         let base = hermetic_env(dir);
+        let config = dir.join(GIT_HOME).join(".gitconfig");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[protocol \"file\"]\n\tallow = always\n[core]\n\tlongpaths = true\n");
+        std::fs::write(&config, text).unwrap();
         let mut pairs: Vec<(OsString, OsString)> =
             base.iter().map(|(name, value)| (name.to_os_string(), value.to_os_string())).collect();
-        let extra: [(&str, &str); 9] = [
-            ("GIT_CONFIG_COUNT", "2"),
-            ("GIT_CONFIG_KEY_0", "protocol.file.allow"),
-            ("GIT_CONFIG_VALUE_0", "always"),
-            ("GIT_CONFIG_KEY_1", "core.longpaths"),
-            ("GIT_CONFIG_VALUE_1", "true"),
+        let extra: [(&str, &str); 4] = [
             ("GIT_AUTHOR_DATE", "2026-12-10T00:00:00+00:00"),
             ("GIT_COMMITTER_DATE", "2026-12-10T00:00:00+00:00"),
             ("PM_GIT_TIMEOUT", ""),
@@ -521,13 +520,15 @@ pub(crate) mod slot_fixture {
             let env = slot_env(dir.path());
             let sub = dir.path().join("suborigin");
             std::fs::create_dir_all(&sub).unwrap();
-            sh(&env, &sub, &["init", "-q", "-b", "main"]);
+            sh(&env, &sub, &["init", "-q"]);
+            sh(&env, &sub, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             std::fs::write(sub.join("s.txt"), "s\n").unwrap();
             sh(&env, &sub, &["add", "-A"]);
             sh(&env, &sub, &["commit", "-q", "-m", "sub init"]);
             let origin = dir.path().join("origin");
             std::fs::create_dir_all(&origin).unwrap();
-            sh(&env, &origin, &["init", "-q", "-b", "main"]);
+            sh(&env, &origin, &["init", "-q"]);
+            sh(&env, &origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             for rel in ORIGIN_FILES {
                 let path = origin.join(rel);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();

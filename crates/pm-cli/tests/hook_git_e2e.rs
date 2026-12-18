@@ -259,7 +259,8 @@ fn embedded_home_is_verified_with_its_own_row() {
     let bin = home.join(".project_manager/bin");
     std::fs::create_dir_all(&bin).unwrap();
     common::fake_exec::copy_executable(Path::new(env!("CARGO_BIN_EXE_pm")), &bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX)));
-    s.git(&home, &["init", "-q", "-b", "main"]);
+    s.git(&home, &["init", "-q"]);
+    s.git(&home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     s.ok(&["board", "init"]);
     s.git(&home, &["add", "-A"]);
     s.git(&home, &["commit", "-q", "-m", "home"]);

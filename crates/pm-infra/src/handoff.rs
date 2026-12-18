@@ -835,7 +835,8 @@ pub(crate) mod testhome {
             let env = quiet_env(dir.path());
             let origin = dir.path().join("code-origin");
             std::fs::create_dir_all(&origin).unwrap();
-            sh(&env, &origin, &["init", "-q", "-b", "main"]);
+            sh(&env, &origin, &["init", "-q"]);
+            sh(&env, &origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             std::fs::write(origin.join("top.txt"), "top\n").unwrap();
             sh(&env, &origin, &["add", "-A"]);
             sh(&env, &origin, &["commit", "-q", "-m", "init"]);
@@ -850,7 +851,8 @@ pub(crate) mod testhome {
             let slot = slot_path(&home, SLOT);
             sh(&env, dir.path(), &["clone", "-q", &display(&origin), &display(&slot)]);
             sh(&env, &slot, &["checkout", "-q", "-b", TASK]);
-            sh(&env, &root, &["init", "-q", "-b", "main"]);
+            sh(&env, &root, &["init", "-q"]);
+            sh(&env, &root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             sh(&env, &root, &["add", "-A"]);
             sh(&env, &root, &["commit", "-q", "-m", "home"]);
             let fixture = HandoffHome { _dir: dir, env, home, slot };

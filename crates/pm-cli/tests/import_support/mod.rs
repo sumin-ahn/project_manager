@@ -251,7 +251,8 @@ impl Lab {
     pub fn repo(&self, name: &str) -> PathBuf {
         let path = self.at(name);
         std::fs::create_dir_all(&path).unwrap();
-        git(&self.tmp, &path, &["init", "-q", "-b", "main"]);
+        git(&self.tmp, &path, &["init", "-q"]);
+        git(&self.tmp, &path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         path
     }
 

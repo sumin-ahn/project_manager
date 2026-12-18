@@ -451,7 +451,8 @@ const SUBDIR_ABSENT: [&str; 2] = ["wiki/definitely-missing.md", "lib/definitely-
 /// Python 픽스처(`init_git_repo`)와 같이 홈도 git 저장소로 둔다 — 하위 폴더 인용의 꼬리 색인이 홈 파일 목록을 git 으로 읽는다.
 fn content_home(tag: &str) -> Home {
     let home = board_home(tag, STUB_TEMPLATE);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home
 }
 
@@ -1126,7 +1127,8 @@ fn t0930_promote_binding_task_draft_without_workspace() {
 fn t0930_promote_binding_legacy_local_operations() {
     let home = inline_home("dc-legacy");
     template(&home, STUB_TEMPLATE);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.write("home.txt", "home\n");
     home.git(&home.root, &["add", "--", "home.txt"]);
     home.git(&home.root, &["commit", "-qm", "home seed"]);
@@ -1226,7 +1228,8 @@ fn split_home(tag: &str) -> Home {
     template(&home, FILLED_TEMPLATE);
     home.git(&home.board_root, &["add", "-A"]);
     home.git(&home.board_root, &["commit", "-qm", "template"]);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.write("home.txt", "home\n");
     home.git(&home.root, &["add", "--", "home.txt"]);
     home.git(&home.root, &["commit", "-qm", "home seed"]);
@@ -1321,7 +1324,8 @@ fn t0929_selected_tree_failure_before_writes() {
             "ambiguous" => argv.truncate(4),
             "head" => {
                 std::fs::remove_dir_all(slot.join(".git")).unwrap();
-                home.git(&slot, &["init", "-q", "-b", "task/main"]);
+                home.git(&slot, &["init", "-q"]);
+                home.git(&slot, &["symbolic-ref", "HEAD", "refs/heads/task/main"]);
             }
             "branch" => {
                 home.git(&slot, &["checkout", "-q", "--detach"]);

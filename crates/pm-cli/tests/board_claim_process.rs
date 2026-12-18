@@ -49,13 +49,13 @@ fn work_dir(tag: &str) -> WorkDir {
     WorkDir(dir)
 }
 
-/// 작업 폴더 안 git 설정(이름·기본 브랜치·줄 끝 그대로)과 git 탐색 경계.
+/// 작업 폴더 안 git 설정(이름·줄 끝 그대로, 홈 `git-home` 의 `.gitconfig`)과 git 탐색 경계.
 fn git_variables(dir: &Path) -> Vec<(String, String)> {
-    let config = dir.join("gitconfig");
-    std::fs::write(&config, "[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n")
-        .unwrap();
+    let git_home = dir.join("git-home");
+    std::fs::create_dir_all(&git_home).unwrap();
+    std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
     vec![
-        ("GIT_CONFIG_GLOBAL".into(), config.to_string_lossy().into_owned()),
+        ("HOME".into(), git_home.to_string_lossy().into_owned()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("GIT_CEILING_DIRECTORIES".into(), dir.to_string_lossy().into_owned()),
     ]
@@ -68,6 +68,7 @@ fn git(vars: &[(String, String)], cwd: &Path, args: &[&str]) -> String {
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("XDG_CONFIG_HOME")
         .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .output()
@@ -79,9 +80,12 @@ fn git(vars: &[(String, String)], cwd: &Path, args: &[&str]) -> String {
 /// bare 원격과 티켓 하나를 담은 처음 커밋.
 fn remote(dir: &Path, vars: &[(String, String)]) -> PathBuf {
     let bare = dir.join("remote.git");
-    git(vars, dir, &["init", "-q", "--bare", "-b", "main", &bare.to_string_lossy()]);
+    git(vars, dir, &["init", "-q", "--bare", &bare.to_string_lossy()]);
+    git(vars, dir, &["--git-dir", &bare.to_string_lossy(), "symbolic-ref", "HEAD", "refs/heads/main"]);
     let seed = dir.join("seed");
     git(vars, dir, &["clone", "-q", &bare.to_string_lossy(), &seed.to_string_lossy()]);
+    // 빈 저장소를 받은 clone 의 가지: git 2.31 미만은 원격 HEAD 를 받지 않아 master 로 시작한다.
+    git(vars, &seed, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     std::fs::create_dir_all(seed.join("tickets/open")).unwrap();
     std::fs::write(seed.join("tickets/open/T-0001-a.md"), TICKET_TEXT).unwrap();
     std::fs::write(seed.join("areas.md"), "| prefix | 영역 |\n").unwrap();
@@ -102,7 +106,8 @@ fn clone_home(dir: &Path, vars: &[(String, String)], bare: &Path, name: &str) ->
     // 홈마다 다른 사용자 — 같은 사용자·같은 초의 claim 커밋은 바이트가 같아 두 push 가 모두 성공한다(같은 주인의 같은 claim).
     std::fs::write(home.join(".project_manager/local.conf"), format!("identity.user={name}\n")).unwrap();
     let slot = home.join("work/code_1");
-    git(vars, dir, &["init", "-q", "-b", TASK, &slot.to_string_lossy()]);
+    git(vars, dir, &["init", "-q", &slot.to_string_lossy()]);
+    git(vars, &slot, &["symbolic-ref", "HEAD", &format!("refs/heads/{TASK}")]);
     git(vars, &slot, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let board = home.join(".project_manager/board");
     git(vars, dir, &["clone", "-q", &bare.to_string_lossy(), &board.to_string_lossy()]);

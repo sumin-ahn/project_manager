@@ -52,7 +52,6 @@ fn show(home: &Path) -> Run {
         .current_dir(home)
         .env_remove("PM_SESSION_NAME")
         .env_remove("CLAUDE_SESSION_NAME")
-        .env("GIT_CONFIG_GLOBAL", home.join("no-gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
         .output()

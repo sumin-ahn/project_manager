@@ -76,16 +76,20 @@ fn isolated_env(dir: &Path) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) && !["LC_ALL", "LANGUAGE", "TZ"].contains(&upper.as_str())
+            !INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+                && !["LC_ALL", "LANGUAGE", "TZ", "HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
         })
         .collect();
-    let config = dir.join("gitconfig");
+    // 시험 git 설정은 홈(`dir/git-home`)의 `.gitconfig` 다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를 읽지 않는다).
+    let git_home = dir.join("git-home");
+    std::fs::create_dir_all(&git_home).unwrap();
+    let config = git_home.join(".gitconfig");
     std::fs::write(
         &config,
-        "[user]\n\tname = alice\n\temail = alice@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[protocol \"file\"]\n\tallow = always\n",
+        "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[protocol \"file\"]\n\tallow = always\n",
     )
     .unwrap();
-    pairs.push(("GIT_CONFIG_GLOBAL".into(), config.into_os_string()));
+    pairs.push(("HOME".into(), git_home.into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
     pairs.push(("LC_ALL".into(), "C".into()));
@@ -184,7 +188,8 @@ impl Rig {
     /// Python `_init_repo` — 파일 하나, 커밋 하나, 브랜치 main.
     fn init_repo(&self, path: &Path) -> PathBuf {
         std::fs::create_dir_all(path).unwrap();
-        self.git(path, &["init", "-q", "-b", "main"]);
+        self.git(path, &["init", "-q"]);
+        self.git(path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(path.join("README.md"), "seed\n").unwrap();
         self.git(path, &["add", "README.md"]);
         self.git(path, &["commit", "-q", "-m", "seed"]);
@@ -1397,12 +1402,14 @@ impl Rig {
         let sub = self.root.join("sub-origin");
         if with_submodules {
             std::fs::create_dir_all(&sub).unwrap();
-            self.git(&sub, &["init", "-q", "-b", "main"]);
+            self.git(&sub, &["init", "-q"]);
+            self.git(&sub, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             self.commit(&sub, "lib.txt", "lib");
         }
         let origin = self.root.join("A-origin");
         std::fs::create_dir_all(&origin).unwrap();
-        self.git(&origin, &["init", "-q", "-b", "main"]);
+        self.git(&origin, &["init", "-q"]);
+        self.git(&origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         for (relative, text) in ORIGIN_FILES {
             let path = origin.join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

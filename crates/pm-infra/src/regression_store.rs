@@ -184,7 +184,8 @@ mod tests {
         }
         let worktree = dir.path().join("wt");
         std::fs::create_dir_all(&worktree).unwrap();
-        sh(&env, &worktree, &["init", "-q", "-b", "main"]);
+        sh(&env, &worktree, &["init", "-q"]);
+        sh(&env, &worktree, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         if with_hooks_path {
             sh(&env, &worktree, &["config", "core.hooksPath", &display(&hooks)]);
         }

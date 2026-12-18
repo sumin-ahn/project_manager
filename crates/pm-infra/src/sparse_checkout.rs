@@ -208,7 +208,8 @@ mod tests {
         let home = SlotHome::bare_only();
         let repo = home.home.root.join("work/q");
         std::fs::create_dir_all(&repo).unwrap();
-        home.git(&repo, &["init", "-q", "-b", "main"]);
+        home.git(&repo, &["init", "-q"]);
+        home.git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let names = ["quo\"te", "back\\slash", "tab\there", "한 글"];
         for name in names {
             std::fs::create_dir_all(repo.join(name)).unwrap();

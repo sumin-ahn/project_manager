@@ -99,3 +99,69 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend -p pm-manager-model
+  ubuntu-20-04:
+    # 엔진의 Ubuntu 20.04 지원 확인(git 2.25.1, curl 7.68). 호스트 러너에 20.04 가 없어 컨테이너에서 돈다. 시험은 루트가 아닌
+    # 사용자로 돈다(루트는 권한 거부 시험을 지나친다). 두 판 대조와 Python 시험은 돌리지 않는다(20.04 의 Python 은 3.8 이다).
+    # 건너뛰는 시험은 이 git 판에 없는 기능의 시험뿐이고, 건너뛸지는 실제 `git --version` 으로 정한다.
+    name: ubuntu-20.04
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: system packages
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev tzdata procps
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: tool versions and test user
+        run: |
+          git --version
+          curl --version | head -n 1
+          useradd --create-home tester
+          chown -R tester "$GITHUB_WORKSPACE"
+          runuser -u tester -- env HOME=/home/tester sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
+      - name: skip list from git version
+        # 폴더 제한(`sparse-checkout set --cone`)은 git 2.36, SHA-256 저장소(`init --object-format`)는 git 2.29 부터다. 이 판보다 낮은
+        # git 에서만 그 시험을 이름으로 하나씩 뺀다(이름이 바뀌어 빗나가면 그 시험이 실패해 드러난다).
+        run: |
+          version=$(git --version | sed -n 's/^git version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+          test -n "$version" || { echo "git 판을 읽지 못했다: $(git --version)"; exit 1; }
+          below() { [ "$(printf '%s\n%s\n' "$1" "$version" | sort -V | head -n 1)" != "$1" ]; }
+          : > "$RUNNER_TEMP/skip.txt"
+          if below 2.36.0; then
+            for name in \
+              config_slots::tests::alloc_leases_the_lowest_idle_slot \
+              config_slots::tests::worktree_add_task_readonly_and_folders \
+              config_status::tests::folders_in_json_and_text \
+              sparse_checkout::tests::sparse_list_decodes_real_c_quoting \
+              sparse_checkout::tests::sparse_slot_follows_measured_calls_and_end_state \
+              slot_ops_real_git::alloc_folders_restrict_and_plain_alloc_restores \
+              slot_ops_real_git::alloc_folder_validation_precedes_any_change \
+              slot_ops_real_git::alloc_initializes_submodules_in_the_folders_it_checks_out \
+              slot_ops_real_git::alloc_refuses_to_change_folders_of_a_dirty_slot \
+              slot_ops_real_git::create_slot_with_folders_checks_out_only_the_cone \
+              slot_ops_real_git::dirty_sparse_slot_refuses_disable_and_keeps_released_folders \
+              slot_ops_real_git::folder_limit_stays_in_its_slot \
+              slot_ops_real_git::hand_widening_is_judged_like_any_empty_submodule \
+              slot_ops_real_git::populated_inactive_detached_submodule_is_preserved \
+              slot_ops_real_git::populated_inactive_submodule_keeps_its_dev_work \
+              slot_ops_real_git::slot_git_status_reports_the_folders_git_holds \
+              slot_ops_real_git::submodules_outside_the_folders_are_neither_initialized_nor_reported; do
+              echo "--skip $name" >> "$RUNNER_TEMP/skip.txt"
+            done
+          fi
+          if below 2.29.0; then
+            for name in \
+              doc_staleness::tests::sha256_repo_head_tree_judgment \
+              doc_git_equivalence::sha256_repository_answers_equal_per_document_git; do
+              echo "--skip $name" >> "$RUNNER_TEMP/skip.txt"
+            done
+          fi
+          echo "git $version 에서 건너뛰는 시험 $(wc -l < "$RUNNER_TEMP/skip.txt")개:"
+          cat "$RUNNER_TEMP/skip.txt"
+      - name: engine tests
+        run: >-
+          runuser -u tester -- env HOME=/home/tester PATH="/home/tester/.cargo/bin:$PATH" SKIP="$(cat "$RUNNER_TEMP/skip.txt")"
+          sh -c 'cd "$GITHUB_WORKSPACE" && rustup toolchain install && cargo test --workspace --locked --no-fail-fast -- $SKIP'

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// 그 저장소(작업 폴더)에서 git 이 푼 절대 경로.
 fn git_path(tmp: &Tmp, dir: &Path, name: &str) -> PathBuf {
-    PathBuf::from(common::git(tmp, dir, &["rev-parse", "--path-format=absolute", "--git-path", name]).trim_end())
+    dir.join(common::git(tmp, dir, &["rev-parse", "--git-path", name]).trim_end())
 }
 
 /// 감시 목록을 내고 모든 경로가 있는지 본다.
@@ -42,12 +42,14 @@ fn watched_files_cover_a_new_loose_ref() {
     let tmp = Tmp::new("build-identity");
     // `build.rs` 의 git 은 이 시험 프로세스 환경을 물려받는다 — 사용자 전역 설정을 읽지 않고 시험 폴더 위로 올라가지 않게 둔다(이 시험
     // 파일의 시험은 이것 하나라 다른 스레드가 환경을 읽지 않는다).
-    std::env::set_var("GIT_CONFIG_GLOBAL", tmp.gitconfig());
+    std::env::set_var("HOME", tmp.gitconfig().parent().unwrap());
+    std::env::remove_var("XDG_CONFIG_HOME");
     std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     std::env::set_var("GIT_CEILING_DIRECTORIES", tmp.ceiling());
     let repo = tmp.0.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    common::git(&tmp, &repo, &["init", "-q", "-b", "main"]);
+    common::git(&tmp, &repo, &["init", "-q"]);
+    common::git(&tmp, &repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     commit(&tmp, &repo, "first");
 
     // 가지 ref 파일이 있으면 그 파일 자신을 낸다.

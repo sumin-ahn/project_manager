@@ -242,8 +242,8 @@ mod tests {
         let git = kit.git();
         assert_eq!(split(&kit, &git, &["src/mod/**"], &"a".repeat(40)), (vec![], vec![], vec![]));
         let (kit, pin) = module_repo(false);
-        let mut history = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "log"];
-        history.extend(["--no-color", "--no-renames", "--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
+        let mut history = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "-c", "diff.relative=false", "log"];
+        history.extend(["--no-color", "--no-renames", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
         history.extend([pm_core::git_history::BATCH_LOG_FORMAT, "--skip=0", "--max-count=256", "HEAD"]);
         let failing = ScriptedGit::new()
             .answer(&history, || ok(128, "", "fatal: bad object"))
@@ -401,7 +401,8 @@ mod tests {
     #[test]
     fn sha256_repo_head_tree_judgment() {
         let kit = Kit::bare();
-        kit.sh(kit.root(), &["init", "-q", "-b", "main", "--object-format=sha256"]);
+        kit.sh(kit.root(), &["init", "-q", "--object-format=sha256"]);
+        kit.sh(kit.root(), &["symbolic-ref", "HEAD", "refs/heads/main"]);
         kit.write("src/committed.py", "x\n");
         let pin = kit.commit(kit.root(), "init");
         assert_eq!(pin.len(), 64);
@@ -592,8 +593,8 @@ mod tests {
     }
 
     fn history_head_argv() -> Vec<&'static str> {
-        let mut argv = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "log", "--no-color", "--no-renames"];
-        argv.extend(["--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
+        let mut argv = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "-c", "diff.relative=false", "log"];
+        argv.extend(["--no-color", "--no-renames", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
         argv.extend([pm_core::git_history::BATCH_LOG_FORMAT, "--skip=0", "--max-count=256", "HEAD"]);
         argv
     }

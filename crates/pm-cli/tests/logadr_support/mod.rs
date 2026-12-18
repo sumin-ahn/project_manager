@@ -147,7 +147,8 @@ impl LHome {
 
     /// 홈 뿌리를 git 저장소로(커밋 하나).
     pub fn git_init(&self) -> String {
-        git(&self.tmp, &self.root, &["init", "-q", "-b", "main"]);
+        git(&self.tmp, &self.root, &["init", "-q"]);
+        git(&self.tmp, &self.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         self.commit("init")
     }
 

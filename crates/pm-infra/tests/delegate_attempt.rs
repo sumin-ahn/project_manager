@@ -237,13 +237,15 @@ impl Home {
 /// 이 시험 부모 환경 — 가짜 하네스 폴더를 PATH 맨 앞에 두고, 허용 목록 밖 키(`FOO_API_KEY`, `GIT_DIR`)를 일부러 둔다. git 은 격리한
 /// 설정 파일만 읽는다. Windows 는 cmd.exe 가 요구하는 키를 이 프로세스 환경에서 가져온다.
 fn child_parent_env(dir: &Path, bin: &Path, knobs: &[(&str, &str)]) -> Env {
-    let config = dir.join("gitconfig");
-    std::fs::write(&config, "[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n").unwrap();
+    // 시험 git 설정은 홈(`dir/user`)의 `.gitconfig` 다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를 읽지 않는다).
+    let user_home = dir.join("user");
+    std::fs::create_dir_all(&user_home).unwrap();
+    std::fs::write(user_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n").unwrap();
     let mut pairs: Vec<(OsString, OsString)> = Vec::new();
     if cfg!(windows) {
         for (name, value) in std::env::vars_os() {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            if !upper.starts_with("GIT_") && !upper.starts_with("PM_") && upper != "PATH" {
+            if !upper.starts_with("GIT_") && !upper.starts_with("PM_") && !["PATH", "HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str()) {
                 pairs.push((name, value));
             }
         }
@@ -251,12 +253,11 @@ fn child_parent_env(dir: &Path, bin: &Path, knobs: &[(&str, &str)]) -> Env {
         pairs.push(("PATH".into(), joined));
     } else {
         pairs.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()).into()));
-        pairs.push(("HOME".into(), dir.join("user").into_os_string()));
         pairs.push(("LANG".into(), "C.UTF-8".into()));
         pairs.push(("TMPDIR".into(), dir.join("tmp").into_os_string()));
     }
     pairs.push(("FOO_API_KEY".into(), "not-for-children".into()));
-    pairs.push(("GIT_CONFIG_GLOBAL".into(), config.into_os_string()));
+    pairs.push(("HOME".into(), user_home.into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
     pairs.extend(knobs.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))));

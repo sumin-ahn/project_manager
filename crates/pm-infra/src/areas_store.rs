@@ -513,8 +513,10 @@ mod tests {
         assert!(matches!(self_repo_git(&git, &plain_home).unwrap_err(), HomeGitError::NotRepository { .. }));
         let repo = base.join("repo");
         let repo_home = home_in(&repo);
-        let init = git.run(&repo, &["init", "-q", "-b", "main"], &[], None).unwrap();
-        assert_eq!(init.code, 0, "{init:?}");
+        for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"]] {
+            let init = git.run(&repo, args, &[], None).unwrap();
+            assert_eq!(init.code, 0, "{init:?}");
+        }
         assert_eq!(self_repo_git(&git, &repo_home).unwrap(), display(&repo));
         assert_eq!(self_repo_coordinates(&git, &repo_home).unwrap(), Some((display(&repo), "main".into())));
         let nested = home_in(&repo.join("inner"));
@@ -594,9 +596,13 @@ mod tests {
 
     /// 사용자·시스템 git 설정과 시험 폴더 위의 저장소(슬롯)를 읽지 않는 환경 표.
     fn hermetic_env(dir: &Path) -> crate::env::Env {
-        let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> =
-            std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")).collect();
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), dir.join("no-gitconfig").into_os_string()));
+        let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+            .filter(|(name, _)| {
+                let upper = name.to_string_lossy().to_ascii_uppercase();
+                !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
+            })
+            .collect();
+        pairs.push(("HOME".into(), dir.join("no-gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
         crate::env::Env::from_pairs(pairs)

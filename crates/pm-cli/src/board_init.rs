@@ -508,7 +508,7 @@ mod tests {
         let (_, out, _) = init(&home, &args());
         assert!(out.contains("| area_owner=conf-user |"), "{out}");
         let other = self::home();
-        std::fs::write(other.root.join("gitconfig"), "[init]\n\tdefaultBranch = main\n").unwrap();
+        std::fs::write(other.root.join("user-home").join(".gitconfig"), "").unwrap();
         let (code, out, _) = init(&other, &args());
         assert_eq!(code, "0");
         assert!(out.contains("| area_owner=(미상 — local.conf identity.user= / git user.email 미설정) |"), "{out}");
@@ -538,7 +538,8 @@ mod tests {
         }
         let nested = TestHome::new();
         nested.write(".project_manager/wiki/pm_state.template.md", TEMPLATE);
-        nested.git(&nested.root, &["init", "-q", "-b", "main"]);
+        nested.git(&nested.root, &["init", "-q"]);
+        nested.git(&nested.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let (code, _, _) = init(&nested, &args());
         assert!(code.starts_with("거절: [중단] PM 홈이 자기 git 저장소의 최상위가 아닙니다") || code.starts_with("거절: [중단] "), "{code}");
         assert!(!nested.path(AREAS).exists() && !nested.path(LOCAL_CONF).exists());

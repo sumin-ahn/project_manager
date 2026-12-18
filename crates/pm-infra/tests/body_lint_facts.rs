@@ -40,17 +40,18 @@ impl Fixture {
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("bodylint-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        let config = base.join("gitconfig");
-        std::fs::write(&config, "[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n").unwrap();
+        let git_home = base.join("git-home");
+        std::fs::create_dir_all(&git_home).unwrap();
+        std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
         // 물려받은 `GIT_` 변수와 지역 설정을 걸러 내고 시험 전용 전역 설정을 쓴다(`board_git::testhome::hermetic_env` 와 같은 꼴).
         let mut pairs: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
             .map(|(name, value)| (name.to_string_lossy().into_owned(), value))
             .filter(|(name, _)| {
                 let upper = name.to_ascii_uppercase();
-                !upper.starts_with("GIT_") && upper != "LC_ALL" && upper != "LANGUAGE"
+                !upper.starts_with("GIT_") && !["LC_ALL", "LANGUAGE", "HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
             })
             .collect();
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), config.into_os_string()));
+        pairs.push(("HOME".into(), git_home.into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), base.clone().into_os_string()));
         pairs.push(("LC_ALL".into(), "C".into()));
@@ -58,7 +59,8 @@ impl Fixture {
         std::fs::create_dir_all(root.join(".project_manager/board/tickets/open")).unwrap();
         std::fs::create_dir_all(root.join(".project_manager/.local")).unwrap();
         let fixture = Fixture { root, env: Env::from_pairs(pairs) };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        fixture.git(&["init", "-q"]);
+        fixture.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         fixture
     }
 
@@ -74,8 +76,10 @@ impl Fixture {
     /// 대여 기록 한 행(`work/demo_1`, repo demo)과 그 폴더(git 작업 폴더).
     fn register_slot(&self) -> PathBuf {
         let slot = self.register_slot_folder();
-        let output = RealGit::new(&self.env).unwrap().run(&slot, &["init", "-q", "-b", "main"], &[], None).unwrap();
-        assert_eq!(output.code, 0, "git init: {}", output.stderr);
+        for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"]] {
+            let output = RealGit::new(&self.env).unwrap().run(&slot, args, &[], None).unwrap();
+            assert_eq!(output.code, 0, "git {args:?}: {}", output.stderr);
+        }
         slot
     }
 

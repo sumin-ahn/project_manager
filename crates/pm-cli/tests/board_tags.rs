@@ -53,7 +53,7 @@ impl Proj {
         let mut cmd = common::pm_command(self.0.parent().unwrap());
         cmd.arg("--home").arg(&self.0).arg("board").arg("list").args(args).current_dir(&self.0);
         cmd.env_remove("CLAUDE_SESSION_NAME").env_remove("PM_SESSION_NAME");
-        cmd.env("GIT_CONFIG_GLOBAL", self.0.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1");
         cmd.env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"));
         let output = cmd.output().unwrap();
         (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap())

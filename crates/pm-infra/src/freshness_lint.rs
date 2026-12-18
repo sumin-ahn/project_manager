@@ -323,7 +323,8 @@ pub(crate) mod testkit {
 
         pub fn init(&self, repo: &Path) {
             std::fs::create_dir_all(repo).unwrap();
-            self.sh(repo, &["init", "-q", "-b", "main"]);
+            self.sh(repo, &["init", "-q"]);
+            self.sh(repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         }
 
         /// 모두 더해 커밋하고 HEAD 를 돌려준다(시각은 커밋마다 1분씩).

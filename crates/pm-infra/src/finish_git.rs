@@ -198,7 +198,8 @@ mod tests {
         let env = hermetic_env(dir.path());
         let repo = dir.path().join("r");
         std::fs::create_dir_all(&repo).unwrap();
-        sh(&env, &repo, &["init", "-q", "-b", "main"]);
+        sh(&env, &repo, &["init", "-q"]);
+        sh(&env, &repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         (dir, env, repo)
     }
 

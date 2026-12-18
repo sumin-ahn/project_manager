@@ -19,7 +19,8 @@ fn home(tag: &str) -> Home {
     ticket(&home, "T-abc-002", "open", "2026-01-01");
     ticket(&home, "T-0001", "done", "2026-01-03");
     home.write(".project_manager/wiki/log/note.md", "참조 T-abc-001, [[T-abc-002]], T-abc-0010 은 다른 ID\n");
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.root, &["add", "-A"]);
     home.git(&home.root, &["commit", "-qm", "init"]);
     home
@@ -82,7 +83,8 @@ fn rename_on_board_git_commits_touched_paths() {
     home.git(&home.board_root, &["add", "-A"]);
     home.git(&home.board_root, &["commit", "-qm", "seed"]);
     home.git(&home.board_root, &["push", "-q"]);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = home.pm(&["prefix", "merge", "abc", "--into", "none"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("board-git 백업 rev"), "{}", run.out);

@@ -888,7 +888,8 @@ mod tests {
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let run = |cwd: &Path, args: &[&str]| assert_eq!(git.run(cwd, args, &[], None).unwrap().code, 0, "{args:?}");
-        run(&home, &["init", "-q", "-b", "main"]);
+        run(&home, &["init", "-q"]);
+        run(&home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         run(&home, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i"]);
         let linked = root.join("linked");
         run(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
@@ -978,11 +979,12 @@ mod tests {
         let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let name = name.to_string_lossy().to_ascii_uppercase();
-                !name.starts_with("GIT_") && name != PROCESS_ONLY
+                !name.starts_with("GIT_") && name != PROCESS_ONLY && name != "XDG_CONFIG_HOME"
             })
             .collect();
+        // 전역 설정 없음: `.gitconfig` 없는 폴더를 홈으로 둔다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를 읽지 않는다).
         let fixed: [(&str, OsString); 7] = [
-            ("GIT_CONFIG_GLOBAL", dir.join("no-gitconfig").into_os_string()),
+            ("HOME", dir.join("no-gitconfig").into_os_string()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_CEILING_DIRECTORIES", dir.as_os_str().to_os_string()),
             ("LC_ALL", "C".into()),
@@ -1011,7 +1013,8 @@ mod tests {
     fn repository(dir: &Path, env: &Env, files: &[(&str, &[u8])]) -> PathBuf {
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        setup_git(env, &repo, &["init", "-q", "-b", "main"]);
+        setup_git(env, &repo, &["init", "-q"]);
+        setup_git(env, &repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         for (name, bytes) in files {
             std::fs::write(repo.join(name), bytes).unwrap();
         }

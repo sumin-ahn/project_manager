@@ -180,7 +180,8 @@ pub(crate) mod testgit {
             let env = quiet_env(dir.path());
             let path = dir.path().join("repo 한글");
             std::fs::create_dir_all(&path).unwrap();
-            sh(&env, &path, &["init", "-q", "-b", "main"]);
+            sh(&env, &path, &["init", "-q"]);
+            sh(&env, &path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             Repo { dir, env, path }
         }
 
@@ -549,7 +550,8 @@ mod tests {
         let make = |name: &str| {
             let path = base.join(name);
             std::fs::create_dir_all(&path).unwrap();
-            crate::board_git::testhome::sh(&repo.env, &path, &["init", "-q", "-b", "main"]);
+            crate::board_git::testhome::sh(&repo.env, &path, &["init", "-q"]);
+            crate::board_git::testhome::sh(&repo.env, &path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             std::fs::write(path.join("f.txt"), "f\n").unwrap();
             crate::board_git::testhome::sh(&repo.env, &path, &["add", "-A"]);
             crate::board_git::testhome::sh(&repo.env, &path, &["commit", "-q", "-m", "init"]);

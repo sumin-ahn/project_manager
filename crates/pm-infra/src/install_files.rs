@@ -1867,7 +1867,7 @@ mod tests {
                 command.env_remove(name);
             }
         }
-        command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", dir.join(".no-global"));
+        command.env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", dir.join(".no-global")).env_remove("XDG_CONFIG_HOME");
         let output = command.output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()

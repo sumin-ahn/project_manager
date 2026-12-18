@@ -5,7 +5,7 @@
 //! `log -1 --format=%cI -- …`, `diff <빈 트리> HEAD`)을 직접 돌린 결과다. 일괄 조회는 첫 조각 크기 1·2·3·256 으로 돌려 답이
 //! 같은지와 저장소 하나에 git 호출이 몇 번인지(호출 목록)를 본다. 같은 비교를 저장소 설정(`.gitmodules ignore=all`,
 //! `log.diffMerges=first-parent`), 하위 폴더 홈, SHA-256 저장소, UTF-8 아닌 이름(Unix), gitlink 와 같은 이름의 파일로도 돈다.
-//! git 은 전역·시스템 설정 없이(`GIT_CONFIG_GLOBAL`·`GIT_CONFIG_NOSYSTEM`), 고정 시간대·로캘로 돈다. 임시 폴더는 실패해도
+//! git 은 전역·시스템 설정 없이(`.gitconfig` 없는 홈·`GIT_CONFIG_NOSYSTEM`), 고정 시간대·로캘로 돈다. 임시 폴더는 실패해도
 //! 지운다(`TempRoot`).
 //!
 //! 기대값의 예외 둘(T-1111 다른 동작): HEAD 트리 질문은 `diff --ignore-submodules=none` 으로 묻는다(다른 동작 4. 기본 설정에서는
@@ -103,11 +103,10 @@ impl Rng {
 }
 
 fn git_env() -> Vec<(&'static str, String)> {
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     vec![
         // 임시 폴더 위로 저장소를 찾지 않는다.
         ("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR").into()),
-        ("GIT_CONFIG_GLOBAL", null.into()),
+        ("HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig").display().to_string()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("TZ", "UTC".into()),
         ("LC_ALL", "C".into()),
@@ -119,7 +118,10 @@ fn git_env() -> Vec<(&'static str, String)> {
 /// 표(`board_git::testhome::hermetic_env` 와 같은 규칙).
 fn clean_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     std::env::vars_os()
-        .filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+        .filter(|(name, _)| {
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
+        })
         .chain(git_env().into_iter().map(|(name, value)| (name.into(), value.into())))
         .collect()
 }
@@ -192,8 +194,10 @@ struct RepoOptions {
 
 fn init(repo: &Path, sha256: bool) {
     std::fs::create_dir_all(repo).unwrap();
-    let format = if sha256 { "--object-format=sha256" } else { "--object-format=sha1" };
-    git(repo, &["init", "-q", "-b", "main", format], None);
+    // sha1 은 기본값이라 옵션을 넘기지 않는다(`--object-format` 은 git 2.29 부터).
+    let format: &[&str] = if sha256 { &["--object-format=sha256"] } else { &[] };
+    git(repo, &[&["init", "-q"][..], format].concat(), None);
+    git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"], None);
 }
 
 /// fast-import 로 이력을 넣고 mark → OID 표를 돌려준다.
@@ -417,6 +421,19 @@ fn subfolder_home_questions_use_the_prefix() {
     // fast-import 는 작업 트리를 만들지 않으므로 하위 폴더가 생기도록 꺼낸다.
     git(&repo, &["checkout", "-q", "-f", "main"], None);
     let kinds = compare(&repo.join("src"), &pins_of(&main), &SUBFOLDER_GLOBS, &FEW_CHUNK_SIZES, "하위 폴더");
+    assert!(kinds[0] > 3 && kinds[1] > 3, "{kinds:?}");
+}
+
+/// 저장소 설정 `diff.relative=true` 여도 하위 폴더에서 부른 질문의 답은 문서별 git 과 같다(일괄 조회가 그 설정을 끈다. git 2.28
+/// 미만에는 그 설정이 없다).
+#[test]
+fn diff_relative_setting_does_not_change_subfolder_answers() {
+    let root = TempRoot::new("relative");
+    let repo = root.0.join("repo");
+    let (main, _) = build_repository(&repo, RepoOptions { commits: SMALL_COMMITS, ..RepoOptions::default() });
+    git(&repo, &["checkout", "-q", "-f", "main"], None);
+    git(&repo, &["config", "diff.relative", "true"], None);
+    let kinds = compare(&repo.join("src"), &pins_of(&main), &SUBFOLDER_GLOBS, &FEW_CHUNK_SIZES, "diff.relative");
     assert!(kinds[0] > 3 && kinds[1] > 3, "{kinds:?}");
 }
 

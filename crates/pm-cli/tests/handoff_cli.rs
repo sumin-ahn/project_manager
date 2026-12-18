@@ -116,7 +116,8 @@ impl H {
         h.s.git(&board, &["push", "-q"]);
         let root = h.root().to_path_buf();
         let remote = h.s.git(&board, &["remote", "get-url", "origin"]);
-        h.s.git(&root, &["init", "-q", "-b", "main"]);
+        h.s.git(&root, &["init", "-q"]);
+        h.s.git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         h.s.git(&root, &["submodule", "add", "-q", remote.trim(), ".project_manager/board"]);
         h.s.git(&root, &["add", "-A"]);
         h.s.git(&root, &["commit", "-q", "-m", "home"]);
