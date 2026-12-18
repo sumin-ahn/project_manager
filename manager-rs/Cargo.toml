@@ -31,6 +31,9 @@ gloo-net = { version = "0.8", default-features = false, features = ["http", "jso
 gloo-timers = { version = "0.3", features = ["futures"] }
 console_error_panic_hook = "0.1"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = "z"
 lto = true

@@ -39,6 +39,32 @@ pub enum Mode {
     Smoke,
 }
 
+/// 창 닫기 요청의 처리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseStep {
+    /// 창 실행: 닫기 0 으로 끝낸다.
+    Exit,
+    /// 창 확인 실행에서 결과보다 먼저 온 닫기: 실패 결과(`SmokeOutcome::WindowClosed`)로 끝낸다.
+    Fail,
+    /// 창 확인 결과가 이미 나와 끝나는 중이다: 그 결과의 종료 코드를 그대로 둔다.
+    Ignore,
+}
+
+fn close_step(mode: Mode, finished: bool) -> CloseStep {
+    match (mode, finished) {
+        (Mode::Open, _) => CloseStep::Exit,
+        (Mode::Smoke, false) => CloseStep::Fail,
+        (Mode::Smoke, true) => CloseStep::Ignore,
+    }
+}
+
+/// 창 확인 결과 한 줄을 표준 출력에 내고 그 코드로 끝낸다. 줄을 쓰지 못하면 `OUTPUT_FAILED_RC`.
+fn finish_smoke(outcome: &SmokeOutcome, webview: &mut Option<wry::WebView>, control_flow: &mut ControlFlow) {
+    let (line, code) = report(outcome);
+    let code = if say(&line).is_ok() { code } else { OUTPUT_FAILED_RC };
+    shutdown(webview, control_flow, code);
+}
+
 /// 이벤트 고리로 넘기는 사건 — 창 확인의 결과(응답 또는 시간 초과) 하나.
 #[derive(Debug)]
 enum UserEvent {
@@ -238,14 +264,33 @@ pub fn run_window(options: &Options, mode: Mode, webview_dir: PathBuf, env: Env)
                     shutdown(&mut webview, control_flow, code);
                 }
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => shutdown(&mut webview, control_flow, CLOSED_RC),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => match close_step(mode, finished) {
+                CloseStep::Exit => shutdown(&mut webview, control_flow, CLOSED_RC),
+                CloseStep::Fail => {
+                    finished = true;
+                    finish_smoke(&SmokeOutcome::WindowClosed, &mut webview, control_flow);
+                }
+                CloseStep::Ignore => {}
+            },
             Event::UserEvent(UserEvent::Smoke(outcome)) if !finished => {
                 finished = true;
-                let (line, code) = report(&outcome);
-                let code = if say(&line).is_ok() { code } else { OUTPUT_FAILED_RC };
-                shutdown(&mut webview, control_flow, code);
+                finish_smoke(&outcome, &mut webview, control_flow);
             }
             _ => {}
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 창 실행의 닫기는 0 으로 끝내고, 창 확인 실행에서 결과보다 먼저 온 닫기는 실패 결과로, 결과가 나온 뒤의 닫기는 그 결과를 바꾸지
+    /// 않는다.
+    #[test]
+    fn a_close_request_ends_the_run_by_its_mode() {
+        assert_eq!(close_step(Mode::Open, false), CloseStep::Exit);
+        assert_eq!(close_step(Mode::Smoke, false), CloseStep::Fail);
+        assert_eq!(close_step(Mode::Smoke, true), CloseStep::Ignore);
+    }
 }

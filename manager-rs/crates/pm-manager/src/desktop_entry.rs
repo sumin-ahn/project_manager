@@ -175,6 +175,13 @@ mod tests {
         }
     }
 
+    /// 실행 파일 경로의 `%` 는 `Exec` 줄에 `%%` 로 적힌다(런처가 짝 없는 `%d` 같은 글을 필드 코드로 읽지 않게).
+    #[test]
+    fn a_percent_in_the_executable_path_is_doubled_in_exec() {
+        let text = entry_text("/opt/50%done/pm-manager", "Project Manager", "/d/pm-manager.png");
+        assert!(text.lines().any(|line| line == "Exec=\"/opt/50%%done/pm-manager\""), "{text}");
+    }
+
     fn read(path: &Path) -> Vec<u8> {
         std::fs::read(path).expect("파일")
     }
