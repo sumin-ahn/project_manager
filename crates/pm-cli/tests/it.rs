@@ -85,6 +85,7 @@ mod prefix_ack;
 mod principles_cli;
 mod relabel_mid_failure;
 mod shipped_hook_commands;
+mod test_file_registration;
 mod update_board;
 mod update_case_fold;
 mod update_check;

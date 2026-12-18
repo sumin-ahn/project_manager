@@ -9,6 +9,7 @@
 
 use crate::args::Options;
 use crate::embedded::FILES;
+use crate::navigation::navigable;
 use crate::output::{say, OUTPUT_FAILED_RC};
 use crate::smoke::{outcome_of, report, SmokeOutcome, SMOKE_TIMEOUT};
 use pm_infra::env::Env;
@@ -177,8 +178,12 @@ fn parent_of(window: &Window) -> Result<ParentHandle, String> {
     Ok(ParentHandle { window: handle, display })
 }
 
-fn build_webview(window: &Window, context: &mut wry::WebContext, url: String) -> Result<wry::WebView, String> {
-    let builder = wry::WebViewBuilder::new_with_web_context(context).with_url(url);
+/// 웹뷰는 서버 주소의 창 손님 주소로 열고, 서버 주소 밖으로 옮겨 가는 최상위 이동과 새 창 요청을 거절한다.
+fn build_webview(window: &Window, context: &mut wry::WebContext, server_url: String) -> Result<wry::WebView, String> {
+    let builder = wry::WebViewBuilder::new_with_web_context(context)
+        .with_url(format!("{server_url}{WINDOW_QUERY}"))
+        .with_navigation_handler(move |url| navigable(&server_url, &url))
+        .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny);
     #[cfg(target_os = "linux")]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -247,7 +252,7 @@ pub fn run_window(options: &Options, mode: Mode, webview_dir: PathBuf, env: Env)
         Err(error) => return stop(&format!("[중단] 창을 만들지 못했다: {error}")),
     }
     let mut context = wry::WebContext::new(Some(webview_dir));
-    let mut webview = match build_webview(&window, &mut context, format!("{}{WINDOW_QUERY}", server.url())) {
+    let mut webview = match build_webview(&window, &mut context, server.url()) {
         Ok(webview) => Some(webview),
         Err(error) => return stop(&format!("[중단] 웹뷰를 만들지 못했다: {error}")),
     };
