@@ -9,8 +9,8 @@ pub const DEFAULT_RELEASE_BASE: &str = "https://github.com/sumin-ahn/project_man
 pub const SUMS_NAME: &str = "SHA256SUMS";
 /// 그 릴리즈 실행 파일의 정체 한 줄(`pm vX.Y.Z (<커밋 40자>)`)을 담은 자산 — `SHA256SUMS` 에는 들지 않는다(T-1167).
 pub const VERSION_NAME: &str = "VERSION";
-/// 자산 이름 셋(Linux x86_64 musl, Windows x86_64, macOS arm64, K10).
-pub const RELEASE_ASSETS: [&str; 3] = ["pm-x86_64-unknown-linux-musl", "pm-x86_64-pc-windows-msvc.exe", "pm-aarch64-apple-darwin"];
+/// 자산 이름 둘(Linux x86_64 musl, Windows x86_64, K10). macOS 는 내지 않는다(사용자 결정 2026-12-16, T-1162).
+pub const RELEASE_ASSETS: [&str; 2] = ["pm-x86_64-unknown-linux-musl", "pm-x86_64-pc-windows-msvc.exe"];
 /// 받는 곳에 쓸 수 있는 글자(영문자·숫자 밖). cmd 본문이 따옴표 없이 써도 안전한 글자만 둔다.
 const RELEASE_PUNCTUATION: &str = "._~/:@+=,-";
 const RELEASE_SCHEMES: [&str; 2] = ["https://", "file://"];
@@ -22,7 +22,6 @@ pub fn release_asset(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("linux", "x86_64") => Some(RELEASE_ASSETS[0]),
         ("windows", "x86_64") => Some(RELEASE_ASSETS[1]),
-        ("macos", "aarch64") => Some(RELEASE_ASSETS[2]),
         _ => None,
     }
 }
@@ -105,8 +104,7 @@ mod tests {
     fn assets_urls_sums_and_release_base() {
         assert_eq!(release_asset("linux", "x86_64"), Some("pm-x86_64-unknown-linux-musl"));
         assert_eq!(release_asset("windows", "x86_64"), Some("pm-x86_64-pc-windows-msvc.exe"));
-        assert_eq!(release_asset("macos", "aarch64"), Some("pm-aarch64-apple-darwin"));
-        for (os, arch) in [("linux", "aarch64"), ("macos", "x86_64"), ("windows", "x86"), ("freebsd", "x86_64")] {
+        for (os, arch) in [("macos", "aarch64"), ("linux", "aarch64"), ("macos", "x86_64"), ("windows", "x86"), ("freebsd", "x86_64")] {
             assert_eq!(release_asset(os, arch), None, "{os} {arch}");
         }
         let base = "https://example.invalid/o/project_manager/releases";
@@ -123,7 +121,7 @@ mod tests {
         assert_eq!(sums_entry(&sums, RELEASE_ASSETS[1]), Ok(SUM_B.to_string()));
         assert_eq!(sums_entry(&sums.replace('\n', "\r\n"), asset), Ok(SUM_A.to_string()));
         assert_eq!(sums_entry(sums.trim_end(), RELEASE_ASSETS[1]), Ok(SUM_B.to_string()));
-        assert_eq!(sums_entry(&sums, RELEASE_ASSETS[2]), Err(SumsError::Absent(RELEASE_ASSETS[2].into())));
+        assert_eq!(sums_entry(&sums, "pm-absent"), Err(SumsError::Absent("pm-absent".into())));
         assert_eq!(sums_entry(&format!("{sums}{SUM_B}  {asset}\n"), asset), Err(SumsError::Repeated(asset.into())));
         assert_eq!(sums_entry(&format!("{}  {asset}\n", SUM_A.to_uppercase()), asset), Err(SumsError::Malformed(1)));
         assert_eq!(sums_entry(&format!("{sums}{}  x\n", &SUM_A[..63]), asset), Err(SumsError::Malformed(3)));

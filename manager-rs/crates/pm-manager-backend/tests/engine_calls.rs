@@ -267,7 +267,7 @@ mod conf_calls {
     fn an_unreadable_local_conf_is_an_error_not_empty_values() {
         let server = TestServer::start("conf-values-dir");
         let home = server.home("demo");
-        let conf = home.home.join(".project_manager/local.conf");
+        let conf = home.home.join(".project_manager").join("local.conf");
         std::fs::create_dir(&conf).expect("폴더인 local.conf");
         let response = server.post("conf_values", json!([home.path()]));
         let (kind, message, _, rc) = error_of(&response);

@@ -1587,7 +1587,7 @@ mod tests {
 
     #[cfg(windows)]
     fn link_folder(link: &Path, target: &Path) {
-        let made = std::process::Command::new("cmd")
+        let made = std::process::Command::new(crate::windows_system::system_dir().unwrap().join("cmd.exe"))
             .args(["/C", "mklink", "/J"])
             .arg(plain(link))
             .arg(plain(target))

@@ -109,6 +109,9 @@ impl Input {
 
 /// 실행 파일과 명령 드라이버의 진입. 종료 코드는 0·1·2·3·4·130 이고 패닉은 1 이다.
 pub fn main_with(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, input: Input, clock: &dyn Clock, wrap_git: &WrapGit) -> ExitCode {
+    // 올바르지 않은 실행 파일을 띄우면 오류 창 없이 바로 띄우기 실패로 돌아오게 한다(첫 띄우기 전, 자식이 물려받는다).
+    #[cfg(windows)]
+    pm_infra::windows_system::fail_fast_error_mode();
     ExitCode::from(run_guarded(out, || run(argv, cwd, env, out, input, clock, wrap_git)))
 }
 
@@ -155,8 +158,14 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         dispatch::PinHome::Stop(exit) => return Ok(exit),
         dispatch::PinHome::At(pinned) => pinned,
     };
-    if command.pin_policy() == PinPolicy::Check {
-        check_running(&pinned, &engine_identity())?;
+    // 훅 진입은 판이 어긋나도 경고만 내고 계속한다(T-1162). 판 고정이 없는 코드 작업 폴더는 소유 홈으로 안내한다(F-004).
+    match command.pin_policy() {
+        PinPolicy::Check => {
+            dispatch::refuse_pinless_slot(&home, &pinned)?;
+            check_running(&pinned, &engine_identity())?;
+        }
+        PinPolicy::Skip => dispatch::refuse_pinless_slot(&home, &pinned)?,
+        PinPolicy::Warn => dispatch::warn_pin(&command, &home, &pinned, out)?,
     }
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let runner = wrap_git(RealGit::new(env)?);

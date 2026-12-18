@@ -135,6 +135,9 @@ impl Server {
 
 /// 요청 시간·머리 상한을 정해 시작한다(시험이 상한을 줄인다).
 pub(crate) fn start_with(options: ServerOptions, limits: HttpLimits) -> Result<Server, StartError> {
+    // 올바르지 않은 실행 파일(홈의 깨진 pm 등)을 띄우면 오류 창 없이 바로 띄우기 실패로 돌아오게 한다(같은 프로세스 시험도 이 길을 지난다).
+    #[cfg(windows)]
+    pm_infra::windows_system::fail_fast_error_mode();
     let listener =
         TcpListener::bind((HOST, options.port)).map_err(|error| StartError { port: options.port, error })?;
     let port = listener.local_addr().map_err(|error| StartError { port: options.port, error })?.port();

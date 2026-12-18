@@ -340,7 +340,7 @@ mod tests {
         std::fs::write(target.join("secret.md"), card_text(Some("model: leaked"))).unwrap();
         let card = write_card(home.path(), "architect.md", "x");
         std::fs::remove_file(&card).unwrap();
-        let output = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&card).arg(&target).output().unwrap();
+        let output = std::process::Command::new(crate::windows_system::system_dir().unwrap().join("cmd.exe")).arg("/c").arg("mklink").arg("/J").arg(&card).arg(&target).output().unwrap();
         assert!(output.status.success(), "mklink: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(metadata_is_linklike(&std::fs::symlink_metadata(&card).unwrap()));
         assert_eq!(

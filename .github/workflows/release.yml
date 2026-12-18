@@ -1,4 +1,4 @@
-# 엔진 실행 파일 셋(Linux x86_64 musl, Windows x86_64, macOS arm64)과 SHA256SUMS 를 만들어 그 릴리즈에 붙인다 (R6-07, T-1154).
+# 엔진 실행 파일 둘(Linux x86_64 musl, Windows x86_64)과 SHA256SUMS 를 만들어 그 릴리즈에 붙인다 (R6-07, T-1154).
 # 관리자 실행 파일 둘(Linux x86_64 는 ubuntu-22.04 에서 빌드, Windows x86_64)도 같은 릴리즈에 붙인다 (T-1159). 화면 산출물은 Linux
 # 관리자 작업에서 한 번 빌드해 Windows 관리자 작업이 받는다(두 실행 파일이 같은 화면 바이트를 넣는다). 관리자 작업은 창 확인을
 # 통과해야 발행 작업이 돈다.
@@ -33,14 +33,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: ".exe"
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            exe: ""
     env:
       TAG: ${{ github.event.release.tag_name }}
       ASSET: pm-${{ matrix.target }}${{ matrix.exe }}
     steps:
-      # 줄 끝을 바꾸지 않는 checkout — 넣는 출하 파일의 바이트가 세 OS 에서 같다. `.git` 이 있어야 빌드 정체(커밋)와 출하 목록이 돈다.
+      # 줄 끝을 바꾸지 않는 checkout — 넣는 출하 파일의 바이트가 두 OS 에서 같다. `.git` 이 있어야 빌드 정체(커밋)와 출하 목록이 돈다.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - name: line endings
@@ -184,7 +181,7 @@ jobs:
         working-directory: dist
         run: |
           count=$(ls pm-* | wc -l)
-          if [ "$count" != 3 ]; then ls -la; echo "자산이 셋이 아니다: $count"; exit 1; fi
+          if [ "$count" != 2 ]; then ls -la; echo "자산이 둘이 아니다: $count"; exit 1; fi
           sha256sum pm-* > SHA256SUMS
           cat SHA256SUMS
           printf 'pm %s (%s)\n' "$TAG" "$GITHUB_SHA" > VERSION

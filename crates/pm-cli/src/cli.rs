@@ -339,10 +339,12 @@ pub enum PmCommand {
 }
 
 /// 판 고정 확인을 하는가(R6-07 설계 7.3절). 하지 않는 명령은 갱신(스스로 본다)과 홈 찾기 앞에서 끝나는 명령(도움말, 키 표, 설치)이다.
+/// 훅 진입(하네스 설정·플러그인·git 훅이 부르는 명령의 닫힌 목록)은 판이 어긋나도 멈추지 않고 경고만 낸다(T-1162, 사용자 결정 2026-12-16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinPolicy {
     Check,
     Skip,
+    Warn,
 }
 
 impl PmCommand {
@@ -353,6 +355,13 @@ impl PmCommand {
             | PmCommand::Help { .. }
             | PmCommand::LocalConf { .. }
             | PmCommand::Import(_) => PinPolicy::Skip,
+            PmCommand::Hook(_)
+            | PmCommand::Board(BoardCommand::HookTool { .. } | BoardCommand::HookContext { .. } | BoardCommand::GitGrant(_))
+            | PmCommand::Principles(crate::principles::PrinciplesCommand::JudgeRecall(_))
+            | PmCommand::Log(crate::log::LogCommand::Snapshot(_)) => PinPolicy::Warn,
+            PmCommand::Log(crate::log::LogCommand::Checkpoint(args)) if args.trigger == pm_core::ctx_recovery::CheckpointTrigger::Compaction => {
+                PinPolicy::Warn
+            }
             _ => PinPolicy::Check,
         }
     }
@@ -1564,4 +1573,26 @@ mod tests {
         assert!(!help.contains("hook-tool") && !help.contains("hook-context"), "{help}");
     }
 
+    /// 판 고정 갈래(T-1162) — 훅 진입의 닫힌 목록은 경고만, 사람이 부르는 명령은 확인, 갱신은 건너뜀.
+    #[test]
+    fn pin_policy_marks_hook_entries_warn() {
+        let policy = |args: &[&str]| parse(argv(args)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command.pin_policy();
+        for args in [
+            &["hook", "git", "pre-commit", "--repo", "r"][..],
+            &["board", "hook-tool", "--session", "S"],
+            &["board", "hook-context", "--harness", "opencode", "--session", "S"],
+            &["board", "git-grant", "--session", "S", "--cwd", "/w"],
+            &["principles", "judge-recall", "--on", "shell"],
+            &["log", "snapshot"],
+            &["log", "checkpoint", "--trigger", "compaction"],
+        ] {
+            assert_eq!(policy(args), PinPolicy::Warn, "{args:?}");
+        }
+        for args in [&["log", "checkpoint"][..], &["board", "list"]] {
+            assert_eq!(policy(args), PinPolicy::Check, "{args:?}");
+        }
+        for args in [&["update"][..], &["config", "update"]] {
+            assert_eq!(policy(args), PinPolicy::Skip, "{args:?}");
+        }
+    }
 }

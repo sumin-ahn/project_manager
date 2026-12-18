@@ -14,14 +14,18 @@ use clap::{ArgMatches, Command};
 use pm_core::ctx_recovery::{inflight_safe_text, CtxHarness};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::hook_rules::{
-    codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, merge_hook_envelopes, model_text_field, no_verdict_text,
-    Route, CLAUDE_CTX, CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CODEX_DISPATCH_BUDGET_SECS,
-    CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, POST_COMPACT, PRE_COMPACT,
+    claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_session,
+    merge_hook_envelopes, model_text_field, no_verdict_text, statusline_with_notice, system_message_envelope, Route, CLAUDE_CTX,
+    CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS,
+    CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
+    USER_PROMPT_SUBMIT,
 };
 use pm_infra::clock::{Clock, SystemClock};
 use pm_infra::ctx::Ctx;
+use pm_infra::ctx_hooks::{claim_notice, NoticeClaim};
 use pm_infra::delegate_channel_hook::{decide_agent_input, hook_cwd_is_absolute};
 use pm_infra::env::Env;
+use pm_infra::engine_pin_store::hook_pin_warning;
 use pm_infra::exit_report::{catch_guarded, PanicText};
 use pm_infra::fs::FsError;
 use pm_infra::git::{CachingGit, RealGit};
@@ -121,7 +125,11 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
         HarnessHook::Claude { name } => match name.as_str() {
             CLAUDE_GIT_CHECK => Ok(claude_guard(CLAUDE_GIT_CHECK, false, out, || {
                 let raw = read_stdin()?;
-                with_ctx(home, cwd, env, out, clock, |ctx| claude_git_check(ctx, &read_claude_payload(&raw)?))
+                with_ctx(home, cwd, env, out, clock, |ctx| {
+                    let payload = read_claude_payload(&raw)?;
+                    let verdict = claude_git_check(ctx, &payload)?;
+                    Ok(claude_combine_outputs(verdict, pin_warning_once(ctx, &payload)?.map(|warning| claude_system_message(&warning))))
+                })
             })),
             CLAUDE_DELEGATE_CHANNEL => Ok(claude_guard(CLAUDE_DELEGATE_CHANNEL, true, out, || {
                 let raw = read_stdin()?;
@@ -140,7 +148,13 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
             }
             CLAUDE_STATUSLINE => {
                 let payload = read_claude_payload(&read_stdin()?)?;
-                out.machine_text(&with_ctx(home, cwd, env, out, clock, |ctx| claude_statusline(ctx, &payload))?);
+                out.machine_text(&with_ctx(home, cwd, env, out, clock, |ctx| {
+                    let line = claude_statusline(ctx, &payload)?;
+                    Ok(match hook_pin_warning(&ctx.home.root, &crate::engine_identity())? {
+                        Some(_) => statusline_with_notice(&line, PIN_DRIFT_STATUSLINE),
+                        None => line,
+                    })
+                })?);
                 Ok(Exit::Success)
             }
             other => Err(PmError::Reject(format!("[중단] 모르는 Claude 훅 이름: {} ({})", inflight_safe_text(other), CLAUDE_HOOK_NAMES.join("·")))),
@@ -166,6 +180,13 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
             Ok(Exit::Success)
         }
     }
+}
+
+/// 판이 어긋난 홈(판 다름·없음·꼴 틀림)의 경고를 이 세션에서 처음 낼 때만 돌려준다(판이 같거나 이미 냈으면 None, 1회 기록을 쓸 수
+/// 없으면 낸다). 판 고정 읽기의 OS 오류는 그 진입의 실패 경계로 올린다(T-1162).
+fn pin_warning_once(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmError> {
+    let Some(warning) = hook_pin_warning(&ctx.home.root, &crate::engine_identity())? else { return Ok(None) };
+    Ok((claim_notice(&ctx.home, hook_session(payload), &warning) != NoticeClaim::Seen).then_some(warning))
 }
 
 /// 하네스가 읽는 종료 코드를 진입이 정한다 — 출력기를 여기서 비우고, 쓰기 실패는 그 진입의 종료 코드를 바꾸지 않는다(I-1·I-2). 실패를
@@ -285,6 +306,12 @@ fn codex_work(event: String, home: Option<PathBuf>, cwd: PathBuf, env: Env) -> i
             let payload = parsed.as_ref().unwrap_or(&empty);
             let out = discarding_out();
             let ran = with_ctx(home.as_deref(), &cwd, &env, &out, &SystemClock, |ctx| {
+                // 판이 어긋난 홈의 경고는 사용자 글·도구 호출 이벤트에서 세션에 한 번, 기능 답 목록 맨 앞에 싣는다(T-1162).
+                if [USER_PROMPT_SUBMIT, PRE_TOOL_USE].contains(&event.as_str()) {
+                    if let Some(warning) = pin_warning_once(ctx, payload)? {
+                        locked(&shared).answers.push(system_message_envelope(&warning));
+                    }
+                }
                 for feature in CODEX_FEATURES.iter().filter(|feature| feature.event == event) {
                     let answer = match feature_route(feature, parsed.as_ref().map_err(String::as_str)) {
                         Route::Skip => continue,

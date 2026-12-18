@@ -163,6 +163,7 @@ pub mod tier_signals;
 pub mod verification;
 pub mod wiki_lint;
 pub mod wikilink_lint;
+pub mod windows_system;
 pub mod worktree_git;
 pub mod worktree_pool;
 pub mod worktree_status;
