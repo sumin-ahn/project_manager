@@ -1,9 +1,9 @@
-//! 아이콘 자료. 자산 파일(`manager/assets/`)은 그 자리에서 읽기만 한다. 창 아이콘은 tao 가 RGBA 만 받아 `icon.ico` 의 64×64 그림을
+//! 아이콘 자료(crate 의 `assets/`). 창 아이콘은 tao 가 RGBA 만 받아 `icon.ico` 의 64×64 그림을
 //! 푼 RGBA 바이트(`assets/icon-64.rgba`)를 쓴다(세 OS 같은 자료).
 
 /// Linux 데스크톱 등록의 아이콘 파일 바이트.
-pub const ICON_PNG_256: &[u8] = include_bytes!("../../../../manager/assets/icon-256.png");
-pub const ICON_ICO: &[u8] = include_bytes!("../../../../manager/assets/icon.ico");
+pub const ICON_PNG_256: &[u8] = include_bytes!("../assets/icon-256.png");
+pub const ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 pub const ICON_RGBA_64: &[u8] = include_bytes!("../assets/icon-64.rgba");
 const ICON_SIDE: u32 = 64;
 

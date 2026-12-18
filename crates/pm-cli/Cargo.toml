@@ -9,6 +9,14 @@ autotests = false
 name = "pm"
 path = "src/main.rs"
 
+# 시험 전용 가짜 관리자(`pm config manager` 시험, T-1159). 출하 자산이 아니다: 릴리즈 빌드는 `pm` 만 자산으로 복사한다.
+[[bin]]
+name = "pm-fake-manager"
+path = "tests/fakes/fake_manager.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 pm-pycompat.workspace = true
 pm-core.workspace = true

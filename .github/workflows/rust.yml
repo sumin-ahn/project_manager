@@ -28,7 +28,7 @@ jobs:
       - run: |
           cargo build --locked -p pm-cli
           PM_BIN="$PWD/target/debug/pm$(if [ "$RUNNER_OS" = Windows ]; then echo .exe; fi)" cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend --test real_pm -- --ignored
-      # 엔진 릴리즈 자산과 같은 Linux 정적 빌드(musl)가 평소에도 깨지지 않는지 본다(release-engine.yml 이 릴리즈 때 같은 빌드를 한다).
+      # 엔진 릴리즈 자산과 같은 Linux 정적 빌드(musl)가 평소에도 깨지지 않는지 본다(release.yml 이 릴리즈 때 같은 빌드를 한다).
       - if: runner.os == 'Linux'
         run: rustup target add x86_64-unknown-linux-musl && cargo build --locked --release -p pm-cli --target x86_64-unknown-linux-musl
       - run: python tools/twoway/twoway.py --work "$RUNNER_TEMP/twoway"
@@ -42,16 +42,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - run: rustup toolchain install
       # 관리자 창(pm-manager)의 빌드(WebKitGTK)와 가상 화면 창 확인(xvfb). 창 crate 는 화면 산출물을 넣어 빌드하므로 화면 빌드가 먼저다.
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
-      - run: python tools/uidev/ui.py build
+      - run: cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- build
       - run: cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked
-      - run: python tools/uidev/ui.py browser-test
-      - run: python tools/uidev/ui.py window-smoke
+      - run: cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- browser-test
+      - run: cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- window-smoke
       - uses: actions/upload-artifact@v4
         with:
           name: ui-dist

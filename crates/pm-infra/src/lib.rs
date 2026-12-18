@@ -99,6 +99,9 @@ pub mod install_render;
 pub mod lease_store;
 pub mod native_agent_card;
 pub mod log_store;
+pub mod manager_launch;
+#[cfg(windows)]
+mod manager_launch_win;
 pub mod manifest_store;
 pub mod out;
 pub mod paths;

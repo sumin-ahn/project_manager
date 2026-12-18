@@ -1269,7 +1269,7 @@ pub(crate) mod win {
     }
 
     /// Toolhelp 스냅숏으로 그 프로세스의 스레드를 찾아 모두 깨운다. 하나도 못 깨우면 오류다.
-    fn resume_threads(pid: u32) -> io::Result<()> {
+    pub(crate) fn resume_threads(pid: u32) -> io::Result<()> {
         // SAFETY: 플래그와 0(모든 프로세스)을 넘긴다. 돌려받은 핸들은 아래에서 닫는다.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if invalid(snapshot) {
