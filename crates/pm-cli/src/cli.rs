@@ -1573,4 +1573,26 @@ mod tests {
         assert!(!help.contains("hook-tool") && !help.contains("hook-context"), "{help}");
     }
 
+    /// 판 고정 갈래(T-1162) — 훅 진입의 닫힌 목록은 경고만, 사람이 부르는 명령은 확인, 갱신은 건너뜀.
+    #[test]
+    fn pin_policy_marks_hook_entries_warn() {
+        let policy = |args: &[&str]| parse(argv(args)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command.pin_policy();
+        for args in [
+            &["hook", "git", "pre-commit", "--repo", "r"][..],
+            &["board", "hook-tool", "--session", "S"],
+            &["board", "hook-context", "--harness", "opencode", "--session", "S"],
+            &["board", "git-grant", "--session", "S", "--cwd", "/w"],
+            &["principles", "judge-recall", "--on", "shell"],
+            &["log", "snapshot"],
+            &["log", "checkpoint", "--trigger", "compaction"],
+        ] {
+            assert_eq!(policy(args), PinPolicy::Warn, "{args:?}");
+        }
+        for args in [&["log", "checkpoint"][..], &["board", "list"]] {
+            assert_eq!(policy(args), PinPolicy::Check, "{args:?}");
+        }
+        for args in [&["update"][..], &["config", "update"]] {
+            assert_eq!(policy(args), PinPolicy::Skip, "{args:?}");
+        }
+    }
 }

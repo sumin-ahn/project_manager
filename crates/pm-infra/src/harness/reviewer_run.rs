@@ -543,12 +543,14 @@ mod tests {
         let missing_cwd = || LaunchError::Cwd { cwd: "/w/missing".into(), error: std::io::Error::from_raw_os_error(2) };
         let done = run(vec![Script::Launch(missing_cwd)], &codex).0.unwrap();
         assert_eq!((done.started, done.rc), (false, 126));
-        // Windows 의 번호 2 는 Win32 오류 2(파일 없음)이고 Python 처럼 기동 실패 글에 경로를 싣지 않는다. 설명 글은 OS 언어를 따른다.
-        #[cfg(not(windows))]
-        let missing_head = "[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: [Errno 2] No such file or directory: '/w/missing') — ";
-        #[cfg(windows)]
-        let missing_head = "[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: [WinError 2] ";
-        assert!(done.output.answer.starts_with(missing_head), "{}", done.output.answer);
+        // Windows 의 번호 2 는 Win32 오류 2(파일 없음)이다. 설명 글은 OS 언어를 따르고, 어느 OS 든 글 끝에 작업 폴더 경로가 붙는다.
+        let missing_head = if cfg!(windows) { "[WinError 2] " } else { "[Errno 2] No such file or directory" };
+        assert!(
+            done.output.answer.starts_with(&format!("[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: {missing_head}")),
+            "{}",
+            done.output.answer
+        );
+        assert!(done.output.answer.contains(": '/w/missing') — "), "{}", done.output.answer);
     }
 
     /// 재시도의 기동 실패는 앞에서 자식이 떴으므로 자식 있었음이다.
@@ -642,12 +644,17 @@ mod tests {
                 silence,
             ]));
             let expected = unhex(cells[3]);
-            // 자료는 Linux 의 Python 판이 만든 값이다. 권한 거절 행의 OS 오류 글(`[Errno 13] … '경로'`)만 이 OS 의 접근 거부 글로
-            // 바꿔 맞댄다(Windows `CreateProcess` 실패는 Python 처럼 경로를 싣지 않는다). 예외 이름·틀·rc 는 그대로 본다.
+            // 자료는 Linux 의 Python 판이 만든 값이다. 권한 거절 행의 OS 오류 글(`[Errno 13] Permission denied`)만 이 OS 의 접근
+            // 거부 글로 바꿔 맞댄다(뒤의 `: '경로'` 는 어느 OS 든 붙는다). 예외 이름·틀·rc 는 그대로 본다.
             #[cfg(windows)]
             let expected = if text(&args[0]) == "permission" {
                 let linux = format!("[Errno 13] Permission denied: {}", pm_pycompat::pyfmt::py_repr_str(&text(&args[1])));
-                expected.replacen(&linux, &crate::fs::os_error_text(&std::io::Error::from_raw_os_error(PERMISSION_DENIED_CODE)), 1)
+                let windows = format!(
+                    "{}: {}",
+                    crate::fs::os_error_text(&std::io::Error::from_raw_os_error(PERMISSION_DENIED_CODE)),
+                    pm_pycompat::pyfmt::py_repr_str(&text(&args[1]))
+                );
+                expected.replacen(&linux, &windows, 1)
             } else {
                 expected
             };

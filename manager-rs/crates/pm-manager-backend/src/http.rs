@@ -55,7 +55,7 @@ fn is_hang_up(error: &std::io::Error) -> bool {
     matches!(error.kind(), IoKind::BrokenPipe | IoKind::ConnectionAborted | IoKind::ConnectionReset)
 }
 
-fn write_all(stream: &mut TcpStream, bytes: &[u8]) -> Result<(), ()> {
+fn write_all(mut stream: &TcpStream, bytes: &[u8]) -> Result<(), ()> {
     match stream.write_all(bytes).and_then(|()| stream.flush()) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -100,7 +100,7 @@ enum Stop {
 
 /// 요청 하나를 받는 시계 — 머리와 본문을 합쳐 상한 안에서만 읽는다.
 struct Reader<'a> {
-    stream: &'a mut TcpStream,
+    stream: &'a TcpStream,
     until: Instant,
 }
 
@@ -111,7 +111,8 @@ impl Reader<'_> {
             return Err(Stop::Gone);
         }
         self.stream.set_read_timeout(Some(left)).map_err(|_| Stop::Gone)?;
-        match self.stream.read(buffer) {
+        let mut stream = self.stream;
+        match stream.read(buffer) {
             Ok(0) | Err(_) => Err(Stop::Gone),
             Ok(count) => Ok(count),
         }
@@ -202,7 +203,7 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8], head_only: bool) {
+fn respond(stream: &TcpStream, status: u16, content_type: &str, body: &[u8], head_only: bool) {
     let head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         reason_phrase(status),
@@ -215,7 +216,7 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8],
     let _ended = write_all(stream, &bytes);
 }
 
-fn respond_text(stream: &mut TcpStream, status: u16, text: &str) {
+fn respond_text(stream: &TcpStream, status: u16, text: &str) {
     respond(stream, status, TEXT_TYPE, text.as_bytes(), false);
 }
 
@@ -228,21 +229,15 @@ pub(crate) struct Shared {
     pub observer: Option<Arc<dyn CallObserver>>,
 }
 
-/// 연결 하나 — 요청 하나를 읽고 답한 뒤 닫는다.
-pub(crate) fn handle(shared: &Shared, mut stream: TcpStream) {
+/// 연결 하나 — 요청 하나를 읽고 답한 뒤 닫는다. 읽기와 쓰기는 같은 연결의 공유 참조로 한다(복제한 소켓은 Windows 에서 상속되는
+/// 손잡이라 요청 처리 중 띄운 `pm` 자식에게 새어 나가 응답이 끝나지 않는다, T-1161).
+pub(crate) fn handle(shared: &Shared, stream: TcpStream) {
     if let Err(error) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
         log_line(&format!("연결의 쓰기 시간 상한을 정하지 못했다 ({error})"));
         return;
     }
-    let mut reader_stream = match stream.try_clone() {
-        Ok(clone) => clone,
-        Err(error) => {
-            log_line(&format!("연결을 복제하지 못했다 ({error})"));
-            return;
-        }
-    };
-    let mut reader = Reader { stream: &mut reader_stream, until: Instant::now() + shared.limits.deadline };
-    match serve(shared, &mut reader, &mut stream) {
+    let mut reader = Reader { stream: &stream, until: Instant::now() + shared.limits.deadline };
+    match serve(shared, &mut reader, &stream) {
         Ok(drain) => {
             if drain {
                 let _write_side_already_closed = stream.shutdown(Shutdown::Write);
@@ -250,12 +245,12 @@ pub(crate) fn handle(shared: &Shared, mut stream: TcpStream) {
             }
         }
         Err(Stop::Gone) => {}
-        Err(Stop::Reply(status, text)) => respond_text(&mut stream, status, &text),
+        Err(Stop::Reply(status, text)) => respond_text(&stream, status, &text),
     }
 }
 
 /// 요청 하나를 읽고 답한다. 참이면 답을 쓴 뒤 남은 본문을 버리며 읽는다.
-fn serve(shared: &Shared, reader: &mut Reader<'_>, stream: &mut TcpStream) -> Result<bool, Stop> {
+fn serve(shared: &Shared, reader: &mut Reader<'_>, stream: &TcpStream) -> Result<bool, Stop> {
     let (head, rest) = reader.head(shared.limits.head_max)?;
     let request = parse_head(&head)?;
     let hosts: Vec<&str> = request.values("Host").collect();
@@ -317,7 +312,7 @@ fn read_body(request: &Request, reader: &mut Reader<'_>, rest: Vec<u8>) -> Resul
 }
 
 /// 알림 스트림 — 머리를 쓰고 0.5초마다 keep-alive, 쓰기가 끝날 때마다 `data:` 한 줄. 손님이 끊거나 서버가 멈추면 끝난다.
-fn stream_events(shared: &Shared, stream: &mut TcpStream) {
+fn stream_events(shared: &Shared, stream: &TcpStream) {
     let Some(subscription) = shared.backend.events.subscribe() else {
         return;
     };

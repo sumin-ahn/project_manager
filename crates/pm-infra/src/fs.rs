@@ -482,6 +482,9 @@ fn open_place_nofollow(path: &Path, place: Place) -> std::io::Result<std::fs::Fi
 #[cfg(windows)]
 fn open_place_nofollow(path: &Path, place: Place) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
+    if let Place::Lock { mode } | Place::Append { mode } = place {
+        let _unused_on_this_platform = mode;
+    }
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => return Err(std::io::Error::from_raw_os_error(win::ERROR_STOPPED_ON_SYMLINK)),
         Ok(_) => {}
@@ -3023,7 +3026,8 @@ fn named_failure(error: &FsError) -> String {
     format!("{}: {error}", error.type_name())
 }
 
-/// POSIX 수단 — 파일 0600, 폴더 0700(링크를 따라간다).
+/// POSIX 수단 — 파일 0600, 폴더 0700(링크를 따라간다). Windows 비시험 빌드는 ACL 수단만 쓴다.
+#[cfg(any(not(windows), test))]
 fn restrict_posix(path: &Path) -> Result<(), AccessRestrictionError> {
     let shown = crate::paths::display(path);
     let metadata = std::fs::metadata(path)

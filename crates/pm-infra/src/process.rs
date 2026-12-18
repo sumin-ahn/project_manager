@@ -110,11 +110,12 @@ impl LaunchError {
     }
 }
 
-/// Unix 는 Python 처럼 OS 오류 글 뒤에 파일 이름을 싣는다(Windows `CreateProcess` 실패에는 싣지 않는다).
+/// OS 오류 글 뒤에 띄우려던 파일(또는 작업 폴더) 이름을 싣는다. Windows 도 같다(Python 판의 Windows `CreateProcess` 실패 글에는
+/// 이름이 없어 무엇을 띄우지 못했는지 알 수 없었다, T-1161).
 fn os_error_with_name(error: &io::Error, name: &Path) -> String {
-    match (error.raw_os_error(), cfg!(windows)) {
-        (Some(_), false) => format!("{}: {}", os_error_text(error), py_repr_str(&display(name))),
-        _ => os_error_text(error),
+    match error.raw_os_error() {
+        Some(_) => format!("{}: {}", os_error_text(error), py_repr_str(&display(name))),
+        None => os_error_text(error),
     }
 }
 
@@ -1485,9 +1486,15 @@ mod tests {
             let error = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).err().expect("거절");
             assert!(matches!(error, LaunchError::Cwd { .. }), "{error:?}");
             assert_eq!(error.type_name(), kind);
-            #[cfg(unix)]
-            assert!(error.to_string().ends_with(&format!(": '{}'", display(&d.path().join(cwd)))), "{error}");
+            assert!(error.to_string().ends_with(&format!(": {}", py_repr_str(&display(&d.path().join(cwd))))), "{error}");
         }
+    }
+
+    /// OS 가 띄우기를 거절한 글에는 어느 OS 든 띄우려던 파일 이름이 붙는다(T-1161: Windows 의 글에 이름이 없었다).
+    #[test]
+    fn exec_failure_names_the_program() {
+        let error = LaunchError::Exec { program: PathBuf::from("/w/codex"), error: io::Error::from_raw_os_error(8) };
+        assert!(error.to_string().ends_with(": '/w/codex'"), "{error}");
     }
 
     /// 아직 EOF 가 아닌 흐름 끝의 미완 글자는 부분 출력에서 빼고, EOF 뒤에는 U+FFFD 하나로 낸다.
