@@ -409,6 +409,34 @@ mod platform {
         unix_sys::unlink_at(&dir, leaf, false).map_err(|error| DestError::Fs(FsError::io(error, rel)))
     }
 
+    /// 고정한 뿌리 아래 항목 하나를 부모 폴더 기술자 안에서 지운다(T-1164). 중간 성분은 `O_NOFOLLOW` 로 열어 링크면 거절하고, 끝
+    /// 이름은 링크를 따라가지 않고 본다. 폴더는 트리째(`force_rmtree_at`, 안의 링크는 링크만), 그 밖(파일·링크·FIFO 등)은 그 이름만
+    /// 지운다. 끝 이름이나 중간 폴더가 없으면 거짓이다.
+    pub(super) fn remove_entry(root: &DestRoot, rel: &Path) -> Result<bool, DestError> {
+        let parts = relative_parts(rel)?;
+        let (leaf, parents) = parts.split_last().expect("성분은 하나 이상이다");
+        let dir = match walk(root, rel, parents, false) {
+            Ok(dir) => dir,
+            Err(error) if error.is_absent() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let entry = match unix_sys::stat_at_nofollow(&dir, leaf) {
+            Ok(entry) => entry,
+            Err(error) if crate::fs::is_absent(&error) => return Ok(false),
+            Err(error) => return Err(DestError::Fs(FsError::io(error, rel))),
+        };
+        let shown = root.path().join(rel);
+        if entry.is_dir() {
+            crate::fs::force_rmtree_at(&dir, leaf, &shown).map_err(DestError::Fs)?;
+            return Ok(true);
+        }
+        match unix_sys::unlink_at(&dir, leaf, false) {
+            Ok(()) => Ok(true),
+            Err(error) if crate::fs::is_absent(&error) => Ok(false),
+            Err(error) => Err(DestError::Fs(FsError::io(error, &shown))),
+        }
+    }
+
     /// 쓴 기술자와 지금 그 자리 항목이 같은 파일인가(`(장치, 아이노드, 종류)`). 다르면 계획 뒤 상태 바뀜이다.
     pub(super) fn written_file_still_in_place(root: &DestRoot, rel: &Path, file: &File) -> Result<bool, DestError> {
         use std::os::unix::fs::MetadataExt;
@@ -638,6 +666,38 @@ mod platform {
             return Err(DestError::Unsafe(refusal_text(NAME_MISMATCH_REASON, rel)));
         }
         std::fs::remove_file(&target).map_err(|error| DestError::Fs(FsError::io(error, &target)))
+    }
+
+    /// 성분마다 링크를 거절하며 찾은 부모 폴더에서 항목 하나를 지운다(T-1164, 경로 걷기라 창을 좁힐 뿐이다). 끝 이름이 링크류(심볼릭
+    /// 링크·정션·그 밖 재분석 지점)면 그 항목만(폴더 속성이면 `remove_dir`, 아니면 `remove_file`), 폴더면 트리째(`force_rmtree`),
+    /// 파일이면 `force_unlink` 로 지운다. 끝 이름이나 중간 폴더가 없으면 거짓이다.
+    pub(super) fn remove_entry(root: &DestRoot, rel: &Path) -> Result<bool, DestError> {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10; // winnt.h
+        let parts = relative_parts(rel)?;
+        let (leaf, parents) = parts.split_last().expect("성분은 하나 이상이다");
+        let parent = match walk(root, rel, parents, false) {
+            Ok(parent) => parent,
+            Err(error) if error.is_absent() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let target = parent.join(leaf);
+        let Some(metadata) = leaf_metadata(&target)? else { return Ok(false) };
+        if metadata_is_linklike(&metadata) {
+            let removed =
+                if metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 { std::fs::remove_dir(&target) } else { std::fs::remove_file(&target) };
+            return match removed {
+                Ok(()) => Ok(true),
+                Err(error) if crate::fs::is_absent(&error) => Ok(false),
+                Err(error) => Err(DestError::Fs(FsError::io(error, &target))),
+            };
+        }
+        if metadata.is_dir() {
+            crate::fs::force_rmtree(&target).map_err(DestError::Fs)?;
+        } else {
+            crate::fs::force_unlink(&target, false).map_err(DestError::Fs)?;
+        }
+        Ok(true)
     }
 
     /// Windows 는 연 손잡이의 정체성과 그 자리 항목을 맞대지 않는다(경로 확인만, 창을 좁힐 뿐이다).
@@ -908,6 +968,12 @@ pub fn remove_dest_file(root: &DestRoot, rel: &str) -> Result<(), DestError> {
         return Err(DestError::Unsafe(format!("dest 상대경로가 안전하지 않습니다: {rel}")));
     }
     platform::remove_leaf(root, Path::new(rel))
+}
+
+/// 고정한 뿌리 아래 항목 하나를 링크를 따라가지 않고 지운다(T-1164, `pm clean-tmp`). 폴더는 트리째, 링크류는 그 항목만 지우고
+/// 가리키는 곳을 따라가지 않는다. 중간 성분의 링크는 거절(`Unsafe`)이다. 지웠으면 참, 끝 항목이나 중간 폴더가 없으면 거짓이다.
+pub fn remove_dest_entry(root: &DestRoot, rel: &Path) -> Result<bool, DestError> {
+    platform::remove_entry(root, rel)
 }
 
 /// `_is_inplace_edit_candidate` — 일반 파일이면 참, 없으면 거짓, 링크·폴더·일반 파일 아님은 거절이다.

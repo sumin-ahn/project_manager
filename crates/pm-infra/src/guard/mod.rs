@@ -11,7 +11,7 @@ mod bootstrap_claim;
 mod git_check;
 mod grant;
 mod identity;
-mod removal;
+pub(crate) mod removal;
 mod shell_reading;
 mod slot_owner;
 

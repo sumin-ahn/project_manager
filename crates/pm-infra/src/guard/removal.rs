@@ -19,7 +19,7 @@ const SPECIAL_CHARS: [char; 5] = ['$', '`', '*', '?', '['];
 const EXPANSION_CHARS: [char; 2] = ['$', '`'];
 
 /// `_protected_removal_entries(pm_home)` — `work/` 아래 linked worktree(`.git` 파일이 있는 폴더)와 그 `.git`, 그리고 `.repos/`.
-fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, ProtectedKind)>, EngineError> {
+pub(crate) fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, ProtectedKind)>, EngineError> {
     let mut entries = Vec::new();
     let work = pm_home.join(WORK_DIRNAME);
     if crate::fs::is_dir(&work)? {

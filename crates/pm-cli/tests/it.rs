@@ -45,6 +45,7 @@ mod board_state;
 mod board_tags;
 mod board_ticket_growth;
 mod bootstrap_cli;
+mod clean_tmp_process;
 mod cli_base;
 mod config_adapter_process;
 mod config_console;

@@ -14,6 +14,7 @@ use crate::paths::{display, resolve_lenient};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::finish_rules::{parse_utc_iso, UtcStamp};
 use pm_core::home::Home;
+use pm_core::temp_clean_rules::TEMP_DIR_PARTS;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonError, JsonErrorKind, JsonLayout};
 use std::path::{Path, PathBuf};
 
@@ -33,8 +34,6 @@ pub const RAW_RECORD_RESERVED_KEYS: [&str; 14] = [
     "id", "surface", "harness", "model", "role", "attempt", "pid", "started_at", "raw_path", "finished_at", "rc", "elapsed_sec",
     "silence_sec", "finish_note",
 ];
-/// 엔진 임시 뿌리 폴더 이름(`<repo>/.project_manager/.local/tmp`).
-pub const TEMP_ROOT_DIRNAME: &str = "tmp";
 
 /// 기록 잠금 파일과 기록·예약 원문 파일의 권한.
 const RAW_RECORD_FILE_MODE: u32 = 0o600;
@@ -152,7 +151,7 @@ pub struct OrphanRawSummary {
 
 /// `temp_root(repo)` — 그 clone 의 엔진 임시 뿌리 `<repo>/.project_manager/.local/tmp`(없으면 만든다).
 pub fn temp_root(repo: &Path) -> Result<PathBuf, FsError> {
-    let root = repo.join(".project_manager").join(".local").join(TEMP_ROOT_DIRNAME);
+    let root = TEMP_DIR_PARTS.iter().fold(repo.to_path_buf(), |path, part| path.join(part));
     std::fs::create_dir_all(&root).map_err(|error| FsError::io(error, &root))?;
     Ok(root)
 }

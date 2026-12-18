@@ -31,5 +31,6 @@ mod rvrules_parity;
 mod shell_parity;
 mod shipcore_rules_parity;
 mod slot_ops_parity;
+mod temp_clean_rules;
 mod toml_parity;
 mod upstream_rule_parity;
