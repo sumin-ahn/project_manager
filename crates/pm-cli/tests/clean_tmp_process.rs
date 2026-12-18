@@ -106,3 +106,65 @@ fn finds_home_from_slot_temp_without_home_option() {
     assert_eq!(run.out, format!("삭제: {}\n", shown(&file)));
     assert!(!file.exists());
 }
+
+/// 날 제어 문자가 없는가(줄 끝의 `\n` 은 뺀다).
+fn has_raw_control(text: &str) -> bool {
+    text.chars().any(|c| c.is_control() && c != '\n')
+}
+
+/// F-001 — 경로의 줄바꿈·제어 문자는 `\uXXXX` 꼴 글로 바뀌어 인자 하나에 한 줄이다(표준 출력의 `삭제:`·`없음:`, 표준 오류의 `거절:`, 엔진
+/// 오류). 지우기는 그 이름 그대로 한다. 평범한 이름(공백, 한글, 따옴표)의 출력 바이트는 바꾸기 전 꼴(`display_typed` 그대로)이다.
+#[test]
+fn control_characters_in_paths_are_folded() {
+    let (tmp, home) = clean_home("ct-ctrl");
+    let tmp_dir = temp_of(&home);
+
+    // 평범한 이름 — Windows 는 파일 이름에 `"` 를 쓸 수 없다.
+    let plain_name = if cfg!(windows) { "a  b 한글 'q'" } else { "a  b 한글 'q' \"d\"" };
+    let plain = tmp_dir.join(plain_name);
+    std::fs::write(&plain, "x").unwrap();
+    let run = clean_tmp(&tmp, &home, &tmp.0, &[&plain]);
+    assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+    assert_eq!(run.out, format!("삭제: {}\n", shown(&plain)));
+    assert!(!plain.exists());
+
+    // 밖 인자 둘(줄바꿈과 가짜 거절 줄, 복귀·ESC) — 거절 줄은 인자마다 한 줄과 끝의 `[중단]` 줄이다.
+    let outside = tmp.0.join("outside");
+    let fake_refusal = outside.join("v\n거절: fake");
+    let escape = outside.join("r\r\u{1b}[31m");
+    let run = clean_tmp(&tmp, &home, &tmp.0, &[&fake_refusal, &escape]);
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
+    assert_eq!(run.err.lines().count(), 3, "{run:?}");
+    assert!(run.err.ends_with(&format!("{FOOTER}\n")), "{run:?}");
+    assert!(!has_raw_control(&run.err), "{run:?}");
+    assert!(run.err.contains("v\\u000a거절: fake") && run.err.contains("r\\u000d\\u001b[31m"), "{run:?}");
+    assert_eq!(std::fs::read_to_string(outside.join("victim.txt")).unwrap(), "keep");
+
+    // 이름에 줄바꿈·제어 문자가 든 파일(Unix 만 만들 수 있다)과 없는 경로.
+    #[cfg(unix)]
+    {
+        let forged = tmp_dir.join("x\n삭제: FAKE");
+        let bell = tmp_dir.join("e\u{1b}[31m\u{7}");
+        let missing = tmp_dir.join("m\n없음");
+        std::fs::write(&forged, "x").unwrap();
+        std::fs::write(&bell, "x").unwrap();
+        let run = clean_tmp(&tmp, &home, &tmp.0, &[&forged, &bell, &missing]);
+        assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+        let base = shown(&tmp_dir);
+        assert_eq!(
+            run.out,
+            format!("삭제: {base}/x\\u000a삭제: FAKE\n삭제: {base}/e\\u001b[31m\\u0007\n없음: {base}/m\\u000a없음\n")
+        );
+        assert!(!forged.exists() && !bell.exists());
+
+        // 엔진 오류 글의 경로 — 앞부분이 고리 링크면 `Symlink loop` 엔진 오류이고 그 글도 한 줄이다(이 글은 경로를 Python repr 로 싣는다).
+        let looped = tmp.0.join("loop\nX");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        let arg = temp_of(&looped).join("y");
+        let run = clean_tmp(&tmp, &home, &tmp.0, &[&arg]);
+        assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
+        assert_eq!(run.err.lines().count(), 1, "{run:?}");
+        assert!(run.err.starts_with("[엔진 오류] RuntimeError: Symlink loop from ") && run.err.contains("loop\\nX"), "{run:?}");
+        assert!(!has_raw_control(&run.err), "{run:?}");
+    }
+}

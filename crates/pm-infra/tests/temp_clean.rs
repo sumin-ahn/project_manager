@@ -299,3 +299,32 @@ fn temp_swapped_to_link_after_plan_removes_nothing_outside() {
     assert!(seen.is_empty());
     site.assert_outside_kept();
 }
+
+/// F-002 — `work/evil` 이 홈 밖 폴더(`.git` 파일 있음)를 가리키는 링크(Windows 는 정션)면 슬롯이 아니다: 그 폴더 임시 폴더 안 인자는
+/// `임시 폴더 밖` 거절이고 파일이 남는다. 실제 폴더인 슬롯 `work/code_1` 의 임시 폴더는 그대로 지운다.
+#[test]
+fn linked_slot_entry_is_outside() {
+    let site = Site::new("linked-slot");
+    let fake = site.outside.join("fake");
+    std::fs::create_dir_all(temp_of(&fake)).unwrap();
+    std::fs::write(fake.join(".git"), "gitdir: x\n").unwrap();
+    let kept = temp_of(&fake).join("v.txt");
+    std::fs::write(&kept, "keep").unwrap();
+    let work = site.home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    dir_link(&work.join("evil"), &fake);
+    let slot = work.join("code_1");
+    std::fs::create_dir_all(temp_of(&slot)).unwrap();
+    std::fs::write(slot.join(".git"), "gitdir: x\n").unwrap();
+    let removable = temp_of(&slot).join("s.txt");
+    std::fs::write(&removable, "x").unwrap();
+    let home = site.engine_home();
+
+    for arg in [kept.clone(), temp_of(&work.join("evil")).join("v.txt")] {
+        assert_eq!(refused(clean(&home, &site.base, &[arg.clone()])), refusal_text(&[(TempArgRefusal::Outside, shown(&arg))]));
+    }
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "keep");
+    assert_eq!(clean(&home, &site.base, &[removable.clone()]).unwrap(), vec![(Cleaned::Removed, shown(&removable))]);
+    assert!(!removable.exists());
+    site.assert_outside_kept();
+}

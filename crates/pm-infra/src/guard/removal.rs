@@ -19,8 +19,23 @@ const SPECIAL_CHARS: [char; 5] = ['$', '`', '*', '?', '['];
 const EXPANSION_CHARS: [char; 2] = ['$', '`'];
 
 /// `_protected_removal_entries(pm_home)` — `work/` 아래 linked worktree(`.git` 파일이 있는 폴더)와 그 `.git`, 그리고 `.repos/`.
-pub(crate) fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, ProtectedKind)>, EngineError> {
+fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, ProtectedKind)>, EngineError> {
     let mut entries = Vec::new();
+    for child in slot_children(pm_home)? {
+        let root = resolve_lenient(&child)?;
+        entries.push((root.clone(), ProtectedKind::Slot));
+        entries.push((root.join(GIT_MARKER), ProtectedKind::SlotGit));
+    }
+    let repos = pm_home.join(SHARED_DIRNAME);
+    if crate::fs::is_dir(&repos)? {
+        entries.push((resolve_lenient(&repos)?, ProtectedKind::Shared));
+    }
+    Ok(entries)
+}
+
+/// 슬롯 항목 — `work/` 아래 `.git` 이 파일인 `work/<이름>`(풀지 않은 경로, 이름 차례). 가드 열거와 `pm clean-tmp` 의 슬롯 정의다.
+pub(crate) fn slot_children(pm_home: &Path) -> Result<Vec<PathBuf>, EngineError> {
+    let mut children = Vec::new();
     let work = pm_home.join(WORK_DIRNAME);
     if crate::fs::is_dir(&work)? {
         let mut names = crate::fs::listed_names(&work)?;
@@ -28,17 +43,11 @@ pub(crate) fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, 
         for name in names {
             let child = work.join(&name);
             if crate::fs::is_file(&child.join(GIT_MARKER))? {
-                let root = resolve_lenient(&child)?;
-                entries.push((root.clone(), ProtectedKind::Slot));
-                entries.push((root.join(GIT_MARKER), ProtectedKind::SlotGit));
+                children.push(child);
             }
         }
     }
-    let repos = pm_home.join(SHARED_DIRNAME);
-    if crate::fs::is_dir(&repos)? {
-        entries.push((resolve_lenient(&repos)?, ProtectedKind::Shared));
-    }
-    Ok(entries)
+    Ok(children)
 }
 
 /// `_nearest_existing_directory(path)` — 있는 가장 가까운 조상(그것이 폴더가 아니면 그 부모).
