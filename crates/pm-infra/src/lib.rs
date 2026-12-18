@@ -60,6 +60,7 @@ pub mod doc_git;
 pub mod doc_lint;
 pub mod doc_page_store;
 pub mod doc_staleness;
+pub mod engine_check;
 pub mod engine_fetch;
 pub mod engine_install;
 pub mod engine_pin_store;

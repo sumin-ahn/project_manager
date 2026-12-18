@@ -14,7 +14,7 @@
 //! - `settings`: 설정 탭의 행 만들기·접기·스위치·값 칸 꼴 판정과 질문형 순서 (`SettingsTab.tsx`, `QuestionMode.tsx`,
 //!   `lib/settings-rows.ts`, `App.tsx` 의 설정 두 조회 합치기)
 //! - `update`: 갱신 탭의 진행 중 세션 수·출력 줄 강조, 어댑터 절·전체 보기의 상태 이름·칸 글 (`UpdateTab.tsx`,
-//!   `AdapterSection.tsx`, `AdapterMatrix.tsx`)
+//!   `AdapterSection.tsx`, `AdapterMatrix.tsx`), 새 판 확인의 행 배지·탭 머리·머리글 글
 
 pub mod api;
 pub mod app;

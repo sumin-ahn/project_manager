@@ -1,5 +1,5 @@
 //! 홈의 pm 부르기와 그 출력 읽기 (Python `runner.status`, `bridge_settings._run`·`_completed`·`conf_keys`·`conf_values`,
-//! `bridge_run.run`). 엔진은 그 홈의 pm 하나만, `--home <홈>` 을 붙여, 작업 폴더를 그 홈으로, 셸 없이 띄운다.
+//! `bridge_run.run`, 새 판 확인 `update --check --json` T-1167). 엔진은 그 홈의 pm 하나만, `--home <홈>` 을 붙여, 작업 폴더를 그 홈으로, 셸 없이 띄운다.
 
 use crate::calls::Backend;
 use crate::failure::{engine_exit, Failure};
@@ -9,7 +9,7 @@ use pm_infra::conf_store;
 use pm_infra::paths::display;
 use pm_infra::process::{child_env_of, child_path, DrainError, ExecSearch, LaunchError, ProcessTree, SpawnSpec, SystemClock, WatchedProcess,
                         KILL_GRACE};
-use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, STATUS_SCHEMA};
+use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, STATUS_SCHEMA, UPDATE_CHECK_SCHEMA};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -136,6 +136,14 @@ const CONF_KEYS_DOCUMENT: DocumentKind = DocumentKind {
     },
 };
 
+const UPDATE_CHECK_DOCUMENT: DocumentKind = DocumentKind {
+    output: "새 판 확인 출력",
+    schema: UPDATE_CHECK_SCHEMA,
+    old_generation: |found| {
+        format!("이 사본의 새 판 확인 JSON 은 schema {found} 이다. 화면이 읽는 것은 schema {UPDATE_CHECK_SCHEMA} 이니 먼저 갱신하라.")
+    },
+};
+
 /// 종료 코드 0 의 표준 출력을 JSON 객체로 읽고 `schema` 만 본다. 칸은 고치지 않고 받은 차례 그대로 넘긴다.
 fn engine_document(completed: Completed, kind: &DocumentKind) -> Result<Value, Failure> {
     if completed.rc != 0 {
@@ -179,6 +187,13 @@ pub(crate) fn status(backend: &Backend, path: &str, with_board: bool, with_adapt
 pub(crate) fn conf_keys(backend: &Backend, path: &str) -> Result<Value, Failure> {
     let home = resolve_home(path, &backend.cwd(path)?)?;
     engine_document(run_pm(backend, &home, &["local-conf", "--keys", "--json"], backend.limits.read)?, &CONF_KEYS_DOCUMENT)
+}
+
+/// 그 홈의 새 판 확인(`update --check --json`) — 받는 곳의 최신 판과 견준 엔진 문서 그대로. 확인 못 함(종료 1)과 옛 판 엔진(인자
+/// 해석 오류 2)은 `engine` 오류다.
+pub(crate) fn update_check(backend: &Backend, path: &str) -> Result<Value, Failure> {
+    let home = resolve_home(path, &backend.cwd(path)?)?;
+    engine_document(run_pm(backend, &home, &["update", "--check", "--json"], backend.limits.read)?, &UPDATE_CHECK_DOCUMENT)
 }
 
 /// 그 홈의 local.conf 값(`{"values":{키: 값}}`, 파일 차례). 하위 프로세스가 없다. 파일이 없으면 빈 값, 그 밖의 읽기 실패는 F20.

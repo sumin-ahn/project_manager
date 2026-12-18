@@ -97,7 +97,7 @@ fn set_release(ctx: &Ctx, value: &str, guard: &InterruptGuard) -> Result<Exit, P
     let pin = read_pin(&ctx.home.root)?;
     let url = asset_url(&base, Some(&pin.version), SUMS_NAME);
     let fetched = |detail: String| format!("{base} 에서 고정 판 {} 의 SHA256SUMS 를 받지 못했다({detail})", pin.version);
-    let bytes = match download_bytes(ctx.env, ctx.cwd, &url, Some(guard))? {
+    let bytes = match download_bytes(ctx.env, ctx.cwd, &url, DOWNLOAD_TIMEOUT, Some(guard))? {
         Ok(bytes) => bytes,
         Err(FetchError::Interrupted) => return Ok(Exit::Interrupted),
         Err(FetchError::Failed { code, .. }) => return Ok(refuse(ctx, &fetched(format!("curl 종료 코드 {code}")))),

@@ -3,7 +3,7 @@
 
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{ApplyDefaults, ApplyFailure, ApplyResult, BridgeError, ConfKeysDocument, ConfValuesDocument,
-                       NewProject, ProjectsResponse, StatusDocument};
+                       NewProject, ProjectsResponse, StatusDocument, UpdateCheckDocument};
 use std::rc::Rc;
 
 type Reply<T> = LocalBoxFuture<'static, Result<T, BridgeError>>;
@@ -33,6 +33,8 @@ pub struct AppCalls {
     pub status: Box<dyn Fn(String, bool, bool, bool) -> Reply<StatusDocument>>,
     pub conf_keys: Box<dyn Fn(String) -> Reply<ConfKeysDocument>>,
     pub conf_values: Box<dyn Fn(String) -> Reply<ConfValuesDocument>>,
+    /// 그 홈의 새 판 확인(`update --check --json`).
+    pub update_check: Box<dyn Fn(String) -> Reply<UpdateCheckDocument>>,
     pub apply_defaults: Box<dyn Fn() -> Reply<ApplyDefaults>>,
     pub apply_new: Box<dyn Fn(NewProject) -> LocalBoxFuture<'static, Result<ApplyResult, ApplyFailure>>>,
     /// 폴더 고르기 — 창 손님은 OS 대화(`pick_folder`), 브라우저 손님은 경로 직접 입력(앞뒤 공백을 뺀다). 취소는 None.

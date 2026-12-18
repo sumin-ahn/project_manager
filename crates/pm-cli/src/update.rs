@@ -1,7 +1,8 @@
-//! `pm [--home <경로>] update [--to vX.Y.Z | --from <checkout> | --finish] [--dry-run] [--changes]` 와 같은 정의를 쓰는 `pm config update`
-//! (R6-06 설계 7장, R6-07 설계 8장). 차례는 pm-infra `engine_update::run_engine_update` 다.
+//! `pm [--home <경로>] update [--to vX.Y.Z | --from <checkout> | --finish] [--dry-run] [--changes]`, `pm update --check [--json]` 와 같은
+//! 정의를 쓰는 `pm config update` (R6-06 설계 7장, R6-07 설계 8장, T-1167). 차례는 pm-infra `engine_update::run_engine_update` 다.
 //!
-//! `--to`·`--from`·`--finish`·`--changes` 는 서로 함께 쓰지 못한다(clap 해석 오류 2). `--to` 값이 `vX.Y.Z` 꼴이 아니면 2. 없는 인자
+//! `--to`·`--from`·`--finish`·`--changes`·`--check` 는 서로 함께 쓰지 못하고 `--check` 는 `--dry-run` 과도 못 쓴다(clap 해석 오류 2).
+//! `--json` 은 `--check` 와만 쓴다. `--to` 값이 `vX.Y.Z` 꼴이 아니면 2. 없는 인자
 //! (`--target`·`--into`·`--all-targets`·`--paths`·`--count-only`·`--log`)도 2 다. Ctrl+C 처리기는 명령마다 한 번 걸고, 깃발이 선 뒤에는
 //! 어느 갈래로 끝나든 130 이다(엔진 오류·거절 줄은 낸 뒤).
 
@@ -9,6 +10,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::engine_pin::version_key;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
+use pm_infra::engine_check::CheckForm;
 use pm_infra::engine_update::{run_engine_update, EngineUpdateOptions, UpdateRun, UpdateSource};
 use pm_infra::process::InterruptGuard;
 use std::path::PathBuf;
@@ -20,8 +22,10 @@ const CHANGES: &str = "changes";
 const TO: &str = "to";
 const FROM: &str = "from";
 const FINISH: &str = "finish";
-/// 원본·완료를 고르는 인자 — 서로 함께 쓰지 못하고 `--changes` 와도 못 쓴다.
-const EXCLUSIVE: [&str; 4] = [TO, FROM, FINISH, CHANGES];
+const CHECK: &str = "check";
+const JSON: &str = "json";
+/// 원본·완료·확인을 고르는 인자 — 서로 함께 쓰지 못하고 `--changes` 와도 못 쓴다.
+const EXCLUSIVE: [&str; 5] = [TO, FROM, FINISH, CHANGES, CHECK];
 
 /// `--to` 값 확인 — `vX.Y.Z` 꼴만.
 fn release_version(value: &str) -> Result<String, String> {
@@ -40,6 +44,9 @@ pub(crate) fn update_command() -> Command {
         .arg(Arg::new(TO).long("to").value_name("vX.Y.Z").value_parser(release_version).conflicts_with_all(exclusive(TO)))
         .arg(Arg::new(FROM).long("from").value_name("checkout").value_parser(clap::value_parser!(PathBuf)).conflicts_with_all(exclusive(FROM)))
         .arg(Arg::new(FINISH).long("finish").action(ArgAction::SetTrue).conflicts_with_all(exclusive(FINISH)))
+        .arg(Arg::new(CHECK).long("check").action(ArgAction::SetTrue).conflicts_with_all(exclusive(CHECK)).conflicts_with(DRY_RUN))
+        // clap 은 필요 인자가 다른 인자와 충돌하면 그 요구를 보지 않는다 — `--dry-run --json` 이 받아지지 않게 충돌도 직접 적는다.
+        .arg(Arg::new(JSON).long("json").action(ArgAction::SetTrue).requires(CHECK).conflicts_with_all([DRY_RUN, TO, FROM, FINISH, CHANGES]))
 }
 
 /// 해석.
@@ -49,7 +56,8 @@ pub(crate) fn parse_update(matches: &ArgMatches) -> EngineUpdateOptions {
         (None, Some(path)) => Some(UpdateSource::Checkout(path.clone())),
         (None, None) => None,
     };
-    EngineUpdateOptions { source, finish: matches.get_flag(FINISH), dry_run: matches.get_flag(DRY_RUN), changes: matches.get_flag(CHANGES) }
+    let check = matches.get_flag(CHECK).then(|| if matches.get_flag(JSON) { CheckForm::Json } else { CheckForm::Line });
+    EngineUpdateOptions { source, finish: matches.get_flag(FINISH), dry_run: matches.get_flag(DRY_RUN), changes: matches.get_flag(CHANGES), check }
 }
 
 /// 명령 진입 — 처리기를 걸고 차례를 돈다. 종료 코드는 한 곳(`finish`)에서 정한다.
@@ -109,6 +117,9 @@ mod tests {
         same(&["--to", "v2.0.0"], EngineUpdateOptions { source: Some(UpdateSource::Tag("v2.0.0".into())), ..Default::default() });
         same(&["--from", "../up", "--dry-run"], EngineUpdateOptions { source: Some(UpdateSource::Checkout("../up".into())), dry_run: true, ..Default::default() });
         same(&["--finish", "--dry-run"], EngineUpdateOptions { finish: true, dry_run: true, ..Default::default() });
+        same(&["--check"], EngineUpdateOptions { check: Some(CheckForm::Line), ..Default::default() });
+        same(&["--check", "--json"], EngineUpdateOptions { check: Some(CheckForm::Json), ..Default::default() });
+        same(&["--json", "--check"], EngineUpdateOptions { check: Some(CheckForm::Json), ..Default::default() });
         for bad in [
             &["--to", "2.0.0"][..],
             &["--to", "v2.0"],
@@ -124,6 +135,19 @@ mod tests {
             &["--paths", "x"],
             &["--count-only"],
             &["--log"],
+            &["--json"],
+            &["--dry-run", "--json"],
+            &["--json", "--dry-run"],
+            &["--check", "--dry-run"],
+            &["--check", "--json", "--dry-run"],
+            &["--check", "--to", "v2.0.0"],
+            &["--check", "--from", "x"],
+            &["--check", "--finish"],
+            &["--check", "--changes"],
+            &["--to", "v2.0.0", "--json"],
+            &["--from", "x", "--json"],
+            &["--finish", "--json"],
+            &["--changes", "--json"],
         ] {
             assert_eq!(options(bad), Err((2, 2)), "{bad:?}");
         }

@@ -2,11 +2,11 @@
 //! 머리의 [전체 보기] 는 어댑터 전체 보기를, [새 프로젝트] 는 새 프로젝트 대화를 열고, [+] 는 폴더를 골라 등록한다. 행의 [x] 는
 //! 등록을 해제한다(누름이 행 고르기로 번지지 않는다). 동작은 App 이 한다.
 
-use crate::error_detail;
 use crate::icons::{Plus, X};
+use crate::{check_badge_class, error_detail};
 use crate::status_dot::StatusDot;
 use dioxus::prelude::*;
-use pm_manager_model::{project_dot, BridgeError, Dot, Entry, ErrorKind, Project, StatusRow};
+use pm_manager_model::{project_dot, row_check_badge, BridgeError, CheckEntry, Dot, Entry, ErrorKind, Project, StatusRow};
 use std::collections::HashMap;
 
 const HEAD_BUTTON: &str = "rounded border border-slate-200 px-1 text-[11px] hover:bg-slate-100";
@@ -20,7 +20,7 @@ fn badge_text(error: &BridgeError) -> &'static str {
 }
 
 #[component]
-pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>,
+pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, check: HashMap<String, CheckEntry>,
                    selected: Option<String>, list_error: Option<BridgeError>,
                    on_select: EventHandler<String>, on_open_matrix: EventHandler<()>, on_new: EventHandler<()>,
                    on_add: EventHandler<()>, on_remove: EventHandler<String>) -> Element {
@@ -45,6 +45,7 @@ pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>,
                     ProjectRow {
                         key: "{project.path}",
                         entry: light.get(&project.path).cloned(),
+                        check: check.get(&project.path).cloned(),
                         selected: selected.as_deref() == Some(project.path.as_str()),
                         project: project.clone(),
                         on_select,
@@ -57,7 +58,7 @@ pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>,
 }
 
 #[component]
-fn ProjectRow(project: Project, entry: Option<Entry>, selected: bool,
+fn ProjectRow(project: Project, entry: Option<Entry>, check: Option<CheckEntry>, selected: bool,
               on_select: EventHandler<String>, on_remove: EventHandler<String>) -> Element {
     let document = entry.as_ref().and_then(|last| last.status.as_ref());
     let (dot, label) = match document {
@@ -71,6 +72,7 @@ fn ProjectRow(project: Project, entry: Option<Entry>, selected: bool,
     };
     let engine_rev = document.map(|document| document.engine_rev.clone());
     let error = entry.as_ref().and_then(|last| last.error.clone());
+    let check_badge = row_check_badge(check.as_ref(), error.is_some());
     let path = project.path.clone();
     let removed = project.path.clone();
     let row_class = if selected { format!("{ROW} bg-slate-100") } else { format!("{ROW} ") };
@@ -85,6 +87,10 @@ fn ProjectRow(project: Project, entry: Option<Entry>, selected: bool,
                     div { class: "flex items-center gap-1",
                         span { class: "font-mono text-[11px] text-slate-600",
                             {engine_rev.unwrap_or_else(|| "알 수 없음".to_string())}
+                        }
+                        if let Some(badge) = check_badge {
+                            span { "data-testid": "check-{project.name}", title: badge.title, class: check_badge_class(badge.tone),
+                                   {badge.text} }
                         }
                         if let Some(error) = error {
                             span { role: "alert", title: error_detail(&error),

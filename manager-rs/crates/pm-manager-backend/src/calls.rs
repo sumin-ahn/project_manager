@@ -116,6 +116,7 @@ fn project_key(call: &Call) -> Option<&str> {
         | Call::UpstreamSet { path, .. }
         | Call::UpdatePreview { path }
         | Call::UpdateApply { path }
+        | Call::UpdateCheck { path }
         | Call::Adapters { path }
         | Call::AdapterAccept { path, .. }
         | Call::AddProject { path }
@@ -139,6 +140,7 @@ fn is_write(call: &Call) -> bool {
         | Call::ConfValues { .. }
         | Call::DelegateModels { .. }
         | Call::UpdatePreview { .. }
+        | Call::UpdateCheck { .. }
         | Call::Adapters { .. }
         | Call::AdapterMatrix
         | Call::AddProject { .. }
@@ -248,6 +250,7 @@ fn execute(backend: &Backend, call: &Call) -> Result<Value, Failure> {
         Call::UpstreamSet { path, value } => settings_calls::upstream_set(backend, path, value),
         Call::UpdatePreview { path } => update_calls::update_preview(backend, path),
         Call::UpdateApply { path } => update_calls::update_apply(backend, path),
+        Call::UpdateCheck { path } => engine::update_check(backend, path),
         Call::ApplyDefaults => Ok(new_project::apply_defaults()),
         Call::ApplyNew(project) => Ok(new_project::apply_new(backend, project)),
     }
@@ -275,7 +278,8 @@ mod tests {
     fn every_call() -> Vec<Call> {
         let names = ["list_projects", "adapter_matrix", "pick_folder", "apply_defaults"];
         let mut calls: Vec<Call> = names.iter().map(|name| Call::from_request(name, &[]).expect("이름")).collect();
-        for name in ["add_project", "remove_project", "conf_keys", "conf_values", "update_preview", "update_apply", "adapters"] {
+        for name in ["add_project", "remove_project", "conf_keys", "conf_values", "update_preview", "update_apply", "update_check",
+                     "adapters"] {
             calls.push(Call::from_request(name, &[json!("/p")]).expect("이름"));
         }
         for name in ["conf_reset", "delegate_models", "upstream_set", "adapter_accept"] {
@@ -292,7 +296,7 @@ mod tests {
     #[test]
     fn the_seven_writes_and_the_project_keys_are_classified() {
         let calls = every_call();
-        assert_eq!(calls.len(), 19);
+        assert_eq!(calls.len(), 20);
         let mut writes: Vec<&str> = calls.iter().filter(|call| is_write(call)).map(Call::name).collect();
         writes.sort();
         assert_eq!(writes, ["adapter_accept", "apply_new", "conf_reset", "conf_save", "run", "update_apply", "upstream_set"]);
@@ -301,6 +305,7 @@ mod tests {
         let keys: HashMap<&str, &str> = calls.iter().filter_map(|call| project_key(call).map(|key| (call.name(), key))).collect();
         assert_eq!(keys["apply_new"], "/d");
         assert_eq!(keys["status"], "/p");
+        assert_eq!(keys["update_check"], "/p");
     }
 
     #[test]

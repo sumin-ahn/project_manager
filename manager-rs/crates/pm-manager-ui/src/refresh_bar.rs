@@ -1,4 +1,5 @@
-//! 새로고침 줄 (`RefreshBar.tsx`) — 영역별 마지막 조회 시각 · 조회 중 흐림 · 실패 시 마지막 값 유지 + 빨간 경고.
+//! 새로고침 줄 (`RefreshBar.tsx`) — 영역별 마지막 조회 시각 · 조회 중 흐림 · 실패 시 마지막 값 유지 + 빨간 경고. `최신 판` 영역(새 판
+//! 확인)은 시각과 흐림만 보인다(확인 못 함은 목록 행과 갱신 탭이 보인다).
 
 use crate::error_detail;
 use crate::icons::RefreshCw;
@@ -28,11 +29,12 @@ fn Area(kind: &'static str, label: &'static str, state: AreaState) -> Element {
 }
 
 #[component]
-pub fn RefreshBar(light: AreaState, heavy: AreaState, on_refresh: EventHandler<()>) -> Element {
+pub fn RefreshBar(light: AreaState, heavy: AreaState, check: AreaState, on_refresh: EventHandler<()>) -> Element {
     rsx! {
         div { class: "flex items-center gap-4 border-b border-slate-200 px-4 py-1 text-[11px] text-slate-500",
             Area { kind: "light", label: "현황", state: light }
             Area { kind: "heavy", label: "보드", state: heavy }
+            Area { kind: "check", label: "최신 판", state: check }
             button { r#type: "button", "aria-label": "새로고침",
                      class: "ml-auto flex items-center gap-1 rounded px-1 py-0.5 hover:bg-slate-100",
                      onclick: move |_| on_refresh.call(()),

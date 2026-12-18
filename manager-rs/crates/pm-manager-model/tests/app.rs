@@ -170,19 +170,20 @@ fn apply_new_sends_seven_arguments_in_the_backend_order() {
     assert_eq!(Call::ApplyNew(project).args(), json!(["/projects/new-thing", "claude", "new-thing", "pay", "결제", "me", "pay"]));
 }
 
-/// 화면이 부르는 이름은 열아홉이고 서로 다르다(`upstream_show`·`latest_tags` 는 부르지 않는다).
+/// 화면이 부르는 이름은 스물이고 서로 다르다(`upstream_show`·`latest_tags` 는 부르지 않는다. 새 판은 `update_check` 로 확인한다).
 #[test]
-fn the_screen_calls_nineteen_distinct_names() {
+fn the_screen_calls_twenty_distinct_names() {
     let path = || "/p".to_string();
     let calls = [Call::ListProjects, Call::Status { path: path(), with_board: false, with_adapters: false, with_remote: false },
                  Call::Run { path: path(), argv: Vec::new() }, Call::ConfKeys { path: path() },
                  Call::ConfValues { path: path() }, Call::ConfSave { path: path(), updates: Edits::default() },
                  Call::ConfReset { path: path(), key: path() }, Call::DelegateModels { path: path(), harness: path() },
                  Call::UpstreamSet { path: path(), value: path() }, Call::UpdatePreview { path: path() },
-                 Call::UpdateApply { path: path() }, Call::Adapters { path: path() },
+                 Call::UpdateApply { path: path() }, Call::UpdateCheck { path: path() }, Call::Adapters { path: path() },
                  Call::AdapterAccept { path: path(), relpath: path() }, Call::AdapterMatrix, Call::AddProject { path: path() },
                  Call::RemoveProject { path: path() }, Call::PickFolder, Call::ApplyDefaults, Call::ApplyNew(NewProject::default())];
     let names: std::collections::BTreeSet<&str> = calls.iter().map(Call::name).collect();
-    assert_eq!(names.len(), 19);
-    assert!(!names.contains("upstream_show"));
+    assert_eq!(names.len(), 20);
+    assert!(names.contains("update_check"));
+    assert!(!names.contains("upstream_show") && !names.contains("latest_tags"));
 }

@@ -11,6 +11,7 @@
 
 use crate::conf_store::load;
 use crate::ctx::Ctx;
+use crate::engine_check::CheckForm;
 use crate::engine_fetch::{download, probe_identity, FetchError, ProbeError};
 use crate::engine_install::{
     bin_rel, discard, home_path, place_staged, prepare_staged, refuse_unsafe_engine_places, remove_old_binaries, replace_error_text, stage_copy, PlaceOps, RealPlaceOps,
@@ -23,7 +24,7 @@ use crate::paths::display;
 use crate::process::{child_env_of, InterruptGuard};
 use crate::update::{run_update_locked, with_update_lock, UpdateOptions};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
-use pm_core::engine_pin::{binary_name, short_commit, staged_binary_name, version_key, EngineIdentity, EnginePin, BIN_DIR_RELPATH};
+use pm_core::engine_pin::{binary_name, release_state, short_commit, staged_binary_name, EngineIdentity, EnginePin, ReleaseState, BIN_DIR_RELPATH};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::platform::Os;
 use pm_core::release_rules::{asset_url, release_asset, release_notes_url, sums_entry, SumsError, SUMS_NAME};
@@ -54,13 +55,15 @@ pub enum UpdateSource {
     Checkout(PathBuf),
 }
 
-/// `pm update` 인자 — `source` 가 None 이면 원본 차례(8.2절)로 고른다. `finish` 는 받기·교체 없이 완료만.
+/// `pm update` 인자 — `source` 가 None 이면 원본 차례(8.2절)로 고른다. `finish` 는 받기·교체 없이 완료만. `check` 가 있으면 받는 곳의
+/// 최신 판과 견주기만 한다(`--check`, T-1167).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EngineUpdateOptions {
     pub source: Option<UpdateSource>,
     pub finish: bool,
     pub dry_run: bool,
     pub changes: bool,
+    pub check: Option<CheckForm>,
 }
 
 /// 결과 — 종료와 실행 파일을 바꿨는가(콘솔 `[u]` 가 본다).
@@ -138,6 +141,9 @@ fn unsafe_places(error: DestError) -> PmError {
 /// `pm update` 진입 — `--changes`, `--finish`, 받기·교체 갈래를 고른다.
 pub fn run_engine_update(ctx: &Ctx, running: &EngineIdentity, options: &EngineUpdateOptions, interrupt: &InterruptGuard) -> Result<UpdateRun, PmError> {
     let interrupted = || interrupt.interrupted();
+    if let Some(form) = options.check {
+        return crate::engine_check::check(ctx, running, form, interrupt).map(UpdateRun::kept);
+    }
     if options.changes {
         let pin = check_running(&ctx.home.root, running)?;
         ctx.out.line(&release_notes_line(&pin));
@@ -309,7 +315,7 @@ fn fetch_release(ctx: &Ctx, running: &EngineIdentity, base: &str, version: Optio
         Some(wanted) if identity.version != wanted => {
             return Err(reject(format!("[중단] 받은 판({})이 요청한 판({wanted})과 다르다", identity.short())));
         }
-        None if version_key(&identity.version) < version_key(&running.version) => {
+        None if release_state(running, &identity) == ReleaseState::Older => {
             return Err(reject(format!(
                 "[중단] 최신 릴리즈({})가 지금 판({})보다 낮다 — 내리려면 --to {}",
                 identity.version, running.version, identity.version

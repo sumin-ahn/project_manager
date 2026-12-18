@@ -1,7 +1,9 @@
 //! 화면 조립과 조회 (`App.tsx`). wasm 전용.
 //!
-//! 시작 때 목록 1회 뒤 가벼운 절·원격 대조를 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회와 설정 두 조회,
-//! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조다.
+//! 시작 때 목록 1회 뒤 가벼운 절·원격 대조·새 판 확인(홈마다 한 번)을 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회와 설정
+//! 두 조회, 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조·새 판 확인이다. 갱신 탭을 열면 고른
+//! 프로젝트의 새 판 확인, 프로젝트를 등록하거나 새 프로젝트를 적용하면 새로 든 행의 새 판 확인이다. 새 판 확인은 받는 곳에 닿는
+//! 일이라 주기 조회·창 복귀·서버 알림으로는 부르지 않는다.
 //! 설정 두 조회가 성공하면 위임 칸의 하네스 값마다 모델 목록을 배경으로 받아 둔다(실패는 말하지 않는다). 설정을 저장한
 //! 뒤에는 그 프로젝트의 설정 두 조회와 가벼운 절을 다시 읽는다. 갱신을 적용한 뒤에는 그 프로젝트를 새로고침 단추와 같이 다시
 //! 읽는다(적용 답을 기다리는 동안 탭이나 프로젝트를 바꿔도 적용한 프로젝트다). 어댑터 전체 보기는 프로젝트 목록의 [전체 보기] 로 열고 닫기 단추로 닫는다(닫으면 그 표를 버린다).
@@ -23,7 +25,7 @@ use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::future::join_all;
 use futures::StreamExt;
-use pm_manager_model::{merged, merged_settings, new_rows, prefetch_harnesses, selected_after_remove, BridgeError,
+use pm_manager_model::{merged, merged_settings, new_rows, prefetch_harnesses, selected_after_remove, BridgeError, CheckEntry,
                        ConfKeysDocument, ConfValues, Entry, Project, SettingsEntry};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -77,6 +79,7 @@ fn local_time(iso: &str) -> String {
 struct Busy {
     light: bool,
     heavy: bool,
+    check: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +93,8 @@ struct State {
     heavy: Signal<HashMap<String, Entry>>,
     /// 원격 대조 — 네트워크라 시작·새로고침 때만 돈다(주기 조회 없음).
     remote: Signal<HashMap<String, Entry>>,
+    /// 새 판 확인 — 홈마다 마지막 답(실패도 그대로 넣는다).
+    check: Signal<HashMap<String, CheckEntry>>,
     busy: Signal<Busy>,
     selected: Signal<Option<String>>,
     /// 프로젝트별 설정 두 조회의 마지막 값.
@@ -106,6 +111,7 @@ impl State {
             light: use_signal(HashMap::new),
             heavy: use_signal(HashMap::new),
             remote: use_signal(HashMap::new),
+            check: use_signal(HashMap::new),
             busy: use_signal(Busy::default),
             selected: use_signal(|| None),
             settings: use_signal(HashMap::new),
@@ -174,6 +180,24 @@ impl State {
         self.busy.write().heavy = false;
     }
 
+    /// 새 판 확인 — 홈마다 한 번 부르고 답(실패 포함)으로 바꿔 넣는다.
+    async fn refresh_check(mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.busy.write().check = true;
+        let bridge = self.bridge();
+        let replies = join_all(paths.iter().map(|path| (bridge.0.update_check)(path.clone()))).await;
+        let at = now_ms();
+        {
+            let mut map = self.check.write();
+            for (path, reply) in paths.into_iter().zip(replies) {
+                map.insert(path, CheckEntry { reply, at });
+            }
+        }
+        self.busy.write().check = false;
+    }
+
     /// 설정 두 조회 — 키 레지스트리와 값 파일이다(판정은 가벼운 절의 `conf` 절이다). 둘 다 성공하면 모델 목록을 배경으로 받는다.
     /// 배경 조회(`explicit` 거짓)의 실패는 마지막 값을 그대로 둔다.
     async fn refresh_settings(mut self, path: String, explicit: bool) {
@@ -224,10 +248,16 @@ impl State {
         self.refresh_project(path).await;
     }
 
-    /// 새로고침 단추와 갱신 적용 뒤 — 그 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조를 다시 읽는다.
+    /// 새로고침 단추와 갱신 적용 뒤 — 그 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조·새 판 확인을 다시 읽는다.
     async fn refresh_project(self, path: String) {
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path.clone(), true),
-                       self.refresh_settings(path.clone(), true), self.refresh_remote(vec![path]));
+                       self.refresh_settings(path.clone(), true), self.refresh_remote(vec![path.clone()]),
+                       self.refresh_check(vec![path]));
+    }
+
+    /// 새로 든 행 — 가벼운 절과 새 판 확인.
+    async fn read_new_rows(self, paths: Vec<String>) {
+        futures::join!(self.refresh_light(paths.clone(), true), self.refresh_check(paths));
     }
 
     /// 서버 알림 — 가벼운 절 전부와, 고른 프로젝트가 있으면 그 무거운 절·설정 두 조회를 배경으로 다시 읽는다. 고른 프로젝트는
@@ -296,7 +326,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
     use_future(move || async move {
         let loaded = state.load_projects().await;
         let paths: Vec<String> = loaded.iter().map(|project| project.path.clone()).collect();
-        futures::join!(state.refresh_light(paths.clone(), true), state.refresh_remote(paths));
+        futures::join!(state.refresh_light(paths.clone(), true), state.refresh_remote(paths.clone()), state.refresh_check(paths));
     });
     use_effect(move || {
         if let Some(path) = (state.selected)() {
@@ -388,7 +418,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
                     Ok(response) => {
                         list_error.set(None);
                         projects.set(response.projects.clone());
-                        state.refresh_light(new_rows(&before, &response.projects), true).await;
+                        state.read_new_rows(new_rows(&before, &response.projects)).await;
                     }
                 }
             });
@@ -422,7 +452,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
                 chosen.set(Some(path.clone()));
             }
             applied_path.set(Some(path.clone()));
-            state.refresh_light(vec![path], true).await;
+            state.read_new_rows(vec![path]).await;
         });
     });
 
@@ -431,6 +461,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
     let light = pick(state.light);
     let heavy = pick(state.heavy);
     let remote = pick(state.remote);
+    let check = selected.as_ref().and_then(|path| state.check.read().get(path).cloned());
     let name = state.projects.read().iter()
         .find(|project| Some(&project.path) == selected.as_ref())
         .map(|project| project.name.clone())
@@ -444,6 +475,11 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
     });
     let on_applied = use_callback(move |path: String| {
         spawn(state.refresh_project(path));
+    });
+    let on_open_update = use_callback(move |_: ()| {
+        if let Some(path) = state.selected.peek().clone() {
+            spawn(state.refresh_check(vec![path]));
+        }
     });
     let mut matrix_open = use_signal(|| false);
     let project_settings = selected.as_ref().and_then(|path| state.settings.read().get(path).cloned());
@@ -462,6 +498,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
             ProjectList {
                 projects: (state.projects)(),
                 light: (state.light)(),
+                check: (state.check)(),
                 selected: selected.clone(),
                 list_error: (state.list_error)(),
                 // 고르면 질문형 표시가 풀린다. 같은 프로젝트를 다시 골라도 무거운 절을 다시 부르지 않는다(React 의 같은 값 상태와 같음).
@@ -479,14 +516,15 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
                 on_remove: move |path: String| remove_project.call(path),
             }
             main { class: "relative flex min-w-0 flex-1 flex-col",
-                Header { name, entry: light.clone() }
+                Header { name, entry: light.clone(), check: check.clone() }
                 RefreshBar {
                     light: area(light.as_ref(), busy.light),
                     heavy: area(heavy.as_ref(), busy.heavy),
+                    check: AreaState { clock: clock(check.as_ref().map(|last| last.at)), error: None, busy: busy.check },
                     on_refresh: move |_| { spawn(state.refresh_selected()); },
                 }
                 MainTabs { light, heavy, remote, run, settings: project_settings, settings_bridge: settings, on_reload_settings,
-                           update_bridge: update.clone(), on_applied, start_asking }
+                           check, update_bridge: update.clone(), on_applied, on_open_update, start_asking }
                 if matrix_open() {
                     AdapterMatrix { bridge: update, on_close: move |_| matrix_open.set(false) }
                 }
@@ -513,6 +551,7 @@ pub fn App() -> Element {
         }),
         conf_keys: Box::new(|path| Box::pin(api::conf_keys(path))),
         conf_values: Box::new(|path| Box::pin(api::conf_values(path))),
+        update_check: Box::new(|path| Box::pin(api::update_check(path))),
         apply_defaults: Box::new(|| Box::pin(api::apply_defaults())),
         apply_new: Box::new(|project| Box::pin(api::apply_new(project))),
         choose_folder: Box::new(|| Box::pin(api::choose_folder())),

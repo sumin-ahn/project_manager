@@ -5,6 +5,8 @@
 # 깨우는 것은 `gh release create` 다(Release 객체가 있어야 올린다). 자산 이름에는 판이 없다(`latest/download` 로 받는다).
 # 자산은 덮어쓰지 않는다(`--clobber` 없음). SHA256SUMS 는 엔진·관리자 실행 파일 모두 뒤에 올린다. 일부만 올라가고 실패했으면 다시
 # 돌리기 전에 올라간 자산을 손으로 지운다(`gh release delete-asset <태그> <자산>`).
+# VERSION(정체 한 줄 `pm <태그> (<커밋>)`, `pm update --check` 가 받는다)은 SHA256SUMS 에 넣지 않고 맨 뒤에 올린다(T-1167). 올리기 전에는
+# `latest/download/VERSION` 이 없어 확인 못 함이 된다.
 name: release
 on:
   release:
@@ -185,6 +187,8 @@ jobs:
           if [ "$count" != 3 ]; then ls -la; echo "자산이 셋이 아니다: $count"; exit 1; fi
           sha256sum pm-* > SHA256SUMS
           cat SHA256SUMS
+          printf 'pm %s (%s)\n' "$TAG" "$GITHUB_SHA" > VERSION
+          cat VERSION
       # 관리자 자산 둘(dist/manager/)을 각 작업이 낸 `.sha256` 줄과 대조한 뒤 SHA256SUMS 에 더한다.
       - name: manager sums
         working-directory: dist/manager
@@ -201,3 +205,4 @@ jobs:
           gh release upload "$TAG" pm-* --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" manager/pm-manager-* --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" VERSION --repo "$GITHUB_REPOSITORY"

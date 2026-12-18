@@ -2,7 +2,8 @@
 //!
 //! curl 인자는 진입 스크립트와 같다: `-q`(맨 앞, `~/.curlrc` 를 읽지 않는다), `--proto =https,file --proto-redir =https`(받는 곳 꼴 밖
 //! 프로토콜과 https 밖 넘겨주기를 연결 전에 거절). 주소와 출력 경로는 `-` 로 시작하지 않는다(받는 곳은 `https://`·`file://` 로 시작하고
-//! 출력은 절대 경로). 바깥 상한 600초, Ctrl+C 깃발이 서면 트리째 끊는다.
+//! 출력은 절대 경로). 바깥 상한은 실행 파일 받기 600초, `download_bytes` 는 부르는 쪽이 정한다(`pm update --check` 30초). Ctrl+C 깃발이
+//! 서면 트리째 끊는다.
 
 use crate::env::Env;
 use crate::paths::display;
@@ -56,6 +57,11 @@ pub enum FetchError {
 
 /// `url` 을 `out` 에 받는다. curl 은 이 프로세스 환경의 PATH 에서 찾는다.
 pub fn download(env: &Env, cwd: &Path, url: &str, out: &Path, interrupt: Option<&InterruptGuard>) -> Result<(), FetchError> {
+    fetch_to(env, cwd, url, out, DOWNLOAD_TIMEOUT, interrupt)
+}
+
+/// `download` 와 `download_bytes` 가 같이 쓰는 받기 — 바깥 상한 `timeout`.
+fn fetch_to(env: &Env, cwd: &Path, url: &str, out: &Path, timeout: Duration, interrupt: Option<&InterruptGuard>) -> Result<(), FetchError> {
     let out_text = display(out);
     for value in [url, out_text.as_str()] {
         if value.starts_with('-') {
@@ -66,7 +72,7 @@ pub fn download(env: &Env, cwd: &Path, url: &str, out: &Path, interrupt: Option<
     let pathext = env.get("PATHEXT").map_err(|error| FetchError::Launch(error.lines().join(" ")))?;
     let search = ExecSearch { path: child_path(&child_env), pathext, base: cwd };
     let spec = SpawnSpec { argv: curl_argv(url, out), cwd: None, env: child_env.clone(), stdin: None, grace: KILL_GRACE };
-    match run_captured(&spec, &search, DOWNLOAD_TIMEOUT, Arc::new(SystemClock), interrupt) {
+    match run_captured(&spec, &search, timeout, Arc::new(SystemClock), interrupt) {
         Ok(captured) if captured.returncode == 0 => Ok(()),
         Ok(captured) if captured.returncode > SIGNAL_EXIT_FLOOR || captured.returncode < 0 => Err(FetchError::Interrupted),
         Ok(captured) => {
@@ -90,14 +96,14 @@ impl Drop for TempFolder {
     }
 }
 
-/// OS 임시 폴더에 `url` 을 받아 그 바이트를 돌려준다(홈에 아무것도 쓰지 않는다. `pm config upstream set <URL>` 의 확인). 바깥 결과는 임시
-/// 폴더 만들기·읽기의 엔진 오류, 안쪽은 받기 실패다.
-pub fn download_bytes(env: &Env, cwd: &Path, url: &str, interrupt: Option<&InterruptGuard>) -> Result<Result<Vec<u8>, FetchError>, EngineError> {
+/// OS 임시 폴더에 `url` 을 받아 그 바이트를 돌려준다(홈에 아무것도 쓰지 않는다. `pm config upstream set <URL>` 의 확인, `pm update --check`).
+/// 받기의 바깥 상한은 `timeout`. 바깥 결과는 임시 폴더 만들기·읽기의 엔진 오류, 안쪽은 받기 실패다. 임시 폴더는 어느 끝남에서도 지운다.
+pub fn download_bytes(env: &Env, cwd: &Path, url: &str, timeout: Duration, interrupt: Option<&InterruptGuard>) -> Result<Result<Vec<u8>, FetchError>, EngineError> {
     let folder = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{}", std::process::id(), crate::random::uuid4_hex()?));
     std::fs::create_dir(&folder).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &folder)))?;
     let folder = TempFolder(folder);
     let target = folder.0.join(TEMP_FILE);
-    if let Err(error) = download(env, cwd, url, &target, interrupt) {
+    if let Err(error) = fetch_to(env, cwd, url, &target, timeout, interrupt) {
         return Ok(Err(error));
     }
     std::fs::read(&target).map(Ok).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &target)))
@@ -150,5 +156,29 @@ mod tests {
         assert_eq!(download(&env, Path::new("/"), "https://x", Path::new("-o"), None), Err(FetchError::OptionLike("-o".into())));
         // PATH 가 비면 curl 을 찾지 않는다.
         assert_eq!(download(&env, Path::new("/"), "file:///nowhere", out, None), Err(FetchError::NoCurl));
+    }
+
+    /// AT-003: `download_bytes` 는 부르는 쪽 상한으로 멈춘 curl 을 끊고(`TimedOut`), 받기 임시 폴더를 남기지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn download_bytes_honours_the_given_timeout_and_leaves_no_folder() {
+        use std::time::Instant;
+        let dir = crate::tempdir::TempDir::new();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::fake_exec::write_executable(&bin.join(CURL), "#!/bin/sh\nPATH=/bin:/usr/bin exec sleep 30\n");
+        let env = Env::from_pairs([("PATH", bin.display().to_string())]);
+        let started = Instant::now();
+        let result = download_bytes(&env, dir.path(), "file:///nowhere/VERSION", Duration::from_secs(1), None).unwrap();
+        assert_eq!(result, Err(FetchError::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let prefix = format!("{TEMP_PREFIX}{}-", std::process::id());
+        let left: Vec<String> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 }

@@ -20,6 +20,7 @@ fn every_call() -> Vec<Call> {
         Call::UpstreamSet { path: "/p".into(), value: "/up".into() },
         Call::UpdatePreview { path: "/p".into() },
         Call::UpdateApply { path: "/p".into() },
+        Call::UpdateCheck { path: "/p".into() },
         Call::Adapters { path: "/p".into() },
         Call::AdapterAccept { path: "/p".into(), relpath: ".claude/settings.json".into() },
         Call::AdapterMatrix,
@@ -46,7 +47,7 @@ fn args_of(value: Value) -> Vec<Value> {
 #[test]
 fn every_call_comes_back_from_its_own_name_and_args() {
     let calls = every_call();
-    assert_eq!(calls.len(), 19);
+    assert_eq!(calls.len(), 20);
     for call in calls {
         let args = args_of(call.args());
         assert_eq!(Call::from_request(call.name(), &args), Ok(call.clone()), "{}", call.name());
@@ -54,13 +55,13 @@ fn every_call_comes_back_from_its_own_name_and_args() {
 }
 
 #[test]
-fn the_nineteen_names_are_all_different() {
+fn the_twenty_names_are_all_different() {
     let names: HashSet<&str> = every_call().iter().map(Call::name).collect();
-    assert_eq!(names.len(), 19);
+    assert_eq!(names.len(), 20);
 }
 
 #[test]
-fn a_name_outside_the_nineteen_is_unknown() {
+fn a_name_outside_the_twenty_is_unknown() {
     for name in ["upstream_show", "latest_tags", "nope", "_projects", "", "a/b", "LIST_PROJECTS", "ctx_capacity"] {
         assert_eq!(Call::from_request(name, &[]), Err(RequestShape::UnknownName), "{name:?}");
     }
@@ -78,6 +79,9 @@ fn args_of_the_wrong_count_or_type_are_refused() {
         ("conf_values", json!([null])),
         ("update_preview", json!([])),
         ("update_apply", json!([true])),
+        ("update_check", json!([])),
+        ("update_check", json!(["/p", "/q"])),
+        ("update_check", json!([null])),
         ("adapters", json!([["/p"]])),
         ("status", json!(["/p", "no", false, false])),
         ("status", json!(["/p"])),
