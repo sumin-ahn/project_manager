@@ -6,7 +6,7 @@ use serde_json::Value;
 /// 요청이 `Call` 이 아닌 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestShape {
-    /// 화면이 부르는 이름 열아홉 가운데 하나가 아니다.
+    /// 화면이 부르는 이름 스물 가운데 하나가 아니다.
     UnknownName,
     /// 인자 개수나 형이 `Call::args` 꼴과 다르다.
     WrongArgs,
@@ -84,6 +84,7 @@ impl Call {
             "conf_values" => one_text(args).map(|path| Call::ConfValues { path }),
             "update_preview" => one_text(args).map(|path| Call::UpdatePreview { path }),
             "update_apply" => one_text(args).map(|path| Call::UpdateApply { path }),
+            "update_check" => one_text(args).map(|path| Call::UpdateCheck { path }),
             "adapters" => one_text(args).map(|path| Call::Adapters { path }),
             "status" => {
                 let args = exactly(args, 4)?;

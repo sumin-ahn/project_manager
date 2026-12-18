@@ -59,3 +59,5 @@ impl ErrorKind {
 pub const STATUS_SCHEMA: i64 = 2;
 /// 화면 모형이 읽는 키 표 판(`local-conf --keys --json` 의 `schema`). 이보다 낮은 표는 먼저 갱신이다.
 pub const CONF_KEYS_SCHEMA: i64 = 6;
+/// 화면 모형이 읽는 새 판 확인 문서 판(`update --check --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.
+pub const UPDATE_CHECK_SCHEMA: i64 = 1;

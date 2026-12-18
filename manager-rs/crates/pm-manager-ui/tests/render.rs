@@ -4,9 +4,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{BridgeError, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
+use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{AppBridge, AppCalls, ConfigTab, ConfirmDialog, NewProjectDialog, ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, SettingsBridge, SettingsCalls,
+use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
 use serde_json::{json, Map, Value};
@@ -592,25 +592,89 @@ fn question_mode_prefills_recommended_and_titles_by_label() {
 // ── 갱신 탭과 어댑터 절 (UI-5) ──────────────────────────────────────────
 
 #[component]
-fn UpdateIn(light: Option<Entry>, adapter_conf: Option<ConfSection>) -> Element {
+fn UpdateIn(light: Option<Entry>, adapter_conf: Option<ConfSection>, check: Option<CheckEntry>) -> Element {
     let bridge = use_hook(still_update_bridge);
-    rsx! { UpdateTab { light, adapter_conf, bridge, on_applied: no_reload } }
+    rsx! { UpdateTab { light, check, adapter_conf, bridge, on_applied: no_reload } }
 }
 
 fn update_tab(adapter_conf: Option<ConfSection>) -> String {
-    in_run(rsx! { UpdateIn { light: entry(fixture()), adapter_conf } })
+    in_run(rsx! { UpdateIn { light: entry(fixture()), adapter_conf, check: None } })
 }
 
-/// 갱신 탭 머리는 그 홈의 엔진 판만 보인다 — 최신 태그를 고르는 엔진 호출이 없어 비교 배지·최신 태그 칸이 없다(T-1158).
+const LATEST_COMMIT: &str = "1111111111112222222222222222222222222222";
+
+/// 엔진 `update --check --json` 꼴의 답(`latest` 는 `no-release` 에서 null).
+fn check_entry(state: &str) -> CheckEntry {
+    let latest = if state == "no-release" { Value::Null } else { json!({"version": "v2.1.0", "commit": LATEST_COMMIT}) };
+    let release = if state == "no-release" { "" } else { "https://example.invalid/o/r/releases" };
+    let document = json!({"schema": 1, "state": state, "release": release,
+                          "current": {"version": "v2.0.0", "commit": "0".repeat(40)}, "latest": latest});
+    CheckEntry { reply: Ok(serde_json::from_value(document).expect("확인 문서")), at: NOW_MS }
+}
+
+fn failed_check() -> CheckEntry {
+    let error = BridgeError { kind: "engine".to_string(), message: "pm 이 종료 코드 1 로 끝났다: [중단] 받는 곳의 최신 판을 확인하지 못했다".to_string(),
+                              stderr: "[중단] 받는 곳의 최신 판을 확인하지 못했다: x (curl 종료 코드 6: 못 닿음)\n".to_string(), rc: Some(1) };
+    CheckEntry { reply: Err(error), at: NOW_MS }
+}
+
+/// 갱신 탭 머리는 `<지금 판> ↔ <최신 칸>` 이고 최신 칸은 확인 결과 여섯 꼴이다 — 확인 전, 갱신 있음, 최신, 최신보다 높음, 받는 곳 없음,
+/// 모름(아래 줄에 까닭). 배지가 없는 꼴은 같은 그림에 최신 칸 글이 있다.
 #[test]
-fn update_tab_shows_the_engine_version_without_a_latest_tag() {
-    let html = update_tab(None);
-    let tab = text(&element(&html, "UpdateTab").expect("갱신 탭"));
-    assert!(tab.starts_with(&fixture().engine_rev), "{tab}");
-    assert!(element(&html, "update-badge").is_none(), "{html}");
-    for gone in ["↔", "최신 태그", "갱신 있음"] {
-        assert!(!html.contains(gone), "{gone}: {html}");
+fn update_tab_head_tells_the_six_check_states() {
+    let head = |check: Option<CheckEntry>| {
+        let html = in_run(rsx! { UpdateIn { light: entry(fixture()), adapter_conf: None, check } });
+        let latest = text(&element(&html, "update-latest").expect("최신 칸"));
+        let badge = element(&html, "update-badge").map(|badge| (text(&badge), badge.contains("amber")));
+        let failure = element(&html, "check-failure").map(|line| text(&line));
+        let tab = text(&element(&html, "UpdateTab").expect("갱신 탭"));
+        assert!(tab.starts_with(&format!("{}↔{latest}", fixture().engine_rev)), "{tab}");
+        (latest, badge, failure)
+    };
+    assert_eq!(head(None), ("확인 전".to_string(), None, None));
+    assert_eq!(head(Some(check_entry("newer"))), ("v2.1.0".to_string(), Some(("갱신 있음 ↑".to_string(), true)), None));
+    assert_eq!(head(Some(check_entry("same"))), ("v2.1.0".to_string(), Some(("최신".to_string(), false)), None));
+    assert_eq!(head(Some(check_entry("older"))), ("v2.1.0".to_string(), Some(("최신보다 높음".to_string(), false)), None));
+    assert_eq!(head(Some(check_entry("no-release"))), ("받는 곳 없음(개발 판 고정)".to_string(), None, None));
+    assert_eq!(head(Some(failed_check())),
+               ("모름".to_string(), None,
+                Some("최신 판을 확인하지 못했다 — pm 이 종료 코드 1 로 끝났다: [중단] 받는 곳의 최신 판을 확인하지 못했다".to_string())));
+}
+
+/// 머리글은 받는 곳의 최신을 읽었을 때만 `최신 <판>` 을 보인다(같음·새 판·낮은 최신). 받는 곳 없음·실패·확인 전은 그 글이 없고 이름과
+/// 판은 그대로다.
+#[test]
+fn header_shows_the_latest_version_only_after_a_comparison() {
+    let latest = |check: Option<CheckEntry>| {
+        let html = dioxus_ssr::render_element(rsx! { Header { name: "demo", entry: entry(fixture()), check } });
+        assert!(text(&html).starts_with(&format!("demo{}", fixture().engine_rev)), "{html}");
+        element(&html, "header-latest").map(|span| text(&span))
+    };
+    for state in ["newer", "same", "older"] {
+        assert_eq!(latest(Some(check_entry(state))).as_deref(), Some("최신 v2.1.0"), "{state}");
     }
+    assert_eq!(latest(Some(check_entry("no-release"))), None);
+    assert_eq!(latest(Some(failed_check())), None);
+    assert_eq!(latest(None), None);
+}
+
+#[component]
+fn BarWithCheck(clock: String, busy: bool) -> Element {
+    let area = |clock: &str, busy: bool| AreaState { clock: clock.to_string(), error: None, busy };
+    rsx! { RefreshBar { light: area("10:00:00", false), heavy: area("조회 전", false), check: area(&clock, busy), on_refresh: move |_| {} } }
+}
+
+/// 새로고침 줄의 `최신 판` 영역 — 조회 시각 글과 조회 중 흐림이고, 확인 못 함의 오류 글은 이 영역에 없다(행과 탭이 보인다).
+#[test]
+fn refresh_bar_has_a_latest_version_area() {
+    let html = dioxus_ssr::render_element(rsx! { BarWithCheck { clock: "10:00:01", busy: true } });
+    let check = element(&html, "area-check").expect("최신 판 영역");
+    assert_eq!(text(&check), "최신 판 10:00:01");
+    assert!(check.contains(r#"data-busy="true""#) && check.contains("opacity-50"), "{check}");
+    let idle = dioxus_ssr::render_element(rsx! { BarWithCheck { clock: "조회 전", busy: false } });
+    let idle = element(&idle, "area-check").expect("최신 판 영역");
+    assert_eq!(text(&idle), "최신 판 조회 전");
+    assert!(idle.contains(r#"data-busy="false""#) && !idle.contains("opacity-50"), "{idle}");
 }
 
 /// 시간 상한에 걸린 호출의 받은 출력(오류의 `stderr` 칸)은 시간 초과일 때만 실패 글 아래에 보인다(T-1158 P-7).
@@ -646,7 +710,7 @@ fn live_session_count_shows_only_while_sessions_run() {
     assert!(text(&element(&busy, "UpdateTab").expect("갱신 탭")).contains("적용진행 중인 세션 2"), "{busy}");
     let mut document = fixture();
     document.slots.retain(|row| !row.alive);
-    let quiet = in_run(rsx! { UpdateIn { light: entry(document), adapter_conf: None } });
+    let quiet = in_run(rsx! { UpdateIn { light: entry(document), adapter_conf: None, check: None } });
     assert!(element(&quiet, "update-apply").is_some() && !quiet.contains("진행 중인 세션"), "{quiet}");
 }
 
@@ -654,7 +718,7 @@ fn live_session_count_shows_only_while_sessions_run() {
 #[test]
 fn update_tab_without_project_has_no_buttons() {
     let html = dioxus_ssr::render_element(rsx! {
-        ProjectRunProvider { run: None, UpdateIn { light: None, adapter_conf: None } }
+        ProjectRunProvider { run: None, UpdateIn { light: None, adapter_conf: None, check: None } }
     });
     assert_eq!(text(&element(&html, "UpdateTab").expect("갱신 탭")), "프로젝트를 고르면 갱신 상태가 온다");
     assert!(element(&html, "update-apply").is_none() && element(&html, "update-preview").is_none());
@@ -683,6 +747,7 @@ fn still_app_bridge() -> AppBridge {
         status: Box::new(|_, _, _, _| panic!("그리기 시험은 현황을 부르지 않는다")),
         conf_keys: Box::new(|_| panic!("그리기 시험은 설정을 부르지 않는다")),
         conf_values: Box::new(|_| panic!("그리기 시험은 설정을 부르지 않는다")),
+        update_check: Box::new(|_| panic!("그리기 시험은 새 판을 확인하지 않는다")),
         apply_defaults: Box::new(|| Box::pin(futures::future::pending())),
         apply_new: Box::new(|_| panic!("그리기 시험은 적용하지 않는다")),
         choose_folder: Box::new(|| panic!("그리기 시험은 폴더를 고르지 않는다")),
@@ -743,12 +808,50 @@ fn force_close_dialog_has_no_ack_value_line() {
 #[component]
 fn ListWithRowError(kind: String) -> Element {
     let error = BridgeError { kind, message: "글".to_string(), stderr: "표준 오류".to_string(), rc: Some(1) };
-    let light = std::collections::HashMap::from([(DEMO.to_string(), Entry { error: Some(error), ..Default::default() })]);
+    rsx! { ListRow { light: Entry { error: Some(error), ..Default::default() }, check: None } }
+}
+
+/// demo 행 하나의 목록 — 가벼운 절 값과 새 판 확인 값.
+#[component]
+fn ListRow(light: Entry, check: Option<CheckEntry>) -> Element {
+    let light = std::collections::HashMap::from([(DEMO.to_string(), light)]);
+    let check = check.map(|check| (DEMO.to_string(), check)).into_iter().collect();
     let projects = vec![Project { path: DEMO.to_string(), name: "demo".to_string() }];
     rsx! {
-        ProjectList { projects, light, selected: None, list_error: None, on_select: move |_: String| {},
+        ProjectList { projects, light, check, selected: None, list_error: None, on_select: move |_: String| {},
                       on_open_matrix: move |_| {}, on_new: move |_| {}, on_add: move |_| {}, on_remove: move |_: String| {} }
     }
+}
+
+/// 목록 행의 새 판 배지 — 새 판은 `갱신 있음 ↑`(amber, 마우스 글은 최신 판과 커밋 12자), 받는 곳 없음은 `받는 곳 없음`, 확인 못 함은
+/// `갱신 모름`(마우스 글은 표준 오류). 같음·낮은 최신·확인 전은 배지가 없고(행의 판 글은 있다), 현황 오류 배지가 선 행에는 `갱신 모름`
+/// 을 더 내지 않는다.
+#[test]
+fn row_check_badges_follow_the_engine_state() {
+    let row = |light: Entry, check: Option<CheckEntry>| {
+        let html = dioxus_ssr::render_element(rsx! { ListRow { light, check } });
+        let row = element(&html, "project-demo").expect("demo 행");
+        (row.clone(), element(&row, "check-demo"))
+    };
+    let read = || entry(fixture()).expect("값");
+    let (_, newer) = row(read(), Some(check_entry("newer")));
+    let newer = newer.expect("갱신 있음 배지");
+    assert_eq!(text(&newer), "갱신 있음 ↑");
+    assert!(newer.contains(r#"title="v2.1.0 (111111111111)""#) && newer.contains("amber"), "{newer}");
+    let (_, no_release) = row(read(), Some(check_entry("no-release")));
+    let no_release = no_release.expect("받는 곳 없음 배지");
+    assert!(text(&no_release) == "받는 곳 없음" && no_release.contains("slate"), "{no_release}");
+    let (_, unknown) = row(read(), Some(failed_check()));
+    let unknown = unknown.expect("갱신 모름 배지");
+    assert_eq!(text(&unknown), "갱신 모름");
+    assert!(unknown.contains("curl 종료 코드 6"), "{unknown}");
+    for check in [Some(check_entry("same")), Some(check_entry("older")), None] {
+        let (html, badge) = row(read(), check.clone());
+        assert!(badge.is_none() && text(&html).contains(&fixture().engine_rev), "{check:?}: {html}");
+    }
+    let status_error = BridgeError { kind: "engine".to_string(), message: "글".to_string(), stderr: String::new(), rc: Some(1) };
+    let (html, badge) = row(Entry { error: Some(status_error), ..Default::default() }, Some(failed_check()));
+    assert!(badge.is_none() && text(&html).contains("읽기 실패"), "{html}");
 }
 
 fn row_badges(kind: &str) -> String {

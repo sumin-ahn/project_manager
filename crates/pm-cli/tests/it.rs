@@ -85,6 +85,7 @@ mod relabel_mid_failure;
 mod shipped_hook_commands;
 mod update_board;
 mod update_case_fold;
+mod update_check;
 mod update_cli;
 mod update_harness_homes;
 mod update_hook_sets;

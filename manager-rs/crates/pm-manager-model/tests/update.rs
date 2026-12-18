@@ -1,10 +1,11 @@
 //! 갱신 탭·어댑터 절·전체 보기의 판정 시험 (`UpdateTab.test.tsx`, `AdapterSection.test.tsx` 의 판정 몫과 실제 응답 꼴).
 
 use pm_manager_model::{
-    accept_outcome, baseline_diff_text, busy_session_count, cell_text, distance_text, edited_lines, feature_value_text,
-    latest_diff_text, matrix_files, mode_label, output_lines, project_name, short_rev, status_label, verdict_label,
-    AdapterFile, AdapterMatrixDocument, AdapterMode, AdapterResponse, BridgeError, Call, CommandResult, DiffLines,
-    FeatureValue, FeatureVerdict, Reply, StatusDocument,
+    accept_outcome, baseline_diff_text, busy_session_count, cell_text, check_head, distance_text, edited_lines, feature_value_text,
+    header_latest, latest_diff_text, matrix_files, mode_label, output_lines, project_name, row_check_badge, short_rev, status_label,
+    verdict_label, AdapterFile, AdapterMatrixDocument, AdapterMode, AdapterResponse, BadgeTone, BridgeError, Call, CheckBadge,
+    CheckEntry, CheckHead, CheckOutcome, CommandResult, DiffLines, EngineVersion, FeatureValue, FeatureVerdict, Reply,
+    StatusDocument, UpdateCheckDocument,
 };
 use serde_json::{json, Value};
 
@@ -242,14 +243,109 @@ fn update_documents_fail_when_an_always_sent_key_is_missing() {
     assert!(error.to_string().contains("missing field `ownership`"), "{error}");
 }
 
-/// 호출 이름과 인자 순서 — 화면이 부르는 다섯 호출.
+/// 호출 이름과 인자 순서 — 화면이 부르는 갱신 쪽 여섯 호출.
 #[test]
 fn update_calls_keep_names_and_argument_order() {
     let path = "/projects/demo".to_string();
     let calls = [Call::UpdatePreview { path: path.clone() }, Call::UpdateApply { path: path.clone() },
-                 Call::Adapters { path: path.clone() },
+                 Call::UpdateCheck { path: path.clone() }, Call::Adapters { path: path.clone() },
                  Call::AdapterAccept { path: path.clone(), relpath: ".codex/config.toml".to_string() }, Call::AdapterMatrix];
     let named: Vec<(&str, Value)> = calls.iter().map(|call| (call.name(), call.args())).collect();
-    assert_eq!(named, [("update_preview", json!([path])), ("update_apply", json!([path])), ("adapters", json!([path])),
-                       ("adapter_accept", json!([path, ".codex/config.toml"])), ("adapter_matrix", json!([]))]);
+    assert_eq!(named, [("update_preview", json!([path])), ("update_apply", json!([path])), ("update_check", json!([path])),
+                       ("adapters", json!([path])), ("adapter_accept", json!([path, ".codex/config.toml"])),
+                       ("adapter_matrix", json!([]))]);
+}
+
+const RELEASE: &str = "file:///tmp/mirror/rel";
+const CURRENT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const LATEST_COMMIT: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+/// 엔진 `update --check --json` 한 줄(엔진 시험 `update_check::` 의 꼴과 같은 키 차례).
+fn check_json(state: &str) -> Value {
+    let no_release = state == "no-release";
+    json!({"schema": 1, "state": state, "release": if no_release { "" } else { RELEASE },
+           "current": {"version": "v2.0.0", "commit": CURRENT_COMMIT},
+           "latest": if no_release { Value::Null } else { json!({"version": "v2.1.0", "commit": LATEST_COMMIT}) }})
+}
+
+fn latest() -> EngineVersion {
+    EngineVersion { version: "v2.1.0".to_string(), commit: LATEST_COMMIT.to_string() }
+}
+
+fn checked(state: &str) -> CheckEntry {
+    CheckEntry { reply: Ok(serde_json::from_value(check_json(state)).expect("확인 문서")), at: 1.0 }
+}
+
+fn unchecked() -> CheckEntry {
+    let error = BridgeError { kind: "engine".to_string(), message: "pm 이 종료 코드 1 로 끝났다: [중단] x".to_string(),
+                              stderr: "[중단] x (curl 종료 코드 37: 없음)\n".to_string(), rc: Some(1) };
+    CheckEntry { reply: Err(error), at: 1.0 }
+}
+
+/// 엔진 문서 네 갈래를 읽는다. 다섯 키가 늘 있어야 하고(`latest` 는 null 이어도 키가 있다), 모르는 `state` 와 `state`·`latest` 가
+/// 어긋난 문서는 읽기 실패다.
+#[test]
+fn update_check_documents_read_four_states_and_refuse_broken_ones() {
+    let read = |value: Value| serde_json::from_value::<UpdateCheckDocument>(value);
+    let document = read(check_json("newer")).expect("newer");
+    assert_eq!((document.schema, document.release.as_str(), document.current.version.as_str(), document.current.commit.as_str()),
+               (1, RELEASE, "v2.0.0", CURRENT_COMMIT));
+    assert_eq!(document.outcome, CheckOutcome::Newer(latest()));
+    assert_eq!(read(check_json("same")).expect("same").outcome, CheckOutcome::Same(latest()));
+    assert_eq!(read(check_json("older")).expect("older").outcome, CheckOutcome::Older(latest()));
+    let none = read(check_json("no-release")).expect("no-release");
+    assert_eq!((none.outcome, none.release.as_str()), (CheckOutcome::NoRelease, ""));
+    for key in ["schema", "state", "release", "current", "latest"] {
+        let mut value = check_json("newer");
+        value.as_object_mut().expect("객체").remove(key);
+        let error = read(value).expect_err(key);
+        assert!(error.to_string().contains(&format!("missing field `{key}`")), "{key}: {error}");
+    }
+    for state in ["unknown", "Newer", "no_release", ""] {
+        let mut value = check_json("newer");
+        value["state"] = json!(state);
+        read(value).expect_err(state);
+    }
+    let mut no_latest = check_json("newer");
+    no_latest["latest"] = Value::Null;
+    read(no_latest).expect_err("newer 인데 latest 가 null");
+    let mut stray = check_json("no-release");
+    stray["latest"] = json!({"version": "v2.1.0", "commit": LATEST_COMMIT});
+    read(stray).expect_err("no-release 인데 latest 가 있다");
+}
+
+/// 목록 행 배지 — 새 판은 amber 의 갱신 있음(마우스 글은 최신 판과 커밋 12자), 받는 곳 없음과 확인 못 함은 slate. 같음·낮은 최신·확인
+/// 전은 배지가 없다. 확인 못 함은 그 행에 현황 오류 배지가 있으면 내지 않는다.
+#[test]
+fn row_badge_follows_the_engine_state() {
+    let badge = |text: &'static str, tone: BadgeTone, title: Option<&str>| Some(CheckBadge { text, tone, title: title.map(str::to_string) });
+    assert_eq!(row_check_badge(Some(&checked("newer")), false), badge("갱신 있음 ↑", BadgeTone::Amber, Some("v2.1.0 (89abcdef0123)")));
+    assert_eq!(row_check_badge(Some(&checked("newer")), true), badge("갱신 있음 ↑", BadgeTone::Amber, Some("v2.1.0 (89abcdef0123)")));
+    assert_eq!(row_check_badge(Some(&checked("no-release")), false), badge("받는 곳 없음", BadgeTone::Slate, None));
+    assert_eq!(row_check_badge(Some(&unchecked()), false), badge("갱신 모름", BadgeTone::Slate, Some("[중단] x (curl 종료 코드 37: 없음)\n")));
+    assert_eq!(row_check_badge(Some(&unchecked()), true), None);
+    for entry in [Some(checked("same")), Some(checked("older")), None] {
+        assert_eq!(row_check_badge(entry.as_ref(), false), None, "{entry:?}");
+    }
+}
+
+/// 갱신 탭 머리 여섯 꼴과 머리글의 최신 판.
+#[test]
+fn tab_head_and_header_follow_the_engine_state() {
+    let head = |latest: &str, badge: Option<(&'static str, BadgeTone)>, failure: Option<&str>| CheckHead {
+        latest: latest.to_string(),
+        badge: badge.map(|(text, tone)| CheckBadge { text, tone, title: None }),
+        failure: failure.map(str::to_string),
+    };
+    assert_eq!(check_head(None), head("확인 전", None, None));
+    assert_eq!(check_head(Some(&checked("newer"))), head("v2.1.0", Some(("갱신 있음 ↑", BadgeTone::Amber)), None));
+    assert_eq!(check_head(Some(&checked("same"))), head("v2.1.0", Some(("최신", BadgeTone::Slate)), None));
+    assert_eq!(check_head(Some(&checked("older"))), head("v2.1.0", Some(("최신보다 높음", BadgeTone::Slate)), None));
+    assert_eq!(check_head(Some(&checked("no-release"))), head("받는 곳 없음(개발 판 고정)", None, None));
+    assert_eq!(check_head(Some(&unchecked())),
+               head("모름", None, Some("최신 판을 확인하지 못했다 — pm 이 종료 코드 1 로 끝났다: [중단] x")));
+    for state in ["newer", "same", "older"] {
+        assert_eq!(header_latest(Some(&checked(state))).as_deref(), Some("최신 v2.1.0"), "{state}");
+    }
+    assert_eq!((header_latest(Some(&checked("no-release"))), header_latest(Some(&unchecked())), header_latest(None)), (None, None, None));
 }

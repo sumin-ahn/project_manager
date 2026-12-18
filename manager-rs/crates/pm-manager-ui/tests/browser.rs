@@ -7,13 +7,14 @@ use futures::channel::oneshot;
 use pm_manager_model::{folder_name, AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyResult, ApplyStep,
                        BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
                        ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, SettingsEntry,
-                       StatusDocument, VerifyEffective, VerifySource};
+                       StatusDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{AdapterMatrix, AdapterSection, AppBridge, AppCalls, AppView, ConfigTab, MainTabs, NewProjectDialog, Outcome,
                     ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls, SettingsTab,
                     SlotRowActions, SlotTableAllocate, StatusTab, Subscription, TaskRowActions, TaskTabs, UpdateBridge, UpdateCalls,
                     UpdateTab};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 
@@ -133,12 +134,16 @@ fn fixture_tabs() -> Element { task_tabs(fixture()) }
 fn linked_tabs() -> Element { task_tabs(held_by_live(1)) }
 fn many_tabs() -> Element { task_tabs(held_by_live(2)) }
 
+/// 갱신 탭을 연 횟수(`on_open_update`).
+static UPDATE_OPENED: AtomicUsize = AtomicUsize::new(0);
+
 fn main_tabs() -> Element {
     let settings_bridge = use_hook(fake_settings_bridge);
     let update_bridge = use_hook(fake_update_bridge);
     rsx! {
         MainTabs { light: None, heavy: None, remote: None, run: None, settings: None, settings_bridge,
-                   on_reload_settings: move |_| {}, update_bridge, on_applied: move |_| {}, start_asking: false }
+                   on_reload_settings: move |_| {}, check: None, update_bridge, on_applied: move |_| {},
+                   on_open_update: move |_| { UPDATE_OPENED.fetch_add(1, Ordering::SeqCst); }, start_asking: false }
     }
 }
 
@@ -258,8 +263,10 @@ async fn task_holding_many_slots_shows_all_and_their_count() {
     assert!(text_of(&root, "held-count-live").contains("쥔 슬롯 2개"));
 }
 
+/// 갱신 탭을 누르면 고르고 `on_open_update` 를 한 번 부른다(이미 고른 탭을 다시 누르면 부르지 않는다).
 #[wasm_bindgen_test]
-async fn opening_update_tab_selects_it() {
+async fn opening_update_tab_selects_it_and_asks_for_a_check_once() {
+    UPDATE_OPENED.store(0, Ordering::SeqCst);
     let root = mount(main_tabs);
     settle().await;
     let tabs = root.query_selector_all(r#"[role="tab"]"#).expect("선택자");
@@ -273,6 +280,11 @@ async fn opening_update_tab_selects_it() {
     settle().await;
     assert_eq!(update.get_attribute("aria-selected").as_deref(), Some("true"));
     assert_eq!(update.get_attribute("data-state").as_deref(), Some("active"));
+    assert_eq!(UPDATE_OPENED.load(Ordering::SeqCst), 1);
+    update.dispatch_event(&web_sys::MouseEvent::new_with_mouse_event_init_dict("mousedown", &init).expect("사건"))
+        .expect("보내기");
+    settle().await;
+    assert_eq!(UPDATE_OPENED.load(Ordering::SeqCst), 1);
 }
 
 // ── StatusRowActions.test.tsx ────────────────────────────────────────────────
@@ -849,9 +861,9 @@ fn two_projects() -> Element {
                  "다른 프로젝트" }
         MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings, settings_bridge,
                    on_reload_settings: move |path: String| RELOADED.with(|reloaded| reloaded.borrow_mut().push(path)),
-                   update_bridge,
+                   check: None, update_bridge,
                    on_applied: move |path: String| APPLIED.with(|applied| applied.borrow_mut().push(path)),
-                   start_asking: false }
+                   on_open_update: move |_| {}, start_asking: false }
     }
 }
 
@@ -2526,7 +2538,7 @@ fn one_project_tabs() -> Element {
     let entry = Some(Entry { status: Some(document), ..Default::default() });
     rsx! {
         MainTabs { light: entry.clone(), heavy: entry, remote: None, run: Some(run), settings: settings(), settings_bridge,
-                   update_bridge, on_applied: move |_| {}, start_asking: false,
+                   check: None, update_bridge, on_applied: move |_| {}, on_open_update: move |_| {}, start_asking: false,
                    on_reload_settings: move |path: String| {
                        RELOADED.with(|reloaded| reloaded.borrow_mut().push(path));
                        if let Some(values) = SCENE.with(|slot| slot.borrow().as_ref().and_then(|scene| scene.after_reload.clone())) {
@@ -2875,7 +2887,7 @@ fn update_app() -> Element {
     let light = Some(Entry { status: Some(document), ..Default::default() });
     rsx! {
         ProjectRunProvider { run: Some(run),
-            UpdateTab { light, adapter_conf: None, bridge,
+            UpdateTab { light, check: None, adapter_conf: None, bridge,
                         on_applied: move |path: String| APPLIED.with(|applied| applied.borrow_mut().push(path)) }
         }
     }
@@ -3374,7 +3386,7 @@ async fn matrix_load_stays_off_while_loading_and_close_calls_back() {
 
 fn project_list_app() -> Element {
     rsx! {
-        ProjectList { projects: Vec::new(), light: Default::default(), selected: None, list_error: None,
+        ProjectList { projects: Vec::new(), light: Default::default(), check: Default::default(), selected: None, list_error: None,
                       on_select: move |_| {}, on_open_matrix: move |_| CLOSED.with(|opened| opened.set(opened.get() + 1)),
                       on_new: move |_| {}, on_add: move |_| {}, on_remove: move |_| {} }
     }
@@ -3596,6 +3608,17 @@ const NEW_DEST: &str = "/projects/new-thing";
 
 /// 가짜 현황 답 — (경로, 보드 포함, 원격 대조, 같은 꼴의 앞선 호출 수).
 type StatusAnswer = Rc<dyn Fn(&str, bool, bool, usize) -> Answer<StatusDocument>>;
+/// 가짜 새 판 확인 답 — 경로마다.
+type CheckAnswer = Rc<dyn Fn(&str) -> Answer<UpdateCheckDocument>>;
+
+/// 엔진 `update --check --json` 꼴의 답(`same`·`newer`·`older` 는 최신 v2.1.0).
+fn check_document(state: &str) -> UpdateCheckDocument {
+    let no_release = state == "no-release";
+    serde_json::from_value(serde_json::json!({"schema": 1, "state": state, "release": if no_release { "" } else { "file:///rel" },
+        "current": {"version": "v2.0.0", "commit": "0".repeat(40)},
+        "latest": if no_release { serde_json::Value::Null } else { serde_json::json!({"version": "v2.1.0", "commit": "1".repeat(40)}) }}))
+        .expect("확인 문서")
+}
 
 thread_local! {
     static APP_GENERATION: Cell<usize> = const { Cell::new(0) };
@@ -3639,6 +3662,7 @@ struct FakeApp {
     add_answer: RefCell<Option<Answer<Vec<Project>>>>,
     remove_answer: RefCell<Option<Answer<Vec<Project>>>>,
     status: RefCell<StatusAnswer>,
+    check: RefCell<CheckAnswer>,
     /// 키 조회가 이 번째 호출(0 부터)부터 거절된다.
     settings_fail_from: Cell<Option<usize>>,
     stored: RefCell<Vec<(String, String)>>,
@@ -3669,6 +3693,7 @@ impl FakeApp {
             add_answer: RefCell::new(None),
             remove_answer: RefCell::new(None),
             status: RefCell::new(Rc::new(|_, _, _, _| Ok(fixture()))),
+            check: RefCell::new(Rc::new(|_| Ok(check_document("same")))),
             settings_fail_from: Cell::new(None),
             stored: RefCell::new(Vec::new()),
             defaults: RefCell::new(Ok(defaults)),
@@ -3735,6 +3760,10 @@ impl FakeApp {
 
     fn heavy_reads(&self, path: &str) -> usize {
         self.status_reads(path, true, false)
+    }
+
+    fn checks(&self, path: &str) -> usize {
+        self.args_of("update_check").iter().filter(|args| **args == serde_json::json!([path])).count()
     }
 
     fn values(&self) -> ConfValues {
@@ -3830,6 +3859,18 @@ fn app_calls(shared: &Rc<FakeApp>) -> AppCalls {
                 }
                 fake.record_call(&Call::ConfValues { path });
                 fake.answer("conf_values", Ok(ConfValuesDocument { values: fake.values() }))
+            }
+        }),
+        update_check: Box::new({
+            let fake = fake();
+            move |path| {
+                if !fake.alive() {
+                    return forever();
+                }
+                let check = fake.check.borrow().clone();
+                let answer = check(&path);
+                fake.record_call(&Call::UpdateCheck { path });
+                fake.answer("update_check", answer)
             }
         }),
         apply_defaults: Box::new({
@@ -4394,19 +4435,24 @@ async fn new_project_blank_or_feff_prefix_goes_without_asking() {
 
 // ── App.test.tsx ──
 
-/// App:77 — 목록 1회, 가벼운 절은 등록 프로젝트 전부, 원격 대조 1회, 고른 프로젝트의 무거운 절 1회. 점이 서고 갱신 배지는 없다
-/// (최신 태그를 고르는 엔진 호출이 없다, T-1158).
+/// App:77 — 목록 1회, 가벼운 절은 등록 프로젝트 전부, 원격 대조 1회, 새 판 확인은 홈마다 1회, 고른 프로젝트의 무거운 절 1회. 점이
+/// 서고, 새 판이 있는 홈의 행에만 갱신 배지가 선다. 머리글과 새로고침 줄은 고른 홈의 확인 결과다.
 #[wasm_bindgen_test]
-async fn app_start_reads_list_once_and_light_for_all() {
+async fn app_start_reads_list_once_light_for_all_and_checks_each_home_once() {
     let fake = FakeApp::new();
     *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
+    *fake.check.borrow_mut() = Rc::new(|path| Ok(check_document(if path == OTHER { "newer" } else { "same" })));
     let root = mount_app(&fake).await;
     assert!(has(&root, "project-demo") && has(&root, "project-other"));
     assert_eq!(fake.count("list_projects"), 1);
     assert_eq!((fake.light_reads(DEMO), fake.light_reads(OTHER), fake.all_light_reads()), (1, 1, 2));
     assert_eq!((fake.heavy_reads(DEMO), fake.heavy_reads(OTHER)), (1, 0));
     assert_eq!((fake.status_reads(DEMO, false, true), fake.status_reads(OTHER, false, true)), (1, 1));
-    assert!(!root.text_content().expect("글").contains("갱신 있음"));
+    assert_eq!((fake.checks(DEMO), fake.checks(OTHER), fake.count("update_check")), (1, 1, 2));
+    assert_eq!(text_of(&root, "check-other"), "갱신 있음 ↑");
+    assert!(has(&root, "project-demo") && !has(&root, "check-demo"));
+    assert_eq!(text_of(&root, "header-latest"), "최신 v2.1.0");
+    assert!(text_of(&root, "area-check").starts_with("최신 판 ") && !text_of(&root, "area-check").ends_with("조회 전"));
     assert_eq!(by_testid(&root, "dot-demo").get_attribute("data-dot").as_deref(), Some("orange"));
     // 알림 구독은 앱이 사는 동안 하나이고 끊지 않는다(React 와 다른 점 1).
     tick(&fake).await;
@@ -4588,15 +4634,18 @@ async fn app_one_project_failure_keeps_other_rows() {
     assert!(!text_of(&root, "project-demo").contains("먼저 갱신") && text_of(&root, "project-demo").contains("v1.7.13"));
 }
 
-/// App:270 — 새로고침은 고른 프로젝트의 가벼운 절·무거운 절·원격 대조·설정 두 조회를 다시 돈다.
+/// App:270 — 새로고침은 고른 프로젝트의 가벼운 절·무거운 절·원격 대조·설정 두 조회·새 판 확인을 다시 돈다(다른 홈의 확인은 그대로).
 #[wasm_bindgen_test]
 async fn app_refresh_button_rereads_the_selected_project() {
     let fake = FakeApp::new();
+    *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
     let root = mount_app(&fake).await;
     assert_eq!((fake.count("conf_keys"), fake.status_reads(DEMO, false, true)), (1, 1));
+    assert_eq!((fake.checks(DEMO), fake.checks(OTHER)), (1, 1));
     press_app(&root, "새로고침").await;
     assert_eq!((fake.status_reads(DEMO, false, true), fake.light_reads(DEMO), fake.heavy_reads(DEMO)), (2, 2, 2));
     assert_eq!(fake.count("conf_keys"), 2);
+    assert_eq!((fake.checks(DEMO), fake.checks(OTHER)), (2, 1));
 }
 
 /// App:291 — 프로젝트를 고를 때 설정 두 조회를 미리 받고, 설정 탭을 여는 것과 주기 조회로는 부르지 않는다.
@@ -4632,15 +4681,78 @@ async fn app_save_rereads_values_and_verdicts() {
     assert_eq!(value_of(&root, r#"input[aria-label="ctx.checkpoint_at_pct"]"#), "76");
 }
 
-/// App:339 — 갱신 탭을 여는 것만으로는 아무것도 다시 읽지 않는다(가벼운 절은 그대로, 최신 태그 조회는 없다).
+/// App:339 — 갱신 탭을 열면 고른 홈의 새 판 확인만 다시 부른다(가벼운 절과 다른 홈은 그대로). 탭 머리는 그 답이다. 적용이 끝나면
+/// 그 홈을 한 번 더 확인한다.
 #[wasm_bindgen_test]
-async fn app_opening_update_tab_reads_nothing_more() {
+async fn app_opening_update_tab_checks_the_selected_home_once() {
     let fake = FakeApp::new();
+    *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
     let root = mount_app(&fake).await;
+    assert_eq!((fake.checks(DEMO), fake.checks(OTHER)), (1, 1));
+    *fake.check.borrow_mut() = Rc::new(|_| Ok(check_document("newer")));
     press_main_tab(&root, "갱신").await;
     settle_app().await;
     assert!(has(&root, "UpdateTab"));
-    assert_eq!(fake.light_reads(DEMO), 1);
+    assert_eq!((fake.checks(DEMO), fake.checks(OTHER), fake.light_reads(DEMO)), (2, 1, 1));
+    assert_eq!((text_of(&root, "update-latest"), text_of(&root, "update-badge")), ("v2.1.0".to_string(), "갱신 있음 ↑".to_string()));
+    click(&root, "update-apply").await;
+    if has(&root, "busy-continue") {
+        click(&root, "busy-continue").await;
+    }
+    settle_app().await;
+    assert_eq!(fake.args_of("update_apply"), [serde_json::json!([DEMO])]);
+    assert_eq!((fake.checks(DEMO), fake.checks(OTHER)), (3, 1));
+}
+
+/// 등록한 새 행과 새 프로젝트 적용으로 든 행은 그 행만 확인한다. 주기 조회·서버 알림·창 복귀로는 확인하지 않는다.
+#[wasm_bindgen_test]
+async fn app_checks_new_rows_only_and_never_in_the_background() {
+    let fake = FakeApp::new();
+    *fake.chosen.borrow_mut() = Ok(Some(FRESH.to_string()));
+    *fake.add_answer.borrow_mut() = Some(Ok(listed(&[DEMO, FRESH])));
+    let root = mount_app(&fake).await;
+    assert_eq!((fake.checks(DEMO), fake.checks(FRESH)), (1, 0));
+    press_app(&root, "프로젝트 추가").await;
+    assert_eq!((fake.checks(DEMO), fake.checks(FRESH)), (1, 1));
+    tick(&fake).await;
+    tick(&fake).await;
+    emit(&fake).await;
+    set_visible(&fake, false).await;
+    set_visible(&fake, true).await;
+    assert!(fake.light_reads(DEMO) >= 4, "{:?}", fake.args_of("status"));
+    assert_eq!((fake.checks(DEMO), fake.checks(FRESH)), (1, 1));
+
+    let applied = FakeApp::new();
+    *applied.chosen.borrow_mut() = Ok(Some(NEW_DEST.to_string()));
+    let root = mount_app(&applied).await;
+    press_app(&root, "새 프로젝트").await;
+    press_app(&root, "폴더 선택").await;
+    click(&root, "new-apply").await;
+    settle_app().await;
+    assert_eq!((applied.checks(DEMO), applied.checks(NEW_DEST), applied.count("update_check")), (1, 1, 2));
+}
+
+/// 확인 못 한 홈은 행에 `갱신 모름`(마우스 글은 까닭)과 갱신 탭의 `모름`·까닭 줄로 보이고, 받는 곳 없는 홈은 `받는 곳 없음` 이다.
+#[wasm_bindgen_test]
+async fn app_shows_an_unknown_check_and_a_missing_release_apart() {
+    let fake = FakeApp::new();
+    *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
+    *fake.check.borrow_mut() = Rc::new(|path| {
+        if path == OTHER {
+            Ok(check_document("no-release"))
+        } else {
+            Err(BridgeError { kind: "engine".to_string(), message: "pm 이 종료 코드 1 로 끝났다: [중단] 못 닿음".to_string(),
+                              stderr: "[중단] 못 닿음 (curl 종료 코드 6: x)\n".to_string(), rc: Some(1) })
+        }
+    });
+    let root = mount_app(&fake).await;
+    assert_eq!((text_of(&root, "check-demo"), text_of(&root, "check-other")), ("갱신 모름".to_string(), "받는 곳 없음".to_string()));
+    assert_eq!(by_testid(&root, "check-demo").get_attribute("title").as_deref(), Some("[중단] 못 닿음 (curl 종료 코드 6: x)\n"));
+    assert!(!has(&root, "header-latest") && has(&root, "project-demo"));
+    press_main_tab(&root, "갱신").await;
+    settle_app().await;
+    assert_eq!(text_of(&root, "update-latest"), "모름");
+    assert_eq!(text_of(&root, "check-failure"), "최신 판을 확인하지 못했다 — pm 이 종료 코드 1 로 끝났다: [중단] 못 닿음");
 }
 
 /// App:373 — 적용이 끝나면 그 프로젝트가 목록에 서고 대화가 닫히며 설정 탭이 질문형으로 열린다.
@@ -5204,10 +5316,12 @@ async fn app_production_wiring_reads_over_http_and_rereads_on_event() {
     }
     settle_app().await;
     let first = fetched("/api/status").len();
+    let checks = fetched("/api/update_check");
     let streams = js("return globalThis.__opened.length").as_f64();
     js("globalThis.__opened[0].onmessage({ data: '{\"name\": \"update_apply\", \"path\": \"/projects/demo\"}' });");
     settle_app().await;
     let after = fetched("/api/status");
+    let checks_after = fetched("/api/update_check").len();
     let clients: std::collections::BTreeSet<String> = after.iter().map(|request| request[2].clone()).collect();
     js("globalThis.EventSource = globalThis.__RealEventSource; delete document.visibilityState;");
     restore_fetch();
@@ -5215,5 +5329,7 @@ async fn app_production_wiring_reads_over_http_and_rereads_on_event() {
     assert!(has(&root, "project-demo"), "{}", root.inner_html());
     assert_eq!(streams, Some(1.0));
     assert!(first >= 3 && after.len() == first + 2, "알림 전 {first}, 뒤 {}", after.len());
+    assert_eq!(checks, [strings(&["POST", "/api/update_check", "browser", r#"{"args":["/projects/demo"]}"#])]);
+    assert_eq!(checks_after, 1);
     assert_eq!(clients.into_iter().collect::<Vec<_>>(), ["browser"]);
 }

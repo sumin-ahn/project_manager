@@ -16,6 +16,11 @@ pub struct BridgeError {
     pub rc: Option<i64>,
 }
 
+/// 오류 글의 자세한 쪽 — 표준 오류가 있으면 그것, 없으면 메시지 (`stderr || message`).
+pub fn error_detail(error: &BridgeError) -> String {
+    if error.stderr.is_empty() { error.message.clone() } else { error.stderr.clone() }
+}
+
 /// 응답의 두 모양 — `{"error": {...}}` 또는 값 (`api.ts` 의 `isError`).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -694,6 +699,70 @@ pub struct NewProject {
     pub prefix_ack: String,
 }
 
+/// 그 홈의 실행 파일 정체 — 판(`vX.Y.Z`)과 커밋(40자).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EngineVersion {
+    pub version: String,
+    pub commit: String,
+}
+
+/// 받는 곳의 최신 판과 견준 갈래 — 엔진의 `state` 글 그대로(모르는 값은 읽기 실패다).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckState {
+    Same,
+    Newer,
+    Older,
+    NoRelease,
+}
+
+/// 새 판 확인 문서의 받은 꼴 — 다섯 키를 엔진이 늘 싣는다. `latest` 는 `no-release` 에서만 null 이다.
+#[derive(Deserialize)]
+struct UpdateCheckWire {
+    schema: i64,
+    state: CheckState,
+    release: String,
+    current: EngineVersion,
+    #[serde(deserialize_with = "Option::deserialize")]
+    latest: Option<EngineVersion>,
+}
+
+/// 견준 결과 — 받는 곳이 없거나, 최신 정체와 그 갈래.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CheckOutcome {
+    NoRelease,
+    Same(EngineVersion),
+    Newer(EngineVersion),
+    Older(EngineVersion),
+}
+
+/// 새 판 확인 문서 (`pm update --check --json`, T-1167). `state` 와 `latest` 가 어긋나면(`no-release` 인데 최신이 있음, 그 밖인데
+/// 최신이 null) 읽기 실패다.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(try_from = "UpdateCheckWire")]
+pub struct UpdateCheckDocument {
+    pub schema: i64,
+    /// 판 고정의 받는 곳(빈 글이면 개발 판 고정).
+    pub release: String,
+    pub current: EngineVersion,
+    pub outcome: CheckOutcome,
+}
+
+impl TryFrom<UpdateCheckWire> for UpdateCheckDocument {
+    type Error = String;
+
+    fn try_from(wire: UpdateCheckWire) -> Result<Self, String> {
+        let outcome = match (wire.state, wire.latest) {
+            (CheckState::NoRelease, None) => CheckOutcome::NoRelease,
+            (CheckState::Same, Some(latest)) => CheckOutcome::Same(latest),
+            (CheckState::Newer, Some(latest)) => CheckOutcome::Newer(latest),
+            (CheckState::Older, Some(latest)) => CheckOutcome::Older(latest),
+            (state, latest) => return Err(format!("state {state:?} 와 latest {latest:?} 가 어긋난다")),
+        };
+        Ok(UpdateCheckDocument { schema: wire.schema, release: wire.release, current: wire.current, outcome })
+    }
+}
+
 /// 화면이 부르는 뒤쪽 이름과 인자 순서의 한 곳. 요청 본문은 `{"args": args()}` 다.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -717,6 +786,8 @@ pub enum Call {
     UpdatePreview { path: String },
     /// 그 홈의 갱신 (`pm update` 한 번).
     UpdateApply { path: String },
+    /// 그 홈의 새 판 확인 (`pm update --check --json`).
+    UpdateCheck { path: String },
     /// 어댑터 파일 판정과 같은 호출의 설정 판정 (`status --json --with-adapters`).
     Adapters { path: String },
     /// 상류 값 수용 (`pm-config sync-adapter-config --accept <경로>`).
@@ -749,6 +820,7 @@ impl Call {
             Call::UpstreamSet { .. } => "upstream_set",
             Call::UpdatePreview { .. } => "update_preview",
             Call::UpdateApply { .. } => "update_apply",
+            Call::UpdateCheck { .. } => "update_check",
             Call::Adapters { .. } => "adapters",
             Call::AdapterAccept { .. } => "adapter_accept",
             Call::AdapterMatrix => "adapter_matrix",
@@ -775,7 +847,7 @@ impl Call {
             }
             Call::Run { path, argv } => serde_json::json!([path, argv]),
             Call::ConfKeys { path } | Call::ConfValues { path } | Call::UpdatePreview { path } | Call::UpdateApply { path }
-            | Call::Adapters { path } => serde_json::json!([path]),
+            | Call::UpdateCheck { path } | Call::Adapters { path } => serde_json::json!([path]),
             Call::ConfSave { path, updates } => serde_json::json!([path, updates.to_json()]),
             Call::ConfReset { path, key } => serde_json::json!([path, key]),
             Call::DelegateModels { path, harness } => serde_json::json!([path, harness]),

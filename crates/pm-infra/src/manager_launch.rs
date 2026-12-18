@@ -160,7 +160,7 @@ fn discard_partial(path: &Path) -> Result<(), ManagerStop> {
 /// 실패하면 `.partial` 을 지우고 판 폴더를 만들지 않는다(교체 실패는 판 폴더만 남는다).
 pub fn fetch_asset(place: &ManagerPlace, base: &str, version: &str, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<(), ManagerStop> {
     let sums_url = asset_url(base, Some(version), SUMS_NAME);
-    let sums = download_bytes(env, cwd, &sums_url, interrupt)?
+    let sums = download_bytes(env, cwd, &sums_url, DOWNLOAD_TIMEOUT, interrupt)?
         .map_err(|error| fetch_stop(error, &sums_url, place, || no_release_line(base, version, &sums_url)))?;
     let text = String::from_utf8(sums).map_err(|_| rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): {sums_url}")]))?;
     let expected = match sums_entry(&text, &place.name) {

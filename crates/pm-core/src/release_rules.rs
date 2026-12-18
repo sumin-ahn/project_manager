@@ -1,11 +1,14 @@
 //! 엔진 릴리즈 자산의 이름·주소·`SHA256SUMS` 읽기와 받는 곳 값 확인 (R6-07 설계 1·7.2·8장, K2·K3·K9·K10).
 //!
 //! 자산 이름에는 판이 없다(K3). 판을 고르면 `<받는 곳>/download/<판>/<자산>`, 최신이면 `<받는 곳>/latest/download/<자산>` 이다.
+//! 실행 파일과 `SHA256SUMS` 밖에 정체 한 줄을 담은 `VERSION` 이 있다(`pm update --check` 가 받는다, T-1167).
 
 /// 기본 받는 곳 — 공개 제품 저장소의 릴리즈 주소(K9). 시험은 이 주소로 받지 않는다(받는 곳은 언제나 `file://` 폴더).
 pub const DEFAULT_RELEASE_BASE: &str = "https://github.com/sumin-ahn/project_manager/releases";
 /// 자산 확인 파일 이름(sha256sum 꼴).
 pub const SUMS_NAME: &str = "SHA256SUMS";
+/// 그 릴리즈 실행 파일의 정체 한 줄(`pm vX.Y.Z (<커밋 40자>)`)을 담은 자산 — `SHA256SUMS` 에는 들지 않는다(T-1167).
+pub const VERSION_NAME: &str = "VERSION";
 /// 자산 이름 셋(Linux x86_64 musl, Windows x86_64, macOS arm64, K10).
 pub const RELEASE_ASSETS: [&str; 3] = ["pm-x86_64-unknown-linux-musl", "pm-x86_64-pc-windows-msvc.exe", "pm-aarch64-apple-darwin"];
 /// 받는 곳에 쓸 수 있는 글자(영문자·숫자 밖). cmd 본문이 따옴표 없이 써도 안전한 글자만 둔다.
@@ -109,6 +112,7 @@ mod tests {
         let base = "https://example.invalid/o/project_manager/releases";
         assert_eq!(asset_url(base, Some("v2.0.0"), SUMS_NAME), format!("{base}/download/v2.0.0/SHA256SUMS"));
         assert_eq!(asset_url(base, None, RELEASE_ASSETS[0]), format!("{base}/latest/download/pm-x86_64-unknown-linux-musl"));
+        assert_eq!(asset_url(base, None, VERSION_NAME), format!("{base}/latest/download/VERSION"));
         assert_eq!(release_notes_url(base, Some("v2.0.0")), format!("{base}/tag/v2.0.0"));
         assert_eq!(release_notes_url(base, None), format!("{base}/latest"));
         assert!(DEFAULT_RELEASE_BASE.starts_with("https://") && validate_release_base(DEFAULT_RELEASE_BASE).as_deref() == Ok(DEFAULT_RELEASE_BASE));

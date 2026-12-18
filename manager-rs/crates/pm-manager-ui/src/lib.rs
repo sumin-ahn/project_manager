@@ -55,9 +55,14 @@ pub use status_tab::{SlotLine, StatusTab, TaskTabs};
 pub use tabs::MainTabs;
 pub use update_tab::{UpdateBridge, UpdateCalls, UpdateTab};
 
-/// 오류 글의 자세한 쪽 — 표준 오류가 있으면 그것, 없으면 메시지 (`stderr || message`).
-pub(crate) fn error_detail(error: &pm_manager_model::BridgeError) -> String {
-    if error.stderr.is_empty() { error.message.clone() } else { error.stderr.clone() }
+pub(crate) use pm_manager_model::error_detail;
+
+/// 새 판 확인 배지의 색 칸(목록 행·갱신 탭).
+pub(crate) fn check_badge_class(tone: pm_manager_model::BadgeTone) -> &'static str {
+    match tone {
+        pm_manager_model::BadgeTone::Amber => "rounded bg-amber-100 px-1 text-[11px] text-amber-700",
+        pm_manager_model::BadgeTone::Slate => "rounded bg-slate-100 px-1 text-[11px] text-slate-600",
+    }
 }
 
 /// 쓰는 호출 하나(설정 저장·되돌리기·원본 위치, 갱신 적용, 새 프로젝트 적용)를 부른 화면 조각보다 오래 사는 작업에서 끝까지

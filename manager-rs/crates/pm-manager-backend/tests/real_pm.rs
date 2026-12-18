@@ -3,8 +3,8 @@
 //!
 //! `PM_BIN=<뿌리>/target/debug/pm cargo test --manifest-path manager-rs/Cargo.toml -p pm-manager-backend --test real_pm -- --ignored`
 //!
-//! 홈·HOME·등록부·git 설정은 모두 시험 폴더 안이고, 받는 곳은 쓰지 않는다(갱신 두 호출은 여기서 부르지 않는다). PATH 는 가짜
-//! claude 폴더와 git 이 든 폴더뿐이다(실제 하네스가 든 폴더는 넣지 않는다).
+//! 홈·HOME·등록부·git 설정은 모두 시험 폴더 안이다. 갱신 두 호출은 여기서 부르지 않고, 새 판 확인의 받는 곳은 시험 폴더의
+//! `file://` 거울뿐이다. PATH 는 가짜 claude 폴더와 git·curl 이 든 폴더뿐이다(실제 하네스가 든 폴더는 넣지 않는다).
 
 mod common;
 
@@ -58,16 +58,27 @@ fn write_fake_claude(dir: &Path) {
         "findstr \"^\" > nul\r\n")).expect("가짜 claude");
 }
 
-/// 부모 PATH 가운데 git 이 든 폴더만(실제 하네스가 든 폴더는 뺀다).
-fn git_folders() -> Vec<PathBuf> {
+fn has_program(folder: &Path, name: &str) -> bool {
+    folder.join(name).is_file() || folder.join(format!("{name}.exe")).is_file() || folder.join(format!("{name}.cmd")).is_file()
+}
+
+/// 부모 PATH 가운데 `name` 이 들고 실제 하네스가 없는 폴더들.
+fn folders_with(name: &str) -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").expect("PATH");
-    let has = |folder: &Path, name: &str| {
-        folder.join(name).is_file() || folder.join(format!("{name}.exe")).is_file() || folder.join(format!("{name}.cmd")).is_file()
-    };
-    let folders: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|folder| has(folder, "git") && !REAL_HARNESSES.iter().any(|name| has(folder, name)))
-        .collect();
+    std::env::split_paths(&path)
+        .filter(|folder| has_program(folder, name) && !REAL_HARNESSES.iter().any(|harness| has_program(folder, harness)))
+        .collect()
+}
+
+/// git 이 든 폴더 전부와, 그 가운데 curl 이 없으면 curl 이 든 첫 폴더(새 판 확인이 PATH 에서 curl 을 찾는다. Windows 러너의 git
+/// 폴더에는 curl 이 없을 수 있다).
+fn tool_folders() -> Vec<PathBuf> {
+    let mut folders = folders_with("git");
     assert!(!folders.is_empty(), "하네스 없이 git 이 든 PATH 폴더가 없다");
+    if !folders.iter().any(|folder| has_program(folder, "curl")) {
+        let curl = folders_with("curl").into_iter().next().expect("하네스 없이 curl 이 든 PATH 폴더가 없다");
+        folders.push(curl);
+    }
     folders
 }
 
@@ -92,7 +103,7 @@ impl Real {
         std::fs::write(&git_config, "[user]\n\tname = Test User\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n")
             .expect("git 설정");
         let mut folders = vec![fake_bin];
-        folders.extend(git_folders());
+        folders.extend(tool_folders());
         let path = std::env::join_paths(folders).expect("PATH").to_string_lossy().into_owned();
         let mut env = vec![
             ("PATH".to_string(), path),
@@ -356,4 +367,52 @@ fn the_settings_round_trip_runs_on_the_real_engine() {
     assert_eq!(switched["rc"], json!(0), "{switched}");
     let values: ConfValuesDocument = serde_json::from_value(real.post("conf_values", json!([path]))).expect("값");
     assert_eq!(values.values.get("upstream.path"), Some(text(&checkout).as_str()));
+}
+
+/// `file://` 주소(Windows 는 `file:///C:/…`).
+fn file_url(path: &Path) -> String {
+    let shown = text(path);
+    if cfg!(windows) { format!("file:///{}", shown.replace('\\', "/")) } else { format!("file://{shown}") }
+}
+
+/// R8 — 새 판 확인: 적용한 홈의 판 고정 받는 곳을 시험 폴더 거울로 바꾸면, 높은 판의 VERSION 은 `newer`, 받는 곳 빈 값은
+/// `no-release`, VERSION 없음은 `engine` 오류(엔진 종료 1)로 화면 모형까지 읽힌다.
+#[test]
+#[ignore]
+fn the_update_check_reads_the_engine_comparison() {
+    let real = Real::new("real-check");
+    let (home, response) = real.applied_home("demo");
+    assert_eq!(response["ok"], json!(true), "{response}");
+    let path = text(&home);
+    let pin_path = home.join(".project_manager").join("engine.pin");
+    let pin = std::fs::read_to_string(&pin_path).expect("판 고정");
+    let value = |key: &str| pin.lines().find_map(|line| line.strip_prefix(&format!("{key}="))).expect(key).to_string();
+    let commit = value("commit");
+    let mirror = real.root.0.join("rel");
+    let with_release = |release: &str| {
+        let lines: Vec<String> = pin.lines()
+            .map(|line| if line.starts_with("release=") { format!("release={release}") } else { line.to_string() }).collect();
+        std::fs::write(&pin_path, format!("{}\n", lines.join("\n"))).expect("판 고정 쓰기");
+    };
+    let read = |answer: Value| -> pm_manager_model::UpdateCheckDocument { serde_json::from_value(answer).expect("화면 모형이 읽는다") };
+
+    with_release(&file_url(&mirror));
+    let version_file = mirror.join("latest").join("download").join("VERSION");
+    std::fs::create_dir_all(version_file.parent().expect("부모")).expect("거울");
+    std::fs::write(&version_file, format!("pm v99.0.0 ({commit})\n")).expect("VERSION");
+    let newer = read(real.post("update_check", json!([path])));
+    assert_eq!(newer.outcome, pm_manager_model::CheckOutcome::Newer(pm_manager_model::EngineVersion {
+        version: "v99.0.0".into(), commit: commit.clone() }));
+    assert_eq!((newer.release, newer.current.version, newer.current.commit), (file_url(&mirror), value("version"), commit.clone()));
+
+    std::fs::remove_file(&version_file).expect("VERSION 지우기");
+    let failed = real.post("update_check", json!([path]));
+    let error = failed["error"].clone();
+    assert_eq!((error["kind"].clone(), error["rc"].clone()), (json!("engine"), json!(1)), "{failed}");
+    assert!(error["message"].as_str().expect("글").starts_with("pm 이 종료 코드 1 로 끝났다: [중단] 받는 곳의 최신 판을 확인하지 못했다: "),
+            "{failed}");
+
+    with_release("");
+    let none = read(real.post("update_check", json!([path])));
+    assert_eq!((none.outcome, none.release), (pm_manager_model::CheckOutcome::NoRelease, String::new()));
 }

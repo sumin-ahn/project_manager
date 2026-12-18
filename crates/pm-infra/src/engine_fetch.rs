@@ -2,7 +2,8 @@
 //!
 //! curl 인자는 진입 스크립트와 같다: `-q`(맨 앞, `~/.curlrc` 를 읽지 않는다), `--proto =https,file --proto-redir =https`(받는 곳 꼴 밖
 //! 프로토콜과 https 밖 넘겨주기를 연결 전에 거절). 주소와 출력 경로는 `-` 로 시작하지 않는다(받는 곳은 `https://`·`file://` 로 시작하고
-//! 출력은 절대 경로). 바깥 상한 600초, Ctrl+C 깃발이 서면 트리째 끊는다.
+//! 출력은 절대 경로). 바깥 상한은 실행 파일 받기 600초, `download_bytes`·`download_capped` 는 부르는 쪽이 정한다(`pm update --check`
+//! 30초). 크기 상한(`--max-filesize`)은 `download_capped` 에만 건다. Ctrl+C 깃발이 서면 트리째 끊는다.
 
 use crate::env::Env;
 use crate::paths::display;
@@ -25,15 +26,16 @@ const TEMP_FILE: &str = "fetched";
 /// 셸 관례 — 이 값을 넘는 종료 코드는 신호로 끝난 것으로 본다(Ctrl+C).
 const SIGNAL_EXIT_FLOOR: i32 = 128;
 
-/// curl 인자(띄울 이름 포함).
-pub fn curl_argv(url: &str, out: &Path) -> Vec<String> {
+/// curl 인자(띄울 이름 포함). `max_filesize` 가 있으면 `--output` 앞에 `--max-filesize <바이트>` 를 둔다.
+pub fn curl_argv(url: &str, out: &Path, max_filesize: Option<u64>) -> Vec<String> {
     [
         CURL, "-q", "--fail", "--location", "--silent", "--show-error", "--proto", "=https,file", "--proto-redir", "=https", "--connect-timeout",
-        "30", "--speed-limit", "1024", "--speed-time", "60", "--output",
+        "30", "--speed-limit", "1024", "--speed-time", "60",
     ]
     .iter()
     .map(|part| part.to_string())
-    .chain([display(out), url.to_string()])
+    .chain(max_filesize.into_iter().flat_map(|bytes| ["--max-filesize".to_string(), bytes.to_string()]))
+    .chain(["--output".to_string(), display(out), url.to_string()])
     .collect()
 }
 
@@ -56,6 +58,11 @@ pub enum FetchError {
 
 /// `url` 을 `out` 에 받는다. curl 은 이 프로세스 환경의 PATH 에서 찾는다.
 pub fn download(env: &Env, cwd: &Path, url: &str, out: &Path, interrupt: Option<&InterruptGuard>) -> Result<(), FetchError> {
+    fetch_to(env, cwd, url, out, DOWNLOAD_TIMEOUT, None, interrupt)
+}
+
+/// `download`·`download_bytes`·`download_capped` 가 같이 쓰는 받기 — 바깥 상한 `timeout`, 크기 상한 `max_filesize`(curl 인자).
+fn fetch_to(env: &Env, cwd: &Path, url: &str, out: &Path, timeout: Duration, max_filesize: Option<u64>, interrupt: Option<&InterruptGuard>) -> Result<(), FetchError> {
     let out_text = display(out);
     for value in [url, out_text.as_str()] {
         if value.starts_with('-') {
@@ -65,8 +72,8 @@ pub fn download(env: &Env, cwd: &Path, url: &str, out: &Path, interrupt: Option<
     let child_env = child_env_of(env);
     let pathext = env.get("PATHEXT").map_err(|error| FetchError::Launch(error.lines().join(" ")))?;
     let search = ExecSearch { path: child_path(&child_env), pathext, base: cwd };
-    let spec = SpawnSpec { argv: curl_argv(url, out), cwd: None, env: child_env.clone(), stdin: None, grace: KILL_GRACE };
-    match run_captured(&spec, &search, DOWNLOAD_TIMEOUT, Arc::new(SystemClock), interrupt) {
+    let spec = SpawnSpec { argv: curl_argv(url, out, max_filesize), cwd: None, env: child_env.clone(), stdin: None, grace: KILL_GRACE };
+    match run_captured(&spec, &search, timeout, Arc::new(SystemClock), interrupt) {
         Ok(captured) if captured.returncode == 0 => Ok(()),
         Ok(captured) if captured.returncode > SIGNAL_EXIT_FLOOR || captured.returncode < 0 => Err(FetchError::Interrupted),
         Ok(captured) => {
@@ -90,17 +97,64 @@ impl Drop for TempFolder {
     }
 }
 
-/// OS 임시 폴더에 `url` 을 받아 그 바이트를 돌려준다(홈에 아무것도 쓰지 않는다. `pm config upstream set <URL>` 의 확인). 바깥 결과는 임시
-/// 폴더 만들기·읽기의 엔진 오류, 안쪽은 받기 실패다.
-pub fn download_bytes(env: &Env, cwd: &Path, url: &str, interrupt: Option<&InterruptGuard>) -> Result<Result<Vec<u8>, FetchError>, EngineError> {
+/// OS 임시 폴더에 `url` 을 받아 `read` 로 읽는다(홈에 아무것도 쓰지 않는다). 바깥 결과는 임시 폴더 만들기·읽기의 엔진 오류, 안쪽은 받기
+/// 실패다. 임시 폴더는 어느 끝남에서도 지운다.
+fn fetch_in_temp<T>(
+    env: &Env,
+    cwd: &Path,
+    url: &str,
+    timeout: Duration,
+    max_filesize: Option<u64>,
+    interrupt: Option<&InterruptGuard>,
+    read: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> Result<Result<T, FetchError>, EngineError> {
     let folder = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{}", std::process::id(), crate::random::uuid4_hex()?));
     std::fs::create_dir(&folder).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &folder)))?;
     let folder = TempFolder(folder);
     let target = folder.0.join(TEMP_FILE);
-    if let Err(error) = download(env, cwd, url, &target, interrupt) {
+    if let Err(error) = fetch_to(env, cwd, url, &target, timeout, max_filesize, interrupt) {
         return Ok(Err(error));
     }
-    std::fs::read(&target).map(Ok).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &target)))
+    read(&target).map(Ok).map_err(|error| EngineError::from(crate::fs::FsError::io(error, &target)))
+}
+
+/// OS 임시 폴더에 `url` 을 받아 그 바이트를 돌려준다(`pm config upstream set <URL>` 의 SHA256SUMS 확인). 받기의 바깥 상한은 `timeout`.
+pub fn download_bytes(env: &Env, cwd: &Path, url: &str, timeout: Duration, interrupt: Option<&InterruptGuard>) -> Result<Result<Vec<u8>, FetchError>, EngineError> {
+    fetch_in_temp(env, cwd, url, timeout, None, interrupt, |path| std::fs::read(path))
+}
+
+/// 크기 상한을 둔 받기의 실패.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CappedError {
+    Fetch(FetchError),
+    /// 받은 파일이 상한보다 크다(읽지 않았다). curl 이 상한을 받는 도중에 걸지 않는 경우(크기를 미리 모르는 응답, 옛 curl)다.
+    TooLarge { size: u64 },
+}
+
+/// `download_bytes` 에 크기 상한 `max_bytes` 를 둔 받기(`pm update --check` 의 VERSION). curl 에 `--max-filesize max_bytes` 를 주고,
+/// 받은 파일은 읽기 전에 크기를 봐서 `max_bytes` 를 넘으면 읽지 않고 `TooLarge` 로 끝낸다.
+pub fn download_capped(
+    env: &Env,
+    cwd: &Path,
+    url: &str,
+    timeout: Duration,
+    max_bytes: u64,
+    interrupt: Option<&InterruptGuard>,
+) -> Result<Result<Vec<u8>, CappedError>, EngineError> {
+    let read = |path: &Path| -> std::io::Result<Result<Vec<u8>, CappedError>> {
+        let mut file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        if size > max_bytes {
+            return Ok(Err(CappedError::TooLarge { size }));
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        Ok(Ok(bytes))
+    };
+    Ok(match fetch_in_temp(env, cwd, url, timeout, Some(max_bytes), interrupt, read)? {
+        Ok(read) => read,
+        Err(error) => Err(CappedError::Fetch(error)),
+    })
 }
 
 /// 받은 실행 파일의 정체 읽기 실패.
@@ -136,19 +190,82 @@ mod tests {
     use super::*;
 
     /// curl 인자는 `-q` 가 맨 앞이고 프로토콜 제한 둘을 담는다. 주소·출력 경로는 끝 두 칸이고, `-` 로 시작하면 띄우기 전에 거절한다.
+    /// 크기 상한이 없으면(실행 파일·SHA256SUMS 받기) `--max-filesize` 가 없고, 있으면 `--output` 바로 앞에 한 번 든다.
     #[test]
     fn curl_arguments_and_option_like_values() {
         let out = Path::new("/h/.project_manager/bin/pm.new");
-        let argv = curl_argv("https://example.invalid/r/download/v2.0.0/SHA256SUMS", out);
-        assert_eq!(argv[..2], ["curl", "-q"]);
-        let joined = argv.join(" ");
-        assert!(joined.contains("--proto =https,file --proto-redir =https"), "{joined}");
-        assert!(joined.contains("--fail --location --silent --show-error"), "{joined}");
-        assert_eq!(argv[argv.len() - 3..], ["--output", "/h/.project_manager/bin/pm.new", "https://example.invalid/r/download/v2.0.0/SHA256SUMS"]);
+        let url = "https://example.invalid/r/download/v2.0.0/SHA256SUMS";
+        let argv = curl_argv(url, out, None);
+        let expected = "curl -q --fail --location --silent --show-error --proto =https,file --proto-redir =https --connect-timeout 30 --speed-limit 1024 \
+                        --speed-time 60 --output /h/.project_manager/bin/pm.new https://example.invalid/r/download/v2.0.0/SHA256SUMS";
+        assert_eq!(argv.join(" "), expected);
+        assert_eq!(argv[argv.len() - 3..], ["--output", "/h/.project_manager/bin/pm.new", url]);
+        let capped = curl_argv(url, out, Some(4096));
+        assert_eq!(capped.join(" "), expected.replace(" --output ", " --max-filesize 4096 --output "));
         let env = Env::from_pairs([("PATH", "")]);
         assert_eq!(download(&env, Path::new("/"), "-K/etc/passwd", out, None), Err(FetchError::OptionLike("-K/etc/passwd".into())));
         assert_eq!(download(&env, Path::new("/"), "https://x", Path::new("-o"), None), Err(FetchError::OptionLike("-o".into())));
         // PATH 가 비면 curl 을 찾지 않는다.
         assert_eq!(download(&env, Path::new("/"), "file:///nowhere", out, None), Err(FetchError::NoCurl));
+    }
+
+    /// AT-003: `download_bytes` 는 부르는 쪽 상한으로 멈춘 curl 을 끊고(`TimedOut`), 받기 임시 폴더를 남기지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn download_bytes_honours_the_given_timeout_and_leaves_no_folder() {
+        use std::time::Instant;
+        let dir = crate::tempdir::TempDir::new();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::fake_exec::write_executable(&bin.join(CURL), "#!/bin/sh\nPATH=/bin:/usr/bin exec sleep 30\n");
+        let env = Env::from_pairs([("PATH", bin.display().to_string())]);
+        let started = Instant::now();
+        let result = download_bytes(&env, dir.path(), "file:///nowhere/VERSION", Duration::from_secs(1), None).unwrap();
+        assert_eq!(result, Err(FetchError::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let prefix = format!("{TEMP_PREFIX}{}-", std::process::id());
+        let left: Vec<String> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// 크기 상한: curl 에 `--max-filesize` 를 주고, curl 이 상한을 걸지 않고 큰 파일을 놓아도(가짜 curl 이 출력 자리에 sparse 파일을 만들고
+    /// 0 으로 끝남) 읽기 전에 크기를 봐서 `TooLarge` 로 끝낸다. 4096 바이트는 읽고 4097 바이트는 읽지 않는다(임시 폴더가 남지 않음은
+    /// 같은 프로세스의 다른 받기 시험과 겹치지 않게 `update_check::check_failures_end_with_one` 이 자식 TMPDIR 로 본다).
+    #[cfg(unix)]
+    #[test]
+    fn download_capped_refuses_a_file_over_the_limit_before_reading() {
+        use std::time::Instant;
+        const LIMIT: u64 = 4096;
+        let dir = crate::tempdir::TempDir::new();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = dir.path().join("curl.log");
+        let size_file = dir.path().join("size");
+        let body = format!(
+            "#!/bin/sh\nPATH=/bin:/usr/bin\nprintf '%s\\n' \"$*\" >> '{}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = --output ] && out=$2; shift; done\nexec truncate -s \"$(cat '{}')\" \"$out\"\n",
+            log.display(),
+            size_file.display()
+        );
+        crate::fake_exec::write_executable(&bin.join(CURL), &body);
+        let env = Env::from_pairs([("PATH", bin.display().to_string())]);
+        let fetch = |size: u64| {
+            std::fs::write(&size_file, size.to_string()).unwrap();
+            download_capped(&env, dir.path(), "file:///nowhere/VERSION", Duration::from_secs(30), LIMIT, None).unwrap().map(|bytes| bytes.len() as u64)
+        };
+        assert_eq!(fetch(LIMIT), Ok(LIMIT));
+        assert_eq!(fetch(LIMIT + 1), Err(CappedError::TooLarge { size: LIMIT + 1 }));
+        // 1 GiB sparse — 읽지 않으므로 곧바로 끝난다.
+        let huge = 1u64 << 30;
+        let started = Instant::now();
+        assert_eq!(fetch(huge), Err(CappedError::TooLarge { size: huge }));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 3, "{calls}");
+        assert!(calls.lines().all(|call| call.contains(" --max-filesize 4096 --output ")), "{calls}");
     }
 }

@@ -1,9 +1,106 @@
-//! 갱신 탭·어댑터 절·전체 보기의 판정과 글 (`UpdateTab.tsx`, `AdapterSection.tsx`, `AdapterMatrix.tsx`).
+//! 갱신 탭·어댑터 절·전체 보기의 판정과 글 (`UpdateTab.tsx`, `AdapterSection.tsx`, `AdapterMatrix.tsx`), 새 판 확인의 표시
+//! (목록 행 배지, 갱신 탭 머리, 머리글의 최신 판, T-1167).
 //!
 //! 엔진 출력은 사람이 읽는 여러 줄 글이라 해석하지 않는다. 눈에 띄게 하는 줄 두 가지(어댑터 drift 보고, 경고)만 줄 머리로 가른다.
+//! 새 판 확인은 엔진이 낸 `state` 만 읽는다(화면은 판을 견주지 않는다). 확인 못 함은 "모름" 으로 보이고 "없음" 으로 바꾸지 않는다.
 
-use crate::api::{AdapterFile, AdapterMatrixDocument, AdapterMode, AdapterResponse, BridgeError, CommandResult, DiffLines,
-                 FeatureValue, FeatureVerdict, Reply, SlotRow};
+use crate::api::{error_detail, AdapterFile, AdapterMatrixDocument, AdapterMode, AdapterResponse, BridgeError, CheckOutcome,
+                 CommandResult, DiffLines, FeatureValue, FeatureVerdict, Reply, SlotRow, UpdateCheckDocument};
+
+/// 새 판 확인 배지와 탭 머리의 글.
+pub const UPDATE_AVAILABLE: &str = "갱신 있음 ↑";
+pub const NO_RELEASE: &str = "받는 곳 없음";
+pub const CHECK_UNKNOWN: &str = "갱신 모름";
+pub const LATEST_BADGE: &str = "최신";
+pub const ABOVE_LATEST: &str = "최신보다 높음";
+pub const NOT_CHECKED: &str = "확인 전";
+pub const NO_RELEASE_HEAD: &str = "받는 곳 없음(개발 판 고정)";
+pub const UNKNOWN_HEAD: &str = "모름";
+/// 마우스 글에 보이는 커밋 앞자리 수(엔진 안내 글의 짧은 꼴과 같다).
+const SHORT_COMMIT: usize = 12;
+
+/// 새 판 확인 한 홈의 마지막 답과 받은 시각(밀리초). 새 답으로 바꿔 넣는다 — 실패해도 앞 값을 남기지 않는다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckEntry {
+    pub reply: Result<UpdateCheckDocument, BridgeError>,
+    pub at: f64,
+}
+
+/// 배지의 색.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeTone {
+    Amber,
+    Slate,
+}
+
+/// 배지 하나 — 글, 색, 마우스 글.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckBadge {
+    pub text: &'static str,
+    pub tone: BadgeTone,
+    pub title: Option<String>,
+}
+
+/// 갱신 탭 머리의 최신 칸 — 지금 판 옆의 글, 배지, 아래 줄(확인 못 함의 까닭).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckHead {
+    pub latest: String,
+    pub badge: Option<CheckBadge>,
+    pub failure: Option<String>,
+}
+
+/// 목록 행 배지 — `newer` 는 갱신 있음, `no-release` 는 받는 곳 없음, 확인 못 함은 갱신 모름(그 행에 현황 오류 배지가 있으면
+/// 내지 않는다). `same`·`older`·확인 전은 배지가 없다.
+pub fn row_check_badge(check: Option<&CheckEntry>, status_failed: bool) -> Option<CheckBadge> {
+    match &check?.reply {
+        Ok(document) => match &document.outcome {
+            CheckOutcome::Newer(latest) => Some(CheckBadge {
+                text: UPDATE_AVAILABLE,
+                tone: BadgeTone::Amber,
+                title: Some(format!("{} ({})", latest.version, latest.commit.chars().take(SHORT_COMMIT).collect::<String>())),
+            }),
+            CheckOutcome::NoRelease => Some(CheckBadge { text: NO_RELEASE, tone: BadgeTone::Slate, title: None }),
+            CheckOutcome::Same(_) | CheckOutcome::Older(_) => None,
+        },
+        Err(_) if status_failed => None,
+        Err(error) => Some(CheckBadge { text: CHECK_UNKNOWN, tone: BadgeTone::Slate, title: Some(error_detail(error)) }),
+    }
+}
+
+/// 갱신 탭 머리(`<지금 판> ↔ …`)의 최신 칸.
+pub fn check_head(check: Option<&CheckEntry>) -> CheckHead {
+    let Some(check) = check else {
+        return CheckHead { latest: NOT_CHECKED.to_string(), badge: None, failure: None };
+    };
+    let document = match &check.reply {
+        Err(error) => {
+            return CheckHead {
+                latest: UNKNOWN_HEAD.to_string(),
+                badge: None,
+                failure: Some(format!("최신 판을 확인하지 못했다 — {}", error.message)),
+            }
+        }
+        Ok(document) => document,
+    };
+    let badge = |text: &'static str, tone: BadgeTone| Some(CheckBadge { text, tone, title: None });
+    let (latest, badge) = match &document.outcome {
+        CheckOutcome::NoRelease => (NO_RELEASE_HEAD.to_string(), None),
+        CheckOutcome::Newer(latest) => (latest.version.clone(), badge(UPDATE_AVAILABLE, BadgeTone::Amber)),
+        CheckOutcome::Same(latest) => (latest.version.clone(), badge(LATEST_BADGE, BadgeTone::Slate)),
+        CheckOutcome::Older(latest) => (latest.version.clone(), badge(ABOVE_LATEST, BadgeTone::Slate)),
+    };
+    CheckHead { latest, badge, failure: None }
+}
+
+/// 머리글의 최신 판 글(`최신 <판>`) — 받는 곳의 최신을 읽었을 때만.
+pub fn header_latest(check: Option<&CheckEntry>) -> Option<String> {
+    match &check?.reply {
+        Ok(UpdateCheckDocument { outcome: CheckOutcome::Same(latest) | CheckOutcome::Newer(latest) | CheckOutcome::Older(latest), .. }) => {
+            Some(format!("최신 {}", latest.version))
+        }
+        _ => None,
+    }
+}
 
 /// 강조하는 줄 머리 — 어댑터 drift 보고(`→ 어댑터 config drift`)와 경고(`⚠️`, U+26A0 U+FE0F).
 pub const DRIFT_LINE_HEAD: &str = "→ 어댑터 config drift";

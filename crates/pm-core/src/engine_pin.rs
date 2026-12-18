@@ -99,6 +99,28 @@ pub fn parse_identity_line(stdout: &str) -> Option<EngineIdentity> {
     Some(EngineIdentity { version: version.to_string(), commit: commit.to_string() })
 }
 
+/// 받는 곳의 최신 정체와 이 실행 파일 정체를 견준 갈래(`pm update --check`, `pm update` 의 낮은 최신 멈춤, T-1167).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseState {
+    /// 정체(판과 커밋)가 같다.
+    Same,
+    /// 다르고 최신 판이 낮지 않다(같은 판 다른 커밋 포함) — `pm update` 가 바꾸는 경우.
+    Newer,
+    /// 최신 판이 지금 판보다 낮다 — `pm update` 가 멈추는 경우.
+    Older,
+}
+
+/// `current`(이 실행 파일)와 `latest`(받는 곳의 최신)의 갈래. 판은 수로 견준다(`version_key`).
+pub fn release_state(current: &EngineIdentity, latest: &EngineIdentity) -> ReleaseState {
+    if latest == current {
+        ReleaseState::Same
+    } else if version_key(&latest.version) < version_key(&current.version) {
+        ReleaseState::Older
+    } else {
+        ReleaseState::Newer
+    }
+}
+
 /// 판 고정 줄 넷.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnginePin {
@@ -259,5 +281,18 @@ mod tests {
         assert!(version_key("v2.10.0") > version_key("v2.9.9"));
         assert_eq!(version_key("v0.0.0"), Some((0, 0, 0)));
         assert_eq!(version_key("v1.2.3.4"), None);
+    }
+
+    /// AT-001: 받는 곳 최신과의 갈래 — 같음, 높은 판, 같은 판 다른 커밋, 낮은 판, 판 차례는 글자가 아니라 수.
+    #[test]
+    fn release_state_compares_identity_and_version_numbers() {
+        let at = |version: &str, commit: &str| EngineIdentity { version: version.into(), commit: commit.into() };
+        let current = at("v2.0.0", COMMIT);
+        assert_eq!(release_state(&current, &at("v2.0.0", COMMIT)), ReleaseState::Same);
+        assert_eq!(release_state(&current, &at("v2.0.1", OTHER)), ReleaseState::Newer);
+        assert_eq!(release_state(&current, &at("v2.0.0", OTHER)), ReleaseState::Newer);
+        assert_eq!(release_state(&current, &at("v1.9.9", OTHER)), ReleaseState::Older);
+        assert_eq!(release_state(&at("v1.9.0", COMMIT), &at("v1.10.0", OTHER)), ReleaseState::Newer);
+        assert_eq!(release_state(&at("v1.10.0", COMMIT), &at("v1.9.0", OTHER)), ReleaseState::Older);
     }
 }
