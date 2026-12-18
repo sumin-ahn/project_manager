@@ -217,12 +217,14 @@ mod tests {
         assert!(healthy.did(&["config", "--get-regexp"]) && healthy.did(&["stash", "list"]));
     }
 
-    /// Python `test_populated_active_submodules_add_no_classification_probes`: 채워진 submodule 만 있으면 분류 조회(`ls-files`,
-    /// `--show-prefix`)가 없고 폴더 제한 설정은 한 번만 묻는다.
+    /// Python `test_populated_active_submodules_add_no_classification_probes`: 채워진 submodule(작업 트리 표지 `.git` 이 있다)만 있으면
+    /// 분류 조회(`ls-files`, `--show-prefix`)가 없고 폴더 제한 설정은 한 번만 묻는다.
     #[test]
     fn populated_active_submodules_add_no_classification_probes() {
         let home = PoolHome::new();
-        home.make_slot("work/R_1");
+        let sub = home.make_slot("work/R_1").join("a").join("subm");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".git"), "gitdir: x\n").unwrap();
         home.seed(&[lease("work/R_1", "R", "t1", "leased")]);
         let git = FakeGit { submodule_status: format!(" {} a/subm\n", "a".repeat(40)), ..FakeGit::new() };
         let rows = status(&home.ctx(&git), None, Some("work/R_1")).unwrap();

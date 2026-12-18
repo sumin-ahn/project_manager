@@ -62,7 +62,7 @@ fn fetch_latest(ctx: &Ctx, release: &str, interrupt: &InterruptGuard) -> Result<
     let fetched = download_capped(ctx.env, ctx.cwd, &url, CHECK_TIMEOUT, CHECK_MAX_BYTES, Some(interrupt)).map_err(|error| Halt::Error(error.into()))?;
     let bytes = match fetched {
         Ok(bytes) => bytes,
-        Err(CappedError::TooLarge { size }) => return Err(unreadable(&url, &format!("받은 {size}바이트가 상한 {CHECK_MAX_BYTES}바이트를 넘는다"))),
+        Err(CappedError::TooLarge) => return Err(unreadable(&url, &format!("받을 파일이 상한 {CHECK_MAX_BYTES}바이트를 넘는다"))),
         Err(CappedError::Fetch(FetchError::Interrupted)) => return Err(Halt::Interrupted),
         Err(CappedError::Fetch(FetchError::Failed { code, stderr })) => return Err(unreadable(&url, &format!("curl 종료 코드 {code}: {stderr}"))),
         Err(CappedError::Fetch(FetchError::TimedOut)) => return Err(unreadable(&url, &format!("{}초 안에 끝나지 않았다", CHECK_TIMEOUT.as_secs()))),

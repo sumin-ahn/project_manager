@@ -17,10 +17,10 @@ use crate::paths::{display, slot_path};
 use crate::pool_store::{read_lease, readonly_mutation};
 use crate::slot_snapshot::{record_git_snapshot, slot_head};
 use crate::sparse_checkout::{require_clean_for_folders, run_sparse_checkout};
-use crate::submodule_git::{checkout, classify_unset_submodules, resync_submodules_selective};
+use crate::submodule_git::{checkout, classify_unset_submodules, resync_submodules_selective, submodule_entries};
 use crate::worktree_git::{current_branch_at, is_dirty, positional, received, SlotGit, SlotGitError, SHOW_REF_MISSING_RC};
 use crate::worktree_pool::{fetch_origin_or_warn, received_excerpt, slot_worktree, FetchFallback, SlotOpError, SlotRefusal, STATE_LEASED};
-use pm_core::slot_git_rules::{config_bool, parse_submodule_entries, parse_submodule_paths};
+use pm_core::slot_git_rules::{config_bool, parse_submodule_paths};
 use pm_core::worktree_records::{
     CheckoutFailed, Lease, RebaseSlotResult, RefreshRefused, SubmoduleNotInSlot, SwitchRefused, SwitchResult, TaskBranchRefused,
     LEASE_ROLE_READONLY, REBASE_CONFLICT, REBASE_REBASED, REBASE_SKIPPED, REMOTE_TRACKING_PREFIX,
@@ -426,7 +426,7 @@ pub fn dev(ctx: &Ctx, slot: &str, sub: &str, branch: &str) -> Result<(i32, Strin
     if !known.iter().any(|known| known == sub) {
         return Err(not_in_slot(known));
     }
-    let classified = classify_unset_submodules(&git, &parse_submodule_entries(&status.stdout), slot)?;
+    let classified = classify_unset_submodules(&git, &submodule_entries(&git.cwd, &status.stdout)?, slot)?;
     if classified.iter().any(|(path, kind)| path == sub && DEV_UNAVAILABLE_KINDS.contains(kind)) {
         return Ok((1, format!("submodule {} 은 폴더 밖이거나 초기화 안 됨, sync 후 dev를 지정한다", py_repr_str(sub))));
     }
@@ -851,6 +851,14 @@ mod tests {
             .on(move |args| (args == ["-C", sub, "status", "--porcelain"]).then(|| ok(0, if dirty { " M lib.txt\n" } else { "" })))
     }
 
+    /// 슬롯 폴더의 submodule `sub` 에 작업 트리 표지(`.git` 파일)를 둔다 — `submodule status` 의 ` `·`+` 항목은 표지가 있어야 꺼내진
+    /// 것으로 읽는다(`submodule_entries`).
+    fn populate(slot: &Path, sub: &str) {
+        let tree = sub.split('/').fold(slot.to_path_buf(), |path, part| path.join(part));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: x\n").unwrap();
+    }
+
     fn resynced(git: &FakeGit) -> Vec<String> {
         git.argvs().into_iter().filter(|args| args.starts_with(&["submodule".to_string(), "update".to_string()])).map(|args| args[args.len() - 1].clone()).collect()
     }
@@ -863,6 +871,7 @@ mod tests {
     fn checkout_required_clears_preserved_keys_then_resyncs() {
         let home = PoolHome::new();
         let path = home.make_slot("work/R_1");
+        populate(&path, "vendor/sub");
         let git = submodule_git("vendor/sub", false).with_head("old");
         let slot = SlotGit::new(&git, &home.env, &path).unwrap();
         checkout_required(&home.ctx(&git), "work/R_1", &slot, "feat").unwrap();
@@ -1123,6 +1132,7 @@ mod tests {
     #[test]
     fn switch_records_snapshot_after_resync() {
         let home = switch_home(None);
+        populate(&home.root().join("work").join("R_1"), "vendor/sub");
         let git = submodule_git("vendor/sub", false).with_head("main");
         assert_eq!(switch(&home.ctx(&git), "work/R_1", "task/main").unwrap().branch, "task/main");
         let calls = git.argvs();
@@ -1131,6 +1141,7 @@ mod tests {
         assert!(last_status > update, "{calls:?}");
 
         let home = switch_home(None);
+        populate(&home.root().join("work").join("R_1"), "vendor/wip");
         let dirty = submodule_git("vendor/wip", true).with_head("main");
         assert_eq!(switch(&home.ctx(&dirty), "work/R_1", "task/main").unwrap().branch, "task/main");
         assert!(resynced(&dirty).is_empty());
@@ -1219,7 +1230,7 @@ mod tests {
     #[test]
     fn sync_dirty_detached_submodule_skipped_with_warning() {
         let home = PoolHome::new();
-        home.make_slot("work/R_1");
+        populate(&home.make_slot("work/R_1"), "vendor/sub");
         home.seed(&[owned("work/R_1")]);
         let git = submodule_git("vendor/sub", true);
         sync(&home.ctx(&git), "work/R_1").unwrap();

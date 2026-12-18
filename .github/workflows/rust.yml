@@ -100,9 +100,13 @@ jobs:
     # 엔진의 Ubuntu 20.04 지원 확인(git 2.25.1, curl 7.68). 호스트 러너에 20.04 가 없어 컨테이너에서 돈다. 시험은 루트가 아닌
     # 사용자로 돈다(루트는 권한 거부 시험을 지나친다). 두 판 대조와 Python 시험은 돌리지 않는다(20.04 의 Python 은 3.8 이다).
     # 건너뛰는 시험은 이 git 판에 없는 기능의 시험뿐이고, 건너뛸지는 실제 `git --version` 으로 정한다.
+    # 컨테이너 PID 1 은 init(`--init`)이다. 넘겨받은 고아를 거둬 보통의 20.04 PC 와 같게 한다(PID 1 이 `tail` 이면 끊긴 손자가 거둬지지
+    # 않은 좀비로 남아 프로세스 트리 시험의 살아 있음 확인에 걸린다).
     name: ubuntu-20.04
     runs-on: ubuntu-latest
-    container: ubuntu:20.04
+    container:
+      image: ubuntu:20.04
+      options: --init
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:

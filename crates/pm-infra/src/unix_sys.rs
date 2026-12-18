@@ -346,7 +346,27 @@ pub fn unlink_at(dir: &OwnedFd, name: &OsStr, directory: bool) -> io::Result<()>
     Ok(())
 }
 
+/// `dir` 안 `name` 의 권한을 링크를 따라가지 않고 바꾼다. 링크면 `EOPNOTSUPP` 로 거절한다. Linux 는 `fchmodat(…, AT_SYMLINK_NOFOLLOW)`
+/// 를 부르지 않는다: glibc 2.31(Ubuntu 20.04)은 그 깃발을 시스템 호출 없이 `ENOTSUP` 로 거절한다. 대신 glibc 2.32 이상과 musl 이 그
+/// 깃발을 받을 때 안에서 하는 길(`O_PATH | O_NOFOLLOW` 로 연 항목을 `/proc/self/fd/<fd>` 로 바꾸기)을 직접 간다.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn chmod_at_nofollow(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: dir 는 살아 있는 기술자, name 은 NUL 로 끝나는 글이다.
+    let entry = owned(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+    if fstat_entry(&entry)?.is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    let proc_path = c_name(OsStr::new(&format!("/proc/self/fd/{}", entry.as_raw_fd())))?;
+    // SAFETY: proc_path 는 NUL 로 끝나는 글이다. 가리키는 항목은 entry 가 열어 둔 것이다.
+    if unsafe { libc::chmod(proc_path.as_ptr(), mode as libc::mode_t) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `dir` 안 `name` 의 권한을 링크를 따라가지 않고 바꾼다(`fchmodat(…, AT_SYMLINK_NOFOLLOW)`). 링크에는 커널·C 라이브러리가 거절한다.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn chmod_at_nofollow(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
     let name = c_name(name)?;
     // SAFETY: dir 는 살아 있는 기술자, name 은 NUL 로 끝나는 글이다.
@@ -452,5 +472,25 @@ mod tests {
         assert!([Some(ENOTDIR), Some(ELOOP), Some(EMLINK)].contains(&link), "{link:?}");
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
         assert_eq!((ELOOP, EEXIST, ENOTDIR, EMLINK, ENXIO), (40, 17, 20, 31, 6));
+    }
+
+    /// Linux·Android 갈래는 링크를 따라가지 않는다: 링크 이름에는 `EOPNOTSUPP` 로 거절하고 링크가 가리키는 파일의 권한은 그대로다.
+    /// 링크가 아닌 항목은 권한을 바꾼다. 다른 Unix 의 `fchmodat` 는 링크 자체의 권한을 바꿀 수 있어 이 갈래만 본다.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn chmod_at_nofollow_leaves_a_symlink_target_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new();
+        let target = d.path().join("target");
+        std::fs::write(&target, "x").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, d.path().join("link")).unwrap();
+        let mode_of_target = || std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        let root = open_dir(d.path()).unwrap();
+        let refused = chmod_at_nofollow(&root, OsStr::new("link"), 0o777).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::EOPNOTSUPP));
+        assert_eq!(mode_of_target(), 0o600);
+        chmod_at_nofollow(&root, OsStr::new("target"), 0o640).unwrap();
+        assert_eq!(mode_of_target(), 0o640);
     }
 }

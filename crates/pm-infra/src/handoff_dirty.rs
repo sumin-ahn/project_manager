@@ -352,6 +352,15 @@ mod tests {
         assert!(checked.err.is_empty());
     }
 
+    /// 슬롯의 `vendor/sub` 에 작업 트리 표지(`.git` 파일)를 두고 그 폴더를 돌려준다 — `submodule status` 의 ` ` 항목은 표지가 있어야
+    /// 꺼내진 것으로 읽는다(`submodule_entries`).
+    fn populated_sub(home: &HandoffHome) -> PathBuf {
+        let sub = home.slot.join("vendor").join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join(".git"), "gitdir: x\n").unwrap();
+        sub
+    }
+
     /// 가짜 실행기 홈 — PM 홈과 슬롯 트리의 답.
     fn tree_git(home: &HandoffHome, root: Answers, slot: Answers) -> TreeGit {
         TreeGit(HashMap::from([(home.root().to_path_buf(), root), (home.slot.clone(), slot)]))
@@ -360,7 +369,7 @@ mod tests {
     #[test]
     fn submodule_dirty_blocks_and_lists_parent_relative_paths() {
         let home = HandoffHome::new();
-        let sub = home.slot.join("vendor").join("sub");
+        let sub = populated_sub(&home);
         let root_answers = Answers { submodules: (0, " 1111111111111111111111111111111111111111 vendor/sub (heads/main)\n".into()), ..clean() };
         let mut git = tree_git(&home, clean(), root_answers);
         git.0.insert(sub, dirty(&["inner.txt"]));
@@ -375,7 +384,7 @@ mod tests {
         let home = HandoffHome::new();
         let submodules = " 1111111111111111111111111111111111111111 vendor/sub (heads/main)\n-2222222222222222222222222222222222222222 vendor/off\n";
         let mut git = tree_git(&home, clean(), Answers { submodules: (0, submodules.into()), ..clean() });
-        git.0.insert(home.slot.join("vendor").join("sub"), clean());
+        git.0.insert(populated_sub(&home), clean());
         let checked = check_with(&home, &git, &held(&home), &request(false));
         assert_eq!(outcome(&checked), &passed(None));
         assert_eq!(checked.out, "  ✓ clean — 미커밋/untracked 없음 (판정 트리 3개).\n", "초기화 안 된 submodule 은 판정하지 않는다");
@@ -417,7 +426,7 @@ mod tests {
     fn judged_tree_count_excludes_unjudgeable_submodule() {
         let home = HandoffHome::new();
         let mut git = tree_git(&home, clean(), Answers { submodules: (0, " 1111111111111111111111111111111111111111 vendor/sub\n".into()), ..clean() });
-        git.0.insert(home.slot.join("vendor").join("sub"), Answers { tracked: (128, String::new()), head: 128, ..clean() });
+        git.0.insert(populated_sub(&home), Answers { tracked: (128, String::new()), head: 128, ..clean() });
         let checked = check_with(&home, &git, &held(&home), &request(false));
         assert!(matches!(checked.outcome, Err(PmError::Engine(ref error)) if error.kind == "CalledProcessError"));
         assert!(checked.out.is_empty() && checked.err.is_empty());

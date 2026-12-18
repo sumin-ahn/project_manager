@@ -483,6 +483,9 @@ fn trailing_slash_covers_match_gitlink_but_not_a_file_of_the_same_name() {
     let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
     let main = build_listed(&repo, &commits);
     let globs = ["sub/", "sub", "mod/", "mod", "dirx/", "dirx", "sub/**", "mod/**"];
+    // `mod/**` 는 실행 중인 git 에 묻지 않고 고정 답과 맞댄다: git 2.25 는 gitlink `mod` 를 `:(glob)mod/**` 로 맞추고 2.43 은 맞추지
+    // 않는다. 엔진의 일괄 조회는 git 판과 상관없이 맞추지 않는다(고정 커밋마다 범위 거짓, 날짜 빈 글, 관찰 거짓).
+    const GITLINK_GLOB: &str = "mod/**";
     let empty = empty_tree(&repo);
     let env = runner_env();
     let recording = recorder(&env);
@@ -490,7 +493,8 @@ fn trailing_slash_covers_match_gitlink_but_not_a_file_of_the_same_name() {
     let mut answers = [0usize; 2];
     for pin in &main {
         for glob in globs {
-            let (in_range, date, observable) = expected(&repo, &empty, pin, &[glob]);
+            let (in_range, date, observable) =
+                if glob == GITLINK_GLOB { (false, String::new(), false) } else { expected(&repo, &empty, pin, &[glob]) };
             let owned = vec![glob.to_string()];
             assert_eq!(doc_git.commits_between(&repo, pin, &owned).unwrap(), Some(in_range), "범위 {pin} {glob}");
             assert_eq!(doc_git.last_commit_date(&repo, &owned).unwrap(), Some(date), "날짜 {glob}");

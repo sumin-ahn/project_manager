@@ -9,9 +9,11 @@ use crate::sparse_checkout::index_gitlink_tags;
 use crate::worktree_git::{received, SlotGit, SlotGitError, SYMBOLIC_REF_DETACHED_RC};
 use crate::git::{called_process_error, GitOutput};
 use crate::paths::display;
+use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::{excerpt, parse_submodule_entries, porcelain_status_lines, SKIP_WORKTREE_TAG};
 use pm_core::worktree_records::SubmoduleStatus;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
+use std::path::Path;
 
 /// 분류 결과(`_classify_unset_submodules` 의 값).
 const KIND_OUTSIDE: &str = "outside";
@@ -24,6 +26,10 @@ const KIND_DRIFT: &str = "drift";
 /// `submodule status` 의 표시: 미초기화, 고정(pin 과 같음).
 const FLAG_UNINITIALIZED: char = '-';
 const FLAG_PINNED: char = ' ';
+/// `submodule status` 의 표시: 기록된 커밋과 다른 커밋이 꺼내져 있음.
+const FLAG_DRIFTED: char = '+';
+/// submodule 작업 트리의 git 표지(파일 또는 폴더).
+const GIT_MARKER: &str = ".git";
 
 /// `@{upstream}` 이 풀리지 않는 상태(추적 없음, 추적 ref 사라짐, 분리 HEAD)로 git 이 알리는 종료 코드.
 const UPSTREAM_UNRESOLVED_RC: i32 = 128;
@@ -95,6 +101,27 @@ pub fn classify_unset_submodules(
     Ok(result)
 }
 
+/// `submodule status` 출력의 (표시, 경로) — 표시가 ` `·`+`(꺼내져 있음)인데 `<tree>/<경로>/.git` 이 없으면(없음·중간이 폴더 아님)
+/// `-`(초기화 안 됨)로 읽는다. git 2.25 는 활성(공용 설정에 url)인데 폴더가 빈 submodule 을 ` ` 로 내고 2.43 은 `-` 로 낸다. `.git` 을
+/// 읽는 그 밖의 OS 오류는 엔진 오류다. `-`·`U` 는 그대로다. `tree` 는 `submodule status` 를 부른 폴더다(경로는 그 폴더 기준).
+pub fn submodule_entries(tree: &Path, stdout: &str) -> Result<Vec<(char, String)>, EngineError> {
+    let mut entries = Vec::new();
+    for (flag, path) in parse_submodule_entries(stdout) {
+        if flag != FLAG_PINNED && flag != FLAG_DRIFTED {
+            entries.push((flag, path));
+            continue;
+        }
+        let marker = tree.join(&path).join(GIT_MARKER);
+        let flag = match std::fs::symlink_metadata(&marker) {
+            Ok(_) => flag,
+            Err(error) if crate::fs::is_absent(&error) => FLAG_UNINITIALIZED,
+            Err(error) => return Err(crate::fs::FsError::io(error, &marker).into()),
+        };
+        entries.push((flag, path));
+    }
+    Ok(entries)
+}
+
 fn kind_of<'k>(classified: &'k [(String, &'static str)], sub: &str) -> Option<&'k str> {
     classified.iter().find(|(path, _)| path == sub).map(|(_, kind)| *kind)
 }
@@ -103,7 +130,7 @@ fn kind_of<'k>(classified: &'k [(String, &'static str)], sub: &str) -> Option<&'
 /// `submodule status` 의 실패는 엔진 오류다(F1, submodule 이 없으면 0 과 빈 출력).
 pub fn submodule_statuses(git: &SlotGit, target: &str) -> Result<Vec<SubmoduleStatus>, SlotGitError> {
     let output = git.run_checked(&["submodule", "status"])?;
-    let entries = parse_submodule_entries(&output.stdout);
+    let entries = submodule_entries(&git.cwd, &output.stdout)?;
     let classified = classify_unset_submodules(git, &entries, target)?;
     let mut statuses = Vec::new();
     for (flag, sub) in &entries {
@@ -138,7 +165,7 @@ pub fn submodule_statuses(git: &SlotGit, target: &str) -> Result<Vec<SubmoduleSt
 /// (K2). 분류 거부는 경고 뒤 끝낸다(K1). `submodule status` 실패는 엔진 오류다(F2).
 pub fn resync_submodules_selective(ctx: &Ctx, git: &SlotGit) -> Result<(), SlotGitError> {
     let output = git.run_checked(&["submodule", "status"])?;
-    let entries = parse_submodule_entries(&output.stdout);
+    let entries = submodule_entries(&git.cwd, &output.stdout)?;
     let classified = match classify_unset_submodules(git, &entries, &display(&git.cwd)) {
         Ok(classified) => classified,
         Err(SlotGitError::Refused(refused)) => {
@@ -225,8 +252,19 @@ mod tests {
         }
     }
 
+    /// 슬롯 폴더의 submodule `sub` 에 작업 트리 표지(`.git` 파일)를 둔다 — `submodule status` 의 ` `·`+` 항목은 표지가 있어야 꺼내진
+    /// 것으로 읽는다(`submodule_entries`).
+    fn populate(slot: &Path, sub: &str) {
+        let tree = sub.split('/').fold(slot.to_path_buf(), |path, part| path.join(part));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(GIT_MARKER), "gitdir: x\n").unwrap();
+    }
+
     fn resync(model: &SubmoduleGit) -> (Result<(), SlotGitError>, String) {
         let home = SlotHome::bare_only();
+        for (sub, _, _) in &model.subs {
+            populate(&home.slot, sub);
+        }
         let (out, stderr) = home.out();
         let ctx = home.ctx(model, &out);
         let git = SlotGit::new(model, &home.env, &home.slot).unwrap();
@@ -292,6 +330,9 @@ mod tests {
     fn resync_warnings_and_unset_submodule_kinds() {
         // K1·K2 경고 글(Python `_resync_submodules_selective` 와 바이트가 같다)과 표시 `-`·`+` 의 역할 갈래.
         let home = SlotHome::bare_only();
+        for sub in ["a", "b", "d"] {
+            populate(&home.slot, sub);
+        }
         let slot_text = display(&home.slot);
         let detached = |git: ScriptedGit, sub: &'static str| {
             git.answer(&["-C", sub, "symbolic-ref", "-q", "HEAD"], || ok(1, "", ""))
@@ -455,6 +496,7 @@ mod tests {
         let failing = SubmoduleGit::new(&[("vendor/sub", false, false)], 128);
         let git = SlotGit::new(&failing, &home.env, &home.slot).unwrap();
         assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
+        populate(&home.slot, "a");
         let sha = "1".repeat(40);
         let odd = crate::git::scripted::ScriptedGit::new()
             .answer(&["submodule", "status"], move || crate::git::scripted::ok(0, &format!(" {sha} a\n"), ""))
@@ -463,6 +505,47 @@ mod tests {
         let git = SlotGit::new(&odd, &home.env, &home.slot).unwrap();
         assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
         assert_eq!(submodule_dirty(&git, "b").unwrap_err().type_name(), "CalledProcessError");
+    }
+
+    /// 표시 ` `·`+` 항목은 `<tree>/<경로>/.git` 이 있어야 그대로 두고, 없으면(없음, 경로 중간이 파일) `-` 로 읽는다. `-`·`U` 는
+    /// 폴더를 보지 않고 그대로다(git 2.25 는 활성인데 빈 submodule 폴더를 ` ` 로 낸다).
+    #[test]
+    fn submodule_entries_read_unpopulated_folders_as_uninitialized() {
+        let dir = crate::tempdir::TempDir::new();
+        let tree = dir.path();
+        populate(tree, "has/file");
+        std::fs::create_dir_all(tree.join("has").join("dir").join(GIT_MARKER)).unwrap();
+        std::fs::create_dir_all(tree.join("empty")).unwrap();
+        std::fs::write(tree.join("plain"), "x\n").unwrap();
+        let stdout = format!(
+            " {PIN} has/file (heads/main)\n+{PIN} has/dir\n {PIN} empty\n+{PIN} missing\n {PIN} plain/sub\n-{PIN} has/file\nU{PIN} gone\n-{PIN} never\n"
+        );
+        let entries = submodule_entries(tree, &stdout).unwrap();
+        let expected = [
+            (' ', "has/file"),
+            ('+', "has/dir"),
+            ('-', "empty"),
+            ('-', "missing"),
+            ('-', "plain/sub"),
+            ('-', "has/file"),
+            ('U', "gone"),
+            ('-', "never"),
+        ];
+        assert_eq!(entries, expected.map(|(flag, path)| (flag, path.to_string())));
+    }
+
+    /// `.git` 을 읽는 없음·중간 파일 밖의 OS 오류(탐색 권한 없는 폴더)는 엔진 오류다.
+    #[cfg(unix)]
+    #[test]
+    fn submodule_entries_other_os_errors_are_engine_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::tempdir::TempDir::new();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir_all(locked.join("sub")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = submodule_entries(dir.path(), &format!(" {PIN} locked/sub\n"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.unwrap_err().kind, "PermissionError");
     }
 
     // ── upstream 해소 (T-1121, 저장 측정 `upstream.*`, K3·D7) ──

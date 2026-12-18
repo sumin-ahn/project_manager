@@ -791,7 +791,12 @@ mod tests {
         recorder.take();
         let refused = deletion(&home, &bare, "t4", &[]);
         assert_eq!(refused.reason, BRANCH_REASON_DELETE_REFUSED);
-        assert_eq!(home.shown(refused.detail.as_deref().unwrap()), "rc=1: error: cannot delete branch 't4' used by worktree at '{slot}'");
+        // 거절 글은 git 판마다 다르다(2.25 `Cannot delete branch … checked out at`, 2.43 `cannot delete branch … used by worktree at`).
+        // 엔진은 첫 줄을 그대로 옮기므로 기대값은 같은 상태에서 같은 명령을 직접 돌린 git 의 첫 줄이다.
+        let direct = RealGit::new(&home.env).unwrap().run(&home.bare, &["branch", "-D", "--", "t4"], &[], None).unwrap();
+        assert_ne!(direct.code, 0, "전제: git 이 다시 거절한다 {direct:?}");
+        let direct_first = direct.stderr.lines().map(str::trim).find(|line| !line.is_empty()).unwrap();
+        assert_eq!(home.shown(refused.detail.as_deref().unwrap()), home.shown(&format!("rc={}: {direct_first}", direct.code)));
         assert_eq!(
             lines(&home, &recorder, &shas),
             with(judged_prefix(), &[

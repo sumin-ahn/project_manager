@@ -266,13 +266,17 @@ fn check_failures_end_with_one() {
     refused(&lab.check(&["update", "--check"]), &format!("{head}받은 3바이트가 'pm vX.Y.Z (<커밋 40자>)' 한 줄이 아니다)"));
     lab.calls(1);
 
-    // 크기 상한 4096 바이트(F-001). 상한과 같은 크기는 받아서 꼴을 보고, 넘으면 curl 이 `--max-filesize` 로 끊는다(종료 63).
+    // 크기 상한 4096 바이트(F-001). 상한과 같은 크기는 받아서 꼴을 보고, 넘으면 한 글로 끝난다: curl 8.x 는 `--max-filesize` 로 끊고
+    // (종료 63), curl 7.68 은 `file://` 에 상한을 걸지 않아 엔진이 읽기 전에 크기를 본다. 글은 curl 판과 상관없이 같다.
+    let too_large = format!("{head}받을 파일이 상한 4096바이트를 넘는다)");
     lab.publish_version_of_size(4096);
     refused(&lab.check(&["update", "--check", "--json"]), &format!("{head}받은 4096바이트가 'pm vX.Y.Z (<커밋 40자>)' 한 줄이 아니다)"));
     lab.calls(1);
     for size in [4097, BIG_VERSION] {
         lab.publish_version_of_size(size);
-        refused(&lab.check(&["update", "--check", "--json"]), &format!("{head}curl 종료 코드 63: "));
+        let run = lab.check(&["update", "--check", "--json"]);
+        refused(&run, &too_large);
+        assert_eq!(run.err, format!("{too_large}\n"), "{run:?}");
         lab.calls(1);
     }
 
@@ -289,9 +293,9 @@ fn check_failures_end_with_one() {
             lab.check_on(&["update", "--check", "--json"], &fake_path)
         };
         refused(&sized(4096), &format!("{head}받은 4096바이트가 'pm vX.Y.Z (<커밋 40자>)' 한 줄이 아니다)"));
-        refused(&sized(4097), &format!("{head}받은 4097바이트가 상한 4096바이트를 넘는다)"));
+        refused(&sized(4097), &too_large);
         let started = std::time::Instant::now();
-        refused(&sized(BIG_VERSION), &format!("{head}받은 {BIG_VERSION}바이트가 상한 4096바이트를 넘는다)"));
+        refused(&sized(BIG_VERSION), &too_large);
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
     }
 
