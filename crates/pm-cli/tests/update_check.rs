@@ -109,6 +109,7 @@ impl Lab {
     }
 
     /// 기록을 비운다(Unix 감싸개).
+    #[cfg(unix)]
     fn clear_logs(&self) {
         let _ = std::fs::remove_file(&self.curl_log);
         let _ = std::fs::remove_file(&self.git_log);
