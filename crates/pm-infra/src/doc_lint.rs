@@ -403,8 +403,8 @@ mod tests {
 
     fn pin_scripted(quiet: i32, merge_base: i32) -> ScriptedGit {
         let full = format!("{:0<40}", "cafe0006");
-        let mut history = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "log", "--no-color", "--no-renames"];
-        history.extend(["--no-relative", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
+        let mut history = vec!["-c", "core.quotePath=true", "-c", "log.diffMerges=separate", "-c", "diff.relative=false", "log"];
+        history.extend(["--no-color", "--no-renames", "--no-show-signature", "--ignore-submodules=none", "--root", "-m", "--raw", "-t"]);
         history.extend([pm_core::git_history::BATCH_LOG_FORMAT, "--skip=0", "--max-count=256", "HEAD"]);
         let head = "f".repeat(40);
         let merge = vec!["merge-base".to_string(), "--is-ancestor".into(), full.clone(), head.clone()];

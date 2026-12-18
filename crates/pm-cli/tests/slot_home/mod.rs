@@ -44,7 +44,8 @@ impl SlotHome {
             let board = pm.join("board");
             std::fs::create_dir_all(board.join("tickets")).unwrap();
             std::fs::write(board.join("tickets/.gitkeep"), "").unwrap();
-            git(&tmp, &board, &["init", "-q", "-b", "main"]);
+            git(&tmp, &board, &["init", "-q"]);
+            git(&tmp, &board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             git(&tmp, &board, &["add", "-A"]);
             git(&tmp, &board, &["commit", "-q", "-m", "init"]);
             if layout == Layout::B {
@@ -81,7 +82,8 @@ impl SlotHome {
         let remote = self.tmp.0.join(name);
         std::fs::create_dir_all(remote.join("a")).unwrap();
         std::fs::create_dir_all(remote.join("b")).unwrap();
-        git(&self.tmp, &remote, &["init", "-q", "-b", "main"]);
+        git(&self.tmp, &remote, &["init", "-q"]);
+        git(&self.tmp, &remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(remote.join("a/x.txt"), "x\n").unwrap();
         std::fs::write(remote.join("b/y.txt"), "y\n").unwrap();
         std::fs::write(remote.join("top.txt"), "top\n").unwrap();
@@ -96,7 +98,8 @@ impl SlotHome {
     pub fn code_remote_with_submodule(&self, name: &str) -> PathBuf {
         let sub = self.tmp.0.join("sub-remote");
         std::fs::create_dir_all(&sub).unwrap();
-        git(&self.tmp, &sub, &["init", "-q", "-b", "main"]);
+        git(&self.tmp, &sub, &["init", "-q"]);
+        git(&self.tmp, &sub, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(sub.join("s.txt"), "s\n").unwrap();
         git(&self.tmp, &sub, &["add", "-A"]);
         git(&self.tmp, &sub, &["commit", "-q", "-m", "sub"]);

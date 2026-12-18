@@ -16,7 +16,8 @@ const CHILD_LIMIT: Duration = Duration::from_secs(60);
 fn board() -> Home {
     let home = Home::inline("reid", Some("me"));
     std::fs::create_dir_all(home.pm_dir().join("wiki/decisions")).unwrap();
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home
 }
 
@@ -473,7 +474,8 @@ fn reid_board_git_backup_commit_when_separated() {
     home.git(&home.board_root, &["add", "-A"]);
     home.git(&home.board_root, &["commit", "-qm", "seed"]);
     let backup = home.git(&home.board_root, &["rev-parse", "HEAD"]);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let result = home.pm(&["reid", "T-0036", "T-0250"]);
     assert_eq!(result.code, 0, "{}", result.err);
     let shown = home.git(&home.board_root, &["show", "--no-renames", "--name-only", "--format=%s", "HEAD"]);

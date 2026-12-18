@@ -55,7 +55,7 @@ fn pm(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     cmd.arg("--home").arg(cwd).arg("board").args(args).current_dir(cwd);
     cmd.env_remove("PM_SESSION_NAME").env_remove("CLAUDE_SESSION_NAME");
     drop_inherited_git_env(&mut cmd);
-    cmd.env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
     // 시험 임시 뿌리 위의 저장소(작업공간 checkout)와 그 설정을 읽지 않게 git 탐색을 여기서 멈춘다.
     cmd.env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"));
     for (k, v) in env {
@@ -85,7 +85,8 @@ fn git(args: &[&str], cwd: &Path) -> String {
     let o = cmd
         .args(args)
         .current_dir(cwd)
-        .env("GIT_CONFIG_GLOBAL", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig"))
+        .env("HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-gitconfig"))
+        .env_remove("XDG_CONFIG_HOME")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
         .env("GIT_AUTHOR_NAME", "t")
@@ -247,7 +248,8 @@ fn ticket_text(tid: &str) -> String {
 
 fn bare(tmp: &Tmp, name: &str) -> PathBuf {
     let p = tmp.0.join(name);
-    git(&["init", "--bare", "-q", "-b", "main", p.to_str().unwrap()], &tmp.0);
+    git(&["init", "--bare", "-q", p.to_str().unwrap()], &tmp.0);
+    git(&["--git-dir", p.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"], &tmp.0);
     p
 }
 
@@ -259,7 +261,8 @@ fn make_board_git(root: &Path, remote: &Path, tid: &str) -> PathBuf {
     }
     common::write_engine_pin(root);
     std::fs::write(board.join("tickets/open").join(format!("{tid}-t.md")), ticket_text(tid)).unwrap();
-    git(&["init", "-q", "-b", "main"], &board);
+    git(&["init", "-q"], &board);
+    git(&["symbolic-ref", "HEAD", "refs/heads/main"], &board);
     git(&["remote", "add", "origin", remote.to_str().unwrap()], &board);
     git(&["add", "-A"], &board);
     git(&["commit", "-qm", "board init"], &board);
@@ -440,7 +443,8 @@ fn show_board_git_without_upstream_is_silent() {
         std::fs::create_dir_all(board.join("tickets").join(st)).unwrap();
     }
     std::fs::write(board.join("tickets/open/T-0001-t.md"), ticket_text("T-0001")).unwrap();
-    git(&["init", "-q", "-b", "main"], &board);
+    git(&["init", "-q"], &board);
+    git(&["symbolic-ref", "HEAD", "refs/heads/main"], &board);
     git(&["add", "-A"], &board);
     git(&["commit", "-qm", "board init (no remote)"], &board);
     let r = pm(&root, &["show", "T-0001"], &[]);
@@ -494,7 +498,7 @@ fn board_git_behind_is_real_zero_one_or_unknown() {
     let home = home_at(&root, None, None).unwrap();
     let env = Env::from_pairs([
         ("PATH", std::env::var_os("PATH").unwrap()),
-        ("GIT_CONFIG_GLOBAL", tmp.0.join("no-gitconfig").into_os_string()),
+        ("HOME", tmp.0.join("no-gitconfig").into_os_string()),
         ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("GIT_CEILING_DIRECTORIES", Path::new(env!("CARGO_TARGET_TMPDIR")).as_os_str().to_os_string()),
     ]);

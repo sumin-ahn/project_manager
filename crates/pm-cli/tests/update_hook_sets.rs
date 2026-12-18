@@ -68,7 +68,8 @@ impl UpdateHome {
         if binary {
             write(&home.join(hook_binary_rel(Os::CURRENT)), b"binary");
         }
-        git(&tmp, &home, &["init", "-q", "-b", "main"]);
+        git(&tmp, &home, &["init", "-q"]);
+        git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let made = UpdateHome { tmp, home };
         made.commit();
         made

@@ -47,7 +47,8 @@ fn register_slot(pm_home: &Path, worktree: &Path, slot: Option<&str>) {
 
 fn seed_repo(tmp: &Tmp, dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    git(tmp, dir, &["init", "-q", "-b", "main"]);
+    git(tmp, dir, &["init", "-q"]);
+    git(tmp, dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     std::fs::write(dir.join("seed.txt"), "seed\n").unwrap();
     git(tmp, dir, &["add", "-A"]);
     git(tmp, dir, &["commit", "-qm", "seed"]);
@@ -60,7 +61,8 @@ fn pm_home_with_worktree(tmp: &Tmp, register: bool) -> (PathBuf, PathBuf) {
     common::write_engine_pin(&pm_home);
     make_real_board(&pm_home.join(".project_manager"), true);
     make_area_registry(&pm_home.join(".project_manager"), true);
-    git(tmp, &pm_home, &["init", "-q", "-b", "main"]);
+    git(tmp, &pm_home, &["init", "-q"]);
+    git(tmp, &pm_home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let seed = tmp.0.join("product-seed");
     seed_repo(tmp, &seed);
     let src = pm_home.join(".repos/product.git");
@@ -319,7 +321,8 @@ fn read_anchor_labels_only_registered_home_as_pm_home() {
     let plain = tmp.0.join("plain-clone");
     std::fs::create_dir_all(plain.join(".project_manager")).unwrap();
     common::write_engine_pin(&plain);
-    git(&tmp, &plain, &["init", "-q", "-b", "main"]);
+    git(&tmp, &plain, &["init", "-q"]);
+    git(&tmp, &plain, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = run_at(&tmp, &plain, &["list"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(first_line(&run), format!("대상 저장소: {} (역할 미상)", display(&plain)));
@@ -332,7 +335,8 @@ fn read_anchor_labels_a_fresh_home_without_tickets_as_pm_home() {
     make_scaffold_board(&fresh.join(".project_manager"));
     common::write_engine_pin(&fresh);
     make_area_registry(&fresh.join(".project_manager"), false);
-    git(&tmp, &fresh, &["init", "-q", "-b", "main"]);
+    git(&tmp, &fresh, &["init", "-q"]);
+    git(&tmp, &fresh, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = run_at(&tmp, &fresh, &["list"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(first_line(&run), format!("대상 저장소: {} (PM 홈)", display(&fresh)));
@@ -372,7 +376,8 @@ fn detector_none_when_anchor_is_plain_checkout() {
     let tmp = Tmp::new("guard");
     let plain = tmp.0.join("plain-clone");
     std::fs::create_dir_all(&plain).unwrap();
-    git(&tmp, &plain, &["init", "-q", "-b", "main"]);
+    git(&tmp, &plain, &["init", "-q"]);
+    git(&tmp, &plain, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     make_scaffold_board(&plain.join(".project_manager"));
     assert_eq!(pm_home_worktree_wrong_repo(&home_at(&plain, None, None).unwrap()).unwrap(), None);
 }
@@ -551,7 +556,8 @@ fn solo_board_in_same_repo_show_is_unchanged() {
     make_real_board(&solo.join(".project_manager"), true);
     common::write_engine_pin(&solo);
     make_area_registry(&solo.join(".project_manager"), true);
-    git(&tmp, &solo, &["init", "-q", "-b", "main"]);
+    git(&tmp, &solo, &["init", "-q"]);
+    git(&tmp, &solo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = run_at(&tmp, &solo, &["show", "T-0100"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(first_line(&run), format!("대상 저장소: {} (PM 홈)", display(&solo)));

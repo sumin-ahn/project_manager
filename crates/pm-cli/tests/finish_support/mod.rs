@@ -207,7 +207,8 @@ impl Fx {
         fx.home.write_leases(&format!("{{\"leases\": [], \"tasks\": [{{\"name\": \"{TASK}\"}}]}}"));
         fx.cluster(&["T-0001"], "closing", Some("main"), CLUSTER_BRANCH);
         fx.ticket("T-0001", "claimed", "[src/a.py]", "", true);
-        fx.git(&root, &["init", "-q", "-b", "main"]);
+        fx.git(&root, &["init", "-q"]);
+        fx.git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fx.commit_all(&root, "seed");
         fx
     }
@@ -224,7 +225,8 @@ impl Fx {
         fx.cluster(&["T-0001"], "closing", Some("main"), CLUSTER_BRANCH);
         fx.ticket("T-0001", "claimed", "[src/a.py]", "", true);
         fx.commit_board("tickets");
-        fx.git(&root, &["init", "-q", "-b", "main"]);
+        fx.git(&root, &["init", "-q"]);
+        fx.git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fx.commit_all(&root, "seed with board gitlink");
         fx
     }
@@ -233,7 +235,8 @@ impl Fx {
     pub fn unborn() -> Fx {
         let fx = Fx::embedded();
         std::fs::remove_dir_all(fx.home.root.join(".git")).unwrap();
-        fx.git(&fx.home.root, &["init", "-q", "-b", "main"]);
+        fx.git(&fx.home.root, &["init", "-q"]);
+        fx.git(&fx.home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fx
     }
 
@@ -246,11 +249,13 @@ impl Fx {
         write(&root.join(".project_manager").join("wiki").join("log").join("current.md"), "# 로그\n");
         write(&root.join(".gitignore"), HOME_IGNORE);
         let fx = Fx { env: engine_env(&home.tmp), code: root.join("work").join("code_1"), home, board_git: true };
-        fx.git(&root, &["init", "-q", "-b", "main"]);
+        fx.git(&root, &["init", "-q"]);
+        fx.git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fx.commit_all(&root, "home seed");
         let slot = fx.code.clone();
         std::fs::create_dir_all(&slot).unwrap();
-        fx.git(&slot, &["init", "-q", "-b", INTEGRATION]);
+        fx.git(&slot, &["init", "-q"]);
+        fx.git(&slot, &["symbolic-ref", "HEAD", &format!("refs/heads/{INTEGRATION}")]);
         write(&slot.join("README.md"), "fixture\n");
         write(&slot.join("x.py"), "x = 1\n");
         fx.commit_all(&slot, "slot seed");

@@ -925,10 +925,11 @@ mod tests {
             }
         }
         let output = command
-            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
             .args(args)
             .current_dir(cwd)
-            .env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig"))
+            .env("HOME", cwd.join("no-gitconfig"))
+            .env_remove("XDG_CONFIG_HOME")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp"))
             .output()
@@ -941,6 +942,7 @@ mod tests {
     fn repository(path: &Path, pm: bool) -> PathBuf {
         fs::create_dir_all(path).unwrap();
         git(path, &["init", "-q"]);
+        git(path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         if pm {
             fs::create_dir_all(path.join(PM_DIR_NAME)).unwrap();
             fs::write(path.join(PM_DIR_NAME).join("install.json"), "{}").unwrap();
@@ -1518,9 +1520,13 @@ mod tests {
 
     /// 격리한 실제 실행기(사용자 git 설정과 물려받은 `GIT_` 변수를 읽지 않는다).
     fn real_env(dir: &Path) -> crate::env::Env {
-        let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> =
-            std::env::vars_os().filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")).collect();
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), dir.join("no-gitconfig").into_os_string()));
+        let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+            .filter(|(name, _)| {
+                let upper = name.to_string_lossy().to_ascii_uppercase();
+                !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
+            })
+            .collect();
+        pairs.push(("HOME".into(), dir.join("no-gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp").into_os_string()));
         crate::env::Env::from_pairs(pairs)

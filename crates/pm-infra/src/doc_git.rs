@@ -31,15 +31,16 @@ const C_LOCALE: [(&str, &str); 2] = [("LC_ALL", "C"), ("LANGUAGE", "")];
 /// 이력 조각의 앞 인자(차례 2). `--skip`·`--max-count`·REV 가 뒤에 붙는다. 설계의 `--name-only` 대신 `--raw` 다: 끝 `/`
 /// 조건이 gitlink 바뀜을 맞추므로(`match_entry`) 이력의 바뀐 경로마다 gitlink 였는지가 필요하다. `-t` 는 트리 줄도 내게 해
 /// 빈 하위 트리만 다른 부모에도 묶음이 생기게 한다(트리 줄은 잎으로 세지 않는다, T-1111 수정 F-001).
-const HISTORY_ARGS: [&str; 15] = [
+const HISTORY_ARGS: [&str; 16] = [
     "-c",
     "core.quotePath=true",
     "-c",
     "log.diffMerges=separate",
+    "-c",
+    "diff.relative=false",
     "log",
     "--no-color",
     "--no-renames",
-    "--no-relative",
     "--no-show-signature",
     "--ignore-submodules=none",
     "--root",

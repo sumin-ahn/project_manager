@@ -22,7 +22,6 @@ use crate::install_files::{DestError, DestRoot};
 use crate::paths::display;
 use crate::process::{child_env_of, InterruptGuard};
 use crate::update::{run_update_locked, with_update_lock, UpdateOptions};
-use crate::upstream_git::{UpstreamGit, UPSTREAM_GIT_TIMEOUT};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_core::engine_pin::{binary_name, short_commit, staged_binary_name, version_key, EngineIdentity, EnginePin, BIN_DIR_RELPATH};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -354,9 +353,7 @@ fn fetch_checkout(ctx: &Ctx, checkout: &Path, stage: Option<&DestRoot>, interrup
         return Err(reject(format!("[중단] 빌드한 실행 파일이 없다: {} — cargo build --release --locked -p pm-cli 를 먼저 돌린다", display(&built))));
     }
     let identity = probe(ctx, &built, interrupt)?;
-    let upstream = UpstreamGit::new(ctx.env);
-    let runner = upstream.runner().map_err(|error| Halt::Error(PmError::Engine(error)))?;
-    let output = crate::git::GitRunner::run(&runner, checkout, &["rev-parse", "HEAD"], &[], Some(UPSTREAM_GIT_TIMEOUT))
+    let output = ctx.git.run(checkout, &["rev-parse", "HEAD"], &[], None)
         .map_err(|error| Halt::Error(PmError::Engine(error.into())))?;
     let head = output.stdout.trim().to_string();
     if output.code != 0 || head != identity.commit {

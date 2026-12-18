@@ -40,7 +40,8 @@ fn slot_home(tag: &str) -> LHome {
     h.write(".project_manager/.local/worktree-leases.json", r#"{"leases":[{"slot":"work/project_manager_1","repo":"project_manager","session":"","state":"idle"}]}"#);
     let slot = h.path(SLOT);
     std::fs::create_dir_all(&slot).unwrap();
-    common::git(&h.tmp, &slot, &["init", "-q", "-b", "main"]);
+    common::git(&h.tmp, &slot, &["init", "-q"]);
+    common::git(&h.tmp, &slot, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     h.write(".project_manager/local.conf", &format!("upstream.path={}\n", slot.display()));
     h
 }
@@ -559,7 +560,8 @@ fn coverage_command_output_is_machine_derived() {
     h.write(".project_manager/tools/beta.py", "# tool\n");
     h.write(".project_manager/engine.manifest", ".project_manager/tools/alpha.py\n.project_manager/tools/beta.py\n");
     h.write(&format!("{DOMAIN}/engine.md"), "---\ntitle: 엔진\ntype: concept\ncovers:\n  - .project_manager/tools/alpha.py\n---\n# 엔진\n");
-    common::git(&h.tmp, &h.root, &["init", "-q", "-b", "main"]);
+    common::git(&h.tmp, &h.root, &["init", "-q"]);
+    common::git(&h.tmp, &h.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     common::git(&h.tmp, &h.root, &["add", "-f", "-A"]);
     assert_eq!(
         h.ok(&["domain", "coverage"]).out,

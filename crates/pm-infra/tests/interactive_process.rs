@@ -67,14 +67,10 @@ fn isolated(command: &mut Command, dir: &Path) {
         }
     }
     command
-        .env("GIT_CONFIG_GLOBAL", dir.join("gitconfig"))
+        .env("HOME", dir.join("git-home"))
+        .env_remove("XDG_CONFIG_HOME")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", dir)
-        .env("GIT_CONFIG_COUNT", "2")
-        .env("GIT_CONFIG_KEY_0", "protocol.file.allow")
-        .env("GIT_CONFIG_VALUE_0", "always")
-        .env("GIT_CONFIG_KEY_1", "core.longpaths")
-        .env("GIT_CONFIG_VALUE_1", "true")
         .env("LC_ALL", "C")
         .env_remove("PM_GIT_TIMEOUT")
         .env_remove("PM_SUBMODULE_TIMEOUT");
@@ -90,12 +86,19 @@ fn setup_git(dir: &Path, cwd: &Path, args: &[&str]) {
 
 /// 원본(submodule 하나)과 그 bare clone.
 fn repository(dir: &Path) -> PathBuf {
-    std::fs::write(dir.join("gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
+    // 시험 git 설정(홈 `dir/git-home` 의 `.gitconfig`). 로컬 경로 submodule 허용과 긴 경로는 엔진이 띄우는 git 도 받아야 해 여기 적는다.
+    std::fs::create_dir_all(dir.join("git-home")).unwrap();
+    std::fs::write(
+        dir.join("git-home").join(".gitconfig"),
+        "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[protocol \"file\"]\n\tallow = always\n",
+    )
+    .unwrap();
     let sub = dir.join("sub");
     let origin = dir.join("origin");
     for (repo, file) in [(&sub, "s.txt"), (&origin, "a.txt")] {
         std::fs::create_dir_all(repo).unwrap();
-        setup_git(dir, repo, &["init", "-q", "-b", "main"]);
+        setup_git(dir, repo, &["init", "-q"]);
+        setup_git(dir, repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(repo.join(file), "x\n").unwrap();
         setup_git(dir, repo, &["add", "-A"]);
         setup_git(dir, repo, &["commit", "-q", "-m", "init"]);

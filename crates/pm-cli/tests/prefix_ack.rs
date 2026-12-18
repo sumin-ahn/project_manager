@@ -24,7 +24,8 @@ const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protec
 fn home(tag: &str) -> Home {
     let home = Home::inline(tag, Some("alice"));
     std::fs::write(home.tickets().join("_template.md"), FILLED_TEMPLATE).unwrap();
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.product_slot("code", 1, TASK);
     home
 }
@@ -376,7 +377,8 @@ fn prefix_writes_revalidate_fresh_snapshot_inside_lock() {
 fn task_derived_new_rechecks_after_concurrent_area_case_write() {
     let home = Home::inline("ackderiverace", Some("alice"));
     std::fs::write(home.tickets().join("_template.md"), FILLED_TEMPLATE).unwrap();
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.product_slot("svc", 1, "job");
     home.write_leases(r#"{"leases": [{"slot": "work/svc_1", "repo": "svc", "session": "job", "state": "leased", "role": "work"}], "tasks": [{"name": "job", "prefix": "fresh"}]}"#);
     let areas_path = home.pm_dir().join("areas.md");

@@ -50,7 +50,8 @@ impl HookHome {
         // 홈을 읽는 명령은 판 고정을 본다(R6-07).
         common::write_engine_pin(&home);
         write(&home.join(".gitignore"), b"/.project_manager/.local/\n");
-        git(&tmp, &home, &["init", "-q", "-b", "main"]);
+        git(&tmp, &home, &["init", "-q"]);
+        git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         HookHome { tmp, home }
     }
 

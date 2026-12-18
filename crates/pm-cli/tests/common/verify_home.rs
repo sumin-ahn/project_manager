@@ -110,7 +110,8 @@ impl VerifyHome {
     /// 홈 뿌리 git, 슬롯 `work/app_1`(task t1), areas.md 두 행(`proj` 홈 자기 행, `app` 슬롯 저장소). 검증 값은 둘 다 `fake`.
     pub fn new(tag: &str, fake: Fake) -> VerifyHome {
         let home = Home::empty(tag, None);
-        git(&home.tmp, &home.root, &["init", "-q", "-b", "main"]);
+        git(&home.tmp, &home.root, &["init", "-q"]);
+        git(&home.tmp, &home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(home.root.join(".gitignore"), "work/\n.project_manager/.local/\n").unwrap();
         git(&home.tmp, &home.root, &["add", "-A"]);
         git(&home.tmp, &home.root, &["commit", "-qm", "home"]);

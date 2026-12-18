@@ -979,7 +979,8 @@ fn board_submodule_scaffolds_joins_and_refuses() {
     git(&lab.tmp, &second_board, &["push", "-q", "origin", "HEAD"]);
     let folder = rel(&second, "work/app_1");
     std::fs::create_dir_all(&folder).unwrap();
-    git(&lab.tmp, &folder, &["init", "-q", "-b", "main"]);
+    git(&lab.tmp, &folder, &["init", "-q"]);
+    git(&lab.tmp, &folder, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git(&lab.tmp, &folder, &["commit", "-q", "--allow-empty", "-m", "task folder"]);
     write(&second, ".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "e2e-task", "state": "leased", "role": "work"}], "tasks": [{"name": "e2e-task"}]}"#);
     let claimed = lab.pm(&second, &["board", "claim", "T-9001", "--task", "e2e-task"]);

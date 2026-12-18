@@ -80,7 +80,7 @@ impl Drop for WorkDir {
     }
 }
 
-/// 상속한 `GIT_*`·`PM_*` 를 걸러 내고 격리 전역 설정·시간대·언어를 둔 환경. 설정 파일은 `dir/gitconfig`.
+/// 상속한 `GIT_*`·`PM_*` 를 걸러 내고 격리 전역 설정·시간대·언어를 둔 환경. 설정 파일은 `dir/git-home/.gitconfig`.
 /// 물려받으면 지우는 변수 접두(git 설정·위치와 하네스 세션의 엔진 설정, 예: `PM_GIT_TIMEOUT`·`PM_SESSION_NAME`).
 const INHERITED_PREFIXES: [&str; 2] = ["GIT_", "PM_"];
 
@@ -88,18 +88,22 @@ fn isolated_env(dir: &Path) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) && !["LC_ALL", "LANGUAGE", "TZ"].contains(&upper.as_str())
+            !INHERITED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+                && !["LC_ALL", "LANGUAGE", "TZ", "HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
         })
         .collect();
-    let config = dir.join("gitconfig");
+    // 시험 git 설정은 홈(`dir/git-home`)의 `.gitconfig` 다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를 읽지 않는다).
+    let git_home = dir.join("git-home");
+    std::fs::create_dir_all(&git_home).unwrap();
+    let config = git_home.join(".gitconfig");
     if !config.exists() {
         std::fs::write(
             &config,
-            "[user]\n\tname = alice\n\temail = alice@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n\tlongpaths = true\n",
+            "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n",
         )
         .unwrap();
     }
-    pairs.push(("GIT_CONFIG_GLOBAL".into(), config.into_os_string()));
+    pairs.push(("HOME".into(), git_home.into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
     pairs.push(("LC_ALL".into(), "C".into()));
@@ -122,6 +126,7 @@ fn make_home(root: &Path, repos: &[String]) -> PathBuf {
     let seed = root.join("seed");
     std::fs::create_dir_all(&seed).unwrap();
     sh(&env, &seed, &["init", "-q"]);
+    sh(&env, &seed, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     std::fs::write(seed.join("a.txt"), "a\n").unwrap();
     sh(&env, &seed, &["add", "a.txt"]);
     sh(&env, &seed, &["commit", "-q", "-m", "first"]);

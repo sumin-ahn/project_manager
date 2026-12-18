@@ -389,8 +389,10 @@ fn board_git_home(status: &str) -> Home {
     common::dump(&board.join("tickets").join(status).join("T-0001-t.md"), &fm, &format!("# T-0001 — t\n\n## 목표\nx\n\n{DOD_DONE}"));
     std::fs::write(board.join("areas.md"), "# Area Registry\n").unwrap();
     let bare = h.remote();
-    git(&h.tmp, &h.tmp.0, &["init", "--bare", "-q", "-b", "main", bare.to_str().unwrap()]);
-    git(&h.tmp, &board, &["init", "-q", "-b", "main"]);
+    git(&h.tmp, &h.tmp.0, &["init", "--bare", "-q", bare.to_str().unwrap()]);
+    git(&h.tmp, &h.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(&h.tmp, &board, &["init", "-q"]);
+    git(&h.tmp, &board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git(&h.tmp, &board, &["remote", "add", "origin", bare.to_str().unwrap()]);
     git(&h.tmp, &board, &["add", "-A"]);
     git(&h.tmp, &board, &["commit", "-qm", "board init"]);

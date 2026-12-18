@@ -1364,7 +1364,7 @@ mod attempt_tests {
     /// 쓰기 역할 codex 의 git 메타데이터 조회에 `dir` 을 답하는 가짜 git.
     fn codex_git(dir: &Path) -> ScriptedGit {
         let answer: &'static str = Box::leak(format!("{0}\n{0}\n", crate::paths::display(dir)).into_boxed_str());
-        ScriptedGit::new().answer(&["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], move || ok(0, answer, ""))
+        ScriptedGit::new().answer(&["rev-parse", "--git-common-dir", "--git-dir"], move || ok(0, answer, ""))
     }
 
     fn int(value: i128) -> JValue {
@@ -1612,7 +1612,7 @@ mod attempt_tests {
     fn git_error_stops_before_child_spawn() {
         let fixture = Fixture::new();
         let repo = folder(&fixture, "repo");
-        let git = ScriptedGit::new().answer(&["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], || ok(128, "", "fatal: boom"));
+        let git = ScriptedGit::new().answer(&["rev-parse", "--git-common-dir", "--git-dir"], || ok(128, "", "fatal: boom"));
         let launchers = FakeLaunchers::new(vec![Script::ok("")]);
         let out = fixture.dir.path().join("raw");
         match run(&fixture, &git, &launchers, &base("codex", "gpt-x", "developer", &repo, &out)) {

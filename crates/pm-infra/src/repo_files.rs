@@ -297,9 +297,12 @@ mod tests {
     /// 실제 git — 시험 프로세스 환경에서 GIT_* 를 빼고 사용자·시스템 설정과 위쪽 저장소를 읽지 않게 한 환경 표.
     fn hermetic_env(dir: &Path) -> Env {
         let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+            .filter(|(name, _)| {
+                let upper = name.to_string_lossy().to_ascii_uppercase();
+                !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
+            })
             .collect();
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), dir.join("no-gitconfig").into_os_string()));
+        pairs.push(("HOME".into(), dir.join("no-gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
         Env::from_pairs(pairs)
@@ -322,7 +325,8 @@ mod tests {
     fn repository(dir: &Path, env: &Env) -> PathBuf {
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        checked(env, &repo, &["init", "-q", "-b", "main"]);
+        checked(env, &repo, &["init", "-q"]);
+        checked(env, &repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         repo
     }
 

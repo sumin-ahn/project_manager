@@ -40,13 +40,17 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("proj");
         std::fs::create_dir_all(&root).unwrap();
-        let config = base.join("gitconfig");
-        std::fs::write(&config, "[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n").unwrap();
+        let git_home = base.join("git-home");
+        std::fs::create_dir_all(&git_home).unwrap();
+        std::fs::write(git_home.join(".gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
         let mut pairs: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
             .map(|(name, value)| (name.to_string_lossy().into_owned(), value))
-            .filter(|(name, _)| !name.to_ascii_uppercase().starts_with("GIT_"))
+            .filter(|(name, _)| {
+                let upper = name.to_ascii_uppercase();
+                !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
+            })
             .collect();
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), config.into_os_string()));
+        pairs.push(("HOME".into(), git_home.into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), base.clone().into_os_string()));
         Fixture { base, root, env: Env::from_pairs(pairs) }

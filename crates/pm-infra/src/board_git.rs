@@ -727,16 +727,23 @@ pub(crate) mod testhome {
         (Out::new(sink(Box::new(std::io::sink())), sink(Box::new(memory.clone()))), memory)
     }
 
-    /// 시험 프로세스 환경에서 git 설정·탐색에 닿는 값을 끊은 환경 표(사용자 전역 git 설정을 읽지 않는다).
+    /// 시험 git 의 홈 폴더 이름(`dir` 아래). 전역 git 설정은 그 안의 `.gitconfig` 다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를 읽지 않는다).
+    pub const GIT_HOME: &str = "git-home";
+
+    /// 시험 프로세스 환경에서 git 설정·탐색에 닿는 값을 끊은 환경 표(사용자 전역 git 설정을 읽지 않는다). `HOME` 은
+    /// `dir/git-home` 이고 `XDG_CONFIG_HOME` 은 지운다.
     pub fn hermetic_env(dir: &Path) -> Env {
         let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+            .filter(|(name, _)| {
+                let upper = name.to_string_lossy().to_ascii_uppercase();
+                !upper.starts_with("GIT_") && upper != "XDG_CONFIG_HOME"
+            })
             .collect();
-        let config = dir.join("gitconfig");
-        std::fs::write(&config, "[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n")
-            .unwrap();
+        let git_home = dir.join(GIT_HOME);
+        std::fs::create_dir_all(&git_home).unwrap();
+        std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
         let fixed: [(&str, OsString); 4] = [
-            ("GIT_CONFIG_GLOBAL", config.into_os_string()),
+            ("HOME", git_home.into_os_string()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_CEILING_DIRECTORIES", dir.as_os_str().to_os_string()),
             ("LANGUAGE", "".into()),
@@ -816,9 +823,12 @@ pub(crate) mod testhome {
             let dir = PlainDir::new();
             let env = hermetic_env(dir.path());
             let remote = dir.path().join("remote.git");
-            sh(&env, dir.path(), &["init", "-q", "--bare", "-b", "main", &display(&remote)]);
+            sh(&env, dir.path(), &["init", "-q", "--bare", &display(&remote)]);
+            sh(&env, dir.path(), &["--git-dir", &display(&remote), "symbolic-ref", "HEAD", "refs/heads/main"]);
             let seed = dir.path().join("seed");
             sh(&env, dir.path(), &["clone", "-q", &display(&remote), &display(&seed)]);
+            // 빈 저장소를 받은 clone 의 가지: git 2.31 미만은 원격 HEAD 를 받지 않아 master 로 시작한다.
+            sh(&env, &seed, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             for status in ["open", "claimed", "blocked", "done", "discarded"] {
                 std::fs::create_dir_all(seed.join("tickets").join(status)).unwrap();
             }
@@ -949,9 +959,12 @@ mod tests {
         fs::create_dir_all(root.join(".project_manager/board/.git")).unwrap();
         let env = crate::env::Env::from_pairs(
             std::env::vars_os()
-                .filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"))
+                .filter(|(name, _)| {
+                    let upper = name.to_string_lossy().to_ascii_uppercase();
+                    !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
+                })
                 .chain([
-                    ("GIT_CONFIG_GLOBAL".into(), dir.path().join("no-gitconfig").into_os_string()),
+                    ("HOME".into(), dir.path().join("no-gitconfig").into_os_string()),
                     ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
                     ("GIT_CEILING_DIRECTORIES".into(), dir.path().as_os_str().to_os_string()),
                 ]),

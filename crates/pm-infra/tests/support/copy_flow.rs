@@ -30,7 +30,10 @@ use std::time::Duration;
 
 
 pub static COUNTER: AtomicUsize = AtomicUsize::new(0);
-pub const GITCONFIG: &str = "[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n[user]\n\tname = t\n\temail = t@t\n";
+/// 시험 git 의 홈 폴더 이름(시험 폴더 아래). 전역 git 설정은 그 안의 `.gitconfig` 다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를
+/// 읽지 않는다). pm-cli 위임 시험이 `pm` 에 주는 격리 사용자 홈(`common::ISOLATED_USER_HOME`)과 같은 폴더라 엔진의 git 도 이 설정을 읽는다.
+pub const GIT_HOME: &str = "user-home";
+pub const GITCONFIG: &str = "[core]\n\tautocrlf = false\n[user]\n\tname = t\n\temail = t@t\n";
 pub const AREAS_HEADER: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
 pub const BUDGET: &str = "budget:\n  architect: 1\n  developer_per_ticket: 1\n  code-reviewer: 1\n  fix: 1\n";
 pub const RUN_ID_MARK: &str = "delegate-ticket-copies";
@@ -117,7 +120,8 @@ impl Flow {
         std::fs::create_dir_all(&dir).unwrap();
         // Windows 의 canonicalize 는 `\\?\` 꼴을 돌려주고 git 은 그 꼴의 설정 파일 경로를 읽지 못한다.
         let dir = PathBuf::from(dir.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
-        std::fs::write(dir.join("gitconfig"), GITCONFIG).unwrap();
+        std::fs::create_dir_all(dir.join(GIT_HOME)).unwrap();
+        std::fs::write(dir.join(GIT_HOME).join(".gitconfig"), GITCONFIG).unwrap();
         (Scratch(dir.clone()), dir)
     }
 
@@ -137,7 +141,7 @@ impl Flow {
     pub fn env_for(tmp: &Path) -> Env {
         let mut pairs: Vec<(String, std::ffi::OsString)> =
             Flow::parent_env_keys().into_iter().filter_map(|name| std::env::var_os(name).map(|value| (name.to_string(), value))).collect();
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), tmp.join("gitconfig").into_os_string()));
+        pairs.push(("HOME".into(), tmp.join(GIT_HOME).into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), tmp.parent().unwrap().as_os_str().to_os_string()));
         pairs.push(("TZ".into(), "UTC".into()));
@@ -154,7 +158,8 @@ impl Flow {
         let output = command
             .args(args)
             .current_dir(cwd)
-            .env("GIT_CONFIG_GLOBAL", tmp.join("gitconfig"))
+            .env("HOME", tmp.join(GIT_HOME))
+            .env_remove("XDG_CONFIG_HOME")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", tmp.parent().unwrap())
             .output()
@@ -175,6 +180,7 @@ impl Flow {
         std::fs::create_dir_all(home.join(".project_manager/.local")).unwrap();
         std::fs::write(home.join(".gitignore"), "work/\n.repos/\n.project_manager/board/\n").unwrap();
         Flow::git_in(&tmp, &home, &["init", "-q"]);
+        Flow::git_in(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let board = home.join(".project_manager/board");
         for status in ["open", "claimed", "blocked", "done", "discarded", ".drafts", "clusters"] {
             std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();
@@ -191,6 +197,7 @@ impl Flow {
         .unwrap();
         std::fs::write(board.join("areas.md"), AREAS_HEADER).unwrap();
         Flow::git_in(&tmp, &board, &["init", "-q"]);
+        Flow::git_in(&tmp, &board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         Flow::git_in(&tmp, &board, &["add", "-A"]);
         Flow::git_in(&tmp, &board, &["commit", "-qm", "board init"]);
         Flow::git_in(&tmp, &home, &["add", "-A"]);
@@ -204,6 +211,7 @@ impl Flow {
         let source = tmp.join("src");
         std::fs::create_dir_all(&source).unwrap();
         Flow::git_in(&tmp, &source, &["init", "-q"]);
+        Flow::git_in(&tmp, &source, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(source.join("x.py"), "x = 1\n").unwrap();
         Flow::git_in(&tmp, &source, &["add", "-A"]);
         Flow::git_in(&tmp, &source, &["commit", "-qm", "init"]);

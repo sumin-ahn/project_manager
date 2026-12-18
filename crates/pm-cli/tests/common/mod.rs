@@ -1,7 +1,7 @@
 //! 명령 단위 시험의 공통 틀 — 임시 홈을 만들고 실제 실행 파일 `pm` 을 돌린다.
 //!
 //! - 임시 폴더는 `Tmp` 가 갖고 버려질 때(시험이 실패해 풀릴 때도) 지운다.
-//! - git 과 `pm` 은 작업 폴더 안 설정 파일만 읽는다(`GIT_CONFIG_GLOBAL`·`GIT_CONFIG_NOSYSTEM`·탐색 경계). 사용자 전역 설정,
+//! - git 과 `pm` 은 작업 폴더 안 설정 파일만 읽는다(격리 홈 `user-home/.gitconfig`·`GIT_CONFIG_NOSYSTEM`·탐색 경계). 사용자 전역 설정,
 //!   세션·하네스 환경 변수(`PM_*`·`CLAUDE_*`·`CODEX_*`·`OPENCODE*`·`GIT_*`)는 지우고 시작한다. 시간대는 `TZ=UTC` 로 둔다.
 //! - 커밋 작성자는 `t <t@t>` 환경 변수로 준다(설정 파일에 사용자 이름이 없어 엔진의 git 이메일 조회는 없음이다).
 #![allow(dead_code)]
@@ -22,7 +22,7 @@ pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "disca
 const CLEARED_PREFIXES: [&str; 5] = ["PM_", "CLAUDE_", "CODEX_", "OPENCODE", "GIT_"];
 const GIT_IDENTITY: [(&str, &str); 4] =
     [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
-const GITCONFIG_TEXT: &str = "[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n";
+const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -43,12 +43,15 @@ impl Tmp {
         }
         std::fs::create_dir_all(&path).unwrap();
         let root = plain_path(path.canonicalize().unwrap());
-        std::fs::write(root.join("gitconfig"), GITCONFIG_TEXT).unwrap();
-        Tmp(root)
+        std::fs::create_dir_all(root.join(ISOLATED_USER_HOME)).unwrap();
+        let tmp = Tmp(root);
+        std::fs::write(tmp.gitconfig(), GITCONFIG_TEXT).unwrap();
+        tmp
     }
 
+    /// 격리 사용자 홈(`HOME`)의 git 전역 설정 파일(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를 읽지 않는다).
     pub fn gitconfig(&self) -> PathBuf {
-        self.0.join("gitconfig")
+        self.0.join(ISOLATED_USER_HOME).join(".gitconfig")
     }
 
     /// git 탐색 경계 — 임시 뿌리의 부모. git 은 그 안으로 올라가지 않으므로 임시 뿌리 자신까지만 본다(작업공간 저장소를 잡지 않는다).
@@ -93,7 +96,7 @@ pub fn hermetic(program: &str, tmp: &Tmp) -> Command {
             cmd.env_remove(name);
         }
     }
-    cmd.env("GIT_CONFIG_GLOBAL", tmp.gitconfig()).env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
     cmd.env("GIT_CEILING_DIRECTORIES", tmp.ceiling()).env("TZ", "UTC");
     for (key, value) in GIT_IDENTITY {
         cmd.env(key, value);
@@ -112,7 +115,6 @@ pub fn engine_env(tmp: &Tmp) -> pm_infra::env::Env {
     let isolated = isolated_user_env(&tmp.0);
     pairs.retain(|(name, _)| !isolated.iter().any(|(isolated_name, _)| isolated_name == name));
     pairs.extend(isolated.into_iter().map(|(name, value)| (name.to_string(), value)));
-    pairs.push(("GIT_CONFIG_GLOBAL".into(), tmp.gitconfig().into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), tmp.ceiling().into_os_string()));
     for (key, value) in GIT_IDENTITY {
@@ -283,12 +285,14 @@ impl Home {
         }
         std::fs::write(board.join("areas.md"), "# Area Registry\n").unwrap();
         home.board_root = board.clone();
-        git(&home.tmp, &board, &["init", "-q", "-b", "main"]);
+        git(&home.tmp, &board, &["init", "-q"]);
+        git(&home.tmp, &board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&home.tmp, &board, &["add", "-A"]);
         git(&home.tmp, &board, &["commit", "-qm", "board init"]);
         if remote {
             let bare = home.remote();
-            git(&home.tmp, &home.tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+            git(&home.tmp, &home.tmp.0, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+            git(&home.tmp, &home.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
             git(&home.tmp, &board, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git(&home.tmp, &board, &["push", "-q", "-u", "origin", "main"]);
         }
@@ -361,7 +365,8 @@ impl Home {
         let path = self.root.join(&slot_rel);
         if !path.join(".git").exists() {
             std::fs::create_dir_all(&path).unwrap();
-            git(&self.tmp, &path, &["init", "-q", "-b", "main"]);
+            git(&self.tmp, &path, &["init", "-q"]);
+            git(&self.tmp, &path, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             std::fs::write(path.join("README.md"), "fixture\n").unwrap();
             git(&self.tmp, &path, &["add", "-A"]);
             git(&self.tmp, &path, &["commit", "-qm", "product binding fixture"]);

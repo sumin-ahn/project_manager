@@ -45,7 +45,8 @@ impl AdapterHome {
         let names: Vec<String> = harnesses.iter().map(|(name, _)| format!("\"{name}\"")).collect();
         write(&home.join(".project_manager/install.json"), format!("{{\"harnesses\": [{}], \"shipped\": {shipped}}}\n", names.join(", ")).as_bytes());
         write(&home.join(".gitignore"), HOME_GITIGNORE.as_bytes());
-        git(&tmp, &home, &["init", "-q", "-b", "main"]);
+        git(&tmp, &home, &["init", "-q"]);
+        git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&tmp, &home, &["add", "-A"]);
         git(&tmp, &home, &["commit", "-q", "-m", "home"]);
         AdapterHome { tmp, home }

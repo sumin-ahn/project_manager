@@ -163,7 +163,8 @@ fn repin_cli_unexpandable_upstream_user_fails_before_writing() {
 fn head_lookup_failure_is_rc1() {
     let h = LHome::new("repin-nohead");
     h.write(ARCH, ARCH_TEXT);
-    common::git(&h.tmp, &h.root, &["init", "-q", "-b", "main"]);
+    common::git(&h.tmp, &h.root, &["init", "-q"]);
+    common::git(&h.tmp, &h.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = h.run(&["board", "verified-at-repin", "--repo", "self"]);
     assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
     assert_eq!(run.err, "verified-at-repin: self repo HEAD 조회 실패 — 기준 sha 미정.\n");

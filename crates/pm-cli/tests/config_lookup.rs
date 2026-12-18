@@ -140,7 +140,8 @@ const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
 fn with_board_section() {
     let home = SlotHome::new("status-board", Layout::N);
     std::fs::write(home.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
-    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["init", "-q"]);
+    home.git(&home.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.home, &["add", "-A"]);
     home.git(&home.home, &["commit", "-q", "-m", "home"]);
     home.ok(&["board", "init"]);

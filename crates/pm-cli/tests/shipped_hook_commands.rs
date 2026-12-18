@@ -104,7 +104,7 @@ mod posix {
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c").arg(text).current_dir(cwd).env_clear();
         cmd.env("PATH", format!("{}:{SHELL_PATH}", git_dir().display())).env("HOME", tmp.0.join("user-home")).env("TZ", "UTC");
-        cmd.env("GIT_CONFIG_GLOBAL", tmp.gitconfig()).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", tmp.ceiling());
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", tmp.ceiling());
         cmd.env("PWD", logical.unwrap_or(cwd));
         for (key, value) in extra {
             cmd.env(key, value);
@@ -252,7 +252,7 @@ mod posix {
             let mut cmd = Command::new("/bin/sh");
             cmd.arg("-c").arg(command(event)).current_dir(cwd).env_clear();
             cmd.env("PATH", format!("{}:{SHELL_PATH}", git_dir().display())).env("HOME", tmp.0.join("user-home")).env("TZ", "UTC");
-            cmd.env("GIT_CONFIG_GLOBAL", tmp.gitconfig()).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", tmp.ceiling());
+            cmd.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", tmp.ceiling());
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
             let mut child = cmd.spawn().unwrap();
             let mut pipe = child.stdin.take().unwrap();

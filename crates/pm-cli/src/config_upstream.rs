@@ -15,13 +15,11 @@ use pm_core::upstream_rules::{classify_upstream, validate_upstream_value, Upstre
 use pm_infra::ctx::Ctx;
 use pm_infra::engine_fetch::{download_bytes, FetchError, DOWNLOAD_TIMEOUT};
 use pm_infra::engine_pin_store::{read_pin, write_pin};
-use pm_infra::git::GitRunner;
 use pm_infra::install_conf::write_conf_keys;
 use pm_infra::install_files::DestRoot;
 use pm_infra::paths::display;
 use pm_infra::process::InterruptGuard;
 use pm_infra::stores::local_config_file;
-use pm_infra::upstream_git::{UpstreamGit, UPSTREAM_GIT_TIMEOUT};
 use pm_infra::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_pycompat::pyfmt::py_repr_str;
 use std::path::{Path, PathBuf};
@@ -137,9 +135,7 @@ fn set_checkout(ctx: &Ctx, value: &str) -> Result<Exit, PmError> {
     if !checkout.is_dir() {
         return Ok(refuse(ctx, &format!("경로 upstream 이 디렉토리가 아니거나 존재하지 않음: {shown}")));
     }
-    let upstream = UpstreamGit::new(ctx.env);
-    let runner = upstream.runner()?;
-    let output = runner.run(&checkout, &["rev-parse", "--is-inside-work-tree"], &[], Some(UPSTREAM_GIT_TIMEOUT)).map_err(EngineError::from)?;
+    let output = ctx.git.run(&checkout, &["rev-parse", "--is-inside-work-tree"], &[], None).map_err(EngineError::from)?;
     if output.code != 0 {
         return Ok(refuse(ctx, &format!("경로 upstream 이 git checkout 이 아님: {shown} (`git rev-parse --is-inside-work-tree` 실패).")));
     }

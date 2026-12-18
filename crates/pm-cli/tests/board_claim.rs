@@ -580,7 +580,8 @@ fn t0962_slot_selector_without_task_is_refused() {
             let h = identity_home();
             let slot = h.root.join("work/proj_1");
             std::fs::create_dir_all(&slot).unwrap();
-            h.git(&slot, &["init", "-q", "-b", "main"]);
+            h.git(&slot, &["init", "-q"]);
+            h.git(&slot, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             h.git(&slot, &["commit", "-q", "--allow-empty", "-m", "proj fixture"]);
             h.write_leases(r#"{"leases": [{"slot": "work/proj_1", "repo": "proj", "session": "mytask", "state": "leased", "role": "work"}], "tasks": [{"name": "mytask"}]}"#);
             identity_seed_open(&h);
@@ -645,8 +646,10 @@ fn strict_board_git(h: &Home) -> PathBuf {
     std::fs::write(board.join(".gitattributes"), pm_core::board_git_rules::gitattributes_block()).unwrap();
     std::fs::write(board.join(".gitignore"), "tickets/.drafts/\n").unwrap();
     let bare = h.remote();
-    h.git(&h.tmp.0, &["init", "--bare", "-q", "-b", "main", bare.to_str().unwrap()]);
-    h.git(&board, &["init", "-q", "-b", "main"]);
+    h.git(&h.tmp.0, &["init", "--bare", "-q", bare.to_str().unwrap()]);
+    h.git(&h.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
+    h.git(&board, &["init", "-q"]);
+    h.git(&board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     h.git(&board, &["remote", "add", "origin", bare.to_str().unwrap()]);
     h.git(&board, &["add", "-A"]);
     h.git(&board, &["commit", "-qm", "board init"]);
@@ -666,7 +669,8 @@ fn strict_seed_open(h: &Home, tid: &str) -> PathBuf {
 fn init_code_git(h: &Home, root: &std::path::Path, seed_text: &str) -> String {
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join("seed.txt"), seed_text).unwrap();
-    h.git(root, &["init", "-q", "-b", "main"]);
+    h.git(root, &["init", "-q"]);
+    h.git(root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     h.git(root, &["add", "-A"]);
     h.git(root, &["commit", "-qm", "seed"]);
     h.git(root, &["rev-parse", "HEAD"]).trim().to_string()
@@ -898,7 +902,8 @@ fn t0929_claim_anchor_failure_before_mutation() {
             "head" => {
                 std::fs::remove_dir_all(&target).unwrap();
                 std::fs::create_dir_all(&target).unwrap();
-                h.git(&target, &["init", "-q", "-b", "main"]);
+                h.git(&target, &["init", "-q"]);
+                h.git(&target, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             }
             _ => {
                 h.git(&target, &["checkout", "-q", "--detach"]);

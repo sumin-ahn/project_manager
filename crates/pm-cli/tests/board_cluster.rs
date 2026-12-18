@@ -32,7 +32,8 @@ fn env(tag: &str) -> (Home, PathBuf) {
 fn split_env(tag: &str) -> (Home, PathBuf, PathBuf) {
     let (home, first) = env(tag);
     let second = home.product_slot("code", 2, TASK);
-    home.git(&home.root, &["init", "-q", "-b", "main"]);
+    home.git(&home.root, &["init", "-q"]);
+    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     std::fs::write(home.root.join("home.txt"), "home\n").unwrap();
     home.git(&home.root, &["add", "--", "home.txt"]);
     home.git(&home.root, &["commit", "-qm", "home seed"]);

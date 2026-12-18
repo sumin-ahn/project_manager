@@ -31,7 +31,7 @@ const CLUSTER_BRANCH: &str = "task/rc";
 const INTEGRATION: &str = "t1";
 const WORK_SLOT: &str = "work/code_1";
 const INTEGRATION_SLOT: &str = "work/code_2";
-const GITCONFIG_TEXT: &str = "[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n";
+const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
 const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "discarded"];
 const HOME_IGNORE: &str = ".project_manager/.local/\n.project_manager/wiki/board.md\n.project_manager/local.conf\nwork/\n.repos/\n";
 const TITLES: [(&str, &str); 2] = [("T-0007", "종결 대상 하나"), ("T-0008", "종결 대상 둘")];
@@ -171,24 +171,29 @@ impl Fx {
             &board.join("areas.md"),
             &format!("# Area Registry\n\n| repo | git | base | verify |\n|---|---|---|---|\n| code | {} | t1 | command: exit 0 |\n", fx.bare.display()),
         );
-        fx.git(&board, &["init", "-q", "-b", "main"]);
+        fx.git(&board, &["init", "-q"]);
+        fx.git(&board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fx.commit_all(&board, "board init");
         let remote = fx.tmp.0.join("board.git");
-        fx.git(&fx.tmp.0, &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+        fx.git(&fx.tmp.0, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        fx.git(&fx.tmp.0, &["--git-dir", remote.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
         fx.git(&board, &["remote", "add", "origin", remote.to_str().unwrap()]);
         fx.git(&board, &["push", "-q", "-u", "origin", "main"]);
         // PM 홈 저장소(board 는 gitlink).
         write(&pm.join("wiki").join("log").join("current.md"), "# 로그\n");
         write(&root.join(".gitignore"), HOME_IGNORE);
-        fx.git(&root, &["init", "-q", "-b", "main"]);
+        fx.git(&root, &["init", "-q"]);
+        fx.git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fx.commit_all(&root, "home seed");
         // 공용 bare 코드 저장소와 대여 슬롯 둘(같은 저장소의 작업 트리).
         let seed = fx.tmp.0.join("seed");
         std::fs::create_dir_all(&seed).unwrap();
-        fx.git(&seed, &["init", "-q", "-b", INTEGRATION]);
+        fx.git(&seed, &["init", "-q"]);
+        fx.git(&seed, &["symbolic-ref", "HEAD", &format!("refs/heads/{INTEGRATION}")]);
         write(&seed.join("README.md"), "fixture\n");
         fx.commit_all(&seed, "seed");
-        fx.git(&fx.tmp.0, &["init", "-q", "--bare", "-b", INTEGRATION, fx.bare.to_str().unwrap()]);
+        fx.git(&fx.tmp.0, &["init", "-q", "--bare", fx.bare.to_str().unwrap()]);
+        fx.git(&fx.tmp.0, &["--git-dir", fx.bare.to_str().unwrap(), "symbolic-ref", "HEAD", &format!("refs/heads/{INTEGRATION}")]);
         fx.git(&seed, &["push", "-q", fx.bare.to_str().unwrap(), INTEGRATION]);
         fx.git(&fx.bare, &["worktree", "add", "-q", fx.integration.to_str().unwrap(), INTEGRATION]);
         fx.git(&fx.bare, &["worktree", "add", "-q", "-b", CLUSTER_BRANCH, fx.work.to_str().unwrap(), INTEGRATION]);
@@ -1019,7 +1024,10 @@ fn rebase_conflict_is_left_in_place_and_rerun_stops_without_changes() {
     let run = fx.close();
     assert_step_failure(&run, 5, &format!("재배치 충돌 — 그대로 두었다({}). 그 트리에서 충돌을 해소해 `git rebase --continue` 로 끝내거나 `git rebase --abort` 로 되돌린 뒤 다시 실행하라: ", fx.work.display()));
     assert!(run.err.contains("src/b.py"), "{}", run.err);
-    assert_eq!(fx.in_progress_markers(), [format!("{} rebase-merge", fx.work.display())]);
+    // 재배치 표지는 git 의 기본 방식에 달렸다(2.26 부터 merge 방식 `rebase-merge`, 2.25 는 apply 방식 `rebase-apply`).
+    let markers = fx.in_progress_markers();
+    let work_marker = |name: &str| format!("{} {name}", fx.work.display());
+    assert!(markers == [work_marker("rebase-merge")] || markers == [work_marker("rebase-apply")], "{markers:?}");
     assert!(fx.cluster_text().contains("close_step: commit\n"));
     let again = assert_tree_problem(&fx, "묶음 기록 branch task/rc 를 체크아웃한 작업 트리가 없다");
     assert!(!again.err.contains("[1/7]"));

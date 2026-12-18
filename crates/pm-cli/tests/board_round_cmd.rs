@@ -13,7 +13,8 @@ use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
 fn git_repo(tmp: &Tmp, root: &Path) {
-    common::git(tmp, root, &["init", "-q", "-b", "main"]);
+    common::git(tmp, root, &["init", "-q"]);
+    common::git(tmp, root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     common::git(tmp, root, &["add", "-A"]);
     common::git(tmp, root, &["commit", "-qm", "fixture"]);
 }
@@ -93,7 +94,7 @@ fn real_file_lock_is_shared_via_literal_dynamic_loads() {
             env_pairs.push((name.into(), value));
         }
     }
-    env_pairs.push(("GIT_CONFIG_GLOBAL".into(), tmp.gitconfig().into_os_string()));
+    env_pairs.push(("HOME".into(), tmp.gitconfig().parent().unwrap().as_os_str().to_os_string()));
     env_pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     let env = pm_infra::env::Env::from_pairs(env_pairs);
     let git = RealGit::new(&env).unwrap();

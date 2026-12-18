@@ -1255,7 +1255,8 @@ mod tests {
         let root = display(&home.home.root);
         assert!(code.starts_with(&format!("거절: [중단] PM 홈이 git 저장소가 아닙니다: {root}.")), "{code}");
         assert_eq!((out.as_str(), err.as_str()), ("", ""));
-        home.git(&home.home.root, &["init", "-q", "-b", "main"]);
+        home.git(&home.home.root, &["init", "-q"]);
+        home.git(&home.home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         assert_eq!(dumps(document(&home).get("git").unwrap(), JsonLayout::OneLine), r#"{"branch": "main", "head": null, "dirty": true}"#);
         home.init_home_git();
         let head = home.git(&home.home.root, &["rev-parse", "HEAD"]).trim().to_string();

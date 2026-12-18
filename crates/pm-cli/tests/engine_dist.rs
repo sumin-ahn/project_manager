@@ -239,7 +239,8 @@ fn engine_distribution_end_to_end() {
     // ── `--from <checkout>`: 같은 HEAD 면 바꾸고 받는 곳을 비운다. `.git` 없음·빌드 없음·HEAD 다름은 1.
     let checkout = lab.dir.join("up");
     std::fs::create_dir_all(&checkout).unwrap();
-    common::git(&lab.home.tmp, &checkout, &["init", "-q", "-b", "main"]);
+    common::git(&lab.home.tmp, &checkout, &["init", "-q"]);
+    common::git(&lab.home.tmp, &checkout, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     common::git(&lab.home.tmp, &checkout, &["commit", "-q", "--allow-empty", "-m", "up"]);
     let head = common::git(&lab.home.tmp, &checkout, &["rev-parse", "HEAD"]).trim().to_string();
     let built_dir = checkout.join("target").join("release");

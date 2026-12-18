@@ -68,10 +68,11 @@ fn isolated_env(dir: &Path, extra: &[(&str, &str)]) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !["GIT_", "PM_", "CLAUDE", "CODEX", "OPENCODE"].iter().any(|prefix| upper.starts_with(prefix)) && upper != "AI_AGENT"
+            !["GIT_", "PM_", "CLAUDE", "CODEX", "OPENCODE"].iter().any(|prefix| upper.starts_with(prefix))
+                && !["AI_AGENT", "HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
         })
         .collect();
-    pairs.push(("GIT_CONFIG_GLOBAL".into(), dir.join("gitconfig").into_os_string()));
+    pairs.push(("HOME".into(), dir.join("git-home").into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
     for (name, value) in extra {
@@ -116,9 +117,10 @@ impl Rig {
             std::fs::remove_dir_all(&root).unwrap();
         }
         std::fs::create_dir_all(&root).unwrap();
-        // Windows 의 canonicalize 는 `\\?\` 꼴을 돌려주고 git 은 그 꼴의 설정 파일 경로(`GIT_CONFIG_GLOBAL`)를 읽지 못한다.
+        // Windows 의 canonicalize 는 `\\?\` 꼴을 돌려주고 git 은 그 꼴의 경로(`-C`, 홈)를 읽지 못한다.
         let root = PathBuf::from(root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
-        std::fs::write(root.join("gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n").unwrap();
+        std::fs::create_dir_all(root.join("git-home")).unwrap();
+        std::fs::write(root.join("git-home").join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n").unwrap();
         let env = isolated_env(&root, &[]);
         let home = root.join("H");
         let rig = Rig { root, env, home, repo };
@@ -146,12 +148,14 @@ impl Rig {
         self.write(&home.join(".project_manager/install.json"), "{}\n");
         self.write(&home.join("tests/shared.txt"), "x\n");
         self.write(&home.join("tests/only_home.txt"), "x\n");
-        self.git(home, &["init", "-q", "-b", "main"]);
+        self.git(home, &["init", "-q"]);
+        self.git(home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         self.git(home, &["add", "-A"]);
         self.git(home, &["commit", "-q", "-m", "home"]);
         let source = self.root.join("code-src");
         std::fs::create_dir_all(&source).unwrap();
-        self.git(&source, &["init", "-q", "-b", "main"]);
+        self.git(&source, &["init", "-q"]);
+        self.git(&source, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         self.git(&source, &["commit", "-q", "--allow-empty", "-m", "init"]);
         let bare = self.cwd("shared");
         let slot = self.cwd("slot");
@@ -167,7 +171,8 @@ impl Rig {
         }
         self.write(&slot.join("tests/shared.txt"), "x\n");
         std::fs::create_dir_all(self.root.join("foreign")).unwrap();
-        self.git(&self.root.join("foreign"), &["init", "-q", "-b", "main"]);
+        self.git(&self.root.join("foreign"), &["init", "-q"]);
+        self.git(&self.root.join("foreign"), &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::create_dir_all(self.root.join("nonrepo")).unwrap();
         self.write(&self.leases(), &LEASES.replace("code", self.repo));
     }

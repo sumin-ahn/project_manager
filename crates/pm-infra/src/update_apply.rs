@@ -350,8 +350,8 @@ mod tests {
     /// 시험 환경 — git 을 끊은 환경에 홈 폴더 환경 변수를 시험 폴더 안으로.
     fn test_env(dir: &Path) -> Env {
         let base = hermetic_env(dir);
-        let user_home = dir.join("user-home");
-        std::fs::create_dir_all(&user_home).unwrap();
+        // 사용자 홈은 격리 git 의 홈(그 `.gitconfig` 가 시험 git 설정이다).
+        let user_home = PathBuf::from(base.get_os("HOME").unwrap());
         let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let upper = name.to_string_lossy().to_ascii_uppercase();
@@ -360,7 +360,7 @@ mod tests {
                     && !["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "LC_ALL"].contains(&upper.as_str())
             })
             .collect();
-        for name in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "LC_ALL"] {
+        for name in ["GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "LC_ALL"] {
             if let Some(value) = base.get_os(name) {
                 pairs.push((name.into(), value.to_os_string()));
             }

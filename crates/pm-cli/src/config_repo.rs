@@ -602,7 +602,8 @@ mod tests {
             let home = TestHome::new();
             let remote = home.root.join("code-remote");
             std::fs::create_dir_all(&remote).unwrap();
-            home.git(&remote, &["init", "-q", "-b", "main"]);
+            home.git(&remote, &["init", "-q"]);
+            home.git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
             std::fs::write(remote.join("a.txt"), "a\n").unwrap();
             home.git(&remote, &["add", "-A"]);
             home.git(&remote, &["commit", "-q", "-m", "first"]);

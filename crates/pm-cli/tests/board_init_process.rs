@@ -13,7 +13,8 @@ const LOCAL_CONF: &str = ".project_manager/local.conf";
 
 fn home_git(home: &SlotHome) {
     std::fs::write(home.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
-    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["init", "-q"]);
+    home.git(&home.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.home, &["add", "-A"]);
     home.git(&home.home, &["commit", "-q", "-m", "home"]);
 }
@@ -69,7 +70,8 @@ fn legacy_key_home_changes_nothing() {
 fn submodule_home_gets_ignore_all() {
     let home = SlotHome::new("init-submodule", Layout::B);
     std::fs::write(home.home.join(".gitignore"), format!("{HOME_GITIGNORE}{PER_CLONE_IGNORE}")).unwrap();
-    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["init", "-q"]);
+    home.git(&home.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let remote = home.tmp.0.join("board-remote.git");
     home.git(&home.home, &["submodule", "add", "-q", remote.to_str().unwrap(), ".project_manager/board"]);
     home.git(&home.home, &["add", "-A"]);

@@ -55,7 +55,8 @@ fn codex_home(tag: &str) -> SlotHome {
     std::fs::write(home.home.join(".project_manager").join("local.conf"), "harness.codex.ctx_window_tokens=200000\n").unwrap();
     std::fs::write(home.home.join(".project_manager").join(".local").join("ctx-budget.json"), CTX_RECORD).unwrap();
     std::fs::create_dir_all(home.home.join(".codex")).unwrap();
-    home.git(&home.home, &["init", "-q", "-b", "main"]);
+    home.git(&home.home, &["init", "-q"]);
+    home.git(&home.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     home.git(&home.home, &["add", "-A"]);
     home.git(&home.home, &["commit", "-q", "--allow-empty", "-m", "home"]);
     home

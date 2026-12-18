@@ -151,10 +151,11 @@ mod tests {
             }
         }
         let output = command
-            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false"])
             .args(args)
             .current_dir(cwd)
-            .env("GIT_CONFIG_GLOBAL", cwd.join("no-gitconfig"))
+            .env("HOME", cwd.join("no-gitconfig"))
+            .env_remove("XDG_CONFIG_HOME")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
@@ -166,6 +167,7 @@ mod tests {
         let root = resolve_lenient(d.path()).unwrap().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q"]);
+        git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(root.join("x.py"), "x\n").unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "init"]);
@@ -179,7 +181,7 @@ mod tests {
                 pairs.push((name.into(), value));
             }
         }
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), d.path().join("no-gitconfig").into_os_string()));
+        pairs.push(("HOME".into(), d.path().join("no-gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         Env::from_pairs(pairs)
     }

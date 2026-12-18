@@ -118,7 +118,7 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const FIXED_SECS: i64 = 1_796_860_800;
 /// 시험이 지우는 물려받은 환경 변수의 접두(하네스 세션 값과 git 설정 탐색 값).
 const CLEARED_PREFIXES: [&str; 6] = ["GIT_", "PM_", "CLAUDE", "CODEX_", "OPENCODE", "LC_"];
-const GITCONFIG_TEXT: &str = "[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n";
+const GITCONFIG_TEXT: &str = "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n";
 
 pub(crate) struct FixedClock;
 
@@ -174,7 +174,9 @@ impl TestHome {
         let root = PathBuf::from(canonical.strip_prefix(r"\\?\").unwrap_or(&canonical));
         std::fs::create_dir_all(root.join("home/.project_manager/board/tickets")).unwrap();
         std::fs::create_dir_all(root.join("home/.project_manager/.local")).unwrap();
-        std::fs::write(root.join("gitconfig"), GITCONFIG_TEXT).unwrap();
+        let user_home = root.join(ISOLATED_USER_HOME);
+        std::fs::create_dir_all(&user_home).unwrap();
+        std::fs::write(user_home.join(".gitconfig"), GITCONFIG_TEXT).unwrap();
         let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let upper = name.to_string_lossy().to_ascii_uppercase();
@@ -184,7 +186,6 @@ impl TestHome {
         let isolated = isolated_user_env(&root);
         pairs.retain(|(name, _)| !isolated.iter().any(|(isolated_name, _)| name.to_string_lossy().eq_ignore_ascii_case(isolated_name)));
         pairs.extend(isolated.into_iter().map(|(name, value)| (OsString::from(name), value)));
-        pairs.push(("GIT_CONFIG_GLOBAL".into(), root.join("gitconfig").into_os_string()));
         pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), root.as_os_str().to_os_string()));
         pairs.push(("LC_ALL".into(), "C".into()));
@@ -252,7 +253,8 @@ impl TestHome {
         let remote = self.root.join(name);
         std::fs::create_dir_all(remote.join("a")).unwrap();
         std::fs::create_dir_all(remote.join("b")).unwrap();
-        self.git(&remote, &["init", "-q", "-b", "main"]);
+        self.git(&remote, &["init", "-q"]);
+        self.git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         std::fs::write(remote.join("a/x.txt"), "x\n").unwrap();
         std::fs::write(remote.join("b/y.txt"), "y\n").unwrap();
         std::fs::write(remote.join("top.txt"), "top\n").unwrap();
@@ -327,7 +329,8 @@ impl TestHome {
     pub(crate) fn init_home_git(&self) {
         let root = self.home.root.clone();
         std::fs::write(root.join(".gitignore"), HOME_GITIGNORE).unwrap();
-        self.git(&root, &["init", "-q", "-b", "main"]);
+        self.git(&root, &["init", "-q"]);
+        self.git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         self.git(&root, &["add", "-A"]);
         self.git(&root, &["commit", "-q", "-m", "home"]);
     }

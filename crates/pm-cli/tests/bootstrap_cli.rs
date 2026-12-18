@@ -29,7 +29,8 @@ impl Boot {
     fn with_layout(tag: &str, layout: Layout) -> Boot {
         let s = SlotHome::new(tag, layout);
         std::fs::write(s.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
-        s.git(&s.home, &["init", "-q", "-b", "main"]);
+        s.git(&s.home, &["init", "-q"]);
+        s.git(&s.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         s.git(&s.home, &["add", "-A"]);
         s.git(&s.home, &["commit", "-q", "-m", "home init"]);
         Boot { s }
@@ -802,7 +803,8 @@ fn collect_board_blocking_lint_does_not_abort() {
 fn empty_repo_degrades_to_fresh_clone() {
     let boot = Boot::new("boot-empty");
     std::fs::remove_dir_all(boot.home().join(".git")).unwrap();
-    boot.git(boot.home(), &["init", "-q", "-b", "main"]);
+    boot.git(boot.home(), &["init", "-q"]);
+    boot.git(boot.home(), &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = boot.ok("t1", SESSION, &[]);
     assert!(run.out.contains("- commit: (초기 커밋 없음 — fresh clone)"), "{}", run.out);
     let value = boot.json("t1", SESSION);
@@ -856,6 +858,7 @@ fn home_behind_is_fast_forwarded_from_a_temp_remote() {
     let boot = Boot::new("boot-ff");
     let remote = boot.s.tmp.0.join("home-remote.git");
     boot.git(&boot.s.tmp.0, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    boot.git(&boot.s.tmp.0, &["--git-dir", remote.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
     boot.git(boot.home(), &["remote", "add", "origin", remote.to_str().unwrap()]);
     boot.git(boot.home(), &["push", "-q", "-u", "origin", "main"]);
     let other = boot.s.tmp.0.join("other-clone");

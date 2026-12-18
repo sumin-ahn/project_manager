@@ -37,7 +37,7 @@ const WRITE_PROBE_NAME_ATTEMPTS: usize = 3;
 #[cfg(unix)]
 const WRITE_PROBE_MODE: u32 = 0o600;
 /// 원 작업공간 codex 실행에서 git 이 쓰는 메타데이터 위치 조회.
-const GIT_METADATA_QUERY: [&str; 4] = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"];
+const GIT_METADATA_QUERY: [&str; 3] = ["rev-parse", "--git-common-dir", "--git-dir"];
 const GIT_METADATA_LINE_COUNT: usize = 2;
 const GIT_TOPLEVEL_QUERY: [&str; 2] = ["rev-parse", "--show-toplevel"];
 /// 띄우기 직전 재확인을 통과한 전달 파일 결합 방식.
@@ -208,12 +208,10 @@ fn git_metadata_write_roots(ctx: &Ctx, cwd: &Path) -> Result<Vec<PathBuf>, StepF
     }
     let mut roots: Vec<PathBuf> = Vec::new();
     for line in lines {
-        let candidate = Path::new(line);
-        if !candidate.is_absolute() {
-            return Err(DelegateError::new(format!("git 메타데이터 위치가 절대경로가 아님(호출 전 중단): {shown}: {}", py_repr_str(line))).into());
-        }
+        // git 은 상대 경로를 조회한 폴더(`-C` 값) 기준으로 답한다(같은 답 안에서도 절대·상대가 섞인다). 절대 답은 join 이 그대로 둔다.
+        let candidate = cwd.join(line);
         let unresolved = |cause: String| DelegateError::new(format!("git 메타데이터 위치 해소 실패(호출 전 중단): {line}: {cause}"));
-        let real = crate::paths::resolve_lenient(candidate).map_err(|error| unresolved(error.detail))?;
+        let real = resolved(&candidate).map_err(|error| unresolved(error.detail))?;
         let meta = std::fs::metadata(&real).map_err(|error| unresolved(FsError::io(error, &real).to_string()))?;
         if !meta.is_dir() {
             return Err(DelegateError::new(format!("git 메타데이터 위치가 디렉터리가 아님(호출 전 중단): {}", crate::paths::display(&real))).into());
@@ -705,8 +703,7 @@ mod tests {
     }
 
     /// Python `test_failure_runner_exception_is_loud`·`test_failure_nonzero_exit_carries_code_and_diagnostic`·
-    /// `test_failure_malformed_output_is_not_empty_roots`·`test_failure_relative_path`·`test_failure_missing_directory`·
-    /// `test_failure_not_a_directory`.
+    /// `test_failure_malformed_output_is_not_empty_roots`·`test_failure_missing_directory`·`test_failure_not_a_directory`.
     #[test]
     fn metadata_failures_are_loud() {
         let fixture = Fixture::new();
@@ -725,13 +722,28 @@ mod tests {
         for stdout in ["", "\n", "/only/one\n", "/a\n/b\n/c\n", "/a\n\n"] {
             assert!(roots(&fixture, &scripted(stdout, 0, ""), base).unwrap_err().message().contains("두 경로가 아님"), "{stdout:?}");
         }
-        let relative: &'static str = Box::leak(format!("{}\n.git\n", text(base)).into_boxed_str());
-        assert!(roots(&fixture, &scripted(relative, 0, ""), base).unwrap_err().message().contains("절대경로가 아님"));
         let missing: &'static str = Box::leak(format!("{}\n{}\n", text(&base.join("gone")), text(base)).into_boxed_str());
         assert!(roots(&fixture, &scripted(missing, 0, ""), base).unwrap_err().message().contains("해소 실패"));
         std::fs::write(base.join("file"), "x").unwrap();
         let not_dir: &'static str = Box::leak(format!("{}\n{}\n", text(base), text(&base.join("file"))).into_boxed_str());
         assert!(roots(&fixture, &scripted(not_dir, 0, ""), base).unwrap_err().message().contains("디렉터리가 아님"));
+    }
+
+    /// Python `test_failure_relative_path` 를 바꿔 옮김: 상대 답은 오류가 아니라 조회한 폴더 기준으로 푼다(git 2.31 미만에는
+    /// 절대 경로로 답하게 하는 옵션이 없어 하위 폴더에서 상대 답이 온다). 같은 답 안에 절대·상대가 섞여도 같은 폴더는 하나로 줄고,
+    /// 풀어서 없는 경로는 여전히 해소 실패다.
+    #[test]
+    fn metadata_relative_answers_resolve_against_the_query_folder() {
+        let fixture = Fixture::new();
+        let root = fixture.dir.path().join("relative-answers");
+        let inner = root.join("pkg").join("inner");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        assert_eq!(roots(&fixture, &scripted(".git\n.git\n", 0, ""), &root).unwrap(), [real(&root.join(".git"))]);
+        let mixed: &'static str = Box::leak(format!("../../.git\n{}\n", text(&root.join(".git"))).into_boxed_str());
+        assert_eq!(roots(&fixture, &scripted(mixed, 0, ""), &inner).unwrap(), [real(&root.join(".git"))]);
+        let error = roots(&fixture, &scripted("gone\n.git\n", 0, ""), &root).unwrap_err();
+        assert!(error.message().contains("git 메타데이터 위치 해소 실패(호출 전 중단)"), "{}", error.message());
     }
 
     /// D10: git 출력이 UTF-8 이 아니면(손실 디코드로 대리 문자가 든 경로) 여전히 오류다.

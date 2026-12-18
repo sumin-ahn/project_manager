@@ -400,7 +400,7 @@ mod tests {
             let spec = &ran.specs[0];
             assert_eq!(spec.argv[0], harness);
             assert_eq!(crate::paths::display(spec.cwd.as_deref().unwrap()), crate::paths::display(&home.slot()), "{harness}");
-            assert_eq!(env_value(&spec.env, "HOME"), Some(crate::paths::display(&home.flow.tmp.join("userhome"))), "{harness}");
+            assert_eq!(env_value(&spec.env, "HOME"), Some(crate::paths::display(&home.flow.tmp.join(crate::reviewer_command_tests::copy_flow::GIT_HOME))), "{harness}");
         }
     }
 }
