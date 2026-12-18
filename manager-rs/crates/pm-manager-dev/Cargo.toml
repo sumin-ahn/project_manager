@@ -1,0 +1,12 @@
+[package]
+name = "pm-manager-dev"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+# 관리자 개발 도구 `pm-manager-dev`(옛 tools/uidev/ui.py, T-1159) — 화면 빌드, 브라우저 시험, 릴리즈 자산 빌드, 가상 화면 창 확인.
+# `cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- <하위 명령>` 으로 돌린다. 출하 자산이 아니다.
+[dependencies]
+pm-core = { workspace = true }
+pm-infra = { workspace = true }

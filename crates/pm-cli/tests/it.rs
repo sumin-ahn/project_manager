@@ -52,6 +52,7 @@ mod config_console;
 mod config_hook_sets;
 mod config_init;
 mod config_lookup;
+mod config_manager;
 mod config_repo_process;
 mod config_slots_process;
 mod config_status_process;

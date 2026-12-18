@@ -3,13 +3,14 @@
 //! - `args`: 인자 해석과 사용법
 //! - `renderer`: 화면(Linux GTK)·WebView2(Windows) 판정과 그 글
 //! - `data_dir`: 사용자 자료 폴더와 웹뷰 자료 폴더
+//! - `log_file`: `--log` 기록 파일(출력 줄과 패닉 글)
 //! - `embedded`: 실행 파일에 넣은 화면 산출물 표
 //! - `icon`: 아이콘 자료
 //! - `smoke`: 창 확인 실행의 결과 판정과 글
 //! - `desktop_entry`: Linux 독 아이콘 등록
 //! - `window`: 서버·창·웹뷰·폴더 대화·끝내기 길
 //!
-//! 실행 차례(`run`): 인자 → 렌더러·화면 판정 → 웹뷰 자료 폴더 → 서버 → 주소 줄 → (Linux 창 실행) 데스크톱 등록 → 창. 각 단계의
+//! 실행 차례(`run`): 인자 → (`--log` 면) 기록 파일 → 렌더러·화면 판정 → 웹뷰 자료 폴더 → 서버 → 주소 줄 → (Linux 창 실행) 데스크톱 등록 → 창. 각 단계의
 //! 실패는 그 단계에서 끝나고 뒤 단계(포트, 파일, 창)를 하지 않는다. 종료 코드는 0(닫음·통과·판·도움말), 1(화면 없음·자료 폴더·
 //! 서버·창·창 확인 실패), 2(인자 오류), 3(WebView2 없음)이다.
 
@@ -19,6 +20,7 @@ pub mod data_dir;
 pub mod desktop_entry;
 pub mod embedded;
 pub mod icon;
+pub mod log_file;
 mod output;
 pub mod renderer;
 pub mod smoke;
@@ -34,7 +36,11 @@ use window::Mode;
 const USAGE_RC: i32 = 2;
 const DONE_RC: i32 = 0;
 const FAILED_RC: i32 = 1;
-const VERSION_LINE: &str = concat!("pm-manager v", env!("CARGO_PKG_VERSION"));
+
+/// `--version` 줄 — 관리자 판은 엔진 판이다(같은 판의 `pm config manager` 가 받는 자산).
+pub fn version_line() -> String {
+    format!("pm-manager {}", pm_core::ENGINE_REV)
+}
 
 /// 줄을 다 썼으면 그 코드, 쓰지 못했으면 `OUTPUT_FAILED_RC`.
 fn finish(written: Result<(), ()>, code: i32) -> i32 {
@@ -67,10 +73,19 @@ pub fn run(argv: Vec<OsString>) -> i32 {
             return USAGE_RC;
         }
         Ok(Command::Help) => return finish(say(args::USAGE), DONE_RC),
-        Ok(Command::Version) => return finish(say(VERSION_LINE), DONE_RC),
+        Ok(Command::Version) => return finish(say(&version_line()), DONE_RC),
         Ok(Command::Open(options)) => (options, Mode::Open),
         Ok(Command::Smoke(options)) => (options, Mode::Smoke),
     };
+    if let Some(path) = &options.log {
+        match log_file::LogFile::open(path) {
+            Ok(log) => log_file::install(log),
+            Err(error) => {
+                complain(&format!("[중단] 기록 파일을 열지 못했다: {} ({error})", path.display()));
+                return FAILED_RC;
+            }
+        }
+    }
     if let Some(code) = renderer_failure() {
         return code;
     }

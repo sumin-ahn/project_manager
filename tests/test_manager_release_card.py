@@ -28,7 +28,6 @@ SHIPPED_CARDS = (
     REPO / "templates/opencode/.claude/skills/pm-release/SKILL.md",
     REPO / "templates/opencode/.opencode/command/pm-release.md",
 )
-WORKFLOW = REPO / ".github" / "workflows" / "release-manager.yml"
 REGRESSION_WORKFLOW = REPO / ".github" / "workflows" / "regression.yml"
 CHANGELOG = REPO / "CHANGELOG.md"
 MANAGER_ENTRY_MARK = "**프로젝트 관리자 앱 `pm-manager`**"
@@ -36,8 +35,6 @@ MANAGER_ENTRY_MARK = "**프로젝트 관리자 앱 `pm-manager`**"
 SECTION_HEADING = "### 3. CHANGELOG → main push → tag → GitHub Release"
 NEXT_SECTION_HEADING = "### 4. adopter#0 받아 반영"
 MANAGER_STEP_NUMBER = 4
-RELEASE_RUNNERS = ("ubuntu-latest", "windows-latest", "macos-latest")
-LINUX_RUNNER = RELEASE_RUNNERS[0]
 ASSET_NAMES = ("pm-manager-linux-source.tar.gz", "pm-manager-windows-x86_64.exe",
                "pm-manager-macos-arm64")
 LINUX_ASSET = ASSET_NAMES[0]
@@ -95,10 +92,6 @@ def _manager_changelog_entry() -> str:
             if MANAGER_ENTRY_MARK in line:
                 return line
     raise AssertionError(f"릴리즈 판 어디에도 관리자 항목({MANAGER_ENTRY_MARK})이 없다")
-
-
-def _workflow() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
 def _triggers(document: dict) -> dict:
@@ -164,72 +157,6 @@ def test_every_shipped_card_carries_the_same_release_section(card):
 # ── ③ 카드가 가리키는 워크플로 ──────────────────────────────────────────────
 
 
-def test_the_workflow_wakes_on_a_published_release_only():
-    """태그 push 로 걸면 Release 객체가 아직 없어 업로드가 깨진다."""
-    triggers = _triggers(_workflow())
-
-    assert triggers == {"release": {"types": ["published"]}}
-
-
-def test_the_matrix_is_the_three_release_runners():
-    matrix = _workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
-
-    assert [entry["os"] for entry in matrix] == list(RELEASE_RUNNERS)
-    assert len(matrix) == 3
-
-
-def test_only_linux_runs_the_smoke_under_a_virtual_display():
-    matrix = _workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
-
-    launchers = {entry["os"]: entry["launcher"] for entry in matrix}
-    assert launchers[LINUX_RUNNER] == "xvfb-run -a"
-    assert launchers["windows-latest"] == "" and launchers["macos-latest"] == ""
-
-
-def test_the_linux_smoke_unpacks_the_source_bundle_and_runs_its_launcher():
-    """Linux 는 실행 파일이 없다 — 묶음을 풀어 그 안의 `pm-manager.sh` 로 사용자와 같은 길을 잰다."""
-    from manager import build
-
-    steps = _workflow()["jobs"]["build"]["steps"]
-    smoke = next(step for step in steps if step.get("name") == "smoke")["run"]
-    folder = build.asset_filename(system="Linux", machine="x86_64").removesuffix(".tar.gz")
-
-    unpack = f'tar -xzf dist/{build.asset_filename(system="Linux", machine="x86_64")} -C "$RUNNER_TEMP"'
-    launcher = f'"$RUNNER_TEMP/{folder}/pm-manager.sh"'
-    assert unpack in smoke and launcher in smoke
-    assert smoke.index(unpack) < smoke.index(launcher)
-    assert '${{ matrix.launcher }} "$program" --smoke --registry' in smoke
-
-
-def test_the_build_step_sets_no_interpreter_search_path():
-    """소스 묶음은 빌드 쪽 시스템 패키지를 싣지 않는다 — 빌드 단계는 검색 경로를 건드리지 않는다."""
-    steps = _workflow()["jobs"]["build"]["steps"]
-    build_step = next(step for step in steps if step.get("name") == "build")
-
-    assert "env" not in build_step
-    assert "PYTHONPATH" not in WORKFLOW.read_text(encoding="utf-8")
-
-
-def test_the_workflow_builds_smokes_and_uploads_in_that_order():
-    steps = _workflow()["jobs"]["build"]["steps"]
-
-    named = [step["name"] for step in steps if "name" in step]
-    assert named.index("build") < named.index("smoke") < named.index("upload asset")
-    upload = next(step for step in steps if step.get("name") == "upload asset")
-    assert "gh release upload" in upload["run"] and "--clobber" in upload["run"]
-    assert "github.event.release.tag_name" in upload["run"]
-    smoke = next(step for step in steps if step.get("name") == "smoke")
-    assert "--smoke" in smoke["run"] and "--registry" in smoke["run"]
-
-
-def test_the_workflow_installs_the_build_requirements_file():
-    steps = _workflow()["jobs"]["build"]["steps"]
-
-    runs = "\n".join(step.get("run", "") for step in steps)
-    assert "manager/requirements-build.txt" in runs
-    assert "manager/build.py" in runs
-
-
 def test_the_regression_workflow_is_not_the_place_for_release_assets():
     """제품 회귀 CI 는 이 티켓이 건드리지 않는다."""
     regression = yaml.safe_load(REGRESSION_WORKFLOW.read_text(encoding="utf-8"))
@@ -249,15 +176,6 @@ def test_the_changelog_manager_entry_states_the_pyyaml_premise():
 
     assert "PyYAML" in entry
     assert "OS 기본 인터프리터" in entry and "새 프로젝트 적용" in entry
-
-
-def test_the_asset_names_the_card_promises_are_the_ones_the_build_makes():
-    from manager import build
-
-    made = {build.asset_filename(system=system, machine=machine)
-            for system, machine in (("Linux", "x86_64"), ("Windows", "AMD64"),
-                                    ("Darwin", "arm64"))}
-    assert made == set(ASSET_NAMES)
 
 
 def _pre_push_section(card: Path) -> str:
@@ -309,11 +227,9 @@ def test_release_body_template_contract(card):
                          ids=lambda path: path.relative_to(REPO).as_posix())
 def test_release_body_template_carries_the_manager_only_install_prompt(card):
     """세 번째 블록 — 프레임워크 없이 관리자 앱만 설치하는 프롬프트(T-1067 의 Linux 한 줄을 대신한다, T-1081)."""
-    from manager import build
-
     step = _steps(_release_section(card))[3]
     manager_only = _text_blocks(step)[2]
-    linux = build.asset_filename(system="Linux", machine="x86_64")
+    linux = LINUX_ASSET
     folder = linux.removesuffix(".tar.gz")
     assert step.index("관리자 앱만 설치하는 프롬프트:") > step.index("업데이트 프롬프트:")
     assert "관리자 앱(프로젝트 관리 창)만 설치한다. 프레임워크는 설치하지 않는다." in manager_only

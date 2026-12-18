@@ -22,7 +22,7 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 7] = [
+const LISTED_LAUNCHES: [(&str, &str); 9] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
@@ -34,6 +34,9 @@ const LISTED_LAUNCHES: [(&str, &str); 7] = [
     ("shipped_hook_commands.rs", "place_binary(&home, Path::new(env!(\"CARGO_BIN_EXE_pm\")));"),
     // node 시험에 경로로 넘긴다 — 플러그인이 임시 홈의 `bin/pm` 으로 두고 띄운다(R7-09, `opencode_plugin.rs`).
     ("opencode_plugin.rs", "let real = Path::new(env!(\"CARGO_BIN_EXE_pm\"));"),
+    // 가짜 관리자 바이트를 자산으로 올리고 판 폴더 `pm` 사본을 바이트로 맞댄다 — 띄우지 않는다(T-1159, `config_manager.rs`).
+    ("config_manager.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm-fake-manager\"))"),
+    ("config_manager.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
 ];
 
 /// 자식이 받는 환경 — 물려받는 틀은 이 프로세스 환경 위에 명령이 덮은 값, 비우는 틀은 명령이 준 값만.

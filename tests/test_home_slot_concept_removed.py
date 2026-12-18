@@ -41,7 +41,7 @@ _REMOVED_IDENTIFIERS = (
 
 # 스캔 대상 = 엔진 · 테스트 · 관리자 화면. `templates/` 는 엔진 동기 산출이라 제외한다(원본이
 # 0 이면 사본도 0 이고, 사본을 따로 세면 같은 사실을 두 번 센다).
-_SCAN_SUBTREES = (".project_manager/tools", "tests", "manager")
+_SCAN_SUBTREES = (".project_manager/tools", "tests")
 
 
 def _python_sources() -> list[Path]:

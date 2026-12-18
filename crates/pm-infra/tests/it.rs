@@ -37,6 +37,7 @@ mod install_fill_process;
 mod interactive_process;
 mod lint_failure_process;
 mod lint_home_parity;
+mod manager_launch_process;
 mod overlap_material;
 mod prefix_registry;
 mod record_parity;

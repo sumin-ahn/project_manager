@@ -1,5 +1,5 @@
 //! 실행 파일 `pm-manager` 를 처음부터 만든 환경(임시 HOME·XDG, 빈 런타임 폴더, 화면·D-Bus 변수 없음)으로 띄워 창 없이 끝나는 갈래를
-//! 본다: `--version`, `--help`, 인자 오류, Linux 화면 없음. 창을 여는 갈래는 띄우지 않는다(창 확인 장치 `ui.py window-smoke` 몫).
+//! 본다: `--version`, `--help`, 인자 오류, Linux 화면 없음. 창을 여는 갈래는 띄우지 않는다(창 확인 장치 `pm-manager-dev window-smoke` 몫).
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -78,7 +78,7 @@ fn version_needs_no_window() {
     let scratch = Scratch::new("version");
     let output = scratch.run(&["--version"]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), format!("pm-manager v{}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(text(&output.stdout), format!("pm-manager {}\n", pm_core::ENGINE_REV));
     assert_eq!(text(&output.stderr), "");
     assert_eq!(scratch.created(), Vec::<String>::new());
 }
@@ -89,7 +89,7 @@ fn help_prints_the_usage_and_exits_0() {
     for flag in ["--help", "-h"] {
         let output = scratch.run(&[flag]);
         assert_eq!(output.status.code(), Some(0));
-        assert!(text(&output.stdout).starts_with("사용법: pm-manager [--registry <경로>] [--port <번호>] [--smoke] [--version]\n"));
+        assert!(text(&output.stdout).starts_with("사용법: pm-manager [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]\n"));
         assert!(text(&output.stdout).contains("--smoke"));
     }
     assert_eq!(scratch.created(), Vec::<String>::new());
@@ -111,7 +111,7 @@ fn a_usage_error_exits_2_with_the_reason_on_stderr() {
         assert_eq!(text(&output.stdout), "", "{args:?}");
         assert_eq!(
             text(&output.stderr),
-            format!("error: {reason}\n사용법: pm-manager [--registry <경로>] [--port <번호>] [--smoke] [--version]\n"),
+            format!("error: {reason}\n사용법: pm-manager [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]\n"),
             "{args:?}"
         );
     }
@@ -140,4 +140,31 @@ fn no_display_to_attach_to_prints_a_stdout_message_and_stops() {
         assert!(!scratch.path("data").exists());
         assert_eq!(scratch.created(), Vec::<String>::new());
     }
+}
+
+/// `--log <파일>`(T-1159): 출력 줄은 표준 출력이 아니라 그 파일에 덧붙여 쓰이고(Linux 화면 없음 두 줄), 열지 못하면 표준 오류 한 줄과 1
+/// 이며 창을 띄우지 않는다.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_log_file_takes_the_output_lines() {
+    let scratch = Scratch::new("log");
+    let log = scratch.path("manager.log");
+    std::fs::write(&log, "앞 줄\n").expect("쓰기");
+    let log_text = log.to_str().expect("UTF-8");
+    let registry = scratch.path("projects.json");
+    let output = scratch.run(&["--log", log_text, "--registry", registry.to_str().expect("UTF-8")]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(
+        std::fs::read_to_string(&log).expect("기록"),
+        "앞 줄\n[중단] 창을 붙일 화면을 열지 못했다 (GTK 가 화면 연결에 실패했다).\n  \
+         X 서버가 있는 세션에서 실행하거나, 확인만 할 때는 `xvfb-run -a` 아래에서 돌려라.\n"
+    );
+    let missing = scratch.path("없는 폴더").join("manager.log");
+    let output = scratch.run(&["--log", missing.to_str().expect("UTF-8")]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert!(text(&output.stderr).starts_with(&format!("[중단] 기록 파일을 열지 못했다: {} (", missing.display())), "{}", text(&output.stderr));
+    assert_eq!(scratch.created(), ["manager.log"]);
 }

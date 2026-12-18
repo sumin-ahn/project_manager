@@ -75,6 +75,8 @@ pub enum ConfigCommand {
     UpstreamShow,
     /// `upstream set <값>`(R6-07) — checkout 경로는 local.conf, 릴리즈 주소는 판 고정 `release=`.
     UpstreamSet { value: String },
+    /// `manager`(T-1159) — 이 엔진 판의 관리자 앱을 릴리즈에서 받아(sha256 확인) 띄운다. 인자가 없다.
+    Manager,
 }
 
 /// `sync-adapter-config` 의 갈래(하나만 참이거나 `accept` 가 있다. 모두 비면 `--list`).
@@ -184,6 +186,7 @@ pub fn config_command() -> Command {
             add_harness,
             apply,
             upstream,
+            Command::new("manager"),
         ],
     )
 }
@@ -347,6 +350,7 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
                 other => unreachable!("정의하지 않은 upstream 하위 명령: {other}"),
             }
         }
+        "manager" => ConfigCommand::Manager,
         "task" => match parse_task(m) {
             Ok(command) => command,
             Err(help) => return help,
@@ -529,7 +533,8 @@ mod tests {
                     ("accept", opt(&a.accept)),
                     ("accept_all", JValue::Bool(a.accept_all)),
                 ]),
-                ConfigCommand::Update(_) | ConfigCommand::AddHarness { .. } | ConfigCommand::Apply { .. } | ConfigCommand::UpstreamShow | ConfigCommand::UpstreamSet { .. } => {
+                ConfigCommand::Update(_) | ConfigCommand::AddHarness { .. } | ConfigCommand::Apply { .. } | ConfigCommand::UpstreamShow | ConfigCommand::UpstreamSet { .. }
+                | ConfigCommand::Manager => {
                     panic!("값이 있는 해석이 아니다(Python 이 인자를 넘긴다)")
                 }
             },

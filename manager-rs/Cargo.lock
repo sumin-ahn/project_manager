@@ -2988,6 +2988,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-manager-dev"
+version = "0.1.0"
+dependencies = [
+ "pm-core",
+ "pm-infra",
+]
+
+[[package]]
 name = "pm-manager-model"
 version = "0.1.0"
 dependencies = [

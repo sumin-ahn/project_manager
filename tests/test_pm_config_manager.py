@@ -932,19 +932,6 @@ def test_manager_subcommand_takes_no_arguments():
     assert refused.value.code == 2
 
 
-def test_engine_constants_match_the_manager_product():
-    """엔진 사본은 `manager/` 를 import 하지 않는다 — 자산 이름과 주소 줄 머리가 제품 값과 같아야 한다."""
-    from manager import build, server, smoke
-
-    assert config_manager.LINUX_ASSET == build.asset_filename(system="Linux", machine="x86_64")
-    assert config_manager.LINUX_TOP == build.LINUX_SOURCE_BUNDLE
-    for (system, machine), name in config_manager.EXECUTABLE_ASSETS.items():
-        assert name == build.asset_filename(system=system, machine=machine)
-    assert config_manager.READY_PREFIX == server.URL_NOTICE_PREFIX
-    assert config_manager.WAIT_SECONDS == smoke.SMOKE_TIMEOUT_SECONDS
-    assert config_manager.GITHUB_API == "https://api.github.com"
-
-
 def test_command_handler_signature_is_the_dispatch_shape(tmp_path, monkeypatch, capsys):
     """디스패처는 `func(home, args)` 로 부른다 — 이 OS 에 자산이 없으면 받기 전에 rc 1 로 끝난다."""
     monkeypatch.setattr(config_manager.platform, "system", lambda: "FreeBSD")

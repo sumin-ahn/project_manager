@@ -22,7 +22,7 @@
 시험이 읽고, 실제 엔진 산출과의 대조는 뒤쪽의 실제 pm 맞대기 시험(`crates/pm-manager-backend/tests/real_pm.rs`, `#[ignore]`,
 시험 전용 환경 변수 `PM_BIN` 에 뿌리 작업공간이 빌드한 `pm` 을 준다)이 한다. 키 표 시험 자료는 그 `pm` 의 `local-conf --keys --json`
 산출을 두 칸 들여쓰기로 저장한 것이다. Tailwind 설정(`crates/pm-manager-ui/tailwind.config.js`, 대상은 그 crate 의 `src/**/*.rs`)과
-전역 CSS(`crates/pm-manager-ui/global.css`)는 화면 crate 에 있고, 아이콘은 `manager/assets/` 를 읽기만 한다(화면은 `icon.svg`,
+전역 CSS(`crates/pm-manager-ui/global.css`)는 화면 crate 에 있고, 아이콘은 창 crate 의 `crates/pm-manager/assets/` 에 있다(화면은 `icon.svg`,
 창 crate 는 `icon-256.png`·`icon.ico`). 창 아이콘은 `icon.ico` 의 64×64 그림을 푼 RGBA 바이트(`crates/pm-manager/assets/icon-64.rgba`)다.
 
 ## 개발 PC 에 필요한 것
@@ -30,16 +30,15 @@
 | 도구 | 쓰는 곳 | 얻는 법 |
 |---|---|---|
 | Rust 1.95.0 과 `wasm32-unknown-unknown` 대상 | 모든 명령 | 저장소 뿌리 `rust-toolchain.toml` 이 정한다. 처음이면 저장소 뿌리에서 `rustup toolchain install` 을 한 번 실행한다 |
-| Python 3.11 이상 | 화면 빌드, 브라우저 시험 | 표준 라이브러리만 쓴다 |
 | Firefox, geckodriver | 브라우저 시험 | 시스템 꾸러미. geckodriver 는 `GECKODRIVER` 환경 변수나 PATH 에서 찾는다 |
 | WebKitGTK 4.1 개발 파일, pkg-config | 관리자 창 빌드(Linux) | 시스템 꾸러미(Debian 계열 `libwebkit2gtk-4.1-dev`, GTK 3·libsoup 3 을 함께 끌어온다) |
 | xvfb(`xvfb-run`) | 창 확인(Linux) | 시스템 꾸러미(Debian 계열 `xvfb`) |
 
 화면 빌드 도구 셋(wasm-bindgen CLI, binaryen 의 wasm-opt, Tailwind 독립 실행 파일)은 화면 빌드·브라우저 시험 명령이
 처음 실행될 때 GitHub 릴리즈에서 받아 sha256 을 확인한 뒤 `manager-rs/target/uidev-tools/<도구>-<판>/` 에 둔다.
-판·주소·체크섬은 `tools/uidev/ui.py` 의 `TOOLS` 표 한 곳에만 있다. 체크섬이 다르거나 표에 없는 플랫폼이면 그 자리에서
+판·주소·체크섬은 개발 도구 `crates/pm-manager-dev/src/tools.rs` 의 도구 표 한 곳에만 있다. 묶음은 표에 적은 항목만 꺼낸다. 체크섬이 다르거나 표에 없는 플랫폼이면 그 자리에서
 실패한다. wasm-bindgen CLI 판은 `Cargo.toml` 의 `wasm-bindgen` crate 판과 같아야 한다.
-브라우저 시험은 시험 실행기의 전체 시간 상한(`WASM_BINDGEN_TEST_TIMEOUT`, 초)을 `ui.py` 가 120초로 정해 넘긴다(사용자
+브라우저 시험은 시험 실행기의 전체 시간 상한(`WASM_BINDGEN_TEST_TIMEOUT`, 초)을 개발 도구가 120초로 정해 넘긴다(사용자
 환경의 같은 변수는 쓰지 않는다).
 
 ## 명령 (저장소 뿌리에서)
@@ -48,15 +47,16 @@
 빌드를 멈춘다).
 
 ```bash
-python3 tools/uidev/ui.py build          # 화면 산출물 manager-rs/target/ui-dist/ (매번 지우고 다시 만든다)
+cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- build          # 화면 산출물 manager-rs/target/ui-dist/ (매번 지우고 다시 만든다)
 cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked   # 판정 단위 시험, 문자열 그리기 시험, 뒤쪽 시험, 창 crate 시험
-python3 tools/uidev/ui.py browser-test   # 화면 없는 Firefox 에서 앱·새 프로젝트 대화·탭·행 동작·구성 탭·설정 탭·질문형·갱신 탭·어댑터 절·전체 보기 누름 시험 (tests/browser.rs)
-python3 tools/uidev/ui.py window-smoke   # 관리자 창 dist 빌드의 창 확인을 가상 화면(xvfb-run -a)과 처음부터 만든 환경에서 (Linux)
+cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- browser-test   # 화면 없는 Firefox 에서 앱·새 프로젝트 대화·탭·행 동작·구성 탭·설정 탭·질문형·갱신 탭·어댑터 절·전체 보기 누름 시험 (tests/browser.rs)
+cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- window-smoke   # 관리자 창 dist 빌드의 창 확인을 가상 화면(xvfb-run -a)과 처음부터 만든 환경에서 (Linux, `--out <폴더>` 면 그 폴더의 릴리즈 자산)
+cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- dist --out <폴더>   # 이 호스트의 릴리즈 자산 pm-manager-<대상>(경로 바꿔 넣기)과 <자산>.sha256 한 줄
 ```
 
 창 확인 장치는 `manager-rs/target/window-smoke/` 를 지우고 다시 만든 임시 HOME·XDG·런타임 폴더만 실행 환경으로 넘긴다(화면·D-Bus
 변수를 넘기지 않아 사용자 화면에 창이 뜨지 않는다). 종료 코드 0, 첫 줄 주소, `smoke ok` 줄, 등록부·등록 파일 없음, 웹뷰 자료
-폴더 있음, 끝난 뒤 5초 안에 그 세션의 프로세스 0개를 본다.
+폴더 있음, 끝난 뒤 5초 안에 그 프로세스 그룹의 프로세스 0개를 본다.
 
 ## 개발용 서버
 

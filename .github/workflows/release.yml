@@ -1,8 +1,11 @@
 # 엔진 실행 파일 셋(Linux x86_64 musl, Windows x86_64, macOS arm64)과 SHA256SUMS 를 만들어 그 릴리즈에 붙인다 (R6-07, T-1154).
+# 관리자 실행 파일 둘(Linux x86_64 는 ubuntu-22.04 에서 빌드, Windows x86_64)도 같은 릴리즈에 붙인다 (T-1159). 화면 산출물은 Linux
+# 관리자 작업에서 한 번 빌드해 Windows 관리자 작업이 받는다(두 실행 파일이 같은 화면 바이트를 넣는다). 관리자 작업은 창 확인을
+# 통과해야 발행 작업이 돈다.
 # 깨우는 것은 `gh release create` 다(Release 객체가 있어야 올린다). 자산 이름에는 판이 없다(`latest/download` 로 받는다).
-# 자산은 덮어쓰지 않는다(`--clobber` 없음). SHA256SUMS 는 실행 파일 셋 뒤에 올린다. 일부만 올라가고 실패했으면 다시 돌리기 전에
-# 올라간 자산을 손으로 지운다(`gh release delete-asset <태그> <자산>`). 관리자 자산은 release-manager.yml 이 따로 올린다.
-name: release-engine
+# 자산은 덮어쓰지 않는다(`--clobber` 없음). SHA256SUMS 는 엔진·관리자 실행 파일 모두 뒤에 올린다. 일부만 올라가고 실패했으면 다시
+# 돌리기 전에 올라간 자산을 손으로 지운다(`gh release delete-asset <태그> <자산>`).
+name: release
 on:
   release:
     types: [published]
@@ -94,8 +97,78 @@ jobs:
           name: ${{ env.ASSET }}
           path: dist/${{ env.ASSET }}
 
+  manager-linux:
+    # 관리자 앱의 Linux 바탕은 Ubuntu 22.04 이상이다(사용자 결정 2026-12-16): 가장 낮은 판에서 빌드해 그 glibc 에 묶는다.
+    name: manager-linux-x86_64
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
+      # 화면 빌드, 경로 바꿔 넣기를 준 dist 빌드, 자산과 `.sha256` 한 줄, 가상 화면 창 확인(개발 도구가 화면 변수를 넘기지 않는다).
+      - name: build and window check
+        run: |
+          out="$RUNNER_TEMP/manager-out/manager"
+          cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- dist --out "$out"
+          cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- window-smoke --out "$out"
+      - name: version and paths
+        run: |
+          asset="$RUNNER_TEMP/manager-out/manager/pm-manager-linux-x86_64"
+          got=$("$asset" --version)
+          if [ "$got" != "pm-manager $TAG" ]; then echo "판 줄이 다르다: '$got' (기대 'pm-manager $TAG', ENGINE_REV 가 태그와 같아야 한다)"; exit 1; fi
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          for path in "$GITHUB_WORKSPACE" "$cargo_home"; do
+            if grep -aqF "$path" "$asset"; then echo "빌드 PC 경로가 실행 파일에 남았다: $path"; exit 1; fi
+          done
+          mkdir -p "$RUNNER_TEMP/ui-artifact"
+          cp -R manager-rs/target/ui-dist "$RUNNER_TEMP/ui-artifact/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pm-manager-linux-x86_64
+          path: ${{ runner.temp }}/manager-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manager-ui-dist
+          path: ${{ runner.temp }}/ui-artifact
+
+  manager-windows:
+    name: manager-windows-x86_64
+    needs: manager-linux
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: manager-ui-dist
+          path: manager-rs/target
+      - run: rustup toolchain install
+      - name: build and window check
+        run: |
+          out="$RUNNER_TEMP/manager-out/manager"
+          cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- dist --prebuilt-ui --out "$out"
+          asset="$out/pm-manager-windows-x86_64.exe"
+          got=$("$asset" --version)
+          if [ "$got" != "pm-manager $TAG" ]; then echo "판 줄이 다르다: '$got' (기대 'pm-manager $TAG')"; exit 1; fi
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          for path in "$GITHUB_WORKSPACE" "$cargo_home"; do
+            if grep -aqF "$path" "$asset"; then echo "빌드 PC 경로가 실행 파일에 남았다: $path"; exit 1; fi
+          done
+          smoke=$("$asset" --smoke --registry "$RUNNER_TEMP/projects.json")
+          echo "$smoke"
+          grep -q '^smoke ok' <<<"$smoke"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pm-manager-windows-x86_64
+          path: ${{ runner.temp }}/manager-out
+
   publish:
-    needs: build
+    needs: [build, manager-linux, manager-windows]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name }}
@@ -112,8 +185,19 @@ jobs:
           if [ "$count" != 3 ]; then ls -la; echo "자산이 셋이 아니다: $count"; exit 1; fi
           sha256sum pm-* > SHA256SUMS
           cat SHA256SUMS
+      # 관리자 자산 둘(dist/manager/)을 각 작업이 낸 `.sha256` 줄과 대조한 뒤 SHA256SUMS 에 더한다.
+      - name: manager sums
+        working-directory: dist/manager
+        run: |
+          count=$(ls pm-manager-* | grep -cv '\.sha256$')
+          if [ "$count" != 2 ]; then ls -la; echo "관리자 자산이 둘이 아니다: $count"; exit 1; fi
+          for sum in pm-manager-*.sha256; do sha256sum -c "$sum"; done
+          rm pm-manager-*.sha256
+          sha256sum pm-manager-* >> ../SHA256SUMS
+          cat ../SHA256SUMS
       - name: upload
         working-directory: dist
         run: |
           gh release upload "$TAG" pm-* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" manager/pm-manager-* --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"

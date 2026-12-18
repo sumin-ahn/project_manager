@@ -63,6 +63,7 @@ pub mod jsonc;
 pub mod jsonc_edit;
 pub mod lint_report;
 pub mod log_entries;
+pub mod manager_launch_rules;
 pub mod manifest_rules;
 pub mod markdown_text;
 pub mod model_lint;

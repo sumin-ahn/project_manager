@@ -178,14 +178,6 @@ def known_ctx_env(env: dict | None = None, *, native_bin: Path | None = None,
     return environment
 
 
-def use_known_ctx_env(monkeypatch, native_bin: Path) -> None:
-    """이 테스트 프로세스의 환경을 `known_ctx_env` 로 바꾼다 — 환경을 따로 넘기지 않는 자식(관리자
-    브리지 등)과 그 자식의 완료 프로세스가 상속한다."""
-    for key, value in known_ctx_env(native_bin=native_bin).items():
-        if os.environ.get(key) != value:
-            monkeypatch.setenv(key, value)
-
-
 @contextlib.contextmanager
 def complete_in_process(monkeypatch):
     """같은 프로세스 테스트의 완료 단계 교체 구간.

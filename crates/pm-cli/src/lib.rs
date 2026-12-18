@@ -31,6 +31,7 @@ pub mod config_cli;
 mod config_cmd;
 pub mod config_console;
 mod config_init;
+mod config_manager;
 mod config_models;
 mod config_repo;
 mod config_slots;

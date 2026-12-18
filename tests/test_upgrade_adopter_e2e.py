@@ -1227,11 +1227,6 @@ def test_pinned_v18_adopter_updates_to_package_tree_in_one_run(
 
 
 
-# 관리자 [적용] 한 번으로 최신판에 닿아야 하는 옛 공개 릴리즈의 고정 커밋.
-_PINNED_V175_COMMIT = "49a322dba3d03e35dde8e03080e9949272e4a8e8"
-_PINNED_V102_COMMIT = "fd7f7e1940ecfc4c090b866a7c979542688d9725"
-
-
 def _install_pinned_copy(source: Path, dest: Path, harness: str, upstream: str,
                          added: tuple[str, ...] = ()) -> None:
     """고정 커밋 소스의 설치 명령으로 사본을 만들고 `added` 하네스를 그 판의 add-harness 로 얹는다."""
@@ -1292,88 +1287,6 @@ def test_pinned_v190_adopter_moves_the_old_test_command_in_one_update(tmp_path, 
                 if any(marker in line for marker in _VERIFY_MIGRATION_MARKERS)], run2.stdout
     assert _verify_places(dest) == before
 
-
-def _apply_by_the_manager(dest: Path, monkeypatch) -> dict:
-    """관리자 브리지의 [적용] — 번들(이 트리) 갱신기 `--into` 뒤 사본 자신의 갱신."""
-    from _manager_home import use_known_ctx_env
-    from manager.bridge import Api
-    use_known_ctx_env(monkeypatch, dest.parent / "known-ctx-native")
-    api = Api(folder_picker=lambda: None, registry_file=dest.parent / "config" / "projects.json")
-    return api.update_apply(str(dest))
-
-
-def _assert_applied_to_latest(response: dict) -> None:
-    steps = response.get("steps", [])
-    transcript = "\n".join(f"[{step['name']} rc={step['rc']}]\n{step['stdout']}\n{step['stderr']}"
-                           for step in steps)
-    assert [step["name"] for step in steps] == ["RUN1", "RUN2"], response
-    assert all(step["rc"] == 0 for step in steps), transcript
-    assert "최신 — 변경 없음" in steps[1]["stdout"], transcript
-
-
-def _self_prop_rows(dest: Path) -> list[str]:
-    """사본 engine.manifest 에서 자기 자신(`.project_manager/engine.manifest`)을 등재한 행."""
-    return [line for line in _manifest_text(dest).splitlines()
-            if line.split("#", 1)[0].split()[:1] == [_ADOPTER_MANIFEST_REL]]
-
-
-def _adapter_config_check(dest: Path) -> subprocess.CompletedProcess:
-    from _manager_home import known_ctx_env
-    return subprocess.run(
-        [sys.executable, str(dest / ".project_manager/tools/pm_config.py"), "sync-adapter-config", "--check"],
-        cwd=dest, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
-        env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}, native_bin=dest.parent / "known-ctx-native"))
-
-
-def test_pinned_v175_three_harness_adopter_reaches_latest_by_the_manager(
-        tmp_path, t0927_upstream, t0946_fake_opencode, monkeypatch):
-    """v1.7.5 claude+opencode+codex 사본(URL upstream)이 관리자 [적용] 한 번으로 최신판에 닿는다.
-
-    첫 실행은 번들 갱신기가 엔진 코드를 옮기고, 사본에만 있던 manifest 행은 관리에서 빠지며 파일은 남는다.
-    추가 하네스 구획은 출하 manifest 에서 다시 만들어져 이름 바뀐 opencode 명령이 생긴다."""
-    source = _pinned_source(tmp_path, _PINNED_V175_COMMIT)
-    dest = tmp_path / "v175-three"
-    _install_pinned_copy(source, dest, "claude", t0927_upstream.as_uri(), ("opencode", "codex"))
-    assert (dest / ".claude/run_tests_hook.sh").is_file(), "고정 기점 설치가 옛 경우가 아니다"
-
-    response = _apply_by_the_manager(dest, monkeypatch)
-
-    _assert_applied_to_latest(response)
-    check = _adapter_config_check(dest)
-    assert check.returncode == 0, f"{check.stdout}\n{check.stderr}"
-    added_harness_paths = [_row_path(row) for row in _added_harness_rows(_added_harness_manifest_block(dest) or "")]
-    for name in ("pm-cluster-claim", "pm-cluster-finish"):
-        rel = f".opencode/command/{name}.md"
-        assert rel in added_harness_paths, added_harness_paths
-        assert (dest / rel).is_file(), rel
-    assert (dest / ".claude/run_tests_hook.sh").is_file()
-    assert ".claude/run_tests_hook.sh" not in _manifest_text(dest)
-    run1 = response["steps"][0]["stdout"]
-    assert "관리에서 빠지고 파일은 그대로 둔다" in run1, run1
-    assert "    - .claude/run_tests_hook.sh" in run1, run1
-    conf_lines = (dest / ".project_manager/local.conf").read_text(encoding="utf-8").splitlines()
-    assert any(line.startswith("upstream.path=") for line in conf_lines), conf_lines
-    assert not any(line.startswith("upstream=") for line in conf_lines), conf_lines
-
-
-def test_pinned_v102_opencode_adopter_reaches_latest_by_the_manager(
-        tmp_path, t0927_upstream, t0946_fake_opencode, monkeypatch):
-    """v1.0.2 opencode 사본(self-prop 행 없는 manifest·옛 키 `upstream=`)이 관리자 [적용] 한 번으로 최신판에 닿는다.
-
-    판은 manifest 의 opencode 고유 경로로 정해지고(루트 manifest 로 계획하지 않는다), 옛 키 이름은 상류
-    해소보다 먼저 옮겨진다."""
-    source = _pinned_source(tmp_path, _PINNED_V102_COMMIT)
-    dest = tmp_path / "v102-opencode"
-    _install_pinned_copy(source, dest, "opencode", t0927_upstream.as_uri())
-    assert not _self_prop_rows(dest), "고정 기점 설치가 옛 경우가 아니다"
-
-    response = _apply_by_the_manager(dest, monkeypatch)
-
-    _assert_applied_to_latest(response)
-    assert not (dest / ".claude/agents").exists()
-    self_rows = _self_prop_rows(dest)
-    assert self_rows and "@source=templates/opencode/.project_manager/engine.manifest" in self_rows[0], self_rows
-    assert (dest / ".opencode/command/pm-adr.md").is_file()
 
 def _t0951_engine_code_rows(source: Path) -> list[str]:
     """상류 manifest 의 엔진 코드 행(`.project_manager/tools/` 아래 `.py`) — 출하 순서 그대로.

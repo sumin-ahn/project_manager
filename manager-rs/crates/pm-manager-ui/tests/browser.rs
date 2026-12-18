@@ -20,8 +20,8 @@ use wasm_bindgen_test::*;
 wasm_bindgen_test_configure!(run_in_browser);
 
 /// 누른 뒤 그림이 바뀌기를 기다리는 시간 (밀리초). Dioxus 웹은 사건 처리·그리기·효과·가짜 뒤쪽 답을 모두 마이크로태스크로
-/// 돌리므로 타이머 한 번이면 그림이 끝나 있다. 시험 실행기의 전체 상한(`WASM_BINDGEN_TEST_TIMEOUT` 기본 20초, `ui.py` 는 이
-/// 변수를 넘기지 않는다) 안에 시험 전부가 들어가도록 짧게 둔다.
+/// 돌리므로 타이머 한 번이면 그림이 끝나 있다. 시험 실행기의 전체 상한(`WASM_BINDGEN_TEST_TIMEOUT` 기본 20초, 개발 도구는 이
+/// 변수를 120초로 넘긴다) 안에 시험 전부가 들어가도록 짧게 둔다.
 const SETTLE_MS: u32 = 10;
 const DEMO: &str = "/projects/demo";
 /// todo 나이를 재는 시각 — 2026-09-18T00:00:00Z (밀리초).
