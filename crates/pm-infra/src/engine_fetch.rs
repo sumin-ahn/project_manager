@@ -123,16 +123,20 @@ pub fn download_bytes(env: &Env, cwd: &Path, url: &str, timeout: Duration, inter
     fetch_in_temp(env, cwd, url, timeout, None, interrupt, |path| std::fs::read(path))
 }
 
+/// curl 이 `--max-filesize` 상한을 넘는 받기를 끊었을 때의 종료 코드(`CURLE_FILESIZE_EXCEEDED`). 상한을 준 받기에서만 난다.
+const CURL_FILESIZE_EXCEEDED_RC: i32 = 63;
+
 /// 크기 상한을 둔 받기의 실패.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CappedError {
     Fetch(FetchError),
-    /// 받은 파일이 상한보다 크다(읽지 않았다). curl 이 상한을 받는 도중에 걸지 않는 경우(크기를 미리 모르는 응답, 옛 curl)다.
-    TooLarge { size: u64 },
+    /// 받을 파일이 상한보다 크다. curl 이 받는 도중에 끊었거나(종료 63), curl 이 상한을 걸지 않아(크기를 미리 모르는 응답, curl 7.68
+    /// 의 `file://`) 받은 파일을 읽기 전에 크기를 봐서 알았다(읽지 않았다). 어느 쪽인지는 가르지 않는다(curl 판에 따라 글이 갈리지 않게).
+    TooLarge,
 }
 
 /// `download_bytes` 에 크기 상한 `max_bytes` 를 둔 받기(`pm update --check` 의 VERSION). curl 에 `--max-filesize max_bytes` 를 주고,
-/// 받은 파일은 읽기 전에 크기를 봐서 `max_bytes` 를 넘으면 읽지 않고 `TooLarge` 로 끝낸다.
+/// curl 종료 63 이나 받은 파일의 크기가 `max_bytes` 를 넘는 것(읽기 전에 본다)은 `TooLarge` 로 끝낸다.
 pub fn download_capped(
     env: &Env,
     cwd: &Path,
@@ -145,7 +149,7 @@ pub fn download_capped(
         let mut file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
         if size > max_bytes {
-            return Ok(Err(CappedError::TooLarge { size }));
+            return Ok(Err(CappedError::TooLarge));
         }
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut bytes)?;
@@ -153,6 +157,7 @@ pub fn download_capped(
     };
     Ok(match fetch_in_temp(env, cwd, url, timeout, Some(max_bytes), interrupt, read)? {
         Ok(read) => read,
+        Err(FetchError::Failed { code: CURL_FILESIZE_EXCEEDED_RC, .. }) => Err(CappedError::TooLarge),
         Err(error) => Err(CappedError::Fetch(error)),
     })
 }
@@ -234,8 +239,9 @@ mod tests {
     }
 
     /// 크기 상한: curl 에 `--max-filesize` 를 주고, curl 이 상한을 걸지 않고 큰 파일을 놓아도(가짜 curl 이 출력 자리에 sparse 파일을 만들고
-    /// 0 으로 끝남) 읽기 전에 크기를 봐서 `TooLarge` 로 끝낸다. 4096 바이트는 읽고 4097 바이트는 읽지 않는다(임시 폴더가 남지 않음은
-    /// 같은 프로세스의 다른 받기 시험과 겹치지 않게 `update_check::check_failures_end_with_one` 이 자식 TMPDIR 로 본다).
+    /// 0 으로 끝남) 읽기 전에 크기를 봐서 `TooLarge` 로 끝낸다. 4096 바이트는 읽고 4097 바이트는 읽지 않는다. curl 이 상한으로 끊은 것
+    /// (종료 63)도 같은 `TooLarge` 이고, 그 밖의 0 아닌 종료는 `Fetch(Failed)` 다(임시 폴더가 남지 않음은 같은 프로세스의 다른 받기
+    /// 시험과 겹치지 않게 `update_check::check_failures_end_with_one` 이 자식 TMPDIR 로 본다).
     #[cfg(unix)]
     #[test]
     fn download_capped_refuses_a_file_over_the_limit_before_reading() {
@@ -258,14 +264,27 @@ mod tests {
             download_capped(&env, dir.path(), "file:///nowhere/VERSION", Duration::from_secs(30), LIMIT, None).unwrap().map(|bytes| bytes.len() as u64)
         };
         assert_eq!(fetch(LIMIT), Ok(LIMIT));
-        assert_eq!(fetch(LIMIT + 1), Err(CappedError::TooLarge { size: LIMIT + 1 }));
+        assert_eq!(fetch(LIMIT + 1), Err(CappedError::TooLarge));
         // 1 GiB sparse — 읽지 않으므로 곧바로 끝난다.
         let huge = 1u64 << 30;
         let started = Instant::now();
-        assert_eq!(fetch(huge), Err(CappedError::TooLarge { size: huge }));
+        assert_eq!(fetch(huge), Err(CappedError::TooLarge));
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(calls.lines().count(), 3, "{calls}");
         assert!(calls.lines().all(|call| call.contains(" --max-filesize 4096 --output ")), "{calls}");
+        // 상한으로 끊는 curl(종료 63)과 다른 실패(종료 22)를 내는 가짜 curl.
+        let exiting = dir.path().join("exiting-bin");
+        std::fs::create_dir_all(&exiting).unwrap();
+        let code_file = dir.path().join("code");
+        let body = format!("#!/bin/sh\necho 'curl: (x) failed' >&2\nexit \"$(/bin/cat '{}')\"\n", code_file.display());
+        crate::fake_exec::write_executable(&exiting.join(CURL), &body);
+        let exiting_env = Env::from_pairs([("PATH", exiting.display().to_string())]);
+        let ended = |code: i32| {
+            std::fs::write(&code_file, code.to_string()).unwrap();
+            download_capped(&exiting_env, dir.path(), "file:///nowhere/VERSION", Duration::from_secs(30), LIMIT, None).unwrap()
+        };
+        assert_eq!(ended(CURL_FILESIZE_EXCEEDED_RC), Err(CappedError::TooLarge));
+        assert_eq!(ended(22), Err(CappedError::Fetch(FetchError::Failed { code: 22, stderr: "curl: (x) failed".into() })));
     }
 }

@@ -206,21 +206,19 @@ mod tests {
         let top = format!("{root}\n");
         let no_origin = FakeGit::new()
             .on(move |args| (args == ["rev-parse", "--show-toplevel"]).then(|| ok(0, &top)))
-            .on(|args| args.starts_with(&["remote"]).then(|| ok(2, "")));
+            .on(|args| (args == ["remote"]).then(|| ok(0, "")));
         assert_eq!(home_rows(&home.ctx(&no_origin)).unwrap(), ["R"]);
     }
 
     // ── tree_target — Python `test_verification.py` 의 PM 홈 형상·슬롯 폴더 시험 ──
 
-    /// git 최상위가 홈이고 원격이 `origin`(None 이면 원격 없음)인 가짜 git.
+    /// git 최상위가 홈이고 원격이 `origin`(None 이면 원격 없음: 원격 목록이 비고 주소를 묻지 않는다)인 가짜 git.
     fn home_git(home: &PoolHome, origin: Option<&'static str>) -> FakeGit {
         let top = format!("{}\n", crate::paths::display(home.root()));
-        FakeGit::new().on(move |args| (args == ["rev-parse", "--show-toplevel"]).then(|| ok(0, &top))).on(move |args| {
-            args.starts_with(&["remote"]).then(|| match origin {
-                Some(url) => ok(0, &format!("{url}\n")),
-                None => ok(2, ""),
-            })
-        })
+        FakeGit::new()
+            .on(move |args| (args == ["rev-parse", "--show-toplevel"]).then(|| ok(0, &top)))
+            .on(move |args| (args == ["remote"]).then(|| ok(0, if origin.is_some() { "origin\n" } else { "" })))
+            .on(move |args| (args == ["remote", "get-url", "origin"]).then(|| ok(0, &format!("{}\n", origin.expect("원격 없는 홈에 주소를 물었다")))))
     }
 
     fn rows(home: &PoolHome, rows: &[(&str, &str)]) {

@@ -359,7 +359,8 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
     Some(result)
 }
 
-/// origin 묶음의 가짜 git(생성기 `coordinates_with_origin` 와 같은 답): 최상위 = 홈, origin = 자료의 주소, HEAD = main 브랜치.
+/// origin 묶음의 가짜 git(생성기 `coordinates_with_origin` 와 같은 답): 최상위 = 홈, 원격 목록 = `origin`, origin = 자료의 주소,
+/// HEAD = main 브랜치.
 struct OriginGit {
     top: String,
     origin: String,
@@ -369,6 +370,7 @@ impl GitRunner for OriginGit {
     fn run(&self, _cwd: &Path, args: &[&str], _env: &[(&str, &str)], _timeout: Option<std::time::Duration>) -> Result<GitOutput, GitError> {
         let stdout = match args[0] {
             "rev-parse" => self.top.clone(),
+            "remote" if args == ["remote"] => "origin\n".to_string(),
             "remote" => self.origin.clone(),
             "symbolic-ref" => "refs/heads/main".to_string(),
             other => panic!("모르는 git 명령: {other}"),

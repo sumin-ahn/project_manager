@@ -35,8 +35,9 @@ pub struct NewAreaRow<'a> {
 /// 칸 고치기의 결과 — (옛 값, 새 값) 또는 표 판정 거절. 바깥 `Result` 는 잠금·읽기·쓰기 실패다.
 pub type CellOutcome = Result<(String, String), AreasCellError>;
 
-/// `git remote get-url origin` 의 "origin 없음" 종료 코드.
-const ORIGIN_MISSING_CODE: i32 = 2;
+/// 원격 이름 목록(한 줄에 이름 하나). "origin 없음" 을 `remote get-url origin` 의 종료 코드로 읽지 않는다(git 2.25 는 128, 2.43 은 2).
+const REMOTE_LIST_ARGS: [&str; 1] = ["remote"];
+const ORIGIN_NAME: &str = "origin";
 /// `git symbolic-ref -q HEAD` 의 "분리된 HEAD" 종료 코드.
 const DETACHED_HEAD_CODE: i32 = 1;
 const TOPLEVEL_ARGS: [&str; 2] = ["rev-parse", "--show-toplevel"];
@@ -250,17 +251,24 @@ pub fn require_home_git_top(runner: &dyn GitRunner, home: &Home) -> Result<(), H
     Ok(())
 }
 
-/// `self_repo_git(home)` — 이 홈의 git 좌표: `origin` 주소, origin 이 없으면(종료 코드 2·빈 출력) 홈의 절대 경로. 홈이 자기
-/// 저장소의 최상위가 아니면 `HomeGitError` 다. 값은 자격 증명을 담을 수 있어 호출부가 출력하지 않는다.
+/// `self_repo_git(home)` — 이 홈의 git 좌표: `origin` 주소, origin 이 없으면(`git remote` 목록에 없음·빈 주소) 홈의 절대 경로.
+/// 주소는 목록에 origin 이 있을 때만 `remote get-url origin` 으로 묻는다. 두 조회의 0 아닌 종료는 `HomeGitError::Command` 다. 홈이
+/// 자기 저장소의 최상위가 아니면 `HomeGitError` 다. 값은 자격 증명을 담을 수 있어 호출부가 출력하지 않는다.
 pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, HomeGitError> {
     require_home_git_top(runner, home)?;
-    let origin = run_home_git(runner, home, &ORIGIN_ARGS)?;
-    let url = py_strip(&origin.stdout);
-    match origin.code {
-        0 if !url.is_empty() => Ok(url.to_string()),
-        0 | ORIGIN_MISSING_CODE => Ok(display(&home.root)),
-        _ => Err(command_failure(home, &ORIGIN_ARGS, &origin)),
+    let remotes = run_home_git(runner, home, &REMOTE_LIST_ARGS)?;
+    if remotes.code != 0 {
+        return Err(command_failure(home, &REMOTE_LIST_ARGS, &remotes));
     }
+    if !py_splitlines(&remotes.stdout, false).into_iter().any(|name| name == ORIGIN_NAME) {
+        return Ok(display(&home.root));
+    }
+    let origin = run_home_git(runner, home, &ORIGIN_ARGS)?;
+    if origin.code != 0 {
+        return Err(command_failure(home, &ORIGIN_ARGS, &origin));
+    }
+    let url = py_strip(&origin.stdout);
+    Ok(if url.is_empty() { display(&home.root) } else { url.to_string() })
 }
 
 /// `self_repo_coordinates(home)` — 자기 행에 적을 (git, base). base 는 `symbolic-ref` 의 `refs/heads/` 뒤 이름(커밋 0개에서도
@@ -394,7 +402,8 @@ mod tests {
         (d, home)
     }
 
-    /// 가짜 실행기로 갈래를 본다: 저장소 아님·최상위 아님·origin 2·빈 출력·128, symbolic-ref 1·128, 사용자 정보, 칸을 깨는 글자.
+    /// 가짜 실행기로 갈래를 본다: 저장소 아님·최상위 아님, 원격 목록에 origin 없음(주소를 묻지 않는다)·있음·빈 주소, 목록 128·주소
+    /// 128, symbolic-ref 1·128, 사용자 정보, 칸을 깨는 글자.
     #[test]
     fn home_git_branches_with_a_scripted_runner() {
         let (_d, home) = scripted_home();
@@ -415,14 +424,35 @@ mod tests {
         let parent = display(home.root.parent().unwrap());
         let nested = ScriptedGit::new().answer(&TOPLEVEL_ARGS, move || ok(0, &format!("{parent}\n"), ""));
         assert!(matches!(self_repo_git(&nested, &home).unwrap_err(), HomeGitError::NotTop { .. }));
-        let cases: [(i32, &str, Option<String>); 3] =
-            [(2, "", Some(root.clone())), (0, "\n", Some(root.clone())), (0, " git@h:me/a.git \n", Some("git@h:me/a.git".into()))];
-        for (code, stdout, expected) in cases {
-            let stdout = stdout.to_string();
-            let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&ORIGIN_ARGS, move || ok(code, &stdout, ""));
-            assert_eq!(self_repo_git(&runner, &home).ok(), expected);
+        // 목록에 origin 이 없으면(빈 목록, 다른 이름만, `origin` 을 앞붙임으로 가진 이름) 주소를 묻지 않는다.
+        for remotes in ["", "upstream\n", "origin2\nmy-origin\n"] {
+            let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&REMOTE_LIST_ARGS, move || ok(0, remotes, ""));
+            assert_eq!(self_repo_git(&runner, &home).unwrap(), root, "{remotes:?}");
+            assert_eq!(runner.count(&ORIGIN_ARGS), 0, "{remotes:?}");
         }
-        let broken = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&ORIGIN_ARGS, || ok(128, "", "fatal: bad config line 1\n"));
+        let cases: [(&str, &str, Option<String>); 3] = [
+            ("origin\n", "\n", Some(root.clone())),
+            ("origin\n", " git@h:me/a.git \n", Some("git@h:me/a.git".into())),
+            ("upstream\norigin\n", "ssh://h/x\n", Some("ssh://h/x".into())),
+        ];
+        for (remotes, stdout, expected) in cases {
+            let stdout = stdout.to_string();
+            let runner = ScriptedGit::new()
+                .answer(&TOPLEVEL_ARGS, top.clone())
+                .answer(&REMOTE_LIST_ARGS, move || ok(0, remotes, ""))
+                .answer(&ORIGIN_ARGS, move || ok(0, &stdout, ""));
+            assert_eq!(self_repo_git(&runner, &home).ok(), expected);
+            assert_eq!(runner.count(&ORIGIN_ARGS), 1);
+        }
+        let broken_list = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&REMOTE_LIST_ARGS, || ok(128, "", "fatal: bad config line 1\n"));
+        assert_eq!(
+            self_repo_git(&broken_list, &home).unwrap_err().to_string(),
+            format!("[중단] git remote 가 종료 코드 128 로 끝났습니다: {root}. (git: fatal: bad config line 1)")
+        );
+        let broken = ScriptedGit::new()
+            .answer(&TOPLEVEL_ARGS, top.clone())
+            .answer(&REMOTE_LIST_ARGS, || ok(0, "origin\n", ""))
+            .answer(&ORIGIN_ARGS, || ok(128, "", "fatal: bad config line 1\n"));
         assert_eq!(
             self_repo_git(&broken, &home).unwrap_err().to_string(),
             format!("[중단] git remote get-url origin 가 종료 코드 128 로 끝났습니다: {root}. (git: fatal: bad config line 1)")
@@ -430,6 +460,7 @@ mod tests {
         let coordinates = |origin: &'static str, symref_code: i32, symref: &'static str| {
             let runner = ScriptedGit::new()
                 .answer(&TOPLEVEL_ARGS, top.clone())
+                .answer(&REMOTE_LIST_ARGS, || ok(0, "origin\n", ""))
                 .answer(&ORIGIN_ARGS, move || ok(0, origin, ""))
                 .answer(&SYMREF_ARGS, move || ok(symref_code, symref, "fatal: ref HEAD is not a symbolic ref\n"));
             self_repo_coordinates(&runner, &home)

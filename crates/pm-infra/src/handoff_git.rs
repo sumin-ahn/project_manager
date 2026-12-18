@@ -9,13 +9,20 @@ use crate::git::{called_process_error, GitOutput, GitRunner};
 use pm_core::exit::EngineError;
 use pm_core::handoff_text::{path_is_shipping, PENDING_PUSH_BASELINE_REFS};
 use pm_core::platform::Os;
-use pm_core::slot_git_rules::parse_submodule_entries;
+use crate::submodule_git::submodule_entries;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// `rev-parse --verify --quiet <ref>` 가 "그 ref 가 없다" 로 알리는 종료 코드(설계 표 5-2).
 const REF_ABSENT_RC: i32 = 1;
+/// `symbolic-ref -q HEAD` 가 분리 HEAD 로 알리는 종료 코드.
+const HEAD_DETACHED_RC: i32 = 1;
+/// 미push 기준 후보 가운데 지금 가지의 upstream. `rev-parse --verify --quiet @{upstream}` 은 upstream 이 없을 때 git 2.25 가 128,
+/// 2.43 이 1 이라 그 종료 코드로 읽지 않고, 가지 ref → 그 가지의 upstream ref → ref 확인 차례로 푼다.
+const UPSTREAM_BASELINE: &str = PENDING_PUSH_BASELINE_REFS[0];
+const HEAD_SYMREF: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
+const REFNAME_UPSTREAM_FORMAT: &str = "--format=%(refname) %(upstream)";
 /// submodule 표시 글자 가운데 초기화되지 않은 것(작업 트리가 없다).
 const SUBMODULE_UNINITIALIZED: char = '-';
 const TRACKED_DIFF: [&str; 4] = ["diff", "--name-only", "--ignore-submodules=none", "HEAD"];
@@ -77,7 +84,7 @@ pub fn tree_dirty_paths(git: &dyn GitRunner, tree: &Path) -> Result<Vec<String>,
 /// 해석한 항목이 0 이면 `ValueError` 엔진 오류(첫 줄이 원인).
 pub fn tree_submodule_paths(git: &dyn GitRunner, tree: &Path) -> Result<Vec<String>, EngineError> {
     let output = run_checked(git, tree, &SUBMODULE_STATUS)?;
-    let entries = parse_submodule_entries(&output.stdout);
+    let entries = submodule_entries(tree, &output.stdout)?;
     if entries.is_empty() && !py_strip(&output.stdout).is_empty() {
         let first = py_splitlines(&output.stdout, false).into_iter().find(|line| !py_strip(line).is_empty()).unwrap_or_default();
         return Err(EngineError::new(
@@ -90,11 +97,39 @@ pub fn tree_submodule_paths(git: &dyn GitRunner, tree: &Path) -> Result<Vec<Stri
     Ok(dedup_keep_order(paths))
 }
 
-/// `_resolve_pending_baseline` — 미push 기준 후보(`@{upstream}`, `origin/main`) 가운데 있는 첫 ref. 둘 다 없으면 None. `rev-parse` 의
-/// 0·1 밖 종료 코드(저장소 문제)는 엔진 오류다.
+/// 지금 가지의 upstream ref 이름(`refs/remotes/origin/main` 꼴). 분리 HEAD, upstream 없는 가지, 커밋 없는 가지(ref 가 없어 목록에
+/// 없다)는 None. `for-each-ref <가지 ref>` 는 `<가지 ref>/…` 도 맞추므로 refname 이 가지 ref 와 같은 줄만 본다. `symbolic-ref` 의
+/// 0·1 밖과 `for-each-ref` 의 0 아닌 종료는 엔진 오류다.
+fn head_upstream_ref(git: &dyn GitRunner, tree: &Path) -> Result<Option<String>, EngineError> {
+    let head = run(git, tree, &HEAD_SYMREF)?;
+    let branch = match head.code {
+        0 => py_strip(&head.stdout).to_string(),
+        HEAD_DETACHED_RC => return Ok(None),
+        _ => return Err(called_process_error(tree, &HEAD_SYMREF, &head)),
+    };
+    let listed = run_checked(git, tree, &["for-each-ref", REFNAME_UPSTREAM_FORMAT, &branch])?;
+    let upstream = py_splitlines(&listed.stdout, false)
+        .into_iter()
+        .filter_map(|line| line.split_once(' '))
+        .find(|(refname, _)| *refname == branch)
+        .map(|(_, upstream)| py_strip(upstream).to_string());
+    Ok(upstream.filter(|name| !name.is_empty()))
+}
+
+/// `_resolve_pending_baseline` — 미push 기준 후보(`@{upstream}`, `origin/main`) 가운데 있는 첫 ref. 둘 다 없으면 None. `@{upstream}`
+/// 후보는 `head_upstream_ref` 가 푼 ref 를 확인한다(풀리지 않으면 다음 후보). `rev-parse` 의 0·1 밖 종료 코드(저장소 문제)는 엔진
+/// 오류다. 돌려주는 이름은 후보 이름 그대로다(뒤의 `<기준>..HEAD` 는 풀린다는 것을 확인한 뒤라 git 판과 상관없이 돈다).
 pub fn pending_baseline(git: &dyn GitRunner, tree: &Path) -> Result<Option<&'static str>, EngineError> {
     for reference in PENDING_PUSH_BASELINE_REFS {
-        let args = ["rev-parse", "--verify", "--quiet", reference];
+        let target = if reference == UPSTREAM_BASELINE {
+            match head_upstream_ref(git, tree)? {
+                Some(upstream) => upstream,
+                None => continue,
+            }
+        } else {
+            reference.to_string()
+        };
+        let args = ["rev-parse", "--verify", "--quiet", target.as_str()];
         let output = run(git, tree, &args)?;
         match output.code {
             0 => return Ok(Some(reference)),
@@ -217,7 +252,10 @@ mod tests {
     use crate::paths::display;
 
     const TREE: &str = "/wt";
-    const RP_UPSTREAM: [&str; 4] = ["rev-parse", "--verify", "--quiet", "@{upstream}"];
+    /// 지금 가지 `main` 의 upstream 풀기: 가지 ref, 그 가지의 upstream ref, 그 ref 확인.
+    const FOR_EACH_MAIN: [&str; 3] = ["for-each-ref", REFNAME_UPSTREAM_FORMAT, "refs/heads/main"];
+    const MAIN_UPSTREAM_LINE: &str = "refs/heads/main refs/remotes/origin/main\n";
+    const RP_UPSTREAM: [&str; 4] = ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"];
     const RP_ORIGIN: [&str; 4] = ["rev-parse", "--verify", "--quiet", "origin/main"];
     const RP_HEAD: [&str; 4] = ["rev-parse", "--verify", "--quiet", "HEAD"];
     const DIFF_UPSTREAM: [&str; 3] = ["diff", "--name-only", "@{upstream}..HEAD"];
@@ -228,6 +266,13 @@ mod tests {
 
     fn lines(paths: &[&str]) -> String {
         paths.iter().map(|path| format!("{path}\n")).collect()
+    }
+
+    /// HEAD 가 `main` 이고 그 upstream 이 `refs/remotes/origin/main` 이라고 답하는 가짜 git(그 ref 확인의 답은 부르는 쪽이 더한다).
+    fn on_main_with_upstream() -> ScriptedGit {
+        ScriptedGit::new()
+            .answer(&HEAD_SYMREF, || ok(0, "refs/heads/main\n", ""))
+            .answer(&FOR_EACH_MAIN, || ok(0, MAIN_UPSTREAM_LINE, ""))
     }
 
     /// Python `_git_stub` — 작업 트리(diff HEAD·ls-files), 기준 확인, 커밋된 미push diff.
@@ -264,7 +309,7 @@ mod tests {
             let uncommitted = lines(&self.uncommitted);
             let untracked = lines(&self.untracked);
             let (committed_rc, uncommitted_rc, untracked_rc, head_rc) = (self.committed_rc, self.uncommitted_rc, self.untracked_rc, self.head_rc);
-            ScriptedGit::new()
+            on_main_with_upstream()
                 .answer(&TRACKED_DIFF, move || ok(uncommitted_rc, &uncommitted, "fatal: x\n"))
                 .answer(&UNTRACKED_FILES, move || ok(untracked_rc, &untracked, ""))
                 .answer(&RP_HEAD, move || ok(head_rc, "", ""))
@@ -384,8 +429,8 @@ mod tests {
 
     #[test]
     fn ahead_count_falls_through_to_second_baseline_on_exception() {
-        // `@{upstream}` 없음(1) 뒤 `origin/main`. rev-list 는 고른 기준으로 한 번.
-        let git = ScriptedGit::new()
+        // `@{upstream}` 의 추적 ref 없음(1) 뒤 `origin/main`. rev-list 는 고른 기준으로 한 번.
+        let git = on_main_with_upstream()
             .answer(&RP_UPSTREAM, || ok(1, "", ""))
             .answer(&RP_ORIGIN, || ok(0, "abc\n", ""))
             .answer(&["rev-list", "--count", "origin/main..HEAD"], || ok(0, "3\n", ""));
@@ -396,10 +441,10 @@ mod tests {
     #[test]
     fn handoff_ahead_count_unresolved_is_failsoft() {
         // 둘 다 없음(1)은 미해소(None). 숫자 아닌 출력과 rev-list 실패는 엔진 오류.
-        let none = ScriptedGit::new().answer(&RP_UPSTREAM, || ok(1, "", "")).answer(&RP_ORIGIN, || ok(1, "", ""));
+        let none = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(1, "", "")).answer(&RP_ORIGIN, || ok(1, "", ""));
         assert_eq!(ahead_commit_count(&none, tree()).unwrap(), None);
         for (code, stdout) in [(0, "abc\n"), (0, ""), (128, "")] {
-            let git = ScriptedGit::new()
+            let git = on_main_with_upstream()
                 .answer(&RP_UPSTREAM, || ok(0, "x\n", ""))
                 .answer(&["rev-list", "--count", "@{upstream}..HEAD"], move || ok(code, stdout, "fatal: x\n"));
             let kind = type_name(ahead_commit_count(&git, tree()));
@@ -410,14 +455,51 @@ mod tests {
     #[test]
     fn baseline_probe_other_codes_are_engine_errors() {
         // I3: 기준 확인의 128(저장소 문제)은 기준 없음이 아니라 엔진 오류다. 첫 후보가 0 이면 둘째를 묻지 않는다.
-        let broken = ScriptedGit::new().answer(&RP_UPSTREAM, || ok(128, "", "fatal: not a git repository\n"));
+        let broken = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(128, "", "fatal: not a git repository\n"));
         let error = pending_baseline(&broken, tree()).unwrap_err();
         assert_eq!(error.kind, "CalledProcessError");
         assert_eq!(error.causes, ["fatal: not a git repository"]);
-        let first = ScriptedGit::new().answer(&RP_UPSTREAM, || ok(0, "x\n", ""));
+        let first = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(0, "x\n", ""));
         assert_eq!(pending_baseline(&first, tree()).unwrap(), Some("@{upstream}"));
-        let second = ScriptedGit::new().answer(&RP_UPSTREAM, || ok(1, "", "")).answer(&RP_ORIGIN, || ok(129, "", ""));
+        assert_eq!(first.count(&RP_ORIGIN), 0);
+        let second = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(1, "", "")).answer(&RP_ORIGIN, || ok(129, "", ""));
         assert_eq!(pending_baseline(&second, tree()).unwrap_err().kind, "CalledProcessError");
+    }
+
+    /// `@{upstream}` 후보는 git 의 종료 코드(2.25 는 128, 2.43 은 1)가 아니라 가지 ref → upstream ref → ref 확인으로 푼다. 풀리지 않는
+    /// 상태(분리 HEAD, upstream 없는 가지, 추적 ref 사라짐, 커밋 없는 가지)는 다음 후보로 가고, 가지 조회의 0·1 밖과 목록 조회의 0 아닌
+    /// 종료는 엔진 오류다.
+    #[test]
+    fn upstream_candidate_resolves_branch_then_upstream_ref() {
+        let falls_to_origin = |git: ScriptedGit| {
+            let git = git.answer(&RP_ORIGIN, || ok(0, "abc\n", ""));
+            assert_eq!(pending_baseline(&git, tree()).unwrap(), Some("origin/main"));
+            git
+        };
+        // 분리 HEAD: 목록을 묻지 않는다.
+        let detached = falls_to_origin(ScriptedGit::new().answer(&HEAD_SYMREF, || ok(1, "", "")));
+        assert_eq!(detached.count(&FOR_EACH_MAIN), 0);
+        // upstream 없는 가지(빈 upstream 칸): ref 를 확인하지 않는다.
+        let no_upstream = falls_to_origin(
+            ScriptedGit::new().answer(&HEAD_SYMREF, || ok(0, "refs/heads/main\n", "")).answer(&FOR_EACH_MAIN, || ok(0, "refs/heads/main \n", "")),
+        );
+        assert_eq!(no_upstream.calls.borrow().iter().filter(|(_, args, _, _)| args[0] == "rev-parse").count(), 1);
+        // 추적 ref 사라짐(ref 확인 1).
+        falls_to_origin(on_main_with_upstream().answer(&RP_UPSTREAM, || ok(1, "", "")));
+        // 커밋 없는 가지 `main`: 목록에 `main` 줄이 없고 그 아래 가지 `main/x` 만 upstream 을 가진다.
+        let unborn = falls_to_origin(
+            ScriptedGit::new()
+                .answer(&HEAD_SYMREF, || ok(0, "refs/heads/main\n", ""))
+                .answer(&FOR_EACH_MAIN, || ok(0, "refs/heads/main/x refs/remotes/origin/x\n", "")),
+        );
+        assert_eq!(unborn.count(&["rev-parse", "--verify", "--quiet", "refs/remotes/origin/x"]), 0);
+        // 가지 조회 128, 목록 조회 0 아님은 엔진 오류.
+        let symref_broken = ScriptedGit::new().answer(&HEAD_SYMREF, || ok(128, "", "fatal: bad config line 1\n"));
+        let error = pending_baseline(&symref_broken, tree()).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("CalledProcessError", ["fatal: bad config line 1".to_string()].as_slice()));
+        let listing_broken =
+            ScriptedGit::new().answer(&HEAD_SYMREF, || ok(0, "refs/heads/main\n", "")).answer(&FOR_EACH_MAIN, || ok(129, "", "fatal: x\n"));
+        assert_eq!(pending_baseline(&listing_broken, tree()).unwrap_err().kind, "CalledProcessError");
     }
 
     // ── 커밋 안 한 변경 (test_pm_handoff_dirty_check 의 git 몫) ──
@@ -476,8 +558,14 @@ mod tests {
     fn submodule_discovery_reuses_shared_parser_requests_recursive_and_skips_uninit() {
         let stdout = " 1111111111111111111111111111111111111111 vendor/a (heads/main)\n-2222222222222222222222222222222222222222 vendor/b\n\
 +3333333333333333333333333333333333333333 libs/한 글 (v1)\n 1111111111111111111111111111111111111111 vendor/a (heads/main)\n";
+        // 꺼내진 것(` `·`+`)으로 두는 항목은 작업 트리에 `.git` 표지가 있다.
+        let dir = crate::tempdir::TempDir::new();
+        for sub in ["vendor/a", "libs/한 글"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            std::fs::write(dir.path().join(sub).join(".git"), "gitdir: x\n").unwrap();
+        }
         let git = ScriptedGit::new().answer(&SUBMODULE_STATUS, move || ok(0, stdout, ""));
-        assert_eq!(tree_submodule_paths(&git, tree()).unwrap(), ["vendor/a", "libs/한 글"]);
+        assert_eq!(tree_submodule_paths(&git, dir.path()).unwrap(), ["vendor/a", "libs/한 글"]);
         let empty = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "", ""));
         assert!(tree_submodule_paths(&empty, tree()).unwrap().is_empty());
         let garbage = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "\nnonsense\n", ""));
@@ -567,6 +655,39 @@ mod tests {
         repo.git(&["commit", "-q", "-m", "sub"]);
         repo.git(&[&file_protocol[..], &["submodule", "update", "-q", "--init", "--recursive"]].concat());
         repo
+    }
+
+    /// 실제 git 의 미push 기준: upstream 있음, 추적 ref 사라짐, upstream 없는 가지, 분리 HEAD, upstream 설정만 있는 커밋 없는 가지.
+    /// 어느 git 판에서도 같은 답이다(git 2.25 는 뒤 넷에서 `rev-parse --verify --quiet @{upstream}` 이 128 로 끝난다).
+    #[test]
+    fn real_git_pending_baseline_across_upstream_states() {
+        let repo = Repo::committed();
+        let bare = repo.dir.path().join("origin.git");
+        repo.git(&["clone", "-q", "--bare", &display(&repo.path), &display(&bare)]);
+        repo.git(&["remote", "add", "origin", &display(&bare)]);
+        repo.git(&["fetch", "-q", "origin"]);
+        repo.git(&["branch", "-q", "--set-upstream-to=origin/main", "main"]);
+        assert_eq!(pending_baseline(&real(&repo), &repo.path).unwrap(), Some("@{upstream}"));
+        repo.write("b.txt", "b\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "b"]);
+        assert_eq!(ahead_commit_count(&real(&repo), &repo.path).unwrap(), Some((1, "@{upstream}")));
+        // 추적 ref 사라짐: 두 후보 모두 없다.
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert_eq!(pending_baseline(&real(&repo), &repo.path).unwrap(), None);
+        // upstream 없는 가지: origin/main 후보.
+        repo.git(&["fetch", "-q", "origin"]);
+        repo.git(&["branch", "-q", "--unset-upstream", "main"]);
+        assert_eq!(pending_baseline(&real(&repo), &repo.path).unwrap(), Some("origin/main"));
+        // 분리 HEAD: origin/main 후보.
+        repo.git(&["branch", "-q", "--set-upstream-to=origin/main", "main"]);
+        repo.git(&["checkout", "-q", "--detach"]);
+        assert_eq!(pending_baseline(&real(&repo), &repo.path).unwrap(), Some("origin/main"));
+        // 커밋 없는 가지에 upstream 설정만 있음: `@{upstream}` 후보 없이 origin/main 후보.
+        repo.git(&["checkout", "-q", "--orphan", "fresh"]);
+        repo.git(&["config", "branch.fresh.remote", "origin"]);
+        repo.git(&["config", "branch.fresh.merge", "refs/heads/main"]);
+        assert_eq!(pending_baseline(&real(&repo), &repo.path).unwrap(), Some("origin/main"));
     }
 
     #[test]
