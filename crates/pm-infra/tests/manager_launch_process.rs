@@ -10,7 +10,9 @@ use crate::fake_exec;
 use pm_core::exit::Exit;
 use pm_core::manager_launch_rules::ManagerTarget;
 use pm_infra::env::Env;
-use pm_infra::manager_launch::{ensure_runnable, place_pm_copy, place_under, start_outside_job, ManagerStop};
+#[cfg(unix)]
+use pm_infra::manager_launch::ensure_runnable;
+use pm_infra::manager_launch::{place_pm_copy, place_under, start_outside_job, ManagerStop};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
