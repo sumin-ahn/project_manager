@@ -16,14 +16,14 @@ fn values(pairs: &[(&str, &str)]) -> ConfValues {
 
 /// `SettingsTab.test.tsx` 의 VALUES — 필수 누락 1(runtime 절 밖)·폐지 1·모르는 1·원본 위치·값이 있는 위임 도구.
 fn demo_values() -> ConfValues {
-    values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"), ("nope.nope", "1"),
+    values(&[("qa.live.cmd", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"), ("nope.nope", "1"),
              ("upstream.path", "/projects/framework"), ("delegate.developer.harness", "claude")])
 }
 
 fn conf(missing_for_latest: serde_json::Value) -> ConfSection {
     serde_json::from_value(json!({
         "ctx_budget": {"claude": {"status": "error", "reason": "기록 없음"}},
-        "missing_required": ["runtime.py"],
+        "missing_required": ["qa.live.cmd"],
         "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
         "unknown": ["nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
@@ -102,7 +102,7 @@ fn banner_counts_four_lists_and_tells_unknown_from_none() {
 /// 배지는 규칙표가 세는 목록(필수 누락·폐지·모르는 항목·갱신하면 필요)만이다. 표준과 다른 값은 배지가 아니고, 모름인 목록은 건너뛴다.
 #[test]
 fn marked_keys_read_listed_lists_only() {
-    let expected: BTreeSet<String> = ["runtime.py", "delegate_enabled", "nope.nope"].map(String::from).into();
+    let expected: BTreeSet<String> = ["qa.live.cmd", "delegate_enabled", "nope.nope"].map(String::from).into();
     assert_eq!(marked_keys(&conf(json!(null))), expected);
     let mut latest = expected.clone();
     latest.insert("qa.platforms".to_string());
@@ -456,8 +456,8 @@ fn settings_documents_read_measured_shapes() {
         "unknown": ["nope.nope"], "nonstandard": [], "missing_for_latest": null})).expect("판정 절");
     assert_eq!((section.legacy[0].replacement.clone(), section.missing_for_latest.clone()), (None, None));
     assert!(matches!(&section.ctx_budget["codex"], CtxBudget::Ok { e: 200000, .. }));
-    let file: ConfValuesDocument = serde_json::from_value(json!({"values": {"project.date": "", "runtime.py": "python3"}})).expect("값");
-    assert_eq!(file.values.keys().collect::<Vec<_>>(), ["project.date", "runtime.py"]);
+    let file: ConfValuesDocument = serde_json::from_value(json!({"values": {"project.date": "", "qa.live.cmd": "python3"}})).expect("값");
+    assert_eq!(file.values.keys().collect::<Vec<_>>(), ["project.date", "qa.live.cmd"]);
     let models: DelegateModelsDocument =
         serde_json::from_value(json!({"harness": "claude", "kind": "alias", "models": ["fable", "opus", "sonnet"], "variants": null}))
             .expect("모델 목록");

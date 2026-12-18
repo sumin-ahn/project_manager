@@ -2,11 +2,11 @@
 //!
 //! - argv 는 `--home <홈> 나머지…` 여야 한다(아니면 종료 코드 98).
 //! - 대본 `<홈>.fake-pm.json`(홈 폴더 밖, 같은 부모): `{"앞 토큰 공백 이음": {"rc", "stdout", "stdout_file", "stdout_hex",
-//!   "stderr", "sleep_ms", "wait_for"}}`(칸은 모두 생략 가능). 나머지 토큰을 공백으로 이은 글이 키와 같거나 `키 + " "` 로 시작하는
+//!   "stderr", "sleep_ms", "hold_ms", "wait_for"}}`(칸은 모두 생략 가능). 나머지 토큰을 공백으로 이은 글이 키와 같거나 `키 + " "` 로 시작하는
 //!   가장 긴 키를 고른다(빈 키는 모두와 맞는다). 대본이 없거나 깨지면 97, 맞는 키가 없으면 96.
 //! - 고른 뒤 먼저 `<홈>.fake-pm-calls.jsonl` 에 `{"home":"--home 값","argv":[나머지…],"cwd":"작업 폴더"}` 한 줄을 붙인다(홈 안에는 쓰지 않는다).
 //! - `wait_for` 가 있으면 그 파일이 생길 때까지 기다린다(60초 넘으면 95). 그 뒤 `sleep_ms` 만큼 자고 표준 출력(`stdout_file`,
-//!   `stdout_hex`, `stdout` 차례로 있는 것 하나)과 표준 오류를 쓰고 `rc` 로 끝난다.
+//!   `stdout_hex`, `stdout` 차례로 있는 것 하나)과 표준 오류를 쓰고, `hold_ms` 만큼 더 잔 뒤 `rc` 로 끝난다(쓴 뒤 멈춘 자식).
 
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -91,10 +91,12 @@ fn main() -> ExitCode {
         Err(error) => return fail(BAD_SCRIPT, &error),
     };
     let written = std::io::stdout().write_all(&stdout).and_then(|()| std::io::stdout().flush())
-        .and_then(|()| std::io::stderr().write_all(text(answer, "stderr").as_bytes()));
+        .and_then(|()| std::io::stderr().write_all(text(answer, "stderr").as_bytes()))
+        .and_then(|()| std::io::stderr().flush());
     if let Err(error) = written {
         return fail(BAD_SCRIPT, &format!("출력을 쓰지 못했다 ({error})"));
     }
+    std::thread::sleep(Duration::from_millis(answer.get("hold_ms").and_then(Value::as_u64).unwrap_or(0)));
     let rc = answer.get("rc").and_then(Value::as_i64).unwrap_or(0);
     std::process::exit(i32::try_from(rc).unwrap_or(i32::MAX))
 }

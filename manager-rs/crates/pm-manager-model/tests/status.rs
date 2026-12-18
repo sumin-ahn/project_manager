@@ -76,21 +76,6 @@ fn project_dot_is_gray_without_open_records_and_ignores_readonly() {
     assert_eq!(project_dot(&[slot_of(&document, "work/app_1"), slot_of(&document, "work/app_3")]), Dot::Gray);
 }
 
-// ── status.test.tsx: 버전 비교 ──
-
-#[test]
-fn versions_compare_as_three_numbers() {
-    assert!(update_available(Some("v1.7.9"), Some("v1.7.13")));
-    assert!(!update_available(Some("v1.7.13"), Some("v1.7.9")));
-    assert!(!update_available(Some("v1.7.13"), Some("v1.7.13")));
-}
-
-#[test]
-fn unknown_version_shows_no_update() {
-    assert!(!update_available(None, Some("v2.0.0")));
-    assert!(!update_available(Some("v1.7.13"), None));
-}
-
 // ── status.test.tsx: 슬롯 요약 ──
 
 #[test]
@@ -174,7 +159,6 @@ fn calls_keep_names_and_argument_order() {
     let status = Call::Status { path: "/p".to_string(), with_board: true, with_adapters: false, with_remote: false };
     assert_eq!((status.name(), status.args()), ("status", json!(["/p", true, false, false])));
     assert_eq!((Call::ListProjects.name(), Call::ListProjects.args()), ("list_projects", json!([])));
-    assert_eq!((Call::LatestTags.name(), Call::LatestTags.args()), ("latest_tags", json!([])));
 }
 
 // ── 늘 싣는 키 (값이 null 이어도 키는 있다) ──
@@ -190,7 +174,7 @@ fn document_with_parent_and_remote() -> serde_json::Value {
 }
 
 /// 현황 문서의 칸 가운데 엔진이 null 로라도 늘 싣는 것은 키가 빠지면 읽기가 실패한다(None 으로 채우지 않는다).
-/// null 은 None 으로 읽는다. 뒤쪽 오류의 stderr·rc, 최신 태그의 upstream 도 같다. upstream 별 결과만 tag·error 가 갈린다.
+/// null 은 None 으로 읽는다. 뒤쪽 오류의 stderr·rc 도 같다.
 #[test]
 fn documents_fail_when_an_always_sent_key_is_missing() {
     let read = serde_json::from_value::<StatusDocument>(document_with_parent_and_remote()).expect("null 칸");
@@ -216,14 +200,6 @@ fn documents_fail_when_an_always_sent_key_is_missing() {
         let failure = serde_json::from_value::<BridgeError>(missing).expect_err(key);
         assert!(failure.to_string().contains(&format!("missing field `{key}`")), "{key}: {failure}");
     }
-
-    let tags = |project: serde_json::Value| json!({"projects": {"/p": project},
-                                                  "upstreams": {"/u": {"tag": "v1"}, "/w": {"error": error}}});
-    let read = serde_json::from_value::<TagsResponse>(tags(json!({"upstream": null}))).expect("upstream null");
-    assert_eq!((read.projects["/p"].upstream.clone(), read.upstreams["/u"].error.clone(), read.upstreams["/w"].tag.clone()),
-               (None, None, None));
-    let failure = serde_json::from_value::<TagsResponse>(tags(json!({}))).expect_err("upstream 키 없음");
-    assert!(failure.to_string().contains("missing field `upstream`"), "{failure}");
 }
 
 /// 시험 홈의 readonly 슬롯 행(엔진 응답 그대로) — 옛 기준 기록이라 갈라진 커밋이 없어 `parent.fork` 가 null 이다.

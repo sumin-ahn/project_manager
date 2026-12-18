@@ -38,7 +38,7 @@ pub use app::{App, AppView};
 pub use adapter_matrix::AdapterMatrix;
 pub use adapter_section::AdapterSection;
 pub use app_bridge::{AppBridge, AppCalls, Subscription};
-pub use command_output::CommandOutput;
+pub use command_output::{CommandOutput, ReceivedOutput};
 pub use config_tab::ConfigTab;
 pub use confirm_dialog::ConfirmDialog;
 pub use header::Header;

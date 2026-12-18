@@ -7,13 +7,13 @@ use crate::home::{checked_home_pm, launch_failure, resolve_home, PM_HOME_MARKER}
 use crate::run_rules::checked_argv;
 use pm_infra::conf_store;
 use pm_infra::paths::display;
-use pm_infra::process::{child_env_of, child_path, run_captured, CaptureError, ExecSearch, LaunchError, SpawnSpec, SystemClock,
+use pm_infra::process::{child_env_of, child_path, DrainError, ExecSearch, LaunchError, ProcessTree, SpawnSpec, SystemClock, WatchedProcess,
                         KILL_GRACE};
 use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, STATUS_SCHEMA};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 뿌리 인자 — 그 홈을 가리킨다(값은 다음 토큰).
 const HOME_FLAG: &str = "--home";
@@ -25,6 +25,8 @@ const PATHEXT_VARIABLE: &str = "PATHEXT";
 /// 엔진 문서의 판 칸과, 칸이 없을 때의 글.
 const SCHEMA_KEY: &str = "schema";
 const NO_SCHEMA: &str = "없음";
+/// 끝났는지 다시 보는 간격.
+const FINISH_POLL: Duration = Duration::from_millis(10);
 
 /// 끝난 홈의 pm 하나의 종료 코드와 두 흐름 글(UTF-8 손실 풀기, 줄 끝은 `\n`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,37 +36,71 @@ pub(crate) struct Completed {
     pub stderr: String,
 }
 
-/// 받은 바이트를 글로 — 못 읽는 바이트는 U+FFFD, `\r\n`·`\r` 은 `\n`(Python `text=True, errors="replace"`).
-fn decoded(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.into_owned() }
+/// 받은 글의 줄 끝을 `\n` 으로 — `\r\n`·`\r` 은 `\n`(Python `text=True`). 못 읽는 바이트는 받을 때 U+FFFD 가 됐다.
+fn unix_lines(text: String) -> String {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text }
 }
 
-/// 그 홈의 pm 을 한 번 부른다 — 종료 코드는 판정하지 않고 돌려준다. 홈의 pm 이 없으면 띄우기 전에 F22, 띄우기 실패는 F29,
-/// 시간 상한을 넘기면 프로세스 묶음째 끊고 F28.
+/// 그 홈의 pm 을 한 번 부른다 — 종료 코드는 판정하지 않고 돌려준다. 홈의 pm 이 없으면 띄우기 전에 F22.
 pub(crate) fn run_pm(backend: &Backend, home: &Path, args: &[&str], timeout: Duration) -> Result<Completed, Failure> {
     let pm = checked_home_pm(home)?;
-    let home_text = display(home);
-    let mut argv = vec![display(&pm), HOME_FLAG.to_string(), home_text];
+    run_engine(backend, &pm, home, home, args, timeout)
+}
+
+/// 실행 파일 `pm` 을 `--home <home> <args…>` 로, 작업 폴더 `cwd` 에서 셸 없이 한 번 부른다. 띄우기 실패는 F29, 시간 상한을 넘기면
+/// 프로세스 묶음째 끊고 F28 이며 그때까지 받은 표준 출력과 표준 오류를 그 차례로 이어 오류의 `stderr` 칸에 싣는다.
+pub(crate) fn run_engine(backend: &Backend, pm: &Path, home: &Path, cwd: &Path, args: &[&str], timeout: Duration)
+    -> Result<Completed, Failure> {
+    let mut argv = vec![display(pm), HOME_FLAG.to_string(), display(home)];
     argv.extend(args.iter().map(|arg| arg.to_string()));
-    let pathext = backend.env.get(PATHEXT_VARIABLE).map_err(|error| launch_failure(&pm, error.detail))?;
+    let pathext = backend.env.get(PATHEXT_VARIABLE).map_err(|error| launch_failure(pm, error.detail))?;
     let env = child_env_of(&backend.env);
-    let spec = SpawnSpec { argv, cwd: Some(home.to_path_buf()), env, stdin: None, grace: KILL_GRACE };
-    let search = ExecSearch { path: child_path(&spec.env), pathext, base: home };
-    match run_captured(&spec, &search, timeout, Arc::new(SystemClock), None) {
-        Ok(captured) => Ok(Completed {
-            rc: captured.returncode,
-            stdout: decoded(&captured.stdout),
-            stderr: decoded(&captured.stderr),
-        }),
-        Err(CaptureError::TimedOut) => Err(Failure::new(
-            ErrorKind::Timeout,
-            format!("{}초 안에 응답이 없다: {}", timeout.as_secs_f64(), spec.argv.join(" ")),
-        )),
-        Err(CaptureError::Launch(LaunchError::NotFound { .. })) => Err(launch_failure(&pm, NOT_EXECUTABLE)),
-        Err(CaptureError::Launch(error)) => Err(launch_failure(&pm, error)),
-        Err(CaptureError::Io(reason) | CaptureError::Cleanup(reason)) => Err(launch_failure(&pm, reason)),
-        Err(CaptureError::Interrupted) => Err(launch_failure(&pm, pm_infra::process::INTERRUPTED_TYPE_NAME)),
+    let spec = SpawnSpec { argv, cwd: Some(cwd.to_path_buf()), env, stdin: None, grace: KILL_GRACE };
+    let search = ExecSearch { path: child_path(&spec.env), pathext, base: cwd };
+    let mut tree = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).map_err(|error| match error {
+        LaunchError::NotFound { .. } => launch_failure(pm, NOT_EXECUTABLE),
+        error => launch_failure(pm, error),
+    })?;
+    let started = Instant::now();
+    loop {
+        match tree.finished() {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(reason) => return Err(stopped(&mut tree, pm, launch_failure(pm, reason))),
+        }
+        if started.elapsed() >= timeout {
+            let timed_out = Failure::new(
+                ErrorKind::Timeout,
+                format!("{}초 안에 응답이 없다: {}", timeout.as_secs_f64(), spec.argv.join(" ")),
+            );
+            return Err(stopped(&mut tree, pm, timed_out));
+        }
+        std::thread::sleep(FINISH_POLL);
+    }
+    let (stdout, stderr) = tree.drain(KILL_GRACE.as_secs_f64()).map_err(|error| match error {
+        DrainError::TimedOut => launch_failure(pm, "끝난 자식의 파이프를 거두지 못했다"),
+        DrainError::Status(reason) => launch_failure(pm, reason),
+    })?;
+    let rc = tree.returncode().ok_or_else(|| launch_failure(pm, "끝난 자식의 종료 코드를 읽지 못했다"))?;
+    Ok(Completed { rc, stdout: unix_lines(stdout), stderr: unix_lines(stderr) })
+}
+
+/// 끝나지 않은 자식을 묶음째 끊고 그때까지 받은 출력을 실패에 싣는다. 끊기가 실패하거나 끊은 뒤 파이프가 닫히지 않으면(묶음을
+/// 벗어난 자손이 쥠) 정리 실패(F29)이고, 그때까지 받은 출력은 그 실패의 `stderr` 칸에 싣는다.
+fn stopped(tree: &mut ProcessTree, pm: &Path, failure: Failure) -> Failure {
+    if let Err(reason) = tree.kill_tree() {
+        return launch_failure(pm, reason);
+    }
+    match tree.drain(KILL_GRACE.as_secs_f64()) {
+        Ok((stdout, stderr)) => Failure { stderr: unix_lines(stdout + &stderr), ..failure },
+        Err(error) => {
+            let reason = match error {
+                DrainError::TimedOut => format!("끊은 뒤 파이프가 {}초 안에 닫히지 않았다", KILL_GRACE.as_secs()),
+                DrainError::Status(reason) => reason,
+            };
+            let (stdout, stderr) = tree.partial_output();
+            Failure { stderr: unix_lines(stdout + &stderr), ..launch_failure(pm, reason) }
+        }
     }
 }
 
@@ -174,8 +210,8 @@ mod tests {
     }
 
     #[test]
-    fn output_is_lossy_utf8_with_unix_line_ends() {
-        assert_eq!(decoded(b"a\r\nb\rc\xffd"), "a\nb\nc\u{fffd}d");
+    fn output_line_ends_become_unix_line_ends() {
+        assert_eq!(unix_lines("a\r\nb\rc\u{fffd}d".to_string()), "a\nb\nc\u{fffd}d");
     }
 
     #[test]

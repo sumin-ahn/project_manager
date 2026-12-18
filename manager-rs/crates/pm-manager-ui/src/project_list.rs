@@ -6,8 +6,7 @@ use crate::error_detail;
 use crate::icons::{Plus, X};
 use crate::status_dot::StatusDot;
 use dioxus::prelude::*;
-use pm_manager_model::{latest_tag_of, project_dot, update_available, BridgeError, Dot, Entry, ErrorKind, Project,
-                       StatusRow, TagsResponse};
+use pm_manager_model::{project_dot, BridgeError, Dot, Entry, ErrorKind, Project, StatusRow};
 use std::collections::HashMap;
 
 const HEAD_BUTTON: &str = "rounded border border-slate-200 px-1 text-[11px] hover:bg-slate-100";
@@ -21,7 +20,7 @@ fn badge_text(error: &BridgeError) -> &'static str {
 }
 
 #[component]
-pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: Option<TagsResponse>,
+pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>,
                    selected: Option<String>, list_error: Option<BridgeError>,
                    on_select: EventHandler<String>, on_open_matrix: EventHandler<()>, on_new: EventHandler<()>,
                    on_add: EventHandler<()>, on_remove: EventHandler<String>) -> Element {
@@ -46,7 +45,6 @@ pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: 
                     ProjectRow {
                         key: "{project.path}",
                         entry: light.get(&project.path).cloned(),
-                        latest: latest_tag_of(tags.as_ref(), &project.path),
                         selected: selected.as_deref() == Some(project.path.as_str()),
                         project: project.clone(),
                         on_select,
@@ -59,7 +57,7 @@ pub fn ProjectList(projects: Vec<Project>, light: HashMap<String, Entry>, tags: 
 }
 
 #[component]
-fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, selected: bool,
+fn ProjectRow(project: Project, entry: Option<Entry>, selected: bool,
               on_select: EventHandler<String>, on_remove: EventHandler<String>) -> Element {
     let document = entry.as_ref().and_then(|last| last.status.as_ref());
     let (dot, label) = match document {
@@ -72,7 +70,6 @@ fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, se
         None => (Dot::Gray, "현황 없음".to_string()),
     };
     let engine_rev = document.map(|document| document.engine_rev.clone());
-    let update = update_available(engine_rev.as_deref(), latest.as_deref());
     let error = entry.as_ref().and_then(|last| last.error.clone());
     let path = project.path.clone();
     let removed = project.path.clone();
@@ -88,9 +85,6 @@ fn ProjectRow(project: Project, entry: Option<Entry>, latest: Option<String>, se
                     div { class: "flex items-center gap-1",
                         span { class: "font-mono text-[11px] text-slate-600",
                             {engine_rev.unwrap_or_else(|| "알 수 없음".to_string())}
-                        }
-                        if update {
-                            span { class: "rounded bg-amber-100 px-1 text-[11px] text-amber-700", "갱신 있음 ↑" }
                         }
                         if let Some(error) = error {
                             span { role: "alert", title: error_detail(&error),

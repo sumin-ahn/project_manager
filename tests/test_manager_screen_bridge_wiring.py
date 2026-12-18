@@ -21,7 +21,8 @@ MODEL_API = REPO / "manager-rs" / "crates" / "pm-manager-model" / "src" / "api.r
 # 창 주입 연결의 흔적 — 한 자리라도 남으면 데이터 경로가 둘이 된다.
 INJECTION_MARKERS = ("pywebview", "pywebviewBridge", "pywebviewready")
 # 파이썬이 내지만 화면이 부르지 않는 이름.
-NOT_CALLED = {"upstream_show"}
+# latest_tags: 화면의 "갱신 있음" 표시는 엔진 출력이 생길 때 되살린다(그때까지 화면이 부르지 않는다).
+NOT_CALLED = {"upstream_show", "latest_tags"}
 
 
 def _screen_sources() -> list[Path]:
@@ -64,7 +65,7 @@ def test_the_screen_names_are_the_python_bridge_names_measured_in_one_run():
     python_names = set(api_names(Api(folder_picker=lambda: None)))
     screen_names = _screen_call_names()
 
-    assert len(screen_names) == len(set(screen_names)) == 20
+    assert len(screen_names) == len(set(screen_names)) == 19
     assert set(screen_names) <= python_names, sorted(set(screen_names) - python_names)
     assert python_names - set(screen_names) == NOT_CALLED
     assert len(python_names) == 21

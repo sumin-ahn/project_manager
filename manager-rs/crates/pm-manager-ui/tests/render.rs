@@ -6,7 +6,7 @@
 use dioxus::prelude::*;
 use pm_manager_model::{BridgeError, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{AppBridge, AppCalls, ConfigTab, ConfirmDialog, NewProjectDialog, ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls,
+use pm_manager_ui::{AppBridge, AppCalls, ConfigTab, ConfirmDialog, NewProjectDialog, ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
 use serde_json::{json, Map, Value};
@@ -435,7 +435,7 @@ fn conf_values(pairs: &[(&str, &str)]) -> ConfValues {
 }
 
 fn demo_values() -> ConfValues {
-    conf_values(&[("runtime.py", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"),
+    conf_values(&[("qa.live.cmd", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"),
                   ("nope.nope", "1"), ("upstream.path", "/projects/framework"), ("delegate.developer.harness", "claude")])
 }
 
@@ -506,14 +506,14 @@ fn settings_tab_with(conf: ConfSection, values: ConfValues, show_unset: bool, ad
 /// 키 + 어댑터 파일이고 배지 수가 붙는다. 배너는 넷을 세고 모름을 말한다. 필수 누락 행에 표시가 선다.
 #[test]
 fn first_view_is_the_first_marked_group_with_nav_marks_and_banner() {
-    let html = settings_tab(settings_conf(&["runtime.py"], Value::Null), demo_values(), false);
+    let html = settings_tab(settings_conf(&["qa.live.cmd"], Value::Null), demo_values(), false);
     let nav = text(&element(&html, "settings-nav").expect("settings-nav"));
     assert_eq!(nav, "프로젝트 정보실행·테스트1사용자업데이트컨텍스트 한도도구별 설정작업 위임교차 검토그 밖의 키2어댑터 파일");
     assert_eq!(text(&element(&html, "nav-marks-runtime").expect("배지 수")), "1");
     assert!(element(&html, "nav-marks-ctx").is_none());
-    assert!(element(&html, "group-runtime").is_some() && element(&html, "conf-runtime.py").is_some(), "{html}");
+    assert!(element(&html, "group-runtime").is_some() && element(&html, "conf-qa.live.cmd").is_some(), "{html}");
     assert!(element(&html, "conf-ctx.checkpoint_at_pct").is_none());
-    assert!(text(&element(&html, "conf-runtime.py").expect("runtime.py")).contains("! 필수 누락"));
+    assert!(text(&element(&html, "conf-qa.live.cmd").expect("qa.live.cmd")).contains("! 필수 누락"));
     assert_eq!(text(&element(&html, "settings-banner").expect("배너")),
                "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 모름");
     assert!(element(&html, "settings-command").is_none() && !html.contains(r#"role="alert""#));
@@ -534,8 +534,8 @@ fn extra_keys_show_legacy_and_unknown_marks() {
 /// SettingsTab 14·22 — 행은 키 문자열을 글자로 세우지 않고(설명 줄 툴팁에만), 새 키 칸은 runtime 절 하나에만 군 이름과 선다.
 #[test]
 fn rows_hide_key_strings_and_one_free_input_stands_in_runtime() {
-    let html = settings_tab(settings_conf(&["runtime.py"], Value::Null), demo_values(), true);
-    for key in ["runtime.py", "qa.platforms"] {
+    let html = settings_tab(settings_conf(&["qa.live.cmd"], Value::Null), demo_values(), true);
+    for key in ["qa.live.cmd", "qa.platforms"] {
         let row = element(&html, &format!("conf-{key}")).expect(key);
         assert!(!text(&row).contains(key), "{key}: {row}");
         assert!(row.contains(&format!(r#"title="{key}""#)), "{key}: {row}");
@@ -592,47 +592,61 @@ fn question_mode_prefills_recommended_and_titles_by_label() {
 // ── 갱신 탭과 어댑터 절 (UI-5) ──────────────────────────────────────────
 
 #[component]
-fn UpdateIn(light: Option<Entry>, latest: Option<String>, adapter_conf: Option<ConfSection>) -> Element {
+fn UpdateIn(light: Option<Entry>, adapter_conf: Option<ConfSection>) -> Element {
     let bridge = use_hook(still_update_bridge);
-    rsx! { UpdateTab { light, latest, adapter_conf, bridge, on_applied: no_reload } }
+    rsx! { UpdateTab { light, adapter_conf, bridge, on_applied: no_reload } }
 }
 
-fn update_tab(latest: Option<&str>, adapter_conf: Option<ConfSection>) -> String {
-    in_run(rsx! { UpdateIn { light: entry(fixture()), latest: latest.map(str::to_string), adapter_conf } })
+fn update_tab(adapter_conf: Option<ConfSection>) -> String {
+    in_run(rsx! { UpdateIn { light: entry(fixture()), adapter_conf } })
 }
 
-/// UpdateTab 2·3 — 최신 태그가 높으면 "갱신 있음 ↑", 같으면 "최신", 모르면 배지가 없고 "최신 태그 모름" 이 선다.
+/// 갱신 탭 머리는 그 홈의 엔진 판만 보인다 — 최신 태그를 고르는 엔진 호출이 없어 비교 배지·최신 태그 칸이 없다(T-1158).
 #[test]
-fn update_badge_tells_update_latest_or_nothing() {
-    let newer = update_tab(Some("v2.0.0"), None);
-    assert_eq!(text(&element(&newer, "update-badge").expect("배지")), "갱신 있음 ↑");
-    let same = update_tab(Some("v1.7.13"), None);
-    assert_eq!(text(&element(&same, "update-badge").expect("배지")), "최신");
-    let unknown = update_tab(None, None);
-    assert!(element(&unknown, "update-badge").is_none());
-    assert!(text(&element(&unknown, "UpdateTab").expect("갱신 탭")).contains("v1.7.13↔최신 태그 모름"), "{unknown}");
+fn update_tab_shows_the_engine_version_without_a_latest_tag() {
+    let html = update_tab(None);
+    let tab = text(&element(&html, "UpdateTab").expect("갱신 탭"));
+    assert!(tab.starts_with(&fixture().engine_rev), "{tab}");
+    assert!(element(&html, "update-badge").is_none(), "{html}");
+    for gone in ["↔", "최신 태그", "갱신 있음"] {
+        assert!(!html.contains(gone), "{gone}: {html}");
+    }
+}
+
+/// 시간 상한에 걸린 호출의 받은 출력(오류의 `stderr` 칸)은 시간 초과일 때만 실패 글 아래에 보인다(T-1158 P-7).
+#[test]
+fn received_output_shows_only_for_a_timeout_that_received_something() {
+    let failure = |kind: &str, stderr: &str| BridgeError { kind: kind.to_string(), message: "글".to_string(),
+                                                           stderr: stderr.to_string(), rc: None };
+    let shown = dioxus_ssr::render_element(rsx! { ReceivedOutput { failure: failure("timeout", "받기: 1/3\n") } });
+    let received = text(&element(&shown, "received-output").expect("받은 출력"));
+    assert!(received.starts_with("끊기 전까지 받은 출력") && received.contains("받기: 1/3"), "{received}");
+    for (kind, stderr) in [("timeout", ""), ("engine", "표준 오류"), ("spawn", "x")] {
+        let html = dioxus_ssr::render_element(rsx! { ReceivedOutput { failure: failure(kind, stderr) } });
+        assert!(element(&html, "received-output").is_none(), "{kind}: {html}");
+    }
 }
 
 /// UpdateTab 4 — "갱신하면 필요한 설정" 줄은 어댑터 절이 받아 온 판정이 목록일 때만 선다(가벼운 절의 목록은 보지 않는다).
 #[test]
 fn missing_for_latest_line_comes_only_from_the_adapter_reply() {
     assert_eq!(fixture().conf.missing_for_latest, Some(Vec::new()));
-    let without = update_tab(Some("v2.0.0"), None);
+    let without = update_tab(None);
     assert!(element(&without, "missing-for-latest").is_none() && element(&without, "update-preview").is_some());
-    let loaded = update_tab(Some("v2.0.0"), Some(settings_conf(&[], json!(["qa.platforms"]))));
+    let loaded = update_tab(Some(settings_conf(&[], json!(["qa.platforms"]))));
     assert_eq!(text(&element(&loaded, "missing-for-latest").expect("줄")), "갱신하면 필요한 설정 1");
-    let unknown = update_tab(Some("v2.0.0"), Some(settings_conf(&[], Value::Null)));
+    let unknown = update_tab(Some(settings_conf(&[], Value::Null)));
     assert!(element(&unknown, "missing-for-latest").is_none() && element(&unknown, "update-apply").is_some());
 }
 
 /// 진행 중인 세션 수 글은 세션이 있을 때만 [적용] 옆에 선다(시험 자료는 열린 기록 둘).
 #[test]
 fn live_session_count_shows_only_while_sessions_run() {
-    let busy = update_tab(Some("v2.0.0"), None);
+    let busy = update_tab(None);
     assert!(text(&element(&busy, "UpdateTab").expect("갱신 탭")).contains("적용진행 중인 세션 2"), "{busy}");
     let mut document = fixture();
     document.slots.retain(|row| !row.alive);
-    let quiet = in_run(rsx! { UpdateIn { light: entry(document), latest: Some("v2.0.0".to_string()), adapter_conf: None } });
+    let quiet = in_run(rsx! { UpdateIn { light: entry(document), adapter_conf: None } });
     assert!(element(&quiet, "update-apply").is_some() && !quiet.contains("진행 중인 세션"), "{quiet}");
 }
 
@@ -640,7 +654,7 @@ fn live_session_count_shows_only_while_sessions_run() {
 #[test]
 fn update_tab_without_project_has_no_buttons() {
     let html = dioxus_ssr::render_element(rsx! {
-        ProjectRunProvider { run: None, UpdateIn { light: None, latest: None, adapter_conf: None } }
+        ProjectRunProvider { run: None, UpdateIn { light: None, adapter_conf: None } }
     });
     assert_eq!(text(&element(&html, "UpdateTab").expect("갱신 탭")), "프로젝트를 고르면 갱신 상태가 온다");
     assert!(element(&html, "update-apply").is_none() && element(&html, "update-preview").is_none());
@@ -649,13 +663,13 @@ fn update_tab_without_project_has_no_buttons() {
 /// 설정 탭의 다섯 번째 목록은 어댑터 절이 받아 온 판정으로 바뀐다 — 가벼운 절의 null(모름)을 목록이 덮고 행 표시가 선다.
 #[test]
 fn settings_banner_takes_the_fifth_list_from_the_adapter_reply() {
-    let before = settings_tab(settings_conf(&["runtime.py"], Value::Null), demo_values(), false);
+    let before = settings_tab(settings_conf(&["qa.live.cmd"], Value::Null), demo_values(), false);
     assert!(text(&element(&before, "settings-banner").expect("배너")).ends_with("갱신하면 필요 모름"));
-    let after = settings_tab_with(settings_conf(&["runtime.py"], Value::Null), demo_values(), false,
-                                  Some(settings_conf(&[], json!(["runtime.py"]))));
+    let after = settings_tab_with(settings_conf(&["qa.live.cmd"], Value::Null), demo_values(), false,
+                                  Some(settings_conf(&[], json!(["qa.live.cmd"]))));
     assert_eq!(text(&element(&after, "settings-banner").expect("배너")),
                "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
-    assert!(text(&element(&after, "conf-runtime.py").expect("행")).contains("갱신하면 필요"), "{after}");
+    assert!(text(&element(&after, "conf-qa.live.cmd").expect("행")).contains("갱신하면 필요"), "{after}");
 }
 
 // ── 새 프로젝트 대화와 확인 대화 (T-1112) ──
@@ -667,7 +681,6 @@ fn still_app_bridge() -> AppBridge {
         add_project: Box::new(|_| panic!("그리기 시험은 등록하지 않는다")),
         remove_project: Box::new(|_| panic!("그리기 시험은 해제하지 않는다")),
         status: Box::new(|_, _, _, _| panic!("그리기 시험은 현황을 부르지 않는다")),
-        latest_tags: Box::new(|| panic!("그리기 시험은 태그를 부르지 않는다")),
         conf_keys: Box::new(|_| panic!("그리기 시험은 설정을 부르지 않는다")),
         conf_values: Box::new(|_| panic!("그리기 시험은 설정을 부르지 않는다")),
         apply_defaults: Box::new(|| Box::pin(futures::future::pending())),
@@ -686,7 +699,7 @@ fn NewProjectIn() -> Element {
     rsx! { NewProjectDialog { bridge, on_close: move |_| {}, on_applied: move |_: String| {} } }
 }
 
-/// NewProjectDialog 첫 그림 — 제목·닫기 이름표·`(고르지 않음)`·[폴더 선택]·이름표 다섯·안내 글이 React 와 같고, 폴더를 고르기 전에는
+/// NewProjectDialog 첫 그림 — 제목·닫기 이름표·`(고르지 않음)`·[폴더 선택]·이름표 넷이 React 와 같고, 폴더를 고르기 전에는
 /// [적용] 이 꺼져 있다. 기본값이 오기 전이라 하네스 라디오와 경고·로그·확인 대화는 없다.
 #[test]
 fn new_project_first_render_matches_react() {
@@ -695,11 +708,11 @@ fn new_project_first_render_matches_react() {
     assert!(dialog.contains("<h2 class=\"font-medium\">새 프로젝트 적용</h2>"), "{dialog}");
     assert!(dialog.contains(r#"aria-label="새 프로젝트 닫기""#), "{dialog}");
     assert_eq!(text(&element(&html, "new-dest").expect("폴더 칸")), "(고르지 않음)");
-    assert_eq!(text(&dialog), "새 프로젝트 적용폴더(고르지 않음)폴더 선택하네스이름prefixareaownerupstream\
-                               upstream 은 이 관리자가 만들어진 자리에서 온다 — 사내 미러를 쓰면 여기서 바꾼다.적용");
-    for label in ["이름", "prefix", "area", "owner", "upstream"] {
+    assert_eq!(text(&dialog), "새 프로젝트 적용폴더(고르지 않음)폴더 선택하네스이름prefixareaowner적용");
+    for label in ["이름", "prefix", "area", "owner"] {
         assert!(dialog.contains(&format!(r#"aria-label="{label}""#)), "{label}");
     }
+    assert!(!dialog.contains("upstream"), "{dialog}");
     let apply = element(&html, "new-apply").expect("적용 단추");
     assert!(has_attribute(&apply, "disabled") && text(&apply) == "적용", "{apply}");
     assert!(!dialog.contains(r#"type="radio""#) && !dialog.contains("role=\"alert\""), "{dialog}");
@@ -733,7 +746,7 @@ fn ListWithRowError(kind: String) -> Element {
     let light = std::collections::HashMap::from([(DEMO.to_string(), Entry { error: Some(error), ..Default::default() })]);
     let projects = vec![Project { path: DEMO.to_string(), name: "demo".to_string() }];
     rsx! {
-        ProjectList { projects, light, tags: None, selected: None, list_error: None, on_select: move |_: String| {},
+        ProjectList { projects, light, selected: None, list_error: None, on_select: move |_: String| {},
                       on_open_matrix: move |_| {}, on_new: move |_| {}, on_add: move |_| {}, on_remove: move |_: String| {} }
     }
 }

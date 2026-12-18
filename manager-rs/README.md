@@ -19,7 +19,9 @@
 `--locked` 를 준다. 상태 점 판정표(`crates/pm-manager-model/src/status-dots.json`)와 설정 행 규칙표
 (`crates/pm-manager-model/src/settings-rows.json`)는 모델 crate 가 `include_str!` 로 읽고, Python 시험(`tests/`)이 같은
 파일을 읽는다. 시험 자료(`crates/pm-manager-model/tests/fixtures/status.sample.json`, `conf-keys.sample.json`)는 모델·화면
-시험과 Python 시험이 함께 읽는다. Tailwind 설정(`crates/pm-manager-ui/tailwind.config.js`, 대상은 그 crate 의 `src/**/*.rs`)과
+시험이 읽고, 실제 엔진 산출과의 대조는 뒤쪽의 실제 pm 맞대기 시험(`crates/pm-manager-backend/tests/real_pm.rs`, `#[ignore]`,
+시험 전용 환경 변수 `PM_BIN` 에 뿌리 작업공간이 빌드한 `pm` 을 준다)이 한다. 키 표 시험 자료는 그 `pm` 의 `local-conf --keys --json`
+산출을 두 칸 들여쓰기로 저장한 것이다. Tailwind 설정(`crates/pm-manager-ui/tailwind.config.js`, 대상은 그 crate 의 `src/**/*.rs`)과
 전역 CSS(`crates/pm-manager-ui/global.css`)는 화면 crate 에 있고, 아이콘은 `manager/assets/` 를 읽기만 한다(화면은 `icon.svg`,
 창 crate 는 `icon-256.png`·`icon.ico`). 창 아이콘은 `icon.ico` 의 64×64 그림을 푼 RGBA 바이트(`crates/pm-manager/assets/icon-64.rgba`)다.
 

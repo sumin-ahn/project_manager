@@ -1,6 +1,6 @@
 //! 뒤쪽 호출 이름·인자와 응답 자료형 (`api.ts`). 화면이 쓰는 필드만 두고 모르는 필드는 무시한다.
 //! 뒤쪽·엔진이 값이 없어도 null 로 늘 싣는 칸은 `Option::deserialize` 로 읽는다 — null 은 None 이고 키가 빠지면 읽기가
-//! 실패한다(serde 는 그냥 둔 `Option` 칸의 빠진 키를 None 으로 채운다). 키가 실제로 빠지는 칸(`UpstreamTag`)만 그냥 둔다.
+//! 실패한다(serde 는 그냥 둔 `Option` 칸의 빠진 키를 None 으로 채운다). 키가 실제로 빠지는 칸(`ConfFetch`)만 그냥 둔다.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -220,25 +220,6 @@ pub struct CommandResult {
     pub rc: i64,
     pub stdout: String,
     pub stderr: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ProjectUpstream {
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub upstream: Option<String>,
-}
-
-/// upstream 하나의 조회 결과 — 뒤쪽은 `{"tag": …}` 또는 `{"error": {…}}` 하나만 싣는다(다른 키는 빠진다).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct UpstreamTag {
-    pub tag: Option<String>,
-    pub error: Option<BridgeError>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct TagsResponse {
-    pub projects: BTreeMap<String, ProjectUpstream>,
-    pub upstreams: BTreeMap<String, UpstreamTag>,
 }
 
 /// 설정 완전성 다섯 목록과 압축 한도 기록 (`api.ts` 의 `ConfSection`). `missing_for_latest` 는 소스가 해소된 조회에서만 목록이고
@@ -644,11 +625,10 @@ impl Edits {
     }
 }
 
-/// 새 프로젝트 대화가 미리 채울 값 (`apply_defaults`) — 하네스 이름 목록과 빌드 각인 upstream(없으면 빈 글).
+/// 새 프로젝트 대화가 미리 채울 값 (`apply_defaults`) — 하네스 이름 목록.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ApplyDefaults {
     pub harnesses: Vec<String>,
-    pub upstream: String,
 }
 
 /// 새 프로젝트 적용의 단계 하나 — 이름은 import·init·register 이고 rc·출력은 엔진 원문이다(등록 단계는 관리자가 낸 한 줄).
@@ -669,7 +649,7 @@ pub struct ApplyResult {
     pub path: Option<String>,
 }
 
-/// 적용 거부·실패 — 부르기 전 거부(폴더 없음, 승인 값 불일치, 빈 upstream)는 `steps` 키가 없고, 띄우기 실패·시간 초과는
+/// 적용 거부·실패 — 부르기 전 거부(폴더 없음, 승인 값 불일치)는 `steps` 키가 없고, 띄우기 실패·시간 초과는
 /// 그때까지의 단계를 싣는다.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ApplyFailure {
@@ -702,7 +682,7 @@ pub struct PickedFolder {
     pub path: Option<String>,
 }
 
-/// 새 프로젝트 적용의 인자 여덟 (`apply_new`). `prefix_ack` 는 확인 대화가 돌려준 값이다(prefix 가 없으면 빈 글).
+/// 새 프로젝트 적용의 인자 일곱 (`apply_new`). `prefix_ack` 는 확인 대화가 돌려준 값이다(prefix 가 없으면 빈 글).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewProject {
     pub dest: String,
@@ -711,7 +691,6 @@ pub struct NewProject {
     pub prefix: String,
     pub area: String,
     pub owner: String,
-    pub upstream: String,
     pub prefix_ack: String,
 }
 
@@ -720,7 +699,6 @@ pub struct NewProject {
 pub enum Call {
     ListProjects,
     Status { path: String, with_board: bool, with_adapters: bool, with_remote: bool },
-    LatestTags,
     /// 그 사본의 `pm-config <argv…>` 한 번 (현황 탭 행 동작, 구성 탭).
     Run { path: String, argv: Vec<String> },
     /// 그 사본의 키 레지스트리 (`local_conf.py --keys --json`).
@@ -733,11 +711,11 @@ pub enum Call {
     ConfReset { path: String, key: String },
     /// 그 하네스의 모델 목록 (`pm-config delegate models --harness <h> --json`).
     DelegateModels { path: String, harness: String },
-    /// 원본 위치 전환 (`pm-config upstream set <값>`, 받아올 수 있는지는 사본이 확인한다).
+    /// 원본 위치 전환 (`pm config upstream set -- <값>`, 값 판정과 받아올 수 있는지는 그 홈의 pm 이 한다).
     UpstreamSet { path: String, value: String },
-    /// 번들 갱신기의 미리 보기 (`pm_update.py --into <사본> --dry-run`).
+    /// 그 홈의 갱신 미리 보기 (`pm update --dry-run`).
     UpdatePreview { path: String },
-    /// 번들 갱신기로 갱신한 뒤 사본 자신의 `pm-config update` 로 확인한다.
+    /// 그 홈의 갱신 (`pm update` 한 번).
     UpdateApply { path: String },
     /// 어댑터 파일 판정과 같은 호출의 설정 판정 (`status --json --with-adapters`).
     Adapters { path: String },
@@ -753,7 +731,7 @@ pub enum Call {
     PickFolder,
     /// 새 프로젝트 대화의 기본값.
     ApplyDefaults,
-    /// 새 프로젝트 적용 — `pm_import.py --new` → `pm-config init` → 등록.
+    /// 새 프로젝트 적용 — 관리자 옆 pm 의 `import --new` → 새 홈 pm 의 `config init` → 등록.
     ApplyNew(NewProject),
 }
 
@@ -762,7 +740,6 @@ impl Call {
         match self {
             Call::ListProjects => "list_projects",
             Call::Status { .. } => "status",
-            Call::LatestTags => "latest_tags",
             Call::Run { .. } => "run",
             Call::ConfKeys { .. } => "conf_keys",
             Call::ConfValues { .. } => "conf_values",
@@ -787,12 +764,12 @@ impl Call {
     /// `[path, {키: 값 또는 null}]`(키 순서는 고친 순서), 나머지 설정 호출은 `[path, 글 하나]` 또는 `[path]` 다.
     pub fn args(&self) -> Value {
         match self {
-            Call::ListProjects | Call::LatestTags | Call::AdapterMatrix | Call::PickFolder | Call::ApplyDefaults => {
+            Call::ListProjects | Call::AdapterMatrix | Call::PickFolder | Call::ApplyDefaults => {
                 Value::Array(Vec::new())
             }
             Call::AddProject { path } | Call::RemoveProject { path } => serde_json::json!([path]),
             Call::ApplyNew(new) => serde_json::json!([new.dest, new.harness, new.name, new.prefix, new.area, new.owner,
-                                                      new.upstream, new.prefix_ack]),
+                                                      new.prefix_ack]),
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }

@@ -5,7 +5,7 @@
 use crate::browser_env;
 use pm_manager_model::{AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyReply, ApplyResult, BridgeError,
                        Call, CommandResult, ErrorKind, ConfKeysDocument, ConfSaveResult, ConfValuesDocument, DelegateModelsDocument, Edits,
-                       NewProject, PickedFolder, ProjectsResponse, Reply, StatusDocument, TagsResponse};
+                       NewProject, PickedFolder, ProjectsResponse, Reply, StatusDocument};
 use serde::de::DeserializeOwned;
 
 /// 창이 자기를 밝히는 표시 — 창이 여는 주소의 질의 하나다(그 밖의 손님은 브라우저다).
@@ -63,9 +63,6 @@ pub async fn status(path: String, with_board: bool, with_adapters: bool, with_re
     call(Call::Status { path, with_board, with_adapters, with_remote }).await
 }
 
-pub async fn latest_tags() -> Result<TagsResponse, BridgeError> {
-    call(Call::LatestTags).await
-}
 
 pub async fn run(path: String, argv: Vec<String>) -> Result<CommandResult, BridgeError> {
     call(Call::Run { path, argv }).await

@@ -81,6 +81,11 @@ pub fn fake_pm() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_pm-manager-fake-pm"))
 }
 
+/// 시험 서버의 관리자 옆 pm 자리(시험 폴더의 `manager/`). 새 프로젝트 시험만 거기에 가짜 pm 을 둔다.
+pub fn manager_pm(root: &Path) -> PathBuf {
+    pm_manager_backend::pm_beside(&root.join("manager").join("pm-manager"))
+}
+
 pub fn home_pm(home: &Path) -> PathBuf {
     home.join(".project_manager").join("bin").join(format!("pm{}", std::env::consts::EXE_SUFFIX))
 }
@@ -185,6 +190,7 @@ impl TestServer {
             env: test_env(&root.0),
             limits,
             observer: None,
+            new_home_pm: manager_pm(&root.0),
         };
         let server = Server::start(options).expect("시험 서버");
         let port = server.port();

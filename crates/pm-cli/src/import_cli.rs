@@ -16,7 +16,6 @@ const NEW: &str = "new";
 const INTO: &str = "into";
 const HARNESS: &str = "harness";
 const WEIGHT: &str = "weight";
-const UPSTREAM: &str = "upstream";
 const NAME: &str = "name";
 const FILL: &str = "fill";
 const FILL_HARNESS: &str = "fill_harness";
@@ -39,7 +38,6 @@ pub struct ImportArgs {
     pub target: ImportTarget,
     pub harness: Option<Vec<&'static str>>,
     pub weight: Weight,
-    pub upstream: Option<String>,
     pub name: Option<String>,
     pub fill: FillMode,
     pub fill_harness: Option<&'static str>,
@@ -106,7 +104,6 @@ pub(crate) fn import_command() -> Command {
         .group(ArgGroup::new("target").args([NEW, INTO]).required(true).multiple(false))
         .arg(value(HARNESS, "harness", "HARNESS[,HARNESS...]|all").value_parser(QuietParser(harness_value)))
         .arg(value(WEIGHT, "weight", "WEIGHT").value_parser(WEIGHT_CHOICES).default_value(WEIGHT_CHOICES[0]))
-        .arg(value(UPSTREAM, "upstream", "UPSTREAM"))
         .arg(value(NAME, "name", "NAME"))
         .arg(value(FILL, "fill", "FILL").value_parser(FILL_CHOICES).default_value(FillMode::Manual.name()))
         .arg(value(FILL_HARNESS, "fill-harness", "FILL_HARNESS").value_parser(REGISTERED_HARNESSES))
@@ -139,7 +136,6 @@ pub(crate) fn parse_import(matches: &ArgMatches) -> ImportArgs {
         target,
         harness: matches.get_one::<Vec<&'static str>>(HARNESS).cloned(),
         weight,
-        upstream: text(matches, UPSTREAM),
         name: text(matches, NAME),
         fill,
         fill_harness: static_choice(matches, FILL_HARNESS, &REGISTERED_HARNESSES),
@@ -179,11 +175,11 @@ mod tests {
         assert_eq!(import(&["--into", "y", "--harness", "all"]).unwrap().harness, Some(REGISTERED_HARNESSES.to_vec()));
         let full = import(&[
             "--into", "y", "--weight", "lite", "--fill", "auto", "--fill-harness", "opencode", "--opencode-model", "o/m", "--name", "N",
-            "--upstream", "https://e.invalid/r.git", "--dry-run",
+            "--dry-run",
         ])
         .unwrap();
         assert_eq!((full.weight, full.fill, full.fill_harness, full.dry_run), (Weight::Lite, FillMode::Auto, Some("opencode"), true));
-        assert_eq!((full.opencode_model.as_deref(), full.name.as_deref(), full.upstream.is_some()), (Some("o/m"), Some("N"), true));
+        assert_eq!((full.opencode_model.as_deref(), full.name.as_deref()), (Some("o/m"), Some("N")));
         assert!(import(&["--new", "x", "--board-submodule", "--board-remote", "r"]).unwrap().board_submodule);
         for bad in [
             &[][..],

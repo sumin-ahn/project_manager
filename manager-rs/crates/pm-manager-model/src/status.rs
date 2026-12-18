@@ -1,6 +1,6 @@
-//! 상태 점·판 배지 판정 (`lib/status.ts`). 값은 전부 `status --json` 에서 오고 여기서 새로 계산하지 않는다.
+//! 상태 점 판정과 슬롯 요약 (`lib/status.ts`). 값은 전부 `status --json` 에서 오고 여기서 새로 계산하지 않는다.
 
-use crate::api::{SlotRow, TagsResponse, TaskRow};
+use crate::api::{SlotRow, TaskRow};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -139,31 +139,6 @@ pub fn project_dot(rows: &[&dyn StatusRow]) -> Dot {
     }
 }
 
-/// `^v\d+\.\d+\.\d+$` 의 숫자 셋.
-fn version_tuple(value: Option<&str>) -> Option<[u64; 3]> {
-    let mut parts = value?.strip_prefix('v')?.split('.');
-    let mut numbers = [0u64; 3];
-    for number in numbers.iter_mut() {
-        let part = parts.next()?;
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        *number = part.parse().ok()?;
-    }
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(numbers)
-}
-
-/// "갱신 있음 ↑" — 최신 태그가 이 사본의 엔진 rev 보다 높을 때만. 비교는 숫자 셋이다.
-pub fn update_available(engine_rev: Option<&str>, latest_tag: Option<&str>) -> bool {
-    match (version_tuple(engine_rev), version_tuple(latest_tag)) {
-        (Some(current), Some(latest)) => latest > current,
-        _ => false,
-    }
-}
-
 /// 슬롯 요약 한 줄 — "1 작업 중 · 2 아이들 · 1 readonly" 꼴. 처음 나온 순서를 지킨다.
 pub fn slot_summary(rows: &[SlotRow]) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -175,11 +150,4 @@ pub fn slot_summary(rows: &[SlotRow]) -> String {
         }
     }
     counts.iter().map(|(label, count)| format!("{count} {label}")).collect::<Vec<_>>().join(" · ")
-}
-
-/// 그 프로젝트의 upstream 에 해당하는 최신 태그(등록되지 않았거나 조회가 실패했으면 None).
-pub fn latest_tag_of(tags: Option<&TagsResponse>, path: &str) -> Option<String> {
-    let tags = tags?;
-    let upstream = tags.projects.get(path)?.upstream.as_deref().filter(|name| !name.is_empty())?;
-    tags.upstreams.get(upstream)?.tag.clone()
 }

@@ -2,6 +2,9 @@
 //! `BaseApi`). 실행 전 거절은 띄우는 프로세스 0개, 파일 쓰기 0이고, 응답은 언제나 JSON 객체 하나다.
 
 use crate::engine;
+use crate::new_project;
+use crate::settings_calls;
+use crate::update_calls;
 use crate::events::Events;
 use crate::failure::{io_text, reply, unresolvable, Failure};
 use crate::registry::{projects_json, Registry};
@@ -30,6 +33,8 @@ pub(crate) struct Backend {
     pub env: Env,
     pub limits: Limits,
     pub folder_picker: Option<Arc<dyn FolderPicker>>,
+    /// 새 프로젝트를 만드는 pm(관리자 옆).
+    pub new_home_pm: PathBuf,
     pub events: Events,
     /// 프로젝트 키 → 지금 도는 쓰기 이름.
     writes: Mutex<HashMap<String, &'static str>>,
@@ -56,9 +61,9 @@ impl Drop for WriteClaim<'_> {
 }
 
 impl Backend {
-    pub fn new(registry_file: Option<PathBuf>, env: Env, limits: Limits, folder_picker: Option<Arc<dyn FolderPicker>>)
-        -> Backend {
-        Backend { registry_file, env, limits, folder_picker, events: Events::new(), writes: Mutex::new(HashMap::new()) }
+    pub fn new(registry_file: Option<PathBuf>, env: Env, limits: Limits, folder_picker: Option<Arc<dyn FolderPicker>>,
+               new_home_pm: PathBuf) -> Backend {
+        Backend { registry_file, env, limits, folder_picker, new_home_pm, events: Events::new(), writes: Mutex::new(HashMap::new()) }
     }
 
     /// 잠금 안의 일은 표 한 번 고치기라 반쯤 고친 상태가 남지 않는다 — 다른 스레드가 잠금을 쥔 채 끝났어도 그대로 쓴다.
@@ -71,7 +76,7 @@ impl Backend {
         std::env::current_dir().map_err(|error| unresolvable(path, format!("작업 폴더를 읽지 못했다: {}", io_text(error))))
     }
 
-    fn registry<'a>(&'a self, cwd: &'a std::path::Path) -> Registry<'a> {
+    pub fn registry<'a>(&'a self, cwd: &'a std::path::Path) -> Registry<'a> {
         Registry { os: Os::CURRENT, env: &self.env, file: self.registry_file.as_deref(), cwd }
     }
 
@@ -99,7 +104,7 @@ fn busy(key: &str, running: &str) -> Failure {
 /// 그 호출이 건드리는 프로젝트 — 첫 인자가 `path`·`dest` 인 호출의 그 글(풀지 않은 글 그대로).
 fn project_key(call: &Call) -> Option<&str> {
     match call {
-        Call::ListProjects | Call::LatestTags | Call::AdapterMatrix | Call::PickFolder | Call::ApplyDefaults => None,
+        Call::ListProjects | Call::AdapterMatrix | Call::PickFolder | Call::ApplyDefaults => None,
         Call::ApplyNew(project) => Some(&project.dest),
         Call::Status { path, .. }
         | Call::Run { path, .. }
@@ -130,7 +135,6 @@ fn is_write(call: &Call) -> bool {
         | Call::UpstreamSet { .. } => true,
         Call::ListProjects
         | Call::Status { .. }
-        | Call::LatestTags
         | Call::ConfKeys { .. }
         | Call::ConfValues { .. }
         | Call::DelegateModels { .. }
@@ -142,36 +146,6 @@ fn is_write(call: &Call) -> bool {
         | Call::PickFolder
         | Call::ApplyDefaults => false,
     }
-}
-
-/// 아직 이 뒤쪽이 실행하지 않는 이름인가(BE-2 가 실행을 더한다).
-fn not_yet_served(call: &Call) -> bool {
-    match call {
-        Call::LatestTags
-        | Call::ConfSave { .. }
-        | Call::ConfReset { .. }
-        | Call::DelegateModels { .. }
-        | Call::UpstreamSet { .. }
-        | Call::UpdatePreview { .. }
-        | Call::UpdateApply { .. }
-        | Call::Adapters { .. }
-        | Call::AdapterAccept { .. }
-        | Call::AdapterMatrix
-        | Call::ApplyDefaults
-        | Call::ApplyNew(_) => true,
-        Call::ListProjects
-        | Call::Status { .. }
-        | Call::Run { .. }
-        | Call::ConfKeys { .. }
-        | Call::ConfValues { .. }
-        | Call::AddProject { .. }
-        | Call::RemoveProject { .. }
-        | Call::PickFolder => false,
-    }
-}
-
-fn not_yet(name: &str) -> Failure {
-    Failure::refused(ErrorKind::NotAllowed, format!("이 이름은 아직 Rust 뒤쪽에 없다: '{name}'"))
 }
 
 /// 본문 `{"args":[…]}` 의 인자. 빈 본문은 빈 인자다.
@@ -231,9 +205,6 @@ fn api_result(backend: &Backend, name: &str, client: Option<&str>, body: Body) -
             "폴더 고르기 대화상자는 창에서만 열린다 — 브라우저에서는 경로를 직접 입력하라.",
         ));
     }
-    if not_yet_served(&call) {
-        return Err(not_yet(call.name()));
-    }
     let Some(key) = project_key(&call) else {
         return execute(backend, &call);
     };
@@ -268,18 +239,17 @@ fn execute(backend: &Backend, call: &Call) -> Result<Value, Failure> {
         Call::ConfValues { path } => engine::conf_values(backend, path),
         Call::Run { path, argv } => engine::run(backend, path, argv),
         Call::PickFolder => pick_folder(backend),
-        Call::LatestTags
-        | Call::ConfSave { .. }
-        | Call::ConfReset { .. }
-        | Call::DelegateModels { .. }
-        | Call::UpstreamSet { .. }
-        | Call::UpdatePreview { .. }
-        | Call::UpdateApply { .. }
-        | Call::Adapters { .. }
-        | Call::AdapterAccept { .. }
-        | Call::AdapterMatrix
-        | Call::ApplyDefaults
-        | Call::ApplyNew(_) => Err(not_yet(call.name())),
+        Call::ConfSave { path, updates } => settings_calls::conf_save(backend, path, updates),
+        Call::ConfReset { path, key } => settings_calls::conf_reset(backend, path, key),
+        Call::DelegateModels { path, harness } => settings_calls::delegate_models(backend, path, harness),
+        Call::Adapters { path } => settings_calls::adapters(backend, path),
+        Call::AdapterAccept { path, relpath } => settings_calls::adapter_accept(backend, path, relpath),
+        Call::AdapterMatrix => settings_calls::adapter_matrix(backend),
+        Call::UpstreamSet { path, value } => settings_calls::upstream_set(backend, path, value),
+        Call::UpdatePreview { path } => update_calls::update_preview(backend, path),
+        Call::UpdateApply { path } => update_calls::update_apply(backend, path),
+        Call::ApplyDefaults => Ok(new_project::apply_defaults()),
+        Call::ApplyNew(project) => Ok(new_project::apply_new(backend, project)),
     }
 }
 
@@ -303,7 +273,7 @@ mod tests {
     use super::*;
 
     fn every_call() -> Vec<Call> {
-        let names = ["list_projects", "latest_tags", "adapter_matrix", "pick_folder", "apply_defaults"];
+        let names = ["list_projects", "adapter_matrix", "pick_folder", "apply_defaults"];
         let mut calls: Vec<Call> = names.iter().map(|name| Call::from_request(name, &[]).expect("이름")).collect();
         for name in ["add_project", "remove_project", "conf_keys", "conf_values", "update_preview", "update_apply", "adapters"] {
             calls.push(Call::from_request(name, &[json!("/p")]).expect("이름"));
@@ -314,7 +284,7 @@ mod tests {
         calls.push(Call::from_request("status", &[json!("/p"), json!(false), json!(false), json!(false)]).expect("이름"));
         calls.push(Call::from_request("run", &[json!("/p"), json!([])]).expect("이름"));
         calls.push(Call::from_request("conf_save", &[json!("/p"), json!({})]).expect("이름"));
-        let apply: Vec<Value> = ["/d", "", "", "", "", "", "", ""].iter().map(|arg| json!(arg)).collect();
+        let apply: Vec<Value> = ["/d", "", "", "", "", "", ""].iter().map(|arg| json!(arg)).collect();
         calls.push(Call::from_request("apply_new", &apply).expect("이름"));
         calls
     }
@@ -322,17 +292,15 @@ mod tests {
     #[test]
     fn the_seven_writes_and_the_project_keys_are_classified() {
         let calls = every_call();
-        assert_eq!(calls.len(), 20);
+        assert_eq!(calls.len(), 19);
         let mut writes: Vec<&str> = calls.iter().filter(|call| is_write(call)).map(Call::name).collect();
         writes.sort();
         assert_eq!(writes, ["adapter_accept", "apply_new", "conf_reset", "conf_save", "run", "update_apply", "upstream_set"]);
         let keyless: Vec<&str> = calls.iter().filter(|call| project_key(call).is_none()).map(Call::name).collect();
-        assert_eq!(keyless, ["list_projects", "latest_tags", "adapter_matrix", "pick_folder", "apply_defaults"]);
+        assert_eq!(keyless, ["list_projects", "adapter_matrix", "pick_folder", "apply_defaults"]);
         let keys: HashMap<&str, &str> = calls.iter().filter_map(|call| project_key(call).map(|key| (call.name(), key))).collect();
         assert_eq!(keys["apply_new"], "/d");
         assert_eq!(keys["status"], "/p");
-        let served: Vec<&str> = calls.iter().filter(|call| !not_yet_served(call)).map(Call::name).collect();
-        assert_eq!(served, ["list_projects", "pick_folder", "add_project", "remove_project", "conf_keys", "conf_values", "status", "run"]);
     }
 
     #[test]

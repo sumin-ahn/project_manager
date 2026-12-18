@@ -7,7 +7,7 @@
 //!   (`App.tsx`, `NewProjectDialog.tsx`, 화면 칸의 `trim`)
 //! - `config`: 구성 탭의 브랜치 줄·검증 칸·보존 브랜치 줄 (`ConfigTab.tsx`)
 //! - `entry`: 영역별 마지막 값 (`App.tsx` 의 `Entry`·`merged`)
-//! - `status`: 상태 점·판 비교·슬롯 요약 (`lib/status.ts`, `lib/status-dots.json`)
+//! - `status`: 상태 점·슬롯 요약 (`lib/status.ts`, `lib/status-dots.json`)
 //! - `slot_lines`: 슬롯 관계·원격 줄 (`SlotRemote.tsx`)
 //! - `records`: 현황 탭의 기록 줄·보드 줄·보유자 줄과 행 동작 문구(비활성 사유·강제 닫기 설명·todo 줄)
 //!   (`StatusTab.tsx`, `StatusRowActions.tsx` 의 `holderLabel`·`disabledReason`·`forceCloseNote`·`todoLine`)

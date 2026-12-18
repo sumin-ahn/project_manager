@@ -1,7 +1,7 @@
 //! 화면 조립과 조회 (`App.tsx`). wasm 전용.
 //!
-//! 시작 때 목록 1회 뒤 가벼운 절·최신 태그·원격 대조를 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회와 설정 두 조회,
-//! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·최신 태그·설정 두 조회·원격 대조, 갱신 탭을 열면 최신 태그다.
+//! 시작 때 목록 1회 뒤 가벼운 절·원격 대조를 함께 부른다. 고른 프로젝트가 바뀌면 무거운 절 1회와 설정 두 조회,
+//! 새로고침 단추는 고른 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조다.
 //! 설정 두 조회가 성공하면 위임 칸의 하네스 값마다 모델 목록을 배경으로 받아 둔다(실패는 말하지 않는다). 설정을 저장한
 //! 뒤에는 그 프로젝트의 설정 두 조회와 가벼운 절을 다시 읽는다. 갱신을 적용한 뒤에는 그 프로젝트를 새로고침 단추와 같이 다시
 //! 읽는다(적용 답을 기다리는 동안 탭이나 프로젝트를 바꿔도 적용한 프로젝트다). 어댑터 전체 보기는 프로젝트 목록의 [전체 보기] 로 열고 닫기 단추로 닫는다(닫으면 그 표를 버린다).
@@ -23,8 +23,8 @@ use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::future::join_all;
 use futures::StreamExt;
-use pm_manager_model::{latest_tag_of, merged, merged_settings, new_rows, prefetch_harnesses, selected_after_remove, BridgeError,
-                       ConfKeysDocument, ConfValues, Entry, Project, SettingsEntry, TagsResponse};
+use pm_manager_model::{merged, merged_settings, new_rows, prefetch_harnesses, selected_after_remove, BridgeError,
+                       ConfKeysDocument, ConfValues, Entry, Project, SettingsEntry};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -77,7 +77,6 @@ fn local_time(iso: &str) -> String {
 struct Busy {
     light: bool,
     heavy: bool,
-    tags: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -91,9 +90,6 @@ struct State {
     heavy: Signal<HashMap<String, Entry>>,
     /// 원격 대조 — 네트워크라 시작·새로고침 때만 돈다(주기 조회 없음).
     remote: Signal<HashMap<String, Entry>>,
-    tags: Signal<Option<TagsResponse>>,
-    tags_error: Signal<Option<BridgeError>>,
-    tags_at: Signal<Option<f64>>,
     busy: Signal<Busy>,
     selected: Signal<Option<String>>,
     /// 프로젝트별 설정 두 조회의 마지막 값.
@@ -110,9 +106,6 @@ impl State {
             light: use_signal(HashMap::new),
             heavy: use_signal(HashMap::new),
             remote: use_signal(HashMap::new),
-            tags: use_signal(|| None),
-            tags_error: use_signal(|| None),
-            tags_at: use_signal(|| None),
             busy: use_signal(Busy::default),
             selected: use_signal(|| None),
             settings: use_signal(HashMap::new),
@@ -181,20 +174,6 @@ impl State {
         self.busy.write().heavy = false;
     }
 
-    async fn refresh_tags(mut self) {
-        self.busy.write().tags = true;
-        let response = (self.bridge().0.latest_tags)().await;
-        self.tags_at.set(Some(now_ms()));
-        match response {
-            Err(error) => self.tags_error.set(Some(error)),
-            Ok(tags) => {
-                self.tags_error.set(None);
-                self.tags.set(Some(tags));
-            }
-        }
-        self.busy.write().tags = false;
-    }
-
     /// 설정 두 조회 — 키 레지스트리와 값 파일이다(판정은 가벼운 절의 `conf` 절이다). 둘 다 성공하면 모델 목록을 배경으로 받는다.
     /// 배경 조회(`explicit` 거짓)의 실패는 마지막 값을 그대로 둔다.
     async fn refresh_settings(mut self, path: String, explicit: bool) {
@@ -235,7 +214,7 @@ impl State {
         futures::join!(self.refresh_settings(path.clone(), true), self.refresh_light(vec![path], true));
     }
 
-    /// 관리자가 그 프로젝트에 쓰기 동작을 한 직후 — 가벼운 절과 무거운 절 둘만 다시 읽는다(최신 태그는 네트워크라 뺀다).
+    /// 관리자가 그 프로젝트에 쓰기 동작을 한 직후 — 가벼운 절과 무거운 절 둘만 다시 읽는다.
     async fn refresh_after_action(self, path: String) {
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path, true));
     }
@@ -245,10 +224,10 @@ impl State {
         self.refresh_project(path).await;
     }
 
-    /// 새로고침 단추와 갱신 적용 뒤 — 그 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조와 최신 태그를 다시 읽는다.
+    /// 새로고침 단추와 갱신 적용 뒤 — 그 프로젝트의 가벼운 절·무거운 절·설정 두 조회·원격 대조를 다시 읽는다.
     async fn refresh_project(self, path: String) {
         futures::join!(self.refresh_light(vec![path.clone()], true), self.refresh_heavy(path.clone(), true),
-                       self.refresh_tags(), self.refresh_settings(path.clone(), true), self.refresh_remote(vec![path]));
+                       self.refresh_settings(path.clone(), true), self.refresh_remote(vec![path]));
     }
 
     /// 서버 알림 — 가벼운 절 전부와, 고른 프로젝트가 있으면 그 무거운 절·설정 두 조회를 배경으로 다시 읽는다. 고른 프로젝트는
@@ -317,7 +296,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
     use_future(move || async move {
         let loaded = state.load_projects().await;
         let paths: Vec<String> = loaded.iter().map(|project| project.path.clone()).collect();
-        futures::join!(state.refresh_light(paths.clone(), true), state.refresh_tags(), state.refresh_remote(paths));
+        futures::join!(state.refresh_light(paths.clone(), true), state.refresh_remote(paths));
     });
     use_effect(move || {
         if let Some(path) = (state.selected)() {
@@ -456,7 +435,6 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
         .find(|project| Some(&project.path) == selected.as_ref())
         .map(|project| project.name.clone())
         .unwrap_or_default();
-    let latest = selected.as_ref().and_then(|path| latest_tag_of(state.tags.read().as_ref(), path));
     let busy = (state.busy)();
     let on_changed = use_callback(move |path: String| {
         spawn(state.refresh_after_action(path));
@@ -484,7 +462,6 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
             ProjectList {
                 projects: (state.projects)(),
                 light: (state.light)(),
-                tags: (state.tags)(),
                 selected: selected.clone(),
                 list_error: (state.list_error)(),
                 // 고르면 질문형 표시가 풀린다. 같은 프로젝트를 다시 골라도 무거운 절을 다시 부르지 않는다(React 의 같은 값 상태와 같음).
@@ -502,16 +479,14 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
                 on_remove: move |path: String| remove_project.call(path),
             }
             main { class: "relative flex min-w-0 flex-1 flex-col",
-                Header { name, entry: light.clone(), latest: latest.clone() }
+                Header { name, entry: light.clone() }
                 RefreshBar {
                     light: area(light.as_ref(), busy.light),
                     heavy: area(heavy.as_ref(), busy.heavy),
-                    tags: AreaState { clock: clock((state.tags_at)()), error: (state.tags_error)(), busy: busy.tags },
                     on_refresh: move |_| { spawn(state.refresh_selected()); },
                 }
-                MainTabs { light, heavy, remote, run, settings: project_settings, settings_bridge: settings, on_reload_settings, latest,
-                           update_bridge: update.clone(), on_applied, start_asking,
-                           on_open_update: move |_| { spawn(state.refresh_tags()); } }
+                MainTabs { light, heavy, remote, run, settings: project_settings, settings_bridge: settings, on_reload_settings,
+                           update_bridge: update.clone(), on_applied, start_asking }
                 if matrix_open() {
                     AdapterMatrix { bridge: update, on_close: move |_| matrix_open.set(false) }
                 }
@@ -536,7 +511,6 @@ pub fn App() -> Element {
         status: Box::new(|path, with_board, with_adapters, with_remote| {
             Box::pin(api::status(path, with_board, with_adapters, with_remote))
         }),
-        latest_tags: Box::new(|| Box::pin(api::latest_tags())),
         conf_keys: Box::new(|path| Box::pin(api::conf_keys(path))),
         conf_values: Box::new(|path| Box::pin(api::conf_values(path))),
         apply_defaults: Box::new(|| Box::pin(api::apply_defaults())),

@@ -6,14 +6,14 @@ use serde_json::Value;
 /// 요청이 `Call` 이 아닌 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestShape {
-    /// 화면이 부르는 이름 스물 가운데 하나가 아니다.
+    /// 화면이 부르는 이름 열아홉 가운데 하나가 아니다.
     UnknownName,
     /// 인자 개수나 형이 `Call::args` 꼴과 다르다.
     WrongArgs,
 }
 
-/// `apply_new` 인자 수(dest, harness, name, prefix, area, owner, upstream, prefix_ack).
-const APPLY_NEW_ARGS: usize = 8;
+/// `apply_new` 인자 수(dest, harness, name, prefix, area, owner, prefix_ack).
+const APPLY_NEW_ARGS: usize = 7;
 
 fn text(value: &Value) -> Result<String, RequestShape> {
     value.as_str().map(str::to_string).ok_or(RequestShape::WrongArgs)
@@ -64,8 +64,7 @@ fn new_project(args: &[Value]) -> Result<NewProject, RequestShape> {
         prefix: text(&args[3])?,
         area: text(&args[4])?,
         owner: text(&args[5])?,
-        upstream: text(&args[6])?,
-        prefix_ack: text(&args[7])?,
+        prefix_ack: text(&args[6])?,
     })
 }
 
@@ -76,7 +75,6 @@ impl Call {
         let no_args = |call: Call| exactly(args, 0).map(|_| call);
         match name {
             "list_projects" => no_args(Call::ListProjects),
-            "latest_tags" => no_args(Call::LatestTags),
             "adapter_matrix" => no_args(Call::AdapterMatrix),
             "pick_folder" => no_args(Call::PickFolder),
             "apply_defaults" => no_args(Call::ApplyDefaults),
