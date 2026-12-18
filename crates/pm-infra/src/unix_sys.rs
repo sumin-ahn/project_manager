@@ -473,4 +473,24 @@ mod tests {
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
         assert_eq!((ELOOP, EEXIST, ENOTDIR, EMLINK, ENXIO), (40, 17, 20, 31, 6));
     }
+
+    /// Linux·Android 갈래는 링크를 따라가지 않는다: 링크 이름에는 `EOPNOTSUPP` 로 거절하고 링크가 가리키는 파일의 권한은 그대로다.
+    /// 링크가 아닌 항목은 권한을 바꾼다. 다른 Unix 의 `fchmodat` 는 링크 자체의 권한을 바꿀 수 있어 이 갈래만 본다.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn chmod_at_nofollow_leaves_a_symlink_target_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new();
+        let target = d.path().join("target");
+        std::fs::write(&target, "x").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, d.path().join("link")).unwrap();
+        let mode_of_target = || std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        let root = open_dir(d.path()).unwrap();
+        let refused = chmod_at_nofollow(&root, OsStr::new("link"), 0o777).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::EOPNOTSUPP));
+        assert_eq!(mode_of_target(), 0o600);
+        chmod_at_nofollow(&root, OsStr::new("target"), 0o640).unwrap();
+        assert_eq!(mode_of_target(), 0o640);
+    }
 }

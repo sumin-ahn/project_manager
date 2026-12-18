@@ -557,13 +557,16 @@ mod tests {
     #[test]
     fn submodule_discovery_reuses_shared_parser_requests_recursive_and_skips_uninit() {
         let stdout = " 1111111111111111111111111111111111111111 vendor/a (heads/main)\n-2222222222222222222222222222222222222222 vendor/b\n\
-+3333333333333333333333333333333333333333 libs/한 글 (v1)\n 1111111111111111111111111111111111111111 vendor/a (heads/main)\n";
-        // 꺼내진 것(` `·`+`)으로 두는 항목은 작업 트리에 `.git` 표지가 있다.
++3333333333333333333333333333333333333333 libs/한 글 (v1)\n 1111111111111111111111111111111111111111 vendor/a (heads/main)\n\
+\x204444444444444444444444444444444444444444 vendor/empty\n";
+        // 꺼내진 것(` `·`+`)으로 두는 항목은 작업 트리에 `.git` 표지가 있다. `vendor/empty` 는 옛 git(2.25.1)이 빈 활성 submodule
+        // 폴더를 ` ` 로 적는 꼴이다: 폴더만 있고 `.git` 표지가 없으니 초기화 안 된 것으로 빠진다.
         let dir = crate::tempdir::TempDir::new();
         for sub in ["vendor/a", "libs/한 글"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             std::fs::write(dir.path().join(sub).join(".git"), "gitdir: x\n").unwrap();
         }
+        std::fs::create_dir_all(dir.path().join("vendor").join("empty")).unwrap();
         let git = ScriptedGit::new().answer(&SUBMODULE_STATUS, move || ok(0, stdout, ""));
         assert_eq!(tree_submodule_paths(&git, dir.path()).unwrap(), ["vendor/a", "libs/한 글"]);
         let empty = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "", ""));
