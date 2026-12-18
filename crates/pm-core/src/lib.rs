@@ -97,6 +97,7 @@ pub mod shipped_rules;
 pub mod slot_dashboard;
 pub mod slot_git_rules;
 pub mod task_rules;
+pub mod temp_clean_rules;
 pub mod toml_line_edit;
 pub mod ticket_access;
 pub mod ticket_lint;

@@ -124,10 +124,12 @@ pub fn collapse_whitespace(text: &str) -> String {
 
 /// 모델 문맥으로 나가는 글에 바깥에서 온 칸을 넣을 때 — 공백 무리를 한 칸으로 줄이고, 남은 제어 문자(Cc)는 `\u{XXXX}` 꼴 글로 바꾼다.
 pub fn model_text_field(text: &str) -> String {
-    collapse_whitespace(text)
-        .chars()
-        .map(|c| if c.is_control() { format!("\\u{:04x}", c as u32) } else { c.to_string() })
-        .collect()
+    spell_out_controls(&collapse_whitespace(text))
+}
+
+/// 제어 문자(Cc, 줄바꿈 포함)를 `\u{XXXX}` 꼴 글로 바꾸고 그 밖의 글자는 그대로 둔다(공백 무리는 줄이지 않는다).
+pub fn spell_out_controls(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { format!("\\u{:04x}", c as u32) } else { c.to_string() }).collect()
 }
 
 // ── Claude ───────────────────────────────────────────────────────────────
@@ -675,5 +677,6 @@ mod tests {
         assert_eq!(collapse_whitespace("  a\n b\u{2028}c\u{85}\td  "), "a b c d");
         assert_eq!(model_text_field("x\u{7}y\u{0}"), "x\\u0007y\\u0000");
         assert_eq!(model_text_field("줄\r\n둘"), "줄 둘");
+        assert_eq!(spell_out_controls("a  b\n\u{1b}\u{9f}\u{a0}"), "a  b\\u000a\\u001b\\u009f\u{a0}");
     }
 }
