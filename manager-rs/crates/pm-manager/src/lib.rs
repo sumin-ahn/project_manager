@@ -8,6 +8,7 @@
 //! - `icon`: 아이콘 자료
 //! - `smoke`: 창 확인 실행의 결과 판정과 글
 //! - `desktop_entry`: Linux 독 아이콘 등록
+//! - `navigation`: 창 웹뷰가 옮겨 가도 되는 주소 판정
 //! - `window`: 서버·창·웹뷰·폴더 대화·끝내기 길
 //!
 //! 실행 차례(`run`): 인자 → (`--log` 면) 기록 파일 → 렌더러·화면 판정 → 웹뷰 자료 폴더 → 서버 → 주소 줄 → (Linux 창 실행) 데스크톱 등록 → 창. 각 단계의
@@ -21,6 +22,7 @@ pub mod desktop_entry;
 pub mod embedded;
 pub mod icon;
 pub mod log_file;
+mod navigation;
 mod output;
 pub mod renderer;
 pub mod smoke;
