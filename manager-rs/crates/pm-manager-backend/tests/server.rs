@@ -647,6 +647,7 @@ mod call_observer {
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
             observer: Some(recorder.clone()),
+            new_home_pm: root.0.join("manager").join("pm"),
         };
         let server = Server::start(options).expect("서버");
         let port = server.port();

@@ -120,6 +120,7 @@ impl Real {
             folder_picker: None,
             env: pm_infra::env::Env::from_pairs(env.clone()),
             limits: Limits::DEFAULT,
+            observer: None,
             new_home_pm: pm,
         };
         let server = Server::start(options).expect("시험 서버");
