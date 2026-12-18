@@ -8,6 +8,7 @@ use pm_infra::env::Env;
 use std::fmt;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use pm_core::engine_pin::binary_name;
+use pm_core::manager_launch_rules::MANAGER_READY_PREFIX;
 use pm_core::platform::Os;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,8 +17,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 const HOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
-/// 사람이 브라우저로 붙을 주소를 알리는 한 줄의 머리.
-const ADDRESS_PREFIX: &str = "관리자 주소: ";
 /// 연결 받기가 실패했을 때 다시 받기 전 쉬는 시간(파일 핸들이 모자란 동안 같은 실패를 쉬지 않고 되풀이하지 않는다).
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 
@@ -111,7 +110,7 @@ impl Server {
 
     /// `관리자 주소: http://127.0.0.1:<포트>` — 실행 파일이 표준 출력에 한 번 쓴다.
     pub fn address_line(&self) -> String {
-        format!("{ADDRESS_PREFIX}{}", self.url())
+        format!("{MANAGER_READY_PREFIX}{}", self.url())
     }
 
     /// 열린 알림 스트림 수.

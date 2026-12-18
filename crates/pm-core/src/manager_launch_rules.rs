@@ -11,7 +11,7 @@ use crate::exit::Exit;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// 관리자가 표준 출력 첫 줄로 내는 주소 줄의 머리(관리자 뒤쪽 `server.rs` 의 `ADDRESS_PREFIX` 와 같은 값).
+/// 관리자가 표준 출력 첫 줄로 내는 주소 줄의 머리(관리자 뒤쪽 `server.rs` 의 `address_line` 이 이 상수로 줄을 만든다).
 pub const MANAGER_READY_PREFIX: &str = "관리자 주소: ";
 /// 판 폴더의 기록 파일 이름.
 pub const MANAGER_LOG_NAME: &str = "manager.log";

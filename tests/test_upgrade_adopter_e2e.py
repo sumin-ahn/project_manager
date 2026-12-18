@@ -1227,11 +1227,6 @@ def test_pinned_v18_adopter_updates_to_package_tree_in_one_run(
 
 
 
-# 관리자 [적용] 한 번으로 최신판에 닿아야 하는 옛 공개 릴리즈의 고정 커밋.
-_PINNED_V175_COMMIT = "49a322dba3d03e35dde8e03080e9949272e4a8e8"
-_PINNED_V102_COMMIT = "fd7f7e1940ecfc4c090b866a7c979542688d9725"
-
-
 def _install_pinned_copy(source: Path, dest: Path, harness: str, upstream: str,
                          added: tuple[str, ...] = ()) -> None:
     """고정 커밋 소스의 설치 명령으로 사본을 만들고 `added` 하네스를 그 판의 add-harness 로 얹는다."""
@@ -1291,20 +1286,6 @@ def test_pinned_v190_adopter_moves_the_old_test_command_in_one_update(tmp_path, 
     assert not [line for line in run2.stdout.splitlines()
                 if any(marker in line for marker in _VERIFY_MIGRATION_MARKERS)], run2.stdout
     assert _verify_places(dest) == before
-
-
-def _self_prop_rows(dest: Path) -> list[str]:
-    """사본 engine.manifest 에서 자기 자신(`.project_manager/engine.manifest`)을 등재한 행."""
-    return [line for line in _manifest_text(dest).splitlines()
-            if line.split("#", 1)[0].split()[:1] == [_ADOPTER_MANIFEST_REL]]
-
-
-def _adapter_config_check(dest: Path) -> subprocess.CompletedProcess:
-    from _manager_home import known_ctx_env
-    return subprocess.run(
-        [sys.executable, str(dest / ".project_manager/tools/pm_config.py"), "sync-adapter-config", "--check"],
-        cwd=dest, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
-        env=known_ctx_env({**os.environ, "PM_NONINTERACTIVE": "1"}, native_bin=dest.parent / "known-ctx-native"))
 
 
 def _t0951_engine_code_rows(source: Path) -> list[str]:

@@ -1,7 +1,7 @@
 //! `pm config manager` 의 바깥 일 (Python `cli/config_manager.py` 의 `data_root`·`download`·`prepare`·`launch`·`_start_outside_job`,
 //! T-1159 설계 5·7·12장).
 //!
-//! 차례: 자료 자리 정하기(쓰기 없음) → (자산이 판 폴더에 없으면) `SHA256SUMS` 받기(OS 임시 폴더) → 자산을 `<자료 자리>/<자산>.partial`
+//! 차례: 자료 자리 정하기(쓰기 없음) → (자산이 판 폴더에 없으면) `SHA256SUMS` 받기(OS 임시 폴더) → 자산을 `<자료 자리>/<판>-<자산>.partial`
 //! 로 받기 → sha256 확인 → 판 폴더를 만들고 원자 교체 → 실행 권한 → `pm` 사본 → 기록 비우기 → 띄우기 → 주소 줄 기다리기. 받은 파일을
 //! 실행하는 자리(띄우기)는 sha256 이 맞아 자산 자리에 놓인 뒤에만 온다. 받기·확인이 실패하면 `.partial` 을 지우고 판 폴더를 만들지
 //! 않는다. 자산은 실행 파일 하나라 푸는 단계가 없다. 띄운 뒤 주소를 받지 못하고 끝내는 길(시간 초과, Ctrl+C)은 띄운 관리자를 끊는다.
@@ -52,7 +52,8 @@ pub struct ManagerPlace {
     pub name: String,
     /// `<판 폴더>/<자산>`.
     pub asset: PathBuf,
-    /// `<자료 자리>/<자산>.partial` (판 폴더 밖: 받기·확인이 끝나기 전에는 판 폴더를 만들지 않는다).
+    /// `<자료 자리>/<판>-<자산>.partial` (판 폴더 밖: 받기·확인이 끝나기 전에는 판 폴더를 만들지 않는다. 이름에 판이 있어 그 판 잠금이
+    /// 지킨다: 판이 다른 실행은 다른 파일에 받는다).
     pub partial: PathBuf,
     /// `<판 폴더>/manager.log`.
     pub log: PathBuf,
@@ -113,7 +114,7 @@ pub fn place_under(root: PathBuf, version: &str, target: ManagerTarget) -> Manag
     ManagerPlace {
         lock: root.join(format!("{version}.lock")),
         asset: version_dir.join(&name),
-        partial: root.join(format!("{name}{PARTIAL_SUFFIX}")),
+        partial: root.join(format!("{version}-{name}{PARTIAL_SUFFIX}")),
         log: version_dir.join(MANAGER_LOG_NAME),
         pm_copy: version_dir.join(pm_name),
         pm_partial: version_dir.join(format!("{pm_name}{PARTIAL_SUFFIX}")),
@@ -542,7 +543,7 @@ mod tests {
         assert_eq!(place.root, PathBuf::from("/x/d/project_manager/manager"));
         assert_eq!(place.lock, PathBuf::from("/x/d/project_manager/manager/v2.0.0.lock"));
         assert_eq!(place.asset, PathBuf::from("/x/d/project_manager/manager/v2.0.0/pm-manager-linux-x86_64"));
-        assert_eq!(place.partial, PathBuf::from("/x/d/project_manager/manager/pm-manager-linux-x86_64.partial"));
+        assert_eq!(place.partial, PathBuf::from("/x/d/project_manager/manager/v2.0.0-pm-manager-linux-x86_64.partial"));
         assert_eq!(place.pm_copy, PathBuf::from("/x/d/project_manager/manager/v2.0.0/pm"));
         let env = Env::from_pairs([("HOME", "/h/u"), ("XDG_DATA_HOME", "rel")]);
         assert_eq!(manager_place(&env, "v1", target).unwrap().root, PathBuf::from("/h/u/.local/share/project_manager/manager"));

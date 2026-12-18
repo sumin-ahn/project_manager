@@ -228,6 +228,68 @@ fn the_pm_copy_follows_this_pm() {
     }
 }
 
+/// 판이 다른 두 받기가 함께 돌아도 각자 자기 받는 중 파일에 받는다(리뷰 F-001). 가짜 curl 이 v2 자산을 4바이트 쓰고 표지를 만든 뒤
+/// 1초 쉬고 나머지를 쓴다. 그 사이에 v1 받기를 끝까지 돌린다. 받는 중 파일을 함께 쓰면 v1 판 폴더에 확인하지 않은 바이트가 놓이고 v2 는
+/// 받는 중 파일을 잃는다.
+#[cfg(unix)]
+#[test]
+fn two_versions_fetching_together_keep_their_own_partial_files() {
+    use pm_core::manager_launch_rules::manager_asset_name;
+    use pm_core::sha256::sha256_hex;
+    use pm_infra::manager_launch::fetch_asset;
+    use std::time::Instant;
+
+    let scratch = Scratch::new("twover");
+    let target = ManagerTarget::LinuxX86_64;
+    let name = manager_asset_name(target);
+    let release = scratch.dir.join("release");
+    let versions = [("v1", vec![b'A'; 100]), ("v2", vec![b'B'; 100])];
+    for (version, bytes) in &versions {
+        let dir = release.join("download").join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(&name), bytes).unwrap();
+        std::fs::write(dir.join("SHA256SUMS"), format!("{}  {name}\n", sha256_hex(bytes))).unwrap();
+    }
+    let bin = scratch.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let started = scratch.dir.join("v2-started");
+    let curl = format!(
+        "#!/bin/sh\nout=\"\"; prev=\"\"; last=\"\"\nfor a in \"$@\"; do if [ \"$prev\" = \"--output\" ]; then out=\"$a\"; fi; prev=\"$a\"; last=\"$a\"; done\n\
+         src=\"${{last#file://}}\"\ncase \"$last\" in\n  */download/v2/{name})\n    exec 3>\"$out\"\n    head -c 4 \"$src\" >&3\n    : > '{}'\n\
+         sleep 1\n    tail -c +5 \"$src\" >&3\n    exec 3>&-\n    ;;\n  *) cat \"$src\" > \"$out\" ;;\nesac\n",
+        started.display()
+    );
+    fake_exec::write_executable(&bin.join("curl"), curl);
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let root = scratch.dir.join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    let url = format!("file://{}", release.display());
+    let first = place_under(root.clone(), "v1", target);
+    let second = place_under(root.clone(), "v2", target);
+    let late = {
+        let (place, url, path, cwd) = (second.clone(), url.clone(), path.clone(), scratch.dir.clone());
+        std::thread::spawn(move || fetch_asset(&place, &url, "v2", &Env::from_pairs([("PATH", path.as_str())]), &cwd, None))
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !started.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let early = fetch_asset(&first, &url, "v1", &Env::from_pairs([("PATH", path.as_str())]), &scratch.dir, None);
+    let late = late.join().unwrap();
+    assert!(started.exists(), "v2 받기가 받는 중 파일에 쓰기 시작하지 않았다");
+    assert!(early.is_ok(), "v1: {early:?}");
+    assert!(late.is_ok(), "v2: {late:?}");
+    for ((version, bytes), place) in versions.iter().zip([&first, &second]) {
+        assert_eq!(sha256_hex(&std::fs::read(&place.asset).unwrap()), sha256_hex(bytes), "{version} 판 폴더의 자산이 그 판의 SHA256SUMS 와 다르다");
+    }
+    let left: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|entry| entry.ends_with(".partial"))
+        .collect();
+    assert!(left.is_empty(), "받는 중 파일이 남았다: {left:?}");
+}
+
 /// 가짜 PowerShell — `body` 를 내용으로 갖는 sh(Unix)·cmd(Windows) 스크립트.
 fn fake_powershell(scratch: &Scratch, unix_body: &str, windows_body: &str) -> PathBuf {
     if cfg!(windows) {

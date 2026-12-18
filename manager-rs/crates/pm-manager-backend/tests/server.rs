@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use pm_core::manager_launch_rules::MANAGER_READY_PREFIX;
 use pm_manager_backend::{FolderPicker, Limits};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -39,7 +40,7 @@ mod http_rules {
         let fixed = pm_manager_backend::Server::start(options).expect("고정 포트");
         assert_eq!(fixed.port(), free);
         assert_eq!(fixed.url(), format!("http://127.0.0.1:{free}"));
-        assert_eq!(fixed.address_line(), format!("관리자 주소: http://127.0.0.1:{free}"));
+        assert_eq!(fixed.address_line(), format!("{MANAGER_READY_PREFIX}http://127.0.0.1:{free}"));
         let taken = pm_manager_backend::ServerOptions {
             port: free,
             registry: None,
