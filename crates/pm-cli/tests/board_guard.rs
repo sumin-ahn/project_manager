@@ -764,6 +764,47 @@ fn pin_check_runs_after_the_guard_on_the_resolved_home() {
     for args in [&["board", "list"][..], &["board", "new", "stray"]] {
         refused(&pm_at(&tmp, &broken, args), "[중단] 소유 PM 홈을 확정할 수 없습니다: ");
     }
+    // 판 고정 없는 자리의 포인터를 읽지 못하면 가드가 없는 명령도 소유 홈 확정 실패다(T-1162).
     let unguarded = pm_at(&tmp, &broken, &["config", "status"]);
-    assert!(unguarded.code == 1 && unguarded.err.starts_with(&missing(&broken)), "{unguarded:?}");
+    assert!(unguarded.code == 1 && unguarded.err.starts_with("[중단] 소유 PM 홈을 확정할 수 없습니다: "), "{unguarded:?}");
+}
+
+/// 폴더 아래 파일 경로와 바이트(쓰기 없음 단언용).
+fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// T-1162(T-1154 리뷰 F-004) — 판 고정이 없는 코드 작업 폴더에서 가드가 없는 명령(`config apply`)과 갱신(`update --finish`)은 v1.10.x
+/// 홈의 pm-update 를 안내하지 않고 소유 PM 홈 경로를 담은 중단 한 줄과 1 이다. 슬롯 트리는 그대로다.
+#[test]
+fn code_slot_without_pin_points_to_the_owning_home() {
+    use pm_infra::engine_pin_store::pin_path_shown;
+    let (tmp, pm_home, worktree) = fixture();
+    assert!(!worktree.join(".project_manager/engine.pin").exists());
+    let before = tree_bytes(&worktree);
+    let expected = format!(
+        "[중단] 판 고정 파일이 없다: {} — 이 폴더는 PM 홈 {} 의 코드 작업 폴더다(여기에 pm 을 깔지 않는다). PM 홈에서 실행한다: cd {}\n",
+        pin_path_shown(&worktree),
+        display(&pm_home),
+        display(&pm_home)
+    );
+    for args in [&["config", "apply"][..], &["update", "--finish"]] {
+        let run = pm_at(&tmp, &worktree, args);
+        assert_eq!((run.code, run.err.as_str(), run.out.as_str()), (1, expected.as_str(), ""), "{args:?}");
+        assert!(!run.err.contains("v1.10.x"), "{args:?}");
+    }
+    assert_eq!(tree_bytes(&worktree), before, "슬롯에 쓴 것이 있다");
 }

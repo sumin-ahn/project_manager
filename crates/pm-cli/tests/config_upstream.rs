@@ -185,10 +185,10 @@ fn upstream_show_and_set() {
     let absent = Mirror::new(lab.dir.join("absent")).url();
     lab.refused(&["set", &absent], &format!("{REFUSED}{absent} 에서 고정 판 {version} 의 SHA256SUMS 를 받지 못했다(curl 종료 코드 37)"));
     let partial = Mirror::new(lab.dir.join("partial"));
-    partial.publish(Some(&version), &assets[..2]);
-    lab.refused(&["set", &partial.url()], &format!("{REFUSED}{} 에서 고정 판 {version} 의 SHA256SUMS {} 줄이 없다", partial.url(), RELEASE_ASSETS[2]));
+    partial.publish(Some(&version), &assets[..1]);
+    lab.refused(&["set", &partial.url()], &format!("{REFUSED}{} 에서 고정 판 {version} 의 SHA256SUMS {} 줄이 없다", partial.url(), RELEASE_ASSETS[1]));
     let twice = Mirror::new(lab.dir.join("twice"));
-    twice.publish_with_sums(Some(&version), &[], &format!("{0}  {1}\n{0}  {1}\n{0}  {2}\n{0}  {3}\n", "0".repeat(64), RELEASE_ASSETS[0], RELEASE_ASSETS[1], RELEASE_ASSETS[2]));
+    twice.publish_with_sums(Some(&version), &[], &format!("{0}  {1}\n{0}  {1}\n{0}  {2}\n", "0".repeat(64), RELEASE_ASSETS[0], RELEASE_ASSETS[1]));
     lab.refused(&["set", &twice.url()], &format!("{REFUSED}{} 에서 고정 판 {version} 의 SHA256SUMS {} 줄이 둘 이상이다", twice.url(), RELEASE_ASSETS[0]));
 
     // ── local.conf 를 엄격하게 읽는다(PD2): 막는 구표기 키는 엔진 오류.

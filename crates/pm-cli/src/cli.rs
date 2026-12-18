@@ -339,10 +339,12 @@ pub enum PmCommand {
 }
 
 /// 판 고정 확인을 하는가(R6-07 설계 7.3절). 하지 않는 명령은 갱신(스스로 본다)과 홈 찾기 앞에서 끝나는 명령(도움말, 키 표, 설치)이다.
+/// 훅 진입(하네스 설정·플러그인·git 훅이 부르는 명령의 닫힌 목록)은 판이 어긋나도 멈추지 않고 경고만 낸다(T-1162, 사용자 결정 2026-12-16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinPolicy {
     Check,
     Skip,
+    Warn,
 }
 
 impl PmCommand {
@@ -353,6 +355,13 @@ impl PmCommand {
             | PmCommand::Help { .. }
             | PmCommand::LocalConf { .. }
             | PmCommand::Import(_) => PinPolicy::Skip,
+            PmCommand::Hook(_)
+            | PmCommand::Board(BoardCommand::HookTool { .. } | BoardCommand::HookContext { .. } | BoardCommand::GitGrant(_))
+            | PmCommand::Principles(crate::principles::PrinciplesCommand::JudgeRecall(_))
+            | PmCommand::Log(crate::log::LogCommand::Snapshot(_)) => PinPolicy::Warn,
+            PmCommand::Log(crate::log::LogCommand::Checkpoint(args)) if args.trigger == pm_core::ctx_recovery::CheckpointTrigger::Compaction => {
+                PinPolicy::Warn
+            }
             _ => PinPolicy::Check,
         }
     }

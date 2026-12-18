@@ -371,7 +371,7 @@ fn universal_newlines(text: String) -> String {
 /// `exclusive_file_lock(lock_path, mode=mode)` — 배타 잠금을 잡은 동안 `body` 를 돌린다.
 ///
 /// 부모 폴더를 만들고 잠금 파일을 연다(unix 는 `mode`, umask 적용). 다른 핸들이 잡고 있으면 시간 제한 없이
-/// 기다린다. 열기나 잠금이 실패하면 몸통을 돌리지 않는다. 잠금 파일은 지우지 않는다. 같은 프로세스가 같은
+/// 기다린다. 열기나 잠금이 실패하면 몸통을 돌리지 않는다(잠금 자리가 링크면 따라가지 않고 열기 실패다, T-1163). 잠금 파일은 지우지 않는다. 같은 프로세스가 같은
 /// 잠금을 겹쳐 잡으면 두 번째가 첫 번째를 기다려 멈춘다(겹쳐 잡지 않는 것은 호출부 규칙이다).
 pub fn exclusive_file_lock<T>(
     lock_path: &Path,
@@ -438,13 +438,66 @@ fn open_lock_file(lock_path: &Path, mode: u32) -> Result<std::fs::File, FsError>
     if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| FsError::io(e, parent))?;
     }
+    open_place_nofollow(lock_path, Place::Lock { mode }).map_err(|e| FsError::io(e, lock_path))
+}
+
+/// 링크를 따라가지 않고 여는 자리(T-1163).
+#[derive(Clone, Copy)]
+enum Place {
+    /// `write_atomic` 의 임시 자리 — 쓰기, 만들기, 자르기(권한은 0o666 에서 umask 를 뺀 값).
+    Temp,
+    /// 잠금 자리 — 읽기, 쓰기, 만들기, 자르지 않음. 새로 만들 때 Unix 권한 `mode`(umask 적용).
+    Lock { mode: u32 },
+    /// 덧붙이는 대상 — 덧붙이기, 만들기. 새로 만들 때 Unix 권한 `mode`(umask 적용).
+    Append { mode: u32 },
+}
+
+/// 자리마다의 열기 선택. `truncate` 는 임시 자리를 열면서 자를지다(Windows 는 링크 확인 뒤에 자른다).
+fn place_options(place: Place, truncate: bool) -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    #[cfg(not(unix))]
-    let _unused_on_this_platform = mode;
-    options.open(lock_path).map_err(|e| FsError::io(e, lock_path))
+    match place {
+        Place::Temp => options.write(true).create(true).truncate(truncate),
+        Place::Lock { .. } => options.read(true).write(true).create(true).truncate(false),
+        Place::Append { .. } => options.append(true).create(true),
+    };
+    options
+}
+
+/// 끝 이름의 링크를 따라가지 않고 연다(없으면 만든다). 끝 이름이 링크(파일 링크, 끊긴 링크, 폴더 링크)면 아무것도 쓰지 않고 OS 오류다
+/// (Linux ELOOP 40). 링크는 지우지 않는다.
+#[cfg(unix)]
+fn open_place_nofollow(path: &Path, place: Place) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = place_options(place, true);
+    options.custom_flags(crate::unix_sys::O_NOFOLLOW);
+    if let Place::Lock { mode } | Place::Append { mode } = place {
+        options.mode(mode);
+    }
+    options.open(path)
+}
+
+/// 끝 이름의 링크를 따라가지 않고 연다(없으면 만든다). 끝 이름이 심볼릭 링크나 정션(`is_symlink`)이면 아무것도 쓰지 않고
+/// `ERROR_STOPPED_ON_SYMLINK`(681)다. 경로로 먼저 보고, 재분석 지점을 따라가지 않는 열기 뒤 손잡이로 다시 본다(그 사이에 파일 링크가
+/// 놓이면 손잡이 확인이, 정션이 놓이면 열기가 접근 거부로 막는다). 임시 자리는 확인 뒤에 자른다. 링크는 지우지 않는다.
+#[cfg(windows)]
+fn open_place_nofollow(path: &Path, place: Place) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => return Err(std::io::Error::from_raw_os_error(win::ERROR_STOPPED_ON_SYMLINK)),
+        Ok(_) => {}
+        Err(error) if is_absent(&error) => {}
+        Err(error) => return Err(error),
+    }
+    let mut options = place_options(place, false);
+    options.custom_flags(win::FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(path)?;
+    if file.metadata()?.file_type().is_symlink() {
+        return Err(std::io::Error::from_raw_os_error(win::ERROR_STOPPED_ON_SYMLINK));
+    }
+    if let Place::Temp = place {
+        file.set_len(0)?;
+    }
+    Ok(file)
 }
 
 /// `board_lock(home)` — 티켓 쓰기 명령의 직렬화 잠금(`home.local_dir/board.lock`).
@@ -454,20 +507,15 @@ pub fn board_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> 
 
 // ── 덧붙이기 ────────────────────────────────────────────────────────────
 
-/// `append_atomic(path, text)` — `O_APPEND` 로 한 번 쓰고 같은 핸들에서 sync 한다. 부모 폴더는 만들지 않는다.
+/// `append_atomic(path, text)` — `O_APPEND` 로 한 번 쓰고 같은 핸들에서 sync 한다. 부모 폴더는 만들지 않는다. 대상 자리가 링크면 따라가지
+/// 않고 OS 오류다(T-1163).
 pub fn append_atomic(path: &Path, text: &str) -> Result<(), FsError> {
     append_atomic_mode(path, text, DEFAULT_APPEND_MODE)
 }
 
 /// `append_atomic(path, text, mode=mode)` — 새로 만들 때의 권한(unix, umask 적용)을 받는다. 이미 있는 파일의 권한은 바꾸지 않는다.
 pub fn append_atomic_mode(path: &Path, text: &str, mode: u32) -> Result<(), FsError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.append(true).create(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    #[cfg(not(unix))]
-    let _unused_on_this_platform = mode;
-    let mut file = options.open(path).map_err(|e| FsError::io(e, path))?;
+    let mut file = open_place_nofollow(path, Place::Append { mode }).map_err(|e| FsError::io(e, path))?;
     write_once(&mut file, text.as_bytes(), path)?;
     file.sync_all().map_err(FsError::io_without_path)
 }
@@ -535,10 +583,11 @@ fn temp_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// 임시 파일에 다 쓰고 `atomic_replace` 로 바꿔 끼운다. 실패하면 임시 파일을 지운다. 부모 폴더는 만들지 않는다.
+/// 임시 파일에 다 쓰고 `atomic_replace` 로 바꿔 끼운다. 실패하면 임시 파일을 지운다. 부모 폴더는 만들지 않는다. 임시 자리가 링크면
+/// 따라가지 않고 아무것도 쓰지 않은 채 OS 오류다(링크는 그대로 둔다, T-1163).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
     let temp = temp_path(path);
-    let mut file = std::fs::File::create(&temp).map_err(|e| FsError::io(e, &temp))?;
+    let mut file = open_place_nofollow(&temp, Place::Temp).map_err(|e| FsError::io(e, &temp))?;
     let written = file.write_all(bytes).map_err(FsError::io_without_path);
     drop(file);
     match written.and_then(|()| atomic_replace(&temp, path)) {
@@ -776,7 +825,9 @@ mod win {
     const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
     const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // 폴더도 연다
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // 링크를 따라가지 않는다
+    pub(super) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // 링크를 따라가지 않는다
+    /// 링크를 만나 멈췄다(winerror.h `ERROR_STOPPED_ON_SYMLINK`).
+    pub(super) const ERROR_STOPPED_ON_SYMLINK: i32 = 681;
 
     /// `Replace` 는 대상이 있으면 바꿔 끼우고(원자 쓰기), `NoReplace` 는 대상이 있으면 OS 가 거절하며 폴더·링크도 그 자체를 옮긴다.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1616,6 +1667,165 @@ mod tests {
         write_atomic(&p, "NEW\r\n".as_bytes()).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"NEW\r\n");
         assert!(!temp.exists());
+    }
+
+    /// T-1163 링크 시험의 자리 — 홈 폴더, 홈 밖 폴더, 홈 밖 파일(내용 `keep`), 옛 내용의 기록 파일.
+    struct LinkPlaces {
+        _dir: TempDir,
+        home: PathBuf,
+        outside: PathBuf,
+        victim: PathBuf,
+    }
+
+    impl LinkPlaces {
+        fn new() -> LinkPlaces {
+            let dir = TempDir::new();
+            let home = dir.path().join("home");
+            let outside = dir.path().join("outside");
+            std::fs::create_dir(&home).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            let victim = outside.join("victim.txt");
+            std::fs::write(&victim, "keep").unwrap();
+            LinkPlaces { _dir: dir, home, outside, victim }
+        }
+
+        /// 링크가 가리킬 셋 — 홈 밖 파일, 없는 홈 밖 파일(끊긴 링크), 빈 홈 밖 폴더.
+        fn targets(&self) -> [(&'static str, PathBuf); 3] {
+            let folder = self.outside.join("folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            [("파일", self.victim.clone()), ("끊긴 링크", self.outside.join("made.txt")), ("폴더", folder)]
+        }
+
+        /// 홈 밖이 그대로다 — 홈 밖 파일 내용, 끊긴 링크 너머에 생긴 것 없음, 폴더 비어 있음.
+        fn assert_outside_untouched(&self, case: &str) {
+            assert_eq!(std::fs::read_to_string(&self.victim).unwrap(), "keep", "{case}");
+            assert!(!self.outside.join("made.txt").exists(), "{case}");
+            assert_eq!(std::fs::read_dir(self.outside.join("folder")).unwrap().count(), 0, "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn place_link(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// 링크를 지운다(링크 너머는 건드리지 않는다).
+    #[cfg(unix)]
+    fn remove_link(link: &Path) {
+        std::fs::remove_file(link).unwrap();
+    }
+
+    /// T-1163 — `write_atomic` 은 임시 자리(`<이름>.tmp`)의 링크(홈 밖 파일, 끊긴 링크, 홈 밖 폴더)를 따라가지 않는다. 결과는 OS 오류
+    /// (`[Errno 40]`)이고 홈 밖은 그대로, 기록 파일은 옛 내용, 임시 자리는 여전히 링크다. `write_json_atomic` 도 같은 길이다.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_refuses_links_at_the_temp_place() {
+        let places = LinkPlaces::new();
+        let record = places.home.join("state.json");
+        let temp = places.home.join("state.json.tmp");
+        std::fs::write(&record, "OLD").unwrap();
+        for (case, target) in places.targets() {
+            place_link(&target, &temp);
+            let error = write_atomic(&record, b"NEW").unwrap_err();
+            assert!(error.to_string().starts_with("[Errno 40] "), "{case}: {error}");
+            let json = write_json_atomic(&record, &pm_pycompat::pyjson::JValue::Int(1)).unwrap_err();
+            assert!(json.to_string().starts_with("[Errno 40] "), "{case}: {json}");
+            places.assert_outside_untouched(case);
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), "OLD", "{case}");
+            assert!(temp.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
+            remove_link(&temp);
+        }
+    }
+
+    /// T-1163 — `exclusive_file_lock` 과 `exclusive_file_lock_interruptible` 은 잠금 자리의 링크를 따라가지 않는다. 몸통이 돌지 않고, 홈
+    /// 밖은 그대로, 링크는 남는다.
+    #[cfg(unix)]
+    #[test]
+    fn file_locks_refuse_links_at_the_lock_place() {
+        let places = LinkPlaces::new();
+        let lock = places.home.join("board.lock");
+        for (case, target) in places.targets() {
+            place_link(&target, &lock);
+            let ran = std::cell::Cell::new(false);
+            let blocking = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
+                ran.set(true);
+                Ok(())
+            });
+            let Err(PmError::Engine(error)) = blocking else { panic!("{case}: 엔진 오류가 아니다: {blocking:?}") };
+            assert!(error.detail.starts_with("[Errno 40] "), "{case}: {error:?}");
+            let interruptible = exclusive_file_lock_interruptible(&lock, DEFAULT_LOCK_MODE, std::time::Duration::from_millis(1), &|| false, || {
+                ran.set(true);
+                Ok(())
+            });
+            let Err(PmError::Engine(error)) = interruptible else { panic!("{case}: 엔진 오류가 아니다: {interruptible:?}") };
+            assert!(error.detail.starts_with("[Errno 40] "), "{case}: {error:?}");
+            assert!(!ran.get(), "{case}: 몸통이 돌았다");
+            places.assert_outside_untouched(case);
+            assert!(lock.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
+            remove_link(&lock);
+        }
+    }
+
+    /// T-1163(PM 확인 T3-3) — `append_atomic`·`append_atomic_mode` 는 대상 자리의 링크를 따라가 홈 밖 파일에 덧붙이거나 만들지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn append_refuses_a_link_at_the_target() {
+        let places = LinkPlaces::new();
+        let log = places.home.join("log.md");
+        for (case, target) in places.targets() {
+            place_link(&target, &log);
+            let error = append_atomic(&log, "덧붙임\n").unwrap_err();
+            assert!(error.to_string().starts_with("[Errno 40] "), "{case}: {error}");
+            let error = append_atomic_mode(&log, "덧붙임\n", DEFAULT_LOCK_MODE).unwrap_err();
+            assert!(error.to_string().starts_with("[Errno 40] "), "{case}: {error}");
+            places.assert_outside_untouched(case);
+            assert!(log.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
+            remove_link(&log);
+        }
+    }
+
+    /// T-1163 — Windows 의 심볼릭 링크(`symlink_file`·`symlink_dir`)가 임시 자리·잠금 자리·덧붙이는 대상에 있으면 681 로 끝나고 홈 밖은
+    /// 그대로다. 링크를 만들려면 개발자 모드나 관리자 권한이 있어야 한다(만들기 실패는 시험 실패다).
+    #[cfg(windows)]
+    #[test]
+    fn windows_temp_and_lock_places_refuse_symlinks() {
+        let places = LinkPlaces::new();
+        let record = places.home.join("state.json");
+        std::fs::write(&record, "OLD").unwrap();
+        let temp = places.home.join("state.json.tmp");
+        let lock = places.home.join("board.lock");
+        let log = places.home.join("log.md");
+        for (case, target) in places.targets() {
+            let link = |at: &Path| {
+                if case == "폴더" {
+                    std::os::windows::fs::symlink_dir(&target, at).unwrap();
+                } else {
+                    std::os::windows::fs::symlink_file(&target, at).unwrap();
+                }
+            };
+            let unlink = |at: &Path| if case == "폴더" { std::fs::remove_dir(at).unwrap() } else { std::fs::remove_file(at).unwrap() };
+            for at in [&temp, &lock, &log] {
+                link(at.as_path());
+            }
+            let written = write_atomic(&record, b"NEW").unwrap_err();
+            assert!(written.to_string().starts_with("[WinError 681] "), "{case}: {written}");
+            let ran = std::cell::Cell::new(false);
+            let locked = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
+                ran.set(true);
+                Ok(())
+            });
+            let Err(PmError::Engine(error)) = locked else { panic!("{case}: 엔진 오류가 아니다: {locked:?}") };
+            assert!(error.detail.starts_with("[WinError 681] "), "{case}: {error:?}");
+            assert!(!ran.get(), "{case}: 몸통이 돌았다");
+            let appended = append_atomic(&log, "x").unwrap_err();
+            assert!(appended.to_string().starts_with("[WinError 681] "), "{case}: {appended}");
+            places.assert_outside_untouched(case);
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), "OLD", "{case}");
+            for at in [&temp, &lock, &log] {
+                assert!(at.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
+                unlink(at.as_path());
+            }
+        }
     }
 
     /// 새 시험(R7-06) — 훅 쓰기는 임시 이름이 고정이 아니고(남의 `<이름>.tmp` 를 건드리지 않음), Unix 는 umask 와 상관없이 0755 이고,
@@ -2472,7 +2682,7 @@ mod tree_tests {
         let mut permissions = std::fs::metadata(&object).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&object, permissions).unwrap();
-        let attrib = std::process::Command::new("attrib").arg("+R").arg(plain(&tree.join("objects/10"))).output().unwrap();
+        let attrib = std::process::Command::new(crate::windows_system::system_dir().unwrap().join("attrib.exe")).arg("+R").arg(plain(&tree.join("objects/10"))).output().unwrap();
         assert!(attrib.status.success(), "{attrib:?}");
         let outside = base.join("outside");
         std::fs::create_dir(&outside).unwrap();
@@ -2519,6 +2729,42 @@ mod tree_tests {
         assert!(!tree.exists());
     }
 
+    /// T-1163 — 임시 자리·잠금 자리·덧붙이는 대상의 정션(홈 밖 폴더)을 따라가지 않는다(681). 홈 밖 폴더는 비어 있고 정션은 남는다.
+    #[cfg(windows)]
+    #[test]
+    fn windows_temp_and_lock_places_refuse_junctions() {
+        let d = TempDir::new();
+        let base = plain(d.path());
+        let home = base.join("home");
+        let outside = base.join("outside");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let record = home.join("state.json");
+        std::fs::write(&record, "OLD").unwrap();
+        let (temp, lock, log) = (home.join("state.json.tmp"), home.join("board.lock"), home.join("log.md"));
+        for at in [&temp, &lock, &log] {
+            junction(at, &outside);
+        }
+        let written = write_atomic(&record, b"NEW").unwrap_err();
+        assert!(written.to_string().starts_with("[WinError 681] "), "{written}");
+        let ran = std::cell::Cell::new(false);
+        let locked = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
+            ran.set(true);
+            Ok(())
+        });
+        let Err(PmError::Engine(error)) = locked else { panic!("엔진 오류가 아니다: {locked:?}") };
+        assert!(error.detail.starts_with("[WinError 681] "), "{error:?}");
+        assert!(!ran.get(), "몸통이 돌았다");
+        let appended = append_atomic(&log, "x").unwrap_err();
+        assert!(appended.to_string().starts_with("[WinError 681] "), "{appended}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "OLD");
+        for at in [&temp, &lock, &log] {
+            assert!(at.symlink_metadata().unwrap().file_type().is_symlink());
+            std::fs::remove_dir(at).unwrap();
+        }
+    }
+
     /// `TempDir` 의 `\\?\` 접두를 뗀 경로(`attrib`·`mklink` 는 접두 경로를 받지 않는다).
     #[cfg(windows)]
     fn plain(path: &Path) -> PathBuf {
@@ -2528,7 +2774,7 @@ mod tree_tests {
 
     #[cfg(windows)]
     fn junction(link: &Path, target: &Path) {
-        let made = std::process::Command::new("cmd")
+        let made = std::process::Command::new(crate::windows_system::system_dir().unwrap().join("cmd.exe"))
             .args(["/C", "mklink", "/J"])
             .arg(plain(link))
             .arg(plain(target))
@@ -2545,19 +2791,27 @@ pub const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 /// 소유자 전용 폴더 권한(POSIX).
 pub const OWNER_ONLY_DIR_MODE: u32 = 0o700;
 /// ACL 도구 실행 시간 제한.
+#[cfg(any(windows, test))]
 const ACL_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// 자식이 끝나기를 기다리는 확인 간격.
+#[cfg(windows)]
 const ACL_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// 현재 계정 SID 조회(`"DOMAIN\user","S-1-5-21-…"` 한 줄).
+#[cfg(any(windows, test))]
 const OWNER_SID_COMMAND: [&str; 5] = ["whoami", "/user", "/fo", "csv", "/nh"];
+#[cfg(any(windows, test))]
 const SID_TOKEN_PATTERN: &str = r"S-1-\d+(?:-\d+)+";
 /// 파일·폴더에 주는 권한(폴더는 상속 ACE).
+#[cfg(any(windows, test))]
 const ACL_FILE_RIGHTS: &str = "(F)";
+#[cfg(any(windows, test))]
 const ACL_DIR_RIGHTS: &str = "(OI)(CI)(F)";
 /// SID 조회가 실패했을 때 쓰는 값(Python 의 `rc=1, ""`).
+#[cfg(any(windows, test))]
 const SID_LOOKUP_FAILED_RC: i32 = 1;
 
 /// 프로세스마다 한 번 조회한 현재 계정 SID(실제 실행기 값만).
+#[cfg(windows)]
 static CACHED_OWNER_SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 /// 소유자 전용 접근 제한을 걸지 못했다(Python `AccessRestrictionError`). 표시는 Python `str(exc)`.
@@ -2581,12 +2835,14 @@ impl From<AccessRestrictionError> for EngineError {
 }
 
 /// ACL 도구 실행 실패 — 띄우지 못함과 시간 초과.
+#[cfg(any(windows, test))]
 #[derive(Debug)]
 enum AclRunError {
     Os(std::io::Error),
     Timeout(Vec<String>),
 }
 
+#[cfg(any(windows, test))]
 impl From<AclRunError> for EngineError {
     fn from(error: AclRunError) -> Self {
         match error {
@@ -2600,15 +2856,28 @@ impl From<AclRunError> for EngineError {
 }
 
 /// ACL 도구(`whoami`, `icacls`) 실행기 — `(종료 코드, 표준 출력 뒤 표준 오류)`.
+#[cfg(any(windows, test))]
 trait AclRunner {
     fn run(&self, argv: &[&str]) -> Result<(i32, String), AclRunError>;
 }
 
-/// 실제 실행기 — 환경 변수 표로 띄우고 20초를 넘기면 끝낸다. 출력은 Windows ANSI 코드 페이지(`CP_ACP`)로 푼다.
+/// 실제 실행기 — 시스템 폴더의 `<이름>.exe` 를 환경 변수 표로 띄우고 20초를 넘기면 끝낸다(PATH 앞의 같은 이름 도구를 띄우지 않는다,
+/// T-1161). 출력은 Windows ANSI 코드 페이지(`CP_ACP`)로 푼다.
+#[cfg(windows)]
 struct RealAclRunner<'a> {
     env: &'a crate::env::Env,
+    system_dir: PathBuf,
 }
 
+#[cfg(windows)]
+impl<'a> RealAclRunner<'a> {
+    /// 시스템 폴더를 얻지 못하면 엔진 오류다(이름만으로 띄우지 않는다).
+    fn new(env: &'a crate::env::Env) -> Result<Self, EngineError> {
+        Ok(RealAclRunner { env, system_dir: crate::windows_system::system_dir()? })
+    }
+}
+
+#[cfg(windows)]
 impl AclRunner for RealAclRunner<'_> {
     fn run(&self, argv: &[&str]) -> Result<(i32, String), AclRunError> {
         use std::io::Read;
@@ -2616,7 +2885,7 @@ impl AclRunner for RealAclRunner<'_> {
         let Some((program, args)) = argv.split_first() else {
             return Err(AclRunError::Os(std::io::Error::from(std::io::ErrorKind::InvalidInput)));
         };
-        let mut child = Command::new(program)
+        let mut child = Command::new(self.system_dir.join(format!("{program}.exe")))
             .args(args)
             .env_clear()
             .envs(self.env.iter())
@@ -2656,12 +2925,7 @@ impl AclRunner for RealAclRunner<'_> {
     }
 }
 
-/// 콘솔 도구 출력 — Windows 는 시스템 ANSI 코드 페이지(`MultiByteToWideChar(CP_ACP)`), 그 밖은 UTF-8(깨진 바이트는 U+FFFD).
-#[cfg(not(windows))]
-fn decode_console_output(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
+/// 콘솔 도구 출력 — 시스템 ANSI 코드 페이지(`MultiByteToWideChar(CP_ACP)`).
 #[cfg(windows)]
 fn decode_console_output(bytes: &[u8]) -> String {
     const CP_ACP: u32 = 0;
@@ -2682,11 +2946,6 @@ fn decode_console_output(bytes: &[u8]) -> String {
     // SAFETY: 출력 버퍼는 needed 칸이다.
     let written = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), length, wide.as_mut_ptr(), needed) };
     String::from_utf16_lossy(&wide[..written.max(0) as usize])
-}
-
-/// `windows_acl_platform` — 이 플랫폼의 접근 제한 수단이 ACL 인가(POSIX 권한이 무효인가).
-pub fn windows_acl_platform() -> bool {
-    cfg!(windows)
 }
 
 /// `current_owner_principal` — `USERDOMAIN\USERNAME`(도메인이 없으면 사용자 이름). `USERNAME` 이 비면 Python `getpass.getuser()`
@@ -2710,6 +2969,7 @@ pub fn current_owner_principal(env: &crate::env::Env) -> Result<String, EngineEr
 }
 
 /// `_parse_whoami_sid` — 출력의 마지막 SID 토큰(이름이 앞, SID 가 뒤).
+#[cfg(any(windows, test))]
 fn parse_whoami_sid(output: &str) -> Option<String> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(SID_TOKEN_PATTERN).expect("상수 정규식"));
@@ -2717,6 +2977,7 @@ fn parse_whoami_sid(output: &str) -> Option<String> {
 }
 
 /// SID 조회 한 번 — `whoami` 를 띄우지 못하면 실패 값(rc 1)으로 보고 이름 대체로 넘긴다. 시간 초과는 엔진 오류다.
+#[cfg(any(windows, test))]
 fn owner_sid_with(runner: &dyn AclRunner) -> Result<Option<String>, EngineError> {
     let (rc, output) = match runner.run(&OWNER_SID_COMMAND) {
         Ok(result) => result,
@@ -2727,6 +2988,7 @@ fn owner_sid_with(runner: &dyn AclRunner) -> Result<Option<String>, EngineError>
 }
 
 /// 프로세스마다 한 번 조회하고 그 값을 다시 쓴다(조회 실패도 기억한다).
+#[cfg(any(windows, test))]
 fn cached_sid(cell: &std::sync::OnceLock<Option<String>>, lookup: impl FnOnce() -> Result<Option<String>, EngineError>) -> Result<Option<String>, EngineError> {
     if let Some(sid) = cell.get() {
         return Ok(sid.clone());
@@ -2736,11 +2998,13 @@ fn cached_sid(cell: &std::sync::OnceLock<Option<String>>, lookup: impl FnOnce() 
 }
 
 /// `current_owner_sid` — 현재 계정 SID(조회 실패면 None). 실제 실행기 값을 프로세스마다 한 번 기억한다.
+#[cfg(windows)]
 pub fn current_owner_sid(env: &crate::env::Env) -> Result<Option<String>, EngineError> {
-    cached_sid(&CACHED_OWNER_SID, || owner_sid_with(&RealAclRunner { env }))
+    cached_sid(&CACHED_OWNER_SID, || owner_sid_with(&RealAclRunner::new(env)?))
 }
 
 /// `*<SID>` 또는 계정 이름.
+#[cfg(any(windows, test))]
 fn grant_from(sid: Option<String>, env: &crate::env::Env) -> Result<String, EngineError> {
     match sid {
         Some(sid) => Ok(format!("*{sid}")),
@@ -2749,6 +3013,7 @@ fn grant_from(sid: Option<String>, env: &crate::env::Env) -> Result<String, Engi
 }
 
 /// `owner_grant_principal` — `icacls /grant` 에 넘길 주체(SID 우선, 실패 시 계정 이름).
+#[cfg(windows)]
 pub fn owner_grant_principal(env: &crate::env::Env) -> Result<String, EngineError> {
     grant_from(current_owner_sid(env)?, env)
 }
@@ -2777,6 +3042,7 @@ fn restrict_posix(path: &Path) -> Result<(), AccessRestrictionError> {
 
 /// ACL 수단 — `icacls <경로> /inheritance:r /grant:r <주체>:<권한>`. 0 밖의 종료 코드와 실행 불가는 `AccessRestrictionError`(쓴 주체와
 /// 출력 글을 싣는다), 시간 초과는 엔진 오류다.
+#[cfg(any(windows, test))]
 fn restrict_acl(path: &Path, runner: &dyn AclRunner, grant: &str) -> Result<Result<(), AccessRestrictionError>, EngineError> {
     let shown = crate::paths::display(path);
     if grant.is_empty() {
@@ -2806,11 +3072,16 @@ fn restrict_acl(path: &Path, runner: &dyn AclRunner, grant: &str) -> Result<Resu
 /// `restrict_to_owner` — `path` 를 소유자 전용 접근으로 제한한다(POSIX 0600·0700, Windows SID 주체 `icacls`). 제한을 걸지 못하면
 /// 안쪽 `AccessRestrictionError`, 시간 초과·환경 변수 오류는 엔진 오류다.
 pub fn restrict_to_owner(path: &Path, env: &crate::env::Env) -> Result<Result<(), AccessRestrictionError>, EngineError> {
-    if !windows_acl_platform() {
-        return Ok(restrict_posix(path));
+    #[cfg(not(windows))]
+    {
+        let _unused_on_this_platform = env;
+        Ok(restrict_posix(path))
     }
-    let grant = owner_grant_principal(env)?;
-    restrict_acl(path, &RealAclRunner { env }, &grant)
+    #[cfg(windows)]
+    {
+        let grant = owner_grant_principal(env)?;
+        restrict_acl(path, &RealAclRunner::new(env)?, &grant)
+    }
 }
 
 #[cfg(test)]
@@ -2965,8 +3236,37 @@ mod acl_tests {
         std::fs::write(&target, "x").unwrap();
         let env = Env::capture();
         restrict_to_owner(&target, &env).unwrap().unwrap();
-        let (rc, output) = RealAclRunner { env: &env }.run(&["icacls", &crate::paths::display(&target)]).unwrap();
+        let (rc, output) = RealAclRunner::new(&env).unwrap().run(&["icacls", &crate::paths::display(&target)]).unwrap();
         assert_eq!(rc, 0, "{output}");
+        assert_eq!(output.lines().filter(|line| line.contains(":(")).count(), 1, "{output}");
+    }
+
+    /// T-1161 — 환경 PATH 맨 앞에 같은 이름 실행 파일(시스템 폴더 `hostname.exe` 의 복사본 `whoami.exe`·`icacls.exe`)이 있어도 시스템 폴더의
+    /// ACL 도구를 띄운다. 이 시험은 고치기 전 코드에서도 컴파일되게 새 함수를 쓰지 않고, 복사 원본과 확인용 `icacls` 를 `SystemRoot` 로
+    /// 찾는다(시험 전용).
+    #[cfg(windows)]
+    #[test]
+    fn restrict_to_owner_ignores_same_named_tools_ahead_in_path() {
+        let d = TempDir::new();
+        let shown = crate::paths::display(d.path());
+        let plain = PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown));
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+        let decoys = plain.join("decoys");
+        std::fs::create_dir(&decoys).unwrap();
+        for name in ["whoami.exe", "icacls.exe"] {
+            std::fs::copy(system.join("hostname.exe"), decoys.join(name)).unwrap();
+        }
+        let target = plain.join("secret.txt");
+        std::fs::write(&target, "x").unwrap();
+        let captured = Env::capture();
+        let inherited = captured.get_os("PATH").map(std::env::split_paths).into_iter().flatten();
+        let path = std::env::join_paths(std::iter::once(decoys.clone()).chain(inherited)).unwrap();
+        let rest = captured.without(&["PATH".to_string()]);
+        let env = Env::from_pairs(rest.iter().map(|(name, value)| (name.to_os_string(), value.to_os_string())).chain([("PATH".into(), path)]));
+        restrict_to_owner(&target, &env).unwrap().unwrap();
+        let shown_acl = std::process::Command::new(system.join("icacls.exe")).arg(&target).output().unwrap();
+        let output = String::from_utf8_lossy(&shown_acl.stdout);
+        assert!(shown_acl.status.success(), "{output}");
         assert_eq!(output.lines().filter(|line| line.contains(":(")).count(), 1, "{output}");
     }
 }

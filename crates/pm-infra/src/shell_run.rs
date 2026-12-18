@@ -1,13 +1,12 @@
 //! 검증 명령·라이브 시험 명령·플랫폼 칸 띄우기 (Python `verification.run` 과 `regression._run_regression_cmd` 의 `shell=True`).
 //!
-//! 셸은 Unix `/bin/sh -c <명령>`, Windows `ComSpec`(없으면 `<SystemRoot>\System32\cmd.exe`)의 `/c "<명령>"` 이다. 작업 폴더는 대상
+//! 셸은 Unix `/bin/sh -c <명령>`, Windows 시스템 폴더의 `cmd.exe /c "<명령>"` 이다(`ComSpec` 를 따르지 않는다, T-1161). 작업 폴더는 대상
 //! 트리, 환경은 실행 맥락의 환경 전체에 `RUN_ENV_OVERRIDES` 를 얹는다. 시간 제한과 손자 프로세스 정리는 없다(Python 과 같다).
 //! 출력을 물려주는 실행(`run_inherited`)은 띄우기 전에 모아 둔 표준 출력을 비운다(Python `print(..., flush=True)`).
 //! 플랫폼 칸(`run_tee`)은 두 출력을 파이프로 받아 줄마다 되비추고 표준 출력 전체를 돌려준다. 줄 끝(`\r\n`, 홀로 `\r`)은 `\n` 으로
 //! 바꾸고 줄마다 손실 디코드한다(Python `TextIOWrapper(encoding="utf-8", errors="replace", newline=None)`).
 
 use crate::ctx::Ctx;
-use crate::env::Env;
 use crate::fs::FsError;
 use crate::git::ChildStream;
 use pm_core::exit::EngineError;
@@ -18,48 +17,14 @@ use std::sync::mpsc;
 
 /// 검증 명령이 받는 환경 — 파이썬 하위 프로세스의 입출력 인코딩을 UTF-8 로 맞춘다(Windows cp949 콘솔).
 pub const RUN_ENV_OVERRIDES: [(&str, &str); 2] = [("PYTHONUTF8", "1"), ("PYTHONIOENCODING", "utf-8")];
-/// 셸을 찾지 못했을 때의 오류(CPython `subprocess._execute_child` 의 `FileNotFoundError` 글).
-const SHELL_NOT_FOUND: &str = "shell not found: neither %ComSpec% nor %SystemRoot% is set";
 /// 출력 파이프를 한 번에 읽는 바이트 수.
 const PIPE_CHUNK_BYTES: usize = 8 * 1024;
 
-/// `<SystemRoot>\System32\cmd.exe` 를 잇는 꼬리.
-const CMD_TAIL: &str = "System32\\cmd.exe";
-
-/// Windows 셸 고르기(CPython 3.12 `subprocess.py` 1508~1529행) — 비지 않은 `ComSpec`, 없으면 `ntpath.join(SystemRoot, 'System32',
-/// 'cmd.exe')` 이고 그 대체 경로가 절대 경로가 아니면 `FileNotFoundError`. 모든 OS 에서 시험하도록 경로 규칙을 글로 다룬다.
-pub fn comspec_choice(comspec: Option<&str>, system_root: Option<&str>) -> Result<String, EngineError> {
-    if let Some(comspec) = comspec.filter(|value| !value.is_empty()) {
-        return Ok(comspec.to_string());
-    }
-    let root = system_root.unwrap_or("");
-    let joined = if root.is_empty() {
-        CMD_TAIL.to_string()
-    } else if root.ends_with(['\\', '/']) {
-        format!("{root}{CMD_TAIL}")
-    } else {
-        format!("{root}\\{CMD_TAIL}")
-    };
-    if !nt_is_absolute(&joined) {
-        return Err(EngineError::new("FileNotFoundError", SHELL_NOT_FOUND));
-    }
-    Ok(joined)
-}
-
-/// Python 3.12 `ntpath.isabs` — 드라이브 뒤(또는 맨 앞)가 구분자로 시작한다.
-fn nt_is_absolute(path: &str) -> bool {
-    let rest = match path.as_bytes() {
-        [letter, b':', ..] if letter.is_ascii_alphabetic() => &path[2..],
-        _ => path,
-    };
-    rest.starts_with(['\\', '/'])
-}
-
-/// 셸 명령 하나. Unix 는 `/bin/sh -c <명령>`, Windows 는 고른 셸에 `/c "<명령>"`(인자를 따로 따옴표로 감싸지 않는다).
-pub fn shell_command(env: &Env, command: &str) -> Result<Command, EngineError> {
+/// 셸 명령 하나. Unix 는 `/bin/sh -c <명령>`, Windows 는 시스템 폴더의 `cmd.exe` 에 `/c "<명령>"`(인자를 따로 따옴표로 감싸지
+/// 않는다). 시스템 폴더를 얻지 못하면 엔진 오류다(이름만으로 띄우지 않는다).
+pub fn shell_command(command: &str) -> Result<Command, EngineError> {
     #[cfg(unix)]
     {
-        let _unused_on_this_platform = env;
         let mut shell = Command::new("/bin/sh");
         shell.arg("-c").arg(command);
         Ok(shell)
@@ -67,8 +32,7 @@ pub fn shell_command(env: &Env, command: &str) -> Result<Command, EngineError> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let comspec = comspec_choice(env.get("ComSpec")?, env.get("SystemRoot")?)?;
-        let mut shell = Command::new(comspec);
+        let mut shell = Command::new(crate::windows_system::system_dir()?.join("cmd.exe"));
         shell.raw_arg(format!("/c \"{command}\""));
         Ok(shell)
     }
@@ -113,7 +77,7 @@ fn spawn_error(error: std::io::Error, tree: &Path) -> EngineError {
 pub fn run_inherited(ctx: &Ctx, tree: &Path, command: &str) -> Result<i64, EngineError> {
     ctx.out.flush();
     let streams = ctx.out.child_streams()?;
-    let mut shell = shell_command(ctx.env, command)?;
+    let mut shell = shell_command(command)?;
     shell
         .current_dir(tree)
         .env_clear()
@@ -203,7 +167,7 @@ fn pump(index: usize, mut source: impl Read, sender: mpsc::Sender<(usize, std::i
 /// 출력 전체를 돌려준다. 환경은 실행 맥락 환경에 `RUN_ENV_OVERRIDES` 와 `env_add` 를 얹는다. 표준 입력은 물려준다. 자식이 끝나고
 /// 두 파이프가 닫힐 때까지 기다리고 git 읽기 기억을 버린다.
 pub fn run_tee(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)]) -> Result<TeeOutput, EngineError> {
-    let mut shell = shell_command(ctx.env, command)?;
+    let mut shell = shell_command(command)?;
     shell
         .current_dir(tree)
         .env_clear()
@@ -258,18 +222,12 @@ pub fn run_tee(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)]) 
 mod tests {
     use super::*;
 
-    /// `ComSpec` 있음, 없음(SystemRoot 대체), 둘 다 없음(엔진 오류), 대체 경로가 절대 경로 아님.
+    /// T-1161 — Windows 셸은 `ComSpec` 와 PATH 에 상관없이 시스템 폴더의 `cmd.exe` 다.
+    #[cfg(windows)]
     #[test]
-    fn comspec_choice_follows_cpython() {
-        assert_eq!(comspec_choice(Some("C:\\Windows\\system32\\cmd.exe"), None).unwrap(), "C:\\Windows\\system32\\cmd.exe");
-        assert_eq!(comspec_choice(Some("cmd.exe"), Some("C:\\Windows")).unwrap(), "cmd.exe");
-        assert_eq!(comspec_choice(Some(""), Some("C:\\Windows")).unwrap(), "C:\\Windows\\System32\\cmd.exe");
-        assert_eq!(comspec_choice(None, Some("C:\\Windows\\")).unwrap(), "C:\\Windows\\System32\\cmd.exe");
-        for root in [None, Some(""), Some("Windows"), Some("C:Windows")] {
-            let error = comspec_choice(None, root).unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("FileNotFoundError", SHELL_NOT_FOUND), "{root:?}");
-        }
-        assert_eq!(comspec_choice(None, Some("\\\\server\\share")).unwrap(), "\\\\server\\share\\System32\\cmd.exe");
+    fn windows_shell_is_the_system_cmd() {
+        let shell = shell_command("x").unwrap();
+        assert_eq!(std::path::Path::new(shell.get_program()), crate::windows_system::system_dir().unwrap().join("cmd.exe"));
     }
 
     #[test]

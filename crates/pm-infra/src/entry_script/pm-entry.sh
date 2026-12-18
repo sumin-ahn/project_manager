@@ -11,7 +11,6 @@ fail() { printf '[중단] %s\n' "$*" >&2; exit 1; }
 os=$(uname -s) arch=$(uname -m) exe='' target=''
 case $os/$arch in
     Linux/x86_64|Linux/amd64) target=x86_64-unknown-linux-musl ;;
-    Darwin/arm64|Darwin/aarch64) target=aarch64-apple-darwin ;;
     MINGW*/x86_64|MSYS*/x86_64|CYGWIN*/x86_64) target=x86_64-pc-windows-msvc exe=.exe ;;
 esac
 pm="$bin_dir/pm$exe"
@@ -37,6 +36,14 @@ fi
 [ -n "$target" ] || fail "이 OS·아키텍처($os $arch)용 pm 은 릴리즈에 없다 — $want 을 빌드해 $pm 에 둔다"
 asset="pm-$target$exe"
 [ -n "$release" ] || fail "판 고정에 받을 곳(release)이 없다(개발 판 고정) — $want 을 빌드해 $pm 에 둔다"
+bad_release="판 고정 파일 꼴이 틀렸다: $pin (release 값 '$release' 이 맞지 않는다 — https:// 나 file:// 주소이고 영문자·숫자와 ._~/:@+=,- 만 쓰며 / 로 끝나지 않는다)"
+case $release in
+    https://?*|file://?*) ;;
+    *) fail "$bad_release" ;;
+esac
+case $release in
+    */|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~/:@+=,-]*) fail "$bad_release" ;;
+esac
 base="$release/download/$version"
 command -v curl >/dev/null 2>&1 || fail "curl 을 찾지 못했다 — curl 을 설치하거나 $base/$asset 을 받아 $pm 에 둔다"
 if command -v sha256sum >/dev/null 2>&1; then hasher='sha256sum'

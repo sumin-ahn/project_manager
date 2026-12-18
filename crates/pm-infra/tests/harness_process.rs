@@ -669,7 +669,7 @@ fn unique_sleeper(dir: &Path, tag: &str) -> (PathBuf, String) {
 
 #[cfg(windows)]
 fn image_running(name: &str) -> bool {
-    let output = std::process::Command::new("tasklist").args(["/FI", &format!("IMAGENAME eq {name}"), "/NH", "/FO", "CSV"]).output().unwrap();
+    let output = std::process::Command::new(pm_infra::windows_system::system_dir().unwrap().join("tasklist.exe")).args(["/FI", &format!("IMAGENAME eq {name}"), "/NH", "/FO", "CSV"]).output().unwrap();
     String::from_utf8_lossy(&output.stdout).to_lowercase().contains(&name.to_lowercase())
 }
 
@@ -687,7 +687,7 @@ fn wait_image_gone(name: &str) -> bool {
 
 #[cfg(windows)]
 fn kill_image(name: &str) {
-    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", name]).output();
+    let _ = std::process::Command::new(pm_infra::windows_system::system_dir().unwrap().join("taskkill.exe")).args(["/F", "/IM", name]).output();
 }
 
 /// D1: 셈(cmd.exe)이 손자를 남기고 먼저 끝나도 작업 개체가 손자까지 끝내고 원래 판정(무진행)으로 끝난다. Python 은 손자를 남기고

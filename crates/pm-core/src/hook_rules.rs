@@ -331,6 +331,9 @@ pub fn statusline_unavailable(notice: &str) -> String {
     format!("{ANSI_RED}ctx 한도 기록 오류 — {}{ANSI_RESET}", inflight_safe_text(notice))
 }
 
+/// 홈의 고정 판과 실행 파일 정체가 어긋났을 때 상태줄에 덧붙이는 꼬리(T-1162).
+pub const PIN_DRIFT_STATUSLINE: &str = "판 어긋남: pm-config status 로 맞춘다";
+
 /// 모델 불일치 등 안내를 노랑으로 덧붙인다(안내 글은 `statusline_unavailable` 과 같이 접는다).
 pub fn statusline_with_notice(line: &str, notice: &str) -> String {
     format!("{line} {ANSI_YELLOW}{}{ANSI_RESET}", inflight_safe_text(notice))
@@ -474,6 +477,11 @@ pub fn codex_ctx_warn_envelope(event: &str, available: bool, guidance: Option<&s
         set_key(&mut pairs, SYSTEM_MESSAGE, notice_line(notice));
     }
     JValue::Obj(pairs)
+}
+
+/// `{"systemMessage": text}` — Claude 가드 응답에 합쳐 싣는 사람용 안내(판이 어긋난 홈의 경고, T-1162).
+pub fn claude_system_message(message: &str) -> JValue {
+    object(vec![(SYSTEM_MESSAGE, text(message))])
 }
 
 /// `{"systemMessage": text, "suppressOutput": false}` — 압축 안내·snapshot 응답(Python `pm_log.py … --json` 의 봉투).

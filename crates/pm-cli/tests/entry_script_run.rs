@@ -167,10 +167,30 @@ fn unix_cases(tmp: &Tmp, dir: &Path, shell: &Path) {
     let h8 = fresh("h8", &pinned, &rel.url());
     std::fs::remove_file(h8.join(".project_manager/engine.pin")).unwrap();
     refused(&run(&h8, "pm-config.sh", &["status"]), &format!("[중단] 판 고정 파일이 없다: {}/.project_manager/engine.pin", h8.display()));
-    // 10: http 받는 곳 — 실제 curl 이 `--proto` 로 연결 전에 거절한다(감싸개 없이).
+    // 10: http 받는 곳 — 받기 전에 판 고정 꼴 틀림으로 거절한다(T-1162, curl 0회).
+    let bad_release = |home: &Path, release: &str| format!("[중단] 판 고정 파일 꼴이 틀렸다: {}/.project_manager/engine.pin (release 값 '{release}' 이 맞지 않는다", home.display());
     let h10 = fresh("h10", &pinned, "http://127.0.0.1:9/rel");
-    refused(&run_with(&h10, "pm-config.sh", &["status"], &std::env::join_paths(common::harness_free_path()).unwrap(), &[]), "[중단] 받지 못했다: http://127.0.0.1:9/rel/download/v2.0.0/SHA256SUMS (curl 종료 코드 1)");
+    reset_curl();
+    refused(&run(&h10, "pm-config.sh", &["status"]), &bad_release(&h10, "http://127.0.0.1:9/rel"));
+    assert_eq!(curl_calls(), 0);
     assert_eq!(bin_names(&h10), Vec::<String>::new());
+    // T-1162(F-003): `-` 로 시작하는 받는 곳(`-K<파일>` — 고치기 전에는 curl 이 그 파일을 설정으로 읽어 표식 파일을 썼다), 끝 `/`,
+    // `$(…)` 든 값은 curl 을 띄우지 않고 1 이다. 표식 파일이 생기지 않고 bin 에 남는 파일이 없다.
+    let k_marker = dir.join("k-marker");
+    let k_conf = dir.join("k-conf");
+    let k_file = ["download", "v2.0.0", "SHA256SUMS"].iter().fold(k_conf.clone(), |path, part| path.join(part));
+    std::fs::create_dir_all(k_file.parent().unwrap()).unwrap();
+    // curl 은 명령줄의 `--output` 을 첫 주소에 붙이므로 설정의 둘째 주소가 설정의 `output`(표식 파일)으로 받는다.
+    std::fs::write(&k_file, format!("url = \"file://{0}\"\nurl = \"file://{0}\"\noutput = \"{1}\"\n", k_file.display(), k_marker.display())).unwrap();
+    let dollar_marker = dir.join("dollar-marker");
+    for (index, release) in [format!("-K{}", k_conf.display()), format!("{}/", rel.url()), format!("{}$(touch {})", rel.url(), dollar_marker.display())].iter().enumerate() {
+        let home = fresh(&format!("hr{index}"), &pinned, release);
+        reset_curl();
+        refused(&run(&home, "pm-config.sh", &["status"]), &bad_release(&home, release));
+        assert_eq!(curl_calls(), 0, "{release}");
+        assert_eq!(bin_names(&home), Vec::<String>::new(), "{release}");
+    }
+    assert!(!k_marker.exists() && !dollar_marker.exists(), "받는 곳 값이 curl 옵션이나 명령이 됐다");
     let rel11 = Mirror::new(dir.join("rel11"));
     rel11.publish_with_sums(Some("v2.0.0"), &[(asset, &pinned_bytes)], "");
     let h11 = fresh("h11", &pinned, &rel11.url());
@@ -286,4 +306,33 @@ fn windows_cases(tmp: &Tmp) {
     let missing = run(&h8, &["status"], "0");
     assert_eq!(missing.code, Some(1), "{missing:?}");
     assert!(missing.err.starts_with("[stop] pin file not found: "), "{missing:?}");
+    // T-1162(F-003, PM 확인 T2-3): `-` 로 시작하는 받는 곳, http, `&` 든 받는 곳, `"`·`&` 든 version·commit 은 받기 전에 1 이고 값이
+    // 명령이 되지 않는다(표식 파일 없음), bin 은 비어 있다.
+    let marker = dir.join("cmd-marker");
+    let pin_line = |key: &str, value: &str| -> String {
+        let fields = [("version", pinned.version.clone()), ("commit", pinned.commit.clone()), ("release", file_url(&rel.root))];
+        fields.iter().map(|(name, kept)| format!("{name}={}\n", if *name == key { value } else { kept.as_str() })).collect()
+    };
+    let release_refused = "[stop] pin file has a bad release value ";
+    let value_refused = "[stop] pin file has a bad version/commit value: ";
+    let cases = [
+        ("release", format!("-K{}", dir.display()), release_refused),
+        ("release", "http://127.0.0.1:9/rel".to_string(), release_refused),
+        ("release", format!("{}&type nul > \"{}\"", file_url(&rel.root), marker.display()), release_refused),
+        ("release", format!("{}\"&type nul > \"{}\"&rem \"", file_url(&rel.root), marker.display()), release_refused),
+        ("version", format!("v2.0.0\"&type nul > \"{}\"&rem \"", marker.display()), value_refused),
+        ("version", format!("v2.0.0&type nul > \"{}\"", marker.display()), value_refused),
+        ("commit", format!("{}\"&type nul > \"{}\"&rem \"", pinned.commit, marker.display()), value_refused),
+    ];
+    for (index, (key, value, refused)) in cases.iter().enumerate() {
+        let home = dir.join(format!("hv{index}"));
+        make_home(&home, &pinned, &file_url(&rel.root));
+        std::fs::write(home.join(".project_manager").join("engine.pin"), pin_line(key, value.as_str())).unwrap();
+        let outcome = run(&home, &["status"], "0");
+        assert_eq!(outcome.code, Some(1), "{key}={value}: {outcome:?}");
+        assert!(outcome.err.starts_with(*refused), "{key}={value}: {outcome:?}");
+        assert!(outcome.calls.is_empty(), "{outcome:?}");
+        assert_eq!(bin_names(&home), Vec::<String>::new(), "{key}={value}");
+        assert!(!marker.exists(), "{key}={value}: 판 고정 값이 명령이 됐다");
+    }
 }

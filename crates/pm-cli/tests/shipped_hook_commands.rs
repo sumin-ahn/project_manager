@@ -237,6 +237,8 @@ mod posix {
     /// 실제 `pm` 을 복사해 둔 홈(설치 기록, 대여 기록, 슬롯 git)에서 PreToolUse·PreCompact·PostCompact 명령 글을 돌린다.
     fn real(tmp: &Tmp, codex: &[(String, String)]) {
         let home = marked(&mkdir(&tmp.0.join("real home")));
+        // 설치된 홈은 판 고정을 갖는다(없으면 훅 응답에 판 어긋남 경고가 실린다, T-1162).
+        super::common::write_engine_pin(&home);
         write(&home.join(".project_manager/wiki/log/current.md"), "# log\n");
         write(
             &home.join(".project_manager/.local/worktree-leases.json"),

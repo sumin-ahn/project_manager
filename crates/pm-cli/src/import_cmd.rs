@@ -79,7 +79,7 @@ const TICKETS_PREFIX: &str = ".project_manager/wiki/tickets/";
 const PROJECT_NAME_KEY: &str = "project.name";
 const OPENCODE_MODEL_KEY: &str = "harness.opencode.pro_model";
 const LOCAL_CONF_REL: &str = ".project_manager/local.conf";
-/// board init 이 `fs::write_atomic`(고정 이름 임시 파일 `<이름>.tmp`)으로 쓰는 자리 — 그 임시 자리가 링크면 홈 밖에 쓰므로 쓰기 전에 본다.
+/// board init 이 `fs::write_atomic`(고정 이름 임시 파일 `<이름>.tmp`)으로 쓰는 자리 — 그 임시 자리가 링크면 쓰기 바탕도 거절하지만 그때는 앞 파일을 이미 썼으므로, 쓰기 전에 계획째 본다.
 const ATOMIC_WRITE_PLACES: [&str; 3] = [LOCAL_CONF_REL, ".project_manager/areas.md", ".project_manager/wiki/pm_state.md"];
 /// 스킬 카드 자리(판 기준 `<뿌리>/<하위>/<이름>/SKILL.md`).
 const SKILL_ROOTS: [(&str, &str); 2] = [(".claude", "skills"), (".agents", "skills")];

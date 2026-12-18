@@ -49,7 +49,12 @@ function errorText(error) {
 // spawnSync 가 끝난 시각부터 재므로, 그 뒤 제한보다 오래 쉬었으면 자식을 띄우자마자 끝낸다(ETIMEDOUT).
 // cwd 는 판정 요청의 상대 경로가 기대는 폴더다. opencode 2.x 상주 서비스의 프로세스 폴더는 세션 폴더가
 // 아니므로(실측 2.3.0: $HOME) 일반 도구 판정은 세션 폴더를 준다.
-function runBoard(root, argv, input, {
+function runBoard(root, argv, input, options = {}) {
+  return runBoardOutput(root, argv, input, options).stdout;
+}
+
+// `runBoard` 와 같되 0 종료의 표준 오류(앞뒤 공백을 뗀 글)도 돌려준다 — 엔진이 판정과 함께 내는 경고(판이 어긋난 홈 등) 자리.
+function runBoardOutput(root, argv, input, {
   spawnSync = childProcess.spawnSync, platform = process.platform, cwd,
 } = {}) {
   const result = spawnSync(pmCommand(root, platform), ["--home", root, "board", ...argv], {
@@ -58,7 +63,7 @@ function runBoard(root, argv, input, {
   if (!result) throw new Error("pm board 실행 결과 없음");
   if (result.error) throw new Error(`pm board 실행 불가(${errorText(result.error)})`);
   if (result.status !== 0) throw new Error(String(result.stderr || `pm board rc=${result.status}`).trim());
-  return String(result.stdout || "");
+  return {stdout: String(result.stdout || ""), stderr: String(result.stderr || "").trim()};
 }
 
 // stdout 전체가 LF 로 끝나는 JSON 한 줄이어야 한다 — 진단이 섞인 마지막 줄만 고르지 않는다.
@@ -99,9 +104,10 @@ function contextResult(value) {
   return value;
 }
 
-// 일반 도구 호출 판정 — `pm board hook-tool --session ROOT_SID` 1회와 6키 응답 형식 검사.
+// 일반 도구 호출 판정 — `pm board hook-tool --session ROOT_SID` 1회와 6키 응답 형식 검사. `{response, notice}` 를 돌려준다
+// (`notice` 는 0 종료의 표준 오류 글, 없으면 빈 글).
 function runHookTool(root, rootSID, value, options = {}) {
-  const stdout = runBoard(root, ["hook-tool", "--session", String(rootSID)], JSON.stringify(value), options);
+  const {stdout, stderr} = runBoardOutput(root, ["hook-tool", "--session", String(rootSID)], JSON.stringify(value), options);
   const response = exact(machineObject(stdout, "hook-tool"), TOOL_RESPONSE_KEYS, "hook-tool 응답");
   if (response.version !== WIRE_VERSION) throw new Error(`hook-tool 응답 version 불명: ${response.version}`);
   const git = response.git;
@@ -121,7 +127,7 @@ function runHookTool(root, rootSID, value, options = {}) {
   } else if (value.context !== null && (response.context === null) === (response.context_error === null)) {
     throw new Error("hook-tool 응답 context/context_error 중 정확히 하나가 있어야 함");
   }
-  return response;
+  return {response, notice: stderr};
 }
 
 // 별도 이벤트(session.step.ended·session.compaction.ended)의 ctx 판정: `hook-context` 1회.
@@ -241,8 +247,9 @@ function createToolBoundary({
       recall: signal ? { session: sessionID, on: signal.on, text: signal.text, main_thread: mainThread } : null,
     };
     let response;
+    let notice;
     try {
-      response = runHookTool(root, rootSID, request, { spawnSync, platform, cwd: directory });
+      ({response, notice} = runHookTool(root, rootSID, request, { spawnSync, platform, cwd: directory }));
     } catch (error) {
       throw noVerdict("git-check", errorText(error));
     }
@@ -250,6 +257,7 @@ function createToolBoundary({
     if (response.context) await acceptContext(sessionID, response.context, observed);
     // 세션 경고 채널은 1칸이다 — 앞 경고를 뒤 recall 문구가 덮지 않게 한 문자열로 합친다.
     const notes = [];
+    if (notice) notes.push(notice);
     if (response.git.verdict === "warn") notes.push(`[git-check/warn] ${response.git.reason}`);
     if (response.context_error) notes.push(`[ctx-guard] 판정 실패(${response.context_error})`);
     if (response.recall_error) notes.push(`[principle-recall] 판정 실패(${response.recall_error})`);

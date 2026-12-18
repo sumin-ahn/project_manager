@@ -36,7 +36,7 @@ h.test("G1 pm board 하위 명령 셋은 홈의 pm 을 한 번 띄우고 인자�
   const operations = {
     tool: {argv: ["hook-tool", "--session", "ROOT"], input: JSON.stringify(toolRequest),
       reply: {...goodReply, git: {verdict: "deny", cwd_identity: "slot", reason: "원문\r\n거부"}},
-      call: (options) => m.runHookTool(root, "ROOT", toolRequest, options)},
+      call: (options) => m.runHookTool(root, "ROOT", toolRequest, options).response},
     context: {argv: ["hook-context", "--harness", "opencode", "--session", "ses 1"],
       input: JSON.stringify({version: 1, tokens: 156000, model: null, main_thread: true, boundary: null}), reply: decision,
       call: (options) => m.runHookContext(root, {session: "ses 1", tokens: 156000, model: null, main_thread: true, boundary: null},
@@ -139,6 +139,33 @@ h.test("G2 얇은 진입점과 판정 경계: 세션별 경고 1칸, 거부는 �
   assert.deepStrictEqual(errorContext.system, []);
 });
 
+// T-1162(PM 확인 T2-2): hook-tool 이 0 으로 끝나며 표준 오류에 낸 글(판이 어긋난 홈의 경고)은 그 세션 경고 채널의 첫 줄로 실리고, 판정
+// 경고는 그 뒤에 붙는다. 0 아닌 종료는 지금처럼 막는다.
+h.test("G2b hook-tool 의 0 종료 표준 오류 글은 경고 채널 첫 줄로 실리고 0 아닌 종료는 막는다", async () => {
+  const home = h.bareHome("git notice");
+  const m = home.load("git-check-core.cjs");
+  const notice = "[경고] 이 홈의 고정 판(a)과 이 실행 파일(b)이 다르다";
+  const session = {get: async ({sessionID}) => ({id: sessionID})};
+  const boundary = m.createToolBoundary({root: home.root, directory: "/repo", session, contextFor: () => null, acceptContext: async () => {},
+    spawnSync: (_command, _args, options) => {
+      const request = JSON.parse(options.input);
+      const reply = verdictReply(request.shell_command.includes("warn") ? "warn" : "ok", "판정 경고");
+      return {...reply, stderr: request.shell_command.includes("quiet") ? "  \n" : `${notice}\n`};
+    }});
+  await boundary.before({tool: "shell", sessionID: "N", input: {command: "git status --warn", workdir: "/repo"}});
+  const first = contextEvent("N");
+  boundary.inject(first);
+  assert.deepStrictEqual(systemTexts(first)[0].split("\n"), [notice, "[git-check/warn] 판정 경고"]);
+  await boundary.before({tool: "shell", sessionID: "Q", input: {command: "git status quiet", workdir: "/repo"}});
+  const quiet = contextEvent("Q");
+  boundary.inject(quiet);
+  assert.deepStrictEqual(quiet.system, [], "빈 표준 오류는 싣지 않는다");
+  const refusing = m.createToolBoundary({root: home.root, directory: "/repo", session, contextFor: () => null, acceptContext: async () => {},
+    spawnSync: () => ({status: 1, stdout: "", stderr: notice})});
+  await assert.rejects(refusing.before({tool: "shell", sessionID: "R", input: {command: "git status", workdir: "/repo"}}),
+    /\[git-check\/판정 실패\] /);
+});
+
 // 바꿔 옮김 원본: test_git_check_guard.py::test_opencode_git_anchor_blocks_when_engine_absent_at_install_root
 h.test("G3 설치 홈에 pm 이 없으면 세션 폴더에 pm 이 있어도 도구 호출과 허용 입력을 막는다(경고로 낮추지 않음)", async () => {
   const install = h.bareHome("git no pm");
@@ -192,8 +219,9 @@ h.test("G4 hook-tool 응답 형식 검사: 어긋난 응답은 모두 예외, �
   }
   assert.throws(() => m.runHookTool(home.root, "ROOT", request, {spawnSync: cases.rc}), /엔진 오류/);
   assert.throws(() => m.runHookTool(home.root, "ROOT", request, {spawnSync: cases.spawnError}), /spawn EACCES/);
-  assert.deepStrictEqual(m.runHookTool(home.root, "ROOT", request, {spawnSync: reply(JSON.stringify(good) + "\n")}), good);
-  const real = m.runHookTool(home.root, "ROOT", {...request, context: {...context, session: "js-real"}});
+  assert.deepStrictEqual(m.runHookTool(home.root, "ROOT", request, {spawnSync: reply(JSON.stringify(good) + "\n")}),
+    {response: good, notice: ""});
+  const real = m.runHookTool(home.root, "ROOT", {...request, context: {...context, session: "js-real"}}).response;
   assert.strictEqual(real.context.level, "warn2");
   assert.deepStrictEqual(home.calls(), [["--home", home.root, "board", "hook-tool", "--session", "ROOT"]], "실행 한 번");
 });

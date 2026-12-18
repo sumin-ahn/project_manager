@@ -339,7 +339,7 @@ fn temp_place_folders_are_refused_and_stale_temp_files_are_reused() {
 /// 폴더 정션(`mklink /J`, 개발자 모드 없이 된다).
 #[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
-    let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+    let made = std::process::Command::new(pm_infra::windows_system::system_dir().unwrap().join("cmd.exe")).args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
     assert!(made.status.success(), "{made:?}");
 }
 

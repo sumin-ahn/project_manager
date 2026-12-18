@@ -172,6 +172,10 @@ mod tests {
                     assert!(text.contains(&format!("target={target}")), "{name}: {target}");
                 }
                 assert!(text.contains("asset=\"pm-$target$exe\""), "{name}");
+                // T-1162: macOS 대상 없음, 받는 곳 값은 받기 전에 `case` 로 본다.
+                assert!(!text.contains("Darwin") && !text.contains("apple-darwin"), "{name}");
+                assert!(text.contains("case $release in\n    https://?*|file://?*) ;;\n    *) fail \"$bad_release\" ;;\nesac\n"), "{name}");
+                assert!(text.find("case $release in").unwrap() < text.find("base=\"$release/download/$version\"").unwrap(), "{name}");
             } else {
                 assert!(bytes.is_ascii(), "{name}");
                 assert!(text.ends_with("\r\n"), "{name}");
@@ -180,6 +184,15 @@ mod tests {
                     assert_eq!(line.matches('"').count() % 2, 0, "{name} 따옴표 짝: {line:?}");
                 }
                 assert!(text.contains(RELEASE_ASSETS[1]), "{name}");
+                // T-1162: release·version·commit 글자 확인 꼬리표가 있고, 확인이 값을 처음 펼치는 줄보다 앞이며, echo 의 `%base%` 는 따옴표 안이다.
+                for label in [":bad_release\r\n", ":bad_pin_value\r\n"] {
+                    assert!(text.contains(label), "{name}: {label}");
+                }
+                assert!(text.find("goto bad_pin_value").unwrap() < text.find("set \"want=pm %version% (%commit%)\"").unwrap(), "{name}");
+                assert!(text.find("goto bad_release").unwrap() < text.find("set \"base=%release%/download/%version%\"").unwrap(), "{name}");
+                for line in text.lines().filter(|line| line.contains("echo") && line.contains("%base%")) {
+                    assert!(line.split('"').step_by(2).all(|outside| !outside.contains("%base%")), "{name}: {line}");
+                }
             }
         }
         assert!(std::str::from_utf8(&render(EntryKind::Sh, "update")).unwrap().contains("sub=update\n"));
