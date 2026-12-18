@@ -98,6 +98,12 @@ impl Lab {
         std::fs::write(path, bytes).unwrap();
     }
 
+    /// `size` 바이트의 0 으로 찬 VERSION(큰 값은 sparse 파일).
+    fn publish_version_of_size(&self, size: u64) {
+        self.publish_version(b"");
+        std::fs::OpenOptions::new().write(true).open(self.version_file()).unwrap().set_len(size).unwrap();
+    }
+
     fn version_url(&self) -> String {
         format!("{}/latest/download/{VERSION_NAME}", self.mirror.url())
     }
@@ -108,13 +114,15 @@ impl Lab {
         let _ = std::fs::remove_file(&self.git_log);
     }
 
-    /// curl 이 `expected_curls` 번(주소는 언제나 VERSION 주소), git 은 0번 떴다.
+    /// curl 이 `expected_curls` 번(주소는 언제나 VERSION 주소, 크기 상한 `--max-filesize 4096` 이 `--output` 앞에), git 은 0번 떴다.
     #[cfg(unix)]
     fn calls(&self, expected_curls: usize) {
         let curls = std::fs::read_to_string(&self.curl_log).unwrap_or_default();
         assert_eq!(curls.lines().count(), expected_curls, "{curls}");
         for call in curls.lines() {
             assert!(call.starts_with("-q --fail --location --silent --show-error --proto =https,file --proto-redir =https "), "{call}");
+            assert_eq!(call.matches("--max-filesize").count(), 1, "{call}");
+            assert!(call.contains(" --max-filesize 4096 --output "), "{call}");
             assert_eq!(call.rsplit(' ').next().unwrap(), self.version_url(), "{call}");
         }
         assert!(!curls.contains(pm_core::release_rules::DEFAULT_RELEASE_BASE));
@@ -133,6 +141,20 @@ fn git_wrapper(dir: &std::path::Path, log: &std::path::Path) {
     std::fs::create_dir_all(dir).unwrap();
     let body = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display());
     common::fake_exec::write_executable(&dir.join("git"), body);
+}
+
+/// 상한보다 훨씬 큰 VERSION(1 GiB, sparse).
+const BIG_VERSION: u64 = 1 << 30;
+
+/// 상한을 걸지 않는 가짜 curl(Unix): `--output` 자리에 `size_file` 이 적은 크기의 sparse 파일을 만들고 0 으로 끝난다.
+#[cfg(unix)]
+fn unbounded_curl(dir: &std::path::Path, size_file: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let body = format!(
+        "#!/bin/sh\nPATH=/bin:/usr/bin\nwhile [ $# -gt 0 ]; do [ \"$1\" = --output ] && out=$2; shift; done\nexec truncate -s \"$(cat '{}')\" \"$out\"\n",
+        size_file.display()
+    );
+    common::fake_exec::write_executable(&dir.join("curl"), body);
 }
 
 fn ok_line(run: &Run, expected: &str) {
@@ -242,6 +264,35 @@ fn check_failures_end_with_one() {
     lab.publish_version(&[0xff, 0xfe, b'\n']);
     refused(&lab.check(&["update", "--check"]), &format!("{head}받은 3바이트가 'pm vX.Y.Z (<커밋 40자>)' 한 줄이 아니다)"));
     lab.calls(1);
+
+    // 크기 상한 4096 바이트(F-001). 상한과 같은 크기는 받아서 꼴을 보고, 넘으면 curl 이 `--max-filesize` 로 끊는다(종료 63).
+    lab.publish_version_of_size(4096);
+    refused(&lab.check(&["update", "--check", "--json"]), &format!("{head}받은 4096바이트가 'pm vX.Y.Z (<커밋 40자>)' 한 줄이 아니다)"));
+    lab.calls(1);
+    for size in [4097, BIG_VERSION] {
+        lab.publish_version_of_size(size);
+        refused(&lab.check(&["update", "--check", "--json"]), &format!("{head}curl 종료 코드 63: "));
+        lab.calls(1);
+    }
+
+    // curl 이 상한을 걸지 않는 경우(크기를 미리 모르는 응답, 옛 curl): 가짜 curl 이 출력 자리에 큰 파일을 놓고 0 으로 끝나도 읽기 전에
+    // 크기를 봐서 끝낸다(1 GiB 를 읽지 않으므로 곧바로 끝난다).
+    #[cfg(unix)]
+    {
+        let fake = lab.dir.join("unbounded-curl");
+        let size_file = lab.dir.join("unbounded-size");
+        unbounded_curl(&fake, &size_file);
+        let fake_path = engine_support::path_with(&fake);
+        let sized = |size: u64| {
+            std::fs::write(&size_file, size.to_string()).unwrap();
+            lab.check_on(&["update", "--check", "--json"], &fake_path)
+        };
+        refused(&sized(4096), &format!("{head}받은 4096바이트가 'pm vX.Y.Z (<커밋 40자>)' 한 줄이 아니다)"));
+        refused(&sized(4097), &format!("{head}받은 4097바이트가 상한 4096바이트를 넘는다)"));
+        let started = std::time::Instant::now();
+        refused(&sized(BIG_VERSION), &format!("{head}받은 {BIG_VERSION}바이트가 상한 4096바이트를 넘는다)"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    }
 
     // curl 없음(빈 폴더만 PATH).
     lab.publish_version(format!("{line}\n").as_bytes());

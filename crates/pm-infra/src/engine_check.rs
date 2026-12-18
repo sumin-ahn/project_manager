@@ -2,11 +2,11 @@
 //! (T-1167 설계 "엔진 규격").
 //!
 //! 판 고정만 읽는다: 홈에 쓰지 않고, 갱신 잠금을 잡지 않고, git 을 띄우지 않고, local.conf 를 보지 않는다. 받은 파일은 OS 임시 폴더에만
-//! 있고 어느 끝남에서도 지운다(`download_bytes`). 갈래 넷(`same`·`newer`·`older`·`no-release`)은 표준 출력 한 줄과 종료 0, 확인 못 함
-//! (받기 실패·시간 초과·curl 없음·VERSION 꼴 틀림)은 `[중단]` 거절 줄과 종료 1 이다. 실패를 갈래 값으로 바꾸지 않는다.
+//! 있고 어느 끝남에서도 지운다(`download_capped`). 갈래 넷(`same`·`newer`·`older`·`no-release`)은 표준 출력 한 줄과 종료 0, 확인 못 함
+//! (받기 실패·시간 초과·curl 없음·크기 상한 넘음·VERSION 꼴 틀림)은 `[중단]` 거절 줄과 종료 1 이다. 실패를 갈래 값으로 바꾸지 않는다.
 
 use crate::ctx::Ctx;
-use crate::engine_fetch::{download_bytes, FetchError};
+use crate::engine_fetch::{download_capped, CappedError, FetchError};
 use crate::engine_pin_store::check_running;
 use crate::process::InterruptGuard;
 use pm_core::engine_pin::{parse_identity_line, release_state, EngineIdentity, ReleaseState};
@@ -17,6 +17,8 @@ use std::time::Duration;
 
 /// 확인 받기 한 번의 바깥 상한.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// 확인 받기의 크기 상한(바이트) — curl `--max-filesize` 와 읽기 전 크기 확인이 같이 쓴다. VERSION 은 정체 한 줄(53바이트)이다.
+pub const CHECK_MAX_BYTES: u64 = 4096;
 /// JSON 꼴의 판.
 const CHECK_SCHEMA: i128 = 1;
 
@@ -57,14 +59,20 @@ fn unreadable(url: &str, reason: &str) -> Halt {
 /// 받는 곳의 VERSION 을 받아 정체로 읽는다.
 fn fetch_latest(ctx: &Ctx, release: &str, interrupt: &InterruptGuard) -> Result<EngineIdentity, Halt> {
     let url = asset_url(release, None, VERSION_NAME);
-    let bytes = match download_bytes(ctx.env, ctx.cwd, &url, CHECK_TIMEOUT, Some(interrupt)).map_err(|error| Halt::Error(error.into()))? {
+    let fetched = download_capped(ctx.env, ctx.cwd, &url, CHECK_TIMEOUT, CHECK_MAX_BYTES, Some(interrupt)).map_err(|error| Halt::Error(error.into()))?;
+    let bytes = match fetched {
         Ok(bytes) => bytes,
-        Err(FetchError::Interrupted) => return Err(Halt::Interrupted),
-        Err(FetchError::Failed { code, stderr }) => return Err(unreadable(&url, &format!("curl 종료 코드 {code}: {stderr}"))),
-        Err(FetchError::TimedOut) => return Err(unreadable(&url, &format!("{}초 안에 끝나지 않았다", CHECK_TIMEOUT.as_secs()))),
-        Err(FetchError::NoCurl) => return Err(unreadable(&url, "curl 을 찾지 못했다")),
-        Err(FetchError::Launch(text)) => return Err(Halt::Error(EngineError::new("OSError", format!("curl 을 띄우지 못했다: {text}")).into())),
-        Err(FetchError::OptionLike(value)) => return Err(Halt::Error(EngineError::new("ValueError", format!("받기 인자가 옵션 꼴이다: {value}")).into())),
+        Err(CappedError::TooLarge { size }) => return Err(unreadable(&url, &format!("받은 {size}바이트가 상한 {CHECK_MAX_BYTES}바이트를 넘는다"))),
+        Err(CappedError::Fetch(FetchError::Interrupted)) => return Err(Halt::Interrupted),
+        Err(CappedError::Fetch(FetchError::Failed { code, stderr })) => return Err(unreadable(&url, &format!("curl 종료 코드 {code}: {stderr}"))),
+        Err(CappedError::Fetch(FetchError::TimedOut)) => return Err(unreadable(&url, &format!("{}초 안에 끝나지 않았다", CHECK_TIMEOUT.as_secs()))),
+        Err(CappedError::Fetch(FetchError::NoCurl)) => return Err(unreadable(&url, "curl 을 찾지 못했다")),
+        Err(CappedError::Fetch(FetchError::Launch(text))) => {
+            return Err(Halt::Error(EngineError::new("OSError", format!("curl 을 띄우지 못했다: {text}")).into()))
+        }
+        Err(CappedError::Fetch(FetchError::OptionLike(value))) => {
+            return Err(Halt::Error(EngineError::new("ValueError", format!("받기 인자가 옵션 꼴이다: {value}")).into()))
+        }
     };
     std::str::from_utf8(&bytes)
         .ok()
