@@ -33,6 +33,7 @@ mod http_rules {
             folder_picker: None,
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
+            observer: None,
         };
         let fixed = pm_manager_backend::Server::start(options).expect("고정 포트");
         assert_eq!(fixed.port(), free);
@@ -45,6 +46,7 @@ mod http_rules {
             folder_picker: None,
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
+            observer: None,
         };
         let refused = pm_manager_backend::Server::start(taken).err().expect("이미 쓰는 포트");
         assert!(refused.to_string().starts_with(&format!("관리자 서버를 127.0.0.1:{free} 에 열지 못했다 (")), "{refused}");
@@ -629,5 +631,51 @@ mod event_stream {
         let rest = String::from_utf8(received).expect("UTF-8");
         assert!(rest.chars().all(|c| ": keep-alive\n".contains(c)), "{rest}");
         assert!(TcpStream::connect(("127.0.0.1", server.port)).is_err(), "멈춘 뒤에도 연결을 받는다");
+    }
+}
+
+mod call_observer {
+    use super::*;
+    use pm_manager_backend::{CallObserver, Server, ServerOptions};
+    use std::sync::Mutex;
+
+    /// 받은 호출을 차례대로 적는 관찰자.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<(String, Option<String>, Value)>>);
+
+    impl CallObserver for Recorder {
+        fn answered(&self, name: &str, client: Option<&str>, reply: &Value) {
+            self.0.lock().expect("기록").push((name.to_string(), client.map(str::to_string), reply.clone()));
+        }
+    }
+
+    /// 관찰자는 답한 `/api` 호출마다 이름·손님 표시·보낸 응답 그대로를 받는다(거절한 호출 포함). 정적 파일은 받지 않는다.
+    #[test]
+    fn the_observer_sees_every_answered_api_call_with_its_client_and_reply() {
+        let root = Scratch::new("observer");
+        let recorder = Arc::new(Recorder::default());
+        let options = ServerOptions {
+            port: 0,
+            registry: Some(root.0.join("projects.json")),
+            assets: assets(),
+            folder_picker: None,
+            env: test_env(&root.0),
+            limits: Limits::DEFAULT,
+            observer: Some(recorder.clone()),
+        };
+        let server = Server::start(options).expect("서버");
+        let port = server.port();
+        let window_reply = post_as(port, "list_projects", json!([]), Some("window"));
+        let browser_reply = post_as(port, "pick_folder", json!([]), Some("browser"));
+        assert!(get(port, "/").starts_with("HTTP/1.1 200 OK\r\n"));
+        wait_until("호출 둘", || recorder.0.lock().expect("기록").len() == 2);
+        let seen = recorder.0.lock().expect("기록").clone();
+        assert_eq!(seen, [
+            ("list_projects".to_string(), Some("window".to_string()), window_reply),
+            ("pick_folder".to_string(), Some("browser".to_string()), browser_reply),
+        ]);
+        assert_eq!(seen[0].2, json!({"projects": []}));
+        assert!(!root.0.join("projects.json").exists(), "목록 읽기가 등록부를 만들었다");
+        server.stop();
     }
 }

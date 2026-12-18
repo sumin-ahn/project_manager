@@ -35,6 +35,12 @@ pub trait FolderPicker: Send + Sync {
     fn pick(&self) -> Result<Option<PathBuf>, String>;
 }
 
+/// 답한 `/api` 호출 하나를 지켜보는 쪽(창 확인 실행). 응답을 다 쓴 뒤 같은 요청 스레드에서 한 번 부른다. `client` 는 손님 표시 머리의
+/// 첫 값이다.
+pub trait CallObserver: Send + Sync {
+    fn answered(&self, name: &str, client: Option<&str>, reply: &serde_json::Value);
+}
+
 pub struct ServerOptions {
     /// 0 이면 OS 가 고른 빈 자리.
     pub port: u16,
@@ -47,6 +53,8 @@ pub struct ServerOptions {
     pub env: Env,
     /// 실행은 `Limits::DEFAULT`.
     pub limits: Limits,
+    /// 창 확인 실행만 준다.
+    pub observer: Option<Arc<dyn CallObserver>>,
 }
 
 #[derive(Debug)]
@@ -114,7 +122,7 @@ pub(crate) fn start_with(options: ServerOptions, limits: HttpLimits) -> Result<S
         TcpListener::bind((HOST, options.port)).map_err(|error| StartError { port: options.port, error })?;
     let port = listener.local_addr().map_err(|error| StartError { port: options.port, error })?.port();
     let backend = Backend::new(options.registry, options.env, options.limits, options.folder_picker);
-    let shared = Arc::new(Shared { backend, assets: options.assets, port, limits });
+    let shared = Arc::new(Shared { backend, assets: options.assets, port, limits, observer: options.observer });
     let stopping = Arc::new(AtomicBool::new(false));
     let accept = {
         let (shared, stopping) = (Arc::clone(&shared), Arc::clone(&stopping));

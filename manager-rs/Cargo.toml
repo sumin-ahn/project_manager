@@ -1,9 +1,10 @@
 # 관리자 앱 Rust 작업공간 (v2.0.0 전환). 엔진 작업공간(저장소 뿌리 Cargo.toml)과 따로 둔다.
-# crate 구성과 의존 방향: pm-manager-ui -> pm-manager-model, pm-manager-backend -> pm-manager-model·pm-core·pm-infra.
+# crate 구성과 의존 방향: pm-manager-ui -> pm-manager-model, pm-manager-backend -> pm-manager-model·pm-core·pm-infra,
+# pm-manager(창 실행 파일) -> pm-manager-backend·pm-core·pm-infra.
 # 뒤쪽은 엔진 crate 둘(pm-core, pm-infra)을 path 로 쓴다. 화면 crate 는 엔진 crate 를 쓰지 않는다.
 [workspace]
 resolver = "2"
-members = ["crates/pm-manager-model", "crates/pm-manager-ui", "crates/pm-manager-backend"]
+members = ["crates/pm-manager-model", "crates/pm-manager-ui", "crates/pm-manager-backend", "crates/pm-manager"]
 
 [workspace.package]
 edition = "2021"
@@ -12,6 +13,7 @@ license = "MIT"
 
 [workspace.dependencies]
 pm-manager-model = { path = "crates/pm-manager-model" }
+pm-manager-backend = { path = "crates/pm-manager-backend" }
 pm-core = { path = "../crates/pm-core" }
 pm-infra = { path = "../crates/pm-infra" }
 serde = { version = "1", features = ["derive"] }
@@ -29,7 +31,16 @@ gloo-net = { version = "0.8", default-features = false, features = ["http", "jso
 gloo-timers = { version = "0.3", features = ["futures"] }
 console_error_panic_hook = "0.1"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = "z"
 lto = true
 codegen-units = 1
+
+# 배포·창 확인 빌드(`--profile dist`): release 에 기호 지우기를 더한다. wasm 화면은 release 그대로 둔다(지우면 wasm-bindgen 이
+# 읽는 구역이 사라진다).
+[profile.dist]
+inherits = "release"
+strip = true

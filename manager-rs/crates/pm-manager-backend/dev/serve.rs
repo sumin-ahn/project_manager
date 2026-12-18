@@ -68,6 +68,7 @@ fn main() -> ExitCode {
         folder_picker: None,
         env: pm_infra::env::Env::capture(),
         limits: Limits::DEFAULT,
+        observer: None,
     };
     let server = match Server::start(options) {
         Ok(server) => server,

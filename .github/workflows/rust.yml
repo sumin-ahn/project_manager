@@ -42,9 +42,51 @@ jobs:
         with:
           python-version: "3.12"
       - run: rustup toolchain install
-      - run: cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked
+      # 관리자 창(pm-manager)의 빌드(WebKitGTK)와 가상 화면 창 확인(xvfb). 창 crate 는 화면 산출물을 넣어 빌드하므로 화면 빌드가 먼저다.
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
       - run: python tools/uidev/ui.py build
+      - run: cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked
       - run: python tools/uidev/ui.py browser-test
+      - run: python tools/uidev/ui.py window-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: manager-rs/target/ui-dist
+  manager-window:
+    # 관리자 창 실행 파일의 시험·dist 빌드·창 확인. Linux 는 관리자 앱이 받치는 가장 낮은 Ubuntu(22.04), Windows 는 창 하위 시스템
+    # 실행 파일을 직접 띄운다. 실행 파일은 VM 확인용 산출물로 올린다(배포하지 않는다).
+    name: manager-window-${{ matrix.os }}
+    needs: manager-ui
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: manager-rs/target/ui-dist
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
+      - run: rustup toolchain install
+      - run: cargo test --manifest-path manager-rs/Cargo.toml -p pm-manager --locked
+      - run: cargo build --manifest-path manager-rs/Cargo.toml --profile dist -p pm-manager --locked
+      - if: runner.os == 'Linux'
+        run: |
+          out=$(xvfb-run -a manager-rs/target/dist/pm-manager --smoke --registry "$RUNNER_TEMP/projects.json")
+          echo "$out"
+          grep -q '^smoke ok' <<<"$out"
+      - if: runner.os == 'Windows'
+        run: |
+          out=$(manager-rs/target/dist/pm-manager.exe --smoke --registry "$RUNNER_TEMP/projects.json")
+          echo "$out"
+          grep -q '^smoke ok' <<<"$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pm-manager-${{ matrix.os }}
+          path: manager-rs/target/dist/pm-manager${{ runner.os == 'Windows' && '.exe' || '' }}
   manager-backend-windows:
     # 관리자 뒤쪽·모형 crate 의 Windows 시험(pm.exe 이름, 작업 개체 끊기, 끊김 오류 번호, 경로 풀기). 화면 crate 는 빌드하지 않는다.
     name: manager-backend-windows
