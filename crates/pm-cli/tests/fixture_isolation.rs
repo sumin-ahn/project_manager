@@ -173,20 +173,21 @@ fn every_pm_launch_goes_through_a_listed_fixture() {
 #[test]
 fn windows_git_folder_is_the_install_cmd_folder() {
     let tmp = Tmp::new("git-cmd-folder");
-    let install = tmp.0.join("Git");
+    let install = tmp.0.join("Program Files").join("Git");
     for file in ["cmd/git.exe", "bin/git.exe", "bin/sh.exe", "ucrt64/bin/git.exe", "usr/bin/sh.exe", "mingw64/bin/git-credential-manager.exe"] {
         let path = file.split('/').fold(install.clone(), |path, part| path.join(part));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"").unwrap();
     }
     let expected = install.join("cmd");
-    for folder in [vec!["cmd"], vec!["bin"], vec!["ucrt64", "bin"], vec!["mingw64", "bin"]] {
+    for folder in [vec!["cmd"], vec!["bin"], vec!["ucrt64", "bin"], vec!["mingw64", "bin"], vec!["usr", "bin"]] {
         let start = folder.iter().fold(install.clone(), |path, part| path.join(part));
         assert_eq!(common::git_cmd_folder(&start), expected, "출발 폴더 {}", start.display());
     }
 }
 
-/// 설치 밖 git 폴더(위에 `cmd\git.exe` 가 없음)는 처음 찾은 폴더로 돌아가지 않고 시험 틀 실패다.
+/// 설치 밖 git 폴더(위에 `cmd\git.exe` 파일이 없음)는 처음 찾은 폴더로 돌아가지 않고 시험 틀 실패다.
+/// 위에 빈 `cmd` 폴더가 있거나 `cmd\git.exe` 가 폴더여도 파일이 아니므로 마찬가지다.
 #[test]
 #[should_panic(expected = "Git for Windows 설치가 아니다")]
 fn git_folder_outside_an_install_is_a_fixture_failure() {
@@ -194,5 +195,6 @@ fn git_folder_outside_an_install_is_a_fixture_failure() {
     let shims = tmp.0.join("shims");
     std::fs::create_dir_all(&shims).unwrap();
     std::fs::write(shims.join("git.exe"), b"").unwrap();
+    std::fs::create_dir_all(tmp.0.join("cmd")).unwrap();
     common::git_cmd_folder(&shims);
 }
