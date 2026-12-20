@@ -125,6 +125,7 @@ fn backup(home: &UpdateHome, rel: &str) -> PathBuf {
 }
 
 /// 홈 트리 바이트에서 시험 뿌리 절대경로를 표지로 바꾼 것(다른 홈과 견준다). 하네스 설정 반영 기록은 적용 시각을 담아 뺀다.
+#[cfg(unix)] // 쓰는 시험(T06)이 Unix 전용이라 Windows 에서 쓰이지 않는다.
 fn normalized(home: &UpdateHome) -> Vec<(String, Vec<u8>)> {
     let shown = home.tmp.0.display().to_string();
     home.snapshot()
