@@ -78,16 +78,14 @@ def parse_args(argv):
 
 
 def configure_output():
-    """출력 인코딩을 맞추고 pm 에게 넘길 코드페이지 값(없으면 None)을 돌려준다."""
+    """출력 인코딩을 스트림마다 맞추고 pm 에게 넘길 코드페이지 값(없으면 None)을 돌려준다."""
     capture = os.environ.get(CAPTURE_ENV) if WINDOWS else None
     matched = CAPTURE_PATTERN.fullmatch(capture) if capture else None
-    if matched and int(matched.group(1)) == os.getppid() and not sys.stdout.isatty():
-        for stream in (sys.stdout, sys.stderr):
-            stream.reconfigure(encoding=f"cp{matched.group(2)}", errors="replace")
-        return f"{os.getpid()}:cp{matched.group(2)}"
+    captured = matched is not None and int(matched.group(1)) == os.getppid()
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
-    return None
+        encoding = f"cp{matched.group(2)}" if captured and not stream.isatty() else "utf-8"
+        stream.reconfigure(encoding=encoding, errors="replace")
+    return f"{os.getpid()}:cp{matched.group(2)}" if captured else None
 
 
 def read_handoff(home):
@@ -112,13 +110,19 @@ def read_handoff(home):
     return paths["source"], True
 
 
+def stays_in_home(home, path):
+    """링크·접합점을 따라가도 홈 아래 같은 이름 자리인지."""
+    expected = os.path.join(os.path.realpath(home), *path.relative_to(home).parts)
+    return os.path.normcase(os.path.realpath(path)) == os.path.normcase(expected)
+
+
 def check_places(home, bin_dir, pm_path):
-    """실행 파일 자리가 링크·폴더·일반 파일 꼴인지 읽기만 한다."""
+    """실행 파일 자리가 홈 안의 폴더·일반 파일 꼴인지 읽기만 한다(링크·접합점이면 홈 밖으로 나간다)."""
     project_dir = home / ".project_manager"
     checks = (
-        (project_dir, not project_dir.is_symlink() and project_dir.is_dir()),
-        (bin_dir, not os.path.lexists(bin_dir) or (not bin_dir.is_symlink() and bin_dir.is_dir())),
-        (pm_path, not os.path.lexists(pm_path) or (not pm_path.is_symlink() and pm_path.is_file())),
+        (project_dir, stays_in_home(home, project_dir) and project_dir.is_dir()),
+        (bin_dir, not os.path.lexists(bin_dir) or (stays_in_home(home, bin_dir) and bin_dir.is_dir())),
+        (pm_path, not os.path.lexists(pm_path) or (stays_in_home(home, pm_path) and pm_path.is_file())),
     )
     for path, safe in checks:
         if not safe:
@@ -215,10 +219,7 @@ def copy_checkout(built, found, bin_dir, pm_path, staging):
     put_in_place(staged, pm_path)
 
 
-def download(url, target):
-    curl = shutil.which("curl")
-    if curl is None:
-        raise Stop(f"curl 을 찾지 못했다 — curl 을 설치하거나 {url} 을 받아 {target} 에 둔다")
+def download(curl, url, target):
     done = run_os("curl 띄우기", curl, lambda: subprocess.run([curl, *CURL_ARGS, "--output", str(target), url], capture_output=True))
     if done.returncode != 0:
         first = (done.stderr.decode("utf-8", errors="replace").strip().splitlines() or ["출력 없음"])[0]
@@ -242,19 +243,22 @@ def sums_entry(text, asset, url):
 
 def fetch_release(asset, bin_dir, pm_path, staging):
     base = f"{RELEASE_BASE}/download/{RELEASE_VERSION}"
+    curl = shutil.which("curl")
+    if curl is None:
+        raise Stop(f"curl 을 찾지 못했다 — curl 을 설치하거나 {base}/{asset} 을 받아 {pm_path} 에 둔다")
     print(f"실행 파일 받기: {base}/{asset}")
     run_os("폴더 만들기", bin_dir, lambda: bin_dir.mkdir(exist_ok=True))
     sums, staged = stage_name(bin_dir, ".sums"), stage_name(bin_dir)
     staging.reserve(sums)
     staging.reserve(staged)
     sums_url = f"{base}/{SUMS_NAME}"
-    download(sums_url, sums)
+    download(curl, sums_url, sums)
     try:
         sums_text = sums.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         raise Stop(f"SHA256SUMS 꼴이 틀렸다(1째 줄): {sums_url}") from None
     want = sums_entry(sums_text, asset, sums_url)
-    download(f"{base}/{asset}", staged)
+    download(curl, f"{base}/{asset}", staged)
     got = hashlib.sha256(staged.read_bytes()).hexdigest()
     if got != want:
         raise Stop(f"받은 {asset} 의 sha256({got})이 SHA256SUMS({want})와 다르다")
@@ -292,8 +296,7 @@ def launch_bridge(pm_path, home, capture_value):
     return SIGNAL_EXIT_BASE - code if code < 0 else code
 
 
-def bridge(args, home, state):
-    capture_value = configure_output()
+def bridge(args, home, state, capture_value):
     source, handed_off = read_handoff(home)
     if not handed_off and args.source:
         source = Path(args.source).resolve()
@@ -326,11 +329,12 @@ def stop_guides(home, state):
 
 
 def main(argv):
+    capture_value = configure_output()
     args = parse_args(argv)
     home = Path(__file__).resolve().parents[2]
     state = {"checkout": None, "staging": Staging()}
     try:
-        return bridge(args, home, state)
+        return bridge(args, home, state, capture_value)
     except Stop as stop:
         print(f"[중단] {stop}", file=sys.stderr)
         print(stop_guides(home, state), file=sys.stderr)

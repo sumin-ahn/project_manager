@@ -226,7 +226,19 @@ new_home() {  # <종류> <사례 이름> → HOME_DIR
   cp -a "$WORK/homes/$1" "$HOME_DIR"
 }
 
-set_upstream() { sed -i "s#^upstream.path=.*#upstream.path=$2#" "$1/.project_manager/local.conf"; }
+set_upstream() {  # <홈> <값>: 값은 환경 변수로 넘겨 awk 가 그대로 쓴다(역슬래시가 든 Windows 경로가 변하지 않는다).
+  local conf="$1/.project_manager/local.conf"
+  NEW_UPSTREAM="$2" awk '/^upstream\.path=/ { print "upstream.path=" ENVIRON["NEW_UPSTREAM"]; next } { print }' "$conf" > "$conf.new" \
+    && mv "$conf.new" "$conf" || die "local.conf 를 바꾸지 못했다: $conf"
+  [ "$(grep -c '^upstream\.path=' "$conf")" = 1 ] && grep -q -x -F -- "upstream.path=$2" "$conf" \
+    || die "local.conf 의 upstream.path 줄이 하나가 아니거나 값이 다르다: $conf"
+}
+
+write_shell_pm() {  # <출력> <본문>: 판 정체를 답하는 셸 가짜 pm(Linux 만). 본문은 `--version` 이 아닌 호출에서 돈다.
+  printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "pm %s (%s)"; exit 0; fi\n%s\n' \
+    "$RELEASE_VERSION" "$(printf 'c%.0s' $(seq 40))" "$2" > "$1"
+  chmod +x "$1"
+}
 
 run_in() {  # <폴더> <가짜 pm 종료 코드> <명령...>: 출력은 $OUT·$ERR 에 덮어쓰고 종료 코드는 RC 에 둔다.
   local dir=$1 fake_rc=$2
@@ -315,7 +327,32 @@ case_u04() {
   expect_equal "pm 호출" "$(pm_calls)" 2
   expect_text "출력" "$OUT" "(그대로)"
   restore_release
-  end_case "pm 종료 코드 3 전달, 다시 돌리기는 받지 않고 그대로"
+  # 다른 판의 bin/pm 은 그대로 쓰지 않고 릴리즈에서 다시 받는다.
+  make_fake "$HOME_DIR/.project_manager/bin/pm$EXE" v1.9.9 "$(printf 'b%.0s' $(seq 40))"
+  run_in "$HOME_DIR" 0 "${UPDATE[@]}"
+  expect_equal "다른 판 종료 코드" "$RC" 0
+  expect_text "다른 판 출력" "$OUT" "실행 파일 받기:"
+  expect_same_bytes "다른 판 bin/pm" "$HOME_DIR/.project_manager/bin/pm$EXE" "$REL_DIR/$ASSET"
+  expect_equal "다른 판 pm 호출" "$(pm_calls)" 3
+  if [ "$IS_WINDOWS" = 0 ]; then
+    # 인계 값은 pm 에 넘기지 않고, 신호로 끝난 pm 은 128 더하기 신호 번호로 전달한다.
+    write_shell_pm "$HOME_DIR/.project_manager/bin/pm" "env > \"$WORK/logs/U04.env\""
+    local handoff="{\"dest\":\"$HOME_DIR\",\"source\":\"$WORK/v110\",\"transferred\":1}"
+    run_in "$HOME_DIR" 0 env PM_UPDATE_COMPLETION="$handoff" "${PY[@]}" "$HOME_DIR/.project_manager/tools/pm_update.py"
+    expect_equal "환경 확인 종료 코드" "$RC" 0
+    [ -s "$WORK/logs/U04.env" ] || problem "pm 이 받은 환경 기록이 없다"
+    ! grep -q '^PM_UPDATE_COMPLETION=' "$WORK/logs/U04.env" || problem "인계 값이 pm 에 넘어갔다"
+    write_shell_pm "$HOME_DIR/.project_manager/bin/pm" 'kill -TERM $$'
+    run_in "$HOME_DIR" 0 "${UPDATE[@]}"
+    expect_equal "신호 종료 코드" "$RC" 143
+  fi
+  end_case "pm 종료 코드 3 전달, 다시 돌리기는 받지 않고 그대로, 다른 판은 다시 받음, 인계 값 미전달, 신호 종료 코드"
+}
+
+tamper_asset() {  # 받은 자산을 바꿔 sha256 이 다르게 한다. Linux 는 실행되면 표지 파일을 만드는 스크립트로 바꾼다.
+  if [ "$IS_WINDOWS" = 1 ]; then printf 'x' >> "$REL_DIR/$ASSET"; return; fi
+  printf '#!/bin/sh\n: > "%s"\nexit 0\n' "$WORK/tamper.ran" > "$REL_DIR/$ASSET"
+  chmod +x "$REL_DIR/$ASSET"
 }
 
 case_u05() {
@@ -326,7 +363,7 @@ case_u05() {
     set_upstream "$home" "$(file_url "$WORK/cand.git")"
     case "$variant" in
       a) rm "$REL_DIR/SHA256SUMS"; run_in "$home" 0 "${UPDATE[@]}"; expect_text "SHA256SUMS 없음" "$ERR" "받지 못했다:" ;;
-      b) printf 'x' >> "$REL_DIR/$ASSET"; run_in "$home" 0 "${UPDATE[@]}"; expect_text "sha256 다름" "$ERR" "SHA256SUMS(" ;;
+      b) tamper_asset; run_in "$home" 0 "${UPDATE[@]}"; expect_text "sha256 다름" "$ERR" "SHA256SUMS(" ;;
       c) make_fake "$REL_DIR/$ASSET" v9.9.9 "$(printf 'a%.0s' $(seq 40))"; write_sums; run_in "$home" 0 "${UPDATE[@]}"; expect_text "판 다름" "$ERR" "요청한 판" ;;
     esac
     expect_equal "$variant 종료 코드" "$RC" 1
@@ -338,6 +375,21 @@ case_u05() {
   run_in "$HOME_DIR" 0 "${UPDATE[@]}"
   expect_equal "다시 돌리기 종료 코드" "$RC" 0
   expect_equal "다시 돌리기 pm 호출" "$(pm_calls)" 1
+  expect_equal "sha256 다름 자산 실행 표지" "$([ -e "$WORK/tamper.ran" ] && echo ran || echo none)" none
+  if [ "$IS_WINDOWS" = 0 ]; then  # d: curl 이 없으면 자산 주소와 bin/pm 자리를 안내하고 아무것도 두지 않는다.
+    local calls_before empty="$WORK/emptybin"
+    mkdir -p "$empty"
+    calls_before=$(pm_calls)
+    new_home all u05d
+    cp "$WORK/cand/.project_manager/tools/pm_update.py" "$HOME_DIR/.project_manager/tools/pm_update.py"
+    run_in "$HOME_DIR" 0 env PATH="$empty" "$(command -v "${PY[0]}")" -I -B "$HOME_DIR/.project_manager/tools/pm_update.py"
+    expect_equal "d 종료 코드" "$RC" 1
+    expect_text "d curl 없음" "$ERR" "curl 을 찾지 못했다"
+    expect_text "d 자산 이름" "$ERR" "$ASSET"
+    expect_text "d bin/pm 자리" "$ERR" ".project_manager/bin/pm 에 둔다"
+    expect_equal "d pm 호출" "$(pm_calls)" "$calls_before"
+    expect_files_in "d bin 파일" "$HOME_DIR/.project_manager/bin" 0
+  fi
   end_case "받기 실패 셋은 pm 을 부르지 않고 홈에 파일을 남기지 않는다, 릴리즈를 되돌리면 다시 돌리기 성공"
 }
 
@@ -377,6 +429,9 @@ case_u09() {
   local state_before bin_copy="$WORK/cases/u09.pm.copy"
   state_before=$(git_state "$HOME_DIR")
   cp "$HOME_DIR/.project_manager/bin/pm$EXE" "$bin_copy"
+  touch -d 2000-01-01 "$HOME_DIR/.project_manager/bin/pm$EXE"  # 같은 바이트로 다시 써도 수정 시각이 바뀌어 드러난다
+  local mtime_before
+  mtime_before=$(stat -c %Y "$HOME_DIR/.project_manager/bin/pm$EXE")
   run_in "$HOME_DIR" 0 "${UPDATE[@]}" --dry-run
   expect_equal "㉡ 종료 코드" "$RC" 0
   expect_text "㉡ 출력" "$OUT" "[dry-run] 다리 명령:"
@@ -386,6 +441,7 @@ case_u09() {
   expect_equal "pm 호출" "$(pm_calls)" 1
   expect_equal "git 상태" "$(git_state "$HOME_DIR")" "$state_before"
   expect_same_bytes "bin/pm" "$HOME_DIR/.project_manager/bin/pm$EXE" "$bin_copy"
+  expect_equal "bin/pm 수정 시각" "$(stat -c %Y "$HOME_DIR/.project_manager/bin/pm$EXE")" "$mtime_before"
   end_case "--dry-run 은 받지도 쓰지도 pm 을 부르지도 않는다(첫 실행, 다시 돌리기, pm-config update)"
 }
 
@@ -396,7 +452,14 @@ case_u10() {
   expect_text "표준 오류" "$ERR" "다시 빌드한다"
   expect_equal "pm 호출" "$(pm_calls)" 0
   [ ! -e "$HOME_DIR/.project_manager/bin/pm$EXE" ] || problem "bin/pm 이 있다"
-  end_case "낡은 빌드(checkout HEAD 와 빌드 정체가 다름)"
+  # .git 없는 checkout 은 git 을 부르기 전에 멈춘다.
+  mkdir -p "$WORK/nogit/target/release"
+  cp "$WORK/cand/target/release/pm$EXE" "$WORK/nogit/target/release/pm$EXE"
+  run_in "$HOME_DIR" 0 "${UPDATE[@]}" --from "$(native "$WORK/nogit")"
+  expect_equal ".git 없음 종료 코드" "$RC" 1
+  expect_text ".git 없음 표준 오류" "$ERR" "git checkout 이 아니다"
+  expect_equal ".git 없음 pm 호출" "$(pm_calls)" 0
+  end_case "낡은 빌드(checkout HEAD 와 빌드 정체가 다름), .git 없는 checkout"
 }
 
 case_u11() {
