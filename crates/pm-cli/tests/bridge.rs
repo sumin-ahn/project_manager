@@ -354,6 +354,48 @@ fn other_pc_clone_stage() {
     drop(pc1);
 }
 
+/// T17: 다른 PC 의 엔진 사본 폴더에 추적 안 되고 무시되지 않는 파일이 있으면 폴더를 두고 그 경로를 알린다. 그 파일을 치우면 다음
+/// `pm update` 가 폴더를 지운다.
+#[test]
+fn other_pc_keeps_untracked_engine_copy_file() {
+    const NOTES: &str = ".project_manager/tools/my_notes.txt";
+    let (pc1, pc2) = pulled_pc2("bridge-pc-notes");
+    write(&pc2.path(NOTES), b"mine\n");
+    assert!(status(&pc2).contains(&format!("?? {TOOLS}/")), "무시되지 않는 파일은 git status 에 보인다: {}", status(&pc2));
+    let first = pc2.pm(&["update", "--finish"]);
+    assert_eq!(first.code, 0, "{}\n{}", first.out, first.err);
+    assert!(first.out.contains(&format!("    - {NOTES}\n")), "{}", first.out);
+    assert!(!first.out.contains(&format!("[클론] 지움: {}", rel_path(&pc2.home, TOOLS).display())), "{}", first.out);
+    assert_eq!(pc2.read(NOTES), "mine\n");
+    assert!(exists(&pc2, ".project_manager/tools/pm_engine/__pycache__/x.pyc"));
+    std::fs::remove_file(pc2.path(NOTES)).unwrap();
+    let second = pc2.pm(&["update", "--finish"]);
+    assert_eq!(second.code, 0, "{}", second.err);
+    assert!(second.out.contains(&format!("  [클론] 지움: {}", rel_path(&pc2.home, TOOLS).display())), "{}", second.out);
+    assert!(!exists(&pc2, TOOLS));
+    drop(pc1);
+}
+
+/// T18: 다리도 R6-06 도 쓰지 않는 씨앗 파일(`wiki/status.md`, `wiki/log/current.md`)의 커밋 안 된 변경은 거절하지 않고 그대로 둔다.
+#[test]
+fn uncommitted_seed_files_do_not_block() {
+    const SEEDS: [&str; 2] = [".project_manager/wiki/status.md", ".project_manager/wiki/log/current.md"];
+    let home = v110_home("bridge-seed");
+    for rel in SEEDS {
+        write(&home.path(rel), b"# committed\n");
+    }
+    home.commit();
+    start(&home);
+    for rel in SEEDS {
+        write(&home.path(rel), b"# committed\nuncommitted line\n");
+    }
+    let run = home.pm(&["bridge"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    for rel in SEEDS {
+        assert_eq!(home.read(rel), "# committed\nuncommitted line\n", "{rel}");
+    }
+}
+
 /// T08: 다른 PC 에서 읽기 명령과 미리보기는 클론 단계를 돌지 않는다(local.conf·옆 파일 그대로).
 #[test]
 fn other_pc_read_commands_do_not_write() {

@@ -25,7 +25,7 @@ use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_insta
 use crate::manifest_store::is_board_separated;
 use crate::paths::{bare_repo_path, display, repo_hooks_dir};
 use crate::process::InterruptGuard;
-use crate::shipped::{file, template_files};
+use crate::shipped::{entry_shipping, file, merge_template_manifests, template_files, EntryShipping};
 use crate::stores::areas_rows;
 use crate::update::with_update_lock;
 use crate::update_manifest::{plan_manifest_from, PlanManifestError};
@@ -37,12 +37,12 @@ use pm_core::conf_schema::{legacy_replacement, PER_HARNESS_WINDOW_DISPLAY};
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::reinstall_no_bare;
-use pm_core::install_rules::{Weight, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_core::install_rules::{parse_status_dirty, Weight, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::{dest_relpath_for, MANIFEST_SELF_REL};
 use pm_core::platform::Os;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 use pm_core::shipped_record::{apply_receipt_patch, entry_kind, new_receipt_document, EntryKind, ReceiptPatch, ShippedEntry};
-use pm_core::update_rules::unsafe_place_lines;
+use pm_core::update_rules::{manifest_missing_line, unsafe_place_lines};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -290,17 +290,23 @@ fn refuse_before_pin(ctx: &Ctx) -> Result<(), PmError> {
     refuse_unsafe_places(ctx, &shape)
 }
 
-/// 다리와 R6-06 이 바꿀 추적 파일 집합(R2·R3 대상).
+/// 다리와 R6-06 이 바꿀 추적 파일 집합(R2·R3 대상). v2 출하 경로는 하네스 판 manifest 를 합친 출하 항목이 내는 경로(R6-06 이 맞추는 것)만
+/// 넣는다. 씨앗 파일(`wiki/status.md`, `wiki/log/current.md` 등 manifest 밖 판 파일)은 다리도 R6-06 도 쓰지 않아 넣지 않는다.
 fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, PmError> {
     let mut targets: BTreeSet<String> = [INSTALL_RECEIPT_RELPATH, ADAPTER_BASELINE_REL, HOOKS_README_REL].iter().map(|rel| rel.to_string()).collect();
     targets.extend(ENTRY_SCRIPTS.iter().map(|name| name.to_string()));
     targets.extend(instance_owned_targets(&shape.harnesses).into_iter().map(|target| target.relpath.to_string()));
     let board_separated = is_board_separated(root).map_err(engine)?;
     targets.extend(v110_table().engine_bases(&shape.harnesses).into_iter().map(|(path, _)| dest_relpath_for(path, board_separated)));
-    for harness in &shape.harnesses {
-        for dir in HARNESS_TEMPLATE_DIRS.iter().filter(|(name, _)| name == harness).flat_map(|(_, dirs)| dirs.iter()) {
-            let shipped = template_files(dir, Weight::Full).map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?;
-            targets.extend(shipped.into_iter().map(|(rel, _)| dest_relpath_for(&rel, board_separated)));
+    let dirs: Vec<&str> = shape
+        .harnesses
+        .iter()
+        .flat_map(|harness| HARNESS_TEMPLATE_DIRS.iter().filter(move |(name, _)| name == harness).flat_map(|(_, dirs)| dirs.iter().copied()))
+        .collect();
+    let merged = merge_template_manifests(&dirs).map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?;
+    for shipping in entry_shipping(&merged.entries, board_separated) {
+        if let EntryShipping::Files(files) = shipping {
+            targets.extend(files.into_iter().map(|(dest, _)| dest));
         }
     }
     targets.retain(|rel| !rel.starts_with(TOOLS_PREFIX) && !TRANSFER_TOUCHED.contains(&rel.as_str()));
@@ -547,8 +553,10 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         Err(error) => return Err(engine(error)),
     };
     match plan_manifest_from(root.path(), &text) {
+        Ok(_) => return Ok(()),
         Err(PlanManifestError::NotVariant(_)) => {}
-        _ => return Ok(()),
+        Err(PlanManifestError::Engine(error)) => return Err(PmError::Engine(error)),
+        Err(PlanManifestError::Missing(path)) => return Err(engine(EngineError::new("RuntimeError", manifest_missing_line(&display(&path))))),
     }
     let shape = home_shape(ctx)?;
     let dir = shape.harnesses.first().and_then(|harness| HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| name == harness)).map(|(_, dirs)| dirs[0]).unwrap_or_default();
@@ -673,11 +681,27 @@ fn clone_stage_with_backup(ctx: &Ctx) -> Result<(Vec<String>, Option<String>), P
             return Err(PmError::Engine(crate::git::called_process_error(root, &["ls-files", "-z", V1_TOOLS_REL], &output)));
         }
         if output.stdout.is_empty() {
-            force_rmtree(&tools).map_err(engine)?;
-            lines.push(format!("  [클론] 지움: {}", display(&tools)));
+            let untracked = untracked_engine_copy_files(ctx, root)?;
+            if untracked.is_empty() {
+                force_rmtree(&tools).map_err(engine)?;
+                lines.push(format!("  [클론] 지움: {}", display(&tools)));
+            } else {
+                lines.push(format!("  [클론] {V1_TOOLS_REL} 를 두었다(추적 안 된 파일 {}개, 옮기거나 지우면 다음 pm update 가 폴더를 지운다):", untracked.len()));
+                lines.extend(untracked.iter().map(|rel| format!("    - {rel}")));
+            }
         }
     }
     Ok((lines, conf_backup))
+}
+
+/// C6 — 엔진 사본 폴더 아래 추적 안 되고 무시되지 않는 파일(홈 상대 `/` 경로, 정렬).
+fn untracked_engine_copy_files(ctx: &Ctx, root: &Path) -> Result<Vec<String>, PmError> {
+    let args = ["status", "--porcelain", "-z", "--untracked-files=all", "--", V1_TOOLS_REL];
+    let output = ctx.git.run(root, &args, &[], None).map_err(|error| PmError::Engine(error.into()))?;
+    if output.code != 0 {
+        return Err(PmError::Engine(crate::git::called_process_error(root, &args, &output)));
+    }
+    Ok(parse_status_dirty(&output.stdout).into_iter().collect())
 }
 
 /// C1 — local.conf 의 v1 표지 키가 있으면 백업 뒤 옮김·지움. 백업 자리를 돌려준다.
@@ -807,6 +831,21 @@ mod tests {
         assert_eq!(bridge_state(root).unwrap(), BridgeState::HomeDone(pin));
         write(root, ".project_manager/engine.pin", b"version=v2\n");
         assert!(matches!(bridge_state(root), Err(PmError::Reject(text)) if text.contains("판 고정 파일 꼴이 틀렸다")));
+    }
+
+    /// U5: manifest 자기 행 판정이 엔진 오류(출하본에 없는 판)면 그 오류를 그대로 돌려주고 manifest 를 쓰지 않는다.
+    #[test]
+    fn manifest_self_row_engine_error_is_returned() {
+        let dir = TempDir::new();
+        let root = dir.path().join("home");
+        let text = format!("{MANIFEST_SELF_REL}    {SOURCE_MARK}templates/no_such_variant/{MANIFEST_SELF_REL}\n");
+        write(&root, MANIFEST_SELF_REL, text.as_bytes());
+        let git = ScriptedGit::new();
+        let (env, out) = (crate::env::Env::from_pairs(Vec::<(String, String)>::new()), null_out());
+        let ctx = Ctx { home: crate::paths::home_at(&root, None, None).unwrap(), cwd: &root, env: &env, git: &git, out: &out, clock: &crate::clock::SystemClock };
+        let Err(PmError::Engine(error)) = fix_manifest_self_row(&ctx, &DestRoot::pin(&root).unwrap()) else { panic!("엔진 오류가 아니다") };
+        assert!(error.detail.contains("no_such_variant"), "{}", error.detail);
+        assert_eq!(std::fs::read_to_string(home_path(&root, MANIFEST_SELF_REL)).unwrap(), text);
     }
 
     /// U3: 대응표 `exact` 의 새 값은 출하 settings.json 의 훅 명령 글이다(R9-08 이 틀을 바꾸면 같이 고친다).

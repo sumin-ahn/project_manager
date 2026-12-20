@@ -4,7 +4,9 @@
 //! 표 `bridge_v110_sha256.tsv`. 둘 다 v2.1.0 에서 다리와 함께 지운다. 자료 해석 실패는 시험이 막는다(실행 중 해석은 빌드에 넣은 자료다).
 //!
 //! 줄 바꾸기는 한 줄(줄 끝 문자 뺀 글)에 차례로 적용한다: `exact` 토큰 → 경로 꼴(`[해석기 ].project_manager/tools/<도구>.py`) → 맨 이름
-//! 꼴(`<도구>.py <인자>`). 없어진 도구·하위 명령·옵션이면 바꾸지 않는다. 바꾼 뒤에도 표지가 남으면 알림이다. 두 번 적용해도 같다.
+//! 꼴(`<도구>.py <인자>`). 없어진 도구·하위 명령·옵션이면 바꾸지 않는다. 인식 목록 밖 해석기(`python3.11`, `/usr/bin/python3`,
+//! `python3 -B` 꼴)가 앞에 남게 되는 자리도 바꾸지 않는다(돌지 않는 줄을 만들지 않는다). 바꾼 뒤에도 표지가 남으면 알림이다. 두 번 적용해도
+//! 같다.
 
 use crate::conf_schema::{is_legacy_key, legacy_replacement, LEGACY_KEY_MAP, PER_HARNESS_WINDOW_DISPLAY};
 use pm_pycompat::pyfmt::py_strip;
@@ -36,6 +38,11 @@ const PY_VERSIONED_HEAD: &str = "py -3.";
 const COMMAND_END: [char; 7] = ['`', '|', ';', '&', '#', ')', '"'];
 /// 맨 이름 꼴 앞에 올 수 있는 글자(줄 처음 포함).
 const BARE_LEAD: [char; 6] = [' ', '\t', '`', '\'', '"', '('];
+/// 바꿀 자리 앞 낱말을 끊는 글자.
+const WORD_BREAK: [char; 6] = [' ', '\t', '`', '\'', '"', '('];
+/// 해석기 꼴 낱말의 마지막 경로 성분(소문자): 이 머리로 시작하거나 이 이름과 같다.
+const INTERPRETER_WORD_HEAD: &str = "python";
+const INTERPRETER_WORD_LAUNCHER: &str = "py";
 
 /// v1 엔진 표지 파일 글에서 `ENGINE_REV = "<값>"` 줄의 값.
 pub fn v1_engine_rev(init_py: &str) -> Option<&str> {
@@ -166,6 +173,38 @@ fn interpreter_start(text: &str, at: usize) -> Option<usize> {
     (!trimmed[..start].chars().next_back().is_some_and(is_path_char)).then_some(start)
 }
 
+/// `text[..end]` 끝에서 공백을 건넌 앞 낱말(낱말 끊는 글자로 나눔)과 그 시작 자리. 공백이 없거나 낱말이 비면 None.
+fn previous_word(text: &str, end: usize) -> Option<(&str, usize)> {
+    let before = &text[..end];
+    let trimmed = before.trim_end_matches([' ', '\t']);
+    if trimmed.len() == before.len() {
+        return None;
+    }
+    let start = trimmed.rfind(WORD_BREAK).map_or(0, |index| index + 1);
+    (start < trimmed.len()).then(|| (&trimmed[start..], start))
+}
+
+/// 해석기 꼴 낱말인가 — 마지막 경로 성분이 대소문자 무시로 `python` 으로 시작하거나 `py` 와 같다(`=` 가 든 환경 변수 대입은 아니다).
+fn is_interpreter_word(word: &str) -> bool {
+    if word.contains('=') {
+        return false;
+    }
+    let last = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+    last.starts_with(INTERPRETER_WORD_HEAD) || last == INTERPRETER_WORD_LAUNCHER
+}
+
+/// 바꿀 자리 앞에 해석기가 남는가 — 앞 낱말이 해석기 꼴이거나, 대시 옵션 낱말들을 건넌 앞 낱말이 해석기 꼴이다.
+fn interpreter_left(text: &str, at: usize) -> bool {
+    let mut end = at;
+    while let Some((word, start)) = previous_word(text, end) {
+        if !word.starts_with('-') {
+            return is_interpreter_word(word);
+        }
+        end = start;
+    }
+    false
+}
+
 /// 도구 뒤 명령 범위의 낱말(끝 글자 앞까지, 공백으로 나눔).
 fn command_words(rest: &str) -> Vec<&str> {
     let end = rest.find(COMMAND_END).unwrap_or(rest.len());
@@ -199,7 +238,7 @@ fn rewrite_path_form(map: &CommandMap, line: &str) -> String {
         }
         let start = match interpreter_start(line, at) {
             Some(start) if start >= cursor => start,
-            _ if line[..at].chars().next_back().is_some_and(is_path_char) => continue,
+            _ if line[..at].chars().next_back().is_some_and(is_path_char) || interpreter_left(line, at) => continue,
             _ => at,
         };
         out.push_str(&line[cursor..start]);
@@ -223,7 +262,7 @@ fn rewrite_bare_form(map: &CommandMap, line: &str) -> String {
         if name_start < cursor || name_start == suffix_at {
             continue;
         }
-        if line[..name_start].chars().next_back().is_some_and(|c| !BARE_LEAD.contains(&c)) {
+        if line[..name_start].chars().next_back().is_some_and(|c| !BARE_LEAD.contains(&c)) || interpreter_left(line, name_start) {
             continue;
         }
         let tool = &line[name_start..suffix_at];
@@ -570,6 +609,30 @@ mod tests {
             }
         }
         assert_eq!(rewrite_text("").changed, 0);
+    }
+
+    /// 해석기가 앞에 남게 되는 자리는 바꾸지 않고 알린다 — 인식 목록 밖 해석기 이름·경로·옵션 붙은 해석기, `py` 런처, 해석기 뒤 맨 이름 꼴.
+    /// 인식 목록 해석기 바로 뒤 경로 꼴과 환경 변수 대입 뒤는 지금처럼 바꾼다.
+    #[test]
+    fn interpreter_left_before_pm_is_notice() {
+        for text in [
+            "python3.11 .project_manager/tools/board.py list --status open",
+            "/usr/bin/python3 .project_manager/tools/pm_log.py tail",
+            "python3 -B .project_manager/tools/board.py show T-0001",
+            "    \"Bash(python3.11 .project_manager/tools/board.py *)\",",
+            "python3 board.py list --status open",
+            "py -3 pm_log.py tail",
+            "PY -3.12 -B .project_manager/tools/board.py list",
+            r"C:\Python311\python.exe .project_manager/tools/board.py list",
+            "`python3.12 board.py list`",
+            "python3 -B board.py list",
+        ] {
+            assert_eq!(line(text), (text.to_string(), true), "{text}");
+        }
+        assert_eq!(line("Bash(python3 .project_manager/tools/board.py *)"), ("Bash(.project_manager/bin/pm board *)".to_string(), false));
+        // 환경 변수 대입은 해석기가 아니라 바꾸고, 대응표 표지(`PYTHONUTF8`)로 알린다.
+        assert_eq!(line("PYTHONUTF8=1 board.py list"), ("PYTHONUTF8=1 pm board list".to_string(), true));
+        assert_eq!(line("uv run -q board.py list"), ("uv run -q pm board list".to_string(), false));
     }
 
     /// 역사선 경로 꼴은 바꾸지 않고 알린다.
