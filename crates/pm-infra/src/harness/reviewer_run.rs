@@ -338,7 +338,8 @@ mod tests {
         (outcome, calls, launchers)
     }
 
-    /// 프로필 순서 — 리뷰어 키 다음에 하네스별 키가 이긴다(측정 A), 명시 인자가 모두를 이긴다.
+    /// 프로필 순서 — 리뷰어 키 다음에 하네스별 키가 이긴다(측정 A), 명시 인자가 모두를 이긴다. 설정이 없으면 하네스 프로필의 벽시계
+    /// 백스톱이다(Python `test_timeout_uses_local_conf_when_cli_unspecified`·`test_timeout_uses_default_when_not_configured`).
     #[test]
     fn settings_follow_profile_order_and_explicit_arguments() {
         let codex = settings("codex", &[]);
@@ -347,6 +348,9 @@ mod tests {
         assert_eq!((layered.idle_timeout, layered.wall_timeout), (Some(45.0), 120));
         let explicit = reviewer_settings(&env(&[]), &[], &target("claude"), Some(77), Some(12.0)).unwrap();
         assert_eq!((explicit.wall_timeout, explicit.idle_timeout), (77, Some(12.0)));
+        // 명령 인자 `--timeout` 은 local.conf 값도 이긴다(Python `test_timeout_cli_override_beats_local_conf`).
+        let over_conf = reviewer_settings(&env(&[]), &conf(&[("additional_reviewer.timeout", "71")]), &target("codex"), Some(37), None).unwrap();
+        assert_eq!(over_conf.wall_timeout, 37);
         let opencode = settings("opencode", &[]);
         assert_eq!((opencode.wall_timeout, opencode.idle_timeout, opencode.first_event_timeout, opencode.retries), (14400, Some(5400.0), Some(90.0), 2));
     }
@@ -426,6 +430,41 @@ mod tests {
             "[additional-reviewer] 경고: claude 호출층 최대상한 BASH_MAX_TIMEOUT_MS=600s < 리뷰 실행+재시도별 정리+기록 여유 3620s — 엔진 진단/부분 산출물 보존 전에 하네스가 kill할 수 있습니다. Bash tool 호출에 장시간 timeout을 명시하세요."
         );
         assert_eq!(harness_cap_advisory(&env(&[("CLAUDECODE", "1"), ("BASH_MAX_TIMEOUT_MS", "7200000")]), &codex), None);
+    }
+
+    /// 설정 경로 키와 세션 근거 없는 키만으로는 안내하지 않는다(Python `test_harness_cap_advisory_ignores_config_and_unmeasured_keys`).
+    #[test]
+    fn cap_advisory_ignores_config_and_unmeasured_keys() {
+        let codex = settings("codex", &[]);
+        for key in ["OPENCODE_CONFIG", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"] {
+            assert_eq!(harness_cap_advisory(&env(&[(key, "configured")]), &codex), None, "{key}");
+        }
+    }
+
+    /// 중첩 세션 가운데 상한 변수가 있는 claude 의 상한을 한 줄로 안내한다(Python `test_harness_cap_advisory_warns_for_all_nested_session_harnesses`).
+    #[test]
+    fn cap_advisory_warns_for_all_nested_session_harnesses() {
+        let codex = settings("codex", &[]);
+        let warning = harness_cap_advisory(&env(&[("OPENCODE", "child"), ("CLAUDECODE", "parent")]), &codex).expect("안내");
+        assert_eq!(warning.matches("[additional-reviewer] 경고:").count(), 1, "{warning}");
+        assert!(warning.contains("BASH_MAX_TIMEOUT_MS"), "{warning}");
+    }
+
+    /// opencode 설정 경로가 섞여도 claude 세션의 상한을 본다(Python `test_harness_cap_advisory_keeps_claude_harness_with_opencode_config`).
+    #[test]
+    fn cap_advisory_keeps_claude_harness_with_opencode_config() {
+        let codex = settings("codex", &[]);
+        let warning =
+            harness_cap_advisory(&env(&[("CLAUDECODE", "session"), ("OPENCODE_CONFIG_DIR", "/config/opencode")]), &codex).expect("안내");
+        assert!(warning.contains("claude") && warning.contains("BASH_MAX_TIMEOUT_MS"), "{warning}");
+    }
+
+    /// 보조 opencode 세션 마커만 있으면 안내하지 않는다(opencode 는 상한 변수가 없다, Python
+    /// `test_harness_cap_advisory_accepts_secondary_opencode_session_marker`).
+    #[test]
+    fn cap_advisory_accepts_secondary_opencode_session_marker() {
+        let codex = settings("codex", &[]);
+        assert_eq!(harness_cap_advisory(&env(&[("OPENCODE_PID", "123")]), &codex), None);
     }
 
     /// Python `test_reviewer_output_keeps_channels_structurally_separate` — 경계는 칸이고 표시 글을 다시 나누지 않는다.

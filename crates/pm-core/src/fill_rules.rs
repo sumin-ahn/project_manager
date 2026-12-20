@@ -379,6 +379,29 @@ mod tests {
         rels.iter().map(|rel| rel.to_string()).collect()
     }
 
+    /// 치환 대상 판정은 확장자를 묻지 않는다 — 제외 사유가 없으면 아직 없는 형식도 대상이다(Python
+    /// `test_adapter_token_substitution.py::test_should_substitute_includes_any_adapter_format`). 제외 사유(방법론 문서, 엔진 메타데이터)는
+    /// 그대로 뺀다.
+    #[test]
+    fn should_substitute_includes_any_adapter_format() {
+        let none = BTreeSet::new();
+        for rel in [
+            ".codex/agents/developer.toml",
+            ".claude/agents/developer.md",
+            ".claude/settings.json",
+            ".opencode/plugins/ctx-guard.js",
+            "pm-config.sh",
+            ".future/agents/developer.yaml",
+            ".future/config.jsonc",
+        ] {
+            assert!(should_substitute(rel, &none), "{rel}");
+        }
+        assert!(!should_substitute(".project_manager/engine.manifest", &none));
+        let methodology: BTreeSet<String> = [".project_manager/wiki/pm_role.md".to_string()].into_iter().collect();
+        assert!(!should_substitute(".project_manager/wiki/pm_role.md", &methodology));
+        assert!(should_substitute(".future/config.jsonc", &methodology));
+    }
+
     /// 한 번 훑기(D5) — 값 안의 자리 표시를 다시 바꾸지 않고, 빈 값은 넣지 않으며, 바뀐 것이 없으면 None. 줄 끝·모르는 꼴은 그대로.
     #[test]
     fn substitution_scans_once_and_skips_empty_values() {

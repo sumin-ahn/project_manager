@@ -287,6 +287,26 @@ pub(crate) mod tests {
         assert!(extract_session_section(no_entry).unwrap().text.contains("설명."));
     }
 
+    /// Python `test_pm_bootstrap_parsers.py` 의 차수 고르기·맞추기(`test_parse_last_handoff_session_num_*` 넷,
+    /// `test_reconcile_session_num_falls_back_to_log`·`test_reconcile_session_num_state_only_and_both_unresolved`) — log 는 그 task 의
+    /// handoff 머리만 보고(뒤에 붙은 note·complete 는 차수가 아니다) 여럿이면 가장 높은 차수다. handoff 가 없으면 pm_state 차수, pm_state 가
+    /// 없으면 log 차수, 둘 다 없으면 없음이다.
+    #[test]
+    fn task_log_number_is_the_highest_own_handoff_and_falls_back_either_way() {
+        let state = "# pm_state\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **41차** state\n";
+        let log = concat!(
+            "# log\n\n## [2026-06-14] handoff | PM 7차 (task:job1) 인계 — 다음 우선순위\n- a.\n\n",
+            "## [2026-07-02] handoff | PM 47차 (task:job1) → 다음 PM 세션\n- b.\n\n",
+            "## [2026-07-03] note | PM 99차 (task:job1) 메모\n- c.\n\n## [2026-07-04] complete | T-0001 (task:job1)\n",
+        );
+        assert_eq!(infer_next_task_session_num(None, Some(log), "job1", false).unwrap(), Some(48));
+        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", false).unwrap(), Some(48));
+        let no_handoff = "# log\n\n## [2026-07-03] note | PM 99차 (task:job1)\n\n## [2026-07-04] complete | T-0001\n";
+        assert_eq!(infer_next_task_session_num(None, Some(no_handoff), "job1", false).unwrap(), None);
+        assert_eq!(infer_next_task_session_num(Some(state), Some(no_handoff), "job1", false).unwrap(), Some(42));
+        assert_eq!(infer_next_task_session_num(Some(state), None, "job1", false).unwrap(), Some(42));
+    }
+
     #[test]
     fn task_session_inference_advances_after_bootstrap_but_reruns_when_released() {
         let state = "# pm_state\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **1차** stale state\n";

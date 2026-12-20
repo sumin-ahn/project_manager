@@ -841,6 +841,60 @@ mod tests {
     }
 
     /// 바꿔 옮김 `test_an_unanswerable_git_hooks_query_is_loud_instead_of_silent`(엔진 오류로).
+    /// Python `test_board_regression.py` 의 훅 자리 시험 여섯(`test_a_hooks_path_at_the_default_location_is_covered`,
+    /// `test_a_hook_under_a_custom_hooks_path_is_covered`, `test_a_global_hooks_path_is_covered_by_the_authoritative_resolution`,
+    /// `test_a_current_hook_under_a_global_hooks_path_passes`, `test_a_leftover_hook_under_a_global_hooks_path_does_not_block`,
+    /// `test_a_stale_hook_outside_own_git_names_what_the_user_does`)을 바꿔 옮김 — Rust 판은 옛 훅을 막는 대신 서명 있는 옛 훅을 다시
+    /// 쓴다. 자리는 git 의 답(`rev-parse --git-path hooks`)이라 저장소 설정·전역 설정 어느 선언이든 따른다. 자기 `.git` 안이면 그 자리의
+    /// 옛 훅을 다시 쓰고 다시 쓴 뒤에는 할 일이 없다. 밖(저장소 안 다른 폴더, 전역 회사 폴더)이면 쓰지 않고 그 까닭을 말하며, git 이
+    /// 부르지 않는 `.git/hooks` 의 남은 파일도 건드리지 않는다.
+    #[test]
+    fn home_hook_place_follows_every_hooks_path_declaration() {
+        const OLD_SIGNED: &str = "#!/bin/sh\n# pm pre-push gate rev 1\n";
+        const OUTSIDE_NOTICE: &str = "pre-push 훅: 설치 생략 — 해소된 훅 폴더가 자기 `.git` 밖입니다 (훅 폴더 ";
+        // 기본 자리를 가리키는 저장소 선언.
+        let kit = Kit::new();
+        kit.own_git();
+        sh(&kit.env, &kit.home.root, &["config", HOOKS_PATH_KEY, ".git/hooks"]);
+        let default_hook = kit.home.root.join(".git").join("hooks").join("pre-push");
+        std::fs::write(&default_hook, OLD_SIGNED).unwrap();
+        assert!(kit.with(home_hook_needs_rewrite).unwrap());
+        assert!(kit.with(install_home_hook).unwrap());
+        assert!(!kit.with(home_hook_needs_rewrite).unwrap() && std::fs::read_to_string(&default_hook).unwrap() != OLD_SIGNED);
+        // 저장소 안 다른 폴더(`.githooks`)는 자기 `.git` 밖이다.
+        let kit = Kit::new();
+        kit.own_git();
+        let custom = kit.home.root.join(".githooks");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(custom.join("pre-push"), OLD_SIGNED).unwrap();
+        sh(&kit.env, &kit.home.root, &["config", HOOKS_PATH_KEY, ".githooks"]);
+        assert!(matches!(kit.with(home_hook_place).unwrap(), HomeHookPlace::Outside { .. }));
+        assert!(!kit.with(install_home_hook).unwrap());
+        assert_eq!(std::fs::read_to_string(custom.join("pre-push")).unwrap(), OLD_SIGNED);
+        assert!(kit.stderr.text().starts_with(OUTSIDE_NOTICE), "{}", kit.stderr.text());
+        // 전역 선언만 있는 회사 훅 폴더(저장소 설정에는 없다): 쓰지 않고, `.git/hooks` 의 남은 옛 훅도 그대로다.
+        let kit = Kit::new();
+        kit.own_git();
+        let company = kit.dir.path().join("company-hooks");
+        std::fs::create_dir_all(&company).unwrap();
+        sh(&kit.env, &kit.home.root, &["config", "--global", HOOKS_PATH_KEY, &display(&company)]);
+        let leftover = kit.home.root.join(".git").join("hooks").join("pre-push");
+        std::fs::write(&leftover, OLD_SIGNED).unwrap();
+        assert!(matches!(kit.with(home_hook_place).unwrap(), HomeHookPlace::Outside { .. }));
+        assert!(!kit.with(install_home_hook).unwrap());
+        assert!(!company.join("pre-push").exists());
+        assert_eq!(std::fs::read_to_string(&leftover).unwrap(), OLD_SIGNED);
+        assert!(kit.stderr.text().starts_with(OUTSIDE_NOTICE), "{}", kit.stderr.text());
+        // 전역 선언이 자기 `.git` 안을 가리키면 git 의 답 그 자리에 쓰고, 지금 판 훅은 다시 쓸 일이 없다.
+        let kit = Kit::new();
+        kit.own_git();
+        let inside = kit.home.root.join(".git").join("company-hooks");
+        sh(&kit.env, &kit.home.root, &["config", "--global", HOOKS_PATH_KEY, &display(&inside)]);
+        assert!(kit.with(install_home_hook).unwrap());
+        assert!(inside.join("pre-push").is_file() && !kit.home.root.join(".git").join("hooks").join("pre-push").exists());
+        assert!(!kit.with(home_hook_needs_rewrite).unwrap());
+    }
+
     #[test]
     fn an_unanswerable_hooks_query_is_an_engine_error() {
         let kit = Kit::new();

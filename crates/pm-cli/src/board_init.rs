@@ -545,6 +545,27 @@ mod tests {
         assert!(!nested.path(AREAS).exists() && !nested.path(LOCAL_CONF).exists());
     }
 
+    /// Python `test_s4b_board_storage.py::test_self_row_keeps_partly_filled_row` — git 칸이 이미 채워진 자기 행은 다시 init 해도 그대로다
+    /// (origin 이 있어도 좌표로 덮지 않는다). `test_self_row_duplicate_is_loud` — 자기 행이 둘이면 init 은 실패로 멈추고 아무것도 쓰지 않는다.
+    #[test]
+    fn self_row_kept_when_filled_and_duplicate_is_loud() {
+        let home = home();
+        home.git(&home.home.root, &["remote", "add", "origin", "git@example.invalid:me/home.git"]);
+        home.write(AREAS, &format!("{AREAS_HEAD}| home |  | supplied |  |  |  |  |  |\n"));
+        let before = home.read(AREAS);
+        let (code, _, _) = init(&home, &args());
+        assert_eq!(code, "0");
+        assert_eq!(home.read(AREAS), before);
+
+        let twice = self::home();
+        twice.write(AREAS, &format!("{AREAS_HEAD}| home | x |  |  |  |  |  |  |\n| home | y |  |  |  |  |  |  |\n"));
+        let before = twice.read(AREAS);
+        let (code, _, _) = init(&twice, &prefixed("acct", Some("회계")));
+        assert!(code.starts_with("거절: [중단] areas.md 에 repo 'home' 행이 2개다(중복)"), "{code}");
+        assert_eq!(twice.read(AREAS), before);
+        assert!(!twice.path(LOCAL_CONF).exists(), "실패한 init 이 local.conf 를 썼다");
+    }
+
     /// `test_completion_surface_flags_ambiguity_instead_of_a_bare_id_it_cannot_issue` — 등록 카테고리가 둘이면 완료 안내가 무접두 ID 를
     /// 내지 않고 `--prefix <PFX>` 를 가리킨다.
     #[test]

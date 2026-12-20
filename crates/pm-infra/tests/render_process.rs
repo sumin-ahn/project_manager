@@ -224,3 +224,51 @@ fn two_execution_homes_keep_reasoning_cwd_separate() {
     let cwds: Vec<String> = calls(&bin).into_iter().map(|(cwd, _)| cwd).collect();
     assert_eq!(cwds, homes.iter().map(|home| home.display().to_string()).collect::<Vec<_>>());
 }
+
+/// 실행 홈 `home` 에서 opencode 카드 갱신 계획(`plan_agent_cards`)을 세운다 — (산출, 쓸 카드 경로).
+fn plan_cards(home: &Path, child_env: &ChildEnv) -> Result<Vec<pm_infra::install_files::RenderOutput>, pm_infra::agent_cards::CardError> {
+    let root = pm_infra::install_files::DestRoot::pin(home).unwrap();
+    let sink = || pm_infra::out::Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: pm_infra::out::Encoding::Utf8 };
+    let out = pm_infra::out::Out::new(sink(), sink());
+    let targets = pm_infra::agent_cards::card_targets(&root, &out).unwrap();
+    let mut listings = ModelListings::new();
+    let env = Env::from_pairs(Vec::<(String, String)>::new());
+    let listing = ListingCtx { listings: std::cell::RefCell::new(&mut listings), env: &env, base: home, clock: Arc::new(SystemClock), interrupt: None };
+    let skills: Vec<String> = Vec::new();
+    let ctx = RenderCtx { home_root: home, child_env, listing: &listing, skill_names: &skills };
+    let conf = pairs(&[
+        ("project.name", "Acme"),
+        ("delegate.researcher.harness", "opencode"),
+        ("delegate.researcher.model", VARIANT_MODEL),
+        ("delegate.researcher.reasoning", "high"),
+    ]);
+    pm_infra::agent_cards::plan_agent_cards(&ctx, &root, &targets, &conf)
+}
+
+/// 비교 그리기는 추론 값을 확인하지 않는다 — 디스크 카드와 같으면 모델 목록을 조회하지 않고 쓸 것이 없다. 디스크 카드가 다르면 확인
+/// 그리기를 하고, 조회가 실패하면 그 추론 키를 적은 누출 오류다(Python `test_pm_render.py::test_unchanged_cards_skip_the_reasoning_lookup`).
+#[test]
+fn unchanged_cards_skip_the_reasoning_lookup() {
+    let dir = work("unchanged");
+    let home = dir.0.join("home");
+    std::fs::create_dir_all(home.join(".project_manager")).unwrap();
+    std::fs::write(home.join(".project_manager").join("install.json"), "{\"schema\": 2, \"harnesses\": [\"opencode\"]}").unwrap();
+    let bin = dir.0.join("bin");
+    fake_opencode(&bin);
+    let outputs = plan_cards(&home, &child_env(&bin)).unwrap();
+    assert!(outputs.iter().any(|output| output.relpath == RESEARCHER_CARD), "{:?}", outputs.iter().map(|o| &o.relpath).collect::<Vec<_>>());
+    assert_eq!(calls(&bin).len(), 1, "처음 그리기의 조회는 researcher 한 번");
+    let root = pm_infra::install_files::DestRoot::pin(&home).unwrap();
+    pm_infra::install_files::write_render_outputs(&root, &outputs).unwrap();
+    // 같은 카드는 조회 없이 쓸 것이 없다(PATH 에 opencode 가 없어도 된다).
+    let missing = empty_path_env(&dir.0.join("empty-bin"));
+    assert!(plan_cards(&home, &missing).unwrap().is_empty());
+    assert_eq!(calls(&bin).len(), 1, "같은 카드인데 조회했다");
+    // 디스크 카드가 다르면 확인 그리기가 조회를 하고, 조회 실패는 누출 오류다.
+    let card = RESEARCHER_CARD.split('/').fold(home.clone(), |path, part| path.join(part));
+    std::fs::write(&card, format!("{}\n덧붙인 줄\n", std::fs::read_to_string(&card).unwrap())).unwrap();
+    match plan_cards(&home, &missing) {
+        Err(pm_infra::agent_cards::CardError::Render(error)) => assert!(error.0.contains("delegate.researcher.reasoning=high"), "{}", error.0),
+        other => panic!("누출 오류가 아니다: {:?}", other.map(|outputs| outputs.len())),
+    }
+}

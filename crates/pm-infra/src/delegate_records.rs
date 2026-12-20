@@ -277,4 +277,49 @@ mod tests {
         assert_eq!(check_row(&loads(&dict_role).unwrap(), 6).unwrap_err().detail, "unhashable type: 'dict'");
         assert!(has_parent_part("a/../b") && !has_parent_part("a/..b"));
     }
+
+    /// 기본 8키 행에 `extra` 칸(JSON 조각, `,"k":v` 꼴)을 붙인 행.
+    fn row_with(extra: &str) -> JValue {
+        let copy = if cfg!(windows) { "C:/x/y" } else { "/x/y" };
+        loads(&format!(
+            r#"{{"ticket":"T-0001","role":"developer","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","copy":"{copy}","board_rel":"a/b","prepared_at":"t","collected_at":null{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn value_mismatch(extra: &str) -> bool {
+        check_row(&row_with(extra), 1).unwrap() == Err("위임 라운드 기록 값 형식 불일치: line=1".to_string())
+    }
+
+    /// 선택 키 둘(`abandoned_at`, `owner_pid`)과 폐기 사유를 받는다(Python `test_ticket_abandon.py::test_record_row_accepts_the_two_optional_keys`,
+    /// `test_record_row_accepts_a_discard_reason`).
+    #[test]
+    fn record_row_accepts_optional_keys_and_a_discard_reason() {
+        assert_eq!(check_row(&row_with(r#","abandoned_at":"2026-08-22T01:00:00+00:00","owner_pid":4242"#), 1).unwrap(), Ok(()));
+        assert_eq!(check_row(&row_with(r#","abandoned_at":"2026-09-02T01:00:00+00:00","discard_reason":"티켓 폐기""#), 1).unwrap(), Ok(()));
+    }
+
+    /// 읽을 값 없는 폐기 사유, null·빈 `abandoned_at`, 생존 조회가 없음으로 읽는 `owner_pid`(0·음수·불·글·null)는 기록 경계에서 값 형식
+    /// 불일치다(Python `test_record_row_rejects_discard_reasons_without_a_readable_value`, `test_record_row_rejects_null_or_empty_abandoned_at`,
+    /// `test_record_row_rejects_owner_pid_values_that_query_as_absent`).
+    #[test]
+    fn record_row_rejects_unreadable_optional_values() {
+        for bad in ["null", r#""""#, r#""   ""#, r#""첫 줄\n둘째 줄""#, "5"] {
+            assert!(value_mismatch(&format!(r#","discard_reason":{bad}"#)), "discard_reason {bad}");
+        }
+        for bad in ["null", r#""""#] {
+            assert!(value_mismatch(&format!(r#","abandoned_at":{bad}"#)), "abandoned_at {bad}");
+        }
+        for bad in ["0", "-1", "true", r#""4242""#, "null"] {
+            assert!(value_mismatch(&format!(r#","owner_pid":{bad}"#)), "owner_pid {bad}");
+        }
+    }
+
+    /// 필수 키가 빠진 행은 schema 불일치다(Python `test_record_row_still_rejects_missing_required_keys`).
+    #[test]
+    fn record_row_rejects_missing_required_keys() {
+        let JValue::Obj(pairs) = row_with("") else { unreachable!("객체 행") };
+        let without: Vec<(String, JValue)> = pairs.into_iter().filter(|(key, _)| key != "collected_at").collect();
+        assert_eq!(check_row(&JValue::Obj(without), 7).unwrap(), Err("위임 라운드 기록 schema 불일치: line=7".to_string()));
+    }
 }

@@ -1073,6 +1073,24 @@ mod tests {
         assert_eq!((both.task.as_deref(), both.repo.as_deref(), both.slot), (Some("job1"), Some("A"), Some(2)));
     }
 
+    /// Python `test_task_workspace_wiring.py::test_ticket_finish_rejects_task_workspace_pin_mix_before_finisher`,
+    /// `test_t0929_consumers_finish_keeps_mix_refusal`, `test_t0929_consumers_bootstrap_handoff_keep_mix_refusal` — 종결·부트스트랩·핸드오프에
+    /// `--task` 와 `--repo`·`--slot` 을 섞으면 인자 해석에서 사용 오류 2 로 끝난다(명령 몸통에 닿지 않는다). Rust 판의 이 셋은 작업 트리
+    /// 지정 인자가 없다.
+    #[test]
+    fn finish_bootstrap_handoff_refuse_task_with_workspace_pin() {
+        for extra in [&["--repo", "A"][..], &["--repo", "A", "--slot", "1"], &["--slot", "1"]] {
+            let finish: Vec<&str> = ["finish", "T-0001", "--task", "job10"].iter().copied().chain(extra.iter().copied()).collect();
+            assert_eq!(error_code(&finish), 2, "{finish:?}");
+            let cluster: Vec<&str> = ["finish", "--cluster", "C-cluster", "--task", "main"].iter().copied().chain(extra.iter().copied()).collect();
+            assert_eq!(error_code(&cluster), 2, "{cluster:?}");
+            for name in ["bootstrap", "handoff"] {
+                let mixed: Vec<&str> = [name, "--task", "main"].iter().copied().chain(extra.iter().copied()).collect();
+                assert_eq!(error_code(&mixed), 2, "{mixed:?}");
+            }
+        }
+    }
+
     /// `--slot` 은 Python `int()` 처럼 읽는다(앞뒤 공백, `+` 부호, `_` 구분, 음수). `str::parse` 로는 셋이 실패한다.
     #[test]
     fn slot_is_read_like_python_int() {

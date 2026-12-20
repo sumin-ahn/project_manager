@@ -403,6 +403,25 @@ fn statusline_writes_nothing() {
     assert_eq!(hk.tree(), before);
 }
 
+/// 상태줄은 하네스가 주는 물리 `used_percentage` 를 읽지 않고 `current_usage` 와 예산 분모만 쓴다(Python
+/// `test_claude_ctx_guard.py::test_statusline_ignores_native_physical_pct`).
+#[test]
+fn statusline_ignores_native_physical_pct() {
+    let hk = Hk::new("hook-status-native");
+    let line = |window: &str| {
+        let output = hk.claude("statusline", format!(r#"{{"model": {{"id": "{FIXTURE_MODEL}"}}, "context_window": {window}}}"#).as_bytes());
+        assert_eq!(output.code, 0, "{output:?}");
+        output.out()
+    };
+    let budget_only = line(r#"{"current_usage": {"input_tokens": 100000}}"#);
+    let with_native = line(r#"{"used_percentage": 73, "current_usage": {"input_tokens": 100000}}"#);
+    assert_eq!(with_native, budget_only);
+    assert!(!with_native.contains("ctx 73%"), "{with_native}");
+    let native_only = line(r#"{"used_percentage": 73}"#);
+    assert!(native_only.contains("ctx 0%"), "{native_only}");
+    assert_eq!(native_only, line("{}"));
+}
+
 // ── Codex(I-2·감시 스레드·K3) ───────────────────────────────────────────
 
 #[test]

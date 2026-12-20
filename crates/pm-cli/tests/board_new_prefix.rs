@@ -172,3 +172,40 @@ fn cmd_prefix_list_empty_board() {
     assert_eq!(run.code, 0);
     assert!(run.out.contains("(no tickets)"));
 }
+
+/// 대여 기록의 task 행에 접두를 적는다(`tasks[].prefix`).
+fn task_prefix(home: &Home, prefix: &str) {
+    let file = home.leases_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let row = format!("{{\"name\": \"{TASK}\"}}");
+    assert_eq!(text.matches(&row).count(), 1, "{text}");
+    std::fs::write(&file, text.replace(&row, &format!("{{\"name\": \"{TASK}\", \"prefix\": \"{prefix}\"}}"))).unwrap();
+}
+
+/// Python `test_task_workspace_wiring.py::test_new_task_prefix_and_created_by` — `new --task` 는 `--prefix` 를 빼면 task 설정 접두로 ID 를
+/// 짓고 `created_by=<사용자>/<task>` 를 적는다.
+#[test]
+fn new_task_prefix_and_created_by() {
+    let home = board();
+    areas(&home, &[("code", "PAY")]);
+    task_prefix(&home, "PAY");
+    let run = publish(&home, &[]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let created = opened(&home, "T-PAY-001-");
+    assert_eq!(created.len(), 1, "{run:?}");
+    let (fm, _) = load(&created[0]);
+    assert_eq!(fm.get("id"), Some(&s("T-PAY-001")));
+    assert_eq!(fm.get("created_by"), Some(&s(&format!("alice/{TASK}"))));
+}
+
+/// Python `test_task_workspace_wiring.py::test_new_explicit_prefix_wins_over_task` — 명시 `--prefix` 가 task 설정 접두를 이긴다.
+#[test]
+fn new_explicit_prefix_wins_over_task() {
+    let home = board();
+    areas(&home, &[("code", "PAY"), ("acct", "ACC")]);
+    task_prefix(&home, "PAY");
+    let run = publish(&home, &["--prefix", "ACC"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(opened(&home, "T-ACC-001-").len(), 1, "{run:?}");
+    assert!(opened(&home, "T-PAY-").is_empty());
+}

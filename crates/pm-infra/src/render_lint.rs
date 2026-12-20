@@ -194,3 +194,54 @@ pub fn lint_render_leak(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> 
     }
     Ok(findings)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Python `tests/test_pm_render.py` 의 render-leak 시험(`@render` 경로만, 다 그렸으면 지적 없음).
+    use super::*;
+    use crate::board_git::testhome::captured;
+    use crate::env::Env;
+    use crate::git::scripted::ScriptedGit;
+    use crate::paths::home_at;
+    use crate::tempdir::TempDir;
+
+    /// 산출물 트리(local.conf 있음)에 manifest 와 어댑터 하나를 둔 홈의 render-leak 지적.
+    fn leak_findings(manifest: &str, adapter: &str) -> Vec<LintFinding> {
+        let dir = TempDir::new();
+        let pm = dir.path().join(PM_DIR_NAME);
+        std::fs::create_dir_all(&pm).unwrap();
+        std::fs::write(pm.join(MANIFEST_NAME), manifest).unwrap();
+        std::fs::write(pm.join(LOCAL_CONF_NAME), "project.name=acme\n").unwrap();
+        let agents = dir.path().join(".claude").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("developer.md"), adapter).unwrap();
+        let home = home_at(dir.path(), None, None).unwrap();
+        let env = Env::from_pairs::<&str, &str>([]);
+        let (out, _) = captured();
+        let git = ScriptedGit::new();
+        let ctx = LintCtx::new(&home, &env, &out, &git);
+        lint_render_leak(&ctx).unwrap()
+    }
+
+    /// `@render` 경로가 없으면 토큰이 남은 어댑터도 보지 않는다(Python `test_render_leak_silent_when_no_render_path`).
+    #[test]
+    fn render_leak_silent_when_no_render_path() {
+        assert_eq!(leak_findings(".project_manager/tools/board.py\n.claude/agents\n", "- {{PROTECTED_PATHS}}\n"), Vec::new());
+    }
+
+    /// `@render` 경로 산출물에 `{{토큰}}` 이 남으면 그 파일의 render-leak 지적 하나(Python `test_render_leak_flags_token_in_render_managed_path`).
+    #[test]
+    fn render_leak_flags_token_in_render_managed_path() {
+        let findings = leak_findings(".claude/agents @render\n", "- {{PROTECTED_PATHS}}\nbody\n");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, KIND_RENDER_LEAK);
+        assert!(findings[0].detail.contains("{{PROTECTED_PATHS}}"), "{findings:?}");
+        assert!(findings[0].label.ends_with("developer.md"), "{findings:?}");
+    }
+
+    /// 다 그린 `@render` 산출물은 지적이 없다(Python `test_render_leak_clean_when_render_path_fully_rendered`).
+    #[test]
+    fn render_leak_clean_when_render_path_fully_rendered() {
+        assert_eq!(leak_findings(".claude/agents @render\n", "- core/**\nbody\n"), Vec::new());
+    }
+}

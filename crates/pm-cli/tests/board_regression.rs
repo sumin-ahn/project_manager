@@ -119,6 +119,23 @@ fn slot_value_overrides_the_repo_value() {
     assert_eq!(text_of(field(&v.record("regression.json").unwrap(), "command")), pass);
 }
 
+/// Python `test_regression_verify.py::test_bad_stored_slot_value_is_refused` — 대여 기록에 저장된 슬롯 검증 값이 표기 오류(`user`)면 run·check
+/// 모두 `[중단]` 과 `pm-config verify <슬롯> <값>` 안내로 1 이고, 아무것도 실행·기록하지 않는다.
+#[test]
+fn bad_stored_slot_value_is_refused() {
+    let v = VerifyHome::new("reg-badslot", Fake::Pass);
+    v.leases(&format!(
+        r#"{{"leases": [{{"slot": "{SLOT}", "repo": "app", "session": "{TASK}", "state": "leased", "role": "work", "verify": "user"}}], "tasks": [{{"name": "{TASK}"}}]}}"#
+    ));
+    for action in ["run", "check"] {
+        let run = v.pm(&["regression", action, "--task", TASK]);
+        code(&run, 1);
+        assert!(run.err.starts_with("[중단] ") && run.err.contains(&format!("pm-config verify {SLOT} <값>")), "{action}: {run:?}");
+        assert!(v.record("regression.json").is_none(), "{action}: 기록을 썼다");
+        assert!(workspace_records(&v).is_empty(), "{action}: 작업공간 기록을 썼다");
+    }
+}
+
 #[test]
 fn slot_none_turns_off_the_repo_command() {
     let v = VerifyHome::new("reg-slotnone", Fake::Fail);

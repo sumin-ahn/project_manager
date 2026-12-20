@@ -323,6 +323,37 @@ fn draft_defers_attribution_until_promote() {
     assert_eq!(std::fs::read(record_path(&home, "C-draft-bound")).unwrap(), recorded);
 }
 
+/// Python `test_fresh_adopter_e2e.py::test_new_promote_claim_complete_four_step_lifecycle` 의 앞 세 단계를 한 흐름으로 — 미충전 본문은
+/// `.drafts` 로 가고 `open` 에는 없다, 승격은 `open` 으로 옮기고 초안을 남기지 않는다, claim 은 `claimed` 에 정확히 하나를 두고 `open`
+/// 원본을 지운다. 그 멤버의 연결 없는 직접 complete 는 거절되고 티켓은 `claimed` 에 남는다(완료 진입은 묶음 종결 하나이고, 그 넷째
+/// 단계는 `finish_close.rs::close_runs_every_step_and_leaves_no_hand_work` 가 본다).
+#[test]
+fn new_promote_claim_then_direct_complete_is_refused() {
+    let (home, _slot) = env("cl-fourstep");
+    let stub = FILLED_TEMPLATE.replace("## 목표\n채웠다.", "## 목표\n무엇을 만들 / 바꿀 / 검증할지 1~3 문장.");
+    std::fs::write(home.tickets().join("_template.md"), stub).unwrap();
+    let in_status = |tid: &str, status: &str| -> usize {
+        let Ok(entries) = std::fs::read_dir(home.tickets().join(status)) else { return 0 };
+        entries.filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with(&format!("{tid}-"))).count()
+    };
+    let tid = issue(&home, "네 단계");
+    assert_eq!((in_status(&tid, ".drafts"), in_status(&tid, "open")), (1, 0));
+    let draft = home.find(&tid, ".drafts").unwrap();
+    let (fm, _) = load(&draft);
+    common::dump(&draft, &fm, &format!("\n# {tid} — 네 단계\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n"));
+    ok(&home.pm(&["cluster", "new", "four-step", "--tickets", &tid, "--task", TASK]));
+    ok(&home.pm(&["promote", &tid]));
+    assert_eq!((in_status(&tid, ".drafts"), in_status(&tid, "open")), (0, 1));
+    ok(&home.pm(&["claim", &tid, "--task", TASK]));
+    assert_eq!((in_status(&tid, "open"), in_status(&tid, "claimed")), (0, 1));
+    let claimed = home.find(&tid, "claimed").unwrap();
+    std::fs::write(&claimed, std::fs::read_to_string(&claimed).unwrap().replace("- [ ] ", "- [x] ")).unwrap();
+    let direct = home.pm(&["complete", &tid, "--tests-pass", "--allow-missing-log", "--allow-untested"]);
+    assert_ne!(direct.code, 0, "{direct:?}");
+    assert!(direct.err.contains("direct complete"), "{direct:?}");
+    assert_eq!((in_status(&tid, "claimed"), in_status(&tid, "done")), (1, 0));
+}
+
 #[test]
 fn cluster_show_renders_the_declared_values() {
     let (home, _slot) = env("cl-show");

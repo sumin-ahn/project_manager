@@ -619,6 +619,79 @@ fn close_records_progress_in_the_cluster_records() {
     assert!(record.contains("status: closed\n") && record.contains("close_step: board\n"), "{record}");
 }
 
+/// Python `test_cluster_close.py::test_verify_none_proceeds_and_names_the_source`: 검증 값이 `none` 이면 `[2/7] 묶음 검증` 이 출처와 함께
+/// 검증 없음을 내고 종결은 rc 0 이다.
+#[test]
+fn verify_none_proceeds_and_names_the_source() {
+    let fx = Fx::new("verify-none");
+    let areas = fx.board.join("areas.md");
+    let original = std::fs::read_to_string(&areas).unwrap();
+    write(&areas, &original.replace("command: exit 0", "none"));
+    fx.commit_board("verify none");
+    let run = fx.close();
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(run.out.contains("[2/7] 묶음 검증...\n  검증 없음 (출처: 저장소 code)\n"), "{}", run.out);
+    assert!(!run.out.contains("검증 실행"), "{}", run.out);
+    assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("done", "done"));
+}
+
+/// T-0008 을 리뷰 라운드 없는 멤버로 만든다(`tier` 는 머리말 줄, `newline` 은 명세를 쓸 때의 줄 끝).
+fn member_without_rounds(fx: &Fx, tier: Option<&str>, newline: &str) {
+    let extra = tier.map(|tier| format!("tier: {tier}\n")).unwrap_or_default();
+    fx.ticket("T-0008", "claimed", &["src/b.py"], true, &extra);
+    let spec = fx.spec("T-0008");
+    let text = std::fs::read_to_string(&spec).unwrap();
+    write(&spec, &text.replace('\n', newline));
+    std::fs::remove_dir_all(fx.rounds("T-0008")).unwrap();
+    fx.commit_board("no rounds");
+}
+
+/// Python `test_cluster_close.py::test_close_finishes_a_pm_direct_member_without_review_rounds`: pm-direct 멤버는 리뷰 라운드가 하나도
+/// 없을 때만 리뷰 없음 사유 없이 종결된다. tier 없는 같은 구성은 리뷰 없음으로 막히고, pm-direct 라도 리뷰 라운드가 있으면 처분 없는
+/// must-fix 로 막힌다.
+#[test]
+fn close_finishes_a_pm_direct_member_without_review_rounds() {
+    let pm_direct = Fx::new("pmdirect");
+    member_without_rounds(&pm_direct, Some("pm-direct"), "\n");
+    let run = pm_direct.close();
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(!run.err.contains("리뷰 라운드가 없습니다"), "{}", run.err);
+    assert_eq!(pm_direct.status_of("T-0008"), "done");
+
+    let untiered = Fx::new("untiered");
+    member_without_rounds(&untiered, None, "\n");
+    let run = assert_preflight_blocks(
+        &untiered,
+        &["--cluster", CLUSTER, "--task", TASK],
+        &["[기계 확인 생성·리뷰 집계 티켓 처분] 리뷰 확인 입력 미충족 — T-0008: "],
+    );
+    assert!(run.err.contains("code-reviewer 리뷰 라운드가 없습니다"), "{}", run.err);
+
+    let reviewed = Fx::new("pmdirect-reviewed");
+    reviewed.ticket("T-0008", "claimed", &["src/b.py"], true, "tier: pm-direct\n");
+    write(&reviewed.rounds("T-0008").join("03-code-reviewer.md"), &review_round(true));
+    reviewed.commit_board("pm-direct reviewed");
+    let run = assert_preflight_blocks(
+        &reviewed,
+        &["--cluster", CLUSTER, "--task", TASK],
+        &["[기계 확인 생성·리뷰 집계 티켓 처분] 리뷰 확인 입력 미충족 — T-0008: "],
+    );
+    assert!(!run.err.contains("리뷰 라운드가 없습니다"), "{}", run.err);
+}
+
+/// Python `test_cluster_close.py::test_close_finishes_a_crlf_pm_direct_member_without_review_rounds`: CRLF 로 체크아웃된 pm-direct 명세도
+/// 같은 판정을 받는다(머리말 첫 줄이 `---\r\n`).
+#[test]
+fn close_finishes_a_crlf_pm_direct_member_without_review_rounds() {
+    let fx = Fx::new("pmdirect-crlf");
+    member_without_rounds(&fx, Some("pm-direct"), "\r\n");
+    assert!(std::fs::read(fx.spec("T-0008")).unwrap().starts_with(b"---\r\n"));
+    let run = fx.close();
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(!run.err.contains("리뷰 라운드가 없습니다"), "{}", run.err);
+    assert_eq!(fx.status_of("T-0008"), "done");
+}
+
 /// 확인 절(`pm-review-confirmation-v1`) 개수.
 fn confirmation_blocks(fx: &Fx, ticket: &str) -> usize {
     std::fs::read_to_string(fx.spec(ticket)).unwrap().matches("```pm-review-confirmation-v1").count()

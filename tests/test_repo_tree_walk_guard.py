@@ -335,6 +335,15 @@ REVIEWED_NON_INVENTORY_EXCEPTIONS: dict[WalkKey, WalkException] = {
     ): WalkException(
         "실행 Home 임시 루트에 엔진이 만든 staging 트리(repo 아님)의 파일 목록 — 원문만 내려가고 "
         "바이트코드 캐시가 섞이지 않았는지가 판정 대상"),
+    (
+        "tests/rust_port_check.py",
+        "rust_source_files",
+        "os.walk",
+        "base",
+    ): WalkException(
+        "Python 시험 대응 확인(T-1160)의 Rust 시험 이름 전수 — `--tree` 로 받은 트리(git 없는 시험용 "
+        "tmp 트리 포함)의 crates/·manager-rs/ 아래 .rs 전부가 판정 대상이라 git 추적분 열거로는 "
+        "tmp 트리에서 0건이 된다. R9-05 가 도구와 함께 지운다"),
 }
 
 ALL_EXCEPTIONS = {**MIGRATION_EXCEPTIONS, **REVIEWED_NON_INVENTORY_EXCEPTIONS}

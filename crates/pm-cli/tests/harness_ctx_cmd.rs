@@ -236,6 +236,24 @@ fn add_harness_changes_nothing_when_the_model_limit_lookup_fails() {
     assert_eq!(run.code, 0, "dry-run 은 조회하지 않는다: {}", run.err);
 }
 
+/// Python `test_add_harness.py::test_add_harness_applies_ctx_values` — 더한 하네스의 설정 파일에도 local.conf 압축 비율이 들어가고(템플릿
+/// 값 180000 이 아니라 85% 값 170000, 창 키는 쓰지 않는다) 반영 줄을 낸다. 이미 있던 claude 설정(PC 전용 파일)도 같은 값으로 맞춘다.
+#[test]
+fn add_harness_applies_ctx_values() {
+    let lab = Lab::new("ctx-ah-apply");
+    let home = lab.installed("host", "claude", &[]);
+    let conf: String = read(&home, CONF).lines().filter(|line| !line.starts_with("ctx.compact_at_pct=")).map(|line| format!("{line}\n")).collect();
+    write(&home, CONF, &format!("{conf}ctx.compact_at_pct=85\n"));
+    let run = lab.pm(&home, &["config", "add-harness", "codex"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    let config = read(&home, CODEX_CONFIG);
+    assert!(config.contains("model_auto_compact_token_limit = 170000\n"), "{config}");
+    assert!(!config.lines().any(|line| line.starts_with("model_context_window")), "{config}");
+    assert!(run.out.contains("  ✓ 하네스 설정 반영: .codex/config.toml model_auto_compact_token_limit 180000 → 170000\n"), "{}", run.out);
+    assert!(run.out.contains("  ✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow 213000 → 203000\n"), "{}", run.out);
+    assert_eq!(read(&home, CLAUDE_LOCAL), "{\n  \"autoCompactWindow\": 203000\n}\n");
+}
+
 /// `test_pm_import.py::add_harness_codex_refresh_preserves_different_instance_config`(옮김, 둘) — 이 홈의 codex 설정·훅 파일은 그대로 두고
 /// (`[keep]`), 추적 설정 파일이면 하네스 설정 반영이 관리 키 줄 하나만 덧붙인다.
 #[test]
@@ -595,6 +613,56 @@ fn accept_all_plans_each_item_and_keeps_a_refused_one() {
     assert!(read(&home, CODEX_CONFIG).contains("model_auto_compact_token_limit = 170000\n"));
     let check = lab.pm(&home, &["config", "sync-adapter-config", "--check"]);
     assert_eq!(check.code, 0, "반영 뒤 기록 해시가 맞지 않는다: {}\n{}", check.out, check.err);
+}
+
+/// Python `test_adapter_hook_set_generation.py::test_accept_all_counts_a_settings_file_the_reflection_brought_back_to_upstream` — 세트 수용에서
+/// 앞 파일(claude 추적 설정)을 받은 뒤의 반영이 뒤 파일(codex 설정)의 관리 키를 출하 값으로 되돌려 그 파일이 상류와 같아져도 두 파일 모두
+/// 수용으로 센다(`raced` 로 세지 않는다).
+#[test]
+fn accept_all_counts_a_settings_file_the_reflection_brought_back_to_upstream() {
+    let lab = Lab::new("ctx-accept-back");
+    let home = lab.installed("home", "claude,codex", &[]);
+    assert_eq!(lab.pm(&home, &["config", "apply", "--set", "ctx.compact_at_pct=85"]).code, 0);
+    assert!(read(&home, CODEX_CONFIG).contains("model_auto_compact_token_limit = 170000\n"));
+    // claude 추적 설정을 옛 상류 판으로 두고 기록 해시를 지금 내용에 맞춘다(무편집).
+    let settings = ".claude/settings.json";
+    let before = read(&home, settings);
+    let after = before.replacen('{', "{\n  \"oldUpstream\": true,", 1);
+    let mut record = read(&home, RECEIPT);
+    let (old, new) = (format!("\"sha256\": \"{}\"", content_sha256(before.as_bytes())), format!("\"sha256\": \"{}\"", content_sha256(after.as_bytes())));
+    assert_eq!(record.matches(&old).count(), 1, "{record}");
+    record = record.replace(&old, &new);
+    write(&home, settings, &after);
+    write(&home, RECEIPT, &record);
+    // 압축 비율을 출하 값으로 되돌린다(반영이 codex 관리 키를 출하 값으로 다시 쓴다).
+    let conf: String = read(&home, CONF).lines().filter(|line| !line.starts_with("ctx.compact_at_pct=")).map(|line| format!("{line}\n")).collect();
+    write(&home, CONF, &format!("{conf}ctx.compact_at_pct=90\n"));
+    lab.commit(&home);
+    let run = lab.pm(&home, &["config", "sync-adapter-config", "--accept-all"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(run.out.contains("# 세트 수용 결과: 2/2 수용\n"), "{}", run.out);
+    assert!(!run.err.contains("raced"), "{}", run.err);
+    assert!(read(&home, CODEX_CONFIG).contains("model_auto_compact_token_limit = 180000\n"), "{}", read(&home, CODEX_CONFIG));
+    assert!(!read(&home, settings).contains("oldUpstream"));
+    let check = lab.pm(&home, &["config", "sync-adapter-config", "--check"]);
+    assert_eq!(check.code, 0, "수용·반영 뒤 상류와 다르다: {}\n{}", check.out, check.err);
+}
+
+/// Python `test_engine_ignore_files.py::test_tracked_pc_settings_file_stays_tracked` — 사용자가 커밋해 둔 PC 전용 설정 파일
+/// (`.claude/settings.local.json`)은 엔진이 추적에서 빼지 않는다. 적용이 그 파일에 이 PC 값을 쓰고 git 은 그 변경을 보인다.
+#[test]
+fn tracked_pc_settings_file_stays_tracked() {
+    let lab = Lab::new("ctx-tracked-local");
+    let home = lab.installed("home", "claude", &[]);
+    write(&home, ".gitignore", "node_modules/\n");
+    crate::common::git(&lab.tmp, &home, &["add", "-f", CLAUDE_LOCAL]);
+    lab.commit(&home);
+    assert_eq!(lab.status(&home), "");
+    let applied = lab.pm(&home, &["config", "apply", "--set", "harness.claude.ctx_window_tokens=150000"]);
+    assert_eq!(applied.code, 0, "{}\n{}", applied.out, applied.err);
+    assert!(applied_lines(&applied.out).iter().any(|line| line.starts_with("✓ 반영: .claude/settings.local.json autoCompactWindow 213000 → ")), "{}", applied.out);
+    assert_eq!(crate::common::git(&lab.tmp, &home, &["ls-files", CLAUDE_LOCAL]), format!("{CLAUDE_LOCAL}\n"));
+    assert_eq!(lab.status(&home), format!(" M {CLAUDE_LOCAL}\n"));
 }
 
 // ── 갱신 ────────────────────────────────────────────────────────────────────

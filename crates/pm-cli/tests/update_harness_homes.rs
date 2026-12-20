@@ -105,3 +105,34 @@ fn harness_homes_render_copy_and_added_blocks() {
     assert_eq!(plan_lines(&redraw.out), [format!("  [render] {}", card)], "{}", redraw.out);
     assert_eq!(line_of(&added.read(card), "model:"), "model: \"opus\"");
 }
+
+/// Python `test_pm_update.py::test_apply_renders_every_render_change_before_writing` — 갱신은 그릴 카드를 모두 그린 뒤에만 쓴다. 차례로 마지막
+/// 카드(researcher)의 추론 값이 허용값 밖이면, 모델 값이 바뀌어 다시 그려야 하는 앞 카드들도 바뀌지 않은 채 멈춘다(앞 카드만 새 값인 반쪽
+/// 트리가 남지 않는다).
+#[test]
+fn update_renders_every_card_before_writing_any() {
+    let profiles = ["architect", "code-reviewer", "developer", "researcher"];
+    let conf = |model: &str, researcher: &str| {
+        let mut text = CONF.to_string();
+        for profile in profiles {
+            let reasoning = if profile == "researcher" { researcher } else { "high" };
+            text.push_str(&format!("delegate.{profile}.harness=claude\ndelegate.{profile}.model={model}\ndelegate.{profile}.reasoning={reasoning}\n"));
+        }
+        text
+    };
+    let home = UpdateHome::new("update-render-all", &conf("opus", "high"));
+    assert_eq!(home.pm(&["update", "--finish"]).code, 0);
+    home.commit();
+    let cards: Vec<String> = profiles.iter().map(|profile| format!(".claude/agents/{profile}.md")).collect();
+    let settled: Vec<String> = cards.iter().map(|card| home.read(card)).collect();
+    assert!(settled.iter().all(|text| line_of(text, "model:") == "model: \"opus\""), "{settled:?}");
+    write(&home.path(".project_manager/local.conf"), conf("sonnet", "ultra").as_bytes());
+    home.refused(&["update", "--finish"], "[중단] 갱신을 마치지 못했습니다: ");
+    let refused = home.pm(&["update", "--finish"]);
+    assert!(refused.err.contains("delegate.researcher.reasoning=ultra"), "{}", refused.err);
+    assert_eq!(cards.iter().map(|card| home.read(card)).collect::<Vec<_>>(), settled, "앞 카드가 새 값으로 쓰였다");
+    // 허용값으로 고치면 카드 넷이 모두 새 모델로 그려진다(위 멈춤이 그릴 것이 없어서가 아니다).
+    write(&home.path(".project_manager/local.conf"), conf("sonnet", "high").as_bytes());
+    assert_eq!(home.pm(&["update", "--finish"]).code, 0);
+    assert!(cards.iter().all(|card| line_of(&home.read(card), "model:") == "model: \"sonnet\""));
+}

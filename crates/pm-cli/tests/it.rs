@@ -22,6 +22,7 @@ mod board_claim;
 mod board_claim_process;
 mod board_cli;
 mod board_cluster;
+mod board_default_view;
 mod board_complete;
 mod board_design_stage;
 mod board_git_grant;
