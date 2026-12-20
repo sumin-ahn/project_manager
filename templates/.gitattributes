@@ -1,0 +1,6 @@
+# 이 트리는 바이트 그대로 쓰인다: 출하 템플릿과 Rust 엔진이 싣는 파일, Python 판이 기록한 바이트 비교 자료.
+# Windows 의 core.autocrlf=true 체크아웃이 LF 를 CRLF 로 바꾸면 출하물과 시험 기대 바이트가 빌드한 PC 에 따라 갈린다.
+# 루트 .gitattributes 는 채택자에게 출하되므로 여기에 따로 둔다. 배치 파일은 루트와 같이 CRLF 를 유지한다.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
