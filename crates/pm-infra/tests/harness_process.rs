@@ -2,32 +2,39 @@
 //! 프로세스 트리 끊기, 손자 정리, PWD, 실행 파일 찾기, 모델 목록 조회를 본다.
 //!
 //! 긴 시간은 기다리지 않는다: 감시 산수는 빠른 시계(`ScaledClock`, 실제 1초 = N 시계 초)로 재고, 끊은 뒤 대기는 `SpawnSpec.grace`
-//! 를 줄인다. 시험이 띄운 손자는 pid 파일(Unix)이나 이 시험만 쓰는 실행 파일 이름(Windows)으로 찾아 살아 있지 않은지 보고, 시험이
+//! 를 줄인다. 짧은 한도가 가짜의 일(출력, pid 파일, 손자 띄우기)과 겨루는 시험은 가짜가 그 일 뒤에 준비 표지를 만든 때부터 흐르는
+//! 시계(`ready_gate`)를 쓰고, 가짜는 느리게 떠서 결과가 기동 시간과 무관함을 본다. 진행 간격이 무진행 한도와 겨루는 시험은 가짜의
+//! 출력을 받은 만큼만 한 걸음씩 가는 시계(`Pacer`)를 쓴다. 시험이 띄운 손자는 pid 파일(Unix)이나 이 시험만 쓰는 실행 파일 이름(Windows)으로 찾아 살아 있지 않은지 보고, 시험이
 //! 실패해도 `Leftovers` 가 끝낼 때 그 pid 만 끊는다. 프로세스 전체 상태(신호 처리기·환경 변수)를 바꾸지 않는다.
 
 use crate::fake_exec;
+use crate::ready_gate::{self, ReadyClock, READY_WAIT, SLOW_START_UNIX, SLOW_START_WINDOWS};
 
 use pm_infra::env::Env;
 use pm_infra::harness::contract::{self, ListingError, ModelListings};
 use pm_infra::harness::watchdog::{run_with_first_event_watchdog, Completed, TimeoutAxis, WatchdogError, WatchdogFailure, WatchdogRun};
 use pm_infra::process::{
-    child_env_of, ChildEnv, ExecSearch, LaunchError, MonotonicClock, ProcessTree, RealLauncher, SpawnSpec, WatchedProcess,
+    child_env_of, ChildEnv, DrainError, ExecSearch, LaunchError, Launcher, MonotonicClock, ProcessTree, RealLauncher, SpawnSpec,
+    WatchedProcess,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// 정상 정리를 기대하는 시험의 끊은 뒤 대기(실제 시간).
 const GRACE: Duration = Duration::from_secs(3);
-/// 정리 실패를 기대하는 시험의 끊은 뒤 대기.
-#[cfg(unix)]
-const SHORT_GRACE: Duration = Duration::from_millis(300);
-/// 부분 출력을 본 뒤 끊기는 시험의 시계 배수. Windows 는 cmd.exe 기동이 느려 첫 출력 전에 무진행 상한이 오지 않게 실제 시간으로 잰다.
-const KILL_FACTOR: f64 = if cfg!(windows) { 1.0 } else { 10.0 };
+/// 빠른 시계의 배수(실제 1초 = 10 시계 초).
+const FAST: f64 = 10.0;
+/// 진행 신호를 기다리는 실제 시간 상한.
 const PID_WAIT: Duration = Duration::from_secs(10);
+/// 표지 파일 이름(시험 폴더 안).
+const READY: &str = "ready";
+/// 걸음 시계의 한 걸음(시계 초)과 걸음 수 — 무진행 한도 1 시계 초보다 짧은 걸음으로 한도의 두 배를 간다.
+const STEP: f64 = 0.25;
+const STEPS: usize = 8;
 
 /// 실제 시간 × 배수의 단조 시계. 잠자기는 시계 초를 배수로 나눈 실제 시간이다.
 struct ScaledClock {
@@ -48,6 +55,100 @@ impl MonotonicClock for ScaledClock {
     fn sleep(&self, seconds: f64) {
         std::thread::sleep(Duration::from_secs_f64((seconds / self.factor).max(0.0)));
     }
+}
+
+/// 진행 시험의 걸음 시계 — 시간은 걸음 수 × `STEP` 이다. 감시가 부모 상태를 볼 때마다(`PacedProcess::finished`) 가짜가 낸 단위
+/// (`unit`)를 걸음 수보다 많이 받아 두었으면 한 걸음 가고 `go-<걸음>` 파일을 만든다. 가짜는 단위 하나를 내고 다음 `go` 파일을
+/// 기다린다. 그래서 걸음은 직전 단위의 도착 시각을 찍은 뒤에만 가고, 침묵은 부하와 무관하게 한 걸음을 넘지 않는다. 걸음이
+/// `READY_WAIT` 동안 없으면(가짜가 멈춤) 시계가 흘러 시험이 끝나지 않는 대신 무진행으로 실패한다.
+struct Pacer {
+    dir: PathBuf,
+    unit: &'static str,
+    on_stderr: bool,
+    taken: Mutex<(usize, Instant)>,
+}
+
+impl Pacer {
+    fn new(dir: &Path, unit: &'static str, on_stderr: bool) -> Arc<Pacer> {
+        Arc::new(Pacer { dir: dir.to_path_buf(), unit, on_stderr, taken: Mutex::new((0, Instant::now())) })
+    }
+
+    fn advance(&self, proc: &dyn WatchedProcess) {
+        let (stdout, stderr) = proc.partial_output();
+        let seen = if self.on_stderr { stderr } else { stdout }.matches(self.unit).count();
+        let mut taken = self.taken.lock().unwrap();
+        if taken.0 < STEPS && seen > taken.0 {
+            *taken = (taken.0 + 1, Instant::now());
+            std::fs::write(self.dir.join(format!("go-{}", taken.0)), "").unwrap();
+        }
+    }
+
+    /// 모든 걸음을 갔다(한도의 두 배 시간을 진행만으로 넘겼다).
+    fn assert_walked(&self) {
+        assert_eq!(self.taken.lock().unwrap().0, STEPS, "걸음을 다 가지 않았다");
+    }
+}
+
+impl MonotonicClock for Pacer {
+    fn now(&self) -> f64 {
+        let taken = self.taken.lock().unwrap();
+        taken.0 as f64 * STEP + taken.1.elapsed().saturating_sub(READY_WAIT).as_secs_f64() * FAST
+    }
+    fn sleep(&self, seconds: f64) {
+        std::thread::sleep(Duration::from_secs_f64((seconds / FAST).max(0.0)));
+    }
+}
+
+/// 부모 상태를 볼 때마다 걸음 시계를 움직이는 띄운 자식(나머지는 그대로 넘긴다).
+struct PacedProcess {
+    inner: Box<dyn WatchedProcess>,
+    pacer: Arc<Pacer>,
+}
+
+impl WatchedProcess for PacedProcess {
+    fn first_event_ready(&self) -> bool {
+        self.inner.first_event_ready()
+    }
+    fn last_event_at(&self) -> Option<f64> {
+        self.inner.last_event_at()
+    }
+    fn exited(&mut self) -> Result<bool, String> {
+        self.inner.exited()
+    }
+    fn finished(&mut self) -> Result<bool, String> {
+        self.pacer.advance(self.inner.as_ref());
+        self.inner.finished()
+    }
+    fn kill_tree(&mut self) -> Result<(), String> {
+        self.inner.kill_tree()
+    }
+    fn drain(&mut self, timeout: f64) -> Result<(String, String), DrainError> {
+        self.inner.drain(timeout)
+    }
+    fn partial_output(&self) -> (String, String) {
+        self.inner.partial_output()
+    }
+    fn returncode(&self) -> Option<i32> {
+        self.inner.returncode()
+    }
+}
+
+struct PacedLauncher<'a> {
+    inner: RealLauncher<'a>,
+    pacer: Arc<Pacer>,
+}
+
+impl Launcher for PacedLauncher<'_> {
+    fn launch(&mut self, argv: &[String]) -> Result<Box<dyn WatchedProcess>, LaunchError> {
+        Ok(Box::new(PacedProcess { inner: self.inner.launch(argv)?, pacer: Arc::clone(&self.pacer) }))
+    }
+}
+
+/// 감시 시계 — 바로 흐르는 시계, 표지 뒤에 흐르는 시계(띄울 때마다 센다), 걸음 시계.
+enum Timing {
+    Plain(Arc<ScaledClock>),
+    Ready(Arc<ReadyClock>),
+    Paced(Arc<Pacer>),
 }
 
 /// 시험 작업 폴더. 시험이 끝까지 쥐고 끝날 때(실패 길 포함) 지운다. 정상 끝의 지우기 실패는 시험 실패이고 panic 중에는 결과를
@@ -135,16 +236,48 @@ struct Watched {
 
 /// 실제 실행기로 감시 함수를 돈다.
 fn watch(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, idle: Option<f64>, clock: Arc<ScaledClock>) -> Watched {
+    watch_timed(spec, first, overall, retries, idle, Timing::Plain(clock))
+}
+
+/// `watch` 를 고른 감시 시계로 돈다. 표지 시계면 띄운 수만큼 표지가 생겼는지, 걸음 시계면 걸음을 다 갔는지 끝에 본다.
+fn watch_timed(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, idle: Option<f64>, timing: Timing) -> Watched {
+    let watched = watch_unchecked(spec, first, overall, retries, idle, &timing);
+    match &timing {
+        Timing::Plain(_) => {}
+        Timing::Ready(ready) => ready.assert_marked(),
+        Timing::Paced(pacer) => pacer.assert_walked(),
+    }
+    watched
+}
+
+/// 고른 감시 시계로 돌기만 한다(끝의 표지·걸음 확인은 부르는 쪽 몫). 세션 밖 손자를 띄우는 시험은 손자 pid 를 `Leftovers` 에 넣은
+/// 뒤 표지를 본다 — 표지 확인이 먼저 실패하면 그 손자가 남는다.
+fn watch_unchecked(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, idle: Option<f64>, timing: &Timing) -> Watched {
     let base = spec.cwd.clone().unwrap();
     let pathext = pathext();
     let path = pm_infra::process::child_path(&spec.env).map(|path| path.to_os_string());
     let argv = spec.argv.clone();
-    let mut launcher =
-        RealLauncher { spec, search: ExecSearch { path: path.as_deref(), pathext: pathext.as_deref(), base: &base }, clock: clock.clone() };
+    let clock: Arc<dyn MonotonicClock> = match timing {
+        Timing::Plain(clock) => clock.clone(),
+        Timing::Ready(clock) => clock.clone(),
+        Timing::Paced(clock) => clock.clone(),
+    };
+    let real = RealLauncher { spec, search: ExecSearch { path: path.as_deref(), pathext: pathext.as_deref(), base: &base }, clock: clock.clone() };
+    let mut launcher: Box<dyn Launcher + '_> = match timing {
+        Timing::Plain(_) => Box::new(real),
+        Timing::Ready(ready) => ready_gate::counting(ready, Box::new(real)),
+        Timing::Paced(pacer) => Box::new(PacedLauncher { inner: real, pacer: Arc::clone(pacer) }),
+    };
     let run = WatchdogRun { argv: &argv, first_event_timeout: first, overall_timeout: overall, retries, idle_timeout: idle, poll_interval: 0.1 };
     let mut logs = Vec::new();
-    let result = run_with_first_event_watchdog(&run, &mut launcher, clock.as_ref(), &mut |line| logs.push(line.to_string()), &mut || {}, None);
+    let result =
+        run_with_first_event_watchdog(&run, launcher.as_mut(), clock.as_ref(), &mut |line| logs.push(line.to_string()), &mut || {}, None);
     Watched { result, logs }
+}
+
+/// 표지 뒤에 흐르는 빠른 시계(`dir/ready`).
+fn ready_clock(dir: &Path) -> Arc<ReadyClock> {
+    ReadyClock::counted(&dir.join(READY), FAST)
 }
 
 fn timeout_axis(error: &WatchdogError) -> TimeoutAxis {
@@ -163,16 +296,12 @@ struct Leftovers(Vec<u32>);
 
 #[cfg(unix)]
 impl Leftovers {
+    /// 가짜는 pid 를 표지 전에 쓴다(시계가 표지 뒤에 흐르므로 끊기 전에 있다).
     fn read(&mut self, file: &Path) -> u32 {
-        let started = Instant::now();
-        loop {
-            if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|text| text.trim().parse().ok()) {
-                self.0.push(pid);
-                return pid;
-            }
-            assert!(started.elapsed() < PID_WAIT, "pid 파일이 없다: {}", file.display());
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let text = std::fs::read_to_string(file).unwrap_or_else(|error| panic!("pid 파일이 없다: {}: {error}", file.display()));
+        let pid = text.trim().parse().unwrap_or_else(|error| panic!("pid 파일 글이 숫자가 아니다: {text:?}: {error}"));
+        self.0.push(pid);
+        pid
     }
 }
 
@@ -279,10 +408,16 @@ fn unread_large_stdin_is_not_a_failure() {
 #[test]
 fn blocked_stdin_writer_is_killed_with_the_tree() {
     let dir = work("stdinblock");
-    let stuck = script(&dir, "stuck", "exec 3<&0\nsleep 30 <&3 >/dev/null 2>&1 &\necho $! > pid\nexit 0", "ping -n 30 127.0.0.1 >nul");
+    let ready = ready_clock(&dir);
+    let stuck = script(
+        &dir,
+        "stuck",
+        &format!("{SLOW_START_UNIX}\nexec 3<&0\nsleep 30 <&3 >/dev/null 2>&1 &\necho $! > pid\n{}\nexit 0", ready.mark_unix()),
+        &format!("{SLOW_START_WINDOWS}\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
+    );
     let mut big = spec(&[&stuck], &dir, GRACE);
     big.stdin = Some("x".repeat(4 << 20));
-    let watched = watch(big, None, 300.0, 0, Some(1.0), ScaledClock::new(KILL_FACTOR));
+    let watched = watch_timed(big, None, 300.0, 0, Some(1.0), Timing::Ready(ready));
     let error = watched.result.unwrap_err();
     assert_eq!(timeout_axis(&error), TimeoutAxis::Idle);
     #[cfg(unix)]
@@ -294,28 +429,31 @@ fn blocked_stdin_writer_is_killed_with_the_tree() {
 }
 
 /// stderr 로만 진행이 이어지면 무진행 상한을 넘겨도 산다(S2, Python `test_real_process_progressing_on_stderr_survives_idle_threshold`).
+/// 걸음 시계로 한도(1 시계 초)의 두 배를 가는 동안 한 걸음(0.25 시계 초)마다 stderr 줄 하나가 온다.
 #[test]
 fn stderr_progress_survives_idle_threshold() {
     let dir = work("stderrprogress");
     let ticks = script(
         &dir,
         "ticks",
-        "for i in 1 2 3 4 5 6 7 8; do printf 'tick\\n' >&2; sleep 0.1; done\nprintf 'DONE\\n'",
-        "for /L %%i in (1,1,8) do (>&2 echo tick& ping -n 1 -w 100 127.0.0.1 >nul)\necho DONE",
+        "for i in 1 2 3 4 5 6 7 8; do printf 'tick\\n' >&2; while [ ! -e go-$i ]; do sleep 0.01; done; done\nprintf 'DONE\\n'",
+        "for /L %%i in (1,1,8) do call :tick %%i\necho DONE\nexit /b 0\n:tick\n>&2 echo tick\n:wait\nif exist go-%1 exit /b 0\nping -n 1 127.0.0.1 >nul\ngoto wait",
     );
-    let watched = watch(spec(&[&ticks], &dir, GRACE), None, 600.0, 0, Some(1.0), ScaledClock::new(2.5));
+    let watched = watch_timed(spec(&[&ticks], &dir, GRACE), None, 600.0, 0, Some(1.0), Timing::Paced(Pacer::new(&dir, "tick", true)));
     let done = watched.result.unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(done.stdout.replace("\r\n", "\n"), "DONE\n");
     assert!(watched.logs.is_empty());
 }
 
-/// 줄바꿈 없는 stdout 조각도 진행이다(Python `test_real_process_unterminated_stdout_chunks_survive_idle_threshold`).
+/// 줄바꿈 없는 stdout 조각도 진행이다(Python `test_real_process_unterminated_stdout_chunks_survive_idle_threshold`). 걸음 시계로 한도의
+/// 두 배를 가는 동안 한 걸음마다 조각 하나가 온다.
 #[cfg(unix)]
 #[test]
 fn unterminated_stdout_chunks_survive_idle_threshold() {
     let dir = work("chunks");
-    let chunks = script(&dir, "chunks", "for i in 1 2 3 4 5 6 7 8; do printf 'x'; sleep 0.1; done", "");
-    let done = watch(spec(&[&chunks], &dir, GRACE), None, 600.0, 0, Some(1.0), ScaledClock::new(2.5)).result.unwrap();
+    let chunks = script(&dir, "chunks", "for i in 1 2 3 4 5 6 7 8; do printf 'x'; while [ ! -e go-$i ]; do sleep 0.01; done; done", "");
+    let paced = Timing::Paced(Pacer::new(&dir, "x", false));
+    let done = watch_timed(spec(&[&chunks], &dir, GRACE), None, 600.0, 0, Some(1.0), paced).result.unwrap();
     assert_eq!(done.stdout, "xxxxxxxx");
 }
 
@@ -331,12 +469,18 @@ fn first_event_passthrough() {
 }
 
 /// 첫 이벤트가 없으면 시도마다 트리를 끊고 재시도를 다 쓴 뒤 실패한다(Python `test_real_popen_stall_kills_and_fails_loud`). stderr 잡음은
-/// 첫 이벤트가 아니다(S1).
+/// 첫 이벤트가 아니다(S1). 표지 시계는 띄울 때마다 다시 멈춰 두 시도 모두 pid 와 잡음을 낸 뒤에 첫 이벤트 창이 시작된다.
 #[test]
 fn stall_kills_each_attempt_and_fails_loud() {
     let dir = work("stall");
-    let silent = script(&dir, "silent", "echo $$ >> pids\nprintf 'noise\\n' >&2\nexec sleep 30", ">&2 echo noise\nping -n 30 127.0.0.1 >nul");
-    let watched = watch(spec(&[&silent], &dir, GRACE), Some(2.0), 300.0, 1, None, ScaledClock::new(KILL_FACTOR));
+    let ready = ready_clock(&dir);
+    let silent = script(
+        &dir,
+        "silent",
+        &format!("{SLOW_START_UNIX}\necho $$ >> pids\nprintf 'noise\\n' >&2\n{}\nexec sleep 30", ready.mark_unix()),
+        &format!("{SLOW_START_WINDOWS}\n>&2 echo noise\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
+    );
+    let watched = watch_timed(spec(&[&silent], &dir, GRACE), Some(2.0), 300.0, 1, None, Timing::Ready(ready));
     let error = watched.result.unwrap_err();
     assert_eq!(error.type_name(), "StallWatchdogError", "{error}");
     assert!(error.child_existed);
@@ -377,9 +521,15 @@ fn stderr_only_output_drains_without_blocking() {
 #[test]
 fn idle_kill_preserves_partial_and_leaves_no_orphan() {
     let dir = work("idle");
-    let first = script(&dir, "first", "echo $$ > pid\nprintf 'FIRST\\n'\nexec sleep 30", "echo FIRST\nping -n 30 127.0.0.1 >nul");
+    let ready = ready_clock(&dir);
+    let first = script(
+        &dir,
+        "first",
+        &format!("{SLOW_START_UNIX}\necho $$ > pid\nprintf 'FIRST\\n'\n{}\nexec sleep 30", ready.mark_unix()),
+        &format!("{SLOW_START_WINDOWS}\necho FIRST\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
+    );
     let started = Instant::now();
-    let watched = watch(spec(&[&first], &dir, GRACE), None, 300.0, 0, Some(1.0), ScaledClock::new(KILL_FACTOR));
+    let watched = watch_timed(spec(&[&first], &dir, GRACE), None, 300.0, 0, Some(1.0), Timing::Ready(ready));
     let error = watched.result.unwrap_err();
     assert_eq!(timeout_axis(&error), TimeoutAxis::Idle);
     assert_eq!(error.stdout.replace("\r\n", "\n"), "FIRST\n");
@@ -399,9 +549,10 @@ fn idle_kill_preserves_partial_and_leaves_no_orphan() {
 #[test]
 fn parent_exit_with_live_grandchild_is_killed() {
     let dir = work("grandchild");
-    let parent = script(&dir, "parent", "sleep 30 &\necho $! > pid\nprintf 'REPLY\\n'\nexit 0", "");
+    let ready = ready_clock(&dir);
+    let parent = script(&dir, "parent", &format!("{SLOW_START_UNIX}\nsleep 30 &\necho $! > pid\nprintf 'REPLY\\n'\n{}\nexit 0", ready.mark_unix()), "");
     let mut leftovers = Leftovers::default();
-    let watched = watch(spec(&[&parent], &dir, GRACE), None, 300.0, 0, Some(1.0), ScaledClock::new(10.0));
+    let watched = watch_timed(spec(&[&parent], &dir, GRACE), None, 300.0, 0, Some(1.0), Timing::Ready(ready));
     let pid = leftovers.read(&dir.join("pid"));
     let error = watched.result.unwrap_err();
     assert_eq!(timeout_axis(&error), TimeoutAxis::Idle, "{error}");
@@ -410,14 +561,20 @@ fn parent_exit_with_live_grandchild_is_killed() {
 }
 
 /// 세션을 빠져나간 손자는 그룹 끊기로 끝나지 않아 파이프가 닫히지 않는다 — 시간 초과가 아니라 정리 실패로 올린다(S17, 실측 4 W07).
+/// 끊은 뒤 대기는 다른 시험과 같은 `GRACE` 다(끊긴 부모를 거두는 상한이 짧으면 부하 때 부모 거두기 실패로 갈린다). 표지와 pid 는
+/// 세션을 빠져나간 손자가 쓴다 — 무진행 끊기가 손자의 빠져나가기 뒤에만 온다. 손자는 느리게 빠져나가므로 표지를 부모 쪽(배경
+/// 띄우기 직후)에 두면 손자가 그룹째 끊겨 매번 실패한다.
 #[cfg(unix)]
 #[test]
 fn escaped_grandchild_is_a_cleanup_failure() {
     let dir = work("escaped");
-    let parent = script(&dir, "escaper", "setsid sleep 30 &\necho $! > pid\nprintf 'FIRST\\n'\nexec sleep 30", "");
+    let ready = ready_clock(&dir);
+    let escape = format!("{SLOW_START_UNIX}; exec setsid sh -c \"echo \\$\\$ > pid; {}; exec sleep 30\"", ready.mark_unix());
+    let parent = script(&dir, "escaper", &format!("{SLOW_START_UNIX}\nprintf 'FIRST\\n'\n({escape}) &\nexec sleep 30"), "");
     let mut leftovers = Leftovers::default();
-    let watched = watch(spec(&[&parent], &dir, SHORT_GRACE), None, 300.0, 0, Some(1.0), ScaledClock::new(10.0));
+    let watched = watch_unchecked(spec(&[&parent], &dir, GRACE), None, 300.0, 0, Some(1.0), &Timing::Ready(ready.clone()));
     let pid = leftovers.read(&dir.join("pid"));
+    ready.assert_marked();
     let error = watched.result.unwrap_err();
     assert_eq!(error.type_name(), "ProcessCleanupError", "{error}");
     assert_eq!(error.to_string(), format!("프로세스 그룹 kill 후 파이프가 5s 안에 닫히지 않음: ['{parent}']"));
@@ -621,12 +778,15 @@ fn model_listing_timeout_kills_the_tree() {
     let dir = work("listingtimeout");
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    script(&bin, "codex", &format!("sleep 30 &\necho $! > '{}'\nexec sleep 30", dir.join("pid").display()), "");
+    // 조회는 제품 함수 안에서 한 번 띄운다(감쌀 실행기가 없다) — 표지 한 줄을 기다리는 시계.
+    let ready = ReadyClock::single(&dir.join(READY), FAST);
+    script(&bin, "codex", &format!("{SLOW_START_UNIX}\nsleep 30 &\necho $! > '{}'\n{}\nexec sleep 30", dir.join("pid").display(), ready.mark_unix()), "");
     let env = Env::from_pairs([("PM_OPENCODE_MODELS_TIMEOUT", "1")]);
     let started = Instant::now();
     let mut leftovers = Leftovers::default();
     let source = contract::model_source("codex").unwrap();
-    let error = ModelListings::new().get(source, &dir, &child_env(&bin), &env, &dir, ScaledClock::new(10.0), None).unwrap_err();
+    let error = ModelListings::new().get(source, &dir, &child_env(&bin), &env, &dir, ready.clone(), None).unwrap_err();
+    ready.assert_marked();
     let pid = leftovers.read(&dir.join("pid"));
     assert_eq!(contract_message(error), "codex debug models 1s timeout 초과 — PM_OPENCODE_MODELS_TIMEOUT 로 늘린다");
     assert!(wait_dead(pid), "조회 손자가 남았다");
@@ -698,7 +858,8 @@ fn job_kills_grandchild_after_parent_exit() {
     let dir = work("jobparent");
     let (sleeper, name) = unique_sleeper(&dir, "detach");
     let shim = script(&dir, "detach", &String::new(), &format!("start \"\" /b \"{}\" -n 30 127.0.0.1\necho REPLY\nexit /b 0", sleeper.display()));
-    let watched = watch(spec(&[&shim], &dir, GRACE), None, 300.0, 0, Some(1.0), ScaledClock::new(KILL_FACTOR));
+    // 실제 시간으로 잰다 — 손자가 뜰 틈을 준다(손자가 뜨기 전에 끊겨도 판정은 같다).
+    let watched = watch(spec(&[&shim], &dir, GRACE), None, 300.0, 0, Some(1.0), ScaledClock::new(1.0));
     let result = watched.result;
     let gone = wait_image_gone(&name);
     if !gone {
@@ -715,8 +876,19 @@ fn job_kills_grandchild_after_parent_exit() {
 fn job_kills_tree_while_parent_runs() {
     let dir = work("jobtree");
     let (sleeper, name) = unique_sleeper(&dir, "tree");
-    let shim = script(&dir, "tree", "", &format!("echo FIRST\n\"{}\" -n 30 127.0.0.1 >nul", sleeper.display()));
-    let watched = watch(spec(&[&shim], &dir, GRACE), None, 300.0, 0, Some(1.0), ScaledClock::new(KILL_FACTOR));
+    let ready = ready_clock(&dir);
+    // 표지 전에 손자 하나를 띄워 두고(끊을 때 반드시 있다) 부모는 같은 이름의 손자를 기다린다.
+    let shim = script(
+        &dir,
+        "tree",
+        "",
+        &format!(
+            "{SLOW_START_WINDOWS}\necho FIRST\nstart \"\" /b \"{0}\" -n 30 127.0.0.1 >nul\n{1}\n\"{0}\" -n 30 127.0.0.1 >nul",
+            sleeper.display(),
+            ready.mark_windows()
+        ),
+    );
+    let watched = watch_timed(spec(&[&shim], &dir, GRACE), None, 300.0, 0, Some(1.0), Timing::Ready(ready));
     let gone = wait_image_gone(&name);
     if !gone {
         kill_image(&name);

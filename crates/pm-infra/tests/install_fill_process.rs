@@ -2,10 +2,12 @@
 //!
 //! 실제 하네스(claude, codex, opencode)는 띄우지 않는다: 가짜 하네스를 띄우는 사례의 자식 PATH 는 가짜 폴더와 시스템 폴더(Unix
 //! `/usr/bin:/bin`, Windows `System32`, 가짜 스크립트가 쓰는 `sh`·`cat`·`ping` 자리)뿐이고, 실행 파일이 없어야 하는 사례는 가짜 폴더
-//! 하나만 PATH 로 쓴다(시스템 폴더에 하네스가 깔린 기계에서도 실제 하네스에 닿지 않게). 홈 폴더 환경 변수는 시험 폴더다. 시간 상한 시험은 빠른 시계(실제 1초 = 10 시계 초)로 잰다. 끝난 뒤 프롬프트
+//! 하나만 PATH 로 쓴다(시스템 폴더에 하네스가 깔린 기계에서도 실제 하네스에 닿지 않게). 홈 폴더 환경 변수는 시험 폴더다. 시간 상한 시험은 빠른 시계(실제 1초 = 10 시계 초)로 잰다. 그 시계는
+//! 가짜가 준비 표지를 만든 때부터 흐르고, 가짜는 느리게 떠서 결과가 기동 시간과 무관함을 본다(`ready_gate`). 끝난 뒤 프롬프트
 //! 파일과 하네스 프로세스(Unix pid 파일)가 남지 않는지 본다.
 
 use crate::fake_exec;
+use crate::ready_gate::{ReadyClock, SLOW_START_UNIX, SLOW_START_WINDOWS};
 
 use pm_core::fill_rules::FillReport;
 use pm_infra::clock::{Clock, UtcInstant};
@@ -30,8 +32,8 @@ const COPIED: &str = "CLAUDE.md";
 const COPIED_TEXT: &str = "제약: {{PROJECT_CONSTRAINTS}}\n보호: {{PROTECTED_PATHS}}\n";
 /// 빠른 시계의 배수(실제 1초 = 10 시계 초).
 const FAST: f64 = 10.0;
-#[cfg(unix)]
-const PID_WAIT: Duration = Duration::from_secs(10);
+/// 가짜 하네스가 단언이 기대는 일(출력, pid 파일)을 마친 뒤 줄을 더하는 표지 파일(가짜 폴더 안).
+const READY: &str = "ready";
 
 /// 실제 시간 × 배수의 단조 시계.
 struct ScaledClock {
@@ -50,6 +52,11 @@ impl MonotonicClock for ScaledClock {
 
 fn clock(factor: f64) -> Arc<dyn MonotonicClock> {
     Arc::new(ScaledClock { origin: Instant::now(), factor })
+}
+
+/// 시간 한도 시험의 시계 — 빠른 시계(`FAST`)이고 가짜 하네스가 표지(`bin/ready`)에 줄을 더한 때부터 흐른다.
+fn ready_clock(scratch: &Scratch) -> Arc<ReadyClock> {
+    ReadyClock::single(&scratch.bin().join(READY), FAST)
 }
 
 /// 고정 현지 시각(raw 파일 이름).
@@ -190,15 +197,22 @@ struct Filled {
 }
 
 /// 가짜 하네스로 자동 채우기 한 번.
-fn fill(scratch: &Scratch, harness: &'static str, env: &Env, clock_factor: f64) -> Filled {
+fn fill(scratch: &Scratch, harness: &'static str, env: &Env, clock: Arc<dyn MonotonicClock>) -> Filled {
     let dest = DestRoot::pin(&scratch.inst()).unwrap();
     let copied = vec![COPIED.to_string()];
     let base = scratch.0.clone();
-    let auto = AutoFill { dest: &dest, harness, copied: &copied, env, base: &base, clock: clock(clock_factor), wall: &FixedClock, interrupt: None };
+    let auto = AutoFill { dest: &dest, harness, copied: &copied, env, base: &base, clock, wall: &FixedClock, interrupt: None };
     let (out, stderr) = memory_out();
     let report = run_auto_fill(&auto, &out);
     let stderr = String::from_utf8(stderr.0.borrow().clone()).unwrap();
     Filled { report, stderr }
+}
+
+/// 시간 한도 시험의 채우기 — 표지 뒤에 흐르는 시계로 돌리고, 가짜가 표지를 만들었는지 본다(표지 없이 `READY_WAIT` 로 흐른 실행은 실패다).
+fn timed_fill(scratch: &Scratch, harness: &'static str, env: &Env, ready: &Arc<ReadyClock>) -> Filled {
+    let filled = fill(scratch, harness, env, Arc::clone(ready) as Arc<dyn MonotonicClock>);
+    ready.assert_marked();
+    filled
 }
 
 fn suggested(filled: &Filled) -> (&[String], &str) {
@@ -221,16 +235,8 @@ fn failed_raw(scratch: &Scratch, filled: &Filled) -> String {
 /// 하네스가 남지 않았는가(Unix pid 파일, 좀비는 끝난 것).
 #[cfg(unix)]
 fn assert_gone(scratch: &Scratch) {
-    let started = Instant::now();
-    let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(scratch.bin().join("pid")) {
-            if !text.trim().is_empty() {
-                break text.trim().to_string();
-            }
-        }
-        assert!(started.elapsed() < PID_WAIT, "pid 파일이 없다");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    // 가짜는 pid 를 표지 전에 쓴다(시계가 표지 뒤에 흐르므로 끊기 전에 있다).
+    let pid = std::fs::read_to_string(scratch.bin().join("pid")).expect("pid 파일").trim().to_string();
     let alive = || {
         let output = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
         let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -263,7 +269,7 @@ fn claude_reads_stdin_in_dest_and_replies_from_stdout() {
         &format!("cat > '{0}/stdin'\nprintf '%s' \"$PWD\" > '{0}/cwd'\nprintf '%s ' \"$@\" > '{0}/args'\nprintf 'proposal A\\nsecond\\n'\nprintf 'warn-line\\n' >&2", bin.display()),
         &format!("findstr \"^\" > \"{0}\\stdin\"\ncd > \"{0}\\cwd\"\necho %* > \"{0}\\args\"\necho proposal A\necho second\n>&2 echo warn-line", bin.display()),
     );
-    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), 1.0);
+    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), clock(1.0));
     let (argv, reply) = suggested(&filled);
     assert_eq!(argv, ["claude", "-p"]);
     assert_eq!(reply.replace("\r\n", "\n"), "proposal A\nsecond\n");
@@ -293,7 +299,7 @@ fn codex_reply_is_the_last_agent_message() {
     let unix: Vec<String> = lines.iter().map(|line| format!("printf '%s\\n' '{line}'")).collect();
     let windows: Vec<String> = lines.iter().map(|line| format!("echo {line}")).collect();
     fake(&scratch, "codex", &format!("cat > /dev/null\n{}", unix.join("\n")), &format!("findstr \"^\" > nul\n{}", windows.join("\n")));
-    let filled = fill(&scratch, "codex", &env_for(&scratch, &[]), 1.0);
+    let filled = fill(&scratch, "codex", &env_for(&scratch, &[]), clock(1.0));
     let (argv, reply) = suggested(&filled);
     assert_eq!(reply, "codex proposal");
     let dest = scratch.inst().display().to_string();
@@ -316,7 +322,7 @@ fn opencode_reads_the_prompt_file_and_event_lines() {
         ),
         &format!("type \"%~4\" > \"{0}\\prompt\"\necho {{\"type\":\"text\",\"sessionID\":\"s\",\"part\":{{\"text\":\"oc \"}}}}\necho {{\"type\":\"text\",\"part\":{{\"text\":\"proposal\"}}}}", bin.display()),
     );
-    let filled = fill(&scratch, "opencode", &env_for(&scratch, &[]), 1.0);
+    let filled = fill(&scratch, "opencode", &env_for(&scratch, &[]), clock(1.0));
     let (argv, reply) = suggested(&filled);
     assert_eq!(reply, "oc proposal");
     assert_eq!(&argv[..3], ["opencode", "run", "첨부된 프롬프트 파일(--file)의 지시를 그대로 수행하라."]);
@@ -333,7 +339,7 @@ fn opencode_reads_the_prompt_file_and_event_lines() {
 fn exit_three_keeps_the_full_output_in_a_private_raw() {
     let scratch = Scratch::new("exit3");
     fake(&scratch, "claude", "cat > /dev/null\nprintf 'partial-out\\n'\nprintf 'err-line\\n' >&2\nexit 3", "findstr \"^\" > nul\necho partial-out\n>&2 echo err-line\nexit /b 3");
-    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), 1.0);
+    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), clock(1.0));
     let raw = failed_raw(&scratch, &filled);
     assert_eq!(raw.replace("\r\n", "\n"), "partial-out\n\n[stderr]\nerr-line\n");
     let FillReport::Failed { raw_shown, .. } = filled.report.as_ref().unwrap() else { unreachable!() };
@@ -361,7 +367,7 @@ fn empty_blank_or_unparsed_replies_are_fill_failures() {
     for (harness, unix, windows) in cases {
         let scratch = Scratch::new("noreply");
         fake(&scratch, harness, unix, windows);
-        let filled = fill(&scratch, harness, &env_for(&scratch, &[]), 1.0);
+        let filled = fill(&scratch, harness, &env_for(&scratch, &[]), clock(1.0));
         let raw = failed_raw(&scratch, &filled);
         assert!(raw.starts_with("[하니스 회신 없음 — 출력에서 제안 글을 찾지 못함]"), "{harness}: {raw}");
     }
@@ -374,7 +380,7 @@ fn empty_blank_or_unparsed_replies_are_fill_failures() {
 fn non_utf8_output_is_replaced() {
     let scratch = Scratch::new("bytes");
     fake(&scratch, "claude", "cat > /dev/null\nprintf 'ok\\377\\376\\n'", "");
-    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), 1.0);
+    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), clock(1.0));
     assert_eq!(suggested(&filled).1, "ok\u{fffd}\u{fffd}\n");
 }
 
@@ -383,14 +389,19 @@ fn non_utf8_output_is_replaced() {
 #[test]
 fn idle_timeout_keeps_partial_output() {
     let scratch = Scratch::new("idle");
+    let ready = ready_clock(&scratch);
     std::fs::write(scratch.inst().join(".project_manager").join("local.conf"), "harness.codex.idle_timeout=1\n").unwrap();
     fake(
         &scratch,
         "codex",
-        &format!("cat > /dev/null\necho $$ > '{}'\nprintf 'started\\n'\nexec sleep 30", scratch.bin().join("pid").display()),
-        "findstr \"^\" > nul\necho started\nping -n 30 127.0.0.1 >nul",
+        &format!(
+            "{SLOW_START_UNIX}\ncat > /dev/null\necho $$ > '{}'\nprintf 'started\\n'\n{}\nexec sleep 30",
+            scratch.bin().join("pid").display(),
+            ready.mark_unix()
+        ),
+        &format!("{SLOW_START_WINDOWS}\nfindstr \"^\" > nul\necho started\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
     );
-    let filled = fill(&scratch, "codex", &env_for(&scratch, &[]), FAST);
+    let filled = timed_fill(&scratch, "codex", &env_for(&scratch, &[]), &ready);
     let raw = failed_raw(&scratch, &filled);
     assert!(raw.starts_with("[하니스 타임아웃 — 무진행 임계 1초 도달 · 실측 침묵 "), "{raw}");
     assert!(raw.contains("; 자동 재시도 안 함 — 출력 확인 후 수동 재시도]\n[중단 시점까지의 stdout — "), "{raw}");
@@ -404,14 +415,19 @@ fn idle_timeout_keeps_partial_output() {
 #[test]
 fn wall_timeout_is_a_fill_failure() {
     let scratch = Scratch::new("wall");
+    let ready = ready_clock(&scratch);
     std::fs::write(scratch.inst().join(".project_manager").join("local.conf"), "harness.claude.wall_timeout=2\n").unwrap();
     fake(
         &scratch,
         "claude",
-        &format!("cat > /dev/null\necho $$ > '{}'\nprintf 'started\\n'\nexec sleep 30", scratch.bin().join("pid").display()),
-        "findstr \"^\" > nul\necho started\nping -n 30 127.0.0.1 >nul",
+        &format!(
+            "{SLOW_START_UNIX}\ncat > /dev/null\necho $$ > '{}'\nprintf 'started\\n'\n{}\nexec sleep 30",
+            scratch.bin().join("pid").display(),
+            ready.mark_unix()
+        ),
+        &format!("{SLOW_START_WINDOWS}\nfindstr \"^\" > nul\necho started\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
     );
-    let filled = fill(&scratch, "claude", &env_for(&scratch, &[]), FAST);
+    let filled = timed_fill(&scratch, "claude", &env_for(&scratch, &[]), &ready);
     let raw = failed_raw(&scratch, &filled);
     assert!(raw.starts_with("[하니스 타임아웃 — 벽시계 백스톱 2초 도달 · 실측 침묵 "), "{raw}");
     assert!(filled.stderr.starts_with("[fill auto] 실행 상한: idle=비활성(증분 신호 없음) · wall=2초 (중단: Ctrl-C)\n"), "{}", filled.stderr);
@@ -423,14 +439,19 @@ fn wall_timeout_is_a_fill_failure() {
 #[test]
 fn startup_stall_is_a_fill_failure() {
     let scratch = Scratch::new("stall");
+    let ready = ready_clock(&scratch);
     fake(
         &scratch,
         "opencode",
-        &format!("echo $$ > '{}'\nprintf 'boot\\n' >&2\nexec sleep 30", scratch.bin().join("pid").display()),
-        ">&2 echo boot\nping -n 30 127.0.0.1 >nul",
+        &format!(
+            "{SLOW_START_UNIX}\necho $$ > '{}'\nprintf 'boot\\n' >&2\n{}\nexec sleep 30",
+            scratch.bin().join("pid").display(),
+            ready.mark_unix()
+        ),
+        &format!("{SLOW_START_WINDOWS}\n>&2 echo boot\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
     );
     let env = env_for(&scratch, &[("PM_OC_FIRST_EVENT_TIMEOUT", "1"), ("PM_OC_STALL_RETRIES", "0")]);
-    let filled = fill(&scratch, "opencode", &env, FAST);
+    let filled = timed_fill(&scratch, "opencode", &env, &ready);
     let raw = failed_raw(&scratch, &filled);
     assert!(raw.starts_with("[하니스 첫-이벤트 stall 1초 — 재시도 소진: startup stall 이 1회 연속 발생(실제 작동: 첫 이벤트 임계 1s 초과"), "{raw}");
     assert!(raw.contains("[중단 시점까지의 stderr — "), "{raw}");

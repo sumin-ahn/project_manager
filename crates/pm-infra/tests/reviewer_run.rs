@@ -3,17 +3,19 @@
 //! 무진행, 손자가 출력을 쥔 무진행, 벽시계, 첫 이벤트 멈춤, 실행 파일 없음, 실행 권한 없음, 네 종류 밖 기동 실패, 준비 설정 실패 둘)을
 //! 보고, 끝난 뒤 시험이 띄운 프로세스와 opencode 전달 폴더가 남지 않았는지 본다.
 //!
-//! 시간 값은 1~3초로 짧게 잡는다. 손자는 가짜 하네스가 적은 pid 로만 찾고, 시험이 실패해도 그 pid 만 끊는다. 실제 하네스(claude, codex,
-//! opencode)는 띄우지 않는다.
+//! 시간 값은 1~3초로 짧게 잡는다. 한도가 가짜의 일(출력, pid)과 겨루는 시험은 빠른 시계(실제 1초 = 10 초)를 가짜가 준비 표지를 만든
+//! 때부터 흐르게 하고(띄울 때마다 다시 멈춘다, `ready_gate`), 가짜는 느리게 떠서 결과가 기동 시간과 무관함을 본다. 손자는 가짜
+//! 하네스가 적은 pid 로만 찾고, 시험이 실패해도 그 pid 만 끊는다. 실제 하네스(claude, codex, opencode)는 띄우지 않는다.
 
+use crate::ready_gate::{CountingFactory, ReadyClock, SLOW_START_UNIX, SLOW_START_WINDOWS};
 use pm_infra::clock::SystemClock as WallClock;
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
 use pm_infra::git::RealGit;
-use pm_infra::harness::delegate_run::{RealLaunchers, Runtime};
+use pm_infra::harness::delegate_run::{LauncherFactory, RealLaunchers, Runtime};
 use pm_infra::harness::reviewer_run::{reviewer_settings, ReviewerSettings};
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::process::SystemClock;
+use pm_infra::process::{MonotonicClock, SystemClock};
 use pm_infra::raw_output::raw_records;
 use pm_infra::reviewer_run::{run_review, ReviewOutcome, ReviewRequest, ReviewRunError};
 use pm_infra::reviewer_target::{resolve_reviewer_target, ReviewerTarget};
@@ -27,6 +29,8 @@ use std::time::{Duration, Instant};
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// 무진행·벽시계 시험의 상한(초).
 const SHORT_SECONDS: u64 = 2;
+/// 표지 시계의 배수(실제 1초 = 10 초).
+const FAST: f64 = 10.0;
 /// 시간 초과 시험이 넘지 않아야 할 실제 시간(느린 VM 여유 포함).
 const TIMEOUT_CEILING: Duration = Duration::from_secs(40);
 const PASS_REPLY: &str = "판정: 통과\\n\\n**must-fix**:\\n- 없음\\n";
@@ -170,13 +174,37 @@ impl Home {
     }
 
     fn review(&self, target: &ReviewerTarget, settings: &ReviewerSettings) -> Result<ReviewOutcome, ReviewRunError> {
+        let pathext = std::env::var("PATHEXT").ok();
+        let launchers = RealLaunchers { pathext: pathext.as_deref(), base: &self.root, clock: Arc::new(SystemClock) };
+        self.review_on(target, settings, &launchers, &SystemClock)
+    }
+
+    /// 표지 시계(`dir/ready`, 빠른 시계). 띄울 때마다 표지 한 줄을 기다린다.
+    fn ready_clock(&self) -> Arc<ReadyClock> {
+        ReadyClock::counted(&self.dir.join("ready"), FAST)
+    }
+
+    /// `review` 를 표지 시계로 돈다. 끝에 띄운 수만큼 표지가 생겼는지 본다.
+    fn timed_review(&self, target: &ReviewerTarget, settings: &ReviewerSettings, ready: &Arc<ReadyClock>) -> Result<ReviewOutcome, ReviewRunError> {
+        let pathext = std::env::var("PATHEXT").ok();
+        let launchers = RealLaunchers { pathext: pathext.as_deref(), base: &self.root, clock: Arc::clone(ready) as Arc<dyn MonotonicClock> };
+        let outcome = self.review_on(target, settings, &CountingFactory::new(ready, &launchers), ready.as_ref());
+        ready.assert_marked();
+        outcome
+    }
+
+    fn review_on(
+        &self,
+        target: &ReviewerTarget,
+        settings: &ReviewerSettings,
+        launchers: &dyn LauncherFactory,
+        clock: &dyn MonotonicClock,
+    ) -> Result<ReviewOutcome, ReviewRunError> {
         let git = RealGit::new(&self.env).unwrap();
         let home = pm_infra::paths::home_at(&self.root, None, None).unwrap();
         let ctx = Ctx { home, cwd: &self.root, env: &self.env, git: &git, out: &self.out, clock: &WallClock };
-        let pathext = std::env::var("PATHEXT").ok();
-        let launchers = RealLaunchers { pathext: pathext.as_deref(), base: &self.root, clock: Arc::new(SystemClock) };
         let mut log = |_: &str| {};
-        let mut rt = Runtime { launchers: &launchers, clock: &SystemClock, interrupt: None, log: &mut log };
+        let mut rt = Runtime { launchers, clock, interrupt: None, log: &mut log };
         let req = ReviewRequest {
             target,
             settings,
@@ -307,14 +335,19 @@ fn empty_and_garbage_output_fail_reply_extraction() {
 #[test]
 fn idle_harness_is_killed_with_partial_output() {
     let home = Home::new("idle", &[]);
+    let ready = home.ready_clock();
     home.harness(
         "codex",
-        &format!("echo $$ >> '{}'\ncat > /dev/null\nprintf '%s\\n' 'REVIEW SO FAR'\nexec sleep 30", home.pids.display()),
-        "echo REVIEW SO FAR\nping -n 30 127.0.0.1 >nul",
+        &format!(
+            "{SLOW_START_UNIX}\necho $$ >> '{}'\ncat > /dev/null\nprintf '%s\\n' 'REVIEW SO FAR'\n{}\nexec sleep 30",
+            home.pids.display(),
+            ready.mark_unix()
+        ),
+        &format!("{SLOW_START_WINDOWS}\necho REVIEW SO FAR\n{}\nping -n 30 127.0.0.1 >nul", ready.mark_windows()),
     );
     let resolved = target("codex");
     let started = Instant::now();
-    let outcome = home.review(&resolved, &home.settings(&resolved, None, Some(SHORT_SECONDS as f64))).unwrap();
+    let outcome = home.timed_review(&resolved, &home.settings(&resolved, None, Some(SHORT_SECONDS as f64)), &ready).unwrap();
     assert!(started.elapsed() < TIMEOUT_CEILING, "{:?}", started.elapsed());
     assert!(outcome.output.starts_with(&format!("[리뷰어 타임아웃 — 무진행 임계 {SHORT_SECONDS}초 넘음 · 실측 침묵 ")), "{}", outcome.output);
     assert!(outcome.output.contains("REVIEW SO FAR") && outcome.started && outcome.failed());
@@ -327,9 +360,18 @@ fn idle_harness_is_killed_with_partial_output() {
 #[test]
 fn grandchild_holding_the_output_is_cut_and_removed() {
     let home = Home::new("grandchild", &[]);
-    home.harness("codex", &format!("cat > /dev/null\nsleep 30 &\necho $! >> '{}'\nprintf '%s\\n' '{CODEX_WIRE}'\nexit 0", home.pids.display()), "");
+    let ready = home.ready_clock();
+    home.harness(
+        "codex",
+        &format!(
+            "{SLOW_START_UNIX}\ncat > /dev/null\nsleep 30 &\necho $! >> '{}'\nprintf '%s\\n' '{CODEX_WIRE}'\n{}\nexit 0",
+            home.pids.display(),
+            ready.mark_unix()
+        ),
+        "",
+    );
     let resolved = target("codex");
-    let outcome = home.review(&resolved, &home.settings(&resolved, None, Some(SHORT_SECONDS as f64))).unwrap();
+    let outcome = home.timed_review(&resolved, &home.settings(&resolved, None, Some(SHORT_SECONDS as f64)), &ready).unwrap();
     assert!(outcome.output.starts_with("[리뷰어 타임아웃 — 무진행 임계"), "{}", outcome.output);
     assert_eq!(home.assert_clean(), 1);
 }
@@ -351,14 +393,16 @@ fn wall_clock_backstop_is_labelled_apart() {
     home.assert_clean();
 }
 
-/// 8행 — opencode 첫 이벤트 창 1초·재시도 1: 두 번 띄우고 실행 오류, 침묵 없음, 전달 폴더 없음.
+/// 8행 — opencode 첫 이벤트 창 1초·재시도 1: 두 번 띄우고 실행 오류, 침묵 없음, 전달 폴더 없음. 표지 시계는 띄울 때마다 다시 멈춰
+/// 두 시도 모두 pid 를 적은 뒤에 첫 이벤트 창이 시작된다.
 #[cfg(unix)]
 #[test]
 fn opencode_first_event_stall_retries_then_fails() {
     let home = Home::new("stall", &[("PM_OC_FIRST_EVENT_TIMEOUT", "1"), ("PM_OC_STALL_RETRIES", "1")]);
-    home.harness("opencode", &format!("echo $$ >> '{}'\nexec sleep 30", home.pids.display()), "");
+    let ready = home.ready_clock();
+    home.harness("opencode", &format!("{SLOW_START_UNIX}\necho $$ >> '{}'\n{}\nexec sleep 30", home.pids.display(), ready.mark_unix()), "");
     let resolved = target("opencode");
-    let outcome = home.review(&resolved, &home.settings(&resolved, None, None)).unwrap();
+    let outcome = home.timed_review(&resolved, &home.settings(&resolved, None, None), &ready).unwrap();
     assert!(outcome.output.starts_with("[리뷰어 실행 오류: startup stall 이 2회 연속 발생"), "{}", outcome.output);
     assert!(outcome.started);
     let row = raw_records(&home.raw.join("raw_outputs.json"), false, true).unwrap().remove(0);

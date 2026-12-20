@@ -2,9 +2,13 @@
 //! (`RealLaunchers`)로 `run_attempt` 를 돌린다. 세 하네스의 쓰기·읽기 역할, 무진행·벽시계·첫 이벤트 멈춤·손자가 출력을 쥔 경우·실행 파일
 //! 없음을 보고, 끝난 뒤 격리 폴더·전달 폴더가 남지 않았는지와 시험이 띄운 프로세스가 살아 있지 않은지 본다.
 //!
-//! 가짜 하네스는 받은 환경의 키 이름(값 아님)과 작업 폴더를 보고 파일에 적는다. 시간 값은 1~3초로 짧게 잡는다. 시험이 띄운 손자는
-//! 가짜 하네스가 적은 pid 로만 찾고, 시험이 실패해도 그 pid 만 끊는다. 실제 하네스(claude, codex, opencode)는 띄우지 않는다.
+//! 가짜 하네스는 받은 환경의 키 이름(값 아님)과 작업 폴더를 보고 파일에 적는다. 시간 값은 1~3초로 짧게 잡는다. 한도가 가짜의 일(pid,
+//! 회신 줄)과 겨루는 시험은 빠른 시계(실제 1초 = 10 초)를 가짜가 준비 표지를 만든 때부터 흐르게 하고(띄울 때마다 다시 멈춘다,
+//! `ready_gate`), 가짜는 느리게 떠서 결과가 기동 시간과 무관함을 본다. 시험이 띄운 손자는 가짜 하네스가 적은 pid 로만 찾고, 시험이
+//! 실패해도 그 pid 만 끊는다. 실제 하네스(claude, codex, opencode)는 띄우지 않는다.
 
+#[cfg(unix)]
+use crate::ready_gate::{CountingFactory, ReadyClock, SLOW_START_UNIX};
 use pm_core::exit::EngineError;
 use pm_infra::clock::SystemClock as WallClock;
 use pm_infra::ctx::Ctx;
@@ -12,6 +16,8 @@ use pm_infra::env::Env;
 use pm_infra::git::RealGit;
 use pm_infra::harness::delegate_run::{run_attempt, AttemptError, AttemptSpec, DelegateAttempt, RealLaunchers, Runtime};
 use pm_infra::out::{Encoding, Out, Sink};
+#[cfg(unix)]
+use pm_infra::process::MonotonicClock;
 use pm_infra::process::SystemClock;
 use pm_infra::raw_output::raw_records;
 use pm_pycompat::pyjson::JValue;
@@ -26,6 +32,9 @@ use std::time::{Duration, Instant};
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// 무진행 판정 시험의 상한(초).
 const IDLE_SECONDS: &str = "2";
+/// 표지 시계의 배수(실제 1초 = 10 초).
+#[cfg(unix)]
+const FAST: f64 = 10.0;
 /// 시간 초과 시험이 넘지 않아야 할 실제 시간(느린 VM 여유 포함).
 const TIMEOUT_CEILING: Duration = Duration::from_secs(40);
 /// 가짜 하네스가 적어 두는 키 후보(값은 적지 않는다).
@@ -217,6 +226,27 @@ impl Home {
         run_attempt(&ctx, spec, &mut rt)
     }
 
+    /// 표지 시계(`dir/ready`, 빠른 시계). 띄울 때마다 표지 한 줄을 기다린다.
+    #[cfg(unix)]
+    fn ready_clock(&self) -> Arc<ReadyClock> {
+        ReadyClock::counted(&self.dir.join("ready"), FAST)
+    }
+
+    /// `attempt` 를 표지 시계로 돈다. 끝에 띄운 수만큼 표지가 생겼는지 본다.
+    #[cfg(unix)]
+    fn timed_attempt(&self, spec: &AttemptSpec, ready: &Arc<ReadyClock>) -> Result<DelegateAttempt, AttemptError> {
+        let git = RealGit::new(&self.env).unwrap();
+        let ctx = Ctx { home: self.home(), cwd: &self.root, env: &self.env, git: &git, out: &self.out, clock: &WallClock };
+        let pathext = std::env::var("PATHEXT").ok();
+        let launchers = RealLaunchers { pathext: pathext.as_deref(), base: &self.root, clock: Arc::clone(ready) as Arc<dyn MonotonicClock> };
+        let counting = CountingFactory::new(ready, &launchers);
+        let mut log = |_: &str| {};
+        let mut rt = Runtime { launchers: &counting, clock: ready.as_ref(), interrupt: None, log: &mut log };
+        let attempt = run_attempt(&ctx, spec, &mut rt);
+        ready.assert_marked();
+        attempt
+    }
+
     fn rows(&self, output_dir: &Path) -> Vec<JValue> {
         raw_records(&output_dir.join("raw_outputs.json"), false, true).unwrap()
     }
@@ -404,11 +434,16 @@ fn grandchild_holding_the_output_is_cut_and_removed() {
     let home = Home::new("grandchild", &[]);
     home.write_conf(&format!("harness.claude.idle_timeout = {IDLE_SECONDS}\n"));
     let pids = home.dir.join("pids");
-    home.harness("claude", &format!("sleep 30 &\necho $! >> '{}'\nprintf '%s\\n' '{CLAUDE_WIRE}'\nexit 0", pids.display()), "");
+    let ready = home.ready_clock();
+    home.harness(
+        "claude",
+        &format!("{SLOW_START_UNIX}\nsleep 30 &\necho $! >> '{}'\nprintf '%s\\n' '{CLAUDE_WIRE}'\n{}\nexit 0", pids.display(), ready.mark_unix()),
+        "",
+    );
     let cwd = home.dir.join("cwd");
     std::fs::create_dir(&cwd).unwrap();
     let out = home.dir.join("raw");
-    let attempt = home.attempt(&spec("claude", "developer", &cwd, &out, 600)).unwrap();
+    let attempt = home.timed_attempt(&spec("claude", "developer", &cwd, &out, 600), &ready).unwrap();
     let mut leftovers = Leftovers::default();
     let grandchildren = leftovers.read_all(&pids);
     assert_eq!(grandchildren.len(), 1);
@@ -417,17 +452,19 @@ fn grandchild_holding_the_output_is_cut_and_removed() {
     assert!(wait_dead(grandchildren[0]), "손자가 남았다");
 }
 
-/// opencode 첫 이벤트 창(1초)·재시도 1 — 두 번 띄우고 멈춤 결과다. 띄운 하네스가 남지 않는다.
+/// opencode 첫 이벤트 창(1초)·재시도 1 — 두 번 띄우고 멈춤 결과다. 띄운 하네스가 남지 않는다. 표지 시계는 띄울 때마다 다시 멈춰 두
+/// 시도 모두 pid 를 적은 뒤에 첫 이벤트 창이 시작된다.
 #[cfg(unix)]
 #[test]
 fn opencode_first_event_stall_retries_then_fails() {
     let home = Home::new("stall", &[("PM_OC_FIRST_EVENT_TIMEOUT", "1"), ("PM_OC_STALL_RETRIES", "1")]);
     let pids = home.dir.join("pids");
-    home.harness("opencode", &format!("echo $$ >> '{}'\nexec sleep 30", pids.display()), "");
+    let ready = home.ready_clock();
+    home.harness("opencode", &format!("{SLOW_START_UNIX}\necho $$ >> '{}'\n{}\nexec sleep 30", pids.display(), ready.mark_unix()), "");
     let cwd = home.dir.join("cwd");
     std::fs::create_dir(&cwd).unwrap();
     let out = home.dir.join("raw");
-    let attempt = home.attempt(&spec("opencode", "developer", &cwd, &out, 600)).unwrap();
+    let attempt = home.timed_attempt(&spec("opencode", "developer", &cwd, &out, 600), &ready).unwrap();
     let mut leftovers = Leftovers::default();
     let spawned = leftovers.read_all(&pids);
     assert_eq!(spawned.len(), 2);
