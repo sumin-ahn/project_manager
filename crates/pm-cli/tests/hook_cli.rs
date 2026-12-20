@@ -218,12 +218,13 @@ fn full_device() -> Stdio {
     Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full"))
 }
 
-/// git 이 있는 폴더 하나만 든 PATH(하네스 실행 파일을 찾지 못하게).
+/// git 이 있는 폴더 하나만 든 PATH(하네스 실행 파일을 찾지 못하게). Windows 는 그 폴더가 속한 설치 뿌리의 `cmd` 를 준다(sh 를 찾게).
 fn git_only_path() -> std::ffi::OsString {
     let names: &[&str] = if cfg!(windows) { &["git.exe", "git.cmd"] } else { &["git"] };
     let found = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .find(|folder| names.iter().any(|name| folder.join(name).is_file()))
         .expect("git 이 PATH 에 없다");
+    let found = if cfg!(windows) { common::git_cmd_folder(&found) } else { found };
     std::env::join_paths([found]).unwrap()
 }
 

@@ -6,7 +6,7 @@
 //! 마지막 줄 `SUITE_OK <n>`(n > 0)을 본다. 시험은 출하 lib·plugins 를 작업 폴더 아래 임시 홈에 복사해 쓰고, 홈의 실행 파일 자리에는
 //! 가짜 `pm`(`examples/hook_fake_pm.rs`) 또는 이 슬롯에서 지은 실제 `pm` 에 넘기는 가짜 `pm` 을 둔다. 플러그인은 언제나
 //! `--home <임시 홈>` 을 넘긴다. 작업 폴더는 시스템 임시 폴더 아래이고(위 폴더에 홈 표지가 없음을 먼저 본다) 자식 환경의 `HOME`·
-//! `USERPROFILE` 은 그 안, `PATH` 는 node 와 git 이 든 폴더뿐이다(실제 하네스를 찾지 못한다). 하네스는 띄우지 않는다.
+//! `USERPROFILE` 은 그 안, `PATH` 는 node 가 든 폴더와 git 폴더(Windows 는 설치 뿌리의 `cmd`)뿐이다(실제 하네스를 찾지 못한다). 하네스는 띄우지 않는다.
 //!
 //! 옮긴 Python 시험과 갈래는 R7-09 구현 라운드의 시험 대응표에 행마다 있다.
 
@@ -92,6 +92,7 @@ fn opencode_plugin_node_suites_pass() {
     let node_dir = folder_with("node").expect("node 가 PATH 에 없다 — OpenCode 플러그인 시험은 node 가 있어야 돈다(PM 판단 6)");
     let node = node_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
     let git_dir = folder_with("git").expect("git 이 PATH 에 없다");
+    let git_dir = if cfg!(windows) { common::git_cmd_folder(&git_dir) } else { git_dir };
     let opencode = ["templates", "opencode", ".opencode"].iter().fold(workspace_root(), |path, part| path.join(part));
     assert!(opencode.join("lib").is_dir(), "출하 lib 없음: {}", opencode.display());
     let tmp = Tmp::new_in(&std::env::temp_dir(), "opencode-plugin");

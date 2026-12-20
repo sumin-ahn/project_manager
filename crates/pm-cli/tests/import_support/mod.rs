@@ -1,7 +1,7 @@
 //! `pm import`·`pm config add-harness`·`pm config apply` 프로세스 시험의 공통 틀(R6-05).
 //!
 //! - 임시 뿌리(`Tmp`) 안에 가짜 하네스 폴더(`fake-bin`: claude·codex·opencode 와 git 하나)와 git 만 든 폴더(`git-bin`)를 둔다. PATH 는
-//!   언제나 이 둘 가운데 하나다(시스템 폴더와 실제 하네스 폴더를 넣지 않는다). 가짜 하네스는 부르면 `calls` 파일에 이름과 인자를 적는다.
+//!   언제나 이 둘 가운데 하나다(Windows 는 `git-bin` 대신 Git 설치 뿌리의 `cmd` 폴더를 git 폴더로 쓴다)(시스템 폴더와 실제 하네스 폴더를 넣지 않는다). 가짜 하네스는 부르면 `calls` 파일에 이름과 인자를 적는다.
 //!   하네스 설정 반영(R7-05)의 모델 한도 조회에는 프로토콜대로 답한다(claude `--autocompact` 조회, codex `app-server --stdio`, opencode
 //!   `OPENCODE_DISABLE_PROJECT_CONFIG=1` 의 모델 목록). 그 밖의 부름은 97 로 끝난다(Python 판 측정의 가짜 하네스와 같은 코드). 조회의
 //!   갈래는 가짜 폴더의 `<하네스>.mode` 파일로 고른다(`ctx_mode`). Codex 모델 캐시는 격리한 `CODEX_HOME` 에 둔다.
@@ -23,7 +23,7 @@ pub struct Lab {
     pub tmp: Tmp,
     /// 가짜 하네스 셋과 git.
     pub fake_bin: PathBuf,
-    /// git 만.
+    /// git 만(Windows 는 Git 설치 뿌리의 `cmd` 폴더).
     pub git_bin: PathBuf,
     /// 가짜 하네스가 부름을 적는 파일.
     pub calls: PathBuf,
@@ -47,7 +47,7 @@ fn find_git() -> PathBuf {
     panic!("git 이 PATH 에 없다");
 }
 
-/// `dir` 에 git 을 둔다 — Unix 는 실제 git 으로 가는 링크, Windows 는 git 이 든 폴더를 그대로 쓴다(그 폴더를 돌려준다).
+/// `dir` 에 git 을 둔다 — Unix 는 실제 git 으로 가는 링크, Windows 는 설치 뿌리의 `cmd` 폴더를 쓴다(그 폴더를 돌려준다. 실제 git 폴더만 PATH 에 두면 로컬 복제가 sh 를 찾지 못한다).
 fn place_git(dir: &Path) -> PathBuf {
     let git_path = find_git();
     #[cfg(unix)]
@@ -63,7 +63,7 @@ fn place_git(dir: &Path) -> PathBuf {
     #[cfg(not(unix))]
     {
         let _ = dir;
-        git_path.parent().unwrap().to_path_buf()
+        crate::common::git_cmd_folder(git_path.parent().unwrap())
     }
 }
 
