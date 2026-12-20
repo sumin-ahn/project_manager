@@ -241,17 +241,29 @@ fn watch(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, idle: 
 
 /// `watch` 를 고른 감시 시계로 돈다. 표지 시계면 띄운 수만큼 표지가 생겼는지, 걸음 시계면 걸음을 다 갔는지 끝에 본다.
 fn watch_timed(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, idle: Option<f64>, timing: Timing) -> Watched {
+    let watched = watch_unchecked(spec, first, overall, retries, idle, &timing);
+    match &timing {
+        Timing::Plain(_) => {}
+        Timing::Ready(ready) => ready.assert_marked(),
+        Timing::Paced(pacer) => pacer.assert_walked(),
+    }
+    watched
+}
+
+/// 고른 감시 시계로 돌기만 한다(끝의 표지·걸음 확인은 부르는 쪽 몫). 세션 밖 손자를 띄우는 시험은 손자 pid 를 `Leftovers` 에 넣은
+/// 뒤 표지를 본다 — 표지 확인이 먼저 실패하면 그 손자가 남는다.
+fn watch_unchecked(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, idle: Option<f64>, timing: &Timing) -> Watched {
     let base = spec.cwd.clone().unwrap();
     let pathext = pathext();
     let path = pm_infra::process::child_path(&spec.env).map(|path| path.to_os_string());
     let argv = spec.argv.clone();
-    let clock: Arc<dyn MonotonicClock> = match &timing {
+    let clock: Arc<dyn MonotonicClock> = match timing {
         Timing::Plain(clock) => clock.clone(),
         Timing::Ready(clock) => clock.clone(),
         Timing::Paced(clock) => clock.clone(),
     };
     let real = RealLauncher { spec, search: ExecSearch { path: path.as_deref(), pathext: pathext.as_deref(), base: &base }, clock: clock.clone() };
-    let mut launcher: Box<dyn Launcher + '_> = match &timing {
+    let mut launcher: Box<dyn Launcher + '_> = match timing {
         Timing::Plain(_) => Box::new(real),
         Timing::Ready(ready) => ready_gate::counting(ready, Box::new(real)),
         Timing::Paced(pacer) => Box::new(PacedLauncher { inner: real, pacer: Arc::clone(pacer) }),
@@ -260,11 +272,6 @@ fn watch_timed(spec: SpawnSpec, first: Option<f64>, overall: f64, retries: u32, 
     let mut logs = Vec::new();
     let result =
         run_with_first_event_watchdog(&run, launcher.as_mut(), clock.as_ref(), &mut |line| logs.push(line.to_string()), &mut || {}, None);
-    match &timing {
-        Timing::Plain(_) => {}
-        Timing::Ready(ready) => ready.assert_marked(),
-        Timing::Paced(pacer) => pacer.assert_walked(),
-    }
     Watched { result, logs }
 }
 
@@ -554,17 +561,20 @@ fn parent_exit_with_live_grandchild_is_killed() {
 }
 
 /// 세션을 빠져나간 손자는 그룹 끊기로 끝나지 않아 파이프가 닫히지 않는다 — 시간 초과가 아니라 정리 실패로 올린다(S17, 실측 4 W07).
-/// 끊은 뒤 대기는 다른 시험과 같은 `GRACE` 다(끊긴 부모를 거두는 상한이 짧으면 부하 때 부모 거두기 실패로 갈린다).
+/// 끊은 뒤 대기는 다른 시험과 같은 `GRACE` 다(끊긴 부모를 거두는 상한이 짧으면 부하 때 부모 거두기 실패로 갈린다). 표지와 pid 는
+/// 세션을 빠져나간 손자가 쓴다 — 무진행 끊기가 손자의 빠져나가기 뒤에만 온다. 손자는 느리게 빠져나가므로 표지를 부모 쪽(배경
+/// 띄우기 직후)에 두면 손자가 그룹째 끊겨 매번 실패한다.
 #[cfg(unix)]
 #[test]
 fn escaped_grandchild_is_a_cleanup_failure() {
     let dir = work("escaped");
     let ready = ready_clock(&dir);
-    let parent =
-        script(&dir, "escaper", &format!("{SLOW_START_UNIX}\nsetsid sleep 30 &\necho $! > pid\nprintf 'FIRST\\n'\n{}\nexec sleep 30", ready.mark_unix()), "");
+    let escape = format!("{SLOW_START_UNIX}; exec setsid sh -c \"echo \\$\\$ > pid; {}; exec sleep 30\"", ready.mark_unix());
+    let parent = script(&dir, "escaper", &format!("{SLOW_START_UNIX}\nprintf 'FIRST\\n'\n({escape}) &\nexec sleep 30"), "");
     let mut leftovers = Leftovers::default();
-    let watched = watch_timed(spec(&[&parent], &dir, GRACE), None, 300.0, 0, Some(1.0), Timing::Ready(ready));
+    let watched = watch_unchecked(spec(&[&parent], &dir, GRACE), None, 300.0, 0, Some(1.0), &Timing::Ready(ready.clone()));
     let pid = leftovers.read(&dir.join("pid"));
+    ready.assert_marked();
     let error = watched.result.unwrap_err();
     assert_eq!(error.type_name(), "ProcessCleanupError", "{error}");
     assert_eq!(error.to_string(), format!("프로세스 그룹 kill 후 파이프가 5s 안에 닫히지 않음: ['{parent}']"));
