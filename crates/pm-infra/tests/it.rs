@@ -7,6 +7,8 @@
 mod copy_flow;
 #[path = "support/fake_exec.rs"]
 mod fake_exec;
+#[path = "support/ready_gate.rs"]
+mod ready_gate;
 
 // 시험 파일.
 mod adapter_config_process;
