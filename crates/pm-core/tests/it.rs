@@ -25,6 +25,7 @@ mod review_collect_rules;
 mod review_parity;
 mod review_round_trip;
 mod review_state_parity;
+mod review_verdict_sources;
 mod round_form_parity;
 mod rule_parity;
 mod rvrules_parity;

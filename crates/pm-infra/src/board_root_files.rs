@@ -270,6 +270,7 @@ mod tests {
     use crate::board_git::testhome::captured;
     use crate::paths::home_at;
     use pm_core::board_git_rules::drafts_ignore_declared;
+    use pm_core::board_git_rules::gitattributes_text_eol_attrs;
 
     fn run_ensure(h: &GitHome) -> (Vec<&'static str>, String) {
         let (out, err) = captured();
@@ -569,5 +570,113 @@ mod tests {
         assert!(!h.board().join(".gitignore").exists());
         assert_eq!(read(&h.board().join(".gitattributes")), "남이 고침\n");
         assert!(err.text().contains("제3자 변경을 보존"));
+    }
+
+    /// 엔진이 텍스트 LF 를 거는 확장자 — 배포 블록의 `*.<확장자> text eol=lf` 줄에서 뽑는다(손으로 다시 적지 않는다).
+    fn lf_extensions() -> Vec<String> {
+        pm_core::board_git_rules::gitattributes_block()
+            .lines()
+            .filter_map(|line| line.strip_prefix("*.").and_then(|rest| rest.strip_suffix(" text eol=lf")))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn lf_declaration(pattern: &str, attrs: &str) -> String {
+        lf_extensions().iter().map(|extension| format!("{} {attrs}\n", pattern.replace("{extension}", extension))).collect()
+    }
+
+    /// `git check-attr text eol -- <대상>` 실측 → 대상마다 (text, eol).
+    fn check_attr_text_eol(h: &GitHome, targets: &[String]) -> Vec<(String, String)> {
+        let mut args = vec!["check-attr", "text", "eol", "--"];
+        args.extend(targets.iter().map(String::as_str));
+        let out = h.git(&args);
+        targets
+            .iter()
+            .map(|target| {
+                let value = |attr: &str| {
+                    out.lines()
+                        .find_map(|line| line.strip_prefix(&format!("{target}: {attr}: ")))
+                        .unwrap_or_else(|| panic!("check-attr 줄 없음: {target} {attr}\n{out}"))
+                        .to_string()
+                };
+                (value("text"), value("eol"))
+            })
+            .collect()
+    }
+
+    /// 상태 폴더 × 확장자와 board 뿌리 직계 대상(라운드 자리 뺌, Python `_BOARD_TEXT_ATTR_TARGETS`).
+    fn status_and_root_targets() -> Vec<String> {
+        let rounds = format!("tickets/{ROUNDS_DIRNAME}/");
+        board_text_attr_targets(ROUNDS_DIRNAME).into_iter().filter(|target| !target.starts_with(&rounds)).collect()
+    }
+
+    /// 실제 git 판정도 보강 뒤 board 의 엔진 소유 텍스트 전부(라운드 자리 포함)를 text+LF 로 읽는다(Python
+    /// `test_check_attr_resolves_engine_text_lf_after_backfill`).
+    #[test]
+    fn check_attr_resolves_engine_text_lf_after_backfill() {
+        let h = GitHome::with(false);
+        let targets = board_text_attr_targets(ROUNDS_DIRNAME);
+        assert!(targets.len() > 4, "{targets:?}");
+        let unspecified = ("unspecified".to_string(), "unspecified".to_string());
+        assert!(check_attr_text_eol(&h, &targets).iter().all(|pair| *pair == unspecified));
+        assert!(run_ensure(&h).0.contains(&".gitattributes"));
+        let lf = ("set".to_string(), "lf".to_string());
+        assert!(check_attr_text_eol(&h, &targets).iter().all(|pair| *pair == lf), "{:?}", check_attr_text_eol(&h, &targets));
+    }
+
+    /// 엔진의 내용 판정이 실제 git `check-attr` 와 같다. 부정 패턴이 든 선언은 엔진이 보수로 판정해, 배포됐다고 읽었으면
+    /// git 도 LF 여야 한다(Python `test_engine_pattern_judgment_matches_check_attr_on_widened_targets`).
+    #[test]
+    fn engine_pattern_judgment_matches_check_attr_on_widened_targets() {
+        let h = GitHome::with(false);
+        let targets = status_and_root_targets();
+        let both = lf_declaration("*.{extension}", "text eol=lf") + &lf_declaration("*.{extension}", "eol=crlf");
+        let exact = [
+            pm_core::board_git_rules::gitattributes_block(),
+            lf_declaration("*.{extension}", "text eol=lf"),
+            lf_declaration("tickets/**/*.{extension}", "text eol=lf"),
+            lf_declaration("/tickets/open/*.{extension}", "text eol=lf"),
+            "* text=auto eol=lf\n".to_string(),
+            both,
+        ];
+        let conservative = [lf_declaration("*.{extension}", "text eol=lf") + "!tickets/done/*.md -text\n"];
+        let as_git = |value: Option<String>| match value.as_deref() {
+            None => "unspecified".to_string(),
+            Some("") => "unset".to_string(),
+            Some(other) => other.to_string(),
+        };
+        for (declaration, is_exact) in exact.iter().map(|d| (d, true)).chain(conservative.iter().map(|d| (d, false))) {
+            std::fs::write(h.board().join(".gitattributes"), declaration).unwrap();
+            let actual = check_attr_text_eol(&h, &targets);
+            for (target, git) in targets.iter().zip(actual) {
+                let (text, eol) = gitattributes_text_eol_attrs(declaration, &[target.as_str()]);
+                let declared_lf = matches!(text.as_deref(), Some("set" | "auto")) && eol.as_deref() == Some("lf");
+                if is_exact {
+                    assert_eq!((as_git(text), as_git(eol)), git, "{target} · {declaration:?}");
+                } else if declared_lf {
+                    assert!(git.1 == "lf" && (git.0 == "set" || git.0 == "auto"), "거짓 정상: {target} · {declaration:?} · {git:?}");
+                }
+            }
+        }
+    }
+
+    /// 상태 폴더와 board 뿌리 직계만 덮은 선언에서 git 자신도 라운드 자리를 미지정으로 읽는다(Python
+    /// `test_git_agrees_the_rounds_path_is_not_covered_by_status_patterns`).
+    #[test]
+    fn git_agrees_the_rounds_path_is_not_covered_by_status_patterns() {
+        let h = GitHome::with(false);
+        let rounds = format!("tickets/{ROUNDS_DIRNAME}/");
+        let probe = board_text_attr_targets(ROUNDS_DIRNAME).into_iter().find(|target| target.starts_with(&rounds)).expect("라운드 자리");
+        let mut declaration = String::new();
+        for status in pm_core::ticket_rules::STATUS_DIRS.iter().copied().chain([".drafts"]) {
+            declaration.push_str(&lf_declaration(&format!("tickets/{status}/*.{{extension}}"), "text eol=lf"));
+        }
+        declaration.push_str(&lf_declaration("/*.{extension}", "text eol=lf"));
+        std::fs::write(h.board().join(".gitattributes"), &declaration).unwrap();
+        assert_eq!(h.git(&["check-attr", "eol", "--", &probe]).trim(), format!("{probe}: eol: unspecified"));
+        let status_target = &status_and_root_targets()[0];
+        assert_eq!(h.git(&["check-attr", "eol", "--", status_target]).trim(), format!("{status_target}: eol: lf"));
+        // 엔진 판정도 같다: 라운드 자리에는 eol 이 걸리지 않는다.
+        assert_eq!(gitattributes_text_eol_attrs(&declaration, &[probe.as_str()]), (None, None));
     }
 }

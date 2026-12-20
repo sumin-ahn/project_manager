@@ -226,6 +226,55 @@ fn resolve_review_declares_then_replaces() {
     assert!(refused.err.starts_with("오류: 리뷰 집계 티켓 T-0002 에는 pm-verified 처분을 선언할 수 없습니다 — "), "{}", refused.err);
 }
 
+/// 혼합 채널 구성(내부 F-001, 추가 X-001 이 모두 accepted, 개발 라운드 확인 행 하나)에서 처분 선언은 자기 채널(추가 리뷰어)의
+/// 기계 확인만 본다. 내부 채널만 확인되면 선언을 거절하고 기록에 처분을 쓰지 않는다(Python
+/// `test_additional_declaration_is_refused_when_only_the_internal_channel_is_confirmed`). 추가 채널이 확인되면 같은 구성이 열린다.
+#[test]
+fn resolve_review_sees_only_its_own_channel_confirmation() {
+    for (tag, machine_internal) in [("rc-chan-int", true), ("rc-chan-add", false)] {
+        let home = ReviewFlow::new(tag);
+        let machine = if machine_internal { "F-001" } else { "X-001" };
+        home.round_file("T-0003", 1, "code-reviewer", &review_block(&[finding("F-001")]));
+        home.round_file("T-0003", 2, "additional-reviewer", &review_block(&[finding("X-001")]));
+        home.round_file(
+            "T-0003",
+            3,
+            "developer",
+            &format!(
+                "```pm-review-verify-v1\n{{\"version\": 1, \"verifications\": [{{\"id\": \"{machine}\", \"machine_verifiable\": true, \"command\": \"echo hi\", \"expected\": \"hi\", \"before\": \"bye\", \"reason\": \"\"}}]}}\n```\n"
+            ),
+        );
+        let (confirm_role, confirm_id) = if machine_internal { ("additional-reviewer", "X-001") } else { ("code-reviewer", "F-001") };
+        home.round_file("T-0003", 4, confirm_role, &confirmation_block(&[], &[confirm_id]));
+        home.ticket(
+            "T-0003",
+            "claimed",
+            "",
+            &format!(
+                "{}{}```pm-review-confirmation-v1\n{{\"version\": 1, \"round\": 3, \"confirmations\": [{{\"id\": \"{machine}\", \"status\": \"resolved\", \"command\": \"echo hi\", \"observed\": \"hi\"}}]}}\n```\n",
+                disposition_block(1, &[decision("F-001", "accepted")], "code-reviewer"),
+                disposition_block(2, &[decision("X-001", "accepted")], "additional-reviewer"),
+            ),
+        );
+        home.seed_records(
+            r#"{"T-0003": {"count": 1, "sequence": 1, "resolution": null, "records": [{"id": "a", "sequence": 1, "verdict": true}], "rounds": [{"ts": "2026-08-01T01:00:01+00:00", "id": "a", "sequence": 1, "started_at": "s", "target_rev": null, "verdict": 1, "must_fix": 1, "suggestions": null}]}}"#,
+        );
+        let args = AdditionalReviewArgs { resolve_review: some("T-0003"), pm_verified: true, ..base_args() };
+        let ran = home.run(&args, vec![]);
+        assert_eq!(ran.launches, 0, "처분 선언은 리뷰어를 띄우지 않는다");
+        let resolution = home.entry_field("T-0003", "resolution");
+        if machine_internal {
+            assert_eq!(ran.exit(), Exit::Rejected, "{}", ran.err);
+            assert!(ran.err.contains("additional-reviewer 채널의 기계 확인"), "{}", ran.err);
+            assert!(!ran.err.contains("code-reviewer 채널의 기계 확인"), "{}", ran.err);
+            assert_eq!(resolution, Some(pm_pycompat::pyjson::JValue::Null));
+        } else {
+            assert_eq!(ran.exit(), Exit::Success, "{}", ran.err);
+            assert_eq!(resolution.and_then(|r| r.get("kind").and_then(|k| k.as_str().map(str::to_string))).as_deref(), Some("pm-verified"));
+        }
+    }
+}
+
 
 fn confirmation_block(findings: &[String], confirmed: &[&str]) -> String {
     let rows: Vec<String> = confirmed.iter().map(|id| format!(r#"{{"id": "{id}", "status": "resolved", "evidence": "재검토 결과 해소 확인"}}"#)).collect();

@@ -431,6 +431,17 @@ pub fn render_ticket_growth_section_form(
 mod tests {
     use super::*;
 
+    /// developer 라운드에 verify 울타리가 있는데 읽지 못하면(자리표시자 그대로 편집 중) 산출 없음이 아니다(Python
+    /// `test_pm_review_verify.py::test_pending_placeholder_verify_block_is_not_a_valid_edit`).
+    #[test]
+    fn pending_placeholder_verify_block_is_not_a_valid_edit() {
+        let broken = format!(
+            "## 변경 파일\n- `x`: y\n\n## 신규 테스트\n- 1\n\n## 회귀\n- 커맨드: `x`\n- 결과: ok\n\n## DoD evidence\n- x\n\n## 민감도\n- x\n\n```{}\nnot json\n```\n",
+            crate::review::PM_REVIEW_VERIFY_BLOCK
+        );
+        assert_eq!(ticket_round_body_is_pending("developer", &broken), Ok(false));
+    }
+
     const HEADER_DEV: &str = "## 구현 보충 (developer · 2026-12-01)\n\n";
     /// 설계 근거를 푼 명세(설계 완료 선언과 설계 절).
     const DESIGN_DONE_TICKET: &str = "---\nid: T-XXXX\ndesign: done\n---\n## 설계\n- **경계 실측**: 기계 테스트 픽스처\n- **불변식**: 이 파일의 기준 밖\n- **표면 상한**: 픽스처 1건\n- **테스트 전략**: 정상·실패 경로\n\n";
@@ -527,6 +538,33 @@ mod tests {
         let text = format!("## 리뷰 (code-reviewer · 2026-12-01)\n\n{body}");
         assert_eq!(text_is_pending("code-reviewer", &text), Ok(true));
         assert_eq!(text_is_pending("code-reviewer", &text.replace("\"id\":\"F-004\"", "\"id\":\"F-005\",\"x\":1")), Ok(false));
+    }
+
+    /// Python `test_ticket_rounds.py` 의 헤더 변형 셋 — 날짜만 다른 헤더·사람이 고른 헤더 라벨은 여전히 빈 양식이고, 날짜가 빠진 헤더는
+    /// 라운드 헤더가 아니라 빈 양식이라 단정하지 않는다(`test_seed_with_only_a_different_header_date_is_still_pending`,
+    /// `test_a_seed_with_a_custom_header_label_is_still_pending`, `test_a_header_that_lost_its_date_is_not_pending`).
+    #[test]
+    fn header_date_and_label_do_not_decide_pending_but_a_dateless_header_does() {
+        let body = render_developer_round_form_body(&[], None);
+        assert_eq!(text_is_pending("developer", &format!("## 구현 보충 (developer · 2030-12-31)\n\n{body}")), Ok(true));
+        assert_eq!(text_is_pending("developer", &format!("## 구현 보충(2차) (developer · 2026-01-02)\n\n{body}")), Ok(true));
+        assert_eq!(text_is_pending("developer", &format!("## 구현 보충\n\n{body}")), Ok(false));
+    }
+
+    /// Python `test_filling_the_confirmation_status_ends_pending`·`test_a_round_whose_review_block_is_broken_is_not_pending` — 리뷰 빈
+    /// 양식은 ID 만 자유롭다. 확인 상태 값을 채우면 산출이고, 블록을 읽지 못하면 빈 양식이라 단정하지 않는다.
+    #[test]
+    fn filled_confirmation_or_broken_review_block_is_not_pending() {
+        let ids = vec!["F-001".to_string()];
+        let body = render_review_round_form_body("code-reviewer", &ids, Some("F-002")).unwrap();
+        let text = format!("## 리뷰 (code-reviewer · 2026-12-01)\n\n{body}");
+        assert_eq!(text_is_pending("code-reviewer", &text), Ok(true));
+        let filled = text.replace("<resolved|unresolved|regressed>", "resolved");
+        assert_ne!(filled, text);
+        assert_eq!(text_is_pending("code-reviewer", &filled), Ok(false));
+        let broken = text.replace("\"confirmations\"", "\"confirmations");
+        assert_ne!(broken, text);
+        assert_eq!(text_is_pending("code-reviewer", &broken), Ok(false));
     }
 
     #[test]

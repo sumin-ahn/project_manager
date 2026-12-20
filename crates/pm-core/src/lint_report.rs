@@ -117,3 +117,15 @@ pub fn refresh_count_line(count: usize) -> Option<String> {
     (count > 0).then(|| format!("⚠️  {count} lint issue(s) — run `board.py lint` for detail"))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// render-leak 은 권고 종류 밖이라 `lint --blocking` 을 막는다(Python `test_pm_render.py::test_render_leak_not_advisory_is_blocking`).
+    #[test]
+    fn render_leak_not_advisory_is_blocking() {
+        assert!(!is_advisory("render-leak"));
+        assert!(ADVISORY_LINT_KINDS.iter().all(|kind| is_advisory(kind)));
+    }
+}

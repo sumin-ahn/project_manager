@@ -951,6 +951,30 @@ pub fn validate_reasoning(
 mod tests {
     use super::*;
 
+    /// 하네스 CLI 에 넘기는 실행 인자(위임·추가 리뷰어의 claude·codex·opencode 조립, 모델 목록 조회 명령, opencode 첨부 안내)에는 여러 줄
+    /// 값이 없다. Windows `.cmd` 는 cmd.exe 가 인자를 해석해 첫 줄 뒤를 조용히 버린다. 프롬프트는 표준 입력이나 `--file` 이다(Python
+    /// `test_pm_relay_opencode.py::test_engine_spawn_argv_carries_no_multiline_value` 의 엔진 몫. relay 드라이버 셋은 7단계 U5 A 가정으로 옮기지
+    /// 않았다).
+    #[test]
+    fn engine_spawn_argv_carries_no_multiline_value() {
+        let mut argvs: Vec<Vec<String>> = MODEL_SOURCE
+            .iter()
+            .filter_map(|(_, source)| match source.kind {
+                ModelSourceKind::Live { command, .. } => Some(strings(command)),
+                ModelSourceKind::Alias(_) => None,
+            })
+            .collect();
+        assert!(!argvs.is_empty(), "조회 명령이 있는 모델 원천");
+        for role in pm_core::delegate_run_rules::WRITE_ROLES.iter().chain(pm_core::delegate_run_rules::READ_ROLES.iter()) {
+            argvs.push(build_claude_argv("sonnet", Some("high"), role, None).unwrap());
+            argvs.push(build_codex_argv("gpt-6", Some("high"), role, Some("/tmp/work"), None).unwrap());
+            argvs.push(build_opencode_argv("ollama/m", Some("high"), role, "/tmp/work/prompt.md").unwrap());
+        }
+        let multiline: Vec<(&Vec<String>, &String)> =
+            argvs.iter().flat_map(|argv| argv.iter().map(move |part| (argv, part))).filter(|(_, part)| part.contains('\n') || part.contains('\r')).collect();
+        assert!(multiline.is_empty(), "{multiline:?}");
+    }
+
     /// D6: JSON 글 안의 U+2028·U+0085 는 줄을 나누지 않는다(Python `splitlines` 는 나눠 이벤트를 잃는다).
     #[test]
     fn u2028_inside_reply_keeps_the_event() {

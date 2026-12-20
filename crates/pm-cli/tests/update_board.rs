@@ -45,3 +45,20 @@ fn board_separated_home_gets_ticket_template_in_board() {
     assert_eq!(preview.code, 0, "{}", preview.err);
     assert!(!preview.out.contains("tickets/_template.md") && !preview.out.contains(BOARD_TEMPLATE), "{}", preview.out);
 }
+
+/// Python `test_pm_update.py::test_dry_run_legacy_ships_wiki_template`·`test_plan_writes_template_to_wiki_when_legacy` — `board/tickets` 폴더가
+/// 없는 홈(board 를 나누지 않은 홈, `board/` 만 있어도 같다)의 갱신 계획은 티켓 틀을 `wiki/tickets/_template.md` 로 내고 board 자리로 옮기지
+/// 않는다.
+#[test]
+fn non_separated_home_keeps_ticket_template_in_wiki() {
+    for (tag, bare_board) in [("update-wiki", false), ("update-wiki-bare-board", true)] {
+        let home = UpdateHome::new(tag, CONF);
+        if bare_board {
+            std::fs::create_dir_all(home.path(".project_manager/board")).unwrap();
+        }
+        let preview = home.pm(&["update", "--finish", "--dry-run"]);
+        assert_eq!(preview.code, 0, "{tag}: {}", preview.err);
+        assert!(preview.out.contains(&format!("  [new] {WIKI_TEMPLATE}\n")), "{tag}: {}", preview.out);
+        assert!(!preview.out.contains(BOARD_TEMPLATE), "{tag}: {}", preview.out);
+    }
+}

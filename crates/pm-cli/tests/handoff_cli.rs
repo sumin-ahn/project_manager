@@ -1233,3 +1233,57 @@ fn readonly_pm_state_is_replaced_keeping_mode() {
     assert_eq!(std::fs::metadata(h.path(STATE)).unwrap().permissions().mode() & 0o7777, 0o444);
     assert_eq!(h.read(LOG), C02_LOG);
 }
+
+/// 실제 실행 파일로 `bootstrap --task t1`(세션 기록을 먼저 남긴다 — 진입 훅이 하는 일).
+fn bootstrap_task(h: &H, session: &str) -> Run {
+    let home = pm_infra::paths::home_at(h.root(), None, None).unwrap();
+    pm_infra::task_store::record_task_session_claim(&home, TASK, session).unwrap();
+    h.s.pm(&["bootstrap", "--task", TASK])
+}
+
+/// Python `test_task_cycle_e2e.py::test_task_cycle_create_incorporate_work_handoff_resume` — 한 task 의 진입·성장·작업·인계·재개를
+/// 한 흐름으로: 슬롯 둘을 쥔 task 의 진입은 둘을 전수 검증하고 기록과 실제가 맞다, 한 슬롯에서 커밋한 뒤 인계는 바뀐 슬롯만 검증하고
+/// 바뀌지 않은 슬롯은 건너뛴 까닭을 말하며 두 슬롯의 git 상태를 다시 기록하고 task 기록을 닫는다, 다음 진입은 닫힌 기록의 재개이고
+/// 기록과 실제가 맞으며(어긋남 오탐 없음) 강제 인계 안내가 없다.
+#[test]
+fn task_cycle_enter_grow_work_handoff_resume() {
+    let h = H::new("ho-cycle");
+    // 고정 장치의 claim 티켓은 본문이 짧아 막는 lint 로 진입이 1 이 된다 — 이 흐름은 표준 절을 채운 board 로 본다.
+    let board = h.s.board();
+    for (id, owner) in [("T-0002", "u/t1"), ("T-0004", "u/t1"), ("T-0003", "u/other")] {
+        h.write(
+            &format!(".project_manager/board/tickets/claimed/{id}-x.md"),
+            &format!("---\nid: {id}\ntitle: x\nstatus: claimed\nclaimed_by: {owner}\n---\n\n# {id} — x\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n"),
+        );
+    }
+    h.s.git(&board, &["commit", "-qam", "filled"]);
+    h.s.git(&board, &["push", "-q"]);
+    h.commit();
+    let second = h.second_slot();
+    let enter = bootstrap_task(&h, "s-e2e");
+    assert_eq!(enter.code, 0, "{}{}", enter.out, enter.err);
+    assert!(enter.out.contains("보유 2 — 전수 검증") && enter.out.contains("work/code_1") && enter.out.contains("work/code_2"), "{}", enter.out);
+    assert!(enter.out.contains("기록↔live ✓") && !enter.out.contains("diverged"), "{}", enter.out);
+    h.commit_files(&h.slot(), &["work.txt"]);
+    let head_after = h.s.git(&h.slot(), &["rev-parse", "HEAD"]).trim().to_string();
+    let handoff = h.ok(&REAL);
+    assert!(handoff.out.contains("  · work/code_1 검증:") && !handoff.out.contains("  · work/code_2 검증:"), "{}", handoff.out);
+    assert!(handoff.out.contains("work/code_2 — 변경 흔적 없음"), "{}", handoff.out);
+    assert!(handoff.out.contains(&format!("--task {TASK}")), "{}", handoff.out);
+    let leases = loads(&h.read(LEASES)).unwrap();
+    let rows = leases.get("leases").and_then(|value| match value { JValue::Arr(items) => Some(items), _ => None }).unwrap();
+    let head_of = |slot: &str| -> Option<String> {
+        let row = rows.iter().find(|row| row.get("slot").and_then(JValue::as_str) == Some(slot))?;
+        row.get("git")?.get("head").and_then(JValue::as_str).map(str::to_string)
+    };
+    assert_eq!(head_of(SLOT).as_deref(), Some(head_after.as_str()));
+    assert_eq!(head_of("work/code_2"), Some(h.s.git(&second, &["rev-parse", "HEAD"]).trim().to_string()));
+    let task_row = leases.get("tasks").and_then(|value| match value { JValue::Arr(items) => Some(items), _ => None }).unwrap().iter().find(|row| row.get("name").and_then(JValue::as_str) == Some(TASK)).unwrap();
+    // 열림은 `session` 에서 나온다(빈 값 = 닫힘) — 닫히지 않으면 다음 진입이 거절된다.
+    assert!(task_row.get("session").and_then(JValue::as_str).unwrap_or("").is_empty(), "{task_row:?}");
+    h.commit();
+    let resume = bootstrap_task(&h, "s-e2e");
+    assert_eq!(resume.code, 0, "{}{}", resume.out, resume.err);
+    assert!(resume.out.contains("보유 2 — 전수 검증") && resume.out.contains("기록↔live ✓"), "{}", resume.out);
+    assert!(resume.out.contains("재개(resume)") && !resume.out.contains("diverged") && !resume.out.contains("[강제 인계]"), "{}", resume.out);
+}

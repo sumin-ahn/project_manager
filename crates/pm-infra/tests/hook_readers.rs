@@ -213,6 +213,41 @@ fn boundary_search_stops_after_the_tail_window_once_usage_is_found() {
     assert_eq!(claude_transcript_reading(&path).unwrap().boundary, Some("b-near".into()));
 }
 
+/// 24 MiB 기록에서도 끝에서 (끝부분 범위 + 읽기 단위 2개) 밖은 읽지 않는다(Python
+/// `test_claude_ctx_guard.py::test_transcript_reading_touches_only_the_tail`). 그 밖 바로 앞에 uuid 없는 압축 경계 줄(읽으면 오류)을
+/// 두어 읽은 범위를 결과로 드러낸다. 같은 줄을 끝부분 범위 가운데 두면 오류가 나는 것으로 탐침이 살아 있음을 함께 본다.
+#[test]
+fn transcript_reading_touches_only_the_tail() {
+    const FILE_BYTES: usize = 24 * 1024 * 1024;
+    let tail_bytes = TAIL_WINDOW_BYTES + 2 * READ_CHUNK_BYTES;
+    let scratch = Scratch::new();
+    let filler_line = format!("{{\"type\":\"user\",\"pad\":\"{}\"}}\n", "z".repeat(1000));
+    let last = format!("{}\n", usage("120000", "m-large"));
+    let bad = r#"{"type":"system","subtype":"compact_boundary"}"#.to_string() + "\n";
+    let fill = |bytes: usize| -> String {
+        let mut text = filler_line.repeat(bytes / filler_line.len());
+        let rest = bytes - text.len();
+        if rest > 0 {
+            // 남는 길이는 짧은 줄 하나로 채운다(`{}` 와 줄바꿈 3바이트 이상).
+            text.push_str(&format!("{{{}}}\n", " ".repeat(rest.saturating_sub(3))));
+        }
+        text
+    };
+    let tail = fill(tail_bytes - last.len()) + &last;
+    assert_eq!(tail.len(), tail_bytes);
+    let head = fill(FILE_BYTES - tail_bytes - bad.len()) + &bad;
+    let path = scratch.write("large.jsonl", &(head + &tail));
+    assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, FILE_BYTES);
+    let reading = claude_transcript_reading(&path).expect("끝부분 밖의 깨진 경계 줄은 읽지 않는다");
+    assert_eq!(reading, TranscriptReading { tokens: 120_000, model: Some("m-large".into()), boundary: None });
+    // 탐침 확인: 같은 줄이 끝부분 범위의 가운데 있으면 읽혀서 오류다.
+    let half = TAIL_WINDOW_BYTES / 2;
+    let inside = fill(FILE_BYTES - half - bad.len()) + &bad + &fill(half - last.len()) + &last;
+    let path = scratch.write("inside.jsonl", &inside);
+    let error = claude_transcript_reading(&path).expect_err("범위 안의 uuid 없는 경계는 오류");
+    assert_eq!(error.kind, "ValueError");
+}
+
 #[test]
 fn bool_float_and_negative_token_values_sum_like_python() {
     let scratch = Scratch::new();

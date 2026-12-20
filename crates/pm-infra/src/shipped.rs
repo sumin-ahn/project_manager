@@ -503,6 +503,37 @@ mod tests {
         }
     }
 
+    /// 판마다 manifest 가 등록한 경로(`@source` 없는 항목은 그 경로, 이 판 안을 원본으로 삼는 `@source` 항목은 그 원본)는 그 판이 실제로
+    /// 넣었다 — 등록만 되고 출하되지 않은 경로가 없다(Python `test_manifest_shipped_paths.py::test_variant_manifest_registers_only_shipped_paths`).
+    /// 엔진 사본 경로는 실행 파일이 대신하므로 뺀다. 판 안 원본 항목이 하나도 없으면 이 갈래가 아무것도 보지 않으므로 그것도 실패다.
+    #[test]
+    fn variant_manifest_registers_only_shipped_paths() {
+        for dir in registered_template_dirs() {
+            let rels = template_rels(dir);
+            let in_tree = format!("{TEMPLATES_DIR}/{dir}/");
+            let mut in_tree_sources = 0;
+            let mut missing = Vec::new();
+            for entry in template_manifest(dir).unwrap() {
+                let path = match &entry.source_rel {
+                    None if is_engine_copy(&entry.path) => continue,
+                    None => entry.path.replace('\\', "/"),
+                    Some(source) => match source.replace('\\', "/").strip_prefix(&in_tree) {
+                        Some(rel) => {
+                            in_tree_sources += 1;
+                            rel.to_string()
+                        }
+                        None => continue,
+                    },
+                };
+                if !rels.iter().any(|rel| is_under(rel, path.trim_end_matches('/'))) {
+                    missing.push(path);
+                }
+            }
+            assert!(missing.is_empty(), "{dir}: 등록만 되고 넣지 않은 경로 {missing:?}");
+            assert!(in_tree_sources > 0, "{dir}: 판 안 원본 항목이 없다");
+        }
+    }
+
     fn entry_prefix(template_dir: &str) -> &'static str {
         SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR.iter().find(|(dir, _)| *dir == template_dir).unwrap().1
     }

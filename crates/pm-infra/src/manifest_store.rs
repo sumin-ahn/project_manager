@@ -265,6 +265,20 @@ mod tests {
     use crate::git::scripted::{ok, ScriptedGit};
     use pm_pycompat::pyfmt::py_strip;
 
+    /// board 를 나눈 홈은 `.project_manager/board/tickets` 폴더가 있는 홈이다. 폴더가 없거나 `board/` 만 있으면 나누지 않은 홈이다(Python
+    /// `test_is_board_separated_false_when_no_board_dir`, `test_is_board_separated_true_when_board_tickets_dir`,
+    /// `test_is_board_separated_ignores_bare_board_without_tickets`).
+    #[test]
+    fn is_board_separated_needs_the_tickets_folder() {
+        let dir = crate::tempdir::TempDir::new();
+        let root = dir.path();
+        assert!(!is_board_separated(root).unwrap());
+        std::fs::create_dir_all(root.join(".project_manager").join("board")).unwrap();
+        assert!(!is_board_separated(root).unwrap());
+        std::fs::create_dir_all(root.join(".project_manager").join("board").join("tickets")).unwrap();
+        assert!(is_board_separated(root).unwrap());
+    }
+
     /// Python `_iter_files(root, rel)`: git 이 열거하는 항목이면 합집합 열거를 먼저 받는다(부르는 쪽 `engine_tool_paths` 와 같은 차례).
     fn files(kit: &Kit, git: &dyn GitRunner, root: &Path, rel: &str) -> Result<Vec<String>, ShippingError> {
         let listed = if listed_by_git(root, rel).unwrap() {
@@ -284,6 +298,27 @@ mod tests {
         match result {
             Err(ShippingError::Finding(text)) => text,
             other => panic!("출하 0건 finding 이 아님: {other:?}"),
+        }
+    }
+
+    /// Python `test_pm_update.py::test_shipping_inventory_guard_covers_both_silent_repo_files_shapes` — git 저장소 원본에서 출하 항목
+    /// 자리가 빈 폴더이거나 아예 없으면 둘 다 그 항목의 출하 목록 판정이 출하 0건 finding 으로 멈추고, 경고 줄 없이 그 판정 하나로
+    /// 끝난다(Python 시험처럼 항목 몫 판정 `shipping_inventory` 를 바로 부른다).
+    #[test]
+    fn empty_or_absent_subtree_is_an_empty_inventory_finding() {
+        for empty_dir in [true, false] {
+            let kit = Kit::new();
+            if empty_dir {
+                std::fs::create_dir_all(kit.root().join("ship")).unwrap();
+            }
+            let git = kit.git();
+            let listed = ShippingListing::enumerate(&git, kit.root(), &["ship".to_string()]).unwrap();
+            let text = match shipping_inventory(&git, kit.root(), "ship", &listed, &kit.out) {
+                Err(ShippingError::Finding(text)) => text,
+                other => panic!("{empty_dir}: 출하 0건 finding 이 아님: {other:?}"),
+            };
+            assert!(text.contains("pm-update 출하 인벤토리가 0건임") && text.contains("subtree='ship'"), "{empty_dir}: {text}");
+            assert_eq!(kit.stderr(), "", "{empty_dir}");
         }
     }
 

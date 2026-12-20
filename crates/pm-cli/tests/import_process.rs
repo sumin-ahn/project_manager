@@ -187,6 +187,25 @@ fn new_codex_and_opencode_homes() {
     assert_eq!(calls.iter().filter(|call| *call == "codex app-server --stdio").count(), 1, "{calls:?}");
 }
 
+/// Python `test_fresh_adopter_runtime_smoke.py::test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card` — codex 로 설치한 새 홈은
+/// 위임 역할 TOML 넷에 자리 표시가 남지 않고 PM 카드(pm.toml)가 없으며(PM 은 메인 세션), 막는 lint 가 깨끗하다. 트리·신뢰 안내는
+/// `new_codex_and_opencode_homes`, 부트스트랩 카드의 codex 절은 `pm-core` `bootstrap_card` 시험이 본다.
+#[test]
+fn fresh_codex_home_lints_clean() {
+    let lab = Lab::new("imp-codex-lint");
+    let home = lab.installed("codex", "codex", &[]);
+    for name in ["architect", "code-reviewer", "developer", "researcher"] {
+        let text = read(&home, &format!(".codex/agents/{name}.toml"));
+        assert!(!text.contains("{{"), "{name}: {text}");
+    }
+    assert!(!rel(&home, ".codex/agents/pm.toml").exists());
+    for relpath in [".codex/config.toml", ".codex/hooks.json", ".gitignore"] {
+        assert!(rel(&home, relpath).is_file(), "{relpath}");
+    }
+    let lint = lab.pm(&home, &["board", "lint", "--blocking"]);
+    assert_eq!(lint.code, 0, "{}\n{}", lint.out, lint.err);
+}
+
 /// `all` 과 조합: 어댑터 셋, 공유 `AGENTS.md` 는 중립 원본과 두 표기, 공유 wiki 표기, 카드, 다시 열기 알림 한 번, manifest 는 고른 판의
 /// 합집합, 그 뒤 갱신은 조용함. Python `test_fresh_adopter_all_installs_every_registered_harness_adapter`,
 /// `test_fresh_adopter_all_folds_shared_agents_entry_to_neutral_source`, `test_harness_combination_is_order_independent_and_duplicate_safe`,
@@ -611,6 +630,61 @@ fn into_place_conflicts_are_refused_before_writing() {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink() && home.join("CLAUDE.md").is_file());
         assert!(run.out.contains(&format!("✓ import 완료: {h}")), "{}", run.out);
     }
+}
+
+/// Python `test_pm_import.py::test_t0956_guided_first_work_folder_then_claim` — `--new` 설치는 자기 행에 git(홈 절대 경로)·base(지금
+/// 브랜치)를 적고, 첫 커밋 뒤 안내한 첫 작업 폴더 명령(`config worktree add <repo> --user-ack <repo>`)이 0 이다. task 를 만들어 그 폴더를
+/// 빌린 뒤 브랜치 없는 폴더라 `new` 는 1 로 멈추며 실행할 `task branch` 명령을 싣고, 그 명령 뒤 new·promote·claim 이 0 이다.
+#[test]
+fn guided_first_work_folder_then_claim() {
+    let lab = Lab::new("imp-guided");
+    let home = lab.installed("adopter", "claude", &[]);
+    let name = home.file_name().unwrap().to_string_lossy().into_owned();
+    let branch = common::git(&lab.tmp, &home, &["symbolic-ref", "--short", "HEAD"]).trim().to_string();
+    common::git(&lab.tmp, &home, &["config", "user.email", "t0956@example.invalid"]);
+    common::git(&lab.tmp, &home, &["config", "user.name", "t0956"]);
+    let areas = read(&home, ".project_manager/areas.md");
+    let own: Vec<&str> = areas.lines().filter(|line| line.starts_with(&format!("| {name} |"))).collect();
+    assert_eq!(own.len(), 1, "{areas}");
+    let cells: Vec<&str> = own[0].trim_matches('|').split('|').map(str::trim).collect();
+    let header: Vec<&str> = areas.lines().find(|line| line.starts_with("| repo |")).unwrap().trim_matches('|').split('|').map(str::trim).collect();
+    let cell = |key: &str| cells[header.iter().position(|column| *column == key).unwrap()];
+    assert_eq!((cell("git"), cell("base")), (shown(&home).as_str(), branch.as_str()));
+    let ok = |args: &[&str]| {
+        let run = lab.pm(&home, args);
+        assert_eq!(run.code, 0, "{args:?}\n{}\n{}", run.out, run.err);
+    };
+    ok(&["config", "worktree", "add", &name, "--user-ack", &name]);
+    assert!(home.join("work").join(format!("{name}_1")).is_dir());
+    ok(&["config", "task", "new", "demo"]);
+    ok(&["config", "alloc", &name, "--task", "demo"]);
+    let stopped = lab.pm(&home, &["board", "new", "first ticket", "--task", "demo"]);
+    assert_eq!(stopped.code, 1, "{}\n{}", stopped.out, stopped.err);
+    let fix = format!("task branch demo work/{name}_1 demo --from {branch}");
+    assert!(stopped.err.contains(&fix), "{}", stopped.err);
+    ok(&["config", "task", "branch", "demo", &format!("work/{name}_1"), "demo", "--from", &branch]);
+    ok(&["board", "new", "first ticket", "--task", "demo"]);
+    ok(&["board", "promote", "T-0001"]);
+    ok(&["board", "claim", "T-0001", "--task", "demo"]);
+    let claimed = std::fs::read_dir(rel(&home, ".project_manager/wiki/tickets/claimed")).unwrap();
+    assert!(claimed.flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("T-0001-")));
+}
+
+/// Python `test_pm_import.py::test_into_keeps_the_repository_pre_push_hook` — PM 서명이 없는 pre-push 가 있는 기존 저장소에 `--into` 로
+/// 깔아도 그 훅은 바이트 그대로이고, 덮지 않았다는 한 줄을 알린다.
+#[test]
+fn into_keeps_the_repository_pre_push_hook() {
+    let lab = Lab::new("imp-into-hook");
+    let repo = lab.repo("repo");
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let foreign: &[u8] = b"#!/bin/sh\necho user-pre-push\n";
+    std::fs::write(hooks.join("pre-push"), foreign).unwrap();
+    let run = lab.import(&["--into", &shown(&repo), "--harness", "claude", "--name", "P"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(std::fs::read(hooks.join("pre-push")).unwrap(), foreign);
+    assert!(run.err.contains("이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다"), "{}", run.err);
+    assert!(!run.out.contains("✓ pre-push 훅 설치"), "{}", run.out);
 }
 
 /// 기존 기록의 거절은 쓰기 전: 막는 옛 키(N7), UTF-8 아닌 local.conf, 깨진 설치 기록(설계 8.1 의 3·11). Python 판은 390 파일을 쓴 뒤에

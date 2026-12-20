@@ -163,6 +163,36 @@ fn open_ticket_block_and_claim_are_unaffected() {
     assert!(h.find("T-0001", "blocked").is_some());
 }
 
+/// 두 길(claim 에서 시작, open 에서 시작)의 block·unblock 끝에 open 폴더인데 `claimed_by` 가 남은 티켓이 없다(Python
+/// `test_board_identity.py::test_no_transition_leaves_open_with_claimed_by_residue`).
+#[test]
+fn no_transition_leaves_open_with_claimed_by_residue() {
+    let h = owner_home();
+    seed_with(&h, "T-0001", "open", None, "alice/pm_1", DOD_DONE, &[]);
+    assert_eq!(claim_with_task(&h, "T-0001").code, 0);
+    assert_eq!(h.pm_env(&["block", "T-0001", "--reason", "r"], &[SESSION]).code, 0);
+    assert_eq!(h.pm_env(&["unblock", "T-0001"], &[SESSION]).code, 0);
+    seed_with(&h, "T-0002", "open", None, "alice/pm_1", DOD_DONE, &[]);
+    assert_eq!(h.pm_env(&["block", "T-0002", "--reason", "r"], &[SESSION]).code, 0);
+    assert_eq!(h.pm_env(&["unblock", "T-0002"], &[SESSION]).code, 0);
+    let (claimed, _) = load(&h.at("T-0001", "claimed"));
+    assert_eq!(claimed.get("claimed_by"), Some(&s("alice/pm_1")));
+    assert!(h.find("T-0002", "open").is_some());
+    let mut open_seen = 0;
+    for tid in ["T-0001", "T-0002"] {
+        for status in STATUS_DIRS {
+            if let Some(path) = h.find(tid, status) {
+                let (fm, _) = load(&path);
+                if status == "open" {
+                    open_seen += 1;
+                    assert!(matches!(fm.get("claimed_by"), None | Some(Value::Null)), "{tid} 가 open 인데 claimed_by 가 남았다: {fm:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(open_seen, 1);
+}
+
 #[test]
 fn takeover_releases_a_foreign_claim_and_records_the_reason() {
     let h = owner_home();

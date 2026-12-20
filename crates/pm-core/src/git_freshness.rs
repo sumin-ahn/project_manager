@@ -125,4 +125,18 @@ mod tests {
         assert_eq!(parse_git_ahead_behind("1\t2\n"), Some((1, 2)));
         assert_eq!(parse_git_ahead_behind("x"), None);
     }
+
+    /// 분리된 HEAD 는 앞뒤 수 대신 `detached HEAD` 한 마디다(Python `test_format_freshness_detached`).
+    #[test]
+    fn format_freshness_detached() {
+        let scope = Scope { fetched: true, detached: true, ..Default::default() };
+        assert_eq!(format_freshness(&scope), "detached HEAD");
+    }
+
+    /// behind 경고는 ahead 를 모르면 `ahead 미확인` 을 사유로 적는다(Python `test_behind_warning_ahead_unknown_reason`).
+    #[test]
+    fn behind_warning_ahead_unknown_reason() {
+        let scope = Scope { fetched: true, dirty: Some(false), ahead: None, behind: Some(2), ..Default::default() };
+        assert_eq!(behind_warning(&scope), "⚠ behind 2 — 수동 동기 필요 (ahead 미확인)");
+    }
 }
