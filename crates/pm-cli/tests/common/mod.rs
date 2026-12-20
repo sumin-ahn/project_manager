@@ -80,6 +80,18 @@ pub fn plain_path(p: PathBuf) -> PathBuf {
     }
 }
 
+/// Windows 시험 자식에게 줄 git 폴더 — 받은 git 폴더와 그 위 폴더 가운데 `cmd\git.exe` 를 가진 첫 폴더(Git for Windows 설치 뿌리)의 `cmd`.
+/// `cmd\git.exe` 는 셸·MSYSTEM·git 판과 무관하게 `usr\bin`(sh 가 있는 폴더)을 PATH 앞에 두고 실제 git 을 띄운다. 실제 git 폴더
+/// (`ucrt64\bin` 등)만 PATH 에 두면 로컬 경로 복제가 `cannot find 'sh' in PATH` 로 실패한다.
+pub fn git_cmd_folder(git_folder: &Path) -> PathBuf {
+    for root in git_folder.ancestors() {
+        if root.join("cmd").join("git.exe").is_file() {
+            return root.join("cmd");
+        }
+    }
+    panic!("cmd\\git.exe 를 {} 와 그 위 폴더에서 찾지 못했다(Git for Windows 설치가 아니다)", git_folder.display())
+}
+
 #[derive(Debug)]
 pub struct Run {
     pub code: i32,

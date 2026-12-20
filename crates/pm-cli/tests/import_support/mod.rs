@@ -47,7 +47,7 @@ fn find_git() -> PathBuf {
     panic!("git 이 PATH 에 없다");
 }
 
-/// `dir` 에 git 을 둔다 — Unix 는 실제 git 으로 가는 링크, Windows 는 git 이 든 폴더를 그대로 쓴다(그 폴더를 돌려준다).
+/// `dir` 에 git 을 둔다 — Unix 는 실제 git 으로 가는 링크, Windows 는 설치 뿌리의 `cmd` 폴더를 쓴다(그 폴더를 돌려준다. 실제 git 폴더만 PATH 에 두면 로컬 복제가 sh 를 찾지 못한다).
 fn place_git(dir: &Path) -> PathBuf {
     let git_path = find_git();
     #[cfg(unix)]
@@ -63,7 +63,7 @@ fn place_git(dir: &Path) -> PathBuf {
     #[cfg(not(unix))]
     {
         let _ = dir;
-        git_path.parent().unwrap().to_path_buf()
+        crate::common::git_cmd_folder(git_path.parent().unwrap())
     }
 }
 
