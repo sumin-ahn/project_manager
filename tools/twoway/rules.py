@@ -253,6 +253,9 @@ RULE_ENTRY_SCRIPT_BODY = "진입 스크립트 본문"
 RULE_NO_VERDICT_REASON = "판정 실패 사유"
 # 훅 세트 판정 대상이 두 판에서 다르다(R7-09 다른 동작 D1·D2·D8): Python 은 옛 래퍼·디스패처 진입점을, Rust 는 출하본의 `pm hook` 진입점을 본다.
 RULE_HOOK_JUDGMENT_DIFFERS = "두 판 훅 판정 다름"
+# 다리 클론 단계(R9-02, v2.1.0 까지): 쓰는 Rust `pm update` 는 local.conf 의 v1 전용 키(`runtime.py`·`upstream.*`)를 백업 뒤 지운다. Python
+# 판은 그 줄을 두고 쓴다(`update_outputs`·`update_tree`).
+RULE_BRIDGE_CLONE = "다리 클론 단계"
 RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR, RULE_WINDOWS_OPEN_ERRNO,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
@@ -268,7 +271,7 @@ RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCEND
               RULE_REVISION_RECORD, RULE_DEFERRED_HOOK_CHECK, RULE_UPDATE_LOCKS, RULE_USER_EDIT_BACKUP,
               RULE_SHIPPED_SOURCE_LINE, RULE_BOARD_SPLIT_COPY, RULE_CONF_BACKUP_LINE, RULE_UPDATE_QUERY_ONCE,
               RULE_ENTRY_SCRIPT_BODY,
-              RULE_NO_VERDICT_REASON, RULE_HOOK_JUDGMENT_DIFFERS)
+              RULE_NO_VERDICT_REASON, RULE_HOOK_JUDGMENT_DIFFERS, RULE_BRIDGE_CLONE)
 PARSE_ERROR_EXIT_CODE = 2
 
 _PYTHON_TEXT_OUTPUT_TRANSLATES_NEWLINE = os.name == "nt"
@@ -2717,6 +2720,30 @@ _UPDATE_RECEIPT_RECORD_KEYS = ("schema", "shipped", "instance_owned_templates")
 _UPDATE_BASELINE = ".project_manager/adapter_baseline.json"
 _UPDATE_CONF = ".project_manager/local.conf"
 _UPDATE_ENGINE_COPY = ".project_manager/tools/"
+# 다리 클론 단계(R9-02): v1 전용 local.conf 키, Rust 표준 출력의 클론 줄(지운 키가 모두 v1 전용이고 옮김이 없는 꼴)과 그 백업 자리.
+_BRIDGE_V1_KEYS = ("runtime.py", "upstream.path", "upstream.rev", "upstream.seen_rev")
+_BRIDGE_CONF_LINE_RE = re.compile(r"  \[클론\] local\.conf 지움 ([^\n(]+) \(백업: \.pm_import_backups/\d{4}-\d{2}-\d{2}/\.project_manager/local\.conf(?:\.\d+)?\)\n")
+_BRIDGE_HOOK_LINE = "  [클론] PM 홈 pre-push 훅 다시 씀\n"
+_BRIDGE_CONF_BACKUP_RE = re.compile(r"\.pm_import_backups/\d{4}-\d{2}-\d{2}/\.project_manager/local\.conf(?:\.\d+)?")
+
+
+def _strip_bridge_clone_lines(text: str) -> tuple[str, bool]:
+    """Rust 표준 출력의 클론 단계 local.conf 줄(지운 키가 모두 v1 전용, 옮김 없음)을 지우고, 그 줄이 있었을 때만 같은 출력의 PM 홈 훅
+    다시 씀 줄도 지운다(v1 설치가 둔 홈 훅을 같은 클론 단계가 바꾼다)."""
+    kept, found = [], False
+    for line in text.splitlines(keepends=True):
+        match = _BRIDGE_CONF_LINE_RE.fullmatch(line)
+        if match and all(key in _BRIDGE_V1_KEYS for key in match.group(1).split(", ")):
+            found = True
+            continue
+        kept.append(line)
+    if found:
+        kept = [line for line in kept if line != _BRIDGE_HOOK_LINE]
+    return "".join(kept), found
+
+
+def _v1_key_line(line: str) -> bool:
+    return any(line.startswith(f"{key}=") for key in _BRIDGE_V1_KEYS)
 
 
 def _strip_user_edit_notice(text: str) -> tuple[str, set[str]]:
@@ -2773,7 +2800,8 @@ def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
     누락(<하네스>)` 줄과 뒤따르는 `    → ` 줄을 지우고, Rust 표준 오류에서는 Python 이 덩이를 낸 하네스의 덩이만 지운다(Python 이 내지 않은
     하네스의 Rust 덩이는 차이로 남는다).
     '사용자 수정 백업': Rust 의 N1 묶음과 그 경로의 백업 줄을 지운다(`_strip_user_edit_notice`). '인자 해석 오류 문구': rc 2 의
-    argparse 꼴(`pm_update.py`·`pm-config update`)과 clap 꼴을 같은 자리 표시로."""
+    argparse 꼴(`pm_update.py`·`pm-config update`)과 clap 꼴을 같은 자리 표시로. '다리 클론 단계': Rust 의 클론 단계 local.conf 줄
+    (`_strip_bridge_clone_lines`)."""
     applied: set[str] = set()
     python = _python_line_endings(python, applied)
     python_text, rust_text = _text(python[0]), _text(rust[0])
@@ -2790,6 +2818,9 @@ def update_outputs(returncode: int, python: tuple[bytes, bytes], rust: tuple[byt
     if edited:
         applied.add(RULE_USER_EDIT_BACKUP)
         rust_text = stripped
+    rust_text, cloned = _strip_bridge_clone_lines(rust_text)
+    if cloned:
+        applied.add(RULE_BRIDGE_CLONE)
     python_error, rust_error = _text(python[1]), _text(rust[1])
     python_error, python_harnesses = _strip_hook_entry_blocks(python_error, None)
     if python_harnesses:
@@ -2811,7 +2842,9 @@ def update_tree(python_tree: dict, rust_tree: dict, rust_before: dict, python_st
     `instance_owned_templates` 칸과 Python `adapter_baseline.json` 을 뺀다. '판 기록': Python `local.conf` 의 `upstream.rev`·
     `upstream.seen_rev` 줄을 뺀다. '갱신 잠금·임시 자리': 두 트리의 `update.lock`·`retired-paths.lock`·`install-receipt.lock`·
     `.local/tmp/` 를 뺀다. '사용자 수정 백업': Rust 출력의 N1 경로 백업 줄마다 그 백업 파일이 Python 트리에 없고 실행 직전 dest 와
-    같은 해시일 때만 Rust 트리에서 빼고(`.pm_import_backups/.gitignore` 도)."""
+    같은 해시일 때만 Rust 트리에서 빼고(`.pm_import_backups/.gitignore` 도). '다리 클론 단계': Rust `local.conf` 에 v1 전용 키
+    (`runtime.py`·`upstream.*`) 줄이 없고 Python `local.conf` 에서 그 줄만 뺀 글이 Rust 글과 같을 때만 Python 쪽을 Rust 글로 두고, Python
+    트리에 없는 Rust 트리의 local.conf 백업(`.pm_import_backups/<날짜>/.project_manager/local.conf`)과 그때의 `.gitignore` 를 뺀다."""
     applied: set[str] = set()
 
     def without(tree: dict) -> tuple[dict, dict]:
@@ -2845,6 +2878,18 @@ def update_tree(python_tree: dict, rust_tree: dict, rust_before: dict, python_st
         python_tree[_UPDATE_CONF] = python_conf
         if isinstance(rust_tree.get(_UPDATE_CONF), str):
             rust_tree[_UPDATE_CONF] = rust_conf
+    python_conf_text, rust_conf_text = python_tree.get(_UPDATE_CONF), rust_tree.get(_UPDATE_CONF)
+    if isinstance(python_conf_text, str) and isinstance(rust_conf_text, str):
+        python_lines = python_conf_text.splitlines(keepends=True)
+        if (any(_v1_key_line(line) for line in python_lines) and not any(_v1_key_line(line) for line in rust_conf_text.splitlines())
+                and "".join(line for line in python_lines if not _v1_key_line(line)) == rust_conf_text):
+            applied.add(RULE_BRIDGE_CLONE)
+            python_tree[_UPDATE_CONF] = rust_conf_text
+            backups = [key for key in rust_tree if _BRIDGE_CONF_BACKUP_RE.fullmatch(key) and key not in python_tree]
+            for key in backups:
+                del rust_tree[key]
+            if backups and _BACKUP_IGNORE in rust_tree and _BACKUP_IGNORE not in python_tree:
+                del rust_tree[_BACKUP_IGNORE]
     _, edited = _strip_user_edit_notice(_text(rust_stdout))
     dropped = False
     for match in _BACKUP_LINE_RE.finditer(_text(rust_stdout)):
@@ -2909,6 +2954,24 @@ def update_self_check_cases() -> list:
                      {_UPDATE_CONF: "a=1\nupstream.rev=x\n"}, b"", b"")[:2], ({_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n"})),
         (update_tree({_UPDATE_CONF: "upstream.rev=y\n"}, {_UPDATE_CONF: "upstream.rev=y\n"}, {_UPDATE_CONF: "upstream.rev=x\n"}, b"",
                      b"")[1], {_UPDATE_CONF: "upstream.rev=y\n"}),
+        # 다리 클론 단계: v1 전용 키 줄만 다르면 맞추고 local.conf 백업을 뺀다. 그 밖의 줄이 다르거나 Rust 에 v1 키가 남으면 차이다.
+        (update_tree({_UPDATE_CONF: "a=1\nruntime.py=python3\nupstream.path=/x\n"},
+                     {_UPDATE_CONF: "a=1\n", f".pm_import_backups/2026-12-20/{_UPDATE_CONF}": "h", _BACKUP_IGNORE: "i"}, {}, b"", b""),
+         ({_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n"}, [RULE_BRIDGE_CLONE])),
+        (update_tree({_UPDATE_CONF: "a=1\nruntime.py=python3\n"}, {_UPDATE_CONF: "a=2\n"}, {}, b"", b"")[2], []),
+        (update_tree({_UPDATE_CONF: "a=1\nruntime.py=python3\nupstream.path=/x\n"}, {_UPDATE_CONF: "a=1\nupstream.path=/x\n"}, {}, b"",
+                     b"")[2], []),
+        (update_tree({_UPDATE_CONF: "a=1\n"}, {_UPDATE_CONF: "a=1\n", f".pm_import_backups/2026-12-20/{_UPDATE_CONF}": "h"}, {}, b"",
+                     b"")[1], {_UPDATE_CONF: "a=1\n", f".pm_import_backups/2026-12-20/{_UPDATE_CONF}": "h"}),
+        (update_outputs(0, (b"", b""), ("x\n  [클론] local.conf 지움 runtime.py, upstream.path (백업: .pm_import_backups/2026-12-20/"
+                                        ".project_manager/local.conf)\n  [클론] PM 홈 pre-push 훅 다시 씀\n".encode(), b""))[2:5:2],
+         (b"x\n", [RULE_BRIDGE_CLONE])),
+        # 옮김이 있거나 v1 전용이 아닌 키를 지운 줄, 클론 줄 없는 훅 줄은 남는다.
+        (update_outputs(0, (b"", b""), ("  [클론] local.conf 지움 session (백업: .pm_import_backups/2026-12-20/.project_manager/local.conf)\n"
+                                        .encode(), b""))[4], []),
+        (update_outputs(0, (b"", b""), ("  [클론] local.conf 지움 runtime.py, 옮김 a→b (백업: .pm_import_backups/2026-12-20/"
+                                        ".project_manager/local.conf)\n".encode(), b""))[4], []),
+        (update_outputs(0, (b"", b""), ("  [클론] PM 홈 pre-push 훅 다시 씀\n".encode(), b""))[2], "  [클론] PM 홈 pre-push 훅 다시 씀\n".encode()),
         # 하네스 설정 파일은 두 판이 같은 반영을 쓴다(R7-05) — 다르면 남는다.
         (update_tree({".claude/settings.json": "py"}, {".claude/settings.json": "edit"}, {".claude/settings.json": "edit"},
                      "  ✓ 하네스 설정 반영: .claude/settings.json idleCompaction (없음) → false\n".encode(), b"")[2], []),

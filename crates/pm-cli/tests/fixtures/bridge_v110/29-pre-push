@@ -1,0 +1,410 @@
+#!/bin/sh
+# pm 보호 브랜치 pre-push 가드 — PM 이 보호 브랜치(main 등)에 자율 push 못 하게 +
+# 승인(PM_ALLOW_PROTECTED_PUSH=1)된 protected push 도 릴리즈 라이브 시험 통과 조건(green)을 추가 요구.
+# install_protected_hook() 가 설치. 보호목록 = 같은 디렉토리의 sidecar `protected`(줄당 1브랜치).
+case "$0" in
+    */*) hook_dir=${0%/*} ;;
+    *) hook_dir=. ;;
+esac
+# 저장소 이름 = 훅 폴더의 마지막 이름. Windows 의 git 은 역슬래시 경로인 core.hooksPath 뒤에
+# /pre-push 를 붙여 부르므로 폴더 경로 안의 구분자는 역슬래시다. 두 구분자를 모두 뗀다.
+repo_name=${hook_dir##*/}
+repo_name=${repo_name##*\\}
+protected_file="$hook_dir/protected"
+engine_root_file="$hook_dir/engine-root"
+gate_contract_file="$hook_dir/gate-contract"
+protected_loaded=0
+protected_branches="
+"
+
+# tag/non-branch ref는 이름만으로 비보호임이 확정된다. 보호목록은 첫 branch ref에서만 읽어,
+# 판정에 필요 없는 sidecar 손상이 tag-only push 계약을 막지 않게 한다. branch ref는 목록을
+# 해소하지 못하면 비보호로 추측하지 않고 fail-closed한다.
+pm_load_protected_branches() {
+    if [ ! -f "$protected_file" ]; then
+        echo "[pm 보호 가드] 보호 브랜치 목록을 찾을 수 없어 push 거부: $protected_file" >&2
+        echo "  sidecar를 직접 편집하지 말고 보호목록 설정 후 훅을 재설치하라:" >&2
+        echo "    pm-config repo protected $repo_name <목록>" >&2
+        echo "    pm-update" >&2
+        return 1
+    fi
+    if ! command -v cat >/dev/null 2>&1; then
+        echo "[pm 보호 가드] 보호 브랜치 목록을 읽을 cat 명령을 찾을 수 없어 push 거부." >&2
+        echo "  실행 환경의 PATH를 복구한 뒤 다시 push하라." >&2
+        return 1
+    fi
+
+    # 파일은 cat 한 번으로만 읽고, 종료코드와 그때 얻은 문자열을 같은 복사본의 두 값으로 쓴다.
+    # 명령 치환이 후행 개행을 지우므로 셸 builtin printf가 종단 바이트 하나를 붙여 보존한 뒤
+    # 위치로 제거한다. 이 바이트는 성공 표시가 아니다(cat rc는 $?가 단독 담당) — 파일 내용이
+    # 같은 바이트를 포함해도 마지막에 훅이 붙인 한 바이트만 제거하므로 위조 채널이 없다.
+    protected_snapshot=$(
+        cat "$protected_file"
+        protected_read_rc=$?
+        printf .
+        exit "$protected_read_rc"
+    )
+    protected_read_rc=$?
+    protected_snapshot=${protected_snapshot%.}
+
+    protected_entries=0
+    protected_malformed=0
+    # 정상 sidecar는 각 행(마지막 행 포함)이 개행으로 끝난다. 위 프레이밍 덕분에 명령 치환
+    # 뒤에도 원본의 마지막 개행 유무가 남아 있어, 여러 완성 행 뒤의 마지막 부분행도 잡는다.
+    case "$protected_snapshot" in
+        *"
+") ;;
+        *) protected_malformed=1 ;;
+    esac
+    while IFS= read -r protected_branch; do
+        [ -n "$protected_branch" ] || continue
+        case "$protected_branch" in
+            *[[:space:]]*) protected_malformed=1 ;;
+        esac
+        protected_entries=$((protected_entries + 1))
+        protected_branches="${protected_branches}${protected_branch}
+"
+    done <<PM_PROTECTED_SNAPSHOT
+$protected_snapshot
+PM_PROTECTED_SNAPSHOT
+
+    protected_invalid=0
+    [ "$protected_read_rc" -eq 0 ] || protected_invalid=1
+    [ "$protected_entries" -gt 0 ] || protected_invalid=1
+    [ "$protected_malformed" -eq 0 ] || protected_invalid=1
+    if [ "$protected_invalid" -ne 0 ]; then
+        echo "[pm 보호 가드] 보호 브랜치 목록을 확인할 수 없어 push 거부 — 손상됐거나 훅 재설치 중일 수 있음: $protected_file" >&2
+        echo "  sidecar를 직접 편집하지 말고 보호목록 설정 후 훅을 재설치하라:" >&2
+        echo "    pm-config repo protected $repo_name <목록>" >&2
+        echo "    pm-update" >&2
+        return 1
+    fi
+    protected_loaded=1
+    unset protected_branch protected_entries protected_malformed
+    unset protected_snapshot protected_read_rc protected_invalid
+    return 0
+}
+
+# stdin(<localref> <localsha> <remoteref> <remotesha> 줄들)의 각 push ref 를 순회한다. pre-push 는
+# push 전체에 한 번 실행(all-or-nothing) — 보호 ref 를 *전부* 검증하고, 하나라도 실패하면(하드 차단
+# or 라이브 시험 통과 조건 미충족) exit 1 로 push 전체를 거부한다(한 push 에 보호 ref 여러 개면 각 ref 의
+# localsha 로 각각 검사·미검증 ref 가 green ref 에 편승해 올라가는 것 차단). board.py/인터프리터는
+# 첫 통과 조건 검증 때 1회 지연 해소한다. stdin 은 파이프 아닌 fd0 직독이라 루프가 현재 셸에서 돌아
+# exit·변수 누적이 훅 전체에 반영된다(서브셸 아님).
+board=""
+py=""
+python_floor=""
+found_versions=""
+resolved=0
+self_tested_shas=""
+
+# 채택자 명령을 실행할 때 제거할 repository-local Git 환경은 현재 Git 자체에서 유도한다.
+# rev-parse가 고장난/구형 Git에서도 훅 자체가 죽지 않도록, 대체 목록은 이 기능 도입 당시 훅이
+# 명시적으로 지우던 보수적 7개 목록을 유지한다. 정상 경로 목록을 코드에 복제하지 않는다.
+pm_unset_git_local_env() {
+    _pm_git_local_env=$(git rev-parse --local-env-vars 2>/dev/null)
+    _pm_git_local_env_rc=$?
+    if [ "$_pm_git_local_env_rc" -ne 0 ] || [ -z "$_pm_git_local_env" ]; then
+        _pm_git_local_env="GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES"
+    fi
+    unset $_pm_git_local_env
+    unset _pm_git_local_env _pm_git_local_env_rc
+}
+
+# PM 홈 엔진(board.py)과 인터프리터를 1회 지연 해소한다 — release 의 라이브 시험 확인과 self-test 의
+# 검증 판정이 같은 코드를 쓴다. board.py 는 **PM 홈 엔진**에 있다 — 슬롯 worktree(회사/family
+# checkout)엔 PM 엔진 파일이 없으므로(회사 repo 무영향), 설치자가 훅 옆에 쓴 sidecar
+# `engine-root`(PM 홈 REPO 절대경로 1줄)에서 board.py 를 해소한다. live-test.json·regression.json 도
+# 그 PM 홈 .local 소유라 기록 위치와 일치. 인터프리터는 실행검증 대체 순서(python3->python->py·
+# WindowsApps 가짜 shim 회피) + Python 3.11 하한 검증(pm_engine.MIN_PYTHON).
+# 해소하지 못하면 1 을 돌려준다 — 호출부가 사유(pm_engine_unresolved_reason)와 함께 fail-closed 거부한다.
+pm_resolve_engine() {
+    [ "$resolved" = "1" ] && return 0
+    engine_root=""
+    [ -f "$engine_root_file" ] && IFS= read -r engine_root < "$engine_root_file"
+    if [ -n "$engine_root" ] && [ -f "$engine_root/.project_manager/tools/board.py" ]; then
+        board="$engine_root/.project_manager/tools/board.py"
+    fi
+    if [ -n "$engine_root" ] && [ -f "$engine_root/.project_manager/tools/python_floor.py" ]; then
+        python_floor="$engine_root/.project_manager/tools/python_floor.py"
+    fi
+    for _cand in python3 python py; do
+        if command -v "$_cand" >/dev/null 2>&1 &&
+                "$_cand" --version >/dev/null 2>&1 &&
+                [ -n "$python_floor" ]; then
+            probe_output=$("$_cand" "$python_floor" 2>&1)
+            probe_rc=$?
+            case "$probe_output" in
+                Python*) probe_version=${probe_output#Python } ;;
+                *) probe_version="확인 실패" ;;
+            esac
+            [ -z "$found_versions" ] || found_versions="$found_versions, "
+            found_versions="${found_versions}${_cand}=${probe_version}"
+            if [ "$probe_rc" -eq 0 ]; then
+                py="$_cand"
+                break
+            fi
+        fi
+    done
+    if [ -z "$board" ] || [ -z "$py" ]; then
+        return 1
+    fi
+    resolved=1
+    return 0
+}
+
+pm_engine_unresolved_reason() {
+    if [ -z "$board" ]; then
+        echo "  PM 엔진 board.py 를 못 찾았다 (engine-root sidecar='${engine_root}')." >&2
+    elif [ -z "$python_floor" ]; then
+        echo "  Python 하한 probe를 못 찾았다 (engine-root sidecar='${engine_root}')." >&2
+    else
+        echo "  Python 3.11+ 필요, 발견: ${found_versions:-없음}." >&2
+    fi
+}
+
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    case "$remote_ref" in
+        refs/heads/*) branch=${remote_ref#refs/heads/} ;;
+        *) continue ;;
+    esac
+
+    if [ "$protected_loaded" != "1" ]; then
+        pm_load_protected_branches || exit 1
+    fi
+
+    # 이 ref 가 첫 branch ref 시점에 읽어 둔 sidecar 보호목록에 있나?
+    is_protected=0
+    case "$protected_branches" in
+        *"
+$branch
+"*) is_protected=1 ;;
+    esac
+    [ "$is_protected" = "1" ] || continue   # 비보호 ref(feature)·tag → 이 ref 통과·다음 ref.
+
+    # 보호 ref — 승인(PM_ALLOW_PROTECTED_PUSH=1) 없으면 하드 차단 (즉시 push 전체 거부).
+    if [ "$PM_ALLOW_PROTECTED_PUSH" != "1" ]; then
+        echo "[pm 보호 가드] 보호 브랜치 '$branch' 로의 push 거부." >&2
+        echo "  PM 은 보호 브랜치에 자율 commit/push 하지 않는다 — feature 브랜치로 작업하고" >&2
+        echo "  main 갱신은 사용자에게 맡긴다(PR/머지). 사용자 명시 OK 면:" >&2
+        echo "    PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+        exit 1
+    fi
+
+    # 승인됨(PM_ALLOW=1) — repo 구성별 증거 계약. mode sidecar 부재/미해소는 추측 없이 거부한다.
+    gate_mode=""
+    if [ -f "$gate_contract_file" ]; then
+        IFS= read -r gate_mode < "$gate_contract_file"
+    fi
+    case "$gate_mode" in
+        release)
+            # PM_SKIP_LIVE_TEST는 framework release live-test만 생략한다. adopter self-test에는
+            # 적용하지 않아 skip 상시화가 자기 검증까지 무력화하지 않게 한다.
+            if [ "$PM_SKIP_LIVE_TEST" = "1" ]; then
+                # 우회 사유는 **라이브 시험 쪽 사정**(오프라인·라이브 무관 변경·긴급 hotfix)이다. 미해소
+                # must-fix 는 다른 사정이라 이 우회의 대상이 아니다. live-test 마지막 reason 은 green
+                # 뒤 새 반려를 못 보므로, 기록 writer가 매 변경에 원자 갱신하는 현행 남은 must-fix 표시만
+                # 읽는다. Python 해소는 불요지만 `clear` 정확 한 줄 외에는 전부 fail-closed다.
+                mf_engine_root=""
+                [ -f "$engine_root_file" ] && IFS= read -r mf_engine_root < "$engine_root_file"
+                mf_flag="$mf_engine_root/.project_manager/.local/release-must-fix"
+                mf_state=""
+                mf_extra=""
+                mf_read_rc=1
+                mf_extra_rc=1
+                if [ -n "$mf_engine_root" ] && [ -f "$mf_flag" ]; then
+                    {
+                        IFS= read -r mf_state
+                        mf_read_rc=$?
+                        IFS= read -r mf_extra
+                        mf_extra_rc=$?
+                    } < "$mf_flag"
+                fi
+                if [ "$mf_read_rc" -ne 0 ] || [ "$mf_extra_rc" -eq 0 ] || [ -n "$mf_extra" ]; then
+                    echo "[pm 라이브 시험 통과 조건] 보호 브랜치 '$branch' push 거부 — 남은 must-fix 판정 표시를 읽을 수 없음." >&2
+                    echo "  PM_SKIP_LIVE_TEST 는 남은 must-fix 가 없다는 현행 표시(clear)가 명확할 때만 허용된다 — 부재·손상·판독 실패는 fail-closed." >&2
+                    echo "  기록/환경을 복구하고 표시를 다시 생성하라:" >&2
+                    echo "    board.py live-test record" >&2
+                    exit 1
+                fi
+                case "$mf_state" in
+                    clear) continue ;;
+                    blocked)
+                        echo "[pm 라이브 시험 통과 조건] 보호 브랜치 '$branch' push 거부 — 남은 must-fix 있음." >&2
+                        echo "  PM_SKIP_LIVE_TEST 는 라이브 시험을 건너뛰는 우회이고 이 차단은 남은 must-fix 때문이다 — 우회 대상이 아니다." >&2
+                        echo "  현재 티켓 fix의 기계 확인 증거로 리뷰 집계 티켓마다 처분을 선언한 뒤 다시 기록하라:" >&2
+                        echo "    additional_reviewer.py --resolve-review <T-NNNN> --pm-verified" >&2
+                        echo "    board.py live-test record" >&2
+                        exit 1
+                        ;;
+                    *)
+                        echo "[pm 라이브 시험 통과 조건] 보호 브랜치 '$branch' push 거부 — 남은 must-fix 판정 표시 형식 오류('$mf_state')." >&2
+                        echo "  허용 형식은 writer가 원자 기록한 clear 또는 blocked 정확 한 줄뿐이다. board.py live-test record를 다시 실행하라." >&2
+                        exit 1
+                        ;;
+                esac
+            fi
+            ;;
+        self-test)
+            # 채택자 전용 한정 우회는 증거 생성(HEAD pin·clean 검사·엔진 판정)보다 앞선다.
+            # dirty는 거부 조건이 아니라 감사 메타데이터다. status 자체가 실패해도 우회는
+            # 사용할 수 있어야 하므로 unknown을 기록한다. 반면 시각·사유·append는 누가 왜 언제
+            # 우회했는지 남기는 감사 증거 자체라 하나라도 만들지 못하면 fail-closed한다.
+            if [ "$PM_SKIP_SELF_TEST" = "1" ]; then
+                if ! command -v tr >/dev/null 2>&1 || ! command -v date >/dev/null 2>&1; then
+                    echo "[pm 보호 가드] 채택자 자기 검증 우회 감사에 필요한 tr/date 명령을 찾을 수 없어 보호 push 거부." >&2
+                    exit 1
+                fi
+                bypass_reason=$(printf '%s' "$PM_SELF_TEST_BYPASS_REASON" | tr '\r\n\t' '   ')
+                bypass_reason_rc=$?
+                if [ "$bypass_reason_rc" -ne 0 ]; then
+                    echo "[pm 보호 가드] 채택자 자기 검증 우회 사유를 안전하게 정규화할 수 없어 보호 push 거부." >&2
+                    exit 1
+                fi
+                case "$bypass_reason" in
+                    *[![:space:]]*) ;;
+                    *)
+                        echo "[pm 보호 가드] 채택자 자기 검증 우회 거부 — PM_SELF_TEST_BYPASS_REASON 사유가 필요하다." >&2
+                        exit 1
+                        ;;
+                esac
+                bypass_status=$(
+                    pm_unset_git_local_env
+                    git status --porcelain --untracked-files=normal 2>/dev/null
+                )
+                bypass_status_rc=$?
+                if [ "$bypass_status_rc" -ne 0 ]; then
+                    bypass_dirty=unknown
+                elif [ -n "$bypass_status" ]; then
+                    bypass_dirty=true
+                else
+                    bypass_dirty=false
+                fi
+                bypass_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ' </dev/null 2>/dev/null)
+                bypass_at_rc=$?
+                if [ "$bypass_at_rc" -ne 0 ] || [ -z "$bypass_at" ]; then
+                    echo "[pm 보호 가드] 채택자 자기 검증 우회 시각을 기록할 수 없어 보호 push 거부." >&2
+                    exit 1
+                fi
+                bypass_log="$hook_dir/self-test-bypass.log"
+                if [ -L "$bypass_log" ] || { [ -e "$bypass_log" ] && [ ! -f "$bypass_log" ]; }; then
+                    echo "[pm 보호 가드] 채택자 자기 검증 우회 감사 로그가 일반 파일이 아님 — 보호 push 거부." >&2
+                    exit 1
+                fi
+                if [ -z "$repo_name" ]; then
+                    echo "[pm 보호 가드] 채택자 자기 검증 우회 감사 repo 이름을 해소할 수 없어 보호 push 거부." >&2
+                    exit 1
+                fi
+                if ! printf '%s\trepo=%s\tbranch=%s\tsha=%s\tdirty=%s\treason=%s\n'                         "$bypass_at" "$repo_name" "$branch" "$local_sha"                         "$bypass_dirty" "$bypass_reason" >> "$bypass_log"; then
+                    echo "[pm 보호 가드] 채택자 자기 검증 우회 감사 로그 기록 실패 — 보호 push 거부." >&2
+                    exit 1
+                fi
+                echo "[pm 보호 가드·감사] 채택자 자기 검증 우회 사용: branch=$branch sha=$local_sha dirty=$bypass_dirty" >&2
+                echo "  사유: $bypass_reason" >&2
+                echo "  기록: $bypass_log" >&2
+                continue
+            fi
+
+            if ! command -v git >/dev/null 2>&1; then
+                echo "[pm 보호 가드] 채택자 자기 검증에 필요한 git 명령을 찾을 수 없어 보호 push 거부." >&2
+                exit 1
+            fi
+
+            # 한 push에 같은 SHA의 보호 ref가 여러 개여도 clean checkout에서 같은
+            # repo 계약을 다시 돌릴 필요가 없다. SHA는 git hex라 공백 구분이 안전하다.
+            case " $self_tested_shas " in
+                *" $local_sha "*) continue ;;
+            esac
+            repo_root=$(git rev-parse --show-toplevel 2>/dev/null)
+            current_head=""
+            [ -n "$repo_root" ] && current_head=$(git -C "$repo_root" rev-parse HEAD 2>/dev/null)
+            if [ -z "$repo_root" ] || [ -z "$current_head" ] || [ "$current_head" != "$local_sha" ]; then
+                echo "[pm 보호 가드] 채택자 자기 검증 기준을 push SHA에 고정할 수 없어 거부." >&2
+                echo "  push 대상 브랜치를 checkout한 뒤 같은 HEAD에서 다시 push하라." >&2
+                echo "  checkout HEAD=${current_head:-미해소} · push=${local_sha}" >&2
+                exit 1
+            fi
+
+            # pre-push는 git이 GIT_DIR/GIT_WORK_TREE 등을 훅 환경에 주입할 수 있다(linked worktree
+            # 슬롯의 push 에서 GIT_DIR=<bare>/worktrees/<슬롯> 실측). 그 상태로 검증 명령의 git
+            # fixture를 실행하면 임시 repo 대신 사용자 슬롯 index/gitdir을 읽거나 변경한다.
+            # repo_root/HEAD 핀은 위에서 먼저 해소하고, clean 판정과 엔진 호출은 git 저장소 지시
+            # 환경을 제거한 별도 subshell에서 한다(엔진이 실행하는 검증 명령이 그 환경을 물려받지 않는다).
+            worktree_status=$(
+                pm_unset_git_local_env
+                git -C "$repo_root" status --porcelain --untracked-files=normal
+            )
+            status_rc=$?
+            if [ "$status_rc" -ne 0 ]; then
+                echo "[pm 보호 가드] 채택자 자기 검증 전 워킹트리 clean 상태를 확인할 수 없어 거부." >&2
+                echo "  push 대상 checkout의 git status를 복구한 뒤 다시 push하라." >&2
+                exit 1
+            fi
+            if [ -n "$worktree_status" ]; then
+                echo "[pm 보호 가드] push SHA와 다른 dirty 워킹트리에서는 자기 검증할 수 없어 거부." >&2
+                echo "  tracked/staged/untracked 변경을 commit·stash·정리한 clean checkout에서 다시 push하라." >&2
+                exit 1
+            fi
+
+            if ! pm_resolve_engine; then
+                echo "[pm 보호 가드] 채택자 자기 검증 실행 불가 — fail-closed 거부." >&2
+                pm_engine_unresolved_reason
+                echo "  보호 브랜치 push 는 PM 엔진의 검증 판정(regression check·run)을 요구한다. 판정을 못 돌리면 거부한다." >&2
+                echo "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+                exit 1
+            fi
+            # 검증 값 해소(슬롯 → 저장소)·실행·기록은 엔진 한 곳이 한다. 같은 HEAD·같은 명령의 green
+            # 기록이면 check 가 rc0 이라 다시 실행하지 않는다. </dev/null — 다중 ref 루프가 stdin 을 읽는다.
+            echo "[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd $repo_root" >&2
+            (
+                pm_unset_git_local_env
+                "$py" "$board" regression check --cwd "$repo_root" ||
+                    "$py" "$board" regression run --cwd "$repo_root"
+            ) </dev/null
+            self_test_rc=$?
+            if [ "$self_test_rc" -ne 0 ]; then
+                echo "[pm 보호 가드] 채택자 자기 검증 통과 못 함(rc=$self_test_rc) — 보호 push 거부. 사유는 위 regression 출력." >&2
+                echo "  검증 방법 보기·정하기: pm-config verify $repo_name" >&2
+                echo "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+                exit 1
+            fi
+            self_tested_shas="$self_tested_shas $local_sha"
+            continue
+            ;;
+        *)
+            echo "[pm 보호 가드] repo 통과 조건 스코프 미해소('$gate_mode') — fail-closed 거부." >&2
+            echo "  PM 홈 local.conf upstream.path를 확인하고 pm-update 또는 pm-config repo add로 훅을 재설치하라." >&2
+            exit 1
+            ;;
+    esac
+
+    # framework release 라이브 시험 통과 조건 — 엔진 해소는 self-test 와 같은 pm_resolve_engine.
+    # sidecar 부재/경로 무효/인터프리터 부재 = fail-closed 거부(무력화 방지).
+    if ! pm_resolve_engine; then
+        echo "[pm 라이브 시험 통과 조건] 통과 조건 검증 실행 불가 — fail-closed 거부." >&2
+        pm_engine_unresolved_reason
+        echo "  보호 브랜치 push 는 라이브 시험 통과 조건(green)을 요구한다. 검사를 못 돌리면 무력화 방지로 거부한다." >&2
+        echo "  라이브-무관 변경(docs 등)·긴급 hotfix 면 우회(현행 남은 must-fix 없음 표시 clear 가 있어야 함 — 부재면 record 1회 선행):" >&2
+        echo "    PM_SKIP_LIVE_TEST=1 PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+        exit 1
+    fi
+
+    # 이 보호 ref 의 push sha 로 라이브 시험 통과 조건(green) 검증 (기록 존재·pass·HEAD 일치=rc0·board.py 사유 surface).
+    # </dev/null — 다중 ref 루프가 stdin(fd0) 직독이라 board.py 가 stdin 을 소비하면
+    # all-or-nothing 순회가 깨진다(현재 안 읽지만 향후 변경 방어).
+    "$py" "$board" live-test check --rev "$local_sha" </dev/null
+    gate_rc=$?
+    if [ "$gate_rc" -ne 0 ]; then
+        # rc!=0 — 이 보호 ref 가 미green → push 전체 거부 + 2분기 안내 (환경 복구 vs 우회).
+        echo "[pm 라이브 시험 통과 조건] 보호 브랜치 '$branch' push 거부 — 라이브 시험 통과 조건 미충족(green 아님)." >&2
+        echo "  릴리즈(main 머지)는 릴리즈 라이브 시험 묶음이 이 커밋에서 green 이어야 한다(위 사유 참조)." >&2
+        echo "  - 환경 문제(오프라인·LLM 서비스 장애/한도·통과 조건 검사 오작동)면 — 우회 아님·환경 복구 후 재실행:" >&2
+        echo "      board.py live-test record" >&2
+        echo "  - 라이브-무관 변경(docs 등)·긴급 hotfix 면 — 우회(현행 남은 must-fix 없음 표시 clear 필요·부재면 record 1회 선행):" >&2
+        echo "      PM_SKIP_LIVE_TEST=1 PM_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
+        exit 1
+    fi
+done
+
+# 모든 보호 ref 가 통과 조건 충족(또는 skip)·또는 보호 ref 없음(비보호/tag) → push 통과.
+exit 0

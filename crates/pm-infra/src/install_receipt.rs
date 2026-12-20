@@ -183,6 +183,20 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 /// 기록을 쓴다 — 잠금 안에서 다시 읽은 문서에 고칠 내용을 적용하고, 그린 바이트가 지금 파일과 다를 때만 원자 교체한다(바뀌었으면 참).
 /// 기록이 없으면 `patch.harnesses` 가 있을 때만 새 문서에서 시작한다(설치). 읽기·형식 오류는 `InstallReceiptError` 엔진 오류다.
 pub fn write_install_receipt(home: &Home, patch: &ReceiptPatch) -> Result<bool, PmError> {
+    edit_install_receipt(home, &mut |document| {
+        if document.is_none() && patch.harnesses.is_some() {
+            *document = Some(new_receipt_document());
+        }
+        match document {
+            Some(document) => apply_receipt_patch(document, patch),
+            None => Ok(()),
+        }
+    })
+}
+
+/// 기록 고치기 — 잠금 안에서 다시 읽은 문서(없으면 None, 있으면 `shipped` 절 검사를 마친 문서)를 `edit` 가 고치고, 그린 바이트가 지금
+/// 파일과 다를 때만 원자 교체한다(바뀌었으면 참). `edit` 뒤에도 문서가 없으면 엔진 오류, `edit` 의 오류 글은 `shipped` 형식 오류로 감싼다.
+pub fn edit_install_receipt(home: &Home, edit: &mut dyn FnMut(&mut Option<JValue>) -> Result<(), String>) -> Result<bool, PmError> {
     let root = home.root.as_path();
     exclusive_file_lock(&home.local_dir.join(INSTALL_RECEIPT_LOCK_NAME), DEFAULT_LOCK_MODE, || {
         let current = read_receipt_text(root).map_err(engine)?;
@@ -190,17 +204,17 @@ pub fn write_install_receipt(home: &Home, patch: &ReceiptPatch) -> Result<bool, 
             Some(text) => {
                 let document = parse_receipt_text(root, text).map_err(engine)?;
                 parse_shipped(&document).map_err(|reason| engine(shipped_corrupt(root, &reason)))?;
-                document
+                Some(document)
             }
-            None if patch.harnesses.is_some() => new_receipt_document(),
-            None => {
-                return Err(engine(EngineError::new(
-                    RECEIPT_TYPE_NAME,
-                    format!("설치 기록이 없어 쓸 수 없습니다: {}", crate::paths::display(&receipt_path(root))),
-                )))
-            }
+            None => None,
         };
-        apply_receipt_patch(&mut document, patch).map_err(|reason| engine(shipped_corrupt(root, &reason)))?;
+        edit(&mut document).map_err(|reason| engine(shipped_corrupt(root, &reason)))?;
+        let Some(document) = document else {
+            return Err(engine(EngineError::new(
+                RECEIPT_TYPE_NAME,
+                format!("설치 기록이 없어 쓸 수 없습니다: {}", crate::paths::display(&receipt_path(root))),
+            )));
+        };
         let text = render_install_receipt(&document);
         if current.as_deref() == Some(text.as_str()) {
             return Ok(false);

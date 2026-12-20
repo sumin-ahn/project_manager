@@ -4,12 +4,14 @@
 import functools
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUST_PM = REPO_ROOT / "target" / "release" / f"pm{'.exe' if os.name == 'nt' else ''}"
 PIN_RELPATH = (".project_manager", "engine.pin")
+ENGINE_COPY_RELPATH = (".project_manager", "tools")
 LOCAL_CONF_RELPATH = (".project_manager", "local.conf")
 # Python 설치가 적는 어댑터 어긋남 기준 키(R6-07 뒤 Rust 는 판 고정 `commit`·`shipped` 를 맞댄다, D14·D15).
 _DRIFT_BASELINE_KEYS = ("upstream.rev=", "upstream.seen_rev=")
@@ -39,3 +41,10 @@ def write_engine_pin(home: Path) -> None:
     path = Path(home).joinpath(*PIN_RELPATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(engine_pin_text(), encoding="utf-8", newline="\n")
+
+
+def drop_engine_copy(home: Path) -> None:
+    """Rust 쪽 사본의 v1 엔진 사본(`.project_manager/tools/`)을 지운다 — 판 고정이 있고 v1 엔진 표시이 있는 홈을 Rust `pm update` 는
+    멈춘 다리로 보고 다리를 잇는다(R9-02). 갱신 대조는 v2 홈의 갱신을 맞대므로 Rust 쪽 사본을 다리를 마친 홈 꼴(판 고정만)로 둔다. 두 판
+    끝 트리의 그 자리는 '엔진 사본 자리' 가 뺀다."""
+    shutil.rmtree(Path(home).joinpath(*ENGINE_COPY_RELPATH))

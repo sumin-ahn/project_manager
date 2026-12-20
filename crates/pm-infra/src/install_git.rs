@@ -28,18 +28,28 @@ fn run(git: &dyn GitRunner, root: &Path, args: &[&str]) -> Result<String, Engine
     Ok(output.stdout)
 }
 
-/// `git_safe_relpaths` — 추적 집합(`ls-files -z`)에서 바뀐·추적 안 된 경로(`status --porcelain -z`)를 뺀 집합(홈 상대 `/` 경로).
-pub fn git_safe_relpaths(git: &dyn GitRunner, root: &Path) -> Result<BTreeSet<String>, EngineError> {
+/// `.git` 이 있는가(없으면 git 을 띄우지 않고 엔진 오류).
+pub fn require_git_dir(root: &Path) -> Result<(), EngineError> {
     let marker = root.join(GIT_DIR_NAME);
-    if let Err(error) = std::fs::symlink_metadata(&marker) {
-        if is_absent(&error) {
-            return Err(EngineError::new("RuntimeError", format!("git 저장소 최상위가 아닙니다(`.git` 없음): {}", display(root))));
-        }
-        return Err(FsError::io(error, &marker).into());
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => Ok(()),
+        Err(error) if is_absent(&error) => Err(EngineError::new("RuntimeError", format!("git 저장소 최상위가 아닙니다(`.git` 없음): {}", display(root)))),
+        Err(error) => Err(FsError::io(error, &marker).into()),
     }
+}
+
+/// 추적 집합(`ls-files -z`)과 바뀐·추적 안 된 경로(`status --porcelain -z`)의 집합(홈 상대 `/` 경로). `.git` 이 없으면 git 0회.
+pub fn tracked_and_dirty(git: &dyn GitRunner, root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>), EngineError> {
+    require_git_dir(root)?;
     let tracked = run(git, root, &TRACKED_ARGS)?;
     let dirty = parse_status_dirty(&run(git, root, &STATUS_ARGS)?);
-    Ok(tracked.split('\0').filter(|path| !path.is_empty() && !dirty.contains(*path)).map(str::to_string).collect())
+    Ok((tracked.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect(), dirty))
+}
+
+/// `git_safe_relpaths` — 추적 집합에서 바뀐·추적 안 된 경로를 뺀 집합.
+pub fn git_safe_relpaths(git: &dyn GitRunner, root: &Path) -> Result<BTreeSet<String>, EngineError> {
+    let (tracked, dirty) = tracked_and_dirty(git, root)?;
+    Ok(tracked.difference(&dirty).cloned().collect())
 }
 
 #[cfg(test)]

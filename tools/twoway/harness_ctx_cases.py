@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import board_cmd_cases
+import engine_pin
 import install_receipt_v3
 import rules
 import stage3
@@ -153,6 +154,7 @@ def run_side(side: str, base: Path, root: Path, steps: list[list[str]], environm
     home = root / HOME
     if side == "rs":
         install_receipt_v3.convert(home, REPO_ROOT, version)
+        engine_pin.drop_engine_copy(home)
     state = root.with_name(f"{root.name}.state-{side}")
     state.mkdir()
     (state / "opencode.listing").write_text(json.dumps(protocol_fake.OPENCODE_LISTING), encoding="utf-8")

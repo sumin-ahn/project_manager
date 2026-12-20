@@ -1,0 +1,25 @@
+{
+  "files": {
+    ".claude/settings.json": {
+      "recorded_at": "2026-12-20T20:34:50+09:00",
+      "sha256": "9aa7217c8db2f2da2e1b2e4f4df8796b258014682373f7c503fc94c29d9abe2d",
+      "template_rev": "c000cc1e348adad0ed2fbbf3b14db7b124d4c9a0"
+    },
+    ".codex/config.toml": {
+      "recorded_at": "2026-12-20T20:34:50+09:00",
+      "sha256": "c7ad189d6e3a24e5c88ea4e76564d48023cf907d7d2bc2ec012e29ed84c26559",
+      "template_rev": "c000cc1e348adad0ed2fbbf3b14db7b124d4c9a0"
+    },
+    ".codex/hooks.json": {
+      "recorded_at": "2026-12-20T20:34:50+09:00",
+      "sha256": "b531b8d043a775c4445d73b40bc0457ce5e7e67334e508ce13ac070fb200c1ef",
+      "template_rev": "c000cc1e348adad0ed2fbbf3b14db7b124d4c9a0"
+    },
+    ".opencode/opencode.jsonc": {
+      "recorded_at": "2026-12-20T20:34:50+09:00",
+      "sha256": "d42206eac349358756e0eff95d824e6ef31291d4e4bc54f39975de4eddd99509",
+      "template_rev": "c000cc1e348adad0ed2fbbf3b14db7b124d4c9a0"
+    }
+  },
+  "schema": 1
+}

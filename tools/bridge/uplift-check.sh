@@ -14,10 +14,16 @@
 #   U06 PM 홈 꼴                        U07 추가 하네스 홈                  U08 관리자 꼴(--into, 다른 현재 폴더)
 #   U09 --dry-run 셋                    U10 낡은 빌드                       U11 모르는 인자와 --help
 #   U12 bin 이 링크(Windows 는 건너뜀)  U13 다른 홈의 인계 값
+# 사례(후보를 빌드한 실제 pm 으로 보는 것, R9-02 다리 명령): 후보 사본(candr)의 다리 갱신기가 가짜 릴리즈(realrel)에서 실제 pm 을
+#   받는다. 하네스는 모델 한도 조회에 답하는 가짜 셋(fakeh)을 PATH 앞에 둔다.
+#   R01 all 홈 다리            R02 다리 뒤 다시 돌리기     R03 커밋 안 된 변경 거절
+#   R04 PM 홈 꼴의 다른 PC     R05 멈춘 다리를 진입 스크립트로 잇기(Windows 는 건너뜀)
+# 필요한 것(실제 pm 사례): cargo(오프라인 빌드, 부른 쪽 HOME 의 cargo 설정).
 # 종료 코드: 모두 통과면 0, 실패가 있거나 돈 사례가 없으면 1, 인자 오류 2.
 set -euo pipefail
 
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ORIGINAL_HOME=${HOME:-}
 SRC=$(cd "$SELF_DIR/../.." && pwd -P)
 WORK=""
 PYTHON_COMMAND="python3"
@@ -54,7 +60,7 @@ file_url() { if [ "$IS_WINDOWS" = 1 ]; then printf 'file:///%s' "$(cygpath -m "$
 
 check_requirements() {
   local tool
-  for tool in git curl sha256sum tar rustc "${PY[0]}"; do
+  for tool in git curl sha256sum tar rustc cargo "${PY[0]}"; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool 을 찾지 못했다 — 올라오기 검증에 필요하다"
   done
   git -C "$SRC" rev-parse -q --verify refs/tags/v1.10.0 >/dev/null || die "후보 저장소에 v1.10.0 태그가 없다: $SRC"
@@ -500,6 +506,174 @@ case_u13() {
   end_case "다른 홈을 가리키는 인계 값은 멈추고 bin/pm 을 바꾸지 않는다"
 }
 
+# --- 실제 pm 사례(R9-02) ------------------------------------------------------------------------------------------
+
+REAL_BUILD_ARGS=(build --release --locked --offline -p pm-cli)
+
+build_real_pm() {  # 후보(cand)를 빌드한다. 정체 커밋은 cand 의 HEAD 다. cargo 는 부른 쪽 HOME 의 설정으로 돈다.
+  HOME="$ORIGINAL_HOME" CARGO_TARGET_DIR="$WORK/realtarget" cargo "${REAL_BUILD_ARGS[@]}" --manifest-path "$(native "$WORK/cand/Cargo.toml")" \
+    >"$WORK/logs/real_build.txt" 2>&1 || die "후보를 빌드하지 못했다: $WORK/logs/real_build.txt"
+  REAL_PM="$WORK/realtarget/release/pm$EXE"
+  REAL_IDENTITY=$("$REAL_PM" --version | tr -d '\r')
+  REAL_VERSION=$(printf '%s' "$REAL_IDENTITY" | sed -n 's/^pm \(v[0-9.]*\) (\([0-9a-f]\{40\}\))$/\1/p')
+  REAL_COMMIT=$(printf '%s' "$REAL_IDENTITY" | sed -n 's/^pm \(v[0-9.]*\) (\([0-9a-f]\{40\}\))$/\2/p')
+  [ -n "$REAL_VERSION" ] && [ -n "$REAL_COMMIT" ] || die "실제 pm 정체 줄 꼴이 아니다: $REAL_IDENTITY"
+  DEFAULT_RELEASE=$(sed -n 's/^pub const DEFAULT_RELEASE_BASE: &str = "\(.*\)";$/\1/p' "$SRC/crates/pm-core/src/release_rules.rs")
+  [ -n "$DEFAULT_RELEASE" ] || die "받는 곳 기본값을 읽지 못했다"
+}
+
+make_real_release() {  # 실제 pm 의 가짜 릴리즈(realrel)와, 다리 갱신기가 그곳에서 받는 후보 사본(candr, 빌드 없음).
+  local dir="$WORK/realrel/download/$REAL_VERSION" updater="$WORK/candr/.project_manager/tools/pm_update.py"
+  mkdir -p "$dir"
+  cp "$REAL_PM" "$dir/$ASSET"
+  (cd "$dir" && sha256sum "$ASSET" > SHA256SUMS)
+  mkdir -p "$WORK/candr"
+  (cd "$WORK/cand" && tar --exclude=./target -cf - .) | tar -x -C "$WORK/candr"
+  sed -e "s#^RELEASE_BASE = .*#RELEASE_BASE = \"$(file_url "$WORK/realrel")\"#" -e "s#^RELEASE_VERSION = .*#RELEASE_VERSION = \"$REAL_VERSION\"#" \
+    "$updater" > "$updater.new"
+  mv "$updater.new" "$updater"
+  commit_all "$WORK/candr" candr
+  [ ! -e "$WORK/candr/target" ] || die "candr 에 빌드 폴더가 있다"
+}
+
+write_answering_harnesses() {  # 모델 한도 조회에 답하는 가짜 셋(pm-cli 시험 import_support 와 같은 답).
+  local dir="$WORK/fakeh"
+  mkdir -p "$dir" "$WORK/userhome/.codex"
+  printf '%s' '{"models": [{"slug": "gpt-fixture", "context_window": 272000, "max_context_window": 872000, "effective_context_window_percent": 95}]}' \
+    > "$WORK/userhome/.codex/models_cache.json"
+  printf '%s' '{"data":[{"providerID":"ollama","id":"glm-5.3:cloud","variants":[],"limit":{"context":200000,"output":32768}}]}' > "$dir/opencode.listing"
+  local init='{"type":"control_response","response":{"subtype":"success","request_id":"ctx-init","response":{"account":{"apiProvider":"firstParty"}}}}'
+  local codex1='{"id":1,"result":{"userAgent":"fake"}}' codex2='{"id":2,"result":{"config":{"model":"gpt-fixture"}}}' codex3='{"id":3,"result":{"data":[]}}'
+  if [ "$IS_WINDOWS" = 1 ]; then
+    printf '@echo off\r\nset "auto="\r\n:args\r\nif "%%~1%%~2"=="" goto done\r\nif "%%~1"=="--autocompact" set "auto=%%~2"\r\nshift\r\ngoto args\r\n:done\r\nif "%%auto%%"=="" exit /b 97\r\nif "%%auto%%"=="auto" (set raw=1000000& set thr=967000) else (set /a raw=%%auto%% >nul & set /a thr=%%auto%%-33000 >nul)\r\necho %s\r\necho {"type":"control_response","response":{"subtype":"success","request_id":"ctx-context","response":{"model":"claude-fixture","rawMaxTokens":%%raw%%,"autoCompactThreshold":%%thr%%}}}\r\nfindstr "^" > nul\r\n' "$init" > "$dir/claude.cmd"
+    printf '@echo off\r\nif not "%%1 %%2"=="app-server --stdio" exit /b 97\r\necho %s\r\necho %s\r\necho %s\r\nfindstr "^" > nul\r\n' "$codex1" "$codex2" "$codex3" > "$dir/codex.cmd"
+    printf '@echo off\r\nif not "%%OPENCODE_DISABLE_PROJECT_CONFIG%%"=="1" exit /b 97\r\nif not "%%*"=="api GET /api/model --standalone" exit /b 97\r\ntype "%s"\r\n' "$(native "$dir/opencode.listing")" > "$dir/opencode.cmd"
+  else
+    printf '#!/bin/sh\nauto=""; prev=""\nfor a in "$@"; do [ "$prev" = "--autocompact" ] && auto="$a"; prev="$a"; done\n[ -n "$auto" ] || exit 97\nif [ "$auto" = auto ]; then raw=1000000; thr=967000; else raw=$auto; thr=$((auto - 33000)); fi\nprintf '"'"'%%s\\n'"'"' '"'"'%s'"'"'\nprintf '"'"'{"type":"control_response","response":{"subtype":"success","request_id":"ctx-context","response":{"model":"claude-fixture","rawMaxTokens":%%s,"autoCompactThreshold":%%s}}}\\n'"'"' "$raw" "$thr"\ncat > /dev/null\n' "$init" > "$dir/claude"
+    printf '#!/bin/sh\n[ "$1 $2" = "app-server --stdio" ] || exit 97\nprintf '"'"'%%s\\n'"'"' '"'"'%s'"'"' '"'"'%s'"'"' '"'"'%s'"'"'\ncat > /dev/null\n' "$codex1" "$codex2" "$codex3" > "$dir/codex"
+    printf '#!/bin/sh\n[ "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 ] && [ "$*" = "api GET /api/model --standalone" ] || exit 97\ncat '"'"'%s'"'"'\n' "$dir/opencode.listing" > "$dir/opencode"
+    chmod +x "$dir/claude" "$dir/codex" "$dir/opencode"
+  fi
+}
+
+prepare_real_pm() {
+  build_real_pm
+  make_real_release
+  write_answering_harnesses
+  REAL_PATH="$WORK/fakeh:$PATH"
+}
+
+run_real() {  # <폴더> <명령...>: 실제 pm 을 부르는 실행(답하는 가짜 하네스를 PATH 앞에).
+  local dir=$1
+  shift
+  RC=0
+  (cd "$dir" && env PATH="$REAL_PATH" "$@") >"$OUT" 2>"$ERR" || RC=$?
+}
+
+home_pm() { printf '%s' "$1/.project_manager/bin/pm$EXE"; }
+pin_value() { sed -n "s/^$2=//p" "$1/.project_manager/engine.pin" | tr -d '\r'; }
+expect_absent() { [ ! -e "$2" ] || problem "$1: 있다($2)"; }
+expect_no_text() { ! grep -q -F -- "$3" "$2" || problem "$1: '$3' 가 $2 에 있다"; }
+
+shipped_python() {  # 후보 템플릿이 출하하는 .py 의 홈 경로(엔진 사본 밖).
+  git -C "$WORK/cand" ls-files 'templates/*' | sed -n 's#^templates/[^/]*/##p' | grep '\.py$' | grep -v '^\.project_manager/tools/' | sort -u
+}
+
+case_r01() {
+  begin_case R01; new_home all r01
+  run_real "$HOME_DIR" "${UPDATE[@]}" --from "$(native "$WORK/candr")"
+  expect_equal "종료 코드" "$RC" 0
+  expect_text "출력" "$OUT" "✓ 다리 끝"
+  expect_equal "bin/pm 정체" "$("$(home_pm "$HOME_DIR")" --version | tr -d '\r')" "$REAL_IDENTITY"
+  expect_absent "엔진 사본" "$HOME_DIR/.project_manager/tools"
+  expect_equal "판 고정 release" "$(pin_value "$HOME_DIR" release)" "$DEFAULT_RELEASE"
+  expect_equal "판 고정 shipped" "$(pin_value "$HOME_DIR" shipped)" "$REAL_COMMIT"
+  expect_text "기록 schema" "$HOME_DIR/.project_manager/install.json" '"schema": 3'
+  expect_no_text "기록 옛 칸" "$HOME_DIR/.project_manager/install.json" "instance_owned_templates"
+  expect_absent "adapter_baseline" "$HOME_DIR/.project_manager/adapter_baseline.json"
+  expect_no_text "local.conf runtime.py" "$HOME_DIR/.project_manager/local.conf" "runtime.py"
+  expect_no_text "local.conf upstream" "$HOME_DIR/.project_manager/local.conf" "upstream."
+  local left
+  left=$(comm -23 <(comm -23 <(git -C "$HOME_DIR" ls-files '*.py' | sort) <(git -C "$HOME_DIR" ls-files --deleted '*.py' | sort)) <(shipped_python))
+  expect_equal "출하 밖 .py" "$left" ""
+  run_real "$HOME_DIR" "$(home_pm "$HOME_DIR")" --home "$(native "$HOME_DIR")" board list
+  expect_equal "board list 종료 코드" "$RC" 0
+  run_real "$HOME_DIR" "$(home_pm "$HOME_DIR")" --home "$(native "$HOME_DIR")" config sync-adapter-config --check
+  expect_equal "sync-adapter-config --check 종료 코드" "$RC" 0
+  end_case "all 홈 다리(실제 pm): 엔진 사본·v1 기록·v1 local.conf 줄이 없고 v2 명령이 돈다"
+}
+
+case_r02() {
+  begin_case R02
+  commit_all "$HOME_DIR" bridged
+  run_real "$HOME_DIR" "$(home_pm "$HOME_DIR")" --home "$(native "$HOME_DIR")" bridge
+  expect_equal "종료 코드" "$RC" 0
+  expect_text "출력" "$OUT" "바꿀 것 없음"
+  expect_equal "git 상태" "$(git_state "$HOME_DIR")" ""
+  end_case "다리를 마치고 커밋한 홈의 다시 돌리기는 아무것도 바꾸지 않는다"
+}
+
+case_r03() {
+  begin_case R03; new_home claude r03
+  printf '\n사용자 줄\n' >> "$HOME_DIR/CLAUDE.md"
+  run_real "$HOME_DIR" "${UPDATE[@]}" --from "$(native "$WORK/candr")"
+  expect_equal "종료 코드" "$RC" 1
+  expect_text "표준 오류" "$ERR" "커밋 안 된 변경"
+  expect_text "표준 오류 경로" "$ERR" "  - CLAUDE.md"
+  expect_absent "판 고정" "$HOME_DIR/.project_manager/engine.pin"
+  expect_equal "git 상태" "$(git_state "$HOME_DIR")" $' M .project_manager/tools/pm_update.py\n M CLAUDE.md\n?? .project_manager/bin/'
+  end_case "커밋 안 된 변경이 있으면 판 고정을 쓰지 않고 멈춘다"
+}
+
+case_r04() {
+  begin_case R04; new_home pm r04
+  local pc1=$HOME_DIR pc2="$WORK/cases/r04-pc2" hooks
+  cp -a "$WORK/homes/pm" "$pc2"
+  mkdir -p "$pc2/.project_manager/tools/pm_engine/__pycache__" "$pc2/.project_manager/.local/repo-hooks/common"
+  printf 'pyc' > "$pc2/.project_manager/tools/pm_engine/__pycache__/x.pyc"
+  printf 'main\n' > "$pc2/.project_manager/.local/repo-hooks/common/protected"
+  run_real "$pc1" "${UPDATE[@]}" --from "$(native "$WORK/candr")"
+  expect_equal "PC1 종료 코드" "$RC" 0
+  commit_all "$pc1" bridged
+  git -C "$pc2" pull -q --ff-only "$(native "$pc1")" main >"$WORK/logs/r04_pull.txt" 2>&1 || problem "PC2 pull 이 실패했다"
+  mkdir -p "$pc2/.project_manager/bin"
+  cp "$REAL_PM" "$(home_pm "$pc2")"
+  run_real "$pc2" "$(home_pm "$pc2")" --home "$(native "$pc2")" update --finish
+  expect_equal "PC2 첫 종료 코드" "$RC" 0
+  expect_no_text "PC2 local.conf" "$pc2/.project_manager/local.conf" "runtime.py"
+  expect_no_text "PC2 local.conf upstream" "$pc2/.project_manager/local.conf" "upstream."
+  local backups
+  backups=$(find "$pc2/.pm_import_backups" -path '*/.project_manager/local.conf' 2>/dev/null | wc -l | tr -d ' ')
+  expect_equal "PC2 local.conf 백업" "$backups" 1
+  expect_text "PC2 홈 훅" "$pc2/.git/hooks/pre-push" "hook git"
+  hooks="$pc2/.project_manager/.local/repo-hooks"
+  expect_absent "옆 파일 engine-root" "$hooks/code/engine-root"
+  expect_absent "옆 파일 gate-contract" "$hooks/code/gate-contract"
+  expect_absent "옆 파일 protected" "$hooks/code/protected"
+  expect_absent "common" "$hooks/common"
+  expect_absent "엔진 사본" "$pc2/.project_manager/tools"
+  run_real "$pc2" "$(home_pm "$pc2")" --home "$(native "$pc2")" update --finish
+  expect_equal "PC2 둘째 종료 코드" "$RC" 0
+  expect_no_text "PC2 둘째 출력" "$OUT" "[클론]"
+  end_case "PM 홈 꼴: 다른 PC 는 pull 뒤 update --finish 가 local.conf·git 훅·옛 폴더를 한 번 바꾼다"
+}
+
+case_r05() {
+  if [ "$IS_WINDOWS" = 1 ]; then skip_case R05 "멈춘 다리 잇기" "Windows 는 폴더 쓰기 권한을 chmod 로 막지 못한다"; return; fi
+  begin_case R05; new_home claude r05
+  chmod a-w "$HOME_DIR/.project_manager/hooks"
+  run_real "$HOME_DIR" "${UPDATE[@]}" --from "$(native "$WORK/candr")"
+  chmod u+w "$HOME_DIR/.project_manager/hooks"
+  expect_equal "첫 종료 코드" "$RC" 1
+  expect_equal "첫 shipped" "$(pin_value "$HOME_DIR" shipped)" ""
+  expect_text "진입 스크립트" "$HOME_DIR/pm-update.sh" "bin/pm"
+  run_real "$HOME_DIR" "${UPDATE[@]}"
+  expect_equal "잇기 종료 코드" "$RC" 0
+  expect_equal "잇기 shipped" "$(pin_value "$HOME_DIR" shipped)" "$REAL_COMMIT"
+  expect_absent "hooks/README.md" "$HOME_DIR/.project_manager/hooks/README.md"
+  end_case "끝 단계에서 멈춘 다리를 ./pm-update.sh 한 줄로 잇는다"
+}
+
 # --- 본문 ---------------------------------------------------------------------------------------------------------
 
 cleanup_on_exit() {
@@ -521,6 +695,8 @@ main() {
   make_candidate
   case_u01; case_u02; case_u03; case_u04; case_u05; case_u06; case_u07
   case_u08; case_u09; case_u10; case_u11; case_u12; case_u13
+  prepare_real_pm
+  case_r01; case_r02; case_r03; case_r04; case_r05
   echo "올라오기 검증 끝: $PASSED 통과, $FAILED 실패, $SKIPPED 건너뜀"
   [ "$FAILED" = 0 ] && [ "$PASSED" -gt 0 ]
 }
