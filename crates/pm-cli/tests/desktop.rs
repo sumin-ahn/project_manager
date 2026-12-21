@@ -170,7 +170,9 @@ impl Lab {
 
     /// 자료 자리 아래 항목(상대 경로, `/` 로 잇고 폴더는 끝에 `/`).
     fn data_tree(&self) -> Vec<String> {
-        tree(&self.data_root)
+        // Windows 는 설치 폴더(`…\\project_manager\\bin`)가 자료 자리 안이다. 그 폴더는 `pm_dir_names` 가 따로 본다.
+        let install = self.pm.parent().unwrap().strip_prefix(&self.data_root).ok().map(|rel| format!("{}/", rel.to_string_lossy().replace('\\', "/")));
+        tree(&self.data_root).into_iter().filter(|rel| install.as_ref().is_none_or(|dir| !rel.starts_with(dir.as_str()))).collect()
     }
 
     /// 이 pm 폴더의 이름들.
