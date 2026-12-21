@@ -1,8 +1,7 @@
 //! 파이썬 대조: `tools/twoway/gen_ctxrules_cases.py` 가 Python 판 ctx 순수 규칙(쓴 %·구간·안내 글·세션·경계 키·진행 중 작업 줄·snapshot
 //! 상한·봉투·원칙 레지스트리 해석과 판정)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가 (T-1146 설계 12장).
 //!
-//! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 안내 글의 명령 표기는 생성기가 Rust 판 표기로 바꿔 적었다. 레지스트리 입력
-//! `canonical` 은 저장소의 출하 레지스트리 파일이다(생성기와 같은 파일을 읽는다).
+//! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 안내 글의 명령 표기는 생성기가 Rust 판 표기로 바꿔 적었다.
 
 use pm_core::ctx_recovery::{
     build_ctx_guard_guidance, cap_snapshot_sections, claimed_tickets_line, classify, context_used_pct, fold_join, hook_envelope,
@@ -13,7 +12,6 @@ use pm_core::ctx_recovery::{
 use pm_core::principle_rules::{judge_recall, merge_layers, parse_registry, RecallOn, RecallResult, RuleLayer};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 const FIXTURE: &str = include_str!("fixtures/ctxrules_cases.hex");
 /// 자료의 묶음 이름(생성기 `GROUPS` 와 같은 차례).
@@ -21,8 +19,6 @@ const GROUPS: [&str; 16] = [
     "used_pct", "classify", "guidance", "session_key", "marker_key", "safe_text", "fold_join", "capped", "uncollected", "unfinished",
     "claimed", "cap", "envelope", "constants", "parse", "judge",
 ];
-/// 출하 레지스트리를 가리키는 입력 이름.
-const CANONICAL: &str = "canonical";
 
 fn unhex(text: &str) -> String {
     let bytes: Vec<u8> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect();
@@ -85,14 +81,6 @@ fn s(value: &str) -> JValue {
     JValue::Str(value.to_string())
 }
 
-fn registry(name: &str) -> String {
-    if name != CANONICAL {
-        return name.to_string();
-    }
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".project_manager").join("wiki").join("pm_principles.md");
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
 fn recall_value(result: Option<RecallResult>) -> JValue {
     let Some(result) = result else { return JValue::Null };
     let mut pairs = vec![
@@ -139,7 +127,7 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
             other => panic!("모르는 상수: {other}"),
         },
         "parse" => {
-            let (rules, broken) = parse_registry(&registry(text(args, 0)), RuleLayer::Shipped);
+            let (rules, broken) = parse_registry(text(args, 0), RuleLayer::Shipped);
             let rules = rules
                 .into_iter()
                 .map(|rule| {
@@ -150,7 +138,7 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
             JValue::Arr(vec![JValue::Arr(rules), JValue::Int(broken as i128)])
         }
         "judge" => {
-            let (rules, broken) = parse_registry(&registry(text(args, 0)), RuleLayer::Shipped);
+            let (rules, broken) = parse_registry(text(args, 0), RuleLayer::Shipped);
             let rules = merge_layers(rules, Vec::new());
             let on: RecallOn = text(args, 1).parse().unwrap();
             let seen: BTreeSet<String> = strings(arg(args, 3)).into_iter().collect();

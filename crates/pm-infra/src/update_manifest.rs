@@ -158,14 +158,14 @@ mod tests {
         assert_eq!((plan.variants.clone(), plan.added.clone()), (vec!["codex".to_string()], vec!["opencode".to_string()]));
         let paths: Vec<&str> = plan.entries.iter().map(|entry| entry.path.as_str()).collect();
         assert!(!paths.contains(&".claude/agents") && !paths.contains(&".claude/settings.json"), "{paths:?}");
-        assert!(paths.contains(&".opencode/lib") && paths.contains(&".opencode/pm_orch_opencode.py"), "{paths:?}");
+        assert!(paths.contains(&".opencode/lib") && paths.contains(&".opencode/plugins"), "{paths:?}");
         // claude 홈에 codex 를 더한 구획 — 홈 사본 줄(`.codex/stale.toml`)은 버리고 codex 판 manifest 에서 다시 만든다.
         let home = format!("{}\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.codex/agents    @render    @target-owned\n.codex/stale.toml    @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n", self_row("claude_code"));
         std::fs::write(home_manifest_path(&root), &home).unwrap();
         let (plan, _) = load_plan_manifest(&root).unwrap();
         assert_eq!((plan.variants.clone(), plan.added.clone()), (vec!["claude_code".to_string()], vec!["codex".to_string()]));
         assert!(plan.text.contains(".codex/agents    @render    @target-owned    @source=templates/codex/.codex/agents\n"), "{}", plan.text);
-        assert!(plan.text.contains(".codex/pm_orch_codex.py    @target-owned    @source=templates/codex/.codex/pm_orch_codex.py\n"));
+        assert!(plan.text.contains(".codex/rules/default.rules    @target-owned    @source=templates/codex/.codex/rules/default.rules\n"));
         assert!(!plan.text.contains(".codex/stale.toml") && !plan.text.contains(".project_manager/wiki/pm_role.md    @target-owned"), "{}", plan.text);
         // 표기 맥락: 핵심 판에 설치 기록 하네스의 판을 더한다. 기록에 없는 하네스의 판은 더하지 않는다.
         assert_eq!(notation_template_dirs(&plan, &["claude"]), ["claude_code"]);
@@ -186,5 +186,37 @@ mod tests {
         assert!(matches!(load_plan_manifest(&root), Err(PlanManifestError::Engine(_))));
         std::fs::write(home_manifest_path(&root), b"\xff\xfe").unwrap();
         assert!(load_plan_manifest(&root).unwrap_err().refusal_line().is_none());
+    }
+
+    /// 1.x 갱신기를 멈추는 줄(확정 설계 4.8절): 뿌리와 세 판 manifest 마다 첫 줄 하나이고, 1.11 이 읽는 판은 엔진 판이며,
+    /// 받는 주소는 릴리즈 기준 주소의 저장소다. 엔진 행(`.project_manager/tools/`)은 없다.
+    #[test]
+    fn stop_line_is_the_first_line_of_every_manifest_and_names_the_engine_rev() {
+        const STOP_HEAD: &str = "# pm-retired-path: ../[중단] 이 상류는 pm ";
+        const STOP_TAIL: &str = " -> .";
+        let repository = format!("{}.git", pm_core::release_rules::DEFAULT_RELEASE_BASE.strip_suffix("/releases").unwrap());
+        let mut manifests: Vec<(String, String)> =
+            vec![(".project_manager/engine.manifest".to_string(), include_str!("../../../.project_manager/engine.manifest").replace("\r\n", "\n"))];
+        for dir in ["claude_code", "codex", "opencode"] {
+            let key = format!("templates/{dir}/.project_manager/engine.manifest");
+            let text = crate::shipped::file(&key).unwrap().text().unwrap();
+            manifests.push((key, text));
+        }
+        for (key, text) in &manifests {
+            let stops: Vec<&str> = text.lines().filter(|line| line.starts_with("# pm-retired-path:")).collect();
+            assert_eq!(stops.len(), 1, "{key}: {stops:?}");
+            let line = text.lines().next().unwrap();
+            assert_eq!(line, stops[0], "{key}: 멈춤 줄은 첫 줄이다");
+            let rest = line.strip_prefix(STOP_HEAD).unwrap_or_else(|| panic!("{key}: {line}"));
+            let version = rest.split(' ').next().unwrap();
+            assert_eq!(version, pm_core::ENGINE_REV, "{key}");
+            assert!(rest.starts_with(&format!("{version} 이다.")) && line.ends_with(STOP_TAIL) && line.matches(" -> ").count() == 1, "{key}: {line}");
+            assert!(!line.contains('\\'), "{key}: {line}");
+            let clone = format!("git clone -q --single-branch -b v1.11.0 {repository} .project_manager/.local/pm-v1.11.0");
+            assert!(line.contains(&clone) && line.contains("./pm-update.sh --from .project_manager/.local/pm-v1.11.0"), "{key}: {line}");
+            let engine_rows: Vec<String> =
+                parse_manifest_text(text).into_iter().map(|entry| entry.path).filter(|path| path.starts_with(".project_manager/tools/")).collect();
+            assert_eq!(engine_rows, Vec::<String>::new(), "{key}");
+        }
     }
 }

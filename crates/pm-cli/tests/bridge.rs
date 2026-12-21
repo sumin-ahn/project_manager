@@ -158,9 +158,9 @@ fn assert_bridged(home: &UpdateHome, before: &dyn Fn(&str) -> Vec<u8>) {
     let document = receipt(home);
     assert_eq!(document.get("schema"), Some(&JValue::Int(3)));
     assert!(document.get("instance_owned_templates").is_none());
+    // v1.10.0 바이트 그대로인 옛 어댑터 파일은 출하에서 빠져 지워지고 기록에서도 빠진다.
     for rel in [".claude/ctx_statusline.py", ".claude/ctx_statusline.sh", ".claude/ctx_stop_hook.sh", ".claude/delegate_channel_guard_hook.sh"] {
-        let base = v110_table().copied.iter().find(|row| row.path == rel).unwrap().sha256.clone();
-        assert_eq!(field(shipped_entry(&document, rel).unwrap(), "sha256"), base, "{rel}");
+        assert!(!exists(home, rel) && shipped_entry(&document, rel).is_none(), "{rel}");
     }
     let settings = pm_infra::shipped::file("templates/claude_code/.claude/settings.json").unwrap();
     assert_eq!(std::fs::read(home.path(".claude/settings.json")).unwrap(), settings.bytes);

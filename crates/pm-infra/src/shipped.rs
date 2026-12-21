@@ -322,23 +322,6 @@ mod tests {
         assert!(matches!(template_files("nope", Weight::Full), Err(ShippedError::UnknownTemplate(_))));
     }
 
-    /// 실행 권한 키는 claude_code `.claude/` 아래 훅·상태줄 스크립트 여섯이다(판 맨 위 진입 스크립트는 넣지 않는다).
-    #[test]
-    fn executable_keys() {
-        let keys: Vec<&str> = files().filter(|file| file.executable).map(|file| file.key).collect();
-        assert_eq!(
-            keys,
-            [
-                "templates/claude_code/.claude/ctx_guard.py",
-                "templates/claude_code/.claude/ctx_statusline.py",
-                "templates/claude_code/.claude/ctx_statusline.sh",
-                "templates/claude_code/.claude/ctx_stop_hook.py",
-                "templates/claude_code/.claude/ctx_stop_hook.sh",
-                "templates/claude_code/.claude/delegate_channel_guard_hook.sh",
-            ]
-        );
-    }
-
     /// 판마다 티켓 폴더 안내와 상태 폴더 자리 파일을 출하한다(Python `test_harness_templates_ship_ticket_status_scaffold`).
     #[test]
     fn every_template_ships_ticket_status_scaffold() {
@@ -578,15 +561,15 @@ mod tests {
         }
     }
 
-    /// 넣은 목록에 마크다운이 아닌 훅 설정·JS·Python 파일이 든다.
+    /// 넣은 목록에 마크다운이 아닌 훅 설정·JS·명령 규칙 파일이 든다.
     #[test]
     fn embedded_set_includes_non_markdown_files() {
         for key in [
             "templates/codex/.codex/hooks.json",
             "templates/codex/.codex/config.toml",
-            "templates/codex/.codex/pm_orch_codex.py",
+            "templates/codex/.codex/rules/default.rules",
             "templates/opencode/.opencode/lib/ctx-guard-core.cjs",
-            "templates/opencode/.opencode/pm_orch_opencode.py",
+            "templates/opencode/.opencode/plugins/git-check.js",
         ] {
             assert!(file(key).is_some_and(|file| file.is_text()), "{key}");
         }
