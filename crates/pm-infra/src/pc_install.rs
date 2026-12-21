@@ -598,13 +598,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn replace_under_a_running_process() {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = crate::tempdir::TempDir::new();
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
+        // 쓰기는 자식 `cat` 이 한다(`tests/support/fake_exec.rs` 와 같은 방식): 이 프로세스가 쓰기 기술자를 쥔 사이 다른 시험
+        // 스레드의 fork 가 그것을 물려받으면 바로 뒤 실행이 ETXTBSY 로 실패한다.
         let script = |text: &str, path: &Path| {
-            std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            use std::io::Write;
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+                .arg(path)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(format!("#!/bin/sh\n{text}\n").as_bytes()).unwrap();
+            assert!(child.wait().unwrap().success());
         };
         script("echo started; read _; echo old", &bin.join("pm"));
         script("echo new", &bin.join("pm.new"));
