@@ -1,22 +1,25 @@
-//! `pm config manager` 의 순수 규칙 (Python `cli/config_manager.py` 의 자산 이름·자료 자리·PowerShell 글·조기 끝 판정, `manager/deps.py`
-//! 의 배포판 계열과 설치 줄, T-1159 설계 4.2·5장).
+//! `pm desktop` 의 순수 규칙 — 자산 이름, 데스크톱 앱 판 확인 판정, PowerShell 글, 조기 끝 판정, 배포판 계열과 설치 줄 (T-1159 설계
+//! 4.2·5장, T-1182 설계 S3·S4절).
 //!
-//! - 대상은 이 `pm` 이 빌드된 OS·아키텍처(`std::env::consts::{OS, ARCH}`)다. 관리자 자산은 Linux x86_64 와 Windows x86_64 둘뿐이다
-//!   (macOS 는 내지 않는다, 사용자 결정 2026-12-16). 자산 이름에는 엔진 자산처럼 판이 없다: `pm-manager-<대상 표기>`, Windows 는 `.exe`.
-//! - 자료 자리는 Linux `$XDG_DATA_HOME`(절대 경로일 때) 또는 `~/.local/share`, Windows `%LOCALAPPDATA%` 아래 `project_manager/manager`
-//!   다. 정하지 못하거나 절대 경로가 아니면 멈춘다(다른 자리로 넘어가지 않는다).
-//! - 출력 글은 모두 여기서 만든다(설계 5.4절 M1~M18).
+//! - 대상은 이 `pm` 이 빌드된 OS·아키텍처(`std::env::consts::{OS, ARCH}`)다. 데스크톱 앱 자산은 Linux x86_64 와 Windows x86_64 둘뿐이다
+//!   (macOS 는 내지 않는다, 사용자 결정 2026-12-16). 자산 이름에는 판이 없다: `pm-desktop-<대상 표기>`, Windows 는 `.exe`.
+//! - 데스크톱 앱은 이 pm 의 폴더의 `pm-desktop` 이고, 데스크톱 자료(웹뷰 자료, 기록)는 PC 자료 자리 아래 `desktop` 이다.
+//! - 출력 글은 모두 여기서 만든다(설계 5.4절 M1~M18, T-1182 K1~K16·G1).
 
-use crate::engine_place_rules::{data_place, HomeValue, PlaceStop};
+use crate::engine_pin::{parse_desktop_line, EngineIdentity};
 use crate::exit::Exit;
-use crate::platform::Os;
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// 관리자가 표준 출력 첫 줄로 내는 주소 줄의 머리(관리자 뒤쪽 `server.rs` 의 `address_line` 이 이 상수로 줄을 만든다).
 pub const MANAGER_READY_PREFIX: &str = "관리자 주소: ";
-/// 판 폴더의 기록 파일 이름.
-pub const MANAGER_LOG_NAME: &str = "manager.log";
+/// 데스크톱 자료 폴더의 기록 파일 이름.
+pub const MANAGER_LOG_NAME: &str = "desktop.log";
+/// PC 자료 자리 아래 데스크톱 자료 폴더.
+pub const DESKTOP_FOLDER: &str = "desktop";
+/// 데스크톱 자료 폴더 아래 웹뷰 자료 폴더(데스크톱 앱과 개발 도구의 창 확인이 함께 쓴다).
+pub const WEBVIEW_FOLDER_NAME: &str = "webview";
+/// Windows 교체가 옛 데스크톱 앱을 옮겨 두는 이름의 머리(`pm-desktop.old-<pid>-<난수>.exe`).
+pub const DESKTOP_OLD_PREFIX: &str = "pm-desktop.old-";
 /// 주소 줄을 기다리는 상한과 확인 간격.
 pub const MANAGER_WAIT: Duration = Duration::from_secs(60);
 pub const MANAGER_POLL: Duration = Duration::from_millis(100);
@@ -24,19 +27,15 @@ pub const MANAGER_POLL: Duration = Duration::from_millis(100);
 pub const WINDOWS_START_LIMIT: Duration = Duration::from_secs(60);
 /// `Win32_ProcessStartup.CreateFlags`: CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_SUSPENDED.
 pub const WINDOWS_CREATE_FLAGS: u32 = 0x0100_000C;
-/// 관리자 자산 이름의 머리.
-pub const MANAGER_ASSET_PREFIX: &str = "pm-manager-";
-/// 판 폴더에 두는 `pm` 사본 이름(Unix, Windows).
-pub const PM_COPY_NAMES: [&str; 2] = ["pm", "pm.exe"];
-/// 자료 자리 아래 마디.
-const MANAGER_FOLDER: &str = "manager";
+/// 데스크톱 앱 자산 이름의 머리.
+pub const MANAGER_ASSET_PREFIX: &str = "pm-desktop-";
 const WINDOWS_SUFFIX: &str = ".exe";
 /// PowerShell 이 작은따옴표 문자열 경계로 읽는 글자 다섯(' 와 유니코드 꼴 넷).
 const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
 /// 동적 로더가 공유 라이브러리를 찾지 못했을 때 내는 줄(로케일과 관계없이 영어).
 const LOADER_HEAD: &str = "error while loading shared libraries: ";
 const LOADER_TAIL: &str = ": cannot open shared object file";
-/// 로더가 실행 파일을 띄우지 못하고 끝낼 때의 종료 코드.
+/// 로더가 실행 파일을 띄우지 못하고 끝낼 때의 종료 코드(데스크톱 앱 판 확인에서 본다).
 const LOADER_EXIT_CODE: i32 = 127;
 /// 관리자가 "설치하면 풀리는 부족" 으로 끝낼 때의 종료 코드(엔진도 같은 값으로 끝낸다).
 const MANAGER_MISSING_RC: i32 = 3;
@@ -83,18 +82,9 @@ impl ManagerTarget {
     pub fn is_windows(self) -> bool {
         self == ManagerTarget::WindowsX86_64
     }
-
-    /// 판 폴더의 `pm` 사본 이름.
-    pub fn pm_copy_name(self) -> &'static str {
-        if self.is_windows() {
-            PM_COPY_NAMES[1]
-        } else {
-            PM_COPY_NAMES[0]
-        }
-    }
 }
 
-/// 릴리즈 자산 이름 — `pm-manager-<대상 표기>`, Windows 는 `.exe` 를 붙인다.
+/// 릴리즈 자산 이름 — `pm-desktop-<대상 표기>`, Windows 는 `.exe` 를 붙인다.
 pub fn manager_asset_name(target: ManagerTarget) -> String {
     let suffix = if target.is_windows() { WINDOWS_SUFFIX } else { "" };
     format!("{MANAGER_ASSET_PREFIX}{}{suffix}", target.token())
@@ -108,10 +98,67 @@ pub fn no_target_line(os: &str, arch: &str) -> String {
 /// 관리자 앱 자리의 쓰임 글(`PlaceStop::line`, M3~M5).
 pub const MANAGER_PLACE_PURPOSE: &str = "관리자 앱을 둘";
 
-/// 자료 자리(`<…>/project_manager/manager`, `engine_place_rules::data_place`). 값은 그 대상의 환경 변수와 풀린 홈이다.
-pub fn manager_data_root(target: ManagerTarget, xdg_data_home: Option<&str>, home: &HomeValue, local_app_data: Option<&str>) -> Result<PathBuf, PlaceStop> {
-    let os = if target.is_windows() { Os::Windows } else { Os::Other };
-    data_place(os, xdg_data_home, home, local_app_data, &[MANAGER_FOLDER])
+/// 이 pm 폴더의 `pm-desktop` 을 `--version` 으로 띄운 판정(T-1182 S3절).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopCopy {
+    /// 판과 커밋이 이 pm 과 같다.
+    Same,
+    /// 데스크톱 앱 정체 줄을 냈고 판이나 커밋이 다르다.
+    Other(EngineIdentity),
+    /// Linux 로더가 라이브러리를 찾지 못했다(라이브러리 이름).
+    MissingLibrary(String),
+    /// 데스크톱 앱 정체 줄을 내지 않는다(까닭).
+    NotDesktop(String),
+}
+
+/// 데스크톱 앱 판 확인 판정 — 종료 0 과 데스크톱 정체 줄이면 같음·다른 빌드, Linux 의 종료 127 과 로더 줄이면 라이브러리 부족, 그 밖의
+/// 0 아닌 종료는 "종료 코드 n", 종료 0 이지만 정체 줄이 아니면 "정체 줄이 아니다: <첫 줄>".
+pub fn judge_version_run(code: i32, stdout: &str, stderr: &str, running: &EngineIdentity, linux: bool) -> DesktopCopy {
+    if code == 0 {
+        return match parse_desktop_line(stdout) {
+            Some(identity) if identity == *running => DesktopCopy::Same,
+            Some(identity) => DesktopCopy::Other(identity),
+            None => DesktopCopy::NotDesktop(format!("정체 줄이 아니다: {}", stdout.lines().next().unwrap_or_default())),
+        };
+    }
+    if linux && code == LOADER_EXIT_CODE {
+        if let Some(library) = missing_library(stderr) {
+            return DesktopCopy::MissingLibrary(library);
+        }
+    }
+    DesktopCopy::NotDesktop(format!("종료 코드 {code}"))
+}
+
+/// K4 — 이 pm 폴더의 `pm-desktop` 이 데스크톱 앱 정체 줄을 내지 않는다.
+pub fn not_desktop_line(path: &str, reason: &str) -> String {
+    format!("[중단] {path} 이 데스크톱 앱 정체 줄을 내지 않는다 ({reason}). 그 파일을 옮긴 뒤 다시 실행한다.")
+}
+
+/// G1 — 개발 빌드 안내(받을 릴리즈가 없거나 받은 파일이 다른 빌드일 때의 둘째 줄).
+pub fn build_hint_line(desktop_path: &str) -> String {
+    format!("  개발 빌드의 pm 이면 같은 checkout 에서 데스크톱 앱을 빌드해 {desktop_path} 로 두고 다시 실행한다 (manager-rs/README.md 의 관리자 창 절).")
+}
+
+/// K11 첫 줄 — 받은 데스크톱 앱이 이 pm 과 다른 빌드다.
+pub fn other_build_line(got: &EngineIdentity, running: &EngineIdentity) -> String {
+    format!("[중단] 받은 데스크톱 앱이 이 pm 과 다른 빌드다 (받은 것: pm-desktop {}, 이 pm: pm {}).", got.short(), running.short())
+}
+
+/// K12 — 받은 데스크톱 앱의 정체 줄을 읽지 못했다.
+pub fn unreadable_download_line(name: &str, reason: &str) -> String {
+    format!("[중단] 받은 데스크톱 앱의 정체 줄을 읽지 못했다: {name} ({reason}).")
+}
+
+/// K13 — 교체 실패(자리 그대로).
+pub fn replace_kept_line(reason: &str) -> String {
+    format!("[중단] 데스크톱 앱을 바꾸지 못했다: {reason}")
+}
+
+/// K13 — 교체 실패(되돌리기도 실패, Windows): 데스크톱 앱 자리가 비었고 옛 파일은 옆 이름에 있다.
+pub fn replace_broken_line(error: &str, restore: &str, aside: &str) -> String {
+    format!(
+        "[중단] 데스크톱 앱을 바꾸지 못했고 옛 파일을 되돌리지도 못했다: {error} / 되돌리기: {restore}. 옛 파일은 {aside} 에 있다. 같은 명령을 다시 실행하면 새로 받는다."
+    )
 }
 
 /// os-release 에서 쓰는 두 값.
@@ -221,7 +268,7 @@ pub fn ps_literal(text: &str) -> String {
 }
 
 /// WMI 로 관리자를 작업 개체 밖에서 멈춘 채 만들고 `ReturnValue`·`ProcessId` 를 내는 PowerShell 5.1 스크립트. 명령 줄은
-/// `"<관리자 절대 경로>" --log manager.log` 이고 작업 폴더는 판 폴더다.
+/// `"<데스크톱 앱 절대 경로>" --log desktop.log` 이고 작업 폴더는 데스크톱 자료 폴더다.
 pub fn windows_start_script(program: &str, folder: &str) -> String {
     let command_line = format!("\"{program}\" --log {MANAGER_LOG_NAME}");
     format!(
@@ -254,29 +301,23 @@ pub enum EarlyEnd {
     Signal(i32),
 }
 
-/// 조기 끝 판정 — 낼 줄과 종료, 또는 라이브러리 없음(os-release 를 읽어 줄을 만든다).
+/// 조기 끝 판정 — 낼 줄과 종료.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EndVerdict {
-    Lines { lines: Vec<String>, exit: Exit },
-    MissingLibrary(String),
+pub struct EndVerdict {
+    pub lines: Vec<String>,
+    pub exit: Exit,
 }
 
-/// 주소 줄 전에 끝난 관리자 — rc 0 은 M13, rc 3 은 기록 줄 그대로와 3, Linux 의 rc 127 과 로더 줄은 라이브러리 없음, 그 밖은 기록 줄
-/// 그대로와 1(기록이 비면 끝을 적은 한 줄).
-pub fn judge_early_end(end: EarlyEnd, log: &str, log_path: &str, linux: bool) -> EndVerdict {
+/// 주소 줄 전에 끝난 관리자 — rc 0 은 M13, rc 3 은 기록 줄 그대로와 3, 그 밖은 기록 줄 그대로와 1(기록이 비면 끝을 적은 한 줄).
+/// 라이브러리 부족은 띄우기 전 판 확인(`judge_version_run`)이 가른다.
+pub fn judge_early_end(end: EarlyEnd, log: &str, log_path: &str) -> EndVerdict {
     let lines: Vec<String> = log.lines().map(str::to_string).collect();
     let or_default = |how: String| if lines.is_empty() { vec![format!("[중단] 관리자가 {how} 로 끝났다 (기록 {log_path}).")] } else { lines.clone() };
     match end {
-        EarlyEnd::Code(0) => {
-            EndVerdict::Lines { lines: vec![format!("[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path}).")], exit: Exit::Rejected }
-        }
-        EarlyEnd::Code(MANAGER_MISSING_RC) => EndVerdict::Lines { lines: or_default(format!("rc {MANAGER_MISSING_RC}")), exit: Exit::Unsuccessful },
-        EarlyEnd::Code(LOADER_EXIT_CODE) if linux => match missing_library(log) {
-            Some(library) => EndVerdict::MissingLibrary(library),
-            None => EndVerdict::Lines { lines: or_default(format!("rc {LOADER_EXIT_CODE}")), exit: Exit::Rejected },
-        },
-        EarlyEnd::Code(code) => EndVerdict::Lines { lines: or_default(format!("rc {code}")), exit: Exit::Rejected },
-        EarlyEnd::Signal(signal) => EndVerdict::Lines { lines: or_default(format!("신호 {signal}")), exit: Exit::Rejected },
+        EarlyEnd::Code(0) => EndVerdict { lines: vec![format!("[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path}).")], exit: Exit::Rejected },
+        EarlyEnd::Code(MANAGER_MISSING_RC) => EndVerdict { lines: or_default(format!("rc {MANAGER_MISSING_RC}")), exit: Exit::Unsuccessful },
+        EarlyEnd::Code(code) => EndVerdict { lines: or_default(format!("rc {code}")), exit: Exit::Rejected },
+        EarlyEnd::Signal(signal) => EndVerdict { lines: or_default(format!("신호 {signal}")), exit: Exit::Rejected },
     }
 }
 
@@ -309,12 +350,12 @@ pub fn sums_names(text: &str) -> Vec<String> {
     text.lines().filter_map(|line| line.get(NAME_COLUMN..)).map(str::to_string).collect()
 }
 
-/// M8 — 받기 실패 세 줄.
-pub fn download_failed_lines(url: &str, reason: &str, name: &str, version_dir: &str) -> Vec<String> {
+/// M8 — 받기 실패 세 줄(셋째 줄은 손으로 둘 데스크톱 앱 자리).
+pub fn download_failed_lines(url: &str, reason: &str, name: &str, desktop_path: &str) -> Vec<String> {
     vec![
         format!("[중단] 내려받지 못했다: {url} ({reason})"),
         "  네트워크를 확인한 뒤 같은 명령을 다시 실행하라.".to_string(),
-        format!("  네트워크 없이 쓰려면 다른 PC 에서 {name} 을 받아 {version_dir} 에 두고 같은 명령을 다시 실행하라."),
+        format!("  네트워크 없이 쓰려면 다른 PC 에서 {name} 을 받아 {desktop_path} 로 두고 같은 명령을 다시 실행하라."),
     ]
 }
 
@@ -365,22 +406,9 @@ pub fn interrupted_lines(manager_ended: bool) -> Vec<String> {
     lines
 }
 
-/// 판 고정에 받는 곳이 없다(개발 판 고정).
-pub fn no_release_base_line(name: &str, version_dir: &str) -> String {
-    format!(
-        "[중단] 판 고정에 받을 곳이 없다(개발 판 고정) — pm-config upstream set <릴리즈 주소> 로 정하거나 다른 PC 에서 {name} 을 받아 {version_dir} 에 둔다"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn path(parts: &[&str]) -> PathBuf {
-        let mut iter = parts.iter();
-        let first = PathBuf::from(iter.next().expect("첫 마디"));
-        iter.fold(first, |path, part| path.join(part))
-    }
 
     /// Python `test_asset_name_per_platform`·`test_the_three_release_targets_are_named`(바꿔 옮김: 판 없는 이름, macOS 없음),
     /// `test_asset_name_stops_for_platforms_without_an_asset`·`test_an_unknown_target_is_not_given_a_made_up_name`.
@@ -388,49 +416,13 @@ mod tests {
     fn targets_and_asset_names() {
         assert_eq!(manager_target("linux", "x86_64"), Some(ManagerTarget::LinuxX86_64));
         assert_eq!(manager_target("windows", "x86_64"), Some(ManagerTarget::WindowsX86_64));
-        assert_eq!(manager_asset_name(ManagerTarget::LinuxX86_64), "pm-manager-linux-x86_64");
-        assert_eq!(manager_asset_name(ManagerTarget::WindowsX86_64), "pm-manager-windows-x86_64.exe");
-        assert_eq!(ManagerTarget::LinuxX86_64.pm_copy_name(), "pm");
-        assert_eq!(ManagerTarget::WindowsX86_64.pm_copy_name(), "pm.exe");
+        assert_eq!(manager_asset_name(ManagerTarget::LinuxX86_64), "pm-desktop-linux-x86_64");
+        assert_eq!(manager_asset_name(ManagerTarget::WindowsX86_64), "pm-desktop-windows-x86_64.exe");
+        assert_eq!((MANAGER_LOG_NAME, DESKTOP_FOLDER, WEBVIEW_FOLDER_NAME, DESKTOP_OLD_PREFIX), ("desktop.log", "desktop", "webview", "pm-desktop.old-"));
         for (os, arch) in [("linux", "aarch64"), ("macos", "aarch64"), ("macos", "x86_64"), ("windows", "aarch64"), ("windows", "x86"), ("freebsd", "x86_64")] {
             assert_eq!(manager_target(os, arch), None, "{os} {arch}");
         }
         assert_eq!(no_target_line("linux", "aarch64"), "[중단] 이 OS·아키텍처(linux aarch64)용 관리자 자산은 내지 않는다.");
-    }
-
-    /// Python `test_data_root_per_platform`·`test_data_root_stops_when_localappdata_is_empty` 와 상대·빈 값, 홈 없음(D9).
-    #[test]
-    fn data_root_per_target_and_its_stops() {
-        let linux = ManagerTarget::LinuxX86_64;
-        let windows = ManagerTarget::WindowsX86_64;
-        let home = HomeValue::Path("/h/u".into());
-        assert_eq!(manager_data_root(linux, Some("/x/data"), &home, None), Ok(path(&["/x/data", "project_manager", "manager"])));
-        for xdg in [None, Some(""), Some("relative/data")] {
-            assert_eq!(manager_data_root(linux, xdg, &home, Some("C:\\L")), Ok(path(&["/h/u", ".local", "share", "project_manager", "manager"])));
-        }
-        assert_eq!(manager_data_root(linux, None, &HomeValue::NoHome, None), Err(PlaceStop::NoHome));
-        assert_eq!(manager_data_root(linux, None, &HomeValue::Path(String::new()), None), Err(PlaceStop::NoHome));
-        let relative = manager_data_root(linux, None, &HomeValue::Path("rel".into()), None).unwrap_err();
-        let shown = path(&["rel", ".local", "share", "project_manager", "manager"]).display().to_string();
-        assert_eq!(relative, PlaceStop::NotAbsolute { value: shown.clone(), variable: "HOME" });
-        assert_eq!(relative.line(MANAGER_PLACE_PURPOSE), format!("[중단] 관리자 앱을 둘 자리({shown})가 절대 경로가 아니다 (HOME 를 확인하라)."));
-
-        assert_eq!(manager_data_root(windows, Some("/x"), &home, Some(r"C:\Users\u\AppData\Local")), Ok(path(&[r"C:\Users\u\AppData\Local", "project_manager", "manager"])));
-        assert!(manager_data_root(windows, None, &HomeValue::NoHome, Some("D:/L")).is_ok());
-        assert!(manager_data_root(windows, None, &HomeValue::NoHome, Some(r"\\server\share")).is_ok());
-        assert_eq!(manager_data_root(windows, None, &home, Some("")), Err(PlaceStop::LocalAppDataEmpty));
-        assert_eq!(manager_data_root(windows, None, &home, None), Err(PlaceStop::LocalAppDataEmpty));
-        assert_eq!(PlaceStop::LocalAppDataEmpty.line(MANAGER_PLACE_PURPOSE), "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.");
-        for bad in ["rel", "C:rel", r"\rooted"] {
-            assert_eq!(
-                manager_data_root(windows, None, &home, Some(bad)),
-                Err(PlaceStop::NotAbsolute { value: bad.into(), variable: "LOCALAPPDATA" }),
-                "{bad}"
-            );
-        }
-        // `%이름%` 꼴은 그대로 쓴다(Python 은 멈췄다, D8).
-        assert!(manager_data_root(windows, None, &home, Some(r"C:\%TEMP%\x")).is_ok());
-        assert_eq!(PlaceStop::NoHome.line(MANAGER_PLACE_PURPOSE), "[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
     }
 
     /// Python `test_the_distribution_family_comes_from_id_and_id_like` 와 os-release 풀기(따옴표, 풀어 읽기, 꼴 아닌 줄, ID 기본값).
@@ -481,7 +473,7 @@ mod tests {
     /// 로더 줄(실측: rc 127, 영어 글)이 있을 때만 라이브러리 이름이다.
     #[test]
     fn loader_line_names_the_library() {
-        let log = "/d/pm-manager-linux-x86_64: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory\n";
+        let log = "/d/pm-desktop: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory\n";
         assert_eq!(missing_library(log), Some("libwebkit2gtk-4.1.so.0".into()));
         assert_eq!(missing_library("다른 줄\n"), None);
         assert_eq!(missing_library("error while loading shared libraries: : cannot open shared object file"), None);
@@ -502,13 +494,13 @@ mod tests {
     }
 
     /// Python `test_windows_start_script_keeps_user_paths_out_of_the_command_line`(바꿔 옮김: 명령 줄은 큰따옴표 안의 절대 경로와
-    /// `--log manager.log` 뿐이고 폴더 이름 다섯이 한 문자열로 들어간다).
+    /// `--log desktop.log` 뿐이고 폴더 이름 다섯이 한 문자열로 들어간다).
     #[test]
     fn windows_start_script_carries_the_program_and_folder_as_literals() {
         for folder in [r"C:\a b&c %USERNAME% 한글", r"C:\it's", "C:\\q\u{2019}s [x] (1)", r"C:\100% & ^!", r"C:\plain"] {
-            let program = format!(r"{folder}\pm-manager-windows-x86_64.exe");
+            let program = format!(r"{folder}\pm-desktop.exe");
             let script = windows_start_script(&program, folder);
-            let command_line = format!("\"{program}\" --log manager.log");
+            let command_line = format!("\"{program}\" --log desktop.log");
             assert!(script.contains(&format!("CommandLine = {};", ps_literal(&command_line))), "{script}");
             assert!(script.contains(&format!("CurrentDirectory = {};", ps_literal(folder))), "{script}");
             assert!(script.starts_with("$ErrorActionPreference = 'Stop'; "), "{script}");
@@ -530,67 +522,98 @@ mod tests {
         assert_eq!(parse_start_output(5, "", ""), Err("PowerShell rc 5: ".into()));
     }
 
-    /// 조기 끝 판정(rc 0·3·127 Linux·127 그 밖 OS·5·신호, 빈 기록).
+    /// 조기 끝 판정(rc 0·3·127·5·신호, 빈 기록). 로더 줄이 든 rc 127 도 기록 줄 그대로와 1 이다(라이브러리 부족은 판 확인이 가른다).
     #[test]
     fn early_end_verdicts() {
-        let log_path = "/d/manager.log";
+        let log_path = "/d/desktop.log";
+        let verdict = |lines: Vec<String>, exit: Exit| EndVerdict { lines, exit };
         assert_eq!(
-            judge_early_end(EarlyEnd::Code(0), "아무 말\n", log_path, true),
-            EndVerdict::Lines { lines: vec!["[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 /d/manager.log).".into()], exit: Exit::Rejected }
+            judge_early_end(EarlyEnd::Code(0), "아무 말\n", log_path),
+            verdict(vec!["[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 /d/desktop.log).".into()], Exit::Rejected)
         );
         let two = "[중단] 창을 열 웹뷰가 없다 (가짜).\n  sudo apt install -y 가짜-꾸러미\n";
-        assert_eq!(
-            judge_early_end(EarlyEnd::Code(3), two, log_path, true),
-            EndVerdict::Lines { lines: two.lines().map(String::from).collect(), exit: Exit::Unsuccessful }
-        );
-        assert_eq!(
-            judge_early_end(EarlyEnd::Code(3), "", log_path, false),
-            EndVerdict::Lines { lines: vec!["[중단] 관리자가 rc 3 로 끝났다 (기록 /d/manager.log).".into()], exit: Exit::Unsuccessful }
-        );
+        assert_eq!(judge_early_end(EarlyEnd::Code(3), two, log_path), verdict(two.lines().map(String::from).collect(), Exit::Unsuccessful));
+        assert_eq!(judge_early_end(EarlyEnd::Code(3), "", log_path), verdict(vec!["[중단] 관리자가 rc 3 로 끝났다 (기록 /d/desktop.log).".into()], Exit::Unsuccessful));
         let loader = "x: error while loading shared libraries: libgtk-3.so.0: cannot open shared object file: No such file or directory\n";
-        assert_eq!(judge_early_end(EarlyEnd::Code(127), loader, log_path, true), EndVerdict::MissingLibrary("libgtk-3.so.0".into()));
+        assert_eq!(judge_early_end(EarlyEnd::Code(127), loader, log_path), verdict(vec![loader.trim_end().into()], Exit::Rejected));
+        assert_eq!(judge_early_end(EarlyEnd::Code(127), "", log_path), verdict(vec!["[중단] 관리자가 rc 127 로 끝났다 (기록 /d/desktop.log).".into()], Exit::Rejected));
+        assert_eq!(judge_early_end(EarlyEnd::Code(5), "", log_path), verdict(vec!["[중단] 관리자가 rc 5 로 끝났다 (기록 /d/desktop.log).".into()], Exit::Rejected));
+        assert_eq!(judge_early_end(EarlyEnd::Signal(9), "", log_path), verdict(vec!["[중단] 관리자가 신호 9 로 끝났다 (기록 /d/desktop.log).".into()], Exit::Rejected));
+        assert_eq!(judge_early_end(EarlyEnd::Code(1), "a\nb\n", log_path), verdict(vec!["a".into(), "b".into()], Exit::Rejected));
+    }
+
+    /// 데스크톱 앱 판 확인 판정: 같음, 판 다름, 커밋 다름, pm 정체 줄, 0 아닌 종료, Linux 127 과 로더 줄, Windows 127, 로더 줄 없는 127,
+    /// 종료 0 의 정체 줄 아님.
+    #[test]
+    fn version_run_verdicts() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let running = EngineIdentity { version: "v2.0.0".into(), commit: commit.into() };
+        let other_version = EngineIdentity { version: "v0.0.1".into(), commit: commit.into() };
+        let other_commit = EngineIdentity { version: "v2.0.0".into(), commit: "f".repeat(40) };
+        let judge = |code: i32, stdout: &str, stderr: &str, linux: bool| judge_version_run(code, stdout, stderr, &running, linux);
+        assert_eq!(judge(0, &format!("{}\n", running.desktop_line()), "", true), DesktopCopy::Same);
+        assert_eq!(judge(0, &format!("{}\r\n", running.desktop_line()), "", false), DesktopCopy::Same);
+        assert_eq!(judge(0, &other_version.desktop_line(), "", true), DesktopCopy::Other(other_version.clone()));
+        assert_eq!(judge(0, &other_commit.desktop_line(), "", true), DesktopCopy::Other(other_commit.clone()));
+        assert_eq!(judge(0, &format!("{}\n", running.version_line()), "", true), DesktopCopy::NotDesktop(format!("정체 줄이 아니다: {}", running.version_line())));
+        assert_eq!(judge(0, "hello\nworld\n", "", true), DesktopCopy::NotDesktop("정체 줄이 아니다: hello".into()));
+        assert_eq!(judge(0, "", "", true), DesktopCopy::NotDesktop("정체 줄이 아니다: ".into()));
+        assert_eq!(judge(2, &running.desktop_line(), "", true), DesktopCopy::NotDesktop("종료 코드 2".into()));
+        let loader = "pm-desktop: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file: No such file or directory\n";
+        assert_eq!(judge(127, "", loader, true), DesktopCopy::MissingLibrary("libwebkit2gtk-4.1.so.0".into()));
+        assert_eq!(judge(127, "", loader, false), DesktopCopy::NotDesktop("종료 코드 127".into()));
+        assert_eq!(judge(127, "", "다른 줄\n", true), DesktopCopy::NotDesktop("종료 코드 127".into()));
+        assert_eq!(judge(1, "", loader, true), DesktopCopy::NotDesktop("종료 코드 1".into()));
+    }
+
+    /// K4·K11·K12·K13·G1 의 바이트.
+    #[test]
+    fn desktop_lines() {
         assert_eq!(
-            judge_early_end(EarlyEnd::Code(127), loader, log_path, false),
-            EndVerdict::Lines { lines: vec![loader.trim_end().into()], exit: Exit::Rejected }
+            not_desktop_line("/h/.local/bin/pm-desktop", "정체 줄이 아니다: hello"),
+            "[중단] /h/.local/bin/pm-desktop 이 데스크톱 앱 정체 줄을 내지 않는다 (정체 줄이 아니다: hello). 그 파일을 옮긴 뒤 다시 실행한다."
         );
         assert_eq!(
-            judge_early_end(EarlyEnd::Code(127), "", log_path, true),
-            EndVerdict::Lines { lines: vec!["[중단] 관리자가 rc 127 로 끝났다 (기록 /d/manager.log).".into()], exit: Exit::Rejected }
+            build_hint_line("/h/.local/bin/pm-desktop"),
+            "  개발 빌드의 pm 이면 같은 checkout 에서 데스크톱 앱을 빌드해 /h/.local/bin/pm-desktop 로 두고 다시 실행한다 (manager-rs/README.md 의 관리자 창 절)."
         );
+        let got = EngineIdentity { version: "v0.0.1".into(), commit: "a".repeat(40) };
+        let running = EngineIdentity { version: "v2.0.0".into(), commit: "b".repeat(40) };
         assert_eq!(
-            judge_early_end(EarlyEnd::Code(5), "", log_path, true),
-            EndVerdict::Lines { lines: vec!["[중단] 관리자가 rc 5 로 끝났다 (기록 /d/manager.log).".into()], exit: Exit::Rejected }
+            other_build_line(&got, &running),
+            "[중단] 받은 데스크톱 앱이 이 pm 과 다른 빌드다 (받은 것: pm-desktop v0.0.1 (aaaaaaaaaaaa), 이 pm: pm v2.0.0 (bbbbbbbbbbbb))."
         );
+        assert_eq!(unreadable_download_line("pm-desktop-linux-x86_64", "종료 코드 1"), "[중단] 받은 데스크톱 앱의 정체 줄을 읽지 못했다: pm-desktop-linux-x86_64 (종료 코드 1).");
+        assert_eq!(replace_kept_line("busy"), "[중단] 데스크톱 앱을 바꾸지 못했다: busy");
         assert_eq!(
-            judge_early_end(EarlyEnd::Signal(9), "", log_path, true),
-            EndVerdict::Lines { lines: vec!["[중단] 관리자가 신호 9 로 끝났다 (기록 /d/manager.log).".into()], exit: Exit::Rejected }
+            replace_broken_line("e", "r", "C:\\b\\pm-desktop.old-1-a.exe"),
+            "[중단] 데스크톱 앱을 바꾸지 못했고 옛 파일을 되돌리지도 못했다: e / 되돌리기: r. 옛 파일은 C:\\b\\pm-desktop.old-1-a.exe 에 있다. 같은 명령을 다시 실행하면 새로 받는다."
         );
-        assert_eq!(judge_early_end(EarlyEnd::Code(1), "a\nb\n", log_path, true), EndVerdict::Lines { lines: vec!["a".into(), "b".into()], exit: Exit::Rejected });
     }
 
     /// Python 실측 글(설계 5.6절 `py_*.txt`)과 같은 줄의 바이트(M1·M3·M9·M13·M14 머리·M17 첫 줄), 주소 줄 읽기, `SHA256SUMS` 이름.
     #[test]
     fn lines_match_the_python_measurements() {
         assert_eq!(
-            launched_line("v1.10.0", "http://127.0.0.1:9/fake", "/r/v1.10.0/manager.log"),
-            "관리자 창을 띄웠다: v1.10.0 (http://127.0.0.1:9/fake, 기록 /r/v1.10.0/manager.log)"
+            launched_line("v1.10.0", "http://127.0.0.1:9/fake", "/r/desktop/desktop.log"),
+            "관리자 창을 띄웠다: v1.10.0 (http://127.0.0.1:9/fake, 기록 /r/desktop/desktop.log)"
         );
         assert_eq!(asset_missing_line("file:///r/x"), "[중단] 내려받지 못했다: file:///r/x (404)");
-        assert_eq!(timed_out_lines(Duration::from_secs(2), "/r/manager.log")[0], "[중단] 2초 안에 관리자 주소가 나오지 않았다 (기록: /r/manager.log).");
+        assert_eq!(timed_out_lines(Duration::from_secs(2), "/r/desktop.log")[0], "[중단] 2초 안에 관리자 주소가 나오지 않았다 (기록: /r/desktop.log).");
         assert_eq!(timed_out_lines(MANAGER_WAIT, "/l")[1], "  띄운 관리자는 끝냈다.");
         assert_eq!(interrupted_lines(false), ["[중단] Ctrl+C 로 멈췄다."]);
         assert_eq!(interrupted_lines(true), ["[중단] Ctrl+C 로 멈췄다.", "  띄운 관리자는 끝냈다."]);
         assert_eq!(digest_mismatch_lines("a", 236, "39", "2a")[0], "[중단] 받은 파일이 릴리즈 기록과 다르다: a (236바이트, sha256:39 / sha256:2a)");
         assert_eq!(digest_mismatch_lines("a", 1, "x", "y")[1], "  같은 명령을 다시 실행하라.");
         assert_eq!(
-            no_asset_line("v1.10.0", "pm-manager-linux-x86_64", &["pm-x".into(), "pm-manager-windows-x86_64.exe".into()]),
-            "[중단] v1.10.0 릴리즈에 이 OS 의 관리자 자산 pm-manager-linux-x86_64 이 없다 (있는 것: pm-manager-windows-x86_64.exe, pm-x)."
+            no_asset_line("v1.10.0", "pm-desktop-linux-x86_64", &["pm-x".into(), "pm-desktop-windows-x86_64.exe".into()]),
+            "[중단] v1.10.0 릴리즈에 이 OS 의 관리자 자산 pm-desktop-linux-x86_64 이 없다 (있는 것: pm-desktop-windows-x86_64.exe, pm-x)."
         );
         assert_eq!(no_asset_line("v1", "n", &[]), "[중단] v1 릴리즈에 이 OS 의 관리자 자산 n 이 없다 (있는 것: 없음).");
-        let lines = download_failed_lines("file:///r/SHA256SUMS", "curl 종료 코드 7: 연결 실패", "pm-manager-linux-x86_64", "/d/v1");
+        let lines = download_failed_lines("file:///r/SHA256SUMS", "curl 종료 코드 7: 연결 실패", "pm-desktop-linux-x86_64", "/h/.local/bin/pm-desktop");
         assert_eq!(lines[0], "[중단] 내려받지 못했다: file:///r/SHA256SUMS (curl 종료 코드 7: 연결 실패)");
         assert_eq!(lines[1], "  네트워크를 확인한 뒤 같은 명령을 다시 실행하라.");
-        assert_eq!(lines[2], "  네트워크 없이 쓰려면 다른 PC 에서 pm-manager-linux-x86_64 을 받아 /d/v1 에 두고 같은 명령을 다시 실행하라.");
+        assert_eq!(lines[2], "  네트워크 없이 쓰려면 다른 PC 에서 pm-desktop-linux-x86_64 을 받아 /h/.local/bin/pm-desktop 로 두고 같은 명령을 다시 실행하라.");
         assert_eq!(ready_address("x\n관리자 주소: http://127.0.0.1:5/\n관리자 주소: b\n"), Some("http://127.0.0.1:5/".into()));
         assert_eq!(ready_address(" 관리자 주소: a\n"), None);
         let sum = "a".repeat(64);

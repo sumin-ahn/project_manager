@@ -10,8 +10,8 @@ use crate::engine_pin::{binary_name, staged_binary_name};
 use crate::platform::Os;
 use std::path::{Path, PathBuf};
 
-/// 자료 자리 마디(자료 뿌리 아래).
-const DATA_FOLDER: &str = "project_manager";
+/// 자료 자리 마디(자료 뿌리 아래). 데스크톱 앱의 웹뷰 자료 폴더도 이 이름 아래다.
+pub const DATA_FOLDER: &str = "project_manager";
 /// Linux 자료 뿌리의 기본 자리(홈 아래).
 const POSIX_DATA_HOME: [&str; 2] = [".local", "share"];
 /// Linux 설치 폴더(홈 아래).
@@ -90,22 +90,16 @@ fn under_home(home: &HomeValue, parts: &[&str]) -> Result<PathBuf, PlaceStop> {
     Ok(place)
 }
 
-/// 자료 자리 아래 `below` 마디까지 — 상대 경로 글도 그 끝 자리 전체다(관리자 글이 `…/project_manager/manager` 를 싣는다).
-pub fn data_place(os: Os, xdg_data_home: Option<&str>, home: &HomeValue, local_app_data_value: Option<&str>, below: &[&str]) -> Result<PathBuf, PlaceStop> {
-    let tail: Vec<&str> = std::iter::once(DATA_FOLDER).chain(below.iter().copied()).collect();
+/// 자료 자리(`{…}/project_manager`) — 상대 경로 글은 그 자리 전체다.
+pub fn data_root(os: Os, xdg_data_home: Option<&str>, home: &HomeValue, local_app_data_value: Option<&str>) -> Result<PathBuf, PlaceStop> {
     if os == Os::Windows {
-        return Ok(joined(local_app_data(local_app_data_value)?, &tail));
+        return Ok(joined(local_app_data(local_app_data_value)?, &[DATA_FOLDER]));
     }
     if let Some(configured) = xdg_data_home.filter(|value| is_absolute_for(os, value)) {
-        return Ok(joined(configured, &tail));
+        return Ok(joined(configured, &[DATA_FOLDER]));
     }
-    let parts: Vec<&str> = POSIX_DATA_HOME.iter().copied().chain(tail).collect();
+    let parts: Vec<&str> = POSIX_DATA_HOME.iter().copied().chain([DATA_FOLDER]).collect();
     under_home(home, &parts)
-}
-
-/// 자료 자리(`{…}/project_manager`).
-pub fn data_root(os: Os, xdg_data_home: Option<&str>, home: &HomeValue, local_app_data_value: Option<&str>) -> Result<PathBuf, PlaceStop> {
-    data_place(os, xdg_data_home, home, local_app_data_value, &[])
 }
 
 /// PC 설치의 자리 — 설치 폴더, 설치본, 확인 전 이름, 자료 자리, 설치 잠금.

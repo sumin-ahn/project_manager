@@ -211,8 +211,8 @@ pub fn run_window(options: &Options, mode: Mode, webview_dir: PathBuf, env: Env)
         Mode::Smoke => Some(Arc::new(SmokeObserver { proxy: Mutex::new(event_loop.create_proxy()) })),
         Mode::Open => None,
     };
-    // 새 프로젝트는 이 실행 파일 옆의 pm 으로 만든다(없으면 적용이 띄우기 전에 거절된다).
-    let new_home_pm = match std::env::current_exe() {
+    // 모든 홈과 새 프로젝트를 이 실행 파일 옆의 pm 하나로 부른다(없으면 부르기 전에 거절된다).
+    let pm = match std::env::current_exe() {
         Ok(exe) => pm_manager_backend::pm_beside(&exe),
         Err(error) => return stop(&format!("[중단] 실행 파일 자리를 읽지 못했다 ({error})")),
     };
@@ -224,7 +224,7 @@ pub fn run_window(options: &Options, mode: Mode, webview_dir: PathBuf, env: Env)
         env,
         limits: Limits::DEFAULT,
         observer,
-        new_home_pm,
+        pm,
     };
     let server = match Server::start(server_options) {
         Ok(server) => server,

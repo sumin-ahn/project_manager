@@ -41,7 +41,6 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::Apply { sets, json } => crate::apply_cmd::run(ctx, sets, *json),
         ConfigCommand::UpstreamShow => crate::config_upstream::show(ctx),
         ConfigCommand::UpstreamSet { value } => crate::config_upstream::set(ctx, value),
-        ConfigCommand::Manager => crate::config_manager::run_manager(ctx),
     }
 }
 

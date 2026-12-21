@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      # 관리자 창(pm-manager)의 빌드(WebKitGTK)와 가상 화면 창 확인(xvfb). 창 crate 는 화면 산출물을 넣어 빌드하므로 화면 빌드가 먼저다.
+      # 관리자 창(패키지 pm-manager, 실행 파일 pm-desktop)의 빌드(WebKitGTK)와 가상 화면 창 확인(xvfb). 창 crate 는 화면 산출물을 넣어 빌드하므로 화면 빌드가 먼저다.
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
       - run: cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- build
       - run: cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked
@@ -66,18 +66,18 @@ jobs:
       - run: cargo build --manifest-path manager-rs/Cargo.toml --profile dist -p pm-manager --locked
       - if: runner.os == 'Linux'
         run: |
-          out=$(xvfb-run -a manager-rs/target/dist/pm-manager --smoke --registry "$RUNNER_TEMP/projects.json")
+          out=$(xvfb-run -a manager-rs/target/dist/pm-desktop --smoke --registry "$RUNNER_TEMP/projects.json")
           echo "$out"
           grep -q '^smoke ok' <<<"$out"
       - if: runner.os == 'Windows'
         run: |
-          out=$(manager-rs/target/dist/pm-manager.exe --smoke --registry "$RUNNER_TEMP/projects.json")
+          out=$(manager-rs/target/dist/pm-desktop.exe --smoke --registry "$RUNNER_TEMP/projects.json")
           echo "$out"
           grep -q '^smoke ok' <<<"$out"
       - uses: actions/upload-artifact@v4
         with:
-          name: pm-manager-${{ matrix.os }}
-          path: manager-rs/target/dist/pm-manager${{ runner.os == 'Windows' && '.exe' || '' }}
+          name: pm-desktop-${{ matrix.os }}
+          path: manager-rs/target/dist/pm-desktop${{ runner.os == 'Windows' && '.exe' || '' }}
   manager-backend-windows:
     # 관리자 뒤쪽·모형 crate 의 Windows 시험(pm.exe 이름, 작업 개체 끊기, 끊김 오류 번호, 경로 풀기). 화면 crate 는 빌드하지 않는다.
     name: manager-backend-windows

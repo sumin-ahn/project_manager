@@ -39,7 +39,7 @@ impl Limits {
     };
 }
 
-/// 관리자 실행 파일과 같은 폴더의 pm(`pm`, Windows `pm.exe`) — 새 프로젝트를 만드는 실행 파일이다.
+/// 관리자 실행 파일과 같은 폴더의 pm(`pm`, Windows `pm.exe`) — 모든 홈과 새 프로젝트를 부르는 실행 파일이다.
 pub fn pm_beside(manager_exe: &Path) -> PathBuf {
     let folder = manager_exe.parent().unwrap_or(Path::new(""));
     folder.join(binary_name(Os::CURRENT))
@@ -64,14 +64,14 @@ pub struct ServerOptions {
     pub assets: Assets,
     /// 없으면 창 손님의 폴더 고르기도 거절한다.
     pub folder_picker: Option<Arc<dyn FolderPicker>>,
-    /// 홈의 pm 이 받는 환경 전체(실행은 `Env::capture()`).
+    /// pm 이 받는 환경 전체(실행은 `Env::capture()`).
     pub env: Env,
     /// 실행은 `Limits::DEFAULT`.
     pub limits: Limits,
     /// 창 확인 실행만 준다.
     pub observer: Option<Arc<dyn CallObserver>>,
-    /// 새 프로젝트를 만드는 pm(실행은 `pm_beside(관리자 실행 파일)`).
-    pub new_home_pm: PathBuf,
+    /// 모든 홈과 새 프로젝트를 부르는 pm(실행은 `pm_beside(관리자 실행 파일)`).
+    pub pm: PathBuf,
 }
 
 #[derive(Debug)]
@@ -141,7 +141,7 @@ pub(crate) fn start_with(options: ServerOptions, limits: HttpLimits) -> Result<S
     let listener =
         TcpListener::bind((HOST, options.port)).map_err(|error| StartError { port: options.port, error })?;
     let port = listener.local_addr().map_err(|error| StartError { port: options.port, error })?.port();
-    let backend = Backend::new(options.registry, options.env, options.limits, options.folder_picker, options.new_home_pm);
+    let backend = Backend::new(options.registry, options.env, options.limits, options.folder_picker, options.pm);
     let shared = Arc::new(Shared { backend, assets: options.assets, port, limits, observer: options.observer });
     let stopping = Arc::new(AtomicBool::new(false));
     let accept = {

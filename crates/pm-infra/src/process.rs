@@ -502,7 +502,7 @@ fn command_for(program: &Path, spec: &SpawnSpec) -> Command {
     command
 }
 
-/// 이 프로세스가 띄우는 자식에 콘솔 창을 만들지 않는다(Windows). 콘솔이 없는 창 하위 시스템 실행 파일(관리자 `pm-manager`)이 시작할
+/// 이 프로세스가 띄우는 자식에 콘솔 창을 만들지 않는다(Windows). 콘솔이 없는 창 하위 시스템 실행 파일(관리자 `pm-desktop`)이 시작할
 /// 때 한 번 부른다. 부르지 않으면(엔진) 자식은 부모의 콘솔을 그대로 쓴다.
 #[cfg(windows)]
 pub fn hide_child_console_windows() {

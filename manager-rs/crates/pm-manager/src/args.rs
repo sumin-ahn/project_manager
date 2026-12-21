@@ -14,13 +14,13 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-pub const USAGE: &str = "사용법: pm-manager [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]
+pub const USAGE: &str = "사용법: pm-desktop [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]
 
 PM 프로젝트 관리자 (창 하나)
 
   --registry <경로>  등록부(projects.json) 위치 덮어쓰기 (기본: 사용자 설정 폴더)
   --port <번호>      창과 브라우저가 함께 붙는 로컬 서버 포트 (기본: 빈 포트 자동)
-  --log <파일>       출력 줄을 표준 출력 대신 이 파일에 덧붙여 쓴다 (pm config manager 가 Windows 에서 준다)
+  --log <파일>       출력 줄을 표준 출력 대신 이 파일에 덧붙여 쓴다 (pm desktop 이 Windows 에서 준다)
   --smoke            창을 열어 화면·뒤쪽을 한 번 확인하고 닫는다 (사람 없이, 종료 코드 0=정상)
   --version          판을 찍고 끝낸다
   -h, --help         이 도움말을 찍고 끝낸다";
@@ -264,9 +264,9 @@ mod tests {
     #[test]
     fn the_log_flag_takes_a_file() {
         let logged = |log: &str| Options { registry: None, port: 0, log: Some(PathBuf::from(log)) };
-        assert_eq!(parsed(&["--log", "manager.log"]), Ok(Command::Open(logged("manager.log"))));
-        assert_eq!(parsed(&["--log=C:\\d\\manager.log", "--smoke"]), Ok(Command::Smoke(logged("C:\\d\\manager.log"))));
-        assert_eq!(parsed(&["--log", "manager.log", "--version"]), Ok(Command::Version));
+        assert_eq!(parsed(&["--log", "desktop.log"]), Ok(Command::Open(logged("desktop.log"))));
+        assert_eq!(parsed(&["--log=C:\\d\\desktop.log", "--smoke"]), Ok(Command::Smoke(logged("C:\\d\\desktop.log"))));
+        assert_eq!(parsed(&["--log", "desktop.log", "--version"]), Ok(Command::Version));
         assert_eq!(parsed(&["--log", ""]), refused("--log 의 값이 비었다"));
         assert_eq!(parsed(&["--log="]), refused("--log 의 값이 비었다"));
         assert_eq!(parsed(&["--log", "a", "--log=b"]), refused("--log 를 두 번 받았다"));

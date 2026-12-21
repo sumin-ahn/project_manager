@@ -7,7 +7,7 @@
 use crate::calls::Backend;
 use crate::engine::{run_engine, run_pm, Completed};
 use crate::failure::Failure;
-use crate::home::launch_failure;
+use crate::home::{checked_pm, launch_failure};
 use crate::registry::expanded;
 use pm_core::install_rules::REGISTERED_HARNESSES;
 use pm_core::platform::Os;
@@ -84,17 +84,6 @@ pub(crate) fn init_args(prefix: &str, area: &str, owner: &str, prefix_ack: &str)
     args
 }
 
-/// 관리자 옆 pm — 파일이 아니면 띄우지 않는다.
-fn checked_new_home_pm(pm: &Path) -> Result<(), Failure> {
-    match std::fs::metadata(pm) {
-        Ok(metadata) if metadata.is_file() => Ok(()),
-        _ => Err(Failure::new(
-            ErrorKind::Spawn,
-            format!("관리자 옆에 pm 실행 파일이 없다: {}. pm config manager 로 띄운 관리자에서 새 프로젝트를 만든다.", display(pm)),
-        )),
-    }
-}
-
 fn step(name: &str, completed: &Completed) -> Value {
     json!({"name": name, "rc": completed.rc, "stdout": completed.stdout, "stderr": completed.stderr})
 }
@@ -134,13 +123,13 @@ pub(crate) fn apply_new(backend: &Backend, project: &NewProject) -> Value {
 fn prepared(backend: &Backend, project: &NewProject) -> Result<PathBuf, Failure> {
     let dest = checked_dest(&backend.env, &project.dest)?;
     checked_prefix_ack(&project.prefix, &project.prefix_ack)?;
-    checked_new_home_pm(&backend.new_home_pm)?;
+    checked_pm(&backend.pm)?;
     Ok(dest)
 }
 
-/// 단계를 차례로 돌려 `steps` 에 싣는다. 참이면 셋 모두 0 이다.
+/// 단계를 차례로 돌려 `steps` 에 싣는다. 참이면 셋 모두 0 이다. import 와 init 은 같은 관리자 옆 pm 이다.
 fn run_steps(backend: &Backend, project: &NewProject, dest: &Path, steps: &mut Vec<Value>) -> Result<bool, Failure> {
-    let pm = &backend.new_home_pm;
+    let pm = &backend.pm;
     let pm_folder = pm.parent().ok_or_else(|| launch_failure(pm, "실행 파일의 폴더가 없다"))?;
     let import = import_args(dest, &project.harness, &project.name);
     let imported = run_engine(backend, pm, dest, pm_folder, &as_strs(&import), backend.limits.apply)?;

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 /// 설치본 권한(Unix, umask 가 깎는다).
 #[cfg(unix)]
 const BINARY_MODE: u32 = 0o755;
-/// 지난 교체가 남긴 옛 실행 파일 이름(Windows, `pm.old-<pid>-<난수>.exe`)의 앞뒤.
+/// 지난 교체가 남긴 옛 pm 이름(Windows, `pm.old-<pid>-<난수>.exe`)의 머리와 옛 실행 파일 이름의 꼬리.
 const OLD_BINARY_PREFIX: &str = "pm.old-";
 const OLD_BINARY_SUFFIX: &str = ".exe";
 /// Windows 오류 번호 — 공유 위반, 접근 거부(지난 옛 실행 파일이 아직 돌고 있을 때).
@@ -39,8 +39,9 @@ const PROGRAM: &str = "pm";
 /// 설치본 판정 중 Ctrl+C 로 멈춘 글.
 const INTERRUPTED_LINE: &str = "[중단] Ctrl+C 로 멈췄다";
 
-/// 이 환경의 PC 설치 자리. Linux 홈은 `~` 풀이(빈 `HOME` 은 홈 없음), Windows 는 `LOCALAPPDATA`. 정하지 못하면 `[중단]` 거절.
-pub fn pc_places_of(env: &Env) -> Result<PcPlaces, PmError> {
+/// 이 환경의 PC 설치 자리. Linux 홈은 `~` 풀이(빈 `HOME` 은 홈 없음), Windows 는 `LOCALAPPDATA`. 정하지 못하면 `[중단]` 거절이고
+/// `purpose` 는 거절 글의 쓰임("pm 을 설치할"·"관리자 앱을 둘")이다.
+pub fn pc_places_of(env: &Env, purpose: &str) -> Result<PcPlaces, PmError> {
     let places = if Os::CURRENT == Os::Windows {
         pc_places(Os::CURRENT, None, &HomeValue::NoHome, env.get("LOCALAPPDATA")?)
     } else {
@@ -50,7 +51,7 @@ pub fn pc_places_of(env: &Env) -> Result<PcPlaces, PmError> {
         };
         pc_places(Os::CURRENT, env.get("XDG_DATA_HOME")?, &home, None)
     };
-    places.map_err(|stop| PmError::Reject(stop.line(INSTALL_PURPOSE)))
+    places.map_err(|stop| PmError::Reject(stop.line(purpose)))
 }
 
 /// 설치본 상태 — 이 pm 과 견준 판(같은 판은 커밋이 달라도 같은 판이다).
@@ -145,7 +146,7 @@ fn judge_copy(places: &PcPlaces, env: &Env, cwd: &Path, running: &EngineIdentity
 
 /// 계획(쓰기 0): 자리, PATH 판정(가림이면 거절), 설치본 판정.
 pub fn plan_pc_install(env: &Env, cwd: &Path, running: &EngineIdentity, interrupt: Option<&InterruptGuard>) -> Result<PcPlan, PmError> {
-    let places = pc_places_of(env)?;
+    let places = pc_places_of(env, INSTALL_PURPOSE)?;
     let path = judge_path(env, cwd, &places)?;
     if let PathVerdict::Shadowed(found) = &path {
         return Err(PmError::Reject(format!(
@@ -227,7 +228,7 @@ pub fn apply_pc_install(plan: &PcPlan, env: &Env, cwd: &Path, running: &EngineId
             out.err_line(&not_on_path_line(places));
         }
         if Os::CURRENT == Os::Windows {
-            remove_old_binaries(&places.install_dir, Os::CURRENT, out)?;
+            remove_old_binaries(&places.install_dir, OLD_BINARY_PREFIX, Os::CURRENT, out)?;
         }
         Ok(installed)
     })
@@ -277,8 +278,8 @@ pub fn discard(path: &Path) {
 /// 확인을 마친 확인 전 파일(`pm.new`)을 설치본 자리로 옮기고 Windows 옛 파일을 지운다. 옮기지 못하면 확인 전 파일을 지우고 설치본은
 /// 그대로(거절), 되돌리기도 못하면 엔진 오류.
 pub fn place_verified(places: &PcPlaces, out: &Out) -> Result<(), PmError> {
-    let tag = format!("{}-{}", std::process::id(), crate::random::uuid4_hex()?);
-    if let Err(error) = place_staged(&RealPlaceOps, Os::CURRENT, &places.install_dir, &tag) {
+    let tag = aside_tag()?;
+    if let Err(error) = place_staged(&RealPlaceOps, Os::CURRENT, &places.install_dir, &SwapNames::pm(Os::CURRENT), &tag) {
         discard(&places.staged);
         return Err(match error {
             ReplaceError::Kept(text) => PmError::Reject(format!("[중단] 설치본을 바꾸지 못했다: {text}. 설치본은 그대로다")),
@@ -286,9 +287,38 @@ pub fn place_verified(places: &PcPlaces, out: &Out) -> Result<(), PmError> {
         });
     }
     if Os::CURRENT == Os::Windows {
-        remove_old_binaries(&places.install_dir, Os::CURRENT, out)?;
+        remove_old_binaries(&places.install_dir, OLD_BINARY_PREFIX, Os::CURRENT, out)?;
     }
     Ok(())
+}
+
+/// Windows 교체가 옛 파일을 옮겨 두는 이름의 가운데(`<pid>-<난수>`).
+pub fn aside_tag() -> Result<String, EngineError> {
+    Ok(format!("{}-{}", std::process::id(), crate::random::uuid4_hex()?))
+}
+
+/// 교체할 실행 파일의 이름 — 자리 이름, 확인 전 이름, Windows 옆 이름의 머리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwapNames {
+    pub target: &'static str,
+    pub staged: &'static str,
+    pub old_prefix: &'static str,
+}
+
+impl SwapNames {
+    /// pm 설치본(`pm`·`pm.new`·`pm.old-`).
+    pub fn pm(os: Os) -> SwapNames {
+        SwapNames { target: pm_core::engine_pin::binary_name(os), staged: pm_core::engine_pin::staged_binary_name(os), old_prefix: OLD_BINARY_PREFIX }
+    }
+
+    /// 데스크톱 앱(`pm-desktop`·`pm-desktop.new`·`pm-desktop.old-`).
+    pub fn desktop(os: Os) -> SwapNames {
+        SwapNames {
+            target: pm_core::engine_pin::desktop_binary_name(os),
+            staged: pm_core::engine_pin::staged_desktop_binary_name(os),
+            old_prefix: pm_core::manager_launch_rules::DESKTOP_OLD_PREFIX,
+        }
+    }
 }
 
 /// 자리 바꾸기 연산 — 실제 파일 시스템과 시험의 가짜가 같은 차례를 쓴다(Windows 갈래를 Linux 에서 시험한다).
@@ -338,16 +368,16 @@ pub enum ReplaceError {
     Broken { error: String, restore: String, aside: String },
 }
 
-/// 확인을 마친 파일(`<폴더>/pm.new`)을 설치본 자리로 옮긴다. Unix 는 원자 교체 한 번이다(도는 옛 프로세스는 옛 inode 로 끝난다).
-/// Windows 는 도는 `pm.exe` 를 제자리에서 바꿀 수 없어 옛 파일을 `pm.old-<pid>-<난수>.exe` 로 옮긴 뒤 바꾸고, 두 번째가 실패하면 첫
-/// 번째를 되돌린다.
-pub fn place_staged(ops: &dyn PlaceOps, os: Os, dir: &Path, aside_tag: &str) -> Result<(), ReplaceError> {
-    let staged = dir.join(pm_core::engine_pin::staged_binary_name(os));
-    let target = dir.join(pm_core::engine_pin::binary_name(os));
+/// 확인을 마친 파일(`<폴더>/<확인 전 이름>`)을 자리 이름으로 옮긴다. Unix 는 원자 교체 한 번이다(도는 옛 프로세스는 옛 inode 로
+/// 끝난다). Windows 는 도는 실행 파일을 제자리에서 바꿀 수 없어 옛 파일을 `<옆 머리><pid>-<난수>.exe` 로 옮긴 뒤 바꾸고, 두 번째가
+/// 실패하면 첫 번째를 되돌린다.
+pub fn place_staged(ops: &dyn PlaceOps, os: Os, dir: &Path, names: &SwapNames, aside_tag: &str) -> Result<(), ReplaceError> {
+    let staged = dir.join(names.staged);
+    let target = dir.join(names.target);
     if os == Os::Other {
         return ops.replace(&staged, &target).map_err(|error| ReplaceError::Kept(error.to_string()));
     }
-    let aside = dir.join(format!("{OLD_BINARY_PREFIX}{aside_tag}{OLD_BINARY_SUFFIX}"));
+    let aside = dir.join(format!("{}{aside_tag}{OLD_BINARY_SUFFIX}", names.old_prefix));
     let moved = match ops.exists(&target) {
         Ok(true) => {
             ops.rename_no_replace(&target, &aside).map_err(|error| ReplaceError::Kept(error.to_string()))?;
@@ -366,9 +396,9 @@ pub fn place_staged(ops: &dyn PlaceOps, os: Os, dir: &Path, aside_tag: &str) -> 
     }
 }
 
-/// 지난 교체가 남긴 옛 실행 파일(`pm.old-*.exe`)의 이름.
-pub fn old_binary_names(names: &[String]) -> Vec<&String> {
-    names.iter().filter(|name| name.starts_with(OLD_BINARY_PREFIX) && name.ends_with(OLD_BINARY_SUFFIX)).collect()
+/// 지난 교체가 남긴 옛 실행 파일(`<옆 머리>*.exe`)의 이름.
+pub fn old_binary_names<'a>(old_prefix: &str, names: &'a [String]) -> Vec<&'a String> {
+    names.iter().filter(|name| name.starts_with(old_prefix) && name.ends_with(OLD_BINARY_SUFFIX)).collect()
 }
 
 /// 옛 실행 파일 지우기 실패를 안내 줄로 넘기는가 — Windows 의 공유 위반·접근 거부(아직 도는 옛 프로세스)만. 지우기는 요청한 일이 아니고
@@ -377,14 +407,14 @@ pub fn old_binary_still_in_use(os: Os, raw_os_error: Option<i32>) -> bool {
     os == Os::Windows && matches!(raw_os_error, Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED))
 }
 
-/// 지난 옛 실행 파일들을 지운다(Windows 만 남긴다). 아직 쓰이는 파일은 안내 줄 하나 뒤 남기고, 그 밖 오류는 엔진 오류.
-pub fn remove_old_binaries(dir: &Path, os: Os, out: &Out) -> Result<(), PmError> {
+/// 지난 옛 실행 파일들(`<옆 머리>*.exe`)을 지운다(Windows 만 남긴다). 아직 쓰이는 파일은 안내 줄 하나 뒤 남기고, 그 밖 오류는 엔진 오류.
+pub fn remove_old_binaries(dir: &Path, old_prefix: &str, os: Os, out: &Out) -> Result<(), PmError> {
     let names = match crate::fs::listed_names(dir) {
         Ok(names) => names,
         Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(()),
         Err(error) => return Err(PmError::Engine(error.into())),
     };
-    for name in old_binary_names(&names) {
+    for name in old_binary_names(old_prefix, &names) {
         let path = dir.join(name);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
@@ -459,7 +489,7 @@ mod tests {
         fn rename_no_replace(&self, from: &Path, to: &Path) -> std::io::Result<()> {
             let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
             self.calls.borrow_mut().push(format!("rename {} {}", name(from), name(to)));
-            if self.fail_restore && name(from).starts_with(OLD_BINARY_PREFIX) {
+            if self.fail_restore && name(from).contains(".old-") {
                 return Err(std::io::Error::other("restore failed"));
             }
             Ok(())
@@ -482,33 +512,58 @@ mod tests {
     #[test]
     fn place_staged_orders_and_rolls_back() {
         let dir = Path::new("/h/.local/bin");
+        let pm = SwapNames::pm(Os::Windows);
         let ops = fake(true, false, false);
-        place_staged(&ops, Os::Windows, dir, "7-x").unwrap();
+        place_staged(&ops, Os::Windows, dir, &pm, "7-x").unwrap();
         assert_eq!(*ops.calls.borrow(), ["rename pm.exe pm.old-7-x.exe", "replace pm.new.exe pm.exe"]);
 
         let ops = fake(true, true, false);
-        assert!(matches!(place_staged(&ops, Os::Windows, dir, "7-x"), Err(ReplaceError::Kept(_))));
+        assert!(matches!(place_staged(&ops, Os::Windows, dir, &pm, "7-x"), Err(ReplaceError::Kept(_))));
         assert_eq!(*ops.calls.borrow(), ["rename pm.exe pm.old-7-x.exe", "replace pm.new.exe pm.exe", "rename pm.old-7-x.exe pm.exe"]);
 
         let ops = fake(true, true, true);
-        let Err(broken @ ReplaceError::Broken { .. }) = place_staged(&ops, Os::Windows, dir, "7-x") else { panic!("되돌리기 실패가 아니다") };
+        let Err(broken @ ReplaceError::Broken { .. }) = place_staged(&ops, Os::Windows, dir, &pm, "7-x") else { panic!("되돌리기 실패가 아니다") };
         let ReplaceError::Broken { aside, .. } = &broken else { unreachable!() };
         assert!(aside.ends_with("pm.old-7-x.exe"));
         assert!(replace_error_text(&broken).ends_with("에 있다. 그 파일 이름을 pm.exe 로 되돌린다"));
 
         let ops = fake(false, false, false);
-        place_staged(&ops, Os::Windows, dir, "7-x").unwrap();
+        place_staged(&ops, Os::Windows, dir, &pm, "7-x").unwrap();
         assert_eq!(*ops.calls.borrow(), ["replace pm.new.exe pm.exe"]);
 
         // Unix 는 제자리 쓰기 없이 이름 바꾸기 한 번.
         let ops = fake(true, true, false);
-        assert!(matches!(place_staged(&ops, Os::Other, dir, "7-x"), Err(ReplaceError::Kept(_))));
+        assert!(matches!(place_staged(&ops, Os::Other, dir, &SwapNames::pm(Os::Other), "7-x"), Err(ReplaceError::Kept(_))));
         assert_eq!(*ops.calls.borrow(), ["replace pm.new pm"]);
 
         let names: Vec<String> = ["pm.exe", "pm.old-1-a.exe", "pm.old-2.exe", "pm.old-3", "xpm.old-4.exe"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(old_binary_names(&names), ["pm.old-1-a.exe", "pm.old-2.exe"]);
+        assert_eq!(old_binary_names(OLD_BINARY_PREFIX, &names), ["pm.old-1-a.exe", "pm.old-2.exe"]);
         assert!(old_binary_still_in_use(Os::Windows, Some(32)) && old_binary_still_in_use(Os::Windows, Some(5)));
         assert!(!old_binary_still_in_use(Os::Windows, Some(2)) && !old_binary_still_in_use(Os::Other, Some(32)));
+    }
+
+    /// 데스크톱 앱 이름의 교체: Windows 옆 이름 머리 `pm-desktop.old-`, 되돌리기, Unix 원자 교체 한 번. 옛 파일 고르기는 pm 과 데스크톱
+    /// 앱을 섞지 않는다.
+    #[test]
+    fn desktop_names_swap_and_old_files_stay_apart() {
+        let dir = Path::new("/h/.local/bin");
+        let desktop = SwapNames::desktop(Os::Windows);
+        let ops = fake(true, false, false);
+        place_staged(&ops, Os::Windows, dir, &desktop, "7-x").unwrap();
+        assert_eq!(*ops.calls.borrow(), ["rename pm-desktop.exe pm-desktop.old-7-x.exe", "replace pm-desktop.new.exe pm-desktop.exe"]);
+        let ops = fake(true, true, false);
+        assert!(matches!(place_staged(&ops, Os::Windows, dir, &desktop, "7-x"), Err(ReplaceError::Kept(_))));
+        assert_eq!(ops.calls.borrow().last().unwrap(), "rename pm-desktop.old-7-x.exe pm-desktop.exe");
+        let ops = fake(true, true, true);
+        let Err(ReplaceError::Broken { aside, .. }) = place_staged(&ops, Os::Windows, dir, &desktop, "7-x") else { panic!("되돌리기 실패가 아니다") };
+        assert!(aside.ends_with("pm-desktop.old-7-x.exe"), "{aside}");
+        let ops = fake(true, false, false);
+        place_staged(&ops, Os::Other, dir, &SwapNames::desktop(Os::Other), "7-x").unwrap();
+        assert_eq!(*ops.calls.borrow(), ["replace pm-desktop.new pm-desktop"]);
+
+        let names: Vec<String> = ["pm.old-1.exe", "pm-desktop.old-1.exe", "pm-desktop.exe", "pm-desktop.old-2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(old_binary_names(OLD_BINARY_PREFIX, &names), ["pm.old-1.exe"]);
+        assert_eq!(old_binary_names(pm_core::manager_launch_rules::DESKTOP_OLD_PREFIX, &names), ["pm-desktop.old-1.exe"]);
     }
 
     /// AT-004: Windows 차례를 실제 파일로 — 교체가 실패하면 옛 파일이 제자리로 돌아오고, 되돌리기 이름이 이미 있으면 덮지 않는다.
@@ -531,7 +586,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("pm.exe"), "old").unwrap();
         std::fs::write(dir.join("pm.new.exe"), "new").unwrap();
-        assert!(matches!(place_staged(&FailingReplace, Os::Windows, &dir, "9"), Err(ReplaceError::Kept(_))));
+        assert!(matches!(place_staged(&FailingReplace, Os::Windows, &dir, &SwapNames::pm(Os::Windows), "9"), Err(ReplaceError::Kept(_))));
         assert_eq!(std::fs::read_to_string(dir.join("pm.exe")).unwrap(), "old");
         assert!(!dir.join("pm.old-9.exe").exists());
         std::fs::write(dir.join("pm.old-9.exe"), "x").unwrap();
@@ -558,7 +613,7 @@ mod tests {
         let mut first = String::new();
         std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
         assert_eq!(first, "started\n");
-        place_staged(&RealPlaceOps, Os::Other, &bin, "t").unwrap();
+        place_staged(&RealPlaceOps, Os::Other, &bin, &SwapNames::pm(Os::Other), "t").unwrap();
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"go\n").unwrap();
         let mut rest = String::new();
         std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();

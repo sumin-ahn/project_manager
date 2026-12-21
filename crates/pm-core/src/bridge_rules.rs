@@ -837,6 +837,7 @@ mod tests {
             "python3 .project_manager/tools/pm_log.py migrate   # 도입 1회",
             "board.py migrate-identity --dry-run",
             "python3 .project_manager/tools/pm_principles.py count",
+            "python3 .project_manager/tools/pm_config.py manager",
             "python3 .project_manager/tools/ticket_finish.py --cluster C-x --section done",
             "python3 .project_manager/tools/ticket_finish.py --cluster C-x --repo r --slot 1",
             "python3 .project_manager/tools/pm_update.py --all-targets --dry-run",
@@ -1016,7 +1017,7 @@ mod tests {
     #[test]
     fn command_map_parses() {
         let map = parse_command_map(COMMAND_MAP_TEXT).unwrap();
-        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (16, 2, 3, 20, 4, 14));
+        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (16, 2, 4, 20, 4, 14));
         let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(String::as_str)).collect();
         assert_eq!(names.len(), 18);
         assert!(map.gone_subs.iter().map(|(tool, _)| tool).chain(map.gone_args.iter().map(|(tool, _, _)| tool)).all(|tool| names.contains(tool.as_str())));

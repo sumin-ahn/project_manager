@@ -1,4 +1,4 @@
-//! 실행 파일 `pm-manager` 를 처음부터 만든 환경(임시 HOME·XDG, 빈 런타임 폴더, 화면·D-Bus 변수 없음)으로 띄워 창 없이 끝나는 갈래를
+//! 실행 파일 `pm-desktop` 을 처음부터 만든 환경(임시 HOME·XDG, 빈 런타임 폴더, 화면·D-Bus 변수 없음)으로 띄워 창 없이 끝나는 갈래를
 //! 본다: `--version`, `--help`, 인자 오류, Linux 화면 없음. 창을 여는 갈래는 띄우지 않는다(창 확인 장치 `pm-manager-dev window-smoke` 몫).
 
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ impl Scratch {
 
     /// 실행 파일을 이 폴더만 가리키는 환경으로 띄운다.
     fn run(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pm-manager"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pm-desktop"));
         command
             .args(args)
             .env_clear()
@@ -47,7 +47,7 @@ impl Scratch {
                 command.env(name, value);
             }
         }
-        command.output().expect("pm-manager 띄우기")
+        command.output().expect("pm-desktop 띄우기")
     }
 
     /// 실행이 만든 것 — 임시 폴더 아래 런타임 폴더 밖의 항목 이름.
@@ -72,13 +72,16 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
 }
 
-/// `--version` 은 창·GTK·포트·파일 없이 판 한 줄과 0 이다(Python `test_version_needs_no_window`).
+/// `--version` 은 창·GTK·포트·파일 없이 정체 한 줄(`pm-desktop <판> (<커밋>)`)과 0 이다(Python `test_version_needs_no_window`). 실행
+/// 파일 이름은 `desktop_binary_name` 과 같다.
 #[test]
 fn version_needs_no_window() {
     let scratch = Scratch::new("version");
     let output = scratch.run(&["--version"]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), format!("pm-manager {}\n", pm_core::ENGINE_REV));
+    assert_eq!(text(&output.stdout), format!("pm-desktop {} ({})\n", pm_core::ENGINE_REV, env!("PM_BUILD_COMMIT")));
+    let name = std::path::Path::new(env!("CARGO_BIN_EXE_pm-desktop")).file_name().expect("이름").to_string_lossy().into_owned();
+    assert_eq!(name, pm_core::engine_pin::desktop_binary_name(pm_core::platform::Os::CURRENT));
     assert_eq!(text(&output.stderr), "");
     assert_eq!(scratch.created(), Vec::<String>::new());
 }
@@ -89,7 +92,7 @@ fn help_prints_the_usage_and_exits_0() {
     for flag in ["--help", "-h"] {
         let output = scratch.run(&[flag]);
         assert_eq!(output.status.code(), Some(0));
-        assert!(text(&output.stdout).starts_with("사용법: pm-manager [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]\n"));
+        assert!(text(&output.stdout).starts_with("사용법: pm-desktop [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]\n"));
         assert!(text(&output.stdout).contains("--smoke"));
     }
     assert_eq!(scratch.created(), Vec::<String>::new());
@@ -111,7 +114,7 @@ fn a_usage_error_exits_2_with_the_reason_on_stderr() {
         assert_eq!(text(&output.stdout), "", "{args:?}");
         assert_eq!(
             text(&output.stderr),
-            format!("error: {reason}\n사용법: pm-manager [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]\n"),
+            format!("error: {reason}\n사용법: pm-desktop [--registry <경로>] [--port <번호>] [--log <파일>] [--smoke] [--version]\n"),
             "{args:?}"
         );
     }
@@ -148,7 +151,7 @@ fn no_display_to_attach_to_prints_a_stdout_message_and_stops() {
 #[test]
 fn the_log_file_takes_the_output_lines() {
     let scratch = Scratch::new("log");
-    let log = scratch.path("manager.log");
+    let log = scratch.path("desktop.log");
     std::fs::write(&log, "앞 줄\n").expect("쓰기");
     let log_text = log.to_str().expect("UTF-8");
     let registry = scratch.path("projects.json");
@@ -161,10 +164,10 @@ fn the_log_file_takes_the_output_lines() {
         "앞 줄\n[중단] 창을 붙일 화면을 열지 못했다 (GTK 가 화면 연결에 실패했다).\n  \
          X 서버가 있는 세션에서 실행하거나, 확인만 할 때는 `xvfb-run -a` 아래에서 돌려라.\n"
     );
-    let missing = scratch.path("없는 폴더").join("manager.log");
+    let missing = scratch.path("없는 폴더").join("desktop.log");
     let output = scratch.run(&["--log", missing.to_str().expect("UTF-8")]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     assert!(text(&output.stderr).starts_with(&format!("[중단] 기록 파일을 열지 못했다: {} (", missing.display())), "{}", text(&output.stderr));
-    assert_eq!(scratch.created(), ["manager.log"]);
+    assert_eq!(scratch.created(), ["desktop.log"]);
 }

@@ -1,6 +1,17 @@
 {
   "schema": 2,
   "engine_rev": "v1.7.13",
+  "sync": {
+    "state": "same",
+    "recorded": {
+      "version": "v1.7.13",
+      "commit": "0123456789abcdef0123456789abcdef01234567"
+    },
+    "running": {
+      "version": "v1.7.13",
+      "commit": "0123456789abcdef0123456789abcdef01234567"
+    }
+  },
   "pm_home": "/projects/demo",
   "generated_at": "2026-09-07T15:07:48.849758+00:00",
   "slots": [

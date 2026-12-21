@@ -6,12 +6,12 @@ use crate::icons::{Plus, X};
 use crate::{check_badge_class, error_detail};
 use crate::status_dot::StatusDot;
 use dioxus::prelude::*;
-use pm_manager_model::{project_dot, row_check_badge, BridgeError, CheckEntry, Dot, Entry, ErrorKind, Project, StatusRow};
+use pm_manager_model::{project_dot, row_check_badge, row_sync_badge, BridgeError, CheckEntry, Dot, Entry, ErrorKind, Project, StatusRow};
 use std::collections::HashMap;
 
 const HEAD_BUTTON: &str = "rounded border border-slate-200 px-1 text-[11px] hover:bg-slate-100";
 const ROW: &str = "flex cursor-pointer items-start gap-2 px-3 py-1.5 hover:bg-slate-50";
-/// 행 오류 배지 — 홈의 pm 이 없거나 문서 판이 낮을 때만 갱신을 권하고, 그 밖의 오류(종료 코드, 시간 초과 등)는 읽지 못했다고만 한다.
+/// 행 오류 배지 — 문서 판이 낮을 때만 갱신을 권하고, 그 밖의 오류(종료 코드, 시간 초과 등)는 읽지 못했다고만 한다.
 const UPDATE_FIRST: &str = "먼저 갱신";
 const READ_FAILED: &str = "읽기 실패";
 
@@ -71,6 +71,7 @@ fn ProjectRow(project: Project, entry: Option<Entry>, check: Option<CheckEntry>,
         None => (Dot::Gray, "현황 없음".to_string()),
     };
     let engine_rev = document.map(|document| document.engine_rev.clone());
+    let sync_badge = document.and_then(|document| row_sync_badge(&document.sync));
     let error = entry.as_ref().and_then(|last| last.error.clone());
     let check_badge = row_check_badge(check.as_ref(), error.is_some());
     let path = project.path.clone();
@@ -87,6 +88,10 @@ fn ProjectRow(project: Project, entry: Option<Entry>, check: Option<CheckEntry>,
                     div { class: "flex items-center gap-1",
                         span { class: "font-mono text-[11px] text-slate-600",
                             {engine_rev.unwrap_or_else(|| "알 수 없음".to_string())}
+                        }
+                        if let Some(badge) = sync_badge {
+                            span { "data-testid": "sync-{project.name}", title: badge.title, class: check_badge_class(badge.tone),
+                                   {badge.text} }
                         }
                         if let Some(badge) = check_badge {
                             span { "data-testid": "check-{project.name}", title: badge.title, class: check_badge_class(badge.tone),

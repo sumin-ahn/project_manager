@@ -140,6 +140,21 @@ pub fn curl_wrapper(dir: &Path, log: &Path, pause: bool) {
     crate::common::fake_exec::write_executable(&dir.join("curl"), body);
 }
 
+/// 받는 곳을 바꾸는 curl 감싸개(Unix): 인자를 `log` 에 한 줄로 적고, 마지막 인자(주소)가 `from` 으로 시작하면 그 머리를 `to`(`file://`
+/// 거울)로 바꿔 실제 curl 로 넘긴다. `file://` 주소는 그대로 넘기고, 그 밖은 띄우지 않고 7 이다(네트워크 0). 기록은 바꾸기 전 주소다.
+#[cfg(unix)]
+pub fn curl_redirect_wrapper(dir: &Path, log: &Path, from: &str, to: &str) {
+    let real = which("curl").expect("시험 PC 에 curl 이 있다");
+    std::fs::create_dir_all(dir).unwrap();
+    let body = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nfor last in \"$@\"; do :; done\ncase $last in\n  '{from}'*) url='{to}'\"${{last#'{from}'}}\" ;;\n  file://*) url=$last ;;\n  *) exit 7 ;;\nesac\n\
+         n=$#; i=0\nfor a in \"$@\"; do\n  i=$((i+1))\n  if [ $i -eq 1 ]; then set --; fi\n  if [ $i -eq $n ]; then set -- \"$@\" \"$url\"; else set -- \"$@\" \"$a\"; fi\ndone\nexec '{real}' \"$@\"\n",
+        log = log.display(),
+        real = real.display()
+    );
+    crate::common::fake_exec::write_executable(&dir.join("curl"), body);
+}
+
 /// 시험 설치 폴더와 `first` 를 앞에 둔 PATH 글 — 나머지는 실제 하네스가 든 폴더를 뺀 이 프로세스 PATH 다(R7-05 뒤 설치·갱신이 하네스
 /// 설정 반영의 조회로 PATH 의 하네스를 띄운다). 시험 설치 폴더는 `first` 가 든 시험 뿌리(격리 사용자 홈을 가진 위 폴더)의 것이다.
 pub fn path_with(first: &Path) -> OsString {

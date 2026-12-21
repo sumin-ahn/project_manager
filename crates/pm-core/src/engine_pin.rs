@@ -25,8 +25,26 @@ pub fn staged_binary_name(os: crate::platform::Os) -> &'static str {
     }
 }
 
+/// 데스크톱 앱 자리의 이름(`pm-desktop`, Windows `pm-desktop.exe`). 이 pm 의 폴더에 둔다.
+pub fn desktop_binary_name(os: crate::platform::Os) -> &'static str {
+    match os {
+        crate::platform::Os::Windows => "pm-desktop.exe",
+        crate::platform::Os::Other => "pm-desktop",
+    }
+}
+
+/// 확인 전 데스크톱 앱의 이름(`pm-desktop.new`, Windows `pm-desktop.new.exe`). 받은 파일은 확인이 끝날 때까지 이 이름으로만 있다.
+pub fn staged_desktop_binary_name(os: crate::platform::Os) -> &'static str {
+    match os {
+        crate::platform::Os::Windows => "pm-desktop.new.exe",
+        crate::platform::Os::Other => "pm-desktop.new",
+    }
+}
+
 /// 정체 줄의 머리 낱말(`pm <판> (<커밋>)`).
 const IDENTITY_PROGRAM: &str = "pm";
+/// 데스크톱 앱 정체 줄의 머리 낱말(`pm-desktop <판> (<커밋>)`).
+pub const DESKTOP_PROGRAM: &str = "pm-desktop";
 /// 커밋 값의 길이(SHA-1 16진수).
 pub const COMMIT_HEX_LEN: usize = 40;
 /// 안내 글에 쓰는 커밋 앞자리 수.
@@ -48,7 +66,16 @@ pub struct EngineIdentity {
 impl EngineIdentity {
     /// `pm --version` 의 한 줄(`pm v2.0.0 (<40자>)`).
     pub fn version_line(&self) -> String {
-        format!("{IDENTITY_PROGRAM} {} ({})", self.version, self.commit)
+        self.line_of(IDENTITY_PROGRAM)
+    }
+
+    /// `pm-desktop --version` 의 한 줄(`pm-desktop v2.0.0 (<40자>)`).
+    pub fn desktop_line(&self) -> String {
+        self.line_of(DESKTOP_PROGRAM)
+    }
+
+    fn line_of(&self, program: &str) -> String {
+        format!("{program} {} ({})", self.version, self.commit)
     }
 
     /// 안내 글용 짧은 꼴(`v2.0.0 (<12자>)`).
@@ -87,8 +114,17 @@ pub fn version_key(version: &str) -> Option<(u64, u64, u64)> {
 
 /// `pm --version` 의 표준 출력 → 정체. 끝 줄바꿈 하나(`\n` 또는 `\r\n`)만 허용하고 그 밖은 None.
 pub fn parse_identity_line(stdout: &str) -> Option<EngineIdentity> {
+    parse_line_of(IDENTITY_PROGRAM, stdout)
+}
+
+/// `pm-desktop --version` 의 표준 출력 → 정체(꼴은 `parse_identity_line` 과 같고 머리 낱말만 다르다).
+pub fn parse_desktop_line(stdout: &str) -> Option<EngineIdentity> {
+    parse_line_of(DESKTOP_PROGRAM, stdout)
+}
+
+fn parse_line_of(program: &str, stdout: &str) -> Option<EngineIdentity> {
     let line = stdout.strip_suffix('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).unwrap_or(stdout);
-    let rest = line.strip_prefix(IDENTITY_PROGRAM)?.strip_prefix(' ')?;
+    let rest = line.strip_prefix(program)?.strip_prefix(' ')?;
     let (version, tail) = rest.split_once(' ')?;
     let commit = tail.strip_prefix('(')?.strip_suffix(')')?;
     if version_key(version).is_none() || !is_commit_hex(commit) {
@@ -277,6 +313,27 @@ mod tests {
         assert!(version_key("v2.10.0") > version_key("v2.9.9"));
         assert_eq!(version_key("v0.0.0"), Some((0, 0, 0)));
         assert_eq!(version_key("v1.2.3.4"), None);
+    }
+
+    /// AT-002: 데스크톱 앱 정체 줄 왕복과 CRLF, pm 줄과 데스크톱 줄은 서로의 해석에 받아지지 않음, 데스크톱 이름 넷.
+    #[test]
+    fn desktop_identity_line_and_names() {
+        let identity = EngineIdentity { version: "v2.0.0".into(), commit: COMMIT.into() };
+        let line = identity.desktop_line();
+        assert_eq!(line, format!("pm-desktop v2.0.0 ({COMMIT})"));
+        assert_eq!(parse_desktop_line(&line), Some(identity.clone()));
+        assert_eq!(parse_desktop_line(&format!("{line}\r\n")), Some(identity.clone()));
+        assert_eq!(parse_desktop_line(&format!("{line}\n")), Some(identity.clone()));
+        assert_eq!(parse_desktop_line(&format!("{line}\n\n")), None);
+        assert_eq!(parse_desktop_line(&identity.version_line()), None, "pm 정체 줄은 데스크톱 앱 정체가 아니다");
+        assert_eq!(parse_identity_line(&line), None, "데스크톱 앱 정체 줄은 pm 정체가 아니다");
+        assert_eq!(parse_desktop_line(&format!("pm-desktop v2.0 ({COMMIT})")), None);
+        assert_eq!(parse_desktop_line(&format!("pm-manager v2.0.0 ({COMMIT})")), None);
+        use crate::platform::Os;
+        assert_eq!(desktop_binary_name(Os::Other), "pm-desktop");
+        assert_eq!(desktop_binary_name(Os::Windows), "pm-desktop.exe");
+        assert_eq!(staged_desktop_binary_name(Os::Other), "pm-desktop.new");
+        assert_eq!(staged_desktop_binary_name(Os::Windows), "pm-desktop.new.exe");
     }
 
     /// AT-002: 갈래 — 같음, 높은 판, 같은 판 다른 커밋, 낮은 판, 판 차례는 글자가 아니라 수. 기록 상태는 `release_state(기록, 이 pm)` 를

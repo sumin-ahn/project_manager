@@ -12,7 +12,7 @@ use crate::fs::{is_absent, is_dir, is_file, read_bytes, write_hook_atomic, FsErr
 use crate::git::called_process_error;
 use crate::out::Out;
 use crate::paths::{bare_repo_path, display, path_from_text, repo_hooks_dir, resolve_lenient, sh_path_text};
-use crate::pc_install::pc_places_of;
+use crate::pc_install::{pc_places_of, INSTALL_PURPOSE};
 use crate::stores::areas_rows;
 use pm_core::areas_rules::registered_repos;
 use pm_core::exit::{EngineError, PmError};
@@ -55,7 +55,7 @@ pub fn protected_hook_dir(home: &Home, repo: &str) -> PathBuf {
 
 /// 훅 본문이 부르는 실행 파일 — 이 PC 의 설치본(절대 경로). 자리를 정하지 못하면 `[중단]` 거절.
 pub fn installed_pm(env: &Env) -> Result<PathBuf, PmError> {
-    Ok(pc_places_of(env)?.install)
+    Ok(pc_places_of(env, INSTALL_PURPOSE)?.install)
 }
 
 /// 설치·일치 판정이 함께 보는 훅 파일 둘(pre-push, pre-commit 차례). 본문은 설치본 `pm` 의 절대 경로를 부른다. 경로가 UTF-8 이 아니면
@@ -506,7 +506,7 @@ mod tests {
         let sh_text = |path: &Path| if cfg!(windows) { display(path).replace('\\', "/") } else { display(path) };
         let root = sh_text(&kit.home.root);
         // 본문은 이 PC 의 설치본(격리 홈 아래)을 부르고 홈의 `.project_manager/bin` 을 부르지 않는다.
-        assert_eq!(installed, pc_places_of(&kit.env).unwrap().install);
+        assert_eq!(installed, pc_places_of(&kit.env, INSTALL_PURPOSE).unwrap().install);
         assert!(!installed.starts_with(&kit.home.root));
         let pm = sh_text(&installed);
         assert_eq!(

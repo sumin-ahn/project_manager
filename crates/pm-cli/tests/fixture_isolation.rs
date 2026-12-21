@@ -24,7 +24,7 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 10] = [
+const LISTED_LAUNCHES: [(&str, &str); 9] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
@@ -36,9 +36,8 @@ const LISTED_LAUNCHES: [(&str, &str); 10] = [
     ("shipped_hook_commands.rs", "place_binary(&home, Path::new(env!(\"CARGO_BIN_EXE_pm\")));"),
     // node 시험에 경로로 넘긴다 — 플러그인이 임시 홈의 `bin/pm` 으로 두고 띄운다(R7-09, `opencode_plugin.rs`).
     ("opencode_plugin.rs", "let real = Path::new(env!(\"CARGO_BIN_EXE_pm\"));"),
-    // 가짜 관리자 바이트를 자산으로 올리고 판 폴더 `pm` 사본을 바이트로 맞댄다 — 띄우지 않는다(T-1159, `config_manager.rs`).
-    ("config_manager.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm-fake-manager\"))"),
-    ("config_manager.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
+    // 가짜 데스크톱 앱 바이트를 자산으로 올리거나 이 pm 옆에 둔다 — `pm` 이 아니다. 띄우는 `pm` 은 시험 설치본이다(T-1182, `desktop.rs`).
+    ("desktop.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm-fake-manager\"))"),
     // PC 설치가 놓은 설치본과 바이트를 맞댄다 — 띄우지 않는다(T-1181, `pc_install.rs`).
     ("pc_install.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
 ];
@@ -111,6 +110,9 @@ fn rows() -> Vec<Row> {
     let update = UpdateHome::new("iso-update", common::update_home::CONF);
     let cmd = update.command(&["update", "--dry-run"]);
     rows.push(Row { fixture: "common::update_home::UpdateHome::command", root: update.tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(update) });
+    let desktop = crate::desktop::Lab::new("iso-desktop");
+    let cmd = desktop.command();
+    rows.push(Row { fixture: "desktop::Lab::command (시험 설치본의 pm desktop)", root: desktop.root().to_path_buf(), env: child_env(&cmd, false), _keep: Box::new(desktop) });
     let delegate = DelegateHome::new("iso-delegate");
     let cmd = delegate.command(&["--help"], &[]);
     rows.push(Row { fixture: "delegate_support::DelegateHome::command·pm_cleared", root: delegate.flow.tmp.clone(), env: child_env(&cmd, true), _keep: Box::new(delegate) });

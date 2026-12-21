@@ -80,7 +80,8 @@ mod linux {
     const POLL: Duration = Duration::from_millis(100);
     /// `/proc/<pid>/stat` 의 이름 칸(괄호) 뒤 칸들 가운데 프로세스 그룹 번호의 자리(state ppid pgrp).
     const STAT_GROUP_FIELD: usize = 2;
-    const WEBVIEW_FOLDER: [&str; 3] = ["project_manager", "manager", "webview"];
+    /// 데스크톱 앱의 웹뷰 자료 폴더(`pm-manager` crate `data_dir::WEBVIEW_FOLDER` 와 같은 엔진 상수).
+    const WEBVIEW_FOLDER: [&str; 3] = [pm_core::engine_place_rules::DATA_FOLDER, pm_core::manager_launch_rules::DESKTOP_FOLDER, pm_core::manager_launch_rules::WEBVIEW_FOLDER_NAME];
 
     fn failed(context: &str, error: impl std::fmt::Display) -> Failure {
         Failure(format!("{context} ({error})"))

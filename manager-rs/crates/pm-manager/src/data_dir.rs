@@ -1,7 +1,9 @@
 //! 사용자 자료 폴더와 웹뷰 자료 폴더. Linux 는 `XDG_DATA_HOME` 이 절대 경로면 그 값, 아니면 `~/.local/share`(Python
 //! `desktop_entry.data_home`). Windows 는 `LOCALAPPDATA`. 정하지 못하면 오류이고 다른 자리로 넘어가지 않는다.
-//! 웹뷰 자료 폴더는 `<사용자 자료 폴더>/project_manager/manager/webview` 다(웹뷰가 만들고 쓴다).
+//! 웹뷰 자료 폴더는 `<사용자 자료 폴더>/project_manager/desktop/webview` 다(웹뷰가 만들고 쓴다, 이름은 엔진 상수).
 
+use pm_core::engine_place_rules::DATA_FOLDER;
+use pm_core::manager_launch_rules::{DESKTOP_FOLDER, WEBVIEW_FOLDER_NAME};
 use pm_core::platform::Os;
 use pm_infra::env::Env;
 use pm_infra::user_home::{expanduser_text, Expansion, SystemPasswd};
@@ -12,7 +14,8 @@ const XDG_DATA_HOME: &str = "XDG_DATA_HOME";
 const LOCAL_APP_DATA: &str = "LOCALAPPDATA";
 const HOME_MARK: &str = "~";
 const POSIX_DATA_FOLDER: [&str; 2] = [".local", "share"];
-const WEBVIEW_FOLDER: [&str; 3] = ["project_manager", "manager", "webview"];
+/// 사용자 자료 폴더 아래 웹뷰 자료 폴더(개발 도구의 창 확인도 이 표를 쓴다).
+pub const WEBVIEW_FOLDER: [&str; 3] = [DATA_FOLDER, DESKTOP_FOLDER, WEBVIEW_FOLDER_NAME];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DataDirError {
@@ -76,7 +79,7 @@ mod tests {
         assert_eq!(posix(&[("HOME", "/h/user"), ("XDG_DATA_HOME", "relative/data")]), home_share);
         assert_eq!(posix(&[("HOME", "/h/user")]), home_share);
         let webview = webview_dir(Os::Other, &Env::from_pairs([("HOME", "/h/user"), ("XDG_DATA_HOME", "/x/data")]));
-        assert_eq!(webview, Ok(joined(PathBuf::from("/x/data"), &["project_manager", "manager", "webview"])));
+        assert_eq!(webview, Ok(joined(PathBuf::from("/x/data"), &["project_manager", "desktop", "webview"])));
     }
 
     /// Windows 갈래: `LOCALAPPDATA` 있음은 그 아래, 빈 값·없음은 오류(다른 자리로 넘어가지 않는다).
