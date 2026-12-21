@@ -101,7 +101,7 @@ PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **�
 |---|---|---|
 | `/pm-env` | repo/worktree 슬롯·upstream show/switch(path↔URL) | `pm config` |
 | `/pm-update` | 이 PC 의 pm 올리기·upstream freshness 자동분기·manifest reconcile·맞춘 판 확인(`pm config status`) | `pm update` |
-| `/pm-manager` | 이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄움 | `pm config` |
+| `/pm-manager` | 이 PC 의 pm 과 같은 판의 관리자 앱을 띄움(없거나 판이 다르면 GitHub 릴리즈에서 받아 sha256·정체 확인 뒤 바꿈) | `pm desktop` |
 
 각 skill의 체크리스트는 `.claude/skills/pm-*/SKILL.md`를 본다.
 

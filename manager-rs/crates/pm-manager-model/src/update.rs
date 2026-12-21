@@ -5,7 +5,7 @@
 //! 새 판 확인은 엔진이 낸 `state` 만 읽는다(화면은 판을 견주지 않는다). 확인 못 함은 "모름" 으로 보이고 "없음" 으로 바꾸지 않는다.
 
 use crate::api::{error_detail, AdapterFile, AdapterMatrixDocument, AdapterMode, AdapterResponse, BridgeError, CheckOutcome,
-                 CommandResult, DiffLines, FeatureValue, FeatureVerdict, Reply, SlotRow, UpdateCheckDocument};
+                 CommandResult, DiffLines, FeatureValue, FeatureVerdict, Reply, SlotRow, SyncSection, SyncState, UpdateCheckDocument};
 
 /// 새 판 확인 배지와 탭 머리의 글.
 pub const UPDATE_AVAILABLE: &str = "갱신 있음 ↑";
@@ -16,6 +16,9 @@ pub const ABOVE_LATEST: &str = "최신보다 높음";
 pub const NOT_CHECKED: &str = "확인 전";
 pub const NO_RELEASE_HEAD: &str = "받는 곳 없음(개발 판 고정)";
 pub const UNKNOWN_HEAD: &str = "모름";
+/// 맞춤 상태 배지의 글(확정 설계 3.4절: 같음·맞출 것·`pm` 이 옛 판).
+pub const SYNC_BEHIND: &str = "맞출 것";
+pub const SYNC_AHEAD: &str = "pm 이 옛 판";
 /// 마우스 글에 보이는 커밋 앞자리 수(엔진 안내 글의 짧은 꼴과 같다).
 const SHORT_COMMIT: usize = 12;
 
@@ -64,6 +67,26 @@ pub fn row_check_badge(check: Option<&CheckEntry>, status_failed: bool) -> Optio
         },
         Err(_) if status_failed => None,
         Err(error) => Some(CheckBadge { text: CHECK_UNKNOWN, tone: BadgeTone::Slate, title: Some(error_detail(error)) }),
+    }
+}
+
+/// 목록 행의 맞춤 상태 배지 — 기록이 옛 판이면 `맞출 것`(slate), 새 판이면 `pm 이 옛 판`(amber), 같으면 없다. 마우스 글은 두 판과
+/// 할 일이다(화면은 판을 견주지 않고 엔진의 `state` 만 읽는다).
+pub fn row_sync_badge(sync: &SyncSection) -> Option<CheckBadge> {
+    let short = |version: &crate::api::EngineVersion| format!("{} ({})", version.version, version.commit.chars().take(SHORT_COMMIT).collect::<String>());
+    let (recorded, running) = (short(&sync.recorded), short(&sync.running));
+    match sync.state {
+        SyncState::Same => None,
+        SyncState::Behind => Some(CheckBadge {
+            text: SYNC_BEHIND,
+            tone: BadgeTone::Slate,
+            title: Some(format!("맞춘 판 {recorded} 이 이 PC 의 pm {running} 보다 옛 판이다. 다음 명령이 맞춘다")),
+        }),
+        SyncState::Ahead => Some(CheckBadge {
+            text: SYNC_AHEAD,
+            tone: BadgeTone::Amber,
+            title: Some(format!("맞춘 판 {recorded} 이 이 PC 의 pm {running} 보다 새 판이다. pm update 로 올린다")),
+        }),
     }
 }
 

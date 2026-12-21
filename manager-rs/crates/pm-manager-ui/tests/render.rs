@@ -803,7 +803,31 @@ fn force_close_dialog_has_no_ack_value_line() {
     assert_eq!(text(&element(&with, "confirm-value").expect("값 줄")), "--user-ack work/app_3");
 }
 
-/// 목록 행의 오류 배지 — 홈의 pm 이 없거나 문서 판이 낮은 `old-generation` 만 "먼저 갱신" 이고, 종료 코드·시간 초과 같은 그 밖의 오류는
+/// 목록 행의 맞춤 상태 배지(T-1182 PM-9, 확정 설계 3.4절) — 기록이 옛 판(`behind`)이면 `맞출 것`, 새 판(`ahead`)이면 `pm 이 옛 판`
+/// (amber), 같으면 없다. 마우스 글은 두 판과 할 일이다. 모르는 `state` 는 현황을 읽지 못한 것이다.
+#[test]
+fn row_sync_badges_follow_the_engine_state() {
+    let with_state = |state: &str, recorded: &str| {
+        let mut value: Value = serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/status.sample.json")).expect("자료");
+        value["sync"]["state"] = json!(state);
+        value["sync"]["recorded"]["version"] = json!(recorded);
+        serde_json::from_value::<StatusDocument>(value)
+    };
+    let badge = |document: StatusDocument| {
+        let html = dioxus_ssr::render_element(rsx! { ListRow { light: entry(document).expect("값"), check: None } });
+        element(&element(&html, "project-demo").expect("demo 행"), "sync-demo")
+    };
+    assert_eq!(badge(with_state("same", "v1.7.13").expect("같음")), None);
+    let behind = badge(with_state("behind", "v0.0.1").expect("옛 판")).expect("맞출 것 배지");
+    assert_eq!(text(&behind), "맞출 것");
+    assert!(behind.contains(r#"title="맞춘 판 v0.0.1 (0123456789ab) 이 이 PC 의 pm v1.7.13 (0123456789ab) 보다 옛 판이다. 다음 명령이 맞춘다""#), "{behind}");
+    let ahead = badge(with_state("ahead", "v9.0.0").expect("새 판")).expect("pm 이 옛 판 배지");
+    assert_eq!(text(&ahead), "pm 이 옛 판");
+    assert!(ahead.contains("amber") && ahead.contains("pm update 로 올린다"), "{ahead}");
+    assert!(with_state("later", "v1.7.13").is_err(), "모르는 갈래를 받았다");
+}
+
+/// 목록 행의 오류 배지 — 문서 판이 낮은 `old-generation` 만 "먼저 갱신" 이고, 종료 코드·시간 초과 같은 그 밖의 오류는
 /// "읽기 실패" 다(갱신으로 풀리지 않는 실패에 갱신을 권하지 않는다). 배지 title 은 오류의 자세한 쪽 그대로다.
 #[component]
 fn ListWithRowError(kind: String) -> Element {

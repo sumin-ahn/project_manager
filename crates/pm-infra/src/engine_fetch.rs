@@ -170,24 +170,45 @@ pub enum ProbeError {
     Unreadable(String),
 }
 
-/// `exe --version` 의 정체 줄. 띄우는 환경은 이 프로세스 환경이다.
-pub fn probe_identity(exe: &Path, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<EngineIdentity, ProbeError> {
+/// `exe --version` 한 번의 결과(종료 코드와 두 출력, 손실 풀기).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionRun {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// `exe --version` 을 띄워 끝을 받는다. 띄우는 환경은 이 프로세스 환경이다. 띄우기 실패·상한·Ctrl+C 만 `ProbeError` 이고, 끝난 실행은
+/// 종료 코드와 상관없이 `VersionRun` 이다(판정은 부르는 쪽이 한다).
+pub fn run_version(exe: &Path, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<VersionRun, ProbeError> {
     let child_env = child_env_of(env);
     let pathext = env.get("PATHEXT").map_err(|error| ProbeError::Unreadable(error.lines().join(" ")))?;
     let search = ExecSearch { path: child_path(&child_env), pathext, base: cwd };
     let spec = SpawnSpec { argv: vec![display(exe), "--version".into()], cwd: None, env: child_env.clone(), stdin: None, grace: KILL_GRACE };
-    let captured = match run_captured(&spec, &search, IDENTITY_TIMEOUT, Arc::new(SystemClock), interrupt) {
-        Ok(captured) => captured,
-        Err(CaptureError::Interrupted) => return Err(ProbeError::Interrupted),
-        Err(CaptureError::TimedOut) => return Err(ProbeError::Unreadable(format!("{}초 안에 끝나지 않았다", IDENTITY_TIMEOUT.as_secs()))),
-        Err(CaptureError::Launch(error)) => return Err(ProbeError::Unreadable(error.to_string())),
-        Err(CaptureError::Cleanup(text) | CaptureError::Io(text)) => return Err(ProbeError::Unreadable(text)),
-    };
-    let stdout = String::from_utf8_lossy(&captured.stdout);
-    if captured.returncode != 0 {
-        return Err(ProbeError::Unreadable(format!("종료 코드 {}", captured.returncode)));
+    match run_captured(&spec, &search, IDENTITY_TIMEOUT, Arc::new(SystemClock), interrupt) {
+        Ok(captured) => Ok(VersionRun {
+            code: captured.returncode,
+            stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
+        }),
+        Err(CaptureError::Interrupted) => Err(ProbeError::Interrupted),
+        Err(CaptureError::TimedOut) => Err(ProbeError::Unreadable(format!("{}초 안에 끝나지 않았다", IDENTITY_TIMEOUT.as_secs()))),
+        Err(CaptureError::Launch(error)) => Err(ProbeError::Unreadable(error.to_string())),
+        Err(CaptureError::Cleanup(text) | CaptureError::Io(text)) => Err(ProbeError::Unreadable(text)),
     }
-    parse_identity_line(&stdout).ok_or_else(|| ProbeError::Unreadable(format!("정체 줄이 아니다: {:?}", stdout.trim_end())))
+}
+
+/// `exe --version` 의 pm 정체 줄. 0 아닌 종료와 정체 줄이 아닌 출력은 읽지 못함이다.
+pub fn probe_identity(exe: &Path, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<EngineIdentity, ProbeError> {
+    identity_of(run_version(exe, env, cwd, interrupt)?)
+}
+
+/// 판 확인 결과 → pm 정체.
+fn identity_of(run: VersionRun) -> Result<EngineIdentity, ProbeError> {
+    if run.code != 0 {
+        return Err(ProbeError::Unreadable(format!("종료 코드 {}", run.code)));
+    }
+    parse_identity_line(&run.stdout).ok_or_else(|| ProbeError::Unreadable(format!("정체 줄이 아니다: {:?}", run.stdout.trim_end())))
 }
 
 #[cfg(test)]
@@ -212,6 +233,30 @@ mod tests {
         assert_eq!(download(&env, Path::new("/"), "https://x", Path::new("-o"), None), Err(FetchError::OptionLike("-o".into())));
         // PATH 가 비면 curl 을 찾지 않는다.
         assert_eq!(download(&env, Path::new("/"), "file:///nowhere", out, None), Err(FetchError::NoCurl));
+    }
+
+    /// 판 확인 결과 → pm 정체: 0 과 pm 정체 줄만 정체이고, 0 아닌 종료와 정체 줄 아님(데스크톱 앱 줄 포함)은 읽지 못함이다.
+    #[test]
+    fn identity_of_a_version_run() {
+        let identity = EngineIdentity { version: "v2.0.0".into(), commit: "a".repeat(40) };
+        let run = |code: i32, stdout: &str| VersionRun { code, stdout: stdout.into(), stderr: "e".into() };
+        assert_eq!(identity_of(run(0, &format!("{}\n", identity.version_line()))), Ok(identity.clone()));
+        assert_eq!(identity_of(run(3, &identity.version_line())), Err(ProbeError::Unreadable("종료 코드 3".into())));
+        assert_eq!(identity_of(run(0, "hello\n")), Err(ProbeError::Unreadable("정체 줄이 아니다: \"hello\"".into())));
+        assert_eq!(identity_of(run(0, &identity.desktop_line())), Err(ProbeError::Unreadable(format!("정체 줄이 아니다: {:?}", identity.desktop_line()))));
+    }
+
+    /// 판 확인 실행은 종료 코드와 표준 오류를 잃지 않는다(정체 판정은 부르는 쪽).
+    #[cfg(unix)]
+    #[test]
+    fn run_version_keeps_the_code_and_both_outputs() {
+        let dir = crate::tempdir::TempDir::new();
+        let exe = dir.path().join("fake");
+        crate::fake_exec::write_executable(&exe, "#!/bin/sh\necho \"out $1\"\necho 'err line' >&2\nexit 127\n");
+        let env = Env::from_pairs([("PATH", "/usr/bin:/bin")]);
+        let run = run_version(&exe, &env, dir.path(), None).unwrap();
+        assert_eq!(run, VersionRun { code: 127, stdout: "out --version\n".into(), stderr: "err line\n".into() });
+        assert!(matches!(run_version(&dir.path().join("없음"), &env, dir.path(), None), Err(ProbeError::Unreadable(_))));
     }
 
     /// AT-003: `download_bytes` 는 부르는 쪽 상한으로 멈춘 curl 을 끊고(`TimedOut`), 받기 임시 폴더를 남기지 않는다.

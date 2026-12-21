@@ -26,7 +26,7 @@ fn update_preview_hands_over_the_engine_output_unchanged() {
 
 /// 적용은 `update` 한 번이다 — 두 번째 실행·단계 기록·실패 단계 칸이 없다(K2).
 #[test]
-fn update_apply_runs_the_home_pm_update_once() {
+fn update_apply_runs_the_pm_update_once() {
     let server = TestServer::start("apply-once");
     let home = server.home("demo");
     home.script(json!({"update": {"stdout": "✓ 실행 파일 바꿈\n최신 — 변경 없음.\n"}}));
@@ -59,7 +59,7 @@ fn a_timed_out_update_keeps_the_output_received_before_the_cut() {
     let started = std::time::Instant::now();
     let response = server.post("update_apply", json!([home.path()]));
     assert!(started.elapsed() < Duration::from_secs(15), "끊지 않고 기다렸다");
-    let pm = text(&home_pm(&home.home));
+    let pm = text(&server.pm());
     assert_eq!(response, json!({"error": {"kind": "timeout",
         "message": format!("1초 안에 응답이 없다: {pm} --home {} update", home.path()),
         "stderr": "실행 파일 받기: x\n느림\n", "rc": null}}));
@@ -99,7 +99,7 @@ fn a_cut_whose_pipes_stay_open_is_a_cleanup_failure() {
     let home = server.home("demo");
     let pid_file = server.root.0.join("leftover.pid");
     let leftover = Leftover(pid_file.clone());
-    let pm = home_pm(&home.home);
+    let pm = server.pm();
     std::fs::remove_file(&pm).expect("가짜 pm 지우기");
     std::fs::write(
         &pm,
@@ -180,7 +180,7 @@ fn the_check_runs_under_the_read_limit_and_needs_a_home() {
     let started = std::time::Instant::now();
     let response = server.post("update_check", json!([home.path()]));
     assert!(started.elapsed() < Duration::from_secs(15), "끊지 않고 기다렸다");
-    let pm = text(&home_pm(&home.home));
+    let pm = text(&server.pm());
     assert_eq!(error_of(&response).0, "timeout");
     assert_eq!(error_of(&response).1, format!("1초 안에 응답이 없다: {pm} --home {} update --check --json", home.path()));
     let plain = server.root.0.join("plain");

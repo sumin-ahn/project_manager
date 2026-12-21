@@ -3,7 +3,7 @@
 /// 뒤쪽 오류 한 건의 종류. `Transport` 는 화면이 만들고 나머지는 뒤쪽이 만든다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// 홈의 pm 이 없거나 문서 판이 화면이 읽는 판보다 낮다(먼저 갱신).
+    /// 응답 문서 판이 화면이 읽는 판보다 낮다(먼저 갱신).
     OldGeneration,
     /// 홈의 pm 이 0 이 아닌 종료 코드로 끝났다.
     Engine,

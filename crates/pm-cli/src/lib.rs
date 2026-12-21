@@ -33,7 +33,6 @@ pub mod config_cli;
 mod config_cmd;
 pub mod config_console;
 mod config_init;
-mod config_manager;
 mod config_models;
 mod config_repo;
 mod config_slots;
@@ -42,6 +41,7 @@ mod config_tasks;
 mod config_upstream;
 mod config_verify;
 mod delegate;
+mod desktop;
 pub mod delegate_cli;
 mod delegate_raw;
 mod delegate_review;
@@ -151,6 +151,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     if let PmCommand::Import(args) = &command {
         return import_cmd::run(args, cwd, env, out, clock, wrap_git);
     }
+    // 데스크톱 앱은 이 pm 옆에 두고 띄운다. 홈을 찾지 않는다. 뿌리 `--home` 은 받고 쓰지 않는다.
+    if let PmCommand::Desktop = &command {
+        return desktop::run(cwd, env, out);
+    }
     // 하네스 훅은 진입마다 실패 경계가 달라 홈 찾기부터 그 경계 안에서 돈다(`hook::run_harness`).
     if let PmCommand::Hook(hook_git::HookCommand::Harness(hook)) = &command {
         return hook::run_harness(hook, home.as_deref(), cwd, env, out, clock);
@@ -190,7 +194,9 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),
         PmCommand::Bridge => return bridge_cmd::run(&ctx),
-        PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) | PmCommand::Update(_) => unreachable!("홈을 찾기 전에 끝났다"),
+        PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) | PmCommand::Update(_) | PmCommand::Desktop => {
+            unreachable!("홈을 찾기 전에 끝났다")
+        }
     };
     match &command {
         BoardCommand::List(args) => board::cmd_list(&ctx, args),

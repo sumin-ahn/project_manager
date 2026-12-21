@@ -35,7 +35,7 @@ mod http_rules {
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
             observer: None,
-            new_home_pm: root.0.join("manager").join("pm"),
+            pm: root.0.join("desktop").join("pm"),
         };
         let fixed = pm_manager_backend::Server::start(options).expect("고정 포트");
         assert_eq!(fixed.port(), free);
@@ -49,7 +49,7 @@ mod http_rules {
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
             observer: None,
-            new_home_pm: root.0.join("manager").join("pm"),
+            pm: root.0.join("desktop").join("pm"),
         };
         let refused = pm_manager_backend::Server::start(taken).err().expect("이미 쓰는 포트");
         assert!(refused.to_string().starts_with(&format!("관리자 서버를 127.0.0.1:{free} 에 열지 못했다 (")), "{refused}");
@@ -648,7 +648,7 @@ mod call_observer {
             env: test_env(&root.0),
             limits: Limits::DEFAULT,
             observer: Some(recorder.clone()),
-            new_home_pm: root.0.join("manager").join("pm"),
+            pm: root.0.join("desktop").join("pm"),
         };
         let server = Server::start(options).expect("서버");
         let port = server.port();

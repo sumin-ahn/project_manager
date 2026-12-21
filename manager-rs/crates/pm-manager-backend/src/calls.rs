@@ -33,8 +33,8 @@ pub(crate) struct Backend {
     pub env: Env,
     pub limits: Limits,
     pub folder_picker: Option<Arc<dyn FolderPicker>>,
-    /// 새 프로젝트를 만드는 pm(관리자 옆).
-    pub new_home_pm: PathBuf,
+    /// 모든 홈과 새 프로젝트를 부르는 pm(관리자 옆 하나).
+    pub pm: PathBuf,
     pub events: Events,
     /// 프로젝트 키 → 지금 도는 쓰기 이름.
     writes: Mutex<HashMap<String, &'static str>>,
@@ -62,8 +62,8 @@ impl Drop for WriteClaim<'_> {
 
 impl Backend {
     pub fn new(registry_file: Option<PathBuf>, env: Env, limits: Limits, folder_picker: Option<Arc<dyn FolderPicker>>,
-               new_home_pm: PathBuf) -> Backend {
-        Backend { registry_file, env, limits, folder_picker, new_home_pm, events: Events::new(), writes: Mutex::new(HashMap::new()) }
+               pm: PathBuf) -> Backend {
+        Backend { registry_file, env, limits, folder_picker, pm, events: Events::new(), writes: Mutex::new(HashMap::new()) }
     }
 
     /// 잠금 안의 일은 표 한 번 고치기라 반쯤 고친 상태가 남지 않는다 — 다른 스레드가 잠금을 쥔 채 끝났어도 그대로 쓴다.

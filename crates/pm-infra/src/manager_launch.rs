@@ -1,24 +1,25 @@
-//! `pm config manager` 의 바깥 일 (Python `cli/config_manager.py` 의 `data_root`·`download`·`prepare`·`launch`·`_start_outside_job`,
-//! T-1159 설계 5·7·12장).
+//! `pm desktop` 의 바깥 일 (T-1159 설계 5·7·12장, T-1182 설계 S2·S3절).
 //!
-//! 차례: 자료 자리 정하기(쓰기 없음) → (자산이 판 폴더에 없으면) `SHA256SUMS` 받기(OS 임시 폴더) → 자산을 `<자료 자리>/<판>-<자산>.partial`
-//! 로 받기 → sha256 확인 → 판 폴더를 만들고 원자 교체 → 실행 권한 → `pm` 사본 → 기록 비우기 → 띄우기 → 주소 줄 기다리기. 받은 파일을
-//! 실행하는 자리(띄우기)는 sha256 이 맞아 자산 자리에 놓인 뒤에만 온다. 받기·확인이 실패하면 `.partial` 을 지우고 판 폴더를 만들지
-//! 않는다. 자산은 실행 파일 하나라 푸는 단계가 없다. 띄운 뒤 주소를 받지 못하고 끝내는 길(시간 초과, Ctrl+C)은 띄운 관리자를 끊는다.
+//! 차례: 자리 정하기(쓰기 없음: 데스크톱 앱은 이 pm 의 폴더, 자료는 PC 자료 자리 아래 `desktop`) → (설치 잠금 안에서) 데스크톱 앱 판
+//! 확인 → (없거나 다른 빌드면) `SHA256SUMS` 받기(OS 임시 폴더) → 자산을 확인 전 이름(`pm-desktop.new`)으로 받기 → sha256 확인 → 확인 전
+//! 이름의 `--version` 정체 확인 → 데스크톱 앱 자리로 교체 → 기록 비우기 → 띄우기 → 주소 줄 기다리기. 받은 파일은 sha256 과 정체가 모두
+//! 맞은 뒤에만 자리에 들어가고, 그 전 어느 실패·Ctrl+C 든 확인 전 이름을 지운다. 정체 줄을 내지 않는 파일과 라이브러리 부족으로 정체를
+//! 읽지 못한 파일은 덮지도 옮기지도 않는다. 띄운 뒤 주소를 받지 못하고 끝내는 길(시간 초과, Ctrl+C)은 띄운 관리자를 끊는다.
 
-use crate::engine_fetch::{download, download_bytes, FetchError, DOWNLOAD_TIMEOUT};
+use crate::engine_fetch::{download, download_bytes, run_version, FetchError, ProbeError, DOWNLOAD_TIMEOUT};
 use crate::env::Env;
-use crate::fs::{atomic_replace, read_text_lossy, FsError};
+use crate::fs::{read_text_lossy, FsError};
 use crate::paths::display;
+use crate::pc_install::{aside_tag, clear_staged, discard, pc_places_of, place_staged, PlaceOps, RealPlaceOps, ReplaceError, SwapNames};
 use crate::process::{child_env_of, child_path, run_captured, CaptureError, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
-use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
-use pm_core::exit::{EngineError, Exit};
-use pm_core::engine_place_rules::HomeValue;
+use pm_core::engine_pin::{desktop_binary_name, staged_desktop_binary_name, EngineIdentity};
+use pm_core::engine_place_rules::PcPlaces;
+use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::manager_launch_rules::{
-    asset_missing_line, digest_mismatch_lines, download_failed_lines, interrupted_lines, is_missing_download, judge_early_end, linux_family,
-    manager_asset_name, manager_data_root, missing_library_lines, no_asset_line, no_release_line, parse_os_release, parse_start_output,
-    ready_address, sums_names, timed_out_lines, windows_start_failed_lines, EarlyEnd, EndVerdict, ManagerTarget, OsRelease, MANAGER_PLACE_PURPOSE,
-    MANAGER_LOG_NAME,
+    asset_missing_line, build_hint_line, digest_mismatch_lines, download_failed_lines, interrupted_lines, is_missing_download, judge_early_end,
+    judge_version_run, linux_family, manager_asset_name, missing_library_lines, no_asset_line, no_release_line, other_build_line, parse_os_release,
+    parse_start_output, ready_address, replace_broken_line, replace_kept_line, sums_names, timed_out_lines, unreadable_download_line,
+    windows_start_failed_lines, DesktopCopy, EarlyEnd, ManagerTarget, OsRelease, DESKTOP_FOLDER, MANAGER_LOG_NAME, MANAGER_PLACE_PURPOSE,
 };
 use pm_core::platform::Os;
 use pm_core::release_rules::{asset_url, sums_entry, SumsError, SUMS_NAME};
@@ -30,8 +31,6 @@ use std::time::{Duration, Instant};
 
 /// os-release 를 찾는 자리(차례대로).
 const OS_RELEASE_PLACES: [&str; 2] = ["/etc/os-release", "/usr/lib/os-release"];
-/// 받는 중 이름의 꼬리.
-const PARTIAL_SUFFIX: &str = ".partial";
 /// 실행 권한(Unix).
 #[cfg(unix)]
 const EXECUTABLE_MODE: u32 = 0o755;
@@ -40,27 +39,25 @@ const EXECUTABLE_MODE: u32 = 0o755;
 const POWERSHELL_UNDER_SYSTEM_ROOT: [&str; 4] = ["System32", "WindowsPowerShell", "v1.0", "powershell.exe"];
 const POWERSHELL_ARGS: [&str; 3] = ["-NoProfile", "-NonInteractive", "-Command"];
 
-/// 자료 자리와 판 폴더의 파일 자리.
+/// 데스크톱 앱과 그 자료의 자리.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagerPlace {
-    /// `<자료 자리>` (`…/project_manager/manager`).
-    pub root: PathBuf,
-    /// `<자료 자리>/<판>.lock`.
-    pub lock: PathBuf,
-    /// `<자료 자리>/<판>`.
-    pub version_dir: PathBuf,
+    /// 이 pm 의 폴더.
+    pub dir: PathBuf,
+    /// `<dir>/pm-desktop`(Windows `pm-desktop.exe`).
+    pub desktop: PathBuf,
+    /// `<dir>/pm-desktop.new`(Windows `pm-desktop.new.exe`) — 받은 파일은 확인이 끝날 때까지 이 이름으로만 있다.
+    pub staged: PathBuf,
+    /// `<자료 자리>/desktop` (데스크톱 앱의 작업 폴더, 웹뷰 자료와 기록).
+    pub data: PathBuf,
+    /// `<data>/desktop.log`.
+    pub log: PathBuf,
     /// 자산 이름.
     pub name: String,
-    /// `<판 폴더>/<자산>`.
-    pub asset: PathBuf,
-    /// `<자료 자리>/<판>-<자산>.partial` (판 폴더 밖: 받기·확인이 끝나기 전에는 판 폴더를 만들지 않는다. 이름에 판이 있어 그 판 잠금이
-    /// 지킨다: 판이 다른 실행은 다른 파일에 받는다).
-    pub partial: PathBuf,
-    /// `<판 폴더>/manager.log`.
-    pub log: PathBuf,
-    /// `<판 폴더>/pm`(Windows `pm.exe`).
-    pub pm_copy: PathBuf,
-    pub pm_partial: PathBuf,
+    /// 데스크톱 앱 대상의 OS.
+    pub os: Os,
+    /// 설치 잠금·자료 자리.
+    pub places: PcPlaces,
 }
 
 /// 끝낼 줄과 종료, Ctrl+C, 또는 처리하지 못한 실패.
@@ -83,6 +80,15 @@ impl From<FsError> for ManagerStop {
     }
 }
 
+impl From<PmError> for ManagerStop {
+    fn from(error: PmError) -> ManagerStop {
+        match error {
+            PmError::Reject(text) => rejected(vec![text]),
+            PmError::Engine(error) => ManagerStop::Engine(error),
+        }
+    }
+}
+
 fn rejected(lines: Vec<String>) -> ManagerStop {
     ManagerStop::Lines { lines, exit: Exit::Rejected }
 }
@@ -91,55 +97,62 @@ fn io_failure(error: io::Error, path: &Path) -> ManagerStop {
     FsError::io(error, path).into()
 }
 
-/// 자료 자리 — 환경 값만 읽는다(쓰는 파일 0). 정하지 못하면 M3·M4·M5 줄과 1.
-pub fn manager_place(env: &Env, version: &str, target: ManagerTarget) -> Result<ManagerPlace, ManagerStop> {
-    let root = if target.is_windows() {
-        manager_data_root(target, None, &HomeValue::NoHome, env.get("LOCALAPPDATA")?)
-    } else {
-        // 빈 `HOME` 은 `~` 풀기에서 `/` 가 된다(Python 과 같다). 자료 자리에서는 홈 없음이다(Python 은 `/.local/share` 에 쓰려 했다, D9).
-        let home = match (env.get("HOME")?, expanduser_text(Os::CURRENT, env, &SystemPasswd, "~")?) {
-            (Some(""), _) | (_, Expansion::NoHome) => HomeValue::NoHome,
-            (_, Expansion::Path(home)) => HomeValue::Path(home),
-        };
-        manager_data_root(target, env.get("XDG_DATA_HOME")?, &home, None)
-    }
-    .map_err(|stop| rejected(vec![stop.line(MANAGER_PLACE_PURPOSE)]))?;
-    Ok(place_under(root, version, target))
+/// 자리 — 이 pm(`this_pm`)의 폴더와 환경 값으로 정한다(쓰는 파일 0). 자료 자리를 정하지 못하면 M3·M4·M5 줄과 1.
+pub fn manager_place(env: &Env, this_pm: &Path, target: ManagerTarget) -> Result<ManagerPlace, ManagerStop> {
+    let places = pc_places_of(env, MANAGER_PLACE_PURPOSE)?;
+    let dir = this_pm.parent().ok_or_else(|| EngineError::new("OSError", format!("이 pm 의 폴더를 알 수 없다: {}", display(this_pm))))?;
+    Ok(place_beside(dir, places, target))
 }
 
-/// 자료 자리 아래 파일 자리.
-pub fn place_under(root: PathBuf, version: &str, target: ManagerTarget) -> ManagerPlace {
-    let name = manager_asset_name(target);
-    let version_dir = root.join(version);
-    let pm_name = target.pm_copy_name();
+/// `dir`(이 pm 의 폴더) 옆 데스크톱 앱과 자료 자리 아래 데스크톱 자료.
+pub fn place_beside(dir: &Path, places: PcPlaces, target: ManagerTarget) -> ManagerPlace {
+    let os = if target.is_windows() { Os::Windows } else { Os::Other };
+    let data = places.data_root.join(DESKTOP_FOLDER);
     ManagerPlace {
-        lock: root.join(format!("{version}.lock")),
-        asset: version_dir.join(&name),
-        partial: root.join(format!("{version}-{name}{PARTIAL_SUFFIX}")),
-        log: version_dir.join(MANAGER_LOG_NAME),
-        pm_copy: version_dir.join(pm_name),
-        pm_partial: version_dir.join(format!("{pm_name}{PARTIAL_SUFFIX}")),
-        version_dir,
-        name,
-        root,
+        dir: dir.to_path_buf(),
+        desktop: dir.join(desktop_binary_name(os)),
+        staged: dir.join(staged_desktop_binary_name(os)),
+        log: data.join(MANAGER_LOG_NAME),
+        data,
+        name: manager_asset_name(target),
+        os,
+        places,
     }
 }
 
-/// 판 폴더에 자산이 있는가(링크는 따라가지 않는다). 읽지 못하면 엔진 오류.
-pub fn asset_in_place(place: &ManagerPlace) -> Result<bool, EngineError> {
-    match std::fs::symlink_metadata(&place.asset) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(FsError::io(error, &place.asset).into()),
+/// `exe --version` 을 띄워 판정한다. 띄우지 못했거나 상한을 넘긴 파일은 데스크톱 앱이 아니다. Ctrl+C 는 M18.
+fn judge_run(exe: &Path, running: &EngineIdentity, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<DesktopCopy, ManagerStop> {
+    match run_version(exe, env, cwd, interrupt) {
+        Ok(run) => Ok(judge_version_run(run.code, &run.stdout, &run.stderr, running, cfg!(target_os = "linux"))),
+        Err(ProbeError::Interrupted) => Err(ManagerStop::Interrupted { lines: interrupted_lines(false) }),
+        Err(ProbeError::Unreadable(reason)) => Ok(DesktopCopy::NotDesktop(reason)),
+    }
+}
+
+/// 이 pm 폴더의 데스크톱 앱 판정 — 없으면 None(링크는 따라가지 않는다). 있으면 실행 권한을 둔 뒤 `--version` 으로 판정한다(바이트는
+/// 바꾸지 않는다).
+pub fn desktop_copy(place: &ManagerPlace, running: &EngineIdentity, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<Option<DesktopCopy>, ManagerStop> {
+    if !RealPlaceOps.exists(&place.desktop).map_err(|error| io_failure(error, &place.desktop))? {
+        return Ok(None);
+    }
+    ensure_runnable(&place.desktop)?;
+    judge_run(&place.desktop, running, env, cwd, interrupt).map(Some)
+}
+
+/// M15 — 라이브러리 부족 안내와 3(os-release 로 배포판 계열을 고른다).
+pub fn missing_library_stop(library: &str) -> ManagerStop {
+    match read_os_release() {
+        Ok(release) => ManagerStop::Lines { lines: missing_library_lines(library, linux_family(release.as_ref())), exit: Exit::Unsuccessful },
+        Err(error) => ManagerStop::Engine(error),
     }
 }
 
 /// 받기 실패 → 줄. `missing` 은 "그 주소에 파일이 없다" 때 낼 줄이다.
-fn fetch_stop(error: FetchError, url: &str, place: &ManagerPlace, missing: impl FnOnce() -> String) -> ManagerStop {
-    let failed = |reason: String| rejected(download_failed_lines(url, &reason, &place.name, &display(&place.version_dir)));
+fn fetch_stop(error: FetchError, url: &str, place: &ManagerPlace, missing: impl FnOnce() -> Vec<String>) -> ManagerStop {
+    let failed = |reason: String| rejected(download_failed_lines(url, &reason, &place.name, &display(&place.desktop)));
     match error {
         FetchError::Interrupted => ManagerStop::Interrupted { lines: interrupted_lines(false) },
-        FetchError::Failed { code, stderr } if is_missing_download(code, &stderr) => rejected(vec![missing()]),
+        FetchError::Failed { code, stderr } if is_missing_download(code, &stderr) => rejected(missing()),
         FetchError::Failed { code, stderr } => failed(format!("curl 종료 코드 {code}: {stderr}")),
         FetchError::TimedOut => failed(format!("{}초 안에 끝나지 않았다", DOWNLOAD_TIMEOUT.as_secs())),
         FetchError::NoCurl => failed("curl 을 찾지 못했다".to_string()),
@@ -148,21 +161,23 @@ fn fetch_stop(error: FetchError, url: &str, place: &ManagerPlace, missing: impl 
     }
 }
 
-/// 받는 중 파일을 지운다(없으면 그대로).
-fn discard_partial(path: &Path) -> Result<(), ManagerStop> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_failure(error, path)),
-    }
-}
-
-/// 받는 곳 `base` 의 `version` 릴리즈에서 자산을 받아 sha256 이 `SHA256SUMS` 와 같을 때만 판 폴더의 자산 자리에 원자 교체로 놓는다.
-/// 실패하면 `.partial` 을 지우고 판 폴더를 만들지 않는다(교체 실패는 판 폴더만 남는다).
-pub fn fetch_asset(place: &ManagerPlace, base: &str, version: &str, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<(), ManagerStop> {
+/// 받는 곳 `base` 의 `version` 릴리즈에서 데스크톱 앱 자산을 확인 전 이름으로 받아, sha256 이 `SHA256SUMS` 와 같고 `--version` 정체가
+/// `running` 과 같을 때만 데스크톱 앱 자리로 바꾼다. 실패하면(Ctrl+C 포함) 확인 전 이름을 지우고, 자리의 파일은 그대로다(Windows 의
+/// 되돌리기 실패만 자리가 빈다).
+pub fn fetch_desktop(
+    place: &ManagerPlace,
+    base: &str,
+    version: &str,
+    running: &EngineIdentity,
+    env: &Env,
+    cwd: &Path,
+    interrupt: Option<&InterruptGuard>,
+) -> Result<(), ManagerStop> {
+    clear_staged(&place.staged)?;
+    let hint = || build_hint_line(&display(&place.desktop));
     let sums_url = asset_url(base, Some(version), SUMS_NAME);
     let sums = download_bytes(env, cwd, &sums_url, DOWNLOAD_TIMEOUT, interrupt)?
-        .map_err(|error| fetch_stop(error, &sums_url, place, || no_release_line(base, version, &sums_url)))?;
+        .map_err(|error| fetch_stop(error, &sums_url, place, || vec![no_release_line(base, version, &sums_url), hint()]))?;
     let text = String::from_utf8(sums).map_err(|_| rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): {sums_url}")]))?;
     let expected = match sums_entry(&text, &place.name) {
         Ok(expected) => expected,
@@ -171,24 +186,42 @@ pub fn fetch_asset(place: &ManagerPlace, base: &str, version: &str, env: &Env, c
         Err(SumsError::Absent(_)) => return Err(rejected(vec![no_asset_line(version, &place.name, &sums_names(&text))])),
     };
     let url = asset_url(base, Some(version), &place.name);
-    let placed = download_checked(place, &url, &expected, env, cwd, interrupt);
+    let placed = fetch_checked(place, &url, &expected, running, env, cwd, interrupt);
     if placed.is_err() {
-        discard_partial(&place.partial)?;
+        discard(&place.staged);
     }
     placed
 }
 
-fn download_checked(place: &ManagerPlace, url: &str, expected: &str, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<(), ManagerStop> {
-    download(env, cwd, url, &place.partial, interrupt).map_err(|error| fetch_stop(error, url, place, || asset_missing_line(url)))?;
-    let bytes = std::fs::read(&place.partial).map_err(|error| io_failure(error, &place.partial))?;
+/// 받기·sha256·정체 확인·교체(`fetch_desktop` 의 확인 전 이름 이후).
+fn fetch_checked(
+    place: &ManagerPlace,
+    url: &str,
+    expected: &str,
+    running: &EngineIdentity,
+    env: &Env,
+    cwd: &Path,
+    interrupt: Option<&InterruptGuard>,
+) -> Result<(), ManagerStop> {
+    download(env, cwd, url, &place.staged, interrupt).map_err(|error| fetch_stop(error, url, place, || vec![asset_missing_line(url)]))?;
+    let bytes = std::fs::read(&place.staged).map_err(|error| io_failure(error, &place.staged))?;
     let got = sha256_hex(&bytes);
     if got != expected {
         return Err(rejected(digest_mismatch_lines(&place.name, bytes.len(), &got, expected)));
     }
     drop(bytes);
-    std::fs::create_dir_all(&place.version_dir).map_err(|error| io_failure(error, &place.version_dir))?;
-    atomic_replace(&place.partial, &place.asset)?;
-    Ok(())
+    ensure_runnable(&place.staged)?;
+    match judge_run(&place.staged, running, env, cwd, interrupt)? {
+        DesktopCopy::Same => {}
+        DesktopCopy::Other(got) => return Err(rejected(vec![other_build_line(&got, running), build_hint_line(&display(&place.desktop))])),
+        DesktopCopy::MissingLibrary(library) => return Err(missing_library_stop(&library)),
+        DesktopCopy::NotDesktop(reason) => return Err(rejected(vec![unreadable_download_line(&place.name, &reason)])),
+    }
+    match place_staged(&RealPlaceOps, place.os, &place.dir, &SwapNames::desktop(place.os), &aside_tag()?) {
+        Ok(()) => Ok(()),
+        Err(ReplaceError::Kept(reason)) => Err(rejected(vec![replace_kept_line(&reason)])),
+        Err(ReplaceError::Broken { error, restore, aside }) => Err(rejected(vec![replace_broken_line(&error, &restore, &aside)])),
+    }
 }
 
 /// 실행 권한 — Unix 는 0755(매번), Windows 는 할 일이 없다.
@@ -200,28 +233,6 @@ pub fn ensure_runnable(path: &Path) -> Result<(), EngineError> {
     }
     #[cfg(not(unix))]
     let _ = path;
-    Ok(())
-}
-
-/// 판 폴더의 `pm` 사본을 이 `pm`(`this_pm`)과 같은 바이트로 둔다. 같으면 쓰지 않는다.
-pub fn place_pm_copy(place: &ManagerPlace, this_pm: &Path) -> Result<(), EngineError> {
-    let wanted = std::fs::read(this_pm).map_err(|error| FsError::io(error, this_pm))?;
-    match std::fs::read(&place.pm_copy) {
-        Ok(present) if present == wanted => return Ok(()),
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(FsError::io(error, &place.pm_copy).into()),
-    }
-    let written = std::fs::write(&place.pm_partial, &wanted)
-        .map_err(|error| EngineError::from(FsError::io(error, &place.pm_partial)))
-        .and_then(|()| ensure_runnable(&place.pm_partial))
-        .and_then(|()| atomic_replace(&place.pm_partial, &place.pm_copy).map_err(EngineError::from));
-    if let Err(error) = written {
-        if let Err(ManagerStop::Engine(cleanup)) = discard_partial(&place.pm_partial) {
-            return Err(error.caused_by(cleanup.lines().join(" ")));
-        }
-        return Err(error);
-    }
     Ok(())
 }
 
@@ -267,13 +278,8 @@ pub fn wait_for_address(
             return Ok(address);
         }
         if let Some(end) = ended {
-            return Err(match judge_early_end(end, &text, &log_shown, cfg!(target_os = "linux")) {
-                EndVerdict::Lines { lines, exit } => ManagerStop::Lines { lines, exit },
-                EndVerdict::MissingLibrary(library) => {
-                    let release = read_os_release()?;
-                    ManagerStop::Lines { lines: missing_library_lines(&library, linux_family(release.as_ref())), exit: Exit::Unsuccessful }
-                }
-            });
+            let verdict = judge_early_end(end, &text, &log_shown);
+            return Err(ManagerStop::Lines { lines: verdict.lines, exit: verdict.exit });
         }
         if interrupted() {
             child.terminate().map_err(|error| io_failure(error, log))?;
@@ -287,8 +293,10 @@ pub fn wait_for_address(
     }
 }
 
-/// 기록을 0바이트로 만들고(있으면 자른다) 관리자를 띄워 주소 줄을 기다린다. 명령은 `MANAGER_WAIT` 를 준다.
+/// 데스크톱 자료 폴더를 만들고 기록을 0바이트로 만든 뒤(있으면 자른다) 데스크톱 앱을 띄워 주소 줄을 기다린다. 명령은 `MANAGER_WAIT` 를
+/// 준다.
 pub fn launch_and_wait(place: &ManagerPlace, env: &Env, cwd: &Path, wait: Duration, interrupt: Option<&InterruptGuard>) -> Result<String, ManagerStop> {
+    std::fs::create_dir_all(&place.data).map_err(|error| io_failure(error, &place.data))?;
     std::fs::File::create(&place.log).map_err(|error| io_failure(error, &place.log))?;
     let interrupted = || interrupt.is_some_and(InterruptGuard::interrupted);
     let mut child = spawn_manager(place, env, cwd, interrupt)?;
@@ -302,12 +310,12 @@ fn spawn_manager(place: &ManagerPlace, env: &Env, _cwd: &Path, _interrupt: Optio
 
 #[cfg(windows)]
 fn spawn_manager(place: &ManagerPlace, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<Box<dyn LaunchedManager>, ManagerStop> {
-    let asset_shown = display(&place.asset);
+    let asset_shown = display(&place.desktop);
     let Some(system_root) = env.get("SystemRoot")?.filter(|value| !value.is_empty()) else {
         return Err(rejected(windows_start_failed_lines("SystemRoot 환경 변수가 없다", &asset_shown)));
     };
     let powershell = POWERSHELL_UNDER_SYSTEM_ROOT.iter().fold(PathBuf::from(system_root), |path, part| path.join(part));
-    let script = pm_core::manager_launch_rules::windows_start_script(&asset_shown, &display(&place.version_dir));
+    let script = pm_core::manager_launch_rules::windows_start_script(&asset_shown, &display(&place.data));
     let pid = start_outside_job(&powershell, &script, env, cwd, pm_core::manager_launch_rules::WINDOWS_START_LIMIT, interrupt, &asset_shown)?;
     crate::manager_launch_win::OutsideProcess::open_and_resume(pid)
         .map(|child| Box::new(child) as Box<dyn LaunchedManager>)
@@ -357,7 +365,7 @@ pub fn start_outside_job(
 
 #[cfg(unix)]
 mod posix {
-    //! POSIX 띄우기 — 자산을 인자 없이, 작업 폴더는 판 폴더, 표준 입력 없음, 표준 출력·오류는 덧붙여 쓰기로 연 기록, 자식에서 새 세션.
+    //! POSIX 띄우기 — 데스크톱 앱을 인자 없이, 작업 폴더는 데스크톱 자료 폴더, 표준 입력 없음, 표준 출력·오류는 덧붙여 쓰기로 연 기록, 자식에서 새 세션.
     use super::{io_failure, rejected, LaunchedManager, ManagerPlace, ManagerStop};
     use crate::env::Env;
     use crate::fs::os_error_text;
@@ -375,13 +383,13 @@ mod posix {
     pub(super) fn spawn(place: &ManagerPlace, env: &Env) -> Result<PosixManager, ManagerStop> {
         let open = || std::fs::OpenOptions::new().append(true).open(&place.log).map_err(|error| io_failure(error, &place.log));
         let (stdout, stderr) = (open()?, open()?);
-        let mut command = Command::new(&place.asset);
-        command.current_dir(&place.version_dir).env_clear().envs(env.iter()).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+        let mut command = Command::new(&place.desktop);
+        command.current_dir(&place.data).env_clear().envs(env.iter()).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
         // SAFETY: 닫힘은 fork 뒤 exec 전에 비동기 신호 안전 함수(setsid) 하나만 부른다.
         unsafe {
             command.pre_exec(crate::unix_sys::setsid_in_child);
         }
-        let child = command.spawn().map_err(|error| rejected(vec![launch_failed_line(&display(&place.asset), &os_error_text(&error))]))?;
+        let child = command.spawn().map_err(|error| rejected(vec![launch_failed_line(&display(&place.desktop), &os_error_text(&error))]))?;
         Ok(PosixManager { child, reaped: false })
     }
 
@@ -460,7 +468,7 @@ mod tests {
     #[test]
     fn the_end_is_checked_before_the_log_is_read() {
         let dir = crate::tempdir::TempDir::new();
-        let log = dir.path().join("manager.log");
+        let log = dir.path().join("desktop.log");
         std::fs::write(&log, "").unwrap();
         let mut child = scripted(&log, Some(3), EarlyEnd::Code(3), Some("[중단] 마지막 줄\n"));
         let never = || false;
@@ -482,7 +490,7 @@ mod tests {
     #[test]
     fn timeout_and_interrupt_terminate_the_manager() {
         let dir = crate::tempdir::TempDir::new();
-        let log = dir.path().join("manager.log");
+        let log = dir.path().join("desktop.log");
         std::fs::write(&log, "다른 줄\n").unwrap();
         let mut child = scripted(&log, None, EarlyEnd::Code(0), None);
         let never = || false;
@@ -508,19 +516,6 @@ mod tests {
         assert!(child.terminated, "Ctrl+C 뒤 관리자를 끊는다");
     }
 
-    /// 받는 중 파일은 지우고(없으면 그대로), 폴더 같은 다른 실패는 엔진 오류다.
-    #[test]
-    fn the_partial_file_is_discarded() {
-        let dir = crate::tempdir::TempDir::new();
-        let partial = dir.path().join("a.partial");
-        std::fs::write(&partial, "x").unwrap();
-        assert!(discard_partial(&partial).is_ok());
-        assert!(!partial.exists());
-        assert!(discard_partial(&partial).is_ok());
-        std::fs::create_dir(&partial).unwrap();
-        assert!(matches!(discard_partial(&partial), Err(ManagerStop::Engine(_))));
-    }
-
     /// Python `test_a_missing_os_release_is_not_turned_into_a_guess`(바꿔 옮김): 두 자리 모두 없으면 None(모르는 계열 안내), 읽지 못하는
     /// 자리(폴더)는 엔진 오류, 앞 자리가 없으면 뒤 자리.
     #[test]
@@ -534,28 +529,49 @@ mod tests {
         assert!(read_os_release_from(&[&first, &second]).is_err());
     }
 
-    /// 자료 자리: 환경 값만으로 정하고 아무것도 쓰지 않는다. 상대 `XDG_DATA_HOME` 은 홈 아래로, 홈이 없으면 M5.
+    /// 자리: 데스크톱 앱은 이 pm 의 폴더, 데스크톱 자료는 PC 자료 자리 아래 `desktop`, 잠금은 설치 잠금(Linux·Windows 이름).
+    #[test]
+    fn the_desktop_sits_beside_this_pm() {
+        use pm_core::engine_place_rules::{pc_places, HomeValue};
+        let linux = pc_places(Os::Other, Some("/x/d"), &HomeValue::Path("/h/u".into()), None).unwrap();
+        let place = place_beside(Path::new("/opt/dev/target/debug"), linux, ManagerTarget::LinuxX86_64);
+        assert_eq!(place.dir, PathBuf::from("/opt/dev/target/debug"));
+        assert_eq!(place.desktop, PathBuf::from("/opt/dev/target/debug/pm-desktop"));
+        assert_eq!(place.staged, PathBuf::from("/opt/dev/target/debug/pm-desktop.new"));
+        assert_eq!(place.data, PathBuf::from("/x/d/project_manager/desktop"));
+        assert_eq!(place.log, PathBuf::from("/x/d/project_manager/desktop/desktop.log"));
+        assert_eq!(place.places.lock, PathBuf::from("/x/d/project_manager/install.lock"));
+        assert_eq!((place.name.as_str(), place.os), ("pm-desktop-linux-x86_64", Os::Other));
+        let local = r"C:\Users\u\AppData\Local";
+        let windows = pc_places(Os::Windows, None, &HomeValue::NoHome, Some(local)).unwrap();
+        let bin = windows.install_dir.clone();
+        let place = place_beside(&bin, windows, ManagerTarget::WindowsX86_64);
+        let under = |parts: &[&str]| parts.iter().fold(PathBuf::from(local), |path, part| path.join(part));
+        assert_eq!(place.desktop, under(&["project_manager", "bin", "pm-desktop.exe"]));
+        assert_eq!(place.staged, under(&["project_manager", "bin", "pm-desktop.new.exe"]));
+        assert_eq!(place.data, under(&["project_manager", "desktop"]));
+        assert_eq!(place.log, under(&["project_manager", "desktop", "desktop.log"]));
+        assert_eq!(place.places.lock, under(&["project_manager", "install.lock"]));
+        assert_eq!((place.name.as_str(), place.os), ("pm-desktop-windows-x86_64.exe", Os::Windows));
+    }
+
+    /// 자리를 정하지 못하면(상대 HOME, 빈 HOME) K3 줄과 1 이고 아무것도 쓰지 않는다.
     #[cfg(unix)]
     #[test]
-    fn the_place_comes_from_the_environment() {
+    fn the_place_stops_without_a_usable_home() {
         let target = ManagerTarget::LinuxX86_64;
-        let env = Env::from_pairs([("HOME", "/h/u"), ("XDG_DATA_HOME", "/x/d")]);
-        let place = manager_place(&env, "v2.0.0", target).unwrap();
-        assert_eq!(place.root, PathBuf::from("/x/d/project_manager/manager"));
-        assert_eq!(place.lock, PathBuf::from("/x/d/project_manager/manager/v2.0.0.lock"));
-        assert_eq!(place.asset, PathBuf::from("/x/d/project_manager/manager/v2.0.0/pm-manager-linux-x86_64"));
-        assert_eq!(place.partial, PathBuf::from("/x/d/project_manager/manager/v2.0.0-pm-manager-linux-x86_64.partial"));
-        assert_eq!(place.pm_copy, PathBuf::from("/x/d/project_manager/manager/v2.0.0/pm"));
-        let env = Env::from_pairs([("HOME", "/h/u"), ("XDG_DATA_HOME", "rel")]);
-        assert_eq!(manager_place(&env, "v1", target).unwrap().root, PathBuf::from("/h/u/.local/share/project_manager/manager"));
-        match manager_place(&Env::from_pairs([("HOME", "rel")]), "v1", target) {
+        let this_pm = Path::new("/opt/bin/pm");
+        let place = manager_place(&Env::from_pairs([("HOME", "/h/u"), ("XDG_DATA_HOME", "rel")]), this_pm, target).unwrap();
+        assert_eq!(place.data, PathBuf::from("/h/u/.local/share/project_manager/desktop"));
+        assert_eq!(place.desktop, PathBuf::from("/opt/bin/pm-desktop"));
+        match manager_place(&Env::from_pairs([("HOME", "rel")]), this_pm, target) {
             Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => {
-                assert_eq!(lines, ["[중단] 관리자 앱을 둘 자리(rel/.local/share/project_manager/manager)가 절대 경로가 아니다 (HOME 를 확인하라)."])
+                assert_eq!(lines, ["[중단] 관리자 앱을 둘 자리(rel/.local/bin)가 절대 경로가 아니다 (HOME 를 확인하라)."])
             }
             other => panic!("{other:?}"),
         }
-        match manager_place(&Env::from_pairs([("HOME", "")]), "v1", target) {
-            Err(ManagerStop::Lines { lines, .. }) => assert!(lines[0].starts_with("[중단] 관리자 앱을 둘 자리"), "{lines:?}"),
+        match manager_place(&Env::from_pairs([("HOME", "")]), this_pm, target) {
+            Err(ManagerStop::Lines { lines, .. }) => assert_eq!(lines, ["[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다)."]),
             other => panic!("{other:?}"),
         }
     }

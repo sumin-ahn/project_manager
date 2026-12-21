@@ -1,6 +1,6 @@
 //! `--log <파일>`: 이 실행의 출력 줄을 그 파일에 쓴다 (T-1159 설계 4.2절, 12장).
 //!
-//! Windows 의 `pm config manager` 는 관리자를 WMI 로 띄워 표준 핸들이 없다(창 하위 시스템). 그래서 관리자가 스스로 기록을 쓴다. 파일은
+//! Windows 의 `pm desktop` 은 관리자를 WMI 로 띄워 표준 핸들이 없다(창 하위 시스템). 그래서 관리자가 스스로 기록을 쓴다. 파일은
 //! 덧붙여 쓰기로 연다(상대 경로는 작업 폴더 기준, 없으면 만든다). 주소 줄을 포함한 모든 출력 줄은 쓰자마자 flush 하고, 패닉 글도 그
 //! 파일에 한 줄로 남긴다. 열지 못하면 실행은 종료 코드 1 로 끝난다(부르는 쪽).
 
@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn the_log_file_appends_and_flushes_every_line() {
         let dir = scratch("append");
-        let path = dir.join("manager.log");
+        let path = dir.join("desktop.log");
         std::fs::write(&path, "앞 줄\n").expect("쓰기");
         let log = LogFile::open(&path).expect("열기");
         log.line("관리자 주소: http://127.0.0.1:5/").expect("줄");

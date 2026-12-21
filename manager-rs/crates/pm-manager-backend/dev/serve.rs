@@ -1,31 +1,34 @@
 //! 개발용 관리자 서버 `pm-manager-serve` — Rust 화면 산출물 폴더를 창 없이 낸다(옛 `tools/uidev/serve.py` 자리).
 //!
-//! `pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> [--port <번호>]`. 두 값은 필수다(사용자 등록부를 쓰지 않는다).
+//! `pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> --pm <실행 파일> [--port <번호>]`. 셋은 필수다(사용자 등록부를
+//! 쓰지 않는다). `--pm` 은 모든 홈과 새 프로젝트를 부르는 pm 이다(개발 빌드 폴더에는 옆 pm 이 없다).
 //! 시작하면 표준 출력에 주소 줄 한 줄을 쓰고 신호로 끝날 때까지 돈다. 폴더 고르기 대화는 없다.
 
-use pm_manager_backend::{pm_beside, Assets, Limits, Server, ServerOptions};
+use pm_manager_backend::{Assets, Limits, Server, ServerOptions};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "사용법: pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> [--port <번호>]";
+const USAGE: &str = "사용법: pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> --pm <실행 파일> [--port <번호>]";
 const USAGE_EXIT: u8 = 2;
 const START_EXIT: u8 = 1;
 
 struct Arguments {
     dist: PathBuf,
     registry: PathBuf,
+    pm: PathBuf,
     port: u16,
 }
 
 fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
-    let (mut dist, mut registry, mut port) = (None, None, None);
+    let (mut dist, mut registry, mut pm, mut port) = (None, None, None, None);
     while let Some(flag) = raw.next() {
         let flag = flag.into_string().map_err(|flag| format!("모르는 인자: {}", flag.to_string_lossy()))?;
         let slot = match flag.as_str() {
             "--dist" => &mut dist,
             "--registry" => &mut registry,
+            "--pm" => &mut pm,
             "--port" => &mut port,
             _ => return Err(format!("모르는 인자: {flag}")),
         };
@@ -42,6 +45,7 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
     Ok(Arguments {
         dist: dist.ok_or("--dist 가 없다")?.into(),
         registry: registry.ok_or("--registry 가 없다")?.into(),
+        pm: pm.ok_or("--pm 이 없다")?.into(),
         port,
     })
 }
@@ -61,14 +65,6 @@ fn main() -> ExitCode {
             return ExitCode::from(START_EXIT);
         }
     };
-    // 새 프로젝트는 이 실행 파일 옆의 pm 으로 만든다(없으면 적용이 띄우기 전에 거절된다).
-    let new_home_pm = match std::env::current_exe() {
-        Ok(exe) => pm_beside(&exe),
-        Err(error) => {
-            eprintln!("[중단] 실행 파일 자리를 읽지 못했다 ({error})");
-            return ExitCode::from(START_EXIT);
-        }
-    };
     let options = ServerOptions {
         port: arguments.port,
         registry: Some(arguments.registry),
@@ -77,7 +73,7 @@ fn main() -> ExitCode {
         env: pm_infra::env::Env::capture(),
         limits: Limits::DEFAULT,
         observer: None,
-        new_home_pm,
+        pm: arguments.pm,
     };
     let server = match Server::start(options) {
         Ok(server) => server,

@@ -24,6 +24,7 @@ gone-tool	delegate_channel_guard	-
 gone-sub	board	migrate-identity
 gone-sub	pm_log	migrate
 gone-sub	pm_principles	count
+gone-sub	pm_config	manager
 gone-arg	ticket_finish	--section
 gone-arg	ticket_finish	--reconcile-integrated
 gone-arg	ticket_finish	--integrated-rev

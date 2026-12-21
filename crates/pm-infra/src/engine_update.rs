@@ -25,7 +25,10 @@ use crate::git::GitRunner;
 use crate::install_files::DestRoot;
 use crate::out::Out;
 use crate::paths::display;
-use crate::pc_install::{apply_pc_install, clear_staged, copy_new, discard, pc_places_of, place_verified, plan_pc_install, preview_lines, remove_old_binaries, runs_from, with_install_lock, InstallCopy};
+use crate::pc_install::{
+    apply_pc_install, clear_staged, copy_new, discard, pc_places_of, place_verified, plan_pc_install, preview_lines, remove_old_binaries, runs_from, with_install_lock,
+    InstallCopy, SwapNames, INSTALL_PURPOSE,
+};
 use crate::process::{child_env_of, InterruptGuard};
 use crate::update::{run_update_locked, with_update_lock, UpdateOptions, UpdateOutcome};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
@@ -204,7 +207,7 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
             }
         }
     }
-    let places = pc_places_of(place.env())?;
+    let places = pc_places_of(place.env(), INSTALL_PURPOSE)?;
     let Some(pc) = ensure_installed(&place, &places, running, options.dry_run, interrupt)? else { return Ok(UpdateRun::kept(Exit::Interrupted)) };
     if options.finish {
         let Some(ctx) = place.project() else { unreachable!("--finish 는 홈을 찾은 뒤에만 온다") };
@@ -570,7 +573,7 @@ fn preview(place: &UpdatePlace<'_>, origin: &Origin, pc: &EngineIdentity, interr
 /// 정체를 돌려준다.
 fn replace_locked(place: &UpdatePlace<'_>, places: &PcPlaces, origin: &Origin, target: &Target, interrupt: &InterruptGuard) -> Result<EngineIdentity, Halt> {
     if Os::CURRENT == Os::Windows {
-        remove_old_binaries(&places.install_dir, Os::CURRENT, place.out())?;
+        remove_old_binaries(&places.install_dir, SwapNames::pm(Os::CURRENT).old_prefix, Os::CURRENT, place.out())?;
     }
     std::fs::create_dir_all(&places.install_dir).map_err(|error| Halt::Error(PmError::Engine(crate::fs::FsError::io(error, &places.install_dir).into())))?;
     clear_staged(&places.staged)?;

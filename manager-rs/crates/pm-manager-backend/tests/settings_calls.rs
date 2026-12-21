@@ -113,14 +113,14 @@ fn an_apply_document_of_another_shape_is_not_json() {
     assert!(home.argvs().iter().all(|argv| argv[1] == "apply"));
 }
 
-/// 홈에 pm 이 없으면 띄우지 않고 먼저 갱신이다.
+/// 서버의 pm 이 없으면 설정 저장은 띄우지 않고 `spawn` 이다.
 #[test]
-fn an_old_copy_error_names_the_version_to_update() {
-    let server = TestServer::start("save-old");
+fn a_save_without_the_server_pm_spawns_nothing() {
+    let server = TestServer::start("save-no-pm");
     let home = server.home("demo");
-    std::fs::remove_file(home_pm(&home.home)).expect("pm 지우기");
+    std::fs::remove_file(server.pm()).expect("pm 지우기");
     let response = server.post("conf_save", json!([home.path(), {"a.key": "1"}]));
-    assert_eq!(error_of(&response).0, "old-generation");
+    assert_eq!(error_of(&response).0, "spawn");
     assert!(home.calls().is_empty());
 }
 
@@ -279,7 +279,7 @@ mod adapters {
         let (first, second, third) = (server.home("b-first"), server.home("a-second"), server.home("c-third"));
         let section = json!({"source": "pm v2.0.0", "files": []});
         first.script(json!({"config status": {"stdout": status_with_adapters(section.clone())}}));
-        std::fs::remove_file(home_pm(&second.home)).expect("pm 지우기");
+        second.script(json!({"config status": {"stdout": json!({"schema": 1}).to_string()}}));
         third.script(json!({"config status": {"rc": 1, "stderr": "[중단] x\n"}}));
         for home in [&first, &second, &third] {
             server.post("add_project", json!([home.path()]));
@@ -290,7 +290,7 @@ mod adapters {
         assert_eq!(response[first.path()]["source"], json!("pm v2.0.0"));
         assert_eq!(error_of(&response[second.path()]).0, "old-generation");
         assert_eq!(error_of(&response[third.path()]).0, "engine");
-        assert!(second.calls().is_empty());
+        assert_eq!(second.calls().len(), 1);
     }
 
     /// 등록부를 읽지 못하면 빈 표가 아니라 오류다.

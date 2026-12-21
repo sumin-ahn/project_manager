@@ -206,6 +206,8 @@ pub struct RepoRow {
 pub struct StatusDocument {
     pub schema: i64,
     pub engine_rev: String,
+    /// 그 홈의 맞춘 판 기록과 이 PC 의 pm 을 견준 상태(엔진이 늘 싣는다, T-1181·T-1182).
+    pub sync: SyncSection,
     pub pm_home: String,
     pub slots: Vec<SlotRow>,
     pub preserved_branches: Vec<PreservedBranchRow>,
@@ -693,6 +695,26 @@ pub struct NewProject {
 pub struct EngineVersion {
     pub version: String,
     pub commit: String,
+}
+
+/// 맞춘 판 기록과 이 PC 의 pm 의 갈래 — 엔진의 `state` 글 그대로(모르는 값은 읽기 실패다).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncState {
+    /// 같은 판.
+    Same,
+    /// 기록이 옛 판이다(다음 맞춤 갈래 명령이 맞춘다).
+    Behind,
+    /// 기록이 새 판이다(이 PC 의 pm 이 옛 판, pm update 로 올린다).
+    Ahead,
+}
+
+/// 현황 문서의 `sync` 절 — 갈래, 맞춘 판 기록, 이 PC 의 pm.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SyncSection {
+    pub state: SyncState,
+    pub recorded: EngineVersion,
+    pub running: EngineVersion,
 }
 
 /// 받는 곳의 최신 판과 견준 갈래 — 엔진의 `state` 글 그대로(모르는 값은 읽기 실패다).

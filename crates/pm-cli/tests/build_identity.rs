@@ -1,11 +1,11 @@
-//! 빌드 정체의 감시 목록(R6-07 설계 7.4절, 리뷰 F-002) — `build.rs` 의 `watched_files` 가 빌드 때 낸 경로 가운데 하나가, 그 뒤 커밋이
+//! 빌드 정체의 감시 목록(R6-07 설계 7.4절, 리뷰 F-002) — `build_commit.rs` 의 `watched_files` 가 빌드 때 낸 경로 가운데 하나가, 그 뒤 커밋이
 //! 바꾸거나 새로 만드는 파일 자신이거나 그 조상 폴더여야 cargo 가 `build.rs` 를 다시 돌려 정체가 새 HEAD 로 바뀐다. 낸 경로는 모두 있어야
 //! 한다(없는 경로는 cargo 가 빌드마다 다시 돌린다). 시험 폴더에 만든 저장소에서 함수만 부른다(실제 `cargo build` 를 돌리지 않는다).
 
 mod common;
 
 #[allow(dead_code)]
-#[path = "../build.rs"]
+#[path = "../build_commit.rs"]
 mod build_script;
 
 use common::Tmp;
@@ -40,7 +40,7 @@ fn commit(tmp: &Tmp, dir: &Path, message: &str) {
 #[test]
 fn watched_files_cover_a_new_loose_ref() {
     let tmp = Tmp::new("build-identity");
-    // `build.rs` 의 git 은 이 시험 프로세스 환경을 물려받는다 — 사용자 전역 설정을 읽지 않고 시험 폴더 위로 올라가지 않게 둔다(이 시험
+    // `build_commit.rs` 의 git 은 이 시험 프로세스 환경을 물려받는다 — 사용자 전역 설정을 읽지 않고 시험 폴더 위로 올라가지 않게 둔다(이 시험
     // 파일의 시험은 이것 하나라 다른 스레드가 환경을 읽지 않는다).
     std::env::set_var("HOME", tmp.gitconfig().parent().unwrap());
     std::env::remove_var("XDG_CONFIG_HOME");

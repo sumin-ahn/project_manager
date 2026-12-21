@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 build = "build.rs"
 
-# 관리자 창 실행 파일 `pm-manager` — 인자, 렌더러·화면 판정, 웹뷰 자료 폴더, 뒤쪽 서버 시작, 창과 웹뷰, 폴더 대화, 창 확인 실행,
+# 관리자 창 실행 파일 `pm-desktop`(패키지 이름은 `pm-manager`) — 인자, 렌더러·화면 판정, 웹뷰 자료 폴더, 뒤쪽 서버 시작, 창과 웹뷰, 폴더 대화, 창 확인 실행,
 # Linux 데스크톱 등록. 화면 산출물(manager-rs/target/ui-dist)을 빌드 때 실행 파일에 넣는다(build.rs).
 [dependencies]
 pm-manager-backend = { workspace = true }
@@ -22,6 +22,10 @@ gtk = "=0.19.0"
 webkit2gtk = { version = "=3.1.0", features = ["v2_38"] }
 
 # 창 이름 확인: 자기를 격리 환경으로 다시 띄워 GTK 시작 실패 뒤의 프로그램 이름을 읽는다(시험 틀 없이 한 줄과 종료 코드).
+[[bin]]
+name = "pm-desktop"
+path = "src/main.rs"
+
 [[test]]
 name = "program_name"
 path = "tests/program_name.rs"

@@ -1,20 +1,13 @@
-//! 새 프로젝트 대화의 호출(`apply_defaults`, `apply_new`)을 시험 서버와 가짜 pm 으로 본다. 관리자 옆 pm 은 시험 폴더 `manager/` 의
-//! 가짜 pm 이고, 새 홈은 미리 만든 시험 홈이다(가짜 import 는 파일을 만들지 않는다). 두 단계는 같은 `--home` 이라 한 기록에 쌓인다.
+//! 새 프로젝트 대화의 호출(`apply_defaults`, `apply_new`)을 시험 서버와 가짜 pm 으로 본다. 관리자 옆 pm 은 시험 서버의 pm(시험 폴더
+//! `desktop/` 의 가짜 pm) 하나이고 import 와 init 이 모두 그것을 부른다(시험 홈 아래에는 실행 파일이 없다). 새 홈은 미리 만든 시험
+//! 홈이다(가짜 import 는 파일을 만들지 않는다). 두 단계는 같은 `--home` 이라 한 기록에 쌓인다.
 
 mod common;
 
 use common::*;
 use pm_core::install_rules::REGISTERED_HARNESSES;
 use serde_json::{json, Value};
-use std::path::Path;
 use std::time::Duration;
-
-/// 관리자 옆 pm 을 둔다(새 홈 시험 홈의 pm 과 같은 가짜).
-fn place_manager_pm(root: &Path) {
-    let pm = manager_pm(root);
-    std::fs::create_dir_all(pm.parent().expect("폴더")).expect("manager 폴더");
-    std::fs::hard_link(fake_pm(), &pm).expect("가짜 pm 하드 링크");
-}
 
 fn args(dest: &str, harness: &str, name: &str, prefix: &str, prefix_ack: &str) -> Value {
     json!([dest, harness, name, prefix, "", "", prefix_ack])
@@ -31,11 +24,10 @@ fn the_dialog_defaults_come_from_the_engine_constants() {
     assert_eq!(server.post("apply_defaults", json!([])), json!({"harnesses": REGISTERED_HARNESSES}));
 }
 
-/// import(관리자 옆 pm, 작업 폴더는 그 폴더) → init(새 홈 pm, 작업 폴더는 새 홈) → 등록 차례이고, 단계마다 엔진 원문이 실린다.
+/// import(관리자 옆 pm, 작업 폴더는 그 폴더) → init(같은 pm, 작업 폴더는 새 홈) → 등록 차례이고, 단계마다 엔진 원문이 실린다.
 #[test]
 fn apply_new_runs_import_then_init_then_register() {
     let server = TestServer::start("apply-ok");
-    place_manager_pm(&server.root.0);
     let home = server.home("new home");
     home.script(json!({"import": {"stdout": "✓ 복사\n"}, "config init": {"stdout": "✓ init\n", "stderr": "주의\n"}}));
     let response = server.post("apply_new", args(&home.path(), "codex", "새 이름", "dm", "dm"));
@@ -44,7 +36,7 @@ fn apply_new_runs_import_then_init_then_register() {
         {"name": "init", "rc": 0, "stdout": "✓ init\n", "stderr": "주의\n"},
         {"name": "register", "rc": 0, "stdout": format!("등록부에 추가: {}", home.path()), "stderr": ""},
     ], "ok": true, "path": home.path()}).to_string());
-    let manager_folder = text(manager_pm(&server.root.0).parent().expect("폴더"));
+    let manager_folder = text(server.pm().parent().expect("폴더"));
     assert_eq!(home.calls(), vec![
         json!({"home": home.path(), "argv": ["import", format!("--new={}", home.path()), "--harness=codex", "--name=새 이름",
                                               "--fill=manual"], "cwd": manager_folder}),
@@ -58,7 +50,6 @@ fn apply_new_runs_import_then_init_then_register() {
 #[test]
 fn the_import_command_carries_no_upstream_and_no_source() {
     let server = TestServer::start("apply-args");
-    place_manager_pm(&server.root.0);
     let home = server.home("demo");
     home.script(json!({"": {}}));
     server.post("apply_new", json!([home.path(), "claude", "", "", "a b", "-o", "ignored"]));
@@ -77,14 +68,14 @@ fn every_refusal_before_spawning_leaves_no_call_and_the_registry_bytes() {
     home.script(json!({"": {}}));
     server.post("add_project", json!([home.path()]));
     let registry = registry_bytes(&server);
+    std::fs::remove_file(server.pm()).expect("pm 지우기");
     let cases = [
         (args("  ", "claude", "", "", ""), "invalid-path", "적용할 폴더를 고르지 않았다.".to_string(), json!(2)),
         (args("rel/demo", "claude", "", "", ""), "invalid-path", "적용할 폴더는 절대 경로여야 한다: rel/demo".to_string(), json!(2)),
         (args(&home.path(), "claude", "", "dm", "DM"), "invalid-path",
          "prefix 승인 값이 다르다 — 확인 대화에서 'dm' 를 그대로 승인해야 한다 (받은 값: 'DM').".to_string(), json!(2)),
         (args(&home.path(), "claude", "", "", ""), "spawn",
-         format!("관리자 옆에 pm 실행 파일이 없다: {}. pm config manager 로 띄운 관리자에서 새 프로젝트를 만든다.",
-                 text(&manager_pm(&server.root.0))), Value::Null),
+         format!("관리자 옆에 pm 실행 파일이 없다: {}. pm desktop 으로 띄운 관리자에서 쓴다.", text(&server.pm())), Value::Null),
     ];
     for (request, kind, message, rc) in cases {
         let response = server.post("apply_new", request);
@@ -98,7 +89,6 @@ fn every_refusal_before_spawning_leaves_no_call_and_the_registry_bytes() {
 #[test]
 fn a_tilde_folder_is_resolved_under_home() {
     let server = TestServer::start("apply-tilde");
-    place_manager_pm(&server.root.0);
     let home = server.home("tilde-home");
     home.script(json!({"": {}}));
     let response = server.post("apply_new", args("~/tilde-home", "claude", "", "", ""));
@@ -110,7 +100,6 @@ fn a_tilde_folder_is_resolved_under_home() {
 #[test]
 fn a_failed_apply_leaves_the_registry_untouched() {
     let server = TestServer::start("apply-failed");
-    place_manager_pm(&server.root.0);
     let home = server.home("demo");
     home.script(json!({"import": {"rc": 1, "stderr": "[중단] 대상이 비어있지 않습니다\n"}}));
     let first = server.post("apply_new", args(&home.path(), "claude", "", "", ""));
@@ -127,7 +116,6 @@ fn a_failed_apply_leaves_the_registry_untouched() {
 #[test]
 fn a_registry_that_cannot_be_written_fails_the_register_step() {
     let server = TestServer::start("apply-register");
-    place_manager_pm(&server.root.0);
     let home = server.home("demo");
     home.script(json!({"": {}}));
     std::fs::create_dir_all(server.registry()).expect("폴더인 등록부");
@@ -143,7 +131,6 @@ fn a_registry_that_cannot_be_written_fails_the_register_step() {
 fn a_timed_out_step_comes_back_with_the_steps_so_far() {
     let limits = pm_manager_backend::Limits { apply: Duration::from_secs(1), ..pm_manager_backend::Limits::DEFAULT };
     let server = TestServer::start_with("apply-timeout", limits, None);
-    place_manager_pm(&server.root.0);
     let home = server.home("demo");
     home.script(json!({"import": {"stdout": "✓ 복사\n"}, "config init": {"stdout": "보드\n", "hold_ms": 20_000}}));
     let response = server.post("apply_new", args(&home.path(), "claude", "", "", ""));

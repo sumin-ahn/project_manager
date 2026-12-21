@@ -49,7 +49,8 @@ impl Drop for Running {
 
 fn start(root: &Path) -> (Running, String, u16) {
     let child = command(root)
-        .args(["--dist".as_ref(), dist(root).as_os_str(), "--registry".as_ref(), root.join("projects.json").as_os_str()])
+        .args(["--dist".as_ref(), dist(root).as_os_str(), "--registry".as_ref(), root.join("projects.json").as_os_str(), "--pm".as_ref(),
+               root.join("pm").as_os_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -93,13 +94,14 @@ mod serve_example {
     fn wrong_arguments_end_with_the_usage_and_code_2() {
         let root = Scratch::new("serve-usage");
         let dist = dist(&root.0);
-        let (dist, registry) = (dist.to_str().expect("UTF-8"), root.0.join("r.json"));
-        let registry = registry.to_str().expect("UTF-8");
-        let cases: [(&[&str], &str); 6] = [
+        let (dist, registry, pm) = (dist.to_str().expect("UTF-8"), root.0.join("r.json"), root.0.join("pm"));
+        let (registry, pm) = (registry.to_str().expect("UTF-8"), pm.to_str().expect("UTF-8"));
+        let cases: [(&[&str], &str); 7] = [
             (&[], "--dist 가 없다"),
             (&["--dist", dist], "--registry 가 없다"),
-            (&["--dist", dist, "--registry", registry, "--port", "x"], "--port 는 0~65535 정수다: x"),
-            (&["--dist", dist, "--registry", registry, "--port", "70000"], "--port 는 0~65535 정수다: 70000"),
+            (&["--dist", dist, "--registry", registry], "--pm 이 없다"),
+            (&["--dist", dist, "--registry", registry, "--pm", pm, "--port", "x"], "--port 는 0~65535 정수다: x"),
+            (&["--dist", dist, "--registry", registry, "--pm", pm, "--port", "70000"], "--port 는 0~65535 정수다: 70000"),
             (&["--dist", dist, "--dist", dist, "--registry", registry], "--dist 를 두 번 받았다"),
             (&["--dist", dist, "--registry", registry, "--open"], "모르는 인자: --open"),
         ];
@@ -107,7 +109,7 @@ mod serve_example {
             let output = command(&root.0).args(args).output().expect("예제");
             assert_eq!(output.status.code(), Some(2), "{args:?}");
             assert_eq!(String::from_utf8(output.stderr).expect("UTF-8"),
-                       format!("사용법: pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> [--port <번호>]\n{reason}\n"));
+                       format!("사용법: pm-manager-serve --dist <화면 산출물 폴더> --registry <등록부 파일> --pm <실행 파일> [--port <번호>]\n{reason}\n"));
             assert!(output.stdout.is_empty());
         }
         let no_value = command(&root.0).args(["--dist"]).output().expect("예제");
@@ -119,7 +121,8 @@ mod serve_example {
         let root = Scratch::new("serve-no-index");
         let empty = root.0.join("empty");
         std::fs::create_dir_all(&empty).expect("폴더");
-        let output = command(&root.0).args(["--dist".as_ref(), empty.as_os_str(), "--registry".as_ref(), root.0.join("r.json").as_os_str()])
+        let output = command(&root.0)
+            .args(["--dist".as_ref(), empty.as_os_str(), "--registry".as_ref(), root.0.join("r.json").as_os_str(), "--pm".as_ref(), root.0.join("pm").as_os_str()])
             .output().expect("예제");
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(String::from_utf8(output.stderr).expect("UTF-8"), format!("[중단] 화면 산출물 폴더에 index.html 이 없다: {}\n", empty.display()));

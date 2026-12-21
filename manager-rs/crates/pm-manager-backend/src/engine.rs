@@ -1,9 +1,10 @@
-//! 홈의 pm 부르기와 그 출력 읽기 (Python `runner.status`, `bridge_settings._run`·`_completed`·`conf_keys`·`conf_values`,
-//! `bridge_run.run`, 새 판 확인 `update --check --json` T-1167). 엔진은 그 홈의 pm 하나만, `--home <홈>` 을 붙여, 작업 폴더를 그 홈으로, 셸 없이 띄운다.
+//! pm 부르기와 그 출력 읽기 (Python `runner.status`, `bridge_settings._run`·`_completed`·`conf_keys`·`conf_values`,
+//! `bridge_run.run`, 새 판 확인 `update --check --json` T-1167). 엔진은 관리자 옆 pm 하나만(모든 홈), `--home <홈>` 을 붙여, 작업 폴더를 그
+//! 홈으로, 셸 없이 띄운다(T-1182 D7).
 
 use crate::calls::Backend;
 use crate::failure::{engine_exit, Failure};
-use crate::home::{checked_home_pm, launch_failure, resolve_home, PM_HOME_MARKER};
+use crate::home::{checked_pm, launch_failure, resolve_home, PM_HOME_MARKER};
 use crate::run_rules::checked_argv;
 use pm_infra::conf_store;
 use pm_infra::paths::display;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 /// 뿌리 인자 — 그 홈을 가리킨다(값은 다음 토큰).
 const HOME_FLAG: &str = "--home";
 const LOCAL_CONF_NAME: &str = "local.conf";
-/// 실행 권한이 없거나 실행 파일이 아니어서 찾기에서 빠진 홈의 pm.
+/// 실행 권한이 없거나 실행 파일이 아니어서 찾기에서 빠진 pm.
 const NOT_EXECUTABLE: &str = "실행 파일이 아니거나 실행 권한이 없다";
 /// 띄우기에 넘기는 Windows 확장자 목록 변수(Unix 는 보지 않는다).
 const PATHEXT_VARIABLE: &str = "PATHEXT";
@@ -28,7 +29,7 @@ const NO_SCHEMA: &str = "없음";
 /// 끝났는지 다시 보는 간격.
 const FINISH_POLL: Duration = Duration::from_millis(10);
 
-/// 끝난 홈의 pm 하나의 종료 코드와 두 흐름 글(UTF-8 손실 풀기, 줄 끝은 `\n`).
+/// 끝난 pm 하나의 종료 코드와 두 흐름 글(UTF-8 손실 풀기, 줄 끝은 `\n`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Completed {
     pub rc: i32,
@@ -41,10 +42,10 @@ fn unix_lines(text: String) -> String {
     if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text }
 }
 
-/// 그 홈의 pm 을 한 번 부른다 — 종료 코드는 판정하지 않고 돌려준다. 홈의 pm 이 없으면 띄우기 전에 F22.
+/// 관리자 옆 pm 으로 그 홈을 한 번 부른다 — 종료 코드는 판정하지 않고 돌려준다. 관리자 옆 pm 이 없으면 띄우기 전에 F29.
 pub(crate) fn run_pm(backend: &Backend, home: &Path, args: &[&str], timeout: Duration) -> Result<Completed, Failure> {
-    let pm = checked_home_pm(home)?;
-    run_engine(backend, &pm, home, home, args, timeout)
+    checked_pm(&backend.pm)?;
+    run_engine(backend, &backend.pm, home, home, args, timeout)
 }
 
 /// 실행 파일 `pm` 을 `--home <home> <args…>` 로, 작업 폴더 `cwd` 에서 셸 없이 한 번 부른다. 띄우기 실패는 F29, 시간 상한을 넘기면

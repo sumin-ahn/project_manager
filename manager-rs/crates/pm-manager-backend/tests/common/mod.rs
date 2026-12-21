@@ -72,7 +72,7 @@ pub fn text(path: &Path) -> String {
     path.to_str().expect("시험 경로는 UTF-8").to_string()
 }
 
-/// 가짜 pm 을 둔 시험 홈. 대본과 부른 기록은 홈 밖(같은 부모)에 있다.
+/// 시험 홈(표시 폴더만). 서버의 pm 이 `--home` 값으로 대본을 고른다. 대본과 부른 기록은 홈 밖(같은 부모)에 있다.
 pub struct TestHome {
     pub home: PathBuf,
 }
@@ -81,21 +81,15 @@ pub fn fake_pm() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_pm-manager-fake-pm"))
 }
 
-/// 시험 서버의 관리자 옆 pm 자리(시험 폴더의 `manager/`). 새 프로젝트 시험만 거기에 가짜 pm 을 둔다.
-pub fn manager_pm(root: &Path) -> PathBuf {
-    pm_manager_backend::pm_beside(&root.join("manager").join("pm-manager"))
-}
-
-pub fn home_pm(home: &Path) -> PathBuf {
-    home.join(".project_manager").join("bin").join(format!("pm{}", std::env::consts::EXE_SUFFIX))
+/// 시험 서버의 pm 자리(시험 폴더의 `desktop/` 아래, 데스크톱 앱 옆 pm 꼴). 모든 홈과 새 프로젝트를 이 하나로 부른다.
+pub fn server_pm(root: &Path) -> PathBuf {
+    pm_manager_backend::pm_beside(&root.join("desktop").join("pm-desktop"))
 }
 
 impl TestHome {
     pub fn new(root: &Path, name: &str) -> TestHome {
         let home = root.join(name);
-        std::fs::create_dir_all(home.join(".project_manager").join("bin")).expect("시험 홈");
-        // 복사본은 다른 시험 스레드의 띄우기와 겹치면 실행이 ETXTBSY 로 실패할 수 있어 하드 링크로 둔다.
-        std::fs::hard_link(fake_pm(), home_pm(&home)).expect("가짜 pm 하드 링크");
+        std::fs::create_dir_all(home.join(".project_manager")).expect("시험 홈");
         TestHome { home }
     }
 
@@ -182,6 +176,10 @@ impl TestServer {
 
     pub fn start_with(name: &str, limits: Limits, folder_picker: Option<Arc<dyn FolderPicker>>) -> TestServer {
         let root = Scratch::new(name);
+        let pm = server_pm(&root.0);
+        std::fs::create_dir_all(pm.parent().expect("폴더")).expect("pm 폴더");
+        // 복사본은 다른 시험 스레드의 띄우기와 겹치면 실행이 ETXTBSY 로 실패할 수 있어 하드 링크로 둔다.
+        std::fs::hard_link(fake_pm(), &pm).expect("가짜 pm 하드 링크");
         let options = ServerOptions {
             port: 0,
             registry: Some(root.0.join("config").join("projects.json")),
@@ -190,11 +188,16 @@ impl TestServer {
             env: test_env(&root.0),
             limits,
             observer: None,
-            new_home_pm: manager_pm(&root.0),
+            pm,
         };
         let server = Server::start(options).expect("시험 서버");
         let port = server.port();
         TestServer { server: Some(server), port, root }
+    }
+
+    /// 이 서버가 모든 홈을 부르는 pm.
+    pub fn pm(&self) -> PathBuf {
+        server_pm(&self.root.0)
     }
 
     pub fn home(&self, name: &str) -> TestHome {

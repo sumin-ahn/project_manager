@@ -1,18 +1,17 @@
-//! `pm config manager` 의 바깥 일을 실제 프로세스로 본다 (T-1159 설계 9.2절, AT-003).
+//! `pm desktop` 의 바깥 일을 실제 프로세스로 본다 (T-1159 설계 9.2절, T-1182 설계 TS1·TS2절).
 //!
-//! - POSIX: sh 가짜 관리자로 새 세션, 작업 폴더, 기록 파일로 가는 출력, 주소 전 끝(rc 127 로더 줄), 짧은 상한의 시간 초과 뒤 남은
-//!   프로세스 없음. 띄운 가짜는 시험이 끝날 때(실패 길 포함) pid 로 끊는다.
-//! - 실행 권한, `pm` 사본.
+//! - POSIX: sh 가짜 데스크톱 앱으로 새 세션, 작업 폴더(데스크톱 자료), 기록 파일로 가는 출력, 주소 전 끝, 짧은 상한의 시간 초과 뒤
+//!   남은 프로세스 없음. 띄운 가짜는 시험이 끝날 때(실패 길 포함) pid 로 끊는다.
+//! - 실행 권한, 데스크톱 앱 판 확인 네 갈래, `file://` 거울에서 받아 놓기·sha256 다름·다른 빌드·릴리즈 없음(확인 전 이름이 남지 않음).
 //! - 가짜 PowerShell(Unix sh, Windows cmd): 시작 출력 판정, 반환값 8, 실패 글, 시간 초과. 어느 것도 다른 길로 넘어가지 않는다.
 
 use crate::fake_exec;
 
 use pm_core::exit::Exit;
-use pm_core::manager_launch_rules::ManagerTarget;
 use pm_infra::env::Env;
 #[cfg(unix)]
-use pm_infra::manager_launch::ensure_runnable;
-use pm_infra::manager_launch::{place_pm_copy, place_under, start_outside_job, ManagerStop};
+use pm_infra::manager_launch::{ensure_runnable, ManagerPlace};
+use pm_infra::manager_launch::{start_outside_job, ManagerStop};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -56,6 +55,28 @@ impl Drop for Scratch {
     }
 }
 
+/// 시험 폴더 안의 자리(Unix) — 이 pm 폴더 `<dir>/bin`, 자료 자리 `<dir>/data/project_manager`.
+/// 실행할 자리에 바이트를 실행 권한 없이 둔다. 그 자리의 쓰기는 자식 프로세스(`cp`)가 한다(`fake_exec` 머리 주석의 ETXTBSY 경합):
+/// 이 프로세스는 실행하지 않는 옆 파일에만 쓴다.
+#[cfg(unix)]
+fn put(path: &std::path::Path, bytes: impl AsRef<[u8]>) {
+    let source = path.with_extension("bytes");
+    std::fs::write(&source, bytes).unwrap();
+    fake_exec::copy_executable(&source, path);
+    std::fs::remove_file(&source).unwrap();
+}
+
+#[cfg(unix)]
+fn lab_place(scratch: &Scratch) -> ManagerPlace {
+    use pm_core::engine_place_rules::{pc_places, HomeValue};
+    let data = scratch.dir.join("data").display().to_string();
+    let home = HomeValue::Path(scratch.dir.join("home").display().to_string());
+    let places = pc_places(pm_core::platform::Os::Other, Some(&data), &home, None).unwrap();
+    let bin = scratch.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    pm_infra::manager_launch::place_beside(&bin, places, pm_core::manager_launch_rules::ManagerTarget::LinuxX86_64)
+}
+
 /// 엔진 환경 — PATH(하네스 폴더 없는 것은 부르는 쪽이 정하지 않는다: 가짜만 절대 경로로 띄운다)와 Windows 필수 키.
 fn engine_env() -> Env {
     let pairs: Vec<(String, std::ffi::OsString)> = ["PATH", "PATHEXT", "SYSTEMROOT", "SystemRoot", "ComSpec", "TEMP", "TMP"]
@@ -97,25 +118,27 @@ mod posix {
     use super::*;
     use pm_infra::manager_launch::launch_and_wait;
 
-    /// 판 폴더에 `body` 를 실행 내용으로 갖는 가짜 관리자를 둔다.
-    fn fake_manager(scratch: &Scratch, body: &str) -> pm_infra::manager_launch::ManagerPlace {
-        let place = place_under(scratch.dir.join("data"), "v9.9.9", ManagerTarget::LinuxX86_64);
-        std::fs::create_dir_all(&place.version_dir).unwrap();
+    /// 이 pm 폴더에 `body` 를 실행 내용으로 갖는 가짜 데스크톱 앱을 둔다.
+    fn fake_manager(scratch: &Scratch, body: &str) -> ManagerPlace {
+        let place = lab_place(scratch);
         let script = format!("#!/bin/sh\necho $$ >> '{}'\n{body}\n", scratch.pids.display());
-        fake_exec::write_executable(&place.asset, script);
+        fake_exec::write_executable(&place.desktop, script);
         place
     }
 
-    /// 새 세션, 작업 폴더는 판 폴더, 표준 출력·오류는 기록 파일(덧붙여 쓰기), 주소 줄이 나오면 곧바로 돌아오고 관리자는 산다.
+    /// 새 세션, 작업 폴더는 데스크톱 자료 폴더(없으면 만든다), 표준 출력·오류는 기록 파일(덧붙여 쓰기), 주소 줄이 나오면 곧바로 돌아오고
+    /// 관리자는 산다.
     #[test]
     fn the_manager_runs_in_a_new_session_and_writes_to_the_log() {
         let scratch = Scratch::new("ready");
         let place = fake_manager(&scratch, "pwd\necho '관리자 주소: http://127.0.0.1:9/fake'\necho 오류 >&2\nexec sleep 300");
-        std::fs::create_dir_all(&place.version_dir).unwrap();
+        assert!(!place.data.exists());
+        let address = launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None).unwrap();
+        assert_eq!(address, "http://127.0.0.1:9/fake");
         std::fs::write(&place.log, "지난 실행의 주소 줄\n관리자 주소: http://old/\n").unwrap();
         let address = launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None).unwrap();
         assert_eq!(address, "http://127.0.0.1:9/fake", "지난 실행의 기록은 비운다");
-        let pid = scratch.recorded()[0];
+        let pid = scratch.recorded()[1];
         assert!(alive(pid), "주소 뒤에도 관리자는 산다");
         #[cfg(target_os = "linux")]
         assert_eq!(session_of(pid), pid, "새 세션");
@@ -127,8 +150,8 @@ mod posix {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let version_dir = place.version_dir.canonicalize().unwrap();
-        assert!(log.starts_with(&format!("{}\n관리자 주소: http://127.0.0.1:9/fake\n", version_dir.display())), "{log}");
+        let data = place.data.canonicalize().unwrap();
+        assert!(log.starts_with(&format!("{}\n관리자 주소: http://127.0.0.1:9/fake\n", data.display())), "{log}");
         assert!(log.contains("오류\n"), "{log}");
     }
 
@@ -153,18 +176,14 @@ mod posix {
         }
     }
 
-    /// 주소 전 rc 127 과 로더 줄 → 라이브러리 설치 안내와 3(Linux). 로더 줄 없는 rc 127 은 기록 줄과 1.
-    #[cfg(target_os = "linux")]
+    /// 주소 전 rc 127 은 로더 줄이 있어도 기록 줄과 1 이다(라이브러리 부족은 띄우기 전 판 확인이 가른다).
     #[test]
-    fn an_early_loader_failure_asks_for_the_library() {
+    fn an_early_rc_127_passes_its_lines() {
         let scratch = Scratch::new("loader");
         let loader = "x: error while loading shared libraries: libfake-4.1.so.0: cannot open shared object file: No such file or directory";
         let place = fake_manager(&scratch, &format!("echo '{loader}' >&2\nexit 127"));
         match launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None) {
-            Err(ManagerStop::Lines { lines, exit: Exit::Unsuccessful }) => {
-                assert!(lines[0].starts_with("[중단] 관리자 앱에 필요한 라이브러리 libfake-4.1.so.0 이 이 PC 에 없다. "), "{lines:?}");
-                assert!(lines[1..].iter().all(|line| line.starts_with("  sudo ") && line.contains(" -y ")), "{lines:?}");
-            }
+            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, [loader]),
             other => panic!("{other:?}"),
         }
         let scratch = Scratch::new("rc127");
@@ -179,12 +198,11 @@ mod posix {
     #[test]
     fn a_manager_that_cannot_start_is_reported() {
         let scratch = Scratch::new("noexec");
-        let place = place_under(scratch.dir.join("data"), "v9.9.9", ManagerTarget::LinuxX86_64);
-        std::fs::create_dir_all(&place.version_dir).unwrap();
-        std::fs::write(&place.asset, "x").unwrap();
+        let place = lab_place(&scratch);
+        put(&place.desktop, "x");
         match launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None) {
             Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => {
-                assert!(lines[0].starts_with(&format!("[중단] 관리자를 띄우지 못했다: {} (", place.asset.display())), "{lines:?}")
+                assert!(lines[0].starts_with(&format!("[중단] 관리자를 띄우지 못했다: {} (", place.desktop.display())), "{lines:?}")
             }
             other => panic!("{other:?}"),
         }
@@ -197,7 +215,7 @@ mod posix {
 fn the_asset_gets_its_run_permission() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("mode");
-    let asset = scratch.dir.join("pm-manager-linux-x86_64");
+    let asset = scratch.dir.join("pm-desktop");
     std::fs::write(&asset, "x").unwrap();
     std::fs::set_permissions(&asset, std::fs::Permissions::from_mode(0o644)).unwrap();
     ensure_runnable(&asset).unwrap();
@@ -205,91 +223,121 @@ fn the_asset_gets_its_run_permission() {
     assert!(ensure_runnable(&scratch.dir.join("없음")).is_err(), "없는 자산은 엔진 오류");
 }
 
-/// 판 폴더의 `pm` 사본: 없으면 쓰고, 같으면 그대로, 다르면 바꾼다(받는 중 이름은 남지 않는다).
-#[test]
-fn the_pm_copy_follows_this_pm() {
-    let scratch = Scratch::new("pmcopy");
-    let target = if cfg!(windows) { ManagerTarget::WindowsX86_64 } else { ManagerTarget::LinuxX86_64 };
-    let place = place_under(scratch.dir.join("data"), "v9.9.9", target);
-    std::fs::create_dir_all(&place.version_dir).unwrap();
-    let this_pm = scratch.dir.join("this-pm");
-    std::fs::write(&this_pm, "판 하나").unwrap();
-    place_pm_copy(&place, &this_pm).unwrap();
-    assert_eq!(std::fs::read(&place.pm_copy).unwrap(), "판 하나".as_bytes());
-    let written = std::fs::metadata(&place.pm_copy).unwrap().modified().unwrap();
-    place_pm_copy(&place, &this_pm).unwrap();
-    assert_eq!(std::fs::metadata(&place.pm_copy).unwrap().modified().unwrap(), written, "같으면 쓰지 않는다");
-    std::fs::write(&this_pm, "판 둘").unwrap();
-    place_pm_copy(&place, &this_pm).unwrap();
-    assert_eq!(std::fs::read(&place.pm_copy).unwrap(), "판 둘".as_bytes());
-    assert!(!place.pm_partial.exists());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&place.pm_copy).unwrap().permissions().mode() & 0o777, 0o755);
-    }
-}
-
-/// 판이 다른 두 받기가 함께 돌아도 각자 자기 받는 중 파일에 받는다(리뷰 F-001). 가짜 curl 이 v2 자산을 4바이트 쓰고 표지를 만든 뒤
-/// 1초 쉬고 나머지를 쓴다. 그 사이에 v1 받기를 끝까지 돌린다. 받는 중 파일을 함께 쓰면 v1 판 폴더에 확인하지 않은 바이트가 놓이고 v2 는
-/// 받는 중 파일을 잃는다.
 #[cfg(unix)]
-#[test]
-fn two_versions_fetching_together_keep_their_own_partial_files() {
-    use pm_core::manager_launch_rules::manager_asset_name;
+mod judge_and_fetch {
+    //! 판 확인 네 갈래와 `file://` 거울 받기 — 가짜 데스크톱 앱은 정체 줄을 내는 sh 스크립트, curl 은 이 PC 의 curl(`file://` 만 받는다).
+    use super::*;
+    use pm_core::engine_pin::EngineIdentity;
+    use pm_core::manager_launch_rules::{build_hint_line, DesktopCopy};
     use pm_core::sha256::sha256_hex;
-    use pm_infra::manager_launch::fetch_asset;
-    use std::time::Instant;
+    use pm_infra::manager_launch::{desktop_copy, fetch_desktop};
 
-    let scratch = Scratch::new("twover");
-    let target = ManagerTarget::LinuxX86_64;
-    let name = manager_asset_name(target);
-    let release = scratch.dir.join("release");
-    let versions = [("v1", vec![b'A'; 100]), ("v2", vec![b'B'; 100])];
-    for (version, bytes) in &versions {
-        let dir = release.join("download").join(version);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(&name), bytes).unwrap();
-        std::fs::write(dir.join("SHA256SUMS"), format!("{}  {name}\n", sha256_hex(bytes))).unwrap();
+    fn running() -> EngineIdentity {
+        EngineIdentity { version: "v9.9.9".into(), commit: "a".repeat(40) }
     }
-    let bin = scratch.dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let started = scratch.dir.join("v2-started");
-    let curl = format!(
-        "#!/bin/sh\nout=\"\"; prev=\"\"; last=\"\"\nfor a in \"$@\"; do if [ \"$prev\" = \"--output\" ]; then out=\"$a\"; fi; prev=\"$a\"; last=\"$a\"; done\n\
-         src=\"${{last#file://}}\"\ncase \"$last\" in\n  */download/v2/{name})\n    exec 3>\"$out\"\n    head -c 4 \"$src\" >&3\n    : > '{}'\n\
-         sleep 1\n    tail -c +5 \"$src\" >&3\n    exec 3>&-\n    ;;\n  *) cat \"$src\" > \"$out\" ;;\nesac\n",
-        started.display()
-    );
-    fake_exec::write_executable(&bin.join("curl"), curl);
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    let root = scratch.dir.join("data");
-    std::fs::create_dir_all(&root).unwrap();
-    let url = format!("file://{}", release.display());
-    let first = place_under(root.clone(), "v1", target);
-    let second = place_under(root.clone(), "v2", target);
-    let late = {
-        let (place, url, path, cwd) = (second.clone(), url.clone(), path.clone(), scratch.dir.clone());
-        std::thread::spawn(move || fetch_asset(&place, &url, "v2", &Env::from_pairs([("PATH", path.as_str())]), &cwd, None))
-    };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !started.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
+
+    /// 정체 줄 `line` 을 내는 가짜 데스크톱 앱 바이트.
+    fn says(line: &str) -> String {
+        format!("#!/bin/sh\necho '{line}'\n")
     }
-    let early = fetch_asset(&first, &url, "v1", &Env::from_pairs([("PATH", path.as_str())]), &scratch.dir, None);
-    let late = late.join().unwrap();
-    assert!(started.exists(), "v2 받기가 받는 중 파일에 쓰기 시작하지 않았다");
-    assert!(early.is_ok(), "v1: {early:?}");
-    assert!(late.is_ok(), "v2: {late:?}");
-    for ((version, bytes), place) in versions.iter().zip([&first, &second]) {
-        assert_eq!(sha256_hex(&std::fs::read(&place.asset).unwrap()), sha256_hex(bytes), "{version} 판 폴더의 자산이 그 판의 SHA256SUMS 와 다르다");
+
+    fn env() -> Env {
+        Env::from_pairs([("PATH", "/usr/bin:/bin")])
     }
-    let left: Vec<String> = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|entry| entry.ends_with(".partial"))
-        .collect();
-    assert!(left.is_empty(), "받는 중 파일이 남았다: {left:?}");
+
+    /// `<dir>/rel/download/v9.9.9/` 에 자산 `body` 와 `SHA256SUMS`(`sums` 가 없으면 바른 sha256) 를 둔 거울의 주소.
+    fn mirror(scratch: &Scratch, place: &ManagerPlace, body: &str, sums: Option<String>) -> String {
+        let folder = scratch.dir.join("rel").join("download").join("v9.9.9");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(&place.name), body).unwrap();
+        let sums = sums.unwrap_or_else(|| format!("{}  {}\n", sha256_hex(body.as_bytes()), place.name));
+        std::fs::write(folder.join("SHA256SUMS"), sums).unwrap();
+        format!("file://{}", scratch.dir.join("rel").display())
+    }
+
+    fn lines_of(result: Result<(), ManagerStop>) -> Vec<String> {
+        match result {
+            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => lines,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 판 확인: 없음, 같음, 다른 빌드, 데스크톱 앱 아님(아무 말 없이 0, pm 정체 줄, 0 아닌 종료), Linux 의 로더 줄과 127. 판정은 실행
+    /// 권한만 두고 바이트를 바꾸지 않는다.
+    #[test]
+    fn the_copy_beside_this_pm_is_judged_by_its_version_line() {
+        let scratch = Scratch::new("judge");
+        let place = lab_place(&scratch);
+        let judge = || desktop_copy(&place, &running(), &env(), &scratch.dir, None).unwrap();
+        assert_eq!(judge(), None);
+        put(&place.desktop, says(&running().desktop_line()));
+        assert_eq!(judge(), Some(DesktopCopy::Same), "실행 권한이 없던 파일도 판정한다");
+        let older = EngineIdentity { version: "v0.0.1".into(), commit: "a".repeat(40) };
+        put(&place.desktop, says(&older.desktop_line()));
+        assert_eq!(judge(), Some(DesktopCopy::Other(older)));
+        put(&place.desktop, "#!/bin/sh\nexit 0\n");
+        assert_eq!(judge(), Some(DesktopCopy::NotDesktop("정체 줄이 아니다: ".into())));
+        put(&place.desktop, says(&running().version_line()));
+        assert!(matches!(judge(), Some(DesktopCopy::NotDesktop(_))));
+        put(&place.desktop, "my notes\n");
+        assert!(matches!(judge(), Some(DesktopCopy::NotDesktop(_))));
+        assert_eq!(std::fs::read(&place.desktop).unwrap(), b"my notes\n", "판정은 바이트를 바꾸지 않는다");
+        #[cfg(target_os = "linux")]
+        {
+            let loader = "pm-desktop: error while loading shared libraries: libfake.so.0: cannot open shared object file: No such file or directory";
+            put(&place.desktop, format!("#!/bin/sh\necho '{loader}' >&2\nexit 127\n"));
+            assert_eq!(judge(), Some(DesktopCopy::MissingLibrary("libfake.so.0".into())));
+        }
+    }
+
+    /// 거울에서 받아 놓기: sha256·정체가 맞으면 데스크톱 앱 자리에 거울 바이트, 확인 전 이름 없음. 남은 확인 전 이름은 치운다.
+    #[test]
+    fn a_checked_download_takes_the_place() {
+        let scratch = Scratch::new("fetch-ok");
+        let place = lab_place(&scratch);
+        std::fs::write(&place.desktop, says("hello")).unwrap();
+        std::fs::write(&place.staged, "leftover").unwrap();
+        let body = says(&running().desktop_line());
+        let base = mirror(&scratch, &place, &body, None);
+        fetch_desktop(&place, &base, "v9.9.9", &running(), &env(), &scratch.dir, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&place.desktop).unwrap(), body);
+        assert!(!place.staged.exists());
+    }
+
+    /// sha256 다름·다른 빌드·정체 못 읽음·릴리즈 없음: 확인 전 이름이 남지 않고 자리의 파일은 바이트 그대로다.
+    #[test]
+    fn a_rejected_download_leaves_the_place_alone() {
+        let scratch = Scratch::new("fetch-no");
+        let place = lab_place(&scratch);
+        let kept = says("pm-desktop v0.0.1 (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)");
+        std::fs::write(&place.desktop, &kept).unwrap();
+        let fetch = |base: &str| fetch_desktop(&place, base, "v9.9.9", &running(), &env(), &scratch.dir, None);
+        let check = |lines: Vec<String>| {
+            assert_eq!(std::fs::read_to_string(&place.desktop).unwrap(), kept);
+            assert!(!place.staged.exists(), "확인 전 이름이 남았다");
+            lines
+        };
+        let hint = build_hint_line(&place.desktop.display().to_string());
+
+        let body = says(&running().desktop_line());
+        let base = mirror(&scratch, &place, &body, Some(format!("{}  {}\n", "0".repeat(64), place.name)));
+        let lines = check(lines_of(fetch(&base)));
+        assert!(lines[0].starts_with("[중단] 받은 파일이 릴리즈 기록과 다르다: "), "{lines:?}");
+
+        let other = EngineIdentity { version: "v9.9.9".into(), commit: "c".repeat(40) };
+        let base = mirror(&scratch, &place, &says(&other.desktop_line()), None);
+        let lines = check(lines_of(fetch(&base)));
+        assert_eq!(lines, [pm_core::manager_launch_rules::other_build_line(&other, &running()), hint.clone()]);
+
+        let base = mirror(&scratch, &place, "#!/bin/sh\nexit 4\n", None);
+        let lines = check(lines_of(fetch(&base)));
+        assert_eq!(lines, [pm_core::manager_launch_rules::unreadable_download_line(&place.name, "종료 코드 4")]);
+
+        let empty = format!("file://{}", scratch.dir.join("empty").display());
+        let lines = check(lines_of(fetch(&empty)));
+        assert_eq!(lines[1], hint);
+        assert!(lines[0].starts_with(&format!("[중단] {empty} 에 v9.9.9 릴리즈가 없다 (")), "{lines:?}");
+    }
 }
 
 /// 가짜 PowerShell — `body` 를 내용으로 갖는 sh(Unix)·cmd(Windows) 스크립트.
@@ -306,10 +354,10 @@ fn fake_powershell(scratch: &Scratch, unix_body: &str, windows_body: &str) -> Pa
 }
 
 fn started(scratch: &Scratch, powershell: &Path, limit: Duration) -> Result<u32, ManagerStop> {
-    start_outside_job(powershell, "script", &engine_env(), &scratch.dir, limit, None, "C:\\m\\pm-manager-windows-x86_64.exe")
+    start_outside_job(powershell, "script", &engine_env(), &scratch.dir, limit, None, "C:\\m\\pm-desktop.exe")
 }
 
-const KEPT: &str = "  받은 관리자 앱은 그대로 있다: C:\\m\\pm-manager-windows-x86_64.exe 을 탐색기나 터미널에서 직접 실행할 수 있다.";
+const KEPT: &str = "  받은 관리자 앱은 그대로 있다: C:\\m\\pm-desktop.exe 을 탐색기나 터미널에서 직접 실행할 수 있다.";
 
 fn assert_stopped(result: Result<u32, ManagerStop>, reason: &str) {
     match result {

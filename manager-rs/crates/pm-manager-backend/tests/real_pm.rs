@@ -3,8 +3,10 @@
 //!
 //! `PM_BIN=<뿌리>/target/debug/pm cargo test --manifest-path manager-rs/Cargo.toml -p pm-manager-backend --test real_pm -- --ignored`
 //!
-//! 홈·HOME·등록부·git 설정은 모두 시험 폴더 안이다. 갱신 두 호출은 여기서 부르지 않고, 새 판 확인의 받는 곳은 시험 폴더의
-//! `file://` 거울뿐이다. PATH 는 가짜 claude 폴더와 git·curl 이 든 폴더뿐이다(실제 하네스가 든 폴더는 넣지 않는다).
+//! 홈·HOME·등록부·git 설정·자료 자리(`XDG_DATA_HOME`·`LOCALAPPDATA`·`APPDATA`)는 모두 시험 폴더 안이다. PATH 의 첫 폴더는 시험 설치
+//! 폴더(격리 홈 아래 이 OS 의 설치 자리)라 `pm import --new` 의 PC 설치는 그 폴더에 쓰고 사용자 PATH(HKCU)를 열지 않는다. 그 뒤는 가짜
+//! claude 폴더와 git·curl 이 든 폴더뿐이다(실제 하네스가 든 폴더는 넣지 않는다). 갱신 두 호출은 여기서 부르지 않고, 새 판 확인의 받는
+//! 곳은 시험 폴더의 `file://` 거울뿐이다. 서버와 준비 명령은 모두 `PM_BIN` 하나로 부른다(관리자 옆 pm 하나, T-1182 D7).
 
 mod common;
 
@@ -102,7 +104,12 @@ impl Real {
         let git_config = root.0.join("gitconfig");
         std::fs::write(&git_config, "[user]\n\tname = Test User\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n")
             .expect("git 설정");
-        let mut folders = vec![fake_bin];
+        let install_dir = if cfg!(windows) {
+            user_home.join("AppData").join("Local").join("project_manager").join("bin")
+        } else {
+            user_home.join(".local").join("bin")
+        };
+        let mut folders = vec![install_dir, fake_bin];
         folders.extend(tool_folders());
         let path = std::env::join_paths(folders).expect("PATH").to_string_lossy().into_owned();
         let mut env = vec![
@@ -110,6 +117,9 @@ impl Real {
             ("HOME".to_string(), text(&user_home)),
             ("USERPROFILE".to_string(), text(&user_home)),
             ("XDG_CONFIG_HOME".to_string(), text(&user_home.join(".config"))),
+            ("XDG_DATA_HOME".to_string(), text(&user_home.join(".local").join("share"))),
+            ("LOCALAPPDATA".to_string(), text(&user_home.join("AppData").join("Local"))),
+            ("APPDATA".to_string(), text(&user_home.join("AppData").join("Roaming"))),
             ("GIT_CONFIG_GLOBAL".to_string(), text(&git_config)),
             ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
             ("GIT_CEILING_DIRECTORIES".to_string(), text(&root.0)),
@@ -132,7 +142,7 @@ impl Real {
             env: pm_infra::env::Env::from_pairs(env.clone()),
             limits: Limits::DEFAULT,
             observer: None,
-            new_home_pm: pm,
+            pm,
         };
         let server = Server::start(options).expect("시험 서버");
         let port = server.port();
@@ -143,9 +153,9 @@ impl Real {
         post_as(self.port, name, args, Some("browser"))
     }
 
-    /// 화면이 부르지 않는 준비 명령(`board new`, `task branch`)을 그 홈의 pm 으로 직접 — 언제나 `--home <홈>`.
+    /// 화면이 부르지 않는 준비 명령(`board new`, `task branch`)을 서버와 같은 pm 으로 직접 — 언제나 `--home <홈>`.
     fn pm(&self, home: &Path, args: &[&str]) -> std::process::Output {
-        let output = Command::new(home_pm(home)).arg("--home").arg(home).args(args).current_dir(home).env_clear()
+        let output = Command::new(pm_bin()).arg("--home").arg(home).args(args).current_dir(home).env_clear()
             .envs(self.env.iter().map(|(name, value)| (name.as_str(), value.as_str()))).output().expect("pm 띄우기");
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         output
@@ -164,10 +174,11 @@ impl Real {
         (bare, checkout)
     }
 
-    fn git(&self, cwd: &Path, args: &[&str]) {
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
         let output = Command::new("git").args(args).current_dir(cwd).env_clear()
             .envs(self.env.iter().map(|(name, value)| (name.as_str(), value.as_str()))).output().expect("git");
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     /// 관리자의 새 프로젝트 적용으로 만든 홈(prefix 와 승인).
@@ -415,4 +426,58 @@ fn the_update_check_reads_the_engine_comparison() {
     with_release("");
     let none = read(real.post("update_check", json!([path])));
     assert_eq!((none.outcome, none.release), (pm_manager_model::CheckOutcome::NoRelease, String::new()));
+}
+
+/// 홈 아래 파일 이름과 바이트(`.git` 과, 엔진이 실행 중 잠금 파일을 두는 이 PC 전용 `.project_manager/.local` 밖).
+fn files_of(home: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, folder: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(folder).expect("목록") {
+            let path = entry.expect("항목").path();
+            if path.file_name().is_some_and(|name| name == ".git") || path == root.join(".project_manager").join(".local") {
+                continue;
+            }
+            let name = path.strip_prefix(root).expect("상대").to_string_lossy().into_owned();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.push((name, std::fs::read(&path).expect("파일")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(home, home, &mut out);
+    out.sort();
+    out
+}
+
+/// R9 — 판이 다른 두 홈: 적용한 홈 둘의 맞춘 판 기록 `version=` 을 옛 판(`v0.0.1`)과 새 판(주 번호 + 1)으로 바꾸면, 관리자 옆 pm 하나가
+/// 두 홈의 현황을 오류 없이 읽어 `sync.state` 가 `behind`·`ahead` 이고(화면 모형이 읽는다), 읽기는 두 홈의 파일·기록 바이트와
+/// `git status --porcelain` 을 바꾸지 않는다(그대로 갈래라 맞추지 않는다). 엔진이 실행 중 두는 `.project_manager/.local` 의 잠금
+/// 파일은 이 PC 전용 자리라 견주지 않는다.
+#[test]
+#[ignore]
+fn one_pm_reads_two_homes_recorded_at_other_versions() {
+    let real = Real::new("real-two-versions");
+    let major: u64 = pm_core::ENGINE_REV.trim_start_matches('v').split('.').next().expect("주 번호").parse().expect("수");
+    let ahead = format!("v{}.0.0", major + 1);
+    for (name, version, state) in [("old home", "v0.0.1", pm_manager_model::SyncState::Behind), ("new home", ahead.as_str(), pm_manager_model::SyncState::Ahead)] {
+        let (home, response) = real.applied_home(name);
+        assert_eq!(response["ok"], json!(true), "{response}");
+        let pin_path = home.join(".project_manager").join("engine.pin");
+        let pin = std::fs::read_to_string(&pin_path).expect("판 고정");
+        let lines: Vec<String> = pin.lines().map(|line| if line.starts_with("version=") { format!("version={version}") } else { line.to_string() }).collect();
+        std::fs::write(&pin_path, format!("{}\n", lines.join("\n"))).expect("기록 쓰기");
+        let porcelain = |home: &Path| real.git(home, &["status", "--porcelain"]);
+        let (files, status_before, pin_bytes) = (files_of(&home), porcelain(&home), std::fs::read(&pin_path).expect("기록"));
+        let answer = real.post("status", json!([text(&home), false, false, false]));
+        assert!(answer.get("error").is_none(), "{name}: {answer}");
+        let document: StatusDocument = serde_json::from_value(answer).expect("화면 모형이 읽는다");
+        assert_eq!((document.sync.state, document.sync.recorded.version.as_str()), (state, version), "{name}");
+        let after = files_of(&home);
+        let changed: Vec<&String> = after.iter().filter(|file| !files.contains(file)).map(|(path, _)| path)
+            .chain(files.iter().filter(|file| !after.contains(file)).map(|(path, _)| path)).collect();
+        assert!(changed.is_empty(), "{name}: 현황 읽기가 홈 파일을 바꿨다: {changed:?}");
+        assert_eq!(porcelain(&home), status_before, "{name}");
+        assert_eq!(std::fs::read(&pin_path).expect("기록"), pin_bytes, "{name}: 현황 읽기가 맞춘 판 기록을 바꿨다");
+    }
 }

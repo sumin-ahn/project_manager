@@ -1,4 +1,4 @@
-//! 관리자 창 실행 파일 `pm-manager` (Python `manager/__main__.py`, `window.py`, `smoke.py`, `deps.py` 의 화면 판정, `desktop_entry.py`).
+//! 관리자 창 실행 파일 `pm-desktop` (Python `manager/__main__.py`, `window.py`, `smoke.py`, `deps.py` 의 화면 판정, `desktop_entry.py`).
 //!
 //! - `args`: 인자 해석과 사용법
 //! - `renderer`: 화면(Linux GTK)·WebView2(Windows) 판정과 그 글
@@ -39,9 +39,10 @@ const USAGE_RC: i32 = 2;
 const DONE_RC: i32 = 0;
 const FAILED_RC: i32 = 1;
 
-/// `--version` 줄 — 관리자 판은 엔진 판이다(같은 판의 `pm config manager` 가 받는 자산).
+/// `--version` 줄 — 데스크톱 앱 정체(`pm-desktop <판> (<커밋>)`). 판은 엔진 판이고 커밋은 빌드 때의 checkout 이다. `pm desktop` 이
+/// 이 줄을 이 pm 의 정체와 맞댄다.
 pub fn version_line() -> String {
-    format!("pm-manager {}", pm_core::ENGINE_REV)
+    pm_core::engine_pin::EngineIdentity { version: pm_core::ENGINE_REV.to_string(), commit: env!("PM_BUILD_COMMIT").to_string() }.desktop_line()
 }
 
 /// 줄을 다 썼으면 그 코드, 쓰지 못했으면 `OUTPUT_FAILED_RC`.

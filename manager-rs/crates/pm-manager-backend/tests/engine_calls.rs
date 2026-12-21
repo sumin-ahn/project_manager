@@ -111,30 +111,33 @@ mod status_call {
         assert_eq!(error_of(&empty), ("invalid-path".into(), "PM 홈 경로가 비었다".into(), String::new(), Value::Null));
     }
 
-    /// 홈의 pm 이 없으면 아무것도 띄우지 않고 먼저 갱신이다.
+    /// 서버의 pm(데스크톱 앱 옆)이 없거나 폴더면 아무것도 띄우지 않고 `spawn` 과 안내 글이다. 홈 아래 실행 파일은 찾지 않는다.
     #[test]
-    fn a_copy_without_the_engine_executable_is_asked_to_update_first_without_spawning() {
+    fn a_server_without_its_pm_refuses_without_spawning() {
         let server = TestServer::start("status-no-pm");
         let home = server.home("demo");
         home.script(json!({"": {"stdout": "{\"schema\":2}"}}));
-        std::fs::remove_file(home_pm(&home.home)).expect("pm 지우기");
-        let response = server.post("status", status_args(&home.path(), false, false, false));
-        assert_eq!(response, json!({"error": {"kind": "old-generation",
-            "message": format!("이 홈에는 실행 파일 {} 가 없다. v1.x 홈이거나 실행 파일을 받기 전인 홈이니 먼저 갱신하라.",
-                               text(&home_pm(&home.home))),
-            "stderr": "", "rc": null}}));
-        std::fs::create_dir(home_pm(&home.home)).expect("폴더인 pm");
-        let folder = server.post("status", status_args(&home.path(), false, false, false));
-        assert_eq!(error_of(&folder).0, "old-generation");
+        let pm = server.pm();
+        std::fs::remove_file(&pm).expect("pm 지우기");
+        let expected = json!({"error": {"kind": "spawn",
+            "message": format!("관리자 옆에 pm 실행 파일이 없다: {}. pm desktop 으로 띄운 관리자에서 쓴다.", text(&pm)),
+            "stderr": "", "rc": null}});
+        assert_eq!(server.post("status", status_args(&home.path(), false, false, false)), expected);
+        std::fs::create_dir(&pm).expect("폴더인 pm");
+        assert_eq!(server.post("status", status_args(&home.path(), false, false, false)), expected);
+        let bin = home.home.join(".project_manager").join("bin");
+        std::fs::create_dir_all(&bin).expect("홈 bin");
+        std::fs::hard_link(fake_pm(), bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX))).expect("홈 아래 pm");
+        assert_eq!(server.post("status", status_args(&home.path(), false, false, false)), expected, "홈 아래 pm 을 찾았다");
         assert!(home.calls().is_empty());
     }
 
-    /// 실행할 수 없는 홈의 pm 은 띄우기 실패(`spawn`)다.
+    /// 실행할 수 없는 서버의 pm 은 띄우기 실패(`spawn`)다.
     #[test]
-    fn a_home_pm_that_cannot_be_launched_is_a_spawn_failure() {
+    fn a_pm_that_cannot_be_launched_is_a_spawn_failure() {
         let server = TestServer::start("status-spawn");
         let home = server.home("demo");
-        let pm = home_pm(&home.home);
+        let pm = server.pm();
         std::fs::remove_file(&pm).expect("링크 지우기");
         std::fs::write(&pm, "not an executable\n").expect("실행 못 하는 pm");
         let response = server.post("status", status_args(&home.path(), false, false, false));
@@ -155,7 +158,7 @@ mod status_call {
         let started = std::time::Instant::now();
         let response = server.post("status", status_args(&home.path(), false, false, false));
         assert!(started.elapsed() < Duration::from_secs(15), "끊지 않고 끝까지 기다렸다");
-        let pm = text(&home_pm(&home.home));
+        let pm = text(&server.pm());
         assert_eq!(response, json!({"error": {"kind": "timeout",
             "message": format!("1초 안에 응답이 없다: {pm} --home {} config status --json", home.path()), "stderr": "", "rc": null}}));
         let run = server.post("run", json!([home.path(), ["repo", "list"]]));
@@ -250,15 +253,15 @@ mod conf_calls {
         assert_eq!(server.post("conf_values", json!([home.path()])), json!({"values": {}}));
     }
 
-    /// 값 읽기는 하위 프로세스를 띄우지 않는다 — 홈의 pm 이 없어도 값은 오고 현황은 먼저 갱신이다.
+    /// 값 읽기는 하위 프로세스를 띄우지 않는다 — 서버의 pm 이 없어도 값은 오고 현황은 띄우기 실패다.
     #[test]
     fn reading_the_values_does_not_run_the_copy_again() {
         let server = TestServer::start("conf-values-no-spawn");
         let home = server.home("demo");
         std::fs::write(home.home.join(".project_manager/local.conf"), "a.key=1\n").expect("local.conf");
-        std::fs::remove_file(home_pm(&home.home)).expect("pm 지우기");
+        std::fs::remove_file(server.pm()).expect("pm 지우기");
         assert_eq!(server.post("conf_values", json!([home.path()])), json!({"values": {"a.key": "1"}}));
-        assert_eq!(error_of(&server.post("status", status_args(&home.path(), false, false, false))).0, "old-generation");
+        assert_eq!(error_of(&server.post("status", status_args(&home.path(), false, false, false))).0, "spawn");
         assert!(home.calls().is_empty());
     }
 
