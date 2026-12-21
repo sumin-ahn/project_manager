@@ -538,6 +538,22 @@ fn pending_bridge_refuses_source_arguments() {
     }
 }
 
+/// F-002: 다리 중간 홈(v1 엔진 표지와 맞춘 판 기록이 함께 있음)에서 기록이 이 pm 보다 옛 판이면 맞춤 갈래 명령(`board list`)은 맞추지
+/// 않고 다리 안내 한 줄로 멈춘다 — 표준 출력 0바이트, 기록과 홈 트리 그대로.
+#[test]
+fn pending_bridge_stops_sync_branch_without_syncing() {
+    let home = v110_home("bridge-pending-sync");
+    start(&home);
+    let identity = pm_cli::engine_identity();
+    let pin = EnginePin { version: "v0.0.1".into(), commit: identity.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
+    write(&home.path(PIN), render_pin(&pin).as_bytes());
+    let before = home.snapshot();
+    let run = home.pm(&["board", "list"]);
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{}", run.err);
+    assert_eq!(run.err, format!("{}\n", pm_infra::bridge::bridge_pending_line()));
+    assert_same_tree(&home.snapshot(), &before, "다리 중간 맞춤 갈래");
+}
+
 /// T15: v2 로 설치한 홈에서 `pm bridge` 는 바꿀 것이 없다.
 #[test]
 fn v2_home_has_nothing_to_bridge() {

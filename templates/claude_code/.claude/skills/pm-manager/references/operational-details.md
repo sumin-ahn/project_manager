@@ -4,12 +4,12 @@
 
 ## 모르는 배포판
 
-`./pm-config.sh manager` 가 rc 3 으로 끝났는데 출력이 이 PC 배포판의 설치 한 줄이 아니라 필요한 것(PyGObject, GTK 3, WebKitGTK 4.1, GObject introspection 자료)과 다른 배포판의 예만 보일 때:
+`pm config manager` 가 rc 3 으로 끝났는데 출력이 이 PC 배포판의 설치 한 줄이 아니라 필요한 것(PyGObject, GTK 3, WebKitGTK 4.1, GObject introspection 자료)과 다른 배포판의 예만 보일 때:
 
 1. `/etc/os-release` 의 `ID`·`ID_LIKE` 와 이 PC 의 패키지 관리자를 확인한다.
 2. 패키지 관리자의 검색 명령(예: `pacman -Ss webkit2gtk`, `zypper search webkit2gtk`)으로 필요한 것마다 이 배포판의 패키지 이름을 찾는다. 검색처럼 묻지 않고 끝나는 읽기 명령만 쓴다.
 3. 설치 명령 한 줄을 만들어 사용자에게 제안하고, 검색에 쓴 명령과 그 출력을 함께 보인다. 설치는 사용자가 한다.
-4. 사용자가 설치를 끝냈다고 하면 `./pm-config.sh manager` 를 다시 실행한다.
+4. 사용자가 설치를 끝냈다고 하면 `pm config manager` 를 다시 실행한다.
 
 ## 화면 없음
 

@@ -5,28 +5,11 @@ Windows에서 안전한 표기 정책이다. 따라서 PowerShell, cmd, Git Bash
 
 ## PowerShell 5.x
 
-문서의 명령은 모두 `pm <명령>` 한 꼴로 적고 Windows 의 어느 셸에서도 같은 꼴로 쓴다.
+문서의 명령은 모두 `pm <명령>` 한 꼴로 적고 Windows 의 어느 셸에서도 같은 꼴로 쓴다. `pm` 은 이 PC 에 하나 설치된
+`%LOCALAPPDATA%\project_manager\bin\pm.exe` 이고, 설치가 사용자 PATH 에 그 폴더를 더한다(더한 뒤 새로 여는 터미널부터 찾힌다).
 
 > **Windows 노트:** **PowerShell 5.x 는 `&&` 체이닝 미지원**(ParseError·실측) — `cd X && cmd` 대신 도구의 workdir
 > 파라미터나 명령 분리로 실행한다. 명령은 `&&`로 연결하지 않고 줄별로 분리한다.
-
-## `pm-config` Windows 진입 원문
-
-> **Windows 진입**: `./pm-config.sh` 는 bash 용 — PowerShell/cmd 에선 **`.\pm-config.cmd`**(동일 인자·
-> pm import 가 루트로 복사). PowerShell 5.x 는 `&&` 체이닝 미지원(ParseError) — `cd X && …` 대신
-> **도구의 workdir 파라미터**나 명령 분리로 실행한다.
-
-## `/pm-update` Windows 진입 원문
-
-> **Windows 진입**: `./pm-update.sh` 는 bash 용 — PowerShell/cmd 에선 **`.\pm-update.cmd`**(동일 인자·아래 `./pm-config.sh` 참조도 같은 방식으로 **`.\pm-config.cmd`**).
-> PowerShell 5.x 는 `&&` 체이닝 미지원(ParseError) — `cd X && …` 대신 **도구의 workdir 파라미터**나 명령 분리로 실행한다.
-
-## 릴리즈의 두 facade 합성 원문
-
-> **Windows 노트:** `./pm-update.sh`·`./pm-config.sh` 파사드는 bash 용 — PowerShell/cmd 에선 각각
-> **`.\pm-update.cmd`**·**`.\pm-config.cmd`**(동일 인자).
-> **PowerShell 5.x 는 `&&` 체이닝 미지원**(ParseError·실측) — `cd X && cmd` 대신 도구의 workdir
-> 파라미터나 명령 분리로 실행한다.
 
 ## 인코딩
 

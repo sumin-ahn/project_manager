@@ -5,13 +5,12 @@
 
 ## 실행 파일 자리
 
-문서의 명령은 모두 `pm <명령>` 한 꼴로 적는다.
+문서의 명령은 모두 `pm <명령>` 한 꼴로 적는다. `pm` 은 이 PC 에 하나 설치된 `~/.local/bin/pm` 이다.
 
-## 명령 연결과 facade
+## 명령 연결
 
 Linux/macOS 표기 정책은 and-if(`&&`) 연결을 허용한다. 현재 부트스트랩 카드의 실행 행은 각기 단일
-명령이라 연결을 새로 합성하지 않는다. `./pm-config.sh`와 `./pm-update.sh`는 bash facade이며,
-Windows PowerShell/cmd의 `.\pm-config.cmd`와 `.\pm-update.cmd` 대응은 Windows 안내를 따른다.
+명령이라 연결을 새로 합성하지 않는다.
 
 ## 인코딩
 

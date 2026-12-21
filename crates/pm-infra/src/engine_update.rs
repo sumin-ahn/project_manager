@@ -25,7 +25,7 @@ use crate::git::GitRunner;
 use crate::install_files::DestRoot;
 use crate::out::Out;
 use crate::paths::display;
-use crate::pc_install::{apply_pc_install, discard, pc_places_of, place_verified, plan_pc_install, preview_lines, remove_old_binaries, with_install_lock, InstallCopy};
+use crate::pc_install::{apply_pc_install, clear_staged, copy_new, discard, pc_places_of, place_verified, plan_pc_install, preview_lines, remove_old_binaries, runs_from, with_install_lock, InstallCopy};
 use crate::process::{child_env_of, InterruptGuard};
 use crate::update::{run_update_locked, with_update_lock, UpdateOptions, UpdateOutcome};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
@@ -243,17 +243,13 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
     };
     place.out().line(&format!("✓ 이 PC 의 pm 을 바꿨다: {} → {} ({})", pc.short(), new.short(), display(&places.install)));
     place.out().line("다른 프로젝트는 그 프로젝트에서 pm 을 처음 실행할 때 맞춘다");
-    if place.project().is_some() && interrupted() {
-        place.out().err_line(INTERRUPTED_AFTER_SWAP);
-        return Ok(UpdateRun { exit: Exit::Interrupted, replaced: true });
-    }
     finish_in_child(&place, &places, interrupt).map(|exit| UpdateRun { exit, replaced: true })
 }
 
 /// 돌고 있는 파일이 설치본이 아니면 PC 설치(`--dry-run` 은 미리보기 줄만). 이 PC 의 pm(설치본 정체)을 돌려준다. 잠금을 기다리다
 /// Ctrl+C 면 None.
 fn ensure_installed(place: &UpdatePlace<'_>, places: &PcPlaces, running: &EngineIdentity, dry_run: bool, interrupt: &InterruptGuard) -> Result<Option<EngineIdentity>, PmError> {
-    if is_this_file(&places.install) {
+    if runs_from(&places.install)? {
         return Ok(Some(running.clone()));
     }
     let plan = plan_pc_install(place.env(), place.cwd(), running, Some(interrupt))?;
@@ -265,14 +261,6 @@ fn ensure_installed(place: &UpdatePlace<'_>, places: &PcPlaces, running: &Engine
         }));
     }
     apply_pc_install(&plan, place.env(), place.cwd(), running, place.out(), interrupt)
-}
-
-/// 이 실행 파일이 그 자리의 파일 자체인가(풀린 경로가 같다). 없거나 풀지 못하면 아니다.
-fn is_this_file(path: &Path) -> bool {
-    match (std::env::current_exe().and_then(|exe| exe.canonicalize()), path.canonicalize()) {
-        (Ok(this), Ok(other)) => this == other,
-        _ => false,
-    }
 }
 
 /// 프로젝트 안이면 설치본의 `update --finish` 를 띄워 그 종료 코드, 밖이면 성공.
@@ -545,8 +533,7 @@ fn checkout_build(place: &UpdatePlace<'_>, checkout: &Path, interrupt: &Interrup
 
 /// 확인 전 자리에 `source` 를 복사하고(새 파일, 실행 권한) 정체가 `expected` 와 같은지 본다.
 fn stage_checkout(place: &UpdatePlace<'_>, source: &Path, staged: &Path, expected: &EngineIdentity, interrupt: &InterruptGuard) -> Result<(), Halt> {
-    std::fs::copy(source, staged).map_err(|error| Halt::Error(PmError::Engine(crate::fs::FsError::io(error, staged).into())))?;
-    make_executable(staged)?;
+    copy_new(source, staged).map_err(|error| Halt::Error(PmError::Engine(error.into())))?;
     let identity = probe(place, staged, interrupt)?;
     if identity != *expected {
         return Err(reject(format!("[중단] 복사한 실행 파일({})이 빌드한 실행 파일({})과 다르다", identity.short(), expected.short())));
@@ -586,7 +573,7 @@ fn replace_locked(place: &UpdatePlace<'_>, places: &PcPlaces, origin: &Origin, t
         remove_old_binaries(&places.install_dir, Os::CURRENT, place.out())?;
     }
     std::fs::create_dir_all(&places.install_dir).map_err(|error| Halt::Error(PmError::Engine(crate::fs::FsError::io(error, &places.install_dir).into())))?;
-    discard(&places.staged);
+    clear_staged(&places.staged)?;
     let mut staged = Staged { path: places.staged.clone(), keep: false };
     let identity = match (origin, &target.built, &target.identity) {
         (Origin::Release { base, version }, _, expected) => {

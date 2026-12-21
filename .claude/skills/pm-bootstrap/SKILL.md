@@ -59,8 +59,8 @@ pm bootstrap --task <task>
 3. 사용자가 고른 값을 적는다.
 
 ```bash
-./pm-config.sh verify <repo> none
-./pm-config.sh verify <repo> "command: <명령>"
+pm config verify <repo> none
+pm config verify <repo> "command: <명령>"
 ```
 
 정하기 전에는 묶음 종결, 보호 브랜치 push, developer 라운드 돌려받기가 정하는 명령을 안내하고 멈춘다. 세션 진행, 티켓 작성, 설계 라운드는 막지 않는다. 슬롯별 값과 표기는 [[pm-env]] §verify 를 따른다.

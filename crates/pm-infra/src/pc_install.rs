@@ -83,11 +83,19 @@ fn pm_in(dir: &Path, cwd: &Path, suffixes: &[String]) -> Option<PathBuf> {
     suffixes.iter().map(|suffix| dir.join(format!("{PROGRAM}{suffix}"))).find(|candidate| crate::git::is_executable(candidate))
 }
 
+/// PATH 항목이 설치 폴더로 풀리는가(링크·Windows 짧은 이름처럼 글이 다른 꼴). 어느 한쪽이 없거나 풀지 못하면 아니다(글 비교만 남는다).
+fn resolves_to(entry: &Path, cwd: &Path, install_dir: &Path) -> bool {
+    match (cwd.join(entry).canonicalize(), install_dir.canonicalize()) {
+        (Ok(entry), Ok(install_dir)) => entry == install_dir,
+        _ => false,
+    }
+}
+
 /// 지금 PATH 판정.
 fn judge_path(env: &Env, cwd: &Path, places: &PcPlaces) -> Result<PathVerdict, PmError> {
     let suffixes: Vec<String> = if Os::CURRENT == Os::Windows { crate::git::pathext_suffixes(env.get("PATHEXT")?) } else { vec![String::new()] };
     let entries: Vec<PathBuf> = env.get_os("PATH").map(|path| std::env::split_paths(path).collect()).unwrap_or_default();
-    Ok(path_verdict(Os::CURRENT, &entries, &places.install_dir, &|dir| pm_in(dir, cwd, &suffixes)))
+    Ok(path_verdict(Os::CURRENT, &entries, &places.install_dir, &|dir| resolves_to(dir, cwd, &places.install_dir), &|dir| pm_in(dir, cwd, &suffixes)))
 }
 
 /// 링크를 따라가지 않고 그 자리에 무엇이 있는가.
@@ -104,16 +112,22 @@ fn current_exe() -> Result<PathBuf, PmError> {
     std::env::current_exe().map_err(|error| PmError::Engine(EngineError::new("OSError", format!("지금 실행 파일 경로를 찾지 못했다: {error}"))))
 }
 
+/// 이 실행 파일이 `install` 자리의 파일 자체인가(풀린 경로가 같다). 그 자리가 없거나 풀지 못하면 아니다.
+pub fn runs_from(install: &Path) -> Result<bool, PmError> {
+    let this = current_exe()?;
+    Ok(match (this.canonicalize(), install.canonicalize()) {
+        (Ok(this), Ok(installed)) => this == installed,
+        _ => false,
+    })
+}
+
 /// 설치본 판정 — 없음, 이 파일, 띄워 읽은 정체의 판. 정체 줄을 내지 않는 파일은 거절이다.
 fn judge_copy(places: &PcPlaces, env: &Env, cwd: &Path, running: &EngineIdentity, interrupt: Option<&InterruptGuard>) -> Result<InstallCopy, PmError> {
     if !present(&places.install)? {
         return Ok(InstallCopy::Absent);
     }
-    let this = current_exe()?;
-    if let (Ok(this), Ok(installed)) = (this.canonicalize(), places.install.canonicalize()) {
-        if this == installed {
-            return Ok(InstallCopy::ThisFile);
-        }
+    if runs_from(&places.install)? {
+        return Ok(InstallCopy::ThisFile);
     }
     let identity = match probe_identity(&places.install, env, cwd, interrupt) {
         Ok(identity) => identity,
@@ -222,9 +236,7 @@ pub fn apply_pc_install(plan: &PcPlan, env: &Env, cwd: &Path, running: &EngineId
 /// 남은 확인 전 파일을 치우고 이 실행 파일의 바이트를 확인 전 이름으로 새로 쓴다(실행 권한). 실패하면 쓴 파일을 지운다.
 fn stage_this_file(places: &PcPlaces) -> Result<(), PmError> {
     std::fs::create_dir_all(&places.install_dir).map_err(|error| PmError::Engine(FsError::io(error, &places.install_dir).into()))?;
-    if present(&places.staged)? {
-        std::fs::remove_file(&places.staged).map_err(|error| PmError::Engine(FsError::io(error, &places.staged).into()))?;
-    }
+    clear_staged(&places.staged)?;
     let source = current_exe()?;
     let copied = copy_new(&source, &places.staged);
     if let Err(error) = copied {
@@ -234,8 +246,16 @@ fn stage_this_file(places: &PcPlaces) -> Result<(), PmError> {
     Ok(())
 }
 
-/// `source` 를 새 파일 `target` 에 복사한다(있으면 실패, Unix 실행 권한).
-fn copy_new(source: &Path, target: &Path) -> Result<(), FsError> {
+/// 받기·복사 전에 지난 실행이 남긴 확인 전 파일을 치운다(링크면 링크만). 없으면 할 일이 없고, 지우지 못하면 엔진 오류다.
+pub fn clear_staged(staged: &Path) -> Result<(), PmError> {
+    if present(staged)? {
+        std::fs::remove_file(staged).map_err(|error| PmError::Engine(FsError::io(error, staged).into()))?;
+    }
+    Ok(())
+}
+
+/// `source` 를 새 파일 `target` 에 복사한다(있으면 실패하고 링크를 따라가지 않는다, Unix 실행 권한).
+pub fn copy_new(source: &Path, target: &Path) -> Result<(), FsError> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -394,20 +414,21 @@ mod windows_path {
     use crate::user_path_win::{broadcast_environment_change, read_user_value, write_user_value, ValueKind, ENVIRONMENT_KEY, PATH_VALUE};
     use pm_core::engine_place_rules::{user_path_appended, user_path_has};
 
-    fn has(env: &Env, value: &str, dir: &Path) -> bool {
-        let expand = |name: &str| env.get(name).ok().flatten().map(str::to_string);
-        user_path_has(value, &display(dir), &expand)
+    /// 사용자 PATH 값에 `dir` 이 있는가. 항목의 `%이름%` 값을 읽지 못하면(UTF-8 아님) 엔진 오류다.
+    fn has(env: &Env, value: &str, dir: &Path) -> Result<bool, PmError> {
+        let expand = |name: &str| -> Result<Option<String>, EngineError> { env.get(name).map(|found| found.map(str::to_string)) };
+        user_path_has(value, &display(dir), &expand).map_err(PmError::Engine)
     }
 
     pub fn user_path_has_dir(env: &Env, dir: &Path) -> Result<bool, PmError> {
         let value = read_user_value(ENVIRONMENT_KEY, PATH_VALUE)?.map(|(value, _)| value).unwrap_or_default();
-        Ok(has(env, &value, dir))
+        has(env, &value, dir)
     }
 
     pub fn add_to_user_path(env: &Env, dir: &Path, out: &Out) -> Result<(), PmError> {
         let (value, kind) = read_user_value(ENVIRONMENT_KEY, PATH_VALUE)?.unwrap_or((String::new(), ValueKind::Expand));
         let shown = display(dir);
-        if has(env, &value, dir) {
+        if has(env, &value, dir)? {
             out.err_line(&format!("[알림] {shown} 은 사용자 PATH 에 있다. 새로 여는 터미널에서 하네스를 띄운다"));
             return Ok(());
         }
@@ -631,6 +652,64 @@ mod tests {
         let no_home = Env::from_pairs([("HOME", ""), ("PATH", "/bin")]);
         let Err(PmError::Reject(text)) = plan_pc_install(&no_home, root, &running, None) else { panic!("자리 거절이 아니다") };
         assert_eq!(text, "[중단] pm 을 설치할 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
+    }
+
+    /// F-006: 설치 폴더를 다른 글로 가리키는 PATH 항목(링크로 이어진 홈 경로)이 앞에 있으면 그 자리의 pm 은 설치본 자신이라 가림이
+    /// 아니다. 링크가 아닌 다른 폴더의 pm 은 지금처럼 가림이다.
+    #[cfg(unix)]
+    #[test]
+    fn shadow_by_the_install_itself_is_install_first() {
+        let tmp = crate::tempdir::TempDir::new();
+        let root = tmp.path();
+        let install_dir = root.join("home").join(".local").join("bin");
+        script(&install_dir.join("pm"), &format!("echo 'pm v2.0.0 ({})'", "b".repeat(40)));
+        let linked_home = root.join("linked-home");
+        std::os::unix::fs::symlink(root.join("home"), &linked_home).unwrap();
+        let linked_dir = linked_home.join(".local").join("bin");
+        let running = EngineIdentity { version: "v2.0.0".into(), commit: "a".repeat(40) };
+        let env = lab_env(root, &[linked_dir.clone(), install_dir.clone(), PathBuf::from("/bin")]);
+        assert_eq!(plan_pc_install(&env, root, &running, None).unwrap().path, PathVerdict::InstallFirst);
+        // 상대 항목도 현재 폴더 기준으로 풀어 같은 폴더면 설치 폴더다.
+        let relative = lab_env(root, &[PathBuf::from("linked-home/.local/bin"), install_dir.clone()]);
+        assert_eq!(plan_pc_install(&relative, root, &running, None).unwrap().path, PathVerdict::InstallFirst);
+        // 다른 폴더의 pm(설치본을 복사한 파일)은 가림이다.
+        let other = root.join("other-bin");
+        script(&other.join("pm"), &format!("echo 'pm v2.0.0 ({})'", "b".repeat(40)));
+        let shadow_env = lab_env(root, &[other.clone(), install_dir.clone()]);
+        let Err(PmError::Reject(text)) = plan_pc_install(&shadow_env, root, &running, None) else { panic!("가림이 아니다") };
+        assert!(text.starts_with("[중단] PATH 에서 다른 pm 이 먼저 찾힌다: "), "{text}");
+    }
+
+    /// F-003: 확인 전 자리 비우기 — 지우지 못하면(파일이 든 폴더) 엔진 오류이고 그 자리는 그대로다. 일반 파일은 지운다. 링크는 링크만
+    /// 지우고 가리키던 파일은 그대로다. 복사는 남은 자리(링크 포함)를 덮지 않고 실패한다.
+    #[cfg(unix)]
+    #[test]
+    fn clear_staged_reports_removal_failure() {
+        let tmp = crate::tempdir::TempDir::new();
+        let staged = tmp.path().join("pm.new");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("inside"), "x").unwrap();
+        assert!(matches!(clear_staged(&staged), Err(PmError::Engine(_))), "폴더를 지우지 못한 것을 넘겼다");
+        assert_eq!(std::fs::read_to_string(staged.join("inside")).unwrap(), "x");
+        std::fs::remove_dir_all(&staged).unwrap();
+
+        clear_staged(&staged).unwrap();
+        std::fs::write(&staged, "leftover").unwrap();
+        clear_staged(&staged).unwrap();
+        assert!(std::fs::symlink_metadata(&staged).is_err());
+
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::write(&elsewhere, "keep").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &staged).unwrap();
+        let source = tmp.path().join("source");
+        std::fs::write(&source, "new").unwrap();
+        assert!(copy_new(&source, &staged).is_err(), "남은 링크를 따라가 덮었다");
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
+        clear_staged(&staged).unwrap();
+        assert!(std::fs::symlink_metadata(&staged).is_err());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
+        copy_new(&source, &staged).unwrap();
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "new");
     }
 
     /// AT-004: 잠금 안 다시 판정 — 계획 때 없던 설치본이 잠금 안에서는 판이 더 높으면 바꾸지 않는다. 남은 확인 전 파일은 치우고 놓는다.

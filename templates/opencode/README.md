@@ -111,7 +111,7 @@ subagent 카드(architect·developer·developer-hard·code-reviewer·researcher)
 도입 후 upstream 프레임워크 변경을 받아 반영하는 경로는 이 어댑터가 **기본 하네스냐 추가 하네스냐**로 갈린다.
 
 - **opencode 로 채택** (이 템플릿을 import — opencode 가 기본 하네스) — 엔진과 `.opencode/*` 어댑터가
-  `pm_update`(`./pm-update.sh`)로 전파된다 (하네스별 판 manifest·ADR-0054). `AGENTS.md` 는 인스턴스
+  `pm update` 로 전파된다 (하네스별 판 manifest·ADR-0054). `AGENTS.md` 는 인스턴스
   소유라 유지된다 (claude `CLAUDE.md` 대칭).
 - **claude 인스턴스에 두 하네스 구성으로 얹은 opencode** (`add-harness opencode` — opencode 가 추가 하네스) —
   이 `.opencode/*` 는 기본 하네스 manifest 의 추가 하네스 절에 등재돼 `pm_update` 가 함께 전파한다: 렌더물

@@ -1,5 +1,5 @@
 //! 맞춤 갈래 명령의 자동 맞추기(T-1181 S3절, AT-012) — 맞춘 판 기록이 이 pm 보다 옛 판인 홈에서 `board list` 는 프로젝트 파일을 맞춘 뒤
-//! 돈다. 맞추기 줄은 표준 오류에만 가고 표준 출력은 맞춘 홈의 출력과 같다. 동시에 띄운 두 명령은 한쪽만 맞춘다. 기록이 새 판이면 멈추고
+//! 돈다. 맞추기 줄은 표준 오류에만 가고 표준 출력은 맞춘 홈의 출력과 같다. 홈 갱신 잠금을 쥔 동안 띄운 두 명령은 한쪽만 맞춘다. 기록이 새 판이면 멈추고
 //! 아무것도 바꾸지 않는다. 맞추기가 실패하면 본 명령을 돌지 않고 기록을 바꾸지 않는다. 홈은 `pm import` 로 만든 시험 폴더 안의 홈이다.
 
 use crate::import_support;
@@ -41,6 +41,34 @@ fn files(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
+/// 잠금을 기다리는 명령을 기다리는 한도(넘으면 시험 실패).
+const LOCK_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `child` 가 `lock` 을 열고 기다리는 것을 본다(Linux: 그 프로세스의 열린 파일에 잠금 파일이 든다). 잠금 밖 판정은 잠금 파일을 열기 전이다.
+#[cfg(target_os = "linux")]
+fn wait_on_lock(child: &mut std::process::Child, lock: &Path) {
+    let lock = lock.canonicalize().unwrap();
+    let fds = PathBuf::from(format!("/proc/{}/fd", child.id()));
+    let started = std::time::Instant::now();
+    loop {
+        assert!(child.try_wait().unwrap().is_none(), "잠금을 쥔 동안 명령이 끝났다");
+        let holds = std::fs::read_dir(&fds).map(|entries| entries.flatten().any(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == lock))).unwrap_or(false);
+        if holds {
+            return;
+        }
+        assert!(started.elapsed() < LOCK_WAIT_LIMIT, "명령이 잠금 파일을 열지 않았다");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Linux 밖에서는 열린 파일을 볼 길이 없어 넉넉히 기다린 뒤 아직 도는지만 본다.
+#[cfg(not(target_os = "linux"))]
+fn wait_on_lock(child: &mut std::process::Child, _lock: &Path) {
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+    std::thread::sleep(SETTLE);
+    assert!(child.try_wait().unwrap().is_none(), "잠금을 쥔 동안 명령이 끝났다");
+}
+
 #[test]
 fn sync_branch_commands_sync_behind_homes_first() {
     let lab = Lab::new("project-sync");
@@ -63,17 +91,25 @@ fn sync_branch_commands_sync_behind_homes_first() {
     let again = lab.pm(&home, &["board", "list"]);
     assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (0, baseline.out.as_str(), ""), "{again:?}");
 
-    // ── 동시에 띄운 두 명령은 한쪽만 맞춘다.
+    // ── 동시에 띄운 두 명령은 한쪽만 맞춘다. 시험이 홈 갱신 잠금을 쥔 채 둘을 띄워, 둘 다 잠금 밖 판정에서 옛 판을 보고 잠금을 기다리게
+    // 한 뒤 놓는다(잠금 안 다시 읽기가 없으면 둘 다 맞춘다).
     set_version(&home, "v0.0.1");
-    let children: Vec<std::process::Child> = (0..2)
-        .map(|_| {
-            lab.pm_command(&home, &home, &["board", "list"], &lab.fake_path(), &[])
+    let lock = home.join(".project_manager").join(".local").join("update.lock");
+    let mut children: Vec<std::process::Child> = Vec::new();
+    pm_infra::fs::exclusive_file_lock(&lock, pm_infra::fs::DEFAULT_LOCK_MODE, || {
+        for _ in 0..2 {
+            let mut child = lab
+                .pm_command(&home, &home, &["board", "list"], &lab.fake_path(), &[])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
-                .unwrap()
-        })
-        .collect();
+                .unwrap();
+            wait_on_lock(&mut child, &lock);
+            children.push(child);
+        }
+        Ok(())
+    })
+    .unwrap();
     let outputs: Vec<std::process::Output> = children.into_iter().map(|child| child.wait_with_output().unwrap()).collect();
     for output in &outputs {
         assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned()), (Some(0), baseline.out.clone()));

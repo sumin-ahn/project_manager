@@ -161,11 +161,18 @@ pub enum PathVerdict {
     NotOnPath,
 }
 
-/// PATH 를 차례로 본다 — 설치 폴더를 만나면 설치 폴더 먼저, 그 전에 `pm_in` 이 찾은 실행 파일이 있으면 가림. 빈 항목은 건너뛴다.
-pub fn path_verdict(os: Os, entries: &[PathBuf], install_dir: &Path, pm_in: &dyn Fn(&Path) -> Option<PathBuf>) -> PathVerdict {
+/// PATH 를 차례로 본다 — 설치 폴더를 만나면 설치 폴더 먼저, 그 전에 `pm_in` 이 찾은 실행 파일이 있으면 가림. 빈 항목은 건너뛴다. 설치
+/// 폴더는 글이 같거나(`same_dir`) `same_place` 가 같은 폴더라고 하는 항목이다(링크·짧은 이름처럼 글이 다른 꼴).
+pub fn path_verdict(
+    os: Os,
+    entries: &[PathBuf],
+    install_dir: &Path,
+    same_place: &dyn Fn(&Path) -> bool,
+    pm_in: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> PathVerdict {
     let install = install_dir.display().to_string();
     for entry in entries.iter().filter(|entry| !entry.as_os_str().is_empty()) {
-        if same_dir(os, &entry.display().to_string(), &install) {
+        if same_dir(os, &entry.display().to_string(), &install) || same_place(entry) {
             return PathVerdict::InstallFirst;
         }
         if let Some(found) = pm_in(entry) {
@@ -175,8 +182,8 @@ pub fn path_verdict(os: Os, entries: &[PathBuf], install_dir: &Path, pm_in: &dyn
     PathVerdict::NotOnPath
 }
 
-/// `%이름%` 꼴을 `expand` 로 푼다. 풀지 못한 이름과 짝이 없는 `%` 는 그대로 둔다.
-fn expand_variables(text: &str, expand: &dyn Fn(&str) -> Option<String>) -> String {
+/// `%이름%` 꼴을 `expand` 로 푼다. 값이 없는 이름과 짝이 없는 `%` 는 그대로 둔다. `expand` 의 오류(값을 읽지 못함)는 그대로 올린다.
+fn expand_variables<E>(text: &str, expand: &dyn Fn(&str) -> Result<Option<String>, E>) -> Result<String, E> {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find(WINDOWS_VARIABLE_MARK) {
@@ -184,7 +191,8 @@ fn expand_variables(text: &str, expand: &dyn Fn(&str) -> Option<String>) -> Stri
         let Some(end) = after.find(WINDOWS_VARIABLE_MARK) else { break };
         let name = &after[..end];
         out.push_str(&rest[..start]);
-        match (!name.is_empty()).then(|| expand(name)).flatten() {
+        let value = if name.is_empty() { None } else { expand(name)? };
+        match value {
             Some(value) => out.push_str(&value),
             None => {
                 out.push(WINDOWS_VARIABLE_MARK);
@@ -195,12 +203,17 @@ fn expand_variables(text: &str, expand: &dyn Fn(&str) -> Option<String>) -> Stri
         rest = &after[end + 1..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
-/// Windows 사용자 PATH 값(`;` 나눔)에 `dir` 이 있는가 — 항목마다 `%이름%` 을 풀고 Windows 꼴로 견준다.
-pub fn user_path_has(value: &str, dir: &str, expand: &dyn Fn(&str) -> Option<String>) -> bool {
-    value.split(WINDOWS_PATH_SEPARATOR).filter(|item| !item.trim().is_empty()).any(|item| same_dir(Os::Windows, &expand_variables(item.trim(), expand), dir))
+/// Windows 사용자 PATH 값(`;` 나눔)에 `dir` 이 있는가 — 항목마다 `%이름%` 을 풀고 Windows 꼴로 견준다. 풀다 난 오류는 그대로 올린다.
+pub fn user_path_has<E>(value: &str, dir: &str, expand: &dyn Fn(&str) -> Result<Option<String>, E>) -> Result<bool, E> {
+    for item in value.split(WINDOWS_PATH_SEPARATOR).filter(|item| !item.trim().is_empty()) {
+        if same_dir(Os::Windows, &expand_variables(item.trim(), expand)?, dir) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 사용자 PATH 값 끝에 `dir` 을 더한 값 — 빈 값이면 `dir`, 아니면 끝 `;` 를 떼고 `;` 와 `dir`.
@@ -315,34 +328,51 @@ mod tests {
     }
 
     /// PATH 판정 — 설치 폴더 앞의 다른 pm 은 가림, 설치 폴더 뒤의 pm 은 설치 폴더 먼저, 설치 폴더가 없으면 없음. 빈 항목은 건너뛴다.
+    /// 글이 다른 항목도 `same_place` 가 같은 폴더라고 하면 설치 폴더다.
     #[test]
     fn path_verdict_three_ways() {
         let install = Path::new("/h/u/.local/bin");
         let has_pm = |dirs: &'static [&'static str]| move |dir: &Path| dirs.iter().any(|d| Path::new(d) == dir).then(|| dir.join("pm"));
         let entries = |dirs: &[&str]| dirs.iter().map(PathBuf::from).collect::<Vec<_>>();
         let other = has_pm(&["/usr/bin"]);
-        assert_eq!(path_verdict(Os::Other, &entries(&["/usr/bin", "/h/u/.local/bin"]), install, &other), PathVerdict::Shadowed(PathBuf::from("/usr/bin/pm")));
-        assert_eq!(path_verdict(Os::Other, &entries(&["/h/u/.local/bin/", "/usr/bin"]), install, &other), PathVerdict::InstallFirst);
-        assert_eq!(path_verdict(Os::Other, &entries(&["", "/bin", "/h/u/.local/bin"]), install, &other), PathVerdict::InstallFirst);
-        assert_eq!(path_verdict(Os::Other, &entries(&["/bin"]), install, &other), PathVerdict::NotOnPath);
-        assert_eq!(path_verdict(Os::Other, &entries(&["/usr/bin"]), install, &other), PathVerdict::Shadowed(PathBuf::from("/usr/bin/pm")));
+        let by_text = |_: &Path| false;
+        assert_eq!(path_verdict(Os::Other, &entries(&["/usr/bin", "/h/u/.local/bin"]), install, &by_text, &other), PathVerdict::Shadowed(PathBuf::from("/usr/bin/pm")));
+        assert_eq!(path_verdict(Os::Other, &entries(&["/h/u/.local/bin/", "/usr/bin"]), install, &by_text, &other), PathVerdict::InstallFirst);
+        assert_eq!(path_verdict(Os::Other, &entries(&["", "/bin", "/h/u/.local/bin"]), install, &by_text, &other), PathVerdict::InstallFirst);
+        assert_eq!(path_verdict(Os::Other, &entries(&["/bin"]), install, &by_text, &other), PathVerdict::NotOnPath);
+        assert_eq!(path_verdict(Os::Other, &entries(&["/usr/bin"]), install, &by_text, &other), PathVerdict::Shadowed(PathBuf::from("/usr/bin/pm")));
+        // 링크로 이어진 꼴(`/data/home/u/.local/bin`)은 같은 폴더로 풀리면 설치 폴더다. 그 자리의 pm 은 가림이 아니다.
+        let linked = has_pm(&["/data/home/u/.local/bin"]);
+        let resolves = |dir: &Path| dir == Path::new("/data/home/u/.local/bin");
+        assert_eq!(path_verdict(Os::Other, &entries(&["/data/home/u/.local/bin", "/h/u/.local/bin"]), install, &resolves, &linked), PathVerdict::InstallFirst);
+        assert_eq!(
+            path_verdict(Os::Other, &entries(&["/data/home/u/.local/bin", "/h/u/.local/bin"]), install, &by_text, &linked),
+            PathVerdict::Shadowed(PathBuf::from("/data/home/u/.local/bin/pm"))
+        );
         // Windows 는 대소문자와 구분자가 달라도 설치 폴더다.
         let windows_install = Path::new(r"C:\U\AppData\Local\project_manager\bin");
         let none = |_: &Path| None;
-        assert_eq!(path_verdict(Os::Windows, &entries(&[r"c:/u/appdata/local/project_manager/BIN\"]), windows_install, &none), PathVerdict::InstallFirst);
+        assert_eq!(path_verdict(Os::Windows, &entries(&[r"c:/u/appdata/local/project_manager/BIN\"]), windows_install, &by_text, &none), PathVerdict::InstallFirst);
     }
 
-    /// 사용자 PATH 값 — `%LOCALAPPDATA%` 풀이와 대소문자, 못 푼 이름은 글 그대로, 더하기의 빈 값·끝 `;`.
+    /// 사용자 PATH 값 — `%LOCALAPPDATA%` 풀이와 대소문자, 값이 없는 이름은 글 그대로, 값을 읽지 못한 이름은 오류, 더하기의 빈 값·끝 `;`.
     #[test]
     fn user_path_value() {
         let dir = r"C:\Users\u\AppData\Local\project_manager\bin";
-        let expand = |name: &str| (name.eq_ignore_ascii_case("LOCALAPPDATA")).then(|| r"C:\Users\u\AppData\Local".to_string());
-        assert!(user_path_has(r"C:\x;%LOCALAPPDATA%\project_manager\bin", dir, &expand));
-        assert!(user_path_has(r"c:\users\U\appdata\local\PROJECT_MANAGER\bin\;C:\y", dir, &expand));
-        assert!(!user_path_has(r"C:\x;%NOPE%\project_manager\bin;;", dir, &expand));
-        assert!(!user_path_has("", dir, &expand));
-        assert_eq!(expand_variables("%NOPE%\\a%", &expand), "%NOPE%\\a%");
-        assert_eq!(expand_variables("%%x", &expand), "%%x");
+        let expand = |name: &str| -> Result<Option<String>, String> {
+            if name == "BROKEN" {
+                return Err(format!("{name} 값이 UTF-8 이 아니다"));
+            }
+            Ok(name.eq_ignore_ascii_case("LOCALAPPDATA").then(|| r"C:\Users\u\AppData\Local".to_string()))
+        };
+        assert_eq!(user_path_has(r"C:\x;%LOCALAPPDATA%\project_manager\bin", dir, &expand), Ok(true));
+        assert_eq!(user_path_has(r"c:\users\U\appdata\local\PROJECT_MANAGER\bin\;C:\y", dir, &expand), Ok(true));
+        assert_eq!(user_path_has(r"C:\x;%NOPE%\project_manager\bin;;", dir, &expand), Ok(false));
+        assert_eq!(user_path_has("", dir, &expand), Ok(false));
+        // 값을 읽지 못한 이름은 없는 이름으로 보지 않는다 — 오류가 그대로 온다(같은 폴더를 사용자 PATH 에 다시 쓰지 않게).
+        assert_eq!(user_path_has(r"C:\x;%BROKEN%\project_manager\bin", dir, &expand), Err("BROKEN 값이 UTF-8 이 아니다".to_string()));
+        assert_eq!(expand_variables("%NOPE%\\a%", &expand), Ok("%NOPE%\\a%".to_string()));
+        assert_eq!(expand_variables("%%x", &expand), Ok("%%x".to_string()));
         assert_eq!(user_path_appended("", dir), dir);
         assert_eq!(user_path_appended("  ", dir), dir);
         assert_eq!(user_path_appended(r"C:\x;", dir), format!(r"C:\x;{dir}"));

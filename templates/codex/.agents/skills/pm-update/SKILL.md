@@ -43,6 +43,8 @@ URL(`https://`·`file://`) 또는 로컬 경로 모양으로 분기한다.
   git -C <path> pull          # 또는 "뒤처짐" 경고만 (공동개발 worktree 면 pull 생략 가능)
   ```
 
+  pull 뒤 그 checkout 에서 `cargo build --release --locked -p pm-cli` 로 빌드한다. `pm update` 는 checkout 의 `target/release/pm`(Windows `pm.exe`) 을 받으며, 그 파일의 커밋이 checkout HEAD 와 다르면 멈춘다.
+
 ### 3. 엔진 갱신
 
 ```bash
