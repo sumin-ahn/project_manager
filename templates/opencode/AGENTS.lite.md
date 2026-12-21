@@ -13,7 +13,8 @@
 - **위임=네이티브 `subagent` 도구.** `.opencode/agents/*.md` subagent를 별도 자식 세션(새 컨텍스트, 정의된 model/권한)에서 백그라운드로 실행하고, 끝나면 마지막 응답이 `<subagent>` 메시지로 온다(§3).
 - **엔진=공유 실행 파일**(`pm`). PM이 셸 도구(`shell`)로 호출·해석하며 **엔진은 수정하지 않는다.**
 - **인코딩**은 엔진이 UTF-8 로 출력하므로 PowerShell/CP949도 환경 변수가 필요 없다.
-- **PowerShell 5.x `&&` 미지원**(ParseError): `cd X && cmd` 대신 workdir 파라미터/명령 분리. Windows 진입은 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요).
+- **PowerShell 5.x `&&` 미지원**(ParseError): `cd X && cmd` 대신 workdir 파라미터/명령 분리.
+- 훅이 `pm` 을 찾지 못한다는 오류를 내면 이 PC 에 pm 이 설치되지 않은 것이다. 릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 설치한 뒤 하네스 세션을 다시 연다(Windows 는 새 터미널에서 연다).
 
 ## 1. 부트스트랩 (세션 시작)
 
@@ -98,7 +99,7 @@ pm update --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 
 | 경로 | 의미 |
 |---|---|
-| `.project_manager/bin/` | 공유 엔진 실행 파일 `pm`(0 수정) |
+| `.project_manager/engine.pin` | 이 프로젝트를 맞춘 pm 판 기록 (pm 이 쓴다 · 손으로 고치지 않는다) |
 | `.project_manager/wiki/` | status·pm_state/domain(`pm domain`)/pm_role·pm_playbook(lazy)/log/decisions/raw |
 | `.claude/skills/` · `.opencode/command/` · `.opencode/agents/` | canonical 모델 스킬 · 기계 생성 slash `/pm-…` 팔레트 · subagent(`subagent` 도구 위임) |
 | `AGENTS.md` | 이 파일(=claude_code의 CLAUDE.md lite) |

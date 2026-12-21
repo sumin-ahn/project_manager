@@ -1611,8 +1611,8 @@ const WORDING: &[Row] = &[
             "templates/codex/.agents/skills/pm-update/SKILL.md",
             "templates/opencode/.opencode/command/pm-update.md",
         ],
-        has: &["./pm-update.sh"],
-        lacks: &["$GIT", "protocol.allow", "credential.helper", "followRedirects", "fetch --all", "rev-parse HEAD"],
+        has: &["pm update --check"],
+        lacks: &["./pm-update.sh", "$GIT", "protocol.allow", "credential.helper", "followRedirects", "fetch --all", "rev-parse HEAD"],
         from: &["test_pm_update_url_cache.py::test_skill_card_shell_procedure_retired"],
     },
     Row {

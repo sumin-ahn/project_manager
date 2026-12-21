@@ -39,6 +39,7 @@ pub mod doc_coverage_rules;
 pub mod doc_drafts;
 pub mod doc_pages;
 pub mod engine_pin;
+pub mod engine_place_rules;
 pub mod exit;
 pub mod fill_rules;
 pub mod finish_rules;

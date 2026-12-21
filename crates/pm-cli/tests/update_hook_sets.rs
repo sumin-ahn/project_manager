@@ -1,4 +1,4 @@
-//! `pm --home <홈> update` 의 훅 세트 검사(R7-09) — 진입점이 빠진 settings.json 은 알림 셋과 0, 실행 파일이 없으면 소견과 막는 문(엔진 파일을
+//! `pm --home <홈> update` 의 훅 세트 검사(R7-09) — 진입점이 빠진 settings.json 은 알림 셋과 0, 모르는 훅 이름이면 소견과 막는 문(엔진 파일을
 //! 적용한 실행은 문 B, 변경이 없는 실행은 문 A)과 1, `--dry-run` 은 소견·dry-run 표시와 0, 소견이 없으면 훅 줄 0. 조합 설치(claude+opencode)는
 //! 갱신 한 번 뒤 소견 0. 홈은 시험 폴더 안의 임시 홈이고 언제나 `--home` 을 준다. 홈 폴더 환경 변수도 그 안으로 돌린다. 하네스를 띄우지 않는다.
 //!
@@ -12,9 +12,7 @@ use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;
-use pm_core::hook_set_rules::hook_binary_rel;
 use pm_core::install_rules::Weight;
-use pm_core::platform::Os;
 use pm_core::ENGINE_REV;
 use pm_infra::shipped::template_files;
 use std::path::{Path, PathBuf};
@@ -41,9 +39,8 @@ fn write(path: &Path, bytes: &[u8]) {
 }
 
 impl UpdateHome {
-    /// 설치가 깐 진입 문서·어댑터 설정(출하본 그대로), 설치 기록, 판별 자기 행 하나의 manifest, local.conf 를 둔 git 홈. `binary` 면 이
-    /// OS 의 실행 파일 자리에 파일을 둔다(git 무시).
-    fn new(tag: &str, harnesses: &[(&str, &str, &[&str])], binary: bool) -> UpdateHome {
+    /// 설치가 깐 진입 문서·어댑터 설정(출하본 그대로), 설치 기록, 판별 자기 행 하나의 manifest, local.conf 를 둔 git 홈.
+    fn new(tag: &str, harnesses: &[(&str, &str, &[&str])]) -> UpdateHome {
         let tmp = Tmp::new(tag);
         let home = tmp.0.join("home");
         let mut entries = Vec::new();
@@ -64,10 +61,7 @@ impl UpdateHome {
         write(&home.join(".project_manager/local.conf"), CONF.as_bytes());
         // 홈을 읽는 명령은 판 고정을 본다(R6-07).
         common::write_engine_pin(&home);
-        write(&home.join(".gitignore"), b"/.project_manager/.local/\n/.project_manager/install.json\n/.project_manager/bin/\n");
-        if binary {
-            write(&home.join(hook_binary_rel(Os::CURRENT)), b"binary");
-        }
+        write(&home.join(".gitignore"), b"/.project_manager/.local/\n/.project_manager/install.json\n");
         git(&tmp, &home, &["init", "-q"]);
         git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let made = UpdateHome { tmp, home };
@@ -86,7 +80,7 @@ impl UpdateHome {
         cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config"));
         // 실제 하네스를 띄우지 않는다: 갱신은 하네스 설정 반영(R7-05)의 한도 조회로 PATH 의 하네스를 띄운다. 하네스가 없는 PATH 에서는 그 안내
         // 한 줄(`사용 한도를 반영하지 않은 하네스(…`)이 표준 오류에 나오므로, 훅 세트 줄만 보는 이 시험에서는 그 줄을 뺀다.
-        cmd.env("PATH", std::env::join_paths(common::harness_free_path()).unwrap());
+        cmd.env("PATH", common::isolated_path(&self.tmp.0));
         cmd.arg("--home").arg(&self.home).args(args).current_dir(&self.home);
         let output = cmd.output().unwrap();
         let err: String = String::from_utf8(output.stderr).unwrap().lines().filter(|line| !line.starts_with(CTX_SKIPPED_NOTICE)).map(|line| format!("{line}\n")).collect();
@@ -119,8 +113,8 @@ fn hook_lines(err: &str) -> Vec<&str> {
 
 #[test]
 fn update_reports_hook_sets_and_blocks_on_forward_findings() {
-    // ── 실행 파일 있음, 출하본 그대로: 훅 줄 0 ──
-    let healthy = UpdateHome::new("upd-hook-ok", &[CLAUDE], true);
+    // ── 출하본 그대로(홈에 실행 파일 없음): 훅 줄 0 ──
+    let healthy = UpdateHome::new("upd-hook-ok", &[CLAUDE]);
     let run = healthy.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(hook_lines(&run.err).is_empty(), "{}", run.err);
@@ -141,13 +135,19 @@ fn update_reports_hook_sets_and_blocks_on_forward_findings() {
     );
     assert!(!run.err.contains("[중단]"), "{}", run.err);
 
-    // ── 실행 파일 없음: --dry-run 은 소견·dry-run 표시와 0, 첫 갱신(엔진 파일 적용)은 문 B 와 1, 다음 갱신(변경 0)은 문 A 와 1 ──
-    let bare = UpdateHome::new("upd-hook-bare", &[CLAUDE], false);
-    let binary = hook_binary_rel(Os::CURRENT);
-    let finding = format!("{UPDATE_HEAD}(claude) — .claude/settings.json 이 실행하는 훅 실행 파일이 설치돼 있지 않다 ({binary}) — 이 훅은 실행될 때마다 실패한다.");
+    // ── 모르는 훅 이름: --dry-run 은 소견·dry-run 표시와 0, 첫 갱신(엔진 파일 적용)은 문 B 와 1, 다음 갱신(변경 0)은 문 A 와 1 ──
+    let bare = UpdateHome::new("upd-hook-bare", &[CLAUDE]);
+    let shipped_settings = std::fs::read(bare.path(SETTINGS)).unwrap();
+    let unknown = String::from_utf8(shipped_settings.clone()).unwrap().replacen("hook claude git-check\"", "hook claude git-checks\"", 1);
+    write(&bare.path(SETTINGS), unknown.as_bytes());
+    bare.commit();
     let dry = bare.pm(&["update", "--finish", "--dry-run"]);
     assert_eq!(dry.code, 0, "{}", dry.err);
-    assert_eq!(hook_lines(&dry.err), [finding.as_str(), DRY_RUN_NOTE]);
+    let lines = hook_lines(&dry.err);
+    assert!(lines[0].starts_with(&format!("{UPDATE_HEAD}(claude) — .claude/settings.json 이 부르는 훅 이름 `git-checks` ")), "{}", dry.err);
+    assert_eq!(lines.last(), Some(&DRY_RUN_NOTE), "{}", dry.err);
+    // 소견 줄 묶음(바뀐 이름이 빠뜨린 진입점 알림 포함, dry-run 표시 제외).
+    let finding = lines[..lines.len() - 1].join("\n");
     assert!(!dry.err.contains("[중단]"), "{}", dry.err);
     let first = bare.pm(&["update", "--finish"]);
     assert_eq!(first.code, 1, "{}", first.err);
@@ -164,9 +164,9 @@ fn update_reports_hook_sets_and_blocks_on_forward_findings() {
     assert_eq!(again.code, 1, "{}", again.err);
     assert_eq!(again.err, format!("{finding}\n{GATE_A}\n"));
     assert!(!again.out.contains("최신 — 변경 없음."), "막힌 실행은 변경 없음 줄을 내지 않는다: {}", again.out);
-    write(&bare.path(binary), b"binary");
+    write(&bare.path(SETTINGS), &shipped_settings);
     let healed = bare.pm(&["update", "--finish"]);
-    assert_eq!((healed.code, healed.out.as_str(), healed.err.as_str()), (0, "최신 — 변경 없음.\n", ""));
+    assert_eq!((healed.code, healed.out.as_str(), healed.err.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::kept_install_line(&bare.tmp.0)).as_str(), ""));
 
     // ── 깨진 settings.json: 엔진 오류 1 ──
     write(&bare.path(SETTINGS), b"[");
@@ -175,11 +175,11 @@ fn update_reports_hook_sets_and_blocks_on_forward_findings() {
     assert!(broken.err.contains("AdapterConfigChannelUnavailable") && broken.err.contains(SETTINGS), "{}", broken.err);
 
     // ── 조합 설치(claude+opencode): 갱신 한 번 뒤 소견 0, 훅 줄 0 ──
-    let combined = UpdateHome::new("upd-hook-combo", &[CLAUDE, OPENCODE], true);
+    let combined = UpdateHome::new("upd-hook-combo", &[CLAUDE, OPENCODE]);
     let run = combined.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(hook_lines(&run.err).is_empty(), "{}", run.err);
     combined.commit();
     let run = combined.pm(&["update", "--finish"]);
-    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (0, "최신 — 변경 없음.\n", ""));
+    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::kept_install_line(&combined.tmp.0)).as_str(), ""));
 }

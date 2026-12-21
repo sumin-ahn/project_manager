@@ -1,4 +1,4 @@
-//! 파이썬 대조: `tools/twoway/gen_lint_home_cases.py` 가 Python 판 lint 검사 22개(R6-07 뒤 `lint_adapter_drift` 는 판 고정을 읽어 Python 과 원천이 달라 빠졌다)와 `lint_tickets` 전체를 홈마다 돌려 적은 결과와
+//! 파이썬 대조: `tools/twoway/gen_lint_home_cases.py` 가 Python 판 lint 검사 22개(어댑터 어긋남은 T-1181 이 지웠다)와 `lint_tickets` 전체를 홈마다 돌려 적은 결과와
 //! Rust 결과가 같은가.
 //!
 //! 자료 한 줄은 `검사 이름<TAB>홈 JSON hex<TAB>결과 JSON hex` 다. 홈의 파일 목록은 그 홈의 첫 줄에만 있고, 줄마다 같은 파일로 새
@@ -187,20 +187,10 @@ fn findings_json(findings: &[LintFinding], root: &str) -> JValue {
     JValue::Arr(findings.iter().map(|f| JValue::Arr(vec![mark(&f.label), mark(&f.kind), mark(&f.detail)])).collect())
 }
 
-/// 출하 파일이 판 고정 커밋으로 맞춰진 판 고정 — `lint_tickets` 안의 `lint_adapter_drift`(R6-07, 판 고정 비교)가 0건이다. 생성기는 Python
-/// `lint_tickets` 의 어댑터 어긋남을 0건으로 바꿔 끼운다(Python 은 local.conf `upstream.rev` 를 읽어 원천이 다르다, D14).
-fn write_synced_pin(root: &Path) {
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-    let pin = pm_core::engine_pin::EnginePin { version: "v2.0.0".into(), commit: COMMIT.into(), release: String::new(), shipped: COMMIT.into() };
-    std::fs::create_dir_all(root.join(".project_manager")).unwrap();
-    std::fs::write(root.join(".project_manager").join("engine.pin"), pm_core::engine_pin::render_pin(&pin)).unwrap();
-}
-
 /// 검사 하나를 새 홈에서 돌린 결과(Python 결과와 같은 꼴).
 fn run_check(check: Check, files: &JValue) -> JValue {
     let scratch = Scratch::new();
     build(&scratch.0, files);
-    write_synced_pin(&scratch.0);
     let home = home_at(&scratch.0, None, None).unwrap();
     let env = Env::from_pairs(Vec::<(String, String)>::new());
     let errors = Memory::default();

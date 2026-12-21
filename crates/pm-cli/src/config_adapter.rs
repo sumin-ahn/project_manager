@@ -258,7 +258,7 @@ fn plan_for_accept(ctx: &Ctx, judgment: &AdapterJudgment, guard: Option<&Interru
 fn write_planned(ctx: &Ctx, planned: &HarnessCtxPlan) -> Result<Exit, PmError> {
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
     match write_and_print(&ctx.home, &root, ctx.out, planned, ctx.clock) {
-        Ok(()) => Ok(Exit::Success),
+        Ok(_) => Ok(Exit::Success),
         Err(failure) => ctx_stop(ctx, failure),
     }
 }
@@ -413,8 +413,6 @@ mod tests {
         }
         std::fs::create_dir_all(home.path(".agents")).unwrap();
         home.write(".project_manager/install.json", &format!("{{\"harnesses\": [\"codex\"], \"schema\": 3, \"shipped\": {shipped}}}\n"));
-        // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
-        home.write(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT), "binary");
         home
     }
 

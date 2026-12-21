@@ -1,15 +1,17 @@
-//! 실행 파일 받기·확인·교체, 판 고정 확인, `--version`, `pm import` 의 실행 파일·판 고정·진입 스크립트(R6-07 설계 7·8·10·19장, AT-006).
+//! 이 PC 의 `pm`(설치본) 받기·확인·교체, 맞춘 판 기록 확인, `--version`, 프로젝트 밖 `pm update`, `pm import` 의 기록(R6-07 설계 7·8·
+//! 10·19장, T-1181 S7절, AT-013).
 //!
-//! 받는 곳은 언제나 시험 폴더의 `file://` 릴리즈 거울이다(네트워크 0). Unix 는 받는 곳을 기록하는 curl 감싸개를 PATH 맨 앞에 두어
-//! `file://` 밖 주소를 띄우지 않음과 curl 인자 꼴을 함께 본다. 홈은 시험 폴더 안의 임시 홈이고 언제나 `--home` 을 준다. 교체 대상은 임시
-//! 홈의 `bin/pm` 이고 받은 실행 파일은 가짜 `pm`(예제 `fake_pm.rs`)이라 완료 단계 자식은 인자를 기록하고 `PM_FAKE_RC` 로 끝난다.
+//! 받는 곳은 언제나 시험 폴더의 `file://` 릴리즈 거울이다(네트워크 0). Unix 는 받는 곳을 기록하는 curl 감싸개를 PATH 에 두어 `file://`
+//! 밖 주소를 띄우지 않음과 curl 인자 꼴을 함께 본다. 홈은 시험 폴더 안의 임시 홈이고 언제나 `--home` 을 준다. 교체 대상은 시험 설치본
+//! (격리 사용자 홈 아래 설치 폴더의 `pm`, 처음에는 시험이 띄우는 `pm` 의 hard link)이고 받은 실행 파일은 가짜 `pm`(예제 `fake_pm.rs`)이라
+//! 완료 단계 자식은 인자를 기록하고 `PM_FAKE_RC` 로 끝난다. 설치본을 바꾼 사례 뒤에는 설치본을 처음 상태로 되돌린다.
 
 use crate::common;
 use crate::engine_support;
 use crate::import_support;
 
 use common::update_home::{UpdateHome, CONF};
-use common::{hermetic, Run};
+use common::{hermetic, Run, Tmp};
 use engine_support::{asset, fake_pm, fake_pm_base, identity, running, Mirror};
 use pm_core::engine_pin::{render_pin, short_commit, EngineIdentity, EnginePin};
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
@@ -42,7 +44,7 @@ impl Lab {
             engine_support::path_with(&dir.join("curl-bin"))
         };
         #[cfg(not(unix))]
-        let path = std::env::join_paths(common::harness_free_path()).unwrap();
+        let path = common::isolated_path(&home.tmp.0);
         Lab { fake_log: dir.join("fake.log"), home, dir, mirror, curl_log, path }
     }
 
@@ -60,8 +62,8 @@ impl Lab {
         self.run_with(args, &[])
     }
 
-    fn pin(&self, identity: &EngineIdentity, release: &str, shipped: &str) {
-        let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: release.into(), shipped: shipped.into() };
+    fn pin(&self, identity: &EngineIdentity, release: &str) {
+        let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: release.into() };
         std::fs::write(self.home.path(PIN), render_pin(&pin)).unwrap();
     }
 
@@ -69,28 +71,33 @@ impl Lab {
         self.home.read(PIN)
     }
 
-    fn bin(&self, name: &str) -> PathBuf {
-        self.home.path(".project_manager/bin").join(name)
+    /// 시험 설치본.
+    fn install(&self) -> PathBuf {
+        common::isolated_install(&self.home.tmp.0)
+    }
+
+    /// 설치본을 처음 상태(시험이 띄우는 `pm` 의 hard link)로 되돌린다.
+    fn reset_install(&self) {
+        std::fs::remove_file(self.install()).unwrap();
+        common::link_isolated_install(&self.home.tmp.0);
     }
 
     fn exe_name() -> &'static str {
         if cfg!(windows) { "pm.exe" } else { "pm" }
     }
 
-    /// 확인 전 파일·받다 만 파일이 `bin/` 에 남지 않았다.
+    /// 확인 전 파일·받다 만 파일이 설치 폴더에 남지 않았고, 홈에 실행 파일 폴더가 없다.
     fn no_leftovers(&self) {
-        let Ok(entries) = std::fs::read_dir(self.home.path(".project_manager/bin")) else { return };
-        for entry in entries.flatten() {
+        assert!(!self.home.path(".project_manager/bin").exists(), "홈에 실행 파일 폴더가 생겼다");
+        for entry in std::fs::read_dir(self.install().parent().unwrap()).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             assert!(!name.starts_with("pm.new") && !name.starts_with(".pm-fetch-"), "남은 파일: {name}");
         }
     }
 
-    /// 파일 바이트(폴더 표지와 갱신 잠금 제외). Windows 는 지난 교체가 옆으로 옮겨 둔 옛 실행 파일(`pm.old-*.exe`)을 다음 실행이 치우므로
-    /// 전후 비교에서 뺀다.
+    /// 홈 파일 바이트(폴더 표지 제외).
     fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let aside = |rel: &str| cfg!(windows) && rel.rsplit('/').next().is_some_and(|name| name.starts_with("pm.old-"));
-        self.home.snapshot().into_iter().filter(|(rel, bytes)| bytes != b"<dir>" && !aside(rel)).collect()
+        self.home.snapshot().into_iter().filter(|(_, bytes)| bytes != b"<dir>").collect()
     }
 
     fn fake_runs(&self) -> Vec<String> {
@@ -103,13 +110,18 @@ fn refused(run: &Run, prefix: &str) {
     assert!(run.err.starts_with(prefix), "{prefix}\n{run:?}");
 }
 
+/// 같은 판 설치본 줄.
+fn kept_line(lab: &Lab) -> String {
+    format!("  설치본: {} (그대로, 같은 판)\n", lab.install().display())
+}
+
 #[test]
 fn engine_distribution_end_to_end() {
     let lab = Lab::new();
     let me = running();
     let url = lab.mirror.url();
     let asset = asset();
-    let exe = Lab::exe_name();
+    let install_shown = lab.install().display().to_string();
 
     // ── `--version` 은 홈 없이 어디서나, 정체 줄 하나와 0. 하위 명령의 `--version` 은 해석 오류 2.
     for flag in ["--version", "-V"] {
@@ -119,70 +131,78 @@ fn engine_distribution_end_to_end() {
     let output = hermetic(env!("CARGO_BIN_EXE_pm"), &lab.home.tmp).args(["config", "--version"]).current_dir(&lab.dir).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
 
-    // ── 판 고정 확인: 같으면 돌고, 없음·꼴 틀림·판 다름은 1 이고 홈 파일을 건드리지 않는다. 완료·`--changes` 도 판이 다르면 멈춘다.
+    // ── 기록 확인: 같으면 돌고, 없음·꼴 틀림·새 판은 1 이고 홈 파일을 건드리지 않는다. 완료도 새 판이면 멈춘다.
     assert_eq!(lab.run(&["config", "status"]).code, 0);
     let pin_shown = lab.home.path(PIN).display().to_string();
     std::fs::remove_file(lab.home.path(PIN)).unwrap();
     let before = lab.files();
-    refused(&lab.run(&["config", "init"]), &format!("[중단] 판 고정 파일이 없다: {pin_shown} — "));
+    refused(&lab.run(&["config", "init"]), &format!("[중단] 맞춘 판 기록이 없다: {pin_shown}. "));
     assert_eq!(lab.files(), before);
-    std::fs::write(lab.home.path(PIN), format!("version=v1\ncommit={}\nrelease=\nshipped=\n", me.commit)).unwrap();
+    std::fs::write(lab.home.path(PIN), format!("version=v1\ncommit={}\nrelease=\n", me.commit)).unwrap();
     let before = lab.files();
-    refused(&lab.run(&["config", "init"]), &format!("[중단] 판 고정 파일 꼴이 틀렸다: {pin_shown} (version 값 'v1' 이 맞지 않는다)"));
+    refused(&lab.run(&["config", "init"]), &format!("[중단] 맞춘 판 기록의 꼴이 틀렸다: {pin_shown} (version 값 'v1' 이 맞지 않는다)"));
     assert_eq!(lab.files(), before);
-    let old = identity("v0.0.1", 'a');
-    lab.pin(&old, "", "");
+    let major: u64 = me.version.trim_start_matches('v').split('.').next().unwrap().parse().unwrap();
+    let ahead = identity(&format!("v{}.0.0", major + 1), 'a');
+    lab.pin(&ahead, "");
     let before = lab.files();
-    let mismatch = format!("[중단] 이 홈의 고정 판(v0.0.1 (aaaaaaaaaaaa))과 이 실행 파일({})이 다르다 — ", me.short());
-    for args in [&["config", "init"][..], &["update", "--finish"], &["update", "--changes"], &["update", "--finish", "--dry-run"]] {
-        refused(&lab.run(args), &mismatch);
+    let ahead_line = format!("[중단] 이 프로젝트는 pm {} 으로 맞춰져 있다. 이 PC 의 pm 은 {} 이다. pm update 로 올린다", ahead.version, me.version);
+    for args in [&["config", "init"][..], &["update", "--finish"], &["update", "--finish", "--dry-run"]] {
+        refused(&lab.run(args), &ahead_line);
     }
     assert_eq!(lab.files(), before);
 
-    // ── 받는 곳 꼴: 빈 받는 곳(개발 판 고정)은 받지 않고, http 받는 곳은 판 고정 꼴 오류다.
-    lab.pin(&me, "", &me.commit);
-    refused(&lab.run(&["update"]), "[중단] 판 고정에 받을 곳이 없다(개발 판 고정) — ");
-    std::fs::write(lab.home.path(PIN), format!("version={}\ncommit={}\nrelease=http://example.invalid/r\nshipped=\n", me.version, me.commit)).unwrap();
-    refused(&lab.run(&["update"]), &format!("[중단] 판 고정 파일 꼴이 틀렸다: {pin_shown} (release 값 'http://example.invalid/r' 이 맞지 않는다)"));
+    // ── 받는 곳 꼴: 빈 받는 곳(개발 판)은 받지 않고, http 받는 곳은 기록 꼴 오류다.
+    lab.pin(&me, "");
+    refused(&lab.run(&["update"]), "[중단] 받을 곳이 없다(개발 판) — ");
+    std::fs::write(lab.home.path(PIN), format!("version={}\ncommit={}\nrelease=http://example.invalid/r\n", me.version, me.commit)).unwrap();
+    refused(&lab.run(&["update"]), &format!("[중단] 맞춘 판 기록의 꼴이 틀렸다: {pin_shown} (release 값 'http://example.invalid/r' 이 맞지 않는다)"));
 
-    // ── 최신을 받아 바꾼다: 판 고정(판·커밋은 받은 정체, 받는 곳·shipped 그대로) → 교체 → 새 실행 파일의 `update --finish` 종료 코드 전달.
+    // ── 최신을 받아 바꾼다: 설치본 교체 → 설치본의 `update --finish` 종료 코드 전달. 기록은 교체가 쓰지 않는다(맞추기는 자식 몫).
     let newer = identity("v9.0.0", '1');
     let newer_bytes = fake_pm(&newer);
-    lab.mirror.publish(None, &[(asset, &newer_bytes)]);
-    lab.pin(&me, &url, &me.commit);
+    lab.mirror.publish_latest(&newer, &[(asset, &newer_bytes)]);
+    lab.pin(&me, &url);
     let run = lab.run(&["update"]);
     assert_eq!(run.code, 0, "{run:?}");
     let latest_url = format!("{url}/latest/download/{asset}");
+    assert!(run.out.starts_with(&kept_line(&lab)), "{run:?}");
     assert!(run.out.contains(&format!("실행 파일 받기: {latest_url}\n")), "{run:?}");
     assert!(run.out.contains(&format!("✓ 실행 파일 확인: {asset} sha256 {} · v9.0.0 (111111111111)\n", &sha256_hex(&newer_bytes)[..12])), "{run:?}");
-    assert!(run.out.ends_with(&format!("✓ 실행 파일 교체: {} → v9.0.0 (111111111111)\n", me.short())), "{run:?}");
-    assert_eq!(std::fs::read(lab.bin(exe)).unwrap(), newer_bytes);
-    assert_eq!(lab.pin_text(), render_pin(&EnginePin { version: "v9.0.0".into(), commit: newer.commit.clone(), release: url.clone(), shipped: me.commit.clone() }));
+    assert!(
+        run.out.ends_with(&format!("✓ 이 PC 의 pm 을 바꿨다: {} → v9.0.0 (111111111111) ({install_shown})\n다른 프로젝트는 그 프로젝트에서 pm 을 처음 실행할 때 맞춘다\n", me.short())),
+        "{run:?}"
+    );
+    assert_eq!(std::fs::read(lab.install()).unwrap(), newer_bytes);
+    assert_eq!(lab.pin_text(), render_pin(&EnginePin { version: me.version.clone(), commit: me.commit.clone(), release: url.clone() }));
     let home_text = lab.home.home.display().to_string();
     assert_eq!(lab.fake_runs(), [format!("--home {home_text} update --finish")]);
     lab.no_leftovers();
-    // 자식 종료 코드 1 은 그대로 1.
+    // 최신이 이 PC 의 pm(설치본)과 같으면 받지 않고 완료 자식만 띄운다. 자식 종료 코드 1 은 그대로 1.
     let run = lab.run_with(&["update"], &[("PM_FAKE_RC", "1".as_ref())]);
     assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.out.contains("이 PC 의 pm: v9.0.0 (111111111111) (그대로)\n") && !run.out.contains("실행 파일 받기"), "{run:?}");
+    assert_eq!(lab.fake_runs().len(), 2);
+    lab.reset_install();
 
     // ── `--to` 는 낮은 판으로도 받는다. 최신이 지금 판보다 낮으면 멈춘다.
-    lab.pin(&me, &url, &me.commit);
     let lower = identity("v0.5.0", '2');
     lab.mirror.publish(Some("v0.5.0"), &[(asset, &fake_pm(&lower))]);
     assert_eq!(lab.run(&["update", "--to", "v0.5.0"]).code, 0);
-    assert!(lab.pin_text().starts_with("version=v0.5.0\n"));
-    lab.pin(&me, &url, &me.commit);
-    lab.mirror.publish(None, &[(asset, &fake_pm(&identity("v0.0.1", '3')))]);
-    let kept = std::fs::read(lab.bin(exe)).unwrap();
+    assert_eq!(std::fs::read(lab.install()).unwrap(), fake_pm(&lower));
+    lab.reset_install();
+    let lowest = identity("v0.0.1", '3');
+    lab.mirror.publish_latest(&lowest, &[(asset, &fake_pm(&lowest))]);
+    let kept = std::fs::read(lab.install()).unwrap();
     let before = lab.files();
     refused(&lab.run(&["update"]), &format!("[중단] 최신 릴리즈(v0.0.1)가 지금 판({})보다 낮다 — 내리려면 --to v0.0.1", me.version));
     assert_eq!(lab.files(), before);
 
-    // ── 받은 판이 요청한 판과 다름, 정체 줄 없음, SHA256SUMS 꼴·줄 수, 없는 판(curl 실패): 모두 1, 판 고정·실행 파일 그대로, 남는 파일 0.
+    // ── 받은 판이 요청한 판과 다름, 정체 줄 없음, SHA256SUMS 꼴·줄 수, 없는 판(curl 실패): 모두 1, 기록·설치본 그대로, 남는 파일 0.
     lab.mirror.publish(Some("v7.0.0"), &[(asset, &fake_pm(&identity("v7.0.1", '4')))]);
     refused(&lab.run(&["update", "--to", "v7.0.0"]), "[중단] 받은 판(v7.0.1 (444444444444))이 요청한 판(v7.0.0)과 다르다");
     lab.mirror.publish(Some("v6.0.0"), &[(asset, fake_pm_base())]);
-    let staged = lab.bin(if cfg!(windows) { "pm.new.exe" } else { "pm.new" }).display().to_string();
+    let staged = lab.install().with_file_name(if cfg!(windows) { "pm.new.exe" } else { "pm.new" }).display().to_string();
     refused(&lab.run(&["update", "--to", "v6.0.0"]), &format!("[중단] 받은 실행 파일의 판을 읽지 못했다: {staged} (종료 코드 1)"));
     lab.mirror.publish_with_sums(Some("v6.1.0"), &[(asset, &newer_bytes)], "garbage\n");
     refused(&lab.run(&["update", "--to", "v6.1.0"]), &format!("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): {url}/download/v6.1.0/SHA256SUMS"));
@@ -193,8 +213,8 @@ fn engine_distribution_end_to_end() {
     lab.mirror.publish_with_sums(Some("v6.3.0"), &[(asset, &newer_bytes)], &other);
     refused(&lab.run(&["update", "--to", "v6.3.0"]), &format!("[중단] 받은 {asset} 의 sha256({})이 SHA256SUMS({})와 다르다", sha256_hex(&newer_bytes), sha256_hex(b"other bytes")));
     refused(&lab.run(&["update", "--to", "v5.5.5"]), &format!("[중단] 받지 못했다: {url}/download/v5.5.5/SHA256SUMS (curl 종료 코드 37: "));
-    assert_eq!(lab.files(), before, "실패한 받기는 판 고정·실행 파일·출하 파일을 바꾸지 않는다");
-    assert_eq!(std::fs::read(lab.bin(exe)).unwrap(), kept);
+    assert_eq!(lab.files(), before, "실패한 받기는 기록·출하 파일을 바꾸지 않는다");
+    assert_eq!(std::fs::read(lab.install()).unwrap(), kept, "실패한 받기는 설치본을 바꾸지 않는다");
     lab.no_leftovers();
 
     // ── 받은 파일을 띄우는 일(정체 줄)은 sha256 이 맞은 뒤에만: 띄우면 표지를 남기는 자산이 sha256 이 다르면 표지가 없다(맞으면 있다).
@@ -206,9 +226,9 @@ fn engine_distribution_end_to_end() {
         refused(&lab.run(&["update", "--to", "v8.0.0"]), &format!("[중단] 받은 {asset} 의 sha256("));
         assert!(!marker.exists(), "sha256 이 다른 파일을 띄웠다");
         lab.mirror.publish(Some("v8.0.0"), &[(asset, script.as_bytes())]);
-        assert_eq!(lab.run(&["update", "--to", "v8.0.0"]).code, 0);
+        let _ = lab.run(&["update", "--to", "v8.0.0"]);
         assert!(marker.exists(), "맞는 파일은 정체 확인에서 띄운다(대조군)");
-        lab.pin(&me, &url, &me.commit);
+        lab.reset_install();
     }
 
     // ── curl 인자와 받는 곳: 모든 호출이 `-q` 맨 앞, 프로토콜 제한 둘, 마지막 칸이 거울의 `file://` 주소.
@@ -223,20 +243,25 @@ fn engine_distribution_end_to_end() {
         assert!(!calls.contains(DEFAULT_RELEASE_BASE));
     }
 
-    // ── curl 이 없으면(PATH 에 git 만) 받기 전에 멈춘다.
+    // ── curl 이 없으면(PATH 에 설치 폴더와 git 만) 받기 전에 멈춘다(최신은 `VERSION` 을, `--to` 는 `SHA256SUMS` 를 받기 전).
     #[cfg(unix)]
     {
         let only_git = lab.dir.join("only-git");
         std::fs::create_dir_all(&only_git).unwrap();
         std::os::unix::fs::symlink(engine_support::which("git").unwrap(), only_git.join("git")).unwrap();
-        let mut cmd = lab.home.command(&["update"]);
-        let output = cmd.env("PATH", &only_git).output().unwrap();
+        let path = std::env::join_paths([lab.install().parent().unwrap().to_path_buf(), only_git]).unwrap();
+        let output = lab.home.command(&["update"]).env("PATH", &path).output().unwrap();
         let err = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{err}");
-        assert!(err.starts_with(&format!("[중단] curl 을 찾지 못했다 — curl 을 설치하거나 {latest_url} 를 받아 {} 에 둔다", lab.bin(exe).display())), "{err}");
+        assert!(err.starts_with(&format!("[중단] 받는 곳의 최신 판을 확인하지 못했다: {url}/latest/download/VERSION (curl 을 찾지 못했다)")), "{err}");
+        let output = lab.home.command(&["update", "--to", "v9.0.0"]).env("PATH", &path).output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{err}");
+        let tagged = format!("{url}/download/v9.0.0/{asset}");
+        assert!(err.starts_with(&format!("[중단] curl 을 찾지 못했다 — curl 을 설치하거나 {tagged} 를 받아 {install_shown} 에 둔다")), "{err}");
     }
 
-    // ── `--from <checkout>`: 같은 HEAD 면 바꾸고 받는 곳을 비운다. `.git` 없음·빌드 없음·HEAD 다름은 1.
+    // ── `--from <checkout>`: 같은 HEAD 면 바꾸고 기록은 그대로다. `.git` 없음·빌드 없음·HEAD 다름은 1.
     let checkout = lab.dir.join("up");
     std::fs::create_dir_all(&checkout).unwrap();
     common::git(&lab.home.tmp, &checkout, &["init", "-q"]);
@@ -245,87 +270,85 @@ fn engine_distribution_end_to_end() {
     let head = common::git(&lab.home.tmp, &checkout, &["rev-parse", "HEAD"]).trim().to_string();
     let built_dir = checkout.join("target").join("release");
     std::fs::create_dir_all(&built_dir).unwrap();
-    let built = built_dir.join(exe);
-    let refused_missing = lab.run(&["update", "--from", &checkout.display().to_string()]);
+    let built = built_dir.join(Lab::exe_name());
+    let checkout_text = checkout.display().to_string();
+    let refused_missing = lab.run(&["update", "--from", &checkout_text]);
     refused(&refused_missing, &format!("[중단] 빌드한 실행 파일이 없다: {} — cargo build --release --locked -p pm-cli 를 먼저 돌린다", built.display()));
-    write_executable(&built, &fake_pm(&EngineIdentity { version: "v3.0.0".into(), commit: head.clone() }));
-    let run = lab.run(&["update", "--from", &checkout.display().to_string()]);
+    let checkout_identity = EngineIdentity { version: "v3.0.0".into(), commit: head.clone() };
+    write_executable(&built, &fake_pm(&checkout_identity));
+    let pin_before = lab.pin_text();
+    let run = lab.run(&["update", "--from", &checkout_text]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.starts_with(&format!("실행 파일 원본: {} · v3.0.0 ({})\n", built.display(), short_commit(&head))), "{run:?}");
-    assert_eq!(lab.pin_text(), format!("version=v3.0.0\ncommit={head}\nrelease=\nshipped={}\n", me.commit));
+    assert!(run.out.starts_with(&format!("{}실행 파일 원본: {} · v3.0.0 ({})\n", kept_line(&lab), built.display(), short_commit(&head))), "{run:?}");
+    assert_eq!(std::fs::read(lab.install()).unwrap(), fake_pm(&checkout_identity));
+    assert_eq!(lab.pin_text(), pin_before);
+    lab.reset_install();
     write_executable(&built, &fake_pm(&identity("v3.0.0", 'e')));
-    refused(&lab.run(&["update", "--from", &checkout.display().to_string()]), &format!("[중단] checkout HEAD({})와 빌드한 실행 파일(eeeeeeeeeeee)이 다르다 — 다시 빌드한다", short_commit(&head)));
+    refused(&lab.run(&["update", "--from", &checkout_text]), &format!("[중단] checkout HEAD({})와 빌드한 실행 파일(eeeeeeeeeeee)이 다르다 — 다시 빌드한다", short_commit(&head)));
     let not_git = lab.dir.join("not-git");
     std::fs::create_dir_all(not_git.join("target").join("release")).unwrap();
     refused(&lab.run(&["update", "--from", &not_git.display().to_string()]), &format!("[중단] {} 는 git checkout 이 아니다(.git 없음)", not_git.display()));
 
     // ── 기본 원본: local.conf upstream.path 가 경로면 그 checkout(홈 뿌리 기준), URL 이면 받지 않고 멈춘다.
-    write_executable(&built, &fake_pm(&EngineIdentity { version: "v3.0.0".into(), commit: head.clone() }));
-    lab.pin(&me, &url, &me.commit);
+    write_executable(&built, &fake_pm(&checkout_identity));
     let conf = lab.home.path(".project_manager/local.conf");
     let original_conf = std::fs::read_to_string(&conf).unwrap();
     std::fs::write(&conf, format!("{original_conf}upstream.path=../lab/up\n")).unwrap();
     let run = lab.run(&["update"]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.starts_with("실행 파일 원본: "), "{run:?}");
-    lab.pin(&me, &url, &me.commit);
+    assert!(run.out.contains("실행 파일 원본: "), "{run:?}");
+    lab.reset_install();
     std::fs::write(&conf, format!("{original_conf}upstream.path=https://example.invalid/x.git\n")).unwrap();
     refused(&lab.run(&["update"]), "[중단] local.conf upstream.path 가 URL 이다('https://example.invalid/x.git') — v2 는 git 주소에서 받지 않는다.");
     std::fs::write(&conf, &original_conf).unwrap();
 
-    // ── `--dry-run` 은 홈에 아무것도 쓰지 않는다(받는 파일은 OS 임시 폴더).
-    lab.mirror.publish(None, &[(asset, &newer_bytes)]);
+    // ── `--dry-run` 은 홈과 설치본에 아무것도 쓰지 않는다(받는 파일은 OS 임시 폴더).
+    lab.mirror.publish_latest(&newer, &[(asset, &newer_bytes)]);
     let before = lab.home.snapshot();
+    let install_before = std::fs::read(lab.install()).unwrap();
     let run = lab.run(&["update", "--dry-run"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert!(run.out.ends_with(&format!(
-        "[dry-run] 실행 파일: {} → v9.0.0 (111111111111) (바꾸지 않음)\n[dry-run] 출하 파일 미리보기는 바꾼 뒤 pm-update --dry-run --finish 로 본다.\n",
+        "[dry-run] 이 PC 의 pm: {} → v9.0.0 (111111111111) (바꾸지 않음)\n[dry-run] 프로젝트 파일 미리보기는 바꾼 뒤 pm update --dry-run --finish 로 본다.\n",
         me.short()
     )), "{run:?}");
     assert_eq!(lab.home.snapshot(), before);
+    assert_eq!(std::fs::read(lab.install()).unwrap(), install_before);
 
-    // ── 받은 정체가 지금과 같으면 바꾸지 않고 같은 프로세스에서 완료한다.
-    lab.mirror.publish(None, &[(asset, &fake_pm(&me))]);
-    let replaced_bin = std::fs::read(lab.bin(exe)).unwrap();
+    // ── 받은 정체가 이 PC 의 pm 과 같으면 바꾸지 않고 설치본의 완료 단계(맞추기)를 띄운다.
+    lab.mirror.publish_latest(&me, &[(asset, &fake_pm(&me))]);
     let run = lab.run(&["update"]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.contains(&format!("실행 파일: {} (그대로)\n", me.short())), "{run:?}");
-    assert_eq!(std::fs::read(lab.bin(exe)).unwrap(), replaced_bin);
+    assert!(run.out.contains(&format!("이 PC 의 pm: {} (그대로)\n", me.short())), "{run:?}");
+    assert_eq!(std::fs::read(lab.install()).unwrap(), install_before);
     lab.no_leftovers();
 
-    // ── 완료의 첫 실행(shipped ≠ commit)은 진입 스크립트를 맞추고 shipped 를 쓴다. 다시 돌리면 그대로. 진입 스크립트 자리가 링크면
-    // 출하 파일을 쓰기 전에 멈춘다.
-    lab.home.commit();
-    lab.pin(&me, &url, "");
-    let run = lab.run(&["update", "--finish"]);
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.contains("✓ 진입 스크립트 4개를 이 판 본문으로 바꿨다: pm-config.cmd, pm-config.sh, pm-update.cmd, pm-update.sh\n"), "{run:?}");
-    assert_eq!(lab.pin_text(), format!("version={}\ncommit={}\nrelease={url}\nshipped={}\n", me.version, me.commit, me.commit));
-    for (name, bytes, _) in pm_infra::entry_script::shipped_entries() {
-        assert_eq!(std::fs::read(lab.home.path(name)).unwrap(), bytes, "{name}");
-    }
-    let again = lab.run(&["update", "--finish"]);
-    assert_eq!(again.code, 0, "{again:?}");
-    assert!(!again.out.contains("진입 스크립트"), "{again:?}");
-    #[cfg(unix)]
-    {
-        let outside = lab.dir.join("outside.sh");
-        std::fs::write(&outside, "keep").unwrap();
-        std::fs::remove_file(lab.home.path("pm-config.sh")).unwrap();
-        std::os::unix::fs::symlink(&outside, lab.home.path("pm-config.sh")).unwrap();
-        lab.pin(&me, &url, "");
-        let before = lab.home.snapshot();
-        refused(&lab.run(&["update", "--finish"]), "[중단] 진입 스크립트 자리가 일반 파일이 아닙니다(링크·폴더 등): pm-config.sh");
-        assert_eq!(lab.home.snapshot(), before);
-        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
-    }
-
+    outside_project(&lab, &checkout_text, &checkout_identity);
     interrupts(&lab, &url);
-    import_lays_engine(&lab);
+    import_lays_record(&lab);
 }
 
-/// F-001 — 실행 파일을 바꾼 갱신에서 완료 자식(새 `bin/pm update --finish`)의 표준 출력 줄은 부모의 받기·확인·교체 줄 뒤에 온다.
-/// 표준 출력이 파이프일 때(표준 오류는 따로)와 파일일 때(표준 출력·오류를 한 파일로, `> out 2>&1` 꼴) 둘 다 본다. 부모는 표준 출력이
+/// 프로젝트 밖(위로 찾아도 홈이 없는 폴더)의 `pm update --from` 은 설치본만 바꾸고 완료 단계를 띄우지 않는다. `--finish` 는 홈이 있어야
+/// 한다. 폴더는 OS 임시 폴더 아래다(작업공간 `target` 위는 홈일 수 있다).
+fn outside_project(lab: &Lab, checkout: &str, checkout_identity: &EngineIdentity) {
+    let outside = Tmp::new_in(&std::env::temp_dir(), "dist-outside");
+    let fake_runs = lab.fake_runs().len();
+    let pm = |args: &[&str]| {
+        let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &lab.home.tmp);
+        let output = cmd.env("PATH", &lab.path).env("PM_FAKE_LOG", &lab.fake_log).args(args).current_dir(&outside.0).output().unwrap();
+        Run { code: output.status.code().unwrap(), out: String::from_utf8_lossy(&output.stdout).into_owned(), err: String::from_utf8_lossy(&output.stderr).into_owned() }
+    };
+    let run = pm(&["update", "--from", checkout]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.ends_with("다른 프로젝트는 그 프로젝트에서 pm 을 처음 실행할 때 맞춘다\n"), "{run:?}");
+    assert_eq!(std::fs::read(lab.install()).unwrap(), fake_pm(checkout_identity));
+    assert_eq!(lab.fake_runs().len(), fake_runs, "프로젝트 밖은 완료 단계를 띄우지 않는다");
+    lab.reset_install();
+    refused(&pm(&["update", "--finish"]), "[중단] PM 홈을 찾지 못했다: ");
+}
+
+/// F-001 — 설치본을 바꾼 갱신에서 완료 자식(새 설치본의 `update --finish`)의 표준 출력 줄은 부모의 받기·확인·교체 줄 뒤에 온다. 표준
+/// 출력이 파이프일 때(표준 오류는 따로)와 파일일 때(표준 출력·오류를 한 파일로, `> out 2>&1` 꼴) 둘 다 본다. 부모는 표준 출력이
 /// 단말이 아니면 줄을 모아 두므로, 띄우기 전에 비우지 않으면 자식의 줄이 먼저 나온다.
 #[test]
 fn finish_child_output_follows_parent_lines() {
@@ -336,11 +359,13 @@ fn finish_child_output_follows_parent_lines() {
     let asset = asset();
     let newer = identity("v9.0.0", '1');
     let newer_bytes = fake_pm(&newer);
-    lab.mirror.publish(None, &[(asset, &newer_bytes)]);
+    lab.mirror.publish_latest(&newer, &[(asset, &newer_bytes)]);
     let expected = [
+        kept_line(&lab).trim_end().to_string(),
         format!("실행 파일 받기: {url}/latest/download/{asset}"),
         format!("✓ 실행 파일 확인: {asset} sha256 {} · {}", &sha256_hex(&newer_bytes)[..12], newer.short()),
-        format!("✓ 실행 파일 교체: {} → {}", me.short(), newer.short()),
+        format!("✓ 이 PC 의 pm 을 바꿨다: {} → {} ({})", me.short(), newer.short(), lab.install().display()),
+        "다른 프로젝트는 그 프로젝트에서 pm 을 처음 실행할 때 맞춘다".to_string(),
         MARK.to_string(),
     ];
     let command = || {
@@ -348,16 +373,16 @@ fn finish_child_output_follows_parent_lines() {
         cmd.env("PATH", &lab.path).env("PM_FAKE_LOG", &lab.fake_log).env("PM_FAKE_SAY", MARK);
         cmd
     };
+    lab.pin(&me, &url);
 
     // 표준 출력이 파이프.
-    lab.pin(&me, &url, &me.commit);
     let output = command().output().unwrap();
     let out = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!(output.status.code(), Some(0), "{out}\n{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(out.lines().collect::<Vec<_>>(), expected, "{out}");
 
     // 표준 출력·오류가 한 파일.
-    lab.pin(&me, &url, &me.commit);
+    lab.reset_install();
     let file_path = lab.dir.join("order.out");
     let file = std::fs::File::create(&file_path).unwrap();
     let status = command().stdout(file.try_clone().unwrap()).stderr(file).status().unwrap();
@@ -371,17 +396,19 @@ fn write_executable(path: &Path, bytes: &[u8]) {
     common::fake_exec::write_executable(path, bytes);
 }
 
-/// 받는 중 Ctrl+C(가짜 curl 이 기다린다)와 갱신 잠금을 기다리는 중 Ctrl+C: 130, 판 고정 그대로, 받다 만 파일 0.
+/// 받는 중 Ctrl+C(가짜 curl 이 기다린다)와 설치 잠금을 기다리는 중 Ctrl+C: 130, 기록·설치본 그대로, 받다 만 파일 0.
 #[cfg(unix)]
 fn interrupts(lab: &Lab, url: &str) {
     use std::time::{Duration, Instant};
     let me = running();
-    lab.pin(&me, url, &me.commit);
-    lab.mirror.publish(None, &[(asset(), &fake_pm(&identity("v9.0.0", '1')))]);
+    lab.pin(&me, url);
+    let newer = identity("v9.0.0", '1');
+    lab.mirror.publish_latest(&newer, &[(asset(), &fake_pm(&newer))]);
     let slow = lab.dir.join("slow-curl");
     let slow_log = lab.dir.join("slow-curl.log");
     engine_support::curl_wrapper(&slow, &slow_log, true);
     let pin_before = lab.pin_text();
+    let install_before = std::fs::read(lab.install()).unwrap();
     let interrupt = |pid: u32| {
         let status = std::process::Command::new("kill").args(["-INT", &pid.to_string()]).status().unwrap();
         assert!(status.success());
@@ -399,65 +426,55 @@ fn interrupts(lab: &Lab, url: &str) {
     interrupt(child.id());
     assert_eq!(child.wait().unwrap().code(), Some(130));
     assert_eq!(lab.pin_text(), pin_before);
+    assert_eq!(std::fs::read(lab.install()).unwrap(), install_before);
     lab.no_leftovers();
 
-    let lock = lab.home.path(".project_manager/.local/update.lock");
+    let lock = lab.home.tmp.0.join(common::ISOLATED_USER_HOME).join(".local").join("share").join("project_manager").join("install.lock");
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
     pm_infra::fs::exclusive_file_lock(&lock, pm_infra::fs::DEFAULT_LOCK_MODE, || {
         let mut cmd = lab.home.command(&["update"]);
         let mut child = cmd.env("PATH", &lab.path).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         assert!(child.try_wait().unwrap().is_none(), "잠금을 기다려야 한다");
-        assert_eq!(lab.pin_text(), pin_before);
         interrupt(child.id());
         assert_eq!(child.wait().unwrap().code(), Some(130));
         Ok(())
     })
     .unwrap();
     assert_eq!(lab.pin_text(), pin_before);
+    assert_eq!(std::fs::read(lab.install()).unwrap(), install_before);
     lab.no_leftovers();
 }
 
 #[cfg(not(unix))]
 fn interrupts(_lab: &Lab, _url: &str) {}
 
-/// `pm import --new` 은 지금 실행 파일을 `bin/pm` 에, 판 고정(지금 정체·기본 받는 곳·shipped = 커밋)과 진입 스크립트 넷(이 실행 파일 안
-/// 본문, `.sh` 만 실행 권한)을 둔다. 다시 설치는 판 고정의 받는 곳을 남긴다. `bin` 자리가 링크면 쓰기 전에 멈춘다.
-fn import_lays_engine(lab: &Lab) {
+/// `pm import --new` 은 기록(이 pm 의 정체·기본 받는 곳) 줄 셋을 두고 홈에 실행 파일 폴더·진입 스크립트를 두지 않는다. 다시 설치는
+/// 기록의 받는 곳을 남긴다.
+fn import_lays_record(lab: &Lab) {
     let me = running();
     let target = lab.dir.join("imported");
     // `--harness claude` 설치는 claude 실행 파일을 PATH 에서 찾고 하네스 설정 반영(R7-05)으로 한도를 조회한다 — 가짜 claude 를 앞에 둔다.
     let fake_bin = lab.dir.join("fake-harness");
     std::fs::create_dir_all(&fake_bin).unwrap();
     import_support::write_fake_harness(&fake_bin, "claude", &lab.dir.join("harness-calls"), import_support::FAKE_HARNESS_CODE);
-    let import_path = std::env::join_paths(std::iter::once(fake_bin).chain(std::env::split_paths(&lab.path))).unwrap();
+    let import_path = engine_support::path_with(&fake_bin);
     let import = |args: &[&str]| {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &lab.home.tmp);
-        let user_home = lab.home.tmp.0.join("user-home");
-        cmd.env("HOME", &user_home).env("USERPROFILE", &user_home).env("XDG_CONFIG_HOME", user_home.join(".config")).env("PATH", &import_path);
+        cmd.env("PATH", &import_path);
         let output = cmd.args(args).current_dir(&lab.dir).output().unwrap();
         Run { code: output.status.code().unwrap(), out: String::from_utf8_lossy(&output.stdout).into_owned(), err: String::from_utf8_lossy(&output.stderr).into_owned() }
     };
     let target_text = target.display().to_string();
     let run = import(&["import", "--new", &target_text, "--harness", "claude", "--fill", "manual"]);
     assert_eq!(run.code, 0, "{run:?}");
-    let placed = target.join(".project_manager").join("bin").join(Lab::exe_name());
-    assert_eq!(std::fs::read(&placed).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_pm")).unwrap());
-    let pin_path = target.join(".project_manager").join("engine.pin");
-    assert_eq!(std::fs::read_to_string(&pin_path).unwrap(), format!("version={}\ncommit={1}\nrelease={DEFAULT_RELEASE_BASE}\nshipped={1}\n", me.version, me.commit));
-    for (name, bytes, executable) in pm_infra::entry_script::shipped_entries() {
-        let path = target.join(name);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
-        assert!(!String::from_utf8_lossy(&bytes).contains("python"), "{name}");
-        assert!(run.out.contains(&format!("  [copy] {}\n", path.display())), "{name}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111 != 0, executable, "{name}");
-            assert_ne!(std::fs::metadata(&placed).unwrap().permissions().mode() & 0o111, 0);
-        }
-        let _ = executable;
+    assert!(run.out.contains(&kept_line(lab)), "{run:?}");
+    assert!(!target.join(".project_manager").join("bin").exists());
+    for name in ["pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd"] {
+        assert!(!target.join(name).exists(), "{name}");
     }
+    let pin_path = target.join(".project_manager").join("engine.pin");
+    assert_eq!(std::fs::read_to_string(&pin_path).unwrap(), format!("version={}\ncommit={}\nrelease={DEFAULT_RELEASE_BASE}\n", me.version, me.commit));
     // 다시 설치(--into)는 받는 곳을 남긴다.
     let mirror = "file:///mirror/rel";
     let kept = std::fs::read_to_string(&pin_path).unwrap().replace(DEFAULT_RELEASE_BASE, mirror);
@@ -467,18 +484,4 @@ fn import_lays_engine(lab: &Lab) {
     let run = import(&["import", "--into", &target_text, "--harness", "claude", "--fill", "manual"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(std::fs::read_to_string(&pin_path).unwrap(), kept);
-    #[cfg(unix)]
-    {
-        let bin = target.join(".project_manager").join("bin");
-        let elsewhere = lab.dir.join("bin-elsewhere");
-        std::fs::rename(&bin, &elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &bin).unwrap();
-        let before = std::fs::read(elsewhere.join("pm")).unwrap();
-        let pin_before = std::fs::read(&pin_path).unwrap();
-        let run = import(&["import", "--into", &target_text, "--harness", "claude", "--fill", "manual"]);
-        assert_eq!(run.code, 1, "{run:?}");
-        assert!(run.err.contains("실행 파일·판 고정 자리가 안전하지 않습니다(링크·폴더·일반 파일 아님): .project_manager/bin"), "{run:?}");
-        assert_eq!(std::fs::read(elsewhere.join("pm")).unwrap(), before);
-        assert_eq!(std::fs::read(&pin_path).unwrap(), pin_before);
-    }
 }

@@ -1,5 +1,6 @@
 //! `pm [--home <경로>] update [--to vX.Y.Z | --from <checkout> | --finish] [--dry-run] [--changes]`, `pm update --check [--json]` 와 같은
-//! 정의를 쓰는 `pm config update` (R6-06 설계 7장, R6-07 설계 8장, T-1167). 차례는 pm-infra `engine_update::run_engine_update` 다.
+//! 정의를 쓰는 `pm config update` (R6-06 설계 7장, R6-07 설계 8장, T-1167, T-1181). 차례는 pm-infra `engine_update::run_engine_update`
+//! 다. 프로젝트 밖에서는 이 PC 의 pm 만 올린다.
 //!
 //! `--to`·`--from`·`--finish`·`--changes`·`--check` 는 서로 함께 쓰지 못하고 `--check` 는 `--dry-run` 과도 못 쓴다(clap 해석 오류 2).
 //! `--json` 은 `--check` 와만 쓴다. `--to` 값이 `vX.Y.Z` 꼴이 아니면 2. 없는 인자
@@ -11,9 +12,12 @@ use pm_core::engine_pin::version_key;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
 use pm_infra::engine_check::CheckForm;
-use pm_infra::engine_update::{run_engine_update, EngineUpdateOptions, UpdateRun, UpdateSource};
+use pm_infra::engine_update::{run_engine_update, EngineUpdateOptions, UpdatePlace, UpdateRun, UpdateSource};
+use pm_infra::env::Env;
+use pm_infra::git::GitRunner;
+use pm_infra::out::Out;
 use pm_infra::process::InterruptGuard;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 하위 명령 이름(뿌리와 `config` 아래).
 pub(crate) const UPDATE_COMMAND: &str = "update";
@@ -60,27 +64,36 @@ pub(crate) fn parse_update(matches: &ArgMatches) -> EngineUpdateOptions {
     EngineUpdateOptions { source, finish: matches.get_flag(FINISH), dry_run: matches.get_flag(DRY_RUN), changes: matches.get_flag(CHANGES), check }
 }
 
-/// 명령 진입 — 처리기를 걸고 차례를 돈다. 종료 코드는 한 곳(`finish`)에서 정한다.
+/// 프로젝트 안 명령 진입 — 처리기를 걸고 차례를 돈다. 종료 코드는 한 곳(`finish`)에서 정한다.
 pub(crate) fn run(ctx: &Ctx, options: &EngineUpdateOptions) -> Result<Exit, PmError> {
     run_reporting(ctx, options).map(|run| run.exit)
 }
 
-/// 콘솔 `[u]` 도 쓰는 진입 — 실행 파일을 바꿨는지도 돌려준다.
+/// 프로젝트 밖 명령 진입 — 이 PC 의 pm 만 올린다.
+pub(crate) fn run_outside(env: &Env, cwd: &Path, out: &Out, git: &dyn GitRunner, options: &EngineUpdateOptions) -> Result<Exit, PmError> {
+    run_at(UpdatePlace::Pc { env, cwd, out, git }, out, options).map(|run| run.exit)
+}
+
+/// 콘솔 `[u]` 도 쓰는 진입 — 설치본을 바꿨는지도 돌려준다.
 pub(crate) fn run_reporting(ctx: &Ctx, options: &EngineUpdateOptions) -> Result<UpdateRun, PmError> {
+    run_at(UpdatePlace::Project(ctx), ctx.out, options)
+}
+
+fn run_at(place: UpdatePlace<'_>, out: &Out, options: &EngineUpdateOptions) -> Result<UpdateRun, PmError> {
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
-    let result = run_engine_update(ctx, &crate::engine_identity(), options, &guard);
+    let result = run_engine_update(place, &crate::engine_identity(), options, &guard);
     let replaced = result.as_ref().is_ok_and(|run| run.replaced);
-    finish(ctx, result.map(|run| run.exit), guard.interrupted()).map(|exit| UpdateRun { exit, replaced })
+    finish(out, result.map(|run| run.exit), guard.interrupted()).map(|exit| UpdateRun { exit, replaced })
 }
 
 /// 깃발이 섰으면 130(거절·엔진 오류 줄은 낸 뒤).
-fn finish(ctx: &Ctx, result: Result<Exit, PmError>, interrupted: bool) -> Result<Exit, PmError> {
+fn finish(out: &Out, result: Result<Exit, PmError>, interrupted: bool) -> Result<Exit, PmError> {
     if !interrupted {
         return result;
     }
     match result {
-        Err(PmError::Reject(text)) => ctx.out.err_line(&text),
-        Err(PmError::Engine(error)) => error.lines().iter().for_each(|line| ctx.out.err_line(line)),
+        Err(PmError::Reject(text)) => out.err_line(&text),
+        Err(PmError::Engine(error)) => error.lines().iter().for_each(|line| out.err_line(line)),
         Ok(_) => {}
     }
     Ok(Exit::Interrupted)
@@ -155,9 +168,9 @@ mod tests {
         let git = ScriptedGit::new();
         let ctx = home.ctx(&git);
         let error = PmError::Engine(EngineError::new("OSError", "x"));
-        assert_eq!(finish(&ctx, Err(error), true).unwrap(), Exit::Interrupted);
-        assert_eq!(finish(&ctx, Ok(Exit::Rejected), true).unwrap(), Exit::Interrupted);
-        assert_eq!(finish(&ctx, Ok(Exit::Success), false).unwrap(), Exit::Success);
+        assert_eq!(finish(ctx.out, Err(error), true).unwrap(), Exit::Interrupted);
+        assert_eq!(finish(ctx.out, Ok(Exit::Rejected), true).unwrap(), Exit::Interrupted);
+        assert_eq!(finish(ctx.out, Ok(Exit::Success), false).unwrap(), Exit::Success);
         assert_eq!(home.take().1, "[엔진 오류] OSError: x\n");
     }
 }

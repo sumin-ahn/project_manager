@@ -17,8 +17,6 @@ const GIT_DIR_NAME: &str = ".git";
 const GIT_SUFFIX: &str = "git";
 const BARE_REPOS_DIR_NAME: &str = ".repos";
 const REPO_HOOKS_DIR_NAME: &str = "repo-hooks";
-const PM_BIN_DIR_NAME: &str = "bin";
-const PM_PROGRAM_NAME: &str = "pm";
 const COMMONDIR_NAME: &str = "commondir";
 const GITDIR_POINTER_PREFIX: &str = "gitdir:";
 const BOARD_DIR_NAME: &str = "board";
@@ -637,12 +635,6 @@ pub fn bare_repo_path(home: &Home, repo: &str) -> PathBuf {
 /// 보호 훅 폴더의 부모(`repo_hooks_dir`) — `<홈 .local>/repo-hooks`. 저장소마다 `<이름>/` 아래 훅 파일 둘과 우회 기록을 둔다.
 pub fn repo_hooks_dir(home: &Home) -> PathBuf {
     home.local_dir.join(REPO_HOOKS_DIR_NAME)
-}
-
-/// 홈에 놓인 `pm` 실행 파일 — `<홈>/.project_manager/bin/pm`(Windows `pm.exe`). 훅 파일이 이 절대 경로를 부른다(R7-06 설계 14장 P7,
-/// R6-07 이 먼저 합쳐지면 그 함수를 쓴다).
-pub fn pm_executable(home: &Home) -> PathBuf {
-    home.root.join(PM_DIR_NAME).join(PM_BIN_DIR_NAME).join(format!("{PM_PROGRAM_NAME}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// git 이 준 경로 글을 OS 경로로(Python `Path(글)`). Unix 는 바이트 그대로다(`\` 는 파일 이름 글자). Windows 는 Python 처럼 `/` 를

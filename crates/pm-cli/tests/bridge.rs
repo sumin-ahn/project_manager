@@ -1,6 +1,7 @@
 //! 다리 명령 `pm bridge`(R9-02) — v1.10.0 고정 홈 자료(`fixtures/bridge_v110`, v1.10.0 태그로 만든 PM 홈 꼴 홈에서 고른 파일)로 항목별 전후
 //! 트리·종료 코드, 다시 돌리기, 거절 세 갈래, 다른 PC 의 클론 단계, 쓰는 `pm update` 의 다리 갈래를 본다. 하네스는 PATH 에 두지 않는다
-//! (설정 반영은 알림만). 홈에는 R7-09 훅 세트 검사용 가짜 `bin/pm` 을 둔다(`UpdateHome::build` 와 같은 바이트).
+//! (설정 반영은 알림만). 홈에 실행 파일을 두지 않는다(T-1181: 훅과 명령은 이 PC 의 설치본을 부른다). v1 진입 스크립트는 다리가 바꾸지
+//! 않는다(N4 몫).
 
 use crate::common::update_home::{rel_path, write, UpdateHome, CONF};
 use crate::common::{git, today_utc, Tmp};
@@ -94,10 +95,9 @@ pub(crate) fn v110_home(tag: &str) -> UpdateHome {
     made
 }
 
-/// 다리 갱신기가 부르기 직전 상태 — 갱신기 자리가 바뀌었고 `bin/pm` 이 있다(T-1172 시작 상태 두 줄).
+/// 다리 갱신기가 부르기 직전 상태 — 갱신기 자리가 바뀌었다(T-1172 시작 상태).
 pub(crate) fn start(home: &UpdateHome) {
     write(&home.path(UPDATER), b"# bridge updater\n");
-    write(&home.path(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT)), b"binary");
 }
 
 fn exists(home: &UpdateHome, rel: &str) -> bool {
@@ -153,8 +153,9 @@ pub(crate) fn assert_same_tree(left: &[(String, Vec<u8>)], right: &[(String, Vec
 fn assert_bridged(home: &UpdateHome, before: &dyn Fn(&str) -> Vec<u8>) {
     let identity = pm_cli::engine_identity();
     assert!(!exists(home, TOOLS) && !exists(home, README) && !exists(home, ".project_manager/hooks") && !exists(home, BASELINE));
-    let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string(), shipped: identity.commit.clone() };
+    let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
     assert_eq!(home.read(PIN), render_pin(&pin));
+    assert!(!exists(home, ".project_manager/bin"));
     let document = receipt(home);
     assert_eq!(document.get("schema"), Some(&JValue::Int(3)));
     assert!(document.get("instance_owned_templates").is_none());
@@ -170,15 +171,16 @@ fn assert_bridged(home: &UpdateHome, before: &dyn Fn(&str) -> Vec<u8>) {
     let claude = home.read("CLAUDE.md");
     assert!(claude.contains(CLAUDE_LINE_NEW) && !claude.contains(CLAUDE_LINE_OLD), "{claude}");
     assert_eq!(std::fs::read(backup(home, "CLAUDE.md")).unwrap(), before("CLAUDE.md"));
-    for (name, bytes, _) in pm_infra::entry_script::shipped_entries() {
-        assert_eq!(std::fs::read(home.path(name)).unwrap(), bytes, "{name}");
+    for name in ["pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd"] {
+        assert_eq!(std::fs::read(home.path(name)).unwrap(), before(name), "{name}: 다리는 v1 진입 스크립트를 바꾸지 않는다");
     }
     let conf = home.read(CONF_REL);
     assert!(!conf.contains("runtime.py") && !conf.contains("upstream."), "{conf}");
     assert_eq!(std::fs::read(backup(home, CONF_REL)).unwrap(), before(CONF_REL));
     assert!(home.read(HOME_HOOK).contains("hook git home-pre-push"));
     let engine_home = pm_infra::paths::home_at(&home.home, None, None).unwrap();
-    for artifact in pm_infra::git_hooks::protected_hook_artifacts(&engine_home, "code").unwrap() {
+    let installed = crate::common::isolated_install(&home.tmp.0);
+    for artifact in pm_infra::git_hooks::protected_hook_artifacts(&engine_home, "code", &installed).unwrap() {
         assert_eq!(std::fs::read(&artifact.path).unwrap(), artifact.bytes);
     }
     assert!(SIDE_FILES.iter().all(|name| !exists(home, &format!("{HOOK_DIR}/{name}"))));
@@ -301,9 +303,8 @@ fn stopped_bridge_resumes_with_update() {
     let run = home.pm(&["bridge"]);
     std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(home.read(PIN).ends_with("shipped=\n") && exists(&home, V1_ENGINE_INIT_REL));
-    let entry = pm_infra::entry_script::shipped_entries().into_iter().find(|(name, _, _)| *name == "pm-update.sh").unwrap();
-    assert_eq!(std::fs::read(home.path("pm-update.sh")).unwrap(), entry.1);
+    assert!(exists(&home, PIN) && exists(&home, V1_ENGINE_INIT_REL), "기록을 쓴 뒤 엔진 사본을 지우기 전에 멈췄다");
+    assert_eq!(std::fs::read(home.path("pm-update.sh")).unwrap(), fixture_bytes(&home)("pm-update.sh"));
     let resumed = home.pm(&["update"]);
     assert_eq!(resumed.code, 0, "{}\n{}", resumed.out, resumed.err);
     assert!(resumed.out.starts_with("다리: 멈춘 자리에서 이어 간다: "), "{}", resumed.out);
@@ -323,7 +324,7 @@ fn other_pc(pc1: &UpdateHome) -> UpdateHome {
     UpdateHome { tmp: Tmp::new("bridge-pc2-own"), home: pc2 }
 }
 
-/// PC1 다리·커밋 뒤 PC2 가 pull 하고 `bin/pm` 을 둔다.
+/// PC1 다리·커밋 뒤 PC2 가 pull 한다.
 pub(crate) fn pulled_pc2(tag: &str) -> (UpdateHome, UpdateHome) {
     let pc1 = v110_home(tag);
     let pc2 = other_pc(&pc1);
@@ -331,7 +332,6 @@ pub(crate) fn pulled_pc2(tag: &str) -> (UpdateHome, UpdateHome) {
     assert_eq!(pc1.pm(&["bridge"]).code, 0);
     pc1.commit();
     git(&pc1.tmp, &pc2.home, &["pull", "-q", "--ff-only", "origin", "main"]);
-    write(&pc2.home.join(".project_manager").join("bin").join(pm_core::engine_pin::binary_name(pm_core::platform::Os::CURRENT)), b"binary");
     (pc1, pc2)
 }
 
@@ -527,7 +527,7 @@ fn pending_bridge_refuses_source_arguments() {
     let home = v110_home("bridge-pending");
     start(&home);
     let identity = pm_cli::engine_identity();
-    let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string(), shipped: String::new() };
+    let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
     write(&home.path(PIN), render_pin(&pin).as_bytes());
     for args in [&["update", "--from", "elsewhere"][..], &["update", "--to", "v9.9.9"]] {
         let before = home.snapshot();

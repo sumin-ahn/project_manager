@@ -7,7 +7,7 @@
 use crate::areas_lint::{lint_areas_duplicate_repo, lint_areas_merge_union, lint_areas_repo_unregistered};
 use crate::codex_observation::{observation_dir, scan_codex_observation_misses};
 use crate::conf_lint::{
-    lint_adapter_drift, lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, ConfRead,
+    lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, ConfRead,
 };
 use crate::doc_lint::{lint_domain, lint_domain_freshness};
 use crate::env::Env;
@@ -256,7 +256,6 @@ pub fn lint_tickets(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
     findings.extend(lint_architecture_freshness(&ctx.doc)?);
     findings.extend(lint_status_freshness(&ctx.doc)?);
     findings.extend(lint_domain_freshness(&ctx.doc)?);
-    findings.extend(lint_adapter_drift(ctx)?);
     findings.extend(lint_render_leak(ctx)?);
     findings.extend(lint_areas_repo_unregistered(ctx)?);
     findings.extend(lint_areas_duplicate_repo(ctx)?);

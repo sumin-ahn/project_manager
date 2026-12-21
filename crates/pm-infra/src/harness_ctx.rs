@@ -503,16 +503,17 @@ pub fn apply(home: &pm_core::home::Home, root: &DestRoot, out: &Out, planned: &H
 }
 
 /// `_print_harness_ctx_apply` — 알림(표준 오류) → local.conf 쓰기 잠금 안 쓰기 → `  ✓ 하네스 설정 반영: {줄}`(설치·add-harness·수용·갱신 쓰기).
-pub fn write_and_print(home: &pm_core::home::Home, root: &DestRoot, out: &Out, planned: &HarnessCtxPlan, clock: &dyn Clock) -> Result<(), CtxFailure> {
+/// 쓴 파일(홈 상대)을 돌려준다.
+pub fn write_and_print(home: &pm_core::home::Home, root: &DestRoot, out: &Out, planned: &HarnessCtxPlan, clock: &dyn Clock) -> Result<Vec<String>, CtxFailure> {
     for notice in &planned.notices {
         out.err_line(notice);
     }
     let applied = crate::fs::local_conf_write_lock(&home.local_conf, || Ok(apply(home, root, out, planned, clock)))?;
-    let (_, lines) = applied?;
+    let (written, lines) = applied?;
     for line in lines {
         out.line(&format!("  ✓ 하네스 설정 반영: {line}"));
     }
-    Ok(())
+    Ok(written)
 }
 
 /// 갱신 dry-run — 알림과 `[dry-run] 하네스 설정 반영 예정: {줄}`(계획 때 글로 낸 줄).

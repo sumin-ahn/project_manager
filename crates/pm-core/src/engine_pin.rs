@@ -1,14 +1,13 @@
-//! 판 고정 파일(`.project_manager/engine.pin`)과 실행 파일 정체 줄(`pm --version`)의 꼴 (R6-07 설계 7장, K1·K11).
+//! 맞춘 판 기록(`.project_manager/engine.pin`)과 실행 파일 정체 줄(`pm --version`)의 꼴 (R6-07 설계 7장, T-1181).
 //!
-//! 판 고정은 줄 넷 `version=`·`commit=`·`release=`·`shipped=` 이다. 진입 스크립트(sh·cmd)가 JSON 해석 없이 읽고, 엔진은 여기 규칙으로
-//! 엄격하게 읽는다: 키 넷이 한 번씩, 모르는 키·두 번 나온 키·빈 줄은 거절, 줄 끝 CRLF 와 끝 줄바꿈 없음은 받는다.
+//! 기록은 줄 셋 `version=`·`commit=`·`release=` 이다: 이 프로젝트 파일을 마지막으로 맞춘 pm 의 판·커밋과 받는 곳. 엄격하게 읽는다:
+//! 키 셋이 한 번씩, 모르는 키·두 번 나온 키·빈 줄은 거절, 줄 끝 CRLF 와 끝 줄바꿈 없음은 받는다. 넷 줄 옛 기록은 옮기지 않는다(모르는
+//! 키 `shipped` 로 거절).
 
 use std::fmt;
 
-/// 홈 뿌리 기준 판 고정 파일 자리.
+/// 홈 뿌리 기준 맞춘 판 기록 자리.
 pub const ENGINE_PIN_RELPATH: &str = ".project_manager/engine.pin";
-/// 홈 뿌리 기준 실행 파일 폴더(git 무시, K5).
-pub const BIN_DIR_RELPATH: &str = ".project_manager/bin";
 
 /// 실행 파일 자리의 이름(`pm`, Windows `pm.exe`).
 pub fn binary_name(os: crate::platform::Os) -> &'static str {
@@ -36,9 +35,8 @@ pub const SHORT_COMMIT_LEN: usize = 12;
 const KEY_VERSION: &str = "version";
 const KEY_COMMIT: &str = "commit";
 const KEY_RELEASE: &str = "release";
-const KEY_SHIPPED: &str = "shipped";
 /// 읽고 쓰는 차례.
-const PIN_KEYS: [&str; 4] = [KEY_VERSION, KEY_COMMIT, KEY_RELEASE, KEY_SHIPPED];
+const PIN_KEYS: [&str; 3] = [KEY_VERSION, KEY_COMMIT, KEY_RELEASE];
 
 /// 실행 파일 정체 — 판(`vX.Y.Z`)과 빌드 커밋(40자).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,15 +119,13 @@ pub fn release_state(current: &EngineIdentity, latest: &EngineIdentity) -> Relea
     }
 }
 
-/// 판 고정 줄 넷.
+/// 맞춘 판 기록 줄 셋.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnginePin {
     pub version: String,
     pub commit: String,
-    /// 받는 곳(빈 글이면 개발 판 고정).
+    /// 받는 곳(빈 글이면 개발 판).
     pub release: String,
-    /// 출하 파일을 맞춘 커밋(빈 글이면 아직 맞추지 않음).
-    pub shipped: String,
 }
 
 impl EnginePin {
@@ -170,15 +166,14 @@ fn value_ok(key: &str, value: &str) -> bool {
     match key {
         KEY_VERSION => version_key(value).is_some(),
         KEY_COMMIT => is_commit_hex(value),
-        KEY_RELEASE => release_value_ok(value),
-        _ => value.is_empty() || is_commit_hex(value),
+        _ => release_value_ok(value),
     }
 }
 
 /// 판 고정 글 → 값. 줄마다 첫 `=` 로 나눈다(`=` 가 없는 줄은 그 줄 전체가 모르는 키).
 pub fn parse_pin(text: &str) -> Result<EnginePin, PinError> {
     let body = text.strip_suffix('\n').unwrap_or(text);
-    let mut values: [Option<String>; 4] = Default::default();
+    let mut values: [Option<String>; 3] = Default::default();
     for (index, raw) in body.split('\n').enumerate() {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if line.is_empty() {
@@ -203,13 +198,13 @@ pub fn parse_pin(text: &str) -> Result<EnginePin, PinError> {
             return Err(PinError::BadValue { key, value: value.clone() });
         }
     }
-    let [version, commit, release, shipped]: [String; 4] = taken.try_into().expect("키 넷");
-    Ok(EnginePin { version, commit, release, shipped })
+    let [version, commit, release]: [String; 3] = taken.try_into().expect("키 셋");
+    Ok(EnginePin { version, commit, release })
 }
 
 /// 값 → 판 고정 글(정한 차례, LF, 끝 줄바꿈 하나).
 pub fn render_pin(pin: &EnginePin) -> String {
-    let values = [&pin.version, &pin.commit, &pin.release, &pin.shipped];
+    let values = [&pin.version, &pin.commit, &pin.release];
     PIN_KEYS.iter().zip(values).map(|(key, value)| format!("{key}={value}\n")).collect()
 }
 
@@ -220,51 +215,52 @@ mod tests {
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
     const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
-    fn pin_text(release: &str, shipped: &str) -> String {
-        format!("version=v2.0.0\ncommit={COMMIT}\nrelease={release}\nshipped={shipped}\n")
+    fn pin_text(release: &str) -> String {
+        format!("version=v2.0.0\ncommit={COMMIT}\nrelease={release}\n")
     }
 
-    /// AT-001: 읽기·쓰기 왕복, CRLF·끝 줄바꿈 없음 받음, 모르는 키·두 번·빠짐·빈 줄·판·커밋 꼴 거절, 정체 줄 읽기, 판 비교.
+    /// AT-002: 읽기·쓰기 왕복(줄 셋), CRLF·끝 줄바꿈 없음 받음, 줄 차례 무관, 모르는 키·두 번·빠짐·빈 줄·판·커밋 꼴 거절, 넷 줄 옛 기록
+    /// 거절, 정체 줄 읽기, 판 비교.
     #[test]
     fn pin_format_identity_and_version_order() {
-        let text = pin_text("https://example.invalid/o/project_manager/releases", OTHER);
+        let text = pin_text("https://example.invalid/o/project_manager/releases");
         let pin = parse_pin(&text).unwrap();
-        assert_eq!(pin.version, "v2.0.0");
-        assert_eq!(pin.shipped, OTHER);
+        assert_eq!(pin, EnginePin { version: "v2.0.0".into(), commit: COMMIT.into(), release: "https://example.invalid/o/project_manager/releases".into() });
         assert_eq!(render_pin(&pin), text);
         assert_eq!(pin.identity().version_line(), format!("pm v2.0.0 ({COMMIT})"));
         assert_eq!(pin.identity().short(), "v2.0.0 (0123456789ab)");
-        // 개발 판 고정(빈 받는 곳·빈 shipped), file 받는 곳.
-        assert_eq!(parse_pin(&pin_text("", "")).unwrap().release, "");
-        assert!(parse_pin(&pin_text("file:///tmp/rel", "")).is_ok());
+        // 개발 판(빈 받는 곳), file 받는 곳.
+        assert_eq!(parse_pin(&pin_text("")).unwrap().release, "");
+        assert!(parse_pin(&pin_text("file:///tmp/rel")).is_ok());
         // CRLF·끝 줄바꿈 없음.
         assert_eq!(parse_pin(&text.replace('\n', "\r\n")).unwrap(), pin);
         assert_eq!(parse_pin(text.trim_end_matches('\n')).unwrap(), pin);
         // 차례가 달라도 받는다(쓰기는 정한 차례).
-        let shuffled = format!("shipped=\nrelease=\ncommit={COMMIT}\nversion=v1.2.3\n");
-        assert_eq!(render_pin(&parse_pin(&shuffled).unwrap()), format!("version=v1.2.3\ncommit={COMMIT}\nrelease=\nshipped=\n"));
+        let shuffled = format!("release=\ncommit={COMMIT}\nversion=v1.2.3\n");
+        assert_eq!(render_pin(&parse_pin(&shuffled).unwrap()), format!("version=v1.2.3\ncommit={COMMIT}\nrelease=\n"));
 
         let refused = |text: &str| parse_pin(text).unwrap_err();
-        assert_eq!(refused(&format!("{}extra=1\n", pin_text("", ""))), PinError::UnknownKey("extra".into()));
-        assert_eq!(refused(&format!("{}commit={COMMIT}\n", pin_text("", ""))), PinError::Duplicate("commit"));
-        assert_eq!(refused(&format!("version=v2.0.0\ncommit={COMMIT}\nrelease=\n")), PinError::Missing("shipped"));
-        assert_eq!(refused(&format!("version=v2.0.0\n\ncommit={COMMIT}\nrelease=\nshipped=\n")), PinError::BlankLine(2));
+        assert_eq!(refused(&format!("{}extra=1\n", pin_text(""))), PinError::UnknownKey("extra".into()));
+        // 넷 줄 옛 기록(`shipped=`)은 옮기지 않고 깨짐이다.
+        assert_eq!(refused(&format!("{}shipped={COMMIT}\n", pin_text(""))), PinError::UnknownKey("shipped".into()));
+        assert_eq!(refused(&format!("{}commit={COMMIT}\n", pin_text(""))), PinError::Duplicate("commit"));
+        assert_eq!(refused(&format!("version=v2.0.0\ncommit={COMMIT}\n")), PinError::Missing("release"));
+        assert_eq!(refused(&format!("version=v2.0.0\n\ncommit={COMMIT}\nrelease=\n")), PinError::BlankLine(2));
         assert_eq!(refused("nokey\n"), PinError::UnknownKey("nokey".into()));
         for bad in ["2.0.0", "v2.0", "v2.0.0-rc1", "v2..0", "v2.0.0.1", ""] {
-            let text = pin_text("", "").replace("v2.0.0", bad);
+            let text = pin_text("").replace("v2.0.0", bad);
             assert_eq!(refused(&text), PinError::BadValue { key: "version", value: bad.into() }, "{bad}");
         }
         for bad in [&COMMIT[..39], &format!("{COMMIT}0"), &COMMIT.to_uppercase()] {
-            let text = pin_text("", "").replace(COMMIT, bad);
+            let text = pin_text("").replace(COMMIT, bad);
             assert_eq!(refused(&text), PinError::BadValue { key: "commit", value: bad.to_string() }, "{bad}");
         }
-        assert_eq!(refused(&pin_text("", &OTHER[..39])), PinError::BadValue { key: "shipped", value: OTHER[..39].into() });
         for bad in ["http://example.invalid/r", "https://example.invalid/r/", "https://example.invalid/a b", "ssh://h/r"] {
-            assert_eq!(refused(&pin_text(bad, "")), PinError::BadValue { key: "release", value: bad.into() }, "{bad}");
+            assert_eq!(refused(&pin_text(bad)), PinError::BadValue { key: "release", value: bad.into() }, "{bad}");
         }
         assert_eq!(PinError::UnknownKey("x".into()).to_string(), "모르는 키 'x'");
         assert_eq!(PinError::Duplicate("commit").to_string(), "commit 가 두 번 있다");
-        assert_eq!(PinError::Missing("shipped").to_string(), "shipped 줄이 없다");
+        assert_eq!(PinError::Missing("release").to_string(), "release 줄이 없다");
         assert_eq!(PinError::BadValue { key: "version", value: "2".into() }.to_string(), "version 값 '2' 이 맞지 않는다");
 
         // 정체 줄: 끝 줄바꿈 하나만.
@@ -283,7 +279,8 @@ mod tests {
         assert_eq!(version_key("v1.2.3.4"), None);
     }
 
-    /// AT-001: 받는 곳 최신과의 갈래 — 같음, 높은 판, 같은 판 다른 커밋, 낮은 판, 판 차례는 글자가 아니라 수.
+    /// AT-002: 갈래 — 같음, 높은 판, 같은 판 다른 커밋, 낮은 판, 판 차례는 글자가 아니라 수. 기록 상태는 `release_state(기록, 이 pm)` 를
+    /// 그대로 쓴다: Same → 같음, Newer → 옛 판(판이 같고 커밋만 달라도), Older → 새 판.
     #[test]
     fn release_state_compares_identity_and_version_numbers() {
         let at = |version: &str, commit: &str| EngineIdentity { version: version.into(), commit: commit.into() };
@@ -294,5 +291,8 @@ mod tests {
         assert_eq!(release_state(&current, &at("v1.9.9", OTHER)), ReleaseState::Older);
         assert_eq!(release_state(&at("v1.9.0", COMMIT), &at("v1.10.0", OTHER)), ReleaseState::Newer);
         assert_eq!(release_state(&at("v1.10.0", COMMIT), &at("v1.9.0", OTHER)), ReleaseState::Older);
+        // 기록(앞)이 이 pm(뒤)과 판이 같고 커밋만 다르면 옛 판이다.
+        let recorded = at("v2.0.0", OTHER);
+        assert_eq!(release_state(&recorded, &current), ReleaseState::Newer);
     }
 }

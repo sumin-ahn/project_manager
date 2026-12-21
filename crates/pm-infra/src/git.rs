@@ -126,7 +126,7 @@ const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC";
 const PATHEXT_SEPARATOR: char = ';';
 
 /// `PATHEXT` 값을 확장자 목록으로 (`shutil.which`: 없거나 빈 값이면 기본값, 빈 항목은 버린다).
-fn pathext_suffixes(value: Option<&str>) -> Vec<String> {
+pub(crate) fn pathext_suffixes(value: Option<&str>) -> Vec<String> {
     let source = value.filter(|v| !v.is_empty()).unwrap_or(DEFAULT_PATHEXT);
     source.split(PATHEXT_SEPARATOR).filter(|ext| !ext.is_empty()).map(str::to_string).collect()
 }
@@ -152,7 +152,7 @@ pub fn which(name: &str, env: &Env) -> Result<Option<PathBuf>, EngineError> {
 
 /// PATH 후보 하나가 실행 파일인가. 여러 후보에서 찾는 탐색이라 읽을 수 없는 후보는 그 자리에 없는 것으로 본다
 /// (Python `shutil.which` 와 같다). "실패를 다른 값으로 바꾸지 않는다" 규칙의 명시 예외다(T-1100 PM 확인 6).
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

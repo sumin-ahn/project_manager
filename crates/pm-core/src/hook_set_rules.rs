@@ -4,7 +4,7 @@
 //! 판정 대상은 채택자 설정(`.claude/settings.json`, `.codex/hooks.json`)의 `hooks` 아래 명령 글이다. 명령 글에서 보는 것은 홈의 훅 실행
 //! 파일 경로(`.project_manager/bin/pm`, `\` 는 `/` 로 읽음) 포함 여부와 `hook <하네스> <이름>` 꼴 하나다. 실행 파일을 부르지 않는
 //! 명령(채택자 자신의 훅)은 판정하지 않는다. 기대 진입점은 출하본 설정에서 뽑는다(부르는 쪽이 출하본 단위를 넘긴다).
-//! 소견은 셋이다: 실행 파일 없음·모르는 이름(정방향, 갱신·`--check` 를 막음)과 진입점 빠짐(알림).
+//! 소견은 둘이다: 모르는 이름(정방향, 갱신·`--check` 를 막음)과 진입점 빠짐(알림).
 
 use crate::adapter_documents::hook_event_commands;
 use crate::platform::Os;
@@ -186,11 +186,10 @@ pub fn feature_unit(entrypoint: &Entrypoint, harness: &str) -> String {
 /// 정방향 소견의 종류.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookSetKind {
-    MissingBinary,
     UnsupportedName,
 }
 
-/// 정방향 소견 — 설정이 부르는 것을 이 홈이 실행하지 못한다. `subject` 는 실행 파일 자리나 훅 이름이다.
+/// 정방향 소견 — 설정이 부르는 것을 이 판의 pm 이 실행하지 못한다. `subject` 는 훅 이름이다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookSetFinding {
     pub harness: &'static str,
@@ -199,15 +198,11 @@ pub struct HookSetFinding {
     pub subject: String,
 }
 
-/// 정방향 판정 — 실행 파일을 부르는 단위가 있는데 실행 파일이 없으면 하나, 그 단위들이 부르는 이름 가운데 이 판이 모르는 것은
-/// 이름마다 하나(처음 나온 차례). 실행 파일 없음이 먼저다.
-pub fn judge_config(spec: &'static HookSetSpec, units: &[HookUnit], binary_rel: &str, binary_present: bool) -> Vec<HookSetFinding> {
+/// 정방향 판정 — 실행 파일을 부르는 단위들이 부르는 이름 가운데 이 판이 모르는 것은 이름마다 하나(처음 나온 차례).
+pub fn judge_config(spec: &'static HookSetSpec, units: &[HookUnit]) -> Vec<HookSetFinding> {
     let finding = |kind, subject: &str| HookSetFinding { harness: spec.harness, config_relpath: spec.config_relpath, kind, subject: subject.to_string() };
     let calling: Vec<&HookUnit> = units.iter().filter(|unit| invokes_binary(&unit.command)).collect();
     let mut out = Vec::new();
-    if !calling.is_empty() && !binary_present {
-        out.push(finding(HookSetKind::MissingBinary, binary_rel));
-    }
     let supported = supported_names(spec.harness);
     let mut unknown: Vec<String> = Vec::new();
     for unit in calling {
@@ -241,9 +236,6 @@ pub fn judge_entrypoints(spec: &'static HookSetSpec, units: &[HookUnit], expecte
 /// 정방향 소견의 사유. 설정에서 읽은 값은 훅 이름뿐이고 이름 꼴(`[A-Za-z][A-Za-z0-9_-]*`)이 줄바꿈·제어 문자를 막는다.
 pub fn finding_detail(finding: &HookSetFinding) -> String {
     match finding.kind {
-        HookSetKind::MissingBinary => {
-            format!("{} 이 실행하는 훅 실행 파일이 설치돼 있지 않다 ({}) — 이 훅은 실행될 때마다 실패한다", finding.config_relpath, finding.subject)
-        }
         HookSetKind::UnsupportedName => format!(
             "{} 이 부르는 훅 이름 `{}` 을 이 판의 pm 이 모른다 — 그 훅은 실행될 때마다 실패한다(Claude 가드 항목과 Codex PreToolUse 는 그 도구 호출을 막는다)",
             finding.config_relpath, finding.subject
@@ -251,10 +243,9 @@ pub fn finding_detail(finding: &HookSetFinding) -> String {
     }
 }
 
-/// 정방향 소견의 고칠 줄. 실행 파일 없음의 고칠 줄(진입 스크립트 안내)은 R6-07 이 붙인다(그 글은 R6-07 몫이다).
+/// 정방향 소견의 고칠 줄.
 pub fn finding_fix_lines(finding: &HookSetFinding) -> Vec<String> {
     match finding.kind {
-        HookSetKind::MissingBinary => Vec::new(),
         HookSetKind::UnsupportedName => {
             vec![format!("pm config sync-adapter-config --accept {} (백업 후 이 판의 config 로 되돌린다)", finding.config_relpath)]
         }

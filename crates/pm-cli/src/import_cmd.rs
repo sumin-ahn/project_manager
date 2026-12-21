@@ -1,10 +1,13 @@
-//! `pm import (--new <대상> | --into <대상>)` 의 차례 (Python `cli/import_cmd.main`, `app/install_board`, R6-05 설계 4.1절).
+//! `pm import [--dry-run]`, `pm import (--new <대상> | --into <대상>)` 의 차례 (Python `cli/import_cmd.main`, `app/install_board`, R6-05
+//! 설계 4.1절, T-1181 S5절).
 //!
-//! 차례 1~7(인자, 값, 대상, 하네스, 기존 기록, 계획, 계획 출력)은 대상에 아무것도 바꾸지 않는다(실행 파일·판 고정 자리 확인은 읽기만 하고,
-//! 그 뒤 하네스 설정 반영의 계획 앞에 빈 `--new` 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 끝나 대상 폴더도 만들지 않고
-//! 조회하지 않는다. 쓰기 차례: 8 `--new` 폴더와 `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친
+//! 먼저 이 PC 의 pm 설치를 판정한다(쓰기 0, 가림·pm 아닌 파일이면 거절). 대상이 없으면 PC 설치만 한다. 차례 1~7(인자, 값, 대상, 하네스,
+//! 기존 기록, 계획, 계획 출력)은 대상에 아무것도 바꾸지 않는다(기록 자리 확인은 읽기만 하고, 그 뒤 하네스 설정 반영의 계획 앞에 빈
+//! `--new` 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 PC 설치 미리보기와 함께 끝나 대상 폴더도 만들지 않고 조회하지
+//! 않는다. 쓰기 차례: PC 설치 → 8 `--new` 폴더와 `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친
 //! manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12 board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 →
-//! 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 → 17 실행 파일·판 고정(R6-07) → 18 안내.
+//! 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 → 17 맞춘 판 기록 → 18 안내. `--into` 대상의 기록이 이 pm 보다 새 판이면 차례 5
+//! 에서 멈춘다(기록을 낮추지 않는다).
 //!
 //! 막는 조건(git 저장소가 아니거나 최상위가 아닌 `--into`, 막는 옛 키, 줄 나눔·제어 문자 값, 깨진 설치 기록, 계획 자리 거절, local.conf·
 //! areas·pm_state 의 임시 자리 링크)은 모두 첫 쓰기 전이다. 설치 기록은 복사·그리기·board init 이 모두 된 뒤에만 쓰므로 그 앞에서 멈추면
@@ -13,7 +16,7 @@
 
 use crate::cli::InitArgs;
 use crate::config_cli::FACADE_PROG;
-use crate::import_cli::ImportArgs;
+use crate::import_cli::{ImportArgs, ImportTarget};
 use crate::WrapGit;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{
@@ -37,7 +40,8 @@ use pm_infra::clock::{today_local, Clock};
 use pm_infra::conf_store::load;
 use pm_infra::ctx::Ctx;
 use pm_infra::engine_install::{apply_engine, plan_engine, EnginePlan};
-use pm_infra::entry_script::shipped_entry_files;
+use pm_infra::engine_pin_store::{record_ahead_line, record_check, RecordCheck};
+use pm_infra::pc_install::{apply_pc_install, plan_pc_install, preview_lines, PcPlan};
 use pm_infra::env::Env;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
 use pm_infra::harness::contract::{ListingCtx, ModelListings};
@@ -332,7 +336,8 @@ const STAGE_RECEIPT: &str = "설치 기록";
 const STAGE_CARDS: &str = "에이전트 카드";
 const STAGE_HARNESS_CTX: &str = "하네스 설정 반영";
 const STAGE_FILL: &str = "채우기";
-const STAGE_ENGINE: &str = "실행 파일·판 고정";
+const STAGE_PC: &str = "PC 설치";
+const STAGE_ENGINE: &str = "맞춘 판 기록";
 
 /// 대상 — 절대 경로(현재 폴더 기준으로 풀고 링크를 푼다), 표시 글, `--new` 인가.
 struct Target {
@@ -465,11 +470,7 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let board_only = |rel: &str| !rel.starts_with(TICKETS_PREFIX);
     let include: Option<&dyn Fn(&str) -> bool> = if args.board_submodule { Some(&board_only) } else { None };
     let options = PlanOptions { backup_root_rel: backup_rel.as_deref(), git_safe: &git_safe, skip_existing: &kept_files, include, overrides: &overrides };
-    // 진입 스크립트 넷은 이 실행 파일 안 본문이 원천이다(R6-07 설계 10장) — 복사 계획에만 더한다. 자리는 첫 템플릿 트리 바로 뒤다
-    // (Python 은 그 넷을 첫 템플릿 트리의 뿌리 파일로 복사해 그 트리의 끝 차례에 둔다).
-    let (first, rest) = files.split_at(files.len().min(1));
-    let copy_trees: Vec<TreeFiles> = first.iter().cloned().chain([shipped_entry_files()]).chain(rest.iter().cloned()).collect();
-    let actions = plan_copy_at(&target.dest, &copy_trees, &options, base.out).map_err(dest_failure)?;
+    let actions = plan_copy_at(&target.dest, &files, &options, base.out).map_err(dest_failure)?;
 
     let notation_harnesses: Vec<&'static str> =
         REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
@@ -624,10 +625,34 @@ fn ticket_scaffold(files: &[TreeFiles]) -> Vec<(String, &'static [u8])> {
     tickets
 }
 
-/// `pm import` 의 차례 전부.
+/// `pm import` 의 차례 전부 — PC 설치 판정, (대상이 없으면) PC 설치만, (있으면) 대상 차례.
 fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
+    let running = crate::engine_identity();
+    let pc = plan_pc_install(base.env, base.cwd, &running, Some(base.guard))?;
+    let Some(target_arg) = &args.target else {
+        if args.dry_run {
+            preview_lines(&pc, base.env, &running)?.iter().for_each(|line| base.out.line(line));
+            return Ok(Exit::Success);
+        }
+        return install_pc(base, &pc);
+    };
+    let raw = base.cwd.join(match target_arg {
+        ImportTarget::New(path) | ImportTarget::Into(path) => path,
+    });
+    import_into_target(base, args, &pc, raw)
+}
+
+/// PC 설치(쓰는 실행) — Ctrl+C 로 멈추면 N8 과 130.
+fn install_pc(base: &RunBase, pc: &PcPlan) -> Result<Exit, PmError> {
+    if apply_pc_install(pc, base.env, base.cwd, &crate::engine_identity(), base.out, base.guard)?.is_none() {
+        return Ok(stop(base));
+    }
+    Ok(base.finish_stage(STAGE_PC).unwrap_or(Exit::Success))
+}
+
+/// 대상 차례 2~18.
+fn import_into_target(base: &RunBase, args: &ImportArgs, pc: &PcPlan, raw: PathBuf) -> Result<Exit, PmError> {
     let out = base.out;
-    let raw = base.cwd.join(args.target_path());
     let dest = resolve_lenient(&raw)?;
     let target = Target { shown: display(&dest), dest, is_new: args.is_new() };
     if target.is_new {
@@ -654,7 +679,12 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
             "오류: --fill auto 의 채우기 하네스 {fill_harness} 실행 파일이 PATH 에 없습니다. 설치하거나 PATH 에 넣은 뒤 다시 실행하거나 --fill manual 로 설치하십시오."
         )));
     }
-    // 차례 5 — 기존 기록.
+    // 차례 5 — 기존 기록. 맞춘 판 기록이 이 pm 보다 새 판이면 멈춘다(기록을 낮추지 않는다).
+    if !target.is_new {
+        if let RecordCheck::Ahead(pin) = record_check(&target.dest, &crate::engine_identity())? {
+            return Err(PmError::Reject(record_ahead_line(&pin.identity(), &crate::engine_identity())));
+        }
+    }
     let pinned = if target.is_new { None } else { Some(DestRoot::pin(&target.dest).map_err(dest_failure)?) };
     let existing = read_existing(base, &target, pinned.as_ref())?;
     let project_name = args.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| {
@@ -665,7 +695,7 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
     // 차례 6·7 — 계획과 출력.
     let skills = shipped_skill_names();
     let plan = make_plan(base, args, &target, pinned.as_ref(), &selected, &existing, &skills)?;
-    // 실행 파일·판 고정 자리 확인(R6-07 차례 17 의 계획) — 있는 대상은 쓰기 전에 본다.
+    // 맞춘 판 기록 자리 확인(차례 17 의 계획) — 있는 대상은 쓰기 전에 본다.
     let engine = pinned.as_ref().map(plan_engine).transpose().map_err(dest_failure)?;
     // 하네스 설정 반영의 검사·조회 — 계획 출력과 첫 쓰기 앞이다(멈추면 계획을 내지 않는다). 조회는 대상 폴더에서 하므로 폴더만 먼저 둔다.
     let ctx_plan = if args.dry_run {
@@ -682,11 +712,16 @@ fn import(base: &RunBase, args: &ImportArgs) -> Result<Exit, PmError> {
     }
     print_plan(base, args, &target, &selected, &plan, fill_harness, live)?;
     if args.dry_run {
+        preview_lines(pc, base.env, &crate::engine_identity())?.iter().for_each(|line| out.line(line));
         print_dry_run(base, args, &plan, &configured_model, fill_harness, live);
         return Ok(Exit::Success);
     }
     if base.interrupted() {
         return Ok(stop(base));
+    }
+    let installed = install_pc(base, pc)?;
+    if installed != Exit::Success {
+        return Ok(installed);
     }
     let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
     apply(base, args, &target, pinned, &selected, &plan, engine, &existing, &project_name, &configured_model, fill_harness, live, &skills, &ctx_plan)
@@ -999,15 +1034,14 @@ fn apply(
     }
 }
 
-/// 차례 17 — 지금 실행 파일을 `.project_manager/bin/pm` 에 두고 판 고정을 쓴다(R6-07 설계 10장). `--new` 대상은 여기서 자리를 본다(빈 폴더에
-/// 만든 홈이라 막을 자리가 없다).
+/// 차례 17 — 맞춘 판 기록을 쓴다(이 pm 의 판·커밋, 받는 곳은 있던 값 또는 기본). `--new` 대상은 여기서 자리를 본다(빈 폴더에 만든 홈이라
+/// 막을 자리가 없다).
 fn install_engine(root: &DestRoot, engine: Option<EnginePlan>) -> Result<(), PmError> {
     let plan = match engine {
         Some(plan) => plan,
         None => plan_engine(root).map_err(dest_failure)?,
     };
-    let exe = std::env::current_exe().map_err(|error| PmError::Engine(EngineError::new("OSError", format!("지금 실행 파일 경로를 찾지 못했다: {error}"))))?;
-    apply_engine(root, &plan, &crate::engine_identity(), &exe)
+    apply_engine(root, &plan, &crate::engine_identity())
 }
 
 /// 차례 15 — 설치 기록의 하네스 카드를 이 홈 local.conf 로 그린다. 그리기 오류는 `[중단]` 한 줄.

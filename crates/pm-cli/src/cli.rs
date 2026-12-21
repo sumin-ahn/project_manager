@@ -5,6 +5,7 @@
 
 use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use pm_core::engine_place_rules::CommandBranch;
 use pm_core::exit::Exit;
 use pm_core::design_rules::DESIGN_VALUE_FORMS;
 use pm_core::round_rules::ROLE_LABELS;
@@ -340,32 +341,25 @@ pub enum PmCommand {
     Bridge,
 }
 
-/// 판 고정 확인을 하는가(R6-07 설계 7.3절). 하지 않는 명령은 갱신(스스로 본다)과 홈 찾기 앞에서 끝나는 명령(도움말, 키 표, 설치)이다.
-/// 훅 진입(하네스 설정·플러그인·git 훅이 부르는 명령의 닫힌 목록)은 판이 어긋나도 멈추지 않고 경고만 낸다(T-1162, 사용자 결정 2026-12-16).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PinPolicy {
-    Check,
-    Skip,
-    Warn,
-}
-
 impl PmCommand {
-    pub fn pin_policy(&self) -> PinPolicy {
+    /// 명령 갈래(T-1181 표 S1-1) — 그대로: 갱신·설치·키 표·도움말·`config status`·다리(자기 흐름이 기록을 다룬다). 훅: 하네스 설정·
+    /// 플러그인·git 훅이 부르는 명령의 닫힌 목록(T-1162, 사용자 결정 2026-12-16). 맞춤: 나머지 전부(인자 없는 `pm config` 콘솔 포함).
+    pub fn branch(&self) -> CommandBranch {
         match self {
             PmCommand::Update(_)
             | PmCommand::Bridge
-            | PmCommand::Config(ConfigCommand::Update(_))
+            | PmCommand::Config(ConfigCommand::Update(_) | ConfigCommand::Status { .. })
             | PmCommand::Help { .. }
             | PmCommand::LocalConf { .. }
-            | PmCommand::Import(_) => PinPolicy::Skip,
+            | PmCommand::Import(_) => CommandBranch::Plain,
             PmCommand::Hook(_)
             | PmCommand::Board(BoardCommand::HookTool { .. } | BoardCommand::HookContext { .. } | BoardCommand::GitGrant(_))
             | PmCommand::Principles(crate::principles::PrinciplesCommand::JudgeRecall(_))
-            | PmCommand::Log(crate::log::LogCommand::Snapshot(_)) => PinPolicy::Warn,
+            | PmCommand::Log(crate::log::LogCommand::Snapshot(_)) => CommandBranch::Hook,
             PmCommand::Log(crate::log::LogCommand::Checkpoint(args)) if args.trigger == pm_core::ctx_recovery::CheckpointTrigger::Compaction => {
-                PinPolicy::Warn
+                CommandBranch::Hook
             }
-            _ => PinPolicy::Check,
+            _ => CommandBranch::Sync,
         }
     }
 }
@@ -1596,12 +1590,13 @@ mod tests {
         assert!(!help.contains("hook-tool") && !help.contains("hook-context"), "{help}");
     }
 
-    /// 판 고정 갈래(T-1162) — 훅 진입의 닫힌 목록은 경고만, 사람이 부르는 명령은 확인, 갱신은 건너뜀.
+    /// AT-008: 명령 갈래 — 훅 진입의 닫힌 목록은 훅, 갱신·설치·키 표·`config status`·다리는 그대로, 사람이 부르는 나머지는 맞춤.
     #[test]
-    fn pin_policy_marks_hook_entries_warn() {
-        let policy = |args: &[&str]| parse(argv(args)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command.pin_policy();
+    fn branch_marks_hook_plain_and_sync_entries() {
+        let branch = |args: &[&str]| parse(argv(args)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command.branch();
         for args in [
             &["hook", "git", "pre-commit", "--repo", "r"][..],
+            &["hook", "claude", "ctx"],
             &["board", "hook-tool", "--session", "S"],
             &["board", "hook-context", "--harness", "opencode", "--session", "S"],
             &["board", "git-grant", "--session", "S", "--cwd", "/w"],
@@ -1609,13 +1604,24 @@ mod tests {
             &["log", "snapshot"],
             &["log", "checkpoint", "--trigger", "compaction"],
         ] {
-            assert_eq!(policy(args), PinPolicy::Warn, "{args:?}");
+            assert_eq!(branch(args), CommandBranch::Hook, "{args:?}");
         }
-        for args in [&["log", "checkpoint"][..], &["board", "list"]] {
-            assert_eq!(policy(args), PinPolicy::Check, "{args:?}");
+        for args in [
+            &["update"][..],
+            &["update", "--check"],
+            &["config", "update"],
+            &["config", "status"],
+            &["config", "status", "--json"],
+            &["import", "--new", "x"],
+            &["import"],
+            &["local-conf", "--keys"],
+            &["bridge"],
+            &["config", "repo"],
+        ] {
+            assert_eq!(branch(args), CommandBranch::Plain, "{args:?}");
         }
-        for args in [&["update"][..], &["config", "update"]] {
-            assert_eq!(policy(args), PinPolicy::Skip, "{args:?}");
+        for args in [&["board", "list"][..], &["log", "checkpoint"], &["config", "whoami"], &["clean-tmp", "x"], &["config", "manager"], &["bootstrap", "--task", "t"]] {
+            assert_eq!(branch(args), CommandBranch::Sync, "{args:?}");
         }
     }
 }

@@ -4,31 +4,19 @@
 
 ### 2.5 변경점 미리보기 (sync 전)
 
-받을 곳(판 고정의 받는 곳 또는 개발 checkout)과 지금 홈 사이의 받을 엔진파일을 읽기만 하는 미리보기로 본다.
+이 PC 의 pm 에 든 출하 파일과 지금 홈 사이의 받을 엔진파일을 읽기만 하는 미리보기로 본다.
 
 ```bash
-./pm-update.sh --changes   # 4버킷 분리
+pm update --changes
 ```
 
-출력 4버킷 (분류 기준은 실 sync의 계획 manifest와 같다 — 추가 하네스 절 행 합류 포함):
+- **변경 0**: `--changes` 는 미리보기일 뿐이므로 동기를 생략하지 않는다. `pm update` 를 한 번 실행해 manifest 밖 instance-owned config 일치 채널을 태운다. 두 번째 실행은 변경 0 확인이다.
+- **변경 > 0**: 미리보기 목록을 PM에게 보고한 뒤 reconcile → sync.
+- 이 PC 의 pm 을 받는 곳의 새 판으로 바꾸기 전에 보려면 `pm update --dry-run` 을 쓴다. 이 PC 의 pm 과 프로젝트 파일 모두 바꾸지 않는다.
 
-| 버킷 | 뜻 |
-|---|---|
-| 헤더 | `baseline → HEAD (N commits)` |
-| 엔진 영향 (manifest 경로·이번 동기가 받는 것) | 이번 sync가 덮어쓸 파일 |
-| 그 외 변경 (manifest 밖·동기 안 받음) | upstream은 바뀌었으나 이 인스턴스가 등재하지 않은 경로 |
-| 상류 삭제·rename (동기가 지우지 않음) | upstream에서 사라진 등재 경로. 이어지는 `상류 부재 파일` 보고가 dest에 잔존하는 실물을 나열한다(동기는 지우지 않음·수동 정리 판단) |
+### 3. manifest reconcile (pm update 전·PM 주도·사용자 개입 0)
 
-- **변경 0**: `--changes`는 미리보기일 뿐이므로 동기를 생략하지 않는다. facade를 한 번 실행해
-  manifest 밖 instance-owned config 일치 채널을 태운다. v1.8.0 이상 updater는 한 번의 실행이
-  완료까지 끝내며 두 번째 실행은 **zero-change RUN2** 확인이다. v1.7.13 이하 updater에서 처음
-  받을 때는 RUN2가 완료 단계를 실행하고 세 번째 실행이 변경 0을 확인한다.
-- **변경 > 0**: "엔진 영향(이번 동기가 받는 것)" 목록을 PM에게 보고한 뒤 reconcile → sync.
-- baseline 미기록(첫 동기·구 import): "다음 sync 후 추적" 안내가 정상이며 그대로 진행.
-
-### 3. manifest reconcile (pm_update 전·PM 주도·사용자 개입 0)
-
-**기본 경로 = 선-cp 없이 4단계 sync 만 실행한다.** `@source` self-prop 채택자(현행 import 전원)는 엔진이 manifest 신 항목 도달을 스스로 처리한다 — 등재 행이 지워진 채택자도 sync 1회가 행 복구 + 파일 전파 + 추가 하네스 구획 재생성을 함께 수행한다(실측으로 확인해 기록).
+**기본 경로 = 선-cp 없이 `pm update` 만 실행한다.** `@source` self-prop 채택자(현행 import 전원)는 엔진이 manifest 신 항목 도달을 스스로 처리한다 — 등재 행이 지워진 채택자도 sync 1회가 행 복구 + 파일 전파 + 추가 하네스 구획 재생성을 함께 수행한다(실측으로 확인해 기록).
 
 수동 cp 는 self-prop 이 없는 옛 버전 manifest 구성에서만 쓴다:
 
@@ -37,12 +25,12 @@ cp <checkout>/templates/<harness>/.project_manager/engine.manifest .project_mana
 ```
 
 - ⚠️ **루트 manifest가 아니라 `templates/<harness>/` manifest**(`<harness>`=이 채택자의 claude_code | opencode)를 쓴다. 루트는 claude-scoped라 opencode 채택자를 clobber한다.
-- ⚠️ **cp 는 파일 덮어쓰기라 add-harness 추가 하네스 절이 통째로 사라진다**(보존 로직이 읽을 절이 dest 에 없어짐). cp 를 썼고 추가 하네스가 있다면 **직후 `./pm-config.sh add-harness <추가 하네스>` 재실행**으로 절을 되살린다 — sync 출력의 `미등재 하네스별 판 파일 관측` 경고가 같은 복구를 안내한다.
+- ⚠️ **cp 는 파일 덮어쓰기라 add-harness 추가 하네스 절이 통째로 사라진다**(보존 로직이 읽을 절이 dest 에 없어짐). cp 를 썼고 추가 하네스가 있다면 **직후 `pm config add-harness <추가 하네스>` 재실행**으로 절을 되살린다 — sync 출력의 `미등재 하네스별 판 파일 관측` 경고가 같은 복구를 안내한다.
 
-### 5. drift 드러내기
+### 5. 맞춘 판 확인
 
 ```bash
-pm board lint
+pm config status
 ```
 
-`adapter-drift` advisory가 남으면 PM에게 보고하고 수기 검토를 안내한다(never-block). 이는 baseline↔관찰 rev 불일치로 manifest 제외 facade·진입문서 등이 낡았을 수 있음을 뜻한다. lint는 git을 하지 않아 어느 rev가 앞섰는지 판정하지 않는다. 자동전파는 customization을 clobber할 수 있어 금지하며, 실제 선후·변경분은 `--changes`로 본다.
+머리 줄 다음 `## 맞춘 판:` 줄이 이 PC 의 pm 과 같다고 알리면 끝이다. 옛 판이면 다음 명령이 맞추고, 새 판이면 `pm update` 로 이 PC 의 pm 을 올린다.

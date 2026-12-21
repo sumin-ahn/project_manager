@@ -4,10 +4,10 @@
 //! 홈 상태는 판 고정과 v1 엔진 표지 파일로 정한다: 판 고정 없음(올리기 전), 판 고정과 표지 파일(다리 중간), 판 고정만(홈 단계 끝).
 //! 클론 표시는 두지 않는다 — 쓰는 `pm update` 와 `pm bridge` 가 클론 단계 항목마다 옛 꼴을 보고 바꾼다(PM 판단 2026-12-20).
 //!
-//! 홈 단계(갱신 잠금 안): 거절(R1 판·B03, R2 커밋 안 된 변경, R3 쓸 자리) → 판 고정(`shipped` 빈 값) → 인스턴스 소유 파일(받아들이기 또는
-//! 명령 줄 바꾸기, 바꾸기 전 백업) → 설치 기록(v1.10.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 완료(R6-06 → 진입 스크립트 →
-//! `hooks/README.md` → 엔진 사본 폴더 → `shipped=<커밋>`). 어느 자리에서 멈춰도 진입 스크립트 한 줄로 이어 간다. 다리는 커밋하지 않고
-//! 네트워크를 쓰지 않는다.
+//! 홈 단계(갱신 잠금 안): 거절(R1 판·B03, R2 커밋 안 된 변경, R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일
+//! (받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업) → 설치 기록(v1.10.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 맞추기
+//! (`engine_update::sync_locked_then`: R6-06 → `hooks/README.md` → 엔진 사본 폴더 → 기록). v1 진입 스크립트는 바꾸지 않는다(N4 가
+//! 다룬다). 어느 자리에서 멈춰도 진입 스크립트 한 줄로 이어 간다. 다리는 커밋하지 않고 네트워크를 쓰지 않는다.
 //!
 //! 클론 단계: C1~C6(local.conf·훅·옛 폴더) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은 바꾼 것 줄 다음 알림 줄이다.
 
@@ -16,7 +16,7 @@ use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::engine_pin_store::{read_pin, read_pin_bytes, write_pin};
-use crate::engine_update::finish_locked_then;
+use crate::engine_update::sync_locked_then;
 use crate::fs::{force_rmtree, is_absent, is_dir, is_file, FsError};
 use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, install_protected_hooks, protected_hook_dir};
 use crate::install_conf::write_conf_keys;
@@ -201,12 +201,7 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard
             ctx.out.line(&format!("다리: v1.10 홈을 {} 로 올린다: {}", running.short(), display(root)));
             refuse_before_pin(ctx).map_err(|error| with_guides(error, &before_pin_guides()))?;
             let pinned = DestRoot::pin(root).map_err(engine)?;
-            let pin = EnginePin {
-                version: running.version.clone(),
-                commit: running.commit.clone(),
-                release: DEFAULT_RELEASE_BASE.to_string(),
-                shipped: String::new(),
-            };
+            let pin = EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
             write_pin(&pinned, &pin)?;
         }
         BridgeState::Pending(pin) => {
@@ -410,10 +405,11 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     if interrupt.interrupted() {
         return Ok(Exit::Interrupted);
     }
-    finish_locked_then(ctx, running, interrupt, &mut |root| {
+    sync_locked_then(ctx, running, interrupt, &mut |root| {
         remove_hooks_readme(ctx, root.path())?;
         remove_engine_copy(ctx, root.path())
     })
+    .map(|outcome| outcome.exit)
 }
 
 /// 인스턴스 소유 파일 하나의 틀 키와 v1.10.0 틀 해시.
@@ -895,7 +891,7 @@ mod tests {
         assert!(!home_path(&root, ".project_manager/engine.pin").exists());
     }
 
-    /// U2: 상태 — 판 고정 없음은 올리기 전, 판 고정과 표지 파일은 다리 중간, 판 고정만은 홈 단계 끝, 꼴 틀린 판 고정은 거절.
+    /// U2: 상태 — 기록 없음은 올리기 전, 기록과 표지 파일은 다리 중간, 기록만은 홈 단계 끝, 꼴 틀린 기록은 거절.
     #[test]
     fn state_from_pin_and_marker() {
         let dir = TempDir::new();
@@ -903,13 +899,13 @@ mod tests {
         assert_eq!(bridge_state(root).unwrap(), BridgeState::BeforePin);
         write(root, V1_ENGINE_INIT_REL, b"ENGINE_REV = \"v1.10.0\"\n");
         assert_eq!(bridge_state(root).unwrap(), BridgeState::BeforePin);
-        let pin = EnginePin { version: "v2.0.0".into(), commit: "b".repeat(40), release: String::new(), shipped: String::new() };
+        let pin = EnginePin { version: "v2.0.0".into(), commit: "b".repeat(40), release: String::new() };
         write(root, ".project_manager/engine.pin", pm_core::engine_pin::render_pin(&pin).as_bytes());
         assert_eq!(bridge_state(root).unwrap(), BridgeState::Pending(pin.clone()));
         std::fs::remove_file(home_path(root, V1_ENGINE_INIT_REL)).unwrap();
         assert_eq!(bridge_state(root).unwrap(), BridgeState::HomeDone(pin));
         write(root, ".project_manager/engine.pin", b"version=v2\n");
-        assert!(matches!(bridge_state(root), Err(PmError::Reject(text)) if text.contains("판 고정 파일 꼴이 틀렸다")));
+        assert!(matches!(bridge_state(root), Err(PmError::Reject(text)) if text.contains("맞춘 판 기록의 꼴이 틀렸다")));
     }
 
     /// U5: manifest 자기 행 판정이 엔진 오류(출하본에 없는 판)면 그 오류를 그대로 돌려주고 manifest 를 쓰지 않는다.

@@ -174,6 +174,10 @@ impl TestHome {
         let root = PathBuf::from(canonical.strip_prefix(r"\\?\").unwrap_or(&canonical));
         std::fs::create_dir_all(root.join("home/.project_manager/board/tickets")).unwrap();
         std::fs::create_dir_all(root.join("home/.project_manager/.local")).unwrap();
+        // 이 pm 으로 맞춘 판 기록(맞춤 갈래 명령과 `config status` 가 읽는다).
+        let running = crate::engine_identity();
+        let pin = pm_core::engine_pin::EnginePin { version: running.version, commit: running.commit, release: pm_core::release_rules::DEFAULT_RELEASE_BASE.into() };
+        std::fs::write(root.join("home/.project_manager/engine.pin"), pm_core::engine_pin::render_pin(&pin)).unwrap();
         let user_home = root.join(ISOLATED_USER_HOME);
         std::fs::create_dir_all(&user_home).unwrap();
         std::fs::write(user_home.join(".gitconfig"), GITCONFIG_TEXT).unwrap();

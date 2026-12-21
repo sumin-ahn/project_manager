@@ -1,8 +1,7 @@
 //! 부트스트랩 명령 카드 흐름 시험(9단계 R9-08 · Python `tests/test_command_card_usability.py` 의 비라이브 카드 흐름 10함수).
 //!
 //! 카드(`pm_core::bootstrap_card::command_card_markdown`)의 실행 줄을 사용자 입력 자리(제목·티켓 번호·묶음 이름·슬롯)만 카드 문구와
-//! 발행 출력의 값으로 바꿔 설치 홈에서 그대로 돌린다. 줄의 첫 낱말 `pm` 은 시험이 빌드한 실행 파일(`--home <설치 홈>`)로 돈다(설치는
-//! 아직 홈에 `.project_manager/bin/pm` 을 두지 않는다). 낱말 나누기는 `shlex_split` 이고 셸을 거치지 않는다.
+//! 발행 출력의 값으로 바꿔 설치 홈에서 그대로 돌린다. 줄의 첫 낱말 `pm` 은 시험이 빌드한 실행 파일(`--home <설치 홈>`)로 돈다. 낱말 나누기는 `shlex_split` 이고 셸을 거치지 않는다.
 //! 하네스는 `import_support::Lab` 의 가짜 하네스 폴더만 PATH 에 있다.
 
 use crate::common::{git, Run};

@@ -53,6 +53,40 @@ pub struct UpdateOptions {
     pub changes: bool,
 }
 
+/// 맞추기 결과 — 종료, 바꾼 파일(홈 상대, 처음 나온 차례, 같은 바이트로 다시 쓴 파일 포함), 백업(홈 상대, 백업 자리).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateOutcome {
+    pub exit: Exit,
+    pub changed: Vec<String>,
+    pub backups: Vec<(String, String)>,
+}
+
+impl UpdateOutcome {
+    /// 바꾼 것이 없는 끝(막음·미리보기·Ctrl+C).
+    pub fn ended(exit: Exit) -> UpdateOutcome {
+        UpdateOutcome { exit, changed: Vec::new(), backups: Vec::new() }
+    }
+}
+
+/// 맞추기가 쓴 것을 모은다(겹침 없이 처음 나온 차례).
+#[derive(Default)]
+struct Written {
+    changed: Vec<String>,
+    backups: Vec<(String, String)>,
+}
+
+impl Written {
+    fn add(&mut self, rel: &str) {
+        if !self.changed.iter().any(|seen| seen == rel) {
+            self.changed.push(rel.to_string());
+        }
+    }
+
+    fn outcome(self, exit: Exit) -> UpdateOutcome {
+        UpdateOutcome { exit, changed: self.changed, backups: self.backups }
+    }
+}
+
 fn engine(error: impl Into<EngineError>) -> PmError {
     PmError::Engine(error.into())
 }
@@ -110,10 +144,12 @@ pub fn with_update_lock<T>(ctx: &Ctx, interrupted: &dyn Fn() -> bool, body: impl
 /// 쥐고 부른다. `--dry-run`·`--changes` 는 잠금 없이 부르고 아무것도 쓰지 않는다. 종료 코드는 0(성공·미리보기·변경 없음)·1(막음·엔진
 /// 오류·managed 미수렴)·130(Ctrl+C 깃발, 부르는 쪽이 어느 갈래로 끝나든 130 으로 정한다). `guard` 는 하네스 설정 반영의 조회가 보는 Ctrl+C
 /// 처리기다(없으면 조회 중에는 깃발을 보지 않는다).
-pub fn run_update_locked(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+pub fn run_update_locked(ctx: &Ctx, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<UpdateOutcome, PmError> {
     require_home_git_top(ctx.git, &ctx.home)?;
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
-    run_steps(ctx, &root, options, interrupted, guard)
+    let mut written = Written::default();
+    let exit = run_steps(ctx, &root, options, interrupted, guard, &mut written)?;
+    Ok(written.outcome(exit))
 }
 
 /// 어댑터 설정 후보(설정 파일 자리 넷 가운데 하나라도 없음이 아닌 것)가 있는가 — Python `_has_adapter_config_candidate`(읽기 0).
@@ -142,7 +178,14 @@ fn ctx_stop(ctx: &Ctx, failure: CtxFailure) -> Result<Exit, PmError> {
     }
 }
 
-fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+fn run_steps(
+    ctx: &Ctx,
+    root: &DestRoot,
+    options: UpdateOptions,
+    interrupted: &dyn Fn() -> bool,
+    guard: Option<&InterruptGuard>,
+    done: &mut Written,
+) -> Result<Exit, PmError> {
     let home_root = root.path();
     let Some(receipt) = load_install_receipt(home_root, ctx.out).map_err(engine)? else {
         return Ok(refuse(ctx, &[receipt_missing_line(&display(home_root))]));
@@ -215,6 +258,7 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
 
     for (rel, written) in back_up_files(ctx.git, ctx.clock, root, &plan)? {
         ctx.out.line(&backup_line(&rel, &written));
+        done.backups.push((rel, written));
     }
     write_reasoning_prune(&ctx.home, &prune).map_err(|error| with_target(error, "쓰기", CONF_REL))?;
     reasoning_prune_lines(&prune, false).iter().for_each(|line| ctx.out.line(line));
@@ -225,12 +269,14 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
         }
         write_planned(root, file).map_err(|error| about_target(error, "쓰기", &file.rel))?;
         written.push(&file.rel);
+        done.add(&file.rel);
     }
     for file in plan.dropped.iter().filter(|file| file.action == FileAction::Delete) {
         if interrupted() {
             return Ok(Exit::Interrupted);
         }
         delete_dropped(root, file).map_err(|error| about_target(error, "지우기", &file.rel))?;
+        done.add(&file.rel);
     }
     if count > 0 {
         ctx.out.line(&synced_line(count));
@@ -241,6 +287,7 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
 
     let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, false, interrupted)? else { return Ok(Exit::Interrupted) };
     emit(ctx, &outcome.lines);
+    outcome.accepted.iter().for_each(|rel| done.add(rel));
     let final_judgments = if outcome.accepted.is_empty() { judgments } else { judge_adapter_configs(home_root, &receipt, &harnesses).map_err(engine)? };
     let hook_sets = check_hook_sets(home_root, &harnesses)?;
     print_update_report(ctx.out, &hook_sets, false);
@@ -255,11 +302,13 @@ fn run_steps(ctx: &Ctx, root: &DestRoot, options: UpdateOptions, interrupted: &d
     );
     if !patch.set.is_empty() || !patch.remove.is_empty() {
         write_install_receipt(&ctx.home, &patch).map_err(|error| with_target(error, "쓰기", RECEIPT_REL))?;
+        done.add(RECEIPT_REL);
     }
     // 하네스 설정 반영 — 채널과 기록 쓰기가 끝난 파일 위에 관리 키를 쓰고, 방금 쓴 기록이 증언하는 항목의 해시를 바꾼다.
     if let Some(planned) = &ctx_plan {
-        if let Err(failure) = write_and_print(&ctx.home, root, ctx.out, planned, ctx.clock) {
-            return ctx_stop(ctx, failure);
+        match write_and_print(&ctx.home, root, ctx.out, planned, ctx.clock) {
+            Ok(applied) => applied.iter().for_each(|rel| done.add(rel)),
+            Err(failure) => return ctx_stop(ctx, failure),
         }
     }
     instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments).iter().for_each(|line| ctx.out.line(line));

@@ -13,10 +13,11 @@ use crate::paths::display;
 use crate::process::{child_env_of, child_path, run_captured, CaptureError, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_core::exit::{EngineError, Exit};
+use pm_core::engine_place_rules::HomeValue;
 use pm_core::manager_launch_rules::{
     asset_missing_line, digest_mismatch_lines, download_failed_lines, interrupted_lines, is_missing_download, judge_early_end, linux_family,
     manager_asset_name, manager_data_root, missing_library_lines, no_asset_line, no_release_line, parse_os_release, parse_start_output,
-    ready_address, sums_names, timed_out_lines, windows_start_failed_lines, EarlyEnd, EndVerdict, HomeValue, ManagerTarget, OsRelease,
+    ready_address, sums_names, timed_out_lines, windows_start_failed_lines, EarlyEnd, EndVerdict, ManagerTarget, OsRelease, MANAGER_PLACE_PURPOSE,
     MANAGER_LOG_NAME,
 };
 use pm_core::platform::Os;
@@ -102,7 +103,7 @@ pub fn manager_place(env: &Env, version: &str, target: ManagerTarget) -> Result<
         };
         manager_data_root(target, env.get("XDG_DATA_HOME")?, &home, None)
     }
-    .map_err(|stop| rejected(vec![stop.line()]))?;
+    .map_err(|stop| rejected(vec![stop.line(MANAGER_PLACE_PURPOSE)]))?;
     Ok(place_under(root, version, target))
 }
 

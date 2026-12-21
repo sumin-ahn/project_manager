@@ -107,7 +107,8 @@ pm board block T-NNNN --reason "..."
 ## Windows / 인코딩 (CP949 캐비엇)
 
 - 엔진 wiki·ticket 은 UTF-8. 엔진은 실행 파일 하나이고 출력을 UTF-8 로 쓰므로 **Windows/CP949·PowerShell 에서도 환경 변수 없이** board·log 한글이 동작한다.
-- **PowerShell 5.x 는 `&&` 체이닝 미지원**(ParseError) — `cd X && cmd` 금지. 도구 workdir 파라미터나 명령 분리로 실행한다. Windows 루트 facade 는 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요), `./pm-*.sh` 는 bash 용.
+- **PowerShell 5.x 는 `&&` 체이닝 미지원**(ParseError) — `cd X && cmd` 금지. 도구 workdir 파라미터나 명령 분리로 실행한다.
+- 훅이 `pm` 을 찾지 못한다는 오류를 내면 이 PC 에 pm 이 설치되지 않은 것이다. 릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 설치한 뒤 하네스 세션을 다시 연다(Windows 는 새 터미널에서 연다).
 
 ## 자주 쓰는 명령
 
@@ -145,7 +146,7 @@ pm domain lint                       # freshness — stale 페이지 검사
 
 | 경로 | 의미 |
 |---|---|
-| `.project_manager/bin/` | 엔진 실행 파일 `pm` (숨김 — `ls -a`) |
+| `.project_manager/engine.pin` | 이 프로젝트를 맞춘 pm 판 기록 (pm 이 쓴다 · 손으로 고치지 않는다) |
 | `.project_manager/wiki/` | 비-코드 산출물(작업·결정·사양·상태·domain·pm_role·pm_state·pm_playbook·log·raw) |
 | `.claude/agents/` | researcher · architect(Opus) · developer · code-reviewer 서브에이전트 정의 |
 | `.claude/skills/` | PM workflow slash command skill(단일 진실: pm_role.md §skill 카탈로그) |

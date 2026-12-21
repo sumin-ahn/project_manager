@@ -1,12 +1,11 @@
-//! 훅 세트 검사(R7-09, `pm_infra::hook_sets`) — 설정 읽기 갈래(없음·깨짐·링크·폴더·아주 큰 파일·꼴이 어긋난 칸), 실행 파일 판정,
-//! 설치 안 된 하네스, 읽기만 함(J-4), 출력 틀의 Python 바이트 대조(`tests/data/hook_set_py_lines.txt`, 생성기
-//! `tools/twoway/gen_hook_set_py_lines.py`).
+//! 훅 세트 검사(R7-09, `pm_infra::hook_sets`) — 설정 읽기 갈래(없음·깨짐·링크·폴더·아주 큰 파일·꼴이 어긋난 칸), 설치 안 된 하네스,
+//! 읽기만 함(J-4), 출력 틀의 Python 바이트 대조(`tests/data/hook_set_py_lines.txt`, 생성기 `tools/twoway/gen_hook_set_py_lines.py`).
+//! 실행 파일 없음 소견은 T-1181 이 지웠다(홈에 실행 파일을 두지 않는다).
 //!
 //! 옮긴 Python 시험(`tests/test_adapter_hook_set_generation.py`, 바꿔 옮김): `broken_config_json_is_not_a_finding`(Rust 는 엔진 오류, D6),
-//! `broken_or_absent_config_yields_no_entrypoint_finding`(없음만 건너뜀), `missing_hook_script_is_detected`(실행 파일 없음).
+//! `broken_or_absent_config_yields_no_entrypoint_finding`(없음만 건너뜀).
 
-use pm_core::hook_set_rules::{hook_binary_rel, hook_set, HookSetKind, HOOK_SETS};
-use pm_core::platform::Os;
+use pm_core::hook_set_rules::{hook_set, HookSetKind, HOOK_SETS};
 use pm_infra::hook_sets::*;
 use pm_infra::shipped::file;
 use std::collections::BTreeMap;
@@ -52,14 +51,11 @@ fn put(root: &Path, rel: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// 출하본 설정 둘과 (있으면) 이 OS 의 실행 파일을 둔 홈.
-fn home(with_binary: bool) -> TempDir {
+/// 출하본 설정 둘을 둔 홈.
+fn home() -> TempDir {
     let dir = TempDir::new();
     for spec in HOOK_SETS {
         put(dir.path(), spec.config_relpath, file(spec.template_key).unwrap().bytes);
-    }
-    if with_binary {
-        put(dir.path(), hook_binary_rel(Os::CURRENT), b"binary");
     }
     dir
 }
@@ -140,36 +136,18 @@ fn d7(text: &str) -> String {
 fn hook_sets_read_judge_and_match_python_frames() {
     let harnesses = ["claude", "codex"];
 
-    // ── 출하본 그대로 + 실행 파일: 소견 0. 실행 파일 없음: 하네스마다 하나, 진입점 소견 0 ──
-    let healthy = home(true);
+    // ── 출하본 그대로: 소견 0(홈에 실행 파일이 없어도). 설치 안 된 하네스는 건너뜀 ──
+    let healthy = home();
     let before = snapshot(healthy.path());
     let report = check_hook_sets(healthy.path(), &harnesses).unwrap();
     assert_eq!(report, HookSetReport::default());
     assert!(!report.failed());
     assert_eq!(snapshot(healthy.path()), before, "판정은 읽기만 한다");
-    let bare = home(false);
-    let before = snapshot(bare.path());
-    let report = check_hook_sets(bare.path(), &harnesses).unwrap();
-    let binary = hook_binary_rel(Os::CURRENT).to_string();
-    assert_eq!(kinds(&report), [("claude", HookSetKind::MissingBinary, binary.clone()), ("codex", HookSetKind::MissingBinary, binary.clone())]);
-    assert!(report.entrypoints.is_empty() && report.failed());
-    assert_eq!(snapshot(bare.path()), before, "판정은 읽기만 한다");
-    assert_eq!(
-        check_report_lines(&report)[0],
-        format!("[중단] 어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 실행하는 훅 실행 파일이 설치돼 있지 않다 ({binary}) — 이 훅은 실행될 때마다 실패한다.")
-    );
-    assert_eq!(update_report_lines(&report, true).last().unwrap(), DRY_RUN_NOTE);
-    assert!(!update_report_lines(&report, false).contains(&DRY_RUN_NOTE.to_string()));
-
-    // ── 실행 파일 자리가 폴더면 없음, 설치 안 된 하네스는 건너뜀 ──
-    let folder = home(false);
-    std::fs::create_dir_all(path_of(folder.path(), hook_binary_rel(Os::CURRENT))).unwrap();
-    assert_eq!(kinds(&check_hook_sets(folder.path(), &["codex"]).unwrap()), [("codex", HookSetKind::MissingBinary, binary.clone())]);
-    assert!(check_hook_sets(folder.path(), &["opencode"]).unwrap().findings.is_empty());
-    assert!(check_hook_sets(folder.path(), &[]).unwrap().findings.is_empty());
+    assert!(check_hook_sets(healthy.path(), &["opencode"]).unwrap().findings.is_empty());
+    assert!(check_hook_sets(healthy.path(), &[]).unwrap().findings.is_empty());
 
     // ── 설정 없음은 건너뜀(Python F1), 진입점만 빠짐은 알림 ──
-    let partial = home(true);
+    let partial = home();
     std::fs::remove_file(path_of(partial.path(), ".codex/hooks.json")).unwrap();
     let settings = file(hook_set("claude").unwrap().template_key).unwrap().text().unwrap();
     let narrowed = settings.replacen("\"matcher\": \"Agent\"", "\"matcher\": \"AgentX\"", 1);
@@ -189,15 +167,21 @@ fn hook_sets_read_judge_and_match_python_frames() {
     );
     assert!(check_report_lines(&report).is_empty(), "--check 는 진입점 소견을 내지 않는다");
 
-    // ── 모르는 이름은 정방향 소견 ──
-    let unknown = home(true);
+    // ── 모르는 이름은 정방향 소견(막음, dry-run 표시) ──
+    let unknown = home();
     put(unknown.path(), ".claude/settings.json", settings.replacen("hook claude ctx\"", "hook claude ctxx\"", 1).as_bytes());
+    let before = snapshot(unknown.path());
     let report = check_hook_sets(unknown.path(), &["claude"]).unwrap();
+    assert_eq!(snapshot(unknown.path()), before, "판정은 읽기만 한다");
     assert_eq!(kinds(&report), [("claude", HookSetKind::UnsupportedName, "ctxx".to_string())]);
     assert_eq!(report.entrypoints.len(), 1, "첫 ctx 진입점이 빠진다");
+    assert!(report.failed());
+    assert!(check_report_lines(&report)[0].starts_with("[중단] 어댑터 훅 세트 버전 불일치(claude) — .claude/settings.json 이 부르는 훅 이름 `ctxx` "));
+    assert_eq!(update_report_lines(&report, true).last().unwrap(), DRY_RUN_NOTE);
+    assert!(!update_report_lines(&report, false).contains(&DRY_RUN_NOTE.to_string()));
 
     // ── 깨진 설정은 엔진 오류(D6), 꼴이 어긋난 칸은 판정 단위에서 빠짐, 어떤 바이트에도 panic 없음 ──
-    let broken = home(true);
+    let broken = home();
     let cases: [(&str, &[u8], Option<&str>); 9] = [
         ("JSON 아님", b"{\"hooks\": ", Some("JSON")),
         ("UTF-8 아님", b"{\"a\": \"\xff\"}", Some("UTF-8 이 아님")),
@@ -236,7 +220,7 @@ fn hook_sets_read_judge_and_match_python_frames() {
 
     #[cfg(unix)]
     {
-        let linked = home(true);
+        let linked = home();
         let real = path_of(linked.path(), ".claude/real.json");
         std::fs::rename(path_of(linked.path(), ".claude/settings.json"), &real).unwrap();
         std::os::unix::fs::symlink(&real, path_of(linked.path(), ".claude/settings.json")).unwrap();
@@ -244,10 +228,6 @@ fn hook_sets_read_judge_and_match_python_frames() {
         std::fs::remove_file(&real).unwrap();
         let error = check_hook_sets(linked.path(), &["claude"]).expect_err("끊긴 링크");
         assert!(error.detail.contains("어댑터 config 를 읽을 수 없다"), "{}", error.detail);
-        let binary_link = home(false);
-        std::fs::create_dir_all(path_of(binary_link.path(), ".project_manager/bin")).unwrap();
-        std::os::unix::fs::symlink(binary_link.path().join("nowhere"), path_of(binary_link.path(), hook_binary_rel(Os::CURRENT))).unwrap();
-        assert_eq!(kinds(&check_hook_sets(binary_link.path(), &["claude"]).unwrap()), [("claude", HookSetKind::MissingBinary, binary.clone())], "끊긴 링크 실행 파일");
     }
 
     // ── 출하본 단위: 두 하네스 모두 읽힌다 ──

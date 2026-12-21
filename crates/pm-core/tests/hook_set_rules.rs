@@ -91,14 +91,10 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
         assert_eq!(invoked_names(&unit.command, "codex"), [unit.event.clone()], "command·commandWindows 가 같은 이름: {}", unit.event);
     }
 
-    // ── 출하본과 같은 설정은 실행 파일이 있으면 소견 0, 없으면 실행 파일 없음 하나 ──
+    // ── 출하본과 같은 설정은 소견 0 ──
     for (spec, units) in [(claude, &claude_units), (codex, &codex_units)] {
-        assert!(judge_config(spec, units, HOOK_BINARY_REL, true).is_empty(), "{}", spec.harness);
+        assert!(judge_config(spec, units).is_empty(), "{}", spec.harness);
         assert!(judge_entrypoints(spec, units, &expected_entrypoints(units, spec.harness)).is_empty(), "{}", spec.harness);
-        assert_eq!(
-            judge_config(spec, units, HOOK_BINARY_REL, false),
-            [HookSetFinding { harness: spec.harness, config_relpath: spec.config_relpath, kind: HookSetKind::MissingBinary, subject: HOOK_BINARY_REL.into() }]
-        );
     }
 
     // ── 진입점 있음: 좁힌 matcher, 다른 명령, 경로와 이름이 다른 명령에 나뉨, 그 밖 matcher 값, 이벤트가 다름 ──
@@ -124,23 +120,18 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
         unit("PreToolUse", Some("*"), "$CLAUDE_PROJECT_DIR/my_hook.sh hook claude nope"),
         unit("Stop", None, &format!("{CLAUDE_PM}alpha; {CLAUDE_PM}zeta; {CLAUDE_PM}ctx")),
     ];
-    let found = judge_config(claude, &units, HOOK_BINARY_REL, false);
+    let found = judge_config(claude, &units);
     let summary: Vec<(HookSetKind, &str)> = found.iter().map(|finding| (finding.kind, finding.subject.as_str())).collect();
-    assert_eq!(summary, [(HookSetKind::MissingBinary, HOOK_BINARY_REL), (HookSetKind::UnsupportedName, "zeta"), (HookSetKind::UnsupportedName, "alpha")]);
-    assert!(judge_config(claude, &[unit("PreToolUse", None, "$CLAUDE_PROJECT_DIR/my_hook.sh")], HOOK_BINARY_REL, false).is_empty(), "채택자 훅");
-    assert!(judge_config(claude, &[], HOOK_BINARY_REL, false).is_empty());
+    assert_eq!(summary, [(HookSetKind::UnsupportedName, "zeta"), (HookSetKind::UnsupportedName, "alpha")]);
+    assert!(judge_config(claude, &[unit("PreToolUse", None, "$CLAUDE_PROJECT_DIR/my_hook.sh")]).is_empty(), "채택자 훅");
+    assert!(judge_config(claude, &[]).is_empty());
 
     // ── 소견 글 바이트 ──
     assert_eq!(
         finding_detail(&found[0]),
-        ".claude/settings.json 이 실행하는 훅 실행 파일이 설치돼 있지 않다 (.project_manager/bin/pm) — 이 훅은 실행될 때마다 실패한다"
-    );
-    assert!(finding_fix_lines(&found[0]).is_empty(), "실행 파일 없음의 고칠 줄은 R6-07 이 붙인다");
-    assert_eq!(
-        finding_detail(&found[1]),
         ".claude/settings.json 이 부르는 훅 이름 `zeta` 을 이 판의 pm 이 모른다 — 그 훅은 실행될 때마다 실패한다(Claude 가드 항목과 Codex PreToolUse 는 그 도구 호출을 막는다)"
     );
-    assert_eq!(finding_fix_lines(&found[1]), ["pm config sync-adapter-config --accept .claude/settings.json (백업 후 이 판의 config 로 되돌린다)"]);
+    assert_eq!(finding_fix_lines(&found[0]), ["pm config sync-adapter-config --accept .claude/settings.json (백업 후 이 판의 config 로 되돌린다)"]);
     let advisory = EntrypointFinding { harness: "claude", config_relpath: ".claude/settings.json", entrypoint: ctx.clone() };
     assert_eq!(
         entrypoint_detail(&advisory),

@@ -1,25 +1,20 @@
 //! 클론별 설정 lint (Python `app/conf_lint.py` 의 파일 몫). 글과 판정은 `pm_core::conf_lint` 다.
 //!
-//! 세 검사(재진술, 모르는 키, 읽지 못함)는 명령 하나에서 한 번 만든 판독 결과(`ConfRead`)를 함께 쓴다. 어댑터 어긋남은
-//! 판 고정을 읽는다(R6-07). 파일이 아니면 관측 없음, UTF-8 이 아니면 읽지 못함 한 건(다른 설정 검사는 0건), OS 읽기 실패(없음 제외)는
+//! 세 검사(재진술, 모르는 키, 읽지 못함)는 명령 하나에서 한 번 만든 판독 결과(`ConfRead`)를 함께 쓴다. 파일이 아니면 관측 없음, UTF-8 이 아니면 읽지 못함 한 건(다른 설정 검사는 0건), OS 읽기 실패(없음 제외)는
 //! 엔진 오류다(Python 은 읽지 못함 한 건, 다른 동작 8). 위임 모델 검사는 Python 처럼 `local_config` 를 따로 부른다.
 
-use crate::engine_pin_store::read_pin;
 use crate::fs::{is_file, read_text, FsError};
-use crate::paths::{display, local_owner_root, rel_to_repo};
+use crate::paths::{display, rel_to_repo};
 use crate::stores::local_config;
 use crate::ticket_lint::{conf_read, LintCtx};
 use pm_core::conf_lint::{
-    adapter_drift_finding, local_conf_findings, unknown_key_finding, unreadable_finding, KIND_SAME_MODEL,
+    local_conf_findings, unknown_key_finding, unreadable_finding, KIND_SAME_MODEL,
 };
 use pm_core::conf_schema::{parse, ConfResult};
-use pm_core::exit::{EngineError, PmError};
+use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::lint_report::LintFinding;
 use pm_core::model_lint::lint_same_model;
-
-/// 판 고정 읽기 거절을 lint 의 엔진 오류로 올릴 때의 종류.
-const ENGINE_PIN_ERROR: &str = "EnginePinError";
 
 /// local.conf 판독 결과 — 세 상태(`_lint_local_conf_read`).
 pub enum ConfRead {
@@ -57,16 +52,6 @@ fn on_read(ctx: &LintCtx, check: impl FnOnce(&ConfResult, &str) -> Vec<LintFindi
         ConfRead::Read { result, text } => check(result, text),
         _ => Vec::new(),
     })
-}
-
-/// `lint_adapter_drift` — 기록을 가진 홈(`local_dir` 의 홈)의 판 고정 `commit`·`shipped` 비교(R6-07 설계 13장). 판 고정 읽기
-/// 실패(없음·꼴 틀림 포함)는 엔진 오류다(lint 는 판 고정 확인 뒤에 돈다).
-pub fn lint_adapter_drift(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
-    let pin = read_pin(&local_owner_root(ctx.home)).map_err(|error| match error {
-        PmError::Reject(text) => EngineError::new(ENGINE_PIN_ERROR, text),
-        PmError::Engine(error) => error,
-    })?;
-    Ok(adapter_drift_finding(&pin).into_iter().collect())
 }
 
 /// `lint_delegate` — UTF-8 아님은 0건(다른 검사가 보고), 그 밖의 읽기 실패는 엔진 오류.

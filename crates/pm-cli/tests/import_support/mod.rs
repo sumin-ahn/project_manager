@@ -174,14 +174,19 @@ impl Lab {
         rel(&self.tmp.0, name)
     }
 
-    /// 가짜 하네스 PATH(Windows 는 git 폴더를 뒤에 붙인다).
-    pub fn fake_path(&self) -> std::ffi::OsString {
-        std::env::join_paths([self.fake_bin.clone(), self.git_bin.clone()]).unwrap()
+    /// 시험 설치 폴더(PATH 의 첫 폴더).
+    fn install_dir(&self) -> PathBuf {
+        crate::common::isolated_install_dir(&self.tmp.0)
     }
 
-    /// git 만 든 PATH.
+    /// 가짜 하네스 PATH(시험 설치 폴더 뒤, Windows 는 git 폴더를 뒤에 붙인다).
+    pub fn fake_path(&self) -> std::ffi::OsString {
+        std::env::join_paths([self.install_dir(), self.fake_bin.clone(), self.git_bin.clone()]).unwrap()
+    }
+
+    /// 시험 설치 폴더와 git 만 든 PATH.
     pub fn git_path(&self) -> std::ffi::OsString {
-        std::env::join_paths([self.git_bin.clone()]).unwrap()
+        std::env::join_paths([self.install_dir(), self.git_bin.clone()]).unwrap()
     }
 
     /// 하네스 몇 개만 든 PATH(그 하네스 가짜와 git).
@@ -193,7 +198,7 @@ impl Lab {
                 write_fake_harness(&dir, name, &self.calls, FAKE_HARNESS_CODE);
             }
         }
-        std::env::join_paths([dir, self.git_bin.clone()]).unwrap()
+        std::env::join_paths([self.install_dir(), dir, self.git_bin.clone()]).unwrap()
     }
 
     /// `pm --home <home> <args…>` 를 `cwd` 에서 `path` 로 띄울 명령(표준 입력·출력은 부르는 쪽이 정한다).

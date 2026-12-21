@@ -56,7 +56,7 @@ fn harness_homes_render_copy_and_added_blocks() {
             write(&opencode.path(rel), text.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
         }
     }
-    assert_eq!(opencode.pm(&["update", "--finish"]).out, UNCHANGED);
+    assert_eq!(opencode.pm(&["update", "--finish"]).out, format!("{}{UNCHANGED}", opencode.install_lines(&["update", "--finish"])));
 
     // codex: TOML 카드도 그린다(복사로 새지 않는다).
     let codex = UpdateHome::build("update-codex", CONF, "codex", &[], "");
@@ -98,7 +98,7 @@ fn harness_homes_render_copy_and_added_blocks() {
     let rebuilt = manifest.split(ADDED_HARNESS_MANIFEST_BEGIN).nth(1).expect("구획");
     assert!(rebuilt.contains(&format!("{moved}    @target-owned    @source=templates/claude_code/{moved}\n")), "{manifest}");
     added.commit();
-    assert_eq!(added.pm(&["update", "--finish"]).out, UNCHANGED);
+    assert_eq!(added.pm(&["update", "--finish"]).out, format!("{}{UNCHANGED}", added.install_lines(&["update", "--finish"])));
     assert_eq!(added.read(MANIFEST), manifest, "구획을 매 실행 다시 쓴다");
     write(&added.path(".project_manager/local.conf"), model_conf("opus").as_bytes());
     let redraw = added.pm(&["update", "--finish"]);

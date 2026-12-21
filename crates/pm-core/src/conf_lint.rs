@@ -1,39 +1,19 @@
-//! 클론별 설정 lint 의 순수 판정과 글 (Python `app/conf_lint.py`): 어댑터 계층 어긋남, 값 재진술 주석, 모르는 키(v1.10 구표기 키 포함),
-//! 필수 키 누락, 읽지 못함.
-//!
-//! 어댑터 계층 어긋남은 판 고정의 `commit` 과 `shipped`(출하 파일을 맞춘 커밋)를 맞댄다(R6-07 설계 13장, D14). local.conf 의
-//! `upstream.rev`·`upstream.seen_rev` 는 읽지 않는다(D15).
+//! 클론별 설정 lint 의 순수 판정과 글 (Python `app/conf_lint.py`): 값 재진술 주석, 모르는 키(v1.10 구표기 키 포함), 필수 키 누락,
+//! 읽지 못함. local.conf 의 `upstream.rev`·`upstream.seen_rev` 는 읽지 않는다(D15).
 
 use crate::conf_schema::get;
-use crate::engine_pin::{short_commit, EnginePin};
 use crate::gitattributes_rules::py_split_whitespace;
 use crate::lint_report::LintFinding;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 
-pub const KIND_ADAPTER_DRIFT: &str = "adapter-drift";
 pub const KIND_LOCAL_CONF: &str = "local-conf";
 pub const KIND_UNKNOWN_KEY: &str = "local-conf-unknown-key";
 pub const KIND_UNREADABLE: &str = "local-conf-unreadable";
 pub const KIND_SAME_MODEL: &str = "delegate-same-model";
 
-const ADAPTER_LABEL: &str = "adapter-layer";
-/// 어긋남 글의 끝(낡았을 수 있는 자리와 맞추는 명령).
-const DRIFT_TAIL: &str = "adapter-layer(facade·진입문서·settings) 가 낡았을 수 있음. `pm-update --finish` 로 맞춘다";
 /// 키 목록 안내 명령(Python 글 그대로).
 const LOCAL_CONF_KEYS_CMD: &str = "python3 .project_manager/tools/local_conf.py --keys";
 const COMMENT_MARK: char = '#';
-
-/// `adapter-drift` 의 판정 — `shipped` 가 비면 맞추기 기록 없음, `commit` 과 다르면 다른 커밋으로 맞춘 출하 파일, 같으면 없음.
-pub fn adapter_drift_finding(pin: &EnginePin) -> Option<LintFinding> {
-    let detail = if pin.shipped.is_empty() {
-        format!("판 고정 {} 의 출하 파일 맞추기 기록(shipped)이 없다 — {DRIFT_TAIL}", pin.identity().short())
-    } else if pin.shipped != pin.commit {
-        format!("출하 파일이 판 고정 커밋({})이 아니라 {} 로 맞춰져 있다 — {DRIFT_TAIL}", short_commit(&pin.commit), short_commit(&pin.shipped))
-    } else {
-        return None;
-    };
-    Some(LintFinding::new(ADAPTER_LABEL, KIND_ADAPTER_DRIFT, detail))
-}
 
 /// `_restated_conf_comments` — 주석 줄이 적어 둔 (키, 값의 첫 공백 조각).
 pub fn restated_conf_comments(text: &str) -> Vec<(String, String)> {
@@ -90,30 +70,3 @@ pub fn unreadable_finding(where_: &str, shown: &str, reason: &str) -> LintFindin
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
-
-    fn pin(shipped: &str) -> EnginePin {
-        EnginePin { version: "v2.0.0".into(), commit: COMMIT.into(), release: String::new(), shipped: shipped.into() }
-    }
-
-    /// R6-07 설계 13장 세 경우 — 같으면 없음, 비면 맞추기 기록 없음, 다르면 그 두 커밋(12자). 종류·이름은 그대로다.
-    #[test]
-    fn adapter_drift_compares_the_pin_commit_and_shipped() {
-        assert_eq!(adapter_drift_finding(&pin(COMMIT)), None);
-        let missing = adapter_drift_finding(&pin("")).unwrap();
-        assert_eq!((missing.label.as_str(), missing.kind.as_str()), ("adapter-layer", KIND_ADAPTER_DRIFT));
-        assert_eq!(
-            missing.detail,
-            "판 고정 v2.0.0 (0123456789ab) 의 출하 파일 맞추기 기록(shipped)이 없다 — adapter-layer(facade·진입문서·settings) 가 낡았을 수 있음. `pm-update --finish` 로 맞춘다"
-        );
-        assert_eq!(
-            adapter_drift_finding(&pin(OTHER)).unwrap().detail,
-            "출하 파일이 판 고정 커밋(0123456789ab)이 아니라 fedcba987654 로 맞춰져 있다 — adapter-layer(facade·진입문서·settings) 가 낡았을 수 있음. `pm-update --finish` 로 맞춘다"
-        );
-    }
-}

@@ -17,7 +17,7 @@ use pm_core::adapter_documents::parse_adapter_config;
 use pm_core::adapter_features::{feature_rows, FEATURE_SAME};
 use pm_core::ctx_recovery::SNAPSHOT_MAX_BYTES;
 use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES};
-use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_binary, judge_config, judge_entrypoints, HookUnit, HOOK_BINARY_REL};
+use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_binary, judge_config, judge_entrypoints, HookUnit};
 use pm_core::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_infra::hook_sets::shipped_units;
 use pm_infra::shipped::{file, files};
@@ -284,13 +284,13 @@ fn shipped_hook_configs_call_the_home_binary() {
         assert!(schema.get(&format!("{}.command.output", kebab(event))).is_some(), "스키마: {event}");
     }
 
-    // ── 출하본은 실행 파일이 있으면 소견 0, 기대 진입점이 비지 않는다 ──
+    // ── 출하본은 소견 0, 기대 진입점이 비지 않는다 ──
     for harness in ["claude", "codex"] {
         let spec = hook_set(harness).unwrap();
         let units: Vec<HookUnit> = shipped_units(spec).unwrap();
         let expected = expected_entrypoints(&units, harness);
         assert!(expected.len() >= 5, "{harness}");
-        assert!(judge_config(spec, &units, HOOK_BINARY_REL, true).is_empty());
+        assert!(judge_config(spec, &units).is_empty());
         assert!(judge_entrypoints(spec, &units, &expected).is_empty());
     }
 

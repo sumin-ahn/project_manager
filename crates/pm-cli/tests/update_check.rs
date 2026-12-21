@@ -84,7 +84,7 @@ impl Lab {
     }
 
     fn pin(&self, identity: &EngineIdentity, release: &str) {
-        let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: release.into(), shipped: identity.commit.clone() };
+        let pin = EnginePin { version: identity.version.clone(), commit: identity.commit.clone(), release: release.into() };
         std::fs::write(self.home.path(PIN), render_pin(&pin)).unwrap();
     }
 
@@ -201,7 +201,7 @@ fn check_reports_the_four_states() {
     // newer — 높은 판.
     let newer = identity("v99.0.0", '1');
     lab.publish_version(format!("{}\n", newer.version_line()).as_bytes());
-    ok_line(&lab.check(&["update", "--check"]), &format!("새 판 있음: {} → v99.0.0 (111111111111) — pm-update 로 받는다\n", me.short()));
+    ok_line(&lab.check(&["update", "--check"]), &format!("새 판 있음: {} → v99.0.0 (111111111111) — pm update 로 받는다\n", me.short()));
     lab.calls(1);
     ok_line(&lab.check(&["update", "--check", "--json"]), &json("newer", &url, &me, Some(&newer)));
     lab.calls(1);
@@ -215,7 +215,7 @@ fn check_reports_the_four_states() {
     // older
     let older = identity("v0.0.1", '2');
     lab.publish_version(format!("{}\n", older.version_line()).as_bytes());
-    ok_line(&lab.check(&["update", "--check"]), &format!("최신 릴리즈(v0.0.1 (222222222222))가 지금 판({})보다 낮다 — 내리려면 pm-update --to v0.0.1\n", me.short()));
+    ok_line(&lab.check(&["update", "--check"]), &format!("최신 릴리즈(v0.0.1 (222222222222))가 지금 판({})보다 낮다 — 내리려면 pm update --to v0.0.1\n", me.short()));
     lab.calls(1);
     ok_line(&lab.check(&["config", "update", "--check", "--json"]), &json("older", &url, &me, Some(&older)));
     lab.calls(1);
@@ -234,7 +234,7 @@ fn check_reports_the_four_states() {
     lab.pin(&me, "");
     ok_line(
         &lab.check(&["update", "--check"]),
-        &format!("받는 곳 없음(개발 판 고정): 지금 판 {} — 받는 곳은 pm-config upstream set <릴리즈 주소> 로 정한다\n", me.short()),
+        &format!("받는 곳 없음(개발 판): 지금 판 {} — 받는 곳은 pm config upstream set <릴리즈 주소> 로 정한다\n", me.short()),
     );
     lab.calls(0);
     ok_line(&lab.check(&["update", "--check", "--json"]), &json("no-release", "", &me, None));
@@ -305,17 +305,18 @@ fn check_failures_end_with_one() {
     std::fs::create_dir_all(&empty).unwrap();
     refused(&lab.check_on(&["update", "--check"], empty.as_os_str()), &format!("{head}curl 을 찾지 못했다)"));
 
-    // 판 고정 없음, 받는 곳 꼴 틀림, 판 다름 — 받지 않는다.
+    // 기록 없음, 받는 곳 꼴 틀림 — 받지 않는다. 기록의 판이 이 pm 과 달라도 확인은 그 기록의 받는 곳으로 한다(정체 비교 없음).
     let pin_shown = lab.home.path(PIN).display().to_string();
-    std::fs::write(lab.home.path(PIN), format!("version={}\ncommit={}\nrelease=http://example.invalid/r\nshipped=\n", me.version, me.commit)).unwrap();
-    refused(&lab.check(&["update", "--check", "--json"]), &format!("[중단] 판 고정 파일 꼴이 틀렸다: {pin_shown} (release 값 'http://example.invalid/r' 이 맞지 않는다)"));
+    std::fs::write(lab.home.path(PIN), format!("version={}\ncommit={}\nrelease=http://example.invalid/r\n", me.version, me.commit)).unwrap();
+    refused(&lab.check(&["update", "--check", "--json"]), &format!("[중단] 맞춘 판 기록의 꼴이 틀렸다: {pin_shown} (release 값 'http://example.invalid/r' 이 맞지 않는다)"));
     lab.calls(0);
     lab.pin(&identity("v0.0.1", 'a'), &url);
-    refused(&lab.check(&["update", "--check"]), &format!("[중단] 이 홈의 고정 판(v0.0.1 (aaaaaaaaaaaa))과 이 실행 파일({})이 다르다 — ", me.short()));
-    lab.calls(0);
+    let other = lab.check(&["update", "--check"]);
+    assert_eq!(other.code, 0, "{other:?}");
+    lab.calls(1);
     std::fs::remove_file(lab.home.path(PIN)).unwrap();
     lab.home.commit();
-    refused(&lab.check(&["config", "update", "--check"]), &format!("[중단] 판 고정 파일이 없다: {pin_shown} — "));
+    refused(&lab.check(&["config", "update", "--check"]), &format!("[중단] 맞춘 판 기록이 없다: {pin_shown}. "));
     lab.calls(0);
 
     // 인자 잘못은 2(받지 않는다).

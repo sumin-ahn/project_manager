@@ -16,7 +16,8 @@ pm board list
 ```
 
 - 엔진은 실행 파일 하나이고 출력을 UTF-8 로 쓰므로 Windows/CP949·PowerShell에서도 환경 변수가 필요 없다.
-- **PowerShell 5.x는 `&&` 체이닝 미지원**(ParseError)이다. `cd X && cmd` 금지; 도구 workdir 파라미터나 명령 분리로 실행한다. Windows 루트 facade는 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요).
+- **PowerShell 5.x는 `&&` 체이닝 미지원**(ParseError)이다. `cd X && cmd` 금지; 도구 workdir 파라미터나 명령 분리로 실행한다.
+- 훅이 `pm` 을 찾지 못한다는 오류를 내면 이 PC 에 pm 이 설치되지 않은 것이다. 릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 설치한 뒤 하네스 세션을 다시 연다(Windows 는 새 터미널에서 연다).
 
 ## 2. PM 부트스트랩 (세션 시작 시 순서)
 
@@ -138,7 +139,7 @@ pm update --from <upstream> --dry-run
 
 | 경로 / 구성요소 | 의미 |
 |---|---|
-| `.project_manager/bin/` | 엔진 실행 파일 `pm`(공유 엔진 · 0 수정) |
+| `.project_manager/engine.pin` | 이 프로젝트를 맞춘 pm 판 기록 (pm 이 쓴다 · 손으로 고치지 않는다) |
 | `.project_manager/wiki/` | 비-코드 산출물(작업/결정/사양/상태/domain 지식 레이어(§10)/pm_role·pm_state·pm_playbook/log/raw) |
 | PM-workflow 진입 | canonical 스킬 카드 = 모델 tool 진입점, 하네스 슬래시 팔레트 사본 = 사람 진입. 사본은 canonical 에서 기계 생성하며 두 진입점은 대체 관계가 아니다. |
 | 하네스 어댑터(하네스별 디렉토리) | subagent 정의 + 하네스별 실행 모델·위임 채널 |

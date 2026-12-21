@@ -1,5 +1,7 @@
-//! 실행 파일 `pm` 을 띄우는 시험 틀의 자식 환경 격리(R7-05) — 사용자 홈과 하네스 설정 폴더 변수가 시험 임시 폴더 아래이고, PATH 에서
-//! 찾히는 `claude`·`codex`·`opencode` 가 시험 임시 폴더 안의 가짜뿐임을 틀마다 본다. 하네스 설정 반영(설정 파일 편집과 한도 조회)이
+//! 실행 파일 `pm` 을 띄우는 시험 틀의 자식 환경 격리(R7-05, T-1181 AT-016) — 사용자 홈과 하네스 설정 폴더 변수가 시험 임시 폴더
+//! 아래이고, PATH 의 첫 폴더가 시험 임시 폴더 아래(시험 설치 폴더)이고, PATH 에서 찾히는 `claude`·`codex`·`opencode` 가 시험 임시 폴더
+//! 안의 가짜뿐임을 틀마다 본다. 첫 폴더가 밖이면 `pm` 의 PC 설치·갱신이 실제 `~/.local/bin`·`%LOCALAPPDATA%` 의 `pm` 을 판정하거나
+//! 가림으로 볼 수 있다. 하네스 설정 반영(설정 파일 편집과 한도 조회)이
 //! 명령에 붙으므로 틀이 사용자 PATH 의 실제 하네스를 띄우거나 사용자 홈의 하네스 설정을 읽고 쓰면 안 된다.
 //!
 //! 시험 폴더 안의 `pm` 띄우기는 모두 이 표의 틀을 거친다. 표 밖에서 `pm` 을 띄우는 새 틀은 `every_pm_launch_goes_through_a_listed_fixture`
@@ -22,14 +24,14 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 9] = [
+const LISTED_LAUNCHES: [(&str, &str); 10] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
     ("hook_git_e2e.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\"))"),
-    // 설치가 홈 `bin/` 에 둔 실행 파일과 바이트를 맞댄다 — 띄우지 않는다(R6-07, `engine_dist.rs`).
-    ("engine_dist.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
+    // 시험 설치본 — git 훅·완료 단계가 띄우고, 그 부모는 표의 틀로 뜬다(T-1181, `common/mod.rs`).
+    ("common/mod.rs", "std::fs::hard_link(env!(\"CARGO_BIN_EXE_pm\"), &install)"),
     // 홈 `bin/pm` 사본 — 출하 설정의 훅 명령 글이 띄운다(R7-09, `shipped_hook_commands.rs`).
     ("shipped_hook_commands.rs", "place_binary(&home, Path::new(env!(\"CARGO_BIN_EXE_pm\")));"),
     // node 시험에 경로로 넘긴다 — 플러그인이 임시 홈의 `bin/pm` 으로 두고 띄운다(R7-09, `opencode_plugin.rs`).
@@ -37,6 +39,8 @@ const LISTED_LAUNCHES: [(&str, &str); 9] = [
     // 가짜 관리자 바이트를 자산으로 올리고 판 폴더 `pm` 사본을 바이트로 맞댄다 — 띄우지 않는다(T-1159, `config_manager.rs`).
     ("config_manager.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm-fake-manager\"))"),
     ("config_manager.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
+    // PC 설치가 놓은 설치본과 바이트를 맞댄다 — 띄우지 않는다(T-1181, `pc_install.rs`).
+    ("pc_install.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
 ];
 
 /// 자식이 받는 환경 — 물려받는 틀은 이 프로세스 환경 위에 명령이 덮은 값, 비우는 틀은 명령이 준 값만.
@@ -70,6 +74,10 @@ fn violations(fixture: &str, root: &Path, pairs: &[(OsString, OsString)]) -> Vec
         }
     }
     let path = get("PATH").unwrap_or_default();
+    match std::env::split_paths(&path).next() {
+        Some(first) if first.starts_with(root) => {}
+        first => found.push(format!("{fixture}: PATH 첫 폴더 {first:?} 가 {} 아래가 아님", root.display())),
+    }
     for dir in std::env::split_paths(&path) {
         if holds_harness(&dir) && !dir.starts_with(root) {
             found.push(format!("{fixture}: PATH 의 {} 에 실제 하네스가 있음", dir.display()));
@@ -133,6 +141,10 @@ fn unisolated_environment_is_caught() {
     let found = violations("outside", &tmp.0, &outside);
     std::fs::remove_dir_all(&fake_dir).unwrap();
     assert!(found.iter().any(|line| line.contains("실제 하네스가 있음")), "{found:?}");
+    assert!(found.iter().any(|line| line.starts_with("outside: PATH 첫 폴더 ")), "{found:?}");
+    // 첫 폴더만 시험 뿌리 안이면 그 판정은 없다(대조군).
+    let inside = vec![(OsString::from("PATH"), common::isolated_path(&tmp.0))];
+    assert!(!violations("inside", &tmp.0, &inside).iter().any(|line| line.contains("PATH 첫 폴더")));
 }
 
 /// 시험 폴더의 `pm` 띄우기가 모두 표의 틀을 거친다(새 틀은 표에 더해야 이 시험이 통과한다).

@@ -24,6 +24,9 @@ use pm_pycompat::pyyaml::{safe_load, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("fixtures/lint_rules_cases.hex");
+/// Rust 판에서 지운 권고 종류 — 어댑터 어긋남(`adapter-drift`)은 맞춘 판 기록에 `shipped=` 가 없어져 지웠다(T-1181 PM-2). Python 자료의
+/// `advisory_kinds` 묶음에서만 뺀다.
+const REMOVED_ADVISORY_KINDS: [&str; 1] = ["adapter-drift"];
 const AREAS_REL: &str = ".project_manager/areas.md";
 /// 생성기의 고정 스킬 카드 이름.
 const SKILLS: [&str; 8] = ["pm-adr", "pm-bootstrap", "pm-cluster-claim", "pm-handoff", "spike-new", "pm", "pm-x", "pm x"];
@@ -287,7 +290,12 @@ fn lint_rules_match_python() {
     for line in FIXTURE.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
         assert_eq!(parts.len(), 3, "자료 줄 꼴: {line}");
-        let (group, input, want) = (parts[0], loads(&unhex(parts[1])).unwrap(), loads(&unhex(parts[2])).unwrap());
+        let (group, input, mut want) = (parts[0], loads(&unhex(parts[1])).unwrap(), loads(&unhex(parts[2])).unwrap());
+        if group == "advisory_kinds" {
+            if let JValue::Arr(kinds) = &mut want {
+                kinds.retain(|kind| !kind.as_str().is_some_and(|kind| REMOVED_ADVISORY_KINDS.contains(&kind)));
+            }
+        }
         assert!(GROUPS.contains(&group), "모르는 묶음: {group}");
         *counts.entry(group.to_string()).or_default() += 1;
         let got = rust_result(group, &input);

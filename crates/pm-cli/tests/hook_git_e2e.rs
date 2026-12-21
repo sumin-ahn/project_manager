@@ -1,4 +1,5 @@
-//! 끝까지 시험(R7-06 설계 15.1절 e2e): 빌드된 `pm` 을 임시 홈의 `.project_manager/bin/pm` 으로 두고, 실제 `git push`·`git commit` 이
+//! 끝까지 시험(R7-06 설계 15.1절 e2e, T-1181 AT-017): 빌드된 `pm` 을 시험 설치본(격리 사용자 홈 아래 설치 폴더, `common::Tmp` 가 둔다)으로
+//! 두고 홈에는 실행 파일을 두지 않은 채, 실제 `git push`·`git commit` 이
 //! 짧은 훅 파일을 거쳐 막히고 통과하는지와 서버 ref 가 바뀌지 않는지를 본다. 원격은 임시 폴더의 bare 저장소뿐이고 git 설정은 임시
 //! 폴더 안 파일만 읽는다. 허용·우회 변수는 이 시험이 띄운 git 프로세스의 환경에만 준다.
 
@@ -24,7 +25,7 @@ fn real_git(home: &SlotHome, cwd: &Path, args: &[&str], env: &[(&str, &str)]) ->
     }
 }
 
-/// 끝까지 시험 홈 — 등록 저장소 `code`, 슬롯 `work/code_1`(bare 의 linked worktree), 홈 표지, `bin/pm`, 서버 bare `server.git`.
+/// 끝까지 시험 홈 — 등록 저장소 `code`, 슬롯 `work/code_1`(bare 의 linked worktree), 홈 표지, 서버 bare `server.git`.
 struct E2e {
     s: SlotHome,
     slot: PathBuf,
@@ -38,9 +39,6 @@ impl E2e {
 
     fn at(s: SlotHome) -> E2e {
         std::fs::write(s.home.join(".project_manager/install.json"), "{}").unwrap();
-        let bin = s.home.join(".project_manager/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        common::fake_exec::copy_executable(Path::new(env!("CARGO_BIN_EXE_pm")), &bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX)));
         s.registered("code");
         s.ok(&["config", "worktree", "add", "code", "--user-ack", "code"]);
         let server = s.tmp.0.join("server.git");
@@ -224,7 +222,10 @@ fn release_push_follows_the_live_test_record() {
 #[test]
 fn missing_pm_blocks_every_push_and_commit() {
     let e = E2e::new("e2e-nopm");
-    std::fs::remove_file(e.s.home.join(format!(".project_manager/bin/pm{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    let hook = std::fs::read_to_string(e.s.home.join(".project_manager/.local/repo-hooks/code/pre-push")).unwrap();
+    assert!(hook.contains(&common::isolated_install(&e.s.tmp.0).display().to_string()) && !hook.contains(".project_manager/bin"), "{hook}");
+    assert!(!e.s.home.join(".project_manager/bin").exists());
+    std::fs::remove_file(common::isolated_install(&e.s.tmp.0)).unwrap();
     let run = e.push(&["HEAD:refs/heads/feat"], &[]);
     assert_ne!(run.code, 0, "{run:?}");
     assert_eq!(e.server_ref("feat"), None);
@@ -254,11 +255,8 @@ fn quoted_home_path_still_reaches_pm() {
 fn embedded_home_is_verified_with_its_own_row() {
     let s = SlotHome::new("e2e-home", Layout::A);
     let home = s.home.clone();
-    std::fs::write(home.join(".gitignore"), "/work/\n/.repos/\n/.project_manager/.local/\n/.project_manager/bin/\n").unwrap();
+    std::fs::write(home.join(".gitignore"), "/work/\n/.repos/\n/.project_manager/.local/\n").unwrap();
     std::fs::write(home.join(".project_manager/install.json"), "{}").unwrap();
-    let bin = home.join(".project_manager/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    common::fake_exec::copy_executable(Path::new(env!("CARGO_BIN_EXE_pm")), &bin.join(format!("pm{}", std::env::consts::EXE_SUFFIX)));
     s.git(&home, &["init", "-q"]);
     s.git(&home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     s.ok(&["board", "init"]);

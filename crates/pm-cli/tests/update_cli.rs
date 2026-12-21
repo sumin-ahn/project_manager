@@ -22,11 +22,11 @@ fn update_fills_refuses_and_follows_conf() {
             assert_eq!((run.code, run.out.as_str()), (2, ""), "{prefix:?} {bad:?}");
         }
     }
-    // `--changes` 는 `--dry-run` 과 함께여도 차이만 낸다(R6-07: 머리 줄 앞에 릴리즈 안내 줄, 시험 홈은 개발 판 고정).
+    // `--changes` 는 `--dry-run` 과 함께여도 차이만 낸다(R6-07: 머리 줄 앞에 릴리즈 안내 줄, 시험 홈은 개발 판).
     let changes = home.pm(&["update", "--changes", "--dry-run"]);
     assert_eq!(changes.code, 0, "{}", changes.err);
     let count = changes.out.lines().filter(|line| line.starts_with("  [")).count();
-    let head = format!("릴리즈 안내: (받을 곳 없음 — 개발 판 고정)\n출하본 차이(홈 ↔ 이 실행 파일의 출하본): {count}개\n  [");
+    let head = format!("릴리즈 안내: (받을 곳 없음 — 개발 판)\n출하본 차이(홈 ↔ 이 실행 파일의 출하본): {count}개\n  [");
     assert!(count > 0 && changes.out.starts_with(&head), "{}", changes.out);
     assert!(changes.out.contains(&format!("  [update] {MANIFEST}\n")), "{}", changes.out);
 
@@ -37,7 +37,8 @@ fn update_fills_refuses_and_follows_conf() {
     assert!(first.out.contains(&format!("  [render] {}\n", CARD)) && first.out.contains(&format!("  [new] {}\n", ROLE)), "{}", first.out);
     home.commit();
     let second = home.pm(&["config", "update", "--finish"]);
-    assert_eq!((second.code, second.out.as_str(), second.err.as_str()), (0, "최신 — 변경 없음.\n", CLAUDE_NOT_ON_PATH));
+    let unchanged = format!("{}최신 — 변경 없음.\n", home.install_lines(&["update", "--finish"]));
+    assert_eq!((second.code, second.out.as_str(), second.err.as_str()), (0, unchanged.as_str(), CLAUDE_NOT_ON_PATH));
 
     // 두 자리가 같은 결과: 같은 준비의 두 홈.
     let other = UpdateHome::new("update-cli-config", CONF);
@@ -48,7 +49,9 @@ fn update_fills_refuses_and_follows_conf() {
     }
     let root_run = home.pm(&["update", "--finish"]);
     let config_run = other.pm(&["config", "update", "--finish"]);
-    assert_eq!((root_run.code, root_run.out.clone(), root_run.err.clone()), (config_run.code, config_run.out, config_run.err));
+    // 설치본 판정 줄의 시험 폴더 경로만 홈마다 다르다.
+    let config_out = config_run.out.replace(&other.tmp.0.display().to_string(), &home.tmp.0.display().to_string());
+    assert_eq!((root_run.code, root_run.out.clone(), root_run.err.clone()), (config_run.code, config_out, config_run.err));
     assert!(root_run.out.contains(&format!("  백업: {ROLE} → .pm_import_backups/")), "{}", root_run.out);
     // 압축 한도 기록(R7-05)의 `applied_at` 은 실행한 초라 두 홈이 다를 수 있다 — 그 파일은 있음만 보고 나머지 트리를 맞댄다.
     let record = ".project_manager/.local/ctx-budget.json";
@@ -99,5 +102,5 @@ fn update_fills_refuses_and_follows_conf() {
     home.refused(&["update", "--finish"], "[중단] PM 홈이 git 저장소가 아닙니다: ");
     std::fs::rename(home.tmp.0.join("moved.git"), &dot_git).unwrap();
     let healed = home.pm(&["update", "--finish"]);
-    assert_eq!((healed.code, healed.out.as_str()), (0, "최신 — 변경 없음.\n"), "{}", healed.err);
+    assert_eq!((healed.code, healed.out.as_str()), (0, unchanged.as_str()), "{}", healed.err);
 }

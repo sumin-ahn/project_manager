@@ -102,6 +102,12 @@ impl Mirror {
         self.publish_with_sums(version, assets, &sums);
     }
 
+    /// 최신 자리에 자산과 `SHA256SUMS`, 그 정체의 `VERSION`(`pm update` 는 최신의 정체를 `VERSION` 으로 먼저 정한다).
+    pub fn publish_latest(&self, identity: &EngineIdentity, assets: &[(&str, &[u8])]) {
+        self.publish(None, assets);
+        std::fs::write(self.folder(None).join(pm_core::release_rules::VERSION_NAME), format!("{}\n", identity.version_line())).unwrap();
+    }
+
     pub fn publish_with_sums(&self, version: Option<&str>, assets: &[(&str, &[u8])], sums: &str) {
         let folder = self.folder(version);
         let _ = std::fs::remove_dir_all(&folder);
@@ -134,8 +140,10 @@ pub fn curl_wrapper(dir: &Path, log: &Path, pause: bool) {
     crate::common::fake_exec::write_executable(&dir.join("curl"), body);
 }
 
-/// 앞에 `first` 를 둔 PATH 글 — 나머지는 실제 하네스가 든 폴더를 뺀 이 프로세스 PATH 다(R7-05 뒤 설치·갱신이 하네스 설정 반영의 조회로
-/// PATH 의 하네스를 띄운다).
+/// 시험 설치 폴더와 `first` 를 앞에 둔 PATH 글 — 나머지는 실제 하네스가 든 폴더를 뺀 이 프로세스 PATH 다(R7-05 뒤 설치·갱신이 하네스
+/// 설정 반영의 조회로 PATH 의 하네스를 띄운다). 시험 설치 폴더는 `first` 가 든 시험 뿌리(격리 사용자 홈을 가진 위 폴더)의 것이다.
 pub fn path_with(first: &Path) -> OsString {
-    std::env::join_paths(std::iter::once(first.to_path_buf()).chain(crate::common::harness_free_path())).unwrap()
+    let root = first.ancestors().find(|dir| dir.join(crate::common::ISOLATED_USER_HOME).is_dir()).expect("시험 뿌리 아래 폴더다");
+    let head = [crate::common::isolated_install_dir(root), first.to_path_buf()];
+    std::env::join_paths(head.into_iter().chain(crate::common::harness_free_path())).unwrap()
 }
