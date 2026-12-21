@@ -1,4 +1,6 @@
-//! `pm import (--new <대상> | --into <대상>) [...]` 의 인자 정의 (Python `cli/import_cmd.main` 의 argparse, `cli/import_args`, R6-05 설계 표 4.1).
+//! `pm import [--dry-run]`, `pm import (--new <대상> | --into <대상>) [...]` 의 인자 정의 (Python `cli/import_cmd.main` 의 argparse,
+//! `cli/import_args`, R6-05 설계 표 4.1, T-1181 S5절). 대상이 없으면 이 PC 에 pm 을 설치만 하고, 대상 없이 받는 인자는 `--dry-run`
+//! 하나다(그 밖은 clap 해석 오류 2, 기본값이 있는 `--weight`·`--fill` 은 손으로 준 때만).
 //!
 //! `--from` 은 없다(사용자 결정 U1 권고안 A 가정: 출하 파일은 실행 파일 안이다). 하네스 선택의 꼴 오류(빈 항목·모르는 이름)와 `--weight`·
 //! `--fill`·`--fill-harness` 의 값 밖은 clap 값 오류(종료 코드 2)다. 뿌리 `--home` 은 받고 쓰지 않는다(홈 찾기 전에 갈린다).
@@ -35,7 +37,8 @@ pub enum ImportTarget {
 /// 해석한 인자.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportArgs {
-    pub target: ImportTarget,
+    /// 대상 — 없으면 PC 설치만.
+    pub target: Option<ImportTarget>,
     pub harness: Option<Vec<&'static str>>,
     pub weight: Weight,
     pub name: Option<String>,
@@ -49,13 +52,7 @@ pub struct ImportArgs {
 
 impl ImportArgs {
     pub fn is_new(&self) -> bool {
-        matches!(self.target, ImportTarget::New(_))
-    }
-
-    pub fn target_path(&self) -> &PathBuf {
-        match &self.target {
-            ImportTarget::New(path) | ImportTarget::Into(path) => path,
-        }
+        matches!(self.target, Some(ImportTarget::New(_)))
     }
 }
 
@@ -96,21 +93,24 @@ fn value(id: &'static str, long: &'static str, value_name: &'static str) -> Arg 
     Arg::new(id).long(long).value_name(value_name)
 }
 
+/// 대상 그룹 이름 — 대상에 딸린 인자가 요구한다.
+const TARGET_GROUP: &str = "target";
+
 /// `import` 정의.
 pub(crate) fn import_command() -> Command {
     Command::new(IMPORT_COMMAND)
         .arg(value(NEW, "new", "PATH").value_parser(value_parser!(PathBuf)))
         .arg(value(INTO, "into", "PATH").value_parser(value_parser!(PathBuf)))
-        .group(ArgGroup::new("target").args([NEW, INTO]).required(true).multiple(false))
-        .arg(value(HARNESS, "harness", "HARNESS[,HARNESS...]|all").value_parser(QuietParser(harness_value)))
-        .arg(value(WEIGHT, "weight", "WEIGHT").value_parser(WEIGHT_CHOICES).default_value(WEIGHT_CHOICES[0]))
-        .arg(value(NAME, "name", "NAME"))
-        .arg(value(FILL, "fill", "FILL").value_parser(FILL_CHOICES).default_value(FillMode::Manual.name()))
-        .arg(value(FILL_HARNESS, "fill-harness", "FILL_HARNESS").value_parser(REGISTERED_HARNESSES))
-        .arg(value(OPENCODE_MODEL, "opencode-model", "PROVIDER/MODEL"))
+        .group(ArgGroup::new(TARGET_GROUP).args([NEW, INTO]).multiple(false))
+        .arg(value(HARNESS, "harness", "HARNESS[,HARNESS...]|all").value_parser(QuietParser(harness_value)).requires(TARGET_GROUP))
+        .arg(value(WEIGHT, "weight", "WEIGHT").value_parser(WEIGHT_CHOICES).default_value(WEIGHT_CHOICES[0]).requires(TARGET_GROUP))
+        .arg(value(NAME, "name", "NAME").requires(TARGET_GROUP))
+        .arg(value(FILL, "fill", "FILL").value_parser(FILL_CHOICES).default_value(FillMode::Manual.name()).requires(TARGET_GROUP))
+        .arg(value(FILL_HARNESS, "fill-harness", "FILL_HARNESS").value_parser(REGISTERED_HARNESSES).requires(TARGET_GROUP))
+        .arg(value(OPENCODE_MODEL, "opencode-model", "PROVIDER/MODEL").requires(TARGET_GROUP))
         .arg(Arg::new(DRY_RUN).long("dry-run").action(ArgAction::SetTrue))
-        .arg(Arg::new(BOARD_SUBMODULE).long("board-submodule").action(ArgAction::SetTrue))
-        .arg(value(BOARD_REMOTE, "board-remote", "URL"))
+        .arg(Arg::new(BOARD_SUBMODULE).long("board-submodule").action(ArgAction::SetTrue).requires(TARGET_GROUP))
+        .arg(value(BOARD_REMOTE, "board-remote", "URL").requires(TARGET_GROUP))
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -123,12 +123,12 @@ fn static_choice(matches: &ArgMatches, id: &str, choices: &[&'static str]) -> Op
     choices.iter().copied().find(|choice| choice == chosen)
 }
 
-/// 해석 — 대상은 clap 그룹이 둘 중 하나를 보장한다.
+/// 해석 — 대상은 clap 그룹이 많아야 하나를 보장한다.
 pub(crate) fn parse_import(matches: &ArgMatches) -> ImportArgs {
     let target = match (matches.get_one::<PathBuf>(NEW), matches.get_one::<PathBuf>(INTO)) {
-        (Some(path), _) => ImportTarget::New(path.clone()),
-        (None, Some(path)) => ImportTarget::Into(path.clone()),
-        (None, None) => unreachable!("clap 그룹이 대상 하나를 요구한다"),
+        (Some(path), _) => Some(ImportTarget::New(path.clone())),
+        (None, Some(path)) => Some(ImportTarget::Into(path.clone())),
+        (None, None) => None,
     };
     let weight = if static_choice(matches, WEIGHT, &WEIGHT_CHOICES) == Some("lite") { Weight::Lite } else { Weight::Full };
     let fill = if static_choice(matches, FILL, &FILL_CHOICES) == Some(FillMode::Auto.name()) { FillMode::Auto } else { FillMode::Manual };
@@ -163,13 +163,17 @@ mod tests {
         }
     }
 
-    /// 대상은 둘 중 하나가 필수, `--from` 은 없는 인자, 하네스 선택은 등록 차례·겹침 없음이고 빈 항목·모르는 이름은 2, 기본값은
+    /// AT-009: 대상 없음과 대상 없는 `--dry-run` 은 받고(PC 설치만), 대상 없이 대상에 딸린 인자는 2. 대상은 많아야 하나, `--from` 은 없는 인자, 하네스 선택은 등록 차례·겹침 없음이고 빈 항목·모르는 이름은 2, 기본값은
     /// full·manual(Python `test_harness_combination_is_order_independent_and_duplicate_safe`,
     /// `test_unknown_or_empty_harness_selection_fails_loud`, `test_fill_harness_help_lists_and_import_default_are_registry_derived`).
     #[test]
     fn import_arguments_and_their_errors() {
         let parsed = import(&["--new", "x", "--harness", "codex,claude,codex"]).unwrap();
-        assert_eq!(parsed.target, ImportTarget::New(PathBuf::from("x")));
+        assert_eq!(parsed.target, Some(ImportTarget::New(PathBuf::from("x"))));
+        let bare = import(&[]).unwrap();
+        assert_eq!((bare.target, bare.dry_run), (None, false));
+        assert_eq!(import(&["--dry-run"]).unwrap().target, None);
+        assert!(import(&["--dry-run"]).unwrap().dry_run);
         assert_eq!(parsed.harness, Some(vec!["claude", "codex"]));
         assert_eq!((parsed.weight, parsed.fill, parsed.fill_harness, parsed.dry_run), (Weight::Full, FillMode::Manual, None, false));
         assert_eq!(import(&["--into", "y", "--harness", "all"]).unwrap().harness, Some(REGISTERED_HARNESSES.to_vec()));
@@ -182,7 +186,15 @@ mod tests {
         assert_eq!((full.opencode_model.as_deref(), full.name.as_deref()), (Some("o/m"), Some("N")));
         assert!(import(&["--new", "x", "--board-submodule", "--board-remote", "r"]).unwrap().board_submodule);
         for bad in [
-            &[][..],
+            &["--harness", "claude"][..],
+            &["--name", "N"],
+            &["--weight", "full"],
+            &["--fill", "manual"],
+            &["--fill-harness", "claude"],
+            &["--opencode-model", "o/m"],
+            &["--board-submodule"],
+            &["--board-remote", "r"],
+            &["--dry-run", "--harness", "claude"],
             &["--new", "x", "--into", "y"],
             &["--new", "x", "--from", "s"],
             &["--new", "x", "--harness", "claude,,codex"],

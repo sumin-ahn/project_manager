@@ -77,7 +77,7 @@ impl Lab {
     /// 판 고정의 받는 곳(`release=`)을 바꾼다.
     fn set_release(&self, release: &str) {
         let identity = pm_cli::engine_identity();
-        let pin = EnginePin { version: identity.version, commit: identity.commit.clone(), release: release.to_string(), shipped: identity.commit };
+        let pin = EnginePin { version: identity.version, commit: identity.commit.clone(), release: release.to_string() };
         std::fs::write(self.home.path(PIN), render_pin(&pin)).unwrap();
     }
 

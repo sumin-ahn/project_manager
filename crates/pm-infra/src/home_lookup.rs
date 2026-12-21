@@ -9,10 +9,22 @@ pub(crate) const PM_DIR: &str = ".project_manager";
 /// 홈 표지. 라이브 시험 기록 자리 판정(`regression_store`)도 보호 훅 폴더 꼴의 뿌리를 이 표지로 확인한다.
 pub(crate) const HOME_MARKER: &str = "install.json";
 
-/// 홈 뿌리를 정한다. `cwd` 는 절대 경로(물리 경로)다.
+/// 홈 뿌리를 정한다. `cwd` 는 절대 경로(물리 경로)다. 찾지 못하면 거절.
 pub fn locate_root(cwd: &Path, home_arg: Option<&Path>) -> Result<PathBuf, PmError> {
+    match find_root(cwd, home_arg)? {
+        Some(root) => Ok(root),
+        None => Err(PmError::Reject(format!(
+            "[중단] PM 홈을 찾지 못했다: {} 에서 위로 .project_manager/install.json 이 없다. --home 으로 지정하라",
+            display(cwd)
+        ))),
+    }
+}
+
+/// 홈 뿌리 찾기 — `--home` 이 있으면 `locate_root` 와 같고(아니면 거절), 없으면 위로 찾기 결과(없으면 None). 프로젝트 밖에서도 도는
+/// `pm update` 가 쓴다.
+pub fn find_root(cwd: &Path, home_arg: Option<&Path>) -> Result<Option<PathBuf>, PmError> {
     match home_arg {
-        Some(given) => given_root(cwd, given),
+        Some(given) => given_root(cwd, given).map(Some),
         None => search_upward(cwd),
     }
 }
@@ -28,16 +40,13 @@ fn given_root(cwd: &Path, given: &Path) -> Result<PathBuf, PmError> {
     )))
 }
 
-fn search_upward(cwd: &Path) -> Result<PathBuf, PmError> {
+fn search_upward(cwd: &Path) -> Result<Option<PathBuf>, PmError> {
     for folder in cwd.ancestors() {
         if is_file(&folder.join(PM_DIR).join(HOME_MARKER)).map_err(EngineError::from)? {
-            return Ok(resolve_lenient(folder)?);
+            return Ok(Some(resolve_lenient(folder)?));
         }
     }
-    Err(PmError::Reject(format!(
-        "[중단] PM 홈을 찾지 못했다: {} 에서 위로 .project_manager/install.json 이 없다. --home 으로 지정하라",
-        display(cwd)
-    )))
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -90,6 +99,30 @@ mod tests {
         fs::create_dir_all(&slot_inside).unwrap();
         assert_eq!(locate_root(&slot_inside, None).unwrap(), home);
         assert_eq!(locate_root(&home.join("work").join("x_1"), None).unwrap(), home);
+    }
+
+    /// 홈 밖에서 `find_root` 는 None, `locate_root` 는 거절. `--home` 이 홈이 아니면 둘 다 거절. 홈 밖 자리는 OS 임시 폴더 아래다(작업공간
+    /// `target` 은 그 위 폴더가 PM 홈일 수 있다).
+    #[test]
+    fn find_root_outside_a_home_is_none() {
+        struct Outside(std::path::PathBuf);
+        impl Drop for Outside {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let place = Outside(std::env::temp_dir().join(format!("pm-home-lookup-{}-{}", std::process::id(), crate::random::uuid4_hex().unwrap())));
+        let outside = resolve_lenient(&{
+            fs::create_dir_all(&place.0).unwrap();
+            place.0.clone()
+        })
+        .unwrap();
+        let dir = TempDir::new();
+        assert_eq!(find_root(&outside, None).unwrap(), None);
+        assert!(matches!(locate_root(&outside, None), Err(PmError::Reject(text)) if text.starts_with("[중단] PM 홈을 찾지 못했다: ")));
+        assert!(matches!(find_root(&outside, Some(Path::new("nope"))), Err(PmError::Reject(text)) if text.starts_with("[중단] PM 홈이 아니다: ")));
+        let home = home_with_marker(dir.path());
+        assert_eq!(find_root(&home, None).unwrap(), Some(home));
     }
 
     #[test]

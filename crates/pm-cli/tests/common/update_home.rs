@@ -78,8 +78,6 @@ impl UpdateHome {
         write(&rel_path(&home, ".project_manager/local.conf"), conf.as_bytes());
         write(&home.join(".gitignore"), b"/.project_manager/.local/\n/.project_manager/install.json\n");
         crate::common::write_engine_pin(&home);
-        // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
-        write(&rel_path(&home, pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT)), b"binary");
         git(&tmp, &home, &["init", "-q"]);
         git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let made = UpdateHome { tmp, home };
@@ -97,6 +95,16 @@ impl UpdateHome {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
         cmd.arg("--home").arg(&self.home).args(args).current_dir(&self.home);
         cmd
+    }
+
+    /// `args` 가 설치본을 판정하는 `pm update` 꼴이면 그 줄(`--check`·`--changes` 는 판정하지 않는다).
+    pub fn install_lines(&self, args: &[&str]) -> String {
+        let update = args.first() == Some(&"update") || args.starts_with(&["config", "update"]);
+        match (update && !args.contains(&"--check") && !args.contains(&"--changes"), args.contains(&"--dry-run")) {
+            (false, _) => String::new(),
+            (true, false) => crate::common::kept_install_line(&self.tmp.0),
+            (true, true) => crate::common::dry_kept_install_line(&self.tmp.0),
+        }
     }
 
     pub fn pm(&self, args: &[&str]) -> Run {
@@ -141,11 +149,11 @@ impl UpdateHome {
         found
     }
 
-    /// 막는 조건 — 1, 표준 출력 없음, 표준 오류가 `head` 로 시작, 홈 트리 바이트 그대로.
+    /// 막는 조건 — 1, 표준 출력 없음(`pm update` 는 설치본 판정 줄만), 표준 오류가 `head` 로 시작, 홈 트리 바이트 그대로.
     pub fn refused(&self, args: &[&str], head: &str) {
         let before = self.snapshot();
         let run = self.pm(args);
-        assert_eq!((run.code, run.out.as_str()), (1, ""), "{args:?} {}", run.err);
+        assert_eq!((run.code, run.out.as_str()), (1, self.install_lines(args).as_str()), "{args:?} {}", run.err);
         assert!(run.err.starts_with(head), "{args:?}: {}", run.err);
         assert_eq!(self.snapshot(), before, "{args:?}: 막는 조건에서 홈을 바꿨다");
     }

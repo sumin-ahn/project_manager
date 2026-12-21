@@ -25,7 +25,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::ctx_hooks::{claim_notice, NoticeClaim};
 use pm_infra::delegate_channel_hook::{decide_agent_input, hook_cwd_is_absolute};
 use pm_infra::env::Env;
-use pm_infra::engine_pin_store::hook_pin_warning;
+use pm_infra::engine_pin_store::hook_record_warning;
 use pm_infra::exit_report::{catch_guarded, PanicText};
 use pm_infra::fs::FsError;
 use pm_infra::git::{CachingGit, RealGit};
@@ -150,7 +150,7 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
                 let payload = read_claude_payload(&read_stdin()?)?;
                 out.machine_text(&with_ctx(home, cwd, env, out, clock, |ctx| {
                     let line = claude_statusline(ctx, &payload)?;
-                    Ok(match hook_pin_warning(&ctx.home.root, &crate::engine_identity())? {
+                    Ok(match hook_record_warning(&ctx.home.root, &crate::engine_identity())? {
                         Some(_) => statusline_with_notice(&line, PIN_DRIFT_STATUSLINE),
                         None => line,
                     })
@@ -182,10 +182,10 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
     }
 }
 
-/// 판이 어긋난 홈(판 다름·없음·꼴 틀림)의 경고를 이 세션에서 처음 낼 때만 돌려준다(판이 같거나 이미 냈으면 None, 1회 기록을 쓸 수
-/// 없으면 낸다). 판 고정 읽기의 OS 오류는 그 진입의 실패 경계로 올린다(T-1162).
+/// 맞춘 판 기록이 새 판·없음·깨짐인 홈의 경고를 이 세션에서 처음 낼 때만 돌려준다(같음·옛 판이거나 이미 냈으면 None, 1회 기록을
+/// 쓸 수 없으면 낸다). 기록 읽기의 OS 오류는 그 진입의 실패 경계로 올린다(T-1162).
 fn pin_warning_once(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmError> {
-    let Some(warning) = hook_pin_warning(&ctx.home.root, &crate::engine_identity())? else { return Ok(None) };
+    let Some(warning) = hook_record_warning(&ctx.home.root, &crate::engine_identity())? else { return Ok(None) };
     Ok((claim_notice(&ctx.home, hook_session(payload), &warning) != NoticeClaim::Seen).then_some(warning))
 }
 

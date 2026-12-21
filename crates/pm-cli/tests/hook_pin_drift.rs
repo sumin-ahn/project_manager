@@ -1,7 +1,8 @@
-//! 판이 어긋난 홈의 훅 진입(T-1162) — 홈의 판 고정이 실행 파일 정체와 다르거나, 없거나, 꼴이 틀려도 훅 진입은 멈추지 않고 평소 판정을
-//! 돌린다(사용자 결정 2026-12-16, PM 확인 T2-1). 경고는 보이는 통로에만 낸다: Claude `git-check` 응답의 `systemMessage`(세션 1회),
-//! 상태줄 꼬리(매번), Codex `UserPromptSubmit`·`PreToolUse` 응답(세션 1회), OpenCode `board hook-tool` 의 표준 오류(세션 1회), git 훅의
-//! 표준 오류(매번). 사람이 부르는 명령은 지금처럼 `[중단]` 과 1 이다.
+//! 맞춘 판 기록이 이 pm 과 다른 홈의 훅 진입(T-1162, T-1181 AT-014) — 기록이 새 판이거나, 없거나, 꼴이 틀려도 훅 진입은 멈추지 않고
+//! 평소 판정을 돌린다(사용자 결정 2026-12-16, PM 확인 T2-1). 경고는 보이는 통로에만 낸다: Claude `git-check` 응답의 `systemMessage`(세션
+//! 1회), 상태줄 꼬리(매번), Codex `UserPromptSubmit`·`PreToolUse` 응답(세션 1회), OpenCode `board hook-tool` 의 표준 오류(세션 1회), git
+//! 훅의 표준 오류(매번). 사람이 부르는 명령은 `[중단]` 과 1 이다. 기록이 옛 판이면 훅은 경고도 맞추기도 하지 않는다(다음 사람 명령이
+//! 맞춘다).
 //!
 //! 같은 홈에서 판이 맞을 때(세션 A)와 어긋났을 때(세션 B)를 견준다. 경고를 뺀 출력은 같아야 한다. 하네스는 띄우지 않는다(PATH 는
 //! 실제 하네스 폴더를 뺀 것).
@@ -11,16 +12,19 @@ use crate::common;
 use common::verify_home::{Fake, VerifyHome};
 use common::{hermetic, Run};
 use pm_core::hook_rules::{statusline_with_notice, PIN_DRIFT_STATUSLINE};
-use pm_infra::engine_pin_store::hook_pin_warning;
+use pm_infra::engine_pin_store::hook_record_warning;
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-/// 판 고정을 어긋나게 하는 셋.
+/// 기록을 이 pm 과 다르게 하는 넷.
 #[derive(Clone, Copy, Debug)]
 enum Drift {
-    Different,
+    /// 판이 같고 커밋만 다르다(옛 판).
+    Behind,
+    /// 주 번호가 하나 높다(새 판).
+    Ahead,
     Missing,
     Malformed,
 }
@@ -74,14 +78,16 @@ fn pin_path(v: &VerifyHome) -> std::path::PathBuf {
     v.home.root.join(".project_manager").join("engine.pin")
 }
 
-/// 판 고정을 `drift` 대로 바꾼다.
+/// 기록을 `drift` 대로 바꾼다.
 fn drift_pin(v: &VerifyHome, drift: Drift) {
     let path = pin_path(v);
     let pinned = std::fs::read_to_string(&path).unwrap();
+    let running = pm_cli::engine_identity();
     match drift {
-        Drift::Different => {
-            let commit = pm_cli::engine_identity().commit;
-            std::fs::write(&path, pinned.replace(&format!("commit={commit}"), &format!("commit={}", "e".repeat(40)))).unwrap();
+        Drift::Behind => std::fs::write(&path, pinned.replace(&format!("commit={}", running.commit), &format!("commit={}", "e".repeat(40)))).unwrap(),
+        Drift::Ahead => {
+            let major: u64 = running.version.trim_start_matches('v').split('.').next().unwrap().parse().unwrap();
+            std::fs::write(&path, pinned.replace(&format!("version={}", running.version), &format!("version=v{}.0.0", major + 1))).unwrap();
         }
         Drift::Missing => std::fs::remove_file(&path).unwrap(),
         Drift::Malformed => std::fs::write(&path, format!("{pinned}extra=1\n")).unwrap(),
@@ -166,9 +172,21 @@ fn check_guards(v: &VerifyHome, base: &Baseline, warning: &str, session: &str) {
     }
 }
 
+/// 옛 판 기록 홈: 훅 출력은 기준과 바이트가 같고(경고 없음) 기록과 홈 파일을 바꾸지 않는다.
+fn check_behind(v: &VerifyHome, base: &Baseline) {
+    let root = v.home.root.clone();
+    let pinned = std::fs::read(pin_path(v)).unwrap();
+    let same = |run: Run, expected: &Run| assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (expected.code, expected.out.as_str(), expected.err.as_str()));
+    same(pm(v, &root, &["hook", "claude", "git-check"], &prompt(v, "B")), &base.claude_prompt);
+    same(pm(v, &root, &["hook", "claude", "statusline"], statusline()), &base.statusline);
+    same(pm(v, &root, &["board", "hook-tool", "--session", "B-tool"], &hook_tool(v)), &base.hook_tool);
+    same(pm(v, &v.slot, &["hook", "git", "pre-commit", "--repo", "app"], b""), &base.pre_commit);
+    assert_eq!(std::fs::read(pin_path(v)).unwrap(), pinned, "훅은 맞추지 않는다");
+}
+
 #[test]
 fn hooks_warn_and_keep_judging_when_the_pin_drifts() {
-    for drift in [Drift::Different, Drift::Missing, Drift::Malformed] {
+    for drift in [Drift::Behind, Drift::Ahead, Drift::Missing, Drift::Malformed] {
         let v = VerifyHome::new(&format!("pin-drift-{drift:?}").to_lowercase(), Fake::Pass);
         let root = v.home.root.clone();
         let base = baseline(&v);
@@ -176,10 +194,15 @@ fn hooks_warn_and_keep_judging_when_the_pin_drifts() {
             assert_eq!(run.code, 0, "{run:?}");
         }
         drift_pin(&v, drift);
-        let warning = hook_pin_warning(&root, &pm_cli::engine_identity()).unwrap().expect("경고");
+        if matches!(drift, Drift::Behind) {
+            assert_eq!(hook_record_warning(&root, &pm_cli::engine_identity()).unwrap(), None);
+            check_behind(&v, &base);
+            continue;
+        }
+        let warning = hook_record_warning(&root, &pm_cli::engine_identity()).unwrap().expect("경고");
         assert!(warning.starts_with("[경고] "), "{warning}");
         check_guards(&v, &base, &warning, "B");
-        if !matches!(drift, Drift::Different) {
+        if !matches!(drift, Drift::Ahead) {
             continue;
         }
 
@@ -204,8 +227,8 @@ fn hooks_warn_and_keep_judging_when_the_pin_drifts() {
         // OpenCode `hook-context` 는 경고하지 않는다.
         let context = pm(&v, &root, &["board", "hook-context", "--harness", "opencode", "--session", "F"], HOOK_CONTEXT);
         assert_eq!((context.code, context.out.as_str(), context.err.as_str()), (base.hook_context.code, base.hook_context.out.as_str(), ""), "{context:?}");
-        // 사람 명령은 지금처럼 멈춘다.
+        // 사람 명령은 멈춘다.
         let human = pm(&v, &root, &["board", "list"], b"");
-        assert!(human.code == 1 && human.err.starts_with("[중단] 이 홈의 고정 판(") && human.out.is_empty(), "{human:?}");
+        assert!(human.code == 1 && human.err.starts_with("[중단] 이 프로젝트는 pm ") && human.out.is_empty(), "{human:?}");
     }
 }

@@ -365,11 +365,11 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 
 ## 프레임워크 갱신 (pm_update)
 
-upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull`. 에이전트 카드(`<어댑터>/agents/` 의 PM 카드)는 git 이 추적하지 않고 clone 마다 그 PC 의 `local.conf` 값으로 그린다 — 새 clone 은 `pm-config init` 이 그리고, pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `git pull` 뒤 `pm-config init`).
+upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull`. `pm` 은 PC 마다 하나 설치되므로, 팀원 PC 의 pm 이 이 프로젝트를 맞춘 판보다 옛 판이면 명령이 `[중단] 이 프로젝트는 pm … 으로 맞춰져 있다` 로 멈추고 그 PC 에서 `pm update` 를 한 번 실행한다. 에이전트 카드(`<어댑터>/agents/` 의 PM 카드)는 git 이 추적하지 않고 clone 마다 그 PC 의 `local.conf` 값으로 그린다 — 새 clone 은 `pm-config init` 이 그리고, pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `git pull` 뒤 `pm-config init`).
 
-1. 개발 checkout 을 쓸 때만 upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull). 릴리즈 판은 판 고정의 받는 곳에서 받으므로 이 단계가 없다.
-2. `pm update --from <upstream> --dry-run` → 바뀔 엔진 파일 검토.
-3. `--dry-run` 빼고 적용. 새 판이 있는지는 `./pm-update.sh --check` 로 본다.
+1. 개발 checkout 을 쓸 때만 upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull 한 뒤 그 checkout 에서 `cargo build --release --locked -p pm-cli`). 릴리즈 판은 맞춘 판 기록의 받는 곳에서 받으므로 이 단계가 없다.
+2. `pm update --from <upstream> --dry-run` → 이 PC 의 pm 이 바뀔 판 검토(프로젝트 파일 미리보기는 바꾼 뒤 `pm update --dry-run --finish`).
+3. `--dry-run` 빼고 적용(이 PC 의 pm 을 바꾸고 이 프로젝트 파일을 맞춘다. 다른 프로젝트는 그 프로젝트에서 pm 을 처음 실행할 때 맞춘다). 새 판이 있는지는 `pm update --check` 로 본다.
 4. 검증 — 코드가 PM 홈 git 에 있는 설치는 `pm board regression run --cwd .` 으로 PM 홈 저장소의 검증 방법대로 검증한다. 코드가 슬롯에만 있는 설치는 엔진 갱신이 코드를 바꾸지 않아 이 단계가 없다(같은 명령은 "검증 대상 아님" rc 0).
 5. 엔진 변경 커밋 + push (공유 — 팀원은 `git pull` 로 받음).
 

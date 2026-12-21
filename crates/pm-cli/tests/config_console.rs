@@ -305,11 +305,11 @@ fn console_cases() {
         assert_eq!((code.as_str(), err.as_str()), ("1", ""), "{out}");
         assert!(out.starts_with("Usage: pm config [COMMAND]") && !out.contains("콘솔"), "{out}");
     }
-    // 판 고정이 없는 홈에서는 콘솔을 열지 않는다.
+    // 맞춘 판 기록이 없는 홈에서는 콘솔을 열지 않는다.
     std::fs::remove_file(home.root.join(".project_manager/engine.pin")).unwrap();
     let (code, out, err) = drive(&home.root, &home.tmp, &["pm", "--home", &root, "config"], b"q\n", true, true);
     assert_eq!((code.as_str(), out.as_str()), ("1", ""));
-    assert!(err.starts_with("[중단] 판 고정 파일이 없다: "), "{err}");
+    assert!(err.starts_with("[중단] 맞춘 판 기록이 없다: "), "{err}");
 
     // ── 실행 파일: 표준 입력이 열린 채 단말이 아니면 읽기를 기다리지 않고 도움말과 1.
     let mut child = common::hermetic(env!("CARGO_BIN_EXE_pm"), &home.tmp)

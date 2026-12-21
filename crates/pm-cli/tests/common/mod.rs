@@ -30,11 +30,15 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 pub struct Tmp(pub PathBuf);
 
 impl Tmp {
+    /// 작업공간 `target` 아래의 임시 뿌리 — 시험 설치본(`pm` 의 hard link)을 둔다.
     pub fn new(tag: &str) -> Tmp {
-        Tmp::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), tag)
+        let tmp = Tmp::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), tag);
+        link_isolated_install(&tmp.0);
+        tmp
     }
 
-    /// `base` 아래의 임시 뿌리(완료 기록 틀은 시스템 임시 폴더를 쓴다. 위 폴더에 PM 홈 꼴이 없어야 하는 시험).
+    /// `base` 아래의 임시 뿌리(완료 기록 틀은 시스템 임시 폴더를 쓴다. 위 폴더에 PM 홈 꼴이 없어야 하는 시험). 시험 설치본은 두지 않는다
+    /// (다른 볼륨이면 hard link 를 만들 수 없다).
     pub fn new_in(base: &Path, tag: &str) -> Tmp {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = base.join(format!("pmcli-{tag}-{}-{n}", std::process::id()));
@@ -485,7 +489,47 @@ pub fn holds_harness(dir: &Path) -> bool {
     REAL_HARNESSES.iter().any(|name| HARNESS_EXTENSIONS.iter().any(|ext| dir.join(format!("{name}{ext}")).exists()))
 }
 
-/// 시험 자식 환경에서 덮는 값 — 사용자 홈과 하네스 설정 폴더 변수는 `<root>/user-home` 아래, PATH 는 실제 하네스가 든 폴더를 뺀 것.
+/// 시험 설치 폴더 — 격리 사용자 홈 아래 이 OS 의 설치 폴더(Linux `.local/bin`, Windows `AppData\Local\project_manager\bin`). 격리
+/// PATH 의 첫 폴더다.
+pub fn isolated_install_dir(root: &Path) -> PathBuf {
+    let home = root.join(ISOLATED_USER_HOME);
+    if cfg!(windows) {
+        home.join("AppData").join("Local").join("project_manager").join("bin")
+    } else {
+        home.join(".local").join("bin")
+    }
+}
+
+/// 시험 설치본 경로(설치 폴더의 `pm`·`pm.exe`).
+pub fn isolated_install(root: &Path) -> PathBuf {
+    isolated_install_dir(root).join(pm_core::engine_pin::binary_name(pm_core::platform::Os::CURRENT))
+}
+
+/// 시험 설치본 자리에 이 시험이 띄우는 `pm` 의 hard link 를 둔다(같은 `target` 볼륨, 복사하지 않는다). git 훅과 `pm update` 의 완료
+/// 단계가 이 자리를 띄운다.
+pub fn link_isolated_install(root: &Path) {
+    let install = isolated_install(root);
+    std::fs::create_dir_all(install.parent().unwrap()).unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_pm"), &install).unwrap();
+}
+
+/// 시험이 띄우는 `pm`(설치본이 아닌 파일)의 `pm update` 가 설치본을 판정해 내는 줄 — 시험 설치본은 같은 판이라 그대로다.
+pub fn kept_install_line(root: &Path) -> String {
+    format!("  설치본: {} (그대로, 같은 판)\n", isolated_install(root).display())
+}
+
+/// `kept_install_line` 의 `--dry-run` 꼴.
+pub fn dry_kept_install_line(root: &Path) -> String {
+    format!("[dry-run] 설치본: {} (그대로, 같은 판)\n", isolated_install(root).display())
+}
+
+/// 시험 자식 PATH — 시험 설치 폴더 뒤에 실제 하네스가 든 폴더를 뺀 PATH.
+pub fn isolated_path(root: &Path) -> std::ffi::OsString {
+    std::env::join_paths(std::iter::once(isolated_install_dir(root)).chain(harness_free_path())).unwrap()
+}
+
+/// 시험 자식 환경에서 덮는 값 — 사용자 홈과 하네스 설정 폴더 변수는 `<root>/user-home` 아래, PATH 는 시험 설치 폴더 뒤에 실제 하네스가
+/// 든 폴더를 뺀 것.
 /// 제품의 사용자 홈 풀이(Unix `HOME`, Windows `USERPROFILE`)와 하네스 설정 폴더 기본값(`~/.codex`·`~/.claude`·`~/.config/opencode`)이 모두
 /// 이 폴더를 가리킨다. Windows 에서 `pm`·git 이 뜨는 데 필요한 변수(`SystemRoot`·`PATHEXT`·`TEMP` 등)는 건드리지 않는다.
 pub fn isolated_user_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
@@ -501,7 +545,7 @@ pub fn isolated_user_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)>
         ("CODEX_HOME", under(&[".codex"])),
         ("CLAUDE_CONFIG_DIR", under(&[".claude"])),
         ("OPENCODE_CONFIG_DIR", under(&[".config", "opencode"])),
-        ("PATH", std::env::join_paths(harness_free_path()).unwrap()),
+        ("PATH", isolated_path(root)),
     ]
 }
 

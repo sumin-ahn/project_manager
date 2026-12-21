@@ -292,7 +292,7 @@ pub fn receipt_patch(plan: &UpdatePlan, shipped: &BTreeMap<String, ShippedEntry>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! 쓰기 단계를 갱신 잠금과 `run_update_locked` 끝까지 본다(실행 파일 안 출하본으로 채운 git 홈, 실제 git, 홈 폴더 환경 변수는 시험 폴더 안, 하네스는 띄우지
     //! 않는다).
     use super::*;
@@ -321,13 +321,14 @@ mod tests {
     /// 다른 프로세스가 잠금을 쥐지 않았을 때 잠금 단계가 깃발을 보는 횟수(되풀이 앞 한 번, 잡은 직후 한 번).
     const LOCK_CHECKS: usize = 2;
 
-    struct UpdateHome {
+    /// 엔진 갱신 시험(`engine_update`)도 쓰는 git 홈.
+    pub(crate) struct UpdateHome {
         _dir: TempDir,
         /// 홈 밖 폴더(링크 시험의 대상, unix 갈래만 쓴다).
         #[cfg(unix)]
         outside: PathBuf,
-        home: Home,
-        env: Env,
+        pub(crate) home: Home,
+        pub(crate) env: Env,
     }
 
     struct Run {
@@ -381,7 +382,7 @@ mod tests {
 
     impl UpdateHome {
         /// git 홈 — 설치 기록(하네스·빈 출하 파일 기록), 판별 자기 행 하나의 manifest, local.conf. 첫 갱신이 출하본으로 채운다.
-        fn new(harness: &str, template_dir: &str) -> UpdateHome {
+        pub(crate) fn new(harness: &str, template_dir: &str) -> UpdateHome {
             let dir = TempDir::new();
             let base = plain(dir.path());
             let root = base.join("home");
@@ -415,10 +416,6 @@ mod tests {
             .unwrap();
             std::fs::write(dest_path(&root, ".project_manager/local.conf"), CONF).unwrap();
             std::fs::write(root.join(".gitignore"), "/.project_manager/.local/\n/.project_manager/install.json\n").unwrap();
-            // 설정이 부르는 홈 실행 파일 자리(R7-09 훅 세트 검사).
-            let binary = dest_path(&root, pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT));
-            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-            std::fs::write(&binary, "binary").unwrap();
             let env = test_env(&base);
             let home = crate::paths::home_at(&root, None, None).unwrap();
             sh(&env, &root, &["init", "-q"]);
@@ -435,7 +432,7 @@ mod tests {
             &self.home.root
         }
 
-        fn commit(&self) {
+        pub(crate) fn commit(&self) {
             sh(&self.env, self.root(), &["add", "-A"]);
             sh(&self.env, self.root(), &["commit", "-q", "-m", "x", "--allow-empty"]);
         }
@@ -447,9 +444,10 @@ mod tests {
             let git = RealGit::new(&self.env).unwrap();
             let ctx = Ctx { home: self.home.clone(), cwd: self.root(), env: &self.env, git: &git, out: &out, clock: &FIXED_CLOCK };
             let result = if options.changes || options.dry_run {
-                run_update_locked(&ctx, options, interrupted, None)
+                run_update_locked(&ctx, options, interrupted, None).map(|outcome| outcome.exit)
             } else {
-                with_update_lock(&ctx, interrupted, || run_update_locked(&ctx, options, interrupted, None)).map(|held| held.unwrap_or(Exit::Interrupted))
+                with_update_lock(&ctx, interrupted, || run_update_locked(&ctx, options, interrupted, None))
+                    .map(|held| held.map_or(Exit::Interrupted, |outcome| outcome.exit))
             };
             let exit = match result {
                 Ok(exit) => exit,

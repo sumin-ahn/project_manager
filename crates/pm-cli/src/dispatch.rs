@@ -1,8 +1,8 @@
 //! 틀린 저장소 가드·소유 홈 해석과 경로 해소 실패의 번역 (Python `cli/board_dispatch.py`·`board_cmd.main`, `ticket_finish.
 //! _guard_worktree_wrong_repo`, `pm_bootstrap` 0단계).
 //!
-//! 가드와 소유 홈 해석은 판 고정 확인보다 먼저 돈다(R6-07 PM 판단): 가드가 낼 글이 있으면 그 글이 이기고, 판 고정은 명령이 실제로 기록을
-//! 읽고 쓰는 홈(풀린 홈)에서 본다.
+//! 가드와 소유 홈 해석은 맞춘 판 기록 확인보다 먼저 돈다(R6-07 PM 판단): 가드가 낼 글이 있으면 그 글이 이기고, 기록은 명령이 실제로
+//! 기록을 읽고 쓰는 홈(풀린 홈)에서 본다.
 
 use crate::cli::{BoardCommand, PmCommand};
 use crate::hook_git::HookCommand;
@@ -10,7 +10,7 @@ use pm_core::board_command_rules::{MUTATION_SUBCOMMANDS, READ_SUBCOMMANDS};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_infra::ctx_hooks::{claim_notice, NoticeClaim};
-use pm_infra::engine_pin_store::{hook_pin_warning, pin_check, slot_pin_missing_line, PinCheck};
+use pm_infra::engine_pin_store::{hook_record_warning, record_check, slot_record_missing_line, RecordCheck};
 use pm_infra::out::Out;
 use pm_infra::paths::{
     display, pm_home_declaration, pm_home_worktree_wrong_repo, resolve_lenient, resolve_read_board, PathError, PmHomeResolutionError,
@@ -29,7 +29,7 @@ pub(crate) fn path_failure(error: PathError) -> PmError {
     }
 }
 
-/// 판 고정을 볼 홈 — 가드가 멈췄으면 그 종료 코드.
+/// 맞춘 판 기록을 볼 홈 — 가드가 멈췄으면 그 종료 코드.
 pub(crate) enum PinHome {
     Stop(Exit),
     At(PathBuf),
@@ -53,7 +53,7 @@ fn wrong_repo_text(command: &PmCommand) -> Option<(String, &'static str, &'stati
     }
 }
 
-/// 가드와 소유 홈 해석 — 판 고정을 볼 홈을 정한다.
+/// 가드와 소유 홈 해석 — 맞춘 판 기록을 볼 홈을 정한다.
 ///
 /// - 홈 뿌리에 기록을 쓰는 명령(board 쓰기, `finish`, `bootstrap`): 뿌리가 다른 PM 홈의 작업 폴더면 안내 세 줄과 1
 ///   (`_guard_worktree_wrong_repo`), 아니면 뿌리.
@@ -80,30 +80,30 @@ pub(crate) fn pin_home(command: &PmCommand, home: &Home, out: &Out) -> Result<Pi
     Ok(PinHome::At(home.root.clone()))
 }
 
-/// 판 고정이 없는 코드 작업 폴더면 소유 PM 홈 안내로 거절한다(T-1154 리뷰 F-004). 판 고정을 볼 자리가 홈 뿌리이고, 판 고정이 없고,
-/// 뿌리의 `.git` 포인터가 뿌리 자신이 아닌 PM 홈을 지목할 때다. 포인터를 읽지 못하면 소유 홈 확정 실패(`[중단]` 과 1)다. 그 밖에는 Ok
-/// (판 고정이 있으면 꼴 틀림·판 다름도 그 자리의 글로 남긴다).
+/// 기록이 없는 코드 작업 폴더면 소유 PM 홈 안내로 거절한다(T-1154 리뷰 F-004). 기록을 볼 자리가 홈 뿌리이고, 기록이 없고, 뿌리의
+/// `.git` 포인터가 뿌리 자신이 아닌 PM 홈을 지목할 때다. 포인터를 읽지 못하면 소유 홈 확정 실패(`[중단]` 과 1)다. 그 밖에는 Ok
+/// (기록이 있으면 그 상태는 갈래 표가 다룬다).
 pub(crate) fn refuse_pinless_slot(home: &Home, pinned: &Path) -> Result<(), PmError> {
-    if pinned != home.root || !matches!(pin_check(pinned, &crate::engine_identity())?, PinCheck::Missing) {
+    if pinned != home.root || !matches!(record_check(pinned, &crate::engine_identity())?, RecordCheck::Missing) {
         return Ok(());
     }
     let Some(owner) = pm_home_declaration(&home.root).map_err(path_failure)? else { return Ok(()) };
     if owner == resolve_lenient(&home.root)? {
         return Ok(());
     }
-    Err(PmError::Reject(slot_pin_missing_line(pinned, &owner)))
+    Err(PmError::Reject(slot_record_missing_line(pinned, &owner)))
 }
 
-/// 훅 진입(`PinPolicy::Warn`)의 판 고정 경고 — 판이 어긋나도(다름·없음·꼴 틀림) 멈추지 않는다(사용자 결정 2026-12-16, PM 확인 T2-1).
+/// 훅 갈래의 기록 경고 — 기록이 새 판·없음·깨짐이어도 멈추지 않는다(사용자 결정 2026-12-16, PM 확인 T2-1). 옛 판은 경고하지 않는다.
 /// 보이는 통로가 표준 오류인 진입만 낸다: git 훅은 매번, OpenCode `board hook-tool` 은 세션에 한 번(플러그인이 0 종료의 표준 오류를 경고
-/// 채널에 싣는다). 그 밖의 기계 명령은 내지 않는다(표준 오류가 보이지 않거나 판정 출력만 읽는다). 판 고정 읽기의 OS 오류는 엔진 오류다.
+/// 채널에 싣는다). 그 밖의 기계 명령은 내지 않는다(표준 오류가 보이지 않거나 판정 출력만 읽는다). 기록 읽기의 OS 오류는 엔진 오류다.
 pub(crate) fn warn_pin(command: &PmCommand, home: &Home, pinned: &Path, out: &Out) -> Result<(), PmError> {
     let session = match command {
         PmCommand::Hook(HookCommand::Git(_)) => None,
         PmCommand::Board(BoardCommand::HookTool { session }) => Some(session.as_str()),
         _ => return Ok(()),
     };
-    let Some(warning) = hook_pin_warning(pinned, &crate::engine_identity())? else { return Ok(()) };
+    let Some(warning) = hook_record_warning(pinned, &crate::engine_identity())? else { return Ok(()) };
     if session.is_some_and(|session| claim_notice(home, session, &warning) == NoticeClaim::Seen) {
         return Ok(());
     }

@@ -94,13 +94,14 @@ pm update --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 PM workflow skill(`/pm-bootstrap`·`/pm-handoff`·`/pm-cluster-claim`·`/pm-dev-delegate`·`/pm-cluster-finish`·`/pm-regression`·`/spike-new`)의 용법·backbone 단일 진실은 [`.claude/skills/`](.claude/skills/) 각 SKILL.md.
 
 > **Windows/인코딩**: 엔진이 코드로 처리하므로 Windows/CP949·PowerShell 에서도 env 없이 한글이 동작한다.
-> **PowerShell 5.x `&&` 미지원**(ParseError) — `cd X && cmd` 대신 workdir 파라미터/명령 분리. Windows 진입은 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요).
+> **PowerShell 5.x `&&` 미지원**(ParseError) — `cd X && cmd` 대신 workdir 파라미터/명령 분리.
+> 훅이 `pm` 을 찾지 못한다는 오류를 내면 이 PC 에 pm 이 설치되지 않은 것이다. 릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 설치한 뒤 하네스 세션을 다시 연다(Windows 는 새 터미널에서 연다).
 
 ## 7. 핵심 디렉토리
 
 | 경로 | 의미 |
 |---|---|
-| `.project_manager/bin/` | 엔진 실행 파일 `pm`(숨김 — `ls -a`) |
+| `.project_manager/engine.pin` | 이 프로젝트를 맞춘 pm 판 기록 (pm 이 쓴다 · 손으로 고치지 않는다) |
 | `.project_manager/wiki/` | 산출물(status·pm_state / pm_role·pm_playbook(lazy) / log / decisions / raw) |
 | `.claude/skills/` · `.claude/agents/` | PM workflow skill · 서브에이전트(architect·developer·code-reviewer) |
 

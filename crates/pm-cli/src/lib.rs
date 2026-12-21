@@ -1,12 +1,13 @@
 //! `pm` 명령 코드 (Python `board.py`·`cli/board_cmd.py`·`cli/board_dispatch.py` 대응).
 //!
-//! 흐름: 인자 해석 → 홈 찾기 → 틀린 저장소 가드·소유 홈 해석(`dispatch::pin_home`) → 판 고정 확인(풀린 홈) → git 실행기 → 실행 맥락 →
-//! 명령 함수. 인자 해석이 홈 찾기보다
-//! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 시험이 함께 부르는
-//! 진입은 `main_with` 하나다. 둘이 다른 것은 시계와 git 실행기 감싸기뿐이다.
+//! 흐름: 인자 해석 → (설치·갱신은 자기 흐름) 홈 찾기 → 틀린 저장소 가드·소유 홈 해석(`dispatch::pin_home`) → 명령 갈래와 맞춘 판 기록
+//! 상태(풀린 홈)로 할 일(맞춤 갈래의 자동 맞추기·멈춤, 훅 갈래의 경고) → git 실행기 → 실행 맥락 → 명령 함수. 인자 해석이 홈 찾기보다
+//! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 시험이 함께 부르는 진입은 `main_with` 하나다. 둘이 다른 것은
+//! 시계와 git 실행기 감싸기뿐이다.
 
 pub mod additional_reviewer;
 pub mod adr;
+mod auto_sync;
 pub mod bootstrap;
 pub mod cli;
 pub mod domain;
@@ -64,17 +65,20 @@ mod test_git;
 mod update;
 mod worktree_cmd;
 
-use cli::{BoardCommand, Invocation, PinPolicy, PmCommand};
+use cli::{BoardCommand, Invocation, PmCommand};
+use config_cli::ConfigCommand;
 use pm_core::conf_keys::{key_registry_json, render_key_table};
 use pm_core::engine_pin::EngineIdentity;
+use pm_core::engine_place_rules::{record_action, CommandBranch, RecordAction};
 use pm_core::exit::{Exit, PmError};
+use pm_infra::bridge::{bridge_pending_line, v1_engine_present};
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
-use pm_infra::engine_pin_store::check_running;
+use pm_infra::engine_pin_store::{record_check, record_refusal};
 use pm_infra::env::Env;
 use pm_infra::exit_report::run_guarded;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
-use pm_infra::home_lookup::locate_root;
+use pm_infra::home_lookup::{find_root, locate_root};
 use pm_infra::out::Out;
 use pm_infra::paths::home_at;
 use pm_pycompat::pyjson::{dumps, JsonLayout};
@@ -151,25 +155,22 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     if let PmCommand::Hook(hook_git::HookCommand::Harness(hook)) = &command {
         return hook::run_harness(hook, home.as_deref(), cwd, env, out, clock);
     }
+    // 갱신은 프로젝트 밖에서도 돈다(이 PC 의 pm 만 올린다). `--finish`·`--changes` 는 홈이 있어야 한다.
+    if let PmCommand::Update(options) | PmCommand::Config(ConfigCommand::Update(options)) = &command {
+        return update_command(options, home.as_deref(), cwd, env, out, clock, wrap_git);
+    }
     let root = locate_root(cwd, home.as_deref())?;
     let home = home_at(&root, None, None)?;
-    // 가드·소유 홈 해석이 먼저다(가드 글이 판 고정 글보다 이긴다). 판 고정 확인은 명령이 기록을 읽고 쓰는 홈에서, 홈의 기록을 읽기 전에
-    // 판 고정의 판·커밋이 이 실행 파일 정체와 같은지 본다(R6-07 설계 7.3절).
+    // 가드·소유 홈 해석이 먼저다(가드 글이 기록 글보다 이긴다). 맞춘 판 기록은 명령이 기록을 읽고 쓰는 홈에서 본다.
     let pinned = match dispatch::pin_home(&command, &home, out)? {
         dispatch::PinHome::Stop(exit) => return Ok(exit),
         dispatch::PinHome::At(pinned) => pinned,
     };
-    // 훅 진입은 판이 어긋나도 경고만 내고 계속한다(T-1162). 판 고정이 없는 코드 작업 폴더는 소유 홈으로 안내한다(F-004).
-    match command.pin_policy() {
-        PinPolicy::Check => {
-            dispatch::refuse_pinless_slot(&home, &pinned)?;
-            check_running(&pinned, &engine_identity())?;
-        }
-        PinPolicy::Skip => dispatch::refuse_pinless_slot(&home, &pinned)?,
-        PinPolicy::Warn => dispatch::warn_pin(&command, &home, &pinned, out)?,
-    }
     // git 은 홈을 찾은 뒤 한 번 찾는다. 읽기 조회의 답은 이 프로세스 안에서 다시 쓴다.
     let runner = wrap_git(RealGit::new(env)?);
+    if let Some(exit) = apply_branch(&command, &home, &pinned, cwd, env, out, clock, runner.as_ref())? {
+        return Ok(exit);
+    }
     let git = CachingGit::new(runner.as_ref());
     let ctx = Ctx { home, cwd, env, git: &git, out, clock };
     let command = match command {
@@ -186,11 +187,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
-        PmCommand::Update(options) => return update::run(&ctx, &options),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),
         PmCommand::Bridge => return bridge_cmd::run(&ctx),
-        PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) => unreachable!("홈을 찾기 전에 끝났다"),
+        PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) | PmCommand::Update(_) => unreachable!("홈을 찾기 전에 끝났다"),
     };
     match &command {
         BoardCommand::List(args) => board::cmd_list(&ctx, args),
@@ -223,6 +223,68 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::HookTool { session } => hook::board_hook_tool(&ctx, session),
         BoardCommand::HookContext { harness, session } => hook::board_hook_context(&ctx, harness, session),
     }
+}
+
+/// 명령 갈래와 맞춘 판 기록 상태로 할 일(표 S1-1). 맞춤 갈래는 기록이 같으면 그대로, 옛 판이면 자동 맞추기(끝나지 않으면 그 종료 코드),
+/// 새 판·없음·깨짐이면 멈춤. 다리 중간 홈은 자동 맞추기를 하지 않는다(PM-9). 그대로 갈래는 기록을 보지 않는다(`config status` 는
+/// 스스로 보고한다). 훅 갈래는 경고만 낸다. 기록이 없는 코드 작업 폴더는 소유 홈으로 안내한다(F-004, 맞춤·그대로 갈래).
+#[allow(clippy::too_many_arguments)]
+fn apply_branch(
+    command: &PmCommand,
+    home: &pm_core::home::Home,
+    pinned: &Path,
+    cwd: &Path,
+    env: &Env,
+    out: &Out,
+    clock: &dyn Clock,
+    runner: &dyn GitRunner,
+) -> Result<Option<Exit>, PmError> {
+    let branch = command.branch();
+    if branch == CommandBranch::Hook {
+        dispatch::warn_pin(command, home, pinned, out)?;
+        return Ok(None);
+    }
+    dispatch::refuse_pinless_slot(home, pinned)?;
+    if branch == CommandBranch::Plain {
+        return Ok(None);
+    }
+    let running = engine_identity();
+    let check = record_check(pinned, &running)?;
+    match record_action(branch, check.view()) {
+        RecordAction::Run => Ok(None),
+        RecordAction::Stop => Err(PmError::Reject(record_refusal(pinned, &check, &running).expect("멈추는 상태는 거절 글이 있다"))),
+        RecordAction::SyncThenRun if v1_engine_present(pinned)? => Err(PmError::Reject(bridge_pending_line())),
+        RecordAction::SyncThenRun => auto_sync::run(pinned, cwd, env, out, clock, runner, &running),
+        RecordAction::WarnThenRun => unreachable!("맞춤 갈래는 경고 갈래가 없다"),
+    }
+}
+
+/// `pm update`·`pm config update` — 홈을 찾으면(`--home` 또는 위로 찾기) 그 프로젝트에서, 못 찾으면 이 PC 의 pm 만 올린다. `--finish`·
+/// `--changes` 는 홈이 있어야 한다(없으면 거절). 기록이 없는 코드 작업 폴더는 소유 홈으로 안내한다.
+fn update_command(
+    options: &pm_infra::engine_update::EngineUpdateOptions,
+    home_arg: Option<&Path>,
+    cwd: &Path,
+    env: &Env,
+    out: &Out,
+    clock: &dyn Clock,
+    wrap_git: &WrapGit,
+) -> Result<Exit, PmError> {
+    let root = if options.finish || options.changes { Some(locate_root(cwd, home_arg)?) } else { find_root(cwd, home_arg)? };
+    let runner = wrap_git(RealGit::new(env)?);
+    let git = CachingGit::new(runner.as_ref());
+    let Some(root) = root else {
+        return update::run_outside(env, cwd, out, &git, options);
+    };
+    let home = home_at(&root, None, None)?;
+    let command = PmCommand::Update(options.clone());
+    let pinned = match dispatch::pin_home(&command, &home, out)? {
+        dispatch::PinHome::Stop(exit) => return Ok(exit),
+        dispatch::PinHome::At(pinned) => pinned,
+    };
+    dispatch::refuse_pinless_slot(&home, &pinned)?;
+    let ctx = Ctx { home, cwd, env, git: &git, out, clock };
+    update::run(&ctx, options)
 }
 
 /// `pm board git-grant` — 표준 입력 전체를 읽어 허용 기록으로 넘긴다(R7-02).

@@ -119,7 +119,7 @@ fn set_release(ctx: &Ctx, value: &str, guard: &InterruptGuard) -> Result<Exit, P
     let root = DestRoot::pin(&ctx.home.root).map_err(|error| PmError::Engine(error.into()))?;
     write_pin(&root, &EnginePin { release: base.clone(), ..pin })?;
     ctx.out.line(&format!(
-        "✓ 릴리즈 받는 곳 설정: {base} — 진입 스크립트와 pm update 가 이 주소에서 받는다. .project_manager/engine.pin 을 커밋한다."
+        "✓ 릴리즈 받는 곳 설정: {base} — pm update 가 이 주소에서 받는다. .project_manager/engine.pin 을 커밋한다."
     ));
     Ok(Exit::Success)
 }

@@ -11,7 +11,8 @@ use crate::env::Env;
 use crate::fs::{is_absent, is_dir, is_file, read_bytes, write_hook_atomic, FsError};
 use crate::git::called_process_error;
 use crate::out::Out;
-use crate::paths::{bare_repo_path, display, path_from_text, pm_executable, repo_hooks_dir, resolve_lenient, sh_path_text};
+use crate::paths::{bare_repo_path, display, path_from_text, repo_hooks_dir, resolve_lenient, sh_path_text};
+use crate::pc_install::pc_places_of;
 use crate::stores::areas_rows;
 use pm_core::areas_rules::registered_repos;
 use pm_core::exit::{EngineError, PmError};
@@ -52,9 +53,15 @@ pub fn protected_hook_dir(home: &Home, repo: &str) -> PathBuf {
     repo_hooks_dir(home).join(repo)
 }
 
-/// 설치·일치 판정이 함께 보는 훅 파일 둘(pre-push, pre-commit 차례). 홈 경로가 UTF-8 이 아니면 엔진 오류다.
-pub fn protected_hook_artifacts(home: &Home, repo: &str) -> Result<[HookArtifact; 2], EngineError> {
-    let pm = sh_path_text(&pm_executable(home))?;
+/// 훅 본문이 부르는 실행 파일 — 이 PC 의 설치본(절대 경로). 자리를 정하지 못하면 `[중단]` 거절.
+pub fn installed_pm(env: &Env) -> Result<PathBuf, PmError> {
+    Ok(pc_places_of(env)?.install)
+}
+
+/// 설치·일치 판정이 함께 보는 훅 파일 둘(pre-push, pre-commit 차례). 본문은 설치본 `pm` 의 절대 경로를 부른다. 경로가 UTF-8 이 아니면
+/// 엔진 오류다.
+pub fn protected_hook_artifacts(home: &Home, repo: &str, pm: &Path) -> Result<[HookArtifact; 2], EngineError> {
+    let pm = sh_path_text(pm)?;
     let root = sh_path_text(&home.root)?;
     let dir = protected_hook_dir(home, repo);
     Ok([
@@ -63,9 +70,9 @@ pub fn protected_hook_artifacts(home: &Home, repo: &str) -> Result<[HookArtifact
     ])
 }
 
-/// PM 홈 pre-push 훅의 지금 바이트.
-fn home_hook_bytes(home: &Home) -> Result<Vec<u8>, EngineError> {
-    Ok(hook_file_bytes(HookFile::HomePrePush, &sh_path_text(&pm_executable(home))?, &sh_path_text(&home.root)?, ""))
+/// PM 홈 pre-push 훅의 지금 바이트(설치본 `pm` 을 부른다).
+fn home_hook_bytes(home: &Home, pm: &Path) -> Result<Vec<u8>, EngineError> {
+    Ok(hook_file_bytes(HookFile::HomePrePush, &sh_path_text(pm)?, &sh_path_text(&home.root)?, ""))
 }
 
 fn fs_error(error: FsError) -> EngineError {
@@ -93,7 +100,7 @@ pub fn install_protected_hooks(ctx: &Ctx, repo: &str) -> Result<(), PmError> {
     if !is_dir(&bare).map_err(fs_error)? {
         return Err(EngineError::new("FileNotFoundError", format!("보호 훅을 이을 bare 저장소가 없다: {}", display(&bare))).into());
     }
-    let artifacts = protected_hook_artifacts(&ctx.home, repo)?;
+    let artifacts = protected_hook_artifacts(&ctx.home, repo, &installed_pm(ctx.env)?)?;
     let dir = protected_hook_dir(&ctx.home, repo);
     std::fs::create_dir_all(&dir).map_err(|error| fs_error(FsError::io(error, &dir)))?;
     for artifact in &artifacts {
@@ -169,8 +176,8 @@ fn executable(_path: &Path) -> Result<bool, EngineError> {
     Ok(true)
 }
 
-fn hook_files(home: &Home, repo: &str) -> Result<Files, EngineError> {
-    let artifacts = protected_hook_artifacts(home, repo)?;
+fn hook_files(home: &Home, repo: &str, pm: &Path) -> Result<Files, EngineError> {
+    let artifacts = protected_hook_artifacts(home, repo, pm)?;
     let mut present = 0;
     let mut same = true;
     for artifact in &artifacts {
@@ -215,8 +222,8 @@ fn hook_wiring(ctx: &Ctx, repo: &str) -> Result<Wiring, EngineError> {
 }
 
 /// 보호 훅 상태 — 파일 둘을 바이트로 읽고(없음 밖의 읽기 오류는 엔진 오류), 같을 때만 bare 연결을 본다.
-pub fn protected_hook_state(ctx: &Ctx, repo: &str) -> Result<ProtectedHookState, EngineError> {
-    Ok(match hook_files(&ctx.home, repo)? {
+pub fn protected_hook_state(ctx: &Ctx, repo: &str) -> Result<ProtectedHookState, PmError> {
+    Ok(match hook_files(&ctx.home, repo, &installed_pm(ctx.env)?)? {
         Files::Absent => ProtectedHookState::Absent,
         Files::Different => ProtectedHookState::Different,
         Files::Same => match hook_wiring(ctx, repo)? {
@@ -271,7 +278,7 @@ pub fn print_reinstall_finding(out: &Out, result: &Reinstall, dry_run: bool) {
 /// 부트스트랩 맞추기 — 훅 파일이 없으면 아무것도 하지 않는다(설치는 `repo add`·`worktree add` 몫). 파일이 다르거나 연결이 끊겼으면
 /// 다시 설치하고 알림(표준 오류)을 낸 뒤 true. 설치 실패는 엔진 오류로 올린다.
 pub fn reconcile_protected_hooks(ctx: &Ctx, repo: &str) -> Result<bool, PmError> {
-    let files = hook_files(&ctx.home, repo)?;
+    let files = hook_files(&ctx.home, repo, &installed_pm(ctx.env)?)?;
     if files == Files::Absent {
         return Ok(false);
     }
@@ -358,19 +365,19 @@ pub fn install_home_hook(ctx: &Ctx) -> Result<bool, PmError> {
         return Ok(false);
     }
     std::fs::create_dir_all(&dir).map_err(|error| fs_error(FsError::io(error, &dir)))?;
-    write_hook_atomic(&hook, &home_hook_bytes(&ctx.home)?).map_err(fs_error)?;
+    write_hook_atomic(&hook, &home_hook_bytes(&ctx.home, &installed_pm(ctx.env)?)?).map_err(fs_error)?;
     Ok(true)
 }
 
 /// 다시 쓸 PM 홈 훅인가 — 자리가 자기 `.git` 안이고 `pre-push` 가 있고 서명이 있고 바이트가 지금 내용과 다를 때만 true.
-pub fn home_hook_needs_rewrite(ctx: &Ctx) -> Result<bool, EngineError> {
+pub fn home_hook_needs_rewrite(ctx: &Ctx) -> Result<bool, PmError> {
     let HomeHookPlace::Hooks(dir) = home_hook_place(ctx)? else { return Ok(false) };
     let hook = dir.join(PRE_PUSH);
     if !is_file(&hook).map_err(fs_error)? {
         return Ok(false);
     }
     let bytes = read_bytes(&hook).map_err(fs_error)?;
-    Ok(is_home_hook(&bytes) && bytes != home_hook_bytes(&ctx.home)?)
+    Ok(is_home_hook(&bytes) && bytes != home_hook_bytes(&ctx.home, &installed_pm(ctx.env)?)?)
 }
 
 /// 깨끗한 Env — `git rev-parse --local-env-vars`(프로세스 현재 폴더)의 이름과 `GIT_QUARANTINE_PATH` 를 뺀 표. 종료 코드가 0 이 아니거나
@@ -493,11 +500,15 @@ mod tests {
         let mut names = crate::fs::listed_names(&dir).unwrap();
         names.sort();
         assert_eq!(names, ["pre-commit", "pre-push"], "sidecar 를 쓰지 않는다");
-        let artifacts = protected_hook_artifacts(&kit.home, "code").unwrap();
+        let installed = installed_pm(&kit.env).unwrap();
+        let artifacts = protected_hook_artifacts(&kit.home, "code", &installed).unwrap();
         // 훅 본문은 sh(Windows 는 Git for Windows 의 sh)가 읽으므로 Windows 는 구분자를 `/` 로 적는다.
         let sh_text = |path: &Path| if cfg!(windows) { display(path).replace('\\', "/") } else { display(path) };
         let root = sh_text(&kit.home.root);
-        let pm = sh_text(&pm_executable(&kit.home));
+        // 본문은 이 PC 의 설치본(격리 홈 아래)을 부르고 홈의 `.project_manager/bin` 을 부르지 않는다.
+        assert_eq!(installed, pc_places_of(&kit.env).unwrap().install);
+        assert!(!installed.starts_with(&kit.home.root));
+        let pm = sh_text(&installed);
         assert_eq!(
             String::from_utf8(artifacts[0].bytes.clone()).unwrap(),
             format!(
@@ -505,6 +516,7 @@ mod tests {
             )
         );
         for artifact in &artifacts {
+            assert!(!String::from_utf8_lossy(&artifact.bytes).contains(".project_manager/bin"));
             assert_eq!(std::fs::read(&artifact.path).unwrap(), artifact.bytes);
             #[cfg(unix)]
             assert_eq!(mode(&artifact.path), 0o755);
@@ -590,7 +602,15 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             assert_ne!(std::fs::metadata(kit.hook("pre-commit")).unwrap().ino(), before);
         }
-        let artifacts = protected_hook_artifacts(&kit.home, "code").unwrap();
+        let artifacts = protected_hook_artifacts(&kit.home, "code", &installed_pm(&kit.env).unwrap()).unwrap();
+        assert_eq!(std::fs::read(kit.hook("pre-push")).unwrap(), artifacts[0].bytes);
+        // 실행 파일 경로가 다른 옛 본문(홈의 `bin/pm` 을 부르던 꼴)은 다른 파일이다 — 맞추기가 다시 쓴다.
+        let old_pm = kit.home.root.join(".project_manager").join("bin").join("pm");
+        let old = protected_hook_artifacts(&kit.home, "code", &old_pm).unwrap();
+        std::fs::write(kit.hook("pre-push"), &old[0].bytes).unwrap();
+        std::fs::write(kit.hook("pre-commit"), &old[1].bytes).unwrap();
+        assert_eq!(kit.state(), ProtectedHookState::Different);
+        assert!(kit.with(|ctx| reconcile_protected_hooks(ctx, "code")).unwrap());
         assert_eq!(std::fs::read(kit.hook("pre-push")).unwrap(), artifacts[0].bytes);
         let mut names = crate::fs::listed_names(&protected_hook_dir(&kit.home, "code")).unwrap();
         names.sort();
@@ -626,7 +646,7 @@ mod tests {
         kit.install();
         let real = RealGit::new(&kit.env).unwrap();
         let git = Intercept::new(&real).on(&["--git-dir"], |_, _, _| ok(128, "", "fatal: bad config line 1"));
-        let error = kit.with_git(&git, |ctx| protected_hook_state(ctx, "code")).unwrap_err();
+        let Err(PmError::Engine(error)) = kit.with_git(&git, |ctx| protected_hook_state(ctx, "code")) else { panic!("엔진 오류가 아니다") };
         assert_eq!(error.kind, "CalledProcessError");
     }
 
@@ -664,7 +684,7 @@ mod tests {
         assert_eq!(kit.state(), ProtectedHookState::Different, "UTF-8 이 아닌 바이트는 다름");
         std::fs::remove_file(kit.hook("pre-push")).unwrap();
         std::fs::create_dir(kit.hook("pre-push")).unwrap();
-        let error = kit.with(|ctx| protected_hook_state(ctx, "code")).unwrap_err();
+        let Err(PmError::Engine(error)) = kit.with(|ctx| protected_hook_state(ctx, "code")) else { panic!("엔진 오류가 아니다") };
         // 폴더를 파일로 열면 Linux 는 `IsADirectoryError`, Windows 는 접근 거부(`PermissionError`)다.
         assert_eq!(error.kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
     }
@@ -768,7 +788,7 @@ mod tests {
         assert!(kit.with(install_home_hook).unwrap());
         let hook = kit.home.root.join(".git").join("hooks").join("pre-push");
         let bytes = std::fs::read(&hook).unwrap();
-        assert_eq!(bytes, home_hook_bytes(&kit.home).unwrap());
+        assert_eq!(bytes, home_hook_bytes(&kit.home, &installed_pm(&kit.env).unwrap()).unwrap());
         assert!(is_home_hook(&bytes));
         #[cfg(unix)]
         assert_eq!(mode(&hook), 0o755);

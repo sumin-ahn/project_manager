@@ -3,7 +3,8 @@
 //! 텍스트는 절을 쓰면서 낸다(슬롯 폴더 거절이면 앞 절 출력이 남는다). JSON 은 문서를 다 만든 뒤 UTF-8 한 줄만 낸다. `conf` 의 맨 앞
 //! 키 `ctx_budget` 은 압축 한도 기록과 하네스 설정 파일을 읽기만 한 현황이다(R7-05, 조회·쓰기·git 0). `board` 는 `--with-board` 때만 찬다(R3-06 설계 8.2절, D1). `harnesses` 는 설치 기록의
 //! 하네스이고 기록이 없으면 null 이다. `adapters` 와 `conf.missing_for_latest` 는 `--with-adapters` 때만 찬다(R6-03 설계 8.4절). areas.md 는 공용 해석(`stores::areas_rows`)으로 읽고 읽기 실패는 엔진 오류다(D9·D10). 홈이 자기 git
-//! 저장소의 최상위가 아니면 JSON 이 거절한다(D4).
+//! 저장소의 최상위가 아니면 JSON 이 거절한다(D4). 머리 줄 다음 줄과 JSON `sync` 는 맞춘 판 기록과 이 PC 의 pm 의 관계다(T-1181 S6절):
+//! 같음·옛 판·새 판을 보고하고, 기록이 없거나 깨졌으면 `[중단]` 과 1 이다.
 
 use crate::config_cmd::unhandled;
 use crate::config_repo::REPO_LIST_COLUMNS;
@@ -12,7 +13,9 @@ use pm_core::conf_schema::{missing_required, nonstandard};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::verify_rules::render;
 use pm_core::worktree_records::{lease_is_open, short_sha, Lease, Task, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
+use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::ENGINE_REV;
+use pm_infra::engine_pin_store::{record_check, record_refusal, RecordCheck};
 use pm_infra::areas_store::require_home_git_top;
 use pm_infra::branch_store::{preserved_branches, PreservedBranch};
 use pm_infra::clock::iso_utc_auto;
@@ -146,6 +149,64 @@ fn usage_error(with_remote: bool, with_board: bool, with_adapters: bool) -> Opti
     ))
 }
 
+/// 맞춘 판 기록과 이 PC 의 pm 의 관계(기록이 읽히는 경우만).
+pub(crate) struct SyncReport {
+    state: SyncState,
+    recorded: EnginePin,
+    running: EngineIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncState {
+    Same,
+    Behind,
+    Ahead,
+}
+
+impl SyncState {
+    fn name(self) -> &'static str {
+        match self {
+            SyncState::Same => "same",
+            SyncState::Behind => "behind",
+            SyncState::Ahead => "ahead",
+        }
+    }
+}
+
+/// 기록 읽기 — 없음·깨짐은 거절(`[중단]` 글).
+pub(crate) fn sync_report(ctx: &Ctx) -> Result<SyncReport, PmError> {
+    let running = crate::engine_identity();
+    let check = record_check(&ctx.home.root, &running)?;
+    let (state, recorded) = match check {
+        RecordCheck::Same(pin) => (SyncState::Same, pin),
+        RecordCheck::Behind(pin) => (SyncState::Behind, pin),
+        RecordCheck::Ahead(pin) => (SyncState::Ahead, pin),
+        other => return Err(PmError::Reject(record_refusal(&ctx.home.root, &other, &running).expect("없음·깨짐은 거절 글이 있다"))),
+    };
+    Ok(SyncReport { state, recorded, running })
+}
+
+/// 머리 줄 다음 줄.
+fn sync_line(report: &SyncReport) -> String {
+    let recorded = report.recorded.identity().short();
+    let running = report.running.short();
+    match report.state {
+        SyncState::Same => format!("## 맞춘 판: {recorded} (이 PC 의 pm 과 같다)"),
+        SyncState::Behind => format!("## 맞춘 판: {recorded} (이 PC 의 pm {running} 보다 옛 판이다. 다음 명령이 맞춘다)"),
+        SyncState::Ahead => format!("## 맞춘 판: {recorded} (이 PC 의 pm {running} 보다 새 판이다. pm update 로 올린다)"),
+    }
+}
+
+/// JSON `sync`.
+fn sync_json(report: &SyncReport) -> JValue {
+    let identity = |version: &str, commit: &str| obj(vec![("version", s(version)), ("commit", s(commit))]);
+    obj(vec![
+        ("state", s(report.state.name())),
+        ("recorded", identity(&report.recorded.version, &report.recorded.commit)),
+        ("running", identity(&report.running.version, &report.running.commit)),
+    ])
+}
+
 /// `status | whoami` — task 상황과 slot 풀(슬롯당 git 요약), 또는 `--json` 의 기계 현황.
 pub(crate) fn status(ctx: &Ctx, command_name: &str, json: bool, with_remote: bool, with_board: bool, with_adapters: bool) -> Result<Exit, PmError> {
     if !json {
@@ -192,9 +253,11 @@ fn owned_task<'a>(lease: &'a Lease, names: &[&str]) -> Option<&'a str> {
 
 /// 텍스트 현황. 슬롯 폴더 거절은 `[중단] {글}` 과 1(앞 절 출력은 남는다).
 fn status_text(ctx: &Ctx, command_name: &str) -> Result<Exit, PmError> {
+    let sync = sync_report(ctx)?;
     let leases = list_leases(&ctx.home)?;
     let session = session_name(&ctx.home, ctx.env, None)?;
     ctx.out.line(&format!("# pm-config {command_name} — 세션: {}", session.as_deref().unwrap_or("(비바인딩)")));
+    ctx.out.line(&sync_line(&sync));
     let resolved_user = user_name(&ctx.home, ctx.git, None)?;
     ctx.out.line(&format!(
         "## 정체성(user): {}",
@@ -327,6 +390,7 @@ fn emit_status_json(ctx: &Ctx, with_remote: bool, with_board: bool, with_adapter
 /// `_status_json_document` — 현황 JSON 한 벌(키 순서는 Python 과 같다). `board` 는 `with_board` 일 때만
 /// `status_snapshot`(R4-10)이고 그 밖은 null 이다(티켓 파일을 읽지 않는다). 설치 기록은 한 번 읽는다(미등록·유령 경고 한 번).
 pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: bool, with_adapters: bool) -> Result<JValue, StatusJsonError> {
+    let sync = sync_report(ctx)?;
     let leases = list_leases(&ctx.home)?;
     let tasks = list_tasks(&ctx.home)?;
     let remote = if with_remote { Some(remote_rows(ctx, &leases)?) } else { None };
@@ -348,6 +412,7 @@ pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: boo
     Ok(obj(vec![
         ("schema", JValue::Int(i128::from(STATUS_JSON_SCHEMA))),
         ("engine_rev", s(ENGINE_REV)),
+        ("sync", sync_json(&sync)),
         ("pm_home", s(&pm_home)),
         ("generated_at", s(&generated_at)),
         ("slots", slots),
@@ -752,6 +817,47 @@ mod tests {
         loads(out.trim_end()).unwrap()
     }
 
+    /// AT-010: 맞춘 판 줄과 JSON `sync` — 같음·옛 판·새 판은 보고하고 0, 없음·깨짐은 거절. 키 차례는 `engine_rev` 다음 `sync`.
+    #[test]
+    fn sync_state_is_reported() {
+        let home = TestHome::new();
+        home.init_home_git();
+        let running = crate::engine_identity();
+        let major: u64 = running.version.trim_start_matches('v').split('.').next().unwrap().parse().unwrap();
+        let write = |version: &str| {
+            let pin = EnginePin { version: version.into(), commit: "b".repeat(40), release: String::new() };
+            home.write(".project_manager/engine.pin", &pm_core::engine_pin::render_pin(&pin));
+        };
+        let recorded = |version: &str| EngineIdentity { version: version.into(), commit: "b".repeat(40) }.short();
+        let ahead = format!("v{}.0.0", major + 1);
+        for (version, state, line) in [
+            ("v0.0.1", "behind", format!("## 맞춘 판: {} (이 PC 의 pm {} 보다 옛 판이다. 다음 명령이 맞춘다)", recorded("v0.0.1"), running.short())),
+            (ahead.as_str(), "ahead", format!("## 맞춘 판: {} (이 PC 의 pm {} 보다 새 판이다. pm update 로 올린다)", recorded(&ahead), running.short())),
+        ] {
+            write(version);
+            let (code, out, _) = run(&home, "status", false, false);
+            assert_eq!(code, "0", "{out}");
+            assert_eq!(out.lines().nth(1), Some(line.as_str()));
+            let document = document(&home);
+            let sync = document.get("sync").unwrap();
+            assert_eq!(sync.get("state"), Some(&s(state)));
+            assert_eq!(sync.get("recorded").unwrap().get("version"), Some(&s(version)));
+            assert_eq!(sync.get("running").unwrap().get("commit"), Some(&s(&running.commit)));
+        }
+        let same = EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: String::new() };
+        home.write(".project_manager/engine.pin", &pm_core::engine_pin::render_pin(&same));
+        let (_, out, _) = run(&home, "status", false, false);
+        assert_eq!(out.lines().nth(1), Some(format!("## 맞춘 판: {} (이 PC 의 pm 과 같다)", running.short()).as_str()));
+        assert_eq!(document(&home).get("sync").unwrap().get("state"), Some(&s("same")));
+        home.write(".project_manager/engine.pin", "version=v2.0.0\n");
+        let (code, _, _) = run(&home, "status", true, false);
+        assert!(code.starts_with("거절: [중단] 맞춘 판 기록의 꼴이 틀렸다: "), "{code}");
+        std::fs::remove_file(home.home.root.join(".project_manager").join("engine.pin")).unwrap();
+        let (code, out, _) = run(&home, "status", false, false);
+        assert!(code.starts_with("거절: [중단] 맞춘 판 기록이 없다: "), "{code}");
+        assert_eq!(out, "", "거절은 첫 줄보다 먼저다");
+    }
+
     fn add_slot(home: &TestHome, readonly: bool) {
         let args = WorktreeAddArgs { repo: "code".into(), readonly, task: None, user_ack: Some("code".into()), folders: None };
         let real = RealGit::new(&home.env).unwrap();
@@ -792,11 +898,11 @@ mod tests {
         assert_eq!((code.as_str(), err.as_str()), ("0", ""));
         assert_eq!(
             out,
-            "# pm-config status — 세션: (비바인딩)\n## 정체성(user): me@example.invalid\n## 세션격리(registry/area_owner 기준): single-user (단일/미등록 \
+            format!("# pm-config status — 세션: (비바인딩)\n## 맞춘 판: {} (이 PC 의 pm 과 같다)\n## 정체성(user): me@example.invalid\n## 세션격리(registry/area_owner 기준): single-user (단일/미등록 \
              registry) — 단, 티켓 귀속(created_by/claimed_by)이 다중이면 세션 뷰가 strict-exclude 될 수 있다. 실 격리는 `board list --mine`(strict-exclude \
              loud-warn)이 authoritative.\n## 이 세션의 대여: (없음)\n## task 상황 (사람이 명명한 작업스트림):\n  (task 없음 — 명명한 task 미등록·세션은 \
              아래 풀 목록에만 나타남)\n## slot 풀 (풀 전체 슬롯 대여 기록 · 슬롯별 state·보유 task·role + git 요약):\n  (대여 없음 — 아직 worktree 슬롯이 \
-             생성되지 않음)\n"
+             생성되지 않음)\n", crate::engine_identity().short())
         );
     }
 
@@ -1012,7 +1118,7 @@ mod tests {
         let document = document(&home);
         assert_eq!(
             keys(&document),
-            ["schema", "engine_rev", "pm_home", "generated_at", "slots", "preserved_branches", "tasks", "git", "repos", "harnesses", "conf", "board", "adapters"]
+            ["schema", "engine_rev", "sync", "pm_home", "generated_at", "slots", "preserved_branches", "tasks", "git", "repos", "harnesses", "conf", "board", "adapters"]
         );
         assert_eq!(document.get("harnesses"), Some(&JValue::Null));
         assert_eq!(document.get("schema"), Some(&JValue::Int(2)));
@@ -1284,8 +1390,6 @@ mod tests {
     #[test]
     fn with_board_needs_json_and_fills_the_board_section() {
         let home = slot_home(1);
-        // board 절의 lint 는 어댑터 어긋남에서 판 고정을 읽는다(R6-07) — 출하 파일이 판 고정 커밋으로 맞춰진 판 고정.
-        home.write(".project_manager/engine.pin", "version=v2.0.0\ncommit=0123456789abcdef0123456789abcdef01234567\nrelease=\nshipped=0123456789abcdef0123456789abcdef01234567\n");
         let real = RealGit::new(&home.env).unwrap();
         assert_eq!(
             run_flags(&home, &home.env, &real, "status", false, true, true),

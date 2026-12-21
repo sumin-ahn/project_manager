@@ -1,6 +1,6 @@
 //! 릴리즈 자산 받기(시스템 `curl` 을 띄운다, U2-A)와 받은 실행 파일의 정체 읽기 (R6-07 설계 8.5절).
 //!
-//! curl 인자는 진입 스크립트와 같다: `-q`(맨 앞, `~/.curlrc` 를 읽지 않는다), `--proto =https,file --proto-redir =https`(받는 곳 꼴 밖
+//! curl 인자: `-q`(맨 앞, `~/.curlrc` 를 읽지 않는다), `--proto =https,file --proto-redir =https`(받는 곳 꼴 밖
 //! 프로토콜과 https 밖 넘겨주기를 연결 전에 거절). 주소와 출력 경로는 `-` 로 시작하지 않는다(받는 곳은 `https://`·`file://` 로 시작하고
 //! 출력은 절대 경로). 바깥 상한은 실행 파일 받기 600초, `download_bytes`·`download_capped` 는 부르는 쪽이 정한다(`pm update --check`
 //! 30초). 크기 상한(`--max-filesize`)은 `download_capped` 에만 건다. Ctrl+C 깃발이 서면 트리째 끊는다.
@@ -198,13 +198,13 @@ mod tests {
     /// 크기 상한이 없으면(실행 파일·SHA256SUMS 받기) `--max-filesize` 가 없고, 있으면 `--output` 바로 앞에 한 번 든다.
     #[test]
     fn curl_arguments_and_option_like_values() {
-        let out = Path::new("/h/.project_manager/bin/pm.new");
+        let out = Path::new("/h/.local/bin/pm.new");
         let url = "https://example.invalid/r/download/v2.0.0/SHA256SUMS";
         let argv = curl_argv(url, out, None);
         let expected = "curl -q --fail --location --silent --show-error --proto =https,file --proto-redir =https --connect-timeout 30 --speed-limit 1024 \
-                        --speed-time 60 --output /h/.project_manager/bin/pm.new https://example.invalid/r/download/v2.0.0/SHA256SUMS";
+                        --speed-time 60 --output /h/.local/bin/pm.new https://example.invalid/r/download/v2.0.0/SHA256SUMS";
         assert_eq!(argv.join(" "), expected);
-        assert_eq!(argv[argv.len() - 3..], ["--output", "/h/.project_manager/bin/pm.new", url]);
+        assert_eq!(argv[argv.len() - 3..], ["--output", "/h/.local/bin/pm.new", url]);
         let capped = curl_argv(url, out, Some(4096));
         assert_eq!(capped.join(" "), expected.replace(" --output ", " --max-filesize 4096 --output "));
         let env = Env::from_pairs([("PATH", "")]);

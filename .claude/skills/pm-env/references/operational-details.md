@@ -7,9 +7,9 @@
 task는 슬롯과 직교하는 작업스트림 정체성이다.
 
 ```bash
-./pm-config.sh alloc <repo> --task <task> [--folders <폴더,…>]  # idle 슬롯 대여
-./pm-config.sh release <slot> --task <task>        # task 소유검사 후 반납(내 task 슬롯만)
-./pm-config.sh task end <task>                     # task 종료 — 소진 통과 조건 + 일괄 반납 + 아카이브
+pm config alloc <repo> --task <task> [--folders <폴더,…>]  # idle 슬롯 대여
+pm config release <slot> --task <task>        # task 소유검사 후 반납(내 task 슬롯만)
+pm config task end <task>                     # task 종료 — 소진 통과 조건 + 일괄 반납 + 아카이브
 ```
 
 - `alloc`은 idle 최소 번호 슬롯을 task 명의(lease session)로 leased 전이한다. idle이 없으면 자동
@@ -29,9 +29,9 @@ task는 슬롯과 직교하는 작업스트림 정체성이다.
 prefix는 task와 독립인 opt-in 분류 라벨이며 claim 경계가 아니다. 진행 중 지정·변경·해제할 수 있다.
 
 ```bash
-./pm-config.sh task prefix <task> <p>                    # 기존 카테고리 <p> 를 이 task 에 지정/변경
-./pm-config.sh task prefix <task> <p> --user-ack <p>     # 신규 카테고리 신설(사용자 승인값 연결)
-./pm-config.sh task prefix <task> none                   # 해제(무prefix·T-NNNN 로 발행)
+pm config task prefix <task> <p>                    # 기존 카테고리 <p> 를 이 task 에 지정/변경
+pm config task prefix <task> <p> --user-ack <p>     # 신규 카테고리 신설(사용자 승인값 연결)
+pm config task prefix <task> none                   # 해제(무prefix·T-NNNN 로 발행)
 ```
 
 - 포맷은 `[a-z0-9_]`; 그 외 rc1, 소문자 권장. `none`은 해제 리터럴. task 미존재면 rc1이며 생성은
@@ -72,4 +72,4 @@ opencode `run` 스타트업 fetch가 첫 이벤트 없이 stall하면 호출층�
 
 `pm import` 의 `--fill auto`·release 라이브 테스트에 provider/원인 무관하게 적용된다.
 
-backbone: `./pm-config.sh` → `pm config`.
+backbone: `pm config`.

@@ -710,15 +710,15 @@ fn pm_at(tmp: &Tmp, root: &Path, args: &[&str]) -> Run {
     Run { code: output.status.code().unwrap(), out: String::from_utf8(output.stdout).unwrap(), err: String::from_utf8(output.stderr).unwrap() }
 }
 
-/// 판 고정 확인은 틀린 저장소 가드·소유 홈 해석 뒤, 명령이 기록을 읽고 쓰는 홈에서 돈다(R6-07 PM 판단). 판 고정이 없는 코드 슬롯을
-/// `--home` 으로 주면 board 쓰기·`finish`·`bootstrap` 은 가드 글, board 읽기는 소유 홈의 board 를 읽고(판 고정은 소유 홈에서), 가드가
-/// 없는 명령은 슬롯 자리의 판 고정 글이다. 소유 홈의 판이 다르면 board 읽기는 소유 홈 이름의 판 다름 글이고 board 쓰기는 여전히 가드
-/// 글이다. 홈 자신, 홈 아닌 폴더, 깨진 `.git` 포인터 자리의 글도 본다.
+/// 맞춘 판 기록 확인은 틀린 저장소 가드·소유 홈 해석 뒤, 명령이 기록을 읽고 쓰는 홈에서 돈다(R6-07 PM 판단). 기록이 없는 코드 슬롯을
+/// `--home` 으로 주면 board 쓰기·`finish`·`bootstrap` 은 가드 글, board 읽기는 소유 홈의 board 를 읽고(기록은 소유 홈에서), 가드가
+/// 없는 명령은 슬롯 자리의 기록 없음 글이다. 소유 홈의 기록이 새 판이면 board 읽기는 새 판 글이고 board 쓰기는 여전히 가드 글이다.
+/// 홈 자신, 홈 아닌 폴더, 깨진 `.git` 포인터 자리의 글도 본다.
 #[test]
 fn pin_check_runs_after_the_guard_on_the_resolved_home() {
     use pm_infra::engine_pin_store::pin_path_shown;
     let (tmp, pm_home, worktree) = fixture();
-    let missing = |root: &Path| format!("[중단] 판 고정 파일이 없다: {} — ", pin_path_shown(root));
+    let missing = |root: &Path| format!("[중단] 맞춘 판 기록이 없다: {}. ", pin_path_shown(root));
     assert!(!worktree.join(".project_manager/engine.pin").exists());
     let refused = |run: &Run, head: &str| {
         assert_eq!(run.code, 1, "{run:?}");
@@ -731,22 +731,20 @@ fn pin_check_runs_after_the_guard_on_the_resolved_home() {
     // 코드 슬롯의 board 읽기는 소유 홈을 읽는다.
     let list = pm_at(&tmp, &worktree, &["board", "list"]);
     assert_eq!((list.code, first_line(&list)), (0, worktree_anchor(&worktree, &pm_home, "list").as_str()), "{list:?}");
-    // 가드가 없는 명령은 슬롯 자리의 기록을 쓰므로 슬롯의 판 고정을 본다.
+    // 가드가 없는 명령은 슬롯 자리의 기록을 쓰므로 슬롯의 기록을 본다.
     let status = pm_at(&tmp, &worktree, &["config", "status"]);
     assert!(status.code == 1 && status.err.starts_with(&missing(&worktree)), "{status:?}");
-    // 소유 홈의 판이 다르면: 읽기는 소유 홈 이름의 판 다름 글, 쓰기는 가드 글.
+    // 소유 홈의 기록이 새 판이면: 읽기는 새 판 글, 쓰기는 가드 글.
     let pin = pm_home.join(".project_manager/engine.pin");
     let pinned = std::fs::read_to_string(&pin).unwrap();
     let identity = pm_cli::engine_identity();
-    std::fs::write(&pin, pinned.replace(&format!("commit={}", identity.commit), &format!("commit={}", "e".repeat(40)))).unwrap();
+    let major: u64 = identity.version.trim_start_matches('v').split('.').next().unwrap().parse().unwrap();
+    std::fs::write(&pin, pinned.replace(&format!("version={}", identity.version), &format!("version=v{}.0.0", major + 1))).unwrap();
     let other = pm_at(&tmp, &worktree, &["board", "list"]);
     assert_eq!(other.code, 1, "{other:?}");
-    assert!(
-        other.err.starts_with("[중단] 이 홈의 고정 판(") && other.err.contains(&format!("{}/pm-config.sh status", display(&pm_home))) && other.out.is_empty(),
-        "{other:?}"
-    );
+    assert!(other.err.starts_with("[중단] 이 프로젝트는 pm ") && other.out.is_empty(), "{other:?}");
     refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `board.py new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
-    // 홈 자신: 판 고정이 맞으면 돌고, 없으면 홈 자리의 판 고정 글.
+    // 홈 자신: 기록이 맞으면 돌고, 없으면 홈 자리의 기록 없음 글.
     std::fs::write(&pin, &pinned).unwrap();
     assert_eq!(pm_at(&tmp, &pm_home, &["board", "list"]).code, 0);
     std::fs::remove_file(&pin).unwrap();
@@ -757,14 +755,14 @@ fn pin_check_runs_after_the_guard_on_the_resolved_home() {
     std::fs::create_dir_all(&plain).unwrap();
     let outside = pm_at(&tmp, &plain, &["board", "list"]);
     assert!(outside.code == 1 && outside.err.starts_with("[중단] PM 홈이 아니다: ") && !outside.err.contains("판 고정"), "{outside:?}");
-    // 깨진 `.git` 포인터: 가드를 가진 명령은 소유 홈 해석 글, 가드가 없는 명령은 그 자리의 판 고정 글.
+    // 깨진 `.git` 포인터: 가드를 가진 명령은 소유 홈 해석 글, 가드가 없는 명령은 그 자리의 기록 글.
     let broken = tmp.0.join("broken-pointer");
     std::fs::create_dir_all(broken.join(".project_manager")).unwrap();
     std::fs::write(broken.join(".git"), "not a pointer\n").unwrap();
     for args in [&["board", "list"][..], &["board", "new", "stray"]] {
         refused(&pm_at(&tmp, &broken, args), "[중단] 소유 PM 홈을 확정할 수 없습니다: ");
     }
-    // 판 고정 없는 자리의 포인터를 읽지 못하면 가드가 없는 명령도 소유 홈 확정 실패다(T-1162).
+    // 기록 없는 자리의 포인터를 읽지 못하면 가드가 없는 명령도 소유 홈 확정 실패다(T-1162).
     let unguarded = pm_at(&tmp, &broken, &["config", "status"]);
     assert!(unguarded.code == 1 && unguarded.err.starts_with("[중단] 소유 PM 홈을 확정할 수 없습니다: "), "{unguarded:?}");
 }
@@ -787,7 +785,7 @@ fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
-/// T-1162(T-1154 리뷰 F-004) — 판 고정이 없는 코드 작업 폴더에서 가드가 없는 명령(`config apply`)과 갱신(`update --finish`)은 v1.10.x
+/// T-1162(T-1154 리뷰 F-004) — 맞춘 판 기록이 없는 코드 작업 폴더에서 가드가 없는 명령(`config apply`)과 갱신(`update --finish`)은 v1.10.x
 /// 홈의 pm-update 를 안내하지 않고 소유 PM 홈 경로를 담은 중단 한 줄과 1 이다. 슬롯 트리는 그대로다.
 #[test]
 fn code_slot_without_pin_points_to_the_owning_home() {
@@ -796,7 +794,7 @@ fn code_slot_without_pin_points_to_the_owning_home() {
     assert!(!worktree.join(".project_manager/engine.pin").exists());
     let before = tree_bytes(&worktree);
     let expected = format!(
-        "[중단] 판 고정 파일이 없다: {} — 이 폴더는 PM 홈 {} 의 코드 작업 폴더다(여기에 pm 을 깔지 않는다). PM 홈에서 실행한다: cd {}\n",
+        "[중단] 맞춘 판 기록이 없다: {}. 이 폴더는 PM 홈 {} 의 코드 작업 폴더다. PM 홈에서 실행한다: cd {}\n",
         pin_path_shown(&worktree),
         display(&pm_home),
         display(&pm_home)

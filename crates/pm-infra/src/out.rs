@@ -148,6 +148,8 @@ pub struct Out {
     probe_fds: bool,
     /// 받아 가는 쪽 코드페이지(이 프로세스가 고른 값, 완료 자식에게 물려준다).
     capture: Option<u32>,
+    /// 대화형 자식에게 두 스트림 모두 null 장치를 주는가(모으는 출력기).
+    null_children: bool,
 }
 
 impl Out {
@@ -209,7 +211,23 @@ impl Out {
             stderr: RefCell::new(Stream::new(stderr, false, "표준 오류")),
             probe_fds: false,
             capture: None,
+            null_children: false,
         }
+    }
+
+    /// 모으는 출력기 — 두 스트림의 줄을 메모리에 쓴 차례대로 모은다(모아 쓰기 없음, 단말 아님, UTF-8). 대화형 자식의 두 스트림은 null
+    /// 장치다. 맞춤 갈래의 자동 맞추기가 표준 출력에 쓰지 않게 쓴다.
+    pub fn capture() -> (Out, Captured) {
+        let captured = Captured::default();
+        let sink = |stderr: bool| Sink { writer: Box::new(CaptureWriter { stderr, log: captured.clone() }), terminal: false, encoding: Encoding::Utf8 };
+        let out = Out {
+            stdout: RefCell::new(Stream::new(sink(false), false, "표준 출력")),
+            stderr: RefCell::new(Stream::new(sink(true), false, "표준 오류")),
+            probe_fds: false,
+            capture: None,
+            null_children: true,
+        };
+        (out, captured)
     }
 
     /// 표준 출력이 단말인가(콘솔 들어가기 판정).
@@ -226,6 +244,9 @@ impl Out {
     /// 읽는 쪽이 사라졌는지 살펴(`unix_sys::reader_gone`) 사라졌으면 그 스트림의 닫힘을 기록하고 null 장치를 준다. Windows 는
     /// 살피지 않는다(git 이 닫힌 파이프에서도 끝까지 돈다, 설계 실측). 모아 둔 표준 출력은 비우지 않는다. 살피기 실패는 엔진 오류다.
     pub fn child_streams(&self) -> Result<ChildStreams, EngineError> {
+        if self.null_children {
+            return Ok(ChildStreams { stdout: ChildStream::Null, stderr: ChildStream::Null });
+        }
         let stdout = self.stdout.borrow_mut().child_stream(fd_probe(self.probe_fds, STDOUT_FD).as_ref().map(|probe| probe as _))?;
         let stderr = self.stderr.borrow_mut().child_stream(fd_probe(self.probe_fds, STDERR_FD).as_ref().map(|probe| probe as _))?;
         Ok(ChildStreams { stdout, stderr })
@@ -284,6 +305,51 @@ impl Out {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+}
+
+/// 모은 출력 — (표준 오류인가, 쓴 바이트)를 쓴 차례대로.
+#[derive(Clone, Default)]
+pub struct Captured(std::rc::Rc<RefCell<Vec<(bool, Vec<u8>)>>>);
+
+impl Captured {
+    /// (표준 오류인가, 줄)을 줄이 끝난 차례대로. 끝 줄바꿈이 없는 마지막 조각도 한 줄이다.
+    pub fn lines(&self) -> Vec<(bool, String)> {
+        let mut lines = Vec::new();
+        let mut pending: [Vec<u8>; 2] = Default::default();
+        for (stderr, bytes) in self.0.borrow().iter() {
+            let open = &mut pending[usize::from(*stderr)];
+            for byte in bytes {
+                if *byte == b'\n' {
+                    lines.push((*stderr, String::from_utf8_lossy(&std::mem::take(open)).into_owned()));
+                } else {
+                    open.push(*byte);
+                }
+            }
+        }
+        for (index, rest) in pending.into_iter().enumerate() {
+            if !rest.is_empty() {
+                lines.push((index == 1, String::from_utf8_lossy(&rest).into_owned()));
+            }
+        }
+        lines
+    }
+}
+
+/// 모으는 출력기의 쓰기 대상 하나.
+struct CaptureWriter {
+    stderr: bool,
+    log: Captured,
+}
+
+impl Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.log.0.borrow_mut().push((self.stderr, buf.to_vec()));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -346,6 +412,35 @@ mod tests {
     use super::*;
     use std::rc::Rc;
 
+
+    /// AT-006: 모으는 출력기 — 두 스트림의 쓴 차례를 지키고, 실제 표준 출력에 쓰지 않으며, 대화형 자식의 스트림은 null 장치다.
+    #[test]
+    fn capture_keeps_order_and_gives_children_null() {
+        let (out, captured) = Out::capture();
+        assert!(!out.out_terminal());
+        out.line("하나");
+        out.err_line("둘");
+        out.line("셋");
+        out.text("넷 ");
+        out.err_line("다섯");
+        out.text("끝");
+        out.machine_line("{}");
+        assert_eq!(
+            captured.lines(),
+            [
+                (false, "하나".to_string()),
+                (true, "둘".to_string()),
+                (false, "셋".to_string()),
+                (true, "다섯".to_string()),
+                (false, "넷 끝{}".to_string()),
+            ]
+        );
+        assert_eq!(out.child_streams().unwrap(), ChildStreams { stdout: ChildStream::Null, stderr: ChildStream::Null });
+        out.finish().unwrap();
+        // 보통 출력기의 자식 스트림은 물려준다.
+        let plain = Out::new(Sink { writer: Box::new(io::sink()), terminal: false, encoding: Encoding::Utf8 }, Sink { writer: Box::new(io::sink()), terminal: false, encoding: Encoding::Utf8 });
+        assert_eq!(plain.child_streams().unwrap(), ChildStreams { stdout: ChildStream::Inherit, stderr: ChildStream::Inherit });
+    }
     /// 쓴 바이트와 비운 횟수를 기록하고, 정한 오류를 n 번째 쓰기부터 낸다.
     #[derive(Clone, Default)]
     struct Recorder {

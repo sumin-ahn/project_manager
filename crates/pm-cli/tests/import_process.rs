@@ -121,7 +121,7 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     // 않는다(추적 파일이라 바뀌면 clone 의 git 상태가 더러워진다).
     let before = snapshot(&home);
     let dry = lab.pm(&home, &["update", "--finish", "--dry-run"]);
-    assert_eq!((dry.code, dry.out.trim()), (0, "최신 — 변경 없음."), "{}", dry.err);
+    assert_eq!((dry.code, dry.out.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::dry_kept_install_line(lab.root())).as_str()), "{}", dry.err);
     let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     let without_receipt = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
@@ -136,10 +136,6 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     let init = lab.pm(&clone, &["config", "init"]);
     assert_eq!(init.code, 0, "{}\n{}", init.out, init.err);
     assert_eq!(init.out.matches(SESSION_REOPEN_NOTICE).count(), 1, "{}", init.out);
-    // clone 에는 홈 실행 파일이 없다(git 이 무시한다). 실제 길에서는 진입 스크립트가 갱신 전에 받아 둔다. 그 자리를 표시 파일로 채운다(R7-09 훅 세트 검사).
-    let binary = clone.join(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT));
-    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    std::fs::write(&binary, b"binary").unwrap();
     let updated = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(updated.code, 0, "{}\n{}", updated.out, updated.err);
 }
@@ -536,7 +532,7 @@ fn argument_errors_exit_two() {
         vec!["--new", &t, "--into", &t],
         vec!["--new", &t, "--fill-harness", "bogus"],
         vec!["--new", &t, "--weight", "heavy"],
-        vec![],
+        vec!["--harness", "claude"],
     ] {
         let run = lab.import(&args);
         assert_eq!(run.code, 2, "{args:?}: {}", run.err);
@@ -824,7 +820,7 @@ fn into_keeps_readers_and_home_values() {
     assert!(read(&all, ".claude/agents/architect.md").lines().any(|line| line == "model: \"opus\""));
     lab.commit(&all);
     let update = lab.pm(&all, &["update", "--finish", "--dry-run"]);
-    assert_eq!((update.code, update.out.trim()), (0, "최신 — 변경 없음."), "{}", update.err);
+    assert_eq!((update.code, update.out.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::dry_kept_install_line(lab.root())).as_str()), "{}", update.err);
 
     // 기록에서 codex 를 빼면 다음 `--into` 가 codex 판 manifest 절을 깔지 않는다.
     let receipt = read(&all, RECEIPT).replace("\"opencode\",\n    \"codex\"\n", "\"opencode\"\n");
@@ -1211,8 +1207,8 @@ fn new_target_stop_lines_name_the_into_rerun() {
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &t, "--harness", "claude"], &path, &[]);
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
     let last = run.err.lines().last().unwrap();
-    // 복사는 `CLAUDE.md` 에서 멈추고 그 뒤 계획 항목(뿌리 진입 스크립트 넷, R6-07)도 복사하지 못한 수에 든다.
-    assert!(last.starts_with("오류: 복사하지 못한 파일이 5개 있어 설치를 멈췄습니다(board init·설치 기록 전)."), "{last}");
+    // 복사는 `CLAUDE.md` 에서 멈춘다(홈에 진입 스크립트를 두지 않는다, T-1181).
+    assert!(last.starts_with("오류: 복사하지 못한 파일이 1개 있어 설치를 멈췄습니다(board init·설치 기록 전)."), "{last}");
     assert!(last.contains(&format!("`pm import --into {t}`")) && !last.contains("같은 명령"), "{last}");
     assert!(!rel(&target, RECEIPT).exists());
     // 같은 명령은 되지 않는다(비지 않은 폴더).

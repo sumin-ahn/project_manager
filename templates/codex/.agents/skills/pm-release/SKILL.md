@@ -19,8 +19,8 @@ audience: pm-internal
 live-test record 전에 PM 홈을 worktree canonical에 동기해 stale import 사본의 빈 diff false-green을 막는다. 건너뛰지 않으며 freshness·manifest reconcile·drift 분기는 [[pm-update]]를 따른다.
 
 ```bash
-./pm-update.sh --from <worktree-canonical-경로>     # 예 work/<repo>_<N> (upstream=경로면 --from 생략 가능)
-./pm-config.sh sync-adapter-config --check --from <worktree-canonical-경로>
+pm update --from <worktree-canonical-경로>     # 예 work/<repo>_<N> (upstream=경로면 --from 생략 가능, 그 checkout 에서 cargo build --release --locked -p pm-cli 를 먼저)
+pm config sync-adapter-config --check
 ```
 
 두 번째 명령 rc=0이 adopter#0 받아 반영 완료 조건이다. red면 live-test/main push/tag/GitHub Release로
@@ -102,9 +102,9 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
    ```text
    이 PM 홈의 project_manager 엔진을 vX.Y.Z로 갱신한다.
    1. 대상 vX.Y.Z의 CHANGELOG [X.Y.Z] 절에 있는 업그레이드 노트를 먼저 읽는다.
-   2. ./pm-config.sh upstream show로 갱신 소스를 조회하고 로컬 경로라면 그 소스를 vX.Y.Z로 맞춘다.
-   3. 해당 버전 업그레이드 노트 순서에 따라 ./pm-update.sh로 갱신한다.
-   4. ./pm-config.sh sync-adapter-config --check의 rc=0을 확인한다. --accept가 필요하면 적용 전에 차이를 제시한다.
+   2. pm config upstream show로 갱신 소스를 조회하고 로컬 경로라면 그 소스를 vX.Y.Z로 맞추고 cargo build --release --locked -p pm-cli 로 빌드한다.
+   3. 해당 버전 업그레이드 노트 순서에 따라 pm update로 이 PC 의 pm 을 올리고 이 PM 홈 파일을 맞춘다.
+   4. pm config sync-adapter-config --check의 rc=0을 확인한다. --accept가 필요하면 적용 전에 차이를 제시한다.
    5. 이 PM 홈에 적용한 항목과 결과를 보고한다. 실패하면 우회하지 않고 출력을 그대로 보고한다.
    6. 관리자 앱을 쓰고 있었다면 새 판의 관리자 앱은 pm-manager 스킬로 받는다고 사용자에게 알린다. 갱신 중에는 실행하지 않는다.
    ```
@@ -158,8 +158,8 @@ python -m manager --smoke --registry "<이번 확인 전용 임시 projects.json
 릴리즈 커밋이 worktree canonical에 안착한 뒤 PM 홈에 다시 받아 반영한다.
 
 ```bash
-./pm-update.sh --from <worktree-canonical-경로>     # 릴리즈된 엔진/방법론을 반영
-./pm-config.sh sync-adapter-config --check --from <worktree-canonical-경로>
+pm update --from <worktree-canonical-경로>     # 릴리즈된 엔진/방법론을 반영
+pm config sync-adapter-config --check
 ```
 
 마지막 `--check` rc=0까지가 adopter#0 받아 반영 완료다. red 상태를 릴리즈 완료로 기록하지 않는다.

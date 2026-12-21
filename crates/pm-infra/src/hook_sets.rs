@@ -5,17 +5,15 @@
 //! 오류는 엔진 오류다(Python 은 조용히 건너뛴다, 다른 동작 D6). 기대 진입점은 실행 파일 안 출하본 설정에서 뽑는다.
 
 use crate::adapter_config::{read_dest, AdapterReadError};
-use crate::fs::is_file;
 use crate::out::Out;
 use crate::shipped::file;
 use pm_core::adapter_documents::parse_adapter_config;
 use pm_core::exit::EngineError;
 use pm_core::hook_set_rules::{
-    entrypoint_detail, entrypoint_fix_lines, expected_entrypoints, finding_detail, finding_fix_lines, hook_binary_rel, hook_set,
+    entrypoint_detail, entrypoint_fix_lines, expected_entrypoints, finding_detail, finding_fix_lines, hook_set,
     hook_units, judge_config, judge_entrypoints, EntrypointFinding, HookSetFinding, HookSetSpec, HookUnit,
 };
-use pm_core::platform::Os;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 막는 문 A — 엔진 파일 변경이 없는 실행에서 정방향 소견이 남았다.
 pub const UPDATE_GATE_NO_CHANGE: &str = "[중단] 설치된 훅 세트가 채택자 config 가 요구하는 버전이 아니다 — 위 해결 방법을 적용한 뒤 pm update 를 다시 \
@@ -61,24 +59,15 @@ pub fn shipped_units(spec: &HookSetSpec) -> Result<Vec<HookUnit>, EngineError> {
     Ok(hook_units(&document))
 }
 
-fn home_path(home_root: &Path, relpath: &str) -> PathBuf {
-    let mut path = home_root.to_path_buf();
-    path.extend(relpath.split('/'));
-    path
-}
-
-/// 설치 하네스(`installed_harnesses` 차례)마다 훅 세트를 판정한다. 소견은 하네스 차례, 하네스 안에서는 실행 파일 없음 먼저, 이름은
-/// 처음 나온 차례다. 실행 파일은 이 OS 의 자리(`bin/pm`, Windows `bin/pm.exe`)를 본다(없음·폴더는 없음, 그 밖 OS 오류는 엔진 오류).
+/// 설치 하네스(`installed_harnesses` 차례)마다 훅 세트를 판정한다. 소견은 하네스 차례, 하네스 안에서는 이름이 처음 나온 차례다.
 pub fn check_hook_sets(home_root: &Path, harnesses: &[&str]) -> Result<HookSetReport, EngineError> {
-    let binary_rel = hook_binary_rel(Os::CURRENT);
     let mut report = HookSetReport::default();
     for harness in harnesses {
         let Some(spec) = hook_set(harness) else { continue };
         let Some(bytes) = read_dest(home_root, spec.config_relpath)? else { continue };
         let document = parse_adapter_config(spec.config_relpath, &bytes).map_err(|error| EngineError::from(AdapterReadError::Document(error)))?;
         let units = hook_units(&document);
-        let binary_present = is_file(&home_path(home_root, binary_rel))?;
-        report.findings.extend(judge_config(spec, &units, binary_rel, binary_present));
+        report.findings.extend(judge_config(spec, &units));
         let expected = expected_entrypoints(&shipped_units(spec)?, spec.harness);
         report.entrypoints.extend(judge_entrypoints(spec, &units, &expected));
     }

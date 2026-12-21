@@ -332,7 +332,7 @@ pub fn statusline_unavailable(notice: &str) -> String {
 }
 
 /// 홈의 고정 판과 실행 파일 정체가 어긋났을 때 상태줄에 덧붙이는 꼬리(T-1162).
-pub const PIN_DRIFT_STATUSLINE: &str = "판 어긋남: pm-config status 로 맞춘다";
+pub const PIN_DRIFT_STATUSLINE: &str = "판 어긋남: 터미널에서 pm config status 로 본다";
 
 /// 모델 불일치 등 안내를 노랑으로 덧붙인다(안내 글은 `statusline_unavailable` 과 같이 접는다).
 pub fn statusline_with_notice(line: &str, notice: &str) -> String {

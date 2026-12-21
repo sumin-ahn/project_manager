@@ -7,7 +7,9 @@
 //!   다. 정하지 못하거나 절대 경로가 아니면 멈춘다(다른 자리로 넘어가지 않는다).
 //! - 출력 글은 모두 여기서 만든다(설계 5.4절 M1~M18).
 
+use crate::engine_place_rules::{data_place, HomeValue, PlaceStop};
 use crate::exit::Exit;
+use crate::platform::Os;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -27,8 +29,7 @@ pub const MANAGER_ASSET_PREFIX: &str = "pm-manager-";
 /// 판 폴더에 두는 `pm` 사본 이름(Unix, Windows).
 pub const PM_COPY_NAMES: [&str; 2] = ["pm", "pm.exe"];
 /// 자료 자리 아래 마디.
-const DATA_FOLDER: [&str; 2] = ["project_manager", "manager"];
-const POSIX_DATA_FOLDER: [&str; 2] = [".local", "share"];
+const MANAGER_FOLDER: &str = "manager";
 const WINDOWS_SUFFIX: &str = ".exe";
 /// PowerShell 이 작은따옴표 문자열 경계로 읽는 글자 다섯(' 와 유니코드 꼴 넷).
 const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
@@ -104,77 +105,13 @@ pub fn no_target_line(os: &str, arch: &str) -> String {
     format!("[중단] 이 OS·아키텍처({os} {arch})용 관리자 자산은 내지 않는다.")
 }
 
-/// 홈 폴더 값(pm-infra 가 `~` 를 풀어 준다).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HomeValue {
-    Path(String),
-    NoHome,
-}
+/// 관리자 앱 자리의 쓰임 글(`PlaceStop::line`, M3~M5).
+pub const MANAGER_PLACE_PURPOSE: &str = "관리자 앱을 둘";
 
-/// 자료 자리를 정하지 못한 까닭.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DataRootStop {
-    /// Windows `LOCALAPPDATA` 가 없거나 비었다.
-    LocalAppDataEmpty,
-    /// 정한 자리가 절대 경로가 아니다(`variable` 이 그 값의 출처).
-    NotAbsolute { value: String, variable: &'static str },
-    /// 홈 폴더를 알 수 없다.
-    NoHome,
-}
-
-impl DataRootStop {
-    /// M3·M4·M5 줄.
-    pub fn line(&self) -> String {
-        match self {
-            DataRootStop::LocalAppDataEmpty => "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.".to_string(),
-            DataRootStop::NotAbsolute { value, variable } => {
-                format!("[중단] 관리자 앱을 둘 자리({value})가 절대 경로가 아니다 ({variable} 를 확인하라).")
-            }
-            DataRootStop::NoHome => "[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).".to_string(),
-        }
-    }
-}
-
-/// 대상 OS 의 절대 경로인가 — POSIX 는 `/` 로 시작, Windows 는 드라이브 글자와 뿌리(`C:\`·`C:/`) 또는 `\\` 로 시작.
-fn is_absolute_for(target: ManagerTarget, value: &str) -> bool {
-    if !target.is_windows() {
-        return value.starts_with('/');
-    }
-    let bytes = value.as_bytes();
-    let drive_root = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
-    drive_root || value.starts_with("\\\\") || value.starts_with("//")
-}
-
-fn joined(base: &str, parts: &[&str]) -> PathBuf {
-    parts.iter().fold(PathBuf::from(base), |path, part| path.join(part))
-}
-
-/// 자료 자리(`<…>/project_manager/manager`). 값은 그 대상의 환경 변수와 풀린 홈이다.
-pub fn manager_data_root(
-    target: ManagerTarget,
-    xdg_data_home: Option<&str>,
-    home: &HomeValue,
-    local_app_data: Option<&str>,
-) -> Result<PathBuf, DataRootStop> {
-    if target.is_windows() {
-        let value = local_app_data.filter(|value| !value.is_empty()).ok_or(DataRootStop::LocalAppDataEmpty)?;
-        if !is_absolute_for(target, value) {
-            return Err(DataRootStop::NotAbsolute { value: value.to_string(), variable: "LOCALAPPDATA" });
-        }
-        return Ok(joined(value, &DATA_FOLDER));
-    }
-    if let Some(configured) = xdg_data_home.filter(|value| is_absolute_for(target, value)) {
-        return Ok(joined(configured, &DATA_FOLDER));
-    }
-    let home = match home {
-        HomeValue::Path(home) if !home.is_empty() => home,
-        _ => return Err(DataRootStop::NoHome),
-    };
-    if !is_absolute_for(target, home) {
-        let shown = joined(home, &POSIX_DATA_FOLDER).join(DATA_FOLDER[0]).join(DATA_FOLDER[1]);
-        return Err(DataRootStop::NotAbsolute { value: shown.display().to_string(), variable: "HOME" });
-    }
-    Ok(joined(home, &POSIX_DATA_FOLDER).join(DATA_FOLDER[0]).join(DATA_FOLDER[1]))
+/// 자료 자리(`<…>/project_manager/manager`, `engine_place_rules::data_place`). 값은 그 대상의 환경 변수와 풀린 홈이다.
+pub fn manager_data_root(target: ManagerTarget, xdg_data_home: Option<&str>, home: &HomeValue, local_app_data: Option<&str>) -> Result<PathBuf, PlaceStop> {
+    let os = if target.is_windows() { Os::Windows } else { Os::Other };
+    data_place(os, xdg_data_home, home, local_app_data, &[MANAGER_FOLDER])
 }
 
 /// os-release 에서 쓰는 두 값.
@@ -471,29 +408,29 @@ mod tests {
         for xdg in [None, Some(""), Some("relative/data")] {
             assert_eq!(manager_data_root(linux, xdg, &home, Some("C:\\L")), Ok(path(&["/h/u", ".local", "share", "project_manager", "manager"])));
         }
-        assert_eq!(manager_data_root(linux, None, &HomeValue::NoHome, None), Err(DataRootStop::NoHome));
-        assert_eq!(manager_data_root(linux, None, &HomeValue::Path(String::new()), None), Err(DataRootStop::NoHome));
+        assert_eq!(manager_data_root(linux, None, &HomeValue::NoHome, None), Err(PlaceStop::NoHome));
+        assert_eq!(manager_data_root(linux, None, &HomeValue::Path(String::new()), None), Err(PlaceStop::NoHome));
         let relative = manager_data_root(linux, None, &HomeValue::Path("rel".into()), None).unwrap_err();
         let shown = path(&["rel", ".local", "share", "project_manager", "manager"]).display().to_string();
-        assert_eq!(relative, DataRootStop::NotAbsolute { value: shown.clone(), variable: "HOME" });
-        assert_eq!(relative.line(), format!("[중단] 관리자 앱을 둘 자리({shown})가 절대 경로가 아니다 (HOME 를 확인하라)."));
+        assert_eq!(relative, PlaceStop::NotAbsolute { value: shown.clone(), variable: "HOME" });
+        assert_eq!(relative.line(MANAGER_PLACE_PURPOSE), format!("[중단] 관리자 앱을 둘 자리({shown})가 절대 경로가 아니다 (HOME 를 확인하라)."));
 
         assert_eq!(manager_data_root(windows, Some("/x"), &home, Some(r"C:\Users\u\AppData\Local")), Ok(path(&[r"C:\Users\u\AppData\Local", "project_manager", "manager"])));
         assert!(manager_data_root(windows, None, &HomeValue::NoHome, Some("D:/L")).is_ok());
         assert!(manager_data_root(windows, None, &HomeValue::NoHome, Some(r"\\server\share")).is_ok());
-        assert_eq!(manager_data_root(windows, None, &home, Some("")), Err(DataRootStop::LocalAppDataEmpty));
-        assert_eq!(manager_data_root(windows, None, &home, None), Err(DataRootStop::LocalAppDataEmpty));
-        assert_eq!(DataRootStop::LocalAppDataEmpty.line(), "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.");
+        assert_eq!(manager_data_root(windows, None, &home, Some("")), Err(PlaceStop::LocalAppDataEmpty));
+        assert_eq!(manager_data_root(windows, None, &home, None), Err(PlaceStop::LocalAppDataEmpty));
+        assert_eq!(PlaceStop::LocalAppDataEmpty.line(MANAGER_PLACE_PURPOSE), "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.");
         for bad in ["rel", "C:rel", r"\rooted"] {
             assert_eq!(
                 manager_data_root(windows, None, &home, Some(bad)),
-                Err(DataRootStop::NotAbsolute { value: bad.into(), variable: "LOCALAPPDATA" }),
+                Err(PlaceStop::NotAbsolute { value: bad.into(), variable: "LOCALAPPDATA" }),
                 "{bad}"
             );
         }
         // `%이름%` 꼴은 그대로 쓴다(Python 은 멈췄다, D8).
         assert!(manager_data_root(windows, None, &home, Some(r"C:\%TEMP%\x")).is_ok());
-        assert_eq!(DataRootStop::NoHome.line(), "[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
+        assert_eq!(PlaceStop::NoHome.line(MANAGER_PLACE_PURPOSE), "[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
     }
 
     /// Python `test_the_distribution_family_comes_from_id_and_id_like` 와 os-release 풀기(따옴표, 풀어 읽기, 꼴 아닌 줄, ID 기본값).

@@ -234,7 +234,7 @@ v2.1.295 미만 Claude Code 의 훅 시작 실패·시간 초과)에서는 티�
 
 ### developer 위임
 
-위임 전에 `./pm-config.sh verify work/<repo>_<N>` 로 그 슬롯의 적용 값을 본다. 정하지 않음이면
+위임 전에 `pm config verify work/<repo>_<N>` 로 그 슬롯의 적용 값을 본다. 정하지 않음이면
 developer 돌려받기가 멈추므로 먼저 사용자와 정한다([[pm-bootstrap]] §검증 방법을 정하지 않은 저장소).
 
 ```

@@ -97,12 +97,12 @@ SubagentStart 관측, 압축 checkpoint·안내·snapshot이 전부 그 registry
 `pm --home <홈> hook codex features`가 JSON으로 낸다.
 
 진입점 집합 자체는 릴리즈 간 불변이다. 늘리려면 채택자 config 변경 + 재승인이 다시 필요하므로
-1회 마이그레이션으로만 바꾼다. 진입점이 빠진 채택자는 `./pm-update.sh`가 이벤트 이름을 지목해
+1회 마이그레이션으로만 바꾼다. 진입점이 빠진 채택자는 `pm update`가 이벤트 이름을 지목해
 알린다(advisory — 훅을 의도적으로 끈 채택자를 차단하지 않는다). `PreToolUse` 기능이 판정을 내지 못하면
-그 도구 호출은 `[hook-dispatch/판정 실패]` 로 막힌다. `pm` 실행 파일이 없거나 비정상 종료한 경우도
+그 도구 호출은 `[hook-dispatch/판정 실패]` 로 막힌다. `pm` 을 찾지 못하거나 비정상 종료한 경우도
 `PreToolUse` 래퍼가 같은 문구로 그 호출을 막는다. 이때는 Codex 안의 Bash·apply_patch·spawn 이 모두
-막히므로 Codex 밖 터미널에서 `pm --home <홈> hook codex features` 로 원인을 보고,
-`./pm-update.sh` 로 실행 파일을 다시 받는다. 그 밖의 이벤트는 도구 호출을 판정하지 않으므로 기능 실패와
+막히므로 Codex 밖 터미널에서 `pm --home <홈> hook codex features` 로 원인을 보고, `pm` 을 찾지 못하면
+릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 이 PC 에 설치한다. 그 밖의 이벤트는 도구 호출을 판정하지 않으므로 기능 실패와
 실행 파일 부재 모두 `adapter-fallback` 마커를 단 경고를 남기고 진행한다.
 
 진입점 밖에 남은 이벤트는 없다. 열린 matcher 범위 안에서 두 번째 기능을 얹을 때는
@@ -122,7 +122,7 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 
 `report` 세 파일에는 권한 allowlist·모델·threshold 같은 채택자 노브가 실재해 자동 갱신이 그
 값을 지울 수 있다. 그래서 **이 세 파일의 이벤트 등록은 수동 1커맨드로 남는다** —
-`./pm-config.sh sync-adapter-config --accept <경로>`(백업 후 이 엔진 버전의 값으로 교체). 자동화
+`pm config sync-adapter-config --accept <경로>`(백업 후 이 엔진 버전의 값으로 교체). 자동화
 대상이 아니라는 것이 결정이며, 상류가 그 파일의 등록을 바꿔도 채택자가 이 커맨드를 칠 때까지
 반영되지 않는다. 편집분(`edited`)은 어느 분류에서도 자동 갱신되지 않고 보존된다.
 
@@ -154,7 +154,7 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 > (`{{DELEGATE_MODEL_<ROLE>}}`·`{{DELEGATE_REASONING_<ROLE>}}`)이다. 설치한 홈에서 이 카드들은 git 이
 > 추적하지 않는 파일이고, clone 마다 그 PC 의 local.conf `delegate.<role>.model`·`delegate.<role>.reasoning`
 > 값으로 그린다(developer-hard 는 `delegate.developer.hard.model`·`delegate.developer.hard.reasoning`).
-> 그리는 실행은 설치·`add-harness`·`./pm-update.sh`·`pm-config init`·`pm-config apply`·부트스트랩이고, 새로 받은
+> 그리는 실행은 설치·`add-harness`·`pm update`·`pm-config init`·`pm-config apply`·부트스트랩이고, 새로 받은
 > clone 은 `pm-config init` 으로 그린다. 값이 없으면 그 줄이 주석(TODO)으로 바뀌어 사용자 config 기본 모델을
 > 상속한다. 값은 `pm-config apply --set <키>=<값>` 으로 정한다(카드를 손으로 고치면 다음 그리기가 되돌린다).
 > opencode 의 `{{OPENCODE_PRO_MODEL}}` 조회 단계는 codex 에 없다. 기존 인스턴스에 codex 를 얹으려면

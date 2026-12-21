@@ -99,9 +99,9 @@ PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **�
 
 | skill | 역할 | 감싸는 내부 엔진 (직접호출 금지) |
 |---|---|---|
-| `/pm-env` | repo/worktree 슬롯·upstream show/switch(path↔URL) | `pm-config.sh`→`pm config` |
-| `/pm-update` | upstream freshness 자동분기·manifest reconcile·adapter-drift 드러내기 | `pm-update.sh`→`pm update` |
-| `/pm-manager` | 이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄움 | `pm-config.sh`→`pm config` |
+| `/pm-env` | repo/worktree 슬롯·upstream show/switch(path↔URL) | `pm config` |
+| `/pm-update` | 이 PC 의 pm 올리기·upstream freshness 자동분기·manifest reconcile·맞춘 판 확인(`pm config status`) | `pm update` |
+| `/pm-manager` | 이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄움 | `pm config` |
 
 각 skill의 체크리스트는 `.claude/skills/pm-*/SKILL.md`를 본다.
 

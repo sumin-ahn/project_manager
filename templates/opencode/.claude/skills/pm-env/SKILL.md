@@ -1,12 +1,12 @@
 ---
 name: pm-env
-description: "PM 환경 관리 단일 스킬 — pm-config.sh facade wrap. repo add/list · repo protected(보호 브랜치 목록 조회/설정) · worktree add(→task 대여 안내·--readonly 공유 슬롯) · slot status/release/remove · upstream show/switch(path↔URL) · verify(저장소·슬롯 검증 방법 보기/정하기). multi-PM 셋업·upstream 전환·검증 방법의 단일 진입. Triggers: 'pm-env', '검증 방법', 'repo 추가', 'repo 목록', '보호 브랜치', 'protected 목록', 'worktree 추가', 'readonly 슬롯', 'slot 상태', '슬롯 제거', 'upstream 전환', '환경 관리'."
+description: "PM 환경 관리 단일 스킬 — `pm config` wrap. repo add/list · repo protected(보호 브랜치 목록 조회/설정) · worktree add(→task 대여 안내·--readonly 공유 슬롯) · slot status/release/remove · upstream show/switch(path↔URL) · verify(저장소·슬롯 검증 방법 보기/정하기). multi-PM 셋업·upstream 전환·검증 방법의 단일 진입. Triggers: 'pm-env', '검증 방법', 'repo 추가', 'repo 목록', '보호 브랜치', 'protected 목록', 'worktree 추가', 'readonly 슬롯', 'slot 상태', '슬롯 제거', 'upstream 전환', '환경 관리'."
 audience: user-entrypoint
 ---
 
-# /pm-env — PM 환경 관리 (pm-config facade)
+# /pm-env — PM 환경 관리 (`pm config`)
 
-`./pm-config.sh`가 repo/worktree/slot/upstream 환경 셋업·조회의 CLI 계약이다.
+`pm config`가 repo/worktree/slot/upstream 환경 셋업·조회의 CLI 계약이다. `pm` 은 이 PC 에 하나 설치된 실행 파일이다.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
@@ -21,8 +21,8 @@ audience: user-entrypoint
 ## repo add
 
 ```bash
-./pm-config.sh repo add <name> --git <url> [--protected "main,develop"]
-./pm-config.sh repo list                        # 등록 repo 표(repo·prefix·base·protected·verify·area_owner)
+pm config repo add <name> --git <url> [--protected "main,develop"]
+pm config repo list                        # 등록 repo 표(repo·prefix·base·protected·verify·area_owner)
 ```
 
 `areas.md` 공유 레지스트리와 per-repo 셋업을 등록한 뒤 worktree 슬롯을 붙인다. `--protected`는 쉼표분리
@@ -34,9 +34,9 @@ PM이 자율 commit/push할 수 없는 브랜치 목록. `areas.md`의 `protecte
 sidecar는 파생 캐시다.
 
 ```bash
-./pm-config.sh repo protected <repo>                  # 조회 — 실효값 + 출처 + 훅 sidecar 일치
-./pm-config.sh repo protected <repo> "main,release"   # 설정 — areas.md → 훅 sidecar 일치시킴
-./pm-config.sh repo protected <repo> default          # 칼럼 비움 = main/master/develop 기본값 복귀
+pm config repo protected <repo>                  # 조회 — 실효값 + 출처 + 훅 sidecar 일치
+pm config repo protected <repo> "main,release"   # 설정 — areas.md → 훅 sidecar 일치시킴
+pm config repo protected <repo> default          # 칼럼 비움 = main/master/develop 기본값 복귀
 ```
 
 - 조회는 실효값·출처(명시/기본값으로 대체/미등록)·훅 sidecar 일치의 3줄이다. 기본값 상태와 다른 clone 변경으로
@@ -54,12 +54,12 @@ sidecar는 파생 캐시다.
 돌려받기, `pm board regression` 이 이 값을 읽는다.
 
 ```bash
-./pm-config.sh verify <repo>                             # 저장소 값과 그 저장소 슬롯마다 적용 값·출처
-./pm-config.sh verify work/<repo>_<N>                    # 슬롯 값·저장소 값·적용 값과 출처
-./pm-config.sh verify <repo> none                        # 저장소 값: 검증 없음
-./pm-config.sh verify <repo> "command: <명령>"            # 저장소 값: 이 명령의 rc 0 만 통과
-./pm-config.sh verify work/<repo>_<N> "command: <명령>"   # 이 슬롯만 다른 값
-./pm-config.sh verify work/<repo>_<N> inherit             # 슬롯 값을 지워 저장소 값을 물려받음
+pm config verify <repo>                             # 저장소 값과 그 저장소 슬롯마다 적용 값·출처
+pm config verify work/<repo>_<N>                    # 슬롯 값·저장소 값·적용 값과 출처
+pm config verify <repo> none                        # 저장소 값: 검증 없음
+pm config verify <repo> "command: <명령>"            # 저장소 값: 이 명령의 rc 0 만 통과
+pm config verify work/<repo>_<N> "command: <명령>"   # 이 슬롯만 다른 값
+pm config verify work/<repo>_<N> inherit             # 슬롯 값을 지워 저장소 값을 물려받음
 ```
 
 - 상태는 셋이다: 정하지 않음(빈 칸, 설치 직후), 없음(`none`), 명령 실행(`command: <명령>`). 엔진 기본값은 없다.
@@ -76,18 +76,18 @@ sidecar는 파생 캐시다.
 ## worktree add
 
 ```bash
-./pm-config.sh worktree add <repo> --user-ack <repo> [--folders <폴더,…>]  # 작업 슬롯
-./pm-config.sh worktree add <repo> --readonly --user-ack <repo>   # readonly 공유 슬롯(research 기준면)
+pm config worktree add <repo> --user-ack <repo> [--folders <폴더,…>]  # 작업 슬롯
+pm config worktree add <repo> --readonly --user-ack <repo>   # readonly 공유 슬롯(research 기준면)
 ```
 
 물리 슬롯 생성은 사용자 승인 행위다. `--user-ack` 값이 대상 repo 와 정확히 같아야 통과하고,
 없거나 다른 값이면 rc=1 로 거부된다(`--readonly`·`--task` 변형 포함). **세션(LLM)은 이 플래그를
 스스로 부착하지 않는다** — 사용자에게 슬롯 생성 승인을 요청하는 것이 1순위다.
 
-추가된 슬롯은 idle 이다. task 가 쓰려면 `./pm-config.sh alloc <repo> --task <task>` 로 빌린다(task 가
-없으면 먼저 `./pm-config.sh task new <task>`). 새 폴더는 브랜치 없이 만들어지므로 빌린 뒤 발행·claim·묶음 선언 전에
-`./pm-config.sh task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(있는 브랜치면 `pm worktree switch`). 처음부터 그 task 에 붙일 슬롯이면
-`./pm-config.sh worktree add <repo> --task <task> --user-ack <repo>` 로 만든다. 세션 시작(`/pm-bootstrap --task <task>`)은 사용자가 정한다.
+추가된 슬롯은 idle 이다. task 가 쓰려면 `pm config alloc <repo> --task <task>` 로 빌린다(task 가
+없으면 먼저 `pm config task new <task>`). 새 폴더는 브랜치 없이 만들어지므로 빌린 뒤 발행·claim·묶음 선언 전에
+`pm config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(있는 브랜치면 `pm worktree switch`). 처음부터 그 task 에 붙일 슬롯이면
+`pm config worktree add <repo> --task <task> --user-ack <repo>` 로 만든다. 세션 시작(`/pm-bootstrap --task <task>`)은 사용자가 정한다.
 
 `--readonly`는 코드 읽기와 PM 홈 wiki(domain·architecture·status) 작성용 공유 기준면이다. detached
 HEAD(released base), role=readonly, session/pid·배타 대여가 없다. 무소유 공유 자산이므로
@@ -99,7 +99,7 @@ HEAD(released base), role=readonly, session/pid·배타 대여가 없다. 무소
 작업 슬롯을 생성하거나 대여할 때 꺼낼 폴더를 정한다.
 
 ```bash
-./pm-config.sh alloc <repo> --task <task> [--folders <폴더,…>]
+pm config alloc <repo> --task <task> [--folders <폴더,…>]
 ```
 
 --folders는 Git cone sparse-checkout의 저장소 상대 폴더 목록이다. 생략하면 전체를 꺼내고, readonly와 함께 지정하면 부작용 전에 거부한다. Git 2.36 이상이 필요하며 잘못된 폴더·커밋 안 한 변경은 거부한다. 슬롯 반납은 폴더 규칙을 바꾸지 않는다. 좁힌 폴더 밖의 추적되지 않은 빌드 산출물은 Git이 지울 수 있으므로 alloc은 삭제 안내를 출력한다.
@@ -118,9 +118,9 @@ sync는 폴더 밖의 submodule을 제외하고 꺼냈으나 초기화되지 않
 ## slot status / release / remove
 
 ```bash
-./pm-config.sh status | whoami        # 두 기준 cockpit — task 상황 + slot 풀·슬롯당 git 요약
-./pm-config.sh release <slot> [--force]        # 작업완료 반납(idle 화·재사용) / --force=점유·소유검사 무시 백스톱
-./pm-config.sh worktree remove <slot> --user-ack <slot> [--user-ack <브랜치>]... [--force]  # 슬롯 통째 제거(사용자 승인값·번호 재사용)
+pm config status | whoami        # 두 기준 cockpit — task 상황 + slot 풀·슬롯당 git 요약
+pm config release <slot> [--force]        # 작업완료 반납(idle 화·재사용) / --force=점유·소유검사 무시 백스톱
+pm config worktree remove <slot> --user-ack <slot> [--user-ack <브랜치>]... [--force]  # 슬롯 통째 제거(사용자 승인값·번호 재사용)
 ```
 
 - status의 **task 상황**은 task별 보유 작업공간(`work/<repo>_<N>`)·prefix, **slot
@@ -149,12 +149,12 @@ sync는 폴더 밖의 submodule을 제외하고 꺼냈으나 초기화되지 않
 ## upstream show / switch
 
 ```bash
-./pm-config.sh upstream show
-./pm-config.sh upstream set <url|path>
+pm config upstream show
+pm config upstream set <url|path>
 ```
 
 `set`은 검증 후 `local.conf upstream.path=`을 타 키 보존·fail-closed로 atomic 재기록한다. URL은
 `git ls-remote` 도달성, 경로는 존재+checkout을 검증한다. https/ssh/file은 URL, 나머지는 경로로
-판별한다. URL은 판 고정의 받는 곳으로 기록되어 엔진([[pm-update]])이 그 주소에서 실행 파일을 받고, 경로는 개발
-checkout(`upstream.path`)이라 그 checkout을 그대로 소스로 쓴다. 스킬이 판단하는 것은 로컬 경로 upstream의
+판별한다. URL은 맞춘 판 기록의 받는 곳으로 기록되어 `pm update`([[pm-update]])가 그 주소에서 이 PC 의 pm 을 받고, 경로는 개발
+checkout(`upstream.path`)이라 그 checkout 의 빌드 파일(`target/release/pm`, Windows `pm.exe`)을 쓴다. 스킬이 판단하는 것은 로컬 경로 upstream의
 pull 여부뿐이다.

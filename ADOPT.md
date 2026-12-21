@@ -25,13 +25,13 @@
    - **`--new <dest>`** : 코드 없는 **PM 홈**을 새로 만든다(빈 디렉토리 + `git init`). 표준 채택(ADR-0026).
      "프로젝트 PM 을 새로 시작" / "PM 홈 만들어" 류.
    - **`--into <dest>`** : **기존 프로젝트에 임베드**(비파괴·기존 파일 백업). "이 프로젝트에 프레임워크 얹어" 류.
-3. **upstream = future 갱신 소스** (설치 뒤 `./pm-config.sh upstream set <url|path>`):
-   - **권장 기본 = 릴리즈 받는 곳(URL)** — 판 고정이 받는 곳을 기록하고 `./pm-update.sh` 가 그 주소에서 실행 파일을 받는다. 로컬 clone 관리 불요.
-   - **엔진 공동개발**(프레임워크 자체를 같이 고치는 경우)이면 개발 checkout **경로**를 명시(`upstream.path`). 갱신은 `./pm-update.sh --from <checkout>`.
+3. **upstream = future 갱신 소스** (설치 뒤 `pm config upstream set <url|path>`):
+   - **권장 기본 = 릴리즈 받는 곳(URL)** — 판 고정이 받는 곳을 기록하고 `pm update` 가 그 주소에서 실행 파일을 받는다. 로컬 clone 관리 불요.
+   - **엔진 공동개발**(프레임워크 자체를 같이 고치는 경우)이면 개발 checkout **경로**를 명시(`upstream.path`). 갱신은 `pm update --from <checkout>`.
    - 값은 self-describing(`https://`·`ssh://`·`file://`→URL · 그 외→경로)·안전 검증을 통과해야 한다 —
      scheme allowlist(https/ssh/file *만*·평문 비인증 `git://`·`http://` 는 거부) · credential-in-URL 거부 ·
      leading-dash/transport-helper(`ext::`) 거부. 거부되면 엔진 에러가 사유를 명시한다.
-   - 새 판이 있는지는 `./pm-update.sh --check` 로 본다.
+   - 새 판이 있는지는 `pm update --check` 로 본다.
 
 ## import 후 다음 단계
 
@@ -40,11 +40,11 @@
 순서대로:
 
 0. **scaffold 첫 커밋** — `--new` 직후 트리는 커밋 0 이고 도착 파일 전부가 untracked 다. 먼저 전체를 커밋해 둔다(`git add -A && git commit`). 핸드오프의 dirty-tree 통과 조건이 "커밋 0 + 커밋 안 한 변경"을 정당하게 차단하므로, 이 커밋 없이는 첫 `/pm-handoff` 가 `--ack-dirty` 없이 통과하지 않는다.
-1. **작업 폴더 만들기** — `./pm-config.sh worktree add <repo> --user-ack <repo>`(Windows `.\pm-config.cmd`). 코드 checkout 을 늘리는 일이라 사용자가 승인값을 직접 준다. `<repo>` 는 import 가 areas.md 에 등록한 이름(새 홈이면 그 폴더 이름)이고 import 출력도 같은 명령을 안내한다.
+1. **작업 폴더 만들기** — `pm config worktree add <repo> --user-ack <repo>`. 코드 checkout 을 늘리는 일이라 사용자가 승인값을 직접 준다. `<repo>` 는 import 가 areas.md 에 등록한 이름(새 홈이면 그 폴더 이름)이고 import 출력도 같은 명령을 안내한다.
 2. **`/pm-bootstrap --task <task>`** — 이 세션이 맡을 작업 흐름(task)을 열고 보드·git·회귀·log 마지막 entry 를 한 번에 측정한다. 처음 쓰는 이름이면 새로 만든다. 작업 폴더는 PM 이 `alloc` 으로 빌리고, 새 폴더는 브랜치 없이 만들어지므로 카드의 `task branch` 줄로 작업 브랜치를 만든다.
 3. **`/pm-env`** — 환경 관리(repo·작업 폴더·upstream show/switch).
 4. 이후 엔진 갱신이 필요할 때 **`/pm-update`** — upstream(위 값)에서 엔진 변경을 받아 반영(릴리즈→받는 곳에서 받기·경로→pull).
-5. 관리자 앱(프로젝트 관리 창)이 필요할 때 **`/pm-manager`**(Codex 는 `$pm-manager`)로 이 엔진 판의 앱을 받아 띄운다. 받기·확인·띄우기는 `./pm-config.sh manager` 한 줄이 한다.
+5. 관리자 앱(프로젝트 관리 창)이 필요할 때 **`/pm-manager`**(Codex 는 `$pm-manager`)로 이 엔진 판의 앱을 받아 띄운다. 받기·확인·띄우기는 `pm config manager` 한 줄이 한다.
 
 설치된 하네스 목록은 `.project_manager/install.json`(git 추적)이 기록한다 — 하네스를 제거했거나
 목록을 고치려면 그 파일의 `harnesses` 배열을 편집한다(엔진 경고문에도 같은 경로가 병기된다).

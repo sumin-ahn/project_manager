@@ -15,6 +15,6 @@
 | `pm_state.md` | ✅ 구조 재사용 | PM 동적 상태. 세션 window 는 `/pm-handoff` 가 자동 갱신. |
 | `pm_playbook.md` | ✅ 도메인 무관 | PM 활동별 레퍼런스. 누적 학습은 `pm_playbook.local.md` 로 분리(ADR-0007). |
 | 진입 문서 (`CLAUDE.md`·`AGENTS.md`) | 🟡 템플릿 | 부트스트랩 패턴 재사용, 프로젝트 한 줄·제약은 placeholder. |
-| `pm finish` | ✅ 그대로 | 묶음 종결. 검증은 저장소 검증 방법(`pm-config verify`)의 명령 rc 로만 판정해 언어를 가리지 않는다. |
+| `pm finish` | ✅ 그대로 | 묶음 종결. 검증은 저장소 검증 방법(`pm config verify`)의 명령 rc 로만 판정해 언어를 가리지 않는다. |
 | `pm additional-reviewer` | 🟡 **선택 · 유료 호출** | 추가 리뷰어(additional reviewer) 어댑터(ADR-0004). 채널 스위치는 없고, 실행에는 `local.conf` 대상 튜플(`additional_reviewer.harness`/`.model`/`.reasoning`)이 필요하다. 호출마다 비용 승인을 다시 받지 않는다. 없어도 내부 code-reviewer 로 완결. |
-| 검증 방법 | ✅ 설정 | 저장소마다 `pm-config verify <repo> none` 또는 `"command: <명령>"` 으로 정한다. 엔진 기본값과 pytest 전제가 없다. |
+| 검증 방법 | ✅ 설정 | 저장소마다 `pm config verify <repo> none` 또는 `"command: <명령>"` 으로 정한다. 엔진 기본값과 pytest 전제가 없다. |
