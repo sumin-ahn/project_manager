@@ -1,7 +1,7 @@
 //! 출하본 훅 명령 글(R7-09) — Codex `hooks.json` 의 POSIX `command` 를 `sh -c` 로, Claude `settings.json` 의 명령을 `sh -c` 와
 //! `CLAUDE_PROJECT_DIR` 로 돌려 PATH 의 pm 부르기·인자·표준 입력·대체 응답을 본다. 홈 찾기는 pm 이 한다(Codex 명령과 상태줄은
-//! `--home` 없이 부른다). Windows `commandWindows` 는 PM 이 VM 에서 잰 글(W1·W2)과 글자 그대로 같은지를 `pm-infra` 의
-//! `shipped_hooks` 시험이 본다. 이 파일의 실행 사례는 POSIX 셸이 있어야 해서 Unix 에서만 돈다.
+//! `--home` 없이 부른다). Windows `commandWindows` 는 2026-12-15 W1·W2 로 잰 글에서 홈 찾기 반복을 지우고 `& pm` 으로 바꾼 틀과
+//! 글자 그대로 같은지를 `pm-infra` 의 `shipped_hooks` 시험이 본다(PowerShell 5.1 에서 다시 재는 일은 T-1183 의 W-2, PM 몫). 이 파일의 실행 사례는 POSIX 셸이 있어야 해서 Unix 에서만 돈다.
 //!
 //! 사례마다 시험 임시 뿌리 아래 pm 폴더 하나를 두고 자식 PATH 를 그 pm 폴더, git 폴더, `/usr/bin:/bin` 차례로 준다(pm 폴더 밖
 //! PATH 폴더에 `pm` 이 있으면 시작 전에 실패한다). 가짜 `pm` 은 `examples/hook_fake_pm.rs`, 실제 `pm` 은 이 슬롯에서 지은 실행
