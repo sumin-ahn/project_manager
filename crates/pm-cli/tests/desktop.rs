@@ -11,15 +11,20 @@ use crate::engine_support;
 
 use common::{Run, Tmp};
 use engine_support::Mirror;
-use pm_core::engine_pin::{desktop_binary_name, staged_desktop_binary_name, EngineIdentity};
+use pm_core::engine_pin::{desktop_binary_name, staged_desktop_binary_name};
+#[cfg(unix)]
+use pm_core::engine_pin::EngineIdentity;
 use pm_core::manager_launch_rules::{manager_asset_name, manager_target, ManagerTarget};
 use pm_core::platform::Os;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
+#[cfg(unix)]
 use pm_core::sha256::sha256_hex;
 use pm_core::ENGINE_REV;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 const MODE_MARK: &str = "\n#pm-fake-manager-mode=";
 const VERSION_MARK: &str = "\n#pm-fake-manager-version=";
@@ -36,6 +41,7 @@ fn asset_name() -> String {
 }
 
 /// 판 `v0.0.1` 의 데스크톱 앱 정체 줄(이 pm 과 다른 빌드).
+#[cfg(unix)]
 fn old_line() -> String {
     EngineIdentity { version: "v0.0.1".into(), commit: pm_cli::engine_identity().commit }.desktop_line()
 }
@@ -53,9 +59,11 @@ fn fake(mode: &str, version: Option<&str>) -> Vec<u8> {
 /// 시험 뿌리 하나 — 시험 설치본(이 pm), 그 옆 데스크톱 앱 자리, 격리 자료 자리, 받기 거울, 작업 폴더.
 pub(crate) struct Lab {
     tmp: Tmp,
+    #[cfg_attr(not(unix), allow(dead_code))]
     mirror: Mirror,
     pm: PathBuf,
     desktop: PathBuf,
+    #[cfg_attr(not(unix), allow(dead_code))]
     staged: PathBuf,
     data_root: PathBuf,
     work: PathBuf,
@@ -112,10 +120,12 @@ impl Lab {
         }
     }
 
+    #[cfg(unix)]
     fn publish(&self, assets: &[(&str, &[u8])]) {
         self.mirror.publish(Some(ENGINE_REV), assets);
     }
 
+    #[cfg(unix)]
     fn publish_fake(&self, bytes: &[u8]) {
         self.publish(&[(asset_name().as_str(), bytes)]);
     }
@@ -164,6 +174,7 @@ impl Lab {
         format!("관리자 창을 띄웠다: {ENGINE_REV} ({ADDRESS}, 기록 {})\n", self.log().display())
     }
 
+    #[cfg(unix)]
     fn hint(&self) -> String {
         pm_core::manager_launch_rules::build_hint_line(&self.desktop.display().to_string())
     }
