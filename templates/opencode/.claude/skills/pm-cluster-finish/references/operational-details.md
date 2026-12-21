@@ -35,33 +35,8 @@
 - **관측 실패는 정지다.** "관측했는데 대상이 없다"(커밋할 변경 없음)와 "관측 자체가
   실패했다"는 다르다. 뒤쪽을 무대상으로 바꾸면 근거 없는 종결 기록만 남는다.
 - 살아 있는 멤버의 branch 또는 base_branch 부재는 연결되지 않은 상태이며 무대상으로 처리하지 않는다. 기준을 추측하지 않고 첫 부작용 전에 거부하며 기존 명시 연결 명령을 안내한다.
-- 명시 제품 발행의 자동 크기 1 묶음 기록은 실제 제품 base_branch를 보존할 수 있으나 branch가 없으면 실행·종결 전에 기존 `board.py cluster new`로 연결한다. PM 홈과 제품의 동명 main만으로 출처를 판단하거나 기존 묶음 기록을 자동 덮어쓰지 않는다.
-- 다시 연결할 때는 기존 `python3 .project_manager/tools/board.py cluster new <ticket-group> --tickets <T-NNNN> --task <task>`을 사용한다. task의 폴더가 2개 이상이면 `--task <task> --repo <repo> --slot <N>`으로 제품 트리를 지정한다. 새 선택 인자나 묶음 기록 필드는 없다.
-
-## all-done recovery (반쪽 종결 전용)
-
-`ticket done`, `cluster closed`는 독립 상태다. 모든 멤버가 이미 done인데 묶음 기록만
-open이면 정상 7단계를 다시 돌리거나 `board complete`를 직접 호출하지 않는다. PM이 선택한 clean
-제품 worktree의 exact HEAD와 티켓별 evidence commit을 명시해 다음 제한된 문만 사용한다.
-
-```bash
-python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> \
-  --reconcile-integrated \
-  --integrated-rev T-NNNN=<commit> \
-  --legacy-base-rev T-OLD=<기준-커밋> \
-  --user-ack C-<ticket-group> --repo <repo> --slot <N>
-```
-
-- `--integrated-rev`는 묶음 기록 멤버마다 정확히 하나다. 선택 제품 HEAD에서
-  `claimed_rev <= evidence <= HEAD`를 검증하며 ref 이름이나 PM 홈 git으로 낮추지 않는다.
-- `claimed_rev`가 없는 legacy 멤버만 `--legacy-base-rev`가 필수이고, audit에는
-  `anchor_source=operator-supplied`로 남는다. branch·시각·commit message로 기준 커밋을 추론하지 않는다.
-- `--repo`와 `--slot`을 둘 다 명시한다. `--task`·암묵 slot은 recovery에서 거부하고
-  `--user-ack`은 cluster ID와 정확히 같아야 한다.
-- 성공은 묶음 기록 `closure.mode=reconciled`·exact `integration_head`·멤버 revision·기준 커밋을 기록할
-  뿐 제품/slot을 쓰지 않는다. 같은 증거 재실행은 no-op, 다른 증거는 fail-loud다.
-- 선택 slot이 dirty면 첫 write 전에 정지한다. 비선택 dirty slot은 path·branch·dirty를 보고만 하고
-  byte 보존한다. reset/stash/release 처분은 별도 사용자 판단이다.
+- 명시 제품 발행의 자동 크기 1 묶음 기록은 실제 제품 base_branch를 보존할 수 있으나 branch가 없으면 실행·종결 전에 기존 `pm board cluster new`로 연결한다. PM 홈과 제품의 동명 main만으로 출처를 판단하거나 기존 묶음 기록을 자동 덮어쓰지 않는다.
+- 다시 연결할 때는 기존 `pm board cluster new <ticket-group> --tickets <T-NNNN> --task <task>`을 사용한다. task의 폴더가 2개 이상이면 `--task <task> --repo <repo> --slot <N>`으로 제품 트리를 지정한다. 새 선택 인자나 묶음 기록 필드는 없다.
 
 ## 3단계(완료 기록)가 티켓마다 하는 일
 
@@ -74,14 +49,14 @@ python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> \
 
 ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 실행의 산출물이므로 자동 stage하지 않는다. 이번 작업에서 고쳤다면 아래 PM 손작업에서 경로를 직접 `git add` 한다 — 4단계 커밋은 stage 된 선언 경로만 싣는다.
 
-> **DoD는 실행 전에 마감한다.** `board.py complete`는 ticket 본문 `## 완료 조건` 절의 체크박스를 전부 본다 — 통과 형태는 두 가지뿐이다.
+> **DoD는 실행 전에 마감한다.** `pm board complete`는 ticket 본문 `## 완료 조건` 절의 체크박스를 전부 본다 — 통과 형태는 두 가지뿐이다.
 >
 > - `- [x] <원문>` — 실제로 했다.
 > - `- [>] <원문> (이월: <사유·귀속>)` — 사용자가 명시적으로 범위에서 제외한 항목만 그 결정과 귀속을 같은 줄에 남겼다.
 >
 > ticket 본문을 정상 해석해 판정 가능하면 미체크(`- [ ]`)나 사유 없는 `- [>]`를 log append보다
 > 앞선 preflight에서 rc=1로 차단하며 log·board·git 부작용은 없다. board load 실패나 ticket
-> 손상으로 판정 불가한 경우에만 preflight는 fail-soft다. 이때 뒤의 `board.py complete`가 차단해
+> 손상으로 판정 불가한 경우에만 preflight는 fail-soft다. 이때 뒤의 `pm board complete`가 차단해
 > skeleton이 남을 수 있으므로, 재실행 시 detector가 중복 append를 막고 PM은 그 skeleton을
 > 수리한다. 어느 경로든 **실행 전에** 본문 DoD를 마감하는 것이 기준이다.
 
@@ -126,4 +101,4 @@ ADR(`decisions/`)·domain 페이지·`architecture.md`·`status.md`는 다른 �
 - 검증 red 면 완료 기록 전에 멈춘다(fail-soft 아님).
 - 모듈 판정은 자동화하지 않는다.
 - 커밋 문안은 엔진이 낸다 — 티켓 커밋은 티켓 제목, 머지는 `<단위> merge — <제목>` 이다. 손으로 다시 쓰지 않는다.
-- backbone CLI는 `.project_manager/tools/ticket_finish.py`, 묶음 단계 표의 단일 진실은 `/pm-dev-delegate` §클러스터 단계 표다.
+- backbone CLI는 `pm finish`, 묶음 단계 표의 단일 진실은 `/pm-dev-delegate` §클러스터 단계 표다.

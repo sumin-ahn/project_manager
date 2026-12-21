@@ -16,9 +16,7 @@ self-driven 으로 구동한다. claude_code 의 `CLAUDE.md`+`.claude/`·opencod
 
 - **PM = 메인세션** (ADR-0070 D1) — codex 세션이 `AGENTS.md` 를 자동 로드해 그 세션이 곧 PM 이다.
   codex 는 headless 명명-agent 타깃(`codex exec --agent` 플래그 부재)이 없어, opencode 의
-  `pm.md`(mode: primary) 에 해당하는 파일이 **없다**(load-bearing 부재). relay(supervisor 위임)는
-  `codex exec --json` 으로 세션을 열어 `thread.started.thread_id` 를 파싱하고 `codex exec resume <id>`
-  로 이어간다(`.codex/pm_orch_codex.py`).
+  `pm.md`(mode: primary) 에 해당하는 파일이 **없다**(load-bearing 부재).
 - **`AGENTS.md`** (공통 코어·instance-owned) — PM 부트스트랩·엔진 호출(인코딩)·완료
   기록·결정 권한·안전 가드와 `$pm-…` 진입 표기를 제공한다. 같은 파일을 공유하는 다중 하네스 설치는
   설치기가 선택된 하네스 표기만 병기해 어느 한쪽도 침묵 오표기하지 않는다.
@@ -35,13 +33,13 @@ self-driven 으로 구동한다. claude_code 의 `CLAUDE.md`+`.claude/`·opencod
   byte-copy 전파를 타지 않고, 대신 전용 채널(아래 §어댑터 config 도달 채널)로 도달한다
   (settings.json/opencode.jsonc 대칭).
 
-## Context safety: direct TUI vs. relay
+## Context safety: direct TUI
 
 `model_auto_compact_token_limit`은 auto-compaction을 유발하는 숫자 threshold일 뿐 off 스위치가 아니다.
 `hooks.json`도 compaction을 차단하지 않는다. PreCompact 진입점은 `trigger` 값(`manual`·`auto`)과
 무관하게 checkpoint 빈 양식을 자동 생성한 뒤 JSON `systemMessage` 안내를 내고 transaction을 통과시킨다.
 Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지원을 확인했고,
-이 이벤트는 `pm_log.py snapshot --json`의 엔진 소유 최종 텍스트를 `systemMessage` 엔벨로프로
+이 이벤트는 `pm log snapshot --json`의 엔진 소유 최종 텍스트를 `systemMessage` 엔벨로프로
 출력한다.
 `PostCompact` 실제 실행은 메인테이너 실측(codex-cli 0.147.0)에서 확인했다 — 격리
 `CODEX_HOME`에 `model_auto_compact_token_limit`을 낮춰 `codex exec` 1회에서 auto 압축을 유도하자
@@ -51,7 +49,7 @@ Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지
 headless exec에서는 미도달이다(아래 두 항목).
 compaction 횟수를 세는 영속 상태는 두지 않는다. 각 진입점은 POSIX `command`와 native Windows
 PowerShell-safe `commandWindows`에서 동일한 checkpoint 의미의 JSON 하나만 stdout으로 낸다. checkpoint
-단계의 stdout/stderr는 디스패처가 전량 폐기하며 PowerShell 5.x 호환을 위해 명령은 `;`로 분리한다. Windows payload는
+단계의 stdout/stderr는 엔진이 전량 폐기하며 PowerShell 5.x 호환을 위해 명령은 `;`로 분리한다. Windows payload는
 PowerShell 5.1 리다이렉션의 cp949 기본값에서도 JSON이 깨지지 않도록 ASCII 안내문을 쓴다.
 
 아래 두 실측은 이벤트별 `^auto$`/`^manual$` matcher 시절의 기록이다 — 현행 등록은 §훅 범용 진입점이 설명하는 진입점 하나다.
@@ -75,47 +73,37 @@ PowerShell 5.1 리다이렉션의 cp949 기본값에서도 JSON이 깨지지 않
   thread 첫 요청 1회뿐이다. **이 실측 범위는 `codex exec`/`exec resume`/auto-compaction 뿐이다
   — direct TUI 는 미실측이다.** 코어 rollout writer 공유라 같은 양상일 것으로 예상하나
   확인된 사실이 아니다.
-- relay: `codex exec --json`의 `turn.completed.usage` 누계를 매 turn 파싱하고 직전 누계와의 차분을
-  보수적 점유 상한으로 쓴다. rollout `token_count.last_token_usage`는 같은 이벤트의 누계 input이 방금
-  받은 wire 누계 input과 일치할 때만 더 정밀한 1순위 신호로 채택한다. 이 판정값이 예산의 STOP 경계에
-  닿으면 relay driver가 turn 완료 회전 신호를 남기고 Supervisor가 세션을 교체한다. exec에서 소실되는
-  compaction 훅 `systemMessage` 안내 대신 driver 가 먼저 회전해 relay 경로를 실제로 보호한다. 이것이 장기 경로의 **proactive** 기계 가드다.
 
 2026-07-22~23 장기 TUI rollout에서는 `context_compacted`가 네 번 기록됐고, 해당 event stream에
 `hook_started`/`hook_completed` 및 기존 echo tripwire 출력은 없었다. 따라서 이전 echo-only tripwire는
-false-green이었다. direct TUI rollout의 token_count는 관측되지만 stable post-turn usage callback은 없으므로,
-장기 PM은 relay의 `turn.completed.usage` 가드를 사용한다.
+false-green이었다. direct TUI rollout의 token_count는 관측되지만 stable post-turn usage callback은 없다.
 
 ## 훅 진입점 (PreToolUse 비용 경계)
 
 `hooks.json`이 선언하는 이벤트(`PreToolUse`·`UserPromptSubmit`·`PostToolUse`·`SubagentStart`·
-`PreCompact`·`PostCompact`)는 이벤트당 진입점을 **하나씩만** 연다. 실행 대상은 manifest 등재
-디스패처 `.codex/pm_orch_codex.py --hook-dispatch <이벤트>`다. `PreToolUse`의 native matcher는
-`^(Bash|apply_patch|.*spawn_agent)$`이고(서브에이전트를 띄우는 도구는 훅 이름이 `spawn_agent` 로 끝난다.
-근거는 §위임 의 native spawn 채널 가드 실측 항목), 나머지 다섯 이벤트만 `.*`다. 따라서 대기·일반 도구는
-PreToolUse 디스패처 프로세스를 시작하지 않는다.
-"이 payload에 어떤 가드를 돌릴지"의 판단은 그 코드 안의 registry가 쥔다. native spawn 위임 채널,
+`PreCompact`·`PostCompact`)는 이벤트당 진입점을 **하나씩만** 연다. 실행 대상은 홈의 엔진 실행 파일
+`pm --home <홈> hook codex <이벤트>`다. 홈은 세션 폴더에서 위로 올라가며 처음
+만나는 `.project_manager/install.json` 이 있는 폴더이고, 슬롯의 `.git` 은 이 탐색을 멈추지 않는다.
+`PreToolUse`의 native matcher는 `^(Bash|apply_patch|.*spawn_agent)$`이고(서브에이전트를 띄우는 도구는 훅 이름이
+`spawn_agent` 로 끝난다. 근거는 §위임 의 native spawn 채널 가드 실측 항목), 나머지 다섯 이벤트만 `.*`다.
+따라서 대기·일반 도구는 PreToolUse 진입점 프로세스를 시작하지 않는다.
+"이 payload에 어떤 가드를 돌릴지"의 판단은 엔진 코드 안의 registry가 쥔다. native spawn 위임 채널,
 SubagentStart 관측, 압축 checkpoint·안내·snapshot이 전부 그 registry의 항목이다. 위임 채널의 판별식은
 `^.*spawn_agent$`이고, 압축 이벤트의 옛 `^auto$`·`^manual$` matcher 판정은 값 그대로 진입점 뒤 분기로
 옮겨 왔다(`^auto$`+`^manual$`는 `trigger` enum 전수라 `.*` 하나와 값이 같다).
 
 열린 도구·이벤트 안의 **가드 기능 추가는 엔진 코드 변경뿐**이다. 채택자는 `.codex/hooks.json`을
 다시 고치지 않고 `/hooks` 재승인도 다시 하지 않는다. 등록된 기능 목록은
-`python3 .codex/pm_orch_codex.py --hook-features`가 JSON으로 낸다.
+`pm --home <홈> hook codex features`가 JSON으로 낸다.
 
 진입점 집합 자체는 릴리즈 간 불변이다. 늘리려면 채택자 config 변경 + 재승인이 다시 필요하므로
-1회 마이그레이션으로만 바꾼다. 진입점이 빠진 채택자는 `pm_update`가 이벤트 이름을 지목해
-알린다(advisory — 훅을 의도적으로 끈 채택자를 차단하지 않는다). 자식 가드가 못 답하거나 설치된
-디스패처가 옛 버전이어도 훅은 rc0 + 완전한 엔벨로프로 끝난다. `PreToolUse` 기능이 판정을 내지 못하면
-그 도구 호출은 `[hook-dispatch/판정 실패]` 로 막힌다. 디스패처를 돌리지 못한 경우(Python 실행기 없음·
-디스패처 비정상 종료)도 `PreToolUse` 래퍼가 같은 문구로 그 호출을 막는다. `PreToolUse` 래퍼는 디스패처를
-세션 폴더에서 `.git` 이 있는 가장 가까운 폴더까지 위로 올라가며 찾으므로, 프로젝트 하위 폴더에서 연 세션도
-판정을 받는다. 그 사이에 디스패처가 없으면 디스패처를 돌리지 못한 경우로 막는다. 이때는 Codex 안의 Bash·
-apply_patch·spawn 이 모두 막히므로 Codex 밖 터미널에서 `python3 .codex/pm_orch_codex.py --hook-features` 로
-원인을 보고, Python 3.11 이상을 PATH 에 두거나 `pm_update` 로 디스패처를 다시 받는다. 그 밖의 이벤트는 도구
-호출을 판정하지 않으므로 기능 실패와 디스패처를 돌리지 못한 경우 모두 `adapter-fallback` 마커를 단 경고를
-남기고 진행한다. 그 밖의 이벤트 래퍼는 세션 폴더의 `.codex/pm_orch_codex.py` 만 부르므로 하위 폴더에서 연
-세션에서는 이 경고를 남긴다.
+1회 마이그레이션으로만 바꾼다. 진입점이 빠진 채택자는 `./pm-update.sh`가 이벤트 이름을 지목해
+알린다(advisory — 훅을 의도적으로 끈 채택자를 차단하지 않는다). `PreToolUse` 기능이 판정을 내지 못하면
+그 도구 호출은 `[hook-dispatch/판정 실패]` 로 막힌다. `pm` 실행 파일이 없거나 비정상 종료한 경우도
+`PreToolUse` 래퍼가 같은 문구로 그 호출을 막는다. 이때는 Codex 안의 Bash·apply_patch·spawn 이 모두
+막히므로 Codex 밖 터미널에서 `pm --home <홈> hook codex features` 로 원인을 보고,
+`./pm-update.sh` 로 실행 파일을 다시 받는다. 그 밖의 이벤트는 도구 호출을 판정하지 않으므로 기능 실패와
+실행 파일 부재 모두 `adapter-fallback` 마커를 단 경고를 남기고 진행한다.
 
 진입점 밖에 남은 이벤트는 없다. 열린 matcher 범위 안에서 두 번째 기능을 얹을 때는
 `.codex/hooks.json`과 `/hooks` 재승인이 다시 필요하지 않다.
@@ -142,13 +130,13 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 정의의 hash에 연결되므로 정의가 바뀌면 재승인 전까지 실행되지 않는다. 신뢰는 hook 항목마다 기록되므로
 바뀐 항목만 멈추고 나머지 항목은 계속 돈다. 예를 들어 `PreToolUse` 항목만 바뀌면 재승인 전까지 git 명령
 검사와 위임 채널 가드가 돌지 않는다. 대화형 `codex`는 시작할 때 "Hooks need review"(바뀐 hook 수와
-`Review hooks`·`Trust all and continue`·`Continue without trusting` 선택지)를 보이고, `codex exec`(relay·
-다른 하네스가 Codex 로 위임한 실행 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측). 그
-사이 실행된 spawn은 `board.py lint`의 `codex-delegate-matcher-miss`로 드러난다.
+`Review hooks`·`Trust all and continue`·`Continue without trusting` 선택지)를 보이고, `codex exec`(다른
+하네스가 Codex 로 위임한 실행 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측). 그
+사이 실행된 spawn은 `pm board lint`의 `codex-delegate-matcher-miss`로 드러난다.
 
 ## 채택 (pm_import — 정규 경로)
 
-채택은 **manager 루트의 `pm-import.sh`(`/.cmd`) 파사드**(= `pm_import.py` 호출)로 한다 — 어댑터
+채택은 **manager 루트의 `pm-import.sh`(`/.cmd`) 파사드**(= `pm import` 호출)로 한다 — 어댑터
 복사·placeholder 치환·board init·git init(`--new`)까지 한 번에 처리한다.
 
 ```bash
@@ -199,8 +187,8 @@ import/add-harness 직후 1회 수동으로 밟는다:
 ## PM 시작
 
 trust 2단계를 마쳤으면 프로젝트 루트에서 codex 를 연다 — 그 세션이 곧 PM 이다. 하위 폴더에서 연 세션도
-도구 호출 판정(git 명령 검사·위임 채널)은 받지만, 나머지 다섯 이벤트의 훅(ctx 경고·SubagentStart 관측·
-압축 checkpoint 등)은 디스패처를 찾지 못해 돌지 않는다(§훅 진입점).
+훅(도구 호출 판정·ctx 경고·SubagentStart 관측·압축 checkpoint 등)은 설치 기록이 있는 가장 가까운 위 폴더의
+`pm` 으로 돈다(§훅 진입점).
 
 ```bash
 codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 세션이 PM 으로 부트스트랩
@@ -214,7 +202,7 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
 
 ## 위임 (transport 규칙 · in-session spawn)
 
-설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다. codex 의 native
+설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. codex 의 native
 위임은 **multi_agent in-session spawn** 이다 — PM(메인세션)이 세션 *안에서* 명명 custom agent
 (`architect`·`developer`·`developer-hard`·`code-reviewer`·`researcher`)를 스폰한다(부모 sandbox 상속·`codex exec --agent` 플래그 부재).
 
@@ -229,7 +217,7 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
   하나를 쓴다. v1(내장 모델 목록에 없는 모델·`gpt-5.6-luna` 등)의 spawn 훅 이름은 `spawn_agent`
   (matcher 별칭 `Agent`)이고, v2(`gpt-6.1-sol`·`gpt-6-sol`·`gpt-5.6-sol` 등)는 네임스페이스를 앞에 붙인
   `collaborationspawn_agent`다(네임스페이스는 `features.multi_agent_v2.tool_namespace`로 바뀐다). 그래서
-  진입점 matcher와 디스패처 판별식은 이름이 `spawn_agent`로 끝나는 도구를 잡는다. v1·v2 모두 선택
+  진입점 matcher와 엔진 판별식은 이름이 `spawn_agent`로 끝나는 도구를 잡는다. v1·v2 모두 선택
   역할을 `tool_input.agent_type`에 싣고(없으면 Codex 의 `default` 역할로 뜬다), v2 의 `tool_input.task_name`은
   작업 이름표라 역할로 읽지 않는다. cross-harness deny만
   `hookSpecificOutput.permissionDecision="deny"` + `permissionDecisionReason` 및
@@ -242,7 +230,7 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
   기록됐지만 `SubagentStart`는 0건이라 실제 spawn이 차단됐다. 같은 지시를 allow-only tee hook으로
   바꾼 대조군(현재 출하 allow와 같은 빈 객체 `{}`)은 `SubagentStart` 1건이 실행됐다. 위임 채널
   판정 자식(`codex-hook`)은 이 exact deny 5필드·빈 allow·2필드 경고만 내고 다른 모양은 오류로
-  끝나며, 디스패처는 판정 자식의 실패를 `[hook-dispatch/판정 실패]` 로 막는다.
+  끝나며, 엔진은 판정 실패를 `[hook-dispatch/판정 실패]` 로 막는다.
   현재 공식 문서는 PreToolUse의 `suppressOutput`을
   미지원으로 적고 그런 출력은 hook failure 후 tool을 계속한다고 설명하지만, 0.147.0 host 실동작은
   deny를 먼저 적용했다. 따라서 문서 schema만으로 차단 실패를 추론하지 말고 버전별 host를 끝까지
@@ -256,23 +244,23 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
   가능한 receipt를 만들지 않고 append-only JSONL만 남긴다.
   `PreToolUse`는 처리 결과를, deny 필드가 없는 `SubagentStart`는 실제 start를 기록한다.
   `SubagentStart.agent_type`은 시작된 서브에이전트의 역할이고 상관 키가 아니므로 대조에 쓰지 않는다. parent spawn과
-  child start의 `turn_id`가 서로 다르고 spawn에는 `agent_id`가 없으므로, `board.py lint`는 같은
+  child start의 `turn_id`가 서로 다르고 spawn에는 `agent_id`가 없으므로, `pm board lint`는 같은
   `session_id`의 선행 allow-spawn을 start와 1:1 대조하고 start 자체는
   `(session_id, turn_id, agent_id)`로 식별한다. 대조가 없는 start를 PM이 읽는 advisory 한 줄로
   드러내며, 같은 바이트를 재스캔해도 rename/소비/삭제 없이 같은 결과다. 기록 채널은
   `.project_manager/.local/delegate-channel/codex-observations.jsonl`이고 세그먼트당 256 KiB·활성 파일
   포함 최대 4개로 회전해 디렉터리 크기와 JSONL 개수를 제한한다. hook의 `systemMessage`는 기록 실패
-  때의 부가 시도일 뿐 TUI 도달 보장이 아니며, matcher-miss 보장 수단은 `board.py lint`다.
+  때의 부가 시도일 뿐 TUI 도달 보장이 아니며, matcher-miss 보장 수단은 `pm board lint`다.
 - 대기 도구(`collaborationwait_agent`·`multi_agent_v1wait_agent`)는 이름이 `spawn_agent`로 끝나지 않아
   위임 채널 가드가 돌지 않고, `agent_id`가 동반된 서브에이전트 자신의 도구 호출도 spawn이 아니므로
   위임 채널 판별식에 걸리지 않는다.
 - execpolicy는 argv-only라 동적 `agent_type` 판정을 구조적으로 수행할 수 없으며, hooks의
-  `PreToolUse`만 차단 채널이다. 디스패처는 PreToolUse 기능(git 명령 검사·위임 채널)을 15초 훅
+  `PreToolUse`만 차단 채널이다. 엔진은 PreToolUse 기능(git 명령 검사·위임 채널)을 15초 훅
   제한보다 짧은 12초 예산 안에서 돌리고, 기능이 판정을 내지 못하면(실행 실패·rc≠0·예산 초과·출력
   형식 오류·판별 불가) 막는 응답을 낸다. 위임 채널 기능은 훅 입력 `cwd` 가 절대경로가 아니면(상대경로·빈
-  값·없음) 판정을 내지 않는다(거부의 해결 방법이 그 경로를 `--cwd` 로 싣는다). Python 실행기가 없거나 디스패처가 비정상 종료하면 `hooks.json`
-  래퍼가 같은 모양의 막는 응답(`[hook-dispatch/판정 실패] …(dispatch:PreToolUse 판정 불가: Python 실행기
-  없음 또는 디스패처 비정상 종료). …`)을 낸다. 막지 못하는 길: 훅이 15초를 넘거나 `sh` 를 띄우지 못하면
+  값·없음) 판정을 내지 않는다(거부의 해결 방법이 그 경로를 `--cwd` 로 싣는다). `pm` 실행 파일이 없거나 비정상 종료하면 `hooks.json`
+  래퍼가 같은 모양의 막는 응답(`[hook-dispatch/판정 실패] …(dispatch:PreToolUse 판정 불가: pm 실행 파일
+  없음 또는 비정상 종료). …`)을 낸다. 막지 못하는 길: 훅이 15초를 넘거나 `sh` 를 띄우지 못하면
   Codex 가 도구를 그대로 실행하고(0.166.0, 막는 설정 없음), 바뀐 `hooks.json`을 다시 신뢰하기 전에는
   PreToolUse 진입점 자체가 돌지 않는다(§어댑터 config 도달 채널).
 
@@ -312,8 +300,8 @@ python3 .project_manager/tools/pm_update.py --from . --target codex
 **타깃 내부에서 실행 (self-location):**
 ```bash
 cd templates/codex
-python3 .project_manager/tools/pm_update.py --from ../../ --dry-run
-python3 .project_manager/tools/pm_update.py --from ../../
+pm update --from ../../ --dry-run
+pm update --from ../../
 ```
 
 ## 참고
@@ -321,7 +309,6 @@ python3 .project_manager/tools/pm_update.py --from ../../
 - `AGENTS.md` — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·결정·안전 가드 공통 코어
   (= claude_code 의 `CLAUDE.md`·opencode 의 `AGENTS.md`·byte-identical).
 - `.codex/agents/*.toml` — codex 위임 네 역할 custom agent (in-session spawn·`developer_instructions`).
-- `.codex/pm_orch_codex.py` — relay 드라이버 (`codex exec --json` thread_id 파싱·`exec resume`).
 - ADR-0070 — codex 어댑터 타깃 + 어댑터 구성 단일 진실 · ADR-0069 — 진입 doc 공통 코어 + 하네스별
   전달 채널 · ADR-0054 — @source 전파 채널 · ADR-0065 — 스킬 단일 소비.
 - 루트 [`README.md`](../../README.md) — 프레임워크 전체 가이드(네 기둥·도입·워크플로·이식성·계보).

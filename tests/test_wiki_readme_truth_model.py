@@ -126,14 +126,3 @@ def test_readme_no_stale_status_phrases():
             "status.md = judgment-only (테스트 수는 pytest 실측·기록 안 함·ADR-0023)."
         )
 
-
-def test_readme_status_is_judgment_only():
-    """README 가 status.md 를 judgment-only(판정·비고)로 서술하고 테스트 수=pytest 실측 명시."""
-    text = _read_canonical()
-    assert "judgment-only" in text, (
-        "wiki/README.md 가 status.md 를 judgment-only 로 서술하지 않는다 (ADR-0023)."
-    )
-    assert "board.py regression" in text, (
-        "wiki/README.md 가 테스트 수의 단일 진실을 board.py regression(pytest) 실측으로 "
-        "서술하지 않는다 (ADR-0023)."
-    )

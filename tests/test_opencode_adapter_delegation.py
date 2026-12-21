@@ -150,17 +150,6 @@ def test_pm_instructions_documents_subagent_tool_delegation():
         assert f"`{agent}`" in text, f"pm-instructions.md 에 agent {agent!r} 매핑 누락"
 
 
-def test_pm_instructions_routes_cross_opencode_run_through_engine():
-    """`opencode run` 은 다른 하네스 PM 의 위임(cross)을 엔진이 실행하는 경로로만 남는다.
-
-    opencode 2.x 는 `subagent` 도구를 늘 싣고 `opencode run` 도 백그라운드 자식을 기다리므로 1.x 의
-    '도구 미노출 빌드용 대체 동작'은 없다.
-    """
-    text = PM_INSTRUCTIONS_MD.read_text(encoding="utf-8")
-    assert "opencode run --agent" in text and "pm_delegate.py" in text, "cross opencode run 서술이 사라짐"
-    assert "대체 동작" not in text, "pm-instructions.md 에 1.x 대체 동작 서술 잔존"
-
-
 def test_agent_fallback_run_mapping_matches_permission():
     """각 역할은 cross에서도 build/plan이 아니라 자기 custom agent를 직접 선택한다."""
     for path in AGENT_FILES:

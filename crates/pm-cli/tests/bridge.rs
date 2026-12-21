@@ -24,7 +24,7 @@ const CACHE_DIR: &str = ".project_manager/.local/upstream-cache";
 const HOME_HOOK: &str = ".git/hooks/pre-push";
 const SIDE_FILES: [&str; 3] = ["engine-root", "gate-contract", "protected"];
 const CLAUDE_LINE_OLD: &str = "python3 .project_manager/tools/board.py list --status open";
-const CLAUDE_LINE_NEW: &str = ".project_manager/bin/pm board list --status open";
+const CLAUDE_LINE_NEW: &str = "pm board list --status open";
 pub(crate) const UNCHANGED_HEAD: &str = "다리: 바꿀 것 없음";
 const NOT_V110: &str = "[중단] v1.10.x 홈이 아니다";
 
@@ -431,7 +431,7 @@ fn edited_configs() {
     let run = home.pm(&["bridge"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     let after = home.read(".claude/settings.json");
-    assert!(after.contains("\"Bash(.project_manager/bin/pm board *)\"") && !after.contains("tools/board.py"), "{after}");
+    assert!(after.contains("\"Bash(pm board *)\"") && !after.contains("tools/board.py"), "{after}");
     for name in ["ctx", "git-check", "delegate-channel"] {
         assert!(after.contains(&format!("--home \\\"${{CLAUDE_PROJECT_DIR}}\\\" hook claude {name}\"")), "{name}");
     }

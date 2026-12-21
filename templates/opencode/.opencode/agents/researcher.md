@@ -47,16 +47,13 @@ permission:
 
 ## 엔진 호출 규약 (인코딩)
 
-엔진 python CLI(board.py)는 env prefix 없이 그대로 호출한다 — 엔진이 인코딩을 코드로
-처리(PM 7차·C1 파일·C2 콘솔 reconfigure)하므로 Windows/CP949·PowerShell 서도 env 없이 한글
-ticket·wiki 깨짐 0 으로 동작 (AGENTS.md §1):
+엔진 명령(pm board 등)은 환경 변수 없이 그대로 호출한다 — 엔진이 출력을 UTF-8 로 쓰므로
+Windows/CP949·PowerShell 에서도 한글 ticket·wiki 가 깨지지 않는다 (AGENTS.md §1):
 
 ```bash
-python3 .project_manager/tools/board.py show T-NNNN
+pm board show T-NNNN
 ```
 
-`python3` 는 채택 환경의 인터프리터로 치환된다 (venv 면 `venv/bin/python`). 구버전 Windows·
-서드파티 파이프서 드물게 필요하면 각 셸 문법으로(PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`).
 
 ## 부트스트랩 (조사 시작 시)
 

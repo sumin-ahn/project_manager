@@ -12,9 +12,8 @@
 ## 1. opencode 실행 모델 (PM 멘탈 모델)
 
 - **PM(orchestrator) = `pm` primary agent.**
-  - **1차 = `pm` primary** (`.opencode/agents/pm.md` · `mode: primary`). relay(ADR-0009·세션 회전
-    supervisor·ADR-0020 개명)가 PM 세션을 **deterministic 하게 spawn** 하는 타깃이다 — `opencode run --agent pm` 으로 올바른
-    모델(Pro)·풀권한·안전 가드가 박힌 PM 세션이 뜬다. pm.md 본문은 thin — 공통 코어 AGENTS.md +
+  - **1차 = `pm` primary** (`.opencode/agents/pm.md` · `mode: primary`). `opencode run --agent pm` 으로 올바른
+    모델(Pro)·풀권한·안전 가드가 박힌 PM 세션이 deterministic 하게 뜬다. pm.md 본문은 thin — 공통 코어 AGENTS.md +
     이 지침으로 부트스트랩하라고 가리킨다.
   - opencode 2.3.0 실측에서 custom primary(`--agent pm`)가 직접 기동된다. PM 카드의 `permission.task`
     (opencode 2.x 가 `subagent` 도구 권한으로 읽는 옛 형식 키)는 architect/developer/code-reviewer/researcher
@@ -23,7 +22,7 @@
   위임한다 — opencode 가 `.opencode/agents/*.md` (`mode: all`) 를 **별도 자식 세션**에서
   백그라운드로 구동하고(새 컨텍스트 · 자식 model/권한이 subagent 정의대로), 자식이 끝나면 마지막
   응답을 `<subagent>` 메시지로 돌려준다. §2 위임 규약.
-- **엔진 = 공유 python.** PM 운영 로직은 `.project_manager/tools/*.py` (board.py·pm_*.py)에
+- **엔진 = 공유 실행 파일.** PM 운영 로직은 `pm`(pm board·pm finish 등)에
   있다. PM 은 셸 도구(`shell`)로 이 CLI 를 호출·해석한다. **엔진은 0 수정** — 어댑터(공통 코어
   AGENTS.md·이 지침·`.opencode/`)만 타깃별로 다르다.
 - **config 는 실행 중에도 다시 읽힌다.** opencode 2.x 는 `opencode.jsonc`·에이전트 카드
@@ -32,14 +31,14 @@
   목록에 반영되고, 이 지침(`.opencode/pm-instructions.md`)의 변경은 `<system-update>` 변경분 메시지로 온다.
 - **셸 도구 시간 제한**: opencode 셸 도구(`shell`)는 `timeout` 을 주지 않은 명령을 120초에 끊는다
   (2.3.0 은 멈추고 2.3.1 이상은 백그라운드로 넘긴다). 이 기본값을 바꾸는 설정·환경 변수는 없다. 대형 repo
-  `worktree add`·cross 위임(`pm_delegate.py`)·추가 리뷰어처럼 오래 걸리는 엔진 명령은 호출마다
+  `worktree add`·cross 위임(`pm delegate`)·추가 리뷰어처럼 오래 걸리는 엔진 명령은 호출마다
   **`timeout: 29300000`**(ms, 8시간 8분 20초)을 준다. 카드가 "Claude PM은 … `timeout: 29300000`(ms)을
   반드시 명시한다" 고 적은 명령은 opencode PM 에도 같다. 엔진 타임아웃은 `PM_GIT_TIMEOUT`(초·`none`=무제한).
   상세는 `/pm-env` 스킬 §timeout 노브.
 
 ## 2. 위임 규약 (네이티브 `subagent` 도구)
 
-PM 은 ticket 구현/검토/설계를 직접 하지 않는다. transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다. 위임 흐름은 claim → 설계·구현
+PM 은 ticket 구현/검토/설계를 직접 하지 않는다. transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. 위임 흐름은 claim → 설계·구현
 (native `subagent`) → 리뷰(같은 하네스면 `ticket prepare --cluster C-<ticket-group> --role code-reviewer` 뒤 `subagent`) → finish 다.
 리뷰 절차는 `/pm-dev-delegate` 카드의 code-reviewer 위임 절이 단일 진실이다.
 
@@ -79,7 +78,7 @@ PM(primary)이 내장 `subagent` 도구를 호출한다 — opencode 가 `.openc
 | code-reviewer | `code-reviewer` | 검토 (읽기 + 테스트 + 지정 라운드 파일 쓰기) |
 | researcher | `researcher` | 기계적 읽기(read/glob/grep, bash/edit deny — gather) |
 
-> 리뷰 target 하네스가 opencode 가 아니면 `pm_delegate.py --role code-reviewer --cluster` 가 그 하네스를
+> 리뷰 target 하네스가 opencode 가 아니면 `pm delegate --role code-reviewer --cluster` 가 그 하네스를
 > 별도 프로세스로 실행한다.
 >
 > **위임 가이드** — researcher = bounded fact-gathering(여러 파일·로그·레퍼런스를 훑어 사실·인용·목록 추출).
@@ -100,9 +99,9 @@ ticket 본문이 self-contained 이므로 프롬프트는 짧다:
 ```
 T-NNNN 을 구현하라.
 
-세션명: orch-dev-TNNNN (board.py 조작은 PM 담당 · 너는 코드 + 테스트만).
+세션명: orch-dev-TNNNN (pm board 조작은 PM 담당 · 너는 코드 + 테스트만).
 ticket 본문은 다음으로 확인:
-  python3 .project_manager/tools/board.py show T-NNNN
+  pm board show T-NNNN
 본문이 단일 진실 — 목표/인터페이스/결정/DoD/참고 절대로 구현.
 
 완료 시 보고:
@@ -128,7 +127,7 @@ C-<ticket-group> --role code-reviewer` 가 낸 `prompt` 파일 경로를 `subage
 
 ### 2.7 다른 하네스 PM 의 opencode 위임 — `opencode run`
 
-target 하네스가 opencode 이고 PM 하네스가 다르면 엔진(`pm_delegate.py`)이 같은 역할 카드를
+target 하네스가 opencode 이고 PM 하네스가 다르면 엔진(`pm delegate`)이 같은 역할 카드를
 `opencode run --agent <role> --format json --standalone` 자식 프로세스로 실행한다(프롬프트는 `--file`).
 네 역할 카드는 `mode: all`이므로 `run --agent <role>`도 native `subagent` 와 같은 custom
 prompt·model·permission을 쓴다. build/plan으로 축약하거나 default agent로 낮추지 않는다. opencode PM 은

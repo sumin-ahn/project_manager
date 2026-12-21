@@ -207,7 +207,7 @@ def run_registry() -> None:
     for text in REGISTRY_DIFFERS:
         exclude("parse", "다른 동작 11", lambda text=text: parsed(text))
     probes = (("shell", "git status"), ("shell", "git commit -m x"), ("shell", "git push --force-with-lease"),
-              ("shell", "python3 .project_manager/tools/board.py new X"), ("shell", "git reset --hard HEAD"),
+              ("shell", "pm board new X"), ("shell", "git reset --hard HEAD"),
               ("edit", "tests/test_x.py"), ("edit", "src/a.py"), ("edit", "README.md"), ("edit", ".claude/settings.json"),
               ("delegate", "architect"), ("delegate", "general-purpose"), ("prompt", "안녕"), ("prompt", "codex 하네스로 위임해"),
               ("edit", "delegate 경로를 고친다"), ("shell", ""), ("shell", "\x00\x01binary"))

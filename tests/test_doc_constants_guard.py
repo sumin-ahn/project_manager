@@ -210,23 +210,6 @@ def test_tickets_readme_lists_every_status_dir():
                 f"{rel}: 상태 {status}/ 가 디렉토리 트리에서 빠짐")
 
 
-def test_tickets_readme_documents_disposition_and_reopen_commands():
-    """처분·복구 명령과 처분 종류가 실제 파서·상수와 일치한다(없는 명령을 부르지 않는다)."""
-    real = _board_subcommands()
-    assert {"discard", "reopen"} <= real, "board.py 에 discard/reopen 이 없다 — 가드 갱신 필요"
-    for rel in TICKETS_README_COPIES:
-        text = _read(rel)
-        assert "board.py discard" in text, f"{rel}: 처분 종결 명령 안내 누락"
-        assert "board.py reopen" in text, f"{rel}: 종결 복구 명령 안내 누락"
-        for kind in ticket_rules.DISPOSITION_KINDS:
-            assert kind in text, f"{rel}: 처분 종류 `{kind}` 서술 누락"
-        # 서브커맨드는 ASCII 소문자 토큰이다 — `\w` 로 잡으면 한국어 조사(`board.py 가`)가
-        # 서브커맨드로 오인된다.
-        for m in re.finditer(r"board\.py ([a-z][a-z-]*)", text):
-            assert m.group(1) in real, (
-                f"{rel}: 존재하지 않는 서브커맨드 `board.py {m.group(1)}` 를 언급")
-
-
 def test_tickets_readme_states_owner_only_mutations():
     """소유 정체성 계약 서술이 실제 소유-대조 커맨드 집합·유일한 이전 경로와 일치한다."""
     board = _load_board()

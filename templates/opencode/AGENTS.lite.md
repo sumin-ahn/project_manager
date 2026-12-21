@@ -1,6 +1,6 @@
 # AGENTS.md — opencode PM 어댑터 (lite 진입·경량·자족)
 
-> 이 파일 + 공유 엔진(`board.py`) + `.claude/skills/` 모델 스킬 채널 + `.opencode/command/` 사람 슬래시 팔레트로 부트스트랩→ticket 발행→위임→finish를 운영한다. command 사본은 canonical SKILL.md에서 기계 생성한다. `pm_role.md`·`pm_playbook.md`는 happy-path 밖에서만 lazy Read한다.
+> 이 파일 + 공유 엔진(`pm board`) + `.claude/skills/` 모델 스킬 채널 + `.opencode/command/` 사람 슬래시 팔레트로 부트스트랩→ticket 발행→위임→finish를 운영한다. command 사본은 canonical SKILL.md에서 기계 생성한다. `pm_role.md`·`pm_playbook.md`는 happy-path 밖에서만 lazy Read한다.
 
 ## 프로젝트 한 줄
 
@@ -11,8 +11,8 @@
 
 - **build primary=PM(orchestrator).**
 - **위임=네이티브 `subagent` 도구.** `.opencode/agents/*.md` subagent를 별도 자식 세션(새 컨텍스트, 정의된 model/권한)에서 백그라운드로 실행하고, 끝나면 마지막 응답이 `<subagent>` 메시지로 온다(§3).
-- **엔진=공유 python**(`.project_manager/tools/*.py`). PM이 셸 도구(`shell`)로 호출·해석하며 **엔진은 수정하지 않는다.**
-- **인코딩**은 엔진이 파일·콘솔에서 처리하므로 PowerShell/CP949도 env prefix 불필요. 필요할 때만 PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`.
+- **엔진=공유 실행 파일**(`pm`). PM이 셸 도구(`shell`)로 호출·해석하며 **엔진은 수정하지 않는다.**
+- **인코딩**은 엔진이 UTF-8 로 출력하므로 PowerShell/CP949도 환경 변수가 필요 없다.
 - **PowerShell 5.x `&&` 미지원**(ParseError): `cd X && cmd` 대신 workdir 파라미터/명령 분리. Windows 진입은 `.\pm-config.cmd`·`.\pm-update.cmd`(bash 불요).
 
 ## 1. 부트스트랩 (세션 시작)
@@ -24,7 +24,7 @@
 2. **현재 정체성의 `pm_state`** — `.project_manager/.local/tasks/<task>/pm_state.md`다(git-ignored).
    신규 task는 bootstrap 진입 전 파일이 없어도 정상이다.
 3. **`/pm-bootstrap` dump 한 번** — board·git·차수·직전 handoff 본문·남은 작업을 한꺼번에
-   surface한다. Python backbone은 `python3 .project_manager/tools/pm_bootstrap.py`다.
+   surface한다. 엔진 명령은 `pm bootstrap`다.
 <!-- pm-bootstrap-preread:end -->
 
 정식 계약은 `.project_manager/wiki/pm_role.md` §부트스트랩이 단일 진실이다.
@@ -34,7 +34,7 @@
 **현재 진실:** [`architecture.md`](.project_manager/wiki/architecture.md)는 현재 아키텍처 단일
 진실이며, 옛 ADR 또는 현재 의도·실측과 충돌하면 기준으로 따른다. 바뀐 것은 읽는 시점뿐이다.
 
-세션 정체성은 **task 이름** 하나다. 귀속 쓰기(new·claim 등)는 `board.py ... --task <task>`로 하며, task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자를 붙인다. 위임 라벨은 `orch-dev-TNNNN`/`orch-review-TNNNN`. 첫 turn에는 board 1줄 + 직전 요약 3~5줄 + 다음 옵션 + *무엇부터?* 결정 요청을 보고한다. 기계 dump는 `pm_bootstrap.py`.
+세션 정체성은 **task 이름** 하나다. 귀속 쓰기(new·claim 등)는 `pm board ... --task <task>`로 하며, task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자를 붙인다. 위임 라벨은 `orch-dev-TNNNN`/`orch-review-TNNNN`. 첫 turn에는 board 1줄 + 직전 요약 3~5줄 + 다음 옵션 + *무엇부터?* 결정 요청을 보고한다. 기계 dump는 `pm bootstrap`.
 
 ## 2. 작업 원칙 (반드시)
 
@@ -48,27 +48,27 @@
 
 ## 3. 위임 규약 (네이티브 `subagent` 도구)
 
-`claim → 설계·구현 위임 → 리뷰 위임 → finish`. PM은 직접 구현하지 않는다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다.
+`claim → 설계·구현 위임 → 리뷰 위임 → finish`. PM은 직접 구현하지 않는다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
 
 - **`subagent` 도구** — `agent`(=`developer`|`architect`|`code-reviewer`)·`description`(한 줄)·`prompt`(role 프롬프트)를 전달한다. opencode가 `.opencode/agents/*.md` subagent를 별도 자식 세션(새 컨텍스트)에서 백그라운드로 실행하고, 자식이 끝나면 그 마지막 응답이 `<subagent>` 메시지로 온다. 권한·모델은 subagent `permission:`/`model:`이 정하므로 `model` 인자는 주지 않는다.
 - role: developer=쓰기(코드+테스트), code-reviewer=독립 검토+라운드 파일 쓰기(제품 코드 수정 금지), architect=설계+라운드 파일 쓰기. 각 역할은 위임 프롬프트가 지정한 `NN-<역할>.md` 하나에만 쓴다.
 - **사전조건:** ticket claim(`--task <task>`), depends_on done, touches 명시, 검증 가능한 DoD. **병렬은 touches가 disjoint일 때만** 한다.
-- dev prompt: "T-NNNN 구현. 본문 단일진실(`board.py show T-NNNN`). board/status/log 는 PM — 너는 코드+테스트. 보고: 변경파일·테스트수·회귀결과·DoD evidence."
+- dev prompt: "T-NNNN 구현. 본문 단일진실(`pm board show T-NNNN`). board/status/log 는 PM — 너는 코드+테스트. 보고: 변경파일·테스트수·회귀결과·DoD evidence."
 - reviewer 후 PM 직접 fix(1줄·1패턴)/dev 재작업(여러 줄)/별도 ticket(범위 외). reviewer의 should-fix도 흐름 cross-check한다.
-- **cross**(target 하네스가 opencode 이고 PM 하네스가 다름): 엔진(`pm_delegate.py`)이 `opencode run --agent <role>` 자식 프로세스로 실행한다. 역할 카드는 `mode: all`이라 primary 실행에서도 같은 `model:`/`permission:`을 쓰며 build/plan으로 축약하지 않는다. 카드가 없는 타 하네스 adopter에서도 같은 역할을 런타임 config로 주입한다.
+- **cross**(target 하네스가 opencode 이고 PM 하네스가 다름): 엔진(`pm delegate`)이 `opencode run --agent <role>` 자식 프로세스로 실행한다. 역할 카드는 `mode: all`이라 primary 실행에서도 같은 `model:`/`permission:`을 쓰며 build/plan으로 축약하지 않는다. 카드가 없는 타 하네스 adopter에서도 같은 역할을 런타임 config로 주입한다.
 
-## 4. ticket 발행 계약 (PM 자족 — board.py new)
+## 4. ticket 발행 계약 (PM 자족 — pm board new)
 
 ```bash
-python3 .project_manager/tools/board.py new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
+pm board new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
 ```
 
-본문 표준 절: **목표**(무엇·왜), **인터페이스**(시그니처·경로), **결정**(분기 근거), **완료 조건(DoD)**(테스트 green·산출·판정/비고를 검증 가능하게), **참고**(실재 `[[wikilink]]`, frontmatter `depends_on`/`blocks`). `board.py lint`는 목표·완료 조건·참고만 thin 차단(`_REQUIRED_SECTIONS`)하고 dangling을 검사한다. **본문만으로 구현 가능한 단일 진실이어야 한다.** 채번·area prefix·thin 세부는 필요 시 `pm_playbook.md`를 Read한다.
+본문 표준 절: **목표**(무엇·왜), **인터페이스**(시그니처·경로), **결정**(분기 근거), **완료 조건(DoD)**(테스트 green·산출·판정/비고를 검증 가능하게), **참고**(실재 `[[wikilink]]`, frontmatter `depends_on`/`blocks`). `pm board lint`는 목표·완료 조건·참고만 thin 차단(`_REQUIRED_SECTIONS`)하고 dangling을 검사한다. **본문만으로 구현 가능한 단일 진실이어야 한다.** 채번·area prefix·thin 세부는 필요 시 `pm_playbook.md`를 Read한다.
 
 ## 5. 완료 기록 (PM 손)
 
 ```bash
-python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
+pm finish --cluster C-<ticket-group> --task <task>
 ```
 
 `status.md` 모듈 행·`log/current.md` entry를 갱신하고 묶음 검증 통과를 확인한 뒤 경로를 명시해 커밋한다:
@@ -90,24 +90,24 @@ bare commit은 남이 stage한 변경도 싣는다. 티켓 이동은 옛·새 �
 ## 8. 자주 쓰는 명령 / 핵심 디렉토리
 
 ```bash   # 엔진이 인코딩을 코드로 처리 — env prefix 불필요
-python3 .project_manager/tools/board.py list|show|claim|complete|new|lint
-python3 .project_manager/tools/pm_log.py tail
-python3 .project_manager/tools/pm_handoff.py --dry-run            # 핸드오프
-python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
+pm board list|show|claim|complete|new|lint
+pm log tail
+pm handoff --dry-run            # 핸드오프
+pm update --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 ```
 
 | 경로 | 의미 |
 |---|---|
-| `.project_manager/tools/` | 공유 엔진 board.py·pm_*.py(0 수정) |
-| `.project_manager/wiki/` | status·pm_state/domain(`domain.py`)/pm_role·pm_playbook(lazy)/log/decisions/raw |
+| `.project_manager/bin/` | 공유 엔진 실행 파일 `pm`(0 수정) |
+| `.project_manager/wiki/` | status·pm_state/domain(`pm domain`)/pm_role·pm_playbook(lazy)/log/decisions/raw |
 | `.claude/skills/` · `.opencode/command/` · `.opencode/agents/` | canonical 모델 스킬 · 기계 생성 slash `/pm-…` 팔레트 · subagent(`subagent` 도구 위임) |
 | `AGENTS.md` | 이 파일(=claude_code의 CLAUDE.md lite) |
 
 ## 9. 막혔을 때 / lazy 참조 (happy-path 밖 → 그때 Read)
 
-- 의존 미완·키 없음 → `board.py block --reason`; 잘못 claim → `board.py unclaim`; 본문 부족 → 보강 후 계속.
+- 의존 미완·키 없음 → `pm board block --reason`; 잘못 claim → `pm board unclaim`; 본문 부족 → 보강 후 계속.
 - 위임 실패(`<subagent>` 메시지 state 가 error·cancelled 또는 cross exit≠0. running 은 백그라운드 작업이 남은 것이라 다음 메시지를 기다린다)·결과 불완전 → 재위임 전 본문·컨텍스트 예산 점검.
-- domain 지식 레이어(`domain.py list/affected/capture/lint`, stale 가시화) → full [`AGENTS.md`](AGENTS.md) §10.
+- domain 지식 레이어(`pm domain list/affected/capture/lint`, stale 가시화) → full [`AGENTS.md`](AGENTS.md) §10.
 - 묶음 충돌·incident·핸드오프 심층·멀티-PM·결정권한 경계·프레임워크 갱신 → [`pm_role.md`](.project_manager/wiki/pm_role.md)·[`pm_playbook.md`](.project_manager/wiki/pm_playbook.md) Read.
 - 모르는 구조 결정 → `.project_manager/wiki/decisions/`에 ADR.
 

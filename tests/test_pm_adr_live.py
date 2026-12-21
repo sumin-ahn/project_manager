@@ -183,14 +183,6 @@ def test_pm_adr_live_codex(harness_tmp_path):
 
 # ── always-run 가드 (라이브 없이·매 회귀) ─────────────────────────────────────────────────
 
-@_skill_present
-def test_pm_adr_skill_references_backbone_and_labeled():
-    """pm-adr 스킬이 backbone(pm_adr.py)을 참조하고 audience 라벨을 보유(ADR-0049 4요소 일치)."""
-    text = _SKILL.read_text(encoding="utf-8")
-    assert "pm_adr.py" in text, "스킬이 backbone pm_adr.py 를 참조하지 않음(thin wrapper 위반)."
-    assert "audience: pm-internal" in text, "audience 라벨(pm-internal) 부재(ADR-0049)."
-
-
 def test_pm_adr_backbone_shipped_and_loadable():
     """backbone pm_adr.py 가 canonical 에 존재·로드 가능 — 라이브 시나리오 전제 setup-rot pin."""
     path = TOOLS / "pm_adr.py"

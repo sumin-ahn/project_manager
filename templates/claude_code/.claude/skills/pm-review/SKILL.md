@@ -1,12 +1,12 @@
 ---
 name: pm-review
-description: "추가 리뷰어(additional reviewer) 교차검증 실행 규율 명령어化 — worktree cwd 대상 저장소 + stage 선행(git add) + --paths/--ticket 경로 핀. backbone = additional_reviewer.py. 대상 저장소는 명시 selector 기반 diff_root 해소(등록 슬롯 대여 기록 자동 파생)·소유 PM 홈 해소 불가 무인자 실행은 rc=1 차단. 유료 호출은 load-bearing 변경에만(사소 docs 는 self/내부 리뷰). Triggers: '추가 리뷰어', 'codex 리뷰', '추가 교차검증', 'additional review 돌려', 'pm-review'."
+description: "추가 리뷰어(additional reviewer) 교차검증 실행 규율 명령어化 — worktree cwd 대상 저장소 + stage 선행(git add) + --paths/--ticket 경로 핀. backbone = pm additional-reviewer. 대상 저장소는 명시 selector 기반 diff_root 해소(등록 슬롯 대여 기록 자동 파생)·소유 PM 홈 해소 불가 무인자 실행은 rc=1 차단. 유료 호출은 load-bearing 변경에만(사소 docs 는 self/내부 리뷰). Triggers: '추가 리뷰어', 'codex 리뷰', '추가 교차검증', 'additional review 돌려', 'pm-review'."
 audience: pm-internal
 ---
 
 # /pm-review — 추가 리뷰어 교차검증
 
-backbone은 `.project_manager/tools/additional_reviewer.py` 이며, PM이 추가 리뷰어 교차검증을 실행할 때 사용한다. 역할 이름은 **추가 리뷰어(additional reviewer)** 이고 설정 키도 `additional_reviewer.*` 로 통일돼 있다. 신규 CLI·모듈·설정·raw 인터페이스의 canonical은 `additional_reviewer`다. 개칭 전 `external_review`는 구 설정 키 이주표와 과거 raw header/prefix 판독을 위한 read-only 호환 이름으로만 남으며, 구 실행 파일도 라운드 role 별칭도 다시 만들지 않는다. 구키를 쓰는 `local.conf` 는 실행 시 안내 1줄을 받는다(마이그레이션 절차는 README).
+backbone은 `pm additional-reviewer` 이며, PM이 추가 리뷰어 교차검증을 실행할 때 사용한다. 역할 이름은 **추가 리뷰어(additional reviewer)** 이고 설정 키도 `additional_reviewer.*` 로 통일돼 있다. 신규 CLI·모듈·설정·raw 인터페이스의 canonical은 `additional_reviewer`다. 개칭 전 `external_review`는 구 설정 키 이주표와 과거 raw header/prefix 판독을 위한 read-only 호환 이름으로만 남으며, 구 실행 파일도 라운드 role 별칭도 다시 만들지 않는다. 구키를 쓰는 `local.conf` 는 실행 시 안내 1줄을 받는다(마이그레이션 절차는 README).
 
 수신자 프로필은 `local.conf` 의 원자적 튜플 하나다.
 
@@ -35,7 +35,7 @@ additional_reviewer.reasoning=max
 
 ### 1. worktree cwd 대상 저장소
 
-실 코드가 변경된 worktree cwd의 canonical `additional_reviewer.py`로 실행한다(엔진 갱신 동기 전 PM 홈 import 사본은 stale 일 수 있다). 대상 저장소 결정은 명시 selector 기반이다 — `--ticket`/`--paths` 를 주면 엔진이 슬롯 대여 기록에서 diff worktree 를 자동 파생하므로 PM 홈 cwd 에서도 올바른 슬롯으로 해소된다(provenance 첫 줄의 `diff_root` 로 확인).
+실 코드가 변경된 worktree cwd의 canonical `pm additional-reviewer`로 실행한다(엔진 갱신 동기 전 PM 홈 import 사본은 stale 일 수 있다). 대상 저장소 결정은 명시 selector 기반이다 — `--ticket`/`--paths` 를 주면 엔진이 슬롯 대여 기록에서 diff worktree 를 자동 파생하므로 PM 홈 cwd 에서도 올바른 슬롯으로 해소된다(provenance 첫 줄의 `diff_root` 로 확인).
 
 ```bash
 # canonical 코드 worktree 에서 실행 (PM 홈 import 사본 금지).
@@ -66,10 +66,10 @@ ticket의 `touches`로 정하려면 `--ticket`, 직접 지정하려면 `--paths`
 
 ```bash
 # ticket touches 로 경로 결정 (권장 — DoD/touches 와 일치·리뷰 집계 티켓은 이 티켓으로 자동 유도)
-python3 .project_manager/tools/additional_reviewer.py --ticket T-NNNN
+pm additional-reviewer --ticket T-NNNN
 
 # 또는 경로/base 직접 지정 (실 호출 집계 선택: 여기서는 --review-ticket)
-python3 .project_manager/tools/additional_reviewer.py --base main --paths src/ tests/ .project_manager/tools/ --review-ticket T-NNNN
+pm additional-reviewer --base main --paths src/ tests/ crates/ --review-ticket T-NNNN
 ```
 
 - `--review-ticket T-NNNN`: 리뷰 집계 티켓 표시 겸 라운드 기록 키. `--ticket` 실행에서는 자동 유도되므로 다른 이름을 쓸 때만 명시한다.

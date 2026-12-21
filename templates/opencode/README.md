@@ -21,7 +21,7 @@ claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — �
 - **`AGENTS.lite.md`** (경량 진입) — 한 파일 + 공유 엔진 + `.claude/skills/` + `.opencode/command/`로 PM
   happy-path(부트스트랩 → 발행 → 위임 → finish)를 자족 운영하도록 압축한 판. 회사 200K 배포 1급.
   도입 시 `--weight lite` 로 선택 (아래 §채택).
-- **`.opencode/agents/`** — pm primary 정의(`mode: primary` — orchestrator relay spawn 타깃) +
+- **`.opencode/agents/`** — pm primary 정의(`mode: primary`) +
   researcher · developer · developer-hard · code-reviewer · architect 역할 정의(`mode: all`).
   같은 하네스 위임은 네이티브 `subagent` 도구가 이 정의를 별도 자식 세션에서 구동한다.
 - **`.claude/skills/`** — PM workflow canonical 스킬 16개. opencode 모델이 `skill` tool로 소비하는
@@ -37,7 +37,7 @@ claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — �
 같은 하네스 위임은 **opencode 네이티브 `subagent` 도구** 다 — PM(pm primary)이 `subagent` 도구를
 `agent=developer|architect|code-reviewer|researcher` 로 호출하면 opencode 가 `.opencode/agents/*.md`
 를 별도 자식 세션(새 컨텍스트·subagent `model:` 대로)에서 백그라운드로 구동하고, 끝나면 마지막 응답을
-`<subagent>` 메시지로 돌려준다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다.
+`<subagent>` 메시지로 돌려준다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
 cross 는 엔진이 `opencode run --agent <role>` 로 실행한다(pm-instructions.md §2.7). 자세한 규약·프롬프트는
 `.opencode/pm-instructions.md §2`(공통 코어 `AGENTS.md` 와 함께 자동 로드)가 단일 진실. 결정 근거는 ADR-0006(§3·D2·D3·D5).
 
@@ -50,10 +50,9 @@ opencode **2.3.0 이상**을 쓴다(1.x 는 지원하지 않는다). 2.x 의 npm
 
 ## 채택 (pm_import — 정규 경로)
 
-채택은 **manager 루트의 `pm-import.sh`(`/.cmd`) 파사드**(= `pm_import.py` 호출)로 한다 — 어댑터
+채택은 **manager 루트의 `pm-import.sh`(`/.cmd`) 파사드**(= `pm import` 호출)로 한다 — 어댑터
 복사·placeholder 치환·board init·git init(`--new`)·**모델 결정적 해소**까지 한 번에 처리한다.
-opencode 는 모델 placeholder 해소가 필수라 **수동 `cp -r` 은 불완전 — 쓰지 않는다**
-(claude_code 에 있는 수동 longhand(루트 [`docs/manual-import.md`](../../docs/manual-import.md))에 해당하는 것이 opencode 엔 없다).
+opencode 는 모델 placeholder 해소가 필수라 **수동 `cp -r` 은 불완전 — 쓰지 않는다**.
 
 ```bash
 # 신규 프로젝트 (디렉토리 생성 + git init)
@@ -67,14 +66,14 @@ opencode 는 모델 placeholder 해소가 필수라 **수동 `cp -r` 은 불완�
 ```
 
 > Windows 는 `pm-import.cmd`. 파사드 없이 직접 호출하려면
-> `python3 .project_manager/tools/pm_import.py …` (Windows 런처: `py -3.12 …pm_import.py …`).
+> `pm import …`.
 
 ## Context safety: native compaction + checkpoint
 
 OpenCode의 native compaction을 유지하고 `.opencode/plugins/ctx-guard.js`가 메인 세션의 단계 끝
 (`session.step.ended`) 토큰을 관측한다. warn·강화·final 구간은 다음 model turn의 system context에
 checkpoint 안내를 사이클당 한 번씩 추가할 뿐 prompt, 도구 실행, compaction을
-차단하지 않는다. 압축이 끝나면(`session.compaction.ended`) `pm_log.py snapshot` 최종 텍스트를 다음 model turn의
+차단하지 않는다. 압축이 끝나면(`session.compaction.ended`) `pm log snapshot` 최종 텍스트를 다음 model turn의
 system context에 verbatim 1회 주입하고 dedup checkpoint 빈 양식을 만든 뒤 다음 사이클을 다시 켠다.
 `subagent` 도구가 만든 자식 세션은 checkpoint 안내 대상에서 제외되고 자체 compaction으로 정리된다.
 
@@ -91,7 +90,7 @@ pm_import 가 이를 **추측 없이 opencode 모델 목록(`opencode api GET /a
 
 1. **`--opencode-model PROVIDER/MODEL`** (비대화/CI) — 먼저 치환, 가용목록 대조는 best-effort 경고.
    ```bash
-   python3 .project_manager/tools/pm_import.py --new <PATH> --harness opencode \
+   pm import --new <PATH> --harness opencode \
      --opencode-model ollama/glm-5.3:cloud
    ```
 2. **tty 대화형** — `--opencode-model` 미지정·터미널이면 opencode 모델 목록에서 번호 선택.
@@ -137,8 +136,8 @@ python3 .project_manager/tools/pm_update.py --from . --target opencode
 **타깃 내부에서 실행 (self-location):**
 ```bash
 cd templates/opencode
-python3 .project_manager/tools/pm_update.py --from ../../ --dry-run
-python3 .project_manager/tools/pm_update.py --from ../../
+pm update --from ../../ --dry-run
+pm update --from ../../
 ```
 
 ## 참고

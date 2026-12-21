@@ -60,7 +60,7 @@ function runPmLog(root, args, options = {}, spawnSync = childProcess.spawnSync) 
 }
 
 function buildCompactionSnapshot(root, sessionID, spawnSync = childProcess.spawnSync) {
-  // Builder command token: pm log snapshot(Python 판 이름 pm_log.py snapshot). stdout payload는 변형 없이 system[]에 전달한다.
+  // Builder command token: pm log snapshot. stdout payload는 변형 없이 system[]에 전달한다.
   // 정체성은 세션 ID 하나다(그 세션이 연 task). 실패면 엔진 stderr 마지막 줄을 실패 신호로 싣는다.
   const result = runPmLog(
     root,
@@ -84,7 +84,7 @@ function buildCompactionSnapshot(root, sessionID, spawnSync = childProcess.spawn
 // opencode run --continue 는 프로세스-당-턴 one-shot 이므로 턴 말미 session.compaction.ended 에서
 // in-memory pendingWarnText 만 무장하면 다음 프로세스까지 payload가 살아남지 못한다. PM root의
 // 기존 ctx-stop 디렉터리(compact-checkpoint.*와 동일)에 SID+generation별 payload를
-// 원자 stage한다. SID 필터/길이는 pm_log.py `_safe_marker_key`의 파일명 규약과
+// 원자 stage한다. SID 필터/길이는 pm log `_safe_marker_key`의 파일명 규약과
 // 맞추되 marker 채널에서는 빈 결과를 unknown으로 합치지 않고 skip한다.
 function safeCompactionSnapshotSessionKey(sessionID) {
   if (typeof sessionID !== "string" || !sessionID.trim()) return null;

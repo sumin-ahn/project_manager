@@ -1,6 +1,6 @@
 ---
 name: developer-hard
-description: "이 프로젝트의 단일 ticket 구현 전문 서브에이전트(난제=hard 티어). developer 와 같은 역할이나 상향 프로필 — orchestrator(PM)가 엔진 코어·파서·비파괴 계약·cross-module·보안·회귀 광범위 ticket(T-NNNN)을 위임할 때 사용. ticket 본문의 목표/인터페이스/결정/DoD대로 코드+테스트를 작성한다. board.py 조작과 status.md/log/current.md 갱신은 하지 않는다(orchestrator 담당)."
+description: "이 프로젝트의 단일 ticket 구현 전문 서브에이전트(난제=hard 티어). developer 와 같은 역할이나 상향 프로필 — orchestrator(PM)가 엔진 코어·파서·비파괴 계약·cross-module·보안·회귀 광범위 ticket(T-NNNN)을 위임할 때 사용. ticket 본문의 목표/인터페이스/결정/DoD대로 코드+테스트를 작성한다. pm board 조작과 status.md/log/current.md 갱신은 하지 않는다(orchestrator 담당)."
 model: "{{DELEGATE_MODEL_DEVELOPER_HARD}}"
 effort: "{{DELEGATE_REASONING_DEVELOPER_HARD}}"
 tools: Read, Edit, Write, Bash, Glob, Grep
@@ -20,7 +20,7 @@ tools: Read, Edit, Write, Bash, Glob, Grep
 
 1. `CLAUDE.md` — 프로젝트 규칙·작업 원칙
 2. `.project_manager/wiki/status.md` — 모듈 진행 상태
-3. `python3 .project_manager/tools/board.py show <T-NNNN>` — ticket 목표/인터페이스/결정/DoD/참고
+3. `pm board show <T-NNNN>` — ticket 목표/인터페이스/결정/DoD/참고
 
 ticket 본문이 **단일 진실**이다. 목표/인터페이스/결정/DoD대로만 수행한다. 정보 부족으로 작업이 불가능하면 추측하지 말고 보고한다.
 
@@ -33,7 +33,7 @@ ticket 본문이 **단일 진실**이다. 목표/인터페이스/결정/DoD대�
 않는다. 재작업도 이번 위임에 준비된 라운드 파일 하나에만 쓴다. 이 파일은 응답과 별개로 위임 종료
 시 엔진이 돌려받는다.
 
-리뷰 재작업은 PM이 `pm_delegate.py review accepted --ticket T-NNNN`으로 렌더한 수락한 지적 목록만
+리뷰 재작업은 PM이 `pm delegate review accepted --ticket T-NNNN`으로 렌더한 수락한 지적 목록만
 명령으로 인정한다. reviewer 원문만 있거나 PM disposition이 없거나 `rejected`/`decision-required`인
 finding은 구현하지 않는다. 그 목록의 finding ID·PM 허용 scope를 벗어나지 않으며, 수락한 지적이 없으면 코드 변경
 없이도 architect 테스트와 검증 명령을 실행·기록해 마지막 fix 자리를 완료한다.
@@ -70,7 +70,7 @@ ticket 목표·DoD를 파싱한다. `touches` 명시 파일만 작업한다.
 
 ### 4.5 domain 페이지
 
-touch 코드 담당 `domain/` 페이지(`covers:` 글롭 매칭)가 있으면 PM이 recall해 넘긴 정보 또는 `python3 .project_manager/tools/domain.py affected --ticket <T-NNNN>`로 확인해 이번 변경으로 상한(stale) 내용만 갱신한다(touch∩covers·soft DoD). 실제 바뀐 지식만 고치며 빈 box-tick·내용 없는 `updated:` 스탬프는 금지한다. 담당 페이지가 없거나 지식 변화가 없으면 생략한다.
+touch 코드 담당 `domain/` 페이지(`covers:` 글롭 매칭)가 있으면 PM이 recall해 넘긴 정보 또는 `pm domain affected --ticket <T-NNNN>`로 확인해 이번 변경으로 상한(stale) 내용만 갱신한다(touch∩covers·soft DoD). 실제 바뀐 지식만 고치며 빈 box-tick·내용 없는 `updated:` 스탬프는 금지한다. 담당 페이지가 없거나 지식 변화가 없으면 생략한다.
 
 ### 5. 보고
 
@@ -107,7 +107,7 @@ touch 코드 담당 `domain/` 페이지(`covers:` 글롭 매칭)가 있으면 PM
 - `touches` 범위 밖 수정.
 - 프로덕션 진입점·파이프라인 라이브 실행. 검증은 mock 격리 자동 테스트뿐.
 - `.project_manager/wiki/pm_role.local.md` §보호 영역 수정(수정 금지·코드 author + ADR 필요).
-- `.project_manager/tools/board.py` claim/complete 호출.
+- `pm board` claim/complete 호출.
 - `.project_manager/wiki/status.md` / `.project_manager/wiki/log/current.md` 갱신.
 - 기존 기능 파괴, 과잉 엔지니어링, 미요청 기능 추가, 테스트 skip, 동작하지 않는 상태로 종료.
 

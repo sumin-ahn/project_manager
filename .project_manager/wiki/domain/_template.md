@@ -6,7 +6,7 @@ covers:                  # 담당 코드 (글롭). 코드-무관 개념이면 �
 repo: self               # verified_at/covers 소유 시계: self | upstream(local.conf 의 로컬 경로)
                          # ⚠ upstream 은 freshness 판정 + domain 불러오기(affected/capture 의 worktree
                          # touches 매칭)이 모두 local.conf `upstream.path=` 해소에 걸린다 —
-                         # 미설정/URL/경로 이동이면 covers 가 맞아도 불러오기 제외(경고 동반).
+                         # 미설정/경로 이동이면 covers 가 맞아도 불러오기 제외(경고 동반).
 derived: false           # 사람 author. (코드서 자동생성이면 true·손대지 마)
 updated: {{DATE}}
 ---
@@ -23,7 +23,7 @@ updated: {{DATE}}
     줄머리에 날짜를 두면 이력 항목과 구분이 안 되고, 값이 바뀔 때 줄을 덧붙이게 된다.
   - 페이지에서 뺄 때도 삭제가 아니라 log 로 이동한다(실측으로 얻은 지식은 비싸다).
   - type: research 도 같은 규칙이다. 누적 대상은 조사 대상의 현재 사실이지 세션별 변경 기록이 아니다.
-  기계 판정: `domain.py lint` 의 history 기준(advisory·never-block)이 시점 스탬프(`YYYY-MM-DD`·
+  기계 판정: `pm domain lint` 의 history 기준(advisory·never-block)이 시점 스탬프(`YYYY-MM-DD`·
   `PM <N>차`·`vX.Y.Z`·`T-NNNN`)로 시작하는 헤딩·인용 블록과 이력 절 제목(`변경 이력`·`changelog`)을
   잡는다. 본문 안쪽에서 날짜·티켓을 근거로 인용하는 건 대상이 아니다. -->
 

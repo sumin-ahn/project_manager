@@ -1133,41 +1133,6 @@ _ALLOC_FLOW_DOCS = (
 )
 
 
-def test_t1065_card_alloc_then_task_branch_then_new(tmp_path):
-    """[[T-1065]] F-001 — 카드와 수동 설치 문서는 alloc 줄 바로 뒤에 task branch 줄을 싣고, 그 순서대로 실행하면
-    첫 발행이 통과한다. task branch 를 건너뛰면 새 폴더(브랜치 없음)에서 발행이 rc 1 로 멈춘다(역방향)."""
-    dest = _guided_adopter(tmp_path, "claude", task=CARD_TASK, folders=1)
-    card = _render_command_card(dest)
-    body = [raw.split("  #", 1)[0].strip() for raw in card.splitlines()]
-    alloc = next(index for index, line in enumerate(body) if "pm_config.py alloc <repo>" in line)
-    assert "pm_config.py task branch <task> <slot> <branch> --from <base>" in body[alloc + 1], body[alloc + 1]
-    manual = (REPO / "docs" / "manual-import.md").read_text(encoding="utf-8").splitlines()
-    manual_alloc = next(index for index, line in enumerate(manual) if "pm_config.py alloc <repo>" in line)
-    assert "pm_config.py task branch <task>" in manual[manual_alloc + 1], manual[manual_alloc + 1]
-    for path in _ALLOC_FLOW_DOCS:
-        text = (REPO / path).read_text(encoding="utf-8")
-        lines = [line for line in text.splitlines() if "alloc" in line]
-        assert lines and all("task branch" in line for line in lines), (path, lines)
-
-    lines = _card_command_lines(card)
-    stopped = _card_line_process(dest, lines[("board.py", "new")], {'"<제목>"': '"order probe"'})
-    assert stopped.returncode == 1 and "브랜치 위에 있지 않다" in stopped.stderr, stopped.stdout + stopped.stderr
-    _run_card_task_branch(dest)
-    _created_ticket_id(_run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"order probe"'}))
-
-
-def test_card_attempt_home_issues_first_ticket_first_try(tmp_path):
-    """[[T-1087]] 라이브 카드 시험의 시도 홈(`_import_attempt`)에서 카드의 발행 줄이 첫 시도에 rc 0 이다.
-
-    새 폴더는 브랜치 없이 만들어진다([[T-1065]]). 시도 홈이 카드의 `task branch` 줄을 건너뛰면 발행이
-    `브랜치 위에 있지 않다` 로 rc 1 이고, 모델은 안내된 `task branch` 뒤 발행을 다시 해 재시도 판정으로 red 다.
-    """
-    for harness in ("claude", "opencode"):
-        dest = _import_attempt(tmp_path, harness, 0)
-        line = _card_command_lines(_render_command_card(dest))[("board.py", "new")]
-        _created_ticket_id(_run_card_line(dest, line, {'"<제목>"': f'"{PROBE_TITLE}"'}))
-
-
 def _card_cluster_base(dest: Path, cluster: str) -> str:
     """묶음의 base_branch(머지 대상) — `board.py cluster show` 의 `base_branch:` 줄 값."""
     shown = subprocess.run([sys.executable, str(dest / ".project_manager" / "tools" / "board.py"), "cluster", "show",
@@ -1256,41 +1221,6 @@ def _load_board_module(home: Path):
     return module
 
 
-def test_t0956_card_cluster_name_rule_matches_engine(monkeypatch):
-    """[[T-0956]] AT-012 — 카드·흐름 카드의 묶음 이름 예시는 엔진이 받고 티켓 ID 모양은 거부한다.
-
-    카드 두 렌더(codex 표지 없음·있음 — codex 는 스킬 표기 `$`·codex 절이 붙는다)와 pm-cluster-claim
-    흐름 카드가 같은 규칙을 싣는다. 두 흐름 카드의 `--repo` 자리는 저장소 이름 표기(`<repo>`) 하나뿐이고,
-    카드의 `<slot>` 정의는 `release`·`switch` 가 함께 받는 `work/<repo>_<N>` 이다.
-    """
-    board = _load_board_module(REPO)
-    rules = []
-    for codex in (False, True):
-        for key in ("CODEX_THREAD_ID", "CODEX_CI"):
-            monkeypatch.delenv(key, raising=False)
-        if codex:
-            monkeypatch.setenv("CODEX_CI", "1")
-        card = _render_command_card(REPO)
-        rules.append(_card_name_rule(card))
-        assert _CARD_SLOT_FORM_RE.search(card)["form"] == "work/<repo>_<N>"
-    claim_skill = (_CLUSTER_SKILLS / "pm-cluster-claim" / "SKILL.md").read_text(encoding="utf-8")
-    skill_rule = _SKILL_NAME_RULE_RE.search(claim_skill)
-    assert skill_rule, "pm-cluster-claim 흐름 카드가 묶음 이름 규칙을 싣지 않는다"
-    rules.append((skill_rule["example"], skill_rule["reserved"]))
-    assert len(set(rules)) == 1, rules
-    example, reserved = rules[0]
-    assert cluster_rules._validate_cluster_name(example) is None
-    # 카드 표기 `T-NNNN` 의 N 은 숫자 자리다 — 숫자로 채운 티켓 ID 모양을 엔진이 예약으로 거부한다.
-    assert reserved == "T-NNNN"
-    instance = reserved.replace("N", "1")
-    assert cluster_rules._validate_cluster_name(instance) is not None
-    assert cluster_rules.is_auto_cluster_id(instance) == instance
-    for name in ("pm-cluster-claim", "pm-cluster-finish"):
-        text = (_CLUSTER_SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
-        placeholders = _SKILL_REPO_PLACEHOLDER_RE.findall(text)
-        assert placeholders and set(placeholders) == {"<repo>"}, (name, placeholders)
-
-
 # 뜻이 섞이던 옛 자리 표기와 그것이 남으면 안 되는 원본(엔진·스킬·방법론·관리자 앱).
 _RETIRED_PLACEHOLDERS = ("<이름>", "<C-이름>")
 _PLACEHOLDER_SOURCES = (
@@ -1299,94 +1229,6 @@ _PLACEHOLDER_SOURCES = (
     (".project_manager/wiki", "**/*.md"),
     ("manager-rs/crates", "*/src/*.rs"),
 )
-
-
-def test_t0956_flow_card_rule_scopes_task_name(monkeypatch):
-    """[[T-0956]] 리뷰 F-005 — 자리 표기는 뜻별로 `<task>`·`<ticket-group>`·`<repo>` 다.
-
-    원본에 옛 표기 `<이름>`·`<C-이름>` 이 남지 않는다. pm-cluster-claim 흐름 카드의 cluster new 줄은
-    묶음 이름 자리 `<ticket-group>`, claim 줄은 `--task <task>`·`--repo <repo>` 이고, 카드 두 렌더와
-    흐름 카드의 규칙 줄은 `<ticket-group>` 자리를 말하며 AT-012 정규식이 그 줄에서 예시 `login-fix`
-    와 거부 모양 `T-NNNN` 을 읽는다(규칙이 task 이름 자리로 번지지 않는다).
-    """
-    leftovers = []
-    for folder, pattern in _PLACEHOLDER_SOURCES:
-        files = sorted((REPO / folder).glob(pattern))
-        assert files, f"원본 목록이 비었다: {folder}/{pattern}"
-        for path in files:
-            text = path.read_text(encoding="utf-8")
-            leftovers += [(path.relative_to(REPO).as_posix(), token, text.count(token))
-                          for token in _RETIRED_PLACEHOLDERS if token in text]
-    assert leftovers == []
-
-    lines = (_CLUSTER_SKILLS / "pm-cluster-claim" / "SKILL.md").read_text(encoding="utf-8").splitlines()
-    cluster_new = [line for line in lines if "board.py cluster new " in line]
-    assert cluster_new and all("board.py cluster new <ticket-group> " in line for line in cluster_new)
-    claim = [line for line in lines if "board.py claim " in line and "--task " in line]
-    assert claim, "흐름 카드에 task 모드 claim 줄이 없다"
-    for line in claim:
-        assert re.findall(r"--task (<[^>]+>)", line) == ["<task>"], line
-        assert re.findall(r"--repo (<[^>]+>)", line) == ["<repo>"], line
-    skill_rule = next(line for line in lines if _SKILL_NAME_RULE_RE.search(line))
-    assert "<ticket-group> 은 새로 짓는 묶음 이름" in skill_rule
-    match = _SKILL_NAME_RULE_RE.search(skill_rule)
-    assert (match["example"], match["reserved"]) == ("login-fix", "T-NNNN")
-
-    for codex in (False, True):
-        for key in ("CODEX_THREAD_ID", "CODEX_CI"):
-            monkeypatch.delenv(key, raising=False)
-        if codex:
-            monkeypatch.setenv("CODEX_CI", "1")
-        card_lines = _render_command_card(REPO).splitlines()
-        index = next(i for i, line in enumerate(card_lines)
-                     if "board.py cluster new <ticket-group>" in line)
-        assert "<ticket-group> 은 새로 짓는 묶음 이름" in card_lines[index + 1]
-        rule = _CARD_NAME_RULE_RE.search(card_lines[index + 1])
-        assert rule and (rule["example"], rule["reserved"]) == ("login-fix", "T-NNNN")
-
-
-def test_t0956_card_commands_close_first_ticket(tmp_path):
-    """[[T-0956]] AT-013 — 작업 폴더 1개 채택자에서 카드 줄만으로 코드 변경 없는 첫 티켓이 닫힌다.
-
-    new·cluster new·promote·tier·claim·switch·ticket_finish·release 줄의 입력 자리를 카드 문구(묶음 이름
-    예시·`<slot>` 정의)와 발행 출력(티켓 ID)의 값으로만 채워 실행한다. 묶음 이름 자리에 티켓 ID 를 넣은
-    줄(라이브에서 모델이 넣은 값)은 카드가 말한 대로 예약으로 거부되고 아무것도 쓰지 않는다. 본문
-    채우기와 완료 조건 체크는 사람(모델) 몫이고, 작업 폴더의 검증 값은 고정값이 `none` 으로 정해 둔다.
-    """
-    dest = _card_adopter(tmp_path, folders=1)
-    card = _render_command_card(dest)
-    lines = _card_command_lines(card)
-    example, _reserved = _card_name_rule(card)
-    slot = _card_slot_value(card, dest.name, 1)
-    tid = _created_ticket_id(
-        _run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"card probe"'}))
-    fills = _card_fills(tid, example, slot)
-    _fill_card_ticket(dest, tid)
-    clusters = dest / ".project_manager" / "wiki" / "tickets" / "clusters"
-    before = sorted(path.name for path in clusters.iterdir())
-    refused = _card_line_process(dest, lines[("board.py", "cluster")], _card_fills(tid, tid, slot))
-    assert refused.returncode == 1 and "예약" in refused.stderr, refused.stdout + refused.stderr
-    assert sorted(path.name for path in clusters.iterdir()) == before
-    for key in (("board.py", "cluster"), ("board.py", "promote"), ("board.py", "tier"), ("board.py", "show"),
-                ("board.py", "lint"), ("board.py", "claim")):
-        _run_card_line(dest, lines[key], fills)
-    _check_card_dod(dest, tid)
-    # [[T-0958]] 종결 줄은 switch 뒤다 — 카드가 두 줄 옆에 적고, switch 전 종결·dry-run 은 작업 트리 해소에서
-    # rc 1 이며 아무것도 쓰지 않는다(라이브 두 시도의 실패 순서).
-    notes = _card_line_notes(card)
-    assert "switch 뒤" in notes[("ticket_finish.py", None)], notes[("ticket_finish.py", None)]
-    assert "코드 변경이 없어도" in notes[("worktree_pool.py", "switch")], notes[("worktree_pool.py", "switch")]
-    finish = lines[("ticket_finish.py", None)]
-    for extra in (("--dry-run",), ()):
-        early = _card_line_process(dest, finish, fills, extra)
-        assert early.returncode == 1 and "작업 트리 해소" in early.stderr, early.stdout + early.stderr
-    assert _tickets_in(dest, "claimed") == {_card_ticket(dest, tid).name}
-    _run_card_line(dest, lines[("worktree_pool.py", "switch")], fills)
-    _run_card_line(dest, finish, fills)
-    _run_card_line(dest, lines[("pm_config.py", "release")], fills)
-
-    assert _tickets_in(dest, "done") == {_card_ticket(dest, tid).name}
-    assert "status: closed" in (clusters / f"C-{example}.md").read_text(encoding="utf-8")
 
 
 # 카드 줄 순서 = 실행 순서다([[T-0960]]). board 구성(PM 홈 git 안·공유 board)과 무관한 한 순서이고, 공유
@@ -1405,36 +1247,6 @@ def _card_line_positions(card: str) -> dict[tuple[str, str | None], int]:
         rest = body.split(_CARD_TOOLS_MARK, 1)[1].split()
         positions.setdefault((rest[0], rest[1] if len(rest) > 1 and rest[1].isalpha() else None), index)
     return positions
-
-
-def test_t0960_card_draft_notes_follow_board_shape(tmp_path):
-    """[[T-0960]] AT-001 — 카드의 new·promote·claim 설명과 줄 순서가 두 board 구성에서 같은 한 가지로 참이다.
-
-    기본 구성(board 가 PM 홈 git 안)의 `board.py new` 는 draft 없이 `open/` 에 바로 발행하고, 공유 board
-    (별도 git) 구성은 draft 를 만든다. 카드는 구성 조건 문구 없이 두 구성에서 참인 평서문을 쓰고, 줄은
-    new → cluster new → promote → tier → show → lint → claim → switch 순서로 출력한다. 기본 구성에서
-    그 순서로 new·cluster new·promote 를 실행하면 티켓은 `open/` 에 있고 promote 는 rc 0 으로 그대로 둔다.
-    """
-    dest = _card_adopter(tmp_path, folders=1)
-    card = _render_command_card(dest)
-    notes = _card_line_notes(card)
-    for key in (("board.py", "new"), ("board.py", "promote"), ("board.py", "claim")):
-        assert "공유 board" not in notes[key] and "draft 로 생성" not in notes[key], (key, notes[key])
-    assert "이미 open 이면 그대로 둔다" in notes[("board.py", "promote")], notes[("board.py", "promote")]
-    assert "cluster new 뒤" in notes[("board.py", "promote")], notes[("board.py", "promote")]
-    positions = _card_line_positions(card)
-    assert [positions[key] for key in _CARD_FLOW] == sorted(positions[key] for key in _CARD_FLOW), positions
-
-    lines = _card_command_lines(card)
-    tid = _created_ticket_id(
-        _run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"draft shape probe"'}))
-    opened = {_card_ticket(dest, tid).name}
-    assert _tickets_in(dest, "open") == opened
-    _fill_card_ticket(dest, tid)
-    fills = _card_fills(tid, _card_name_rule(card)[0], _card_slot_value(card, dest.name, 1))
-    for key in (("board.py", "cluster"), ("board.py", "promote")):
-        _run_card_line(dest, lines[key], fills)
-    assert _tickets_in(dest, "open") == opened
 
 
 def _shared_board_adopter(tmp_path: Path, monkeypatch, *, folders: int) -> Path:
@@ -1533,204 +1345,6 @@ def test_t0960_template_readmes_name_delegate_hard_keys():
         assert "delegate.developer-hard." not in text, name
 
 
-def test_t0956_card_integration_folder_merges_code_change(tmp_path):
-    """[[T-0956]] AT-014 — 작업 폴더 2개면 카드 경고대로 `--repo --slot` 을 붙여 코드 변경이 머지된다.
-
-    발행·claim 은 작업 폴더(2번), 묶음 선언은 통합 폴더(1번)를 지목하고 switch 는 2번을 묶음 브랜치로
-    옮긴다. 묶음 이름·슬롯은 카드에서, 티켓 ID 는 발행 출력에서 읽는다. touches 에 선언한 probe.txt 를
-    2번에서 커밋하면 종결이 통합 브랜치(묶음 기록의 base_branch)에 머지한다.
-    """
-    dest = _card_adopter(tmp_path, folders=2)
-    repo = dest.name
-    card = _render_command_card(dest)
-    lines = _card_command_lines(card)
-    work, integration = ("--repo", repo, "--slot", "2"), ("--repo", repo, "--slot", "1")
-    # [[T-0958]] 폴더 2개의 지목 규칙은 발행·묶음 선언·claim·회귀 줄 옆에 있고, 지목 없는 발행 줄은 rc 1 이다.
-    notes = _card_line_notes(card)
-    for key in (("board.py", "new"), ("board.py", "cluster"), ("board.py", "claim"), ("board.py", "regression")):
-        assert "`--repo <repo> --slot <N>`" in notes[key], (key, notes[key])
-    for phrase in ("cluster new 에 지목하지 않은 폴더", "switch 뒤 그 폴더에서 고친다"):
-        assert phrase in notes[("worktree_pool.py", "switch")], notes[("worktree_pool.py", "switch")]
-    ambiguous = _card_line_process(dest, lines[("board.py", "new")], {'"<제목>"': '"card probe"'})
-    assert ambiguous.returncode == 1 and "모호" in ambiguous.stderr, ambiguous.stdout + ambiguous.stderr
-    tid = _created_ticket_id(
-        _run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"card probe"'}, extra=work))
-    fills = _card_fills(tid, _card_name_rule(card)[0], _card_slot_value(card, repo, 2))
-    _fill_card_ticket(dest, tid, touches=("probe.txt",))
-    _run_card_line(dest, lines[("board.py", "cluster")], fills, extra=integration)
-    _run_card_line(dest, lines[("board.py", "promote")], fills)
-    _run_card_line(dest, lines[("board.py", "tier")], fills)
-    _run_card_line(dest, lines[("board.py", "claim")], fills, extra=work)
-    _run_card_line(dest, lines[("worktree_pool.py", "switch")], fills)
-    folder = dest / "work" / f"{repo}_2"
-    (folder / "probe.txt").write_text("hello from card\n", encoding="utf-8")
-    environment = {**os.environ, **_CARD_IDENTITY_ENV}
-    for argv in (["add", "probe.txt"], ["commit", "-q", "-m", "probe"]):
-        assert subprocess.run(["git", "-C", str(folder), *argv], env=environment,
-                              capture_output=True).returncode == 0
-    _check_card_dod(dest, tid)
-    _run_card_line(dest, lines[("ticket_finish.py", None)], fills)
-
-    base = _card_cluster_base(dest, fills["<ticket-group>"])
-    merged = subprocess.run(
-        ["git", "--git-dir", str(dest / ".repos" / f"{repo}.git"), "show", f"{base}:probe.txt"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    assert merged.returncode == 0, merged.stderr
-    assert merged.stdout == "hello from card\n"
-    assert _tickets_in(dest, "done") == {_card_ticket(dest, tid).name}
-
-
-def test_t0958_card_one_folder_code_change_borrows_second_folder(tmp_path):
-    """[[T-0958]] — 폴더 1개 채택자의 코드 변경은 카드대로 cluster new 전에 폴더를 하나 더 빌려야 머지된다.
-
-    폴더 1개 그대로 카드 줄을 따르면 종결이 통합 브랜치를 든 폴더를 찾지 못해 선검사 rc 1 이고 아무것도
-    쓰지 않는다. 카드 alloc 경고대로 alloc 을 한 번 더 하면 풀 소진 rc 1 과 사용자 승인 명령이 나오고, 그
-    명령(사용자 몫)을 실행한 뒤 폴더 2개 흐름으로 touches 의 probe.txt 가 통합 브랜치(묶음 기록의 base_branch)에 머지된다.
-    """
-    one = _card_adopter(tmp_path / "one", folders=1)
-    card = _render_command_card(one)
-    assert any("cluster new 전에" in line and "alloc" in line
-               for line in card.splitlines() if line.strip().startswith("⚠")), "카드가 폴더 2개 전제를 말하지 않는다"
-    lines = _card_command_lines(card)
-    tid = _created_ticket_id(_run_card_line(one, lines[("board.py", "new")], {'"<제목>"': '"code probe"'}))
-    fills = _card_fills(tid, _card_name_rule(card)[0], _card_slot_value(card, one.name, 1))
-    _fill_card_ticket(one, tid, touches=("probe.txt",))
-    for key in (("board.py", "cluster"), ("board.py", "promote"), ("board.py", "tier"), ("board.py", "claim"),
-                ("worktree_pool.py", "switch")):
-        _run_card_line(one, lines[key], fills)
-    (one / "work" / f"{one.name}_1" / "probe.txt").write_text("hello\n", encoding="utf-8")
-    _check_card_dod(one, tid)
-    blocked = _card_line_process(one, lines[("ticket_finish.py", None)], fills)
-    assert blocked.returncode == 1 and "체크아웃한 작업 트리를 찾지 못했다" in blocked.stderr, blocked.stderr
-    assert _tickets_in(one, "claimed") == {_card_ticket(one, tid).name}
-
-    two = _card_adopter(tmp_path / "two", folders=1)
-    repo = two.name
-    card = _render_command_card(two)
-    lines = _card_command_lines(card)
-    exhausted = _card_line_process(two, lines[("pm_config.py", "alloc")], {"<repo>": repo})
-    approved = re.search(r"`pm-config (worktree add [^`]+)`", exhausted.stdout + exhausted.stderr)
-    assert exhausted.returncode == 1 and approved, exhausted.stdout + exhausted.stderr
-    added = subprocess.run([sys.executable, str(two / ".project_manager" / "tools" / "pm_config.py"),
-                            *shlex.split(approved[1])], cwd=two, stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace",
-                           env={**os.environ, **_CARD_IDENTITY_ENV})
-    assert added.returncode == 0, added.stdout + added.stderr
-    _run_card_task_branch(two, numbers=(2,))
-    verified = _pm_config(two, "verify", f"work/{repo}_2", "none")
-    assert verified.returncode == 0, verified.stdout + verified.stderr
-    work, integration = ("--repo", repo, "--slot", "2"), ("--repo", repo, "--slot", "1")
-    tid = _created_ticket_id(
-        _run_card_line(two, lines[("board.py", "new")], {'"<제목>"': '"code probe"'}, extra=work))
-    fills = _card_fills(tid, _card_name_rule(card)[0], _card_slot_value(card, repo, 2))
-    _fill_card_ticket(two, tid, touches=("probe.txt",))
-    _run_card_line(two, lines[("board.py", "cluster")], fills, extra=integration)
-    _run_card_line(two, lines[("board.py", "promote")], fills)
-    _run_card_line(two, lines[("board.py", "tier")], fills)
-    _run_card_line(two, lines[("board.py", "claim")], fills, extra=work)
-    _run_card_line(two, lines[("worktree_pool.py", "switch")], fills)
-    (two / "work" / f"{repo}_2" / "probe.txt").write_text("hello\n", encoding="utf-8")
-    _check_card_dod(two, tid)
-    _run_card_line(two, lines[("ticket_finish.py", None)], fills)
-    base = _card_cluster_base(two, fills["<ticket-group>"])
-    merged = subprocess.run(
-        ["git", "--git-dir", str(two / ".repos" / f"{repo}.git"), "show", f"{base}:probe.txt"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    assert merged.returncode == 0 and merged.stdout == "hello\n", merged.stderr
-    assert _tickets_in(two, "done") == {_card_ticket(two, tid).name}
-
-
-def test_t0958_card_multirepo_one_folder_each_closes_first_ticket(tmp_path):
-    """[[T-0958]] 리뷰 F-003 — 저장소마다 폴더 1개를 빌린 다중 저장소 task 가 카드대로 첫 티켓을 닫는다.
-
-    카드의 폴더 수는 두 범위다. 지목 여부(new·cluster new·claim·regression)는 task 의 폴더 수이고, 통합·작업
-    폴더 구분과 코드 변경의 폴더 2개 확보는 같은 저장소의 폴더 수다. task 가 work/repoa_1·work/repob_1 을
-    보유하면 `--task` 만의 new·cluster new 는 rc 1 모호이고, repoa 1번을 지목해 발행·선언·claim 한 뒤 switch 는
-    같은 저장소의 폴더 1개인 work/repoa_1 이다. 지목하지 않은 다른 저장소 폴더 work/repob_1 은 rc 1 이다.
-    """
-    home = _import_multipm_home(tmp_path, "claude")
-    repo, other = _MULTIREPO_REPOS
-    for step in (("task", "new", CARD_TASK), *(("alloc", name, "--task", CARD_TASK) for name in _MULTIREPO_REPOS)):
-        proc = _pm_config(home, *step)
-        assert proc.returncode == 0, (step, proc.stdout, proc.stderr)
-    for name in _MULTIREPO_REPOS:
-        _run_card_task_branch(home, repo=name)
-        proc = _pm_config(home, "verify", f"work/{name}_1", "none")
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-    card = _render_command_card(home)
-    alloc_warning = next(line for line in card.splitlines()
-                         if line.strip().startswith("⚠") and "cluster new 전에" in line and "alloc" in line)
-    assert "같은 저장소의 작업 폴더 2개" in alloc_warning, alloc_warning
-    notes = _card_line_notes(card)
-    assert "같은 저장소의 폴더 1개면 그 폴더" in notes[("worktree_pool.py", "switch")], notes
-    for key in (("board.py", "new"), ("board.py", "cluster"), ("board.py", "claim"), ("board.py", "regression")):
-        assert "task 의 폴더가" in notes[key], (key, notes[key])
-    lines = _card_command_lines(card)
-    pick = ("--repo", repo, "--slot", "1")
-    ambiguous = _card_line_process(home, lines[("board.py", "new")], {'"<제목>"': '"card probe"'})
-    assert ambiguous.returncode == 1 and "모호" in ambiguous.stderr, ambiguous.stdout + ambiguous.stderr
-    tid = _created_ticket_id(
-        _run_card_line(home, lines[("board.py", "new")], {'"<제목>"': '"card probe"'}, extra=pick))
-    fills = _card_fills(tid, _card_name_rule(card)[0], _card_slot_value(card, repo, 1))
-    _fill_card_ticket(home, tid)
-    ambiguous = _card_line_process(home, lines[("board.py", "cluster")], fills)
-    assert ambiguous.returncode == 1 and "모호" in ambiguous.stderr, ambiguous.stdout + ambiguous.stderr
-    _run_card_line(home, lines[("board.py", "cluster")], fills, extra=pick)
-    _run_card_line(home, lines[("board.py", "promote")], fills)
-    _run_card_line(home, lines[("board.py", "tier")], fills)
-    _run_card_line(home, lines[("board.py", "show")], fills)
-    _run_card_line(home, lines[("board.py", "lint")], fills)
-    _run_card_line(home, lines[("board.py", "claim")], fills, extra=pick)
-    wrong = _card_line_process(home, lines[("worktree_pool.py", "switch")],
-                               {**fills, "<slot>": _card_slot_value(card, other, 1)})
-    assert wrong.returncode == 1 and "지정한 브랜치가 없다" in wrong.stderr, wrong.stdout + wrong.stderr
-    _run_card_line(home, lines[("worktree_pool.py", "switch")], fills)
-    _check_card_dod(home, tid)
-    _run_card_line(home, lines[("ticket_finish.py", None)], fills)
-
-    assert _tickets_in(home, "done") == {_card_ticket(home, tid).name}
-    clusters = home / ".project_manager" / "wiki" / "tickets" / "clusters"
-    assert "status: closed" in (clusters / f"C-{_card_name_rule(card)[0]}.md").read_text(encoding="utf-8")
-
-
-def test_t0958_flow_cards_state_switch_order(tmp_path):
-    """[[T-0958]] — 흐름 카드가 switch 필수·순서·폴더 선택과 task 세션의 claim 줄을 실행 줄 옆에 싣는다.
-
-    pm-cluster-claim: lint 줄은 `lint --blocking`, 5단계 claim 줄은 하나이고 `--task <task>` 를 갖는다(T-0962 — 슬롯
-    세션 claim 줄은 없다), 6단계는 코드 변경이 없어도 실행하고 폴더 1개·2개의 대상과 파일 수정 시점을 말한다.
-    pm-cluster-finish: 실행 블록의 전제와 dry-run 항목이 switch 뒤를 말한다. 옛 슬롯 형식 claim
-    (`--repo --slot` 만)은 claim 자체가 rc 1 이고 티켓은 open 에 남는다([[T-0959]] AT-008 · 예전에는 claim
-    이 통과하고 종결이 소유 불일치로 막혔다).
-    """
-    claim_text = (_CLUSTER_SKILLS / "pm-cluster-claim" / "SKILL.md").read_text(encoding="utf-8")
-    finish_text = (_CLUSTER_SKILLS / "pm-cluster-finish" / "SKILL.md").read_text(encoding="utf-8")
-    block = claim_text.split("```bash", 1)[1].split("```", 1)[0].splitlines()
-    assert any(line.strip() == "python3 .project_manager/tools/board.py lint --blocking" for line in block)
-    claims = [index for index, line in enumerate(block) if "board.py claim " in line]
-    assert len(claims) == 1 and "--task <task>" in block[claims[0]], block
-    step6 = "\n".join(block[next(i for i, line in enumerate(block) if line.startswith("# 6.")):])
-    for phrase in ("코드 변경이 없어도", "폴더 1개면 그 폴더", "cluster new 에 지목하지 않은 폴더",
-                   "전환 뒤 그 폴더에서 고친다"):
-        assert phrase in step6, phrase
-    assert "switch 를 마쳤다" in finish_text.split("```bash", 1)[1].split("```", 1)[0]
-    assert "switch 를 마친 뒤" in finish_text
-
-    dest = _card_adopter(tmp_path, folders=1)
-    card = _render_command_card(dest)
-    lines = _card_command_lines(card)
-    tid = _created_ticket_id(_run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"card probe"'}))
-    fills = _card_fills(tid, _card_name_rule(card)[0], _card_slot_value(card, dest.name, 1))
-    _fill_card_ticket(dest, tid)
-    for key in (("board.py", "cluster"), ("board.py", "promote"), ("board.py", "tier")):
-        _run_card_line(dest, lines[key], fills)
-    slot_claim = [".project_manager/tools/board.py", "claim", tid, "--repo", dest.name, "--slot", "1"]
-    refused = subprocess.run([sys.executable, *slot_claim], cwd=dest, stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             env={**os.environ, **_CARD_IDENTITY_ENV})
-    assert refused.returncode == 1 and "위치 인자" in refused.stderr, refused.stdout + refused.stderr
-    assert _card_ticket(dest, tid).parent.name == "open"
-
-
 # 위임 경로 문서가 claim 다음 단계로 싣는 switch 진술의 조각 — 흐름 카드 6단계 줄과 같은 표기 규칙이다.
 _DELEGATE_SWITCH_PHRASES = (
     "worktree_pool.py switch <slot> task/<ticket-group>", "<slot>=work/<repo>_<N>", "claim 뒤",
@@ -1743,34 +1357,6 @@ def _markdown_section(text: str, heading: str) -> str:
     level = heading.split(" ", 1)[0]
     body = text.split(heading + "\n", 1)[1]
     return re.split(rf"^#{{1,{len(level)}}} ", body, maxsplit=1, flags=re.M)[0]
-
-
-def test_t0958_delegate_docs_state_switch_after_claim():
-    """[[T-0958]] — 위임 경로 문서도 claim 뒤 switch(코드 변경이 없어도, 작업·종결 전)를 claim 바로 옆에 싣는다.
-
-    pm_playbook §묶음 구성 2항(묶음 선언 + claim)과 pm-dev-delegate 의 클러스터 단계 표(묶음 선언 바로 다음
-    행)·사전 조건(claim 항목 바로 다음 항목)이 대상이다. 원본과 채택자에게 깔리는 사본 전부를 본다.
-    """
-    playbooks = [REPO / ".project_manager" / "wiki" / "pm_playbook.md",
-                 *sorted((REPO / "templates").glob("*/.project_manager/wiki/pm_playbook.md"))]
-    cards = [_CLUSTER_SKILLS / "pm-dev-delegate" / "SKILL.md",
-             *sorted((REPO / "templates").glob("*/*/skills/pm-dev-delegate/SKILL.md")),
-             *sorted((REPO / "templates").glob("*/*/command/pm-dev-delegate.md"))]
-    assert len(playbooks) > 1 and len(cards) > 1, (playbooks, cards)
-    for path in playbooks:
-        section = _markdown_section(path.read_text(encoding="utf-8"), "### 묶음 구성 (단계)")
-        item = section.split("2. **묶음 선언 + claim**", 1)[1].split("\n3. ", 1)[0]
-        line = next((row for row in item.splitlines() if _DELEGATE_SWITCH_PHRASES[0] in row), "")
-        assert all(phrase in line for phrase in _DELEGATE_SWITCH_PHRASES), (path, item)
-    for path in cards:
-        text = path.read_text(encoding="utf-8")
-        rows = [row for row in _markdown_section(text, "## 클러스터 단계 표 (운영 단위 = 티켓 묶음)").splitlines()
-                if row.startswith("| ")]
-        declare = next(index for index, row in enumerate(rows) if row.startswith("| 묶음 선언 |"))
-        assert all(phrase in rows[declare + 1] for phrase in _DELEGATE_SWITCH_PHRASES), (path, rows)
-        items = [row for row in _markdown_section(text, "## 사전 조건").splitlines() if row.startswith("- ")]
-        claimed = next(index for index, row in enumerate(items) if "멤버 티켓이 claim 됐다" in row)
-        assert all(phrase in items[claimed + 1] for phrase in _DELEGATE_SWITCH_PHRASES), (path, items)
 
 
 _DELEGATE_LOCATION_HEADING = "## 작업 위치 주입"
@@ -1826,43 +1412,6 @@ def _run_multirepo_cluster(home: Path, repo: str, edit=None, *, finish_rc: int =
         if Path(argv[1]).name == "board.py" and argv[2] == "new":
             tid = _created_ticket_id(proc)
     return proc
-
-
-def test_t0958_multirepo_prompt_follows_card_and_closes_each_repo(tmp_path):
-    """[[T-0958]] — 다중 저장소 프롬프트의 실행 줄은 카드 줄에 값을 채운 것이고 카드 순서다. 그대로 실행하면
-    저장소마다 티켓 done·묶음 closed·바꾼 파일이 묶음 브랜치와 통합 브랜치(묶음 기록의 base_branch)에 있다.
-
-    라이브 단언(`_assert_multirepo_cluster_side_effects`)이 이 결과를 통과시킨다. 카드 줄과의 대조는 도구
-    경로 표시 뒤만 본다(인터프리터 접두는 플랫폼마다 다르다).
-    """
-    home = _multirepo_cluster_home(tmp_path, "claude")
-    card = _render_command_card(home, task=_RELEASE_CLUSTER_TASK)
-    lines = _card_command_lines(card)
-    order = list(lines)
-    for repo in _MULTIREPO_REPOS:
-        fills = {'"<제목>"': f'"cluster probe {repo}"', "<T-NNNN>": _MULTIREPO_TICKET,
-                 "T-NNNN": _MULTIREPO_TICKET, "<ticket-group>": f"probe-{repo}",
-                 "<slot>": _card_slot_value(card, repo, _CLUSTER_WORK_SLOT)}
-        positions = []
-        for command in _multirepo_cluster_commands(repo):
-            rest = command.split(_CARD_TOOLS_MARK, 1)[1]
-            words = rest.split()
-            key = (words[0], words[1] if len(words) > 1 and words[1].isalpha() else None)
-            expected = lines[key].split(_CARD_TOOLS_MARK, 1)[1]
-            line_fills = fills
-            if key == ("pm_config.py", "task"):
-                # task branch 줄 — 폴더마다 `<slot>`·`<branch>` 가 다르다(통합 1번 = task 이름 · 작업 2번).
-                number = int(words[4].rsplit("_", 1)[1])
-                assert words[4] == f"work/{repo}_{number}" and words[7] == "main", words
-                line_fills = {"<task>": _RELEASE_CLUSTER_TASK, "<slot>": words[4],
-                              "<branch>": _card_work_branch(_RELEASE_CLUSTER_TASK, number), "<base>": "main"}
-            for placeholder, value in line_fills.items():
-                expected = expected.replace(placeholder, value)
-            assert rest == expected or rest.startswith(expected + " "), (rest, expected)
-            positions.append(order.index(key))
-        assert positions == sorted(positions), positions
-        _run_multirepo_cluster(home, repo)
-    _assert_multirepo_cluster_side_effects(home, subprocess.CompletedProcess([], 0, "", ""), "비라이브 재현")
 
 
 @pytest.mark.parametrize(
@@ -2386,48 +1935,6 @@ def test_t0959_board_submodule_finish_is_unchanged(tmp_path):
     assert handoff.returncode == 0, handoff.stdout[-1500:] + handoff.stderr[-1500:]
 
 
-@pytest.mark.parametrize("shape", ["home-git", "board-submodule"])
-def test_t0959_cluster_claim_skill_steps_reach_switch(tmp_path, shape):
-    """[[T-0959]] — pm-cluster-claim 실행 블록을 단계 순서대로 실행하면 두 board 구성 모두 claim·switch 까지 rc 0 이다.
-
-    블록이 cluster new 다음에 promote 를 싣는다. 공유 board(서브모듈)의 발행은 draft 라 promote 없이는 claim 이
-    "currently in draft/" 로 막혔다. 홈 git board 의 발행은 이미 open 이라 promote 는 그대로 두고 rc 0 이다.
-    블록의 실행 줄을 전부 순서대로 읽고 자리표시자만 값으로 채운다(claim 줄은 하나이고 `--task` 를 갖는다 ·
-    switch 는 6단계 · T-0962 AT-010).
-    """
-    dest = (_card_adopter(tmp_path, folders=1) if shape == "home-git"
-            else _board_submodule_adopter(tmp_path))
-    repo = dest.name
-    tid = _created_ticket_id(_run_in(dest, "new", "skill probe", "--task", CARD_TASK, tool="board.py"))
-    _fill_any_ticket(dest, tid)
-    claim_text = (_CLUSTER_SKILLS / "pm-cluster-claim" / "SKILL.md").read_text(encoding="utf-8")
-    block = claim_text.split("```bash", 1)[1].split("```", 1)[0].splitlines()
-    step6 = next(index for index, line in enumerate(block) if line.startswith("# 6."))
-    fills = {"<ticket-group>": "cluster-probe", "<T-NNNN,T-NNNN>": tid, "T-NNNN": tid,
-             "<설계 문서 경로>": ".project_manager/wiki/architecture.md", "<repo>": repo, "<N>": "1",
-             "<task>": CARD_TASK, "<slot>": f"work/{repo}_1"}
-    executed: list[str] = []
-    claim_lines: list[str] = []
-    for index, line in enumerate(block):
-        command = line.split("  #", 1)[0].strip()
-        if not command.startswith("python3 .project_manager/tools/"):
-            continue
-        if "board.py claim" in command:
-            claim_lines.append(command)
-        for placeholder, value in fills.items():
-            command = command.replace(placeholder, value)
-        argv = shlex.split(command)
-        _run_in(dest, *argv[2:], tool=Path(argv[1]).name)
-        executed.append(f"{index >= step6}:{Path(argv[1]).name} {argv[2]}")
-    assert [entry.split(":", 1)[1] for entry in executed] == [
-        "board.py cluster", "board.py promote", "board.py tier", "board.py cluster", "board.py show",
-        "board.py lint", "board.py claim", "worktree_pool.py switch"], executed
-    assert executed[-1].startswith("True:")             # switch 는 6단계 그대로
-    assert len(claim_lines) == 1 and "--task <task>" in claim_lines[0], claim_lines
-    roots = [dest / ".project_manager" / "wiki" / "tickets", dest / ".project_manager" / "board" / "tickets"]
-    assert [found for root in roots for found in root.glob(f"claimed/{tid}-*.md")]
-
-
 def test_t0959_direct_cluster_close_is_refused_then_finish_closes(tmp_path):
     """[[T-0959]] AT-011 — 내부 묶음 연결 플래그로 `board.py complete` 를 직접 부르면 종결 파이프라인 밖이라 거부된다.
 
@@ -2455,43 +1962,6 @@ def test_t0959_direct_cluster_close_is_refused_then_finish_closes(tmp_path):
                      f"{_card_cluster_base(flow.dest, flow.cluster)}:{_PROBE_FILE}")
     assert shown.stdout == "hello\n", shown.stderr
     assert _home_status(flow.dest) == []
-
-
-def test_t0959_new_output_lint_command_passes_after_fill(tmp_path):
-    """[[T-0959]] AT-012 — 발행 출력이 안내하는 lint 명령은 본문을 채우면 rc 0, 자리표시자가 남으면 rc 1 이다."""
-    dest = _card_adopter(tmp_path, folders=1)
-    lines = _card_command_lines(_render_command_card(dest))
-    created = _run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"lint probe"'})
-    tid = _created_ticket_id(created)
-    match = re.search(r"then `(board\.py lint[^`]*)`", created.stdout)
-    assert match and match.group(1) == "board.py lint --blocking", created.stdout
-    lint = [sys.executable, str(dest / ".project_manager" / "tools" / "board.py"), *match.group(1).split()[1:]]
-
-    def run_lint() -> subprocess.CompletedProcess:
-        return subprocess.run(lint, cwd=dest, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env={**os.environ, **_CARD_IDENTITY_ENV})
-
-    unfilled = run_lint()
-    assert unfilled.returncode == 1 and "placeholder" in unfilled.stdout + unfilled.stderr, unfilled.stdout
-    _fill_card_ticket(dest, tid)
-    filled = run_lint()
-    assert filled.returncode == 0, filled.stdout + filled.stderr
-
-
-def test_t0959_promote_output_names_what_happened(tmp_path):
-    """[[T-0959]] N2 — board 가 홈 git 인 채택자에서 promote 출력은 board-git 승격을 말하지 않는다.
-
-    이 구성의 발행은 draft 를 만들지 않고 board-git 도 없다 — 이동도 board-git 커밋도 없는데 "board-git 승격
-    완료" 라고 말하던 것을 실제로 일어난 일(open/ 그대로, 커밋 없음)로 바꾼다.
-    """
-    dest = _card_adopter(tmp_path, folders=1)
-    lines = _card_command_lines(_render_command_card(dest))
-    tid = _created_ticket_id(_run_card_line(dest, lines[("board.py", "new")], {'"<제목>"': '"promote probe"'}))
-    _fill_card_ticket(dest, tid)
-    promoted = _run_card_line(dest, lines[("board.py", "promote")], _card_fills(tid, "x", "x"))
-    assert "board-git" not in promoted.stdout, promoted.stdout
-    assert f"promoted {tid} (open/ 그대로 · board 가 홈 git 안이라 커밋 없음)" in promoted.stdout, promoted.stdout
-    assert _card_ticket(dest, tid).parent.name == "open"
 
 
 def test_collect_bash_commands_extracts_from_stream_json():

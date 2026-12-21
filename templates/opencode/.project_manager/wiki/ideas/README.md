@@ -23,7 +23,7 @@ tags: [ideas, backlog]
   (`tickets/` 와 같은 구조). 이 `README.md` 만 `ideas/` 직속 (인덱스).
 - 파일명: `NNNN-short-slug.md` (4자리 zero-pad, 슬러그는 영문 kebab-case)
 - frontmatter 필수: `id / title / created / updated / type: idea / status / tags`
-- 본문 권장 섹션 (`board.py idea new` 가 빈 양식 생성):
+- 본문 권장 섹션 (`pm board idea new` 가 빈 양식 생성):
   1. 한 줄 요약
   2. 동기 (왜 끌리는가)
   3. 가능한 구현 형태 (high-level)
@@ -34,14 +34,14 @@ tags: [ideas, backlog]
 
 ## 운영 워크플로
 
-idea 의 상태 전이는 `board.py` 가 단독으로 관리한다 — **수동 `mv` 금지**
+idea 의 상태 전이는 `pm board` 가 단독으로 관리한다 — **수동 `mv` 금지**
 (디렉토리 ↔ frontmatter `status` drift 방지).
 
 ```bash
-python3 .project_manager/tools/board.py idea list [--status open|promoted|killed]
-python3 .project_manager/tools/board.py idea new "<title>" [--tag a,b]
-python3 .project_manager/tools/board.py idea promote NNNN   # open/ → promoted/
-python3 .project_manager/tools/board.py idea kill NNNN      # open/ → killed/
+pm board idea list [--status open|promoted|killed]
+pm board idea new "<title>" [--tag a,b]
+pm board idea promote NNNN   # open/ → promoted/
+pm board idea kill NNNN      # open/ → killed/
 ```
 
 1. **새 idea** → `idea new "<title>"` 가 `open/NNNN-slug.md` 를 채번·생성한다.
@@ -50,7 +50,7 @@ python3 .project_manager/tools/board.py idea kill NNNN      # open/ → killed/
 3. **죽이면 (kill)** → `idea kill NNNN` 후 본문에 "사유" 섹션을 추가한다.
 4. ticket 으로 분해되었다면 ticket 본문 "참고" 섹션에서 idea 를 역참조.
 
-`board.py lint` 가 디렉토리 ↔ frontmatter `status` 일치를 검사한다.
+`pm board lint` 가 디렉토리 ↔ frontmatter `status` 일치를 검사한다.
 
 ## 현재 idea 목록
 

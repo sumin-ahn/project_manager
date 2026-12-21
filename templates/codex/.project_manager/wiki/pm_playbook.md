@@ -9,7 +9,7 @@ type: reference
 
 > [`pm_role.md`](pm_role.md)의 활동별 상세 레퍼런스. 부트스트랩 시 통째로 읽지 말고 해당 활동(위임 / 묶음 진행 / ticket 발행·분할 / 핸드오프) 절만 Read 한다.
 >
-> ⚙️ **엔진** (`pm_update` 자동 갱신). `python3` 표기는 관례(Windows 는 `py` 런처) · `{{DATE}}` 는 런타임 값으로 이해(리터럴 유지).
+> ⚙️ **엔진** (`pm_update` 자동 갱신). `{{DATE}}` 는 런타임 값으로 이해(리터럴 유지).
 
 ## 메타 정책 (코드/spec/ADR 어디에도 안 적힌 운영 약속)
 
@@ -62,8 +62,8 @@ type: reference
 | `회계` | 집계 | |
 
 ### 의존성 정의
-- `depends_on` = **엄격한 코드 의존** (해당 ticket 산출물 없이 시작 불가). `board.py claim` 이 강제.
-- `blocks` = **참조용 역방향 표기**. `A.blocks=[B]` 면 `B.depends_on` 에 `A` 반드시 있어야. `board.py lint` 가 강제.
+- `depends_on` = **엄격한 코드 의존** (해당 ticket 산출물 없이 시작 불가). `pm board claim` 이 강제.
+- `blocks` = **참조용 역방향 표기**. `A.blocks=[B]` 면 `B.depends_on` 에 `A` 반드시 있어야. `pm board lint` 가 강제.
 - DI mock 가능하면 `depends_on` 에 넣지 않는다 (병렬 친화).
 
 ### Ticket 본문
@@ -79,14 +79,14 @@ type: reference
 ### 참조 규칙 (파일명-무관 — 모든 LLM PM)
 - ADR·ticket·idea 참조는 **항상 ID-wikilink**: `[[ADR-NNNN]]` · `[[T-NNNN]]`(`[[T-PFX-NNN]]`) · `[[idea-NNNN]]`.
 - **생파일명·슬러그·markdown 경로 링크 금지** — ❌ `[adr](decisions/0006-opencode-adapter.md)` · ❌ `[[0006-opencode-adapter]]`. 엔진이 번호로 resolve 하고 lint 도 ID-wikilink 를 검증한다.
-- **enforce**: `board.py lint` 가 구조화 디렉토리를 가리키는 슬러그/생파일명 참조를 포착(`unstable-ref`=차단·`unstable-ref-advice`=권고)하고 `lint --blocking` 이 pre-push 차단. 자유어휘 일반·산문 언급은 불검사.
+- **enforce**: `pm board lint` 가 구조화 디렉토리를 가리키는 슬러그/생파일명 참조를 포착(`unstable-ref`=차단·`unstable-ref-advice`=권고)하고 `lint --blocking` 이 pre-push 차단. 자유어휘 일반·산문 언급은 불검사.
 - **문서 예시는 `<placeholder>` 꺾쇠나 코드 span/fence 안에** — 예: `` `[x](decisions/<slug>.md)` ``. lint 가 코드 영역·`<…>` 를 건너뛴다.
 
 ### status.md 정비 (부트스트랩 컨텍스트 경계)
-- status.md 는 **judgment-only**: **활성**(🟡/⬜/🔒) 모듈 판정(상태·비고) + 외부 의존성만. 테스트 수는 적어 두지 않는다 — 검증 결과는 `board.py regression` 기록이 단일 진실·history 는 log/current.md.
+- status.md 는 **judgment-only**: **활성**(🟡/⬜/🔒) 모듈 판정(상태·비고) + 외부 의존성만. 테스트 수는 적어 두지 않는다 — 검증 결과는 `pm board regression` 기록이 단일 진실·history 는 log/current.md.
 - ✅ 완성·안정 모듈 행은 `status_done.md` 로 옮긴다.
 - 모듈 상태/비고 content-truth 는 **architect 가 유지·PM 점검**. incident/묶음 서술은 log/current.md entry 로.
-- `board.py lint` 가 ✅ 누적(`status-done-accum`·>30행)을 warn 한다 (차단 아님 — `status_done.md` archive 권고).
+- `pm board lint` 가 ✅ 누적(`status-done-accum`·>30행)을 warn 한다 (차단 아님 — `status_done.md` archive 권고).
 
 ### Super-ticket 분할 절차
 1. 분할 결정 — 사용자가 선택한 목표 안에서 **claim 전 자족성 확보에 한해 PM 자율**. 원 티켓을 대체·종결하고 목표를 늘리지 않으며 `log/current.md` 에 분할 사유를 기록한다. claim 뒤 finding은 분할 입력이 아니다.
@@ -96,24 +96,24 @@ type: reference
 5. log/current.md 에 split entry append.
 
 ### 판단 원칙
-규칙의 단일 진실은 [`pm_principles.md`](pm_principles.md)(출하층) + PM 홈 로컬층 `pm_principles.local.md`(PM 홈 `.project_manager/wiki/` · 미출하)다. 행동 직전 훅(claude `.claude/ctx_stop_hook.py` · codex `pm_orch_codex.py` · opencode `plugins/principle-recall.js`)이 매칭 항목을 그 호출의 context 로 주입한다 — 규칙 본문을 여기서 복제하지 않는다.
+규칙의 단일 진실은 [`pm_principles.md`](pm_principles.md)(출하층) + PM 홈 로컬층 `pm_principles.local.md`(PM 홈 `.project_manager/wiki/` · 미출하)다. 행동 직전 훅(claude `pm hook claude ctx` · codex `pm hook codex <이벤트>` · opencode `plugins/principle-recall.js`)이 매칭 항목을 그 호출의 context 로 주입한다 — 규칙 본문을 여기서 복제하지 않는다.
 
 ## 위임 — 두 가지 방식
 
 위임 단위는 **묶음(클러스터)** 이다 — 설계·리뷰·fix 는 묶음당 1회, 개발만 티켓당 1회다. 티켓은 PM이
 소유하는 명세 파일 하나와, 설계→구현→리뷰→fix 가 한 건씩 쌓이는 라운드 파일들로 이뤄지며 각 위임
 시점에도 self-contained다. 그래서 위임 프롬프트를 bespoke하게 재작성하지 않는다.
-`/pm-dev-delegate`는 `pm_delegate.py ticket prepare|collect --cluster`로 slot
+`/pm-dev-delegate`는 `pm delegate ticket prepare|collect --cluster`로 slot
 run-dir(`.project_manager/.local/delegate-ticket-copies/` 아래) 하나에 티켓별 라운드 파일 N개를
-전달하고 돌려받는다(슬롯 없이 PM이 직접 채울 자리는 `board.py section-add`가 예약하는데, 그 명령은 **묶음
+전달하고 돌려받는다(슬롯 없이 PM이 직접 채울 자리는 `pm board section-add`가 예약하는데, 그 명령은 **묶음
 기록이 없는 티켓만** 연다 — 묶음 기록이 있는 티켓의 라운드는 고정 예산이 지배하므로 위임 준비가 연다).
 에이전트는 자기
 라운드 파일만 쓰고 명세·이전 라운드는 읽기 전용으로 읽는다. board 상태 전이는 PM 몫이고, 커밋·재배치·
-머지는 묶음 종결(`ticket_finish.py --cluster`)이 실행한다.
+머지는 묶음 종결(`pm finish --cluster`)이 실행한다.
 
 > **harness 노트:** 아래 예시는 **claude(`Agent` 툴·`run_in_background`·`.claude/agents/`)** 기준. **opencode 는 네이티브 `subagent` 도구**(백그라운드 자식 세션·결과는 `<subagent>` 메시지)로 위임한다 — `.opencode/pm-instructions.md`(위임 규약·`AGENTS.md` 공통 코어와 함께 자동 로드)·`.opencode/agents/` 참조. **codex 는 `.codex/agents/`(TOML 카드)** 를 쓰고 위임 채널은 하네스 네이티브다(`AGENTS.md` 공통 코어 + 하네스 운영 지침이 단일 진실). 역할 카드 경로는 하네스마다 다르므로(디렉토리·확장자 모두) 아래 목록은 카드를 `subagent_type` 이름으로만 가리킨다. 역할 분리·touches disjoint·single-source 프롬프트·PM 산출 승인 원칙은 동일하다.
 
-transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다. 리뷰 절차(준비·돌려받기·트리 검사)는 `/pm-dev-delegate`
+transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. 리뷰 절차(준비·돌려받기·트리 검사)는 `/pm-dev-delegate`
 리뷰 절에 있다.
 
 `local.conf`의 `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native transport와
@@ -139,14 +139,14 @@ Idea-00NN 을 promote/kill 분석하고 promote 면 ADR 초안을 내라. (archi
 T-NNNN 을 구현하라. (developer)
 ```
 
-설계 spike 는 PM 이 승인한다. architect 의 ADR/spec/idea-promote 초안·권고를 검토해 PM 이 ADR 발행 / `board.py idea promote` / spec 승격 / log entry 를 한다. 구현은 ticket 으로 발행해 developer 에 위임한다.
+설계 spike 는 PM 이 승인한다. architect 의 ADR/spec/idea-promote 초안·권고를 검토해 PM 이 ADR 발행 / `pm board idea promote` / spec 승격 / log entry 를 한다. 구현은 ticket 으로 발행해 developer 에 위임한다.
 
-**board.py claim/complete 와 status.md/log/current.md 갱신은 orchestrator(PM)가 한다** — 서브에이전트는 구현/검토만.
+**pm board claim/complete 와 status.md/log/current.md 갱신은 orchestrator(PM)가 한다** — 서브에이전트는 구현/검토만.
 
 ⚠️ 리뷰 검토 중점 문단(`--focus`)에 "`status.md`/`log/current.md` 갱신은 orchestrator 담당 — 그 누락은 developer must-fix 아님" 을 적는다.
 
-**검토 루프:** 단계 준비·돌려받기는 `/pm-dev-delegate`, 확인 생성과 종결은 `ticket_finish.py --cluster`가
-수행한다(종결이 `pm_delegate.py rounds resolve --cluster C-<ticket-group> --pm-verified` 를 부른다). 마무리 불변식은
+**검토 루프:** 단계 준비·돌려받기는 `/pm-dev-delegate`, 확인 생성과 종결은 `pm finish --cluster`가
+수행한다(종결이 `pm delegate rounds resolve --cluster C-<ticket-group> --pm-verified` 를 부른다). 마무리 불변식은
 [`pm_principles.md`](pm_principles.md) §"티켓과 위임"만 소유한다. 추가 리뷰어는 대상 튜플
 (`additional_reviewer.harness`/`.model`)을 선언한 채택자만 이 루프에 병행한다(§추가 리뷰어 교차검증). reviewer 산출은 구현 명령이 아니라
 증거·제안이며, `review disposition-template`과 `review accepted`가 PM 판정 및 fix 입력을 연결한다.
@@ -161,7 +161,7 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
 3. **클래스 전수 열거 의무.** dev 는 구현 전에 결함 클래스의 인스턴스를 진입점·플랫폼·실패 모드·호출 경로 기준으로 전수 나열해 보고하고 전부 처리한다. 보고된 사례만 처리한 결과는 미완이다. 전수 열거가 불가능하면 그 사실과 열거 경계를 보고한다. 클래스는 해당 결함의 클래스에 한정하며 티켓 밖 기능으로 스코프를 확대하지 않는다. 완료 보고에는 열거한 인스턴스 목록과 각각의 처리를 포함하며, 목록이 없으면 PM 이 반려한다.
 4. **역방향 확인 의무.** dev 는 고침이 반대 방향 실패를 만들지 않았는지 단언한다. 느슨함을 조인 fix 는 과하게 막음을, 조임을 푼 fix 는 누락을, 차단을 추가한 fix 는 정상 사용 차단을 각각 확인한다.
 5. **finding/disposition 기록.** 블록 스키마의 단일 진실은 엔진 파서 상수이며 엔진이 빈 양식을 공급한다. reviewer는 안정 ID와 must-fix별 수정·테스트 계약을 실값으로 채우고, PM은 `review disposition-template --cluster`가 낸 빈 양식에 전수 disposition을 남긴다. finding 0도 reviewer의 0건 선언 뒤 fix 자리로 진행한다.
-6. **수락한 지적만 담은 목록 + 세션 재사용.** `pm_delegate.py review accepted --cluster C-<ticket-group>` 출력만 fix 프롬프트에 붙인다. 미판정·decision-required·계약 누락은 fix 준비를 차단하고 티켓을 정지해 사용자에게 보고한다. fix는 직전 dev 세션에 재사용하는 것이 기본이며 accepted가 0이어도 마지막 테스트·종결 자리로 실행한다.
+6. **수락한 지적만 담은 목록 + 세션 재사용.** `pm delegate review accepted --cluster C-<ticket-group>` 출력만 fix 프롬프트에 붙인다. 미판정·decision-required·계약 누락은 fix 준비를 차단하고 티켓을 정지해 사용자에게 보고한다. fix는 직전 dev 세션에 재사용하는 것이 기본이며 accepted가 0이어도 마지막 테스트·종결 자리로 실행한다.
 7. **라운드 기록 처리.** `cluster_round_sequence`가 예약 전 현재 단계와 예산을 검증하고,
    `ticket prepare`가 예약 좌표를 라운드 사본에 기록한다. 수열과 실패 시 행동의 규범은
    [`pm_principles.md`](pm_principles.md) §"티켓과 위임"을 참조한다.
@@ -170,7 +170,7 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
    (`none` 이면 그 절이 없고, 정하지 않은 저장소는 돌려받기에서 멈춘다). 횟수와 red
    처리 규범은 [`pm_principles.md`](pm_principles.md) §"티켓과 위임"을 참조한다. 돌려받기는
    architect/reviewer 계약 명령과 검증 기록만 검증하며 검증 명령을 다시 실행하지 않는다.
-   `ticket_finish.py`의 선검사가 final-fix 확인 입력을 read-only 판정하고, 1단계의
+   `pm finish`의 선검사가 final-fix 확인 입력을 read-only 판정하고, 1단계의
    `rounds resolve --cluster C-<ticket-group> --pm-verified`가 기계/PM-owned terminal 확인을 명세에 기록해
    리뷰 집계 티켓을 처분한다. 재현 커맨드의 문법 검사는 엔진의 비파괴 명령
    파서가 담당한다.
@@ -194,7 +194,7 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
    - **상한 이후 보고**: 보고 내용은 엔진이 보존한 실패 근거와 현재 티켓 상태를 사용한다.
    - **종료·축소 권한**: 조건: 세션 종료 또는 작업 축소를 결정하는 경우. 결론: 세션 종료·작업 축소는 사용자 지시로만 한다.
 
-묶음 종결은 `ticket_finish.py --cluster C-<ticket-group> --task <task>` 이고, 검증은 종결의 묶음 검증 단계가 묶음 작업 트리의 검증 방법대로 묶음당 한 번 한다.
+묶음 종결은 `pm finish --cluster C-<ticket-group> --task <task>` 이고, 검증은 종결의 묶음 검증 단계가 묶음 작업 트리의 검증 방법대로 묶음당 한 번 한다.
 
 10. **수정 방법 밖 수정 금지·빈틈은 보고.** fix 라운드에서 고칠 수 있는 것은 `review accepted` 가 낸 finding ID 와
     각 허용 수정 범위뿐이다. 그 제약과 빈틈 보고 형식은 `review accepted` 출력 끝에 함께 실린다 — 카드·스킬·
@@ -219,10 +219,10 @@ additional_reviewer.reasoning=max
 - **리뷰 라운드 상한(연장 승인 없음)** — 상한 2회(`additional_reviewer.rounds_max`), 직전 라운드 대비 must-fix 증가는 상한 전 조기 차단이다. rc=4면 `--rounds-report`로 라운드 기록을 읽고 현재 티켓을 정지해 사용자에게 보고한다. 라운드를 연장하는 승인 플래그는 폐지됐다.
 - **세션 호출 예산(재개 ack 유지)** — rc=4 면 `--rounds-report` 로 라운드 기록을 읽고 **같은 scope 의 정상 마무리면 PM 이 자율로 `--reset-session-budget`** 하며 판단 근거를 log 에 남긴다. 예산을 열어도 리뷰 라운드 상한의 마무리 판정은 그대로 닫혀 있다.
 
-**남은 must-fix 의 처분(릴리즈 전 필수).** 상한으로 종결된 리뷰 집계 티켓에 must-fix 가 남았으면 남은 must-fix 를 어떻게 소화했는지 라운드 기록에 선언한다. 건수를 읽지 못한 판정 무효 라운드의 남은 must-fix 는 `0`이 아니라 **미상**이며 똑같이 차단·처분 대상이다. 선언 없는 남은 must-fix 가 있으면 릴리즈가 열리지 않는다(`board.py live-test record` 가 실행 전에 차단·우회 플래그 없음). 보호훅의 `PM_SKIP_LIVE_TEST=1`도 라운드 기록 writer가 원자 갱신한 현재 남은 항목 표시가 명확히 `clear`일 때만 라이브 시험을 건너뛴다. 표시 부재·손상·판독 실패는 남은 항목 미상이라 fail-closed이며, `board.py live-test record` 1회로 환경과 표시를 먼저 복구한다.
+**남은 must-fix 의 처분(릴리즈 전 필수).** 상한으로 종결된 리뷰 집계 티켓에 must-fix 가 남았으면 남은 must-fix 를 어떻게 소화했는지 라운드 기록에 선언한다. 건수를 읽지 못한 판정 무효 라운드의 남은 must-fix 는 `0`이 아니라 **미상**이며 똑같이 차단·처분 대상이다. 선언 없는 남은 must-fix 가 있으면 릴리즈가 열리지 않는다(`pm board live-test record` 가 실행 전에 차단·우회 플래그 없음). 보호훅의 `PM_SKIP_LIVE_TEST=1`도 라운드 기록 writer가 원자 갱신한 현재 남은 항목 표시가 명확히 `clear`일 때만 라이브 시험을 건너뛴다. 표시 부재·손상·판독 실패는 남은 항목 미상이라 fail-closed이며, `pm board live-test record` 1회로 환경과 표시를 먼저 복구한다.
 
 ```bash
-python3 .project_manager/tools/additional_reviewer.py --resolve-review <T-NNNN> --pm-verified
+pm additional-reviewer --resolve-review <T-NNNN> --pm-verified
 ```
 
 처분은 현재 티켓 fix의 판정 범위와 기계 확인 증거를 재검증하는 `pm-verified` 하나다. 선언은 그때의 라운드에 연결되므로 선언 뒤 새 라운드가 오면 stale로 다시 막힌다. `--resolve-review`는 기록 명령이라 `--dry-run`과 함께 쓰면 rc=1로 거부한다. 상태는 `--rounds-report`의 처분 열(미처분/pm-verified/무대상)로 확인한다.
@@ -235,24 +235,24 @@ Claude Bash 도구로 아래 장시간 커맨드를 실행할 때는 호출층 `
 
 - **코드 리뷰**: code-reviewer 라운드와 같은 시점에 교차검증을 돌린다.
   ```
-  python3 .project_manager/tools/additional_reviewer.py --ticket T-NNNN --adr ADR-NNNN
+  pm additional-reviewer --ticket T-NNNN --adr ADR-NNNN
   ```
   `--ticket` 이 touches 를 diff 경로로 잡고, `--adr` 이 관련 ADR 을 프롬프트에 참조로 넣는다.
 - **설계 리뷰** (ADR/spike): ADR/spike 문서 자체를 diff 로 보낸다.
   ```
-  python3 .project_manager/tools/additional_reviewer.py --base <ref> --paths .project_manager/wiki/decisions/ ... --review-ticket <T-NNNN|ADR-NNNN>   # 실 호출은 --review-ticket(또는 --ticket 유도)나 명시적 --no-review-ticket 필수
+  pm additional-reviewer --base <ref> --paths .project_manager/wiki/decisions/ ... --review-ticket <T-NNNN|ADR-NNNN>   # 실 호출은 --review-ticket(또는 --ticket 유도)나 명시적 --no-review-ticket 필수
   ```
 - **diff-only 한계**: 추가 리뷰어는 **diff 만** 본다 (`--adr` 은 ID 참조일 뿐 본문 미포함). ADR 본문이 필요하거나 코드 ticket 이 ADR 을 함께 개정하면 **`--paths` 에 코드 경로(ticket touches)와 ADR/문서 경로를 함께 나열**한다. ⚠️ `--paths` 는 `--ticket` touches 를 *대체*하므로 코드 경로 누락 시 코드 diff 가 리뷰에서 빠진다. 또는 코드(`--ticket`)·설계(`--paths`)를 **별도 실행**한다.
 - 판정: 추가 리뷰어가 must-fix 감지 시 exit 1 (반려). 리뷰어 호출 실패(인증/한도/네트워크/타임아웃) → exit 1 + `FALLBACK_INTERNAL` (내부 reviewer 로 대신하라는 신호).
 
 ### 방식 B — 독립 구현 세션 (별도 Claude 세션, 수동 spawn)
 
-사용자가 다른 세션을 직접 열어 위임할 때. 그 세션이 board.py 까지 스스로 한다. ticket ID·세션명만 넣는다:
+사용자가 다른 세션을 직접 열어 위임할 때. 그 세션이 pm board 까지 스스로 한다. ticket ID·세션명만 넣는다:
 
 ```
 당신은 이 프로젝트의 구현 세션 <X> 입니다. 역할: <T-NNNN> 단일 ticket 구현.
-부트스트랩: 1) CLAUDE.md  2) .project_manager/wiki/status.md  3) python3 .project_manager/tools/board.py show <T-NNNN>
-작업 시작: python3 .project_manager/tools/board.py claim <T-NNNN> --task <task>
+부트스트랩: 1) CLAUDE.md  2) .project_manager/wiki/status.md  3) pm board show <T-NNNN>
+작업 시작: pm board claim <T-NNNN> --task <task>
 ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
 완료 시: `/pm-cluster-finish` 묶음 종결(묶음 검증 포함) → status.md·log/current.md 서술 점검.
 막히면 block --reason 으로 PM 세션에.
@@ -270,21 +270,21 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
 여기서는 각 단계에서 **PM이 판단할 것**만 적는다.
 
 1. **ticket 발행 + 티어 기록** — PM 자율 (pm_role.md §"자율 + 사후 로그"). 본문은 self-contained:
-   목표 / 인터페이스 / 결정 / 설계(`design: required` 만) / DoD / 참고 / 메모. `board.py tier-signals`
-   의 h1·h2·docs-only 보조 신호를 보고 PM이 아래 순서의 첫 매치를 확정해 `board.py tier`로 기록한다.
+   목표 / 인터페이스 / 결정 / 설계(`design: required` 만) / DoD / 참고 / 메모. `pm board tier-signals`
+   의 docs-only 보조 신호를 보고 PM이 아래 순서의 첫 매치를 확정해 `pm board tier`로 기록한다.
    - **PM-direct**: touches 실제 파일 ≤2, 동작 무변경 또는 red→green 테스트 확정, hard 신호 0,
      완료 전 범위 테스트. 위임·리뷰 없음.
    - **hard**: 도구 모듈 2+, 공용 코드, 파싱 규칙, 기존 동작 영향, 보안·시크릿·git 훅,
      board 상태 전이·lease·잠금·동시성 중 1개 이상. 상위 developer 프로필을 쓴다.
    - **normal**: 소거법. 애매하면 상향한다.
-2. **묶음 선언 + claim** — `board.py cluster new <ticket-group> --tickets <T-NNNN,T-NNNN> --spike <설계 문서 경로>
+2. **묶음 선언 + claim** — `pm board cluster new <ticket-group> --tickets <T-NNNN,T-NNNN> --spike <설계 문서 경로>
    --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자 추가)로 이번 묶음의 운영 단위·통합 브랜치·설계 문서를
    연결한다. 통합 브랜치를 둘 **코드 트리는 명시가 필수**이고, 없으면 첫 쓰기 앞에서 거부된다.
    그 다음 멤버마다 `/pm-cluster-claim`이
    DoD self-containment·depends_on·placeholder·wikilink dangling을 검증한다. **묶음 판단은 PM 몫**이다 —
    엔진은 touches 겹침·가용 슬롯을 경고만 하고 자동으로 묶지 않는다. 겹침이 있어도 슬롯이 남아 있으면
    병렬로 나눌 수 있다.
-   claim 뒤 작업 폴더를 `worktree_pool.py switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>`)로 묶음 브랜치에 옮긴다(코드 변경이 없어도 · 작업·종결 전).
+   claim 뒤 작업 폴더를 `pm worktree switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>`)로 묶음 브랜치에 옮긴다(코드 변경이 없어도 · 작업·종결 전).
 3. **설계(묶음 1회)** — `ticket prepare --cluster --role architect` 로 `01-architect` 를 예약한다.
    설계 단일 진실은 묶음 설계 문서 하나이고 티켓별 라운드 파일에는 그 티켓의 경계 실측·보정이 들어간다.
    `design: required`는 이 라운드를 돌려받기 전 claim/promote 가 rc=1이다. 면제 값은 없다.
@@ -304,7 +304,7 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
    - **fix 라운드**: accepted finding 전부를 reviewer 수정·테스트 계약대로 해소한다.
    - **rejected/suggestion**: board 의무로 바꾸지 않고 현재 판정에서 닫는다.
    - **결정 필요**: 목표 확대가 필요하면 board를 쓰지 않고 사용자에게 선택을 요청한다.
-8. **묶음 종결** — `/pm-cluster-finish`(`ticket_finish.py --cluster`)가 기계/PM-owned terminal 확인 생성·리뷰 집계 티켓 처분 →
+8. **묶음 종결** — `/pm-cluster-finish`(`pm finish --cluster`)가 기계/PM-owned terminal 확인 생성·리뷰 집계 티켓 처분 →
    티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋을 고정 순서로
    실행한다. 막는 조건은 첫 부작용 앞 선검사가 전건 보고하고, 실패 지점에서 멈추며 재실행이 곧 재개다. **status.md 는 건드리지 않는다**(judgment-only ·
    테스트 수 기록 ✗).
@@ -329,13 +329,11 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
 
 board·status·log·로드맵 단일 진실은 PM 1명이 유지하되 잡일을 줄인다:
 
-- **종결 자동화** — 묶음 종결(첫 부작용 앞 선검사 → 기계/PM-owned terminal 확인 생성·리뷰 집계 티켓 처분 → 티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋)은 `.project_manager/tools/ticket_finish.py --cluster` / `/pm-cluster-finish` skill 이 고정 순서로 실행한다. **손 git 은 0**이고 커밋 문안도 엔진이 낸다. status.md 는 안 건드린다. PM 은 서술(왜·무엇)과 status.md **모듈 행 판정/비고**만 채우며, 묶음 산출 밖 파일(ADR·domain·status.md)은 그 경로만 따로 `git add` 해 별도 커밋으로 싣는다.
+- **종결 자동화** — 묶음 종결(첫 부작용 앞 선검사 → 기계/PM-owned terminal 확인 생성·리뷰 집계 티켓 처분 → 티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋)은 `pm finish --cluster` / `/pm-cluster-finish` skill 이 고정 순서로 실행한다. **손 git 은 0**이고 커밋 문안도 엔진이 낸다. status.md 는 안 건드린다. PM 은 서술(왜·무엇)과 status.md **모듈 행 판정/비고**만 채우며, 묶음 산출 밖 파일(ADR·domain·status.md)은 그 경로만 따로 `git add` 해 별도 커밋으로 싣는다.
 - **상태 분리·복구** — `ticket done`·`cluster closed`를 서로 추론하지 않고, 종결은 슬롯을 반납하지 않는다.
-  PM의 direct `board.py complete`는 금지되고 cluster 멤버는 엔진도 첫 write 전에 거부한다. 모든
-  멤버가 done인데 묶음 기록만 open인 legacy 반쪽 상태는 `ticket_finish.py --cluster ...
-  --reconcile-integrated`에 제품 `--repo/--slot`, 멤버별 evidence, 없는 `claimed_rev`의 explicit
-  legacy 멤버의 기준 커밋, exact `--user-ack`을 모두 줘 graph 검증 뒤 audit만 기록한다. merge/rebase는
-  실행하지 않고 비선택 dirty slot은 보고·보존한다.
+  PM의 direct `pm board complete`는 금지되고 cluster 멤버는 엔진도 첫 write 전에 거부한다. 모든
+  멤버가 done인데 묶음 기록만 open인 반쪽 상태는 수동으로 status를 편집하지 않고
+  보고해 사용자 판단을 받는다.
 - **세션 시작·종료 자동화** — `/pm-bootstrap` (세션 시작 dump), `/pm-handoff` (세션 종료 7단계).
 - **dev→review 는 background 우선** — 실행 중 PM은 검토 대상 코드와 board를 바꾸지 않고 현재 티켓의 읽기 전용 근거만 정리한다. 검토 대상 코드 파일 편집은 reviewer `git diff`를 오염시킨다.
 - **회귀 tmp 위생 (검증 명령이 pytest 인 저장소·worktree 다발 실행 시 필수)** — worktree 병렬 회귀는 pytest run·tmp 를 폭증시킨다. **pytest 쓰는 인스턴스는 `pytest.ini` 에 `tmp_path_retention_policy=failed` + `tmp_path_retention_count=3`** 을 둔다(통과 tmp 즉시 teardown·실패만 보존). `pytest.ini` 는 instance 소유라 엔진이 자동 못 고치므로 채택 시 직접 추가. ⚠️ 중단 run 의 stale `.lock` 이 옛 세션 cleanup 을 skip 하는 pytest+xdist 동작은 패치 불가 — `policy=failed` 로 디스크 영향을 무력화한다. **perf**: worktree 다발 실행에서 `-n auto`(코어수) 워커가 경합하면 `-n N` 또는 `PYTEST_XDIST_AUTO_NUM_WORKERS` 로 캡한다.
@@ -356,7 +354,7 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 
 **FORBIDDEN (본문 재열거 금지):**
 
-- ❌ board done/open/claimed/blocked **카운트** (→ `board.py list`[무인자=내 스트림·전체는 `--all`]·`/pm-bootstrap` 라이브).
+- ❌ board done/open/claimed/blocked **카운트** (→ `pm board list`[무인자=내 스트림·전체는 `--all`]·`/pm-bootstrap` 라이브).
 - ❌ **open ticket ID 목록** (→ `pm_bootstrap` 가 라이브로 출력).
 - ❌ **commit 해시·push 상태** (→ `git log`/`git status`).
 - ❌ **직전 complete entry 산출물 재요약** (→ 자동 기록된 entry 헤더와 인접 원문을 따른다).
@@ -369,10 +367,10 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 
 upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull`. 에이전트 카드(`<어댑터>/agents/` 의 PM 카드)는 git 이 추적하지 않고 clone 마다 그 PC 의 `local.conf` 값으로 그린다 — 새 clone 은 `pm-config init` 이 그리고, pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `git pull` 뒤 `pm-config init`).
 
-1. upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull · v1 은 로컬 경로만).
-2. `python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run` → 바뀔 엔진 파일 검토.
-3. `--dry-run` 빼고 적용. 엔진 freshness 는 `local.conf` 의 `upstream.rev`↔`upstream.seen_rev`(git rev-baseline)로 추적된다.
-4. 검증 — 코드가 PM 홈 git 에 있는 설치는 `python3 .project_manager/tools/board.py regression run --cwd .` 으로 PM 홈 저장소의 검증 방법대로 검증한다. 코드가 슬롯에만 있는 설치는 엔진 갱신이 코드를 바꾸지 않아 이 단계가 없다(같은 명령은 "검증 대상 아님" rc 0).
+1. 개발 checkout 을 쓸 때만 upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull). 릴리즈 판은 판 고정의 받는 곳에서 받으므로 이 단계가 없다.
+2. `pm update --from <upstream> --dry-run` → 바뀔 엔진 파일 검토.
+3. `--dry-run` 빼고 적용. 새 판이 있는지는 `./pm-update.sh --check` 로 본다.
+4. 검증 — 코드가 PM 홈 git 에 있는 설치는 `pm board regression run --cwd .` 으로 PM 홈 저장소의 검증 방법대로 검증한다. 코드가 슬롯에만 있는 설치는 엔진 갱신이 코드를 바꾸지 않아 이 단계가 없다(같은 명령은 "검증 대상 아님" rc 0).
 5. 엔진 변경 커밋 + push (공유 — 팀원은 `git pull` 로 받음).
 
 - 인스턴스 상태(board·status·log·tickets)·per-clone 로컬·커스터마이즈(`*.local.md`·루트 `CLAUDE.md`/`.gitignore`)는 **안 건드림**.

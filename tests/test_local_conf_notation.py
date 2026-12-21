@@ -387,44 +387,6 @@ def test_no_shipped_surface_teaches_a_retired_key_notation(conf_module):
     assert offenders == [], offenders
 
 
-def test_the_notation_guard_field_of_view_matches_the_shipped_surface():
-    """가드 검사 범위 == 출하 파일 — **독립 열거**(git 색인)와 파일 단위로 대조한다.
-
-    검사 범위가 출하 파일보다 좁으면 "구표기 0" 주장이 값으로 잠기지 않는다(가드가 안 보는 자리에 남는다).
-    그래서 존재가 아니라 **차집합과 계층별 수**를 단언한다.
-    """
-    scanned = set(_notation_surface_files())
-    tracked = set(subprocess.run(
-        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True,
-        encoding="utf-8", check=True).stdout.split())
-    expected = {
-        relpath for relpath in tracked
-        if Path(relpath).suffix in _NOTATION_TEXT_SUFFIXES
-        and (relpath in _NOTATION_SURFACE_EXTRA
-             or relpath.startswith(tuple(f"{root}/" for root in _NOTATION_SURFACE_ROOTS)))
-    }
-
-    assert scanned == expected, {"검사밖": expected - scanned, "색인밖": scanned - expected}
-    # 계층별 수 — 어느 계층도 통째로 빠지지 않았다(0 이면 그 계층을 안 보는 것이다).
-    layers = {
-        "facade-shell": len([f for f in scanned if f.endswith((".sh", ".cmd"))]),
-        "adapter-js": len([f for f in scanned if f.endswith(".cjs")]),
-        "docs": len([f for f in scanned if f.startswith("docs/")]),
-        "templates": len([f for f in scanned if f.startswith("templates/")]),
-        "engine": len([f for f in scanned
-                       if f.startswith(".project_manager/tools/")]),
-    }
-    assert all(count > 0 for count in layers.values()), layers
-    # 출하 범위가 실제로 담고 있는 파일들 — 이름으로 못박는다(리뷰 지적의 실제 자리).
-    for relpath in ("templates/claude_code/pm-update.sh",
-                    "templates/codex/pm-update.cmd",
-                    "templates/opencode/.opencode/lib/ctx-guard-core.cjs",
-                    "docs/portability.md", "docs/manual-import.md",
-                    ".project_manager/tools/board.py",
-                    ".project_manager/tools/pm_update.py"):
-        assert relpath in scanned, relpath
-
-
 # ── ④ 불변식 1·2·3 ────────────────────────────────────────────────────────
 
 

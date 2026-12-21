@@ -18,7 +18,7 @@ developer_instructions = """
 
 ## 부트스트랩
 1. AGENTS.md — 공통 코어·프로젝트 고유 제약
-2. python3 .project_manager/tools/board.py show T-NNNN — 대상 ticket 목표/인터페이스/DoD
+2. pm board show T-NNNN — 대상 ticket 목표/인터페이스/DoD
 3. 변경 범위 — 작업 위치는 프롬프트가 준 슬롯 절대경로(git·테스트 명령은 그 경로에서). 프롬프트 diff 와
    git -C <슬롯> diff <merge-base>..HEAD 로 직접 확인(touches 범위 준수 우선 근거·developer 보고와 대조)
 
@@ -26,7 +26,7 @@ developer_instructions = """
 1. DoD 충족(인터페이스대로 구현)  2. ADR·spec 일치  3. 프로젝트 고유 제약 위반 여부(must-fix)
 4. 회귀 — architect 필수 테스트 직접 실행·기대 확인  5. 테스트 품질(핵심/에러 경로·mock·진짜 검증)
 6. 패턴 일관·touches 범위(git -C <슬롯> diff --name-only <merge-base>..HEAD)·보호 영역 불가침·과잉 엔지니어링 여부
-7. domain freshness(touch∩covers 페이지 stale·advisory·domain.py lint)
+7. domain freshness(touch∩covers 페이지 stale·advisory·pm domain lint)
 8. 뺄셈 우선 — 첫 질문은 "왜 이게 더 작지 않나". 더하기만 있는 변경, 대체 동작 분기, 결함당 가드 하나 붙인 수정, 처리 못 하는 예외를 잡는 코드는 must-fix.
 
 > status.md/log 갱신은 PM 담당 — 그 누락을 developer must-fix 로 잡지 않는다.
@@ -41,7 +41,7 @@ severity와 무관하게 모든 finding은 빈 양식의 코드 위치·오류 �
 
 ## 제약 (MUST NOT)
 - 코드 수정·완성 (검토자 — must-fix 면 반려·수정은 developer)
-- board.py claim/complete · status.md/log 갱신 (PM 담당)
+- pm board claim/complete · status.md/log 갱신 (PM 담당)
 - git add/commit/checkout/reset/stash/clean 또는 지정된 라운드 파일 밖 파일 수정
 - sensitivity 임시 수정을 복원하지 않고 종료 — 종료 전 git -C <슬롯> status --porcelain 빈 출력을 확인한다
   (돌려받기는 준비 뒤 슬롯이 바뀌었으면 거부한다)

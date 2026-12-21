@@ -1,12 +1,12 @@
 ---
 name: pm-handoff
-description: "PM 세션 종료 핸드오프 7단계 자동화 — log entry skeleton append + pm_state.md sliding window 정리 + 인계 프롬프트 stdout + 검증 기록(실행하지 않음) + git status. backbone CLI .project_manager/tools/pm_handoff.py thin wrapper. Triggers: '핸드오프', '인계', 'PM 세션 종료', 'pm-handoff'."
+description: "PM 세션 종료 핸드오프 7단계 자동화 — log entry skeleton append + pm_state.md sliding window 정리 + 인계 프롬프트 stdout + 검증 기록(실행하지 않음) + git status. backbone CLI pm handoff thin wrapper. Triggers: '핸드오프', '인계', 'PM 세션 종료', 'pm-handoff'."
 audience: user-entrypoint
 ---
 
 # /pm-handoff — PM 세션 종료 핸드오프 자동화
 
-PM 세션의 핸드오프 7단계를 한 trigger 로 처리한다. PM 손작업은 *log/current.md handoff entry 본문 서술 + 끝낸 todo 닫기(`pm-config task todo done <task> <ID>` · 남은 것은 그대로 다음 세션이 승계) + 이번 세션 산출 경로를 pathspec 으로 명시한 git commit*이다. 인계 본문은 다음 세션 부트스트랩이 log entry 에서 dump한다. backbone = `.project_manager/tools/pm_handoff.py`.
+PM 세션의 핸드오프 7단계를 한 trigger 로 처리한다. PM 손작업은 *log/current.md handoff entry 본문 서술 + 끝낸 todo 닫기(`pm-config task todo done <task> <ID>` · 남은 것은 그대로 다음 세션이 승계) + 이번 세션 산출 경로를 pathspec 으로 명시한 git commit*이다. 인계 본문은 다음 세션 부트스트랩이 log entry 에서 dump한다. backbone = `pm handoff`.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
@@ -18,7 +18,7 @@ PM 세션의 핸드오프 7단계를 한 trigger 로 처리한다. PM 손작업�
   종료를 근거로 자의 실행하지 않는다 — 종료 판단은 사용자 몫이며, 마감 시점이 왔다고 보이면
   실행이 아니라 제안한다.
 - 컨텍스트 임계(경고·stop 구간)는 핸드오프 트리거가 **아니다** — 그 규약은 checkpoint 기록
-  (`pm_log.py checkpoint`) 후 컴팩션 통과·세션 계속이다(compaction-native·stop 구간도 비차단
+  (`pm log checkpoint`) 후 컴팩션 통과·세션 계속이다(compaction-native·stop 구간도 비차단
   최종 경고). 임계에서 이 스킬을 부르는 것은 구 계약의 오적용이다.
 
 ## 실행
@@ -38,7 +38,7 @@ PM 세션의 핸드오프 7단계를 한 trigger 로 처리한다. PM 손작업�
 PM 은 그 정체성으로 backbone 인자를 **스스로 채워** 호출한다(backbone 계약은 무변경 · `--task`·`--user-ack` 필수):
 
 ```bash
-python3 .project_manager/tools/pm_handoff.py --task <부트스트랩 확인 이름> --user-ack <같은 이름>
+pm handoff --task <부트스트랩 확인 이름> --user-ack <같은 이름>
 ```
 
 `--user-ack` 값 = 부트스트랩에서 사용자와 확인한 정체성. 사용자의 `/pm-handoff` 호출이 그 정체성에 대한

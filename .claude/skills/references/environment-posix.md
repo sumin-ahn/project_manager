@@ -3,13 +3,9 @@
 부트스트랩이 `현재 환경: linux` 또는 `현재 환경: macos`를 표시할 때 이 문서를 따른다. 이 판정은
 실제 셸 감지가 아니라 POSIX 계열 OS에서 쓰는 안전한 표기 정책이다.
 
-## Python 런처
+## 실행 파일 자리
 
-카드의 기본 런처는 `python3`이다. clone-local `local.conf`에서 마지막 `runtime.py=` assignment의 값이
-non-empty일 때만 그 검증된 런처를 우선한다. 마지막 assignment가 비었으면 앞선 non-empty 값도
-무효화하며, 키가 없거나 파일을 읽을 수 없는 경우와 마찬가지로 `python3`으로 돌아간다.
-`python3`/`python`이 WindowsApps 가짜 shim일 수 있다는 Windows 경계는
-`environment-windows.md`에서 다룬다.
+문서의 명령은 모두 `pm <명령>` 한 꼴로 적는다.
 
 ## 명령 연결과 facade
 
@@ -19,9 +15,7 @@ Windows PowerShell/cmd의 `.\pm-config.cmd`와 `.\pm-update.cmd` 대응은 Windo
 
 ## 인코딩
 
-엔진은 파일 IO에 `encoding="utf-8"`을 쓰고 콘솔 stdout을 재구성하므로 env prefix 없이 호출한다.
-구버전 Windows나 서드파티 파이프에서만 bash `PYTHONUTF8=1` 또는 PowerShell
-`$env:PYTHONUTF8='1';`를 opt-in으로 붙인다. 평상시 Linux/macOS 명령에 env prefix를 요구하지 않는다.
+엔진은 실행 파일 하나이고 출력을 UTF-8 로 쓰므로 환경 변수 없이 호출한다.
 
 ## 출하 경로
 

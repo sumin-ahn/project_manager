@@ -35,17 +35,17 @@
    pathspec commit은 미추적 파일을 잡지 못해 `error: pathspec '…' did not match any file(s) known to
    git`·rc=1로 전체 실패하므로 신규 ADR에 `git add`를 선행한다. `--amends`/`--supersedes` 대상마다
    한 줄씩 쓰고 개정이 없으면 대상 행을 생략한다. trailer는 `Co-Authored-By: Claude`.
-5. `python3 .project_manager/tools/board.py lint`로 adr-lifecycle advisory가 clean인지 확인한다.
+5. `pm board lint`로 adr-lifecycle advisory가 clean인지 확인한다.
    stderr warning(대상 파일 부재·README 구조 불일치)이 있으면 손으로 보정한다.
 6. amends/supersedes 시 stderr에 드러난 대상 참조 문서가 새 결정과 모순되는지 사람이 대조하고 필요 시
    함께 수정한다. 차단 검사가 아니다. 프롬프트가 필요하면
-   `python3 .project_manager/tools/contradiction_lint.py --new-adr ADR-NNNN --amends ADR-MMMM --show-prompt`.
+   `pm adr contradiction-lint --new-adr ADR-NNNN --amends ADR-MMMM --show-prompt`.
 
 ## 동작 경계
 
 - amends/supersedes는 발행 시 대상 status·back-ref와 README 이동을 자동화한다. refines는 대상 status를
   바꾸지 않고 related만 추가한다.
-- contradiction lint는 이 명령에 등록돼 있다. amends/supersedes 시 `contradiction_lint.py`가 개정 ADR의
+- contradiction lint는 이 명령에 등록돼 있다. amends/supersedes 시 `pm adr contradiction-lint`가 개정 ADR의
   `[[wikilink]]` 참조 문서를 stderr advisory로 표시한다. 탐지는 LLM 기본 dry·미호출·프롬프트 드러내기,
   판정은 사람이며 차단하지 않는다. 신규 plain 발행과 refines는 실행되지 않는다.
 - 저작 canonical 은 `.claude/skills/*/SKILL.md` 하나다. 모델 진입(스킬 툴)과 사람 진입(슬래시
@@ -54,4 +54,4 @@
 - backbone 기계 동작은 `tests/test_pm_adr.py`, 실제 스킬 흐름은 on-demand `PM_ORCH_LIVE` 라이브
   하네스로 검증한다.
 
-backbone: `.project_manager/tools/pm_adr.py` (`new`).
+backbone: `pm adr` (`new`).

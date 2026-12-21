@@ -20,34 +20,34 @@ audience: pm-internal
 
 | 단계 | 실행 | 단위 | 라운드 순번 |
 |---|---|---|---|
-| 묶음 선언 | `board.py cluster new` | 묶음 1 | — |
-| 작업 폴더 전환 | `worktree_pool.py switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>` · claim 뒤, 코드 변경이 없어도 · 작업·종결 전) | 묶음 1 | — |
+| 묶음 선언 | `pm board cluster new` | 묶음 1 | — |
+| 작업 폴더 전환 | `pm worktree switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>` · claim 뒤, 코드 변경이 없어도 · 작업·종결 전) | 묶음 1 | — |
 | 설계 | `ticket prepare --cluster --role architect` | 세션 1 · 라운드 파일 N | `01-architect` |
 | 구현 | `ticket prepare --cluster --role developer` | 티켓당 1 | `02-developer` |
 | 리뷰 | `ticket prepare --cluster --role code-reviewer`(같은 하네스) 또는 `--role code-reviewer --cluster`(다른 하네스) | 세션 1 · 라운드 파일 N | `03-code-reviewer` |
 | fix | `ticket prepare --cluster --role developer` | 묶음 브랜치 1명 | `04-developer` |
-| 종결 | `ticket_finish.py --cluster`(종결이 `rounds resolve --cluster` 를 부른다) | 묶음 1 | — |
+| 종결 | `pm finish --cluster`(종결이 `rounds resolve --cluster` 를 부른다) | 묶음 1 | — |
 
 ```bash
-python3 .project_manager/tools/board.py cluster new <ticket-group> --tickets <T-NNNN,T-NNNN> --spike <설계 문서 경로> --task <task>
-python3 .project_manager/tools/pm_delegate.py ticket prepare --cluster C-<ticket-group> --role architect --cwd <worktree 절대경로>
-python3 .project_manager/tools/pm_delegate.py ticket prepare --cluster C-<ticket-group> --role developer --cwd <worktree 절대경로>
-python3 .project_manager/tools/pm_delegate.py ticket prepare --cluster C-<ticket-group> --role code-reviewer --cwd <worktree 절대경로> --focus <검토 중점 파일>
-python3 .project_manager/tools/pm_delegate.py --role code-reviewer --cluster C-<ticket-group> --cwd <worktree 절대경로> --focus <검토 중점 파일>
-python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --task <task>
+pm board cluster new <ticket-group> --tickets <T-NNNN,T-NNNN> --spike <설계 문서 경로> --task <task>
+pm delegate ticket prepare --cluster C-<ticket-group> --role architect --cwd <worktree 절대경로>
+pm delegate ticket prepare --cluster C-<ticket-group> --role developer --cwd <worktree 절대경로>
+pm delegate ticket prepare --cluster C-<ticket-group> --role code-reviewer --cwd <worktree 절대경로> --focus <검토 중점 파일>
+pm delegate --role code-reviewer --cluster C-<ticket-group> --cwd <worktree 절대경로> --focus <검토 중점 파일>
+pm finish --cluster C-<ticket-group> --task <task>
 ```
 
 - 수열·테스트·종결의 규범은 [`pm_principles.md`](../../../.project_manager/wiki/pm_principles.md)
   §"티켓과 위임"만 소유한다. 이 카드는 위 표의 prepare/collect 호출 절차만 제공한다.
 - 리뷰 행의 두 명령은 하네스로 고른다 — 같은 하네스면 준비(`ticket prepare`), 다르면 교차 실행이다(§code-reviewer 위임).
-- 현재 묶음 기록 단계는 `python3 .project_manager/tools/board.py cluster show C-<ticket-group>`으로 확인한다.
-- **리뷰 집계 티켓 처분은 종결이 실행한다** — 종결 2단계가 `pm_delegate.py rounds resolve --cluster C-<ticket-group> --pm-verified` 를 부르고 확인 커맨드도 엔진이 돌린다. PM 이 따로 부를 일은 처분만 먼저 확인할 때뿐이다.
-- 자동 크기 1 묶음 기록을 실행 묶음으로 사용하기 전에 기존 `board.py cluster new`로 실제 제품 트리의 branch/base_branch와 멤버를 명시해 연결한다. 연결되지 않은 branch 없는 옛 묶음 기록은 기준 브랜치 이름만으로 제품 출처를 입증할 수 없어 실행·종결 전에 거부한다. 동명 main·PM 홈·created_by·현재 cwd·단일 슬롯을 연결 근거로 사용하지 않으며 묶음 기록을 자동 덮어쓰지 않는다. 코드 트리 없는 draft 작성은 유지하고 공유 승격 전에 같은 명령으로 연결한다.
+- 현재 묶음 기록 단계는 `pm board cluster show C-<ticket-group>`으로 확인한다.
+- **리뷰 집계 티켓 처분은 종결이 실행한다** — 종결 2단계가 `pm delegate rounds resolve --cluster C-<ticket-group> --pm-verified` 를 부르고 확인 커맨드도 엔진이 돌린다. PM 이 따로 부를 일은 처분만 먼저 확인할 때뿐이다.
+- 자동 크기 1 묶음 기록을 실행 묶음으로 사용하기 전에 기존 `pm board cluster new`로 실제 제품 트리의 branch/base_branch와 멤버를 명시해 연결한다. 연결되지 않은 branch 없는 옛 묶음 기록은 기준 브랜치 이름만으로 제품 출처를 입증할 수 없어 실행·종결 전에 거부한다. 동명 main·PM 홈·created_by·현재 cwd·단일 슬롯을 연결 근거로 사용하지 않으며 묶음 기록을 자동 덮어쓰지 않는다. 코드 트리 없는 draft 작성은 유지하고 공유 승격 전에 같은 명령으로 연결한다.
 
 ## 사전 조건
 
 - 묶음이 선언돼 있고 멤버 티켓이 claim 됐다 (`/pm-cluster-claim` 통과 · claim 정체성 `--task <task>`).
-- claim 뒤 작업 폴더를 `worktree_pool.py switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>`)로 묶음 브랜치에 옮겼다(코드 변경이 없어도 · 작업·종결 전).
+- claim 뒤 작업 폴더를 `pm worktree switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>`)로 묶음 브랜치에 옮겼다(코드 변경이 없어도 · 작업·종결 전).
 - 예외 — **draft의 architect 본문 점검 라운드는 claim 이전**이다. 엔진이 draft × architect만 허용하고(developer·code-reviewer의 draft 라운드는 거부) 이 경로는 board-git sync 0회다.
 - depends_on 모두 done.
 - touches 명시.
@@ -59,7 +59,7 @@ python3 .project_manager/tools/ticket_finish.py --cluster C-<ticket-group> --tas
 ticket 의 covers 매칭 domain 페이지를 띄워 dev 에게 전달한다:
 
 ```bash
-python3 .project_manager/tools/domain.py affected --ticket T-NNNN
+pm domain affected --ticket T-NNNN
 ```
 
 - 출력은 ticket touches ∩ 페이지 `covers`. `⚠ `는 담당 코드가 페이지 갱신 후 커밋된 **stale**.
@@ -71,24 +71,24 @@ python3 .project_manager/tools/domain.py affected --ticket T-NNNN
 dev 작업 worktree를 PM이 해소한 **절대경로**로 프롬프트에 넣는다. cwd는 해소에 참여하지 않는다:
 
 ```bash
-python3 .project_manager/tools/board.py regression run --task <task>
+pm board regression run --task <task>
 # 출력: "regression: 작업공간(task <task>) → <worktree 절대경로>"
 ```
 
 - 출력된 `<worktree 절대경로>`를 developer 프롬프트의 **작업 위치**에 넣는다.
-- task가 슬롯을 여럿 보유하면 실행 대상을 `--task <task> --repo <repo> --slot <N>`으로 지정한다. 지목하는 폴더는 switch 로 묶음 브랜치에 옮긴 작업 폴더다(통합 폴더 아님). 예: `python3 .project_manager/tools/board.py regression run --task main --repo project_manager --slot 2`. 귀속은 main이며 실행 대상만 슬롯2(묶음 브랜치로 switch 한 작업 폴더)이다. 선택 없는 다중 슬롯, 같은 repo의 슬롯이 여럿인데 repo만 지정한 경우, 타 task·idle·쓰기용 readonly 슬롯은 부작용 전에 거부한다. 암묵 선택과 반납을 통한 위치 선택은 사용하지 않는다.
+- task가 슬롯을 여럿 보유하면 실행 대상을 `--task <task> --repo <repo> --slot <N>`으로 지정한다. 지목하는 폴더는 switch 로 묶음 브랜치에 옮긴 작업 폴더다(통합 폴더 아님). 예: `pm board regression run --task main --repo project_manager --slot 2`. 귀속은 main이며 실행 대상만 슬롯2(묶음 브랜치로 switch 한 작업 폴더)이다. 선택 없는 다중 슬롯, 같은 repo의 슬롯이 여럿인데 repo만 지정한 경우, 타 task·idle·쓰기용 readonly 슬롯은 부작용 전에 거부한다. 암묵 선택과 반납을 통한 위치 선택은 사용하지 않는다.
 
 ## 위임 설정 조회와 transport 선택 (`pm_delegate`)
 
 transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면
-`pm_delegate.py` cross 다.
+`pm delegate` cross 다.
 
 `local.conf`의 `delegate.<role>[.<tier>]` 매핑은 native transport와 cross transport가 모두 읽는 위임
 설정의 단일 진실이다. native agent 카드의 모델은 conf와 일치해야 하며 가드가 불일치를 경고하되 spawn을 막거나 카드를 자동 수정하지 않는다. `delegate.enabled`는
 위임 전체의 마스터 스위치(기본 허용·채널 무관)이며 native/cross 어느 쪽도 예외가 아니다.
 cross 위임은 통상 과금이 발생하는 유료 호출이다 — 그 승인은 도구 승인 기준이 소유하며 이
 스위치가 대신하지 않는다.
-1차 판정은 이 카드이며 `pm_delegate.py` same-harness 경고는 never-block 백스톱이다.
+1차 판정은 이 카드이며 `pm delegate` same-harness 경고는 never-block 백스톱이다.
 
 ### 라운드 파일 — 모든 위임의 준비/돌려받기
 
@@ -101,15 +101,15 @@ developer·code-reviewer·architect·researcher는 PM 홈 티켓을 직접 편�
 - **native prepare → spawn → collect**:
 
   ```bash
-  python3 .project_manager/tools/pm_delegate.py ticket prepare \
+  pm delegate ticket prepare \
       --cluster C-<ticket-group> --role <developer|architect> \
       --cwd <작업 worktree 절대경로>
   # 티켓마다 stdout JSON 한 줄 — `copy`(라운드 파일 절대경로)만 native Agent 프롬프트에 주입한다.
   # native 위임 종료 뒤(rc/판정과 무관) — run-dir 을 주면 그 run 의 티켓 전부를 한 번에 돌려받는다:
-  python3 .project_manager/tools/pm_delegate.py ticket collect \
+  pm delegate ticket collect \
       --copy <prepare JSON의 copy 또는 그 run-dir> --cwd <작업 worktree 절대경로>
   # 돌려받지 않은 준비 조회(컴팩션·세션 교체 뒤 복구 진입점):
-  #   python3 .project_manager/tools/pm_delegate.py ticket copies --uncollected
+  #   pm delegate ticket copies --uncollected
   ```
 
   prepare가 실패하면 spawn하지 않는다. 돌려받기가 실패하면 티켓을 다음 단계로 넘기지 않고 같은
@@ -122,7 +122,7 @@ developer·code-reviewer·architect·researcher는 PM 홈 티켓을 직접 편�
   `--ticket <T-NNNN>`)이 자동 준비하라는 해결 방법을 낸다. 리뷰 준비는 `--cluster` 로만 받는다
   (`--ticket` 리뷰 준비는 rc 2).
 
-- **cross 자동 후처리**: 아래 실 실행에 `--ticket T-NNNN`(리뷰는 `--cluster C-<ticket-group>`)을 주면 `pm_delegate.py`가 prepare,
+- **cross 자동 후처리**: 아래 실 실행에 `--ticket T-NNNN`(리뷰는 `--cluster C-<ticket-group>`)을 주면 `pm delegate`가 prepare,
   라운드 파일 경로 preamble 합성, subprocess 실행, `finally` 돌려받기를 한 호출에서 수행한다.
   하네스 rc 비정상·runner 예외에도 돌려받기를 시도하며, 돌려받기 실패는 원래 rc보다 강한 비정상 종료와
   진단을 stderr에 낸다. 실패 시 남은 run-dir 을 진단한 뒤 같은 `--copy`로 다시 돌려받거나 새
@@ -145,11 +145,11 @@ developer·code-reviewer·architect·researcher는 PM 홈 티켓을 직접 편�
 실 스폰 없이 하네스·모델을 확인한다(rc=0):
 
 ```bash
-python3 .project_manager/tools/pm_delegate.py --dry-run \
+pm delegate --dry-run \
     --role <developer|researcher|architect> \
     --prompt-file <task 프롬프트 파일 절대경로> --cwd <작업 worktree 절대경로> [--tier normal|hard]
 # 리뷰 미리보기는 프롬프트 파일 없이 묶음으로 준다:
-python3 .project_manager/tools/pm_delegate.py --dry-run \
+pm delegate --dry-run \
     --role code-reviewer --cluster C-<ticket-group> --cwd <작업 worktree 절대경로>
 ```
 
@@ -182,7 +182,7 @@ target이 다른 하네스면 `--dry-run`을 떼고 실행한다(유료 호출):
 `BASH_DEFAULT_TIMEOUT_MS=1800000`은 일반 무-파라미터 명령용이라 cross 위임에 의존하지 않는다.
 
 ```bash
-python3 .project_manager/tools/pm_delegate.py --role <역할> \
+pm delegate --role <역할> \
     --prompt-file <프롬프트 파일 절대경로> --cwd <작업 worktree 절대경로> [--tier normal|hard] [--ticket T-NNNN]
 ```
 
@@ -192,7 +192,7 @@ python3 .project_manager/tools/pm_delegate.py --role <역할> \
 - role preamble(역할 정체성, commit/push 등 git 비가역·board 조작·어댑터 `.claude/.codex/.opencode` 수정 금지)은 엔진이 자동 합성한다. 프롬프트 파일에는 작업만 담고 금지 문구를 중복하지 않는다.
 - developer·architect의 정식 실행은 `--ticket`, code-reviewer 는 `--cluster` 를 받아 라운드 파일을 자동 준비하고, 그 절대경로만 편집한다. Codex reviewer는 실행 root를 격리 tmp로 옮긴 `workspace-write`와 정확한 copy run-dir `--add-dir`만 사용해 원 worktree를 read-only로 둔다. OpenCode는 native에서 `mode: all` custom 역할 카드, cross에서 `run --agent <role>`와 엔진 소유 런타임 role config를 쓴다. 수신 저장소에 `.opencode/agents`가 없어도 정제된 env에 이번 역할 하나의 mode/permission을 주입하고 모델은 CLI로 명시해 default build/plan 으로 대신하는 것을 막는다. reviewer는 라운드 파일 기록을 위해 edit 가능하며 추가-dir 기능이 없어 repo 쓰기 범위를 경고한다. Claude·OpenCode처럼 단일 경로 쓰기 격리를 보장하지 못해도 경고 후 사용자가 고른 target으로 계속 실행하며, 역할 규약과 위임 전후 git/touches 감사가 범위 밖 변경을 loud하게 드러낸다. target 자동 대체·새 reviewer opt-in·새 sandbox는 추가하지 않는다.
 - 병렬 위임은 호출측 PM 하네스의 background 실행(claude Bash `run_in_background` 등)으로 동기·stateless `pm_delegate` 호출을 병렬화한다.
-- 같은 세션이 claim 중인 다른 ticket과 `touches`가 겹치면(dry-run 포함) `pm_delegate`가 이미 `=== 병렬 위임 touches 겹침 ===` 경고를 stderr에 낸다(never-block·해결 방법: 순차 실행 또는 슬롯 분리). 이 경고 하나만으로 "겹치니 직렬"로 판단하지 않는다 — `board.py new`/`promote`가 발행 시점에 낸 가용(idle) 슬롯 수 재료를 함께 보고, 슬롯이 남아 있으면 순차 대신 슬롯 분리로 병렬을 유지한다.
+- 같은 세션이 claim 중인 다른 ticket과 `touches`가 겹치면(dry-run 포함) `pm_delegate`가 이미 `=== 병렬 위임 touches 겹침 ===` 경고를 stderr에 낸다(never-block·해결 방법: 순차 실행 또는 슬롯 분리). 이 경고 하나만으로 "겹치니 직렬"로 판단하지 않는다 — `pm board new`/`promote`가 발행 시점에 낸 가용(idle) 슬롯 수 재료를 함께 보고, 슬롯이 남아 있으면 순차 대신 슬롯 분리로 병렬을 유지한다.
 - 결과: `rc=0` 성공(stdout 첫 줄=실행 provenance, 대체 하네스로 실행하면 실제 하네스 포함; 이후 최종 reply; raw 파일 기록), `rc=1` 실패(loud·raw 경로 stderr), `rc=3` 위임 스위치 off. PM이 reply를 검토하고 board를 갱신하며 위임 대상은 board를 조작하지 않는다.
 - `--ticket T-NNNN`은 해당 ticket `touches`를 허용 집합으로 전후 워크스페이스를 비교해 범위 밖 신규/변경/커밋을 stderr 경고한다(차단 아님·rc 불변). 생략 시 허용 0이라 모든 변경을 경고한다. **dev 위임에는 `--ticket`이 표준**.
 
@@ -240,10 +240,10 @@ Agent 툴 호출:
      하나에만 쓰고(첫 줄 헤더 유지·그 아래 빈 양식을 채움), 같은 디렉터리의 `spec.md`(티켓 명세)와
      `rounds/`(이전 라운드)는 읽기 전용으로만 읽어라. PM 홈 티켓은 편집하지 마라.
 
-     세션명: orch-dev-TNNNN (board.py 조작은 orchestrator(PM) 담당·dev 는 코드+테스트만).
+     세션명: orch-dev-TNNNN (pm board 조작은 orchestrator(PM) 담당·dev 는 코드+테스트만).
      작업 위치(worktree 절대경로): <해소 절대경로>.
 
-     ticket 본문은 python3 .project_manager/tools/board.py show T-NNNN 로 확인.
+     ticket 본문은 pm board show T-NNNN 로 확인.
      등록 worktree 에 board 가 없으면 엔진이 그 트리의 `.git` 포인터에서 소유 PM 홈을 유도하고,
      read 명령이 요구하는 PM-owned 입력을 그 홈으로 **함께** 해소한다 — 첫 줄의
      `PM 입력 대상 저장소: <PM 홈> (PM 홈 대체 입력: <입력 목록>)` 을 확인하라(`show` 는 `board`, `lint` 는
@@ -287,10 +287,10 @@ Agent 툴 호출:
 ```
 
 > ⚠ **kill 되어도 산출은 남는다 — 단 `pm_delegate`/`additional_reviewer` 실행에 한한다.**
-> **cross-harness** 위임(`pm_delegate.py`)과 추가 리뷰(`additional_reviewer.py`)는 raw 를 실행 *전*에
+> **cross-harness** 위임(`pm delegate`)과 추가 리뷰(`pm additional-reviewer`)는 raw 를 실행 *전*에
 > 공유 JSON 기록 파일(`.project_manager/.local/raw_outputs.json`)에 등재하고 종료 시 감사 관측치
 > (`rc`·`elapsed_sec`·`silence_sec`)로 마감한다. 백그라운드 호출이 끊겨 stdout(그 안의 raw 경로)을
-> 잃어도 `python3 .project_manager/tools/pm_delegate.py raw [--unfinished]` 로 절대경로를 조회하라 —
+> 잃어도 `pm delegate raw [--unfinished]` 로 절대경로를 조회하라 —
 > **미마감 레코드 자체가 kill 증거**다. 재위임 전에 반드시 확인한다(완성분을 버리고 중복 과금하는 경로).
 > **native 위임은 raw 출력 기록에는 남지 않지만 라운드 파일에는 남는다** — 같은 하네스 안에서 도는 위임은
 > 위 native prepare→spawn→collect를 수행한다. 하네스 보고/전사가 끊겨도 prepare가 출력한 라운드
@@ -299,23 +299,23 @@ Agent 툴 호출:
 > **어느 기록 파일을 봤는지 첫 줄로 확인한다** — `조회 기록 파일: <절대경로>`. 기록 파일은 **엔진 사본별**이라
 > `경고: 다른 엔진 사본의 raw 출력 기록 파일이 있습니다(이 조회에서는 읽지 않음): <경로>` 가 뜨면 자동 대체 조회가
 > 된 게 아니다 — 표시된 사본에서 **명시적으로 다시 조회**하라. `--output-dir DIR` 로 저장한 산출은
-> `pm_delegate.py raw --output-dir DIR` 로 조회한다.
+> `pm delegate raw --output-dir DIR` 로 조회한다.
 
 ### code-reviewer 위임 (묶음 1회)
 
 리뷰 단위는 묶음이다. **프롬프트 조립·라운드 자리 예약은 엔진이 한다 — PM 이 넣는 것은 검토 중점
 문단 하나(`--focus`)뿐이다.** 실행은 다른 역할과 같은 규칙이다 — 리뷰 하네스가 PM 하네스와 같으면
-native 서브에이전트, 다르면 `pm_delegate.py` 교차 실행이다.
+native 서브에이전트, 다르면 `pm delegate` 교차 실행이다.
 
 **같은 하네스 — 준비 → spawn → 돌려받기**:
 
 ```bash
-python3 .project_manager/tools/pm_delegate.py ticket prepare \
+pm delegate ticket prepare \
     --cluster C-<ticket-group> --role code-reviewer \
     --cwd <작업 worktree 절대경로> --focus <검토 중점 문단 파일 절대경로>
 # 멤버마다 stdout JSON 한 줄 — `copy`(그 티켓 라운드 파일)·`prompt`(엔진이 조립한 리뷰 프롬프트 파일·멤버 공통).
 # 서브에이전트 종료 뒤(판정과 무관) run-dir 하나로 멤버 전부를 돌려받는다:
-python3 .project_manager/tools/pm_delegate.py ticket collect \
+pm delegate ticket collect \
     --copy <prepare JSON의 copy 또는 그 run-dir> --cwd <작업 worktree 절대경로>
 ```
 
@@ -332,7 +332,7 @@ Agent 툴 호출:
 **다른 하네스 — 전경 실행**:
 
 ```bash
-python3 .project_manager/tools/pm_delegate.py --role code-reviewer \
+pm delegate --role code-reviewer \
     --cluster C-<ticket-group> --cwd <작업 worktree 절대경로> \
     --focus <검토 중점 문단 파일 절대경로>
 ```
@@ -394,10 +394,10 @@ touches 경로의 실재(소유 repo 좌표 기준) · 묶음 안팎 다른 열�
 설계 면제 값은 없다 — 설계가 몇 줄이면 몇 줄로 쓰고 `design: done` 으로 올린다.
 
 > **fix 라운드는 묶음 1회이고 PM 이 수락한 지적만 쓴다.** PM은 판정 블록을 손으로 적지 않는다 —
-> `python3 .project_manager/tools/pm_delegate.py review disposition-template --cluster C-<ticket-group>` 이
+> `pm delegate review disposition-template --cluster C-<ticket-group>` 이
 > 멤버 전부의 미판정 finding ID 를 미리 채운 판정 빈 양식을 내므로, 그 빈 양식의 판정·사유 자리만 채워
 > 각 티켓 명세의 PM 영역에 붙인 뒤
-> `python3 .project_manager/tools/pm_delegate.py review accepted --cluster C-<ticket-group>`을 실행한다. 출력된
+> `pm delegate review accepted --cluster C-<ticket-group>`을 실행한다. 출력된
 > 수락한 지적 목록을 발췌하지 말고 그대로 developer에게 전달한다(끝의 제약 블록 포함).
 > rejected/decision-required·보고서 전문은 출력에 없고 따로 전달하지도 않는다.
 > fix 는 묶음 브랜치를 체크아웃한 슬롯에서 **developer 1명**이 accepted 전부를 해소한다
@@ -410,5 +410,5 @@ touches 경로의 실재(소유 repo 좌표 기준) · 묶음 안팎 다른 열�
 > [`pm_principles.md`](../../../.project_manager/wiki/pm_principles.md) §"티켓과 위임"을 참조한다.
 
 대상 튜플(`additional_reviewer.harness`/`.model`/`.reasoning`)을 선언한 채택자는 reviewer 라운드와 같은 시점에 추가 리뷰어(additional reviewer) 교차검증을 돌린다. 선언이 없는 채택자에게 이 단계는 없다:
-`python3 .project_manager/tools/additional_reviewer.py --ticket T-NNNN --adr ADR-NNNN`
+`pm additional-reviewer --ticket T-NNNN --adr ADR-NNNN`
 ADR 본문 일치 필요 시 `--paths`에 **코드 경로+ADR을 함께 나열**한다. `--paths`는 `--ticket` touches를 대체한다. 상세: `pm_playbook.md` §"추가 리뷰어 교차검증".

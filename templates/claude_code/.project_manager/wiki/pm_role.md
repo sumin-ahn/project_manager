@@ -11,7 +11,7 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 구현과 다르다. 세션 시작 필독 계약은 아래 §부트스트랩이 단일 진실이다.
 
 ⚙️ **이 파일은 엔진**(`pm_update`가 upstream에서 자동 갱신)이므로 프로젝트별 값을 넣지 않는다.
-`{{PROJECT_NAME}}`는 `local.conf`에서 해소되는 리터럴, `python3` 표기는 관례(Windows는 `py` 런처·래퍼 self-resolve), 검증 방법은 저장소·슬롯마다 `pm-config verify` 로 정하고(`board regression`·묶음 종결·보호 push 가 읽는다), 보호 영역·사용자 승인 항목 등 프로젝트 내용은 [[pm_role.local.md]]가 소유하며 갱신이 건드리지 않는다.
+`{{PROJECT_NAME}}`는 `local.conf`에서 해소되는 리터럴, 검증 방법은 저장소·슬롯마다 `pm-config verify` 로 정하고(`board regression`·묶음 종결·보호 push 가 읽는다), 보호 영역·사용자 승인 항목 등 프로젝트 내용은 [[pm_role.local.md]]가 소유하며 갱신이 건드리지 않는다.
 
 ## 부트스트랩 (PM 세션 시작 시)
 
@@ -31,18 +31,18 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 ```
 <!-- pm-bootstrap-preread:end -->
 
-기계 측정은 `/pm-bootstrap` skill(backbone `.project_manager/tools/pm_bootstrap.py`) 한 번으로 끝낸다.
+기계 측정은 `/pm-bootstrap` skill(backbone `pm bootstrap`) 한 번으로 끝낸다.
 
-**task 계약:** 시작/재개는 `/pm-bootstrap --task <task>`, 종료는 `/pm-handoff`(무인자 · 스킬은 인자를 받지 않는다)만 쓴다. Python backbone의 task 진입은 `pm_bootstrap.py --task <task>`·`pm_handoff.py --task <task> --user-ack <값>`이며, 종료 시 `--task`·`--user-ack` 값은 PM 이 부트스트랩에서 사용자와 확인한 정체성으로 채운다(사용자의 `/pm-handoff` 호출이 그 정체성에 대한 명시 종료 지시). 신규 task는 작업공간 0개여도 task pm_state를 즉시 만들고, 기존 task는 보유 슬롯 집합과 task pm_state를 자동 수령한다. task와 repo/slot 혼합 진입은 거부한다. 작업공간 대여·편입은 task-aware pm-env/worktree 명령의 책임이다. 단, alloc/release와 rebase 소유검사처럼 repo/slot이 **대상 자원**, task가 **소유 명의**인 자원 연산은 유지한다.
+**task 계약:** 시작/재개는 `/pm-bootstrap --task <task>`, 종료는 `/pm-handoff`(무인자 · 스킬은 인자를 받지 않는다)만 쓴다. 엔진의 task 진입은 `pm bootstrap --task <task>`·`pm handoff --task <task> --user-ack <값>`이며, 종료 시 `--task`·`--user-ack` 값은 PM 이 부트스트랩에서 사용자와 확인한 정체성으로 채운다(사용자의 `/pm-handoff` 호출이 그 정체성에 대한 명시 종료 지시). 신규 task는 작업공간 0개여도 task pm_state를 즉시 만들고, 기존 task는 보유 슬롯 집합과 task pm_state를 자동 수령한다. task와 repo/slot 혼합 진입은 거부한다. 작업공간 대여·편입은 task-aware pm-env/worktree 명령의 책임이다. 단, alloc/release와 rebase 소유검사처럼 repo/slot이 **대상 자원**, task가 **소유 명의**인 자원 연산은 유지한다.
 
 `architecture.md`·`status.md`·`decisions/`·`roadmap.md`·전체 보드·타 슬롯 log는 시작 시 통독하지
 않고, 실제 필요가 생길 때 §찾아가는 법에 따라 해당 절만 읽는다.
 
 **운영면:**
 - task 모드: 진행/남은작업은 per-task `pm_state.md`, 연속성은 `(task:<task>)` handoff entry, 작업공간은 task 보유 슬롯 집합. task-only 부트스트랩은 전역 auto-slot을 쓰지 않는다.
-- 공유: 타 PM은 부트스트랩 대시보드에서 자기 task 1줄만 본다. `log/current.md`는 필요한 `(task:<task>)` entry만 검색하고 평시 통독하지 않는다. 전체 보드 `board.py list --all`은 열람용이며 무인자 기본 뷰는 내 스트림이다. task가 하나뿐이면 대시보드에 그 task 1줄만 뜬다.
+- 공유: 타 PM은 부트스트랩 대시보드에서 자기 task 1줄만 본다. `log/current.md`는 필요한 `(task:<task>)` entry만 검색하고 평시 통독하지 않는다. 전체 보드 `pm board list --all`은 열람용이며 무인자 기본 뷰는 내 스트림이다. task가 하나뿐이면 대시보드에 그 task 1줄만 뜬다.
 
-`log/current.md`의 complete entry는 다음 세션이 그 entry만 읽고도 완료 구간의 무엇을·왜·어떻게 검증했는지 재구성할 수 있는 수준으로 서술한다. `ticket_finish.py`가 만든 `<PM 손>` 빈 양식을 결과 나열로만 두지 말고 결정 이유·핵심 변경·회귀 evidence까지 채우며, compaction 경계에서 그 연속성이 부족하면 `pm_log.py checkpoint --task <task> [--trigger compaction|manual]`로 보충 빈 양식을 append한 뒤 서사를 PM 손으로 완성한다.
+`log/current.md`의 complete entry는 다음 세션이 그 entry만 읽고도 완료 구간의 무엇을·왜·어떻게 검증했는지 재구성할 수 있는 수준으로 서술한다. `pm finish`가 만든 `<PM 손>` 빈 양식을 결과 나열로만 두지 말고 결정 이유·핵심 변경·회귀 evidence까지 채우며, compaction 경계에서 그 연속성이 부족하면 `pm log checkpoint --task <task> [--trigger compaction|manual]`로 보충 빈 양식을 append한 뒤 서사를 PM 손으로 완성한다.
 
 **현재 진실:** `architecture.md`가 현재 아키텍처 단일 진실이다. `decisions/` ADR은 *왜*의 히스토리이며 현재 구속력이 없다. 옛 ADR과 현재 의도/실측이 충돌하면 `architecture.md`를 따르고, architect가 architecture 갱신과 ADR amend/supersede를 한다. `architecture.md`·`status.md` content-truth(구조·구현상태 판정·비고)는 architect가 유지하고 PM은 점검한다.
 
@@ -56,8 +56,8 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 
 | 궁금한 것 | 소스 |
 |---|---|
-| 내 티켓 목록 | `board.py list --mine` (open+claim) |
-| 내 티켓 상세 | `board.py show T-NNNN` |
+| 내 티켓 목록 | `pm board list --mine` (open+claim) |
+| 내 티켓 상세 | `pm board show T-NNNN` |
 | 내 진행·남은작업 | task 별 `pm_state.md`(`.project_manager/.local/tasks/` 아래) |
 | 내 직전 세션 | `wiki/log/current.md`에서 자기 task 태그(`task:이름`) 검색 |
 | 타 PM 현황 | 부트스트랩 대시보드 task 1줄; 필요 시 그 task 태그 log entry |
@@ -65,14 +65,14 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 | 결정 히스토리 | `wiki/decisions/README.md` 색인 |
 | 우선순위·방향 | `wiki/roadmap.md` |
 | 모듈 진행 상태 | `wiki/status.md` |
-| 전체 보드 | `board.py list --all` (무인자=내 스트림) |
+| 전체 보드 | `pm board list --all` (무인자=내 스트림) |
 | 방법론·커맨드 | 이 문서 + 부트스트랩 커맨드 카드 |
 
 ## 스킬 우선 운영 규율 (backbone 직접호출 금지)
 
 PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **스킬/command로 invoke**한다(claude=Skill 툴, opencode=command). 스킬이 강제하는 읽기범위·메타학습·금지 재열거·우선순위·DoD 자족성 판단을 건너뛰므로 backbone CLI를 직접 호출하지 않는다.
 
-직접 CLI는 래핑 스킬이 없는 op만 허용한다: read-only 조회, release `live-test record`, compaction 보충 기록 `pm_log.py checkpoint`(쓰기·스킬 승격 전까지), 희귀 ID/카테고리 유지보수 `reid`/`prefix`/`migrate-identity`. release/checkpoint 스킬이 생기면 스킬로 승격한다. **스킬이 있는 op은 반드시 스킬로 실행한다.** 실제 인자·정체성 표기는 부트스트랩 카드가 단일 진실이다.
+직접 CLI는 래핑 스킬이 없는 op만 허용한다: read-only 조회, release `live-test record`, compaction 보충 기록 `pm log checkpoint`(쓰기·스킬 승격 전까지), 희귀 ID/카테고리 유지보수 `reid`/`prefix`. release/checkpoint 스킬이 생기면 스킬로 승격한다. **스킬이 있는 op은 반드시 스킬로 실행한다.** 실제 인자·정체성 표기는 부트스트랩 카드가 단일 진실이다.
 
 ## skill 카탈로그
 
@@ -80,32 +80,32 @@ PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **�
 
 | skill | 역할 | 감싸는 내부 엔진 (직접호출 금지) |
 |---|---|---|
-| `/pm-bootstrap` | 세션 시작; board·git·차수·log 본문·남은작업 surface | `pm_bootstrap.py` |
-| `/pm-ticket` | 티켓 초안 발행 → architect 점검 라운드(묶음 1회) → 승인·승격 | `board.py new/lint/promote` |
-| `/pm-cluster-claim T-NNNN` | 묶음 선언 + DoD self-containment 검증 + 멤버 claim + 작업 폴더 전환 | `board.py cluster/show/lint/claim` · `worktree_pool.py switch` |
+| `/pm-bootstrap` | 세션 시작; board·git·차수·log 본문·남은작업 surface | `pm bootstrap` |
+| `/pm-ticket` | 티켓 초안 발행 → architect 점검 라운드(묶음 1회) → 승인·승격 | `pm board new/lint/promote` |
+| `/pm-cluster-claim T-NNNN` | 묶음 선언 + DoD self-containment 검증 + 멤버 claim + 작업 폴더 전환 | `pm board cluster/show/lint/claim` · `pm worktree switch` |
 | `/pm-dev-delegate T-NNNN --role developer\|code-reviewer` | 묶음 단계 위임 — 설계·리뷰·fix 는 묶음 1회, 개발은 티켓당 1회 | `Agent` 툴 |
-| `/pm-regression` | 비차단 백그라운드 회귀 pre-warm + 완료 알림 | `board.py regression` |
-| `/pm-qa` | 회귀+lint+git 통합 report | `board.py regression/lint` |
-| `/pm-cluster-finish` | 묶음 종결 7단계(확인 생성/처분·묶음 검증·완료 기록·커밋·재배치·머지·board) + 첫 부작용 앞 선검사 전건 보고; 슬롯 반납·status 미접촉 | `ticket_finish.py` |
-| `/pm-handoff` | 세션 종료 7단계 | `pm_handoff.py` |
+| `/pm-regression` | 비차단 백그라운드 회귀 pre-warm + 완료 알림 | `pm board regression` |
+| `/pm-qa` | 회귀+lint+git 통합 report | `pm board regression/lint` |
+| `/pm-cluster-finish` | 묶음 종결 7단계(확인 생성/처분·묶음 검증·완료 기록·커밋·재배치·머지·board) + 첫 부작용 앞 선검사 전건 보고; 슬롯 반납·status 미접촉 | `pm finish` |
+| `/pm-handoff` | 세션 종료 7단계 | `pm handoff` |
 
 **무코드/개념(ADR·doc·decision) ticket도 종결 단위는 묶음이다.** `/pm-cluster-finish`
-(`ticket_finish.py --cluster C-<ticket-group> --task <task>`)로 같은 7단계를 실행한다. 묶음 검증 단계는 묶음
+(`pm finish --cluster C-<ticket-group> --task <task>`)로 같은 7단계를 실행한다. 묶음 검증 단계는 묶음
 작업 트리의 검증 방법을 따른다. `none` 이면 "검증 없음" 으로 넘어가고, `command:` 면 그 명령을 한 번
 실행하며, 정하지 않았으면 선검사에서 멈춘다. 검증을 건너뛰는 종결 옵션은 없다.
-`board.py complete`는 7단계가 내부에서 부르는 호출이며 PM이 직접 실행하지 않는다.
+`pm board complete`는 7단계가 내부에서 부르는 호출이며 PM이 직접 실행하지 않는다.
 
 환경·갱신:
 
 | skill | 역할 | 감싸는 내부 엔진 (직접호출 금지) |
 |---|---|---|
-| `/pm-env` | repo/worktree 슬롯·upstream show/switch(path↔URL) | `pm-config.sh`→`pm_config.py` |
-| `/pm-update` | upstream freshness 자동분기·manifest reconcile·adapter-drift 드러내기 | `pm-update.sh`→`pm_update.py` |
-| `/pm-manager` | 이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄움 | `pm-config.sh`→`pm_config.py` |
+| `/pm-env` | repo/worktree 슬롯·upstream show/switch(path↔URL) | `pm-config.sh`→`pm config` |
+| `/pm-update` | upstream freshness 자동분기·manifest reconcile·adapter-drift 드러내기 | `pm-update.sh`→`pm update` |
+| `/pm-manager` | 이 엔진 판의 관리자 앱을 GitHub 릴리즈에서 받아(크기·sha256 확인) 띄움 | `pm-config.sh`→`pm config` |
 
 각 skill의 체크리스트는 `.claude/skills/pm-*/SKILL.md`를 본다.
 
-리뷰는 내부 code-reviewer(generate≠evaluate)와 **추가 리뷰어**(additional reviewer·엔진 이름 `additional_reviewer`)를 병행한다. 코드: `python3 .project_manager/tools/additional_reviewer.py --ticket T-NNNN --adr ADR-NNNN`; 설계(ADR/spike): `--base <ref> --paths .project_manager/wiki/decisions/ ... --review-ticket <T-NNNN|ADR-NNNN>`(집계 밖 자문만 `--no-review-ticket` 명시). 전제는 대상 튜플 `additional_reviewer.harness`/`.model`/`.reasoning` 선언이며, 상세·diff-only 한계는 [`pm_playbook.md`](pm_playbook.md) §"검토 루프". Claude Bash 도구 실행은 호출층 `timeout: 29300000`(ms)을 반드시 명시하며, 엔진 CLI `--timeout`은 이 호출층 상한을 대신하지 않는다.
+리뷰는 내부 code-reviewer(generate≠evaluate)와 **추가 리뷰어**(additional reviewer·엔진 이름 `additional_reviewer`)를 병행한다. 코드: `pm additional-reviewer --ticket T-NNNN --adr ADR-NNNN`; 설계(ADR/spike): `--base <ref> --paths .project_manager/wiki/decisions/ ... --review-ticket <T-NNNN|ADR-NNNN>`(집계 밖 자문만 `--no-review-ticket` 명시). 전제는 대상 튜플 `additional_reviewer.harness`/`.model`/`.reasoning` 선언이며, 상세·diff-only 한계는 [`pm_playbook.md`](pm_playbook.md) §"검토 루프". Claude Bash 도구 실행은 호출층 `timeout: 29300000`(ms)을 반드시 명시하며, 엔진 CLI `--timeout`은 이 호출층 상한을 대신하지 않는다.
 
 내부 루프의 마무리 불변식은 [`pm_principles.md`](pm_principles.md) §"티켓과 위임"만 소유하고, 실행 절차는 [`pm_playbook.md`](pm_playbook.md) §"라운드 프로토콜"을 따른다.
 
@@ -145,13 +145,13 @@ rc=1), 그 밖의 티켓에는 규범으로 적용한다. **설계 면제 값은
 프롬프트 조립·라운드 자리 예약을 엔진이 한다(PM의 손 git 0 — 구현 산출은 그 라운드를 돌려받을 때
 이미 커밋돼 있다). 리뷰어는 슬롯을 그대로 읽으며, 실행은 다른 역할과 같은 transport 규칙을 따른다. reviewer finding은
 PM 판정 전 증거·제안이며 developer 명령이 아니다. PM은 versioned disposition으로 전수 판정하고
-`pm_delegate.py review accepted --cluster`가 수락한 지적만 담은 목록을 렌더한다. 그 출력은 fix 준비의
+`pm delegate review accepted --cluster`가 수락한 지적만 담은 목록을 렌더한다. 그 출력은 fix 준비의
 입력이고, decision-required는 사용자 결정 요청으로 전달된다. 라운드 파일의
 이름·순번은 엔진이 만들며(`section-add`는 **묶음 기록이 없는 티켓**의 슬롯 없는 준비, `ticket prepare`는
 위임용 준비 — 묶음 기록이 있는 티켓의 라운드는 고정 예산이 지배하므로 위임 준비만 연다),
 에이전트가 파일을 만들지 않는다.
 
-에이전트는 PM 홈 티켓에 직접 쓰지 않는다. `pm_delegate.py ticket prepare --cluster`가 board에 멤버
+에이전트는 PM 홈 티켓에 직접 쓰지 않는다. `pm delegate ticket prepare --cluster`가 board에 멤버
 전부의 순번을 예약하고 slot run-dir(`.project_manager/.local/delegate-ticket-copies/` 아래) 하나에
 티켓마다 쓸 수 있는 라운드 파일 하나와 읽기 전용 입력(`spec.md`·`rounds/`)을 깐다. 에이전트는 자기
 자리만 채우고 `ticket collect`가 board 라운드 파일을 원자 교체한 뒤 run-dir을 지운다(돌려받기 = run 닫힘).
@@ -164,18 +164,16 @@ developer/fix는 검증 방법이 `command:` 면 라운드 `## 회귀`에 그 �
 prepare/collect가 허용되며 이 로컬 authoring 경로는 board-git sync를 0회 수행한다.
 developer/code-reviewer draft 실행과 blocked/done 전 역할은 예약 전에 거부되고, promote/claim 통과 조건은
 그대로다. 라운드 디렉터리는 고정 위치라 티켓 상태 이동을 따라가지 않는다. 실 위임에서는
-`/pm-dev-delegate`가 prepare/collect를 감싼다. **종결은 한 커맨드다** — `ticket_finish.py --cluster`가
+`/pm-dev-delegate`가 prepare/collect를 감싼다. **종결은 한 커맨드다** — `pm finish --cluster`가
 기계/PM-owned terminal 확인 생성과 리뷰 집계 티켓 처분·티켓별 완료 기록·커밋·재배치·머지·board 기록을 고정 순서로 실행하고,
 막는 조건은 첫 부작용 앞 선검사가 전건 보고하며, 실패 지점에서 멈추고 재실행이 곧 재개다. 실행 인자·실패 복구는 카드가 단일 진실이고 여기서는 규율만
 소유한다.
 
 `ticket done`·`cluster closed`는 서로 다른 상태이고, 종결은 슬롯을 반납하지 않는다. 모든 멤버만 이미 done이고
-묶음 기록이 open인 과거 반쪽 상태는 정상 종결을 재실행하거나 수동으로 status를 편집하지 않는다.
-`/pm-cluster-finish` 카드의 all-done recovery가 요구하는 명시 제품 slot·멤버별 commit·legacy 멤버의 기준 커밋·
-exact 사용자 승인값을 검증해 `closure.mode=reconciled`로만 닫는다. dirty slot은 보고·보존한다.
+묶음 기록이 open인 반쪽 상태는 수동으로 status를 편집하지 않고, 보고해 사용자 판단을 받는다.
 
-티어는 다음 순서의 첫 매치로 PM이 확정해 `board.py tier <T-NNNN> pm-direct|normal|hard`로 기록한다.
-`board.py tier-signals`의 h1(도구 모듈 2+)·h2(공용 코드)·docs-only는 보조 신호일 뿐 확정이 아니다.
+티어는 다음 순서의 첫 매치로 PM이 확정해 `pm board tier <T-NNNN> pm-direct|normal|hard`로 기록한다.
+`pm board tier-signals` 의 docs-only 는 보조 신호일 뿐 확정이 아니다.
 
 1. **PM-direct** — touches 실제 파일 2개 이하, 동작 무변경 또는 red→green 테스트 확정, hard 신호 0,
    완료 전 범위 테스트의 네 조건을 모두 만족. 티켓은 발행하되 위임 라운드를 열지 않고 PM이
@@ -269,9 +267,9 @@ PM은 *어떻게*를 자율 결정하고, 사용자는 *무엇을·얼마의 비
 
 슬롯 대여 기록에 행이 하나도 없는 홈은 **아직 작업 폴더가 없는 것**이라 귀속 조작이 fail-loud 한다. `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 먼저 만든다(순서: 작업 폴더 생성 → 부트스트랩).
 
-`local.conf session=`/`prefix=` 대체 동작은 폐지되었다 — 진실은 슬롯 대여 기록과 areas 레지스트리다. 기존 채택자는 conf 에서 두 키를 제거하고 `board init` 재실행으로 이 clone 의 repo 행 등록을 갱신한다. 귀속 쓰기(new·claim·migrate-identity·unclaim --takeover·정상 종결 `ticket_finish.py`)는 `--task <task>`를 요구하고 없으면 첫 쓰기 전에 **fail-loud**한다. init 의 owner 칸은 `--owner`, 다음 `--task`, 둘 다 없으면 빈 칸이다(환경변수·단일 대여에서 유도하지 않는다). 소유 대조(complete·block·unblock·unclaim·discard·reid)는 `--task` 또는 단일-lease 유도 세션으로 한다. 조회 whoami/status는 `(비바인딩)`을 표시한다. 동적 세션 목록은 [`pm_state.md`](pm_state.md) §"세션 식별 (현재까지 사용된 이름)"에 있고 `/pm-handoff`가 갱신한다.
+`local.conf session=`/`prefix=` 대체 동작은 폐지되었다 — 진실은 슬롯 대여 기록과 areas 레지스트리다. 기존 채택자는 conf 에서 두 키를 제거하고 `board init` 재실행으로 이 clone 의 repo 행 등록을 갱신한다. 귀속 쓰기(new·claim·unclaim --takeover·정상 종결 `pm finish`)는 `--task <task>`를 요구하고 없으면 첫 쓰기 전에 **fail-loud**한다. init 의 owner 칸은 `--owner`, 다음 `--task`, 둘 다 없으면 빈 칸이다(환경변수·단일 대여에서 유도하지 않는다). 소유 대조(complete·block·unblock·unclaim·discard·reid)는 `--task` 또는 단일-lease 유도 세션으로 한다. 조회 whoami/status는 `(비바인딩)`을 표시한다. 동적 세션 목록은 [`pm_state.md`](pm_state.md) §"세션 식별 (현재까지 사용된 이름)"에 있고 `/pm-handoff`가 갱신한다.
 
-**`list` 스코핑:** `board.py list`의 `--task`/`--mine`/`--all`은 조회 필터다(`--repo`/`--slot`은 받지 않는다). 실행 명령(claim·new·cluster new·regression·live-test)의 `--repo`/`--slot`은 task가 보유한 폴더를 고르는 위치 인자이고 `--task`와 함께일 때만 받는다. 미해소 귀속 조작은 fail-loud하고 조회는 `(비바인딩)`으로 계속된다.
+**`list` 스코핑:** `pm board list`의 `--task`/`--mine`/`--all`은 조회 필터다(`--repo`/`--slot`은 받지 않는다). 실행 명령(claim·new·cluster new·regression·live-test)의 `--repo`/`--slot`은 task가 보유한 폴더를 고르는 위치 인자이고 `--task`와 함께일 때만 받는다. 미해소 귀속 조작은 fail-loud하고 조회는 `(비바인딩)`으로 계속된다.
 
 areas.md에 repo를 정확히 1개 등록한 홈은 `--prefix` 없이도 그 repo의 `T-<prefix>-NNN`로 새 ticket을 발행한다. 기존 `T-NNNN`과 혼합되어도 disjoint라 충돌하지 않는다. repo 2개 이상 홈은 `--prefix` 또는 task prefix(`pm-config task prefix`)가 없으면 `new`가 fail-loud한다.
 
@@ -290,8 +288,8 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 배타적 한 카테고리는 prefix(짧은 소문자), 교차 속성은 tag를 쓴다.
 
 **운영 수칙:**
-- 신설 전 `board.py prefix list`로 현황·개수·번호범위를 확인하고 유사 카테고리를 재사용한다. prefix는 짧은 소문자(`[a-z0-9_]`, 첫 글자 영숫자), 예약어 `none` 금지.
-- 난립·번호 재시작은 `board.py prefix rename/strip/merge/delete`로 정리한다. **반드시 `--dry-run` 먼저** N ID·M refs·K 파일 규모를 preview하고 홈 git clean 상태에서 실행한다(board-git이 백업 rev 자동 기록). 물리삭제 없이 relabel한다.
+- 신설 전 `pm board prefix list`로 현황·개수·번호범위를 확인하고 유사 카테고리를 재사용한다. prefix는 짧은 소문자(`[a-z0-9_]`, 첫 글자 영숫자), 예약어 `none` 금지.
+- 난립·번호 재시작은 `pm board prefix rename/strip/merge/delete`로 정리한다. **반드시 `--dry-run` 먼저** N ID·M refs·K 파일 규모를 preview하고 홈 git clean 상태에서 실행한다(board-git이 백업 rev 자동 기록). 물리삭제 없이 relabel한다.
   - `rename <A|none> <B|none>`: 개명, `none`→A, A→`none`; 무충돌이면 번호 유지.
   - `strip <A>`: `rename A none` 별칭.
   - `merge <A> [B...] --into <T|none>`: created 순 통합. 기본 append는 대상 max 뒤이며 기존 번호 불변; `--reorder-chronological`은 전체 재번호하는 opt-in 고위험.
@@ -299,9 +297,9 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 **어댑터 마이그 절차(사용자 주도, 순서):**
 1. `/pm-update`로 prefix 도구를 받아 반영.
-2. `board.py prefix list`.
-3. `board.py prefix merge/rename ... --dry-run`.
-4. 홈 git clean 확인 후 실행(board-git 자동 백업). 예: finance_dev `board.py prefix merge finance --into none` → `T-finance-*`를 created 순 무prefix로 합친다.
+2. `pm board prefix list`.
+3. `pm board prefix merge|rename ... --dry-run`.
+4. 홈 git clean 확인 후 실행(board-git 자동 백업). 예: finance_dev `pm board prefix merge finance --into none` → `T-finance-*`를 created 순 무prefix로 합친다.
 
 ## 운영 레퍼런스
 
@@ -310,7 +308,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 ## 라이브 외부 행위 안전 가드
 
 - **무티켓 작업 착수 전 사용자 확인.** ticket 없이 코드/문서를 바로 고치는 건 금지가 아니라 착수 전 확인이 규율. raw-file을 `open/`에 직접 두거나 미충전 stub을 만들어 공유 board를 오염시키지 않는다.
-- **파일 삭제는 사용자가 직접 한다. 예외는 프레임워크 임시 폴더다.** 임시 산출은 그 일을 하는 저장소의 `.project_manager/.local/tmp/` 아래에 둔다(PM 홈에서 하는 일은 홈의 것, 슬롯에서 도는 위임은 그 슬롯의 것). 다 쓴 임시 산출은 `.project_manager/bin/pm clean-tmp <경로>…`로 지운다(PM 홈에서 실행하고, 슬롯에서 도는 에이전트는 홈의 실행 파일을 절대경로로 부른다). 이 명령은 홈과 그 슬롯의 임시 폴더 아래만 지우며, 밖의 경로·링크를 거치는 경로·임시 폴더 자체가 하나라도 섞이면 아무것도 지우지 않는다. 임시 산출이 생기는 일을 위임할 때는 이 자리와 명령을 지시에 적는다. 그 밖의 삭제는 `rm`을 실행하지 않고 삭제 사유와 복붙용 커맨드를 사용자에게 준다. 읽기/빌드/테스트 명령은 직접 실행 가능하며 `git rm`(가역 코드 편집)은 예외다. 권한 가드는 claude `.claude/settings.json`, opencode `opencode.jsonc`+agent에서 `rm *`을, codex `.codex/rules/default.rules`에서 `rm`을 막는다.
+- **파일 삭제는 사용자가 직접 한다. 예외는 프레임워크 임시 폴더다.** 임시 산출은 그 일을 하는 저장소의 `.project_manager/.local/tmp/` 아래에 둔다(PM 홈에서 하는 일은 홈의 것, 슬롯에서 도는 위임은 그 슬롯의 것). 다 쓴 임시 산출은 `pm clean-tmp <경로>…`로 지운다(PM 홈에서 실행하고, 슬롯에서 도는 에이전트는 `--home <홈>` 을 준다). 이 명령은 홈과 그 슬롯의 임시 폴더 아래만 지우며, 밖의 경로·링크를 거치는 경로·임시 폴더 자체가 하나라도 섞이면 아무것도 지우지 않는다. 임시 산출이 생기는 일을 위임할 때는 이 자리와 명령을 지시에 적는다. 그 밖의 삭제는 `rm`을 실행하지 않고 삭제 사유와 복붙용 커맨드를 사용자에게 준다. 읽기/빌드/테스트 명령은 직접 실행 가능하며 `git rm`(가역 코드 편집)은 예외다. 권한 가드는 claude `.claude/settings.json`, opencode `opencode.jsonc`+agent에서 `rm *`을, codex `.codex/rules/default.rules`에서 `rm`을 막는다.
 - 단위 테스트는 모두 mock이며 라이브 외부 API 호출은 통합 테스트 마커로만 둔다.
 - 네트워크 송신·배포·키 발급 가능한 ticket은 사용자 명시 승인 후 진행한다.
 - 새 외부 비가역 행위에는 테스트 중 거부·opt-in 환경변수 등 코드 안전 가드를 둔다.
@@ -323,8 +321,8 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
   - 범위는 풀 슬롯 worktree `work/<repo>_<N>`다. bare 미러 `.repos/<repo>.git`의 `core.hooksPath`를 공유하는 슬롯에서만 실행되며 PM 홈 clone의 `.git/hooks`에는 등록돼 있지 않다.
   - `git commit --no-verify`, merge commit(`pre-merge-commit` 소관), rebase/cherry-pick/revert sequencer는 비커버다. 우발 방지용이며 하드 백스톱은 pre-push다.
 - pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치 push를 차단한다. PM은 `PM_ALLOW_PROTECTED_PUSH=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 승인 후 증거 계약은 repo 구성에 따라 두 경로로 갈린다.
-  - **프레임워크 release 경로:** push SHA에 `board.py live-test record`로 기록한 릴리즈 라이브 green을 `live-test check`로 확인한다. `PM_SKIP_LIVE_TEST=1`은 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
-  - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `board.py regression check --cwd <슬롯>`, 실패면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
+  - **프레임워크 release 경로:** push SHA에 `pm board live-test record`로 기록한 릴리즈 라이브 green을 `live-test check`로 확인한다. `PM_SKIP_LIVE_TEST=1`은 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
+  - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `pm board regression check --cwd <슬롯>`, 실패면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
   - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 그 슬롯의 검증 방법 판정이 보호 push 증거가 된다. provenance를 복구하려면 `pm-config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
   - 보호목록의 라이브 브랜치는 bootstrap identity surface에 🚫 경고한다.
 - 훅은 `.repos/<repo>.git`의 client-side 가드뿐이며 회사 서버 ref·사용자 clone은 바꾸지 않는다.
@@ -333,9 +331,9 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 릴리즈 commit은 release 브랜치에서 하고 `main`은 merge로 받는다. 보호 브랜치에서 직접 commit하지 않는다. merge commit은 pre-commit 훅 비커버이며 push의 pre-push live-test가 막는다.
 
-1. **`board.py live-test record`** — 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 push 대상 rev에 기록. 손기록하지 않으며 보호훅이 소비한다.
+1. **`pm board live-test record`** — 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 push 대상 rev에 기록. 손기록하지 않으며 보호훅이 소비한다.
 2. **CHANGELOG 절 확정** — 루트 `CHANGELOG.md`의 `[Unreleased]`를 `## [X.Y.Z] - YYYY-MM-DD`로 확정. 채택자 관점 Added/Changed/Fixed 3~8줄, ticket 번호·내부 세션 용어 금지. 위에 새 빈 `[Unreleased]` 추가.
-   재료는 손으로 모으지 않는다 — `python3 .project_manager/tools/pm_delegate.py changelog material --since <직전 태그>` 가 그 태그 이후 완료된 티켓의 목표·결정·완료 조건을 티켓당 블록(분류 후보·채택자 영향 인용·근거 절)으로 낸다. **분류 확정과 문안은 PM이 쓴다**(도구는 판단하지 않는다).
+   재료는 손으로 모으지 않는다 — `pm delegate changelog material --since <직전 태그>` 가 그 태그 이후 완료된 티켓의 목표·결정·완료 조건을 티켓당 블록(분류 후보·채택자 영향 인용·근거 절)으로 낸다. **분류 확정과 문안은 PM이 쓴다**(도구는 판단하지 않는다).
 3. **main push** — 사용자 승인 + `PM_ALLOW_PROTECTED_PUSH=1`; 훅이 `live-test check` green을 요구.
 4. **annotated tag `vX.Y.Z`** push.
 5. **GitHub Release 생성 (필수 · 태그만으론 릴리즈 아님)** — `gh release create vX.Y.Z --notes-file <CHANGELOG 해당 절 추출> --verify-tag`. tag push와 별개이며 Release 객체 없이는 미완료다. gh 미인증이면 생략하지 말고 사용자에게 넘기며 "릴리즈 미완료"로 명시.
@@ -352,7 +350,7 @@ CLI가 차수·인계 본문·남은작업을 이미 dump하므로 손 추출하
 
 ## 핸드오프 절차 (7단계)
 
-`/pm-handoff` skill(backbone `pm_handoff.py`)을 사용하고 dry-run을 권장한다(`--dry-run`). task 경로의 사용자 진입은 `/pm-handoff`(무인자)이며 PM 이 부트스트랩 확인 정체성으로 `pm_handoff.py --task <task> --user-ack <task>`을 채워 부른다 — backbone 이 차수·기본 요약·보유 작업공간을 해소한다. 다음 트리거는 `/pm-bootstrap --task <task>`이다.
+`/pm-handoff` skill(backbone `pm handoff`)을 사용하고 dry-run을 권장한다(`--dry-run`). task 경로의 사용자 진입은 `/pm-handoff`(무인자)이며 PM 이 부트스트랩 확인 정체성으로 `pm handoff --task <task> --user-ack <task>`을 채워 부른다 — backbone 이 차수·기본 요약·보유 작업공간을 해소한다. 다음 트리거는 `/pm-bootstrap --task <task>`이다.
 
 자동 처리:
 0. dirty-tree 통과 조건 — PM 홈 + 활성 worktree 전수의 커밋 안 한 변경(gitignored 제외)을 어떤 파일 mutation 보다 앞에서 판정. 남은 변경이 있으면 rc 1 차단 + 목록 열거이며 정상 해소는 세션 산출 선-커밋이다. 핸드오프가 다룰 슬롯의 남은 변경은 PM 이 사용자에게 "커밋할까요? 강제 핸드오프할까요?" 를 묻는다 — 커밋 뒤 재실행, 또는 사용자가 고른 `--force-handoff`(커밋 없이 기록만·그 슬롯은 반납하지 않음·기록에 "커밋 안 한 변경 있음, 슬롯 유지"). PM 홈의 남은 변경만 불가피 시 `--ack-dirty "<사유>"`(사유는 handoff entry 에 기록). `--auto-trigger`는 사용자 명시 핸드오프 호출부의 호환 신호로 차단 대신 loud 경고+사유 자동 기록을 쓰지만, 독자 트리거나 승인이 아니며 `--user-ack`를 우회하지 않는다. 커밋 0 트리는 untracked 만으로 판정, 비-git 트리는 비차단 경고.
@@ -378,7 +376,7 @@ PM 수동 작업:
 
 ## 다음 PM 세션 부트스트랩 프롬프트
 
-[`pm_playbook.md`](pm_playbook.md) §"다음 PM 세션 부트스트랩 프롬프트 (템플릿)"을 `/pm-handoff`(backbone `pm_handoff.py`)가 자동 추출해 stdout 출력한다.
+[`pm_playbook.md`](pm_playbook.md) §"다음 PM 세션 부트스트랩 프롬프트 (템플릿)"을 `/pm-handoff`(backbone `pm handoff`)가 자동 추출해 stdout 출력한다.
 
 ## 참고
 

@@ -21,7 +21,7 @@ claude_code LLM 세션이 `CLAUDE.md` 를 진입으로 PM 을 구동한다 — o
 ### 위임 기제 = `Agent` 툴 `subagent_type`
 
 PM(메인 세션)이 `Agent` 툴을 `subagent_type=developer|architect|code-reviewer|researcher` 로
-호출하면 `.claude/agents/*.md` 정의가 별도 자식 세션에서 구동된다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm_delegate.py` cross 다. 표준 위임 프롬프트는
+호출하면 `.claude/agents/*.md` 정의가 별도 자식 세션에서 구동된다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. 표준 위임 프롬프트는
 `/pm-dev-delegate` skill. (위임 *개념*·generate≠evaluate 는 루트 README 사용법·특징 절.)
 
 ## 채택 (pm_import — 정규 경로)
@@ -35,8 +35,7 @@ manager 루트의 `pm-import.sh`(`/.cmd`) 파사드로 한다 (`--harness`를 �
 <manager>/pm-import.sh --new <dest> --dry-run   # 같은 어댑터 적용 계획만 — 파일 미변경 (권장)
 ```
 
-(Windows 는 `pm-import.cmd`. `--from` 은 manager 루트 auto-default.) 파사드 없이 푸는 수동
-longhand·placeholder 표는 루트 [`docs/manual-import.md`](../../docs/manual-import.md)·[`docs/placeholders.md`](../../docs/placeholders.md).
+(Windows 는 `pm-import.cmd`.) placeholder 표는 루트 [`docs/placeholders.md`](../../docs/placeholders.md).
 
 ### trust 확인 (미승인 시)
 
@@ -54,7 +53,7 @@ Claude Code의 native auto-compaction을 켠 채 사용한다. 메인 PM 세션�
 도구 실행, compaction을 거부하지 않는다. 압축 기록은 압축 이벤트가 아니라 같은 훅이 맡는다(압축
 이벤트 입력으로는 주 세션 압축과 서브에이전트 압축을 가를 수 없다). 압축 뒤 첫
 `PreToolUse`/`UserPromptSubmit`이 주 대화 기록 끝부분에서 새 압축 경계 항목(경계의 `uuid`)을 보고,
-경계마다 한 번 breadcrumb와 checkpoint 빈 양식을 남기고 엔진 `pm_log.py snapshot`의 최종 텍스트를 `additionalContext`로
+경계마다 한 번 breadcrumb와 checkpoint 빈 양식을 남기고 엔진 `pm log snapshot`의 최종 텍스트를 `additionalContext`로
 주입한다. 기록 대상 task 는 이 세션이 `/pm-bootstrap --task <task>` 으로 연 task 다. 판정하지 못하면
 엔진 사유 한 줄을 `systemMessage`로 보인다. 서브에이전트의 도구 호출(훅 입력 `agent_id`)은 어떤
 상태도 바꾸지 않고 native compaction으로 독립 정리된다. 훅은 대화 기록을 끝에서부터 읽으므로(끝 약
@@ -76,7 +75,7 @@ python3 .project_manager/tools/pm_update.py --from . --all-targets --dry-run
 python3 .project_manager/tools/pm_update.py --from . --target claude_code --dry-run
 
 # 타깃 내부에서 (self-location)
-cd templates/claude_code && python3 .project_manager/tools/pm_update.py --from ../../ --dry-run
+cd templates/claude_code && pm update --from ../../ --dry-run
 ```
 
 ## 참고

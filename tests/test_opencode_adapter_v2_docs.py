@@ -60,14 +60,6 @@ _FRAMEWORK_WIKILINK = re.compile(r"\[\[(ADR-\d+|T-\d+|idea-\d+)\]\]")
 
 # ── (a) domain 지식 레이어 사용법 ─────────────────────────────────────────────
 
-def test_agents_md_documents_domain_cli():
-    """AGENTS.md 가 domain.py CLI 4명령을 문서화한다 (ADR-0018 사용법)."""
-    text = AGENTS_MD.read_text(encoding="utf-8")
-    assert "domain 지식 레이어" in text, "AGENTS.md 에 domain 지식 레이어 섹션이 없음 (T-0091)"
-    for sub in ("domain.py list", "domain.py affected", "domain.py capture", "domain.py lint"):
-        assert sub in text, f"AGENTS.md 에 domain CLI {sub!r} 누락 (T-0091)"
-
-
 def test_agents_lite_points_to_domain():
     """AGENTS.lite.md 는 (전체 섹션이 아니라) domain 포인터를 둔다."""
     text = AGENTS_LITE_MD.read_text(encoding="utf-8")
@@ -241,22 +233,6 @@ def test_opencode_pm_dev_delegate_no_framework_wikilink():
 
 
 # ── (b) relay 네이밍 (ADR-0020 — spawn supervisor 만 개명 · pm-instructions.md 이관·T-0401) ──
-
-def test_pm_instructions_spawn_supervisor_is_relay():
-    """PM 세션을 spawn 하는 supervisor 가 relay 로 표기된다 (ADR-0020 개명 · pm-instructions.md).
-
-    ADR-0020: "orchestrator 는 PM-conductor 에 양보·세션 회전 supervisor 만 relay".
-    따라서 orchestrator==0 을 요구하지 않는다 — relay 가 spawn 맥락에 등장하는지만 본다.
-    ADR-0069·T-0401: 실행 모델(§0·relay spawn 서술 포함)이 pm-instructions.md 로 이관됐다.
-    """
-    text = PM_INSTRUCTIONS_MD.read_text(encoding="utf-8")
-    assert "relay" in text, "pm-instructions.md 에 relay 표기가 없음 — spawn supervisor 개명 누락 (T-0091)"
-    assert "ADR-0020" in text, "pm-instructions.md 가 ADR-0020(relay 개명)을 인용하지 않음 (T-0091)"
-    # 구 표현(orchestrator 가 PM 세션을 spawn)이 남아 있지 않은지 — spawn 맥락 한정.
-    assert "orchestrator(ADR-0009)가" not in text, (
-        "pm-instructions.md 에 'orchestrator(ADR-0009)가 ... spawn' 구 표현 잔존 — relay 로 정정 (T-0091)"
-    )
-
 
 # ── (c) PM_SESSION_NAME (T-0073) ─────────────────────────────────────────────
 

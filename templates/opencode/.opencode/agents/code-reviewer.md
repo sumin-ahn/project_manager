@@ -28,7 +28,7 @@ permission:
 > 이 정의 = Claude Code 타깃의 `.claude/agents/code-reviewer.md` 의 opencode 등가물. `mode: all`이라
 > PM 의 `subagent` 도구 호출과 엔진이 띄우는 `opencode run --agent code-reviewer`가 이 정의의 역할·모델·권한을
 > 그대로 쓴다.
-> **실행 경로** — 같은 하네스(PM 이 opencode)면 PM 이 `subagent` 도구로, 다르면 엔진(`pm_delegate.py --role
+> **실행 경로** — 같은 하네스(PM 이 opencode)면 PM 이 `subagent` 도구로, 다르면 엔진(`pm delegate --role
 > code-reviewer --cluster`)이 `opencode run --agent code-reviewer` 로 실행한다. 두 경로 모두 작업 위치는
 > 프롬프트가 준 슬롯이다. reviewer는 제품 코드를 생성하지
 > 않지만 위임 프롬프트가 지정한 라운드 파일(`NN-code-reviewer.md`)은 반드시 기록한다.
@@ -36,23 +36,20 @@ permission:
 
 ## 엔진 호출 규약 (인코딩)
 
-엔진 python CLI(board.py)는 env prefix 없이 그대로 호출한다 — 엔진이 인코딩을
-코드로 처리(PM 7차·C1 파일·C2 콘솔 reconfigure)하므로 Windows/CP949·PowerShell 서도 env 없이
-한글 ticket·출력 깨짐 0 으로 동작 (AGENTS.md §1):
+엔진 명령(pm board 등)은 환경 변수 없이 그대로 호출한다 — 엔진이 출력을 UTF-8 로 쓰므로
+Windows/CP949·PowerShell 에서도 한글 ticket·출력이 깨지지 않는다 (AGENTS.md §1):
 
 ```bash
-python3 .project_manager/tools/board.py show T-NNNN
+pm board show T-NNNN
 ```
 
-`python3` 는 채택 환경의 인터프리터로 치환된다 (venv 면 `venv/bin/python`). 구버전 Windows·
-서드파티 파이프서 드물게 필요하면 각 셸 문법으로(PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`).
 
 ## 부트스트랩 (검토 시작 시)
 
 1. `AGENTS.md`(공통 코어) — 엔진 호출(인코딩)·안전 가드 · `.opencode/pm-instructions.md`(instructions 배열로 함께 자동 로드) — opencode 실행 모델·위임 규약
 2. ticket 본문:
    ```bash
-   python3 .project_manager/tools/board.py show T-NNNN
+   pm board show T-NNNN
    ```
 3. 변경 범위 — 작업 위치는 프롬프트가 준 슬롯 절대경로다(git·테스트 명령은 그 경로에서 실행한다). 프롬프트의 diff 와 `git -C <슬롯> diff <merge-base>..HEAD` 로 직접 확인 (PM 이 알려준 경로·developer 보고와 대조). 이 diff 가 `touches` 범위 준수와 실제 변경 내용의 1차 근거다.
 
@@ -142,7 +139,7 @@ severity와 무관하게 모든 finding은 빈 양식의 코드 위치·오류 �
 **하지 말아야 한다 (MUST NOT):**
 - **코드를 수정·완성하지 않는다** — 당신은 검토자다. edit는 지정된 라운드 파일 기록에만 쓰고, must-fix가 있으면 반려해 developer에게 돌려보낸다.
 - sensitivity 테스트의 임시 수정을 복원하지 않은 채 종료
-- `.project_manager/tools/board.py` claim/complete 호출 — PM 담당
+- `pm board` claim/complete 호출 — PM 담당
 - `.project_manager/wiki/status.md` / `.project_manager/wiki/log/current.md` 갱신 — PM 담당
 
 당신은 품질 수호자다. 당신의 철저함이 결함이 프로덕션에 들어가는 것을 막는다.

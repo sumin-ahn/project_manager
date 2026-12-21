@@ -29,8 +29,6 @@ const V110_TABLE_TEXT: &str = include_str!("bridge_v110_sha256.tsv");
 /// 경로 꼴의 머리와 꼬리.
 const TOOLS_PATH_HEAD: &str = ".project_manager/tools/";
 const PY_SUFFIX: &str = ".py";
-/// 바꾼 경로 꼴의 실행 파일 자리.
-const BIN_PM: &str = ".project_manager/bin/pm";
 /// 맨 이름 꼴을 바꾼 머리.
 const BARE_PM: &str = "pm";
 /// 경로 꼴 앞의 해석기(긴 것 먼저 본다. `py -3.<수>` 는 따로 본다).
@@ -244,7 +242,7 @@ fn rewrite_path_form(map: &CommandMap, line: &str) -> String {
             _ => at,
         };
         out.push_str(&line[cursor..start]);
-        out.push_str(&format!("{BIN_PM} {new}"));
+        out.push_str(&format!("{BARE_PM} {new}"));
         cursor = end;
         search = end;
     }
@@ -808,10 +806,10 @@ mod tests {
     fn path_form_with_interpreters() {
         for interpreter in ["python3 ", "python ", "py ", "py -3 ", "py -3.12 ", ""] {
             let text = format!("{interpreter}.project_manager/tools/board.py list --status open");
-            assert_eq!(line(&text), (".project_manager/bin/pm board list --status open".to_string(), false), "{text}");
+            assert_eq!(line(&text), ("pm board list --status open".to_string(), false), "{text}");
         }
-        assert_eq!(line("Python backbone은 `python3 .project_manager/tools/pm_bootstrap.py`다."), ("Python backbone은 `.project_manager/bin/pm bootstrap`다.".to_string(), false));
-        assert_eq!(line("  python3 .project_manager/tools/contradiction_lint.py x"), ("  .project_manager/bin/pm adr contradiction-lint x".to_string(), false));
+        assert_eq!(line("Python backbone은 `python3 .project_manager/tools/pm_bootstrap.py`다."), ("Python backbone은 `pm bootstrap`다.".to_string(), false));
+        assert_eq!(line("  python3 .project_manager/tools/contradiction_lint.py x"), ("  pm adr contradiction-lint x".to_string(), false));
         // 앞 글자가 경로 글자면 바꾸지 않고 알린다.
         assert_eq!(line("./.project_manager/tools/board.py list"), ("./.project_manager/tools/board.py list".to_string(), true));
         // 모르는 도구는 그대로 두고 알린다.
@@ -850,10 +848,10 @@ mod tests {
             assert_eq!(line(text), (text.to_string(), true), "{text}");
         }
         // 하위 명령이 다르면 같은 옵션도 바꾼다(`pm config update --from` 은 있다).
-        assert_eq!(line("python3 .project_manager/tools/pm_config.py update --from x"), (".project_manager/bin/pm config update --from x".to_string(), false));
-        assert_eq!(line("python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run"), (".project_manager/bin/pm update --from <upstream> --dry-run".to_string(), false));
+        assert_eq!(line("python3 .project_manager/tools/pm_config.py update --from x"), ("pm config update --from x".to_string(), false));
+        assert_eq!(line("python3 .project_manager/tools/pm_update.py --from <upstream> --dry-run"), ("pm update --from <upstream> --dry-run".to_string(), false));
         // 명령 범위는 주석·셸 구분 앞까지다.
-        assert_eq!(line("python3 .project_manager/tools/pm_log.py tail  # migrate 는 없다"), (".project_manager/bin/pm log tail  # migrate 는 없다".to_string(), false));
+        assert_eq!(line("python3 .project_manager/tools/pm_log.py tail  # migrate 는 없다"), ("pm log tail  # migrate 는 없다".to_string(), false));
     }
 
     /// `exact` 넷은 JSON 글 토큰을 따옴표째 바꾸고 표지가 남지 않는다.
@@ -875,7 +873,7 @@ mod tests {
     /// 사용자 줄은 그대로이고 알리지 않는다.
     #[test]
     fn user_lines_untouched() {
-        for text in ["python3 manage.py runserver", "my-board.py x", "python3 -m pytest tests/ -q", "board.pyc x", "`.project_manager/bin/pm board list`"] {
+        for text in ["python3 manage.py runserver", "my-board.py x", "python3 -m pytest tests/ -q", "board.pyc x", "`pm board list`"] {
             assert_eq!(line(text), (text.to_string(), false), "{text}");
         }
     }
@@ -885,7 +883,7 @@ mod tests {
     fn text_keeps_line_endings_and_is_idempotent() {
         let text = "a\r\npython3 .project_manager/tools/board.py list\r\nPYTHONUTF8=1 x\nboard.py show T-1";
         let once = rewrite_text(text);
-        assert_eq!(once.text, "a\r\n.project_manager/bin/pm board list\r\nPYTHONUTF8=1 x\npm board show T-1");
+        assert_eq!(once.text, "a\r\npm board list\r\nPYTHONUTF8=1 x\npm board show T-1");
         assert_eq!((once.changed, once.notices.clone()), (2, vec![3]));
         let twice = rewrite_text(&once.text);
         assert_eq!((twice.text.as_str(), twice.changed, twice.notices), (once.text.as_str(), 0, vec![3]));
@@ -918,7 +916,7 @@ mod tests {
         ] {
             assert_eq!(line(text), (text.to_string(), true), "{text}");
         }
-        assert_eq!(line("Bash(python3 .project_manager/tools/board.py *)"), ("Bash(.project_manager/bin/pm board *)".to_string(), false));
+        assert_eq!(line("Bash(python3 .project_manager/tools/board.py *)"), ("Bash(pm board *)".to_string(), false));
         // 환경 변수 대입은 해석기가 아니라 바꾸고, 대응표 표지(`PYTHONUTF8`)로 알린다.
         assert_eq!(line("PYTHONUTF8=1 board.py list"), ("PYTHONUTF8=1 pm board list".to_string(), true));
         assert_eq!(line("uv run -q board.py list"), ("uv run -q pm board list".to_string(), false));

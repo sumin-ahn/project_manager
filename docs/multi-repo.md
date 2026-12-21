@@ -25,5 +25,5 @@
 
 슬롯 대여는 `pm-config alloc <repo> --task <task>`, 반납은 `pm-config release <slot>`(`--force` 는 강제
 반납)이다. 부트스트랩·핸드오프는 슬롯을 빌리거나 반납하지 않는다. 슬롯에 새 브랜치는
-`pm-config task branch`, 있는 브랜치로 전환은 `worktree_pool.py switch` 다. 저장소가 1개여도 작업
+`pm-config task branch`, 있는 브랜치로 전환은 `pm worktree switch` 다. 저장소가 1개여도 작업
 폴더는 이 파사드(`worktree add`·`alloc`)로 만든다.

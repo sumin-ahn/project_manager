@@ -68,7 +68,7 @@ TREE_DIRS = (relay.MARKER_DIR.name, "principle-recall")
 
 LEVEL_TOKENS = (0, 138_999, 139_000, 140_000, 153_999, 159_999, 140_000, 120_000, 140_000, 200_000, 0)
 RECALL_PROBES = (("shell", "git status"), ("shell", "git commit -m x"), ("shell", "git push --force-with-lease"),
-                 ("shell", "python3 .project_manager/tools/board.py new X"), ("shell", "git reset --hard HEAD"),
+                 ("shell", "pm board new X"), ("shell", "git reset --hard HEAD"),
                  ("edit", "tests/test_x.py"), ("edit", "src/a.py"), ("edit", "README.md"), ("edit", ".claude/settings.json"),
                  ("delegate", "architect"), ("delegate", "general-purpose"), ("prompt", "안녕"), ("prompt", "codex 하네스로 위임해"))
 

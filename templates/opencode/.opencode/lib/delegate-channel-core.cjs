@@ -7,8 +7,7 @@ const childProcess = require("node:child_process");
 const { createWarningChannel } = require("./warning-channel-core.cjs");
 
 // The engine root comes from this file's own location: hooks always install at
-// `<root>/.opencode/lib/*.cjs` (pm_import fixes that depth), the same rule as the
-// Python tools' `Path(__file__).resolve().parents[2]`.  Walking ancestors picks the
+// `<root>/.opencode/lib/*.cjs` (`pm import` fixes that depth).  Walking ancestors picks the
 // outer project inside nested trees.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 

@@ -33,7 +33,7 @@
 
 ## 참고
 
-- backbone: `.project_manager/tools/worktree_pool.py`(`dev`/`sync`/`_resync_submodules_selective`/
+- backbone: `pm worktree`(`dev`/`sync`/`_resync_submodules_selective`/
   `slot_git_status`/`status`/`rebase`/`create_task_branch`/`refresh`/`create_slot(readonly=)`/
   `record_git_snapshot`/`switch`).
 - 라이브 하네스 테스트 = (실 LLM 시나리오 → 실 git 단언).

@@ -1,7 +1,7 @@
 //! 출하 하네스 설정의 삭제 거부 규칙과 임시 폴더 지우기 허용·안내(T-1164 불변식 5, DoD 1·3).
 //!
-//! 세 하네스의 출하 `rm` 거부는 그대로이고, Claude Code 출하 설정에는 `pm clean-tmp` 허용 한 줄만 더해졌으며 `rm` 을 여는 허용 줄이
-//! 없다. 출하 원칙 문서 셋은 지우는 명령을 말한다. 저장소의 `templates/` 를 읽는다. 이 첫 시험은 Python 판에 대응 시험이 없다(새 동작).
+//! 세 하네스의 출하 `rm` 거부는 그대로이고, Claude Code 출하 설정의 허용은 `pm *` 한 줄이 PM 명령을 덮으며 `rm`·Python
+//! 을 여는 허용 줄이 없다. 출하 원칙 문서 셋은 지우는 명령을 말한다. 저장소의 `templates/` 를 읽는다. 이 첫 시험은 Python 판에 대응 시험이 없다(새 동작).
 //! 뒤의 OpenCode 출하 설정 시험은 Python 시험을 옮긴 것이다(T-1160 R9-04).
 
 use pm_core::jsonc::{mask_jsonc_comments, strip_jsonc_trailing_commas};
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 const CLAUDE_DENY: [&str; 5] =
     ["Bash(rm *)", "Bash(git push --force *)", "Bash(git push -f *)", "Bash(git reset --hard *)", "Bash(git clean -f *)"];
-const CLEAN_TMP_ALLOW: &str = "Bash(.project_manager/bin/pm clean-tmp *)";
+const PM_ALLOW: &str = "Bash(pm *)";
 const OPENCODE_CARDS: [&str; 6] = ["architect", "code-reviewer", "developer-hard", "developer", "pm", "researcher"];
 
 fn templates() -> PathBuf {
@@ -32,13 +32,13 @@ fn strings(value: Option<&JValue>) -> Vec<String> {
 
 #[test]
 fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
-    // Claude Code: deny 5줄 그대로, allow 에 clean-tmp 줄 하나, `Bash(rm` 으로 시작하는 allow 없음.
+    // Claude Code: deny 5줄 그대로, allow 에 `pm` 줄 정확히 하나(clean-tmp 를 덮는다), `Bash(rm`·Python 도구로 시작하는 allow 없음.
     let claude = loads(&read(&["claude_code", ".claude", "settings.json"])).unwrap();
     let permissions = claude.get("permissions").unwrap();
     assert_eq!(strings(permissions.get("deny")), CLAUDE_DENY);
     let allow = strings(permissions.get("allow"));
-    assert_eq!(allow.iter().filter(|rule| *rule == CLEAN_TMP_ALLOW).count(), 1, "{allow:?}");
-    assert!(allow.iter().all(|rule| !rule.starts_with("Bash(rm")), "{allow:?}");
+    assert_eq!(allow.iter().filter(|rule| *rule == PM_ALLOW).count(), 1, "{allow:?}");
+    assert!(allow.iter().all(|rule| !["Bash(rm", "Bash(python", "Bash(py ", "Bash(pip"].iter().any(|head| rule.starts_with(head))), "{allow:?}");
 
     // Codex: `rm` 접두 규칙이 forbidden.
     let rules = read(&["codex", ".codex", "rules", "default.rules"]);
@@ -62,8 +62,89 @@ fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
     // 출하 원칙 문서 셋이 지우는 명령을 말한다.
     for target in ["claude_code", "codex", "opencode"] {
         let role = read(&[target, ".project_manager", "wiki", "pm_role.md"]);
-        assert!(role.contains("`.project_manager/bin/pm clean-tmp <경로>…`"), "{target}");
+        assert!(role.contains("`pm clean-tmp <경로>…`"), "{target}");
     }
+}
+
+/// Codex 규칙의 `prefix_rule(` 묶음마다 `match` 예시의 argv 가 `pattern` 앞부분과 맞고 `not_match` 는 맞지 않는다(Codex 는 예시가 맞지 않는
+/// 규칙 파일을 읽지 않는다). PM 명령 규칙은 `pm` 실행 파일 꼴이다.
+#[test]
+fn codex_rule_examples_match_their_patterns() {
+    let rules = read(&["codex", ".codex", "rules", "default.rules"]);
+    let mut checked = 0;
+    for block in rules.split("prefix_rule(").skip(1) {
+        let pattern = rule_cells(&bracket_list(block, "pattern"));
+        for example in rule_examples(block, "match") {
+            checked += 1;
+            assert!(rule_matches(&pattern, &example), "match 예시가 pattern 과 맞지 않는다: {example:?} / {pattern:?}");
+        }
+        for example in rule_examples(block, "not_match") {
+            assert!(!rule_matches(&pattern, &example), "not_match 예시가 pattern 과 맞는다: {example:?} / {pattern:?}");
+        }
+    }
+    assert!(checked >= 10, "match 예시가 너무 적다: {checked}");
+    assert!(rules.contains("\"pm\","), "PM 명령 규칙이 pm 실행 파일 꼴이 아니다");
+}
+
+/// 규칙 한 칸: 낱말 하나 또는 낱말 목록.
+type RuleCell = Vec<String>;
+
+/// `<이름> = [` 뒤에서 짝이 맞는 `]` 까지의 글(바깥 대괄호 제외).
+fn bracket_list(block: &str, name: &str) -> String {
+    let head = block.find(&format!("{name} = [")).unwrap_or_else(|| panic!("{name} 칸이 없다: {block}"));
+    let body = &block[head + name.len() + 4..];
+    let mut depth = 1;
+    for (at, ch) in body.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return body[..at].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("{name} 칸의 대괄호가 닫히지 않는다: {block}");
+}
+
+/// pattern 목록을 칸으로 나눈다(`"낱말"` 또는 `["가", "나"]`).
+fn rule_cells(list: &str) -> Vec<RuleCell> {
+    let mut cells = Vec::new();
+    let mut chars = list.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '[' => {
+                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                cells.push(quoted_words(&inner));
+            }
+            '"' => {
+                let word: String = chars.by_ref().take_while(|c| *c != '"').collect();
+                cells.push(vec![word]);
+            }
+            _ => {}
+        }
+    }
+    cells
+}
+
+fn quoted_words(text: &str) -> Vec<String> {
+    text.split('"').enumerate().filter(|(index, _)| index % 2 == 1).map(|(_, word)| word.to_string()).collect()
+}
+
+/// `match`·`not_match` 예시 문자열(공백으로 나눈 argv). 그 칸이 없으면 빈 목록.
+fn rule_examples(block: &str, name: &str) -> Vec<Vec<String>> {
+    let Some(head) = block.find(&format!("\n    {name} = [")) else { return Vec::new() };
+    quoted_words(&bracket_list(&block[head + 1..], name))
+        .iter()
+        .map(|example| example.split_whitespace().map(|word| word.trim_matches('\'').to_string()).collect())
+        .collect()
+}
+
+/// 예시 argv 의 앞쪽 칸이 pattern 의 칸마다 낱말 하나(또는 목록 안의 한 낱말)와 같다.
+fn rule_matches(pattern: &[RuleCell], argv: &[String]) -> bool {
+    argv.len() >= pattern.len() && pattern.iter().zip(argv).all(|(cell, word)| cell.contains(word))
 }
 
 // ── OpenCode 출하 설정 (Python `test_opencode_permission_guard.py`, `test_opencode_ctx_guard.py` 의 설정 몫,

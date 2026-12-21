@@ -23,7 +23,7 @@ const { toolSignal } = require("./principle-recall-core.cjs");
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 
 // 사용자 프롬프트의 허용 표시 — 허용 기록 진입 여부만 고른다(판정 우회 아님).
-// pm_engine/domain/git_policy.py `GIT_GRANT_LINE` 과 같은 값.
+// 엔진 `pm_core::git_policy` 의 허용 줄 규칙과 같은 값.
 const GRANT_MARKER = /git[ \t]+허용[ \t]*:/;
 // 판정 응답 stdout 상한(바이트) — 한 줄 JSON 응답이 넘을 수 없는 크기.
 const BOARD_MAX_BUFFER = 1024 * 1024;
