@@ -1152,6 +1152,28 @@ const TRANSPORT_RULE: &str = "설계·구현·리뷰·조사는 target 하네스
 
 const WORDING: &[Row] = &[
     Row {
+        files: &[
+            ".project_manager/wiki/tickets/README.md",
+            "templates/claude_code/.project_manager/wiki/tickets/README.md",
+            "templates/codex/.project_manager/wiki/tickets/README.md",
+            "templates/opencode/.project_manager/wiki/tickets/README.md",
+        ],
+        has: &["pm board discard", "pm board reopen", "merged", "dropped"],
+        lacks: &[],
+        from: &["test_doc_constants_guard.py::test_tickets_readme_documents_disposition_and_reopen_commands"],
+    },
+    Row {
+        files: &[
+            ".project_manager/wiki/README.md",
+            "templates/claude_code/.project_manager/wiki/README.md",
+            "templates/codex/.project_manager/wiki/README.md",
+            "templates/opencode/.project_manager/wiki/README.md",
+        ],
+        has: &["judgment-only", "pm board regression"],
+        lacks: &[],
+        from: &["test_wiki_readme_truth_model.py::test_readme_status_is_judgment_only"],
+    },
+    Row {
         files: &[".project_manager/wiki/pm_role.md"],
         has: &["## 스킬 우선 운영 규율 (backbone 직접호출 금지)"],
         lacks: &[],
