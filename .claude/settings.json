@@ -38,7 +38,7 @@
       "Bash(git ls-remote *)",
       "Bash(git remote *)",
       "Bash(git push *)",
-      "Bash(./pm-config.sh manager)"
+      "Bash(pm desktop)"
     ],
     "deny": [
       "Bash(rm -rf *)",
