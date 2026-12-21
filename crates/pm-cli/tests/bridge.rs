@@ -363,7 +363,8 @@ fn listed_dirty_paths_are_the_only_r2_input() {
     let missing = home.path(".project_manager/.local/none.json").display().to_string();
     let run = home.pm(&["update", "--v1-dirty", &missing]);
     assert_eq!((run.code, run.out.as_str()), (1, ""), "{}", run.err);
-    assert!(run.err.starts_with("[엔진 오류] ") && run.err.contains(&missing), "{}", run.err);
+    // 오류 글의 경로 표기는 OS 마다 다르다(Windows 는 역슬래시가 겹쳐 보인다). 없는 목록 파일 이름이 드러나는지만 본다.
+    assert!(run.err.starts_with("[엔진 오류] ") && run.err.contains("none.json"), "{}", run.err);
     let (_, run) = listed_update(&home, r#"{"dirty": [".project_manager/tools/mine.py"]}"#);
     assert_eq!(run.code, 1, "{}", run.err);
     assert!(run.err.contains("\n  - .project_manager/tools/mine.py\n"), "{}", run.err);
