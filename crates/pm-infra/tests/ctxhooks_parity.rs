@@ -1,7 +1,7 @@
 //! 파이썬 대조: `tools/twoway/gen_ctxhooks_cases.py` 가 Python 판 ctx 판정·원칙 recall·1회 안내·압축 경계 기록을 시나리오로 돌려 적은
 //! 결과·표식 트리 바이트와 Rust 결과가 단계마다 같은가 (T-1146 설계 12장).
 //!
-//! 시나리오마다 새 시험 홈(`local.conf` 없음)에 자료의 압축 한도 기록과 레지스트리(`canonical` 이면 저장소의 출하 레지스트리)를 두고
+//! 시나리오마다 새 시험 홈(`local.conf` 없음)에 자료의 압축 한도 기록과 레지스트리를 두고
 //! 단계를 차례로 부른다. 단계마다 반환값 JSON 과 `.local` 아래 `ctx-stop`·`principle-recall` 파일 바이트를 맞댄다. 경계 ID 없는 pre 의
 //! 새 ID 는 생성기와 같은 고정 꼴이고, 기록 자리가 든 글은 그 경로(JSON 글 안의 이스케이프된 꼴)를 `{record}` 로 바꿔 맞댄다.
 
@@ -24,9 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIXTURE: &str = include_str!("fixtures/ctxhooks_cases.hex");
 /// 자료의 시나리오(생성기 `SCENARIOS` 차례).
-const SCENARIOS: [&str; 11] =
-    ["levels-claude", "levels-codex", "levels-opencode", "status", "no-record", "boundary", "subagent", "recall", "recall-broken", "notice", "implicit"];
-const CANONICAL: &str = "canonical";
+const SCENARIOS: [&str; 10] =
+    ["levels-claude", "levels-codex", "levels-opencode", "status", "no-record", "boundary", "subagent", "recall-broken", "notice", "implicit"];
 const RECORD_MARK: &str = "{record}";
 const TREE_DIRS: [&str; 2] = ["ctx-stop", "principle-recall"];
 
@@ -56,11 +55,6 @@ fn fresh_root(name: &str) -> PathBuf {
     }
     std::fs::create_dir_all(dir.join(".project_manager").join(".local")).unwrap();
     dir
-}
-
-fn canonical_registry() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".project_manager").join("wiki").join("pm_principles.md");
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn items(value: &JValue) -> &[JValue] {
@@ -169,8 +163,7 @@ fn run_scenario(name: &str, input: &JValue) -> Vec<JValue> {
     if let Some(registry) = input.get("registry").and_then(JValue::as_str) {
         let wiki = wiki_dir(&home);
         std::fs::create_dir_all(&wiki).unwrap();
-        let body = if registry == CANONICAL { canonical_registry() } else { registry.to_string() };
-        std::fs::write(wiki.join("pm_principles.md"), body).unwrap();
+        std::fs::write(wiki.join("pm_principles.md"), registry).unwrap();
     }
     let counter = Cell::new(0u32);
     let new_id = || {

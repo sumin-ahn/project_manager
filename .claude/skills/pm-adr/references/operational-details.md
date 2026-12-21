@@ -51,7 +51,5 @@
 - 저작 canonical 은 `.claude/skills/*/SKILL.md` 하나다. 모델 진입(스킬 툴)과 사람 진입(슬래시
   팔레트)은 별개 진입점이라 opencode 는 `.opencode/command/*.md` 사본도 함께 출하하며, 그 사본은
   canonical 에서 기계 생성한다(손 편집 금지).
-- backbone 기계 동작은 `tests/test_pm_adr.py`, 실제 스킬 흐름은 on-demand `PM_ORCH_LIVE` 라이브
-  하네스로 검증한다.
 
 backbone: `pm adr` (`new`).

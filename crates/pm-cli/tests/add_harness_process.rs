@@ -350,10 +350,10 @@ fn every_host_and_added_pair() {
                 assert!(rel(&home, path).exists(), "{base}->{added}: 구획 행이 디스크에 없다 {path}");
             }
             assert!(manifest_rows.iter().filter(|entry| block.contains(&entry.path)).all(|entry| entry.target_owned));
-            // 엔진 행(비 `@render`) 수는 더한 하네스별로 정해져 있다(codex 2·opencode 4·claude 8).
+            // 엔진 행(비 `@render`) 수는 더한 하네스별로 정해져 있다(codex 1·opencode 3·claude 1).
             let engine_rows: Vec<String> =
                 manifest_rows.iter().filter(|entry| block.contains(&entry.path) && !entry.render).map(|entry| entry.path.clone()).collect();
-            let expected_rows = match added { "codex" => 2, "opencode" => 4, _ => 8 };
+            let expected_rows = match added { "codex" => 1, "opencode" => 3, _ => 1 };
             assert_eq!(engine_rows.len(), expected_rows, "{base}->{added}: {engine_rows:?}");
             if added == "codex" {
                 assert!(engine_rows.iter().any(|row| CODEX_RULES == row || CODEX_RULES.starts_with(&format!("{row}/"))), "{engine_rows:?}");

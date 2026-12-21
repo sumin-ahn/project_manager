@@ -3,15 +3,14 @@
 //!
 //! 자료 한 줄은 `묶음<TAB>Rust 공개 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 결과는 `json.dumps(ensure_ascii=False,
 //! separators=(",", ":"))` 꼴이고 예외는 `{"raise": 이름, "text": 글}` 이다. 파일을 쓰는 함수는 시험 폴더에 입력 파일을 두고 불러 끝
-//! 바이트(출하 파일은 sha256)를 맞댄다. 출하 파일 입력은 (판, 판 기준 경로)이고 이 실행 파일에 넣은 출하 바이트를 읽는다. 묶음마다
+//! 바이트를 맞댄다. 묶음마다
 //! 시험 하나가 그 묶음 줄을 모두 대조하고, `every_bundle_has_rows` 가 묶음 목록의 묶음마다 줄이 있는지와 목록 밖 묶음이 없는지 본다.
 //! 모르는 이름 줄은 실패다. 하네스는 띄우지 않는다(상한 줄 묶음은 빈 PATH 로 돌려 실행 파일을 찾지 못하게 한다).
 
 use pm_core::exit::EngineError;
 use pm_core::fill_rules::{self, FillReport};
-use pm_core::install_rules::{Weight, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_core::install_rules::{HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::parse_manifest_text;
-use pm_core::sha256::sha256_hex;
 use pm_infra::clock::{Clock, UtcInstant};
 use pm_infra::env::Env;
 use pm_infra::harness::contract::{ListingCtx, ModelListings};
@@ -22,7 +21,6 @@ use pm_infra::install_render::{self, RenderRun};
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::process::{ChildEnv, LaunchError, SystemClock};
 use pm_infra::render::RenderCtx;
-use pm_infra::shipped;
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::py_float_repr;
 use std::cell::RefCell;
@@ -177,17 +175,6 @@ fn template_dir_static(name: &str) -> &'static str {
     HARNESS_TEMPLATE_DIRS.iter().flat_map(|(_, dirs)| dirs.iter().copied()).find(|dir| *dir == name).unwrap_or_else(|| panic!("판 폴더가 아님: {name}"))
 }
 
-/// 출하 바이트(판, 판 기준 경로).
-fn shipped_bytes(template_dir: &str, rel: &str) -> &'static [u8] {
-    shipped::template_files(template_dir, Weight::Full)
-        .unwrap()
-        .into_iter()
-        .find(|(key, _)| key == rel)
-        .unwrap_or_else(|| panic!("출하 파일 없음: {template_dir} {rel}"))
-        .1
-        .bytes
-}
-
 // ── 시험 폴더·출력 ──
 
 /// 시험 폴더(`inst` 가 대상). 끝날 때 지운다.
@@ -308,39 +295,27 @@ fn subst_map_row(row: &Row) -> JValue {
 
 fn subst_row(row: &Row) -> JValue {
     assert_eq!(row.name, "install_fill::substitute_placeholders");
+    assert_eq!(text(row, 0), "hand", "{}번째 줄 입력 갈래", row.line);
     let scratch = Scratch::new();
-    let (rel, content, manifest, subs, shipped_case) = match text(row, 0) {
-        "shipped" => {
-            let dir = text(row, 1);
-            (text(row, 2).to_string(), shipped_bytes(dir, text(row, 2)).to_vec(), shipped_bytes(dir, MANIFEST_REL).to_vec(), subs_of(&row.args[3]), true)
-        }
-        _ => (text(row, 1).to_string(), unhex_bytes(text(row, 2)), text(row, 3).as_bytes().to_vec(), subs_of(&row.args[4]), false),
-    };
-    scratch.write(MANIFEST_REL, &manifest);
-    scratch.write(&rel, &content);
+    let rel = text(row, 1).to_string();
+    let subs = subs_of(&row.args[4]);
+    scratch.write(MANIFEST_REL, text(row, 3).as_bytes());
+    scratch.write(&rel, &unhex_bytes(text(row, 2)));
     let changed = int(install_fill::substitute_placeholders(&scratch.pin(), &borrowed(&subs), &[rel.clone()]).unwrap());
-    let data = scratch.read(&rel);
-    if shipped_case {
-        obj(vec![("changed", changed), ("sha256", s(sha256_hex(&data)))])
-    } else {
-        obj(vec![("changed", changed), ("bytes", s(hex(&data)))])
-    }
+    obj(vec![("changed", changed), ("bytes", s(hex(&scratch.read(&rel))))])
 }
 
 fn mark_row(row: &Row) -> JValue {
     assert_eq!(row.name, "install_fill::run_manual_fill");
+    assert_eq!(text(row, 0), "hand", "{}번째 줄 입력 갈래", row.line);
     let scratch = Scratch::new();
-    let shipped_case = text(row, 0) == "shipped";
-    let data = if shipped_case { shipped_bytes(text(row, 1), text(row, 2)).to_vec() } else { unhex_bytes(text(row, 1)) };
-    scratch.write("doc.md", &data);
+    scratch.write("doc.md", &unhex_bytes(text(row, 1)));
     let todos = match install_fill::run_manual_fill(&scratch.pin(), &["doc.md".to_string()]).unwrap() {
         FillReport::Marked { todos } => todos,
         FillReport::NothingToFill => Vec::new(),
         other => panic!("수동 채우기 결과가 아님: {other:?}"),
     };
-    let after = scratch.read("doc.md");
-    let shown = if shipped_case { ("sha256", s(sha256_hex(&after))) } else { ("bytes", s(hex(&after))) };
-    obj(vec![("todos", strings(&todos)), shown])
+    obj(vec![("todos", strings(&todos)), ("bytes", s(hex(&scratch.read("doc.md"))))])
 }
 
 fn scan_row(row: &Row) -> JValue {

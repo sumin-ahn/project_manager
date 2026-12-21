@@ -261,14 +261,6 @@ pub fn is_local_runtime_path(path: &str) -> bool {
     path == LOCAL_RUNTIME_ROOT || path.strip_prefix(LOCAL_RUNTIME_ROOT).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// blame sha 길이(sha1 40, sha256 64).
-const BLAME_SHA_LENGTHS: std::ops::RangeInclusive<usize> = 40..=64;
-
-/// `_BLAME_SHA_RE.fullmatch` — `[0-9a-f]{40,64}`.
-pub fn is_blame_sha(text: &str) -> bool {
-    BLAME_SHA_LENGTHS.contains(&text.len()) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// `_PRIVATE_REF_UNCOMMITTED_NOTE`.
 pub const PRIVATE_REF_UNCOMMITTED_NOTE: &str = " (미커밋 신규)";
 

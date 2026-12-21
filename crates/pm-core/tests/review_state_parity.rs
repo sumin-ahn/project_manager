@@ -1,11 +1,11 @@
 //! 파이썬 대조: `tools/twoway/gen_review_state_cases.py` 가 Python 판 리뷰 상태(요약, 수락한 지적, 선언 수집, 남은 리뷰
 //! 건수, 완료 판정 사유, pm-verified 증거)와 라운드 검증 판정을 입력마다 돌려 적은 기록과 Rust 기록이 바이트까지 같은가.
 //!
-//! 자료 한 줄은 `묶음<TAB>입력 JSON hex<TAB>기록 JSON hex` 다. 기록은 대조 장치와 같은
-//! `examples/review_state_records/record.rs` 가 만든다. 시험마다 맡은 묶음만 대조하고, 모든 줄이 어느 한 시험에
+//! 자료 한 줄은 `묶음<TAB>입력 JSON hex<TAB>기록 JSON hex` 다. 기록은
+//! `support/review_state_record.rs` 가 만든다. 시험마다 맡은 묶음만 대조하고, 모든 줄이 어느 한 시험에
 //! 맡겨졌는지는 `every_fixture_row_is_checked` 가 본다. 실패 글에는 입력의 첫 칸(시험·사례 이름)을 싣는다.
 
-#[path = "../examples/review_state_records/record.rs"]
+#[path = "support/review_state_record.rs"]
 mod record;
 
 const FIXTURE: &str = include_str!("fixtures/review_state_cases.hex");

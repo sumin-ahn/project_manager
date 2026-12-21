@@ -1,10 +1,10 @@
 //! 파이썬 대조: `tools/twoway/gen_review_cases.py` 가 Python 판 리뷰 기록 읽기(review_form 의 읽기 쪽, review_verdict
 //! 전부)를 입력마다 돌려 적은 기록과 Rust 기록이 바이트까지 같은가.
 //!
-//! 자료 한 줄은 `묶음<TAB>입력 JSON hex<TAB>기록 JSON hex` 다. 기록은 대조 장치와 같은 `examples/review_records/record.rs`
+//! 자료 한 줄은 `묶음<TAB>입력 JSON hex<TAB>기록 JSON hex` 다. 기록은 `support/review_record.rs`
 //! 가 만든다. 시험마다 맡은 묶음만 대조하고, 모든 줄이 어느 한 시험에 맡겨졌는지는 `every_fixture_row_is_checked` 가 본다.
 
-#[path = "../examples/review_records/record.rs"]
+#[path = "support/review_record.rs"]
 mod record;
 
 const FIXTURE: &str = include_str!("fixtures/review_cases.hex");

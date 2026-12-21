@@ -84,27 +84,6 @@ fn shared_scan_skips_ignored_files() {
 }
 
 #[test]
-fn real_file_lock_is_shared_via_literal_dynamic_loads() {
-    // 이 작업 트리의 Python 엔진(읽기만). Python 시험과 같은 입력이다.
-    let tmp = Tmp::new("tier-real");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().map(common::plain_path).unwrap();
-    let mut env_pairs: Vec<(String, std::ffi::OsString)> = Vec::new();
-    for name in ["PATH", "PATHEXT", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(name) {
-            env_pairs.push((name.into(), value));
-        }
-    }
-    env_pairs.push(("HOME".into(), tmp.gitconfig().parent().unwrap().as_os_str().to_os_string()));
-    env_pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
-    let env = pm_infra::env::Env::from_pairs(env_pairs);
-    let git = RealGit::new(&env).unwrap();
-    let shared = pm_infra::tier_signals::tier_signals(&git, &null_out(), &[".project_manager/tools".to_string()], &repo.join(".project_manager/tools"))
-        .unwrap()
-        .shared_code;
-    assert!(shared.contains(&".project_manager/tools/pm_engine/infra/fs.py".to_string()), "{shared:?}");
-}
-
-#[test]
 fn tier_signals_marks_only_touched_shared_code() {
     let tmp = Tmp::new("tier");
     let tools = tool_tree(&tmp, &tmp.0);

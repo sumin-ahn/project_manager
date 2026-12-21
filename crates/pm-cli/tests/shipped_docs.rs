@@ -124,11 +124,6 @@ fn doc_only_mark(line: &str) -> Option<&'static str> {
 
 /// 다른 티켓 몫이라 이 시험이 아직 잡지 않는 키(키 또는 `*` 하나 거르개, 받는 티켓). 받는 티켓은 고칠 때 자기 행을 지운다.
 const PENDING: &[(&str, &str)] = &[
-    ("templates/*/.project_manager/engine.manifest", "R9-05"),
-    ("templates/claude_code/.claude/*.py", "R9-05"),
-    ("templates/claude_code/.claude/*.sh", "R9-05"),
-    ("templates/codex/.codex/pm_orch_codex.py", "R9-05"),
-    ("templates/opencode/.opencode/pm_orch_opencode.py", "R9-05"),
     ("templates/*/.gitignore", "R9-06"),
     (".claude/agents/.gitignore", "R9-06"),
     (".project_manager/.gitignore", "R9-06"),
@@ -1172,6 +1167,42 @@ const WORDING: &[Row] = &[
         has: &["judgment-only", "pm board regression"],
         lacks: &[],
         from: &["test_wiki_readme_truth_model.py::test_readme_status_is_judgment_only"],
+    },
+    Row {
+        files: &[
+            ".claude/skills/pm-cluster-finish/references/operational-details.md",
+            "templates/claude_code/.claude/skills/pm-cluster-finish/references/operational-details.md",
+            "templates/codex/.agents/skills/pm-cluster-finish/references/operational-details.md",
+            "templates/opencode/.claude/skills/pm-cluster-finish/references/operational-details.md",
+        ],
+        has: &["판정 가능", "판정 불가", "fail-soft", "중복 append", "ticket당 완료 entry 하나"],
+        lacks: &["선작성하지 않은 경우에만"],
+        from: &["test_doc_constants_guard.py::test_cluster_finish_docs_distinguish_dod_preflight_outcomes_and_single_log_entry"],
+    },
+    Row {
+        files: &["templates/claude_code/CLAUDE.md", "templates/codex/AGENTS.md", "templates/opencode/AGENTS.md"],
+        has: &["harness.<name>.ctx_window_tokens", "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"],
+        lacks: &["ctx_window_tokens_", "ctx.window_tokens", "ctx.checkpoint_pct", "ctx.precompact_pct"],
+        from: &["test_doc_constants_guard.py::test_ctx_budget_keys_documented_in_full_entry_docs"],
+    },
+    Row {
+        files: &[
+            ".claude/skills/references/environment-windows.md",
+            "templates/claude_code/.claude/skills/references/environment-windows.md",
+            "templates/codex/.agents/skills/references/environment-windows.md",
+            "templates/opencode/.claude/skills/references/environment-windows.md",
+            "templates/opencode/.opencode/references/environment-windows.md",
+        ],
+        has: &[
+            ".claude/skills/references/",
+            ".agents/skills/references/",
+            ".opencode/references/",
+            ".opencode/command/<skill>.md",
+            "../references/environment-*.md",
+            ".opencode/references/environment-*.md",
+        ],
+        lacks: &[],
+        from: &["test_skill_windows_notation_parity.py::test_t0681_environment_guides_ship_to_all_model_and_opencode_command_channels"],
     },
     Row {
         files: &[".project_manager/wiki/pm_role.md"],

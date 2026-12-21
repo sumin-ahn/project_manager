@@ -241,11 +241,6 @@ fn write_raw_records(record_path: &Path, raw_data: &JValue) -> Result<(), FsErro
     replace_via_temp(record_path, &suffixed(record_path, TEMP_SUFFIX), payload.as_bytes(), RAW_RECORD_FILE_MODE)
 }
 
-/// 기록 잠금 안에서 읽어 그대로 다시 쓴다(두 판 대조 구동기의 다시 쓰기 사례 전용). 고정 임시 이름 쓰기는 잠금 안에서만 일어난다.
-pub fn rewrite_raw_records(record_path: &Path) -> Result<(), RawRecordError> {
-    with_raw_lock(record_path, || Ok(write_raw_records(record_path, &read_raw_records(record_path)?)?))
-}
-
 /// `_parse_raw_time` — writer 꼴 UTC 시각(`+00:00`·`Z`, 소수 0~6자리)만 읽는다.
 pub fn parse_raw_time(value: Option<&JValue>) -> Option<UtcStamp> {
     value.and_then(JValue::as_str).and_then(parse_utc_iso)
@@ -1001,23 +996,6 @@ mod tests {
                 assert_eq!(std::fs::metadata(d.path().join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
             }
         }
-    }
-
-    /// 대조 구동기의 다시 쓰기: 잠금 안에서 읽어 그대로 써 바이트가 같고 폴더에는 기록과 잠금 파일만 남는다. 없는 기록은 빈 기록을 쓴다.
-    #[test]
-    fn rewrite_raw_records_keeps_bytes_under_lock() {
-        let d = TempDir::new();
-        let record = d.path().join(RAW_RECORD_FILENAME);
-        start(&record, "m", &d.path().join("raw.txt"), &[("note".to_string(), JValue::Str("한글 \u{1F600}".into()))], T0);
-        let before = std::fs::read(&record).unwrap();
-        rewrite_raw_records(&record).unwrap();
-        assert_eq!(std::fs::read(&record).unwrap(), before);
-        assert_eq!(names(d.path()), ["raw_outputs.json", "raw_outputs.json.lock"]);
-        let empty = d.path().join("other").join(RAW_RECORD_FILENAME);
-        rewrite_raw_records(&empty).unwrap();
-        assert_eq!(std::fs::read_to_string(&empty).unwrap(), "{\n  \"version\": 1,\n  \"records\": []\n}\n");
-        std::fs::write(&record, "{").unwrap();
-        assert_eq!(rewrite_raw_records(&record).unwrap_err().type_name(), "JSONDecodeError");
     }
 
     /// D4: 잠금 안 쓰기의 임시 이름은 `raw_outputs.json.tmp` 하나다. 남은 것은 새로 쓰고, 교체가 실패하면 지운다.

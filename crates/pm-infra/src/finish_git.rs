@@ -6,10 +6,10 @@
 //! `rev-parse --short` 의 0·128 밖은 sha 없음이 아니라 엔진 오류다(D8).
 
 use crate::board_git::path_exists;
-use crate::git::{called_process_error, GitError, GitOutput, GitRunner};
+use crate::git::{called_process_error, GitError, GitRunner};
 use crate::paths::display;
 use pm_core::exit::EngineError;
-use pm_core::finish_rules::{is_blame_sha, is_local_runtime_path, scope_covers, CloseObservationFailure, StatusObservationError};
+use pm_core::finish_rules::{is_local_runtime_path, scope_covers, CloseObservationFailure, StatusObservationError};
 use pm_pycompat::pyfmt::{py_rstrip, py_splitlines, py_strip};
 use std::path::{Path, PathBuf};
 
@@ -95,30 +95,6 @@ pub fn path_exists_in(root: &Path, relative: &str) -> Result<bool, EngineError> 
         return Ok(false);
     }
     Ok(path_exists(&root.join(candidate))?)
-}
-
-/// 표준 출력과 종료 코드 — 0 이면 `Some(출력)`, 128 이면 None, 그 밖은 엔진 오류.
-fn zero_or_fatal(runner: &dyn GitRunner, cwd: &Path, args: &[&str]) -> Result<Option<String>, EngineError> {
-    let output: GitOutput = runner.run(cwd, args, &[], None)?;
-    match output.code {
-        0 => Ok(Some(output.stdout)),
-        GIT_FATAL => Ok(None),
-        _ => Err(called_process_error(cwd, args, &output)),
-    }
-}
-
-/// `_git_blame_short_sha(code_tree, path, line)` — 그 줄을 들인 커밋의 축약 sha. 커밋 안 된 줄(0 으로만 된 sha), 128, 빈 출력은
-/// None 이다.
-pub fn git_blame_short_sha(runner: &dyn GitRunner, code_tree: &Path, path: &str, line: u64) -> Result<Option<String>, EngineError> {
-    let range = format!("-L{line},{line}");
-    let Some(out) = zero_or_fatal(runner, code_tree, &["blame", "--porcelain", &range, "--", path])? else { return Ok(None) };
-    let Some(sha) = out.split_whitespace().next() else { return Ok(None) };
-    if !is_blame_sha(sha) || sha.bytes().all(|byte| byte == b'0') {
-        return Ok(None);
-    }
-    let Some(short) = zero_or_fatal(runner, code_tree, &["rev-parse", "--short", sha])? else { return Ok(None) };
-    let short = py_strip(&short);
-    Ok((!short.is_empty()).then(|| short.to_string()))
 }
 
 /// `status_entries(run_git, strict=True)` — 지금 작업 트리 상태 `(XY, 경로)`. `-z` 와 `--untracked-files=all` 로 비 ASCII 경로를
@@ -274,47 +250,6 @@ mod tests {
         std::fs::write(repo.join("raw").join("spikes").join("new.md"), "n\n").unwrap();
         let paths: Vec<String> = status_entries(&RealGit::new(&env).unwrap(), &repo).unwrap().into_iter().map(|(_, path)| path).collect();
         assert!(paths.contains(&"raw/spikes/new.md".to_string()) && !paths.contains(&"raw/".to_string()), "{paths:?}");
-    }
-
-    /// D8: blame·`rev-parse --short` 의 0·128 밖 종료 코드와 git 없음은 sha 없음이 아니라 엔진 오류다.
-    #[test]
-    fn blame_other_codes_are_engine_errors() {
-        let tree = Path::new("/t");
-        let blame = ["blame", "--porcelain", "-L3,3", "--", "a.txt"];
-        let sha = "a".repeat(40);
-        let short_args = ["rev-parse", "--short", sha.as_str()];
-        let with = |blame_code: i32, short_code: i32| {
-            let sha = sha.clone();
-            ScriptedGit::new().answer(&blame, move || ok(blame_code, &format!("{sha} 3 3 1\n"), "")).answer(&short_args, move || ok(short_code, "aaaaaaa\n", "fatal: x\n"))
-        };
-        assert_eq!(git_blame_short_sha(&with(0, 0), tree, "a.txt", 3).unwrap().as_deref(), Some("aaaaaaa"));
-        assert_eq!(git_blame_short_sha(&with(128, 0), tree, "a.txt", 3).unwrap(), None);
-        assert_eq!(git_blame_short_sha(&with(0, 128), tree, "a.txt", 3).unwrap(), None);
-        for (blame_code, short_code) in [(1, 0), (129, 0), (0, 1), (0, 255)] {
-            let error = git_blame_short_sha(&with(blame_code, short_code), tree, "a.txt", 3).unwrap_err();
-            assert_eq!(error.kind, "CalledProcessError", "{blame_code} {short_code}");
-        }
-        let missing = ScriptedGit::new().answer(&blame, || Err(GitError::Missing));
-        assert_eq!(git_blame_short_sha(&missing, tree, "a.txt", 3).unwrap_err().kind, "FileNotFoundError");
-        let odd = ScriptedGit::new().answer(&blame, || ok(0, "zzz 3 3\n", ""));
-        assert_eq!(git_blame_short_sha(&odd, tree, "a.txt", 3).unwrap(), None);
-        let empty = ScriptedGit::new().answer(&blame, || ok(0, "  \n", ""));
-        assert_eq!(git_blame_short_sha(&empty, tree, "a.txt", 3).unwrap(), None);
-    }
-
-    /// 실제 git(측정 `git.blame.*`): 커밋된 줄은 축약 sha, 커밋 안 된 줄(0 sha)과 끝을 넘은 줄(128)은 None.
-    #[test]
-    fn blame_short_sha_reads_committed_lines_only() {
-        let (_dir, env, repo) = repository();
-        std::fs::write(repo.join("a.txt"), "1\n2\n").unwrap();
-        commit_all(&env, &repo);
-        std::fs::write(repo.join("a.txt"), "1\n2\nnew\n").unwrap();
-        let runner = RealGit::new(&env).unwrap();
-        let head = py_strip(&sh(&env, &repo, &["rev-parse", "--short", "HEAD"])).to_string();
-        assert_eq!(git_blame_short_sha(&runner, &repo, "a.txt", 1).unwrap(), Some(head));
-        assert_eq!(git_blame_short_sha(&runner, &repo, "a.txt", 3).unwrap(), None);
-        assert_eq!(git_blame_short_sha(&runner, &repo, "a.txt", 9).unwrap(), None);
-        assert_eq!(git_blame_short_sha(&runner, &repo, "zz.txt", 1).unwrap(), None);
     }
 
     /// 작업 트리 둘과 사라진 트리 하나: 사라진 트리는 빼고 브랜치 ref 를 붙인다. 떨어진 HEAD 는 None. 저장소 밖과 실행 실패는 관측 실패다.

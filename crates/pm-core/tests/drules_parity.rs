@@ -315,7 +315,6 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
         "finish_rules::scope_covers" => JValue::Bool(finish::scope_covers(&args.texts(0), args.text(1))),
         "finish_rules::dirty_entry_path" => s(finish::dirty_entry_path(args.text(0))),
         "finish_rules::is_local_runtime_path" => JValue::Bool(finish::is_local_runtime_path(args.text(0))),
-        "finish_rules::is_blame_sha" => JValue::Bool(finish::is_blame_sha(args.text(0))),
         "finish_rules::parsed_diff_added_lines" => {
             let (added, unresolved) = finish::parsed_diff_added_lines(args.text(0));
             let added = added

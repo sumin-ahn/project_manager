@@ -1,7 +1,7 @@
 //! 하네스별 홈의 갱신(R6-06 수정 F-002 의 단언 다시 맞대기로 채운 것): codex·opencode 홈에서 `@render @source` 산출물이 토큰 없이
 //! 그려지고(Python `test_pm_update_renders_toml_adapter`·`test_render_with_source_marker_renders_operational_tokens`·
 //! `test_self_update_propagates_opencode_adapters_from_templates_source`), 낡은 opencode 평탄 명령 사본 하나만 다시 계획되며
-//! (`test_pm_update_plan_generates_and_updates_flat_command_copies`), `@source` 로 옮겨 놓는 훅 파일과 domain 틀이 출하 바이트로 놓이고
+//! (`test_pm_update_plan_generates_and_updates_flat_command_copies`), `@source` 로 옮겨 놓는 파일과 domain 틀이 출하 바이트로 놓이고
 //! (`test_self_update_propagates_engine_safety_hook_via_source_remap`·`test_domain_template_planned_as_managed`), claude 카드 effort 가
 //! conf 값이고 허용집합 밖 값은 쓰기 전에 멈추며(`test_apply_writes_claude_card_effort_and_stops_outside_ladder`), 추가 하네스 구획의
 //! 렌더물·엔진 행이 같은 갱신으로 오고 구획은 한 번 다시 써진 뒤 조용하다(`test_added_harness_*` 셋).
@@ -66,12 +66,12 @@ fn harness_homes_render_copy_and_added_blocks() {
     assert!(first.out.contains(&format!("  [render] {}\n", toml)), "{}", first.out);
     assert!(!codex.read(toml).contains("{{"), "{}", codex.read(toml));
 
-    // claude: `@source` 로 옮겨 놓는 훅 파일은 출하 바이트, 카드 effort 는 conf 값, 허용집합 밖 값은 쓰기 전에 멈춘다.
+    // claude: `@source` 로 옮겨 놓는 파일은 출하 바이트, 카드 effort 는 conf 값, 허용집합 밖 값은 쓰기 전에 멈춘다.
     let conf = |reasoning: &str| format!("{CONF}delegate.architect.harness=claude\ndelegate.architect.model=opus\ndelegate.architect.reasoning={reasoning}\n");
     let claude = UpdateHome::new("update-claude-effort", &conf("max"));
     assert_eq!(claude.pm(&["update", "--finish"]).code, 0);
-    let hook = ".claude/ctx_stop_hook.sh";
-    assert_eq!(std::fs::read(claude.path(hook)).unwrap(), shipped_bytes("claude_code", hook));
+    let moved = ".claude/.gitignore";
+    assert_eq!(std::fs::read(claude.path(moved)).unwrap(), shipped_bytes("claude_code", moved));
     let card = ".claude/agents/architect.md";
     assert_eq!(line_of(&claude.read(card), "effort:"), "effort: \"max\"");
     claude.commit();
@@ -93,10 +93,10 @@ fn harness_homes_render_copy_and_added_blocks() {
     let run = added.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(line_of(&added.read(card), "model:"), "model: \"sonnet\"");
-    assert_eq!(std::fs::read(added.path(hook)).unwrap(), shipped_bytes("claude_code", hook));
+    assert_eq!(std::fs::read(added.path(moved)).unwrap(), shipped_bytes("claude_code", moved));
     let manifest = added.read(MANIFEST);
     let rebuilt = manifest.split(ADDED_HARNESS_MANIFEST_BEGIN).nth(1).expect("구획");
-    assert!(rebuilt.contains(&format!("{hook}    @target-owned    @source=templates/claude_code/{hook}\n")), "{manifest}");
+    assert!(rebuilt.contains(&format!("{moved}    @target-owned    @source=templates/claude_code/{moved}\n")), "{manifest}");
     added.commit();
     assert_eq!(added.pm(&["update", "--finish"]).out, UNCHANGED);
     assert_eq!(added.read(MANIFEST), manifest, "구획을 매 실행 다시 쓴다");

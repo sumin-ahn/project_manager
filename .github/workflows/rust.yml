@@ -1,4 +1,4 @@
-# Rust 판 빌드·시험과 두 판 대조, 관리자 화면 빌드·시험 (v2.0.0 전환 기간). task/v2.0.0 에서만 돈다.
+# Rust 판 빌드·시험과 관리자 화면 빌드·시험 (v2.0.0 전환 기간). task/v2.0.0 에서만 돈다.
 name: rust
 on:
   push:
@@ -18,10 +18,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
       - run: rustup toolchain install
       - run: cargo test --workspace --locked
       # 관리자 뒤쪽을 실제 pm 과 맞댄다(시험 전용 PM_BIN 은 뿌리 작업공간이 빌드한 pm, T-1158).
@@ -31,12 +27,6 @@ jobs:
       # 엔진 릴리즈 자산과 같은 Linux 정적 빌드(musl)가 평소에도 깨지지 않는지 본다(release.yml 이 릴리즈 때 같은 빌드를 한다).
       - if: runner.os == 'Linux'
         run: rustup target add x86_64-unknown-linux-musl && cargo build --locked --release -p pm-cli --target x86_64-unknown-linux-musl
-      - run: python tools/twoway/twoway.py --work "$RUNNER_TEMP/twoway"
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: twoway-${{ matrix.os }}
-          path: ${{ runner.temp }}/twoway/report
   manager-ui:
     name: manager-ui
     runs-on: ubuntu-latest
@@ -98,7 +88,7 @@ jobs:
       - run: cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend -p pm-manager-model
   ubuntu-20-04:
     # 엔진의 Ubuntu 20.04 지원 확인(git 2.25.1, curl 7.68). 호스트 러너에 20.04 가 없어 컨테이너에서 돈다. 시험은 루트가 아닌
-    # 사용자로 돈다(루트는 권한 거부 시험을 지나친다). 두 판 대조와 Python 시험은 돌리지 않는다(20.04 의 Python 은 3.8 이다).
+    # 사용자로 돈다(루트는 권한 거부 시험을 지나친다).
     # 건너뛰는 시험은 이 git 판에 없는 기능의 시험뿐이고, 건너뛸지는 실제 `git --version` 으로 정한다.
     # 컨테이너 PID 1 은 init(`--init`)이다. 넘겨받은 고아를 거둬 보통의 20.04 PC 와 같게 한다(PID 1 이 `tail` 이면 끊긴 손자가 거둬지지
     # 않은 좀비로 남아 프로세스 트리 시험의 살아 있음 확인에 걸린다).

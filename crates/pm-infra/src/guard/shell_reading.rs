@@ -530,7 +530,7 @@ mod tests {
                 commands.extend(words);
             }
         }
-        let cases = loads(include_str!("../../../../tools/twoway/cases/guard.json")).unwrap();
+        let cases = loads(include_str!("../../tests/fixtures/guard_cases.json")).unwrap();
         let JValue::Arr(cases) = &cases else { panic!() };
         for case in cases {
             for key in ["command", "prompt"] {
