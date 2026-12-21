@@ -285,7 +285,7 @@ def test_command_rules_allow_local_checkpoints_and_guard_dangerous_commands():
         (("git", "add", "--", "README.md"), "allow"),
         (("git", "commit", "-m", "checkpoint"), "allow"),
         (("git", "fetch", "origin"), "allow"),
-        (("python3", ".project_manager/tools/board.py", "list"), "allow"),
+        (("pm", "board", "list"), "allow"),
         (("git", "push", "origin", "task/main"), "allow"),
         (("git", "push", "origin", "main"), "allow"),
         (("git", "push", "--force", "origin", "main"), "prompt"),
