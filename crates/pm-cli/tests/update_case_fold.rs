@@ -53,7 +53,9 @@ fn dropped_path_differing_only_in_case() {
         // 같은 파일로 열린다: 지우지 않고 알리지도 않으며 기록에서만 뺀다.
         record(&home, UPPER, &planned);
         let run = home.pm(&["update", "--finish"]);
-        assert_eq!((run.code, run.out.as_str()), (0, "최신 — 변경 없음.\n"), "{}", run.err);
+        // 설치본이 아닌 파일로 띄운 `--finish` 는 PC 설치 판정 줄(`  설치본: … (그대로, 같은 판)`)을 앞에 낸다(T-1181).
+        let rest: Vec<&str> = run.out.lines().filter(|line| !line.starts_with("  설치본: ")).collect();
+        assert_eq!((run.code, rest), (0, vec!["최신 — 변경 없음."]), "{}", run.out);
         assert_eq!(std::fs::read(home.path(PLANNED)).unwrap(), planned);
         assert!(!recorded(&home, UPPER));
         // 정확한 이름 없이 대소문자만 다른 다른 파일로 열리는 빠진 경로: 지우지 않고 N2 로 알린다.

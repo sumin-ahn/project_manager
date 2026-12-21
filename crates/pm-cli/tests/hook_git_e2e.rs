@@ -223,7 +223,7 @@ fn release_push_follows_the_live_test_record() {
 fn missing_pm_blocks_every_push_and_commit() {
     let e = E2e::new("e2e-nopm");
     let hook = std::fs::read_to_string(e.s.home.join(".project_manager/.local/repo-hooks/code/pre-push")).unwrap();
-    assert!(hook.contains(&common::isolated_install(&e.s.tmp.0).display().to_string()) && !hook.contains(".project_manager/bin"), "{hook}");
+    assert!(hook.contains(&common::isolated_install(&e.s.tmp.0).display().to_string().replace('\\', "/")) && !hook.contains(".project_manager/bin"), "{hook}");
     assert!(!e.s.home.join(".project_manager/bin").exists());
     std::fs::remove_file(common::isolated_install(&e.s.tmp.0)).unwrap();
     let run = e.push(&["HEAD:refs/heads/feat"], &[]);

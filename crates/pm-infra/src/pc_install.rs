@@ -80,7 +80,7 @@ fn identity_text(identity: &EngineIdentity) -> String {
 /// PATH 한 폴더의 `pm` 실행 파일(Windows 는 `PATHEXT` 꼴마다). 상대 폴더는 `cwd` 기준이다.
 fn pm_in(dir: &Path, cwd: &Path, suffixes: &[String]) -> Option<PathBuf> {
     let dir = cwd.join(dir);
-    suffixes.iter().map(|suffix| dir.join(format!("{PROGRAM}{suffix}"))).find(|candidate| crate::git::is_executable(candidate))
+    suffixes.iter().map(|suffix| dir.join(format!("{PROGRAM}{}", suffix.to_ascii_lowercase()))).find(|candidate| crate::git::is_executable(candidate))
 }
 
 /// PATH 항목이 설치 폴더로 풀리는가(링크·Windows 짧은 이름처럼 글이 다른 꼴). 어느 한쪽이 없거나 풀지 못하면 아니다(글 비교만 남는다).
