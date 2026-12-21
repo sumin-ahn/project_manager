@@ -44,7 +44,7 @@ Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지
 `PostCompact` 실제 실행은 메인테이너 실측(codex-cli 0.147.0)에서 확인했다 — 격리
 `CODEX_HOME`에 `model_auto_compact_token_limit`을 낮춰 `codex exec` 1회에서 auto 압축을 유도하자
 `PreCompact` 12회·`PostCompact` 12회가 실행됐고 payload의 `trigger`는 전부 `auto`였다
-(캡처본: `tests/fixtures/codex_0_147_0_live_hook_payloads.json`의 `compaction_events`).
+(캡처본: `crates/pm-core/tests/data/codex_0_147_0_live_hook_payloads.json`의 `compaction_events`).
 실측된 범위는 이 출력 채널까지다. 그 엔벨로프의 모델 도달은 direct TUI에서 미검증이고
 headless exec에서는 미도달이다(아래 두 항목).
 compaction 횟수를 세는 영속 상태는 두지 않는다. 각 진입점은 POSIX `command`와 native Windows

@@ -26,12 +26,11 @@ const { pmCommand, processFailure } = require("./delegate-channel-core.cjs");
 const { createToolBoundary, runHookContext } = require("./git-check-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
-// (pm_import 가 그 깊이를 못박는다) 이는 파이썬 도구의 `Path(__file__).resolve().parents[2]` 와 같은
-// 규칙이다. 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
+// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 const CTX_STOP_REL = path.join(".project_manager", ".local", "ctx-stop");
 const COMPACTION_SNAPSHOT_RECEIPT_RETAIN = 8;
-// 압축 기록 실패 신호 머리 — claude `ctx_stop_hook` 과 같은 문구(압축 안내 첫 줄).
+// 압축 기록 실패 신호 머리 — claude 훅(`pm hook claude ctx`)과 같은 문구(압축 안내 첫 줄).
 const COMPACTION_FAILURE_PREFIX = "[ctx-checkpoint] 압축 기록 실패: ";
 
 // ── 순수 함수: 단계 토큰 합계 = 현재 컨텍스트 점유 토큰 ──────────

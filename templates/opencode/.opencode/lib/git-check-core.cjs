@@ -18,8 +18,7 @@ const { noVerdict, pmCommand } = require("./delegate-channel-core.cjs");
 const { toolSignal } = require("./principle-recall-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
-// (pm_import 가 그 깊이를 못박는다) 이는 파이썬 도구의 `Path(__file__).resolve().parents[2]` 와 같은
-// 규칙이다. 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
+// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 
 // 사용자 프롬프트의 허용 표시 — 허용 기록 진입 여부만 고른다(판정 우회 아님).
