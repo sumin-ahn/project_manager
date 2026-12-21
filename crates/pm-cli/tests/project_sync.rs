@@ -41,7 +41,8 @@ fn files(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
-/// 잠금을 기다리는 명령을 기다리는 한도(넘으면 시험 실패).
+/// 잠금을 기다리는 명령을 기다리는 한도(넘으면 시험 실패). 쓰는 `wait_on_lock` 이 Linux 전용이다.
+#[cfg(target_os = "linux")]
 const LOCK_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `child` 가 `lock` 을 열고 기다리는 것을 본다(Linux: 그 프로세스의 열린 파일에 잠금 파일이 든다). 잠금 밖 판정은 잠금 파일을 열기 전이다.

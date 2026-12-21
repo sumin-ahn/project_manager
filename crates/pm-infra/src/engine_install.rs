@@ -53,12 +53,11 @@ pub fn apply_engine(root: &DestRoot, plan: &EnginePlan, running: &EngineIdentity
     write_pin(root, &EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: plan.release.clone() })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // 시험이 Unix 전용(링크 자리)이라 Windows 에서 쓰이지 않는다.
 mod tests {
     use super::*;
 
     /// 기록 줄 셋을 쓰고 다시 설치는 받는 곳을 남긴다. 링크 자리는 쓰기 전에 거절되고 밖은 그대로다. 홈에 `bin/` 을 만들지 않는다.
-    #[cfg(unix)]
     #[test]
     fn record_place_and_link_refusals() {
         let dir = crate::tempdir::TempDir::new();
