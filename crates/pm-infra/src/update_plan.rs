@@ -179,7 +179,7 @@ fn drawn(result: Result<String, ShippedError>) -> Result<Drawn, PmError> {
         Err(ShippedError::Render(RenderError::Leak(error))) => Ok(Drawn::Leak(error.to_string())),
         Err(ShippedError::Render(RenderError::Engine(error))) => Err(PmError::Engine(error)),
         Err(ShippedError::Render(other)) => Err(engine(EngineError::new(other.type_name().to_string(), other.to_string()))),
-        Err(other) => Err(engine(EngineError::new("RuntimeError", other.to_string()))),
+        Err(other) => Err(engine(EngineError::new("실행 오류", other.to_string()))),
     }
 }
 
@@ -191,7 +191,7 @@ fn draw_kind(draw: &Draw, file: &ShippedFile, render: &RenderCtx, exists: bool) 
         DrawKind::Copy => Ok(plain),
         DrawKind::Minimal if draw.notation.is_none() => Ok(plain),
         DrawKind::Minimal => {
-            let source = file.text().map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?;
+            let source = file.text().map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
             let notation_only = Draw { kind: DrawKind::Minimal, notation: draw.notation.clone(), flat_command: None, codex_detail: None };
             let changed = render_minimal(&source, file.key, &notation_only, render.skill_names).map_err(|error| engine(EngineError::new(error.type_name().to_string(), error.to_string())))?;
             Ok(if changed != source { KIND_RENDER } else { plain })
@@ -321,7 +321,7 @@ pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Re
             Some(EntryShipping::Files(shipped_files)) => shipped_files,
             Some(EntryShipping::EngineCopy | EntryShipping::Missing { target_owned: true }) => continue,
             Some(EntryShipping::Missing { target_owned: false }) | None => {
-                return Err(engine(EngineError::new("RuntimeError", format!("출하 원본이 실행 파일에 없다: {}", entry.path))));
+                return Err(engine(EngineError::new("실행 오류", format!("출하 원본이 실행 파일에 없다: {}", entry.path))));
             }
         };
         for (dest, file) in shipped_files {
@@ -421,7 +421,7 @@ pub fn plan_update(
         }
     };
     let board_separated = is_board_separated(root.path()).map_err(engine)?;
-    let notation = notation_map(&notation_template_dirs(&manifest, harnesses)).map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?;
+    let notation = notation_map(&notation_template_dirs(&manifest, harnesses)).map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
     let shipping = entry_shipping(&manifest.entries, board_separated);
     let skill_names = skill_names_after(installed_skill_entry_names(&ctx.home).map_err(engine)?, &shipping);
     let listing = ListingCtx { listings: RefCell::new(listings), env: ctx.env, base: &ctx.home.root, clock: Arc::new(SystemClock), interrupt: None };

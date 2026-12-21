@@ -1,15 +1,14 @@
 //! 파이썬 대조: `tools/twoway/gen_board_cmd_cases.py` 가 Python 판 board 명령의 순수 규칙을 입력마다 돌려 적은 결과와 Rust 결과가
 //! 같은가.
 //!
-//! 자료 한 줄은 `묶음<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 묶음 다섯(`dashboard`, `dashboard_noid`, `dod`, `imports`,
+//! 자료 한 줄은 `묶음<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 묶음 넷(`dashboard`, `dashboard_noid`, `dod`,
 //! `cluster_record`)의 모든 줄을 대조하고, 묶음마다 1줄 이상 있는지 단언한다. 대시보드는 같은 티켓 파일을 시험 폴더에 써서 실제
 //! 훑기·그리기·쓰기(`refresh_board_locked`)로 만든다. 결과가 `{"raise": 종류, "text": 글}` 이면 Python 이 예외로 끝난 자리라
-//! Rust 는 같은 종류·글의 엔진 오류여야 한다(글이 `'<' not supported between instances of` 로 시작하면 종류만 본다, 다른 동작 10).
+//! Rust 는 같은 종류·글의 엔진 오류여야 한다(글이 `정렬할 수 없는 두 값이다` 로 시작하면 종류만 본다, 다른 동작 10).
 
 use pm_core::cluster_rules::new_cluster_fm;
 use pm_core::completion_rules::{dod_heading_mismatch, dod_open_items};
 use pm_core::exit::EngineError;
-use pm_core::py_imports::scan_imports;
 use pm_infra::board_dashboard::refresh_board_locked;
 use pm_infra::clock::{Clock, UtcInstant};
 use pm_infra::out::{Encoding, Out, Sink};
@@ -27,11 +26,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const FIXTURE: &str = include_str!("fixtures/board_cmd_cases.hex");
 /// 생성기가 홈 절대 경로를 바꿔 적은 자리 글.
 const HOME_MARK: &str = "{home}";
-const GROUPS: [&str; 5] = ["dashboard", "dashboard_noid", "dod", "imports", "cluster_record"];
+const GROUPS: [&str; 4] = ["dashboard", "dashboard_noid", "dod", "cluster_record"];
 /// 생성기의 고정 시각 `2026-12-10T00:00:00+00:00` 의 1970 부터 초.
 const FIXED_SECONDS: i64 = 1_796_860_800;
 /// 비교할 수 없는 형의 정렬 오류 — 종류만 비교한다.
-const UNORDERABLE_PREFIX: &str = "'<' not supported between instances of";
+const UNORDERABLE_PREFIX: &str = "정렬할 수 없는 두 값이다";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -149,14 +148,6 @@ fn dod(given: &JValue, want: &JValue, line: usize) {
     assert_eq!(dod_heading_mismatch(body), heading, "줄 {line} 헤딩");
 }
 
-fn imports(given: &JValue, want: &JValue, line: usize) {
-    let scan = scan_imports(text(given.get("source").unwrap())).unwrap_or_else(|e| panic!("줄 {line}: {e}"));
-    assert_eq!(scan.names.into_iter().collect::<Vec<_>>(), strings(want.get("names").unwrap()), "줄 {line} 이름");
-    let JValue::Arr(targets) = want.get("targets").unwrap() else { panic!() };
-    let want_targets: Vec<Vec<String>> = targets.iter().map(strings).collect();
-    assert_eq!(scan.engine_targets.into_iter().collect::<Vec<_>>(), want_targets, "줄 {line} 대상");
-}
-
 fn cluster_record(given: &JValue, want: &JValue, line: usize) {
     let scratch = Scratch::new();
     std::fs::create_dir_all(scratch.0.join(".project_manager/wiki/tickets")).unwrap();
@@ -191,7 +182,6 @@ fn every_line_of_every_group_matches_python() {
         match group {
             "dashboard" | "dashboard_noid" => dashboard(&given, &want, line),
             "dod" => dod(&given, &want, line),
-            "imports" => imports(&given, &want, line),
             "cluster_record" => cluster_record(&given, &want, line),
             other => panic!("모르는 묶음: {other}"),
         }

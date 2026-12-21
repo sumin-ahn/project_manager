@@ -233,7 +233,7 @@ fn prepare_native_review(ctx: &Ctx, cluster: &str, cwd_repo: &CopyCwd, focus: Op
         display(&plan.run_dir),
         display(&prompt_path)
     ));
-    ctx.out.line(&format!("  돌려받기: pm_delegate.py ticket collect --copy {} --cwd {}", display(&plan.run_dir), display(tree)));
+    ctx.out.line(&format!("  돌려받기: pm delegate ticket collect --copy {} --cwd {}", display(&plan.run_dir), display(tree)));
     Ok(Exit::Success)
 }
 

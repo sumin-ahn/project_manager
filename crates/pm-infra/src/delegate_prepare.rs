@@ -113,7 +113,7 @@ fn ticket_cluster_from_text(ticket: &str, text: &str, source: &Path) -> Result<S
     let refusal = |detail: String| CopyError::delegate(format!("PM 홈 티켓 머리말 읽기 실패: {}: {detail}", display(source)));
     let (fm, _body) = parse_ticket_text(text, &display(source)).map_err(|error| refusal(error.to_string()))?;
     match fm {
-        Value::Map(_) => Ok(ticket_cluster(ticket, Some(&fm))),
+        Value::Map(_) => Ok(ticket_cluster(ticket, Some(&fm))?),
         _ => Err(refusal("머리말이 매핑이 아닙니다".to_string())),
     }
 }
@@ -123,7 +123,7 @@ pub(crate) fn error_type_name(error: &CopyError) -> String {
     match error {
         CopyError::Delegate(_) => DelegateError::TYPE_NAME.to_string(),
         CopyError::Pm(PmError::Engine(error)) => error.kind.clone(),
-        CopyError::Pm(PmError::Reject(_)) => "SystemExit".to_string(),
+        CopyError::Pm(PmError::Reject(_)) => "종료".to_string(),
     }
 }
 
@@ -138,7 +138,7 @@ pub fn prepare_ticket_copy(ctx: &Ctx, ticket: &str, request: &PrepareRequest) ->
     let spec = read_spec(&source)?;
     let cluster = ticket_cluster_from_text(ticket, &spec, &source)?;
     let plan = prepare_cluster_copy(ctx, &cluster, Some(&[ticket.to_string()]), request)?;
-    plan.rounds.into_iter().next().ok_or_else(|| EngineError::new("IndexError", "tuple index out of range").into())
+    plan.rounds.into_iter().next().ok_or_else(|| EngineError::new("형식 오류", format!("준비한 라운드가 없다: {ticket}")).into())
 }
 
 /// 예약한 멤버의 좌표(예약 뒤 실패 진단의 입력).
@@ -258,7 +258,7 @@ fn prepare_cluster_copy_with(
     if !form_sync_paths.is_empty() {
         let message = format!("ticket-prepare {cluster} {role}");
         let synced = fault(Stage::Sync)
-            .map_err(|error| PmError::from(EngineError::new("OSError", error.to_string())))
+            .map_err(|error| PmError::from(EngineError::new("OS 오류", error.to_string())))
             .and_then(|()| rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &form_sync_paths));
         let ready = synced.map_err(|error| {
             let detail = match error {
@@ -299,7 +299,7 @@ fn judge_before_reservation(ctx: &Ctx, cluster: &str, tickets: Option<&[String]>
     };
     if members.is_empty() {
         return Err(CopyError::delegate(format!(
-            "클러스터 멤버가 없습니다: {cluster} — `board.py cluster show {cluster}` 로 묶음 기록을 확인하세요"
+            "클러스터 멤버가 없습니다: {cluster} — `pm board cluster show {cluster}` 로 묶음 기록을 확인하세요"
         )));
     }
     let specs = locked(&ctx.home, || {
@@ -687,7 +687,7 @@ fn abandon_ticket_copy_with(ctx: &Ctx, request: &AbandonRequest, fault: Fault) -
     let run_dir_present = lexists(&run_dir)?;
     if (!board_present && (unlinked || run_dir_present)) || (baseline.is_some() && (marker_issued || run_dir_present)) {
         let message = format!("ticket-abandon {ticket} {role}");
-        fault(Stage::AbandonSync).map_err(|error| EngineError::new("RuntimeError", error.to_string()))?;
+        fault(Stage::AbandonSync).map_err(|error| EngineError::new("실행 오류", error.to_string()))?;
         sync_ready = rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, std::slice::from_ref(&board_path))?;
     }
     if lexists(&run_dir)? {
@@ -898,7 +898,7 @@ mod tests {
             }
             other => panic!("엔진 오류가 아니다: {other}"),
         }
-        assert!(called.err.contains("run-dir 정리 실패 — 잔류할 수 있습니다") && called.err.contains("OSError"), "{}", called.err);
+        assert!(called.err.contains("run-dir 정리 실패 — 잔류할 수 있습니다") && called.err.contains("OS 오류"), "{}", called.err);
         assert_eq!(run_dirs(&flow), 1);
         assert_eq!(board_rounds(&flow), 0);
         assert!(flow.records().is_empty());

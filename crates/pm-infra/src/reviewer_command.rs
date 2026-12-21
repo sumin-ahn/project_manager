@@ -43,7 +43,7 @@ pub const DEFAULT_BASE: &str = "HEAD";
 const PM_DIR_NAME: &str = ".project_manager";
 const LOCAL_CONF_NAME: &str = "local.conf";
 /// `extract_diff` 의 git 실패 종류(Python `RuntimeError` 를 `오류: {글}` 로 바꾸던 자리).
-const GIT_FAILURE_KIND: &str = "RuntimeError";
+const GIT_FAILURE_KIND: &str = "실행 오류";
 const INTERRUPTED_AT_THE_END: &str = "Ctrl+C 를 받았다: 명령은 끝까지 돌았다(출력과 기록은 그대로다)";
 
 /// 인자 값(인자표 4.1절).
@@ -401,7 +401,7 @@ fn run(ctx: &Ctx, args: &AdditionalReviewArgs, rt: &mut Runtime) -> Result<Exit,
     let body = or_refuse!(prepare_ticket_body(ctx, args, &resolved)?, |refusal| body_refusal(out, refusal));
     let prompt = or_refuse!(compose(body.as_ref())?, |refusal| body_refusal(out, refusal));
     // 12. 예약.
-    let wall = i64::try_from(settings.wall_timeout).map_err(|_| EngineError::new("OverflowError", format!("벽시계 백스톱이 너무 크다: {}", settings.wall_timeout)))?;
+    let wall = i64::try_from(settings.wall_timeout).map_err(|_| EngineError::new("범위 초과", format!("벽시계 백스톱이 너무 크다: {}", settings.wall_timeout)))?;
     let fingerprint = target_rev_fingerprint(&diff.text);
     let request = BudgetRequest {
         review_ticket,

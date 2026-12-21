@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const TOUCH_OVERLAP_HEADER: &str = "=== ⚠ 병렬 위임 touches 겹침 ===";
-const TOUCH_OVERLAP_PRESCRIPTION: &str = "  · 같은 트리 동시 편집은 WIP 를 덮을 수 있다 — 차단하지 않으며 PM 이 판정한다.\n  · 해결 방법: 순차 실행 또는 `pm-config worktree add <repo>` 로 슬롯 분리";
+const TOUCH_OVERLAP_PRESCRIPTION: &str = "  · 같은 트리 동시 편집은 WIP 를 덮을 수 있다 — 차단하지 않으며 PM 이 판정한다.\n  · 해결 방법: 순차 실행 또는 `pm config worktree add <repo>` 로 슬롯 분리";
 /// 진단 목록 표시 상한 — 넘치면 남은 건수를 붙인다.
 const TOUCH_OVERLAP_DISPLAY_LIMIT: usize = 8;
 const CLAIMED_STATUS: &str = "claimed";

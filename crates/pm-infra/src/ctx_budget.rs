@@ -403,7 +403,7 @@ mod tests {
         let d = TempDir::new();
         std::fs::create_dir_all(ctx_budget_path(d.path())).unwrap();
         let error = read(d.path(), &[], CtxHarness::Claude, None).unwrap_err();
-        assert!(["IsADirectoryError", "PermissionError"].contains(&error.kind.as_str()), "{error:?}");
+        assert!(["OS 오류", "OS 오류"].contains(&error.kind.as_str()), "{error:?}");
     }
 
     /// 중간 자리가 파일이면 Python 처럼 OS 가 주는 오류를 따른다 — Unix 는 `NotADirectoryError` 엔진 오류, Windows 는 경로 없음
@@ -417,7 +417,7 @@ mod tests {
         if cfg!(windows) {
             assert!(result.unwrap().unwrap_err().0.starts_with("압축 한도 기록이 없습니다 ("));
         } else {
-            assert_eq!(result.unwrap_err().kind, "NotADirectoryError");
+            assert_eq!(result.unwrap_err().kind, "OS 오류");
         }
     }
 

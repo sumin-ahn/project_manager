@@ -77,7 +77,7 @@ impl Value {
 
     pub fn type_name(&self) -> &'static str {
         match self {
-            Value::Null => "NoneType",
+            Value::Null => "null",
             Value::Bool(_) => "bool",
             Value::Int(_) => "int",
             Value::Float(_) => "float",

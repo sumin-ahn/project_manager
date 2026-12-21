@@ -74,7 +74,7 @@ impl From<PmError> for CtxFailure {
     fn from(error: PmError) -> Self {
         match error {
             PmError::Engine(error) => CtxFailure::Engine(error),
-            PmError::Reject(text) => CtxFailure::Engine(EngineError::new("RuntimeError", text)),
+            PmError::Reject(text) => CtxFailure::Engine(EngineError::new("실행 오류", text)),
         }
     }
 }
@@ -607,7 +607,7 @@ pub fn ctx_budget_status(root: &Path, values: &[(String, String)], env: &Env, cw
                 continue;
             }
             Err(CtxFailure::Engine(error)) => return Err(error),
-            Err(other) => return Err(EngineError::new("RuntimeError", format!("{other:?}"))),
+            Err(other) => return Err(EngineError::new("실행 오류", format!("{other:?}"))),
         };
         let mut mismatch = Vec::new();
         if let Some(JValue::Obj(settings)) = entry.get("settings") {

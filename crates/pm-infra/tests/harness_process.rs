@@ -651,11 +651,11 @@ fn launch_failures_through_the_real_launcher_have_no_child() {
     let dir = work("launchfail");
     let error = watch(spec(&["pm-no-such-harness-t1127"], &dir, GRACE), Some(5.0), 30.0, 2, None, ScaledClock::new(1.0)).result.unwrap_err();
     assert!(matches!(error.failure, WatchdogFailure::Launch(LaunchError::NotFound { .. })));
-    assert_eq!((error.type_name(), error.child_existed), ("FileNotFoundError", false));
+    assert_eq!((error.type_name(), error.child_existed), ("OS 오류", false));
     assert!(error.to_string().contains("pm-no-such-harness-t1127 실행 파일 PATH 부재"), "{error}");
     let echo = script(&dir, "echo", "exec cat", "findstr \"^\"");
     let error = watch(spec(&[&echo, "a\0b"], &dir, GRACE), None, 30.0, 0, None, ScaledClock::new(1.0)).result.unwrap_err();
-    assert_eq!((error.to_string().as_str(), error.child_existed), ("embedded null byte: argv[1]", false));
+    assert_eq!((error.to_string().as_str(), error.child_existed), ("NUL 바이트가 들어 있다: argv[1]", false));
 }
 
 // ── 모델 목록 조회 ──
@@ -768,7 +768,7 @@ fn model_listing_stops_on_lookup_failure() {
     assert!(contract_message(get_listing("codex", &zero, &dir, &broken_env, &mut listings).unwrap_err()).starts_with("PM_OPENCODE_MODELS_TIMEOUT 값 'soon'"));
     // 작업 폴더 문제는 계약 실패가 아니라 그 오류 그대로다.
     let gone = get_listing("codex", &zero, &dir.join("absent"), &env, &mut listings).unwrap_err();
-    assert!(matches!(gone, ListingError::Engine(ref error) if error.kind == "FileNotFoundError"), "{gone}");
+    assert!(matches!(gone, ListingError::Engine(ref error) if error.kind == "OS 오류"), "{gone}");
 }
 
 /// D2: 조회가 시간을 넘기면 트리째 끊는다(Python `subprocess.run(timeout)` 은 직속 자식만 끊어 손자가 남는다, 실측 12).

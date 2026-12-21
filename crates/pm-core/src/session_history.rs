@@ -46,7 +46,7 @@ fn task_handoff_header_re() -> &'static Regex {
 
 /// `세션 차수가 u64 범위를 넘는다: '<숫자 글>'`(Rust 판만, D2).
 pub(crate) fn session_overflow(digits: &str) -> EngineError {
-    EngineError::new("OverflowError", format!("세션 차수가 u64 범위를 넘는다: {}", py_repr_str(digits)))
+    EngineError::new("범위 초과", format!("세션 차수가 u64 범위를 넘는다: {}", py_repr_str(digits)))
 }
 
 /// `\d` 열 차수를 읽는다. 넘치면 `OverflowError`.
@@ -230,9 +230,9 @@ pub(crate) mod tests {
         // 21자리 차수는 넘침 오류다(D2, Python 은 큰 정수).
         let huge = state(&["  - **184467440737095516150차** x\n"], "", false);
         let error = infer_next_session_num(&huge).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OverflowError", "세션 차수가 u64 범위를 넘는다: '184467440737095516150'"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("범위 초과", "세션 차수가 u64 범위를 넘는다: '184467440737095516150'"));
         let max = state(&["  - **18446744073709551615차** x\n"], "", false);
-        assert_eq!(infer_next_session_num(&max).unwrap_err().kind, "OverflowError", "+1 넘침");
+        assert_eq!(infer_next_session_num(&max).unwrap_err().kind, "범위 초과", "+1 넘침");
     }
 
     #[test]

@@ -451,7 +451,7 @@ fn delegate_todo_placeholder(token_key: &str) -> &'static str {
 /// `_delegate_model_todo_tail(conf_key)`.
 fn delegate_model_todo_tail(conf_key: &str) -> String {
     let placeholder = if conf_key.ends_with(REASONING_CONF_SUFFIX) { "<추론>" } else { "<모델>" };
-    format!("  # TODO: pm-config apply --set {conf_key}={placeholder} 을 실행하면 이 줄이 그 값으로 그려진다")
+    format!("  # TODO: pm config apply --set {conf_key}={placeholder} 을 실행하면 이 줄이 그 값으로 그려진다")
 }
 
 /// `_delegate_unused_profile_tail(conf_key, conf_harness, card_harness)`.
@@ -465,7 +465,7 @@ fn delegate_unused_profile_tail(conf_key: &str, conf_harness: &str, card_harness
 
 /// `_model_todo_tail()`.
 fn model_todo_tail() -> &'static str {
-    "  # TODO: pm-config apply --set harness.opencode.pro_model=<provider/model>(예: ollama/glm-5.3:cloud) 을 실행하면 이 줄이 그 값으로 그려진다"
+    "  # TODO: pm config apply --set harness.opencode.pro_model=<provider/model>(예: ollama/glm-5.3:cloud) 을 실행하면 이 줄이 그 값으로 그려진다"
 }
 
 /// `_comment_out_model_line(text, token, placeholder, tail)` — 토큰이 든 카드 필드 줄(주석·TODO 없는 줄)을 `# ` 로 주석 처리하고
@@ -628,7 +628,7 @@ impl fmt::Display for RenderError {
     }
 }
 
-const VALUE_ERROR: &str = "ValueError";
+const VALUE_ERROR: &str = "값 오류";
 
 /// `render_adapter` 의 입력. `operational`·`empty_keys`·`delegate_harness` 는 토큰 키 기준, `template_dirs` 는 호출 표기 판,
 /// `card_path` 는 인스턴스 기준 카드 경로, `source` 는 오류 글에 싣는 원본 표기다.
@@ -691,7 +691,7 @@ fn check_card_reasoning_values(
             let subject = model.map_or_else(|| harness.to_string(), |model| format!("{harness} {model}"));
             let shown = if allowed.is_empty() { "없음".to_string() } else { allowed.join(", ") };
             return Err(RenderLeakError(format!(
-                "추론 값 렌더{place} 실패 — {setting} 는 {subject} 허용집합({shown}) 밖이다. 하네스는 허용집합 밖 값을 오류 없이 버리므로 카드에 싣지 않고 멈춘다. 저장이면 허용집합 안 값을 고르거나 비운다. 갱신 중이면 local.conf 의 그 줄을 고치거나, OpenCode variant 처럼 모델마다 허용집합이 다른 값은 pm-config update 를 다시 실행한다(새 갱신기의 conf 이관이 그 줄을 지우고 알린다)."
+                "추론 값 렌더{place} 실패 — {setting} 는 {subject} 허용집합({shown}) 밖이다. 하네스는 허용집합 밖 값을 오류 없이 버리므로 카드에 싣지 않고 멈춘다. 저장이면 허용집합 안 값을 고르거나 비운다. 갱신 중이면 local.conf 의 그 줄을 고치거나, OpenCode variant 처럼 모델마다 허용집합이 다른 값은 pm config update 를 다시 실행한다(새 갱신기의 conf 이관이 그 줄을 지우고 알린다)."
             ))
             .into());
         }

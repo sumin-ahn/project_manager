@@ -79,7 +79,7 @@ fn report_success(out: &Out, captured: &Captured, from: &EngineIdentity, running
 
 /// 자동 맞추기 — 끝나면 None(본 명령을 돈다), 멈추면 그 종료 코드. `pinned` 는 기록을 보는 홈이다.
 pub(crate) fn run(pinned: &Path, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock, runner: &dyn GitRunner, running: &EngineIdentity) -> Result<Option<Exit>, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let (captured_out, captured) = Out::capture();
     let git = CachingGit::new(runner);
     let ctx = Ctx { home: home_at(pinned, None, None)?, cwd, env, git: &git, out: &captured_out, clock };

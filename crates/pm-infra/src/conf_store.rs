@@ -13,8 +13,8 @@ use std::path::Path;
 
 /// init 이 없을 때만 더하는 키(선언 순서). 값은 키 표의 기본값이다.
 const INIT_DEFAULT_KEYS: [&str; 3] = ["ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"];
-/// 새 local.conf 의 머리 두 줄(Python 판 바이트 그대로).
-const NEW_CONF_HEAD: &str = "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\n# 여기엔 실값만 둔다 — 키 목록·설명은 `local_conf.py --keys` 참조.\n";
+/// 새 local.conf 의 머리 두 줄.
+const NEW_CONF_HEAD: &str = "# per-clone 설정 (git-ignored). pm board init 생성. clone 마다 다름.\n# 여기엔 실값만 둔다 — 키 목록·설명은 `pm local-conf --keys` 참조.\n";
 
 /// `load(path)` — 없으면(`NotFound`·`NotADirectory`) 빈 결과(경로는 적는다), 그 밖의 읽기 실패는 오류다(Python 은 빈 결과, D16).
 pub fn load(path: &Path) -> Result<ConfResult, FsError> {
@@ -76,7 +76,7 @@ mod tests {
         crate::paths::home_at(dir, None, None).unwrap()
     }
 
-    const FRESH: &str = "# per-clone 설정 (git-ignored). board.py init 생성. clone 마다 다름.\n# 여기엔 실값만 둔다 — 키 목록·설명은 `local_conf.py --keys` 참조.\nctx.checkpoint_at_pct=70\nctx.precompact_at_pct=80\nctx.compact_at_pct=90\n";
+    const FRESH: &str = "# per-clone 설정 (git-ignored). pm board init 생성. clone 마다 다름.\n# 여기엔 실값만 둔다 — 키 목록·설명은 `pm local-conf --keys` 참조.\nctx.checkpoint_at_pct=70\nctx.precompact_at_pct=80\nctx.compact_at_pct=90\n";
 
     #[test]
     fn missing_conf_is_an_empty_result_with_its_path() {
@@ -98,14 +98,14 @@ mod tests {
         let path = d.path().join("local.conf");
         std::fs::write(&path, b"\xff\xfe\x00").unwrap();
         let error = load(&path).unwrap_err();
-        assert_eq!(error.type_name(), "UnicodeDecodeError");
+        assert_eq!(error.type_name(), "UTF-8 오류");
         let folder = d.path().join("folder.conf");
         std::fs::create_dir(&folder).unwrap();
         let error = load(&folder).unwrap_err();
         #[cfg(unix)]
-        assert_eq!(error.type_name(), "IsADirectoryError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(windows)]
-        assert_eq!(error.type_name(), "PermissionError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -116,7 +116,7 @@ mod tests {
             let probe = std::fs::read(&closed);
             std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(probe.is_err(), "권한이 읽기를 막지 않는 환경이다(root 등) — 이 단언이 아무것도 보지 못한다");
-            assert_eq!(result.unwrap_err().type_name(), "PermissionError");
+            assert_eq!(result.unwrap_err().type_name(), "OS 오류");
         }
     }
 
@@ -173,7 +173,7 @@ mod tests {
         assert!(std::fs::read_to_string(&home.local_conf).unwrap().starts_with("user=me\nctx.checkpoint_at_pct=70\n"));
         std::fs::write(&home.local_conf, b"k=\xff\n").unwrap();
         match write_init_local_conf(&home).unwrap_err() {
-            PmError::Engine(error) => assert_eq!(error.kind, "UnicodeDecodeError"),
+            PmError::Engine(error) => assert_eq!(error.kind, "UTF-8 오류"),
             other => panic!("엔진 오류가 아니다: {other:?}"),
         }
         assert_eq!(std::fs::read(&home.local_conf).unwrap(), b"k=\xff\n");

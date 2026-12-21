@@ -5,7 +5,7 @@
 //! 띄우고, 종료 코드·표준 출력·표준 오류를 함께 돌려준다. `CachingGit` 은 한 프로세스 안에서 읽기 조회의 답을 다시 쓴다.
 
 use crate::env::Env;
-use crate::fs::{io_type_name, os_error_text};
+use crate::fs::{os_error_text, OS_ERROR_KIND};
 use crate::paths::display;
 use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::{timeout_setting, TimeoutSetting};
@@ -55,12 +55,11 @@ pub enum GitError {
 }
 
 impl GitError {
-    /// Python 예외 이름.
+    /// 엔진 오류 줄의 분류 이름.
     pub fn type_name(&self) -> &'static str {
         match self {
-            GitError::Missing => "FileNotFoundError",
-            GitError::Spawn { error, .. } | GitError::Io(error) => io_type_name(error),
-            GitError::Timeout { .. } => "TimeoutExpired",
+            GitError::Missing | GitError::Spawn { .. } | GitError::Io(_) => OS_ERROR_KIND,
+            GitError::Timeout { .. } => "시간 초과",
         }
     }
 }
@@ -77,7 +76,7 @@ fn seconds_text(after: Duration) -> String {
 impl std::fmt::Display for GitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GitError::Missing => write!(f, "[Errno 2] No such file or directory: {}", py_repr_str(GIT_PROGRAM)),
+            GitError::Missing => write!(f, "{} 실행 파일을 찾지 못했다", py_repr_str(GIT_PROGRAM)),
             GitError::Spawn { program, error } => match error.raw_os_error() {
                 Some(_) => write!(f, "{}: {}", os_error_text(error), py_repr_str(&display(program))),
                 None => f.write_str(&os_error_text(error)),
@@ -206,7 +205,7 @@ pub fn shown_argv(cwd: &Path, args: &[&str]) -> Vec<String> {
 /// 줄이 있으면 원인 줄로 붙인다.
 pub fn called_process_error(cwd: &Path, args: &[&str], output: &GitOutput) -> EngineError {
     let error = EngineError::new(
-        "CalledProcessError",
+        "명령 실패",
         format!(
             "Command '{}' returned non-zero exit status {}.",
             py_repr_str_list(&shown_argv(cwd, args)),
@@ -532,7 +531,7 @@ pub fn alias_value(git: &dyn GitRunner, dir: &Path, config: &[String], name: &st
     match output.code {
         0 => Ok(Some(py_strip(&output.stdout).to_string()).filter(|value| !value.is_empty())),
         CONFIG_KEY_ABSENT => Ok(None),
-        code => Err(EngineError::new("RuntimeError", format!("git alias 조회 실패(rc={code}): {}", py_strip(&output.stderr)))),
+        code => Err(EngineError::new("실행 오류", format!("git alias 조회 실패(rc={code}): {}", py_strip(&output.stderr)))),
     }
 }
 
@@ -873,7 +872,7 @@ mod tests {
             .answer(&["rev-parse", "--git-common-dir"], || ok(128, "", "fatal"));
         assert!(!is_linked_worktree(&failing, dir).unwrap());
         let absent = ScriptedGit::new().answer(&["rev-parse", "--git-dir"], missing);
-        assert_eq!(is_linked_worktree(&absent, dir).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(is_linked_worktree(&absent, dir).unwrap_err().kind, "OS 오류");
     }
 
     /// 실제 git — linked worktree 는 참, 주 checkout 과 저장소 아닌 폴더는 거짓(Python `test_is_linked_worktree_real_*`,
@@ -927,15 +926,15 @@ mod tests {
         assert_eq!(alias_value(&answers, dir, &[], "none").unwrap(), None);
         assert_eq!(alias_value(&answers, dir, &[], "empty").unwrap(), None);
         let error = alias_value(&answers, dir, &[], "broken").unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("RuntimeError", "git alias 조회 실패(rc=3): fatal: bad config line 2"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("실행 오류", "git alias 조회 실패(rc=3): fatal: bad config line 2"));
         assert_eq!(command_names(&answers, dir).unwrap().into_iter().collect::<Vec<_>>(), ["add", "commit", "status"]);
         let failing = ScriptedGit::new()
             .answer(&["--list-cmds=main,others"], || ok(129, "", "usage"))
             .answer(&["rev-parse", "--verify", "--quiet", "main^{commit}"], missing)
             .answer(&["config", "--get", "alias.x"], missing);
-        assert_eq!(command_names(&failing, dir).unwrap_err().kind, "CalledProcessError");
-        assert_eq!(commit_exists(&failing, dir, "main").unwrap_err().kind, "FileNotFoundError");
-        assert_eq!(alias_value(&failing, dir, &[], "x").unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(command_names(&failing, dir).unwrap_err().kind, "명령 실패");
+        assert_eq!(commit_exists(&failing, dir, "main").unwrap_err().kind, "OS 오류");
+        assert_eq!(alias_value(&failing, dir, &[], "x").unwrap_err().kind, "OS 오류");
     }
 
     #[test]
@@ -1327,7 +1326,7 @@ mod tests {
         let (code, text) = run_captured(&vanished, d.path(), &["status"], &captured(OutputMode::Stdout)).unwrap();
         assert_eq!(code, 127);
         if cfg!(unix) {
-            assert_eq!(text, "[Errno 2] No such file or directory: '/gone/git'");
+            assert_eq!(text, "No such file or directory (os error 2): '/gone/git'");
         }
     }
 
@@ -1435,12 +1434,12 @@ mod tests {
     #[test]
     fn error_texts_follow_python() {
         let missing = GitError::Missing;
-        assert_eq!((missing.type_name(), missing.to_string().as_str()), ("FileNotFoundError", "[Errno 2] No such file or directory: 'git'"));
+        assert_eq!((missing.type_name(), missing.to_string().as_str()), ("OS 오류", "'git' 실행 파일을 찾지 못했다"));
         let timeout = GitError::Timeout {
             argv: vec!["git".into(), "-C".into(), "/b".into(), "fetch".into(), "origin".into()],
             after: Duration::from_secs(5),
         };
-        assert_eq!(timeout.type_name(), "TimeoutExpired");
+        assert_eq!(timeout.type_name(), "시간 초과");
         assert_eq!(timeout.to_string(), "Command '['git', '-C', '/b', 'fetch', 'origin']' timed out after 5 seconds");
         let fractional = GitError::Timeout { argv: vec!["git".into()], after: Duration::from_millis(200) };
         assert_eq!(fractional.to_string(), "Command '['git']' timed out after 0.2 seconds");
@@ -1448,15 +1447,15 @@ mod tests {
             program: PathBuf::from("/x/git"),
             error: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
         };
-        assert_eq!(denied.type_name(), "PermissionError");
+        assert_eq!(denied.type_name(), "OS 오류");
         if cfg!(unix) {
             let spawn = GitError::Spawn { program: PathBuf::from("/x/git"), error: std::io::Error::from_raw_os_error(13) };
-            assert_eq!(spawn.to_string(), "[Errno 13] Permission denied: '/x/git'");
+            assert_eq!(spawn.to_string(), "Permission denied (os error 13): '/x/git'");
             let io = GitError::Io(std::io::Error::from_raw_os_error(32));
-            assert_eq!((io.type_name(), io.to_string().as_str()), ("BrokenPipeError", "[Errno 32] Broken pipe"));
+            assert_eq!((io.type_name(), io.to_string().as_str()), ("OS 오류", "Broken pipe (os error 32)"));
         }
         let engine = EngineError::from(GitError::Missing);
-        assert_eq!(engine.lines(), ["[엔진 오류] FileNotFoundError: [Errno 2] No such file or directory: 'git'"]);
+        assert_eq!(engine.lines(), ["[엔진 오류] OS 오류: 'git' 실행 파일을 찾지 못했다"]);
     }
 
     // ── 대화형 실행·clone 실행·submodule 시간 제한 (R3-03) ───────────────────

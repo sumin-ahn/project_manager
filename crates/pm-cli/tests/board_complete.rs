@@ -499,7 +499,7 @@ fn cluster_close_binding_requires_closing_records() {
         if status == "closed" {
             assert!(run.err.contains("묶음 기록은 closed인데"), "{}", run.err);
         } else {
-            assert!(run.err.contains("closing") && run.err.contains(&format!("(현재 {status})")) && run.err.contains("ticket_finish.py --cluster C-check"), "{}", run.err);
+            assert!(run.err.contains("closing") && run.err.contains(&format!("(현재 {status})")) && run.err.contains("pm finish --cluster C-check"), "{}", run.err);
         }
         assert_eq!((std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap()), (ticket_before, record_before), "{status}");
         assert_eq!(commits(&h), commits_before, "{status}");

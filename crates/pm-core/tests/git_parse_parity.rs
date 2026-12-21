@@ -216,7 +216,7 @@ fn rust_result(group: &str, args: &JValue) -> JValue {
                 identity.port.map_or(JValue::Null, |port| int(u64::from(port))),
                 JValue::Str(identity.path),
             ]),
-            Err(text) => raised("ValueError", text),
+            Err(text) => raised("값 오류", text),
         },
         "submodule_timeout" => match timeout_setting(arg(args, 0).as_str(), SUBMODULE_TIMEOUT_DEFAULT_SECONDS) {
             TimeoutSetting::Unlimited => JValue::Null,

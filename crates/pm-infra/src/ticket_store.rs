@@ -338,7 +338,7 @@ fn leading_number(name: &str, digits: &str) -> Result<u64, EngineError> {
     for c in digits.chars() {
         let digit = py_decimal_value(c).expect("정규식이 고른 숫자");
         number = number.checked_mul(10).and_then(|n| n.checked_add(u64::from(digit))).ok_or_else(|| {
-            EngineError::new("OverflowError", format!("파일 이름의 번호가 u64 범위를 넘는다: {}", py_repr_str(name)))
+            EngineError::new("범위 초과", format!("파일 이름의 번호가 u64 범위를 넘는다: {}", py_repr_str(name)))
         })?;
     }
     Ok(number)
@@ -355,7 +355,7 @@ pub fn next_numeric_id(base_dir: &Path, statuses: &[&str], glob_pattern: &str, i
             }
         }
     }
-    max_id.checked_add(1).ok_or_else(|| EngineError::new("OverflowError", "다음 번호가 u64 범위를 넘는다".to_string()))
+    max_id.checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))
 }
 
 fn legacy_name_re() -> &'static Regex {
@@ -393,7 +393,7 @@ pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, 
         Some((_, tid)) => ticket_prefix(tid).expect("접두를 가진 ID"),
         None => prefix.to_string(),
     };
-    let next = max_num.checked_add(1).ok_or_else(|| EngineError::new("OverflowError", "다음 번호가 u64 범위를 넘는다".to_string()))?;
+    let next = max_num.checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))?;
     Ok(format_ticket_id(Some(&canonical), next))
 }
 
@@ -457,7 +457,7 @@ pub fn require_mapping(home: &Home, path: &Path, fm: &Value) -> Result<(), Engin
         return Ok(());
     }
     Err(EngineError::new(
-        "TypeError",
+        "형식 오류",
         format!("티켓 frontmatter 가 매핑이 아닙니다 — {} ({})", rel_to_repo(home, path), fm.type_name()),
     ))
 }
@@ -709,12 +709,12 @@ mod tests {
         let folder = d.path().join("dir.md");
         std::fs::create_dir(&folder).unwrap();
         let error = ticket_newline(&folder).unwrap_err();
-        assert_eq!(error.type_name(), if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
+        assert_eq!(error.type_name(), if cfg!(windows) { "OS 오류" } else { "OS 오류" });
         // UTF-8 이 아닌 파일은 덮어쓰지 않는다(Python 판은 LF 로 보고 쓴다, 다른 동작 11).
         let broken = d.path().join("T-3-x.md");
         std::fs::write(&broken, b"---\nid: T-3\n---\n\xff\n").unwrap();
         let error = dump_ticket(&broken, &map(&[("id", s("T-3"))]), "b\n").unwrap_err();
-        assert_eq!(error.type_name(), "UnicodeDecodeError");
+        assert_eq!(error.type_name(), "UTF-8 오류");
         assert_eq!(std::fs::read(&broken).unwrap(), b"---\nid: T-3\n---\n\xff\n");
         assert!(!d.path().join("T-3-x.md.tmp").exists());
     }
@@ -752,7 +752,7 @@ mod tests {
         // 폴더 자리는 엔진 오류다(Python 판은 파일 이름으로 접는다, 다른 동작 12).
         std::fs::create_dir(d.path().join("T-0007-dir.md")).unwrap();
         let error = canonical_ticket_id(&d.path().join("T-0007-dir.md")).unwrap_err();
-        assert_eq!(error.kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
+        assert_eq!(error.kind, if cfg!(windows) { "OS 오류" } else { "OS 오류" });
     }
 
     #[test]
@@ -814,16 +814,16 @@ mod tests {
         let src = root.join("open").join("T-1-x.md");
         let dst = root.join("claimed").join("T-1-x.md");
         let error = move_item(root, &src, "claimed").unwrap_err();
-        assert_eq!(error.type_name(), "FileExistsError");
+        assert_eq!(error.type_name(), "OS 오류");
         let quote = |path: &Path| pm_pycompat::pyfmt::py_repr_str(&display(path));
         #[cfg(unix)]
-        assert_eq!(error.to_string(), format!("[Errno 17] File exists: {} -> {}", quote(&src), quote(&dst)));
+        assert_eq!(error.to_string(), format!("File exists (os error 17): {} -> {}", quote(&src), quote(&dst)));
         #[cfg(windows)]
-        assert!(error.to_string().starts_with("[WinError 183] ") && error.to_string().ends_with(&format!(": {} -> {}", quote(&src), quote(&dst))));
+        assert!(error.to_string().contains(" (os error 183)") && error.to_string().ends_with(&format!(": {} -> {}", quote(&src), quote(&dst))));
         assert_eq!(std::fs::read_to_string(&src).unwrap(), "a");
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "b");
         // 같은 경로도 거절한다.
-        assert_eq!(move_item(root, &src, "open").unwrap_err().type_name(), "FileExistsError");
+        assert_eq!(move_item(root, &src, "open").unwrap_err().type_name(), "OS 오류");
         // 대상 폴더가 없으면 만든다.
         let moved = move_item(root, &src, "blocked").unwrap();
         assert_eq!(moved, root.join("blocked").join("T-1-x.md"));
@@ -852,12 +852,12 @@ mod tests {
         std::fs::write(&taken, "c").unwrap();
         let error = move_item(root, &missing, "claimed").unwrap_err();
         let quote = |path: &Path| pm_pycompat::pyfmt::py_repr_str(&display(path));
-        assert_eq!(error.type_name(), "FileNotFoundError", "{error}");
-        assert!(error.to_string().starts_with("[WinError 2] ") && error.to_string().ends_with(&format!(": {} -> {}", quote(&missing), quote(&taken))), "{error}");
+        assert_eq!(error.type_name(), "OS 오류", "{error}");
+        assert!(error.to_string().contains(" (os error 2)") && error.to_string().ends_with(&format!(": {} -> {}", quote(&missing), quote(&taken))), "{error}");
         assert_eq!(std::fs::read_to_string(&taken).unwrap(), "c");
         // 같은 경로는 Windows 에서도 거절한다(파일 그대로).
         let error = move_item(root, &src, "open").unwrap_err();
-        assert!(error.type_name() == "FileExistsError" && error.to_string().starts_with("[WinError 183] "), "{error}");
+        assert!(error.type_name() == "OS 오류" && error.to_string().contains(" (os error 183)"), "{error}");
         assert_eq!(std::fs::read_to_string(&src).unwrap(), "a");
     }
 
@@ -954,7 +954,7 @@ mod tests {
         let d = TempDir::new();
         let home = board_home(d.path());
         std::os::unix::fs::symlink("clusters", clusters_dir(&home)).unwrap();
-        assert_eq!(all_clusters(&home, &quiet()).unwrap_err().kind, "OSError");
+        assert_eq!(all_clusters(&home, &quiet()).unwrap_err().kind, "OS 오류");
     }
 
     /// 이름 순서 열쇠 — Python `PureWindowsPath`·`PurePosixPath` 정렬과 같다(T-1105 설계 실측 16).

@@ -33,11 +33,11 @@ const EMPTY_CWD: &str = "[중단] regression 의 --cwd 경로가 비어 있다. 
 /// `_unset_text(repo, slot)` — 정하는 명령 둘(저장소 대상), 대상이 슬롯이면 슬롯 대상 하나를 덧붙인다.
 fn unset_text(repo: &str, slot: Option<&str>) -> String {
     let text = format!(
-        "regression: 검증 방법을 정하지 않았다({}). 정하는 명령: `pm-config verify {repo} none`(검증 없음) 또는 `pm-config verify {repo} \"command: <명령>\"`.",
+        "regression: 검증 방법을 정하지 않았다({}). 정하는 명령: `pm config verify {repo} none`(검증 없음) 또는 `pm config verify {repo} \"command: <명령>\"`.",
         slot.unwrap_or(repo)
     );
     match slot {
-        Some(slot) => format!("{text} 이 슬롯만 정하려면 `pm-config verify {slot} <값>`."),
+        Some(slot) => format!("{text} 이 슬롯만 정하려면 `pm config verify {slot} <값>`."),
         None => text,
     }
 }
@@ -154,7 +154,7 @@ fn check_tree(ctx: &Ctx, tree: &Path, command: &str) -> Result<Exit, PmError> {
         return Ok(Exit::Rejected);
     }
     let Some(data) = read_core_record(&flag, false)? else {
-        ctx.out.err_line("regression: 기록 없음. `board.py regression run` 필요.");
+        ctx.out.err_line("regression: 기록 없음. `pm board regression run` 필요.");
         return Ok(Exit::Rejected);
     };
     let tree_text = display(tree);

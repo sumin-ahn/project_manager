@@ -3,7 +3,7 @@
 
 use crate::markdown_text::{section_text, strip_code};
 use crate::round_rules::Round;
-use crate::ticket_rules::{parse_ticket_text, py_dict_get};
+use crate::ticket_rules::parse_ticket_text;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use regex::Regex;
@@ -133,9 +133,8 @@ pub fn design_issues(tid: &str, body: &str, design: &Value) -> Vec<(String, Stri
     issue(format!("design: {DESIGN_REQUIRED} — {unfilled}설계 절 완성 후 `design: {DESIGN_DONE}` 으로 승격"))
 }
 
-/// `design_evidence_problem` — developer 라운드 준비 직전 설계 근거 판정. 통과면 None, 아니면 거부 사유 한 줄.
-///
-/// 머리말이 매핑이 아닌 참 값(목록·글 등)이면 Python 은 `AttributeError` 로 끝난다. 이 함수도 그 자리에서 패닉한다.
+/// `design_evidence_problem` — developer 라운드 준비 직전 설계 근거 판정. 통과면 None, 아니면 거부 사유 한 줄. 머리말이 매핑이
+/// 아니면 설계 근거를 판정할 수 없어 거부한다.
 pub fn design_evidence_problem(tid: &str, ticket_text: &str, rounds: &[Round]) -> Option<String> {
     let fix = design_evidence_fix();
     let (fm, body) = match parse_ticket_text(ticket_text, "<티켓 명세>") {
@@ -146,7 +145,13 @@ pub fn design_evidence_problem(tid: &str, ticket_text: &str, rounds: &[Round]) -
             ))
         }
     };
-    let design = py_dict_get(&fm, "design").cloned().unwrap_or(Value::Null);
+    if !matches!(fm, Value::Map(_)) {
+        return Some(format!(
+            "developer 라운드 준비 거부 — 명세 머리말이 매핑이 아니라 설계 근거를 판정할 수 없음 ({}) — {fix}",
+            fm.type_name()
+        ));
+    }
+    let design = fm.get("design").cloned().unwrap_or(Value::Null);
     let state = design_state(&design);
     if state == DESIGN_INVALID {
         return Some(format!(
@@ -521,6 +526,21 @@ mod tests {
         for bom in [format!("\u{feff}{SPEC_LF}"), format!("\u{feff}{}", SPEC_LF.replace('\n', "\r\n"))] {
             assert_eq!(parse(&bom), plain);
             assert_eq!(design_evidence_problem("T-0001", &bom, &[]), plain_design);
+        }
+    }
+
+    /// 머리말이 매핑이 아닌 명세(목록·글·정수)는 패닉 없이 거절 사유를 낸다. 거절 글에 형 이름이 든다(null 머리말은 읽을 때 빈 매핑이다).
+    #[test]
+    fn non_mapping_frontmatter_is_refused_with_reason() {
+        for (head, type_name) in [("- a\n- b", "list"), ("just text", "str"), ("1", "int")] {
+            let spec = format!("---\n{head}\n---\n# T-0001 x\n");
+            let reason = design_evidence_problem("T-0001", &spec, &[]).expect("거절 사유");
+            assert!(
+                reason.starts_with(&format!(
+                    "developer 라운드 준비 거부 — 명세 머리말이 매핑이 아니라 설계 근거를 판정할 수 없음 ({type_name}) — "
+                )),
+                "{reason}"
+            );
         }
     }
 }

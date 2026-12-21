@@ -708,8 +708,8 @@ fn unreadable_local_conf_is_refused_before_writing() {
     bytes.extend_from_slice(b"project.name=\xff\n");
     std::fs::write(&conf, &bytes).unwrap();
     for args in [&["config", "add-harness", "codex"][..], &["config", "add-harness", "codex", "--dry-run"]] {
-        let err = refused(&lab, &home, args, "UnicodeDecodeError");
-        assert!(err.starts_with("[엔진 오류] UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff"), "{err}");
+        let err = refused(&lab, &home, args, "UTF-8 오류");
+        assert!(err.starts_with("[엔진 오류] UTF-8 오류: 'utf-8' codec can't decode byte 0xff"), "{err}");
     }
     assert!(!home.join("AGENTS.md").exists() && !home.join(".codex").exists());
     std::fs::remove_file(&conf).unwrap();

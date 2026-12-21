@@ -31,7 +31,7 @@ pub fn glob_names(dir: &Path, pattern: &str) -> Result<Vec<String>, EngineError>
                 let lossy = raw.to_string_lossy().into_owned();
                 if re.is_match(&lossy) {
                     return Err(EngineError::new(
-                        "UnicodeDecodeError",
+                        "UTF-8 오류",
                         format!("파일 이름이 UTF-8 이 아닙니다: {}", display(&dir.join(&lossy))),
                     ));
                 }
@@ -68,8 +68,8 @@ mod tests {
         let result = glob_names(&locked, "T-*.md");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = result.unwrap_err();
-        assert_eq!(error.kind, "PermissionError");
-        assert_eq!(error.detail, format!("[Errno 13] Permission denied: {}", pm_pycompat::pyfmt::py_repr_str(&display(&locked))));
+        assert_eq!(error.kind, "OS 오류");
+        assert_eq!(error.detail, format!("Permission denied (os error 13): {}", pm_pycompat::pyfmt::py_repr_str(&display(&locked))));
     }
 
     #[cfg(target_os = "linux")]
@@ -84,7 +84,7 @@ mod tests {
         let bad = std::ffi::OsStr::from_bytes(b"T-0009-\xff.md");
         std::fs::write(d.path().join(bad), "x").unwrap();
         let error = glob_names(d.path(), "T-*.md").unwrap_err();
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
         assert_eq!(error.detail, format!("파일 이름이 UTF-8 이 아닙니다: {}", display(&d.path().join("T-0009-\u{fffd}.md"))));
     }
 }

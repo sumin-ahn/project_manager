@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(*none.calls.borrow(), [vec!["submodule".to_string(), "status".to_string()]]);
         let failing = SubmoduleGit::new(&[("vendor/sub", false, false)], 1);
         let (result, _) = resync(&failing);
-        assert_eq!(result.unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(result.unwrap_err().type_name(), "명령 실패");
         assert!(!failing.calls.borrow().iter().any(|args| args[0] == "-C"));
     }
 
@@ -495,7 +495,7 @@ mod tests {
         let home = SlotHome::bare_only();
         let failing = SubmoduleGit::new(&[("vendor/sub", false, false)], 128);
         let git = SlotGit::new(&failing, &home.env, &home.slot).unwrap();
-        assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "명령 실패");
         populate(&home.slot, "a");
         let sha = "1".repeat(40);
         let odd = crate::git::scripted::ScriptedGit::new()
@@ -503,8 +503,8 @@ mod tests {
             .answer(&["-C", "a", "symbolic-ref", "-q", "HEAD"], || crate::git::scripted::ok(128, "", "fatal: not a git repository\n"))
             .answer(&["-C", "b", "status", "--porcelain"], || crate::git::scripted::ok(128, "", "fatal\n"));
         let git = SlotGit::new(&odd, &home.env, &home.slot).unwrap();
-        assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "CalledProcessError");
-        assert_eq!(submodule_dirty(&git, "b").unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(submodule_statuses(&git, "t").unwrap_err().type_name(), "명령 실패");
+        assert_eq!(submodule_dirty(&git, "b").unwrap_err().type_name(), "명령 실패");
     }
 
     /// 표시 ` `·`+` 항목은 `<tree>/<경로>/.git` 이 있어야 그대로 두고, 없으면(없음, 경로 중간이 파일) `-` 로 읽는다. `-`·`U` 는
@@ -545,7 +545,7 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = submodule_entries(dir.path(), &format!(" {PIN} locked/sub\n"));
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(result.unwrap_err().kind, "PermissionError");
+        assert_eq!(result.unwrap_err().kind, "OS 오류");
     }
 
     // ── upstream 해소 (T-1121, 저장 측정 `upstream.*`, K3·D7) ──
@@ -577,7 +577,7 @@ mod tests {
             let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
             match expected {
                 Some(value) => assert_eq!(upstream_status(&slot_git).unwrap(), value),
-                None => assert_eq!(upstream_status(&slot_git).unwrap_err().type_name(), "CalledProcessError"),
+                None => assert_eq!(upstream_status(&slot_git).unwrap_err().type_name(), "명령 실패"),
             }
         }
     }

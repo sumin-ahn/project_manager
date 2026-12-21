@@ -329,7 +329,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: 
         Some(read) => read,
         None => {
             let state = read_optional_text(&pm_state_path)?
-                .ok_or_else(|| EngineError::new("FileNotFoundError", format!("task pm_state 가 없다: {}", display(&pm_state_path))))?;
+                .ok_or_else(|| EngineError::new("OS 오류", format!("task pm_state 가 없다: {}", display(&pm_state_path))))?;
             (state, read_task_todos(&ctx.home, task)?)
         }
     };
@@ -523,7 +523,7 @@ mod tests {
         };
         let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &flag).unwrap();
         assert_eq!(exit, Exit::Interrupted);
-        assert!(home.stderr().starts_with("[엔진 오류] CalledProcessError: "), "{}", home.stderr());
+        assert!(home.stderr().starts_with("[엔진 오류] 명령 실패: "), "{}", home.stderr());
         // 깃발이 없으면 같은 실패는 엔진 오류로 올라간다.
         let home = home_with_claim();
         let git = HomeGit { root: home.root().to_path_buf(), fail_log: true };

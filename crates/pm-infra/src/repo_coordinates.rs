@@ -136,7 +136,7 @@ pub fn slot_without_git_detail(slot: &str, path: &Path) -> String {
 pub fn require_slot_git(slot: &str, path: &Path) -> Result<(), EngineError> {
     match std::fs::metadata(path.join(SLOT_GIT_MARKER)) {
         Ok(_) => Ok(()),
-        Err(error) if crate::fs::is_absent(&error) => Err(EngineError::new("RuntimeError", slot_without_git_detail(slot, path))),
+        Err(error) if crate::fs::is_absent(&error) => Err(EngineError::new("실행 오류", slot_without_git_detail(slot, path))),
         Err(error) => Err(FsError::io(error, &path.join(SLOT_GIT_MARKER)).into()),
     }
 }
@@ -376,11 +376,11 @@ mod tests {
         }
         let deep = format!(r#"{{"leases": {}{}}}"#, "[".repeat(129), "]".repeat(129));
         std::fs::write(&records, deep).unwrap();
-        assert_eq!(engine(normalize_repo_path(&format!("{SLOT}/a.py"), d.path())).kind, "RecursionError");
+        assert_eq!(engine(normalize_repo_path(&format!("{SLOT}/a.py"), d.path())).kind, "깊이 초과");
         std::fs::remove_file(&records).unwrap();
         std::fs::create_dir(&records).unwrap();
         let error = engine(normalize_repo_path(&format!("{SLOT}/a.py"), d.path()));
-        assert_eq!(error.kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
+        assert_eq!(error.kind, if cfg!(windows) { "OS 오류" } else { "OS 오류" });
         // 접두가 없는 경로는 기록을 읽지 않는다.
         assert_eq!(normalize_repo_path("src/a.py", d.path()).unwrap().as_str(), "src/a.py");
     }
@@ -436,7 +436,7 @@ mod tests {
         let d = slot_home();
         std::fs::remove_file(d.path().join(SLOT).join(SLOT_GIT_MARKER)).unwrap();
         let error = engine(normalize_repo_path(&format!("{SLOT}/src/change.py"), d.path()));
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         let workspace = resolve_lenient(d.path()).unwrap().join("work").join("project_manager_1");
         assert_eq!(error.detail, slot_without_git_detail(SLOT, &workspace));
         assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
@@ -455,8 +455,8 @@ mod tests {
         std::fs::create_dir_all(d.path().join("work")).unwrap();
         std::os::unix::fs::symlink("code_1", d.path().join("work/code_1")).unwrap();
         let error = engine(normalize_repo_path("work/code_1/a", d.path()));
-        assert_eq!(error.kind, "OSError");
-        assert!(error.detail.starts_with("[Errno 40] "), "{}", error.detail);
+        assert_eq!(error.kind, "OS 오류");
+        assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{}", error.detail);
     }
 
     #[test]

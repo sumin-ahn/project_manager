@@ -105,7 +105,7 @@ mod tests {
         assert!(!is_python_runtime_error(&SlotRefusal::NeedsCreate(NeedsCreate { repo: "R".into() })));
         assert!(!is_python_runtime_error(&SlotRefusal::Value("x".into())));
         match uncaught(SlotRefusal::Value("값 오류".into())) {
-            PmError::Engine(error) => assert_eq!(error.lines(), ["[엔진 오류] ValueError: 값 오류"]),
+            PmError::Engine(error) => assert_eq!(error.lines(), ["[엔진 오류] 값 오류: 값 오류"]),
             PmError::Reject(_) => panic!("엔진 오류여야 한다"),
         }
     }

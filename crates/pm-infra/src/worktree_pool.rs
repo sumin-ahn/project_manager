@@ -120,10 +120,10 @@ impl SlotRefusal {
             SlotRefusal::ReadonlySlotNotLeasable(_) => ReadonlySlotNotLeasable::TYPE_NAME,
             SlotRefusal::Folders(_) => SlotFoldersRefused::TYPE_NAME,
             SlotRefusal::BranchParent(_) => "BranchParentError",
-            SlotRefusal::Runtime(_) => "RuntimeError",
-            SlotRefusal::Value(_) => "ValueError",
-            SlotRefusal::NoLease(_) => "KeyError",
-            SlotRefusal::NoTodo(_) => "LookupError",
+            SlotRefusal::Runtime(_) => "실행 오류",
+            SlotRefusal::Value(_) => "값 오류",
+            SlotRefusal::NoLease(_) => "키 없음",
+            SlotRefusal::NoTodo(_) => "값 오류",
             SlotRefusal::VerifyNotation(_) => VerifyNotationError::TYPE_NAME,
         }
     }
@@ -195,7 +195,7 @@ impl SlotOpError {
         let engine = match self {
             SlotOpError::Refused(refusal) => EngineError::new(refusal.type_name(), refusal.to_string()),
             SlotOpError::Pm(PmError::Engine(error)) => error,
-            SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("RuntimeError", text),
+            SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("실행 오류", text),
         };
         SlotOpError::Pm(PmError::Engine(engine.caused_by(cause)))
     }
@@ -294,7 +294,7 @@ pub fn slot_worktree(ctx: &Ctx, slot: &str) -> Result<Option<PathBuf>, SlotOpErr
         return Ok(None);
     }
     if !path_exists(&path.join(SLOT_GIT_MARKER))? {
-        return Err(SlotOpError::engine("RuntimeError", slot_without_git_detail(slot, &path)));
+        return Err(SlotOpError::engine("실행 오류", slot_without_git_detail(slot, &path)));
     }
     Ok(Some(path))
 }
@@ -322,7 +322,7 @@ pub fn slot_worktree_at(path: &Path) -> Result<(), SlotOpError> {
             continue;
         }
         if path_exists(folder)? && !path_exists(&folder.join(SLOT_GIT_MARKER))? {
-            return Err(SlotOpError::engine("RuntimeError", slot_without_git_detail(&slot, folder)));
+            return Err(SlotOpError::engine("실행 오류", slot_without_git_detail(&slot, folder)));
         }
         return Ok(());
     }
@@ -788,13 +788,13 @@ impl CreateSteps<'_> {
             let mut hint = String::new();
             if !is_valid_bare(ctx.git, self.bare, self.bare, self.bare_git.timeout)? {
                 hint.push_str(&format!(
-                    "`.repos/{repo}.git` 가 유효 bare 가 아니다(부분/깨진 bare 가능성) — 수동 삭제 후 `pm-config repo add {repo}` 로 \
+                    "`.repos/{repo}.git` 가 유효 bare 가 아니다(부분/깨진 bare 가능성) — 수동 삭제 후 `pm config repo add {repo}` 로 \
                      재hydrate 하라. "
                 ));
             }
             if worktree_registered(&ctx.home, self.bare_git, self.path)? {
                 hint.push_str(&format!(
-                    "경로 `{}` 에 worktree 가 이미 등록돼 있다(orphan·중단된 create/수동 add 잔존 가능성) — `pm-config status` 로 \
+                    "경로 `{}` 에 worktree 가 이미 등록돼 있다(orphan·중단된 create/수동 add 잔존 가능성) — `pm config status` 로 \
                      orphan/stale 을 확인하고 정리(worktree prune 또는 수동 삭제)하라. ",
                     display(self.path)
                 ));
@@ -811,7 +811,7 @@ impl CreateSteps<'_> {
             format!(
                 "git worktree add failed for {} (rc={code}, out=''). {hint}매우 느린 op(대형 repo·느린 디스크/VPN)이면 timeout({timeout_text}·\
                  PM_GIT_TIMEOUT)에 걸렸을 수 있다 — 먼저 사용자에게 repo {} 슬롯 생성 승인을 요청하라. 승인한 사용자만 터미널에서 \
-                 `pm-config worktree add {repo} --user-ack {repo}`를 대상 값에 맞춰 직접 실행하면 진행상황이 보이고, `PM_GIT_TIMEOUT=none` \
+                 `pm config worktree add {repo} --user-ack {repo}`를 대상 값에 맞춰 직접 실행하면 진행상황이 보이고, `PM_GIT_TIMEOUT=none` \
                  으로 무제한 실행할 수 있다(세션 자동 부착 금지).",
                 py_repr_str(self.slot),
                 py_repr_str(repo)
@@ -819,7 +819,7 @@ impl CreateSteps<'_> {
         };
         match hints() {
             Ok(hint) => SlotRefusal::Runtime(failure(&hint)).into(),
-            Err(error) => error.caused_by(format!("RuntimeError: {}", failure(""))),
+            Err(error) => error.caused_by(format!("실행 오류: {}", failure(""))),
         }
     }
 
@@ -1325,7 +1325,7 @@ mod tests {
         let home = PoolHome::new();
         let git = FakeGit::new();
         let error = refusal(alloc(&home.ctx(&git), "R", "", None).unwrap_err());
-        assert_eq!((error.type_name(), error.to_string().as_str()), ("ValueError", "alloc: owner_task(task 명의)가 필요하다 — 세션 명의 대여는 없다"));
+        assert_eq!((error.type_name(), error.to_string().as_str()), ("값 오류", "alloc: owner_task(task 명의)가 필요하다 — 세션 명의 대여는 없다"));
     }
 
     #[test]
@@ -1357,7 +1357,7 @@ mod tests {
         home.seed(&[lease("work/R_1", "R", "", "idle")]);
         let git = FakeGit::new();
         let error = engine(alloc(&home.ctx(&git), "R", "t1", None).unwrap_err());
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
         assert!(git.calls.borrow().is_empty());
         assert_eq!(home.lease("work/R_1").unwrap().state, "idle");
@@ -1429,7 +1429,7 @@ mod tests {
         home.seed(&[Lease { role: LEASE_ROLE_READONLY.into(), ..lease("work/R_1", "R", "", "leased") }]);
         let git = FakeGit::new();
         let error = refusal(release(&home.ctx(&git), "work/R_9", None).unwrap_err());
-        assert_eq!((error.type_name(), error.to_string().as_str()), ("KeyError", "\"no lease for slot 'work/R_9'\""));
+        assert_eq!((error.type_name(), error.to_string().as_str()), ("키 없음", "\"no lease for slot 'work/R_9'\""));
         assert_eq!(refusal(release(&home.ctx(&git), "work/R_1", None).unwrap_err()).type_name(), "ReadonlySlotNotLeasable");
         let forced = refusal(force_release(&home.ctx(&git), "work/R_1").unwrap_err());
         assert!(forced.to_string().contains("`force-release`(대여/반납)"), "{forced}");
@@ -1507,12 +1507,12 @@ mod tests {
         home.seed(&[lease("work/R_1", "R", "", "idle")]);
         let git = FakeGit::new().on(|args| (args == ["worktree", "prune"]).then(|| ok(128, "fatal: x\n")));
         let error = engine(remove_slot(&home.ctx(&git), "work/R_1", false, &no_ack()).unwrap_err());
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert_eq!(home.leases().len(), 1);
         let path = home.make_slot("work/R_1");
         *git.worktree_list.borrow_mut() = home.porcelain("R", &["work/R_1"]);
         let error = engine(remove_slot(&home.ctx(&git), "work/R_1", false, &no_ack()).unwrap_err());
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(git.did(&["worktree", "remove", "--force", &display(&path)]));
         assert_eq!(home.leases().len(), 1);
     }
@@ -1540,7 +1540,7 @@ mod tests {
         let git = FakeGit::new();
         *git.worktree_list.borrow_mut() = home.porcelain("R", &[]);
         let error = refusal(remove_slot(&home.ctx(&git), ".", false, &no_ack()).unwrap_err());
-        assert_eq!(error.type_name(), "RuntimeError");
+        assert_eq!(error.type_name(), "실행 오류");
         assert!(error.to_string().starts_with("slot '.' 은 git worktree 등록이 없고"), "{error}");
         assert_eq!(home.leases().len(), 1);
     }
@@ -1571,7 +1571,7 @@ mod tests {
         let git = FakeGit::new();
         *git.worktree_list.borrow_mut() = home.porcelain("R", &["work/R_1"]);
         let error = engine(remove_slot(&home.ctx(&git), "work/R_1", false, &no_ack()).unwrap_err());
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
         assert_eq!(git.calls.borrow().iter().filter(|call| call.cwd == path).count(), 0, "{:?}", git.argvs());
         assert!(!git.did(&["worktree", "remove"]) && !git.did(&["worktree", "prune"]));
@@ -1661,7 +1661,7 @@ mod tests {
         let home = PoolHome::new();
         let git = FakeGit::new();
         let both = CreateSlot { owner_task: Some("t1"), readonly: true, ..create("R", "main") };
-        assert_eq!(refusal(create_slot(&home.ctx(&git), &both).unwrap_err()).type_name(), "ValueError");
+        assert_eq!(refusal(create_slot(&home.ctx(&git), &both).unwrap_err()).type_name(), "값 오류");
         let no_base = refusal(create_slot(&home.ctx(&git), &create("R", "")).unwrap_err());
         assert!(no_base.to_string().starts_with("create_slot: repo 'R' 등록에 base 브랜치가 없다"), "{no_base}");
         let folders = ["a".to_string()];
@@ -1772,7 +1772,7 @@ mod tests {
                 })
             });
             let error = engine(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err());
-            assert_eq!(error.kind, if missing { "FileNotFoundError" } else { "TimeoutExpired" });
+            assert_eq!(error.kind, if missing { "OS 오류" } else { "시간 초과" });
             assert_eq!(home.stderr(), "");
             assert_eq!(home.leases(), Vec::<Lease>::new());
             assert!(!git.did(&["worktree", "add"]));
@@ -1784,7 +1784,7 @@ mod tests {
     fn create_slot_show_ref_failure_is_engine_error() {
         let home = PoolHome::new();
         let git = FakeGit::new().on(|args| args.starts_with(&["show-ref"]).then(|| ok(128, "fatal: bad\n")));
-        assert_eq!(engine(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err()).kind, "CalledProcessError");
+        assert_eq!(engine(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err()).kind, "명령 실패");
         assert_eq!(home.leases(), Vec::<Lease>::new());
     }
 
@@ -1793,7 +1793,7 @@ mod tests {
     fn create_slot_worktree_list_failure_is_engine_error() {
         let home = PoolHome::new();
         let git = FakeGit::new().on(|args| (args == ["worktree", "list", "--porcelain"]).then(|| ok(128, "fatal: x\n")));
-        assert_eq!(engine(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err()).kind, "CalledProcessError");
+        assert_eq!(engine(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err()).kind, "명령 실패");
         assert!(!git.did(&["fetch"]));
     }
 
@@ -1838,7 +1838,7 @@ mod tests {
                 });
             let error = refusal(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err());
             let text = error.to_string();
-            assert_eq!(error.type_name(), "RuntimeError");
+            assert_eq!(error.type_name(), "실행 오류");
             assert!(text.starts_with("git worktree add failed for 'work/R_1' (rc=128, out=''). "), "{text}");
             assert!(text.contains("timeout(1800초·PM_GIT_TIMEOUT)"), "{text}");
             assert_eq!(text.contains(hint_registered), expected == Some(hint_registered), "{text}");
@@ -1873,7 +1873,7 @@ mod tests {
             .on(|args| args.starts_with(&["worktree", "remove"]).then(|| ok(128, "fatal: remove\n")))
             .on(|args| (args == ["worktree", "prune"]).then(|| ok(128, "fatal: prune\n")));
         let error = engine(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err());
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.starts_with("git submodule init failed for 'work/R_1'"), "{}", error.detail);
         let lines = error.lines().join("\n");
         assert!(lines.contains("prune") && lines.contains("remove"), "{lines}");
@@ -1967,7 +1967,7 @@ mod tests {
         assert_eq!(result.stale.iter().map(|lease| lease.slot.as_str()).collect::<Vec<_>>(), ["work/R_2"]);
         assert_eq!(result.incomplete.iter().map(|lease| lease.slot.as_str()).collect::<Vec<_>>(), ["work/R_3"]);
         let failing = FakeGit::new().on(|args| (args == ["worktree", "list", "--porcelain"]).then(|| ok(1, "")));
-        assert_eq!(engine(reconcile_worktrees(&home.ctx(&failing)).unwrap_err()).kind, "CalledProcessError", "G20");
+        assert_eq!(engine(reconcile_worktrees(&home.ctx(&failing)).unwrap_err()).kind, "명령 실패", "G20");
     }
 
     #[test]
@@ -1994,7 +1994,7 @@ mod tests {
         assert_eq!(home.lease("work/R_2").unwrap().verify, None);
         assert_eq!(set_verify(&home.ctx(&git), "work/R_1", None).unwrap().verify, None);
         let error = refusal(set_verify(&home.ctx(&git), "work/R_9", Some(&VerifyValue::None)).unwrap_err());
-        assert_eq!(error.type_name(), "KeyError");
+        assert_eq!(error.type_name(), "키 없음");
     }
 
     /// 시간 제한 환경 변수: `PM_GIT_TIMEOUT=none` 이면 대화형 `worktree add` 는 끝까지 기다린다(갇힌 git 은 1,800초).
@@ -2177,14 +2177,14 @@ mod tests {
         let home = PoolHome::new();
         let git = FakeGit::new();
         let empty = refusal(set_verify(&home.ctx(&git), "work/R_1", Some(&VerifyValue::None)).unwrap_err());
-        assert_eq!((empty.type_name(), empty.to_string().as_str()), ("KeyError", "\"no lease for slot 'work/R_1'\""));
+        assert_eq!((empty.type_name(), empty.to_string().as_str()), ("키 없음", "\"no lease for slot 'work/R_1'\""));
         assert!(!crate::paths::leases_file(&home.home).exists(), "빈 기록에서 거절하면 파일을 만들지 않는다");
         home.seed(&[lease("work/R_1", "R", "", "idle"), Lease { verify: Some("command: b".into()), ..lease("work/R_2", "R", "", "idle") }]);
         set_verify(&home.ctx(&git), "work/R_1", Some(&VerifyValue::None)).unwrap();
         let by_slot: Vec<(String, Option<String>)> = home.leases().into_iter().map(|lease| (lease.slot, lease.verify)).collect();
         assert_eq!(by_slot, [("work/R_1".to_string(), Some("none".to_string())), ("work/R_2".to_string(), Some("command: b".to_string()))]);
         let before = std::fs::read(crate::paths::leases_file(&home.home)).unwrap();
-        assert_eq!(refusal(set_verify(&home.ctx(&git), "work/Z_9", Some(&VerifyValue::None)).unwrap_err()).type_name(), "KeyError");
+        assert_eq!(refusal(set_verify(&home.ctx(&git), "work/Z_9", Some(&VerifyValue::None)).unwrap_err()).type_name(), "키 없음");
         assert_eq!(std::fs::read(crate::paths::leases_file(&home.home)).unwrap(), before);
     }
 
@@ -2320,7 +2320,7 @@ mod tests {
         leases_text(&home, r#"{"leases": [{"slot": "work/R_1", "repo": "R", "session": "t1", "state": "leased"}]}"#);
         for path in [slot.clone(), slot.join("src")] {
             let error = engine(slot_worktree_at(&path).unwrap_err());
-            assert_eq!(error.kind, "RuntimeError");
+            assert_eq!(error.kind, "실행 오류");
             assert_eq!(error.detail, slot_without_git_detail("work/R_1", &crate::paths::resolve_lenient(&slot).unwrap()));
         }
     }

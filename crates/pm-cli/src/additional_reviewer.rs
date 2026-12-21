@@ -20,7 +20,6 @@ pub const ADDITIONAL_REVIEWER_COMMAND: &str = "additional-reviewer";
 const ABOUT: &str = "추가 리뷰어 래퍼 — 추가 리뷰어 하네스 어댑터 CLI";
 /// 시간 값 해석 실패 글(Python `_timeout_seconds_arg`).
 const TIMEOUT_VALUE_ERROR: &str = "유한한 정수 초(최소 1)여야 합니다";
-const OS_ERROR_TYPE: &str = "OSError";
 
 fn timeout_value(raw: &str) -> Result<u64, String> {
     normalize_timeout_text(raw).ok_or_else(|| TIMEOUT_VALUE_ERROR.to_string())
@@ -82,7 +81,7 @@ pub fn parse_additional_reviewer(matches: &ArgMatches) -> AdditionalReviewArgs {
 
 /// `pm additional-reviewer …` 실행 — 처리기를 한 번 걸고(모든 git·자식 앞) 실행 자원을 만들어 흐름을 부른다.
 pub fn cmd_additional_reviewer(ctx: &Ctx, args: &AdditionalReviewArgs) -> Result<Exit, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new(OS_ERROR_TYPE, error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new(pm_infra::fs::OS_ERROR_KIND, error.to_string()))?;
     let mut resolved = args.clone();
     resolved.output_dir = args.output_dir.as_ref().map(|dir| if dir.is_absolute() { dir.clone() } else { ctx.cwd.join(dir) });
     let pathext = ctx.env.get("PATHEXT")?.map(str::to_string);

@@ -100,7 +100,7 @@ fn io_failure(error: io::Error, path: &Path) -> ManagerStop {
 /// 자리 — 이 pm(`this_pm`)의 폴더와 환경 값으로 정한다(쓰는 파일 0). 자료 자리를 정하지 못하면 M3·M4·M5 줄과 1.
 pub fn manager_place(env: &Env, this_pm: &Path, target: ManagerTarget) -> Result<ManagerPlace, ManagerStop> {
     let places = pc_places_of(env, MANAGER_PLACE_PURPOSE)?;
-    let dir = this_pm.parent().ok_or_else(|| EngineError::new("OSError", format!("이 pm 의 폴더를 알 수 없다: {}", display(this_pm))))?;
+    let dir = this_pm.parent().ok_or_else(|| EngineError::new("OS 오류", format!("이 pm 의 폴더를 알 수 없다: {}", display(this_pm))))?;
     Ok(place_beside(dir, places, target))
 }
 
@@ -156,8 +156,8 @@ fn fetch_stop(error: FetchError, url: &str, place: &ManagerPlace, missing: impl 
         FetchError::Failed { code, stderr } => failed(format!("curl 종료 코드 {code}: {stderr}")),
         FetchError::TimedOut => failed(format!("{}초 안에 끝나지 않았다", DOWNLOAD_TIMEOUT.as_secs())),
         FetchError::NoCurl => failed("curl 을 찾지 못했다".to_string()),
-        FetchError::Launch(text) => EngineError::new("OSError", format!("curl 을 띄우지 못했다: {text}")).into(),
-        FetchError::OptionLike(value) => EngineError::new("ValueError", format!("받기 인자가 옵션 꼴이다: {value}")).into(),
+        FetchError::Launch(text) => EngineError::new("OS 오류", format!("curl 을 띄우지 못했다: {text}")).into(),
+        FetchError::OptionLike(value) => EngineError::new("값 오류", format!("받기 인자가 옵션 꼴이다: {value}")).into(),
     }
 }
 
@@ -358,7 +358,7 @@ pub fn start_outside_job(
         Err(CaptureError::TimedOut) => return Err(failed(&format!("PowerShell 이 {}초 안에 끝나지 않았다", limit.as_secs()))),
         Err(CaptureError::Interrupted) => return Err(ManagerStop::Interrupted { lines: interrupted_lines(false) }),
         Err(CaptureError::Launch(error)) => return Err(failed(&format!("PowerShell 을 띄우지 못했다: {error}"))),
-        Err(CaptureError::Cleanup(text) | CaptureError::Io(text)) => return Err(EngineError::new("OSError", text).into()),
+        Err(CaptureError::Cleanup(text) | CaptureError::Io(text)) => return Err(EngineError::new("OS 오류", text).into()),
     };
     parse_start_output(captured.returncode, &console_text(&captured.stdout), &console_text(&captured.stderr)).map_err(|reason| failed(&reason))
 }

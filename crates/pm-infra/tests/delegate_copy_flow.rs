@@ -367,7 +367,7 @@ fn collect_developer_commits_in_the_pool_slot() {
     flow.set_verify(None);
     let before = flow.state();
     let stop = refusal(flow.collect(&plan.path).value);
-    assert!(stop.starts_with("developer 라운드 돌려받기 멈춤: 검증 방법이 정해지지 않았습니다(저장소 code). `pm-config verify code none`"), "{stop}");
+    assert!(stop.starts_with("developer 라운드 돌려받기 멈춤: 검증 방법이 정해지지 않았습니다(저장소 code). `pm config verify code none`"), "{stop}");
     assert_eq!(flow.state(), before);
     flow.set_verify(Some("none"));
     let called = flow.collect(&plan.path);
@@ -406,7 +406,7 @@ fn collect_developer_commit_tree_follows_the_shape() {
     flow.fill(&developer.path, "\n구현.\n");
     let refused = refusal(flow.collect(&developer.path).value);
     assert!(refused.starts_with("developer 라운드 돌려받기 거부 — --cwd 가 슬롯 풀을 운영하는 PM 홈입니다"), "{refused}");
-    assert!(refused.contains("에는 아직 슬롯이 없습니다 — `pm-config worktree add app --user-ack app` 로 슬롯을 만드세요"), "{refused}");
+    assert!(refused.contains("에는 아직 슬롯이 없습니다 — `pm config worktree add app --user-ack app` 로 슬롯을 만드세요"), "{refused}");
 }
 
 /// 검증이 명령이면 `## 회귀` 절의 커맨드가 적용 명령과 같고 결과가 `rc=0` 이어야 하고, architect 계약 명령이 초록이어야 한다.
@@ -768,7 +768,7 @@ fn slot_without_git_prepare_is_an_engine_error_with_no_git_and_no_write() {
     });
     match called.value.unwrap_err() {
         CopyError::Pm(pm_core::exit::PmError::Engine(error)) => {
-            assert_eq!(error.kind, "RuntimeError");
+            assert_eq!(error.kind, "실행 오류");
             assert!(error.detail.starts_with("슬롯 'work/code_1' 의 폴더 ") && error.detail.contains("`.git` 이 없다"), "{}", error.detail);
         }
         other => panic!("엔진 오류가 아니다: {other}"),

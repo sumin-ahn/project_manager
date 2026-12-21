@@ -12,7 +12,7 @@ pub const KIND_MERGE_UNION: &str = "areas-merge-union";
 pub const UNREGISTERED_LABEL: &str = "areas.md";
 
 /// 등록 0 구성(옛 clone) 이관 안내.
-pub const AREAS_REPO_UNREGISTERED_NOTICE: &str = "areas.md 에 이 clone 의 repo 행이 없다(등록 0 = 옛 구성) — `board.py init` 을 한 번 다시 실행하면 repo 행이 등록된다(`--prefix <카테고리> --area <설명>` 을 주면 그 카테고리로, 안 주면 빈 prefix 칼럼 = 무prefix `T-NNNN` 로). per-clone local.conf 의 `session=`/`prefix=` 는 더 이상 읽지 않는다 — 세션은 슬롯 대여 기록, prefix 는 areas.md 가 단일 진실이다.";
+pub const AREAS_REPO_UNREGISTERED_NOTICE: &str = "areas.md 에 이 clone 의 repo 행이 없다(등록 0 = 옛 구성) — `pm board init` 을 한 번 다시 실행하면 repo 행이 등록된다(`--prefix <카테고리> --area <설명>` 을 주면 그 카테고리로, 안 주면 빈 prefix 칼럼 = 무prefix `T-NNNN` 로). per-clone local.conf 의 `session=`/`prefix=` 는 더 이상 읽지 않는다 — 세션은 슬롯 대여 기록, prefix 는 areas.md 가 단일 진실이다.";
 
 /// 미등록 안내 한 건.
 pub fn unregistered_finding() -> LintFinding {
@@ -36,7 +36,7 @@ pub fn duplicate_repo_findings(rows: &[AreaRow], areas_rel: &str) -> Vec<LintFin
                 repo,
                 KIND_DUPLICATE_REPO,
                 format!(
-                    "areas.md 에 repo 행이 {count}개 — first-match 로 조용히 굳는다(어느 행이 이기는지 merge 순서에 달림). 한 행만 남기고 수동 정리하라 ({areas_rel}). 정리 전엔 `pm-config repo protected {repo} …` 같은 셀 변경이 거부된다."
+                    "areas.md 에 repo 행이 {count}개 — first-match 로 조용히 굳는다(어느 행이 이기는지 merge 순서에 달림). 한 행만 남기고 수동 정리하라 ({areas_rel}). 정리 전엔 `pm config repo protected {repo} …` 같은 셀 변경이 거부된다."
                 ),
             )
         })

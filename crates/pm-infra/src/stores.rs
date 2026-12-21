@@ -117,7 +117,7 @@ pub(crate) fn scan_round_files(directory: &Path) -> Result<Vec<(u64, String, Str
 fn pending_of(path: &Path, role: &str, text: &str) -> Result<bool, RoundsLoadError> {
     text_is_pending(role, text).map_err(|e| {
         let shown = pm_pycompat::pyfmt::py_repr_str(&crate::paths::display(path));
-        RoundsLoadError::Engine(EngineError::new("RecursionError", format!("{e}: {shown}")))
+        RoundsLoadError::Engine(EngineError::new("깊이 초과", format!("{e}: {shown}")))
     })
 }
 
@@ -231,7 +231,7 @@ mod tests {
         set_mode(&folder, 0o755);
         let error = engine(result);
         assert_eq!((error.kind.as_str(), error.detail),
-                   ("PermissionError", format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&folder)))));
+                   ("OS 오류", format!("Permission denied (os error 13): {}", py_repr_str(&display(&folder)))));
     }
 
     /// 상위 폴더를 지날 수 없으면 폴더 확인이 엔진 오류다(std `is_dir` 는 거짓으로 접어 빈 목록이었다).
@@ -246,7 +246,7 @@ mod tests {
         let error = engine(result);
         let folder = rounds.join("T-1");
         assert_eq!((error.kind.as_str(), error.detail),
-                   ("PermissionError", format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&folder)))));
+                   ("OS 오류", format!("Permission denied (os error 13): {}", py_repr_str(&display(&folder)))));
     }
 
     /// 항목 링크 고리는 엔진 오류다(Python 판은 `is_file` 거짓으로 보고 RoundsError, 다른 동작 17).
@@ -257,8 +257,8 @@ mod tests {
         let folder = rounds_dir_for_ticket("T-1", &tickets).unwrap();
         std::os::unix::fs::symlink("01-architect.md", folder.join("01-architect.md")).unwrap();
         let error = engine(load_rounds(&tickets, "T-1"));
-        assert_eq!(error.kind, "OSError");
-        assert!(error.detail.starts_with("[Errno 40] "), "{}", error.detail);
+        assert_eq!(error.kind, "OS 오류");
+        assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{}", error.detail);
     }
 
     fn write_round(tickets: &Path, name: &str, text: &str) -> PathBuf {
@@ -368,7 +368,7 @@ mod tests {
         let error = verify_engine_error(verify_rounds(&tickets, "T-1"));
         assert_eq!(
             (error.kind.as_str(), error.detail.as_str()),
-            ("RecursionError", format!("JSON 겹침 깊이가 128 을 넘는다: {}", pm_pycompat::pyfmt::py_repr_str(&display(&path))).as_str())
+            ("깊이 초과", format!("JSON 겹침 깊이가 128 을 넘는다: {}", pm_pycompat::pyfmt::py_repr_str(&display(&path))).as_str())
         );
         let Err(RoundsLoadError::Engine(loaded_error)) = load_rounds(&tickets, "T-1") else { panic!("엔진 오류여야 한다") };
         assert_eq!((loaded_error.kind, loaded_error.detail), (error.kind, error.detail));
@@ -386,7 +386,7 @@ mod tests {
         let error = verify_engine_error(result);
         let folder = rounds.join("T-1");
         assert_eq!((error.kind.as_str(), error.detail),
-                   ("PermissionError", format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&folder)))));
+                   ("OS 오류", format!("Permission denied (os error 13): {}", py_repr_str(&display(&folder)))));
     }
 
     /// 항목 링크 고리는 검증에서도 엔진 오류다(Python 판은 `is_file` 거짓으로 보고 `round-name`, 다른 동작 6).
@@ -397,8 +397,8 @@ mod tests {
         let folder = rounds_dir_for_ticket("T-1", &tickets).unwrap();
         std::os::unix::fs::symlink("01-architect.md", folder.join("01-architect.md")).unwrap();
         let error = verify_engine_error(verify_rounds(&tickets, "T-1"));
-        assert_eq!(error.kind, "OSError");
-        assert!(error.detail.starts_with("[Errno 40] "), "{}", error.detail);
+        assert_eq!(error.kind, "OS 오류");
+        assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{}", error.detail);
     }
 
     /// 대기 라운드와 산출 라운드를 순번 순으로 읽는다(Python 597). 이름 문법을 벗어난 항목은 RoundsError(610).

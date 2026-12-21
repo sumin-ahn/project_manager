@@ -123,24 +123,24 @@ impl GuardCase {
         match self {
             GuardCase::FolderUnknown => "대상 폴더를 절대경로로 적어 다시 실행한다(git 은 `git -C <절대경로> …`).",
             GuardCase::LiteralArguments => "셸 변수·명령 치환을 값 그대로 바꿔 적어 다시 실행한다.",
-            GuardCase::BranchCreate => "브랜치는 `pm-config task branch <명의> <슬롯> <브랜치> --from <부모>` 로 만든다.",
-            GuardCase::SlotRemove => "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다.",
+            GuardCase::BranchCreate => "브랜치는 `pm config task branch <명의> <슬롯> <브랜치> --from <부모>` 로 만든다.",
+            GuardCase::SlotRemove => "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm config worktree remove <slot> --user-ack <slot>` 로 지운다.",
             GuardCase::AskUser if grants_available => ASK_WITH_GRANT,
             GuardCase::AskUser => ASK_WITHOUT_GRANT,
             GuardCase::GrantForgery => {
                 "허용 줄·허용 기록은 사용자 입력으로만 만든다. 필요하면 사용자에게 `git 허용: <명령 원문>` 입력을 요청한다."
             }
             GuardCase::SlotNoTask => {
-                "이 세션이 연 task 가 없거나 여럿이다. `pm_bootstrap.py --task <task>` 으로 이 세션이 쓸 task 하나를 연 뒤(이 세션이 연 다른 task 는 닫힌다) 그 task 가 잡은 슬롯에서 한다."
+                "이 세션이 연 task 가 없거나 여럿이다. `pm bootstrap --task <task>` 으로 이 세션이 쓸 task 하나를 연 뒤(이 세션이 연 다른 task 는 닫힌다) 그 task 가 잡은 슬롯에서 한다."
             }
             GuardCase::SlotNotOwned => {
-                "이 세션 task 가 잡은 슬롯에서만 쓴다. 잡은 슬롯이 없으면 `pm-config alloc <repo> --task <task>` 으로 잡는다."
+                "이 세션 task 가 잡은 슬롯에서만 쓴다. 잡은 슬롯이 없으면 `pm config alloc <repo> --task <task>` 으로 잡는다."
             }
             GuardCase::DelegatedTask => {
-                "위임받은 에이전트는 task 를 열거나(`pm_bootstrap.py`) 슬롯을 잡지(`pm-config alloc`) 않는다. 이 거부 사유를 그대로 위임한 PM 에게 돌려주고, PM 이 task 를 열거나 슬롯을 잡은 뒤 다시 위임받는다."
+                "위임받은 에이전트는 task 를 열거나(`pm bootstrap`) 슬롯을 잡지(`pm config alloc`) 않는다. 이 거부 사유를 그대로 위임한 PM 에게 돌려주고, PM 이 task 를 열거나 슬롯을 잡은 뒤 다시 위임받는다."
             }
             GuardCase::NoOpenTodo => {
-                "지금 하는 일을 먼저 등록한다 — `pm-config task todo add <task> <할 일 한 줄>`. 목록은 `pm-config task todo list <task>`, 끝낸 것은 `pm-config task todo done <task> <ID>`."
+                "지금 하는 일을 먼저 등록한다 — `pm config task todo add <task> <할 일 한 줄>`. 목록은 `pm config task todo list <task>`, 끝낸 것은 `pm config task todo done <task> <ID>`."
             }
         }
     }
@@ -642,7 +642,7 @@ mod tests {
 
         // 멈춤 글: 겹친 경우는 한 번, 허용 수단 유무로 ask-user 글이 갈린다.
         let stop = guard_stop_reason(&[GuardCase::AskUser, GuardCase::SlotRemove, GuardCase::AskUser], "git reset --hard", true, &["메모".to_string()]);
-        assert_eq!(stop, format!("{GUARD_STOP_LINE}\n{ASK_WITH_GRANT}\n사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm-config worktree remove <slot> --user-ack <slot>` 로 지운다.\n메모\n거부한 호출: git reset --hard"));
+        assert_eq!(stop, format!("{GUARD_STOP_LINE}\n{ASK_WITH_GRANT}\n사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm config worktree remove <slot> --user-ack <slot>` 로 지운다.\n메모\n거부한 호출: git reset --hard"));
         assert_eq!(guard_stop_reason(&[GuardCase::AskUser], "x", false, &[]), format!("{GUARD_STOP_LINE}\n{ASK_WITHOUT_GRANT}\n거부한 호출: x"));
         assert_eq!(GuardCase::SlotNotOwned.for_thread(false), GuardCase::DelegatedTask);
         assert_eq!(GuardCase::SlotNoTask.for_thread(true), GuardCase::SlotNoTask);

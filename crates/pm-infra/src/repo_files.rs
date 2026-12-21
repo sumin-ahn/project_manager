@@ -632,7 +632,7 @@ mod tests {
             error.detail,
             format!("repo-owned git ls-files 호출 실패 (checkout={}, subtree='ship', mode=tracked_only)", display(d.path()))
         );
-        assert_eq!(error.causes, ["TimeoutExpired: Command '['git', 'ls-files']' timed out after 120 seconds"]);
+        assert_eq!(error.causes, ["시간 초과: Command '['git', 'ls-files']' timed out after 120 seconds"]);
     }
 
     /// 빈 결과 확인의 폴더 확인·목록 읽기 실패는 엔진 오류다(Python 판은 거짓·"비었음" 으로 접는다, 다른 동작 21).
@@ -645,13 +645,13 @@ mod tests {
         let (out, _) = capture();
         std::os::unix::fs::symlink("ship", d.path().join("ship")).unwrap();
         let error = list_repo_owned_entries(&git, d.path(), "ship", RepoFileMode::TrackedOnly, &out).unwrap_err();
-        assert_eq!(error.kind, "OSError", "링크 고리: {}", error.detail);
+        assert_eq!(error.kind, "OS 오류", "링크 고리: {}", error.detail);
         std::fs::remove_file(d.path().join("ship")).unwrap();
         std::fs::create_dir(d.path().join("ship")).unwrap();
         std::fs::set_permissions(d.path().join("ship"), std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = list_repo_owned_entries(&git, d.path(), "ship", RepoFileMode::TrackedOnly, &out);
         std::fs::set_permissions(d.path().join("ship"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(result.unwrap_err().kind, "PermissionError");
+        assert_eq!(result.unwrap_err().kind, "OS 오류");
     }
 
     #[test]

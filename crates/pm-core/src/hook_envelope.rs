@@ -118,7 +118,7 @@ mod tests {
         ObservationFailure { kind: kind.into(), detail: detail.into() }
     }
 
-    const WARN: &str = "[delegate-channel/warn] Codex 관측 기록 실패(FileExistsError: [Errno 17] File exists: '/h/d'); 차단 판정은 유지하고 matcher drift 관측은 불완전함";
+    const WARN: &str = "[delegate-channel/warn] Codex 관측 기록 실패(OS 오류: File exists (os error 17): '/h/d'); 차단 판정은 유지하고 matcher drift 관측은 불완전함";
 
     /// 관측 실패 없는 세 꼴의 바이트(Codex PreToolUse 는 Compact, SubagentStart 는 OneLine).
     #[test]
@@ -134,7 +134,7 @@ mod tests {
     /// `test_codex_deny_observation_failure_preserves_exact_block_shape` 의 꼴 — 거부는 다섯 칸을 지키고 사유 세 칸이 `<사유>; <경고>`.
     #[test]
     fn deny_with_failure_keeps_five_fields() {
-        let got = dumps(&codex_envelope(&CodexAnswer::Deny("R".into()), Some(&failure("FileExistsError", "[Errno 17] File exists: '/h/d'"))), JsonLayout::Compact);
+        let got = dumps(&codex_envelope(&CodexAnswer::Deny("R".into()), Some(&failure("OS 오류", "File exists (os error 17): '/h/d'"))), JsonLayout::Compact);
         let combined = format!("R; {WARN}");
         assert_eq!(
             got,
@@ -147,7 +147,7 @@ mod tests {
     /// 허용과 SubagentStart 의 경고 꼴 — 키 차례가 서로 반대다.
     #[test]
     fn allow_and_observed_with_failure() {
-        let fail = failure("FileExistsError", "[Errno 17] File exists: '/h/d'");
+        let fail = failure("OS 오류", "File exists (os error 17): '/h/d'");
         assert_eq!(
             dumps(&codex_envelope(&CodexAnswer::Allow, Some(&fail)), JsonLayout::Compact),
             format!(r#"{{"systemMessage":"{WARN}","suppressOutput":false}}"#)
@@ -162,13 +162,13 @@ mod tests {
     #[test]
     fn warning_text_joins_lines_and_falls_back_to_kind() {
         assert_eq!(
-            failure("OSError", " a\nb\r\nc ").warning(),
-            "[delegate-channel/warn] Codex 관측 기록 실패(OSError: a b c); 차단 판정은 유지하고 matcher drift 관측은 불완전함"
+            failure("OS 오류", " a\nb\r\nc ").warning(),
+            "[delegate-channel/warn] Codex 관측 기록 실패(OS 오류: a b c); 차단 판정은 유지하고 matcher drift 관측은 불완전함"
         );
         for empty in ["", " \n "] {
             assert_eq!(
-                failure("PermissionError", empty).warning(),
-                "[delegate-channel/warn] Codex 관측 기록 실패(PermissionError: PermissionError); 차단 판정은 유지하고 matcher drift 관측은 불완전함"
+                failure("OS 오류", empty).warning(),
+                "[delegate-channel/warn] Codex 관측 기록 실패(OS 오류: OS 오류); 차단 판정은 유지하고 matcher drift 관측은 불완전함"
             );
         }
     }
@@ -176,7 +176,7 @@ mod tests {
     /// 거부 사유가 비면 Python `lstrip("; ")` 처럼 앞의 `; ` 를 뗀다(그 밖의 사유는 그대로).
     #[test]
     fn empty_deny_reason_with_failure_drops_the_joiner() {
-        let fail = failure("OSError", "x");
+        let fail = failure("OS 오류", "x");
         let JValue::Obj(fields) = codex_envelope(&CodexAnswer::Deny(String::new()), Some(&fail)) else { panic!() };
         assert_eq!(fields[1].1, JValue::Str(fail.warning()));
         let JValue::Obj(fields) = codex_envelope(&CodexAnswer::Deny(" ;R".into()), Some(&fail)) else { panic!() };

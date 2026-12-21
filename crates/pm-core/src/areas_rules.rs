@@ -104,7 +104,7 @@ pub const SYMREF_BRANCH_PREFIX: &str = "refs/heads/";
 /// `_SELF_COORDINATES_UNKNOWN` — 첫 init 이 자기 행의 git·base 를 구하지 못했을 때(표준 오류). Rust 판은 "git 저장소 최상위가
 /// 아니거나" 사유를 뺀다(그 갈래는 `HomeGitError` 로 거절한다, R3-06 설계 D6).
 pub const SELF_COORDINATES_UNKNOWN: &str = "  ⚠ 자기 행의 git·base 를 기록하지 못했다 (HEAD 가 브랜치를 가리키지 않거나 origin 주소에 \
-자격증명이 들어 있다). areas.md 의 그 행 `git`·`base` 칸을 채운 뒤 `pm-config worktree add` 를 실행하라.";
+자격증명이 들어 있다). areas.md 의 그 행 `git`·`base` 칸을 채운 뒤 `pm config worktree add` 를 실행하라.";
 /// 칸 고치기가 쓰는 칸 구분과 보호 목록 구분.
 const CELL_SEPARATOR: &str = " | ";
 const PROTECTED_SEPARATOR: char = ',';
@@ -163,7 +163,7 @@ pub enum AreasCellError {
 impl AreasCellError {
     pub fn type_name(&self) -> &'static str {
         match self {
-            AreasCellError::UnknownColumn(_) | AreasCellError::BadValue(_) => "ValueError",
+            AreasCellError::UnknownColumn(_) | AreasCellError::BadValue(_) => "값 오류",
             AreasCellError::RepoNotFound { .. } => "AreasRepoNotFound",
             AreasCellError::DuplicateRepo { .. } => "AreasDuplicateRepo",
             AreasCellError::HeaderNotCanonical => "AreasHeaderNotCanonical",
@@ -188,7 +188,7 @@ impl std::fmt::Display for AreasCellError {
             }
             AreasCellError::HeaderNotCanonical => write!(
                 f,
-                "areas.md 머리가 정식 열 순서({columns})가 아니다. 갱신(`pm-config update`)이 머리를 옮긴다. 갱신을 끝낸 뒤 다시 실행하라. areas.md 는 바꾸지 않았다."
+                "areas.md 머리가 정식 열 순서({columns})가 아니다. 갱신(`pm config update`)이 머리를 옮긴다. 갱신을 끝낸 뒤 다시 실행하라. areas.md 는 바꾸지 않았다."
             ),
         }
     }
@@ -213,7 +213,7 @@ pub fn areas_separator_line() -> String {
 /// `_areas_new_file_text` — 새 areas.md 의 글(제목·설명 줄·정식 머리·구분선, LF).
 pub fn areas_new_file_text() -> String {
     format!(
-        "# Area Registry\n\n> per-repo 레지스트리: repo → prefix → git → verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. append-only (`merge=union`).\n> `board.py init` / `pm-config repo add` 가 등록. prefix 유일성 = race-free ID 의 전제.\n\n{}\n{}\n",
+        "# Area Registry\n\n> per-repo 레지스트리: repo → prefix → git → verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. append-only (`merge=union`).\n> `pm board init` / `pm config repo add` 가 등록. prefix 유일성 = race-free ID 의 전제.\n\n{}\n{}\n",
         areas_header_line(),
         areas_separator_line()
     )

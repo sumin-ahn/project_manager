@@ -1,6 +1,7 @@
 //! 묶음(클러스터) 식별자 규칙 (Python `domain/cluster_rules.py`).
 
-use crate::ticket_rules::{is_valid_ticket_id, py_dict_get};
+use crate::exit::EngineError;
+use crate::ticket_rules::is_valid_ticket_id;
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 
@@ -91,16 +92,18 @@ pub fn validate_cluster_name(name: &str) -> Option<String> {
     None
 }
 
-/// `ticket_cluster` — 티켓이 속한 묶음 id. 필드가 없거나 비면 크기 1(`C-` + 티켓 ID).
-///
-/// 머리말이 매핑이 아닌 참 값이면 Python 은 `AttributeError` 로 끝난다. 이 함수도 그 자리에서 패닉한다.
-pub fn ticket_cluster(tid: &str, fm: Option<&Value>) -> String {
+/// `ticket_cluster` — 티켓이 속한 묶음 id. 필드가 없거나 비면 크기 1(`C-` + 티켓 ID). 머리말이 매핑이 아닌 참 값(목록·글
+/// 등)이면 묶음을 정할 수 없어 `형식 오류` 다.
+pub fn ticket_cluster(tid: &str, fm: Option<&Value>) -> Result<String, EngineError> {
     let value = match fm.filter(|fm| fm.truthy()) {
-        Some(fm) => py_dict_get(fm, "cluster").filter(|v| v.truthy()).map(py_str).unwrap_or_default(),
+        Some(fm @ Value::Map(_)) => fm.get("cluster").filter(|v| v.truthy()).map(py_str).unwrap_or_default(),
+        Some(other) => {
+            return Err(EngineError::new("형식 오류", format!("{tid} 머리말이 매핑이 아니다 ({})", other.type_name())));
+        }
         None => String::new(),
     };
     let value = py_strip(&value);
-    if value.is_empty() { format!("{CLUSTER_ID_PREFIX}{tid}") } else { value.to_string() }
+    Ok(if value.is_empty() { format!("{CLUSTER_ID_PREFIX}{tid}") } else { value.to_string() })
 }
 
 fn optional(value: Option<&str>) -> Value {
@@ -141,5 +144,19 @@ mod tests {
         assert_eq!(validate_cluster_name(&"가".repeat(41)).unwrap(), "클러스터 이름이 너무 길다(41자 · 상한 40)");
         assert_eq!(cluster_name_of(" C-C-x "), "C-x");
         assert_eq!(is_auto_cluster_id("C-T-0001"), Some("T-0001"));
+    }
+
+    /// 참인 매핑 아닌 머리말은 패닉 없이 `형식 오류` 다. 거짓 값·없는 머리말은 크기 1 묶음, 매핑은 `cluster` 값이다.
+    #[test]
+    fn ticket_cluster_rejects_truthy_non_mapping_frontmatter() {
+        let list = Value::Seq(vec![Value::Str("a".into())]);
+        let error = ticket_cluster("T-0001", Some(&list)).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("형식 오류", "T-0001 머리말이 매핑이 아니다 (list)"));
+        let text = Value::Str("x".into());
+        assert_eq!(ticket_cluster("T-0001", Some(&text)).unwrap_err().detail, "T-0001 머리말이 매핑이 아니다 (str)");
+        assert_eq!(ticket_cluster("T-0001", Some(&Value::Null)).unwrap(), "C-T-0001");
+        assert_eq!(ticket_cluster("T-0001", None).unwrap(), "C-T-0001");
+        let mapping = Value::Map(vec![(Value::Str("cluster".into()), Value::Str(" C-demo ".into()))]);
+        assert_eq!(ticket_cluster("T-0001", Some(&mapping)).unwrap(), "C-demo");
     }
 }

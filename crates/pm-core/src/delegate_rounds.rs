@@ -90,14 +90,14 @@ const SEQUENCE_ARROW: &str = " → ";
 /// `_CLUSTER_RECORD_ABSENT.format(cluster=)` — 묶음 기록이 없을 때의 정지 글.
 pub fn cluster_record_absent(cluster: &str) -> String {
     format!(
-        "묶음 기록이 없습니다: {cluster} — 고정 라운드 수열은 묶음 기록이 소유하고, 준비는 그 선언만 읽습니다(선언 없는 묶음은 판정 입력이 아니라 정지 사유입니다).\n  · `python3 .project_manager/tools/board.py cluster show {cluster}` 로 묶음 기록을 확인하고, 없으면 `board.py cluster new <ticket-group> --tickets <T-...> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가) 으로 선언하세요 — 통합 브랜치를 둘 코드 트리는 명시가 필수입니다."
+        "묶음 기록이 없습니다: {cluster} — 고정 라운드 수열은 묶음 기록이 소유하고, 준비는 그 선언만 읽습니다(선언 없는 묶음은 판정 입력이 아니라 정지 사유입니다).\n  · `pm board cluster show {cluster}` 로 묶음 기록을 확인하고, 없으면 `pm board cluster new <ticket-group> --tickets <T-...> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가) 으로 선언하세요 — 통합 브랜치를 둘 코드 트리는 명시가 필수입니다."
     )
 }
 
 /// `_CLUSTER_BUDGET_UNDECLARED.format(cluster=, key=)`.
 fn cluster_budget_undeclared(cluster: &str, key: &str) -> DelegateError {
     DelegateError::new(format!(
-        "묶음 라운드 예산이 선언되지 않았습니다: {cluster} · 묶음 기록 `budget` 의 {key} 가 없거나 정수가 아닙니다\n  · 예산은 묶음 기록을 만들 때 박습니다(`cluster new` · 발행이 만드는 크기 1 묶음 기록도 같은 기본값) — 없는 값을 기본값으로 지어내지 않습니다.\n  · `python3 .project_manager/tools/board.py cluster show {cluster}` 로 확인하고 묶음 기록의 `budget` 4키를 채운 뒤 다시 실행하세요."
+        "묶음 라운드 예산이 선언되지 않았습니다: {cluster} · 묶음 기록 `budget` 의 {key} 가 없거나 정수가 아닙니다\n  · 예산은 묶음 기록을 만들 때 박습니다(`cluster new` · 발행이 만드는 크기 1 묶음 기록도 같은 기본값) — 없는 값을 기본값으로 지어내지 않습니다.\n  · `pm board cluster show {cluster}` 로 확인하고 묶음 기록의 `budget` 4키를 채운 뒤 다시 실행하세요."
     ))
 }
 
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn budget_beyond_i64_stops_at_yaml_read() {
         let error = safe_load(&with_budget(&[("fix", "1000000000000000000000000000000")])).unwrap_err();
-        assert_eq!(error.kind, "ConstructorError");
+        assert_eq!(error.kind, "YAML 오류");
     }
 
     /// 사본 상수는 Python `domain/delegate_rounds.py` 의 값과 같다(풀 슬롯 규칙은 `pm config repo add` 가 bare 에 설치하는 글이다).

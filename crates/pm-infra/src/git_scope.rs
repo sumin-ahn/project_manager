@@ -281,7 +281,7 @@ mod tests {
         let h = GitHome::new();
         let git = ScriptedGit::new().answer(&["check-ignore", "--", "notes.md"], || ok(128, "", "fatal: not a git repository\n"));
         let error = stageable(&git, h.board(), &["notes.md".to_string()]).unwrap_err().into_engine();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.ends_with("'check-ignore', '--', 'notes.md']' returned non-zero exit status 128."), "{}", error.detail);
     }
 
@@ -290,11 +290,11 @@ mod tests {
         let h = GitHome::new();
         let status = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "gone"];
         let git = ScriptedGit::new().answer(&status, || ok(128, "", ""));
-        assert_eq!(stageable(&git, h.board(), &["gone".to_string()]).unwrap_err().into_engine().kind, "CalledProcessError");
+        assert_eq!(stageable(&git, h.board(), &["gone".to_string()]).unwrap_err().into_engine().kind, "명령 실패");
         let git = ScriptedGit::new()
             .answer(&status, || ok(0, "", ""))
             .answer(&["ls-files", "-z", "--", "gone"], || ok(128, "", ""));
-        assert_eq!(stageable(&git, h.board(), &["gone".to_string()]).unwrap_err().into_engine().kind, "CalledProcessError");
+        assert_eq!(stageable(&git, h.board(), &["gone".to_string()]).unwrap_err().into_engine().kind, "명령 실패");
     }
 
     #[test]

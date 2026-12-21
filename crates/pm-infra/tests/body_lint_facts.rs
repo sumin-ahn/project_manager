@@ -442,7 +442,7 @@ fn unreadable_cited_file_is_engine_error() {
     let opts = LintOptions { strict_sections: false, design: None, touches: None, content_facts: true };
     let error = body_lint_issues(&sources, "T-0001", &body("- 근거 `.project_manager/tools/board.py:3`\n", ""), &opts).unwrap_err();
     std::fs::set_permissions(&cited, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(error.kind == "PermissionError" && error.detail.contains("board.py"), "{error:?}");
+    assert!(error.kind == "OS 오류" && error.detail.contains("board.py"), "{error:?}");
 }
 
 /// 부른 git 을 센다.
@@ -483,7 +483,7 @@ fn slot_folder_without_git_stops_before_any_git_call() {
     for (body_text, touches) in [(body("- 근거 `src/missing.rs:3`\n", ""), None), (plain(), Some(&touches))] {
         let opts = LintOptions { strict_sections: false, design: None, touches, content_facts: true };
         let error = body_lint_issues(&sources, "T-0001", &body_text, &opts).unwrap_err();
-        assert_eq!(error.kind, "RuntimeError", "{error:?}");
+        assert_eq!(error.kind, "실행 오류", "{error:?}");
         assert_eq!(error.detail, pm_infra::repo_coordinates::slot_without_git_detail("work/demo_1", &slot), "{error:?}");
     }
     assert_eq!(git.calls.get(), 0, "git 을 불렀다");

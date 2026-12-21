@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 /// 기록 행의 surface 와 attempt.
 const RECORD_SURFACE: &str = "additional-reviewer";
 const RECORD_ATTEMPT: &str = "primary";
-/// 감시 중 Ctrl+C 가 자식 앞에서 왔을 때의 중단 사유(Python `KeyboardInterrupt` 의 `종류: 글`).
-const INTERRUPT_REASON: &str = "KeyboardInterrupt: ";
+/// 감시 중 Ctrl+C 가 자식 앞에서 왔을 때의 중단 사유(`종류: 글`).
+const INTERRUPT_REASON: &str = "중단: ";
 
 /// 리뷰 한 번의 입력.
 pub struct ReviewRequest<'a> {
@@ -596,7 +596,7 @@ mod tests {
         let settings = reviewer_settings(&run.fixture.env, &[], &resolved, None, None).unwrap();
         let req = ReviewRequest { target: &resolved, settings: &settings, prompt: "p", cwd: &bare, pm_home: &bare, output_dir: None, local_conf_path: None, resolved_profile: None };
         let error = with_runtime(&run.launchers, |rt| run_review(&ctx, &req, rt, &mut || {})).unwrap_err();
-        assert!(matches!(&error, ReviewRunError::BeforeSpawn(engine) if engine.kind == "ValueError") && !error.started());
+        assert!(matches!(&error, ReviewRunError::BeforeSpawn(engine) if engine.kind == "값 오류") && !error.started());
         assert!(run.launchers.specs().is_empty());
     }
 
@@ -659,7 +659,7 @@ mod tests {
                 assert_eq!(raw, "");
                 assert_eq!(row.get("finished_at"), None, "미마감");
             } else {
-                assert!(raw.ends_with("[스폰 전 중단 — 자식 프로세스 시작 없음(호출 0·과금 0): KeyboardInterrupt: ]"), "{raw}");
+                assert!(raw.ends_with("[스폰 전 중단 — 자식 프로세스 시작 없음(호출 0·과금 0): 중단: ]"), "{raw}");
                 assert_eq!(row.get("rc").and_then(JValue::as_int), Some(1));
             }
         }

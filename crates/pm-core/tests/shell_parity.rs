@@ -356,8 +356,8 @@ fn wire_kind(value: &JValue) -> WireKind {
 fn wire_result(result: Result<(), WireError>) -> JValue {
     match result {
         Ok(()) => value(JValue::Null),
-        Err(WireError::Type(message)) => raised("TypeError", message),
-        Err(WireError::Value(message)) => raised("ValueError", message),
+        Err(WireError::Type(message)) => raised("형식 오류", message),
+        Err(WireError::Value(message)) => raised("값 오류", message),
     }
 }
 
@@ -389,7 +389,7 @@ fn rust_result(row: &Row) -> Option<JValue> {
         ("read_windows", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1])), Os::Windows).0)),
         ("lex", "lex") => match lex(&text(&a[0]), lex_config(&text(&a[1]))) {
             Ok(tokens) => value(JValue::Arr(tokens.into_iter().map(|token| s(token.text)).collect())),
-            Err(error) => raised("ValueError", error.to_string()),
+            Err(error) => raised("값 오류", error.to_string()),
         },
         ("fnmatchcase", "fnmatchcase") => value(b(fnmatchcase(&text(&a[0]), &text(&a[1])))),
         ("drive", "git_bash_drive_path") => value(s(git_bash_drive_path(&text(&a[0])))),
@@ -448,7 +448,7 @@ fn rust_result(row: &Row) -> Option<JValue> {
                     pairs.sort_by(|left, right| left.0.cmp(&right.0));
                     value(JValue::Arr(pairs.into_iter().map(|(key, item)| JValue::Arr(vec![s(key), item])).collect()))
                 }
-                None => raised("ValueError", "max() iterable argument is empty"),
+                None => raised("값 오류", "max() iterable argument is empty"),
             }
         }
         ("session_task", "session_task") => {

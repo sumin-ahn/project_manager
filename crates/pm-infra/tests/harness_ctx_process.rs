@@ -260,7 +260,7 @@ fn ctx_native_protocol_resolves_through_the_relay() {
     let dir = work("absent");
     let env = env_for(&dir.0);
     let text = failed(claude_rows(&queries(&env, &dir.0), &dir.0));
-    assert_eq!(text, "[Errno 2] claude 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못했다. claude 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다: 'claude'");
+    assert_eq!(text, "claude 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못했다. claude 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다: 'claude'");
 }
 
 /// 응답 전 종료, 답변 시작 줄, (Unix) 응답 없음의 시간 초과와 UTF-8 아닌 줄(D3, 기다리지 않는다).

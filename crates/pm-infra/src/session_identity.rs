@@ -76,7 +76,7 @@ pub(crate) fn active_tasks(home: &Home) -> Result<Vec<String>, EngineError> {
             Ok(name) => names.push(name),
             Err(raw) => {
                 return Err(EngineError::new(
-                    "UnicodeDecodeError",
+                    "UTF-8 오류",
                     format!("task 폴더 이름이 UTF-8 이 아닙니다: {}", display(&dir.join(raw))),
                 ))
             }
@@ -268,13 +268,13 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = resolve_snapshot_identity(&home, d.path());
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(result.unwrap_err().kind, "PermissionError", "D8");
+        assert_eq!(result.unwrap_err().kind, "OS 오류", "D8");
         let looped = home.root.join("work").join("loop");
         std::fs::create_dir_all(looped.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
         leases(&home, r#"{"leases": [{"slot": "work/loop", "session": "s", "state": "leased"}]}"#);
         let error = resolve_snapshot_identity(&home, d.path()).unwrap_err();
-        assert_eq!(error.kind, "RuntimeError", "D9");
+        assert_eq!(error.kind, "실행 오류", "D9");
         assert!(error.detail.starts_with("Symlink loop from "), "{}", error.detail);
     }
 
@@ -287,7 +287,7 @@ mod tests {
         let home = home(&d);
         tasks(&home, &["a"]);
         std::fs::create_dir(crate::paths::tasks_dir(&home).join(std::ffi::OsStr::from_bytes(b"b\xff"))).unwrap();
-        assert_eq!(resolve_snapshot_identity(&home, d.path()).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(resolve_snapshot_identity(&home, d.path()).unwrap_err().kind, "UTF-8 오류");
         std::fs::create_dir(crate::paths::tasks_dir(&home).join(std::ffi::OsStr::from_bytes(b".h\xff"))).unwrap();
         std::fs::remove_dir(crate::paths::tasks_dir(&home).join(std::ffi::OsStr::from_bytes(b"b\xff"))).unwrap();
         assert_eq!(resolved(&home, d.path()), (Some("a".into()), "단일 활성 task"), "숨은 이름은 건너뛴다");

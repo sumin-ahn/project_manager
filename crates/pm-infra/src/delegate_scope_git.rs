@@ -684,8 +684,8 @@ pub(crate) mod tests {
         let link = repo.workspace().join("loop");
         std::os::unix::fs::symlink(&link, &link).unwrap();
         let error = capture_worktree_state(&repo.git(), &repo.workspace()).unwrap_err();
-        assert_eq!(error.kind, "OSError");
-        assert!(error.detail.starts_with("[Errno 40] Too many levels of symbolic links: ") && error.detail.ends_with("loop'"), "{}", error.detail);
+        assert_eq!(error.kind, "OS 오류");
+        assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): ") && error.detail.ends_with("loop'"), "{}", error.detail);
     }
 
     /// HEAD 는 기억한 답으로 읽지 않는다: 기억하는 실행기(`CachingGit`)에 같은 조회 답이 남아 있어도 하네스가 만든 커밋을 본다.

@@ -214,7 +214,7 @@ fn case_conflict(prefix: &str, matches: &[&str], inventory: &PrefixInventory, su
         })
         .unwrap_or_default();
     format!(
-        "[중단] {surface}: prefix {}의 case 변형이 2개 이상 존재해 canonical을 결정할 수 없다 — {}.{incomplete}\n  해결 방법: 하나의 canonical case를 고른 뒤 areas.md·task 기록을 그 case로 맞추고, 기발행 티켓은 `board.py prefix rename/merge`로 같은 case에 일치시킨 다음 재실행하라. 임의 변형 선택은 새 ID 네임스페이스를 분할하므로 수행하지 않는다.",
+        "[중단] {surface}: prefix {}의 case 변형이 2개 이상 존재해 canonical을 결정할 수 없다 — {}.{incomplete}\n  해결 방법: 하나의 canonical case를 고른 뒤 areas.md·task 기록을 그 case로 맞추고, 기발행 티켓은 `pm board prefix rename/merge`로 같은 case에 일치시킨 다음 재실행하라. 임의 변형 선택은 새 ID 네임스페이스를 분할하므로 수행하지 않는다.",
         py_repr_str(prefix),
         variants.join("; ")
     )
@@ -276,7 +276,7 @@ pub fn require_prefix_user_ack(home: &Home, out: &Out, prefix: &str, user_ack: O
     let categories = if names.is_empty() { "(없음)".to_string() } else { names.join(", ") };
     let mismatch = user_ack.map(|value| format!(" 제공된 값 {}은 대상에 연결되지 않았다.", py_repr_str(value))).unwrap_or_default();
     Err(PmError::Reject(format!(
-        "[중단] {surface}: 새 prefix {shown} 신설에는 사용자 명시 승인이 필요하다.{mismatch}\n  1순위: 사용자에게 새 카테고리 {shown} 승인을 요청하라.\n  현재 카테고리(areas ∪ 티켓 ∪ task): {categories}\n  정상 등록 경로: areas.md prefix 칼럼 또는 `pm-config task prefix`로 먼저 등록한다. 두 경로도 신규 라벨이면 최초 1회 사용자 승인을 지나야 한다.\n  부차 수단: 승인한 사용자만 원 명령에 `--user-ack {prefix}`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지)."
+        "[중단] {surface}: 새 prefix {shown} 신설에는 사용자 명시 승인이 필요하다.{mismatch}\n  1순위: 사용자에게 새 카테고리 {shown} 승인을 요청하라.\n  현재 카테고리(areas ∪ 티켓 ∪ task): {categories}\n  정상 등록 경로: areas.md prefix 칼럼 또는 `pm config task prefix`로 먼저 등록한다. 두 경로도 신규 라벨이면 최초 1회 사용자 승인을 지나야 한다.\n  부차 수단: 승인한 사용자만 원 명령에 `--user-ack {prefix}`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지)."
     )))
 }
 

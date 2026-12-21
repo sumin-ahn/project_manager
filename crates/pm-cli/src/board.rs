@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 /// Python 이 잡지 않는 `TypeError` — traceback 대신 엔진 오류 한 줄.
 fn type_error(error: PyTypeError) -> PmError {
-    EngineError::new("TypeError", error.0).into()
+    EngineError::new("형식 오류", error.0).into()
 }
 
 /// `_read_home` — 읽기 명령의 Home 과 첫 줄 대상 저장소 안내.
@@ -172,7 +172,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
     }
     if (mine || session_view) && multi_user && (strict_exclude_fired || my_user.is_none()) {
         out.err_line(
-            "⚠ 세션격리(strict-exclude): 다중사용자 보드에서 귀속이 미해소되거나 현재 사용자와 어긋난 티켓을 이 뷰에서 제외했다. 단일 사용자인데 email(git config user.email)을 바꿨다면 옛 티켓 귀속(old→new)이 어긋나 2인으로 오판된 것 — created_by/claimed_by 를 backfill 로 일치시킨다: `python3 .project_manager/tools/board.py migrate-identity --task <task> --dry-run` (단일-세션 op·다른 세션 claim 중 실행 금지). 진짜 다중사용자면 정체성 설정 `board init --owner <you>`.",
+            "⚠ 세션격리(strict-exclude): 다중사용자 보드에서 귀속이 미해소되거나 현재 사용자와 어긋난 티켓을 이 뷰에서 제외했다. 단일 사용자인데 email(git config user.email)을 바꿨다면 옛 티켓의 created_by/claimed_by 가 옛 email 이다(머리말을 고쳐 맞춘다). 진짜 다중사용자면 정체성 설정 `pm board init --owner <you>`.",
         );
     }
     print_board_freshness(home, env, git, out)?;
@@ -188,7 +188,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
             Some(v) if !v.truthy() => String::new(),
             Some(Value::Str(s)) => s.chars().take(60).collect(),
             Some(other) => {
-                return Err(EngineError::new("TypeError", format!("'{}' object is not subscriptable", other.type_name())).into())
+                return Err(EngineError::new("형식 오류", format!("글이 아니다 ({})", other.type_name())).into())
             }
         };
         // 머리말에 id 키가 없으면 파일 이름 ID(Python 판은 `KeyError: 'id'`, 다른 동작 1).
@@ -276,7 +276,7 @@ fn print_ticket_remote_mismatch(
         None => "behind 판정불가".into(),
     };
     out.err_line(&format!(
-        "⚠ {ticket_id} 로컬 사본 stale — 로컬 status={local_status} · 원격-추적 status={remote_status}({gap}). `board.py list` 로 board-git freshness 를 확인하거나 board pull 후 재조회하라."
+        "⚠ {ticket_id} 로컬 사본 stale — 로컬 status={local_status} · 원격-추적 status={remote_status}({gap}). `pm board list` 로 board-git freshness 를 확인하거나 board pull 후 재조회하라."
     ));
     Ok(())
 }

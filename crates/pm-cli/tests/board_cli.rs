@@ -175,7 +175,7 @@ fn list_shows_a_ticket_without_id_by_its_file_name() {
     for args in [&["--all"][..], &["--all", "--status", "all"][..], &["--all", "--status", "blocked"][..]] {
         let r = pm(&proj, &[&["list"], args].concat(), &[]);
         assert_eq!(r.code, 0, "{args:?}: {}", r.err);
-        assert!(!r.err.contains("KeyError"), "{}", r.err);
+        assert!(!r.err.contains("키 없음"), "{}", r.err);
         let line = r.out.lines().find(|line| line.contains("T-0042")).unwrap_or_else(|| panic!("{args:?}: {}", r.out));
         assert!(line.trim_start().starts_with("[blocked] T-0042"), "{line}");
         assert!(line.contains("이름 없는 머리말"), "{line}");
@@ -588,7 +588,7 @@ fn show_deep_round_json_is_engine_error() {
     let r = pm(&root, &["show", "T-0001"], &[]);
     assert_eq!(r.code, 1, "{}", r.err);
     let line = r.err.lines().find(|l| l.starts_with("[엔진 오류]")).unwrap_or_else(|| panic!("엔진 오류 줄 없음: {}", r.err));
-    assert!(line.starts_with("[엔진 오류] RecursionError: JSON 겹침 깊이가 128 을 넘는다: '"), "{line}");
+    assert!(line.starts_with("[엔진 오류] 깊이 초과: JSON 겹침 깊이가 128 을 넘는다: '"), "{line}");
     assert!(line.ends_with("02-developer.md'"), "{line}");
     assert!(!r.out.contains("02-developer"), "{}", r.out);
 }

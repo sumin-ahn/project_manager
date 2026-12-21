@@ -265,7 +265,7 @@ pub fn run_with_budget(event: &str, budget: Duration, work: impl FnOnce(Shared) 
         let _unread_after_timeout = sender.send(answer);
     });
     if let Err(error) = spawned {
-        return hook_failure_envelope(event, &dispatch_subject(event), &format!("OSError: {}", model_text_field(&error.to_string())));
+        return hook_failure_envelope(event, &dispatch_subject(event), &format!("OS 오류: {}", model_text_field(&error.to_string())));
     }
     match receiver.recv_timeout(budget) {
         Ok(envelope) => envelope,

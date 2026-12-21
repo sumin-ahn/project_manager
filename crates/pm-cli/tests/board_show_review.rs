@@ -140,7 +140,7 @@ fn summary_lines_follow_the_round_list() {
 /// `show` 가 본문과 라운드 목록을 낸 뒤 엔진 오류로 끝났는지(요약 줄 없음).
 fn assert_depth_engine_error(run: &Run, kind: &str) {
     assert_eq!(run.code, ENGINE_ERROR_EXIT, "{}\n{}", run.out, run.err);
-    let line = format!("[엔진 오류] RecursionError: {kind} JSON 파싱 실패: JSON 겹침 깊이가 128 을 넘는다");
+    let line = format!("[엔진 오류] 깊이 초과: {kind} JSON 파싱 실패: JSON 겹침 깊이가 128 을 넘는다");
     assert!(run.err.contains(&line), "{}", run.err);
     assert!(run.out.contains("## 목표\nx\n"), "본문이 먼저 나온다: {}", run.out);
     assert!(run.out.contains("-- 라운드 1건 --\n\n--- 01-code-reviewer ---\n"), "라운드 목록이 먼저 나온다: {}", run.out);

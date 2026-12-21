@@ -35,12 +35,12 @@ pub fn run(cwd: &Path, env: &Env, out: &Out) -> Result<Exit, PmError> {
         out.line(&no_target_line(os, arch));
         return Ok(Exit::Rejected);
     };
-    let this_pm = std::env::current_exe().map_err(|error| EngineError::new("OSError", format!("이 pm 의 자리를 읽지 못했다: {error}")))?;
+    let this_pm = std::env::current_exe().map_err(|error| EngineError::new("OS 오류", format!("이 pm 의 자리를 읽지 못했다: {error}")))?;
     let place = match manager_place(env, &this_pm, target) {
         Ok(place) => place,
         Err(stop) => return report(out, stop, false),
     };
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let interrupted = || guard.interrupted();
     let locked = with_install_lock(&place.places, &interrupted, || Ok(prepare_and_launch(&place, cwd, env, out, &guard)));
     let raised = guard.interrupted();

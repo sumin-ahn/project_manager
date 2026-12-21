@@ -31,9 +31,8 @@ const HARD_CARD: &str = ".claude/agents/developer-hard.md";
 pub const ENABLED_REMEDIATION: &str = "local.conf 에 `delegate.enabled=true` 를 두거나 그 줄을 지우세요(기본 허용).";
 
 const FRONTMATTER_FENCE: &str = "---";
-const VALUE_ERROR: &str = "ValueError";
-const FILE_NOT_FOUND_ERROR: &str = "FileNotFoundError";
-const UNICODE_DECODE_ERROR: &str = "UnicodeDecodeError";
+const VALUE_ERROR: &str = "값 오류";
+const UNICODE_DECODE_ERROR: &str = "UTF-8 오류";
 const ROOT_REFUSED: &str = "agent card engine root symlink/reparse/비-directory 거부";
 
 fn value_error(message: impl Into<String>) -> EngineError {
@@ -64,8 +63,8 @@ pub fn read_claude_native_agent_model(root: &Path, role: &str, tier: &str) -> Re
         Ok(_) => {}
         Err(error) if is_absent(&error) => {
             return Err(EngineError::new(
-                FILE_NOT_FOUND_ERROR,
-                format!("에이전트 카드 {card} 가 없다 — pm-config init 으로 이 PC 의 local.conf 값으로 그린다"),
+                crate::fs::OS_ERROR_KIND,
+                format!("에이전트 카드 {card} 가 없다 — pm config init 으로 이 PC 의 local.conf 값으로 그린다"),
             ))
         }
         Err(error) => return Err(os_error(error, &target)),
@@ -248,7 +247,7 @@ mod tests {
             write_card(home.path(), name, &card_text(Some(&format!("model: {role}-{tier}"))));
             assert_eq!(read_claude_native_agent_model(home.path(), role, tier).unwrap(), (Some(format!("{role}-{tier}")), card));
         }
-        assert_eq!(failure(home.path(), "researcher", "hard"), ("ValueError".into(), "명시 agent card 매핑 없음(researcher/hard)".into()));
+        assert_eq!(failure(home.path(), "researcher", "hard"), ("값 오류".into(), "명시 agent card 매핑 없음(researcher/hard)".into()));
         assert_eq!(failure(home.path(), "../x", "normal").1, "명시 agent card 매핑 없음(../x/normal)");
         assert_eq!(HARD_CARD, format!(".claude/agents/{}.md", pm_core::delegate_channel_rules::HARD_TIER_AGENT_NAME));
     }
@@ -259,10 +258,10 @@ mod tests {
         let home = TempDir::new();
         assert_eq!(
             failure(home.path(), "architect", "normal"),
-            ("FileNotFoundError".into(), "에이전트 카드 .claude/agents/architect.md 가 없다 — pm-config init 으로 이 PC 의 local.conf 값으로 그린다".into())
+            ("OS 오류".into(), "에이전트 카드 .claude/agents/architect.md 가 없다 — pm config init 으로 이 PC 의 local.conf 값으로 그린다".into())
         );
         std::fs::write(home.path().join(".claude"), "file").unwrap();
-        assert_eq!(failure(home.path(), "architect", "normal").0, "FileNotFoundError");
+        assert_eq!(failure(home.path(), "architect", "normal").0, "OS 오류");
     }
 
     /// 머리말 시작·종료·중복·글 아닌 scalar·model 줄 없음(B14·B28·B29·B12), 인코딩, 따옴표·주석 값.
@@ -275,10 +274,10 @@ mod tests {
             std::fs::write(dir.join("architect.md"), text).unwrap();
             read_claude_native_agent_model(home.path(), "architect", "normal").map(|(model, _)| model).map_err(|error| (error.kind, error.detail))
         };
-        assert_eq!(read(b"no frontmatter\n"), Err(("ValueError".into(), "frontmatter 시작 fence 없음".into())));
-        assert_eq!(read(b"---\nmodel: x\n"), Err(("ValueError".into(), "frontmatter 종료 fence 없음".into())));
-        assert_eq!(read(card_text(Some("model: sonnet\nmodel: opus")).as_bytes()), Err(("ValueError".into(), "frontmatter model 중복".into())));
-        assert_eq!(read(card_text(Some("model: 5")).as_bytes()), Err(("ValueError".into(), "model 값이 string scalar가 아님".into())));
+        assert_eq!(read(b"no frontmatter\n"), Err(("값 오류".into(), "frontmatter 시작 fence 없음".into())));
+        assert_eq!(read(b"---\nmodel: x\n"), Err(("값 오류".into(), "frontmatter 종료 fence 없음".into())));
+        assert_eq!(read(card_text(Some("model: sonnet\nmodel: opus")).as_bytes()), Err(("값 오류".into(), "frontmatter model 중복".into())));
+        assert_eq!(read(card_text(Some("model: 5")).as_bytes()), Err(("값 오류".into(), "model 값이 string scalar가 아님".into())));
         assert_eq!(read(card_text(None).as_bytes()), Ok(None));
         assert_eq!(read(card_text(Some("model: \"a # b\"")).as_bytes()), Ok(Some("a # b".into())));
         assert_eq!(read(card_text(Some("model: sonnet # 주석")).as_bytes()), Ok(Some("sonnet".into())));
@@ -286,8 +285,8 @@ mod tests {
         assert_eq!(read(b"---\r\nmodel: x\r\n---\r\n"), Ok(Some("x".into())));
         assert_eq!(read(b"---\nmodel: x\n---\nmodel: y\n"), Ok(Some("x".into())));
         let (kind, detail) = read(b"---\nmodel: \xff\n---\n").unwrap_err();
-        assert_eq!((kind.as_str(), detail.as_str()), ("UnicodeDecodeError", "'utf-8' codec can't decode byte 0xff in position 11: invalid start byte"));
-        assert_eq!(read(card_text(Some("model: *a")).as_bytes()).unwrap_err().0, "ScannerError");
+        assert_eq!((kind.as_str(), detail.as_str()), ("UTF-8 오류", "'utf-8' codec can't decode byte 0xff in position 11: invalid start byte"));
+        assert_eq!(read(card_text(Some("model: *a")).as_bytes()).unwrap_err().0, "YAML 오류");
     }
 
     /// `test_claude_agent_card_unsafe_leaf_is_rejected_before_content_read`·`…parent_symlink…`·`test_portable_reader_symlink_rejects…`·
@@ -304,7 +303,7 @@ mod tests {
         let card = write_card(home.path(), "architect.md", "x");
         std::fs::remove_file(&card).unwrap();
         symlink(&secret, &card).unwrap();
-        assert_eq!(failure(home.path(), "architect", "normal"), ("ValueError".into(), leaf.into()));
+        assert_eq!(failure(home.path(), "architect", "normal"), ("값 오류".into(), leaf.into()));
         std::fs::remove_file(&card).unwrap();
         std::fs::hard_link(&secret, &card).unwrap();
         assert_eq!(failure(home.path(), "architect", "normal").1, leaf);
@@ -320,11 +319,11 @@ mod tests {
         std::fs::rename(home.path().join(".claude"), &real).unwrap();
         write_card(outside.path(), "architect.md", &card_text(Some("model: leaked")));
         symlink(outside.path().join(".claude"), home.path().join(".claude")).unwrap();
-        assert_eq!(failure(home.path(), "architect", "normal"), ("ValueError".into(), "agent card 경로 symlink/reparse/비-directory 거부: .claude/agents/architect.md".into()));
+        assert_eq!(failure(home.path(), "architect", "normal"), ("값 오류".into(), "agent card 경로 symlink/reparse/비-directory 거부: .claude/agents/architect.md".into()));
         // 홈 뿌리가 링크.
         let linked_root = outside.path().join("root-link");
         symlink(outside.path(), &linked_root).unwrap();
-        assert_eq!(failure(&linked_root, "architect", "normal"), ("ValueError".into(), "agent card engine root symlink/reparse/비-directory 거부".into()));
+        assert_eq!(failure(&linked_root, "architect", "normal"), ("값 오류".into(), "agent card engine root symlink/reparse/비-directory 거부".into()));
     }
 
     /// Windows — 카드 자리의 폴더 junction(폴더형 재분석 지점)은 권한 오류가 아니라 일반 파일 아님 거절이다. junction 은 표준
@@ -345,7 +344,7 @@ mod tests {
         assert!(metadata_is_linklike(&std::fs::symlink_metadata(&card).unwrap()));
         assert_eq!(
             failure(home.path(), "architect", "normal"),
-            ("ValueError".into(), "agent card symlink/reparse/hardlink/비-regular 거부: .claude/agents/architect.md".into())
+            ("값 오류".into(), "agent card symlink/reparse/hardlink/비-regular 거부: .claude/agents/architect.md".into())
         );
         std::fs::remove_dir(&card).unwrap();
     }

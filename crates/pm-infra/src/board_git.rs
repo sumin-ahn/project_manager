@@ -344,7 +344,7 @@ pub fn behind(runner: &dyn GitRunner, home: &Home, tracking: &str) -> Result<Opt
     let text = py_strip(&output.stdout);
     match py_int(text) {
         Some(count) => Ok(Some(count)),
-        None => Err(EngineError::new("ValueError", format!("invalid literal for int() with base 10: {}", py_repr_str(text)))),
+        None => Err(EngineError::new("값 오류", format!("정수가 아니다: {}", py_repr_str(text)))),
     }
 }
 
@@ -440,7 +440,7 @@ pub fn freshness(runner: &dyn GitRunner, home: &Home, env: &Env) -> Result<(Opti
     if ab.code == 0 {
         let Some((a, b)) = parse_git_ahead_behind(&ab.stdout) else {
             return Err(EngineError::new(
-                "ValueError",
+                "값 오류",
                 format!("rev-list --left-right --count 출력을 해석하지 못했다: {}", py_repr_str(&ab.stdout)),
             ));
         };
@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(board_submodule_name(&git, &home).unwrap().as_deref(), Some("pm-board"));
         fs::write(root.join(".git/config.lock"), "").unwrap();
         let error = configure_board_submodule(&git, &home).unwrap_err();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         fs::remove_file(root.join(".git/config.lock")).unwrap();
         assert!(configure_board_submodule(&git, &home).unwrap());
         let value = git.run(&root, &["config", "submodule.pm-board.ignore"], &[], None).unwrap();
@@ -1132,8 +1132,8 @@ mod tests {
             fs::remove_dir_all(home.board_root.join(".git")).unwrap();
             std::os::unix::fs::symlink(".git", home.board_root.join(".git")).unwrap();
             let error = engine_error(enabled(&home, &Env::capture()));
-            assert_eq!(error.kind, "OSError");
-            assert!(error.detail.starts_with("[Errno 40]"), "{}", error.detail);
+            assert_eq!(error.kind, "OS 오류");
+            assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{}", error.detail);
         }
     }
 
@@ -1145,11 +1145,11 @@ mod tests {
         assert!(!head_detached(&answer(0), &home).unwrap());
         assert!(head_detached(&answer(1), &home).unwrap());
         let error = engine_error(head_detached(&answer(128), &home));
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.ends_with("'symbolic-ref', '-q', 'HEAD']' returned non-zero exit status 128."), "{}", error.detail);
         assert_eq!(error.causes, ["fatal: bad"]);
-        assert_eq!(engine_error(head_detached(&ScriptedGit::new().answer(&SYMBOLIC, missing), &home)).kind, "FileNotFoundError");
-        assert_eq!(engine_error(head_detached(&ScriptedGit::new().answer(&SYMBOLIC, query_timeout), &home)).kind, "TimeoutExpired");
+        assert_eq!(engine_error(head_detached(&ScriptedGit::new().answer(&SYMBOLIC, missing), &home)).kind, "OS 오류");
+        assert_eq!(engine_error(head_detached(&ScriptedGit::new().answer(&SYMBOLIC, query_timeout), &home)).kind, "시간 초과");
     }
 
     #[test]
@@ -1157,8 +1157,8 @@ mod tests {
         // 행 36.
         let (_d, home) = git_board();
         assert_eq!(status_porcelain(&ScriptedGit::new().answer(&STATUS, || ok(0, " M a\n", "")), &home).unwrap(), " M a\n");
-        assert_eq!(engine_error(status_porcelain(&ScriptedGit::new().answer(&STATUS, || ok(128, "", "")), &home)).kind, "CalledProcessError");
-        assert_eq!(engine_error(status_porcelain(&ScriptedGit::new().answer(&STATUS, missing), &home)).kind, "FileNotFoundError");
+        assert_eq!(engine_error(status_porcelain(&ScriptedGit::new().answer(&STATUS, || ok(128, "", "")), &home)).kind, "명령 실패");
+        assert_eq!(engine_error(status_porcelain(&ScriptedGit::new().answer(&STATUS, missing), &home)).kind, "OS 오류");
     }
 
     #[test]
@@ -1174,13 +1174,13 @@ mod tests {
         assert_eq!(args, [ABBREV.map(String::from).to_vec(), CONFIG.map(String::from).to_vec()]);
         assert_eq!(upstream(&ScriptedGit::new().answer(&ABBREV, || ok(128, "", "")), &home).unwrap(), None);
         assert_eq!(upstream(&ScriptedGit::new().answer(&ABBREV, || ok(0, "HEAD\n", "")), &home).unwrap(), None);
-        assert_eq!(engine_error(upstream(&ScriptedGit::new().answer(&ABBREV, missing), &home)).kind, "FileNotFoundError");
+        assert_eq!(engine_error(upstream(&ScriptedGit::new().answer(&ABBREV, missing), &home)).kind, "OS 오류");
         let none = ScriptedGit::new().answer(&ABBREV, || ok(0, "main\n", "")).answer(&CONFIG, || ok(1, "", ""));
         assert_eq!(upstream(&none, &home).unwrap(), None);
         let broken = ScriptedGit::new().answer(&ABBREV, || ok(0, "main\n", "")).answer(&CONFIG, || ok(3, "", "error: bad config\n"));
-        assert_eq!(engine_error(upstream(&broken, &home)).kind, "CalledProcessError");
+        assert_eq!(engine_error(upstream(&broken, &home)).kind, "명령 실패");
         let slow = ScriptedGit::new().answer(&ABBREV, || ok(0, "main\n", "")).answer(&CONFIG, query_timeout);
-        assert_eq!(engine_error(upstream(&slow, &home)).kind, "TimeoutExpired");
+        assert_eq!(engine_error(upstream(&slow, &home)).kind, "시간 초과");
     }
 
     #[test]
@@ -1216,7 +1216,7 @@ mod tests {
         let no_ref = ScriptedGit::new().answer(&tree, || ok(128, "", ""));
         assert_eq!(remote_ticket_status(&no_ref, &home, "refs/remotes/origin/main", "T-0001").unwrap(), None);
         let failing = ScriptedGit::new().answer(&tree, missing);
-        assert_eq!(engine_error(remote_ticket_status(&failing, &home, "refs/remotes/origin/main", "T-0001")).kind, "FileNotFoundError");
+        assert_eq!(engine_error(remote_ticket_status(&failing, &home, "refs/remotes/origin/main", "T-0001")).kind, "OS 오류");
     }
 
     #[test]
@@ -1228,16 +1228,16 @@ mod tests {
         assert_eq!(behind(&answer(0, "3\n"), &home, "refs/remotes/origin/main").unwrap(), Some(3));
         assert_eq!(behind(&answer(128, ""), &home, "refs/remotes/origin/main").unwrap(), None);
         let error = engine_error(behind(&answer(0, "x\n"), &home, "refs/remotes/origin/main"));
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "invalid literal for int() with base 10: 'x'"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "정수가 아니다: 'x'"));
         let slow = ScriptedGit::new().answer(&count, query_timeout);
-        assert_eq!(engine_error(behind(&slow, &home, "refs/remotes/origin/main")).kind, "TimeoutExpired");
+        assert_eq!(engine_error(behind(&slow, &home, "refs/remotes/origin/main")).kind, "시간 초과");
     }
 
     #[test]
     fn fetch_head_fresh_failures() {
         // 행 105·116: 조회 실행 실패는 엔진 오류, FETCH_HEAD 확인의 OS 오류(없음 밖)는 엔진 오류.
         let (d, home) = git_board();
-        assert_eq!(engine_error(fetch_head_fresh(&ScriptedGit::new().answer(&FETCH_HEAD_PATH, missing), &home, FRESHNESS_FETCH_TTL)).kind, "FileNotFoundError");
+        assert_eq!(engine_error(fetch_head_fresh(&ScriptedGit::new().answer(&FETCH_HEAD_PATH, missing), &home, FRESHNESS_FETCH_TTL)).kind, "OS 오류");
         let through_file = d.path().join("plain");
         fs::write(&through_file, "x").unwrap();
         let path = through_file.join("FETCH_HEAD").to_string_lossy().into_owned();
@@ -1249,7 +1249,7 @@ mod tests {
             std::os::unix::fs::symlink(&looped, &looped).unwrap();
             let shown = looped.to_string_lossy().into_owned();
             let git = ScriptedGit::new().answer(&FETCH_HEAD_PATH, move || ok(0, &format!("{shown}\n"), ""));
-            assert!(engine_error(fetch_head_fresh(&git, &home, FRESHNESS_FETCH_TTL)).detail.starts_with("[Errno 40]"));
+            assert!(engine_error(fetch_head_fresh(&git, &home, FRESHNESS_FETCH_TTL)).detail.starts_with("Too many levels of symbolic links (os error 40): "));
         }
     }
 
@@ -1261,13 +1261,13 @@ mod tests {
             ScriptedGit::new().answer(&FETCH_HEAD_PATH, || ok(128, "", "")).answer(&SYMBOLIC, || ok(0, "", ""))
         };
         let spawn_failure = base().answer(&["fetch", "origin"], missing).answer(&AHEAD_BEHIND, || ok(0, "0\t0", ""));
-        assert_eq!(engine_error(freshness(&spawn_failure, &home, &Env::capture())).kind, "FileNotFoundError");
+        assert_eq!(engine_error(freshness(&spawn_failure, &home, &Env::capture())).kind, "OS 오류");
         let no_upstream = base().answer(&["fetch", "origin"], || ok(0, "", "")).answer(&AHEAD_BEHIND, || ok(128, "", ""));
         assert_eq!(freshness(&no_upstream, &home, &Env::capture()).unwrap().0.unwrap(), "board-git: upstream 없음");
         let rev_list_failure = base().answer(&["fetch", "origin"], || ok(0, "", "")).answer(&AHEAD_BEHIND, missing);
-        assert_eq!(engine_error(freshness(&rev_list_failure, &home, &Env::capture())).kind, "FileNotFoundError");
+        assert_eq!(engine_error(freshness(&rev_list_failure, &home, &Env::capture())).kind, "OS 오류");
         let garbled = base().answer(&["fetch", "origin"], || ok(0, "", "")).answer(&AHEAD_BEHIND, || ok(0, "x", ""));
-        assert_eq!(engine_error(freshness(&garbled, &home, &Env::capture())).kind, "ValueError");
+        assert_eq!(engine_error(freshness(&garbled, &home, &Env::capture())).kind, "값 오류");
     }
 
     #[test]
@@ -1280,7 +1280,7 @@ mod tests {
         assert!(rebase_in_progress(&git, &home).unwrap());
         assert_eq!(git.count(&b2), 2);
         let failing = ScriptedGit::new().answer(&b2, || ok(128, "", ""));
-        assert_eq!(engine_error(rebase_in_progress(&failing, &home)).kind, "CalledProcessError");
+        assert_eq!(engine_error(rebase_in_progress(&failing, &home)).kind, "명령 실패");
     }
 
     #[test]
@@ -1302,7 +1302,7 @@ mod tests {
         };
         assert!(remote_has_commit(&with(0), &home, &up, "abc").unwrap());
         assert!(!remote_has_commit(&with(1), &home, &up, "abc").unwrap());
-        assert_eq!(engine_error(remote_has_commit(&with(128), &home, &up, "abc")).kind, "CalledProcessError");
+        assert_eq!(engine_error(remote_has_commit(&with(128), &home, &up, "abc")).kind, "명령 실패");
         let offline = ScriptedGit::new()
             .answer(&["fetch", "origin"], || ok(128, "", ""))
             .answer(&["ls-remote", "origin", "refs/heads/main"], || ok(0, "abc\trefs/heads/main\n", ""));
@@ -1345,7 +1345,7 @@ mod tests {
         let h = GitHome::new();
         fs::write(h.board().join(".git/HEAD"), "garbage\n").unwrap();
         let error = engine_error(head_detached(&RealGit::new(&h.env).unwrap(), &h.home));
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
     }
 
     #[test]
@@ -1368,6 +1368,6 @@ mod tests {
         let h = GitHome::new();
         fs::write(h.board().join(".git/index"), b"garbage").unwrap();
         let error = engine_error(status_porcelain(&RealGit::new(&h.env).unwrap(), &h.home));
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
     }
 }

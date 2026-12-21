@@ -97,7 +97,7 @@ pub(crate) fn run_reporting(ctx: &Ctx, options: &EngineUpdateOptions) -> Result<
 }
 
 fn run_at(place: UpdatePlace<'_>, out: &Out, options: &EngineUpdateOptions) -> Result<UpdateRun, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let result = run_engine_update(place, &crate::engine_identity(), options, &guard);
     let replaced = result.as_ref().is_ok_and(|run| run.replaced);
     finish(out, result.map(|run| run.exit), guard.interrupted()).map(|exit| UpdateRun { exit, replaced })
@@ -193,11 +193,11 @@ mod tests {
         let home = TestHome::new();
         let git = ScriptedGit::new();
         let ctx = home.ctx(&git);
-        let error = PmError::Engine(EngineError::new("OSError", "x"));
+        let error = PmError::Engine(EngineError::new("OS 오류", "x"));
         assert_eq!(finish(ctx.out, Err(error), true).unwrap(), Exit::Interrupted);
         assert_eq!(finish(ctx.out, Ok(Exit::Rejected), true).unwrap(), Exit::Interrupted);
         assert_eq!(finish(ctx.out, Ok(Exit::Success), false).unwrap(), Exit::Success);
-        assert_eq!(home.take().1, "[엔진 오류] OSError: x\n");
+        assert_eq!(home.take().1, "[엔진 오류] OS 오류: x\n");
         let help = update_command().render_long_help().to_string();
         assert!(help.contains("--finish") && !help.contains("v1-dirty"), "{help}");
     }

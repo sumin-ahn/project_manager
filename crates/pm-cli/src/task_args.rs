@@ -22,7 +22,7 @@ const SLOT_SELECTOR_WITHOUT_TASK: &str =
 /// `TASK_REQUIRED` — 귀속 쓰기에 `--task` 가 없을 때.
 pub(crate) fn task_required(action: &str, command: &str) -> String {
     format!(
-        "[중단] {action}: 귀속 쓰기는 `--task <task>` 가 필요하다 — 정체성은 task 하나다. `{command} --task <task>` 로 다시 실행하라(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 을 함께 준다). task 폴더는 `pm-config alloc <repo> --task <task>` 로 빌린다."
+        "[중단] {action}: 귀속 쓰기는 `--task <task>` 가 필요하다 — 정체성은 task 하나다. `{command} --task <task>` 로 다시 실행하라(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 을 함께 준다). task 폴더는 `pm config alloc <repo> --task <task>` 로 빌린다."
     )
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn resolve_task_workspace_cwd(ctx: &Ctx, identity: &Identity, task: &
         let repo = workspace.repo.as_deref().unwrap_or("");
         let fix = fix_branch_command(&ctx.home, ctx.git, ctx.env, repo, &workspace.slot, task)?;
         return Err(reject(format!(
-            "[중단] task 코드 트리 {} 가 브랜치 위에 있지 않다(새 슬롯은 브랜치 없이 만들어진다). 작업 브랜치를 먼저 만든다: {fix} · 이미 있는 브랜치로 옮기려면 worktree_pool.py switch {} <브랜치>",
+            "[중단] task 코드 트리 {} 가 브랜치 위에 있지 않다(새 슬롯은 브랜치 없이 만들어진다). 작업 브랜치를 먼저 만든다: {fix} · 이미 있는 브랜치로 옮기려면 pm worktree switch {} <브랜치>",
             display(&tree),
             workspace.slot
         )));

@@ -113,7 +113,7 @@ pub fn render_lint_report(findings: &[LintFinding], blocking_mode: bool) -> Lint
 
 /// `cmd_refresh` 의 표준 오류 건수 줄 — 0건이면 없다.
 pub fn refresh_count_line(count: usize) -> Option<String> {
-    (count > 0).then(|| format!("⚠️  {count} lint issue(s) — run `board.py lint` for detail"))
+    (count > 0).then(|| format!("⚠️  {count} lint issue(s) — run `pm board lint` for detail"))
 }
 
 

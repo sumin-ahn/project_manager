@@ -113,7 +113,7 @@ pub fn write_added_harness_block(root: &DestRoot, sync: &AddedHarnessSync) -> Re
     let after: BTreeSet<String> = parse_manifest_text(&read_dest_text(root, MANIFEST_SELF_REL)?).into_iter().map(|entry| entry.path.replace('\\', "/")).collect();
     let missing: Vec<&str> = sync.added.iter().map(|line| first_word(line)).filter(|path| !after.contains(*path)).collect();
     if !missing.is_empty() {
-        return Err(EngineError::new("RuntimeError", format!("add-harness: 추가 하네스 절 등재가 read_manifest 왕복에 미반영: {missing:?}")));
+        return Err(EngineError::new("실행 오류", format!("add-harness: 추가 하네스 절 등재가 read_manifest 왕복에 미반영: {missing:?}")));
     }
     Ok(())
 }
@@ -197,7 +197,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".project_manager")).unwrap();
         let root = DestRoot::pin(dir.path()).unwrap();
         assert_eq!(manifest_place_refusal(&root).unwrap(), None);
-        assert_eq!(dest_manifest_core_paths(&root).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(dest_manifest_core_paths(&root).unwrap_err().kind, "OS 오류");
         std::fs::create_dir(dir.path().join(".project_manager").join("engine.manifest")).unwrap();
         assert!(manifest_place_refusal(&root).unwrap().unwrap().starts_with("add-harness 거부: engine.manifest 경로가 안전하지 않습니다 ("));
         #[cfg(unix)]

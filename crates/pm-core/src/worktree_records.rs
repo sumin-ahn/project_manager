@@ -444,7 +444,7 @@ pub const REBASE_CONFLICT: &str = "conflict";
 /// `_REMOTE_TRACKING_PREFIX` — fetch 실패 때 대신 쓰는 기준이 원격 추적 ref 인가를 가르는 접두.
 pub const REMOTE_TRACKING_PREFIX: &str = "origin/";
 /// `_TASK_BRANCH_FIX` — 새 브랜치를 만드는 명령 안내.
-pub const TASK_BRANCH_FIX: &str = "`pm-config task branch <task> <슬롯> <브랜치> --from <부모>`";
+pub const TASK_BRANCH_FIX: &str = "`pm config task branch <task> <슬롯> <브랜치> --from <부모>`";
 /// `_UNRECORDED_PRESERVED_REASONS` — 보존이어도 보존 기록을 남기지 않는 판정 사유.
 pub const UNRECORDED_PRESERVED_REASONS: [&str; 2] = [BRANCH_REASON_PROTECTED, BRANCH_REASON_DEFAULT];
 
@@ -590,15 +590,15 @@ impl fmt::Display for BareRepoMissing {
                 "bare mirror for {quoted_repo} at {quoted_path} exists but is not a valid bare git repo — 부분/깨진 bare (중단된 \
                  `git clone --bare` 잔존 가능성·하네스 타임아웃/Ctrl-C). `.repos/{repo}.git` 경로는 있으나 `git worktree add` 의 \
                  base 로 못 써 나중 날 git 에러로 죽는다. 자동 삭제는 하지 않는다(사용자 데이터 오판 위험·삭제는 사용자 위임) — \
-                 `.repos/{repo}.git` 를 수동 삭제 후 `pm-config repo add {repo}`(--git 불요·areas 등록 URL 로 재hydrate·미등록이면 \
+                 `.repos/{repo}.git` 를 수동 삭제 후 `pm config repo add {repo}`(--git 불요·areas 등록 URL 로 재hydrate·미등록이면 \
                  `--git <url>`)로 재생성하라 "
             )
         } else {
             write!(
                 f,
                 "bare mirror for {quoted_repo} not found at {quoted_path} — `.repos/{repo}.git`(worktree 공유 .git 원)가 없다. \
-                 areas.md 에 이미 등록됐으면 (multi-user: `.repos/` 는 gitignore·per-clone 이라 공유 안 됨) `pm-config repo add \
-                 {repo}`(--git 불요)가 areas 등록 URL 로 mirror 를 hydrate 한다; 미등록 신규 repo 면 `pm-config repo add {repo} \
+                 areas.md 에 이미 등록됐으면 (multi-user: `.repos/` 는 gitignore·per-clone 이라 공유 안 됨) `pm config repo add \
+                 {repo}`(--git 불요)가 areas 등록 URL 로 mirror 를 hydrate 한다; 미등록 신규 repo 면 `pm config repo add {repo} \
                  --git <url>` "
             )
         }
@@ -703,7 +703,7 @@ impl fmt::Display for SwitchRefused {
             "git-error" => format!("슬롯 {slot} 브랜치 전환 중 git 오류"),
             "record-failed" => format!(
                 "슬롯 {slot} 브랜치 전환은 됐으나 기록(보존 기록 지우기 또는 대여 기록의 git 상태 재기록)에 실패했다 — 이대로면 다음 \
-                 0단계가 '기록↔live diverged' 로 막는다. `worktree_pool.py record {raw}` 로 git 상태를 다시 기록하라(보존 기록 지우기 \
+                 0단계가 '기록↔live diverged' 로 막는다. `pm worktree record {raw}` 로 git 상태를 다시 기록하라(보존 기록 지우기 \
                  실패였다면 원인을 해소한 뒤 같은 switch 를 다시 실행한다)"
             ),
             other => format!("슬롯 {slot} switch 거부({other})"),

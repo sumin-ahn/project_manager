@@ -210,7 +210,7 @@ pub fn record_git_grants(ctx: &Ctx, site: &GuardSite, prompt: &str) -> Result<Ve
 /// 쓴다. 형식 오류·빈 세션은 `[중단] <글>` 과 종료 코드 1, UTF-8 이 아닌 입력과 쓰기 실패는 엔진 오류다.
 pub fn git_grant_command(ctx: &Ctx, session: &str, cwd: &str, stdin: &[u8]) -> Result<Exit, PmError> {
     let prompt = std::str::from_utf8(stdin)
-        .map_err(|error| EngineError::new("UnicodeDecodeError", crate::fs::utf8_error_message(stdin, &error)))?;
+        .map_err(|error| EngineError::new("UTF-8 오류", crate::fs::utf8_error_message(stdin, &error)))?;
     let passwd = crate::user_home::SystemPasswd;
     let site = GuardSite { session, cwd: Path::new(cwd), main_thread: true, os: pm_core::platform::Os::CURRENT, passwd: &passwd };
     match record_git_grants(ctx, &site, prompt) {

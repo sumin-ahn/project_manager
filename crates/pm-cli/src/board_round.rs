@@ -17,7 +17,7 @@ use pm_infra::stores::{load_rounds, RoundsLoadError};
 use pm_infra::ticket_store::{load_error, load_ticket};
 use pm_infra::round_maintenance::{active_ticket_path, rounds_mutation_sync_paths};
 use pm_infra::ticket_store::{dump_ticket, find_ticket_exact, load_ticket_mapping};
-use pm_infra::tier_signals::tier_signals;
+use pm_infra::tier_signals::docs_only;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use std::path::PathBuf;
@@ -83,7 +83,7 @@ pub(crate) fn cmd_design(ctx: &Ctx, args: &DesignArgs) -> Result<Exit, PmError> 
     Ok(Exit::Success)
 }
 
-/// `cmd_tier_signals` — touches 의 h1·h2·문서 전용 신호(참고용). 없는 티켓은 종료 코드 1(`show` 의 2 와 다르다).
+/// `cmd_tier_signals` — touches 의 문서 전용 신호(참고용). 없는 티켓은 종료 코드 1(`show` 의 2 와 다르다).
 pub(crate) fn cmd_tier_signals(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
     let home = &read_home(&ctx.home, "tier-signals", ctx.out)?;
     let id = args.id.as_str();
@@ -102,21 +102,9 @@ pub(crate) fn cmd_tier_signals(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmErr
             .collect(),
         _ => Vec::new(),
     };
-    let tools = home.root.join(".project_manager").join("tools");
-    let signals = tier_signals(ctx.git, ctx.out, &touches, &tools)?;
-    let or_none = |items: &[String]| if items.is_empty() { "(none)".to_string() } else { items.join(", ") };
-    let yes_no = |flag: bool| if flag { "yes" } else { "no" };
-    let unresolved = &signals.unresolved_directories;
-    let module_count = if unresolved.is_empty() { signals.tool_modules.len().to_string() } else { "unknown".to_string() };
-    let unresolved_note = if unresolved.is_empty() { String::new() } else { format!(" · unresolved={}", unresolved.join(", ")) };
+    let documents_only = docs_only(ctx.git, ctx.out, &home.root, &touches)?;
     ctx.out.line(&format!("tier signals {id} (advisory; PM confirms tier)"));
-    ctx.out.line(&format!(
-        "  h1 tool modules: {module_count} (2+={}) — {}{unresolved_note}",
-        yes_no(signals.h1()),
-        or_none(&signals.tool_modules)
-    ));
-    ctx.out.line(&format!("  h2 shared code: {} — {}", yes_no(!signals.shared_code.is_empty()), or_none(&signals.shared_code)));
-    ctx.out.line(&format!("  docs-only: {}", yes_no(signals.docs_only)));
+    ctx.out.line(&format!("  docs-only: {}", if documents_only { "yes" } else { "no" }));
     Ok(Exit::Success)
 }
 

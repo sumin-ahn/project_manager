@@ -606,7 +606,7 @@ fn close_records_progress_in_the_cluster_records() {
     fx.commit_board("red verify");
     let run = fx.close();
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains("\n[중단] 검증 실패 (rc=3) — `exit 3` (출처: 저장소 code). 완료 기록 전에 멈췄다(멤버는 claimed 그대로). 고친 뒤 다시 실행하라. 검증 방법을 바꾸려면 `pm-config verify code <값>`.\n  · 종결은 [2/7] 에서 멈췄다 — 다시 실행하면 끝난 단계는 건너뛰고 이 단계부터 이어간다.\n"), "{}", run.err);
+    assert!(run.err.contains("\n[중단] 검증 실패 (rc=3) — `exit 3` (출처: 저장소 code). 완료 기록 전에 멈췄다(멤버는 claimed 그대로). 고친 뒤 다시 실행하라. 검증 방법을 바꾸려면 `pm config verify code <값>`.\n  · 종결은 [2/7] 에서 멈췄다 — 다시 실행하면 끝난 단계는 건너뛰고 이 단계부터 이어간다.\n"), "{}", run.err);
     let record = fx.cluster_text();
     assert!(record.contains("status: closing\n") && record.contains("close_step: resolve\n"), "{record}");
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("claimed", "claimed"));
@@ -706,7 +706,7 @@ fn close_preflight_precedes_resolve_in_dry_run_and_actual() {
     let dry = fx.pm(&["--cluster", CLUSTER, "--task", TASK, "--dry-run"]);
     assert_eq!(dry.code, 0, "{}\n{}", dry.out, dry.err);
     assert!(dry.out.contains("  ✓ T-0007 리뷰 판정 입력 complete\n  ✓ T-0008 리뷰 판정 입력 complete\n"), "{}", dry.out);
-    assert!(dry.out.contains("  [dry-run] pm_delegate.py rounds resolve --cluster C-rc --pm-verified --task t1\n"), "{}", dry.out);
+    assert!(dry.out.contains("  [dry-run] pm delegate rounds resolve --cluster C-rc --pm-verified --task t1\n"), "{}", dry.out);
     assert_same_state(&before, &fx.state());
     assert_eq!(confirmation_blocks(&fx, "T-0007"), 0);
     let run = fx.close();
@@ -921,7 +921,7 @@ fn close_preflight_reports_no_duplicate_reason() {
     let run = assert_preflight_blocks(
         &fx,
         &["--cluster", CLUSTER, "--task", TASK],
-        &["[통합 브랜치로 재배치] C-rc 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 재배치·머지의 대상이 그 선언이다. `board.py cluster show C-rc` 로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라."],
+        &["[통합 브랜치로 재배치] C-rc 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 재배치·머지의 대상이 그 선언이다. `pm board cluster show C-rc` 로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라."],
     );
     assert!(!run.err.contains("[통합 브랜치 머지]"), "{}", run.err);
 }
@@ -952,7 +952,7 @@ fn argument_errors_stop_before_any_write() {
     for (args, missing) in [(&["--cluster", "C-nope", "--task", TASK][..], "C-nope"), (&["T-0999", "--task", TASK][..], "C-T-0999")] {
         let run = fx.pm(args);
         assert_eq!(run.code, 1, "{}", run.err);
-        assert_eq!(run.err, format!("\n[중단] 묶음을 찾지 못했다: {missing} — 멤버 조회는 `board.py cluster show <ticket-group>` 이다.\n"));
+        assert_eq!(run.err, format!("\n[중단] 묶음을 찾지 못했다: {missing} — 멤버 조회는 `pm board cluster show <ticket-group>` 이다.\n"));
     }
     assert_same_state(&before, &fx.state());
 }
@@ -971,7 +971,7 @@ fn ticket_finish_from_worktree_fails_loud_no_stray_log() {
     let output = cmd.output().unwrap();
     let err = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{err}");
-    assert!(err.starts_with("[중단] `ticket_finish` 를 worktree(코드 전용) 트리에서 실행했습니다 — 완료 기록(log·board·git)는 PM 홈이 소유합니다."), "{err}");
+    assert!(err.starts_with("[중단] `pm finish` 를 worktree(코드 전용) 트리에서 실행했습니다 — 완료 기록(log·board·git)는 PM 홈이 소유합니다."), "{err}");
     assert!(err.contains(&format!("  → PM 홈에서 실행하세요:  cd {}\n", fx.root.display())), "{err}");
     assert!(!under(&fx.work, ".project_manager/wiki/log").exists());
     assert_same_state(&before, &fx.state());
@@ -1342,7 +1342,7 @@ fn observation_exception_is_not_empty_success() {
     }
     let outcome = fx.close_in_process(&|| false);
     std::fs::set_permissions(&spec, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(outcome.engine_text().contains("Permission denied") || outcome.engine_text().contains("PermissionError"), "{}", outcome.engine_text());
+    assert!(outcome.engine_text().contains("Permission denied") || outcome.engine_text().contains("OS 오류"), "{}", outcome.engine_text());
     assert_same_state(&before, &fx.state());
 }
 

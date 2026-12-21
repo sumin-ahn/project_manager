@@ -589,7 +589,7 @@ mod tests {
     fn page_stale_runner_raises_returns_none() {
         let kit = Kit::new();
         let failing = ScriptedGit::new().answer(&history_head_argv(), || Err(crate::git::GitError::Missing));
-        assert_eq!(stale(&kit, &failing, &["src/x/**"], text("2026-06-19")).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(stale(&kit, &failing, &["src/x/**"], text("2026-06-19")).unwrap_err().kind, "OS 오류");
     }
 
     fn history_head_argv() -> Vec<&'static str> {

@@ -64,7 +64,6 @@ const LOCAL_CONF_SOURCE: &str = "local-conf";
 /// 위임 라운드 사본을 준비하는 역할(묶음 밖). 추가 리뷰어와 researcher 는 사본을 쓰지 않고, code-reviewer 는 묶음으로만 온다.
 const COPY_PREPARE_ROLES: [&str; 2] = ["developer", "architect"];
 const INTERRUPTED_BEFORE_LAUNCH: &str = "오류: 위임 중단(Ctrl+C) — 하네스를 띄우기 전에 멈췄습니다.";
-const OS_ERROR_TYPE: &str = "OSError";
 
 /// `pm delegate …` 실행.
 pub(crate) fn run_delegate(ctx: &Ctx, command: &DelegateCommand) -> Result<Exit, PmError> {
@@ -102,7 +101,7 @@ fn run_flat(ctx: &Ctx, args: &RunArgs) -> Result<Exit, PmError> {
             ctx.out,
         ));
     }
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new(OS_ERROR_TYPE, error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new(pm_infra::fs::OS_ERROR_KIND, error.to_string()))?;
     let result = run_checked(ctx, args, &cwd, &guard);
     if !guard.interrupted() {
         return result;
@@ -719,10 +718,10 @@ mod tests {
         let (result, err) = merged(Ok(FlowEnd::Exit(Exit::Success)), Ok(()), refused());
         assert_eq!(result.unwrap(), Exit::Rejected);
         assert!(err.ends_with(&format!("{}\n", pm_core::delegate_run_rules::NO_SILENT_SUBSTITUTE_NOTE)));
-        let flow_error = PmError::Engine(EngineError::new("OSError", "디스크"));
+        let flow_error = PmError::Engine(EngineError::new("OS 오류", "디스크"));
         let (result, err) = merged(Err(flow_error), Err(scope_error()), refused());
-        assert!(matches!(result, Err(PmError::Engine(ref error)) if error.kind == "OSError"));
-        assert!(err.starts_with("오류: 위임 실행 예외도 그대로 전파합니다: OSError: 디스크\n오류: 위임 종료 ticket collect 실패 — "), "{err}");
+        assert!(matches!(result, Err(PmError::Engine(ref error)) if error.kind == "OS 오류"));
+        assert!(err.starts_with("오류: 위임 실행 예외도 그대로 전파합니다: OS 오류: 디스크\n오류: 위임 종료 ticket collect 실패 — "), "{err}");
         assert!(err.contains("DelegateScopeError: 판정 실패"), "{err}");
         let (result, err) = merged(Ok(FlowEnd::Interrupted { raw_path: Some(PathBuf::from("/r")) }), Ok(()), CollectEnd::Done);
         assert_eq!(result.unwrap(), Exit::Interrupted);

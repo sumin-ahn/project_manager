@@ -28,7 +28,7 @@ pub const KIND_OPEN_CLAIMED: &str = "open-claimed-contradiction";
 const LEGACY_GROWTH_MARKERS: [&str; 2] = ["<!-- pm-ticket-section:", "<!-- pm-ticket-seal"];
 const CODE_FENCE: &str = "```";
 pub const KIND_LEGACY_GROWTH: &str = "legacy-growth-section";
-const LEGACY_GROWTH_MIGRATION_HINT: &str = "변환 명령은 v1.8.1 까지 있었다(`board.py rounds migrate`). 절 내용을 라운드 파일로 옮기거나 `pm-ticket-section`·`pm-ticket-seal` 주석 줄을 지워 본문 텍스트로 남겨라";
+const LEGACY_GROWTH_MIGRATION_HINT: &str = "변환 명령은 v1.8.1 까지 있었다. 절 내용을 라운드 파일로 옮기거나 `pm-ticket-section`·`pm-ticket-seal` 주석 줄을 지워 본문 텍스트로 남겨라";
 
 pub const KIND_ROUND_STRAY: &str = "round-stray";
 pub const KIND_ROUND_UNREADABLE: &str = "round-unreadable";
@@ -74,15 +74,6 @@ impl Hash for DepKey {
     }
 }
 
-/// CPython 오류 글의 형 이름.
-fn tp_name(value: &Value) -> &'static str {
-    match value {
-        Value::Date { .. } => "datetime.date",
-        Value::DateTime(_) => "datetime.datetime",
-        other => other.type_name(),
-    }
-}
-
 /// 값의 dict 키. 목록·매핑은 `TypeError: unhashable type`.
 pub fn dep_key(value: &Value) -> Result<DepKey, PyTypeError> {
     Ok(match value {
@@ -93,7 +84,7 @@ pub fn dep_key(value: &Value) -> Result<DepKey, PyTypeError> {
         Value::Float(f) => DepKey::Float(*f),
         Value::Str(s) => DepKey::Str(s.clone()),
         Value::Date { .. } | Value::DateTime(_) => DepKey::Other(value.clone()),
-        Value::Seq(_) | Value::Map(_) => return Err(PyTypeError(format!("unhashable type: '{}'", value.type_name()))),
+        Value::Seq(_) | Value::Map(_) => return Err(PyTypeError(format!("비교 열쇠로 쓸 수 없는 값이다 ({})", value.type_name()))),
     })
 }
 
@@ -128,7 +119,7 @@ pub fn dep_items(fm: &Value, field: &str) -> Result<Vec<Value>, PyTypeError> {
         Value::Seq(items) => items.clone(),
         Value::Str(text) => text.chars().map(|c| Value::Str(c.to_string())).collect(),
         Value::Map(entries) => entries.iter().map(|(key, _)| key.clone()).collect(),
-        other => return Err(PyTypeError(format!("'{}' object is not iterable", tp_name(other)))),
+        other => return Err(PyTypeError(format!("목록이 아니다 ({})", other.type_name()))),
     })
 }
 
@@ -230,7 +221,7 @@ pub fn dependency_findings(tickets: &[DepTicket]) -> Result<Vec<LintFinding>, Py
             match node {
                 Value::Str(text) => parts.push(text.as_str()),
                 other => {
-                    return Err(PyTypeError(format!("sequence item {item}: expected str instance, {} found", tp_name(other))));
+                    return Err(PyTypeError(format!("{item}번째 항목이 글이 아니다 ({})", other.type_name())));
                 }
             }
         }

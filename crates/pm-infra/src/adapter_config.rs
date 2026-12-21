@@ -215,7 +215,7 @@ pub fn instance_owned_template_change_lines(
             continue;
         }
         let fix =
-            if target.mode == ADAPTER_CONFIG_NO_CHANNEL { MANUAL_FIX.to_string() } else { format!("pm-config sync-adapter-config --accept {}", target.relpath) };
+            if target.mode == ADAPTER_CONFIG_NO_CHANNEL { MANUAL_FIX.to_string() } else { format!("pm config sync-adapter-config --accept {}", target.relpath) };
         findings.push(format!(
             "⚠️  인스턴스 소유 템플릿 변경 — {} · {version} → {ENGINE_REV} · 해결 방법(버전 변경; 기존 config 채널 보고는 내용 drift): {fix}",
             target.relpath
@@ -560,7 +560,7 @@ mod tests {
         let edited_hooks = all_recorded(entry_doc(full.key, &content_sha256(full.bytes)), config(".codex/hooks.json", "x", "old"));
         let lines = instance_owned_template_change_lines(&edited_hooks, &["codex"], &[]);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].ends_with("pm-config sync-adapter-config --accept .codex/hooks.json"), "{lines:?}");
+        assert!(lines[0].ends_with("pm config sync-adapter-config --accept .codex/hooks.json"), "{lines:?}");
         let dir = laid_down(&["codex"]);
         let converged = judge_adapter_configs(dir.path(), &receipt(&["codex"], Vec::new()), &["codex"]).unwrap();
         assert!(instance_owned_template_change_lines(&edited_hooks, &["codex"], &converged).is_empty());

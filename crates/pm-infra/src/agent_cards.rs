@@ -31,7 +31,7 @@ const CARD_IGNORE_NAME: &str = ".gitignore";
 /// 부트스트랩 알림 줄에 적는 카드 경로 수(`_NOTICE_PATH_LIMIT`). 넘으면 ` …` 로 줄인다.
 const NOTICE_PATH_LIMIT: usize = 3;
 /// 다시 그리는 명령(Python 글 그대로, 9단계 교체에서 바꾼다).
-const REDRAW_COMMAND: &str = "pm-config init";
+const REDRAW_COMMAND: &str = "pm config init";
 const LF: &str = "\n";
 
 /// 카드 그리기 실패 — 그리기 오류(`RenderLeakError`, 부르는 쪽이 `[중단]`·알림으로 낸다), 설치 기록, 자리 거절·쓰기, 그 밖.
@@ -89,7 +89,7 @@ impl From<ShippedError> for CardError {
             ShippedError::Render(RenderError::Leak(error)) => CardError::Render(error),
             ShippedError::Render(RenderError::Engine(error)) => CardError::Engine(error),
             ShippedError::Render(other) => CardError::Engine(EngineError::new(other.type_name().to_string(), other.to_string())),
-            other => CardError::Engine(EngineError::new("RuntimeError", other.to_string())),
+            other => CardError::Engine(EngineError::new("실행 오류", other.to_string())),
         }
     }
 }
@@ -466,7 +466,7 @@ mod tests {
     fn refresh_reports_drawn_cards_or_the_render_error() {
         let broken = Cards::new(Some("\"claude\""), "delegate.developer.model=\n");
         let notice = broken.with_ctx(refresh_agent_cards).unwrap().unwrap();
-        assert!(notice.starts_with("⚠ 에이전트 카드를 다시 그리지 못했다(지금 카드는 그대로): ") && notice.ends_with(" 다시 그리는 명령: pm-config init"), "{notice}");
+        assert!(notice.starts_with("⚠ 에이전트 카드를 다시 그리지 못했다(지금 카드는 그대로): ") && notice.ends_with(" 다시 그리는 명령: pm config init"), "{notice}");
         assert!(!broken.root().join(".claude").exists());
         let cards = Cards::new(Some("\"claude\""), &delegate_conf("claude", "opus"));
         let notice = cards.with_ctx(refresh_agent_cards).unwrap().unwrap();

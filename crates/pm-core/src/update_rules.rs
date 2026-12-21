@@ -29,7 +29,7 @@ pub const UNCHANGED_LINE: &str = "최신 — 변경 없음.";
 const CARD_FOLDER: &str = "agents";
 const CARD_PATH_PARTS: usize = 3;
 /// 다시 실행하라는 안내의 명령 표기(진입 스크립트 이름, 9단계까지 그대로).
-const RERUN_HINT: &str = "위 해결 방법을 적용한 뒤 pm-update를 다시 실행하고 `pm-config sync-adapter-config --check`를 통과시켜라.";
+const RERUN_HINT: &str = "위 해결 방법을 적용한 뒤 pm-update를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.";
 
 /// 사용자 파일을 덮기 전 백업하는 까닭 — 기록과 다르게 고친 엔진 소유 파일(U4 가정 A), 기록이 없는 자리의 파일.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,13 +294,13 @@ pub fn conflict_warning(conflicts: &[String]) -> String {
 pub fn unsafe_place_lines(refusals: &[String]) -> Vec<String> {
     let mut lines = vec!["[중단] 출하 파일 자리가 안전하지 않아 아무것도 쓰지 않았다:".to_string()];
     lines.extend(refusals.iter().map(|refusal| format!("    {refusal}")));
-    lines.push("  고친 뒤 pm-update 를 다시 실행하십시오.".to_string());
+    lines.push("  고친 뒤 pm update 를 다시 실행하십시오.".to_string());
     lines
 }
 
 /// 그리기 실패(Python `update_cmd.main` 글 그대로).
 pub fn render_failure_line(error: &str) -> String {
-    format!("[중단] 갱신을 마치지 못했습니다: {error} 고친 뒤 pm-update 를 다시 실행하십시오.")
+    format!("[중단] 갱신을 마치지 못했습니다: {error} 고친 뒤 pm update 를 다시 실행하십시오.")
 }
 
 /// N5 — 홈 manifest 없음.
@@ -449,8 +449,8 @@ mod tests {
         assert_eq!(changes_header(2), "출하본 차이(홈 ↔ 이 실행 파일의 출하본): 2개");
         assert_eq!(backup_line("a.md", ".pm_import_backups/d/a.md"), "  백업: a.md → .pm_import_backups/d/a.md");
         assert_eq!(conflict_warning(&["a".into(), "b".into()]), "경고: 선택 manifest 중복 경로의 마커/@source 불일치 — 선언 순서상 첫 하네스별 판을 우선함 (2건): a, b");
-        assert_eq!(unsafe_place_lines(&["x".into()]), ["[중단] 출하 파일 자리가 안전하지 않아 아무것도 쓰지 않았다:", "    x", "  고친 뒤 pm-update 를 다시 실행하십시오."]);
-        assert_eq!(render_failure_line("누출."), "[중단] 갱신을 마치지 못했습니다: 누출. 고친 뒤 pm-update 를 다시 실행하십시오.");
+        assert_eq!(unsafe_place_lines(&["x".into()]), ["[중단] 출하 파일 자리가 안전하지 않아 아무것도 쓰지 않았다:", "    x", "  고친 뒤 pm update 를 다시 실행하십시오."]);
+        assert_eq!(render_failure_line("누출."), "[중단] 갱신을 마치지 못했습니다: 누출. 고친 뒤 pm update 를 다시 실행하십시오.");
         assert_eq!(manifest_missing_line("/h"), "[중단] 홈에 .project_manager/engine.manifest 가 없어 설치된 하네스별 판을 알 수 없다: /h");
         assert_eq!(receipt_missing_line("/h"), "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: /h");
         assert_eq!(not_variant_line("/h/m"), "[중단] 홈 engine.manifest 의 자기 행이 하네스별 판을 가리키지 않아 이 실행 파일의 출하본으로 맞출 수 없다: /h/m");

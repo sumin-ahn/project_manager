@@ -360,7 +360,7 @@ fn rounds_place_failure_is_not_swallowed() {
     std::fs::create_dir_all(home.flow.rounds_dir("T-0001").parent().unwrap()).unwrap();
     std::fs::write(home.flow.rounds_dir("T-0001"), "x").unwrap();
     let ran = home.run(&ticket_run("T-0001"), vec![answers(&review_block(&[]))]);
-    assert!(ran.engine_error().starts_with("[엔진 오류] FileExistsError: "), "{}", ran.engine_error());
+    assert!(ran.engine_error().starts_with("[엔진 오류] OS 오류: "), "{}", ran.engine_error());
     assert!(ran.out.contains("종합 판정: 통과"));
     assert_eq!(home.rounds("T-0001").len(), 1, "마감은 돌려받기 앞");
 }

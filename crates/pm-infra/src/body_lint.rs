@@ -98,12 +98,7 @@ fn touch_entries(touches: Option<&Value>) -> Result<Vec<String>, EngineError> {
         Some(Value::Str(text)) => text.chars().map(String::from).collect(),
         Some(Value::Map(entries)) => entries.iter().map(|(key, _)| py_str(key)).collect(),
         Some(other) => {
-            let name = match other {
-                Value::Date { .. } => "datetime.date",
-                Value::DateTime(_) => "datetime.datetime",
-                other => other.type_name(),
-            };
-            return Err(EngineError::new("TypeError", format!("'{name}' object is not iterable")));
+            return Err(EngineError::new("형식 오류", format!("목록이 아니다 ({})", other.type_name())));
         }
     };
     Ok(items.iter().map(|item| py_strip(item).to_string()).filter(|item| !item.is_empty()).collect())

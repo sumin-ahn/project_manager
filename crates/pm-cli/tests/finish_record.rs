@@ -92,7 +92,7 @@ fn real_run_prints_the_steps_and_records_log_board_and_both_indexes() {
     let root = fx.root().display().to_string();
     let slot = fx.code.display().to_string();
     let want = format!(
-        "[ticket_finish] T-0002 완료 기록 시작 (dry_run=False)\n\n[1/4] log/current.md 스켈레톤 append...\n  ✓ log/current.md 스켈레톤 append (T-0002)\n\n[2/4] board.py complete...\n  completed T-0002\n  ✓ board: T-0002 → done\n\n[3/4] git stage (선언 경로 스코프)...\n  [PM 홈 산출물] cwd={root}\n  ✓ [PM 홈 산출물] git add — 선언 경로 1개만 stage (commit 은 아직 안 했다):\n      .project_manager/wiki/log/current.md\n  ✓ [PM 홈 산출물] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n  [slot worktree touches] cwd={slot}\n  ✓ [slot worktree touches] git add — 선언 경로 2개만 stage (commit 은 아직 안 했다):\n      x.py\n      new_dir/n.py\n  ✓ [slot worktree touches] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n\n[4/4] PM 이 손으로 할 남은 일:\n  log/current.md 서술 불릿 채우기 — <!-- PM: 무엇을·왜 서술 --> 를 실제 내용으로 교체\n  status.md 모듈 행(상태 + 비고) — 변경된 모듈 행 판정을 architect/PM 이 직접 갱신 (테스트 수는 기록하지 않음)\n  git commit — 종결 파이프라인이 실행한다(커밋·재배치·머지·board 기록까지 · 손 git 없음)\n\n[domain] 영향받는 domain 페이지 (soft):\n  (영향 domain 페이지 없음)\n\n[완료] T-0002 기록 완료.\n"
+        "[ticket_finish] T-0002 완료 기록 시작 (dry_run=False)\n\n[1/4] log/current.md 스켈레톤 append...\n  ✓ log/current.md 스켈레톤 append (T-0002)\n\n[2/4] pm board complete...\n  completed T-0002\n  ✓ board: T-0002 → done\n\n[3/4] git stage (선언 경로 스코프)...\n  [PM 홈 산출물] cwd={root}\n  ✓ [PM 홈 산출물] git add — 선언 경로 1개만 stage (commit 은 아직 안 했다):\n      .project_manager/wiki/log/current.md\n  ✓ [PM 홈 산출물] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n  [slot worktree touches] cwd={slot}\n  ✓ [slot worktree touches] git add — 선언 경로 2개만 stage (commit 은 아직 안 했다):\n      x.py\n      new_dir/n.py\n  ✓ [slot worktree touches] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n\n[4/4] PM 이 손으로 할 남은 일:\n  log/current.md 서술 불릿 채우기 — <!-- PM: 무엇을·왜 서술 --> 를 실제 내용으로 교체\n  status.md 모듈 행(상태 + 비고) — 변경된 모듈 행 판정을 architect/PM 이 직접 갱신 (테스트 수는 기록하지 않음)\n  git commit — 종결 파이프라인이 실행한다(커밋·재배치·머지·board 기록까지 · 손 git 없음)\n\n[domain] 영향받는 domain 페이지 (soft):\n  (영향 domain 페이지 없음)\n\n[완료] T-0002 기록 완료.\n"
     );
     assert_eq!(outcome.out, want);
     assert_eq!(outcome.err, "");
@@ -114,8 +114,8 @@ fn repeated_run_skips_the_skeleton_and_board_refuses_a_done_ticket() {
     let outcome = fx.run("T-0002", false);
     assert_eq!(outcome.exit(), Exit::Rejected);
     assert!(outcome.out.contains("\n  T-0002 스켈레톤 이미 있음 — append 건너뜀\n"), "{}", outcome.out);
-    assert!(outcome.out.contains("\n[2/4] board.py complete...\n  cannot complete T-0002: in done/, must be claimed\n"), "{}", outcome.out);
-    assert_eq!(outcome.err, "\n[중단] board.py complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
+    assert!(outcome.out.contains("\n[2/4] pm board complete...\n  cannot complete T-0002: in done/, must be claimed\n"), "{}", outcome.out);
+    assert_eq!(outcome.err, "\n[중단] pm board complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
     assert_eq!(fx.log(), log, "머리 기록을 두 번 붙였다");
 }
 
@@ -129,7 +129,7 @@ fn dry_run_previews_every_step_and_changes_nothing() {
     assert_eq!(fx.state(), before);
     let skeleton = build_log_skeleton("T-0002", "완료 기록 T-0002", 0, 1, TODAY, Some(TASK));
     assert!(outcome.out.contains(&format!("  [dry-run] log/current.md 에 append 할 스켈레톤:\n  {}\n", skeleton.replace('\n', "\n  "))), "{}", outcome.out);
-    assert!(outcome.out.contains("\n  [dry-run] board.py complete T-0002 --tests-pass --cluster-close C-gen --task t1\n"), "{}", outcome.out);
+    assert!(outcome.out.contains("\n  [dry-run] pm board complete T-0002 --tests-pass --cluster-close C-gen --task t1\n"), "{}", outcome.out);
     let root = fx.root().display().to_string();
     let slot = fx.code.display().to_string();
     assert!(outcome.out.contains(&format!("  [dry-run] cwd={root} git add -A -- {LOG_REL} (실제 실행 생략)\n")), "{}", outcome.out);
@@ -176,9 +176,9 @@ fn board_refusal_is_one_indented_block_and_keeps_the_skeleton() {
     fx.commit_board("open");
     let outcome = fx.run("T-0002", false);
     assert_eq!(outcome.exit(), Exit::Rejected);
-    assert!(outcome.out.contains("\n[2/4] board.py complete...\n  cannot complete T-0002: 묶음 멤버의 완료는 종결 파이프라인 안에서만 한다"), "{}", outcome.out);
+    assert!(outcome.out.contains("\n[2/4] pm board complete...\n  cannot complete T-0002: 묶음 멤버의 완료는 종결 파이프라인 안에서만 한다"), "{}", outcome.out);
     assert!(!outcome.out.contains("[3/4]"), "{}", outcome.out);
-    assert_eq!(outcome.err, "\n[중단] board.py complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
+    assert_eq!(outcome.err, "\n[중단] pm board complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
     assert!(fx.log().contains("| [[T-0002]] — 완료 기록 T-0002 (task:t1)"));
     assert!(fx.home.find("T-0002", "claimed").is_some());
 }
@@ -193,7 +193,7 @@ fn domain_notice_waits_for_the_domain_step() {
     fx.commit_board("open");
     let refused = fx.run("T-0002", false);
     assert_eq!(refused.exit(), Exit::Rejected);
-    assert_eq!(refused.err, "\n[중단] board.py complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
+    assert_eq!(refused.err, "\n[중단] pm board complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
     fx.cluster(&["T-0002", "T-0004"], "closing", Some(INTEGRATION), CLUSTER_BRANCH);
     fx.commit_board("closing");
     let done = fx.run("T-0002", false);
@@ -214,7 +214,7 @@ fn corrupt_log_is_an_engine_error_not_an_empty_log() {
     for dry_run in [false, true] {
         let before = state();
         let outcome = fx.run("T-0002", dry_run);
-        assert_eq!(outcome.engine().kind, "UnicodeDecodeError", "dry_run={dry_run}");
+        assert_eq!(outcome.engine().kind, "UTF-8 오류", "dry_run={dry_run}");
         assert!(!outcome.out.contains("스켈레톤 append (T-0002)") && !outcome.out.contains("이미 있음"), "{}", outcome.out);
         assert!(!outcome.out.contains("[2/4]"), "{}", outcome.out);
         assert!(state() == before, "dry_run={dry_run}: 홈이 바뀌었다");
@@ -556,7 +556,7 @@ fn non_text_touches_are_an_engine_error() {
     fx.commit_board("bad touches");
     let before = fx.state();
     let outcome = fx.run("T-0002", false);
-    assert_eq!(outcome.engine().kind, "ValueError");
+    assert_eq!(outcome.engine().kind, "값 오류");
     assert_eq!(outcome.engine().detail, format!("{}: touches 목록에 글이 아닌 값이 있다: int", path.display()));
     assert_eq!(fx.state(), before);
 }
@@ -575,7 +575,7 @@ fn missing_ticket_is_an_engine_error_before_anything() {
     let fx = Fx::separated();
     let before = fx.state();
     let outcome = fx.run("T-0404", false);
-    assert_eq!(outcome.engine().kind, "FileNotFoundError");
+    assert_eq!(outcome.engine().kind, "OS 오류");
     assert_eq!(fx.state(), before);
 }
 
@@ -636,7 +636,7 @@ fn dod_preflight_blocks_before_the_log_skeleton() {
     let block = assert_blocked(&fx, "T-0002", false);
     assert_eq!(
         block,
-        "완료 조건(DoD) 미마감 — T-0002 (1건)\n  ✗ DoD 미체크: '구현' — `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 로 마감하라\n  · 각 항목을 `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 로 마감하라.\n  · board.py complete 의 통과 조건과 **같은 판정**이다 — log/current.md 스켈레톤을 남기기 전에 미리 묻는다.\n"
+        "완료 조건(DoD) 미마감 — T-0002 (1건)\n  ✗ DoD 미체크: '구현' — `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 로 마감하라\n  · 각 항목을 `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 로 마감하라.\n  · pm board complete 의 통과 조건과 **같은 판정**이다 — log/current.md 스켈레톤을 남기기 전에 미리 묻는다.\n"
     );
 }
 
@@ -774,10 +774,10 @@ fn board_complete_engine_error_is_raised_after_its_output() {
     }
     let outcome = fx.run("T-0002", false);
     std::fs::set_permissions(&done, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(outcome.out.contains("\n[2/4] board.py complete...\n"), "{}", outcome.out);
+    assert!(outcome.out.contains("\n[2/4] pm board complete...\n"), "{}", outcome.out);
     assert!(!outcome.out.contains("✓ board:"), "{}", outcome.out);
     assert!(!outcome.engine().kind.is_empty());
-    assert!(!outcome.err.contains("board.py complete 실패"), "{}", outcome.err);
+    assert!(!outcome.err.contains("pm board complete 실패"), "{}", outcome.err);
     assert!(fx.log().contains("| [[T-0002]] —"), "머리 기록은 남는다");
 }
 
@@ -791,7 +791,7 @@ fn slot_without_git_code_tree_is_refused_with_no_git_call() {
     let before = fx.state();
     let error = CodeTree::checked(fx.code.clone()).unwrap_err();
     let pm_core::exit::PmError::Engine(error) = error else { panic!("엔진 오류여야 한다") };
-    assert_eq!(error.kind, "RuntimeError");
+    assert_eq!(error.kind, "실행 오류");
     assert!(error.detail.contains("`.git` 이 없다") && error.detail.contains("'work/code_1'"), "{}", error.detail);
     assert_eq!(fx.state(), before);
     let inner = fx.code.join("sub");
@@ -820,7 +820,7 @@ fn slot_without_git_in_touches_stops_before_any_git_in_that_slot() {
         pm_infra::finish_context::affected_domain_titles(&ctx, "T-0001")
     });
     let error = result.unwrap_err();
-    assert_eq!(error.kind, "RuntimeError");
+    assert_eq!(error.kind, "실행 오류");
     assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
     assert_eq!(git.calls_under(&other), 0, "{:?}", git.calls.borrow());
 }
@@ -1030,7 +1030,7 @@ fn finish_blocks_when_scope_judge_unavailable() {
     let probe = Probe::new(&fx.env, vec![Rule::new(&["check-ignore"], 2)]);
     let before = fx.state();
     let outcome = fx.run_with(&probe, "T-0001", false, &|| false);
-    assert_eq!(outcome.engine().kind, "CalledProcessError");
+    assert_eq!(outcome.engine().kind, "명령 실패");
     assert_eq!(fx.state(), before);
 }
 

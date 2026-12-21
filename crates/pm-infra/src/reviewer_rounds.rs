@@ -216,7 +216,7 @@ pub fn resolve_review(ctx: &Ctx, args: &AdditionalReviewArgs, interrupt: Option<
         let residual_label = review_ticket_residual_label(&entry);
         let previous = review_ticket_resolution(&entry).is_some();
         let binding = review_ticket_round_binding(&entry);
-        let rounds = i128::try_from(binding.rounds).map_err(|_| EngineError::new("OverflowError", "라운드 산출 수가 너무 크다"))?;
+        let rounds = i128::try_from(binding.rounds).map_err(|_| EngineError::new("범위 초과", "라운드 산출 수가 너무 크다"))?;
         let declared = JValue::Obj(vec![
             ("kind".into(), JValue::Str(RESOLUTION_PM_VERIFIED.into())),
             ("ts".into(), JValue::Str(now_utc(ctx.clock))),

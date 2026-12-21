@@ -126,7 +126,7 @@ pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
         force_handoff: args.force_handoff,
         auto_trigger: args.auto_trigger,
     };
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     run_handoff(ctx, &request, &|| guard.interrupted())
 }
 

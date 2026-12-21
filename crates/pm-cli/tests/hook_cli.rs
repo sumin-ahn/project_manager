@@ -294,9 +294,9 @@ fn claude_guards_refuse_unreadable_inputs_with_exit_2() {
         }
         assert_no_verdict(&hk.run_in(&hk.root, &hk.root, &["hook", "claude", guard], None, &[]), guard);
     }
-    assert_eq!(hk.claude("git-check", b"").stderr, no_verdict_line("git-check", "JSONDecodeError: Expecting value: line 1 column 1 (char 0)"));
-    assert_eq!(hk.claude("git-check", b"[]").stderr, no_verdict_line("git-check", "TypeError: 훅 입력이 JSON 객체가 아님"));
-    assert_eq!(hk.claude("delegate-channel", b"[]").stderr, no_verdict_line("delegate-channel", "TypeError: hook input JSON must be an object"));
+    assert_eq!(hk.claude("git-check", b"").stderr, no_verdict_line("git-check", "JSON 오류: Expecting value: line 1 column 1 (char 0)"));
+    assert_eq!(hk.claude("git-check", b"[]").stderr, no_verdict_line("git-check", "형식 오류: 훅 입력이 JSON 객체가 아님"));
+    assert_eq!(hk.claude("delegate-channel", b"[]").stderr, no_verdict_line("delegate-channel", "형식 오류: hook input JSON must be an object"));
     // 판정 실패 뒤 고친 입력은 판정을 받는다.
     let fixed = hk.claude("git-check", &bash(&hk.home(), "git status"));
     assert_eq!((fixed.code, fixed.stdout.as_slice(), fixed.stderr.as_str()), (0, &b""[..], ""));

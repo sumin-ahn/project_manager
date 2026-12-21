@@ -36,8 +36,8 @@ const SUBAGENT_TYPE_KEY: &str = "subagent_type";
 const CWD_KEY: &str = "cwd";
 const VERDICT_ALLOW: &str = "allow";
 const VERDICT_DENY: &str = "deny";
-const VALUE_ERROR: &str = "ValueError";
-const TYPE_ERROR: &str = "TypeError";
+const VALUE_ERROR: &str = "값 오류";
+const TYPE_ERROR: &str = "형식 오류";
 /// 짝 없는 대리 코드가 든 입력의 오류 종류(R2-12 관측 줄 읽기와 같은 꼴, 다른 동작 D3).
 const HOOK_INPUT_KIND: &str = "훅 입력";
 
@@ -82,11 +82,11 @@ impl AgentDecision {
 /// 훅 표준 입력 바이트 전체를 JSON 객체로 읽는다. UTF-8 아님은 `UnicodeDecodeError`, JSON 아님은 `JSONDecodeError`(Python 글),
 /// 겹침 상한 초과는 `RecursionError`, 짝 없는 대리 코드는 `훅 입력`, 객체가 아니면 `TypeError`.
 pub fn read_hook_object(input: &[u8]) -> Result<JValue, EngineError> {
-    let text = std::str::from_utf8(input).map_err(|error| EngineError::new("UnicodeDecodeError", utf8_error_message(input, &error)))?;
+    let text = std::str::from_utf8(input).map_err(|error| EngineError::new("UTF-8 오류", utf8_error_message(input, &error)))?;
     let value = loads(text).map_err(|error| {
         let kind = match error.kind {
-            JsonErrorKind::Invalid => "JSONDecodeError",
-            JsonErrorKind::TooDeep => "RecursionError",
+            JsonErrorKind::Invalid => "JSON 오류",
+            JsonErrorKind::TooDeep => "깊이 초과",
             JsonErrorKind::LoneSurrogate => HOOK_INPUT_KIND,
         };
         EngineError::new(kind, error.message)
@@ -149,7 +149,7 @@ pub fn claude_delegate_hook(home: &Home, payload: &JValue, env: &Env) -> Result<
     let tool_input = match payload.get(TOOL_INPUT_KEY) {
         Some(input @ JValue::Obj(_)) => input,
         other => {
-            let type_name = other.map_or("NoneType", python_type_name);
+            let type_name = other.map_or("null", python_type_name);
             return Err(EngineError::new(TYPE_ERROR, format!("Claude PreToolUse 훅 입력 tool_input 이 JSON 객체가 아니다: {type_name}")));
         }
     };
@@ -405,14 +405,14 @@ mod tests {
         let hook = || claude_delegate_hook(&test.home, &claude_payload("architect", "Agent", CWD), &no_env());
         std::fs::remove_file(&card).unwrap();
         let missing = hook().unwrap_err();
-        assert_eq!(missing.kind, "FileNotFoundError");
-        assert_eq!(missing.detail, "에이전트 카드 .claude/agents/architect.md 가 없다 — pm-config init 으로 이 PC 의 local.conf 값으로 그린다");
+        assert_eq!(missing.kind, "OS 오류");
+        assert_eq!(missing.detail, "에이전트 카드 .claude/agents/architect.md 가 없다 — pm config init 으로 이 PC 의 local.conf 값으로 그린다");
         std::fs::create_dir(&card).unwrap();
         let folder = hook().unwrap_err();
-        assert!(cfg!(windows) || folder.kind == "ValueError", "{folder:?}");
+        assert!(cfg!(windows) || folder.kind == "값 오류", "{folder:?}");
         std::fs::remove_dir(&card).unwrap();
         std::fs::write(&card, b"---\nmodel: \xff\n---\n").unwrap();
-        assert_eq!(hook().unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(hook().unwrap_err().kind, "UTF-8 오류");
         std::fs::write(&card, "---\nmodel: 'x\n---\n").unwrap();
         assert!(hook().is_err());
     }
@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(claude_delegate_hook(&test.home, &claude_payload("general-purpose", "Agent", CWD), &no_env()).unwrap(), None);
         let number = loads(r#"{"tool_name":"Agent","tool_input":{"subagent_type":5}}"#).unwrap();
         assert_eq!(claude_delegate_hook(&test.home, &number, &no_env()).unwrap(), None);
-        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap_err().kind, "UTF-8 오류");
         let general = decide_agent_input(&test.home, "general", "opencode", None, None, &no_env()).unwrap();
         assert_eq!(dumps(&general.to_json(), JsonLayout::Compact), r#"{"verdict":"allow","reason":"[delegate-channel/record] 프레임워크 역할이 아닌 에이전트(opencode/general) — 판정 대상 아님","harness":"","model":""}"#);
         let default = codex_pretooluse(&test.home, &spawn("v2", Some("default"), Some(CWD)), &no_env(), &CLOCK).unwrap();
@@ -456,12 +456,12 @@ mod tests {
     #[test]
     fn claude_tool_input_must_be_an_object() {
         let test = test_home(&[], None);
-        for (input, type_name) in [("", "NoneType"), (r#","tool_input":"developer""#, "str"), (r#","tool_input":1"#, "int"),
-            (r#","tool_input":1.5"#, "float"), (r#","tool_input":true"#, "bool"), (r#","tool_input":[]"#, "list"), (r#","tool_input":null"#, "NoneType")]
+        for (input, type_name) in [("", "null"), (r#","tool_input":"developer""#, "str"), (r#","tool_input":1"#, "int"),
+            (r#","tool_input":1.5"#, "float"), (r#","tool_input":true"#, "bool"), (r#","tool_input":[]"#, "list"), (r#","tool_input":null"#, "null")]
         {
             let payload = loads(&format!(r#"{{"tool_name":"Agent"{input}}}"#)).unwrap();
             let error = claude_delegate_hook(&test.home, &payload, &no_env()).unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail), ("TypeError", format!("Claude PreToolUse 훅 입력 tool_input 이 JSON 객체가 아니다: {type_name}")));
+            assert_eq!((error.kind.as_str(), error.detail), ("형식 오류", format!("Claude PreToolUse 훅 입력 tool_input 이 JSON 객체가 아니다: {type_name}")));
         }
     }
 
@@ -471,10 +471,9 @@ mod tests {
     fn claude_deny_bytes_and_cwd() {
         let test = test_home(&owned(&mapping("researcher", "opencode", "qwen3-coder")), None);
         let result = claude_delegate_hook(&test.home, &claude_payload("researcher", "Agent", CWD), &no_env()).unwrap().unwrap();
-        let python = crate::delegate_channel::prescribed_interpreter();
         let reason = format!(
             "[delegate-channel/deny] conf 는 opencode/qwen3-coder — /pm-dev-delegate 스킬로 위임하라 (실행형 해결 방법: 1) 프롬프트를 파일로 저장한 뒤(경로: \
-             `.project_manager/.local/delegate/manual-researcher-normal-prompt.md`) 2) backbone `{python} .project_manager/tools/pm_delegate.py --role researcher \
+             `.project_manager/.local/delegate/manual-researcher-normal-prompt.md`) 2) backbone `pm delegate --role researcher \
              --prompt-file .project_manager/.local/delegate/manual-researcher-normal-prompt.md --cwd {CWD} --ticket <T-NNNN>`)"
         );
         assert_eq!(
@@ -500,7 +499,7 @@ mod tests {
         conf.extend(mapping("developer", "codex", "gpt"));
         let test = test_home(&owned(&conf), None);
         let review = claude_delegate_hook(&test.home, &claude_payload("code-reviewer", "Agent", CWD), &no_env()).unwrap().unwrap();
-        assert!(deny_reason(&review).contains(&format!(".project_manager/tools/pm_delegate.py --role code-reviewer --cluster C-<ticket-group> --cwd {CWD}`")));
+        assert!(deny_reason(&review).contains(&format!("`pm delegate --role code-reviewer --cluster C-<ticket-group> --cwd {CWD}`")));
         assert!(!deny_reason(&review).contains("--prompt-file") && !deny_reason(&review).contains("--ticket"));
         let developer = claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap().unwrap();
         assert!(deny_reason(&developer).contains("--ticket <T-NNNN>") && !deny_reason(&developer).contains("--cluster"));
@@ -566,7 +565,7 @@ mod tests {
             let test = test_home(&owned(&conf), None);
             for (cwd, shown) in [(None, "None".to_string()), (Some("rel/x"), "'rel/x'".into()), (Some("   "), "'   '".into()), (Some(foreign), py_repr_str(foreign))] {
                 let error = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), cwd), &no_env(), &CLOCK).unwrap_err();
-                assert_eq!((error.kind.as_str(), error.detail), ("ValueError", format!("Codex PreToolUse 훅 입력 cwd 가 절대경로가 아니다: {shown}")));
+                assert_eq!((error.kind.as_str(), error.detail), ("값 오류", format!("Codex PreToolUse 훅 입력 cwd 가 절대경로가 아니다: {shown}")));
             }
             let mut number = spawn("v2", Some("developer"), None);
             if let JValue::Obj(fields) = &mut number {
@@ -665,7 +664,7 @@ mod tests {
         assert_eq!(gemini.detail, "위임 채널 판정 입력의 하네스를 알 수 없다: 'gemini'");
         let tier = decide_agent_input(&test.home, "researcher", "opencode", Some("hard"), None, &no_env()).unwrap_err();
         assert_eq!(tier.detail, "에이전트 'researcher' 의 티어가 아니다: 'hard'");
-        assert_eq!(decide_agent_input(&test.home, "developer", "opencode", None, None, &no_env()).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(decide_agent_input(&test.home, "developer", "opencode", None, None, &no_env()).unwrap_err().kind, "UTF-8 오류");
     }
 
     /// 훅 입력 읽기의 다섯 오류: UTF-8 아님, JSON 아님(Python 글), 빈 입력, 겹침 상한 초과, 짝 없는 대리 코드, 객체 아님.
@@ -675,13 +674,13 @@ mod tests {
             let error = read_hook_object(input).unwrap_err();
             (error.kind, error.detail)
         };
-        assert_eq!(error(b"{\"tool_name\":\"Agent\xff\"}").0, "UnicodeDecodeError");
-        assert_eq!(error(b"{x"), ("JSONDecodeError".into(), "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".into()));
-        assert_eq!(error(b""), ("JSONDecodeError".into(), "Expecting value: line 1 column 1 (char 0)".into()));
+        assert_eq!(error(b"{\"tool_name\":\"Agent\xff\"}").0, "UTF-8 오류");
+        assert_eq!(error(b"{x"), ("JSON 오류".into(), "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".into()));
+        assert_eq!(error(b""), ("JSON 오류".into(), "Expecting value: line 1 column 1 (char 0)".into()));
         let deep = format!("{{\"x\":{}{}}}", "[".repeat(200), "]".repeat(200));
-        assert_eq!(error(deep.as_bytes()).0, "RecursionError");
+        assert_eq!(error(deep.as_bytes()).0, "깊이 초과");
         assert_eq!(error(br#"{"subagent_type":"\ud800"}"#).0, "훅 입력");
-        assert_eq!(error(b"[]"), ("TypeError".into(), "hook input JSON must be an object".into()));
+        assert_eq!(error(b"[]"), ("형식 오류".into(), "hook input JSON must be an object".into()));
         assert!(read_hook_object(br#"{"a":1}"#).is_ok());
     }
 }

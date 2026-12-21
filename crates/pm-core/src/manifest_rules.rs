@@ -12,8 +12,6 @@ use std::fmt;
 pub const RENDER_TAG: &str = "@render";
 pub const TARGET_OWNED_TAG: &str = "@target-owned";
 pub const SOURCE_TAG_PREFIX: &str = "@source=";
-/// 엔진 구현 패키지 폴더 행(`read_manifest` 가 맨 앞으로 옮긴다).
-pub const ENGINE_PACKAGE_REL: &str = ".project_manager/tools/pm_engine";
 /// board 가 분리된 대상에서 옮기는 티켓 본문 템플릿 자리(`_TEMPLATE_REL` → `_BOARD_TEMPLATE_REL`).
 pub const TEMPLATE_REL: &str = ".project_manager/wiki/tickets/_template.md";
 pub const BOARD_TEMPLATE_REL: &str = ".project_manager/board/tickets/_template.md";
@@ -65,11 +63,9 @@ pub fn parse_manifest_line(line: &str) -> Option<ManifestEntry> {
     Some(ManifestEntry { path: parts.join(" "), render, target_owned, source_rel })
 }
 
-/// `read_manifest` 의 해석 — 줄마다 `parse_manifest_line`, 엔진 패키지 행을 맨 앞으로(그 밖은 글 차례, 안정 정렬).
+/// `read_manifest` 의 해석 — 줄마다 `parse_manifest_line`, 행은 파일 차례.
 pub fn parse_manifest_text(text: &str) -> Vec<ManifestEntry> {
-    let mut entries: Vec<ManifestEntry> = py_splitlines(text, false).into_iter().filter_map(parse_manifest_line).collect();
-    entries.sort_by_key(|entry| entry.path != ENGINE_PACKAGE_REL);
-    entries
+    py_splitlines(text, false).into_iter().filter_map(parse_manifest_line).collect()
 }
 
 /// `_manifest_entry_line(entry)` — 경로와 표지(`@render`, `@target-owned`, `@source=…` 차례)를 공백 넷으로 잇는다.
@@ -107,7 +103,7 @@ pub enum MergeManifestError {
 }
 
 impl MergeManifestError {
-    pub const TYPE_NAME: &'static str = "ValueError";
+    pub const TYPE_NAME: &'static str = "값 오류";
 }
 
 impl fmt::Display for MergeManifestError {
@@ -318,7 +314,7 @@ pub fn empty_shipping_inventory_text(checkout: &str, subtree: &str, filesystem_f
     } else {
         "checkout 루트가 올바른지와 git index에 이 경로가 등재됐는지 확인하라"
     };
-    format!("pm-update 출하 인벤토리가 0건임 (checkout={checkout}, subtree={}); {diagnosis}", py_repr_str(subtree))
+    format!("pm update 출하 인벤토리가 0건임 (checkout={checkout}, subtree={}); {diagnosis}", py_repr_str(subtree))
 }
 
 #[cfg(test)]

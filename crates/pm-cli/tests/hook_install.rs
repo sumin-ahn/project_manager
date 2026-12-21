@@ -78,7 +78,7 @@ fn status_line_follows_the_five_hook_states() {
     assert_eq!(
         status_tail(&home),
         format!(
-            "  훅: {shown} → ⚠ 훅 파일이 지금 pm 이 쓸 내용과 다르다\n    → 일치시키려면:  pm-config repo add code   (또는 `/pm-bootstrap` 이 세션 시작에 \
+            "  훅: {shown} → ⚠ 훅 파일이 지금 pm 이 쓸 내용과 다르다\n    → 일치시키려면:  pm config repo add code   (또는 `/pm-bootstrap` 이 세션 시작에 \
              자동으로 일치시킴)\n"
         )
     );
@@ -89,7 +89,7 @@ fn status_line_follows_the_five_hook_states() {
         status_tail(&home),
         format!(
             "  훅: {shown} → ⚠ 훅 미등록, bare `core.hooksPath` 가 이 폴더를 가리키지 않아 pre-push·pre-commit 훅이 실행되지 않는다(보호 꺼짐)\n    → \
-             다시 등록:  pm-config repo add code   (멱등·hooksPath 재설정)\n"
+             다시 등록:  pm config repo add code   (멱등·hooksPath 재설정)\n"
         )
     );
     std::fs::rename(&bare, home.tmp.0.join("moved.git")).unwrap();
@@ -97,7 +97,7 @@ fn status_line_follows_the_five_hook_states() {
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(
         status_tail(&home),
-        format!("  훅: {shown} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다\n    → 설치:  pm-config repo add code  (멱등·bare 존재 전제)\n")
+        format!("  훅: {shown} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다\n    → 설치:  pm config repo add code  (멱등·bare 존재 전제)\n")
     );
 }
 

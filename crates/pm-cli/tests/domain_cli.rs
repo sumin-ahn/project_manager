@@ -1,6 +1,6 @@
 //! `pm domain` 명령 시험(R5-02 설계 8장·10장 다른 동작 16~20·25).
 //!
-//! Python `test_domain.py` 의 CLI 시험과 `test_domain_coverage.py` 835 다. Python 은 함수 바꿔 끼우기(`page_stale`·`_touches_from_ticket`
+//! Python `test_domain.py` 의 CLI 시험이다(`test_domain_coverage.py` 의 coverage 몫은 명령과 함께 지웠다). Python 은 함수 바꿔 끼우기(`page_stale`·`_touches_from_ticket`
 //! 등)로 상황을 만들었고 여기서는 실제 홈(git 저장소·티켓 파일·대여 기록·`local.conf`)으로 만든다. 낡음은 `updated` 를 커밋 날짜보다
 //! 앞(2020-01-01)이나 뒤(2999-01-01)로 두어 정한다.
 
@@ -154,7 +154,7 @@ fn affected_ticket_no_touches_prints_none() {
 fn affected_missing_ticket_is_engine_error() {
     let h = LHome::new("dom-aff-miss");
     let run = h.run(&["domain", "affected", "--ticket", "T-0999"]);
-    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[엔진 오류] FileNotFoundError: ticket not found: T-0999\n"));
+    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[엔진 오류] OS 오류: ticket not found: T-0999\n"));
 }
 
 /// `test_affected_requires_ticket_or_touches`·`test_capture_requires_tickets_or_touches`·`test_capture_draft_requires_title`·
@@ -550,41 +550,16 @@ fn capture_draft_trailing_newline_slug_is_rejected() {
     assert_eq!(h.tree(), before);
 }
 
-// ── coverage·lint ──
-
-/// `test_coverage_command_output_is_machine_derived`.
-#[test]
-fn coverage_command_output_is_machine_derived() {
-    let h = LHome::new("dom-cov");
-    h.write(".project_manager/tools/alpha.py", "# tool\n");
-    h.write(".project_manager/tools/beta.py", "# tool\n");
-    h.write(".project_manager/engine.manifest", ".project_manager/tools/alpha.py\n.project_manager/tools/beta.py\n");
-    h.write(&format!("{DOMAIN}/engine.md"), "---\ntitle: 엔진\ntype: concept\ncovers:\n  - .project_manager/tools/alpha.py\n---\n# 엔진\n");
-    common::git(&h.tmp, &h.root, &["init", "-q"]);
-    common::git(&h.tmp, &h.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    common::git(&h.tmp, &h.root, &["add", "-f", "-A"]);
-    assert_eq!(
-        h.ok(&["domain", "coverage"]).out,
-        "domain coverage (denominator: engine.manifest shipped Python tools)\n  claim: none (이 트리는 coverage 미주장; 아래 집계는 진단 전용)\n  tools: 2\n  covered: 1\n  exempt: 0\n  gaps: 1\n  status: incomplete\n  coverage gaps:\n    .project_manager/tools/beta.py\n"
-    );
-}
-
-/// 측정 D23 꼴의 건너뜀 글(늘 rc 0).
-#[test]
-fn coverage_skipped_prints_reason() {
-    let h = LHome::new("dom-cov-skip");
-    let run = h.ok(&["domain", "coverage"]);
-    assert!(run.out.starts_with("domain coverage: skipped — "), "{run:?}");
-}
+// ── lint ──
 
 /// `test_lint_clean_prints_ok`·`test_lint_orphan_inlink_by_title_counts`·`test_lint_empty_domain_is_clean`.
 #[test]
 fn lint_clean_prints_ok() {
     let h = LHome::new("dom-lint-ok");
-    assert_eq!(h.ok(&["domain", "lint"]).out, "✓ domain freshness 양호 (coverage 포함·미주장 시 검사 제외)\n");
+    assert_eq!(h.ok(&["domain", "lint"]).out, "✓ domain freshness 양호\n");
     page(&h, "alpha.md", "title: 알파\ntype: concept", "\n[[베타]] 를 title 로 가리킨다.\n");
     page(&h, "beta.md", "title: 베타\ntype: concept", "\n[[alpha]] 로 돌아간다.\n");
-    assert_eq!(h.ok(&["domain", "lint"]).out, "✓ domain freshness 양호 (coverage 포함·미주장 시 검사 제외)\n");
+    assert_eq!(h.ok(&["domain", "lint"]).out, "✓ domain freshness 양호\n");
 }
 
 fn lint_out(h: &LHome) -> String {
@@ -612,7 +587,7 @@ fn lint_detects_orphan() {
 fn lint_single_page_skips_orphan() {
     let h = LHome::new("dom-single");
     page(&h, "solo.md", "title: 솔로\ntype: concept", "\n혼자 있는 첫 페이지.\n");
-    assert_eq!(lint_out(&h), "✓ domain freshness 양호 (coverage 포함·미주장 시 검사 제외)\n");
+    assert_eq!(lint_out(&h), "✓ domain freshness 양호\n");
     page(&h, "second.md", "title: 둘째\ntype: concept", "\n나도 혼자.\n");
     assert!(lint_out(&h).contains("orphan"));
 }
@@ -674,7 +649,7 @@ fn non_git_home_with_covers_is_engine_error() {
 fn broken_page_is_engine_error_for_every_subcommand() {
     let h = LHome::new("dom-broken");
     h.write(&format!("{DOMAIN}/broken.md"), "---\ntitle: x\n본문(닫힘 없음)\n");
-    for args in [&["domain", "list"][..], &["domain", "affected", "--touches", "a"], &["domain", "capture", "--touches", "a"], &["domain", "lint"], &["domain", "coverage"]] {
+    for args in [&["domain", "list"][..], &["domain", "affected", "--touches", "a"], &["domain", "capture", "--touches", "a"], &["domain", "lint"]] {
         let run = h.run(args);
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{args:?}");
         assert!(run.err.starts_with("[엔진 오류] DomainPageEnumerationError: "), "{args:?} {}", run.err);

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 /// 릴리즈 라이브 시험 명령의 설정 키(실행 홈 local.conf).
 pub const LIVE_TEST_COMMAND_KEY: &str = "qa.live.cmd";
 /// 명령을 정하지 않았을 때의 글.
-pub const LIVE_TEST_COMMAND_UNSET: &str = "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `qa.live.cmd`). 실행·기록하지 않는다. 정하는 명령: `pm-config apply --set \"qa.live.cmd=<명령>\"`.";
+pub const LIVE_TEST_COMMAND_UNSET: &str = "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `qa.live.cmd`). 실행·기록하지 않는다. 정하는 명령: `pm config apply --set \"qa.live.cmd=<명령>\"`.";
 /// 남은 must-fix 로 거절한 fail 기록의 사유.
 pub const LIVE_TEST_MUST_FIX_REASON: &str = "unresolved-must-fix";
 /// 보호 훅이 셸만으로 읽는 남은 must-fix 표시(한 줄 `clear` 또는 `blocked`).
@@ -41,7 +41,7 @@ const CORE_RECORD_NAME: &str = "regression.json";
 /// `_MUST_FIX_BLOCK_GUIDANCE` — 건수, 사유 줄, 해결 명령, 라운드 기록 경로.
 pub fn must_fix_block_guidance(problems: &[String], record_path: &Path) -> String {
     format!(
-        "live-test: fail — 미해소로 남은 must-fix {}건 (릴리즈 차단 · 우회 플래그 없음).\n{}\n  해결 방법 — 현재 티켓 fix의 기계 확인 증거로 리뷰 집계 티켓마다 처분을 선언하세요:\n    python3 .project_manager/tools/additional_reviewer.py --resolve-review <T-NNNN> --pm-verified\n  라운드 기록: {}",
+        "live-test: fail — 미해소로 남은 must-fix {}건 (릴리즈 차단 · 우회 플래그 없음).\n{}\n  해결 방법 — 현재 티켓 fix의 기계 확인 증거로 리뷰 집계 티켓마다 처분을 선언하세요:\n    pm additional-reviewer --resolve-review <T-NNNN> --pm-verified\n  라운드 기록: {}",
         problems.len(),
         problems.join("\n"),
         display(record_path)
@@ -182,7 +182,7 @@ pub fn release_core_problem(ctx: &Ctx, core: &Fields, target_repo: &str, head: &
         Err(TreeVerificationError::Target(error)) => return Ok(Some(format!("core 검증 값 해소 실패: {error}"))),
         Err(TreeVerificationError::Notation(error)) => return Ok(Some(format!("core 검증 값 해소 실패: {error}"))),
         Err(TreeVerificationError::Pm(PmError::Engine(error))) => return Err(error),
-        Err(TreeVerificationError::Pm(PmError::Reject(text))) => return Err(EngineError::new("RuntimeError", text)),
+        Err(TreeVerificationError::Pm(PmError::Reject(text))) => return Err(EngineError::new("실행 오류", text)),
     };
     let Some(command) = applied_command(judged.resolved.as_ref()) else { return Ok(Some("core command evidence missing".into())) };
     core_record_problem(ctx, core, target_repo, head, command)

@@ -184,7 +184,7 @@ fn boundary_without_uuid_reports_the_python_text() {
     let scratch = Scratch::new();
     let path = scratch.write("t.jsonl", "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n");
     let error = claude_transcript_reading(&path).unwrap_err();
-    assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "compact 경계 항목에 uuid 가 없음(timestamp=None)"));
+    assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "compact 경계 항목에 uuid 가 없음(timestamp=None)"));
     let stamped = scratch.write("s.jsonl", "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"\",\"timestamp\":\"2026\"}\n");
     assert_eq!(claude_transcript_reading(&stamped).unwrap_err().detail, "compact 경계 항목에 uuid 가 없음(timestamp='2026')");
 }
@@ -245,7 +245,7 @@ fn transcript_reading_touches_only_the_tail() {
     let inside = fill(FILE_BYTES - half - bad.len()) + &bad + &fill(half - last.len()) + &last;
     let path = scratch.write("inside.jsonl", &inside);
     let error = claude_transcript_reading(&path).expect_err("범위 안의 uuid 없는 경계는 오류");
-    assert_eq!(error.kind, "ValueError");
+    assert_eq!(error.kind, "값 오류");
 }
 
 #[test]

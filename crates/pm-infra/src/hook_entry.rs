@@ -40,12 +40,8 @@ use std::sync::LazyLock;
 static GRANT_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("git[ \t]+허용[ \t]*:").expect("상수 정규식"));
 /// 거절(`PmError::Reject`)을 실패 글에 넣을 때의 종류.
 pub const REJECT_KIND: &str = "거절";
-/// Python `OSError`·`UnicodeError` 의 하위 종류 이름 — 보이는 경고로 남기는 실패 갈래.
-const OS_OR_UNICODE_KINDS: [&str; 18] = [
-    "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError", "NotADirectoryError", "InterruptedError",
-    "BlockingIOError", "BrokenPipeError", "ConnectionResetError", "ConnectionAbortedError", "ConnectionRefusedError", "TimeoutError",
-    "ProcessLookupError", "ChildProcessError", "UnicodeError", "UnicodeDecodeError", "UnicodeEncodeError",
-];
+/// OS 오류·UTF-8 오류 종류 — 보이는 경고로 남기는 실패 갈래.
+const OS_OR_UNICODE_KINDS: [&str; 2] = ["OS 오류", "UTF-8 오류"];
 /// 훅 입력이 객체가 아닐 때(Python 어댑터 `TypeError` 글).
 const NOT_OBJECT: &str = "훅 입력이 JSON 객체가 아님";
 /// 짝 없는 대리 코드가 든 입력의 오류 종류(R7-03 과 같다).
@@ -74,8 +70,8 @@ fn is_os_or_unicode(error: &PmError) -> bool {
 
 fn json_error(error: pm_pycompat::pyjson::JsonError) -> EngineError {
     let kind = match error.kind {
-        JsonErrorKind::Invalid => "JSONDecodeError",
-        JsonErrorKind::TooDeep => "RecursionError",
+        JsonErrorKind::Invalid => "JSON 오류",
+        JsonErrorKind::TooDeep => "깊이 초과",
         JsonErrorKind::LoneSurrogate => HOOK_INPUT_KIND,
     };
     EngineError::new(kind, error.message)
@@ -83,10 +79,10 @@ fn json_error(error: pm_pycompat::pyjson::JsonError) -> EngineError {
 
 /// Claude 훅 표준 입력을 JSON 객체로 읽는다(UTF-8 아님 `UnicodeDecodeError`, JSON 아님 `JSONDecodeError`, 객체 아님 `TypeError`).
 pub fn read_claude_payload(raw: &[u8]) -> Result<JValue, EngineError> {
-    let text = std::str::from_utf8(raw).map_err(|error| EngineError::new("UnicodeDecodeError", utf8_error_message(raw, &error)))?;
+    let text = std::str::from_utf8(raw).map_err(|error| EngineError::new("UTF-8 오류", utf8_error_message(raw, &error)))?;
     match loads(text).map_err(json_error)? {
         value @ JValue::Obj(_) => Ok(value),
-        _ => Err(EngineError::new("TypeError", NOT_OBJECT)),
+        _ => Err(EngineError::new("형식 오류", NOT_OBJECT)),
     }
 }
 
@@ -96,7 +92,7 @@ pub fn parse_hook_payload(raw: &[u8]) -> Result<JValue, String> {
         return Err("빈 stdin(payload 없음)".into());
     }
     let parsed = std::str::from_utf8(raw)
-        .map_err(|error| EngineError::new("UnicodeDecodeError", utf8_error_message(raw, &error)))
+        .map_err(|error| EngineError::new("UTF-8 오류", utf8_error_message(raw, &error)))
         .and_then(|text| loads(text).map_err(json_error));
     match parsed {
         Err(error) => {
@@ -187,7 +183,7 @@ pub struct ClaudeCtxOutcome {
 }
 
 fn token_count(tokens: i128) -> Result<u64, EngineError> {
-    u64::try_from(tokens).map_err(|_| EngineError::new("ValueError", format!("토큰 수를 다룰 수 없다: {tokens}")))
+    u64::try_from(tokens).map_err(|_| EngineError::new("값 오류", format!("토큰 수를 다룰 수 없다: {tokens}")))
 }
 
 /// `pm hook claude ctx` — 주 스레드의 PreToolUse·UserPromptSubmit 만 판정한다. 압축 경계 처리, 구간 안내, 원칙 recall 을 합친다(모두 막지 않음).
@@ -639,9 +635,9 @@ mod tests {
     #[test]
     fn codex_payload_reasons_follow_python_parse_hook_payload() {
         assert_eq!(parse_hook_payload(b" \n").unwrap_err(), "빈 stdin(payload 없음)");
-        assert_eq!(parse_hook_payload(b"{").unwrap_err(), "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)");
+        assert_eq!(parse_hook_payload(b"{").unwrap_err(), "JSON 오류: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)");
         assert_eq!(parse_hook_payload(b"[]").unwrap_err(), "payload 가 JSON 객체가 아님(list)");
-        assert_eq!(parse_hook_payload(b"\xff").unwrap_err(), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte");
+        assert_eq!(parse_hook_payload(b"\xff").unwrap_err(), "UTF-8 오류: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte");
         assert!(parse_hook_payload(b"{\"a\": 1}").is_ok());
     }
 
@@ -657,5 +653,18 @@ mod tests {
         assert_eq!(read_wire_object(with("true").as_bytes(), &HOOK_CONTEXT_KEYS).unwrap_err(), "지원하지 않는 version: True");
         assert_eq!(read_wire_object(with("2").as_bytes(), &HOOK_CONTEXT_KEYS).unwrap_err(), "지원하지 않는 version: 2");
         assert!(read_wire_object(with("1.0").as_bytes(), &HOOK_CONTEXT_KEYS).is_ok());
+    }
+
+    /// 만드는 쪽(파일 함수의 OS·UTF-8 실패)의 분류 이름이 보이는 경고 갈래로 간다. 다른 분류와 거절은 그 갈래가 아니다.
+    #[test]
+    fn os_and_utf8_kinds_take_the_visible_warning_branch() {
+        let missing = std::env::temp_dir().join(format!("pm-hook-entry-missing-{}", std::process::id())).join("x");
+        let os = PmError::Engine(crate::fs::read_text(&missing).unwrap_err().into());
+        let utf8 = PmError::Engine(crate::fs::FsError::Decode("x".into()).into());
+        assert!(matches!(&os, PmError::Engine(error) if error.kind == "OS 오류"), "{os:?}");
+        assert!(matches!(&utf8, PmError::Engine(error) if error.kind == "UTF-8 오류"), "{utf8:?}");
+        assert!(is_os_or_unicode(&os) && is_os_or_unicode(&utf8));
+        assert!(!is_os_or_unicode(&PmError::Engine(EngineError::new("값 오류", "x"))));
+        assert!(!is_os_or_unicode(&PmError::Reject("x".into())));
     }
 }

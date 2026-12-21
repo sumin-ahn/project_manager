@@ -205,14 +205,14 @@ fn wip_probe_targets(home: &Home, task: &str) -> Result<(Vec<WipTarget>, usize),
             continue;
         }
         if !exists(&path.join(SLOT_GIT_MARKER))? {
-            return Err(EngineError::new("RuntimeError", slot_without_git_detail(&label, &path)));
+            return Err(EngineError::new("실행 오류", slot_without_git_detail(&label, &path)));
         }
         targets.push(WipTarget::Probe(label, path));
     }
     if pm_home_distinct {
         if !exists(&pm_home.join(SLOT_GIT_MARKER))? {
             return Err(EngineError::new(
-                "RuntimeError",
+                "실행 오류",
                 format!(
                     "PM 홈 {} 에 `.git` 이 없다 — git 작업 폴더가 아니라 작업 중 변경을 조회하지 않는다(위 폴더의 저장소를 PM 홈으로 읽게 된다).",
                     display(&pm_home)
@@ -246,7 +246,7 @@ fn probe(ctx: &Ctx, path: &Path, timeout: f64) -> Result<Option<(usize, usize, u
     match ctx.git.run(path, &WIP_PROBE_ARGS, &[], Some(Duration::from_secs_f64(timeout))) {
         Ok(output) if output.code == 0 => Ok(Some(status_counts(&output.stdout))),
         Ok(output) => Err(EngineError::new(
-            "RuntimeError",
+            "실행 오류",
             format!(
                 "작업 중 변경 조회 실패: git -C {} {} (종료 코드 {}): {}",
                 display(path),
@@ -562,7 +562,7 @@ mod tests {
         let result = ticket_counts(&home.home);
         std::fs::set_permissions(&done, std::fs::Permissions::from_mode(0o755)).unwrap();
         if !readable {
-            assert_eq!(result.unwrap_err().kind, "PermissionError");
+            assert_eq!(result.unwrap_err().kind, "OS 오류");
         }
         std::fs::remove_dir_all(tickets_dir(&home.home).join("blocked")).unwrap();
         std::fs::write(tickets_dir(&home.home).join("blocked"), "x").unwrap();
@@ -815,7 +815,7 @@ mod tests {
             Err(PmError::Engine(error)) => error,
             other => panic!("{other:?}"),
         };
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.starts_with("슬롯 'work/product_1' 의 폴더 "), "{error:?}");
         assert!(git.argvs().is_empty());
     }

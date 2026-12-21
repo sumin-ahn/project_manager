@@ -126,7 +126,7 @@ fn checked_repo(repo: &str) -> Result<&str, PmError> {
     if validate_repo_name(repo) {
         return Ok(repo);
     }
-    Err(EngineError::new("ValueError", format!("hook git --repo 값이 저장소 이름 규칙을 어긴다: {}", py_repr_str(repo))).into())
+    Err(EngineError::new("값 오류", format!("hook git --repo 값이 저장소 이름 규칙을 어긴다: {}", py_repr_str(repo))).into())
 }
 
 /// 깨끗한 Env 로 새 git 실행기를 세운 맥락에서 `body` 를 돌린다(물려받은 환경으로 기억한 git 답을 같이 쓰지 않는다).
@@ -170,7 +170,7 @@ fn protected_list(ctx: &Ctx, repo: &str) -> Result<Vec<String>, PmError> {
     };
     validate_protected_tokens(&cell).map_err(|reason| {
         EngineError::new(
-            "ValueError",
+            "값 오류",
             format!("areas.md 의 {repo} 행 protected 칸 {} 이 보호 목록 규칙을 어겨 보호 브랜치를 정할 수 없다 — {reason}", py_repr_str(&cell)),
         )
         .into()
@@ -188,7 +188,7 @@ pub(crate) fn run_pre_push(ctx: &Ctx, repo: &str, input: &[u8]) -> Result<Exit, 
     let repo = checked_repo(repo)?;
     let refs = parse_push_refs(input).map_err(|line| {
         EngineError::new(
-            "ValueError",
+            "값 오류",
             format!(
                 "pre-push 표준 입력 줄이 `<local ref> <local sha> <remote ref> <remote sha>` 꼴이 아니다: {}",
                 py_repr_str(&String::from_utf8_lossy(&line))
@@ -330,7 +330,7 @@ pub(crate) fn run_pre_commit(ctx: &Ctx, repo: &str) -> Result<Exit, PmError> {
             Some(name) => Some(name.to_string()),
             None => {
                 return Err(EngineError::new(
-                    "ValueError",
+                    "값 오류",
                     format!("git symbolic-ref -q HEAD 가 브랜치 ref 가 아닌 값을 냈다: {}", py_repr_str(reference)),
                 )
                 .into())

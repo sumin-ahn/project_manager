@@ -106,7 +106,7 @@ impl From<SlotGitError> for PmError {
 // ── 옵션 꼴 값 ───────────────────────────────────────────────────────────
 
 /// 위치 인자 거절의 오류 종류.
-const OPTION_LIKE_KIND: &str = "ValueError";
+const OPTION_LIKE_KIND: &str = "값 오류";
 
 /// 바깥 값(명령 인자·등록부 칸·대여 기록 칸·설정 값)이 git 의 위치 인자로 가는데 그 하위 명령이 `--` 로 값을 가르지 못하는 자리에서
 /// `-` 로 시작하는 값을 git 을 부르기 전에 엔진 오류로 거절한다. git 은 그런 값을 옵션으로 읽는다(`--upload-pack=…` 는 명령을 실행한다).
@@ -206,7 +206,7 @@ pub fn worktree_registered(home: &Home, bare_git: &SlotGit, path: &Path) -> Resu
     let output = bare_git.run(&["worktree", "list", "--porcelain"])?;
     if output.code != 0 {
         return Err(EngineError::new(
-            "RuntimeError",
+            "실행 오류",
             format!(
                 "git worktree list failed (rc={}, out={}) — 등록 여부를 관측하지 못해 아무것도 지우지 않았다.",
                 output.code,
@@ -643,7 +643,7 @@ mod tests {
         std::fs::create_dir_all(home.home.root.join("work/broken")).unwrap();
         std::fs::write(home.home.root.join("work/broken/.git"), "gitdir: /nonexistent/x\n").unwrap();
         let error = current_branch(&ctx, "work/broken").unwrap_err();
-        assert_eq!(error.type_name(), "CalledProcessError", "{error}");
+        assert_eq!(error.type_name(), "명령 실패", "{error}");
     }
 
     #[test]
@@ -669,7 +669,7 @@ mod tests {
         assert!(matches!(current_branch(&home.ctx(&failing, &out), SLOT), Err(SlotGitError::Engine(_))));
         let missing = ScriptedGit::new().answer(&args, || Err(GitError::Missing));
         let error = current_branch(&home.ctx(&missing, &out), SLOT).unwrap_err();
-        assert_eq!(error.type_name(), "FileNotFoundError", "F14: git 없음은 엔진 오류");
+        assert_eq!(error.type_name(), "OS 오류", "F14: git 없음은 엔진 오류");
         // 12.2절 11: 슬롯 폴더가 없으면 git 을 부르지 않고 None.
         let never = ScriptedGit::new();
         assert_eq!(current_branch(&home.ctx(&never, &out), "work/R_9").unwrap(), None);
@@ -688,7 +688,7 @@ mod tests {
         assert!(!dirty(0, "", "warning: CRLF will be replaced\n").unwrap());
         assert!(dirty(0, " M a.txt\n", "warning: x\n").unwrap());
         assert!(!dirty(0, "warning: in stdout\n\n", "").unwrap(), "항목 꼴이 아닌 줄은 dirty 가 아니다");
-        assert_eq!(dirty(128, "", "fatal: not a git repository\n").unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(dirty(128, "", "fatal: not a git repository\n").unwrap_err().type_name(), "명령 실패");
     }
 
     #[test]
@@ -726,12 +726,12 @@ mod tests {
         let args = ["worktree", "list", "--porcelain"];
         let failing = ScriptedGit::new().answer(&args, || ok(128, "", "fatal: x\n"));
         let error = list_git_worktrees(&home.ctx(&failing, &out), None).unwrap_err();
-        assert_eq!(error.type_name(), "CalledProcessError");
+        assert_eq!(error.type_name(), "명령 실패");
         let timing_out = ScriptedGit::new().answer(&args, move || crate::git::scripted::timed_out(Path::new("/b"), &args, Duration::from_secs(1)));
-        assert_eq!(list_git_worktrees(&home.ctx(&timing_out, &out), Some("R")).unwrap_err().type_name(), "TimeoutExpired");
+        assert_eq!(list_git_worktrees(&home.ctx(&timing_out, &out), Some("R")).unwrap_err().type_name(), "시간 초과");
         let bare_git = SlotGit::new(&failing, &home.env, &home.bare).unwrap();
         let error = worktree_registered(&home.home, &bare_git, &home.slot).unwrap_err();
-        assert_eq!(error.type_name(), "RuntimeError");
+        assert_eq!(error.type_name(), "실행 오류");
         assert_eq!(
             error.to_string(),
             "git worktree list failed (rc=128, out='fatal: x') — 등록 여부를 관측하지 못해 아무것도 지우지 않았다."
@@ -749,13 +749,13 @@ mod tests {
         let git = ScriptedGit::new().answer(&["worktree", "list", "--porcelain"], move || ok(0, &porcelain, ""));
         let bare_git = SlotGit::new(&git, &home.env, &home.bare).unwrap();
         let error = worktree_registered(&home.home, &bare_git, &home.slot).unwrap_err();
-        assert_eq!(error.type_name(), "RuntimeError", "{error}");
+        assert_eq!(error.type_name(), "실행 오류", "{error}");
         // 같은 해석을 쓰는 `branch_checked_out_elsewhere` 도 그 브랜치를 쥔 항목의 경로 해석 오류는 엔진 오류다.
         let held = format!("worktree {}\nbare\n\nworktree {}\nHEAD {}\nbranch refs/heads/x\n", display(&home.bare), display(&looped), "1".repeat(40));
         let git = ScriptedGit::new().answer(&["worktree", "list", "--porcelain"], move || ok(0, &held, ""));
         let bare_git = SlotGit::new(&git, &home.env, &home.bare).unwrap();
         let error = crate::branch_store::branch_checked_out_elsewhere(&home.home, &bare_git, "x", SLOT).unwrap_err();
-        assert_eq!(error.type_name(), "RuntimeError", "{error}");
+        assert_eq!(error.type_name(), "실행 오류", "{error}");
     }
 
     #[test]
@@ -784,7 +784,7 @@ mod tests {
             .answer(&["-C", &display(&home.bare), "rev-parse", "--verify", "HEAD"], || ok(0, "abc\n", ""));
         assert!(is_valid_bare(&warned, &home.cwd, &home.bare, CLONE_GIT_TIMEOUT).unwrap(), "표준 오류 경고에 흔들리지 않는다");
         let missing = ScriptedGit::new().answer(&["-C", &display(&home.bare), "rev-parse", "--is-bare-repository"], || Err(GitError::Missing));
-        assert_eq!(is_valid_bare(&missing, &home.cwd, &home.bare, CLONE_GIT_TIMEOUT).unwrap_err().type_name(), "FileNotFoundError");
+        assert_eq!(is_valid_bare(&missing, &home.cwd, &home.bare, CLONE_GIT_TIMEOUT).unwrap_err().type_name(), "OS 오류");
     }
 
     #[test]
@@ -811,11 +811,11 @@ mod tests {
         let bare = display(&home.bare);
         let broken = ScriptedGit::new().answer(&["-C", &bare, "rev-parse", "--is-bare-repository"], || ok(128, "", "fatal\n"));
         let error = bare_missing_branches(&home.ctx(&broken, &out), "R", &branches).unwrap_err();
-        assert_eq!(error.type_name(), "CalledProcessError");
+        assert_eq!(error.type_name(), "명령 실패");
         let odd = ScriptedGit::new()
             .answer(&["-C", &bare, "rev-parse", "--is-bare-repository"], || ok(0, "true\n", ""))
             .answer(&["-C", &bare, "show-ref", "--verify", "--quiet", "refs/heads/main"], || ok(128, "", "fatal\n"));
-        assert_eq!(bare_missing_branches(&home.ctx(&odd, &out), "R", &branches[..1]).unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(bare_missing_branches(&home.ctx(&odd, &out), "R", &branches[..1]).unwrap_err().type_name(), "명령 실패");
     }
 
     #[test]
@@ -839,7 +839,7 @@ mod tests {
             .answer(&remove, || ok(128, "", "fatal: remove failed\n"))
             .answer(&["worktree", "prune"], || ok(1, "", "fatal: prune failed\n"));
         let error: EngineError = rollback_worktree(&home.ctx(&both, &out), "R", &home.slot).unwrap_err().into();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.contains("'prune'"), "{}", error.detail);
         assert!(error.causes.iter().any(|cause| cause.contains("'remove'")), "{:?}", error.causes);
     }
@@ -880,7 +880,7 @@ mod tests {
         }
         for value in ["-x", "--upload-pack=touch MARK", "-"] {
             let error = positional(value, "기준").unwrap_err();
-            assert_eq!(error.kind, "ValueError");
+            assert_eq!(error.kind, "값 오류");
             assert!(error.detail.starts_with("기준 '") && error.detail.contains("`-` 로 시작한다"), "{}", error.detail);
         }
     }

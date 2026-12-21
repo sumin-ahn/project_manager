@@ -88,7 +88,7 @@ impl std::fmt::Display for VerifyNotationError {
         let message = format!("{} {}: {}", self.layer.label(), py_repr_str(&self.text), self.reason);
         match &self.target {
             None => f.write_str(&message),
-            Some(target) => write!(f, "{target} 의 {message} 고치는 명령: `pm-config verify {target} <값>`"),
+            Some(target) => write!(f, "{target} 의 {message} 고치는 명령: `pm config verify {target} <값>`"),
         }
     }
 }
@@ -151,9 +151,8 @@ pub fn render(value: &VerifyValue) -> String {
     }
 }
 
-/// Python `repo_protection._FACADE_PROG` — 안내 글의 명령 표기(9단계 교체에서 바꾼다). `pm config verify` 와 부트스트랩 검증 절이
-/// 같은 글을 쓴다(R5-04 K4).
-pub const FACADE_PROG: &str = "pm-config";
+/// 안내 글의 명령 표기. `pm config verify` 와 부트스트랩 검증 절이 같은 글을 쓴다(R5-04 K4).
+pub const FACADE_PROG: &str = "pm config";
 
 /// Python `config_verify._set_commands(target)` — 검증 값을 정하는 두 명령(`none` 과 `command: <명령>`).
 pub fn set_commands(target: &str) -> String {
@@ -197,7 +196,7 @@ mod tests {
         let targeted = parse(Some("a|b"), Layer::Repo).unwrap_err().with_target("code");
         assert_eq!(
             targeted.to_string(),
-            "code 의 저장소 값 'a|b': 저장소 값에는 파이프 문자(`areas.md` 표 칸 구분자)를 쓸 수 없다. 명령을 저장소 안 스크립트로 감싼다. 고치는 명령: `pm-config verify code <값>`"
+            "code 의 저장소 값 'a|b': 저장소 값에는 파이프 문자(`areas.md` 표 칸 구분자)를 쓸 수 없다. 명령을 저장소 안 스크립트로 감싼다. 고치는 명령: `pm config verify code <값>`"
         );
         assert_eq!(targeted.target.as_deref(), Some("code"));
         let engine = crate::exit::EngineError::from(targeted);

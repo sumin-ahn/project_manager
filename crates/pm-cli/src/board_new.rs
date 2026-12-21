@@ -42,7 +42,7 @@ const PROMOTE_SOURCE_STATUSES: [&str; 2] = ["open", "draft"];
 const DRAFT_STATUS: &str = "draft";
 /// `binding_message` — 발행의 코드 트리·기준 브랜치를 읽지 못했을 때.
 const BINDING_MESSAGE: &str = "[중단] 발행의 코드 트리와 기준 브랜치를 task 폴더에서 읽지 못했다 (`--task <task>`, task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가). 코드 없는 초안은 draft로 작성한 뒤 기존 cluster new로 연결하라.";
-const MULTI_REPO_MESSAGE: &str = "multi-repo 네임스페이스 모드(등록 repo ≥2) — prefix 필요(미해소). `--prefix <PFX>` 로 명시하거나 task prefix 를 지정하라(`pm-config task prefix <task> <PFX>`). 새 카테고리가 필요하면 1순위로 사용자에게 그 prefix 승인을 요청하라. 승인한 사용자만 부차적으로 `board.py init --prefix <PFX> --area <name> --user-ack <PFX>`를 대상값에 연결해 실행한다(세션 자동 부착 금지).";
+const MULTI_REPO_MESSAGE: &str = "multi-repo 네임스페이스 모드(등록 repo ≥2) — prefix 필요(미해소). `--prefix <PFX>` 로 명시하거나 task prefix 를 지정하라(`pm config task prefix <task> <PFX>`). 새 카테고리가 필요하면 1순위로 사용자에게 그 prefix 승인을 요청하라. 승인한 사용자만 부차적으로 `pm board init --prefix <PFX> --area <name> --user-ack <PFX>`를 대상값에 연결해 실행한다(세션 자동 부착 금지).";
 /// 등록 접두가 이 수 이상이면 접두 없이 발행하지 않는다.
 const MULTI_REPO_THRESHOLD: usize = 2;
 /// 템플릿 본문의 자리 표시.
@@ -136,7 +136,7 @@ struct Created {
 /// `cmd_new`.
 pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     let Some(identity) = execution_actor(ctx, args.repo.as_deref(), args.slot, args.task.as_deref())? else {
-        return Err(PmError::Reject(task_required("new", "board.py new \"<제목>\"")));
+        return Err(PmError::Reject(task_required("new", "pm board new \"<제목>\"")));
     };
     let task = identity.task.clone().expect("실행 정체성은 task 를 가진다");
     // 대여 기록은 처음에 한 번 엄격히 읽는다(손상은 쓰기 전에 엔진 오류, 다른 동작 4).
@@ -232,14 +232,14 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
 fn publish_new(ctx: &Ctx, identity: &Identity, leases: &LeaseRows, created: Created) -> Result<Exit, PmError> {
     let Created { tid, path, fm, is_draft, cluster_record } = created;
     ctx.out.line(&format!("created {tid} ({})", rel_to_repo(&ctx.home, &path)));
-    ctx.out.line("  → fill in 목표 / 완료 조건 / 참고, then `board.py lint --blocking` (placeholders left in the body fail lint)");
+    ctx.out.line("  → fill in 목표 / 완료 조건 / 참고, then `pm board lint --blocking` (placeholders left in the body fail lint)");
     if cluster_record.is_some() {
         let cluster = fm.get("cluster").map(py_str).unwrap_or_default();
         ctx.out.err_line(&format!("  ⓘ 크기 1 묶음 기록 생성: {cluster}"));
     }
     if is_draft {
         ctx.out.err_line(&format!(
-            "  ⚠ draft — board-git 미커밋(공유 board 오염 방지): 미충전(placeholder/thin) 본문. 본문을 채운 뒤 `board.py promote {tid}` 로 승격(open/ 이동 + board-git 커밋)하라."
+            "  ⚠ draft — board-git 미커밋(공유 board 오염 방지): 미충전(placeholder/thin) 본문. 본문을 채운 뒤 `pm board promote {tid}` 로 승격(open/ 이동 + board-git 커밋)하라."
         ));
     } else {
         refresh_board(&ctx.home, ctx.clock, ctx.out)?;
@@ -321,7 +321,7 @@ pub(crate) fn cmd_promote(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
             if let Some(exit) = promote_lint(ctx, &leases, id, &fm, &body)? {
                 return Ok(PromoteStep::Stop(exit));
             }
-            let cluster = ticket_cluster(id, Some(&fm));
+            let cluster = ticket_cluster(id, Some(&fm))?;
             let mut problem = cluster_binding_problem(ctx.git, &ctx.home, ctx.out, &leases, &cluster, None)?;
             if problem.is_none() {
                 let declared = match fm.get("cluster") {
@@ -422,7 +422,7 @@ pub(crate) fn cmd_promote_scope(ctx: &Ctx, args: &PromoteScopeArgs) -> Result<Ex
         Err(error) => return Err(load_error(error).into()),
     };
     if !matches!(fm, Value::Map(_)) {
-        return Err(EngineError::new("AttributeError", format!("'{}' object has no attribute 'get'", fm.type_name())).into());
+        return Err(EngineError::new("형식 오류", format!("머리말이 매핑이 아니다 ({})", fm.type_name())).into());
     }
     let old_scope = family_scope(&fm);
     if old_scope == new_scope && matches!(fm.get("family_scope"), Some(Value::Str(_))) {

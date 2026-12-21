@@ -117,7 +117,7 @@ pub fn split_dirty(entries: &[(String, String)], pathspec: &[String]) -> Result<
         }
         let mut chars = code.chars();
         let (Some(index), Some(worktree)) = (chars.next(), chars.next()) else {
-            return Err(EngineError::new("ValueError", format!("상태 코드가 두 글자가 아니다: {code:?} {path}")));
+            return Err(EngineError::new("값 오류", format!("상태 코드가 두 글자가 아니다: {code:?} {path}")));
         };
         let covered = scope_covers(pathspec, path);
         if !matches!(index, ' ' | '?') && !covered {
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(split_dirty(&entries(&[(" M", "src/a.py")]), &scope(&["src/a.py"])).unwrap(), (vec![], vec![]));
         assert_eq!(split_dirty(&entries(&[("M ", "src/a.py")]), &scope(&["src/a.py"])).unwrap(), (vec![], vec![]));
         // 한 글자 코드는 파서가 내지 않지만 들어오면 panic 없이 엔진 오류다.
-        assert_eq!(split_dirty(&entries(&[("M", "x")]), &scope(&[])).unwrap_err().kind, "ValueError");
+        assert_eq!(split_dirty(&entries(&[("M", "x")]), &scope(&[])).unwrap_err().kind, "값 오류");
     }
 
     /// `-z` 로 비 ASCII·공백 경로를 글 그대로 읽는다. 저장소 밖은 `StatusObservationError`(측정 `status.strict.nonrepo`).
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(error.0, format!("작업 트리 목록을 관측하지 못했다 ({} · rc=128): ", display(&outside)));
         let missing = ScriptedGit::new().answer(&["worktree", "list", "--porcelain"], || Err(GitError::Missing));
         let Err(FinishGitError::Close(error)) = worktree_list(&missing, &outside) else { panic!("관측 실패여야 한다") };
-        assert!(error.0.ends_with("— FileNotFoundError: [Errno 2] No such file or directory: 'git'"), "{}", error.0);
+        assert!(error.0.ends_with("— OS 오류: 'git' 실행 파일을 찾지 못했다"), "{}", error.0);
     }
 
     /// 빈 기준선: 커밋 없는 그 브랜치만 참(측정 `git.unborn`). 떨어진 HEAD·다른 브랜치·저장소 밖은 거짓, 1·128 밖은 엔진 오류다.
@@ -296,9 +296,9 @@ mod tests {
         let detached = ScriptedGit::new().answer(&verify, || ok(1, "", "")).answer(&symbolic, || ok(1, "", ""));
         assert!(!unborn_baseline(&detached, &repo, "main").unwrap());
         let odd = ScriptedGit::new().answer(&verify, || ok(2, "", ""));
-        assert_eq!(unborn_baseline(&odd, &repo, "main").unwrap_err().kind, "CalledProcessError");
+        assert_eq!(unborn_baseline(&odd, &repo, "main").unwrap_err().kind, "명령 실패");
         let odd_symbolic = ScriptedGit::new().answer(&verify, || ok(1, "", "")).answer(&symbolic, || ok(129, "", ""));
-        assert_eq!(unborn_baseline(&odd_symbolic, &repo, "main").unwrap_err().kind, "CalledProcessError");
+        assert_eq!(unborn_baseline(&odd_symbolic, &repo, "main").unwrap_err().kind, "명령 실패");
     }
 
     /// 측정 `path_exists_in`: 있는 파일·앞뒤 공백 참, glob·magic·빈 값 거짓, 절대 경로는 뿌리를 무시한다.

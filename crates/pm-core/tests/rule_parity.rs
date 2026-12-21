@@ -1,7 +1,7 @@
 //! 파이썬 대조: `tools/twoway/gen_rule_cases.py` 가 Python 판 순수 규칙을 입력마다 돌려 적은 결과와 Rust 결과가 같은가.
 //!
-//! 자료 한 줄은 `함수 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 결과가 `{"raise": 이름}` 이면 Python 이 예외로 끝난
-//! 자리라 Rust 는 패닉해야 하고(`ticket_id_number` 는 오류), `{"around": [앞, 뒤]}` 면 PyYAML 오류 글 앞뒤만 비교한다.
+//! 자료 한 줄은 `함수 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 결과가 `{"raise": 종류}` 면 Rust 가 그 종류의 엔진 오류로
+//! 끝나는 자리고(`ticket_id_number`·`ticket_cluster`), `{"around": [앞, 뒤]}` 면 PyYAML 오류 글 앞뒤만 비교한다.
 
 use pm_core::cluster_rules::{cluster_id_for_name, ticket_cluster, CLUSTER_ID_PREFIX};
 use pm_core::design_rules::{
@@ -10,10 +10,9 @@ use pm_core::design_rules::{
 };
 use pm_core::round_rules::Round;
 use pm_core::ticket_rules::{
-    canonical_tier_touch, fold_key, fold_lookup, is_tier_document, is_tool_test_file, is_valid_ticket_id,
-    normalized_touches, owner_session_fix, ownership_rejection, slugify, table_cell, ticket_id_number,
-    tier_tool_module_touches, touch_notation, touch_paths_overlap, validate_prefix, OwnershipVerdict, TierSignals,
-    DISPOSITION_KINDS, ENGINE_PACKAGE, ID_SCAN_STATUSES, IDEA_STATUS_DIRS, TICKET_TIERS,
+    canonical_tier_touch, fold_key, fold_lookup, is_tier_document, is_valid_ticket_id, normalized_touches,
+    owner_session_fix, ownership_rejection, slugify, table_cell, ticket_id_number, touch_notation, touch_paths_overlap,
+    validate_prefix, OwnershipVerdict, DISPOSITION_KINDS, ID_SCAN_STATUSES, IDEA_STATUS_DIRS, TICKET_TIERS,
 };
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
@@ -123,7 +122,6 @@ fn ticket_rule(name: &str, a: &[JValue]) -> Option<J> {
         "normalized_touches" => normalized_touches(&arg_yaml(&a[0])).map(|v| strs(&v)).unwrap_or(J::Null),
         "touch_notation" => opt(touch_notation(arg_str(&a[0]))),
         "canonical_tier_touch" => s(canonical_tier_touch(arg_str(&a[0]))),
-        "is_tool_test_file" => J::Bool(is_tool_test_file(arg_str(&a[0]))),
         "is_tier_document" => J::Bool(is_tier_document(arg_str(&a[0]))),
         "touch_paths_overlap" => J::Bool(touch_paths_overlap(arg_str(&a[0]), arg_str(&a[1]))),
         "validate_prefix" => opt(validate_prefix(arg_str(&a[0]))),
@@ -141,17 +139,6 @@ fn ticket_rule(name: &str, a: &[JValue]) -> Option<J> {
         }
         "slugify" => s(slugify(arg_str(&a[0]))),
         "table_cell" => s(table_cell(&arg_yaml(&a[0]))),
-        "tier_tool_module_touches" => strs(&tier_tool_module_touches(&arg_str_list(&a[0]))),
-        "tier_signals_h1" => {
-            let JValue::Arr(v) = &a[0] else { panic!("signals 꼴") };
-            let signals = TierSignals {
-                tool_modules: arg_str_list(&v[0]),
-                shared_code: arg_str_list(&v[1]),
-                docs_only: arg_bool(&v[2]),
-                unresolved_directories: arg_str_list(&v[3]),
-            };
-            J::Bool(signals.h1())
-        }
         _ => return None,
     })
 }
@@ -182,7 +169,10 @@ fn cluster_rule(name: &str, a: &[JValue]) -> Option<J> {
                 JValue::Null => None,
                 other => Some(arg_yaml(other)),
             };
-            s(ticket_cluster(arg_str(&a[0]), fm.as_ref()))
+            match ticket_cluster(arg_str(&a[0]), fm.as_ref()) {
+                Ok(cluster) => s(cluster),
+                Err(error) => panic!("{}: {}", error.kind, error.detail),
+            }
         }
         _ => return None,
     })
@@ -246,7 +236,6 @@ fn ticket_rules_match_python() {
     assert_eq!(as_list(&values[1]), IDEA_STATUS_DIRS);
     assert_eq!(as_list(&values[2]), ID_SCAN_STATUSES);
     assert_eq!(as_list(&values[3]), tiers);
-    assert_eq!(arg_str(&values[4]), ENGINE_PACKAGE);
     let (_, failures) = check(ticket_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }
@@ -255,8 +244,8 @@ fn ticket_rules_match_python() {
 fn design_rules_match_python() {
     let constants = FIXTURE.lines().find(|l| l.starts_with("const\t")).expect("상수 줄");
     let JValue::Arr(values) = loads(&unhex(constants.split('\t').nth(2).unwrap())).unwrap() else { panic!("상수 꼴") };
-    assert_eq!(arg_str(&values[5]), DESIGN_VALUE_FORMS);
-    assert_eq!(arg_str(&values[6]), DESIGN_REQUIRED_ESTIMATE);
+    assert_eq!(arg_str(&values[4]), DESIGN_VALUE_FORMS);
+    assert_eq!(arg_str(&values[5]), DESIGN_REQUIRED_ESTIMATE);
     // `_DESIGN_EVIDENCE_FIX` 는 거부 글 꼬리로 비교된다(아래 design_evidence_problem 줄).
     let (_, failures) = check(design_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
@@ -266,7 +255,7 @@ fn design_rules_match_python() {
 fn cluster_rules_match_python() {
     let constants = FIXTURE.lines().find(|l| l.starts_with("const\t")).expect("상수 줄");
     let JValue::Arr(values) = loads(&unhex(constants.split('\t').nth(2).unwrap())).unwrap() else { panic!("상수 꼴") };
-    assert_eq!(arg_str(&values[7]), CLUSTER_ID_PREFIX);
+    assert_eq!(arg_str(&values[6]), CLUSTER_ID_PREFIX);
     let (_, failures) = check(cluster_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }

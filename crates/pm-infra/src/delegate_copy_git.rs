@@ -87,7 +87,7 @@ pub fn assert_developer_commit_tree(ctx: &Ctx, cwd: &Path) -> Result<(), CopyErr
         }
         let name = bare.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
         pools.push(if slots.is_empty() {
-            format!("{} 에는 아직 슬롯이 없습니다 — `pm-config worktree add {name} --user-ack {name}` 로 슬롯을 만드세요", display(bare))
+            format!("{} 에는 아직 슬롯이 없습니다 — `pm config worktree add {name} --user-ack {name}` 로 슬롯을 만드세요", display(bare))
         } else {
             format!("{} 의 슬롯 = {}", display(bare), slots.join(" · "))
         });
@@ -120,7 +120,7 @@ pub fn assert_review_tree_unchanged(git: &dyn GitRunner, cwd: &Path, row: &JValu
     let (copy, cwd_shown) = (display(copy), display(cwd));
     if base_rev.is_empty() {
         return Err(CopyError::delegate(format!(
-            "리뷰 라운드 돌려받기 거부 — 위임 라운드 기록 행에 base_rev 가 없습니다(이 엔진 이전 준비라 준비 뒤 슬롯 변경을 판정할 수 없음): {ticket} ordinal={ordinal} · copy={copy}. `pm_delegate.py ticket abandon --copy {copy} --cwd {cwd_shown} {ABANDON_ASSUME_DEAD_FLAG}`(사본에 산출이 있으면 `{ABANDON_DISCARD_REASON_FLAG} <사유>` 추가)로 닫은 뒤, board 에 그 순번 라운드가 남아 있으면 `pm_delegate.py ticket prepare --cluster C-<ticket-group> --role {INTERNAL_REVIEW_ROLE} {PREPARE_REOPEN_ORDINAL_FLAG} {ordinal} --cwd {cwd_shown}` (슬롯 사본의 `{PM_REVIEW_REFUSED_MARKER}` 표시 줄은 지운다), 없으면 {PREPARE_REOPEN_ORDINAL_FLAG} 없이 다시 준비하세요"
+            "리뷰 라운드 돌려받기 거부 — 위임 라운드 기록 행에 base_rev 가 없습니다(이 엔진 이전 준비라 준비 뒤 슬롯 변경을 판정할 수 없음): {ticket} ordinal={ordinal} · copy={copy}. `pm delegate ticket abandon --copy {copy} --cwd {cwd_shown} {ABANDON_ASSUME_DEAD_FLAG}`(사본에 산출이 있으면 `{ABANDON_DISCARD_REASON_FLAG} <사유>` 추가)로 닫은 뒤, board 에 그 순번 라운드가 남아 있으면 `pm delegate ticket prepare --cluster C-<ticket-group> --role {INTERNAL_REVIEW_ROLE} {PREPARE_REOPEN_ORDINAL_FLAG} {ordinal} --cwd {cwd_shown}` (슬롯 사본의 `{PM_REVIEW_REFUSED_MARKER}` 표시 줄은 지운다), 없으면 {PREPARE_REOPEN_ORDINAL_FLAG} 없이 다시 준비하세요"
         )));
     }
     let head = py_strip(&cluster_git(git, cwd, &["rev-parse", "HEAD"])?).to_string();
@@ -130,7 +130,7 @@ pub fn assert_review_tree_unchanged(git: &dyn GitRunner, cwd: &Path, row: &JValu
     }
     let changes = if pending.is_empty() { "없음".to_string() } else { pending.iter().map(|line| py_strip(line)).collect::<Vec<_>>().join(" · ") };
     Err(CopyError::delegate(format!(
-        "리뷰 라운드 돌려받기 거부 — 준비 뒤 슬롯이 바뀌었습니다: {ticket} ordinal={ordinal} · 준비 HEAD={base_rev} · 현재 HEAD={head} · 작업 트리 변경: {changes}. board 라운드·위임 라운드 기록·run-dir 은 그대로입니다. 리뷰어 산출이 아닌 남은 변경이면 되돌린 뒤 같은 `--copy` 로 다시 돌려받고, 리뷰가 바뀐 트리를 봤으면 `pm_delegate.py ticket abandon --copy {copy} --cwd {cwd_shown} {ABANDON_ASSUME_DEAD_FLAG} {ABANDON_DISCARD_REASON_FLAG} <사유>` 로 폐기한 뒤 `ticket prepare --cluster C-<ticket-group> --role {INTERNAL_REVIEW_ROLE} {PREPARE_REOPEN_ORDINAL_FLAG} {ordinal} --cwd {cwd_shown}` 로 같은 순번을 다시 여세요"
+        "리뷰 라운드 돌려받기 거부 — 준비 뒤 슬롯이 바뀌었습니다: {ticket} ordinal={ordinal} · 준비 HEAD={base_rev} · 현재 HEAD={head} · 작업 트리 변경: {changes}. board 라운드·위임 라운드 기록·run-dir 은 그대로입니다. 리뷰어 산출이 아닌 남은 변경이면 되돌린 뒤 같은 `--copy` 로 다시 돌려받고, 리뷰가 바뀐 트리를 봤으면 `pm delegate ticket abandon --copy {copy} --cwd {cwd_shown} {ABANDON_ASSUME_DEAD_FLAG} {ABANDON_DISCARD_REASON_FLAG} <사유>` 로 폐기한 뒤 `ticket prepare --cluster C-<ticket-group> --role {INTERNAL_REVIEW_ROLE} {PREPARE_REOPEN_ORDINAL_FLAG} {ordinal} --cwd {cwd_shown}` 로 같은 순번을 다시 여세요"
     )))
 }
 

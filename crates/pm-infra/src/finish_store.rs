@@ -42,7 +42,7 @@ pub struct TicketSnapshot {
 pub fn ticket_snapshot(home: &Home, ticket: &str) -> Result<TicketSnapshot, EngineError> {
     let Some((status, path)) = find_ticket_exact(home, ticket)? else {
         return Err(EngineError::new(
-            "FileNotFoundError",
+            "OS 오류",
             format!("{ticket} 명세 파일을 board 에서 정확히 찾지 못했다 — 완료 기록의 판정 입력이 없다"),
         ));
     };
@@ -106,7 +106,7 @@ fn done_paths_in_window(home: &Home, since: Option<&str>) -> Result<Vec<PathBuf>
 pub fn in_window_ticket_touches(home: &Home, since: Option<&str>) -> Result<Vec<(String, Vec<String>)>, EngineError> {
     let claimed_dir = tickets_dir(home).join(CLAIMED_DIR);
     if !is_dir(&claimed_dir)? {
-        return Err(EngineError::new("FileNotFoundError", format!("claimed 티켓 디렉터리 부재: {}", display(&claimed_dir))));
+        return Err(EngineError::new("OS 오류", format!("claimed 티켓 디렉터리 부재: {}", display(&claimed_dir))));
     }
     let mut window: Vec<(&str, PathBuf)> = sorted_glob(&claimed_dir, TICKET_GLOB)?.into_iter().map(|path| (CLAIMED_DIR, path)).collect();
     window.extend(done_paths_in_window(home, since)?.into_iter().map(|path| (DONE_DIR, path)));
@@ -130,13 +130,13 @@ pub fn in_window_ticket_touches(home: &Home, since: Option<&str>) -> Result<Vec<
 }
 
 fn corrupt_window_ticket(path: &Path, status: &str) -> EngineError {
-    EngineError::new("ValueError", format!("{}: {status} frontmatter(id/status) 손상", display(path)))
+    EngineError::new("값 오류", format!("{}: {status} frontmatter(id/status) 손상", display(path)))
 }
 
 /// `_round_stage_candidates(tickets_dir, ticket)` — 티켓 라운드 폴더에 있는 라운드 파일(이름 문법 `parse_round_filename`)만. 폴더가
 /// 없으면 빈 목록, 이름이 UTF-8 이 아닌 항목은 라운드가 아니다. 안전하지 않은 티켓 ID 와 목록 읽기 실패는 엔진 오류다.
 fn round_stage_candidates(tickets: &Path, ticket: &str) -> Result<Vec<PathBuf>, EngineError> {
-    let directory = rounds_dir_for_ticket(ticket, tickets).map_err(|error| EngineError::new("ValueError", error.to_string()))?;
+    let directory = rounds_dir_for_ticket(ticket, tickets).map_err(|error| EngineError::new("값 오류", error.to_string()))?;
     if !is_dir(&directory)? {
         return Ok(Vec::new());
     }
@@ -167,7 +167,7 @@ pub fn engine_written_paths(home: &Home, env: &Env, ticket: &str, log_file: &Pat
     paths.push(snapshot.path.clone());
     paths.extend(STATUS_DIRS.iter().map(|status| tickets.join(status).join(&name)));
     paths.extend(round_stage_candidates(&tickets, ticket)?);
-    paths.push(cluster_record_path(home, &ticket_cluster(ticket, Some(&snapshot.frontmatter))));
+    paths.push(cluster_record_path(home, &ticket_cluster(ticket, Some(&snapshot.frontmatter))?));
     paths.push(cluster_record_path(home, ticket));
     Ok(paths)
 }
@@ -182,7 +182,7 @@ pub fn ticket_cluster_record(home: &Home, ticket: &str, out: &Out) -> Result<(St
         }
         None => Value::Map(Vec::new()),
     };
-    let cluster = ticket_cluster(ticket, Some(&frontmatter).filter(|fm| matches!(fm, Value::Map(_))));
+    let cluster = ticket_cluster(ticket, Some(&frontmatter).filter(|fm| matches!(fm, Value::Map(_))))?;
     let record = load_cluster(home, &cluster, out)?;
     Ok((cluster, record))
 }
@@ -268,7 +268,7 @@ mod tests {
         let (_dir, home) = inline_home();
         put(&home, "claimed", "T-0001-001-other.md", &ticket("T-0001-001", "claimed", "touches: [other.py]\n"));
         let error = ticket_snapshot(&home, "T-0001").unwrap_err();
-        assert_eq!(error.kind, "FileNotFoundError");
+        assert_eq!(error.kind, "OS 오류");
         assert!(error.detail.starts_with("T-0001 명세 파일을 board 에서 정확히 찾지 못했다"), "{}", error.detail);
     }
 
@@ -285,7 +285,7 @@ mod tests {
         ] {
             std::fs::write(&path, ticket("T-0002", "claimed", touches)).unwrap();
             let error = ticket_touches(&ticket_snapshot(&home, "T-0002").unwrap()).unwrap_err();
-            assert_eq!(error.kind, "ValueError");
+            assert_eq!(error.kind, "값 오류");
             assert_eq!(error.detail, format!("{}: {detail}", display(&path)));
         }
         std::fs::write(&path, ticket("T-0002", "claimed", "touches: one.py\n")).unwrap();
@@ -360,10 +360,10 @@ mod tests {
         assert!(in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).is_err());
         std::fs::write(&broken, ticket("T-0001", "claimed", "completed_at: '2026-08-02T00:00:00Z'\n")).unwrap();
         let error = in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail), ("ValueError", format!("{}: done frontmatter(id/status) 손상", display(&broken))));
+        assert_eq!((error.kind.as_str(), error.detail), ("값 오류", format!("{}: done frontmatter(id/status) 손상", display(&broken))));
         std::fs::remove_dir_all(tickets_dir(&home).join("claimed")).unwrap();
         let error = in_window_ticket_touches(&home, None).unwrap_err();
-        assert_eq!(error.kind, "FileNotFoundError");
+        assert_eq!(error.kind, "OS 오류");
     }
 
     /// 창 밖 손상 티켓은 머리 스칼라만 읽고 전체를 파싱하지 않는다(UTF-8 아닌 바이트도 대체 글자로 읽는다).
@@ -391,7 +391,7 @@ mod tests {
         }
         let error = in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).unwrap_err();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(error.kind, "PermissionError");
+        assert_eq!(error.kind, "OS 오류");
     }
 
     // ── 이 실행이 쓴 산출물 (test_ticket_finish.py, test_git_scope_mutation.py) ──
@@ -457,7 +457,7 @@ mod tests {
     fn engine_written_paths_missing_ticket_is_an_engine_error() {
         let (dir, home) = inline_home();
         let env = Env::from_pairs(Vec::<(String, std::ffi::OsString)>::new());
-        assert_eq!(engine_written_paths(&home, &env, "T-0404", &dir.path().join("log.md")).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(engine_written_paths(&home, &env, "T-0404", &dir.path().join("log.md")).unwrap_err().kind, "OS 오류");
     }
 
     // ── 묶음 기록 ──

@@ -208,12 +208,12 @@ pub fn run_tee(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)]) 
         }
     }
     for reader in readers {
-        reader.join().map_err(|_| EngineError::new("RuntimeError", "출력 읽기 스레드가 끝나지 못했다"))?;
+        reader.join().map_err(|_| EngineError::new("실행 오류", "출력 읽기 스레드가 끝나지 못했다"))?;
     }
     let status = child.wait().map_err(|error| spawn_error(error, tree))?;
     ctx.git.forget_remembered();
     if let Some(error) = failure {
-        return Err(EngineError::new("OSError", format!("하위 프로세스 출력을 읽지 못했다: {error}")));
+        return Err(EngineError::new("OS 오류", format!("하위 프로세스 출력을 읽지 못했다: {error}")));
     }
     Ok(TeeOutput { rc: exit_value(status)?, stdout: collected })
 }

@@ -202,12 +202,12 @@ fn missing_target_blocks_before_writes() {
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--amends", "ADR-0099"]),
-        "[엔진 오류] FileNotFoundError: amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 발행 중단\n",
+        "[엔진 오류] OS 오류: amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 발행 중단\n",
     );
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--supersedes", "3"]),
-        "[엔진 오류] FileNotFoundError: supersedes 대상 ADR-0003 파일을 decisions/ 에서 못 찾음 — 발행 중단\n",
+        "[엔진 오류] OS 오류: supersedes 대상 ADR-0003 파일을 decisions/ 에서 못 찾음 — 발행 중단\n",
     );
 }
 
@@ -217,28 +217,28 @@ fn readme_and_target_defects_block_before_writes() {
     let h = home("adr-a20");
     std::fs::remove_file(h.path(&dec("README.md"))).unwrap();
     let readme = h.path(&dec("README.md"));
-    assert_blocked(&h, &new_args(&["--author", "u"]), &format!("[엔진 오류] FileNotFoundError: README({}) 부재 — 발행 중단\n", readme.display()));
+    assert_blocked(&h, &new_args(&["--author", "u"]), &format!("[엔진 오류] OS 오류: README({}) 부재 — 발행 중단\n", readme.display()));
 
     let h = home("adr-a21");
     h.write(&dec("README.md"), README_FULL.split("## Amended").next().unwrap());
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--amends", "1"]),
-        "[엔진 오류] ValueError: README 에 Amended 섹션을 못 찾음 — 대상 ADR-0001 이동 불가, 발행 중단. README 에 `## Amended` 절과 표(머리 줄·구분 줄)를 더한 뒤 다시 실행하라.\n",
+        "[엔진 오류] 값 오류: README 에 Amended 섹션을 못 찾음 — 대상 ADR-0001 이동 불가, 발행 중단. README 에 `## Amended` 절과 표(머리 줄·구분 줄)를 더한 뒤 다시 실행하라.\n",
     );
 
     let h = home("adr-a22");
     h.write(&dec("0001-first.md"), "# 머리말 없음\n");
-    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] ValueError: ADR-0001 frontmatter 파싱 실패 — 발행 중단\n");
+    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] 값 오류: ADR-0001 frontmatter 파싱 실패 — 발행 중단\n");
     h.write(&dec("0001-first.md"), "---\ntitle: x\nstatus: accepted\n");
-    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] ValueError: ADR-0001 frontmatter 파싱 실패 — 발행 중단\n");
+    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] 값 오류: ADR-0001 frontmatter 파싱 실패 — 발행 중단\n");
 
     let h = home("adr-a43");
     h.write(&dec("README.md"), &README_FULL.replace("| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n", ""));
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--supersedes", "1"]),
-        "[엔진 오류] ValueError: README Accepted 표에서 ADR-0001 행을 못 찾음 — 발행 중단\n",
+        "[엔진 오류] 값 오류: README Accepted 표에서 ADR-0001 행을 못 찾음 — 발행 중단\n",
     );
 }
 
@@ -250,7 +250,7 @@ fn pm_adr_trigger_failure_propagates() {
     let before = h.tree();
     let run = h.run(&new_args(&["--author", "u", "--amends", "1"]));
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError: "), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
     assert_eq!(h.tree(), before);
 }
 
@@ -262,7 +262,7 @@ fn non_utf8_target_blocks_before_writes() {
     let before = h.tree();
     let run = h.run(&new_args(&["--author", "u", "--amends", "1"]));
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError: "), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
     assert_eq!(h.tree(), before);
 }
 
@@ -295,7 +295,7 @@ fn partial_failure_at_targets_step() {
     assert_eq!((run.code, run.out.as_str()), (1, ""));
     assert_eq!(
         mask_cause(&run.err),
-        format!("[엔진 오류] RuntimeError: {}\n", partial_error("대상 back-ref", "['신규 ADR 파일']", "['대상 back-ref', 'README 색인', 'log decide entry']"))
+        format!("[엔진 오류] 실행 오류: {}\n", partial_error("대상 back-ref", "['신규 ADR 파일']", "['대상 back-ref', 'README 색인', 'log decide entry']"))
     );
     assert!(h.exists(&dec("0003-new-one.md")));
     assert_eq!((h.read(&dec("0001-first.md")), h.read(&dec("README.md")), h.log()), (ADR1.into(), README_FULL.into(), LOG_HEADER.into()));
@@ -310,7 +310,7 @@ fn apply_partial_failure_reports_done_and_remaining() {
     assert_eq!(run.code, 1);
     assert_eq!(
         mask_cause(&run.err),
-        format!("[엔진 오류] RuntimeError: {}\n", partial_error("README 색인", "['신규 ADR 파일', '대상 back-ref']", "['README 색인', 'log decide entry']"))
+        format!("[엔진 오류] 실행 오류: {}\n", partial_error("README 색인", "['신규 ADR 파일', '대상 back-ref']", "['README 색인', 'log decide entry']"))
     );
     assert!(h.exists(&dec("0003-new-one.md")));
     assert!(h.read(&dec("0001-first.md")).contains("amended_by: [ADR-0003]"));
@@ -325,7 +325,7 @@ fn partial_failure_at_log_step() {
     std::fs::create_dir_all(h.path(".project_manager/wiki/log/current.md")).unwrap();
     let run = h.run(&new_args(&["--author", "u"]));
     assert_eq!(run.code, 1);
-    assert_eq!(mask_cause(&run.err), format!("[엔진 오류] RuntimeError: {}\n", partial_error("log decide entry", "['신규 ADR 파일', '대상 back-ref', 'README 색인']", "['log decide entry']")));
+    assert_eq!(mask_cause(&run.err), format!("[엔진 오류] 실행 오류: {}\n", partial_error("log decide entry", "['신규 ADR 파일', '대상 back-ref', 'README 색인']", "['log decide entry']")));
     assert!(h.exists(&dec("0003-new-one.md")));
     assert!(h.read(&dec("README.md")).contains("| [0003](0003-new-one.md) |"));
 }
@@ -350,7 +350,7 @@ fn partial_failure_at_first_step_changes_nothing() {
     assert_eq!(run.code, 1);
     assert_eq!(
         mask_cause(&run.err),
-        format!("[엔진 오류] RuntimeError: {}\n", partial_error("신규 ADR 파일", "['없음']", "['신규 ADR 파일', '대상 back-ref', 'README 색인', 'log decide entry']"))
+        format!("[엔진 오류] 실행 오류: {}\n", partial_error("신규 ADR 파일", "['없음']", "['신규 ADR 파일', '대상 back-ref', 'README 색인', 'log decide entry']"))
     );
     assert_eq!(h.tree(), before);
 }
@@ -458,7 +458,7 @@ fn missing_new_adr_is_engine_error() {
     let h = home("cl-c04");
     ref_docs(&h);
     let run = h.run(&["adr", "contradiction-lint", "--new-adr", "ADR-0099", "--supersedes", "ADR-0001", "--show-prompt"]);
-    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[엔진 오류] FileNotFoundError: 새 ADR ADR-0099 파일을 decisions/ 에서 못 찾음\n"));
+    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[엔진 오류] OS 오류: 새 ADR ADR-0099 파일을 decisions/ 에서 못 찾음\n"));
 }
 
 /// 다른 동작 7 — 범위 파일이 UTF-8 이 아니면 엔진 오류(건너뛰지 않는다).
@@ -468,7 +468,7 @@ fn non_utf8_scope_file_is_engine_error() {
     h.write_bytes(".project_manager/wiki/raw/bad.md", b"\xff [[ADR-0001]]\n");
     let run = h.run(&["adr", "contradiction-lint", "--new-adr", "ADR-0002", "--amends", "1"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError: "), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
 }
 
 /// 인자 오류는 clap 2(하위 명령 없음, 필수 인자 없음, 고정 값 밖).

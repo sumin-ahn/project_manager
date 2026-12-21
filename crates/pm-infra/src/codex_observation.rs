@@ -91,7 +91,7 @@ fn misses_in(files: Vec<(PathBuf, Vec<String>)>) -> Result<Vec<JValue>, EngineEr
     let (paths, lines): (Vec<PathBuf>, Vec<Vec<String>>) = files.into_iter().unzip();
     observation_misses(&lines).map_err(|UnreadableLine { file, line, error }| {
         EngineError::new(
-            if error.kind == JsonErrorKind::TooDeep { "RecursionError" } else { "Codex 관측 기록" },
+            if error.kind == JsonErrorKind::TooDeep { "깊이 초과" } else { "Codex 관측 기록" },
             format!("Codex 관측 기록을 읽지 못했다: {}: line={line}: {}", display(&paths[file]), error.message),
         )
     })
@@ -148,7 +148,7 @@ pub fn append_codex_observation(home: &Home, payload: &JValue, event: &ObservedE
         Ok(()) => Ok(()),
         Err(PmError::Engine(error)) => Err(failure_of(error)),
         // 몸통과 잠금은 엔진 오류만 만든다. 거절 글이 오면 그 글을 그대로 보인다(설계 9장).
-        Err(PmError::Reject(message)) => Err(ObservationFailure { kind: "OSError".into(), detail: message }),
+        Err(PmError::Reject(message)) => Err(ObservationFailure { kind: "OS 오류".into(), detail: message }),
     }
 }
 
@@ -408,14 +408,14 @@ mod tests {
         std::fs::write(&dir, "not a dir").unwrap();
         let failure = write(&home, START, &ObservedEvent::SubagentStart).unwrap_err();
         #[cfg(unix)]
-        assert_eq!(failure.kind, "FileExistsError");
+        assert_eq!(failure.kind, "OS 오류");
         assert!(failure.detail.ends_with(&pm_pycompat::pyfmt::py_repr_str(&display(&dir))), "{failure:?}");
         assert_eq!(std::fs::read_to_string(&dir).unwrap(), "not a dir");
         std::fs::remove_file(&dir).unwrap();
         std::fs::create_dir_all(dir.join(OBSERVATION_FILE_NAME)).unwrap();
         let failure = write(&home, START, &ObservedEvent::SubagentStart).unwrap_err();
         #[cfg(target_os = "linux")]
-        assert_eq!(failure.kind, "IsADirectoryError", "{failure:?}");
+        assert_eq!(failure.kind, "OS 오류", "{failure:?}");
         assert!(failure.detail.contains(OBSERVATION_FILE_NAME), "{failure:?}");
         assert!(dir.join("codex-observations.jsonl.lock").is_file());
     }
@@ -434,7 +434,7 @@ mod tests {
         std::fs::write(dir.join(OBSERVATION_FILE_NAME), "").unwrap();
         let failure = write(&home, START, &ObservedEvent::SubagentStart).unwrap_err();
         #[cfg(target_os = "linux")]
-        assert_eq!((failure.kind.as_str(), failure.detail.starts_with("[Errno 21] Is a directory: ")), ("IsADirectoryError", true), "{failure:?}");
+        assert_eq!((failure.kind.as_str(), failure.detail.starts_with("Is a directory (os error 21): ")), ("OS 오류", true), "{failure:?}");
         assert!(failure.detail.contains("codex-observations.0.0.jsonl"), "{failure:?}");
         assert_eq!(names(&dir).len(), 6);
         assert_eq!(std::fs::read_to_string(dir.join(OBSERVATION_FILE_NAME)).unwrap().matches('\n').count(), 1);
@@ -481,8 +481,8 @@ mod tests {
     fn listing_failures_are_warnings() {
         use std::os::unix::ffi::OsStrExt;
         let cases: [(&str, fn(&Path)); 2] = [
-            ("UnicodeDecodeError", |dir| std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"codex-observations.\xff.jsonl")), "x").unwrap()),
-            ("OSError", |dir| std::os::unix::fs::symlink("codex-observations.1.1.jsonl", dir.join("codex-observations.1.1.jsonl")).unwrap()),
+            ("UTF-8 오류", |dir| std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"codex-observations.\xff.jsonl")), "x").unwrap()),
+            ("OS 오류", |dir| std::os::unix::fs::symlink("codex-observations.1.1.jsonl", dir.join("codex-observations.1.1.jsonl")).unwrap()),
         ];
         for (kind, plant) in cases {
             let root = TempDir::new();

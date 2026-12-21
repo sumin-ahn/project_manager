@@ -103,7 +103,7 @@ pub fn cluster_complete_binding_problem(
     }
     if binding.as_deref() != Some(owner.as_str()) {
         return Ok(Some(format!(
-            "활성 cluster 멤버는 direct complete할 수 없다 — ticket_finish 묶음 종결의 exact 연결 {owner}가 필요하다"
+            "활성 cluster 멤버는 direct complete할 수 없다 — `pm finish` 묶음 종결의 exact 연결 {owner}가 필요하다"
         )));
     }
     if stripped(record, "status") == "closed" {
@@ -149,7 +149,7 @@ pub fn cluster_binding_problem(
     let base = stripped(&record, "base_branch");
     if branch.is_empty() || base.is_empty() {
         return Ok(Some(format!(
-            "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `board.py cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
+            "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `pm board cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
         )));
     }
     if let Some(tree) = tree {
@@ -416,7 +416,7 @@ pub fn cluster_new_base_branch(ctx: &Ctx, tree: &Path, branch: &str, current: Op
         return Ok(match read_branch_parent(&git, branch)? {
             Some(record) => Ok(record.name),
             None => Err(format!(
-                "묶음 브랜치 {branch} 가 이미 있는데 부모 기록 `branch.{branch}.pm-parent` 가 없어 기준 브랜치를 정하지 못한다(지목 트리: {shown}) — 아무것도 쓰지 않았다. 그 브랜치를 든 작업 폴더에서 `worktree_pool.py rebase <슬롯> --task <task이름> --onto <통합브랜치>` 로 부모를 기록하거나, 쓰지 않는 브랜치면 지운 뒤 다시 실행하라."
+                "묶음 브랜치 {branch} 가 이미 있는데 부모 기록 `branch.{branch}.pm-parent` 가 없어 기준 브랜치를 정하지 못한다(지목 트리: {shown}) — 아무것도 쓰지 않았다. 그 브랜치를 든 작업 폴더에서 `pm worktree rebase <슬롯> --task <task이름> --onto <통합브랜치>` 로 부모를 기록하거나, 쓰지 않는 브랜치면 지운 뒤 다시 실행하라."
             )),
         });
     }

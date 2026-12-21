@@ -56,7 +56,7 @@ fn refused(message: String) -> CheckpointReport {
 
 /// 기록 파일이 없을 때의 엔진 오류(R5-02 다른 동작 9 와 같은 글).
 fn missing_log(ctx: &Ctx, log: &Path) -> EngineError {
-    EngineError::new("FileNotFoundError", format!("기록 파일 없음: {}", rel_to_repo(&ctx.home, log)))
+    EngineError::new("OS 오류", format!("기록 파일 없음: {}", rel_to_repo(&ctx.home, log)))
 }
 
 /// `cmd_checkpoint(home, args)` — 이 차례로 log 에 덧붙인다. `new_id` 는 경계 ID 없는 pre·post 의 새 경계 ID 를 낸다.
@@ -353,7 +353,7 @@ mod tests {
         let home = pm_home(None);
         let error = run(&home, &compaction(Some("main"), Some("s"), None, Some(CompactionPhase::Pre))).unwrap_err();
         let PmError::Engine(error) = error else { panic!() };
-        assert_eq!((error.kind.as_str(), error.detail.contains("기록 파일 없음: ")), ("FileNotFoundError", true));
+        assert_eq!((error.kind.as_str(), error.detail.contains("기록 파일 없음: ")), ("OS 오류", true));
         assert!(!home.home.local_dir.join("ctx-stop").exists());
     }
 
@@ -383,7 +383,7 @@ mod tests {
         }
         let error = run(&home, &compaction(Some("main"), Some("s"), Some("b-1"), Some(CompactionPhase::Post)));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(error, Err(PmError::Engine(ref e)) if e.kind == "PermissionError"), "{error:?}");
+        assert!(matches!(error, Err(PmError::Engine(ref e)) if e.kind == "OS 오류"), "{error:?}");
         assert!(markers(&home).is_empty(), "{:?}", markers(&home));
         assert_eq!(log(&home), HEADER);
         assert_eq!(run(&home, &compaction(Some("main"), Some("s"), Some("b-1"), Some(CompactionPhase::Post))).unwrap().outcome, CheckpointOutcome::Appended("main".into()));

@@ -21,7 +21,7 @@ pub const RESUME_MUTATING_ROLES: [&str; 4] = ["architect", "code-reviewer", "dev
 pub const DELEGATE_ENABLED_KEY: &str = "delegate.enabled";
 
 /// `NO_SILENT_SUBSTITUTE_NOTE` — 위임 채널 실패 안내의 공통 꼬리.
-pub const NO_SILENT_SUBSTITUTE_NOTE: &str = "  재위임은 명시 재호출만 — 이 호출은 설정된 대체 하네스·모델 밖의 다른 하네스/모델로 자동 대체하지 않습니다. 현 세션의 native 모델이 대신 수행하지 마세요(실패는 raw 출력 기록에 남습니다: `pm_delegate.py raw --limit 5`).";
+pub const NO_SILENT_SUBSTITUTE_NOTE: &str = "  재위임은 명시 재호출만 — 이 호출은 설정된 대체 하네스·모델 밖의 다른 하네스/모델로 자동 대체하지 않습니다. 현 세션의 native 모델이 대신 수행하지 마세요(실패는 raw 출력 기록에 남습니다: `pm delegate raw --limit 5`).";
 
 /// `DELEGATE_TIMEOUT_KEY`·`DELEGATE_IDLE_TIMEOUT_KEY` — 하네스 공통 옛 시간 키(R4-01 PM 결정으로 유지). 하네스별 키가 이긴다.
 pub const DELEGATE_TIMEOUT_KEY: &str = "delegate.timeout";

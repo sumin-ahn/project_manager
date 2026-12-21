@@ -300,7 +300,7 @@ fn prompt_file_stat_failure_is_an_engine_error() {
     let run = home.pm(&["--role", "developer", "--cwd", &tree, "--prompt-file", &prompt]);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("[엔진 오류] PermissionError: "), "{}", run.err);
+    assert!(run.err.contains("[엔진 오류] OS 오류: "), "{}", run.err);
 }
 
 /// A23·R4-11 `test_delegate_uses_owner_for_containment_and_rejects_other_engine_board` — 진입 홈이 실 board 를 가졌고 `--cwd` 소유
@@ -338,7 +338,7 @@ fn slot_without_git_is_an_engine_error_before_any_git() {
     for extra in [&[][..], &["--dry-run"][..]] {
         let (code, err, calls) = in_process(&home, &slot, extra);
         assert_eq!((code, calls), (1, 0), "{err}");
-        assert!(err.starts_with("[엔진 오류] RuntimeError: "), "{err}");
+        assert!(err.starts_with("[엔진 오류] 실행 오류: "), "{err}");
     }
     assert_eq!(home.flow.state(), before);
     let (code, err, calls) = in_process(&home, &home.flow.tree, &["--dry-run"]);

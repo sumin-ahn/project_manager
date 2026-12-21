@@ -36,7 +36,7 @@ const COLUMN_GAP: &str = "  ";
 const REQUIRED_MARK: &str = "필수";
 const NOT_DECLARED: &str = "-";
 const TABLE_HEAD: [&str; 2] = [
-    "local.conf 키 — 정본은 `local_conf.py` 레지스트리다(문서는 이 표를 복제하지 않는다).",
+    "local.conf 키 — 정본은 엔진 키 표다(`pm local-conf --keys`)(문서는 이 표를 복제하지 않는다).",
     "필수 = 없으면 핵심 명령(회귀·init)이 못 도는 키 · 기본값 `-` = 선언된 고정 기본값 없음.",
 ];
 const PATTERN_TABLE_HEAD: &str = "패턴 키군 (`<...>` 자리 목록은 코드·선언이 소유한다)";

@@ -216,7 +216,7 @@ pub fn refuse_live_test_not_green(branch: &str) -> Vec<String> {
     out.extend(lines(&[
         "  릴리즈(main 머지)는 릴리즈 라이브 시험 묶음이 이 커밋에서 green 이어야 한다(위 사유 참조).",
         "  - 환경 문제(오프라인·LLM 서비스 장애/한도·통과 조건 검사 오작동)면 — 우회 아님·환경 복구 후 재실행:",
-        "      board.py live-test record",
+        "      pm board live-test record",
         "  - 라이브-무관 변경(docs 등)·긴급 hotfix 면 — 우회(현행 남은 must-fix 없음 표시 clear 필요·부재면 record 1회 선행):",
         "      PM_SKIP_LIVE_TEST=1 PM_ALLOW_PROTECTED_PUSH=1 git push ...",
     ]));
@@ -230,7 +230,7 @@ pub fn refuse_marker_unreadable(branch: &str) -> Vec<String> {
     out.extend(lines(&[
         "  PM_SKIP_LIVE_TEST 는 남은 must-fix 가 없다는 현행 표시(clear)가 명확할 때만 허용된다 — 부재·손상·판독 실패는 fail-closed.",
         "  기록/환경을 복구하고 표시를 다시 생성하라:",
-        "    board.py live-test record",
+        "    pm board live-test record",
     ]));
     out
 }
@@ -241,8 +241,8 @@ pub fn refuse_marker_blocked(branch: &str) -> Vec<String> {
     out.extend(lines(&[
         "  PM_SKIP_LIVE_TEST 는 라이브 시험을 건너뛰는 우회이고 이 차단은 남은 must-fix 때문이다 — 우회 대상이 아니다.",
         "  현재 티켓 fix의 기계 확인 증거로 리뷰 집계 티켓마다 처분을 선언한 뒤 다시 기록하라:",
-        "    additional_reviewer.py --resolve-review <T-NNNN> --pm-verified",
-        "    board.py live-test record",
+        "    pm additional-reviewer --resolve-review <T-NNNN> --pm-verified",
+        "    pm board live-test record",
     ]));
     out
 }
@@ -254,7 +254,7 @@ pub fn refuse_marker_malformed(branch: &str, first_line: &[u8]) -> Vec<String> {
             "[pm 라이브 시험 통과 조건] 보호 브랜치 '{branch}' push 거부 — 남은 must-fix 판정 표시 형식 오류('{}').",
             String::from_utf8_lossy(first_line)
         ),
-        "  허용 형식은 writer가 원자 기록한 clear 또는 blocked 정확 한 줄뿐이다. board.py live-test record를 다시 실행하라.".to_string(),
+        "  허용 형식은 writer가 원자 기록한 clear 또는 blocked 정확 한 줄뿐이다. pm board live-test record를 다시 실행하라.".to_string(),
     ]
 }
 
@@ -286,14 +286,14 @@ pub fn refuse_dirty_tree() -> Vec<String> {
 
 /// C4 — 자기 검증 시작.
 pub fn self_test_start(root: &str) -> String {
-    format!("[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd {root}")
+    format!("[pm 보호 가드] 채택자 자기 검증: pm board regression check --cwd {root}")
 }
 
 /// C5 — 자기 검증 실패.
 pub fn refuse_self_test_failed(rc: u8, repo: &str) -> Vec<String> {
     vec![
         format!("[pm 보호 가드] 채택자 자기 검증 통과 못 함(rc={rc}) — 보호 push 거부. 사유는 위 regression 출력."),
-        format!("  검증 방법 보기·정하기: pm-config verify {repo}"),
+        format!("  검증 방법 보기·정하기: pm config verify {repo}"),
         "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ...".to_string(),
     ]
 }
@@ -340,8 +340,8 @@ pub fn refuse_protected_commit(branch: &str) -> Vec<String> {
 pub fn refuse_branchless_commit() -> Vec<String> {
     lines(&[
         "[pm 보호 가드] 브랜치 없는 HEAD 에서의 commit 거부 — 이 커밋은 어느 브랜치에도 남지 않는다.",
-        "  새 작업 브랜치: pm-config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>",
-        "  기존 브랜치로: worktree_pool.py switch <슬롯> <브랜치>",
+        "  새 작업 브랜치: pm config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>",
+        "  기존 브랜치로: pm worktree switch <슬롯> <브랜치>",
         "  사용자 명시 OK 면: PM_ALLOW_PROTECTED_COMMIT=1 git commit ...",
     ])
 }
@@ -396,7 +396,7 @@ pub fn home_hook_outside(hooks: &str, own: &str) -> String {
 pub fn home_hook_foreign_kept(hook: &str) -> String {
     format!(
         "{HOME_HOOK_NOTICE_PREFIX}설치 생략 — 이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다({hook}). 이 상태로는 push 때 PM 의 \
-         회귀·lint 검사가 돌지 않습니다. 검사를 쓰려면 그 파일을 다른 곳으로 옮긴 뒤 pm-config init 을 다시 실행하십시오."
+         회귀·lint 검사가 돌지 않습니다. 검사를 쓰려면 그 파일을 다른 곳으로 옮긴 뒤 pm config init 을 다시 실행하십시오."
     )
 }
 
@@ -443,18 +443,18 @@ pub fn hook_status_lines(state: HookStatusLine, folder: &str, repo: &str, bootst
     match state {
         HookStatusLine::Absent => vec![
             format!("  훅: {folder} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다"),
-            format!("    → 설치:  pm-config repo add {repo}  (멱등·bare 존재 전제)"),
+            format!("    → 설치:  pm config repo add {repo}  (멱등·bare 존재 전제)"),
         ],
         HookStatusLine::Different => vec![
             format!("  훅: {folder} → ⚠ 훅 파일이 지금 pm 이 쓸 내용과 다르다"),
-            format!("    → 일치시키려면:  pm-config repo add {repo}   (또는 `{bootstrap_entry}` 이 세션 시작에 자동으로 일치시킴)"),
+            format!("    → 일치시키려면:  pm config repo add {repo}   (또는 `{bootstrap_entry}` 이 세션 시작에 자동으로 일치시킴)"),
         ],
         HookStatusLine::Unwired => vec![
             format!(
                 "  훅: {folder} → ⚠ 훅 미등록, bare `core.hooksPath` 가 이 폴더를 가리키지 않아 pre-push·pre-commit 훅이 실행되지 \
                  않는다(보호 꺼짐)"
             ),
-            format!("    → 다시 등록:  pm-config repo add {repo}   (멱등·hooksPath 재설정)"),
+            format!("    → 다시 등록:  pm config repo add {repo}   (멱등·hooksPath 재설정)"),
         ],
         HookStatusLine::CurrentWiringUnknown => vec![format!("  훅: {folder} → ✓ 훅 파일 일치 (등록 확인 불가, bare 부재)")],
         HookStatusLine::Current => vec![format!("  훅: {folder} → ✓ 일치 (훅 파일·hooksPath 등록)")],
@@ -469,7 +469,7 @@ pub fn reinstall_planned(drifted: &[String]) -> String {
 /// 갱신의 bare 없음 줄(Python `update_adapters.py` 571행).
 pub fn reinstall_no_bare(no_bare: &[String]) -> String {
     format!(
-        "→ 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): {} — 미러를 만들면(`pm-config repo add <repo>`) 훅이 걸린다.",
+        "→ 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): {} — 미러를 만들면(`pm config repo add <repo>`) 훅이 걸린다.",
         no_bare.join(", ")
     )
 }

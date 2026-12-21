@@ -296,7 +296,7 @@ mod tests {
         ticket(&kit, "T-0001", &format!("[{SLOT}/src/x.py]"));
         let git = recording(&kit, "-");
         let error = affected_domain_titles(&ctx(&kit, &git), "T-0001").unwrap_err();
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(git.calls.borrow().iter().all(|(cwd, _)| !cwd.starts_with(&slot)), "{:?}", git.calls.borrow());
     }
 

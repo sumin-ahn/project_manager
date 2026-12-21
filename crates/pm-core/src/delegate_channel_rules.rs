@@ -59,7 +59,7 @@ impl ModelScalarError {
     pub fn type_name(&self) -> &'static str {
         match self {
             ModelScalarError::Yaml(error) => error.kind,
-            ModelScalarError::Value(_) => "ValueError",
+            ModelScalarError::Value(_) => "값 오류",
         }
     }
 }
@@ -177,7 +177,7 @@ pub fn normalize_agent_name(
         _ => ("", false),
     };
     if !known || (encoded_tier != NORMAL_TIER && explicit_tier != encoded_tier) || (explicit_tier == HARD_TIER && role != DEVELOPER_ROLE) {
-        return Err(EngineError::new("ValueError", format!("에이전트 {} 의 티어가 아니다: {}", py_repr_str(name), py_repr_str(tier))));
+        return Err(EngineError::new("값 오류", format!("에이전트 {} 의 티어가 아니다: {}", py_repr_str(name), py_repr_str(tier))));
     }
     Ok(Some((role, explicit_tier)))
 }
@@ -218,10 +218,10 @@ mod tests {
         assert_eq!(normalize_agent_name("architect", "codex", Some("normal")).unwrap(), Some(("architect", "normal")));
         let refused = |name: &str, tier: &str| normalize_agent_name(name, "opencode", Some(tier)).unwrap_err();
         let error = refused(" developer-hard ", "normal");
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "에이전트 'developer-hard' 의 티어가 아니다: 'normal'"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "에이전트 'developer-hard' 의 티어가 아니다: 'normal'"));
         assert_eq!(refused("architect", "hard").detail, "에이전트 'architect' 의 티어가 아니다: 'hard'");
         assert_eq!(refused("developer", "").detail, "에이전트 'developer' 의 티어가 아니다: ''");
-        assert_eq!(refused("developer", "x").kind, "ValueError");
+        assert_eq!(refused("developer", "x").kind, "값 오류");
     }
 
     /// `test_deny_remediation_uses_windows_quoting_when_running_on_windows`·`…keeps_posix_quoting_off_windows` 바꿔 옮김 — 두 OS
@@ -265,14 +265,14 @@ mod tests {
     /// 없는 별칭 `*a` 는 ScannerError(Python ComposerError).
     #[test]
     fn model_scalar_yaml_subset_rows() {
-        assert_eq!(frontmatter_model_scalar("!!str 5").unwrap_err().type_name(), "ConstructorError");
+        assert_eq!(frontmatter_model_scalar("!!str 5").unwrap_err().type_name(), "YAML 오류");
         assert_eq!(frontmatter_model_scalar("sonnet\t").unwrap(), "sonnet");
-        assert_eq!(frontmatter_model_scalar("*a").unwrap_err().type_name(), "ScannerError");
+        assert_eq!(frontmatter_model_scalar("*a").unwrap_err().type_name(), "YAML 오류");
         assert_eq!(frontmatter_model_scalar("\"claude-opus-4-1\"").unwrap(), "claude-opus-4-1");
         assert_eq!(frontmatter_model_scalar("~").unwrap_err().to_string(), "model 값이 비어 있음");
         assert_eq!(frontmatter_model_scalar("1.5").unwrap_err().to_string(), "model 값이 string scalar가 아님");
         assert_eq!(frontmatter_model_scalar("x\nmodel2: y").unwrap_err().to_string(), "model frontmatter 파싱 결과가 mapping 하나가 아님");
-        assert_eq!(ModelScalarError::Value(MODEL_EMPTY).type_name(), "ValueError");
+        assert_eq!(ModelScalarError::Value(MODEL_EMPTY).type_name(), "값 오류");
     }
 
     #[test]

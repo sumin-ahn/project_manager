@@ -456,7 +456,7 @@ impl<'a> FinishRecord<'a> {
         let mut lines = vec![format!("완료 조건(DoD) 미마감 — {ticket} ({}건)", problems.len())];
         lines.extend(problems.iter().map(|problem| format!("  ✗ {problem}")));
         lines.push(format!("  · 각 항목을 {DOD_VALUE_FORMS} 로 마감하라."));
-        lines.push("  · board.py complete 의 통과 조건과 **같은 판정**이다 — log/current.md 스켈레톤을 남기기 전에 미리 묻는다.".into());
+        lines.push("  · pm board complete 의 통과 조건과 **같은 판정**이다 — log/current.md 스켈레톤을 남기기 전에 미리 묻는다.".into());
         Ok(Some(lines.join("\n")))
     }
 
@@ -697,10 +697,10 @@ impl<'a> FinishRecord<'a> {
         if let Some(exit) = self.stopped(ticket, !dry_run) {
             return Ok(exit);
         }
-        out.line("\n[2/4] board.py complete...");
+        out.line("\n[2/4] pm board complete...");
         let argv = format!("complete {ticket} --tests-pass --cluster-close {} --task {}", self.cluster, self.task);
         if dry_run {
-            out.line(&format!("  [dry-run] board.py {argv}"));
+            out.line(&format!("  [dry-run] pm board {argv}"));
         } else if let Some(exit) = self.board_complete(ticket)? {
             return Ok(exit);
         }
@@ -840,7 +840,7 @@ impl<'a> FinishRecord<'a> {
             return Err(error.into());
         }
         if code != 0 {
-            self.ctx.out.err_line(&format!("\n[중단] board.py complete 실패 (rc={code}). log/current.md 는 이미 편집됐다."));
+            self.ctx.out.err_line(&format!("\n[중단] pm board complete 실패 (rc={code}). log/current.md 는 이미 편집됐다."));
             return Ok(Some(Exit::Rejected));
         }
         self.ctx.out.line(&format!("  ✓ board: {ticket} → done"));

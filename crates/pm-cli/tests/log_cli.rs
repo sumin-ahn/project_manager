@@ -35,7 +35,7 @@ fn home(tag: &str, log: &str) -> LHome {
 
 /// 기록 파일 없음 엔진 오류(다른 동작 9).
 fn missing_log_error() -> String {
-    format!("[엔진 오류] FileNotFoundError: 기록 파일 없음: {}\n", os_rel(LOG))
+    format!("[엔진 오류] OS 오류: 기록 파일 없음: {}\n", os_rel(LOG))
 }
 
 // ── tail ──
@@ -74,7 +74,7 @@ fn cmd_tail_non_utf8_is_engine_error() {
     h.write_bytes(LOG, b"# Project Log\n\n## [2026-01-01] x\n\xff\n");
     let run = h.run(&["log", "tail"]);
     assert_eq!(run.code, 1);
-    assert_eq!(run.err, "[엔진 오류] UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 33: invalid start byte\n");
+    assert_eq!(run.err, "[엔진 오류] UTF-8 오류: 'utf-8' codec can't decode byte 0xff in position 33: invalid start byte\n");
 }
 
 /// 핸드오프가 쓴 log(측정 c02 바이트)의 마지막 항목을 tail 이 읽는다.
@@ -179,7 +179,7 @@ fn checkpoint_propagates_non_utf8_areas_failure() {
     h.write_bytes(".project_manager/areas.md", b"# Area\n\xff\n");
     let run = h.run(&["log", "checkpoint", "--task", "job"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError: "), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
     assert_eq!(h.log(), LOG_HEADER);
 }
 
@@ -420,7 +420,7 @@ fn archive_invalid_entry_date_is_engine_error() {
     let h = home("log-ar-baddate", &format!("{LOG_HEADER}{bad}{ENTRY_C}"));
     let before = h.log();
     let run = h.run(&["log", "archive", "--before", "2026-06-13"]);
-    assert_eq!((run.code, run.err.as_str()), (1, "[엔진 오류] ValueError: log 항목 날짜를 읽을 수 없음: '2026-13-45'\n"));
+    assert_eq!((run.code, run.err.as_str()), (1, "[엔진 오류] 값 오류: log 항목 날짜를 읽을 수 없음: '2026-13-45'\n"));
     assert_eq!(h.log(), before);
     assert!(!h.exists(".project_manager/wiki/log/archive"));
     h.ok(&["log", "archive", "--keep-last", "1"]);

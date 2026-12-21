@@ -845,7 +845,7 @@ mod tests {
         if readable {
             return; // 권한 검사를 건너뛰는 계정(root)에서는 이 갈래를 만들 수 없다.
         }
-        assert!(matches!(result, Err(PmError::Engine(error)) if error.kind == "PermissionError"));
+        assert!(matches!(result, Err(PmError::Engine(error)) if error.kind == "OS 오류"));
         assert!(path.exists() && fixture.backups().is_empty());
     }
 

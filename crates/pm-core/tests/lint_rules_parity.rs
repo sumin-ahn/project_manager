@@ -168,7 +168,7 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
                 .collect();
             match dependency_findings(&tickets) {
                 Ok(found) => findings(&found),
-                Err(error) => raised("TypeError", &error.0),
+                Err(error) => raised("형식 오류", &error.0),
             }
         }
         "claim_residue" => findings(&claim_residue_finding(&yaml(input)).into_iter().collect::<Vec<_>>()),

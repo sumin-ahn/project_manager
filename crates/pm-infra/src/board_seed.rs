@@ -32,7 +32,7 @@ const TEMP_DIR_REL: &str = ".project_manager/.local/tmp";
 const SEED_PREFIX: &str = "pm_board_seed_";
 const SEED_RANDOM_BYTES: usize = 4;
 const PROTOCOL_ARGS: [&str; 2] = ["-c", "protocol.file.allow=always"];
-const SCAFFOLD_COMMIT_MESSAGE: &str = "board scaffold (pm-import --new --board-submodule)";
+const SCAFFOLD_COMMIT_MESSAGE: &str = "board scaffold (pm import --new --board-submodule)";
 const TICKETS_DIR: &str = "tickets";
 const AREAS_FILE: &str = "areas.md";
 const GITATTRIBUTES_FILE: &str = ".gitattributes";
@@ -94,7 +94,7 @@ impl From<DestError> for BoardSeedError {
 
 /// `git init` 실패 글(N6, Python 글 그대로).
 pub fn init_failure_line(code: i32) -> String {
-    format!("오류: git init 비0 종료({code}) — import 미완(git repo 없이는 board.py init 의 pre-push 훅이 동작하지 않습니다).")
+    format!("오류: git init 비0 종료({code}) — import 미완(git repo 없이는 pm board init 의 pre-push 훅이 동작하지 않습니다).")
 }
 
 impl BoardSeedError {
@@ -133,7 +133,7 @@ impl From<BoardSeedError> for EngineError {
             BoardSeedError::Fs(error) => error.into(),
             BoardSeedError::Dest(error) => error.into(),
             BoardSeedError::Engine(error) => error,
-            BoardSeedError::Interrupted => EngineError::new("KeyboardInterrupt", "board submodule 준비 중 끊김"),
+            BoardSeedError::Interrupted => EngineError::new("중단", "board submodule 준비 중 끊김"),
             other => EngineError::new("BoardSeedError", other.refusal_lines().unwrap_or_default().join("\n")),
         }
     }
@@ -459,7 +459,7 @@ mod tests {
         let error = git_init(&git, Path::new("/nowhere/x")).unwrap_err();
         assert_eq!(
             error.refusal_lines().unwrap(),
-            ["오류: git init 비0 종료(128) — import 미완(git repo 없이는 board.py init 의 pre-push 훅이 동작하지 않습니다)."]
+            ["오류: git init 비0 종료(128) — import 미완(git repo 없이는 pm board init 의 pre-push 훅이 동작하지 않습니다)."]
         );
     }
 }

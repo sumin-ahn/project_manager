@@ -592,7 +592,7 @@ fn protected_branch_slot_blocks_with_switch_cmd() {
     let run = boot.run("t1", SESSION, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("main-참조 (보호브랜치 직접 checkout / origin-추적)"), "{}", run.err);
-    assert!(run.err.contains("해소: python3 .project_manager/tools/pm_config.py task branch t1 work/code_1 t1 --from main"), "{}", run.err);
+    assert!(run.err.contains("해소: pm config task branch t1 work/code_1 t1 --from main"), "{}", run.err);
 }
 
 /// `test_protected_upstream_tracking_blocks_entry`·`test_feature_branch_upstream_passes` — 보호 브랜치 원격 추적은 막고 자기 feature
@@ -695,7 +695,7 @@ fn task_multiple_slots_verify_section_lists_all_owned_workspaces() {
     boot.hold("t1", "feat1");
     boot.hold("t1", "feat2");
     let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("- 저장소 code: 정하지 않음. 정하는 명령: `pm-config verify code none` 또는 `pm-config verify code \"command: <명령>\"`"), "{}", run.out);
+    assert!(run.out.contains("- 저장소 code: 정하지 않음. 정하는 명령: `pm config verify code none` 또는 `pm config verify code \"command: <명령>\"`"), "{}", run.out);
     assert!(run.out.contains("- work/code_1: 정하지 않음\n- work/code_2: 정하지 않음"), "{}", run.out);
     let value = boot.json("t1", SESSION);
     assert_eq!(len(key(key(&value, "verify"), "slots")), 2);

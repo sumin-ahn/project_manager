@@ -53,7 +53,7 @@ pub fn resolve_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out
         Some(Value::Str(text)) if !py_strip(text).is_empty() => py_strip(text).to_string(),
         _ => {
             return Ok(Err(format!(
-                "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `board.py cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
+                "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `pm board cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
             )))
         }
     };

@@ -428,7 +428,7 @@ mod tests {
         let mut git = tree_git(&home, clean(), Answers { submodules: (0, " 1111111111111111111111111111111111111111 vendor/sub\n".into()), ..clean() });
         git.0.insert(populated_sub(&home), Answers { tracked: (128, String::new()), head: 128, ..clean() });
         let checked = check_with(&home, &git, &held(&home), &request(false));
-        assert!(matches!(checked.outcome, Err(PmError::Engine(ref error)) if error.kind == "CalledProcessError"));
+        assert!(matches!(checked.outcome, Err(PmError::Engine(ref error)) if error.kind == "명령 실패"));
         assert!(checked.out.is_empty() && checked.err.is_empty());
     }
 
@@ -439,7 +439,7 @@ mod tests {
         let home = HandoffHome::new();
         let git = tree_git(&home, Answers { submodules: (128, String::new()), ..clean() }, clean());
         let checked = check_with(&home, &git, &held(&home), &with_ack(false, Some("사유"), true, true));
-        assert!(matches!(checked.outcome, Err(PmError::Engine(ref error)) if error.kind == "CalledProcessError"));
+        assert!(matches!(checked.outcome, Err(PmError::Engine(ref error)) if error.kind == "명령 실패"));
     }
 
     /// 새 시험(I3, 표 12-1 의 2·3·5~9): PM 홈·슬롯 어느 트리든 git 실패는 엔진 오류다.
@@ -447,17 +447,17 @@ mod tests {
     fn git_failure_in_any_tree_is_engine_error() {
         let home = HandoffHome::new();
         let failures = [
-            ("커밋이 있는데 tracked diff 실패", Answers { tracked: (128, String::new()), head: 0, ..clean() }, "CalledProcessError"),
-            ("ls-files 실패", Answers { untracked: (128, String::new()), ..clean() }, "CalledProcessError"),
-            ("커밋 없는 트리의 diff --cached 실패", Answers { tracked: (128, String::new()), head: 1, staged: (129, String::new()), ..clean() }, "CalledProcessError"),
+            ("커밋이 있는데 tracked diff 실패", Answers { tracked: (128, String::new()), head: 0, ..clean() }, "명령 실패"),
+            ("ls-files 실패", Answers { untracked: (128, String::new()), ..clean() }, "명령 실패"),
+            ("커밋 없는 트리의 diff --cached 실패", Answers { tracked: (128, String::new()), head: 1, staged: (129, String::new()), ..clean() }, "명령 실패"),
             (
                 "커밋 없는 트리의 ls-files 실패",
                 Answers { tracked: (128, String::new()), head: 1, untracked: (128, String::new()), ..clean() },
-                "CalledProcessError",
+                "명령 실패",
             ),
-            ("저장소 아님", Answers { tracked: (129, String::new()), head: 128, ..clean() }, "CalledProcessError"),
-            ("submodule status 실패", Answers { submodules: (128, String::new()), ..clean() }, "CalledProcessError"),
-            ("해석할 수 없는 submodule 출력", Answers { submodules: (0, "nonsense\n".into()), ..clean() }, "ValueError"),
+            ("저장소 아님", Answers { tracked: (129, String::new()), head: 128, ..clean() }, "명령 실패"),
+            ("submodule status 실패", Answers { submodules: (128, String::new()), ..clean() }, "명령 실패"),
+            ("해석할 수 없는 submodule 출력", Answers { submodules: (0, "nonsense\n".into()), ..clean() }, "값 오류"),
         ];
         for (name, answers, kind) in failures {
             for in_slot in [false, true] {

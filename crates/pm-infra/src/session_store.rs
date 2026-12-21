@@ -200,13 +200,13 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = claimed_tickets_for_session(&home, SESSION);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(result.unwrap_err().kind, "PermissionError");
+        assert_eq!(result.unwrap_err().kind, "OS 오류");
         std::fs::remove_file(&locked).unwrap();
         std::fs::create_dir(dir.join("T-0301.md")).unwrap();
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "IsADirectoryError");
+        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "OS 오류");
         std::fs::remove_dir(dir.join("T-0301.md")).unwrap();
         std::fs::write(dir.join("T-0302.md"), b"---\nid: T-0302\n\xff\n").unwrap();
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "UTF-8 오류");
     }
 
     #[cfg(unix)]

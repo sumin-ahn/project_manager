@@ -333,7 +333,7 @@ mod tests {
         let (_dir, home) = make_home();
         std::fs::write(tickets_dir(&home).join("done/T-0007-t.md"), "---\nid: [\n---\n").unwrap();
         match changelog_material(&home, since) {
-            Err(ChangelogError::Engine(error)) => assert!(error.kind.ends_with("Error"), "{error:?}"),
+            Err(ChangelogError::Engine(error)) => assert_eq!(error.kind, "YAML 오류", "{error:?}"),
             other => panic!("엔진 오류가 아님: {other:?}"),
         }
         let (_dir, home) = make_home();

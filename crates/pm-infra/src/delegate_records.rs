@@ -102,7 +102,7 @@ pub(crate) fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), S
     let role_ok = match get("role") {
         JValue::Arr(_) | JValue::Obj(_) => {
             let kind = if matches!(get("role"), JValue::Arr(_)) { "list" } else { "dict" };
-            return Err(EngineError::new("TypeError", format!("unhashable type: '{kind}'")));
+            return Err(EngineError::new("형식 오류", format!("비교 열쇠로 쓸 수 없는 값이다 ({kind})")));
         }
         JValue::Str(role) => TICKET_COPY_ROLES.contains(&role.as_str()),
         _ => false,
@@ -157,7 +157,7 @@ pub(crate) fn records(pm_home: &Path, out: &Out) -> Result<Vec<JValue>, Delegate
             Err(error) if error.kind == JsonErrorKind::Invalid => error.message,
             Err(error) => {
                 return Err(DelegateRecordsError::Engine(EngineError::new(
-                    if error.kind == JsonErrorKind::TooDeep { "RecursionError" } else { "위임 라운드 기록" },
+                    if error.kind == JsonErrorKind::TooDeep { "깊이 초과" } else { "위임 라운드 기록" },
                     format!("위임 라운드 기록을 읽지 못했다: {shown}: line={line_number}: {}", error.message),
                 )))
             }
@@ -261,14 +261,14 @@ mod tests {
         let extra = good.replace("\"collected_at\":null", "\"collected_at\":null,\"x\":1");
         assert!(check_row(&loads(&extra).unwrap(), 3).unwrap().unwrap_err().contains("schema 불일치"));
         let list_role = good.replace("\"developer\"", "[1]");
-        assert_eq!(check_row(&loads(&list_role).unwrap(), 4).unwrap_err().detail, "unhashable type: 'list'");
+        assert_eq!(check_row(&loads(&list_role).unwrap(), 4).unwrap_err().detail, "비교 열쇠로 쓸 수 없는 값이다 (list)");
         // ticket 이 틀린 행은 role 이 목록·사전이어도 값 형식 불일치다(Python: DelegateError, 경고 뒤 그 행 건너뜀).
         for role in ["[1]", "{\"a\":1}"] {
             let broken = good.replace("\"T-0001\"", "123").replace("\"developer\"", role);
             assert_eq!(check_row(&loads(&broken).unwrap(), 5).unwrap(), Err("위임 라운드 기록 값 형식 불일치: line=5".to_string()));
         }
         let dict_role = good.replace("\"developer\"", "{\"a\":1}");
-        assert_eq!(check_row(&loads(&dict_role).unwrap(), 6).unwrap_err().detail, "unhashable type: 'dict'");
+        assert_eq!(check_row(&loads(&dict_role).unwrap(), 6).unwrap_err().detail, "비교 열쇠로 쓸 수 없는 값이다 (dict)");
         assert!(has_parent_part("a/../b") && !has_parent_part("a/..b"));
     }
 

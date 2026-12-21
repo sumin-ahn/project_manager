@@ -725,8 +725,8 @@ fn pin_check_runs_after_the_guard_on_the_resolved_home() {
         assert!(run.err.starts_with(head) && !run.err.contains("판 고정"), "{head}\n{run:?}");
     };
     // 코드 슬롯: 가드 글이 이긴다.
-    refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `board.py new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
-    refused(&pm_at(&tmp, &worktree, &["finish", "--cluster", "C-rc", "--task", "t1"]), "[중단] `ticket_finish` 를 worktree(코드 전용) 트리에서 실행했습니다");
+    refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `pm board new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
+    refused(&pm_at(&tmp, &worktree, &["finish", "--cluster", "C-rc", "--task", "t1"]), "[중단] `pm finish` 를 worktree(코드 전용) 트리에서 실행했습니다");
     refused(&pm_at(&tmp, &worktree, &["bootstrap", "--task", "t1"]), "[중단·0단계] 부트스트랩을 worktree(코드 전용) 트리에서 실행했습니다");
     // 코드 슬롯의 board 읽기는 소유 홈을 읽는다.
     let list = pm_at(&tmp, &worktree, &["board", "list"]);
@@ -743,7 +743,7 @@ fn pin_check_runs_after_the_guard_on_the_resolved_home() {
     let other = pm_at(&tmp, &worktree, &["board", "list"]);
     assert_eq!(other.code, 1, "{other:?}");
     assert!(other.err.starts_with("[중단] 이 프로젝트는 pm ") && other.out.is_empty(), "{other:?}");
-    refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `board.py new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
+    refused(&pm_at(&tmp, &worktree, &["board", "new", "stray"]), "[중단] `pm board new` 을(를) worktree(코드 전용) 트리에서 실행했습니다");
     // 홈 자신: 기록이 맞으면 돌고, 없으면 홈 자리의 기록 없음 글.
     std::fs::write(&pin, &pinned).unwrap();
     assert_eq!(pm_at(&tmp, &pm_home, &["board", "list"]).code, 0);

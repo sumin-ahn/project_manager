@@ -75,7 +75,7 @@ fn idea_list_non_text_title_is_engine_error() {
         assert_eq!(run.code, 1);
         assert!(run.out.contains("  [open    ] 0001"), "{}", run.out);
         let path = rel(&home, &ideas(&home).join("open").join("0002-x.md"));
-        assert_eq!(run.err, format!("[엔진 오류] TypeError: idea 머리말 title 이 글이 아닙니다 — {path} ({type_name})\n"));
+        assert_eq!(run.err, format!("[엔진 오류] 형식 오류: idea 머리말 title 이 글이 아닙니다 — {path} ({type_name})\n"));
     }
 }
 

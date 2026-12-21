@@ -45,7 +45,7 @@ fn upstream_line(local_conf: &Path) -> Result<String, PmError> {
     let values = local_config_file(local_conf).map_err(|error| PmError::Engine(EngineError::from(error)))?;
     let value = values.iter().rev().find(|(key, _)| key == UPSTREAM_PATH_KEY).map_or("", |(_, value)| value.trim());
     if value.is_empty() {
-        return Ok("upstream: (미등록) — `pm-config upstream set <url|path>` 로 설정하라.".to_string());
+        return Ok("upstream: (미등록) — `pm config upstream set <url|path>` 로 설정하라.".to_string());
     }
     Ok(format!("upstream: {value}  ({})", classify_upstream(value).name()))
 }
@@ -62,7 +62,7 @@ fn release_line(pin: &EnginePin) -> String {
 /// `pm config upstream set <값>` — Ctrl+C 처리기는 받기(curl)에 건다. 깃발이 서면 어느 갈래로 끝나든 130.
 pub(crate) fn set(ctx: &Ctx, value: &str) -> Result<Exit, PmError> {
     if !ctx.home.local_conf.is_file() {
-        ctx.out.err_line(&format!("[중단] local.conf 없음 ({}) — 먼저 `pm-config init` 으로 셋업하라.", display(&ctx.home.local_conf)));
+        ctx.out.err_line(&format!("[중단] local.conf 없음 ({}) — 먼저 `pm config init` 으로 셋업하라.", display(&ctx.home.local_conf)));
         return Ok(Exit::Rejected);
     }
     if let Err(reason) = validate_upstream_value(value).and_then(|()| refuse_control_characters(value)) {
@@ -103,8 +103,8 @@ fn set_release(ctx: &Ctx, value: &str, guard: &InterruptGuard) -> Result<Exit, P
         Err(FetchError::Failed { code, .. }) => return Ok(refuse(ctx, &fetched(format!("curl 종료 코드 {code}")))),
         Err(FetchError::NoCurl) => return Ok(refuse(ctx, &fetched("curl 을 찾지 못했다".to_string()))),
         Err(FetchError::TimedOut) => return Ok(refuse(ctx, &fetched(format!("{}초 안에 끝나지 않았다", DOWNLOAD_TIMEOUT.as_secs())))),
-        Err(FetchError::Launch(text)) => return Err(EngineError::new("OSError", format!("curl 을 띄우지 못했다: {text}")).into()),
-        Err(FetchError::OptionLike(text)) => return Err(EngineError::new("ValueError", format!("받기 인자가 옵션 꼴이다: {text}")).into()),
+        Err(FetchError::Launch(text)) => return Err(EngineError::new("OS 오류", format!("curl 을 띄우지 못했다: {text}")).into()),
+        Err(FetchError::OptionLike(text)) => return Err(EngineError::new("값 오류", format!("받기 인자가 옵션 꼴이다: {text}")).into()),
     };
     let text = String::from_utf8_lossy(&bytes);
     for asset in RELEASE_ASSETS {
@@ -140,7 +140,7 @@ fn set_checkout(ctx: &Ctx, value: &str) -> Result<Exit, PmError> {
         return Ok(refuse(ctx, &format!("경로 upstream 이 git checkout 이 아님: {shown} (`git rev-parse --is-inside-work-tree` 실패).")));
     }
     write_conf_keys(&ctx.home.local_conf, &[(UPSTREAM_PATH_KEY, Some(value))])?;
-    ctx.out.line(&format!("✓ upstream 설정: {value}  (path) — pm_update 가 --from 생략 시 이 값을 쓴다."));
+    ctx.out.line(&format!("✓ upstream 설정: {value}  (path) — `pm update` 가 --from 생략 시 이 값을 쓴다."));
     Ok(Exit::Success)
 }
 

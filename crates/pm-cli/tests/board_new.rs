@@ -72,7 +72,7 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     let shown = pm_infra::paths::display(path.strip_prefix(&home.root).unwrap());
     assert_eq!(
         run.out,
-        format!("created T-0001 ({shown})\n  → fill in 목표 / 완료 조건 / 참고, then `board.py lint --blocking` (placeholders left in the body fail lint)\n")
+        format!("created T-0001 ({shown})\n  → fill in 목표 / 완료 조건 / 참고, then `pm board lint --blocking` (placeholders left in the body fail lint)\n")
     );
     assert!(run.err.contains("  ⓘ 크기 1 묶음 기록 생성: C-T-0001"), "{}", run.err);
     let (fm, body) = load(&path);
@@ -546,8 +546,8 @@ fn promote_succeeds_when_touches_overlap_another_active_ticket() {
 
 // ── 형식 검사의 promote(test_board_promote_fill_check.py) ─────────────────
 
-const HALF_FILLED_BODY: &str = "# T-0001 — 실제 제목\n\n## 목표\n placeholder 검사를 절별로 강화한다(T-0366).\n\n## 인터페이스\n이 ticket 이 만들거나 바꾸는 함수·클래스·CLI·데이터 형식의 시그니처/규격.\n\n## 결정\n구현 방향에 대한 확정 사항 (어떤 방식으로 / 왜). 미정 사항은 \"열린 질문\" 으로.\n\n## 완료 조건 (Definition of Done)\n- [ ] board.py placeholder 집합 강화 + 테스트\n\n## 참고\n- [[architecture]] 관련 절\n- 관련 ADR / spec: [[xxxxx]]\n- 패턴 reference (이미 done 된 비슷한 ticket): T-XXXX\n\n## 메모\n";
-const SELF_CONTAINED_BODY: &str = "# T-0001 — 실제 제목\n\n## 목표\n promote 검사를 절별 placeholder 로 강화한다.\n\n## 인터페이스\n`board._PLACEHOLDERS` 에 인터페이스/결정/참고 뼈대 문장을 추가한다.\n\n## 결정\n placeholder 집합 재사용(단일 깔때기)로 promote 검사 강화·required-section 미추가.\n\n## 완료 조건 (Definition of Done)\n- [ ] board.py placeholder 집합 강화 + 단위 테스트\n\n## 참고\n- ADR-0049 4요소 authoring flow\n- T-0196 발행 검사 재사용\n\n## 메모\n";
+const HALF_FILLED_BODY: &str = "# T-0001 — 실제 제목\n\n## 목표\n placeholder 검사를 절별로 강화한다(T-0366).\n\n## 인터페이스\n이 ticket 이 만들거나 바꾸는 함수·클래스·CLI·데이터 형식의 시그니처/규격.\n\n## 결정\n구현 방향에 대한 확정 사항 (어떤 방식으로 / 왜). 미정 사항은 \"열린 질문\" 으로.\n\n## 완료 조건 (Definition of Done)\n- [ ] pm board placeholder 집합 강화 + 테스트\n\n## 참고\n- [[architecture]] 관련 절\n- 관련 ADR / spec: [[xxxxx]]\n- 패턴 reference (이미 done 된 비슷한 ticket): T-XXXX\n\n## 메모\n";
+const SELF_CONTAINED_BODY: &str = "# T-0001 — 실제 제목\n\n## 목표\n promote 검사를 절별 placeholder 로 강화한다.\n\n## 인터페이스\n`board._PLACEHOLDERS` 에 인터페이스/결정/참고 뼈대 문장을 추가한다.\n\n## 결정\n placeholder 집합 재사용(단일 깔때기)로 promote 검사 강화·required-section 미추가.\n\n## 완료 조건 (Definition of Done)\n- [ ] pm board placeholder 집합 강화 + 단위 테스트\n\n## 참고\n- ADR-0049 4요소 authoring flow\n- T-0196 발행 검사 재사용\n\n## 메모\n";
 const SECTION_DELETED_BODY: &str = "# T-0001 — 실 제목\n\n## 목표\n실제 목표를 채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 실제 산출물\n\n## 참고\n- [[ADR-0049]]\n\n## 메모\n";
 
 #[test]
@@ -973,7 +973,7 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     let notices: Vec<&str> = run.err.lines().filter(|line| line.contains("round-pending")).collect();
     assert_eq!(notices.len(), 1, "{}", run.err);
     let expected = format!(
-        "python3 .project_manager/tools/pm_delegate.py ticket abandon --copy {} --cwd {} --assume-dead",
+        "pm delegate ticket abandon --copy {} --cwd {} --assume-dead",
         pm_infra::paths::display(&copy_path),
         pm_infra::paths::display(&copy_root)
     );

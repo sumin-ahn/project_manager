@@ -59,7 +59,7 @@ const REMOTE_EXCERPT_CHARS: usize = 300;
 const GIT_QUIET_ABSENT_RC: i32 = 1;
 const SYMREF_BRANCH_PREFIX: &str = "refs/heads/";
 const POSTURE_AUTHORITATIVE: &str = "실 격리는 `board list --mine`(strict-exclude loud-warn)이 authoritative";
-const POSTURE_FIX: &str = "`board init --owner <you>` 또는 `board migrate-identity --task <task>`";
+const POSTURE_FIX: &str = "`pm board init --owner <you>`";
 
 /// `status --json` 을 만들다 멈춘 까닭.
 pub(crate) enum StatusJsonError {
@@ -143,7 +143,7 @@ fn usage_error(with_remote: bool, with_board: bool, with_adapters: bool) -> Opti
         return None;
     }
     Some(format!(
-        "[중단] {} 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json {}` 로 다시 실행하라.",
+        "[중단] {} 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json {}` 로 다시 실행하라.",
         given.join(" · "),
         given.join(" ")
     ))
@@ -256,7 +256,7 @@ fn status_text(ctx: &Ctx, command_name: &str) -> Result<Exit, PmError> {
     let sync = sync_report(ctx)?;
     let leases = list_leases(&ctx.home)?;
     let session = session_name(&ctx.home, ctx.env, None)?;
-    ctx.out.line(&format!("# pm-config {command_name} — 세션: {}", session.as_deref().unwrap_or("(비바인딩)")));
+    ctx.out.line(&format!("# pm config {command_name} — 세션: {}", session.as_deref().unwrap_or("(비바인딩)")));
     ctx.out.line(&sync_line(&sync));
     let resolved_user = user_name(&ctx.home, ctx.git, None)?;
     ctx.out.line(&format!(
@@ -357,7 +357,7 @@ fn status_text(ctx: &Ctx, command_name: &str) -> Result<Exit, PmError> {
         for line in [
             "  복구:",
             "    - orphan worktree(git 측·disk 에 존재·작업 있을 수 있음) → 확인 후 `git -C .repos/<repo>.git worktree remove <경로>` 로 사용자가 삭제(위임 원칙).",
-            "    - stale/incomplete 중 worktree dir 이 사라진 dangling 기록 항목 → `pm-config worktree prune-stale`(안전·이미 없는 worktree 의 기록만 정리).",
+            "    - stale/incomplete 중 worktree dir 이 사라진 dangling 기록 항목 → `pm config worktree prune-stale`(안전·이미 없는 worktree 의 기록만 정리).",
             "    - incomplete 인데 worktree 가 남아있으면 위 `git worktree remove` 후 prune-stale.",
         ] {
             ctx.out.line(line);
@@ -667,7 +667,7 @@ struct Wanted {
 fn count_value(text: &str) -> Result<u64, StatusJsonError> {
     py_int(text)
         .and_then(|number| u64::try_from(number).ok())
-        .ok_or_else(|| EngineError::new("ValueError", format!("invalid literal for int() with base 10: {}", pm_pycompat::pyfmt::py_repr_str(text))).into())
+        .ok_or_else(|| EngineError::new("값 오류", format!("정수가 아니다: {}", pm_pycompat::pyfmt::py_repr_str(text))).into())
 }
 
 /// `_status_json_remote` — 슬롯마다 origin 주소와 추적 원격 브랜치(이름·끝 커밋·앞/뒤). (저장소, 원격)마다 `ls-remote` 한 번으로
@@ -694,7 +694,7 @@ fn remote_rows(ctx: &Ctx, leases: &[Lease]) -> Result<Vec<(String, JValue)>, Sta
             // 첫 칸이 비면(추적 원격 브랜치 없음, 커밋 없는 브랜치의 빈 출력) 앞뒤 공백 떼기가 빈 칸들을 지웠으므로 칸 수를 보지 않는다.
             let fields: Vec<&str> = fields_text.split('\t').collect();
             if !fields[0].is_empty() && fields.len() != UPSTREAM_FIELDS {
-                return Err(EngineError::new("KeyError", format!("추적 원격 브랜치 칸이 {UPSTREAM_FIELDS}개가 아니다: {}", lease.slot)).into());
+                return Err(EngineError::new("키 없음", format!("추적 원격 브랜치 칸이 {UPSTREAM_FIELDS}개가 아니다: {}", lease.slot)).into());
             }
             if !fields[0].is_empty() && fields[2] != LOCAL_TRACKING_REMOTE {
                 let found = Upstream {
@@ -749,7 +749,7 @@ fn remote_rows(ctx: &Ctx, leases: &[Lease]) -> Result<Vec<(String, JValue)>, Sta
                     let counts = git_ok(ctx, &path, &["rev-list", "--left-right", "--count", &range], &what)?;
                     let parts: Vec<&str> = counts.split_whitespace().collect();
                     let [left, right] = parts[..] else {
-                        return Err(EngineError::new("ValueError", format!("rev-list 개수가 둘이 아니다: {counts}")).into());
+                        return Err(EngineError::new("값 오류", format!("rev-list 개수가 둘이 아니다: {counts}")).into());
                     };
                     ahead = int(count_value(left)?);
                     behind = int(count_value(right)?);
@@ -898,7 +898,7 @@ mod tests {
         assert_eq!((code.as_str(), err.as_str()), ("0", ""));
         assert_eq!(
             out,
-            format!("# pm-config status — 세션: (비바인딩)\n## 맞춘 판: {} (이 PC 의 pm 과 같다)\n## 정체성(user): me@example.invalid\n## 세션격리(registry/area_owner 기준): single-user (단일/미등록 \
+            format!("# pm config status — 세션: (비바인딩)\n## 맞춘 판: {} (이 PC 의 pm 과 같다)\n## 정체성(user): me@example.invalid\n## 세션격리(registry/area_owner 기준): single-user (단일/미등록 \
              registry) — 단, 티켓 귀속(created_by/claimed_by)이 다중이면 세션 뷰가 strict-exclude 될 수 있다. 실 격리는 `board list --mine`(strict-exclude \
              loud-warn)이 authoritative.\n## 이 세션의 대여: (없음)\n## task 상황 (사람이 명명한 작업스트림):\n  (task 없음 — 명명한 task 미등록·세션은 \
              아래 풀 목록에만 나타남)\n## slot 풀 (풀 전체 슬롯 대여 기록 · 슬롯별 state·보유 task·role + git 요약):\n  (대여 없음 — 아직 worktree 슬롯이 \
@@ -951,7 +951,7 @@ mod tests {
         let strict = posture(&ctx, Some("alice@x")).unwrap();
         assert!(strict.contains("strict (다중사용자·정체성 해소") && strict.contains(POSTURE_AUTHORITATIVE), "{strict}");
         let degrade = posture(&ctx, None).unwrap();
-        assert!(degrade.contains("⚠ degrade-risk") && degrade.contains("board init --owner") && degrade.contains("migrate-identity"), "{degrade}");
+        assert!(degrade.contains("⚠ degrade-risk") && degrade.ends_with("해결 방법: `pm board init --owner <you>`"), "{degrade}");
         assert!(degrade.contains("strict-exclude"), "{degrade}");
         let (_, out, _) = run(&home, "status", false, false);
         assert!(out.contains("## 정체성(user): t@t\n"), "{out}");
@@ -992,7 +992,7 @@ mod tests {
         let mine = with_session(&home, "payjob");
         let (code, out, err) = run_env(&home, &mine, &real, "whoami", false, false);
         assert_eq!((code.as_str(), err.as_str()), ("0", ""), "{out}");
-        assert!(out.starts_with("# pm-config whoami — 세션: payjob\n"), "{out}");
+        assert!(out.starts_with("# pm config whoami — 세션: payjob\n"), "{out}");
         assert!(section(&out, "## 이 세션의 대여:", "## task").contains("  - work/code_1 (repo=code · branch=live-feat)\n"), "{out}");
         assert!(!section(&out, "## 이 세션의 대여:", "## task").contains("work/code_2"));
         let tasks = section(&out, "## task 상황", "## slot 풀");
@@ -1263,7 +1263,7 @@ mod tests {
         };
         let (code, out, err) = run_adapters(false);
         assert_eq!((code.as_str(), out.as_str()), ("2", ""));
-        assert_eq!(err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-adapters` 로 다시 실행하라.\n");
+        assert_eq!(err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-adapters` 로 다시 실행하라.\n");
         let (code, out, err) = run_adapters(true);
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
         assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}\n", display(&home.home.root)));
@@ -1339,7 +1339,7 @@ mod tests {
         home.write(AREAS, &home.read(AREAS).replace("command: make check", "make check"));
         let (code, out, err) = run(&home, "status", true, false);
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
-        assert!(err.starts_with("[중단] ") && err.contains("'make check'") && err.contains("pm-config verify code <값>"), "{err}");
+        assert!(err.starts_with("[중단] ") && err.contains("'make check'") && err.contains("pm config verify code <값>"), "{err}");
         let narrow = "| repo | prefix | git | verify | owner |\n|---|---|---|---|---|\n";
         home.write(AREAS, &format!("{narrow}| code |  | git@example.invalid:app.git | command: make wide | me | trunk | main | me |\n"));
         let document = self::document(&home);
@@ -1377,7 +1377,7 @@ mod tests {
         let home = slot_home(1);
         assert_eq!(
             run(&home, "status", false, true),
-            ("2".into(), String::new(), "[중단] --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-remote` 로 다시 실행하라.\n".into())
+            ("2".into(), String::new(), "[중단] --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-remote` 로 다시 실행하라.\n".into())
         );
         let before = home.state_bytes();
         document(&home);
@@ -1393,7 +1393,7 @@ mod tests {
         let real = RealGit::new(&home.env).unwrap();
         assert_eq!(
             run_flags(&home, &home.env, &real, "status", false, true, true),
-            ("2".into(), String::new(), "[중단] --with-board · --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-board --with-remote` 로 다시 실행하라.\n".into())
+            ("2".into(), String::new(), "[중단] --with-board · --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-board --with-remote` 로 다시 실행하라.\n".into())
         );
         assert_eq!(run_flags(&home, &home.env, &real, "status", false, false, true).0, "2");
         assert_eq!(document(&home).get("board"), Some(&JValue::Null));

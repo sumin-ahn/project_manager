@@ -225,8 +225,8 @@ mod tests {
             .answer(&["rev-parse", "-q", "--verify", "HEAD"], || ok(128, "", "fatal: bad\n"))
             .answer(&["submodule", "status"], || ok(128, "", "fatal: bad\n"));
         let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
-        assert_eq!(slot_head(&slot_git).unwrap_err().type_name(), "CalledProcessError");
-        assert_eq!(snapshot_submodule_pins(&slot_git).unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(slot_head(&slot_git).unwrap_err().type_name(), "명령 실패");
+        assert_eq!(snapshot_submodule_pins(&slot_git).unwrap_err().type_name(), "명령 실패");
     }
 
     #[test]
@@ -249,8 +249,8 @@ mod tests {
         std::fs::create_dir_all(&home.slot).unwrap();
         std::fs::write(home.slot.join(".git"), "gitdir: 없는 곳\n").unwrap();
         let broken = SlotGit::new(&real, &home.env, &home.slot).unwrap();
-        assert_eq!(slot_head(&broken).unwrap_err().type_name(), "CalledProcessError");
-        assert_eq!(snapshot_slot_git(&home.ctx(&real, &out), SLOT).unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(slot_head(&broken).unwrap_err().type_name(), "명령 실패");
+        assert_eq!(snapshot_slot_git(&home.ctx(&real, &out), SLOT).unwrap_err().type_name(), "명령 실패");
     }
 
     #[test]
@@ -393,7 +393,7 @@ mod tests {
             let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
             match expected {
                 Some(answer) => assert_eq!(is_ancestor(&slot_git, OLD_SHA, NEW_SHA).unwrap(), answer, "{code}"),
-                None => assert_eq!(is_ancestor(&slot_git, OLD_SHA, NEW_SHA).unwrap_err().type_name(), "CalledProcessError"),
+                None => assert_eq!(is_ancestor(&slot_git, OLD_SHA, NEW_SHA).unwrap_err().type_name(), "명령 실패"),
             }
         }
     }
@@ -452,7 +452,7 @@ mod tests {
         let (out, _) = home.out();
         let git = compare_git(Some("a1"), NEW_SHA, 129);
         let error = engine_error(compare_slot_git(&home.ctx(&git, &out), SLOT).unwrap_err());
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
     }
 
     #[test]

@@ -171,8 +171,8 @@ mod tests {
     #[test]
     fn engine_error_writes_its_lines_and_1() {
         let (code, _, stderr) =
-            guarded(|_| Err(EngineError::new("KeyError", "'id'").caused_by("원인 하나").into()));
-        assert_eq!((code, stderr.as_str()), (1, "[엔진 오류] KeyError: 'id'\n  원인: 원인 하나\n"));
+            guarded(|_| Err(EngineError::new("키 없음", "'id'").caused_by("원인 하나").into()));
+        assert_eq!((code, stderr.as_str()), (1, "[엔진 오류] 키 없음: 'id'\n  원인: 원인 하나\n"));
     }
 
     #[test]

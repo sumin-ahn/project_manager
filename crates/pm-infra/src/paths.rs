@@ -327,7 +327,7 @@ mod platform {
             Ok(_) => {}
             Err(error) if error.raw_os_error() == Some(SYMLINK_LOOP_ERRNO) => {
                 return Err(EngineError::new(
-                    "RuntimeError",
+                    "실행 오류",
                     format!("Symlink loop from {}", py_repr_str(&display(as_path(&resolved)))),
                 ));
             }
@@ -656,7 +656,7 @@ pub fn path_from_text(text: &str) -> PathBuf {
 /// sh 가 읽는 경로 글 — UTF-8 이어야 하고(아니면 엔진 오류) Windows 는 구분자를 `/` 로 쓴다(Git for Windows 의 sh).
 pub fn sh_path_text(path: &Path) -> Result<String, EngineError> {
     let Some(text) = path.to_str() else {
-        return Err(EngineError::new("UnicodeEncodeError", format!("훅 파일에 적을 경로가 UTF-8 이 아니다: {}", display(path))));
+        return Err(EngineError::new("UTF-8 오류", format!("훅 파일에 적을 경로가 UTF-8 이 아니다: {}", display(path))));
     };
     Ok(if cfg!(windows) { text.replace('\\', "/") } else { text.to_string() })
 }
@@ -1101,7 +1101,7 @@ mod tests {
         std::os::unix::fs::symlink(w.join("loop1"), w.join("loop2")).unwrap();
         for tail in ["loop1", "loop1/x"] {
             let error = resolve_lenient(&w.join(tail)).unwrap_err();
-            assert_eq!(error.kind, "RuntimeError");
+            assert_eq!(error.kind, "실행 오류");
             assert_eq!(error.detail, format!("Symlink loop from {}", py_repr_str(&display(&w.join(tail)))));
         }
     }
@@ -1310,15 +1310,15 @@ mod tests {
         let error = engine_error(owning_pm_home(&linked));
         set_mode(&pointer, 0o644);
         assert_eq!((error.kind.as_str(), error.detail.clone()), (
-            "PermissionError",
-            format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&pointer)))
+            "OS 오류",
+            format!("Permission denied (os error 13): {}", py_repr_str(&display(&pointer)))
         ));
         let commondir = home.join(".git").join("worktrees").join("W").join(COMMONDIR_NAME);
         set_mode(&commondir, 0o000);
         let error = engine_error(owning_pm_home(&linked));
         set_mode(&commondir, 0o644);
-        assert_eq!(error.kind, "PermissionError");
-        assert_eq!(error.detail, format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&commondir))));
+        assert_eq!(error.kind, "OS 오류");
+        assert_eq!(error.detail, format!("Permission denied (os error 13): {}", py_repr_str(&display(&commondir))));
         assert_eq!(owning_pm_home(&linked).unwrap(), home, "권한을 되돌리면 다시 풀린다");
     }
 
@@ -1333,12 +1333,12 @@ mod tests {
         let areas = home_at(d.path(), None, Some(&pm.join("board"))).map(|home| areas_file(&home));
         set_mode(&pm, 0o755);
         let error = result.unwrap_err();
-        assert_eq!(error.kind, "PermissionError", "wiki 로 내려앉지 않는다");
+        assert_eq!(error.kind, "OS 오류", "wiki 로 내려앉지 않는다");
         assert_eq!(
             error.detail,
-            format!("[Errno 13] Permission denied: {}", py_repr_str(&display(&pm.join("board").join("tickets"))))
+            format!("Permission denied (os error 13): {}", py_repr_str(&display(&pm.join("board").join("tickets"))))
         );
-        assert_eq!(areas.unwrap().unwrap_err().kind, "PermissionError");
+        assert_eq!(areas.unwrap().unwrap_err().kind, "OS 오류");
     }
 
     #[test]
@@ -1425,7 +1425,7 @@ mod tests {
         {
             std::os::unix::fs::symlink(root.join("work/loop"), root.join("work/loop")).unwrap();
             let error = slot_from_worktree_path(&home, &display(&root.join("work/loop"))).unwrap_err();
-            assert_eq!(error.kind, "RuntimeError", "{error:?}");
+            assert_eq!(error.kind, "실행 오류", "{error:?}");
         }
     }
 
@@ -1500,8 +1500,8 @@ mod tests {
         let dir = TempDir::new();
         let home = slot_home(&dir);
         std::os::unix::fs::symlink(home.root.join("work/loop"), home.root.join("work/loop")).unwrap();
-        assert_eq!(slot_from_cwd(&home, &home.root.join("work/loop/x")).unwrap_err().kind, "RuntimeError");
-        assert_eq!(is_pool_worktree_slot(&home, "work/loop").unwrap_err().kind, "RuntimeError");
+        assert_eq!(slot_from_cwd(&home, &home.root.join("work/loop/x")).unwrap_err().kind, "실행 오류");
+        assert_eq!(is_pool_worktree_slot(&home, "work/loop").unwrap_err().kind, "실행 오류");
         assert!(matches!(normalize_slot(&home, "work/loop"), Err(SlotValueError::Engine(_))));
         assert!(is_pool_worktree_slot(&home, "work/legacy-dir").unwrap());
         assert!(!is_pool_worktree_slot(&home, ".").unwrap());
@@ -1562,11 +1562,11 @@ mod tests {
         let code = |code: i32| ScriptedGit::new().answer(&args, move || ok(code, "", "fatal: x\n"));
         assert_eq!(path_repo_root(&code(128), dir.path()).unwrap(), None);
         let error = path_repo_root(&code(129), dir.path()).unwrap_err();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.ends_with("returned non-zero exit status 129."), "{}", error.detail);
         assert_eq!(error.causes, ["fatal: x"]);
         let missing = ScriptedGit::new().answer(&args, || Err(GitError::Missing));
-        assert_eq!(path_repo_root(&missing, dir.path()).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(path_repo_root(&missing, dir.path()).unwrap_err().kind, "OS 오류");
         let empty = ScriptedGit::new().answer(&args, || ok(0, "  \n", ""));
         assert_eq!(path_repo_root(&empty, dir.path()).unwrap(), None);
         // 파일 경로는 부모 폴더에서 묻는다.
@@ -1623,6 +1623,6 @@ mod tests {
         let outcome = owns_real_board(&pm_dir);
         fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).unwrap();
         let error = outcome.unwrap_err();
-        assert_eq!(error.kind, "PermissionError", "{error:?}");
+        assert_eq!(error.kind, "OS 오류", "{error:?}");
     }
 }

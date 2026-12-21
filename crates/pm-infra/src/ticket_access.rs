@@ -28,7 +28,7 @@ pub fn distinct_ticket_users(home: &Home, out: &Out) -> Result<usize, EngineErro
         let dir = tickets_dir(home).join(status);
         for name in glob_names(&dir, "T-*.md")? {
             let Some((fm, _)) = load_ticket_soft(home, &dir.join(name), out) else { continue };
-            users.extend(ticket_users(&fm).map_err(|error| EngineError::new("TypeError", error.0))?);
+            users.extend(ticket_users(&fm).map_err(|error| EngineError::new("형식 오류", error.0))?);
         }
     }
     users.sort();
@@ -112,7 +112,7 @@ fn front_text(fm: &Value, key: &str, path: &Path) -> Result<String, EngineError>
         Some(Value::Str(text)) => Ok(text.clone()),
         Some(other) if !other.truthy() => Ok(String::new()),
         Some(other) => Err(EngineError::new(
-            "TypeError",
+            "형식 오류",
             format!("티켓 {} 의 {key} 가 글이 아니다: {}", crate::paths::display(path), py_str(other)),
         )),
     }

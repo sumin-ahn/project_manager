@@ -316,7 +316,7 @@ fn manifest_rules_match_python() {
                     ("text".to_string(), s(&merged.text)),
                     ("conflicts".to_string(), strs(&merged.conflicts)),
                 ]),
-                Err(error) => raised("ValueError", &error.to_string()),
+                Err(error) => raised("값 오류", &error.to_string()),
             }
         }
         "notation_template_map" => {
@@ -353,7 +353,7 @@ fn harness_selection_matches_python() {
     check("harness", |name, args| match name {
         "parse_harness_selection" => match parse_harness_selection(text(&args[0])) {
             Ok(selected) => strs(&selected),
-            Err(error) => raised("ValueError", &error.to_string()),
+            Err(error) => raised("값 오류", &error.to_string()),
         },
         other => panic!("모르는 이름: {other}"),
     });

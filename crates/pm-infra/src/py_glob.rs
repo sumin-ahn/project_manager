@@ -29,7 +29,7 @@ fn entries(dir: &Path) -> Result<Option<Vec<(String, bool)>>, EngineError> {
     for entry in listing {
         let entry = entry.map_err(|error| EngineError::from(FsError::io(error, dir)))?;
         let name = entry.file_name().into_string().map_err(|raw| {
-            EngineError::new("UnicodeDecodeError", format!("파일 이름이 UTF-8 이 아닙니다: {}", display(&dir.join(raw))))
+            EngineError::new("UTF-8 오류", format!("파일 이름이 UTF-8 이 아닙니다: {}", display(&dir.join(raw))))
         })?;
         let walk_dir = entry.file_type().map_err(|error| EngineError::from(FsError::io(error, &dir.join(&name))))?.is_dir();
         found.push((name, walk_dir));

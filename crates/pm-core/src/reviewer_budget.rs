@@ -49,7 +49,7 @@ macro_rules! authoritative_ticket_context {
 }
 macro_rules! unaccounted_run_tail {
     () => {
-        "리뷰어를 부르면 라운드 기록에 남지 않고 라운드·세션 호출 예산도 쓰지 않습니다 — 그 라운드에서 나온 반려 must-fix 는 릴리즈 차단(`board.py live-test record`)이 읽는 기록에 남지 않습니다.\n  · 집계에 넣으려면 `--ticket <T-NNNN>`(리뷰 집계 티켓 자동 유도) 또는 `--review-ticket <T-NNNN>` 로 실행하세요."
+        "리뷰어를 부르면 라운드 기록에 남지 않고 라운드·세션 호출 예산도 쓰지 않습니다 — 그 라운드에서 나온 반려 must-fix 는 릴리즈 차단(`pm board live-test record`)이 읽는 기록에 남지 않습니다.\n  · 집계에 넣으려면 `--ticket <T-NNNN>`(리뷰 집계 티켓 자동 유도) 또는 `--review-ticket <T-NNNN>` 로 실행하세요."
     };
 }
 
@@ -148,12 +148,12 @@ pub fn review_ticket_opt_out_conflict_guidance(review_ticket: &str) -> String {
 /// `_SESSION_BUDGET_GUIDANCE` — 시작 시각이 없거나 비면 "미기록"(Python 부르는 쪽의 `started or "미기록"`).
 pub fn session_budget_guidance(review_ticket: &str, spent: u64, budget: u64, started: Option<&str>, record_path: &str) -> String {
     let started = started.filter(|text| !text.is_empty()).unwrap_or(STARTED_UNRECORDED);
-    format!("오류: 세션 호출 예산 소진 — `--reset-session-budget` 으로 재개(예산 리셋)\n  리뷰 집계 티켓 {review_ticket} · 세션 호출 예산 spent={spent} (예산 {budget} · 시작 {started})\n  · 리뷰 집계 티켓별 라운드 상한과 **별개**인 세션 단위 총 라운드 예산입니다 — 티켓 수 × 라운드 상한으로 라운드가 확장되는 것을 막습니다.\n  · 먼저 `--rounds-report` 로 라운드별 산출을 확인하세요.\n  · 같은 범위가 정상적으로 마무리되는 중이면 PM 이 자율로 `--reset-session-budget` 을 붙여 재개합니다 (spent 를 0 으로 리셋):\n      python3 .project_manager/tools/additional_reviewer.py --review-ticket {review_ticket} --reset-session-budget [기존 옵션]\n  · 마무리가 안 되고 있으면(같은 지적 반복·범위 발산) 사용자에게 보고하세요.\n  · 예산 조정은 local.conf `additional_reviewer.session_budget`.\n  (기록 파일: {record_path})")
+    format!("오류: 세션 호출 예산 소진 — `--reset-session-budget` 으로 재개(예산 리셋)\n  리뷰 집계 티켓 {review_ticket} · 세션 호출 예산 spent={spent} (예산 {budget} · 시작 {started})\n  · 리뷰 집계 티켓별 라운드 상한과 **별개**인 세션 단위 총 라운드 예산입니다 — 티켓 수 × 라운드 상한으로 라운드가 확장되는 것을 막습니다.\n  · 먼저 `--rounds-report` 로 라운드별 산출을 확인하세요.\n  · 같은 범위가 정상적으로 마무리되는 중이면 PM 이 자율로 `--reset-session-budget` 을 붙여 재개합니다 (spent 를 0 으로 리셋):\n      pm additional-reviewer --review-ticket {review_ticket} --reset-session-budget [기존 옵션]\n  · 마무리가 안 되고 있으면(같은 지적 반복·범위 발산) 사용자에게 보고하세요.\n  · 예산 조정은 local.conf `additional_reviewer.session_budget`.\n  (기록 파일: {record_path})")
 }
 
 /// `_RESOLVE_REVIEW_PM_VERIFIED_GUIDANCE`.
 pub fn resolve_review_pm_verified_guidance(review_ticket: &str, detail: &str) -> String {
-    format!("오류: 리뷰 집계 티켓 {review_ticket} 에는 pm-verified 처분을 선언할 수 없습니다 — {detail}\n  · `--pm-verified` 는 PM 판정 범위(수락한 리뷰 지적)가 그 채널 accepted 남은 지적 없이, 그 채널 남은 must-fix 건수만큼 전건 처분되고, accepted 가 있었을 때만 기계 확인이 1건 이상 기록됐을 때만 선언됩니다.\n  · 판정 범위 상태는 `python3 .project_manager/tools/pm_delegate.py review accepted --ticket {review_ticket}` 로 확인하세요.")
+    format!("오류: 리뷰 집계 티켓 {review_ticket} 에는 pm-verified 처분을 선언할 수 없습니다 — {detail}\n  · `--pm-verified` 는 PM 판정 범위(수락한 리뷰 지적)가 그 채널 accepted 남은 지적 없이, 그 채널 남은 must-fix 건수만큼 전건 처분되고, accepted 가 있었을 때만 기계 확인이 1건 이상 기록됐을 때만 선언됩니다.\n  · 판정 범위 상태는 `pm delegate review accepted --ticket {review_ticket}` 로 확인하세요.")
 }
 
 /// `_RESOLVE_REVIEW_UNKNOWN_GUIDANCE`.
@@ -179,7 +179,7 @@ pub fn resolve_review_mode_guidance(review_ticket: &str) -> String {
 
 /// `_RESOLVE_REVIEW_REQUIRED_GUIDANCE` — `value` 는 플래그 뒤에 붙일 글(없으면 빈 글).
 pub fn resolve_review_required_guidance(flag: &str, value: &str) -> String {
-    format!("오류: `{flag}` 는 `--resolve-review <T-NNNN>` 와 함께 써야 합니다 — 처분할 리뷰 집계 티켓이 없으면 선언할 사실이 없습니다.\n      python3 .project_manager/tools/additional_reviewer.py --resolve-review <T-NNNN> {flag}{value}")
+    format!("오류: `{flag}` 는 `--resolve-review <T-NNNN>` 와 함께 써야 합니다 — 처분할 리뷰 집계 티켓이 없으면 선언할 사실이 없습니다.\n      pm additional-reviewer --resolve-review <T-NNNN> {flag}{value}")
 }
 
 /// `_versioned_block_requirement(next_finding_id, confirmation_ids)` — 추가 리뷰어 채널의 구조화 블록 요구. 다음 ID 가 없거나
@@ -194,7 +194,7 @@ pub fn versioned_block_requirement<S: AsRef<str>>(next_finding_id: Option<&str>,
     let next_id = format!("`{next_id}`");
     let top_severity = PM_REVIEW_SEVERITY_MUST_FIX;
     let placeholder_words = CONTRACT_PLACEHOLDER_WORDS.join("·");
-    let rules = format!("- `id` 는 이 채널 전용 접두 `{prefix}-` 를 쓰고 **이번 라운드는 {next_id} 부터** 매긴다 —\n  티켓 전역 유일이라 본문에 이미 있는 ID 를 다시 쓰면 엔진이 이 라운드를 돌려받지 않는다.\n- `severity` 가 \"반드시 고쳐야 하는가\"의 단일 진실이다(가장 높은 값 `{top_severity}` 는 산문\n  must-fix 절과 같은 건수여야 한다).\n- `authority` 는 티켓 §목표/§결정 또는 `[[T-NNNN]]`·`[[ADR-NNNN]]` 같은 권위 근거를 적는다.\n- 직전 라운드 지적의 해소 확인 라운드는 그 `{prefix}-` ID 를 `confirmations` 에 싣는다.\n- `fix_contract`의 여섯 문자열은 모두 **구체값**이어야 한다. angle-bracket metavariable와\n  parser 금지어({placeholder_words})를 쓰지 마라. 경로는 실제 repo-relative 경로를, 명령은\n  그대로 실행 가능한 단일 명령을 적는다.\n- 구조화 블록의 JSON 문자열 값에는 `<` 또는 `>` 문자를 아예 쓰지 마라. metavariable가\n  필요하면 꺾쇠 없이 `ticket ID`처럼 평문으로 적는다.\n- 유효한 구체값 예: location=`.project_manager/tools/additional_reviewer.py:_VERSIONED_BLOCK_RULES` ·\n  failure=`금지어 안내가 parser 목록과 어긋난다` · design=`parser 상수에서 안내를 렌더한다` ·\n  test=`tests/test_config.py` · command=`make check` · expected=`ok`.\n- 위 티켓 본문에 이미 있는 블록(지난 라운드 산출·빈 양식)을 회신에 **재인용하지 마라** —\n  이 회신에는 네가 이번에 낸 블록 하나만 있어야 한다.\n- 블록이 없거나 스키마를 어기면 엔진이 이 라운드를 돌려받지 않는다(라운드 파일 없음 · 종료코드 ≠ 0).\n\n");
+    let rules = format!("- `id` 는 이 채널 전용 접두 `{prefix}-` 를 쓰고 **이번 라운드는 {next_id} 부터** 매긴다 —\n  티켓 전역 유일이라 본문에 이미 있는 ID 를 다시 쓰면 엔진이 이 라운드를 돌려받지 않는다.\n- `severity` 가 \"반드시 고쳐야 하는가\"의 단일 진실이다(가장 높은 값 `{top_severity}` 는 산문\n  must-fix 절과 같은 건수여야 한다).\n- `authority` 는 티켓 §목표/§결정 또는 `[[T-NNNN]]`·`[[ADR-NNNN]]` 같은 권위 근거를 적는다.\n- 직전 라운드 지적의 해소 확인 라운드는 그 `{prefix}-` ID 를 `confirmations` 에 싣는다.\n- `fix_contract`의 여섯 문자열은 모두 **구체값**이어야 한다. angle-bracket metavariable와\n  parser 금지어({placeholder_words})를 쓰지 마라. 경로는 실제 repo-relative 경로를, 명령은\n  그대로 실행 가능한 단일 명령을 적는다.\n- 구조화 블록의 JSON 문자열 값에는 `<` 또는 `>` 문자를 아예 쓰지 마라. metavariable가\n  필요하면 꺾쇠 없이 `ticket ID`처럼 평문으로 적는다.\n- 유효한 구체값 예: location=`src/review_block.rs:VERSIONED_BLOCK_RULES` ·\n  failure=`금지어 안내가 parser 목록과 어긋난다` · design=`parser 상수에서 안내를 렌더한다` ·\n  test=`tests/config.rs` · command=`make check` · expected=`ok`.\n- 위 티켓 본문에 이미 있는 블록(지난 라운드 산출·빈 양식)을 회신에 **재인용하지 마라** —\n  이 회신에는 네가 이번에 낸 블록 하나만 있어야 한다.\n- 블록이 없거나 스키마를 어기면 엔진이 이 라운드를 돌려받지 않는다(라운드 파일 없음 · 종료코드 ≠ 0).\n\n");
     let confirmations: Vec<String> = match confirmation_ids {
         Some(ids) => ids.iter().map(|id| id.as_ref().to_string()).collect(),
         None => vec![finding_placeholder_id(role)?],
@@ -252,7 +252,7 @@ pub fn reserved_review_ticket_error(review_ticket: Option<&str>, flag: &str) -> 
 /// Python `type(value).__name__`(JSON 값). 리뷰 라운드 기록 판정(`pm_infra::review_rounds`)도 쓴다.
 pub fn python_type_name(value: &JValue) -> &'static str {
     match value {
-        JValue::Null => "NoneType",
+        JValue::Null => "null",
         JValue::Bool(_) => "bool",
         JValue::Int(_) | JValue::BigInt(_) => "int",
         JValue::Float(_) => "float",

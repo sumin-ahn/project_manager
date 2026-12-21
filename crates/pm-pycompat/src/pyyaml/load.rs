@@ -41,7 +41,7 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
     loop {
         let (event, mark) = parser
             .next_token()
-            .map_err(|e| err("ScannerError", e.to_string()))?;
+            .map_err(|e| err("YAML 오류", e.to_string()))?;
         let completed: Option<Value> = match event {
             Event::StreamStart | Event::Nothing => None,
             Event::StreamEnd => break,
@@ -55,7 +55,7 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
             }
             Event::Alias(_) => {
                 return Err(err(
-                    "ConstructorError",
+                    "YAML 오류",
                     format!(
                         "별칭(*alias)은 지원하지 않는다 (line {} column {})",
                         mark.line(),
@@ -66,7 +66,7 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
             Event::Scalar(value, style, _anchor, tag) => {
                 if tag.is_some() {
                     return Err(err(
-                        "ConstructorError",
+                        "YAML 오류",
                         format!(
                             "명시 태그는 지원하지 않는다 (line {} column {})",
                             mark.line(),
@@ -77,7 +77,7 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
                 Some(construct_scalar(&value, style)?)
             }
             Event::SequenceStart(_, tag) | Event::MappingStart(_, tag) if tag.is_some() => {
-                return Err(err("ConstructorError", "명시 태그는 지원하지 않는다"));
+                return Err(err("YAML 오류", "명시 태그는 지원하지 않는다"));
             }
             Event::SequenceStart(..) => {
                 stack.push(Frame::Seq(Vec::new()));
@@ -89,11 +89,11 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
             }
             Event::SequenceEnd => match stack.pop() {
                 Some(Frame::Seq(items)) => Some(Value::Seq(items)),
-                _ => return Err(err("ParserError", "시퀀스 끝이 맞지 않는다")),
+                _ => return Err(err("YAML 오류", "시퀀스 끝이 맞지 않는다")),
             },
             Event::MappingEnd => match stack.pop() {
                 Some(Frame::Map(entries, None)) => Some(Value::Map(entries)),
-                _ => return Err(err("ParserError", "매핑 끝이 맞지 않는다")),
+                _ => return Err(err("YAML 오류", "매핑 끝이 맞지 않는다")),
             },
         };
         if let Some(value) = completed {
@@ -104,7 +104,7 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
                     None => {
                         if matches!(value, Value::Seq(_) | Value::Map(_)) {
                             return Err(err(
-                                "ConstructorError",
+                                "YAML 오류",
                                 "while constructing a mapping found unhashable key",
                             ));
                         }
@@ -125,7 +125,7 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
     match documents.len() {
         0 => Ok(Value::Null),
         1 => Ok(documents.pop().unwrap()),
-        _ => Err(err("ComposerError", "expected a single document in the stream")),
+        _ => Err(err("YAML 오류", "expected a single document in the stream")),
     }
 }
 
@@ -143,9 +143,9 @@ fn construct_scalar(value: &str, style: TScalarStyle) -> Result<Value, LoadError
         ImplicitTag::Int => construct_int(value),
         ImplicitTag::Float => Ok(Value::Float(construct_float(value))),
         ImplicitTag::Timestamp => construct_timestamp(value),
-        ImplicitTag::Merge => Err(err("ConstructorError", "merge 키(<<)는 지원하지 않는다")),
+        ImplicitTag::Merge => Err(err("YAML 오류", "merge 키(<<)는 지원하지 않는다")),
         ImplicitTag::Value | ImplicitTag::Yaml => Err(err(
-            "ConstructorError",
+            "YAML 오류",
             format!(
                 "could not determine a constructor for the tag 'tag:yaml.org,2002:{}'",
                 resolve_plain(value).suffix()
@@ -163,7 +163,7 @@ fn construct_int(raw: &str) -> Result<Value, LoadError> {
     if value.starts_with(['+', '-']) {
         value.remove(0);
     }
-    let overflow = || err("ConstructorError", format!("정수 범위를 넘는다: {raw}"));
+    let overflow = || err("YAML 오류", format!("정수 범위를 넘는다: {raw}"));
     let parsed: i64 = if value == "0" {
         0
     } else if let Some(bin) = value.strip_prefix("0b") {
@@ -246,13 +246,13 @@ fn construct_timestamp(raw: &str) -> Result<Value, LoadError> {
     let text = raw.strip_suffix('\n').unwrap_or(raw);
     let caps = timestamp_re()
         .captures(text)
-        .ok_or_else(|| err("ConstructorError", format!("timestamp 형식이 아니다: {raw}")))?;
+        .ok_or_else(|| err("YAML 오류", format!("timestamp 형식이 아니다: {raw}")))?;
     let num = |name: &str| caps.name(name).map(|m| m.as_str().parse::<u32>().unwrap_or(0));
     let year = num("year").unwrap() as i32;
     let month = num("month").unwrap();
     let day = num("day").unwrap();
     if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || year < 1 {
-        return Err(err("ValueError", "day is out of range for month"));
+        return Err(err("값 오류", "day is out of range for month"));
     }
     let Some(hour) = num("hour") else {
         return Ok(Value::Date { year, month, day });
@@ -260,7 +260,7 @@ fn construct_timestamp(raw: &str) -> Result<Value, LoadError> {
     let minute = num("minute").unwrap();
     let second = num("second").unwrap();
     if hour > 23 || minute > 59 || second > 59 {
-        return Err(err("ValueError", "시각 값이 범위를 넘는다"));
+        return Err(err("값 오류", "시각 값이 범위를 넘는다"));
     }
     let mut microsecond = 0;
     if let Some(fraction) = caps.name("fraction").map(|m| m.as_str()).filter(|f| !f.is_empty()) {

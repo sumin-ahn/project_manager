@@ -178,7 +178,7 @@ fn opencode_card_refuses_reasoning_the_model_lacks() {
     fake_opencode(&bin);
     let env = child_env(&bin);
     let message = leak(render_researcher(&dir.0, &env, &[("DELEGATE_MODEL_RESEARCHER", PLAIN_MODEL), ("DELEGATE_REASONING_RESEARCHER", "high")], &OPENCODE_PROFILE, &[]));
-    for expected in ["delegate.researcher.reasoning=high", PLAIN_MODEL, "저장이면", "pm-config update 를 다시 실행"] {
+    for expected in ["delegate.researcher.reasoning=high", PLAIN_MODEL, "저장이면", "pm config update 를 다시 실행"] {
         assert!(message.contains(expected), "{message}");
     }
     let message = leak(render_researcher(&dir.0, &env, &[("DELEGATE_REASONING_RESEARCHER", "high")], &OPENCODE_PROFILE, &[]));
@@ -197,7 +197,7 @@ fn opencode_variant_line_neutralized_without_lookup() {
     let env = child_env(&bin);
     let unset = render_researcher(&dir.0, &env, &[("DELEGATE_MODEL_RESEARCHER", PLAIN_MODEL)], &OPENCODE_PROFILE, &[]).unwrap();
     let line = unset.lines().nth(4).unwrap();
-    assert!(line.starts_with("# variant: ") && line.ends_with("  # TODO: pm-config apply --set delegate.researcher.reasoning=<추론> 을 실행하면 이 줄이 그 값으로 그려진다"), "{line}");
+    assert!(line.starts_with("# variant: ") && line.ends_with("  # TODO: pm config apply --set delegate.researcher.reasoning=<추론> 을 실행하면 이 줄이 그 값으로 그려진다"), "{line}");
     let unused = render_researcher(&dir.0, &env, &[("DELEGATE_MODEL_RESEARCHER", "opus"), ("DELEGATE_REASONING_RESEARCHER", "high")], &CLAUDE_PROFILE, &[]).unwrap();
     let line = unused.lines().nth(4).unwrap();
     assert!(line.starts_with("# variant: ") && line.contains("delegate.researcher.harness"), "{line}");

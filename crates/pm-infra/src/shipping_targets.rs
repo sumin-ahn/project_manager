@@ -43,7 +43,7 @@ pub fn resolve_target_root(home: &Home, target_name: &str) -> Result<PathBuf, En
         || target_name.split('/').any(|part| part == PARENT_SEGMENT);
     if rejected {
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!(
                 "잘못된 타깃 이름: {}. 타깃은 단일 path segment 이어야 한다 ('/', '..', 빈 문자열 불허).",
                 py_repr_str(target_name)
@@ -55,7 +55,7 @@ pub fn resolve_target_root(home: &Home, target_name: &str) -> Result<PathBuf, En
     let candidate = resolve_lenient(&templates.join(target_name))?;
     if candidate.parent() != Some(templates_resolved.as_path()) {
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!(
                 "타깃 경로 탈출 시도: {} → {}. 허용 범위: {}/<name>.",
                 py_repr_str(target_name),
@@ -68,7 +68,7 @@ pub fn resolve_target_root(home: &Home, target_name: &str) -> Result<PathBuf, En
         let known = if is_dir(&templates)? { directory_names(&templates, true)? } else { Vec::new() };
         let hint = if known.is_empty() { NO_TARGETS.to_string() } else { known.join(", ") };
         return Err(EngineError::new(
-            "FileNotFoundError",
+            "OS 오류",
             format!(
                 "알 수 없는 타깃 또는 디렉토리 없음: {}. REPO/templates/<name>/ 디렉토리를 먼저 만들어라. 현재 발견된 타깃: {hint}",
                 py_repr_str(target_name)

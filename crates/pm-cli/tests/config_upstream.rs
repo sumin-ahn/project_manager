@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 const PIN: &str = ".project_manager/engine.pin";
 const LOCAL_CONF: &str = ".project_manager/local.conf";
 const REFUSED: &str = "[중단] upstream 값 거부 (기록 안 함) — ";
-const UNREGISTERED: &str = "upstream: (미등록) — `pm-config upstream set <url|path>` 로 설정하라.\n";
+const UNREGISTERED: &str = "upstream: (미등록) — `pm config upstream set <url|path>` 로 설정하라.\n";
 const NO_RELEASE: &str = "release: (없음 — 개발 판 고정. 다른 PC 는 이 판을 받지 못한다)\n";
 
 struct Lab {
@@ -118,7 +118,7 @@ fn upstream_show_and_set() {
     let shown = checkout.display().to_string();
     let calls = lab.calls();
     let set = lab.run(&["set", &shown]);
-    assert_eq!((set.code, set.out.clone()), (0, format!("✓ upstream 설정: {shown}  (path) — pm_update 가 --from 생략 시 이 값을 쓴다.\n")), "{set:?}");
+    assert_eq!((set.code, set.out.clone()), (0, format!("✓ upstream 설정: {shown}  (path) — `pm update` 가 --from 생략 시 이 값을 쓴다.\n")), "{set:?}");
     assert_eq!(set.err, "", "보호 훅 sidecar 경고가 없다(D6)");
     if cfg!(unix) {
         assert_eq!(lab.calls(), (calls.0, calls.1 + 1));
@@ -201,6 +201,6 @@ fn upstream_show_and_set() {
     std::fs::remove_file(lab.home.path(LOCAL_CONF)).unwrap();
     let conf_shown = lab.home.path(LOCAL_CONF).display().to_string();
     assert_eq!(lab.run(&["show"]).out, format!("upstream: (local.conf 없음 — {conf_shown})\nrelease: {url}\n"));
-    lab.refused(&["set", &url], &format!("[중단] local.conf 없음 ({conf_shown}) — 먼저 `pm-config init` 으로 셋업하라."));
-    lab.refused(&["set", &shown], &format!("[중단] local.conf 없음 ({conf_shown}) — 먼저 `pm-config init` 으로 셋업하라."));
+    lab.refused(&["set", &url], &format!("[중단] local.conf 없음 ({conf_shown}) — 먼저 `pm config init` 으로 셋업하라."));
+    lab.refused(&["set", &shown], &format!("[중단] local.conf 없음 ({conf_shown}) — 먼저 `pm config init` 으로 셋업하라."));
 }

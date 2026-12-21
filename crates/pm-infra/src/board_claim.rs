@@ -531,8 +531,8 @@ pub(crate) mod tests {
             Err(PmError::Engine(error)) => error,
             other => panic!("엔진 오류여야 한다: {other:?}"),
         };
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OSError", "simulated reset failure"));
-        assert_eq!(error.causes, ["OSError: simulated update-index failure"]);
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OS 오류", "simulated reset failure"));
+        assert_eq!(error.causes, ["OS 오류: simulated update-index failure"]);
         assert_eq!(files_in(&h, "open", "T-0001"), 1, "reset 실패 뒤에도 파일은 되돌린다");
         assert!(git.count_prefix(&["fetch"]) >= 1, "마지막 단계(받아 오기)까지 갔다");
         assert_ne!(h.head(), orig_head, "reset 은 실패했다");
@@ -857,7 +857,7 @@ pub(crate) mod tests {
         let result = assemble(&real(&h), &h.home, &h.env, &out, "T-0001");
         std::fs::set_permissions(&attrs, std::fs::Permissions::from_mode(0o644)).unwrap();
         match result {
-            Err(PmError::Engine(error)) => assert_eq!(error.kind, "PermissionError"),
+            Err(PmError::Engine(error)) => assert_eq!(error.kind, "OS 오류"),
             other => panic!("엔진 오류여야 한다: {other:?}"),
         }
         assert_eq!(h.head(), head_before);

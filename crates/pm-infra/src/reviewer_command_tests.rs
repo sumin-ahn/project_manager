@@ -683,7 +683,7 @@ mod tests {
         let home = ReviewFlow::new("ar-corrupt");
         std::fs::create_dir_all(home.record_path().parent().unwrap()).unwrap();
         std::fs::write(home.record_path(), "{").unwrap();
-        assert!(home.run(&accounted("R-1"), vec![]).engine_error().contains("JSONDecodeError"));
+        assert!(home.run(&accounted("R-1"), vec![]).engine_error().contains("JSON 오류"));
         home.seed_records(r#"{"R-1": {"count": "1", "records": []}}"#);
         assert!(home.run(&accounted("R-1"), vec![]).engine_error().contains("정수 칸이 정수가 아니다: count='1'"));
     }
@@ -747,7 +747,7 @@ mod tests {
         let home = ReviewFlow::new("ar-int1");
         let ran = home.run_with(&accounted("R-i"), vec![answers(PASS)], Raise::AfterGit(&["diff"]), home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
-        assert!(ran.err.ends_with("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 라운드 예약 전(리뷰어 호출 0, 기록 변경 0)\n"), "{}", ran.err);
+        assert!(ran.err.ends_with("[엔진 오류] 중단: Ctrl+C 로 멈췄다: 라운드 예약 전(리뷰어 호출 0, 기록 변경 0)\n"), "{}", ran.err);
         assert_eq!((ran.launches, home.record_path().exists()), (0, false));
     }
 
@@ -760,7 +760,7 @@ mod tests {
         let args = AdditionalReviewArgs { resolve_review: some("T-0002"), pm_verified: true, ..base_args() };
         let ran = home.run_with(&args, vec![], Raise::Before, home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
-        assert!(ran.err.contains("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 처분 선언 전(기록 변경 0)"), "{}", ran.err);
+        assert!(ran.err.contains("[엔진 오류] 중단: Ctrl+C 로 멈췄다: 처분 선언 전(기록 변경 0)"), "{}", ran.err);
         assert_eq!(std::fs::read(home.record_path()).unwrap(), before);
     }
 
@@ -770,8 +770,8 @@ mod tests {
         let home = ReviewFlow::new("ar-int3");
         let ran = home.run_with(&accounted("R-w"), vec![answers(PASS)], Raise::AtWatchStart, home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
-        assert!(ran.err.contains("라운드 예약 환불: 리뷰 집계 티켓 R-w — 스폰 전 예외 KeyboardInterrupt(으)로 호출 없이 중단했습니다"), "{}", ran.err);
-        assert!(ran.err.ends_with("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 리뷰어를 띄우기 전(호출 0, 라운드 예약 환불)\n"));
+        assert!(ran.err.contains("라운드 예약 환불: 리뷰 집계 티켓 R-w — 스폰 전 예외 중단(으)로 호출 없이 중단했습니다"), "{}", ran.err);
+        assert!(ran.err.ends_with("[엔진 오류] 중단: Ctrl+C 로 멈췄다: 리뷰어를 띄우기 전(호출 0, 라운드 예약 환불)\n"));
         assert_eq!((ran.launches, home.count("R-w"), home.spent()), (0, 0, 0));
         assert_eq!(home.raw_rows(None)[0].get("rc").and_then(JValue::as_int), Some(1), "스폰 전 중단 마감");
     }
@@ -782,7 +782,7 @@ mod tests {
         let home = ReviewFlow::new("ar-int4");
         let ran = home.run_with(&accounted("R-c"), vec![Script::Hang { stdout: String::new(), stderr: String::new(), events_at: vec![] }], Raise::AtLaunch, home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
-        assert!(ran.err.contains("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 리뷰어 실행 중(raw "), "{}", ran.err);
+        assert!(ran.err.contains("[엔진 오류] 중단: Ctrl+C 로 멈췄다: 리뷰어 실행 중(raw "), "{}", ran.err);
         assert_eq!((home.count("R-c"), home.spent(), home.rounds("R-c").len()), (1, 1, 0));
         assert_eq!(home.raw_rows(None)[0].get("finished_at"), None);
     }
@@ -796,7 +796,7 @@ mod tests {
         let ran = home.run_with(&AdditionalReviewArgs { ticket: some("T-0001"), ..base_args() }, vec![answers(&reply)], Raise::AfterGit(&["commit"]), home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
         assert!(ran.err.contains("[additional-reviewer] 라운드 돌려받음: T-0001 additional-reviewer[1] → "), "{}", ran.err);
-        assert!(ran.err.ends_with("[엔진 오류] KeyboardInterrupt: Ctrl+C 를 받았다: 명령은 끝까지 돌았다(출력과 기록은 그대로다)\n"), "{}", ran.err);
+        assert!(ran.err.ends_with("[엔진 오류] 중단: Ctrl+C 를 받았다: 명령은 끝까지 돌았다(출력과 기록은 그대로다)\n"), "{}", ran.err);
         assert_eq!(home.rounds("T-0001").len(), 1);
     }
 
@@ -807,8 +807,8 @@ mod tests {
         home.seed_records(r#"{"wave": "x"}"#);
         let ran = home.run_with(&accounted("R-e"), vec![], Raise::Before, home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
-        assert!(ran.err.contains("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: "), "{}", ran.err);
-        assert!(ran.err.ends_with("[엔진 오류] KeyboardInterrupt: Ctrl+C 를 받았다: 명령은 끝까지 돌았다(출력과 기록은 그대로다)\n"), "{}", ran.err);
+        assert!(ran.err.contains("[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: "), "{}", ran.err);
+        assert!(ran.err.ends_with("[엔진 오류] 중단: Ctrl+C 를 받았다: 명령은 끝까지 돌았다(출력과 기록은 그대로다)\n"), "{}", ran.err);
     }
 
     /// D9 — 마감 쓰기 실패(기록 임시 자리가 폴더)는 경고가 아니라 엔진 오류다. 요약은 이미 찍혔고 예약은 미완으로 남는다(Python
@@ -1039,7 +1039,7 @@ mod tests {
         let ran = run_with_hook(&home, &accounted("R-w"), vec![not_found()], Box::new(move |_: &crate::process::SpawnSpec| std::fs::create_dir_all(&hook_blocker).unwrap()));
         std::fs::remove_dir(&blocker).unwrap();
         // 폴더 자리에 파일 쓰기 — Linux 는 `IsADirectoryError`, Windows 는 `PermissionError`(OS 로 가른다).
-        let kind = if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" };
+        let kind = if cfg!(windows) { "OS 오류" } else { "OS 오류" };
         assert!(ran.engine_error().starts_with(&format!("[엔진 오류] {kind}: ")), "{}", ran.engine_error());
         assert!(ran.err.contains(&format!("라운드 예약 환불: 리뷰 집계 티켓 R-w — 스폰 전 예외 {kind}(으)로 호출 없이 중단했습니다")), "{}", ran.err);
         assert_eq!((home.count("R-w"), home.spent()), (0, 0));
@@ -1114,7 +1114,7 @@ mod tests {
         let looped = home.flow.tree.join("loop");
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
         let ran = home.run(&AdditionalReviewArgs { paths: Some(vec![format!("{}/x.py,y.py", crate::paths::display(&looped))]), ..accounted("R-l") }, vec![]);
-        assert!(ran.engine_error().starts_with("[엔진 오류] RuntimeError: Symlink loop from "), "{}", ran.engine_error());
+        assert!(ran.engine_error().starts_with("[엔진 오류] 실행 오류: Symlink loop from "), "{}", ran.engine_error());
         assert_eq!(ran.launches, 0);
     }
 

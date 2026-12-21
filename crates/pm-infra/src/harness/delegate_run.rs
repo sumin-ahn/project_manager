@@ -1050,10 +1050,10 @@ mod tests {
     fn launch_needs_explicit_signal_and_midrun_has_none() {
         let own_127 = RunResult { returncode: 127, stdout: codex_stdout("bash: 명령 없음"), stderr: "script exited 127".into(), ..RunResult::default() };
         assert_eq!(class(&own_127), None);
-        let signalled = launch_failure_result("codex", "[Errno 2] No such file: 'codex'");
+        let signalled = launch_failure_result("codex", "No such file (os error 2): 'codex'");
         assert!(signalled.launch_failed);
         assert_eq!(class(&signalled), Some(FAILURE_CLASS_LAUNCH));
-        let midrun = midrun_failure_result("codex", "[Errno 32] Broken pipe");
+        let midrun = midrun_failure_result("codex", "Broken pipe (os error 32)");
         assert!(!midrun.launch_failed);
         assert_eq!(class(&midrun), None);
     }
@@ -1196,7 +1196,7 @@ mod tests {
             let launchers = FakeLaunchers::new(vec![Script::Launch(|| LaunchError::NotFound { name: "drv".into() })]);
             let result = run_with(&fixture, harness, 600, &launchers);
             assert_eq!((result.returncode, result.launch_failed, result.timed_out), (127, true, false), "{harness}");
-            assert!(result.stderr.starts_with(&format!("하네스 {harness} 실행 불가: [Errno 2] drv 실행 파일 PATH 부재")), "{}", result.stderr);
+            assert!(result.stderr.starts_with(&format!("하네스 {harness} 실행 불가: drv 실행 파일 PATH 부재")), "{}", result.stderr);
             assert!(result.stderr.ends_with(" — 설치/PATH 확인"));
             assert_eq!(class(&result), Some(FAILURE_CLASS_LAUNCH));
         }
@@ -1556,7 +1556,7 @@ mod attempt_tests {
         let git = ScriptedGit::new().answer(&["rev-parse", "--show-toplevel"], || Err(crate::git::GitError::Missing));
         let launchers = FakeLaunchers::new(vec![Script::ok("")]);
         match run(&fixture, &git, &launchers, &base("codex", "gpt-x", "code-reviewer", &cwd, &out)) {
-            Err(AttemptError::Engine(error)) => assert_eq!(error.kind, "FileNotFoundError", "{error:?}"),
+            Err(AttemptError::Engine(error)) => assert_eq!(error.kind, "OS 오류", "{error:?}"),
             other => panic!("{other:?}"),
         }
         assert!(launchers.specs().is_empty());

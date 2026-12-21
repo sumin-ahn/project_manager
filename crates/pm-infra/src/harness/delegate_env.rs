@@ -196,7 +196,7 @@ pub fn python_temp_dir(os: Os, env: &Env, cwd: &Path) -> Result<PathBuf, EngineE
         }
     }
     let shown: Vec<String> = candidates.iter().map(|candidate| candidate.to_string_lossy().into_owned()).collect();
-    Err(EngineError::new("FileNotFoundError", format!("[Errno 2] No usable temporary directory found in {}", py_repr_str_list(&shown))))
+    Err(EngineError::new("OS 오류", format!("쓸 수 있는 임시 폴더가 없다: {}", py_repr_str_list(&shown))))
 }
 
 /// `harness_profile(home, harness, conf)` — local.conf 덮어쓰기를 푼 프로필. `conf` 가 없으면 그 홈의 local.conf 를 읽고, 읽지 못하면

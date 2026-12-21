@@ -44,7 +44,7 @@ const EXTRACTION_FAILED_REASON: &str =
 /// 실패 요약 끝 줄(내부 code-reviewer 로 대신 리뷰하라는 신호).
 const FALLBACK_INTERNAL: &str = "FALLBACK_INTERNAL";
 /// 감시 Ctrl+C 의 종류 이름과 환불 사유.
-const INTERRUPT_KIND: &str = "KeyboardInterrupt";
+const INTERRUPT_KIND: &str = "중단";
 /// 자식 없이 끝난 결과의 환불 사유 표시가 비었을 때.
 const UNKNOWN_REASON: &str = "미상";
 
@@ -382,11 +382,11 @@ mod tests {
         let blocker = PathBuf::from(format!("{}.tmp", home.record_path().display()));
         std::fs::create_dir_all(&blocker).unwrap();
         let reservation = Reservation { review_ticket: "R-x".into(), round_id: "rid".into(), sequence: 1, started_at: "s".into(), target_rev: None, session_budget_id: "g".into() };
-        let original = EngineError::new("OSError", "raw 자리 실패");
-        let (result, _err) = home.with_ctx(|ctx| refund_before_spawn(ctx, &ctx.home, Some(&reservation), "OSError", Some(&original)));
+        let original = EngineError::new("OS 오류", "raw 자리 실패");
+        let (result, _err) = home.with_ctx(|ctx| refund_before_spawn(ctx, &ctx.home, Some(&reservation), "OS 오류", Some(&original)));
         std::fs::remove_dir(&blocker).unwrap();
         let Err(PmError::Engine(error)) = result else { panic!("엔진 오류여야 한다") };
-        assert_eq!(error.causes.last().map(String::as_str), Some("OSError: raw 자리 실패"), "{:?}", error.lines());
+        assert_eq!(error.causes.last().map(String::as_str), Some("OS 오류: raw 자리 실패"), "{:?}", error.lines());
         assert_eq!((home.count("R-x"), home.spent()), (1, 1), "환불이 저장되지 않아 예약이 남는다");
     }
 

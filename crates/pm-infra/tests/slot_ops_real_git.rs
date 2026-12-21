@@ -436,7 +436,7 @@ fn create_slot_refusals_have_no_side_effects() {
     assert_eq!(missing.unwrap_err().refusal().unwrap().type_name(), "BareRepoMissing");
     rig.bare("A");
     let no_base = rig.run(|ctx| create_slot(ctx, &CreateSlot { repo: "A", base: "", owner_task: None, readonly: false, folders: None }));
-    assert_eq!(no_base.unwrap_err().refusal().unwrap().type_name(), "ValueError");
+    assert_eq!(no_base.unwrap_err().refusal().unwrap().type_name(), "값 오류");
     assert!(!rig.home.join("work").exists());
     assert!(rig.run(|ctx| list_leases(&ctx.home)).unwrap().is_empty());
     let bare = rig.home.join(".repos/A.git");
@@ -709,7 +709,7 @@ fn switch_missing_branch_changes_nothing() {
         match error.refusal() {
             Some(SlotRefusal::SwitchRefused(refused)) => {
                 assert_eq!(refused.reason, "not-found", "{name}");
-                assert!(refused.to_string().contains("pm-config task branch"), "{refused}");
+                assert!(refused.to_string().contains("pm config task branch"), "{refused}");
             }
             other => panic!("{other:?}"),
         }

@@ -15,10 +15,9 @@ use pm_pycompat::pyyaml::Value;
 use std::collections::BTreeSet;
 
 const WARN_MARK: &str = "세션격리";
-const FIX_INIT: &str = "board init --owner";
-const FIX_MIGRATE: &str = "migrate-identity";
-const FIX_MIGRATE_EXACT: &str = "python3 .project_manager/tools/board.py migrate-identity --task <task> --dry-run";
-const FIX_SINGLE_SESSION: &str = "단일-세션 op";
+const FIX_INIT: &str = "`pm board init --owner <you>`";
+/// email 을 바꾼 단일 사용자에게 주는 해결 방법(옛 머리말 귀속을 고친다).
+const FIX_EMAIL: &str = "옛 티켓의 created_by/claimed_by 가 옛 email 이다(머리말을 고쳐 맞춘다)";
 const TWO_USER_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n";
 
 fn board() -> Home {
@@ -369,7 +368,7 @@ fn cmd_list_loud_warn_on_strict_exclude() {
     seed_full(&h, "T-0002", "claimed", None, Some("bob/beta_1"));
     seed_full(&h, "T-0003", "open", None, None);
     let run = list(&h, &["--mine"], &[("PM_SESSION_NAME", "alpha_1")]);
-    assert!(run.err.contains(WARN_MARK) && run.err.contains(FIX_INIT) && run.err.contains(FIX_MIGRATE), "{}", run.err);
+    assert!(run.err.contains(WARN_MARK) && run.err.contains(FIX_INIT) && run.err.contains(FIX_EMAIL), "{}", run.err);
     assert_eq!(run.err.matches('\n').count(), 1, "{}", run.err);
     assert!(!run.out.contains(WARN_MARK));
     assert_eq!(ids_from(&run.out), ["T-0001"]);
@@ -429,7 +428,7 @@ fn default_view_warns_when_legacy_created_by_mimics_a_user() {
     seed_full(&h, "T-0002", "done", Some("alice/other_1"), None);
     let run = list(&h, &[], &[]);
     assert_eq!(listing(&run).trim(), "(no tickets)");
-    assert!(run.err.contains(WARN_MARK) && run.err.contains(FIX_MIGRATE_EXACT), "{}", run.err);
+    assert!(run.err.contains(WARN_MARK) && run.err.contains(FIX_EMAIL), "{}", run.err);
     assert_eq!(ids_from(&list(&h, &["--all"], &[]).out), ["T-0001"]);
 }
 
@@ -455,7 +454,7 @@ fn cmd_list_email_change_solo_misjudged_multi_user() {
     let run = list(&h, &["--mine"], &[("PM_SESSION_NAME", "alpha_1")]);
     assert_eq!(ids_from(&run.out), ["T-0003"]);
     assert!(!run.out.contains("T-0001") && !run.out.contains("T-0002"));
-    for part in [WARN_MARK, FIX_MIGRATE_EXACT, FIX_SINGLE_SESSION, "email"] {
+    for part in [WARN_MARK, FIX_EMAIL] {
         assert!(run.err.contains(part), "{part}: {}", run.err);
     }
     assert_eq!(run.err.matches('\n').count(), 1);
@@ -463,14 +462,14 @@ fn cmd_list_email_change_solo_misjudged_multi_user() {
 }
 
 #[test]
-fn cmd_list_loud_warn_carries_exact_migrate_fix() {
+fn cmd_list_loud_warn_carries_the_fix() {
     let h = board();
     write_conf(&h, "identity.user=alice\n");
     seed_full(&h, "T-0001", "open", Some("alice/alpha_1"), None);
     seed_full(&h, "T-0002", "claimed", None, Some("bob/beta_1"));
     seed_full(&h, "T-0003", "open", None, None);
     let run = list(&h, &["--mine"], &[]);
-    for part in [WARN_MARK, FIX_MIGRATE_EXACT, FIX_SINGLE_SESSION, FIX_INIT] {
+    for part in [WARN_MARK, FIX_EMAIL, FIX_INIT] {
         assert!(run.err.contains(part), "{part}: {}", run.err);
     }
 }

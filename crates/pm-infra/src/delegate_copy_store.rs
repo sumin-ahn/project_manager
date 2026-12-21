@@ -540,7 +540,7 @@ fn assert_pool_bare_ignore_rule(bare: &Path, ignored: bool, observation: &str) -
     let (shown, name) = (display(&exclude), stem(bare));
     if !ignored {
         return Err(CopyError::delegate(format!(
-            "사본 루트가 이 슬롯에서 실제로 무시되지 않음 — {observation} · 정본은 {shown} 의 `{TICKET_COPY_POOL_IGNORE_RULE}` 줄이고 `pm-config repo add {name}` 1회로 엔진이 멱등 설치한다 · 그 줄이 이미 있으면 슬롯 안 `.gitignore` 의 부정 규칙이 정본보다 우선해 뒤집은 것이니 그 줄을 지워라"
+            "사본 루트가 이 슬롯에서 실제로 무시되지 않음 — {observation} · 정본은 {shown} 의 `{TICKET_COPY_POOL_IGNORE_RULE}` 줄이고 `pm config repo add {name}` 1회로 엔진이 멱등 설치한다 · 그 줄이 이미 있으면 슬롯 안 `.gitignore` 의 부정 규칙이 정본보다 우선해 뒤집은 것이니 그 줄을 지워라"
         )));
     }
     let lines = if is_file(&exclude)? { py_splitlines(&read_text_lossy(&exclude)?, false).into_iter().map(str::to_string).collect() } else { Vec::new() };
@@ -548,7 +548,7 @@ fn assert_pool_bare_ignore_rule(bare: &Path, ignored: bool, observation: &str) -
         return Ok(());
     }
     Err(CopyError::delegate(format!(
-        "사본 루트를 숨기는 ignore 규칙이 이 풀의 bare 에 없음 — 정본은 {shown} 의 `{TICKET_COPY_POOL_IGNORE_RULE}` 줄이다({observation}) · 이 bare 를 공유하는 모든 슬롯이 그 규칙을 함께 받는다 · `pm-config repo add {name}` 1회로 엔진이 멱등 설치한다"
+        "사본 루트를 숨기는 ignore 규칙이 이 풀의 bare 에 없음 — 정본은 {shown} 의 `{TICKET_COPY_POOL_IGNORE_RULE}` 줄이다({observation}) · 이 bare 를 공유하는 모든 슬롯이 그 규칙을 함께 받는다 · `pm config repo add {name}` 1회로 엔진이 멱등 설치한다"
     )))
 }
 
@@ -984,7 +984,7 @@ mod tests {
         let outcome = prune_empty_run_dir(&run_dir.join("T-0001"));
         std::fs::set_permissions(&cluster, std::fs::Permissions::from_mode(0o700)).unwrap();
         match outcome {
-            Err(CopyError::Pm(PmError::Engine(error))) => assert_eq!(error.kind, "PermissionError"),
+            Err(CopyError::Pm(PmError::Engine(error))) => assert_eq!(error.kind, "OS 오류"),
             other => panic!("엔진 오류가 아니다: {other:?}"),
         }
         assert!(run_dir.exists());

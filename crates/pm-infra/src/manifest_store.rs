@@ -152,7 +152,7 @@ fn shippable_tracked_entries(root: &Path, entries: &[RepoOwnedEntry], out: &Out)
     }
     for (reason, paths) in skipped {
         if !paths.is_empty() {
-            warn(out, &format!("pm-update 출하 tracked 엔트리 {}건 제외 — {reason}: {}", paths.len(), paths.join(", ")));
+            warn(out, &format!("pm update 출하 tracked 엔트리 {}건 제외 — {reason}: {}", paths.len(), paths.join(", ")));
         }
     }
     Ok(accepted)
@@ -172,14 +172,14 @@ fn shipping_inventory(git: &dyn GitRunner, root: &Path, rel: &str, listed: &Ship
         }
     }
     if untracked > 0 {
-        out.err_line(&format!("pm-update: untracked {untracked}건 제외 — git add 후 전파됨 (subtree={rel})"));
+        out.err_line(&format!("pm update: untracked {untracked}건 제외 — git add 후 전파됨 (subtree={rel})"));
     }
     if tracked.is_empty() && crate::fs::is_file(&root.join(rel))? {
         let (ignored_rc, _) = run_captured(git, root, &["check-ignore", "--quiet", "--", rel], &REPO_FILES_GIT)
             .map_err(EngineError::from)?;
         if ignored_rc == 0 {
             out.err_line(&format!(
-                "pm-update: manifest 선언 단일 파일이 source에서 gitignore되어 출하되지 않음: {rel} — ignore 규칙을 제거하고 git add 하라"
+                "pm update: manifest 선언 단일 파일이 source에서 gitignore되어 출하되지 않음: {rel} — ignore 규칙을 제거하고 git add 하라"
             ));
         }
     }
@@ -204,7 +204,7 @@ fn iter_files(git: &dyn GitRunner, root: &Path, rel: &str, listed: &ShippingList
     -> Result<Vec<(String, PathBuf)>, ShippingError> {
     let src = root.join(rel);
     if lstat(&src)?.is_some_and(|metadata| metadata.file_type().is_symlink()) {
-        warn(out, &format!("pm-update 출하 manifest 엔트리 제외 — symlink 의미를 byte-copy 출하하지 않음: {rel}"));
+        warn(out, &format!("pm update 출하 manifest 엔트리 제외 — symlink 의미를 byte-copy 출하하지 않음: {rel}"));
         return Ok(Vec::new());
     }
     if crate::fs::is_dir(&src)? || crate::fs::is_file(&src)? {
@@ -317,7 +317,7 @@ mod tests {
                 Err(ShippingError::Finding(text)) => text,
                 other => panic!("{empty_dir}: 출하 0건 finding 이 아님: {other:?}"),
             };
-            assert!(text.contains("pm-update 출하 인벤토리가 0건임") && text.contains("subtree='ship'"), "{empty_dir}: {text}");
+            assert!(text.contains("pm update 출하 인벤토리가 0건임") && text.contains("subtree='ship'"), "{empty_dir}: {text}");
             assert_eq!(kit.stderr(), "", "{empty_dir}");
         }
     }
@@ -414,7 +414,7 @@ mod tests {
         kit.write("ship/untracked.txt", "local\n");
         kit.sh(kit.root(), &["add", "ship/tracked.txt"]);
         assert_eq!(real(&kit, "ship").unwrap(), ["ship/tracked.txt"]);
-        assert!(kit.stderr().contains("pm-update: untracked 1건 제외 — git add 후 전파됨"), "{}", kit.stderr());
+        assert!(kit.stderr().contains("pm update: untracked 1건 제외 — git add 후 전파됨"), "{}", kit.stderr());
     }
 
     #[test]
@@ -422,8 +422,8 @@ mod tests {
         let kit = Kit::new();
         kit.write("ship/single.txt", "machine\n");
         let text = finding(real(&kit, "ship/single.txt"));
-        assert!(text.contains("pm-update 출하 인벤토리가 0건임") && text.contains("subtree='ship/single.txt'"), "{text}");
-        assert!(kit.stderr().contains("pm-update: untracked 1건 제외 — git add 후 전파됨"));
+        assert!(text.contains("pm update 출하 인벤토리가 0건임") && text.contains("subtree='ship/single.txt'"), "{text}");
+        assert!(kit.stderr().contains("pm update: untracked 1건 제외 — git add 후 전파됨"));
     }
 
     #[test]
@@ -433,7 +433,7 @@ mod tests {
         kit.write("ship/machine.local", "machine\n");
         kit.sh(kit.root(), &["add", ".gitignore"]);
         let text = finding(real(&kit, "ship/machine.local"));
-        assert!(text.contains("pm-update 출하 인벤토리가 0건임") && text.contains("subtree='ship/machine.local'"), "{text}");
+        assert!(text.contains("pm update 출하 인벤토리가 0건임") && text.contains("subtree='ship/machine.local'"), "{text}");
         assert!(kit.stderr().contains("manifest 선언 단일 파일이 source에서 gitignore되어 출하되지 않음: ship/machine.local"));
     }
 
@@ -447,7 +447,7 @@ mod tests {
         std::os::unix::fs::symlink(outside, kit.root().join("ship/untracked-link")).unwrap();
         kit.sh(kit.root(), &["add", "ship/tracked.txt"]);
         assert_eq!(real(&kit, "ship").unwrap(), ["ship/tracked.txt"]);
-        assert!(kit.stderr().contains("pm-update: untracked 1건 제외 — git add 후 전파됨"), "{}", kit.stderr());
+        assert!(kit.stderr().contains("pm update: untracked 1건 제외 — git add 후 전파됨"), "{}", kit.stderr());
     }
 
     /// 열거에 없는 경로(manifest 항목이 가리키는 원본이 없음)는 git 을 부르지 않고 빈 목록이다.

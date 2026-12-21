@@ -5,7 +5,7 @@
 //! 오류다. 손으로 적은 advapi32·user32 선언이다(다른 모듈과 같은 꼴, 의존 없음).
 #![allow(non_snake_case)]
 
-use crate::fs::{io_type_name, os_error_text};
+use crate::fs::{os_error_text, OS_ERROR_KIND};
 use pm_core::exit::{EngineError, PmError};
 use std::ffi::c_void;
 
@@ -85,7 +85,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 fn registry_error(status: i32, what: &str) -> PmError {
     let error = std::io::Error::from_raw_os_error(status);
-    PmError::Engine(EngineError::new(io_type_name(&error), format!("{what}: {}", os_error_text(&error))))
+    PmError::Engine(EngineError::new(OS_ERROR_KIND, format!("{what}: {}", os_error_text(&error))))
 }
 
 /// 연 키 — 버려질 때 닫는다.
@@ -128,7 +128,7 @@ pub fn read_user_value(sub_key: &str, value: &str) -> Result<Option<(String, Val
             return Err(registry_error(status, &what));
         }
         let mut buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
-        let mut filled = u32::try_from(buffer.len() * 2).map_err(|_| PmError::Engine(EngineError::new("OSError", format!("{what}: 값이 너무 크다"))))?;
+        let mut filled = u32::try_from(buffer.len() * 2).map_err(|_| PmError::Engine(EngineError::new("OS 오류", format!("{what}: 값이 너무 크다"))))?;
         // SAFETY: 버퍼는 filled 바이트이고 함수는 그 안에만 쓴다.
         let status = unsafe { RegQueryValueExW(key.0, name.as_ptr(), std::ptr::null_mut(), &mut kind, buffer.as_mut_ptr().cast::<u8>(), &mut filled) };
         if status == ERROR_MORE_DATA {
@@ -141,16 +141,16 @@ pub fn read_user_value(sub_key: &str, value: &str) -> Result<Option<(String, Val
         let kind = match kind {
             REG_SZ => ValueKind::Plain,
             REG_EXPAND_SZ => ValueKind::Expand,
-            other => return Err(PmError::Engine(EngineError::new("OSError", format!("{what}: 글 값이 아니다(종류 {other})")))),
+            other => return Err(PmError::Engine(EngineError::new("OS 오류", format!("{what}: 글 값이 아니다(종류 {other})")))),
         };
         buffer.truncate(filled as usize / 2);
         while buffer.last() == Some(&0) {
             buffer.pop();
         }
-        let text = String::from_utf16(&buffer).map_err(|_| PmError::Engine(EngineError::new("UnicodeDecodeError", format!("{what}: UTF-16 이 아니다"))))?;
+        let text = String::from_utf16(&buffer).map_err(|_| PmError::Engine(EngineError::new("UTF-8 오류", format!("{what}: UTF-16 이 아니다"))))?;
         return Ok(Some((text, kind)));
     }
-    Err(PmError::Engine(EngineError::new("OSError", format!("{what}: 읽는 동안 값이 계속 바뀌었다"))))
+    Err(PmError::Engine(EngineError::new("OS 오류", format!("{what}: 읽는 동안 값이 계속 바뀌었다"))))
 }
 
 /// HKCU `sub_key` 의 글 값을 쓴다(그 종류로).
@@ -158,7 +158,7 @@ pub fn write_user_value(sub_key: &str, value: &str, text: &str, kind: ValueKind)
     let key = open(sub_key, KEY_SET_VALUE)?;
     let name = wide(value);
     let data = wide(text);
-    let bytes = u32::try_from(data.len() * 2).map_err(|_| PmError::Engine(EngineError::new("OSError", "쓸 값이 너무 크다")))?;
+    let bytes = u32::try_from(data.len() * 2).map_err(|_| PmError::Engine(EngineError::new("OS 오류", "쓸 값이 너무 크다")))?;
     // SAFETY: 자료는 bytes 바이트의 NUL 로 끝나는 UTF-16 이다.
     let status = unsafe { RegSetValueExW(key.0, name.as_ptr(), 0, kind.code(), data.as_ptr().cast::<u8>(), bytes) };
     if status != ERROR_SUCCESS {
@@ -177,7 +177,7 @@ pub fn broadcast_environment_change() -> Result<(), PmError> {
     };
     if sent == 0 {
         let error = std::io::Error::last_os_error();
-        return Err(PmError::Engine(EngineError::new(io_type_name(&error), format!("환경 변수 바뀜 알림을 보내지 못했다: {}", os_error_text(&error)))));
+        return Err(PmError::Engine(EngineError::new(OS_ERROR_KIND, format!("환경 변수 바뀜 알림을 보내지 못했다: {}", os_error_text(&error)))));
     }
     Ok(())
 }

@@ -153,7 +153,7 @@ pub(crate) fn shipped_error(error: ShippedError) -> EngineError {
     match error {
         ShippedError::Render(RenderError::Engine(error)) => error,
         ShippedError::Render(error) => EngineError::new(error.type_name().to_string(), error.to_string()),
-        ShippedError::Merge(error) => EngineError::new("ValueError", error.to_string()),
+        ShippedError::Merge(error) => EngineError::new("값 오류", error.to_string()),
         other => EngineError::new("ShippedError", other.to_string()),
     }
 }
@@ -302,7 +302,7 @@ pub(crate) fn interrupted_line(stage: &str, rerun: &Rerun) -> String {
 
 /// 명령 진입 — 처리기를 걸고 git 실행기를 만든 뒤 차례를 돈다. 종료 코드는 `finish` 한 곳에서 정한다.
 pub(crate) fn run(args: &ImportArgs, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock, wrap_git: &WrapGit) -> Result<Exit, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let runner = wrap_git(RealGit::new(env)?);
     let git = CachingGit::new(runner.as_ref());
     let base = RunBase { cwd, env, out, clock, git: &git, guard: &guard, stage: Cell::new(STAGE_PLAN), new_target: RefCell::new(None) };
@@ -537,7 +537,7 @@ fn print_plan(base: &RunBase, args: &ImportArgs, target: &Target, selected: &[&'
     }
     let backups = plan.actions.iter().filter(|action| action.backup_rel.is_some()).count();
     out.line(&format!(
-        "  → {} 파일 복사 ({backups} 백업) · {} 파일 그대로, placeholder 치환, board.py init",
+        "  → {} 파일 복사 ({backups} 백업) · {} 파일 그대로, placeholder 치환, pm board init",
         plan.actions.len(),
         plan.kept_files.len()
     ));
@@ -549,7 +549,7 @@ fn print_plan(base: &RunBase, args: &ImportArgs, target: &Target, selected: &[&'
     }
     if !plan.kept_harnesses.is_empty() {
         out.line(&format!(
-            "  engine.manifest: 이 홈에 깔린 {} 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm-update 가 어댑터를 갱신).",
+            "  engine.manifest: 이 홈에 깔린 {} 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm update 가 어댑터를 갱신).",
             plan.kept_harnesses.join(", ")
         ));
     } else if plan.trees.len() > 1 {
@@ -900,7 +900,7 @@ fn substitute_and_render(
 /// 차례 12 — board init(같은 프로세스 `config init`, 인자 없음). 실패면 그 글 뒤 N5.
 fn board_init(ctx: &Ctx) -> Result<(), PmError> {
     let args = InitArgs { prefix: None, user_ack: None, area: None, owner: None, user: None, repo: None, task: None };
-    let failed = || PmError::Reject(format!("오류: board.py init 비0 종료({}) — import 미완(local.conf·pm_state 확인 필요).", Exit::Rejected.code()));
+    let failed = || PmError::Reject(format!("오류: pm board init 비0 종료({}) — import 미완(local.conf·pm_state 확인 필요).", Exit::Rejected.code()));
     match crate::config_init::config_init(ctx, &args) {
         Ok(Exit::Success) => Ok(()),
         Ok(_) => Err(failed()),
@@ -1012,7 +1012,7 @@ fn apply(
     }
     out.line(&format!("✓ import 완료: {}", target.shown));
     out.line(&format!(
-        "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → 기준 커밋 → `pm-config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
+        "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → 기준 커밋 → `pm config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
         runtime_skill_entry(base.env, "pm-bootstrap")
     ));
     if selected.contains(&"claude") {
@@ -1141,11 +1141,11 @@ mod tests {
         let os = DestError::Fs(FsError::io(std::io::Error::from(std::io::ErrorKind::PermissionDenied), Path::new("x")));
         assert_eq!(step_error_text(&os), None);
         let PmError::Engine(engine) = dest_failure(os) else { panic!("엔진 오류여야 한다") };
-        assert_eq!(engine.kind, "PermissionError");
+        assert_eq!(engine.kind, "OS 오류");
         assert_eq!(pm_core::exit::exit_code(&Err(PmError::Engine(engine))), 1);
         let PmError::Reject(text) = plan_failure(EngineError::new("UnsafeDestPathError", "add-harness 거부: 공유 문서")) else { panic!() };
         assert_eq!(text, "오류: add-harness 거부: 공유 문서");
-        assert!(matches!(plan_failure(EngineError::new("OSError", "x")), PmError::Engine(_)));
+        assert!(matches!(plan_failure(EngineError::new("OS 오류", "x")), PmError::Engine(_)));
         let leak = |rerun: &Rerun| match render_failure(EngineError::new("RenderLeakError", "토큰 누출."), "설치를 마치지 못했습니다", rerun) {
             PmError::Reject(text) => text,
             other => panic!("{other:?}"),

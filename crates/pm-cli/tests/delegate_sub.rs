@@ -109,7 +109,7 @@ fn cross_prepare_is_refused_without_side_effects() {
     let run = prepare(&home, "T-0001", "architect", &[MARK_CODEX]);
     assert_eq!(run.code, 1, "{}", run.err);
     assert!(run.err.starts_with("오류: ticket prepare 실패: cross 역할은 수동 prepare 가 거부됩니다([delegate-channel/deny] "), "{}", run.err);
-    assert!(run.err.contains("pm_delegate.py --role architect --ticket <T-NNNN> --cwd <worktree>"), "{}", run.err);
+    assert!(run.err.contains("pm delegate --role architect --ticket <T-NNNN> --cwd <worktree>"), "{}", run.err);
     assert_eq!(state(&home), before);
     home.conf(&OPENCODE_CONF.replace("delegate.architect.harness=opencode", "delegate.architect.harness=codex"));
     let run = prepare(&home, "T-0001", "architect", &[MARK_CODEX]);
@@ -166,7 +166,7 @@ fn judgment_failure_is_an_engine_error_without_reservation() {
     let before = state(&home);
     let run = prepare(&home, "T-0001", "architect", &[MARK_CLAUDE]);
     assert_eq!(run.code, 1, "{}", run.err);
-    assert!(run.err.starts_with("[엔진 오류] ValueError: "), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] 값 오류: "), "{}", run.err);
     assert_eq!(state(&home), before);
     card(&home, "architect.md", "---\nname: architect\nmodel: opus\n---\n본문\n");
     let run = prepare(&home, "T-0001", "architect", &[MARK_CLAUDE]);
@@ -503,7 +503,7 @@ fn broken_raw_record_is_an_engine_error() {
     let run = home.pm(&["raw"]);
     assert_eq!(run.code, 1);
     assert!(run.out.starts_with("조회 기록 파일: "));
-    assert!(run.err.starts_with("[엔진 오류] JSONDecodeError: "), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] JSON 오류: "), "{}", run.err);
 }
 
 /// 시간대 없는 `started_at`(2026-12-14T00:00:00) 의 미마감 행 — 목록과 손 마감 모두 기록 읽기에서 엔진 오류(ValueError)로 끝나고
@@ -516,7 +516,7 @@ fn raw_close_with_a_zoneless_started_at_is_an_engine_error() {
     for args in [&["raw"][..], &["raw", "close", "a1"]] {
         let run = home.pm(args);
         assert_eq!(run.code, 1, "{args:?}: {}", run.err);
-        assert!(run.err.starts_with("[엔진 오류] ValueError: raw 출력 기록 형식 오류"), "{args:?}: {}", run.err);
+        assert!(run.err.starts_with("[엔진 오류] 값 오류: raw 출력 기록 형식 오류"), "{args:?}: {}", run.err);
         assert!(!run.err.contains("started_at 형식 오류"), "{args:?}: {}", run.err);
         assert_eq!(std::fs::read(&record).unwrap(), before, "{args:?}");
     }
@@ -664,7 +664,7 @@ fn review_over_a_cluster_concatenates_members() {
     let none = home.pm(&["review", "accepted", "--cluster", "C-none"]);
     assert_eq!(
         (none.code, none.err.as_str()),
-        (1, "오류: 클러스터 멤버가 없습니다: C-none — `board.py cluster show C-none` 로 묶음 기록을 확인하세요\n")
+        (1, "오류: 클러스터 멤버가 없습니다: C-none — `pm board cluster show C-none` 로 묶음 기록을 확인하세요\n")
     );
 }
 
@@ -685,7 +685,7 @@ fn unreadable_round_file_is_an_engine_error() {
     let run = home.pm(&["review", "accepted", "--cluster", "C-two"]);
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] PermissionError: "), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] OS 오류: "), "{}", run.err);
     assert!(!run.out.contains("# T-0002"), "{}", run.out);
 }
 
@@ -766,7 +766,7 @@ fn resolve_refuses_trees_off_the_cluster_branch() {
     let spec_text = std::fs::read_to_string(home.flow.board.join("tickets").join("open").join("T-0001-t.md")).unwrap();
     assert!(!spec_text.contains("PM 기계 확인"), "{spec_text}");
     let none = home.pm(&["rounds", "resolve", "--cluster", "C-none", "--pm-verified"]);
-    assert_eq!((none.code, none.err.as_str()), (1, "오류: 클러스터 멤버가 없습니다: C-none — `board.py cluster show C-none` 로 묶음 기록을 확인하세요\n"));
+    assert_eq!((none.code, none.err.as_str()), (1, "오류: 클러스터 멤버가 없습니다: C-none — `pm board cluster show C-none` 로 묶음 기록을 확인하세요\n"));
 }
 
 // ── changelog material ─────────────────────────────────────────────────
@@ -856,7 +856,7 @@ fn native_review_prepare_writes_the_prompt_file() {
     assert!(prompt.starts_with(&home.flow.home.join(".project_manager").join(".local").join("delegate").join("review-prompt-").display().to_string()), "{prompt}");
     assert!(!std::fs::read_to_string(&prompt).unwrap().is_empty());
     let run_dir = text(&lines[0], "run_dir");
-    assert!(run.out.ends_with(&format!("ticket prepare: C-two 리뷰 라운드 2건 · run-dir={run_dir} · 프롬프트={prompt}\n  돌려받기: pm_delegate.py ticket collect --copy {run_dir} --cwd {tree}\n")), "{}", run.out);
+    assert!(run.out.ends_with(&format!("ticket prepare: C-two 리뷰 라운드 2건 · run-dir={run_dir} · 프롬프트={prompt}\n  돌려받기: pm delegate ticket collect --copy {run_dir} --cwd {tree}\n")), "{}", run.out);
     let ordinal = lines[0].get("ordinal").cloned().unwrap();
     for line in &lines {
         let copy = text(line, "copy");

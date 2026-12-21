@@ -873,7 +873,7 @@ impl ModelListings {
                 ListingError::Contract(HarnessContractError::new(format!("{shown} {timeout}s timeout 초과 — {MODELS_TIMEOUT_ENV} 로 늘린다")))
             }
             CaptureError::Cleanup(message) => ListingError::Engine(EngineError::new("ProcessCleanupError", message)),
-            CaptureError::Io(message) => ListingError::Engine(EngineError::new("OSError", message)),
+            CaptureError::Io(message) => ListingError::Engine(EngineError::new("OS 오류", message)),
             CaptureError::Interrupted => ListingError::Engine(EngineError::new(INTERRUPTED_TYPE_NAME, "")),
         })?;
         let listing = read_listing(source, &captured)?;

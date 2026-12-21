@@ -56,7 +56,7 @@ fn progress_signal(conf: &[(String, String)]) -> Result<&'static str, EngineErro
     }
     PROGRESS_SIGNAL_KINDS.iter().copied().find(|kind| *kind == explicit).ok_or_else(|| {
         EngineError::new(
-            "ValueError",
+            "값 오류",
             format!(
                 "local.conf {ADDITIONAL_REVIEWER_PROGRESS_SIGNAL_KEY}={} 은 {} 중 하나가 아니다 — 고치거나 지운 뒤 다시 실행한다",
                 py_repr_str(explicit),
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn broken_progress_signal_is_an_engine_error() {
         let error = reviewer_settings(&env(&[]), &conf(&[(ADDITIONAL_REVIEWER_PROGRESS_SIGNAL_KEY, "stream")]), &target("codex"), None, None).unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert_eq!(
             error.detail,
             "local.conf additional_reviewer.progress_signal='stream' 은 ['event-stream', 'none', 'plaintext'] 중 하나가 아니다 — 고치거나 지운 뒤 다시 실행한다"
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn broken_idle_value_is_an_engine_error_before_spawn() {
         let error = reviewer_settings(&env(&[]), &[], &target("codex"), None, Some(0.4)).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "idle_timeout=0.4: 유한한 정수 초(최소 1) 필요"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "idle_timeout=0.4: 유한한 정수 초(최소 1) 필요"));
         let error = reviewer_settings(&env(&[]), &conf(&[("harness.codex.idle_timeout", "soon")]), &target("codex"), None, None).unwrap_err();
         assert_eq!(error.kind, "HarnessContractError");
     }
@@ -544,13 +544,13 @@ mod tests {
             stderr: "로그".into(),
             cleanup: Some("끊기 실패".into()),
             shown: "상태 읽기 실패".into(),
-            type_name: "OSError",
+            type_name: "OS 오류",
         };
         let launchers = FakeLaunchers::new(vec![Script::ok("")]);
         let done = with_runtime(&launchers, |rt| failure_run(&["codex".to_string()], &codex, error, rt)).unwrap();
         assert_eq!(
             done.output.answer,
-            "[리뷰어 프로세스 정리 실패: 끊기 실패 — 잔존 프로세스 가능성 때문에 자동 재시도/대체 동작 금지, 사람 확인 필요. 부분 산출물 보존]\n부분\n[앞 실패: OSError: 상태 읽기 실패]"
+            "[리뷰어 프로세스 정리 실패: 끊기 실패 — 잔존 프로세스 가능성 때문에 자동 재시도/대체 동작 금지, 사람 확인 필요. 부분 산출물 보존]\n부분\n[앞 실패: OS 오류: 상태 읽기 실패]"
         );
         assert_eq!((done.output.log.as_str(), done.started), ("로그", true));
     }
@@ -569,27 +569,22 @@ mod tests {
         let enoexec = || LaunchError::Exec { program: "/w/codex".into(), error: std::io::Error::from_raw_os_error(8) };
         let done = run(vec![Script::Launch(enoexec)], &codex).0.unwrap();
         assert_eq!((done.started, done.rc), (false, 126));
-        // 번호 8 은 Unix 에서 ENOEXEC, Windows 에서 Win32 오류 8 이다. 어느 쪽이든 이름 없는 `OSError` 다.
-        let os_error_head = if cfg!(windows) { "[WinError 8] " } else { "[Errno 8] " };
-        assert!(done.output.answer.starts_with(&format!("[리뷰어 명령 'codex' 를 실행할 수 없음 (OSError: {os_error_head}")), "{}", done.output.answer);
+        // 번호 8 은 Unix 에서 ENOEXEC, Windows 에서 Win32 오류 8 이다. 어느 쪽이든 `OS 오류` 이고 글은 OS 설명 뒤 `(os error 8)` 이다.
+        assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (OS 오류: "), "{}", done.output.answer);
+        assert!(done.output.answer.contains(" (os error 8): "), "{}", done.output.answer);
         let thread = || LaunchError::Thread(std::io::Error::other("x"));
         assert_eq!(run(vec![Script::Launch(thread)], &codex).0.unwrap().started, false);
         // D16: 모델 값의 NUL(Python 기록 rc 1)과 없는 작업 폴더(Python rc 127·"실행 파일 해소 실패")는 자식을 띄우지 못한 거절이라 126·"실행할 수 없음".
         let nul = || LaunchError::Nul { place: "argv[11]".into() };
         let done = run(vec![Script::Launch(nul)], &codex).0.unwrap();
         assert_eq!((done.started, done.rc), (false, 126));
-        assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (ValueError: embedded null byte: argv[11]) — "), "{}", done.output.answer);
+        assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (값 오류: NUL 바이트가 들어 있다: argv[11]) — "), "{}", done.output.answer);
         let missing_cwd = || LaunchError::Cwd { cwd: "/w/missing".into(), error: std::io::Error::from_raw_os_error(2) };
         let done = run(vec![Script::Launch(missing_cwd)], &codex).0.unwrap();
         assert_eq!((done.started, done.rc), (false, 126));
         // Windows 의 번호 2 는 Win32 오류 2(파일 없음)이다. 설명 글은 OS 언어를 따르고, 어느 OS 든 글 끝에 작업 폴더 경로가 붙는다.
-        let missing_head = if cfg!(windows) { "[WinError 2] " } else { "[Errno 2] No such file or directory" };
-        assert!(
-            done.output.answer.starts_with(&format!("[리뷰어 명령 'codex' 를 실행할 수 없음 (FileNotFoundError: {missing_head}")),
-            "{}",
-            done.output.answer
-        );
-        assert!(done.output.answer.contains(": '/w/missing') — "), "{}", done.output.answer);
+        assert!(done.output.answer.starts_with("[리뷰어 명령 'codex' 를 실행할 수 없음 (OS 오류: "), "{}", done.output.answer);
+        assert!(done.output.answer.contains(" (os error 2): '/w/missing') — "), "{}", done.output.answer);
     }
 
     /// 재시도의 기동 실패는 앞에서 자식이 떴으므로 자식 있었음이다.
@@ -665,7 +660,7 @@ mod tests {
             let (shown, type_name) = match &failure {
                 WatchdogFailure::Launch(launch) => (launch.to_string(), launch.type_name()),
                 WatchdogFailure::Cleanup(message) => (message.clone(), "ProcessCleanupError"),
-                WatchdogFailure::Io(message) => (message.clone(), "OSError"),
+                WatchdogFailure::Io(message) => (message.clone(), "OS 오류"),
                 _ => (String::new(), "IdleTimeoutExpired"),
             };
             let parts = FailureParts { failure, child_existed, stdout, stderr, cleanup: None, shown, type_name };
@@ -687,7 +682,7 @@ mod tests {
             // 거부 글로 바꿔 맞댄다(뒤의 `: '경로'` 는 어느 OS 든 붙는다). 예외 이름·틀·rc 는 그대로 본다.
             #[cfg(windows)]
             let expected = if text(&args[0]) == "permission" {
-                let linux = format!("[Errno 13] Permission denied: {}", pm_pycompat::pyfmt::py_repr_str(&text(&args[1])));
+                let linux = format!("Permission denied (os error 13): {}", pm_pycompat::pyfmt::py_repr_str(&text(&args[1])));
                 let windows = format!(
                     "{}: {}",
                     crate::fs::os_error_text(&std::io::Error::from_raw_os_error(PERMISSION_DENIED_CODE)),

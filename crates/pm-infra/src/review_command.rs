@@ -82,10 +82,10 @@ fn text_of(bytes: &[u8]) -> String {
     if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text }
 }
 
-/// Python `subprocess.run` 이 내는 `OSError` 의 `<이름>: <글>`.
+/// 띄우기 실패의 `<분류 이름>: <글>`.
 fn launch_failure_text(error: &LaunchError) -> Option<String> {
     match error {
-        LaunchError::NotFound { name } => Some(format!("FileNotFoundError: [Errno 2] No such file or directory: {}", py_repr_str(name))),
+        LaunchError::NotFound { name } => Some(format!("OS 오류: {name} 실행 파일을 찾지 못했다")),
         LaunchError::Cwd { .. } | LaunchError::Exec { .. } => Some(format!("{}: {error}", error.type_name())),
         LaunchError::Empty | LaunchError::Nul { .. } | LaunchError::Thread(_) | LaunchError::Tree { .. } => None,
     }
@@ -117,7 +117,7 @@ fn run_once(ctx: &Ctx, spawn: &Spawn, argv: Vec<String>, cwd: &Path, timeout: Du
             None => return Err(EngineError::new(error.type_name(), error.to_string()).into()),
         },
         Err(CaptureError::Cleanup(message)) => return Err(EngineError::new("ProcessCleanupError", message).into()),
-        Err(CaptureError::Io(message)) => return Err(EngineError::new("OSError", message).into()),
+        Err(CaptureError::Io(message)) => return Err(EngineError::new("OS 오류", message).into()),
         Err(CaptureError::Interrupted) => return Err(EngineError::new(INTERRUPTED_TYPE_NAME, "").into()),
     };
     // 확인 명령이 저장소를 바꿨을 수 있다 — 기억한 git 읽기 값을 버린다.
@@ -350,7 +350,7 @@ mod tests {
             assert!(run.observed.starts_with("rc=0\n"), "{}", run.observed);
             let missing = run_pm_review_confirmation_command(ctx, "no-such-command-r408", root, "x", Duration::from_secs(30)).unwrap();
             assert_eq!(missing.status, "unresolved");
-            assert_eq!(missing.observed, "rc=실행 실패(FileNotFoundError: [Errno 2] No such file or directory: 'no-such-command-r408')");
+            assert_eq!(missing.observed, "rc=실행 실패(OS 오류: no-such-command-r408 실행 파일을 찾지 못했다)");
         });
     }
 

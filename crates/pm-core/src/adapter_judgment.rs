@@ -10,11 +10,9 @@ use pm_pycompat::pydifflib::{OpTag, SequenceMatcher};
 use pm_pycompat::pyfmt::py_splitlines;
 
 /// `_ADAPTER_CONFIG_ACCEPT_HINT`.
-pub const ADAPTER_CONFIG_ACCEPT_HINT: &str = "./pm-config.sh sync-adapter-config --accept";
+pub const ADAPTER_CONFIG_ACCEPT_HINT: &str = "pm config sync-adapter-config --accept";
 /// `_ADAPTER_CONFIG_LIST_HINT`.
-pub const ADAPTER_CONFIG_LIST_HINT: &str = "./pm-config.sh sync-adapter-config --list (Windows 는 `.\\pm-config.cmd`)";
-/// `_ADAPTER_CONFIG_WINDOWS_HINT`.
-pub const ADAPTER_CONFIG_WINDOWS_HINT: &str = "Windows 는 `.\\pm-config.cmd`";
+pub const ADAPTER_CONFIG_LIST_HINT: &str = "pm config sync-adapter-config --list";
 /// `_ADAPTER_BACKUP_HINT`.
 pub const ADAPTER_BACKUP_HINT: &str = ".pm_import_backups/<DATE>/";
 

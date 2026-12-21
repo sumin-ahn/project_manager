@@ -33,7 +33,7 @@ fn read_log(home: &Home, path: &Path) -> Result<String, EngineError> {
     match read_text_keep_newlines(path) {
         Ok(text) => Ok(text),
         Err(FsError::Io { error, .. }) if is_absent(&error) => {
-            Err(EngineError::new("FileNotFoundError", format!("기록 파일 없음: {}", rel_to_repo(home, path))))
+            Err(EngineError::new("OS 오류", format!("기록 파일 없음: {}", rel_to_repo(home, path))))
         }
         Err(error) => Err(error.into()),
     }

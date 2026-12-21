@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 const PRIMARY_ATTEMPT: &str = "primary";
 const LOCAL_CONF_SOURCE: &str = "local-conf";
 /// 기록 행 칸 꼴 오류의 종류 이름(Python 은 그 행을 조용히 빈 값으로 읽었다, D8).
-const RECORD_SHAPE_ERROR: &str = "ValueError";
+const RECORD_SHAPE_ERROR: &str = "값 오류";
 
 /// `fail_loud(message)` — 위임 실패 종료의 단일 출구. 글과 무음 대체 금지 안내를 표준 오류에 쓰고 종료 1 이다.
 pub fn fail_loud(out: &Out, message: &str) -> Exit {
@@ -903,7 +903,7 @@ mod tests {
         for (extra, field) in [(r#", "must_fix_items": "x""#, "must_fix_items"), (r#", "must_fix_items": [1]"#, "must_fix_items"), (r#", "base_rev": 5"#, "base_rev")] {
             let flow = resume_fixture(&record(extra));
             let error = resolve(&flow, Some("T-0001"), "claude").unwrap_err();
-            assert_eq!(error.kind, "ValueError");
+            assert_eq!(error.kind, "값 오류");
             assert!(error.detail.starts_with(&format!("raw 출력 기록 행 rec-1 의 {field} 칸이 ")), "{}", error.detail);
         }
         let nulls = resume_fixture(&record(r#", "must_fix_items": null, "base_rev": null"#).replace(r#""ticket": "T-0001""#, r#""ticket": """#));

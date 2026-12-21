@@ -489,7 +489,7 @@ fn one_folder_code_change_borrows_second_folder() {
     let alloc = line_of(&card, CONFIG_ALLOC);
     let exhausted = two.card_run(&alloc, &[("<repo>", repo.clone())], &[]);
     let output = format!("{}{}", exhausted.out, exhausted.err);
-    let approved = output.split("`pm-config worktree add ").nth(1).map(|tail| tail.split('`').next().unwrap().to_string());
+    let approved = output.split("`pm config worktree add ").nth(1).map(|tail| tail.split('`').next().unwrap().to_string());
     assert!(exhausted.code == 1 && approved.is_some(), "{output}");
     let approved = format!("worktree add {}", approved.unwrap());
     let words = shlex_split(&format!("config {approved}")).unwrap();
@@ -764,11 +764,9 @@ fn new_output_lint_command_passes_after_fill() {
     let created = adopter.card_ok(&line_of(&card, BOARD_NEW), &title_fill("lint probe"), &[]);
     let tid = created_ticket_id(&created);
     let advised = created.out.split("then `").nth(1).map(|tail| tail.split('`').next().unwrap().to_string()).unwrap_or_default();
-    assert_eq!(advised, "board.py lint --blocking", "{}", created.out);
-    // 출력은 도구 파일 이름으로 명령을 가리킨다: 그 이름의 하위 명령을 `pm board` 아래로 읽어 돌린다.
-    let lint_args: Vec<&str> = advised.split_whitespace().skip(1).collect();
-    let mut args = vec!["board"];
-    args.extend(lint_args);
+    assert_eq!(advised, "pm board lint --blocking", "{}", created.out);
+    // 출력은 `pm` 명령을 가리킨다: 앞의 `pm` 을 떼고 그대로 돌린다.
+    let args: Vec<&str> = advised.split_whitespace().skip(1).collect();
     let unfilled = adopter.pm(&args);
     assert!(unfilled.code == 1 && format!("{}{}", unfilled.out, unfilled.err).contains("placeholder"), "{}", unfilled.out);
     adopter.fill_ticket(&tid, &[]);

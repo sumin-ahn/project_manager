@@ -1544,8 +1544,8 @@ mod tests {
         let closed = ensure_pool_dir_ignored(&root, "work").unwrap_err();
         set(&root.join("work"), 0o700);
         for (error, name) in [(folder, ".gitignore"), (parent, "absent"), (closed, "work")] {
-            assert_eq!(error.type_name(), "PermissionError");
-            assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: '{name}'"));
+            assert_eq!(error.type_name(), "OS 오류");
+            assert_eq!(error.to_string(), format!("Permission denied (os error 13): '{name}'"));
         }
     }
 
@@ -1626,8 +1626,8 @@ mod tests {
         );
         std::fs::create_dir_all(root.join("dirleaf/.gitignore")).unwrap();
         let error = ensure_pool_dir_ignored(&root, "dirleaf").unwrap_err();
-        assert_eq!(error.type_name(), "PermissionError");
-        assert!(error.to_string().starts_with("[WinError 5] "), "{error}");
+        assert_eq!(error.type_name(), "OS 오류");
+        assert!(error.to_string().contains(" (os error 5)"), "{error}");
         assert!(error.to_string().ends_with(&format!(": {}", pm_pycompat::pyfmt::py_repr_str(&display(&root.join("dirleaf").join(".gitignore"))))));
         std::fs::create_dir(root.join("linkleaf")).unwrap();
         let target = d.path().join("linkleaf-target");
@@ -1988,7 +1988,7 @@ mod tests {
             std::fs::set_permissions(home.join("lf.md"), std::fs::Permissions::from_mode(0o000)).unwrap();
             let error = rendered_text_matches_dest(&root, "lf.md", "a\nb\n").unwrap_err();
             std::fs::set_permissions(home.join("lf.md"), std::fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(error.type_name(), "PermissionError");
+            assert_eq!(error.type_name(), "OS 오류");
         }
     }
 
@@ -2126,7 +2126,7 @@ mod tests {
         }
         assert!(remove_dest_file(&root, "wiki/sub").unwrap_err().type_name() == "UnsafeDestPathError");
         assert!(remove_dest_file(&root, "wiki/none.md").unwrap_err().is_absent());
-        assert_eq!(remove_dest_file(&root, "wiki/keep.md").unwrap_err().type_name(), if home.join("wiki").join("keep.md").exists() { "UnsafeDestPathError" } else { "FileNotFoundError" });
+        assert_eq!(remove_dest_file(&root, "wiki/keep.md").unwrap_err().type_name(), if home.join("wiki").join("keep.md").exists() { "UnsafeDestPathError" } else { "OS 오류" });
         link_folder(&home.join("linked"), &outside);
         assert_eq!(remove_dest_file(&root, "linked/old.md").unwrap_err().type_name(), "UnsafeDestPathError");
         assert_eq!(std::fs::read_to_string(outside.join("old.md")).unwrap(), OUTSIDE_TEXT);

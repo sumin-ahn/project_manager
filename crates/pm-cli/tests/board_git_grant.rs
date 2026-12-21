@@ -148,7 +148,7 @@ fn git_grant_unreadable_input_and_write_failure_are_engine_errors() {
     let slot = home.join("work").join("code_1").to_string_lossy().into_owned();
     let run = grant(&tmp, &home, &home, &["--session", "S", "--cwd", &slot], b"\xff\xfe");
     assert_eq!((run.code, run.out.as_str()), (1, ""));
-    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError: "), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
     assert!(records(&home).is_empty());
     #[cfg(unix)]
     {
@@ -158,7 +158,7 @@ fn git_grant_unreadable_input_and_write_failure_are_engine_errors() {
         let run = grant(&tmp, &home, &home, &["--session", "S", "--cwd", &slot], format!("{MARK} git branch -D main\n").as_bytes());
         std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!((run.code, run.out.as_str()), (1, ""));
-        assert!(run.err.starts_with("[엔진 오류] PermissionError: "), "{run:?}");
+        assert!(run.err.starts_with("[엔진 오류] OS 오류: "), "{run:?}");
         assert!(records(&home).is_empty());
     }
 }

@@ -65,7 +65,7 @@ fn short(rev: &str) -> String {
 fn cluster_review_input(ctx: &Ctx, cluster: &str, repo: &Path) -> Result<ClusterReviewInput, CopyError> {
     let Some(fm) = load_cluster(&ctx.home, cluster, ctx.out)? else {
         return Err(refusal(format!(
-            "묶음 기록이 없습니다: {cluster} — 리뷰 단위는 선언된 묶음입니다(`board.py cluster new <ticket-group> --tickets <T-...> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가) 으로 먼저 선언하세요 — 코드 트리는 명시가 필수입니다)"
+            "묶음 기록이 없습니다: {cluster} — 리뷰 단위는 선언된 묶음입니다(`pm board cluster new <ticket-group> --tickets <T-...> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가) 으로 먼저 선언하세요 — 코드 트리는 명시가 필수입니다)"
         )));
     };
     let branch = fm_text(&fm, "branch");

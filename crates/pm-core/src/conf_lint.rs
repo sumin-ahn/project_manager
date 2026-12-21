@@ -12,7 +12,7 @@ pub const KIND_UNREADABLE: &str = "local-conf-unreadable";
 pub const KIND_SAME_MODEL: &str = "delegate-same-model";
 
 /// 키 목록 안내 명령(Python 글 그대로).
-const LOCAL_CONF_KEYS_CMD: &str = "python3 .project_manager/tools/local_conf.py --keys";
+const LOCAL_CONF_KEYS_CMD: &str = "pm local-conf --keys";
 const COMMENT_MARK: char = '#';
 
 /// `_restated_conf_comments` — 주석 줄이 적어 둔 (키, 값의 첫 공백 조각).

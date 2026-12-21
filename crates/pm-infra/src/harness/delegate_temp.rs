@@ -163,7 +163,7 @@ impl From<ExclusiveWriteError> for EngineError {
     fn from(error: ExclusiveWriteError) -> Self {
         match error.failure {
             ExclusiveWriteFailure::Exists(error) | ExclusiveWriteFailure::Io(error) => {
-                EngineError::new(crate::fs::io_type_name(&error), crate::fs::os_error_text(&error))
+                EngineError::new(crate::fs::OS_ERROR_KIND, crate::fs::os_error_text(&error))
             }
             ExclusiveWriteFailure::Restrict(error) => error.into(),
             ExclusiveWriteFailure::Engine(error) => error,

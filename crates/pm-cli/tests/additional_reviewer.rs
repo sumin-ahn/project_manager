@@ -160,7 +160,7 @@ fn damaged_record_is_an_engine_error() {
     std::fs::write(&path, "{\"wave\": \"x\"}").unwrap();
     let run = home.pm(&["--review-ticket", "R-1"]);
     assert_eq!(run.code, 1, "{}", run.err);
-    assert!(run.err.contains("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: "), "{}", run.err);
+    assert!(run.err.contains("[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: "), "{}", run.err);
     assert_eq!(home.calls(), 0);
 }
 
@@ -174,7 +174,7 @@ fn damaged_review_ticket_entry_stops_before_the_call() {
     let before = std::fs::read(&path).unwrap();
     let run = home.pm(&["--review-ticket", "R-1"]);
     assert_eq!(run.code, 1, "{}", run.err);
-    assert!(run.err.contains("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: ") && run.err.contains("R-1 — 리뷰 집계 티켓 항목 형식 오류(str)"), "{}", run.err);
+    assert!(run.err.contains("[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: ") && run.err.contains("R-1 — 리뷰 집계 티켓 항목 형식 오류(str)"), "{}", run.err);
     assert_eq!((home.calls(), std::fs::read(&path).unwrap() == before), (0, true));
 }
 
@@ -187,7 +187,7 @@ fn sigint_during_the_reviewer_exits_130() {
     home.inner.actions(&["sigint_parent\t-"]);
     let run = home.pm(&["--review-ticket", "R-1"]);
     assert_eq!(run.code, 130, "{}", run.err);
-    assert!(run.err.contains("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 리뷰어 실행 중(raw "), "{}", run.err);
+    assert!(run.err.contains("[엔진 오류] 중단: Ctrl+C 로 멈췄다: 리뷰어 실행 중(raw "), "{}", run.err);
     assert_eq!(home.count("R-1"), 1);
     home.no_leftover_processes();
 }

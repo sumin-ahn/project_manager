@@ -143,7 +143,7 @@ pub(crate) fn raw_close(ctx: &Ctx, args: &RawCloseArgs) -> Result<Exit, PmError>
         }
         // 기록 읽기(`raw_records`)가 먼저 막으므로 닿지 않는다. 닿으면 거절 글이 아니라 엔진 오류다(설계 D9).
         let started = parse_raw_time(row.get("started_at"))
-            .ok_or_else(|| EngineError::new("ValueError", format!("raw 출력 기록 형식 오류: {resolved_record} (id={record_id} started_at)")))?;
+            .ok_or_else(|| EngineError::new("값 오류", format!("raw 출력 기록 형식 오류: {resolved_record} (id={record_id} started_at)")))?;
         selected.push((record_id, seconds_between(current, instant_of(&started))));
     }
     let clock = FixedClock { at: current, inner: ctx.clock };

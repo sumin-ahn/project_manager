@@ -113,7 +113,7 @@ fn worse(left: Exit, right: Exit) -> Exit {
 }
 
 fn no_members(cluster: &str) -> String {
-    format!("오류: 클러스터 멤버가 없습니다: {cluster} — `board.py cluster show {cluster}` 로 묶음 기록을 확인하세요")
+    format!("오류: 클러스터 멤버가 없습니다: {cluster} — `pm board cluster show {cluster}` 로 묶음 기록을 확인하세요")
 }
 
 /// 티켓 하나의 렌더와 그 실패 줄.

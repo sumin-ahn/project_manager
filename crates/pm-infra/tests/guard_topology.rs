@@ -633,7 +633,7 @@ fn user_grant_passes_the_exact_command_once() {
         let found = judge(Call::at("slot").grants(), "git branch -D main");
         std::fs::set_permissions(rig.grant_dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(found.verdict, Deny);
-        assert!(found.reason.contains("허용 기록을 확인하지 못해 거부를 유지한다([Errno 13] Permission denied"), "{}", found.reason);
+        assert!(found.reason.contains("허용 기록을 확인하지 못해 거부를 유지한다(Permission denied (os error 13)"), "{}", found.reason);
         assert_eq!(rig.grant_files().len(), 1, "차지하지 못한 기록은 그대로");
     }
 }
@@ -815,7 +815,7 @@ fn leased_slot_without_git_is_an_error_without_git_calls() {
         let at = Call { cwd: if cwd == "home" { "home" } else { "H/work/code_2" }, ..Call::at("home") };
         let (result, calls) = rig.command_with(&at, text);
         let error = result.expect_err(text);
-        assert_eq!(error.kind, "RuntimeError", "{text}");
+        assert_eq!(error.kind, "실행 오류", "{text}");
         // 실행 폴더(홈)의 정체 조회는 있을 수 있다. `.git` 없는 슬롯에는 git 을 부르지 않는다.
         let at_home = if cwd == "home" { 1 } else { 0 };
         assert!(calls.len() <= at_home, "{text}: {calls:?}");
