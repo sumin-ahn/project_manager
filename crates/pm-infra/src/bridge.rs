@@ -11,7 +11,7 @@
 //!
 //! 클론 단계: C1~C6(local.conf·훅·옛 폴더) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은 바꾼 것 줄 다음 알림 줄이다.
 
-use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, AcceptError, AdapterJudgment};
+use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
@@ -389,8 +389,8 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     let pinned = DestRoot::pin(root).map_err(engine)?;
     let document = load_install_receipt_document(root).map_err(engine)?;
     let converted = document.as_ref().is_some_and(|document| document.get(SHIPPED_KEY).is_some() && document.get(INSTANCE_OWNED_KEY).is_none());
+    let shape = home_shape(ctx)?;
     if !converted {
-        let shape = home_shape(ctx)?;
         let entries = instance_files(ctx, &pinned, &shape, running)?;
         if interrupt.interrupted() {
             return Ok(Exit::Interrupted);
@@ -405,7 +405,8 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
         return Ok(Exit::Interrupted);
     }
     fix_manifest_self_row(ctx, &pinned)?;
-    split_old_log(ctx, &pinned)?;
+    // home_shape 는 등록 하네스가 하나 이상일 때만 돌려준다.
+    split_old_log(ctx, &pinned, template_dir(shape.harnesses[0]))?;
     if interrupt.interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -618,8 +619,8 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
 
 /// B15 — `log/current.md` 가 없을 때만: 옛 단일 `wiki/log.md` 를 머리 + 원문 바이트로 `log/archive/0000-legacy.md` 에 옮기고(이미 있으면
 /// 바이트가 같을 때만 이어 가고 다르면 덮지 않고 엔진 오류) `log.md` 를 지운 뒤, 내장 씨앗의 머리로 `current.md` 를, 없으면 빈 `.gitkeep` 을
-/// 만든다. 멈춘 자리마다 다시 돌리면 남은 것만 한다.
-fn split_old_log(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
+/// 만든다(씨앗은 첫 하네스 판 `dir` 의 것). 멈춘 자리마다 다시 돌리면 남은 것만 한다.
+fn split_old_log(ctx: &Ctx, root: &DestRoot, dir: &str) -> Result<(), PmError> {
     if dest_leaf_kind(root, CURRENT_LOG_REL).map_err(engine)?.is_some() {
         return Ok(());
     }
@@ -643,7 +644,6 @@ fn split_old_log(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         remove_dest_file(root, OLD_LOG_REL).map_err(engine)?;
         ctx.out.line(&format!("  [옮김] {OLD_LOG_REL} → {LEGACY_LOG_ARCHIVE_REL}"));
     }
-    let dir = home_shape(ctx)?.harnesses.first().and_then(|harness| HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| name == harness)).map(|(_, dirs)| dirs[0]).unwrap_or_default();
     let seed = template_files(dir, Weight::Full)
         .map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?
         .into_iter()

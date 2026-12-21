@@ -20,6 +20,8 @@ const OBSERVATIONS: &str = ".project_manager/.local/delegate-channel/codex-obser
 const TODO: &str = ".project_manager/.local/tasks/main/todo.json";
 const STATE_HEAD: &str = "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n";
 const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
+const CONF_REL: &str = ".project_manager/local.conf";
+const REVIEWER_CONF: &str = "additional_reviewer.harness=codex\nadditional_reviewer.model=gpt-test\nadditional_reviewer.paths=CLAUDE.md\n";
 
 fn state_rel(task: &str) -> String {
     format!(".project_manager/.local/tasks/{task}/pm_state.md")
@@ -46,7 +48,8 @@ fn put_old_records(home: &UpdateHome) {
     write(&home.path(REGRESSION), b"{broken");
     write(&home.path(DELEGATE), format!("{}\n", old_delegate_row(home, "T-0001")).as_bytes());
     write(&home.path(REVIEW), br#"{"T-0001": {"acked_through": 1, "count": 0, "records": [{"id": "a", "number": 1}]}}"#);
-    write(&home.path(SLOT_REVIEW), br#"{"T-0002": {"count": 1, "records": []}}"#);
+    // 슬롯 옛 리뷰 기록은 예약 행 이전 꼴(records 칸 없음, v1.10 실제 기록의 27항목과 같은 꼴).
+    write(&home.path(SLOT_REVIEW), br#"{"T-0002": {"acked_through": 2, "count": 2}}"#);
     let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
     write(&home.path(OBSERVATIONS), format!("{{\"event\": \"a\"}}\n{deep}\n{{broken\n").as_bytes());
     write(&home.path(TODO), br#"{"next_id": 2, "todos": [{"id": 1, "text": "a", "created": ""}]}"#);
@@ -95,7 +98,7 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
             "  [클론] 위임 기록 옛 행 1개에 묶음 칸 채움 (백업: ".to_string(),
             "  [클론] 끝나지 않은 옛 위임 닫음: T-0001 architect 1 — 사본 ".to_string(),
             "  [클론] 리뷰 라운드 기록 옮김: ".to_string(),
-            "  [클론] 리뷰 라운드 기록 고침: acked_through 지움 1항목, 순번 채움 1행".to_string(),
+            "  [클론] 리뷰 라운드 기록 고침: acked_through 지움 2항목, 순번 채움 1행, count 맞춤 2항목(채운 행 2), 예산 절 없음 (백업: ".to_string(),
             format!("  [클론] Codex 관측 기록의 읽지 못하는 줄 지움: {observations} 줄 2 (백업: "),
             "  [클론] 할 일 등록 시각 채움: main #1 ('' → ".to_string(),
             format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", home.path(&state_rel("odd")).display()),
@@ -119,7 +122,9 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
     assert!(loads(lines[1]).unwrap().get("abandoned_at").is_some());
     // 리뷰 기록: 슬롯 옛 자리에서 옮김, 옛 칸 없음, 옛 파일 지움.
     let review = json(&home, REVIEW);
-    assert!(review.get("T-0002").is_some() && review.get("T-0001").unwrap().get("acked_through").is_none());
+    assert!(review.get("T-0001").unwrap().get("acked_through").is_none());
+    let moved = review.get("T-0002").unwrap();
+    assert_eq!((moved.get("acked_through"), moved.get("count"), rows(moved, "records").len()), (None, Some(&JValue::Int(2)), 2));
     assert!(!home.path(SLOT_REVIEW).exists() && backup(&home, SLOT_REVIEW).is_file());
     assert_eq!(home.read(OBSERVATIONS), "{\"event\": \"a\"}\n{broken\n");
     let todo = json(&home, TODO);
@@ -137,6 +142,18 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
     assert!(lines[0] == head && lines[1].starts_with(&notice), "{}", again.out);
     assert_same_tree(&home.snapshot(), &before, "두 번째 다리");
     assert_eq!(status(&home), "");
+
+    // 다리 뒤 옮긴 항목의 교차 검토 예약은 count 확인을 지나 세션 예산 거절(종료 4)에서 멈춘다 — 하네스를 부르지 않는다. 대여 기록의 슬롯은
+    // git 작업 폴더여야 한다.
+    crate::common::git(&home.tmp, &home.path("work/app_1"), &["init", "-q"]);
+    let conf = home.read(CONF_REL);
+    write(&home.path(CONF_REL), format!("{conf}{REVIEWER_CONF}additional_reviewer.session_budget=0\n").as_bytes());
+    let claude = home.read("CLAUDE.md");
+    write(&home.path("CLAUDE.md"), format!("{claude}\n검토할 줄\n").as_bytes());
+    let target = home.path("CLAUDE.md").display().to_string();
+    let review = home.pm(&["additional-reviewer", "--review-ticket", "T-0002", "--paths", &target]);
+    assert_eq!(review.code, 4, "{}\n{}", review.out, review.err);
+    assert!(review.err.contains("오류: 세션 호출 예산 소진") && !review.err.contains("[엔진 오류]"), "{}", review.err);
 }
 
 /// T22: 옛 단일 `wiki/log.md` 를 머리 + 원문 바이트로 archive 에 옮기고 current·`.gitkeep` 을 만든다. log.md 에 커밋 안 된 변경이 있으면 R2
@@ -234,8 +251,7 @@ fn v2_home_with_new_records_is_untouched() {
 /// 엔진 오류 1.
 #[test]
 fn old_shapes_after_the_bridge_end_in_warnings_or_engine_errors() {
-    let reviewer = "additional_reviewer.harness=codex\nadditional_reviewer.model=gpt-test\nadditional_reviewer.paths=CLAUDE.md\n";
-    let home = UpdateHome::new("brec-after", &format!("{CONF}identity.user=me\n{reviewer}"));
+    let home = UpdateHome::new("brec-after", &format!("{CONF}identity.user=me\n{REVIEWER_CONF}"));
     put_new_records(&home);
     let delegate = home.read(DELEGATE);
     write(&home.path(DELEGATE), format!("{delegate}{}\n", old_delegate_row(&home, "T-0009")).as_bytes());
@@ -275,6 +291,6 @@ fn legacy_conf_key_is_an_unknown_key() {
     let run = home.pm(&["bridge"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("  [클론] local.conf "), "{}", run.out);
-    let text = home.read(".project_manager/local.conf");
+    let text = home.read(CONF_REL);
     assert!(!text.contains("delegate_enabled") && text.contains("delegate.enabled=true"), "{text}");
 }

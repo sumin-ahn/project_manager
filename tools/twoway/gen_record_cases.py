@@ -141,19 +141,24 @@ RECORDS = [
     ("대리 코드", record(ROW[:-1] + ', "x": "\\ud800"}'), True),
 ]
 
+# 엔진 꼴 등록 시각 — 다시 쓰기와 next_id 검사 행은 행 검사를 지나야 그 갈래에 닿는다(Rust 판은 엔진 꼴이 아닌 created 를 거절한다).
+CREATED = "2026-12-10T00:00:00+00:00"
+CREATED_JSON = json.dumps(CREATED).encode()
+
 # (설명, 할 일 문서 바이트, Python 판과 다른 동작인가). 바이트 None 은 파일 없음(task 폴더만 있다).
 TODO_DOCS = [
     ("없음", None, False),
     ("빈 문서", b'{"next_id": 1, "todos": []}', False),
     ("행 둘", json.dumps({"next_id": 3, "todos": [
-        {"id": 1, "text": "첫 할 일", "created": "2026-12-10T00:00:00+00:00"},
-        {"id": 2, "text": "\"따옴표\" \\ \t 탭 \U0001F600", "created": "c", "done": None, "x": [1.5, True]}]},
+        {"id": 1, "text": "첫 할 일", "created": CREATED},
+        {"id": 2, "text": "\"따옴표\" \\ \t 탭 \U0001F600", "created": CREATED, "done": None, "x": [1.5, True]}]},
         ensure_ascii=False, indent=2).encode() + b"\n", False),
-    ("키 순서와 모르는 키", b'{"todos": [{"created": "c", "text": "t", "id": 4, "z": {}}], "z": 1, "next_id": 9}', False),
-    ("ASCII escape", b'{"next_id": 2, "todos": [{"id": 1, "text": "\\uac00\\u0001", "created": "\\u0063"}]}', False),
-    ("CRLF", b'{\r\n "next_id": 2,\r\n "todos": [{"id": 1, "text": "t", "created": "c"}]\r\n}\r\n', False),
-    ("음수 id", b'{"next_id": -1, "todos": [{"id": -5, "text": "t", "created": "c"}, {"id": -2, "text": "t", "created": "c"}]}', False),
-    ("큰 정수", ('{"next_id": 1' + "0" * 45 + ', "todos": [{"id": ' + "9" * 45 + ', "text": "t", "created": "c"}]}').encode(), False),
+    ("키 순서와 모르는 키", b'{"todos": [{"created": ' + CREATED_JSON + b', "text": "t", "id": 4, "z": {}}], "z": 1, "next_id": 9}', False),
+    ("ASCII escape", b'{"next_id": 2, "todos": [{"id": 1, "text": "\\uac00\\u0001", "created": "\\u0032' + CREATED[1:].encode() + b'"}]}', False),
+    ("CRLF", b'{\r\n "next_id": 2,\r\n "todos": [{"id": 1, "text": "t", "created": ' + CREATED_JSON + b'}]\r\n}\r\n', False),
+    ("음수 id", b'{"next_id": -1, "todos": [{"id": -5, "text": "t", "created": ' + CREATED_JSON + b'}, {"id": -2, "text": "t", "created": '
+     + CREATED_JSON + b'}]}', False),
+    ("큰 정수", ('{"next_id": 1' + "0" * 45 + ', "todos": [{"id": ' + "9" * 45 + ', "text": "t", "created": "' + CREATED + '"}]}').encode(), False),
     ("같은 키", b'{"next_id": 0, "todos": [], "next_id": 5}', False),
     ("빈 파일", b"", False),
     ("JSON 깨짐", b"{", False),
@@ -168,14 +173,16 @@ TODO_DOCS = [
     ("id 없음", b'{"next_id": 2, "todos": [{"text": "t", "created": "c"}]}', False),
     ("text 글 아님", b'{"next_id": 2, "todos": [{"id": 1, "text": null, "created": "c"}]}', False),
     ("created 없음", b'{"next_id": 2, "todos": [{"id": 1, "text": "t"}]}', False),
-    ("둘째 행 어긋남", b'{"next_id": 3, "todos": [{"id": 1, "text": "t", "created": "c"}, {"id": 2, "text": 3, "created": "c"}]}', False),
+    ("둘째 행 어긋남", b'{"next_id": 3, "todos": [{"id": 1, "text": "t", "created": ' + CREATED_JSON + b'}, {"id": 2, "text": 3, "created": '
+     + CREATED_JSON + b'}]}', False),
     ("next_id 없음", b'{"todos": []}', False),
     ("next_id 참거짓", b'{"next_id": true, "todos": []}', False),
     ("next_id 글", b'{"next_id": "1", "todos": []}', False),
     ("next_id 실수", b'{"next_id": 1.0, "todos": []}', False),
     ("next_id 0", b'{"next_id": 0, "todos": []}', False),
-    ("next_id 같음", b'{"next_id": 2, "todos": [{"id": 2, "text": "t", "created": "c"}]}', False),
-    ("next_id 작음", b'{"next_id": 1, "todos": [{"id": 1, "text": "t", "created": "c"}, {"id": 3, "text": "t", "created": "c"}]}', False),
+    ("next_id 같음", b'{"next_id": 2, "todos": [{"id": 2, "text": "t", "created": ' + CREATED_JSON + b'}]}', False),
+    ("next_id 작음", b'{"next_id": 1, "todos": [{"id": 1, "text": "t", "created": ' + CREATED_JSON + b'}, {"id": 3, "text": "t", "created": '
+     + CREATED_JSON + b'}]}', False),
     ("깊이 129", ('{"next_id": 1, "todos": [], "x": ' + deep(128) + "}").encode(), True),
     ("대리 코드", b'{"next_id": 1, "todos": [], "x": "\\ud800"}', True),
 ]

@@ -635,8 +635,6 @@ impl RoundNotes {
 
 /// 폐지 칸(옛 라운드 연장 승인).
 const RETIRED_ACK_FIELD: &str = "acked_through";
-/// 다리가 채우는 예약 행 수의 상한 — 이보다 많이 모자란 count 는 손상으로 보고 두어 읽는 쪽의 엔진 오류로 남긴다.
-const FILL_ROWS_MAX: i64 = 10_000;
 /// 예산 절을 통째로 바꿨을 때의 표기.
 const BUDGET_REPLACED: &str = "절 다시 만듦";
 
@@ -682,8 +680,10 @@ fn filled_row(id: String, sequence: i128, at: &str) -> JValue {
     ])
 }
 
-/// 리뷰 집계 티켓 항목 하나(B29~B31). 객체가 아닌 항목, 객체가 아닌 예약 행이 든 records(count 를 맞추지 않음), 수가 아닌 count, 배열이 아닌
-/// records 는 두어 읽는 쪽의 엔진 오류로 남긴다.
+/// 리뷰 집계 티켓 항목 하나(B29~B31). records 칸이 없거나 배열이 아니면(null·객체·글·수) 예약 행 0개로 본다 — 두 판의 읽는 쪽이 그 값을
+/// 빈 목록으로 읽고, v1.10 은 그런 항목의 count 를 판정으로 셌다(예약 행 이전 꼴 `{acked_through, count}`). 모자란 행을 채울 때만 records 칸을
+/// 배열로 만든다. 객체가 아닌 항목, 객체가 아닌 예약 행이 든 records(count 를 맞추지 않음), 정수가 아니거나 i64 밖인 count 는 두어 읽는 쪽의
+/// 엔진 오류로 남긴다.
 fn convert_entry<E>(name: &str, entry: &mut JValue, at: &str, new_id: &mut dyn FnMut() -> Result<String, E>, notes: &mut RoundNotes) -> Result<(), E> {
     let JValue::Obj(pairs) = entry else { return Ok(()) };
     let before = pairs.len();
@@ -693,21 +693,25 @@ fn convert_entry<E>(name: &str, entry: &mut JValue, at: &str, new_id: &mut dyn F
     }
     let entry_sequence = pairs.iter().find(|(key, _)| key == "sequence").and_then(|(_, value)| value.as_int()).unwrap_or(0);
     let count = pairs.iter().find(|(key, _)| key == "count").map(|(_, value)| value.clone());
-    let Some(JValue::Arr(rows)) = pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) else { return Ok(()) };
-    for row in rows.iter_mut() {
-        if let JValue::Obj(fields) = row {
-            if !fields.iter().any(|(key, _)| key == "sequence") {
-                if let Some(number) = fields.iter().find(|(key, _)| key == "number").map(|(_, value)| value.clone()) {
-                    fields.push(("sequence".into(), number));
-                    notes.numbered += 1;
+    let mut highest = entry_sequence;
+    let mut reserved = 0;
+    if let Some(JValue::Arr(rows)) = pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) {
+        for row in rows.iter_mut() {
+            if let JValue::Obj(fields) = row {
+                if !fields.iter().any(|(key, _)| key == "sequence") {
+                    if let Some(number) = fields.iter().find(|(key, _)| key == "number").map(|(_, value)| value.clone()) {
+                        fields.push(("sequence".into(), number));
+                        notes.numbered += 1;
+                    }
                 }
             }
         }
+        if rows.iter().any(|row| !matches!(row, JValue::Obj(_))) {
+            return Ok(());
+        }
+        reserved = rows.len() as i64;
+        highest = rows.iter().filter_map(|row| row.get("sequence").and_then(JValue::as_int)).fold(highest, i128::max);
     }
-    if rows.iter().any(|row| !matches!(row, JValue::Obj(_))) {
-        return Ok(());
-    }
-    let reserved = rows.len() as i64;
     let Some(count) = count.as_ref().and_then(JValue::as_int).and_then(|count| i64::try_from(count).ok()) else { return Ok(()) };
     if count < reserved {
         put_key(pairs, "count", JValue::Int(reserved.into()));
@@ -715,18 +719,22 @@ fn convert_entry<E>(name: &str, entry: &mut JValue, at: &str, new_id: &mut dyn F
         return Ok(());
     }
     let missing = count - reserved;
-    if missing == 0 || missing > FILL_ROWS_MAX {
+    if missing == 0 {
         return Ok(());
     }
-    let highest = rows.iter().filter_map(|row| row.get("sequence").and_then(JValue::as_int)).chain([entry_sequence]).max().unwrap_or(0);
     let mut filled = Vec::new();
     for offset in 1..=i128::from(missing) {
         filled.push(filled_row(new_id()?, highest + offset, at));
     }
-    rows.splice(0..0, filled);
+    notes.filled += filled.len();
+    match pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) {
+        Some(JValue::Arr(rows)) => {
+            rows.splice(0..0, filled);
+        }
+        _ => put_key(pairs, "records", JValue::Arr(filled)),
+    }
     put_key(pairs, "sequence", JValue::Int(highest + i128::from(missing)));
     notes.counts.push((name.to_string(), count, count));
-    notes.filled += missing as usize;
     Ok(())
 }
 
@@ -1127,15 +1135,64 @@ mod tests {
         assert_eq!((one(&again), quiet.changed()), (one(&records), false));
     }
 
-    /// 객체가 아닌 항목·행, 수가 아닌 count, 배열이 아닌 records, 최상위가 객체가 아닌 기록은 패닉 없이 둔다(I5).
+    /// 객체가 아닌 항목·행, 수가 아닌 count, i64 밖 count, 최상위가 객체가 아닌 기록은 패닉 없이 둔다(I5).
     #[test]
     fn damaged_round_records_are_left_alone() {
-        for text in [r#"[1]"#, r#"{"T-1": 3}"#, r#"{"T-1": {"count": "2", "records": []}}"#, r#"{"T-1": {"count": 2, "records": {}}}"#,
+        for text in [r#"[1]"#, r#"{"T-1": 3}"#, r#"{"T-1": {"count": "2", "records": []}}"#, r#"{"T-1": {"count": "2"}}"#,
                      r#"{"T-1": {"count": 2.5, "records": [1, null]}}"#, r#"{"T-1": {"count": 99999999999999999999999, "records": []}}"#,
                      r#"{"T-1": {"count": 1, "records": [1, "x"]}}"#] {
             let (records, notes) = convert(text);
             assert_eq!((one(&records), notes.changed()), (one(&loads(text).unwrap()), false), "{text}");
         }
+    }
+
+    /// 큰 count 도 상한 없이 모자란 행을 모두 채운다(F-001). 순번은 1 부터 count 까지, 두 번째 적용은 바꾸지 않는다.
+    #[test]
+    fn large_count_fills_every_missing_row() {
+        let (records, notes) = convert(r#"{"T-1": {"count": 10001, "records": []}}"#);
+        assert_eq!((notes.filled, notes.counts.clone()), (10001, vec![("T-1".to_string(), 10001, 10001)]));
+        let entry = records.get("T-1").unwrap();
+        let JValue::Arr(rows) = entry.get("records").unwrap() else { panic!() };
+        assert_eq!(rows.len(), 10001);
+        assert_eq!((rows[0].get("sequence"), rows[10000].get("sequence")), (Some(&JValue::Int(1)), Some(&JValue::Int(10001))));
+        assert_eq!(entry.get("sequence"), Some(&JValue::Int(10001)));
+        let (_, quiet) = convert(&one(&records));
+        assert!(!quiet.changed());
+    }
+
+    /// 예약 행 이전 꼴 `{acked_through, count}`(records 칸 없음) — count 만큼 판정 행을 채워 records 칸을 만든다. count 0 이고 칸이 없는 항목은
+    /// 그대로다(F-002).
+    #[test]
+    fn entry_without_records_gets_filled_rows() {
+        let text = r#"{"T-0456": {"acked_through": 1, "count": 3}, "T-0457": {"count": 0}}"#;
+        let (records, notes) = convert(text);
+        assert_eq!((notes.acked, notes.filled, notes.counts.clone()), (1, 3, vec![("T-0456".to_string(), 3, 3)]));
+        let entry = records.get("T-0456").unwrap();
+        let JValue::Arr(rows) = entry.get("records").unwrap() else { panic!() };
+        let sequences: Vec<_> = rows.iter().map(|row| row.get("sequence").cloned()).collect();
+        assert_eq!(sequences, [1, 2, 3].map(|number| Some(JValue::Int(number))));
+        assert!(rows.iter().all(|row| row.get("verdict") == Some(&JValue::Bool(true))));
+        assert_eq!(entry.get("sequence"), Some(&JValue::Int(3)));
+        assert_eq!(one(records.get("T-0457").unwrap()), r#"{"count": 0}"#);
+        let (_, quiet) = convert(&one(&records));
+        assert!(!quiet.changed());
+    }
+
+    /// records 칸의 꼴 다섯(없음, null, 객체, 글, 배열)과 수 — 배열이 아니면 예약 행 0개로 보아 count 만큼 채운 배열로 바꾸고, count 0 이면 칸을
+    /// 그대로 둔다. 음수 count 는 예약 행 수(0)로 맞추고 칸은 그대로다.
+    #[test]
+    fn records_slot_kinds_follow_the_count_rule() {
+        for slot in ["null", "{}", r#""x""#, "5", "[]"] {
+            let (records, notes) = convert(&format!(r#"{{"T-1": {{"count": 2, "records": {slot}}}}}"#));
+            assert_eq!((notes.filled, notes.counts.clone()), (2, vec![("T-1".to_string(), 2, 2)]), "{slot}");
+            let JValue::Arr(rows) = records.get("T-1").unwrap().get("records").unwrap() else { panic!("{slot}") };
+            assert_eq!(rows.len(), 2, "{slot}");
+            let quiet = format!(r#"{{"T-1": {{"count": 0, "records": {slot}}}}}"#);
+            let (same, notes) = convert(&quiet);
+            assert_eq!((one(&same), notes.changed()), (one(&loads(&quiet).unwrap()), false), "{slot}");
+        }
+        let (records, notes) = convert(r#"{"T-1": {"count": -1, "records": "x"}}"#);
+        assert_eq!((one(&records), notes.counts), (r#"{"T-1": {"count": 0, "records": "x"}}"#.to_string(), vec![("T-1".to_string(), -1, 0)]));
     }
 
     /// 예산 절(T-1134 6.5절 여섯 갈래): 옛 항목·객체 아님은 새 절(모든 산출 수), started 손상은 null, id 없음·빈 글·글 아님은 새 id, spent 손상은
