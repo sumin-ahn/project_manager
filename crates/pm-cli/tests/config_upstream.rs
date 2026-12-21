@@ -191,8 +191,8 @@ fn upstream_show_and_set() {
     twice.publish_with_sums(Some(&version), &[], &format!("{0}  {1}\n{0}  {1}\n{0}  {2}\n", "0".repeat(64), RELEASE_ASSETS[0], RELEASE_ASSETS[1]));
     lab.refused(&["set", &twice.url()], &format!("{REFUSED}{} 에서 고정 판 {version} 의 SHA256SUMS {} 줄이 둘 이상이다", twice.url(), RELEASE_ASSETS[0]));
 
-    // ── local.conf 를 엄격하게 읽는다(PD2): 막는 구표기 키는 엔진 오류.
-    std::fs::write(lab.home.path(LOCAL_CONF), "user=old\n").unwrap();
+    // ── local.conf 를 엄격하게 읽는다(PD2): UTF-8 이 아니면 엔진 오류.
+    std::fs::write(lab.home.path(LOCAL_CONF), b"user=\xff\n").unwrap();
     let strict = lab.run(&["show"]);
     assert_eq!(strict.code, 1, "{strict:?}");
     assert!(strict.err.starts_with("[엔진 오류] "), "{}", strict.err);

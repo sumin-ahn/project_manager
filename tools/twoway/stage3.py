@@ -519,9 +519,11 @@ def r306_outputs(name: str, python: subprocess.CompletedProcess, other: subproce
         other_stdout, other_stderr, _, _ = rules.strip_later_stage_status(other.stdout, other.stderr, b"")
     applied += status_rules
     if name.split(" ")[-1:] != [] and KEYS_TOOL in name.split(" "):
-        python_stdout, changed = rules.strip_unported_key_rows(python_stdout)
         if other_side == "py":
-            other_stdout, _ = rules.strip_unported_key_rows(other_stdout)
+            python_stdout, _, changed = rules.strip_unported_key_rows(python_stdout, b"")
+            other_stdout, _, _ = rules.strip_unported_key_rows(other_stdout, b"")
+        else:
+            python_stdout, other_stdout, changed = rules.strip_unported_key_rows(python_stdout, other_stdout)
         if changed:
             applied.append(rules.RULE_UNPORTED_KEY)
     if other_side == "py":
@@ -769,7 +771,7 @@ def r306_powershell(work: Path, environment: dict[str, str], spec: dict, compari
                 strict = False
             python_fixed, _, rust_fixed, _ = rules.strip_later_stage_status(python_out, python_err, rust_out)
             if step[0] == KEYS_TOOL:
-                python_fixed, _ = rules.strip_unported_key_rows(python_fixed)
+                python_fixed, rust_fixed, _ = rules.strip_unported_key_rows(python_fixed, rust_fixed)
             same = strict and (python_rc, python_fixed) == (rust_rc, rust_fixed) and direct.stdout == rust_out
             row.update(rc=[python_rc, rust_rc], verdict="같음" if same else "설명 안 된 차이",
                        detail=f"원 바이트 {len(python_out)}·{len(rust_out)}")
@@ -781,13 +783,14 @@ def r306_powershell(work: Path, environment: dict[str, str], spec: dict, compari
             rust_rc, rust_lines, rust_err_lines = twoway.run_in_powershell(rust_argv, home, case_environment,
                                                                            folder / f"{number:03d}-rs")
             python_stdout = "".join(line + "\n" for line in python_lines).encode("utf-8")
+            rust_stdout = "".join(line + "\n" for line in rust_lines).encode("utf-8")
             if step[0] == KEYS_TOOL:
-                python_stdout, _ = rules.strip_unported_key_rows(python_stdout)
+                python_stdout, rust_stdout, _ = rules.strip_unported_key_rows(python_stdout, rust_stdout)
             row["rc"] = [python_rc, rust_rc]
             twoway.judge(row,
                          subprocess.CompletedProcess(step, python_rc, python_stdout,
                                                      "".join(line + "\n" for line in python_err_lines).encode("utf-8")),
-                         subprocess.CompletedProcess(step, rust_rc, "".join(line + "\n" for line in rust_lines).encode("utf-8"),
+                         subprocess.CompletedProcess(step, rust_rc, rust_stdout,
                                                      "".join(line + "\n" for line in rust_err_lines).encode("utf-8")))
             comparison.add(row, None)
             comparison.powershell["stdout_lines"] += len(python_lines)

@@ -47,7 +47,7 @@ pub struct AdapterTarget {
 }
 
 /// 그 하네스의 첫 판 폴더.
-fn template_dir(harness: &str) -> &'static str {
+pub(crate) fn template_dir(harness: &str) -> &'static str {
     HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == harness).map(|(_, dirs)| dirs[0]).expect("등록 하네스는 판 폴더가 있다")
 }
 

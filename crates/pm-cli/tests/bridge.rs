@@ -25,7 +25,7 @@ const HOME_HOOK: &str = ".git/hooks/pre-push";
 const SIDE_FILES: [&str; 3] = ["engine-root", "gate-contract", "protected"];
 const CLAUDE_LINE_OLD: &str = "python3 .project_manager/tools/board.py list --status open";
 const CLAUDE_LINE_NEW: &str = ".project_manager/bin/pm board list --status open";
-const UNCHANGED_HEAD: &str = "다리: 바꿀 것 없음";
+pub(crate) const UNCHANGED_HEAD: &str = "다리: 바꿀 것 없음";
 const NOT_V110: &str = "[중단] v1.10.x 홈이 아니다";
 
 fn fixture_dir() -> PathBuf {
@@ -79,7 +79,7 @@ fn put_clone_local(tmp: &Tmp, home: &Path) {
 }
 
 /// v1.10.0 홈(커밋함). 다리 시작 상태는 `start` 가 만든다.
-fn v110_home(tag: &str) -> UpdateHome {
+pub(crate) fn v110_home(tag: &str) -> UpdateHome {
     let tmp = Tmp::new(tag);
     let home = tmp.0.join("home");
     let upstream = tmp.0.join("upstream");
@@ -95,7 +95,7 @@ fn v110_home(tag: &str) -> UpdateHome {
 }
 
 /// 다리 갱신기가 부르기 직전 상태 — 갱신기 자리가 바뀌었고 `bin/pm` 이 있다(T-1172 시작 상태 두 줄).
-fn start(home: &UpdateHome) {
+pub(crate) fn start(home: &UpdateHome) {
     write(&home.path(UPDATER), b"# bridge updater\n");
     write(&home.path(pm_core::hook_set_rules::hook_binary_rel(pm_core::platform::Os::CURRENT)), b"binary");
 }
@@ -104,7 +104,7 @@ fn exists(home: &UpdateHome, rel: &str) -> bool {
     std::fs::symlink_metadata(home.path(rel)).is_ok()
 }
 
-fn status(home: &UpdateHome) -> String {
+pub(crate) fn status(home: &UpdateHome) -> String {
     git(&home.tmp, &home.home, &["status", "--porcelain"])
 }
 
@@ -120,7 +120,7 @@ fn field<'a>(entry: &'a JValue, name: &str) -> &'a str {
     entry.get(name).and_then(JValue::as_str).unwrap()
 }
 
-fn backup(home: &UpdateHome, rel: &str) -> PathBuf {
+pub(crate) fn backup(home: &UpdateHome, rel: &str) -> PathBuf {
     rel_path(&home.home, &format!(".pm_import_backups/{}/{rel}", today_utc()))
 }
 
@@ -139,7 +139,7 @@ fn normalized(home: &UpdateHome) -> Vec<(String, Vec<u8>)> {
 }
 
 /// 두 트리가 같은가 — 다르면 다른 경로만 적는다(바이트 전체를 적지 않는다).
-fn assert_same_tree(left: &[(String, Vec<u8>)], right: &[(String, Vec<u8>)], what: &str) {
+pub(crate) fn assert_same_tree(left: &[(String, Vec<u8>)], right: &[(String, Vec<u8>)], what: &str) {
     let differ: Vec<&str> = left
         .iter()
         .filter(|(rel, bytes)| right.iter().find(|(other, _)| other == rel).is_none_or(|(_, other)| other != bytes))
@@ -324,7 +324,7 @@ fn other_pc(pc1: &UpdateHome) -> UpdateHome {
 }
 
 /// PC1 다리·커밋 뒤 PC2 가 pull 하고 `bin/pm` 을 둔다.
-fn pulled_pc2(tag: &str) -> (UpdateHome, UpdateHome) {
+pub(crate) fn pulled_pc2(tag: &str) -> (UpdateHome, UpdateHome) {
     let pc1 = v110_home(tag);
     let pc2 = other_pc(&pc1);
     start(&pc1);

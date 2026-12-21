@@ -79,7 +79,6 @@ pub struct SettingRow {
     pub recommended: Option<String>,
     pub unit: Option<String>,
     pub governed_by: Option<ConfGovernor>,
-    pub readonly: bool,
 }
 
 /// 그룹별 절 하나 — 레지스트리 순서 그대로이고, 마지막 절은 conf 에만 있는 키다.
@@ -107,7 +106,7 @@ fn registry_rows(keys: &ConfKeysDocument) -> Vec<SettingRow> {
                 key: entry.key.clone(), group: entry.group.clone(), label: entry.label.clone(),
                 description: entry.description.clone(), default: entry.default.clone(), unset: entry.unset.clone(),
                 required: entry.required, choices: entry.choices.clone(), recommended: entry.recommended.clone(),
-                unit: entry.unit.clone(), governed_by: entry.governed_by.clone(), readonly: entry.readonly,
+                unit: entry.unit.clone(), governed_by: entry.governed_by.clone(),
             });
             continue;
         }
@@ -116,7 +115,7 @@ fn registry_rows(keys: &ConfKeysDocument) -> Vec<SettingRow> {
                 key: member.key.clone(), group: entry.group.clone(), label: entry.label.clone(),
                 description: entry.description.clone(), default: member.default.clone(), unset: member.unset.clone(),
                 required: entry.required, choices: member.choices.clone(), recommended: member.recommended.clone(),
-                unit: member.unit.clone(), governed_by: member.governed_by.clone(), readonly: member.readonly,
+                unit: member.unit.clone(), governed_by: member.governed_by.clone(),
             });
         }
     }
@@ -134,10 +133,12 @@ pub fn value_names(values: &ConfValues, edits: &Edits) -> Vec<String> {
     names
 }
 
-/// 레지스트리 행 + conf 에만 있는 행(폐지 키·레지스트리 밖 키·전개되지 않는 군의 실키). `upstream.path` 는 행이 없다.
+/// 레지스트리 행 + conf 에만 있는 행(레지스트리 밖 키·전개되지 않는 군의 실키). `upstream.path` 는 행이 없고 그 절은 행이 없어도 선다
+/// (원본 위치 칸이 그 절에 선다).
 pub fn build_sections(keys: &ConfKeysDocument, names: &[String]) -> Vec<SettingSection> {
     let registered = registry_rows(keys);
     let known: BTreeSet<&str> = registered.iter().map(|row| row.key.as_str()).collect();
+    let upstream_group = registered.iter().find(|row| row.key == UPSTREAM_PATH_KEY).map(|row| row.group.clone());
     let rows: Vec<&SettingRow> = registered.iter().filter(|row| row.key != UPSTREAM_PATH_KEY).collect();
     let free_group = keys.keys.iter()
         .find(|entry| entry.kind == ConfKeyKind::Pattern && entry.key == FREE_INPUT_FAMILY)
@@ -146,10 +147,10 @@ pub fn build_sections(keys: &ConfKeysDocument, names: &[String]) -> Vec<SettingS
         group: group.clone(),
         rows: rows.iter().filter(|row| &row.group == group).map(|row| (*row).clone()).collect(),
         free_input_family: (free_group == Some(group.as_str())).then(|| FREE_INPUT_FAMILY.to_string()),
-    }).filter(|section| !section.rows.is_empty() || section.free_input_family.is_some()).collect();
+    }).filter(|section| !section.rows.is_empty() || section.free_input_family.is_some() || upstream_group.as_ref() == Some(&section.group)).collect();
     let extra: Vec<SettingRow> = names.iter().filter(|key| !known.contains(key.as_str())).map(|key| SettingRow {
         key: key.clone(), group: EXTRA_GROUP.to_string(), label: key.clone(), description: String::new(), default: None,
-        unset: None, required: false, choices: None, recommended: None, unit: None, governed_by: None, readonly: false,
+        unset: None, required: false, choices: None, recommended: None, unit: None, governed_by: None,
     }).collect();
     if !extra.is_empty() {
         sections.push(SettingSection { group: EXTRA_GROUP.to_string(), rows: extra, free_input_family: None });
@@ -164,9 +165,9 @@ pub fn new_platform_key(typed: &str) -> Option<String> {
     (!name.is_empty() && !name.contains('=')).then(|| FREE_INPUT_FAMILY.replace(FREE_INPUT_SLOT, name))
 }
 
-/// 질문형이 묻는 행 — 편집형과 같은 목록(절 순서 그대로)에서 엔진이 적는 키만 뺀다.
+/// 질문형이 묻는 행 — 편집형과 같은 목록(절 순서 그대로).
 pub fn question_rows(sections: &[SettingSection]) -> Vec<SettingRow> {
-    sections.iter().flat_map(|section| section.rows.iter()).filter(|row| !row.readonly).cloned().collect()
+    sections.iter().flat_map(|section| section.rows.iter()).cloned().collect()
 }
 
 /// 그룹의 행을 그리는 단위로 묶는다 — 엔진이 같은 `unit` 을 준 행이 처음 나온 자리에서 한 줄이 된다.
@@ -194,14 +195,13 @@ pub fn field_of(key: &str) -> &str {
     key.rsplit('.').next().expect("rsplit 은 조각을 하나 이상 낸다")
 }
 
-/// 배너 — 넷을 세고, `갱신하면 필요` 는 모름(None)과 수를 가른다.
+/// 배너 — 셋을 세고, `갱신하면 필요` 는 모름(None)과 수를 가른다.
 pub fn banner_text(conf: &ConfSection) -> String {
     let latest = match &conf.missing_for_latest {
         None => "갱신하면 필요 모름".to_string(),
         Some(list) => format!("갱신하면 필요 {}", list.len()),
     };
-    [format!("필수 누락 {}", conf.missing_required.len()), format!("폐지 {}", conf.legacy.len()),
-     format!("표준과 다른 값 {}", conf.nonstandard.len()), latest].join(" · ")
+    [format!("필수 누락 {}", conf.missing_required.len()), format!("표준과 다른 값 {}", conf.nonstandard.len()), latest].join(" · ")
 }
 
 /// 배지가 붙는 키 전부 — 규칙표가 세는 목록만 훑는다. 모름(None)인 목록은 건너뛴다. 규칙표에 판정에 없는 목록 이름이
@@ -211,7 +211,6 @@ pub fn marked_keys(conf: &ConfSection) -> BTreeSet<String> {
     for name in &rules().fold.marks {
         match name.as_str() {
             "missing_required" => marked.extend(conf.missing_required.iter().cloned()),
-            "legacy" => marked.extend(conf.legacy.iter().map(|entry| entry.key.clone())),
             "unknown" => marked.extend(conf.unknown.iter().cloned()),
             "nonstandard" => marked.extend(conf.nonstandard.iter().map(|entry| entry.key.clone())),
             "missing_for_latest" => marked.extend(conf.missing_for_latest.iter().flatten().cloned()),

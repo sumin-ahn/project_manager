@@ -1,13 +1,12 @@
 //! `pm config apply [--set 키=값]... [--json]` (Python `cli/config_install.cmd_apply`, `app/conf_apply.apply_conf`, R6-05 설계 4.3절).
 //!
 //! 차례: `--set` 해석(clap, 꼴·줄 나눔·제어 문자는 2) → local.conf 가 없는데 `--set` 이 있으면 1 → `upstream.*` 키 거절(3, BE-2 가
-//! 넘김) → local.conf 쓰기 잠금 → 제안 값(막는 옛 키면 3) → 고른 단계의 계획(추론 값 확인, 카드 그리기. 하나라도 걸리면 3) → local.conf
+//! 넘김) → local.conf 쓰기 잠금 → 제안 값 → 고른 단계의 계획(추론 값 확인, 카드 그리기. 하나라도 걸리면 3) → local.conf
 //! 기록 → 단계 차례로 파생 파일 쓰기(실패는 1) → 출력(`--json` 이면 한 줄). 단계 표 맨 앞은 사용 한도 단계다(R7-05: 하네스 설정 파일과
 //! 압축 한도 기록. 계획 알림은 계획 직후 표준 오류, 계획 거부는 3, 쓰기 단계 실패는 1, 조회 중 Ctrl+C 는 130).
 
 use crate::import_cmd::{dest_failure, listing_ctx, refuse_linked_temp_places};
 use pm_core::conf_reasoning::{is_reasoning_profile_key, reasoning_values, PER_MODEL_REASONING_HARNESSES};
-use pm_core::conf_schema::LegacyConfKeyError;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::is_input_key;
 use pm_core::install_rules::session_reopen_notice;
@@ -109,10 +108,6 @@ pub(crate) fn run(ctx: &Ctx, sets: &[(String, String)], json: bool) -> Result<Ex
             out.err_line(&error.text());
             return Ok(if error.write_stage { Exit::Rejected } else { Exit::Unsuccessful });
         }
-        Err(ApplyFailure::Legacy(text)) => {
-            out.err_line(&format!("[중단] {text}"));
-            return Ok(Exit::Unsuccessful);
-        }
         Err(ApplyFailure::Other(error)) => return Err(error),
         Err(ApplyFailure::Interrupted) => return Ok(Exit::Interrupted),
     };
@@ -120,10 +115,9 @@ pub(crate) fn run(ctx: &Ctx, sets: &[(String, String)], json: bool) -> Result<Ex
     Ok(Exit::Success)
 }
 
-/// 잠금 안의 실패 — 반영 실패, 막는 옛 키(3), 조회 중 Ctrl+C, 그 밖(엔진 오류·거절 그대로).
+/// 잠금 안의 실패 — 반영 실패, 조회 중 Ctrl+C, 그 밖(엔진 오류·거절 그대로).
 enum ApplyFailure {
     Apply(ApplyError),
-    Legacy(String),
     Interrupted,
     Other(PmError),
 }
@@ -132,7 +126,6 @@ impl ApplyFailure {
     fn text(&self) -> String {
         match self {
             ApplyFailure::Apply(error) => error.text(),
-            ApplyFailure::Legacy(text) => format!("[중단] {text}"),
             ApplyFailure::Interrupted => String::new(),
             ApplyFailure::Other(PmError::Reject(text)) => text.clone(),
             ApplyFailure::Other(PmError::Engine(error)) => error.lines().join("\n"),
@@ -142,10 +135,7 @@ impl ApplyFailure {
 
 impl From<PmError> for ApplyFailure {
     fn from(error: PmError) -> Self {
-        match error {
-            PmError::Engine(error) if error.kind == LegacyConfKeyError::TYPE_NAME => ApplyFailure::Legacy(error.detail),
-            other => ApplyFailure::Other(other),
-        }
+        ApplyFailure::Other(error)
     }
 }
 

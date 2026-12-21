@@ -227,26 +227,17 @@ pub struct CommandResult {
     pub stderr: String,
 }
 
-/// 설정 완전성 다섯 목록과 압축 한도 기록 (`api.ts` 의 `ConfSection`). `missing_for_latest` 는 소스가 해소된 조회에서만 목록이고
+/// 설정 완전성 네 목록과 압축 한도 기록 (`api.ts` 의 `ConfSection`). `missing_for_latest` 는 소스가 해소된 조회에서만 목록이고
 /// 가벼운 절·무거운 절에서는 null(모름)이다.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ConfSection {
     /// 하네스 이름 → 기록. 엔진은 아는 하네스 셋을 늘 싣는다.
     pub ctx_budget: BTreeMap<String, CtxBudget>,
     pub missing_required: Vec<String>,
-    pub legacy: Vec<LegacyKey>,
     pub unknown: Vec<String>,
     pub nonstandard: Vec<NonstandardKey>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub missing_for_latest: Option<Vec<String>>,
-}
-
-/// 폐지된 키와 그 대체 키(대체 없이 없어진 키는 None).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct LegacyKey {
-    pub key: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub replacement: Option<String>,
 }
 
 /// 기본값과 다른 값이 적힌 키. 화면은 키만 쓴다([기본값으로] 단추 자리).
@@ -335,7 +326,6 @@ pub struct ConfKeyRow {
     pub unit: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub governed_by: Option<ConfGovernor>,
-    pub readonly: bool,
 }
 
 /// 패턴 키군에서 전개된 실명 한 행.
@@ -354,7 +344,6 @@ pub struct ConfKeyMember {
     pub unit: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub governed_by: Option<ConfGovernor>,
-    pub readonly: bool,
 }
 
 /// 그 키에 고를 수 있는 값 — `values` 는 버킷 표(`depends_on` 이 없으면 `""` 한 칸, 있으면 그 키의 값이 버킷 이름).

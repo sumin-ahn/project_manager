@@ -426,7 +426,7 @@ mod tests {
         let collected = if collected { r#""2026-08-20T00:00:00.000000+00:00""# } else { "null" };
         let copy = Path::new(env!("CARGO_MANIFEST_DIR")).join("c").join(format!("{ticket}.md"));
         format!(
-            r#"{{"ticket": "{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": {}, "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": {collected}}}"#,
+            r#"{{"ticket": "{ticket}", "cluster": "C-{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": {}, "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": {collected}}}"#,
             "a".repeat(32),
             pm_pycompat::pyjson::dumps_str(&display(&copy))
         )

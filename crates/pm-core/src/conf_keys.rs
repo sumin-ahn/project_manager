@@ -253,13 +253,12 @@ fn pattern_members(pattern: &str) -> JValue {
     )
 }
 
-/// `_row_fields(key)` — 묶음 이름·스위치·엔진이 적는 키인지.
+/// `_row_fields(key)` — 묶음 이름과 스위치(엔진이 적는 키 칸 `readonly` 는 R9-03 으로 지웠다).
 fn row_fields(key: &str) -> Vec<(&'static str, JValue)> {
     let spec = key_spec(key);
     vec![
         ("unit", opt(unit_of(key).as_deref())),
         ("governed_by", governed_json(spec.as_ref())),
-        ("readonly", JValue::Bool(spec.is_some_and(|spec| spec.readonly))),
     ]
 }
 
@@ -332,7 +331,6 @@ pub fn key_registry_json() -> JValue {
             ("recommended", JValue::Null),
             ("unit", JValue::Null),
             ("governed_by", governed_json(Some(spec))),
-            ("readonly", JValue::Bool(spec.readonly)),
         ])
     }));
     obj(vec![
@@ -368,7 +366,7 @@ mod tests {
     }
 
     /// `test_keys_cli_lists_all_keys`, `test_the_human_table_is_byte_identical_with_or_without_the_json_flag`(표 글 몫),
-    /// `test_keys_json_carries_both_registries_split_by_kind`, `test_every_row_carries_unit_switch_and_readonly`,
+    /// `test_keys_json_carries_both_registries_split_by_kind`, `test_every_row_carries_unit_switch_and_readonly`(readonly 칸 지움, PM-4),
     /// `test_harness_window_member_label_default_and_rule`, T4 합침(`harness_budget_keys_are_documented_in_the_registry`,
     /// `live_test_command_key_is_registered_without_a_default`, `the_registry_documents_the_keys_the_conf_no_longer_explains`) —
     /// 묶음 순서·행 칸·폭(local_conf 폭)·`runtime.py` 행 없음.
@@ -403,15 +401,14 @@ mod tests {
         assert_eq!(named, KEY_REGISTRY.iter().map(|(name, _)| *name).collect::<Vec<_>>());
         assert_eq!(patterns, PATTERN_REGISTRY.iter().map(|(name, _)| *name).collect::<Vec<_>>());
         let field_order = ["key", "group", "label", "description", "default", "unset", "required", "kind", "members", "unit_labels",
-            "choices", "recommended", "unit", "governed_by", "readonly"];
+            "choices", "recommended", "unit", "governed_by"];
         for row in keys {
             let JValue::Obj(pairs) = row else { panic!() };
             assert_eq!(pairs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), field_order, "{}", key(row));
         }
         let all = rows(&document);
-        assert!(all.iter().all(|row| ["unit", "governed_by", "readonly"].iter().all(|name| row.get(name).is_some())));
-        let readonly: Vec<&str> = all.iter().filter(|row| row.get("readonly") == Some(&JValue::Bool(true))).map(|row| key(row)).collect();
-        assert_eq!(readonly, ["upstream.rev", "upstream.seen_rev"]);
+        assert!(all.iter().all(|row| ["unit", "governed_by"].iter().all(|name| row.get(name).is_some()) && row.get("readonly").is_none()));
+        assert!(!all.iter().any(|row| ["upstream.rev", "upstream.seen_rev"].contains(&key(row))));
         let reviewer: Vec<&str> = all.iter().filter(|row| row.get("unit") == Some(&s(REVIEWER_UNIT))).map(|row| key(row)).collect();
         assert_eq!(reviewer, ROLE_SUFFIXES.map(|suffix| format!("additional_reviewer.{suffix}")));
         let JValue::Obj(units) = document.get("units").unwrap() else { panic!() };

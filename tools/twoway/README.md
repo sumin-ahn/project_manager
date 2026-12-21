@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 파일 열기 오류 글, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절, R6-07 이 더한 하나(진입 스크립트 본문)는 "R6-07 규칙" 절, R7-09 가 더한 하나(두 판 훅 판정 다름)는 "R7-09 규칙" 절, R9-02 가 더한 하나(다리 클론 단계)는 "R9-02 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 파일 열기 오류 글, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절, R6-07 이 더한 하나(진입 스크립트 본문)는 "R6-07 규칙" 절, R7-09 가 더한 하나(두 판 훅 판정 다름)는 "R7-09 규칙" 절, R9-02 가 더한 하나(다리 클론 단계)는 "R9-02 규칙" 절, R9-03 이 넓힌 하나(옮기지 않는 키)와 더한 하나(닫은 차수 칸)는 "R9-03 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -381,3 +381,16 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   줄은 지운 키가 모두 v1 전용이고 옮김이 없을 때만 지우고, 그 줄이 있을 때만 같은 출력의 `  [클론] PM 홈 pre-push 훅 다시 씀` 줄도
   지운다. 끝 트리에서는 Rust `local.conf` 에 v1 전용 키 줄이 없고 Python `local.conf` 에서 그 줄만 뺀 글이 Rust 글과 같을 때만 Python
   쪽을 Rust 글로 두고, Python 트리에 없는 Rust 트리의 local.conf 백업과 그때의 `.pm_import_backups/.gitignore` 를 뺀다.
+
+## R9-03 규칙 (T-1177, R9-05 가 지운다)
+
+- '옮기지 않는 키' 넓힘: Rust 판은 v1.10 구표기 키를 따로 읽지 않고 모르는 키로 보며(PM-5), `upstream.rev`·`upstream.seen_rev` 키 표
+  행과 키 속성 `readonly` 를 지웠다(PM-4). 대상 키는 `runtime.py`, `upstream.rev`, `upstream.seen_rev` 와 Python
+  `conf_schema.is_legacy_key` 가 참인 키다. lint·init 의 Rust 모르는 키 줄 목록과 현황 JSON 의 Rust `conf.unknown` 에서 대상 키를 빼고,
+  Python lint 의 구표기 안내 줄(`[local-conf] <경로>: · `키` → …`)을 지우고 머리 줄 총수를 지운 줄 수만큼 줄인다. `refresh` 건수 줄은
+  같은 상태의 Python `lint` 를 한 번 더 돌려 구표기 안내 줄 수만큼 Python 건수에서 뺀다. 현황 JSON 은 Python `conf.legacy` 칸을 지운다.
+  키 표 JSON 은 Python 행의 대상 키 행과 `readonly` 칸을 지우고 두 쪽 `upstream.path` 행의 `description`·`unset` 을 뺀다. 키 표 글은
+  Python 대상 키 행을 지우고 두 쪽 `[upstream]` 절의 머리 줄과 `upstream.path` 행을 뺀다(열 너비와 원본 설명 글이 바뀌었다).
+- '닫은 차수 칸'(새 규칙, K4): Rust 판은 핸드오프의 종료 기록이 task 행에 `closed_session` 을 적는다(다음 `bind_task` 가 지운다).
+  핸드오프 묶음의 끝 상태 `worktree-leases.json` 에서 Rust task 행의 그 칸을 지우고 Python 쓰기 꼴(들여쓰기 2)로 다시 쓴 글이 Python
+  글과 같을 때만 맞춘다(`closed_session_state`).

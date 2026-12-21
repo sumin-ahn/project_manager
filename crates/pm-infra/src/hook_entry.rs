@@ -46,8 +46,6 @@ const OS_OR_UNICODE_KINDS: [&str; 18] = [
     "BlockingIOError", "BrokenPipeError", "ConnectionResetError", "ConnectionAbortedError", "ConnectionRefusedError", "TimeoutError",
     "ProcessLookupError", "ChildProcessError", "UnicodeError", "UnicodeDecodeError", "UnicodeEncodeError",
 ];
-/// `hook-tool` 의 `context_error` 가 더 받는 종류.
-const LEGACY_CONF_KIND: &str = "LegacyConfKeyError";
 /// 훅 입력이 객체가 아닐 때(Python 어댑터 `TypeError` 글).
 const NOT_OBJECT: &str = "훅 입력이 JSON 객체가 아님";
 /// 짝 없는 대리 코드가 든 입력의 오류 종류(R7-03 과 같다).
@@ -568,9 +566,8 @@ fn recall_value(result: &RecallResult) -> JValue {
 }
 
 /// 실패를 `*_error` 칸 글로 싣는가(그 밖은 엔진 오류).
-fn error_text(error: PmError, extra_kind: Option<&str>) -> Result<String, PmError> {
-    let carried = is_os_or_unicode(&error) || matches!(&error, PmError::Engine(engine) if Some(engine.kind.as_str()) == extra_kind);
-    if !carried {
+fn error_text(error: PmError) -> Result<String, PmError> {
+    if !is_os_or_unicode(&error) {
         return Err(error);
     }
     let (kind, detail) = failure_parts(&error);
@@ -596,13 +593,13 @@ pub fn opencode_hook_tool(ctx: &Ctx, session: &str, raw: &[u8]) -> Result<WireOu
             let judged = judge_context(&ctx.home, CtxHarness::Opencode, &input.session, input.tokens, input.model.as_deref(), input.main_thread, input.boundary.as_deref());
             match judged {
                 Ok(decision) => context = decision.to_json(),
-                Err(error) => context_error = Some(error_text(error, Some(LEGACY_CONF_KIND))?),
+                Err(error) => context_error = Some(error_text(error)?),
             }
         }
         if let Some(input) = &request.recall {
             match recall_principles(&ctx.home, &input.session, input.on, &input.text, input.main_thread) {
                 Ok(result) => recall = result.as_ref().map_or(JValue::Null, recall_value),
-                Err(error) => recall_error = Some(error_text(error, None)?),
+                Err(error) => recall_error = Some(error_text(error)?),
             }
         }
     }

@@ -21,7 +21,7 @@ use crate::regression::{applied_command, slot_check_error, slot_record_state, tr
 use crate::session_identity::validate_task_name_engine;
 use crate::session_store::{claimed_tickets_for_session, dashboard_lock};
 use crate::slot_snapshot::{compare_slot_git, snapshot_slot_git};
-use crate::task_lifecycle::close_task_session;
+use crate::task_lifecycle::close_task_session_after_handoff;
 use crate::task_store::task_archive_candidates;
 use crate::worktree_pool::{slot_worktree, SlotOpError};
 use crate::worktree_status::{slot_git_status, RepoReads};
@@ -223,7 +223,7 @@ fn plan(ctx: &Ctx, request: &HandoffRequest) -> Result<Result<Plan, Exit>, PmErr
         Err(error) => return Err(EngineError::from(error).into()),
     };
     let log_text = read_log_text(&ctx.home)?;
-    let Some(session_num) = infer_next_task_session_num(Some(&state_text), Some(&log_text), task, !record.open())? else {
+    let Some(session_num) = infer_next_task_session_num(Some(&state_text), Some(&log_text), task, if record.open() { None } else { record.closed_session })? else {
         out.err_line(&format!(
             "\n[중단] task {} pm_state에서 현재 차수를 추론할 수 없다 — task state를 복구하라.",
             py_repr_str(task)
@@ -473,7 +473,7 @@ fn write(ctx: &Ctx, request: &HandoffRequest, plan: &Plan) -> Result<Exit, PmErr
     out.line("\n[세션] 종료 기록(닫힘) (log write 전)...");
     if request.dry_run {
         out.line(&format!("  [dry-run] 종료 기록 예고: {task} (실행 생략)."));
-    } else if close_task_session(ctx, task).map_err(slot_error)?.is_none() {
+    } else if close_task_session_after_handoff(ctx, task, number).map_err(slot_error)?.is_none() {
         out.err_line(&format!("  [중단] task {} 기록에 없음 — 멱등성 신호를 기록하지 못했다.", py_repr_str(task)));
         return Ok(Exit::Rejected);
     } else {
@@ -917,13 +917,22 @@ pub(crate) mod testhome {
             std::fs::read_to_string(leases_file(&self.home)).unwrap()
         }
 
-        /// task 행의 session 칸을 연다(부트스트랩이 세션을 연 상태).
+        /// task 행의 session 칸을 열고 닫은 차수를 지운다(부트스트랩의 `bind_task` 가 세션을 연 상태).
         pub fn open_session(&self, session: &str) {
-            let text = self.leases();
-            let start = text.find(r#""name": "t1""#).expect("task 행");
-            let (before, after) = text.split_at(start);
-            let after = after.replacen(r#""session": """#, &format!(r#""session": "{session}""#), 1);
-            std::fs::write(leases_file(&self.home), format!("{before}{after}")).unwrap();
+            let mut tasks = crate::pool_store::read_tasks(&self.home).unwrap();
+            let row = tasks.iter_mut().find(|task| task.name == TASK).expect("task 행");
+            row.session = session.to_string();
+            row.closed_session = None;
+            crate::pool_store::write_tasks(&self.home, &tasks).unwrap();
+        }
+
+        /// task 행을 닫고 닫은 차수를 적는다(핸드오프 종료 기록 뒤 상태).
+        pub fn close_with_session(&self, number: u64) {
+            let mut tasks = crate::pool_store::read_tasks(&self.home).unwrap();
+            let row = tasks.iter_mut().find(|task| task.name == TASK).expect("task 행");
+            row.session = String::new();
+            row.closed_session = Some(number);
+            crate::pool_store::write_tasks(&self.home, &tasks).unwrap();
         }
 
         /// 홈 저장소 커밋(다음 핸드오프의 커밋 안 한 변경 확인 통과).
@@ -995,11 +1004,12 @@ mod tests {
         assert!(ran.out.contains("  ✓ task 종료 기록: t1 → 닫힘 (재실행=같은 차수·다음 bootstrap=재개/N+1)"));
     }
 
-    /// `test_run_task_recovers_log_only_interrupt_as_same_session_and_ignores_999` — log 에 3차가 있고 pm_state 는 2차까지(닫힌
-    /// task 행)면 같은 차수 3 으로 구간만 복구한다. 다른 task 의 999차는 차수에 끼지 않는다.
+    /// `test_run_task_recovers_log_only_interrupt_as_same_session_and_ignores_999` — log 에 3차가 있고 pm_state 는 2차까지(닫은 차수 3 인
+    /// 닫힌 task 행, K4)면 같은 차수 3 으로 구간만 복구한다. 다른 task 의 999차는 차수에 끼지 않는다.
     #[test]
     fn run_task_recovers_log_only_interrupt_as_same_session_and_ignores_999() {
         let home = HandoffHome::new();
+        home.close_with_session(3);
         home.write_state(&state(&[1, 2], ""));
         let skeleton = pm_core::handoff_text::build_handoff_log_skeleton(3, "2026-07-24", "", TASK, None, "- 검증: 바뀐 슬롯 없음");
         let other = pm_core::handoff_text::build_handoff_log_skeleton(999, "2026-07-24", "", "other", None, "- 검증: x");
@@ -1486,22 +1496,46 @@ mod tests {
         assert!(ran.err.ends_with("[중단] Ctrl+C — 핸드오프 기록은 끝까지 썼다. 같은 명령으로 다시 실행하면 같은 차수로 갱신한다.\n"));
     }
 
-    /// K4·e70 의 지금 동작을 고정한다(Python 판과 같음): 1차 핸드오프 뒤 세션을 다시 열었다가(2차) `task close` 로 닫고 핸드오프하면
-    /// 2차를 덧붙이지 않고 1차 항목을 갱신한다. 9단계 다리가 대여 기록 task 행에 닫은 차수를 적어 고친다(roadmap 넘김 표, K4).
+    /// K4·e70(다른 동작 D1): 1차 핸드오프 뒤 세션을 다시 열었다가(2차) `task close` 로 닫고 핸드오프하면 2차를 덧붙인다. `task close` 는
+    /// 닫은 차수를 쓰지 않으므로 다음 차수다.
     #[test]
-    fn task_close_then_handoff_updates_previous_entry() {
+    fn task_close_then_handoff_appends_the_next_entry() {
+        let home = HandoffHome::new();
+        assert_eq!(home.run(&request(false)).exit(), Exit::Success);
+        assert!(home.leases().contains(r#""closed_session": 1"#), "{}", home.leases());
+        home.commit();
+        home.open_session("sess-2");
+        let git = real(&home);
+        let (out, _, _) = both();
+        crate::task_lifecycle::close_task_session(&home.ctx(&git, &out), TASK).unwrap().unwrap();
+        home.commit();
+        let ran = home.run(&request(false));
+        assert_eq!(ran.exit(), Exit::Success, "{}{}", ran.out, ran.err);
+        assert!(!ran.out.contains("같은 차수(1)"), "{}", ran.out);
+        assert!(home.log().contains("handoff | PM 1차 (task:t1)") && home.log().contains("handoff | PM 2차 (task:t1)"), "{}", home.log());
+        assert!(home.leases().contains(r#""closed_session": 2"#));
+    }
+
+    /// K4(다른 동작 D2): 종료 기록(닫은 차수 2) 뒤 log 쓰기 전에 멈춘 핸드오프의 다시 실행은 2차를 덧붙이고, 그다음 다시 실행은 2차를 갱신한다.
+    #[test]
+    fn rerun_after_close_before_log_appends_then_updates_the_closed_session() {
         let home = HandoffHome::new();
         assert_eq!(home.run(&request(false)).exit(), Exit::Success);
         home.commit();
         home.open_session("sess-2");
         let git = real(&home);
         let (out, _, _) = both();
-        close_task_session(&home.ctx(&git, &out), TASK).unwrap().unwrap();
+        close_task_session_after_handoff(&home.ctx(&git, &out), TASK, 2).unwrap().unwrap();
         home.commit();
         let ran = home.run(&request(false));
-        assert_eq!(ran.exit(), Exit::Success);
-        assert!(ran.out.contains("[모드] 같은 차수(1) 재실행 — entry 갱신·윈도 shift 생략"), "{}", ran.out);
-        assert!(!home.log().contains("PM 2차 (task:t1)"));
+        assert_eq!(ran.exit(), Exit::Success, "{}{}", ran.out, ran.err);
+        assert!(ran.out.contains("[완료] PM 2차 핸드오프 자동화 완료."), "{}", ran.out);
+        assert!(home.log().contains("handoff | PM 2차 (task:t1)") && home.log().contains("handoff | PM 1차 (task:t1)"));
+        home.commit();
+        let again = home.run(&request(false));
+        assert_eq!(again.exit(), Exit::Success, "{}{}", again.out, again.err);
+        assert!(again.out.contains("[모드] 같은 차수(2) 재실행 — entry 갱신·윈도 shift 생략"), "{}", again.out);
+        assert_eq!(home.log().matches("handoff | PM 2차 (task:t1)").count(), 1);
     }
 
     /// 쓰지 않는 도우미가 컴파일러 경고를 내지 않게(시험용 git 답 형).

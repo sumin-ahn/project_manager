@@ -6,6 +6,8 @@ use crate::identity_args::{
     task_name_problem, InvalidTaskName, TaskNameProblem, TASK_NAME_EMPTY, TASK_NAME_LEADING_DOT, TASK_NAME_NOT_SINGLE_COMPONENT,
     TASK_NAME_PAREN, TASK_NAME_SEPARATOR, TASK_PM_STATE_EMPTY_MARKER,
 };
+use crate::board_dashboard::days_from_civil;
+use crate::finish_rules::parse_utc_iso;
 use crate::platform::Os;
 use pm_pycompat::pyjson::JValue;
 use std::cmp::Ordering;
@@ -77,7 +79,7 @@ pub fn validate_todo_doc(path: &str, doc: &JValue) -> Result<(), String> {
         let shaped = matches!(todo, JValue::Obj(_))
             && is_py_int(todo.get("id"))
             && matches!(todo.get("text"), Some(JValue::Str(_)))
-            && matches!(todo.get("created"), Some(JValue::Str(_)));
+            && matches!(todo.get("created"), Some(JValue::Str(created)) if todo_created_at(created).is_some());
         if !shaped {
             return Err(format!("할 일 파일의 todos[{index}] 형식이 어긋난다: {path}"));
         }
@@ -101,6 +103,47 @@ pub fn validate_todo_doc(path: &str, doc: &JValue) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+const MICROS_PER_SECOND: i128 = 1_000_000;
+const SECONDS_PER_DAY: i64 = 86_400;
+/// 시각 끝 오프셋 `±HH:MM` 의 길이와 시·분 상한.
+const OFFSET_TEXT_LENGTH: usize = "+HH:MM".len();
+const OFFSET_HOURS_LIMIT: i64 = 24;
+const OFFSET_MINUTES_LIMIT: i64 = 60;
+
+/// 시각 끝의 오프셋(초)과 그 앞 글. `Z` 는 0, `±HH:MM` 은 그 값, 없으면 UTC(0)로 본다. 오프셋 꼴이 틀리면 None.
+fn split_offset(text: &str) -> Option<(&str, i64)> {
+    if let Some(body) = text.strip_suffix('Z') {
+        return Some((body, 0));
+    }
+    let bytes = text.as_bytes();
+    if text.len() <= OFFSET_TEXT_LENGTH || !text.is_ascii() {
+        return Some((text, 0));
+    }
+    let zone = &text[text.len() - OFFSET_TEXT_LENGTH..];
+    let sign = match zone.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return Some((text, 0)),
+    };
+    if bytes[text.len() - 3] != b':' {
+        return Some((text, 0));
+    }
+    let number = |part: &str| (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<i64>().ok()).flatten();
+    let (hours, minutes) = (number(&zone[1..3])?, number(&zone[4..6])?);
+    (hours < OFFSET_HOURS_LIMIT && minutes < OFFSET_MINUTES_LIMIT)
+        .then_some((&text[..text.len() - OFFSET_TEXT_LENGTH], sign * (hours * 3_600 + minutes * 60)))
+}
+
+/// 할 일 등록 시각 — 엔진이 쓰는 꼴 `YYYY-MM-DDTHH:MM:SS[.f{1,6}][Z|±HH:MM]`(오프셋 없으면 UTC)이면 그 순간의 UTC 마이크로초, 그 밖(빈 글
+/// 포함)은 None. 할 일 문서 검사가 None 인 행을 거절하고, 다리가 v1.10 의 그런 행을 다리 시각으로 채운다.
+pub fn todo_created_at(created: &str) -> Option<i128> {
+    let (body, offset) = split_offset(created)?;
+    let stamp = parse_utc_iso(&format!("{body}Z"))?;
+    let days = days_from_civil(i32::from(stamp.year), u32::from(stamp.month), u32::from(stamp.day));
+    let wall = days * SECONDS_PER_DAY + i64::from(stamp.hour) * 3_600 + i64::from(stamp.minute) * 60 + i64::from(stamp.second);
+    Some(i128::from(wall - offset) * MICROS_PER_SECOND + i128::from(stamp.microsecond))
 }
 
 /// pm_state 틀에서 바꾸는 머리 글과 그 자리 글.
@@ -225,36 +268,54 @@ mod tests {
     fn todo_doc_checks_follow_python_order_and_text() {
         let check = |text: &str| validate_todo_doc("P", &loads(text).unwrap());
         assert_eq!(check(r#"{"next_id": 1, "todos": []}"#), Ok(()));
-        assert_eq!(check(r#"{"next_id": 3, "todos": [{"id": 2, "text": "가", "created": "c"}], "x": 1}"#), Ok(()));
+        assert_eq!(check(r#"{"next_id": 3, "todos": [{"id": 2, "text": "가", "created": "2026-12-10T00:00:00+00:00"}], "x": 1}"#), Ok(()));
         let cases = [
             ("[]", "할 일 파일이 object 가 아니다: P"),
             (r#"{"next_id": 1}"#, "할 일 파일의 'todos' 값이 list 가 아니다: P"),
             (r#"{"todos": {}}"#, "할 일 파일의 'todos' 값이 list 가 아니다: P"),
             (r#"{"todos": [1]}"#, "할 일 파일의 todos[0] 형식이 어긋난다: P"),
-            (r#"{"todos": [{"id": 1, "text": "t", "created": "c"}, {"id": true, "text": "t", "created": "c"}]}"#,
+            (r#"{"todos": [{"id": 1, "text": "t", "created": "2026-12-10T00:00:00+00:00"}, {"id": true, "text": "t", "created": "2026-12-10T00:00:00+00:00"}]}"#,
              "할 일 파일의 todos[1] 형식이 어긋난다: P"),
-            (r#"{"todos": [{"id": 1.0, "text": "t", "created": "c"}]}"#, "할 일 파일의 todos[0] 형식이 어긋난다: P"),
-            (r#"{"todos": [{"id": 1, "text": null, "created": "c"}]}"#, "할 일 파일의 todos[0] 형식이 어긋난다: P"),
+            (r#"{"todos": [{"id": 1.0, "text": "t", "created": "2026-12-10T00:00:00+00:00"}]}"#, "할 일 파일의 todos[0] 형식이 어긋난다: P"),
+            (r#"{"todos": [{"id": 1, "text": null, "created": "2026-12-10T00:00:00+00:00"}]}"#, "할 일 파일의 todos[0] 형식이 어긋난다: P"),
             (r#"{"todos": [{"id": 1, "text": "t"}]}"#, "할 일 파일의 todos[0] 형식이 어긋난다: P"),
             (r#"{"todos": [], "next_id": true}"#, "할 일 파일의 'next_id' 값이 정수가 아니다: P"),
             (r#"{"todos": [], "next_id": "1"}"#, "할 일 파일의 'next_id' 값이 정수가 아니다: P"),
             (r#"{"todos": [], "next_id": 0}"#, "할 일 파일의 next_id(0)가 이미 쓴 ID(0) 이하다 — 그대로 두면 한 번 쓴 번호를 다시 내준다: P"),
-            (r#"{"todos": [{"id": -5, "text": "t", "created": "c"}], "next_id": -5}"#,
+            (r#"{"todos": [{"id": -5, "text": "t", "created": "2026-12-10T00:00:00+00:00"}], "next_id": -5}"#,
              "할 일 파일의 next_id(-5)가 이미 쓴 ID(-5) 이하다 — 그대로 두면 한 번 쓴 번호를 다시 내준다: P"),
         ];
         for (text, error) in cases {
             assert_eq!(check(text).unwrap_err(), error, "{text}");
         }
         // 음수만 있는 행은 0 이 아니라 그 가운데 가장 큰 값과 견준다(Python max).
-        assert_eq!(check(r#"{"todos": [{"id": -5, "text": "t", "created": "c"}, {"id": -2, "text": "t", "created": "c"}], "next_id": -1}"#), Ok(()));
+        assert_eq!(check(r#"{"todos": [{"id": -5, "text": "t", "created": "2026-12-10T00:00:00+00:00"}, {"id": -2, "text": "t", "created": "2026-12-10T00:00:00+00:00"}], "next_id": -1}"#), Ok(()));
         // i128 을 넘는 정수도 정수다(Python int).
         let big = "1".repeat(45);
-        assert_eq!(check(&format!(r#"{{"todos": [{{"id": {big}, "text": "t", "created": "c"}}], "next_id": {big}9}}"#)), Ok(()));
+        assert_eq!(check(&format!(r#"{{"todos": [{{"id": {big}, "text": "t", "created": "2026-12-10T00:00:00+00:00"}}], "next_id": {big}9}}"#)), Ok(()));
         assert_eq!(
-            check(&format!(r#"{{"todos": [{{"id": {big}, "text": "t", "created": "c"}}], "next_id": 5}}"#)).unwrap_err(),
+            check(&format!(r#"{{"todos": [{{"id": {big}, "text": "t", "created": "2026-12-10T00:00:00+00:00"}}], "next_id": 5}}"#)).unwrap_err(),
             format!("할 일 파일의 next_id(5)가 이미 쓴 ID({big}) 이하다 — 그대로 두면 한 번 쓴 번호를 다시 내준다: P")
         );
-        assert_eq!(check(&format!(r#"{{"todos": [{{"id": -{big}, "text": "t", "created": "c"}}], "next_id": 1}}"#)), Ok(()));
+        assert_eq!(check(&format!(r#"{{"todos": [{{"id": -{big}, "text": "t", "created": "2026-12-10T00:00:00+00:00"}}], "next_id": 1}}"#)), Ok(()));
+        // 등록 시각이 비었거나 엔진 꼴이 아니면 행 형식 오류다(옛 `(등록일 없음)`·등록일만 갈래 없음, 다리가 먼저 채운다).
+        for created in ["", "2026-12-10", "2026-12-10 00:00:00", "c", "2026-02-30T00:00:00Z", "2026-12-10T00:00:00+24:00"] {
+            let text = format!(r#"{{"todos": [{{"id": 1, "text": "t", "created": "{created}"}}], "next_id": 2}}"#);
+            assert_eq!(check(&text).unwrap_err(), "할 일 파일의 todos[0] 형식이 어긋난다: P", "{created:?}");
+        }
+    }
+
+    /// 등록 시각의 UTC 순간 — 오프셋·소수 초·`Z`·오프셋 없음(UTC).
+    #[test]
+    fn todo_created_at_reads_the_engine_form() {
+        let base = todo_created_at("2026-12-10T00:00:00Z").unwrap();
+        assert_eq!(todo_created_at("2026-12-10T00:00:00+00:00"), Some(base));
+        assert_eq!(todo_created_at("2026-12-10T00:00:00"), Some(base));
+        assert_eq!(todo_created_at("2026-12-10T09:00:00+09:00"), Some(base));
+        assert_eq!(todo_created_at("2026-12-09T23:00:00-01:00"), Some(base));
+        assert_eq!(todo_created_at("2026-12-10T00:00:00.5Z"), Some(base + 500_000));
+        assert_eq!(base, 1_796_860_800 * 1_000_000);
+        assert_eq!(todo_created_at(""), None);
     }
 
     /// 보관 이름: 달력 날짜만, 8자리 달력 날짜 순번은 거부, 해 1~999 는 Linux `strftime` 꼴로 거부(Windows Python 은 받는다).

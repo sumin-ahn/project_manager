@@ -106,6 +106,18 @@ fn lock_path(target: &Path) -> PathBuf {
     target.with_file_name(format!("{OBSERVATION_FILE_NAME}{LOCK_SUFFIX}"))
 }
 
+/// 관측 잠금(0600) 안에서 `body` 를 돌린다 — 다리가 관측 파일의 줄을 지울 때 쓴다.
+pub(crate) fn with_observation_lock<T>(target: &Path, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+    exclusive_file_lock(&lock_path(target), LOCK_MODE, body)
+}
+
+/// 관측 잠금 안에서 관측 파일 하나를 원자 교체로 쓴다(새 파일 권한 0600, 임시 자리 `<파일>.tmp`).
+pub(crate) fn replace_observation_file(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let mut temp = path.as_os_str().to_os_string();
+    temp.push(".tmp");
+    crate::fs::replace_via_temp(path, Path::new(&temp), bytes, LOCK_MODE)
+}
+
 fn failure_of(error: EngineError) -> ObservationFailure {
     ObservationFailure { kind: error.kind, detail: error.detail }
 }

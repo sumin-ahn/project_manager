@@ -1,0 +1,296 @@
+//! 다리 본체 2(R9-03) — 기록 항목 B22~B33 과 옛 log 나누기(B15)를 실행 파일 `pm` 으로 본다. v1.10.0 고정 홈(`fixtures/bridge_v110`)에 옛 꼴
+//! 기록을 시험 글로 두고 `pm bridge` 전후 파일·출력 줄 차례·다시 돌리기를 보고(T21), log 나누기와 거절(T22), 다른 PC 의 클론 단계(T23), v2 새
+//! 홈(T24), 다리 뒤 옛 꼴이 엔진 오류나 건너뜀으로 끝나는 자리(T25), 구표기 키를 모르는 키로 읽는 명령(T26)을 본다. 하네스는 PATH 에 두지
+//! 않는다.
+
+use crate::bridge::{assert_same_tree, backup, pulled_pc2, start, status, v110_home, UNCHANGED_HEAD};
+use crate::common::update_home::{write, UpdateHome, CONF};
+use pm_pycompat::pyjson::{loads, JValue};
+
+const LEASES: &str = ".project_manager/.local/worktree-leases.json";
+const LOG: &str = ".project_manager/wiki/log/current.md";
+const OLD_LOG: &str = ".project_manager/wiki/log.md";
+const ARCHIVE: &str = ".project_manager/wiki/log/archive/0000-legacy.md";
+const ARCHIVE_KEEP: &str = ".project_manager/wiki/log/archive/.gitkeep";
+const REGRESSION: &str = ".project_manager/.local/regression.json";
+const DELEGATE: &str = ".project_manager/.local/delegate-rounds.jsonl";
+const REVIEW: &str = ".project_manager/.local/review_rounds.json";
+const SLOT_REVIEW: &str = "work/app_1/.project_manager/.local/review_rounds.json";
+const OBSERVATIONS: &str = ".project_manager/.local/delegate-channel/codex-observations.jsonl";
+const TODO: &str = ".project_manager/.local/tasks/main/todo.json";
+const STATE_HEAD: &str = "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n";
+const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
+const CONF_REL: &str = ".project_manager/local.conf";
+const REVIEWER_CONF: &str = "additional_reviewer.harness=codex\nadditional_reviewer.model=gpt-test\nadditional_reviewer.paths=CLAUDE.md\n";
+
+fn state_rel(task: &str) -> String {
+    format!(".project_manager/.local/tasks/{task}/pm_state.md")
+}
+
+/// 묶음 칸 없는 v1.10 위임 행(끝나지 않음, 사본 없음).
+fn old_delegate_row(home: &UpdateHome, ticket: &str) -> String {
+    let copy = home.tmp.0.join("copies").join(format!("{ticket}.md"));
+    format!(
+        r#"{{"board_rel":"tickets/rounds/{ticket}/01-architect.md","collected_at":null,"copy":{},"ordinal":1,"prepared_at":"2026-01-01T00:00:00+00:00","role":"architect","run_id":"{RUN_ID}","ticket":"{ticket}"}}"#,
+        pm_pycompat::pyjson::dumps_str(&copy.display().to_string())
+    )
+}
+
+/// 옛 꼴 기록 전부(clone 마다 있는 자리라 추적 안 됨). log 는 커밋한다(닫은 차수 채우기가 읽는다).
+fn put_old_records(home: &UpdateHome) {
+    write(&home.path(LOG), "# log\n\n## [2026-12-01] handoff | PM 4차 (task:main) → 다음\n".as_bytes());
+    write(
+        &home.path(LEASES),
+        br#"{"leases": [{"slot": "work/app_1", "repo": "app", "branch": "x", "pid": 1, "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "open": false, "pid": 2, "todos": []}, {"name": "side", "prefix": null, "session": "", "started": "t"}, {"name": "odd", "prefix": null, "session": "", "started": "t"}]}"#,
+    );
+    write(&home.path(&state_rel("main")), STATE_HEAD.as_bytes());
+    write(&home.path(&state_rel("odd")), "# 세션 식별 절 없음\n".as_bytes());
+    write(&home.path(REGRESSION), b"{broken");
+    write(&home.path(DELEGATE), format!("{}\n", old_delegate_row(home, "T-0001")).as_bytes());
+    write(&home.path(REVIEW), br#"{"T-0001": {"acked_through": 1, "count": 0, "records": [{"id": "a", "number": 1}]}}"#);
+    // 슬롯 옛 리뷰 기록은 예약 행 이전 꼴(records 칸 없음, v1.10 실제 기록의 27항목과 같은 꼴).
+    write(&home.path(SLOT_REVIEW), br#"{"T-0002": {"acked_through": 2, "count": 2}}"#);
+    let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+    write(&home.path(OBSERVATIONS), format!("{{\"event\": \"a\"}}\n{deep}\n{{broken\n").as_bytes());
+    write(&home.path(TODO), br#"{"next_id": 2, "todos": [{"id": 1, "text": "a", "created": ""}]}"#);
+}
+
+/// 줄들이 출력에 그 차례로 있는가(사이에 다른 줄이 있어도 된다).
+fn assert_in_order(out: &str, starts: &[String]) {
+    let lines: Vec<&str> = out.lines().collect();
+    let mut at = 0;
+    for start in starts {
+        let found = lines[at..].iter().position(|line| line.starts_with(start.as_str())).unwrap_or_else(|| panic!("{start} 가 차례대로 없다:\n{out}"));
+        at += found + 1;
+    }
+}
+
+fn json(home: &UpdateHome, rel: &str) -> JValue {
+    loads(&home.read(rel)).unwrap()
+}
+
+fn rows<'a>(document: &'a JValue, key: &str) -> &'a [JValue] {
+    match document.get(key) {
+        Some(JValue::Arr(rows)) => rows,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// T21: 옛 꼴 기록이 든 v1.10 홈 `pm bridge` — 항목 줄 차례, 파일마다 새 꼴, 백업. 커밋 뒤 두 번째 `pm bridge` 는 바꿀 것 없음(알림만).
+#[test]
+fn old_records_become_new_shapes_and_second_run_is_quiet() {
+    let home = v110_home("brec-full");
+    put_old_records(&home);
+    home.commit();
+    start(&home);
+    let run = home.pm(&["bridge"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    let state_side = home.path(&state_rel("side")).display().to_string();
+    let observations = home.path(OBSERVATIONS).display().to_string();
+    assert_in_order(
+        &run.out,
+        &[
+            "  [클론] local.conf ".to_string(),
+            "  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 1행 (백업: ".to_string(),
+            "  [클론] 닫은 차수 채움: main=4".to_string(),
+            format!("  [클론] pm_state 만듦: {state_side}"),
+            "  [클론] 깨진 회귀 기록 지움: regression.json — ".to_string(),
+            "  [클론] 위임 기록 옛 행 1개에 묶음 칸 채움 (백업: ".to_string(),
+            "  [클론] 끝나지 않은 옛 위임 닫음: T-0001 architect 1 — 사본 ".to_string(),
+            "  [클론] 리뷰 라운드 기록 옮김: ".to_string(),
+            "  [클론] 리뷰 라운드 기록 고침: acked_through 지움 2항목, 순번 채움 1행, count 맞춤 2항목(채운 행 2), 예산 절 없음 (백업: ".to_string(),
+            format!("  [클론] Codex 관측 기록의 읽지 못하는 줄 지움: {observations} 줄 2 (백업: "),
+            "  [클론] 할 일 등록 시각 채움: main #1 ('' → ".to_string(),
+            format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", home.path(&state_rel("odd")).display()),
+            "✓ 다리 끝: ".to_string(),
+        ],
+    );
+    // 대여 기록: 옛 칸 없음, 닫힌 main 에 닫은 차수(started 뒤).
+    let leases = json(&home, LEASES);
+    assert!(rows(&leases, "leases")[0].get("branch").is_none() && rows(&leases, "leases")[0].get("pid").is_none());
+    let JValue::Obj(main) = &rows(&leases, "tasks")[0] else { panic!() };
+    assert_eq!(main.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["name", "prefix", "session", "started", "closed_session"]);
+    assert_eq!(main[4].1, JValue::Int(4));
+    assert_eq!(home.read(&state_rel("odd")), "# 세션 식별 절 없음\n");
+    assert!(home.path(&state_rel("side")).is_file());
+    assert!(!home.path(REGRESSION).exists() && backup(&home, REGRESSION).is_file());
+    // 위임 기록: 묶음 칸을 채운 행 + 닫는 행.
+    let delegate = home.read(DELEGATE);
+    let lines: Vec<&str> = delegate.lines().collect();
+    assert_eq!(lines.len(), 2, "{delegate}");
+    assert!(lines[0].contains(r#""cluster":"C-T-0001""#));
+    assert!(loads(lines[1]).unwrap().get("abandoned_at").is_some());
+    // 리뷰 기록: 슬롯 옛 자리에서 옮김, 옛 칸 없음, 옛 파일 지움.
+    let review = json(&home, REVIEW);
+    assert!(review.get("T-0001").unwrap().get("acked_through").is_none());
+    let moved = review.get("T-0002").unwrap();
+    assert_eq!((moved.get("acked_through"), moved.get("count"), rows(moved, "records").len()), (None, Some(&JValue::Int(2)), 2));
+    assert!(!home.path(SLOT_REVIEW).exists() && backup(&home, SLOT_REVIEW).is_file());
+    assert_eq!(home.read(OBSERVATIONS), "{\"event\": \"a\"}\n{broken\n");
+    let todo = json(&home, TODO);
+    let created = rows(&todo, "todos")[0].get("created").and_then(JValue::as_str).unwrap().to_string();
+    assert!(created.ends_with("+00:00") && created.len() == 25, "{created}");
+
+    home.commit();
+    let before = home.snapshot();
+    let again = home.pm(&["bridge"]);
+    assert_eq!(again.code, 0, "{}", again.err);
+    let head = format!("{UNCHANGED_HEAD} ({})", pm_cli::engine_identity().short());
+    let notice = format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", home.path(&state_rel("odd")).display());
+    let lines: Vec<&str> = again.out.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", again.out);
+    assert!(lines[0] == head && lines[1].starts_with(&notice), "{}", again.out);
+    assert_same_tree(&home.snapshot(), &before, "두 번째 다리");
+    assert_eq!(status(&home), "");
+
+    // 다리 뒤 옮긴 항목의 교차 검토 예약은 count 확인을 지나 세션 예산 거절(종료 4)에서 멈춘다 — 하네스를 부르지 않는다. 대여 기록의 슬롯은
+    // git 작업 폴더여야 한다.
+    crate::common::git(&home.tmp, &home.path("work/app_1"), &["init", "-q"]);
+    let conf = home.read(CONF_REL);
+    write(&home.path(CONF_REL), format!("{conf}{REVIEWER_CONF}additional_reviewer.session_budget=0\n").as_bytes());
+    let claude = home.read("CLAUDE.md");
+    write(&home.path("CLAUDE.md"), format!("{claude}\n검토할 줄\n").as_bytes());
+    let target = home.path("CLAUDE.md").display().to_string();
+    let review = home.pm(&["additional-reviewer", "--review-ticket", "T-0002", "--paths", &target]);
+    assert_eq!(review.code, 4, "{}\n{}", review.out, review.err);
+    assert!(review.err.contains("오류: 세션 호출 예산 소진") && !review.err.contains("[엔진 오류]"), "{}", review.err);
+}
+
+/// T22: 옛 단일 `wiki/log.md` 를 머리 + 원문 바이트로 archive 에 옮기고 current·`.gitkeep` 을 만든다. log.md 에 커밋 안 된 변경이 있으면 R2
+/// 거절이고 홈 그대로, 내용이 다른 archive 가 이미 있으면 엔진 오류로 멈추고 log.md 와 archive 를 그대로 둔다.
+#[test]
+fn old_single_log_is_split() {
+    const ORIGINAL: &[u8] = b"# old log\r\n\r\n## [2026-01-01] handoff | PM 1\xec\xb0\xa8\r\nend";
+    let home = v110_home("brec-log");
+    write(&home.path(OLD_LOG), ORIGINAL);
+    home.commit();
+    start(&home);
+    let run = home.pm(&["bridge"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(run.out.contains(&format!("  [옮김] {OLD_LOG} → {ARCHIVE}\n")) && run.out.contains(&format!("  [만듦] {LOG}\n")), "{}", run.out);
+    assert!(!home.path(OLD_LOG).exists());
+    let archive = std::fs::read(home.path(ARCHIVE)).unwrap();
+    assert!(archive.ends_with(ORIGINAL) && archive.len() > ORIGINAL.len());
+    assert_eq!(std::fs::read(home.path(ARCHIVE_KEEP)).unwrap(), b"");
+    assert!(!home.read(LOG).lines().any(|line| line.starts_with("## [")), "{}", home.read(LOG));
+
+    let dirty = v110_home("brec-log-dirty");
+    write(&dirty.path(OLD_LOG), ORIGINAL);
+    dirty.commit();
+    start(&dirty);
+    write(&dirty.path(OLD_LOG), b"# old log\nuncommitted\n");
+    let before = dirty.snapshot();
+    let run = dirty.pm(&["bridge"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.err.starts_with("[중단] 다리가 바꿀 파일에 커밋 안 된 변경이 있다(1개).") && run.err.contains(&format!("  - {OLD_LOG}")), "{}", run.err);
+    assert_same_tree(&dirty.snapshot(), &before, "거절에서 홈을 바꿨다");
+
+    let differ = v110_home("brec-log-differ");
+    write(&differ.path(OLD_LOG), ORIGINAL);
+    write(&differ.path(ARCHIVE), b"# someone else\n");
+    differ.commit();
+    start(&differ);
+    let run = differ.pm(&["bridge"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.err.contains("[엔진 오류]") && run.err.contains("내용이 달라 덮지 않는다"), "{}", run.err);
+    assert_eq!(std::fs::read(differ.path(OLD_LOG)).unwrap(), ORIGINAL);
+    assert_eq!(differ.read(ARCHIVE), "# someone else\n");
+}
+
+/// T23: 판 고정이 끝난 홈을 받은 다른 PC — 읽기 명령(`pm board list`)은 옛 꼴 기록을 바꾸지 않고, `pm bridge` 는 클론 단계만 돌아 기록을 고친다.
+#[test]
+fn other_pc_bridge_runs_only_the_clone_stage() {
+    let (pc1, pc2) = pulled_pc2("brec-pc");
+    write(&pc2.path(LEASES), br#"{"leases": [{"slot": "work/app_1", "repo": "app", "branch": "x", "state": "idle"}], "tasks": []}"#);
+    write(&pc2.path(DELEGATE), format!("{}\n", old_delegate_row(&pc2, "T-0005")).as_bytes());
+    let before = pc2.snapshot();
+    let read = pc2.pm(&["board", "list"]);
+    assert_eq!(read.code, 0, "{}\n{}", read.out, read.err);
+    assert_same_tree(&pc2.snapshot(), &before, "읽기 명령");
+    let run = pc2.pm(&["bridge"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(!run.out.contains("다리: v1.10 홈을") && !run.out.contains("✓ 다리 끝"), "{}", run.out);
+    assert_in_order(
+        &run.out,
+        &[
+            "  [클론] local.conf ".to_string(),
+            "  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 0행 (백업: ".to_string(),
+            "  [클론] 위임 기록 옛 행 1개에 묶음 칸 채움 (백업: ".to_string(),
+            "  [클론] 끝나지 않은 옛 위임 닫음: T-0005 architect 1 — 사본 ".to_string(),
+        ],
+    );
+    assert!(rows(&json(&pc2, LEASES), "leases")[0].get("branch").is_none());
+    assert!(pc2.read(DELEGATE).contains(r#""cluster":"C-T-0005""#));
+    drop(pc1);
+}
+
+/// v2 새 꼴 기록 전부.
+fn put_new_records(home: &UpdateHome) {
+    write(&home.path(LEASES), br#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "closed_session": 2}]}"#);
+    write(&home.path(&state_rel("main")), STATE_HEAD.as_bytes());
+    write(&home.path(TODO), "{\n  \"next_id\": 2,\n  \"todos\": [{\"id\": 1, \"text\": \"t\", \"created\": \"2026-12-01T00:00:00+00:00\"}]\n}\n".as_bytes());
+    let row = old_delegate_row(home, "T-0001").replace(r#""collected_at":null"#, r#""cluster":"C-T-0001","collected_at":"2026-01-02T00:00:00+00:00""#);
+    write(&home.path(DELEGATE), format!("{row}\n").as_bytes());
+    write(&home.path(REVIEW), br#"{"T-0001": {"count": 1, "sequence": 1, "records": [{"id": "a", "number": 1, "sequence": 1}]}}"#);
+    write(&home.path(OBSERVATIONS), b"{\"event\": \"x\"}\n{broken\n");
+}
+
+/// T24: v2 로 설치한 홈은 새 꼴 기록이 있어도 `pm bridge` 가 바꿀 것 없음이고 홈 트리 바이트가 그대로다.
+#[test]
+fn v2_home_with_new_records_is_untouched() {
+    let home = UpdateHome::new("brec-v2", CONF);
+    put_new_records(&home);
+    let before = home.snapshot();
+    let run = home.pm(&["bridge"]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.out, format!("{UNCHANGED_HEAD} ({})\n", pm_cli::engine_identity().short()));
+    assert_same_tree(&home.snapshot(), &before, "v2 홈");
+}
+
+/// T25: 다리 뒤 다시 생긴 옛 꼴 — 묶음 칸 없는 위임 행은 경고와 함께 빼고 0, 등록 시각이 빈 할 일은 엔진 오류 1, 리뷰 기록의 `acked_through` 는
+/// 엔진 오류 1.
+#[test]
+fn old_shapes_after_the_bridge_end_in_warnings_or_engine_errors() {
+    let home = UpdateHome::new("brec-after", &format!("{CONF}identity.user=me\n{REVIEWER_CONF}"));
+    put_new_records(&home);
+    let delegate = home.read(DELEGATE);
+    write(&home.path(DELEGATE), format!("{delegate}{}\n", old_delegate_row(&home, "T-0009")).as_bytes());
+    let copies = home.pm(&["delegate", "ticket", "copies"]);
+    assert_eq!(copies.code, 0, "{}\n{}", copies.out, copies.err);
+    assert!(!copies.out.contains("T-0009"), "{}", copies.out);
+    assert_eq!(copies.err.lines().count(), 1, "{}", copies.err);
+
+    write(&home.path(TODO), br#"{"next_id": 2, "todos": [{"id": 1, "text": "a", "created": ""}]}"#);
+    let todo = home.pm(&["config", "task", "todo", "list", "main"]);
+    assert_eq!(todo.code, 1, "{}\n{}", todo.out, todo.err);
+    assert!(todo.err.contains("[엔진 오류]"), "{}", todo.err);
+
+    write(&home.path(REVIEW), br#"{"T-0001": {"acked_through": 1, "count": 0, "records": []}}"#);
+    let claude = home.read("CLAUDE.md");
+    write(&home.path("CLAUDE.md"), format!("{claude}\n검토할 줄\n").as_bytes());
+    let review = home.pm(&["additional-reviewer", "--review-ticket", "T-0001"]);
+    assert_eq!(review.code, 1, "{}\n{}", review.out, review.err);
+    assert!(review.err.contains("[엔진 오류] ValueError: 리뷰 라운드 기록에 옛 형식이 남아 있다: ") && review.err.contains("폐지 칸 `acked_through`"), "{}", review.err);
+}
+
+/// T26: 구표기 키(`delegate_enabled`)가 든 local.conf — `pm board list --mine` 은 멈추지 않고, lint 는 모르는 키 줄을 내고, 현황 JSON 은
+/// `conf.legacy` 없이 `conf.unknown` 에 그 키를 싣는다. 클론 단계는 그 키를 옮긴다.
+#[test]
+fn legacy_conf_key_is_an_unknown_key() {
+    let home = UpdateHome::new("brec-conf", &format!("{CONF}identity.user=me\ndelegate_enabled=true\n"));
+    let mine = home.pm(&["board", "list", "--mine"]);
+    assert_eq!(mine.code, 0, "{}\n{}", mine.out, mine.err);
+    let lint = home.pm(&["board", "lint"]);
+    assert!(lint.out.contains("delegate_enabled") || lint.err.contains("delegate_enabled"), "{}\n{}", lint.out, lint.err);
+    let status = home.pm(&["config", "status", "--json"]);
+    assert_eq!(status.code, 0, "{}", status.err);
+    let document = loads(&status.out).unwrap();
+    let conf = document.get("conf").unwrap();
+    assert!(conf.get("legacy").is_none());
+    assert!(rows(conf, "unknown").contains(&JValue::Str("delegate_enabled".into())), "{}", status.out);
+    let run = home.pm(&["bridge"]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert!(run.out.contains("  [클론] local.conf "), "{}", run.out);
+    let text = home.read(CONF_REL);
+    assert!(!text.contains("delegate_enabled") && text.contains("delegate.enabled=true"), "{text}");
+}

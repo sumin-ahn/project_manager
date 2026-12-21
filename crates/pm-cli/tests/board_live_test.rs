@@ -427,11 +427,12 @@ fn declared_platform_live_test_check_rejects_current_command_change() {
     assert!(check.err.starts_with("live-test: platform snapshot 불일치("), "{check:?}");
 }
 
+/// 읽지 못하는 local.conf(UTF-8 아님)는 엔진 오류가 아니라 플랫폼 설정 오류로 옮겨 적는다.
 #[test]
-fn platform_live_test_check_translates_legacy_conf_key_without_traceback() {
+fn platform_live_test_check_translates_unreadable_conf_without_traceback() {
     let v = release_home("lt-p-legacy");
     ok(&record_at(&v, &v.slot));
-    std::fs::write(v.slot.join(".project_manager/local.conf"), "delegate_enabled=true\nqa.platforms=windows\ntest.windows.cmd=run-windows\n").unwrap();
+    std::fs::write(v.slot.join(".project_manager/local.conf"), b"identity.user=\xff\nqa.platforms=windows\ntest.windows.cmd=run-windows\n").unwrap();
     let check = check_at(&v, &v.head(&v.slot), &v.slot);
     code(&check, 1);
     assert!(check.err.contains("platform 설정 오류: "), "{check:?}");

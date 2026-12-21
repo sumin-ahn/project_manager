@@ -13,7 +13,7 @@ use pm_infra::delegate_changelog::{changelog_code_checkout, changelog_material, 
 use pm_infra::out::Out;
 use pm_infra::paths::{home_at, resolve_pm_home_for_repo, PathError};
 use pm_infra::process::InterruptGuard;
-use pm_infra::stores::{local_config, ConfError};
+use pm_infra::stores::local_config;
 use std::path::{Path, PathBuf};
 
 const OS_ERROR_TYPE: &str = "OSError";
@@ -98,10 +98,7 @@ pub(crate) fn rehomed<'a>(ctx: &Ctx<'a>, home: Home) -> Ctx<'a> {
 
 /// `local.conf` 읽기 — 읽기·디코드 실패는 그 Python 예외 이름의 엔진 오류다.
 pub(crate) fn conf_of(home: &Home) -> Result<Vec<(String, String)>, PmError> {
-    local_config(home).map_err(|error| match error {
-        ConfError::Fs(error) => EngineError::from(error).into(),
-        other => EngineError::new(other.type_name(), other.to_string()).into(),
-    })
+    local_config(home).map_err(|error| EngineError::from(error).into())
 }
 
 /// `pm delegate lint` — 동일-모델 dev/reviewer 경고(막지 않음, 늘 종료 0). 진입 홈의 `local.conf` 를 본다.

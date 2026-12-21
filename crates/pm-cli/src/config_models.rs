@@ -76,7 +76,7 @@ pub(crate) fn delegate_model_guidance(ctx: &Ctx) -> Result<(), PmError> {
     print_model_guidance(ctx.out, &ctx.home.root, &installed, &conf, &mut lister)
 }
 
-/// 안내가 읽는 local.conf(엄격 읽기 — 막는 구표기 키는 엔진 오류, 없으면 빈 값).
+/// 안내가 읽는 local.conf(엄격 읽기 — 읽기 실패는 엔진 오류, 없으면 빈 값).
 pub(crate) fn guidance_conf(ctx: &Ctx) -> Result<Vec<(String, String)>, PmError> {
     local_config(&ctx.home).map_err(|error| PmError::Engine(EngineError::from(error)))
 }
@@ -215,7 +215,7 @@ mod tests {
         assert!(matches!(print_model_guidance(&out, Path::new("/r"), &["opencode"], &[], &mut lister), Err(PmError::Engine(_))));
     }
 
-    /// without_injected_conf_reads_the_real_local_conf — 콘솔 `[m]` 은 홈의 local.conf 를 엄격하게 읽는다(막는 구표기 키는 엔진 오류).
+    /// without_injected_conf_reads_the_real_local_conf — 콘솔 `[m]` 은 홈의 local.conf 를 엄격하게 읽는다(UTF-8 아님은 엔진 오류).
     #[test]
     fn guidance_reads_the_home_local_conf_strictly() {
         let home = TestHome::new();
@@ -223,7 +223,7 @@ mod tests {
         let ctx = home.ctx(&git);
         std::fs::write(&ctx.home.local_conf, "delegate.model_alias.high=opus, claude-opus-5\n").unwrap();
         assert_eq!(guidance_conf(&ctx).unwrap(), [("delegate.model_alias.high".to_string(), "opus, claude-opus-5".to_string())]);
-        std::fs::write(&ctx.home.local_conf, "user=old\n").unwrap();
-        assert!(matches!(guidance_conf(&ctx), Err(PmError::Engine(_))));
+        std::fs::write(&ctx.home.local_conf, b"user=\xff\n").unwrap();
+        assert!(matches!(guidance_conf(&ctx), Err(PmError::Engine(error)) if error.kind == "UnicodeDecodeError"));
     }
 }

@@ -687,16 +687,14 @@ fn into_keeps_the_repository_pre_push_hook() {
     assert!(!run.out.contains("✓ pre-push 훅 설치"), "{}", run.out);
 }
 
-/// 기존 기록의 거절은 쓰기 전: 막는 옛 키(N7), UTF-8 아닌 local.conf, 깨진 설치 기록(설계 8.1 의 3·11). Python 판은 390 파일을 쓴 뒤에
+/// 기존 기록의 거절은 쓰기 전: UTF-8 아닌 local.conf, 깨진 설치 기록(설계 8.1 의 3·11). 구표기 키 거절(N7)은 R9-03 이 지웠다(모르는 키). Python 판은 390 파일을 쓴 뒤에
 /// 드러난다. 상위 schema 기록은 R6-03 이 schema 칸을 보지 않기로 해(K3) 거절하지 않는다.
 #[test]
 fn broken_existing_records_are_refused_before_writing() {
     let lab = Lab::new("imp-records");
     let home = lab.repo("home");
     let h = shown(&home);
-    write(&home, CONF, "py=python3\n");
-    let err = refused(&lab, &["--into", &h, "--harness", "claude"], &home, "[중단] ");
-    assert!(err.contains("py"), "{err}");
+    std::fs::create_dir_all(rel(&home, CONF).parent().unwrap()).unwrap();
     std::fs::write(rel(&home, CONF), b"project.name=\xff\n").unwrap();
     refused(&lab, &["--into", &h, "--harness", "claude"], &home, "");
     std::fs::remove_file(rel(&home, CONF)).unwrap();

@@ -514,7 +514,7 @@ fn snapshot_inflight_section_reads_records() {
     let round = |ticket: &str| {
         let copy = h.path(&format!("c/{ticket}.md"));
         format!(
-            r#"{{"ticket": "{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": {}, "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": null}}"#,
+            r#"{{"ticket": "{ticket}", "cluster": "C-{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": {}, "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": null}}"#,
             "a".repeat(32),
             pm_pycompat::pyjson::dumps_str(&pm_infra::paths::display(&copy))
         )

@@ -276,15 +276,17 @@ def run_scenario(home_name: str, scenario: str, steps: list[dict], bundle: Bundl
             if step.get(TIMEOUT_AT_OPTION):
                 extra[TIMEOUT_AT_VARIABLE] = step[TIMEOUT_AT_OPTION]
             completed = drive(side, tools, place, step["argv"], environment, cwd=place, extra=extra)
-            if side == "rs" and step["argv"][:1] == [REFRESH_SUBCOMMAND]:
-                completed = refresh_unported_key(completed, drive(side, tools, place, ["lint"], environment, cwd=place))
+            if step["argv"][:1] == [REFRESH_SUBCOMMAND]:
+                lint = drive(side, tools, place, ["lint"], environment, cwd=place)
+                adjust = rules.refresh_count_adjust(lint.stdout) if side == "rs" else rules.legacy_guidance_count(lint.stdout)
+                completed = refresh_unported_key(completed, adjust)
             rows.append((completed, snapshot(home, bares, env)))
         results[side] = rows
     bundle.restore()
     for step, (python, python_state), (rust, rust_state) in zip(steps, results["py"], results["rs"]):
         row = {"home": home_name, "case": f"{scenario}: {step['label']}", "rc": [python.returncode, rust.returncode]}
         judge(row, python, rust)
-        adjusted = getattr(rust, "unported_key_adjusted", False)
+        adjusted = getattr(rust, "unported_key_adjusted", False) or getattr(python, "unported_key_adjusted", False)
         if adjusted and row["verdict"] == "같음":
             row.update(verdict="알려진 차이", rules=[rules.RULE_UNPORTED_KEY])
         elif adjusted and row["verdict"] == "알려진 차이":
@@ -298,13 +300,12 @@ REFRESH_SUBCOMMAND = "refresh"
 _REFRESH_COUNT_RE = re.compile(rb"^\xe2\x9a\xa0\xef\xb8\x8f  (\d+) lint issue\(s\) \xe2\x80\x94 run `board\.py lint` for detail\n", re.M)
 
 
-def refresh_unported_key(completed: subprocess.CompletedProcess, rust_lint: subprocess.CompletedProcess
-                         ) -> subprocess.CompletedProcess:
-    """옮기지 않는 키의 `refresh` 갈래 — 같은 상태에서 돈 Rust `lint` 의 모르는 키 줄이 `runtime.py` 하나뿐이면(그 finding 이 Python
-    에는 없다) Rust 건수 줄에서 1 을 뺀다(0 이면 줄을 뺀다). 다른 모르는 키가 함께 있으면 finding 수가 같아 맞추지 않는다.
+def refresh_unported_key(completed: subprocess.CompletedProcess, adjust: int) -> subprocess.CompletedProcess:
+    """옮기지 않는 키의 `refresh` 갈래 — 건수 줄에서 `adjust` 를 뺀다(0 이면 줄을 뺀다). Rust 쪽은 같은 상태에서 돈 Rust `lint` 의 모르는
+    키 줄이 옮기지 않는 키뿐일 때 1(그 finding 이 Python 에는 없다, `rules.refresh_count_adjust`), Python 쪽은 같은 상태에서 돈 Python
+    `lint` 의 구표기 안내 줄 수(그 finding 이 Rust 에는 없다, `rules.legacy_guidance_count`).
 
     맞춘 실행 결과에는 `unported_key_adjusted` 표시를 붙여 판정 행에 규칙 이름을 남긴다."""
-    adjust = rules.refresh_count_adjust(rust_lint.stdout)
     found = _REFRESH_COUNT_RE.search(completed.stderr)
     if not adjust or found is None:
         return completed

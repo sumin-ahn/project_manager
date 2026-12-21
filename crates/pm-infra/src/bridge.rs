@@ -5,10 +5,13 @@
 //! 클론 표시는 두지 않는다 — 쓰는 `pm update` 와 `pm bridge` 가 클론 단계 항목마다 옛 꼴을 보고 바꾼다(PM 판단 2026-12-20).
 //!
 //! 홈 단계(갱신 잠금 안): 거절(R1 판·B03, R2 커밋 안 된 변경, R3 쓸 자리) → 판 고정(`shipped` 빈 값) → 인스턴스 소유 파일(받아들이기 또는
-//! 명령 줄 바꾸기, 바꾸기 전 백업) → 설치 기록(v1.10.0 출하본 기준) → manifest 자기 행 → 완료(R6-06 → 진입 스크립트 → `hooks/README.md` →
-//! 엔진 사본 폴더 → `shipped=<커밋>`). 어느 자리에서 멈춰도 진입 스크립트 한 줄로 이어 간다. 다리는 커밋하지 않고 네트워크를 쓰지 않는다.
+//! 명령 줄 바꾸기, 바꾸기 전 백업) → 설치 기록(v1.10.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 완료(R6-06 → 진입 스크립트 →
+//! `hooks/README.md` → 엔진 사본 폴더 → `shipped=<커밋>`). 어느 자리에서 멈춰도 진입 스크립트 한 줄로 이어 간다. 다리는 커밋하지 않고
+//! 네트워크를 쓰지 않는다.
+//!
+//! 클론 단계: C1~C6(local.conf·훅·옛 폴더) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은 바꾼 것 줄 다음 알림 줄이다.
 
-use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, AcceptError, AdapterJudgment};
+use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
@@ -18,7 +21,8 @@ use crate::fs::{force_rmtree, is_absent, is_dir, is_file, FsError};
 use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, install_protected_hooks, protected_hook_dir};
 use crate::install_conf::write_conf_keys;
 use crate::install_files::{
-    backup_before_inplace_edit, preflight_render_outputs, read_dest_bytes, read_dest_text_keeping_newlines, write_dest_atomic, DestError, DestRoot,
+    backup_before_inplace_edit, dest_leaf_kind, ensure_dest_dir, preflight_render_outputs, read_dest_bytes, read_dest_text_keeping_newlines, remove_dest_file,
+    write_dest_atomic, DestError, DestRoot,
 };
 use crate::install_git::{require_git_dir, tracked_and_dirty};
 use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_install_receipt_document, read_install_receipt, INSTALL_RECEIPT_RELPATH};
@@ -32,8 +36,10 @@ use crate::update_manifest::{plan_manifest_from, PlanManifestError};
 use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
-use pm_core::bridge_rules::{bridge_conf_updates, is_v110, rewrite_text, v110_table, v1_engine_rev, V110_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL};
-use pm_core::conf_schema::{legacy_replacement, PER_HARNESS_WINDOW_DISPLAY};
+use pm_core::bridge_rules::{
+    bridge_conf_updates, current_log_header, is_v110, legacy_log_archive, legacy_replacement, rewrite_text, v110_table, v1_engine_rev, v1_marked,
+    PER_HARNESS_WINDOW_DISPLAY, V110_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
+};
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::reinstall_no_bare;
@@ -72,6 +78,26 @@ const UPSTREAM_CACHE_DIR: &str = "upstream-cache";
 const TOOLS_PREFIX: &str = ".project_manager/tools/";
 /// manifest 자기 행 원본 표시.
 const SOURCE_MARK: &str = "@source=";
+/// 옛 단일 log(B15)와 나눈 뒤의 자리.
+const OLD_LOG_REL: &str = ".project_manager/wiki/log.md";
+const CURRENT_LOG_REL: &str = ".project_manager/wiki/log/current.md";
+const LOG_ARCHIVE_DIR_REL: &str = ".project_manager/wiki/log/archive";
+const LEGACY_LOG_ARCHIVE_REL: &str = ".project_manager/wiki/log/archive/0000-legacy.md";
+const LOG_ARCHIVE_KEEP_REL: &str = ".project_manager/wiki/log/archive/.gitkeep";
+
+/// 클론 단계가 낸 줄 — 바꾼 것과 알림(출력은 바꾼 것 다음 알림).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloneReport {
+    pub changed: Vec<String>,
+    pub notices: Vec<String>,
+}
+
+impl CloneReport {
+    /// 출력 차례의 줄들.
+    pub fn lines(&self) -> impl Iterator<Item = &String> {
+        self.changed.iter().chain(&self.notices)
+    }
+}
 
 /// 진입 스크립트로 다시 돌리는 줄의 명령(OS 마다).
 fn rerun_command() -> &'static str {
@@ -164,11 +190,11 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard
     let interrupted = || interrupt.interrupted();
     match bridge_state(root)? {
         BridgeState::HomeDone(_) => {
-            let lines = clone_stage(ctx)?;
-            if lines.is_empty() {
+            let report = clone_stage(ctx)?;
+            if report.changed.is_empty() {
                 ctx.out.line(&format!("다리: 바꿀 것 없음 ({})", running.short()));
             }
-            lines.iter().for_each(|line| ctx.out.line(line));
+            report.lines().for_each(|line| ctx.out.line(line));
             return Ok(Exit::Success);
         }
         BridgeState::BeforePin => {
@@ -203,8 +229,8 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard
         }
         return Ok(exit);
     }
-    let (clone_lines, conf_backup) = clone_stage_with_backup(ctx).map_err(|error| with_guides(error, &rerun_line()))?;
-    clone_lines.iter().for_each(|line| ctx.out.line(line));
+    let (report, conf_backup) = clone_stage_with_backup(ctx).map_err(|error| with_guides(error, &rerun_line()))?;
+    report.lines().for_each(|line| ctx.out.line(line));
     print_guides(ctx, running, conf_backup.as_deref());
     Ok(Exit::Success)
 }
@@ -291,9 +317,13 @@ fn refuse_before_pin(ctx: &Ctx) -> Result<(), PmError> {
 }
 
 /// 다리와 R6-06 이 바꿀 추적 파일 집합(R2·R3 대상). v2 출하 경로는 하네스 판 manifest 를 합친 출하 항목이 내는 경로(R6-06 이 맞추는 것)만
-/// 넣는다. 씨앗 파일(`wiki/status.md`, `wiki/log/current.md` 등 manifest 밖 판 파일)은 다리도 R6-06 도 쓰지 않아 넣지 않는다.
+/// 넣는다. 씨앗 파일(`wiki/status.md` 등 manifest 밖 판 파일)은 다리도 R6-06 도 쓰지 않아 넣지 않는다. 다만 `log/current.md` 가 없으면 옛
+/// log 나누기(B15)가 쓰는 넷을 넣는다.
 fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, PmError> {
     let mut targets: BTreeSet<String> = [INSTALL_RECEIPT_RELPATH, ADAPTER_BASELINE_REL, HOOKS_README_REL].iter().map(|rel| rel.to_string()).collect();
+    if !exists(&home_path(root, CURRENT_LOG_REL))? {
+        targets.extend([OLD_LOG_REL, CURRENT_LOG_REL, LEGACY_LOG_ARCHIVE_REL, LOG_ARCHIVE_KEEP_REL].iter().map(|rel| rel.to_string()));
+    }
     targets.extend(ENTRY_SCRIPTS.iter().map(|name| name.to_string()));
     targets.extend(instance_owned_targets(&shape.harnesses).into_iter().map(|target| target.relpath.to_string()));
     let board_separated = is_board_separated(root).map_err(engine)?;
@@ -359,8 +389,8 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     let pinned = DestRoot::pin(root).map_err(engine)?;
     let document = load_install_receipt_document(root).map_err(engine)?;
     let converted = document.as_ref().is_some_and(|document| document.get(SHIPPED_KEY).is_some() && document.get(INSTANCE_OWNED_KEY).is_none());
+    let shape = home_shape(ctx)?;
     if !converted {
-        let shape = home_shape(ctx)?;
         let entries = instance_files(ctx, &pinned, &shape, running)?;
         if interrupt.interrupted() {
             return Ok(Exit::Interrupted);
@@ -375,6 +405,8 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
         return Ok(Exit::Interrupted);
     }
     fix_manifest_self_row(ctx, &pinned)?;
+    // home_shape 는 등록 하네스가 하나 이상일 때만 돌려준다.
+    split_old_log(ctx, &pinned, template_dir(shape.harnesses[0]))?;
     if interrupt.interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -397,7 +429,7 @@ fn owned_files(shape: &HomeShape) -> Result<Vec<OwnedFile>, PmError> {
     for target in instance_owned_targets(&shape.harnesses) {
         let (dir, weight) = match shape.owned.get(target.relpath) {
             Some((dir, weight)) => (dir.clone(), *weight),
-            None => (HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == target.harness).map(|(_, dirs)| dirs[0].to_string()).unwrap_or_default(), Weight::Full),
+            None => (template_dir(target.harness).to_string(), Weight::Full),
         };
         let missing = || engine(EngineError::new("RuntimeError", format!("인스턴스 소유 틀을 찾지 못했다: templates/{dir} 의 {}", target.relpath)));
         let shipped = template_files(&dir, weight).map_err(|_| missing())?;
@@ -559,7 +591,8 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         Err(PlanManifestError::Missing(path)) => return Err(engine(EngineError::new("RuntimeError", manifest_missing_line(&display(&path))))),
     }
     let shape = home_shape(ctx)?;
-    let dir = shape.harnesses.first().and_then(|harness| HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| name == harness)).map(|(_, dirs)| dirs[0]).unwrap_or_default();
+    let harness = shape.harnesses.first().ok_or_else(|| engine(EngineError::new("RuntimeError", "하네스가 없는 홈이다(어댑터 모양 없음)".to_string())))?;
+    let dir = template_dir(&harness[..]);
     let row = format!("{MANIFEST_SELF_REL}    {SOURCE_MARK}templates/{dir}/{MANIFEST_SELF_REL}");
     let mut replaced = false;
     let mut out = String::with_capacity(text.len() + row.len());
@@ -582,6 +615,48 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
     }
     write_dest_atomic(root, MANIFEST_SELF_REL, out.as_bytes()).map_err(engine)?;
     ctx.out.line(&format!("  [고침] {MANIFEST_SELF_REL} 자기 행 (원본 templates/{dir}/{MANIFEST_SELF_REL})"));
+    Ok(())
+}
+
+/// B15 — `log/current.md` 가 없을 때만: 옛 단일 `wiki/log.md` 를 머리 + 원문 바이트로 `log/archive/0000-legacy.md` 에 옮기고(이미 있으면
+/// 바이트가 같을 때만 이어 가고 다르면 덮지 않고 엔진 오류) `log.md` 를 지운 뒤, 내장 씨앗의 머리로 `current.md` 를, 없으면 빈 `.gitkeep` 을
+/// 만든다(씨앗은 첫 하네스 판 `dir` 의 것). 멈춘 자리마다 다시 돌리면 남은 것만 한다.
+fn split_old_log(ctx: &Ctx, root: &DestRoot, dir: &str) -> Result<(), PmError> {
+    if dest_leaf_kind(root, CURRENT_LOG_REL).map_err(engine)?.is_some() {
+        return Ok(());
+    }
+    ensure_dest_dir(root, LOG_ARCHIVE_DIR_REL).map_err(engine)?;
+    if dest_leaf_kind(root, OLD_LOG_REL).map_err(engine)?.is_some() {
+        let bytes = read_dest_bytes(root, OLD_LOG_REL).map_err(engine)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|error| engine(EngineError::new("UnicodeDecodeError", format!("{OLD_LOG_REL}: {error}"))))?;
+        let archive = legacy_log_archive(&text);
+        match read_dest_bytes(root, LEGACY_LOG_ARCHIVE_REL) {
+            Ok(existing) if existing == archive.as_bytes() => {}
+            Ok(_) => {
+                return Err(engine(EngineError::new(
+                    "RuntimeError",
+                    format!("{LEGACY_LOG_ARCHIVE_REL} 가 이미 있고 옮길 {OLD_LOG_REL} 와 내용이 달라 덮지 않는다. 둘을 손으로 합친 뒤 다시 돌린다"),
+                )))
+            }
+            Err(error) if error.is_absent() => write_dest_atomic(root, LEGACY_LOG_ARCHIVE_REL, archive.as_bytes()).map_err(engine)?,
+            Err(error) => return Err(engine(error)),
+        }
+        remove_dest_file(root, OLD_LOG_REL).map_err(engine)?;
+        ctx.out.line(&format!("  [옮김] {OLD_LOG_REL} → {LEGACY_LOG_ARCHIVE_REL}"));
+    }
+    let seed = template_files(dir, Weight::Full)
+        .map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?
+        .into_iter()
+        .find(|(rel, _)| rel == CURRENT_LOG_REL)
+        .ok_or_else(|| engine(EngineError::new("RuntimeError", format!("출하 씨앗이 실행 파일에 없다: templates/{dir}/{CURRENT_LOG_REL}"))))?
+        .1;
+    let seed = std::str::from_utf8(seed.bytes).map_err(|error| engine(EngineError::new("RuntimeError", format!("{}: {error}", seed.key))))?;
+    write_dest_atomic(root, CURRENT_LOG_REL, current_log_header(seed).as_bytes()).map_err(engine)?;
+    if dest_leaf_kind(root, LOG_ARCHIVE_KEEP_REL).map_err(engine)?.is_none() {
+        write_dest_atomic(root, LOG_ARCHIVE_KEEP_REL, b"").map_err(engine)?;
+    }
+    ctx.out.line(&format!("  [만듦] {CURRENT_LOG_REL}"));
     Ok(())
 }
 
@@ -654,16 +729,21 @@ fn remove_engine_copy(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 
 // ── 클론 단계 ──
 
-/// 클론 단계(C1~C6) — 항목마다 옛 꼴이 있을 때만 쓴다. 낸 줄을 돌려준다(부르는 쪽이 표준 출력에 쓴다). 정수 아닌 % 옛 값은 쓰기 전 거절.
-pub fn clone_stage(ctx: &Ctx) -> Result<Vec<String>, PmError> {
-    clone_stage_with_backup(ctx).map(|(lines, _)| lines)
+/// 클론 단계(C1~C6, 기록 항목 B22~B33) — 항목마다 옛 꼴이 있을 때만 쓴다. 낸 줄을 돌려준다(부르는 쪽이 표준 출력에 쓴다). 정수 아닌 %
+/// 옛 값은 쓰기 전 거절.
+pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
+    clone_stage_with_backup(ctx).map(|(report, _)| report)
 }
 
-/// 클론 단계와 local.conf 백업 자리(바꿨을 때).
-fn clone_stage_with_backup(ctx: &Ctx) -> Result<(Vec<String>, Option<String>), PmError> {
-    let mut lines = Vec::new();
-    let conf_backup = clone_conf(ctx, &mut lines)?;
-    clone_protected_hooks(ctx, &mut lines)?;
+/// 클론 단계와 local.conf 백업 자리(바꿨을 때). v1 클론(C1 앞 local.conf 에 v1 표지 키)은 C1 이 그 키를 지우므로 클론마다 한 번만 참이다.
+fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), PmError> {
+    let mut report = CloneReport::default();
+    let values = load(&ctx.home.local_conf).map_err(engine)?.values;
+    let v1_clone = v1_marked(&values);
+    let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
+    let lines = &mut report.changed;
+    let conf_backup = clone_conf(ctx, &values, &backup_root, lines)?;
+    clone_protected_hooks(ctx, lines)?;
     if home_hook_needs_rewrite(ctx)? && install_home_hook(ctx)? {
         lines.push("  [클론] PM 홈 pre-push 훅 다시 씀".to_string());
     }
@@ -691,7 +771,8 @@ fn clone_stage_with_backup(ctx: &Ctx) -> Result<(Vec<String>, Option<String>), P
             }
         }
     }
-    Ok((lines, conf_backup))
+    crate::bridge_records::clone_records(ctx, v1_clone, &backup_root, &mut report)?;
+    Ok((report, conf_backup))
 }
 
 /// C6 — 엔진 사본 폴더 아래 추적 안 되고 무시되지 않는 파일(홈 상대 `/` 경로, 정렬).
@@ -705,16 +786,14 @@ fn untracked_engine_copy_files(ctx: &Ctx, root: &Path) -> Result<Vec<String>, Pm
 }
 
 /// C1 — local.conf 의 v1 표지 키가 있으면 백업 뒤 옮김·지움. 백업 자리를 돌려준다.
-fn clone_conf(ctx: &Ctx, lines: &mut Vec<String>) -> Result<Option<String>, PmError> {
-    let values = load(&ctx.home.local_conf).map_err(engine)?.values;
-    let updates = bridge_conf_updates(&values)
+fn clone_conf(ctx: &Ctx, values: &[(String, String)], backup_root: &str, lines: &mut Vec<String>) -> Result<Option<String>, PmError> {
+    let updates = bridge_conf_updates(values)
         .map_err(|error| PmError::Reject(format!("[중단] local.conf {} 값이 정수가 아니다('{}'). 고친 뒤 다시 돌린다", error.key, error.value)))?;
     if updates.is_empty() {
         return Ok(None);
     }
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
-    let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
-    let backups = backup_before_inplace_edit(&root, &[CONF_REL.to_string()], Some(&backup_root), &BTreeSet::new()).map_err(engine)?;
+    let backups = backup_before_inplace_edit(&root, &[CONF_REL.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
     let pairs: Vec<(&str, Option<&str>)> = updates.iter().map(|(key, value)| (key.as_str(), value.as_deref())).collect();
     write_conf_keys(&ctx.home.local_conf, &pairs)?;
     let set: BTreeSet<&str> = updates.iter().filter(|(_, value)| value.is_some()).map(|(key, _)| key.as_str()).collect();

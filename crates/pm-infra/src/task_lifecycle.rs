@@ -35,7 +35,7 @@ fn check_name(name: &str, registered_repos: &[String]) -> Result<(), SlotOpError
 }
 
 fn new_task(ctx: &Ctx, name: &str) -> Task {
-    Task { name: name.to_string(), prefix: None, session: String::new(), started: now_utc(ctx.clock), extra: Vec::new() }
+    Task { name: name.to_string(), prefix: None, session: String::new(), started: now_utc(ctx.clock), closed_session: None, extra: Vec::new() }
 }
 
 fn read_task_rows(ctx: &Ctx) -> Result<Vec<Task>, SlotOpError> {
@@ -147,6 +147,7 @@ pub fn bind_task(
         }
         let switched = close_other_tasks_of_session(&mut tasks, name, session);
         tasks[index].session = session.to_string();
+        tasks[index].closed_session = None;
         let task = tasks[index].clone();
         write_tasks(&ctx.home, &tasks)?;
         Ok(Ok(BindOutcome { task, action: TaskAction::Resumed, forced, switched }))
@@ -174,6 +175,15 @@ pub fn set_task_prefix(ctx: &Ctx, name: &str, prefix: Option<&str>) -> Result<Op
 /// `close_task_session(home, name)` — task 행의 session 을 비운다(종료 기록). task 가 없으면 None.
 pub fn close_task_session(ctx: &Ctx, name: &str) -> Result<Option<Task>, SlotOpError> {
     update_task(ctx, name, |task| task.session = String::new())
+}
+
+/// 핸드오프 종료 기록 — task 행의 session 을 비우고 닫은 차수를 쓴다(한 번의 쓰기). 다음 핸드오프는 열리지 않은 이 행에서 그 차수를 다시
+/// 쓴다(같은 차수 다시 실행). task 가 없으면 None.
+pub fn close_task_session_after_handoff(ctx: &Ctx, name: &str, session_num: u64) -> Result<Option<Task>, SlotOpError> {
+    update_task(ctx, name, |task| {
+        task.session = String::new();
+        task.closed_session = Some(session_num);
+    })
 }
 
 /// 할 일 문서의 칸(검사된 문서라 꼴이 맞다).
@@ -492,7 +502,7 @@ mod tests {
     }
 
     fn task(name: &str, session: &str) -> Task {
-        Task { name: name.to_string(), prefix: None, session: session.to_string(), started: "t".to_string(), extra: Vec::new() }
+        Task { name: name.to_string(), prefix: None, session: session.to_string(), started: "t".to_string(), closed_session: None, extra: Vec::new() }
     }
 
     fn seed_tasks(home: &PoolHome, tasks: &[Task]) {
@@ -868,6 +878,41 @@ mod tests {
 
     fn bound(home: &PoolHome, git: &FakeGit, name: &str, session: &str, force: bool) -> Result<BindOutcome, BindRefusal> {
         bind_task(&home.ctx(git), name, session, &[], force).unwrap()
+    }
+
+    /// K4: 핸드오프 종료 기록은 session 을 비우고 닫은 차수를 쓴다. `task close` 와 같은 세션의 다른 task 닫기는 닫은 차수를 건드리지 않고,
+    /// `bind_task` 로 다시 연 행(재개·강제)에는 닫은 차수가 남지 않는다.
+    #[test]
+    fn closed_session_written_by_handoff_close_and_cleared_by_bind() {
+        let home = PoolHome::new();
+        template(&home);
+        let git = FakeGit::new();
+        let ctx = home.ctx(&git);
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir_all(task_dir(&home.home, name)).unwrap();
+            std::fs::write(task_pm_state_file(&home.home, name), "state").unwrap();
+        }
+        seed_tasks(&home, &[task("a", "s1"), task("b", "s2"), task("c", "s3")]);
+        let closed = close_task_session_after_handoff(&ctx, "a", 4).unwrap().unwrap();
+        assert_eq!((closed.session.as_str(), closed.closed_session), ("", Some(4)));
+        assert_eq!(close_task_session_after_handoff(&ctx, "none", 1).unwrap(), None);
+        close_task_session_after_handoff(&ctx, "b", 2).unwrap();
+        assert_eq!(close_task_session(&ctx, "b").unwrap().unwrap().closed_session, Some(2));
+        let resumed = bound(&home, &git, "a", "s9", false).unwrap();
+        assert_eq!((resumed.action, resumed.task.closed_session), (TaskAction::Resumed, None));
+        // 같은 세션 s9 로 b 를 열면 a 는 닫히지만(같은 세션 닫기) 닫은 차수는 쓰지 않는다.
+        close_task_session_after_handoff(&ctx, "c", 6).unwrap();
+        let switched = bound(&home, &git, "b", "s9", false).unwrap();
+        assert_eq!((switched.switched.clone(), switched.task.closed_session), (vec!["a".to_string()], None));
+        let rows = tasks(&home);
+        let row = |name: &str| rows.iter().find(|task| task.name == name).unwrap().clone();
+        assert_eq!((row("a").session.as_str(), row("a").closed_session), ("", None));
+        assert_eq!(row("c").closed_session, Some(6));
+        // 다른 세션이 연 행을 강제로 열어도 닫은 차수가 남지 않는다.
+        seed_tasks(&home, &[Task { closed_session: Some(3), ..task("a", "s7") }]);
+        let forced = bound(&home, &git, "a", "s8", true).unwrap();
+        assert_eq!((forced.forced.is_some(), forced.task.closed_session), (true, None));
+        assert_eq!(tasks(&home)[0].closed_session, None);
     }
 
     /// `test_bind_task_creates_new_record_with_zero_workspaces` — 새 task 는 행과 pm_state 를 함께 만들고 슬롯을 빌리지 않는다.

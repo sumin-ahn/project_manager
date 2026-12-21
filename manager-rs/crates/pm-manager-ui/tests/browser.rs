@@ -1159,8 +1159,7 @@ fn demo_conf() -> ConfSection {
     serde_json::from_value(serde_json::json!({
         "ctx_budget": {"claude": {"status": "error", "reason": "claude 기록 없음"}},
         "missing_required": ["qa.live.cmd"],
-        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
-        "unknown": ["nope.nope"],
+        "unknown": ["delegate_enabled", "nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
         "missing_for_latest": null,
     })).expect("판정 절")
@@ -1511,7 +1510,7 @@ async fn question_mode_asks_in_order_and_saves_changed_answers_once() {
     enter(&root, r#"input[aria-label="project.name 값"]"#).await;
     let asked = ask_to_the_end(&root).await;
     assert_eq!(asked.first().map(String::as_str), Some("project.tagline"));
-    // QuestionMode 7 — 엔진이 적는 키와 원본 위치는 묻지 않는다.
+    // QuestionMode 7 — 원본 위치는 묻지 않는다(엔진이 적던 키 `upstream.rev`·`upstream.seen_rev` 는 키 표에 없다).
     for key in ["upstream.rev", "upstream.seen_rev", "upstream.path"] {
         assert!(!asked.iter().any(|title| title == key), "{key}: {asked:?}");
     }
@@ -1693,8 +1692,7 @@ fn conf_section(value: serde_json::Value) -> ConfSection {
 fn conf_with_budget(ctx_budget: serde_json::Value) -> ConfSection {
     let mut value = serde_json::json!({
         "missing_required": ["qa.live.cmd"],
-        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
-        "unknown": ["nope.nope"],
+        "unknown": ["delegate_enabled", "nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
         "missing_for_latest": null,
     });
@@ -2098,23 +2096,6 @@ async fn delegate_switch_locks_role_units_only_when_off() {
     click(&again, "nav-delegate").await;
     assert!(!has(&again, "switched-off-delegate") && has(&again, "group-delegate"));
     assert!(!field_disabled(&again, r#"input[aria-label="delegate.developer 직접 정함"]"#));
-}
-
-/// SettingsTab 38 — 엔진이 적는 키는 체크 칸도 입력도 없고 값이나 아직 없다는 한 줄만 선다.
-#[wasm_bindgen_test]
-async fn engine_written_keys_have_no_checkbox() {
-    reset_settings(scene(demo_with(&[("upstream.rev", "abc123")])));
-    let root = mount(settings_app);
-    settle().await;
-    click(&root, "nav-upstream").await;
-    click(&root, "show-unset").await;
-    for key in ["upstream.rev", "upstream.seen_rev"] {
-        assert!(by_testid(&root, &format!("conf-{key}")).query_selector("input").expect("선택자").is_none(), "{key}");
-    }
-    assert!(text_of(&root, "conf-upstream.rev").contains("abc123"));
-    let unset = registry_row("upstream.seen_rev").unset.expect("엔진 문장");
-    assert!(text_of(&root, "conf-upstream.seen_rev").contains(&unset));
-    assert!(!text_of(&root, "conf-upstream.seen_rev").contains("기본 동작"));
 }
 
 // ── 접기와 원본 위치 (SettingsTab 40·41·44) ──────────────────────────────────

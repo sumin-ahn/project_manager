@@ -419,7 +419,7 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
         "window" => window(args),
         "section" => section(text(args, 0)),
         "infer" => session(infer_next_session_num(text(args, 0)).unwrap()),
-        "task_infer" => session(infer_next_task_session_num(opt_text(args, 0), opt_text(args, 1), text(args, 2), flag(args, 3)).unwrap()),
+        "task_infer" => session(infer_next_task_session_num(opt_text(args, 0), opt_text(args, 1), text(args, 2), None).unwrap()),
         "dash_parse" => {
             JValue::Arr(parse_dashboard_sections(text(args, 0)).into_iter().map(|(key, body)| strings(&[key, body])).collect())
         }

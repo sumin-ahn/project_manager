@@ -14,7 +14,7 @@ fn fixture() -> StatusDocument {
 }
 
 fn conf() -> Value {
-    json!({"ctx_budget": {"claude": {"status": "error", "reason": "기록 없음"}}, "missing_required": [], "legacy": [],
+    json!({"ctx_budget": {"claude": {"status": "error", "reason": "기록 없음"}}, "missing_required": [],
            "unknown": [], "nonstandard": [], "missing_for_latest": []})
 }
 

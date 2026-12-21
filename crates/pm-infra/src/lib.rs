@@ -22,6 +22,7 @@ pub mod bootstrap;
 pub mod bootstrap_collect;
 pub mod bootstrap_slots;
 pub mod bridge;
+pub mod bridge_records;
 pub mod branch_checkout;
 pub mod branch_name;
 pub mod branch_store;

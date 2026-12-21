@@ -353,7 +353,7 @@ mod tests {
     fn write_tasks_preserves_sibling_leases_collection() {
         let (_d, home) = home();
         seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
-        let task = Task { name: "job1".into(), prefix: None, session: String::new(), started: "t".into(), extra: Vec::new() };
+        let task = Task { name: "job1".into(), prefix: None, session: String::new(), started: "t".into(), closed_session: None, extra: Vec::new() };
         with_lease_lock(&home, || Ok(write_tasks(&home, &[task])?)).unwrap();
         assert_eq!(
             dumps(&json(&written(&home)), JsonLayout::OneLine),
@@ -440,7 +440,7 @@ mod tests {
         write_leases(&home, &[]).unwrap();
         assert_eq!(dumps(&json(&written(&home)), JsonLayout::OneLine), r#"{"tasks": [], "z": 1, "leases": []}"#);
         seed(&home, r#"{"z": 1, "leases": [], "a": 2}"#);
-        let task = Task { name: "가".into(), prefix: Some("P".into()), session: "s".into(), started: "t".into(), extra: Vec::new() };
+        let task = Task { name: "가".into(), prefix: Some("P".into()), session: "s".into(), started: "t".into(), closed_session: None, extra: Vec::new() };
         write_tasks(&home, &[task]).unwrap();
         write_leases(&home, &[]).unwrap();
         assert_eq!(

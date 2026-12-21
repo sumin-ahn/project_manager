@@ -3,12 +3,14 @@
 //! 자료 한 줄은 `함수 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 파일을 읽는 함수의 첫 인자는 파일 바이트 hex(null 은 파일
 //! 없음)이고 Rust 도 같은 바이트를 시험 폴더에 써서 실제 읽기 함수로 읽는다. 결과가 `{"raise": 이름, "text": 글}` 이면 Python 이
 //! 예외로 끝난 자리라 Rust 는 같은 이름·같은 글의 오류여야 한다(파일 경로는 `{path}` 로 바꿔 비교한다).
+//!
+//! v1.10 구표기 키 판정(`is_legacy_key`·`legacy_replacement`, 키 표)은 다리(`bridge_rules`)로 옮겨 그쪽을 부른다. 구표기 키 거절과 그 글
+//! (`legacy_keys`·`blocking_legacy`·`migration_lines`·`legacy_error_message`·`adopter_pointer_lines`, `local_config` 의 거절 행)은 R9-03
+//! 이 지웠고 자료 행도 함께 지웠다(PM-3).
 
 use pm_core::areas_rules::{areas_row_dict, registered_repos, row_for_prefix, split_areas_row, AREAS_COLUMNS};
-use pm_core::conf_schema::{
-    adopter_pointer_lines, blocking_legacy, is_legacy_key, legacy_error_message, legacy_keys, legacy_replacement,
-    migration_lines, parse, ADOPTER_OWNED_POINTERS, LEGACY_KEY_MAP, LEGACY_SUFFIX_PREFIX, NON_BLOCKING_LEGACY_KEYS,
-};
+use pm_core::bridge_rules::{is_legacy_key, legacy_replacement, LEGACY_KEY_MAP, LEGACY_SUFFIX_PREFIX};
+use pm_core::conf_schema::parse;
 use pm_infra::fs::{io_type_name_for, ErrorNumbering};
 use pm_infra::paths::{display, home_at};
 use pm_infra::stores::{areas_rows, load_strict, local_config};
@@ -71,10 +73,6 @@ fn pairs(items: &[(String, String)]) -> J {
     J::List(items.iter().map(|(k, v)| J::List(vec![s(k), s(v)])).collect())
 }
 
-fn legacy_pairs(items: &[(String, Option<String>)]) -> J {
-    J::List(items.iter().map(|(k, v)| J::List(vec![s(k), opt(v.as_deref())])).collect())
-}
-
 fn raised(name: &str, text: String) -> J {
     J::Obj(vec![("raise", s(name)), ("text", s(text))])
 }
@@ -88,23 +86,6 @@ fn arg_list(arg: &JValue) -> &[JValue] {
         JValue::Arr(items) => items,
         other => panic!("목록 인자가 아니다: {other:?}"),
     }
-}
-
-fn arg_pairs(arg: &JValue) -> Vec<(String, String)> {
-    arg_list(arg).iter().map(|p| (arg_str(&arg_list(p)[0]).to_string(), arg_str(&arg_list(p)[1]).to_string())).collect()
-}
-
-fn arg_legacy(arg: &JValue) -> Vec<(String, Option<String>)> {
-    arg_list(arg)
-        .iter()
-        .map(|p| {
-            let new = match &arg_list(p)[1] {
-                JValue::Null => None,
-                other => Some(arg_str(other).to_string()),
-            };
-            (arg_str(&arg_list(p)[0]).to_string(), new)
-        })
-        .collect()
 }
 
 /// OS 오류 자료의 OS 몫. `windows` 는 Win32 번호를 어느 OS 에서나 번호로 맞대고, `linux` 는 실제 OS 오류 값
@@ -185,7 +166,6 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
         "load_strict" => match load_strict(&target) {
             Ok(read) => J::List(vec![
                 J::List(vec![s("values"), pairs(&read.values)]),
-                J::List(vec![s("legacy"), legacy_pairs(&read.legacy)]),
                 J::List(vec![s("path"), J::Bool(read.path.as_deref() == Some(shown.as_str()))]),
             ]),
             Err(error) => raised(error.type_name(), error.to_string().replace(&shown, PATH_MARK)),
@@ -210,19 +190,8 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
 fn pure_rule(name: &str, a: &[JValue]) -> Option<J> {
     Some(match name {
         "parse" => pairs(&parse(arg_str(&a[0]))),
-        "legacy_keys" => legacy_pairs(&legacy_keys(&arg_pairs(&a[0]))),
-        "blocking_legacy" => legacy_pairs(&blocking_legacy(&arg_legacy(&a[0]))),
-        "migration_lines" => strs(migration_lines(&arg_legacy(&a[0]))),
-        "legacy_error_message" => {
-            let place = match &a[1] {
-                JValue::Null => None,
-                other => Some(arg_str(other)),
-            };
-            s(legacy_error_message(&arg_legacy(&a[0]), place))
-        }
         "is_legacy_key" => J::Bool(is_legacy_key(arg_str(&a[0]))),
         "legacy_replacement" => opt(legacy_replacement(arg_str(&a[0])).as_deref()),
-        "adopter_pointer_lines" => strs(adopter_pointer_lines()),
         "split_areas_row" => match split_areas_row(arg_str(&a[0])) {
             Some(cells) => strs(cells),
             None => J::Null,
@@ -245,15 +214,22 @@ fn pure_rule(name: &str, a: &[JValue]) -> Option<J> {
 }
 
 fn const_row() -> J {
-    let mut non_blocking: Vec<&str> = NON_BLOCKING_LEGACY_KEYS.to_vec();
-    non_blocking.sort();
     J::List(vec![
         J::List(LEGACY_KEY_MAP.iter().map(|(k, v)| J::List(vec![s(*k), opt(*v)])).collect()),
-        strs(non_blocking),
         s(LEGACY_SUFFIX_PREFIX),
-        J::List(ADOPTER_OWNED_POINTERS.iter().map(|(p, w)| J::List(vec![s(*p), s(*w)])).collect()),
         strs(AREAS_COLUMNS),
     ])
+}
+
+/// v1.10 구표기 키가 든 local.conf 는 거절 없이 읽는다(모르는 키, 다른 동작 D3).
+#[test]
+fn legacy_keys_are_read_without_refusal() {
+    let root = fresh_root();
+    let home = home_at(&root, None, None).unwrap();
+    std::fs::write(root.join(".project_manager/local.conf"), "user=me\ndelegate_enabled=1\nidentity.user=a\n").unwrap();
+    let values = local_config(&home).unwrap();
+    assert_eq!(values.len(), 3);
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 fn rows() -> Vec<(usize, &'static str, Vec<JValue>, String)> {

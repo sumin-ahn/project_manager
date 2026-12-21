@@ -14,7 +14,7 @@ fn values(pairs: &[(&str, &str)]) -> ConfValues {
     ConfValues::new(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect())
 }
 
-/// `SettingsTab.test.tsx` 의 VALUES — 필수 누락 1(runtime 절 밖)·폐지 1·모르는 1·원본 위치·값이 있는 위임 도구.
+/// `SettingsTab.test.tsx` 의 VALUES — 필수 누락 1(runtime 절 밖)·모르는 2(v1.10 구표기 키 포함)·원본 위치·값이 있는 위임 도구.
 fn demo_values() -> ConfValues {
     values(&[("qa.live.cmd", "python3"), ("ctx.checkpoint_at_pct", "75"), ("delegate_enabled", "true"), ("nope.nope", "1"),
              ("upstream.path", "/projects/framework"), ("delegate.developer.harness", "claude")])
@@ -24,8 +24,7 @@ fn conf(missing_for_latest: serde_json::Value) -> ConfSection {
     serde_json::from_value(json!({
         "ctx_budget": {"claude": {"status": "error", "reason": "기록 없음"}},
         "missing_required": ["qa.live.cmd"],
-        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
-        "unknown": ["nope.nope"],
+        "unknown": ["delegate_enabled", "nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
         "missing_for_latest": missing_for_latest,
     })).expect("판정 절")
@@ -91,15 +90,15 @@ fn items_group_unit_rows_in_engine_order() {
 
 // ── 배너·배지·접기·안 정함 글 ──
 
-/// 배너는 넷을 세고 `갱신하면 필요` 는 모름(null)과 수를 가른다.
+/// 배너는 셋을 세고 `갱신하면 필요` 는 모름(null)과 수를 가른다(폐지 칸 없음, 다른 동작 D4).
 #[test]
-fn banner_counts_four_lists_and_tells_unknown_from_none() {
-    assert_eq!(banner_text(&conf(json!(null))), "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 모름");
-    assert_eq!(banner_text(&conf(json!([]))), "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 0");
-    assert_eq!(banner_text(&conf(json!(["qa.platforms"]))), "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
+fn banner_counts_three_lists_and_tells_unknown_from_none() {
+    assert_eq!(banner_text(&conf(json!(null))), "필수 누락 1 · 표준과 다른 값 1 · 갱신하면 필요 모름");
+    assert_eq!(banner_text(&conf(json!([]))), "필수 누락 1 · 표준과 다른 값 1 · 갱신하면 필요 0");
+    assert_eq!(banner_text(&conf(json!(["qa.platforms"]))), "필수 누락 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
 }
 
-/// 배지는 규칙표가 세는 목록(필수 누락·폐지·모르는 항목·갱신하면 필요)만이다. 표준과 다른 값은 배지가 아니고, 모름인 목록은 건너뛴다.
+/// 배지는 규칙표가 세는 목록(필수 누락·모르는 항목·갱신하면 필요)만이다. 표준과 다른 값은 배지가 아니고, 모름인 목록은 건너뛴다.
 #[test]
 fn marked_keys_read_listed_lists_only() {
     let expected: BTreeSet<String> = ["qa.live.cmd", "delegate_enabled", "nope.nope"].map(String::from).into();
@@ -298,14 +297,12 @@ fn new_platform_key_trims_the_javascript_set() {
 
 // ── 질문형 ──
 
-/// 질문형은 편집형과 같은 목록에서 엔진이 적는 키만 뺀다(원본 위치는 애초에 행이 없다).
+/// 질문형은 편집형과 같은 목록이다(원본 위치는 애초에 행이 없고, 엔진이 적는 키 `upstream.rev`·`upstream.seen_rev` 는 키 표에서 지웠다).
 #[test]
-fn question_rows_skip_engine_written_keys() {
+fn question_rows_match_the_edit_rows() {
     let asked = question_rows(&build_sections(&keys(), &[]));
-    let readonly: Vec<String> = rows().into_iter().filter(|row| row.readonly).map(|row| row.key).collect();
-    assert_eq!(readonly, ["upstream.rev", "upstream.seen_rev"]);
-    assert!(asked.iter().all(|row| !row.readonly && row.key != UPSTREAM_PATH_KEY));
-    assert_eq!(asked.len(), rows().len() - readonly.len());
+    assert!(asked.iter().all(|row| row.key != UPSTREAM_PATH_KEY && !row.key.starts_with("upstream.")));
+    assert_eq!(asked, rows());
     assert_eq!(asked[0].key, "project.name");
 }
 
@@ -452,9 +449,9 @@ fn settings_documents_read_measured_shapes() {
             "codex": {"status": "ok", "E": 200000, "P": 180000, "checkpoint": 140000, "precompact": 160000, "checkpoint_at_pct": 70,
                       "precompact_at_pct": 80, "models": ["fixture-model"], "applied_at": "2026-12-09T16:29:30+00:00", "warning": null,
                       "C": 200000, "basis_text": "Codex 모델 목록 · 창 200,000 × 100%", "settings_mismatch": []}},
-        "missing_required": [], "legacy": [{"key": "additional_reviewer.enabled", "replacement": null}],
-        "unknown": ["nope.nope"], "nonstandard": [], "missing_for_latest": null})).expect("판정 절");
-    assert_eq!((section.legacy[0].replacement.clone(), section.missing_for_latest.clone()), (None, None));
+        "missing_required": [], "unknown": ["additional_reviewer.enabled", "nope.nope"], "nonstandard": [],
+        "missing_for_latest": null})).expect("판정 절");
+    assert_eq!((section.unknown.len(), section.missing_for_latest.clone()), (2, None));
     assert!(matches!(&section.ctx_budget["codex"], CtxBudget::Ok { e: 200000, .. }));
     let file: ConfValuesDocument = serde_json::from_value(json!({"values": {"project.date": "", "qa.live.cmd": "python3"}})).expect("값");
     assert_eq!(file.values.keys().collect::<Vec<_>>(), ["project.date", "qa.live.cmd"]);
@@ -487,10 +484,10 @@ fn settings_documents_fail_when_an_always_sent_key_is_missing() {
     let choices = format!("/keys/{reasoning}/choices");
     let mut cases: Vec<(&str, &str)> = ["groups", "group_labels", "units", "unit_fields", "keys"].iter().map(|key| ("", *key)).collect();
     for key in ["key", "group", "label", "description", "unit_labels", "default", "unset", "required", "kind", "choices", "recommended",
-                "members", "unit", "governed_by", "readonly"] {
+                "members", "unit", "governed_by"] {
         cases.push((row.as_str(), key));
     }
-    for key in ["key", "default", "unset", "choices", "recommended", "unit", "governed_by", "readonly"] {
+    for key in ["key", "default", "unset", "choices", "recommended", "unit", "governed_by"] {
         cases.push((member.as_str(), key));
     }
     for key in ["depends_on", "values", "fetch", "free_text"] {
@@ -515,15 +512,15 @@ fn settings_documents_fail_when_an_always_sent_key_is_missing() {
         "ctx_budget": {"claude": {"status": "ok", "models": ["m"], "C": 1, "E": 1, "P": 1, "applied_at": "t", "basis_text": "b",
                                   "settings_mismatch": [{"path": "p", "file": null, "record": 1}]},
                        "codex": {"status": "error", "reason": "r"}},
-        "missing_required": [], "legacy": [{"key": "k", "replacement": null}], "unknown": [], "nonstandard": [{"key": "n"}],
+        "missing_required": [], "unknown": [], "nonstandard": [{"key": "n"}],
         "missing_for_latest": null});
     serde_json::from_value::<ConfSection>(section.clone()).expect("판정 절");
-    let mut section_cases: Vec<(&str, &str)> = ["ctx_budget", "missing_required", "legacy", "unknown", "nonstandard",
+    let mut section_cases: Vec<(&str, &str)> = ["ctx_budget", "missing_required", "unknown", "nonstandard",
                                                 "missing_for_latest"].iter().map(|key| ("", *key)).collect();
     for key in ["models", "C", "E", "P", "applied_at", "basis_text", "settings_mismatch"] {
         section_cases.push(("/ctx_budget/claude", key));
     }
-    section_cases.extend([("/ctx_budget/codex", "reason"), ("/legacy/0", "key"), ("/legacy/0", "replacement"),
+    section_cases.extend([("/ctx_budget/codex", "reason"),
                           ("/nonstandard/0", "key"), ("/ctx_budget/claude/settings_mismatch/0", "path"),
                           ("/ctx_budget/claude/settings_mismatch/0", "file"), ("/ctx_budget/claude/settings_mismatch/0", "record")]);
     for (pointer, key) in section_cases {

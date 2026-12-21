@@ -181,11 +181,21 @@
 - 설치 묶음의 규칙(T-1152, `import_outputs`·`import_state`, R6-05 설계 표 10.2): 출하 원본 줄·board 분리 복사 줄·
   local.conf 백업 줄을 새로 두고 엔진 사본 자리·진입 스크립트 자리·판 기록·출하 파일 기록·갱신 잠금·임시 자리·그리기 오류 글의 카드
   원본 표기에 설치 갈래를 더한다. 조건은 두 함수 설명에 있다.
+- 옮기지 않는 키의 R9-03 넓힘(T-1177, R9-05 가 지운다): Rust 판은 v1.10 구표기 키를 따로 읽지 않고 모르는 키로 보며, `upstream.rev`·
+  `upstream.seen_rev` 키 표 행과 키 속성 `readonly` 를 지웠다. 대상 키는 `runtime.py`, `upstream.rev`, `upstream.seen_rev` 와 Python
+  `conf_schema.is_legacy_key` 가 참인 키다(`_is_unported_key`). lint·init 의 Rust 모르는 키 줄 목록과 현황 JSON 의 Rust
+  `conf.unknown` 에서 대상 키를 빼고, Python lint 의 구표기 안내 줄(`[local-conf] <경로>: · `키` → …`)을 지우고 머리 줄 총수를 지운 줄
+  수만큼 줄인다(`refresh` 건수 줄도 같은 상태의 Python `lint` 로 같은 수를 뺀다). 현황 JSON 은 Python `conf.legacy` 칸을 지운다. 키 표
+  JSON 은 Python 행의 대상 키 행과 `readonly` 칸을 지우고 두 쪽 `upstream.path` 행의 `description`·`unset` 을 뺀다. 키 표 글은 Python
+  대상 키 행을 지우고 두 쪽 `[upstream]` 절의 머리 줄과 `upstream.path` 행을 뺀다(열 너비와 설명 글이 바뀌었다).
+- 닫은 차수 칸(T-1177 K4, R9-05 가 지운다): Rust 판은 핸드오프 종료 기록이 task 행에 `closed_session` 을 적는다. 끝 상태의
+  `worktree-leases.json` 에서 Rust task 행의 그 칸을 지운 글이 Python 글과 같을 때만 맞춘다(`closed_session_state`).
 """
 import datetime
 import json
 import os
 import re
+from pathlib import Path
 
 RULE_LINE_ENDING = "줄 끝"
 RULE_CTYPES_ERROR_DOT = "Windows ctypes 오류 글의 마침표"
@@ -256,7 +266,8 @@ RULE_HOOK_JUDGMENT_DIFFERS = "두 판 훅 판정 다름"
 # 다리 클론 단계(R9-02, v2.1.0 까지): 쓰는 Rust `pm update` 는 local.conf 의 v1 전용 키(`runtime.py`·`upstream.*`)를 백업 뒤 지운다. Python
 # 판은 그 줄을 두고 쓴다(`update_outputs`·`update_tree`).
 RULE_BRIDGE_CLONE = "다리 클론 단계"
-RULE_NAMES = (RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
+RULE_CLOSED_SESSION = "닫은 차수 칸"
+RULE_NAMES = (RULE_CLOSED_SESSION, RULE_LINE_ENDING, RULE_CTYPES_ERROR_DOT, RULE_WINDOWS_LEFT_DESCENDANT, RULE_WINDOWS_PATH_ORDER,
               RULE_WINDOWS_BYPASS_LOG_SEPARATOR, RULE_WINDOWS_OPEN_ERRNO,
               RULE_YAML_ERROR_TEXT, RULE_ENGINE_ERROR_LINE, RULE_PARSE_ERROR_TEXT, RULE_NO_ID,
               RULE_NON_MAPPING, RULE_PREFIX_DELETE_COMMIT, RULE_IDEA_TITLE, RULE_UNPORTED_KEY,
@@ -350,6 +361,37 @@ _INFERENCE_WARNINGS = ("형식이 올바르지 않아", "유효한 하네스가 
 _CTX_STATUS_NOTATIONS = (("`pm_config.py add-harness ", "`pm config add-harness "), ("`pm_config.py apply`", "`pm config apply`"))
 _UNPORTED_KEY_NAME = "runtime.py"
 _UNPORTED_CONF_LINE = "runtime.py="
+# R9-03 이 Rust 키 표에서 지운 키(옮기지 않는 키에 더함).
+_UNPORTED_KEY_NAMES = (_UNPORTED_KEY_NAME, "upstream.rev", "upstream.seen_rev")
+_UPSTREAM_PATH_KEY = "upstream.path"
+_UPSTREAM_GROUP_HEAD = "[upstream]"
+_READONLY_FIELD = "readonly"
+_PYTHON_CONF_SCHEMA = Path(__file__).resolve().parents[2] / ".project_manager" / "tools" / "pm_engine" / "domain" / "conf_schema.py"
+# Python lint 의 구표기 안내 줄(`[local-conf] <경로>: · `키` → …`).
+_LEGACY_GUIDANCE_RE = re.compile(r"^ *(?:✗ )?\[local-conf\] [^\n]*?: · `([^`\n]+)` → [^\n]*\n", re.M)
+_python_conf_schema_module = None
+
+
+def _python_conf_schema():
+    """Python 판 `conf_schema` 모듈(구표기 판정). 한 번만 읽는다."""
+    global _python_conf_schema_module
+    if _python_conf_schema_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("twoway_python_conf_schema", _PYTHON_CONF_SCHEMA)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _python_conf_schema_module = module
+    return _python_conf_schema_module
+
+
+def _is_unported_key(key: str) -> bool:
+    """옮기지 않는 키 — R9-03 이 Rust 키 표에서 지운 키와 Python 구표기 키."""
+    return key in _UNPORTED_KEY_NAMES or _python_conf_schema().is_legacy_key(key)
+
+
+def _is_unported_listed(listed: str) -> bool:
+    """모르는 키 줄 목록의 한 칸(`` `키` ``)이 옮기지 않는 키인가."""
+    return listed.startswith("`") and listed.endswith("`") and _is_unported_key(listed[1:-1])
 _CLOSED_STDOUT_MARKS = ("git worktree add failed for '", "(rc=141")
 
 
@@ -469,6 +511,9 @@ def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_st
             if isinstance(missing, list) and _UNPORTED_KEY_NAME in missing:
                 conf["missing_required"] = [key for key in missing if key != _UNPORTED_KEY_NAME]
                 applied.add(RULE_UNPORTED_KEY)
+            if "legacy" in conf:
+                del conf["legacy"]
+                applied.add(RULE_UNPORTED_KEY)
         if applied:
             python_stdout = _dumped(python_document)
         lines = python_stderr.decode("utf-8", "replace").splitlines(keepends=True)
@@ -480,27 +525,76 @@ def strip_later_stage_status(python_stdout: bytes, python_stderr: bytes, rust_st
     rust_document = _machine_document(rust_stdout)
     if isinstance(rust_document, dict) and "schema" in rust_document and isinstance(rust_document.get("conf"), dict):
         unknown = rust_document["conf"].get("unknown")
-        if isinstance(unknown, list) and _UNPORTED_KEY_NAME in unknown:
-            rust_document["conf"]["unknown"] = [key for key in unknown if key != _UNPORTED_KEY_NAME]
+        if isinstance(unknown, list) and any(isinstance(key, str) and _is_unported_key(key) for key in unknown):
+            rust_document["conf"]["unknown"] = [key for key in unknown if not (isinstance(key, str) and _is_unported_key(key))]
             applied.add(RULE_UNPORTED_KEY)
             rust_stdout = _dumped(rust_document)
     return python_stdout, python_stderr, rust_stdout, [name for name in RULE_NAMES if name in applied]
 
 
-def strip_unported_key_rows(python_stdout: bytes) -> tuple[bytes, bool]:
-    """옮기지 않는 키(키 표) — Python 표의 `runtime.py` 행 또는 기계 JSON `keys[]` 의 `runtime.py` 행을 지운다."""
+def _key_document_rows(document, python: bool) -> bool:
+    """키 표 JSON 한 쪽 — Python 쪽이면 대상 키 행과 `readonly` 칸을 지우고, 두 쪽 모두 `upstream.path` 행의 설명·안 정함 글을 뺀다."""
+    changed = False
+    rows = document["keys"]
+    if python:
+        kept = [row for row in rows if not (isinstance(row, dict) and row.get("key") in _UNPORTED_KEY_NAMES)]
+        changed = len(kept) != len(rows)
+        rows = document["keys"] = kept
+        for row in rows:
+            for item in [row, *(row.get("members") or [] if isinstance(row, dict) else [])]:
+                if isinstance(item, dict) and _READONLY_FIELD in item:
+                    del item[_READONLY_FIELD]
+                    changed = True
+    for row in rows:
+        if isinstance(row, dict) and row.get("key") == _UPSTREAM_PATH_KEY:
+            for field in ("description", "unset"):
+                if field in row:
+                    del row[field]
+                    changed = True
+    return changed
+
+
+def _key_text_rows(text: str, python: bool) -> str:
+    """키 표 글 한 쪽 — Python 쪽이면 대상 키 행을 지우고, 두 쪽 모두 `[upstream]` 절의 머리 줄과 `upstream.path` 행을 뺀다."""
+    lines = text.splitlines(keepends=True)
+    if python:
+        lines = [line for line in lines if not any(line.startswith(name + " ") for name in _UNPORTED_KEY_NAMES)]
+    kept, in_upstream, head_seen = [], False, False
+    for line in lines:
+        if line.rstrip("\r\n") == _UPSTREAM_GROUP_HEAD:
+            in_upstream, head_seen = True, False
+            kept.append(line)
+            continue
+        if in_upstream and line.startswith("["):
+            in_upstream = False
+        if in_upstream and not head_seen and line.strip():
+            head_seen = True
+            continue
+        if in_upstream and line.startswith(_UPSTREAM_PATH_KEY + " "):
+            continue
+        kept.append(line)
+    return "".join(kept)
+
+
+def strip_unported_key_rows(python_stdout: bytes, rust_stdout: bytes) -> tuple[bytes, bytes, bool]:
+    """옮기지 않는 키(키 표) — (Python 표준 출력, Rust 표준 출력, 고쳤는가). Python 표·기계 JSON `keys[]` 의 대상 키 행(`runtime.py`,
+    `upstream.rev`, `upstream.seen_rev`)과 Python 행의 `readonly` 칸을 지우고, 두 쪽 `upstream.path` 행의 설명·안 정함 글(JSON)이나
+    `[upstream]` 절의 머리 줄·`upstream.path` 행(글)을 뺀다. Rust 쪽이 Python 판이면 `rust_stdout` 에 빈 값을 주고 따로 부른다."""
     document = _machine_document(python_stdout)
     if isinstance(document, dict) and isinstance(document.get("keys"), list):
-        kept = [row for row in document["keys"] if not (isinstance(row, dict) and row.get("key") == _UNPORTED_KEY_NAME)]
-        if len(kept) == len(document["keys"]):
-            return python_stdout, False
-        document["keys"] = kept
-        return _dumped(document), True
-    lines = python_stdout.decode("utf-8", "replace").splitlines(keepends=True)
-    kept = [line for line in lines if not line.startswith(_UNPORTED_KEY_NAME + " ")]
-    if len(kept) == len(lines):
-        return python_stdout, False
-    return "".join(kept).encode("utf-8"), True
+        changed = _key_document_rows(document, True)
+        rust_document = _machine_document(rust_stdout)
+        if isinstance(rust_document, dict) and isinstance(rust_document.get("keys"), list):
+            if _key_document_rows(rust_document, False):
+                rust_stdout = _dumped(rust_document)
+        return (_dumped(document), rust_stdout, True) if changed else (python_stdout, rust_stdout, False)
+    python_text = python_stdout.decode("utf-8", "replace")
+    stripped = _key_text_rows(python_text, True)
+    if stripped == python_text:
+        return python_stdout, rust_stdout, False
+    rust_text = rust_stdout.decode("utf-8", "replace")
+    rust_stripped = _key_text_rows(rust_text, False)
+    return stripped.encode("utf-8"), rust_stripped.encode("utf-8") if rust_stripped != rust_text else rust_stdout, True
 
 
 def unported_state(python_state: dict, rust_state: dict) -> tuple[dict, list[str]]:
@@ -620,9 +714,9 @@ def _without_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
     def strip_key(match: re.Match) -> str:
         nonlocal removed_lines
         keys = match.group(2).split(", ")
-        if _UNPORTED_KEY not in keys:
+        if not any(_is_unported_listed(key) for key in keys):
             return match.group(0)
-        kept = [key for key in keys if key != _UNPORTED_KEY]
+        kept = [key for key in keys if not _is_unported_listed(key)]
         if not kept:
             removed_lines += 1
             return ""
@@ -648,9 +742,9 @@ def _without_init_unported_key(rust_stdout: bytes, applied: set[str]) -> bytes:
 
     def strip_key(match: re.Match) -> str:
         keys = match.group(2).split(", ")
-        if _UNPORTED_KEY not in keys:
+        if not any(_is_unported_listed(key) for key in keys):
             return match.group(0)
-        kept = [key for key in keys if key != _UNPORTED_KEY]
+        kept = [key for key in keys if not _is_unported_listed(key)]
         return f"{match.group(1)}{', '.join(kept)}{match.group(3)}\n" if kept else ""
 
     stripped = _INIT_UNKNOWN_KEY_RE.sub(strip_key, text)
@@ -664,9 +758,29 @@ def refresh_count_adjust(rust_lint_stdout: bytes) -> int:
     """옮기지 않는 키의 `refresh` 갈래 — 같은 상태의 Rust `lint` 표준 출력에서 모르는 키 줄의 목록이 `runtime.py` 하나뿐이면 Rust
     건수에서 뺄 수 1(그 finding 은 Python 에 없다). 다른 키가 함께 있으면 finding 수가 같아 0."""
     for found in _UNKNOWN_KEY_LINE_RE.finditer(rust_lint_stdout.decode("utf-8", "replace")):
-        if found.group(2).split(", ") == [_UNPORTED_KEY]:
+        if all(_is_unported_listed(key) for key in found.group(2).split(", ")):
             return 1
     return 0
+
+
+def _without_legacy_guidance(python_stdout: bytes, applied: set[str]) -> bytes:
+    """옮기지 않는 키의 Python lint 갈래(R9-03) — 구표기 안내 줄을 지우고 머리 줄 총수를 지운 줄 수만큼 줄인다(0 이면 0건 줄)."""
+    text = python_stdout.decode("utf-8", "replace")
+    stripped, removed = _LEGACY_GUIDANCE_RE.subn("", text)
+    if not removed:
+        return python_stdout
+    head = _LINT_HEAD_RE.search(stripped)
+    total = int(head.group(1)) - removed if head else -1
+    if head is None or total < 0:
+        return python_stdout
+    applied.add(RULE_UNPORTED_KEY)
+    line = _NO_LINT_ISSUES if total == 0 else f"⚠️  {total} lint issue(s){head.group(2)}"
+    return (stripped[:head.start()] + line + stripped[head.end():]).encode("utf-8")
+
+
+def legacy_guidance_count(python_lint_stdout: bytes) -> int:
+    """옮기지 않는 키의 Python `refresh` 갈래 — 같은 상태의 Python `lint` 표준 출력의 구표기 안내 줄 수(Python 건수에서 뺄 수)."""
+    return len(_LEGACY_GUIDANCE_RE.findall(python_lint_stdout.decode("utf-8", "replace")))
 
 
 # 규칙 '판정 실패 사유'(R7-07): 훅이 판정을 얻지 못했을 때의 글에서 괄호 안 사유만 같은 자리 표시로 바꾼다. 가드 이름과 주체(기능 id)는 남긴다.
@@ -728,6 +842,7 @@ def explain_exit(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes,
     출력을 `explain` 으로 본다. Rust 1 은 그 finding 하나 때문이다."""
     if (python_returncode, rust_returncode) == (0, 1):
         applied: set[str] = set()
+        python_stdout = _without_legacy_guidance(python_stdout, applied)
         stripped = _without_unported_key(rust_stdout, applied)
         if not applied or _NO_LINT_ISSUES not in stripped.decode("utf-8", "replace").splitlines():
             return None
@@ -800,7 +915,7 @@ def explain(python_stdout: bytes, python_stderr: bytes, rust_stdout: bytes, rust
             return no_id
     applied: set[str] = set()
     rust_stdout = _without_init_unported_key(_without_unported_key(rust_stdout, applied), applied)
-    python_out = _line_ending(python_stdout, applied)
+    python_out = _line_ending(_without_legacy_guidance(python_stdout, applied), applied)
     if python_out != rust_stdout:
         # 표준 출력에 실린 Windows 오류 글(훅 응답 JSON 안의 글)도 마침표 규칙과 열기 오류 글 규칙을 본다.
         out_text, rust_out_text = python_out.decode("utf-8", "replace"), rust_stdout.decode("utf-8", "replace")
@@ -1006,7 +1121,7 @@ def _bootstrap_json(python_text: str, rust_text: str, applied: set[str], known: 
 
 
 _LINT_WARNINGS_RE = re.compile(r"(- lint: |\. lint |\"lint\": \"|board: [^\n]*?\. lint )(\d+) warnings")
-_UNPORTED_KEY_ISSUE_RE = re.compile(r"^ *(?:✗ )?\[local-conf-unknown-key\] [^\n]*`runtime\.py`[^\n]*\n", re.M)
+_UNPORTED_KEY_ISSUE_RE = re.compile(r"^ *(?:✗ )?\[local-conf-unknown-key\] [^\n]*`(?:runtime\.py|upstream\.rev|upstream\.seen_rev)`[^\n]*\n", re.M)
 _BLOCKING_TOTAL_RE = re.compile(r"(총계 )(\d+)(건)")
 _BLOCKING_SHOWN_RE = re.compile(r"(대표 항목 )(\d+)(건)")
 _BLOCKING_OMITTED_RE = re.compile(r"(  … 나머지 )(\d+)(건 생략\n)")
@@ -1522,6 +1637,28 @@ def _recorded_at_close(python_value: str, rust_value: str) -> bool:
     if python_at.utcoffset() is None or python_at.utcoffset() != rust_at.utcoffset():
         return False
     return abs((rust_at - python_at).total_seconds()) <= _RECORDED_AT_MAX_GAP_SECONDS
+
+
+def closed_session_state(python_state: dict, rust_state: dict) -> tuple[dict, list[str]]:
+    """닫은 차수 칸(K4) — Rust 끝 상태 `leases` 글에서 task 행의 `closed_session` 칸을 지운 글이 Python 글과 같으면 그 사본과 규칙,
+    아니면 그대로와 빈 목록. 글은 Python 판 쓰기 꼴(들여쓰기 2, 끝 줄바꿈)로 다시 쓴다."""
+    python_leases, rust_leases = python_state.get("leases"), rust_state.get("leases")
+    if not (isinstance(python_leases, str) and isinstance(rust_leases, str)) or python_leases == rust_leases:
+        return rust_state, []
+    try:
+        document = json.loads(rust_leases)
+    except json.JSONDecodeError:
+        return rust_state, []
+    tasks = document.get("tasks") if isinstance(document, dict) else None
+    if not isinstance(tasks, list) or not any(isinstance(task, dict) and "closed_session" in task for task in tasks):
+        return rust_state, []
+    for task in tasks:
+        if isinstance(task, dict):
+            task.pop("closed_session", None)
+    rewritten = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    if rewritten != python_leases:
+        return rust_state, []
+    return dict(rust_state, leases=rewritten), [RULE_CLOSED_SESSION]
 
 
 def handoff_python_state(python_state: dict, rust_state: dict, python_stdout: bytes, rust_stdout: bytes,
@@ -2265,6 +2402,9 @@ def self_check() -> int:
     lint_rs_two = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [thin] T-1: x\n"
                    + unknown.format("`runtime.py`, `zz`")).encode()
     noid_lint_rs = (b"  [open   ] T-1\n\xe2\x9a\xa0\xef\xb8\x8f  3 lint issue(s):\n", "앞\n뒤\n".encode())
+    legacy_lint_py = ("대상 저장소: h (PM 홈)\n⚠️  2 lint issue(s):\n  [local-conf] .project_manager/local.conf: · `session` → 제거(대체 키 없음)\n"
+                      + unknown.format("`zz`")).encode()
+    legacy_lint_rs = ("대상 저장소: h (PM 홈)\n⚠️  1 lint issue(s):\n" + unknown.format("`runtime.py`, `session`, `zz`")).encode()
     entry_seed = '{"R-1": "garbage"}'
     entry_py = (0, b"summary", "[additional-reviewer] config provenance: x\nmore\n".encode(), 1, '{"R-1": {"count": 1}}')
     entry_rs = (1, b"", "[additional-reviewer] config provenance: x\n[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: /h/rec.json R-1 — 리뷰 집계 티켓 항목 형식 오류(str)\n".encode(), 0, entry_seed)
@@ -2399,6 +2539,26 @@ def self_check() -> int:
     warning = "경고: 설치 기록 형식이 올바르지 않아 x\n뒤\n".encode()
     unregistered = "경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: zzz (x).\n".encode()
     keys_py = _dumped({"schema": 6, "keys": [{"key": "a"}, {"key": "runtime.py"}]})
+    rev_keys_py = _dumped({"schema": 6, "keys": [
+        {"key": "upstream.path", "group": "u", "description": "옛 설명", "unset": "옛 글", "readonly": False},
+        {"key": "upstream.rev", "group": "u", "readonly": True},
+        {"key": "h", "group": "u", "readonly": False, "members": [{"key": "h.x", "readonly": False}]}]})
+    rev_keys_rs = _dumped({"schema": 6, "keys": [
+        {"key": "upstream.path", "group": "u", "description": "새 설명", "unset": "새 글"},
+        {"key": "h", "group": "u", "members": [{"key": "h.x"}]}]})
+    rev_keys_same = _dumped({"schema": 6, "keys": [
+        {"key": "upstream.path", "group": "u"}, {"key": "h", "group": "u", "members": [{"key": "h.x"}]}]})
+    rev_text_py = ("[upstream]\n키                 필수\nupstream.path      -  옛\nupstream.rev       -  x\n"
+                   "upstream.seen_rev  -  y\n\n[ctx]\n키     필수\nctx.a  -\n").encode()
+    rev_text_rs = "[upstream]\n키             필수\nupstream.path  -  새\n\n[ctx]\n키     필수\nctx.a  -\n".encode()
+    rev_text_same = "[upstream]\n\n[ctx]\n키     필수\nctx.a  -\n".encode()
+    legacy_status_py = _dumped({"schema": 2, "conf": {"missing_required": [], "legacy": [{"key": "session", "replacement": None}],
+                                                       "unknown": ["zz"]}})
+    legacy_status_rs = _dumped({"schema": 2, "conf": {"missing_required": [], "unknown": ["session", "upstream.rev", "zz"]}})
+    legacy_status_same = _dumped({"schema": 2, "conf": {"missing_required": [], "unknown": ["zz"]}})
+    closed_py = '{\n  "leases": [],\n  "tasks": [\n    {\n      "name": "t",\n      "session": ""\n    }\n  ]\n}\n'
+    closed_rs = ('{\n  "leases": [],\n  "tasks": [\n    {\n      "name": "t",\n      "session": "",\n      "closed_session": 2\n'
+                 '    }\n  ]\n}\n')
     init_line = "  ⚠ 엔진이 모르는 local.conf 키: {} (오타 또는 폐기 키 — x)\n"
     cases += [
         (strip_later_stage_status(status_py, warning, status_rs),
@@ -2424,9 +2584,30 @@ def self_check() -> int:
              "opencode": {"status": "ok", "basis_text": "`pm_config.py apply`"}}}}), [RULE_COMMAND_NOTATION])),
         (strip_later_stage_status(_dumped({"schema": 2, "conf": {"ctx_budget": {
             "claude": {"status": "error", "reason": "pm_config.py add-harness claude"}}}}), b"", b"")[3], []),
-        (strip_unported_key_rows(keys_py), (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
-        (strip_unported_key_rows("a  1\nruntime.py  2\n".encode()), ("a  1\n".encode(), True)),
-        (strip_unported_key_rows("a  1\nruntime.pyx  2\n".encode()), ("a  1\nruntime.pyx  2\n".encode(), False)),
+        (strip_unported_key_rows(keys_py, b"")[::2], (_dumped({"schema": 6, "keys": [{"key": "a"}]}), True)),
+        (strip_unported_key_rows("a  1\nruntime.py  2\n".encode(), b"")[::2], ("a  1\n".encode(), True)),
+        (strip_unported_key_rows("a  1\nruntime.pyx  2\n".encode(), b"")[::2], ("a  1\nruntime.pyx  2\n".encode(), False)),
+        # R9-03: Python 의 rev 두 행·readonly 칸을 지우고 두 쪽 upstream.path 의 설명·안 정함 글을 뺀다.
+        (strip_unported_key_rows(rev_keys_py, rev_keys_rs), (rev_keys_same, rev_keys_same, True)),
+        (strip_unported_key_rows(rev_keys_py, rev_keys_rs.replace(b'"group": "u"', b'"group": "v"'))[1] == rev_keys_same, False),
+        (strip_unported_key_rows(rev_text_py, rev_text_rs), (rev_text_same, rev_text_same, True)),
+        (strip_unported_key_rows(rev_text_py, rev_text_rs.replace("ctx.a".encode(), "ctx.b".encode()))[1] == rev_text_same, False),
+        # Python conf.legacy 칸을 지우고 Rust conf.unknown 의 구표기 키·rev 키를 뺀다. 그 밖의 모르는 키는 남는다.
+        (strip_later_stage_status(legacy_status_py, b"", legacy_status_rs)[::2], (legacy_status_same, legacy_status_same)),
+        (strip_later_stage_status(legacy_status_py, b"", legacy_status_rs.replace(b'"zz"', b'"zy"'))[2] == legacy_status_same, False),
+        # Python lint 구표기 안내 줄과 Rust 모르는 키 줄의 구표기 키(머리 줄 총수를 함께 맞춘다).
+        (explain(legacy_lint_py, b"", legacy_lint_rs, b"", 1), [RULE_UNPORTED_KEY]),
+        (explain(legacy_lint_py, b"", legacy_lint_rs.replace("`session`, ".encode(), b""), b"", 1), [RULE_UNPORTED_KEY]),
+        (explain(legacy_lint_py.replace("2 lint".encode(), "3 lint".encode()), b"", legacy_lint_rs, b"", 1), None),
+        (explain(legacy_lint_py, b"", legacy_lint_rs.replace("`zz`".encode(), "`zy`".encode()), b"", 1), None),
+        (legacy_guidance_count(legacy_lint_py), 1),
+        (refresh_count_adjust(("⚠️  1 lint issue(s):\n" + unknown.format("`upstream.rev`, `delegate_enabled`")).encode()), 1),
+        (refresh_count_adjust(("⚠️  1 lint issue(s):\n" + unknown.format("`upstream.rev`, `zz`")).encode()), 0),
+        (explain("✓ a\n".encode(), b"", ("✓ a\n" + init_line.format("`runtime.py`, `upstream.rev`")).encode(), b"", 0), [RULE_UNPORTED_KEY]),
+        # 닫은 차수 칸: Rust task 행의 closed_session 만 다를 때.
+        (closed_session_state({"leases": closed_py}, {"leases": closed_rs}), ({"leases": closed_py}, [RULE_CLOSED_SESSION])),
+        (closed_session_state({"leases": closed_py}, {"leases": closed_rs.replace('"t"', '"u"')})[1], []),
+        (closed_session_state({"leases": closed_py}, {"leases": closed_py}), ({"leases": closed_py}, [])),
         (unported_state({"local_conf": "a=1\nruntime.py=python3\n"}, {"local_conf": "a=1\n"}),
          ({"local_conf": "a=1\n"}, [RULE_UNPORTED_KEY])),
         # Rust local.conf 에 runtime.py 줄이 있고 Python 에 없으면 그대로(차이로 남는다).

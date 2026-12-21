@@ -1,4 +1,5 @@
-//! v1.10.x 홈을 v2 로 올리는 다리(R9-02)의 순수 규칙 — 판 읽기, 명령 줄 바꾸기(U2 C), local.conf 옮김·지움, v1.10.0 출하본 sha256 표.
+//! v1.10.x 홈을 v2 로 올리는 다리(R9-02·R9-03)의 순수 규칙 — 판 읽기, 명령 줄 바꾸기(U2 C), local.conf 옮김·지움(v1.10 구표기 키 표는
+//! 여기에만 있다), v1.10.0 출하본 sha256 표, 옛 log 나누기와 기록 옛 꼴 바꾸기(위임 기록 묶음 칸, 리뷰 라운드 기록, Codex 관측 줄).
 //!
 //! 자료 둘은 실행 파일에 넣는다: 명령 줄 대응표 `bridge_command_map.tsv`(R9-08 의 문서 표기 고침도 읽는 단일 기준)와 v1.10.0 출하본
 //! 표 `bridge_v110_sha256.tsv`. 둘 다 v2.1.0 에서 다리와 함께 지운다. 자료 해석 실패는 시험이 막는다(실행 중 해석은 빌드에 넣은 자료다).
@@ -8,8 +9,9 @@
 //! `python3 -B` 꼴)가 앞에 남게 되는 자리도 바꾸지 않는다(돌지 않는 줄을 만들지 않는다). 바꾼 뒤에도 표지가 남으면 알림이다. 두 번 적용해도
 //! 같다.
 
-use crate::conf_schema::{is_legacy_key, legacy_replacement, LEGACY_KEY_MAP, PER_HARNESS_WINDOW_DISPLAY};
+use crate::reviewer_budget::{recorded_round_outcomes, session_budget_frame_corruption, session_budget_spent_corruption, SESSION_BUDGET_SECTION_KEY};
 use pm_pycompat::pyfmt::py_strip;
+use pm_pycompat::pyjson::{loads, JValue, JsonErrorKind};
 use std::sync::OnceLock;
 
 /// v1 엔진 표지 파일(홈 상대). 판 읽기와 다리 중간 판정에 쓴다. B01 이 마지막에 지운다.
@@ -331,6 +333,78 @@ pub fn rewrite_text(text: &str) -> TextRewrite {
 
 // ── local.conf ──
 
+/// `_PER_HARNESS_WINDOW_DISPLAY` — 공통 한도 옛 키 둘이 가는 자리의 표시 이름.
+pub const PER_HARNESS_WINDOW_DISPLAY: &str = "harness.<name>.ctx_window_tokens";
+
+/// v1.10 `LEGACY_KEY_MAP` — 구표기 키와 새 이름(None 은 대체 없이 제거). 선언 순서 그대로. 엔진은 이 키를 모르는 키로 보고, 다리만
+/// 옮긴다(`upstream`·`upstream_rev`·`upstream_seen_rev` 별칭은 다리가 v1 local.conf 의 그 키를 지우는 데 쓴다).
+pub const LEGACY_KEY_MAP: &[(&str, Option<&str>)] = &[
+    ("delegate_enabled", Some("delegate.enabled")),
+    ("delegate_timeout", Some("delegate.timeout")),
+    ("delegate_idle_timeout", Some("delegate.idle_timeout")),
+    ("additional_reviewer.enabled", None),
+    ("additional_reviewer_enabled", None),
+    ("external_review_enabled", None),
+    ("additional_reviewer_round_limit", None),
+    ("external_review_round_limit", None),
+    ("external_review_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
+    ("additional_reviewer_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
+    ("external_review_wave_budget", Some("additional_reviewer.session_budget")),
+    ("additional_reviewer_wave_budget", Some("additional_reviewer.session_budget")),
+    ("additional_reviewer.wave_budget", Some("additional_reviewer.session_budget")),
+    ("review_rounds_max", Some("additional_reviewer.rounds_max")),
+    ("review_paths", Some("additional_reviewer.paths")),
+    ("review_denylist_extra", None),
+    ("external_review_timeout", Some("additional_reviewer.timeout")),
+    ("external_review_idle_timeout", Some("additional_reviewer.idle_timeout")),
+    ("external_review_progress_signal", Some("additional_reviewer.progress_signal")),
+    ("reviewer_env_keep_extra", None),
+    ("reviewer_home_artifacts_extra", None),
+    ("reviewer_cmd", None),
+    ("opencode_pro_model", Some("harness.opencode.pro_model")),
+    ("ctx_nudge_pct", Some("ctx.checkpoint_at_pct")),
+    ("ctx_stop_pct", Some("ctx.precompact_at_pct")),
+    ("ctx_window_tokens", Some(PER_HARNESS_WINDOW_DISPLAY)),
+    ("ctx.nudge_pct", Some("ctx.checkpoint_at_pct")),
+    ("ctx.stop_pct", Some("ctx.precompact_at_pct")),
+    ("ctx.checkpoint_pct", Some("ctx.checkpoint_at_pct")),
+    ("ctx.precompact_pct", Some("ctx.precompact_at_pct")),
+    ("ctx.window_tokens", Some(PER_HARNESS_WINDOW_DISPLAY)),
+    ("regression_min_collected", None),
+    ("upstream", Some("upstream.path")),
+    ("upstream_rev", Some("upstream.rev")),
+    ("upstream_seen_rev", Some("upstream.seen_rev")),
+    ("project_name", Some("project.name")),
+    ("project_tagline", Some("project.tagline")),
+    ("project_root", None),
+    ("project.root", None),
+    ("date", Some("project.date")),
+    ("py", Some("runtime.py")),
+    ("user", Some("identity.user")),
+    ("session", None),
+    ("prefix", None),
+    ("delegate.code-reviewer.rounds_max", None),
+    ("diff_cap.small", None),
+    ("diff_cap.medium", None),
+    ("diff_cap.large", None),
+];
+/// 하네스 이름이 붙는 옛 접미 표기(`ctx_window_tokens_<harness>`).
+pub const LEGACY_SUFFIX_PREFIX: &str = "ctx_window_tokens_";
+
+/// `legacy_replacement` — 구표기 키의 새 이름(대체 없는 키와 구표기가 아닌 키는 None).
+pub fn legacy_replacement(key: &str) -> Option<String> {
+    if let Some((_, new)) = LEGACY_KEY_MAP.iter().find(|(old, _)| *old == key) {
+        return new.map(str::to_string);
+    }
+    let harness = py_strip(key.strip_prefix(LEGACY_SUFFIX_PREFIX)?);
+    (!harness.is_empty()).then(|| format!("harness.{harness}.ctx_window_tokens"))
+}
+
+/// `is_legacy_key` — v1.10 구표기 키인가.
+pub fn is_legacy_key(key: &str) -> bool {
+    LEGACY_KEY_MAP.iter().any(|(old, _)| *old == key) || (key.starts_with(LEGACY_SUFFIX_PREFIX) && key.len() > LEGACY_SUFFIX_PREFIX.len())
+}
+
 /// v1 전용 키(다리가 지운다).
 pub const V1_ONLY_KEYS: [&str; 4] = ["runtime.py", "upstream.path", "upstream.rev", "upstream.seen_rev"];
 /// v1 표지 키(LEGACY_KEY_MAP 옛 이름과 `ctx_window_tokens_<하네스>` 밖의 것). `upstream.path` 는 v2 개발 checkout 값이라 표지가 아니다.
@@ -338,6 +412,11 @@ const V1_MARK_KEYS: [&str; 3] = ["runtime.py", "upstream.rev", "upstream.seen_re
 /// 남은 % 에서 쓴 % 로 바뀌는 새 키(v1.10.0 `_USED_PCT_FROM_REMAINING`).
 const USED_PCT_FROM_REMAINING: [&str; 2] = ["ctx.checkpoint_at_pct", "ctx.precompact_at_pct"];
 const PCT_MAX: i64 = 100;
+
+/// local.conf 에 v1 표지 키(`runtime.py`, `upstream.rev`, `upstream.seen_rev`)가 하나라도 있는가 — 클론 단계 첫머리(C1 앞)의 v1 클론 판정.
+pub fn v1_marked(values: &[(String, String)]) -> bool {
+    values.iter().any(|(key, _)| V1_MARK_KEYS.contains(&key.as_str()))
+}
 
 /// 정수가 아닌 남은 % 옛 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -494,6 +573,216 @@ impl V110Table {
     pub fn template_sha256(&self, key: &str) -> Option<&str> {
         self.templates.iter().find(|(known, _)| known == key).map(|(_, sha256)| sha256.as_str())
     }
+}
+
+// ── 옛 log 나누기(B15) ──
+
+/// v1.10.0 `pm_log.py migrate` 가 옮긴 옛 log 앞에 붙이던 머리 두 문단(바이트 그대로).
+pub const LEGACY_LOG_ARCHIVE_HEAD: &str =
+    "# Log archive 0000 (legacy — 마이그레이션 이전 단일 log.md)\n\n> 구조 전환 전의 기존 `log.md` 를 그대로 옮겨 확정. 수정 금지. 이후 새 entry 는 `log/current.md`.\n\n";
+/// log 첫 항목 머리의 앞.
+const LOG_ENTRY_HEAD: &str = "\n## [";
+
+/// `archive/0000-legacy.md` 의 글 — 머리 + 옛 log 원문(줄 끝 그대로).
+pub fn legacy_log_archive(old_log: &str) -> String {
+    format!("{LEGACY_LOG_ARCHIVE_HEAD}{old_log}")
+}
+
+/// 내장 씨앗 `log/current.md` 의 머리 — 첫 `\n## [` 앞(끝 `\n` 포함). 항목 줄이 없으면 씨앗 전체.
+pub fn current_log_header(seed: &str) -> &str {
+    match seed.find(LOG_ENTRY_HEAD) {
+        Some(at) => &seed[..at + 1],
+        None => seed,
+    }
+}
+
+// ── 위임 기록 묶음 칸(B27) ──
+
+/// 묶음 칸 없는 v1.10 위임 행에 채우는 묶음 — 옛 사본 자리 `<뿌리>/<티켓>/<run_id>` 는 티켓 하나짜리 묶음과 같다.
+pub fn old_row_cluster(ticket: &str) -> String {
+    format!("C-{ticket}")
+}
+
+/// 묶음 칸을 채운 끝나지 않은 옛 위임을 다리가 닫는 사유(Rust 놓기와 같은 덧붙이기 행의 `discard_reason`).
+pub const BRIDGE_CLOSE_REASON: &str = "v1.10 옛 꼴 위임이라 다리가 닫음(돌려받으려면 다시 준비)";
+
+// ── Codex 관측 줄(B32) ──
+
+/// Python 은 읽고 Rust 는 읽지 못하는 JSON 줄인가(겹침 상한 초과, 짝 없는 대리 코드). 깨진 JSON 은 두 판 모두 건너뛰므로 아니다.
+pub fn rust_unreadable_json_line(line: &str) -> bool {
+    matches!(loads(line), Err(error) if error.kind != JsonErrorKind::Invalid)
+}
+
+// ── 리뷰 라운드 기록(B28~B31) ──
+
+/// 리뷰 라운드 기록 변환 결과 — acked_through 지운 항목 수, `sequence` 를 채운 행 수, count 를 맞춘 항목(티켓, 옛 count, 새 count), 채운 예약
+/// 행 수, 고친 예산 절 칸.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoundNotes {
+    pub acked: usize,
+    pub numbered: usize,
+    pub counts: Vec<(String, i64, i64)>,
+    pub filled: usize,
+    pub budget: Vec<String>,
+}
+
+impl RoundNotes {
+    /// 바꾼 것이 있는가.
+    pub fn changed(&self) -> bool {
+        self.acked + self.numbered + self.counts.len() + self.budget.len() > 0
+    }
+}
+
+/// 폐지 칸(옛 라운드 연장 승인).
+const RETIRED_ACK_FIELD: &str = "acked_through";
+/// 예산 절을 통째로 바꿨을 때의 표기.
+const BUDGET_REPLACED: &str = "절 다시 만듦";
+
+/// 객체의 칸 하나를 넣거나 바꾼다(넣은 차례 보존).
+fn put_key(pairs: &mut Vec<(String, JValue)>, key: &str, value: JValue) {
+    match pairs.iter_mut().find(|(name, _)| name == key) {
+        Some(slot) => slot.1 = value,
+        None => pairs.push((key.to_string(), value)),
+    }
+}
+
+/// 옛 자리(슬롯) 리뷰 라운드 기록을 지금 기록에 합친다 — 지금 기록에 없는 리뷰 집계 티켓 키만 옮긴다(v1.10 `_inherit_legacy_round_entry`
+/// 규칙). 예산 절(`wave`)은 옮기지 않는다. (옮긴 키, 이미 있어 둔 키). 옛 기록이 객체가 아니면 그 꼴을 적은 글.
+pub fn merge_old_round_records(current: &mut JValue, old: &JValue) -> Result<(Vec<String>, Vec<String>), String> {
+    let JValue::Obj(old_pairs) = old else { return Err(format!("최상위가 {} 다", crate::reviewer_budget::python_type_name(old))) };
+    let JValue::Obj(current_pairs) = current else { return Err(format!("지금 기록의 최상위가 {} 다", crate::reviewer_budget::python_type_name(current))) };
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    for (key, entry) in old_pairs {
+        if key == SESSION_BUDGET_SECTION_KEY {
+            continue;
+        }
+        if current_pairs.iter().any(|(name, _)| name == key) {
+            kept.push(key.clone());
+        } else {
+            current_pairs.push((key.clone(), entry.clone()));
+            moved.push(key.clone());
+        }
+    }
+    Ok((moved, kept))
+}
+
+/// 예약 행 하나(채운 행) — 마감된 판정 행.
+fn filled_row(id: String, sequence: i128, at: &str) -> JValue {
+    JValue::Obj(vec![
+        ("id".into(), JValue::Str(id)),
+        ("number".into(), JValue::Int(sequence)),
+        ("sequence".into(), JValue::Int(sequence)),
+        ("started_at".into(), JValue::Str(at.into())),
+        ("target_rev".into(), JValue::Null),
+        ("deadline".into(), JValue::Null),
+        ("finished_at".into(), JValue::Str(at.into())),
+        ("verdict".into(), JValue::Bool(true)),
+    ])
+}
+
+/// 리뷰 집계 티켓 항목 하나(B29~B31). records 칸이 없거나 배열이 아니면(null·객체·글·수) 예약 행 0개로 본다 — 두 판의 읽는 쪽이 그 값을
+/// 빈 목록으로 읽고, v1.10 은 그런 항목의 count 를 판정으로 셌다(예약 행 이전 꼴 `{acked_through, count}`). 모자란 행을 채울 때만 records 칸을
+/// 배열로 만든다. 객체가 아닌 항목, 객체가 아닌 예약 행이 든 records(count 를 맞추지 않음), 정수가 아니거나 i64 밖인 count 는 두어 읽는 쪽의
+/// 엔진 오류로 남긴다.
+fn convert_entry<E>(name: &str, entry: &mut JValue, at: &str, new_id: &mut dyn FnMut() -> Result<String, E>, notes: &mut RoundNotes) -> Result<(), E> {
+    let JValue::Obj(pairs) = entry else { return Ok(()) };
+    let before = pairs.len();
+    pairs.retain(|(key, _)| key != RETIRED_ACK_FIELD);
+    if pairs.len() != before {
+        notes.acked += 1;
+    }
+    let entry_sequence = pairs.iter().find(|(key, _)| key == "sequence").and_then(|(_, value)| value.as_int()).unwrap_or(0);
+    let count = pairs.iter().find(|(key, _)| key == "count").map(|(_, value)| value.clone());
+    let mut highest = entry_sequence;
+    let mut reserved = 0;
+    if let Some(JValue::Arr(rows)) = pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) {
+        for row in rows.iter_mut() {
+            if let JValue::Obj(fields) = row {
+                if !fields.iter().any(|(key, _)| key == "sequence") {
+                    if let Some(number) = fields.iter().find(|(key, _)| key == "number").map(|(_, value)| value.clone()) {
+                        fields.push(("sequence".into(), number));
+                        notes.numbered += 1;
+                    }
+                }
+            }
+        }
+        if rows.iter().any(|row| !matches!(row, JValue::Obj(_))) {
+            return Ok(());
+        }
+        reserved = rows.len() as i64;
+        highest = rows.iter().filter_map(|row| row.get("sequence").and_then(JValue::as_int)).fold(highest, i128::max);
+    }
+    let Some(count) = count.as_ref().and_then(JValue::as_int).and_then(|count| i64::try_from(count).ok()) else { return Ok(()) };
+    if count < reserved {
+        put_key(pairs, "count", JValue::Int(reserved.into()));
+        notes.counts.push((name.to_string(), count, reserved));
+        return Ok(());
+    }
+    let missing = count - reserved;
+    if missing == 0 || highest.checked_add(i128::from(missing)).is_none() {
+        return Ok(());
+    }
+    let mut filled = Vec::new();
+    for offset in 1..=i128::from(missing) {
+        filled.push(filled_row(new_id()?, highest + offset, at));
+    }
+    notes.filled += filled.len();
+    match pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) {
+        Some(JValue::Arr(rows)) => {
+            rows.splice(0..0, filled);
+        }
+        _ => put_key(pairs, "records", JValue::Arr(filled)),
+    }
+    put_key(pairs, "sequence", JValue::Int(highest + i128::from(missing)));
+    notes.counts.push((name.to_string(), count, count));
+    Ok(())
+}
+
+/// 예산 절(`wave`, T-1134 6.5절). 옛 리뷰 집계 티켓 항목이거나 객체가 아니면(null 은 둠) 새 절, 아니면 started → id → spent 차례로 고친다.
+fn convert_budget<E>(records: &mut Vec<(String, JValue)>, new_id: &mut dyn FnMut() -> Result<String, E>, notes: &mut RoundNotes) -> Result<(), E> {
+    let Some(raw) = records.iter().find(|(key, _)| key == SESSION_BUDGET_SECTION_KEY).map(|(_, value)| value.clone()) else { return Ok(()) };
+    let all = recorded_round_outcomes(records, None);
+    if session_budget_frame_corruption(Some(&raw)).is_some() {
+        let section = JValue::Obj(vec![("id".into(), JValue::Str(new_id()?)), ("started".into(), JValue::Null), ("spent".into(), JValue::Int(all as i128))]);
+        put_key(records, SESSION_BUDGET_SECTION_KEY, section);
+        notes.budget.push(BUDGET_REPLACED.to_string());
+        return Ok(());
+    }
+    let JValue::Obj(mut section) = raw else { return Ok(()) };
+    match section.iter().find(|(key, _)| key == "started").map(|(_, value)| value) {
+        None | Some(JValue::Null) => {}
+        Some(JValue::Str(text)) if !text.is_empty() => {}
+        Some(_) => {
+            put_key(&mut section, "started", JValue::Null);
+            notes.budget.push("started".into());
+        }
+    }
+    if !matches!(section.iter().find(|(key, _)| key == "id").map(|(_, value)| value), Some(JValue::Str(id)) if !id.is_empty()) {
+        put_key(&mut section, "id", JValue::Str(new_id()?));
+        notes.budget.push("id".into());
+    }
+    if section.iter().find(|(key, _)| key == "spent").is_some_and(|(_, spent)| session_budget_spent_corruption(spent).is_some()) {
+        let started = section.iter().find(|(key, _)| key == "started").and_then(|(_, value)| value.as_str()).map(str::to_string);
+        let spent = recorded_round_outcomes(records, started.as_deref());
+        put_key(&mut section, "spent", JValue::Int(spent as i128));
+        notes.budget.push("spent".into());
+    }
+    put_key(records, SESSION_BUDGET_SECTION_KEY, JValue::Obj(section));
+    Ok(())
+}
+
+/// 지금 자리 리뷰 라운드 기록의 옛 꼴을 바꾼다(B29 `acked_through` 지움, B30 `number` 만 있는 행에 `sequence`, B31 count·예산 절). `at` 은
+/// 다리 시각, `new_id` 는 새 uuid4 16진. 최상위가 객체가 아니면 두어 읽는 쪽의 엔진 오류로 남긴다.
+pub fn convert_round_records<E>(records: &mut JValue, at: &str, new_id: &mut dyn FnMut() -> Result<String, E>) -> Result<RoundNotes, E> {
+    let mut notes = RoundNotes::default();
+    let JValue::Obj(pairs) = records else { return Ok(notes) };
+    for (name, entry) in pairs.iter_mut() {
+        if name != SESSION_BUDGET_SECTION_KEY {
+            convert_entry(name, entry, at, new_id, &mut notes)?;
+        }
+    }
+    convert_budget(pairs, new_id, &mut notes)?;
+    Ok(notes)
 }
 
 #[cfg(test)]
@@ -764,5 +1053,186 @@ mod tests {
         assert_eq!(v1_engine_rev("X = 1\n"), None);
         assert!(is_v110("v1.10.0") && is_v110("v1.10.12"));
         assert!(!is_v110("v1.9.3") && !is_v110("v1.10.") && !is_v110("v1.100.0") && !is_v110("v1.10.0-rc1"));
+    }
+
+    /// B15: 옛 log 원문은 머리 뒤에 바이트 그대로(CRLF, 끝 줄바꿈 없음) 붙고, current 머리는 내장 씨앗의 첫 항목 줄 앞이다.
+    #[test]
+    fn legacy_log_archive_and_seed_header() {
+        let old = "# Log\r\n\r\n## [2026-01-01] create | x\r\n- 끝 줄바꿈 없음";
+        let archive = legacy_log_archive(old);
+        assert!(archive.starts_with("# Log archive 0000 (legacy — 마이그레이션 이전 단일 log.md)\n\n> 구조 전환 전의 기존 `log.md` 를 그대로 옮겨 확정."));
+        assert_eq!(&archive[LEGACY_LOG_ARCHIVE_HEAD.len()..], old);
+        assert!(LEGACY_LOG_ARCHIVE_HEAD.ends_with("`log/current.md`.\n\n"));
+        let seed = include_str!("../../../templates/claude_code/.project_manager/wiki/log/current.md");
+        let header = current_log_header(seed);
+        assert!(header.starts_with("# Project Log\n") && header.ends_with("\n\n") && !header.lines().any(|line| line.starts_with("## [")), "{header:?}");
+        assert!(seed[header.len()..].starts_with("## [{{DATE}}] create"));
+        assert_eq!(current_log_header("# 머리만\n"), "# 머리만\n");
+    }
+
+    /// 구표기 키 판정(다리만 쓴다)과 v1 클론 판정.
+    #[test]
+    fn legacy_keys_and_v1_mark() {
+        assert!(is_legacy_key("ctx_window_tokens_claude") && !is_legacy_key("ctx_window_tokens_") && is_legacy_key("upstream_rev"));
+        assert!(!is_legacy_key("identity.user") && !is_legacy_key("runtime.py"));
+        assert_eq!(legacy_replacement("user").as_deref(), Some("identity.user"));
+        assert_eq!(legacy_replacement("ctx_window_tokens_ codex ").as_deref(), Some("harness.codex.ctx_window_tokens"));
+        assert_eq!(legacy_replacement("session"), None);
+        assert_eq!(LEGACY_KEY_MAP.len(), 48);
+        assert!(v1_marked(&pairs(&[("a", "1"), ("upstream.seen_rev", "x")])));
+        assert!(!v1_marked(&pairs(&[("user", "me"), ("upstream.path", "/x")])));
+    }
+
+    /// B27 묶음 값과 B32 줄 판정 — 겹침 129 줄과 짝 없는 대리 코드는 Rust 만 못 읽고, 깨진 JSON 은 두 판 모두 건너뛴다.
+    #[test]
+    fn old_row_cluster_and_unreadable_lines() {
+        assert_eq!(old_row_cluster("T-0778"), "C-T-0778");
+        let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+        assert!(rust_unreadable_json_line(&deep));
+        assert!(rust_unreadable_json_line(r#"{"x": "\ud800"}"#));
+        assert!(!rust_unreadable_json_line("{broken"));
+        assert!(!rust_unreadable_json_line(r#"{"event": "x"}"#));
+        assert!(!rust_unreadable_json_line(""));
+    }
+
+    fn ids() -> impl FnMut() -> Result<String, ()> {
+        let mut next = 0;
+        move || {
+            next += 1;
+            Ok(format!("id{next}"))
+        }
+    }
+
+    fn convert(text: &str) -> (JValue, RoundNotes) {
+        let mut records = loads(text).unwrap();
+        let notes = convert_round_records(&mut records, "2026-12-21T00:00:00+00:00", &mut ids()).unwrap();
+        (records, notes)
+    }
+
+    fn one(value: &JValue) -> String {
+        pm_pycompat::pyjson::dumps(value, pm_pycompat::pyjson::JsonLayout::OneLine)
+    }
+
+    /// B29~B31 리뷰 집계 티켓 항목: acked_through 지움, number 만 있는 행에 sequence, count > 예약 행이면 판정 행을 순번 최댓값 뒤로 앞에
+    /// 채움, count < 예약 행이면 count 를 행 수로. 두 번째 적용은 바꾸지 않는다.
+    #[test]
+    fn round_entries_convert_and_second_run_is_quiet() {
+        let text = r#"{"T-1": {"acked_through": 2, "count": 4, "sequence": 3, "records": [{"id": "a", "number": 5}, {"id": "b", "number": 2, "sequence": 2}]},
+                       "T-2": {"count": 1, "records": [{"id": "c", "sequence": 1}, {"id": "d", "sequence": 2}]}, "T-3": {"count": 1, "records": [{"id": "e", "sequence": 1}]}}"#;
+        let (records, notes) = convert(text);
+        assert_eq!((notes.acked, notes.numbered, notes.filled), (1, 1, 2));
+        assert_eq!(notes.counts, vec![("T-1".to_string(), 4, 4), ("T-2".to_string(), 1, 2)]);
+        assert!(notes.budget.is_empty());
+        let first = records.get("T-1").unwrap();
+        assert!(first.get("acked_through").is_none());
+        assert_eq!(first.get("sequence"), Some(&JValue::Int(7)));
+        let JValue::Arr(rows) = first.get("records").unwrap() else { panic!() };
+        assert_eq!(one(&rows[0]), r#"{"id": "id1", "number": 6, "sequence": 6, "started_at": "2026-12-21T00:00:00+00:00", "target_rev": null, "deadline": null, "finished_at": "2026-12-21T00:00:00+00:00", "verdict": true}"#);
+        assert_eq!((rows[1].get("sequence"), rows[1].get("verdict")), (Some(&JValue::Int(7)), Some(&JValue::Bool(true))));
+        assert_eq!(one(&rows[2]), r#"{"id": "a", "number": 5, "sequence": 5}"#);
+        assert_eq!(records.get("T-2").unwrap().get("count"), Some(&JValue::Int(2)));
+        let (again, quiet) = convert(&one(&records));
+        assert_eq!((one(&again), quiet.changed()), (one(&records), false));
+    }
+
+    /// 객체가 아닌 항목·행, 수가 아닌 count, i64 밖 count, 최상위가 객체가 아닌 기록은 패닉 없이 둔다(I5).
+    #[test]
+    fn damaged_round_records_are_left_alone() {
+        for text in [r#"[1]"#, r#"{"T-1": 3}"#, r#"{"T-1": {"count": "2", "records": []}}"#, r#"{"T-1": {"count": "2"}}"#,
+                     r#"{"T-1": {"count": 2.5, "records": [1, null]}}"#, r#"{"T-1": {"count": 99999999999999999999999, "records": []}}"#,
+                     r#"{"T-1": {"count": 1, "records": [1, "x"]}}"#] {
+            let (records, notes) = convert(text);
+            assert_eq!((one(&records), notes.changed()), (one(&loads(text).unwrap()), false), "{text}");
+        }
+    }
+
+    /// 큰 count 도 상한 없이 모자란 행을 모두 채운다(F-001). 순번은 1 부터 count 까지, 두 번째 적용은 바꾸지 않는다.
+    #[test]
+    fn large_count_fills_every_missing_row() {
+        let (records, notes) = convert(r#"{"T-1": {"count": 10001, "records": []}}"#);
+        assert_eq!((notes.filled, notes.counts.clone()), (10001, vec![("T-1".to_string(), 10001, 10001)]));
+        let entry = records.get("T-1").unwrap();
+        let JValue::Arr(rows) = entry.get("records").unwrap() else { panic!() };
+        assert_eq!(rows.len(), 10001);
+        assert_eq!((rows[0].get("sequence"), rows[10000].get("sequence")), (Some(&JValue::Int(1)), Some(&JValue::Int(10001))));
+        assert_eq!(entry.get("sequence"), Some(&JValue::Int(10001)));
+        let (_, quiet) = convert(&one(&records));
+        assert!(!quiet.changed());
+    }
+
+    /// 채울 행 번호가 i128 을 넘는 항목(sequence 가 상한 근처)은 panic 하지 않고 그대로 둔다(count 가 i64 밖인 항목과 같은 처리, I5).
+    #[test]
+    fn sequence_near_the_top_is_left_alone() {
+        let text = r#"{"T-1": {"count": 2, "records": [{"sequence": 170141183460469231731687303715884105727}]}}"#;
+        let (records, notes) = convert(text);
+        assert_eq!(notes.filled, 0);
+        let JValue::Arr(rows) = records.get("T-1").unwrap().get("records").unwrap() else { panic!() };
+        assert_eq!(rows.len(), 1);
+    }
+
+    /// 예약 행 이전 꼴 `{acked_through, count}`(records 칸 없음) — count 만큼 판정 행을 채워 records 칸을 만든다. count 0 이고 칸이 없는 항목은
+    /// 그대로다(F-002).
+    #[test]
+    fn entry_without_records_gets_filled_rows() {
+        let text = r#"{"T-0456": {"acked_through": 1, "count": 3}, "T-0457": {"count": 0}}"#;
+        let (records, notes) = convert(text);
+        assert_eq!((notes.acked, notes.filled, notes.counts.clone()), (1, 3, vec![("T-0456".to_string(), 3, 3)]));
+        let entry = records.get("T-0456").unwrap();
+        let JValue::Arr(rows) = entry.get("records").unwrap() else { panic!() };
+        let sequences: Vec<_> = rows.iter().map(|row| row.get("sequence").cloned()).collect();
+        assert_eq!(sequences, [1, 2, 3].map(|number| Some(JValue::Int(number))));
+        assert!(rows.iter().all(|row| row.get("verdict") == Some(&JValue::Bool(true))));
+        assert_eq!(entry.get("sequence"), Some(&JValue::Int(3)));
+        assert_eq!(one(records.get("T-0457").unwrap()), r#"{"count": 0}"#);
+        let (_, quiet) = convert(&one(&records));
+        assert!(!quiet.changed());
+    }
+
+    /// records 칸의 꼴 다섯(없음, null, 객체, 글, 배열)과 수 — 배열이 아니면 예약 행 0개로 보아 count 만큼 채운 배열로 바꾸고, count 0 이면 칸을
+    /// 그대로 둔다. 음수 count 는 예약 행 수(0)로 맞추고 칸은 그대로다.
+    #[test]
+    fn records_slot_kinds_follow_the_count_rule() {
+        for slot in ["null", "{}", r#""x""#, "5", "[]"] {
+            let (records, notes) = convert(&format!(r#"{{"T-1": {{"count": 2, "records": {slot}}}}}"#));
+            assert_eq!((notes.filled, notes.counts.clone()), (2, vec![("T-1".to_string(), 2, 2)]), "{slot}");
+            let JValue::Arr(rows) = records.get("T-1").unwrap().get("records").unwrap() else { panic!("{slot}") };
+            assert_eq!(rows.len(), 2, "{slot}");
+            let quiet = format!(r#"{{"T-1": {{"count": 0, "records": {slot}}}}}"#);
+            let (same, notes) = convert(&quiet);
+            assert_eq!((one(&same), notes.changed()), (one(&loads(&quiet).unwrap()), false), "{slot}");
+        }
+        let (records, notes) = convert(r#"{"T-1": {"count": -1, "records": "x"}}"#);
+        assert_eq!((one(&records), notes.counts), (r#"{"T-1": {"count": 0, "records": "x"}}"#.to_string(), vec![("T-1".to_string(), -1, 0)]));
+    }
+
+    /// 예산 절(T-1134 6.5절 여섯 갈래): 옛 항목·객체 아님은 새 절(모든 산출 수), started 손상은 null, id 없음·빈 글·글 아님은 새 id, spent 손상은
+    /// started 뒤 산출 수(없으면 모든 산출 수). null 절과 정상 절은 둔다.
+    #[test]
+    fn budget_section_six_branches() {
+        let rounds = r#""T-1": {"count": 0, "records": [], "rounds": [{"ts": "2026-01-01T00:00:00+00:00"}, {"ts": "2026-03-01T00:00:00+00:00"}, 5]}"#;
+        let budget = |wave: &str| {
+            let (records, notes) = convert(&format!("{{{rounds}, \"wave\": {wave}}}"));
+            (one(records.get("wave").unwrap()), notes.budget)
+        };
+        assert_eq!(budget(r#"{"count": 1}"#), (r#"{"id": "id1", "started": null, "spent": 2}"#.to_string(), vec![BUDGET_REPLACED.to_string()]));
+        assert_eq!(budget("[1]"), (r#"{"id": "id1", "started": null, "spent": 2}"#.to_string(), vec![BUDGET_REPLACED.to_string()]));
+        assert_eq!(budget(r#"{"id": "g", "started": 5, "spent": 1}"#), (r#"{"id": "g", "started": null, "spent": 1}"#.to_string(), vec!["started".to_string()]));
+        assert_eq!(budget(r#"{"id": "", "started": null, "spent": 1}"#), (r#"{"id": "id1", "started": null, "spent": 1}"#.to_string(), vec!["id".to_string()]));
+        assert_eq!(budget(r#"{"started": null, "spent": 1}"#), (r#"{"started": null, "spent": 1, "id": "id1"}"#.to_string(), vec!["id".to_string()]));
+        assert_eq!(budget(r#"{"id": "g", "started": "2026-02-01T00:00:00+00:00", "spent": -3}"#),
+            (r#"{"id": "g", "started": "2026-02-01T00:00:00+00:00", "spent": 1}"#.to_string(), vec!["spent".to_string()]));
+        assert_eq!(budget(r#"{"id": "g", "started": "", "spent": "x"}"#), (r#"{"id": "g", "started": null, "spent": 2}"#.to_string(), vec!["started".to_string(), "spent".to_string()]));
+        assert_eq!(budget("null"), ("null".to_string(), Vec::<String>::new()));
+        assert_eq!(budget(r#"{"id": "g", "started": null, "spent": 0}"#), (r#"{"id": "g", "started": null, "spent": 0}"#.to_string(), Vec::<String>::new()));
+    }
+
+    /// B28 합치기: 지금 기록에 없는 키만 옮기고 예산 절은 옮기지 않는다. 옛 기록이 객체가 아니면 글.
+    #[test]
+    fn merge_moves_only_missing_review_tickets() {
+        let mut current = loads(r#"{"T-1": {"count": 9}}"#).unwrap();
+        let old = loads(r#"{"T-1": {"count": 1}, "T-2": {"count": 2}, "wave": {"id": "x"}}"#).unwrap();
+        assert_eq!(merge_old_round_records(&mut current, &old).unwrap(), (vec!["T-2".to_string()], vec!["T-1".to_string()]));
+        assert_eq!(one(&current), r#"{"T-1": {"count": 9}, "T-2": {"count": 2}}"#);
+        assert_eq!(merge_old_round_records(&mut current, &loads("[]").unwrap()).unwrap_err(), "최상위가 list 다");
     }
 }

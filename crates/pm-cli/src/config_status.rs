@@ -535,19 +535,13 @@ fn repos_json(ctx: &Ctx) -> Result<JValue, StatusJsonError> {
     ))
 }
 
-/// `_status_json_conf` — 압축 한도 현황(`harness_ctx::ctx_budget_status`), 필수 누락·폐지 키·모르는 키·표준과 다른 값, 최신 기준 누락
+/// `_status_json_conf` — 압축 한도 현황(`harness_ctx::ctx_budget_status`), 필수 누락·모르는 키(v1.10 구표기 키 포함)·표준과 다른 값, 최신 기준 누락
 /// (`--with-adapters` 때 이 실행 파일 키 표의 필수 키 가운데 없는 것, 그 밖은 null, D15).
 fn conf_json(ctx: &Ctx, with_adapters: bool) -> Result<JValue, StatusJsonError> {
     let result = load(&ctx.home.local_conf).map_err(EngineError::from)?;
-    let mut legacy = result.legacy.clone();
-    legacy.sort();
     Ok(obj(vec![
         ("ctx_budget", ctx_budget_status(&ctx.home.root, &result.values, ctx.env, ctx.cwd)?),
         ("missing_required", JValue::Arr(missing_required(&result.values).into_iter().map(s).collect())),
-        (
-            "legacy",
-            JValue::Arr(legacy.iter().map(|(key, replacement)| obj(vec![("key", s(key)), ("replacement", opt(replacement.as_deref()))])).collect()),
-        ),
         ("unknown", JValue::Arr(result.unknown().iter().map(|key| s(key)).collect())),
         (
             "nonstandard",
@@ -1043,12 +1037,13 @@ mod tests {
             r#"[{"name": "main", "prefix": "app", "alive": true, "started": "2026-12-10T00:00:00+00:00", "slots": ["work/code_1"], "todos": []}]"#
         );
         let conf = document.get("conf").unwrap();
-        assert_eq!(keys(conf), ["ctx_budget", "missing_required", "legacy", "unknown", "nonstandard", "missing_for_latest"]);
+        // 현황 `conf.legacy` 칸은 없다(다른 동작 D4). v1.10 구표기 키 `session` 은 모르는 키다(D3).
+        assert_eq!(keys(conf), ["ctx_budget", "missing_required", "unknown", "nonstandard", "missing_for_latest"]);
         let JValue::Obj(mut rest) = conf.clone() else { panic!() };
         rest.remove(0);
         assert_eq!(
             dumps(&JValue::Obj(rest), JsonLayout::OneLine),
-            r#"{"missing_required": [], "legacy": [{"key": "session", "replacement": null}], "unknown": ["runtime.py"], "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "50", "default": "70"}], "missing_for_latest": null}"#
+            r#"{"missing_required": [], "unknown": ["runtime.py", "session"], "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "50", "default": "70"}], "missing_for_latest": null}"#
         );
         let JValue::Arr(repos) = document.get("repos").unwrap() else { panic!() };
         assert_eq!(keys(&repos[0]), ["repo", "prefix", "git", "base", "protected", "verify", "area_owner"]);

@@ -33,7 +33,7 @@ fn engine(error: FsError) -> EngineError {
     error.into()
 }
 
-/// `_board_root_at` — `board/tickets` 가 폴더면 `board`, 아니면 `wiki`.
+/// `_board_root_at` — `board/tickets` 가 폴더면 `board`, 아니면 `wiki`(board 저장소를 따로 두지 않은 홈의 기본 배치).
 pub fn board_root_at(repo: &Path) -> Result<PathBuf, EngineError> {
     let base = repo.join(PM_DIR_NAME);
     let board = base.join(BOARD_DIR_NAME);
@@ -854,8 +854,8 @@ const REAL_TICKET_PREFIX: &str = "T-";
 const REAL_TICKET_SUFFIX: &str = ".md";
 
 /// `_owns_real_board(pm_dir)` — `.project_manager` 폴더(`pm_dir`)의 `board/tickets`·`wiki/tickets` 상태 폴더 가운데 `T-*.md` 항목이
-/// 하나라도 있는가. 빈 뼈대(상태 폴더만, README·`_template` 만)는 거짓이다. `wiki/tickets` 배치는 Rust `board_root_at` 이 그 배치를
-/// 받는 동안 남긴다(R4-09 PM 판단 3). 폴더를 읽지 못한 실패는 엔진 오류다.
+/// 하나라도 있는가. 빈 뼈대(상태 폴더만, README·`_template` 만)는 거짓이다. `wiki/tickets` 는 board 저장소를 따로 두지 않은 홈의 기본
+/// 배치다(R9-03 PM-1). 폴더를 읽지 못한 실패는 엔진 오류다.
 pub fn owns_real_board(pm_dir: &Path) -> Result<bool, EngineError> {
     for base in [pm_dir.join(BOARD_DIR_NAME).join(TICKETS_DIR_NAME), pm_dir.join(WIKI_DIR_NAME).join(TICKETS_DIR_NAME)] {
         if !is_dir(&base).map_err(engine)? {

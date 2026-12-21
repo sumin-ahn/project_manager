@@ -14,7 +14,7 @@ use crate::regression::{
 };
 use crate::regression_store::{regression_flag_for, resolve_live_test_flag, resolve_regression_flag, LiveTestMode};
 use crate::review_rounds::REVIEW_ROUNDS_RECORD_NAME;
-use crate::stores::{local_config, ConfError};
+use crate::stores::local_config;
 use crate::worktree_pool::slot_worktree_at;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
@@ -49,7 +49,7 @@ pub fn must_fix_block_guidance(problems: &[String], record_path: &Path) -> Strin
 }
 
 /// `live_test_command(home)` — 실행 홈 local.conf 의 릴리즈 라이브 시험 명령(없거나 빈 값이면 None).
-pub fn live_test_command(home: &Home) -> Result<Option<String>, ConfError> {
+pub fn live_test_command(home: &Home) -> Result<Option<String>, crate::fs::FsError> {
     let values = local_config(home)?;
     let value = values.iter().rev().find(|(key, _)| key == LIVE_TEST_COMMAND_KEY).map(|(_, value)| py_strip(value).to_string());
     Ok(value.filter(|value| !value.is_empty()))

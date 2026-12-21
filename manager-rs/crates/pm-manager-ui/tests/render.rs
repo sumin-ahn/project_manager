@@ -443,8 +443,7 @@ fn settings_conf(missing_required: &[&str], missing_for_latest: Value) -> ConfSe
     serde_json::from_value(json!({
         "ctx_budget": {"claude": {"status": "error", "reason": "claude 기록 없음"}},
         "missing_required": missing_required,
-        "legacy": [{"key": "delegate_enabled", "replacement": "delegate.enabled"}],
-        "unknown": ["nope.nope"],
+        "unknown": ["delegate_enabled", "nope.nope"],
         "nonstandard": [{"key": "ctx.checkpoint_at_pct", "value": "75", "default": "70"}],
         "missing_for_latest": missing_for_latest,
     })).expect("판정 절")
@@ -515,19 +514,20 @@ fn first_view_is_the_first_marked_group_with_nav_marks_and_banner() {
     assert!(element(&html, "conf-ctx.checkpoint_at_pct").is_none());
     assert!(text(&element(&html, "conf-qa.live.cmd").expect("qa.live.cmd")).contains("! 필수 누락"));
     assert_eq!(text(&element(&html, "settings-banner").expect("배너")),
-               "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 모름");
+               "필수 누락 1 · 표준과 다른 값 1 · 갱신하면 필요 모름");
     assert!(element(&html, "settings-command").is_none() && !html.contains(r#"role="alert""#));
 }
 
-/// SettingsTab 10 — 앞 절에 배지가 없으면 첫 진입은 그 밖의 키 절이고, 폐지(대체 키)·모르는 항목 표시가 선다. 갱신하면 필요 목록이
-/// 있으면 그 행에 표시가 선다.
+/// SettingsTab 10 — 앞 절에 배지가 없으면 첫 진입은 그 밖의 키 절이고, 모르는 항목 표시가 선다(v1.10 구표기 키도 모르는 항목, 폐지 배지
+/// 없음). 갱신하면 필요 목록이 있으면 그 행에 표시가 선다.
 #[test]
-fn extra_keys_show_legacy_and_unknown_marks() {
+fn extra_keys_show_unknown_marks() {
     let html = settings_tab(settings_conf(&[], json!(["qa.platforms"])), demo_values(), true);
     assert!(text(&element(&html, "conf-qa.platforms").expect("qa.platforms")).contains("갱신하면 필요"), "{html}");
     let html = settings_tab(settings_conf(&[], Value::Null), demo_values(), false);
     assert!(element(&html, "group-그 밖의 키").is_some(), "{html}");
-    assert!(text(&element(&html, "conf-delegate_enabled").expect("폐지 행")).contains("폐지 · 대체 delegate.enabled"));
+    let old = text(&element(&html, "conf-delegate_enabled").expect("구표기 키 행"));
+    assert!(old.contains("모르는 항목") && !old.contains("폐지") && !old.contains("대체"), "{old}");
     assert!(text(&element(&html, "conf-nope.nope").expect("모르는 행")).contains("모르는 항목"));
 }
 
@@ -732,7 +732,7 @@ fn settings_banner_takes_the_fifth_list_from_the_adapter_reply() {
     let after = settings_tab_with(settings_conf(&["qa.live.cmd"], Value::Null), demo_values(), false,
                                   Some(settings_conf(&[], json!(["qa.live.cmd"]))));
     assert_eq!(text(&element(&after, "settings-banner").expect("배너")),
-               "필수 누락 1 · 폐지 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
+               "필수 누락 1 · 표준과 다른 값 1 · 갱신하면 필요 1");
     assert!(text(&element(&after, "conf-qa.live.cmd").expect("행")).contains("갱신하면 필요"), "{after}");
 }
 

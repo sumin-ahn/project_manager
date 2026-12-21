@@ -6,7 +6,6 @@
     "default": null,
     "marks": [
       "missing_required",
-      "legacy",
       "unknown",
       "missing_for_latest"
     ]
