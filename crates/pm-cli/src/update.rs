@@ -3,7 +3,8 @@
 //! 다. 프로젝트 밖에서는 이 PC 의 pm 만 올린다.
 //!
 //! `--to`·`--from`·`--finish`·`--changes`·`--check` 는 서로 함께 쓰지 못하고 `--check` 는 `--dry-run` 과도 못 쓴다(clap 해석 오류 2).
-//! `--json` 은 `--check` 와만 쓴다. `--to` 값이 `vX.Y.Z` 꼴이 아니면 2. 없는 인자
+//! `--json` 은 `--check` 와만 쓴다. 숨은 `--v1-dirty <목록 파일>` 은 1.11 같은 실행 넘어가기가 v1 홈의 다리에 넘기는 인자라 다른 인자와 함께
+//! 쓰지 못한다(N4, v2.1.0 에서 다리와 함께 지운다). `--to` 값이 `vX.Y.Z` 꼴이 아니면 2. 없는 인자
 //! (`--target`·`--into`·`--all-targets`·`--paths`·`--count-only`·`--log`)도 2 다. Ctrl+C 처리기는 명령마다 한 번 걸고, 깃발이 선 뒤에는
 //! 어느 갈래로 끝나든 130 이다(엔진 오류·거절 줄은 낸 뒤).
 
@@ -28,6 +29,7 @@ const FROM: &str = "from";
 const FINISH: &str = "finish";
 const CHECK: &str = "check";
 const JSON: &str = "json";
+const V1_DIRTY: &str = "v1_dirty";
 /// 원본·완료·확인을 고르는 인자 — 서로 함께 쓰지 못하고 `--changes` 와도 못 쓴다.
 const EXCLUSIVE: [&str; 5] = [TO, FROM, FINISH, CHANGES, CHECK];
 
@@ -51,6 +53,14 @@ pub(crate) fn update_command() -> Command {
         .arg(Arg::new(CHECK).long("check").action(ArgAction::SetTrue).conflicts_with_all(exclusive(CHECK)).conflicts_with(DRY_RUN))
         // clap 은 필요 인자가 다른 인자와 충돌하면 그 요구를 보지 않는다 — `--dry-run --json` 이 받아지지 않게 충돌도 직접 적는다.
         .arg(Arg::new(JSON).long("json").action(ArgAction::SetTrue).requires(CHECK).conflicts_with_all([DRY_RUN, TO, FROM, FINISH, CHANGES]))
+        .arg(
+            Arg::new(V1_DIRTY)
+                .long("v1-dirty")
+                .value_name("목록 파일")
+                .value_parser(clap::value_parser!(PathBuf))
+                .hide(true)
+                .conflicts_with_all([DRY_RUN, CHANGES, TO, FROM, FINISH, CHECK, JSON]),
+        )
 }
 
 /// 해석.
@@ -61,7 +71,14 @@ pub(crate) fn parse_update(matches: &ArgMatches) -> EngineUpdateOptions {
         (None, None) => None,
     };
     let check = matches.get_flag(CHECK).then(|| if matches.get_flag(JSON) { CheckForm::Json } else { CheckForm::Line });
-    EngineUpdateOptions { source, finish: matches.get_flag(FINISH), dry_run: matches.get_flag(DRY_RUN), changes: matches.get_flag(CHANGES), check }
+    EngineUpdateOptions {
+        source,
+        finish: matches.get_flag(FINISH),
+        dry_run: matches.get_flag(DRY_RUN),
+        changes: matches.get_flag(CHANGES),
+        check,
+        v1_dirty: matches.get_one::<PathBuf>(V1_DIRTY).cloned(),
+    }
 }
 
 /// 프로젝트 안 명령 진입 — 처리기를 걸고 차례를 돈다. 종료 코드는 한 곳(`finish`)에서 정한다.
@@ -133,6 +150,7 @@ mod tests {
         same(&["--check"], EngineUpdateOptions { check: Some(CheckForm::Line), ..Default::default() });
         same(&["--check", "--json"], EngineUpdateOptions { check: Some(CheckForm::Json), ..Default::default() });
         same(&["--json", "--check"], EngineUpdateOptions { check: Some(CheckForm::Json), ..Default::default() });
+        same(&["--v1-dirty", "x"], EngineUpdateOptions { v1_dirty: Some("x".into()), ..Default::default() });
         for bad in [
             &["--to", "2.0.0"][..],
             &["--to", "v2.0"],
@@ -161,6 +179,14 @@ mod tests {
             &["--from", "x", "--json"],
             &["--finish", "--json"],
             &["--changes", "--json"],
+            &["--v1-dirty"],
+            &["--v1-dirty", "x", "--dry-run"],
+            &["--v1-dirty", "x", "--changes"],
+            &["--v1-dirty", "x", "--to", "v2.0.0"],
+            &["--v1-dirty", "x", "--from", "y"],
+            &["--v1-dirty", "x", "--finish"],
+            &["--v1-dirty", "x", "--check"],
+            &["--v1-dirty", "x", "--check", "--json"],
         ] {
             assert_eq!(options(bad), Err((2, 2)), "{bad:?}");
         }
@@ -172,5 +198,7 @@ mod tests {
         assert_eq!(finish(ctx.out, Ok(Exit::Rejected), true).unwrap(), Exit::Interrupted);
         assert_eq!(finish(ctx.out, Ok(Exit::Success), false).unwrap(), Exit::Success);
         assert_eq!(home.take().1, "[엔진 오류] OSError: x\n");
+        let help = update_command().render_long_help().to_string();
+        assert!(help.contains("--finish") && !help.contains("v1-dirty"), "{help}");
     }
 }

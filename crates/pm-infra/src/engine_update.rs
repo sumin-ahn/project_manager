@@ -1,6 +1,6 @@
 //! `pm update` — 이 PC 의 `pm`(설치본) 올리기와 프로젝트 파일 맞추기 (R6-07 설계 8장, T-1181 S7·S8절).
 //!
-//! 차례(쓰는 실행): `--check`·`--changes` → (프로젝트 안) 다리 → 돌고 있는 파일이 설치본이 아니면 PC 설치 → `--finish` → 원본 정하기
+//! 차례(쓰는 실행): `--check`·`--changes` → 홈 판정(쓰기 0) → 돌고 있는 파일이 설치본이 아니면 PC 설치 → (v1 홈) 다리 → `--finish` → 원본 정하기
 //! (`--from` > `--to` > local.conf `upstream.path` > 받는 곳의 최신) → 받을 정체 정하기(쓰기 0, 최신은 `VERSION` 만 받는다) → 이 PC 의
 //! pm 과 같으면 받지 않는다 → 다르면 설치 잠금 안에서 받기(`SHA256SUMS` → 자산을 확인 전 이름으로) → 확인(sha256 → 실행 권한 → 정체)
 //! → 설치본 교체 → (프로젝트 안) 설치본의 `--home <홈> update --finish` 를 띄워 그 종료 코드. 받은 파일을 실행하는 자리(정체 줄)는
@@ -10,11 +10,12 @@
 //! 맞추기(`--finish`, 맞춤 갈래의 자동 맞추기): 홈 갱신 잠금 안에서 기록을 엄격히 읽고(새 판이면 거절) R6-06 출하본 맞추기를 한 뒤
 //! 성공이면 기록을 이 pm 의 판·커밋으로 쓴다(`release=` 는 그대로).
 //!
-//! 다리(R9-02, v2.1.0 에서 지운다): 쓰는 꼴(인자 없음·`--to`·`--from`·`--finish`)은 다리 중간 홈이면 인자 없음·`--finish` 는 `pm bridge`
-//! 와 같은 일을 하고 `--to`·`--from` 은 거절한다. 다리의 홈 단계를 마친 홈이면 잠금 안 첫머리에서 클론 단계를 돈다. `--dry-run`·
-//! `--check`·`--changes` 는 다리를 보지 않는다.
+//! 다리(R9-02·N4, v2.1.0 에서 지운다): v1 홈(`bridge::v1_home`)은 인자 없는 `pm update` 만 받아 PC 설치 뒤 다리를 돌고 그 종료로 끝난다
+//! (완료 단계를 띄우지 않는다). `--dry-run`·`--to`·`--from`·`--finish` 는 쓰기 0 으로 거절한다. `--v1-dirty <목록 파일>`(1.11 같은 실행
+//! 넘어가기가 넘긴다)은 v1 홈에서만 받는다. 다리의 홈 단계를 마친 홈이면 맞추기 잠금 안 첫머리에서 클론 단계를 돈다. `--check`·
+//! `--changes` 는 다리를 보지 않는다.
 
-use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, run_bridge, v1_engine_present, BridgeState};
+use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, interrupted_lines, read_v1_dirty, rerun_line, run_bridge, v1_home, BridgeState};
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::engine_check::CheckForm;
@@ -64,7 +65,7 @@ pub enum UpdateSource {
 }
 
 /// `pm update` 인자 — `source` 가 None 이면 원본 차례로 고른다. `finish` 는 받기·교체 없이 맞추기만. `check` 가 있으면 받는 곳의
-/// 최신 판과 견주기만 한다(`--check`, T-1167).
+/// 최신 판과 견주기만 한다(`--check`, T-1167). `v1_dirty` 는 1.11 이 넘긴 변경 목록 파일(v1 홈의 다리만 받는다, N4).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EngineUpdateOptions {
     pub source: Option<UpdateSource>,
@@ -72,7 +73,11 @@ pub struct EngineUpdateOptions {
     pub dry_run: bool,
     pub changes: bool,
     pub check: Option<CheckForm>,
+    pub v1_dirty: Option<PathBuf>,
 }
+
+/// v1 홈이 아닌 곳(프로젝트 밖 포함)에 준 `--v1-dirty` 거절 글.
+const V1_DIRTY_OUTSIDE_BRIDGE: &str = "[중단] --v1-dirty 는 v1 홈의 다리에서만 쓴다";
 
 /// 결과 — 종료와 설치본을 바꿨는가(콘솔 `[u]` 가 본다).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,18 +202,12 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
         ctx.out.line(&release_notes_line(&pin));
         return run_update_locked(ctx, UpdateOptions { dry_run: false, changes: true }, &interrupted, Some(interrupt)).map(|outcome| UpdateRun::kept(outcome.exit));
     }
-    if let (false, Some(ctx)) = (options.dry_run, place.project()) {
-        if v1_engine_present(&ctx.home.root)? {
-            if let BridgeState::Pending(_) = bridge_state(&ctx.home.root)? {
-                if options.source.is_some() {
-                    return Err(PmError::Reject(bridge_pending_line()));
-                }
-                return run_bridge(ctx, running, interrupt).map(UpdateRun::kept);
-            }
-        }
-    }
+    let bridge = bridge_plan(&place, options)?;
     let places = pc_places_of(place.env(), INSTALL_PURPOSE)?;
     let Some(pc) = ensure_installed(&place, &places, running, options.dry_run, interrupt)? else { return Ok(UpdateRun::kept(Exit::Interrupted)) };
+    if let (Some(listed), Some(ctx)) = (bridge, place.project()) {
+        return bridge_after_install(ctx, running, listed.as_deref(), &places.install, interrupt).map(UpdateRun::kept);
+    }
     if options.finish {
         let Some(ctx) = place.project() else { unreachable!("--finish 는 홈을 찾은 뒤에만 온다") };
         return finish(ctx, running, options.dry_run, interrupt).map(UpdateRun::kept);
@@ -247,6 +246,47 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
     place.out().line(&format!("✓ 이 PC 의 pm 을 바꿨다: {} → {} ({})", pc.short(), new.short(), display(&places.install)));
     place.out().line("다른 프로젝트는 그 프로젝트에서 pm 을 처음 실행할 때 맞춘다");
     finish_in_child(&place, &places, interrupt).map(|exit| UpdateRun { exit, replaced: true })
+}
+
+/// 홈 판정(쓰기 0) — v1 홈이면 다리를 돌 계획(1.11 이 넘긴 목록 포함)을 돌려준다. v1 홈에 준 `--dry-run`·`--to`·`--from`·`--finish` 는
+/// 거절이다(인자 없이 먼저 마친다). 목록 파일 읽기 실패는 엔진 오류다. v1 홈이 아닌데(프로젝트 밖 포함) `--v1-dirty` 가 있으면 거절이다.
+fn bridge_plan(place: &UpdatePlace<'_>, options: &EngineUpdateOptions) -> Result<Option<Option<Vec<String>>>, PmError> {
+    let v1 = match place.project() {
+        Some(ctx) => v1_home(&ctx.home.root)?,
+        None => false,
+    };
+    if !v1 {
+        return match options.v1_dirty {
+            Some(_) => Err(PmError::Reject(V1_DIRTY_OUTSIDE_BRIDGE.to_string())),
+            None => Ok(None),
+        };
+    }
+    if options.dry_run || options.source.is_some() || options.finish {
+        return Err(PmError::Reject(bridge_pending_line()));
+    }
+    let listed = options.v1_dirty.as_ref().map(|path| read_v1_dirty(&place.cwd().join(path))).transpose()?;
+    Ok(Some(listed))
+}
+
+/// PC 설치 뒤의 다리 — 그 종료로 끝난다. 엔진 오류는 그 줄 뒤에 다시 돌리기 줄을 내고 1 이다(다리 중간에서 멈춰도 `pm update` 한 줄로
+/// 이어 간다. 거절 글은 다리가 이미 안내를 붙였다). Ctrl+C 깃발이 서면(어느 갈래로 끝나든) 거절·엔진 오류 줄 뒤 멈춘 글과 다시 돌리기
+/// 줄을 내고 130.
+fn bridge_after_install(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
+    let result = run_bridge(ctx, running, listed, install, interrupt);
+    let interrupted = interrupt.interrupted() || matches!(result, Ok(Exit::Interrupted));
+    match result {
+        Ok(exit) if !interrupted => return Ok(exit),
+        Err(PmError::Reject(text)) if !interrupted => return Err(PmError::Reject(text)),
+        Err(PmError::Reject(text)) => ctx.out.err_line(&text),
+        Err(PmError::Engine(error)) => error.lines().iter().for_each(|line| ctx.out.err_line(line)),
+        Ok(_) => {}
+    }
+    if !interrupted {
+        ctx.out.err_line(&rerun_line());
+        return Ok(Exit::Rejected);
+    }
+    ctx.out.err_line(&interrupted_lines());
+    Ok(Exit::Interrupted)
 }
 
 /// 돌고 있는 파일이 설치본이 아니면 PC 설치(`--dry-run` 은 미리보기 줄만). 이 PC 의 pm(설치본 정체)을 돌려준다. 잠금을 기다리다
