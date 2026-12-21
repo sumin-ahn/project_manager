@@ -1,4 +1,4 @@
-// 실패 방향 — 홈의 pm 이 없거나 비정상 종료·빈 출력·깨진 JSON·두 줄·출력 한도 초과일 때(실제 프로세스), 막는 호출(일반 도구
+// 실패 방향 — PATH 에 pm 이 없거나 비정상 종료·빈 출력·깨진 JSON·두 줄·출력 한도 초과일 때(실제 프로세스), 막는 호출(일반 도구
 // 판정, 허용 기록)은 통과로 넘어가지 않고, 막지 않는 호출(ctx 안내, 압축 기록, 원칙 recall)은 도구 호출·이벤트를 막지 않는다.
 // 시간 상한은 어느 호출에도 두지 않는다(Bun 1.3 Windows spawnSync 결함).
 const assert = require("node:assert");
@@ -8,7 +8,7 @@ const {attempt, compactionEnded, deliver, promptEvent, sessionStub, setupPlugin,
 
 // 실패 꼴: 홈 만들기와 막는 호출 실패 글의 원인 꼴.
 const FAILURES = {
-  missing: [() => h.bareHome("fail missing pm"), /pm board 실행 불가\(.*ENOENT/],
+  missing: [() => h.bareHome("fail missing pm"), /pm board 실행 불가\(spawnSync pm ENOENT\)/],
   rc: [(home) => home.behave(null, {rc: "1", silent: "", err: "[엔진 오류] boom\n"}), /\[엔진 오류\] boom/],
   rcSilent: [(home) => home.behave(null, {rc: "3", silent: ""}), /pm board rc=3/],
   empty: [(home) => home.behave(null, {silent: ""}), /JSON 한 줄이 아님/],
@@ -73,11 +73,11 @@ h.test("F2 막지 않는 호출: ctx 안내·압축 기록·원칙 recall 은 pm
   }
   const missing = failingHome("missing");
   const snapshot = missing.load("ctx-guard-core.cjs").buildCompactionSnapshot(missing.root, "S");
-  assert.ok(snapshot.text.startsWith("[ctx-checkpoint] 압축 기록 실패: pm log 실행 불가(ENOENT: "), snapshot.text);
+  assert.strictEqual(snapshot.text, "[ctx-checkpoint] 압축 기록 실패: pm log 실행 불가(ENOENT: spawnSync pm ENOENT)");
 });
 
 // 바꿔 옮김 원본: test_opencode_adapter_parity.py::test_opencode_plugin_sync_process_runs_take_no_time_limit
-h.test("F3 엔진 호출 일곱 자리 모두 홈의 pm 을 셸·시간 상한 없이 띄우고 Python 을 찾지 않는다", async () => {
+h.test("F3 엔진 호출 일곱 자리 모두 PATH 의 pm 을 셸·시간 상한 없이 띄우고 Python 을 찾지 않는다", async () => {
   const home = h.fakeHome("no time limit");
   const realSpawn = childProcess.spawnSync;
   const launches = [];
@@ -99,7 +99,7 @@ h.test("F3 엔진 호출 일곱 자리 모두 홈의 pm 을 셸·시간 상한 �
   ctx.createCompactionCheckpoint(home.root, "S", "B");
   assert.strictEqual(launches.length, 7);
   for (const launch of launches) {
-    assert.strictEqual(launch.command, h.binaryPath(home.root), JSON.stringify(launch.args));
+    assert.strictEqual(launch.command, home.pm, JSON.stringify(launch.args));
     assert.ok(!("timeout" in launch.options) && !("shell" in launch.options), JSON.stringify(launch.options));
     assert.deepStrictEqual(launch.args.slice(0, 2), ["--home", home.root]);
     assert.ok(!launch.args.some((arg) => /python|\.py$/.test(arg)), JSON.stringify(launch.args));

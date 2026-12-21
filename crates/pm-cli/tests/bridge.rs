@@ -435,7 +435,7 @@ fn edited_configs() {
     for name in ["ctx", "git-check", "delegate-channel"] {
         assert!(after.contains(&format!("--home \\\"${{CLAUDE_PROJECT_DIR}}\\\" hook claude {name}\"")), "{name}");
     }
-    assert!(after.contains("\".project_manager/bin/pm --home . hook claude statusline\""));
+    assert!(after.contains("\"pm hook claude statusline\""), "{after}");
     assert!(run.out.contains("    .claude/settings.json:"), "{}", run.out);
     let entry = shipped_entry(&receipt(&home), ".claude/settings.json").cloned().unwrap();
     assert_eq!(field(&entry, "sha256"), pm_core::adapter_judgment::content_sha256(after.as_bytes()));

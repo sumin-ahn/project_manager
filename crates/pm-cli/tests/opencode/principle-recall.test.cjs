@@ -20,42 +20,40 @@ h.test("P1 toolSignal 순수 함수와 플러그인 정의 모양", () => {
 });
 
 // 바꿔 옮김 원본: test_pm_principles.py::test_t0934_recall_spawn_once_runtime_and_infra_failure
-h.test("P2 judgeRecall 은 홈의 pm 을 한 번 띄우고 실패는 다시 띄우지 않고 infra_error 로 돌려준다", () => {
-  const home = h.bareHome("recall spawn");
+h.test("P2 judgeRecall 은 PATH 의 pm 을 한 번 띄우고 실패는 다시 띄우지 않고 infra_error 로 돌려준다", () => {
+  const home = h.fakeHome("recall spawn");
   const m = home.load("principle-recall-core.cjs");
   const root = home.root;
   const expected = {count: 1, keys: ["K"], text: "원문\r\n회상"};
   const failures = {rc: /^engine rc$/, rcSilent: /^pm principles rc=7$/, missing: /^engine missing$/, timeout: /^engine timeout$/,
     throw: /^engine throw$/, null: /^판정 실행 실패$/, json: /^판정 JSON 파싱 실패\(/, scalar: /^판정 JSON 형태 불명$/};
-  for (const platform of ["win32", "linux"]) {
-    for (const outcome of ["success", ...Object.keys(failures)]) {
-      const calls = [];
-      const fake = (command, args, options) => {
-        calls.push(command);
-        assert.strictEqual(command, h.binaryPath(root, platform));
-        assert.deepStrictEqual(args, ["--home", root, "principles", "judge-recall", "--on", "edit", "--text", "원문\r\n입력",
-          "--session", "SID"]);
-        assert.deepStrictEqual(options, {encoding: "utf8"});
-        switch (outcome) {
-          case "throw": throw new Error("engine throw");
-          case "rc": return {status: 7, stderr: "engine rc"};
-          case "rcSilent": return {status: 7, stderr: ""};
-          case "missing": return {status: null, error: {code: "ENOENT", message: "engine missing"}};
-          case "timeout": return {status: null, error: {code: "ETIMEDOUT", message: "engine timeout"}};
-          case "null": return null;
-          case "json": return {status: 0, stdout: "bad JSON"};
-          case "scalar": return {status: 0, stdout: "7\n"};
-          default: return {status: 0, stdout: JSON.stringify(expected) + "\r\n"};
-        }
-      };
-      const got = m.judgeRecall(root, "edit", "원문\r\n입력", "SID", fake, platform);
-      if (outcome === "success") assert.deepStrictEqual(got, expected);
-      else {
-        assert.strictEqual(got.text, "", outcome);
-        assert.match(got.infra_error, failures[outcome], outcome);
+  for (const outcome of ["success", ...Object.keys(failures)]) {
+    const calls = [];
+    const fake = (command, args, options) => {
+      calls.push(command);
+      assert.strictEqual(command, home.pm);
+      assert.deepStrictEqual(args, ["--home", root, "principles", "judge-recall", "--on", "edit", "--text", "원문\r\n입력",
+        "--session", "SID"]);
+      assert.deepStrictEqual(options, {encoding: "utf8"});
+      switch (outcome) {
+        case "throw": throw new Error("engine throw");
+        case "rc": return {status: 7, stderr: "engine rc"};
+        case "rcSilent": return {status: 7, stderr: ""};
+        case "missing": return {status: null, error: {code: "ENOENT", message: "engine missing"}};
+        case "timeout": return {status: null, error: {code: "ETIMEDOUT", message: "engine timeout"}};
+        case "null": return null;
+        case "json": return {status: 0, stdout: "bad JSON"};
+        case "scalar": return {status: 0, stdout: "7\n"};
+        default: return {status: 0, stdout: JSON.stringify(expected) + "\r\n"};
       }
-      assert.strictEqual(calls.length, 1, `${platform}/${outcome}: 한 번만 띄운다`);
+    };
+    const got = m.judgeRecall(root, "edit", "원문\r\n입력", "SID", fake);
+    if (outcome === "success") assert.deepStrictEqual(got, expected);
+    else {
+      assert.strictEqual(got.text, "", outcome);
+      assert.match(got.infra_error, failures[outcome], outcome);
     }
+    assert.strictEqual(calls.length, 1, `${outcome}: 한 번만 띄운다`);
   }
   const seen = [];
   m.judgeRecall(root, "prompt", "", null, (command, args) => { seen.push(args); return {status: 0, stdout: "{}"}; });

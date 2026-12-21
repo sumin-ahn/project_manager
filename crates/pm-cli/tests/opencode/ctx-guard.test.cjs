@@ -152,24 +152,23 @@ h.test("C6 압축 끝은 snapshot 출력을 세션+generation marker 로 원자�
 // 바꿔 옮김 원본: test_opencode_ctx_guard.py::test_engine_root_is_install_tree_not_ancestor_project
 h.test("C7 중첩 트리에서 엔진 루트는 세션 폴더·조상이 아니라 자기 설치 트리다", async () => {
   const outer = h.fakeHome("outer project");
-  outer.behave("log-snapshot", {out: "OUTER-PROJECT-SNAPSHOT\n"});
+  outer.behave("log-snapshot", {out: "INSTALL-SNAPSHOT\n"});
+  outer.behave(null, {silent: ""});
   const innerRoot = path.join(outer.root, "nested", "inner");
   fs.mkdirSync(innerRoot, {recursive: true});
   const lib = path.join(innerRoot, ".opencode", "lib");
   fs.mkdirSync(lib, {recursive: true});
   for (const name of fs.readdirSync(outer.lib)) fs.copyFileSync(path.join(outer.lib, name), path.join(lib, name));
-  const innerPm = h.placePm(innerRoot, h.FAKE_PM);
-  h.behave(innerPm, "log-snapshot", {out: "INNER-INSTALL-SNAPSHOT\n"});
-  h.behave(innerPm, null, {silent: ""});
   const m = require(path.join(lib, "ctx-guard-core.cjs"));
   await m.createCtxGuard({location: {directory: outer.root}, session: sessionStub()}).event(compactionEnded("ses_root"));
   const markerDir = path.join(innerRoot, ...h.MARKER_DIR_PARTS);
   const markers = fs.readdirSync(markerDir).filter((name) => name.startsWith("compact-snapshot.ses_root."));
   assert.strictEqual(markers.length, 1);
-  assert.strictEqual(fs.readFileSync(path.join(markerDir, markers[0]), "utf8"), "INNER-INSTALL-SNAPSHOT\n");
+  assert.strictEqual(fs.readFileSync(path.join(markerDir, markers[0]), "utf8"), "INSTALL-SNAPSHOT\n");
   assert.ok(!fs.existsSync(path.join(outer.root, ...h.MARKER_DIR_PARTS)), "바깥 프로젝트에 marker");
-  assert.deepStrictEqual(outer.calls(), [], "바깥 프로젝트의 pm 을 띄웠다");
-  assert.ok(h.calls(innerPm).every((args) => args[1] === innerRoot));
+  // PATH 의 pm 은 하나이고, 안쪽 설치 트리의 lib 는 언제나 안쪽 뿌리를 --home 으로 넘긴다.
+  const launched = outer.calls();
+  assert.ok(launched.length >= 1 && launched.every((args) => args[0] === "--home" && args[1] === innerRoot), JSON.stringify(launched));
 });
 
 // 옮김 원본: test_opencode_ctx_guard.py::test_plugin_snapshot_session_key_cannot_escape_marker_directory
@@ -706,32 +705,30 @@ h.test("C23 면제 자식은 marker 를 만들지도 쓰지도 않고 snapshot·
 
 // 바꿔 옮김 원본: test_opencode_ctx_guard.py::test_create_compaction_checkpoint_passes_boundary_and_post_phase,
 // test_t0953_compaction_snapshot_uses_session_id_and_stages_failure_reason, test_t0934_pm_log_spawn_once_options_and_raw_payload
-h.test("C24 pm log snapshot·checkpoint 는 홈의 pm 을 한 번 띄우고 인자·옵션을 지키며 실패 사유를 싣는다", () => {
-  const home = h.bareHome("pm log spawn");
+h.test("C24 pm log snapshot·checkpoint 는 PATH 의 pm 을 한 번 띄우고 인자·옵션을 지키며 실패 사유를 싣는다", () => {
+  const home = h.fakeHome("pm log spawn");
   const m = home.load("ctx-guard-core.cjs");
   const root = home.root;
   const raw = "원문\r\n둘째\r\n";
-  for (const platform of ["linux", "win32"]) {
-    for (const capture of [true, false]) {
-      for (const outcome of ["success", "rc", "missing", "timeout", "null", "throw"]) {
-        const calls = [];
-        const argv = capture ? ["snapshot", "--session-id", "ses with space"] : ["checkpoint", "--trigger", "compaction", "--phase", "post"];
-        const expected = {success: {status: 0, stdout: raw, stderr: ""}, rc: {status: 7, stdout: "", stderr: "engine rc"},
-          missing: {status: null, error: {code: "ENOENT", message: "missing"}},
-          timeout: {status: null, error: {code: "ETIMEDOUT", message: "timeout"}}, null: null}[outcome];
-        const fake = (command, args, options) => {
-          calls.push(command);
-          assert.strictEqual(command, h.binaryPath(root, platform));
-          assert.deepStrictEqual(args, ["--home", root, "log", ...argv]);
-          assert.deepStrictEqual(options, {cwd: root, encoding: "utf8", maxBuffer: 32768,
-            stdio: capture ? ["ignore", "pipe", "ignore"] : ["ignore", "ignore", "ignore"]});
-          if (outcome === "throw") throw new Error("engine throw");
-          return expected;
-        };
-        if (outcome === "throw") assert.throws(() => m.runPmLog(root, argv, {capture, platform}, fake), /engine throw/);
-        else assert.strictEqual(m.runPmLog(root, argv, {capture, platform}, fake), expected);
-        assert.strictEqual(calls.length, 1);
-      }
+  for (const capture of [true, false]) {
+    for (const outcome of ["success", "rc", "missing", "timeout", "null", "throw"]) {
+      const calls = [];
+      const argv = capture ? ["snapshot", "--session-id", "ses with space"] : ["checkpoint", "--trigger", "compaction", "--phase", "post"];
+      const expected = {success: {status: 0, stdout: raw, stderr: ""}, rc: {status: 7, stdout: "", stderr: "engine rc"},
+        missing: {status: null, error: {code: "ENOENT", message: "missing"}},
+        timeout: {status: null, error: {code: "ETIMEDOUT", message: "timeout"}}, null: null}[outcome];
+      const fake = (command, args, options) => {
+        calls.push(command);
+        assert.strictEqual(command, home.pm);
+        assert.deepStrictEqual(args, ["--home", root, "log", ...argv]);
+        assert.deepStrictEqual(options, {cwd: root, encoding: "utf8", maxBuffer: 32768,
+          stdio: capture ? ["ignore", "pipe", "ignore"] : ["ignore", "ignore", "ignore"]});
+        if (outcome === "throw") throw new Error("engine throw");
+        return expected;
+      };
+      if (outcome === "throw") assert.throws(() => m.runPmLog(root, argv, {capture}, fake), /engine throw/);
+      else assert.strictEqual(m.runPmLog(root, argv, {capture}, fake), expected);
+      assert.strictEqual(calls.length, 1);
     }
   }
   const seen = [];

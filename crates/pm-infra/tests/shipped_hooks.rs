@@ -1,5 +1,6 @@
-//! 출하본 훅 설정(R7-09) — 실행 파일 안 출하본 `settings.json`·`hooks.json` 의 훅 명령이 홈의 실행 파일을 R7-07 의 이름으로 부르고,
-//! 래퍼·Python 낱말과 절대경로가 없고, 진입점·대체 응답·시간 층·기능 표가 맞는지 본다.
+//! 출하본 훅 설정(R7-09) — 실행 파일 안 출하본 `settings.json`·`hooks.json` 의 훅 명령이 PATH 의 `pm` 을 R7-07 의 이름으로 부르고,
+//! 래퍼·Python 낱말과 절대경로가 없고, 진입점·대체 응답·시간 층·기능 표가 맞는지 본다. 출하 설정 열네 파일에 홈 실행 파일 자리와
+//! 진입 스크립트 이름이 없는지도 본다(T-1183).
 //!
 //! 옮긴 Python 시험(바꿔 옮김): `test_adapter_feature_parity.py` 다섯(`feature_table_matches_shipped_trees`,
 //! `known_intentional_asymmetries_do_not_leak_into_other_harnesses`, `removing_a_shipped_codex_card_trips_red`,
@@ -17,7 +18,7 @@ use pm_core::adapter_documents::parse_adapter_config;
 use pm_core::adapter_features::{feature_rows, FEATURE_SAME};
 use pm_core::ctx_recovery::SNAPSHOT_MAX_BYTES;
 use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES};
-use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_binary, judge_config, judge_entrypoints, HookUnit};
+use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_pm, judge_config, judge_entrypoints, HookUnit};
 use pm_core::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_infra::hook_sets::shipped_units;
 use pm_infra::shipped::{file, files};
@@ -29,12 +30,25 @@ const CODEX_HOOKS: &str = "templates/codex/.codex/hooks.json";
 const CTX_GUARD_CORE: &str = "templates/opencode/.opencode/lib/ctx-guard-core.cjs";
 const SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pm-core/tests/data/codex_0_147_0_hook_io_schema.json");
 const HOOK_TIMEOUT_SECS: i128 = 15;
-const CLAUDE_COMMAND_HEAD: &str = r#""${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm" --home "${CLAUDE_PROJECT_DIR}" hook claude "#;
-const STATUSLINE_COMMAND: &str = ".project_manager/bin/pm --home . hook claude statusline";
-/// Codex POSIX 명령 틀(설계 4.2절). `FALLBACK` 은 그 이벤트의 대체 JSON, `EVENT` 는 이벤트 이름.
-const CODEX_POSIX_TEMPLATE: &str = r#"fallback='FALLBACK'; d=$(pwd -P); while [ -n "$d" ] && [ ! -f "$d/.project_manager/install.json" ]; do d=${d%/*}; done; out=$("$d/.project_manager/bin/pm" --home "$d" hook codex EVENT); rc=$?; if [ "$rc" -eq 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; else printf '%s\n' "$fallback"; fi"#;
-/// Codex Windows 명령 틀 — PM 이 Windows 11 VM(PowerShell 5.1)에서 W1·W2 로 잰 글 그대로(2026-12-15, `/tmp/pm-proto/vm-w15.ps1`).
-const CODEX_WINDOWS_TEMPLATE: &str = r#"$fallback = 'FALLBACK'; $d = [Environment]::CurrentDirectory; while ($d -and -not (Test-Path -LiteralPath ($d + '/.project_manager/install.json') -PathType Leaf)) { $d = Split-Path -Parent $d }; $out = & ($d + '/.project_manager/bin/pm.exe') --home $d hook codex EVENT; if ($LASTEXITCODE -eq 0 -and $null -ne $out -and @($out).Count -gt 0) { Write-Output $out } else { Write-Output $fallback }"#;
+const CLAUDE_COMMAND_HEAD: &str = r#"pm --home "${CLAUDE_PROJECT_DIR}" hook claude "#;
+const STATUSLINE_COMMAND: &str = "pm hook claude statusline";
+/// Codex POSIX 명령 틀(T-1183 설계 표 S1-3). `FALLBACK` 은 그 이벤트의 대체 JSON, `EVENT` 는 이벤트 이름. 홈은 pm 이 위로 찾는다.
+const CODEX_POSIX_TEMPLATE: &str = r#"fallback='FALLBACK'; out=$(pm hook codex EVENT); rc=$?; if [ "$rc" -eq 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; else printf '%s\n' "$fallback"; fi"#;
+/// Codex Windows 명령 틀(T-1183 설계 표 S1-3) — 2026-12-15 W1·W2 로 잰 글에서 홈 찾기 반복을 지우고 `& pm` 으로 바꾼 것. PowerShell 5.1
+/// 에서 다시 재는 일은 T-1183 의 W-2(PM)다.
+const CODEX_WINDOWS_TEMPLATE: &str = r#"$fallback = 'FALLBACK'; $out = & pm hook codex EVENT; if ($LASTEXITCODE -eq 0 -and $null -ne $out -and @($out).Count -gt 0) { Write-Output $out } else { Write-Output $fallback }"#;
+/// 출하 설정 열네 파일 — Claude settings, Codex 설정 셋, OpenCode 설정과 lib 다섯·plugins 넷.
+const SHIPPED_SETTING_FILES: [&str; 5] = [
+    CLAUDE_SETTINGS,
+    CODEX_HOOKS,
+    "templates/codex/.codex/config.toml",
+    "templates/codex/.codex/rules/default.rules",
+    "templates/opencode/.opencode/opencode.jsonc",
+];
+const OPENCODE_LIB: &str = "templates/opencode/.opencode/lib/";
+const OPENCODE_PLUGINS: &str = "templates/opencode/.opencode/plugins/";
+/// 홈 실행 파일 자리와 진입 스크립트 이름(출하 설정에 없어야 한다).
+const RETIRED_LAUNCHERS: [&str; 3] = [".project_manager/bin", "pm-config", "pm-update"];
 const BLOCKING_KEYS: [&str; 5] = ["decision", "reason", "hookSpecificOutput", "systemMessage", "suppressOutput"];
 const WARNING_KEYS: [&str; 2] = ["systemMessage", "suppressOutput"];
 const RETIRED_WORDS: [&str; 6] = ["ctx_stop_hook", "pm_orch_", "python", "delegate_channel_guard_hook", "ctx_statusline", ".sh"];
@@ -186,14 +200,14 @@ fn shipped_hook_configs_call_the_home_binary() {
     let claude = document(CLAUDE_SETTINGS);
     let codex = document(CODEX_HOOKS);
 
-    // ── 모든 훅 명령이 홈의 실행 파일을 R7-07 의 이름으로 부르고, 래퍼·Python 낱말·절대경로가 없다(J-7) ──
+    // ── 모든 훅 명령이 PATH 의 pm 을 R7-07 의 이름으로 부르고, 래퍼·Python 낱말·절대경로가 없다(J-7) ──
     for (harness, doc, supported) in [("claude", &claude, &CLAUDE_HOOK_NAMES[..]), ("codex", &codex, &CODEX_ENTRYPOINT_EVENTS[..])] {
         for (event, _, item) in entries(doc) {
             assert_eq!(item.get("timeout"), Some(&JValue::Int(HOOK_TIMEOUT_SECS)), "{harness} {event}");
             assert_eq!(item.get("type").and_then(JValue::as_str), Some("command"));
             for key in ["command", "commandWindows"] {
                 let Some(command) = item.get(key).and_then(JValue::as_str) else { continue };
-                assert!(invokes_binary(command), "{harness} {event} {key}");
+                assert!(invokes_pm(command), "{harness} {event} {key}");
                 let names = invoked_names(command, harness);
                 assert_eq!(names.len(), 1, "{harness} {event} {key}: {names:?}");
                 assert!(supported.contains(&names[0].as_str()), "{harness} {event}: {}", names[0]);
@@ -237,7 +251,7 @@ fn shipped_hook_configs_call_the_home_binary() {
     // ── Codex: 이벤트 여섯이 R7-07 상수와 같고, 이벤트마다 묶음 하나·항목 하나, 명령 글이 틀과 같다 ──
     assert_eq!(keys(codex.get("hooks").unwrap()), CODEX_ENTRYPOINT_EVENTS);
     let description = codex.get("description").and_then(JValue::as_str).unwrap();
-    assert!(description.starts_with("Every hook event runs the home's engine binary .project_manager/bin/pm as `pm --home <home> hook codex <event>`"));
+    assert!(description.starts_with("Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up"), "{description}");
     assert!(description.ends_with("Execpolicy remains argv-only and cannot enforce spawn metadata."), "뒤 세 문장은 그대로");
     for event in CODEX_ENTRYPOINT_EVENTS {
         let groups = groups(&codex, event);
@@ -248,11 +262,14 @@ fn shipped_hook_configs_call_the_home_binary() {
         assert_eq!(items.len(), 1);
         let posix = items[0].get("command").and_then(JValue::as_str).unwrap();
         let windows = items[0].get("commandWindows").and_then(JValue::as_str).unwrap();
-        let fallback = between(posix, "fallback='", "'; d=");
-        assert_eq!(between(windows, "$fallback = '", "'; $d ="), fallback, "{event}: 두 OS 의 대체 JSON");
+        let fallback = between(posix, "fallback='", "'; out=");
+        assert_eq!(between(windows, "$fallback = '", "'; $out ="), fallback, "{event}: 두 OS 의 대체 JSON");
         assert!(!fallback.contains('\''), "{event}: 작은따옴표 없음(두 셸의 글 안)");
         assert_eq!(posix, CODEX_POSIX_TEMPLATE.replace("FALLBACK", fallback).replace("EVENT", event), "{event} POSIX");
-        assert_eq!(windows, CODEX_WINDOWS_TEMPLATE.replace("FALLBACK", fallback).replace("EVENT", event), "{event} Windows(W1 측정 글)");
+        assert_eq!(windows, CODEX_WINDOWS_TEMPLATE.replace("FALLBACK", fallback).replace("EVENT", event), "{event} Windows");
+        for command in [posix, windows] {
+            assert!(!command.contains("install.json") && !command.contains("--home"), "{event}: 홈은 pm 이 찾는다: {command}");
+        }
         let parsed = loads(fallback).unwrap_or_else(|error| panic!("{event}: {error:?}"));
         if event == "PreToolUse" {
             assert_eq!(keys(&parsed), BLOCKING_KEYS, "막는 5키");
@@ -299,7 +316,7 @@ fn shipped_hook_configs_call_the_home_binary() {
     assert!(rows.iter().all(|row| row.verdict == FEATURE_SAME));
     let pre_tool = rows.iter().find(|row| row.name == "hooks.PreToolUse").unwrap();
     let units = pre_tool.project.as_ref().and_then(JValue::as_str).unwrap();
-    for unit in ["*:.project_manager/bin/pm hook claude ctx", "Agent:.project_manager/bin/pm hook claude delegate-channel"] {
+    for unit in ["*:pm hook claude ctx", "Agent:pm hook claude delegate-channel"] {
         assert!(units.split(", ").any(|item| item == unit), "{unit}: {units}");
     }
     let settings_text = file(CLAUDE_SETTINGS).unwrap().text().unwrap();
@@ -333,4 +350,24 @@ fn shipped_hook_configs_call_the_home_binary() {
     leaked.get_mut("claude").unwrap().insert("pm".into());
     assert!(violations(&leaked).iter().any(|line| line.starts_with("pm:")), "의도된 비대칭이 다른 하네스로 새면 어긋남");
     assert!(harness_features("gemini", &shipped_keys).is_err());
+}
+
+#[test]
+fn shipped_settings_hold_no_home_binary_or_entry_script() {
+    let keys: Vec<String> = files()
+        .map(|file| file.key.to_string())
+        .filter(|key| {
+            SHIPPED_SETTING_FILES.contains(&key.as_str())
+                || key.strip_prefix(OPENCODE_LIB).is_some_and(|name| name.ends_with(".cjs") && !name.contains('/'))
+                || key.strip_prefix(OPENCODE_PLUGINS).is_some_and(|name| name.ends_with(".js") && !name.contains('/'))
+        })
+        .collect();
+    assert_eq!(keys.len(), 14, "{keys:?}");
+    for key in &keys {
+        // 역사선 꼴(`.project_manager\bin`)도 같은 자리로 읽는다.
+        let text = file(key).unwrap().text().unwrap().replace('\\', "/");
+        for retired in RETIRED_LAUNCHERS {
+            assert!(!text.contains(retired), "{key}: {retired}");
+        }
+    }
 }

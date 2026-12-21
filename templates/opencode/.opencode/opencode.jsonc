@@ -24,7 +24,7 @@
   //   와 압축 비율(`ctx.compact_at_pct`)로 최상위 `compaction.reserved`(= 적용 한도 − 압축 지점)와 모델
   //   항목의 `limit.input`(= 적용 한도)을 쓴다. PC 마다 다른 값이라 이 파일이 아니라 `.opencode/opencode.json`
   //   (git 무시)에 쓰고, 이 파일에 남은 같은 키는 지운다(같은 키가 두 파일에 있으면 이 파일이 이긴다).
-  //   값은 local.conf 에서 고친다(pm-update·pm-config apply 가 다시 쓴다). 적용 한도는 사용 한도와 대상 모델
+  //   값은 local.conf 에서 고친다(pm update·pm config apply 가 다시 쓴다). 적용 한도는 사용 한도와 대상 모델
   //   가용 한도 가운데 가장 작은 값이다. opencode 는 min(`limit.input`, `limit.context`) − `compaction.reserved`
   //   에서 압축한다.
   // (토큰추적·경고·checkpoint 안내는 .opencode/plugins/ctx-guard.js 가 autoload 로 담당 — 차단 없음.)

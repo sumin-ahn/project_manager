@@ -199,9 +199,9 @@ mod tests {
             r#"{"env": {"a": 1}, "permissions": {"allow": ["x", "y"]}, "statusLine": "s", "autoCompactEnabled": false,
                 "hooks": {"Stop": [{"hooks": [{"command": "bash ./.claude/s.sh --a"}]}], "PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "x.sh"}]}]}}"#,
             r#"{"env": {"a": 1}, "permissions": {"allow": ["x", "z"], "deny": []}, "autoCompactEnabled": 0,
-                "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"}]}]}}"#,
+                "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": "pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"}]}]}}"#,
         );
-        let latest_pre_tool = "*:.project_manager/bin/pm --home ${CLAUDE_PROJECT_DIR} hook claude ctx, *:.project_manager/bin/pm hook claude ctx";
+        let latest_pre_tool = "*:pm --home ${CLAUDE_PROJECT_DIR} hook claude ctx, *:pm hook claude ctx";
         let int = |value: i128| Some(JValue::Int(value));
         assert_eq!(
             found,

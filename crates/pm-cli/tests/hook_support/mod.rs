@@ -1,10 +1,8 @@
-// 훅 명령 글·OpenCode 플러그인 시험의 가짜 `pm`(`examples/hook_fake_pm.rs`)과 실제 `pm` 을 홈에 놓는 도우미
+// 훅 명령 글·OpenCode 플러그인 시험의 가짜 `pm`(`examples/hook_fake_pm.rs`)과 실제 `pm` 을 PATH 폴더에 놓는 도우미
 // (`tests/shipped_hook_commands.rs`·`tests/opencode_plugin.rs` 가 함께 쓴다). 가짜 `pm` 은 이 시험 프로세스가 `rustc` 로 한 번
 // 컴파일한다(`cargo test -p pm-cli --test it <이름>::` 하나만 돌려도 찾을 수 있게 cargo 의 예제 빌드에 기대지 않는다).
 #![allow(dead_code)]
 
-use pm_core::hook_set_rules::hook_binary_rel;
-use pm_core::platform::Os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,15 +39,10 @@ pub fn fake_pm_exe() -> &'static Path {
     })
 }
 
-/// 홈 안 이 OS 의 실행 파일 자리(마디마다 `join`).
-pub fn binary_path(home: &Path) -> PathBuf {
-    hook_binary_rel(Os::CURRENT).split('/').fold(home.to_path_buf(), |path, part| path.join(part))
-}
-
-/// `exe` 를 홈의 실행 파일 자리에 복사한다(권한 비트도 복사된다).
-pub fn place_binary(home: &Path, exe: &Path) -> PathBuf {
-    let target = binary_path(home);
-    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+/// `exe` 를 PATH 에 넣을 폴더 `dir` 에 이 OS 의 pm 이름(`pm`, Windows `pm.exe`)으로 복사한다(권한 비트도 복사된다).
+pub fn place_pm(dir: &Path, exe: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let target = dir.join(if cfg!(windows) { "pm.exe" } else { "pm" });
     crate::common::fake_exec::copy_executable(exe, &target);
     target
 }

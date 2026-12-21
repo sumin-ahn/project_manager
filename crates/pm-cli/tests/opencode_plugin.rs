@@ -3,10 +3,11 @@
 //! 건너뛰지 않는다).
 //!
 //! `tests/opencode/*.test.cjs` 마다 `node <시험 파일> <가짜 pm> <실제 pm> <출하 .opencode> <작업 폴더>` 를 띄워 종료 코드 0 과
-//! 마지막 줄 `SUITE_OK <n>`(n > 0)을 본다. 시험은 출하 lib·plugins 를 작업 폴더 아래 임시 홈에 복사해 쓰고, 홈의 실행 파일 자리에는
+//! 마지막 줄 `SUITE_OK <n>`(n > 0)을 본다. 시험은 출하 lib·plugins 를 작업 폴더 아래 임시 홈에 복사해 쓰고, PATH 맨 앞 폴더에
 //! 가짜 `pm`(`examples/hook_fake_pm.rs`) 또는 이 슬롯에서 지은 실제 `pm` 에 넘기는 가짜 `pm` 을 둔다. 플러그인은 언제나
 //! `--home <임시 홈>` 을 넘긴다. 작업 폴더는 시스템 임시 폴더 아래이고(위 폴더에 홈 표지가 없음을 먼저 본다) 자식 환경의 `HOME`·
-//! `USERPROFILE` 은 그 안, `PATH` 는 node 가 든 폴더와 git 폴더(Windows 는 설치 뿌리의 `cmd`)뿐이다(실제 하네스를 찾지 못한다). 하네스는 띄우지 않는다.
+//! `USERPROFILE` 은 그 안, `PATH` 는 node 가 든 폴더와 git 폴더(Windows 는 설치 뿌리의 `cmd`)뿐이다(실제 하네스를 찾지 못한다). 그 두
+//! 폴더에 `pm` 이 있으면 시험이 PATH 의 pm 없음을 만들 수 없어 시작 전에 실패한다. 하네스는 띄우지 않는다.
 //!
 //! 옮긴 Python 시험과 갈래는 R7-09 구현 라운드의 시험 대응표에 행마다 있다.
 
@@ -102,6 +103,12 @@ fn opencode_plugin_node_suites_pass() {
     }
     let user_home = tmp.0.join("user-home");
     std::fs::create_dir_all(&user_home).unwrap();
+    // PATH 에 pm 이 없는 갈래를 시험이 만든다 — 자식 PATH 폴더에 pm 이 있으면 건너뛰지 않고 실패한다.
+    for folder in [&node_dir, &git_dir] {
+        for name in ["pm", "pm.exe"] {
+            assert!(!folder.join(name).exists(), "자식 PATH 폴더에 {name} 이 있다: {}", folder.display());
+        }
+    }
     let path = std::env::join_paths([node_dir.clone(), git_dir]).unwrap();
     let fake = fake_pm_exe();
     let real = Path::new(env!("CARGO_BIN_EXE_pm"));

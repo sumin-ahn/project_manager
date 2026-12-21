@@ -14,11 +14,11 @@
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const { createWarningChannel } = require("./warning-channel-core.cjs");
-const { noVerdict, pmCommand } = require("./delegate-channel-core.cjs");
+const { noVerdict, spawnPm } = require("./delegate-channel-core.cjs");
 const { toolSignal } = require("./principle-recall-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
-// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
+// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트를 --home 으로 넘긴다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 
 // 사용자 프롬프트의 허용 표시 — 허용 기록 진입 여부만 고른다(판정 우회 아님).
@@ -43,7 +43,7 @@ function errorText(error) {
   return error && error.message ? error.message : String(error);
 }
 
-// `pm board` 하위 명령 1회 실행 — 홈의 실행 파일을 셸 없이 띄우고, 실행 실패·rc≠0 은 예외로 올린다.
+// `pm board` 하위 명령 1회 실행 — PATH 의 pm 을 셸 없이 띄우고, 실행 실패·rc≠0 은 예외로 올린다.
 // 시간 제한(timeout)을 주지 않는다. opencode 가 싣는 Bun 1.3 의 Windows spawnSync 는 시간 제한을 앞
 // spawnSync 가 끝난 시각부터 재므로, 그 뒤 제한보다 오래 쉬었으면 자식을 띄우자마자 끝낸다(ETIMEDOUT).
 // cwd 는 판정 요청의 상대 경로가 기대는 폴더다. opencode 2.x 상주 서비스의 프로세스 폴더는 세션 폴더가
@@ -54,9 +54,9 @@ function runBoard(root, argv, input, options = {}) {
 
 // `runBoard` 와 같되 0 종료의 표준 오류(앞뒤 공백을 뗀 글)도 돌려준다 — 엔진이 판정과 함께 내는 경고(판이 어긋난 홈 등) 자리.
 function runBoardOutput(root, argv, input, {
-  spawnSync = childProcess.spawnSync, platform = process.platform, cwd,
+  spawnSync = childProcess.spawnSync, cwd,
 } = {}) {
-  const result = spawnSync(pmCommand(root, platform), ["--home", root, "board", ...argv], {
+  const result = spawnPm(spawnSync, ["--home", root, "board", ...argv], {
     cwd, encoding: "utf8", maxBuffer: BOARD_MAX_BUFFER, input,
   });
   if (!result) throw new Error("pm board 실행 결과 없음");
@@ -248,7 +248,7 @@ function createToolBoundary({
     let response;
     let notice;
     try {
-      ({response, notice} = runHookTool(root, rootSID, request, { spawnSync, platform, cwd: directory }));
+      ({response, notice} = runHookTool(root, rootSID, request, { spawnSync, cwd: directory }));
     } catch (error) {
       throw noVerdict("git-check", errorText(error));
     }

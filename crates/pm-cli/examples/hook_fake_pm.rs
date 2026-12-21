@@ -1,4 +1,4 @@
-//! 가짜 `pm` — 훅 명령 글과 OpenCode 플러그인 시험이 홈의 `.project_manager/bin/pm`(Windows `pm.exe`) 자리에 둔다.
+//! 가짜 `pm` — 훅 명령 글과 OpenCode 플러그인 시험이 PATH 폴더의 `pm`(Windows `pm.exe`) 자리에 둔다.
 //!
 //! 표준 라이브러리만 쓴다(cargo 시험이 이 파일 하나를 `rustc` 로 따로 컴파일한다). 받은 인자와 표준 입력 길이를 한 줄 JSON
 //! `{"fake":true,"args":[…],"stdin":<바이트 수>}` 로 표준 출력에 낸다. 실행 파일 옆 파일(같은 이름에 확장자만 다름)로 거동을 바꾼다:
