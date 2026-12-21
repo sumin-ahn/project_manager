@@ -505,17 +505,17 @@ mod tests {
         assert_eq!(local_files(&h), before);
     }
 
-    /// 설정 읽기 실패(구표기 키)는 경계 표식을 쓰기 전에 끝나고, 고친 뒤 같은 경계를 처음처럼 처리한다(D4 를 고침).
+    /// 설정 읽기 실패(UTF-8 아닌 local.conf)는 경계 표식을 쓰기 전에 끝나고, 고친 뒤 같은 경계를 처음처럼 처리한다(D4 를 고침).
     #[test]
     fn config_failure_before_boundary_marker() {
         let d = TempDir::new();
         let h = budget_home(&d, "home");
-        std::fs::write(&h.local_conf, "ctx_window_tokens=12345\n").unwrap();
+        std::fs::write(&h.local_conf, b"ctx.checkpoint_at_pct=\xff\n").unwrap();
         let error = match judge_context(&h, CtxHarness::Claude, "ord", 150_000, None, true, Some("b-order")) {
             Err(PmError::Engine(error)) => error,
             other => panic!("{other:?}"),
         };
-        assert_eq!(error.kind, "LegacyConfKeyError");
+        assert_eq!(error.kind, "UnicodeDecodeError");
         assert!(markers(&h).is_empty());
         std::fs::write(&h.local_conf, "").unwrap();
         assert!(judge(&h, 150_000, "ord", Some("b-order")).compaction_new);

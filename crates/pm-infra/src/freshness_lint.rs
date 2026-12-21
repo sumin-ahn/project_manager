@@ -683,11 +683,6 @@ mod tests {
         page_with_owner(&kit, "repo: upstream");
         std::fs::create_dir_all(&kit.home.local_conf).unwrap();
         assert!(lint_domain_freshness(&ctx(&kit, &no_git())).is_err());
-        // 같은 홈의 막는 구표기 키도 엔진 오류다.
-        let kit = Kit::bare();
-        page_with_owner(&kit, "repo: upstream");
-        write_file(&kit.home.local_conf, "user=decoy\nupstream.path=x\n");
-        assert!(lint_domain_freshness(&ctx(&kit, &no_git())).is_err());
     }
 
     /// 홈이 git 저장소가 아니면 `self` 소유 문서의 고정 커밋 판정이 엔진 오류다(Python 은 조용히 건너뜀, 다른 동작 8).

@@ -45,7 +45,7 @@ pub fn repo_registry_git(home: &Home, repo: &str) -> Result<Option<String>, Engi
         .find_map(|row| row_get(row, "git").filter(|git| !git.is_empty()).map(str::to_string)))
 }
 
-/// `local.conf` 한 키의 마지막 값(빈 마지막 값은 해제, `upstream show` 와 같은 규칙). 읽기 실패·막는 구표기 키는 엔진 오류다.
+/// `local.conf` 한 키의 마지막 값(빈 마지막 값은 해제, `upstream show` 와 같은 규칙). 읽기 실패는 엔진 오류다.
 fn local_conf_value(home: &Home, key: &str) -> Result<Option<String>, EngineError> {
     Ok(local_config(home)?.into_iter().filter(|(name, _)| name == key).map(|(_, value)| value).next_back())
 }

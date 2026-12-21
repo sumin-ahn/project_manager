@@ -960,11 +960,11 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     let run_id = "f".repeat(32);
     let copy_root = home.tmp.0.join("delegate-cwd");
     // 마디마다 붙인다(한 글에 `/` 를 섞으면 Windows 에서 구분자가 섞인 경로가 되고, 엔진은 마디로 다시 짜 `\` 만 쓴다).
-    let copy_path = [".project_manager", ".local", "delegate-ticket-copies", "T-0001", &run_id, "01-developer.md"].iter().fold(copy_root.clone(), |path, part| path.join(part));
+    let copy_path = [".project_manager", ".local", "delegate-ticket-copies", "C-T-0001", &run_id, "T-0001", "01-developer.md"].iter().fold(copy_root.clone(), |path, part| path.join(part));
     std::fs::create_dir_all(copy_path.parent().unwrap()).unwrap();
     std::fs::write(&copy_path, DEVELOPER_FORM).unwrap();
     let row = format!(
-        "{{\"board_rel\": \"tickets/rounds/T-0001/01-developer.md\", \"collected_at\": null, \"copy\": {}, \"ordinal\": 1, \"prepared_at\": \"2026-01-02T00:00:00+00:00\", \"role\": \"developer\", \"run_id\": \"{run_id}\", \"ticket\": \"T-0001\"}}\n",
+        "{{\"board_rel\": \"tickets/rounds/T-0001/01-developer.md\", \"cluster\": \"C-T-0001\", \"collected_at\": null, \"copy\": {}, \"ordinal\": 1, \"prepared_at\": \"2026-01-02T00:00:00+00:00\", \"role\": \"developer\", \"run_id\": \"{run_id}\", \"ticket\": \"T-0001\"}}\n",
         pm_pycompat::pyjson::dumps_str(&pm_infra::paths::display(&copy_path))
     );
     std::fs::write(home.pm_dir().join(".local/delegate-rounds.jsonl"), row).unwrap();

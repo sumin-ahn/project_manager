@@ -218,9 +218,7 @@ pub fn finish(ctx: &Ctx, running: &EngineIdentity, dry_run: bool, interrupt: &In
 /// 다리의 홈 단계를 마친 홈이면 클론 단계를 돌고 낸 줄을 표준 출력에 쓴다(쓰는 `pm update` 의 잠금 안 첫머리, R9-02).
 fn clone_stage_if_home_done(ctx: &Ctx) -> Result<(), PmError> {
     if let BridgeState::HomeDone(_) = bridge_state(&ctx.home.root)? {
-        for line in clone_stage(ctx)? {
-            ctx.out.line(&line);
-        }
+        clone_stage(ctx)?.lines().for_each(|line| ctx.out.line(line));
     }
     Ok(())
 }

@@ -235,7 +235,7 @@ pub(crate) fn required_ordinal(row: &JValue) -> Result<u64, CopyError> {
 }
 
 /// 키를 정렬한 객체(Python `sort_keys=True`). 키는 모두 ASCII 라 바이트 차례가 Python 차례와 같다.
-fn sorted_row(row: &JValue) -> JValue {
+pub(crate) fn sorted_row(row: &JValue) -> JValue {
     match row {
         JValue::Obj(pairs) => {
             let mut pairs = pairs.clone();
@@ -258,6 +258,20 @@ pub(crate) fn set_key(row: &mut JValue, key: &str, value: JValue) {
 
 // ── 기록 ────────────────────────────────────────────────────────────────
 
+/// 기록 옆 `.lock` 배타 잠금 안에서 `body` 를 돌린다(덧붙이기와 다리의 기록 고치기가 함께 쓴다). 잠금을 쥔 채 다른 잠금을 잡지 않는다.
+pub(crate) fn with_record_lock<T>(record: &Path, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+    let mut lock_name = record.as_os_str().to_os_string();
+    lock_name.push(RECORD_LOCK_SUFFIX);
+    exclusive_file_lock(Path::new(&lock_name), RECORD_FILE_MODE, body)
+}
+
+/// 기록 잠금 안에서 기록 전체를 원자 교체로 쓴다(새 파일 권한 0600, 임시 자리 `<기록>.tmp`).
+pub(crate) fn replace_record(record: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let mut temp = record.as_os_str().to_os_string();
+    temp.push(".tmp");
+    crate::fs::replace_via_temp(record, Path::new(&temp), bytes, RECORD_FILE_MODE)
+}
+
 /// `_append_delegate_rounds_record(home, row)` — 0600 기록에 한 행을 덧붙인다(기존 바이트 그대로). 기록 옆 `.lock` 배타 잠금
 /// 안에서 덧붙인다(Windows 의 `O_APPEND` 는 프로세스 사이 원자가 아니다). 잠금을 쥔 채 다른 잠금을 잡지 않는다.
 pub fn append_record(home: &Home, row: &JValue) -> Result<(), CopyError> {
@@ -278,9 +292,7 @@ pub fn append_record(home: &Home, row: &JValue) -> Result<(), CopyError> {
         Err(error) => return Err(append_failed(FsError::io(error, &path).to_string())),
     }
     let payload = dumps(&sorted_row(row), JsonLayout::Compact) + "\n";
-    let mut lock_name = path.as_os_str().to_os_string();
-    lock_name.push(RECORD_LOCK_SUFFIX);
-    let appended = exclusive_file_lock(Path::new(&lock_name), RECORD_FILE_MODE, || {
+    let appended = with_record_lock(&path, || {
         Ok(append_atomic_mode(&path, &payload, RECORD_FILE_MODE).map_err(|error| error.to_string()))
     });
     match appended {
@@ -869,7 +881,7 @@ mod tests {
         held_rx.recv().unwrap();
         let copy = if cfg!(windows) { "C:/x/01-architect.md" } else { "/x/01-architect.md" };
         let row = pm_pycompat::pyjson::loads(&format!(
-            r#"{{"ticket":"T-0001","role":"architect","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","copy":"{copy}","board_rel":"b","prepared_at":"t","collected_at":null}}"#
+            r#"{{"ticket":"T-0001","role":"architect","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","cluster":"C-T-0001","copy":"{copy}","board_rel":"b","prepared_at":"t","collected_at":null}}"#
         ))
         .unwrap();
         let writer = std::thread::spawn(move || append_record(&home, &row).map_err(|error| error.to_string()));

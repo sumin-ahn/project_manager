@@ -198,6 +198,8 @@ def judge(row: dict, python: subprocess.CompletedProcess, python_state: dict, ru
     import twoway
     stdout, stderr, applied = rules.handoff_python_outputs(python.stdout, python.stderr, rust.stdout, run_dates)
     python_state, state_rules = rules.handoff_python_state(python_state, rust_state, python.stdout, rust.stdout, run_dates)
+    rust_state, closed_rules = rules.closed_session_state(python_state, rust_state)
+    state_rules = [*state_rules, *closed_rules]
     twoway.judge(row, subprocess.CompletedProcess(python.args, python.returncode, stdout, stderr), rust)
     extra = [*applied, *(rule for rule in state_rules if rule not in applied)]
     if extra and row["verdict"] != "설명 안 된 차이":

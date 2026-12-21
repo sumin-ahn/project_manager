@@ -1,7 +1,7 @@
-//! local.conf 문법과 구표기 키 판정 (Python `domain/conf_schema.py` 의 2단계 읽기 부분).
+//! local.conf 문법과 키 표 (Python `domain/conf_schema.py` 의 2단계 읽기 부분).
 //!
 //! 값은 모두 글이다. 키는 앞뒤 공백만 떼고(대소문자·점은 그대로) 같은 키는 뒤 값이 이긴다(첫 자리 유지).
-//! 구표기 키 가운데 막는 키가 남으면 값을 쓰는 자리가 `LegacyConfKeyError` 로 멈춘다.
+//! v1.10 구표기 키는 다리(`bridge_rules`)만 안다. 엔진은 그 키를 모르는 키로 보고 값을 읽지 않는다(다음 쓰는 `pm update` 가 옮긴다).
 
 use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_splitlines, py_strip};
 
@@ -23,168 +23,11 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
     conf
 }
 
-/// `_PER_HARNESS_WINDOW_DISPLAY` — 공통 한도 옛 키 둘이 가는 자리의 표시 이름.
-pub const PER_HARNESS_WINDOW_DISPLAY: &str = "harness.<name>.ctx_window_tokens";
-
-/// `LEGACY_KEY_MAP` — 구표기 키와 새 이름(None 은 대체 없이 제거). 선언 순서 그대로.
-pub const LEGACY_KEY_MAP: &[(&str, Option<&str>)] = &[
-    ("delegate_enabled", Some("delegate.enabled")),
-    ("delegate_timeout", Some("delegate.timeout")),
-    ("delegate_idle_timeout", Some("delegate.idle_timeout")),
-    ("additional_reviewer.enabled", None),
-    ("additional_reviewer_enabled", None),
-    ("external_review_enabled", None),
-    ("additional_reviewer_round_limit", None),
-    ("external_review_round_limit", None),
-    ("external_review_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
-    ("additional_reviewer_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
-    ("external_review_wave_budget", Some("additional_reviewer.session_budget")),
-    ("additional_reviewer_wave_budget", Some("additional_reviewer.session_budget")),
-    ("additional_reviewer.wave_budget", Some("additional_reviewer.session_budget")),
-    ("review_rounds_max", Some("additional_reviewer.rounds_max")),
-    ("review_paths", Some("additional_reviewer.paths")),
-    ("review_denylist_extra", None),
-    ("external_review_timeout", Some("additional_reviewer.timeout")),
-    ("external_review_idle_timeout", Some("additional_reviewer.idle_timeout")),
-    ("external_review_progress_signal", Some("additional_reviewer.progress_signal")),
-    ("reviewer_env_keep_extra", None),
-    ("reviewer_home_artifacts_extra", None),
-    ("reviewer_cmd", None),
-    ("opencode_pro_model", Some("harness.opencode.pro_model")),
-    ("ctx_nudge_pct", Some("ctx.checkpoint_at_pct")),
-    ("ctx_stop_pct", Some("ctx.precompact_at_pct")),
-    ("ctx_window_tokens", Some(PER_HARNESS_WINDOW_DISPLAY)),
-    ("ctx.nudge_pct", Some("ctx.checkpoint_at_pct")),
-    ("ctx.stop_pct", Some("ctx.precompact_at_pct")),
-    ("ctx.checkpoint_pct", Some("ctx.checkpoint_at_pct")),
-    ("ctx.precompact_pct", Some("ctx.precompact_at_pct")),
-    ("ctx.window_tokens", Some(PER_HARNESS_WINDOW_DISPLAY)),
-    ("regression_min_collected", None),
-    ("upstream", Some("upstream.path")),
-    ("upstream_rev", Some("upstream.rev")),
-    ("upstream_seen_rev", Some("upstream.seen_rev")),
-    ("project_name", Some("project.name")),
-    ("project_tagline", Some("project.tagline")),
-    ("project_root", None),
-    ("project.root", None),
-    ("date", Some("project.date")),
-    ("py", Some("runtime.py")),
-    ("user", Some("identity.user")),
-    ("session", None),
-    ("prefix", None),
-    ("delegate.code-reviewer.rounds_max", None),
-    ("diff_cap.small", None),
-    ("diff_cap.medium", None),
-    ("diff_cap.large", None),
-];
-/// 안내만 하고 막지 않는 구키(읽는 코드가 이미 없는 키).
-pub const NON_BLOCKING_LEGACY_KEYS: [&str; 4] = ["session", "prefix", "project_root", "project.root"];
-/// 하네스 이름이 붙는 옛 접미 표기(`ctx_window_tokens_<harness>`).
-pub const LEGACY_SUFFIX_PREFIX: &str = "ctx_window_tokens_";
-/// 채택자 소유라 갱신이 고치지 않는 파일과 고칠 것.
-pub const ADOPTER_OWNED_POINTERS: &[(&str, &str)] =
-    &[(".codex/config.toml", "`delegate.enabled` 문구(위임 허용 스위치 서술)")];
-
-/// (키, 새 이름) 목록 — Python `dict[str, str | None]` 을 넣은 순서대로.
-pub type LegacyKeys = Vec<(String, Option<String>)>;
-
-/// `legacy_replacement` — 구표기 키의 새 이름(대체 없는 키와 구표기가 아닌 키는 None).
-pub fn legacy_replacement(key: &str) -> Option<String> {
-    if let Some((_, new)) = LEGACY_KEY_MAP.iter().find(|(old, _)| *old == key) {
-        return new.map(str::to_string);
-    }
-    let harness = py_strip(key.strip_prefix(LEGACY_SUFFIX_PREFIX)?);
-    (!harness.is_empty()).then(|| format!("harness.{harness}.ctx_window_tokens"))
-}
-
-/// `is_legacy_key`.
-pub fn is_legacy_key(key: &str) -> bool {
-    LEGACY_KEY_MAP.iter().any(|(old, _)| *old == key)
-        || (key.starts_with(LEGACY_SUFFIX_PREFIX) && key.len() > LEGACY_SUFFIX_PREFIX.len())
-}
-
-/// `legacy_keys` — 값에 남은 구표기 키와 새 이름(값의 순서).
-pub fn legacy_keys(values: &[(String, String)]) -> LegacyKeys {
-    values.iter().filter(|(k, _)| is_legacy_key(k)).map(|(k, _)| (k.clone(), legacy_replacement(k))).collect()
-}
-
-/// `blocking_legacy` — 막는 구표기 키만(안내 전용 키를 뺀다).
-pub fn blocking_legacy(legacy: &[(String, Option<String>)]) -> LegacyKeys {
-    legacy.iter().filter(|(k, _)| !NON_BLOCKING_LEGACY_KEYS.contains(&k.as_str())).cloned().collect()
-}
-
-/// `migration_lines` — 키마다 `  · \`옛\` → \`새\``(대체 없으면 `제거(대체 키 없음)`).
-pub fn migration_lines(legacy: &[(String, Option<String>)]) -> Vec<String> {
-    legacy
-        .iter()
-        .map(|(key, new)| match new {
-            None => format!("  · `{key}` → 제거(대체 키 없음)"),
-            Some(new) => format!("  · `{key}` → `{new}`"),
-        })
-        .collect()
-}
-
-/// `adopter_pointer_lines`.
-pub fn adopter_pointer_lines() -> Vec<String> {
-    ADOPTER_OWNED_POINTERS
-        .iter()
-        .map(|(path, what)| format!("{path} 는 채택자 소유라 갱신되지 않습니다 — {what} 를 직접 고치세요."))
-        .collect()
-}
-
-/// `legacy_error_message` — `path` 는 Python `str(path)` 와 같은 표시 글이다.
-pub fn legacy_error_message(legacy: &[(String, Option<String>)], path: Option<&str>) -> String {
-    let place = path.map(|p| format!(" ({p})")).unwrap_or_default();
-    let mut lines = vec![format!(
-        "local.conf 에 구표기 키가 남아 있습니다{place} — 값이 조용히 엔진 기본값으로 떨어지지 않도록 여기서 멈춥니다."
-    )];
-    lines.extend(migration_lines(legacy));
-    lines.push(
-        "모델 값은 자동으로 옮기지 않습니다 — 하네스·모델 조합은 환경마다 다르므로 PM 과 합의해 수동으로 설정하십시오."
-            .to_string(),
-    );
-    lines.extend(adopter_pointer_lines());
-    lines.join("\n")
-}
-
-/// `ConfResult` 의 2단계 부분 — 읽은 값, 구표기 키, 읽은 파일의 표시 글.
+/// `ConfResult` 의 2단계 부분 — 읽은 값과 읽은 파일의 표시 글.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfResult {
     pub values: Vec<(String, String)>,
-    pub legacy: LegacyKeys,
     pub path: Option<String>,
-}
-
-/// `LegacyConfKeyError` — 막는 구표기 키가 남은 conf 를 값을 쓰는 자리가 만났다.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LegacyConfKeyError {
-    pub legacy: LegacyKeys,
-    pub path: Option<String>,
-}
-
-impl LegacyConfKeyError {
-    pub const TYPE_NAME: &'static str = "LegacyConfKeyError";
-}
-
-impl std::fmt::Display for LegacyConfKeyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&legacy_error_message(&self.legacy, self.path.as_deref()))
-    }
-}
-
-impl From<LegacyConfKeyError> for crate::exit::EngineError {
-    fn from(error: LegacyConfKeyError) -> Self {
-        crate::exit::EngineError::new(LegacyConfKeyError::TYPE_NAME, error.to_string())
-    }
-}
-
-/// `assert_no_legacy`.
-pub fn assert_no_legacy(result: &ConfResult) -> Result<(), LegacyConfKeyError> {
-    let blocking = blocking_legacy(&result.legacy);
-    if blocking.is_empty() {
-        return Ok(());
-    }
-    Err(LegacyConfKeyError { legacy: blocking, path: result.path.clone() })
 }
 
 pub fn get<'a>(values: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -196,14 +39,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_and_legacy() {
+    fn parse_keeps_the_last_value() {
         let v = parse("# c\nidentity.user = me \nx=1\nx=2\nsession=s\nuser=old\n");
         assert_eq!(get(&v, "identity.user"), Some("me"));
         assert_eq!(get(&v, "x"), Some("2"));
-        let legacy = legacy_keys(&v);
-        assert_eq!(blocking_legacy(&legacy), vec![("user".to_string(), Some("identity.user".to_string()))]);
-        assert!(is_legacy_key("ctx_window_tokens_claude"));
-        assert!(!is_legacy_key("ctx_window_tokens_"));
+        assert_eq!(get(&v, "user"), Some("old"));
     }
 
     fn conf(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -369,10 +209,9 @@ pub struct KeySpec {
     pub choices: Option<&'static str>,
     pub unset: Option<&'static str>,
     pub governed_by: Option<&'static str>,
-    pub readonly: bool,
 }
 
-/// 실명 키 25개, Python 선언 순서(P4 로 `runtime.py` 를 뺐다).
+/// 실명 키 23개, Python 선언 순서(P4 로 `runtime.py` 를, R9-03 으로 `upstream.rev`·`upstream.seen_rev` 를 뺐다).
 pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
     (
         "project.name",
@@ -380,7 +219,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "프로젝트 이름",
             description: "안내 문서(CLAUDE.md 등)에 들어갈 이름입니다.",
             default: None, required: false, group: "project", choices: None,
-            unset: Some(RENDER_ONLY_UNSET), governed_by: None, readonly: false,
+            unset: Some(RENDER_ONLY_UNSET), governed_by: None,
         },
     ),
     (
@@ -389,7 +228,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "한 줄 소개",
             description: "안내 문서 첫머리에 들어갈 소개입니다.",
             default: None, required: false, group: "project", choices: None,
-            unset: Some(RENDER_ONLY_UNSET), governed_by: None, readonly: false,
+            unset: Some(RENDER_ONLY_UNSET), governed_by: None,
         },
     ),
     (
@@ -398,7 +237,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "기준 날짜",
             description: "안내 문서에 적을 날짜입니다.",
             default: None, required: false, group: "project", choices: None,
-            unset: Some(RENDER_ONLY_UNSET), governed_by: None, readonly: false,
+            unset: Some(RENDER_ONLY_UNSET), governed_by: None,
         },
     ),
     (
@@ -407,7 +246,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "테스트할 운영체제 목록",
             description: "쉼표로 구분합니다(예: linux, windows). 적으면 운영체제마다 테스트 명령을 따로 정해야 하고, 적은 순서대로 실행합니다.",
             default: None, required: false, group: "runtime", choices: None,
-            unset: Some("운영체제 구분 없이 테스트 명령 하나만 실행합니다."), governed_by: None, readonly: false,
+            unset: Some("운영체제 구분 없이 테스트 명령 하나만 실행합니다."), governed_by: None,
         },
     ),
     (
@@ -416,7 +255,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "릴리즈 라이브 시험 명령",
             description: "릴리즈 기록(`board.py live-test record`)이 코드 트리에서 실행할 명령입니다. 종료 코드 0 이면 통과로 기록합니다.",
             default: None, required: false, group: "runtime", choices: None,
-            unset: Some("릴리즈 기록이 아무것도 실행하지 않고 멈춥니다."), governed_by: None, readonly: false,
+            unset: Some("릴리즈 기록이 아무것도 실행하지 않고 멈춥니다."), governed_by: None,
         },
     ),
     (
@@ -425,34 +264,16 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "내 계정",
             description: "작업 기록에 남길 이름입니다.",
             default: None, required: false, group: "identity", choices: None,
-            unset: Some("git 설정의 이메일을 씁니다. 그것도 없으면 이름 없이 기록합니다."), governed_by: None, readonly: false,
+            unset: Some("git 설정의 이메일을 씁니다. 그것도 없으면 이름 없이 기록합니다."), governed_by: None,
         },
     ),
     (
         "upstream.path",
         KeySpec {
             label: "원본 위치",
-            description: "업데이트를 받아올 폴더 경로나 주소입니다.",
+            description: "업데이트를 받아올 개발 checkout 폴더입니다.",
             default: None, required: false, group: "upstream", choices: None,
-            unset: Some("받아올 곳이 없어 업데이트가 멈춥니다."), governed_by: None, readonly: false,
-        },
-    ),
-    (
-        "upstream.rev",
-        KeySpec {
-            label: "마지막으로 받은 커밋",
-            description: "업데이트 차이를 재는 기준입니다. 업데이트가 적습니다.",
-            default: None, required: false, group: "upstream", choices: None,
-            unset: Some("아직 업데이트를 받은 적이 없습니다."), governed_by: None, readonly: true,
-        },
-    ),
-    (
-        "upstream.seen_rev",
-        KeySpec {
-            label: "마지막으로 확인한 커밋",
-            description: "원본에서 마지막으로 본 커밋입니다. 업데이트가 적습니다.",
-            default: None, required: false, group: "upstream", choices: None,
-            unset: Some("아직 원본을 확인한 적이 없습니다."), governed_by: None, readonly: true,
+            unset: Some("릴리즈에서 받습니다."), governed_by: None,
         },
     ),
     (
@@ -461,7 +282,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "중간 기록 권고 (%)",
             description: "도구별 사용 한도 대비 쓴 컨텍스트가 이 비율 이상이 되면 중간 기록을 권합니다. 작업은 계속합니다.",
             default: Some("70"), required: false, group: "ctx", choices: None,
-            unset: None, governed_by: None, readonly: false,
+            unset: None, governed_by: None,
         },
     ),
     (
@@ -470,7 +291,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "압축 임박 경고 (%)",
             description: "쓴 컨텍스트가 이 비율 이상이 되면 자동 압축이 곧 일어난다고 보고 마지막으로 중간 기록을 권합니다. 작업을 멈추거나 세션을 바꾸지는 않습니다.",
             default: Some("80"), required: false, group: "ctx", choices: None,
-            unset: None, governed_by: None, readonly: false,
+            unset: None, governed_by: None,
         },
     ),
     (
@@ -479,7 +300,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "압축 (%)",
             description: "쓴 컨텍스트가 이 비율에 닿으면 자동 압축하도록 각 도구의 설정 파일에 압축 지점을 씁니다. Codex·opencode 는 그 지점에서, Claude Code 는 그보다 조금 앞에서 압축합니다.",
             default: Some("90"), required: false, group: "ctx", choices: None,
-            unset: None, governed_by: None, readonly: false,
+            unset: None, governed_by: None,
         },
     ),
     (
@@ -488,7 +309,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "위임 사용",
             description: "끄면 다른 도구에 작업을 맡기지 않습니다.",
             default: Some("true"), required: false, group: "delegate", choices: None,
-            unset: None, governed_by: None, readonly: false,
+            unset: None, governed_by: None,
         },
     ),
     (
@@ -497,7 +318,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "위임 최대 실행 시간 (초)",
             description: "이 시간을 넘으면 중단합니다.",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("delegate.enabled"), readonly: false,
+            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("delegate.enabled"),
         },
     ),
     (
@@ -506,7 +327,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "위임 응답 없을 때 대기 (초)",
             description: "이만큼 출력이 없으면 멈춘 것으로 봅니다.",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("delegate.enabled"), readonly: false,
+            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("delegate.enabled"),
         },
     ),
     (
@@ -515,7 +336,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 도구",
             description: "다른 모델로 한 번 더 검토할 때 쓸 도구입니다. 모델과 함께 채웁니다.",
             default: None, required: false, group: "additional_reviewer", choices: Some("harness"),
-            unset: Some("교차 검토를 하지 않습니다."), governed_by: None, readonly: false,
+            unset: Some("교차 검토를 하지 않습니다."), governed_by: None,
         },
     ),
     (
@@ -524,7 +345,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 모델",
             description: "그 도구가 받는 표기 그대로 적습니다.",
             default: None, required: false, group: "additional_reviewer", choices: Some("model"),
-            unset: Some("교차 검토를 하지 않습니다."), governed_by: None, readonly: false,
+            unset: Some("교차 검토를 하지 않습니다."), governed_by: None,
         },
     ),
     (
@@ -533,7 +354,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 생각 깊이",
             description: "고를 수 있는 값은 도구마다 다릅니다.",
             default: None, required: false, group: "additional_reviewer", choices: Some("reasoning"),
-            unset: Some("교차 검토를 하지 않습니다."), governed_by: None, readonly: false,
+            unset: Some("교차 검토를 하지 않습니다."), governed_by: None,
         },
     ),
     (
@@ -542,7 +363,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 최대 횟수",
             description: "한 건을 다시 볼 최대 횟수입니다.",
             default: Some("2"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: None, governed_by: Some("additional_reviewer.harness"),
         },
     ),
     (
@@ -551,7 +372,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 재시도 횟수",
             description: "결과 없이 끝난 호출을 다시 부를 최대 횟수입니다.",
             default: Some("2"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: None, governed_by: Some("additional_reviewer.harness"),
         },
     ),
     (
@@ -560,7 +381,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 세션당 총 횟수",
             description: "한 세션에서 쓸 수 있는 전체 호출 수입니다.",
             default: Some("24"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: None, governed_by: Some("additional_reviewer.harness"),
         },
     ),
     (
@@ -569,7 +390,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토할 폴더",
             description: "쉼표나 공백으로 구분한 경로 목록입니다.",
             default: Some("src/,tests/,scripts/,.project_manager/tools/"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: None, governed_by: Some("additional_reviewer.harness"),
         },
     ),
     (
@@ -578,7 +399,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 최대 실행 시간 (초)",
             description: "이 시간을 넘으면 중단합니다.",
             default: None, required: false, group: "additional_reviewer", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("additional_reviewer.harness"),
         },
     ),
     (
@@ -587,7 +408,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 응답 없을 때 대기 (초)",
             description: "이만큼 출력이 없으면 멈춘 것으로 봅니다.",
             default: None, required: false, group: "additional_reviewer", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("additional_reviewer.harness"),
         },
     ),
     (
@@ -596,7 +417,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "교차 검토 진행 출력 형식",
             description: "그 도구가 진행 상황을 어떤 모양으로 내는지 정합니다.",
             default: None, required: false, group: "additional_reviewer", choices: Some("progress_signal"),
-            unset: Some("도구에 맞춰 자동으로 고릅니다."), governed_by: Some("additional_reviewer.harness"), readonly: false,
+            unset: Some("도구에 맞춰 자동으로 고릅니다."), governed_by: Some("additional_reviewer.harness"),
         },
     ),
 ];
@@ -608,7 +429,7 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "도구마다 따로 정하는 값",
             description: "실행 시간·대기 시간·사용 한도(압축 지점과 경고의 기준)와 안내 문서에 적을 모델 이름입니다. 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다.",
             default: None, required: false, group: "harness", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: None, readonly: false,
+            unset: Some(TOOL_DEFAULT_TIME), governed_by: None,
         },
     ),
     (
@@ -617,7 +438,7 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "역할별 담당 도구",
             description: "역할마다 도구·모델·생각 깊이를 한 묶음으로 정합니다. 실패 시 대신 쓸 묶음을 따로 둘 수 있습니다(어려운 작업용 묶음은 구현만).",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some("이 역할로 위임하면 설정이 없다며 멈춥니다."), governed_by: Some("delegate.enabled"), readonly: false,
+            unset: Some("이 역할로 위임하면 설정이 없다며 멈춥니다."), governed_by: Some("delegate.enabled"),
         },
     ),
     (
@@ -626,7 +447,7 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "모델 별칭",
             description: "같은 모델의 다른 표기를 한 이름으로 묶습니다. 구현과 검토가 같은 모델인지 볼 때만 씁니다.",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some("표기가 다르면 다른 모델로 봅니다."), governed_by: None, readonly: false,
+            unset: Some("표기가 다르면 다른 모델로 봅니다."), governed_by: None,
         },
     ),
     (
@@ -635,7 +456,7 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "운영체제별 테스트 명령",
             description: "위 '테스트할 운영체제 목록'에 적은 이름마다 하나씩 정합니다. 목록에 없는 이름은 모르는 항목으로 표시합니다.",
             default: None, required: false, group: "runtime", choices: None,
-            unset: Some("목록에 적은 운영체제면 테스트가 멈춥니다."), governed_by: None, readonly: false,
+            unset: Some("목록에 적은 운영체제면 테스트가 멈춥니다."), governed_by: None,
         },
     ),
 ];
@@ -746,7 +567,7 @@ pub fn missing_required(values: &[(String, String)]) -> Vec<&'static str> {
     required_keys().into_iter().filter(|key| get(values, key).is_none()).collect()
 }
 
-/// `unknown_keys(values)` — 표에 없고 구표기도 아니고 패턴 키도 아닌 키(값의 순서). `qa.platforms` 에 선언되지 않은
+/// `unknown_keys(values)` — 표에 없고 패턴 키도 아닌 키(값의 순서). v1.10 구표기 키도 모르는 키다. `qa.platforms` 에 선언되지 않은
 /// `test.<이름>.cmd` 는 먼저 모르는 키다.
 pub fn unknown_keys(values: &[(String, String)]) -> Vec<String> {
     let declared: Vec<&str> = get(values, QA_PLATFORMS_KEY)
@@ -763,7 +584,7 @@ pub fn unknown_keys(values: &[(String, String)]) -> Vec<String> {
                 continue;
             }
         }
-        if is_known_key(key) || is_legacy_key(key) || pattern_for(key).is_some() {
+        if is_known_key(key) || pattern_for(key).is_some() {
             continue;
         }
         out.push(key.clone());
@@ -962,11 +783,13 @@ mod key_table_tests {
         assert!(!is_known_key("runtime.py") && key_spec("runtime.py").is_none());
         assert!(required_keys().is_empty());
         assert!(missing_required(&[]).is_empty());
-        assert!(key_spec("test.cmd").is_none() && !LEGACY_KEY_MAP.iter().any(|(old, _)| *old == "test.cmd"));
+        assert!(key_spec("test.cmd").is_none());
+        // 키 표 rev 행은 없다(v2 는 판 고정 파일이 판을 정한다).
+        assert!(key_spec("upstream.rev").is_none() && key_spec("upstream.seen_rev").is_none());
         for optional in ["delegate.developer.model", "delegate.developer.harness", "additional_reviewer.harness", "project.name"] {
             assert!(!key_spec(optional).expect(optional).required, "{optional}");
         }
-        assert_eq!(KEY_REGISTRY.len(), 25);
+        assert_eq!(KEY_REGISTRY.len(), 23);
         // Python `KeySpec` 생성자 규칙: 기본값이 없으면 `unset` 이 있다(패턴 멤버 포함).
         let members = ["harness.claude.idle_timeout", "harness.opencode.pro_model", "harness.codex.ctx_window_tokens",
             "delegate.developer.hard.fallback.model", "delegate.architect.reasoning", "delegate.model_alias.x", "test.linux.cmd"];
@@ -981,11 +804,12 @@ mod key_table_tests {
             assert_eq!(value.to_string(), default_for(key).unwrap());
         }
         assert!(0 < ctx[0] && ctx[0] < ctx[1] && ctx[1] < ctx[2] && ctx[2] < 100, "{ctx:?}");
-        // `unknown()` 은 `unknown_keys(values)` 와 같다. 기존 홈의 `runtime.py` 줄은 모르는 키다(D10).
-        let values = parse("runtime.py=python3\nqa.platforms=linux\ntest.linux.cmd=x\ntest.win.cmd=y\nuser=me\nzz=1\n");
-        let result = ConfResult { values: values.clone(), legacy: legacy_keys(&values), path: None };
+        // `unknown()` 은 `unknown_keys(values)` 와 같다. 기존 홈의 `runtime.py` 줄과 v1.10 구표기 키(`user`, `ctx_window_tokens_claude`,
+        // `upstream_rev`)는 모르는 키다(D10, 다른 동작 D3).
+        let values = parse("runtime.py=python3\nqa.platforms=linux\ntest.linux.cmd=x\ntest.win.cmd=y\nuser=me\nzz=1\nctx_window_tokens_claude=1\nupstream_rev=a\n");
+        let result = ConfResult { values: values.clone(), path: None };
         assert_eq!(result.unknown(), unknown_keys(&values));
-        assert_eq!(result.unknown(), ["runtime.py", "test.win.cmd", "zz"]);
+        assert_eq!(result.unknown(), ["runtime.py", "test.win.cmd", "user", "zz", "ctx_window_tokens_claude", "upstream_rev"]);
         // D11: 바꾼 줄은 원래 줄 끝을 둔다(Python 판은 `a=Xb=2\n`).
         for ending in ["\r", "\x0b", "\u{85}", "\u{2028}"] {
             let text = format!("a=1{ending}b=2\n");

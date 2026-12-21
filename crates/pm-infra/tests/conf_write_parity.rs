@@ -5,6 +5,9 @@
 //! Rust 도 같은 꼴의 시험 홈(`.project_manager/board/tickets/`)에 같은 바이트를 써서 실제 쓰기 함수를 부른다. 결과가
 //! `{"raise": 이름, "text": 글}` 이면 Python 이 예외로 끝난 자리라 Rust 는 같은 이름·같은 글의 오류여야 한다(경로는 `{conf}`·
 //! `{home}` 으로 바꿔 비교한다). Python 판과 다르게 가는 입력(설계 D11~D13·D15·D16)은 자료에 없다(단위 시험이 본다).
+//!
+//! R9-03(PM-3·PM-4)이 고친 자료: 키 칸 `readonly` 와 `load` 의 `legacy` 칸을 뺐고, `upstream.rev`·`upstream.seen_rev` 행과
+//! 구표기 키 거절 행을 지웠으며, 구표기 키를 모르는 키로 보는 `unknown` 칸과 `upstream.path` 의 글을 Rust 값으로 고쳤다.
 
 use pm_core::areas_rules::validate_protected_tokens;
 use pm_core::conf_schema::{
@@ -135,7 +138,6 @@ fn spec_row(key: &str) -> J {
             opt(spec.choices),
             opt(spec.unset),
             opt(spec.governed_by),
-            J::Bool(spec.readonly),
         ])
     });
     J::Obj(vec![("spec", spec.unwrap_or(J::Null)), ("default", opt(default_for(key))), ("pattern", opt(pattern_for(key)))])
@@ -294,10 +296,6 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
         "load" => match load(&target) {
             Ok(result) => J::Obj(vec![
                 ("values", pairs(&result.values)),
-                (
-                    "legacy",
-                    J::List(result.legacy.iter().map(|(k, v)| J::List(vec![s(k), opt(v.as_deref())])).collect()),
-                ),
                 ("unknown", strs(result.unknown())),
                 ("path", J::Bool(result.path.as_deref() == Some(display(&target).as_str()))),
             ]),

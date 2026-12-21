@@ -1,10 +1,10 @@
-//! 클론별 설정 lint 의 순수 판정과 글 (Python `app/conf_lint.py`): 어댑터 계층 어긋남, 구표기 잔존과 값 재진술 주석,
-//! 모르는 키, 필수 키 누락, 읽지 못함.
+//! 클론별 설정 lint 의 순수 판정과 글 (Python `app/conf_lint.py`): 어댑터 계층 어긋남, 값 재진술 주석, 모르는 키(v1.10 구표기 키 포함),
+//! 필수 키 누락, 읽지 못함.
 //!
 //! 어댑터 계층 어긋남은 판 고정의 `commit` 과 `shipped`(출하 파일을 맞춘 커밋)를 맞댄다(R6-07 설계 13장, D14). local.conf 의
 //! `upstream.rev`·`upstream.seen_rev` 는 읽지 않는다(D15).
 
-use crate::conf_schema::{get, migration_lines, LegacyKeys};
+use crate::conf_schema::get;
 use crate::engine_pin::{short_commit, EnginePin};
 use crate::gitattributes_rules::py_split_whitespace;
 use crate::lint_report::LintFinding;
@@ -51,10 +51,9 @@ pub fn restated_conf_comments(text: &str) -> Vec<(String, String)> {
     pairs
 }
 
-/// `lint_local_conf` — 구표기 키 안내 줄과 실값과 다른 재진술 주석(`where` 는 local.conf 의 홈 기준 표시).
-pub fn local_conf_findings(where_: &str, values: &[(String, String)], legacy: &LegacyKeys, text: &str) -> Vec<LintFinding> {
-    let mut findings: Vec<LintFinding> =
-        migration_lines(legacy).iter().map(|line| LintFinding::new(where_, KIND_LOCAL_CONF, py_strip(line))).collect();
+/// `lint_local_conf` — 실값과 다른 재진술 주석(`where` 는 local.conf 의 홈 기준 표시).
+pub fn local_conf_findings(where_: &str, values: &[(String, String)], text: &str) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
     for (key, stated) in restated_conf_comments(text) {
         if let Some(actual) = get(values, &key).filter(|actual| *actual != stated) {
             findings.push(LintFinding::new(

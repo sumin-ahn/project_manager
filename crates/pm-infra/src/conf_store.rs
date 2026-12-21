@@ -6,7 +6,7 @@
 
 use crate::fs::{is_absent, local_conf_write_lock, read_text, write_atomic, FsError};
 use crate::paths::display;
-use pm_core::conf_schema::{assert_no_legacy, default_for, get, legacy_keys, parse, set_conf_keys, ConfResult};
+use pm_core::conf_schema::{default_for, get, parse, set_conf_keys, ConfResult};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use std::path::Path;
@@ -23,9 +23,7 @@ pub fn load(path: &Path) -> Result<ConfResult, FsError> {
         Err(FsError::Io { error, .. }) if is_absent(&error) => String::new(),
         Err(error) => return Err(error),
     };
-    let values = parse(&text);
-    let legacy = legacy_keys(&values);
-    Ok(ConfResult { values, legacy, path: Some(display(path)) })
+    Ok(ConfResult { values: parse(&text), path: Some(display(path)) })
 }
 
 fn engine(error: impl Into<EngineError>) -> PmError {
@@ -33,7 +31,7 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 }
 
 /// `_write_init_local_conf(home)` — 설정 잠금 안에서 읽기·병합·원자 쓰기. 없으면 머리 두 줄과 ctx 세 줄, 있으면 없는 ctx 키만
-/// 더하고(`set_conf_keys`) 끝 줄바꿈을 보충한다. 막는 구표기 키가 있으면 파일을 그대로 두고 `LegacyConfKeyError` 다.
+/// 더하고(`set_conf_keys`) 끝 줄바꿈을 보충한다. v1.10 구표기 키는 그대로 둔다(모르는 키, 다음 쓰는 `pm update` 가 옮긴다).
 /// 바뀐 것이 없어도 쓴다(Python 과 같다).
 pub fn write_init_local_conf(home: &Home) -> Result<(), PmError> {
     let conf = &home.local_conf;
@@ -51,11 +49,9 @@ pub fn write_init_local_conf(home: &Home) -> Result<(), PmError> {
             }
             Some(text) => {
                 let values = parse(&text);
-                let existing = ConfResult { legacy: legacy_keys(&values), values, path: Some(display(conf)) };
-                assert_no_legacy(&existing).map_err(engine)?;
                 let updates: Vec<(&str, Option<&str>)> = defaults
                     .iter()
-                    .filter(|(key, _)| get(&existing.values, key).is_none())
+                    .filter(|(key, _)| get(&values, key).is_none())
                     .map(|(key, value)| (*key, Some(*value)))
                     .collect();
                 let mut merged = set_conf_keys(&text, &updates);
@@ -87,7 +83,7 @@ mod tests {
         let d = TempDir::new();
         for path in [d.path().join("없는/local.conf"), d.path().join("local.conf")] {
             let result = load(&path).unwrap();
-            assert!(result.values.is_empty() && result.legacy.is_empty());
+            assert!(result.values.is_empty());
             assert_eq!(result.path, Some(display(&path)));
         }
         let file = d.path().join("file");
@@ -167,20 +163,14 @@ mod tests {
         );
     }
 
-    /// 막는 구표기 키가 있으면 파일을 그대로 두고 멈춘다. UTF-8 이 아니면 디코드 오류로 멈춘다.
+    /// UTF-8 이 아니면 디코드 오류로 멈추고 파일을 그대로 둔다. v1.10 구표기 키는 막지 않고 그대로 둔다(모르는 키).
     #[test]
-    fn legacy_or_undecodable_conf_stops_without_writing() {
+    fn undecodable_conf_stops_without_writing() {
         let d = TempDir::new();
         let home = home_in(d.path());
         std::fs::write(&home.local_conf, "user=me\n").unwrap();
-        match write_init_local_conf(&home).unwrap_err() {
-            PmError::Engine(error) => {
-                assert_eq!(error.kind, "LegacyConfKeyError");
-                assert!(error.detail.contains(&format!("({})", display(&home.local_conf))), "{}", error.detail);
-            }
-            other => panic!("엔진 오류가 아니다: {other:?}"),
-        }
-        assert_eq!(std::fs::read_to_string(&home.local_conf).unwrap(), "user=me\n");
+        write_init_local_conf(&home).unwrap();
+        assert!(std::fs::read_to_string(&home.local_conf).unwrap().starts_with("user=me\nctx.checkpoint_at_pct=70\n"));
         std::fs::write(&home.local_conf, b"k=\xff\n").unwrap();
         match write_init_local_conf(&home).unwrap_err() {
             PmError::Engine(error) => assert_eq!(error.kind, "UnicodeDecodeError"),

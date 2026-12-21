@@ -125,20 +125,10 @@ pub fn infer_next_session_num(pm_state_text: &str) -> Result<Option<u64>, Engine
     next_session(highest.number, highest.label.trim_end_matches('차')).map(Some)
 }
 
-/// `infer_next_task_session_num` — pm_state 의 다음 차수와 log 의 같은 `(task:<task>)` handoff 최고 차수 + 1 가운데 큰 값.
-/// `task_released` 면 log 최고 차수 그대로(같은 차수 다시 실행). 둘 다 없으면 None.
-pub fn infer_next_task_session_num(
-    pm_state_text: Option<&str>,
-    log_text: Option<&str>,
-    task: &str,
-    task_released: bool,
-) -> Result<Option<u64>, EngineError> {
-    let state_next = match pm_state_text {
-        Some(text) => infer_next_session_num(text)?,
-        None => None,
-    };
+/// log 의 같은 `(task:<task>)` handoff 머리 가운데 가장 높은 차수와 그 글.
+fn task_log_highest<'a>(log_text: &'a str, task: &str) -> Result<Option<(u64, &'a str)>, EngineError> {
     let mut log_highest: Option<(u64, &str)> = None;
-    for caps in task_handoff_header_re().captures_iter(log_text.unwrap_or("")) {
+    for caps in task_handoff_header_re().captures_iter(log_text) {
         if &caps["task"] != task {
             continue;
         }
@@ -148,10 +138,31 @@ pub fn infer_next_task_session_num(
             log_highest = Some((number, digits));
         }
     }
-    let Some((highest, digits)) = log_highest else { return Ok(state_next) };
-    if task_released {
-        return Ok(Some(highest));
+    Ok(log_highest)
+}
+
+/// log 의 같은 `(task:<task>)` handoff 최고 차수(없으면 None). 다리가 v1 클론의 닫힌 task 행에 닫은 차수로 채운다.
+pub fn task_log_highest_session(log_text: &str, task: &str) -> Result<Option<u64>, EngineError> {
+    Ok(task_log_highest(log_text, task)?.map(|(number, _)| number))
+}
+
+/// `infer_next_task_session_num` — 닫은 차수(핸드오프 종료 기록이 남긴 값)가 있으면 그 차수(같은 차수 다시 실행). 없으면 pm_state 의 다음
+/// 차수와 log 의 같은 `(task:<task>)` handoff 최고 차수 + 1 가운데 큰 값. 둘 다 없으면 None. pm_state·log 읽기 오류는 닫은 차수가 있어도 낸다.
+pub fn infer_next_task_session_num(
+    pm_state_text: Option<&str>,
+    log_text: Option<&str>,
+    task: &str,
+    closed_session: Option<u64>,
+) -> Result<Option<u64>, EngineError> {
+    let state_next = match pm_state_text {
+        Some(text) => infer_next_session_num(text)?,
+        None => None,
+    };
+    let log_highest = task_log_highest(log_text.unwrap_or(""), task)?;
+    if let Some(closed) = closed_session {
+        return Ok(Some(closed));
     }
+    let Some((highest, digits)) = log_highest else { return Ok(state_next) };
     let log_next = next_session(highest, digits)?;
     Ok(Some(state_next.map_or(log_next, |state| state.max(log_next))))
 }
@@ -299,24 +310,33 @@ pub(crate) mod tests {
             "## [2026-07-02] handoff | PM 47차 (task:job1) → 다음 PM 세션\n- b.\n\n",
             "## [2026-07-03] note | PM 99차 (task:job1) 메모\n- c.\n\n## [2026-07-04] complete | T-0001 (task:job1)\n",
         );
-        assert_eq!(infer_next_task_session_num(None, Some(log), "job1", false).unwrap(), Some(48));
-        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", false).unwrap(), Some(48));
+        assert_eq!(infer_next_task_session_num(None, Some(log), "job1", None).unwrap(), Some(48));
+        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", None).unwrap(), Some(48));
         let no_handoff = "# log\n\n## [2026-07-03] note | PM 99차 (task:job1)\n\n## [2026-07-04] complete | T-0001\n";
-        assert_eq!(infer_next_task_session_num(None, Some(no_handoff), "job1", false).unwrap(), None);
-        assert_eq!(infer_next_task_session_num(Some(state), Some(no_handoff), "job1", false).unwrap(), Some(42));
-        assert_eq!(infer_next_task_session_num(Some(state), None, "job1", false).unwrap(), Some(42));
+        assert_eq!(infer_next_task_session_num(None, Some(no_handoff), "job1", None).unwrap(), None);
+        assert_eq!(infer_next_task_session_num(Some(state), Some(no_handoff), "job1", None).unwrap(), Some(42));
+        assert_eq!(infer_next_task_session_num(Some(state), None, "job1", None).unwrap(), Some(42));
     }
 
+    /// K4: 닫은 차수가 있으면 그 차수다(log 에 그 차수가 없고 다른 task 의 더 큰 항목이 있어도). 없으면 max(pm_state 다음, log 최고 + 1) 이고
+    /// 닫힌 행이라고 log 최고 차수를 다시 내지 않는다(옛 `task_released` 규칙 없음).
     #[test]
-    fn task_session_inference_advances_after_bootstrap_but_reruns_when_released() {
+    fn task_session_inference_advances_after_bootstrap_and_reruns_the_closed_session() {
         let state = "# pm_state\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **1차** stale state\n";
-        let log = "# log\n\n## [2026-08-07] handoff | PM 3차 (task:job1) → 다음 PM 세션\n";
-        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", false).unwrap(), Some(4));
-        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", true).unwrap(), Some(3));
+        let log = "# log\n\n## [2026-08-07] handoff | PM 3차 (task:job1) → 다음 PM 세션\n## [2026-08-08] handoff | PM 9차 (task:other) → 다음\n";
+        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", None).unwrap(), Some(4));
+        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", Some(5)).unwrap(), Some(5));
+        assert_eq!(infer_next_task_session_num(Some(state), Some(log), "job1", Some(3)).unwrap(), Some(3));
+        assert_eq!(infer_next_task_session_num(None, None, "job1", Some(2)).unwrap(), Some(2));
         // 태그 안 공백은 다른 task 이고, pm_state 가 앞서 있으면 그 값이다.
         let spaced = "## [2026-08-07] handoff | PM 9차 (task:job1 ) → 다음 PM 세션\n";
-        assert_eq!(infer_next_task_session_num(Some(state), Some(spaced), "job1", false).unwrap(), Some(2));
-        assert_eq!(infer_next_task_session_num(None, None, "job1", false).unwrap(), None);
+        assert_eq!(infer_next_task_session_num(Some(state), Some(spaced), "job1", None).unwrap(), Some(2));
+        assert_eq!(infer_next_task_session_num(None, None, "job1", None).unwrap(), None);
+        assert_eq!(task_log_highest_session(log, "job1").unwrap(), Some(3));
+        assert_eq!(task_log_highest_session(log, "job2").unwrap(), None);
+        // 읽기 오류(차수 넘침)는 닫은 차수가 있어도 낸다.
+        let overflow = "## [2026-08-07] handoff | PM 99999999999999999999차 (task:job1) → 다음\n";
+        assert!(infer_next_task_session_num(None, Some(overflow), "job1", Some(2)).is_err());
     }
 
     #[test]

@@ -53,8 +53,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "project.tagline",
@@ -70,8 +69,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "project.date",
@@ -87,8 +85,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "qa.platforms",
@@ -104,8 +101,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "qa.live.cmd",
@@ -121,8 +117,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "identity.user",
@@ -138,16 +133,15 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "upstream.path",
       "group": "upstream",
       "label": "원본 위치",
-      "description": "업데이트를 받아올 폴더 경로나 주소입니다.",
+      "description": "업데이트를 받아올 개발 checkout 폴더입니다.",
       "default": null,
-      "unset": "받아올 곳이 없어 업데이트가 멈춥니다.",
+      "unset": "릴리즈에서 받습니다.",
       "required": false,
       "kind": "key",
       "members": null,
@@ -155,42 +149,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
-    },
-    {
-      "key": "upstream.rev",
-      "group": "upstream",
-      "label": "마지막으로 받은 커밋",
-      "description": "업데이트 차이를 재는 기준입니다. 업데이트가 적습니다.",
-      "default": null,
-      "unset": "아직 업데이트를 받은 적이 없습니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": null,
-      "readonly": true
-    },
-    {
-      "key": "upstream.seen_rev",
-      "group": "upstream",
-      "label": "마지막으로 확인한 커밋",
-      "description": "원본에서 마지막으로 본 커밋입니다. 업데이트가 적습니다.",
-      "default": null,
-      "unset": "아직 원본을 확인한 적이 없습니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": null,
-      "readonly": true
+      "governed_by": null
     },
     {
       "key": "ctx.checkpoint_at_pct",
@@ -206,8 +165,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "ctx.precompact_at_pct",
@@ -223,8 +181,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "ctx.compact_at_pct",
@@ -240,8 +197,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "delegate.enabled",
@@ -257,8 +213,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "delegate.timeout",
@@ -283,8 +238,7 @@
           "on"
         ],
         "reason": "위임 사용이 켜져 있어야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "delegate.idle_timeout",
@@ -309,8 +263,7 @@
           "on"
         ],
         "reason": "위임 사용이 켜져 있어야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.harness",
@@ -337,8 +290,7 @@
       },
       "recommended": null,
       "unit": "additional_reviewer",
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "additional_reviewer.model",
@@ -362,8 +314,7 @@
       },
       "recommended": null,
       "unit": "additional_reviewer",
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "additional_reviewer.reasoning",
@@ -403,8 +354,7 @@
       },
       "recommended": null,
       "unit": "additional_reviewer",
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "additional_reviewer.rounds_max",
@@ -424,8 +374,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.incomplete_rounds_max",
@@ -445,8 +394,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.session_budget",
@@ -466,8 +414,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.paths",
@@ -487,8 +434,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.timeout",
@@ -508,8 +454,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.idle_timeout",
@@ -529,8 +474,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "additional_reviewer.progress_signal",
@@ -561,8 +505,7 @@
         "key": "additional_reviewer.harness",
         "on": null,
         "reason": "교차 검토 도구를 정해야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "harness.<name>.{idle_timeout,wall_timeout,ctx_window_tokens,pro_model}",
@@ -581,8 +524,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.claude.wall_timeout",
@@ -591,8 +533,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.claude.ctx_window_tokens",
@@ -601,8 +542,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.codex.idle_timeout",
@@ -611,8 +551,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.codex.wall_timeout",
@@ -621,8 +560,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.codex.ctx_window_tokens",
@@ -631,8 +569,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.opencode.idle_timeout",
@@ -641,8 +578,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.opencode.wall_timeout",
@@ -651,8 +587,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.opencode.ctx_window_tokens",
@@ -661,8 +596,7 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         },
         {
           "key": "harness.opencode.pro_model",
@@ -680,8 +614,7 @@
           },
           "recommended": null,
           "unit": null,
-          "governed_by": null,
-          "readonly": false
+          "governed_by": null
         }
       ],
       "unit_labels": {
@@ -699,8 +632,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "delegate.<role>[.hard][.fallback].{harness,model,reasoning}",
@@ -739,8 +671,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.model",
@@ -766,8 +697,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.reasoning",
@@ -809,8 +739,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.hard.harness",
@@ -839,8 +768,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.hard.model",
@@ -866,8 +794,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.hard.reasoning",
@@ -909,8 +836,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.fallback.harness",
@@ -939,8 +865,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.fallback.model",
@@ -966,8 +891,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.fallback.reasoning",
@@ -1009,8 +933,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.hard.fallback.harness",
@@ -1039,8 +962,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.hard.fallback.model",
@@ -1066,8 +988,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.developer.hard.fallback.reasoning",
@@ -1109,8 +1030,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.researcher.harness",
@@ -1139,8 +1059,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.researcher.model",
@@ -1166,8 +1085,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.researcher.reasoning",
@@ -1209,8 +1127,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.researcher.fallback.harness",
@@ -1239,8 +1156,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.researcher.fallback.model",
@@ -1266,8 +1182,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.researcher.fallback.reasoning",
@@ -1309,8 +1224,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.architect.harness",
@@ -1339,8 +1253,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.architect.model",
@@ -1366,8 +1279,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.architect.reasoning",
@@ -1409,8 +1321,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.architect.fallback.harness",
@@ -1439,8 +1350,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.architect.fallback.model",
@@ -1466,8 +1376,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.architect.fallback.reasoning",
@@ -1509,8 +1418,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.code-reviewer.harness",
@@ -1539,8 +1447,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.code-reviewer.model",
@@ -1566,8 +1473,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.code-reviewer.reasoning",
@@ -1609,8 +1515,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.code-reviewer.fallback.harness",
@@ -1639,8 +1544,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.code-reviewer.fallback.model",
@@ -1666,8 +1570,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         },
         {
           "key": "delegate.code-reviewer.fallback.reasoning",
@@ -1709,8 +1612,7 @@
               "on"
             ],
             "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "readonly": false
+          }
         }
       ],
       "unit_labels": {},
@@ -1726,8 +1628,7 @@
           "on"
         ],
         "reason": "위임 사용이 켜져 있어야 쓰입니다."
-      },
-      "readonly": false
+      }
     },
     {
       "key": "delegate.model_alias.<name>",
@@ -1743,8 +1644,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     },
     {
       "key": "test.<platform>.cmd",
@@ -1760,8 +1660,7 @@
       "choices": null,
       "recommended": null,
       "unit": null,
-      "governed_by": null,
-      "readonly": false
+      "governed_by": null
     }
   ]
 }

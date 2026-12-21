@@ -10,7 +10,7 @@ use pm_core::delegate_errors::DelegateError;
 use pm_core::exit::EngineError;
 use pm_core::ticket_rules::is_valid_ticket_id;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
-use pm_pycompat::pyjson::{loads, py_str_or_empty, JValue, JsonErrorKind};
+use pm_pycompat::pyjson::{loads, JValue, JsonErrorKind};
 use regex::Regex;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
@@ -21,8 +21,8 @@ pub const TICKET_COPY_ROLES: [&str; 5] = ["developer", "code-reviewer", "archite
 pub const TICKET_COPY_REL_ROOT: [&str; 3] = [".project_manager", ".local", "delegate-ticket-copies"];
 /// `DELEGATE_ROUNDS_RECORD_REL_PATH` 의 마디.
 const RECORD_REL_PATH: [&str; 3] = [".project_manager", ".local", "delegate-rounds.jsonl"];
-const REQUIRED_FIELDS: [&str; 8] = ["ticket", "role", "ordinal", "run_id", "copy", "board_rel", "prepared_at", "collected_at"];
-const OPTIONAL_FIELDS: [&str; 6] = ["abandoned_at", "owner_pid", "superseded_by_ordinal", "discard_reason", "cluster", "base_rev"];
+const REQUIRED_FIELDS: [&str; 9] = ["ticket", "role", "ordinal", "run_id", "copy", "board_rel", "prepared_at", "collected_at", "cluster"];
+const OPTIONAL_FIELDS: [&str; 5] = ["abandoned_at", "owner_pid", "superseded_by_ordinal", "discard_reason", "base_rev"];
 
 /// `DelegateError` 와 그 밖의 엔진 오류.
 #[derive(Debug)]
@@ -124,7 +124,7 @@ pub(crate) fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), S
         && optional_ok("owner_pid", &positive_int)
         && optional_ok("superseded_by_ordinal", &positive_int)
         && optional_ok("discard_reason", &valid_discard_reason)
-        && optional_ok("cluster", &|value| matches!(value, JValue::Str(text) if cluster_id_re().is_match(text)));
+        && matches!(get("cluster"), JValue::Str(text) if cluster_id_re().is_match(text));
     if valid { Ok(Ok(())) } else { mismatch() }
 }
 
@@ -218,16 +218,10 @@ pub fn is_valid_cluster_id(text: &str) -> bool {
     cluster_id_re().is_match(text)
 }
 
-/// `_row_ticket_relative_dir(row)` — 묶음 키가 있으면 `<뿌리>/<묶음>/<run_id>/<티켓>`, 없으면 옛 꼴 `<뿌리>/<티켓>/<run_id>`.
+/// `_row_ticket_relative_dir(row)` — `<뿌리>/<묶음>/<run_id>/<티켓>`. 형식 검사를 지난 행(묶음 칸이 필수)만 받는다. 묶음 칸 없는 v1.10 행은
+/// 다리가 채우고, 다리 뒤 다시 보이면 손상 행으로 건너뛴다.
 pub fn row_ticket_relative_dir(row: &JValue) -> PathBuf {
-    let root: PathBuf = TICKET_COPY_REL_ROOT.iter().collect();
-    let cluster = py_strip(&py_str_or_empty(row.get("cluster"))).to_string();
-    let (run_id, ticket) = (text_of(row, "run_id"), text_of(row, "ticket"));
-    if cluster.is_empty() {
-        root.join(ticket).join(run_id)
-    } else {
-        root.join(cluster).join(run_id).join(ticket)
-    }
+    ticket_run_relative_dir(text_of(row, "cluster"), text_of(row, "run_id"), text_of(row, "ticket"))
 }
 
 /// Python `Path.parts` 의 글 목록.
@@ -258,7 +252,7 @@ mod tests {
         // `copy` 는 그 OS 의 절대 경로여야 한다(Python `Path.is_absolute` 와 같음, Windows 에서 `/x/y` 는 절대 경로가 아니다).
         let copy = if cfg!(windows) { "C:/x/y" } else { "/x/y" };
         let good = format!(
-            r#"{{"ticket":"T-0001","role":"developer","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","copy":"{copy}","board_rel":"a/b","prepared_at":"t","collected_at":null}}"#
+            r#"{{"ticket":"T-0001","role":"developer","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","copy":"{copy}","board_rel":"a/b","prepared_at":"t","collected_at":null,"cluster":"C-T-0001"}}"#
         );
         let good = good.as_str();
         assert_eq!(check_row(&loads(good).unwrap(), 1).unwrap(), Ok(()));
@@ -278,11 +272,11 @@ mod tests {
         assert!(has_parent_part("a/../b") && !has_parent_part("a/..b"));
     }
 
-    /// 기본 8키 행에 `extra` 칸(JSON 조각, `,"k":v` 꼴)을 붙인 행.
+    /// 기본 9키 행에 `extra` 칸(JSON 조각, `,"k":v` 꼴)을 붙인 행.
     fn row_with(extra: &str) -> JValue {
         let copy = if cfg!(windows) { "C:/x/y" } else { "/x/y" };
         loads(&format!(
-            r#"{{"ticket":"T-0001","role":"developer","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","copy":"{copy}","board_rel":"a/b","prepared_at":"t","collected_at":null{extra}}}"#
+            r#"{{"ticket":"T-0001","role":"developer","ordinal":1,"run_id":"0123456789abcdef0123456789abcdef","copy":"{copy}","board_rel":"a/b","prepared_at":"t","collected_at":null,"cluster":"C-T-0001"{extra}}}"#
         ))
         .unwrap()
     }
@@ -315,11 +309,45 @@ mod tests {
         }
     }
 
-    /// 필수 키가 빠진 행은 schema 불일치다(Python `test_record_row_still_rejects_missing_required_keys`).
+    /// 필수 키가 빠진 행은 schema 불일치다(Python `test_record_row_still_rejects_missing_required_keys`). 묶음 칸 없는 v1.10 행도 필수 키가
+    /// 빠진 행이다(옛 사본 자리 갈래 지움, 다리 B27 이 먼저 채운다).
     #[test]
     fn record_row_rejects_missing_required_keys() {
-        let JValue::Obj(pairs) = row_with("") else { unreachable!("객체 행") };
-        let without: Vec<(String, JValue)> = pairs.into_iter().filter(|(key, _)| key != "collected_at").collect();
-        assert_eq!(check_row(&JValue::Obj(without), 7).unwrap(), Err("위임 라운드 기록 schema 불일치: line=7".to_string()));
+        for key in ["collected_at", "cluster"] {
+            let JValue::Obj(pairs) = row_with("") else { unreachable!("객체 행") };
+            let without: Vec<(String, JValue)> = pairs.into_iter().filter(|(name, _)| name != key).collect();
+            assert_eq!(check_row(&JValue::Obj(without), 7).unwrap(), Err("위임 라운드 기록 schema 불일치: line=7".to_string()), "{key}");
+        }
+        for bad in ["null", r#""""#, r#""T-0001""#, "1"] {
+            let JValue::Obj(mut pairs) = row_with("") else { unreachable!("객체 행") };
+            pairs.retain(|(name, _)| name != "cluster");
+            pairs.push(("cluster".to_string(), loads(bad).unwrap()));
+            assert_eq!(check_row(&JValue::Obj(pairs), 1).unwrap(), Err("위임 라운드 기록 값 형식 불일치: line=1".to_string()), "{bad}");
+        }
+    }
+
+    /// 행의 티켓 자리는 묶음 자리 하나뿐이다(옛 `<뿌리>/<티켓>/<run_id>` 갈래 없음).
+    #[test]
+    fn row_ticket_dir_is_the_cluster_place() {
+        let expected: PathBuf = [".project_manager", ".local", "delegate-ticket-copies", "C-T-0001", "0123456789abcdef0123456789abcdef", "T-0001"].iter().collect();
+        assert_eq!(row_ticket_relative_dir(&row_with("")), expected);
+    }
+
+    /// 묶음 칸 없는 행은 읽을 때 손상 행 경고 뒤 건너뛴다(다른 동작 D7).
+    #[test]
+    fn records_skip_rows_without_a_cluster() {
+        let dir = crate::tempdir::TempDir::new();
+        let path = record_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let JValue::Obj(mut pairs) = row_with("") else { unreachable!("객체 행") };
+        let good = pm_pycompat::pyjson::dumps(&JValue::Obj(pairs.clone()), pm_pycompat::pyjson::JsonLayout::Compact);
+        pairs.retain(|(name, _)| name != "cluster");
+        let old = pm_pycompat::pyjson::dumps(&JValue::Obj(pairs), pm_pycompat::pyjson::JsonLayout::Compact);
+        std::fs::write(&path, format!("{old}\n{good}\n")).unwrap();
+        let (out, err) = crate::board_git::testhome::captured();
+        let rows = records(dir.path(), &out).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("cluster"), Some(&JValue::Str("C-T-0001".into())));
+        assert!(err.text().contains("위임 라운드 기록 손상 행 건너뜀") && err.text().contains("line=1 · 위임 라운드 기록 schema 불일치: line=1"), "{}", err.text());
     }
 }

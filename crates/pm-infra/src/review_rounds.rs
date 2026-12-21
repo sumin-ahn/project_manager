@@ -79,6 +79,22 @@ pub fn round_record_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmErro
 /// `read_records` — 없음(없는 경로·중간이 폴더 아님)만 빈 객체다. JSON 아님·최상위가 객체 아님·UTF-8 아님·읽기 실패는 엔진
 /// 오류다(D1). 옛 형식 항목도 엔진 오류다(표 4-1).
 pub fn read_records(path: &Path) -> Result<JValue, EngineError> {
+    let data = read_records_raw(path)?;
+    let shown = display(path);
+    let JValue::Obj(entries) = &data else { unreachable!("read_records_raw 는 객체만 돌려준다") };
+    for (review_ticket, entry) in entries {
+        if let Some(problem) = legacy_shape(entry) {
+            return Err(EngineError::new(
+                "ValueError",
+                format!("리뷰 라운드 기록에 옛 형식이 남아 있다: {shown} 리뷰 집계 티켓 {review_ticket}: {problem} — 옛 기록은 다리가 옮긴다"),
+            ));
+        }
+    }
+    Ok(data)
+}
+
+/// 옛 형식 확인 없는 읽기(다리가 옛 형식을 바꿀 때) — 없음은 빈 객체, JSON 아님·최상위가 객체 아님·UTF-8 아님·읽기 실패는 엔진 오류.
+pub(crate) fn read_records_raw(path: &Path) -> Result<JValue, EngineError> {
     let text = match read_text(path) {
         Ok(text) => text,
         Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(JValue::Obj(Vec::new())),
@@ -93,19 +109,11 @@ pub fn read_records(path: &Path) -> Result<JValue, EngineError> {
         };
         EngineError::new(kind, format!("리뷰 라운드 기록을 읽지 못했다: {shown}: {}", error.message))
     })?;
-    let JValue::Obj(entries) = &data else {
+    if !matches!(data, JValue::Obj(_)) {
         return Err(EngineError::new(
             "ValueError",
             format!("리뷰 라운드 기록 형식 오류: {shown} (최상위가 {} 다)", python_type_name(&data)),
         ));
-    };
-    for (review_ticket, entry) in entries {
-        if let Some(problem) = legacy_shape(entry) {
-            return Err(EngineError::new(
-                "ValueError",
-                format!("리뷰 라운드 기록에 옛 형식이 남아 있다: {shown} 리뷰 집계 티켓 {review_ticket}: {problem} — 옛 기록은 다리가 옮긴다"),
-            ));
-        }
     }
     Ok(data)
 }

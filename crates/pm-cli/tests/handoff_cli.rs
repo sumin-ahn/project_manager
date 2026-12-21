@@ -211,7 +211,10 @@ impl H {
 
     /// task 행의 session 칸을 연다(부트스트랩이 세션을 연 상태).
     fn open_session(&self, session: &str) {
-        self.edit_row("tasks", "name", TASK, |fields| H::set_field(fields, "session", JValue::Str(session.into())));
+        self.edit_row("tasks", "name", TASK, |fields| {
+            H::set_field(fields, "session", JValue::Str(session.into()));
+            fields.retain(|(key, _)| key != "closed_session");
+        });
     }
 
     /// 슬롯 행 고치기.
@@ -1140,6 +1143,8 @@ fn same_session_rerun_ack_is_idempotent_on_crlf_log() {
         LOG,
         "# log\r\n\r\n## [2026-08-09] handoff | PM 1차 (task:t1) → 다음 PM 세션\r\n\r\n- 이 세션 기록 entries: (이 세션 기록 entry 없음)\r\n- 메타 학습: 없음\r\n- 회귀/incident: <PM 손>\r\n",
     );
+    // 1차 핸드오프의 종료 기록이 남긴 닫은 차수(K4).
+    h.edit_row("tasks", "name", TASK, |fields| H::set_field(fields, "closed_session", JValue::Int(1)));
     h.commit();
     home_dirty(&h);
     h.ok(&ack_args("같은 사유"));

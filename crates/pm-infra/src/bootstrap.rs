@@ -334,7 +334,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: 
         }
     };
     let state_session_num = infer_next_session_num(&state)?;
-    let session_num = infer_next_task_session_num(Some(&state), log.as_deref(), task, false)?;
+    let session_num = infer_next_task_session_num(Some(&state), log.as_deref(), task, None)?;
     let now = ctx.clock.now();
     let state_path = posix_path_text(&pm_state_path);
     let handoff = HandoffContext {

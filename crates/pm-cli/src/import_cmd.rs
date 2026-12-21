@@ -425,7 +425,7 @@ struct Existing {
     conf: Vec<(String, String)>,
 }
 
-/// 차례 5 — `--into` 의 기존 기록(설치 기록 읽기 오류는 엔진 오류, 막는 옛 키는 N7, board init 임시 자리 링크는 거절).
+/// 차례 5 — `--into` 의 기존 기록(설치 기록 읽기 오류는 엔진 오류, board init 임시 자리 링크는 거절).
 fn read_existing(base: &RunBase, target: &Target, root: Option<&DestRoot>) -> Result<Existing, PmError> {
     let Some(root) = root else { return Ok(Existing { receipt: None, harnesses: Vec::new(), conf: Vec::new() }) };
     let receipt = load_install_receipt(&target.dest, base.out).map_err(EngineError::from)?;
@@ -435,9 +435,6 @@ fn read_existing(base: &RunBase, target: &Target, root: Option<&DestRoot>) -> Re
     };
     let conf_path: PathBuf = LOCAL_CONF_REL.split('/').fold(target.dest.clone(), |path, part| path.join(part));
     let conf = load(&conf_path).map_err(EngineError::from)?;
-    if let Err(error) = pm_core::conf_schema::assert_no_legacy(&conf) {
-        return Err(PmError::Reject(format!("[중단] {error}")));
-    }
     refuse_linked_temp_places(root, &ATOMIC_WRITE_PLACES)?;
     Ok(Existing { receipt, harnesses, conf: conf.values })
 }

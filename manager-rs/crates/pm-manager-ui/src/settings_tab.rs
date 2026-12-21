@@ -79,22 +79,13 @@ pub fn SettingsTab(light: Option<Entry>, settings: Option<SettingsEntry>, bridge
     }
 }
 
-/// 행 하나의 표식 — 필수 누락·폐지·모르는 항목·갱신하면 필요.
+/// 행 하나의 표식 — 필수 누락·모르는 항목·갱신하면 필요.
 #[component]
 fn RowMarks(row_key: String, conf: ConfSection) -> Element {
-    let legacy = conf.legacy.iter().find(|entry| entry.key == row_key).map(|entry| {
-        match entry.replacement.as_deref().filter(|replacement| !replacement.is_empty()) {
-            Some(replacement) => format!("대체 {replacement}"),
-            None => "대체 키 없음".to_string(),
-        }
-    });
     let latest = conf.missing_for_latest.as_ref().is_some_and(|list| list.contains(&row_key));
     rsx! {
         if conf.missing_required.contains(&row_key) {
             span { class: "text-red-600", "! 필수 누락" }
-        }
-        if let Some(replacement) = legacy {
-            span { class: "text-amber-700", "폐지 · {replacement}" }
         }
         if conf.unknown.contains(&row_key) {
             span { class: "text-amber-700", "모르는 항목" }
@@ -381,13 +372,7 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
     };
     // 직접 정하지 않았거나 스위치가 꺼진 칸 — 값이 있으면 그 값, 없으면 안 정했을 때 일어나는 일.
     let grey = |row: &SettingRow, on: bool| -> Element {
-        let text = if on {
-            value_of(&values, &edits_now, &row.key).to_string()
-        } else if row.readonly {
-            row.unset.clone().unwrap_or_default()
-        } else {
-            unset_hint(row)
-        };
+        let text = if on { value_of(&values, &edits_now, &row.key).to_string() } else { unset_hint(row) };
         rsx! { span { class: GREY, "{text}" } }
     };
     let field = |row: &SettingRow| -> Element {
@@ -474,12 +459,10 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
             tr { key: "{row.key}", "data-testid": "conf-{row.key}",
                 {name_cell(&label, &row.key, &row.description)}
                 td { class: "w-6 py-0.5",
-                    if !row.readonly {
-                        {checkbox(row.key.clone(), vec![row.clone()], on, off)}
-                    }
+                    {checkbox(row.key.clone(), vec![row.clone()], on, off)}
                 }
                 td { class: "py-0.5 pr-2",
-                    if on && !off && !row.readonly {
+                    if on && !off {
                         {field(row)}
                     } else {
                         {grey(row, on)}

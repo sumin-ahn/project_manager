@@ -68,8 +68,8 @@ fn apply_redraws_cards_and_reports() {
     assert!(card_lines(&home, ARCHITECT).iter().any(|line| line.starts_with("# model: ")), "모델 줄을 지운 뒤 TODO 줄로 다시 그린다");
 }
 
-/// 쓰기 전 거절은 3 이고 local.conf·파생 파일이 그대로다: 허용 밖 추론 값(카드 그리기 계획에서), 막는 옛 키(`--set`·local.conf),
-/// `upstream.*` 키(BE-2), 이미 local.conf 에 든 그리기 누출, opencode 추론 값을 확인할 수 없음(가짜 opencode 97).
+/// 쓰기 전 거절은 3 이고 local.conf·파생 파일이 그대로다: 허용 밖 추론 값(카드 그리기 계획에서), `upstream.*` 키(BE-2, 키 표에서 지운
+/// `upstream.rev` 도 같은 머리라 거절), 이미 local.conf 에 든 그리기 누출, opencode 추론 값을 확인할 수 없음(가짜 opencode 97).
 /// Python `test_apply_conf_refusal_leaves_tree_unchanged`, `test_apply_checks_before_writing_and_reports_json`(사용 한도 대신 추론 값),
 /// `test_apply_conf_translates_render_failure_found_while_planning`.
 #[test]
@@ -78,8 +78,6 @@ fn refusals_before_writing_exit_three() {
     let home = lab.installed("home", "claude", &[]);
     let err = refused(&lab, &home, &["config", "apply", "--set", "delegate.architect.reasoning=ultra"], 3, "[중단] 설정을 반영하지 않았습니다 (local.conf·파생 파일 그대로) — 아래를 고친 뒤 다시 실행하십시오.\n  - ");
     assert!(err.contains("delegate.architect.reasoning=ultra"), "{err}");
-    let err = refused(&lab, &home, &["config", "apply", "--set", "py=python3"], 3, "[중단] ");
-    assert!(err.contains("`py` → `runtime.py`"), "{err}");
     let err = refused(&lab, &home, &["config", "apply", "--set", "upstream.path=/x", "--set", "upstream.rev=abc"], 3, "  - upstream.path 는 apply 로 바꾸지 않습니다");
     assert!(err.contains("  - upstream.rev 는 apply 로 바꾸지 않습니다"));
     let conf = read(&home, CONF);
@@ -87,8 +85,6 @@ fn refusals_before_writing_exit_three() {
     lab.commit(&home);
     let err = refused(&lab, &home, &["config", "apply"], 3, "`delegate.architect.reasoning=bogus`");
     assert!(err.starts_with("[중단] 설정을 반영하지 않았습니다"));
-    write(&home, CONF, &format!("{conf}py=python3\n"));
-    refused(&lab, &home, &["config", "apply"], 3, "[중단] ");
     write(&home, CONF, &format!("{conf}delegate.architect.harness=opencode\ndelegate.architect.model=ollama/m-one\n"));
     let err = refused(&lab, &home, &["config", "apply", "--set", "delegate.architect.reasoning=high"], 3, "delegate.architect.reasoning=high 를 확인할 수 없습니다 — ");
     assert!(err.contains("opencode 를 이 프로세스의 PATH 에서 실행할 수 있게 하거나 그 값을 비운 뒤 다시 실행하십시오."), "{err}");

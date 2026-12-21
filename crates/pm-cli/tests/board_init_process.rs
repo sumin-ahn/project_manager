@@ -1,5 +1,5 @@
 //! 실제 실행 파일 `pm --home <홈> board init` 시험(R3-06 설계 7장): 새 local.conf 235바이트(`runtime.py` 줄 없음), PM 홈 pre-push 훅(R7-06), git
-//! 아닌 홈의 거절(D5), 구표기 키 홈의 부분 init 없음(D7), submodule 홈의 `ignore = all` 과 누출 0, board git 을 dirty 로 두지 않음.
+//! 아닌 홈의 거절(D5), 읽지 못하는 local.conf 홈의 부분 init 없음(D7), submodule 홈의 `ignore = all` 과 누출 0, board git 을 dirty 로 두지 않음.
 //! 출력 글과 갈래는 `board_init::tests` 가 본다.
 
 use crate::slot_home;
@@ -50,17 +50,17 @@ fn init_refuses_a_home_outside_git() {
     assert!(!home.areas().exists() && !home.home.join(LOCAL_CONF).exists());
 }
 
-/// 설계 D7 — 막는 구표기 키가 든 local.conf 홈에서 `init --prefix` 는 등록부 칸을 바꾸기 전에 엔진 오류로 멈춘다.
+/// 설계 D7 — UTF-8 이 아닌 local.conf 홈에서 `init --prefix` 는 등록부 칸을 바꾸기 전에 엔진 오류로 멈춘다.
 #[test]
-fn legacy_key_home_changes_nothing() {
+fn unreadable_conf_home_changes_nothing() {
     let home = SlotHome::new("init-legacy", Layout::A);
     home_git(&home);
     home.ok(&["board", "init"]);
     let areas = std::fs::read_to_string(home.areas()).unwrap();
-    std::fs::write(home.home.join(LOCAL_CONF), "delegate_enabled=1\n").unwrap();
+    std::fs::write(home.home.join(LOCAL_CONF), b"identity.user=\xff\n").unwrap();
     let run = home.pm(&["board", "init", "--prefix", "qa", "--user-ack", "qa", "--area", "설명"]);
     assert_eq!(run.code, 1, "{run:?}");
-    assert!(run.err.starts_with("[엔진 오류] "), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError"), "{}", run.err);
     assert_eq!(std::fs::read_to_string(home.areas()).unwrap(), areas);
 }
 

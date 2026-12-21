@@ -2,7 +2,7 @@
 //!
 //! 확인과 거절은 모두 등록부·local.conf 쓰기보다 앞선다. 잠금 순서는 board 잠금 → local.conf 잠금이고 board 동기는 board 잠금 밖에서
 //! 부른다. PM 홈 pre-push 훅(`pm` 을 부르는 짧은 훅 파일)은 자기 `.git` 의 훅 폴더에 쓴다(R7-06). `runtime.py` 줄은 쓰지 않는다(P4). Python 판과 다른 곳:
-//! 막는 구표기 키가 있으면 등록부를 바꾸기 전에 멈추고(D7), 첫 행 좌표나 같은 저장소 행을 구할 때 홈이 자기 git 저장소의 최상위가
+//! local.conf 를 읽지 못하면(UTF-8 아님 등) 등록부를 바꾸기 전에 멈추고(D7), 첫 행 좌표나 같은 저장소 행을 구할 때 홈이 자기 git 저장소의 최상위가
 //! 아니면 거절하며(D5), submodule 설정 실패는 엔진 오류다(D8).
 
 use crate::cli::InitArgs;
@@ -140,7 +140,7 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
-/// board 잠금 안 — 다시 확인, 막는 구표기 키 확인(D7), 행 판정과 등록부 쓰기, local.conf 쓰기. 거절은 쓰기 0 이다.
+/// board 잠금 안 — 다시 확인, local.conf 읽기 확인(D7), 행 판정과 등록부 쓰기, local.conf 쓰기. 거절은 쓰기 0 이다.
 fn register_locked(
     ctx: &Ctx,
     args: &InitArgs,
@@ -155,7 +155,7 @@ fn register_locked(
         }
         _ => None,
     };
-    // D7: 막는 구표기 키가 있으면 local.conf 쓰기가 멈추므로 등록부를 바꾸기 전에 같은 판정으로 멈춘다(Python 은 칸을 바꾼 뒤 멈춘다).
+    // D7: local.conf 를 읽지 못하면 local.conf 쓰기가 멈추므로 등록부를 바꾸기 전에 같은 읽기로 멈춘다(Python 은 칸을 바꾼 뒤 멈춘다).
     local_config(&ctx.home).map_err(EngineError::from)?;
     let rows = areas_rows(&ctx.home)?;
     let own_rows: Vec<&AreaRow> = rows.iter().filter(|row| row_get(row, "repo") == Some(repo_name)).collect();
@@ -579,18 +579,18 @@ mod tests {
         assert!(out.contains("--prefix <PFX>") && !out.contains("T-NNNN (none 카테고리)") && !out.contains("세션이 바인딩") && !out.contains("세션 미바인딩"), "{out}");
     }
 
-    /// 설계 D7 — 막는 구표기 키가 있는 홈은 등록부(칸 고치기 갈래 포함)를 바꾸기 전에 엔진 오류로 멈춘다(부분 init 없음).
+    /// 설계 D7 — local.conf 를 읽지 못하는 홈(UTF-8 아님)은 등록부(칸 고치기 갈래 포함)를 바꾸기 전에 엔진 오류로 멈춘다(부분 init 없음).
     #[test]
-    fn legacy_key_stops_before_the_registry_write() {
+    fn unreadable_conf_stops_before_the_registry_write() {
         let home = home();
         init(&home, &args());
         let areas = home.read(AREAS);
-        home.write(LOCAL_CONF, "delegate_enabled=1\n");
+        std::fs::write(home.path(LOCAL_CONF), b"identity.user=\xff\n").unwrap();
         let (code, out, _) = init(&home, &prefixed("acct", Some("회계")));
-        assert!(code.starts_with("[엔진 오류] "), "{code}");
+        assert!(code.starts_with("[엔진 오류] UnicodeDecodeError"), "{code}");
         assert!(out.starts_with("[승인 감사]") && !out.contains("✓"), "{out}");
         assert_eq!(home.read(AREAS), areas);
-        assert_eq!(home.read(LOCAL_CONF), "delegate_enabled=1\n");
+        assert_eq!(std::fs::read(home.path(LOCAL_CONF)).unwrap(), b"identity.user=\xff\n");
     }
 
     /// `_init_repo_name` — 표를 깨는 이름은 거절(쓰기 0), canonical 이 아닌 이름은 경고 한 줄 뒤 그대로 등록. `--task` 는 이름을 검사한다.

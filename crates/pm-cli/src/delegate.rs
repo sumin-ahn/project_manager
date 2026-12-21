@@ -49,7 +49,7 @@ use pm_infra::harness::watchdog::HARNESS_CAP_MARGIN_SEC;
 use pm_infra::out::Out;
 use pm_infra::paths::{display, display_typed, home_at, owns_real_board, resolve_lenient, resolve_pm_home_for_repo};
 use pm_infra::process::{InterruptGuard, SystemClock};
-use pm_infra::stores::{local_config, ConfError};
+use pm_infra::stores::local_config;
 use pm_infra::worktree_pool::slot_worktree_at;
 use pm_core::platform::Os;
 use pm_pycompat::pyfmt::py_strip;
@@ -196,7 +196,7 @@ fn run_checked(ctx: &Ctx, args: &RunArgs, cwd: &Path, guard: &InterruptGuard) ->
     let conf_path = local_conf_path(&ctx.home)?;
     let conf = match local_config(&ctx.home) {
         Ok(conf) => conf,
-        Err(ConfError::Fs(error)) => {
+        Err(error) => {
             out.err_line(&format!(
                 "오류: 해소된 local.conf 읽기 실패 — 호출 전에 중단합니다: {} ({}: {error})",
                 display(&conf_path),
@@ -204,7 +204,6 @@ fn run_checked(ctx: &Ctx, args: &RunArgs, cwd: &Path, guard: &InterruptGuard) ->
             ));
             return Ok(Exit::Rejected);
         }
-        Err(other) => return Err(EngineError::from(other).into()),
     };
     match delegate_enabled(&conf) {
         Err(error) => return Ok(conf_failure(out, &error, &conf_path)),

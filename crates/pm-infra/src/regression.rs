@@ -12,7 +12,7 @@ use crate::lease_store::{session_name, LeaseReadError};
 use crate::paths::{display, leases_file, normalize_absolute, slot_path};
 use crate::regression_store::{regression_flag_for, resolve_regression_flag, LiveTestMode};
 use crate::shell_run::run_tee;
-use crate::stores::{local_config_file, ConfError};
+use crate::stores::local_config_file;
 use crate::verification::{resolve, tree_target, VerifyTarget, VerifyTargetError};
 use crate::worktree_pool::{slot_worktree_at, SlotOpError, SlotRefusal};
 use pm_core::conf_schema::platform_test_commands;
@@ -219,20 +219,41 @@ fn record_error(flag: &Path, detail: impl std::fmt::Display) -> EngineError {
     EngineError::new(REGRESSION_RECORD_ERROR, format!("회귀 기록 형식 오류: {}: {detail}", display(flag)))
 }
 
+/// 회귀 기록 하나의 판정 — 없음, 읽을 수 있음, 깨짐(JSON 아님·객체 아님·키 모음 다름·UTF-8 아님, 읽을 때 낼 엔진 오류).
+#[derive(Debug)]
+pub(crate) enum CoreRecord {
+    Absent,
+    Readable(Vec<(String, JValue)>),
+    Broken(EngineError),
+}
+
+/// 회귀 기록 하나를 판정한다. `Err` 는 읽기의 OS 오류뿐이다(다리는 깨진 기록만 지운다).
+pub(crate) fn classify_core_record(flag: &Path, workspace: bool) -> Result<CoreRecord, EngineError> {
+    let text = match read_text(flag) {
+        Ok(text) => text,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(CoreRecord::Absent),
+        Err(error @ FsError::Decode(_)) => return Ok(CoreRecord::Broken(error.into())),
+        Err(error) => return Err(error.into()),
+    };
+    let data = match loads(&text) {
+        Ok(data) => data,
+        Err(error) => return Ok(CoreRecord::Broken(record_error(flag, error.message))),
+    };
+    let JValue::Obj(fields) = data else { return Ok(CoreRecord::Broken(record_error(flag, top_level_problem(&data)))) };
+    if let Some(problem) = core_record_shape_problem(&fields, workspace) {
+        return Ok(CoreRecord::Broken(record_error(flag, problem)));
+    }
+    Ok(CoreRecord::Readable(fields))
+}
+
 /// 회귀 기록 하나 — 없으면 None. JSON 아님·객체 아님·키 모음 다름(`workspace` 면 `session` 더한 키)은 엔진 오류다(D2·D3). UTF-8 이
 /// 아닌 글은 `UnicodeDecodeError` 엔진 오류다.
 pub fn read_core_record(flag: &Path, workspace: bool) -> Result<Option<Vec<(String, JValue)>>, EngineError> {
-    let text = match read_text(flag) {
-        Ok(text) => text,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let data = loads(&text).map_err(|error| record_error(flag, error.message))?;
-    let JValue::Obj(fields) = data else { return Err(record_error(flag, top_level_problem(&data))) };
-    if let Some(problem) = core_record_shape_problem(&fields, workspace) {
-        return Err(record_error(flag, problem));
+    match classify_core_record(flag, workspace)? {
+        CoreRecord::Absent => Ok(None),
+        CoreRecord::Readable(fields) => Ok(Some(fields)),
+        CoreRecord::Broken(error) => Err(error),
     }
-    Ok(Some(fields))
 }
 
 fn get<'a>(data: &'a Fields, key: &str) -> Option<&'a JValue> {
@@ -349,7 +370,7 @@ pub fn core_record_problem(ctx: &Ctx, data: &Fields, tree: &str, head: &str, com
     Ok(None)
 }
 
-/// 플랫폼 선언을 읽거나 확인할 수 없음(파일 읽기 실패, 구표기 키, 선언 오류). 부르는 쪽이 `platform 설정 오류: <글>` 로 기록한다.
+/// 플랫폼 선언을 읽거나 확인할 수 없음(파일 읽기 실패, 선언 오류). 부르는 쪽이 `platform 설정 오류: <글>` 로 기록한다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformConfigError(pub String);
 
@@ -362,10 +383,7 @@ impl std::fmt::Display for PlatformConfigError {
 /// `_platform_test_commands(home, cwd)` — 그 트리 `.project_manager/local.conf` 의 플랫폼 선언(선언 순서의 이름·명령).
 pub fn platform_test_commands_at(tree: &Path) -> Result<Vec<(String, String)>, PlatformConfigError> {
     let conf = tree.join(".project_manager").join("local.conf");
-    let values = local_config_file(&conf).map_err(|error| match error {
-        ConfError::Fs(error) => PlatformConfigError(error.to_string()),
-        ConfError::Legacy(error) => PlatformConfigError(error.to_string()),
-    })?;
+    let values = local_config_file(&conf).map_err(|error| PlatformConfigError(error.to_string()))?;
     platform_test_commands(&values).map_err(|error| PlatformConfigError(error.to_string()))
 }
 
@@ -573,7 +591,7 @@ mod tests {
         assert_eq!(leased_regression_workspaces(&home.home).unwrap_err().kind, "InvalidTaskName");
     }
 
-    /// 플랫폼 선언 읽기 — 파일이 없으면 빈 목록, 선언 오류와 구표기 키는 `PlatformConfigError`.
+    /// 플랫폼 선언 읽기 — 파일이 없으면 빈 목록, 선언 오류는 `PlatformConfigError`.
     #[test]
     fn platform_commands_come_from_the_tree_conf() {
         let home = PoolHome::new();
