@@ -719,7 +719,7 @@ fn convert_entry<E>(name: &str, entry: &mut JValue, at: &str, new_id: &mut dyn F
         return Ok(());
     }
     let missing = count - reserved;
-    if missing == 0 {
+    if missing == 0 || highest.checked_add(i128::from(missing)).is_none() {
         return Ok(());
     }
     let mut filled = Vec::new();
@@ -1158,6 +1158,16 @@ mod tests {
         assert_eq!(entry.get("sequence"), Some(&JValue::Int(10001)));
         let (_, quiet) = convert(&one(&records));
         assert!(!quiet.changed());
+    }
+
+    /// 채울 행 번호가 i128 을 넘는 항목(sequence 가 상한 근처)은 panic 하지 않고 그대로 둔다(count 가 i64 밖인 항목과 같은 처리, I5).
+    #[test]
+    fn sequence_near_the_top_is_left_alone() {
+        let text = r#"{"T-1": {"count": 2, "records": [{"sequence": 170141183460469231731687303715884105727}]}}"#;
+        let (records, notes) = convert(text);
+        assert_eq!(notes.filled, 0);
+        let JValue::Arr(rows) = records.get("T-1").unwrap().get("records").unwrap() else { panic!() };
+        assert_eq!(rows.len(), 1);
     }
 
     /// 예약 행 이전 꼴 `{acked_through, count}`(records 칸 없음) — count 만큼 판정 행을 채워 records 칸을 만든다. count 0 이고 칸이 없는 항목은

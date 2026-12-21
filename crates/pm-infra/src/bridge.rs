@@ -429,7 +429,7 @@ fn owned_files(shape: &HomeShape) -> Result<Vec<OwnedFile>, PmError> {
     for target in instance_owned_targets(&shape.harnesses) {
         let (dir, weight) = match shape.owned.get(target.relpath) {
             Some((dir, weight)) => (dir.clone(), *weight),
-            None => (HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == target.harness).map(|(_, dirs)| dirs[0].to_string()).unwrap_or_default(), Weight::Full),
+            None => (template_dir(target.harness).to_string(), Weight::Full),
         };
         let missing = || engine(EngineError::new("RuntimeError", format!("인스턴스 소유 틀을 찾지 못했다: templates/{dir} 의 {}", target.relpath)));
         let shipped = template_files(&dir, weight).map_err(|_| missing())?;
@@ -591,7 +591,8 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         Err(PlanManifestError::Missing(path)) => return Err(engine(EngineError::new("RuntimeError", manifest_missing_line(&display(&path))))),
     }
     let shape = home_shape(ctx)?;
-    let dir = shape.harnesses.first().and_then(|harness| HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| name == harness)).map(|(_, dirs)| dirs[0]).unwrap_or_default();
+    let harness = shape.harnesses.first().ok_or_else(|| engine(EngineError::new("RuntimeError", "하네스가 없는 홈이다(어댑터 모양 없음)".to_string())))?;
+    let dir = template_dir(&harness[..]);
     let row = format!("{MANIFEST_SELF_REL}    {SOURCE_MARK}templates/{dir}/{MANIFEST_SELF_REL}");
     let mut replaced = false;
     let mut out = String::with_capacity(text.len() + row.len());
