@@ -41,7 +41,7 @@ use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
 use pm_core::bridge_rules::{
-    bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_bytes, is_entry_stub, is_handover_leftover, is_v111, legacy_log_archive, legacy_replacement,
+    bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_v111, legacy_log_archive, legacy_replacement,
     parse_v1_dirty, rewrite_text, v111_table, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
     V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
@@ -703,7 +703,7 @@ fn settle_entry_scripts(ctx: &Ctx, root: &DestRoot, os: Os) -> Result<(), PmErro
     if !removed.is_empty() {
         ctx.out.line(&format!("  [지움] {}", removed.join(", ")));
     }
-    let stub = String::from_utf8(entry_stub_bytes()).map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?;
+    let stub = entry_stub_text();
     for name in &stubbed {
         write_dest_text_keeping_newlines(root, name, &stub).map_err(engine)?;
     }
@@ -973,6 +973,7 @@ fn clone_protected_hooks(ctx: &Ctx, lines: &mut Vec<String>) -> Result<(), PmErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pm_core::bridge_rules::entry_stub_bytes;
     use crate::adapter_config::InstanceTarget;
     use crate::git::scripted::ScriptedGit;
     use crate::out::{Encoding, Out, Sink};

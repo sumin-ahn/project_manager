@@ -131,11 +131,16 @@ const ENTRY_STUB_TAIL: &str = "exit /b %ERRORLEVEL%\r\n";
 
 /// 채움 본문 — `@echo off`, 빈 줄 2,048개, `exit /b %ERRORLEVEL%`(모두 CRLF, ASCII 4,129바이트). 돌고 있는 `.cmd` 를 이 본문으로 덮으면
 /// cmd 는 출력 없이 자식의 종료 코드로 끝난다.
-pub fn entry_stub_bytes() -> Vec<u8> {
+pub fn entry_stub_text() -> String {
     let mut text = String::from(ENTRY_STUB_HEAD);
     text.push_str(&ENTRY_STUB_BLANK.repeat(ENTRY_STUB_BLANK_LINES));
     text.push_str(ENTRY_STUB_TAIL);
-    text.into_bytes()
+    text
+}
+
+/// 채움 본문의 바이트(`entry_stub_text` 와 같다).
+pub fn entry_stub_bytes() -> Vec<u8> {
+    entry_stub_text().into_bytes()
 }
 
 /// 채움 본문인가 — 줄 끝을 뺀 내용으로 견준다(줄 끝 속성 없는 저장소를 받은 PC 는 LF 로 받는다, PM-1).
