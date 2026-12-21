@@ -467,7 +467,7 @@ fn one_pm_reads_two_homes_recorded_at_other_versions() {
         let pin = std::fs::read_to_string(&pin_path).expect("판 고정");
         let lines: Vec<String> = pin.lines().map(|line| if line.starts_with("version=") { format!("version={version}") } else { line.to_string() }).collect();
         std::fs::write(&pin_path, format!("{}\n", lines.join("\n"))).expect("기록 쓰기");
-        let porcelain = |home: &Path| if home.join(".git").exists() { real.git(home, &["status", "--porcelain"]) } else { String::new() };
+        let porcelain = |home: &Path| real.git(home, &["status", "--porcelain"]);
         let (files, status_before, pin_bytes) = (files_of(&home), porcelain(&home), std::fs::read(&pin_path).expect("기록"));
         let answer = real.post("status", json!([text(&home), false, false, false]));
         assert!(answer.get("error").is_none(), "{name}: {answer}");
