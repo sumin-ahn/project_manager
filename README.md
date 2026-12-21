@@ -466,60 +466,60 @@ flowchart LR
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
-`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm-update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 남길 하네스를 `--harness` 로 주고 `--into` 를 다시 실행한다(`--harness` 를 생략하면 PATH 에 실행 파일이 있는 하네스를 다시 깐다).
+`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 남길 하네스를 `--harness` 로 주고 `--into` 를 다시 실행한다(`--harness` 를 생략하면 PATH 에 실행 파일이 있는 하네스를 다시 깐다).
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
 `pm import` 를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.
 
-`--into` 와 `pm-config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm-update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·`.gitignore`·하네스 설정·wiki 상태 문서·`pm-config`·`pm-update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다(루트 `.gitignore` 는 출하본에 PM 규칙이 없는 시작 파일이라 세지 않는다). 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
+`--into` 와 `pm config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·`.gitignore`·하네스 설정·wiki 상태 문서·`pm config`·`pm update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다(루트 `.gitignore` 는 출하본에 PM 규칙이 없는 시작 파일이라 세지 않는다). 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
 
 이미 도입된 프로젝트에 다른 하네스를 붙일 때는 변경 계획을 먼저 확인한다:
 
 ```bash
-./pm-config.sh add-harness opencode --dry-run
-./pm-config.sh add-harness opencode
-./pm-config.sh add-harness codex --dry-run
-./pm-config.sh add-harness codex
+pm config add-harness opencode --dry-run
+pm config add-harness opencode
+pm config add-harness codex --dry-run
+pm config add-harness codex
 ```
 
-엔진 갱신은 채택자 루트에서 받는다. `./pm-update.sh` 는 판 고정의 받는 곳에서 새 실행 파일을 받아 교체한 뒤, 그 실행 파일이 렌더·진입 문서 이관·훅·어댑터 설정 기록을 끝낸다. 한 번의 실행으로 갱신이 끝나며 두 번째 실행은 변경 0 이다. 미리보기는 한 번만 실행하며, 실패 뒤 다시 실행을 자동으로 추가하지 않는다. PM 홈마다 `./pm-update.sh` 를 한 번 실행한다.
+엔진 갱신은 채택자 루트에서 받는다. `pm update` 는 판 고정의 받는 곳에서 새 실행 파일을 받아 교체한 뒤, 그 실행 파일이 렌더·진입 문서 이관·훅·어댑터 설정 기록을 끝낸다. 한 번의 실행으로 갱신이 끝나며 두 번째 실행은 변경 0 이다. 미리보기는 한 번만 실행하며, 실패 뒤 다시 실행을 자동으로 추가하지 않는다. PM 홈마다 `./pm-update.sh` 를 한 번 실행한다.
 
 ```bash
-./pm-update.sh --dry-run
-./pm-update.sh          # 엔진 배달과 완료 단계
-./pm-update.sh          # 변경 0 확인
+pm update --dry-run
+pm update          # 엔진 배달과 완료 단계
+pm update          # 변경 0 확인
 ```
 
 엔진 코드가 바뀌는 갱신의 `--dry-run` 은 받을 엔진 코드만 보여 준다. 렌더·훅·어댑터 설정 미리보기는 엔진 코드를 받은 뒤 다시 실행하면 나온다. 실패하면 실패 단계를 보고하며 자동으로 되돌아간다고 안내하지 않는다.
 
-`pm-update` 는 manifest 에 등록된 엔진 파일과 기본 하네스 어댑터만 갱신한다. 프로젝트의 board,
+`pm update` 는 manifest 에 등록된 엔진 파일과 기본 하네스 어댑터만 갱신한다. 프로젝트의 board,
 wiki, ticket, log 같은 인스턴스 상태는 덮어쓰지 않는다. 나중에 `add-harness` 로 붙인 추가 하네스
 어댑터도 인스턴스 `engine.manifest` 의 전용 구획(마커로 감싼 목록)에 등재돼 관리를 받는다 —
 opencode 를 codex 프로젝트에 붙일 때 opencode 가 소비하는 `.claude/skills` 처럼 어댑터
-네임스페이스 밖 의존물도 그 구획에 함께 등재된다. `pm-update` 는 갱신마다 이 구획을 그 하네스의 상류 manifest 에서 다시 만들며(구획에 손으로 넣은 행은
+네임스페이스 밖 의존물도 그 구획에 함께 등재된다. `pm update` 는 갱신마다 이 구획을 그 하네스의 상류 manifest 에서 다시 만들며(구획에 손으로 넣은 행은
 관리에서 빠지고 파일은 남는다), 구획 안 두 종류를 **같은 update 채널**로 전파하되 방식이 갈린다: `@render` 행
 (어댑터 렌더물)은 채택자 `local.conf` 값으로 **다시 렌더**하고, 비-`@render` 엔진 행(`@source=`
 매핑·추가 하네스의 드라이버/훅 등)은 byte-copy 로 갱신한다. 렌더물이므로 추가 하네스 어댑터 카드의
-손편집(예 agent 카드의 `model`)은 다음 `pm-update` 가 `local.conf` 값으로 되돌린다 — 값을 바꾸는
+손편집(예 agent 카드의 `model`)은 다음 `pm update` 가 `local.conf` 값으로 되돌린다 — 값을 바꾸는
 자리는 카드가 아니라 `local.conf` 의 `delegate.<role>[.<tier>].{model,reasoning}` 이다.
 구획은 갱신마다 상류 manifest 에서 다시 만들어지므로, 상류가 어댑터 파일을 더하거나 지워도
-`add-harness <harness>` 를 다시 실행할 필요가 없다. 옛 버전에서 얹은 구획도 다음 `pm-update` 가 같은 방식으로
+`add-harness <harness>` 를 다시 실행할 필요가 없다. 옛 버전에서 얹은 구획도 다음 `pm update` 가 같은 방식으로
 다시 만든다.
 
 엔진 버전 관리는 별도 `engine.version` 파일이 아니라 git 으로 한다. 릴리즈는 git tag 와
 CHANGELOG 로 식별하고, 채택자는 판 고정(`.project_manager/engine.pin`)으로 "어느 판을 쓰는지"를
-추적한다. 그래서 갱신 전에는 `pm-update --dry-run` 으로 받을 변경을 보고, 갱신 후에는 test/lint 로
+추적한다. 그래서 갱신 전에는 `pm update --dry-run` 으로 받을 변경을 보고, 갱신 후에는 test/lint 로
 현재 프로젝트에서 실제 동작을 확인한다.
 
 #### frozen 다중 하네스 진단과 마이그레이션
 
-예전 고정 `both` 채택본에서 한쪽 어댑터가 manifest 선언 밖에 남으면 그 트리는 `pm-update` 갱신을 받지
-못한 채 오래된 상태로 동결될 수 있다. 채택자 루트에서 `./pm-update.sh --dry-run`
+예전 고정 `both` 채택본에서 한쪽 어댑터가 manifest 선언 밖에 남으면 그 트리는 `pm update` 갱신을 받지
+못한 채 오래된 상태로 동결될 수 있다. 채택자 루트에서 `pm update --dry-run`
 (`pm update --dry-run`)을 실행해 `미등재 하네스별 판 파일 관측` 경고와 관측 구성을 확인한다. 갱신은
 manifest 가 선언한 하네스(자기 자신 행의 `@source`, 행의 `@source=templates/<판>/`, 판 고유 경로)의 출하
 manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자 stray 파일이면 경고를 무시할 수 있다.
 
-`pm-update`는 manifest 가 선언한 하네스별 판만 갱신한다. 고정
+`pm update`는 manifest 가 선언한 하네스별 판만 갱신한다. 고정
 쌍의 누락된 하네스별 판은 사용자 stray 파일과 구별할 수 없어 자동으로 더하지 않는다. `add-harness`도 그
 하네스 어댑터만 등재하므로 완전 마이그레이션이 아니다. frozen Claude+opencode 채택본을 완전히
 전환하려면 아래 순서를 그대로 실행한다. `--into`는 engine.manifest 가 소유한 파일을 덮고(git 이 추적하고 바뀌지 않은 파일은 git 으로 되돌릴 수 있어 백업하지 않고, 그 밖의 충돌 파일은 `.pm_import_backups/<날짜>/`에 백업한다) 현재 두 하네스별 판의 manifest 합집합을 설치한다.
@@ -527,12 +527,12 @@ manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자
 ```bash
 <manager>/pm-import.sh --into <project> --harness claude,opencode --dry-run
 <manager>/pm-import.sh --into <project> --harness claude,opencode
-cd <project> && ./pm-update.sh
+cd <project> && pm update
 ```
 
 재-import는 이미 있는 `CLAUDE.md`/`AGENTS.md`를 덮지 않는다(계획에 `[keep] CLAUDE.md`). 새 출하본 내용은 `<manager>/templates/<판>/` 의 같은 파일에서 손으로 옮긴다.
 
-이 절차 뒤 manifest에는 두 하네스별 판의 `@source` provenance가 들어가므로, 이후 `pm-update`는
+이 절차 뒤 manifest에는 두 하네스별 판의 `@source` provenance가 들어가므로, 이후 `pm update`는
 `@render`뿐 아니라 `lib`/`plugins`를 포함한 두 하네스별 판 전체를 갱신한다.
 
 **위임 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native와 cross 위임이 함께
@@ -553,12 +553,12 @@ codex `model_reasoning_effort` · opencode `variant`)는 전부 `local.conf` 의
 출처를 갖지 않는다. 난제 티어 `developer-hard` 도 세 하네스가 모두 카드를 갖는다(평시 프로필을
 상속하지 않는 별도 세트). 이 카드들은 git 이 추적하지 않는다(어댑터마다 `agents/.gitignore` 가 그 이름을
 적는다). `local.conf` 는 clone 마다 따로라 한 PC 에서 고른 모델이 다른 PC 의 파일을 바꾸지 않게, 카드는
-clone 마다 엔진 패키지의 원본 사본으로 그린다 — 새 clone 은 `pm-config init`, 값을 바꿀 때는
-`pm-config apply --set …`(upstream 불필요), pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그린다.
+clone 마다 엔진 패키지의 원본 사본으로 그린다 — 새 clone 은 `pm config init`, 값을 바꿀 때는
+`pm config apply --set …`(upstream 불필요), pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그린다.
 
 **모델 값에 무엇을 넣는가**는 하네스마다 형식이 다르다(claude=별칭 또는 풀네임 ·
 opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문자열). 값 목록을 문서에
-박아 두지 않는다 — 모델은 자주 바뀌어 곧 stale 이 된다. 무인자 `pm-config` 콘솔의
+박아 두지 않는다 — 모델은 자주 바뀌어 곧 stale 이 된다. 무인자 `pm config` 콘솔의
 `[m] 위임 모델 안내`가 **이 환경에 설치된 하네스만** 대상으로 값 형식과 확인 방법을 보여주고,
 조회 수단이 있는 opencode 는 실제 목록을 조회해 보여준다(조회 실패 시 형식 안내로 낮추며 그
 사실을 말한다). `delegate.model_alias`를 선언해 뒀다면 그 멤버도 함께 보여준다.
@@ -571,7 +571,7 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 세그먼트 안 철자는 그 식별자의 정본을 따른다(역할은 `code-reviewer`처럼 하이픈, 속성은
 `idle_timeout`처럼 snake_case).
 
-개발 회귀(`pm board regression run`)는 선택한 작업공간의 검증 방법을 따른다. 검증 방법은 `local.conf` 키가 아니라 저장소(`areas.md` 의 `verify` 칸)와 슬롯(대여 기록) 값이고 `pm-config verify` 로 정한다(슬롯 값이 먼저). 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
+개발 회귀(`pm board regression run`)는 선택한 작업공간의 검증 방법을 따른다. 검증 방법은 `local.conf` 키가 아니라 저장소(`areas.md` 의 `verify` 칸)와 슬롯(대여 기록) 값이고 `pm config verify` 로 정한다(슬롯 값이 먼저). 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
 
 `qa.platforms`와 `test.<platform>.cmd`의 추가 플랫폼 전체 검증은 릴리즈 `live-test record`에서 실행한다. 같은 커밋의 core green을 확인한 뒤 선언 순서대로 검사하며, 플랫폼 실패·미실행·수집 또는 HEAD 불일치는 라이브 테스트 전에 거부한다. `live-test check`는 같은 커밋의 플랫폼 전부와 현재 선언·명령·좌표를 재확인한다. Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀에서는 wrapper를 호출하지 않는다.
 
@@ -609,7 +609,7 @@ additional_reviewer.reasoning=max
 (`external_review_enabled`·`additional_reviewer_enabled`·`reviewer_cmd`·`ctx_window_tokens_opencode`
 등)는 **읽히지 않고 조용히 무시되지도 않는다** — 그 conf 를 소비하는 도구가 실행 시점에 멈추고
 구키마다 대응 신키(또는 제거됨)를 한 줄씩 찍는다. 엔진은 인스턴스 소유인 `local.conf` 를 대신
-고쳐 쓰지 않으므로 안내대로 키 이름을 바꿔 주면 된다. `pm-update` 의 파일 반영 자체는 이 검사에
+고쳐 쓰지 않으므로 안내대로 키 이름을 바꿔 주면 된다. `pm update` 의 파일 반영 자체는 이 검사에
 막히지 않아서, 구키가 남은 상태에서도 엔진 갱신을 받아 안내를 볼 수 있다.
 
 압축 기준은 하네스별 희망 토큰 수 3개와 공통 비율 3개로 설정한다. 입력은
@@ -625,7 +625,7 @@ additional_reviewer.reasoning=max
 | P | E에 압축 비율을 곱하고 내림한 압축 임계(토큰) |
 
 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다. C는
-적용(`pm-config apply`·설치·하네스 추가·`pm-update`·어댑터 설정 수용·관리자 저장) 때 한 번 조회해 압축
+적용(`pm config apply`·설치·하네스 추가·`pm update`·어댑터 설정 수용·관리자 저장) 때 한 번 조회해 압축
 한도 기록(`.project_manager/.local/ctx-budget.json`)에 고정한다. 시간이 지나거나 도구·캐시가 갱신돼도 기록
 값은 바뀌지 않으며, 같은 모델의 한도가 바뀌면 다시 적용한다. 체크포인트·압축 임박 경고·압축과
 관리자 표시는 이 기록을 사용한다. 검증용 예시에서 W=600000토큰·C=200000토큰·공통 비율 80/90/94%이면
@@ -638,7 +638,7 @@ C 조회 방법은 도구마다 다르다. Claude Code는 모델 답변 없이 �
 알린다. 실행 파일을 설치한 뒤 다시 적용하면 반영된다. 실행 파일이 있는 도구의 C를 조회하지 못하거나
 계산한 설정값을 도구가 받지 않으면 적용 전체를 거부하고 local.conf·설정 파일·기록을 바꾸지 않는다.
 컨텍스트 항목을 포함한 저장 요청도 같은 규칙으로 전체를 거부한다. 관리자 저장은 키와 무관하게
-`pm-config apply` 한 번이고, 반영 전 검사를 통과하지 못하면 아무것도 쓰지 않는다. 렌더 산출물은 저장이
+`pm config apply` 한 번이고, 반영 전 검사를 통과하지 못하면 아무것도 쓰지 않는다. 렌더 산출물은 저장이
 바로 다시 그린다.
 
 적용값은 Claude Code의 `autoCompactWindow`(P + 압축 예약), Codex의 `model_auto_compact_token_limit`(P),
@@ -649,7 +649,7 @@ git 에서 뺀다), 추적 설정 파일
 설정 파일이 없어 추적 파일 `.codex/config.toml` 에 쓴다. OpenCode 원본 모델 목록과
 전역 설정 파일은 읽기 전용이다. 훅·상태줄은 기록만 읽는다. 실행 중인 세션 모델이 기록 모델과
 다르면 경고하고 기록 값을 그대로 쓴다. 기록이 없거나 손상됐거나 이전 형식이거나 local.conf 입력이
-기록과 다르면 오류로 알리고 `pm-config apply` 재실행을 안내한다. 엔진 갱신에서 완료된 파일 배달과
+기록과 다르면 오류로 알리고 `pm config apply` 재실행을 안내한다. 엔진 갱신에서 완료된 파일 배달과
 압축 설정 미적용은 구분해 보고한다.
 
 레지스트리와 옛 flat 표기 어느 쪽에도 없는 키(오타·폐기 키)는 조용히 무시되지 않는다 —
