@@ -1,6 +1,8 @@
 // OpenCode 플러그인 node 시험의 공용 틀. `tests/opencode_plugin.rs` 가 `node <시험 파일> <가짜 pm> <실제 pm> <출하 .opencode>
 // <작업 폴더>` 로 띄운다. 시험은 출하 `.opencode/lib`·`plugins` 를 작업 폴더 아래 임시 홈(`<홈>/.opencode/…`)에 복사해 쓴다.
-// 플러그인의 엔진 루트는 자기 위치에서 두 단계 위라서, 홈에 둔 `pm`(가짜 또는 실제)만 불린다.
+// 플러그인은 PATH 에서 찾은 `pm` 을 띄우고 홈은 `--home` 으로 넘긴다. 가짜 pm 을 둔 홈은 홈 밖 새 폴더에 가짜 pm 을 두고
+// PATH 맨 앞에 그 폴더를 넣는다(`process.env.PATH`, 시험마다 불러올 때의 값으로 되돌린다). pm 폴더는 홈 뿌리·세션 폴더·작업
+// 폴더(node 의 현재 폴더)가 아니다.
 //
 // 가짜 `pm`(`examples/hook_fake_pm.rs`)은 부를 때마다 `<pm>.calls` 에 인자 한 줄을 남기고, 거동 파일(`<pm>.<종류>`,
 // 하위 명령마다 `<pm>.<열쇠>.<종류>`)로 답을 바꾸며, `<pm>.real` 이 있으면 실제 `pm` 에 넘긴다.
@@ -10,6 +12,10 @@ const path = require("node:path");
 const childProcess = require("node:child_process");
 
 const [FAKE_PM, REAL_PM, OPENCODE_DIR, WORK_DIR] = process.argv.slice(2);
+// 불러올 때의 PATH(node·git 폴더뿐, pm 없음).
+const BASE_PATH = process.env.PATH;
+// 이 OS 의 pm 파일 이름.
+const PM_FILE = process.platform === "win32" ? "pm.exe" : "pm";
 for (const [name, value] of Object.entries({FAKE_PM, REAL_PM, OPENCODE_DIR, WORK_DIR})) {
   if (!value) throw new Error(`인자 없음: ${name}`);
 }
@@ -56,6 +62,7 @@ async function run() {
   let failed = 0;
   for (const {name, fn} of tests) {
     const restore = {spawnSync: childProcess.spawnSync, Date: global.Date};
+    process.env.PATH = BASE_PATH;
     try {
       await fn();
       console.log(`ok - ${name}`);
@@ -66,6 +73,7 @@ async function run() {
     } finally {
       childProcess.spawnSync = restore.spawnSync;
       global.Date = restore.Date;
+      process.env.PATH = BASE_PATH;
     }
   }
   console.log(failed ? `SUITE_FAILED ${failed}/${tests.length}` : `SUITE_OK ${tests.length}`);
@@ -79,11 +87,6 @@ function freshDir(label) {
   const dir = path.join(WORK_DIR, `${String(homeCount).padStart(3, "0")} ${label}`);
   fs.mkdirSync(dir, {recursive: true});
   return dir;
-}
-
-// 홈 안 이 OS 의 실행 파일 자리 — 제품(`pmCommand`)과 같은 방식으로 마디마다 잇는다.
-function binaryPath(root, platform = process.platform) {
-  return path.join(root, ".project_manager", "bin", platform === "win32" ? "pm.exe" : "pm");
 }
 
 // 실행 파일 옆 거동 파일 자리(`pm`·`pm.exe` 모두 `pm.<확장자>`).
@@ -101,12 +104,12 @@ function installPlugin(root) {
   return lib;
 }
 
-// 홈에 실행 파일을 둔다(`source` 는 가짜 또는 실제 pm).
-function placePm(root, source) {
-  const binary = binaryPath(root);
-  fs.mkdirSync(path.dirname(binary), {recursive: true});
+// 홈 밖 새 폴더에 pm(`source` 는 가짜 pm)을 두고 PATH 를 그 폴더와 불러올 때의 PATH 로 바꾼다(앞 홈의 폴더를 쌓지 않는다).
+function placePm(label, source) {
+  const binary = path.join(freshDir(`${label} pm`), PM_FILE);
   fs.copyFileSync(source, binary);
   if (process.platform !== "win32") fs.chmodSync(binary, 0o755);
+  process.env.PATH = [path.dirname(binary), BASE_PATH].join(path.delimiter);
   return binary;
 }
 
@@ -132,17 +135,18 @@ function behave(binary, key, kinds) {
   }
 }
 
-// 플러그인 lib 만 둔 홈(실행 파일 없음).
+// 플러그인 lib 만 둔 홈(PATH 에 pm 없음).
 function bareHome(label) {
+  process.env.PATH = BASE_PATH;
   const root = freshDir(label);
   const lib = installPlugin(root);
   return {root, lib, load: (name) => require(path.join(lib, name))};
 }
 
-// 가짜 pm 을 둔 홈. `real` 이면 열쇠 거동이 없는 호출을 실제 pm 에 넘긴다(엔진 판정 그대로, 부름은 기록된다).
+// 가짜 pm 을 PATH 맨 앞 폴더에 둔 홈. `real` 이면 열쇠 거동이 없는 호출을 실제 pm 에 넘긴다(엔진 판정 그대로, 부름은 기록된다).
 function fakeHome(label, {real = false} = {}) {
   const home = bareHome(label);
-  home.pm = placePm(home.root, FAKE_PM);
+  home.pm = placePm(label, FAKE_PM);
   if (real) fs.writeFileSync(sibling(home.pm, "real"), REAL_PM);
   home.calls = () => calls(home.pm);
   home.behave = (key, kinds) => behave(home.pm, key, kinds);
@@ -150,7 +154,7 @@ function fakeHome(label, {real = false} = {}) {
 }
 
 // 실제 pm 이 판정할 수 있는 홈: 설치 기록, 로그, 압축 한도 기록, 대여 기록(슬롯 work/code_1 · task t<n> = 세션 sessions[n-1]),
-// 원칙 기록과 git 슬롯. 실행 파일 자리에는 실제 pm 에 넘기는 가짜 pm 을 둔다(부름이 기록된다).
+// 원칙 기록과 git 슬롯. PATH 의 pm 은 실제 pm 에 넘기는 가짜 pm 이다(부름이 기록된다).
 // `topology` 이면 홈도 git 저장소이고 슬롯은 홈 안 공용 저장소(`.repos/code.git`)의 작업 폴더다(Python `topology` 픽스처 꼴).
 function engineHome(label, {sessions = ["S-main"], principles = null, budget = true, conf = "", topology = false} = {}) {
   const home = fakeHome(label, {real: true});
@@ -221,7 +225,7 @@ function nodeScriptPair(lib, scripts) {
 }
 
 module.exports = {
-  BUDGET_RECORD, FAKE_PM, FIXTURE_MODEL, GRANT_MARK, MARKER_DIR_PARTS, NO_VERDICT_HEAD, NO_VERDICT_TAIL, OPENCODE_DIR, REAL_PM, WORK_DIR,
-  bareHome, binaryPath, behave, calls, engineHome, fakeHome, freshDir, git, nodeScript, nodeScriptPair, placePm,
+  BASE_PATH, BUDGET_RECORD, FAKE_PM, FIXTURE_MODEL, GRANT_MARK, MARKER_DIR_PARTS, NO_VERDICT_HEAD, NO_VERDICT_TAIL, OPENCODE_DIR, PM_FILE,
+  REAL_PM, WORK_DIR, bareHome, behave, calls, engineHome, fakeHome, freshDir, git, nodeScript, nodeScriptPair,
   realPm, run, sibling, test, writeFile,
 };

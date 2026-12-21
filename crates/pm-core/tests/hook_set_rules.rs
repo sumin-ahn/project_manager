@@ -7,12 +7,11 @@
 //! `every_registered_harness_declares_a_hook_set`, `full_entrypoint_set_is_silent`, `missing_entrypoint_is_reported_with_the_event_named`,
 //! `narrowed_matcher_is_not_a_universal_entrypoint`, `new_config_with_old_driver_is_detected_as_lockout`,
 //! `old_config_with_new_driver_is_not_flagged`, `real_invocations_are_credited_across_shell_notations`,
-//! `windows_command_key_is_scanned_like_the_posix_one`(바꿔 옮김: 래퍼·드라이버·플래그 대신 실행 파일과 `hook <하네스> <이름>`).
+//! `windows_command_key_is_scanned_like_the_posix_one`(바꿔 옮김: 래퍼·드라이버·플래그 대신 pm 낱말과 `hook <하네스> <이름>`).
 
 use pm_core::adapter_specs::ADAPTER_CONFIG_CHANNEL;
 use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_ENTRYPOINT_EVENTS};
 use pm_core::hook_set_rules::*;
-use pm_core::platform::Os;
 use pm_pycompat::pyjson::{dumps_str, loads};
 use std::path::PathBuf;
 
@@ -34,25 +33,32 @@ fn names(command: &str) -> Vec<String> {
     invoked_names(command, "claude")
 }
 
-const CLAUDE_PM: &str = r#""${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm" --home "${CLAUDE_PROJECT_DIR}" hook claude "#;
+const CLAUDE_PM: &str = r#"pm --home "${CLAUDE_PROJECT_DIR}" hook claude "#;
 
 #[test]
 fn hook_set_rules_judge_binary_names_and_entrypoints() {
-    // ── 이름 읽기: 실행 파일 경로와 `hook claude <이름>` 이 같은 명령 글에 있어야 한다 ──
+    // ── 이름 읽기: 이름이 pm 인 낱말과 `hook claude <이름>` 이 같은 명령 글에 있어야 한다 ──
     assert_eq!(names(&format!("{CLAUDE_PM}ctx")), ["ctx"]);
-    assert!(names("pm --home . hook claude ctx").is_empty(), "실행 파일 경로 없음");
+    assert_eq!(names("pm --home . hook claude ctx"), ["ctx"]);
+    assert_eq!(names("pm hook claude statusline"), ["statusline"]);
+    assert_eq!(names("/usr/local/bin/pm hook claude ctx"), ["ctx"], "경로 꼴 pm 낱말");
+    assert_eq!(names(r#""${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm" --home "${CLAUDE_PROJECT_DIR}" hook claude ctx"#), ["ctx"], "옛 홈 실행 파일 꼴");
     assert!(names("echo hook claude ctx").is_empty());
+    for text in ["npm install && pmx run hook claude ctx", "mytool hook claude ctx", "./pm.sh hook claude ctx", "$CLAUDE_PROJECT_DIR/my_hook.sh"] {
+        assert!(!invokes_pm(text), "{text}");
+        assert!(names(text).is_empty(), "{text}");
+    }
     assert_eq!(names(&format!("{CLAUDE_PM}ctxx")), ["ctxx"], "ctxx 를 ctx 로 세지 않는다");
     assert_eq!(names(&format!("{CLAUDE_PM}'git-check'")), ["git-check"]);
     assert_eq!(names(&format!("{CLAUDE_PM}\"delegate-channel\"; true")), ["delegate-channel"]);
-    assert_eq!(names(r"C:\h\.project_manager\bin\pm.exe --home C:\h hook claude statusline"), ["statusline"], "역슬래시 경로");
-    assert_eq!(names(".project_manager/bin/pm hook claude ctx && .project_manager/bin/pm hook claude git-check"), ["ctx", "git-check"]);
-    assert!(names(".project_manager/bin/pm hook claude ctx.x").is_empty(), "이름 뒤 글자가 경계가 아니다");
-    assert!(names(".project_manager/bin/pm xhook claude ctx").is_empty());
-    assert_eq!(names(".project_manager/bin/pm hook claude ct\nx"), ["ct"], "줄바꿈은 이름에 들지 않는다");
-    assert!(invoked_names(".project_manager/bin/pm hook claude ctx", "codex").is_empty(), "다른 하네스");
-    assert!(invokes_binary(r"& ($d + '\.project_manager\bin\pm.exe')"));
-    for text in ["", "hook", "\u{0}", "hook claude", ".project_manager/bin/pm hook claude", "\"'\"'", "hook claude 9x .project_manager/bin/pm"] {
+    assert_eq!(names(r"C:\Users\u\AppData\Local\project_manager\bin\PM.exe hook claude statusline"), ["statusline"], "역슬래시 경로, 대소문자, .exe");
+    assert_eq!(names("pm hook claude ctx && pm hook claude git-check"), ["ctx", "git-check"]);
+    assert!(names("pm hook claude ctx.x").is_empty(), "이름 뒤 글자가 경계가 아니다");
+    assert!(names("pm xhook claude ctx").is_empty());
+    assert_eq!(names("pm hook claude ct\nx"), ["ct"], "줄바꿈은 이름에 들지 않는다");
+    assert!(invoked_names("pm hook claude ctx", "codex").is_empty(), "다른 하네스");
+    assert!(invokes_pm(r"$out = & pm hook codex PreToolUse;"));
+    for text in ["", "hook", "\u{0}", "hook claude", "pm hook claude", "\"'\"'", "hook claude 9x pm"] {
         let _ = names(text);
     }
 
@@ -64,8 +70,6 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
         assert_eq!(hook_set(harness).is_some(), harness != "opencode", "{harness}");
     }
     assert_eq!(hook_set_for_config(".codex/hooks.json").map(|spec| spec.harness), Some("codex"));
-    assert_eq!(hook_binary_rel(Os::Windows), ".project_manager/bin/pm.exe");
-    assert_eq!(hook_binary_rel(Os::Other), ".project_manager/bin/pm");
 
     // ── 출하본에서 뽑은 기대 진입점: Claude 5, Codex 6 ──
     let claude = hook_set("claude").unwrap();
@@ -87,6 +91,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     let mut wanted = vec![entry("PreToolUse", Some("^(Bash|apply_patch|.*spawn_agent)$"), "PreToolUse")];
     wanted.extend(CODEX_ENTRYPOINT_EVENTS[1..].iter().map(|event| entry(event, Some(".*"), event)));
     assert_eq!(codex_expected, wanted);
+    assert_eq!(codex_units.len(), 12, "이벤트 여섯의 command·commandWindows");
     for unit in &codex_units {
         assert_eq!(invoked_names(&unit.command, "codex"), [unit.event.clone()], "command·commandWindows 가 같은 이름: {}", unit.event);
     }
@@ -103,7 +108,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     assert!(present(&[unit("PreToolUse", Some("*"), &format!("{CLAUDE_PM}ctx"))]));
     assert!(!present(&[unit("PreToolUse", Some("Bash"), &format!("{CLAUDE_PM}ctx"))]), "좁힌 matcher");
     assert!(!present(&[unit("PreToolUse", Some("*"), &format!("{CLAUDE_PM}git-check"))]), "다른 이름");
-    assert!(!present(&[unit("PreToolUse", Some("*"), "x.sh hook claude ctx"), unit("PreToolUse", Some("*"), ".project_manager/bin/pm")]), "나뉨");
+    assert!(!present(&[unit("PreToolUse", Some("*"), "x.sh hook claude ctx"), unit("PreToolUse", Some("*"), "pm")]), "나뉨");
     assert!(!present(&[HookUnit { event: "PreToolUse".into(), matcher: Matcher::Other, command: format!("{CLAUDE_PM}ctx") }]), "그 밖 matcher");
     assert!(!present(&[unit("UserPromptSubmit", Some("*"), &format!("{CLAUDE_PM}ctx"))]), "다른 이벤트");
     assert!(!entrypoint_is_present(&[unit("UserPromptSubmit", Some("x"), &format!("{CLAUDE_PM}ctx"))], "claude", &entry("UserPromptSubmit", None, "ctx")));
@@ -146,8 +151,8 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
             "채택자가 그 이벤트의 훅을 의도적으로 끈 상태면 이 줄은 무시해도 된다(차단 아님)".to_string(),
         ]
     );
-    assert_eq!(feature_unit(&ctx, "claude"), "*:.project_manager/bin/pm hook claude ctx");
-    assert_eq!(feature_unit(&entry("UserPromptSubmit", None, "ctx"), "claude"), ":.project_manager/bin/pm hook claude ctx");
+    assert_eq!(feature_unit(&ctx, "claude"), "*:pm hook claude ctx");
+    assert_eq!(feature_unit(&entry("UserPromptSubmit", None, "ctx"), "claude"), ":pm hook claude ctx");
 
     // ── 문서 → 단위: matcher 없음·null 은 없음, 글이 아닌 값은 그 밖, 꼴이 어긋난 항목은 빠짐 ──
     let document = loads(&format!(

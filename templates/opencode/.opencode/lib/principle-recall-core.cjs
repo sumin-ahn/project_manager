@@ -11,10 +11,10 @@
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const { createWarningChannel } = require("./warning-channel-core.cjs");
-const { pmCommand } = require("./delegate-channel-core.cjs");
+const { spawnPm } = require("./delegate-channel-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
-// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
+// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트를 --home 으로 넘긴다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 
 // tool `execute.before` 도구 이름(실측 opencode 2.3.0 shell·write·edit·subagent) → recall `on` 기준 + 대조 텍스트.
@@ -37,12 +37,12 @@ function toolSignal(toolName, args) {
   return null;
 }
 
-function judgeRecall(root, on, text, sessionID, spawnSync = childProcess.spawnSync, platform = process.platform) {
+function judgeRecall(root, on, text, sessionID, spawnSync = childProcess.spawnSync) {
   let lastError = "판정 실행 실패";
   let result;
   try {
-    result = spawnSync(
-      pmCommand(root, platform),
+    result = spawnPm(
+      spawnSync,
       ["--home", root, "principles", "judge-recall", "--on", on, "--text", String(text || ""),
        "--session", String(sessionID || "unknown")],
       { encoding: "utf8" },

@@ -32,9 +32,9 @@ const LISTED_LAUNCHES: [(&str, &str); 9] = [
     ("hook_git_e2e.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\"))"),
     // 시험 설치본 — git 훅·완료 단계가 띄우고, 그 부모는 표의 틀로 뜬다(T-1181, `common/mod.rs`).
     ("common/mod.rs", "std::fs::hard_link(env!(\"CARGO_BIN_EXE_pm\"), &install)"),
-    // 홈 `bin/pm` 사본 — 출하 설정의 훅 명령 글이 띄운다(R7-09, `shipped_hook_commands.rs`).
-    ("shipped_hook_commands.rs", "place_binary(&home, Path::new(env!(\"CARGO_BIN_EXE_pm\")));"),
-    // node 시험에 경로로 넘긴다 — 플러그인이 임시 홈의 `bin/pm` 으로 두고 띄운다(R7-09, `opencode_plugin.rs`).
+    // PATH 폴더의 `pm` 사본 — 출하 설정의 훅 명령 글이 띄운다(R7-09, `shipped_hook_commands.rs`).
+    ("shipped_hook_commands.rs", "place_pm(&real_bin, Path::new(env!(\"CARGO_BIN_EXE_pm\")));"),
+    // node 시험에 경로로 넘긴다 — 가짜 pm 이 PATH 폴더의 `pm` 으로 두고 실제 pm 에 넘긴다(R7-09, `opencode_plugin.rs`).
     ("opencode_plugin.rs", "let real = Path::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 가짜 데스크톱 앱 바이트를 자산으로 올리거나 이 pm 옆에 둔다 — `pm` 이 아니다. 띄우는 `pm` 은 시험 설치본이다(T-1182, `desktop.rs`).
     ("desktop.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm-fake-manager\"))"),

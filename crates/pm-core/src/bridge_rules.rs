@@ -858,7 +858,7 @@ mod tests {
     /// `exact` 넷은 JSON 글 토큰을 따옴표째 바꾸고 표지가 남지 않는다.
     #[test]
     fn exact_tokens() {
-        let hook = |name: &str| format!(r#""\"${{CLAUDE_PROJECT_DIR}}/.project_manager/bin/pm\" --home \"${{CLAUDE_PROJECT_DIR}}\" hook claude {name}""#);
+        let hook = |name: &str| format!(r#""pm --home \"${{CLAUDE_PROJECT_DIR}}\" hook claude {name}""#);
         for (old, name) in [
             (r#""${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook""#, "git-check"),
             (r#""${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh""#, "ctx"),
@@ -866,9 +866,22 @@ mod tests {
         ] {
             assert_eq!(line(&format!(r#"            "command": {old},"#)), (format!(r#"            "command": {},"#, hook(name)), false));
         }
-        assert_eq!(line(r#"    "command": ".claude/ctx_statusline.sh","#), (r#"    "command": ".project_manager/bin/pm --home . hook claude statusline","#.to_string(), false));
+        assert_eq!(line(r#"    "command": ".claude/ctx_statusline.sh","#), (r#"    "command": "pm hook claude statusline","#.to_string(), false));
         // exact 가 아닌 같은 낱말(인용 밖)은 표지로 남는다.
         assert_eq!(line("ctx_stop_hook.sh 를 부른다"), ("ctx_stop_hook.sh 를 부른다".to_string(), true));
+    }
+
+    /// 도구 열여섯 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
+    #[test]
+    fn path_and_bare_forms_meet_and_map_has_no_home_binary() {
+        let map = command_map();
+        assert_eq!(map.tools.len(), 16);
+        for (tool, new) in &map.tools {
+            let expected = (format!("pm {new} x"), false);
+            assert_eq!(line(&format!("python3 .project_manager/tools/{tool}.py x")), expected, "{tool} 경로 꼴");
+            assert_eq!(line(&format!("{tool}.py x")), expected, "{tool} 맨 이름 꼴");
+        }
+        assert!(!COMMAND_MAP_TEXT.replace('\\', "/").contains(".project_manager/bin"));
     }
 
     /// 사용자 줄은 그대로이고 알리지 않는다.

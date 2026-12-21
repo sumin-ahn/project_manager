@@ -22,11 +22,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
-const { pmCommand, processFailure } = require("./delegate-channel-core.cjs");
+const { processFailure, spawnPm } = require("./delegate-channel-core.cjs");
 const { createToolBoundary, runHookContext } = require("./git-check-core.cjs");
 
 // 엔진 루트는 이 파일 자기 위치에서 나온다 — 훅은 언제나 `<root>/.opencode/lib/*.cjs` 에 설치되고
-// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트의 pm 을 실행한다.
+// (설치가 그 깊이를 정한다). 조상을 훑으면 중첩 트리에서 바깥 프로젝트를 --home 으로 넘긴다.
 const ENGINE_ROOT = path.resolve(__dirname, "..", "..");
 const CTX_STOP_REL = path.join(".project_manager", ".local", "ctx-stop");
 const COMPACTION_SNAPSHOT_RECEIPT_RETAIN = 8;
@@ -46,11 +46,11 @@ function accumulateTokens(tokens) {
   return input + output + reasoning + cacheRead + cacheWrite;
 }
 
-// ── compaction 엔진 호출: 홈의 실행 파일 `pm log` 1회 호출(셸 없이) ──
+// ── compaction 엔진 호출: PATH 의 pm 으로 `pm log` 1회 호출(셸 없이) ──
 function runPmLog(root, args, options = {}, spawnSync = childProcess.spawnSync) {
   const capture = options.capture === true;
   const captureStderr = options.captureStderr === true;
-  return spawnSync(pmCommand(root, options.platform), ["--home", root, "log", ...args], {
+  return spawnPm(spawnSync, ["--home", root, "log", ...args], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 32 * 1024,

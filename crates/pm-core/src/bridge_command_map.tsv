@@ -45,10 +45,10 @@ gone-arg	pm_principles judge-recall	--root
 gone-arg	ticket_finish	--user-ack
 gone-arg	ticket_finish	--repo
 gone-arg	ticket_finish	--slot
-exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook"	"\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude git-check"
-exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh"	"\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"
-exact	"${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh"	"\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude delegate-channel"
-exact	".claude/ctx_statusline.sh"	".project_manager/bin/pm --home . hook claude statusline"
+exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook"	"pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude git-check"
+exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh"	"pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"
+exact	"${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh"	"pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude delegate-channel"
+exact	".claude/ctx_statusline.sh"	"pm hook claude statusline"
 mark	.project_manager/tools	-
 mark	.project_manager\tools	-
 mark	ctx_guard.py	-

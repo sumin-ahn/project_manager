@@ -1,4 +1,4 @@
-// 실제 pm 을 둔 홈에서 출하 플러그인을 돌린다(엔진 판정·안내 글을 그대로 싣는지, 실패를 막는지). 홈의 실행 파일 자리는 실제 pm 에
+// 실제 pm 을 둔 홈에서 출하 플러그인을 돌린다(엔진 판정·안내 글을 그대로 싣는지, 실패를 막는지). PATH 의 pm 은 실제 pm 에
 // 넘기는 가짜 pm 이라 부름이 기록된다. 기대 안내 글은 같은 홈의 실제 pm 에 다른 세션으로 물어 받는다.
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -205,9 +205,9 @@ h.test("E6 엔진 안내·snapshot 원문을 바이트 그대로 받고, pm 을 
   fs.renameSync(home.pm, `${home.pm}.moved`);
   const failed = ctx.buildCompactionSnapshot(home.root, "ses_t0934");
   assert.strictEqual(failed.ok, false);
-  assert.ok(failed.text.startsWith("[ctx-checkpoint] 압축 기록 실패: pm log 실행 불가(ENOENT: "), failed.text);
+  assert.strictEqual(failed.text, "[ctx-checkpoint] 압축 기록 실패: pm log 실행 불가(ENOENT: spawnSync pm ENOENT)");
   assert.throws(() => git.runHookContext(home.root, {session: "ses_t0934_b", tokens: 150000, model: null, main_thread: true,
-    boundary: null}), (error) => (error.message.includes("ENOENT") && error.message.includes(home.pm)) || assert.fail(error.message));
+    boundary: null}), (error) => error.message === "pm board 실행 불가(spawnSync pm ENOENT)" || assert.fail(error.message));
 });
 
 // 바꿔 옮김 원본: test_opencode_ctx_guard.py::test_js_warn2_level_and_guidance

@@ -1,22 +1,18 @@
 //! 어댑터 훅 세트 판정 규칙 (Python `app/hook_sets.py` 의 `judge_adapter_hook_sets`·`judge_adapter_hook_entrypoints`·
 //! `hook_set_fix_lines`·`hook_entrypoint_advisory_lines`, `domain/adapter_specs.py` 의 `ADAPTER_HOOK_SET` 을 Rust 판 훅 진입으로 바꿔 옮김).
 //!
-//! 판정 대상은 채택자 설정(`.claude/settings.json`, `.codex/hooks.json`)의 `hooks` 아래 명령 글이다. 명령 글에서 보는 것은 홈의 훅 실행
-//! 파일 경로(`.project_manager/bin/pm`, `\` 는 `/` 로 읽음) 포함 여부와 `hook <하네스> <이름>` 꼴 하나다. 실행 파일을 부르지 않는
-//! 명령(채택자 자신의 훅)은 판정하지 않는다. 기대 진입점은 출하본 설정에서 뽑는다(부르는 쪽이 출하본 단위를 넘긴다).
+//! 판정 대상은 채택자 설정(`.claude/settings.json`, `.codex/hooks.json`)의 `hooks` 아래 명령 글이다. 명령 글에서 보는 것은 이름이
+//! `pm` 인 낱말(경로 꼴 포함, 대소문자와 끝 `.exe` 무시, `\` 는 경로 구분자) 포함 여부와 `hook <하네스> <이름>` 꼴 하나다. pm 을
+//! 부르지 않는 명령(채택자 자신의 훅)은 판정하지 않는다. 기대 진입점은 출하본 설정에서 뽑는다(부르는 쪽이 출하본 단위를 넘긴다).
 //! 소견은 둘이다: 모르는 이름(정방향, 갱신·`--check` 를 막음)과 진입점 빠짐(알림).
 
 use crate::adapter_documents::hook_event_commands;
 use crate::platform::Os;
+use crate::shell_command::{pm_word_present, ENGINE_COMMAND_NAME};
 use pm_pycompat::pyjson::{py_repr_value, JValue};
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-
-/// 홈의 훅 실행 파일(POSIX, 홈 뿌리 기준).
-pub const HOOK_BINARY_REL: &str = ".project_manager/bin/pm";
-/// 홈의 훅 실행 파일(Windows).
-pub const HOOK_BINARY_REL_WINDOWS: &str = ".project_manager/bin/pm.exe";
 
 /// 훅 세트 하나 — 하네스, 채택자 설정 경로, 그 설정의 출하본 키.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,14 +36,6 @@ pub fn hook_set(harness: &str) -> Option<&'static HookSetSpec> {
 /// 그 설정 경로의 훅 세트.
 pub fn hook_set_for_config(config_relpath: &str) -> Option<&'static HookSetSpec> {
     HOOK_SETS.iter().find(|spec| spec.config_relpath == config_relpath)
-}
-
-/// 이 OS 의 훅 실행 파일 자리.
-pub fn hook_binary_rel(os: Os) -> &'static str {
-    match os {
-        Os::Windows => HOOK_BINARY_REL_WINDOWS,
-        Os::Other => HOOK_BINARY_REL,
-    }
 }
 
 /// 묶음의 matcher 키 — 없음(JSON null 도 같다), 글, 그 밖의 JSON 값.
@@ -112,9 +100,10 @@ pub fn hook_units(document: &JValue) -> Vec<HookUnit> {
         .collect()
 }
 
-/// 명령 글이 홈의 훅 실행 파일을 부르는가(`\` 는 `/` 로 읽는다, `pm.exe` 도 포함).
-pub fn invokes_binary(command: &str) -> bool {
-    command.replace('\\', "/").contains(HOOK_BINARY_REL)
+/// 명령 글에 이름이 `pm` 인 낱말이 있는가. Windows 이름 규칙(`/`·`\`·드라이브 머리, 끝 `.exe` 무시)으로 읽어 같은 설정이 어느
+/// OS 에서든 같은 판정을 받는다.
+pub fn invokes_pm(command: &str) -> bool {
+    pm_word_present(command, Os::Windows)
 }
 
 /// `hook <하네스> <이름>` 의 이름을 찾는 정규식(하네스마다 한 번 만든다).
@@ -130,9 +119,9 @@ fn name_pattern(harness: &str) -> Regex {
         .clone()
 }
 
-/// 명령 글이 부르는 훅 이름(나온 차례, 겹치지 않게). 실행 파일 경로와 이름이 같은 명령 글에 함께 있어야 한다.
+/// 명령 글이 부르는 훅 이름(나온 차례, 겹치지 않게). pm 낱말과 이름이 같은 명령 글에 함께 있어야 한다.
 pub fn invoked_names(command: &str, harness: &str) -> Vec<String> {
-    if !invokes_binary(command) {
+    if !invokes_pm(command) {
         return Vec::new();
     }
     name_pattern(harness).captures_iter(command).map(|captures| captures[1].to_string()).collect()
@@ -178,9 +167,9 @@ pub fn entrypoint_is_present(units: &[HookUnit], harness: &str, entrypoint: &Ent
     })
 }
 
-/// 기능 표의 단위 글 `"<matcher 글 또는 빈 글>:.project_manager/bin/pm hook <하네스> <이름>"`.
+/// 기능 표의 단위 글 `"<matcher 글 또는 빈 글>:pm hook <하네스> <이름>"`.
 pub fn feature_unit(entrypoint: &Entrypoint, harness: &str) -> String {
-    format!("{}:{HOOK_BINARY_REL} hook {harness} {}", entrypoint.matcher.unit_text(), entrypoint.name)
+    format!("{}:{ENGINE_COMMAND_NAME} hook {harness} {}", entrypoint.matcher.unit_text(), entrypoint.name)
 }
 
 /// 정방향 소견의 종류.
@@ -198,10 +187,10 @@ pub struct HookSetFinding {
     pub subject: String,
 }
 
-/// 정방향 판정 — 실행 파일을 부르는 단위들이 부르는 이름 가운데 이 판이 모르는 것은 이름마다 하나(처음 나온 차례).
+/// 정방향 판정 — pm 을 부르는 단위들이 부르는 이름 가운데 이 판이 모르는 것은 이름마다 하나(처음 나온 차례).
 pub fn judge_config(spec: &'static HookSetSpec, units: &[HookUnit]) -> Vec<HookSetFinding> {
     let finding = |kind, subject: &str| HookSetFinding { harness: spec.harness, config_relpath: spec.config_relpath, kind, subject: subject.to_string() };
-    let calling: Vec<&HookUnit> = units.iter().filter(|unit| invokes_binary(&unit.command)).collect();
+    let calling: Vec<&HookUnit> = units.iter().filter(|unit| invokes_pm(&unit.command)).collect();
     let mut out = Vec::new();
     let supported = supported_names(spec.harness);
     let mut unknown: Vec<String> = Vec::new();

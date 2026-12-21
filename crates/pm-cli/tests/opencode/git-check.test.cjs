@@ -25,8 +25,8 @@ function spySpawn() {
 const requestOf = (launch) => JSON.parse(launch.input);
 
 // 바꿔 옮김 원본: test_git_check_guard.py::test_t0934_board_spawn_once_prefix_input_and_failure
-h.test("G1 pm board 하위 명령 셋은 홈의 pm 을 한 번 띄우고 인자·표준 입력·옵션을 지키며 실패는 다시 띄우지 않고 올린다", () => {
-  const home = h.bareHome("board spawn");
+h.test("G1 pm board 하위 명령 셋은 PATH 의 pm 을 한 번 띄우고 인자·표준 입력·옵션을 지키며 실패는 다시 띄우지 않고 올린다", () => {
+  const home = h.fakeHome("board spawn");
   const m = home.load("git-check-core.cjs");
   const root = home.root;
   const decision = {version: 1, status: "ok", measured: true, used_pct: 78, level: "warn2", notice: null, guidance: "안내",
@@ -44,60 +44,58 @@ h.test("G1 pm board 하위 명령 셋은 홈의 pm 을 한 번 띄우고 인자�
     grant: {argv: ["git-grant", "--session", "SID", "--cwd", root], input: "허용 원문\r\n", reply: {granted: ["git reset --hard"]},
       call: (options) => m.recordGrants(root, "SID", root, "허용 원문\r\n", options)},
   };
-  for (const platform of ["linux", "win32"]) {
-    for (const [name, operation] of Object.entries(operations)) {
-      for (const outcome of ["success", "rc", "rcSilent", "missing", "timeout", "nobufs", "signal", "throw", "json", "null",
-        "diagnostic", "noLF", "shape"]) {
-        const calls = [];
-        const spawnSync = (command, args, options) => {
-          calls.push(command);
-          assert.strictEqual(command, h.binaryPath(root, platform));
-          assert.deepStrictEqual(args, ["--home", root, "board", ...operation.argv]);
-          assert.deepStrictEqual(options, {cwd: undefined, encoding: "utf8", maxBuffer: 1048576, input: operation.input});
-          const reply = JSON.stringify(operation.reply) + "\n";
-          switch (outcome) {
-            case "throw": throw new Error("engine throw");
-            case "null": return null;
-            case "rc": return {status: 7, stderr: "engine rc"};
-            case "rcSilent": return {status: 7, stderr: ""};
-            case "missing": return {status: null, error: {code: "ENOENT", message: "engine missing"}};
-            case "timeout": return {status: null, error: {code: "ETIMEDOUT", message: "engine timeout"}};
-            case "nobufs": return {status: null, signal: "SIGTERM", error: {code: "ENOBUFS", message: "engine ENOBUFS"}};
-            case "signal": return {status: null, signal: "SIGKILL", stdout: "", stderr: ""};
-            case "json": return {status: 0, stdout: "bad JSON\n"};
-            case "diagnostic": return {status: 0, stdout: "진단 출력\n" + reply};
-            case "noLF": return {status: 0, stdout: reply.trimEnd()};
-            case "shape": return {status: 0, stdout: JSON.stringify({version: 1}) + "\n"};
-            default: return {status: 0, stdout: reply};
-          }
-        };
-        const call = () => operation.call({spawnSync, platform});
-        const label = `${platform}/${name}/${outcome}`;
-        if (outcome === "success") {
-          assert.deepStrictEqual(call(), name === "grant" ? ["git reset --hard"] : operation.reply, label);
-        } else {
-          const expected = {
-            rc: /engine rc/, rcSilent: /pm board rc=7/, missing: /pm board 실행 불가\(engine missing\)/,
-            timeout: /pm board 실행 불가\(engine timeout\)/, nobufs: /pm board 실행 불가\(engine ENOBUFS\)/,
-            signal: /pm board rc=null/, throw: /engine throw/, null: /pm board 실행 결과 없음/,
-            diagnostic: /JSON 한 줄이 아님/, noLF: /JSON 한 줄이 아님/,
-            shape: name === "grant" ? /허용 기록 결과 JSON 형식 불명/ : /키 집합이 다름|JSON 객체가 아님/, json: /JSON/,
-          }[outcome];
-          assert.throws(call, (error) => expected.test(error.message) || assert.fail(`${label}: ${error.message}`));
-          if (name === "grant") assert.throws(call, /^Error: \[git-check\/허용 거부\] /);
+  for (const [name, operation] of Object.entries(operations)) {
+    for (const outcome of ["success", "rc", "rcSilent", "missing", "timeout", "nobufs", "signal", "throw", "json", "null",
+      "diagnostic", "noLF", "shape"]) {
+      const calls = [];
+      const spawnSync = (command, args, options) => {
+        calls.push(command);
+        assert.strictEqual(command, home.pm);
+        assert.deepStrictEqual(args, ["--home", root, "board", ...operation.argv]);
+        assert.deepStrictEqual(options, {cwd: undefined, encoding: "utf8", maxBuffer: 1048576, input: operation.input});
+        const reply = JSON.stringify(operation.reply) + "\n";
+        switch (outcome) {
+          case "throw": throw new Error("engine throw");
+          case "null": return null;
+          case "rc": return {status: 7, stderr: "engine rc"};
+          case "rcSilent": return {status: 7, stderr: ""};
+          case "missing": return {status: null, error: {code: "ENOENT", message: "engine missing"}};
+          case "timeout": return {status: null, error: {code: "ETIMEDOUT", message: "engine timeout"}};
+          case "nobufs": return {status: null, signal: "SIGTERM", error: {code: "ENOBUFS", message: "engine ENOBUFS"}};
+          case "signal": return {status: null, signal: "SIGKILL", stdout: "", stderr: ""};
+          case "json": return {status: 0, stdout: "bad JSON\n"};
+          case "diagnostic": return {status: 0, stdout: "진단 출력\n" + reply};
+          case "noLF": return {status: 0, stdout: reply.trimEnd()};
+          case "shape": return {status: 0, stdout: JSON.stringify({version: 1}) + "\n"};
+          default: return {status: 0, stdout: reply};
         }
-        assert.ok(calls.length >= 1 && calls.every((command) => command === calls[0]), label);
-        calls.length = 0;
-        try { call(); } catch { /* 횟수만 본다 */ }
-        assert.strictEqual(calls.length, 1, `${label}: 한 번만 띄운다(다시 시도 없음)`);
+      };
+      const call = () => operation.call({spawnSync});
+      const label = `${name}/${outcome}`;
+      if (outcome === "success") {
+        assert.deepStrictEqual(call(), name === "grant" ? ["git reset --hard"] : operation.reply, label);
+      } else {
+        const expected = {
+          rc: /engine rc/, rcSilent: /pm board rc=7/, missing: /pm board 실행 불가\(engine missing\)/,
+          timeout: /pm board 실행 불가\(engine timeout\)/, nobufs: /pm board 실행 불가\(engine ENOBUFS\)/,
+          signal: /pm board rc=null/, throw: /engine throw/, null: /pm board 실행 결과 없음/,
+          diagnostic: /JSON 한 줄이 아님/, noLF: /JSON 한 줄이 아님/,
+          shape: name === "grant" ? /허용 기록 결과 JSON 형식 불명/ : /키 집합이 다름|JSON 객체가 아님/, json: /JSON/,
+        }[outcome];
+        assert.throws(call, (error) => expected.test(error.message) || assert.fail(`${label}: ${error.message}`));
+        if (name === "grant") assert.throws(call, /^Error: \[git-check\/허용 거부\] /);
       }
+      assert.ok(calls.length >= 1 && calls.every((command) => command === calls[0]), label);
+      calls.length = 0;
+      try { call(); } catch { /* 횟수만 본다 */ }
+      assert.strictEqual(calls.length, 1, `${label}: 한 번만 띄운다(다시 시도 없음)`);
     }
   }
 });
 
 // 옮김 원본: test_git_check_guard.py::test_opencode_thin_plugin_and_core_node_selfcheck
 h.test("G2 얇은 진입점과 판정 경계: 세션별 경고 1칸, 거부는 막음, 실행 예외는 경고 없이 막음", async () => {
-  const home = h.bareHome("git thin");
+  const home = h.fakeHome("git thin");
   const plugin = fs.readFileSync(path.join(home.root, ".opencode", "plugins", "git-check.js"), "utf8");
   assert.ok(!plugin.includes("export const"));
   assert.strictEqual(plugin.split("export default").length - 1, 1);
@@ -142,7 +140,7 @@ h.test("G2 얇은 진입점과 판정 경계: 세션별 경고 1칸, 거부는 �
 // T-1162(PM 확인 T2-2): hook-tool 이 0 으로 끝나며 표준 오류에 낸 글(판이 어긋난 홈의 경고)은 그 세션 경고 채널의 첫 줄로 실리고, 판정
 // 경고는 그 뒤에 붙는다. 0 아닌 종료는 지금처럼 막는다.
 h.test("G2b hook-tool 의 0 종료 표준 오류 글은 경고 채널 첫 줄로 실리고 0 아닌 종료는 막는다", async () => {
-  const home = h.bareHome("git notice");
+  const home = h.fakeHome("git notice");
   const m = home.load("git-check-core.cjs");
   const notice = "[경고] 이 홈의 고정 판(a)과 이 실행 파일(b)이 다르다";
   const session = {get: async ({sessionID}) => ({id: sessionID})};
@@ -167,28 +165,30 @@ h.test("G2b hook-tool 의 0 종료 표준 오류 글은 경고 채널 첫 줄로
 });
 
 // 바꿔 옮김 원본: test_git_check_guard.py::test_opencode_git_anchor_blocks_when_engine_absent_at_install_root
-h.test("G3 설치 홈에 pm 이 없으면 세션 폴더에 pm 이 있어도 도구 호출과 허용 입력을 막는다(경고로 낮추지 않음)", async () => {
+// W-4(2026-12-22 실측): Bun 의 Windows spawnSync 는 맨 이름을 자식의 현재 폴더(판정 cwd = 세션 폴더)에서 먼저 찾는다.
+h.test("G3 PATH 에 pm 이 없으면 세션 폴더에 pm 이 있어도 도구 호출과 허용 입력을 막는다(경고로 낮추지 않음)", async () => {
   const install = h.bareHome("git no pm");
-  const elsewhere = h.fakeHome("git session folder with pm");
+  const session = h.freshDir("git session folder with pm");
+  const decoy = path.join(session, h.PM_FILE);
+  fs.copyFileSync(h.FAKE_PM, decoy);
+  if (process.platform !== "win32") fs.chmodSync(decoy, 0o755);
   const ctx = install.load("ctx-guard-core.cjs");
   const git = install.load("git-check-core.cjs");
-  const guard = ctx.createCtxGuard(fakeContext({directory: elsewhere.root}).ctx);
-  const missing = h.binaryPath(install.root);
+  const guard = ctx.createCtxGuard(fakeContext({directory: session}).ctx);
   for (const command of ["echo hello", "git commit -m x"]) {
     await assert.rejects(guard.before(toolEvent("shell", "S", {command})), (error) => {
-      assert.ok(error.message.startsWith(h.NO_VERDICT_HEAD("git-check") + "pm board 실행 불가("), error.message);
-      assert.ok(error.message.includes("ENOENT") && error.message.includes(missing), error.message);
+      assert.ok(error.message.startsWith(h.NO_VERDICT_HEAD("git-check") + "pm board 실행 불가(spawnSync pm ENOENT)"), error.message);
       return true;
     });
   }
-  const plugin = fakeContext({directory: elsewhere.root});
+  const plugin = fakeContext({directory: session});
   await git.GitCheckPlugin.setup(plugin.ctx);
   await assert.rejects(plugin.hooks.session.prompt(promptEvent("S", `${h.GRANT_MARK} git branch -D x`)),
     /^Error: \[git-check\/허용 거부\] pm board 실행 불가\(.*ENOENT/);
   const context = contextEvent("S");
   await guard.context(context);
   assert.deepStrictEqual(context.system, [], "막는 대신 경고로 낮췄다");
-  assert.deepStrictEqual(elsewhere.calls(), [], "세션 폴더의 pm 을 띄웠다");
+  assert.deepStrictEqual(h.calls(decoy), [], "세션 폴더의 pm 을 띄웠다");
 });
 
 // 바꿔 옮김 원본: test_s10_opencode_boundary.py::test_hook_tool_json_contract_and_failures(JS 소비자 몫)
@@ -228,9 +228,8 @@ h.test("G4 hook-tool 응답 형식 검사: 어긋난 응답은 모두 예외, �
 
 // 바꿔 옮김 원본: test_s10_opencode_boundary.py::test_judge_failure_blocks_tool_call
 h.test("G5 판정을 얻지 못한 도구 호출은 원인과 다시 실행 안내를 담아 막고 경고를 싣지 않는다", async () => {
-  const home = h.bareHome("judge failure");
+  const home = h.fakeHome("judge failure");
   const git = home.load("git-check-core.cjs");
-  const ctx = home.load("ctx-guard-core.cjs");
   const fixed = (result) => () => result;
   const cases = {
     launch: [fixed({status: null, signal: null, stdout: "", stderr: "", error: new Error("spawnSync pm ENOENT")}), "ENOENT"],
@@ -255,13 +254,14 @@ h.test("G5 판정을 얻지 못한 도구 호출은 원인과 다시 실행 안�
     boundary.inject(delivered);
     assert.deepStrictEqual(delivered.system, [], name);
   }
-  // 등록된 before(실제 실행 길): 홈에 pm 이 없으면 띄우지 못해 막는다(읽기 도구도 같다).
+  // 등록된 before(실제 실행 길): PATH 에 pm 이 없으면 띄우지 않고 막는다(읽기 도구도 같다).
+  const bare = h.bareHome("judge failure no pm");
   const spawned = spySpawn();
-  const hooks = await setupPlugin(ctx.CtxGuardPlugin, {directory: home.root});
+  const hooks = await setupPlugin(bare.load("ctx-guard-core.cjs").CtxGuardPlugin, {directory: bare.root});
   const registered = await attempt(hooks.tool["execute.before"], "ses_fail", "read", {path: "README.md"});
   assert.strictEqual(registered.ran, false);
-  assert.ok(registered.error.includes("ENOENT") && registered.error.includes(h.binaryPath(home.root)), registered.error);
-  assert.strictEqual(spawned.length, 1);
+  assert.ok(registered.error.includes("pm board 실행 불가(spawnSync pm ENOENT)"), registered.error);
+  assert.strictEqual(spawned.length, 0, "PATH 에 pm 이 없으면 아무것도 띄우지 않는다");
   assert.deepStrictEqual(await deliver(hooks.session, "ses_fail"), []);
 });
 
@@ -361,11 +361,11 @@ h.test("G8 판정 경계는 셸 글을 거르지 않고 원문 그대로 엔진�
 
 // 바꿔 옮김 원본: test_slot_write_guard.py::test_opencode_write_tools_reach_the_board_with_session_and_cwd
 h.test("G9 쓰기·읽기 도구 모두 세션 ID 와 세션 폴더를 실어 pm board hook-tool 로 간다", async () => {
-  const home = h.bareHome("write tools");
+  const home = h.fakeHome("write tools");
   const m = home.load("git-check-core.cjs");
   const seen = [];
   const spy = (command, argv, opts) => {
-    assert.strictEqual(command, h.binaryPath(home.root));
+    assert.strictEqual(command, home.pm);
     assert.deepStrictEqual(argv, ["--home", home.root, "board", "hook-tool", "--session", "S"]);
     assert.deepStrictEqual(Object.keys(opts).sort(), ["cwd", "encoding", "input", "maxBuffer"]);
     assert.strictEqual(opts.cwd, "/h");
@@ -385,7 +385,7 @@ h.test("G9 쓰기·읽기 도구 모두 세션 ID 와 세션 폴더를 실어 pm
 
 // 바꿔 옮김 원본: test_slot_write_guard.py::test_opencode_child_session_is_judged_as_its_root_session
 h.test("G10 subagent 자식 세션은 최상위 세션 ID 와 main_thread=false 로, recall 은 자기 세션 ID 로 판정받는다", async () => {
-  const home = h.bareHome("root session");
+  const home = h.fakeHome("root session");
   const m = home.load("git-check-core.cjs");
   const sessions = {C: {id: "C", parentID: "B"}, B: {id: "B", parentID: "A"}, A: {id: "A"}};
   const lookups = [];
@@ -424,8 +424,8 @@ h.test("G10 subagent 자식 세션은 최상위 세션 ID 와 main_thread=false 
 });
 
 // 바꿔 옮김 원본: test_s10_opencode_boundary.py::test_adapters_pass_the_shell_that_runs_the_command(OpenCode 몫)
-h.test("G11 셸 값은 Windows 에서 unknown, 그 밖에서 bash 이고 실행 파일 이름도 OS 로 갈린다", async () => {
-  const home = h.bareHome("shell value");
+h.test("G11 셸 값은 Windows 에서 unknown, 그 밖에서 bash 이다", async () => {
+  const home = h.fakeHome("shell value");
   const m = home.load("git-check-core.cjs");
   for (const [platform, shell] of [["win32", "unknown"], ["linux", "bash"], ["darwin", "bash"]]) {
     const launches = [];
@@ -435,7 +435,6 @@ h.test("G11 셸 값은 Windows 에서 unknown, 그 밖에서 bash 이고 실행 
     await boundary.before(toolEvent("shell", "ses_shell", {command: "git status"}));
     assert.strictEqual(launches.length, 1);
     assert.strictEqual(launches[0].request.shell, shell, platform);
-    assert.strictEqual(launches[0].command, h.binaryPath(home.root, platform), platform);
   }
 });
 
